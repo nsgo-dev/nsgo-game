@@ -156,6 +156,8 @@ func TestCharacterControllerDynamicMovingPlatform(t *testing.T) {
 
 	initLocal := physics3d.Vec3{X: 1.2, Y: 0.5, Z: -0.6}
 	cc := physics3d.NewCharacterController(barge.Pos.Add(initLocal), 0.3, 1.8)
+	// Isolate pure platform carry without character weight tipping the unsupported weightless barge.
+	cc.Mass = 0
 	if res := cc.Move(w, physics3d.Vec3{}, step60); !res.Grounded || res.GroundBody != barge {
 		t.Fatalf("character did not land on dynamic barge: %+v", res)
 	}
@@ -574,8 +576,16 @@ func TestCharacterControllerCrusher(t *testing.T) {
 }
 
 func TestCharacterControllerMovingPlatformDeterminism(t *testing.T) {
+	type slideColRecord struct {
+		bodyID    int
+		point     physics3d.Vec3
+		normal    physics3d.Vec3
+		depth     float32
+		remainder physics3d.Vec3
+	}
 	type stepRecord struct {
 		res          physics3d.MoveResult
+		cols         []slideColRecord
 		vel          physics3d.Vec3
 		yaw          float32
 		groundBodyID int
@@ -623,10 +633,26 @@ func TestCharacterControllerMovingPlatformDeterminism(t *testing.T) {
 			if res.GroundBody != nil {
 				gid = res.GroundBody.ID
 			}
+			cols := make([]slideColRecord, len(res.SlideCollisions))
+			for ci, sc := range res.SlideCollisions {
+				cid := 0
+				if sc.Body != nil {
+					cid = sc.Body.ID
+				}
+				cols[ci] = slideColRecord{
+					bodyID:    cid,
+					point:     sc.Point,
+					normal:    sc.Normal,
+					depth:     sc.Depth,
+					remainder: sc.Remainder,
+				}
+			}
 			resCopy := res
 			resCopy.GroundBody = nil // compare via stable ID
+			resCopy.SlideCollisions = nil
 			out = append(out, stepRecord{
 				res:          resCopy,
+				cols:         cols,
 				vel:          cc.Vel,
 				yaw:          cc.Yaw,
 				groundBodyID: gid,
@@ -638,8 +664,691 @@ func TestCharacterControllerMovingPlatformDeterminism(t *testing.T) {
 	run1 := simulate()
 	run2 := simulate()
 	for i := range run1 {
-		if run1[i] != run2[i] {
-			t.Fatalf("step %d diverged:\nrun1=%+v\nrun2=%+v", i, run1[i], run2[i])
+		a, b := run1[i], run2[i]
+		sameCols := len(a.cols) == len(b.cols)
+		for ci := 0; sameCols && ci < len(a.cols); ci++ {
+			if a.cols[ci] != b.cols[ci] {
+				sameCols = false
+			}
+		}
+		if a.res.Pos != b.res.Pos ||
+			a.res.Grounded != b.res.Grounded ||
+			a.res.GroundNormal != b.res.GroundNormal ||
+			a.res.GroundVelocity != b.res.GroundVelocity ||
+			a.res.GroundYawDelta != b.res.GroundYawDelta ||
+			a.res.OnWall != b.res.OnWall ||
+			a.res.OnCeiling != b.res.OnCeiling ||
+			a.res.SteppedUp != b.res.SteppedUp ||
+			a.res.Crushed != b.res.Crushed ||
+			a.res.SubmergedFraction != b.res.SubmergedFraction ||
+			a.res.InFluid != b.res.InFluid ||
+			a.res.FluidVelocity != b.res.FluidVelocity ||
+			a.vel != b.vel ||
+			a.yaw != b.yaw ||
+			a.groundBodyID != b.groundBodyID ||
+			!sameCols {
+			t.Fatalf("step %d diverged:\nrun1=%+v\nrun2=%+v", i, a, b)
 		}
 	}
+}
+
+func TestCharacterControllerCrouchResizeClearance(t *testing.T) {
+	t.Run("BlockedUnderLowCeilingThenSucceedsOnceClear", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -5, Y: -1, Z: -5}, physics3d.Vec3{X: 10, Y: 0, Z: 5})),
+			physics3d.Vec3{},
+		))
+		// Low ceiling at Y = 1.4 spanning X in [-2, 2].
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -2, Y: 1.4, Z: -3}, physics3d.Vec3{X: 2, Y: 2.4, Z: 3})),
+			physics3d.Vec3{},
+		))
+
+		cc := physics3d.NewCharacterController(physics3d.Vec3{X: 0, Y: 0, Z: 0}, 0.3, 1.0)
+		cc.Move(w, physics3d.Vec3{}, step60)
+
+		if cc.CanResize(w, 0.3, 1.8) {
+			t.Fatal("CanResize returned true beneath a 1.4 m ceiling for 1.8 m height")
+		}
+		if cc.TryResize(w, 0.3, 1.8) {
+			t.Fatal("TryResize succeeded beneath a 1.4 m ceiling")
+		}
+		if cc.Radius != 0.3 || cc.Height != 1.0 {
+			t.Fatalf("failed TryResize mutated dimensions: radius=%v height=%v", cc.Radius, cc.Height)
+		}
+
+		// Walk crouched past X = 2.6 into the open area.
+		for range 75 {
+			cc.Move(w, physics3d.Vec3{X: 2.5}, step60)
+		}
+		if cc.Pos.X < 2.5 {
+			t.Fatalf("expected crouched character to clear low ceiling, got Pos=%v", cc.Pos)
+		}
+
+		if !cc.CanResize(w, 0.3, 1.8) {
+			t.Fatalf("CanResize returned false in open area at Pos=%v", cc.Pos)
+		}
+		if !cc.TryResize(w, 0.3, 1.8) {
+			t.Fatalf("TryResize failed in open area at Pos=%v", cc.Pos)
+		}
+		if cc.Radius != 0.3 || cc.Height != 1.8 {
+			t.Fatalf("TryResize did not update dimensions: radius=%v height=%v", cc.Radius, cc.Height)
+		}
+		// Shrinking back to crouch succeeds cleanly.
+		if !cc.TryResize(w, 0.3, 1.0) || cc.Height != 1.0 {
+			t.Fatalf("crouch TryResize failed: height=%v", cc.Height)
+		}
+	})
+
+	t.Run("BlockedBySideWallsAndHonorsFilters", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -5, Y: -1, Z: -5}, physics3d.Vec3{X: 5, Y: 0, Z: 5})),
+			physics3d.Vec3{},
+		))
+		// Narrow corridor with walls at X = -0.45 and X = +0.45 (total width 0.9 m).
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -1.5, Y: 0, Z: -3}, physics3d.Vec3{X: -0.45, Y: 3, Z: 3})),
+			physics3d.Vec3{},
+		))
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: 0.45, Y: 0, Z: -3}, physics3d.Vec3{X: 1.5, Y: 3, Z: 3})),
+			physics3d.Vec3{},
+		))
+		// Trigger overhead must not block resize.
+		trig := physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -1, Y: 1.2, Z: -1}, physics3d.Vec3{X: 1, Y: 2.0, Z: 1})),
+			physics3d.Vec3{},
+		)
+		trig.IsTrigger = true
+		w.AddBody(trig)
+
+		cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0}, 0.3, 1.0)
+		if cc.TryResize(w, 0.55, 1.8) {
+			t.Fatal("TryResize should fail when widening past corridor walls")
+		}
+		if !cc.TryResize(w, 0.4, 1.8) || cc.Radius != 0.4 || cc.Height != 1.8 {
+			t.Fatalf("TryResize should succeed within corridor and ignore trigger: radius=%v height=%v", cc.Radius, cc.Height)
+		}
+
+		// Invalid dimensions return false and leave dimensions intact.
+		nan := float32(math.NaN())
+		inf := float32(math.Inf(1))
+		for _, tc := range [][2]float32{{0, 1.8}, {-0.3, 1.8}, {0.3, 0}, {nan, 1.8}, {0.3, inf}} {
+			if cc.CanResize(w, tc[0], tc[1]) || cc.TryResize(w, tc[0], tc[1]) {
+				t.Fatalf("expected invalid resize (%v, %v) to fail", tc[0], tc[1])
+			}
+		}
+		if cc.Radius != 0.4 || cc.Height != 1.8 {
+			t.Fatalf("invalid TryResize modified state: radius=%v height=%v", cc.Radius, cc.Height)
+		}
+		// Height < 2*Radius clamps to 2*Radius.
+		if !cc.TryResize(w, 0.3, 0.2) || !approx(cc.Height, 0.6, 1e-5) {
+			t.Fatalf("expected height clamped to 2*radius=0.6, got %v", cc.Height)
+		}
+	})
+}
+
+func TestCharacterControllerMassAwarePushAndDynamicFloorWeight(t *testing.T) {
+	t.Run("DynamicSeesawTiltsUnderCharacterWeight", func(t *testing.T) {
+		runSeesaw := func(charMass float32) (plankAngle float32, charDrop float32) {
+			w := physics3d.NewWorld()
+			anchor := w.AddBody(physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}}),
+				physics3d.Vec3{Y: 1.0},
+			))
+			plankDef := physics3d.NewDynamicBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 2.5, Y: 0.1, Z: 0.6}}),
+				physics3d.Vec3{Y: 1.0},
+				20,
+			)
+			plankDef.AllowSleep = false
+			plank := w.AddBody(plankDef)
+			w.IgnoreCollision(anchor, plank)
+			hinge := physics3d.NewHingeJoint(anchor, plank, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{Z: 1})
+			w.AddJoint(hinge)
+
+			startY := float32(1.1)
+			cc := physics3d.NewCharacterController(physics3d.Vec3{X: 1.8, Y: startY, Z: 0}, 0.3, 1.8)
+			cc.Mass = charMass
+			for range 60 {
+				cc.Move(w, physics3d.Vec3{}, step60)
+				w.Step(step60)
+			}
+			return hinge.Angle(), startY - cc.Pos.Y
+		}
+
+		loadedAngle, loadedDrop := runSeesaw(70)
+		if loadedAngle >= -0.15 || loadedDrop < 0.2 {
+			t.Fatalf("expected 70 kg character to tilt seesaw right arm downward: angle=%v rad drop=%v m", loadedAngle, loadedDrop)
+		}
+		masslessAngle, _ := runSeesaw(0)
+		if math.Abs(float64(masslessAngle)) > 0.02 {
+			t.Fatalf("expected massless character to leave balanced seesaw level, got angle=%v", masslessAngle)
+		}
+	})
+
+	t.Run("DynamicBuoyantRaftSinksUnderCharacterWeight", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 1, Z: 20}}),
+			physics3d.Vec3{Y: -6},
+		))
+		water := physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 2.5, Z: 20}}),
+			physics3d.Vec3{Y: -2.5}, // water spans Y in [-5, 0]
+		)
+		water.IsTrigger = true
+		water.Area = physics3d.AreaSettings{
+			FluidDensity:     1000,
+			FluidLinearDrag:  6.0,
+			FluidAngularDrag: 4.0,
+		}
+		w.AddBody(water)
+
+		// 2x0.5x2 m raft (volume 2 m^3), mass 400 kg -> 20% submerged -> bottom at -0.10, center at +0.15.
+		raftDef := physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1.0, Y: 0.25, Z: 1.0}}),
+			physics3d.Vec3{Y: 0.15},
+			400,
+		)
+		raftDef.LockRotation = true
+		raftDef.LinearDamping = 0
+		raft := w.AddBody(raftDef)
+
+		for range 180 {
+			w.Step(step60)
+		}
+		emptyY := raft.Pos.Y
+
+		// 200 kg rider increases total weight from 400 kg to 600 kg (30% submerged -> ~0.05 m deeper).
+		cc := physics3d.NewCharacterController(physics3d.Vec3{Y: raft.Pos.Y + 0.25}, 0.3, 1.8)
+		cc.Mass = 200
+		for range 240 {
+			cc.Move(w, physics3d.Vec3{}, step60)
+			w.Step(step60)
+		}
+		if !cc.Grounded || cc.GroundBody != raft {
+			t.Fatalf("expected character to stay grounded on buoyant raft: grounded=%v body=%v", cc.Grounded, cc.GroundBody)
+		}
+		sink := emptyY - raft.Pos.Y
+		if sink < 0.035 || sink > 0.075 {
+			t.Fatalf("raft sank by %v m under 200 kg rider, want ~0.05 m (emptyY=%v loadedY=%v)", sink, emptyY, raft.Pos.Y)
+		}
+	})
+
+	t.Run("ContactPointPushTipsTallCrateAndRespectsMassAndMaxPushForce", func(t *testing.T) {
+		// 1. Tall narrow crate pushed near its top tips forward via ApplyImpulseAtPoint.
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -10}, physics3d.Vec3{X: 10, Y: 0, Z: 10})),
+			physics3d.Vec3{},
+		))
+		// Ledge at Y = 1.1 so character hits the top half of the 2 m tall crate (COM at Y = 1.0).
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -5, Y: 0, Z: -2}, physics3d.Vec3{X: 1.0, Y: 1.1, Z: 2})),
+			physics3d.Vec3{},
+		))
+		crate := w.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 1.0, Z: 0.2}}),
+			physics3d.Vec3{X: 1.5, Y: 1.0, Z: 0},
+			8,
+		))
+		cc := physics3d.NewCharacterController(physics3d.Vec3{X: 0.5, Y: 1.1, Z: 0}, 0.3, 1.8)
+		cc.MaxPushForce = 200
+
+		maxAbsAngVelZ := float32(0)
+		for range 45 {
+			cc.Move(w, physics3d.Vec3{X: 3.0}, step60)
+			w.Step(step60)
+			if av := float32(math.Abs(float64(crate.AngVel.Z))); av > maxAbsAngVelZ {
+				maxAbsAngVelZ = av
+			}
+		}
+		if maxAbsAngVelZ < 0.5 {
+			t.Fatalf("expected contact-point push on top of tall crate to impart tipping torque, max |AngVel.Z|=%v", maxAbsAngVelZ)
+		}
+		tilt := crate.Rot.AngleTo(physics3d.QuatIdentity())
+		if tilt < 0.15 {
+			t.Fatalf("expected tall crate to tip visibly, angle=%v rad", tilt)
+		}
+
+		// 2. Mass awareness: under identical MaxPushForce, a light crate moves much
+		// further than a very heavy crate without overshooting the character's walk speed.
+		pushCrate := func(crateMass float32) (dispX, maxVelX float32) {
+			pw := physics3d.NewWorld()
+			pw.AddBody(physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -10}, physics3d.Vec3{X: 20, Y: 0, Z: 10})),
+				physics3d.Vec3{},
+			))
+			bDef := physics3d.NewDynamicBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+				physics3d.Vec3{X: 1.5, Y: 0.5, Z: 0},
+				crateMass,
+			)
+			bDef.Friction = 0.05
+			b := pw.AddBody(bDef)
+			c := physics3d.NewCharacterController(physics3d.Vec3{X: 0, Y: 0, Z: 0}, 0.3, 1.8)
+			c.StepHeight = 0.2
+			c.MaxPushForce = 120
+			for range 60 {
+				c.Move(pw, physics3d.Vec3{X: 2.0}, step60)
+				pw.Step(step60)
+				if b.Vel.X > maxVelX {
+					maxVelX = b.Vel.X
+				}
+			}
+			return b.Pos.X - 1.5, maxVelX
+		}
+		lightDisp, lightMaxV := pushCrate(2)
+		heavyDisp, _ := pushCrate(500)
+		if lightDisp <= heavyDisp*4 || lightDisp < 0.4 {
+			t.Fatalf("expected light crate (%v m) to move far more than heavy crate (%v m)", lightDisp, heavyDisp)
+		}
+		if lightMaxV > 2.6 {
+			t.Fatalf("expected approach-velocity-aware push to avoid launching light crate past walk speed (2 m/s), got maxVelX=%v", lightMaxV)
+		}
+	})
+}
+
+func TestCharacterControllerFluidBuoyancyAndSwimmingState(t *testing.T) {
+	t.Run("BuoyantCharacterFloatsAndReportsFluidState", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 30, Y: 1, Z: 30}}),
+			physics3d.Vec3{Y: -6}, // pool floor top at Y = -5
+		))
+		water := physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 30, Y: 2.5, Z: 30}}),
+			physics3d.Vec3{Y: -2.5}, // water spans Y in [-5, 0]
+		)
+		water.IsTrigger = true
+		water.Area = physics3d.AreaSettings{
+			FluidDensity:     1000,
+			FluidLinearDrag:  6.0,
+			FluidAngularDrag: 2.0,
+			FluidVelocity:    physics3d.Vec3{X: 2.0, Z: -1.0},
+		}
+		w.AddBody(water)
+
+		// Capsule r=0.3, h=1.8 has volume pi*0.09*1.2 + (4/3)*pi*0.027 ≈ 0.45239 m^3.
+		// At Mass = 226.2 kg (implicit density 500 kg/m^3), equilibrium submerged fraction is 0.50 (Pos.Y = -0.90).
+		cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0.5}, 0.3, 1.8)
+		cc.Mass = 226.2
+
+		// Before entering water: not in fluid.
+		first := cc.Move(w, physics3d.Vec3{}, step60)
+		if first.InFluid || first.SubmergedFraction != 0 || first.FluidVelocity != (physics3d.Vec3{}) {
+			t.Fatalf("expected dry character above water, got inFluid=%v sub=%v fvel=%v", first.InFluid, first.SubmergedFraction, first.FluidVelocity)
+		}
+
+		var res physics3d.MoveResult
+		for range 360 {
+			res = cc.Move(w, physics3d.Vec3{}, step60)
+		}
+		if !res.InFluid || !cc.InFluid {
+			t.Fatalf("expected character to report InFluid=true in water: res=%v cc=%v", res.InFluid, cc.InFluid)
+		}
+		if !approx(res.SubmergedFraction, 0.5, 0.05) {
+			t.Fatalf("SubmergedFraction = %v, want ~0.50 (Pos=%v)", res.SubmergedFraction, res.Pos)
+		}
+		if !approx(res.Pos.Y, -0.9, 0.1) || res.Grounded {
+			t.Fatalf("expected buoyant character to float near Y=-0.9 without grounding, got Pos=%v Grounded=%v", res.Pos, res.Grounded)
+		}
+		if !approxVec(res.FluidVelocity, physics3d.Vec3{X: 2.0, Z: -1.0}, 1e-4) {
+			t.Fatalf("FluidVelocity = %v, want (2, 0, -1)", res.FluidVelocity)
+		}
+		if res.Pos.X < 3.0 || res.Pos.Z > -1.5 {
+			t.Fatalf("expected water current to carry floating character in (+X, -Z), got Pos=%v", res.Pos)
+		}
+	})
+
+	t.Run("DenseCharacterSinksAndZeroDragStillReportsFluidVelocity", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 1, Z: 20}}),
+			physics3d.Vec3{Y: -6}, // floor top at Y = -5
+		))
+		water := physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 2.5, Z: 20}}),
+			physics3d.Vec3{Y: -2.5}, // Y in [-5, 0]
+		)
+		water.IsTrigger = true
+		water.Area = physics3d.AreaSettings{
+			FluidDensity:  1000,
+			FluidVelocity: physics3d.Vec3{X: 3.0},
+		}
+		w.AddBody(water)
+
+		heavy := physics3d.NewCharacterController(physics3d.Vec3{Y: -1.8}, 0.3, 1.8)
+		heavy.Mass = 800 // denser than water (~1768 kg/m^3) -> sinks to pool floor
+
+		var res physics3d.MoveResult
+		for range 180 {
+			res = heavy.Move(w, physics3d.Vec3{}, step60)
+		}
+		if !res.InFluid || !approx(res.SubmergedFraction, 1.0, 1e-4) {
+			t.Fatalf("expected fully submerged dense character: inFluid=%v sub=%v", res.InFluid, res.SubmergedFraction)
+		}
+		if !res.Grounded || !approx(res.Pos.Y, -5.0, 0.05) {
+			t.Fatalf("expected dense character to sink to pool floor Y=-5, got Pos=%v Grounded=%v", res.Pos, res.Grounded)
+		}
+		if !approxVec(res.FluidVelocity, physics3d.Vec3{X: 3.0}, 1e-4) {
+			t.Fatalf("FluidVelocity with zero drag = %v, want (3, 0, 0)", res.FluidVelocity)
+		}
+	})
+}
+
+func TestCharacterControllerUpDirectionSphericalPlanet(t *testing.T) {
+	w := physics3d.NewWorld()
+	w.Gravity = physics3d.Vec3{}
+
+	const planetRadius = float32(10.0)
+	w.AddBody(physics3d.NewStaticBody(
+		physics3d.SphereShape(physics3d.Sphere{Radius: planetRadius}),
+		physics3d.Vec3{},
+	))
+	gravField := physics3d.NewStaticBody(
+		physics3d.SphereShape(physics3d.Sphere{Radius: 30}),
+		physics3d.Vec3{},
+	)
+	gravField.IsTrigger = true
+	gravField.Area = physics3d.AreaSettings{
+		GravityMode:     physics3d.AreaOverrideReplace,
+		PointGravity:    true,
+		GravityPoint:    physics3d.Vec3{},
+		GravityStrength: 9.81,
+	}
+	w.AddBody(gravField)
+
+	cc := physics3d.NewCharacterController(physics3d.Vec3{Y: planetRadius}, 0.3, 1.8)
+	cc.UpDirection = physics3d.Vec3{Y: 1}
+	cc.FloorSnapLength = 0.4
+
+	// Land on North Pole.
+	if res := cc.Move(w, physics3d.Vec3{}, step60); !res.Grounded {
+		t.Fatalf("failed to ground at North Pole: %+v", res)
+	}
+
+	// Walk continuously around the XY great circle (+X at North Pole -> -Y at East Equator -> -X at South Pole -> +Y at West Equator).
+	var visitedEast, visitedSouth, visitedWest bool
+	for step := range 900 {
+		up := cc.Pos.Norm()
+		cc.UpDirection = up
+		// Tangent vector in XY plane pointing clockwise around +Z: (up.Y, -up.X, 0).
+		tangent := physics3d.Vec3{X: up.Y, Y: -up.X, Z: 0}.Norm()
+		res := cc.Move(w, tangent.Scale(5.0), step60)
+		if !res.Grounded {
+			t.Fatalf("step %d: detached while walking around planet at Pos=%v Up=%v", step, res.Pos, up)
+		}
+		if r := res.Pos.Len(); !approx(r, planetRadius, 0.08) {
+			t.Fatalf("step %d: radial distance %v drifted from planetRadius %v (Pos=%v)", step, r, planetRadius, res.Pos)
+		}
+		if dot := res.GroundNormal.Dot(up); dot < 0.95 {
+			t.Fatalf("step %d: GroundNormal %v misaligned with UpDirection %v (dot=%v)", step, res.GroundNormal, up, dot)
+		}
+		if res.Pos.X > 9.5 {
+			visitedEast = true
+		}
+		if res.Pos.Y < -9.5 {
+			visitedSouth = true
+		}
+		if res.Pos.X < -9.5 {
+			visitedWest = true
+		}
+	}
+	if !visitedEast || !visitedSouth || !visitedWest {
+		t.Fatalf("character did not circumnavigate sphere: east=%v south=%v west=%v finalPos=%v", visitedEast, visitedSouth, visitedWest, cc.Pos)
+	}
+
+	// Jump radially outward from South Pole (UpDirection = -Y) and land cleanly back on the surface.
+	cc.Pos = physics3d.Vec3{Y: -planetRadius}
+	cc.Vel = physics3d.Vec3{}
+	cc.UpDirection = physics3d.Vec3{Y: -1}
+	cc.Move(w, physics3d.Vec3{}, step60)
+	maxR := cc.Pos.Len()
+	for step := range 120 {
+		wish := physics3d.Vec3{}
+		if step == 0 {
+			wish = cc.UpDirection.Scale(5.0)
+		}
+		res := cc.Move(w, wish, step60)
+		if r := res.Pos.Len(); r > maxR {
+			maxR = r
+		}
+	}
+	if maxR < planetRadius+0.8 {
+		t.Fatalf("expected radial jump off South Pole, maxR=%v", maxR)
+	}
+	if !cc.Grounded || !approx(cc.Pos.Len(), planetRadius, 0.05) {
+		t.Fatalf("expected clean landing back on South Pole: grounded=%v pos=%v", cc.Grounded, cc.Pos)
+	}
+}
+
+func TestCharacterControllerSlopeCeilingOptionsAndSlideCollisions(t *testing.T) {
+	t.Run("IndependentFloorSnapLength", func(t *testing.T) {
+		runLedge := func(stepHeight, snapLen float32) (stayedGrounded bool) {
+			w := physics3d.NewWorld()
+			// Upper platform top at Y = 0.20 for X in [-3, 1]; lower floor top at Y = 0.0 for X in [-3, 6].
+			w.AddBody(physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -3, Y: -1, Z: -3}, physics3d.Vec3{X: 6, Y: 0, Z: 3})),
+				physics3d.Vec3{},
+			))
+			w.AddBody(physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -3, Y: 0, Z: -3}, physics3d.Vec3{X: 1.0, Y: 0.20, Z: 3})),
+				physics3d.Vec3{},
+			))
+
+			cc := physics3d.NewCharacterController(physics3d.Vec3{X: 0.5, Y: 0.20, Z: 0}, 0.3, 1.8)
+			cc.StepHeight = stepHeight
+			cc.FloorSnapLength = snapLen
+			cc.Move(w, physics3d.Vec3{}, step60)
+
+			stayedGrounded = true
+			for range 45 {
+				res := cc.Move(w, physics3d.Vec3{X: 2.5}, step60)
+				if !res.Grounded {
+					stayedGrounded = false
+				}
+			}
+			return stayedGrounded
+		}
+
+		if runLedge(0.5, 0.05) {
+			t.Fatal("FloorSnapLength=0.05 should detach over a 0.20 m drop even with StepHeight=0.5")
+		}
+		if runLedge(0.5, 0) {
+			t.Fatal("FloorSnapLength=0 should disable floor snapping")
+		}
+		if !runLedge(0, 0.30) {
+			t.Fatal("FloorSnapLength=0.30 should snap over a 0.20 m drop even with StepHeight=0")
+		}
+	})
+
+	t.Run("FloorStopOnSlopeToggle", func(t *testing.T) {
+		buildRampWorld := func() (*physics3d.World, physics3d.Vec3) {
+			w := physics3d.NewWorld()
+			w.AddBody(physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -5}, physics3d.Vec3{X: 15, Y: 0, Z: 5})),
+				physics3d.Vec3{},
+			))
+			const (
+				angle30 = float64(30 * math.Pi / 180)
+				rampR   = float32(1.0)
+				rampLen = float32(10.0)
+			)
+			cos30 := float32(math.Cos(angle30))
+			sin30 := float32(math.Sin(angle30))
+			rampA := physics3d.Vec3{X: 0, Y: -rampR / cos30, Z: 0}
+			rampB := rampA.Add(physics3d.Vec3{X: rampLen * cos30, Y: rampLen * sin30, Z: 0})
+			w.AddBody(physics3d.NewStaticBody(
+				physics3d.CapsuleShape(physics3d.Capsule{A: rampA, B: rampB, Radius: rampR}),
+				physics3d.Vec3{},
+			))
+			// Surface height at X = 5.0 is 5 * tan(30°).
+			start := physics3d.Vec3{X: 5.0, Y: 5.0 * sin30 / cos30, Z: 0}
+			return w, start
+		}
+
+		run := func(stopOnSlope bool) (startPos, endPos physics3d.Vec3) {
+			w, start := buildRampWorld()
+			cc := physics3d.NewCharacterController(start.Add(physics3d.Vec3{Y: 0.02}), 0.3, 1.8)
+			cc.FloorStopOnSlope = stopOnSlope
+			// Ground onto the ramp.
+			for range 5 {
+				cc.Move(w, physics3d.Vec3{}, step60)
+			}
+			startPos = cc.Pos
+			for range 60 {
+				cc.Move(w, physics3d.Vec3{}, step60)
+			}
+			return startPos, cc.Pos
+		}
+
+		sStop, eStop := run(true)
+		if sStop.Dist(eStop) > 0.02 {
+			t.Fatalf("FloorStopOnSlope=true drifted on 30-degree ramp: start=%v end=%v", sStop, eStop)
+		}
+		sSlide, eSlide := run(false)
+		if eSlide.X >= sSlide.X-0.5 || eSlide.Y >= sSlide.Y-0.25 {
+			t.Fatalf("FloorStopOnSlope=false did not slide down 30-degree ramp: start=%v end=%v", sSlide, eSlide)
+		}
+	})
+
+	t.Run("FloorConstantSpeedToggle", func(t *testing.T) {
+		runRampWalk := func(constantSpeed bool, wishX float32) float32 {
+			w := physics3d.NewWorld()
+			const (
+				angle30 = float64(30 * math.Pi / 180)
+				rampR   = float32(1.0)
+				rampLen = float32(14.0)
+			)
+			cos30 := float32(math.Cos(angle30))
+			sin30 := float32(math.Sin(angle30))
+			rampA := physics3d.Vec3{X: 0, Y: -rampR / cos30, Z: 0}
+			rampB := rampA.Add(physics3d.Vec3{X: rampLen * cos30, Y: rampLen * sin30, Z: 0})
+			w.AddBody(physics3d.NewStaticBody(
+				physics3d.CapsuleShape(physics3d.Capsule{A: rampA, B: rampB, Radius: rampR}),
+				physics3d.Vec3{},
+			))
+			startX := float32(6.0)
+			cc := physics3d.NewCharacterController(physics3d.Vec3{X: startX, Y: startX*sin30/cos30 + 0.02}, 0.3, 1.8)
+			cc.FloorConstantSpeed = constantSpeed
+			for range 5 {
+				cc.Move(w, physics3d.Vec3{}, step60)
+			}
+			p0 := cc.Pos
+			for range 60 {
+				cc.Move(w, physics3d.Vec3{X: wishX}, step60)
+			}
+			return cc.Pos.Dist(p0)
+		}
+
+		upConst := runRampWalk(true, 3.0)
+		upVar := runRampWalk(false, 3.0)
+		downConst := runRampWalk(true, -3.0)
+		downVar := runRampWalk(false, -3.0)
+
+		if !approx(upConst, 3.0, 0.1) || !approx(downConst, 3.0, 0.1) {
+			t.Fatalf("FloorConstantSpeed=true surface distances: up=%v down=%v, want ~3.0 each", upConst, downConst)
+		}
+		if upVar >= upConst-0.25 {
+			t.Fatalf("FloorConstantSpeed=false uphill (%v) should be slower than constant speed (%v)", upVar, upConst)
+		}
+		if downVar <= downConst+0.25 {
+			t.Fatalf("FloorConstantSpeed=false downhill (%v) should be faster than constant speed (%v)", downVar, downConst)
+		}
+	})
+
+	t.Run("SlideOnCeilingToggle", func(t *testing.T) {
+		runJump := func(slideOnCeiling bool) (posX float32, onCeiling bool) {
+			w := physics3d.NewWorld()
+			w.AddBody(physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -5, Y: -1, Z: -5}, physics3d.Vec3{X: 5, Y: 0, Z: 5})),
+				physics3d.Vec3{},
+			))
+			// 30-degree sloped ceiling above (0, 2.2, 0): rotated +30 deg around Z so
+			// underside normal points (+sin 30°, -cos 30°, 0) = (+0.5, -0.866, 0).
+			ceil := physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 4, Y: 0.2, Z: 4}}),
+				physics3d.Vec3{X: 0, Y: 2.3, Z: 0},
+			)
+			ceil.Rot = physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, float32(30*math.Pi/180))
+			w.AddBody(ceil)
+
+			cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0}, 0.3, 1.8)
+			cc.SlideOnCeiling = slideOnCeiling
+			cc.Move(w, physics3d.Vec3{}, step60)
+			for step := range 20 {
+				wish := physics3d.Vec3{}
+				if step == 0 {
+					wish.Y = 7.0
+				}
+				res := cc.Move(w, wish, step60)
+				onCeiling = onCeiling || res.OnCeiling
+			}
+			return cc.Pos.X, onCeiling
+		}
+
+		xSlide, hitSlide := runJump(true)
+		xStop, hitStop := runJump(false)
+		if !hitSlide || !hitStop {
+			t.Fatalf("expected both jumps to contact sloped ceiling: slide=%v stop=%v", hitSlide, hitStop)
+		}
+		if xSlide < 0.25 {
+			t.Fatalf("SlideOnCeiling=true should slide laterally along sloped ceiling, got Pos.X=%v", xSlide)
+		}
+		if math.Abs(float64(xStop)) > 0.02 {
+			t.Fatalf("SlideOnCeiling=false should stop without lateral slide, got Pos.X=%v", xStop)
+		}
+	})
+
+	t.Run("SlideCollisionsAndNaNGuards", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		floor := w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -5, Y: -1, Z: -5}, physics3d.Vec3{X: 5, Y: 0, Z: 5})),
+			physics3d.Vec3{},
+		))
+		wall := w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: 1.0, Y: 0, Z: -3}, physics3d.Vec3{X: 2.0, Y: 3, Z: 3})),
+			physics3d.Vec3{},
+		))
+
+		cc := physics3d.NewCharacterController(physics3d.Vec3{X: 0.5, Y: 0, Z: 0}, 0.3, 1.8)
+		var sawFloor, sawWall bool
+		for range 20 {
+			res := cc.Move(w, physics3d.Vec3{X: 3.0}, step60)
+			for _, col := range res.SlideCollisions {
+				if col.Body == floor && col.Normal.Y > 0.9 {
+					sawFloor = true
+				}
+				if col.Body == wall && col.Normal.X < -0.9 {
+					sawWall = true
+				}
+			}
+		}
+		if !sawFloor || !sawWall {
+			t.Fatalf("expected SlideCollisions to report both floor and wall hits: floor=%v wall=%v", sawFloor, sawWall)
+		}
+
+		// Non-finite inputs must not corrupt Pos or Vel.
+		nan := float32(math.NaN())
+		inf := float32(math.Inf(1))
+		cc.UpDirection = physics3d.Vec3{X: nan, Y: inf}
+		cc.Mass = nan
+		cc.FloorSnapLength = inf
+		cc.MaxPushForce = nan
+		cc.PushForce = inf
+		cc.StepHeight = nan
+		cc.MaxSlopeAngle = nan
+		res := cc.Move(w, physics3d.Vec3{X: nan, Y: inf, Z: -inf}, step60)
+		if math.IsNaN(float64(res.Pos.X)) || math.IsNaN(float64(res.Pos.Y)) || math.IsNaN(float64(res.Pos.Z)) ||
+			math.IsInf(float64(res.Pos.X), 0) || math.IsInf(float64(res.Pos.Y), 0) || math.IsInf(float64(res.Pos.Z), 0) {
+			t.Fatalf("non-finite inputs corrupted Pos: %v", res.Pos)
+		}
+		if math.IsNaN(float64(cc.Vel.X)) || math.IsNaN(float64(cc.Vel.Y)) || math.IsNaN(float64(cc.Vel.Z)) {
+			t.Fatalf("non-finite inputs corrupted Vel: %v", cc.Vel)
+		}
+	})
 }

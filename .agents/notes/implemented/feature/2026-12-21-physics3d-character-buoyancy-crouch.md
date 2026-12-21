@@ -1,0 +1,62 @@
+# Agent Note: Physics 3D Character Controller Resize, Mass Interaction, Fluid Buoyancy, and Arbitrary Up
+
+Status: implemented
+
+## Problem
+
+`pkg/physics3d/character.go` and `pkg/physics3d/area.go` had four gaps compared to Jolt `CharacterVirtual` and Godot 4 `CharacterBody3D` (#4376):
+
+1. `CharacterController.Radius` and `Height` had no overhead or wall clearance query before growing the capsule (such as standing up from a crouch).
+2. Dynamic body interaction applied wall pushes only at body center of mass (`ApplyImpulse`), ignored body/character mass and closing velocity, and imparted zero downward weight onto dynamic `GroundBody` floors (seesaws, buoyant rafts, bridges).
+3. `evaluateShapeAreasForCharacter` hardcoded `invMass = 0`, causing `resolveMatchedAreas3D` to always emit `BuoyancyAccel = 0`, and neither `CharacterController` nor `MoveResult` exposed `SubmergedFraction`, `InFluid`, or `FluidVelocity`.
+4. Movement hardcoded `+Y` up (breaking spherical `PointGravity` walking), tied floor snapping to `StepHeight`, omitted `FloorStopOnSlope`/`FloorConstantSpeed`/`SlideOnCeiling` and `MoveResult.SlideCollisions`, and scanned `world.bodies` linearly in `collectOverlaps` instead of querying `world.bp`.
+
+This builds directly on [moving-platform carry](2026-11-25-physics3d-character-moving-platforms.md) and [gravity/damping/buoyancy areas](2026-11-25-physics-gravity-damping-buoyancy-areas.md) while preserving pure-Go zero-cgo execution and arm64/amd64 bit-for-bit determinism.
+
+## Decision
+
+### Clearance-checked resize (`pkg/physics3d/character.go`)
+
+- `CharacterController.CanResize(world, radius, height)` syncs dynamic broadphase entries and tests a candidate capsule at `Pos` oriented along `effectiveUp()` via a shared `deepestOverlapCapsuleIgnoring` broadphase helper. Non-positive or non-finite dimensions return `false`; penetrations up to `resizeClearanceEps` (`1e-3`) are tolerated so floor resting contact does not falsely block standing up.
+- `CharacterController.TryResize(world, radius, height)` clamps `height >= 2*radius` and updates `Radius` and `Height` only when `CanResize` succeeds.
+
+### Mass-aware wall pushing and dynamic floor weight (`pkg/physics3d/character.go`)
+
+- `CharacterController` adds `Mass` (default `70` kg in `NewCharacterController`; `<= 0` disables buoyancy acceleration and floor load) and `MaxPushForce`. Effective horizontal push force is `min(PushForce, MaxPushForce)` when both are positive, whichever is positive when only one is set, and disabled when both are `<= 0` (preserving existing zero-push blocking).
+- Each wall contact against a dynamic body records the world contact `point`. At the end of `Move`, `applyWallPushes` computes the closing speed `relSpeed = (charVel - pointVel(b, r)) · pushDir`, the effective inverse mass at the contact point `K = b.InvMass + pushDir · ((I_world^-1 (r × pushDir)) × r) + charInvMass`, caps `J = min(relSpeed / K, maxForce * dt)`, and applies `b.ApplyImpulseAtPoint(pushDir * J, point)` so off-center/top pushes tip crates realistically without launching light bodies past walking speed.
+- `applyGroundWeight` applies downward normal weight `-GroundNormal * (Mass * max(0, -netAccel · GroundNormal) * dt)` via `GroundBody.ApplyImpulseAtPoint` at the foot contact point whenever grounded on a dynamic body with `Mass > 0`.
+
+### Character fluid buoyancy and swimming state (`pkg/physics3d/area.go`, `pkg/physics3d/character.go`)
+
+- `evaluateShapeAreasForCharacter` and `evaluateShapeAreasForCharacterWithEntries` accept `invMass` derived from `CharacterController.Mass` (guarded for zero/non-finite mass) and pass it into `resolveMatchedAreas3D`. `Move` integrates `(eff.Gravity + eff.BuoyancyAccel) * EffectiveGravityScale()` and re-evaluates fluid immersion at the committed post-move pose when active area triggers exist.
+- `resolveMatchedAreas3D` falls back to submerged-fraction-weighted `FluidVelocity` when `FluidLinearDrag == 0` so fluid flow speed is still reported accurately.
+- `CharacterController` and `MoveResult` expose `SubmergedFraction`, `InFluid`, and `FluidVelocity`.
+
+### Arbitrary `UpDirection`, slope/ceiling toggles, `SlideCollisions`, and broadphase `collectOverlaps` (`pkg/physics3d/character.go`)
+
+- All capsule construction, normal classification (`n · up`), tangential projection, jump detection, stair stepping, floor snapping, steep-slope sliding, moving-platform twist (`quatTwistAroundAxis`), carry splitting, and `PlatformOnLeave` clamping use `effectiveUp()` (defaulting zero or non-finite `UpDirection` to `(0, 1, 0)`).
+- `FloorSnapLength` (default `0.35`, independent of `StepHeight`; `<= 0` or non-finite disables snapping) sweeps up to two iterations along `-up` so stepping down off sharp corners slides cleanly onto lower walkable treads within the snap budget without committing tentative positions on failure.
+- `FloorStopOnSlope` (default `true`) halts passive sliding on walkable slopes when tangential input is zero; when `false`, the tangential normal reaction from the slope accelerates the character downhill.
+- `FloorConstantSpeed` (default `true`) aligns uphill and downhill slope motion to maintain constant surface speed; when `false`, uphill motion projects orthogonally onto the slope plane (`cos θ`) and downhill motion uses full tangential distance.
+- `SlideOnCeiling` (default `true`) projects rising velocity and remaining displacement onto sloped ceilings and adds the tangential deflection delta to `airCarryVel`; when `false`, ceiling contact zeroes upward velocity immediately.
+- `MoveResult.SlideCollisions []SlideCollision` records deduplicated contacts in deterministic impact order (rolling back uncommitted step-up probes) and clones the slice on return so callers can retain `MoveResult` values across ticks.
+- `collectOverlaps` queries `world.bp.queryAABB` and sorts candidates by `(kind, order)` before narrowphase checks, matching `sweepCapsuleHit` and keeping broadphase parity bit-identical to brute force.
+
+## Alternatives considered
+
+### Gating dynamic floor weight behind `PushForce > 0 || MaxPushForce > 0`
+
+Requiring a wall-push force cap before applying gravity weight onto dynamic floors would have left `TestCharacterControllerDynamicMovingPlatform` untouched, because its default controller stands on an unsupported weightless dynamic barge. However, passive weight on a seesaw or floating raft is a consequence of character mass (`Mass * g`), not active arm pushing; requiring game authors to set `PushForce` just to weigh down a raft is counterintuitive. Defaulting `Mass` to `70` kg and explicitly setting `Mass = 0` when a massless rider is desired keeps both buoyancy and dynamic floor weight working out of the box.
+
+### Keeping `MoveResult` comparable by storing `SlideCollisions` only on `CharacterController`
+
+Exposing `SlideCollisions()` as a method on `CharacterController` instead of a slice field on `MoveResult` would have kept `MoveResult` comparable with `==`. Because `physics3d` is experimental, #4376 explicitly specifies `MoveResult.SlideCollisions`, and storing collisions directly on the returned value matches 2D `physics.SlideResult.Collisions` and avoids callers reading stale controller state across steps.
+
+### Reusing `CharacterController.Move` scratch slice directly in `MoveResult.SlideCollisions`
+
+Returning a view into an internal buffer would save one small slice allocation when contacts occur, but callers commonly append `MoveResult` values across ticks (for replays, determinism checks, and debugging), which would silently corrupt prior results. Cloning only when `len(slideCols) > 0` keeps free-fall ticks at zero allocations while making every returned `MoveResult` value-safe.
+
+## Consequences
+
+- **Benefits**: Characters safely check overhead/wall clearance before uncrouching; tip crates via contact-point impulses without launching light objects; load dynamic seesaws and buoyant rafts realistically; float, sink, and drift accurately in fluid `AreaSettings` triggers with `SubmergedFraction`, `InFluid`, and `FluidVelocity`; walk and jump cleanly around spherical `PointGravity` planets; control slope/ceiling behavior independently via `FloorSnapLength`, `FloorStopOnSlope`, `FloorConstantSpeed`, and `SlideOnCeiling`; inspect per-step contacts via `MoveResult.SlideCollisions`; and run O(log N + k) depenetration overlaps via `world.bp`.
+- **Costs**: Adding `SlideCollisions []SlideCollision` makes `MoveResult` non-comparable (requiring explicit field/slice comparison in tests and an experimental `### Changed` changelog entry), and default `Mass = 70` means callers isolating pure dynamic-platform carry on unsupported zero-gravity bodies must set `Mass = 0`.

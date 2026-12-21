@@ -88,6 +88,24 @@ func ExampleCharacterController() {
 	// grounded true, x=3.0
 }
 
+// TryResize checks overhead and wall clearance before standing up from a crouch.
+func ExampleCharacterController_TryResize() {
+	w := physics3d.NewWorld()
+	w.AddBody(ground())
+	// Low ceiling at y = 1.4 spanning x in [-2, 2].
+	w.AddBody(physics3d.NewStaticBody(
+		physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -2, Y: 1.4, Z: -2}, physics3d.Vec3{X: 2, Y: 2.0, Z: 2})),
+		physics3d.Vec3{},
+	))
+	c := physics3d.NewCharacterController(physics3d.Vec3{}, 0.3, 1.0)
+	fmt.Println("under ceiling:", c.TryResize(w, 0.3, 1.8), c.Height)
+	c.Pos.X = 3
+	fmt.Println("in open area:", c.TryResize(w, 0.3, 1.8), c.Height)
+	// Output:
+	// under ceiling: false 1
+	// in open area: true 1.8
+}
+
 // TestShapes tells whether two shapes overlap, and by how much along which normal.
 func ExampleTestShapes() {
 	a := physics3d.SphereShape(physics3d.Sphere{Radius: 1})
