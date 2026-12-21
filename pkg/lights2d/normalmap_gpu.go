@@ -125,6 +125,9 @@ func cmpDirBin2(idx float, w float, rowY float, fNorm float, bias float, maxDist
 	}
 	tx := idx + 0.5
 	fStart := decodeDist16(image2At(vec2(tx, rowY)))
+	if fStart >= 0.999 {
+		return 1.0
+	}
 	if fNorm <= fStart+bias {
 		return 1.0
 	}
@@ -468,6 +471,10 @@ func (s *Scene) normalMapPaintInto(bufs *normalShaderUniformBufs, cache *gpuNorm
 	var sx1, sy1 float64
 	if cullByBounds {
 		sx1, sy1 = sx0+float64(spriteW), sy0+float64(spriteH)
+	} else if !normalMap.Empty() && normalMap.Size.Width > 0 && normalMap.Size.Height > 0 {
+		sx1, sy1 = sx0+float64(normalMap.Size.Width), sy0+float64(normalMap.Size.Height)
+	} else if !normalMap.Empty() && normalMap.Pixels != nil && !normalMap.Pixels.Rect.Empty() {
+		sx1, sy1 = sx0+float64(normalMap.Pixels.Rect.Dx()), sy0+float64(normalMap.Pixels.Rect.Dy())
 	} else {
 		sx1, sy1 = sx0+128, sy0+128
 	}
@@ -616,24 +623,7 @@ func (s *Scene) normalMapPaintInto(bufs *normalShaderUniformBufs, cache *gpuNorm
 					if !isFinite64(maxDist) || maxDist < 0 {
 						maxDist = 0
 					}
-					dMinX, dMinY, dMaxX, dMaxY := sx0, sy0, sx1, sy1
-					if !cullByBounds {
-						for _, sg := range segs {
-							if sg.minX < dMinX {
-								dMinX = sg.minX
-							}
-							if sg.maxX > dMaxX {
-								dMaxX = sg.maxX
-							}
-							if sg.minY < dMinY {
-								dMinY = sg.minY
-							}
-							if sg.maxY > dMaxY {
-								dMaxY = sg.maxY
-							}
-						}
-					}
-					data := buildDirectionalShadowData(float64(dl.Angle), maxDist, dMinX, dMinY, dMaxX, dMaxY, segs, cullByBounds)
+					data := buildDirectionalShadowData(float64(dl.Angle), maxDist, sx0, sy0, sx1, sy1, segs, true)
 					row := shadowRowCount
 					shadowRowCount += 2
 					fMode, fSmooth := gpuShadowFilterForDirLight(dl, data.invPSpan)
@@ -671,15 +661,14 @@ func (s *Scene) normalMapPaintInto(bufs *normalShaderUniformBufs, cache *gpuNorm
 			img2 = core.ImageSource{
 				Pixels:  cache.shadowAtlasPixels,
 				Version: cache.shadowAtlasVer,
+				Frozen:  true,
 				Size:    core.Size{Width: shadowMapWidth, Height: core.Points(shadowRowCount)},
 			}
 		} else {
-			var atlas *image.RGBA
-			if cache != nil && cache.shadowAtlasPixels != nil && cache.shadowAtlasRows == shadowRowCount {
-				atlas = cache.shadowAtlasPixels
-			} else {
-				atlas = image.NewRGBA(image.Rect(0, 0, shadowMapWidth, shadowRowCount))
-			}
+			// Allocate a fresh immutable atlas on every miss so earlier draw ops
+			// recorded into the same Drawing or retained OffscreenCanvas are
+			// never mutated in place.
+			atlas := image.NewRGBA(image.Rect(0, 0, shadowMapWidth, shadowRowCount))
 
 			var segScratch [64]seg64
 			for _, job := range polarJobs {
@@ -701,6 +690,7 @@ func (s *Scene) normalMapPaintInto(bufs *normalShaderUniformBufs, cache *gpuNorm
 				img2 = core.ImageSource{
 					Pixels:  atlas,
 					Version: cache.shadowAtlasVer,
+					Frozen:  true,
 					Size:    core.Size{Width: shadowMapWidth, Height: core.Points(shadowRowCount)},
 				}
 			} else {

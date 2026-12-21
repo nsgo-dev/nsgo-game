@@ -158,8 +158,9 @@ func dirShadowBias(fSpan float64) float64 {
 		return 0.001
 	}
 	b := 0.5 / fSpan
-	if b < 0.0005 {
-		return 0.0005
+	const minBias = 4.0 / 65535.0
+	if b < minBias {
+		return minBias
 	}
 	if b > 0.003 {
 		return 0.003
@@ -629,6 +630,9 @@ func sampleDirectionalShadowCPU(data *dirShadowData, wx, wy float64, filter Shad
 		}
 		cs := encodeDist16(data.fStart[bin])
 		fStart := decodeDist16(cs.R, cs.G)
+		if fStart >= 0.999 {
+			return 1.0
+		}
 		if fNorm <= fStart+data.bias {
 			return 1.0
 		}
@@ -858,6 +862,9 @@ func cmpDirBin(idx float, w float, fNorm float, bias float, maxDistNorm float) f
 	}
 	tx := idx + 0.5
 	fStart := decodeDist16(image0At(vec2(tx, 0.5)))
+	if fStart >= 0.999 {
+		return 1.0
+	}
 	if fNorm <= fStart+bias {
 		return 1.0
 	}
@@ -945,11 +952,13 @@ func dirLightShadowShader() (*core.ShaderProgram, error) {
 // drawPointLightFiltered renders a point, spot, or cookie light using a 1D
 // polar shadow-distance map and PCF5/PCF13 filtering on the GPU when shaders
 // are available, or via a deterministic CPU fallback on nsgo_noshader builds.
-func drawPointLightFiltered(d *core.Drawing, l *Light, reach float32, lx0, ly0, lx1, ly1 float32, occs []Occluder, addComp core.CompositeOp, version uint64) {
+// It returns false if the caller should fall back to the visibility-polygon
+// path (for example, non-Pixels cookie textures on nsgo_noshader).
+func drawPointLightFiltered(d *core.Drawing, l *Light, reach float32, lx0, ly0, lx1, ly1 float32, occs []Occluder, addComp core.CompositeOp, version uint64) bool {
 	w := lx1 - lx0
 	h := ly1 - ly0
 	if w <= 0 || h <= 0 {
-		return
+		return true
 	}
 
 	r64 := float64(reach)
@@ -963,9 +972,13 @@ func drawPointLightFiltered(d *core.Drawing, l *Light, reach float32, lx0, ly0, 
 	if err == nil && prog != nil {
 		shadowTex := buildPolarShadowImage(&row, version)
 		drawPointLightFilteredGPU(d, prog, l, reach, lx0, ly0, w, h, shadowTex, filter, smooth, float32(row.bias), addComp)
-		return
+		return true
+	}
+	if !l.Texture.Empty() && (l.Texture.Pixels == nil || l.Texture.Pixels.Rect.Empty()) {
+		return false
 	}
 	drawPointLightFilteredCPU(d, l, reach, lx0, ly0, w, h, &row, filter, smooth, addComp, version)
+	return true
 }
 
 func drawPointLightFilteredGPU(d *core.Drawing, prog *core.ShaderProgram, l *Light, reach, lx0, ly0, w, h float32, shadowTex core.ImageSource, filter ShadowFilter, smooth, bias float32, addComp core.CompositeOp) {
@@ -977,7 +990,8 @@ func drawPointLightFilteredGPU(d *core.Drawing, prog *core.ShaderProgram, l *Lig
 
 	hasCookie := float32(0)
 	cookieTex := defaultWhitePixelSource()
-	var invCW, invCH, cosNeg, sinNeg float32
+	var invCW, invCH float32
+	cosNeg, sinNeg := float32(1), float32(0)
 	if !l.Texture.Empty() {
 		cw, ch := l.textureDimensions()
 		if cw > 0 && ch > 0 {
@@ -985,9 +999,11 @@ func drawPointLightFilteredGPU(d *core.Drawing, prog *core.ShaderProgram, l *Lig
 			cookieTex = l.Texture
 			invCW = 1.0 / cw
 			invCH = 1.0 / ch
-			sn, cs := math.Sincos(-float64(l.ConeAngle))
-			cosNeg = float32(cs)
-			sinNeg = float32(sn)
+			if isFinite32(l.ConeAngle) {
+				sn, cs := math.Sincos(-float64(l.ConeAngle))
+				cosNeg = float32(cs)
+				sinNeg = float32(sn)
+			}
 		}
 	}
 
@@ -1023,7 +1039,7 @@ func drawPointLightFilteredGPU(d *core.Drawing, prog *core.ShaderProgram, l *Lig
 				rem -= step
 			}
 		} else {
-			d.DrawShader(makePaint(float32(lr), float32(lg), float32(lb), float32(clamp01(eff)), 0), lx0, ly0, w, h)
+			d.DrawShader(makePaint(float32(lr), float32(lg), float32(lb), float32(eff), 0), lx0, ly0, w, h)
 		}
 	}
 
@@ -1096,13 +1112,16 @@ func drawPointLightFilteredCPU(d *core.Drawing, l *Light, reach, lx0, ly0, w, h 
 	scaleY := float64(h) / float64(rh)
 
 	hasCookie := !l.Texture.Empty() && l.Texture.Pixels != nil && !l.Texture.Pixels.Rect.Empty()
-	var cw, ch, invCW, invCH, cosNeg, sinNeg float64
+	var cw, ch, invCW, invCH float64
+	cosNeg, sinNeg := 1.0, 0.0
 	if hasCookie {
 		cw32, ch32 := l.textureDimensions()
 		if cw32 > 0 && ch32 > 0 {
 			cw, ch = float64(cw32), float64(ch32)
 			invCW, invCH = 1.0/cw, 1.0/ch
-			sinNeg, cosNeg = math.Sincos(-float64(l.ConeAngle))
+			if isFinite32(l.ConeAngle) {
+				sinNeg, cosNeg = math.Sincos(-float64(l.ConeAngle))
+			}
 		} else {
 			hasCookie = false
 		}
@@ -1120,104 +1139,122 @@ func drawPointLightFilteredCPU(d *core.Drawing, l *Light, reach, lx0, ly0, w, h 
 	sr, sg, sb, sa := l.ShadowColor.Components()
 	hasShadowColor := sa > 0
 
-	litImg := image.NewRGBA(image.Rect(0, 0, rw, rh))
 	var tintImg *image.RGBA
 	if hasShadowColor {
 		tintImg = image.NewRGBA(image.Rect(0, 0, rw, rh))
 	}
 
-	effClamped := clamp01(eff)
-	for py := range rh {
-		wy := float64(ly0) + (float64(py)+0.5)*scaleY
-		dy := wy - float64(l.Y)
-		rowOff := py * litImg.Stride
-		for px := range rw {
-			wx := float64(lx0) + (float64(px)+0.5)*scaleX
-			dx := wx - float64(l.X)
-			distSq := dx*dx + dy*dy
-			if distSq >= reach64*reach64 {
-				continue
-			}
-			vis := samplePolarShadowCPU(row, dx, dy, filter, smooth)
-
-			if hasShadowColor && vis < 1.0 {
-				rad := r64
-				if rad <= 0 {
-					rad = reach64
+	rasterPass := func(scale float64, buildTint bool, passVer uint64) core.ImageSource {
+		litImg := image.NewRGBA(image.Rect(0, 0, rw, rh))
+		for py := range rh {
+			wy := float64(ly0) + (float64(py)+0.5)*scaleY
+			dy := wy - float64(l.Y)
+			rowOff := py * litImg.Stride
+			for px := range rw {
+				wx := float64(lx0) + (float64(px)+0.5)*scaleX
+				dx := wx - float64(l.X)
+				distSq := dx*dx + dy*dy
+				if distSq >= reach64*reach64 {
+					continue
 				}
-				if distSq < rad*rad {
-					dist := math.Sqrt(distSq)
-					atten := math.Pow(clamp01(1.0-dist/rad), falloff)
-					if isSpot && dist > 1e-6 {
-						diff := math.Abs(wrapAngle64(math.Atan2(dy, dx) - float64(l.ConeAngle)))
-						if diff >= halfSpread {
-							atten = 0
-						} else {
-							atten *= smoothstepCone(diff / halfSpread)
-						}
+				vis := samplePolarShadowCPU(row, dx, dy, filter, smooth)
+
+				if buildTint && hasShadowColor && vis < 1.0 {
+					rad := r64
+					if rad <= 0 {
+						rad = reach64
 					}
-					ta := clamp01((1.0 - vis) * atten * sa)
-					off := rowOff + px*4
-					tintImg.Pix[off+0] = uint8(u8(sr * ta))
-					tintImg.Pix[off+1] = uint8(u8(sg * ta))
-					tintImg.Pix[off+2] = uint8(u8(sb * ta))
-					tintImg.Pix[off+3] = uint8(u8(ta))
+					if distSq < rad*rad {
+						dist := math.Sqrt(distSq)
+						atten := math.Pow(clamp01(1.0-dist/rad), falloff)
+						if isSpot && dist > 1e-6 {
+							diff := math.Abs(wrapAngle64(math.Atan2(dy, dx) - float64(l.ConeAngle)))
+							if diff >= halfSpread {
+								atten = 0
+							} else {
+								atten *= smoothstepCone(diff / halfSpread)
+							}
+						}
+						ta := clamp01((1.0 - vis) * atten * sa)
+						off := rowOff + px*4
+						tintImg.Pix[off+0] = uint8(u8(sr * ta))
+						tintImg.Pix[off+1] = uint8(u8(sg * ta))
+						tintImg.Pix[off+2] = uint8(u8(sb * ta))
+						tintImg.Pix[off+3] = uint8(u8(ta))
+					}
 				}
-			}
 
-			if vis <= 0 {
-				continue
-			}
-
-			if hasCookie {
-				rx := dx*cosNeg - dy*sinNeg
-				ry := dx*sinNeg + dy*cosNeg
-				uvx := rx*invCW + 0.5
-				uvy := ry*invCH + 0.5
-				if uvx < 0 || uvx > 1 || uvy < 0 || uvy > 1 {
+				if vis <= 0 {
 					continue
 				}
-				cp := l.Texture.Pixels
-				cx := int(math.Floor(uvx * float64(cp.Rect.Dx())))
-				cy := int(math.Floor(uvy * float64(cp.Rect.Dy())))
-				if cx >= 0 && cx < cp.Rect.Dx() && cy >= 0 && cy < cp.Rect.Dy() {
-					c := cp.RGBAAt(cp.Rect.Min.X+cx, cp.Rect.Min.Y+cy)
-					s := effClamped * vis
-					off := rowOff + px*4
-					litImg.Pix[off+0] = uint8(u8((float64(c.R) / 255.0) * lr * s))
-					litImg.Pix[off+1] = uint8(u8((float64(c.G) / 255.0) * lg * s))
-					litImg.Pix[off+2] = uint8(u8((float64(c.B) / 255.0) * lb * s))
-					litImg.Pix[off+3] = uint8(u8((float64(c.A) / 255.0) * s))
-				}
-				continue
-			}
 
-			if r64 <= 0 || distSq >= r64*r64 {
-				continue
-			}
-			dist := math.Sqrt(distSq)
-			atten := math.Pow(clamp01(1.0-dist/r64), falloff)
-			if isSpot && dist > 1e-6 {
-				diff := math.Abs(wrapAngle64(math.Atan2(dy, dx) - float64(l.ConeAngle)))
-				if diff >= halfSpread {
+				if hasCookie {
+					rx := dx*cosNeg - dy*sinNeg
+					ry := dx*sinNeg + dy*cosNeg
+					uvx := rx*invCW + 0.5
+					uvy := ry*invCH + 0.5
+					if uvx < 0 || uvx > 1 || uvy < 0 || uvy > 1 {
+						continue
+					}
+					cp := l.Texture.Pixels
+					cx := int(math.Floor(uvx * float64(cp.Rect.Dx())))
+					cy := int(math.Floor(uvy * float64(cp.Rect.Dy())))
+					if cx >= 0 && cx < cp.Rect.Dx() && cy >= 0 && cy < cp.Rect.Dy() {
+						c := cp.RGBAAt(cp.Rect.Min.X+cx, cp.Rect.Min.Y+cy)
+						s := clamp01(scale * vis)
+						off := rowOff + px*4
+						litImg.Pix[off+0] = uint8(u8((float64(c.R) / 255.0) * lr * s))
+						litImg.Pix[off+1] = uint8(u8((float64(c.G) / 255.0) * lg * s))
+						litImg.Pix[off+2] = uint8(u8((float64(c.B) / 255.0) * lb * s))
+						litImg.Pix[off+3] = uint8(u8((float64(c.A) / 255.0) * s))
+					}
 					continue
 				}
-				atten *= smoothstepCone(diff / halfSpread)
+
+				if r64 <= 0 || distSq >= r64*r64 {
+					continue
+				}
+				dist := math.Sqrt(distSq)
+				atten := math.Pow(clamp01(1.0-dist/r64), falloff)
+				if isSpot && dist > 1e-6 {
+					diff := math.Abs(wrapAngle64(math.Atan2(dy, dx) - float64(l.ConeAngle)))
+					if diff >= halfSpread {
+						continue
+					}
+					atten *= smoothstepCone(diff / halfSpread)
+				}
+				a := clamp01(atten * scale * vis)
+				off := rowOff + px*4
+				litImg.Pix[off+0] = uint8(u8(lr * a))
+				litImg.Pix[off+1] = uint8(u8(lg * a))
+				litImg.Pix[off+2] = uint8(u8(lb * a))
+				litImg.Pix[off+3] = uint8(u8(a))
 			}
-			a := clamp01(atten * effClamped * vis)
-			off := rowOff + px*4
-			litImg.Pix[off+0] = uint8(u8(lr * a))
-			litImg.Pix[off+1] = uint8(u8(lg * a))
-			litImg.Pix[off+2] = uint8(u8(lb * a))
-			litImg.Pix[off+3] = uint8(u8(a))
+		}
+		return core.ImageSource{
+			Pixels:  litImg,
+			Version: passVer | 1,
+			Frozen:  true,
+			Size:    core.Size{Width: core.Points(rw), Height: core.Points(rh)},
 		}
 	}
 
-	litSrc := core.ImageSource{
-		Pixels:  litImg,
-		Version: version | 1,
-		Frozen:  true,
-		Size:    core.Size{Width: core.Points(rw), Height: core.Points(rh)},
+	emitCPUPasses := func(comp core.CompositeOp) {
+		if comp == core.CompositeLighter && eff > 1.0 {
+			rem := min(eff, 4.0)
+			fullSrc := rasterPass(1.0, true, version)
+			for rem >= 1.0-1e-4 {
+				d.DrawImageIn(fullSrc, lx0, ly0, w, h)
+				rem -= 1.0
+			}
+			if rem > 1e-4 {
+				tailSrc := rasterPass(rem, false, version^0x3c3c3c3c)
+				d.DrawImageIn(tailSrc, lx0, ly0, w, h)
+			}
+		} else {
+			src := rasterPass(eff, true, version)
+			d.DrawImageIn(src, lx0, ly0, w, h)
+		}
 	}
 
 	switch l.Blend {
@@ -1231,7 +1268,7 @@ func drawPointLightFilteredCPU(d *core.Drawing, l *Light, reach, lx0, ly0, w, h 
 		d.FillRect(lx0, ly0, w, h)
 
 		d.SetComposite(core.CompositeLighter)
-		d.DrawImageIn(litSrc, lx0, ly0, w, h)
+		emitCPUPasses(core.CompositeLighter)
 
 		d.SetComposite(core.CompositeDifference)
 		d.SetFillColor(opaqueWhite)
@@ -1240,12 +1277,12 @@ func drawPointLightFilteredCPU(d *core.Drawing, l *Light, reach, lx0, ly0, w, h 
 	case BlendMix:
 		d.Save()
 		d.SetComposite(core.CompositeSourceOver)
-		d.DrawImageIn(litSrc, lx0, ly0, w, h)
+		emitCPUPasses(core.CompositeSourceOver)
 		d.Restore()
 	default:
 		d.Save()
 		d.SetComposite(addComp)
-		d.DrawImageIn(litSrc, lx0, ly0, w, h)
+		emitCPUPasses(addComp)
 		d.Restore()
 	}
 
@@ -1276,7 +1313,7 @@ func drawDirectionalLightFiltered(d *core.Drawing, dl *DirectionalLight, bounds 
 	if !isFinite64(maxDist) || maxDist < 0 {
 		maxDist = 0
 	}
-	data := buildDirectionalShadowData(float64(dl.Angle), maxDist, float64(bx), float64(by), float64(bx+bw), float64(by+bh), segs, false)
+	data := buildDirectionalShadowData(float64(dl.Angle), maxDist, float64(bx), float64(by), float64(bx+bw), float64(by+bh), segs, true)
 	filter := effectiveShadowFilter(dl.ShadowFilter)
 	smooth := effectiveShadowFilterSmooth(dl.ShadowFilterSmooth)
 
@@ -1317,7 +1354,7 @@ func drawDirectionalLightFilteredGPU(d *core.Drawing, prog *core.ShaderProgram, 
 				rem -= step
 			}
 		} else {
-			d.DrawShader(makePaint(float32(lr), float32(lg), float32(lb), float32(clamp01(eff)), 0), bx, by, bw, bh)
+			d.DrawShader(makePaint(float32(lr), float32(lg), float32(lb), float32(eff), 0), bx, by, bw, bh)
 		}
 	}
 
@@ -1368,42 +1405,60 @@ func drawDirectionalLightFilteredCPU(d *core.Drawing, dl *DirectionalLight, bx, 
 	sr, sg, sb, sa := dl.ShadowColor.Components()
 	hasShadowColor := sa > 0
 
-	litImg := image.NewRGBA(image.Rect(0, 0, rw, rh))
 	var tintImg *image.RGBA
 	if hasShadowColor {
 		tintImg = image.NewRGBA(image.Rect(0, 0, rw, rh))
 	}
 
-	effClamped := clamp01(eff)
-	for py := range rh {
-		wy := float64(by) + (float64(py)+0.5)*scaleY
-		rowOff := py * litImg.Stride
-		for px := range rw {
-			wx := float64(bx) + (float64(px)+0.5)*scaleX
-			vis := sampleDirectionalShadowCPU(data, wx, wy, filter, smooth)
-			off := rowOff + px*4
-			if vis > 0 {
-				a := clamp01(effClamped * vis)
-				litImg.Pix[off+0] = uint8(u8(lr * a))
-				litImg.Pix[off+1] = uint8(u8(lg * a))
-				litImg.Pix[off+2] = uint8(u8(lb * a))
-				litImg.Pix[off+3] = uint8(u8(a))
+	rasterPass := func(scale float64, buildTint bool, passVer uint64) core.ImageSource {
+		litImg := image.NewRGBA(image.Rect(0, 0, rw, rh))
+		for py := range rh {
+			wy := float64(by) + (float64(py)+0.5)*scaleY
+			rowOff := py * litImg.Stride
+			for px := range rw {
+				wx := float64(bx) + (float64(px)+0.5)*scaleX
+				vis := sampleDirectionalShadowCPU(data, wx, wy, filter, smooth)
+				off := rowOff + px*4
+				if vis > 0 {
+					a := clamp01(scale * vis)
+					litImg.Pix[off+0] = uint8(u8(lr * a))
+					litImg.Pix[off+1] = uint8(u8(lg * a))
+					litImg.Pix[off+2] = uint8(u8(lb * a))
+					litImg.Pix[off+3] = uint8(u8(a))
+				}
+				if buildTint && hasShadowColor && vis < 1.0 {
+					ta := clamp01((1.0 - vis) * sa)
+					tintImg.Pix[off+0] = uint8(u8(sr * ta))
+					tintImg.Pix[off+1] = uint8(u8(sg * ta))
+					tintImg.Pix[off+2] = uint8(u8(sb * ta))
+					tintImg.Pix[off+3] = uint8(u8(ta))
+				}
 			}
-			if hasShadowColor && vis < 1.0 {
-				ta := clamp01((1.0 - vis) * sa)
-				tintImg.Pix[off+0] = uint8(u8(sr * ta))
-				tintImg.Pix[off+1] = uint8(u8(sg * ta))
-				tintImg.Pix[off+2] = uint8(u8(sb * ta))
-				tintImg.Pix[off+3] = uint8(u8(ta))
-			}
+		}
+		return core.ImageSource{
+			Pixels:  litImg,
+			Version: passVer | 1,
+			Frozen:  true,
+			Size:    core.Size{Width: core.Points(rw), Height: core.Points(rh)},
 		}
 	}
 
-	litSrc := core.ImageSource{
-		Pixels:  litImg,
-		Version: version | 1,
-		Frozen:  true,
-		Size:    core.Size{Width: core.Points(rw), Height: core.Points(rh)},
+	emitCPUPasses := func(comp core.CompositeOp) {
+		if comp == core.CompositeLighter && eff > 1.0 {
+			rem := min(eff, 4.0)
+			fullSrc := rasterPass(1.0, true, version)
+			for rem >= 1.0-1e-4 {
+				d.DrawImageIn(fullSrc, bx, by, bw, bh)
+				rem -= 1.0
+			}
+			if rem > 1e-4 {
+				tailSrc := rasterPass(rem, false, version^0x3c3c3c3c)
+				d.DrawImageIn(tailSrc, bx, by, bw, bh)
+			}
+		} else {
+			src := rasterPass(eff, true, version)
+			d.DrawImageIn(src, bx, by, bw, bh)
+		}
 	}
 
 	switch dl.Blend {
@@ -1414,7 +1469,7 @@ func drawDirectionalLightFilteredCPU(d *core.Drawing, dl *DirectionalLight, bx, 
 		d.FillRect(bx, by, bw, bh)
 
 		d.SetComposite(core.CompositeLighter)
-		d.DrawImageIn(litSrc, bx, by, bw, bh)
+		emitCPUPasses(core.CompositeLighter)
 
 		d.SetComposite(core.CompositeDifference)
 		d.SetFillColor(opaqueWhite)
@@ -1423,12 +1478,12 @@ func drawDirectionalLightFilteredCPU(d *core.Drawing, dl *DirectionalLight, bx, 
 	case BlendMix:
 		d.Save()
 		d.SetComposite(core.CompositeSourceOver)
-		d.DrawImageIn(litSrc, bx, by, bw, bh)
+		emitCPUPasses(core.CompositeSourceOver)
 		d.Restore()
 	default:
 		d.Save()
 		d.SetComposite(addComp)
-		d.DrawImageIn(litSrc, bx, by, bw, bh)
+		emitCPUPasses(addComp)
 		d.Restore()
 	}
 

@@ -233,6 +233,11 @@ type DirectionalLight struct {
 	// ShadowFilter selects GPU 1D shadow-map filtering (ShadowFilterNone,
 	// ShadowFilterPCF5, or ShadowFilterPCF13) for smooth directional penumbras
 	// in a single pass without full-viewport offscreen canvases.
+	//
+	// When ShadowFilter is enabled with MaxDistance > 0, each 1D column stores
+	// a single [fStart, fEnd + MaxDistance] shadow span covering all upwind
+	// occluders in that column (exact for single or overlapping walls; multiple
+	// widely separated walls along the same ray merge into one span).
 	ShadowFilter ShadowFilter
 	// ShadowFilterSmooth controls the PCF filter spread (in world points per
 	// tap) when ShadowFilter is ShadowFilterPCF5 or ShadowFilterPCF13.
@@ -628,8 +633,9 @@ func drawSingleLight(d *core.Drawing, l *Light, reach float32, bounds core.Bound
 
 	hasShadows := len(occs) > 0
 	if hasShadows && effectiveShadowFilter(l.ShadowFilter) != ShadowFilterNone {
-		drawPointLightFiltered(d, l, reach, lx0, ly0, lx1, ly1, occs, addComp, version)
-		return
+		if drawPointLightFiltered(d, l, reach, lx0, ly0, lx1, ly1, occs, addComp, version) {
+			return
+		}
 	}
 	samples := 1
 	var origins [7]core.Point
@@ -1179,23 +1185,8 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 			segs := appendOccluderSegmentsForMask(nil, allOccs, dl.ShadowMask)
 			if len(segs) > 0 {
 				if effectiveShadowFilter(dl.ShadowFilter) != ShadowFilterNone {
-					minX, maxX := float64(x)-128, float64(x)+128
-					minY, maxY := float64(y)-128, float64(y)+128
-					for _, sg := range segs {
-						if sg.minX < minX {
-							minX = sg.minX
-						}
-						if sg.maxX > maxX {
-							maxX = sg.maxX
-						}
-						if sg.minY < minY {
-							minY = sg.minY
-						}
-						if sg.maxY > maxY {
-							maxY = sg.maxY
-						}
-					}
-					data := buildDirectionalShadowData(float64(dl.Angle), maxDist, minX, minY, maxX, maxY, segs, false)
+					pad := math.Max(128, 8*float64(effectiveShadowFilterSmooth(dl.ShadowFilterSmooth)))
+					data := buildDirectionalShadowData(float64(dl.Angle), maxDist, float64(x)-pad, float64(y)-pad, float64(x)+pad, float64(y)+pad, segs, true)
 					vis = sampleDirectionalShadowCPU(&data, float64(x), float64(y), dl.ShadowFilter, dl.ShadowFilterSmooth)
 				} else {
 					angles, count := softDirectionalAngles(dl.Angle, dl.ShadowSoftness)
