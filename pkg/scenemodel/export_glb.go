@@ -103,7 +103,7 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs (or KTX2 containers via KHR_texture_basisu when Texture.KTX2 is set) with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs (or KTX2 containers via KHR_texture_basisu when Texture.KTX2 is set) with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -313,6 +313,25 @@ type exportGLTFPrimitive struct {
 	Material   int              `json:"material"`
 	Mode       int              `json:"mode"`
 	Targets    []map[string]int `json:"targets,omitempty"`
+	Extensions map[string]any   `json:"extensions,omitempty"`
+}
+
+type exportGLTFVariant struct {
+	Name   string          `json:"name"`
+	Extras json.RawMessage `json:"extras,omitempty"`
+}
+
+type exportGLTFVariants struct {
+	Variants []exportGLTFVariant `json:"variants"`
+}
+
+type exportGLTFVariantMapping struct {
+	Material int   `json:"material"`
+	Variants []int `json:"variants"`
+}
+
+type exportGLTFPrimitiveVariants struct {
+	Mappings []exportGLTFVariantMapping `json:"mappings"`
 }
 
 type exportGLTFMeshExtras struct {
@@ -448,6 +467,8 @@ type glbExporter struct {
 	roughMRCache map[*Texture]*Texture
 	// materialNames holds the names given to exported materials so far.
 	materialNames map[string]bool
+	// variantsUsed reports whether an exported primitive has KHR_materials_variants mappings, so write lists Built.Variants.
+	variantsUsed bool
 
 	exportedSkins     []*Skin
 	requiredJoints    map[*scene3d.Node]bool
@@ -629,7 +650,14 @@ func (e *glbExporter) write(w io.Writer) error {
 		BufferViews: e.bufferViews,
 	}
 	if len(e.lights) > 0 {
-		root.Extensions = map[string]any{extLightsPunctual: exportGLTFLights{Lights: e.lights}}
+		root.Extensions = withExtension(root.Extensions, extLightsPunctual, exportGLTFLights{Lights: e.lights})
+	}
+	if e.variantsUsed {
+		variants := make([]exportGLTFVariant, len(e.built.Variants))
+		for i, v := range e.built.Variants {
+			variants[i] = exportGLTFVariant{Name: v.Name, Extras: v.Extras}
+		}
+		root.Extensions = withExtension(root.Extensions, extMaterialsVariants, exportGLTFVariants{Variants: variants})
 	}
 	if e.bin.Len() > 0 {
 		root.Buffers = []exportGLTFBuffer{{ByteLength: e.bin.Len()}}
@@ -1854,6 +1882,8 @@ func (e *glbExporter) attachLight(gn *exportGLTFNode, n *scene3d.Node) error {
 
 const extLightsPunctual = "KHR_lights_punctual"
 
+const extMaterialsVariants = "KHR_materials_variants"
+
 type exportGLTFLights struct {
 	Lights []exportGLTFLight `json:"lights"`
 }
@@ -2088,7 +2118,11 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 		}
 		e.reportExtraUVGaps(&p.Mesh, d.Object, pi)
 
-		matIdx, err := e.exportMaterial(p)
+		matIdx, err := e.exportMaterial(p.MaterialID, p.Material, p.MaterialExportName())
+		if err != nil {
+			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
+		}
+		mappings, err := e.exportVariantMappings(p)
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
@@ -2134,6 +2168,19 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 			}
 			sig.WriteString(hex.EncodeToString(geomKey.skinHash[:]))
 		}
+		var exts map[string]any
+		if len(mappings) > 0 {
+			sig.WriteString(":v")
+			for _, m := range mappings {
+				sig.WriteByte(',')
+				sig.WriteString(strconv.Itoa(m.Material))
+				for _, v := range m.Variants {
+					sig.WriteByte('/')
+					sig.WriteString(strconv.Itoa(v))
+				}
+			}
+			exts = map[string]any{extMaterialsVariants: exportGLTFPrimitiveVariants{Mappings: mappings}}
+		}
 
 		attrs := make(map[string]int, len(acc.attrs))
 		maps.Copy(attrs, acc.attrs)
@@ -2143,6 +2190,7 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 			Material:   matIdx,
 			Mode:       int(gltf.ModeTriangles),
 			Targets:    acc.targets,
+			Extensions: exts,
 		})
 	}
 
@@ -2786,12 +2834,45 @@ func hashVec4Slice(vs []math3d.Vec4) [32]byte {
 	return sum
 }
 
-func (e *glbExporter) exportMaterial(p *Part) (int, error) {
-	if idx, ok := e.matCache[p.MaterialID]; ok {
+// exportVariantMappings writes the materials of p's KHR_materials_variants variants and returns the primitive's mappings, one per exported material in the order of its first variant, or nil when p has no variants.
+func (e *glbExporter) exportVariantMappings(p *Part) ([]exportGLTFVariantMapping, error) {
+	if len(p.Variants) == 0 {
+		return nil, nil
+	}
+	variants := slices.Clone(p.Variants)
+	slices.SortStableFunc(variants, func(a, b PartVariant) int { return cmp.Compare(a.Variant, b.Variant) })
+	var out []exportGLTFVariantMapping
+	byMaterial := make(map[int]int, len(variants))
+	for i := range variants {
+		v := &variants[i]
+		if v.Variant < 0 || v.Variant >= len(e.built.Variants) {
+			return nil, fmt.Errorf("variant %d is out of range for %d Built.Variants", v.Variant, len(e.built.Variants))
+		}
+		if i > 0 && variants[i-1].Variant == v.Variant {
+			return nil, fmt.Errorf("variant %d (%q) is mapped more than once", v.Variant, e.built.Variants[v.Variant].Name)
+		}
+		matIdx, err := e.exportMaterial(v.MaterialID, v.Material, v.MaterialExportName())
+		if err != nil {
+			return nil, fmt.Errorf("variant %d (%q): %w", v.Variant, e.built.Variants[v.Variant].Name, err)
+		}
+		if k, ok := byMaterial[matIdx]; ok {
+			out[k].Variants = append(out[k].Variants, v.Variant)
+			continue
+		}
+		byMaterial[matIdx] = len(out)
+		out = append(out, exportGLTFVariantMapping{Material: matIdx, Variants: []int{v.Variant}})
+	}
+	e.variantsUsed = true
+	e.extUsed[extMaterialsVariants] = true
+	return out, nil
+}
+
+// exportMaterial writes m, the material with MaterialID id, under a unique form of baseName, once per id, and returns its index.
+func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (int, error) {
+	if idx, ok := e.matCache[id]; ok {
 		return idx, nil
 	}
-	m := p.Material
-	name := e.uniqueMaterialName(p.MaterialExportName())
+	name := e.uniqueMaterialName(baseName)
 	if err := validateExportMaterial(m, name); err != nil {
 		return -1, err
 	}
@@ -3102,7 +3183,7 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 
 	idx := len(e.materials)
 	e.materials = append(e.materials, gm)
-	e.matCache[p.MaterialID] = idx
+	e.matCache[id] = idx
 	return idx, nil
 }
 
@@ -3184,16 +3265,25 @@ func textureExportName(t *Texture) string {
 
 // MaterialExportName returns the name ExportGLB writes for p's material: its Material.Name, else the path of the material file it was loaded from, else its source glTF material's name, else "material_<MaterialID>" for unnamed and default materials. ExportGLB adds a ".001", ".002", ... suffix when an earlier material in the same file already took the name, so tools selecting parts by material name stay in step with the exported file.
 func (p *Part) MaterialExportName() string {
-	if p.Material.Name != "" {
-		return p.Material.Name
+	return materialExportName(&p.Material, p.materialKey, p.materialName, p.MaterialID)
+}
+
+// MaterialExportName returns the name ExportGLB writes for v's material, chosen as [Part.MaterialExportName] chooses a part's.
+func (v *PartVariant) MaterialExportName() string {
+	return materialExportName(&v.Material, v.materialKey, v.materialName, v.MaterialID)
+}
+
+func materialExportName(m *Material, key materialKey, gltfName string, id uint32) string {
+	if m.Name != "" {
+		return m.Name
 	}
-	if p.materialKey.file != "" {
-		return p.materialKey.file
+	if key.file != "" {
+		return key.file
 	}
-	if p.materialName != "" {
-		return p.materialName
+	if gltfName != "" {
+		return gltfName
 	}
-	return fmt.Sprintf("material_%d", p.MaterialID)
+	return fmt.Sprintf("material_%d", id)
 }
 
 // uniqueMaterialName returns name, or when an earlier exported material already took it, name with the first free ".001", ".002", ... suffix, as Blender names duplicates, so every exported material name is unique.
