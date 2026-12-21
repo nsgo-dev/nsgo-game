@@ -17,7 +17,7 @@ The change is the first of two stages.
 - `quest` is experimental, so `Log.SavePart` and `Log.SavePartContent` return `savepart.Part` directly and `pkg/quest/save.go` no longer imports `pkg/save`, the same change the earlier note made for `inventory`.
 - `internal/repocheck/headless_deps_test.go` guards `./pkg/expr`, `./pkg/loot` and `./pkg/rpgdata`, which were NSGo-free but unguarded.
 
-Stage 2, after at least one minor release as `docs/public/en/stability.md` requires, removes the deprecated `flow` and `dialogue` `SavePart` methods. Neither package then imports `pkg/save`, and `./pkg/flow`, `./pkg/dialogue`, `./pkg/quest` and `./pkg/battle` join `headlessPackages`. Until then those four packages still link NSGo through the deprecated methods, and `docs/public/en/gameserver.md` says so.
+Stage 2 (issue #4255), after at least one minor release as `docs/public/en/stability.md` requires, removes the deprecated `flow` and `dialogue` `SavePart` methods. Neither package then imports `pkg/save`, and `./pkg/flow`, `./pkg/dialogue`, `./pkg/quest` and `./pkg/battle` join `headlessPackages`. Until then those four packages still link NSGo through the deprecated methods, and `docs/public/en/gameserver.md` says so.
 
 ## Alternatives considered
 
