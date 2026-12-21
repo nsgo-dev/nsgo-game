@@ -1338,11 +1338,10 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		_ = rev.Get()
 		return ed.assetDrawerPreviewKey()
 	})
-	// The preview's overlay and controls leave out finished live frames, which only its image layer draws: rebuilt for every frame, they would lose presses while a model, material or particle preview renders.
-	previewControlsKeyMemo := core.NewMemo(cx, func() assetDrawerPreviewKey {
-		k := previewKeyMemo.Get()
-		k.livePreviewRev = 0
-		return k
+	// The preview's overlay and controls rebuild only for what they are built from, not for finished live frames or playback and turntable ticks, which only the image layer and the controls' reactive styles and text follow.
+	previewControlsKeyMemo := core.NewMemo(cx, func() assetDrawerPreviewControlsKey {
+		_ = rev.Get()
+		return ed.assetDrawerPreviewControlsKey()
 	})
 	// The panel rebuilds when the selected asset's own thumbnail finishes, which may bring its clips and dimensions, but not for the other assets' thumbnails.
 	thumbRev := newAssetThumbRevMemo(cx, ed, rev)
@@ -1576,9 +1575,18 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 			cur := ed.Palette(cx)
 			_ = previewControlsKeyMemo.Get()
 			clip := activePreviewClip(&sel, ed.AssetPreviewClip())
-			frameIdx := ed.AssetPreviewFrame()
-			if hasClips && len(clip.Frames) > 0 && frameIdx >= len(clip.Frames) {
-				frameIdx = frameIdx % len(clip.Frames)
+			// The frame and the particle time change on every playback tick: read them through previewKeyMemo in reactive styles and text.
+			frameIdx := func() int {
+				_ = previewKeyMemo.Get()
+				idx := ed.AssetPreviewFrame()
+				if len(clip.Frames) > 0 && idx >= len(clip.Frames) {
+					idx %= len(clip.Frames)
+				}
+				return idx
+			}
+			particleTime := func() time.Duration {
+				_ = previewKeyMemo.Get()
+				return ed.AssetParticlePreviewTime()
 			}
 			var secNodes []core.Node
 
@@ -1674,30 +1682,33 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 
 			// Interactive play/scrub timeline controls for 2D & 3D particles.
 			if isParticles {
-				curT := ed.AssetParticlePreviewTime()
 				dur := ed.AssetParticlePreviewDuration()
 				const scrubStep = 100 * time.Millisecond
 				const scrubStops = 5
 				scrubDots := make([]core.Node, 0, scrubStops)
 				for i := range scrubStops {
 					stopT := time.Duration(int64(dur) * int64(i) / int64(scrubStops-1))
-					active := curT >= stopT && (i == scrubStops-1 || curT < time.Duration(int64(dur)*int64(i+1)/int64(scrubStops-1)))
-					bg := cur.Raised
-					if active {
-						bg = cur.Accent.Fg
-					}
+					nextT := time.Duration(int64(dur) * int64(i+1) / int64(scrubStops-1))
+					last := i == scrubStops-1
 					scrubDots = append(scrubDots, core.View{
 						TestID: fmt.Sprintf("asset-particle-scrub-%d", i),
 						Role:   core.RoleButton,
 						Label:  fmt.Sprintf("%.2f s", stopT.Seconds()),
-						Style: core.Style{
-							FlexGrow:     1,
-							Height:       core.Pt(10),
-							CornerRadius: 4,
-							Background:   bg,
-							BorderWidth:  1,
-							BorderColor:  cur.LineRaised,
-							FocusVisible: cur.FocusRing(2),
+						StyleFunc: func() core.Style {
+							curT := particleTime()
+							bg := cur.Raised
+							if curT >= stopT && (last || curT < nextT) {
+								bg = cur.Accent.Fg
+							}
+							return core.Style{
+								FlexGrow:     1,
+								Height:       core.Pt(10),
+								CornerRadius: 4,
+								Background:   bg,
+								BorderWidth:  1,
+								BorderColor:  cur.LineRaised,
+								FocusVisible: cur.FocusRing(2),
+							}
 						},
 						OnPress: func(core.PressEvent) {
 							ed.SetAssetParticlePreviewTime(stopT)
@@ -1760,9 +1771,11 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 									},
 								},
 								core.Text{
-									TestID:  "asset-particle-time-label",
-									Content: fmt.Sprintf("%.2f s / %.2f s", curT.Seconds(), dur.Seconds()),
-									Style:   core.Style{FontSize: 11, Color: cur.TextFaint},
+									TestID: "asset-particle-time-label",
+									ContentFunc: func() string {
+										return fmt.Sprintf("%.2f s / %.2f s", particleTime().Seconds(), dur.Seconds())
+									},
+									Style: core.Style{FontSize: 11, Color: cur.TextFaint},
 								},
 							},
 						},
@@ -1831,26 +1844,27 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				for i := range maxThumbs {
 					idx := i
 					fr := clip.Frames[idx]
-					active := idx == frameIdx
-					bCol := cur.LineRaised
-					bW := core.Points(1)
-					if active {
-						bCol = cur.Accent.Fg
-						bW = 1.5
-					}
 					frItem := AssetDrawerItem{Kind: AssetKindSprites, Image: fr.Image, Rect: fr.Rect}
 					frameButtons = append(frameButtons, core.View{
 						TestID: fmt.Sprintf("asset-frame-%d", idx),
 						Role:   core.RoleButton,
 						Label:  ed.T("assetDrawer.frameLabel", l10n.Param("num", idx+1)),
-						Style: core.Style{
-							Width:        core.Pt(36),
-							Height:       core.Pt(40),
-							CornerRadius: 6,
-							BorderWidth:  bW,
-							BorderColor:  bCol,
-							Overflow:     core.Hidden,
-							FocusVisible: cur.FocusRing(2),
+						StyleFunc: func() core.Style {
+							bCol := cur.LineRaised
+							bW := core.Points(1)
+							if idx == frameIdx() {
+								bCol = cur.Accent.Fg
+								bW = 1.5
+							}
+							return core.Style{
+								Width:        core.Pt(36),
+								Height:       core.Pt(40),
+								CornerRadius: 6,
+								BorderWidth:  bW,
+								BorderColor:  bCol,
+								Overflow:     core.Hidden,
+								FocusVisible: cur.FocusRing(2),
+							}
 						},
 						OnPress: func(core.PressEvent) {
 							ed.SetAssetPreviewFrame(idx)
@@ -1895,9 +1909,11 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 									Children: frameButtons,
 								},
 								core.Text{
-									TestID:  "asset-frame-label",
-									Content: fmt.Sprintf("%d / %d · %d ms", frameIdx+1, len(clip.Frames), clip.FrameMS),
-									Style:   core.Style{FontSize: 11, Color: cur.TextFaint},
+									TestID: "asset-frame-label",
+									ContentFunc: func() string {
+										return fmt.Sprintf("%d / %d · %d ms", frameIdx()+1, len(clip.Frames), clip.FrameMS)
+									},
+									Style: core.Style{FontSize: 11, Color: cur.TextFaint},
 								},
 							},
 						},

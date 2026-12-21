@@ -342,3 +342,88 @@ func TestAssetDrawerThumbnailsKeepControlsMounted(t *testing.T) {
 		t.Errorf("asset-preview-play was rebuilt when a live preview frame finished: view %v, was %v", got, playID)
 	}
 }
+
+// TestAssetDrawerPlaybackTicksKeepControlsMounted guards presses on the preview's controls during clip playback, particle playback and the turntable: each tick changes the frame, the particle time or the orbit angle, which the controls show in place rather than rebuilding.
+func TestAssetDrawerPlaybackTicksKeepControlsMounted(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string, data []byte) {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("game.yaml", []byte("version: 2\nname: TickMount\nid: dev.nsgo.tickmount\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n"))
+	// 32x16 sheet with a 16x16 slice sidecar, so hero.png has a 2-frame clip.
+	write("art/hero.png", makeInternalTestPNG(t, 32, 16))
+	write("art/hero.png.import.yaml", []byte("version: 1\nimage:\n  filter: nearest\n  slice:\n    width: 16\n    height: 16\n"))
+	write("vfx/sparks.particles.yaml", []byte("version: 1\nrate: 45\nmaxParticles: 64\nlifetimeMin: 400ms\nlifetimeMax: 800ms\nspeedMin: 25\nspeedMax: 75\n"))
+	write("materials/clay.material.yaml", []byte("type: material\nversion: 1\nname: Clay\nbaseColor: \"#c96a42\"\nroughness: 0.85\n"))
+
+	ed, err := New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ed.Close() })
+	ed.ProjectAssets = true
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	ed.SetLeftRailMode(LeftRailAssets)
+	ed.SelectAssetPath("art/hero.png")
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return EditorView(cx, ed)
+	}, nsgotest.Size(1280, 720))
+	app.Settle()
+	ed.WaitAssetThumbnails()
+	app.Settle()
+
+	// tick runs step three times, as the playback loop does, and requires the views selectors name to stay mounted and the view text names to change in place.
+	tick := func(name, textSel string, selectors []string, step func()) {
+		t.Helper()
+		ids := make(map[string]any, len(selectors))
+		for _, sel := range selectors {
+			ids[sel] = app.Find(sel).ID
+		}
+		before := ""
+		if textSel != "" {
+			before = app.Find(textSel).Text
+		}
+		for range 3 {
+			app.Post(step)
+			app.Settle()
+		}
+		for _, sel := range selectors {
+			if got := app.Find(sel).ID; got != ids[sel] {
+				t.Errorf("%s: %s was rebuilt by a tick: view %v, was %v", name, sel, got, ids[sel])
+			}
+		}
+		if textSel != "" {
+			if after := app.Find(textSel).Text; after == before {
+				t.Errorf("%s: %s stayed %q across ticks", name, textSel, after)
+			}
+		}
+	}
+
+	tick("clip", "id:asset-frame-label", []string{"id:asset-clip-sheet", "id:asset-frame-prev", "id:asset-frame-0", "id:asset-frame-next", "id:asset-preview-play"}, func() {
+		ed.StepAssetPreviewFrame(1)
+	})
+
+	app.Post(func() { ed.SelectAssetPath("vfx/sparks.particles.yaml") })
+	app.Settle()
+	tick("particles", "id:asset-particle-time-label", []string{"id:asset-particle-reset", "id:asset-particle-scrub-next", "id:asset-particle-scrub-0", "id:asset-preview-play"}, func() {
+		ed.StepAssetParticlePreview(100 * time.Millisecond)
+	})
+
+	app.Post(func() {
+		ed.SelectAssetPath("materials/clay.material.yaml")
+		ed.SetAssetPreviewTurntable(true)
+	})
+	app.Settle()
+	tick("turntable", "", []string{"id:asset-preview-turntable", "id:asset-preview-orbit-reset"}, func() {
+		ed.OrbitAssetPreview(0.1, 0)
+	})
+}

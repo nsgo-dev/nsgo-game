@@ -331,6 +331,28 @@ func (e *Editor) assetDrawerPreviewKey() assetDrawerPreviewKey {
 	}
 }
 
+// assetDrawerPreviewControlsKey versions what the preview's controls and overlay are built from: the asset, the chosen clip, and whether clip or particle playback, the turntable or a sound is running. It leaves out what playback and orbiting change on every tick (the frame, the particle time, the orbit angle) and finished live frames: the controls show those through reactive styles and text, since controls rebuilt on every tick would lose the presses made during playback.
+type assetDrawerPreviewControlsKey struct {
+	rail             assetDrawerRailKey
+	clip             string
+	playing          bool
+	turntable        bool
+	audioPlayingPath string
+}
+
+func (e *Editor) assetDrawerPreviewControlsKey() assetDrawerPreviewControlsKey {
+	if e == nil {
+		return assetDrawerPreviewControlsKey{}
+	}
+	return assetDrawerPreviewControlsKey{
+		rail:             e.assetDrawerRailKey(),
+		clip:             e.assetDrawer.previewClip,
+		playing:          e.assetDrawer.previewPlaying,
+		turntable:        e.assetDrawer.live.turntable,
+		audioPlayingPath: e.assetDrawer.audioPlayingPath,
+	}
+}
+
 func (e *Editor) cachedAssetImportSummary(relPath string) (AssetImportInfo, bool) {
 	if e == nil || e.Project == nil || e.ProjectPath == "" || relPath == "" {
 		return AssetImportInfo{}, false
