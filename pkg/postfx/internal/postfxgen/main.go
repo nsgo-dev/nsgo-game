@@ -45,8 +45,17 @@ type sourceSpec struct {
 
 var builtinSpecs = []sourceSpec{
 	{constName: "bloomSource", file: "bloom.go", varName: "bloomTemplate"},
+	{constName: "bloomExtractSource", file: "bloom_multipass.go", varName: "bloomExtractTemplate"},
+	{constName: "bloomUpsampleSource", file: "bloom_multipass.go", varName: "bloomUpsampleTemplate"},
+	{constName: "bloomCompositeSource", file: "bloom_multipass.go", varName: "bloomCompositeTemplate"},
+	{constName: "gaussianBlurSource", file: "blur.go", varName: "gaussianBlurTemplate"},
+	{constName: "kawaseDownSource", file: "blur.go", varName: "kawaseDownTemplate"},
+	{constName: "kawaseUpSource", file: "blur.go", varName: "kawaseUpTemplate"},
 	{constName: "chromaticAberrationSource", file: "chromatic_aberration.go", varName: "chromaticAberrationTemplate"},
+	{constName: "colorMatrixSource", file: "color_matrix.go", varName: "colorMatrixTemplate"},
+	{constName: "colorLUTSource", file: "color_lut.go", varName: "colorLUTTemplate"},
 	{constName: "crtSource", file: "crt.go", varName: "crtTemplate"},
+	{constName: "distortionSource", file: "distortion.go", varName: "distortionTemplate"},
 	{constName: "filmGrainSource", file: "film_grain.go", varName: "filmGrainTemplate"},
 	{constName: "flashSource", file: "flash.go", varName: "flashTemplate"},
 	{constName: "lensDistortionSource", file: "lens_distortion.go", varName: "lensDistortionTemplate"},

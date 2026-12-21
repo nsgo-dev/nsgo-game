@@ -14,6 +14,7 @@ package postfx
 //go:generate go run ./internal/postfxgen
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -34,9 +35,19 @@ type Effect struct {
 	Texture core.ImageSource
 	// MaxSampleOffset is how far beyond each side of the box, in points, the effect reads from its input. Over and OverScreen sum this reach across the chain (and include static numeric Radius for Bloom and Amplitude for ShakeEffect) to size the captured picture's overflow margin. Must be finite and non-negative.
 	MaxSampleOffset float64
+	// Barrier starts a new offscreen render pass before this effect so prior effects flush to an intermediate target before subsequent multi-tap passes sample them (O(2N) taps instead of O(N^2)). Ignored on effect 0, which always starts pass 0.
+	Barrier bool
+	// ResolutionScale scales the intermediate offscreen target for the pass containing this effect relative to the output target dimensions, in (0, 1]. Zero, negative, >1, NaN, or Inf default to 1 (full resolution). A stage scale change also implicitly begins a new pass.
+	ResolutionScale float32
 }
 
-// Chain is effects compiled into one program, which View, Over and OverScreen draw a frame or canvas through.
+type chainStage struct {
+	chain      *Chain
+	start, end int
+	scale      float32
+}
+
+// Chain is effects compiled into one fused program (when no pass barrier or downscale is requested) or into a sequence of offscreen-separated pass stages. View, Over and OverScreen draw single-pass chains directly, while Pipeline executes multi-pass chains via chained core.OffscreenCanvas passes.
 type Chain struct {
 	program  *core.ShaderProgram
 	source   string
@@ -44,6 +55,7 @@ type Chain struct {
 	uniforms []map[string]bool
 	texSlots []int
 	texCount int
+	stages   []chainStage
 }
 
 // The names an effect's source declares or reads that the chain gives meaning to.
@@ -106,10 +118,92 @@ var imageName imageNameMatcher
 // viewNames are the built-ins that describe the view, in points, rather than the frame: an effect works in the frame's pixels, which its Reference can draw.
 var viewNames = map[string]bool{"rectSize": true, "pixelScale": true}
 
+// sanitizeResolutionScale clamps s to (0, 1], defaulting 0, negative, >1, NaN, and Inf to 1.
+func sanitizeResolutionScale(s float32) float32 {
+	if !(s > 0) || math.IsInf(float64(s), 0) || s > 1 {
+		return 1
+	}
+	return s
+}
+
+// needsMultiPass reports whether effects request at least one pass barrier or sub-resolution stage.
+func needsMultiPass(effects []Effect) bool {
+	for i, e := range effects {
+		if i > 0 && e.Barrier {
+			return true
+		}
+		if sanitizeResolutionScale(e.ResolutionScale) < 1 {
+			return true
+		}
+	}
+	return false
+}
+
 // Compile compiles effects into a chain that draws them in order, the first over the frame and each next over the one before it. No effects make a chain that draws the frame as it is.
 //
-// Each effect's source is checked and compiled on its own first, so an error names the effect and gives the line and column in its source.
+// When no effect requests a Barrier or ResolutionScale < 1, Compile fuses all effects into a single zero-overhead Kage program. When a Barrier or ResolutionScale < 1 is set, Compile partitions effects into multi-pass stages whose intermediate targets can be rendered via Pipeline and simulated on the CPU via Chain.Reference.
+//
+// Each effect's source is checked and compiled on its own first, so an error names the effect and gives the line and column in its source. On builds without shader compilation (such as nsgo_noshader), Program() is nil while Reference and fallback drawing remain available.
 func Compile(effects ...Effect) (*Chain, error) {
+	if !needsMultiPass(effects) {
+		return compileFused(effects, 0)
+	}
+	type rangeSpec struct {
+		start, end int
+		scale      float32
+	}
+	var ranges []rangeSpec
+	curStart := 0
+	curScale := sanitizeResolutionScale(effects[0].ResolutionScale)
+	for i := 1; i < len(effects); i++ {
+		s := sanitizeResolutionScale(effects[i].ResolutionScale)
+		if effects[i].Barrier || s != curScale {
+			ranges = append(ranges, rangeSpec{start: curStart, end: i, scale: curScale})
+			curStart = i
+			curScale = s
+		}
+	}
+	ranges = append(ranges, rangeSpec{start: curStart, end: len(effects), scale: curScale})
+
+	c := &Chain{
+		effects:  slices.Clone(effects),
+		uniforms: make([]map[string]bool, len(effects)),
+		texSlots: make([]int, len(effects)),
+		stages:   make([]chainStage, 0, len(ranges)),
+	}
+	var combined strings.Builder
+	for stageIdx, r := range ranges {
+		sc, err := compileFused(effects[r.start:r.end], r.start)
+		if err != nil {
+			return nil, err
+		}
+		c.stages = append(c.stages, chainStage{
+			chain: sc,
+			start: r.start,
+			end:   r.end,
+			scale: r.scale,
+		})
+		for j := r.start; j < r.end; j++ {
+			c.uniforms[j] = sc.uniforms[j-r.start]
+			c.texSlots[j] = sc.texSlots[j-r.start]
+			if c.texSlots[j] > 0 {
+				c.texCount++
+			}
+		}
+		if stageIdx > 0 {
+			combined.WriteString("\n")
+		}
+		fmt.Fprintf(&combined, "// Pass %d (scale %.4f).\n%s", stageIdx, r.scale, sc.source)
+	}
+	c.source = combined.String()
+	if len(c.stages) == 1 {
+		c.program = c.stages[0].chain.program
+	}
+	return c, nil
+}
+
+// compileFused fuses effects into a single Kage program. indexBase offsets effect indices in error messages.
+func compileFused(effects []Effect, indexBase int) (*Chain, error) {
 	c := &Chain{
 		effects:  slices.Clone(effects),
 		uniforms: make([]map[string]bool, len(effects)),
@@ -118,15 +212,16 @@ func Compile(effects ...Effect) (*Chain, error) {
 	var fused strings.Builder
 	fused.WriteString("package main\n")
 	for i, e := range effects {
+		errIdx := indexBase + i
 		if math.IsNaN(e.MaxSampleOffset) || math.IsInf(e.MaxSampleOffset, 0) || e.MaxSampleOffset < 0 {
-			return nil, fmt.Errorf("postfx: %s: MaxSampleOffset must be finite and non-negative, got %v", e.label(i), e.MaxSampleOffset)
+			return nil, fmt.Errorf("postfx: %s: MaxSampleOffset must be finite and non-negative, got %v", e.label(errIdx), e.MaxSampleOffset)
 		}
 		if tmpl, params := lookupBuiltinTemplate(e.Source); tmpl != nil {
 			slot := 0
 			if tmpl.usesTexture {
 				c.texCount++
 				if c.texCount > maxEffectImages {
-					return nil, fmt.Errorf("postfx: %s: a chain reads at most %d effect textures besides the frame", e.label(i), maxEffectImages)
+					return nil, fmt.Errorf("postfx: %s: a chain reads at most %d effect textures besides the frame", e.label(errIdx), maxEffectImages)
 				}
 				slot = c.texCount
 				c.texSlots[i] = slot
@@ -137,13 +232,13 @@ func Compile(effects ...Effect) (*Chain, error) {
 		}
 		tmpl, err := parseEffect(e.Source)
 		if err != nil {
-			return nil, fmt.Errorf("postfx: %s: %w", e.label(i), err)
+			return nil, fmt.Errorf("postfx: %s: %w", e.label(errIdx), err)
 		}
 		slot := 0
 		if tmpl.usesTexture {
 			c.texCount++
 			if c.texCount > maxEffectImages {
-				return nil, fmt.Errorf("postfx: %s: a chain reads at most %d effect textures besides the frame", e.label(i), maxEffectImages)
+				return nil, fmt.Errorf("postfx: %s: a chain reads at most %d effect textures besides the frame", e.label(errIdx), maxEffectImages)
 			}
 			slot = c.texCount
 			c.texSlots[i] = slot
@@ -153,8 +248,8 @@ func Compile(effects ...Effect) (*Chain, error) {
 		if slot > 0 {
 			suffix = aloneWithTexture
 		}
-		if _, err := core.CompileShader(e.Source + suffix); err != nil {
-			return nil, fmt.Errorf("postfx: %s: %w", e.label(i), err)
+		if _, err := core.CompileShader(e.Source + suffix); err != nil && !errors.Is(err, errors.ErrUnsupported) {
+			return nil, fmt.Errorf("postfx: %s: %w", e.label(errIdx), err)
 		}
 		c.uniforms[i] = tmpl.uniformMap()
 		fmt.Fprintf(&fused, "\n// Effect %d.\n%s\n", i, tmpl.render(i, slot, nil))
@@ -168,7 +263,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 `, last)
 	c.source = fused.String()
 	p, err := core.CompileShader(c.source)
-	if err != nil {
+	if err != nil && !errors.Is(err, errors.ErrUnsupported) {
 		return nil, fmt.Errorf("postfx: chain: %w", err)
 	}
 	c.program = p
@@ -217,8 +312,73 @@ func (c *Chain) Len() int { return len(c.effects) }
 // Source returns the Kage program the chain's effects compile into, which is the same for the same effects.
 func (c *Chain) Source() string { return c.source }
 
-// Program returns the chain's compiled program, which reads the frame as image0, any textured effects' images as image1 through image3, and the effects' uniforms under the names Uniforms gives them.
+// Program returns the chain's compiled program, which reads the frame as image0, any textured effects' images as image1 through image3, and the effects' uniforms under the names Uniforms gives them. Returns nil for multi-pass chains (use PassProgram or Pipeline) and on builds without shader compilation (nsgo_noshader).
 func (c *Chain) Program() *core.ShaderProgram { return c.program }
+
+// MultiPass reports whether the chain was partitioned into multiple render passes or uses a sub-resolution intermediate target.
+func (c *Chain) MultiPass() bool { return c != nil && len(c.stages) > 0 }
+
+// PassCount returns the number of render passes in the chain (1 for a fused single-pass chain).
+func (c *Chain) PassCount() int {
+	if c == nil {
+		return 0
+	}
+	if len(c.stages) == 0 {
+		return 1
+	}
+	return len(c.stages)
+}
+
+// PassSource returns the compiled Kage source of pass i, or empty when i is out of range.
+func (c *Chain) PassSource(i int) string {
+	if c == nil || i < 0 {
+		return ""
+	}
+	if len(c.stages) == 0 {
+		if i == 0 {
+			return c.source
+		}
+		return ""
+	}
+	if i >= len(c.stages) {
+		return ""
+	}
+	return c.stages[i].chain.source
+}
+
+// PassProgram returns the compiled shader program of pass i, or nil when i is out of range or shaders are unavailable.
+func (c *Chain) PassProgram(i int) *core.ShaderProgram {
+	if c == nil || i < 0 {
+		return nil
+	}
+	if len(c.stages) == 0 {
+		if i == 0 {
+			return c.program
+		}
+		return nil
+	}
+	if i >= len(c.stages) {
+		return nil
+	}
+	return c.stages[i].chain.program
+}
+
+// PassScale returns the sanitized resolution scale of pass i in (0, 1], or 0 when i is out of range.
+func (c *Chain) PassScale(i int) float32 {
+	if c == nil || i < 0 {
+		return 0
+	}
+	if len(c.stages) == 0 {
+		if i == 0 {
+			return 1
+		}
+		return 0
+	}
+	if i >= len(c.stages) {
+		return 0
+	}
+	return c.stages[i].scale
+}
 
 // HasUniform reports whether effect i of the chain declares a uniform named name.
 func (c *Chain) HasUniform(i int, name string) bool {
@@ -318,6 +478,27 @@ func (c *Chain) MaxSampleOffset(perEffect []core.Uniforms) float64 {
 							off = rad
 						}
 					}
+				}
+			case gaussianBlurSource:
+				if rad := sanitizeOffset(Float(u, "Radius")); rad > off {
+					if rad > blurMaxRadius {
+						rad = blurMaxRadius
+					}
+					off = rad
+				}
+			case kawaseDownSource:
+				if ko := sanitizeOffset(Float(u, "Offset")); ko > off {
+					if ko > blurMaxRadius {
+						ko = blurMaxRadius
+					}
+					off = ko
+				}
+			case kawaseUpSource:
+				if ko := sanitizeOffset(Float(u, "Offset")) * 2; ko > off {
+					if ko > blurMaxRadius*2 {
+						ko = blurMaxRadius * 2
+					}
+					off = ko
 				}
 			}
 		}

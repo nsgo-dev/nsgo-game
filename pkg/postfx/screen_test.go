@@ -330,10 +330,12 @@ func phases(app *nsgotest.App, s *postfx.Shake) [4]float64 {
 
 func TestTheFlashAndShakeFadeOnTheFrameClock(t *testing.T) {
 	app, flash, shake := screen(t, 7, nil, nsgotest.ManualFrames())
-	sh := app.FindMounted("id:game").Shader
-	for _, n := range []core.AnimatedNode{flash.Amount(), shake.Amplitude()} {
-		if !slices.ContainsFunc(sh.Nodes, func(s nsgotest.ShaderNode) bool { return s.Node == n.AnimatedNodeID() }) {
-			t.Fatalf("no lane follows node %d: %v", n.AnimatedNodeID(), sh.Nodes)
+	if hasShaderCompiler {
+		sh := app.FindMounted("id:game").Shader
+		for _, n := range []core.AnimatedNode{flash.Amount(), shake.Amplitude()} {
+			if !slices.ContainsFunc(sh.Nodes, func(s nsgotest.ShaderNode) bool { return s.Node == n.AnimatedNodeID() }) {
+				t.Fatalf("no lane follows node %d: %v", n.AnimatedNodeID(), sh.Nodes)
+			}
 		}
 	}
 	if value(app, flash.Amount()) != 0 || value(app, shake.Amplitude()) != 0 {

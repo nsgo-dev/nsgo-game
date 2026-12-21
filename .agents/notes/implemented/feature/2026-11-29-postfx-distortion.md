@@ -17,4 +17,4 @@ PostFX now exposes a bounded, deterministic distortion-region collection in view
 
 ## Consequences
 
-`Distortion.Set` copies the regions and truncates them at the cap in insertion order, and `Regions` returns a copy, so neither side can change the other's slice. No effect in `postfx` reads the regions yet, so they distort nothing on their own until a renderer pass consumes them.
+`Distortion.Set` copies the regions and truncates them at the cap in insertion order, and `Regions` returns a copy, so neither side can change the other's slice. `DistortionEffect` now consumes these regions across all four `DistortKind` modes; see [postfx multipass pipeline](2026-12-21-postfx-multipass-pipeline.md).
