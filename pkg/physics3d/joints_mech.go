@@ -239,12 +239,15 @@ func (j *GearJoint) SolveVelocity(dt float32) {
 	invB := invTB.QuadForm(a2)
 	rSq := float32(r * r)
 	k := invA + float32(rSq*invB)
-	if k <= 1e-12 {
+	if !isFinite32(k) || k <= 1e-12 {
 		return
 	}
 	cDot := angA.Dot(a1) + float32(r*angB.Dot(a2))
+	if !isFinite32(cDot) {
+		return
+	}
 	dLambda := -cDot / k
-	if dLambda == 0 {
+	if !isFinite32(dLambda) || dLambda == 0 {
 		return
 	}
 	impA := a1.Scale(dLambda)
@@ -271,7 +274,7 @@ func (j *GearJoint) SolvePosition(dt float32) {
 		return
 	}
 	c := float32(j.AngleA()) + float32(j.Ratio*j.AngleB())
-	if abs32(c) <= 1e-5 {
+	if !isFinite32(c) || abs32(c) <= 1e-5 {
 		return
 	}
 	a1 := rotA.RotateVec(j.LocalAxisA.Norm())
@@ -281,10 +284,13 @@ func (j *GearJoint) SolvePosition(dt float32) {
 	invB := invTB.QuadForm(a2)
 	rSq := float32(r * r)
 	k := invA + float32(rSq*invB)
-	if k <= 1e-12 {
+	if !isFinite32(k) || k <= 1e-12 {
 		return
 	}
 	dLambda := -c * 0.8 / k
+	if !isFinite32(dLambda) {
+		return
+	}
 	if !invTA.IsZero() {
 		applyBodyPositionCorrection(j.BodyA, Vec3{}, invTA.MulVec(a1.Scale(dLambda)))
 	}
@@ -447,12 +453,15 @@ func (j *RackAndPinionJoint) SolveVelocity(dt float32) {
 	invA := invTA.QuadForm(a)
 	rSq := float32(r * r)
 	k := invMB + float32(rSq*invA)
-	if k <= 1e-12 {
+	if !isFinite32(k) || k <= 1e-12 {
 		return
 	}
 	cDot := velB.Dot(s) - float32(r*angA.Dot(a))
+	if !isFinite32(cDot) {
+		return
+	}
 	dLambda := -cDot / k
-	if dLambda == 0 {
+	if !isFinite32(dLambda) || dLambda == 0 {
 		return
 	}
 	impLinB := s.Scale(dLambda)
@@ -480,7 +489,7 @@ func (j *RackAndPinionJoint) SolvePosition(dt float32) {
 		return
 	}
 	c := j.RackTranslation() - float32(j.Ratio*j.PinionAngle())
-	if abs32(c) <= 1e-5 {
+	if !isFinite32(c) || abs32(c) <= 1e-5 {
 		return
 	}
 	a := rotA.RotateVec(j.LocalAxisA.Norm())
@@ -489,10 +498,13 @@ func (j *RackAndPinionJoint) SolvePosition(dt float32) {
 	invA := invTA.QuadForm(a)
 	rSq := float32(r * r)
 	k := invMB + float32(rSq*invA)
-	if k <= 1e-12 {
+	if !isFinite32(k) || k <= 1e-12 {
 		return
 	}
 	dLambda := -c * 0.8 / k
+	if !isFinite32(dLambda) {
+		return
+	}
 	if invMB > 0 {
 		applyBodyPositionCorrection(j.BodyB, s.Scale(float32(dLambda*invMB)), Vec3{})
 	}
@@ -688,7 +700,7 @@ func (j *PulleyJoint) Prepare(dt float32) {
 		return
 	}
 
-	if (j.LimitStiffness > 0 || j.LimitRestitution > 0) && dt > 0 {
+	if (hasSoftLimit(j.LimitStiffness) || (isFinite32(j.LimitRestitution) && j.LimitRestitution > 0)) && dt > 0 {
 		_, _, velA, angA, _, _ := bodyKinematics(j.BodyA)
 		_, _, velB, angB, _, _ := bodyKinematics(j.BodyB)
 		vA := velA.Add(angA.Cross(rA)).Dot(uA)
@@ -721,13 +733,19 @@ func (j *PulleyJoint) SolveVelocity(dt float32) {
 	kA := invMA + invTA.QuadForm(rA.Cross(uA))
 	kB := invMB + invTB.QuadForm(rB.Cross(uB))
 	k := kA + float32(rSq*kB)
-	if k <= 1e-12 {
+	if !isFinite32(k) || k <= 1e-12 {
 		return
 	}
 	vA := velA.Add(angA.Cross(rA)).Dot(uA)
 	vB := velB.Add(angB.Cross(rB)).Dot(uB)
 	vDot := vA + float32(r*vB)
+	if !isFinite32(vDot) {
+		return
+	}
 	dLambda := solveLimitDelta(vDot, k, j.limitImpulse, j.limitGamma, j.limitBias)
+	if !isFinite32(dLambda) {
+		return
+	}
 	newAcc := j.limitImpulse + dLambda
 	switch j.limitState {
 	case -1:
@@ -753,7 +771,7 @@ func (j *PulleyJoint) SolveVelocity(dt float32) {
 // SolvePosition corrects rope length drift when the pulley limit is rigid (LimitStiffness <= 0).
 func (j *PulleyJoint) SolvePosition(dt float32) {
 	_ = dt
-	if j.LimitStiffness > 0 || !j.validRuntime() {
+	if hasSoftLimit(j.LimitStiffness) || !j.validRuntime() {
 		return
 	}
 	_, _, _, _, invMA, invTA := bodyKinematics(j.BodyA)
@@ -782,10 +800,13 @@ func (j *PulleyJoint) SolvePosition(dt float32) {
 	kA := invMA + invTA.QuadForm(rA.Cross(uA))
 	kB := invMB + invTB.QuadForm(rB.Cross(uB))
 	k := kA + float32(rSq*kB)
-	if k <= 1e-12 {
+	if !isFinite32(k) || k <= 1e-12 {
 		return
 	}
 	dLambda := -err * 0.8 / k
+	if !isFinite32(dLambda) {
+		return
+	}
 	applySingleBodyAnchorPositionCorrection(j.BodyA, rA, uA.Scale(dLambda))
 	applySingleBodyAnchorPositionCorrection(j.BodyB, rB, uB.Scale(float32(dLambda*r)))
 }
@@ -837,6 +858,7 @@ type PathJoint struct {
 	jointReaction
 	pathInitialized bool
 	segCumLen       []float32
+	segTans         []Vec3
 	segUps          []Vec3
 	totalLen        float32
 	twistCorr       float32
@@ -1042,6 +1064,7 @@ func (j *PathJoint) rebuildPathCache() {
 	if numSegs <= 0 {
 		j.totalLen = 0
 		j.segCumLen = nil
+		j.segTans = nil
 		j.segUps = nil
 		return
 	}
@@ -1066,6 +1089,7 @@ func (j *PathJoint) rebuildPathCache() {
 	j.totalLen = float32(acc)
 	j.segCumLen = cum
 	if j.totalLen <= 1e-6 || firstTan.LenSq() == 0 {
+		j.segTans = nil
 		j.segUps = nil
 		return
 	}
@@ -1078,6 +1102,7 @@ func (j *PathJoint) rebuildPathCache() {
 			}
 		}
 	}
+	j.segTans = tans
 	ups := make([]Vec3, numSegs+1)
 	ups[0] = orthoUp3D(tans[0], Vec3{Y: 1})
 	for i := 1; i < numSegs; i++ {
@@ -1100,11 +1125,12 @@ func (j *PathJoint) ensurePathCache() bool {
 	if !j.validRuntime() {
 		return false
 	}
-	wantLen := j.numSegments() + 1
-	if len(j.segCumLen) != wantLen || len(j.segUps) != wantLen {
+	numSegs := j.numSegments()
+	wantLen := numSegs + 1
+	if len(j.segCumLen) != wantLen || len(j.segUps) != wantLen || len(j.segTans) != numSegs {
 		j.rebuildPathCache()
 	}
-	return j.totalLen > 1e-6 && len(j.segCumLen) == wantLen && len(j.segUps) == wantLen
+	return j.totalLen > 1e-6 && len(j.segCumLen) == wantLen && len(j.segUps) == wantLen && len(j.segTans) == numSegs
 }
 
 func (j *PathJoint) initPath() {
@@ -1114,22 +1140,36 @@ func (j *PathJoint) initPath() {
 	if j.pathInitialized {
 		return
 	}
-	_, _, s := j.projectAnchorLocal()
+	closestLocal, tanLocal, s := j.projectAnchorLocal()
 	j.pathParam = s
-	j.pathDistance = s
+	if j.Closed {
+		j.pathDistance = s
+	} else {
+		j.pathDistance = j.openPathCoord(s, closestLocal, tanLocal)
+	}
 	j.pathInitialized = true
 }
 
 func (j *PathJoint) wrapPathS(s float32) float32 {
-	if j.totalLen <= 0 {
+	if j.totalLen <= 0 || math.IsNaN(float64(s)) {
 		return 0
+	}
+	if math.IsInf(float64(s), 0) {
+		if j.Closed || s < 0 {
+			return 0
+		}
+		return j.totalLen
 	}
 	if j.Closed {
 		w := math.Mod(float64(s), float64(j.totalLen))
 		if w < 0 {
 			w += float64(j.totalLen)
 		}
-		return float32(w)
+		res := float32(w)
+		if !isFinite32(res) || res >= j.totalLen {
+			return 0
+		}
+		return res
 	}
 	return clamp32(s, 0, j.totalLen)
 }
@@ -1173,18 +1213,8 @@ func (j *PathJoint) evalLocalFrame(s float32) (pos, tan, up Vec3) {
 	var frac float32
 	if segLen > 1e-8 {
 		frac = clamp32((s-s0)/segLen, 0, 1)
-		tan = p1.Sub(p0).Scale(1 / segLen)
-	} else {
-		tan = Vec3{Z: -1}
-		for k := range numSegs {
-			q0 := j.Points[k]
-			q1 := j.Points[(k+1)%len(j.Points)]
-			if d := q1.Sub(q0); d.LenSq() > 1e-12 {
-				tan = d.Norm()
-				break
-			}
-		}
 	}
+	tan = j.segTans[lo]
 	pos = j.LocalAnchorA.Add(lerpVec3(p0, p1, frac))
 	up = j.segUps[lo]
 	if j.Closed && j.twistCorr != 0 {
@@ -1240,28 +1270,20 @@ func (j *PathJoint) projectAnchorLocal() (closestLocal, tanLocal Vec3, s float32
 	segLen := j.segCumLen[bestSeg+1] - j.segCumLen[bestSeg]
 	s = j.segCumLen[bestSeg] + float32(bestFrac*segLen)
 	closestLocal = j.LocalAnchorA.Add(bestPt)
-	segTan := func(idx int) Vec3 {
-		q0 := j.Points[idx]
-		q1 := j.Points[(idx+1)%len(j.Points)]
-		if d := q1.Sub(q0); d.LenSq() > 1e-12 {
-			return d.Norm()
-		}
-		return Vec3{}
-	}
-	tanLocal = segTan(bestSeg)
+	tanLocal = j.segTans[bestSeg]
 	// Blend adjacent segment tangents near a sharp interior vertex so a rider
 	// sliding into a corner can transition smoothly onto the next segment.
 	const cornerBlend = 1e-3
 	if bestFrac >= 1-cornerBlend && (bestSeg+1 < numSegs || j.Closed) {
 		nextSeg := (bestSeg + 1) % numSegs
-		if nextTan := segTan(nextSeg); nextTan.LenSq() > 0 {
+		if nextTan := j.segTans[nextSeg]; nextTan.LenSq() > 0 {
 			if blend := tanLocal.Add(nextTan); blend.LenSq() > 1e-10 {
 				tanLocal = blend.Norm()
 			}
 		}
 	} else if bestFrac <= cornerBlend && (bestSeg > 0 || j.Closed) {
 		prevSeg := (bestSeg - 1 + numSegs) % numSegs
-		if prevTan := segTan(prevSeg); prevTan.LenSq() > 0 {
+		if prevTan := j.segTans[prevSeg]; prevTan.LenSq() > 0 {
 			if blend := tanLocal.Add(prevTan); blend.LenSq() > 1e-10 {
 				tanLocal = blend.Norm()
 			}
@@ -1271,6 +1293,34 @@ func (j *PathJoint) projectAnchorLocal() (closestLocal, tanLocal Vec3, s float32
 		_, tanLocal, _ = j.evalLocalFrame(s)
 	}
 	return closestLocal, tanLocal, s
+}
+
+// openPathCoord extends the clamped open-path arc-length coordinate s with the
+// signed tangential overshoot past s = 0 or s = totalLen so open-path limits
+// (both rigid and soft) pull an overshot rider back onto the endpoints.
+func (j *PathJoint) openPathCoord(s float32, closestLocal, tanLocal Vec3) float32 {
+	if j.Closed {
+		return s
+	}
+	posA, rotA, _, _, _, _ := bodyKinematics(j.BodyA)
+	posB, rotB, _, _, _, _ := bodyKinematics(j.BodyB)
+	worldC := posA.Add(rotA.RotateVec(closestLocal))
+	worldB := posB.Add(rotB.RotateVec(j.LocalAnchorB))
+	worldTan := rotA.RotateVec(tanLocal).Norm()
+	if worldTan.LenSq() == 0 {
+		return s
+	}
+	along := worldB.Sub(worldC).Dot(worldTan)
+	if !isFinite32(along) {
+		return s
+	}
+	if s <= 1e-6 && along < 0 {
+		return along
+	}
+	if s >= j.totalLen-1e-6 && along > 0 {
+		return j.totalLen + along
+	}
+	return s
 }
 
 func (j *PathJoint) localRiderAxes() (forward, up, right Vec3) {
@@ -1306,16 +1356,18 @@ func (j *PathJoint) PathPosition() float32 {
 
 // Distance returns the current arc-length distance along the path. For closed
 // paths, Distance tracks unwrapped revolutions continuously across the seam.
+// For open paths, tangential overshoot past s = 0 or s = PathLength() is
+// reflected as values < 0 or > PathLength().
 func (j *PathJoint) Distance() float32 {
 	if !j.ensurePathCache() {
 		return 0
 	}
 	j.initPath()
-	_, _, s := j.projectAnchorLocal()
+	closestLocal, tanLocal, s := j.projectAnchorLocal()
 	if j.Closed {
 		return j.pathDistance + wrapLoopDelta(s-j.pathParam, j.totalLen)
 	}
-	return s
+	return j.openPathCoord(s, closestLocal, tanLocal)
 }
 
 // NormalizedPosition returns PathPosition() / PathLength() in [0, 1].
@@ -1384,16 +1436,16 @@ func (j *PathJoint) Prepare(dt float32) {
 	if j.Closed {
 		j.pathDistance += wrapLoopDelta(s-j.pathParam, j.totalLen)
 	} else {
-		j.pathDistance = s
+		j.pathDistance = j.openPathCoord(s, closestLocal, tanLocal)
 	}
 	j.pathParam = s
 
-	if j.MotorMaxForce > 0 && abs32(j.MotorTargetVel) > 1e-6 {
+	if isFinite32(j.MotorMaxForce) && j.MotorMaxForce > 0 && isFinite32(j.MotorTargetVel) && abs32(j.MotorTargetVel) > 1e-6 {
 		wakeIfDynamic(j.BodyA)
 		wakeIfDynamic(j.BodyB)
 	}
 
-	if (j.DriveStiffness > 0 || j.DriveDamping > 0) && dt > 0 {
+	if ((isFinite32(j.DriveStiffness) && j.DriveStiffness > 0) || (isFinite32(j.DriveDamping) && j.DriveDamping > 0)) && isFinite32(j.DriveTargetPos) && dt > 0 {
 		var err float32
 		if j.Closed && !j.EnableLimits {
 			err = wrapLoopDelta(j.pathParam-j.wrapPathS(j.DriveTargetPos), j.totalLen)
@@ -1424,7 +1476,7 @@ func (j *PathJoint) Prepare(dt float32) {
 			j.limitState = 1
 			err = coord - hi
 		}
-		if j.limitState != 0 && (j.LimitStiffness > 0 || j.LimitRestitution > 0) && dt > 0 {
+		if j.limitState != 0 && (hasSoftLimit(j.LimitStiffness) || (isFinite32(j.LimitRestitution) && j.LimitRestitution > 0)) && dt > 0 {
 			posA, rotA, velA, angA, _, _ := bodyKinematics(j.BodyA)
 			_, rotB, velB, angB, _, _ := bodyKinematics(j.BodyB)
 			worldTan := rotA.RotateVec(tanLocal).Norm()
@@ -1506,7 +1558,7 @@ func (j *PathJoint) SolveVelocity(dt float32) {
 	wTan := float32(invMSum+invTA.QuadForm(rAxt)) + invTB.QuadForm(rBxt)
 
 	// 2. Tangential velocity motor.
-	if j.MotorMaxForce > 0 && dt > 0 && wTan > 1e-12 {
+	if isFinite32(j.MotorMaxForce) && j.MotorMaxForce > 0 && isFinite32(j.MotorTargetVel) && dt > 0 && wTan > 1e-12 {
 		_, _, velA, angA, _, _ := bodyKinematics(j.BodyA)
 		_, _, velB, angB, _, _ := bodyKinematics(j.BodyB)
 		vTan := velB.Add(angB.Cross(rB)).Sub(velA.Add(angA.Cross(rA))).Dot(worldTan)
@@ -1514,8 +1566,8 @@ func (j *PathJoint) SolveVelocity(dt float32) {
 		maxImp := j.MotorMaxForce * dt
 		newAcc := clamp32(j.motorImpulse+dLambda, -maxImp, maxImp)
 		applied := newAcc - j.motorImpulse
-		j.motorImpulse = newAcc
-		if applied != 0 {
+		if isFinite32(applied) && applied != 0 {
+			j.motorImpulse = newAcc
 			imp := worldTan.Scale(applied)
 			applyAnchorImpulse(j.BodyA, j.BodyB, rA, rB, imp)
 			j.addLinearImpulse(imp)
@@ -1529,13 +1581,13 @@ func (j *PathJoint) SolveVelocity(dt float32) {
 		vTan := velB.Add(angB.Cross(rB)).Sub(velA.Add(angA.Cross(rA))).Dot(worldTan)
 		dLambda := -(float32(vTan+j.driveBias) + float32(j.driveGamma*j.driveImpulse)) / (wTan + j.driveGamma)
 		newAcc := j.driveImpulse + dLambda
-		if j.DriveMaxForce > 0 {
+		if isFinite32(j.DriveMaxForce) && j.DriveMaxForce > 0 {
 			maxImp := j.DriveMaxForce * dt
 			newAcc = clamp32(newAcc, -maxImp, maxImp)
 		}
 		applied := newAcc - j.driveImpulse
-		j.driveImpulse = newAcc
-		if applied != 0 {
+		if isFinite32(applied) && applied != 0 {
+			j.driveImpulse = newAcc
 			imp := worldTan.Scale(applied)
 			applyAnchorImpulse(j.BodyA, j.BodyB, rA, rB, imp)
 			j.addLinearImpulse(imp)
@@ -1576,23 +1628,56 @@ func (j *PathJoint) SolveVelocity(dt float32) {
 	_, _, velB, angB, _, _ := bodyKinematics(j.BodyB)
 	vTan := velB.Add(angB.Cross(rB)).Sub(velA.Add(angA.Cross(rA))).Dot(worldTan)
 
-	ds := min(float32(0.01), j.totalLen*0.01)
-	if ds < 1e-5 {
-		ds = 1e-5
+	// Step in the actual direction of travel over the step displacement so
+	// curvature feedforward matches DeltaTheta / dt on smooth curves and never
+	// spikes across sharp polyline corners or fires backward when vTan < 0.
+	hasStep := false
+	var sNext, actualDs float32
+	if dt > 0 && isFinite32(vTan) && abs32(vTan) > 1e-6 {
+		stepDs := float32(vTan * dt)
+		if j.Closed {
+			maxStep := float32(j.totalLen * 0.25)
+			stepDs = clamp32(stepDs, -maxStep, maxStep)
+			if abs32(stepDs) > 1e-7 {
+				sNext = j.wrapPathS(curS + stepDs)
+				actualDs = stepDs
+				hasStep = true
+			}
+		} else {
+			sNext = clamp32(curS+stepDs, 0, j.totalLen)
+			actualDs = sNext - curS
+			if abs32(actualDs) > 1e-7 {
+				hasStep = true
+			}
+		}
 	}
-	sNext := curS + ds
-	signDs := float32(1)
-	if !j.Closed && sNext > j.totalLen {
-		sNext = curS - ds
-		signDs = -1
-	}
+	// Cap sharp-corner feedforward angle per step by both a maximum smooth
+	// curvature (10 rad/m) and a per-step ceiling (0.5 rad) so polyline corners
+	// transition cleanly without injecting impulse spikes.
+	const maxFeedforwardRadPerStep = 0.5
+	const maxFeedforwardCurvature = 10.0
 
 	switch j.RotationMode {
 	case PathRotationTangent:
 		t1, t2 := orthonormalBasis(worldTan)
-		_, tanNextL, _ := j.evalLocalFrame(sNext)
-		tanNext := rotA.RotateVec(tanNextL).Norm()
-		omegaCurve := worldTan.Cross(tanNext).Scale(signDs * vTan / ds)
+		var omegaCurve Vec3
+		if hasStep {
+			_, tan0L, _ := j.evalLocalFrame(curS)
+			_, tan1L, _ := j.evalLocalFrame(sNext)
+			tan0 := rotA.RotateVec(tan0L).Norm()
+			tan1 := rotA.RotateVec(tan1L).Norm()
+			cross := tan0.Cross(tan1)
+			sinA := cross.Len()
+			if sinA > 1e-7 {
+				cosA := clamp32(tan0.Dot(tan1), -1, 1)
+				dTheta := float32(detmath.Atan2(float64(sinA), float64(cosA)))
+				maxStepAngle := min(float32(maxFeedforwardRadPerStep), float32(maxFeedforwardCurvature*abs32(actualDs)))
+				if dTheta > maxStepAngle {
+					dTheta = maxStepAngle
+				}
+				omegaCurve = cross.Scale((dTheta / dt) / sinA)
+			}
+		}
 		invT := invTA.Add(invTB)
 		if invT.IsZero() {
 			return
@@ -1611,23 +1696,39 @@ func (j *PathJoint) SolveVelocity(dt float32) {
 		l1 := (float32(k22*r1) - float32(k12*r2)) * invDet
 		l2 := (float32(k11*r2) - float32(k12*r1)) * invDet
 		imp := t1.Scale(l1).Add(t2.Scale(l2))
-		applyAngularImpulsePair(j.BodyA, j.BodyB, imp)
-		j.addAngularImpulse(imp)
+		if isFiniteVec(imp) {
+			applyAngularImpulsePair(j.BodyA, j.BodyB, imp)
+			j.addAngularImpulse(imp)
+		}
 
 	case PathRotationFull:
-		_, _, q0 := j.pathWorldFrame(curS, rotA)
-		_, _, q1 := j.pathWorldFrame(sNext, rotA)
-		dq := q1.Mul(q0.Conjugate()).Norm()
-		axis, dTheta := dq.ToAxisAngle()
-		omegaCurve := axis.Scale(signDs * dTheta * vTan / ds)
+		var omegaCurve Vec3
+		if hasStep {
+			_, _, q0 := j.pathWorldFrame(curS, rotA)
+			_, _, q1 := j.pathWorldFrame(sNext, rotA)
+			dq := q1.Mul(q0.Conjugate()).Norm()
+			if dq.W < 0 {
+				dq = Quat{X: -dq.X, Y: -dq.Y, Z: -dq.Z, W: -dq.W}
+			}
+			axis, dTheta := dq.ToAxisAngle()
+			if dTheta > 1e-7 && axis.LenSq() > 0 {
+				maxStepAngle := min(float32(maxFeedforwardRadPerStep), float32(maxFeedforwardCurvature*abs32(actualDs)))
+				if dTheta > maxStepAngle {
+					dTheta = maxStepAngle
+				}
+				omegaCurve = axis.Scale(dTheta / dt)
+			}
+		}
 		invT := invTA.Add(invTB)
 		if invT.IsZero() {
 			return
 		}
 		wRel := angB.Sub(angA).Sub(omegaCurve)
 		imp := invT.Solve(wRel.Neg())
-		applyAngularImpulsePair(j.BodyA, j.BodyB, imp)
-		j.addAngularImpulse(imp)
+		if isFiniteVec(imp) {
+			applyAngularImpulsePair(j.BodyA, j.BodyB, imp)
+			j.addAngularImpulse(imp)
+		}
 	}
 }
 
@@ -1666,8 +1767,8 @@ func (j *PathJoint) SolvePosition(dt float32) {
 		applyAnchorPositionCorrection(j.BodyA, j.BodyB, rA, rB, p)
 	}
 
-	// Rigid arc-length limit correction (skipped when LimitStiffness > 0).
-	if j.LimitStiffness <= 0 {
+	// Rigid arc-length limit correction (skipped when soft limits are enabled).
+	if !hasSoftLimit(j.LimitStiffness) {
 		if hasLim, lo, hi := j.effectiveLimits(); hasLim {
 			dist := j.Distance()
 			var targetS float32

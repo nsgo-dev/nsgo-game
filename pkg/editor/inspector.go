@@ -3980,6 +3980,14 @@ func registeredFieldControlFor(
 			},
 			Style: core.Style{FontSize: 12},
 		}
+	case sceneformat.FieldVec3List:
+		return core.Text{
+			TestID: testID,
+			ContentFunc: func() string {
+				return formatVec3ListSummary(get())
+			},
+			Style: core.Style{FontSize: 12},
+		}
 	case sceneformat.FieldVec3:
 		numInput := func(suffix, fieldLabel string, idx int) core.Node {
 			return ui.NumberInput{
@@ -4050,6 +4058,18 @@ func formatColliderShapesSummary(v any) string {
 		kinds[i], _ = s["shape"].(string)
 	}
 	return strings.Join(kinds, ", ")
+}
+
+// formatVec3ListSummary summarizes a 3D point list field such as joint3d.pathPoints as "N points" or "none".
+func formatVec3ListSummary(v any) string {
+	pts, err := sceneformat.ParseVec3List(v)
+	if err != nil || len(pts) == 0 {
+		return "none"
+	}
+	if len(pts) == 1 {
+		return "1 point"
+	}
+	return fmt.Sprintf("%d points", len(pts))
 }
 
 func formatJointAxesSummary(v any) string {

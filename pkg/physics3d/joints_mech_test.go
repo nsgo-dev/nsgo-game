@@ -1061,3 +1061,677 @@ func TestNewJointsDrivesSoftLimitsSnapshotRestoreChecksum(t *testing.T) {
 		}
 	}
 }
+
+func TestGearAndRackMultiRevolutionUnwrapAndMidSpinRestore(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("GearMultiRevolution", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		w.SolverIterations = 12
+		a := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{X: -1}, 1.0))
+		b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{X: 1}, 1.0))
+		hA := physics3d.NewHingeJoint(nil, a, physics3d.Vec3{X: -1}, physics3d.Vec3{}, physics3d.Vec3{Z: 1})
+		hA.MotorTargetVel = 12.0
+		hA.MotorMaxTorque = 20.0
+		w.AddJoint(hA)
+		w.AddJoint(physics3d.NewHingeJoint(nil, b, physics3d.Vec3{X: 1}, physics3d.Vec3{}, physics3d.Vec3{Z: 1}))
+		gear, err := physics3d.NewGearJoint(a, b, physics3d.Vec3{Z: 1}, physics3d.Vec3{Z: 1}, 2.0)
+		if err != nil {
+			t.Fatalf("NewGearJoint: %v", err)
+		}
+		w.AddJoint(gear)
+
+		// Spin ~2 seconds (~24 rad > 3.8 full turns on A, ~12 rad on B), snapshot mid-spin, restore, continue.
+		for range 120 {
+			w.Step(dt)
+		}
+		if gear.AngleA() < 3*2*math.Pi*0.85 {
+			t.Fatalf("expected > 3 turns on gear A, got AngleA=%v rad", gear.AngleA())
+		}
+		if math.Abs(float64(gear.PhaseError())) > 0.05 {
+			t.Fatalf("gear multi-turn phase error = %v, want <= 0.05", gear.PhaseError())
+		}
+		snap := w.Save()
+		midChecksum := w.Checksum()
+		for range 60 {
+			w.Step(dt)
+		}
+		finalChecksum := w.Checksum()
+		if gear.AngleA() < 3*2*math.Pi*1.2 {
+			t.Fatalf("expected continued unwrapped spin > 3.6 turns, got %v rad", gear.AngleA())
+		}
+
+		fresh := physics3d.NewWorld()
+		if err := fresh.Restore(snap); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		if fresh.Checksum() != midChecksum {
+			t.Fatalf("mid checksum mismatch: %#x != %#x", fresh.Checksum(), midChecksum)
+		}
+		for range 60 {
+			fresh.Step(dt)
+		}
+		if fresh.Checksum() != finalChecksum {
+			t.Fatalf("post-restore multi-turn checksum mismatch: %#x != %#x", fresh.Checksum(), finalChecksum)
+		}
+	})
+
+	t.Run("RackAndPinionMultiRevolution", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		w.SolverIterations = 12
+		pinion := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{Y: 1}, 1.0))
+		rack := w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.4, Y: 0.2, Z: 0.2}}), physics3d.Vec3{}, 1.0))
+		hP := physics3d.NewHingeJoint(nil, pinion, physics3d.Vec3{Y: 1}, physics3d.Vec3{}, physics3d.Vec3{Z: 1})
+		hP.MotorTargetVel = 12.0
+		hP.MotorMaxTorque = 25.0
+		w.AddJoint(hP)
+		w.AddJoint(physics3d.NewSliderJoint(nil, rack, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 1}))
+		rp, err := physics3d.NewRackAndPinionJoint(pinion, rack, physics3d.Vec3{Z: 1}, physics3d.Vec3{X: 1}, 0.25)
+		if err != nil {
+			t.Fatalf("NewRackAndPinionJoint: %v", err)
+		}
+		w.AddJoint(rp)
+
+		for range 120 {
+			w.Step(dt)
+		}
+		if rp.PinionAngle() < 3*2*math.Pi*0.85 {
+			t.Fatalf("expected > 3 turns on pinion, got PinionAngle=%v rad", rp.PinionAngle())
+		}
+		if math.Abs(float64(rp.PhaseError())) > 0.05 {
+			t.Fatalf("rack-and-pinion multi-turn phase error = %v, want <= 0.05", rp.PhaseError())
+		}
+		snap := w.Save()
+		for range 45 {
+			w.Step(dt)
+		}
+		wantChecksum := w.Checksum()
+
+		fresh := physics3d.NewWorld()
+		if err := fresh.Restore(snap); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		for range 45 {
+			fresh.Step(dt)
+		}
+		if fresh.Checksum() != wantChecksum {
+			t.Fatalf("rack-and-pinion post-restore checksum mismatch: %#x != %#x", fresh.Checksum(), wantChecksum)
+		}
+	})
+}
+
+func TestPathJointCornerReverseOvershootDuplicatesAndNonFiniteQueries(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("CornerAndReverseAngularStability", func(t *testing.T) {
+		for _, mode := range []physics3d.PathRotationMode{physics3d.PathRotationTangent, physics3d.PathRotationFull} {
+			for _, speed := range []float32{3.0, -3.0} {
+				w := physics3d.NewWorld()
+				w.Gravity = physics3d.Vec3{}
+				w.SolverIterations = 10
+				start := physics3d.Vec3{X: 2.5, Y: 0, Z: 0}
+				if speed < 0 {
+					start = physics3d.Vec3{X: 3.0, Y: 0, Z: 0.5}
+				}
+				rider := w.AddBody(physics3d.NewDynamicBody(
+					physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.2, Z: 0.3}}),
+					start,
+					1.0,
+				))
+				pts := []physics3d.Vec3{{X: 0}, {X: 3}, {X: 3, Z: 3}}
+				pj, err := physics3d.NewPathJoint(nil, rider, physics3d.Vec3{}, pts, false)
+				if err != nil {
+					t.Fatalf("NewPathJoint: %v", err)
+				}
+				pj.RotationMode = mode
+				pj.MotorTargetVel = speed
+				pj.MotorMaxForce = 30.0
+				w.AddJoint(pj)
+
+				var maxAngSpeed float32
+				for range 60 {
+					w.Step(dt)
+					if !isFiniteVec(rider.Pos) || !isFiniteVec(rider.AngVel) || !isFiniteQuat(rider.Rot) {
+						t.Fatalf("mode=%d speed=%v: non-finite state", mode, speed)
+					}
+					if sp := rider.AngVel.Len(); sp > maxAngSpeed {
+						maxAngSpeed = sp
+					}
+				}
+				// Previously spiked to ~942 rad/s at sharp 90-deg corners; capped cleanly now.
+				if maxAngSpeed > 40.0 {
+					t.Fatalf("mode=%d speed=%v: angular speed spike = %v rad/s, want <= 40", mode, speed, maxAngSpeed)
+				}
+			}
+		}
+
+		// Verify moving backward away from a 90-deg corner on a straight segment induces zero corner kick.
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		rider := w.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.2, Z: 0.3}}),
+			physics3d.Vec3{X: 2.995, Y: 0, Z: 0},
+			1.0,
+		))
+		rider.Rot = physics3d.QuatFromTo(physics3d.Vec3{Z: -1}, physics3d.Vec3{X: 1})
+		rider.Vel = physics3d.Vec3{X: -2.0}
+		pj, err := physics3d.NewPathJoint(nil, rider, physics3d.Vec3{}, []physics3d.Vec3{{X: 0}, {X: 3}, {X: 3, Z: 3}}, false)
+		if err != nil {
+			t.Fatalf("NewPathJoint: %v", err)
+		}
+		pj.RotationMode = physics3d.PathRotationTangent
+		w.AddJoint(pj)
+		w.Step(dt)
+		if rider.AngVel.Len() > 1.0 {
+			t.Fatalf("reverse travel away from corner got spurious AngVel=%v", rider.AngVel)
+		}
+	})
+
+	t.Run("OpenPathEndpointOvershootRigidAndSoft", func(t *testing.T) {
+		for _, stiffness := range []float32{0, 60.0} {
+			for _, startX := range []float32{-0.8, 3.8} {
+				w := physics3d.NewWorld()
+				w.Gravity = physics3d.Vec3{}
+				w.SolverIterations = 10
+				rider := w.AddBody(physics3d.NewDynamicBody(
+					physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}),
+					physics3d.Vec3{X: startX},
+					1.0,
+				))
+				pj, err := physics3d.NewPathJoint(nil, rider, physics3d.Vec3{}, []physics3d.Vec3{{X: 0}, {X: 3}}, false)
+				if err != nil {
+					t.Fatalf("NewPathJoint: %v", err)
+				}
+				pj.LimitStiffness = stiffness
+				if stiffness > 0 {
+					pj.LimitDamping = 10.0
+				}
+				w.AddJoint(pj)
+
+				// Before stepping, Distance reports signed overshoot (< 0 or > 3).
+				if startX < 0 && pj.Distance() >= -0.5 {
+					t.Fatalf("stiffness=%v startX=%v: expected negative Distance, got %v", stiffness, startX, pj.Distance())
+				}
+				if startX > 3 && pj.Distance() <= 3.5 {
+					t.Fatalf("stiffness=%v startX=%v: expected Distance > 3.5, got %v", stiffness, startX, pj.Distance())
+				}
+
+				// Step 1: soft spring must accelerate an overshot rider inward toward [0, 3].
+				w.Step(dt)
+				if stiffness > 0 {
+					if startX < 0 && rider.Vel.X <= 0 {
+						t.Fatalf("stiffness=%v startX=%v: soft limit did not accelerate inward (+X), Vel.X=%v", stiffness, startX, rider.Vel.X)
+					}
+					if startX > 3 && rider.Vel.X >= 0 {
+						t.Fatalf("stiffness=%v startX=%v: soft limit did not accelerate inward (-X), Vel.X=%v", stiffness, startX, rider.Vel.X)
+					}
+				}
+				for range 59 {
+					w.Step(dt)
+				}
+				if stiffness == 0 {
+					wantX := float32(0)
+					if startX > 3 {
+						wantX = 3
+					}
+					if math.Abs(float64(rider.Pos.X-wantX)) > 0.08 {
+						t.Fatalf("rigid startX=%v: rider stranded at X=%v, want near %v", startX, rider.Pos.X, wantX)
+					}
+				} else {
+					if rider.Pos.X < -0.05 || rider.Pos.X > 3.05 {
+						t.Fatalf("soft startX=%v: rider remained outside [0, 3] at X=%v", startX, rider.Pos.X)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("DuplicateTrailingPointsAndNonFiniteQueries", func(t *testing.T) {
+		rider := physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 3, Z: 3}, 1.0)
+		pts := []physics3d.Vec3{{X: 0}, {X: 3}, {X: 3, Z: 3}, {X: 3, Z: 3}}
+		pj, err := physics3d.NewPathJoint(nil, &rider, physics3d.Vec3{}, pts, false)
+		if err != nil {
+			t.Fatalf("NewPathJoint: %v", err)
+		}
+		// At the duplicate trailing vertex (s = PathLength), tangent must match the preceding segment (+Z), not segment 0 (+X).
+		endTan := pj.TangentAtDistance(pj.PathLength())
+		if endTan.Dot(physics3d.Vec3{Z: 1}) < 0.99 {
+			t.Fatalf("duplicate trailing point tangent = %v, want (0,0,1)", endTan)
+		}
+
+		// Open-path non-finite and out-of-range queries.
+		nan32 := float32(math.NaN())
+		posInf := float32(math.Inf(1))
+		negInf := float32(math.Inf(-1))
+		for _, s := range []float32{-10, pj.PathLength() + 10, nan32, posInf, negInf} {
+			p := pj.PointAtDistance(s)
+			tan := pj.TangentAtDistance(s)
+			if !isFiniteVec(p) || !isFiniteVec(tan) || tan.LenSq() < 0.5 {
+				t.Fatalf("open query s=%v produced invalid point=%v tan=%v", s, p, tan)
+			}
+		}
+		if p := pj.PointAtDistance(negInf); p.Sub(physics3d.Vec3{X: 0}).Len() > 1e-4 {
+			t.Fatalf("open PointAtDistance(-Inf) = %v, want start (0,0,0)", p)
+		}
+		if p := pj.PointAtDistance(posInf); p.Sub(physics3d.Vec3{X: 3, Z: 3}).Len() > 1e-4 {
+			t.Fatalf("open PointAtDistance(+Inf) = %v, want end (3,0,3)", p)
+		}
+
+		// Closed-path non-finite and out-of-range queries.
+		closedPts := []physics3d.Vec3{{X: 0}, {X: 2}, {X: 2, Z: 2}, {X: 0, Z: 2}}
+		cpj, err := physics3d.NewPathJoint(nil, &rider, physics3d.Vec3{}, closedPts, true)
+		if err != nil {
+			t.Fatalf("NewPathJoint closed: %v", err)
+		}
+		for _, s := range []float32{-5, cpj.PathLength() + 5, nan32, posInf, negInf} {
+			p := cpj.PointAtDistance(s)
+			tan := cpj.TangentAtDistance(s)
+			if !isFiniteVec(p) || !isFiniteVec(tan) || tan.LenSq() < 0.5 {
+				t.Fatalf("closed query s=%v produced invalid point=%v tan=%v", s, p, tan)
+			}
+		}
+	})
+}
+
+func TestPulleyZeroLengthSheaveAndMinLengthLimits(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("ZeroLengthAnchorToSheave", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		a := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 0, Y: 5}, 1.0))
+		b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 2, Y: 5}, 1.0))
+		// Anchors coincide with sheaves (lenA = 0, lenB = 0).
+		pj, err := physics3d.NewPulleyJoint(a, b, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 0, Y: 5}, physics3d.Vec3{X: 2, Y: 5}, 1.0, 1.0, 4.0)
+		if err != nil {
+			t.Fatalf("NewPulleyJoint: %v", err)
+		}
+		w.AddJoint(pj)
+		for range 10 {
+			w.Step(dt)
+		}
+		if !isFiniteVec(a.Pos) || !isFiniteVec(a.Vel) || !isFiniteVec(b.Pos) || !isFiniteVec(b.Vel) {
+			t.Fatalf("zero-length sheave produced non-finite kinematics: a=(%v,%v) b=(%v,%v)", a.Pos, a.Vel, b.Pos, b.Vel)
+		}
+	})
+
+	t.Run("MinLengthBounceAndSoftLimit", func(t *testing.T) {
+		runBounce := func(rest float32) float32 {
+			w := physics3d.NewWorld()
+			w.Gravity = physics3d.Vec3{}
+			a := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 0, Y: 2.0}, 1.0))
+			b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 2, Y: 2.0}, 1.0))
+			// Initial length = 2 + 2 = 4.0, MinLength = 4.0; drive bodies upward toward sheaves so length decreases.
+			pj, err := physics3d.NewPulleyJoint(a, b, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 0, Y: 4.0}, physics3d.Vec3{X: 2, Y: 4.0}, 1.0, 4.0, 8.0)
+			if err != nil {
+				t.Fatalf("NewPulleyJoint: %v", err)
+			}
+			pj.LimitRestitution = rest
+			w.AddJoint(pj)
+			a.Vel = physics3d.Vec3{Y: 3.0}
+			b.Vel = physics3d.Vec3{Y: 2.0}
+			w.Step(dt)
+			// Outward rope rate Ldot = -vA.Y - vB.Y; rebound pushes bodies downward so Ldot > 0.
+			return -a.Vel.Y - b.Vel.Y
+		}
+		hardLDot := runBounce(0)
+		bouncyLDot := runBounce(0.85)
+		if bouncyLDot < 3.5 || bouncyLDot <= hardLDot+3.0 {
+			t.Fatalf("pulley MinLength bounce failed: hardLDot=%v bouncyLDot=%v", hardLDot, bouncyLDot)
+		}
+
+		// Soft MinLength limit compresses below MinLength and springs back.
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		a := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 0, Y: 2.0}, 1.0))
+		b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 2, Y: 2.0}, 1.0))
+		pj, err := physics3d.NewPulleyJoint(a, b, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 0, Y: 4.0}, physics3d.Vec3{X: 2, Y: 4.0}, 1.0, 4.0, 8.0)
+		if err != nil {
+			t.Fatalf("NewPulleyJoint: %v", err)
+		}
+		pj.LimitStiffness = 40.0
+		pj.LimitDamping = 4.0
+		w.AddJoint(pj)
+		a.Vel = physics3d.Vec3{Y: 4.0}
+		minSeen := float32(100)
+		for range 30 {
+			w.Step(dt)
+			if cur := pj.CurrentLength(); cur < minSeen {
+				minSeen = cur
+			}
+		}
+		if minSeen >= 3.85 {
+			t.Fatalf("pulley soft MinLength did not compress below 4.0: minSeen=%v", minSeen)
+		}
+		for range 90 {
+			w.Step(dt)
+		}
+		if cur := pj.CurrentLength(); cur < 3.9 {
+			t.Fatalf("pulley soft MinLength did not rebound toward 4.0: cur=%v", cur)
+		}
+	})
+}
+
+func TestSwingTwistEdgeCasesSoftSwingAndLockedAxis(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("HighStiffnessStability", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		w.SolverIterations = 10
+		b := w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.4, Z: 0.2}}), physics3d.Vec3{}, 1.0))
+		st := physics3d.NewSwingTwistJoint(nil, b, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 1})
+		target := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 0.8)
+		st.DriveTargetRot = target
+		st.DriveStiffness = 1e5
+		st.DriveDamping = 500.0
+		w.AddJoint(st)
+
+		for range 60 {
+			w.Step(dt)
+			if !isFiniteQuat(b.Rot) || !isFiniteVec(b.AngVel) {
+				t.Fatalf("high-stiffness drive produced non-finite state: rot=%v angVel=%v", b.Rot, b.AngVel)
+			}
+		}
+		errQ := target.Mul(b.Rot.Conjugate()).Norm()
+		if errQ.W < 0 {
+			errQ = physics3d.Quat{X: -errQ.X, Y: -errQ.Y, Z: -errQ.Z, W: -errQ.W}
+		}
+		_, angErr := errQ.ToAxisAngle()
+		if angErr > 0.05 {
+			t.Fatalf("high-stiffness drive did not converge: angErr=%v rad", angErr)
+		}
+	})
+
+	t.Run("ZeroUnnormalizedAndNaNParams", func(t *testing.T) {
+		nan32 := float32(math.NaN())
+		posInf := float32(math.Inf(1))
+		cases := []struct {
+			name string
+			cfg  func(*physics3d.SwingTwistJoint)
+		}{
+			{"zero_DriveTargetRot", func(st *physics3d.SwingTwistJoint) {
+				st.DriveTargetRot = physics3d.Quat{}
+				st.DriveStiffness = 20
+				st.DriveDamping = 3
+			}},
+			{"unnormalized_DriveTargetRot", func(st *physics3d.SwingTwistJoint) {
+				st.DriveTargetRot = physics3d.Quat{X: 0, Y: 3, Z: 0, W: 4}
+				st.DriveStiffness = 20
+				st.DriveDamping = 3
+			}},
+			{"nan_DriveTargetRot", func(st *physics3d.SwingTwistJoint) {
+				st.DriveTargetRot = physics3d.Quat{X: nan32, W: 1}
+				st.DriveStiffness = 20
+				st.DriveDamping = 3
+			}},
+			{"nan_MotorTargetVel_and_inf_LimitStiffness", func(st *physics3d.SwingTwistJoint) {
+				st.MotorTargetVel = physics3d.Vec3{X: nan32}
+				st.MotorMaxTorque = 10
+				st.EnableSwingLimits = true
+				st.SwingMin1, st.SwingMax1 = -0.3, 0.3
+				st.SwingMin2, st.SwingMax2 = -0.3, 0.3
+				st.LimitStiffness = posInf
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				w := physics3d.NewWorld()
+				w.Gravity = physics3d.Vec3{}
+				b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{}, 1.0))
+				b.Rot = physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 0.5)
+				st := physics3d.NewSwingTwistJoint(nil, b, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 1})
+				tc.cfg(st)
+				w.AddJoint(st)
+				for range 15 {
+					w.Step(dt)
+					if !isFiniteQuat(b.Rot) || !isFiniteVec(b.AngVel) || !isFiniteVec(b.Pos) {
+						t.Fatalf("non-finite kinematics for %s: rot=%v angVel=%v", tc.name, b.Rot, b.AngVel)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("SoftAndBouncySwingConeAndLockedAxis", func(t *testing.T) {
+		// Bouncy swing cone limit rebounds faster than rigid zero-restitution limit.
+		runSwingBounce := func(rest float32) float32 {
+			w := physics3d.NewWorld()
+			w.Gravity = physics3d.Vec3{}
+			b := w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.3, Z: 0.2}}), physics3d.Vec3{}, 1.0))
+			st := physics3d.NewSwingTwistJoint(nil, b, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 1})
+			st.EnableSwingLimits = true
+			st.SwingMin1, st.SwingMax1 = -0.4, 0.4
+			st.SwingMin2, st.SwingMax2 = -0.4, 0.4
+			st.LimitRestitution = rest
+			w.AddJoint(st)
+			b.Rot = physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 0.4)
+			b.AngVel = physics3d.Vec3{Y: 5.0}
+			w.Step(dt)
+			return b.AngVel.Y
+		}
+		hardW := runSwingBounce(0)
+		bouncyW := runSwingBounce(0.85)
+		if bouncyW > -2.5 || bouncyW >= hardW-2.0 {
+			t.Fatalf("SwingTwist bouncy swing cone failed: hardW=%v bouncyW=%v", hardW, bouncyW)
+		}
+
+		// Soft swing cone deforms past SwingMax2 while keeping locked axis 1 (SwingMin1==SwingMax1==0) rigidly corrected.
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		w.SolverIterations = 10
+		b := w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.3, Z: 0.2}}), physics3d.Vec3{}, 1.0))
+		st := physics3d.NewSwingTwistJoint(nil, b, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 1})
+		st.TwistAxisB = physics3d.Vec3{X: 1}
+		st.PlaneAxisA = physics3d.Vec3{Y: 1}
+		st.PlaneAxisB = physics3d.Vec3{Y: 1}
+		st.EnableSwingLimits = true
+		st.SwingMin1, st.SwingMax1 = 0, 0 // locked swing1 around +Y
+		st.SwingMin2, st.SwingMax2 = -0.3, 0.3
+		st.LimitStiffness = 20.0
+		st.LimitDamping = 2.0
+		w.AddJoint(st)
+		// Start with both locked-axis drift (s1=0.25 around +Y) and velocity into soft axis 2 (+Z).
+		b.Rot = physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 0.25)
+		b.AngVel = physics3d.Vec3{Z: 5.0}
+		var peakS2 float32
+		for range 30 {
+			w.Step(dt)
+			_, s2 := st.SwingAngles()
+			if s2 > peakS2 {
+				peakS2 = s2
+			}
+		}
+		s1End, _ := st.SwingAngles()
+		if peakS2 <= 0.38 {
+			t.Fatalf("soft swing cone did not deform past 0.3: peakS2=%v", peakS2)
+		}
+		if math.Abs(float64(s1End)) > 0.03 {
+			t.Fatalf("locked swing axis 1 was not rigidly corrected when LimitStiffness > 0: s1End=%v", s1End)
+		}
+	})
+}
+
+func TestNewJointsSleepWakingAndMotorSleepPrevention(t *testing.T) {
+	const dt = time.Second / 60
+
+	// 1. Waking one body in a sleeping pair wakes the partner across Gear, RackAndPinion, Pulley, and Path joints.
+	t.Run("IslandWaking", func(t *testing.T) {
+		checkWake := func(name string, setup func(*physics3d.World) (a, b *physics3d.Body)) {
+			t.Run(name, func(t *testing.T) {
+				w := physics3d.NewWorld()
+				w.Gravity = physics3d.Vec3{}
+				a, b := setup(w)
+				for range 45 {
+					w.Step(dt)
+				}
+				if !a.Sleeping || !b.Sleeping {
+					t.Fatalf("%s: bodies did not sleep before disturbance (a=%v, b=%v)", name, a.Sleeping, b.Sleeping)
+				}
+				a.Wake()
+				a.AngVel = physics3d.Vec3{Z: 2.0}
+				a.Vel = physics3d.Vec3{X: 1.0}
+				w.Step(dt)
+				if b.Sleeping {
+					t.Fatalf("%s: waking body A did not wake sleeping partner B", name)
+				}
+			})
+		}
+
+		checkWake("GearJoint", func(w *physics3d.World) (*physics3d.Body, *physics3d.Body) {
+			a := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{X: -1}, 1.0))
+			b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{X: 1}, 1.0))
+			j, _ := physics3d.NewGearJoint(a, b, physics3d.Vec3{Z: 1}, physics3d.Vec3{Z: 1}, 1.0)
+			w.AddJoint(j)
+			return a, b
+		})
+		checkWake("RackAndPinionJoint", func(w *physics3d.World) (*physics3d.Body, *physics3d.Body) {
+			a := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{Y: 1}, 1.0))
+			b := w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.3, Y: 0.2, Z: 0.2}}), physics3d.Vec3{}, 1.0))
+			j, _ := physics3d.NewRackAndPinionJoint(a, b, physics3d.Vec3{Z: 1}, physics3d.Vec3{X: 1}, 0.5)
+			w.AddJoint(j)
+			return a, b
+		})
+		checkWake("PulleyJoint", func(w *physics3d.World) (*physics3d.Body, *physics3d.Body) {
+			a := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 0, Y: 2}, 1.0))
+			b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 2, Y: 2}, 1.0))
+			j, _ := physics3d.NewPulleyJoint(a, b, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 0, Y: 4}, physics3d.Vec3{X: 2, Y: 4}, 1.0, 2.0, 6.0)
+			w.AddJoint(j)
+			return a, b
+		})
+		checkWake("PathJoint", func(w *physics3d.World) (*physics3d.Body, *physics3d.Body) {
+			a := w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.3, Y: 0.3, Z: 0.3}}), physics3d.Vec3{}, 1.0))
+			b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 1}, 1.0))
+			j, _ := physics3d.NewPathJoint(a, b, physics3d.Vec3{}, []physics3d.Vec3{{X: 0}, {X: 3}}, false)
+			w.AddJoint(j)
+			return a, b
+		})
+	})
+
+	// 2. Active motors on SwingTwistJoint and PathJoint prevent sleeping even when stalled at a limit.
+	t.Run("MotorPreventsSleep", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+
+		stBody := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{}, 1.0))
+		st := physics3d.NewSwingTwistJoint(nil, stBody, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 1})
+		st.EnableTwistLimits = true
+		st.MinTwist, st.MaxTwist = 0, 0
+		st.MotorTargetVel = physics3d.Vec3{X: 2.0}
+		st.MotorMaxTorque = 10.0
+		w.AddJoint(st)
+
+		pBody := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{X: 5}, 1.0))
+		pj, err := physics3d.NewPathJoint(nil, pBody, physics3d.Vec3{}, []physics3d.Vec3{{X: 3}, {X: 5}}, false)
+		if err != nil {
+			t.Fatalf("NewPathJoint: %v", err)
+		}
+		pj.MotorTargetVel = 2.0
+		pj.MotorMaxForce = 10.0
+		w.AddJoint(pj)
+
+		// Step well past DefaultTimeToSleep (0.4s = 24 steps).
+		for range 60 {
+			w.Step(dt)
+		}
+		if stBody.Sleeping {
+			t.Fatal("SwingTwistJoint with active motor fell asleep while stalled against limit")
+		}
+		if pBody.Sleeping {
+			t.Fatal("PathJoint with active motor fell asleep while stalled against endpoint")
+		}
+	})
+}
+
+func TestWorldRestoreRejectsCorruptedJointSnapshotsAndLoadsV5(t *testing.T) {
+	const dt = time.Second / 60
+
+	w := physics3d.NewWorld()
+	a := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{X: -1, Y: 2}, 1.0))
+	b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{X: 1, Y: 2}, 1.0))
+	gear, err := physics3d.NewGearJoint(a, b, physics3d.Vec3{Z: 1}, physics3d.Vec3{Z: 1}, 2.0)
+	if err != nil {
+		t.Fatalf("NewGearJoint: %v", err)
+	}
+	w.AddJoint(gear)
+	w.Step(dt)
+	goodSnap := w.Save()
+	beforeChecksum := w.Checksum()
+
+	nan32 := float32(math.NaN())
+	corruptCases := []struct {
+		name   string
+		mutate func(*physics3d.WorldSnapshot)
+	}{
+		{"gear_zero_ratio", func(s *physics3d.WorldSnapshot) { s.Joints[0].Ratio = 0 }},
+		{"gear_zero_axis", func(s *physics3d.WorldSnapshot) { s.Joints[0].LocalAxisA = physics3d.Vec3{} }},
+		{"gear_nan_angle", func(s *physics3d.WorldSnapshot) { s.Joints[0].AngleA = nan32 }},
+		{"rack_zero_ratio", func(s *physics3d.WorldSnapshot) {
+			s.Joints[0].Kind = "rackandpinion"
+			s.Joints[0].Ratio = nan32
+		}},
+		{"pulley_min_gt_max", func(s *physics3d.WorldSnapshot) {
+			s.Joints[0].Kind = "pulley"
+			s.Joints[0].Ratio = 1
+			s.Joints[0].MinLength = 5
+			s.Joints[0].MaxLength = 2
+		}},
+		{"path_too_few_points", func(s *physics3d.WorldSnapshot) {
+			s.Joints[0].Kind = "path"
+			s.Joints[0].PathPoints = []physics3d.Vec3{{X: 0}}
+		}},
+		{"path_zero_length", func(s *physics3d.WorldSnapshot) {
+			s.Joints[0].Kind = "path"
+			s.Joints[0].PathPoints = []physics3d.Vec3{{X: 1}, {X: 1}}
+		}},
+		{"path_bad_rotation_mode", func(s *physics3d.WorldSnapshot) {
+			s.Joints[0].Kind = "path"
+			s.Joints[0].PathPoints = []physics3d.Vec3{{X: 0}, {X: 2}}
+			s.Joints[0].RotationMode = physics3d.PathRotationMode(99)
+		}},
+		{"path_nan_distance", func(s *physics3d.WorldSnapshot) {
+			s.Joints[0].Kind = "path"
+			s.Joints[0].PathPoints = []physics3d.Vec3{{X: 0}, {X: 2}}
+			s.Joints[0].PathDistance = nan32
+		}},
+		{"limit_restitution_out_of_range", func(s *physics3d.WorldSnapshot) {
+			s.Joints[0].LimitRestitution = 1.5
+		}},
+		{"limit_stiffness_negative", func(s *physics3d.WorldSnapshot) {
+			s.Joints[0].LimitStiffness = -5
+		}},
+	}
+
+	for _, tc := range corruptCases {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := goodSnap
+			bad.Joints = append([]physics3d.JointSnapshot(nil), goodSnap.Joints...)
+			tc.mutate(&bad)
+			if err := w.Restore(bad); err == nil {
+				t.Fatalf("Restore accepted corrupted snapshot %s", tc.name)
+			}
+			// World state must remain completely untouched after failed Restore.
+			if w.Checksum() != beforeChecksum {
+				t.Fatalf("failed Restore mutated world checksum: got %#x, want %#x", w.Checksum(), beforeChecksum)
+			}
+		})
+	}
+
+	// Legacy v5 snapshot (with older joint types and zeroed v6 fields) restores cleanly.
+	v5World := physics3d.NewWorld()
+	b0 := v5World.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{Y: 2}, 1.0))
+	v5World.AddJoint(physics3d.NewHingeJoint(nil, b0, physics3d.Vec3{Y: 3}, physics3d.Vec3{Y: 1}, physics3d.Vec3{Z: 1}))
+	v5World.AddJoint(physics3d.NewSwingTwistJoint(nil, b0, physics3d.Vec3{Y: 3}, physics3d.Vec3{Y: 1}, physics3d.Vec3{Y: -1}))
+	v5World.Step(dt)
+	v5Snap := v5World.Save()
+	v5Snap.Version = 5
+	fresh := physics3d.NewWorld()
+	if err := fresh.Restore(v5Snap); err != nil {
+		t.Fatalf("Restore(v5): %v", err)
+	}
+	if fresh.Checksum() != v5World.Checksum() {
+		t.Fatalf("v5 restored checksum mismatch: %#x != %#x", fresh.Checksum(), v5World.Checksum())
+	}
+}

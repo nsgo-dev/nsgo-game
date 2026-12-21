@@ -151,22 +151,34 @@ func (r *jointReaction) evalBreak(j Joint3D, breakForce, breakTorque float32) (J
 	}, true
 }
 
+// hasSoftLimit reports whether stiffness enables an implicit spring limit.
+func hasSoftLimit(stiffness float32) bool {
+	return isFinite32(stiffness) && stiffness > 0
+}
+
 // softSpringParams computes implicit Euler ERP/CFM (gamma, bias) parameters for
 // a 1D spring-damper with stiffness k >= 0, damping c >= 0, position error err,
 // and step duration dt > 0.
 func softSpringParams(stiffness, damping, err, dt float32) (gamma, bias float32, active bool) {
-	if dt <= 0 {
+	if !isFinite32(dt) || dt <= 0 || !isFinite32(stiffness) || !isFinite32(damping) || !isFinite32(err) {
 		return 0, 0, false
 	}
 	k := max(stiffness, 0)
 	c := max(damping, 0)
 	denom := c + float32(dt*k)
-	if denom <= 1e-8 {
+	if !isFinite32(denom) || denom <= 1e-8 {
 		return 0, 0, false
 	}
-	gamma = 1 / (dt * denom)
+	dtDenom := dt * denom
+	if !isFinite32(dtDenom) || dtDenom <= 0 {
+		return 0, 0, false
+	}
+	gamma = 1 / dtDenom
 	beta := (dt * k) / denom
 	bias = beta * err / dt
+	if !isFinite32(gamma) || !isFinite32(bias) {
+		return 0, 0, false
+	}
 	return gamma, bias, true
 }
 
@@ -179,16 +191,16 @@ const limitRestitutionThreshold = 0.2
 // velocity bias for an active 1D joint limit.
 // limitState: -1 = lower limit (err <= 0, impulse >= 0), +1 = upper limit (err >= 0, impulse <= 0), 2 = locked (bilateral).
 func prepareLimitDynamics(limitState int, err, vRel, restitution, stiffness, damping, dt float32) (gamma, bias float32, wake bool) {
-	if limitState == 0 || dt <= 0 {
+	if limitState == 0 || !isFinite32(dt) || dt <= 0 || !isFinite32(err) || !isFinite32(vRel) {
 		return 0, 0, false
 	}
-	if stiffness > 0 {
+	if hasSoftLimit(stiffness) {
 		if g, b, ok := softSpringParams(stiffness, damping, err, dt); ok {
 			return g, b, abs32(err) > 1e-4
 		}
 		return 0, 0, false
 	}
-	if restitution > 0 && limitState != 2 {
+	if isFinite32(restitution) && restitution > 0 && limitState != 2 {
 		r := clamp32(restitution, 0, 1)
 		if limitState < 0 && vRel < -limitRestitutionThreshold {
 			return 0, float32(r * vRel), false
@@ -887,7 +899,7 @@ func (j *BallJoint) Prepare(dt float32) {
 	j.limitGamma = 0
 	j.limitBias = 0
 
-	if j.ConeLimit <= 0 || (j.LimitStiffness <= 0 && j.LimitRestitution <= 0) || dt <= 0 {
+	if j.ConeLimit <= 0 || (!hasSoftLimit(j.LimitStiffness) && !(isFinite32(j.LimitRestitution) && j.LimitRestitution > 0)) || dt <= 0 {
 		return
 	}
 	_, rotA, _, angA, _, invTA := bodyKinematics(j.BodyA)
@@ -900,7 +912,7 @@ func (j *BallJoint) Prepare(dt float32) {
 	wB := rotB.RotateVec(axB)
 	dot := clamp32(wA.Dot(wB), -1, 1)
 	theta := float32(detmath.Acos(float64(dot)))
-	if j.LimitStiffness > 0 {
+	if hasSoftLimit(j.LimitStiffness) {
 		if theta <= j.ConeLimit {
 			return
 		}
@@ -977,7 +989,7 @@ func (j *BallJoint) SolvePosition(dt float32) {
 	_ = dt
 	solvePointAnchorPosition(j.BodyA, j.BodyB, j.LocalAnchorA, j.LocalAnchorB, 0.8)
 
-	if j.ConeLimit <= 0 || j.LimitStiffness > 0 {
+	if j.ConeLimit <= 0 || hasSoftLimit(j.LimitStiffness) {
 		return
 	}
 	_, rotA, _, _, _, invTA := bodyKinematics(j.BodyA)
@@ -1316,7 +1328,7 @@ func (j *HingeJoint) SolvePosition(dt float32) {
 	}
 
 	// 2. Clamp hinge angle within [MinAngle, MaxAngle] when rigid.
-	if j.EnableLimits && j.MinAngle <= j.MaxAngle && j.LimitStiffness <= 0 {
+	if j.EnableLimits && j.MinAngle <= j.MaxAngle && !hasSoftLimit(j.LimitStiffness) {
 		ang := j.Angle()
 		_, rotA, _, _, _, _ = bodyKinematics(j.BodyA)
 		a1 = rotA.RotateVec(axA)
@@ -1614,7 +1626,7 @@ func (j *SliderJoint) SolvePosition(dt float32) {
 		applyAnchorPositionCorrection(j.BodyA, j.BodyB, rA, rB, p)
 	}
 
-	if j.EnableLimits && j.MinTranslation <= j.MaxTranslation && j.LimitStiffness <= 0 && invMSum > 0 {
+	if j.EnableLimits && j.MinTranslation <= j.MaxTranslation && !hasSoftLimit(j.LimitStiffness) && invMSum > 0 {
 		tr := j.Translation()
 		var err float32
 		if tr < j.MinTranslation-1e-5 {

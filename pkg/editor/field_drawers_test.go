@@ -120,7 +120,7 @@ func TestRegisterPluginFieldDrawerValidation(t *testing.T) {
 	}
 
 	// Valid registration succeeds and refuses a second plugin colliding on the same drawer name.
-	kinds := []sceneformat.FieldKind{sceneformat.FieldInt}
+	kinds := []sceneformat.FieldKind{sceneformat.FieldInt, sceneformat.FieldVec3List}
 	if err := ed.RegisterPlugin(editor.Plugin{
 		Name: "a", API: gameplugin.APIVersion,
 		FieldDrawers: []editor.FieldDrawer{{Name: "a.b.c", Kinds: kinds, View: noopView}},

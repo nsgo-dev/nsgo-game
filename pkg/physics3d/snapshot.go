@@ -1471,6 +1471,168 @@ func (w *World) Save() WorldSnapshot {
 // pointers whose values still match snap, and World callbacks stay valid across
 // rollback restores. Shared materials snapshotted in snap.Materials also remain
 // shared when restoring into a fresh World.
+func validateJointSnapshot(where string, js JointSnapshot) error {
+	switch js.Kind {
+	case "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof", "gear", "rackandpinion", "pulley", "path":
+	default:
+		return fmt.Errorf("physics3d: %s has unknown kind %q", where, js.Kind)
+	}
+	if err := validateLimitSettings(js.LimitRestitution, js.LimitStiffness, js.LimitDamping); err != nil {
+		return fmt.Errorf("physics3d: %s: %w", where, err)
+	}
+	if !isFinite32(js.BreakForce) || !isFinite32(js.BreakTorque) {
+		return fmt.Errorf("physics3d: %s has non-finite break threshold", where)
+	}
+	switch js.Kind {
+	case "ball", "hinge", "slider":
+		if !isFinite32(js.LimitGamma) || !isFinite32(js.LimitBias) {
+			return fmt.Errorf("physics3d: %s has non-finite limit solver state", where)
+		}
+	case "swingtwist":
+		if !isFiniteVec(js.MotorTargetVelVec) || !isFinite32(js.MotorMaxTorque) || js.MotorMaxTorque < 0 {
+			return fmt.Errorf("physics3d: %s has invalid swingtwist motor parameters", where)
+		}
+		if !isFiniteQuat(js.DriveTargetRot) ||
+			!isFinite32(js.DriveStiffness) || js.DriveStiffness < 0 ||
+			!isFinite32(js.DriveDamping) || js.DriveDamping < 0 ||
+			!isFinite32(js.DriveMaxTorque) || js.DriveMaxTorque < 0 {
+			return fmt.Errorf("physics3d: %s has invalid swingtwist drive parameters", where)
+		}
+		if !isFinite32(js.SwingLimitGamma) || !isFinite32(js.SwingLimitBias) ||
+			!isFinite32(js.TwistLimitGamma) || !isFinite32(js.TwistLimitBias) ||
+			!isFinite32(js.DriveGamma) || !isFiniteVec(js.DriveBiasVec) ||
+			!isFiniteVec(js.MotorImpulseVec) || !isFiniteVec(js.DriveImpulseVec) {
+			return fmt.Errorf("physics3d: %s has non-finite swingtwist solver state", where)
+		}
+	case "sixdof":
+		for k := range 3 {
+			if err := validateLimitSettings(js.Linear[k].LimitRestitution, js.Linear[k].LimitStiffness, js.Linear[k].LimitDamping); err != nil {
+				return fmt.Errorf("physics3d: %s linear[%d]: %w", where, k, err)
+			}
+			if err := validateLimitSettings(js.Angular[k].LimitRestitution, js.Angular[k].LimitStiffness, js.Angular[k].LimitDamping); err != nil {
+				return fmt.Errorf("physics3d: %s angular[%d]: %w", where, k, err)
+			}
+			if !isFinite32(js.LinState[k].LimitGamma) || !isFinite32(js.LinState[k].LimitBias) ||
+				!isFinite32(js.AngState[k].LimitGamma) || !isFinite32(js.AngState[k].LimitBias) {
+				return fmt.Errorf("physics3d: %s axis[%d] has non-finite limit solver state", where, k)
+			}
+		}
+	case "gear":
+		if js.BodyAID == 0 || js.BodyBID == 0 || js.BodyAID == js.BodyBID {
+			return fmt.Errorf("physics3d: %s gear requires distinct non-zero body IDs", where)
+		}
+		if err := validateNonZeroAxis("localAxisA", js.LocalAxisA); err != nil {
+			return fmt.Errorf("physics3d: %s: %w", where, err)
+		}
+		if err := validateNonZeroAxis("localAxisB", js.LocalAxisB); err != nil {
+			return fmt.Errorf("physics3d: %s: %w", where, err)
+		}
+		if !isFinite32(js.Ratio) || abs32(js.Ratio) <= 1e-8 {
+			return fmt.Errorf("physics3d: %s gear ratio must be finite and non-zero, got %v", where, js.Ratio)
+		}
+		if !isFinite32(js.AngleA) || !isFinite32(js.AngleB) {
+			return fmt.Errorf("physics3d: %s gear has non-finite angle state", where)
+		}
+		if js.RefInitialized && (!isFiniteVec(js.RefPerpA) || !isFiniteVec(js.RefWorldPerpA) || !isFiniteVec(js.RefPerpB) || !isFiniteVec(js.RefWorldPerpB)) {
+			return fmt.Errorf("physics3d: %s gear has non-finite reference frame", where)
+		}
+	case "rackandpinion":
+		if js.BodyAID == 0 || js.BodyBID == 0 || js.BodyAID == js.BodyBID {
+			return fmt.Errorf("physics3d: %s rackandpinion requires distinct non-zero body IDs", where)
+		}
+		if err := validateNonZeroAxis("localAxisA", js.LocalAxisA); err != nil {
+			return fmt.Errorf("physics3d: %s: %w", where, err)
+		}
+		if err := validateNonZeroAxis("localAxisB", js.LocalAxisB); err != nil {
+			return fmt.Errorf("physics3d: %s: %w", where, err)
+		}
+		if !isFinite32(js.Ratio) || abs32(js.Ratio) <= 1e-8 {
+			return fmt.Errorf("physics3d: %s rackandpinion ratio must be finite and non-zero, got %v", where, js.Ratio)
+		}
+		if !isFinite32(js.AngleA) {
+			return fmt.Errorf("physics3d: %s rackandpinion has non-finite angleA", where)
+		}
+		if js.RefInitialized && (!isFiniteVec(js.RefPerpA) || !isFiniteVec(js.RefWorldPerpA) || !isFiniteVec(js.RefPosB)) {
+			return fmt.Errorf("physics3d: %s rackandpinion has non-finite reference state", where)
+		}
+	case "pulley":
+		if js.BodyAID == 0 || js.BodyBID == 0 || js.BodyAID == js.BodyBID {
+			return fmt.Errorf("physics3d: %s pulley requires distinct non-zero body IDs", where)
+		}
+		if !isFiniteVec(js.LocalAnchorA) || !isFiniteVec(js.LocalAnchorB) || !isFiniteVec(js.WorldAnchorA) || !isFiniteVec(js.WorldAnchorB) {
+			return fmt.Errorf("physics3d: %s pulley has non-finite anchors", where)
+		}
+		if !isFinite32(js.Ratio) || js.Ratio <= 1e-8 {
+			return fmt.Errorf("physics3d: %s pulley ratio must be finite and positive, got %v", where, js.Ratio)
+		}
+		if !isFinite32(js.MinLength) || js.MinLength < 0 {
+			return fmt.Errorf("physics3d: %s pulley minLength must be finite and >= 0, got %v", where, js.MinLength)
+		}
+		if !isFinite32(js.MaxLength) || js.MaxLength <= 0 || js.MaxLength < js.MinLength {
+			return fmt.Errorf("physics3d: %s pulley maxLength (%v) must be finite, > 0, and >= minLength (%v)", where, js.MaxLength, js.MinLength)
+		}
+		if !isFinite32(js.LimitImpulse) || !isFinite32(js.LimitGamma) || !isFinite32(js.LimitBias) ||
+			js.LimitState < -1 || js.LimitState > 2 {
+			return fmt.Errorf("physics3d: %s pulley has invalid limit solver state", where)
+		}
+	case "path":
+		if js.BodyBID == 0 || js.BodyAID == js.BodyBID {
+			return fmt.Errorf("physics3d: %s path requires non-zero bodyB distinct from bodyA", where)
+		}
+		if !isFiniteVec(js.LocalAnchorA) || !isFiniteVec(js.LocalAnchorB) || !isFiniteVec(js.LocalForwardB) || !isFiniteVec(js.LocalUpB) {
+			return fmt.Errorf("physics3d: %s path has non-finite anchors or rider axes", where)
+		}
+		if len(js.PathPoints) < 2 {
+			return fmt.Errorf("physics3d: %s path requires at least 2 points, got %d", where, len(js.PathPoints))
+		}
+		numSegs := len(js.PathPoints) - 1
+		if js.PathClosed {
+			numSegs = len(js.PathPoints)
+		}
+		var totalLen float64
+		for pi, pt := range js.PathPoints {
+			if !isFiniteVec(pt) {
+				return fmt.Errorf("physics3d: %s pathPoints[%d] must be finite", where, pi)
+			}
+		}
+		for si := range numSegs {
+			p0 := js.PathPoints[si]
+			p1 := js.PathPoints[(si+1)%len(js.PathPoints)]
+			totalLen += float64(p1.Sub(p0).Len())
+		}
+		if totalLen <= 1e-6 {
+			return fmt.Errorf("physics3d: %s path total length must be positive", where)
+		}
+		if js.RotationMode < PathRotationFree || js.RotationMode > PathRotationFull {
+			return fmt.Errorf("physics3d: %s path has invalid rotationMode %d", where, js.RotationMode)
+		}
+		if js.RotationMode == PathRotationFull && js.LocalForwardB.LenSq() > 1e-12 && js.LocalUpB.LenSq() > 1e-12 {
+			if js.LocalForwardB.Norm().Cross(js.LocalUpB.Norm()).LenSq() <= 1e-8 {
+				return fmt.Errorf("physics3d: %s path localForwardB and localUpB must not be parallel for PathRotationFull", where)
+			}
+		}
+		if !isFinite32(js.MinDistance) || !isFinite32(js.MaxDistance) {
+			return fmt.Errorf("physics3d: %s path has non-finite distance limits", where)
+		}
+		if js.EnableLimits && js.MinDistance > js.MaxDistance {
+			return fmt.Errorf("physics3d: %s path minDistance (%v) > maxDistance (%v)", where, js.MinDistance, js.MaxDistance)
+		}
+		if !isFinite32(js.MotorTargetVel) || !isFinite32(js.MotorMaxForce) || js.MotorMaxForce < 0 ||
+			!isFinite32(js.DriveTargetPos) || !isFinite32(js.DriveStiffness) || js.DriveStiffness < 0 ||
+			!isFinite32(js.DriveDamping) || js.DriveDamping < 0 || !isFinite32(js.DriveMaxForce) || js.DriveMaxForce < 0 {
+			return fmt.Errorf("physics3d: %s path has invalid motor/drive parameters", where)
+		}
+		if !isFinite32(js.PathParam) || !isFinite32(js.PathDistance) ||
+			!isFinite32(js.MotorImpulse) || !isFinite32(js.DriveImpulse) ||
+			!isFinite32(js.DriveGamma) || !isFinite32(js.DriveBias) ||
+			!isFinite32(js.LimitImpulse) || !isFinite32(js.LimitGamma) || !isFinite32(js.LimitBias) ||
+			js.LimitState < -1 || js.LimitState > 2 {
+			return fmt.Errorf("physics3d: %s path has invalid solver state", where)
+		}
+	}
+	return nil
+}
+
 func (w *World) Restore(snap WorldSnapshot) error {
 	if w == nil {
 		return errors.New("physics3d: cannot restore nil World")
@@ -1484,18 +1646,14 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		}
 	}
 	for i, js := range snap.Joints {
-		switch js.Kind {
-		case "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof", "gear", "rackandpinion", "pulley", "path":
-		default:
-			return fmt.Errorf("physics3d: joints[%d] has unknown kind %q", i, js.Kind)
+		if err := validateJointSnapshot(fmt.Sprintf("joints[%d]", i), js); err != nil {
+			return err
 		}
 	}
 	for i, ev := range snap.JointBreakEvents {
 		if ev.Joint != nil {
-			switch ev.Joint.Kind {
-			case "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof", "gear", "rackandpinion", "pulley", "path":
-			default:
-				return fmt.Errorf("physics3d: jointBreakEvents[%d] has unknown joint kind %q", i, ev.Joint.Kind)
+			if err := validateJointSnapshot(fmt.Sprintf("jointBreakEvents[%d]", i), *ev.Joint); err != nil {
+				return err
 			}
 		}
 	}
