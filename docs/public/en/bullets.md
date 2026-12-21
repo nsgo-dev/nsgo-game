@@ -66,19 +66,55 @@ Angles are in degrees clockwise from +X on the screen, speeds in points a second
 | `frame` | Atlas frame each bullet draws; empty spawns bullets that move and collide but draw nothing |
 | `count` | Bullets each shot fires, 1 to `MaxCount` (4096) |
 | `speed`, `speedJitter` | Starting speed, varied by a random amount in `[-speedJitter, speedJitter)`, never below 0 |
+| `speedCurve` | Multipliers of `speed` by bullet index, repeating when shorter than `count`: bullet `i` of a shot starts at `speed × speedCurve[i % len]` before jitter, so 40 bullets with 8 multipliers make a five-petalled flower |
 | `angle`, `angleJitter` | Direction of a shot's first bullet (for `aimed`, the turn from the target's direction), varied per bullet by `[-angleJitter, angleJitter)` |
 | `spread` | Arc an `aimed` burst covers from its first bullet to its last; `aimed` only, above 0 when `count` is above 1 |
 | `spin` | Degrees each shot turns more than the one before; a `spiral` needs one other than 0 |
+| `sweep`, `sweepPeriod` | Swings the shots back and forth: a shot fired `t` after the first turns by `sweep × sin(2π t / sweepPeriod)` on top of `angle` and `spin`; set both or neither |
 | `shots`, `delay`, `interval` | Number of shots (0 fires until stopped), time before the first, time between shots (at least `1ms`, or 0 when `shots` is 1) |
 | `lifetime` | How long each bullet lives; 0 keeps it until it leaves the field's bounds |
 | `accel`, `turn` | Speed change in points a second each second (a bullet slowed to 0 stops), and path curve in degrees a second |
 | `radius` | Hit radius, also used to tell when a bullet has left the bounds |
 | `faceHeading` | Turns the sprite to the direction the bullet moves |
 | `z` | Sprite order in the field's batch |
+| `then` | Splits each bullet into another pattern of the file; see [Splitting bullets](#splitting-bullets) |
 
 - `ring` spaces `count` bullets evenly around a full turn, the first at `angle`, turned by `spin` more each shot.
 - `spiral` is a ring with a `spin`: with a short `interval`, each of its `count` bullets traces an arm.
 - `aimed` spreads `count` bullets evenly across `spread`, centered on the direction from the emitter to its target and turned by `angle` and `spin`. With an odd `count` and no `angle` or `spin`, the middle bullet flies straight at the target; a single bullet flies at the target turned by `angle`.
+
+## Splitting bullets
+
+`then` turns each bullet into the start of another pattern, such as a shell that bursts into a ring:
+
+```yaml
+version: 1
+patterns:
+  - name: shell
+    kind: aimed
+    frame: dart
+    count: 1
+    speed: 160
+    shots: 3
+    interval: 500ms
+    lifetime: 900ms
+    radius: 4
+    then:
+      pattern: burst
+  - name: burst
+    kind: ring
+    frame: orb
+    count: 12
+    speed: 90
+    shots: 2
+    interval: 100ms
+    lifetime: 3s
+    radius: 2
+```
+
+- The bullet splits when it has lived `then.after`, or its `lifetime` when `after` is 0, which must not be longer than a set `lifetime`. A bullet removed earlier, by leaving the bounds, by `RemoveFunc` or by `Clear`, does not split.
+- The field removes it and starts the named pattern at that spot, turned to its heading: a `ring` or `spiral` counts `angle` from the heading and an `aimed` pattern aims along it. The sub-pattern runs its whole schedule (`delay`, `shots`, `interval`), so it must fire a limited number of shots; sub-patterns may split again, but `Parse` refuses unknown names and cycles.
+- Make the emitter with `file.NewEmitter(field, "shell", seed)`, which resolves sub-patterns from the file; `NewEmitter` refuses a pattern with a `then`. The field runs the sub-patterns in its `Update`, so they keep firing after the emitter is stopped or dropped.
 
 ## Field and Emitter
 
@@ -116,7 +152,7 @@ field.Draw(d)
 
 ## Determinism
 
-An emitter draws its jitter from its own `random.Stream`. Two emitters with the same pattern and seed, moved and stepped with the same `dt`s and targets, spawn the same bullets in the same places: on one build target the results are bit-for-bit equal, which `randomtest.AssertDeterministic` checks in the package's tests. Floating-point results can differ across CPU architectures, so a lockstep game across platforms should compare inputs, not bullet positions.
+An emitter draws its jitter, and a seed for each sub-pattern its bullets split into, from its own `random.Stream`. Two emitters with the same pattern and seed, moved and stepped with the same `dt`s and targets, spawn the same bullets in the same places, children included: on one build target the results are bit-for-bit equal, which `randomtest.AssertDeterministic` checks in the package's tests. Floating-point results can differ across CPU architectures, so a lockstep game across platforms should compare inputs, not bullet positions.
 
 ## Performance
 

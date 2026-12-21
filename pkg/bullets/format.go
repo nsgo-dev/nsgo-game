@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
@@ -57,6 +58,8 @@ type Pattern struct {
 	Speed float32 `yaml:"speed"`
 	// SpeedJitter varies each bullet's starting speed by a random amount in [-SpeedJitter, SpeedJitter), never below 0.
 	SpeedJitter float32 `yaml:"speedJitter,omitempty"`
+	// SpeedCurve, when not empty, multiplies the starting speed of the bullets of a shot by index: bullet i of a shot starts at Speed times SpeedCurve[i % len(SpeedCurve)], before SpeedJitter. A curve shorter than Count repeats around the shot, so a ring of 40 bullets with a curve of 8 multipliers fires a five-petalled flower, and a curve as long as Count gives each bullet of an aimed fan its own speed. Each multiplier is finite and not negative, and the curve holds at most MaxCount of them.
+	SpeedCurve []float32 `yaml:"speedCurve,omitempty,flow"`
 	// Angle is the direction of a shot's first bullet in degrees, clockwise from +X; for Aimed, it turns the whole burst from the target's direction.
 	Angle float32 `yaml:"angle,omitempty"`
 	// Spread is the arc in degrees an Aimed burst covers, from its first bullet to its last; it applies to Aimed only, and must be above 0 when Count is above 1.
@@ -65,6 +68,10 @@ type Pattern struct {
 	AngleJitter float32 `yaml:"angleJitter,omitempty"`
 	// Spin turns each shot by this many degrees more than the one before.
 	Spin float32 `yaml:"spin,omitempty"`
+	// Sweep swings each shot back and forth by up to this many degrees on top of Angle and Spin: a shot fired t after the pattern's first shot turns by Sweep * sin(2π t / SweepPeriod), clockwise first when Sweep is positive. It needs a SweepPeriod.
+	Sweep float32 `yaml:"sweep,omitempty"`
+	// SweepPeriod is how long one back-and-forth swing of Sweep takes; it is set exactly when Sweep is not 0.
+	SweepPeriod time.Duration `yaml:"sweepPeriod,omitempty"`
 	// Shots is the number of shots the pattern fires; 0 fires until the emitter is stopped.
 	Shots int `yaml:"shots"`
 	// Delay is the time before the first shot.
@@ -83,6 +90,18 @@ type Pattern struct {
 	FaceHeading bool `yaml:"faceHeading,omitempty"`
 	// Z orders the bullets' sprites in the field's batch.
 	Z int `yaml:"z,omitempty"`
+	// Then, when set, splits each bullet into a sub-pattern: see Then.
+	Then *Then `yaml:"then,omitempty"`
+}
+
+// Then splits a bullet into another pattern of its file, such as a shell that bursts into a ring.
+//
+// When the bullet has lived After, or its Lifetime when After is 0, its field removes it and starts the named pattern where it is, turned to its heading: a Ring or Spiral sub-pattern's Angle counts from the heading, and an Aimed one aims along it. The sub-pattern runs its whole schedule, Delay, Shots and Interval, from that spot, drawing its jitter from a stream seeded by the parent emitter's stream, so the same seed spawns the same children. A bullet removed earlier, by leaving the field's bounds, by Field.RemoveFunc or by Field.Clear, does not split.
+type Then struct {
+	// Pattern names the sub-pattern; it must be another pattern of the same file that fires a limited number of Shots, and following Then from it must never lead back.
+	Pattern string `yaml:"pattern"`
+	// After is how long the bullet lives before it splits; 0 splits it at the end of its Lifetime, which must then be set. It must not be longer than a set Lifetime.
+	After time.Duration `yaml:"after,omitempty"`
 }
 
 // Parse decodes and validates a YAML pattern file. Unknown fields, trailing YAML documents and invalid patterns are refused.
@@ -114,6 +133,11 @@ func parseFile(data []byte) (*File, error) {
 	if err := f.Validate(); err != nil {
 		return nil, err
 	}
+	for i := range f.Patterns {
+		if len(f.Patterns[i].SpeedCurve) == 0 {
+			f.Patterns[i].SpeedCurve = nil
+		}
+	}
 	yamlzero.Normalize(&f)
 	return &f, nil
 }
@@ -136,7 +160,7 @@ func Encode(f *File) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Validate checks the file's version, that its pattern names are unique and that each pattern is valid.
+// Validate checks the file's version, that its pattern names are unique, that each pattern is valid, and that each Then names a pattern of the file with a limited number of shots without leading back to itself.
 func (f *File) Validate() error {
 	if f == nil {
 		return loaderr.Errorf("", fixBullets, "bullets: nil pattern file")
@@ -156,6 +180,44 @@ func (f *File) Validate() error {
 		}
 		seen[p.Name] = true
 	}
+	return f.validateThen()
+}
+
+// validateThen checks that each pattern's Then names another pattern of the file that fires a limited number of shots, and that following Then from any pattern never leads back to it.
+func (f *File) validateThen() error {
+	index := make(map[string]int, len(f.Patterns))
+	for i := range f.Patterns {
+		index[f.Patterns[i].Name] = i
+	}
+	for i := range f.Patterns {
+		p := &f.Patterns[i]
+		if p.Then == nil {
+			continue
+		}
+		field := loaderr.Join(loaderr.Path("patterns", i), "then", "pattern")
+		j, ok := index[p.Then.Pattern]
+		if !ok {
+			return loaderr.Errorf(field, "name a pattern of this file in then.pattern", "bullets: patterns[%d]: pattern %q splits into unknown pattern %q", i, p.Name, p.Then.Pattern)
+		}
+		if f.Patterns[j].Shots == 0 {
+			return loaderr.Errorf(field, fmt.Sprintf("set shots of pattern %q above 0, or split into another pattern", p.Then.Pattern), "bullets: patterns[%d]: pattern %q splits into pattern %q, which fires unlimited shots", i, p.Name, p.Then.Pattern)
+		}
+		// Each pattern has at most one Then, so the patterns reachable from i form a chain; it is a cycle through i when it comes back to i within len(f.Patterns) links.
+		chain := []string{p.Name}
+		for k, n := j, 0; n < len(f.Patterns); n++ {
+			chain = append(chain, f.Patterns[k].Name)
+			if k == i {
+				return loaderr.Errorf(field, "split into a pattern that does not lead back to this one", "bullets: patterns[%d]: then forms a cycle: %s", i, strings.Join(chain, " -> "))
+			}
+			next := f.Patterns[k].Then
+			if next == nil {
+				break
+			}
+			if k, ok = index[next.Pattern]; !ok {
+				break
+			}
+		}
+	}
 	return nil
 }
 
@@ -169,7 +231,7 @@ func (f *File) Pattern(name string) (*Pattern, bool) {
 	return nil, false
 }
 
-// Validate checks that p names itself, has a known kind, fires 1 to MaxCount bullets a shot, has finite numbers in range, and times its shots so that they end or repeat after an interval of at least MinInterval.
+// Validate checks that p names itself, has a known kind, fires 1 to MaxCount bullets a shot, has finite numbers in range, pairs Sweep with SweepPeriod, gives Then a pattern name and a split time within the bullet's life, and times its shots so that they end or repeat after an interval of at least MinInterval. Whether Then's pattern exists is checked by File.Validate.
 func (p *Pattern) Validate() error {
 	return p.validateAt("", "")
 }
@@ -197,6 +259,7 @@ func (p *Pattern) validateAt(base, prefix string) error {
 		{"spread", p.Spread, true},
 		{"angleJitter", p.AngleJitter, true},
 		{"spin", p.Spin, false},
+		{"sweep", p.Sweep, false},
 		{"accel", p.Accel, false},
 		{"turn", p.Turn, false},
 		{"radius", p.Radius, true},
@@ -206,6 +269,14 @@ func (p *Pattern) validateAt(base, prefix string) error {
 		}
 		if v.positive && v.value < 0 {
 			return loaderr.Errorf(loaderr.Join(base, v.name), fmt.Sprintf("set %s to a non-negative number", v.name), "%spattern %q: %s %v is negative", prefix, p.Name, v.name, v.value)
+		}
+	}
+	if len(p.SpeedCurve) > MaxCount {
+		return loaderr.Errorf(loaderr.Join(base, "speedCurve"), fmt.Sprintf("give speedCurve at most %d multipliers", MaxCount), "%spattern %q: speedCurve has %d multipliers, more than %d", prefix, p.Name, len(p.SpeedCurve), MaxCount)
+	}
+	for i, m := range p.SpeedCurve {
+		if !finite(m) || m < 0 {
+			return loaderr.Errorf(loaderr.Join(base, "speedCurve", i), "set each speedCurve multiplier to a finite, non-negative number", "%spattern %q: speedCurve[%d] %v is not a finite, non-negative number", prefix, p.Name, i, m)
 		}
 	}
 	if p.Spread > 360 {
@@ -231,6 +302,29 @@ func (p *Pattern) validateAt(base, prefix string) error {
 	}
 	if p.Lifetime < 0 {
 		return loaderr.Errorf(loaderr.Join(base, "lifetime"), "set lifetime to a non-negative duration", "%spattern %q: delay, interval and lifetime must not be negative", prefix, p.Name)
+	}
+	if p.SweepPeriod < 0 {
+		return loaderr.Errorf(loaderr.Join(base, "sweepPeriod"), "set sweepPeriod to a positive duration", "%spattern %q: sweepPeriod %v is negative", prefix, p.Name, p.SweepPeriod)
+	}
+	if p.Sweep != 0 && p.SweepPeriod == 0 {
+		return loaderr.Errorf(loaderr.Join(base, "sweepPeriod"), "set sweepPeriod to how long one swing of the sweep takes", "%spattern %q: a sweep needs a sweepPeriod above 0", prefix, p.Name)
+	}
+	if p.Sweep == 0 && p.SweepPeriod != 0 {
+		return loaderr.Errorf(loaderr.Join(base, "sweep"), "set sweep to the degrees each swing turns, or remove sweepPeriod", "%spattern %q: sweepPeriod %v has no sweep", prefix, p.Name, p.SweepPeriod)
+	}
+	if t := p.Then; t != nil {
+		if t.Pattern == "" {
+			return loaderr.Errorf(loaderr.Join(base, "then", "pattern"), "name the pattern the bullet splits into", "%spattern %q: then names no pattern", prefix, p.Name)
+		}
+		if t.After < 0 {
+			return loaderr.Errorf(loaderr.Join(base, "then", "after"), "set then.after to a non-negative duration", "%spattern %q: then.after %v is negative", prefix, p.Name, t.After)
+		}
+		if t.After == 0 && p.Lifetime == 0 {
+			return loaderr.Errorf(loaderr.Join(base, "then", "after"), "set then.after above 0, or set lifetime so the bullet splits when it ends", "%spattern %q: then needs an after or a lifetime above 0", prefix, p.Name)
+		}
+		if p.Lifetime > 0 && t.After > p.Lifetime {
+			return loaderr.Errorf(loaderr.Join(base, "then", "after"), "set then.after to at most the lifetime", "%spattern %q: then.after %v is longer than lifetime %v, so the bullet expires before it splits", prefix, p.Name, t.After, p.Lifetime)
+		}
 	}
 	if p.Shots != 1 && p.Interval == 0 {
 		return loaderr.Errorf(loaderr.Join(base, "interval"), fmt.Sprintf("set interval to at least %v, or set shots to 1", MinInterval), "%spattern %q: %s shots need an interval above 0", prefix, p.Name, shotsName(p.Shots))

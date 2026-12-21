@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/mempool"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -34,6 +35,10 @@ type Bullet struct {
 	dirX, dirY  float32
 	accel, turn float32
 	face        bool
+	// then is the plan of the sub-pattern the bullet splits into when its Age reaches splitAt, seeding its emitter with seed; nil when it does not split.
+	then    *plan
+	splitAt time.Duration
+	seed    uint64
 }
 
 // Pos returns where the bullet is.
@@ -75,7 +80,7 @@ func (b *Bullet) advance(dt time.Duration) {
 	b.Sprite.X, b.Sprite.Y = b.X, b.Y
 }
 
-// Field holds a shooter's live bullets: it takes them from a pool, moves them, removes the ones that expire or leave its bounds and draws them through one sprite batch.
+// Field holds a shooter's live bullets: it takes them from a pool, moves them, removes the ones that expire or leave its bounds, runs the sub-patterns that split bullets start, and draws them through one sprite batch.
 //
 // A Field is not safe for concurrent use.
 type Field struct {
@@ -89,6 +94,19 @@ type Field struct {
 	pool  *mempool.Pool[Bullet]
 	live  []*Bullet
 	batch sprite.Batch
+
+	// subs are the emitters of the sub-patterns that split bullets started and that still have shots to fire; free holds finished ones for reuse, and splits the bullets that split during the current Update.
+	subs   []*Emitter
+	free   []*Emitter
+	splits []split
+}
+
+// split is a bullet that split during an Update: where it was and where it headed when it split, how long ago that was by the end of the step, and the sub-pattern it starts.
+type split struct {
+	x, y, heading float32
+	late          time.Duration
+	seed          uint64
+	plan          *plan
 }
 
 // NewField returns a field drawing from atlas that keeps capacity bullets ready, so that it spawns up to capacity bullets at once without allocating.
@@ -109,6 +127,8 @@ func (f *Field) Len() int { return len(f.live) }
 func (f *Field) Bullets() []*Bullet { return f.live }
 
 // Update moves every bullet on by dt, then removes the ones that have lived their lifetime or left the field's bounds, keeping the others in order.
+//
+// A bullet whose pattern has a Then moves only up to the moment it splits, and is removed there; the sub-pattern it splits into then starts at that spot and fires the shots due by the end of dt, after the sub-patterns started in earlier steps have fired theirs. Their bullets join the field after those it already held.
 func (f *Field) Update(dt time.Duration) {
 	if dt <= 0 {
 		return
@@ -118,6 +138,15 @@ func (f *Field) Update(dt time.Duration) {
 	maxX, maxY := f.Bounds.X+f.Bounds.W, f.Bounds.Y+f.Bounds.H
 	n := 0
 	for _, b := range f.live {
+		if b.then != nil && b.Age+dt >= b.splitAt {
+			late := b.Age + dt - b.splitAt
+			if b.Age < b.splitAt {
+				b.advance(b.splitAt - b.Age)
+			}
+			f.splits = append(f.splits, split{x: b.X, y: b.Y, heading: b.Heading, late: late, seed: b.seed, plan: b.then})
+			f.pool.Release(b)
+			continue
+		}
 		b.advance(dt)
 		if (b.Lifetime > 0 && b.Age >= b.Lifetime) ||
 			(cull && (b.X+b.Radius < minX || b.X-b.Radius > maxX || b.Y+b.Radius < minY || b.Y-b.Radius > maxY)) {
@@ -129,6 +158,43 @@ func (f *Field) Update(dt time.Duration) {
 	}
 	clear(f.live[n:])
 	f.live = f.live[:n]
+	f.runSubs(dt)
+}
+
+// runSubs fires the shots of the running sub-patterns due in dt, then starts the sub-patterns of the bullets that split in this step, and lets go of the sub-patterns that have fired all their shots.
+func (f *Field) runSubs(dt time.Duration) {
+	if len(f.subs) == 0 && len(f.splits) == 0 {
+		return
+	}
+	for _, e := range f.subs {
+		e.Update(dt)
+	}
+	for _, s := range f.splits {
+		var e *Emitter
+		if n := len(f.free); n > 0 {
+			e = f.free[n-1]
+			f.free[n-1] = nil
+			f.free = f.free[:n-1]
+		} else {
+			e = &Emitter{field: f, rng: random.New(0)}
+		}
+		e.launch(s.plan, s.x, s.y, s.heading, s.late, s.seed)
+		f.subs = append(f.subs, e)
+	}
+	clear(f.splits)
+	f.splits = f.splits[:0]
+	n := 0
+	for _, e := range f.subs {
+		if e.Done() {
+			e.plan = nil
+			f.free = append(f.free, e)
+			continue
+		}
+		f.subs[n] = e
+		n++
+	}
+	clear(f.subs[n:])
+	f.subs = f.subs[:n]
 }
 
 // RemoveFunc removes the bullets for which remove returns true, such as those that hit the player, keeping the others in order, and returns how many it removed.
@@ -148,13 +214,19 @@ func (f *Field) RemoveFunc(remove func(b *Bullet) bool) int {
 	return removed
 }
 
-// Clear removes every bullet, keeping the field's memory for the next ones.
+// Clear removes every bullet and stops the sub-patterns that split bullets started, keeping the field's memory for the next ones.
 func (f *Field) Clear() {
 	for _, b := range f.live {
 		f.pool.Release(b)
 	}
 	clear(f.live)
 	f.live = f.live[:0]
+	for _, e := range f.subs {
+		e.plan = nil
+		f.free = append(f.free, e)
+	}
+	clear(f.subs)
+	f.subs = f.subs[:0]
 }
 
 // spawn takes a bullet from the pool, or returns nil when the field holds Limit bullets.
