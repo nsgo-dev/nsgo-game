@@ -400,6 +400,54 @@ layers:
 	}
 }
 
+// TestLabel3DFontRoomForEdits checks that a label3d font Build sizes to short text still holds a much longer text set after Build: laying the new text out twice leaves every glyph in the atlas and rewrites no page, as with the 512x512, 8-page atlas a label had before Build sized it.
+func TestLabel3DFontRoomForEdits(t *testing.T) {
+	const src = `version: 4
+name: Edit
+layers:
+  - name: level
+    objects:
+      - id: sign
+        label3d: {text: "A"}
+`
+	built, err := scenemodel.Build(parseBillboardScene(t, src), scene3d.NewScene().Root(), scenemodel.NewAssets(billboardAssets(t)))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	var edit strings.Builder
+	for _, span := range [][2]rune{{0x21, 0x7e}, {0xa1, 0xff}} {
+		for r := span[0]; r <= span[1]; r++ {
+			edit.WriteRune(r)
+		}
+	}
+	probe, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont: %v", err)
+	}
+	absent := make(map[rune]bool)
+	for _, r := range probe.MissingRunes(edit.String()) {
+		absent[r] = true
+	}
+	font := built.Labels3D[0].Font
+	font.Layout(edit.String(), 0, 0, text.SDFOptions{})
+	for _, r := range edit.String() {
+		if _, ok := font.Glyphs[r]; !ok && !absent[r] {
+			t.Fatalf("atlas lacks %q after laying out the edited text", r)
+		}
+	}
+	pages := font.PageCount()
+	revs := make([]uint64, pages)
+	for page := range pages {
+		revs[page] = font.PageRevision(page)
+	}
+	font.Layout(edit.String(), 0, 0, text.SDFOptions{})
+	for page := range pages {
+		if rev := font.PageRevision(page); rev != revs[page] {
+			t.Fatalf("page %d revision changed from %d to %d on the second layout", page, revs[page], rev)
+		}
+	}
+}
+
 // TestLabelSprite3DBillboardModes checks the orientation each record asks for on an object turned a quarter turn about Y: a camera-facing label or an enabled or axial sprite still faces the camera, while a label with billboard off and a fixed sprite keep the object's rotation and are seen edge-on.
 func TestLabelSprite3DBillboardModes(t *testing.T) {
 	const head = `version: 4
