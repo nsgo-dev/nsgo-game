@@ -291,16 +291,26 @@ func normalizeOwner(owner any) any {
 }
 
 // SetMaxVoices sets the mixer's global concurrent voice budget across all effects and concurrency groups.
-// Values <= 0 reset the budget to DefaultMaxVoices (30). When the budget is reached, higher- or
-// equal-priority sounds steal the lowest-priority (oldest on ties) active voice, while strictly
-// lower-priority sounds are refused.
+// Values <= 0 reset the budget to DefaultMaxVoices (30), or DefaultSoftwareMaxVoices (64) when
+// real-time software output is enabled. When real-time software output is enabled, values above
+// the pre-allocated software voice pool capacity clamp to that capacity (configure a larger
+// SoftwareOutputOptions.MaxVoices in EnableSoftwareOutput / NewRealtimeMixer to expand the pool).
+// When the budget is reached, higher- or equal-priority sounds steal the lowest-priority
+// (oldest on ties) active voice, while strictly lower-priority sounds are refused.
 func (m *Mixer) SetMaxVoices(maxVoices int) {
 	if m == nil {
 		return
 	}
 	if maxVoices <= 0 {
-		m.maxVoices = DefaultMaxVoices
+		if m.rt != nil {
+			m.maxVoices = DefaultSoftwareMaxVoices
+		} else {
+			m.maxVoices = DefaultMaxVoices
+		}
 		return
+	}
+	if m.rt != nil && maxVoices > len(m.rt.slots) {
+		maxVoices = len(m.rt.slots)
 	}
 	m.maxVoices = maxVoices
 }
@@ -904,6 +914,7 @@ func (m *Mixer) attachWatcher(pb *playback) {
 	}
 	ap := pb.playback.audioPlayback()
 	if ap == nil {
+		m.ensureRTWatcher()
 		return
 	}
 	stopped := false
@@ -939,6 +950,100 @@ func (m *Mixer) attachWatcher(pb *playback) {
 	}
 }
 
+func (m *Mixer) hasWatchedSoftwareAudio() bool {
+	if m == nil || m.rt == nil {
+		return false
+	}
+	for s := range m.sounds {
+		for _, pb := range s.live {
+			if pb.playback != nil && pb.playback.audioPlayback() == nil && m.needsWatcher(s.Group, pb.concurrency) {
+				return true
+			}
+		}
+	}
+	for _, mu := range m.music {
+		if !m.needsWatcher(mu.Group, "") {
+			continue
+		}
+		if mu.current != nil && mu.current.rtPCM != nil && !mu.current.rtLoop && mu.current.playing && !mu.current.done {
+			return true
+		}
+		for _, o := range mu.out {
+			if o != nil && o.rtPCM != nil && !o.rtLoop && o.playing && !o.done {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *Mixer) pollSoftwareAudioEnds() {
+	if m == nil || m.rt == nil {
+		return
+	}
+	anyEnded := false
+	for s := range m.sounds {
+		for _, pb := range s.live {
+			if pb.playback != nil && pb.playback.audioPlayback() == nil && ended(m.cx, pb.playback) {
+				anyEnded = true
+				break
+			}
+		}
+		if anyEnded {
+			break
+		}
+	}
+	for _, mu := range m.music {
+		checkTrack := func(t *track) {
+			if t == nil || t.rtPCM == nil || t.rtLoop || !t.playing || t.done || t.rtVoice == nil {
+				return
+			}
+			if t.rtVoice.endedUntracked(nil) {
+				t.playing, t.done = false, true
+				anyEnded = true
+			}
+		}
+		checkTrack(mu.current)
+		for _, o := range mu.out {
+			checkTrack(o)
+		}
+	}
+	if anyEnded {
+		m.onPlaybackEnded()
+	}
+}
+
+func (m *Mixer) ensureRTWatcher() {
+	if m == nil || m.rt == nil || m.stopRTWatch != nil || !m.hasWatchedSoftwareAudio() {
+		return
+	}
+	var arm func()
+	arm = func() {
+		if m.rt == nil || !m.hasWatchedSoftwareAudio() {
+			m.stopRTWatch = nil
+			return
+		}
+		m.cx.Run(func() {
+			m.stopRTWatch = m.cx.Animate(time.Hour, core.Linear, func(progress float64) {
+				m.pollSoftwareAudioEnds()
+				if m.rt == nil || !m.hasWatchedSoftwareAudio() {
+					if m.stopRTWatch != nil {
+						stop := m.stopRTWatch
+						m.stopRTWatch = nil
+						stop()
+					}
+					return
+				}
+				if progress >= 1 {
+					m.stopRTWatch = nil
+					arm()
+				}
+			})
+		})
+	}
+	arm()
+}
+
 func (m *Mixer) ensureWatchers() {
 	if m == nil {
 		return
@@ -950,6 +1055,7 @@ func (m *Mixer) ensureWatchers() {
 			}
 		}
 	}
+	m.ensureRTWatcher()
 }
 
 func (m *Mixer) onPlaybackEnded() {

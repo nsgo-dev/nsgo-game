@@ -74,6 +74,10 @@ type Mixer struct {
 	zoneSends map[string]float32
 	// interruptionWired ensures audio.OnInterruption is registered at most once per Mixer.
 	interruptionWired bool
+	// cleanupWired ensures the scope cleanup hook for software output is registered at most once per Mixer.
+	cleanupWired bool
+	// stopRTWatch stops the frame-driven watcher that releases ducking when software voices end naturally.
+	stopRTWatch func()
 }
 
 // NewMixer returns a mixer that keeps its volumes in cx's storage under keys starting with key, such as "sound", and lives as long as cx.
@@ -710,9 +714,17 @@ func (s *Effect) playInternal(v audio.Voice, dist float32, spatial3D *Playback3D
 	}
 	var p voicePlayback
 	if useSoftware {
-		if rp := m.rt.startVoice(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, v.Loop, 0); rp != nil {
-			p = rp
+		rp := m.rt.startVoice(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, v.Loop, 0)
+		if rp == nil {
+			if spatial3D != nil {
+				spatial3D.playback = nil
+			}
+			if spatial2D != nil {
+				spatial2D.playback = nil
+			}
+			return nil, false
 		}
+		p = rp
 	} else {
 		p = wrapHWPlayback(s.sound.Play(v))
 	}
@@ -1132,6 +1144,9 @@ func (mu *Music) apply() {
 	}
 	for _, o := range mu.out {
 		o.apply(mu.m, mu.Group, g, duck)
+	}
+	if mu.m.rt != nil && mu.m.needsWatcher(mu.Group, "") {
+		mu.m.ensureRTWatcher()
 	}
 	mu.m.syncBusDucking()
 }

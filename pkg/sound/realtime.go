@@ -49,6 +49,8 @@ type SoftwareOutputOptions struct {
 	Session core.AudioSession
 	// MaxVoices sets the mixer's global concurrent voice budget when > 0
 	// (defaults to DefaultSoftwareMaxVoices, 64, when unset on both opts and the mixer).
+	// The software voice pool is pre-allocated to at least max(MaxVoices*2, 256) slots;
+	// pass a larger MaxVoices here when raising Mixer.SetMaxVoices above 256.
 	MaxVoices int
 	// BlockFrames is the internal DSP sub-block size in frames used to bound pre-allocated
 	// scratch buffers during Render (defaults to 256 when <= 0).
@@ -190,11 +192,12 @@ func (m *Mixer) EnableSoftwareOutput(opts SoftwareOutputOptions) error {
 			m.rt.handleSystemInterruption(m, ev)
 		})
 	}
-	m.cx.Cleanup(func() {
-		if m.rt == rt {
+	if !m.cleanupWired {
+		m.cleanupWired = true
+		m.cx.Cleanup(func() {
 			m.DisableSoftwareOutput()
-		}
-	})
+		})
+	}
 
 	if !m.background && m.suspends == 0 {
 		if err := out.Start(); err != nil {
@@ -263,6 +266,11 @@ func (m *Mixer) DisableSoftwareOutput() {
 
 	rt.silenced.Store(true)
 	rt.running = false
+	if m.stopRTWatch != nil {
+		stop := m.stopRTWatch
+		m.stopRTWatch = nil
+		stop()
+	}
 	if rt.output != nil {
 		rt.output.Close()
 		rt.output = nil
@@ -310,6 +318,10 @@ func (m *Mixer) ResumeSoftwareOutput() error {
 // RenderSoftware pulls interleaved float32 PCM frames directly from m's lock-free real-time
 // software mixer, returning the number of frames written (0 when software output is disabled).
 // It performs no blocking operations or heap allocations in steady state.
+//
+// Because the underlying render state assumes single-consumer audio-thread execution, do not call
+// RenderSoftware concurrently with a running audio.Output stream; use it only with a custom
+// OpenOutput sink or while hardware output is paused.
 func (m *Mixer) RenderSoftware(buf []float32) int {
 	if m == nil || m.rt == nil {
 		return 0
@@ -399,7 +411,13 @@ func (m *Mixer) setZoneDefaultSends(sends map[string]float32) {
 	if m == nil {
 		return
 	}
-	if len(sends) == 0 {
+	activeCount := 0
+	for k, v := range sends {
+		if k != "" && sanitizeDuckAmount(v) > 0 {
+			activeCount++
+		}
+	}
+	if activeCount == 0 {
 		if len(m.zoneSends) == 0 {
 			return
 		}
@@ -409,10 +427,14 @@ func (m *Mixer) setZoneDefaultSends(sends map[string]float32) {
 		}
 		return
 	}
-	changed := len(m.zoneSends) != len(sends)
+	changed := len(m.zoneSends) != activeCount
 	if !changed {
 		for k, v := range sends {
-			if cur, ok := m.zoneSends[k]; !ok || cur != sanitizeDuckAmount(v) {
+			amt := sanitizeDuckAmount(v)
+			if k == "" || amt <= 0 {
+				continue
+			}
+			if cur, ok := m.zoneSends[k]; !ok || cur != amt {
 				changed = true
 				break
 			}
@@ -502,36 +524,40 @@ type rtPlayback struct {
 	stopped bool
 }
 
+func (r *rtPlayback) ownsSlot() bool {
+	return r != nil && !r.stopped && r.slot != nil && r.slot.engineGen == r.gen
+}
+
 func (r *rtPlayback) SetVolume(v float32) {
-	if r == nil || r.stopped {
+	if !r.ownsSlot() {
 		return
 	}
 	r.slot.gain.Store(math.Float32bits(sanitizeGain32(v)))
 }
 
 func (r *rtPlayback) SetPan(pan float32) {
-	if r == nil || r.stopped {
+	if !r.ownsSlot() {
 		return
 	}
 	r.slot.pan.Store(math.Float32bits(clampPan(pan)))
 }
 
 func (r *rtPlayback) SetRate(rate float32) {
-	if r == nil || r.stopped {
+	if !r.ownsSlot() {
 		return
 	}
 	r.slot.rate.Store(math.Float32bits(voiceRate(rate)))
 }
 
 func (r *rtPlayback) SetCutoffHz(hz float32) {
-	if r == nil || r.stopped {
+	if !r.ownsSlot() {
 		return
 	}
 	r.slot.cutoffHz.Store(math.Float32bits(sanitizeCutoff32(hz)))
 }
 
 func (r *rtPlayback) SetPaused(paused bool) {
-	if r == nil || r.stopped {
+	if !r.ownsSlot() {
 		return
 	}
 	r.slot.paused.Store(paused)
@@ -542,11 +568,16 @@ func (r *rtPlayback) Stop() {
 		return
 	}
 	r.stopped = true
-	r.slot.stopReq.Store(r.gen)
+	if r.slot != nil && r.slot.engineGen == r.gen && r.slot.doneGen.Load() < r.gen {
+		r.slot.stopReq.Store(r.gen)
+	}
 }
 
 func (r *rtPlayback) endedUntracked(*core.Scope) bool {
-	if r == nil || r.stopped {
+	if r == nil || r.stopped || r.slot == nil {
+		return true
+	}
+	if r.slot.engineGen != r.gen {
 		return true
 	}
 	return r.slot.doneGen.Load() >= r.gen
@@ -568,6 +599,13 @@ func sanitizeCutoff32(hz float32) float32 {
 	return hz
 }
 
+func sanitizeSample32(v float32) float32 {
+	if v != v || math.IsInf(float64(v), 0) {
+		return 0
+	}
+	return v
+}
+
 // rtPCM holds immutable decoded interleaved float32 samples safe to share read-only with the audio thread.
 type rtPCM struct {
 	samples    []float32
@@ -586,13 +624,13 @@ func newRTPCMFromPCM(pcm PCM) *rtPCM {
 	samples := make([]float32, frames*outCh)
 	if ch == outCh {
 		for i := range samples {
-			samples[i] = float32(pcm.Samples[i])
+			samples[i] = sanitizeSample32(float32(pcm.Samples[i]))
 		}
 	} else {
 		for f := range frames {
 			base := f * ch
-			samples[f*2] = float32(pcm.Samples[base])
-			samples[f*2+1] = float32(pcm.Samples[base+1])
+			samples[f*2] = sanitizeSample32(float32(pcm.Samples[base]))
+			samples[f*2+1] = sanitizeSample32(float32(pcm.Samples[base+1]))
 		}
 	}
 	return &rtPCM{
@@ -626,11 +664,12 @@ func decodeWAVToRTPCM(wav []byte) (*rtPCM, error) {
 	offset := 12
 	for offset+8 <= len(wav) {
 		id := string(wav[offset : offset+4])
-		size := int(binary.LittleEndian.Uint32(wav[offset+4 : offset+8]))
+		sizeU32 := binary.LittleEndian.Uint32(wav[offset+4 : offset+8])
 		dataStart := offset + 8
-		if size < 0 || dataStart+size > len(wav) {
+		if uint64(sizeU32) > uint64(len(wav)-dataStart) {
 			return nil, fmt.Errorf("sound: truncated WAV %q chunk", id)
 		}
+		size := int(sizeU32)
 		chunk := wav[dataStart : dataStart+size]
 		switch id {
 		case "fmt ":
@@ -657,16 +696,16 @@ func decodeWAVToRTPCM(wav []byte) (*rtPCM, error) {
 			switch format {
 			case 1:
 				if bitsPerSample != 8 && bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32 {
-					return nil, fmt.Errorf("sound: unsupported WAV PCM bit depth %d", bitsPerSample)
+					return nil, fmt.Errorf("sound: unsupported WAV PCM bit depth %d: %w", bitsPerSample, audio.NotSupported)
 				}
 				isFloat = false
 			case 3:
 				if bitsPerSample != 32 {
-					return nil, fmt.Errorf("sound: unsupported WAV float bit depth %d", bitsPerSample)
+					return nil, fmt.Errorf("sound: unsupported WAV float bit depth %d: %w", bitsPerSample, audio.NotSupported)
 				}
 				isFloat = true
 			default:
-				return nil, fmt.Errorf("sound: unsupported WAV format %d", format)
+				return nil, fmt.Errorf("sound: unsupported WAV format %d: %w", format, audio.NotSupported)
 			}
 			if channels <= 0 || sampleRate <= 0 {
 				return nil, errors.New("sound: invalid WAV channels or sample rate")
@@ -676,7 +715,11 @@ func decodeWAVToRTPCM(wav []byte) (*rtPCM, error) {
 			pcmBytes = chunk
 			hasData = true
 		}
-		offset = dataStart + size + (size & 1)
+		pad := size & 1
+		if pad > len(wav)-(dataStart+size) {
+			break
+		}
+		offset = dataStart + size + pad
 	}
 	if !hasFmt {
 		return nil, errors.New("sound: WAV missing fmt chunk")
@@ -711,7 +754,7 @@ func decodeWAVToRTPCM(wav []byte) (*rtPCM, error) {
 			case 4:
 				bits := binary.LittleEndian.Uint32(p)
 				if isFloat {
-					v = math.Float32frombits(bits)
+					v = sanitizeSample32(math.Float32frombits(bits))
 				} else {
 					v = float32(int32(bits)) / float32(1<<31)
 				}
@@ -832,14 +875,13 @@ type rtVoiceSlot struct {
 	engineGen uint64
 
 	// Lock-free atomic live voice controls (written by engine goroutine, read by audio thread).
-	gain      atomic.Uint32
-	pan       atomic.Uint32
-	rate      atomic.Uint32
-	cutoffHz  atomic.Uint32
-	paused    atomic.Bool
-	stopReq   atomic.Uint64
-	doneGen   atomic.Uint64
-	activeGen atomic.Uint64
+	gain     atomic.Uint32
+	pan      atomic.Uint32
+	rate     atomic.Uint32
+	cutoffHz atomic.Uint32
+	paused   atomic.Bool
+	stopReq  atomic.Uint64
+	doneGen  atomic.Uint64
 
 	// Audio-thread-only playback and filter state.
 	audio rtVoiceAudioState
@@ -1021,6 +1063,9 @@ func (rt *rtEngine) setBusSend(bus, sendBus string, amount float32) {
 
 func (rt *rtEngine) setDefaultSends(sends map[string]float32) {
 	if len(sends) == 0 {
+		if len(rt.defaultSendIDs) == 0 {
+			return
+		}
 		rt.defaultSendIDs = nil
 		rt.defaultSends.Store(nil)
 		rt.refreshSendTargets()
@@ -1033,16 +1078,37 @@ func (rt *rtEngine) setDefaultSends(sends map[string]float32) {
 			names = append(names, k)
 		}
 	}
+	if len(names) == 0 {
+		if len(rt.defaultSendIDs) == 0 {
+			return
+		}
+		rt.defaultSendIDs = nil
+		rt.defaultSends.Store(nil)
+		rt.refreshSendTargets()
+		rt.publishOrder()
+		return
+	}
 	slices.Sort(names)
 	next := make([]rtBusSend, 0, len(names))
 	for _, name := range names {
 		dstID := rt.ensureBus(name)
 		next = append(next, rtBusSend{targetID: dstID, amount: sanitizeDuckAmount(sends[name])})
 	}
+	topologyChanged := len(next) != len(rt.defaultSendIDs)
+	if !topologyChanged {
+		for i := range next {
+			if next[i].targetID != rt.defaultSendIDs[i].targetID {
+				topologyChanged = true
+				break
+			}
+		}
+	}
 	rt.defaultSendIDs = next
 	rt.defaultSends.Store(&rtBusSendList{sends: next})
-	rt.refreshSendTargets()
-	rt.publishOrder()
+	if topologyChanged {
+		rt.refreshSendTargets()
+		rt.publishOrder()
+	}
 }
 
 func (rt *rtEngine) refreshSendTargets() {
@@ -1420,7 +1486,6 @@ func (rt *rtEngine) drainCommands() {
 			if slot.stopReq.Load() >= cmd.gen {
 				slot.audio.gen = 0
 				slot.audio.pcm = nil
-				slot.activeGen.Store(0)
 				slot.doneGen.Store(cmd.gen)
 				continue
 			}
@@ -1431,7 +1496,6 @@ func (rt *rtEngine) drainCommands() {
 			slot.audio.loop = cmd.loop
 			slot.audio.loopStart = float64(cmd.loopStartFrame)
 			slot.audio.sv.Reset()
-			slot.activeGen.Store(cmd.gen)
 		}
 	}
 }
@@ -1439,7 +1503,6 @@ func (rt *rtEngine) drainCommands() {
 func (rt *rtEngine) finishSlotAudio(slot *rtVoiceSlot, gen uint64) {
 	slot.audio.gen = 0
 	slot.audio.pcm = nil
-	slot.activeGen.Store(0)
 	slot.doneGen.Store(gen)
 }
 
