@@ -1262,7 +1262,7 @@ type DecalDoc struct {
 	Layers int `yaml:"layers,omitempty" schema:"minimum=0"`
 }
 
-// FurDoc scatters static fur or hair strands over the surface of the object's mesh or model (ObjectDoc.Fur), seeded so the same file always gives the same strands. Version 2. The scene format records it; Build does not create strands from it yet.
+// FurDoc scatters static fur or hair strands over the surface of the object's mesh or model (ObjectDoc.Fur), seeded so the same file always gives the same strands, which package scenemodel builds once and draws as camera-facing ribbons. Version 2.
 type FurDoc struct {
 	// Count is how many strands to scatter, from 1 to MaxFurCount. Required.
 	Count int `yaml:"count" schema:"required,minimum=1,maximum=200000"`
@@ -1282,10 +1282,55 @@ type FurDoc struct {
 	TipColor string `yaml:"tipColor,omitempty"`
 	// Segments is how many segments make up a strand, from 1 to MaxFurSegments. Omitted, it defaults to 4.
 	Segments int `yaml:"segments,omitempty" schema:"minimum=1,maximum=16"`
-	// Droop, from 0 to 1, bends each strand toward the object's local -Y as a parabola along its length.
+	// Droop, from 0 to 1, bends each strand toward the object's local -Y as a parabola along its length, so it turns with the object; Gravity bends toward the scene's -Y instead.
 	Droop float32 `yaml:"droop,omitempty" schema:"minimum=0,maximum=1"`
-	// NormalJitter, from 0 to 1, tilts each strand randomly away from the surface normal.
+	// NormalJitter, from 0 to 1, tilts each strand randomly away from the surface normal, or from the combed direction when Comb is set.
 	NormalJitter float32 `yaml:"normalJitter,omitempty" schema:"minimum=0,maximum=1"`
+	// Comb leans every strand toward a direction: the part of Comb tangent to the surface at the root is added to the unit surface normal, so [1, 0, 0] tilts a strand on top of a sphere 45 degrees toward +X and a longer vector lays it flatter. CombSpace says which space Comb is in. Omitted, strands grow along the normal.
+	Comb FurComb `yaml:"comb,omitempty,flow"`
+	// CombSpace is the space of Comb: "object" (the default) for the object's local axes, or "tangent" for the surface's UV frame, where x runs along the mesh's UV tangent (the way U grows), y along its bitangent (the way V grows) and z along the normal, so comb [1, 0, 0] follows the U direction of the UV layout across the whole mesh. "tangent" needs a mesh with UVs.
+	CombSpace string `yaml:"combSpace,omitempty" schema:"enum=object|tangent"`
+	// Gravity, from 0 to 1, bends each strand toward the scene's -Y as a parabola along its length, like Droop, with the direction taken from the object's transform when the scene is built, so fur on a rotated object still hangs down.
+	Gravity float32 `yaml:"gravity,omitempty" schema:"minimum=0,maximum=1"`
+	// DensityMap optionally thins the fur: each scattered strand is kept with the probability its sampled value gives, so a black area grows no strands and Count is the number of strands an all-white map keeps.
+	DensityMap FurMaskDoc `yaml:"densityMap,omitempty"`
+	// LengthMap optionally scales each strand's length by its sampled value; a strand whose value is 0 is not grown.
+	LengthMap FurMaskDoc `yaml:"lengthMap,omitempty"`
+	// Clump optionally gathers strands into tufts.
+	Clump FurClumpDoc `yaml:"clump,omitempty"`
+	// VisibilityRange optionally gives the strands a camera-distance range of their own, replacing the object's visibilityRange for the strands only, so they can stop drawing at a distance while the mesh keeps drawing. Omitted, the strands use the object's range; {fade: disabled} alone keeps them drawn at every distance. Version 4.
+	VisibilityRange VisibilityRangeDoc `yaml:"visibilityRange,omitempty"`
+}
+
+// FurComb is the direction of FurDoc.Comb, x, y and z.
+type FurComb [3]float32
+
+// IsZero reports whether c is [0, 0, 0], which leaves the fur uncombed, so a fur without a comb writes no comb key. yaml.v3's omitempty never omits an array by itself.
+func (c FurComb) IsZero() bool { return c == FurComb{} }
+
+// FurCombSpaceObject and FurCombSpaceTangent are the values of FurDoc.CombSpace; empty means FurCombSpaceObject.
+const (
+	FurCombSpaceObject  = "object"
+	FurCombSpaceTangent = "tangent"
+)
+
+// FurMaskDoc names the value a FurDoc mask samples at each strand root: a channel of an image read at the root's UV, or a channel of the mesh's vertex colors interpolated at the root. The zero value is no mask.
+type FurMaskDoc struct {
+	// Image is the PNG or JPEG mask, a slash-separated path from the project root, sampled bilinearly at each root's first UV set, repeating outside [0, 1]. Leave it empty to read a vertex channel. The value is the channel as stored, from 0 to 1, with no color space conversion.
+	Image string `yaml:"image,omitempty"`
+	// Channel picks the value: "r", "g", "b" or "a" of Image ("r" when omitted), or "vertex.r", "vertex.g", "vertex.b" or "vertex.a" of the mesh's linear vertex colors (glTF COLOR_0) without Image.
+	Channel string `yaml:"channel,omitempty" schema:"enum=r|g|b|a|vertex.r|vertex.g|vertex.b|vertex.a"`
+}
+
+// IsSet reports whether m names a mask.
+func (m FurMaskDoc) IsSet() bool { return m != FurMaskDoc{} }
+
+// FurClumpDoc gathers fur strands into tufts: the first Count strands grown are the tufts' guides, every other strand joins the guide whose root is nearest, and each of its points is pulled toward the guide's matching point by Strength times its fraction of the way from root to tip. The zero value is no clumping.
+type FurClumpDoc struct {
+	// Count is how many tufts, from 1 to MaxFurCount. Required when Clump is set.
+	Count int `yaml:"count,omitempty" schema:"required,minimum=1,maximum=200000"`
+	// Strength, greater than 0 and at most 1, is how far a strand's tip is pulled to its guide's tip; 1 joins them. Required when Clump is set.
+	Strength float32 `yaml:"strength,omitempty" schema:"required,exclusiveMinimum=0,maximum=1"`
 }
 
 // MaxFurCount is the largest FurDoc.Count Validate accepts.
@@ -3319,7 +3364,7 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 			return fieldErr(at(path, "particles", "params"), "sceneformat: %s particles params need effect, not file", where)
 		}
 	}
-	if err := validateScene3DAttachments(path, where, o); err != nil {
+	if err := validateScene3DAttachments(version, path, where, o); err != nil {
 		return err
 	}
 	if err := validateObjectVisibility(version, path, where, o); err != nil {
@@ -3981,8 +4026,8 @@ func validateSprite3DClip(path []string, where string, s *Sprite3DDoc) error {
 	return nil
 }
 
-// validateFur checks the fields of f at path p.
-func validateFur(p []string, where string, f *FurDoc) error {
+// validateFur checks the fields of f at path p in a scene of the given version.
+func validateFur(version int, p []string, where string, f *FurDoc) error {
 	if f.Count < 1 || f.Count > MaxFurCount {
 		return fieldErr(at(p, "count"), "sceneformat: %s fur count %d must be in [1, %d]", where, f.Count, MaxFurCount)
 	}
@@ -3992,7 +4037,7 @@ func validateFur(p []string, where string, f *FurDoc) error {
 	for _, u := range []struct {
 		name string
 		v    float32
-	}{{"lengthVariation", f.LengthVariation}, {"droop", f.Droop}, {"normalJitter", f.NormalJitter}} {
+	}{{"lengthVariation", f.LengthVariation}, {"droop", f.Droop}, {"normalJitter", f.NormalJitter}, {"gravity", f.Gravity}} {
 		if !isFinite(u.v) || u.v < 0 || u.v > 1 {
 			return fieldErr(at(p, u.name), "sceneformat: %s fur %s %v must be in [0, 1]", where, u.name, u.v)
 		}
@@ -4016,10 +4061,69 @@ func validateFur(p []string, where string, f *FurDoc) error {
 	if f.Segments < 0 || f.Segments > MaxFurSegments {
 		return fieldErr(at(p, "segments"), "sceneformat: %s fur segments %d must be in [1, %d], or 0 for the default", where, f.Segments, MaxFurSegments)
 	}
+	for i, v := range f.Comb {
+		if !isFinite(v) {
+			return fieldErr(at(p, "comb", strconv.Itoa(i)), "sceneformat: %s fur comb %v must be finite", where, v)
+		}
+	}
+	switch f.CombSpace {
+	case "", FurCombSpaceObject, FurCombSpaceTangent:
+	default:
+		return fieldErr(at(p, "combSpace"), "sceneformat: %s fur combSpace %q is invalid (want object or tangent)", where, f.CombSpace)
+	}
+	if err := validateFurMask(at(p, "densityMap"), where, "densityMap", f.DensityMap); err != nil {
+		return err
+	}
+	if err := validateFurMask(at(p, "lengthMap"), where, "lengthMap", f.LengthMap); err != nil {
+		return err
+	}
+	if c := f.Clump; c != (FurClumpDoc{}) {
+		if c.Count < 1 || c.Count > MaxFurCount {
+			return fieldErr(at(p, "clump", "count"), "sceneformat: %s fur clump count %d must be in [1, %d]", where, c.Count, MaxFurCount)
+		}
+		if !isFinite(c.Strength) || c.Strength <= 0 || c.Strength > 1 {
+			return fieldErr(at(p, "clump", "strength"), "sceneformat: %s fur clump strength %v must be greater than 0 and at most 1", where, c.Strength)
+		}
+	}
+	if vr := f.VisibilityRange; vr != (VisibilityRangeDoc{}) {
+		vp := at(p, "visibilityRange")
+		if version < 4 {
+			return fieldErr(vp, "sceneformat: %s: fur visibilityRange needs version 4, not %d", where, version)
+		}
+		if err := validateVisibilityRange(vp, where+" fur", &vr); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
-func validateScene3DAttachments(path []string, where string, o *ObjectDoc) error {
+// validateFurMask checks the fur mask m, named name, at path p.
+func validateFurMask(p []string, where, name string, m FurMaskDoc) error {
+	if !m.IsSet() {
+		return nil
+	}
+	vertex := strings.HasPrefix(m.Channel, "vertex.")
+	switch m.Channel {
+	case "", "r", "g", "b", "a", "vertex.r", "vertex.g", "vertex.b", "vertex.a":
+	default:
+		return fieldErr(at(p, "channel"), "sceneformat: %s fur %s channel %q is invalid (want r, g, b or a with image, or vertex.r, vertex.g, vertex.b or vertex.a)", where, name, m.Channel)
+	}
+	if m.Image == "" {
+		if !vertex {
+			return fieldErr(at(p, "image"), "sceneformat: %s fur %s needs an image, or a vertex.r, vertex.g, vertex.b or vertex.a channel", where, name)
+		}
+		return nil
+	}
+	if vertex {
+		return fieldErr(at(p, "channel"), "sceneformat: %s fur %s channel %q reads vertex colors and takes no image", where, name, m.Channel)
+	}
+	if !validFilePath(m.Image) {
+		return fieldErr(at(p, "image"), "sceneformat: %s fur %s image %q must be a slash-separated path relative to the project root", where, name, m.Image)
+	}
+	return nil
+}
+
+func validateScene3DAttachments(version int, path []string, where string, o *ObjectDoc) error {
 	if d := o.Decal; d != nil {
 		if d.Texture == "" || !validFilePath(d.Texture) {
 			return fieldErr(at(path, "decal", "texture"), "sceneformat: %s decal texture %q must be a project-relative path", where, d.Texture)
@@ -4040,7 +4144,7 @@ func validateScene3DAttachments(path []string, where string, o *ObjectDoc) error
 		}
 	}
 	if f := o.Fur; f != nil {
-		if err := validateFur(at(path, "fur"), where, f); err != nil {
+		if err := validateFur(version, at(path, "fur"), where, f); err != nil {
 			return err
 		}
 	}

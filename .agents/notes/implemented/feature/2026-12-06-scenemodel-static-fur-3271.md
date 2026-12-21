@@ -36,4 +36,4 @@ Emitting 6 vertices per segment (`segments * 6`) instead of an indexed strip (`(
 - `scene.v2.json`, `scene.v3.json`, and `scene.v4.json` include `FurDoc`; `scene.v1.json` does not.
 - `render3d.RenderStats` adds `Strands int`, accumulated by `Add` and printed in `Summary` when non-zero.
 - `pkg/scenemodel/testdata/golden/fur_*.png` and `pkg/cutscene/testdata/golden/fur_actor_track_2s.png` lock the software GPU output for silhouette, gradient, depth occlusion, transforms, cutscene actor tracks, and `castShadow: off`.
-- Dynamics/simulation, guide curves, clumping, and anisotropic hair shading remain out of scope for future issues.
+- Dynamics/simulation, guide curves, and anisotropic hair shading remain out of scope for future issues; combing, masks, clumping and a strand-only visibility range arrive in [Fur grooming and a strand-only visibility range](./2026-12-21-fur-grooming-masks-visibility-4174.md).

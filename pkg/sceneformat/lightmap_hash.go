@@ -160,6 +160,33 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				writeInt(h, f.EffectiveSegments())
 				writeFloat32(h, f.Droop)
 				writeFloat32(h, f.NormalJitter)
+				// Grooming reshapes the strands; only fur that sets it hashes it, so the digest of every other scene stays as it was. The fur's own visibility range only culls by camera distance, which the bake ignores.
+				if !f.Comb.IsZero() {
+					writeTag(h, "furComb")
+					for _, c := range f.Comb {
+						writeFloat32(h, c)
+					}
+					writeString(h, f.CombSpace)
+				}
+				if f.Gravity != 0 {
+					writeTag(h, "furGravity")
+					writeFloat32(h, f.Gravity)
+				}
+				for _, m := range [...]struct {
+					tag  string
+					mask FurMaskDoc
+				}{{"furDensityMap", f.DensityMap}, {"furLengthMap", f.LengthMap}} {
+					if m.mask.IsSet() {
+						writeTag(h, m.tag)
+						writeString(h, m.mask.Image)
+						writeString(h, m.mask.Channel)
+					}
+				}
+				if f.Clump != (FurClumpDoc{}) {
+					writeTag(h, "furClump")
+					writeInt(h, f.Clump.Count)
+					writeFloat32(h, f.Clump.Strength)
+				}
 			}
 			hashCSGForLightmap(h, o.CSG, o.Children)
 			// Deforms reshape the built mesh, so they are hashed in order; only objects that set them write the tag, so the digest of every other scene stays as it was.

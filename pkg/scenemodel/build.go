@@ -1616,7 +1616,9 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 		b.deformObject(o, startDrawables, startColliders)
 	}
 	if o.Fur != nil && len(copies) > 0 {
-		b.buildObjectFurs(o, copies)
+		if err := b.buildObjectFurs(o, copies); err != nil {
+			return err
+		}
 	}
 	shadow := shadowModeFromDoc(o.CastShadow)
 	if hasCloth3DComponent(o) && o.CastShadow == "" {
@@ -1695,25 +1697,6 @@ func (b *builder) buildDecal(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 type furCopyRange struct {
 	node       *scene3d.Node
 	start, end int
-}
-
-// buildObjectFurs generates static fur strands after any subdivision and deform have shaped the object's drawables, sharing the generated StrandSet across array copies.
-func (b *builder) buildObjectFurs(o *sceneformat.ObjectDoc, copies []furCopyRange) {
-	var sharedFur *Fur
-	for _, c := range copies {
-		if sharedFur == nil {
-			before := len(b.built.Furs)
-			b.buildFur(o, c.node, b.built.Drawables[c.start:c.end])
-			if len(b.built.Furs) > before {
-				sharedFur = b.built.Furs[len(b.built.Furs)-1]
-			}
-			continue
-		}
-		cp := *sharedFur
-		cp.Node = c.node
-		c.node.SetAttachment(FurAttachmentKey, &cp)
-		b.built.Furs = append(b.built.Furs, &cp)
-	}
 }
 
 // arrayGeometry builds the mesh or model of o at node n, or, when o.Array asks for more than one copy, once per copy on a child node "<id>_array_<i>" of n placed by arrayCopyTransform. A count of 1 builds the same nodes as no array. It returns each copy's node and drawables when o has fur or a "mesh" occluder, which follow every copy.
