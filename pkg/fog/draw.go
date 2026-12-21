@@ -15,9 +15,17 @@ type Style struct {
 	Explored core.Color
 }
 
+// rgbaColor builds an RGBA color like core.RGBA without arm64 FMA contraction
+// (nsgo internal/driver/geometry.go contracts alpha*255+0.5 into FMADDS).
+// Replace with core.RGBA once https://github.com/nsgo-dev/nsgo/issues/5297 is fixed.
+func rgbaColor(hex uint32, alpha float32) core.Color {
+	a := uint32(float32(min(max(alpha, 0), 1)*255) + 0.5)
+	return core.Color(hex<<8 | a)
+}
+
 // DefaultStyle returns opaque black over unseen cells and half-transparent black over explored ones, so remembered terrain shows dimmed.
 func DefaultStyle() Style {
-	return Style{Unseen: core.RGB(0x000000), Explored: core.RGBA(0x000000, 0.55)}
+	return Style{Unseen: core.RGB(0x000000), Explored: rgbaColor(0x000000, 0.55)}
 }
 
 // Draw paints team's fog over the grid in world coordinates, as of the last Update: one filled path of Style.Unseen over unseen cells and one of Style.Explored over explored cells. Visible cells stay uncovered.

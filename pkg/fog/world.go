@@ -386,7 +386,7 @@ func (w *WorldFog) seeSource(s WorldSource, vis []uint64) {
 		if !isFinite32(s.Angle) {
 			return
 		}
-		half := float64(s.Spread) * 0.5
+		half := float64(float64(s.Spread) * 0.5)
 		fy, fx = math.Sincos(float64(s.Angle))
 		cosMin = math.Cos(min(half+coneAngleEps, math.Pi))
 	}
@@ -400,7 +400,7 @@ func (w *WorldFog) seeSource(s WorldSource, vis []uint64) {
 	clampedX := min(max(sx, ox), bx1)
 	clampedY := min(max(sy, oy), by1)
 	dxNear, dyNear := sx-clampedX, sy-clampedY
-	if dxNear*dxNear+dyNear*dyNear > r*r {
+	if float64(dxNear*dxNear)+float64(dyNear*dyNear) > r*r {
 		return
 	}
 
@@ -443,12 +443,12 @@ func (w *WorldFog) seeSource(s WorldSource, vis []uint64) {
 		return
 	}
 
-	rSq := r * r
+	rSq := float64(r * r)
 	n := len(poly)
 	for py := minPY; py <= maxPY; py++ {
-		wy := oy + (float64(py)+0.5)*w.cellH
+		wy := oy + float64((float64(py)+0.5)*w.cellH)
 		dy := wy - sy
-		rem := rSq - dy*dy
+		rem := rSq - float64(dy*dy)
 		if rem < 0 {
 			continue
 		}
@@ -504,10 +504,10 @@ func (w *WorldFog) seeSource(s WorldSource, vis []uint64) {
 				continue
 			}
 			for px := p0; px <= p1; px++ {
-				wx := ox + (float64(px)+0.5)*w.cellW
+				wx := ox + float64((float64(px)+0.5)*w.cellW)
 				dx := wx - sx
-				distSq := dx*dx + dy*dy
-				if distSq == 0 || dx*fx+dy*fy >= cosMin*math.Sqrt(distSq) {
+				distSq := float64(dx*dx) + float64(dy*dy)
+				if distSq == 0 || float64(dx*fx)+float64(dy*fy) >= cosMin*math.Sqrt(distSq) {
 					setBit(vis, rowBase+px)
 				}
 			}

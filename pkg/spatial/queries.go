@@ -187,7 +187,7 @@ func (sh *Hash[ID]) QueryRayFirst(origin, dir core.Point, maxDist float32) (ID, 
 				if !ok {
 					break
 				}
-				if hasBest && tMin > bestT+1e-11*max(sh.cellSize64, math.Abs(bestT)) {
+				if hasBest && tMin > bestT+float64(1e-11*max(sh.cellSize64, math.Abs(bestT))) {
 					break
 				}
 				for nIdx := sh.cellHead(int32(cx), int32(cy)); nIdx != -1; nIdx = sh.nodes[nIdx].next {
