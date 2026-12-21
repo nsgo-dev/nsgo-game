@@ -104,6 +104,26 @@ formations:
 
 `ParseFormations` refuses unknown fields, a second YAML document, a version other than 1, an empty or repeated name, an unknown shape, a spacing that is not a positive finite number and a negative width. `Encode` writes the fields in a fixed order with two-space indentation, so a file already in that form loaded and saved again comes back byte for byte; comments, other key orders, quoted values and fields at their zero value, such as `width: 0`, are normalized away. `Get` finds a formation by name.
 
+## Maps
+
+`Map` is a versioned (`version: 1`) plain-text YAML level document for RTS gameplay data: grid dimensions (`Width`, `Height`), `CellSize`, world `Origin`, per-cell `CellFlags` (`CellWalkable`, `CellBuildable`, `CellVisionBlocker`, `CellCliff`, `CellRamp`), integer `CliffLevel` (`-128..127`), named `StartLocations`, and named `Resources`. Per-cell grids serialize deterministically as row-major run-length encoded tokens (`flagRuns` using `.` or letters from `wbvcr`, and optional `cliffRuns`), so large maps stay compact in YAML and round-trip byte for byte through `Encode` and `ParseMap` (or `LoadMap` / `LoadMapFS`).
+
+```go
+m, err := rts.ParseMap(yamlBytes)
+if err != nil {
+	return err
+}
+field := rts.NewFlowField(m.Origin, m.CellSize)
+field.Build(m.Grid(), goalCell) // honors Walkable, CellCliff, and CliffLevel ramps
+
+fow := m.Fog()                  // fog.Fog populated from CellVisionBlocker
+terrain := m.PlacementTerrain() // placement.Terrain with buildable/cliff tags
+```
+
+- `Map.Grid()` implements both `pathfind.Grid` and `pathfind.EdgeCostGrid`: unwalkable cells and `CellCliff` faces block entry, same-level steps are open, and transitions across a cliff-level difference of 1 require `CellRamp` on at least one side (`FlowField`, `SectorFlowField`, `Crowd`, and `pathfind.AStar` all honor these transitions).
+- `Map.CanBuildRect(col, row, w, h)` verifies that every cell in a building footprint is in bounds, `Buildable`, and on the same `CliffLevel`; `Map.BuildableGrid()` exports a `pathfind.BoolGrid` snapshot and `Map.PlacementTerrain()` integrates directly with `pkg/placement`.
+- `NewTilemapGrid(tm, blockedMask)` adapts any `*tilemap.Tilemap` to `pathfind.Grid` (defaulting to `tilemap.TileSolid` when `blockedMask` is 0).
+
 ## Selection
 
 `Selection` is the set of selected units in the order they were selected, with `Set`, `Add`, `Remove`, `Toggle` and `Retain` (to drop units that died). `BoxSelector` turns pointer input in world space into selections:

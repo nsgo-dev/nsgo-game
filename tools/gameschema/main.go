@@ -59,6 +59,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/rhythm"
+	"github.com/nsgo-dev/nsgo-game/pkg/rts"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 	"github.com/nsgo-dev/nsgo-game/pkg/spawn"
@@ -663,6 +664,13 @@ var formats = []format{
 		typ:     reflect.TypeFor[rhythm.BeatMap](),
 		pkg:     "rhythm",
 		version: rhythm.BeatMapVersion,
+	},
+	{
+		url:     rts.MapSchemaURL,
+		title:   "NSGo game RTS map (version 1)",
+		typ:     reflect.TypeFor[rts.MapDoc](),
+		pkg:     "rts",
+		version: rts.MapVersion,
 	},
 	{
 		url:       editor.SettingsSchemaURL,

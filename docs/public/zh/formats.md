@@ -3519,6 +3519,53 @@ formations:
     spacing: 1.5
 ```
 
+<!-- format: rts#map -->
+### RTS 地图
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| 游戏加载的任意 `.yaml` 文件，如 `skirmish.map.yaml` | `version: 1` | `rts.ParseMap`、`rts.LoadMap`、`rts.LoadMapFS`、`rts.Map.Encode` | [rts](rts.md#地图)；Schema 为 `https://nsgo.games/schemas/rts-map.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/rts-map.v1.json
+version: 1
+name: Twin Plateaus
+width: 8
+height: 6
+cellSize: 16
+origin: [-64, -48]
+flagRuns:
+  - wb*16
+  - vc*3
+  - wr*2
+  - vc*3
+  - wb*22
+  - .*2
+cliffRuns:
+  - 0*16
+  - 1*32
+startLocations:
+  - name: north_base
+    team: 1
+    x: -40
+    "y": -40
+  - name: south_base
+    team: 2
+    x: 40
+    "y": 24
+resources:
+  - name: north_gold
+    kind: gold
+    amount: 1500
+    x: -24
+    "y": -40
+  - name: south_gas
+    kind: vespene
+    amount: 750
+    x: 24
+    "y": 24
+```
+
 <!-- format: ai -->
 ### 效用 AI
 

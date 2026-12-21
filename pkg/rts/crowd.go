@@ -767,14 +767,22 @@ func (c *Crowd) clearLine(a, b math2d.Vec2) bool {
 		}
 		tMaxY = (next - y0) / dy
 	}
+	eg, hasEdge := c.grid.(pathfind.EdgeCostGrid)
+	prevCol, prevRow := col, row
 	limit := abs(endCol-col) + abs(endRow-row) + 1
-	for range limit + 1 {
+	for stepIdx := range limit + 1 {
 		if !c.walkable(col, row) {
 			return false
+		}
+		if stepIdx > 0 && hasEdge {
+			if _, ok := edgeCost(eg, prevCol, prevRow, col, row); !ok {
+				return false
+			}
 		}
 		if col == endCol && row == endRow {
 			return true
 		}
+		prevCol, prevRow = col, row
 		if tMaxX < tMaxY {
 			col += stepC
 			tMaxX += tDeltaX
