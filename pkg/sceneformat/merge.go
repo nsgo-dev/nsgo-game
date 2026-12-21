@@ -1495,17 +1495,21 @@ func (m *sceneMerger) mergeTilemap(st *sideTracker, ctx conflictCtx, prefix stri
 		b = &TilemapDoc{}
 	}
 	out := &TilemapDoc{
-		Ref:         mergeScalar(m, st, ctx, fieldName("ref"), b.Ref, ours.Ref, theirs.Ref),
-		Source:      mergeScalar(m, st, ctx, fieldName("source"), b.Source, ours.Source, theirs.Source),
-		Level:       mergeScalar(m, st, ctx, fieldName("level"), b.Level, ours.Level, theirs.Level),
-		OffsetX:     mergeScalar(m, st, ctx, fieldName("offsetX"), b.OffsetX, ours.OffsetX, theirs.OffsetX),
-		OffsetY:     mergeScalar(m, st, ctx, fieldName("offsetY"), b.OffsetY, ours.OffsetY, theirs.OffsetY),
-		TileWidth:   mergeScalar(m, st, ctx, fieldName("tileWidth"), b.TileWidth, ours.TileWidth, theirs.TileWidth),
-		TileHeight:  mergeScalar(m, st, ctx, fieldName("tileHeight"), b.TileHeight, ours.TileHeight, theirs.TileHeight),
-		Width:       mergeScalar(m, st, ctx, fieldName("width"), b.Width, ours.Width, theirs.Width),
-		Height:      mergeScalar(m, st, ctx, fieldName("height"), b.Height, ours.Height, theirs.Height),
-		Tileset:     mergeScalar(m, st, ctx, fieldName("tileset"), b.Tileset, ours.Tileset, theirs.Tileset),
-		TilesetFile: mergeScalar(m, st, ctx, fieldName("tilesetFile"), b.TilesetFile, ours.TilesetFile, theirs.TilesetFile),
+		Ref:           mergeScalar(m, st, ctx, fieldName("ref"), b.Ref, ours.Ref, theirs.Ref),
+		Source:        mergeScalar(m, st, ctx, fieldName("source"), b.Source, ours.Source, theirs.Source),
+		Level:         mergeScalar(m, st, ctx, fieldName("level"), b.Level, ours.Level, theirs.Level),
+		OffsetX:       mergeScalar(m, st, ctx, fieldName("offsetX"), b.OffsetX, ours.OffsetX, theirs.OffsetX),
+		OffsetY:       mergeScalar(m, st, ctx, fieldName("offsetY"), b.OffsetY, ours.OffsetY, theirs.OffsetY),
+		TileWidth:     mergeScalar(m, st, ctx, fieldName("tileWidth"), b.TileWidth, ours.TileWidth, theirs.TileWidth),
+		TileHeight:    mergeScalar(m, st, ctx, fieldName("tileHeight"), b.TileHeight, ours.TileHeight, theirs.TileHeight),
+		Width:         mergeScalar(m, st, ctx, fieldName("width"), b.Width, ours.Width, theirs.Width),
+		Height:        mergeScalar(m, st, ctx, fieldName("height"), b.Height, ours.Height, theirs.Height),
+		Orientation:   mergeScalar(m, st, ctx, fieldName("orientation"), b.Orientation, ours.Orientation, theirs.Orientation),
+		StaggerAxis:   mergeScalar(m, st, ctx, fieldName("staggerAxis"), b.StaggerAxis, ours.StaggerAxis, theirs.StaggerAxis),
+		StaggerIndex:  mergeScalar(m, st, ctx, fieldName("staggerIndex"), b.StaggerIndex, ours.StaggerIndex, theirs.StaggerIndex),
+		HexSideLength: mergeScalar(m, st, ctx, fieldName("hexSideLength"), b.HexSideLength, ours.HexSideLength, theirs.HexSideLength),
+		Tileset:       mergeScalar(m, st, ctx, fieldName("tileset"), b.Tileset, ours.Tileset, theirs.Tileset),
+		TilesetFile:   mergeScalar(m, st, ctx, fieldName("tilesetFile"), b.TilesetFile, ours.TilesetFile, theirs.TilesetFile),
 	}
 	// Merge Chunks atomically: its dir, size, format and radius describe one set of chunk files together.
 	switch {
@@ -4713,6 +4717,8 @@ func tilemapEqual(a, b *TilemapDoc) bool {
 		a.OffsetX == b.OffsetX && a.OffsetY == b.OffsetY &&
 		a.TileWidth == b.TileWidth && a.TileHeight == b.TileHeight &&
 		a.Width == b.Width && a.Height == b.Height &&
+		a.Orientation == b.Orientation && a.StaggerAxis == b.StaggerAxis &&
+		a.StaggerIndex == b.StaggerIndex && a.HexSideLength == b.HexSideLength &&
 		a.Tileset == b.Tileset && a.TilesetFile == b.TilesetFile &&
 		slices.Equal(a.Data, b.Data) && tileLayersEqual(a.TileLayers, b.TileLayers) &&
 		chunksEqual(a.Chunks, b.Chunks)

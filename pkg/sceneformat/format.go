@@ -29,7 +29,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// CurrentVersion is the newest scene format schema version, the one new documents are written in. Version 2 adds scene instancing (ObjectDoc.Scene and ObjectDoc.Overrides), inheritance (SceneDoc.Inherits, SceneDoc.Overrides and SceneDoc.LayerOverrides) and glTF models (ObjectDoc.Model, ObjectDoc.ModelNode and ObjectDoc.ModelMesh). Version 3 adds parallax and repeating layers (LayerDoc.ParallaxX, LayerDoc.ParallaxY, LayerDoc.RepeatX, LayerDoc.RepeatY, LayerDoc.RepeatWidth and LayerDoc.RepeatHeight, and the matching fields on LayerOverride) and tilemap offsets (TilemapDoc.OffsetX and TilemapDoc.OffsetY). Version 4 adds 3D lights (ObjectDoc.Light), 3D cameras (ObjectDoc.Camera), 3D reflection probes (ObjectDoc.ReflectionProbe), 3D light probe grids (ObjectDoc.LightProbeGrid), 3D terrains (ObjectDoc.Terrain), Loop subdivision of primitives and CSG roots (ObjectDoc.Subdivide), automatic envelope mesh skinning (ObjectDoc.Skin), scene environment settings (SceneDoc.Environment) and sprites drawn about their object's origin rather than their frame's pivot (SpriteRef.IgnorePivot).
+// CurrentVersion is the newest scene format schema version, the one new documents are written in. Version 2 adds scene instancing (ObjectDoc.Scene and ObjectDoc.Overrides), inheritance (SceneDoc.Inherits, SceneDoc.Overrides and SceneDoc.LayerOverrides) and glTF models (ObjectDoc.Model, ObjectDoc.ModelNode and ObjectDoc.ModelMesh). Version 3 adds parallax and repeating layers (LayerDoc.ParallaxX, LayerDoc.ParallaxY, LayerDoc.RepeatX, LayerDoc.RepeatY, LayerDoc.RepeatWidth and LayerDoc.RepeatHeight, and the matching fields on LayerOverride) and tilemap offsets (TilemapDoc.OffsetX and TilemapDoc.OffsetY). Version 4 adds 3D lights (ObjectDoc.Light), 3D cameras (ObjectDoc.Camera), 3D reflection probes (ObjectDoc.ReflectionProbe), 3D light probe grids (ObjectDoc.LightProbeGrid), 3D terrains (ObjectDoc.Terrain), Loop subdivision of primitives and CSG roots (ObjectDoc.Subdivide), automatic envelope mesh skinning (ObjectDoc.Skin), scene environment settings (SceneDoc.Environment), sprites drawn about their object's origin rather than their frame's pivot (SpriteRef.IgnorePivot) and isometric, staggered and hexagonal inline tilemaps (TilemapDoc.Orientation, TilemapDoc.StaggerAxis, TilemapDoc.StaggerIndex and TilemapDoc.HexSideLength).
 const CurrentVersion = 4
 
 // MinVersion is the oldest scene format schema version this package still reads. A version 1, 2 or 3 document is read and written unchanged, and may not use any field added by a newer version.
@@ -737,7 +737,7 @@ func (l *LayerDoc) EffectiveScale() float32 {
 	return *l.Scale
 }
 
-// TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers), holding them in its layers' rows or streaming them from chunk files (Chunks).
+// TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers), holding them in its layers' rows or streaming them from chunk files (Chunks). In version 4 a grid with a TilesetFile may be isometric, staggered or hexagonal (Orientation, StaggerAxis, StaggerIndex and HexSideLength).
 type TilemapDoc struct {
 	// Ref names an entry in SceneDoc.Tilemaps. Only valid on a layer's Tilemap.
 	Ref string `yaml:"ref,omitempty"`
@@ -754,6 +754,14 @@ type TilemapDoc struct {
 	// Width and Height are the inline grid dimensions in tiles.
 	Width  int `yaml:"width,omitempty" schema:"minimum=0"`
 	Height int `yaml:"height,omitempty" schema:"minimum=0"`
+	// Orientation lays an inline grid's cells out as the Tiled map attribute of the same name does: "orthogonal" (the default when empty), "isometric", "staggered" or "hexagonal". Only a grid with a TilesetFile, which Build makes into a tilemap.Tilemap, may be other than orthogonal: a grid of atlas frames (Tileset) draws as an orthogonal sprite batch. A ref or source tilemap takes its orientation from the map it names. Version 4.
+	Orientation string `yaml:"orientation,omitempty" schema:"enum=orthogonal|isometric|staggered|hexagonal"`
+	// StaggerAxis is, for a staggered or hexagonal grid, the axis along which alternate cells are shifted: "y" (the default when empty) shifts alternate rows, "x" alternate columns. Version 4.
+	StaggerAxis string `yaml:"staggerAxis,omitempty" schema:"enum=x|y"`
+	// StaggerIndex is, for a staggered or hexagonal grid, which rows or columns are shifted: "odd" (the default when empty) or "even". Version 4.
+	StaggerIndex string `yaml:"staggerIndex,omitempty" schema:"enum=odd|even"`
+	// HexSideLength is, for a hexagonal grid, the length in points of each hexagon's sides that run along the stagger axis; 0 uses half the tile's height (stagger axis y) or width (x), as tilemap.Tilemap does. Version 4.
+	HexSideLength float32 `yaml:"hexSideLength,omitempty" schema:"minimum=0"`
 	// Tileset is, for a single grid, the atlas name providing frames keyed by 1-based tile ID ("1", "2", ...).
 	Tileset string `yaml:"tileset,omitempty"`
 	// TilesetFile is, for a layered grid, the YAML tileset (*.tileset.yaml, tilemap.TilesetDoc) whose tiles the cells place, by its slash-separated path from the project root. Version 2.
@@ -3261,6 +3269,9 @@ func validateTilemap(version int, path []string, where string, tm *TilemapDoc, a
 	if !isFinite(tm.OffsetY) {
 		return fieldErr(at(path, "offsetY"), "sceneformat: %s has non-finite offsetY", where)
 	}
+	if field := tilemapProjectionField(tm); version < 4 && field != "" {
+		return fieldErr(at(path, field), "sceneformat: %s: orientation, staggerAxis, staggerIndex and hexSideLength need version 4, not %d", where, version)
+	}
 	isRef := tm.IsRef()
 	isExt := tm.IsExternal()
 	isInline := tm.IsInline()
@@ -3295,6 +3306,9 @@ func validateTilemap(version int, path []string, where string, tm *TilemapDoc, a
 			}
 			return fieldErr(at(path, field), "sceneformat: %s cannot set offsetX or offsetY on a ref tilemap; set them on the top-level tilemap instead", where)
 		}
+		if field := tilemapProjectionField(tm); field != "" {
+			return fieldErr(at(path, field), "sceneformat: %s cannot set %s on a ref tilemap; set it on the top-level tilemap instead", where, field)
+		}
 		if !allowRef {
 			return fieldErr(at(path, "ref"), "sceneformat: %s cannot use ref in top-level tilemaps", where)
 		}
@@ -3304,9 +3318,87 @@ func validateTilemap(version int, path []string, where string, tm *TilemapDoc, a
 		return nil
 	}
 	if isExt {
+		if field := tilemapProjectionField(tm); field != "" {
+			return fieldErr(at(path, field), "sceneformat: %s cannot set %s on a source tilemap; the map %q sets its own orientation", where, field, tm.Source)
+		}
 		return nil
 	}
 	return validateInlineTilemap(path, where, tm)
+}
+
+// tilemapProjectionField returns the YAML name of the first of tm's orientation fields (orientation, staggerAxis, staggerIndex, hexSideLength) that is set, or "" when none is.
+func tilemapProjectionField(tm *TilemapDoc) string {
+	switch {
+	case tm.Orientation != "":
+		return "orientation"
+	case tm.StaggerAxis != "":
+		return "staggerAxis"
+	case tm.StaggerIndex != "":
+		return "staggerIndex"
+	case tm.HexSideLength != 0:
+		return "hexSideLength"
+	}
+	return ""
+}
+
+// validateTilemapProjection checks the orientation fields of the inline grid tm, as validateInlineTilemap does: each names a known value, stagger fields only on a staggered or hexagonal grid, a hex side length only on a hexagonal one, and a grid of atlas frames stays orthogonal.
+func validateTilemapProjection(path []string, where string, tm *TilemapDoc) error {
+	orientation := tm.Orientation
+	switch orientation {
+	case "", "orthogonal", "isometric", "staggered", "hexagonal":
+	default:
+		return fieldErr(at(path, "orientation"), "sceneformat: %s orientation %q must be orthogonal, isometric, staggered or hexagonal", where, orientation)
+	}
+	if orientation == "" {
+		orientation = "orthogonal"
+	}
+	if tm.StaggerAxis != "" && tm.StaggerAxis != "x" && tm.StaggerAxis != "y" {
+		return fieldErr(at(path, "staggerAxis"), "sceneformat: %s staggerAxis %q must be x or y", where, tm.StaggerAxis)
+	}
+	if tm.StaggerIndex != "" && tm.StaggerIndex != "odd" && tm.StaggerIndex != "even" {
+		return fieldErr(at(path, "staggerIndex"), "sceneformat: %s staggerIndex %q must be odd or even", where, tm.StaggerIndex)
+	}
+	if !isFinite(tm.HexSideLength) || tm.HexSideLength < 0 {
+		return fieldErr(at(path, "hexSideLength"), "sceneformat: %s hexSideLength %v must be finite and non-negative", where, tm.HexSideLength)
+	}
+	staggered := orientation == "staggered" || orientation == "hexagonal"
+	if !staggered && (tm.StaggerAxis != "" || tm.StaggerIndex != "") {
+		field := "staggerIndex"
+		if tm.StaggerAxis != "" {
+			field = "staggerAxis"
+		}
+		return fieldErr(at(path, field), "sceneformat: %s %s needs a staggered or hexagonal orientation, not %s", where, field, orientation)
+	}
+	if orientation != "hexagonal" && tm.HexSideLength != 0 {
+		return fieldErr(at(path, "hexSideLength"), "sceneformat: %s hexSideLength needs a hexagonal orientation, not %s", where, orientation)
+	}
+	if orientation != "orthogonal" && tm.Tileset != "" && tm.TilesetFile == "" {
+		return fieldErr(at(path, "orientation"), "sceneformat: %s orientation %s needs a tilesetFile; a grid of atlas frames (tileset) is always orthogonal", where, orientation)
+	}
+	return nil
+}
+
+// applyTilemapProjection copies the orientation fields of the validated grid tm into m, as tilemap.LoadTiled fills them from a map's attributes; an empty field gives Tiled's default.
+func applyTilemapProjection(m *tilemap.Tilemap, tm *TilemapDoc) {
+	switch tm.Orientation {
+	case "isometric":
+		m.Orientation = tilemap.OrientationIsometric
+	case "staggered":
+		m.Orientation = tilemap.OrientationStaggered
+	case "hexagonal":
+		m.Orientation = tilemap.OrientationHexagonal
+	default:
+		m.Orientation = tilemap.OrientationOrthogonal
+	}
+	m.StaggerAxis = tilemap.StaggerY
+	if tm.StaggerAxis == "x" {
+		m.StaggerAxis = tilemap.StaggerX
+	}
+	m.StaggerIndex = tilemap.StaggerOdd
+	if tm.StaggerIndex == "even" {
+		m.StaggerIndex = tilemap.StaggerEven
+	}
+	m.HexSideLength = tm.HexSideLength
 }
 
 // pathExt returns the extension of the slash-separated path p, as path.Ext does.
@@ -3340,6 +3432,9 @@ func validateInlineTilemap(path []string, where string, tm *TilemapDoc) error {
 			field = "width"
 		}
 		return fieldErr(at(path, field), "sceneformat: %s width (%d) and height (%d) must be positive", where, tm.Width, tm.Height)
+	}
+	if err := validateTilemapProjection(path, where, tm); err != nil {
+		return err
 	}
 	if tm.IsLayered() {
 		return validateLayeredTilemap(path, where, tm)
