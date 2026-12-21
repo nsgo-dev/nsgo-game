@@ -50,8 +50,11 @@ type Skeleton struct {
 	// The zero value and opaque white leave slots untinted; any other tint with alpha 0 draws nothing.
 	Tint core.Color
 	// Z is passed to each sprite drawn by Draw.
-	Z       int
+	Z int
+	// OnEvent, when set, is called by Update with the animation's name and the event's name for every AnimationEvent the step plays past.
 	OnEvent func(animation, name string)
+	// OnEventData, when set, is called by Update with the animation's name and the whole event, payloads included, for every AnimationEvent the step plays past, right after OnEvent when both are set.
+	OnEventData func(animation string, event AnimationEvent)
 
 	data  *SkeletonData
 	atlas *sprite.Atlas

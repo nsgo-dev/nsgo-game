@@ -91,7 +91,7 @@ When the active skin does not define an entry for a slot, the skeleton falls bac
 | `bones` | `map[string]BoneTimeline` | — | Per-bone `translate`, `rotate`, and `scale` tracks. |
 | `slots` | `map[string]SlotTimeline` | — | Per-slot `attachment`, `alpha`, `color`, and `deform` tracks. |
 | `drawOrder` | `[]DrawOrderKeyframe` | — | Step-interpolated `{time, offsets: [{slot, offset}]}` slot draw-order reorderings. |
-| `events` | `[]Event` | — | `{time, name}` markers in increasing time order, each within `[0, duration]` with a non-empty `name`. |
+| `events` | `[]Event` | — | `{time, name}` markers in increasing time order, each within `[0, duration]` with a non-empty `name`, plus optional `int` (32-bit integer), `float` (finite) and `string` payloads. |
 
 Bone timelines apply relative to the bone's bind pose: `translate` (`x`, `y`) and `rotate` (`angle`) add to the bind pose, while `scale` (`x`, `y`, each defaulting to `1`) multiplies it. Rotation tracks interpolate along the shortest arc across `±π`.
 
@@ -186,7 +186,7 @@ Loading a file already in this form and encoding it gives the same bytes back, a
 - `SetTrack(track int, anim string, cfg TrackConfig) error`, `CrossfadeTrack(track int, anim string, duration time.Duration, cfg TrackConfig) error`, and `ClearTrack(track int)` layer up to `MaxTracks` (`32`) independent animation tracks evaluated in ascending track-index order (`0, 1, 2, ...`) before `ModifierStack`.
 - `TrackConfig` configures `Loop`, `Weight` in `[0, 1]` (`0` defaults to `1`), `BlendMode` (`BlendReplace` interpolating from the accumulated pose toward the track pose, or `BlendAdditive` adding `(trackPose - bindPose) * Weight`), `TimeScale` (`0` defaults to `1`; negative plays in reverse), `BoneMask`, and `SlotMask`. Masked-out bones and unkeyed channels keep lower tracks' poses intact; animation `DrawOrder` timelines reorder all slots regardless of `BoneMask` or `SlotMask`.
 - `SetTrackWeight(track int, weight float32) error` (allows `0` to mute) and `SetTrackTimeScale(track int, scale float32) error` (allows `0` to pause or negative to reverse) adjust active tracks at runtime.
-- `Update(dt time.Duration)` advances all active tracks and crossfades deterministically, fires `OnEvent` in ascending track order, mixes all tracks with zero per-frame allocations, and refreshes world transforms and constraints.
+- `Update(dt time.Duration)` advances all active tracks and crossfades deterministically, fires `OnEvent` and `OnEventData` in ascending track order, mixes all tracks with zero per-frame allocations, and refreshes world transforms and constraints.
 - `Animation() string`, `Done() bool`, `Blending() bool` query track `0`; `TrackAnimation(track)`, `TrackDone(track)`, `TrackBlending(track)`, and `TrackWeight(track)` query any numbered track.
 
 ### Post-animation IK, constraints and spring motion
@@ -228,4 +228,4 @@ For standalone CPU skinning outside a `Skeleton`, `MeshAttachment`, `DeformMeshC
 
 Captures rendered with `gametest.RenderOps` of the same cape rig before and after weighted mesh attachments and deform keys: [rigid cape before](../../screenshots/skeletal-mesh/cape-before.png), [bending mesh cape after](../../screenshots/skeletal-mesh/cape-after.png).
 
-An animation's `events` load into `Animation.Events` as `AnimationEvent` values. `Update` calls `Skeleton.OnEvent(animation, name)` for every event the step plays past, in time order: an event at `0` fires on the first step after `Play`, a looping animation fires its events once per pass (several passes in one long step fire each pass), and a one-shot animation fires the events at its end on the step that finishes it. Only the incoming animation of a crossfade fires events.
+An animation's `events` load into `Animation.Events` as `AnimationEvent` values. `Update` calls `Skeleton.OnEvent(animation, name)` for every event the step plays past, in time order: an event at `0` fires on the first step after `Play`, a looping animation fires its events once per pass (several passes in one long step fire each pass), and a one-shot animation fires the events at its end on the step that finishes it. Only the incoming animation of a crossfade fires events. `Skeleton.OnEventData(animation, event)` receives the whole `AnimationEvent` with its `Int`, `Float` and `String` payloads, right after `OnEvent` when both are set, so a footstep can say which foot (`{time: 0.1, name: footstep, string: left}`) without a separate event name per foot. The payload keys match Spine's event keys.

@@ -650,7 +650,7 @@ func (s *Skeleton) Update(dt time.Duration) {
 			}
 			from, wasDone := tr.current.elapsed, tr.current.done
 			scaledDt := tr.current.advance(dt)
-			if !wasDone && scaledDt != 0 && s.OnEvent != nil && tr.current.anim != nil && len(tr.current.anim.Events) > 0 {
+			if !wasDone && scaledDt != 0 && (s.OnEvent != nil || s.OnEventData != nil) && tr.current.anim != nil && len(tr.current.anim.Events) > 0 {
 				pending[nPending] = pendingTrackEvents{
 					trackIdx: k,
 					gen:      tr.gen,
@@ -1757,14 +1757,10 @@ func lerpAngle(from, to, t float32) float32 {
 	return float32(math.Remainder(float64(from+shortestAngleDelta(from, to)*t), 2*math.Pi))
 }
 
-// fireTrackEvents calls OnEvent for every event of p.anim crossed during the
-// playback interval [p.from, p.from+p.scaledDt) (forward) or (p.from+p.scaledDt, p.from]
-// (reverse). Looping clips emit at most maxEventLoopWraps wrap passes per step.
-// Events fire in playback time order and stop immediately if OnEvent clears
-// Skeleton.OnEvent or mutates/clears track p.trackIdx.
+// fireTrackEvents calls OnEvent and OnEventData for every event of p.anim crossed during the playback interval [p.from, p.from+p.scaledDt) (forward) or (p.from+p.scaledDt, p.from] (reverse). Looping clips emit at most maxEventLoopWraps wrap passes per step. Events fire in playback time order, each to OnEvent and then OnEventData, and stop after an event whose callbacks clear both callbacks or mutate/clear track p.trackIdx.
 func (s *Skeleton) fireTrackEvents(p pendingTrackEvents) {
 	a := p.anim
-	if s.OnEvent == nil || a == nil || len(a.Events) == 0 || a.Duration <= 0 || p.scaledDt == 0 {
+	if (s.OnEvent == nil && s.OnEventData == nil) || a == nil || len(a.Events) == 0 || a.Duration <= 0 || p.scaledDt == 0 {
 		return
 	}
 	tr := &s.tracks[p.trackIdx]
@@ -1776,8 +1772,7 @@ func (s *Skeleton) fireTrackEvents(p pendingTrackEvents) {
 		if !p.loop {
 			for _, ev := range a.Events {
 				if ev.Time >= p.from && (ev.Time < end || end >= a.Duration) {
-					s.OnEvent(a.Name, ev.Name)
-					if s.OnEvent == nil || !tr.active || tr.gen != p.gen || tr.current.anim != a {
+					if !s.fireTrackEvent(p, ev) {
 						return
 					}
 				}
@@ -1789,8 +1784,7 @@ func (s *Skeleton) fireTrackEvents(p pendingTrackEvents) {
 			wraps++
 			for _, ev := range a.Events {
 				if t := base + ev.Time; t >= p.from && t < end {
-					s.OnEvent(a.Name, ev.Name)
-					if s.OnEvent == nil || !tr.active || tr.gen != p.gen || tr.current.anim != a {
+					if !s.fireTrackEvent(p, ev) {
 						return
 					}
 				}
@@ -1804,8 +1798,7 @@ func (s *Skeleton) fireTrackEvents(p pendingTrackEvents) {
 		for i := len(a.Events) - 1; i >= 0; i-- {
 			ev := a.Events[i]
 			if ev.Time <= p.from && (ev.Time > end || end <= 0) {
-				s.OnEvent(a.Name, ev.Name)
-				if s.OnEvent == nil || !tr.active || tr.gen != p.gen || tr.current.anim != a {
+				if !s.fireTrackEvent(p, ev) {
 					return
 				}
 			}
@@ -1818,11 +1811,22 @@ func (s *Skeleton) fireTrackEvents(p pendingTrackEvents) {
 		for i := len(a.Events) - 1; i >= 0; i-- {
 			ev := a.Events[i]
 			if t := base + ev.Time; t <= p.from && t > end {
-				s.OnEvent(a.Name, ev.Name)
-				if s.OnEvent == nil || !tr.active || tr.gen != p.gen || tr.current.anim != a {
+				if !s.fireTrackEvent(p, ev) {
 					return
 				}
 			}
 		}
 	}
+}
+
+// fireTrackEvent passes ev of p.anim to OnEvent and then OnEventData, and reports whether firing may continue: a callback is still set and track p.trackIdx still plays p.anim in the same generation.
+func (s *Skeleton) fireTrackEvent(p pendingTrackEvents, ev AnimationEvent) bool {
+	if s.OnEvent != nil {
+		s.OnEvent(p.anim.Name, ev.Name)
+	}
+	if s.OnEventData != nil {
+		s.OnEventData(p.anim.Name, ev)
+	}
+	tr := &s.tracks[p.trackIdx]
+	return (s.OnEvent != nil || s.OnEventData != nil) && tr.active && tr.gen == p.gen && tr.current.anim == p.anim
 }

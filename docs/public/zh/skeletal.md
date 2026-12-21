@@ -91,7 +91,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 | `bones` | `map[string]BoneTimeline` | — | 每个骨骼的 `translate`、`rotate`、`scale` 轨道。 |
 | `slots` | `map[string]SlotTimeline` | — | 每个插槽的 `attachment`、`alpha`、`color` 和 `deform` 轨道。 |
 | `drawOrder` | `[]DrawOrderKeyframe` | — | 阶跃插值的 `{time, offsets: [{slot, offset}]}` 插槽绘制顺序重排关键帧。 |
-| `events` | `[]Event` | — | `{time, name}` 事件标记，按时间递增排列，时间位于 `[0, duration]` 内，`name` 不能为空。 |
+| `events` | `[]Event` | — | `{time, name}` 事件标记，按时间递增排列，时间位于 `[0, duration]` 内，`name` 不能为空；可选携带 `int`（32 位整数）、`float`（有限数）和 `string` 数据。 |
 
 骨骼轨道相对于绑定姿势生效：`translate`（`x`、`y`）和 `rotate`（`angle`）叠加到绑定姿势上，`scale`（`x`、`y`，省略时默认为 `1`）与绑定姿势相乘。旋转轨道始终沿跨越 `±π` 的最短角路径插值。
 
@@ -186,7 +186,7 @@ animations:
 - `SetTrack(track int, anim string, cfg TrackConfig) error`、`CrossfadeTrack(track int, anim string, duration time.Duration, cfg TrackConfig) error` 与 `ClearTrack(track int)` 支持最多 `MaxTracks`（`32`）条独立动画轨道，在 `ModifierStack` 之前按轨道索引升序（`0, 1, 2, ...`）依次求值混合。
 - `TrackConfig` 配置 `Loop`、位于 `[0, 1]` 的 `Weight`（`0` 默认为 `1`）、`BlendMode`（`BlendReplace` 从累积姿态向轨道姿态插值，或 `BlendAdditive` 叠加 `(trackPose - bindPose) * Weight`）、`TimeScale`（`0` 默认为 `1`，负值倒放）、`BoneMask` 与 `SlotMask`。被遮罩排除的骨骼和未打关键帧的通道会保留低轨道姿态；动画的 `DrawOrder` 时间轴作用于全部插槽，不受 `BoneMask` 或 `SlotMask` 限制。
 - `SetTrackWeight(track int, weight float32) error`（允许设为 `0` 静音）与 `SetTrackTimeScale(track int, scale float32) error`（允许设为 `0` 暂停或负值倒放）可在运行时调整激活轨道。
-- `Update(dt time.Duration)` 确定性地推进所有激活轨道与交叉淡入，按轨道升序触发 `OnEvent`，零堆分配完成多轨道混合，并刷新世界变换与约束。
+- `Update(dt time.Duration)` 确定性地推进所有激活轨道与交叉淡入，按轨道升序触发 `OnEvent` 与 `OnEventData`，零堆分配完成多轨道混合，并刷新世界变换与约束。
 - `Animation() string`、`Done() bool` 与 `Blending() bool` 查询 0 号轨道状态；`TrackAnimation(track)`、`TrackDone(track)`、`TrackBlending(track)` 与 `TrackWeight(track)` 查询任意编号轨道。
 
 ### 动画后 IK、约束与弹簧次级运动
@@ -228,4 +228,4 @@ hero.Draw(d)
 
 使用 `gametest.RenderOps` 渲染的同一披风骨骼在启用加权网格附件和变形关键帧前后的对比图：[刚性披风改动前](../../screenshots/skeletal-mesh/cape-before.png)、[弯曲网格披风改动后](../../screenshots/skeletal-mesh/cape-after.png)。
 
-动画的 `events` 加载为 `Animation.Events` 中的 `AnimationEvent`。`Update` 会按时间顺序为本步播放经过的每个事件调用 `Skeleton.OnEvent(animation, name)`：时间为 `0` 的事件在 `Play` 后的第一步触发，循环动画每一遍触发一次（一个很长的步跨越多遍时每遍都会触发），单次动画在结束的那一步触发位于末尾的事件。交叉淡入时只有新进入的动画触发事件。
+动画的 `events` 加载为 `Animation.Events` 中的 `AnimationEvent`。`Update` 会按时间顺序为本步播放经过的每个事件调用 `Skeleton.OnEvent(animation, name)`：时间为 `0` 的事件在 `Play` 后的第一步触发，循环动画每一遍触发一次（一个很长的步跨越多遍时每遍都会触发），单次动画在结束的那一步触发位于末尾的事件。交叉淡入时只有新进入的动画触发事件。`Skeleton.OnEventData(animation, event)` 接收完整的 `AnimationEvent`，包括 `Int`、`Float` 和 `String` 数据，两者都设置时在 `OnEvent` 之后调用，因此脚步事件可以直接标明是哪只脚（`{time: 0.1, name: footstep, string: left}`），不必为每只脚各起一个事件名。这些数据的键名与 Spine 事件的键名一致。
