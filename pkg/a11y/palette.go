@@ -22,6 +22,8 @@ const (
 	VisionTritanopia
 	// VisionHighContrast provides maximum luminance separation (WCAG AAA).
 	VisionHighContrast
+	// VisionAchromatopsia simulates complete achromatopsia (rod monochromacy), where only luminance survives. It is a simulation mode: PaletteFor returns the VisionNormal palette and Daltonize leaves colors unchanged, because no color shift restores hue to a monochromat.
+	VisionAchromatopsia
 )
 
 // String returns the canonical lowercase identifier for v.
@@ -37,6 +39,8 @@ func (v ColorVision) String() string {
 		return "tritanopia"
 	case VisionHighContrast:
 		return "high-contrast"
+	case VisionAchromatopsia:
+		return "achromatopsia"
 	default:
 		return "normal"
 	}
@@ -56,6 +60,8 @@ func ParseColorVision(s string) (ColorVision, bool) {
 		return VisionTritanopia, true
 	case "high-contrast", "highcontrast", "high_contrast":
 		return VisionHighContrast, true
+	case "achromatopsia":
+		return VisionAchromatopsia, true
 	default:
 		return VisionNormal, false
 	}
@@ -178,10 +184,17 @@ var (
 		{-0.078411, 0.930809, 0.147602},
 		{0.004733, 0.691367, 0.303900},
 	}
+	// achromatopsiaMatrix maps every channel to Rec. 709 relative luminance (the WCAG coefficients relativeLuminance uses), so the grey it produces keeps the input's luminance.
+	achromatopsiaMatrix = cvdMatrix{
+		{0.2126, 0.7152, 0.0722},
+		{0.2126, 0.7152, 0.0722},
+		{0.2126, 0.7152, 0.0722},
+	}
 )
 
 // Simulate approximates how c appears under color-vision mode using linear-RGB
-// Viénot/Brettel/Machado dichromacy matrices. Alpha is preserved. VisionNormal
+// Viénot/Brettel/Machado dichromacy matrices, or, for VisionAchromatopsia, the grey
+// with c's relative luminance (to 8-bit precision). Alpha is preserved. VisionNormal
 // and VisionHighContrast return c unchanged.
 func Simulate(c core.Color, mode ColorVision) core.Color {
 	var m cvdMatrix
@@ -192,6 +205,8 @@ func Simulate(c core.Color, mode ColorVision) core.Color {
 		m = deuteranopiaMatrix
 	case VisionTritanopia:
 		m = tritanopiaMatrix
+	case VisionAchromatopsia:
+		m = achromatopsiaMatrix
 	default:
 		return c
 	}

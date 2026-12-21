@@ -279,7 +279,7 @@ return postfx.View{
 
 ## Color-vision filter
 
-`ColorVisionEffect(mode, severity, correct)` returns a ready effect that either simulates a color-vision deficiency (`correct == false`, using the same linear-RGB Viénot/Brettel/Machado dichromacy matrices as `a11y.Simulate`) or applies daltonization correction (`correct == true`, shifting lost chromatic contrast into channels the viewer can perceive). Supported modes are `ColorVisionNone`, `ColorVisionProtanopia`, `ColorVisionDeuteranopia`, `ColorVisionTritanopia`, and `ColorVisionHighContrast` (which boosts sRGB tonal contrast around mid-gray when correcting and passes through unchanged when simulating).
+`ColorVisionEffect(mode, severity, correct)` returns a ready effect that either simulates a color-vision deficiency (`correct == false`, using the same linear-RGB Viénot/Brettel/Machado dichromacy matrices as `a11y.Simulate`) or applies daltonization correction (`correct == true`, shifting lost chromatic contrast into channels the viewer can perceive). Supported modes are `ColorVisionNone`, `ColorVisionProtanopia`, `ColorVisionDeuteranopia`, `ColorVisionTritanopia`, `ColorVisionHighContrast` (which boosts sRGB tonal contrast around mid-gray when correcting and passes through unchanged when simulating), and `ColorVisionAchromatopsia` (which keeps only Rec. 709 luminance when simulating and passes through unchanged when correcting).
 
 ```go
 // Read the player's Color-Blind Mode and Strength from a11y.Assist:

@@ -506,7 +506,7 @@ type AccessibilitySettings struct {
 	CaptionScale float64 `json:"caption_scale"`
 	// CaptionScaleSet reports whether CaptionScale was chosen explicitly (including 1.0) rather than following core.Env.FontScale.
 	CaptionScaleSet bool `json:"caption_scale_set,omitempty"`
-	// ColorBlindMode is the canonical color-vision mode ("none", "protanopia", "deuteranopia", "tritanopia", or "high-contrast").
+	// ColorBlindMode is the canonical color-vision mode ("none", "protanopia", "deuteranopia", "tritanopia", "high-contrast", or "achromatopsia").
 	// "normal" is accepted on load and normalized to "none".
 	ColorBlindMode string `json:"color_blind_mode,omitempty"`
 	// ColorBlindSeverity scales the color-vision frame filter intensity in [0, 1] (1.0 by default).
@@ -551,6 +551,8 @@ func NormalizeColorBlindMode(mode string) string {
 		return "tritanopia"
 	case "high-contrast", "highcontrast", "high_contrast":
 		return "high-contrast"
+	case "achromatopsia":
+		return "achromatopsia"
 	default:
 		return trimmed
 	}
