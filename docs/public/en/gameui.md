@@ -92,6 +92,31 @@ equipBtn := &gameui.Button{
 _, _ = cardBox, equipBtn
 ```
 
+### Backdrop blur and frosted glass (`BackdropEffect`, `BackdropOverlay`, `BackdropFallback`)
+
+Attach a `*gameui.BackdropEffect` (`BlurRadius`, `Saturation`, `Tint`, `Material`, `GlassEffect`) to `Panel`, `StyleBox`, `VBox`, `HBox`, `Grid`, `Flow`, `AspectBox`, `Scroll`, `Tabs`, `Button`, `ColorRect`, `ScreenCanvas`, `LayerOptions.Backdrop`, or `*.screen.yaml` `backdrop:` blocks to blur gameplay behind HUD panels and modal menus.
+
+Mount `BackdropOverlay.Node(cx)` behind the `gameui` `core.Canvas` and above the 2D game canvas or 3D `gpu.View` (via `scene.Overlay3D.Backdrop`). Assign `Root.BackdropOverlay` or `Layers.BackdropOverlay` so `Root.Draw` and `Layers.Draw` collect visible `BackdropRegion` rects in physical window coordinates (honoring `Viewport` scaling, `Transform`, `Scroll` clipping, `Hidden`, and modal stacking) and sync `PointerEventsNone` native `core.View` nodes with zero per-frame allocations when geometry is unchanged. For single-canvas compositions or targets without native backdrop filters, attach `NewBackdropFallback()` and feed the background frame via `SetSource` for downsampled separable CPU blur; without a source image or native overlay, surfaces degrade cleanly to `BackdropEffect.Tint`.
+
+```go
+backdrop := gameui.NewBackdropOverlay(cx)
+glassPanel := &gameui.Panel{
+	Width:        220,
+	Height:       96,
+	CornerRadius: 12,
+	Backdrop: &gameui.BackdropEffect{
+		BlurRadius:  16,
+		Saturation:  1.35,
+		Tint:        core.RGBA(0x0f172a, 0.45),
+		Material:    core.BackdropRegular,
+		GlassEffect: true,
+	},
+}
+glassRoot := gameui.NewRoot(glassPanel)
+glassRoot.BackdropOverlay = backdrop
+glassRoot.Draw(d, bounds)
+```
+
 `Slider.ValueText` optionally formats a right-aligned value readout. The layout reserves space for the wider of the formatted minimum and maximum values, so the track stays fixed while a value such as `0%` changes to `100%`. The track endpoint is inset by the knob radius and border width, keeping the knob inside the slider at its maximum.
 
 ```go
@@ -218,6 +243,7 @@ layers.Draw(d, bounds)
 - **Input blocking and dismissal:** modal layers stop pointer, touch, keyboard, gamepad, and `NavAction` input from reaching layers underneath and return `true` so gameplay does not act behind a dialog. `CloseOnBack` and `CloseOnTapOutside` close only the top layer; non-modal layers (`Modal: false`, such as toasts or tooltips) do not steal focus and let unhandled input fall through.
 - **`SettingsMenu` integration:** `PushSettings` mounts an existing `SettingsMenu` without changing its API, preserving LB/RB and `[`/`]` tab switching, cycle options, and control-rebinding capture (pressing Escape or `NavBack` during capture cancels capture without closing the settings layer, and pressing any gamepad button—including East—binds that button instead of closing the layer).
 - **Optional open/close clips:** pass any `LayerClip` (such as `*animclip.Player` or `*tween.Timeline`) in `LayerOptions.OpenClip` or `CloseClip` and advance it from the fixed loop with `layers.Update(dt)`. Leaving them `nil` opens and closes immediately.
+- **Modal backdrop blur:** set `LayerOptions.Backdrop` (`*gameui.BackdropEffect`) to blur gameplay underneath a modal layer. Blur radius and opacity animate automatically alongside `OpenClip`/`CloseClip`, or over `LayerOptions.BackdropFade` when no clip is attached.
 
 These macOS captures show a pause menu with **Quit to Title** focused before opening the confirmation dialog, and after pushing a dimmed modal confirm layer with focus moved to **Cancel**. [Before](../../screenshots/modal-layers/before.png), [after](../../screenshots/modal-layers/after.png).
 
@@ -343,19 +369,19 @@ Canvas nodes support `id`, `type`, `anchor`, `offset`, `safeArea`, `width`, `hei
 
 | Node type | Additional supported fields |
 | --- | --- |
-| `vbox`, `hbox` | `children`, `padding`, `spacing`, `cornerRadius`, `material` |
-| `grid` | `children`, `columns`, `padding`, `spacing`, `hSpacing`, `vSpacing`, `cornerRadius` |
-| `flow` | `children`, `direction`, `padding`, `spacing`, `lineSpacing`, `justify`, `cornerRadius` |
-| `aspect_box` | `child`, `ratio`, `stretch`, `padding`, `cornerRadius` |
-| `scroll` | `child`, `vertical`, `horizontal`, `inertia`, `scrollbarVisible`, `padding`, `cornerRadius`, `focusOrder` |
-| `tabs` | `tabs` (`{ textKey, child }`), `tabHeight`, `tabSpacing`, `selected`, `padding`, `spacing`, `cornerRadius`, `focusOrder` |
-| `container` | `children`, `cornerRadius`, `material` |
+| `vbox`, `hbox` | `children`, `padding`, `spacing`, `cornerRadius`, `material`, `backdrop` |
+| `grid` | `children`, `columns`, `padding`, `spacing`, `hSpacing`, `vSpacing`, `cornerRadius`, `backdrop` |
+| `flow` | `children`, `direction`, `padding`, `spacing`, `lineSpacing`, `justify`, `cornerRadius`, `backdrop` |
+| `aspect_box` | `child`, `ratio`, `stretch`, `padding`, `cornerRadius`, `backdrop` |
+| `scroll` | `child`, `vertical`, `horizontal`, `inertia`, `scrollbarVisible`, `padding`, `cornerRadius`, `focusOrder`, `backdrop` |
+| `tabs` | `tabs` (`{ textKey, child }`), `tabHeight`, `tabSpacing`, `selected`, `padding`, `spacing`, `cornerRadius`, `focusOrder`, `backdrop` |
+| `container` | `children`, `cornerRadius`, `material`, `backdrop` |
 | `label` | `sizeMode`, `padding`, `textKey`, `fontSize`, `textColor`, `cornerRadius` |
-| `button` | `sizeMode`, `padding`, `textKey`, `fontSize`, `textColor`, `cornerRadius`, `focusOrder`, `touchHitSize`, `material` |
+| `button` | `sizeMode`, `padding`, `textKey`, `fontSize`, `textColor`, `cornerRadius`, `focusOrder`, `touchHitSize`, `material`, `backdrop` |
 | `rich_label` | `textKey`, `fontSize`, `textColor`, `focusOrder` |
 | `sprite_row` | `spacing`, `sprite`, `spriteFrame`, `spriteCount` |
 | `image` | `sprite`, `spriteFrame`, `scale`, `material` |
-| `color_rect` | `cornerRadius`, `material` |
+| `color_rect` | `cornerRadius`, `material`, `backdrop` |
 | `touch_stick` | `touchHitSize`, `textColor` (knob color) |
 | `touch_button` | `textKey`, `fontSize`, `textColor`, `focusOrder`, `touchHitSize` |
 | `progress_bar` | `textKey`, `min`, `max`, `value`, `fillColor`, `fontSize`, `textColor`, `material` |

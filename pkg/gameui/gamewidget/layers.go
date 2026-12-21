@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,13 @@ type LayerOptions struct {
 	// Dim fills the full draw bounds behind this layer before drawing its Root (for example core.RGBA(0x000000, 0.5)).
 	// Zero or core.Transparent disables dimming.
 	Dim core.Color
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling across the full draw
+	// bounds behind this layer. When OpenClip/CloseClip or BackdropFade is set, blur radius and opacity
+	// animate smoothly on open and close.
+	Backdrop *BackdropEffect
+	// BackdropFade optionally sets a built-in fade duration for Backdrop when OpenClip or CloseClip is nil.
+	// Zero opens and closes immediately unless OpenClip or CloseClip is configured.
+	BackdropFade time.Duration
 	// CloseOnBack pops this layer when NavBack, Escape, Back, or gamepad East is pressed while it is active.
 	CloseOnBack bool
 	// CloseOnTapOutside pops this layer when a pointer or touch press lands outside its content bounds.
@@ -62,11 +70,13 @@ type Layer struct {
 	restoreTarget *Layer
 	savedFocus    Widget
 
-	opening      bool
-	closing      bool
-	closed       bool
-	tooltipLayer bool
-	tooltipOwner *Root
+	opening          bool
+	closing          bool
+	closed           bool
+	tooltipLayer     bool
+	tooltipOwner     *Root
+	backdropElapsed  time.Duration
+	closeStartFactor float32
 }
 
 // Root returns the gameui.Root drawn and interacted with by this layer.
@@ -106,6 +116,81 @@ func (layer *Layer) Closing() bool {
 // Closed reports whether this layer has been removed from its Layers stack.
 func (layer *Layer) Closed() bool {
 	return layer != nil && layer.closed
+}
+
+type layerProgressClip interface {
+	Progress() float32
+}
+
+type layerDurationClip interface {
+	Time() time.Duration
+	Duration() time.Duration
+}
+
+type layerLengthClip interface {
+	Time() time.Duration
+	Length() time.Duration
+}
+
+func clipProgress(c LayerClip) (float32, bool) {
+	if c == nil {
+		return 1, false
+	}
+	if c.Done() {
+		return 1, true
+	}
+	if pc, ok := c.(layerProgressClip); ok {
+		return clampf(pc.Progress(), 0, 1), true
+	}
+	if dc, ok := c.(layerDurationClip); ok {
+		if dur := dc.Duration(); dur > 0 {
+			return clampf(float32(dc.Time())/float32(dur), 0, 1), true
+		}
+		return 1, true
+	}
+	if lc, ok := c.(layerLengthClip); ok {
+		if dur := lc.Length(); dur > 0 {
+			return clampf(float32(lc.Time())/float32(dur), 0, 1), true
+		}
+		return 1, true
+	}
+	return 1, false
+}
+
+// BackdropFactor returns the current animated intensity in [0, 1] for this layer's Backdrop
+// during open and close transitions (1 when steady open, 0 when closed).
+func (layer *Layer) BackdropFactor() float32 {
+	if layer == nil || layer.closed {
+		return 0
+	}
+	if layer.closing {
+		start := layer.closeStartFactor
+		if start <= 0 {
+			start = 1
+		}
+		if layer.opts.CloseClip != nil {
+			if p, ok := clipProgress(layer.opts.CloseClip); ok {
+				return clampf(start*(1-p), 0, 1)
+			}
+		}
+		if layer.opts.BackdropFade > 0 {
+			p := clampf(float32(layer.backdropElapsed)/float32(layer.opts.BackdropFade), 0, 1)
+			return clampf(start*(1-p), 0, 1)
+		}
+		return start
+	}
+	if layer.opening {
+		if layer.opts.OpenClip != nil {
+			if p, ok := clipProgress(layer.opts.OpenClip); ok {
+				return p
+			}
+		}
+		if layer.opts.BackdropFade > 0 {
+			return clampf(float32(layer.backdropElapsed)/float32(layer.opts.BackdropFade), 0, 1)
+		}
+		return 1
+	}
+	return 1
 }
 
 // MenuBounds returns the laid-out bounds of the root popup panel when this layer was opened with Layers.OpenMenu.
@@ -201,6 +286,18 @@ func (layer *Layer) draw(d *core.Drawing, bounds core.Bounds) {
 			layer.tooltipOwner.drawTooltipOverlay(d, bounds)
 		}
 		return
+	}
+	if layer.opts.Backdrop.Active() {
+		factor := layer.BackdropFactor()
+		if factor > 0 {
+			var th Theme
+			if layer.owner != nil {
+				th.nativeBackdrop = layer.owner.BackdropOverlay != nil && !layer.owner.BackdropOverlay.Disabled
+				th.backdropFallback = layer.owner.BackdropFallback
+			}
+			scaled := layer.opts.Backdrop.Scaled(factor)
+			drawBackdropSurface(d, &th, bounds, CornerRadii{}, &scaled, factor)
+		}
 	}
 	if layer.opts.Dim != 0 && layer.opts.Dim != core.Transparent {
 		w := float32(bounds.Size.Width)
@@ -370,7 +467,7 @@ func panelHasVisibleSurface(p *Panel) bool {
 	if p == nil {
 		return false
 	}
-	if p.DrawBackground != nil || p.FrameDrawer != nil || p.NineSlice != nil {
+	if p.DrawBackground != nil || p.FrameDrawer != nil || p.NineSlice != nil || p.Backdrop.Active() {
 		return true
 	}
 	if p.Background != core.Transparent {
@@ -390,11 +487,23 @@ type Layers struct {
 	// LongPressDuration configures how long a stationary touch must be held in OnTouch + Update
 	// before raising OnContextMenu. Zero uses DefaultLongPressDuration (500ms).
 	LongPressDuration time.Duration
+	// BackdropOverlay optionally receives synced BackdropRegions for all layers on Draw (and SyncBackdrops).
+	// When set and not Disabled, native backdrop views render blur and tint behind the canvas while
+	// layers and widgets skip their canvas fallback tint fill.
+	BackdropOverlay *BackdropOverlay
+	// BackdropFallback optionally provides CPU downsampled separable-blur rendering for single-canvas
+	// compositions or targets without native backdrop filters.
+	BackdropFallback *BackdropFallback
 
 	stack        []*Layer
 	bounds       core.Bounds
 	tooltipLayer *Layer
 	drawing      bool
+
+	backdropLayerIDs  map[*Layer]string
+	backdropWidgetIDs map[layerWidgetKey]string
+	backdropSeq       int
+	backdropBuf       []BackdropRegion
 
 	activeTouchID         int
 	hasActiveTouch        bool
@@ -689,6 +798,7 @@ func (l *Layers) OpenMenu(menu Menu, opts MenuOptions, onSelect func(id string))
 		opts: LayerOptions{
 			Modal:             opts.Modal,
 			Dim:               opts.Dim,
+			Backdrop:          opts.Backdrop,
 			CloseOnBack:       true,
 			CloseOnTapOutside: true,
 			OnClose:           opts.OnClose,
@@ -750,10 +860,14 @@ func (l *Layers) pushLayer(layer *Layer) *Layer {
 
 	if layer.opts.OpenClip != nil {
 		layer.opening = true
+		layer.backdropElapsed = 0
 		layer.opts.OpenClip.Restart()
 		if layer.opts.OpenClip.Done() {
 			layer.opening = false
 		}
+	} else if layer.opts.Backdrop.Active() && layer.opts.BackdropFade > 0 {
+		layer.opening = true
+		layer.backdropElapsed = 0
 	}
 	return layer
 }
@@ -805,7 +919,9 @@ func (l *Layers) closeLayer(target *Layer) bool {
 	if idx < 0 || target.base || target.closed || target.closing {
 		return false
 	}
+	target.closeStartFactor = target.BackdropFactor()
 	target.opening = false
+	target.backdropElapsed = 0
 	if target.root != nil {
 		target.root.DismissTooltip()
 		if target.root.dragState.Active() {
@@ -820,6 +936,11 @@ func (l *Layers) closeLayer(target *Layer) bool {
 		if target.opts.CloseClip.Done() {
 			l.finishRemove(target)
 		}
+		return true
+	}
+	if target.opts.Backdrop.Active() && target.opts.BackdropFade > 0 && target.closeStartFactor > 0 {
+		target.closing = true
+		target.root.clearPointerState()
 		return true
 	}
 	l.finishRemove(target)
@@ -906,18 +1027,38 @@ func (l *Layers) Update(dt time.Duration) bool {
 		if layer.closed {
 			continue
 		}
-		if layer.opening && layer.opts.OpenClip != nil {
-			layer.opts.OpenClip.Update(dt)
-			if layer.opts.OpenClip.Done() {
-				layer.opening = false
+		if layer.opening {
+			if layer.opts.OpenClip != nil {
+				layer.opts.OpenClip.Update(dt)
+				if layer.opts.OpenClip.Done() {
+					layer.opening = false
+					changed = true
+				} else if layer.opts.Backdrop.Active() {
+					changed = true
+				}
+			} else if layer.opts.BackdropFade > 0 {
+				layer.backdropElapsed += dt
 				changed = true
+				if layer.backdropElapsed >= layer.opts.BackdropFade {
+					layer.opening = false
+				}
 			}
 		}
-		if layer.closing && layer.opts.CloseClip != nil {
-			layer.opts.CloseClip.Update(dt)
-			if layer.opts.CloseClip.Done() {
-				l.finishRemove(layer)
+		if layer.closing {
+			if layer.opts.CloseClip != nil {
+				layer.opts.CloseClip.Update(dt)
+				if layer.opts.CloseClip.Done() {
+					l.finishRemove(layer)
+					changed = true
+				} else if layer.opts.Backdrop.Active() {
+					changed = true
+				}
+			} else if layer.opts.BackdropFade > 0 {
+				layer.backdropElapsed += dt
 				changed = true
+				if layer.backdropElapsed >= layer.opts.BackdropFade {
+					l.finishRemove(layer)
+				}
 			}
 		}
 	}
@@ -975,7 +1116,8 @@ func (l *Layers) Layout(bounds core.Bounds) {
 }
 
 // Draw lays out and draws every layer in the stack from bottom to top, rendering each layer's
-// optional Dim backdrop immediately before its Root. Caller drawing state is preserved.
+// optional Backdrop and Dim immediately before its Root. When BackdropOverlay is set, Draw
+// syncs all visible backdrop regions after laying out the stack. Caller drawing state is preserved.
 func (l *Layers) Draw(d *core.Drawing, bounds core.Bounds) {
 	if l == nil || d == nil {
 		return
@@ -991,6 +1133,89 @@ func (l *Layers) Draw(d *core.Drawing, bounds core.Bounds) {
 			layer.root.drawDragPreviewOverlay(d)
 		}
 	}
+	if l.BackdropOverlay != nil {
+		l.SyncBackdrops()
+	}
+}
+
+type layerWidgetKey struct {
+	layer  *Layer
+	widget Widget
+}
+
+func (l *Layers) backdropIDForLayer(layer *Layer) string {
+	if l.backdropLayerIDs == nil {
+		l.backdropLayerIDs = make(map[*Layer]string)
+	}
+	if id, ok := l.backdropLayerIDs[layer]; ok {
+		return id
+	}
+	id := "l" + strconv.Itoa(l.backdropSeq)
+	l.backdropSeq++
+	l.backdropLayerIDs[layer] = id
+	return id
+}
+
+func (l *Layers) backdropIDForWidget(layer *Layer, w Widget) string {
+	if l.backdropWidgetIDs == nil {
+		l.backdropWidgetIDs = make(map[layerWidgetKey]string)
+	}
+	k := layerWidgetKey{layer: layer, widget: w}
+	if id, ok := l.backdropWidgetIDs[k]; ok {
+		return id
+	}
+	id := "lw" + strconv.Itoa(l.backdropSeq)
+	l.backdropSeq++
+	l.backdropWidgetIDs[k] = id
+	return id
+}
+
+// BackdropRegions collects all visible BackdropRegions across the layer stack in bottom-to-top
+// draw order (physical window coordinates). To avoid slice allocations across frames, reuse a
+// buffer with AppendBackdrops instead.
+func (l *Layers) BackdropRegions() []BackdropRegion {
+	if l == nil {
+		return nil
+	}
+	return l.AppendBackdrops(nil)
+}
+
+// SyncBackdrops collects visible BackdropRegions across all layers into an internal scratch buffer
+// and syncs them to l.BackdropOverlay when set, with zero allocations when geometry is unchanged.
+func (l *Layers) SyncBackdrops() {
+	if l == nil || l.BackdropOverlay == nil {
+		return
+	}
+	l.backdropBuf = l.AppendBackdrops(l.backdropBuf[:0])
+	l.BackdropOverlay.Sync(l.backdropBuf)
+}
+
+// AppendBackdrops appends every visible BackdropRegion across l's stack (layer backdrops and
+// per-widget backdrops in bottom-to-top stacking order) in physical window coordinates to dst.
+func (l *Layers) AppendBackdrops(dst []BackdropRegion) []BackdropRegion {
+	if l == nil {
+		return dst
+	}
+	for _, layer := range l.stack {
+		if layer == nil || layer.closed || layer.tooltipLayer {
+			continue
+		}
+		if layer.opts.Backdrop.Active() {
+			factor := layer.BackdropFactor()
+			if factor > 0 && l.bounds.Size.Width > 0 && l.bounds.Size.Height > 0 {
+				dst = append(dst, BackdropRegion{
+					ID:      l.backdropIDForLayer(layer),
+					Bounds:  l.bounds,
+					Opacity: factor,
+					Effect:  layer.opts.Backdrop.Scaled(factor),
+				})
+			}
+		}
+		if layer.root != nil {
+			dst = layer.root.appendBackdropsForLayer(dst, l, layer)
+		}
+	}
+	return dst
 }
 
 // DrawFocusRing draws the active layer's SpatialNavigator focus ring into d.

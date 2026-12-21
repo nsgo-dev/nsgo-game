@@ -49,13 +49,15 @@ type Tabs struct {
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
 	TabFrameDrawer func(index int, active bool) FrameDrawer
-	Transform      Transform
-	OnContextMenu  func(core.Point)
-	PointerFilter  PointerFilter
-	Tooltip        *Tooltip
-	TooltipText    string
-	Drag           *DragSource
-	Drop           *DropTarget
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind the tab content pane.
+	Backdrop      *BackdropEffect
+	Transform     Transform
+	OnContextMenu func(core.Point)
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds        core.Bounds
 	contentBounds core.Bounds
@@ -70,6 +72,7 @@ type Tabs struct {
 // Bounds returns the tabs container's laid-out rectangle.
 func (t *Tabs) Bounds() core.Bounds               { return t.bounds }
 func (t *Tabs) widgetTransform() *Transform       { return &t.Transform }
+func (t *Tabs) widgetBackdrop() *BackdropEffect   { return t.Backdrop }
 func (t *Tabs) contextMenuFunc() func(core.Point) { return t.OnContextMenu }
 
 func (t *Tabs) spec() layoutSpec {
@@ -459,17 +462,20 @@ func (t *Tabs) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if t.contentBounds.Size.Width <= 0 || t.contentBounds.Size.Height <= 0 {
 		return
 	}
-	if t.Background == 0 && t.Border == 0 && theme != nil {
-		if box := theme.widgetStyle(StyleTypePanel, t.Variation, state).box; box != nil {
-			box.drawWithState(d, t.contentBounds, state, theme)
-			return
-		}
-	}
 	var baseRadius float32
 	if theme != nil {
 		baseRadius = theme.CornerRadius
 	}
 	radius := resolveRadius(t.CornerRadius, baseRadius)
+	if t.Backdrop.Active() {
+		drawBackdropSurface(d, theme, t.contentBounds, UniformCorners(radius), t.Backdrop, 1)
+	}
+	if t.Background == 0 && t.Border == 0 && !t.Backdrop.Active() && theme != nil {
+		if box := theme.widgetStyle(StyleTypePanel, t.Variation, state).box; box != nil {
+			box.drawWithState(d, t.contentBounds, state, theme)
+			return
+		}
+	}
 	cb := t.contentBounds
 	shape := rectPath(float32(cb.Origin.X), float32(cb.Origin.Y), float32(cb.Size.Width), float32(cb.Size.Height), radius)
 

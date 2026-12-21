@@ -93,6 +93,8 @@ type StyleBox struct {
 	// On StyleBoxShader it drives shader drawing with fallback to Image, flat Fill/Border, or Material.FallbackColor;
 	// on StyleBoxImage it wraps Image.Draw in SetShader/ClearShader; on StyleBoxFlat it shades the box via DrawShader.
 	Material *UIMaterial
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this StyleBox.
+	Backdrop *BackdropEffect
 }
 
 // Draw draws the box into bounds grown by Expand.
@@ -118,6 +120,9 @@ func (b *StyleBox) drawWithState(d *core.Drawing, bounds core.Bounds, state Widg
 	d.Save()
 	switch b.Kind {
 	case StyleBoxImage:
+		if b.Backdrop.Active() {
+			drawBackdropSurface(d, theme, expanded, b.Radius, b.Backdrop, 1)
+		}
 		if b.Material == nil || !b.Material.drawShaded(d, expanded, state, 0, false, b.Radius, b.Fill, theme, func(d *core.Drawing) {
 			b.Image.Draw(d, expanded)
 		}) {
@@ -131,12 +136,15 @@ func (b *StyleBox) drawWithState(d *core.Drawing, bounds core.Bounds, state Widg
 		if b.Material != nil && b.Material.Mode != UIMaterialShade {
 			if paint, sx, sy, sw, sh, clipR, ok := b.Material.prepareFill(d, expanded, state, 0, false, b.Radius, b.Fill, theme); ok {
 				b.drawFlatShadow(d, x, y, w, h)
+				if b.Backdrop.Active() {
+					drawBackdropSurface(d, theme, expanded, b.Radius, b.Backdrop, 1)
+				}
 				emitShaderFill(d, paint, sx, sy, sw, sh, clipR)
 				d.Restore()
 				return
 			}
 		}
-		b.drawFlat(d, x, y, w, h)
+		b.drawFlatWithTheme(d, expanded, x, y, w, h, theme)
 	}
 	d.Restore()
 }
@@ -145,6 +153,9 @@ func (b *StyleBox) drawShader(d *core.Drawing, expanded core.Bounds, x, y, w, h 
 	if b.Material != nil && b.Material.shadersEnabled(theme) {
 		hasImg := b.Image.hasImage()
 		if b.Material.Mode == UIMaterialShade || (b.Material.Mode == UIMaterialAuto && hasImg) {
+			if b.Backdrop.Active() {
+				drawBackdropSurface(d, theme, expanded, b.Radius, b.Backdrop, 1)
+			}
 			if hasImg && b.Material.drawShaded(d, expanded, state, 0, false, b.Radius, b.Fill, theme, func(d *core.Drawing) {
 				b.Image.Draw(d, expanded)
 			}) {
@@ -154,6 +165,9 @@ func (b *StyleBox) drawShader(d *core.Drawing, expanded core.Bounds, x, y, w, h 
 		if b.Material.Mode != UIMaterialShade {
 			if paint, sx, sy, sw, sh, clipR, ok := b.Material.prepareFill(d, expanded, state, 0, false, b.Radius, b.Fill, theme); ok {
 				b.drawFlatShadow(d, x, y, w, h)
+				if b.Backdrop.Active() {
+					drawBackdropSurface(d, theme, expanded, b.Radius, b.Backdrop, 1)
+				}
 				emitShaderFill(d, paint, sx, sy, sw, sh, clipR)
 				return
 			}
@@ -161,11 +175,14 @@ func (b *StyleBox) drawShader(d *core.Drawing, expanded core.Bounds, x, y, w, h 
 	}
 	// Fallback when shaders are disabled or unavailable.
 	if b.Image.hasImage() {
+		if b.Backdrop.Active() {
+			drawBackdropSurface(d, theme, expanded, b.Radius, b.Backdrop, 1)
+		}
 		b.Image.Draw(d, expanded)
 		return
 	}
-	if visibleColor(b.Fill) || visibleColor(b.BorderColor) || visibleColor(b.Shadow.Color) {
-		b.drawFlat(d, x, y, w, h)
+	if visibleColor(b.Fill) || visibleColor(b.BorderColor) || visibleColor(b.Shadow.Color) || b.Backdrop.Active() {
+		b.drawFlatWithTheme(d, expanded, x, y, w, h, theme)
 		return
 	}
 	if b.Material != nil && visibleColor(b.Material.FallbackColor) {
@@ -209,9 +226,12 @@ func (b *StyleBox) drawLine(d *core.Drawing, x, y, w, h float32) {
 	d.SetFillColor(b.Color).FillPath(boxPath(new(core.Path), x, y, w, h, CornerRadii{}), core.NonZero)
 }
 
-func (b *StyleBox) drawFlat(d *core.Drawing, x, y, w, h float32) {
+func (b *StyleBox) drawFlatWithTheme(d *core.Drawing, expanded core.Bounds, x, y, w, h float32, theme *Theme) {
 	r := b.Radius
 	b.drawFlatShadow(d, x, y, w, h)
+	if b.Backdrop.Active() {
+		drawBackdropSurface(d, theme, expanded, r, b.Backdrop, 1)
+	}
 	bl, bt := max(0, float32(b.BorderWidth.Left)), max(0, float32(b.BorderWidth.Top))
 	br, bb := max(0, float32(b.BorderWidth.Right)), max(0, float32(b.BorderWidth.Bottom))
 	if !visibleColor(b.BorderColor) || bl+bt+br+bb == 0 {
@@ -479,6 +499,9 @@ func scopeTheme(own, parent *Theme) *Theme {
 	th.drawingSig = parent.drawingSig
 	th.hasDrawingSig = parent.hasDrawingSig
 	th.measureCache = parent.measureCache
+	th.nativeBackdrop = parent.nativeBackdrop
+	th.backdropFallback = parent.backdropFallback
+	th.backdropRoot = parent.backdropRoot
 	return &th
 }
 

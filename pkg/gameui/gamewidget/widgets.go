@@ -57,7 +57,9 @@ type Panel struct {
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
 	// Material optionally shades this panel via Drawing.DrawShader (procedural fill/border) or Drawing.SetShader (over NineSlice).
-	Material      *UIMaterial
+	Material *UIMaterial
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this panel.
+	Backdrop      *BackdropEffect
 	Transform     Transform
 	OnContextMenu func(core.Point)
 	// PointerFilter controls whether a hit claims the pointer. Zero uses the panel default (PointerStop when an explicit background or frame is set; PointerIgnore otherwise).
@@ -77,6 +79,7 @@ type Panel struct {
 func (p *Panel) Bounds() core.Bounds               { return p.bounds }
 func (p *Panel) widgetTransform() *Transform       { return &p.Transform }
 func (p *Panel) widgetMaterial() *UIMaterial       { return p.Material }
+func (p *Panel) widgetBackdrop() *BackdropEffect   { return p.Backdrop }
 func (p *Panel) contextMenuFunc() func(core.Point) { return p.OnContextMenu }
 
 // ChildWidgets returns the panel's child if non-nil.
@@ -122,7 +125,9 @@ type VBox struct {
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
 	// Material optionally shades this VBox's background via Drawing.DrawShader or Drawing.SetShader over NineSlice.
-	Material      *UIMaterial
+	Material *UIMaterial
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this VBox.
+	Backdrop      *BackdropEffect
 	Transform     Transform
 	OnContextMenu func(core.Point)
 	PointerFilter PointerFilter
@@ -140,6 +145,7 @@ type VBox struct {
 func (b *VBox) Bounds() core.Bounds               { return b.bounds }
 func (b *VBox) widgetTransform() *Transform       { return &b.Transform }
 func (b *VBox) widgetMaterial() *UIMaterial       { return b.Material }
+func (b *VBox) widgetBackdrop() *BackdropEffect   { return b.Backdrop }
 func (b *VBox) contextMenuFunc() func(core.Point) { return b.OnContextMenu }
 
 // ChildWidgets returns the VBox's direct children.
@@ -178,7 +184,9 @@ type HBox struct {
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
 	// Material optionally shades this HBox's background via Drawing.DrawShader or Drawing.SetShader over NineSlice.
-	Material      *UIMaterial
+	Material *UIMaterial
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this HBox.
+	Backdrop      *BackdropEffect
 	Transform     Transform
 	OnContextMenu func(core.Point)
 	PointerFilter PointerFilter
@@ -196,6 +204,7 @@ type HBox struct {
 func (b *HBox) Bounds() core.Bounds               { return b.bounds }
 func (b *HBox) widgetTransform() *Transform       { return &b.Transform }
 func (b *HBox) widgetMaterial() *UIMaterial       { return b.Material }
+func (b *HBox) widgetBackdrop() *BackdropEffect   { return b.Backdrop }
 func (b *HBox) contextMenuFunc() func(core.Point) { return b.OnContextMenu }
 
 // ChildWidgets returns the HBox's direct children.
@@ -308,7 +317,9 @@ type Button struct {
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
 	// Material optionally shades this button's frame via Drawing.DrawShader or Drawing.SetShader over NineSlice.
-	Material      *UIMaterial
+	Material *UIMaterial
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this button.
+	Backdrop      *BackdropEffect
 	TextDrawer    TextDrawer
 	Transform     Transform
 	OnContextMenu func(core.Point)
@@ -325,6 +336,7 @@ type Button struct {
 func (b *Button) Bounds() core.Bounds               { return b.bounds }
 func (b *Button) widgetTransform() *Transform       { return &b.Transform }
 func (b *Button) widgetMaterial() *UIMaterial       { return b.Material }
+func (b *Button) widgetBackdrop() *BackdropEffect   { return b.Backdrop }
 func (b *Button) contextMenuFunc() func(core.Point) { return b.OnContextMenu }
 
 // HitBounds returns the button's interactive hit area, expanded to TouchHitSize when larger than Bounds.

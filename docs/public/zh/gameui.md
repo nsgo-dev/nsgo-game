@@ -92,6 +92,31 @@ equipBtn := &gameui.Button{
 _, _ = cardBox, equipBtn
 ```
 
+### 背景模糊与毛玻璃（`BackdropEffect`、`BackdropOverlay`、`BackdropFallback`）
+
+将 `*gameui.BackdropEffect`（`BlurRadius`、`Saturation`、`Tint`、`Material`、`GlassEffect`）绑定到 `Panel`、`StyleBox`、`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`Tabs`、`Button`、`ColorRect`、`ScreenCanvas`、`LayerOptions.Backdrop` 或 `*.screen.yaml` 的 `backdrop:` 字段，即可在 HUD 面板与模态菜单后方实时模糊游戏画面。
+
+将 `BackdropOverlay.Node(cx)` 挂载在 `gameui` `core.Canvas` 之后、2D 游戏画布或 3D `gpu.View`（通过 `scene.Overlay3D.Backdrop`）之上，并设置 `Root.BackdropOverlay` 或 `Layers.BackdropOverlay`。`Root.Draw` 与 `Layers.Draw` 会按物理窗口坐标收集可见的 `BackdropRegion`（完整遵循 `Viewport` 缩放、`Transform`、`Scroll` 裁剪、`Hidden` 与模态层级顺序），并将它们同步到 `PointerEventsNone` 原生 `core.View` 节点；几何未变化时每帧零分配。对于单画布合成或不支持原生背景滤镜的目标，可挂接 `NewBackdropFallback()` 并通过 `SetSource` 传入背景帧启用下采样可分离 CPU 模糊；未提供背景图像或原生叠层时，表面会干净退化为 `BackdropEffect.Tint` 填充。
+
+```go
+backdrop := gameui.NewBackdropOverlay(cx)
+glassPanel := &gameui.Panel{
+	Width:        220,
+	Height:       96,
+	CornerRadius: 12,
+	Backdrop: &gameui.BackdropEffect{
+		BlurRadius:  16,
+		Saturation:  1.35,
+		Tint:        core.RGBA(0x0f172a, 0.45),
+		Material:    core.BackdropRegular,
+		GlassEffect: true,
+	},
+}
+glassRoot := gameui.NewRoot(glassPanel)
+glassRoot.BackdropOverlay = backdrop
+glassRoot.Draw(d, bounds)
+```
+
 `Slider.ValueText` 可选地格式化右对齐的数值读数。布局会为格式化后的最小值和最大值中较宽的文本预留空间，因此数值从 `0%` 变成 `100%` 时滑轨不会移动。滑轨末端还会按旋钮半径和边框宽度内缩，最大值时旋钮仍保持在滑块边界内。
 
 ```go
@@ -218,6 +243,7 @@ layers.Draw(d, bounds)
 - **输入拦截与关闭**：模态层会阻止指针、触控、键盘、手柄与 `NavAction` 到达下层并返回 `true`，防止对话框背后误触游戏逻辑。`CloseOnBack` 与 `CloseOnTapOutside` 每次只关闭最顶层；非模态层（`Modal: false`，如提示条、悬浮提示）不会抢占焦点，并让未处理的输入透传到下层。
 - **集成 `SettingsMenu`**：`PushSettings` 无需修改 `SettingsMenu` 的 API 即可将其作为图层推入，完整保留 LB/RB 与 `[`/`]` 切页、选项循环以及改键捕获（捕获状态下按 Escape 或 `NavBack` 只取消捕获而不会误关设置层，按手柄任意按键包括 East 则会绑定该按键而不会关闭设置层）。
 - **可选开合动画**：在 `LayerOptions.OpenClip` 或 `CloseClip` 中传入任意 `LayerClip`（例如 `*animclip.Player` 或 `*tween.Timeline`），并在固定步长循环中调用 `layers.Update(dt)` 推进；省略时立即打开或关闭。
+- **模态背景模糊**：设置 `LayerOptions.Backdrop`（`*gameui.BackdropEffect`）可模糊模态层下方的游戏画面。模糊半径与不透明度会随 `OpenClip`/`CloseClip` 平滑过渡；未设置动画片段时，可通过 `LayerOptions.BackdropFade` 指定淡入淡出时长。
 
 以下 macOS 截图展示了打开确认弹窗前聚焦在 **Quit to Title** 上的暂停菜单，以及推入带压暗遮罩的模态确认层后焦点切到 **Cancel** 的效果。[打开前](../../screenshots/modal-layers/before.png)、[打开后](../../screenshots/modal-layers/after.png)。
 
@@ -343,19 +369,19 @@ overlay.Sync(proj)
 
 | 节点类型 | 额外支持的字段 |
 | --- | --- |
-| `vbox`、`hbox` | `children`、`padding`、`spacing`、`cornerRadius`、`material` |
-| `grid` | `children`、`columns`、`padding`、`spacing`、`hSpacing`、`vSpacing`、`cornerRadius` |
-| `flow` | `children`、`direction`、`padding`、`spacing`、`lineSpacing`、`justify`、`cornerRadius` |
-| `aspect_box` | `child`、`ratio`、`stretch`、`padding`、`cornerRadius` |
-| `scroll` | `child`、`vertical`、`horizontal`、`inertia`、`scrollbarVisible`、`padding`、`cornerRadius`、`focusOrder` |
-| `tabs` | `tabs`（`{ textKey, child }`）、`tabHeight`、`tabSpacing`、`selected`、`padding`、`spacing`、`cornerRadius`、`focusOrder` |
-| `container` | `children`、`cornerRadius`、`material` |
+| `vbox`、`hbox` | `children`、`padding`、`spacing`、`cornerRadius`、`material`、`backdrop` |
+| `grid` | `children`、`columns`、`padding`、`spacing`、`hSpacing`、`vSpacing`、`cornerRadius`、`backdrop` |
+| `flow` | `children`、`direction`、`padding`、`spacing`、`lineSpacing`、`justify`、`cornerRadius`、`backdrop` |
+| `aspect_box` | `child`、`ratio`、`stretch`、`padding`、`cornerRadius`、`backdrop` |
+| `scroll` | `child`、`vertical`、`horizontal`、`inertia`、`scrollbarVisible`、`padding`、`cornerRadius`、`focusOrder`、`backdrop` |
+| `tabs` | `tabs`（`{ textKey, child }`）、`tabHeight`、`tabSpacing`、`selected`、`padding`、`spacing`、`cornerRadius`、`focusOrder`、`backdrop` |
+| `container` | `children`、`cornerRadius`、`material`、`backdrop` |
 | `label` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius` |
-| `button` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize`、`material` |
+| `button` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize`、`material`、`backdrop` |
 | `rich_label` | `textKey`、`fontSize`、`textColor`、`focusOrder` |
 | `sprite_row` | `spacing`、`sprite`、`spriteFrame`、`spriteCount` |
 | `image` | `sprite`、`spriteFrame`、`scale`、`material` |
-| `color_rect` | `cornerRadius`、`material` |
+| `color_rect` | `cornerRadius`、`material`、`backdrop` |
 | `touch_stick` | `touchHitSize`、`textColor`（摇杆旋钮颜色） |
 | `touch_button` | `textKey`、`fontSize`、`textColor`、`focusOrder`、`touchHitSize` |
 | `progress_bar` | `textKey`、`min`、`max`、`value`、`fillColor`、`fontSize`、`textColor`、`material` |

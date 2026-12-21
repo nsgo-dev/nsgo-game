@@ -345,6 +345,8 @@ type ScreenNodeOverride struct {
 	Pivot *Pivot `yaml:"pivot,omitempty"`
 	// Material overrides the node's GPU shader material on supported nodes.
 	Material *ScreenMaterialDoc `yaml:"material,omitempty"`
+	// Backdrop overrides the node's real-time backdrop blur and frosted-glass effect on supported nodes.
+	Backdrop *ScreenBackdropDoc `yaml:"backdrop,omitempty"`
 }
 
 // IsEmpty reports whether ov sets no override fields.
@@ -397,7 +399,8 @@ func (ov ScreenNodeOverride) IsEmpty() bool {
 		ov.ScaleY == nil &&
 		ov.Rotation == nil &&
 		ov.Pivot == nil &&
-		ov.Material == nil
+		ov.Material == nil &&
+		ov.Backdrop == nil
 }
 
 // ScreenTabDoc defines one tab entry inside a tabs node in a *.screen.yaml document.
@@ -592,6 +595,8 @@ type ScreenNodeDoc struct {
 	Pivot *Pivot `yaml:"pivot,omitempty"`
 	// Material optionally binds a GPU shader preset or custom shader to this node (container, vbox, hbox, button, progress_bar, image_progress, image, color_rect).
 	Material *ScreenMaterialDoc `yaml:"material,omitempty"`
+	// Backdrop optionally configures real-time backdrop blur and frosted-glass rendering behind this node (container, vbox, hbox, grid, flow, aspect_box, scroll, tabs, button, color_rect).
+	Backdrop *ScreenBackdropDoc `yaml:"backdrop,omitempty"`
 	// Overrides customizes nodes inside an instanced Screen fragment by their IDs in that fragment (such as "label" or nested "badge/count"). Requires Screen (version 2).
 	Overrides map[string]ScreenNodeOverride `yaml:"overrides,omitempty"`
 	// States declares named state sets on this node, each overriding fields of nodes in this node's subtree by ID.
@@ -1450,6 +1455,11 @@ func validateScreenOverrides(nodeID string, overrides map[string]ScreenNodeOverr
 				return err
 			}
 		}
+		if ov.Backdrop != nil {
+			if err := validateScreenBackdrop(nodeID+"/"+targetID, ov.Backdrop, ovPath); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -1479,6 +1489,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			{"rotation", n.Rotation != 0},
 			{"pivot", n.Pivot != nil},
 			{"material", n.Material != nil},
+			{"backdrop", n.Backdrop != nil},
 			{"states", len(n.States) > 0},
 		} {
 			if field.set {
@@ -2125,6 +2136,14 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			return fail(err)
 		}
 	}
+	if n.Backdrop != nil {
+		if !nodeSupportsBackdrop(effType) {
+			return fail(loaderr.Errorf(fieldPath("backdrop"), "remove backdrop; only container, vbox, hbox, grid, flow, aspect_box, scroll, tabs, button, and color_rect nodes support backdrop", "gameui: node %q of type %q does not support backdrop", n.ID, effType))
+		}
+		if err := validateScreenBackdrop(n.ID, n.Backdrop, fieldPath); err != nil {
+			return fail(err)
+		}
+	}
 	return effClasses, nil
 }
 
@@ -2448,6 +2467,7 @@ func cloneScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 		out.Pivot = &p
 	}
 	out.Material = cloneScreenMaterial(n.Material)
+	out.Backdrop = cloneScreenBackdrop(n.Backdrop)
 	if len(n.DeviceClasses) > 0 {
 		out.DeviceClasses = slices.Clone(n.DeviceClasses)
 	}
@@ -2541,6 +2561,7 @@ func cloneScreenOverride(ov ScreenNodeOverride) ScreenNodeOverride {
 		Rotation:       clonePtrVal(ov.Rotation),
 		Pivot:          clonePtrVal(ov.Pivot),
 		Material:       cloneScreenMaterial(ov.Material),
+		Backdrop:       cloneScreenBackdrop(ov.Backdrop),
 	}
 	if ov.DeviceClasses != nil {
 		dc := slices.Clone(*ov.DeviceClasses)
@@ -2572,6 +2593,7 @@ func canonicalizeScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 		out.Shadow = nil
 	}
 	out.Material = canonicalizeScreenMaterial(out.Material)
+	out.Backdrop = canonicalizeScreenBackdrop(out.Backdrop)
 	if len(out.DeviceClasses) > 1 {
 		slices.SortFunc(out.DeviceClasses, func(a, b DeviceClass) int {
 			return deviceClassRank(a) - deviceClassRank(b)
@@ -2585,6 +2607,7 @@ func canonicalizeScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 				})
 			}
 			ov.Material = canonicalizeScreenMaterial(ov.Material)
+			ov.Backdrop = canonicalizeScreenBackdrop(ov.Backdrop)
 			out.Overrides[k] = ov
 		}
 	}

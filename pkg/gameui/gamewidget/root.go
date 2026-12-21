@@ -46,6 +46,13 @@ type Root struct {
 	SafeArea core.Bounds
 	// SafeInsets optionally insets the Root bounds for tooltip placement when SafeArea is zero.
 	SafeInsets core.Edges
+	// BackdropOverlay optionally receives synced BackdropRegion bounds on Draw (and SyncBackdrops).
+	// When set and not Disabled, native backdrop views render blur and tint behind the canvas while
+	// widgets skip their canvas fallback tint fill.
+	BackdropOverlay *BackdropOverlay
+	// BackdropFallback optionally provides CPU downsampled separable-blur rendering for single-canvas
+	// compositions or targets without native backdrop filters.
+	BackdropFallback *BackdropFallback
 
 	bounds          core.Bounds
 	focusables      []Widget
@@ -96,6 +103,10 @@ type Root struct {
 	dragTargetAccepted bool
 	dragPreviewBounds  core.Bounds
 	dragReturn         *dragReturnAnim
+
+	backdropIDs map[Widget]string
+	backdropSeq int
+	backdropBuf []BackdropRegion
 }
 
 // NewRoot returns a Root wrapping child with the default theme.
@@ -261,13 +272,33 @@ func (r *Root) layoutWithDrawing(bounds core.Bounds, d *core.Drawing) {
 // Caller drawing state (transform, colors, stroke settings, alpha, text align/baseline, and current path) is preserved.
 func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 	if d == nil || r.Child == nil {
+		if r != nil && r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
+			r.BackdropOverlay.Sync(nil)
+		}
 		return
 	}
 	r.layoutWithDrawing(bounds, d)
 	if r.Child.spec().Hidden {
+		if r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
+			r.BackdropOverlay.Sync(nil)
+		}
 		return
 	}
 	th := r.themeWithDrawing(d)
+	if r.layers != nil && r.layers.drawing {
+		th.nativeBackdrop = r.layers.BackdropOverlay != nil && !r.layers.BackdropOverlay.Disabled
+		th.backdropFallback = r.layers.BackdropFallback
+		if th.backdropFallback == nil {
+			th.backdropFallback = r.BackdropFallback
+		}
+	} else {
+		th.nativeBackdrop = r.BackdropOverlay != nil && !r.BackdropOverlay.Disabled
+		th.backdropFallback = r.BackdropFallback
+	}
+	th.backdropRoot = r
+	if r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
+		r.SyncBackdrops()
+	}
 	shiftY := float32(r.KeyboardOffset())
 	if r.Viewport != nil {
 		d.Save()

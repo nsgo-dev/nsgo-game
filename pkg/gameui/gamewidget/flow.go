@@ -58,12 +58,14 @@ type Flow struct {
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
-	OnContextMenu  func(core.Point)
-	PointerFilter  PointerFilter
-	Tooltip        *Tooltip
-	TooltipText    string
-	Drag           *DragSource
-	Drop           *DropTarget
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this flow container.
+	Backdrop      *BackdropEffect
+	OnContextMenu func(core.Point)
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -71,6 +73,7 @@ type Flow struct {
 // Bounds returns the flow container's laid-out rectangle.
 func (f *Flow) Bounds() core.Bounds               { return f.bounds }
 func (f *Flow) widgetTransform() *Transform       { return &f.Transform }
+func (f *Flow) widgetBackdrop() *BackdropEffect   { return f.Backdrop }
 func (f *Flow) contextMenuFunc() func(core.Point) { return f.OnContextMenu }
 
 // ChildWidgets returns the flow container's direct children.
@@ -355,8 +358,16 @@ func (f *Flow) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if drawCustomFrame(d, b, state, f.DrawBackground, f.FrameDrawer, f.NineSlice, nil, nil) {
 		return
 	}
+	var baseRadius float32
+	if theme != nil {
+		baseRadius = theme.CornerRadius
+	}
+	radius := resolveRadius(f.CornerRadius, baseRadius)
+	if f.Backdrop.Active() {
+		drawBackdropSurface(d, theme, b, UniformCorners(radius), f.Backdrop, 1)
+	}
 	if f.Background == 0 && f.Border == 0 {
-		if f.Variation != "" && theme != nil {
+		if !f.Backdrop.Active() && f.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, f.Variation, state).box; box != nil {
 				box.drawWithState(d, b, state, theme)
 			}
@@ -366,11 +377,6 @@ func (f *Flow) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if (f.Background == 0 || f.Background == core.Transparent) && (f.Border == 0 || f.Border == core.Transparent) {
 		return
 	}
-	var baseRadius float32
-	if theme != nil {
-		baseRadius = theme.CornerRadius
-	}
-	radius := resolveRadius(f.CornerRadius, baseRadius)
 	shape := rectPath(float32(b.Origin.X), float32(b.Origin.Y), w, h, radius)
 	if f.Background != 0 && f.Background != core.Transparent {
 		d.SetFillColor(f.Background).FillPath(shape, core.NonZero)
