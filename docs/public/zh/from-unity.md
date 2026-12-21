@@ -22,7 +22,7 @@ order: 194
 | `Transform` 层级 | `scene3d.Node` 树 | [scene3d](scene3d.md) |
 | Cinemachine 虚拟相机、Brain、Confiner、Impulse | `camera.Director`、`camera.VirtualCamera`、`Confiner3D`、`ImpulseSource`、`vcam` / `vcam_trigger` | [scene3d](scene3d.md#虚拟相机与-director)、[tilemap](tilemap.md#虚拟相机cameradirector) |
 | 预制体、`Instantiate`、`Destroy` | `entities.Prefab`、`World.Spawn`、`World.Destroy` | [实体](entities.md) |
-| `Resources.Load`、Addressables | 图像和声音用 `"asset:"` URI，基于嵌入文件系统的 `assets.Manager` 资源组；`Acquire*` 句柄对应带引用计数的 `Addressables.LoadAssetAsync` 与 `Release` | [assets](assets.md#通过句柄共享同一资源) |
+| `Resources.Load`、Addressables | 图像和声音用 `"asset:"` URI，基于嵌入文件系统的 `assets.Manager` 资源组；`Acquire*` 句柄对应带引用计数的 `Addressables.LoadAssetAsync` 与 `Release`；`assets/groups.yaml` 的标签用 `Manager.LoadLabel` 加载，对应 `LoadAssetsAsync(label)` | [assets](assets.md#通过句柄共享同一资源) |
 | C# 事件、`UnityEvent` | `flow.Bus`；界面状态用 `core.Signal` | [flow](flow.md) |
 | 协程、`Invoke`、`InvokeRepeating` | `flow.Seq`、`flow.Timers.After` 与 `Every` | [flow](flow.md) |
 | Input System 动作映射 | `input.Actions` | [input](input.md) |

@@ -6275,7 +6275,7 @@ Image import settings accept the KTX2 formats supported by the tooling, includin
 
 | File | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| `assets/groups.yaml` | `version: 1` | `assets.ParseGroups`, `assets.EncodeGroups` | Named groups with relative include and exclude globs and optional labels; schema `https://nsgo.games/schemas/assets-groups.v1.json` |
+| `assets/groups.yaml` | `version: 1` | `assets.ParseGroups`, `assets.EncodeGroups`, `assets.Manager.LoadGroupsFile` | Named groups with relative include and exclude globs and optional labels; schema `https://nsgo.games/schemas/assets-groups.v1.json` |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/assets-groups.v1.json

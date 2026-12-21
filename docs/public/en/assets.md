@@ -15,7 +15,19 @@ import "github.com/nsgo-dev/nsgo-game/pkg/assets"
 
 All `Manager` and `Group` methods run on the engine goroutine; file reading and parsing run in background goroutines and post results back via `core.Scope.Post` so animations and `gameloop.Loop` never hitch.
 
-An asset groups manifest is a versioned `assets/groups.yaml` file. `assets.ParseGroups` and `assets.EncodeGroups` validate and round-trip groups whose relative include and exclude globs select built assets and whose labels let a game request a logical set. The parser refuses unknown fields, duplicate group names, a label repeated within a group, and globs that are malformed or not clean relative paths inside the assets folder; groups may share labels. Directory matching and shared reference-counted loading are separate manager work and can consume the same manifest later.
+An asset groups manifest is a versioned `assets/groups.yaml` file. `assets.ParseGroups` and `assets.EncodeGroups` validate and round-trip groups whose relative include and exclude globs select built assets and whose labels let a game request a logical set. The parser refuses unknown fields, duplicate group names, a label repeated within a group, and globs that are malformed or not clean relative paths inside the assets folder; groups may share labels. A glob matches each path element as `path.Match` does, and a `**` element matches any number of folders.
+
+`Manager.LoadGroupsFile(f, fsys)` lists the built assets folder `fsys` and registers one `Group` per manifest group, holding each file it selects as raw bytes addressed `asset:<path>` (`Group.Bytes`, `Manager.Bytes`). Where the assets cannot be listed, such as on the web, `LoadGroupsFileURIs(f, genassets.All)` takes the generated asset package's list; that package also embeds the manifest as `GroupsYAML`, and `go tool game assets` fails when one of its globs matches no asset. A glob that matches no built asset, or a group whose excludes leave it empty, fails registration with the group's name. `Manager.LoadLabel` loads every group with a label as a `GroupSet` with combined `Progress`, `Done` and `Err`. A group two loaded labels share loads once and stays until the last `GroupSet.Release`, and a file two groups select is read once and shared:
+
+```go
+f, err := assets.ParseGroups([]byte(genassets.GroupsYAML))
+if err == nil {
+	err = mgr.LoadGroupsFileURIs(f, genassets.All)
+}
+level1 := mgr.LoadLabel("level1", func(err error) { /* start the level */ })
+// When the level ends:
+level1.Release()
+```
 
 ## Creating a Manager and defining groups
 

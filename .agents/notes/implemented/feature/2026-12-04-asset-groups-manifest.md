@@ -16,7 +16,7 @@ Parsing directly into manager state would couple a file format to the current pe
 
 ## Consequences
 
-Tools and editors can validate and round-trip group declarations now. The manager still loads groups through its existing API until the reference-counted cache work lands.
+Tools and editors can validate and round-trip group declarations now. `Manager.LoadGroupsFile` and `LoadLabel` load the manifest at run time ([asset groups manifest loading](2026-12-21-asset-groups-manifest-loading-4169.md)).
 
 ## Verification
 

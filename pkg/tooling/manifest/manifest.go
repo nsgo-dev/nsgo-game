@@ -6,6 +6,7 @@ package manifest
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"go/format"
 	"go/token"
@@ -19,7 +20,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/assets"
 	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 const (
@@ -93,7 +96,7 @@ func DefaultOptions() Options {
 	}
 }
 
-// Scan walks dir deterministically, skipping dot-prefixed entries, Go source files and import settings sidecars (files named *.import.yaml, as package importsettings names them), and returns the discovered asset entries sorted by Path with unique Go identifiers.
+// Scan walks dir deterministically, skipping dot-prefixed entries, Go source files, import settings sidecars (files named *.import.yaml, as package importsettings names them), asset source sidecars and the asset groups manifest at the root (assets.GroupsFileName), and returns the discovered asset entries sorted by Path with unique Go identifiers.
 // When opts.Embed is true, Scan also rejects any asset path (or opts.EmbedDir) that Go's //go:embed cannot embed.
 func Scan(dir string, opts Options) ([]Entry, error) {
 	return ScanFilter(dir, opts, nil)
@@ -138,6 +141,10 @@ func ScanFilter(dir string, opts Options, keep func(relPath string) bool) ([]Ent
 			return err
 		}
 		slash := filepath.ToSlash(rel)
+		// The groups manifest describes the assets rather than being one; Generate embeds it as GroupsYAML.
+		if slash == assets.GroupsFileName {
+			return nil
+		}
 		if keep != nil && !keep(slash) {
 			return nil
 		}
@@ -170,11 +177,13 @@ func ScanFilter(dir string, opts Options, keep func(relPath string) bool) ([]Ent
 }
 
 // Generate scans dir and returns a gofmt-formatted Go source file declaring typed references for every asset in dir.
+//
+// When dir holds an asset groups manifest at its root (assets.GroupsFileName), Generate checks it with assets.ParseGroups and GroupsFile.Expand against the scanned assets, failing on an invalid manifest or a glob that matches no asset, and embeds it unchanged as the GroupsYAML constant for assets.Manager.LoadGroupsFileURIs.
 func Generate(dir string, opts Options) ([]byte, error) {
 	return GenerateFilter(dir, opts, nil)
 }
 
-// GenerateFilter works like Generate, keeping only entries for which keep(relPath) returns true (or every entry when keep is nil).
+// GenerateFilter works like Generate, keeping only entries for which keep(relPath) returns true (or every entry when keep is nil); the groups manifest is checked against the kept entries.
 func GenerateFilter(dir string, opts Options, keep func(relPath string) bool) ([]byte, error) {
 	cfg, err := normalizeOptions(opts)
 	if err != nil {
@@ -184,7 +193,35 @@ func GenerateFilter(dir string, opts Options, keep func(relPath string) bool) ([
 	if err != nil {
 		return nil, err
 	}
-	return formatEntries(entries, cfg)
+	groups, err := readGroups(dir, entries)
+	if err != nil {
+		return nil, err
+	}
+	return formatEntries(entries, groups, cfg)
+}
+
+// readGroups returns the asset groups manifest at the root of dir, or nil when there is none, after checking that it is valid and that each of its globs matches one of entries.
+func readGroups(dir string, entries []Entry) ([]byte, error) {
+	name := filepath.Join(dir, assets.GroupsFileName)
+	data, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("manifest: %w", err)
+	}
+	f, err := assets.ParseGroups(data)
+	if err != nil {
+		return nil, fmt.Errorf("manifest: %w", loaderr.WithFile(err, name))
+	}
+	paths := make([]string, len(entries))
+	for i, e := range entries {
+		paths[i] = e.Path
+	}
+	if _, err := f.Expand(paths); err != nil {
+		return nil, fmt.Errorf("manifest: %w", loaderr.Locate(err, name, data, ""))
+	}
+	return data, nil
 }
 
 // WriteFile generates the manifest for dir and writes it to outPath, creating parent directories if needed.
@@ -473,7 +510,7 @@ func formatEmbedPattern(embedDir, rel string) string {
 	return p
 }
 
-func formatEntries(entries []Entry, cfg Options) ([]byte, error) {
+func formatEntries(entries []Entry, groups []byte, cfg Options) ([]byte, error) {
 	var hasImage, hasAudio bool
 	for _, e := range entries {
 		switch e.Kind {
@@ -598,9 +635,23 @@ func formatEntries(entries []Entry, cfg Options) ([]byte, error) {
 		fmt.Fprintln(&buf, "}")
 	}
 
+	if groups != nil {
+		fmt.Fprintln(&buf)
+		fmt.Fprintf(&buf, "// GroupsYAML is the asset groups manifest (%s) of the assets directory; parse it with assets.ParseGroups and register its groups with assets.Manager.LoadGroupsFileURIs(f, All).\n", assets.GroupsFileName)
+		fmt.Fprintf(&buf, "const GroupsYAML = %s\n", goStringLiteral(string(groups)))
+	}
+
 	formatted, err := format.Source(buf.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("manifest: format generated source: %w", err)
 	}
 	return formatted, nil
+}
+
+// goStringLiteral returns s as a raw string literal when it can be one, so the embedded YAML stays readable, and as an interpreted literal otherwise.
+func goStringLiteral(s string) string {
+	if strconv.CanBackquote(strings.ReplaceAll(s, "\n", "")) {
+		return "`" + s + "`"
+	}
+	return strconv.Quote(s)
 }

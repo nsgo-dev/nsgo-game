@@ -177,8 +177,10 @@ type Manager struct {
 
 	groups     map[string]*Group
 	groupOrder []string
-	cache      assetCache
-	memory     memoryState
+	// labels maps each label of the groups manifests LoadGroupsFile registered to its groups, in manifest order.
+	labels map[string][]*Group
+	cache  assetCache
+	memory memoryState
 
 	// revision counts the Reload calls that replaced an asset; Revision reads it.
 	revision *core.Signal[int]
