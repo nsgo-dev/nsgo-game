@@ -97,15 +97,14 @@ func segmentSegmentDistSq64(p1, q1, p2, q2 vec3f64) float64 {
 	e := d2.lenSq()
 	f := d2.dot(r)
 
-	const degEps = 1e-24
 	var s, t float64
 	switch {
-	case a <= degEps && e <= degEps:
+	case a == 0 && e == 0:
 		return r.lenSq()
-	case a <= degEps:
+	case a == 0:
 		s = 0
 		t = clamp64(f/e, 0, 1)
-	case e <= degEps:
+	case e == 0:
 		t = 0
 		s = clamp64(-d1.dot(r)/a, 0, 1)
 	default:
@@ -202,23 +201,25 @@ func segmentAABBDistSq64(a, b, bMin, bMax vec3f64) float64 {
 		pts[j+1] = key
 	}
 
-	best := pointAABBDistSq64(a, bMin, bMax)
-	if best == 0 {
-		return 0
-	}
-	if endDist := pointAABBDistSq64(b, bMin, bMax); endDist < best {
-		best = endDist
-		if best == 0 {
-			return 0
+	best := math.Inf(1)
+	for i := range n {
+		if dist := pointAABBDistSq64(a.add(d.scale(pts[i])), bMin, bMax); dist < best {
+			best = dist
+			if best == 0 {
+				return 0
+			}
 		}
 	}
 
 	for i := 0; i < n-1; i++ {
 		t0, t1 := pts[i], pts[i+1]
-		if t1-t0 <= 1e-15 {
+		if t1 <= t0 {
 			continue
 		}
 		tMid := 0.5 * (t0 + t1)
+		if tMid == t0 || tMid == t1 {
+			continue
+		}
 
 		// On (t0, t1), each axis stays strictly in one region (< lo, inside, > hi),
 		// so f(t) = sum_k (c_k + s_k * t)^2 = qa*t^2 + 2*qb*t + qc.
@@ -357,15 +358,18 @@ func (c Capsule) IntersectRay(r Ray) (tMin, tMax float32, hit bool) {
 		mPerp := m.sub(u.scale(mu))
 		aCyl := dPerp.lenSq()
 
-		if aCyl <= 1e-18*dLenSq {
+		if aCyl <= 1e-28*dLenSq {
 			// Ray is parallel to the capsule axis.
-			if mPerp.lenSq() <= radSq && du != 0 {
+			if du != 0 {
 				s0 := -mu / du
 				s1 := (abLen - mu) / du
 				if s0 > s1 {
 					s0, s1 = s1, s0
 				}
-				include(s0, s1)
+				sMid := 0.5 * (s0 + s1)
+				if mPerp.add(dPerp.scale(sMid)).lenSq() <= radSq {
+					include(s0, s1)
+				}
 			}
 		} else {
 			tMid := -mPerp.dot(dPerp) / aCyl
@@ -405,7 +409,11 @@ func (c Capsule) IntersectRay(r Ray) (tMin, tMax float32, hit bool) {
 	if tEnter < 0 {
 		tEnter = 0
 	}
-	return float32(tEnter), float32(tExit), true
+	f0, f1 := float32(tEnter), float32(tExit)
+	if !isFinite32(f0) || !isFinite32(f1) {
+		return 0, 0, false
+	}
+	return f0, f1, true
 }
 
 // IntersectCapsule tests ray r against capsule c.

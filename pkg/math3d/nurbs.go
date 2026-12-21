@@ -159,6 +159,7 @@ type NURBSCurve struct {
 	uMin          float64
 	uMax          float64
 	uSpan         float64
+	degenerate    bool
 	table         []nurbsSample
 	length        float32
 }
@@ -183,9 +184,13 @@ func NewNURBSCurve(degree int, knots []float32, controlPoints []Vec3, weights []
 	cpCopy := make([]Vec3, n)
 	wCopy := make([]float32, n)
 	pw := make([]vec4f64, n)
+	allEqual := true
 	for i, p := range controlPoints {
 		if !p.IsFinite() {
 			return nil, fmt.Errorf("math3d: NURBSCurve controlPoints[%d] must be finite", i)
+		}
+		if p != controlPoints[0] {
+			allEqual = false
 		}
 		w := float32(1)
 		if weights != nil {
@@ -215,38 +220,41 @@ func NewNURBSCurve(degree int, knots []float32, controlPoints []Vec3, weights []
 		uMin:          uMin,
 		uMax:          uMax,
 		uSpan:         uMax - uMin,
+		degenerate:    allEqual,
 	}
-	c.buildTable()
+	if !c.degenerate {
+		c.buildTable()
+	}
 	return c, nil
 }
 
-// Degree returns the polynomial degree of c, or 0 if c is nil.
+// Degree returns the polynomial degree of c, or 0 if c is nil or uninitialized.
 func (c *NURBSCurve) Degree() int {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return 0
 	}
 	return c.degree
 }
 
-// Knots returns a copy of c's knot vector, or nil if c is nil.
+// Knots returns a copy of c's knot vector, or nil if c is nil or uninitialized.
 func (c *NURBSCurve) Knots() []float32 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return nil
 	}
 	return slices.Clone(c.knots32)
 }
 
-// ControlPoints returns a copy of c's unmultiplied 3D control points, or nil if c is nil.
+// ControlPoints returns a copy of c's unmultiplied 3D control points, or nil if c is nil or uninitialized.
 func (c *NURBSCurve) ControlPoints() []Vec3 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return nil
 	}
 	return slices.Clone(c.controlPoints)
 }
 
-// Weights returns a copy of c's positive control-point weights, or nil if c is nil.
+// Weights returns a copy of c's positive control-point weights, or nil if c is nil or uninitialized.
 func (c *NURBSCurve) Weights() []float32 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return nil
 	}
 	return slices.Clone(c.weights)
@@ -267,6 +275,9 @@ func (c *NURBSCurve) clampTToU(t float32) float64 {
 // the exact analytical first derivative dC/du via the quotient rule
 // C'(u) = (A'(u) - w'(u)*C(u)) / w(u).
 func (c *NURBSCurve) evalU(u float64, wantDeriv bool) (pos, derivU vec3f64) {
+	if c.degenerate {
+		return v3f64(c.controlPoints[0]), vec3f64{}
+	}
 	p := c.degree
 	span := findKnotSpan(len(c.pw), p, u, c.knots)
 
@@ -335,18 +346,23 @@ func (c *NURBSCurve) integrateU(u0, u1 float64) float64 {
 
 func (c *NURBSCurve) tangentAtU(u float64) Vec3 {
 	_, du := c.evalU(u, true)
-	if l := du.len(); l > 1e-12 {
-		return du.scale(1.0 / l).vec3()
+	dt := du.scale(c.uSpan)
+	if l := dt.len(); l > 1e-12 {
+		return dt.scale(1.0 / l).vec3()
 	}
 	step := 1e-3 * c.uSpan
 	if u+step <= c.uMax {
-		if _, du2 := c.evalU(u+step, true); du2.len() > 1e-12 {
-			return du2.scale(1.0 / du2.len()).vec3()
+		_, du2 := c.evalU(u+step, true)
+		dt2 := du2.scale(c.uSpan)
+		if l := dt2.len(); l > 1e-12 {
+			return dt2.scale(1.0 / l).vec3()
 		}
 	}
 	if u-step >= c.uMin {
-		if _, du2 := c.evalU(u-step, true); du2.len() > 1e-12 {
-			return du2.scale(1.0 / du2.len()).vec3()
+		_, du2 := c.evalU(u-step, true)
+		dt2 := du2.scale(c.uSpan)
+		if l := dt2.len(); l > 1e-12 {
+			return dt2.scale(1.0 / l).vec3()
 		}
 	}
 	u0 := clamp64(u-step, c.uMin, c.uMax)
@@ -457,7 +473,7 @@ func (c *NURBSCurve) buildTable() {
 
 // Point evaluates the 3D position on c at normalized parameter t in [0, 1].
 func (c *NURBSCurve) Point(t float32) Vec3 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return Vec3Zero()
 	}
 	p, _ := c.evalU(c.clampTToU(t), false)
@@ -467,7 +483,7 @@ func (c *NURBSCurve) Point(t float32) Vec3 {
 // Derivative evaluates the unnormalized analytical first derivative dP/dt
 // with respect to normalized parameter t in [0, 1].
 func (c *NURBSCurve) Derivative(t float32) Vec3 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return Vec3Zero()
 	}
 	_, du := c.evalU(c.clampTToU(t), true)
@@ -477,7 +493,7 @@ func (c *NURBSCurve) Derivative(t float32) Vec3 {
 // Tangent evaluates the unit forward tangent vector at normalized parameter
 // t in [0, 1] using the exact analytical rational derivative.
 func (c *NURBSCurve) Tangent(t float32) Vec3 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return Vec3Zero()
 	}
 	return c.tangentAtU(c.clampTToU(t))
@@ -485,7 +501,7 @@ func (c *NURBSCurve) Tangent(t float32) Vec3 {
 
 // Length returns the total arc length of c.
 func (c *NURBSCurve) Length() float32 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return 0
 	}
 	return c.length
@@ -494,7 +510,7 @@ func (c *NURBSCurve) Length() float32 {
 // DistanceToT maps an arc-length distance in [0, Length()] to normalized
 // parameter t in [0, 1].
 func (c *NURBSCurve) DistanceToT(dist float32) float32 {
-	if c == nil || len(c.table) < 2 || c.length <= 0 {
+	if c == nil || len(c.pw) == 0 || len(c.table) < 2 || c.length <= 0 {
 		return 0
 	}
 	if math.IsNaN(float64(dist)) || dist <= 0 {
@@ -544,7 +560,7 @@ func (c *NURBSCurve) DistanceToT(dist float32) float32 {
 		}
 		speed := c.speedU(u)
 		var nextU float64
-		if speed > 1e-9 {
+		if speed*c.uSpan > 1e-9 {
 			nextU = u - err/speed
 		} else {
 			nextU = 0.5 * (uLo + uHi)
@@ -564,7 +580,7 @@ func (c *NURBSCurve) DistanceToT(dist float32) float32 {
 
 // PointAtDistance evaluates the 3D position at arc-length distance dist.
 func (c *NURBSCurve) PointAtDistance(dist float32) Vec3 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return Vec3Zero()
 	}
 	return c.Point(c.DistanceToT(dist))
@@ -572,7 +588,7 @@ func (c *NURBSCurve) PointAtDistance(dist float32) Vec3 {
 
 // TangentAtDistance evaluates the unit forward tangent at arc-length distance dist.
 func (c *NURBSCurve) TangentAtDistance(dist float32) Vec3 {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return Vec3Zero()
 	}
 	return c.Tangent(c.DistanceToT(dist))
@@ -581,7 +597,7 @@ func (c *NURBSCurve) TangentAtDistance(dist float32) Vec3 {
 // FrameAt evaluates the Rotation-Minimizing Frame at parameter t in [0, 1],
 // initialized with worldUp at t=0.
 func (c *NURBSCurve) FrameAt(t float32, worldUp Vec3) CurveFrame {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return CurveFrame{Tangent: Vec3Forward(), Up: Vec3Up(), Right: Vec3Right()}
 	}
 	uParam := c.clampTToU(t)
@@ -650,7 +666,7 @@ func (c *NURBSCurve) FrameAt(t float32, worldUp Vec3) CurveFrame {
 
 // FrameAtDistance evaluates the Rotation-Minimizing Frame at arc-length distance dist.
 func (c *NURBSCurve) FrameAtDistance(dist float32) CurveFrame {
-	if c == nil {
+	if c == nil || len(c.pw) == 0 {
 		return CurveFrame{Tangent: Vec3Forward(), Up: Vec3Up(), Right: Vec3Right()}
 	}
 	return c.FrameAt(c.DistanceToT(dist), Vec3Up())
@@ -782,42 +798,42 @@ func NewNURBSSurface(degreeU, degreeV int, knotsU, knotsV []float32, controlPoin
 	}, nil
 }
 
-// DegreeU returns the polynomial degree along U, or 0 if s is nil.
+// DegreeU returns the polynomial degree along U, or 0 if s is nil or uninitialized.
 func (s *NURBSSurface) DegreeU() int {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return 0
 	}
 	return s.degreeU
 }
 
-// DegreeV returns the polynomial degree along V, or 0 if s is nil.
+// DegreeV returns the polynomial degree along V, or 0 if s is nil or uninitialized.
 func (s *NURBSSurface) DegreeV() int {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return 0
 	}
 	return s.degreeV
 }
 
-// KnotsU returns a copy of s's U knot vector, or nil if s is nil.
+// KnotsU returns a copy of s's U knot vector, or nil if s is nil or uninitialized.
 func (s *NURBSSurface) KnotsU() []float32 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return nil
 	}
 	return slices.Clone(s.knotsU32)
 }
 
-// KnotsV returns a copy of s's V knot vector, or nil if s is nil.
+// KnotsV returns a copy of s's V knot vector, or nil if s is nil or uninitialized.
 func (s *NURBSSurface) KnotsV() []float32 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return nil
 	}
 	return slices.Clone(s.knotsV32)
 }
 
 // ControlPoints returns a copy of s's [numU][numV] unmultiplied control point
-// grid, or nil if s is nil.
+// grid, or nil if s is nil or uninitialized.
 func (s *NURBSSurface) ControlPoints() [][]Vec3 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return nil
 	}
 	out := make([][]Vec3, s.numU)
@@ -827,9 +843,9 @@ func (s *NURBSSurface) ControlPoints() [][]Vec3 {
 	return out
 }
 
-// Weights returns a copy of s's [numU][numV] weight grid, or nil if s is nil.
+// Weights returns a copy of s's [numU][numV] weight grid, or nil if s is nil or uninitialized.
 func (s *NURBSSurface) Weights() [][]float32 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return nil
 	}
 	out := make([][]float32, s.numU)
@@ -955,7 +971,7 @@ func (s *NURBSSurface) evalUV(uNorm, vNorm float64, wantDerivs bool) (pos, dU, d
 // Point evaluates the 3D surface position at normalized parameters (u, v) in
 // [0, 1] x [0, 1].
 func (s *NURBSSurface) Point(u, v float32) Vec3 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return Vec3Zero()
 	}
 	pos, _, _ := s.evalUV(clampNorm64(u), clampNorm64(v), false)
@@ -965,7 +981,7 @@ func (s *NURBSSurface) Point(u, v float32) Vec3 {
 // DerivativeU evaluates the unnormalized analytical partial derivative dS/du
 // with respect to normalized parameter u in [0, 1].
 func (s *NURBSSurface) DerivativeU(u, v float32) Vec3 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return Vec3Zero()
 	}
 	_, dU, _ := s.evalUV(clampNorm64(u), clampNorm64(v), true)
@@ -975,7 +991,7 @@ func (s *NURBSSurface) DerivativeU(u, v float32) Vec3 {
 // DerivativeV evaluates the unnormalized analytical partial derivative dS/dv
 // with respect to normalized parameter v in [0, 1].
 func (s *NURBSSurface) DerivativeV(u, v float32) Vec3 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return Vec3Zero()
 	}
 	_, _, dV := s.evalUV(clampNorm64(u), clampNorm64(v), true)
@@ -986,10 +1002,11 @@ func (s *NURBSSurface) DerivativeV(u, v float32) Vec3 {
 // increasing u at normalized parameters (u, v) in [0, 1] x [0, 1], or Vec3Zero
 // if the derivative vanishes.
 func (s *NURBSSurface) TangentU(u, v float32) Vec3 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return Vec3Zero()
 	}
 	_, dU, _ := s.evalUV(clampNorm64(u), clampNorm64(v), true)
+	dU = dU.scale(s.uSpan)
 	if l := dU.len(); l > 1e-12 {
 		return dU.scale(1.0 / l).vec3()
 	}
@@ -1000,10 +1017,11 @@ func (s *NURBSSurface) TangentU(u, v float32) Vec3 {
 // increasing v at normalized parameters (u, v) in [0, 1] x [0, 1], or Vec3Zero
 // if the derivative vanishes.
 func (s *NURBSSurface) TangentV(u, v float32) Vec3 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return Vec3Zero()
 	}
 	_, _, dV := s.evalUV(clampNorm64(u), clampNorm64(v), true)
+	dV = dV.scale(s.vSpan)
 	if l := dV.len(); l > 1e-12 {
 		return dV.scale(1.0 / l).vec3()
 	}
@@ -1016,7 +1034,7 @@ func (s *NURBSSurface) TangentV(u, v float32) Vec3 {
 // parameter domain to recover the limiting normal, returning Vec3Zero only if
 // the surface is completely degenerate.
 func (s *NURBSSurface) Normal(u, v float32) Vec3 {
-	if s == nil {
+	if s == nil || len(s.pw) == 0 {
 		return Vec3Zero()
 	}
 	un := clampNorm64(u)
@@ -1024,9 +1042,14 @@ func (s *NURBSSurface) Normal(u, v float32) Vec3 {
 
 	evalNormal := func(uVal, vVal float64) (Vec3, bool) {
 		_, dU, dV := s.evalUV(uVal, vVal, true)
+		dU = dU.scale(s.uSpan)
+		dV = dV.scale(s.vSpan)
 		n := dU.cross(dV)
-		if l := n.len(); l > 1e-12 {
-			return n.scale(1.0 / l).vec3(), true
+		maxD := max(dU.len(), dV.len())
+		if maxD > 0 {
+			if l := n.len(); l > 1e-12*maxD*maxD {
+				return n.scale(1.0 / l).vec3(), true
+			}
 		}
 		return Vec3Zero(), false
 	}
