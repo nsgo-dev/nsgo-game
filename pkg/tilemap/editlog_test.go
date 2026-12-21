@@ -148,6 +148,18 @@ func TestTileRectChangesSincePutRemoveChunkAndBulkFill(t *testing.T) {
 	if _, rectOK := m.TileRectChangesSince(rev, func(int, int, int, int) { t.Fatal("unexpected callback after SetFlags") }); rectOK {
 		t.Fatal("TileRectChangesSince returned ok=true after SetFlags")
 	}
+
+	// Ring-buffer overflow (>1024 edits) also causes TileRectChangesSince to return ok=false without replaying entries.
+	overflowStart := m.TileRevision()
+	for i := range 1100 {
+		m.SetTile(0, -64+(i%64), -64+(i/64), uint32(1+i%4))
+	}
+	overflowCur, overflowOK := m.TileRectChangesSince(overflowStart, func(int, int, int, int) {
+		t.Fatal("unexpected callback after ring-buffer overflow")
+	})
+	if overflowOK || overflowCur <= overflowStart {
+		t.Fatalf("TileRectChangesSince after ring overflow = (%d, %v), want (rev>%d, false)", overflowCur, overflowOK, overflowStart)
+	}
 }
 
 func TestTileCellPhysicsNavigationAndForEachCellFlags(t *testing.T) {

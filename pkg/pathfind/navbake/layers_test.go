@@ -379,3 +379,89 @@ func TestFromTilemapLayersSparseChunkedAndAlternativeFlips(t *testing.T) {
 		t.Fatal("(0,1) Alt 2 top half should NOT be walkable")
 	}
 }
+
+func TestFromTilemapAndLayersHonourNonZeroOrigin(t *testing.T) {
+	origin := core.Point{X: 120, Y: -80}
+
+	t.Run("FromTilemap bounded and sparse with Origin", func(t *testing.T) {
+		for _, sparse := range []bool{false, true} {
+			var m *tilemap.Tilemap
+			if sparse {
+				m = tilemap.NewInfinite(16, 16)
+				m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 4)}
+				ch := tilemap.NewChunk(tilemap.ChunkCoord{X: 0, Y: 0}, 4)
+				ch.SetTile(1, 1, 1) // obstacle at (1, 1)
+				ch.SetTile(1, 2, 1) // obstacle at (1, 2)
+				if err := m.PutChunk(0, ch); err != nil {
+					t.Fatalf("PutChunk: %v", err)
+				}
+			} else {
+				m = tilemap.New(4, 4, 16, 16)
+				data := make([]uint32, 16)
+				data[1*4+1] = 1
+				data[2*4+1] = 1
+				m.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("world", 4, 4, data)}
+			}
+			m.Origin = origin
+			m.SetFlags(1, tilemap.TileSolid)
+
+			src, err := navbake.FromTilemap(m, tilemap.TileSolid)
+			if err != nil {
+				t.Fatalf("sparse=%v FromTilemap: %v", sparse, err)
+			}
+			mesh, err := navbake.Bake(src, navbake.Agent{Name: "walker", Radius: 1}, navbake.Options{})
+			if err != nil {
+				t.Fatalf("sparse=%v Bake: %v", sparse, err)
+			}
+			nav := mesh.NavMesh()
+
+			// Path between origin-shifted cells (0,1) and (3,1) must succeed and detour around obstacle (1,1..2).
+			start := m.TileToWorld(0, 1)
+			goal := m.TileToWorld(3, 1)
+			path, ok := nav.FindPath(start, goal)
+			if !ok || len(path) <= 2 {
+				t.Fatalf("sparse=%v expected detour path in origin-shifted world (%v -> %v), got ok=%v path=%v", sparse, start, goal, ok, path)
+			}
+			// Unshifted (0,1)->(3,1) coordinates lie outside the shifted map.
+			if _, ok := nav.FindPath(core.Point{X: 8, Y: 24}, core.Point{X: 56, Y: 24}); ok {
+				t.Fatalf("sparse=%v unshifted coordinates unexpectedly walkable when Origin=%v", sparse, origin)
+			}
+		}
+	})
+
+	t.Run("FromTilemapLayers sparse with Origin and flipped alternative", func(t *testing.T) {
+		ts := tilemap.NewGridTileset(1, core.ImageSource{}, 16, 16, 1, 1)
+		ts.NavigationLayers = []tilemap.TilesetNavigationLayer{{Name: "ground", Flags: 1}}
+		ts.TileNavigation = map[uint32]map[string]tilemap.TileNavigation{
+			0: {"ground": {
+				Polygon: []core.Point{{X: 8, Y: 0}, {X: 16, Y: 0}, {X: 16, Y: 16}, {X: 8, Y: 16}},
+				Area:    uint8(pathfind.NavAreaRoad),
+			}},
+		}
+		ts.TileAlternatives = map[uint32]map[int]tilemap.TileAlternative{
+			0: {1: {Alt: 1, FlipFlags: tilemap.FlipHorizontal}},
+		}
+
+		m := tilemap.NewInfinite(16, 16, ts)
+		m.Origin = origin
+		m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("nav", 8)}
+		m.SetTileAlt(0, -1, 0, 1, 0) // right half of (-1,0) -> X in [origin.X-8, origin.X]
+		m.SetTileAlt(0, 0, 0, 1, 1)  // left half of (0,0)   -> X in [origin.X, origin.X+8]
+
+		src, err := navbake.FromTilemapLayers(m, "ground")
+		if err != nil {
+			t.Fatalf("FromTilemapLayers: %v", err)
+		}
+		mesh, err := navbake.Bake(src, navbake.Agent{Name: "walker"}, navbake.Options{})
+		if err != nil {
+			t.Fatalf("Bake: %v", err)
+		}
+		nav := mesh.NavMesh()
+		if _, ok := nav.FindPath(core.Point{X: origin.X - 4, Y: origin.Y + 8}, core.Point{X: origin.X + 4, Y: origin.Y + 8}); !ok {
+			t.Fatal("expected connected path across Origin-shifted (-1,0) base and (0,0) Alt 1")
+		}
+		if _, ok := nav.FindPath(core.Point{X: -4, Y: 8}, core.Point{X: 4, Y: 8}); ok {
+			t.Fatal("unshifted coordinates unexpectedly walkable when Origin is non-zero")
+		}
+	})
+}
