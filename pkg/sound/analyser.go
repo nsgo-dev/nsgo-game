@@ -41,6 +41,8 @@ type AnalyserOptions struct {
 	// FFTSize is the radix-2 FFT window length in frames, rounded and clamped to a power of two in
 	// [MinAnalyserFFTSize, MaxAnalyserFFTSize] (32–16384; defaults to DefaultAnalyserFFTSize, 2048).
 	FFTSize int
+	// HopSize is the number of frames between consecutive FFT and smoothing updates (defaults to FFTSize/4, clamped to [1, FFTSize]). Updates run at fixed hop boundaries of the input stream, so the spectrum and its smoothing do not depend on how callers or mixers split audio into blocks.
+	HopSize int
 	// SampleRate is the stream sample rate in Hz used for direct Process/Push calls (defaults to 48000).
 	// When attached to a SoftwareMixer or SoftwareVoice via StatefulBusEffect.Instance, the mixer's
 	// actual sample rate is used automatically.
@@ -52,7 +54,7 @@ type AnalyserOptions struct {
 	Channels int
 	// Window selects the time-domain FFT window function (WindowHann by default).
 	Window WindowFunc
-	// Smoothing is the exponential smoothing time constant in [0, 1) applied to linear FFT magnitudes.
+	// Smoothing is the per-hop exponential smoothing factor in [0, 1) applied to linear FFT magnitudes once every HopSize frames, giving a time constant of -HopSize / (SampleRate * ln(Smoothing)) seconds.
 	// When 0 and HasSmoothing is false, Smoothing defaults to DefaultAnalyserSmoothing (0.8).
 	// Set HasSmoothing: true with Smoothing: 0 (or start from DefaultAnalyserOptions) to disable smoothing.
 	Smoothing float32
@@ -68,10 +70,11 @@ type AnalyserOptions struct {
 }
 
 // DefaultAnalyserOptions returns AnalyserOptions populated with Web Audio AnalyserNode-compatible defaults
-// (2048-point Hann FFT, 48 kHz stereo, 0.8 smoothing, -100 to -30 dB range).
+// (2048-point Hann FFT with a 512-frame hop, 48 kHz stereo, 0.8 smoothing, -100 to -30 dB range).
 func DefaultAnalyserOptions() AnalyserOptions {
 	return AnalyserOptions{
 		FFTSize:      DefaultAnalyserFFTSize,
+		HopSize:      DefaultAnalyserFFTSize / 4,
 		SampleRate:   defaultSoftwareSampleRate,
 		Channels:     defaultSoftwareChannels,
 		Window:       WindowHann,
@@ -343,6 +346,10 @@ func normalizeAnalyserOptions(opts AnalyserOptions) AnalyserOptions {
 		opts.Channels = maxAudioChannels
 	}
 	opts.FFTSize = normalizeAnalyserFFTSize(opts.FFTSize)
+	if opts.HopSize <= 0 {
+		opts.HopSize = opts.FFTSize / 4
+	}
+	opts.HopSize = min(opts.HopSize, opts.FFTSize)
 	if opts.Window < WindowHann || opts.Window > WindowRect {
 		opts.Window = WindowHann
 	}
@@ -677,6 +684,7 @@ type analyserInstance struct {
 	ringPeak []float64
 	ringPos  int
 	filled   int
+	hopCount int
 
 	fftRe    []float64
 	fftIm    []float64
@@ -723,6 +731,7 @@ func (a *analyserInstance) clearStateInPlace() {
 	clear(a.ringPeak)
 	a.ringPos = 0
 	a.filled = 0
+	a.hopCount = 0
 	clear(a.fftRe)
 	clear(a.fftIm)
 	clear(a.smoothed)
@@ -753,29 +762,14 @@ func (a *analyserInstance) Process(block []float32) {
 	a.syncReset()
 
 	frames := len(block) / ch
-	fftN := a.fftN
-	startFrame := 0
-	if frames >= fftN {
-		startFrame = frames - fftN
-		a.ringPos = 0
-		a.filled = 0
-	}
-
 	if ch == 1 {
-		for f := startFrame; f < frames; f++ {
+		for f := range frames {
 			x := sanitizePCM64(float64(block[f]))
-			pos := a.ringPos
-			a.ringMono[pos] = float32(x)
-			a.ringSq[pos] = x * x
-			a.ringPeak[pos] = math.Abs(x)
-			a.ringPos = (pos + 1) & a.ringMask
-			if a.filled < fftN {
-				a.filled++
-			}
+			a.writeFrame(x, x*x, math.Abs(x))
 		}
 	} else {
 		invCh := 1.0 / float64(ch)
-		for f := startFrame; f < frames; f++ {
+		for f := range frames {
 			base := f * ch
 			var monoSum, sqSum, pk float64
 			for c := range ch {
@@ -786,18 +780,11 @@ func (a *analyserInstance) Process(block []float32) {
 					pk = ax
 				}
 			}
-			pos := a.ringPos
-			a.ringMono[pos] = float32(monoSum * invCh)
-			a.ringSq[pos] = sqSum * invCh
-			a.ringPeak[pos] = pk
-			a.ringPos = (pos + 1) & a.ringMask
-			if a.filled < fftN {
-				a.filled++
-			}
+			a.writeFrame(monoSum*invCh, sqSum*invCh, pk)
 		}
 	}
 
-	a.computeAndPublish()
+	a.publish()
 }
 
 func (a *analyserInstance) processMono(samples []float32) {
@@ -806,59 +793,37 @@ func (a *analyserInstance) processMono(samples []float32) {
 	}
 	a.syncReset()
 
-	frames := len(samples)
-	fftN := a.fftN
-	startFrame := 0
-	if frames >= fftN {
-		startFrame = frames - fftN
-		a.ringPos = 0
-		a.filled = 0
-	}
-	for f := startFrame; f < frames; f++ {
-		x := sanitizePCM64(float64(samples[f]))
-		pos := a.ringPos
-		a.ringMono[pos] = float32(x)
-		a.ringSq[pos] = x * x
-		a.ringPeak[pos] = math.Abs(x)
-		a.ringPos = (pos + 1) & a.ringMask
-		if a.filled < fftN {
-			a.filled++
-		}
+	for _, v := range samples {
+		x := sanitizePCM64(float64(v))
+		a.writeFrame(x, x*x, math.Abs(x))
 	}
 
-	a.computeAndPublish()
+	a.publish()
 }
 
-func (a *analyserInstance) computeAndPublish() {
+// writeFrame appends one frame to the rings and runs the FFT and one smoothing step at every HopSize boundary, tying the update rate to the stream position instead of the block size.
+func (a *analyserInstance) writeFrame(mono, sq, pk float64) {
+	pos := a.ringPos
+	a.ringMono[pos] = float32(mono)
+	a.ringSq[pos] = sq
+	a.ringPeak[pos] = pk
+	a.ringPos = (pos + 1) & a.ringMask
+	if a.filled < a.fftN {
+		a.filled++
+	}
+	a.hopCount++
+	if a.hopCount >= a.opts.HopSize {
+		a.hopCount = 0
+		a.computeSpectrum()
+	}
+}
+
+// computeSpectrum runs the windowed FFT over the current ring contents and applies one smoothing step.
+func (a *analyserInstance) computeSpectrum() {
 	fftN := a.fftN
 	binCount := a.binCount
 	pos := a.ringPos
 	win := a.plan.window
-
-	// Compute window RMS and Peak over the active samples in the ring buffer (no subtraction drift).
-	var sqTotal, peakMax float64
-	if a.filled > 0 {
-		if a.filled == fftN {
-			for i := range fftN {
-				sqTotal += a.ringSq[i]
-				if p := a.ringPeak[i]; p > peakMax {
-					peakMax = p
-				}
-			}
-		} else {
-			for i := range a.filled {
-				sqTotal += a.ringSq[i]
-				if p := a.ringPeak[i]; p > peakMax {
-					peakMax = p
-				}
-			}
-		}
-		a.rms = float32(math.Sqrt(sqTotal / float64(a.filled)))
-		a.peak = float32(peakMax)
-	} else {
-		a.rms = 0
-		a.peak = 0
-	}
 
 	// Copy chronological ring samples into windowed FFT input.
 	for i := range fftN {
@@ -912,6 +877,37 @@ func (a *analyserInstance) computeAndPublish() {
 		sumNorm += norm
 	}
 	a.avgFreq = float32(sumNorm / float64(binCount))
+}
+
+// publish computes RMS and Peak over the ring and publishes them with the latest spectrum and waveform.
+func (a *analyserInstance) publish() {
+	fftN := a.fftN
+	pos := a.ringPos
+
+	// Compute window RMS and Peak over the active samples in the ring buffer (no subtraction drift).
+	var sqTotal, peakMax float64
+	if a.filled > 0 {
+		if a.filled == fftN {
+			for i := range fftN {
+				sqTotal += a.ringSq[i]
+				if p := a.ringPeak[i]; p > peakMax {
+					peakMax = p
+				}
+			}
+		} else {
+			for i := range a.filled {
+				sqTotal += a.ringSq[i]
+				if p := a.ringPeak[i]; p > peakMax {
+					peakMax = p
+				}
+			}
+		}
+		a.rms = float32(math.Sqrt(sqTotal / float64(a.filled)))
+		a.peak = float32(peakMax)
+	} else {
+		a.rms = 0
+		a.peak = 0
+	}
 
 	// Publish into the triple buffer slot without allocating or locking.
 	slot := a.ex.acquireWriteSlot()

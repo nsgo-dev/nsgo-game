@@ -13,6 +13,7 @@ Add `sound.Analyser` in `pkg/sound/analyser.go` (and `SoftwareVoice.SetAnalyser`
 1. **Precomputed pure-Go radix-2 Cooley-Tukey FFT (`FFTSize` 32–16384)**:
    - `newAnalyserFFTPlan` reuses the existing package-internal `fftPlan.forward` radix-2 engine with precomputed bit-reversal indices, twiddle cosines/sines, and selectable periodic `WindowHann` (default), `WindowBlackman`, or `WindowRect` windows.
    - Single-sided bin magnitudes (`FrequencyBinCount() == FFTSize / 2`) are coherent-gain normalized (`1 / sum(w)` at DC, `2 / sum(w)` for AC bins) so a bin-aligned sine of amplitude `A` reports `20*log10(A)` dBFS across all three windows and `WindowRect` satisfies exact Parseval energy conservation.
+   - The FFT and one smoothing step run at every `HopSize` boundary of the input stream (default `FFTSize/4`, clamped to `[1, FFTSize]`), never once per `Process`/`Push` call, so the smoothing time constant `-HopSize / (SampleRate * ln(Smoothing))` and the audio-thread FFT cost are independent of the host block size.
    - Linear magnitudes are exponentially smoothed (`Smoothing` in `[0, 1)`, default `0.8`, explicit `0` via `HasSmoothing` or `DefaultAnalyserOptions()`), converted to finite dBFS floored at `MinDB` (default `-100`), and linearly normalized over `[MinDB, MaxDB]` (default `[-100, -30]`) into `[0, 1]`.
 
 2. **Ring-buffered waveform and multi-channel RMS/Peak**:
@@ -27,6 +28,7 @@ Add `sound.Analyser` in `pkg/sound/analyser.go` (and `SoftwareVoice.SetAnalyser`
 
 - `analyserInstance.Process` and `processMono` **must** never mutate input buffers, allocate heap memory, or acquire locks.
 - `Analyser.Instance(sampleRate, channels)` **must** publish a fresh `*analyserExchange` via `atomic.Pointer.Store` so attaching to a `SoftwareMixer` bus or `SoftwareVoice` updates `SampleRate()` and `Channels()` atomically without racing readers.
+- Spectrum updates and smoothing **must** advance only on `HopSize` boundaries so splitting the same stream into different block sizes yields bit-identical `FrequencyData`.
 - `Analyser.Reset()` **must** immediately present silence (`0` for normalized/waveform/scalar queries, `MinDB` for `FrequencyDataDB`) to concurrent readers while clearing writer-side ring buffers and smoothing arrays in place on the next write.
 
 ## Alternatives considered
@@ -53,4 +55,4 @@ Rejected because acquiring a mutex on the audio render path risks priority inver
 ## Verification
 
 - `pkg/sound/analyser_internal_test.go`: verifies exact Parseval identity (`sum |x[n]|^2 == (1/N) sum |X[k]|^2`) across FFT sizes 32–16384 including Nyquist energy.
-- `pkg/sound/analyser_test.go`: verifies bin-aligned and off-bin sine localization across FFT sizes 128–4096, public-API Parseval conservation and window coherent gain/sidelobe ordering, exponential smoothing attack/decay curves (`0`, `0.5`, `0.8`), bass/mid/treble `BandEnergy` separation, `RMS`/`Peak` (including opposite-phase stereo), `TimeDomainData` wraparound ordering, bit-identical `SoftwareMixer` bus and `SoftwareVoice` pass-through, `testing.AllocsPerRun == 0`, `-race` concurrent stress, and `NaN`/silence/invalid-option sanitization.
+- `pkg/sound/analyser_test.go`: verifies bin-aligned and off-bin sine localization across FFT sizes 128–4096, public-API Parseval conservation and window coherent gain/sidelobe ordering, exponential smoothing attack/decay curves (`0`, `0.5`, `0.8`), bit-identical spectra across block sizes 1–2048, bass/mid/treble `BandEnergy` separation, `RMS`/`Peak` (including opposite-phase stereo), `TimeDomainData` wraparound ordering, bit-identical `SoftwareMixer` bus and `SoftwareVoice` pass-through, `testing.AllocsPerRun == 0`, `-race` concurrent stress, and `NaN`/silence/invalid-option sanitization.

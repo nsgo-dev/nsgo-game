@@ -501,7 +501,7 @@ effects:
 
 ### 实时频谱、波形、响度与口型分析
 
-`sound.NewAnalyser(opts)`（配合 `DefaultAnalyserOptions()`）提供类似 Web Audio `AnalyserNode` 的轻量纯 Go 基 2 FFT 分析抽头（`FFTSize` 支持 32–16384，默认 2048；可选 `WindowHann`、`WindowBlackman` 或 `WindowRect`；`Smoothing` 范围 `[0, 1)`；可配置 `MinDB`/`MaxDB` 范围）。它同时实现 `BusEffect`、`StatefulBusEffect` 与 `EffectInstance`，可作为逐位无损透传抽头挂载到任意 `SoftwareMixer` 总线或 `SoftwareVoice`（`SoftwareVoice.SetAnalyser`），也支持每块零堆分配的直接 `Push` / `PushMono` 写入。引擎或 UI 协程可通过 `FrequencyData(dst)`（归一化 `[0, 1]`）、`FrequencyDataDB(dst)`（以 `MinDB` 为有限下限的 dBFS）、`TimeDomainData(dst)`（按时间顺序排列的单声道波形）、`AverageFrequency()`、`BandEnergy(minHz, maxHz)`、`RMS()` 与 `Peak()` 无竞态、零分配地读取快照。
+`sound.NewAnalyser(opts)`（配合 `DefaultAnalyserOptions()`）提供类似 Web Audio `AnalyserNode` 的轻量纯 Go 基 2 FFT 分析抽头（`FFTSize` 支持 32–16384，默认 2048；可选 `WindowHann`、`WindowBlackman` 或 `WindowRect`；`Smoothing` 范围 `[0, 1)`，每 `HopSize` 帧（默认 `FFTSize/4`）平滑一次，时间常数与块大小无关；可配置 `MinDB`/`MaxDB` 范围）。它同时实现 `BusEffect`、`StatefulBusEffect` 与 `EffectInstance`，可作为逐位无损透传抽头挂载到任意 `SoftwareMixer` 总线或 `SoftwareVoice`（`SoftwareVoice.SetAnalyser`），也支持每块零堆分配的直接 `Push` / `PushMono` 写入。引擎或 UI 协程可通过 `FrequencyData(dst)`（归一化 `[0, 1]`）、`FrequencyDataDB(dst)`（以 `MinDB` 为有限下限的 dBFS）、`TimeDomainData(dst)`（按时间顺序排列的单声道波形）、`AverageFrequency()`、`BandEnergy(minHz, maxHz)`、`RMS()` 与 `Peak()` 无竞态、零分配地读取快照。
 
 若需集成广播响度、起音检测与口型同步，`sound.NewAnalyzer(opts)` 创建一个零堆分配、无损透传的音频分析抽头，同时实现 `BusEffect`、`StatefulBusEffect` 与 `EffectInstance`（也可通过 `SoftwareVoice.SetAnalyzer` 挂载到单个声部）。音频采样原样透传，分析结果无等待写入预分配三缓冲，供引擎协程通过 `Analyzer.Snapshot` 或零分配的 `Analyzer.SnapshotInto` 无竞态读取：
 
