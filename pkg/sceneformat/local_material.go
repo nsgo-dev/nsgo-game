@@ -87,12 +87,13 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Opacity = clonePtr(m.Opacity)
 	out.Roughness = clonePtr(m.Roughness)
 	out.Params = resource.ShaderParams{
-		Scalars:  maps.Clone(m.Params.Scalars),
-		Vec2:     maps.Clone(m.Params.Vec2),
-		Vec3:     maps.Clone(m.Params.Vec3),
-		Vec4:     maps.Clone(m.Params.Vec4),
-		Colors:   maps.Clone(m.Params.Colors),
-		Textures: maps.Clone(m.Params.Textures),
+		Scalars:          maps.Clone(m.Params.Scalars),
+		Vec2:             maps.Clone(m.Params.Vec2),
+		Vec3:             maps.Clone(m.Params.Vec3),
+		Vec4:             maps.Clone(m.Params.Vec4),
+		Colors:           maps.Clone(m.Params.Colors),
+		Textures:         maps.Clone(m.Params.Textures),
+		TexturePrecision: maps.Clone(m.Params.TexturePrecision),
 	}
 	out.Procedural = cloneProcedural(m.Procedural)
 	out.NormalMap = cloneTextureMapCopy(m.NormalMap)
@@ -343,6 +344,7 @@ func mergeLocalShaderParams(local *resource.ShaderParams, base, src resource.Sha
 	mergeLocalMap(&local.Vec4, base.Vec4, src.Vec4)
 	mergeLocalMap(&local.Colors, base.Colors, src.Colors)
 	mergeLocalMap(&local.Textures, base.Textures, src.Textures)
+	mergeLocalMap(&local.TexturePrecision, base.TexturePrecision, src.TexturePrecision)
 }
 
 func mergeLocalMap[V comparable](local *map[string]V, base, src map[string]V) {

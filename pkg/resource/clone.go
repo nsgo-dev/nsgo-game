@@ -66,12 +66,13 @@ func cloneTextureMap(m *TextureMap) *TextureMap {
 
 func cloneShaderParams(p ShaderParams) ShaderParams {
 	return ShaderParams{
-		Scalars:  maps.Clone(p.Scalars),
-		Vec2:     maps.Clone(p.Vec2),
-		Vec3:     maps.Clone(p.Vec3),
-		Vec4:     maps.Clone(p.Vec4),
-		Colors:   maps.Clone(p.Colors),
-		Textures: maps.Clone(p.Textures),
+		Scalars:          maps.Clone(p.Scalars),
+		Vec2:             maps.Clone(p.Vec2),
+		Vec3:             maps.Clone(p.Vec3),
+		Vec4:             maps.Clone(p.Vec4),
+		Colors:           maps.Clone(p.Colors),
+		Textures:         maps.Clone(p.Textures),
+		TexturePrecision: maps.Clone(p.TexturePrecision),
 	}
 }
 

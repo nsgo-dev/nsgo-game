@@ -108,3 +108,58 @@ func TestShaderMaterialEncodeIsStable(t *testing.T) {
 		t.Fatalf("float params not in sorted key order:\n%s", first)
 	}
 }
+
+func TestShaderMaterialTexturePrecision(t *testing.T) {
+	data := []byte(`type: material
+version: 1
+shader: shaders/vat.wgsl
+params:
+  texture:
+    positions: textures/vat.exr
+    height: textures/height.png
+    albedo: textures/albedo.png
+  texturePrecision:
+    positions: float
+    height: half
+`)
+	m, err := resource.ParseAs[*resource.Material](data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Params.TexturePrecision["positions"] != resource.TexturePrecisionFloat || m.Params.TexturePrecision["height"] != resource.TexturePrecisionHalf || len(m.Params.TexturePrecision) != 2 {
+		t.Fatalf("TexturePrecision = %v", m.Params.TexturePrecision)
+	}
+	out, err := resource.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte("  texturePrecision:\n    height: half\n    positions: float\n")) {
+		t.Fatalf("encoded texturePrecision not in sorted key order:\n%s", out)
+	}
+	again, err := resource.ParseAs[*resource.Material](out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again2, err := resource.Encode(again); err != nil || !bytes.Equal(out, again2) {
+		t.Fatalf("round trip changed the file (%v):\n%s\n---\n%s", err, out, again2)
+	}
+	clone := resource.Clone(m)
+	clone.Params.TexturePrecision["height"] = resource.TexturePrecisionFloat
+	if m.Params.TexturePrecision["height"] != resource.TexturePrecisionHalf {
+		t.Fatal("Clone shares the TexturePrecision map")
+	}
+
+	for _, tc := range []struct{ name, params, field string }{
+		{"names no texture", "  texture:\n    a: textures/a.png\n  texturePrecision:\n    b: float\n", "params.texturePrecision.b"},
+		{"unknown precision", "  texture:\n    a: textures/a.png\n  texturePrecision:\n    a: double\n", "params.texturePrecision.a"},
+		{"names a float uniform", "  float:\n    a: 1\n  texturePrecision:\n    a: half\n", "params.texturePrecision.a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := resource.Parse([]byte("type: material\nversion: 1\nshader: shaders/vat.wgsl\nparams:\n" + tc.params))
+			var le *loaderr.Error
+			if !errors.As(err, &le) || le.Field != tc.field {
+				t.Fatalf("Parse error = %v, want a *loaderr.Error for field %s", err, tc.field)
+			}
+		})
+	}
+}

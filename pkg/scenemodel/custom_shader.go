@@ -150,7 +150,7 @@ func checkFiniteFloat32(kind, name string, vals ...float32) error {
 }
 
 // buildCustomShaderParams converts resource.ShaderParams into the deterministic ShaderParam slice: vec4, color, vec2, float, vec3, then texture, sorted by name within each kind. Placing vec3 after float guarantees a 4-byte uniform never directly follows a vec3, which render3d.ComputeUniformLayout requires on every backend.
-func buildCustomShaderParams(p resource.ShaderParams, loadTex func(string) (*Texture, error)) ([]ShaderParam, error) {
+func buildCustomShaderParams(p resource.ShaderParams, loadTex func(texPath string, precision render3d.TexturePrecision) (*Texture, error)) ([]ShaderParam, error) {
 	total := len(p.Vec4) + len(p.Colors) + len(p.Vec2) + len(p.Scalars) + len(p.Vec3) + len(p.Textures)
 	if total == 0 {
 		return nil, nil
@@ -241,7 +241,17 @@ func buildCustomShaderParams(p resource.ShaderParams, loadTex func(string) (*Tex
 			return nil, err
 		}
 		texPath := p.Textures[name]
-		tex, err := loadTex(texPath)
+		var precision render3d.TexturePrecision
+		switch v := p.TexturePrecision[name]; v {
+		case "":
+		case resource.TexturePrecisionHalf:
+			precision = render3d.TexturePrecisionHalf
+		case resource.TexturePrecisionFloat:
+			precision = render3d.TexturePrecisionFloat
+		default:
+			return nil, fmt.Errorf("params.texturePrecision.%s %q: want %s or %s", name, v, resource.TexturePrecisionHalf, resource.TexturePrecisionFloat)
+		}
+		tex, err := loadTex(texPath, precision)
 		if err != nil {
 			return nil, fmt.Errorf("params.texture.%s %q: %w", name, texPath, err)
 		}
@@ -268,8 +278,8 @@ func (b *builder) customShaderFromFile(rm *resource.Material, m *Material, opts 
 	if err != nil {
 		return fmt.Errorf("shader %q: %w", rm.Shader, err)
 	}
-	params, err := buildCustomShaderParams(rm.Params, func(texPath string) (*Texture, error) {
-		return b.fileTexture(texPath, opts, mips, explicitFilter)
+	params, err := buildCustomShaderParams(rm.Params, func(texPath string, precision render3d.TexturePrecision) (*Texture, error) {
+		return b.cachedFileTexture(fileTexKey{path: texPath, sampler: opts, mipmaps: mips, explicitFilter: explicitFilter, precision: precision})
 	})
 	if err != nil {
 		return err
@@ -432,6 +442,7 @@ func customShaderKeyHash(m *Material) [32]byte {
 				writeBool(tk.file.sampler.Retained)
 				writeBool(tk.file.mipmaps)
 				writeBool(tk.file.explicitFilter)
+				writeU32(uint32(tk.file.precision))
 			} else {
 				h.Write([]byte{2})
 				writeU64(uint64(reflect.ValueOf(p.Texture).Pointer()))

@@ -162,7 +162,7 @@ func NewImageVirtualTileProvider(img image.Image, tileSize uint32, srgb bool) (*
 	if err := validateVirtualDims(uint32(w), uint32(h), tileSize); err != nil {
 		return nil, err
 	}
-	buf, err := PixelBufferFromImage(img)
+	buf, err := PixelBufferFromImageRGBA8(img)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidVirtualTexture, err)
 	}

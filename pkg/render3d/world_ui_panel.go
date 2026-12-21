@@ -1999,7 +1999,7 @@ func convertImageToStraightRGBA8(dst []byte, img image.Image, wantW, wantH int) 
 		}
 		return nil
 	default:
-		pb, err := PixelBufferFromImage(img)
+		pb, err := PixelBufferFromImageRGBA8(img)
 		if err != nil {
 			return err
 		}

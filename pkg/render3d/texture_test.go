@@ -1026,7 +1026,10 @@ func TestPixelBufferValidateAndUploadErrors(t *testing.T) {
 		{"short pixels", render3d.PixelBuffer{Width: 2, Height: 2, Pixels: make([]byte, 15)}, false},
 		{"short padded pixels", render3d.PixelBuffer{Width: 2, Height: 2, Stride: 12, Pixels: make([]byte, 19)}, false},
 		{"unsupported depth format", render3d.PixelBuffer{Width: 2, Height: 2, Format: gpu.FormatDepth24Plus, Pixels: make([]byte, 16)}, false},
-		{"unsupported float format", render3d.PixelBuffer{Width: 2, Height: 2, Format: gpu.FormatRGBA16Float, Pixels: make([]byte, 32)}, false},
+		{"valid rgba16float", render3d.PixelBuffer{Width: 2, Height: 2, Format: gpu.FormatRGBA16Float, Pixels: make([]byte, 32)}, true},
+		{"valid r32float", render3d.PixelBuffer{Width: 2, Height: 2, Format: gpu.FormatR32Float, Pixels: make([]byte, 16)}, true},
+		{"short rgba32float", render3d.PixelBuffer{Width: 2, Height: 2, Format: gpu.FormatRGBA32Float, Pixels: make([]byte, 63)}, false},
+		{"unsupported packed float format", render3d.PixelBuffer{Width: 2, Height: 2, Format: gpu.FormatRG11B10Float, Pixels: make([]byte, 16)}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

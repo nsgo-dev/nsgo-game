@@ -91,13 +91,13 @@ func buildSpotCookies(lights []StaticLight) []*spotCookie {
 			var cached bool
 			buf, cached = pixCache[l.Projector]
 			if !cached {
-				buf, err = render3d.PixelBufferFromImage(l.Projector)
+				buf, err = render3d.PixelBufferFromImageRGBA8(l.Projector)
 				if err == nil {
 					pixCache[l.Projector] = buf
 				}
 			}
 		} else {
-			buf, err = render3d.PixelBufferFromImage(l.Projector)
+			buf, err = render3d.PixelBufferFromImageRGBA8(l.Projector)
 		}
 		sc := &spotCookie{vp: vp}
 		if err == nil && buf.Width > 0 && buf.Height > 0 && len(buf.Pixels) >= buf.Width*buf.Height*4 {

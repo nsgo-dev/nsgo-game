@@ -3489,10 +3489,8 @@ func (e *glbExporter) exportImage(tex *Texture) (int, error) {
 	if idx, ok := e.imgPtrCache[tex]; ok {
 		return idx, nil
 	}
-	// Normalize through PixelBufferFromImage so PNG encoding matches the exact
-	// straight-alpha RGBA8 pixels Renderer uploads to the GPU (including JPEG
-	// and non-zero-origin sub-images).
-	pb, err := render3d.PixelBufferFromImage(tex.Image)
+	// Normalize through PixelBufferFromImageRGBA8 so PNG encoding matches the exact straight-alpha RGBA8 pixels Renderer uploads to the GPU (including JPEG and non-zero-origin sub-images).
+	pb, err := render3d.PixelBufferFromImageRGBA8(tex.Image)
 	if err != nil {
 		return -1, err
 	}

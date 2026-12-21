@@ -312,7 +312,9 @@ type uploadJob struct {
 
 	// Texture staging:
 	texDesc gpu.TextureDesc
-	mips    []packedMip
+	// texRequested is the format the pixels asked for (GPUTexture.RequestedFormat), which texDesc.Format differs from after a fallback.
+	texRequested gpu.TextureFormat
+	mips         []packedMip
 
 	// GPU upload state (touched only on engine goroutine in Step / Close).
 	allocated      bool
@@ -657,7 +659,7 @@ func (u *Uploader) QueueColoredMesh(ctx context.Context, priority UploadPriority
 	return u.enqueue(ctx, job)
 }
 
-// QueueTexture runs decode on a background worker, converts the image there exactly as [UploadTexture] does ([PixelBufferFromImage], so translucent images upload with straight alpha), builds the mip chain there when opts.Mipmaps is set (box-filtered in linear light for sRGB textures, as [UploadTexturePixels] does), and streams mip levels and row bands to the GPU across [Uploader.Step] calls within the per-frame byte budget. The [GPUTexture] it delivers holds the same texels a synchronous [UploadTexture] with the same opts would, so it works with [BindTexture] and [GPUTexture.ByteSize].
+// QueueTexture runs decode on a background worker, converts the image there exactly as [UploadTexture] does (straight alpha, at opts.Precision), builds the mip chain there when opts.Mipmaps is set (box-filtered in linear light for sRGB textures, as [UploadTexturePixels] does), and streams mip levels and row bands to the GPU across [Uploader.Step] calls within the per-frame byte budget. The [GPUTexture] it delivers holds the same texels a synchronous [UploadTexture] with the same opts would, so it works with [BindTexture] and [GPUTexture.ByteSize].
 //
 // onReady is called as [Uploader.QueueMesh] describes.
 func (u *Uploader) QueueTexture(ctx context.Context, priority UploadPriority, decode func(context.Context) (image.Image, error), onReady func(*GPUTexture, error), opts TextureUpload) *UploadHandle {
@@ -669,11 +671,14 @@ func (u *Uploader) QueueTexture(ctx context.Context, priority UploadPriority, de
 		if err != nil {
 			return PixelBuffer{}, err
 		}
-		return PixelBufferFromImage(img)
+		if !opts.Precision.Valid() || (opts.Precision != TexturePrecision8 && highPrecisionImage(img)) {
+			return imagePixelBuffer(img, opts.Precision)
+		}
+		return PixelBufferFromImageRGBA8(img)
 	}, onReady, opts)
 }
 
-// QueueTexturePixels is [Uploader.QueueTexture] for raw [PixelBuffer] data, matching [UploadTexturePixels]: the buffer is validated, and RG8 or R8 data keeps its format. The decoded buffer's Pixels must not change until the handle is done.
+// QueueTexturePixels is [Uploader.QueueTexture] for raw [PixelBuffer] data, matching [UploadTexturePixels]: the buffer is validated, RG8 or R8 data keeps its format, and float data falls back to the format [UploadTexturePixels] would choose on a device without it. The decoded buffer's Pixels must not change until the handle is done.
 //
 // onReady is called as [Uploader.QueueMesh] describes.
 func (u *Uploader) QueueTexturePixels(ctx context.Context, priority UploadPriority, decode func(context.Context) (PixelBuffer, error), onReady func(*GPUTexture, error), opts TextureUpload) *UploadHandle {
@@ -921,11 +926,12 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		if err := job.ctx.Err(); err != nil {
 			return contextUploadError(err, job.handle.canceled.Load())
 		}
-		desc, mips, err := packPixelTexture(job.ctx, buf, job.texOpts)
+		desc, requested, mips, err := packPixelTexture(job.ctx, u.dev, buf, job.texOpts)
 		if err != nil {
 			return err
 		}
 		job.texDesc = desc
+		job.texRequested = requested
 		job.mips = mips
 		return nil
 
@@ -1344,6 +1350,7 @@ func (u *Uploader) allocateGPU(job *uploadJob) error {
 			mipLevels: job.texDesc.MipLevels,
 			layers:    max(job.texDesc.Layers, 1),
 			format:    job.texDesc.Format,
+			requested: job.texRequested,
 			label:     job.texDesc.Label,
 			retained:  job.texOpts.Retained,
 		}
@@ -1641,15 +1648,19 @@ func (u *Uploader) Close() error {
 	return nil
 }
 
-// packPixelTexture validates buf and builds the texture description and mip levels [UploadTexturePixels] would upload for it: the same format, label, mip count and CPU mip chain.
-func packPixelTexture(ctx context.Context, buf PixelBuffer, opts TextureUpload) (gpu.TextureDesc, []packedMip, error) {
+// packPixelTexture validates buf and builds the texture description, requested format and mip levels [UploadTexturePixels] would upload for it on dev: the same format, label, mip count and CPU mip chain.
+func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opts TextureUpload) (gpu.TextureDesc, gpu.TextureFormat, []packedMip, error) {
 	if err := buf.Validate(); err != nil {
-		return gpu.TextureDesc{}, nil, err
+		return gpu.TextureDesc{}, 0, nil, err
 	}
-	format, err := resolveTextureFormat(buf.Format, opts.SRGB)
+	requested, err := resolveTextureFormat(buf.Format, opts.SRGB)
 	if err != nil {
-		return gpu.TextureDesc{}, nil, err
+		return gpu.TextureDesc{}, 0, nil, err
 	}
+	if opts.Projector && isFloatPixelFormat(requested) {
+		return gpu.TextureDesc{}, 0, nil, fmt.Errorf("%w: a projector texture must be 8-bit, got %s", ErrInvalidTexture, requested)
+	}
+	format := deviceTextureFormat(dev, requested)
 	w, h := buf.Width, buf.Height
 	mipLevels := uint32(1)
 	if opts.Mipmaps {
@@ -1674,6 +1685,23 @@ func packPixelTexture(ctx context.Context, buf PixelBuffer, opts TextureUpload) 
 		Retained:  opts.Retained,
 	}
 	bpp := pixelBytesPerPixel(format)
+	if isFloatPixelFormat(buf.Format) {
+		levels := floatTextureLevels(buf, format, mipLevels)
+		mips := make([]packedMip, 0, len(levels))
+		for lvl, data := range levels {
+			mw, mh := gpu.MipSize(uint32(w), uint32(h), uint32(lvl))
+			mips = append(mips, packedMip{
+				mipLevel:     uint32(lvl),
+				width:        mw,
+				height:       mh,
+				bytesPerRow:  mw * uint32(bpp),
+				blockHeight:  1,
+				bytesPerUnit: uint32(bpp),
+				data:         data,
+			})
+		}
+		return desc, requested, mips, nil
+	}
 	stride := buf.Stride
 	if stride == 0 {
 		stride = w * bpp
@@ -1684,7 +1712,7 @@ func packPixelTexture(ctx context.Context, buf PixelBuffer, opts TextureUpload) 
 	curW, curH := w, h
 	for lvl := range mipLevels {
 		if err := ctx.Err(); err != nil {
-			return gpu.TextureDesc{}, nil, err
+			return gpu.TextureDesc{}, 0, nil, err
 		}
 		if lvl > 0 {
 			nextW, nextH := max(1, curW>>1), max(1, curH>>1)
@@ -1701,7 +1729,7 @@ func packPixelTexture(ctx context.Context, buf PixelBuffer, opts TextureUpload) 
 			data:         cur,
 		})
 	}
-	return desc, mips, nil
+	return desc, requested, mips, nil
 }
 
 func packRawTexture(ctx context.Context, raw RawTextureUpload) (gpu.TextureDesc, []packedMip, error) {

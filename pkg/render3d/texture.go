@@ -12,7 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// ErrInvalidTexture is wrapped by every error [PixelBuffer.Validate], [PixelBufferFromImage], [UploadTexture], [UploadTexturePixels], [UploadTextureMips], [WrapGPUTexture], [GPUTexture.UpdateImage], [GPUTexture.UpdatePixels], [GPUTexture.UpdateRegion], [GPUTexture.UpdateRegionPass], [GPUTexture.UpdateSubImage], [GPUTexture.UpdateSubImagePass], [GPUTexture.UpdateMip], [GPUTexture.GenerateMipmaps], [GPUTexture.GenerateMipmapsPass], and [BindTexture] return for malformed texture data or an invalid texture handle.
+// ErrInvalidTexture is wrapped by every error [PixelBuffer.Validate], [PixelBufferFromImage], [PixelBufferFromImageRGBA8], [UploadTexture], [UploadTexturePixels], [UploadTextureMips], [WrapGPUTexture], [GPUTexture.UpdateImage], [GPUTexture.UpdatePixels], [GPUTexture.UpdateRegion], [GPUTexture.UpdateRegionPass], [GPUTexture.UpdateSubImage], [GPUTexture.UpdateSubImagePass], [GPUTexture.UpdateMip], [GPUTexture.GenerateMipmaps], [GPUTexture.GenerateMipmapsPass], and [BindTexture] return for malformed texture data or an invalid texture handle.
 var ErrInvalidTexture = errors.New("render3d: invalid texture")
 
 // ErrInvalidSampler is wrapped by every error [SamplerOptions.Validate], [NewGPUSampler] and [BindTexture] return for malformed sampler settings or an invalid sampler handle.
@@ -85,7 +85,7 @@ func putMipScratch(bp *[]byte) {
 
 // PixelBuffer holds uncompressed 2D pixel data on the CPU, ready to upload to a GPU view with [UploadTexturePixels].
 //
-// Width and Height must be positive. Format is one of [gpu.FormatRGBA8Unorm], [gpu.FormatRGBA8UnormSRGB], [gpu.FormatRG8Unorm], [gpu.FormatR8Unorm], or [gpu.FormatUndefined] (which selects RGBA8 linear or sRGB per [TextureUpload.SRGB]). Stride is the byte distance between consecutive rows; when zero, rows are assumed tightly packed (Width * BytesPerPixel).
+// Width and Height must be positive. Format is one of [gpu.FormatRGBA8Unorm], [gpu.FormatRGBA8UnormSRGB], [gpu.FormatRG8Unorm], [gpu.FormatR8Unorm], or [gpu.FormatUndefined] (which selects RGBA8 linear or sRGB per [TextureUpload.SRGB]), or, for data textures with more than 8 bits per channel, one of the little-endian float formats [gpu.FormatRGBA16Float], [gpu.FormatR32Float] and [gpu.FormatRGBA32Float]. Float values may be negative or above 1; a device without the format stores them as RGBA16Float, or RGBA8 where it lacks that too (see [GPUTexture.RequestedFormat]). Stride is the byte distance between consecutive rows; when zero, rows are assumed tightly packed (Width * BytesPerPixel).
 type PixelBuffer struct {
 	Width  int
 	Height int
@@ -107,6 +107,12 @@ func pixelBytesPerPixel(format gpu.TextureFormat) int {
 		return 2
 	case gpu.FormatR8Unorm:
 		return 1
+	case gpu.FormatRGBA16Float:
+		return 8
+	case gpu.FormatR32Float:
+		return 4
+	case gpu.FormatRGBA32Float:
+		return 16
 	default:
 		return 0
 	}
@@ -121,7 +127,7 @@ func (b PixelBuffer) TightSize() int {
 	return b.Width * b.Height * bpp
 }
 
-// Validate reports whether b describes a valid uncompressed 2D pixel buffer: positive dimensions within uint32 range, a supported 8-bit format, a non-negative stride at least one row wide, and enough bytes in Pixels for every row. Every error wraps [ErrInvalidTexture].
+// Validate reports whether b describes a valid uncompressed 2D pixel buffer: positive dimensions within uint32 range, a supported format, a non-negative stride at least one row wide, and enough bytes in Pixels for every row. Every error wraps [ErrInvalidTexture].
 func (b PixelBuffer) Validate() error {
 	if b.Width <= 0 || b.Height <= 0 {
 		return fmt.Errorf("%w: dimensions %dx%d must be positive", ErrInvalidTexture, b.Width, b.Height)
@@ -165,19 +171,45 @@ func (b PixelBuffer) Validate() error {
 	return nil
 }
 
-// PixelBufferFromImage converts any [image.Image] (including sub-images with a non-zero Bounds().Min) into a tightly packed straight-alpha RGBA8 [PixelBuffer]. When img is already an [*image.NRGBA], its channel bytes are copied verbatim even for pixels with zero alpha, preserving packed data maps. Every error wraps [ErrInvalidTexture].
+// PixelBufferFromImage converts any [image.Image] (including sub-images with a non-zero Bounds().Min) into a tightly packed straight-alpha [PixelBuffer] that keeps the image's precision. A 16-bit image becomes [gpu.FormatRGBA32Float] ([*image.NRGBA64], and [*image.RGBA64] divided by its alpha) or [gpu.FormatR32Float] ([*image.Gray16]) holding each 16-bit value v as v/65535, and a [*FloatImage] becomes RGBA32Float unchanged; every other image becomes RGBA8 as [PixelBufferFromImageRGBA8] converts it. Every error wraps [ErrInvalidTexture].
 func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
+	bounds, err := imageUploadBounds(img)
+	if err != nil {
+		return PixelBuffer{}, err
+	}
+	if buf, ok := highPrecisionPixelBuffer(img, bounds); ok {
+		return buf, nil
+	}
+	return pixelBufferRGBA8(img, bounds), nil
+}
+
+// PixelBufferFromImageRGBA8 converts any [image.Image] (including sub-images with a non-zero Bounds().Min) into a tightly packed straight-alpha RGBA8 [PixelBuffer], rounding 16-bit and float images to 8 bits per channel. When img is already an [*image.NRGBA], its channel bytes are copied verbatim even for pixels with zero alpha, preserving packed data maps. Every error wraps [ErrInvalidTexture].
+func PixelBufferFromImageRGBA8(img image.Image) (PixelBuffer, error) {
+	bounds, err := imageUploadBounds(img)
+	if err != nil {
+		return PixelBuffer{}, err
+	}
+	return pixelBufferRGBA8(img, bounds), nil
+}
+
+// imageUploadBounds returns img's bounds, or an error wrapping [ErrInvalidTexture] when img is nil, empty, or wider or taller than uint32 range.
+func imageUploadBounds(img image.Image) (image.Rectangle, error) {
 	if img == nil {
-		return PixelBuffer{}, fmt.Errorf("%w: nil image", ErrInvalidTexture)
+		return image.Rectangle{}, fmt.Errorf("%w: nil image", ErrInvalidTexture)
 	}
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
 	if w <= 0 || h <= 0 {
-		return PixelBuffer{}, fmt.Errorf("%w: empty image bounds %v", ErrInvalidTexture, bounds)
+		return image.Rectangle{}, fmt.Errorf("%w: empty image bounds %v", ErrInvalidTexture, bounds)
 	}
 	if uint64(w) > math.MaxUint32 || uint64(h) > math.MaxUint32 {
-		return PixelBuffer{}, fmt.Errorf("%w: image dimensions %dx%d exceed uint32 range", ErrInvalidTexture, w, h)
+		return image.Rectangle{}, fmt.Errorf("%w: image dimensions %dx%d exceed uint32 range", ErrInvalidTexture, w, h)
 	}
+	return bounds, nil
+}
+
+func pixelBufferRGBA8(img image.Image, bounds image.Rectangle) PixelBuffer {
+	w, h := bounds.Dx(), bounds.Dy()
 	rowBytes := w * 4
 	pix := make([]byte, rowBytes*h)
 	switch src := img.(type) {
@@ -235,7 +267,7 @@ func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
 		Stride: rowBytes,
 		Format: gpu.FormatRGBA8Unorm,
 		Pixels: pix,
-	}, nil
+	}
 }
 
 // pixelBufferViewForUpload returns a read-only PixelBuffer view directly into
@@ -264,15 +296,17 @@ func pixelBufferViewForUpload(img image.Image) (PixelBuffer, error) {
 			}, nil
 		}
 	}
-	return PixelBufferFromImage(img)
+	return PixelBufferFromImageRGBA8(img)
 }
 
 // TextureUpload configures [UploadTexture], [UploadTexturePixels], and [UploadTextureMips].
 type TextureUpload struct {
 	// Label names the texture in GPU capture tools.
 	Label string
-	// SRGB stores RGBA8 channels in [gpu.FormatRGBA8UnormSRGB] so the GPU decodes RGB to linear light when sampling. Set it for color textures (base color / albedo, emissive); leave it false for data textures (normal, metallic-roughness, occlusion).
+	// SRGB stores RGBA8 channels in [gpu.FormatRGBA8UnormSRGB] so the GPU decodes RGB to linear light when sampling. Set it for color textures (base color / albedo, emissive); leave it false for data textures (normal, metallic-roughness, occlusion). Only RGBA8 data can be sRGB: a float buffer, or a 16-bit image at a Precision above 8, with SRGB set is refused.
 	SRGB bool
+	// Precision selects how many bits per channel [UploadTexture] and [Uploader.QueueTexture] keep from 16-bit and float images; the zero value converts every image to RGBA8.
+	Precision TexturePrecision
 	// Mipmaps builds a CPU mipmap chain (box-filtered in linear light when SRGB is true) and uploads every level, so mipmapping works on every GPU backend including those without GPU mipmap generation.
 	Mipmaps bool
 	// GPUMipmaps allocates a mipmap chain (bounded by MaxMipLevels, even when Mipmaps is false) with [gpu.TextureRenderAttachment] usage and generates mip levels 1..MipLevels-1 on the GPU via [gpu.Device.GenerateMipmaps] whenever [gpu.Features].MipmapGeneration is supported. When native GPU mipmap generation is unavailable, [UploadTexturePixels] and [GPUTexture.UpdatePixels] fall back to CPU downsampling while [GPUTexture.UpdateRegion] and [GPUTexture.GenerateMipmaps] use a GPU fullscreen 2x2 downsample pass.
@@ -281,19 +315,21 @@ type TextureUpload struct {
 	MaxMipLevels uint32
 	// Retained keeps a CPU copy of the texture and its uploaded mip levels so NSGo recreates them after a device loss (see [gpu.TextureDesc].Retained). When GPUMipmaps generates levels > 0 on the GPU without uploading them, only mip 0 is replayed on restore; call [GPUTexture.GenerateMipmaps] after restore or use CPU Mipmaps for automatic full-chain replay.
 	Retained bool
-	// Projector keeps a CPU copy of the base level (refreshed by [GPUTexture.UpdatePixels] and [GPUTexture.UpdateRegion]) so the texture can be a spot or point light cookie ([SpotLight.Projector], [PointLight.Projector], [ClusterLight.Projector]): the cookie atlas resamples it on the CPU, and [EvaluateSpotCookie] / [EvaluatePointCookie] sample it. A projector texture uploaded without it is refused by light validation. Leave it false for every other texture so it does not hold a second copy of its pixels.
+	// Projector keeps a CPU copy of the base level (refreshed by [GPUTexture.UpdatePixels] and [GPUTexture.UpdateRegion]) so the texture can be a spot or point light cookie ([SpotLight.Projector], [PointLight.Projector], [ClusterLight.Projector]): the cookie atlas resamples it on the CPU, and [EvaluateSpotCookie] / [EvaluatePointCookie] sample it. A projector texture uploaded without it is refused by light validation, and so is a float texture uploaded with it. Leave it false for every other texture so it does not hold a second copy of its pixels.
 	Projector bool
 }
 
 // GPUTexture is a 2D (or 2D array) texture on an NSGo [gpu.Device]. Textures created by [UploadTexture], [UploadTexturePixels], or [UploadTextureMips] belong to the [core.Scope] passed at upload and are released when that scope is disposed or when [GPUTexture.Close] is called. Non-owning wrappers returned by [WrapGPUTexture] detach on [GPUTexture.Close] without closing the caller's underlying [gpu.Texture]. Use it from the engine goroutine, like the [gpu.Device] it came from.
 type GPUTexture struct {
-	tex        *gpu.Texture
-	cx         *core.Scope
-	width      uint32
-	height     uint32
-	mipLevels  uint32
-	layers     uint32
-	format     gpu.TextureFormat
+	tex       *gpu.Texture
+	cx        *core.Scope
+	width     uint32
+	height    uint32
+	mipLevels uint32
+	layers    uint32
+	format    gpu.TextureFormat
+	// requested is the format the uploaded pixels asked for, which differs from format when the device lacked it; zero means format.
+	requested  gpu.TextureFormat
 	label      string
 	trackID    uint64
 	cpuPixels  []byte
@@ -304,27 +340,31 @@ type GPUTexture struct {
 	mipGen     *mipDownsampler
 }
 
-// UploadTexture converts img to straight-alpha RGBA8 and uploads it to dev, scoped to cx. An invalid image returns an error wrapping [ErrInvalidTexture] before anything is created; a device error (such as [gpu.ErrDeviceLost] or dimensions over [gpu.Limits].MaxTextureDimension2D) is returned as the [gpu.Error] NSGo reports.
+// UploadTexture converts img to straight alpha at opts.Precision (RGBA8 unless it is above [TexturePrecision8] and img is a 16-bit image or a [*FloatImage]) and uploads it to dev, scoped to cx. An invalid image or precision returns an error wrapping [ErrInvalidTexture] before anything is created; a device error (such as [gpu.ErrDeviceLost] or dimensions over [gpu.Limits].MaxTextureDimension2D) is returned as the [gpu.Error] NSGo reports.
 func UploadTexture(cx *core.Scope, dev *gpu.Device, img image.Image, opts TextureUpload) (*GPUTexture, error) {
-	buf, err := pixelBufferViewForUpload(img)
+	buf, err := imagePixelBuffer(img, opts.Precision)
 	if err != nil {
 		return nil, err
 	}
 	return UploadTexturePixels(cx, dev, buf, opts)
 }
 
-// UploadTexturePixels validates buf and uploads it to dev as a sampled 2D texture, scoped to cx. When opts.GPUMipmaps is true and dev supports [gpu.Features].MipmapGeneration, only mip 0 is uploaded and levels 1..MipLevels-1 are generated via [gpu.Device.GenerateMipmaps]; otherwise, when opts.Mipmaps or opts.GPUMipmaps is true, every level of the mipmap chain is generated on the CPU (in linear light for sRGB textures) and uploaded with [gpu.Device.WriteTextureMip].
+// UploadTexturePixels validates buf and uploads it to dev as a sampled 2D texture, scoped to cx. When opts.GPUMipmaps is true and dev supports [gpu.Features].MipmapGeneration, only mip 0 is uploaded and levels 1..MipLevels-1 are generated via [gpu.Device.GenerateMipmaps]; otherwise, when opts.Mipmaps or opts.GPUMipmaps is true, every level of the mipmap chain is generated on the CPU (in linear light for sRGB textures, in float for float textures) and uploaded with [gpu.Device.WriteTextureMip]. A float buffer whose format dev lacks ([gpu.Device.SupportsFormat]) is converted to [gpu.FormatRGBA16Float], or to RGBA8 on a device without that, and [GPUTexture.RequestedFormat] reports the format it asked for.
 func UploadTexturePixels(cx *core.Scope, dev *gpu.Device, buf PixelBuffer, opts TextureUpload) (*GPUTexture, error) {
 	if err := buf.Validate(); err != nil {
 		return nil, err
 	}
-	format, err := resolveTextureFormat(buf.Format, opts.SRGB)
+	requested, err := resolveTextureFormat(buf.Format, opts.SRGB)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Projector && isFloatPixelFormat(requested) {
+		return nil, fmt.Errorf("%w: a projector texture must be 8-bit, got %s", ErrInvalidTexture, requested)
 	}
 	if dev == nil || dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
+	format := deviceTextureFormat(dev, requested)
 	w, h := uint32(buf.Width), uint32(buf.Height)
 	mipLevels := uint32(1)
 	if opts.Mipmaps || opts.GPUMipmaps {
@@ -367,6 +407,7 @@ func UploadTexturePixels(cx *core.Scope, dev *gpu.Device, buf PixelBuffer, opts 
 		mipLevels:  mipLevels,
 		layers:     1,
 		format:     format,
+		requested:  requested,
 		label:      label,
 		gpuMipmaps: gpuMips,
 		retained:   opts.Retained,
@@ -387,7 +428,7 @@ func UploadTexturePixels(cx *core.Scope, dev *gpu.Device, buf PixelBuffer, opts 
 
 // UploadTextureMips validates a caller-supplied mipmap chain and uploads every level verbatim to dev as a sampled 2D texture scoped to cx, without overwriting levels with box-filtered mips.
 //
-// levels must be non-empty and contain at most [gpu.MaxMipLevels](levels[0].Width, levels[0].Height) entries, where each level i has exact dimensions [gpu.MipSize](w0, h0, i) and a pixel format consistent with level 0 and opts.SRGB. opts.Mipmaps and opts.MaxMipLevels are ignored because len(levels) defines the mip count; setting opts.GPUMipmaps includes [gpu.TextureRenderAttachment] usage and enables automatic mip regeneration on subsequent [GPUTexture.UpdateRegion] and [GPUTexture.UpdatePixels] calls.
+// levels must be non-empty and contain at most [gpu.MaxMipLevels](levels[0].Width, levels[0].Height) entries, where each level i has exact dimensions [gpu.MipSize](w0, h0, i) and a pixel format consistent with level 0 and opts.SRGB. Float levels fall back as in [UploadTexturePixels] on a device without their format. opts.Mipmaps and opts.MaxMipLevels are ignored because len(levels) defines the mip count; setting opts.GPUMipmaps includes [gpu.TextureRenderAttachment] usage and enables automatic mip regeneration on subsequent [GPUTexture.UpdateRegion] and [GPUTexture.UpdatePixels] calls.
 func UploadTextureMips(cx *core.Scope, dev *gpu.Device, levels []PixelBuffer, opts TextureUpload) (*GPUTexture, error) {
 	if len(levels) == 0 {
 		return nil, fmt.Errorf("%w: mipmap chain must contain at least one level", ErrInvalidTexture)
@@ -424,9 +465,14 @@ func UploadTextureMips(cx *core.Scope, dev *gpu.Device, levels []PixelBuffer, op
 			return nil, fmt.Errorf("%w: mip level %d format %s does not match base format %s", ErrInvalidTexture, i, lvlFmt, format)
 		}
 	}
+	if opts.Projector && isFloatPixelFormat(format) {
+		return nil, fmt.Errorf("%w: a projector texture must be 8-bit, got %s", ErrInvalidTexture, format)
+	}
 	if dev == nil || dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
+	requested := format
+	format = deviceTextureFormat(dev, requested)
 	mipLevels := uint32(len(levels))
 	label := opts.Label
 	if label == "" {
@@ -451,6 +497,9 @@ func UploadTextureMips(cx *core.Scope, dev *gpu.Device, levels []PixelBuffer, op
 	}
 	bpp := pixelBytesPerPixel(format)
 	for lvl, buf := range levels {
+		if isFloatPixelFormat(buf.Format) && buf.Format != format {
+			buf = convertPixelBuffer(buf, format)
+		}
 		stride := buf.Stride
 		if stride == 0 {
 			stride = buf.Width * bpp
@@ -465,6 +514,7 @@ func UploadTextureMips(cx *core.Scope, dev *gpu.Device, levels []PixelBuffer, op
 		mipLevels:  mipLevels,
 		layers:     1,
 		format:     format,
+		requested:  requested,
 		label:      label,
 		gpuMipmaps: opts.GPUMipmaps && mipLevels > 1,
 		retained:   opts.Retained,
@@ -518,16 +568,29 @@ func WrapGPUTexture(tex *gpu.Texture) (*GPUTexture, error) {
 	}, nil
 }
 
-// UpdateImage replaces t's pixels from img (and regenerates its mip chain when t has more than one mip level). img must have the same dimensions as t, and t must have an RGBA8 format.
+// UpdateImage replaces t's pixels from img (and regenerates its mip chain when t has more than one mip level). img must have the same dimensions as t. t must have an RGBA8 format, or a float format, into which img is converted at the precision it carries ([TexturePrecision]).
 func (t *GPUTexture) UpdateImage(dev *gpu.Device, img image.Image) error {
-	buf, err := pixelBufferViewForUpload(img)
+	buf, err := t.imageUpdatePixels(img)
 	if err != nil {
 		return err
 	}
 	return t.UpdatePixels(dev, buf)
 }
 
-// UpdatePixels replaces t's pixels from buf (and regenerates its mip chain when t has more than one mip level). buf must match t's dimensions and pixel format (passing [gpu.FormatUndefined] or [gpu.FormatRGBA8Unorm] is accepted for both linear and sRGB RGBA8 textures).
+// imageUpdatePixels converts img for an update of t: to RGBA8, or to the float format t was uploaded with at the precision img carries.
+func (t *GPUTexture) imageUpdatePixels(img image.Image) (PixelBuffer, error) {
+	requested := t.RequestedFormat()
+	buf, err := imagePixelBuffer(img, precisionForFormat(requested))
+	if err != nil {
+		return PixelBuffer{}, err
+	}
+	if isFloatPixelFormat(requested) && buf.Format != requested {
+		buf = convertPixelBuffer(buf, requested)
+	}
+	return buf, nil
+}
+
+// UpdatePixels replaces t's pixels from buf (and regenerates its mip chain when t has more than one mip level). buf must match t's dimensions and pixel format (passing [gpu.FormatUndefined] or [gpu.FormatRGBA8Unorm] is accepted for both linear and sRGB RGBA8 textures, and [GPUTexture.RequestedFormat] for a texture that fell back to another format).
 func (t *GPUTexture) UpdatePixels(dev *gpu.Device, buf PixelBuffer) error {
 	if err := validateWritable2DTexture(t); err != nil {
 		return err
@@ -538,7 +601,7 @@ func (t *GPUTexture) UpdatePixels(dev *gpu.Device, buf PixelBuffer) error {
 	if uint32(buf.Width) != t.width || uint32(buf.Height) != t.height {
 		return fmt.Errorf("%w: update size %dx%d does not match texture %dx%d", ErrInvalidTexture, buf.Width, buf.Height, t.width, t.height)
 	}
-	if !compatibleUpdateFormat(t.format, buf.Format) {
+	if !t.acceptsUpdateFormat(buf.Format) {
 		return fmt.Errorf("%w: update format %s does not match texture format %s", ErrInvalidTexture, buf.Format, t.format)
 	}
 	if dev == nil || dev.IsLost() {
@@ -571,7 +634,8 @@ func (t *GPUTexture) UpdateRegion(dev *gpu.Device, x, y uint32, buf PixelBuffer)
 //
 // When dev supports [gpu.Features].MipmapGeneration, mip regeneration uses [gpu.Device.GenerateMipmaps] (which executes after the region write and before passes in the same submission). Otherwise it records fullscreen 2x2 downsample render passes directly onto target (a [*gpu.Encoder] or [*gpu.Frame]) via [GPUTexture.GenerateMipmapsPass], making UpdateRegionPass safe to call inside live gpu.View OnFrame callbacks on every backend.
 func (t *GPUTexture) UpdateRegionPass(dev *gpu.Device, target RenderPassTarget, x, y uint32, buf PixelBuffer) error {
-	if err := validateRegionWrite(t, dev, x, y, buf); err != nil {
+	buf, err := validateRegionWrite(t, dev, x, y, buf)
+	if err != nil {
 		return err
 	}
 	if isNilPassTarget(target) {
@@ -593,41 +657,42 @@ func (t *GPUTexture) UpdateRegionPass(dev *gpu.Device, target RenderPassTarget, 
 	return nil
 }
 
-// UpdateSubImage converts img to straight-alpha RGBA8 and copies it into the sub-rectangle starting at (x, y) in mip level 0 of t. See [GPUTexture.UpdateRegion] for bounds, mipmap, and frame-boundary behavior; use [GPUTexture.UpdateSubImagePass] inside live gpu.View OnFrame callbacks for [TextureUpload.GPUMipmaps] textures.
+// UpdateSubImage converts img to straight alpha (RGBA8, or the float format of a float texture as [GPUTexture.UpdateImage] does) and copies it into the sub-rectangle starting at (x, y) in mip level 0 of t. See [GPUTexture.UpdateRegion] for bounds, mipmap, and frame-boundary behavior; use [GPUTexture.UpdateSubImagePass] inside live gpu.View OnFrame callbacks for [TextureUpload.GPUMipmaps] textures.
 func (t *GPUTexture) UpdateSubImage(dev *gpu.Device, x, y uint32, img image.Image) error {
-	buf, err := pixelBufferViewForUpload(img)
+	buf, err := t.imageUpdatePixels(img)
 	if err != nil {
 		return err
 	}
 	return t.UpdateRegion(dev, x, y, buf)
 }
 
-// UpdateSubImagePass converts img to straight-alpha RGBA8 and copies it into the sub-rectangle starting at (x, y) in mip level 0 of t, recording any GPU mipmap generation onto target without calling dev.Submit. See [GPUTexture.UpdateRegionPass] for details.
+// UpdateSubImagePass converts img to straight alpha (RGBA8, or the float format of a float texture as [GPUTexture.UpdateImage] does) and copies it into the sub-rectangle starting at (x, y) in mip level 0 of t, recording any GPU mipmap generation onto target without calling dev.Submit. See [GPUTexture.UpdateRegionPass] for details.
 func (t *GPUTexture) UpdateSubImagePass(dev *gpu.Device, target RenderPassTarget, x, y uint32, img image.Image) error {
-	buf, err := pixelBufferViewForUpload(img)
+	buf, err := t.imageUpdatePixels(img)
 	if err != nil {
 		return err
 	}
 	return t.UpdateRegionPass(dev, target, x, y, buf)
 }
 
-func validateRegionWrite(t *GPUTexture, dev *gpu.Device, x, y uint32, buf PixelBuffer) error {
+// validateRegionWrite checks a region write of buf at (x, y) into t and returns buf in t's storage format ([GPUTexture.storagePixels]).
+func validateRegionWrite(t *GPUTexture, dev *gpu.Device, x, y uint32, buf PixelBuffer) (PixelBuffer, error) {
 	if err := validateWritable2DTexture(t); err != nil {
-		return err
+		return PixelBuffer{}, err
 	}
 	if err := buf.Validate(); err != nil {
-		return err
+		return PixelBuffer{}, err
 	}
 	if uint64(x)+uint64(buf.Width) > uint64(t.width) || uint64(y)+uint64(buf.Height) > uint64(t.height) {
-		return fmt.Errorf("%w: update region (%d,%d)+%dx%d exceeds texture %dx%d", ErrInvalidTexture, x, y, buf.Width, buf.Height, t.width, t.height)
+		return PixelBuffer{}, fmt.Errorf("%w: update region (%d,%d)+%dx%d exceeds texture %dx%d", ErrInvalidTexture, x, y, buf.Width, buf.Height, t.width, t.height)
 	}
-	if !compatibleUpdateFormat(t.format, buf.Format) {
-		return fmt.Errorf("%w: update format %s does not match texture format %s", ErrInvalidTexture, buf.Format, t.format)
+	if !t.acceptsUpdateFormat(buf.Format) {
+		return PixelBuffer{}, fmt.Errorf("%w: update format %s does not match texture format %s", ErrInvalidTexture, buf.Format, t.format)
 	}
 	if dev == nil || dev.IsLost() {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+		return PixelBuffer{}, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
-	return nil
+	return t.storagePixels(buf), nil
 }
 
 func (t *GPUTexture) applyRegionMip0(dev *gpu.Device, x, y uint32, buf PixelBuffer) {
@@ -655,7 +720,8 @@ func (t *GPUTexture) applyRegionMip0(dev *gpu.Device, x, y uint32, buf PixelBuff
 }
 
 func (t *GPUTexture) writeRegionMip0(dev *gpu.Device, x, y uint32, buf PixelBuffer) error {
-	if err := validateRegionWrite(t, dev, x, y, buf); err != nil {
+	buf, err := validateRegionWrite(t, dev, x, y, buf)
+	if err != nil {
 		return err
 	}
 	t.applyRegionMip0(dev, x, y, buf)
@@ -679,12 +745,13 @@ func (t *GPUTexture) UpdateMip(dev *gpu.Device, level uint32, buf PixelBuffer) e
 	if uint32(buf.Width) != mw || uint32(buf.Height) != mh {
 		return fmt.Errorf("%w: mip level %d update size %dx%d does not match expected %dx%d", ErrInvalidTexture, level, buf.Width, buf.Height, mw, mh)
 	}
-	if !compatibleUpdateFormat(t.format, buf.Format) {
+	if !t.acceptsUpdateFormat(buf.Format) {
 		return fmt.Errorf("%w: update format %s does not match texture format %s", ErrInvalidTexture, buf.Format, t.format)
 	}
 	if dev == nil || dev.IsLost() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
+	buf = t.storagePixels(buf)
 	bpp := pixelBytesPerPixel(t.format)
 	stride := buf.Stride
 	if stride == 0 {
@@ -871,6 +938,17 @@ func (t *GPUTexture) Format() gpu.TextureFormat {
 		return gpu.FormatUndefined
 	}
 	return t.format
+}
+
+// RequestedFormat returns the format the uploaded pixels asked for ([gpu.FormatRGBA8UnormSRGB] for an sRGB upload), which differs from [GPUTexture.Format] when the device lacked it and the upload fell back to RGBA16Float or RGBA8. It is [gpu.FormatUndefined] for a nil receiver.
+func (t *GPUTexture) RequestedFormat() gpu.TextureFormat {
+	if t == nil {
+		return gpu.FormatUndefined
+	}
+	if t.requested == gpu.FormatUndefined {
+		return t.format
+	}
+	return t.requested
 }
 
 // SRGB reports whether the texture decodes sRGB RGB channels to linear light on sample.
@@ -1199,7 +1277,7 @@ func resolveTextureFormat(bufFormat gpu.TextureFormat, srgb bool) (gpu.TextureFo
 		return gpu.FormatRGBA8Unorm, nil
 	case gpu.FormatRGBA8UnormSRGB:
 		return gpu.FormatRGBA8UnormSRGB, nil
-	case gpu.FormatRG8Unorm, gpu.FormatR8Unorm:
+	case gpu.FormatRG8Unorm, gpu.FormatR8Unorm, gpu.FormatRGBA16Float, gpu.FormatR32Float, gpu.FormatRGBA32Float:
 		if srgb {
 			return gpu.FormatUndefined, fmt.Errorf("%w: sRGB requires RGBA8 format, got %s", ErrInvalidTexture, bufFormat)
 		}
@@ -1217,6 +1295,19 @@ func compatibleUpdateFormat(texFormat, bufFormat gpu.TextureFormat) bool {
 		return bufFormat == gpu.FormatUndefined || bufFormat == gpu.FormatRGBA8Unorm || bufFormat == gpu.FormatRGBA8UnormSRGB
 	}
 	return false
+}
+
+// acceptsUpdateFormat reports whether t takes pixels of bufFormat: a format compatible with its storage format, or the float format it was uploaded with when the device stored that as another format.
+func (t *GPUTexture) acceptsUpdateFormat(bufFormat gpu.TextureFormat) bool {
+	return compatibleUpdateFormat(t.format, bufFormat) || (isFloatPixelFormat(bufFormat) && bufFormat == t.RequestedFormat())
+}
+
+// storagePixels returns buf, which t accepts ([GPUTexture.acceptsUpdateFormat]), re-encoded in t's storage format when it is a float buffer of another format.
+func (t *GPUTexture) storagePixels(buf PixelBuffer) PixelBuffer {
+	if isFloatPixelFormat(buf.Format) && buf.Format != t.format {
+		return convertPixelBuffer(buf, t.format)
+	}
+	return buf
 }
 
 func validFilterMode(m gpu.FilterMode) bool {
@@ -1258,6 +1349,9 @@ func validateWritable2DTexture(t *GPUTexture) error {
 }
 
 func uploadTextureMip0(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, format gpu.TextureFormat) {
+	if isFloatPixelFormat(buf.Format) && buf.Format != format {
+		buf = convertPixelBuffer(buf, format)
+	}
 	bpp := pixelBytesPerPixel(format)
 	stride := buf.Stride
 	if stride == 0 {
@@ -1299,6 +1393,15 @@ func copyRegionIntoTightPixels(dst []byte, dstWidth, x, y int, buf PixelBuffer, 
 }
 
 func uploadTextureLevels(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, format gpu.TextureFormat, mipLevels uint32) {
+	if isFloatPixelFormat(buf.Format) && (buf.Format != format || mipLevels > 1) {
+		w, h := uint32(buf.Width), uint32(buf.Height)
+		bpp := uint32(pixelBytesPerPixel(format))
+		for lvl, data := range floatTextureLevels(buf, format, mipLevels) {
+			mw, _ := gpu.MipSize(w, h, uint32(lvl))
+			dev.WriteTextureMip(tex, uint32(lvl), 0, data, mw*bpp)
+		}
+		return
+	}
 	bpp := pixelBytesPerPixel(format)
 	w, h := buf.Width, buf.Height
 	rowBytes := w * bpp

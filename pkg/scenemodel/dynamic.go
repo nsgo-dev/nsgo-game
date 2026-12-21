@@ -1697,10 +1697,11 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, srgb, allowAsync bool)
 			r.onTextureUploaded(st, gt, uploadErr)
 		},
 		render3d.TextureUpload{
-			Label:    r.label + " " + t.Name,
-			SRGB:     srgb,
-			Mipmaps:  t.Mipmaps,
-			Retained: r.opts.Retained,
+			Label:     r.label + " " + t.Name,
+			SRGB:      srgb,
+			Mipmaps:   t.Mipmaps,
+			Retained:  r.opts.Retained,
+			Precision: t.Precision,
 		},
 	)
 
@@ -1728,10 +1729,11 @@ func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool) (*rend
 		return gt, err
 	}
 	return render3d.UploadTexture(nil, r.dev, t.Image, render3d.TextureUpload{
-		Label:    label,
-		SRGB:     srgb,
-		Mipmaps:  t.Mipmaps,
-		Retained: r.opts.Retained,
+		Label:     label,
+		SRGB:      srgb,
+		Mipmaps:   t.Mipmaps,
+		Retained:  r.opts.Retained,
+		Precision: t.Precision,
 	})
 }
 
