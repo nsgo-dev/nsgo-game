@@ -207,6 +207,24 @@ _ = ok
 
 可通过 `Contains(p)`、`FindPolygon(p)`、`NearestPolygon(p)`、`Neighbors(index)`、`Polygon(index)`、`PolygonCount()` 和 `FindCorridor(start, goal)` 查询网格几何信息；通过 `AddOffMeshLink(NavOffMeshLink{...})` 添加离网连接，通过 `OffMeshLinks()` 与 `ClearOffMeshLinks()` 查询或清除离网连接，通过 `SetEdgeFlags(fromPoly, toPoly, flags)` 标记共享边。
 
+### 2D 路径后处理（`NavPathPostProcess`、`NavPathOptions`）
+
+可通过 `PathOptions`（覆盖 `NavMesh`、`NavMeshQuery`、`NavMeshSearch`、`PathQueue.SubmitNavMesh` 与 `TiledNavMesh`）或 `NavPathOptions`（覆盖 `NavAgentConfig.PathOptions` 与 `NavAgent.PathWithOptions`）配置走廊到航点的后处理方式：
+
+```go
+res := mesh.FindPathWithOptions(start, goal, pathfind.PathOptions{
+	PostProcess:     pathfind.NavPathFunnel, // 或 NavPathEdgeCentered、NavPathNone
+	Clearance:       4,                      // 沿边界墙向内收缩门户端点
+	CornerRadius:    6,                      // 经表面射线校验的二次贝塞尔圆角
+	CornerSegments:  4,                      // 圆角分段数（默认 4，钳制在 [1, 16]）
+	SimplifyEpsilon: 0.25,                   // 经表面射线校验的 RDP 路径简化
+})
+_ = res
+```
+
+- **模式**：支持 `NavPathFunnel`（默认，SSFA 漏斗拉直）、`NavPathEdgeCentered`（经过每个共享门户中点，适合走廊居中行走）与 `NavPathNone`（保留原始走廊门户穿越点，不做漏斗拉直）。零值选项与默认紧贴漏斗输出完全一致，且 `FindPathWithFilterAndOptionsInto` 保持零额外堆分配。
+- **可行走性与离网连接保持**：`Clearance` 仅收缩贴近不可通行边界（含被过滤或代价禁行区域）的门户端点，窄门洞自动钳制到中点而不会翻转；`CornerRadius` 与 `SimplifyEpsilon` 对每条输出线段执行代价感知表面射线校验，绝不切入墙体、高代价区域或不可行走空洞；离网连接前后分段独立后处理，保证连接起止点与 `Links` 索引精确不变。
+
 若要把关卡切分成这些多边形，并让路径与墙保持代理半径的距离，可用 [navbake](navbake.md) 从关卡的外轮廓与障碍物或从 tilemap 烘焙网格。
 
 ### 离网连接（跳跃、梯子与传送门）

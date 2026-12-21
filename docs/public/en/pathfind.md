@@ -207,6 +207,24 @@ _ = ok
 
 Inspect mesh geometry with `Contains(p)`, `FindPolygon(p)`, `NearestPolygon(p)`, `Neighbors(index)`, `Polygon(index)`, `PolygonCount()`, and `FindCorridor(start, goal)`. Register off-mesh connections with `AddOffMeshLink(NavOffMeshLink{...})`, inspect or clear them with `OffMeshLinks()` and `ClearOffMeshLinks()`, and flag shared edges with `SetEdgeFlags(fromPoly, toPoly, flags)`.
 
+### 2D path post-processing (`NavPathPostProcess`, `NavPathOptions`)
+
+Configure corridor-to-waypoint post-processing on `PathOptions` (for `NavMesh`, `NavMeshQuery`, `NavMeshSearch`, `PathQueue.SubmitNavMesh`, and `TiledNavMesh`) or `NavPathOptions` (for `NavAgentConfig.PathOptions` and `NavAgent.PathWithOptions`):
+
+```go
+res := mesh.FindPathWithOptions(start, goal, pathfind.PathOptions{
+	PostProcess:     pathfind.NavPathFunnel, // or NavPathEdgeCentered, NavPathNone
+	Clearance:       4,                      // inset boundary portals away from walls
+	CornerRadius:    6,                      // raycast-verified quadratic corner arcs
+	CornerSegments:  4,                      // arc subdivisions (default 4, clamped to [1, 16])
+	SimplifyEpsilon: 0.25,                   // raycast-verified RDP simplification
+})
+_ = res
+```
+
+- **Modes**: `NavPathFunnel` (default, SSFA string-pulling), `NavPathEdgeCentered` (shared portal midpoints for centered hallway traversal), and `NavPathNone` (raw corridor portal crossings without string-pulling). Zero options preserve default tight funnel output identically with zero extra allocations on `FindPathWithFilterAndOptionsInto`.
+- **Walkability and off-mesh preservation**: `Clearance` insets only boundary portal endpoints (respecting disallowed and cost-blocked areas and clamping narrow portals to the midpoint without inverting); `CornerRadius` and `SimplifyEpsilon` verify every emitted segment via cost-aware surface raycasts so paths never clip walls, higher-cost areas, or unwalkable voids; off-mesh link legs are processed independently so link `Start`/`End` endpoints and `Links` indices remain exact.
+
 To cut a level into these polygons, with paths kept an agent's radius away from the walls, bake the mesh from its outline and obstacles or from a tilemap with [navbake](navbake.md).
 
 ### Off-mesh links (jumps, ladders, and teleports)

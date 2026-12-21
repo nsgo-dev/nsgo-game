@@ -1749,7 +1749,14 @@ func (q *NavMeshQuery) FindPathWithFilterAndOptionsInto(dst []core.Point, start,
 			q.portalIDs = append(q.portalIDs, id)
 		}
 		slices.Reverse(q.portalIDs)
-		res.Path, res.Links = q.finalizeCorridorInto(dst, sVec, gVec, q.portalIDs)
+		if post := opts.NavOptions(); !post.IsZero() {
+			res.Path, res.Links = q.mesh.finalizeCorridorWithOptionsInto(dst, q.pathLinks[:0], sVec, gVec, q.portalIDs, filter, post)
+			if res.Links != nil {
+				q.pathLinks = res.Links
+			}
+		} else {
+			res.Path, res.Links = q.finalizeCorridorInto(dst, sVec, gVec, q.portalIDs)
+		}
 		return res
 	}
 
@@ -1769,7 +1776,14 @@ func (q *NavMeshQuery) FindPathWithFilterAndOptionsInto(dst []core.Point, start,
 			q.portalIDs = append(q.portalIDs, id)
 		}
 		slices.Reverse(q.portalIDs)
-		res.Path, res.Links = q.finalizeCorridorInto(dst, sVec, sr.bestPt, q.portalIDs)
+		if post := opts.NavOptions(); !post.IsZero() {
+			res.Path, res.Links = q.mesh.finalizeCorridorWithOptionsInto(dst, q.pathLinks[:0], sVec, sr.bestPt, q.portalIDs, filter, post)
+			if res.Links != nil {
+				q.pathLinks = res.Links
+			}
+		} else {
+			res.Path, res.Links = q.finalizeCorridorInto(dst, sVec, sr.bestPt, q.portalIDs)
+		}
 		return res
 	}
 

@@ -54,7 +54,7 @@ type navAgentMesh interface {
 	portalBetween(from, to NavPolyRef) (navAgentPortal, bool)
 	raycastSurface(start, target vec2, filter NavFilter) (vec2, bool)
 	findCorridorRefs(start, goal vec2, filter NavFilter, allowPartial bool) (corridor []NavPolyRef, portals []navAgentPortal, endPt vec2, partial bool, ok bool)
-	finalizeAgentCorridor(start, end vec2, corridor []NavPolyRef, portals []navAgentPortal, filter NavFilter) []core.Point
+	finalizeAgentCorridor(start, end vec2, corridor []NavPolyRef, portals []navAgentPortal, filter NavFilter, post NavPathOptions) []core.Point
 	watchCorridor(tiles []NavTileCoord, fn func(NavTileChange)) NavPathWatchID
 	unwatchCorridor(id NavPathWatchID)
 	collectBoundarySegments(startRef NavPolyRef, center vec2, radius float64, filter NavFilter, scratch *navBoundaryScratch, dst []NavBoundarySegment) []NavBoundarySegment
@@ -203,7 +203,10 @@ func (m *NavMesh) findCorridorRefs(start, goal vec2, filter NavFilter, _ bool) (
 	return corridor, portals, goal, false, true
 }
 
-func (m *NavMesh) finalizeAgentCorridor(start, end vec2, _ []NavPolyRef, portals []navAgentPortal, _ NavFilter) []core.Point {
+func (m *NavMesh) finalizeAgentCorridor(start, end vec2, corridor []NavPolyRef, portals []navAgentPortal, filter NavFilter, post NavPathOptions) []core.Point {
+	if !post.IsZero() {
+		return m.finalizeAgentCorridorWithOptions(start, end, corridor, portals, filter, post)
+	}
 	return finalizeAgentPortals2D(start, end, portals)
 }
 
@@ -572,7 +575,10 @@ func (tm *TiledNavMesh) findCorridorRefs(start, goal vec2, filter NavFilter, all
 	return res.Corridor, portals, endPt, res.Partial, true
 }
 
-func (tm *TiledNavMesh) finalizeAgentCorridor(start, end vec2, corridor []NavPolyRef, portals []navAgentPortal, filter NavFilter) []core.Point {
+func (tm *TiledNavMesh) finalizeAgentCorridor(start, end vec2, corridor []NavPolyRef, portals []navAgentPortal, filter NavFilter, post NavPathOptions) []core.Point {
+	if !post.IsZero() {
+		return tm.finalizeTiledAgentCorridorWithOptions2D(start, end, corridor, portals, filter, post)
+	}
 	hasOffMesh := false
 	for _, p := range portals {
 		if p.offMesh {
