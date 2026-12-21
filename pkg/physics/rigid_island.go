@@ -632,6 +632,22 @@ func (w *RigidWorld) wakePostStep(starts []rigidPose, ignoredPairs map[[2]*Rigid
 				}
 			}
 		}
+		// Sleeping dynamic compound bodies that carry a sensor child stay in
+		// activeTree (and sensorList) so their sensor keeps firing while asleep.
+		if len(w.bp.sensorList) > 0 {
+			for _, si := range w.bp.sensorList {
+				if si == mi {
+					continue
+				}
+				sb := bodies[si]
+				if !sb.sleeping || sb.Sensor || entries[si].tree != bpTreeActive {
+					continue
+				}
+				if aabbOverlapStrict2D(em.tight, entries[si].tight) {
+					checkPair(mi, si)
+				}
+			}
+		}
 	}
 	w.scratch.pairManifolds = buf
 	if woke {

@@ -248,35 +248,39 @@ func hasSelfIntersection(verts []vec2) bool {
 }
 
 func segmentsIntersect2D(a, b, c, d vec2) bool {
-	const boxEps = 1e-9
+	lenAB := detmath.Hypot(b.x-a.x, b.y-a.y)
+	lenCD := detmath.Hypot(d.x-c.x, d.y-c.y)
+	boxEps := float64(1e-9 * max(1.0, max(lenAB, lenCD)))
 	if max(a.x, b.x)+boxEps < min(c.x, d.x) || max(c.x, d.x)+boxEps < min(a.x, b.x) ||
 		max(a.y, b.y)+boxEps < min(c.y, d.y) || max(c.y, d.y)+boxEps < min(a.y, b.y) {
 		return false
 	}
-	lenAB := detmath.Hypot(b.x-a.x, b.y-a.y)
-	lenCD := detmath.Hypot(d.x-c.x, d.y-c.y)
-	scale := max(1.0, max(lenAB, lenCD))
-	tol := float64(1e-9 * scale)
 
 	o1 := cross2D(a, b, c)
 	o2 := cross2D(a, b, d)
 	o3 := cross2D(c, d, a)
 	o4 := cross2D(c, d, b)
 
-	if ((o1 > tol && o2 < -tol) || (o1 < -tol && o2 > tol)) &&
-		((o3 > tol && o4 < -tol) || (o3 < -tol && o4 > tol)) {
+	// Proper crossing: strict sign opposition catches disparate edge lengths.
+	if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
+		((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
 		return true
 	}
-	if math.Abs(o1) <= tol && pointOnSegment2D(a, b, c, tol) {
+	// Collinear / endpoint touching using per-edge dimensionally consistent tolerances.
+	tolAB := float64(1e-9 * lenAB)
+	tolCD := float64(1e-9 * lenCD)
+	segTolAB := float64(1e-9 * max(1.0, lenAB))
+	segTolCD := float64(1e-9 * max(1.0, lenCD))
+	if math.Abs(o1) <= tolAB && pointOnSegment2D(a, b, c, segTolAB) {
 		return true
 	}
-	if math.Abs(o2) <= tol && pointOnSegment2D(a, b, d, tol) {
+	if math.Abs(o2) <= tolAB && pointOnSegment2D(a, b, d, segTolAB) {
 		return true
 	}
-	if math.Abs(o3) <= tol && pointOnSegment2D(c, d, a, tol) {
+	if math.Abs(o3) <= tolCD && pointOnSegment2D(c, d, a, segTolCD) {
 		return true
 	}
-	if math.Abs(o4) <= tol && pointOnSegment2D(c, d, b, tol) {
+	if math.Abs(o4) <= tolCD && pointOnSegment2D(c, d, b, segTolCD) {
 		return true
 	}
 	return false

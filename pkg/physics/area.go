@@ -417,10 +417,7 @@ func evaluateAreasAtShape(triggers []*Trigger, baseGX, baseGY float32, shape Sha
 
 	var matching []*Trigger
 	for _, e := range entries {
-		if !layersInteract(e.tr.Layer, e.tr.Mask, layer, mask) {
-			continue
-		}
-		if TestShapes(e.tr.Shape, shape).Hit {
+		if shapeOverlapsTriggerFiltered(e.tr.Shape, e.tr.Layer, e.tr.Mask, shape, layer, mask) {
 			matching = append(matching, e.tr)
 		}
 	}
@@ -442,7 +439,26 @@ func (b *RigidBody) syncedShape() Shape {
 
 func rigidBodyOverlapsTrigger(b *RigidBody, tr *Trigger) bool {
 	if b.Shape.Kind == ShapeCompound {
-		return TestShapes(tr.Shape, b.WorldShape()).Hit
+		children, px, py, ang, ok := b.rigidCompoundChildren()
+		if !ok {
+			return false
+		}
+		for i := range children {
+			c := children[i]
+			if c.Sensor || c.Shape.Empty() {
+				continue
+			}
+			cl := childEffectiveLayer(c.Layer, b.Layer)
+			cm := childEffectiveMask(c.Mask, b.Mask)
+			if !layersInteract(tr.Layer, tr.Mask, cl, cm) {
+				continue
+			}
+			ws := c.WorldShape(float32(px), float32(py), float32(ang))
+			if TestShapes(tr.Shape, ws).Hit {
+				return true
+			}
+		}
+		return false
 	}
 	if b.Shape.Kind == ShapeBox && b.Angle != 0 {
 		tb := tr.Shape.Bounds()
@@ -473,7 +489,12 @@ func (w *RigidWorld) evaluateRigidBodyAreas(b *RigidBody, entries []activeAreaEn
 	bMinX, bMinY, bMaxX, bMaxY := b.worldAABB()
 	var matching []*Trigger
 	for _, e := range entries {
-		if !layersInteract(e.tr.Layer, e.tr.Mask, b.Layer, b.Mask) {
+		if b.Shape.Kind == ShapeCompound {
+			ul, um := bodyAggregateLayers(b)
+			if !layersInteract(e.tr.Layer, e.tr.Mask, ul, um) {
+				continue
+			}
+		} else if !layersInteract(e.tr.Layer, e.tr.Mask, b.Layer, b.Mask) {
 			continue
 		}
 		tb := e.tr.Shape.Bounds()

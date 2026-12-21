@@ -183,10 +183,11 @@ type ccdCandidate struct {
 
 // ccdContact is a contact this step's manifolds give a dynamic body with a static one, with the unit normal from the dynamic body toward the static one.
 type ccdContact struct {
-	body, st *RigidBody
-	childIdx int
-	sub      int
-	n        vec2
+	body, st  *RigidBody
+	bodyChild int
+	childIdx  int
+	sub       int
+	n         vec2
 }
 
 // ccdSupport is a static surface a swept body rests on at the start of the step: the unit normal from the body toward it and the offset along that normal of the surface's nearest point. A static piece that lies wholly on the far side of a support, such as the next tile of a tiled floor or the next segment of a flat chain, cannot be reached without crossing the support, so the sweep ignores it instead of catching on the seam between the two.
@@ -235,9 +236,9 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			m := &manifolds[mi]
 			switch {
 			case m.b.Static && m.a.awakeDynamic():
-				contacts = append(contacts, ccdContact{body: m.a, st: m.b, childIdx: m.childB, sub: m.sub, n: vec2{m.nx, m.ny}})
+				contacts = append(contacts, ccdContact{body: m.a, st: m.b, bodyChild: m.childA, childIdx: m.childB, sub: m.sub, n: vec2{m.nx, m.ny}})
 			case m.a.Static && m.b.awakeDynamic():
-				contacts = append(contacts, ccdContact{body: m.b, st: m.a, childIdx: m.childA, sub: m.sub, n: vec2{-m.nx, -m.ny}})
+				contacts = append(contacts, ccdContact{body: m.b, st: m.a, bodyChild: m.childB, childIdx: m.childA, sub: m.sub, n: vec2{-m.nx, -m.ny}})
 			}
 		}
 		w.scratch.ccdContacts = contacts
@@ -293,6 +294,7 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 		}
 		var startHull hull
 		var startBottom float64
+		var compChildren []CompoundChild
 		if b.Shape.Kind != ShapeCompound {
 			startHull, _, _, ok = b.sweepHull(x0, y0, a0)
 			if !ok {
@@ -300,17 +302,16 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			}
 			_, _, _, startBottom = startHull.bounds()
 		} else {
-			startBottom = math.Inf(-1)
-			children, _, _, _, valid := b.rigidCompoundChildren()
+			var valid bool
+			compChildren, _, _, _, valid = b.rigidCompoundChildren()
 			if !valid {
 				continue
 			}
 			hasAny := false
-			for ci := range children {
-				if h, _, _, cok := b.sweepChildHull(ci, x0, y0, a0); cok {
-					_, _, _, btm := h.bounds()
-					startBottom = max(startBottom, btm)
+			for ci := range compChildren {
+				if _, _, _, cok := b.sweepChildHull(ci, x0, y0, a0); cok {
 					hasAny = true
+					break
 				}
 			}
 			if !hasAny {
@@ -337,23 +338,76 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			}
 			candidates = appendStaticPieces(st, minX, minY, maxX, maxY, candidates)
 		}
-		candidates = w.appendTilePieces(b, startBottom, dy, minX, minY, maxX, maxY, candidates)
-		w.scratch.ccdCandidates = candidates
-		// A support is a static surface the body touches at the start of the step and does not drive more than half its thickness into: one its manifolds name, or one within speculativeDistance of it.
+		baseStaticCount := len(candidates)
 		supports := w.scratch.ccdSupports[:0]
-		if len(candidates) > 0 {
-			shallow := func(n vec2, sep float64) bool {
-				return float64(dx*n.x)+float64(dy*n.y)-max(0, sep) <= 0.5*half
+		best := ccdHit{t: math.Inf(1)}
+
+		prepareCompoundChildStatic := func(bi int) (childCands []ccdCandidate, childSup []ccdSupport, cReach, cHalf float64, bl, bm LayerMask, cok bool) {
+			if bi < 0 || bi >= len(compChildren) {
+				return nil, nil, 0, 0, 0, 0, false
 			}
-			for _, c := range contacts {
-				if c.body != b || !shallow(c.n, 0) {
-					continue
+			ch := compChildren[bi]
+			if ch.Sensor || ch.Shape.Empty() || ch.Shape.Kind == ShapeChain {
+				return nil, nil, 0, 0, 0, 0, false
+			}
+			startChildHull, _, _, ok0 := b.sweepChildHull(bi, x0, y0, a0)
+			endChildHull, cReach, cHalf, ok1 := b.sweepChildHull(bi, x1, y1, a1)
+			if !ok0 || !ok1 {
+				return nil, nil, 0, 0, 0, 0, false
+			}
+			_, _, _, childStartBottom := startChildHull.bounds()
+			cBound := cReach + endChildHull.r
+			cMinX, cMaxX := min(x0, x1)-cBound, max(x0, x1)+cBound
+			cMinY, cMaxY := min(y0, y1)-cBound, max(y0, y1)+cBound
+			bl = childEffectiveLayer(ch.Layer, b.Layer)
+			bm = childEffectiveMask(ch.Mask, b.Mask)
+			childCands = w.appendTilePieces(b, bl, bm, childStartBottom, dy, cMinX, cMinY, cMaxX, cMaxY, candidates[:baseStaticCount])
+			candidates = childCands
+			w.scratch.ccdCandidates = candidates
+			childSup = w.scratch.ccdSupports[:0]
+			if len(childCands) > 0 {
+				shallowChild := func(n vec2, sep float64) bool {
+					return float64(dx*n.x)+float64(dy*n.y)-max(0, sep) <= float64(0.5*cHalf)
 				}
-				if h, ok := w.staticPieceChild(c.st, c.childIdx, c.sub); ok {
-					supports = append(supports, ccdSupport{n: c.n, d: nearOffset(&h, c.n)})
+				for _, c := range contacts {
+					if c.body != b || c.bodyChild != bi || !shallowChild(c.n, 0) {
+						continue
+					}
+					if h, ok := w.staticPieceChild(c.st, c.childIdx, c.sub); ok {
+						childSup = append(childSup, ccdSupport{n: c.n, d: nearOffset(&h, c.n)})
+					}
+				}
+				for ci := range childCands {
+					c := &childCands[ci]
+					if (bl&c.mask) == 0 || (c.layer&bm) == 0 {
+						continue
+					}
+					sep, n, _, _, ok := hullSeparation(&startChildHull, &c.h)
+					if ok && sep <= speculativeDistance && shallowChild(n, sep) {
+						childSup = append(childSup, ccdSupport{n: n, d: nearOffset(&c.h, n)})
+					}
 				}
 			}
-			if b.Shape.Kind != ShapeCompound {
+			w.scratch.ccdSupports = childSup
+			return childCands, childSup, cReach, cHalf, bl, bm, true
+		}
+
+		if b.Shape.Kind != ShapeCompound {
+			candidates = w.appendTilePieces(b, b.Layer, b.Mask, startBottom, dy, minX, minY, maxX, maxY, candidates)
+			w.scratch.ccdCandidates = candidates
+			// A support is a static surface the body touches at the start of the step and does not drive more than half its thickness into: one its manifolds name, or one within speculativeDistance of it.
+			if len(candidates) > 0 {
+				shallow := func(n vec2, sep float64) bool {
+					return float64(dx*n.x)+float64(dy*n.y)-max(0, sep) <= float64(0.5*half)
+				}
+				for _, c := range contacts {
+					if c.body != b || !shallow(c.n, 0) {
+						continue
+					}
+					if h, ok := w.staticPieceChild(c.st, c.childIdx, c.sub); ok {
+						supports = append(supports, ccdSupport{n: c.n, d: nearOffset(&h, c.n)})
+					}
+				}
 				for ci := range candidates {
 					c := &candidates[ci]
 					sep, n, _, _, ok := hullSeparation(&startHull, &c.h)
@@ -361,31 +415,8 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 						supports = append(supports, ccdSupport{n: n, d: nearOffset(&c.h, n)})
 					}
 				}
-			} else {
-				children, _, _, _, _ := b.rigidCompoundChildren()
-				for bi := range children {
-					bh, _, _, cok := b.sweepChildHull(bi, x0, y0, a0)
-					if !cok {
-						continue
-					}
-					bl := childEffectiveLayer(children[bi].Layer, b.Layer)
-					bm := childEffectiveMask(children[bi].Mask, b.Mask)
-					for ci := range candidates {
-						c := &candidates[ci]
-						if (bl&c.mask) == 0 || (c.layer&bm) == 0 {
-							continue
-						}
-						sep, n, _, _, ok := hullSeparation(&bh, &c.h)
-						if ok && sep <= speculativeDistance && shallow(n, sep) {
-							supports = append(supports, ccdSupport{n: n, d: nearOffset(&c.h, n)})
-						}
-					}
-				}
 			}
-		}
-		w.scratch.ccdSupports = supports
-		best := ccdHit{t: math.Inf(1)}
-		if b.Shape.Kind != ShapeCompound {
+			w.scratch.ccdSupports = supports
 			bl, bm := effectiveLayer(b.Layer), effectiveLayer(b.Mask)
 			for ci := range candidates {
 				c := &candidates[ci]
@@ -395,23 +426,17 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				sweepChildAgainst(b, 0, false, 0, &c.h, c.st, c.childIdx, c.sub, c.hasRest, c.rest, x0, y0, a0, dx, dy, da, reach, half, &best)
 			}
 		} else {
-			children, _, _, _, _ := b.rigidCompoundChildren()
-			for bi := range children {
-				ch := children[bi]
-				if ch.Sensor || ch.Shape.Empty() || ch.Shape.Kind == ShapeChain {
-					continue
-				}
-				_, cReach, cHalf, cok := b.sweepChildHull(bi, x1, y1, a1)
+			for bi := range compChildren {
+				ch := compChildren[bi]
+				childCands, childSup, cReach, cHalf, bl, bm, cok := prepareCompoundChildStatic(bi)
 				if !cok {
 					continue
 				}
-				bl := childEffectiveLayer(ch.Layer, b.Layer)
-				bm := childEffectiveMask(ch.Mask, b.Mask)
 				hasRA := ch.HasRestitution && isFinite32(ch.Restitution)
 				rA := max(0, float64(ch.Restitution))
-				for ci := range candidates {
-					c := &candidates[ci]
-					if (bl&c.mask) == 0 || (c.layer&bm) == 0 || behindSupport(&c.h, supports) {
+				for ci := range childCands {
+					c := &childCands[ci]
+					if (bl&c.mask) == 0 || (c.layer&bm) == 0 || behindSupport(&c.h, childSup) {
 						continue
 					}
 					sweepChildAgainst(b, bi, hasRA, rA, &c.h, c.st, c.childIdx, c.sub, c.hasRest, c.rest, x0, y0, a0, dx, dy, da, cReach, cHalf, &best)
@@ -507,7 +532,11 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				kinRemY = float64(ody * rem)
 			}
 		}
-		speed, point := w.resolveImpact(b, best, targetPose, candidates, supports, restitutionThresh)
+		impactCands, impactSup := candidates, supports
+		if b.Shape.Kind == ShapeCompound && best.target.Static {
+			impactCands, impactSup, _, _, _, _, _ = prepareCompoundChildStatic(best.childA)
+		}
+		speed, point := w.resolveImpact(b, best, targetPose, impactCands, impactSup, restitutionThresh)
 		if kinRemX != 0 || kinRemY != 0 {
 			b.X = float32(float64(b.X) + kinRemX)
 			b.Y = float32(float64(b.Y) + kinRemY)

@@ -396,8 +396,8 @@ func (b *RigidBody) prepareMass() {
 		b.torque = 0
 		return
 	}
-	if b.InvMass == 0 && b.Mass == 0 && b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
-		if props := ComputeCompoundMassProperties(b.Shape.Compound.Children, 0); props.Mass > 0 {
+	if b.InvMass == 0 && b.Mass == 0 && b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil && compoundHasExplicitWeight(b.Shape.Compound.Children) {
+		if props := compoundResolvedMassProps(b.Shape.Compound.Children); props.Mass > 0 {
 			b.Mass = props.Mass
 			b.InvMass = 1 / b.Mass
 			if b.Inertia == 0 && props.Inertia > 0 {

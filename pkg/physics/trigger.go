@@ -93,10 +93,7 @@ func (w *World) StepTriggers() {
 				if _, dup := currSet[b]; dup {
 					continue
 				}
-				if !layersInteract(tr.Layer, tr.Mask, b.Layer, b.Mask) {
-					continue
-				}
-				if !TestShapes(tr.Shape, b.Shape).Hit {
+				if !shapeOverlapsTriggerFiltered(tr.Shape, tr.Layer, tr.Mask, b.Shape, b.Layer, b.Mask) {
 					continue
 				}
 				currSet[b] = struct{}{}

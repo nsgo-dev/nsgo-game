@@ -1365,6 +1365,35 @@ func (sw *SoftWorld) resolveParticleCollisions2D(
 			if b == nil || b.Shape.Empty() {
 				continue
 			}
+			if b.Shape.Kind == ShapeCompound {
+				if b.Shape.Compound == nil {
+					continue
+				}
+				pShape := CircleShape(Circle{X: float32(px[i]), Y: float32(py[i]), R: float32(r)})
+				for ci := range b.Shape.Compound.Children {
+					ch := b.Shape.Compound.Children[ci]
+					if ch.Sensor || ch.Shape.Empty() {
+						continue
+					}
+					cl := childEffectiveLayer(ch.Layer, b.Layer)
+					cm := childEffectiveMask(ch.Mask, b.Mask)
+					if !layersInteract(p.Layer, p.Mask, cl, cm) {
+						continue
+					}
+					if c := TestShapes(pShape, ch.LocalShape()); c.Hit {
+						fric := 0.5
+						if ch.HasFriction && isFinite32(ch.Friction) {
+							fric = max(0, float64(ch.Friction))
+						}
+						rest := 0.0
+						if ch.HasRestitution && isFinite32(ch.Restitution) {
+							rest = max(0, float64(ch.Restitution))
+						}
+						applySurface(float64(c.NormalX), float64(c.NormalY), float64(c.Depth), fric, rest)
+					}
+				}
+				continue
+			}
 			if !layersInteract(p.Layer, p.Mask, b.Layer, b.Mask) {
 				continue
 			}
@@ -1375,10 +1404,21 @@ func (sw *SoftWorld) resolveParticleCollisions2D(
 		}
 	}
 
-	// 2. Rigid bodies in RigidWorld (supports rotated boxes and circles).
+	// 2. Rigid bodies in RigidWorld (supports rotated boxes, circles, convex shapes, and compounds).
 	if sw.RigidWorld != nil {
 		for _, rb := range sw.RigidWorld.Bodies {
-			if rb == nil || rb == skipRigid || rb.Shape.Empty() {
+			if rb == nil || rb == skipRigid || rb.Sensor || rb.Shape.Empty() {
+				continue
+			}
+			if rb.Shape.Kind == ShapeCompound {
+				ul, um := bodyAggregateLayers(rb)
+				if !layersInteract(p.Layer, p.Mask, ul, um) {
+					continue
+				}
+				nx, ny, depth, fric, rest, hit := collideParticleRigidCompound2D(px[i], py[i], r, p.Layer, p.Mask, rb)
+				if hit {
+					applySurface(nx, ny, depth, fric, rest)
+				}
 				continue
 			}
 			if !layersInteract(p.Layer, p.Mask, rb.Layer, rb.Mask) {
@@ -1541,46 +1581,70 @@ func collideParticleRigidBody2D(x, y, r float64, rb *RigidBody) (nx, ny, depth f
 		}
 		return 0, 0, 0, false
 	case ShapeCompound:
-		if rb.Sensor {
-			return 0, 0, 0, false
-		}
-		children, px, py, ang, ok := rb.rigidCompoundChildren()
-		if !ok {
-			return 0, 0, 0, false
-		}
-		p := pointHull(x, y, r)
-		var best hullManifold
-		bestDepth := 0.0
-		for i := range children {
-			c := children[i]
-			if c.Sensor || c.Shape.Empty() {
-				continue
-			}
-			if c.Shape.Kind == ShapeChain {
-				wx, wy, wa := composeChildPose(px, py, ang, float64(c.OffsetX), float64(c.OffsetY), float64(c.Angle))
-				ch := c.Shape.transformed(wx, wy, wa).Chain
-				var buf [4]hullManifold
-				for _, cm := range chainManifolds(ch, &p, buf[:0], 0) {
-					if d := cm.maxDepth(); d > bestDepth {
-						best, bestDepth = cm, d
-					}
-				}
-				continue
-			}
-			h, valid := childHullAt(c, px, py, ang)
-			if !valid {
-				continue
-			}
-			if m := collideHulls(&h, &p); m.count > 0 {
-				if d := m.maxDepth(); d > bestDepth {
-					best, bestDepth = m, d
-				}
-			}
-		}
-		if bestDepth > 0 {
-			return best.nx, best.ny, bestDepth, true
-		}
-		return 0, 0, 0, false
+		nx, ny, depth, _, _, hit := collideParticleRigidCompound2D(x, y, r, 0, 0, rb)
+		return nx, ny, depth, hit
 	}
 	return 0, 0, 0, false
+}
+
+// collideParticleRigidCompound2D tests particle circle (x, y, r) against every
+// solid child of compound RigidBody rb whose effective layer/mask interacts
+// with (pLayer, pMask), returning the deepest contact and that child's
+// effective friction and restitution.
+func collideParticleRigidCompound2D(x, y, r float64, pLayer, pMask LayerMask, rb *RigidBody) (nx, ny, depth, fric, rest float64, hit bool) {
+	if rb == nil || rb.Sensor || rb.Shape.Kind != ShapeCompound {
+		return 0, 0, 0, 0, 0, false
+	}
+	children, px, py, ang, ok := rb.rigidCompoundChildren()
+	if !ok {
+		return 0, 0, 0, 0, 0, false
+	}
+	p := pointHull(x, y, r)
+	var best hullManifold
+	bestDepth := 0.0
+	bestFric := float64(rb.Friction)
+	bestRest := float64(rb.Restitution)
+	for i := range children {
+		c := children[i]
+		if c.Sensor || c.Shape.Empty() {
+			continue
+		}
+		cl := childEffectiveLayer(c.Layer, rb.Layer)
+		cm := childEffectiveMask(c.Mask, rb.Mask)
+		if !layersInteract(pLayer, pMask, cl, cm) {
+			continue
+		}
+		cf := float64(rb.Friction)
+		if c.HasFriction && isFinite32(c.Friction) {
+			cf = max(0, float64(c.Friction))
+		}
+		cr := float64(rb.Restitution)
+		if c.HasRestitution && isFinite32(c.Restitution) {
+			cr = max(0, float64(c.Restitution))
+		}
+		if c.Shape.Kind == ShapeChain {
+			wx, wy, wa := composeChildPose(px, py, ang, float64(c.OffsetX), float64(c.OffsetY), float64(c.Angle))
+			ch := c.Shape.transformed(wx, wy, wa).Chain
+			var buf [4]hullManifold
+			for _, cmf := range chainManifolds(ch, &p, buf[:0], 0) {
+				if d := cmf.maxDepth(); d > bestDepth {
+					best, bestDepth, bestFric, bestRest = cmf, d, cf, cr
+				}
+			}
+			continue
+		}
+		h, valid := childHullAt(c, px, py, ang)
+		if !valid {
+			continue
+		}
+		if m := collideHulls(&h, &p); m.count > 0 {
+			if d := m.maxDepth(); d > bestDepth {
+				best, bestDepth, bestFric, bestRest = m, d, cf, cr
+			}
+		}
+	}
+	if bestDepth > 0 {
+		return best.nx, best.ny, bestDepth, bestFric, bestRest, true
+	}
+	return 0, 0, 0, 0, 0, false
 }

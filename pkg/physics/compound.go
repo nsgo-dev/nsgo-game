@@ -199,6 +199,11 @@ func flattenCompoundChildren(
 			if c.Shape.Compound == nil || len(c.Shape.Compound.Children) == 0 {
 				continue
 			}
+			if c.Mass > 0 {
+				if subArea := compoundSolidArea(c.Shape.Compound.Children, depth+1); subArea > 0 {
+					density = float32(float64(c.Mass) / subArea)
+				}
+			}
 			flattenCompoundChildren(
 				c.Shape.Compound.Children,
 				offX, offY, ang,
@@ -269,6 +274,47 @@ func primitiveShapeFinite(s Shape) bool {
 	case ShapeChain:
 		if s.Chain == nil {
 			return false
+		}
+		for _, p := range s.Chain.Points {
+			if !isFinite32(float32(p.X)) || !isFinite32(float32(p.Y)) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// primitiveShapeFieldsFinite checks finiteness of all numeric fields on a
+// primitive Shape even when the shape reports Empty() == true (for example,
+// Box{X: NaN, W: 0} or a 1-point Chain with NaN coordinates).
+func primitiveShapeFieldsFinite(s Shape) bool {
+	switch s.Kind {
+	case ShapeNone:
+		return true
+	case ShapeBox:
+		return allFinite32(s.Box.X, s.Box.Y, s.Box.W, s.Box.H)
+	case ShapeCircle:
+		return allFinite32(s.Circle.X, s.Circle.Y, s.Circle.R)
+	case ShapePolygon:
+		if s.Polygon.Count < 0 || s.Polygon.Count > MaxPolygonVertices || !isFinite32(s.Polygon.Radius) || s.Polygon.Radius < 0 {
+			return false
+		}
+		for i := range s.Polygon.Vertices {
+			v := s.Polygon.Vertices[i]
+			if !isFinite32(float32(v.X)) || !isFinite32(float32(v.Y)) {
+				return false
+			}
+		}
+		return true
+	case ShapeCapsule:
+		return allFinite32(s.Capsule.X1, s.Capsule.Y1, s.Capsule.X2, s.Capsule.Y2, s.Capsule.R)
+	case ShapeSegment:
+		return allFinite32(s.Segment.X1, s.Segment.Y1, s.Segment.X2, s.Segment.Y2)
+	case ShapeChain:
+		if s.Chain == nil {
+			return true
 		}
 		for _, p := range s.Chain.Points {
 			if !isFinite32(float32(p.X)) || !isFinite32(float32(p.Y)) {
@@ -455,19 +501,6 @@ func childBoundsAt(c CompoundChild, px, py, pAngle float64) (minX, minY, maxX, m
 	return minX, minY, maxX, maxY, true
 }
 
-func childBoundingRadius(s Shape) float32 {
-	switch s.Kind {
-	case ShapeCircle:
-		return s.Circle.R
-	case ShapePolygon:
-		return s.Polygon.Radius
-	case ShapeCapsule:
-		return s.Capsule.R
-	default:
-		return 0
-	}
-}
-
 type solidLeaf2D struct {
 	area   float64
 	cx, cy float64
@@ -477,6 +510,31 @@ type solidLeaf2D struct {
 	explicitDens float64
 	hasMass      bool
 	hasDens      bool
+}
+
+func compoundSolidArea(children []CompoundChild, depth int) float64 {
+	if depth > MaxCompoundDepth {
+		return 0
+	}
+	var sum float64
+	for _, c := range children {
+		if c.Sensor || !compoundChildMetaValid(c) {
+			continue
+		}
+		if c.Shape.Kind == ShapeCompound {
+			if c.Shape.Compound != nil {
+				sum += compoundSolidArea(c.Shape.Compound.Children, depth+1)
+			}
+			continue
+		}
+		if c.Shape.Empty() || !primitiveShapeFinite(c.Shape) {
+			continue
+		}
+		if a, _, _, _, ok := primitiveUnitMassProps(c.Shape); ok && a > 0 {
+			sum += a
+		}
+	}
+	return sum
 }
 
 func primitiveUnitMassProps(s Shape) (area, cx, cy, unitI float64, ok bool) {
@@ -505,9 +563,59 @@ func primitiveUnitMassProps(s Shape) (area, cx, cy, unitI float64, ok bool) {
 			return 0, 0, 0, 0, false
 		}
 		return a, x, y, iAtUnitDens / a, true
-	case ShapeSegment, ShapeChain:
-		x, y := s.Centroid()
-		return 0, float64(x), float64(y), 0, true
+	case ShapeSegment:
+		x1, y1 := float64(s.Segment.X1), float64(s.Segment.Y1)
+		x2, y2 := float64(s.Segment.X2), float64(s.Segment.Y2)
+		dx, dy := x2-x1, y2-y1
+		lenSq := float64(dx*dx) + float64(dy*dy)
+		cx = float64((x1 + x2) * 0.5)
+		cy = float64((y1 + y2) * 0.5)
+		return 0, cx, cy, lenSq / 12.0, true
+	case ShapeChain:
+		if s.Chain == nil || len(s.Chain.Points) < 2 {
+			return 0, 0, 0, 0, false
+		}
+		var sumL, sx, sy float64
+		nSeg := s.Chain.SegmentCount()
+		for i := range nSeg {
+			seg := s.Chain.Segment(i)
+			x1, y1 := float64(seg.X1), float64(seg.Y1)
+			x2, y2 := float64(seg.X2), float64(seg.Y2)
+			l := detmath.Hypot(x2-x1, y2-y1)
+			if !(l > 0) {
+				continue
+			}
+			mx := float64((x1 + x2) * 0.5)
+			my := float64((y1 + y2) * 0.5)
+			sumL += l
+			sx += float64(l * mx)
+			sy += float64(l * my)
+		}
+		if !(sumL > 0) {
+			p := s.Chain.Points[0]
+			return 0, float64(p.X), float64(p.Y), 0, true
+		}
+		cx = sx / sumL
+		cy = sy / sumL
+		var chainUnitI float64
+		for i := range nSeg {
+			seg := s.Chain.Segment(i)
+			x1, y1 := float64(seg.X1), float64(seg.Y1)
+			x2, y2 := float64(seg.X2), float64(seg.Y2)
+			dx, dy := x2-x1, y2-y1
+			l := detmath.Hypot(dx, dy)
+			if !(l > 0) {
+				continue
+			}
+			lenSq := float64(dx*dx) + float64(dy*dy)
+			mx := float64((x1 + x2) * 0.5)
+			my := float64((y1 + y2) * 0.5)
+			rx, ry := mx-cx, my-cy
+			distSq := float64(rx*rx) + float64(ry*ry)
+			frac := l / sumL
+			chainUnitI += float64(frac * (lenSq/12.0 + distSq))
+		}
+		return 0, cx, cy, chainUnitI, true
 	default:
 		return 0, 0, 0, 0, false
 	}
@@ -536,6 +644,11 @@ func collectSolidLeaves2D(children []CompoundChild, pOffX, pOffY, pAngle float64
 		if c.Shape.Kind == ShapeCompound {
 			if c.Shape.Compound == nil {
 				continue
+			}
+			if c.Mass > 0 {
+				if subArea := compoundSolidArea(c.Shape.Compound.Children, depth+1); subArea > 0 {
+					dens = float32(float64(c.Mass) / subArea)
+				}
 			}
 			dst = collectSolidLeaves2D(c.Shape.Compound.Children, offX, offY, ang, dens, depth+1, dst)
 			continue
@@ -671,11 +784,42 @@ func compoundResolvedMassProps(children []CompoundChild) CompoundMassProperties 
 	return ComputeCompoundMassProperties(children, 1)
 }
 
+func compoundHasExplicitWeight(children []CompoundChild) bool {
+	return ComputeCompoundMassProperties(children, 0).Mass > 0
+}
+
 func compoundHasSolidMass(s Shape) bool {
 	if s.Kind != ShapeCompound || s.Compound == nil {
 		return false
 	}
 	return compoundResolvedMassProps(s.Compound.Children).Mass > 0
+}
+
+// shapeOverlapsTriggerFiltered reports whether bShape (with base layer/mask)
+// overlaps trShape (with trLayer/trMask). For ShapeCompound, Sensor children
+// are skipped and each solid child's effective layer/mask override is honored.
+func shapeOverlapsTriggerFiltered(trShape Shape, trLayer, trMask LayerMask, bShape Shape, bLayer, bMask LayerMask) bool {
+	if bShape.Kind != ShapeCompound {
+		return layersInteract(trLayer, trMask, bLayer, bMask) && TestShapes(trShape, bShape).Hit
+	}
+	if bShape.Compound == nil {
+		return false
+	}
+	for i := range bShape.Compound.Children {
+		c := bShape.Compound.Children[i]
+		if c.Sensor || c.Shape.Empty() {
+			continue
+		}
+		cl := childEffectiveLayer(c.Layer, bLayer)
+		cm := childEffectiveMask(c.Mask, bMask)
+		if !layersInteract(trLayer, trMask, cl, cm) {
+			continue
+		}
+		if TestShapes(trShape, c.LocalShape()).Hit {
+			return true
+		}
+	}
+	return false
 }
 
 func shapeHasSensorChild(s Shape) bool {
@@ -813,7 +957,7 @@ func (b *RigidBody) rigidCompoundChildren() (children []CompoundChild, px, py, p
 	if b == nil || b.Shape.Kind != ShapeCompound {
 		return nil, 0, 0, 0, false
 	}
-	if b.hasLocal && b.local.Kind == ShapeCompound && b.local.Compound != nil {
+	if b.hasLocal && b.Shape == b.synced && b.local.Kind == ShapeCompound && b.local.Compound != nil {
 		return b.local.Compound.Children, float64(b.X), float64(b.Y), float64(b.Angle), true
 	}
 	if b.Shape.Compound != nil {

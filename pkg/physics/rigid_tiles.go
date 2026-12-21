@@ -548,10 +548,10 @@ func tileFaceOn(grid TileGrid, g *rigidTileGeom, cellLayers TileGridCellLayers, 
 	return forced, forced.count > 0
 }
 
-// appendTilePieces appends to dst the tiles of Tiles and TileLayers a sweep of b inside the box (minX, minY)-(maxX, maxY) may hit: every solid tile with an open face, and every one-way tile whose top b starts above, moving down by dy. startBottom is b's lowest Y coordinate at the start of the step.
-func (w *RigidWorld) appendTilePieces(b *RigidBody, startBottom, dy, minX, minY, maxX, maxY float64, dst []ccdCandidate) []ccdCandidate {
+// appendTilePieces appends to dst the tiles of Tiles and TileLayers a sweep of b (or one compound child of b) inside the box (minX, minY)-(maxX, maxY) may hit: every solid tile with an open face, and every one-way tile whose top the swept shape starts above, moving down by dy. bodyLayer and bodyMask are the effective layer/mask of the swept shape, and startBottom is its lowest Y coordinate at the start of the step.
+func (w *RigidWorld) appendTilePieces(b *RigidBody, bodyLayer, bodyMask LayerMask, startBottom, dy, minX, minY, maxX, maxY float64, dst []ccdCandidate) []ccdCandidate {
 	appendSlot := func(grid TileGrid, tb *RigidBody, g *rigidTileGeom) {
-		if grid == nil || !g.valid || !bodiesMayCollide(b, tb) {
+		if grid == nil || !g.valid || !layersInteract(bodyLayer, bodyMask, tb.Layer, tb.Mask) {
 			return
 		}
 		minCol, minRow, maxCol, maxRow, ok := g.cellRange(minX, minY, maxX, maxY)
@@ -559,7 +559,6 @@ func (w *RigidWorld) appendTilePieces(b *RigidBody, startBottom, dy, minX, minY,
 			return
 		}
 		cellLayers, hasCellLayers := grid.(TileGridCellLayers)
-		bodyLayer, bodyMask := bodyAggregateLayers(b)
 		for row := minRow; row <= maxRow; row++ {
 			for col := minCol; col <= maxCol; col++ {
 				if hasCellLayers {
