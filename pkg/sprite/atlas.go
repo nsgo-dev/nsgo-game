@@ -125,7 +125,7 @@ func (f Frame) SubRect(x, y, w, h float32) Frame {
 	rw := float32(rx1 - rx0)
 	rh := float32(ry1 - ry0)
 	if !(rw > 0) || !(rh > 0) {
-		return Frame{Name: f.Name, FlipX: f.FlipX, FlipY: f.FlipY}
+		return Frame{}
 	}
 
 	out := Frame{

@@ -328,3 +328,94 @@ func TestNineSliceHideCenterAlphaTintBlendAndGuards(t *testing.T) {
 		t.Fatalf("huge nine-slice emitted %d draws, expected <= %d", n, 4+5*4096)
 	}
 }
+
+func TestNineSliceTileFitSmallAndFractionalAndTileCenterInteraction(t *testing.T) {
+	img := sheet.Image
+	// 20x20 frame with 5pt insets -> 10x10 middle span.
+	frame := sprite.Frame{Name: "box", X: 0, Y: 0, W: 20, H: 20, Width: 20, Height: 20}
+
+	// StretchModeTileFit with dst < src (count == 1) and fractional ratios (round(dst/src)).
+	for _, tc := range []struct {
+		innerW   float32
+		wantCols int
+	}{
+		{4, 1},  // dst < src -> max(1, round(0.4)) = 1
+		{14, 1}, // round(1.4) = 1
+		{15, 2}, // round(1.5) = 2
+		{24, 2}, // round(2.4) = 2
+		{26, 3}, // round(2.6) = 3
+	} {
+		ns := sprite.NineSlice{
+			Image:             img,
+			Frame:             frame,
+			Insets:            sprite.Insets{Left: 5, Top: 5, Right: 5, Bottom: 5},
+			HorizontalStretch: sprite.StretchModeTileFit,
+		}
+		var d core.Drawing
+		ns.Draw(&d, 0, 0, 10+tc.innerW, 20)
+		// 4 corners + 2 vertical edges (1 each) + 3 middle-col cells (top, center, bottom) * wantCols.
+		wantDraws := 6 + 3*tc.wantCols
+		if got := len(gametest.ImageDraws(&d)); got != wantDraws {
+			t.Errorf("innerW=%v: got %d draws, want %d (cols=%d)", tc.innerW, got, wantDraws, tc.wantCols)
+		}
+	}
+
+	// TileCenter: true combined with HorizontalStretch: StretchModeTileFit:
+	// - Top & bottom edges use TileFit horizontally (2 cols across 24pt).
+	// - Left & right edges stay Stretch vertically (1 row across 16pt).
+	// - Center upgrades VerticalStretch to Tile (2 rows: 10 + 6) while keeping HorizontalStretch TileFit (2 cols: 12 + 12).
+	nsMix := sprite.NineSlice{
+		Image:             img,
+		Frame:             frame,
+		Insets:            sprite.Insets{Left: 5, Top: 5, Right: 5, Bottom: 5},
+		HorizontalStretch: sprite.StretchModeTileFit,
+		TileCenter:        true,
+	}
+	var dMix core.Drawing
+	nsMix.Draw(&dMix, 0, 0, 34, 26) // inner 24x16
+	// 4 corners + 2 top + 2 bottom + 1 left + 1 right + 4 center (2x2) = 14 draws.
+	if got := len(gametest.ImageDraws(&dMix)); got != 14 {
+		t.Fatalf("TileCenter + HorizontalStretch=TileFit draws = %d, want 14", got)
+	}
+}
+
+func TestNineSliceRestoresCanvasStateAndHandlesExtremeInsetOverflow(t *testing.T) {
+	img := sheet.Image
+	frame := sprite.Frame{Name: "box", X: 0, Y: 0, W: 20, H: 20, Width: 20, Height: 20}
+
+	// Blend + Alpha must restore canvas state for subsequent draw ops.
+	ns := sprite.NineSlice{
+		Image:  img,
+		Frame:  frame,
+		Insets: sprite.Insets{Left: 4, Top: 4, Right: 4, Bottom: 4},
+		Alpha:  0.4,
+		Blend:  core.CompositeMultiply,
+	}
+	var d core.Drawing
+	ns.Draw(&d, 0, 0, 20, 20)
+	d.DrawImageFrom(img, 0, 0, 10, 10, 30, 30, 10, 10)
+	draws := gametest.ImageDraws(&d)
+	last := draws[len(draws)-1]
+	if last.Alpha != 1 || last.Composite != core.CompositeSourceOver {
+		t.Fatalf("canvas state leaked after NineSlice.Draw: alpha=%v blend=%v", last.Alpha, last.Composite)
+	}
+
+	// Extreme Insets where float32 Left+Right would overflow to +Inf must still downscale proportionally in float64.
+	huge := float32(math.MaxFloat32 * 0.75)
+	nsHuge := sprite.NineSlice{
+		Image:  img,
+		Frame:  frame,
+		Insets: sprite.Insets{Left: huge, Top: huge, Right: huge, Bottom: huge},
+	}
+	var dOver core.Drawing
+	nsHuge.Draw(&dOver, 0, 0, 10, 10)
+	overDraws := gametest.ImageDraws(&dOver)
+	if len(overDraws) != 4 {
+		t.Fatalf("extreme inset overflow emitted %d corner draws, want 4", len(overDraws))
+	}
+	for i, dr := range overDraws {
+		if math.IsNaN(float64(dr.SW)) || math.IsInf(float64(dr.SW), 0) || math.Abs(float64(dr.SW-10)) > 1e-3 {
+			t.Fatalf("corner %d SW=%v, want 10", i, dr.SW)
+		}
+	}
+}

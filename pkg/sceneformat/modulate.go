@@ -1080,6 +1080,8 @@ func builtObjectContains(bo *BuiltObject, lx, ly float32) bool {
 		return false
 	}
 	p := inv.TransformPoint(math2d.Vec2{X: lx, Y: ly})
+	u := p.X + bo.Doc.OriginX
+	v := p.Y + bo.Doc.OriginY
 	if bo.Sprite != nil {
 		fw, fh := bo.Sprite.Frame.Width, bo.Sprite.Frame.Height
 		if fw <= 0 {
@@ -1088,12 +1090,19 @@ func builtObjectContains(bo *BuiltObject, lx, ly float32) bool {
 		if fh <= 0 {
 			fh = bo.Sprite.Frame.H
 		}
-		if fw <= 0 || fh <= 0 {
-			return false
+		if fw > 0 && fh > 0 && u >= 0 && u <= fw && v >= 0 && v <= fh {
+			return true
 		}
-		u := p.X + bo.Doc.OriginX
-		v := p.Y + bo.Doc.OriginY
-		return u >= 0 && u <= fw && v >= 0 && v <= fh
+	}
+	if bo.TilingSprite != nil && bo.TilingSprite.Width > 0 && bo.TilingSprite.Height > 0 {
+		if u >= 0 && u <= bo.TilingSprite.Width && v >= 0 && v <= bo.TilingSprite.Height {
+			return true
+		}
+	}
+	if bo.NineSlice != nil && bo.NineSliceWidth > 0 && bo.NineSliceHeight > 0 {
+		if u >= 0 && u <= bo.NineSliceWidth && v >= 0 && v <= bo.NineSliceHeight {
+			return true
+		}
 	}
 	return false
 }
