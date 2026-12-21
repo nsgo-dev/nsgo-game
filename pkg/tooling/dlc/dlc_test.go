@@ -1,6 +1,7 @@
 package dlc
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -10,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/assets/remote"
@@ -303,5 +306,178 @@ func TestBuildCatalogEndToEndWithDLCManager(t *testing.T) {
 	}
 	if len(pruned) != 1 || pruned[0] != "forest@1.0.0" {
 		t.Fatalf("pruned = %v, want [forest@1.0.0]", pruned)
+	}
+}
+
+func TestBuildUsesStoreForPreCompressedMedia(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]uint16{
+		"textures/sky.ktx2": zip.Store,
+		"sprites/hero.png":  zip.Store,
+		"audio/theme.aac":   zip.Store,
+		"audio/sfx.mp3":     zip.Store,
+		"models/tree.glb":   zip.Store,
+		"levels/map.json":   zip.Deflate,
+		"levels/notes.txt":  zip.Deflate,
+	}
+	for rel := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, bytes.Repeat([]byte("abc123"), 64), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Build(&Definition{Version: 1, ID: "media", PackVersion: "1.0.0", Include: []string{"**"}}, BuildOptions{
+		Root:      root,
+		OutputDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	raw, err := os.ReadFile(res.PackPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		want, ok := files[f.Name]
+		if !ok {
+			t.Fatalf("unexpected entry %q", f.Name)
+		}
+		if f.Method != want {
+			t.Errorf("%s: method = %d, want %d", f.Name, f.Method, want)
+		}
+	}
+}
+
+func TestBuildDeltaAndVerifyEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	// Large pre-compressed media plus small text files.
+	bigTex := make([]byte, 64*1024)
+	for i := range bigTex {
+		bigTex[i] = byte((i*31 + 7) & 0xff)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "textures"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "textures", "ground.ktx2"), bigTex, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "balance.json"), []byte(`{"damage":10}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := t.TempDir()
+	var fullV2Hits, deltaHits atomic.Int32
+	fileSrv := http.FileServer(http.Dir(out))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "forest-1.1.0.zip"):
+			fullV2Hits.Add(1)
+		case strings.HasSuffix(r.URL.Path, ".delta.zip"):
+			deltaHits.Add(1)
+		}
+		fileSrv.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	r1, err := Build(&Definition{Version: 1, ID: "forest", PackVersion: "1.0.0", Include: []string{"**"}}, BuildOptions{
+		Root:       root,
+		OutputDir:  out,
+		BaseURL:    srv.URL,
+		PrivateKey: priv,
+	})
+	if err != nil {
+		t.Fatalf("Build v1: %v", err)
+	}
+
+	// Modify 1 small file, keep the large .ktx2 unchanged.
+	if err := os.WriteFile(filepath.Join(root, "balance.json"), []byte(`{"damage":15}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := Build(&Definition{Version: 1, ID: "forest", PackVersion: "1.1.0", Include: []string{"**"}}, BuildOptions{
+		Root:       root,
+		OutputDir:  out,
+		BaseURL:    srv.URL,
+		PrivateKey: priv,
+	})
+	if err != nil {
+		t.Fatalf("Build v2: %v", err)
+	}
+
+	dr, err := BuildDelta(r1.PackPath, r2.PackPath, DeltaOptions{
+		OutputDir:  out,
+		BaseURL:    srv.URL,
+		PrivateKey: priv,
+	})
+	if err != nil {
+		t.Fatalf("BuildDelta: %v", err)
+	}
+	if dr.CopiedFiles != 1 || dr.PutFiles != 1 {
+		t.Fatalf("delta counts = copied %d put %d, want 1 and 1", dr.CopiedFiles, dr.PutFiles)
+	}
+	if dr.Delta.Size >= r2.Spec.Size/10 {
+		t.Fatalf("delta size %d not much smaller than full pack %d", dr.Delta.Size, r2.Spec.Size)
+	}
+	if dr.Catalog == nil || dr.Catalog.Serial != 3 || len(dr.Catalog.Packs[0].Deltas) != 1 {
+		t.Fatalf("unexpected updated catalog: %+v", dr.Catalog)
+	}
+	if err := Verify(dr.CatalogPath, pub); err != nil {
+		t.Fatalf("Verify catalog with delta: %v", err)
+	}
+
+	// End-to-end client update fetches only the delta patch.
+	cache := remote.NewDirPackCache(t.TempDir())
+	mgr := remote.NewDLCManager(remote.DLCOptions{
+		PublicKey:    pub,
+		Cache:        cache,
+		CatalogStore: remote.NewMemoryCatalogStore(),
+		HTTPClient:   srv.Client(),
+	})
+	fs1, err := mgr.Fetch(context.Background(), r1.Spec, nil)
+	if err != nil {
+		t.Fatalf("Fetch v1: %v", err)
+	}
+	_ = fs1.(io.Closer).Close()
+
+	cat, err := mgr.FetchCatalog(context.Background(), srv.URL+"/catalog.json")
+	if err != nil {
+		t.Fatalf("FetchCatalog: %v", err)
+	}
+	fs2, err := mgr.Fetch(context.Background(), cat.Packs[0], nil)
+	if err != nil {
+		t.Fatalf("Fetch v2 via delta: %v", err)
+	}
+	defer fs2.(io.Closer).Close()
+
+	if deltaHits.Load() != 1 || fullV2Hits.Load() != 0 {
+		t.Fatalf("deltaHits=%d fullV2Hits=%d, want 1 and 0", deltaHits.Load(), fullV2Hits.Load())
+	}
+	bal, err := fs.ReadFile(fs2, "balance.json")
+	if err != nil || string(bal) != `{"damage":15}` {
+		t.Fatalf("balance.json = %q, %v", bal, err)
+	}
+
+	// Tampering the delta file must fail Verify.
+	dRaw, err := os.ReadFile(dr.DeltaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dRaw[len(dRaw)/2] ^= 0xff
+	if err := os.WriteFile(dr.DeltaPath, dRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(dr.CatalogPath, pub); err == nil {
+		t.Fatal("Verify accepted tampered delta archive")
 	}
 }

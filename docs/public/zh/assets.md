@@ -234,7 +234,7 @@ w.WatchAssets(mgr, func(path string, names []string, err error) {
 
 ## 可下载资源包（DLC）
 
-可以从已编码的资源目录按版本化定义构建资源包。构建器会排序路径并固定 ZIP 时间戳，因此相同输入会产生逐字节相同的 ZIP。将十六进制或 base64 编码的 Ed25519 私钥放在 `GAME_PACK_KEY` 中即可同时签名每个归档摘要与规范的 `catalog.json` 目录文档（覆盖 `version`、单调递增的 `serial` 以及每个包的 `id`、`group`、`url`、`version`、构建范围、`size` 和 `sha256`）。传入 `-serial` 可指定目录序号；省略时 `game dlc build` 会基于现有 `catalog.json` 自动递增序号。上传前使用 `game dlc verify` 检查 `catalog.json` 或 `manifest.json` 及其本地归档、哈希和签名。
+可以从已编码的资源目录按版本化定义构建资源包。构建器会排序路径、固定 ZIP 时间戳，并对已压缩媒体扩展名（`.ktx2`、`.png`、`.aac`、`.mp3`、`.glb` 等）使用 `zip.Store`，因此相同输入会产生逐字节相同的 ZIP 且不会重复压缩媒体。将十六进制或 base64 编码的 Ed25519 私钥放在 `GAME_PACK_KEY` 中即可同时签名每个归档摘要与规范的 `catalog.json` 目录文档（覆盖 `version`、单调递增的 `serial` 以及每个包的 `id`、`group`、`url`、`version`、构建范围、`size`、`sha256` 和 `deltas`）。传入 `-serial` 可指定目录序号；省略时 `game dlc build` 会基于现有 `catalog.json` 自动递增序号。`game dlc diff base.zip target.zip` 生成经过校验的条目级 `.delta.zip` 增量补丁并更新 `catalog.json` 和 `manifest.json`，使持有旧版本的玩家仅需下载变更文件。上传前使用 `game dlc verify` 检查 `catalog.json` 或 `manifest.json` 及其本地归档、增量补丁、哈希和签名。
 
 ```yaml
 version: 1
@@ -279,7 +279,8 @@ _, err = dlc.Prune(catalog)
 ```
 
 - **已签名目录与回滚保护**：`FetchCatalog` 使用 `ParseCatalog` 解析目录（拒绝未知字段、重复键、尾部多余数据、不支持的版本与为 0 的 `serial`），用 `PublicKey` 校验 `Catalog.Signature` 对 `Catalog.CanonicalBytes()` 的签名，并拒绝任何 `Serial` 低于先前已接受最大序号的目录（`ErrCatalogRollback`）。最近接受的目录通过 `CatalogStore` 持久化（默认经由 `DLCOptions.Storage` 使用 `CoreCatalogStore`，文件存储可用 `NewFileCatalogStore`，内存存储可用 `NewMemoryCatalogStore`）。启动时若服务器不可达，`FetchCatalog` 会在重新校验签名后回退到缓存目录（`CachedCatalog` 可直接读取缓存目录）；被篡改的响应、回滚响应以及 HTTP 错误状态绝不会回退到缓存。
-- **待更新列表与下载大小**：`Updates(catalog)` 在不改动缓存的前提下检查所有与 `AppBuild` 兼容的资源包，返回包含 `Cached`（已按大小与 SHA-256 核验）、`PartialBytes`（磁盘上可续传的 `.part` 字节数）以及 `DownloadBytes`（未缓存时为 `Spec.Size - PartialBytes`）的 `PackUpdate` 列表。
+- **待更新列表与下载大小**：`Updates(catalog)` 在不改动缓存的前提下检查所有与 `AppBuild` 兼容的资源包，返回包含 `Cached`（已按大小与 SHA-256 核验）、`Delta`（当本地缓存基线包匹配 `Spec.Deltas` 某项时非空）、`PartialBytes`（磁盘上可续传的 `.part` 字节数）以及 `DownloadBytes`（剩余增量补丁或完整包下载字节数）的 `PackUpdate` 列表。
+- **增量补丁、限速与重试**：当 `PackSpec.Deltas` 列出的补丁其 `BaseVersion` 与 `BaseSHA256` 匹配本地已缓存的基线包时，`Fetch` 仅下载 `.delta.zip` 补丁，经由 `ApplyPackDelta` 重建逐字节一致的目标包并校验大小、SHA-256、Ed25519 签名与 ZIP 限制；若基线包或补丁缺失或损坏则自动回退到完整包下载。设置 `DLCOptions.BytesPerSecond` 可用共享令牌桶限制下载速率，设置 `DLCOptions.Retries` / `RetryBackoff` 可对临时网络错误与 HTTP `429`/`5xx`（遵守 `Retry-After`）进行指数退避重试，同时保留 `.part` 断点续传偏移。
 - **清理过时资源包**：`DirPackCache` 和 `MemoryPackCache` 均实现了 `PackCache.Keys()`，列出所有已提交的缓存键。`Prune(catalog)` 删除目录不再列出的已缓存版本，跳过当前仍在挂载中的包并延迟到最后一个挂载释放时删除，与 `Remove` 保持一致。
 - 未设置 `PublicKey` 时，所有资源包与目录都会以 `ErrInvalidSignature` 被拒绝，否则提供 `PackSpec` 或目录的一方就能决定挂载什么。开发期间，或 `PackSpec` 随应用一起发布时，可设置 `AllowUnsigned` 接受未签名的资源包与目录。来自 `FetchCatalog` 已校验 `Catalog` 的资源包不必重复携带单个包的 `PackSpec.Signature`，而独立分发的资源包仍需要 `PackSpec.Signature`。
 - 已缓存的资源包会在挂载所用的同一个读取器上再次校验。`DirPackCache` 通过一个保持打开的文件读取已挂载的资源包，因此之后替换或删除缓存文件不会改变挂载内容（在 Windows 上，资源包释放前删除会失败）。
@@ -400,6 +401,7 @@ mgr := assets.NewManager(cx, remote.With(remote.Options{
 - 缓存中已存在且大小与 SHA-256 相符的文件无需发起网络请求，因此缓存预热后可支持离线启动；损坏或截断的缓存条目会被自动清理并重新拉取。
 - 对同一内容哈希的并发加载会合并为单次在途请求；取消其中一个等待者不影响其他等待者，只有最后一个等待者取消时才会中止底层请求。
 - `remote.Options.Fetch`（`func(ctx context.Context, url string) (io.ReadCloser, int64, error)`）是传输扩展点，默认使用 `net/http`，小游戏等不使用 `net/http` 的目标可直接接入宿主请求接口。
+- 设置 `remote.Options.BytesPerSecond` 可通过共享令牌桶限制下载速率。使用 `remote.SignManifest` 为 `remote.yaml` 签名，并传入 `Options.PublicKey`、`Options.MinSerial` 与 `Options.ManifestStore`（或 `Options.Storage`）以拒绝被篡改或回滚的清单（`ErrInvalidSignature` / `ErrManifestRollback`）。
 - `remote.DirCache` 按 `Quota`（默认 200 MiB，对齐小游戏本地文件系统上限）执行最近最少使用（LRU）淘汰，且绝不移除正在加载或已加载的 `Group` 所固定的文件；它通过临时文件原子写入，将访问时间持久化在紧凑的 `index.yaml` 文本索引中，并提供 `Usage()`（`Bytes`、`Quota`、`Files`、`PinnedBytes`）与 `Clear()` 供设置界面展示与清理（可通过 `remote.CacheOf(mgr)` 获取已挂载的缓存）。在没有本地磁盘的目标（如 Web）上可使用 `remote.MemoryCache`。
 
 ### 内存预算

@@ -10,7 +10,7 @@ func TestManifestFormatConformance(t *testing.T) {
 	formattest.Run(t, formattest.Format[*Manifest]{
 		Decode: ParseManifest,
 		Encode: EncodeManifest,
-		Files:  []string{"testdata/remote.yaml"},
+		Files:  []string{"testdata/remote.yaml", "testdata/remote-signed.yaml"},
 		Doc:    "assets/remote#manifest",
 	})
 }

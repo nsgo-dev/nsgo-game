@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/assets"
@@ -86,6 +87,9 @@ type PackSpec struct {
 	// the pack, encoded as hex or base64. Required when DLCOptions.PublicKey is
 	// set.
 	Signature string `json:"signature,omitempty"`
+	// Deltas lists optional incremental patch archives that reconstruct this
+	// pack from an earlier cached version of the same pack ID.
+	Deltas []PackDelta `json:"deltas,omitempty"`
 }
 
 // PackManifest is a JSON catalog of downloadable content packs.
@@ -741,6 +745,18 @@ type DLCOptions struct {
 	// CatalogKey is the core.Storage key used with Storage. When empty,
 	// DefaultCatalogStorageKey is used.
 	CatalogKey string
+	// BytesPerSecond caps download throughput in bytes per second using a
+	// token bucket shared across downloads on this manager. Zero or negative
+	// disables throttling.
+	BytesPerSecond int64
+	// Retries is the number of additional attempts after a transient download
+	// error (network failure, HTTP 429 or 5xx). Integrity mismatches and other
+	// 4xx responses are never retried. Zero disables retries.
+	Retries int
+	// RetryBackoff is the initial delay before the first retry (doubled on
+	// each subsequent attempt, honoring HTTP Retry-After when present). When
+	// <= 0, DefaultRetryBackoff is used.
+	RetryBackoff time.Duration
 }
 
 // PackLimits bounds the size and structure of a DLC pack ZIP.
@@ -788,6 +804,9 @@ type DLCManager struct {
 	httpClient    *http.Client
 	chunkSize     int
 	limits        PackLimits
+	limiter       *rateLimiter
+	retries       int
+	retryBackoff  time.Duration
 
 	catalogMu            sync.Mutex
 	lastSerial           uint64
@@ -832,6 +851,14 @@ func NewDLCManager(opts DLCOptions) *DLCManager {
 	if len(opts.PublicKey) > 0 {
 		pubKey = slices.Clone(opts.PublicKey)
 	}
+	retries := opts.Retries
+	if retries < 0 {
+		retries = 0
+	}
+	retryBackoff := opts.RetryBackoff
+	if retryBackoff <= 0 {
+		retryBackoff = DefaultRetryBackoff
+	}
 	return &DLCManager{
 		appBuild:             opts.AppBuild,
 		publicKey:            pubKey,
@@ -841,6 +868,9 @@ func NewDLCManager(opts DLCOptions) *DLCManager {
 		httpClient:           client,
 		chunkSize:            chunkSize,
 		limits:               opts.Limits.withDefaults(),
+		limiter:              newRateLimiter(opts.BytesPerSecond),
+		retries:              retries,
+		retryBackoff:         retryBackoff,
 		verifiedCatalogPacks: map[string]canonicalPack{},
 		locks:                map[string]*keyLock{},
 		mounts:               map[string]*packMount{},
@@ -889,6 +919,28 @@ func (d *DLCManager) checkSpec(spec PackSpec) error {
 	if strings.TrimSpace(spec.Signature) != "" {
 		if _, err := decodeSignature(spec.Signature); err != nil {
 			return fmt.Errorf("%w: pack %q: %v", ErrInvalidSignature, spec.ID, err)
+		}
+	}
+	seenDeltaBase := make(map[string]struct{}, len(spec.Deltas))
+	for i, delta := range spec.Deltas {
+		if strings.TrimSpace(delta.BaseVersion) == "" {
+			return fmt.Errorf("assets: dlc: pack %q delta[%d]: base_version is required", spec.ID, i)
+		}
+		if _, dup := seenDeltaBase[delta.BaseVersion]; dup {
+			return fmt.Errorf("assets: dlc: pack %q delta[%d]: duplicate base_version %q", spec.ID, i, delta.BaseVersion)
+		}
+		seenDeltaBase[delta.BaseVersion] = struct{}{}
+		if delta.Size < 0 {
+			return fmt.Errorf("%w: pack %q delta[%d] has negative size %d", ErrSizeMismatch, spec.ID, i, delta.Size)
+		}
+		if delta.Size > d.limits.MaxPackBytes {
+			return fmt.Errorf("%w: pack %q delta[%d] is %d bytes, more than %d", ErrPackTooLarge, spec.ID, i, delta.Size, d.limits.MaxPackBytes)
+		}
+		if _, err := decodeSHA256(delta.BaseSHA256); err != nil {
+			return fmt.Errorf("%w: pack %q delta[%d] base_sha256: %v", ErrHashMismatch, spec.ID, i, err)
+		}
+		if _, err := decodeSHA256(delta.SHA256); err != nil {
+			return fmt.Errorf("%w: pack %q delta[%d] sha256: %v", ErrHashMismatch, spec.ID, i, err)
 		}
 	}
 	return nil
@@ -976,6 +1028,38 @@ func (d *DLCManager) Fetch(ctx context.Context, spec PackSpec, onProgress func(d
 		}
 		_ = d.cache.RemovePart(key)
 		offset = 0
+	}
+
+	// 3.5. Try incremental delta patching when no partial full download is in
+	// progress and a matching base pack is already cached locally. Any delta
+	// download, verification, or reconstruction failure falls back cleanly to
+	// downloading the full pack archive.
+	if offset == 0 && len(spec.Deltas) > 0 {
+		applied, deltaErr := d.tryFetchViaDelta(ctx, key, spec, onProgress)
+		if deltaErr != nil {
+			return nil, deltaErr
+		}
+		if applied {
+			r, size, openErr := d.cache.OpenPartReader(key)
+			if openErr == nil {
+				_, bytesBad, verifyErr := d.verifyPack(r, size, spec)
+				closeReader(r)
+				if verifyErr == nil {
+					if commitErr := d.cache.CommitPart(key); commitErr != nil {
+						_ = d.cache.RemovePart(key)
+						return nil, fmt.Errorf("assets: dlc %q: commit pack: %w", spec.ID, commitErr)
+					}
+					return d.openVerifiedCommitted(key, spec)
+				}
+				_ = d.cache.RemovePart(key)
+				if !bytesBad {
+					d.removeUnlessMounted(key)
+					return nil, verifyErr
+				}
+			} else {
+				_ = d.cache.RemovePart(key)
+			}
+		}
 	}
 
 	if strings.TrimSpace(spec.URL) == "" {
@@ -1129,38 +1213,104 @@ func (d *DLCManager) FetchGroup(
 }
 
 func (d *DLCManager) downloadPart(ctx context.Context, key string, spec PackSpec, offset int64, onProgress func(downloaded, total int64)) error {
-	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, spec.URL, nil)
-		if err != nil {
-			return fmt.Errorf("assets: dlc %q: build request: %w", spec.ID, err)
+	verifyPart := func() bool {
+		if spec.Size != 0 {
+			return false
 		}
-		if offset > 0 {
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		r, size, openErr := d.cache.OpenPartReader(key)
+		if openErr != nil {
+			return false
 		}
-
-		resp, err := d.httpClient.Do(req)
-		if err != nil {
-			return fmt.Errorf("assets: dlc %q: download: %w", spec.ID, err)
+		_, _, verifyErr := d.verifyPack(r, size, spec)
+		closeReader(r)
+		if verifyErr == nil && onProgress != nil {
+			onProgress(size, size)
 		}
-
-		retryFromZero, err := d.handleDownloadResponse(ctx, key, spec, offset, resp, onProgress)
-		resp.Body.Close()
-		if retryFromZero && attempt == 0 {
-			_ = d.cache.RemovePart(key)
-			offset = 0
-			continue
-		}
-		return err
+		return verifyErr == nil
 	}
-	return fmt.Errorf("assets: dlc %q: download failed after retry", spec.ID)
+	return d.downloadToPart(ctx, key, spec.ID, spec.URL, spec.Size, d.maxDownload(spec), offset, verifyPart, onProgress)
+}
+
+func (d *DLCManager) downloadToPart(
+	ctx context.Context,
+	key string,
+	label string,
+	rawURL string,
+	expectedSize int64,
+	limit int64,
+	offset int64,
+	verifyCompleteOn416 func() bool,
+	onProgress func(downloaded, total int64),
+) error {
+	var lastErr error
+	for transientAttempt := 0; transientAttempt <= d.retries; transientAttempt++ {
+		if transientAttempt > 0 {
+			delay := retryDelay(d.retryBackoff, transientAttempt, retryAfterFromError(lastErr))
+			if err := sleepWithContext(ctx, delay); err != nil {
+				return err
+			}
+			// Re-read .part size so retries after mid-stream disconnects resume
+			// from the already-persisted offset.
+			if partOff, err := d.cache.PartSize(key); err == nil {
+				if partOff > limit {
+					_ = d.cache.RemovePart(key)
+					offset = 0
+				} else {
+					offset = partOff
+				}
+			}
+		}
+
+		var attemptErr error
+		for rangeAttempt := 0; rangeAttempt < 2; rangeAttempt++ {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+			if err != nil {
+				return fmt.Errorf("assets: dlc %q: build request: %w", label, err)
+			}
+			if offset > 0 {
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+			}
+
+			resp, err := d.httpClient.Do(req)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				attemptErr = fmt.Errorf("assets: dlc %q: download: %w", label, err)
+				break
+			}
+
+			retryFromZero, err := d.handleDownloadResponse(ctx, key, label, expectedSize, limit, offset, resp, verifyCompleteOn416, onProgress)
+			_ = resp.Body.Close()
+			if retryFromZero && rangeAttempt == 0 {
+				_ = d.cache.RemovePart(key)
+				offset = 0
+				continue
+			}
+			attemptErr = err
+			break
+		}
+
+		if attemptErr == nil {
+			return nil
+		}
+		lastErr = attemptErr
+		if !isRetryableRemoteError(attemptErr) || transientAttempt == d.retries {
+			return attemptErr
+		}
+	}
+	return lastErr
 }
 
 func (d *DLCManager) handleDownloadResponse(
 	ctx context.Context,
 	key string,
-	spec PackSpec,
+	label string,
+	expectedSize int64,
+	limit int64,
 	offset int64,
 	resp *http.Response,
+	verifyCompleteOn416 func() bool,
 	onProgress func(downloaded, total int64),
 ) (retryFromZero bool, err error) {
 	var (
@@ -1168,15 +1318,14 @@ func (d *DLCManager) handleDownloadResponse(
 		downloaded int64
 		totalSize  int64 = -1
 	)
-	if spec.Size > 0 {
-		totalSize = spec.Size
+	if expectedSize > 0 {
+		totalSize = expectedSize
 	}
 
-	limit := d.maxDownload(spec)
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		if offset == 0 {
-			return false, fmt.Errorf("assets: dlc %q: unexpected 206 Partial Content without Range request", spec.ID)
+			return false, fmt.Errorf("assets: dlc %q: unexpected 206 Partial Content without Range request", label)
 		}
 		// Appending a body whose range the server does not state could splice the wrong bytes onto the partial download, so a 206 without Content-Range starts over (#546).
 		cr := resp.Header.Get("Content-Range")
@@ -1185,15 +1334,15 @@ func (d *DLCManager) handleDownloadResponse(
 		}
 		start, _, total, ok := parseContentRange(cr)
 		if !ok {
-			return false, fmt.Errorf("assets: dlc %q: invalid Content-Range %q", spec.ID, cr)
+			return false, fmt.Errorf("assets: dlc %q: invalid Content-Range %q", label, cr)
 		}
 		if start != offset {
-			return false, fmt.Errorf("assets: dlc %q: Content-Range start %d does not match requested offset %d", spec.ID, start, offset)
+			return false, fmt.Errorf("assets: dlc %q: Content-Range start %d does not match requested offset %d", label, start, offset)
 		}
 		if total >= 0 {
-			if spec.Size > 0 && total != spec.Size {
+			if expectedSize > 0 && total != expectedSize {
 				_ = d.cache.RemovePart(key)
-				return false, fmt.Errorf("%w: server total %d != spec size %d", ErrSizeMismatch, total, spec.Size)
+				return false, fmt.Errorf("%w: server total %d != spec size %d", ErrSizeMismatch, total, expectedSize)
 			}
 			if total > limit {
 				_ = d.cache.RemovePart(key)
@@ -1207,9 +1356,9 @@ func (d *DLCManager) handleDownloadResponse(
 		downloaded = offset
 
 	case http.StatusOK:
-		if spec.Size > 0 && resp.ContentLength >= 0 && resp.ContentLength != spec.Size {
+		if expectedSize > 0 && resp.ContentLength >= 0 && resp.ContentLength != expectedSize {
 			_ = d.cache.RemovePart(key)
-			return false, fmt.Errorf("%w: server content-length %d != spec size %d", ErrSizeMismatch, resp.ContentLength, spec.Size)
+			return false, fmt.Errorf("%w: server content-length %d != spec size %d", ErrSizeMismatch, resp.ContentLength, expectedSize)
 		}
 		if resp.ContentLength > limit {
 			_ = d.cache.RemovePart(key)
@@ -1223,31 +1372,20 @@ func (d *DLCManager) handleDownloadResponse(
 
 	case http.StatusRequestedRangeNotSatisfiable:
 		if offset > 0 {
-			// If spec.Size was unspecified and the .part file is already the
-			// complete archive, let caller verify it cleanly.
-			if spec.Size == 0 {
-				if r, size, openErr := d.cache.OpenPartReader(key); openErr == nil {
-					_, _, verifyErr := d.verifyPack(r, size, spec)
-					closeReader(r)
-					if verifyErr == nil {
-						if onProgress != nil {
-							onProgress(size, size)
-						}
-						return false, nil
-					}
-				}
+			if verifyCompleteOn416 != nil && verifyCompleteOn416() {
+				return false, nil
 			}
 			return true, nil
 		}
-		return false, fmt.Errorf("assets: dlc %q: unexpected HTTP status %s", spec.ID, resp.Status)
+		return false, fmt.Errorf("assets: dlc %q: %w", label, newHTTPStatusError(resp))
 
 	default:
-		return false, fmt.Errorf("assets: dlc %q: unexpected HTTP status %s", spec.ID, resp.Status)
+		return false, fmt.Errorf("assets: dlc %q: %w", label, newHTTPStatusError(resp))
 	}
 
 	w, err := d.cache.OpenPartWriter(key, appendMode)
 	if err != nil {
-		return false, fmt.Errorf("assets: dlc %q: open partial writer: %w", spec.ID, err)
+		return false, fmt.Errorf("assets: dlc %q: open partial writer: %w", label, err)
 	}
 	if appendMode && downloaded > 0 && onProgress != nil {
 		onProgress(downloaded, totalSize)
@@ -1259,39 +1397,227 @@ func (d *DLCManager) handleDownloadResponse(
 			_ = w.Close()
 			return false, ctxErr
 		}
-		n, readErr := resp.Body.Read(buf)
+		readCap := d.limiter.readChunkSize(len(buf))
+		n, readErr := resp.Body.Read(buf[:readCap])
 		if n > 0 {
 			if downloaded+int64(n) > limit {
 				_ = w.Close()
 				_ = d.cache.RemovePart(key)
-				if spec.Size > 0 {
-					return false, fmt.Errorf("%w: download exceeded expected size %d", ErrSizeMismatch, spec.Size)
+				if expectedSize > 0 {
+					return false, fmt.Errorf("%w: download exceeded expected size %d", ErrSizeMismatch, expectedSize)
 				}
-				return false, fmt.Errorf("%w: download of pack %q without a size passed %d bytes", ErrPackTooLarge, spec.ID, limit)
+				return false, fmt.Errorf("%w: download of pack %q without a size passed %d bytes", ErrPackTooLarge, label, limit)
 			}
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
 				_ = w.Close()
-				return false, fmt.Errorf("assets: dlc %q: write partial pack: %w", spec.ID, writeErr)
+				return false, fmt.Errorf("assets: dlc %q: write partial pack: %w", label, writeErr)
 			}
 			downloaded += int64(n)
 			if onProgress != nil {
 				onProgress(downloaded, totalSize)
+			}
+			if waitErr := d.limiter.wait(ctx, n); waitErr != nil {
+				_ = w.Close()
+				return false, waitErr
 			}
 		}
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
-			// Preserve .part so the next Fetch resumes from the written offset.
+			// Preserve .part so the next Fetch or retry resumes from the written offset.
 			_ = w.Close()
-			return false, fmt.Errorf("assets: dlc %q: read body: %w", spec.ID, readErr)
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return false, fmt.Errorf("assets: dlc %q: read body: %w", label, readErr)
 		}
 	}
 
 	if err := w.Close(); err != nil {
-		return false, fmt.Errorf("assets: dlc %q: close partial pack: %w", spec.ID, err)
+		return false, fmt.Errorf("assets: dlc %q: close partial pack: %w", label, err)
 	}
 	return false, nil
+}
+
+func deltaCacheKey(targetKey string, delta PackDelta) string {
+	digest := strings.ToLower(strings.TrimSpace(delta.SHA256))
+	if len(digest) > 16 {
+		digest = digest[:16]
+	}
+	return targetKey + ".delta." + digest
+}
+
+func (d *DLCManager) findMatchingDelta(spec PackSpec) (PackDelta, io.ReaderAt, int64, bool) {
+	if len(spec.Deltas) == 0 {
+		return PackDelta{}, nil, 0, false
+	}
+	targetKey := spec.CacheKey()
+	var (
+		bestDelta PackDelta
+		bestR     io.ReaderAt
+		bestSize  int64
+		found     bool
+	)
+	for _, delta := range spec.Deltas {
+		if strings.TrimSpace(delta.BaseVersion) == "" || strings.TrimSpace(delta.URL) == "" {
+			continue
+		}
+		if delta.Size < 0 || delta.Size > d.limits.MaxPackBytes {
+			continue
+		}
+		if spec.Size > 0 && delta.Size > 0 && delta.Size >= spec.Size {
+			continue
+		}
+		wantBaseSHA, err := decodeSHA256(delta.BaseSHA256)
+		if err != nil {
+			continue
+		}
+		if _, err := decodeSHA256(delta.SHA256); err != nil {
+			continue
+		}
+		baseKey := PackSpec{ID: spec.ID, Version: delta.BaseVersion}.CacheKey()
+		if baseKey == targetKey {
+			continue
+		}
+		r, size, err := d.cache.Open(baseKey)
+		if err != nil {
+			continue
+		}
+		if size > d.limits.MaxPackBytes {
+			closeReader(r)
+			continue
+		}
+		gotBaseSHA, err := hashReaderAtBytes(r, size)
+		if err != nil || subtle.ConstantTimeCompare(gotBaseSHA, wantBaseSHA) != 1 {
+			closeReader(r)
+			continue
+		}
+		if !found || (delta.Size > 0 && (bestDelta.Size == 0 || delta.Size < bestDelta.Size)) {
+			if found {
+				closeReader(bestR)
+			}
+			bestDelta = delta
+			bestR = r
+			bestSize = size
+			found = true
+			continue
+		}
+		closeReader(r)
+	}
+	return bestDelta, bestR, bestSize, found
+}
+
+func (d *DLCManager) tryFetchViaDelta(
+	ctx context.Context,
+	key string,
+	spec PackSpec,
+	onProgress func(downloaded, total int64),
+) (bool, error) {
+	delta, baseR, baseSize, ok := d.findMatchingDelta(spec)
+	if !ok {
+		return false, nil
+	}
+	defer closeReader(baseR)
+
+	dKey := deltaCacheKey(key, delta)
+	deltaLimit := d.limits.MaxPackBytes
+	if delta.Size > 0 {
+		deltaLimit = delta.Size
+	}
+
+	offset, err := d.cache.PartSize(dKey)
+	if err != nil {
+		_ = d.cache.RemovePart(dKey)
+		return false, nil
+	}
+	if offset > deltaLimit {
+		_ = d.cache.RemovePart(dKey)
+		offset = 0
+	}
+
+	needDownload := true
+	if delta.Size > 0 && offset == delta.Size {
+		if d.verifyDeltaPart(dKey, delta) == nil {
+			needDownload = false
+			if onProgress != nil {
+				onProgress(delta.Size, delta.Size)
+			}
+		} else {
+			_ = d.cache.RemovePart(dKey)
+			offset = 0
+		}
+	}
+
+	if needDownload {
+		verifyDelta416 := func() bool {
+			if delta.Size != 0 {
+				return false
+			}
+			return d.verifyDeltaPart(dKey, delta) == nil
+		}
+		if err := d.downloadToPart(ctx, dKey, spec.ID, delta.URL, delta.Size, deltaLimit, offset, verifyDelta416, onProgress); err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			_ = d.cache.RemovePart(dKey)
+			return false, nil
+		}
+	}
+
+	deltaR, deltaSize, err := d.cache.OpenPartReader(dKey)
+	if err != nil {
+		_ = d.cache.RemovePart(dKey)
+		return false, nil
+	}
+	if err := verifyDeltaArchive(deltaR, deltaSize, delta); err != nil {
+		closeReader(deltaR)
+		_ = d.cache.RemovePart(dKey)
+		return false, nil
+	}
+
+	w, err := d.cache.OpenPartWriter(key, false)
+	if err != nil {
+		closeReader(deltaR)
+		_ = d.cache.RemovePart(dKey)
+		return false, nil
+	}
+	applyErr := ApplyPackDelta(baseR, baseSize, deltaR, deltaSize, w, d.limits)
+	closeErr := w.Close()
+	closeReader(deltaR)
+	_ = d.cache.RemovePart(dKey)
+	if applyErr != nil || closeErr != nil {
+		_ = d.cache.RemovePart(key)
+		return false, nil
+	}
+	return true, nil
+}
+
+func (d *DLCManager) verifyDeltaPart(dKey string, delta PackDelta) error {
+	r, size, err := d.cache.OpenPartReader(dKey)
+	if err != nil {
+		return err
+	}
+	defer closeReader(r)
+	return verifyDeltaArchive(r, size, delta)
+}
+
+func verifyDeltaArchive(r io.ReaderAt, size int64, delta PackDelta) error {
+	if delta.Size > 0 && size != delta.Size {
+		return fmt.Errorf("%w: delta size %d != expected %d", ErrSizeMismatch, size, delta.Size)
+	}
+	wantSHA, err := decodeSHA256(delta.SHA256)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrHashMismatch, err)
+	}
+	gotSHA, err := hashReaderAtBytes(r, size)
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare(gotSHA, wantSHA) != 1 {
+		return fmt.Errorf("%w: delta sha256 mismatch", ErrHashMismatch)
+	}
+	return nil
 }
 
 // verifyPack checks the size, SHA-256, signature and ZIP structure of the pack r holds. bytesBad reports a failure of the bytes themselves (their size, their hash, or reading them), which another download could fix, as opposed to a spec or a pack that verifies the same way every time.

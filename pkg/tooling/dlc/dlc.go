@@ -175,7 +175,7 @@ func Build(d *Definition, opts BuildOptions) (BuildResult, error) {
 		if err != nil {
 			return BuildResult{}, fmt.Errorf("read %s: %w", name, err)
 		}
-		h := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: epoch()}
+		h := &zip.FileHeader{Name: name, Method: zipMethodForEntry(name), Modified: epoch()}
 		w, err := zw.CreateHeader(h)
 		if err != nil {
 			return BuildResult{}, err
@@ -348,6 +348,40 @@ func Verify(manifestPath string, publicKey ed25519.PublicKey) error {
 				return fmt.Errorf("pack %q: unsafe entry %q", spec.ID, f.Name)
 			}
 		}
+		for _, delta := range spec.Deltas {
+			if delta.URL == "" {
+				return fmt.Errorf("pack %q delta %q has no url", spec.ID, delta.BaseVersion)
+			}
+			dName := path.Base(delta.URL)
+			if dName == ".." || strings.Contains(dName, "\\") {
+				return fmt.Errorf("pack %q delta %q: url %q does not end in an archive file name", spec.ID, delta.BaseVersion, delta.URL)
+			}
+			deltaBytes, err := os.ReadFile(filepath.Join(base, dName))
+			if err != nil {
+				return fmt.Errorf("pack %q delta %q: %w", spec.ID, delta.BaseVersion, err)
+			}
+			if delta.Size > 0 && int64(len(deltaBytes)) != delta.Size {
+				return fmt.Errorf("pack %q delta %q: size mismatch", spec.ID, delta.BaseVersion)
+			}
+			dDigest := sha256.Sum256(deltaBytes)
+			dWant, err := hex.DecodeString(delta.SHA256)
+			if err != nil || len(dWant) != sha256.Size || !bytes.Equal(dWant, dDigest[:]) {
+				return fmt.Errorf("pack %q delta %q: sha256 mismatch", spec.ID, delta.BaseVersion)
+			}
+			stats, err := remote.InspectPackDelta(bytes.NewReader(deltaBytes), int64(len(deltaBytes)), remote.DefaultPackLimits())
+			if err != nil {
+				return fmt.Errorf("pack %q delta %q: %w", spec.ID, delta.BaseVersion, err)
+			}
+			if !strings.EqualFold(stats.BaseSHA256, strings.TrimSpace(delta.BaseSHA256)) {
+				return fmt.Errorf("pack %q delta %q: base_sha256 mismatch", spec.ID, delta.BaseVersion)
+			}
+			if !strings.EqualFold(stats.TargetSHA256, strings.TrimSpace(spec.SHA256)) {
+				return fmt.Errorf("pack %q delta %q: target_sha256 mismatch", spec.ID, delta.BaseVersion)
+			}
+			if spec.Size > 0 && stats.TargetSize != spec.Size {
+				return fmt.Errorf("pack %q delta %q: target size mismatch", spec.ID, delta.BaseVersion)
+			}
+		}
 	}
 	return nil
 }
@@ -444,3 +478,16 @@ func glob(pattern, name string) bool {
 }
 func filepathFromSlash(s string) string { return strings.ReplaceAll(s, "/", string(os.PathSeparator)) }
 func epoch() (t time.Time)              { return time.Unix(0, 0).UTC() }
+
+// zipMethodForEntry chooses zip.Store for already-compressed media and archive
+// extensions so Build avoids wasting CPU and inflating pre-compressed assets.
+func zipMethodForEntry(name string) uint16 {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".ktx2", ".png", ".jpg", ".jpeg", ".webp", ".avif", ".dds", ".gif",
+		".aac", ".m4a", ".mp3", ".ogg", ".opus", ".flac", ".mp4", ".webm",
+		".glb", ".gz", ".zst", ".br", ".zip":
+		return zip.Store
+	default:
+		return zip.Deflate
+	}
+}
