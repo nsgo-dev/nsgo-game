@@ -376,6 +376,8 @@ func raycastShape(fx, fy, dx, dy float64, s Shape) (RaycastHit, bool) {
 		return raycastCircle(fx, fy, dx, dy, s.Circle)
 	case ShapeChain:
 		return raycastChain(fx, fy, dx, dy, s.Chain)
+	case ShapeCompound:
+		return raycastCompound(fx, fy, dx, dy, s.Compound)
 	default:
 		h, ok := shapeHull(s)
 		if !ok {

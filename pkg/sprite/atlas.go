@@ -62,7 +62,7 @@ type Frame struct {
 	Width, Height float32
 	// PivotX and PivotY are the frame's pivot in the untrimmed picture, in points from its top left: TexturePacker's per-frame pivot, or 0 when the export gives none. NewSprite puts the sprite's origin here.
 	PivotX, PivotY float32
-	// Shapes are the frame's convex collision polygons in untrimmed frame points from the top left, wound clockwise on screen (positive signed area in Y-down space).
+	// Shapes are the frame's convex collision polygons in untrimmed frame points from the top left, wound clockwise on screen (positive signed area in Y-down space), each with 3 to MaxShapeVertices vertices; LoadAtlas refuses a shape CheckShape refuses.
 	Shapes [][]math2d.Vec2
 	// Points are the frame's named image points (such as "muzzle", "hand", or "feet") in untrimmed frame points from the top left.
 	Points map[string]math2d.Vec2
@@ -96,7 +96,7 @@ func (f Frame) Size() math2d.Vec2 {
 
 // LoadAtlas reads the JSON atlas data that TexturePacker ("JSON (Hash)" and "JSON (Array)") or Aseprite (json-hash and json-array) exports for img, the image it packed.
 //
-// Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot becomes the frame's PivotX and PivotY, in points of the untrimmed picture, and a frame's flipX and flipY become its FlipX and FlipY. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices. Frames a packer rotated are refused: export with rotation off.
+// Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot becomes the frame's PivotX and PivotY, in points of the untrimmed picture, and a frame's flipX and flipY become its FlipX and FlipY. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices. Frames a packer rotated are refused: export with rotation off. So is a frame's collision shape that CheckShape refuses, such as a concave polygon or one of more than MaxShapeVertices vertices, naming the frame and the shape's index.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
@@ -183,6 +183,9 @@ func loadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
 						return nil, loaderr.Errorf(loaderr.Join(framePath(frames, i, byName), loaderr.Path("shapes", si, vi)), "write polygon vertices as finite numbers", "frame %q shape %d vertex %d is not finite", f.Name, si, vi)
 					}
 					pts[vi] = math2d.Vec2{X: p.X / scale, Y: p.Y / scale}
+				}
+				if issue := shapeProblem(pts); issue != nil {
+					return nil, loaderr.Errorf(loaderr.Join(framePath(frames, i, byName), loaderr.Path("shapes", si)), issue.fix, "frame %q shape %d %s", f.Name, si, issue.msg)
 				}
 				fr.Shapes[si] = pts
 			}

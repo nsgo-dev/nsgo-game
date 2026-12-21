@@ -89,17 +89,20 @@ const (
 	ShapeSegment
 	// ShapeChain holds a Chain.
 	ShapeChain
+	// ShapeCompound holds a Compound.
+	ShapeCompound
 )
 
-// Shape holds one of Box, Circle, Polygon, Capsule, Segment or Chain, selected by Kind, so bodies, triggers and queries handle every shape uniformly. Shapes are comparable with ==; a chain compares by its pointer.
+// Shape holds one of Box, Circle, Polygon, Capsule, Segment, Chain or Compound, selected by Kind, so bodies, triggers and queries handle every shape uniformly. Shapes are comparable with ==; a chain or compound compares by its pointer.
 type Shape struct {
-	Kind    ShapeKind
-	Box     Box
-	Circle  Circle
-	Polygon Polygon
-	Capsule Capsule
-	Segment Segment
-	Chain   *Chain
+	Kind     ShapeKind
+	Box      Box
+	Circle   Circle
+	Polygon  Polygon
+	Capsule  Capsule
+	Segment  Segment
+	Chain    *Chain
+	Compound *Compound `json:",omitempty"`
 }
 
 // BoxShape returns a Shape wrapping b.
@@ -108,7 +111,7 @@ func BoxShape(b Box) Shape { return Shape{Kind: ShapeBox, Box: b} }
 // CircleShape returns a Shape wrapping c.
 func CircleShape(c Circle) Shape { return Shape{Kind: ShapeCircle, Circle: c} }
 
-// Empty reports whether s holds no usable geometry: a Box or Circle without positive area, a Polygon or Capsule that is empty, a Segment of zero length or a Chain without a segment. Segments and chains have no area but are not empty.
+// Empty reports whether s holds no usable geometry: a Box or Circle without positive area, a Polygon or Capsule that is empty, a Segment of zero length, a Chain without a segment or a Compound without a part or with an empty one. Segments and chains have no area but are not empty.
 func (s Shape) Empty() bool {
 	switch s.Kind {
 	case ShapeBox:
@@ -123,6 +126,8 @@ func (s Shape) Empty() bool {
 		return s.Segment.Empty()
 	case ShapeChain:
 		return s.Chain.Empty()
+	case ShapeCompound:
+		return s.Compound.Empty()
 	default:
 		return true
 	}
@@ -146,6 +151,8 @@ func (s Shape) Bounds() Box {
 		return s.Segment.Bounds()
 	case ShapeChain:
 		return s.Chain.Bounds()
+	case ShapeCompound:
+		return s.Compound.Bounds()
 	default:
 		return Box{}
 	}
@@ -162,12 +169,14 @@ func (s Shape) Contains(x, y float32) bool {
 		return s.Polygon.Contains(x, y)
 	case ShapeCapsule:
 		return s.Capsule.Contains(x, y)
+	case ShapeCompound:
+		return s.Compound.Contains(x, y)
 	default:
 		return false
 	}
 }
 
-// Translated returns a copy of s shifted by (dx, dy). A chain is copied into a new Chain.
+// Translated returns a copy of s shifted by (dx, dy). A chain or compound is copied into a new Chain or Compound.
 func (s Shape) Translated(dx, dy float32) Shape {
 	switch s.Kind {
 	case ShapeBox:
@@ -182,6 +191,8 @@ func (s Shape) Translated(dx, dy float32) Shape {
 		s.Segment = s.Segment.Translated(dx, dy)
 	case ShapeChain:
 		s.Chain = s.Chain.Translated(dx, dy)
+	case ShapeCompound:
+		s.Compound = s.Compound.Translated(dx, dy)
 	}
 	return s
 }
@@ -386,7 +397,7 @@ func TestBoxCircle(a Box, b Circle) Contact {
 
 // TestShapes tests whether shapes a and b overlap. The returned Contact normal points from b toward a, and translating a by (NormalX*Depth, NormalY*Depth) separates them.
 //
-// Pairs of boxes and circles use TestBoxBox, TestBoxCircle, TestCircleBox and TestCircleCircle. Every pair involving a Polygon, Capsule, Segment or Chain uses the separating axis test on the shapes' cores plus their rounding radii, reporting the contact point between the two surfaces. Segments and chains collide with every shape with area but never with each other; a chain reports its deepest segment contact, using only normals its neighbouring segments allow at interior vertices.
+// Pairs of boxes and circles use TestBoxBox, TestBoxCircle, TestCircleBox and TestCircleCircle. Every pair involving a Polygon, Capsule, Segment or Chain uses the separating axis test on the shapes' cores plus their rounding radii, reporting the contact point between the two surfaces. Segments and chains collide with every shape with area but never with each other; a chain reports its deepest segment contact, using only normals its neighbouring segments allow at interior vertices. A Compound reports the deepest contact of its parts.
 func TestShapes(a, b Shape) Contact {
 	switch a.Kind {
 	case ShapeBox:

@@ -277,7 +277,7 @@ func triggerOuterRadius(s Shape) float64 {
 		return float64(s.Circle.R)
 	case ShapeBox:
 		return 0.5 * detmath.Hypot(float64(s.Box.W), float64(s.Box.H))
-	case ShapePolygon, ShapeCapsule, ShapeSegment, ShapeChain:
+	case ShapePolygon, ShapeCapsule, ShapeSegment, ShapeChain, ShapeCompound:
 		b := s.Bounds()
 		return 0.5 * detmath.Hypot(float64(b.W), float64(b.H))
 	default:

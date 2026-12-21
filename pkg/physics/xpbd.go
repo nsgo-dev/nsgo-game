@@ -1451,7 +1451,7 @@ func (sw *SoftWorld) resolveParticleTileGrid2D(
 	}
 }
 
-// collideParticleRigidBody2D tests particle circle (x, y, r) against rb (oriented box, circle, or a Polygon, Capsule, Segment or Chain at its pose).
+// collideParticleRigidBody2D tests particle circle (x, y, r) against rb (oriented box, circle, or a Polygon, Capsule, Segment, Chain or Compound at its pose).
 // Returns normal pointing from rb toward particle and positive penetration depth.
 func collideParticleRigidBody2D(x, y, r float64, rb *RigidBody) (nx, ny, depth float64, hit bool) {
 	switch rb.Shape.Kind {
@@ -1515,10 +1515,11 @@ func collideParticleRigidBody2D(x, y, r float64, rb *RigidBody) (nx, ny, depth f
 		wnx := float64(lnx*cosB) - float64(lny*sinB)
 		wny := float64(lnx*sinB) + float64(lny*cosB)
 		return wnx, wny, depth, true
-	case ShapePolygon, ShapeCapsule, ShapeSegment, ShapeChain:
+	case ShapePolygon, ShapeCapsule, ShapeSegment, ShapeChain, ShapeCompound:
 		p := pointHull(x, y, r)
 		var m hullManifold
-		if rb.Shape.Kind == ShapeChain {
+		switch rb.Shape.Kind {
+		case ShapeChain:
 			if !rb.hasLocal {
 				return 0, 0, 0, false
 			}
@@ -1529,7 +1530,17 @@ func collideParticleRigidBody2D(x, y, r float64, rb *RigidBody) (nx, ny, depth f
 					m = cm
 				}
 			}
-		} else {
+		case ShapeCompound:
+			for i := range rb.partCount() {
+				h, ok := rb.partHull(i)
+				if !ok {
+					continue
+				}
+				if pm := collideHulls(&h, &p); pm.maxDepth() > m.maxDepth() {
+					m = pm
+				}
+			}
+		default:
 			h, ok := rb.rigidHull()
 			if !ok {
 				return 0, 0, 0, false

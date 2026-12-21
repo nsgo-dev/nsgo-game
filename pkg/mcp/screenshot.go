@@ -1224,6 +1224,24 @@ func drawPhysicsShapeOverlay(dst *image.RGBA, clip image.Rectangle, m affine2D, 
 			drawn.PhysicsLines++
 		}
 		return x0, y0, ok
+	case physics.ShapeCompound:
+		if s.Compound.Empty() {
+			return 0, 0, false
+		}
+		var x0, y0 int
+		drewAny := false
+		for _, part := range s.Compound.Parts {
+			outline, closed := physicsShapeOutline(physics.PolygonShape(part))
+			if px, py, ok := drawWorldPolyline(dst, clip, m, outline, closed, boxColor); ok && !drewAny {
+				x0, y0, drewAny = px, py, true
+			}
+		}
+		if isTrigger {
+			drawn.PhysicsTriggers++
+		} else {
+			drawn.PhysicsPolygons++
+		}
+		return x0, y0, drewAny
 	default:
 		return 0, 0, false
 	}

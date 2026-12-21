@@ -18,9 +18,25 @@ const (
 	ccdMaxIterations = 32
 )
 
-// sweepHull returns the rounded hull of a dynamic body's shape at pose (x, y, angle), with the radius of the smallest circle about (x, y) holding its core and its half thickness: the distance from (x, y) to its nearest face, plus the radius.
-func (b *RigidBody) sweepHull(x, y, angle float64) (h hull, reach, half float64, ok bool) {
+// sweepHull returns the rounded hull of convex piece part of a dynamic body's shape at pose (x, y, angle), with the radius of the smallest circle about (x, y) holding its core and its half thickness: the distance from (x, y) to its nearest face, plus the radius. The piece is part part of a Compound, measured from the mean of its vertices rather than (x, y), and the whole shape otherwise.
+func (b *RigidBody) sweepHull(part int, x, y, angle float64) (h hull, reach, half float64, ok bool) {
+	cx, cy := x, y
 	switch b.Shape.Kind {
+	case ShapeCompound:
+		if !b.hasLocal || b.local.Kind != ShapeCompound || b.local.Compound == nil || part < 0 || part >= len(b.local.Compound.Parts) {
+			return hull{}, 0, 0, false
+		}
+		h, ok = b.partHullAt(part, x, y, angle)
+		if !ok {
+			return hull{}, 0, 0, false
+		}
+		cx, cy = 0, 0
+		for _, v := range h.v[:h.count] {
+			cx += v.x
+			cy += v.y
+		}
+		cx /= float64(h.count)
+		cy /= float64(h.count)
 	case ShapeBox:
 		if b.Shape.Box.Empty() {
 			return hull{}, 0, 0, false
@@ -49,7 +65,7 @@ func (b *RigidBody) sweepHull(x, y, angle float64) (h hull, reach, half float64,
 	if h.count >= 3 {
 		face := math.Inf(1)
 		for i := range h.count {
-			face = min(face, dot2(h.n[i], vec2{h.v[i].x - x, h.v[i].y - y}))
+			face = min(face, dot2(h.n[i], vec2{h.v[i].x - cx, h.v[i].y - cy}))
 		}
 		half += max(0, face)
 	}
@@ -72,27 +88,40 @@ func hullSeparation(a, b *hull) (sep float64, n, pa, pb vec2, ok bool) {
 	return dist - a.r - b.r, n, pa, pb, true
 }
 
-// ccdHit is the earliest impact a sweep found.
+// ccdHit is the earliest impact a sweep found: part is the swept body's piece that struck, and sub the target's piece (a tile's cell, a chain's segment or a Compound's part).
 type ccdHit struct {
 	t      float64
 	n      vec2
 	point  vec2
 	target *RigidBody
 	sub    int
+	part   int
 }
 
-// ccdCandidate is one convex piece of a static body a sweep may hit: the whole body, or one segment of a chain.
+// ccdCandidate is one convex piece of a static body a sweep may hit: the whole body, one segment of a chain, one part of a Compound or one tile, named by sub as staticPiece names it.
 type ccdCandidate struct {
 	st  *RigidBody
 	sub int
 	h   hull
 }
 
-// ccdContact is a contact this step's manifolds give a dynamic body with a static one, with the unit normal from the dynamic body toward the static one.
+// ccdContact is a contact this step's manifolds give piece part of a dynamic body with piece sub of a static one, with the unit normal from the dynamic body toward the static one.
 type ccdContact struct {
 	body, st *RigidBody
 	sub      int
+	part     int
 	n        vec2
+}
+
+// ccdPiece returns the piece of body st that manifold m names, as staticPiece numbers it: the part of a Compound, from partA when st is m's first body and partB otherwise, or m's sub.
+func ccdPiece(st *RigidBody, m *rigidManifold, first bool) int {
+	if st.Shape.Kind != ShapeCompound {
+		return m.sub
+	}
+	if first {
+		return m.partA
+	}
+	return m.partB
 }
 
 // ccdSupport is a static surface a swept body rests on at the start of the step: the unit normal from the body toward it and the offset along that normal of the surface's nearest point. A static piece that lies wholly on the far side of a support, such as the next tile of a tiled floor or the next segment of a flat chain, cannot be reached without crossing the support, so the sweep ignores it instead of catching on the seam between the two.
@@ -141,9 +170,9 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			m := &manifolds[mi]
 			switch {
 			case m.b.Static && m.a.awakeDynamic():
-				contacts = append(contacts, ccdContact{body: m.a, st: m.b, sub: m.sub, n: vec2{m.nx, m.ny}})
+				contacts = append(contacts, ccdContact{body: m.a, st: m.b, sub: ccdPiece(m.b, m, false), part: m.partA, n: vec2{m.nx, m.ny}})
 			case m.a.Static && m.b.awakeDynamic():
-				contacts = append(contacts, ccdContact{body: m.b, st: m.a, sub: m.sub, n: vec2{-m.nx, -m.ny}})
+				contacts = append(contacts, ccdContact{body: m.b, st: m.a, sub: ccdPiece(m.a, m, true), part: m.partB, n: vec2{-m.nx, -m.ny}})
 			}
 		}
 		w.scratch.ccdContacts = contacts
@@ -182,23 +211,38 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				}
 			}
 		}
-		_, reach, half, ok := b.sweepHull(x1, y1, a1)
-		if !ok {
-			continue
+		// Each piece is swept when the farthest any point of its core moves this step, the translation plus the turn at its reach, exceeds its half thickness; a Bullet sweeps every piece.
+		parts := b.partCount()
+		var reach float64
+		sweepAny, finite := false, true
+		for p := range parts {
+			_, pReach, pHalf, ok := b.sweepHull(p, x1, y1, a1)
+			if !ok {
+				continue
+			}
+			reach = max(reach, pReach)
+			dist := detmath.Hypot(dx, dy) + float64(math.Abs(da)*pReach)
+			if b.Bullet || dist > pHalf {
+				sweepAny = true
+			}
+			if math.IsNaN(dist) || math.IsInf(dist, 0) || math.IsNaN(da) || math.IsInf(da, 0) {
+				finite = false
+			}
 		}
-		// The farthest any point of the core moves this step: the translation plus the turn at the core's reach.
-		dist := detmath.Hypot(dx, dy) + float64(math.Abs(da)*reach)
-		if !b.Bullet && !(dist > half) {
-			continue
-		}
-		if math.IsNaN(dist) || math.IsInf(dist, 0) || math.IsNaN(da) || math.IsInf(da, 0) {
+		if !sweepAny || !finite {
 			continue
 		}
 		if !ensurePrepared() {
 			return
 		}
-		startHull, _, _, ok := b.sweepHull(x0, y0, a0)
-		if !ok {
+		startBottom := math.Inf(1)
+		for p := range parts {
+			if h, _, _, ok := b.sweepHull(p, x0, y0, a0); ok {
+				_, _, _, bottom := h.bounds()
+				startBottom = min(startBottom, bottom)
+			}
+		}
+		if math.IsInf(startBottom, 1) {
 			continue
 		}
 		// The swept box holds the body's bounding circle along its whole path.
@@ -222,40 +266,29 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			}
 			candidates = appendStaticPieces(st, minX, minY, maxX, maxY, candidates)
 		}
-		candidates = w.appendTilePieces(b, &startHull, dy, minX, minY, maxX, maxY, candidates)
+		candidates = w.appendTilePieces(b, startBottom, dy, minX, minY, maxX, maxY, candidates)
 		w.scratch.ccdCandidates = candidates
-		// A support is a static surface the body touches at the start of the step and does not drive more than half its thickness into: one its manifolds name, or one within speculativeDistance of it.
-		supports := w.scratch.ccdSupports[:0]
-		if len(candidates) > 0 {
-			shallow := func(n vec2, sep float64) bool {
-				return float64(dx*n.x)+float64(dy*n.y)-max(0, sep) <= 0.5*half
-			}
-			for _, c := range contacts {
-				if c.body != b || !shallow(c.n, 0) {
-					continue
-				}
-				if h, ok := w.staticPiece(c.st, c.sub); ok {
-					supports = append(supports, ccdSupport{n: c.n, d: nearOffset(&h, c.n)})
-				}
-			}
-			for ci := range candidates {
-				c := &candidates[ci]
-				sep, n, _, _, ok := hullSeparation(&startHull, &c.h)
-				if ok && sep <= speculativeDistance && shallow(n, sep) {
-					supports = append(supports, ccdSupport{n: n, d: nearOffset(&c.h, n)})
-				}
-			}
-		}
-		w.scratch.ccdSupports = supports
 		best := ccdHit{t: math.Inf(1)}
-		for ci := range candidates {
-			c := &candidates[ci]
-			if behindSupport(&c.h, supports) {
+		for p := range parts {
+			_, pReach, pHalf, ok := b.sweepHull(p, x1, y1, a1)
+			if !ok || (!b.Bullet && !(detmath.Hypot(dx, dy)+float64(math.Abs(da)*pReach) > pHalf)) {
 				continue
 			}
-			sweepHullAgainst(b, &c.h, c.st, c.sub, x0, y0, a0, dx, dy, da, reach, half, &best)
-		}
-		if b.Bullet {
+			startHull, _, _, ok := b.sweepHull(p, x0, y0, a0)
+			if !ok {
+				continue
+			}
+			supports := w.ccdSupportsFor(b, p, &startHull, candidates, contacts, dx, dy, pHalf)
+			for ci := range candidates {
+				c := &candidates[ci]
+				if behindSupport(&c.h, supports) {
+					continue
+				}
+				sweepHullAgainst(b, p, &c.h, c.st, c.sub, x0, y0, a0, dx, dy, da, pReach, pHalf, &best)
+			}
+			if !b.Bullet {
+				continue
+			}
 			for _, oi := range movers {
 				o := w.Bodies[oi]
 				if o == b || !CanCollideRigid(b, o) {
@@ -275,27 +308,31 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 					if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
 						continue
 					}
-					oh, ok := o.rigidHull()
-					if !ok || !oh.finite() {
-						continue
+					for q := range o.partCount() {
+						oh, ok := o.partHull(q)
+						if !ok || !oh.finite() {
+							continue
+						}
+						sweepHullAgainst(b, p, &oh, o, q, x0, y0, a0, dx, dy, da, pReach, pHalf, &best)
 					}
-					sweepHullAgainst(b, &oh, o, 0, x0, y0, a0, dx, dy, da, reach, half, &best)
-					continue
-				}
-				_, oReach, _, ok := o.sweepHull(ox1, oy1, oa1)
-				if !ok {
 					continue
 				}
 				if math.IsNaN(odx) || math.IsInf(odx, 0) || math.IsNaN(ody) || math.IsInf(ody, 0) || math.IsNaN(oda) || math.IsInf(oda, 0) {
 					continue
 				}
-				oBound := oReach + float64(o.boundingRadius())
-				oMinX, oMaxX := min(ox0, ox1)-oBound, max(ox0, ox1)+oBound
-				oMinY, oMaxY := min(oy0, oy1)-oBound, max(oy0, oy1)+oBound
-				if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
-					continue
+				for q := range o.partCount() {
+					_, oReach, _, ok := o.sweepHull(q, ox1, oy1, oa1)
+					if !ok {
+						continue
+					}
+					oBound := oReach + float64(o.boundingRadius())
+					oMinX, oMaxX := min(ox0, ox1)-oBound, max(ox0, ox1)+oBound
+					oMinY, oMaxY := min(oy0, oy1)-oBound, max(oy0, oy1)+oBound
+					if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
+						continue
+					}
+					sweepHullAgainstMoving(b, p, o, q, x0, y0, a0, dx, dy, da, pReach, pHalf, ox0, oy0, oa0, odx, ody, oda, oReach, &best)
 				}
-				sweepHullAgainstMoving(b, o, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach, &best)
 			}
 		}
 		if best.target == nil {
@@ -328,6 +365,12 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				kinRemY = float64(ody * rem)
 			}
 		}
+		var supports []ccdSupport
+		if _, _, pHalf, ok := b.sweepHull(best.part, x1, y1, a1); ok {
+			if startHull, _, _, ok := b.sweepHull(best.part, x0, y0, a0); ok {
+				supports = w.ccdSupportsFor(b, best.part, &startHull, candidates, contacts, dx, dy, pHalf)
+			}
+		}
 		speed, point := w.resolveImpact(b, best, targetPose, candidates, supports, restitutionThresh)
 		if kinRemX != 0 || kinRemY != 0 {
 			b.X = float32(float64(b.X) + kinRemX)
@@ -337,9 +380,44 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 	}
 }
 
-// boundingRadius returns the rounding radius of b's shape, which sweepHull's reach leaves out.
+// ccdSupportsFor returns the supports of piece part of b: the static surfaces it touches at the start of the step, where start is its hull, that the step does not drive it more than half its thickness into, one its manifolds name or one within speculativeDistance of it.
+func (w *RigidWorld) ccdSupportsFor(b *RigidBody, part int, start *hull, candidates []ccdCandidate, contacts []ccdContact, dx, dy, half float64) []ccdSupport {
+	supports := w.scratch.ccdSupports[:0]
+	if len(candidates) > 0 {
+		shallow := func(n vec2, sep float64) bool {
+			return float64(dx*n.x)+float64(dy*n.y)-max(0, sep) <= 0.5*half
+		}
+		for _, c := range contacts {
+			if c.body != b || c.part != part || !shallow(c.n, 0) {
+				continue
+			}
+			if h, ok := w.staticPiece(c.st, c.sub); ok {
+				supports = append(supports, ccdSupport{n: c.n, d: nearOffset(&h, c.n)})
+			}
+		}
+		for ci := range candidates {
+			c := &candidates[ci]
+			sep, n, _, _, ok := hullSeparation(start, &c.h)
+			if ok && sep <= speculativeDistance && shallow(n, sep) {
+				supports = append(supports, ccdSupport{n: n, d: nearOffset(&c.h, n)})
+			}
+		}
+	}
+	w.scratch.ccdSupports = supports
+	return supports
+}
+
+// boundingRadius returns the largest rounding radius of b's shape, which sweepHull's reach leaves out.
 func (b *RigidBody) boundingRadius() float32 {
 	switch b.Shape.Kind {
+	case ShapeCompound:
+		var r float32
+		if b.Shape.Compound != nil {
+			for _, p := range b.Shape.Compound.Parts {
+				r = max(r, p.Radius)
+			}
+		}
+		return r
 	case ShapeCircle:
 		return b.Shape.Circle.R
 	case ShapePolygon:
@@ -372,8 +450,22 @@ func behindSupport(h *hull, supports []ccdSupport) bool {
 	return false
 }
 
-// appendStaticPieces appends to dst the convex pieces of static body st that overlap the box (minX, minY)-(maxX, maxY): each segment of a chain, or the body's whole hull.
+// appendStaticPieces appends to dst the convex pieces of static body st that overlap the box (minX, minY)-(maxX, maxY): each segment of a chain, each part of a Compound, or the body's whole hull.
 func appendStaticPieces(st *RigidBody, minX, minY, maxX, maxY float64, dst []ccdCandidate) []ccdCandidate {
+	if st.Shape.Kind == ShapeCompound {
+		for p := range st.partCount() {
+			h, ok := st.partHull(p)
+			if !ok {
+				continue
+			}
+			hMinX, hMinY, hMaxX, hMaxY := h.bounds()
+			if hMaxX < minX || maxX < hMinX || hMaxY < minY || maxY < hMinY {
+				continue
+			}
+			dst = append(dst, ccdCandidate{st: st, sub: p, h: h})
+		}
+		return dst
+	}
 	if st.Shape.Kind != ShapeChain {
 		if h, ok := staticPiece(st, 0); ok {
 			dst = append(dst, ccdCandidate{st: st, h: h})
@@ -402,7 +494,7 @@ func appendStaticPieces(st *RigidBody, minX, minY, maxX, maxY float64, dst []ccd
 	return dst
 }
 
-// staticPiece returns piece sub of static body st: segment sub of a chain, the tile sub names when st stands for w's tiles, or the body's whole hull.
+// staticPiece returns piece sub of static body st: segment sub of a chain, part sub of a Compound, the tile sub names when st stands for w's tiles, or the body's whole hull.
 func (w *RigidWorld) staticPiece(st *RigidBody, sub int) (hull, bool) {
 	if w.isTileBody(st) {
 		return w.tileHullAtFor(st, sub)
@@ -410,8 +502,11 @@ func (w *RigidWorld) staticPiece(st *RigidBody, sub int) (hull, bool) {
 	return staticPiece(st, sub)
 }
 
-// staticPiece returns piece sub of static body st: segment sub of a chain, or the body's whole hull.
+// staticPiece returns piece sub of static body st: segment sub of a chain, part sub of a Compound, or the body's whole hull.
 func staticPiece(st *RigidBody, sub int) (hull, bool) {
+	if st.Shape.Kind == ShapeCompound {
+		return st.partHull(sub)
+	}
 	if st.Shape.Kind != ShapeChain {
 		h, ok := st.rigidHull()
 		return h, ok && h.finite()
@@ -429,15 +524,15 @@ func staticPiece(st *RigidBody, sub int) (hull, bool) {
 	return h, h.finite()
 }
 
-// sweepHullAgainst runs conservative advancement of b along its motion against target and records an impact earlier than best. The time advances by the gap over the fastest approach along the normal, the translation's component plus the most rotation can bring a core point closer, so it never passes the surface.
-func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0, a0, dx, dy, da, reach, half float64, best *ccdHit) {
+// sweepHullAgainst runs conservative advancement of piece part of b along its motion against target, piece sub of st, and records an impact earlier than best. The time advances by the gap over the fastest approach along the normal, the translation's component plus the most rotation can bring a core point closer, so it never passes the surface.
+func sweepHullAgainst(b *RigidBody, part int, target *hull, st *RigidBody, sub int, x0, y0, a0, dx, dy, da, reach, half float64, best *ccdHit) {
 	spin := float64(math.Abs(da) * reach)
 	t := 0.0
 	tPrev := 0.0
 	var lastN, lastPt vec2
 	havePrev := false
 	for iter := range ccdMaxIterations {
-		h, _, _, ok := b.sweepHull(x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
+		h, _, _, ok := b.sweepHull(part, x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
 		if !ok {
 			return
 		}
@@ -446,7 +541,7 @@ func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0
 			// Cores overlapping at start: the regular contacts own this pair.
 			// If a numerical overshoot happened after a separated step, stop at the last separated pose.
 			if havePrev && tPrev < best.t {
-				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: st, sub: sub}
+				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: st, sub: sub, part: part}
 			}
 			return
 		}
@@ -456,7 +551,7 @@ func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0
 				return
 			}
 			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub}
+				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub, part: part}
 			}
 			return
 		}
@@ -467,7 +562,7 @@ func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0
 				return
 			}
 			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub}
+				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub, part: part}
 			}
 			return
 		}
@@ -485,8 +580,8 @@ func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0
 	}
 }
 
-// sweepHullAgainstMoving runs conservative advancement of Bullet b against a moving dynamic or kinematic body o, interpolating both bodies from their start poses to their end poses.
-func sweepHullAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach float64, best *ccdHit) {
+// sweepHullAgainstMoving runs conservative advancement of piece part of Bullet b against piece oPart of a moving dynamic or kinematic body o, interpolating both bodies from their start poses to their end poses.
+func sweepHullAgainstMoving(b *RigidBody, part int, o *RigidBody, oPart int, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach float64, best *ccdHit) {
 	rdx, rdy := dx-odx, dy-ody
 	spin := float64(math.Abs(da)*reach) + float64(math.Abs(oda)*oReach)
 	t := 0.0
@@ -494,18 +589,18 @@ func sweepHullAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, half
 	var lastN, lastPt vec2
 	havePrev := false
 	for iter := range ccdMaxIterations {
-		h, _, _, ok := b.sweepHull(x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
+		h, _, _, ok := b.sweepHull(part, x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
 		if !ok {
 			return
 		}
-		oh, _, _, ok := o.sweepHull(ox0+float64(odx*t), oy0+float64(ody*t), oa0+float64(oda*t))
+		oh, _, _, ok := o.sweepHull(oPart, ox0+float64(odx*t), oy0+float64(ody*t), oa0+float64(oda*t))
 		if !ok {
 			return
 		}
 		sep, n, pa, _, ok := hullSeparation(&h, &oh)
 		if !ok {
 			if havePrev && tPrev < best.t {
-				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: o}
+				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: o, sub: oPart, part: part}
 			}
 			return
 		}
@@ -515,14 +610,14 @@ func sweepHullAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, half
 				return
 			}
 			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o}
+				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o, sub: oPart, part: part}
 			}
 			return
 		}
 		approach := relLin + spin
 		if sep <= ccdTargetSeparation+ccdTolerance || iter == ccdMaxIterations-1 {
 			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o}
+				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o, sub: oPart, part: part}
 			}
 			return
 		}
@@ -563,7 +658,7 @@ func (w *RigidWorld) resolveImpact(b *RigidBody, hit ccdHit, targetPose rigidPos
 	pts := w.scratch.ccdPoints[:0]
 	kept := w.scratch.ccdManifolds[:0]
 	e := max(0, max(float64(b.Restitution), float64(hit.target.Restitution)))
-	if bh, _, _, ok := b.sweepHull(float64(b.X), float64(b.Y), float64(b.Angle)); ok {
+	if bh, _, _, ok := b.sweepHull(hit.part, float64(b.X), float64(b.Y), float64(b.Angle)); ok {
 		// Moved this far along the normal, the body overlaps every piece that shares the impact, so their manifolds give the points its face meets them at.
 		shift := ccdImpactGap + 0.01
 		moved := bh
@@ -590,7 +685,7 @@ func (w *RigidWorld) resolveImpact(b *RigidBody, hit ccdHit, targetPose rigidPos
 					pts = append(pts, ccdImpactPoint{p: vec2{mp.x - float64(hit.n.x*shift), mp.y - float64(hit.n.y*shift)}, n: vec2{-m.nx, -m.ny}, target: c.st, bias: ce})
 				}
 			}
-		} else if oh, _, _, ok := hit.target.sweepHull(float64(targetPose.x), float64(targetPose.y), float64(targetPose.angle)); ok {
+		} else if oh, _, _, ok := hit.target.sweepHull(hit.sub, float64(targetPose.x), float64(targetPose.y), float64(targetPose.angle)); ok {
 			m := collideHullsWithin(&oh, &moved, speculativeDistance)
 			for _, mp := range m.points[:m.count] {
 				pts = append(pts, ccdImpactPoint{p: vec2{mp.x - float64(hit.n.x*shift), mp.y - float64(hit.n.y*shift)}, n: vec2{-m.nx, -m.ny}, target: hit.target, bias: e})

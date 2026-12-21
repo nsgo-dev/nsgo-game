@@ -29,9 +29,9 @@ const (
 
 // RigidBody is a 2D dynamic or static rigid body simulated by RigidWorld.
 //
-// (X, Y) is the world-space center of mass and Angle is the rotation in radians (increasing clockwise in NSGo's +X right, +Y down screen space). Shape holds the body's geometry in world space and is synchronized with (X, Y) after each simulation step. A Box keeps its axis-aligned extents centered on (X, Y) and a Circle its center, with Angle applied by the solver; a Polygon, Capsule, Segment or Chain is stored rotated by Angle, so World queries and debug drawing see its true pose.
+// (X, Y) is the world-space center of mass and Angle is the rotation in radians (increasing clockwise in NSGo's +X right, +Y down screen space). Shape holds the body's geometry in world space and is synchronized with (X, Y) after each simulation step. A Box keeps its axis-aligned extents centered on (X, Y) and a Circle its center, with Angle applied by the solver; a Polygon, Capsule, Segment, Chain or Compound is stored rotated by Angle, so World queries and debug drawing see its true pose.
 //
-// A Polygon or Capsule assigned to Shape, in a struct literal or between steps, keeps its world position: the next Step moves (X, Y) to its Centroid, so the body turns about its center of mass, and replaces an Inertia the body derived itself (left zero, or computed by a constructor or an earlier Step) with the new shape's MomentOfInertia; an Inertia set to any other value is kept. A Segment or Chain is anchored at the current (X, Y).
+// A Polygon, Capsule or Compound assigned to Shape, in a struct literal or between steps, keeps its world position: the next Step moves (X, Y) to its Centroid, so the body turns about its center of mass, and replaces an Inertia the body derived itself (left zero, or computed by a constructor or an earlier Step) with the new shape's MomentOfInertia; an Inertia set to any other value is kept. A Segment or Chain is anchored at the current (X, Y).
 //
 // Segment and Chain shapes have no area, so a body holding one is always static.
 type RigidBody struct {
@@ -139,9 +139,9 @@ func NewStaticRigidBody(s Shape) *RigidBody {
 	return NewRigidBody(s, 0)
 }
 
-// hasFreeShape reports whether s is a kind the body stores in local space and rotates: a Polygon, Capsule, Segment or Chain.
+// hasFreeShape reports whether s is a kind the body stores in local space and rotates: a Polygon, Capsule, Segment, Chain or Compound.
 func hasFreeShape(k ShapeKind) bool {
-	return k == ShapePolygon || k == ShapeCapsule || k == ShapeSegment || k == ShapeChain
+	return k == ShapePolygon || k == ShapeCapsule || k == ShapeSegment || k == ShapeChain || k == ShapeCompound
 }
 
 // ensureLocal re-derives the local shape when Shape was assigned since the last synchronization.
@@ -153,7 +153,7 @@ func (b *RigidBody) ensureLocal() {
 	if b.hasLocal && b.Shape == b.synced {
 		return
 	}
-	if (b.Shape.Kind == ShapePolygon || b.Shape.Kind == ShapeCapsule) && !b.Shape.Empty() {
+	if (b.Shape.Kind == ShapePolygon || b.Shape.Kind == ShapeCapsule || b.Shape.Kind == ShapeCompound) && !b.Shape.Empty() {
 		// The solver rotates the body about (X, Y) with an inertia taken about the shape's centroid, so the two must coincide.
 		b.X, b.Y = b.Shape.Centroid()
 		if b.Inertia == b.derivedInertia {
@@ -201,6 +201,34 @@ func (b *RigidBody) rigidHull() (hull, bool) {
 		return shapeHull(s)
 	}
 	return hull{}, false
+}
+
+// partCount returns how many convex pieces b collides with: one for each part of a Compound, and one for any other shape.
+func (b *RigidBody) partCount() int {
+	if b.Shape.Kind == ShapeCompound && b.hasLocal && b.local.Kind == ShapeCompound && b.local.Compound != nil {
+		return len(b.local.Compound.Parts)
+	}
+	return 1
+}
+
+// partHull returns the rounded hull of convex piece i of b at its current pose: part i of a Compound, or the whole convex shape (rigidHull) otherwise. It reports false for a chain, an empty piece or a coordinate that is not finite.
+func (b *RigidBody) partHull(i int) (hull, bool) {
+	if b.Shape.Kind != ShapeCompound {
+		return b.rigidHull()
+	}
+	if !b.hasLocal || b.local.Kind != ShapeCompound || b.local.Compound == nil || i < 0 || i >= len(b.local.Compound.Parts) {
+		return hull{}, false
+	}
+	if b.X == b.syncX && b.Y == b.syncY && b.Angle == b.syncAngle && b.synced.Compound != nil && i < len(b.synced.Compound.Parts) {
+		return partHull(b.synced.Compound.Parts[i])
+	}
+	return b.partHullAt(i, float64(b.X), float64(b.Y), float64(b.Angle))
+}
+
+// partHullAt returns the rounded hull of part i of b's Compound with b at pose (x, y, angle).
+func (b *RigidBody) partHullAt(i int, x, y, angle float64) (hull, bool) {
+	sn, cs := detmath.Sincos(angle)
+	return partHull(b.local.Compound.Parts[i].transformed(x, y, sn, cs))
 }
 
 // NewRigidBox returns a dynamic rectangular RigidBody centered at (x, y) with size (w, h) and mass.
@@ -695,10 +723,12 @@ type rigidContactPoint struct {
 type rigidManifold struct {
 	a, b *RigidBody
 	// sub numbers the manifolds of one pair: the chain segment index against a Chain, 0 otherwise.
-	sub         int
-	nx, ny      float64 // unit normal pointing from A toward B
-	friction    float64
-	restitution float64
+	sub int
+	// partA and partB are the indices of the Compound parts of a and b the manifold belongs to, 0 for a body that is not a compound.
+	partA, partB int
+	nx, ny       float64 // unit normal pointing from A toward B
+	friction     float64
+	restitution  float64
 	// Per-tile material overrides and surface velocity flag.
 	hasTileFriction    bool
 	tileFriction       float64
@@ -2280,9 +2310,17 @@ func applyManifoldRestitution(m *rigidManifold, deltas []rigidBodyDelta, restitu
 	}
 }
 
-// collideRigidPair appends the contact manifolds of a and b to out, with normals pointing from a toward b: one for convex shapes, and one per touching segment against a Chain.
+// key returns the contact cache key of m.
+func (m *rigidManifold) key() rigidPairKey {
+	return rigidPairKey{a: m.a, b: m.b, sub: m.sub, partA: m.partA, partB: m.partB}
+}
+
+// collideRigidPair appends the contact manifolds of a and b to out, with normals pointing from a toward b: one for convex shapes, one per touching segment against a Chain, and one per touching pair of pieces when either is a Compound.
 func collideRigidPair(a, b *RigidBody, out []rigidManifold) []rigidManifold {
 	ak, bk := a.Shape.Kind, b.Shape.Kind
+	if ak == ShapeCompound || bk == ShapeCompound {
+		return collideRigidCompound(a, b, out)
+	}
 	if (ak == ShapeBox || ak == ShapeCircle) && (bk == ShapeBox || bk == ShapeCircle) {
 		if m, hit := collideRigidBodies(a, b); hit {
 			out = append(out, m)
@@ -2324,6 +2362,85 @@ func collideRigidPair(a, b *RigidBody, out []rigidManifold) []rigidManifold {
 	}
 	if m := collideHullsWithin(&ha, &hb, speculativeDistance); m.count > 0 {
 		out = append(out, rigidManifoldFrom(m, a, b))
+	}
+	return out
+}
+
+// compoundPartCache is how many part hulls of the second body collideRigidCompound computes once instead of once per part of the first.
+const compoundPartCache = 16
+
+// collideRigidCompound appends the manifolds of a and b, at least one of them a Compound, in part order: every part against each segment of a Chain, or every convex piece of a against every one of b whose bounds come within speculativeDistance, with partA and partB naming the parts.
+func collideRigidCompound(a, b *RigidBody, out []rigidManifold) []rigidManifold {
+	if a.Shape.Kind == ShapeChain || b.Shape.Kind == ShapeChain {
+		chainBody, other, flip := a, b, false
+		if b.Shape.Kind == ShapeChain {
+			chainBody, other, flip = b, a, true
+		}
+		if !chainBody.hasLocal {
+			return out
+		}
+		s, _ := chainBody.poseShape()
+		if s.Chain.Empty() {
+			return out
+		}
+		for p := range other.partCount() {
+			h, ok := other.partHull(p)
+			if !ok {
+				continue
+			}
+			var buf [8]hullManifold
+			for _, m := range chainManifolds(s.Chain, &h, buf[:0], speculativeDistance) {
+				if flip {
+					m.nx, m.ny = -m.nx, -m.ny
+				}
+				rm := rigidManifoldFrom(m, a, b)
+				if flip {
+					rm.partA = p
+				} else {
+					rm.partB = p
+				}
+				out = append(out, rm)
+			}
+		}
+		return out
+	}
+	nb := b.partCount()
+	var cache [compoundPartCache]hull
+	var cached [compoundPartCache]bool
+	partB := func(j int) (hull, bool) {
+		if j >= compoundPartCache {
+			return b.partHull(j)
+		}
+		if !cached[j] {
+			h, ok := b.partHull(j)
+			if !ok {
+				return hull{}, false
+			}
+			cache[j], cached[j] = h, true
+		}
+		return cache[j], true
+	}
+	for i := range a.partCount() {
+		ha, ok := a.partHull(i)
+		if !ok {
+			continue
+		}
+		aMinX, aMinY, aMaxX, aMaxY := ha.bounds()
+		for j := range nb {
+			hb, ok := partB(j)
+			if !ok {
+				continue
+			}
+			bMinX, bMinY, bMaxX, bMaxY := hb.bounds()
+			if bMinX-aMaxX > speculativeDistance || aMinX-bMaxX > speculativeDistance || bMinY-aMaxY > speculativeDistance || aMinY-bMaxY > speculativeDistance {
+				continue
+			}
+			if m := collideHullsWithin(&ha, &hb, speculativeDistance); m.count > 0 {
+				rm := rigidManifoldFrom(m, a, b)
+				rm.partA, rm.partB = i, j
+				out = append(out, rm)
+			}
+		}
 	}
 	return out
 }

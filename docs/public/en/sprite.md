@@ -77,7 +77,7 @@ type Frame struct {
 
 Configure `image.collision`, `image.points`, and `image.cellPoints` in an image's `.import.yaml` sidecar (see [assets](assets.md#image-collision-and-named-points)) so `go tool game assets` and `go tool game pack` trace alpha silhouettes with marching squares, simplify each convex part to at most `maxVertices` (default `8`), split concave outlines into convex polygons, and bake `shapes` and `points` directly into the packed atlas JSON. The runtime never traces images.
 
-`LoadAtlas` reads:
+`LoadAtlas` reads the following, and refuses a frame shape that is concave, crosses itself, has no area or has more than `MaxShapeVertices` (8) vertices, naming the frame and the shape's index; `CheckShape` runs the same test, and `go tool game check` reports such an atlas:
 
 - Packed `frames.<name>.shapes` and `frames.<name>.points`, dividing every coordinate by `meta.scale`.
 - Aseprite `meta.slices` entries whose keys carry a `pivot`, mapping each slice's `bounds + pivot` into `Frame.Points[slice.name]` across the key's frame span (and into `Atlas.Animations`).
@@ -90,7 +90,7 @@ if muzzle, ok := hero.PointWorld("muzzle"); ok {
 }
 ```
 
-When a sprite is mirrored (`FlipX`, `FlipY`, or negative scale), `ShapesWorld()` reverses polygon vertex order so every polygon retains clockwise winding in Y-down space. In scene files, set `collider2d` (or `trigger2d`) `shape: sprite` so 2D physics takes the current frame's `Shapes` and automatically follows frame changes, flips, scale, and rotation on `PhysicsScene.Step` (or `PhysicsScene.SyncSpriteColliders`).
+When a sprite is mirrored (`FlipX`, `FlipY`, or negative scale), `ShapesWorld()` reverses polygon vertex order so every polygon retains clockwise winding in Y-down space. In scene files, set `collider2d` (or `trigger2d`) `shape: sprite` so 2D physics takes the current frame's `Shapes` and automatically follows frame changes, flips, scale, and rotation on `PhysicsScene.Step` (or `PhysicsScene.SyncSpriteColliders`). A `dynamic` `body2d` collides on all of the frame's shapes as one `physics.Compound`, so a concave sprite keeps its notches, and a shape physics cannot use, including one the sprite's scale flattens, fails `BuildPhysics` with the frame and the shape's index.
 
 ## Mirrored frames
 

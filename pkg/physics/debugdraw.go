@@ -223,7 +223,7 @@ func drawingZoom(d *core.Drawing) float32 {
 	return float32(scale)
 }
 
-// DrawShape draws s as a wireframe outline in d using style: a rectangle for ShapeBox, a circle with a +X orientation radius tick for ShapeCircle, the outline of a polygon (with rounded corners when it has a Radius) for ShapePolygon, the stadium outline and core segment of a capsule for ShapeCapsule, a line for ShapeSegment and a polyline for ShapeChain. It preserves d's drawing state.
+// DrawShape draws s as a wireframe outline in d using style: a rectangle for ShapeBox, a circle with a +X orientation radius tick for ShapeCircle, the outline of a polygon (with rounded corners when it has a Radius) for ShapePolygon, the stadium outline and core segment of a capsule for ShapeCapsule, a line for ShapeSegment, a polyline for ShapeChain and the outline of every part for ShapeCompound. It preserves d's drawing state.
 func DrawShape(d *core.Drawing, s Shape, style DebugStyle) {
 	if d == nil || s.Empty() {
 		return
@@ -262,18 +262,20 @@ func drawShape(d *core.Drawing, s Shape, st resolvedStyle) {
 		if s.Polygon.Empty() {
 			return
 		}
-		h := polygonHull(s.Polygon)
 		d.SetStrokeColor(st.polygonColor)
 		d.SetLineWidth(st.lineWidth)
 		d.BeginPath()
-		if h.r > 0 {
-			roundedHullPath(d, &h)
-		} else {
-			d.MoveTo(float32(h.v[0].x), float32(h.v[0].y))
-			for _, v := range h.v[1:h.count] {
-				d.LineTo(float32(v.x), float32(v.y))
-			}
-			d.ClosePath()
+		polygonPath(d, s.Polygon)
+		d.Stroke()
+	case ShapeCompound:
+		if s.Compound.Empty() {
+			return
+		}
+		d.SetStrokeColor(st.polygonColor)
+		d.SetLineWidth(st.lineWidth)
+		d.BeginPath()
+		for _, p := range s.Compound.Parts {
+			polygonPath(d, p)
 		}
 		d.Stroke()
 	case ShapeCapsule:
@@ -321,6 +323,20 @@ func drawShape(d *core.Drawing, s Shape, st resolvedStyle) {
 		}
 		d.Stroke()
 	}
+}
+
+// polygonPath adds the outline of p, with rounded corners when it has a Radius, to the current path as a closed subpath.
+func polygonPath(d *core.Drawing, p Polygon) {
+	h := polygonHull(p)
+	if h.r > 0 {
+		roundedHullPath(d, &h)
+		return
+	}
+	d.MoveTo(float32(h.v[0].x), float32(h.v[0].y))
+	for _, v := range h.v[1:h.count] {
+		d.LineTo(float32(v.x), float32(v.y))
+	}
+	d.ClosePath()
 }
 
 // roundedHullPath adds the outline of a rounded hull to the current path: each face pushed out by the radius, joined by an arc around each vertex. Angles increase clockwise on screen, the direction the hull winds.

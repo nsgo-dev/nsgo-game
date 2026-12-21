@@ -194,7 +194,7 @@ func (w *RigidWorld) warmStartSingleManifold(m *rigidManifold, ratio float64) {
 	if len(w.contacts) == 0 || w.lastDt <= 0 {
 		return
 	}
-	ci, ok := w.scratch.contactIndex[rigidPairKey{a: m.a, b: m.b, sub: m.sub}]
+	ci, ok := w.scratch.contactIndex[m.key()]
 	if !ok {
 		return
 	}

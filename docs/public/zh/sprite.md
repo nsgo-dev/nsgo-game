@@ -77,7 +77,7 @@ type Frame struct {
 
 在图片的 `.import.yaml` 伴随文件中配置 `image.collision`、`image.points` 和 `image.cellPoints`（见 [assets](assets.md#图片碰撞多边形与命名图像点)），`go tool game assets` 与 `go tool game pack` 会在打包阶段使用 marching squares 追踪透明通道轮廓、将每个凸部简化到最多 `maxVertices`（默认 `8`）个顶点、把凹轮廓拆分为凸多边形，并将 `shapes` 与 `points` 写入图集 JSON。运行时绝不做图像像素追踪。
 
-`LoadAtlas` 会读取：
+`LoadAtlas` 会读取以下内容，并拒绝凹的、自相交的、没有面积的或顶点多于 `MaxShapeVertices`（8）个的帧形状，报告帧名与形状序号；`CheckShape` 执行同样的检查，`go tool game check` 也会报告这样的图集：
 
 - 打包图集中的 `frames.<name>.shapes` 与 `frames.<name>.points`，并将所有坐标除以 `meta.scale`。
 - Aseprite 导出中带有 `pivot` 的 `meta.slices` 条目，按关键帧区间把 `bounds + pivot` 写入对应帧（以及 `Atlas.Animations`）的 `Frame.Points[slice.name]`。
@@ -90,7 +90,7 @@ if muzzle, ok := hero.PointWorld("muzzle"); ok {
 }
 ```
 
-当精灵被镜像翻转（`FlipX`、`FlipY` 或负缩放）时，`ShapesWorld()` 会反转多边形顶点顺序，确保每个多边形在 Y 向下坐标系下保持顺时针绕序。在场景文件中为 `collider2d`（或 `trigger2d`）设置 `shape: sprite`，2D 物理就会直接使用当前帧的 `Shapes`，并在 `PhysicsScene.Step`（或 `PhysicsScene.SyncSpriteColliders`）中自动跟随帧切换、翻转、缩放与旋转。
+当精灵被镜像翻转（`FlipX`、`FlipY` 或负缩放）时，`ShapesWorld()` 会反转多边形顶点顺序，确保每个多边形在 Y 向下坐标系下保持顺时针绕序。在场景文件中为 `collider2d`（或 `trigger2d`）设置 `shape: sprite`，2D 物理就会直接使用当前帧的 `Shapes`，并在 `PhysicsScene.Step`（或 `PhysicsScene.SyncSpriteColliders`）中自动跟随帧切换、翻转、缩放与旋转。`dynamic` 的 `body2d` 把帧的所有形状合成一个 `physics.Compound` 碰撞，因此凹形精灵保留自己的缺口；物理无法使用的形状（包括被精灵缩放压扁的）会让 `BuildPhysics` 失败，并报告帧名与形状序号。
 
 ## 镜像帧
 

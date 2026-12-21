@@ -113,7 +113,7 @@ func (h *hull) finite() bool {
 	return true
 }
 
-// shapeHull returns the rounded hull of every shape but a chain, or false when s is empty or has a coordinate that is not finite.
+// shapeHull returns the rounded hull of every shape but a chain or compound, or false when s is empty or has a coordinate that is not finite.
 func shapeHull(s Shape) (hull, bool) {
 	h, ok := rawShapeHull(s)
 	if !ok || !h.finite() {
@@ -676,6 +676,9 @@ func contactFromManifold(m hullManifold) Contact {
 func testShapesConvex(a, b Shape) Contact {
 	if a.Empty() || b.Empty() {
 		return Contact{}
+	}
+	if a.Kind == ShapeCompound || b.Kind == ShapeCompound {
+		return testShapesCompound(a, b)
 	}
 	if a.Kind == ShapeChain || b.Kind == ShapeChain {
 		chain, other, chainIsA := a.Chain, b, true

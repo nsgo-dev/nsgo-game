@@ -1,11 +1,12 @@
 package sceneformat
 
 import (
+	"fmt"
 	"math"
-	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -138,112 +139,62 @@ func spriteScaledOffset(bo *BuiltObject, baseOffX, baseOffY float32) (float32, f
 	return baseOffX * asx, baseOffY * asy
 }
 
-func buildSpriteWorldShapes(bo *BuiltObject, baseOffX, baseOffY float32) ([]physics.Shape, float32, float32) {
+// buildSpriteWorldShapes returns the convex physics polygons of bo's sprite frame shapes at the sprite's world transform, shifted by the collider offset scaled with the sprite, the scaled offset, and the index among the frame's shapes of the first one physics.NewPolygon refused, or -1 when it took them all.
+func buildSpriteWorldShapes(bo *BuiltObject, baseOffX, baseOffY float32) ([]physics.Shape, float32, float32, int) {
 	offX, offY := spriteScaledOffset(bo, baseOffX, baseOffY)
 	if bo == nil || bo.Sprite == nil {
-		return nil, offX, offY
+		return nil, offX, offY, -1
 	}
 	polys := bo.Sprite.ShapesWorld()
 	if len(polys) == 0 {
-		return nil, offX, offY
+		return nil, offX, offY, -1
 	}
 	shapes := make([]physics.Shape, 0, len(polys))
-	for _, poly := range polys {
+	dropped := -1
+	for i, poly := range polys {
 		if len(poly) < 3 {
 			continue
 		}
 		pts := make([]core.Point, len(poly))
-		for i, v := range poly {
-			pts[i] = core.Point{X: core.Points(v.X + offX), Y: core.Points(v.Y + offY)}
+		for j, v := range poly {
+			pts[j] = core.Point{X: core.Points(v.X + offX), Y: core.Points(v.Y + offY)}
 		}
 		if p, ok := physics.NewPolygon(pts, 0); ok {
 			shapes = append(shapes, physics.PolygonShape(p))
+		} else if dropped < 0 {
+			dropped = i
 		}
 	}
-	return shapes, offX, offY
+	return shapes, offX, offY, dropped
 }
 
-// dynamicHullShape collapses multiple convex polygons into one convex physics.Polygon (<= MaxPolygonVertices)
-// for a single dynamic physics.RigidBody while World2D retains every exact convex part.
-func dynamicHullShape(shapes []physics.Shape) physics.Shape {
-	if len(shapes) == 0 {
-		return physics.Shape{}
+// checkSpriteShapes reports a ComponentError naming the frame and shape index when a collision shape of bo's current frame is one physics cannot use as it is: one sprite.CheckShape refuses, such as a concave polygon or one of more than 8 vertices, or one the sprite's transform collapses below what physics.NewPolygon accepts.
+func checkSpriteShapes(objID, compName string, bo *BuiltObject) error {
+	fr := bo.Sprite.Frame
+	for i, poly := range fr.Shapes {
+		if err := sprite.CheckShape(poly); err != nil {
+			return &ComponentError{Object: objID, Component: compName, Field: "shape", Msg: fmt.Sprintf("frame %q shape %d %v", fr.Name, i, err)}
+		}
 	}
-	if len(shapes) == 1 {
+	if _, _, _, dropped := buildSpriteWorldShapes(bo, 0, 0); dropped >= 0 {
+		return &ComponentError{Object: objID, Component: compName, Field: "shape", Msg: fmt.Sprintf("frame %q shape %d has no area at the sprite's scale", fr.Name, dropped)}
+	}
+	return nil
+}
+
+// dynamicSpriteShape returns the shape a dynamic sprite body collides on: its one convex piece, or a physics.Compound of every piece, so a concave sprite keeps its outline instead of colliding on its hull.
+func dynamicSpriteShape(shapes []physics.Shape) physics.Shape {
+	switch len(shapes) {
+	case 0:
+		return physics.Shape{}
+	case 1:
 		return shapes[0]
 	}
-	var all []core.Point
-	for _, s := range shapes {
-		if s.Kind == physics.ShapePolygon {
-			all = append(all, s.Polygon.Vertices[:s.Polygon.Count]...)
-		}
+	parts := make([]physics.Polygon, len(shapes))
+	for i, s := range shapes {
+		parts[i] = s.Polygon
 	}
-	if p, ok := physics.NewPolygon(all, 0); ok {
-		return physics.PolygonShape(p)
-	}
-	// Hull had more than MaxPolygonVertices vertices: compute the hull and reduce to MaxPolygonVertices.
-	hull := hullPoints2D(all)
-	for len(hull) > physics.MaxPolygonVertices && len(hull) > 3 {
-		bestIdx := 0
-		bestArea := math.Inf(1)
-		n := len(hull)
-		for i := range n {
-			a := hull[(i+n-1)%n]
-			b := hull[i]
-			c := hull[(i+1)%n]
-			area := math.Abs((float64(b.X-a.X))*(float64(c.Y-a.Y))-(float64(b.Y-a.Y))*(float64(c.X-a.X))) * 0.5
-			if area < bestArea {
-				bestArea = area
-				bestIdx = i
-			}
-		}
-		hull = slices.Delete(hull, bestIdx, bestIdx+1)
-	}
-	if p, ok := physics.NewPolygon(hull, 0); ok {
-		return physics.PolygonShape(p)
-	}
-	return shapes[0]
-}
-
-func hullPoints2D(pts []core.Point) []core.Point {
-	sorted := slices.Clone(pts)
-	slices.SortFunc(sorted, func(a, b core.Point) int {
-		if a.X < b.X {
-			return -1
-		}
-		if a.X > b.X {
-			return 1
-		}
-		if a.Y < b.Y {
-			return -1
-		}
-		if a.Y > b.Y {
-			return 1
-		}
-		return 0
-	})
-	cross := func(o, a, b core.Point) float64 {
-		return float64(a.X-o.X)*float64(b.Y-o.Y) - float64(a.Y-o.Y)*float64(b.X-o.X)
-	}
-	hull := make([]core.Point, 0, len(sorted)*2)
-	for _, p := range sorted {
-		for len(hull) >= 2 && cross(hull[len(hull)-2], hull[len(hull)-1], p) <= 0 {
-			hull = hull[:len(hull)-1]
-		}
-		hull = append(hull, p)
-	}
-	lower := len(hull) + 1
-	for i := len(sorted) - 2; i >= 0; i-- {
-		p := sorted[i]
-		for len(hull) >= lower && cross(hull[len(hull)-2], hull[len(hull)-1], p) <= 0 {
-			hull = hull[:len(hull)-1]
-		}
-		hull = append(hull, p)
-	}
-	if len(hull) > 1 {
-		hull = hull[:len(hull)-1]
-	}
-	return hull
+	return physics.CompoundShape(parts...)
 }
 
 func (b2 *physicsBinding2D) recordSpriteSnapshot(offX, offY float32) {
@@ -307,7 +258,7 @@ func (ps *PhysicsScene) SyncSpriteColliders() {
 }
 
 func (ps *PhysicsScene) applySpriteShapes2D(b2 *physicsBinding2D) {
-	shapes, offX, offY := buildSpriteWorldShapes(b2.bo, b2.baseOffsetX, b2.baseOffsetY)
+	shapes, offX, offY, _ := buildSpriteWorldShapes(b2.bo, b2.baseOffsetX, b2.baseOffsetY)
 	b2.offsetX = offX
 	b2.offsetY = offY
 
@@ -340,7 +291,7 @@ func (ps *PhysicsScene) applySpriteShapes2D(b2 *physicsBinding2D) {
 
 	if b2.rigid != nil {
 		if b2.kind == "dynamic" {
-			rs := dynamicHullShape(shapes)
+			rs := dynamicSpriteShape(shapes)
 			b2.rigid.Shape = rs
 			if !rs.Empty() {
 				cx, cy := rs.Centroid()

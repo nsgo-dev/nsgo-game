@@ -8,8 +8,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint. Restore still reads version 1 through 5 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
-const SnapshotVersion = 6
+// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint; version 7 added Compound shapes and the PartA and PartB of cached contacts. Restore still reads version 1 through 6 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
+const SnapshotVersion = 7
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -145,7 +145,7 @@ type RigidBodySnapshot struct {
 	ForceX            float64   `json:"forceX,omitempty"`
 	ForceY            float64   `json:"forceY,omitempty"`
 	Torque            float64   `json:"torque,omitempty"`
-	// Local is the body's Polygon, Capsule, Segment or Chain shape relative to (X, Y) at Angle 0, which the solver rotates each step; nil for a Box or Circle.
+	// Local is the body's Polygon, Capsule, Segment, Chain or Compound shape relative to (X, Y) at Angle 0, which the solver rotates each step; nil for a Box or Circle.
 	Local *Shape `json:"local,omitempty"`
 	// Synced reports that Shape is the world shape last derived from Local at pose (SyncX, SyncY, SyncAngle), so it is not re-derived on the next step.
 	Synced    bool    `json:"synced,omitempty"`
@@ -187,12 +187,14 @@ type RigidContactPointSnapshot struct {
 	TangentImpulse float64 `json:"tangentImpulse"`
 }
 
-// RigidContactSnapshot captures one cached contact manifold of a RigidWorld: the pair of bodies, as indices into RigidWorldSnapshot.Bodies, the manifold's index within the pair (the chain segment against a Chain, 0 otherwise) and its points. A contact with the world's Tiles has Tile set, BodyBIndex -1 and the tile's row*cols + col in Sub.
+// RigidContactSnapshot captures one cached contact manifold of a RigidWorld: the pair of bodies, as indices into RigidWorldSnapshot.Bodies, the manifold's index within the pair (the chain segment against a Chain, 0 otherwise), the Compound parts of the two bodies it belongs to (0 for a body that is not a compound) and its points. A contact with the world's Tiles has Tile set, BodyBIndex -1 and the tile's row*cols + col in Sub.
 type RigidContactSnapshot struct {
 	BodyAIndex int                         `json:"bodyAIndex"`
 	BodyBIndex int                         `json:"bodyBIndex"`
 	Tile       bool                        `json:"tile,omitempty"`
 	Sub        int                         `json:"sub,omitempty"`
+	PartA      int                         `json:"partA,omitempty"`
+	PartB      int                         `json:"partB,omitempty"`
 	Points     []RigidContactPointSnapshot `json:"points,omitempty"`
 }
 
@@ -887,12 +889,15 @@ func applyRigidBodySnapshot(dst *RigidBody, src RigidBodySnapshot) {
 	}
 }
 
-// cloneShape returns s with its Chain copied, so a snapshot and the live world never share chain points.
+// cloneShape returns s with its Chain or Compound copied, so a snapshot and the live world never share chain points or compound parts.
 func cloneShape(s Shape) Shape {
 	if s.Chain != nil {
 		c := *s.Chain
 		c.Points = append([]core.Point(nil), s.Chain.Points...)
 		s.Chain = &c
+	}
+	if s.Compound != nil {
+		s.Compound = &Compound{Parts: append([]Polygon(nil), s.Compound.Parts...)}
 	}
 	return s
 }
@@ -1012,7 +1017,7 @@ func (w *RigidWorld) Save() RigidWorldSnapshot {
 		if !ok {
 			continue
 		}
-		cs := RigidContactSnapshot{BodyAIndex: ia, BodyBIndex: ib, Tile: tile, Sub: c.key.sub}
+		cs := RigidContactSnapshot{BodyAIndex: ia, BodyBIndex: ib, Tile: tile, Sub: c.key.sub, PartA: c.key.partA, PartB: c.key.partB}
 		for _, p := range c.points[:c.count] {
 			cs.Points = append(cs.Points, RigidContactPointSnapshot{Feature: p.id, NormalImpulse: p.pn, TangentImpulse: p.pt})
 		}
@@ -2155,7 +2160,7 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 		return b >= 0 && b < len(snap.Bodies) && a != b
 	}
 	for i, cs := range snap.Contacts {
-		if !validPair(cs.BodyAIndex, cs.BodyBIndex, cs.Tile) || (cs.Tile && cs.Sub < 0) {
+		if !validPair(cs.BodyAIndex, cs.BodyBIndex, cs.Tile) || (cs.Tile && cs.Sub < 0) || cs.PartA < 0 || cs.PartB < 0 {
 			return fmt.Errorf("physics: contacts[%d] has out-of-range bodies %d and %d", i, cs.BodyAIndex, cs.BodyBIndex)
 		}
 		if len(cs.Points) > 2 {
@@ -2353,7 +2358,7 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 	contacts := make([]rigidCachedManifold, 0, len(snap.Contacts))
 	for _, cs := range snap.Contacts {
 		c := rigidCachedManifold{
-			key:   rigidPairKey{a: restoredBodies[cs.BodyAIndex], b: pairBody(cs.BodyBIndex, cs.Tile), sub: cs.Sub},
+			key:   rigidPairKey{a: restoredBodies[cs.BodyAIndex], b: pairBody(cs.BodyBIndex, cs.Tile), sub: cs.Sub, partA: cs.PartA, partB: cs.PartB},
 			count: len(cs.Points),
 		}
 		for k, p := range cs.Points {
@@ -2522,6 +2527,11 @@ func (w *RigidWorld) Checksum() uint64 {
 		h.WriteInt(ia)
 		h.WriteInt(ib)
 		h.WriteInt(c.key.sub)
+		// Hash the parts only when set so worlds without compound bodies keep their existing checksums.
+		if c.key.partA != 0 || c.key.partB != 0 {
+			h.WriteInt(c.key.partA)
+			h.WriteInt(c.key.partB)
+		}
 		h.WriteInt(c.count)
 		for _, p := range c.points[:c.count] {
 			h.WriteUint32(p.id)
@@ -2995,6 +3005,16 @@ func hashShape(h *detmath.Hasher, s Shape) {
 		for _, p := range s.Chain.Points {
 			h.WriteFloat32(float32(p.X))
 			h.WriteFloat32(float32(p.Y))
+		}
+	case ShapeCompound:
+		if s.Compound == nil {
+			h.WriteBool(false)
+			return
+		}
+		h.WriteBool(true)
+		h.WriteInt(len(s.Compound.Parts))
+		for _, p := range s.Compound.Parts {
+			hashShape(h, PolygonShape(p))
 		}
 	}
 }

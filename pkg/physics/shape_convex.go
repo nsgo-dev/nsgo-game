@@ -318,7 +318,7 @@ func ChainShape(points []core.Point, loop bool) Shape {
 	return Shape{Kind: ShapeChain, Chain: &Chain{Points: slices.Clone(points), Loop: loop}}
 }
 
-// Area returns the area of s. Segments and chains have none.
+// Area returns the area of s, the sum of its parts' for a Compound. Segments and chains have none.
 func (s Shape) Area() float32 {
 	switch s.Kind {
 	case ShapeBox:
@@ -332,7 +332,7 @@ func (s Shape) Area() float32 {
 		}
 		r := float64(s.Circle.R)
 		return float32(math.Pi * r * r)
-	case ShapePolygon, ShapeCapsule:
+	case ShapePolygon, ShapeCapsule, ShapeCompound:
 		area, _, _, _ := s.massProperties()
 		return float32(area)
 	default:
@@ -340,7 +340,7 @@ func (s Shape) Area() float32 {
 	}
 }
 
-// Centroid returns the center of mass of s, taken as uniformly dense: the area's centroid for boxes, circles, polygons and capsules, and the midpoint of the line, weighted by length, for segments and chains. It returns (0, 0) when s is empty.
+// Centroid returns the center of mass of s, taken as uniformly dense: the area's centroid for boxes, circles, polygons, capsules and compounds, and the midpoint of the line, weighted by length, for segments and chains. It returns (0, 0) when s is empty.
 func (s Shape) Centroid() (x, y float32) {
 	switch s.Kind {
 	case ShapeBox:
@@ -353,7 +353,7 @@ func (s Shape) Centroid() (x, y float32) {
 			return 0, 0
 		}
 		return s.Circle.X, s.Circle.Y
-	case ShapePolygon, ShapeCapsule:
+	case ShapePolygon, ShapeCapsule, ShapeCompound:
 		_, cx, cy, _ := s.massProperties()
 		return float32(cx), float32(cy)
 	case ShapeSegment:
@@ -383,7 +383,7 @@ func (s Shape) Centroid() (x, y float32) {
 	}
 }
 
-// MomentOfInertia returns the rotational inertia of s about its Centroid for a body of the given mass spread evenly over its area, as RigidBody uses. Segments, chains and empty shapes return 0.
+// MomentOfInertia returns the rotational inertia of s about its Centroid for a body of the given mass spread evenly over its area, as RigidBody uses: for a Compound, over the area of all its parts. Segments, chains and empty shapes return 0.
 func (s Shape) MomentOfInertia(mass float32) float32 {
 	m := float64(mass)
 	if !(m > 0) {
@@ -402,7 +402,7 @@ func (s Shape) MomentOfInertia(mass float32) float32 {
 		}
 		r := float64(s.Circle.R)
 		return float32(0.5 * m * r * r)
-	case ShapePolygon, ShapeCapsule:
+	case ShapePolygon, ShapeCapsule, ShapeCompound:
 		area, _, _, unitInertia := s.massProperties()
 		if area <= 0 {
 			return 0
@@ -413,9 +413,11 @@ func (s Shape) MomentOfInertia(mass float32) float32 {
 	}
 }
 
-// massProperties returns the area, centroid and the inertia about the centroid at unit density of a polygon or capsule.
+// massProperties returns the area, centroid and the inertia about the centroid at unit density of a polygon, capsule or compound.
 func (s Shape) massProperties() (area, cx, cy, inertia float64) {
 	switch s.Kind {
+	case ShapeCompound:
+		return s.Compound.massProperties()
 	case ShapeCapsule:
 		c := s.Capsule
 		if c.Empty() {
@@ -482,7 +484,7 @@ func (s Shape) massProperties() (area, cx, cy, inertia float64) {
 	return 0, 0, 0, 0
 }
 
-// transformed rotates s by angle about the origin and then moves it by (x, y). It handles polygons, capsules, segments and chains, whose geometry is free to rotate.
+// transformed rotates s by angle about the origin and then moves it by (x, y). It handles polygons, capsules, segments, chains and compounds, whose geometry is free to rotate; a chain or compound is copied into a new one.
 func (s Shape) transformed(x, y, angle float64) Shape {
 	sn, cs := detmath.Sincos(angle)
 	tf := func(px, py float64) (float64, float64) {
@@ -490,11 +492,16 @@ func (s Shape) transformed(x, y, angle float64) Shape {
 	}
 	switch s.Kind {
 	case ShapePolygon:
-		for i := range s.Polygon.Count {
-			v := s.Polygon.Vertices[i]
-			wx, wy := tf(float64(v.X), float64(v.Y))
-			s.Polygon.Vertices[i] = core.Point{X: core.Points(wx), Y: core.Points(wy)}
+		s.Polygon = s.Polygon.transformed(x, y, sn, cs)
+	case ShapeCompound:
+		if s.Compound == nil {
+			return s
 		}
+		out := &Compound{Parts: make([]Polygon, len(s.Compound.Parts))}
+		for i, p := range s.Compound.Parts {
+			out.Parts[i] = p.transformed(x, y, sn, cs)
+		}
+		s.Compound = out
 	case ShapeCapsule:
 		c := s.Capsule
 		x1, y1 := tf(float64(c.X1), float64(c.Y1))
@@ -517,6 +524,16 @@ func (s Shape) transformed(x, y, angle float64) Shape {
 		s.Chain = out
 	}
 	return s
+}
+
+// transformed rotates p by the angle whose sine and cosine are sn and cs about the origin and then moves it by (x, y), as Shape.transformed does.
+func (p Polygon) transformed(x, y, sn, cs float64) Polygon {
+	for i := range p.Count {
+		v := p.Vertices[i]
+		px, py := float64(v.X), float64(v.Y)
+		p.Vertices[i] = core.Point{X: core.Points(x + float64(px*cs) - float64(py*sn)), Y: core.Points(y + float64(px*sn) + float64(py*cs))}
+	}
+	return p
 }
 
 // toLocal is the inverse of transformed: it expresses world-space s relative to a body at (x, y) rotated by angle.

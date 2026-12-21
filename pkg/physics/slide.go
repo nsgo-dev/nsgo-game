@@ -665,18 +665,20 @@ func (w *World) deepestSolidOverlap(
 				}
 				return
 			}
-			hb, ok := staticRigidHull(rb)
-			if !ok {
-				return
-			}
-			bMinX, bMinY, bMaxX, bMaxY := hb.bounds()
-			if bMaxX < aMinX || aMaxX < bMinX || bMaxY < aMinY || aMaxY < bMinY {
-				return
-			}
-			m := collideHulls(cur, &hb)
-			if m.count > 0 {
-				if d := m.maxDepth(); d > 0 {
-					consider(-m.nx, -m.ny, d)
+			for p := range staticRigidPartCount(rb) {
+				hb, ok := staticRigidPart(rb, p)
+				if !ok {
+					continue
+				}
+				bMinX, bMinY, bMaxX, bMaxY := hb.bounds()
+				if bMaxX < aMinX || aMaxX < bMinX || bMaxY < aMinY || aMaxY < bMinY {
+					continue
+				}
+				m := collideHulls(cur, &hb)
+				if m.count > 0 {
+					if d := m.maxDepth(); d > 0 {
+						consider(-m.nx, -m.ny, d)
+					}
 				}
 			}
 		}
@@ -842,19 +844,21 @@ func (w *World) sweepAll(
 				}
 				return
 			}
-			hb, ok := staticRigidHull(rb)
-			if !ok {
-				return
-			}
-			bMinX, bMinY, bMaxX, bMaxY := hb.bounds()
-			if bMaxX < sMinX || sMaxX < bMinX || bMaxY < sMinY || sMaxY < bMinY {
-				return
-			}
-			cand := sweepHullVsHull(cur, &hb, dx, dy, dLen, false, cfg)
-			if cand.hit {
-				cand.rigid = rb
-				cand.surfVX, cand.surfVY = rigidSurfaceVelocityAt(rb, cand.posX, cand.posY)
-				keep(cand)
+			for p := range staticRigidPartCount(rb) {
+				hb, ok := staticRigidPart(rb, p)
+				if !ok {
+					continue
+				}
+				bMinX, bMinY, bMaxX, bMaxY := hb.bounds()
+				if bMaxX < sMinX || sMaxX < bMinX || bMaxY < sMinY || sMaxY < bMinY {
+					continue
+				}
+				cand := sweepHullVsHull(cur, &hb, dx, dy, dLen, false, cfg)
+				if cand.hit {
+					cand.rigid = rb
+					cand.surfVX, cand.surfVY = rigidSurfaceVelocityAt(rb, cand.posX, cand.posY)
+					keep(cand)
+				}
 			}
 		}
 		if w != nil && w.RigidWorld != nil {
@@ -1055,6 +1059,31 @@ func staticRigidHull(rb *RigidBody) (hull, bool) {
 	return hull{}, false
 }
 
+// staticRigidPartCount returns how many convex pieces staticRigidPart reads from rb: one for each part of a Compound, and one for any other shape.
+func staticRigidPartCount(rb *RigidBody) int {
+	if rb.Shape.Kind != ShapeCompound || rb.Shape.Compound == nil {
+		return 1
+	}
+	if rb.hasLocal {
+		return rb.partCount()
+	}
+	return len(rb.Shape.Compound.Parts)
+}
+
+// staticRigidPart returns convex piece i of rb at its pose: part i of a Compound, or staticRigidHull otherwise.
+func staticRigidPart(rb *RigidBody, i int) (hull, bool) {
+	if rb.Shape.Kind != ShapeCompound {
+		return staticRigidHull(rb)
+	}
+	if rb.hasLocal {
+		return rb.partHull(i)
+	}
+	if rb.Shape.Compound == nil || i < 0 || i >= len(rb.Shape.Compound.Parts) {
+		return hull{}, false
+	}
+	return partHull(rb.Shape.Compound.Parts[i])
+}
+
 func staticRigidChain(rb *RigidBody) *Chain {
 	if rb.Shape.Kind != ShapeChain || rb.Shape.Chain.Empty() {
 		return nil
@@ -1072,6 +1101,17 @@ func staticRigidChain(rb *RigidBody) *Chain {
 func overlapHullShape(cur *hull, s Shape) (nx, ny, depth float64, ok bool) {
 	if s.Kind == ShapeChain {
 		return overlapHullChain(cur, s.Chain)
+	}
+	if s.Kind == ShapeCompound {
+		if s.Compound.Empty() {
+			return 0, 0, 0, false
+		}
+		for _, p := range s.Compound.Parts {
+			if pnx, pny, d, hit := overlapHullShape(cur, PolygonShape(p)); hit && d > depth {
+				nx, ny, depth, ok = pnx, pny, d, true
+			}
+		}
+		return nx, ny, depth, ok
 	}
 	hb, valid := shapeHull(s)
 	if !valid {
@@ -1108,6 +1148,18 @@ func overlapHullChain(cur *hull, c *Chain) (nx, ny, depth float64, ok bool) {
 func sweepHullVsShape(cur *hull, s Shape, dx, dy, dLen float64, oneWay bool, cfg slideConfig) sweepHit {
 	if s.Kind == ShapeChain {
 		return sweepHullVsChain(cur, s.Chain, dx, dy, dLen, oneWay, cfg)
+	}
+	if s.Kind == ShapeCompound {
+		var best sweepHit
+		if s.Compound.Empty() {
+			return best
+		}
+		for _, p := range s.Compound.Parts {
+			if cand := sweepHullVsShape(cur, PolygonShape(p), dx, dy, dLen, oneWay, cfg); cand.hit && (!best.hit || cand.t < best.t) {
+				best = cand
+			}
+		}
+		return best
 	}
 	hb, ok := shapeHull(s)
 	if !ok {

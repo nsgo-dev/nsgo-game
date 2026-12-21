@@ -192,17 +192,24 @@ func (w *RigidWorld) touchLasts(t *rigidTouch, ignoredPairs map[[2]*RigidBody]st
 // contactEndGap is how far apart two bodies, or a body and Tiles, may drift without a manifold before their contact ends: a little more than the gap continuous collision leaves (ccdImpactGap), so a contact it began at that gap lasts until the regular contacts name it.
 const contactEndGap = 0.25
 
-// touchNear reports whether body a is within contactEndGap of body b, or of a solid tile or the top of a one-way tile when b stands for Tiles, without their cores overlapping.
+// touchNear reports whether a convex piece of body a is within contactEndGap of a piece of body b, or of a solid tile or the top of a one-way tile when b stands for Tiles, without their cores overlapping.
 func (w *RigidWorld) touchNear(a, b *RigidBody) bool {
 	if a.Shape.Kind == ShapeChain {
 		a, b = b, a
 	}
-	ha, ok := a.rigidHull()
-	if !ok || !ha.finite() {
-		return false
+	for p := range a.partCount() {
+		ha, ok := a.partHull(p)
+		if ok && ha.finite() && w.hullNear(&ha, a, b) {
+			return true
+		}
 	}
+	return false
+}
+
+// hullNear reports whether ha, a convex piece of body a, is within contactEndGap of a piece of body b, as touchNear describes.
+func (w *RigidWorld) hullNear(ha *hull, a, b *RigidBody) bool {
 	near := func(h *hull) bool {
-		sep, _, _, _, ok := hullSeparation(&ha, h)
+		sep, _, _, _, ok := hullSeparation(ha, h)
 		return ok && sep <= contactEndGap
 	}
 	switch {
@@ -230,7 +237,7 @@ func (w *RigidWorld) touchNear(a, b *RigidBody) bool {
 					continue
 				}
 				th := g.cellHull(col, row)
-				sep, n, _, _, ok := hullSeparation(&ha, &th)
+				sep, n, _, _, ok := hullSeparation(ha, &th)
 				if !ok || sep > contactEndGap {
 					continue
 				}
@@ -258,8 +265,12 @@ func (w *RigidWorld) touchNear(a, b *RigidBody) bool {
 		}
 		return false
 	}
-	hb, ok := b.rigidHull()
-	return ok && hb.finite() && near(&hb)
+	for q := range b.partCount() {
+		if hb, ok := b.partHull(q); ok && hb.finite() && near(&hb) {
+			return true
+		}
+	}
+	return false
 }
 
 // bodyB returns t's second body, or nil when it is a sentinel body that stands for Tiles or TileLayers.

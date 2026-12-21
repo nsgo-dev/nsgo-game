@@ -274,8 +274,8 @@ func (w *RigidWorld) detectTileContacts(manifolds []rigidManifold, h, subH float
 			return
 		}
 		first := len(manifolds)
-		manifolds = w.collideTilesOn(grid, tb, g, b, manifolds, func(sub int, depth float64) bool {
-			return held(rigidPairKey{a: b, b: tb, sub: sub}) || depth <= fall+oneWayTileMargin
+		manifolds = w.collideTilesOn(grid, tb, g, b, manifolds, func(sub, part int, depth float64) bool {
+			return held(rigidPairKey{a: b, b: tb, sub: sub, partA: part}) || depth <= fall+oneWayTileMargin
 		})
 		for k := first; k < len(manifolds); k++ {
 			prepareManifold(&manifolds[k], h, subH)
@@ -312,21 +312,30 @@ func (w *RigidWorld) indexContacts() {
 	}
 }
 
-// collideTilesOn appends to out the contact manifolds of body b with the tiles of grid it overlaps, in row-major order, with normals pointing from b toward the tile and each tile's cell as sub. Each manifold leaves the tile through a face no solid neighbour covers (tileFaceOn), and a point a manifold earlier in the row-major order already reports with the same normal, such as the corner two floor tiles share, is dropped. A one-way tile only pushes up, and only when oneWay accepts its cell and the depth of its deepest point.
-func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGeom, b *RigidBody, out []rigidManifold, oneWay func(sub int, depth float64) bool) []rigidManifold {
-	bh, ok := b.rigidHull()
+// collideTilesOn appends to out the contact manifolds of body b with the tiles of grid it overlaps, for each convex piece of b in part order and then in row-major order, with normals pointing from b toward the tile, each tile's cell as sub and the piece's Compound part as partA. Each manifold leaves the tile through a face no solid neighbour covers (tileFaceOn), and a point a manifold earlier in that order already reports with the same normal, such as the corner two floor tiles share, is dropped. A one-way tile only pushes up, and only when oneWay accepts its cell, the part and the depth of its deepest point.
+func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGeom, b *RigidBody, out []rigidManifold, oneWay func(sub, part int, depth float64) bool) []rigidManifold {
+	first := len(out)
+	kept := w.scratch.tileManifolds[:0]
+	for part := range b.partCount() {
+		out, kept = w.collideTilePart(grid, tb, g, b, part, out, first, kept, oneWay)
+	}
+	w.scratch.tileManifolds = kept
+	return out
+}
+
+// collideTilePart appends to out the tile manifolds of convex piece part of b, as collideTilesOn describes, merging into and deduplicating against the manifolds out[first:] and kept already hold.
+func (w *RigidWorld) collideTilePart(grid TileGrid, tb *RigidBody, g *rigidTileGeom, b *RigidBody, part int, out []rigidManifold, first int, kept []hullManifold, oneWay func(sub, part int, depth float64) bool) ([]rigidManifold, []hullManifold) {
+	bh, ok := b.partHull(part)
 	if !ok || !bh.finite() || !bh.hasArea() {
-		return out
+		return out, kept
 	}
 	minX, minY, maxX, maxY := bh.bounds()
 	minCol, minRow, maxCol, maxRow, ok := g.cellRange(minX, minY, maxX, maxY)
 	if !ok {
-		return out
+		return out, kept
 	}
 	cellLayers, hasCellLayers := grid.(TileGridCellLayers)
 	surfaceGrid, hasSurface := grid.(TileGridSurface)
-	first := len(out)
-	kept := w.scratch.tileManifolds[:0]
 	for row := minRow; row <= maxRow; row++ {
 		for col := minCol; col <= maxCol; col++ {
 			if hasCellLayers {
@@ -349,7 +358,7 @@ func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGe
 				continue
 			}
 			sub := g.cell(col, row)
-			if !solid && !oneWay(sub, m.maxDepth()) {
+			if !solid && !oneWay(sub, part, m.maxDepth()) {
 				continue
 			}
 			if m = withoutReportedPoints(m, kept); m.count == 0 {
@@ -359,6 +368,7 @@ func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGe
 			m.nx, m.ny = -m.nx, -m.ny
 			m.sub = sub
 			cur := rigidManifoldFrom(m, b, tb)
+			cur.partA = part
 			if hasSurface {
 				surf := surfaceGrid.TileSurfaceAt(col, row)
 				cur.tileSurf = surf
@@ -382,17 +392,16 @@ func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGe
 			}
 			if merged := mergeCoplanarTileManifold(g, out[first:], &cur, col, row); merged {
 				// Keep a zero-point sentinel so storeContacts still records this tile cell and wakes a sleeping body if the tile is later removed.
-				out = append(out, rigidManifold{a: b, b: tb, sub: sub, nx: cur.nx, ny: cur.ny})
+				out = append(out, rigidManifold{a: b, b: tb, sub: sub, partA: part, nx: cur.nx, ny: cur.ny})
 				continue
 			}
 			out = append(out, cur)
 		}
 	}
-	w.scratch.tileManifolds = kept
-	return out
+	return out, kept
 }
 
-// mergeCoplanarTileManifold merges cur into an earlier tile manifold in prev when both belong to the same flat axis-aligned tile surface (same row for horizontal faces, same col for vertical faces, same normal) and share identical tile surface properties. Keeping the two extreme points along the flat surface lets the 2x2 block solver resolve a body spanning a tile seam symmetrically without interior seam artifacts.
+// mergeCoplanarTileManifold merges cur into an earlier tile manifold in prev when both belong to the same flat axis-aligned tile surface (same row for horizontal faces, same col for vertical faces, same normal), share identical tile surface properties and come from the same Compound part of the body. Keeping the two extreme points along the flat surface lets the 2x2 block solver resolve a body spanning a tile seam symmetrically without interior seam artifacts.
 func mergeCoplanarTileManifold(g *rigidTileGeom, prev []rigidManifold, cur *rigidManifold, col, row int) bool {
 	if cur.tileSurf.AngularVelocity != 0 {
 		return false
@@ -407,7 +416,7 @@ func mergeCoplanarTileManifold(g *rigidTileGeom, prev []rigidManifold, cur *rigi
 		if dst.count == 0 {
 			continue
 		}
-		if dst.tileSurf != cur.tileSurf {
+		if dst.tileSurf != cur.tileSurf || dst.partA != cur.partA {
 			continue
 		}
 		if float64(dst.nx*cur.nx)+float64(dst.ny*cur.ny) < 1-tileNormalTolerance {
@@ -507,8 +516,8 @@ func tileFaceOn(grid TileGrid, g *rigidTileGeom, cellLayers TileGridCellLayers, 
 	return forced, forced.count > 0
 }
 
-// appendTilePieces appends to dst the tiles of Tiles and TileLayers a sweep of b inside the box (minX, minY)-(maxX, maxY) may hit: every solid tile with an open face, and every one-way tile whose top b starts above, moving down by dy. start is b's hull at the start of the step.
-func (w *RigidWorld) appendTilePieces(b *RigidBody, start *hull, dy, minX, minY, maxX, maxY float64, dst []ccdCandidate) []ccdCandidate {
+// appendTilePieces appends to dst the tiles of Tiles and TileLayers a sweep of b inside the box (minX, minY)-(maxX, maxY) may hit: every solid tile with an open face, and every one-way tile whose top a piece of b starts above, moving down by dy. startBottom is the highest bottom edge of b's pieces at the start of the step.
+func (w *RigidWorld) appendTilePieces(b *RigidBody, startBottom, dy, minX, minY, maxX, maxY float64, dst []ccdCandidate) []ccdCandidate {
 	appendSlot := func(grid TileGrid, tb *RigidBody, g *rigidTileGeom) {
 		if grid == nil || !g.valid || !CanCollideRigid(b, tb) {
 			return
@@ -518,7 +527,6 @@ func (w *RigidWorld) appendTilePieces(b *RigidBody, start *hull, dy, minX, minY,
 			return
 		}
 		cellLayers, hasCellLayers := grid.(TileGridCellLayers)
-		_, _, _, startBottom := start.bounds()
 		for row := minRow; row <= maxRow; row++ {
 			for col := minCol; col <= maxCol; col++ {
 				if hasCellLayers {

@@ -31,6 +31,8 @@ type rigidBodyDelta struct {
 type rigidPairKey struct {
 	a, b *RigidBody
 	sub  int
+	// partA and partB name the Compound parts of a and b, as rigidManifold's do.
+	partA, partB int
 }
 
 // rigidCachedPoint is the accumulated normal and friction impulse of one contact point, named by its feature id.
@@ -492,7 +494,7 @@ func (w *RigidWorld) warmStart(manifolds []rigidManifold, subH float64) {
 	ratio := subH / w.lastDt
 	for mi := range manifolds {
 		m := &manifolds[mi]
-		ci, ok := index[rigidPairKey{a: m.a, b: m.b, sub: m.sub}]
+		ci, ok := index[m.key()]
 		if !ok {
 			continue
 		}
@@ -529,7 +531,7 @@ func (w *RigidWorld) storeContacts(manifolds []rigidManifold, h float64) {
 	next := w.scratch.contacts[:0]
 	for mi := range manifolds {
 		m := &manifolds[mi]
-		c := rigidCachedManifold{key: rigidPairKey{a: m.a, b: m.b, sub: m.sub}, count: m.count}
+		c := rigidCachedManifold{key: m.key(), count: m.count}
 		for i := range m.count {
 			c.points[i] = rigidCachedPoint{id: m.points[i].id, pn: m.points[i].cachePn, pt: m.points[i].cachePt}
 		}
