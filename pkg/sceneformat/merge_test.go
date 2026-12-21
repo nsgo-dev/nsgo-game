@@ -679,6 +679,48 @@ func TestMergeInvalidInputsReturnError(t *testing.T) {
 	}
 }
 
+// TestMergeMeshOccluderFields merges a mesh occluder's model and node edited on different sides, and reports both sides naming different nodes as a conflict.
+func TestMergeMeshOccluderFields(t *testing.T) {
+	base := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:       "tower",
+				Model:    "models/tower.glb",
+				Occluder: &sceneformat.OccluderDoc{Mode: sceneformat.OccluderMesh, Node: "Occluder"},
+			}},
+		}},
+	}
+	ours := cloneDoc(t, base)
+	ours.Layers[0].Objects[0].Occluder.Model = "models/tower_occluder.glb"
+	theirs := cloneDoc(t, base)
+	theirs.Layers[0].Objects[0].Occluder.DoubleSided = true
+	res, err := sceneformat.Merge(base, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if res.HasConflicts() {
+		t.Fatalf("expected clean merge, got conflicts: %+v", res.Conflicts)
+	}
+	want := sceneformat.OccluderDoc{Mode: sceneformat.OccluderMesh, Model: "models/tower_occluder.glb", Node: "Occluder", DoubleSided: true}
+	if got := res.Doc.Layers[0].Objects[0].Occluder; got == nil || *got != want {
+		t.Fatalf("merged occluder = %+v, want %+v", got, want)
+	}
+
+	ours = cloneDoc(t, base)
+	ours.Layers[0].Objects[0].Occluder.Node = "ProxyA"
+	theirs = cloneDoc(t, base)
+	theirs.Layers[0].Objects[0].Occluder.Node = "ProxyB"
+	res, err = sceneformat.Merge(base, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(res.Conflicts) != 1 || !strings.HasSuffix(res.Conflicts[0].Field, "occluder.node") {
+		t.Fatalf("conflicts = %+v, want one on occluder.node", res.Conflicts)
+	}
+}
+
 // TestMergeCoversAllDocumentFields guards against new fields being added to
 // SceneDoc or its sub-structs without updating Merge.
 func TestMergeCoversAllDocumentFields(t *testing.T) {
@@ -715,7 +757,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.Graphics2DGradientStopDoc](): 2,
 		reflect.TypeFor[sceneformat.TransformLimit]():     2,
 		reflect.TypeFor[sceneformat.SkinDoc]():            3,
-		reflect.TypeFor[sceneformat.OccluderDoc]():        4,
+		reflect.TypeFor[sceneformat.OccluderDoc]():        6,
 		reflect.TypeFor[sceneformat.SpriteRef]():          2,
 		reflect.TypeFor[sceneformat.ParticlesRef]():       4,
 		reflect.TypeFor[sceneformat.LightDoc]():           19,

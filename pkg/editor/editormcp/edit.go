@@ -995,7 +995,7 @@ func setObjectFields(ed *editor.Editor, id string, fields map[string]json.RawMes
 				dec := json.NewDecoder(bytes.NewReader(raw))
 				dec.DisallowUnknownFields()
 				if err := dec.Decode(&v); err != nil {
-					return refuse("occluder", "must be an occluder object or null", "give occluder {\"mode\": \"model\"|\"box\", ...} or null")
+					return refuse("occluder", "must be an occluder object or null", "give occluder {\"mode\": \"model\"|\"box\"|\"mesh\", ...} or null")
 				}
 				occ = &v
 			}

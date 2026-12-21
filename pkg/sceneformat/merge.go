@@ -1944,6 +1944,8 @@ func (m *sceneMerger) mergeOccluder(st *sideTracker, ctx conflictCtx, prefix str
 		Mode:        ours.Mode,
 		Center:      mergePtr(m, st, ctx, prefix+".center", b.Center, ours.Center, theirs.Center),
 		Size:        mergePtr(m, st, ctx, prefix+".size", b.Size, ours.Size, theirs.Size),
+		Model:       mergeScalar(m, st, ctx, prefix+".model", b.Model, ours.Model, theirs.Model),
+		Node:        mergeScalar(m, st, ctx, prefix+".node", b.Node, ours.Node, theirs.Node),
 		DoubleSided: mergeScalar(m, st, ctx, prefix+".doubleSided", b.DoubleSided, ours.DoubleSided, theirs.DoubleSided),
 	}
 }
@@ -4802,6 +4804,8 @@ func occluderEqual(a, b *OccluderDoc) bool {
 	return a.Mode == b.Mode &&
 		ptrEqual(a.Center, b.Center) &&
 		ptrEqual(a.Size, b.Size) &&
+		a.Model == b.Model &&
+		a.Node == b.Node &&
 		a.DoubleSided == b.DoubleSided
 }
 

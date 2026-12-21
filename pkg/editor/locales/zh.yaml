@@ -3125,8 +3125,11 @@ strings:
   inspectorExtra.occSizeZ: 遮挡尺寸 Z
   inspectorExtra.occluder: 遮挡体
   inspectorExtra.occluderBox: 方盒
+  inspectorExtra.occluderFile: 代理文件
+  inspectorExtra.occluderMesh: 代理网格
   inspectorExtra.occluderMode: 遮挡体模式
   inspectorExtra.occluderModel: 模型
+  inspectorExtra.occluderNode: 代理节点
   inspectorExtra.parallaxX: 视差 X
   inspectorExtra.parallaxY: 视差 Y
   inspectorExtra.pointsCount: '{count} 个点'

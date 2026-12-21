@@ -426,7 +426,7 @@ func occluderEqual(a, b *sceneformat.OccluderDoc) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if a.Mode != b.Mode || a.DoubleSided != b.DoubleSided {
+	if a.Mode != b.Mode || a.DoubleSided != b.DoubleSided || a.Model != b.Model || a.Node != b.Node {
 		return false
 	}
 	if (a.Center == nil) != (b.Center == nil) || (a.Center != nil && *a.Center != *b.Center) {
@@ -436,6 +436,11 @@ func occluderEqual(a, b *sceneformat.OccluderDoc) bool {
 		return false
 	}
 	return true
+}
+
+// occluderNeedsModel reports whether occ takes its geometry from the object's own model: a "model" occluder, or a "mesh" occluder naming no model file of its own.
+func occluderNeedsModel(occ *sceneformat.OccluderDoc) bool {
+	return occ != nil && (occ.Mode == sceneformat.OccluderModel || (occ.Mode == sceneformat.OccluderMesh && occ.Model == ""))
 }
 
 func hasOccluder(o *sceneformat.ObjectDoc) bool {

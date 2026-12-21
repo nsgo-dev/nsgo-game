@@ -94,6 +94,7 @@ const (
 	FieldLightProbeGrid      = "light probe grid"
 	FieldLightProjector      = "light projector"
 	FieldCSGFont             = "csg text font"
+	FieldOccluderModel       = "occluder model"
 	FieldLabel3DFont         = "label3d font"
 	FieldSprite3DTexture     = "sprite3d texture"
 	FieldFontPage            = "font page"
@@ -1034,6 +1035,7 @@ func (p *Project) prefabRefs(f *File, doc *yaml.Node) {
 	p.ref(f, field(field(doc, "particles"), "effect"), FieldParticles)
 	p.ref(f, field(field(doc, "particles3d"), "file"), FieldParticles3D)
 	p.ref(f, field(field(doc, "csg"), "font"), FieldCSGFont)
+	p.ref(f, field(field(doc, "occluder"), "model"), FieldOccluderModel)
 	p.ref(f, field(field(doc, "label3d"), "font"), FieldLabel3DFont)
 	p.ref(f, field(field(doc, "sprite3d"), "texture"), FieldSprite3DTexture)
 	p.ref(f, field(field(doc, "light"), "projector"), FieldLightProjector)
@@ -1640,6 +1642,7 @@ func (p *Project) sceneRefs(f *File, doc *yaml.Node) {
 		p.ref(f, field(field(kv[1], "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 		p.ref(f, field(field(kv[1], "lightProbeGrid"), "data"), FieldLightProbeGrid)
 		p.ref(f, field(field(kv[1], "csg"), "font"), FieldCSGFont)
+		p.ref(f, field(field(kv[1], "occluder"), "model"), FieldOccluderModel)
 		p.ref(f, field(field(kv[1], "label3d"), "font"), FieldLabel3DFont)
 		p.ref(f, field(field(kv[1], "sprite3d"), "texture"), FieldSprite3DTexture)
 		p.ref(f, field(field(kv[1], "light"), "projector"), FieldLightProjector)
@@ -1727,6 +1730,7 @@ func (p *Project) objectRefs(f *File, objs *yaml.Node, depth int) {
 		p.ref(f, field(field(o, "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 		p.ref(f, field(field(o, "lightProbeGrid"), "data"), FieldLightProbeGrid)
 		p.ref(f, field(field(o, "csg"), "font"), FieldCSGFont)
+		p.ref(f, field(field(o, "occluder"), "model"), FieldOccluderModel)
 		p.ref(f, field(field(o, "label3d"), "font"), FieldLabel3DFont)
 		p.ref(f, field(field(o, "sprite3d"), "texture"), FieldSprite3DTexture)
 		p.ref(f, field(field(o, "light"), "projector"), FieldLightProjector)
@@ -1748,6 +1752,7 @@ func (p *Project) objectRefs(f *File, objs *yaml.Node, depth int) {
 			p.ref(f, field(field(kv[1], "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 			p.ref(f, field(field(kv[1], "lightProbeGrid"), "data"), FieldLightProbeGrid)
 			p.ref(f, field(field(kv[1], "csg"), "font"), FieldCSGFont)
+			p.ref(f, field(field(kv[1], "occluder"), "model"), FieldOccluderModel)
 			p.ref(f, field(field(kv[1], "label3d"), "font"), FieldLabel3DFont)
 			p.ref(f, field(field(kv[1], "sprite3d"), "texture"), FieldSprite3DTexture)
 			p.ref(f, field(field(kv[1], "light"), "projector"), FieldLightProjector)

@@ -2560,6 +2560,34 @@ func inspectorFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], o
 				}))
 			}
 			if matchesInspectorFilter(q, t3dTitle, "", "lod", "occluder", ed.T("inspectorExtra.occluder")) {
+				// meshDraft shows the proxy fields after "mesh" is picked and before a node or model names its geometry, which a mesh occluder needs to be valid.
+				meshDraft := core.NewSignal(cx, false)
+				occluder := func() *sceneformat.OccluderDoc {
+					if o, _ := ed.FindResolvedObject(objID); o != nil {
+						return o.Occluder
+					}
+					return nil
+				}
+				isMesh := func() bool {
+					_ = rev.Get()
+					occ := occluder()
+					return meshDraft.Get() || (occ != nil && occ.Mode == sceneformat.OccluderMesh)
+				}
+				setMeshField := func(set func(*sceneformat.OccluderDoc)) {
+					next := &sceneformat.OccluderDoc{Mode: sceneformat.OccluderMesh}
+					if occ := occluder(); occ != nil {
+						next.DoubleSided = occ.DoubleSided
+						if occ.Mode == sceneformat.OccluderMesh {
+							next = cloneOccluderDoc(occ)
+						}
+					}
+					set(next)
+					if err := ed.SetObjectOccluder(objID, next); err != nil {
+						ed.report(err)
+						return
+					}
+					meshDraft.Set(false)
+				}
 				rows3d = append(rows3d,
 					core.Show{
 						When: func() bool {
@@ -2593,15 +2621,26 @@ func inspectorFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], o
 							{Value: "", Label: ed.T("inspectorExtra.none")},
 							{Value: string(sceneformat.OccluderModel), Label: ed.T("inspectorExtra.occluderModel")},
 							{Value: string(sceneformat.OccluderBox), Label: ed.T("inspectorExtra.occluderBox")},
+							{Value: string(sceneformat.OccluderMesh), Label: ed.T("inspectorExtra.occluderMesh")},
 						},
 						Value: func() string {
 							_ = rev.Get()
+							if meshDraft.Get() {
+								return string(sceneformat.OccluderMesh)
+							}
 							if o, _ := ed.FindResolvedObject(objID); o != nil && o.Occluder != nil {
 								return string(o.Occluder.Mode)
 							}
 							return ""
 						},
 						OnChange: func(mode string) {
+							if sceneformat.OccluderMode(mode) == sceneformat.OccluderMesh {
+								if occ := occluder(); occ == nil || occ.Mode != sceneformat.OccluderMesh {
+									meshDraft.Set(true)
+								}
+								return
+							}
+							meshDraft.Set(false)
 							var occ *sceneformat.OccluderDoc
 							switch sceneformat.OccluderMode(mode) {
 							case sceneformat.OccluderModel:
@@ -2659,10 +2698,58 @@ func inspectorFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], o
 						},
 					},
 					core.Show{
+						When: isMesh,
+						Then: func(cx *core.Scope) core.Node {
+							return core.View{
+								Style: core.Style{Gap: 6},
+								Children: []core.Node{
+									fieldRow(ed.T("inspectorExtra.occluderNode"), ui.Input{
+										TestID:   "inspector-occluder-node",
+										Label:    ed.T("inspectorExtra.occluderNode"),
+										Disabled: disabled,
+										Value: func() string {
+											_ = rev.Get()
+											if occ := occluder(); occ != nil && occ.Mode == sceneformat.OccluderMesh {
+												return occ.Node
+											}
+											return ""
+										},
+										OnSubmit: func(v string) {
+											setMeshField(func(occ *sceneformat.OccluderDoc) { occ.Node = strings.TrimSpace(v) })
+										},
+									}),
+									fieldRow(ed.T("inspectorExtra.occluderFile"), ui.Input{
+										TestID:   "inspector-occluder-model",
+										Label:    ed.T("inspectorExtra.occluderFile"),
+										Disabled: disabled,
+										// An empty file takes the node from the model the object draws, which the placeholder names.
+										PlaceholderFunc: func() string {
+											_ = rev.Get()
+											if o, _ := ed.FindResolvedObject(objID); o != nil {
+												return o.Model
+											}
+											return ""
+										},
+										Value: func() string {
+											_ = rev.Get()
+											if occ := occluder(); occ != nil && occ.Mode == sceneformat.OccluderMesh {
+												return occ.Model
+											}
+											return ""
+										},
+										OnSubmit: func(v string) {
+											setMeshField(func(occ *sceneformat.OccluderDoc) { occ.Model = strings.TrimSpace(v) })
+										},
+									}),
+								},
+							}
+						},
+					},
+					core.Show{
 						When: func() bool {
 							_ = rev.Get()
 							o, _ := ed.FindResolvedObject(objID)
-							return o != nil && o.Occluder != nil && o.Occluder.Mode == sceneformat.OccluderModel
+							return o != nil && o.Occluder != nil && (o.Occluder.Mode == sceneformat.OccluderModel || o.Occluder.Mode == sceneformat.OccluderMesh)
 						},
 						Then: func(cx *core.Scope) core.Node {
 							return fieldRow(ed.T("inspectorExtra.twoSided"), ui.Checkbox{

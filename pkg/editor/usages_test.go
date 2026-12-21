@@ -895,3 +895,85 @@ layers:
 	}
 	var _ = sceneformat.CurrentVersion
 }
+
+// TestMoveFileUpdatesMeshOccluderModel moves the model file a mesh occluder names, in an object and in an override of the open scene, and undoes the move.
+func TestMoveFileUpdatesMeshOccluderModel(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"game.yaml": `version: 2
+name: Occluder Move
+id: dev.example.occluders
+appVersion: 1.0.0
+window:
+  width: 640
+  height: 360
+autoload:
+  mainScene: main
+  scenes:
+    - name: main
+      path: scenes/main.scene.yaml
+`,
+		"models/hall_occluder.glb": "stub",
+		"scenes/base.scene.yaml": `version: 4
+name: base
+virtualWidth: 640
+virtualHeight: 360
+layers:
+  - name: world
+    objects:
+      - id: annex
+        occluder:
+          mode: box
+`,
+		"scenes/main.scene.yaml": `version: 4
+name: main
+inherits: scenes/base.scene.yaml
+virtualWidth: 640
+virtualHeight: 360
+overrides:
+  annex:
+    occluder:
+      mode: mesh
+      model: models/hall_occluder.glb
+layers:
+  - name: world
+    objects:
+      - id: hall
+        occluder:
+          mode: mesh
+          model: models/hall_occluder.glb
+          node: Hall
+`,
+	}
+	for rel, content := range files {
+		abs := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ed, err := editor.New(nil, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.MoveFile("models/hall_occluder.glb", "models/proxies/hall.glb"); err != nil {
+		t.Fatalf("MoveFile: %v", err)
+	}
+	if obj, _, _ := ed.FindObject("hall"); obj == nil || obj.Occluder == nil || obj.Occluder.Model != "models/proxies/hall.glb" || obj.Occluder.Node != "Hall" {
+		t.Fatalf("hall.Occluder = %+v, want models/proxies/hall.glb node Hall", obj)
+	}
+	if ov := ed.Doc.Overrides["annex"]; ov.Occluder == nil || ov.Occluder.Model != "models/proxies/hall.glb" {
+		t.Fatalf("Overrides[annex].Occluder = %+v, want models/proxies/hall.glb", ov.Occluder)
+	}
+	if !ed.Undo() {
+		t.Fatal("Undo MoveFile failed")
+	}
+	if obj, _, _ := ed.FindObject("hall"); obj == nil || obj.Occluder == nil || obj.Occluder.Model != "models/hall_occluder.glb" {
+		t.Fatalf("hall.Occluder after Undo = %+v, want models/hall_occluder.glb", obj)
+	}
+}

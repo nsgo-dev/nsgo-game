@@ -137,6 +137,11 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 					}
 				}
 			}
+			// A mesh occluder from a node of the object's own model removes that node from the drawn geometry; only objects that set one hash it, so the digest of every other scene stays as it was.
+			if occ := o.Occluder; occ != nil && occ.Mode == OccluderMesh && (occ.Model == "" || occ.Model == o.Model) {
+				writeTag(h, "occluderNode")
+				writeString(h, occ.Node)
+			}
 			// Subdivision changes the baked geometry and its UVs; only objects that set it hash it, so the digest of every other scene stays as it was.
 			if o.Subdivide != nil {
 				writeTag(h, "subdivide")

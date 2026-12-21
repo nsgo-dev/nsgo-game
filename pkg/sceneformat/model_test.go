@@ -160,6 +160,77 @@ func TestCSGWithOtherGeometryIsRefused(t *testing.T) {
 	}
 }
 
+func TestMeshOccluderFieldsAreValidatedAndRoundTrip(t *testing.T) {
+	valid := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: tower
+        model: models/tower.glb
+        occluder:
+          mode: mesh
+          node: TowerOccluder
+          doubleSided: true
+      - id: hall
+        model: models/hall.glb
+        occluder:
+          mode: mesh
+          model: models/hall_occluder.glb
+      - id: cliff
+        occluder:
+          mode: mesh
+          model: models/cliff.glb
+          node: Proxy
+`
+	doc, err := sceneformat.Parse([]byte(valid))
+	if err != nil {
+		t.Fatalf("Parse valid mesh occluders: %v", err)
+	}
+	enc, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if want := sceneformat.SchemaCommentV4 + "\n" + valid; string(enc) != want {
+		t.Fatalf("Encode mismatch:\n--- got ---\n%s\n--- want ---\n%s", enc, want)
+	}
+	deps, err := sceneformat.Dependencies(doc, nil)
+	if err != nil {
+		t.Fatalf("Dependencies: %v", err)
+	}
+	var models []string
+	for _, d := range deps {
+		if d.Kind == sceneformat.DependencyModel {
+			models = append(models, d.Path)
+		}
+	}
+	if want := []string{"models/cliff.glb", "models/hall.glb", "models/hall_occluder.glb", "models/tower.glb"}; !slices.Equal(models, want) {
+		t.Fatalf("model dependencies = %v, want %v", models, want)
+	}
+
+	cases := []struct {
+		name, yaml, msg string
+	}{
+		{"v3_mesh", objectScene("3", "model: models/a.glb", "occluder: {mode: mesh, node: Occ}"), `occluder mode "mesh" needs version 4`},
+		{"mesh_without_source", objectScene("4", "model: models/a.glb", "occluder: {mode: mesh}"), `needs node or model`},
+		{"node_without_model", objectScene("4", "mesh: box", "occluder: {mode: mesh, node: Occ}"), `requires model or occluder model`},
+		{"own_model_without_node", objectScene("4", "model: models/a.glb", "occluder: {mode: mesh, model: models/a.glb}"), `is the model the object draws`},
+		{"bad_model_ext", objectScene("4", "occluder: {mode: mesh, model: models/a.png}"), `must be a model file`},
+		{"bad_model_path", objectScene("4", "occluder: {mode: mesh, model: ../a.glb}"), `slash-separated path`},
+		{"mesh_with_size", objectScene("4", "model: models/a.glb", "occluder: {mode: mesh, node: Occ, size: [1, 1, 1]}"), `size requires mode "box"`},
+		{"mesh_with_center", objectScene("4", "model: models/a.glb", "occluder: {mode: mesh, node: Occ, center: [0, 1, 0]}"), `center requires mode "box"`},
+		{"model_with_node", objectScene("4", "model: models/a.glb", "occluder: {mode: model, node: Occ}"), `node requires mode "mesh"`},
+		{"box_with_model", objectScene("4", "occluder: {mode: box, model: models/a.glb}"), `model requires mode "mesh"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), tc.msg) {
+				t.Fatalf("Parse error = %v, want %q", err, tc.msg)
+			}
+		})
+	}
+}
+
 func TestOccluderFieldsAreValidatedAndRoundTrip(t *testing.T) {
 	valid := `version: 2
 layers:
@@ -202,7 +273,7 @@ layers:
 		name, yaml, msg string
 	}{
 		{"v1_occluder", objectScene("1", "mesh: box", "occluder: {mode: box}"), "needs version 2"},
-		{"bad_mode", objectScene("2", "occluder: {mode: sphere}"), `must be "model" or "box"`},
+		{"bad_mode", objectScene("2", "occluder: {mode: sphere}"), `must be "model", "box" or "mesh"`},
 		{"model_without_geom", objectScene("2", "occluder: {mode: model}"), `requires mesh or model`},
 		{"model_with_size", objectScene("2", "mesh: box", "occluder: {mode: model, size: [1, 1, 1]}"), `size requires mode "box"`},
 		{"model_with_center", objectScene("2", "mesh: box", "occluder: {mode: model, center: [0, 1, 0]}"), `center requires mode "box"`},

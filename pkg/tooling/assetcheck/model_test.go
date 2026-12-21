@@ -182,6 +182,54 @@ func TestModelsInScenes(t *testing.T) {
 	}
 }
 
+// TestMeshOccluderModelsInScenes checks that game check follows a mesh occluder's model file and node, as scenemodel.Build would refuse a missing file or node.
+func TestMeshOccluderModelsInScenes(t *testing.T) {
+	scene := `version: 4
+name: Yard
+layers:
+  - name: level
+    objects:
+      - id: own
+        model: models/robot.gltf
+        occluder:
+          mode: mesh
+          node: Hat
+      - id: proxy
+        model: models/robot.gltf
+        occluder:
+          mode: mesh
+          model: models/proxy.gltf
+          node: Body
+`
+	fsys := modelProject(t)
+	fsys["scenes/yard.scene.yaml"] = &fstest.MapFile{Data: []byte(scene)}
+	fsys["models/proxy.gltf"] = &fstest.MapFile{Data: []byte(triangleGLTF())}
+	if r := mustCheck(t, fsys); !r.OK() {
+		t.Fatalf("problems in a project whose occluder models resolve:\n%s", problems(r))
+	}
+	for _, tc := range []struct {
+		name, from, to, marker, msg string
+	}{
+		{"missing own node", "node: Hat", "node: Cap", "node: Cap", `occluder node "Cap" is not a node of model "models/robot.gltf"`},
+		{"missing proxy node", "node: Body", "node: Torso", "node: Torso", `occluder node "Torso" is not a node of model "models/proxy.gltf"`},
+		{"missing proxy model", "model: models/proxy.gltf", "model: models/gone.gltf", "model: models/gone.gltf", `model "models/gone.gltf": not found`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := modelProject(t)
+			edited := strings.Replace(scene, tc.from, tc.to, 1)
+			fsys["scenes/yard.scene.yaml"] = &fstest.MapFile{Data: []byte(edited)}
+			fsys["models/proxy.gltf"] = &fstest.MapFile{Data: []byte(triangleGLTF())}
+			r := mustCheck(t, fsys)
+			if len(r.Problems) != 1 {
+				t.Fatalf("%d problems, want 1:\n%s", len(r.Problems), problems(r))
+			}
+			if p := r.Problems[0]; p.File != "scenes/yard.scene.yaml" || p.Line != lineOf(t, edited, tc.marker) || !strings.Contains(p.Message, tc.msg) {
+				t.Fatalf("problem %q, want %q at line %d", p, tc.msg, lineOf(t, edited, tc.marker))
+			}
+		})
+	}
+}
+
 func TestModelBufferIsAReference(t *testing.T) {
 	fsys := modelProject(t)
 	gltf := string(fsys["models/robot.gltf"].Data)
