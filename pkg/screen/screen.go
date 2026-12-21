@@ -1,6 +1,6 @@
 // Package screen maps a game's virtual canvas onto any window size, converts pointer input between view and virtual coordinates, keeps HUD layers inside the platform's safe area, and applies a player's video settings (full screen, display and frame cap) with Video.
 //
-// Viewport works in points unless its PixelRatio is set. A pixel-art game that sets IntegerScale or PixelSnap should also set PixelRatio from core.Env.PixelRatio where it lays out or draws, such as inside core.Canvas.Draw, where reading the ratio subscribes the canvas to its changes (a window moving to another display, browser zoom), so every virtual pixel covers a whole number of device pixels and the canvas starts on a device pixel:
+// Viewport works in points unless its PixelRatio is set. A pixel-art game that sets IntegerScale or PixelSnap should also set PixelRatio from core.Env.PixelRatio where it lays out or draws, such as inside core.Canvas.Draw, where reading the ratio subscribes the canvas to its changes (a window moving to another display, browser zoom), so every virtual pixel covers a whole number of device pixels. Offsets are aligned in the core.Canvas's own coordinates, so the virtual canvas also starts on a device pixel only when the core.Canvas itself does: layout places views on device pixels, but a transform or animation that moves or scales the canvas can take it off the grid:
 //
 //	vp.PixelRatio = cx.Env().PixelRatio()
 //	vp.Draw(d, window, drawGame)
@@ -52,7 +52,7 @@ type Viewport struct {
 	IntegerScale bool
 	// PixelSnap aligns viewport offsets to whole points, or to whole device pixels (multiples of 1/PixelRatio points) when PixelRatio is set, and causes the Viewport's Snap and SnapPoint methods to round coordinates to whole virtual pixels. Only ModeFit, ModeFill and IntegerScale have offsets; ModeStretch and ModeExpand always place the canvas at the window's origin.
 	PixelSnap bool
-	// PixelRatio is the number of device pixels per point, as core.Env.PixelRatio reports it, that IntegerScale and PixelSnap align to. Zero, a negative value, NaN or infinity leaves both working in points. Keep it equal to the ratio the window has now: it changes when the window moves to another display or the browser zooms. A canvas drawn below the screen's density with core.Canvas.ResolutionScale has PixelRatio times that scale pixels per point, and that product is the value to set.
+	// PixelRatio is the number of device pixels per point, as core.Env.PixelRatio reports it, that IntegerScale and PixelSnap align to. Zero, a negative value, NaN or infinity leaves both working in points. Keep it equal to the ratio the window has now: it changes when the window moves to another display or the browser zooms. A canvas drawn below the screen's density with core.Canvas.ResolutionScale has PixelRatio times that scale pixels per point, and that product is the value to set. Offsets are aligned relative to the core.Canvas, so they land on device pixels only while the canvas's own origin does.
 	PixelRatio float32
 	// BarColor is the color filled into letterbox and pillarbox bars. Zero defaults to opaque black; core.Transparent draws no bars.
 	BarColor core.Color

@@ -22,7 +22,7 @@ Status: implemented
 ## Consequences
 
 - **Benefits**: pixel-art games get whole device pixels per virtual pixel and device-aligned offsets on scaled laptop and phone displays with one assignment per draw.
-- **Costs and known limits**: the scale at a fractional ratio is smaller in points than before (2.4 instead of 3 at 1.25 in a 1000x600 window), so more of the window becomes bars. `project.File.Viewport` and `gamewidget` do not set the ratio; a game using them sets it on the returned `Viewport`. The `Display` block in `game.yaml` gets no field, since the ratio is a property of the screen, not the project.
+- **Costs and known limits**: the scale at a fractional ratio is smaller in points than before (2.4 instead of 3 at 1.25 in a 1000x600 window), so more of the window becomes bars. `project.File.Viewport` and `gamewidget` do not set the ratio; a game using them sets it on the returned `Viewport`. Offsets are aligned in the `core.Canvas`'s own coordinates, so the canvas lands on device pixels only while its own origin does; NSGo layout snaps frames to device pixels, but a transform or animation that moves or scales the canvas can take it off the grid, and the package doc and `screen.md` state that precondition rather than promising the canvas always starts on a device pixel. The `Display` block in `game.yaml` gets no field, since the ratio is a property of the screen, not the project.
 
 ## Verification
 

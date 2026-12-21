@@ -151,7 +151,7 @@ When `delta: true` is set, `game wire` also generates:
 
 A `union` encodes a leading discriminator (`u8`, `u16`, `uvarint`, or `nibble`) followed by the selected case message. The generated Go struct holds `Tag` (plus the high-bit field for `nibble`) and value fields for every case—no interface boxing or heap allocation.
 
-With `discriminator.type: nibble`, byte 0 splits into `highBits` MSB bits (default 4, named `version` by default) and `8 - highBits` LSB tag bits (default 4). Replication v2 uses `highBits: 4`, `highValue: 2`, and case tags `1..5`: `DecodeReplicationMessage` validates the low-nibble tag first (`ErrInvalidTag`) and then checks the high nibble (`ErrInvalidVersion`) while storing the received version in `m.Version`.
+With `discriminator.type: nibble`, byte 0 splits into `highBits` MSB bits (default 4, named `version` by default) and `8 - highBits` LSB tag bits (default 4). Replication v4 uses `highBits: 4`, `highValue: 4`, and case tags `1..6`: `DecodeReplicationMessage` validates the low-nibble tag first (`ErrInvalidTag`) and then checks the high nibble (`ErrInvalidVersion`) while storing the received version in `m.Version`.
 
 ## Integer-only quantization (`qfloat` and `fixed`)
 
@@ -235,6 +235,6 @@ Every existing `pkg/online/netplay` wire format is described verbatim under `pkg
 | `udp_sealed.wire.yaml` | `be` | `UDPDatagramType` (`0xB1`..`0xC1`), `UDPSealedDatagram` (`type(1) peer(4) seq(4) channel(1) sealed`, ChaCha20-Poly1305 ciphertext + 16-byte tag), `UDPReliablePayload`, `UDPAckPayload`, `UDPFragmentPayload`, `UDPPackedAck`, `UDPPackedItem`, `UDPPackedPayload` |
 | `handshake.wire.yaml` | `be` | `HandshakeMessage` (`0xA1` `HandshakeHello`, `0xA2` `HandshakeWelcome`, `0xA3` `HandshakeReject`, version 2) |
 | `relay.wire.yaml` | `be` | `RelayFrame` (version 1), `RelayMembers` (`0x01`), `RelayBody` (`0x01` `RelayUnreliable`, `0x02` `RelayReliable`, `0x03` `RelayAck`, `0x04` `RelayPacked` with `RelayPackedItem`) |
-| `replication.wire.yaml` | `le` | `EntityRecord` (delta-masked fields), `ReplicationMessage` (nibble version 2 + types `1..5`: `SnapshotFull`, `SnapshotDelta`, `SnapshotAck`, `ResyncRequest`, `SnapshotFullPart`) |
+| `replication.wire.yaml` | `le` | `EntityRecord` (delta-masked fields), `ReplicationMessage` (nibble version 4 + types `1..6`: `SnapshotFull`, `SnapshotDelta`, `SnapshotAck`, `ResyncRequest`, `SnapshotFullPart`, `OwnerUpdate`) |
 | `rollback.wire.yaml` | `be` | `InputFrame` (20 bytes), `RollbackMessage` (tags `10..12`: `SingleInput`, `InputBundle`, `ChecksumMsg`) |
 | `membership.wire.yaml` | `be` | `MemberChangeKind`, `MatchMember`, `JoinState`, `MembershipMessage` (tags `13..14`: `MemberChange`, `JoinStatePart`) |
