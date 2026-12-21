@@ -450,17 +450,24 @@ func (m *WorldMirror) LastReconcileError() float32 {
 	return m.lastReconcileError
 }
 
-// ClearPrediction stops local client-side prediction for netID and discards its buffered inputs and visual smoothing offsets. The next Poll rewrites every synced component from the authoritative snapshot, replacing locally replayed values.
+// ClearPrediction stops local client-side prediction for netID and discards its buffered inputs and visual smoothing offsets. The next Poll rewrites the server-owned synced components from the authoritative snapshot, replacing locally replayed values; OwnerClient components of an entity this client owns keep their local values, as they do without prediction.
 func (m *WorldMirror) ClearPrediction(netID netplay.EntityID) {
 	if m == nil {
 		return
 	}
-	if rec, ok := m.byNet[netID]; ok && rec.prediction != nil {
-		rec.prediction = nil
-		// While predicted, the world holds server state plus replayed inputs, so the cached bytes no longer describe it; drop them so unchanged server bytes are still decoded instead of skipped as sameBytes.
-		for i := range rec.compState {
-			rec.compState[i].valid = false
-		}
+	if rec, ok := m.byNet[netID]; ok {
+		rec.dropPrediction()
+	}
+}
+
+// dropPrediction ends rec's prediction. While predicted, the world holds server state plus replayed inputs, so the cached bytes no longer describe it; they are dropped so the next applyComponents decodes unchanged server bytes instead of skipping them as sameBytes.
+func (rec *mirrorRecord) dropPrediction() {
+	if rec.prediction == nil {
+		return
+	}
+	rec.prediction = nil
+	for i := range rec.compState {
+		rec.compState[i].valid = false
 	}
 }
 

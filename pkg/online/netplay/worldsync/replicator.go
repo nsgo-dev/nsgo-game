@@ -1926,7 +1926,7 @@ func (m *WorldMirror) Poll() error {
 			}
 			if rec.prediction != nil {
 				if m.lostPredictionOwnership(id, rec.lastOwner, st.Owner, ownerChanged) {
-					rec.prediction = nil
+					rec.dropPrediction()
 				} else {
 					rec.prediction.capturePreReconcile(m.world, rec.entity)
 				}
@@ -2034,7 +2034,7 @@ func (m *WorldMirror) Poll() error {
 		}
 		if rec.prediction != nil {
 			if m.lostPredictionOwnership(id, rec.lastOwner, st.Owner, ownerChanged) {
-				rec.prediction = nil
+				rec.dropPrediction()
 			} else {
 				rec.prediction.capturePreReconcile(m.world, rec.entity)
 			}
