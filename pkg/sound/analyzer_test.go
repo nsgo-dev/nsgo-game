@@ -1,0 +1,426 @@
+package sound_test
+
+import (
+	"math"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
+)
+
+func genSineInterleaved32(sampleRate, channels, frames int, freqHz, amp float64) []float32 {
+	out := make([]float32, frames*channels)
+	for f := range frames {
+		s := float32(amp * math.Sin(2*math.Pi*freqHz*float64(f)/float64(sampleRate)))
+		base := f * channels
+		for c := range channels {
+			out[base+c] = s
+		}
+	}
+	return out
+}
+
+func genSineInterleaved64(sampleRate, channels, frames int, freqHz, amp float64) []float64 {
+	out := make([]float64, frames*channels)
+	for f := range frames {
+		s := amp * math.Sin(2*math.Pi*freqHz*float64(f)/float64(sampleRate))
+		base := f * channels
+		for c := range channels {
+			out[base+c] = s
+		}
+	}
+	return out
+}
+
+func feedBlocks(t *testing.T, proc func([]float32), pcm []float32, blockFrames, channels int) {
+	t.Helper()
+	step := blockFrames * channels
+	for off := 0; off < len(pcm); off += step {
+		end := min(off+step, len(pcm))
+		proc(pcm[off:end])
+	}
+}
+
+func TestAnalyzerPureSineFFTAndMeters(t *testing.T) {
+	cases := []struct {
+		name       string
+		sampleRate int
+		channels   int
+		fftSize    int
+		bin        int
+		amp        float64
+	}{
+		{"48k_stereo_1024_bin21", 48000, 2, 1024, 21, 0.5},  // ~984.375 Hz, -6.02 dBFS peak
+		{"44k1_mono_2048_bin46", 44100, 1, 2048, 46, 0.25},  // ~990.5 Hz, -12.04 dBFS peak
+		{"96k_stereo_4096_bin43", 96000, 2, 4096, 43, 0.75}, // ~1007.8 Hz, -2.50 dBFS peak
+		{"22k_mono_256_bin12", 22050, 1, 256, 12, 0.5},      // ~1033.6 Hz, -6.02 dBFS peak
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			freq := float64(tc.bin) * float64(tc.sampleRate) / float64(tc.fftSize)
+			an := sound.NewAnalyzer(sound.AnalyzerOptions{
+				SampleRate: tc.sampleRate,
+				Channels:   tc.channels,
+				FFTSize:    tc.fftSize,
+				BandCount:  16,
+			})
+			// Feed 3.5 seconds so both 400ms momentary and 3s short-term LUFS stabilize fully.
+			frames := int(3.5 * float64(tc.sampleRate))
+			pcm := genSineInterleaved32(tc.sampleRate, tc.channels, frames, freq, tc.amp)
+			feedBlocks(t, an.Process, pcm, 256, tc.channels)
+
+			snap := an.Snapshot()
+			if snap.FFTSize != tc.fftSize {
+				t.Fatalf("FFTSize = %d, want %d", snap.FFTSize, tc.fftSize)
+			}
+			if len(snap.Magnitudes) != tc.fftSize/2+1 {
+				t.Fatalf("len(Magnitudes) = %d, want %d", len(snap.Magnitudes), tc.fftSize/2+1)
+			}
+
+			// Check peak FFT bin and frequency.
+			bestBin := 0
+			var bestMag float32
+			for i := 1; i < len(snap.Magnitudes); i++ {
+				if snap.Magnitudes[i] > bestMag {
+					bestMag = snap.Magnitudes[i]
+					bestBin = i
+				}
+			}
+			if bestBin != tc.bin {
+				t.Fatalf("peak bin = %d (%.1f Hz), want %d (%.1f Hz)", bestBin, snap.BinFrequency(bestBin), tc.bin, freq)
+			}
+			gotPeakFreq := snap.PeakFrequency()
+			if math.Abs(gotPeakFreq-freq) > float64(tc.sampleRate)/float64(tc.fftSize)*0.25 {
+				t.Fatalf("PeakFrequency = %.2f Hz, want %.2f Hz", gotPeakFreq, freq)
+			}
+
+			// Hann-normalized magnitude at bin center should match sine amplitude within ±0.5 dB.
+			wantPeakDB := 20 * math.Log10(tc.amp)
+			gotBinDB := float64(snap.MagnitudeDB(tc.bin))
+			if math.Abs(gotBinDB-wantPeakDB) > 0.5 {
+				t.Fatalf("bin %d magnitude = %.2f dBFS, want %.2f dBFS (±0.5 dB)", tc.bin, gotBinDB, wantPeakDB)
+			}
+
+			// RMS dBFS = 20*log10(amp / sqrt(2)).
+			wantRMSDB := 20 * math.Log10(tc.amp/math.Sqrt2)
+			if math.Abs(float64(snap.RMSDB)-wantRMSDB) > 0.5 {
+				t.Fatalf("RMSDB = %.2f dBFS, want %.2f dBFS (±0.5 dB)", snap.RMSDB, wantRMSDB)
+			}
+			for c := range tc.channels {
+				if math.Abs(float64(snap.ChannelRMSDB[c])-wantRMSDB) > 0.5 {
+					t.Fatalf("ChannelRMSDB[%d] = %.2f, want %.2f (±0.5 dB)", c, snap.ChannelRMSDB[c], wantRMSDB)
+				}
+				if math.Abs(float64(snap.ChannelPeakDB[c])-wantPeakDB) > 0.5 {
+					t.Fatalf("ChannelPeakDB[%d] = %.2f, want %.2f (±0.5 dB)", c, snap.ChannelPeakDB[c], wantPeakDB)
+				}
+			}
+			if math.Abs(float64(snap.TruePeakDB)-wantPeakDB) > 0.5 {
+				t.Fatalf("TruePeakDB = %.2f dBFS, want %.2f dBFS (±0.5 dB)", snap.TruePeakDB, wantPeakDB)
+			}
+
+			// ITU-R BS.1770 K-weighted LUFS for a ~1 kHz sine:
+			// Mono: LUFS ≈ RMS dBFS; Stereo (identical L&R): LUFS ≈ RMS dBFS + 3.01 dB = Peak dBFS.
+			wantLUFS := wantRMSDB + 10*math.Log10(float64(tc.channels))
+			if math.Abs(float64(snap.MomentaryLUFS)-wantLUFS) > 0.5 {
+				t.Fatalf("MomentaryLUFS = %.2f, want %.2f (±0.5 dB)", snap.MomentaryLUFS, wantLUFS)
+			}
+			if math.Abs(float64(snap.ShortTermLUFS)-wantLUFS) > 0.5 {
+				t.Fatalf("ShortTermLUFS = %.2f, want %.2f (±0.5 dB)", snap.ShortTermLUFS, wantLUFS)
+			}
+
+			// Logarithmic band containing freq should carry most of the sine RMS energy.
+			bandIdx := -1
+			for bi := range snap.Bands {
+				if float64(snap.BandEdgesHz[bi]) <= freq && freq <= float64(snap.BandEdgesHz[bi+1]) {
+					bandIdx = bi
+					break
+				}
+			}
+			if bandIdx < 0 {
+				t.Fatalf("no band spans %.1f Hz", freq)
+			}
+			wantBandRMS := tc.amp / math.Sqrt2
+			if math.Abs(20*math.Log10(float64(snap.Bands[bandIdx])/wantBandRMS)) > 0.5 {
+				t.Fatalf("band %d RMS = %.4f, want %.4f (±0.5 dB)", bandIdx, snap.Bands[bandIdx], wantBandRMS)
+			}
+		})
+	}
+}
+
+func TestAnalyzerTruePeakInterSample(t *testing.T) {
+	// fs/4 sine shifted by pi/4: samples are +/-0.7071 (-3.01 dBFS), true analog peak is 1.0 (0 dBFS).
+	const sr = 48000
+	const frames = 2048
+	pcm := make([]float32, frames)
+	for f := range frames {
+		pcm[f] = float32(math.Sin(2*math.Pi*0.25*float64(f) + math.Pi/4))
+	}
+	an := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: 1, FFTSize: 512})
+	feedBlocks(t, an.Process, pcm, 256, 1)
+	snap := an.Snapshot()
+	// Sample peak is -3.01 dBFS; 4x Lanczos-4 true peak must detect the inter-sample peak near 0 dBFS.
+	if snap.TruePeakDB < -0.5 || snap.TruePeakDB > 0.5 {
+		t.Fatalf("inter-sample TruePeakDB = %.2f dBFS, want ~0.0 dBFS (±0.5 dB)", snap.TruePeakDB)
+	}
+}
+
+func TestAnalyzerOnsetDetection(t *testing.T) {
+	const sr = 48000
+	an := sound.NewAnalyzer(sound.AnalyzerOptions{
+		SampleRate:      sr,
+		Channels:        1,
+		FFTSize:         1024,
+		HopSize:         256,
+		OnsetThreshold:  1.5,
+		OnsetFloor:      0.05,
+		OnsetCooldownMs: 50,
+	})
+	// Feed silence first: zero onsets.
+	silence := make([]float32, 4096)
+	feedBlocks(t, an.Process, silence, 256, 1)
+	if c := an.Snapshot().OnsetCount; c != 0 {
+		t.Fatalf("silence produced OnsetCount = %d, want 0", c)
+	}
+
+	// Inject a sharp tonal burst -> must trigger an onset.
+	burst := genSineInterleaved32(sr, 1, 2048, 880, 0.8)
+	sawOnset := false
+	for off := 0; off < len(burst); off += 256 {
+		an.Process(burst[off : off+256])
+		if an.Snapshot().Onset {
+			sawOnset = true
+		}
+	}
+	if !sawOnset || an.Snapshot().OnsetCount == 0 {
+		t.Fatalf("expected onset on burst, sawOnset=%v count=%d", sawOnset, an.Snapshot().OnsetCount)
+	}
+}
+
+func TestAnalyzerZeroAllocAndRaceFree(t *testing.T) {
+	const sr = 48000
+	const ch = 2
+	an := sound.NewAnalyzer(sound.AnalyzerOptions{
+		SampleRate: sr,
+		Channels:   ch,
+		FFTSize:    1024,
+		HopSize:    256,
+		BandCount:  16,
+	})
+	block := genSineInterleaved32(sr, ch, 256, 440, 0.5)
+	// Warm up.
+	for range 8 {
+		an.Process(block)
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		an.Process(block)
+	})
+	if allocs != 0 {
+		t.Fatalf("Analyzer.Process allocated %.1f times/op, want 0", allocs)
+	}
+
+	// Verify StatefulBusEffect instance inside SoftwareMixer also allocates 0.
+	mix := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: sr, Channels: ch})
+	busAn := sound.NewAnalyzer(sound.AnalyzerOptions{FFTSize: 1024, BandCount: 16})
+	mix.SetBusEffects("voice", sound.EffectChain{busAn})
+	dst := make([]float32, len(block))
+	for range 8 {
+		clear(dst)
+		mix.Mix(dst, block, "voice")
+	}
+	mixAllocs := testing.AllocsPerRun(50, func() {
+		clear(dst)
+		mix.Mix(dst, block, "voice")
+	})
+	if mixAllocs != 0 {
+		t.Fatalf("SoftwareMixer.Mix with Analyzer allocated %.1f times/op, want 0", mixAllocs)
+	}
+	// Verify passthrough: Analyzer must not modify audio samples.
+	for i := range block {
+		if dst[i] != block[i] {
+			t.Fatalf("Analyzer modified sample %d: got %v, want %v", i, dst[i], block[i])
+		}
+	}
+
+	// Verify per-voice SoftwareVoice tap allocates 0.
+	voiceAn := sound.NewAnalyzer(sound.AnalyzerOptions{FFTSize: 512})
+	voice := mix.NewVoice()
+	voice.SetAnalyzer(voiceAn)
+	vBuf := make([]float32, len(block))
+	for range 4 {
+		copy(vBuf, block)
+		voice.Process(vBuf)
+	}
+	voiceAllocs := testing.AllocsPerRun(50, func() {
+		copy(vBuf, block)
+		voice.Process(vBuf)
+	})
+	if voiceAllocs != 0 {
+		t.Fatalf("SoftwareVoice.Process with Analyzer allocated %.1f times/op, want 0", voiceAllocs)
+	}
+	if voiceAn.Snapshot().Sequence == 0 {
+		t.Fatal("voice Analyzer received no snapshots")
+	}
+
+	// Verify SnapshotInto allocates 0 after initial warm-up.
+	var snap sound.AnalyzerSnapshot
+	an.SnapshotInto(&snap)
+	readAllocs := testing.AllocsPerRun(50, func() {
+		an.SnapshotInto(&snap)
+	})
+	if readAllocs != 0 {
+		t.Fatalf("Analyzer.SnapshotInto allocated %.1f times/op, want 0", readAllocs)
+	}
+
+	// Concurrent -race stress test: single audio writer + multiple engine/UI readers.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				an.Process(block)
+			}
+		}
+	}()
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var local sound.AnalyzerSnapshot
+			for range 200 {
+				an.SnapshotInto(&local)
+				_ = an.Snapshot()
+			}
+		}()
+	}
+	time.Sleep(15 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+}
+
+func genVowelAA(sr, frames int, amp float64) []float64 {
+	// Synthetic open vowel "aa": F1 ≈ 750 Hz + F2 ≈ 1150 Hz + soft fundamental 140 Hz.
+	out := make([]float64, frames)
+	for f := range frames {
+		t := float64(f) / float64(sr)
+		s := 0.25*math.Sin(2*math.Pi*140*t) +
+			0.60*math.Sin(2*math.Pi*750*t) +
+			0.45*math.Sin(2*math.Pi*1150*t)
+		out[f] = amp * s
+	}
+	return out
+}
+
+func genSibilantSS(sr, frames int, amp float64) []float64 {
+	// Synthetic alveolar sibilant "SS": dense high-frequency energy in 5200-8200 Hz.
+	out := make([]float64, frames)
+	freqs := [...]float64{5200, 5850, 6400, 7100, 7800, 8300}
+	scale := amp / float64(len(freqs)) * 2.0
+	for f := range frames {
+		t := float64(f) / float64(sr)
+		var s float64
+		for i, hz := range freqs {
+			s += math.Sin(2*math.Pi*hz*t + float64(i)*1.37)
+		}
+		out[f] = s * scale
+	}
+	return out
+}
+
+func TestVisemeClassificationLiveAndOffline(t *testing.T) {
+	const sr = 48000
+	const segFrames = sr / 2 // 0.5s each
+
+	// Build composite clip: [0..0.5s] silence, [0.5..1.0s] vowel "aa", [1.0..1.5s] sibilant "SS", [1.5..2.0s] silence.
+	pcm := make([]float64, segFrames*4)
+	copy(pcm[segFrames:segFrames*2], genVowelAA(sr, segFrames, 0.5))
+	copy(pcm[segFrames*2:segFrames*3], genSibilantSS(sr, segFrames, 0.5))
+
+	// Offline deterministic precomputation.
+	track1 := sound.AnalyzeVisemes(pcm, sr, 1, 60)
+	track2 := sound.AnalyzeVisemes(pcm, sr, 1, 60)
+	if len(track1.Frames) == 0 || len(track1.Frames) != len(track2.Frames) {
+		t.Fatalf("unexpected frame count: %d vs %d", len(track1.Frames), len(track2.Frames))
+	}
+	for i := range track1.Frames {
+		if track1.Frames[i] != track2.Frames[i] {
+			t.Fatalf("AnalyzeVisemes not deterministic at frame %d", i)
+		}
+	}
+
+	silSample := track1.Sample(250 * time.Millisecond)
+	if silSample.Dominant != sound.VisemeSil || silSample.JawOpen > 0.05 {
+		t.Fatalf("silence sample = dominant %s jawOpen %.3f, want sil / ~0", silSample.Dominant, silSample.JawOpen)
+	}
+
+	aaSample := track1.Sample(750 * time.Millisecond)
+	if aaSample.Dominant != sound.VisemeAA {
+		t.Fatalf("vowel sample dominant = %s (aa=%.3f, oh=%.3f, E=%.3f), want aa", aaSample.Dominant, aaSample.Weight(sound.VisemeAA), aaSample.Weight(sound.VisemeOH), aaSample.Weight(sound.VisemeE))
+	}
+	if aaSample.JawOpen < 0.45 {
+		t.Fatalf("vowel sample JawOpen = %.3f, want >= 0.45", aaSample.JawOpen)
+	}
+
+	ssSample := track1.Sample(1250 * time.Millisecond)
+	if ssSample.Dominant != sound.VisemeSS {
+		t.Fatalf("sibilant sample dominant = %s (SS=%.3f, CH=%.3f, aa=%.3f), want SS", ssSample.Dominant, ssSample.Weight(sound.VisemeSS), ssSample.Weight(sound.VisemeCH), ssSample.Weight(sound.VisemeAA))
+	}
+	if ssSample.JawOpen >= aaSample.JawOpen {
+		t.Fatalf("expected sibilant JawOpen (%.3f) < vowel JawOpen (%.3f)", ssSample.JawOpen, aaSample.JawOpen)
+	}
+
+	endSil := track1.Sample(1850 * time.Millisecond)
+	if endSil.Dominant != sound.VisemeSil || endSil.JawOpen > 0.05 {
+		t.Fatalf("trailing silence dominant = %s jawOpen %.3f, want sil / ~0", endSil.Dominant, endSil.JawOpen)
+	}
+
+	// Verify WAV convenience helper produces identical track.
+	wav, err := sound.EncodeWAV(pcm, sr, 1)
+	if err != nil {
+		t.Fatalf("EncodeWAV: %v", err)
+	}
+	wavTrack, err := sound.AnalyzeWAVVisemes(wav, 60)
+	if err != nil {
+		t.Fatalf("AnalyzeWAVVisemes: %v", err)
+	}
+	if wavTrack.Sample(750*time.Millisecond).Dominant != sound.VisemeAA {
+		t.Fatalf("WAV vowel dominant = %s, want aa", wavTrack.Sample(750*time.Millisecond).Dominant)
+	}
+	if wavTrack.Sample(1250*time.Millisecond).Dominant != sound.VisemeSS {
+		t.Fatalf("WAV sibilant dominant = %s, want SS", wavTrack.Sample(1250*time.Millisecond).Dominant)
+	}
+
+	// Verify live Analyzer produces matching classifications.
+	live := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: 1, FFTSize: 1024})
+	toF32 := func(in []float64) []float32 {
+		out := make([]float32, len(in))
+		for i, v := range in {
+			out[i] = float32(v)
+		}
+		return out
+	}
+	feedBlocks(t, live.Process, toF32(genVowelAA(sr, segFrames, 0.5)), 256, 1)
+	vLive := live.Snapshot().Visemes
+	if vLive.Dominant != sound.VisemeAA || vLive.JawOpen < 0.45 {
+		t.Fatalf("live vowel = dominant %s jawOpen %.3f, want aa / >= 0.45", vLive.Dominant, vLive.JawOpen)
+	}
+
+	feedBlocks(t, live.Process, toF32(genSibilantSS(sr, segFrames, 0.5)), 256, 1)
+	sLive := live.Snapshot().Visemes
+	if sLive.Dominant != sound.VisemeSS || sLive.JawOpen >= vLive.JawOpen {
+		t.Fatalf("live sibilant = dominant %s jawOpen %.3f, want SS / < %.3f", sLive.Dominant, sLive.JawOpen, vLive.JawOpen)
+	}
+
+	feedBlocks(t, live.Process, make([]float32, segFrames), 256, 1)
+	silLive := live.Snapshot().Visemes
+	if silLive.Dominant != sound.VisemeSil || silLive.JawOpen > 0.05 {
+		t.Fatalf("live silence = dominant %s jawOpen %.3f, want sil / ~0", silLive.Dominant, silLive.JawOpen)
+	}
+}

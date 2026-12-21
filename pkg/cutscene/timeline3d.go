@@ -803,7 +803,7 @@ func (p *TimelinePlayer) ActorPose3D(actorID string) (pos math3d.Vec3, yaw float
 	return v.pos, v.yaw, ok
 }
 
-func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) {
+func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64, fromSeek bool) {
 	// 0. Evaluate simulation tracks first so actor, animation, activation, driver, parent, constraint, IK and spring tracks overwrite physics poses on the same object, and camera tracks see live simulated bodies.
 	p.evalSimulations(at)
 
@@ -824,8 +824,12 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 		}
 	}
 
-	// 2. Evaluate animation tracks over the actor poses, then activation tracks, so camera tracks see the animated nodes.
+	// 2. Evaluate animation tracks over the actor poses, then lip-sync over morph drawables, then activation tracks, so camera tracks see the animated nodes.
 	alphaWritten := p.evalAnimations(at)
+	p.evalLipSync(at, p.stepDT, fromSeek, notify)
+	if p.poseGen != gen {
+		return
+	}
 	p.evalActivations(at, notify, alphaWritten)
 	if p.poseGen != gen {
 		return

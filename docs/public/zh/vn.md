@@ -133,6 +133,10 @@ audio.LoadSound(cx, src, func(snd *audio.Sound, err error) {
 
 开启 `VoiceFromLineID` 后，没有 `#voice:` 标签的台词播放其 `#line:` id 对应的语音。
 
+### 立绘口型同步
+
+`cast.yaml` 中的角色与单个表情均支持可选的 `visemeFrames`（将标准口型名 `sil`、`aa`、`SS` 等映射到图集帧）以及 `mouthFrames`（按闭口到张口排序、由 `JawOpen` 驱动的图集帧）。通过 `VoiceClip.Visemes` / `Options.VisemeTracks` 提供离线预计算的 `sound.VisemeTrack`，或通过 `Options.VoiceAnalyzer` 接入实时分析器后，`Presenter.Update`（以及用于确定性定位的 `Presenter.SeekVoice`）会自动更新 `Portrait.Viseme`、`Portrait.JawOpen` 与 `Portrait.Frame`，同时保留 `Portrait.BaseFrame`；未配置口型映射的角色表保持原有行为不变。
+
 ## 绘制
 
 ```go

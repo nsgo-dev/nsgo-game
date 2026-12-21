@@ -185,6 +185,8 @@ type SoftwareVoice struct {
 	curR          float32
 	curMonoG      float32
 	binaural      BinauralVoice
+	analyzer      *Analyzer
+	analyzerInst  EffectInstance
 }
 
 // NewSoftwareVoice creates a stateful per-playback voice processor for sampleRate and channels.
@@ -381,6 +383,28 @@ func (v *SoftwareVoice) CutoffHz() float32 {
 	return v.cutoffHz
 }
 
+// SetAnalyzer attaches or detaches a real-time Analyzer tap on v so every processed voice block
+// is analyzed post-gain/filter without per-block heap allocations. Passing nil detaches the tap.
+func (v *SoftwareVoice) SetAnalyzer(a *Analyzer) {
+	if v == nil {
+		return
+	}
+	v.analyzer = a
+	if a == nil {
+		v.analyzerInst = nil
+		return
+	}
+	v.analyzerInst = a.Instance(v.sampleRate, v.channels)
+}
+
+// Analyzer returns the real-time Analyzer tap attached to v, or nil when none is set.
+func (v *SoftwareVoice) Analyzer() *Analyzer {
+	if v == nil {
+		return nil
+	}
+	return v.analyzer
+}
+
 // Reset clears the voice's internal filter and binaural delay memory.
 func (v *SoftwareVoice) Reset() {
 	if v == nil {
@@ -427,6 +451,9 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 		v.curL = 0
 		v.curR = 0
 		v.curMonoG = 0
+		if v.analyzerInst != nil {
+			v.analyzerInst.Process(block)
+		}
 		return
 	}
 	frames := len(block) / v.channels
@@ -556,19 +583,21 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 			}
 		}
 	}
-	if !v.filterOn {
-		return
-	}
-	c := v.coeffs
-	for f := range frames {
-		base := f * v.channels
-		for ch := range v.channels {
-			x := float64(block[base+ch])
-			y := c.b0*x + v.z1[ch]
-			v.z1[ch] = flushDenormal(c.b1*x - c.a1*y + v.z2[ch])
-			v.z2[ch] = flushDenormal(c.b2*x - c.a2*y)
-			block[base+ch] = float32(y)
+	if v.filterOn {
+		c := v.coeffs
+		for f := range frames {
+			base := f * v.channels
+			for ch := range v.channels {
+				x := float64(block[base+ch])
+				y := c.b0*x + v.z1[ch]
+				v.z1[ch] = flushDenormal(c.b1*x - c.a1*y + v.z2[ch])
+				v.z2[ch] = flushDenormal(c.b2*x - c.a2*y)
+				block[base+ch] = float32(y)
+			}
 		}
+	}
+	if v.analyzerInst != nil {
+		v.analyzerInst.Process(block)
 	}
 }
 

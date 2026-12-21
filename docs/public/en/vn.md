@@ -133,6 +133,10 @@ audio.LoadSound(cx, src, func(snd *audio.Sound, err error) {
 
 With `VoiceFromLineID`, a line without a `#voice:` tag plays its `#line:` id.
 
+### Portrait lip-sync
+
+Characters and individual expressions in `cast.yaml` may declare optional `visemeFrames` (mapping canonical viseme names `sil`, `aa`, `SS`, etc. to atlas frames) and `mouthFrames` (ordered from closed to wide open, driven by `JawOpen`). Attach precomputed `sound.VisemeTrack` curves via `VoiceClip.Visemes` / `Options.VisemeTracks` or live audio via `Options.VoiceAnalyzer`; `Presenter.Update` (and `Presenter.SeekVoice` for deterministic scrubbing) updates `Portrait.Viseme`, `Portrait.JawOpen`, and `Portrait.Frame` while preserving `Portrait.BaseFrame` and leaving casts without lip-sync configuration unchanged.
+
 ## Drawing
 
 ```go

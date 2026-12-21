@@ -796,3 +796,7 @@ err = scenemodel.ExportGLB(built3D, &buf, scenemodel.ExportOptions{
 ## Captions for dialogue
 
 `cutscene.NewCaptionBridge(player, captions)` mirrors the timeline's active dialogue line into an `a11y.CaptionTrack`, so cutscene lines get the player's caption settings in `CaptionsView`. Call its `Update` after `Player.Step` on each fixed update. It shows each line once with its speaker, and dismisses the caption when the dialogue clip ends or the next line replaces it, so the caption lasts as long as the clip and a replayed line shows again. Visual novels and branching dialogue runners have matching bridges in `vn.NewCaptionBridge` ([vn](vn.md#captions-for-dialogue)) and `a11y.NewDialogueCaptionBridge` ([dialogue](dialogue.md#captions-for-dialogue)).
+
+## Automatic voice lip-sync
+
+A `sound` track (or individual `sound` clip) may set an optional `target` naming a scene object. When `TimelineTarget` supplies precomputed `VisemeTracks`, a `LoadVisemes` callback, or readable WAV files in `FS`, `TimelinePlayer` drives 3D morph targets automatically through [`scenemodel.LipSyncBinder`](scenemodel.md#lip-sync-morph-binder) (or explicit binders in `TimelineTarget.LipSync` configured by `LipSyncOptions`) during both live `Update` and deterministic `Seek`, while also invoking `TimelineTarget.OnVisemes` for 2D portraits or custom rigs. When no precomputed track is available for an active voice clip, `TimelineTarget.VoiceAnalyzer` streams live viseme weights during `Update`.

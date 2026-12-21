@@ -1,0 +1,6 @@
+### Added
+
+- `pkg/sound`: real-time zero-allocation `Analyzer` (`BusEffect`, `StatefulBusEffect`, `EffectInstance`, and `SoftwareVoice.SetAnalyzer` tap) with pure-Go Hann-windowed radix-2 FFT spectrum, logarithmic band energies, spectral-flux onset detection, per-channel RMS, 4x oversampled true-peak, arbitrary-sample-rate ITU-R BS.1770 K-weighted momentary/short-term LUFS meters, and live/offline (`AnalyzeVisemes`) 15-viseme + `JawOpen` speech estimation (#4426).
+- `pkg/scenemodel`: `LipSyncBinder` mapping `sound.VisemeWeights` onto `*Drawable` and `*render3d.GPUMorphMesh` morph targets with Auto, Oculus, VRM, and ARKit presets, custom maps, and attack/release smoothing (#4426).
+- `pkg/vn`: optional `visemeFrames` and `mouthFrames` on `Cast` characters and expressions, `VoiceClip.Visemes` / `VisemeVoicePlayer`, and `Options.VisemeTracks` / `Options.VoiceAnalyzer` driving animated `Portrait.Frame`, `Portrait.Viseme`, and `Portrait.JawOpen` during `Presenter.Update` and `SeekVoice` (#4426).
+- `pkg/cutscene`: optional `target` on `sound` tracks and clips wired to `TimelineTarget.LipSync`, `VisemeTracks`, `LoadVisemes`, `VoiceAnalyzer`, and `OnVisemes` for automatic 3D morph lip-sync across live `Update` and deterministic `Seek` (#4426).

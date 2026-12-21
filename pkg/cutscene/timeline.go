@@ -67,6 +67,19 @@ type TimelineTarget struct {
 	OnDialogue func(line DialogueLine)
 	// OnSound is called once when Update crosses a sound clip's Start (never during Seek).
 	OnSound func(clip Clip, group string, volume float32)
+	// LipSync maps target object IDs (matching a sound track's or clip's Target, or "" for untargeted sound clips) to LipSyncBinders driven by active voice clips.
+	// In 3D scenes, targeted objects with morph targets automatically receive a default scenemodel.LipSyncBinder (configured by LipSyncOptions) when omitted from LipSync.
+	LipSync map[string]*scenemodel.LipSyncBinder
+	// LipSyncOptions configures automatically created LipSyncBinders for targeted 3D sound clips.
+	LipSyncOptions scenemodel.LipSyncOptions
+	// VisemeTracks maps sound clip Source paths to precomputed deterministic sound.VisemeTracks used during both Update and Seek.
+	VisemeTracks map[string]sound.VisemeTrack
+	// LoadVisemes optionally loads or computes a sound.VisemeTrack for a targeted sound clip's Source path when VisemeTracks has no entry.
+	LoadVisemes func(source string) (sound.VisemeTrack, error)
+	// VoiceAnalyzer optionally provides live real-time viseme weights during Update when an active targeted sound clip has no precomputed VisemeTrack.
+	VoiceAnalyzer *sound.Analyzer
+	// OnVisemes is optionally called whenever an active sound clip evaluates viseme weights for target (and with silence when leaving a clip or resetting).
+	OnVisemes func(target string, weights sound.VisemeWeights)
 	// OnMusic is called once when Update crosses a music clip's Start (never during Seek).
 	OnMusic func(clip Clip, group string, volume float32)
 	// OnMusicStop is called when an active music clip ends or the cutscene ends, skips or stops.
@@ -172,10 +185,16 @@ type TimelinePlayer struct {
 	dialogue         DialogueLine
 
 	// Audio and signal trigger tracking indexed by [trackIndex][itemIndex].
-	fired       [][]bool
-	markerFired [][]bool
-	playingMus  []*activeMusic
-	onStateHook func()
+	fired          [][]bool
+	markerFired    [][]bool
+	playingMus     []*activeMusic
+	lipSyncClips   []lipSyncClipRuntime
+	lipSyncBinders map[string]*scenemodel.LipSyncBinder
+	lipSyncOrder   []string
+	lipSyncLast    map[string]sound.VisemeWeights
+	lipSyncSnap    sound.AnalyzerSnapshot
+	stepDT         time.Duration
+	onStateHook    func()
 	// poseGen increments on every applyPose, Reset and finish so a re-entrant callback (Skip/Stop/Seek/Reset) aborts the stale outer applyPose without overwriting the newer state.
 	poseGen uint64
 
@@ -372,6 +391,9 @@ func newTimelinePlayer(c Cutscene, target TimelineTarget, nesting *nestingState)
 	if err := p.prepareParentTracks(); err != nil {
 		return nil, err
 	}
+	if err := p.initLipSync(); err != nil {
+		return nil, err
+	}
 	p.collectLimitedObjects()
 	if target.Director != nil {
 		pri := target.CutscenePriority
@@ -498,6 +520,7 @@ func (p *TimelinePlayer) Reset() {
 		clear(p.fired[ti])
 	}
 	p.resetExtendedTracks()
+	p.resetLipSync()
 	if p.mode3D {
 		p.reset3D()
 	} else {
@@ -551,7 +574,9 @@ func (p *TimelinePlayer) Update(dt time.Duration) {
 	}
 
 	gen := p.gen
+	p.stepDT = dt
 	p.applyPose(p.elapsed, true, false)
+	p.stepDT = 0
 	if p.gen != gen || p.done || !p.playing {
 		return
 	}
@@ -709,7 +734,7 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 		// Bring spring simulations to at first: it poses the scene at earlier step times, so it runs before this frame's pose is built.
 		p.advanceSprings(at)
 		p.restorePose3D()
-		p.applyPose3D(at, notify, poseGen)
+		p.applyPose3D(at, notify, poseGen, fromSeek)
 		if p.gen != gen || p.poseGen != poseGen {
 			return
 		}
@@ -749,6 +774,10 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 
 	// 2. Evaluate animation tracks (blending over base/actor poses with easeIn/easeOut weights).
 	alphaWritten := p.evalAnimations(at)
+	p.evalLipSync(at, p.stepDT, fromSeek, notify)
+	if p.gen != gen || p.poseGen != poseGen {
+		return
+	}
 
 	// 3. Evaluate activation tracks (controlling visibility during clips).
 	p.evalActivations(at, notify, alphaWritten)

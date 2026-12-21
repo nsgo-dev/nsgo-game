@@ -497,3 +497,11 @@ effects:
 ```
 
 `resource.Parse` 与 `project.Parse` 都会在校验阶段调用 `sound.BuildEffect`（执行已注册的 `EffectFactory`），因此缺少插件时会指出插件前缀，参数不合法时会在加载阶段带字段路径报错；编码阶段会按字节序排序写出 `params` 键以保证确定性往返。
+
+### 实时频谱、响度与口型分析器
+
+`sound.NewAnalyzer(opts)` 创建一个零堆分配、无损透传的音频分析抽头，同时实现 `BusEffect`、`StatefulBusEffect` 与 `EffectInstance`（也可通过 `SoftwareVoice.SetAnalyzer` 挂载到单个声部）。音频采样原样透传，分析结果无等待写入预分配三缓冲，供引擎协程通过 `Analyzer.Snapshot` 或零分配的 `Analyzer.SnapshotInto` 无竞态读取：
+
+- **频谱与起音检测**：加 Hann 窗的纯 Go 基 2 FFT（`FFTSize` 256–4096）、Parseval 归一化的对数频段能量（`Bands`、`BandEdgesHz`），以及自适应半波整流谱通量起音检测（`Onset`、`OnsetFlux`、`OnsetCount`）。
+- **响度与真峰值计量**：每声道滑动窗口 RMS（`ChannelRMSDB`、`RMSDB`）、4 倍过采样 Lanczos-4 真峰值（`ChannelPeakDB`、`TruePeakDB`），以及适配任意采样率的 ITU-R BS.1770 K 加权瞬时（400 ms）与短期（3 s）LUFS（`MomentaryLUFS`、`ShortTermLUFS`）。
+- **口型估计与离线预计算**：`AnalyzerSnapshot.Visemes` 提供 15 种标准口型（`sil`、`PP`、`FF`、`TH`、`DD`、`kk`、`CH`、`SS`、`nn`、`RR`、`aa`、`E`、`ih`、`oh`、`ou`）的平滑权重、连续 `JawOpen`、语音包络 `Envelope` 及主导口型 `Dominant`。`sound.AnalyzeVisemes(pcm, sampleRate, channels, fps)`（及 `AnalyzePCMVisemes`、`AnalyzeWAVVisemes`）可确定性预计算支持随机时间采样的 `VisemeTrack`，通过 `Sample(at)` 驱动过场定位与视觉小说立绘口型。
