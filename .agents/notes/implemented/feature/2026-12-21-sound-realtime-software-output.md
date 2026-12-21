@@ -56,7 +56,7 @@ Rejected because headless `nsgotest` returns `audio.ErrUnsupported` from `audio.
 
 - **Benefit**: Games opting into `NewRealtimeMixer` or `Mixer.EnableSoftwareOutput` get live mid-playback `SetGroupEffects`, `SidechainCompressor`, `LookaheadLimiter`, `Playback3D.CutoffHz`, `ZoneRouter.ReverbSend`, fractional-rate Doppler, and 64+ simultaneous voices with zero-allocation, race-clean rendering and automatic `SoundScene3D` integration.
 - **Benefit**: Existing `sound.Mixer` and `SoftwareMixer` APIs remain 100% backwards-compatible with zero new third-party dependencies and pure-Go cross-target portability.
-- **Cost**: Compressed formats (MP3/AAC/OGG) still require either WAV assets or a caller-supplied `SoftwareOutputOptions.DecodeSource` callback to enter the software mixer until NSGo exposes raw PCM decoding; otherwise they fall back to platform playback.
+- **Cost**: MP3 and AAC still require either WAV assets or a caller-supplied `SoftwareOutputOptions.DecodeSource` callback to enter the software mixer until NSGo exposes raw PCM decoding; otherwise they fall back to platform playback. Ogg Vorbis decodes in Go and streams ([Ogg Vorbis decoding](2026-12-21-ogg-vorbis-decode-stream-4132.md)).
 - **Cost**: Each realtime `Mixer` reserves pre-allocated voice slots (`max(MaxVoices*2, 256)`) and per-bus `BlockFrames` scratch buffers (~50–100 KB total).
 
 ## Verification

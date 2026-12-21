@@ -9,10 +9,10 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
-// audioCommand normalizes, resamples and converts WAV game audio to WAV, AAC or MP3, taking the settings of the import settings sidecar beside the input under the flags given.
+// audioCommand normalizes, resamples and converts WAV or Ogg Vorbis game audio to WAV, AAC or MP3, taking the settings of the import settings sidecar beside the input under the flags given.
 var audioCommand = &command{
 	name:    "audio",
-	summary: "Normalize, resample and convert a WAV file to WAV, AAC or MP3",
+	summary: "Normalize, resample and convert a WAV or Ogg Vorbis file to WAV, AAC or MP3",
 	define:  defineAudio,
 	complete: map[string]completion{
 		"format": oneOf(string(audioconv.FormatWAV), string(audioconv.FormatAAC), string(audioconv.FormatMP3)),
@@ -20,7 +20,7 @@ var audioCommand = &command{
 }
 
 func defineAudio(a *app, fs *flag.FlagSet) func() error {
-	inPath := inFlag(fs, "", "input WAV file path (required)")
+	inPath := inFlag(fs, "", "input WAV or Ogg Vorbis file path (required)")
 	outPath := outFlag(fs, "", "output audio file path (required)")
 	formatFlag := fs.String("format", "wav", "output format: wav, aac, or mp3")
 	rate := fs.Int("rate", 0, "target sample rate in Hz (0 keeps input rate)")
@@ -94,7 +94,7 @@ func defineAudio(a *app, fs *flag.FlagSet) func() error {
 			opts.PeakDBFS, opts.RMSDBFS = sidePeak, sideRMS
 		}
 
-		buf, err := audioconv.ReadWAVFile(*inPath)
+		buf, err := audioconv.ReadFile(*inPath)
 		if err != nil {
 			return err
 		}

@@ -128,7 +128,23 @@ func EncodeWAV(samples []float64, sampleRate, channels int) ([]byte, error) {
 	if dataSize+36 > math.MaxUint32 {
 		return nil, errors.New("sound: WAV buffer exceeds maximum RIFF size")
 	}
-	out := make([]byte, 44+int(dataSize))
+	out := make([]byte, wavHeaderSize+int(dataSize))
+	if err := putWAVHeader(out, int(dataSize), sampleRate, channels); err != nil {
+		return nil, err
+	}
+	for i, s := range samples {
+		binary.LittleEndian.PutUint16(out[44+i*2:46+i*2], uint16(floatToPCM16(s)))
+	}
+	return out, nil
+}
+
+const wavHeaderSize = 44
+
+// putWAVHeader writes the canonical 44-byte header of a 16-bit PCM WAV holding dataSize bytes of samples to the start of out.
+func putWAVHeader(out []byte, dataSize, sampleRate, channels int) error {
+	if uint64(dataSize)+36 > math.MaxUint32 {
+		return errors.New("sound: WAV buffer exceeds maximum RIFF size")
+	}
 	copy(out[0:4], "RIFF")
 	binary.LittleEndian.PutUint32(out[4:8], uint32(36+dataSize))
 	copy(out[8:12], "WAVE")
@@ -142,10 +158,7 @@ func EncodeWAV(samples []float64, sampleRate, channels int) ([]byte, error) {
 	binary.LittleEndian.PutUint16(out[34:36], 16)
 	copy(out[36:40], "data")
 	binary.LittleEndian.PutUint32(out[40:44], uint32(dataSize))
-	for i, s := range samples {
-		binary.LittleEndian.PutUint16(out[44+i*2:46+i*2], uint16(floatToPCM16(s)))
-	}
-	return out, nil
+	return nil
 }
 
 func floatToPCM16(x float64) int16 {
@@ -228,6 +241,16 @@ func (m *Mixer) process(group string, src audio.Source) audio.Source {
 		log.Printf("game/sound: group %q has effects, which apply only to in-memory 16-bit PCM WAV sources; playing this source without them (%v)", group, err)
 	}
 	return src
+}
+
+// platformSource prepares src for the platform's audio.Player and audio.LoadSound as process does, first transcoding in-memory Ogg Vorbis data to WAV because the platform decoders do not all read Vorbis. Ogg data that does not decode is passed on unchanged so the player reports the error.
+func (m *Mixer) platformSource(group string, src audio.Source) audio.Source {
+	if isOgg(src.Data) {
+		if wav, err := oggToWAV(src.Data); err == nil {
+			src.Data = wav
+		}
+	}
+	return m.process(group, src)
 }
 
 type biquadKind int

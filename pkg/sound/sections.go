@@ -28,7 +28,7 @@ type SectionedTrack struct {
 //
 // Playback always loops regardless of mu.Loop, without changing mu.Loop for subsequent Play calls. A loopStart <= 0 (or >= the track's duration) loops the full track from the start. If src is empty, PlayLooped stops the music over fade. PlayAuthoredLoop takes the loop from a WAV file's smpl chunk instead.
 //
-// As with Play, when real-time software output is enabled on the mixer, decodable sources (WAV or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking; otherwise a src holding in-memory 16-bit PCM WAV data is processed through the music's group bus effect chain (SetGroupEffects) before playing.
+// As with Play, when real-time software output is enabled on the mixer, decodable sources (WAV, Ogg Vorbis, or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking, Ogg Vorbis streamed as it plays; otherwise in-memory Ogg Vorbis data is transcoded to WAV for the platform's player and a src holding in-memory 16-bit PCM WAV data is processed through the music's group bus effect chain (SetGroupEffects) before playing.
 func (mu *Music) PlayLooped(src audio.Source, loopStart, fade time.Duration) {
 	if sourceEmpty(src) {
 		mu.Stop(fade)
@@ -64,8 +64,8 @@ func (mu *Music) PlaySections(intro, loop audio.Source, fade time.Duration) {
 		mu.playSingle(intro, false, 0, fade)
 		return
 	}
-	intro = mu.m.process(mu.Group, intro)
-	loop = mu.m.process(mu.Group, loop)
+	intro = mu.m.platformSource(mu.Group, intro)
+	loop = mu.m.platformSource(mu.Group, loop)
 
 	var introTrack, loopTrack *track
 	mu.m.cx.Run(func() {
@@ -121,21 +121,30 @@ func (mu *Music) PlaySections(intro, loop audio.Source, fade time.Duration) {
 
 func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, fade time.Duration) {
 	if mu.m.rt != nil {
-		pcm, err := mu.m.decodeSourcePCM(src)
+		pcm, ogg, err := mu.m.softwareMusicSource(src)
 		if err == nil {
 			loopFrame := 0
-			if loopStart > 0 {
+			if pcm != nil && loopStart > 0 {
 				// Rounding, not truncating, keeps a loop start computed from a frame (WAVLoop's, or frame*time.Second/rate) on that frame despite floating-point error.
 				loopFrame = int(math.Round(loopStart.Seconds() * float64(pcm.sampleRate)))
 				if loopFrame < 0 || loopFrame >= pcm.frames {
 					loopFrame = 0
 				}
 			}
+			if ogg != nil && loopStart > 0 {
+				// A streamed track's length is unknown until it plays through; a loop point past its end loops the whole track.
+				loopFrame = max(0, int(math.Round(loopStart.Seconds()*float64(ogg.sampleRate))))
+			}
 			t := &track{
 				source:      src,
 				rtPCM:       pcm,
+				rtOgg:       ogg,
 				rtLoop:      loop,
 				rtLoopStart: loopFrame,
+			}
+			t.onStreamError = func(err error) {
+				t.close()
+				mu.handleError(t, err, false)
 			}
 			mu.fadeTo(t, fade)
 			return
@@ -147,7 +156,7 @@ func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, fade time.Du
 			return
 		}
 	}
-	src = mu.m.process(mu.Group, src)
+	src = mu.m.platformSource(mu.Group, src)
 	var t *track
 	mu.m.cx.Run(func() {
 		t = &track{source: src}

@@ -38,7 +38,7 @@ const (
 	KindAtlas Kind = "atlas"
 	// KindTexture encodes an image into a KTX2 container.
 	KindTexture Kind = "texture"
-	// KindAudio converts a WAV file.
+	// KindAudio converts a WAV or Ogg Vorbis file.
 	KindAudio Kind = "audio"
 	// KindFont bakes a TrueType or OpenType font, or a folder of PNG glyph images, into a bitmap font.
 	KindFont Kind = "font"
@@ -1029,7 +1029,7 @@ func (b *Builder) audio(ctx context.Context, au project.AudioTarget) (prepared, 
 		if err := lfs.ContentError(data); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", au.In, err)
 		}
-		buf, err := audioconv.DecodeWAV(bytes.NewReader(data))
+		buf, err := audioconv.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, nil, fmt.Errorf("decode %s: %w", au.In, err)
 		}

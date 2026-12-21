@@ -14,7 +14,7 @@ import (
 )
 ```
 
-与 `audio` 包一样，`Mixer`、`Effect` 和 `Music` 的所有方法都必须在引擎的 goroutine 上调用；从其他 goroutine 调用时请通过 `cx.Post` 派发。放到 `resources/` 中的音频文件请使用 **WAV**、**AAC（`.m4a`）** 或 **MP3** 格式。
+与 `audio` 包一样，`Mixer`、`Effect` 和 `Music` 的所有方法都必须在引擎的 goroutine 上调用；从其他 goroutine 调用时请通过 `cx.Post` 派发。放到 `resources/` 中的音频文件请使用 **WAV**、**AAC（`.m4a`）** 或 **MP3** 格式，也可以使用由 `sound` 自行解码的 **Ogg Vorbis**（见 [Ogg Vorbis](#ogg-vorbis)）。
 
 ## Mixer 与持久化音量
 
@@ -131,11 +131,11 @@ hit.PlayWith(audio.Voice{Volume: 0.9}, sound.PlayOptions{Owner: enemyID})
 
 效果链在音频源到达播放器之前、仍在内存中时生效：
 
-- `Music.Play(src, fade)`（以及 `PlayLooped`、`PlaySections`、`PlayWithIntro`）在 src 持有内存中的 16-bit PCM WAV 数据时，先经音乐所属分组的效果链处理再播放处理结果。
+- `Music.Play(src, fade)`（以及 `PlayLooped`、`PlaySections`、`PlayWithIntro`）在 src 持有内存中的 16-bit PCM WAV 或 Ogg Vorbis 数据时，先经音乐所属分组的效果链处理再播放处理结果。
 - `mixer.LoadEffect(src, group, limit, done)` 以同样方式先处理再加载，然后像 `mixer.Effect` 一样包装成音效。该音效持有它加载的声音，调用方拿不到这个声音，因此用完后调用音效的 `Close` 释放它。
 - `mixer.ProcessSource(group, src)` 单独暴露同一处理过程；编辑器的总线试听即使用它。
 
-其他来源——URI，或内存中的 MP3、AAC、Ogg 及非 PCM 的 WAV 数据——无法以这种方式处理，会不加效果播放，并按分组输出一条日志说明该来源跳过了效果。对已解码的 `*audio.Sound` 调用 `mixer.Effect(s, group, limit)` 同样不加效果：效果链在加载时应用，要听到效果请改用 `LoadEffect` 加载。在加载时处理整个缓冲区只是过渡方案；覆盖所有格式、作用于每个播放中声音的实时效果链计划在后续版本提供。
+其他来源——URI，或内存中的 MP3、AAC 及非 PCM 的 WAV 数据——无法以这种方式处理，会不加效果播放，并按分组输出一条日志说明该来源跳过了效果。对已解码的 `*audio.Sound` 调用 `mixer.Effect(s, group, limit)` 同样不加效果：效果链在加载时应用，要听到效果请改用 `LoadEffect` 加载。在加载时处理整个缓冲区只是过渡方案；覆盖所有格式、作用于每个播放中声音的实时效果链计划在后续版本提供。
 
 ## 2D 定位音效
 
@@ -255,7 +255,7 @@ music.Play(audio.Source{URI: "asset:music/overworld.m4a"}, 2*time.Second)
 - `Loop`：设为 `true` 后，之后通过 `Play` 启动的音轨都会在播完时循环。
 - `Play(src, fade)`：立即以静音状态开始播放新音轨，按显示帧（`core.Scope.Animate`）在 `fade` 时长内把它淡入、同时把正在播放的音轨淡出，旧音轨静音后立即关闭。`fade <= 0` 时立即切换。在一次交叉淡化尚未完成时再次调用 `Play`，正在淡入的音轨也会从当前音量平滑淡出。
 - `Stop(fade)`：在 `fade` 时长内淡出并关闭所有音乐播放器（`fade <= 0` 时立即停止）。
-- 持有内存中 16-bit PCM WAV 数据的 `src` 会先经过所属分组的[总线效果链](#总线效果链)处理再播放；其他来源原样播放。
+- 持有内存中 16-bit PCM WAV 或 Ogg Vorbis 数据的 `src` 会先经过所属分组的[总线效果链](#总线效果链)处理再播放；其他来源原样播放。
 
 ### 前奏与循环音乐
 
@@ -273,7 +273,7 @@ music.PlayLooped(
 )
 ```
 
-`PlayLooped` 只创建一个带 `audio.PlayerOptions.LoopStart` 的 `audio.Player`，循环回跳直接在原生播放器内部完成，不会产生双播放器切换的空隙或爆音。无论 `music.Loop` 为何值它都会循环（且不会改动后续 `Play` 所用的 `music.Loop`），与 `Play` 一样支持交叉淡化、暂停与内存 16-bit PCM WAV 的总线效果链；`loopStart <= 0`（或 `>= 音轨时长`）时会循环整首音轨，`src` 为空时则在 `fade` 内停止音乐。
+`PlayLooped` 只创建一个带 `audio.PlayerOptions.LoopStart` 的 `audio.Player`，循环回跳直接在原生播放器内部完成，不会产生双播放器切换的空隙或爆音。无论 `music.Loop` 为何值它都会循环（且不会改动后续 `Play` 所用的 `music.Loop`），与 `Play` 一样支持交叉淡化、暂停与内存 16-bit PCM WAV 和 Ogg Vorbis 的总线效果链；`loopStart <= 0`（或 `>= 音轨时长`）时会循环整首音轨，`src` 为空时则在 `fade` 内停止音乐。
 
 循环点写在文件里时，例如声音导入设置中的 `loop`，`game assets` 会把它写进 WAV 的 `smpl` 块，这时用 `PlayAuthoredLoop(src, fade)` 播放，代码里不再写循环点。它读取内存中 WAV 的 `smpl` 块里第一个正向循环（`sound.WAVLoop` 以时间返回它）；循环终点早于文件结尾时，终点之后的帧不播放；`src` 没有这样的循环或以 URI 给出时，循环整首音轨：
 
@@ -351,6 +351,16 @@ resume()
 ```
 
 [cutscene](cutscene.md) 的 `Player` 在视频播放期间会挂起混音器。
+
+## Ogg Vorbis
+
+并非每个平台的播放器都能读取 Ogg Vorbis，所以 `sound` 用纯 Go 自行解码。请把文件内容放进 `audio.Source.Data` 传入；URI 会原样交给平台播放器。
+
+- 启用软件输出（`EnableSoftwareOutput`）时，`Music.Play` 和 `PlayLooped` 以流式方式播放 Ogg 音轨：一个 goroutine 比音频线程提前约半秒解码，因此长音轨只占用压缩文件和一小段 PCM 环形缓冲，而不是整首解码后的数据。`LoadEffect` 会整体解码 Ogg 音效。
+- 未启用时，混音器先把 Ogg 数据转码为 16-bit WAV 再交给平台播放器（此时整首音轨都以解码后的形式保存在内存中），并像其他 WAV 一样经过分组的总线效果链。
+- `sound.DecodeOgg` 把文件解码为 `PCM`，`sound.NewOggStream` 则边读边解码。
+
+播放时多于两个声道会混缩为立体声。链式文件的各段采样率和声道数都相同时，会作为一个整体播放。`go tool game audio` 和 `game assets` 同样接受 `.ogg` 输入。
 
 ## 使用 nsgotest 测试
 

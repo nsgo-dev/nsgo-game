@@ -93,7 +93,7 @@ func ConvertBuffer(ctx context.Context, buf *Buffer, outPath string, format Form
 	return defaultEncoder.ConvertBuffer(ctx, buf, outPath, format, opts)
 }
 
-// ConvertFile reads the WAV file at inPath, applies opts, and writes it to outPath in format.
+// ConvertFile reads the WAV or Ogg Vorbis file at inPath, applies opts, and writes it to outPath in format.
 func ConvertFile(ctx context.Context, inPath, outPath string, format Format, opts Options) error {
 	return defaultEncoder.ConvertFile(ctx, inPath, outPath, format, opts)
 }
@@ -207,9 +207,9 @@ func (e *Encoder) ConvertBuffer(ctx context.Context, buf *Buffer, outPath string
 	}
 }
 
-// ConvertFile reads the WAV file at inPath, applies opts, and writes it to outPath in format.
+// ConvertFile reads the WAV or Ogg Vorbis file at inPath, applies opts, and writes it to outPath in format.
 func (e *Encoder) ConvertFile(ctx context.Context, inPath, outPath string, format Format, opts Options) error {
-	buf, err := ReadWAVFile(inPath)
+	buf, err := ReadFile(inPath)
 	if err != nil {
 		return err
 	}

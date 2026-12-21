@@ -971,11 +971,11 @@ func (m *Mixer) hasWatchedSoftwareAudio() bool {
 		if !m.needsWatcher(mu.Group, "") {
 			continue
 		}
-		if mu.current != nil && mu.current.rtPCM != nil && !mu.current.rtLoop && mu.current.playing && !mu.current.done {
+		if mu.current != nil && mu.current.software() && !mu.current.rtLoop && mu.current.playing && !mu.current.done {
 			return true
 		}
 		for _, o := range mu.out {
-			if o != nil && o.rtPCM != nil && !o.rtLoop && o.playing && !o.done {
+			if o != nil && o.software() && !o.rtLoop && o.playing && !o.done {
 				return true
 			}
 		}
@@ -1001,7 +1001,7 @@ func (m *Mixer) pollSoftwareAudioEnds() {
 	}
 	for _, mu := range m.music {
 		checkTrack := func(t *track) {
-			if t == nil || t.rtPCM == nil || t.rtLoop || !t.playing || t.done || t.rtVoice == nil {
+			if t == nil || !t.software() || t.rtLoop || !t.playing || t.done || t.rtVoice == nil {
 				return
 			}
 			if t.rtVoice.endedUntracked(nil) {

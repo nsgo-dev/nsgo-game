@@ -89,7 +89,7 @@ web:
 
 ## Audio format and sample-rate choices in `game assets`
 
-NSGo plays **WAV**, **AAC (`.m4a`)** and **MP3**. Uncompressed stereo 44.1 kHz WAV music is often the single largest avoidable cost in a game package. Configure `assets.audio` in `game.yaml` (or a `*.import.yaml` sidecar beside an individual WAV) so `go tool game assets` converts and normalizes audio automatically:
+NSGo plays **WAV**, **AAC (`.m4a`)** and **MP3**, and [sound](sound.md#ogg-vorbis) decodes **Ogg Vorbis** itself. Uncompressed stereo 44.1 kHz WAV music is often the single largest avoidable cost in a game package. Configure `assets.audio` in `game.yaml` (or a `*.import.yaml` sidecar beside an individual WAV) so `go tool game assets` converts and normalizes audio automatically:
 
 ```yaml
 assets:

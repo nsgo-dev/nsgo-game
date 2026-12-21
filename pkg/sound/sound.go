@@ -626,7 +626,7 @@ func (m *Mixer) Effect(s *audio.Sound, group string, limit int) *Effect {
 	return &Effect{Group: group, Limit: limit, m: m, sound: s}
 }
 
-// LoadEffect loads src as an effect played through the mixer in group, at most limit at once, as Effect does for a sound already loaded. When real-time software output is enabled on m, WAV sources (and sources decoded by SoftwareOutputOptions.DecodeSource) decode directly into memory for live software DSP without offline WAV baking; otherwise a source holding in-memory 16-bit PCM WAV data is processed through group's bus effect chain (SetGroupEffects) before loading, and any other source loads unchanged, with one log line per group saying its effects are skipped for it. done receives the effect or why it did not load, as audio.LoadSound's callback does.
+// LoadEffect loads src as an effect played through the mixer in group, at most limit at once, as Effect does for a sound already loaded. When real-time software output is enabled on m, WAV and Ogg Vorbis sources (and sources decoded by SoftwareOutputOptions.DecodeSource) decode directly into memory for live software DSP without offline WAV baking; otherwise in-memory Ogg Vorbis data is transcoded to WAV, and a source holding in-memory 16-bit PCM WAV data is processed through group's bus effect chain (SetGroupEffects) before loading, and any other source loads unchanged, with one log line per group saying its effects are skipped for it. done receives the effect or why it did not load, as audio.LoadSound's callback does.
 func (m *Mixer) LoadEffect(src audio.Source, group string, limit int, done func(*Effect, error)) {
 	if m.rt != nil {
 		pcm, err := m.decodeSourcePCM(src)
@@ -643,7 +643,7 @@ func (m *Mixer) LoadEffect(src audio.Source, group string, limit int, done func(
 			return
 		}
 	}
-	audio.LoadSound(m.cx, m.process(group, src), func(s *audio.Sound, err error) {
+	audio.LoadSound(m.cx, m.platformSource(group, src), func(s *audio.Sound, err error) {
 		if err != nil {
 			if done != nil {
 				done(nil, err)
@@ -1276,12 +1276,16 @@ func (e *MusicError) Unwrap() error {
 
 // track is a player of music and how loud it plays within its group.
 type track struct {
-	p           *audio.Player
-	rtVoice     *rtPlayback
-	rtPCM       *rtPCM
-	rtLoop      bool
-	rtLoopStart int
-	source      audio.Source
+	p       *audio.Player
+	rtVoice *rtPlayback
+	// rtPCM is a software track's decoded audio, or rtOgg the Ogg Vorbis file it streams; both are nil for a track an audio.Player plays.
+	rtPCM *rtPCM
+	rtOgg *oggSource
+	// onStreamError reports, on the engine goroutine, an error that ended a streamed track's decoding early.
+	onStreamError func(error)
+	rtLoop        bool
+	rtLoopStart   int
+	source        audio.Source
 	// level is from 0 to 1, and from is where a fade out started.
 	level, from float32
 	// playing says the track was asked to play and not to pause since; done that it ended or failed permanently, so it plays no more; blocked that playback was refused with audio.NotAllowed and waits for Mixer.Unblock.
@@ -1307,6 +1311,9 @@ func (t *track) close() {
 		t.p.Close()
 	}
 }
+
+// software reports whether the mixer's real-time software output plays t rather than an audio.Player.
+func (t *track) software() bool { return t.rtPCM != nil || t.rtOgg != nil }
 
 func (t *track) isActive() bool {
 	if t == nil || !t.playing || t.done || t.blocked {
@@ -1405,7 +1412,7 @@ func (mu *Music) activeForDucking() bool {
 
 // Play plays src, fading it in over fade as the tracks playing fade out, by the display's frames (core.Scope.Animate), and closing them as they reach silence; it switches at once when fade is 0. A track that fails with audio.NotAllowed stays current and blocked until Mixer.Unblock retries it; any other failure, such as a track the platform cannot decode, ends the track and plays nothing.
 //
-// When real-time software output is enabled on the mixer, decodable sources (WAV or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking. Otherwise, when the music's group has a bus effect chain (SetGroupEffects), a src holding in-memory 16-bit PCM WAV data is processed through the chain before playing, as ProcessSource does; any other source, such as an MP3 or AAC file or a URI, plays unchanged, with one log line per group saying its effects are skipped for it.
+// When real-time software output is enabled on the mixer, decodable sources (WAV, Ogg Vorbis, or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking; an in-memory Ogg Vorbis file streams, decoding a fraction of a second ahead of playback instead of holding the whole track as PCM. Without software output, in-memory Ogg Vorbis data is transcoded to WAV for the platform's player, which not every platform can decode Vorbis in. Otherwise, when the music's group has a bus effect chain (SetGroupEffects), a src holding in-memory 16-bit PCM WAV data is processed through the chain before playing, as ProcessSource does; any other source, such as an MP3 or AAC file or a URI, plays unchanged, with one log line per group saying its effects are skipped for it.
 func (mu *Music) Play(src audio.Source, fade time.Duration) {
 	mu.playSingle(src, mu.Loop, 0, fade)
 }
@@ -1489,7 +1496,7 @@ func (t *track) apply(m *Mixer, group string, gain, duck float32) (started bool)
 	if t.prev != nil {
 		t.prev.apply(m, group, gain, duck)
 	}
-	if t.rtPCM != nil {
+	if t.software() {
 		if t.rtVoice != nil && !t.rtLoop && t.rtVoice.endedUntracked(nil) {
 			t.playing, t.done = false, true
 			return false
@@ -1508,7 +1515,25 @@ func (t *track) apply(m *Mixer, group string, gain, duck float32) (started bool)
 		v := gain * t.level * duck
 		pan := m.effectivePan(0)
 		if t.rtVoice == nil {
-			t.rtVoice = m.rt.startVoice(t.rtPCM, group, v, pan, 1, 0, t.rtLoop, t.rtLoopStart)
+			if t.rtOgg != nil {
+				var p *rtPlayback
+				p, err := m.rt.startStreamVoice(t.rtOgg, group, v, pan, t.rtLoop, t.rtLoopStart, func(err error) {
+					m.cx.Post(func() {
+						if t.rtVoice == p && t.onStreamError != nil {
+							t.onStreamError(err)
+						}
+					})
+				})
+				if err != nil {
+					if t.onStreamError != nil {
+						t.onStreamError(err)
+					}
+					return false
+				}
+				t.rtVoice = p
+			} else {
+				t.rtVoice = m.rt.startVoice(t.rtPCM, group, v, pan, 1, 0, t.rtLoop, t.rtLoopStart)
+			}
 			if t.rtVoice != nil {
 				t.playing = true
 				return true
