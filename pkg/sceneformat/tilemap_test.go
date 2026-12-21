@@ -672,3 +672,65 @@ layers:
 		t.Fatalf("combining tileset and tilesetFile error = %v", err)
 	}
 }
+
+func TestLDtkExternalLevelBuildsAndReportsDependencies(t *testing.T) {
+	const extProject = `{
+		"defaultGridSize": 16,
+		"externalLevels": true,
+		"defs": {
+			"tilesets": [{"uid": 10, "identifier": "Cave", "relPath": "cave.png", "pxWid": 32, "pxHei": 16, "tileGridSize": 16, "__cWid": 2, "__cHei": 1}],
+			"layers": [{"uid": 20, "identifier": "Walls", "type": "IntGrid", "gridSize": 16, "intGridValues": [{"value": 1, "identifier": "solid", "color": "#FFFFFF"}]}]
+		},
+		"levels": [
+			{"identifier": "Level_0", "iid": "lvl-0", "uid": 0, "worldX": 0, "worldY": 0, "pxWid": 32, "pxHei": 16, "externalRelPath": "caves/Level_0.ldtkl", "layerInstances": null}
+		]
+	}`
+	const extLevel0 = `{
+		"identifier": "Level_0", "iid": "lvl-0", "uid": 0, "pxWid": 32, "pxHei": 16,
+		"bgRelPath": "bg/cave_bg.png",
+		"__bgPos": {"topLeftPx": [0, 0], "scale": [1, 1], "cropRect": [0, 0, 32, 16]},
+		"layerInstances": [
+			{"__identifier": "Entities", "__type": "Entities", "__cWid": 2, "__cHei": 1, "__gridSize": 16, "__opacity": 1, "visible": true, "entityInstances": [
+				{"__identifier": "Torch", "iid": "torch-1", "px": [8, 8], "width": 0, "height": 0}
+			]},
+			{"__identifier": "Walls", "__type": "IntGrid", "__cWid": 2, "__cHei": 1, "__gridSize": 16, "__opacity": 1, "layerDefUid": 20, "visible": true, "intGridCsv": [1, 0]}
+		]
+	}`
+	fsys := fstest.MapFS{
+		"maps/caves.ldtk":          {Data: []byte(extProject)},
+		"maps/caves/Level_0.ldtkl": {Data: []byte(extLevel0)},
+	}
+	doc, err := sceneformat.Parse([]byte("version: 2\nlayers:\n  - name: world\n    tilemap:\n      source: maps/caves.ldtk\n      level: Level_0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := &imageAssets{FSAssets: sceneformat.FSAssets{FS: fsys}}
+	built, err := sceneformat.Build(doc, assets)
+	if err != nil {
+		t.Fatalf("Build external LDtk: %v", err)
+	}
+	m := built.Layer("world").Map
+	if m == nil || m.FlagsAt(0, 0) != tilemap.TileSolid || m.FlagsAt(1, 0) != 0 {
+		t.Fatalf("built external LDtk map flags = (%v, %v), want (TileSolid, 0)", m.FlagsAt(0, 0), m.FlagsAt(1, 0))
+	}
+	if len(m.ImageLayers) != 1 || m.ImageLayers[0].Image.URI != "asset:maps/bg/cave_bg.png" {
+		t.Fatalf("built external LDtk ImageLayers = %+v", m.ImageLayers)
+	}
+	if obj := m.ObjectByIID("torch-1"); obj == nil || obj.Name != "Torch" {
+		t.Fatalf("built external LDtk ObjectByIID(torch-1) = %+v", obj)
+	}
+
+	deps, err := sceneformat.Dependencies(doc, sceneformat.FSAssets{FS: fsys})
+	if err != nil {
+		t.Fatalf("Dependencies: %v", err)
+	}
+	wantDeps := []sceneformat.Dependency{
+		{Kind: sceneformat.DependencyImage, Path: "maps/bg/cave_bg.png"},
+		{Kind: sceneformat.DependencyImage, Path: "maps/cave.png"},
+		{Kind: sceneformat.DependencyTilemap, Path: "maps/caves.ldtk"},
+		{Kind: sceneformat.DependencyTilemap, Path: "maps/caves/Level_0.ldtkl"},
+	}
+	if !reflect.DeepEqual(deps, wantDeps) {
+		t.Fatalf("Dependencies = %+v, want %+v", deps, wantDeps)
+	}
+}

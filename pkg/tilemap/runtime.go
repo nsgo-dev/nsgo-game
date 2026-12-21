@@ -190,6 +190,9 @@ func (m *Tilemap) SetTile(layerIndex, col, row int, gid uint32) {
 		return
 	}
 	l.Data[idx] = gid
+	if idx < len(l.TileAlphas) {
+		l.TileAlphas[idx] = 1
+	}
 	l.setAlt(col, row, 0)
 	m.InvalidateLayerCache(layerIndex)
 	m.recordTileEdit(col, row)
@@ -302,6 +305,9 @@ func (m *Tilemap) FillRect(layerIndex, col, row, w, h int, gid uint32) {
 			prevAlt := l.AltAt(c, r)
 			if prev != gid || prevAlt != 0 {
 				l.Data[idx] = gid
+				if idx < len(l.TileAlphas) {
+					l.TileAlphas[idx] = 1
+				}
 				l.setAlt(c, r, 0)
 				changed = true
 				if trackCells {

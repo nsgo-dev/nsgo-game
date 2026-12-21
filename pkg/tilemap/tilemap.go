@@ -107,6 +107,42 @@ func (p Properties) Bool(name string) (bool, bool) {
 	return b, ok
 }
 
+// EntityRef is a typed LDtk EntityRef property linking one entity to another
+// entity in the same or another level.
+type EntityRef struct {
+	EntityIID string `json:"entityIid"`
+	LayerIID  string `json:"layerIid"`
+	LevelIID  string `json:"levelIid"`
+	WorldIID  string `json:"worldIid"`
+}
+
+// EntityRef returns the EntityRef value of name, when present.
+func (p Properties) EntityRef(name string) (EntityRef, bool) {
+	prop, ok := p[name]
+	if !ok {
+		return EntityRef{}, false
+	}
+	switch v := prop.Value.(type) {
+	case EntityRef:
+		return v, true
+	case *EntityRef:
+		if v != nil {
+			return *v, true
+		}
+	}
+	return EntityRef{}, false
+}
+
+// EntityRefs returns the slice of EntityRef values of name (such as an LDtk Array<EntityRef> field), when present.
+func (p Properties) EntityRefs(name string) ([]EntityRef, bool) {
+	prop, ok := p[name]
+	if !ok {
+		return nil, false
+	}
+	refs, ok := prop.Value.([]EntityRef)
+	return refs, ok
+}
+
 // Color parses a Tiled color property (#RRGGBB or #AARRGGBB) into a core.Color.
 func (p Properties) Color(name string) (core.Color, bool) {
 	prop, ok := p[name]
@@ -518,6 +554,10 @@ type TileLayer struct {
 	StartX int
 	StartY int
 	Data   []uint32
+	// TileAlphas optionally stores per-cell alpha multipliers in [0, 1] parallel to Data
+	// (such as LDtk tile instance "a" opacity values). When nil or shorter than Data,
+	// missing entries default to 1 (full opacity).
+	TileAlphas []float32
 	// ChunkSize is the power-of-two edge length (in tiles) for sparse chunked layers; 0 selects a dense Data layer.
 	ChunkSize int
 	OffsetX   float32
@@ -548,22 +588,30 @@ type TileLayer struct {
 //
 // Its zero value is hidden and transparent with unset parallax defaulting to (1, 1); NewImageLayer returns a visible layer at full opacity with parallax (1, 1) and HasParallax set.
 type ImageLayer struct {
-	Name        string
-	Image       core.ImageSource
-	Width       float32
-	Height      float32
-	OffsetX     float32
-	OffsetY     float32
-	ParallaxX   float32
-	ParallaxY   float32
-	HasParallax bool
-	RepeatX     bool
-	RepeatY     bool
-	Opacity     float32
-	TintColor   core.Color
-	Tinted      bool
-	Visible     bool
-	Properties  Properties
+	Name   string
+	Image  core.ImageSource
+	Width  float32
+	Height float32
+	// SourceX, SourceY, SourceWidth, and SourceHeight define an optional source crop
+	// rectangle in pixels within Image. When SourceWidth > 0 && SourceHeight > 0,
+	// DrawImageLayer draws that sub-rectangle (scaled to Width x Height when positive,
+	// or SourceWidth x SourceHeight otherwise); otherwise the full image is drawn.
+	SourceX      float32
+	SourceY      float32
+	SourceWidth  float32
+	SourceHeight float32
+	OffsetX      float32
+	OffsetY      float32
+	ParallaxX    float32
+	ParallaxY    float32
+	HasParallax  bool
+	RepeatX      bool
+	RepeatY      bool
+	Opacity      float32
+	TintColor    core.Color
+	Tinted       bool
+	Visible      bool
+	Properties   Properties
 }
 
 type layerKind uint8
@@ -641,7 +689,9 @@ type TextObject struct {
 
 // Object is one object from a Tiled objectgroup layer or an LDtk Entities layer.
 type Object struct {
-	ID     int
+	ID int
+	// IID is the object's globally unique instance identifier (such as an LDtk entity iid), when present.
+	IID    string
 	Name   string
 	Type   string
 	Shape  ObjectShape
@@ -737,6 +787,8 @@ type Tilemap struct {
 	Tilesets      []*Tileset
 	Objects       []ObjectLayer
 	Properties    Properties
+	// BackgroundColor is the optional map or level background color (such as an LDtk level bgColor / __bgColor).
+	BackgroundColor core.Color
 	// Neighbours lists adjacent or overlapping levels in a multi-level world (populated by LDtk loaders).
 	Neighbours []LevelNeighbour
 	// Stats, when not nil, counts draw submissions and batch-break reasons for Draw, DrawLayer, DrawImageLayer, and DrawObjectLayer. Draw methods only add to it; call Reset once per frame for per-frame figures. Compiled to nothing under -tags release.
@@ -860,6 +912,51 @@ func (m *Tilemap) ObjectLayer(name string) *ObjectLayer {
 		}
 	}
 	return nil
+}
+
+// ObjectByIID returns the first Object across m's object layers with the given non-empty IID, or nil if none matches.
+func (m *Tilemap) ObjectByIID(iid string) *Object {
+	if m == nil || iid == "" {
+		return nil
+	}
+	for i := range m.Objects {
+		objs := m.Objects[i].Objects
+		for j := range objs {
+			if objs[j].IID == iid {
+				return &objs[j]
+			}
+		}
+	}
+	return nil
+}
+
+// TileAlphaAt returns the per-tile alpha multiplier at (col, row) in l (in [0, 1]),
+// defaulting to 1 when TileAlphas is unset or does not cover the cell.
+func (l *TileLayer) TileAlphaAt(col, row int) float32 {
+	if l == nil || len(l.TileAlphas) == 0 || l.IsChunked() {
+		return 1
+	}
+	if col < 0 || row < 0 || l.Width <= 0 || col >= l.Width {
+		return 1
+	}
+	return l.tileAlphaAtIndex(row*l.Width + col)
+}
+
+func (l *TileLayer) tileAlphaAtIndex(idx int) float32 {
+	if l == nil || idx < 0 || idx >= len(l.TileAlphas) {
+		return 1
+	}
+	return clampTileAlpha(l.TileAlphas[idx])
+}
+
+func clampTileAlpha(a float32) float32 {
+	if a != a || a >= 1 {
+		return 1
+	}
+	if a <= 0 {
+		return 0
+	}
+	return a
 }
 
 func (m *Tilemap) addTileLayer(l TileLayer) {
@@ -1292,19 +1389,37 @@ func (m *Tilemap) DrawImageLayer(d *core.Drawing, layer *ImageLayer, cam *Camera
 	ox, oy := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, cam)
 
 	w, h := layer.Width, layer.Height
+	hasCrop := layer.SourceWidth > 0 && layer.SourceHeight > 0
 	if w <= 0 || h <= 0 {
-		iw, ih := imageSourceSize(layer.Image)
-		if w <= 0 {
-			w = iw
-		}
-		if h <= 0 {
-			h = ih
+		if hasCrop {
+			if w <= 0 {
+				w = layer.SourceWidth
+			}
+			if h <= 0 {
+				h = layer.SourceHeight
+			}
+		} else {
+			iw, ih := imageSourceSize(layer.Image)
+			if w <= 0 {
+				w = iw
+			}
+			if h <= 0 {
+				h = ih
+			}
 		}
 	}
 
 	tinted := isTinted(layer.TintColor, layer.Tinted)
 	drawOne := func(x, y float32) {
 		m.recordLayer()
+		if hasCrop {
+			if tinted {
+				d.DrawTintedImageFrom(layer.Image, layer.TintColor, layer.SourceX, layer.SourceY, layer.SourceWidth, layer.SourceHeight, x, y, w, h)
+			} else {
+				d.DrawImageFrom(layer.Image, layer.SourceX, layer.SourceY, layer.SourceWidth, layer.SourceHeight, x, y, w, h)
+			}
+			return
+		}
 		if w > 0 && h > 0 {
 			if tinted {
 				d.DrawTintedImageIn(layer.Image, layer.TintColor, x, y, w, h)
@@ -1551,7 +1666,8 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 	m.syncDrawerStats()
 	savedLayer := false
 	hasAlts := len(layer.alts) > 0
-	if m.atlasBatching && !hasAlts && !isTinted(layer.TintColor, layer.Tinted) && len(m.Tilesets) == 1 {
+	hasAlphas := len(layer.TileAlphas) > 0
+	if m.atlasBatching && !hasAlts && !hasAlphas && !isTinted(layer.TintColor, layer.Tinted) && len(m.Tilesets) == 1 {
 		ts := m.Tilesets[0]
 		if ts != nil && len(ts.TileImages) == 0 && len(ts.Frames) == 0 && ts.Animations == nil && ts.Columns > 0 && ts.TileWidth > 0 && ts.TileHeight > 0 {
 			fg := ts.FirstGID
@@ -1634,12 +1750,22 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 			if !vis {
 				continue
 			}
+			tileAlpha := float32(1)
+			if hasAlphas {
+				tileAlpha = layer.tileAlphaAtIndex(idx)
+				if tileAlpha <= 0 {
+					continue
+				}
+			}
 			if m.atlasBatching {
 				frameLocalID, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceRect(localID)
 				if !ok {
 					continue
 				}
-				if layer.Opacity < 1 && !savedLayer {
+				tileOpacity := float32(1)
+				if hasAlphas {
+					tileOpacity = layer.Opacity * tileAlpha
+				} else if layer.Opacity < 1 && !savedLayer {
 					d.Save().SetAlpha(layer.Opacity)
 					savedLayer = true
 				}
@@ -1658,7 +1784,7 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 					dstY:         dstY,
 					tw:           tw,
 					th:           th,
-					opacity:      1,
+					opacity:      tileOpacity,
 					tint:         tint,
 					tinted:       tinted,
 					flags:        flags,
@@ -1667,6 +1793,15 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 			}
 			img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSource(localID)
 			if !ok {
+				continue
+			}
+			if tileAlpha < 1 {
+				dstX := offX + float32(col)*m.TileWidth + ts.TileOffsetX + texOX
+				dstY := offY + float32(row+1)*m.TileHeight - th + ts.TileOffsetY + texOY
+				d.Save().SetAlpha(layer.Opacity * tileAlpha)
+				m.recordPlacedTile(tint, tinted, flags)
+				drawPlacedTile(d, img, tint, tinted, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
+				d.Restore()
 				continue
 			}
 			if layer.Opacity < 1 && !savedLayer {

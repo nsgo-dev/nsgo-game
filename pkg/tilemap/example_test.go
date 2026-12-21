@@ -195,3 +195,57 @@ func ExampleTilemap_TileCellPhysics() {
 	// Output:
 	// -40 {0 0}
 }
+
+// LoadLDtkWith reads an LDtk project with external .ldtkl levels, level backgrounds, layer parallax, entity IIDs/EntityRef links, and per-tile alpha.
+func ExampleLoadLDtkWith() {
+	const project = `{
+		"defaultGridSize": 16,
+		"externalLevels": true,
+		"worldLayout": "LinearHorizontal",
+		"defs": {
+			"tilesets": [{"uid": 1, "identifier": "T", "relPath": "tiles.png", "pxWid": 32, "pxHei": 16, "tileGridSize": 16, "__cWid": 2, "__cHei": 1}],
+			"layers": [{"uid": 10, "identifier": "Mist", "type": "Tiles", "gridSize": 16, "parallaxFactorX": 0.5, "parallaxFactorY": 0}]
+		},
+		"levels": [
+			{"identifier": "Stage_0", "iid": "lvl-0", "uid": 0, "pxWid": 32, "pxHei": 16, "externalRelPath": "Stage_0.ldtkl", "layerInstances": null},
+			{"identifier": "Stage_1", "iid": "lvl-1", "uid": 1, "pxWid": 48, "pxHei": 16, "externalRelPath": "Stage_1.ldtkl", "layerInstances": null}
+		]
+	}`
+	const stage0 = `{
+		"identifier": "Stage_0", "iid": "lvl-0", "uid": 0, "pxWid": 32, "pxHei": 16,
+		"bgRelPath": "sky.png", "bgColor": "#102030",
+		"__bgPos": {"topLeftPx": [0, 0], "scale": [1, 1], "cropRect": [0, 0, 32, 16]},
+		"layerInstances": [
+			{"__identifier": "Entities", "__type": "Entities", "__cWid": 2, "__cHei": 1, "__gridSize": 16, "visible": true, "entityInstances": [
+				{"__identifier": "Switch", "iid": "sw-1", "px": [0, 0], "width": 16, "height": 16, "fieldInstances": [
+					{"__identifier": "target", "__type": "EntityRef", "__value": {"entityIid": "door-1", "layerIid": "l1", "levelIid": "lvl-1", "worldIid": "w0"}}
+				]}
+			]},
+			{"__identifier": "Mist", "__type": "Tiles", "__cWid": 2, "__cHei": 1, "__gridSize": 16, "__tilesetDefUid": 1, "layerDefUid": 10, "visible": true, "gridTiles": [
+				{"px": [0, 0], "src": [0, 0], "f": 0, "t": 0, "a": 0.5}
+			]}
+		]
+	}`
+	opts := tilemap.LDtkOptions{
+		LoadExternalLevel: func(relPath string) ([]byte, error) {
+			if relPath == "Stage_0.ldtkl" {
+				return []byte(stage0), nil
+			}
+			return []byte(`{"identifier":"Stage_1","pxWid":48,"pxHei":16,"layerInstances":[]}`), nil
+		},
+	}
+	w, err := tilemap.LoadLDtkWorldWith([]byte(project), "", opts)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	m, err := w.LoadLevel("Stage_0")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	ref, _ := m.ObjectByIID("sw-1").Properties.EntityRef("target")
+	fmt.Println(w.Levels[1].Origin, len(m.ImageLayers), m.Layers[0].ParallaxX, m.Layers[0].TileAlphaAt(0, 0), ref.EntityIID)
+	// Output:
+	// {32 0} 1 0.5 0.5 door-1
+}

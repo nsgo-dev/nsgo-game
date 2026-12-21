@@ -733,21 +733,33 @@ func (m *Tilemap) drawLayerFilterZ(d *core.Drawing, layer *TileLayer, cam *Camer
 			return cmp.Compare(a.Z, b.Z)
 		})
 	}
+	hasAlphas := len(layer.TileAlphas) > 0
 	savedLayer := false
 	for i := range m.zDrawBuf {
 		t := &m.zDrawBuf[i]
 		if filterZ && t.Z != targetZ {
 			continue
 		}
-		if layer.Opacity < 1 && !savedLayer {
-			d.Save().SetAlpha(layer.Opacity)
-			savedLayer = true
-		}
 		if m.atlasBatching {
 			qt := *t
-			qt.opacity = 1
+			if !hasAlphas {
+				if layer.Opacity < 1 && !savedLayer {
+					d.Save().SetAlpha(layer.Opacity)
+					savedLayer = true
+				}
+				qt.opacity = 1
+			}
 			m.ysortDrawer.Push(d, &qt)
+		} else if hasAlphas && t.opacity < layer.Opacity {
+			d.Save().SetAlpha(t.opacity)
+			m.recordPlacedTile(t.tint, t.tinted, t.flags)
+			drawPlacedTile(d, t.imageSource(), t.tint, t.tinted, t.sx, t.sy, t.sw, t.sh, t.ox, t.oy, t.dstX, t.dstY, t.tw, t.th, t.flags)
+			d.Restore()
 		} else {
+			if layer.Opacity < 1 && !savedLayer {
+				d.Save().SetAlpha(layer.Opacity)
+				savedLayer = true
+			}
 			m.recordPlacedTile(t.tint, t.tinted, t.flags)
 			drawPlacedTile(d, t.imageSource(), t.tint, t.tinted, t.sx, t.sy, t.sw, t.sh, t.ox, t.oy, t.dstX, t.dstY, t.tw, t.th, t.flags)
 		}

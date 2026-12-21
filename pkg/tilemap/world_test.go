@@ -478,15 +478,96 @@ func TestLDtkMultiWorldAndLinearLayoutErrors(t *testing.T) {
 		t.Fatalf("Dungeon = %+v", dg)
 	}
 
-	linear := []byte(`{"defaultGridSize":16,"worldLayout":"LinearHorizontal","levels":[{"identifier":"A","worldX":-1,"worldY":-1,"pxWid":32,"pxHei":32}]}`)
-	_, err = tilemap.LoadLDtkWorld(linear, "", nil)
+	unsupported := []byte(`{"defaultGridSize":16,"worldLayout":"UnsupportedLayout","levels":[{"identifier":"A","worldX":-1,"worldY":-1,"pxWid":32,"pxHei":32}]}`)
+	_, err = tilemap.LoadLDtkWorld(unsupported, "", nil)
 	if err == nil {
-		t.Fatal("expected error for LinearHorizontal layout")
+		t.Fatal("expected error for unsupported worldLayout")
 	}
 	le, ok := loaderr.As(err)
 	if !ok || le.Field != "worldLayout" || le.Line == 0 || le.Fix == "" {
-		t.Fatalf("linear layout error = %v (loaderr=%+v), want loaderr on worldLayout", err, le)
+		t.Fatalf("unsupported layout error = %v (loaderr=%+v), want loaderr on worldLayout", err, le)
 	}
+}
+
+func TestLDtkLinearWorldLayouts(t *testing.T) {
+	makeLinear := func(layout string) []byte {
+		return []byte(`{
+			"defaultGridSize": 16,
+			"worldLayout": "` + layout + `",
+			"defs": {
+				"tilesets": [{"uid": 1, "identifier": "T", "relPath": "t.png", "pxWid": 32, "pxHei": 16, "tileGridSize": 16, "__cWid": 2, "__cHei": 1}]
+			},
+			"levels": [
+				{"identifier": "Stage_1", "iid": "s1", "uid": 1, "worldX": -1, "worldY": -1, "pxWid": 64, "pxHei": 48, "layerInstances": []},
+				{"identifier": "Stage_2", "iid": "s2", "uid": 2, "worldX": -1, "worldY": -1, "pxWid": 96, "pxHei": 64, "layerInstances": []},
+				{"identifier": "Stage_3", "iid": "s3", "uid": 3, "worldX": -1, "worldY": -1, "pxWid": 32, "pxHei": 32, "layerInstances": []}
+			]
+		}`)
+	}
+
+	t.Run("LinearHorizontal", func(t *testing.T) {
+		raw := makeLinear("LinearHorizontal")
+		w, err := tilemap.LoadLDtkWorld(raw, "", nil)
+		if err != nil {
+			t.Fatalf("LoadLDtkWorld(LinearHorizontal): %v", err)
+		}
+		if w.Layout != "LinearHorizontal" || len(w.Levels) != 3 {
+			t.Fatalf("world = (%q, %d levels)", w.Layout, len(w.Levels))
+		}
+		wantOrigins := []core.Point{{X: 0, Y: 0}, {X: 64, Y: 0}, {X: 160, Y: 0}}
+		wantSizes := []core.Size{{Width: 64, Height: 48}, {Width: 96, Height: 64}, {Width: 32, Height: 32}}
+		for i := range wantOrigins {
+			if w.Levels[i].Origin != wantOrigins[i] || w.Levels[i].Bounds != (core.Bounds{Origin: wantOrigins[i], Size: wantSizes[i]}) {
+				t.Fatalf("level[%d] = (origin:%+v bounds:%+v), want (%+v, %+v)", i, w.Levels[i].Origin, w.Levels[i].Bounds, wantOrigins[i], wantSizes[i])
+			}
+			m, err := w.Levels[i].Load()
+			if err != nil {
+				t.Fatalf("level[%d].Load(): %v", i, err)
+			}
+			if m.Origin != wantOrigins[i] {
+				t.Fatalf("loaded level[%d].Origin = %+v, want %+v", i, m.Origin, wantOrigins[i])
+			}
+		}
+		wantWorldBounds := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 192, Height: 64}}
+		if got := w.WorldBounds(); got != wantWorldBounds {
+			t.Fatalf("WorldBounds = %+v, want %+v", got, wantWorldBounds)
+		}
+		if lvl := w.LevelAt(core.Point{X: 100, Y: 10}); lvl == nil || lvl.ID != "Stage_2" {
+			t.Fatalf("LevelAt(100,10) = %+v, want Stage_2", lvl)
+		}
+	})
+
+	t.Run("LinearVertical", func(t *testing.T) {
+		raw := makeLinear("LinearVertical")
+		w, err := tilemap.LoadLDtkWorld(raw, "", nil)
+		if err != nil {
+			t.Fatalf("LoadLDtkWorld(LinearVertical): %v", err)
+		}
+		if w.Layout != "LinearVertical" || len(w.Levels) != 3 {
+			t.Fatalf("world = (%q, %d levels)", w.Layout, len(w.Levels))
+		}
+		wantOrigins := []core.Point{{X: 0, Y: 0}, {X: 0, Y: 48}, {X: 0, Y: 112}}
+		wantSizes := []core.Size{{Width: 64, Height: 48}, {Width: 96, Height: 64}, {Width: 32, Height: 32}}
+		for i := range wantOrigins {
+			if w.Levels[i].Origin != wantOrigins[i] || w.Levels[i].Bounds != (core.Bounds{Origin: wantOrigins[i], Size: wantSizes[i]}) {
+				t.Fatalf("level[%d] = (origin:%+v bounds:%+v), want (%+v, %+v)", i, w.Levels[i].Origin, w.Levels[i].Bounds, wantOrigins[i], wantSizes[i])
+			}
+			m, err := w.Levels[i].Load()
+			if err != nil {
+				t.Fatalf("level[%d].Load(): %v", i, err)
+			}
+			if m.Origin != wantOrigins[i] {
+				t.Fatalf("loaded level[%d].Origin = %+v, want %+v", i, m.Origin, wantOrigins[i])
+			}
+		}
+		wantWorldBounds := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 96, Height: 144}}
+		if got := w.WorldBounds(); got != wantWorldBounds {
+			t.Fatalf("WorldBounds = %+v, want %+v", got, wantWorldBounds)
+		}
+		if lvl := w.LevelAt(core.Point{X: 10, Y: 120}); lvl == nil || lvl.ID != "Stage_3" {
+			t.Fatalf("LevelAt(10,120) = %+v, want Stage_3", lvl)
+		}
+	})
 }
 
 func TestTiledWorldMapsAndPatterns(t *testing.T) {
