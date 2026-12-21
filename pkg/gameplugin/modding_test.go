@@ -380,6 +380,30 @@ func TestInstallModModuleBindsDeclaredModuleSpec(t *testing.T) {
 	}
 }
 
+// TestInstallModModuleRefusesBindingThatDisagreesWithSpec checks that a plugin ModModule binding a declared ModuleSpec must require the spec's capabilities and register its exports, so the published modkit matches what the Manager enforces.
+func TestInstallModModuleRefusesBindingThatDisagreesWithSpec(t *testing.T) {
+	cases := map[string]modding.ModModule{
+		"other capability": {Name: "game/inv", Capability: "inventory.write", Funcs: map[string]any{"count": func() int { return 1 }}},
+		"missing export":   {Name: "game/inv", Capability: "inventory.read", Funcs: map[string]any{"cnt": func() int { return 1 }}},
+	}
+	for name, binding := range cases {
+		t.Run(name, func(t *testing.T) {
+			surf := modding.DefaultSurface("Mismatch Test", "0.1.0")
+			surf.HostCapabilities = []modding.HostCapability{{Name: "inventory.read"}, {Name: "inventory.write"}}
+			surf.Modules = []modding.ModuleSpec{{Name: "game/inv", Capability: "inventory.read", Exports: []string{"count"}}}
+			h := &gameplugin.Host{ModSurface: &surf}
+			p := gameplugin.Plugin{Name: "binder", API: gameplugin.APIVersion, ModModules: []modding.ModModule{binding}}
+			err := gameplugin.Install(h, p)
+			if !errors.Is(err, gameplugin.ErrInvalidPlugin) || !errors.Is(err, modding.ErrInvalidSurface) {
+				t.Fatalf("Install(%s) = %v, want ErrInvalidPlugin wrapping ErrInvalidSurface", name, err)
+			}
+			if len(surf.HostModules) != 0 || h.Has("binder") {
+				t.Fatalf("Install(%s) mutated the host: HostModules = %+v", name, surf.HostModules)
+			}
+		})
+	}
+}
+
 func TestInstallModdingConflictsAreAtomic(t *testing.T) {
 	itemRT, err := datatable.RowTypeFor[struct {
 		ID string `yaml:"id"`
