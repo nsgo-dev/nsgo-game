@@ -1813,7 +1813,7 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 - **障碍物与双向耦合**：`Config.Obstacles` 接受静态固体障碍物（`ObstacleBox`、`ObstacleSphere`、`ObstacleCapsule`、`ObstacleFunc`、`NewObstacleMesh`），`Domain.SetDynamicObstacles` 支持每步更新运动固体（实现 `MovingObstacle` / `RigidObstacle` 并将 `v + omega x r` 传递到 MAC 固体面）。固体内部密度、温度、燃料与火焰恒为零，标量平流通过射线裁剪与固体角点掩码防止穿透墙体泄漏。`physics3d.FluidBodyCoupler`（`SyncSmoke` / `ApplySmokeForces` / `StepSmoke`，或 `scenemodel.SmokeDomain.CouplePhysics`）可将刚体栅格化为运动障碍物并施加气动阻力。
 - **燃烧**：`Config.ReactionSpeed` 大于零时，域会带有燃料与火焰网格（`Domain.Fuel`、`Domain.Flame`），由 `Source.Fuel` 注入燃料。燃料随烟雾平流，在温度不低于 `Ignition` 的单元中按每秒 `ReactionSpeed` 燃烧，每燃烧一单位燃料增加 `FlameSmoke` 密度与 `FlameHeat` 温度，热量驱动浮力并使燃烧前沿持续着火。火焰值是各单元在上一子步达到的最大燃烧量比例，因此只覆盖燃烧前沿，燃料耗尽后熄灭并留下烟雾。冷却到 `Ignition` 以下的燃料不再燃烧。`ReactionSpeed` 为零的域不分配这两个网格，步进结果与此前逐位一致。
 - **渲染**：在 `render3d.FogVolume` 上设置 `DensityVolume`（`*render3d.FogVolumeDensity`）后，`FogVolumePass` 会延迟编译 48 步固定步长（`FogVolumeDensitySteps`）的三线性 3D 纹理光线步进管线变体，采样 `gpu.Dim3D` 的 `FormatRGBA16Float` 纹理（`R` = 密度、`G` = 温度、`B` = CPU 预计算的 O(N) 因果平行光透射率自阴影、`A` = 1）。着色器复用解析通道的场景深度裁剪、Henyey-Greenstein 相函数与方向光阴影采样，并在温度高于 `ignition` 时按 2–8 个线光色标叠加火焰自发光。纯 Go 的 `FogVolume.EvaluateRay` 提供与 GPU 一致的参考实现。不含烟雾域的场景不分配任何 3D 纹理，也不编译光线步进管线变体；原有解析雾体积路径与 WGSL 保持不变。
-- **场景格式与时间轴跳转**：版本 4 场景可为任意 3D 对象附加 `smokeDomain`（尺寸由 `scaleX`/`scaleY`/`scaleZ` 决定），并通过 `sources` 引用场景中的其他对象，使过场动画的 `actor` 轨道可在步间移动发射源。`scenemodel.Build` 构建 `Built.SmokeDomains`；`SmokeDomain.SeekTime(t)` 与 `Built.SeekTime(t)` 按固定 `stepRate` 步进，并每 12 步保存检查点，因此回退跳转会恢复最近检查点（或第 0 步）并前推，产生与从零播放到 `t` 逐字节一致的网格。隐藏或禁用的域不参与步进。`scenemodel.Renderer` 仅在域自上一帧步进或主方向光方向变化时重新上传 3D 纹理；当场景含烟雾域而设备 `Device.SupportsTexture3D()` 为 false 时，`NewRenderer` 会直接返回清晰错误。`scenemodel.RenderImage` 支持 `RenderImageOptions.Time`，可在离线渲染前跳转模拟时间。
+- **场景格式与时间轴跳转**：版本 4 场景可为任意 3D 对象附加 `smokeDomain`（尺寸由 `scaleX`/`scaleY`/`scaleZ` 决定），并通过 `sources` 引用场景中的其他对象（与文档顺序无关），使过场动画的 `actor` 轨道可在步间移动发射源。`fire.reactionSpeed`、`flameSmoke`、`flameHeat` 配合源的 `fuel` 开启燃烧，`mode: replace` 的源把所在格保持在 `density` 与 `temperature`，`pressureIterations` 设置压力求解迭代次数。`scenemodel.Build` 构建 `Built.SmokeDomains`；`SmokeDomain.SeekTime(t)` 与 `Built.SeekTime(t)` 按固定 `stepRate` 步进，并每 12 步保存检查点，因此回退跳转会恢复最近检查点（或第 0 步）并前推，产生与从零播放到 `t` 逐字节一致的网格。隐藏或禁用的域不参与步进。`scenemodel.Renderer` 仅在域自上一帧步进或主方向光方向变化时重新上传 3D 纹理；当场景含烟雾域而设备 `Device.SupportsTexture3D()` 为 false 时，`NewRenderer` 会直接返回清晰错误。`scenemodel.RenderImage` 支持 `RenderImageOptions.Time`，可在离线渲染前跳转模拟时间。
 - **限制与 CPU 开销**：`resolution`（最长轴格数）取值 `[4, 128]`（默认 `32`），总格数 `NX * NY * NZ` 上限 `1,048,576`（`2^20`），`stepRate` 取值 `(0, 240]` Hz（默认 `24`），`substeps` 取值 `[1, 16]`（默认 `1`），`emissionRamp` 允许 `2..8` 个 CSS 颜色，单次跳转上限 `100,000` 步。在 `64^3`（262,144 格）域上，`BenchmarkDomainStep64` 实测单步耗时约 89.7 ms（Ryzen 9 3900X 12 核 24 线程）。
 
 ```yaml
@@ -1838,6 +1838,7 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
     vorticity: 0.3
     dissipation: 0.2
     cooling: 1.5
+    pressureIterations: 24  # 1..128
     density: 4
     color: '#9a9a9a'
     anisotropy: 0.0         # [-1, 1]
@@ -1847,6 +1848,7 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
     sources:
       - object: fire-source
         shape: sphere       # sphere | box
+        mode: add           # add（每秒注入 rate）| replace（保持 density）
         rate: 2
         temperature: 1
         velocity: [0, 0.5, 0]

@@ -2637,21 +2637,22 @@ func (m *sceneMerger) mergeSmokeDomain(st *sideTracker, ctx conflictCtx, prefix 
 		b = &SmokeDomainDoc{}
 	}
 	return &SmokeDomainDoc{
-		Resolution:   mergeScalar(m, st, ctx, prefix+".resolution", b.Resolution, ours.Resolution, theirs.Resolution),
-		StepRate:     mergeScalar(m, st, ctx, prefix+".stepRate", b.StepRate, ours.StepRate, theirs.StepRate),
-		Substeps:     mergeScalar(m, st, ctx, prefix+".substeps", b.Substeps, ours.Substeps, theirs.Substeps),
-		Seed:         mergeScalar(m, st, ctx, prefix+".seed", b.Seed, ours.Seed, theirs.Seed),
-		Boundary:     mergeScalar(m, st, ctx, prefix+".boundary", b.Boundary, ours.Boundary, theirs.Boundary),
-		Buoyancy:     mergeScalar(m, st, ctx, prefix+".buoyancy", b.Buoyancy, ours.Buoyancy, theirs.Buoyancy),
-		HeatBuoyancy: mergeScalar(m, st, ctx, prefix+".heatBuoyancy", b.HeatBuoyancy, ours.HeatBuoyancy, theirs.HeatBuoyancy),
-		Vorticity:    mergeScalar(m, st, ctx, prefix+".vorticity", b.Vorticity, ours.Vorticity, theirs.Vorticity),
-		Dissipation:  mergeScalar(m, st, ctx, prefix+".dissipation", b.Dissipation, ours.Dissipation, theirs.Dissipation),
-		Cooling:      mergeScalar(m, st, ctx, prefix+".cooling", b.Cooling, ours.Cooling, theirs.Cooling),
-		Density:      mergePtr(m, st, ctx, prefix+".density", b.Density, ours.Density, theirs.Density),
-		Color:        mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
-		Anisotropy:   mergeScalar(m, st, ctx, prefix+".anisotropy", b.Anisotropy, ours.Anisotropy, theirs.Anisotropy),
-		Fire:         m.mergeSmokeFire(st, ctx, prefix+".fire", b.Fire, ours.Fire, theirs.Fire),
-		Sources:      m.mergeSmokeSources(st, ctx, prefix+".sources", b.Sources, ours.Sources, theirs.Sources),
+		Resolution:         mergeScalar(m, st, ctx, prefix+".resolution", b.Resolution, ours.Resolution, theirs.Resolution),
+		StepRate:           mergeScalar(m, st, ctx, prefix+".stepRate", b.StepRate, ours.StepRate, theirs.StepRate),
+		Substeps:           mergeScalar(m, st, ctx, prefix+".substeps", b.Substeps, ours.Substeps, theirs.Substeps),
+		Seed:               mergeScalar(m, st, ctx, prefix+".seed", b.Seed, ours.Seed, theirs.Seed),
+		Boundary:           mergeScalar(m, st, ctx, prefix+".boundary", b.Boundary, ours.Boundary, theirs.Boundary),
+		Buoyancy:           mergeScalar(m, st, ctx, prefix+".buoyancy", b.Buoyancy, ours.Buoyancy, theirs.Buoyancy),
+		HeatBuoyancy:       mergeScalar(m, st, ctx, prefix+".heatBuoyancy", b.HeatBuoyancy, ours.HeatBuoyancy, theirs.HeatBuoyancy),
+		Vorticity:          mergeScalar(m, st, ctx, prefix+".vorticity", b.Vorticity, ours.Vorticity, theirs.Vorticity),
+		Dissipation:        mergeScalar(m, st, ctx, prefix+".dissipation", b.Dissipation, ours.Dissipation, theirs.Dissipation),
+		Cooling:            mergeScalar(m, st, ctx, prefix+".cooling", b.Cooling, ours.Cooling, theirs.Cooling),
+		PressureIterations: mergeScalar(m, st, ctx, prefix+".pressureIterations", b.PressureIterations, ours.PressureIterations, theirs.PressureIterations),
+		Density:            mergePtr(m, st, ctx, prefix+".density", b.Density, ours.Density, theirs.Density),
+		Color:              mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
+		Anisotropy:         mergeScalar(m, st, ctx, prefix+".anisotropy", b.Anisotropy, ours.Anisotropy, theirs.Anisotropy),
+		Fire:               m.mergeSmokeFire(st, ctx, prefix+".fire", b.Fire, ours.Fire, theirs.Fire),
+		Sources:            m.mergeSmokeSources(st, ctx, prefix+".sources", b.Sources, ours.Sources, theirs.Sources),
 	}
 }
 
@@ -2694,9 +2695,12 @@ func (m *sceneMerger) mergeSmokeFire(st *sideTracker, ctx conflictCtx, prefix st
 		b = &SmokeFireDoc{}
 	}
 	return &SmokeFireDoc{
-		Ignition:     mergeScalar(m, st, ctx, prefix+".ignition", b.Ignition, ours.Ignition, theirs.Ignition),
-		Intensity:    mergePtr(m, st, ctx, prefix+".intensity", b.Intensity, ours.Intensity, theirs.Intensity),
-		EmissionRamp: m.mergeStringSlice(st, ctx, prefix+".emissionRamp", b.EmissionRamp, ours.EmissionRamp, theirs.EmissionRamp),
+		Ignition:      mergeScalar(m, st, ctx, prefix+".ignition", b.Ignition, ours.Ignition, theirs.Ignition),
+		ReactionSpeed: mergeScalar(m, st, ctx, prefix+".reactionSpeed", b.ReactionSpeed, ours.ReactionSpeed, theirs.ReactionSpeed),
+		FlameSmoke:    mergeScalar(m, st, ctx, prefix+".flameSmoke", b.FlameSmoke, ours.FlameSmoke, theirs.FlameSmoke),
+		FlameHeat:     mergeScalar(m, st, ctx, prefix+".flameHeat", b.FlameHeat, ours.FlameHeat, theirs.FlameHeat),
+		Intensity:     mergePtr(m, st, ctx, prefix+".intensity", b.Intensity, ours.Intensity, theirs.Intensity),
+		EmissionRamp:  m.mergeStringSlice(st, ctx, prefix+".emissionRamp", b.EmissionRamp, ours.EmissionRamp, theirs.EmissionRamp),
 	}
 }
 
@@ -4406,6 +4410,9 @@ func smokeFireEqual(a, b *SmokeFireDoc) bool {
 		return a == b
 	}
 	return a.Ignition == b.Ignition &&
+		a.ReactionSpeed == b.ReactionSpeed &&
+		a.FlameSmoke == b.FlameSmoke &&
+		a.FlameHeat == b.FlameHeat &&
 		ptrEqual(a.Intensity, b.Intensity) &&
 		slices.Equal(a.EmissionRamp, b.EmissionRamp)
 }
@@ -4428,6 +4435,7 @@ func smokeDomainEqual(a, b *SmokeDomainDoc) bool {
 		a.Vorticity == b.Vorticity &&
 		a.Dissipation == b.Dissipation &&
 		a.Cooling == b.Cooling &&
+		a.PressureIterations == b.PressureIterations &&
 		ptrEqual(a.Density, b.Density) &&
 		a.Color == b.Color &&
 		a.Anisotropy == b.Anisotropy &&
