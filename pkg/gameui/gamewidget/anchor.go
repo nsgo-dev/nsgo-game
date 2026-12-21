@@ -49,8 +49,8 @@ func NewCameraViewportProjection(camX, camY, zoom, viewW, viewH float32, vp View
 		}
 		return WorldProjection{
 			WorldToScreen: func(worldX, worldY float32) (float32, float32) {
-				vx := (worldX-camX)*zoom + halfW
-				vy := (worldY-camY)*zoom + halfH
+				vx := float32((worldX-camX)*zoom) + halfW
+				vy := float32((worldY-camY)*zoom) + halfH
 				pt := vp.VirtualToWindow(core.Point{X: core.Points(vx), Y: core.Points(vy)})
 				return float32(pt.X), float32(pt.Y)
 			},
@@ -60,7 +60,7 @@ func NewCameraViewportProjection(camX, camY, zoom, viewW, viewH float32, vp View
 
 	return WorldProjection{
 		WorldToScreen: func(worldX, worldY float32) (float32, float32) {
-			return (worldX-camX)*zoom + halfW, (worldY-camY)*zoom + halfH
+			return float32((worldX-camX)*zoom) + halfW, float32((worldY-camY)*zoom) + halfH
 		},
 		ScreenBounds: core.Bounds{
 			Size: core.Size{Width: core.Points(viewW), Height: core.Points(viewH)},

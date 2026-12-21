@@ -215,7 +215,7 @@ func MenuSheet() MenuOptions {
 	return MenuOptions{
 		Mode:  MenuSheetPosition,
 		Modal: true,
-		Dim:   core.RGBA(0x000000, 0.4),
+		Dim:   rgbaColor(0x000000, 0.4),
 	}
 }
 
@@ -665,7 +665,7 @@ func (pm *popupMenu) drawPanel(d *core.Drawing, depth int, panel *menuPanel, th 
 	d.Save()
 	// Subtle elevation shadow behind the popup surface.
 	shadow := rectPath(x, y+3, w, h, radius)
-	d.SetFillColor(core.RGBA(0x000000, 0.35)).FillPath(shadow, core.NonZero)
+	d.SetFillColor(rgbaColor(0x000000, 0.35)).FillPath(shadow, core.NonZero)
 
 	shape := rectPath(x, y, w, h, radius)
 	bg := th.PanelBackground
@@ -697,7 +697,7 @@ func (pm *popupMenu) drawPanel(d *core.Drawing, depth int, panel *menuPanel, th 
 			d.SetFillColor(th.Active).FillPath(rectPath(bx, by, bw, bh, max(0, radius-2)), core.NonZero)
 		}
 		// Left chevron.
-		drawMenuChevron(d, bx+horizPad+2, by+bh/2, 5, false, th.MutedText)
+		drawMenuChevron(d, bx+horizPad+2, by+float32(bh/2), 5, false, th.MutedText)
 		backTitle := panel.title
 		if backTitle == "" {
 			backTitle = "Back"
@@ -705,7 +705,7 @@ func (pm *popupMenu) drawPanel(d *core.Drawing, depth int, panel *menuPanel, th 
 		drawText(d, nil, th, TextDrawParams{
 			Text:     backTitle,
 			X:        bx + horizPad + 16,
-			Y:        by + bh/2,
+			Y:        by + float32(bh/2),
 			Font:     font,
 			Color:    th.MutedText,
 			Effects:  th.TextEffects,
@@ -741,7 +741,7 @@ func (pm *popupMenu) drawPanel(d *core.Drawing, depth int, panel *menuPanel, th 
 		}
 
 		if it.Separator {
-			sy := ry + rh/2
+			sy := ry + float32(rh/2)
 			d.SetStrokeColor(th.PanelBorder).SetLineWidth(1).StrokePath(
 				new(core.Path).MoveTo(rx+6, sy).LineTo(rx+rw-6, sy),
 			)
@@ -772,7 +772,7 @@ func (pm *popupMenu) drawPanel(d *core.Drawing, depth int, panel *menuPanel, th 
 		}
 
 		cx := rx + horizPad
-		cy := ry + rh/2
+		cy := ry + float32(rh/2)
 
 		if panel.hasCheck {
 			drawMenuItemCheck(d, cx, cy, checkSize, it.Check, it.Checked, it.Disabled, th)
@@ -785,7 +785,7 @@ func (pm *popupMenu) drawPanel(d *core.Drawing, depth int, panel *menuPanel, th 
 				if it.Disabled {
 					d.SetAlpha(0.45)
 				}
-				iy := cy - iconSize/2
+				iy := cy - float32(iconSize/2)
 				if it.IconSrc.Size.Width > 0 && it.IconSrc.Size.Height > 0 {
 					d.DrawImageFrom(
 						it.Icon,
@@ -846,7 +846,7 @@ func drawMenuItemCheck(d *core.Drawing, x, cy, size float32, kind MenuCheck, che
 
 	switch kind {
 	case CheckBox:
-		by := cy - size/2
+		by := cy - float32(size/2)
 		box := rectPath(x, by, size, size, min(3, size/4))
 		fill := track
 		stroke := border
@@ -858,9 +858,9 @@ func drawMenuItemCheck(d *core.Drawing, x, cy, size float32, kind MenuCheck, che
 		d.SetStrokeColor(stroke).SetLineWidth(1.5).StrokePath(box)
 		if checked {
 			check := new(core.Path).
-				MoveTo(x+size*0.22, by+size*0.52).
-				LineTo(x+size*0.44, by+size*0.74).
-				LineTo(x+size*0.80, by+size*0.28)
+				MoveTo(x+float32(size*0.22), by+float32(size*0.52)).
+				LineTo(x+float32(size*0.44), by+float32(size*0.74)).
+				LineTo(x+float32(size*0.80), by+float32(size*0.28))
 			d.SetStrokeColor(mark).
 				SetLineWidth(max(1.8, size*0.13)).
 				SetLineCap(core.CapRound).
@@ -868,7 +868,7 @@ func drawMenuItemCheck(d *core.Drawing, x, cy, size float32, kind MenuCheck, che
 				StrokePath(check)
 		}
 	case CheckRadio:
-		r := size / 2
+		r := float32(size / 2)
 		cx := x + r
 		ring := new(core.Path).Arc(cx, cy, r-0.75, 0, 2*math.Pi, false)
 		d.SetFillColor(track).FillPath(ring, core.NonZero)
@@ -883,11 +883,11 @@ func drawMenuItemCheck(d *core.Drawing, x, cy, size float32, kind MenuCheck, che
 		}
 	default:
 		if checked {
-			by := cy - size/2
+			by := cy - float32(size/2)
 			check := new(core.Path).
-				MoveTo(x+size*0.18, by+size*0.52).
-				LineTo(x+size*0.42, by+size*0.76).
-				LineTo(x+size*0.84, by+size*0.26)
+				MoveTo(x+float32(size*0.18), by+float32(size*0.52)).
+				LineTo(x+float32(size*0.42), by+float32(size*0.76)).
+				LineTo(x+float32(size*0.84), by+float32(size*0.26))
 			d.SetStrokeColor(accent).
 				SetLineWidth(max(2.0, size*0.14)).
 				SetLineCap(core.CapRound).
@@ -900,13 +900,13 @@ func drawMenuItemCheck(d *core.Drawing, x, cy, size float32, kind MenuCheck, che
 func drawMenuChevron(d *core.Drawing, cx, cy, half float32, pointRight bool, col core.Color) {
 	p := new(core.Path)
 	if pointRight {
-		p.MoveTo(cx-half*0.5, cy-half).
-			LineTo(cx+half*0.5, cy).
-			LineTo(cx-half*0.5, cy+half)
+		p.MoveTo(cx-float32(half*0.5), cy-half).
+			LineTo(cx+float32(half*0.5), cy).
+			LineTo(cx-float32(half*0.5), cy+half)
 	} else {
-		p.MoveTo(cx+half*0.5, cy-half).
-			LineTo(cx-half*0.5, cy).
-			LineTo(cx+half*0.5, cy+half)
+		p.MoveTo(cx+float32(half*0.5), cy-half).
+			LineTo(cx-float32(half*0.5), cy).
+			LineTo(cx+float32(half*0.5), cy+half)
 	}
 	d.SetStrokeColor(col).
 		SetLineWidth(1.8).

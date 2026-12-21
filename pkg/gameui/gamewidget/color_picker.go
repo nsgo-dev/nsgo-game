@@ -352,7 +352,7 @@ func colorToHSV(c core.Color) (h, s, v, a float32) {
 		default:
 			hf = (r-g)/delta + 4
 		}
-		hf *= 60
+		hf = float64(hf * 60)
 		if hf < 0 {
 			hf += 360
 		}
@@ -370,7 +370,7 @@ func hsvToColor(h, s, v, a float32) core.Color {
 	vf := float64(clampf(v, 0, 1))
 	af := float64(clampf(a, 0, 1))
 
-	c := vf * sf
+	c := float64(vf * sf)
 	x := c * (1 - math.Abs(math.Mod(hf/60.0, 2)-1))
 	m := vf - c
 	var r1, g1, b1 float64
@@ -532,10 +532,10 @@ func (cp *ColorPicker) adjustActive(dx, dy float32, fine bool) bool {
 	}
 	switch cp.activePart {
 	case ColorPartSV:
-		return cp.SetHSV(cp.hue, cp.sat+dx*step, cp.val-dy*step, cp.alpha) || (dx != 0 || dy != 0)
+		return cp.SetHSV(cp.hue, cp.sat+float32(dx*step), cp.val-float32(dy*step), cp.alpha) || (dx != 0 || dy != 0)
 	case ColorPartHue:
 		if dx != 0 {
-			return cp.SetHSV(cp.hue+dx*hueStep, cp.sat, cp.val, cp.alpha) || true
+			return cp.SetHSV(cp.hue+float32(dx*hueStep), cp.sat, cp.val, cp.alpha) || true
 		}
 		if dy < 0 {
 			cp.SetActivePart(ColorPartSV)
@@ -562,7 +562,7 @@ func (cp *ColorPicker) adjustActive(dx, dy float32, fine bool) bool {
 			return false
 		}
 		if dx != 0 {
-			return cp.SetHSV(cp.hue, cp.sat, cp.val, cp.alpha+dx*step) || true
+			return cp.SetHSV(cp.hue, cp.sat, cp.val, cp.alpha+float32(dx*step)) || true
 		}
 		if dy < 0 {
 			cp.SetActivePart(ColorPartHue)
@@ -624,7 +624,7 @@ func (cp *ColorPicker) adjustActive(dx, dy float32, fine bool) bool {
 		return false
 	default:
 		cp.SetActivePart(ColorPartSV)
-		return cp.SetHSV(cp.hue, cp.sat+dx*step, cp.val-dy*step, cp.alpha)
+		return cp.SetHSV(cp.hue, cp.sat+float32(dx*step), cp.val-float32(dy*step), cp.alpha)
 	}
 }
 
@@ -832,9 +832,9 @@ func (cp *ColorPicker) layout(bounds core.Bounds, theme *Theme) {
 	if presetH > 0 {
 		n := len(cp.Presets)
 		pGap := float32(4)
-		sw := min(presetH, max(8, (iw-pGap*float32(max(0, n-1)))/float32(n)))
+		sw := min(presetH, max(8, (iw-float32(pGap*float32(max(0, n-1))))/float32(n)))
 		for i := range n {
-			px := ix + float32(i)*(sw+pGap)
+			px := ix + float32(float32(i)*(sw+pGap))
 			if px+sw > ix+iw+0.5 {
 				break
 			}
@@ -857,11 +857,11 @@ func drawCheckerboard(d *core.Drawing, b core.Bounds, cell float32) {
 	d.SetFillColor(light).FillRect(x0, y0, w, h)
 	d.SetFillColor(dark)
 	for row := 0; float32(row)*cell < h; row++ {
-		cy := y0 + float32(row)*cell
+		cy := y0 + float32(float32(row)*cell)
 		ch := min(cell, y0+h-cy)
 		for col := 0; float32(col)*cell < w; col++ {
 			if (row+col)%2 == 1 {
-				cx := x0 + float32(col)*cell
+				cx := x0 + float32(float32(col)*cell)
 				cw := min(cell, x0+w-cx)
 				d.FillRect(cx, cy, cw, ch)
 			}
@@ -923,7 +923,7 @@ func (cp *ColorPicker) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			vv := 1 - (float32(iy)+0.5)/steps
 			for ix := range steps {
 				ss := (float32(ix) + 0.5) / steps
-				d.SetFillColor(hsvToColor(cp.hue, ss, vv, 1)).FillRect(svX+float32(ix)*cw, svY+float32(iy)*ch, cw+0.5, ch+0.5)
+				d.SetFillColor(hsvToColor(cp.hue, ss, vv, 1)).FillRect(svX+float32(float32(ix)*cw), svY+float32(float32(iy)*ch), cw+0.5, ch+0.5)
 			}
 		}
 		svBorder := theme.Border
@@ -931,8 +931,8 @@ func (cp *ColorPicker) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			svBorder = theme.FocusedBorder
 		}
 		d.SetStrokeColor(svBorder).SetLineWidth(1).StrokePath(rectPath(svX, svY, svW, svH, 0))
-		kx := svX + cp.sat*svW
-		ky := svY + (1-cp.val)*svH
+		kx := svX + float32(cp.sat*svW)
+		ky := svY + float32((1-cp.val)*svH)
 		ring := new(core.Path).Arc(kx, ky, 5, 0, 2*math.Pi, false)
 		d.SetStrokeColor(core.RGB(0x000000)).SetLineWidth(2.5).StrokePath(ring)
 		d.SetStrokeColor(core.RGB(0xffffff)).SetLineWidth(1.5).StrokePath(ring)
@@ -946,14 +946,14 @@ func (cp *ColorPicker) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		sw := hw / hSteps
 		for i := range hSteps {
 			hue := (float32(i) + 0.5) / hSteps * 360
-			d.SetFillColor(hsvToColor(hue, 1, 1, 1)).FillRect(hx+float32(i)*sw, hy, sw+0.5, hh)
+			d.SetFillColor(hsvToColor(hue, 1, 1, 1)).FillRect(hx+float32(float32(i)*sw), hy, sw+0.5, hh)
 		}
 		hBorder := theme.Border
 		if state.Focused && cp.activePart == ColorPartHue {
 			hBorder = theme.FocusedBorder
 		}
 		d.SetStrokeColor(hBorder).SetLineWidth(1).StrokePath(rectPath(hx, hy, hw, hh, 0))
-		thumbX := hx + clampf(cp.hue/360, 0, 1)*hw
+		thumbX := hx + float32(clampf(cp.hue/360, 0, 1)*hw)
 		d.SetFillColor(core.RGB(0xffffff)).FillRect(thumbX-2, hy-1, 4, hh+2)
 		d.SetStrokeColor(core.RGB(0x000000)).SetLineWidth(1).StrokePath(rectPath(thumbX-2, hy-1, 4, hh+2, 0))
 	}
@@ -964,17 +964,17 @@ func (cp *ColorPicker) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		aw, ah := float32(cp.alphaRect.Size.Width), float32(cp.alphaRect.Size.Height)
 		drawCheckerboard(d, cp.alphaRect, 4)
 		const aSteps = 16
-		sw := aw / aSteps
+		sw := float32(aw / aSteps)
 		for i := range aSteps {
 			aa := (float32(i) + 0.5) / aSteps
-			d.SetFillColor(hsvToColor(cp.hue, cp.sat, cp.val, aa)).FillRect(ax+float32(i)*sw, ay, sw+0.5, ah)
+			d.SetFillColor(hsvToColor(cp.hue, cp.sat, cp.val, aa)).FillRect(ax+float32(float32(i)*sw), ay, sw+0.5, ah)
 		}
 		aBorder := theme.Border
 		if state.Focused && cp.activePart == ColorPartAlpha {
 			aBorder = theme.FocusedBorder
 		}
 		d.SetStrokeColor(aBorder).SetLineWidth(1).StrokePath(rectPath(ax, ay, aw, ah, 0))
-		thumbX := ax + clampf(cp.alpha, 0, 1)*aw
+		thumbX := ax + float32(clampf(cp.alpha, 0, 1)*aw)
 		d.SetFillColor(core.RGB(0xffffff)).FillRect(thumbX-2, ay-1, 4, ah+2)
 		d.SetStrokeColor(core.RGB(0x000000)).SetLineWidth(1).StrokePath(rectPath(thumbX-2, ay-1, 4, ah+2, 0))
 	}
@@ -1017,7 +1017,7 @@ func (cp *ColorPicker) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		drawText(d, cp.TextDrawer, theme, TextDrawParams{
 			Text:     txt,
 			X:        hx + 6,
-			Y:        hy + hh/2,
+			Y:        hy + float32(hh/2),
 			Font:     font,
 			Color:    tc,
 			Effects:  resolveTextEffects(cp.Effects, theme.TextEffects),
@@ -1324,7 +1324,7 @@ func (cb *ColorButton) layout(bounds core.Bounds, theme *Theme) {
 	}
 	sw := min(innerH, max(12, innerW*0.3))
 	cb.swatchBounds = core.Bounds{
-		Origin: core.Point{X: core.Points(bx + padL), Y: core.Points(by + (bh-sw)/2)},
+		Origin: core.Point{X: core.Points(bx + padL), Y: core.Points(by + float32((bh-sw)/2))},
 		Size:   core.Size{Width: core.Points(sw), Height: core.Points(sw)},
 	}
 }
@@ -1405,7 +1405,7 @@ func (cb *ColorButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		drawText(d, cb.TextDrawer, theme, TextDrawParams{
 			Text:     label,
 			X:        tx,
-			Y:        y + h/2 + float32(style.offset.Y),
+			Y:        y + float32(h/2) + float32(style.offset.Y),
 			Font:     font,
 			Color:    tc,
 			Effects:  resolveTextEffects(cb.Effects, theme.TextEffects),

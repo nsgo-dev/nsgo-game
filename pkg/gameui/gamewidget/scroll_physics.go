@@ -41,7 +41,7 @@ func (a *scrollAxisPhysics) applyDragDelta(delta, dt, maxScroll float32, loop, i
 		if a.velocity == 0 {
 			a.velocity = instVel
 		} else {
-			a.velocity = clampf(a.velocity*0.35+instVel*0.65, -scrollMaxVelocity, scrollMaxVelocity)
+			a.velocity = clampf(float32(a.velocity*0.35)+float32(instVel*0.65), -scrollMaxVelocity, scrollMaxVelocity)
 		}
 	} else {
 		a.velocity = 0
@@ -57,13 +57,13 @@ func (a *scrollAxisPhysics) applyDragDelta(delta, dt, maxScroll float32, loop, i
 		if a.offset > 0 {
 			next = next * scrollBounceResistance
 		} else {
-			next = a.offset + delta*scrollBounceResistance
+			next = a.offset + float32(delta*scrollBounceResistance)
 		}
 	case delta > 0 && next > maxScroll:
 		if a.offset < maxScroll {
-			next = maxScroll + (next-maxScroll)*scrollBounceResistance
+			next = maxScroll + float32((next-maxScroll)*scrollBounceResistance)
 		} else {
-			next = a.offset + delta*scrollBounceResistance
+			next = a.offset + float32(delta*scrollBounceResistance)
 		}
 	}
 	a.offset = clampf(next, -scrollMaxOvershoot, maxScroll+scrollMaxOvershoot)
@@ -87,7 +87,7 @@ func (a *scrollAxisPhysics) step(dtSec, maxScroll float32, loop bool, wrapFn fun
 		rem -= step
 
 		if loop {
-			a.offset += a.velocity * step
+			a.offset += float32(a.velocity * step)
 			a.velocity *= float32(math.Exp(float64(-scrollFriction * step)))
 			if wrapFn != nil {
 				wrapFn()
@@ -109,9 +109,9 @@ func (a *scrollAxisPhysics) step(dtSec, maxScroll float32, loop bool, wrapFn fun
 		}
 
 		if over != 0 {
-			accel := -scrollBounceStiffness*over - scrollBounceDamping*a.velocity
-			a.velocity += accel * step
-			nextOffset := a.offset + a.velocity*step
+			accel := -float32(scrollBounceStiffness*over) - float32(scrollBounceDamping*a.velocity)
+			a.velocity += float32(accel * step)
+			nextOffset := a.offset + float32(a.velocity*step)
 			nextOffset = clampf(nextOffset, -scrollMaxOvershoot, maxScroll+scrollMaxOvershoot)
 			// Snap cleanly when returning across the boundary to prevent rebounding into the interior.
 			if (over < 0 && nextOffset >= target) || (over > 0 && nextOffset <= target) {
@@ -127,7 +127,7 @@ func (a *scrollAxisPhysics) step(dtSec, maxScroll float32, loop bool, wrapFn fun
 				break
 			}
 		} else {
-			a.offset += a.velocity * step
+			a.offset += float32(a.velocity * step)
 			a.velocity *= float32(math.Exp(float64(-scrollFriction * step)))
 			if math.Abs(float64(a.velocity)) < float64(scrollMinVelocity) {
 				a.velocity = 0

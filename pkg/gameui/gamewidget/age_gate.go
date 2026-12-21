@@ -485,7 +485,7 @@ func (s *AgeGateScreen) overlay() core.Node {
 		TestID: "age-gate-screen",
 		Style: core.Style{
 			Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
-			Background: core.RGBA(0x0b1220, 0.92), Padding: core.All(24),
+			Background: rgbaColor(0x0b1220, 0.92), Padding: core.All(24),
 			JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter,
 		},
 		Children: []core.Node{

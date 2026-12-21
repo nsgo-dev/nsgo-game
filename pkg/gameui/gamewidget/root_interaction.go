@@ -40,10 +40,10 @@ func (a *dragReturnAnim) position() core.Point {
 	}
 	t := clampf(float32(a.elapsed)/float32(a.duration), 0, 1)
 	// Smooth ease-out quadratic interpolation back to the source widget.
-	eased := 1 - (1-t)*(1-t)
+	eased := 1 - float32((1-t)*(1-t))
 	return core.Point{
-		X: core.Points(float32(a.from.X) + (float32(a.to.X)-float32(a.from.X))*eased),
-		Y: core.Points(float32(a.from.Y) + (float32(a.to.Y)-float32(a.from.Y))*eased),
+		X: core.Points(float32(a.from.X) + float32((float32(a.to.X)-float32(a.from.X))*eased)),
+		Y: core.Points(float32(a.from.Y) + float32((float32(a.to.Y)-float32(a.from.Y))*eased)),
 	}
 }
 
@@ -425,8 +425,8 @@ func (r *Root) widgetCenterWindow(w Widget) core.Point {
 	}
 	wb := r.widgetWindowBounds(w.Bounds())
 	return core.Point{
-		X: wb.Origin.X + wb.Size.Width/2,
-		Y: wb.Origin.Y + wb.Size.Height/2,
+		X: wb.Origin.X + core.Points(float32(wb.Size.Width)/2),
+		Y: wb.Origin.Y + core.Points(float32(wb.Size.Height)/2),
 	}
 }
 
@@ -667,8 +667,8 @@ func (r *Root) layoutDragPreview(d *core.Drawing) {
 	}
 	b := core.Bounds{
 		Origin: core.Point{
-			X: core.Points(float32(pos.X) - w/2),
-			Y: core.Points(float32(pos.Y) - h/2),
+			X: core.Points(float32(pos.X) - float32(w/2)),
+			Y: core.Points(float32(pos.Y) - float32(h/2)),
 		},
 		Size: core.Size{Width: core.Points(w), Height: core.Points(h)},
 	}

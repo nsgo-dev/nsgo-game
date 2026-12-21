@@ -377,7 +377,7 @@ var uiMaterialPresetDefs = map[UIMaterialPreset]presetDef{
 		source: neonGlowBorderKageSource,
 		uniforms: []presetUniformSpec{
 			{yamlName: "time", kageName: "Time", kind: presetUniformFloat, defVal: 0.0},
-			{yamlName: "baseColor", kageName: "BaseColor", kind: presetUniformColor, defVal: core.RGBA(0x0f172a, 0.92)},
+			{yamlName: "baseColor", kageName: "BaseColor", kind: presetUniformColor, defVal: rgbaColor(0x0f172a, 0.92)},
 			{yamlName: "glowColor", kageName: "GlowColor", kind: presetUniformColor, defVal: core.RGB(0x38bdf8)},
 			{yamlName: "secondaryColor", kageName: "SecondaryColor", kind: presetUniformColor, defVal: core.RGB(0xa855f7)},
 			{yamlName: "borderWidth", kageName: "BorderWidth", kind: presetUniformFloat, hasMin: true, minVal: 0, defVal: 2.0},
@@ -418,7 +418,7 @@ var uiMaterialPresetDefs = map[UIMaterialPreset]presetDef{
 			{yamlName: "startAngle", kageName: "StartAngle", kind: presetUniformFloat, defVal: -math.Pi / 2},
 			{yamlName: "clockwise", kageName: "Clockwise", kind: presetUniformBool, defVal: true},
 			{yamlName: "baseColor", kageName: "BaseColor", kind: presetUniformColor, defVal: core.RGB(0x1e293b)},
-			{yamlName: "cooldownColor", kageName: "CooldownColor", kind: presetUniformColor, defVal: core.RGBA(0x020617, 0.72)},
+			{yamlName: "cooldownColor", kageName: "CooldownColor", kind: presetUniformColor, defVal: rgbaColor(0x020617, 0.72)},
 			{yamlName: "glowColor", kageName: "GlowColor", kind: presetUniformColor, defVal: core.RGB(0x38bdf8)},
 			{yamlName: "edgeWidth", kageName: "EdgeWidth", kind: presetUniformFloat, hasMin: true, minVal: 0, hasMax: true, maxVal: 0.5, defVal: 0.06},
 			{yamlName: "intensity", kageName: "Intensity", kind: presetUniformFloat, hasMin: true, minVal: 0, defVal: 1.1},

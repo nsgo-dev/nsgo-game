@@ -263,7 +263,7 @@ func (s *SpinBox) StepBy(steps float64) bool {
 	}
 	minV, maxV := s.boundsRange()
 	cur := s.clampedValue()
-	delta := steps * s.effectiveStep()
+	delta := float64(steps * s.effectiveStep())
 	next := s.roundForStep(cur + delta)
 	const eps = 1e-9
 	if s.Wrap && maxV > minV {
@@ -582,8 +582,8 @@ func (s *SpinBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		}
 		drawText(d, s.TextDrawer, theme, TextDrawParams{
 			Text:     sym,
-			X:        bx + bw/2,
-			Y:        by + bh/2,
+			X:        bx + float32(bw/2),
+			Y:        by + float32(bh/2),
 			Font:     font,
 			Color:    textColor,
 			Effects:  resolveTextEffects(s.Effects, theme.TextEffects),
@@ -606,8 +606,8 @@ func (s *SpinBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		}
 		drawText(d, s.TextDrawer, theme, TextDrawParams{
 			Text:     disp,
-			X:        fx + fw/2 + float32(style.offset.X),
-			Y:        fy + fh/2 + float32(style.offset.Y),
+			X:        fx + float32(fw/2) + float32(style.offset.X),
+			Y:        fy + float32(fh/2) + float32(style.offset.Y),
 			Font:     font,
 			Color:    textColor,
 			Effects:  resolveTextEffects(s.Effects, theme.TextEffects),

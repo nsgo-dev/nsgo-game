@@ -312,14 +312,14 @@ func (f *Flow) layout(bounds core.Bounds, theme *Theme) {
 		if leftover > 0 {
 			switch f.Justify {
 			case JustifyCenter:
-				cursor += leftover / 2
+				cursor += float32(leftover / 2)
 			case JustifyEnd:
 				cursor += leftover
 			case JustifySpaceBetween:
 				if count > 1 {
 					gap = mainGap + leftover/float32(count-1)
 				} else {
-					cursor += leftover / 2
+					cursor += float32(leftover / 2)
 				}
 			}
 		}
@@ -346,7 +346,7 @@ func (f *Flow) layout(bounds core.Bounds, theme *Theme) {
 				crossSize = min(it.crossSize, ln.maxCross)
 				switch a {
 				case AlignCenter:
-					crossPos = crossCursor + (ln.maxCross-crossSize)/2
+					crossPos = crossCursor + float32((ln.maxCross-crossSize)/2)
 				case AlignEnd:
 					crossPos = crossCursor + ln.maxCross - crossSize
 				default:

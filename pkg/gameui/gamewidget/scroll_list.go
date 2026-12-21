@@ -307,7 +307,7 @@ func (s *ScrollList) itemSize() (itemW, itemH float32) {
 		if isPositiveFinite32(s.ItemHeight) {
 			itemH = s.ItemHeight
 		} else {
-			avail := max(0, float32(s.viewport.Size.Height)-spacing*float32(cols-1))
+			avail := max(0, float32(s.viewport.Size.Height)-float32(spacing*float32(cols-1)))
 			itemH = avail / float32(cols)
 		}
 		return itemW, itemH
@@ -320,7 +320,7 @@ func (s *ScrollList) itemSize() (itemW, itemH float32) {
 	if isPositiveFinite32(s.ItemWidth) {
 		itemW = s.ItemWidth
 	} else {
-		avail := max(0, float32(s.viewport.Size.Width)-spacing*float32(cols-1))
+		avail := max(0, float32(s.viewport.Size.Width)-float32(spacing*float32(cols-1)))
 		itemW = avail / float32(cols)
 	}
 	return itemW, itemH
@@ -365,7 +365,7 @@ func (s *ScrollList) MaxScroll() float32 {
 	}
 	itemMain, _ := s.mainMetrics()
 	spacing := s.effectiveSpacing()
-	contentMain := float64(lines)*float64(itemMain) + float64(max(0, lines-1))*float64(spacing)
+	contentMain := float64(float64(lines)*float64(itemMain)) + float64(float64(max(0, lines-1))*float64(spacing))
 	maxS := contentMain - float64(s.viewportMain())
 	if maxS <= 0 || math.IsNaN(maxS) {
 		return 0
@@ -449,7 +449,7 @@ func (s *ScrollList) applyScrollTo(index int, align ScrollAlign) {
 	itemMain, stride := s.mainMetrics()
 	viewMain := s.viewportMain()
 	line := index / cols
-	itemStart := float32(line) * stride
+	itemStart := float32(float32(line) * stride)
 	itemEnd := itemStart + itemMain
 
 	if s.Loop {
@@ -464,18 +464,18 @@ func (s *ScrollList) applyScrollTo(index int, align ScrollAlign) {
 		case ScrollStart:
 			target = itemStart
 		case ScrollCenter:
-			target = itemStart + (itemMain-viewMain)/2
+			target = itemStart + float32((itemMain-viewMain)/2)
 		case ScrollEnd:
 			target = itemEnd - viewMain
 		default: // ScrollNearest
 			// Pick the virtual copy of line closest to the current viewport center.
-			viewCenter := float64(s.scrollOffset) + float64(viewMain)/2
-			itemCenter := float64(itemStart) + float64(itemMain)/2
+			viewCenter := float64(s.scrollOffset) + float64(float64(viewMain)/2)
+			itemCenter := float64(itemStart) + float64(float64(itemMain)/2)
 			k64 := math.Round((viewCenter - itemCenter) / float64(span))
 			if math.IsNaN(k64) || math.IsInf(k64, 0) || math.Abs(k64) > 1e6 {
 				target = itemStart
 			} else {
-				vLine := float64(line) + k64*float64(loopLines)
+				vLine := float64(line) + float64(k64*float64(loopLines))
 				vStart := float32(vLine * float64(stride))
 				vEnd := vStart + itemMain
 				switch {
@@ -498,7 +498,7 @@ func (s *ScrollList) applyScrollTo(index int, align ScrollAlign) {
 	case ScrollStart:
 		target = itemStart
 	case ScrollCenter:
-		target = itemStart + (itemMain-viewMain)/2
+		target = itemStart + float32((itemMain-viewMain)/2)
 	case ScrollEnd:
 		target = itemEnd - viewMain
 	default: // ScrollNearest
@@ -915,8 +915,8 @@ func (s *ScrollList) measure(_ *Theme) core.Size {
 		if !isPositiveFinite32(itemH) {
 			itemH = 64
 		}
-		prefW = max(itemW*3+spacing*2, 240) + padX
-		prefH = float32(cols)*itemH + float32(max(0, cols-1))*spacing + padY
+		prefW = max(float32(itemW*3)+float32(spacing*2), 240) + padX
+		prefH = float32(float32(cols)*itemH) + float32(float32(max(0, cols-1))*spacing) + padY
 	} else {
 		itemH := s.ItemHeight
 		if !isPositiveFinite32(itemH) {
@@ -926,8 +926,8 @@ func (s *ScrollList) measure(_ *Theme) core.Size {
 		if !isPositiveFinite32(itemW) {
 			itemW = 200
 		}
-		prefW = float32(cols)*itemW + float32(max(0, cols-1))*spacing + padX
-		prefH = max(itemH*4+spacing*3, 160) + padY
+		prefW = float32(float32(cols)*itemW) + float32(float32(max(0, cols-1))*spacing) + padX
+		prefH = max(float32(itemH*4)+float32(spacing*3), 160) + padY
 	}
 	return applySizeConstraints(prefW, prefH, s.spec())
 }
@@ -1169,11 +1169,11 @@ func (s *ScrollList) syncSlots() {
 
 		var x, y float32
 		if s.Direction == Horizontal {
-			x = vx + float32(line)*stride - s.scrollOffset
-			y = vy + float32(lane)*(itemH+spacing)
+			x = vx + float32(float32(line)*stride) - s.scrollOffset
+			y = vy + float32(float32(lane)*(itemH+spacing))
 		} else {
-			x = vx + float32(lane)*(itemW+spacing)
-			y = vy + float32(line)*stride - s.scrollOffset
+			x = vx + float32(float32(lane)*(itemW+spacing))
+			y = vy + float32(float32(line)*stride) - s.scrollOffset
 		}
 		cb := core.Bounds{
 			Origin: core.Point{X: core.Points(x), Y: core.Points(y)},

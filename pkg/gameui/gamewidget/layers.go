@@ -1763,7 +1763,7 @@ func (l *Layers) OnKeyDown(ev core.KeyEvent) bool {
 		if active.root != nil {
 			if focused := active.root.Focused(); focused != nil {
 				wb := active.root.widgetWindowBounds(focused.Bounds())
-				center := core.Point{X: wb.Origin.X + wb.Size.Width/2, Y: wb.Origin.Y + wb.Size.Height/2}
+				center := core.Point{X: wb.Origin.X + core.Points(float32(wb.Size.Width)/2), Y: wb.Origin.Y + core.Points(float32(wb.Size.Height)/2)}
 				if l.OnContextMenu(center) {
 					return true
 				}
@@ -1773,7 +1773,7 @@ func (l *Layers) OnKeyDown(ev core.KeyEvent) bool {
 		if ev.Modifiers.Shift && active.root != nil {
 			if focused := active.root.Focused(); focused != nil {
 				wb := active.root.widgetWindowBounds(focused.Bounds())
-				center := core.Point{X: wb.Origin.X + wb.Size.Width/2, Y: wb.Origin.Y + wb.Size.Height/2}
+				center := core.Point{X: wb.Origin.X + core.Points(float32(wb.Size.Width)/2), Y: wb.Origin.Y + core.Points(float32(wb.Size.Height)/2)}
 				if l.OnContextMenu(center) {
 					return true
 				}

@@ -470,7 +470,7 @@ func pointInClipBounds(b core.Bounds, cornerRadius float32, p core.Point) bool {
 		return true
 	}
 	dx, dy := px-cx, py-cy
-	return dx*dx+dy*dy <= r*r
+	return float32(dx*dx)+float32(dy*dy) <= r*r
 }
 
 type clippedOverlayDrawer interface {
@@ -1945,7 +1945,7 @@ func (r *Root) Adjust(delta float32) bool {
 			return false
 		}
 		step := v.effectiveStep()
-		v.SetValue(v.Value + delta*step)
+		v.SetValue(v.Value + float32(delta*step))
 		return true
 	case *SplitContainer:
 		return v.StepSplit(delta)
@@ -2062,7 +2062,7 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 	if key == "contextmenu" || key == "apps" || (key == "f10" && ev.Modifiers.Shift) {
 		if r.hasFocus && r.focused != nil {
 			wb := r.widgetWindowBounds(r.focused.Bounds())
-			center := core.Point{X: wb.Origin.X + wb.Size.Width/2, Y: wb.Origin.Y + wb.Size.Height/2}
+			center := core.Point{X: wb.Origin.X + core.Points(float32(wb.Size.Width)/2), Y: wb.Origin.Y + core.Points(float32(wb.Size.Height)/2)}
 			if r.OnContextMenu(center) {
 				return true
 			}

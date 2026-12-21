@@ -216,11 +216,11 @@ func (b *StyleBox) drawLine(d *core.Drawing, x, y, w, h float32) {
 	}
 	if b.Vertical {
 		t = min(t, w)
-		x += (w - t) / 2
+		x += float32((w - t) / 2)
 		w = t
 	} else {
 		t = min(t, h)
-		y += (h - t) / 2
+		y += float32((h - t) / 2)
 		h = t
 	}
 	d.SetFillColor(b.Color).FillPath(boxPath(new(core.Path), x, y, w, h, CornerRadii{}), core.NonZero)
@@ -273,10 +273,10 @@ func boxPath(p *core.Path, x, y, w, h float32, r CornerRadii) *core.Path {
 			scale = min(scale, s.side/sum)
 		}
 	}
-	r.TopLeft *= scale
-	r.TopRight *= scale
-	r.BottomRight *= scale
-	r.BottomLeft *= scale
+	r.TopLeft = float32(r.TopLeft * scale)
+	r.TopRight = float32(r.TopRight * scale)
+	r.BottomRight = float32(r.BottomRight * scale)
+	r.BottomLeft = float32(r.BottomLeft * scale)
 	const quarter = math.Pi / 2
 	p.MoveTo(x+r.TopLeft, y)
 	p.LineTo(x+w-r.TopRight, y)

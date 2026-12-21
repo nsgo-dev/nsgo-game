@@ -943,7 +943,7 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 								if nodeMaxLines > 0 && visLines > nodeMaxLines {
 									visLines = nodeMaxLines
 								}
-								neededH := float32(visLines)*lineH + padY
+								neededH := float32(float32(visLines)*lineH) + padY
 								exceedsHeight := fn.doc.Height > 0 && neededH > fn.doc.Height+0.5
 
 								if !exceedsWidth && !exceedsLines && !exceedsHeight {

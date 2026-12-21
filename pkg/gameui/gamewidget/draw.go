@@ -111,7 +111,7 @@ func drawText(d *core.Drawing, widgetDrawer TextDrawer, theme *Theme, params Tex
 				style.MaxWidth = params.MaxWidth
 				switch align {
 				case text.AlignCenter:
-					drawX = params.X - params.MaxWidth/2
+					drawX = params.X - float32(params.MaxWidth/2)
 				case text.AlignRight:
 					drawX = params.X - params.MaxWidth
 				}
@@ -119,7 +119,7 @@ func drawText(d *core.Drawing, widgetDrawer TextDrawer, theme *Theme, params Tex
 			if params.Baseline == core.BaselineMiddle {
 				style.Baseline = core.BaselineTop
 				sz := text.MeasurePlatform(d, params.Text, style)
-				drawY = params.Y - float32(sz.Height)/2
+				drawY = params.Y - float32(float32(sz.Height)/2)
 			}
 		}
 		text.DrawPlatform(d, params.Text, drawX, drawY, style)
@@ -354,7 +354,7 @@ func (l *Label) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	tx := x
 	switch align {
 	case core.TextAlignCenter:
-		tx = x + innerW/2
+		tx = x + float32(innerW/2)
 	case core.TextAlignEnd, core.TextAlignRight:
 		tx = x + innerW
 	}
@@ -367,7 +367,7 @@ func (l *Label) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	drawText(d, l.TextDrawer, theme, TextDrawParams{
 		Text:      l.Text,
 		X:         tx,
-		Y:         y + innerH/2,
+		Y:         y + float32(innerH/2),
 		Font:      font,
 		Color:     col,
 		Effects:   resolveTextEffects(l.Effects, theme.TextEffects),
@@ -485,9 +485,9 @@ func (b *Button) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		}
 		innerW := max(0, w-padL-padR)
 		innerH := max(0, h-padT-padB)
-		centerX := x + padL + innerW/2
+		centerX := x + padL + float32(innerW/2)
 		if b.Padding == (core.Edges{}) {
-			centerX = x + w/2
+			centerX = x + float32(w/2)
 		}
 		maxH := b.MaxHeight
 		if b.FitToBox && innerH > 0 {
@@ -498,7 +498,7 @@ func (b *Button) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		drawText(d, b.TextDrawer, theme, TextDrawParams{
 			Text:      b.Text,
 			X:         centerX,
-			Y:         y + h/2,
+			Y:         y + float32(h/2),
 			Font:      font,
 			Color:     textColor,
 			Effects:   resolveTextEffects(b.Effects, theme.TextEffects),
@@ -549,7 +549,7 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	font := resolveFont(t.Font, theme.styleFont(StyleTypeToggle, t.Variation), theme.TextScale)
 	pad := min(max(theme.Padding*0.5, 4), w*0.25)
 	boxSize := min(max(float32(font.Size)*1.15, 16), max(h-4, 8))
-	cy := y + h/2
+	cy := y + float32(h/2)
 
 	accent := theme.Accent
 	textColor := theme.Text
@@ -577,7 +577,7 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		tw := min(boxSize*1.8, max(w-2*pad, boxSize))
 		th := boxSize
 		tx := x + pad
-		ty := cy - th/2
+		ty := cy - float32(th/2)
 		pill := rectPath(tx, ty, tw, th, th/2)
 		fill := trackColor
 		if t.Checked {
@@ -587,17 +587,17 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		if theme.BorderWidth > 0 {
 			d.SetStrokeColor(theme.Border).SetLineWidth(theme.BorderWidth).StrokePath(pill)
 		}
-		knobR := max(th/2-2.5, 2)
-		knobX := tx + th/2
+		knobR := max(float32(th/2)-2.5, 2)
+		knobX := tx + float32(th/2)
 		if t.Checked {
-			knobX = tx + tw - th/2
+			knobX = tx + tw - float32(th/2)
 		}
 		knob := new(core.Path).Arc(knobX, cy, knobR, 0, 2*math.Pi, false)
 		d.SetFillColor(textColor).FillPath(knob, core.NonZero)
 		indicatorRight = tx + tw
 	} else {
 		bx := x + pad
-		by := cy - boxSize/2
+		by := cy - float32(boxSize/2)
 		boxR := min(radius*0.6, boxSize/4)
 		box := rectPath(bx, by, boxSize, boxSize, boxR)
 		fill := trackColor
@@ -614,9 +614,9 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		}
 		if t.Checked {
 			check := new(core.Path).
-				MoveTo(bx+boxSize*0.22, by+boxSize*0.52).
-				LineTo(bx+boxSize*0.44, by+boxSize*0.74).
-				LineTo(bx+boxSize*0.80, by+boxSize*0.28)
+				MoveTo(bx+float32(boxSize*0.22), by+float32(boxSize*0.52)).
+				LineTo(bx+float32(boxSize*0.44), by+float32(boxSize*0.74)).
+				LineTo(bx+float32(boxSize*0.80), by+float32(boxSize*0.28))
 			d.SetStrokeColor(textColor).
 				SetLineWidth(max(2, boxSize*0.12)).
 				SetLineCap(core.CapRound).
@@ -693,7 +693,7 @@ func (s *Slider) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		fillColor = theme.AccentHover
 	}
 
-	cy := y + h/2
+	cy := y + float32(h/2)
 	if s.Label != "" {
 		font := resolveFont(s.Font, theme.styleFont(StyleTypeSlider, s.Variation), theme.TextScale)
 		drawText(d, s.TextDrawer, theme, TextDrawParams{
@@ -729,13 +729,13 @@ func (s *Slider) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	tx := float32(tr.Origin.X)
 	tw := float32(tr.Size.Width)
 	barH := clampf(h*0.28, 4, 10)
-	barY := cy - barH/2
+	barY := cy - float32(barH/2)
 	barR := barH / 2
 
 	d.SetFillColor(trackColor).FillPath(rectPath(tx, barY, tw, barH, barR), core.NonZero)
 
 	frac := s.Fraction()
-	fillW := tw * frac
+	fillW := float32(tw * frac)
 	if fillW > 0 {
 		d.SetFillColor(fillColor).FillPath(rectPath(tx, barY, fillW, barH, min(barR, fillW/2)), core.NonZero)
 	}
@@ -822,8 +822,8 @@ func (p *ProgressBar) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		}
 		drawText(d, p.TextDrawer, theme, TextDrawParams{
 			Text:     p.Label,
-			X:        x + w/2 + float32(style.offset.X),
-			Y:        y + h/2 + float32(style.offset.Y),
+			X:        x + float32(w/2) + float32(style.offset.X),
+			Y:        y + float32(h/2) + float32(style.offset.Y),
 			Font:     font,
 			Color:    textColor,
 			Effects:  resolveTextEffects(p.Effects, theme.TextEffects),
@@ -843,7 +843,7 @@ func (m FillMode) clipRect(b core.Bounds, f float32) core.Bounds {
 	f = clampf(f, 0, 1)
 	switch m {
 	case FillRightToLeft:
-		fw := w * f
+		fw := float32(w * f)
 		return core.Bounds{
 			Origin: core.Point{X: core.Points(x + w - fw), Y: core.Points(y)},
 			Size:   core.Size{Width: core.Points(fw), Height: core.Points(h)},
@@ -854,21 +854,21 @@ func (m FillMode) clipRect(b core.Bounds, f float32) core.Bounds {
 			Size:   core.Size{Width: core.Points(w), Height: core.Points(h * f)},
 		}
 	case FillBottomToTop:
-		fh := h * f
+		fh := float32(h * f)
 		return core.Bounds{
 			Origin: core.Point{X: core.Points(x), Y: core.Points(y + h - fh)},
 			Size:   core.Size{Width: core.Points(w), Height: core.Points(fh)},
 		}
 	case FillCenterHorizontal:
-		fw := w * f
+		fw := float32(w * f)
 		return core.Bounds{
-			Origin: core.Point{X: core.Points(x + (w-fw)/2), Y: core.Points(y)},
+			Origin: core.Point{X: core.Points(x + float32((w-fw)/2)), Y: core.Points(y)},
 			Size:   core.Size{Width: core.Points(fw), Height: core.Points(h)},
 		}
 	case FillCenterVertical:
-		fh := h * f
+		fh := float32(h * f)
 		return core.Bounds{
-			Origin: core.Point{X: core.Points(x), Y: core.Points(y + (h-fh)/2)},
+			Origin: core.Point{X: core.Points(x), Y: core.Points(y + float32((h-fh)/2))},
 			Size:   core.Size{Width: core.Points(w), Height: core.Points(fh)},
 		}
 	default: // FillLeftToRight and the radial modes, which clip to a pie instead
@@ -882,7 +882,7 @@ func (m FillMode) clipRect(b core.Bounds, f float32) core.Bounds {
 // piePath returns the wedge of b that a radial fill of fraction f reveals: the center, a ray along StartAngle degrees (0 points right, positive is clockwise), and an arc sweeping Span degrees (0 defaults to 360) scaled by f. The radius reaches the corners so the wedge covers the whole rectangle.
 func (p *ImageProgress) piePath(b core.Bounds, f float32) *core.Path {
 	w, h := float32(b.Size.Width), float32(b.Size.Height)
-	cx, cy := float32(b.Origin.X)+w/2, float32(b.Origin.Y)+h/2
+	cx, cy := float32(b.Origin.X)+float32(w/2), float32(b.Origin.Y)+float32(h/2)
 	r := float32(math.Hypot(float64(w), float64(h))) / 2
 	span := p.Span
 	if span == 0 {
@@ -900,7 +900,7 @@ func (p *ImageProgress) piePath(b core.Bounds, f float32) *core.Path {
 		return path
 	}
 	path.MoveTo(cx, cy)
-	path.LineTo(cx+r*float32(math.Cos(a0)), cy+r*float32(math.Sin(a0)))
+	path.LineTo(cx+float32(r*float32(math.Cos(a0))), cy+float32(r*float32(math.Sin(a0))))
 	path.Arc(cx, cy, r, float32(a0), float32(a1), ccw)
 	path.ClosePath()
 	return path
@@ -1062,7 +1062,7 @@ func (l *List) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			drawText(d, l.TextDrawer, theme, TextDrawParams{
 				Text:     item,
 				X:        ix + padX + float32(rowStyle.offset.X),
-				Y:        iy + ih/2 + float32(rowStyle.offset.Y),
+				Y:        iy + float32(ih/2) + float32(rowStyle.offset.Y),
 				Font:     font,
 				Color:    textColor,
 				Effects:  resolveTextEffects(l.Effects, theme.TextEffects),

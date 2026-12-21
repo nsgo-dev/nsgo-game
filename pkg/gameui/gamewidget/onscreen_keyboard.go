@@ -413,7 +413,7 @@ func (k *OnScreenKeyboard) rebuildTree() {
 		},
 	}
 	backdrop := &Panel{
-		Background:   core.RGBA(0x070b14, 0.72),
+		Background:   rgbaColor(0x070b14, 0.72),
 		Border:       core.Transparent,
 		CornerRadius: -1,
 		Padding:      core.Edges{Left: 16, Right: 16, Top: 16, Bottom: 16},

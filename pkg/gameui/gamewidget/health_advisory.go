@@ -277,7 +277,7 @@ func (s *HealthAdvisoryScreen) overlay(cx *core.Scope) core.Node {
 			Right:          core.Pt(0),
 			Bottom:         core.Pt(0),
 			Left:           core.Pt(0),
-			Background:     core.RGBA(0x0f172a, 0.98),
+			Background:     rgbaColor(0x0f172a, 0.98),
 			Padding:        core.All(24),
 			Gap:            16,
 			JustifyContent: core.JustifyCenter,

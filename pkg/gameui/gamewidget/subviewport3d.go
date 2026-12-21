@@ -432,9 +432,9 @@ func (o SubViewport3DOrbit) EffectiveCamera(preset SubViewport3DCameraPreset, as
 	sinY, cosY := math.Sincos(float64(yaw))
 	sinP, cosP := math.Sincos(float64(pitch))
 	eye := math3d.Vec3{
-		X: target.X + dist*float32(cosP*sinY),
-		Y: target.Y + dist*float32(sinP),
-		Z: target.Z + dist*float32(cosP*cosY),
+		X: target.X + float32(dist*float32(cosP*sinY)),
+		Y: target.Y + float32(dist*float32(sinP)),
+		Z: target.Z + float32(dist*float32(cosP*cosY)),
 	}
 	cam := scene3d.NewPerspectiveCamera(eye, fovY, aspect, near, far)
 	cam.LookAt(target, math3d.Vec3{X: 0, Y: 1, Z: 0})
@@ -504,7 +504,7 @@ func (o *SubViewport3DOrbit) SyncFromCamera(cam *scene3d.Camera, target math3d.V
 		Y: finiteOrZero(cam.Pos.Y) - target.Y,
 		Z: finiteOrZero(cam.Pos.Z) - target.Z,
 	}
-	dist := float32(math.Sqrt(float64(offset.X*offset.X + offset.Y*offset.Y + offset.Z*offset.Z)))
+	dist := float32(math.Sqrt(float64(float32(offset.X*offset.X) + float32(offset.Y*offset.Y) + float32(offset.Z*offset.Z))))
 	if dist > 1e-5 {
 		o.Distance = dist
 		horiz := math.Hypot(float64(offset.X), float64(offset.Z))

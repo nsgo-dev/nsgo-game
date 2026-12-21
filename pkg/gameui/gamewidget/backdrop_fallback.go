@@ -292,8 +292,8 @@ func (fb *BackdropFallback) drawBlurred(d *core.Drawing, localBounds, winBounds 
 	sh := ch / srcH * bh
 
 	x, y := float32(localBounds.Origin.X), float32(localBounds.Origin.Y)
-	dx := x + (cx0-wx0)/ww*lw
-	dy := y + (cy0-wy0)/wh*lh
+	dx := x + float32((cx0-wx0)/ww*lw)
+	dy := y + float32((cy0-wy0)/wh*lh)
 	dw := cw / ww * lw
 	dh := ch / wh * lh
 	d.Save()
@@ -511,10 +511,10 @@ func applySaturationRGBA(img *image.RGBA, sat float32) {
 			g := float32(img.Pix[off+1])
 			b := float32(img.Pix[off+2])
 			a := float32(img.Pix[off+3])
-			luma := 0.2126*r + 0.7152*g + 0.0722*b
-			img.Pix[off+0] = clampByteMax(luma+(r-luma)*sat, a)
-			img.Pix[off+1] = clampByteMax(luma+(g-luma)*sat, a)
-			img.Pix[off+2] = clampByteMax(luma+(b-luma)*sat, a)
+			luma := float32(0.2126*r) + float32(0.7152*g) + float32(0.0722*b)
+			img.Pix[off+0] = clampByteMax(luma+float32((r-luma)*sat), a)
+			img.Pix[off+1] = clampByteMax(luma+float32((g-luma)*sat), a)
+			img.Pix[off+2] = clampByteMax(luma+float32((b-luma)*sat), a)
 		}
 	}
 }

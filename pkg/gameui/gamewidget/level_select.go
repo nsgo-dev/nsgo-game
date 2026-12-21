@@ -610,7 +610,7 @@ func (s *starRow) measure(_ *Theme) core.Size {
 		sz = 14
 	}
 	sp := max(0, s.Spacing)
-	w := float32(n)*sz + float32(n-1)*sp
+	w := float32(float32(n)*sz) + float32(float32(n-1)*sp)
 	return applySizeConstraints(w, sz, s.spec())
 }
 
@@ -629,10 +629,10 @@ func (s *starRow) draw(d *core.Drawing, _ *Theme, _ WidgetState) {
 		sz = 14
 	}
 	sp := max(0, s.Spacing)
-	totalW := float32(n)*sz + float32(n-1)*sp
-	startX := float32(s.bounds.Origin.X) + (float32(s.bounds.Size.Width)-totalW)/2
-	cy := float32(s.bounds.Origin.Y) + float32(s.bounds.Size.Height)/2
-	outerR := sz * 0.5
+	totalW := float32(float32(n)*sz) + float32(float32(n-1)*sp)
+	startX := float32(s.bounds.Origin.X) + float32((float32(s.bounds.Size.Width)-totalW)/2)
+	cy := float32(s.bounds.Origin.Y) + float32(float32(s.bounds.Size.Height)/2)
+	outerR := float32(sz * 0.5)
 	innerR := outerR * 0.42
 
 	filled := s.FilledColor
@@ -642,7 +642,7 @@ func (s *starRow) draw(d *core.Drawing, _ *Theme, _ WidgetState) {
 	empty := s.EmptyStar()
 
 	for i := range n {
-		cx := startX + float32(i)*(sz+sp) + outerR
+		cx := startX + float32(float32(i)*(sz+sp)) + outerR
 		p := starPath(cx, cy, outerR, innerR)
 		if i < s.Stars {
 			d.SetFillColor(filled).FillPath(p, core.NonZero)
@@ -668,8 +668,8 @@ func starPath(cx, cy, outerR, innerR float32) *core.Path {
 			r = innerR
 		}
 		angle := -math.Pi/2 + float64(i)*math.Pi/float64(points)
-		x := cx + float32(math.Cos(angle))*r
-		y := cy + float32(math.Sin(angle))*r
+		x := cx + float32(float32(math.Cos(angle))*r)
+		y := cy + float32(float32(math.Sin(angle))*r)
 		if i == 0 {
 			p.MoveTo(x, y)
 		} else {

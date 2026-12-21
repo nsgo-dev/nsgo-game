@@ -803,8 +803,8 @@ func spatialFindNext(focusables []Widget, curIdx int, dx, dy int, wrapAround boo
 
 	cx0, cy0 := float64(cb.Origin.X), float64(cb.Origin.Y)
 	cx1, cy1 := cx0+float64(cb.Size.Width), cy0+float64(cb.Size.Height)
-	cx := (cx0 + cx1) / 2
-	cy := (cy0 + cy1) / 2
+	cx := float64((cx0 + cx1) / 2)
+	cy := float64((cy0 + cy1) / 2)
 
 	bandIdx := -1
 	bandScore := math.Inf(1)
@@ -827,13 +827,13 @@ func spatialFindNext(focusables []Widget, curIdx int, dx, dy int, wrapAround boo
 		}
 		nx0, ny0 := float64(nb.Origin.X), float64(nb.Origin.Y)
 		nx1, ny1 := nx0+float64(nb.Size.Width), ny0+float64(nb.Size.Height)
-		nx := (nx0 + nx1) / 2
-		ny := (ny0 + ny1) / 2
+		nx := float64((nx0 + nx1) / 2)
+		ny := float64((ny0 + ny1) / 2)
 
 		vx := nx - cx
 		vy := ny - cy
-		primary := vx*dirX + vy*dirY
-		perp := math.Abs(vx*(-dirY) + vy*dirX)
+		primary := float64(vx*dirX) + float64(vy*dirY)
+		perp := math.Abs(float64(vx*(-dirY)) + float64(vy*dirX))
 
 		// Compute cross-axis interval gap (0 when intervals overlap, e.g. same row/column or wide slider above buttons).
 		var perpGap float64
@@ -854,7 +854,7 @@ func spatialFindNext(focusables []Widget, curIdx int, dx, dy int, wrapAround boo
 		}
 
 		if primary > eps {
-			score := primary + perpGap*3.0 + perp*0.5
+			score := primary + float64(perpGap*3.0) + float64(perp*0.5)
 			switch {
 			case perpGap <= eps:
 				// Tier 1: Candidate overlaps the current widget's cross-axis band (same row or column).
@@ -877,7 +877,7 @@ func spatialFindNext(focusables []Widget, curIdx int, dx, dy int, wrapAround boo
 			}
 		} else if wrapAround && primary < -eps && (perpGap <= eps || math.Abs(primary) >= perp*0.5) {
 			// Opposite-side wrap candidate: prefer minimal perpendicular offset and farthest back (most negative primary).
-			ws := primary + perpGap*4.0 + perp*2.0
+			ws := primary + float64(perpGap*4.0) + float64(perp*2.0)
 			if ws < wrapScore-1e-6 {
 				wrapScore = ws
 				wrapIdx = i

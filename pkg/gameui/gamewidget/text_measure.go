@@ -382,7 +382,7 @@ func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wr
 				bestScale = lo
 			} else {
 				for range 20 {
-					mid := lo + (hi-lo)*0.5
+					mid := lo + float32((hi-lo)*0.5)
 					if fits(mid) {
 						lo = mid
 					} else {

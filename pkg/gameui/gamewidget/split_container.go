@@ -315,7 +315,7 @@ func (s *SplitContainer) StepSplit(delta float32) bool {
 		return false
 	}
 	cur := s.EffectiveRatio()
-	next := clampf(cur+delta*defaultSplitKeyStep, 0, 1)
+	next := clampf(cur+float32(delta*defaultSplitKeyStep), 0, 1)
 	if s.offsetSet || isPositiveFinite32(s.SplitOffset) {
 		avail, _, _, _ := s.mainAvail()
 		if avail > 0 {
@@ -606,11 +606,11 @@ func (s *SplitContainer) draw(d *core.Drawing, theme *Theme, state WidgetState) 
 			if s.Orientation == SplitVertical {
 				barW := min(gw, min(28, max(8, gw*0.25)))
 				barH := min(gh, min(2, max(1, gh*0.25)))
-				d.SetFillColor(gripCol).FillPath(rectPath(gx+(gw-barW)/2, gy+(gh-barH)/2, barW, barH, barH/2), core.NonZero)
+				d.SetFillColor(gripCol).FillPath(rectPath(gx+float32((gw-barW)/2), gy+float32((gh-barH)/2), barW, barH, barH/2), core.NonZero)
 			} else {
 				barW := min(gw, min(2, max(1, gw*0.25)))
 				barH := min(gh, min(28, max(8, gh*0.25)))
-				d.SetFillColor(gripCol).FillPath(rectPath(gx+(gw-barW)/2, gy+(gh-barH)/2, barW, barH, barW/2), core.NonZero)
+				d.SetFillColor(gripCol).FillPath(rectPath(gx+float32((gw-barW)/2), gy+float32((gh-barH)/2), barW, barH, barW/2), core.NonZero)
 			}
 		}
 	}

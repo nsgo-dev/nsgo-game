@@ -442,7 +442,7 @@ func resolveSettingsText(in SettingsText) SettingsText {
 // HighContrastTheme returns a high-contrast dark gameui Theme suitable when Accessibility.HighContrast is enabled.
 func HighContrastTheme() Theme {
 	th := DefaultTheme()
-	th.PanelBackground = core.RGBA(0x000000, 0.96)
+	th.PanelBackground = rgbaColor(0x000000, 0.96)
 	th.PanelBorder = core.RGB(0xffffff)
 	th.Background = core.RGB(0x0a0a0a)
 	th.Hover = core.RGB(0x1f2937)
@@ -2530,7 +2530,7 @@ func (m *SettingsMenu) drawCaptionPreview(d *core.Drawing, b core.Bounds) {
 	d.Save()
 	d.ClipPath(outer, core.NonZero)
 
-	halfW := w / 2
+	halfW := float32(w / 2)
 	// Light scene swatch (left) and dark scene swatch (right).
 	d.SetFillColor(core.RGB(0xE8EEF5)).FillPath(rectPath(x, y, halfW, h, 0), core.NonZero)
 	d.SetFillColor(core.RGB(0x141923)).FillPath(rectPath(x+halfW, y, w-halfW, h, 0), core.NonZero)
@@ -2558,18 +2558,18 @@ func (m *SettingsMenu) drawCaptionPreview(d *core.Drawing, b core.Bounds) {
 	})
 
 	state := m.CaptionPreviewState()
-	cx := x + w/2
+	cx := x + float32(w/2)
 
 	if !state.Enabled {
 		pillH := min(h-24, float32(26))
 		pillW := min(w-24, float32(140))
-		px := cx - pillW/2
-		py := y + (h-pillH)/2
-		d.SetFillColor(core.RGBA(0x0B0D12, 0.72)).FillPath(rectPath(px, py, pillW, pillH, 6), core.NonZero)
+		px := cx - float32(pillW/2)
+		py := y + float32((h-pillH)/2)
+		d.SetFillColor(rgbaColor(0x0B0D12, 0.72)).FillPath(rectPath(px, py, pillW, pillH, 6), core.NonZero)
 		drawText(d, nil, &th, TextDrawParams{
 			Text:     m.text.CaptionsOffPreview,
 			X:        cx,
-			Y:        py + pillH/2,
+			Y:        py + float32(pillH/2),
 			Font:     core.Font{Size: 12, Weight: core.FontWeightMedium},
 			Color:    core.RGB(0xCBD5E1),
 			Align:    core.TextAlignCenter,
@@ -2581,21 +2581,21 @@ func (m *SettingsMenu) drawCaptionPreview(d *core.Drawing, b core.Bounds) {
 		fontPt := clampf(float32(state.FontSize)*0.78, 10, 22)
 		availH := max(24, h-20)
 		lineGap := float32(4)
-		maxLineH := (availH - lineGap*float32(len(state.Lines)-1)) / float32(len(state.Lines))
+		maxLineH := (availH - float32(lineGap*float32(len(state.Lines)-1))) / float32(len(state.Lines))
 		if maxLineH > 0 && fontPt+8 > maxLineH {
 			fontPt = max(9, maxLineH-8)
 		}
 		font := core.Font{Size: core.Points(fontPt), Weight: core.FontWeightMedium}
 		boldFont := core.Font{Size: core.Points(fontPt), Weight: core.FontWeightBold}
 		pillH := fontPt + 8
-		totalH := float32(len(state.Lines))*pillH + float32(len(state.Lines)-1)*lineGap
-		startY := y + 10 + max(0, (h-14-totalH)/2)
+		totalH := float32(float32(len(state.Lines))*pillH) + float32(float32(len(state.Lines)-1)*lineGap)
+		startY := y + 10 + max(0, float32((h-14-totalH)/2))
 
 		for i, ln := range state.Lines {
 			tw, _ := measureText(ln.FullText, font, &th)
 			pillW := min(w-12, max(tw+18, 80))
-			px := cx - pillW/2
-			py := startY + float32(i)*(pillH+lineGap)
+			px := cx - float32(pillW/2)
+			py := startY + float32(float32(i)*(pillH+lineGap))
 			pill := rectPath(px, py, pillW, pillH, 5)
 			if state.Background&0xff > 0 {
 				d.SetFillColor(state.Background).FillPath(pill, core.NonZero)
@@ -2606,13 +2606,13 @@ func (m *SettingsMenu) drawCaptionPreview(d *core.Drawing, b core.Bounds) {
 					StrokePath(pill)
 			}
 
-			cy := py + pillH/2
+			cy := py + float32(pillH/2)
 			if state.SpeakerColors && ln.SpeakerPart != "" && ln.SpeakerColor != 0 {
 				preW, _ := measureText(ln.Prefix, font, &th)
 				spkW, _ := measureText(ln.SpeakerPart, boldFont, &th)
 				restW, _ := measureText(ln.Rest, font, &th)
 				runW := preW + spkW + restW
-				tx := max(px+6, cx-runW/2)
+				tx := max(px+6, cx-float32(runW/2))
 				if ln.Prefix != "" {
 					drawText(d, nil, &th, TextDrawParams{
 						Text:     ln.Prefix,

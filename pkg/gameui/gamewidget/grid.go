@@ -12,16 +12,16 @@ func GridRects(count, columns int, bounds core.Bounds, spacing float32) []core.B
 	}
 	spacing = nonNegFinite32(spacing)
 	bx, by, bw, bh := sanitizeBounds(bounds)
-	cellW := max(0, (bw-spacing*float32(columns-1))/float32(columns))
+	cellW := max(0, (bw-float32(spacing*float32(columns-1)))/float32(columns))
 	rows := (count + columns - 1) / columns
-	cellH := max(0, (bh-spacing*float32(rows-1))/float32(rows))
+	cellH := max(0, (bh-float32(spacing*float32(rows-1)))/float32(rows))
 	out := make([]core.Bounds, count)
 	for i := range count {
 		col, row := i%columns, i/columns
 		out[i] = core.Bounds{
 			Origin: core.Point{
-				X: core.Points(bx + float32(col)*(cellW+spacing)),
-				Y: core.Points(by + float32(row)*(cellH+spacing)),
+				X: core.Points(bx + float32(float32(col)*(cellW+spacing))),
+				Y: core.Points(by + float32(float32(row)*(cellH+spacing))),
 			},
 			Size: core.Size{Width: core.Points(cellW), Height: core.Points(cellH)},
 		}
@@ -164,8 +164,8 @@ func (g *Grid) measure(theme *Theme) core.Size {
 				maxH = ch
 			}
 		}
-		prefW := float32(cols)*maxW + float32(cols-1)*hGap + padX
-		prefH := float32(rows)*maxH + float32(rows-1)*vGap + padY
+		prefW := float32(float32(cols)*maxW) + float32(float32(cols-1)*hGap) + padX
+		prefH := float32(float32(rows)*maxH) + float32(float32(rows-1)*vGap) + padY
 		return applySizeConstraints(prefW, prefH, g.spec())
 	}
 
@@ -189,8 +189,8 @@ func (g *Grid) measure(theme *Theme) core.Size {
 	for _, h := range rowH {
 		sumH += h
 	}
-	prefW := sumW + float32(cols-1)*hGap + padX
-	prefH := sumH + float32(rows-1)*vGap + padY
+	prefW := sumW + float32(float32(cols-1)*hGap) + padX
+	prefH := sumH + float32(float32(rows-1)*vGap) + padY
 	return applySizeConstraints(prefW, prefH, g.spec())
 }
 
@@ -199,7 +199,7 @@ func resolveGridTracks(count int, avail, spacing float32, prefs, flexes, mins []
 	if count <= 0 {
 		return out
 	}
-	net := max(0, avail-spacing*float32(count-1))
+	net := max(0, avail-float32(spacing*float32(count-1)))
 	var fixedSum, totalFlex float32
 	for i := range count {
 		if flexes[i] > 0 {
@@ -297,8 +297,8 @@ func (g *Grid) layout(bounds core.Bounds, theme *Theme) {
 	var prefs []core.Size
 
 	if !anyFlex {
-		cellW := max(0, (innerW-hGap*float32(cols-1))/float32(cols))
-		cellH := max(0, (innerH-vGap*float32(rows-1))/float32(rows))
+		cellW := max(0, (innerW-float32(hGap*float32(cols-1)))/float32(cols))
+		cellH := max(0, (innerH-float32(vGap*float32(rows-1)))/float32(rows))
 		colWidths = make([]float32, cols)
 		rowHeights = make([]float32, rows)
 		for i := range cols {
@@ -387,8 +387,8 @@ func (g *Grid) layout(bounds core.Bounds, theme *Theme) {
 				var ox, oy float32
 				switch a {
 				case AlignCenter:
-					ox = cellX + (cellW-cw)/2
-					oy = cellY + (cellH-ch)/2
+					ox = cellX + float32((cellW-cw)/2)
+					oy = cellY + float32((cellH-ch)/2)
 				case AlignEnd:
 					ox = cellX + cellW - cw
 					oy = cellY + cellH - ch
