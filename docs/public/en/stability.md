@@ -123,6 +123,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/editor/keychain` | Experimental | [editor](editor.md) |
 | `game/pkg/editor/scriptplugin` | Experimental | [editor](editor.md) |
 | `game/pkg/editor/theme` | Experimental | [editor](editor.md) |
+| `game/pkg/editor/thumbcache` | Experimental | [editor](editor.md) |
 | `game/pkg/entities` | Experimental | [entities](entities.md) |
 | `game/pkg/expr` | Stable | [expr](expr.md) |
 | `game/pkg/farming` | Experimental | [farming](farming.md) |

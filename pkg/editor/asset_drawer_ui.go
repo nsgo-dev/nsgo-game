@@ -3,9 +3,11 @@ package editor
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/dragdrop"
 	"github.com/nsgo-dev/nsgo/core"
@@ -427,7 +429,7 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 				}
 				return core.Style{
 					Height:         core.Pt(24),
-					Padding:        core.Symmetric(0, 10),
+					Padding:        core.Symmetric(0, 7),
 					CornerRadius:   6,
 					AlignItems:     core.AlignCenter,
 					JustifyContent: core.JustifyCenter,
@@ -499,6 +501,10 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 						kindBtn("asset-kind-all", ed.T("assetDrawer.kindAll"), AssetKindAll),
 						kindBtn("asset-kind-sprites", ed.T("assetDrawer.kindSprites"), AssetKindSprites),
 						kindBtn("asset-kind-tiles", ed.T("assetDrawer.kindTiles"), AssetKindTiles),
+						kindBtn("asset-kind-models", ed.T("assetDrawer.kindModels"), AssetKindModels),
+						kindBtn("asset-kind-materials", ed.T("assetDrawer.kindMaterials"), AssetKindMaterials),
+						kindBtn("asset-kind-particles", ed.T("assetDrawer.kindParticles"), AssetKindParticles),
+						kindBtn("asset-kind-prefabs", ed.T("assetDrawer.kindPrefabs"), AssetKindPrefabs),
 						kindBtn("asset-kind-audio", ed.T("assetDrawer.kindAudio"), AssetKindAudio),
 						kindBtn("asset-kind-fonts", ed.T("assetDrawer.kindFonts"), AssetKindFonts),
 					},
@@ -1209,46 +1215,78 @@ func assetDrawerCard(ed *Editor, it AssetDrawerItem, selected bool, p theme.Pale
 		},
 	}
 
-	// Make non-missing sprite and tile assets draggable directly onto the 2D viewport.
-	if !it.Missing && (it.Kind == AssetKindSprites || it.Kind == AssetKindTiles) {
-		dragPayload := AssetDrawerDrag{
-			Path:  it.Path,
-			Name:  it.Name,
-			Atlas: it.Atlas,
-			Frame: it.Frame,
-			Image: it.Image,
-			Rect:  it.Rect,
-		}
-		return dragdrop.Source{
-			View: cardView,
-			Data: func() any { return dragPayload },
-			OnStart: func(any) {
-				ed.SelectAssetPath(it.Path)
-				ed.beginAssetDragPayload(dragPayload)
-			},
-			OnEnd: func(res dragdrop.Result) {
-				if !res.Dropped {
-					ed.CancelAssetDrag()
-				}
-			},
-			Preview: func(any) core.Node {
-				return core.View{
-					Style: core.Style{
-						Direction:    core.Row,
-						AlignItems:   core.AlignCenter,
-						Gap:          6,
-						Padding:      core.Symmetric(4, 8),
-						CornerRadius: 6,
-						Background:   bgOverlay,
-						BorderWidth:  1,
-						BorderColor:  p.Added.Fg,
-					},
-					Children: []core.Node{
-						core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: p.Added.Fg}},
-						core.Text{Content: it.Name, Style: core.Style{FontSize: 11.5, FontWeight: 600, Color: p.TextPrimary}},
-					},
-				}
-			},
+	// Make non-missing placeable assets draggable directly onto the 2D or 3D viewport.
+	if !it.Missing {
+		switch it.Kind {
+		case AssetKindModels:
+			mEntry := ModelEntry{Path: it.Path}
+			return dragdrop.Source{
+				View: cardView,
+				Data: func() any { return mEntry },
+				OnStart: func(any) {
+					ed.SelectAssetPath(it.Path)
+					_ = ed.SelectModel(mEntry)
+				},
+				Preview: func(any) core.Node {
+					return core.View{
+						Style: core.Style{
+							Direction:    core.Row,
+							AlignItems:   core.AlignCenter,
+							Gap:          6,
+							Padding:      core.Symmetric(4, 8),
+							CornerRadius: 6,
+							Background:   bgOverlay,
+							BorderWidth:  1,
+							BorderColor:  p.Accent.Fg,
+						},
+						Children: []core.Node{
+							core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: p.Accent.Fg}},
+							core.Text{Content: it.Name, Style: core.Style{FontSize: 11.5, FontWeight: 600, Color: p.TextPrimary}},
+						},
+					}
+				},
+			}
+		case AssetKindSprites, AssetKindTiles, AssetKindMaterials, AssetKindParticles, AssetKindPrefabs:
+			dragPayload := AssetDrawerDrag{
+				Path:  it.Path,
+				Name:  it.Name,
+				Kind:  it.Kind,
+				Atlas: it.Atlas,
+				Frame: it.Frame,
+				Image: it.Image,
+				Rect:  it.Rect,
+			}
+			return dragdrop.Source{
+				View: cardView,
+				Data: func() any { return dragPayload },
+				OnStart: func(any) {
+					ed.SelectAssetPath(it.Path)
+					ed.beginAssetDragPayload(dragPayload)
+				},
+				OnEnd: func(res dragdrop.Result) {
+					if !res.Dropped {
+						ed.CancelAssetDrag()
+					}
+				},
+				Preview: func(any) core.Node {
+					return core.View{
+						Style: core.Style{
+							Direction:    core.Row,
+							AlignItems:   core.AlignCenter,
+							Gap:          6,
+							Padding:      core.Symmetric(4, 8),
+							CornerRadius: 6,
+							Background:   bgOverlay,
+							BorderWidth:  1,
+							BorderColor:  p.Added.Fg,
+						},
+						Children: []core.Node{
+							core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: p.Added.Fg}},
+							core.Text{Content: it.Name, Style: core.Style{FontSize: 11.5, FontWeight: 600, Color: p.TextPrimary}},
+						},
+					}
+				},
+			}
 		}
 	}
 	return cardView
@@ -1285,8 +1323,11 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		sel := *snap.Selected
 		hasClips := len(sel.Clips) > 0
 		isAudio := sel.Kind == AssetKindAudio && !sel.Missing
+		isOrbit3D := !sel.Missing && (sel.Kind == AssetKindModels || sel.Kind == AssetKindMaterials)
+		isParticles := !sel.Missing && sel.Kind == AssetKindParticles
+		isParticles3D := isParticles && isParticles3DFilePath(sel.Path)
 
-		// Isolate preview box & clip/audio playback controls into a preview-keyed Dynamic so
+		// Isolate preview box & clip/audio/live playback controls into a preview-keyed Dynamic so
 		// 8 Hz clip ticks only update preview nodes and 60 Hz drag moves trigger zero rebuilds.
 		previewSection := core.Dynamic(func(cx *core.Scope) core.Node {
 			cur := ed.Palette(cx)
@@ -1298,9 +1339,15 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				frameIdx = frameIdx % len(clip.Frames)
 			}
 
-			// Build preview item (using active clip frame when playing/scrubbing clips).
+			// Build preview item (using live turntable/particle render or active clip frame when applicable).
 			previewItem := sel
-			if hasClips && len(clip.Frames) > 0 {
+			if isOrbit3D || isParticles {
+				if liveImg := ed.AssetLivePreviewImage(); liveImg != nil {
+					b := liveImg.Bounds()
+					previewItem.Image = core.ImageSource{Pixels: liveImg}
+					previewItem.Rect = sprite.Frame{W: float32(b.Dx()), H: float32(b.Dy())}
+				}
+			} else if hasClips && len(clip.Frames) > 0 {
 				f := clip.Frames[frameIdx]
 				previewItem.Image = f.Image
 				previewItem.Rect = f.Rect
@@ -1362,8 +1409,8 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 					},
 				})
 			}
-			if hasClips || isAudio {
-				playingNow := (hasClips && ed.AssetPreviewPlaying()) || audioPlaying
+			if hasClips || isAudio || isParticles {
+				playingNow := ((hasClips || isParticles) && ed.AssetPreviewPlaying()) || audioPlaying
 				playIcon := lucide.Play
 				playLabel := ed.T("assetDrawer.play")
 				if playingNow {
@@ -1404,20 +1451,238 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				})
 			}
 
-			secNodes := []core.Node{
-				core.View{
-					TestID: "asset-preview-box",
-					Style: core.Style{
-						Height:       core.Pt(168),
-						FlexShrink:   core.NoShrink,
-						CornerRadius: 12,
-						Position:     core.Relative,
-						BorderWidth:  1,
-						BorderColor:  cur.LineRaised,
-						Overflow:     core.Hidden,
-					},
-					Children: previewChildren,
+			previewBox := core.View{
+				TestID: "asset-preview-box",
+				Style: core.Style{
+					Height:       core.Pt(168),
+					FlexShrink:   core.NoShrink,
+					CornerRadius: 12,
+					Position:     core.Relative,
+					BorderWidth:  1,
+					BorderColor:  cur.LineRaised,
+					Overflow:     core.Hidden,
 				},
+				Children: previewChildren,
+			}
+			if isOrbit3D || isParticles3D {
+				var lastPan core.Point
+				var panActive bool
+				previewBox.OnPan = func(ev core.PanEvent) {
+					switch ev.Phase {
+					case core.GestureBegan:
+						lastPan = ev.Position
+						panActive = true
+					case core.GestureChanged:
+						if !panActive {
+							lastPan = ev.Position
+							panActive = true
+							return
+						}
+						dx := float32(ev.Position.X - lastPan.X)
+						dy := float32(ev.Position.Y - lastPan.Y)
+						lastPan = ev.Position
+						if dx != 0 || dy != 0 {
+							ed.OrbitAssetPreview(dx*0.015, dy*0.015)
+						}
+					default:
+						panActive = false
+					}
+				}
+			}
+
+			secNodes := []core.Node{previewBox}
+
+			// Interactive turntable orbit controls for 3D models & PBR materials.
+			if isOrbit3D {
+				turntableOn := ed.AssetPreviewTurntable()
+				ttBg := cur.Raised
+				ttFg := cur.TextMuted
+				if turntableOn {
+					ttBg = cur.LineRaised
+					ttFg = cur.TextPrimary
+				}
+				orbitControls := []core.Node{
+					ui.Button{
+						TestID:  "asset-preview-turntable",
+						Icon:    lucide.RotateCw,
+						Text:    ed.T("assetDrawer.turntable"),
+						Label:   ed.T("assetDrawer.turntable"),
+						Variant: ui.ButtonGhost,
+						Size:    ui.SizeSmall,
+						Tint:    func() core.Color { return ttFg },
+						TextStyle: core.Style{
+							FontSize:   11.5,
+							FontWeight: 500,
+							Color:      ttFg,
+						},
+						Style: core.Style{
+							Background:   ttBg,
+							Height:       core.Pt(28),
+							CornerRadius: 6,
+							Padding:      core.Symmetric(0, 10),
+							BorderWidth:  1,
+							BorderColor:  cur.LineRaised,
+						},
+						OnPress: func() {
+							ed.SetAssetPreviewTurntable(!ed.AssetPreviewTurntable())
+						},
+					},
+					ui.Button{
+						TestID:  "asset-preview-orbit-reset",
+						Icon:    lucide.RotateCcw,
+						Text:    ed.T("assetDrawer.resetView"),
+						Label:   ed.T("assetDrawer.resetView"),
+						Variant: ui.ButtonGhost,
+						Size:    ui.SizeSmall,
+						Tint:    func() core.Color { return cur.TextMuted },
+						TextStyle: core.Style{
+							FontSize:   11.5,
+							FontWeight: 500,
+							Color:      cur.TextSecondary,
+						},
+						Style: core.Style{
+							Background:   cur.Raised,
+							Height:       core.Pt(28),
+							CornerRadius: 6,
+							Padding:      core.Symmetric(0, 10),
+							BorderWidth:  1,
+							BorderColor:  cur.LineRaised,
+						},
+						OnPress: func() {
+							ed.ResetAssetPreviewOrbit()
+						},
+					},
+				}
+				if sel.Kind == AssetKindMaterials {
+					orbitControls = append(orbitControls, ui.Button{
+						TestID:  "asset-preview-open-material",
+						Text:    ed.T("assetDrawer.editMaterial"),
+						Variant: ui.ButtonGhost,
+						Size:    ui.SizeSmall,
+						TextStyle: core.Style{
+							FontSize:   11.5,
+							FontWeight: 500,
+							Color:      cur.TextSecondary,
+						},
+						Style: core.Style{
+							Background:   cur.LineRaised,
+							Height:       core.Pt(28),
+							CornerRadius: 6,
+							Padding:      core.Symmetric(0, 10),
+						},
+						OnPress: func() {
+							ed.report(ed.OpenMaterialProjectFile(sel.Path))
+						},
+					})
+				}
+				secNodes = append(secNodes, core.View{
+					TestID:   "asset-preview-orbit-controls",
+					Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignCenter, Gap: 6},
+					Children: orbitControls,
+				})
+			}
+
+			// Interactive play/scrub timeline controls for 2D & 3D particles.
+			if isParticles {
+				curT := ed.AssetParticlePreviewTime()
+				dur := ed.AssetParticlePreviewDuration()
+				const scrubStep = 100 * time.Millisecond
+				const scrubStops = 5
+				scrubDots := make([]core.Node, 0, scrubStops)
+				for i := range scrubStops {
+					stopT := time.Duration(int64(dur) * int64(i) / int64(scrubStops-1))
+					active := curT >= stopT && (i == scrubStops-1 || curT < time.Duration(int64(dur)*int64(i+1)/int64(scrubStops-1)))
+					bg := cur.Raised
+					if active {
+						bg = cur.Accent.Fg
+					}
+					scrubDots = append(scrubDots, core.View{
+						TestID: fmt.Sprintf("asset-particle-scrub-%d", i),
+						Role:   core.RoleButton,
+						Label:  fmt.Sprintf("%.2f s", stopT.Seconds()),
+						Style: core.Style{
+							FlexGrow:     1,
+							Height:       core.Pt(10),
+							CornerRadius: 4,
+							Background:   bg,
+							BorderWidth:  1,
+							BorderColor:  cur.LineRaised,
+							FocusVisible: cur.FocusRing(2),
+						},
+						OnPress: func(core.PressEvent) {
+							ed.SetAssetParticlePreviewTime(stopT)
+						},
+					})
+				}
+				secNodes = append(secNodes, core.View{
+					TestID: "asset-preview-particles",
+					Style:  core.Style{Gap: 8},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{
+								Direction:      core.Row,
+								AlignItems:     core.AlignCenter,
+								JustifyContent: core.JustifySpaceBetween,
+								Gap:            6,
+							},
+							Children: []core.Node{
+								core.View{
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
+									Children: []core.Node{
+										ui.Button{
+											TestID:  "asset-particle-reset",
+											Icon:    lucide.RotateCcw,
+											Label:   ed.T("assetDrawer.resetTime"),
+											Variant: ui.ButtonGhost,
+											Size:    ui.SizeSmall,
+											Tint:    func() core.Color { return cur.TextMuted },
+											Style:   core.Style{Background: cur.Raised, Width: core.Pt(26), Height: core.Pt(26), CornerRadius: 6, BorderWidth: 1, BorderColor: cur.LineRaised},
+											OnPress: func() {
+												ed.SetAssetParticlePreviewTime(0)
+											},
+										},
+										ui.Button{
+											TestID:  "asset-particle-scrub-prev",
+											Icon:    lucide.ChevronLeft,
+											Label:   ed.T("assetDrawer.prevFrame"),
+											Variant: ui.ButtonGhost,
+											Size:    ui.SizeSmall,
+											Tint:    func() core.Color { return cur.TextMuted },
+											Style:   core.Style{Background: cur.Raised, Width: core.Pt(26), Height: core.Pt(26), CornerRadius: 6, BorderWidth: 1, BorderColor: cur.LineRaised},
+											OnPress: func() {
+												ed.SetAssetPreviewPlaying(false)
+												ed.StepAssetParticlePreview(-scrubStep)
+											},
+										},
+										ui.Button{
+											TestID:  "asset-particle-scrub-next",
+											Icon:    lucide.ChevronRight,
+											Label:   ed.T("assetDrawer.nextFrame"),
+											Variant: ui.ButtonGhost,
+											Size:    ui.SizeSmall,
+											Tint:    func() core.Color { return cur.TextMuted },
+											Style:   core.Style{Background: cur.Raised, Width: core.Pt(26), Height: core.Pt(26), CornerRadius: 6, BorderWidth: 1, BorderColor: cur.LineRaised},
+											OnPress: func() {
+												ed.SetAssetPreviewPlaying(false)
+												ed.StepAssetParticlePreview(scrubStep)
+											},
+										},
+									},
+								},
+								core.Text{
+									TestID:  "asset-particle-time-label",
+									Content: fmt.Sprintf("%.2f s / %.2f s", curT.Seconds(), dur.Seconds()),
+									Style:   core.Style{FontSize: 11, Color: cur.TextFaint},
+								},
+							},
+						},
+						core.View{
+							TestID:   "asset-particle-scrub-bar",
+							Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
+							Children: scrubDots,
+						},
+					},
+				})
 			}
 
 			// Clips & frame-by-frame controls when the sprite has multiple frames/clips.

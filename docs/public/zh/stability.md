@@ -123,6 +123,7 @@ order: 204
 | `game/pkg/editor/keychain` | 实验性 | [editor](editor.md) |
 | `game/pkg/editor/scriptplugin` | 实验性 | [editor](editor.md) |
 | `game/pkg/editor/theme` | 实验性 | [editor](editor.md) |
+| `game/pkg/editor/thumbcache` | 实验性 | [editor](editor.md) |
 | `game/pkg/entities` | 实验性 | [entities](entities.md) |
 | `game/pkg/expr` | 稳定 | [expr](expr.md) |
 | `game/pkg/farming` | 实验性 | [farming](farming.md) |

@@ -475,13 +475,18 @@ strings:
   assetDrawer.dimsFontCJKLatin: 字体 · 中文 + 拉丁
   assetDrawer.dimsFontLatin: 字体 · 拉丁
   assetDrawer.dimsFrames: '{w} × {h} · {frames} 帧'
+  assetDrawer.dimsMaterial: PBR 材质
   assetDrawer.dimsNotOnDisk: 磁盘上不存在
+  assetDrawer.dimsParticles2D: 2D 特效
+  assetDrawer.dimsParticles3D: 3D 特效
+  assetDrawer.dimsPrefab: 预制体
   assetDrawer.dimsTileset: 瓦片集
   assetDrawer.dimsTilesetGrid: 16 px · {cols} × {rows} 瓦片
   assetDrawer.dragNewDetail: 在 {layer} 上新建精灵 · 吸附至 {step} px
   assetDrawer.dragSwapDetail: 替换 {name} 的精灵
   assetDrawer.drawerLabel: 资源抽屉
   assetDrawer.dropHint: 拖放文件到任意位置即可导入
+  assetDrawer.editMaterial: 编辑材质
   assetDrawer.emptyAudioFolderHint: '{folder} 为空 · 拖放 .ogg 或 .wav 文件到此处，或询问智能体。'
   assetDrawer.emptyFolderHint: '{folder} 为空 · 拖放文件到此处，或询问智能体。'
   assetDrawer.emptyFolderTitle: '{folder} 为空'
@@ -515,9 +520,18 @@ strings:
   assetDrawer.kindFonts: 字体
   assetDrawer.kindLabelAsset: 资源
   assetDrawer.kindLabelFont: 字体
+  assetDrawer.kindLabelMaterial: 材质
+  assetDrawer.kindLabelModel: 3D 模型
+  assetDrawer.kindLabelParticles: 2D 粒子
+  assetDrawer.kindLabelParticles3D: 3D 粒子
+  assetDrawer.kindLabelPrefab: 预制体
   assetDrawer.kindLabelSound: 音频
   assetDrawer.kindLabelSprite: 精灵
   assetDrawer.kindLabelTileset: 瓦片集
+  assetDrawer.kindMaterials: 材质
+  assetDrawer.kindModels: 模型
+  assetDrawer.kindParticles: 特效
+  assetDrawer.kindPrefabs: 预制体
   assetDrawer.kindSprites: 精灵
   assetDrawer.kindTiles: 瓦片
   assetDrawer.leftRailLabel: 资源文件夹与筛选器
@@ -542,6 +556,8 @@ strings:
   assetDrawer.projectFallback: 项目
   assetDrawer.proposedBannerSubtitle: · 保留前请检查导入设置
   assetDrawer.replaceWithFile: 替换为文件
+  assetDrawer.resetTime: 重置时间轴
+  assetDrawer.resetView: 重置视角
   assetDrawer.resizeLabel: 调整视口与资源抽屉高度
   assetDrawer.revert: 还原
   assetDrawer.searchLabel: 按名称或路径筛选资源
@@ -565,6 +581,7 @@ strings:
   assetDrawer.statusSelected: 已选中资源 {path}
   assetDrawer.statusStoppedPreview: 已停止音频预览
   assetDrawer.statusSwappedSprite: 已将 {target} 的精灵替换为 {name}
+  assetDrawer.turntable: 转盘旋转
   assetDrawer.usedByEmpty: 没有任何位置引用它。智能体可以提议删除它；删除文件前总会先征求你的确认。
   assetDrawer.usedByHeader: 引用位置 · {count}
   assetDrawer.viewportCamera: 相机 · {w} × {h}

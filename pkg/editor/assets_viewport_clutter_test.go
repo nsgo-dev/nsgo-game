@@ -100,6 +100,8 @@ func TestAssetsMode3DViewportDeCluttersOverlaysAndRestoresInSceneMode(t *testing
 		ReduceMotion: true,
 	}))
 	app.Settle()
+	ed.WaitAssetThumbnails()
+	app.Settle()
 
 	// Compact 3D preview in Assets mode keeps the top bar and orientation sphere,
 	// while hiding 2D-only captions and heavy 3D editing chrome.
@@ -158,6 +160,8 @@ func TestAssetsMode2DCaptionsAndCardMetaDeduplication(t *testing.T) {
 		Dark:         false,
 		ReduceMotion: true,
 	}))
+	app.Settle()
+	ed.WaitAssetThumbnails()
 	app.Settle()
 
 	// 2D Assets mode shows the single Assets camera label and drop hint without duplicating viewport-camera-caption.
@@ -222,6 +226,8 @@ func TestSceneAndAssetsSwitchShareIdenticalDockChromeGeometry(t *testing.T) {
 		ReduceMotion: true,
 	}))
 	app.Settle()
+	ed.WaitAssetThumbnails()
+	app.Settle()
 
 	sceneSwitch := app.Find("id:left-rail-switch").Bounds()
 	sceneLeft := app.Find("id:editor-region-scene-tree").Bounds()
@@ -273,6 +279,8 @@ func TestAssetsDrawerResizeHandleAndCollapse(t *testing.T) {
 		Dark:         false,
 		ReduceMotion: true,
 	}))
+	app.Settle()
+	ed.WaitAssetThumbnails()
 	app.Settle()
 
 	if !app.Exists("id:assets-drawer-resize-handle") {
@@ -363,6 +371,8 @@ func TestProblemsPanelCollapseAndReopenFromStatusBar(t *testing.T) {
 		Dark:         false,
 		ReduceMotion: true,
 	}))
+	app.Settle()
+	ed.WaitAssetThumbnails()
 	app.Settle()
 
 	if !app.Exists("id:problems-panel") || !app.Exists("id:problems-collapse") {

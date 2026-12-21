@@ -100,6 +100,7 @@ layers:
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ed.Close() })
 	ed.ProjectAssets = true
 	if err := ed.OpenProject(dir); err != nil {
 		t.Fatal(err)
@@ -110,6 +111,8 @@ layers:
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return EditorView(cx, ed)
 	}, nsgotest.Size(1280, 720))
+	app.Settle()
+	ed.WaitAssetThumbnails()
 	app.Settle()
 
 	readsBefore := ed.assetDrawer.importDiskReads

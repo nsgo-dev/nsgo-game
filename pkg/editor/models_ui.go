@@ -64,7 +64,7 @@ func modelDropTarget(cx *core.Scope, ed *Editor, frame core.View) core.Node {
 			case ModelEntry:
 				return ed.ViewMode == ViewMode3D
 			case AssetDrawerDrag:
-				return ed.ViewMode == ViewMode2D
+				return ed.ViewMode == ViewMode2D || ed.ViewMode == ViewMode3D
 			case sceneFileDrag, prefabDrag:
 				return true
 			default:
@@ -94,8 +94,14 @@ func modelDropTarget(cx *core.Scope, ed *Editor, frame core.View) core.Node {
 				_, err := ed.PlaceModelAt3D(d, float32(ev.Position.X), float32(ev.Position.Y), cw, ch)
 				ed.report(err)
 			case AssetDrawerDrag:
-				_, _, err := ed.dropAssetDragAt(d, float32(ev.Position.X), float32(ev.Position.Y))
-				ed.report(err)
+				if ed.ViewMode == ViewMode3D {
+					cw, ch := ed.CanvasSize()
+					_, _, err := ed.DropAssetAt3D(d.Path, float32(ev.Position.X), float32(ev.Position.Y), cw, ch)
+					ed.report(err)
+				} else {
+					_, _, err := ed.dropAssetDragAt(d, float32(ev.Position.X), float32(ev.Position.Y))
+					ed.report(err)
+				}
 			case sceneFileDrag:
 				var wx, wy float32
 				if ed.ViewMode == ViewMode2D {

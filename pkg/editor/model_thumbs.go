@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/thumbcache"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
@@ -17,42 +18,38 @@ import (
 )
 
 // ModelThumbnailSize is the width and height in pixels of the thumbnails ModelThumbnail renders.
-const ModelThumbnailSize = 64
+const ModelThumbnailSize = thumbcache.DefaultSize
 
-// modelThumb is a rendered thumbnail, or why it could not be rendered.
+// modelThumb is a rendered thumbnail, or why it could not be rendered (fallback path when no project directory is open and a custom ModelResolver serves a model path).
 type modelThumb struct {
 	img *image.RGBA
 	err error
 }
 
-// modelThumbJob is a model built on the UI goroutine for the worker to render: the build belongs to the job alone, so the worker reads it without sharing it.
+// modelThumbJob is a fallback job for custom in-memory ModelResolver entries without a project directory on disk.
 type modelThumbJob struct {
 	key    string
 	gen    uint64
 	built  *scenemodel.Built
 	bounds math3d.AABB
-	// post runs a function on the UI goroutine (core.Scope.Post), nil without a UI.
-	post func(func())
+	post   func(func())
 }
 
-// modelThumbs holds the asset browser's model thumbnails, which one worker goroutine renders off the UI goroutine on a software GPU, one model at a time.
+// modelThumbs manages thumbnail-ready UI subscriptions and the fallback worker for resolver-only models.
 type modelThumbs struct {
-	mu sync.Mutex
-	// key is the project and the asset revision the thumbnails were rendered at, and gen counts its changes, so a thumbnail of a stale model is dropped.
-	key     string
-	gen     uint64
-	done    map[string]modelThumb
-	queued  map[string]bool
-	jobs    []modelThumbJob
-	running bool
-	// worker counts the running worker, for tests that wait for it.
-	worker sync.WaitGroup
-	// listeners run on the UI goroutine after a thumbnail is rendered; mounted thumbnail views subscribe to redraw.
+	mu           sync.Mutex
+	key          string
+	gen          uint64
+	done         map[string]modelThumb
+	queued       map[string]bool
+	jobs         []modelThumbJob
+	running      bool
+	worker       sync.WaitGroup
 	nextListener uint64
 	listeners    map[uint64]func()
 }
 
-// subscribe registers fn to run on the UI goroutine whenever a model thumbnail finishes rendering, and returns an unsubscribe function.
+// subscribe registers fn to run on the UI goroutine whenever any thumbnail finishes rendering, and returns an unsubscribe function.
 func (t *modelThumbs) subscribe(fn func()) func() {
 	if fn == nil {
 		return func() {}
@@ -89,11 +86,146 @@ func (t *modelThumbs) notifyReady() {
 	}
 }
 
-// ModelThumbnail returns a picture of m, ModelThumbnailSize pixels square: its geometry framed from above, in front and to the right, lit by DefaultLights3D on a transparent background. The first call for a model loads it on the calling goroutine, the UI goroutine, as everything the Resolver serves loads, and leaves the rendering, through scenemodel on NSGo's software GPU (gpu.SoftwareRenderer), to a worker goroutine: it returns nil and no error, and the asset browser redraws when the picture is ready. The model loads apart from the 3D build's cache, which keeps only what the scene uses. It returns an error when m's model does not load or draws no geometry. The thumbnails are kept until the open project changes or its built assets reload (ReloadAssets).
+func (e *Editor) setThumbPost(cx *core.Scope) {
+	if e == nil {
+		return
+	}
+	e.thumbPostMu.Lock()
+	if cx != nil {
+		e.thumbPost = cx.Post
+	} else {
+		e.thumbPost = nil
+	}
+	e.thumbPostMu.Unlock()
+}
+
+func (e *Editor) getThumbPost() func(func()) {
+	if e == nil {
+		return nil
+	}
+	e.thumbPostMu.Lock()
+	p := e.thumbPost
+	e.thumbPostMu.Unlock()
+	return p
+}
+
+// ensureThumbCache lazily initializes (or switches) the project's off-thread thumbnail service.
+func (e *Editor) ensureThumbCache() *thumbcache.Service {
+	if e == nil {
+		return nil
+	}
+	root := ""
+	cacheDir := ""
+	if e.ProjectPath != "" {
+		root = filepath.Dir(e.ProjectPath)
+		cacheDir = filepath.Join(root, ".nsgo", "cache", "thumbs")
+	}
+	if e.thumbCache != nil && e.thumbCacheRoot == root {
+		return e.thumbCache
+	}
+	if e.thumbCache != nil {
+		_ = e.thumbCache.Close()
+		e.thumbCache = nil
+	}
+	e.thumbCacheRoot = root
+	e.thumbCache = thumbcache.New(thumbcache.Config{
+		ProjectRoot: root,
+		CacheDir:    cacheDir,
+		Size:        ModelThumbnailSize,
+		OnReady: func(string) {
+			e.thumbReadyRev.Add(1)
+			if post := e.getThumbPost(); post != nil {
+				post(func() {
+					e.assetDrawer.drawerRev++
+					e.assetDrawer.cacheKey = ""
+					e.thumbs.notifyReady()
+					e.notify()
+				})
+			}
+		},
+	})
+	return e.thumbCache
+}
+
+// closeThumbCache stops all background thumbnail workers and flushes the persistent disk manifest.
+func (e *Editor) closeThumbCache() {
+	if e == nil {
+		return
+	}
+	if e.thumbCache != nil {
+		_ = e.thumbCache.Close()
+		e.thumbCache = nil
+		e.thumbCacheRoot = ""
+	}
+}
+
+// reloadThumbCache marks in-memory thumbnails for background content-hash revalidation
+// while preserving the disk cache so unchanged assets incur zero software-GPU re-renders.
+func (e *Editor) reloadThumbCache() {
+	if e == nil {
+		return
+	}
+	if e.thumbCache != nil {
+		e.thumbCache.MarkAllStale()
+	}
+	e.assetDrawer.drawerRev++
+	e.assetDrawer.cacheKey = ""
+}
+
+// ThumbnailCacheStats returns cumulative hit, render, error, and eviction counters for the
+// editor's off-thread thumbnail service.
+func (e *Editor) ThumbnailCacheStats() thumbcache.Stats {
+	if e == nil || e.thumbCache == nil {
+		return thumbcache.Stats{}
+	}
+	return e.thumbCache.Stats()
+}
+
+// WaitAssetThumbnails blocks until all queued asset and model thumbnails have finished
+// decoding or rendering offscreen.
+func (e *Editor) WaitAssetThumbnails() {
+	if e == nil {
+		return
+	}
+	if e.thumbCache != nil {
+		e.thumbCache.Wait()
+	}
+	e.thumbs.worker.Wait()
+}
+
+// ModelThumbnail returns a framed square thumbnail of m rendered off the UI goroutine on a
+// worker-reused software GPU and persisted in the project's content-hashed disk cache
+// (.nsgo/cache/thumbs/). On a cache miss it queues the work asynchronously and returns (nil, nil),
+// redrawing subscribers when ready.
 func (e *Editor) ModelThumbnail(m ModelEntry) (*image.RGBA, error) {
 	if e == nil {
 		return nil, errors.New("editor: nil editor")
 	}
+	if err := m.valid(); err != nil {
+		return nil, err
+	}
+
+	// Built-in primitives and project-backed models always go through the unified off-thread thumbcache.
+	if m.Mesh != "" || e.ProjectPath != "" {
+		svc := e.ensureThumbCache()
+		var req thumbcache.Request
+		if m.Mesh != "" {
+			req = thumbcache.Request{Mesh: m.Mesh, Kind: thumbcache.KindMesh}
+		} else {
+			req = thumbcache.Request{Path: m.Path, Kind: thumbcache.KindModel}
+		}
+		res, ok := svc.Lookup(req)
+		if !ok {
+			return nil, nil
+		}
+		return res.Image, res.Err
+	}
+
+	// Fallback for standalone custom ModelResolver without a project directory on disk.
+	return e.resolverOnlyModelThumbnail(m)
+}
+
+func (e *Editor) resolverOnlyModelThumbnail(m ModelEntry) (*image.RGBA, error) {
 	t := &e.thumbs
 	key := e.ProjectPath + "\x00" + strconv.FormatUint(e.assetsRev, 10)
 	t.mu.Lock()
@@ -112,19 +244,12 @@ func (e *Editor) ModelThumbnail(m ModelEntry) (*image.RGBA, error) {
 	gen := t.gen
 	t.mu.Unlock()
 
-	// The model loads here, on the UI goroutine, as everything the Resolver serves does; only the rendering runs on the worker. It loads through files of its own rather than the 3D build's cache, so browsing the list keeps no model the scene does not use, and they are dropped with the build once the thumbnail is rendered.
 	assets := scene3DAssets{models: e.ModelResolver, resolver: e.Resolver}
-	if e.ProjectPath != "" {
-		assets.files = scenemodel.NewAssets(newConfinedProjectDirFS(filepath.Dir(e.ProjectPath)))
-	}
 	built, bounds, err := buildModelWith3D(m, assets)
 	if err == nil && bounds.Empty() {
 		err = fmt.Errorf("editor: %s draws no geometry", m.Key())
 	}
-	var post func(func())
-	if e.scope != nil {
-		post = e.scope.Post
-	}
+	post := e.getThumbPost()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.gen != gen {
@@ -144,10 +269,12 @@ func (e *Editor) ModelThumbnail(m ModelEntry) (*image.RGBA, error) {
 	return nil, nil
 }
 
-// renderModelThumbs renders the queued thumbnails one by one until none is left.
+// renderModelThumbs renders fallback resolver-only thumbnails reusing one SoftwareRenderer per batch.
 func (e *Editor) renderModelThumbs() {
 	t := &e.thumbs
 	defer t.worker.Done()
+	sr := gpu.NewSoftwareRenderer(ModelThumbnailSize, ModelThumbnailSize, viewport3DDepthFormat)
+	defer sr.Close()
 	for {
 		t.mu.Lock()
 		if len(t.jobs) == 0 {
@@ -159,7 +286,7 @@ func (e *Editor) renderModelThumbs() {
 		t.jobs = t.jobs[1:]
 		t.mu.Unlock()
 
-		img, err := renderModelThumbnail(job.built, job.bounds)
+		img, err := renderModelThumbnailWithSR(sr, job.built, job.bounds)
 		t.mu.Lock()
 		if job.gen == t.gen {
 			t.done[job.key] = modelThumb{img: img, err: err}
@@ -176,15 +303,12 @@ func (e *Editor) renderModelThumbs() {
 
 // WaitModelThumbnails blocks until all model thumbnails queued so far have finished rendering offscreen.
 func (e *Editor) WaitModelThumbnails() {
-	if e == nil {
-		return
-	}
-	e.thumbs.worker.Wait()
+	e.WaitAssetThumbnails()
 }
 
 // waitModelThumbnails blocks until the thumbnails queued so far are rendered.
 func (e *Editor) waitModelThumbnails() {
-	e.WaitModelThumbnails()
+	e.WaitAssetThumbnails()
 }
 
 // thumbnailCamera3D returns an orbit camera that frames bounds from the default view's direction, with clip planes around them.
@@ -203,10 +327,8 @@ func thumbnailCamera3D(bounds math3d.AABB) OrbitCamera3D {
 	return cam
 }
 
-// renderModelThumbnail draws built, whose geometry lies in bounds, into a new image ModelThumbnailSize pixels square on a software GPU of its own.
-func renderModelThumbnail(built *scenemodel.Built, bounds math3d.AABB) (*image.RGBA, error) {
-	sr := gpu.NewSoftwareRenderer(ModelThumbnailSize, ModelThumbnailSize, viewport3DDepthFormat)
-	defer sr.Close()
+// renderModelThumbnailWithSR draws built into a fresh RGBA image using a reused SoftwareRenderer.
+func renderModelThumbnailWithSR(sr *gpu.SoftwareRenderer, built *scenemodel.Built, bounds math3d.AABB) (*image.RGBA, error) {
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "editor.thumbnail", DepthFormat: viewport3DDepthFormat})
 	if err != nil {
@@ -233,5 +355,8 @@ func renderModelThumbnail(built *scenemodel.Built, bounds math3d.AABB) (*image.R
 	if err := sr.LastError(); err != nil {
 		return nil, fmt.Errorf("editor: thumbnail: %w", err)
 	}
-	return sr.Image(), nil
+	src := sr.Image()
+	out := image.NewRGBA(src.Bounds())
+	copy(out.Pix, src.Pix)
+	return out, nil
 }

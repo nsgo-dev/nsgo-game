@@ -475,13 +475,18 @@ strings:
   assetDrawer.dimsFontCJKLatin: font · 中文 + Latin
   assetDrawer.dimsFontLatin: font · Latin
   assetDrawer.dimsFrames: '{w} × {h} · {frames} frames'
+  assetDrawer.dimsMaterial: PBR material
   assetDrawer.dimsNotOnDisk: not on disk
+  assetDrawer.dimsParticles2D: 2D VFX
+  assetDrawer.dimsParticles3D: 3D VFX
+  assetDrawer.dimsPrefab: Prefab
   assetDrawer.dimsTileset: tileset
   assetDrawer.dimsTilesetGrid: 16 px · {cols} × {rows} tiles
   assetDrawer.dragNewDetail: new Sprite on {layer} · snapped to {step} px
   assetDrawer.dragSwapDetail: swap sprite on {name}
   assetDrawer.drawerLabel: Asset drawer
   assetDrawer.dropHint: Drop files anywhere to import
+  assetDrawer.editMaterial: Edit material
   assetDrawer.emptyAudioFolderHint: '{folder} is empty · Drop .ogg or .wav files here, or ask the agent.'
   assetDrawer.emptyFolderHint: '{folder} is empty · Drop files here, or ask the agent.'
   assetDrawer.emptyFolderTitle: '{folder} is empty'
@@ -515,9 +520,18 @@ strings:
   assetDrawer.kindFonts: Fonts
   assetDrawer.kindLabelAsset: Asset
   assetDrawer.kindLabelFont: Font
+  assetDrawer.kindLabelMaterial: Material
+  assetDrawer.kindLabelModel: 3D Model
+  assetDrawer.kindLabelParticles: 2D Particles
+  assetDrawer.kindLabelParticles3D: 3D Particles
+  assetDrawer.kindLabelPrefab: Prefab
   assetDrawer.kindLabelSound: Sound
   assetDrawer.kindLabelSprite: Sprite
   assetDrawer.kindLabelTileset: Tileset
+  assetDrawer.kindMaterials: Materials
+  assetDrawer.kindModels: Models
+  assetDrawer.kindParticles: VFX
+  assetDrawer.kindPrefabs: Prefabs
   assetDrawer.kindSprites: Sprites
   assetDrawer.kindTiles: Tiles
   assetDrawer.leftRailLabel: Asset folders and filters
@@ -542,6 +556,8 @@ strings:
   assetDrawer.projectFallback: project
   assetDrawer.proposedBannerSubtitle: · review import settings before keeping
   assetDrawer.replaceWithFile: Replace with a file
+  assetDrawer.resetTime: Reset timeline
+  assetDrawer.resetView: Reset view
   assetDrawer.resizeLabel: Resize viewport and asset drawer
   assetDrawer.revert: Revert
   assetDrawer.searchLabel: Filter assets by name or path
@@ -565,6 +581,7 @@ strings:
   assetDrawer.statusSelected: Selected asset {path}
   assetDrawer.statusStoppedPreview: Stopped sound preview
   assetDrawer.statusSwappedSprite: Swapped sprite on {target} to {name}
+  assetDrawer.turntable: Turntable
   assetDrawer.usedByEmpty: Nothing references it. The agent can propose deleting it; deleting files always asks you.
   assetDrawer.usedByHeader: USED BY · {count}
   assetDrawer.viewportCamera: Camera · {w} × {h}
