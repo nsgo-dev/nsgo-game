@@ -21,6 +21,9 @@ const fixStateMachine = "write the state machine as version: 1 YAML with entry, 
 // StateMachineVersion is the schema version of *.states.yaml files this package reads and writes.
 const StateMachineVersion = 1
 
+// MaxNestedStateMachineDepth caps nested state machine recursion depth to prevent runaway nesting chains.
+const MaxNestedStateMachineDepth = 16
+
 // AnyState is the special TransitionDoc.From value matching any active state other than TransitionDoc.To.
 const AnyState = "*"
 
@@ -54,9 +57,43 @@ type StateMachineDoc struct {
 	Entry string `yaml:"entry" schema:"required"`
 	// Parameters are the named inputs that transition conditions read.
 	Parameters []ParamDoc `yaml:"parameters,omitempty"`
-	// States are the named animation states, each playing one animation clip.
+	// States are the named animation states of the base layer.
 	States []StateDoc `yaml:"states" schema:"required"`
-	// Transitions are the directed edges evaluated in declaration order on every fixed Update step.
+	// Transitions are the directed edges evaluated on every fixed Update step, ordered by descending priority and declaration order.
+	Transitions []TransitionDoc `yaml:"transitions,omitempty"`
+	// Layers are optional additional concurrent state machine layers composited in declaration order on top of the base layer.
+	Layers []StateMachineLayerDoc `yaml:"layers,omitempty"`
+}
+
+// LayerBlendMode selects how an overlay layer composes over lower layers.
+type LayerBlendMode string
+
+const (
+	// LayerBlendReplace blends the layer over lower layers by weight (default when empty).
+	LayerBlendReplace LayerBlendMode = "replace"
+	// LayerBlendAdditive adds the layer's weighted numeric and color deltas onto lower layers.
+	LayerBlendAdditive LayerBlendMode = "additive"
+)
+
+// StateMachineLayerDoc declares one concurrent overlay state machine layer composited over lower layers.
+type StateMachineLayerDoc struct {
+	// Name is the unique layer identifier within the state machine, such as "upper_body" or "hit_flash".
+	Name string `yaml:"name" schema:"required"`
+	// Weight is the optional layer influence in [0, 1]; nil defaults to 1.
+	Weight *float32 `yaml:"weight,omitempty" schema:"minimum=0,maximum=1"`
+	// WeightParam optionally names a declared float parameter (clamped to [0, 1]) that drives layer weight at runtime.
+	WeightParam string `yaml:"weightParam,omitempty"`
+	// Mode selects how this layer composes onto lower layers: "replace" (default) or "additive".
+	Mode LayerBlendMode `yaml:"mode,omitempty" schema:"enum=replace|additive"`
+	// Properties optionally restricts which track property names (such as "tint", "alpha", or "sprite.frame") this layer writes; empty allows all properties.
+	Properties []string `yaml:"properties,omitempty"`
+	// Targets optionally restricts which track target IDs (such as "" for self or a child object ID) this layer writes; empty allows all targets.
+	Targets []string `yaml:"targets,omitempty"`
+	// Entry is the name of the layer's initial state when playback starts or resets.
+	Entry string `yaml:"entry" schema:"required"`
+	// States are the named animation states of this layer.
+	States []StateDoc `yaml:"states" schema:"required"`
+	// Transitions are the directed edges evaluated on every fixed Update step for this layer.
 	Transitions []TransitionDoc `yaml:"transitions,omitempty"`
 }
 
@@ -76,9 +113,11 @@ type StateDoc struct {
 	Name string `yaml:"name" schema:"required"`
 	// Clip is the project-relative path or resolver key of the animation clip resource played while this state is active.
 	Clip string `yaml:"clip,omitempty"`
-	// Blend2D optionally makes this state a 2D blend space that picks among clip samples by two float parameters, instead of playing Clip. A state chooses exactly one of clip, blend2d or states.
+	// Blend1D optionally makes this state a 1D blend space driven by one float parameter, instead of playing Clip. A state chooses exactly one of clip, blend1d, blend2d or states.
+	Blend1D *Blend1DDoc `yaml:"blend1d,omitempty"`
+	// Blend2D optionally makes this state a 2D blend space that picks or blends clip samples by two float parameters, instead of playing Clip. A state chooses exactly one of clip, blend1d, blend2d or states.
 	Blend2D *Blend2DDoc `yaml:"blend2d,omitempty"`
-	// Nested optionally names a nested state machine resource this state runs, instead of playing Clip. A state chooses exactly one of clip, blend2d or states. Metadata only until nested-machine playback lands.
+	// Nested optionally names a nested state machine resource this state runs, instead of playing Clip. A state chooses exactly one of clip, blend1d, blend2d or states.
 	Nested string `yaml:"states,omitempty"`
 	// Speed is an optional playback speed multiplier (> 0); 0 or omitted plays at 1x speed.
 	Speed float32 `yaml:"speed,omitempty" schema:"minimum=0"`
@@ -90,19 +129,48 @@ type StateDoc struct {
 	Y *float32 `yaml:"y,omitempty"`
 }
 
-// Blend2DDoc selects a clip sample from a two-dimensional parameter vector.
+// Blend1DDoc selects or blends clip samples along a single scalar float parameter.
+type Blend1DDoc struct {
+	// Param is the declared float parameter name driving the 1D blend space.
+	Param string `yaml:"param" schema:"required"`
+	// Mode selects "discrete" (nearest sample with phase sync, default when empty) or "blend" (linear numeric and color blending).
+	Mode string `yaml:"mode,omitempty" schema:"enum=discrete|blend"`
+	// Hysteresis is an optional non-negative dead-band distance preventing rapid oscillation between adjacent samples in "discrete" mode.
+	Hysteresis float32 `yaml:"hysteresis,omitempty" schema:"minimum=0"`
+	// Samples are the clips placed along Param.
+	Samples []Blend1DSampleDoc `yaml:"samples" schema:"required"`
+}
+
+// Blend1DSampleDoc places one clip at Value on a Blend1DDoc's parameter axis.
+type Blend1DSampleDoc struct {
+	// Value is the sample coordinate along Param.
+	Value float32 `yaml:"value"`
+	// Clip is the project-relative path or resolver key of the animation clip resource.
+	Clip string `yaml:"clip" schema:"required"`
+}
+
+// Blend2DDoc selects or blends clip samples from a two-dimensional parameter vector.
 type Blend2DDoc struct {
-	X       string           `yaml:"x"`
-	Y       string           `yaml:"y"`
-	Mode    string           `yaml:"mode,omitempty"`
-	Samples []BlendSampleDoc `yaml:"samples"`
+	// X is the declared float parameter name for the horizontal axis.
+	X string `yaml:"x" schema:"required"`
+	// Y is the declared float parameter name for the vertical axis.
+	Y string `yaml:"y" schema:"required"`
+	// Mode selects "discrete" (nearest sample with phase sync, default when empty) or "blend" (barycentric numeric and color blending).
+	Mode string `yaml:"mode,omitempty" schema:"enum=discrete|blend"`
+	// Hysteresis is an optional non-negative dead-band distance preventing directional chatter in "discrete" mode.
+	Hysteresis float32 `yaml:"hysteresis,omitempty" schema:"minimum=0"`
+	// Samples are the clips placed in the 2D parameter space.
+	Samples []BlendSampleDoc `yaml:"samples" schema:"required"`
 }
 
 // BlendSampleDoc places one clip at the point (X, Y) of a Blend2DDoc's parameter space.
 type BlendSampleDoc struct {
-	X    float32 `yaml:"x"`
-	Y    float32 `yaml:"y"`
-	Clip string  `yaml:"clip"`
+	// X is the sample horizontal coordinate.
+	X float32 `yaml:"x"`
+	// Y is the sample vertical coordinate.
+	Y float32 `yaml:"y"`
+	// Clip is the project-relative path or resolver key of the animation clip resource.
+	Clip string `yaml:"clip" schema:"required"`
 }
 
 // TransitionDoc declares one directed transition from From (or "*" for any state) to To.
@@ -115,13 +183,13 @@ type TransitionDoc struct {
 	Label string `yaml:"label,omitempty"`
 	// When is an optional boolean expression over declared parameters, such as "|move.x| > 0.1" or "jump && on_floor".
 	When string `yaml:"when,omitempty"`
-	// OnEnd fires this transition when the source state's clip finishes playing (and When, if set, is also true).
+	// OnEnd fires this transition when the source state finishes playing (and When, if set, is also true).
 	OnEnd bool `yaml:"onEnd,omitempty"`
-	// Switch selects when the transition takes effect: "immediate", "sync" or "atEnd" (which, like OnEnd, waits for the source clip to finish); empty means immediate. Metadata only until runtime crossfade lands.
+	// Switch selects when and how the transition takes effect: "immediate" (default), "sync" (preserves normalized clip phase), or "atEnd" (waits for the source state or loop cycle to finish).
 	Switch string `yaml:"switch,omitempty" schema:"enum=immediate|sync|atEnd"`
-	// XFade is the crossfade length into the target state; must be finite and non-negative. Metadata only until runtime crossfade lands.
+	// XFade is the crossfade duration in seconds into the target state; numeric and color tracks blend linearly while discrete frames switch at midpoint.
 	XFade float32 `yaml:"xfade,omitempty" schema:"minimum=0"`
-	// Priority orders transitions that could fire at the same time. Metadata only until runtime travel playback lands.
+	// Priority orders transitions that could fire on the same step; higher priority wins over declaration order.
 	Priority int `yaml:"priority,omitempty"`
 }
 
@@ -241,21 +309,74 @@ func ValidateStateMachine(doc *StateMachineDoc) error {
 		params[p.Name] = p.Type
 	}
 
-	if len(doc.States) == 0 {
-		return smErr("state machine must define at least one state", "states")
+	if err := validateMachineGraph(doc.States, doc.Entry, doc.Transitions, params, nil); err != nil {
+		return err
 	}
-	states := make(map[string]struct{}, len(doc.States))
-	for i := range doc.States {
-		st := &doc.States[i]
+
+	layerNames := make(map[string]struct{}, len(doc.Layers))
+	for i := range doc.Layers {
+		layer := &doc.Layers[i]
+		idx := strconv.Itoa(i)
+		prefix := []string{"layers", idx}
+		if strings.TrimSpace(layer.Name) == "" || layer.Name != strings.TrimSpace(layer.Name) {
+			return smErr(fmt.Sprintf("invalid layer name %q", layer.Name), appendPath(prefix, "name")...)
+		}
+		if _, dup := layerNames[layer.Name]; dup {
+			return smErr(fmt.Sprintf("duplicate layer %q", layer.Name), appendPath(prefix, "name")...)
+		}
+		layerNames[layer.Name] = struct{}{}
+		if layer.Weight != nil {
+			w := float64(*layer.Weight)
+			if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || w > 1 {
+				return smErr(fmt.Sprintf("layer %q weight %v must be finite and in [0, 1]", layer.Name, *layer.Weight), appendPath(prefix, "weight")...)
+			}
+		}
+		if layer.WeightParam != "" {
+			if typ, ok := params[layer.WeightParam]; !ok || typ != ParamFloat {
+				return smErr(fmt.Sprintf("layer %q weightParam %q must be a declared float", layer.Name, layer.WeightParam), appendPath(prefix, "weightParam")...)
+			}
+		}
+		if layer.Mode != "" && layer.Mode != LayerBlendReplace && layer.Mode != LayerBlendAdditive {
+			return smErr(fmt.Sprintf("layer %q mode %q must be replace or additive", layer.Name, layer.Mode), appendPath(prefix, "mode")...)
+		}
+		for j, prop := range layer.Properties {
+			if strings.TrimSpace(prop) == "" || prop != strings.TrimSpace(prop) {
+				return smErr(fmt.Sprintf("layer %q property filter %q must be non-empty", layer.Name, prop), appendPath(prefix, "properties", strconv.Itoa(j))...)
+			}
+		}
+		if err := validateMachineGraph(layer.States, layer.Entry, layer.Transitions, params, prefix); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func appendPath(prefix []string, more ...string) []string {
+	out := make([]string, 0, len(prefix)+len(more))
+	out = append(out, prefix...)
+	out = append(out, more...)
+	return out
+}
+
+func validateMachineGraph(stateDocs []StateDoc, entry string, transitions []TransitionDoc, params map[string]ParamType, prefix []string) error {
+	if len(stateDocs) == 0 {
+		return smErr("state machine must define at least one state", appendPath(prefix, "states")...)
+	}
+	states := make(map[string]struct{}, len(stateDocs))
+	for i := range stateDocs {
+		st := &stateDocs[i]
 		idx := strconv.Itoa(i)
 		if strings.TrimSpace(st.Name) == "" || st.Name != strings.TrimSpace(st.Name) || st.Name == AnyState {
-			return smErr(fmt.Sprintf("invalid state name %q", st.Name), "states", idx, "name")
+			return smErr(fmt.Sprintf("invalid state name %q", st.Name), appendPath(prefix, "states", idx, "name")...)
 		}
 		if _, dup := states[st.Name]; dup {
-			return smErr(fmt.Sprintf("duplicate state %q", st.Name), "states", idx, "name")
+			return smErr(fmt.Sprintf("duplicate state %q", st.Name), appendPath(prefix, "states", idx, "name")...)
 		}
 		variants := 0
 		if strings.TrimSpace(st.Clip) != "" {
+			variants++
+		}
+		if st.Blend1D != nil {
 			variants++
 		}
 		if st.Blend2D != nil {
@@ -265,91 +386,120 @@ func ValidateStateMachine(doc *StateMachineDoc) error {
 			variants++
 		}
 		if variants == 0 {
-			return smErr(fmt.Sprintf("state %q must name a clip", st.Name), "states", idx, "clip")
+			return smErr(fmt.Sprintf("state %q must name a clip", st.Name), appendPath(prefix, "states", idx, "clip")...)
 		}
 		if variants > 1 {
-			return smErr(fmt.Sprintf("state %q must choose exactly one of clip, blend2d or states", st.Name), "states", idx)
+			return smErr(fmt.Sprintf("state %q must choose exactly one of clip, blend1d, blend2d or states", st.Name), appendPath(prefix, "states", idx)...)
+		}
+		if st.Blend1D != nil {
+			b := st.Blend1D
+			if b.Param == "" {
+				return smErr(fmt.Sprintf("state %q blend1d must name param", st.Name), appendPath(prefix, "states", idx, "blend1d", "param")...)
+			}
+			if typ, ok := params[b.Param]; !ok || typ != ParamFloat {
+				return smErr(fmt.Sprintf("state %q blend1d parameter %q must be a declared float", st.Name, b.Param), appendPath(prefix, "states", idx, "blend1d", "param")...)
+			}
+			if b.Mode != "" && b.Mode != "discrete" && b.Mode != "blend" {
+				return smErr(fmt.Sprintf("state %q blend1d mode %q must be discrete or blend", st.Name, b.Mode), appendPath(prefix, "states", idx, "blend1d", "mode")...)
+			}
+			if math.IsNaN(float64(b.Hysteresis)) || math.IsInf(float64(b.Hysteresis), 0) || b.Hysteresis < 0 {
+				return smErr(fmt.Sprintf("state %q blend1d hysteresis %v must be finite and non-negative", st.Name, b.Hysteresis), appendPath(prefix, "states", idx, "blend1d", "hysteresis")...)
+			}
+			if len(b.Samples) == 0 {
+				return smErr(fmt.Sprintf("state %q blend1d must define samples", st.Name), appendPath(prefix, "states", idx, "blend1d", "samples")...)
+			}
+			for sample, s := range b.Samples {
+				if strings.TrimSpace(s.Clip) == "" {
+					return smErr("blend1d sample must name a clip", appendPath(prefix, "states", idx, "blend1d", "samples", strconv.Itoa(sample), "clip")...)
+				}
+				if math.IsNaN(float64(s.Value)) || math.IsInf(float64(s.Value), 0) {
+					return smErr("blend1d sample value must be finite", appendPath(prefix, "states", idx, "blend1d", "samples", strconv.Itoa(sample), "value")...)
+				}
+			}
 		}
 		if st.Blend2D != nil {
 			b := st.Blend2D
 			if b.X == "" || b.Y == "" {
-				return smErr(fmt.Sprintf("state %q blend2d must name x and y parameters", st.Name), "states", idx, "blend2d")
+				return smErr(fmt.Sprintf("state %q blend2d must name x and y parameters", st.Name), appendPath(prefix, "states", idx, "blend2d")...)
 			}
 			for _, name := range []string{b.X, b.Y} {
 				if typ, ok := params[name]; !ok || typ != ParamFloat {
-					return smErr(fmt.Sprintf("state %q blend2d parameter %q must be a declared float", st.Name, name), "states", idx, "blend2d")
+					return smErr(fmt.Sprintf("state %q blend2d parameter %q must be a declared float", st.Name, name), appendPath(prefix, "states", idx, "blend2d")...)
 				}
 			}
 			if b.Mode != "" && b.Mode != "discrete" && b.Mode != "blend" {
-				return smErr(fmt.Sprintf("state %q blend2d mode %q must be discrete or blend", st.Name, b.Mode), "states", idx, "blend2d", "mode")
+				return smErr(fmt.Sprintf("state %q blend2d mode %q must be discrete or blend", st.Name, b.Mode), appendPath(prefix, "states", idx, "blend2d", "mode")...)
+			}
+			if math.IsNaN(float64(b.Hysteresis)) || math.IsInf(float64(b.Hysteresis), 0) || b.Hysteresis < 0 {
+				return smErr(fmt.Sprintf("state %q blend2d hysteresis %v must be finite and non-negative", st.Name, b.Hysteresis), appendPath(prefix, "states", idx, "blend2d", "hysteresis")...)
 			}
 			if len(b.Samples) == 0 {
-				return smErr(fmt.Sprintf("state %q blend2d must define samples", st.Name), "states", idx, "blend2d", "samples")
+				return smErr(fmt.Sprintf("state %q blend2d must define samples", st.Name), appendPath(prefix, "states", idx, "blend2d", "samples")...)
 			}
 			for sample, s := range b.Samples {
-				if s.Clip == "" {
-					return smErr("blend2d sample must name a clip", "states", idx, "blend2d", "samples", strconv.Itoa(sample), "clip")
+				if strings.TrimSpace(s.Clip) == "" {
+					return smErr("blend2d sample must name a clip", appendPath(prefix, "states", idx, "blend2d", "samples", strconv.Itoa(sample), "clip")...)
 				}
 				if math.IsNaN(float64(s.X)) || math.IsInf(float64(s.X), 0) || math.IsNaN(float64(s.Y)) || math.IsInf(float64(s.Y), 0) {
-					return smErr("blend2d sample coordinates must be finite", "states", idx, "blend2d", "samples", strconv.Itoa(sample))
+					return smErr("blend2d sample coordinates must be finite", appendPath(prefix, "states", idx, "blend2d", "samples", strconv.Itoa(sample))...)
 				}
 			}
 		}
 		if math.IsNaN(float64(st.Speed)) || math.IsInf(float64(st.Speed), 0) || st.Speed < 0 {
-			return smErr(fmt.Sprintf("state %q speed %v must be finite and non-negative", st.Name, st.Speed), "states", idx, "speed")
+			return smErr(fmt.Sprintf("state %q speed %v must be finite and non-negative", st.Name, st.Speed), appendPath(prefix, "states", idx, "speed")...)
 		}
 		if st.X != nil && (math.IsNaN(float64(*st.X)) || math.IsInf(float64(*st.X), 0)) {
-			return smErr(fmt.Sprintf("state %q x must be finite", st.Name), "states", idx, "x")
+			return smErr(fmt.Sprintf("state %q x must be finite", st.Name), appendPath(prefix, "states", idx, "x")...)
 		}
 		if st.Y != nil && (math.IsNaN(float64(*st.Y)) || math.IsInf(float64(*st.Y), 0)) {
-			return smErr(fmt.Sprintf("state %q y must be finite", st.Name), "states", idx, "y")
+			return smErr(fmt.Sprintf("state %q y must be finite", st.Name), appendPath(prefix, "states", idx, "y")...)
 		}
 		states[st.Name] = struct{}{}
 	}
 
-	if doc.Entry == "" {
-		return smErr("missing entry state", "entry")
+	if entry == "" {
+		return smErr("missing entry state", appendPath(prefix, "entry")...)
 	}
-	if _, ok := states[doc.Entry]; !ok {
-		return smErr(fmt.Sprintf("entry state %q is not defined", doc.Entry), "entry")
+	if _, ok := states[entry]; !ok {
+		return smErr(fmt.Sprintf("entry state %q is not defined", entry), appendPath(prefix, "entry")...)
 	}
 
-	for i := range doc.Transitions {
-		tr := &doc.Transitions[i]
+	for i := range transitions {
+		tr := &transitions[i]
 		idx := strconv.Itoa(i)
 		if tr.From == "" {
-			return smErr("transition is missing 'from' state", "transitions", idx, "from")
+			return smErr("transition is missing 'from' state", appendPath(prefix, "transitions", idx, "from")...)
 		}
 		if tr.From != AnyState {
 			if _, ok := states[tr.From]; !ok {
-				return smErr(fmt.Sprintf("transition from missing state %q", tr.From), "transitions", idx, "from")
+				return smErr(fmt.Sprintf("transition from missing state %q", tr.From), appendPath(prefix, "transitions", idx, "from")...)
 			}
 		}
 		if tr.To == "" {
-			return smErr("transition is missing 'to' state", "transitions", idx, "to")
+			return smErr("transition is missing 'to' state", appendPath(prefix, "transitions", idx, "to")...)
 		}
 		if _, ok := states[tr.To]; !ok {
-			return smErr(fmt.Sprintf("transition to missing state %q", tr.To), "transitions", idx, "to")
+			return smErr(fmt.Sprintf("transition to missing state %q", tr.To), appendPath(prefix, "transitions", idx, "to")...)
 		}
 		if tr.From == tr.To {
-			return smErr(fmt.Sprintf("transition from %q to itself is not allowed", tr.From), "transitions", idx, "to")
+			return smErr(fmt.Sprintf("transition from %q to itself is not allowed", tr.From), appendPath(prefix, "transitions", idx, "to")...)
 		}
 		if tr.Switch != "" && tr.Switch != "immediate" && tr.Switch != "sync" && tr.Switch != "atEnd" {
-			return smErr(fmt.Sprintf("transition switch %q must be immediate, sync or atEnd", tr.Switch), "transitions", idx, "switch")
+			return smErr(fmt.Sprintf("transition switch %q must be immediate, sync or atEnd", tr.Switch), appendPath(prefix, "transitions", idx, "switch")...)
 		}
 		if math.IsNaN(float64(tr.XFade)) || math.IsInf(float64(tr.XFade), 0) || tr.XFade < 0 {
-			return smErr("transition xfade must be finite and non-negative", "transitions", idx, "xfade")
+			return smErr("transition xfade must be finite and non-negative", appendPath(prefix, "transitions", idx, "xfade")...)
 		}
 		when := strings.TrimSpace(tr.When)
 		if tr.When != "" && when == "" {
-			return smErr(fmt.Sprintf("transition %s -> %s condition must not be whitespace-only", tr.From, tr.To), "transitions", idx, "when")
+			return smErr(fmt.Sprintf("transition %s -> %s condition must not be whitespace-only", tr.From, tr.To), appendPath(prefix, "transitions", idx, "when")...)
 		}
 		if when == "" && !tr.OnEnd && tr.Switch != "atEnd" {
-			return smErr(fmt.Sprintf("transition %s -> %s must set 'when' or 'onEnd: true'", tr.From, tr.To), "transitions", idx)
+			return smErr(fmt.Sprintf("transition %s -> %s must set 'when' or 'onEnd: true'", tr.From, tr.To), appendPath(prefix, "transitions", idx)...)
 		}
 		if when != "" {
 			if _, err := CompileCondition(when, params); err != nil {
-				return smErr(fmt.Sprintf("transition %s -> %s condition %q: %v", tr.From, tr.To, tr.When, err), "transitions", idx, "when")
+				return smErr(fmt.Sprintf("transition %s -> %s condition %q: %v", tr.From, tr.To, tr.When, err), appendPath(prefix, "transitions", idx, "when")...)
 			}
 		}
 	}
@@ -383,26 +533,56 @@ func (doc *StateMachineDoc) Clone() *StateMachineDoc {
 	}
 	out := *doc
 	out.Parameters = slices.Clone(doc.Parameters)
-	if doc.States != nil {
-		out.States = make([]StateDoc, len(doc.States))
-		for i, st := range doc.States {
-			out.States[i] = st
-			if st.Loop != nil {
-				v := *st.Loop
-				out.States[i].Loop = &v
+	out.States = cloneStates(doc.States)
+	out.Transitions = slices.Clone(doc.Transitions)
+	if doc.Layers != nil {
+		out.Layers = make([]StateMachineLayerDoc, len(doc.Layers))
+		for i, layer := range doc.Layers {
+			out.Layers[i] = layer
+			if layer.Weight != nil {
+				w := *layer.Weight
+				out.Layers[i].Weight = &w
 			}
-			if st.X != nil {
-				v := *st.X
-				out.States[i].X = &v
-			}
-			if st.Y != nil {
-				v := *st.Y
-				out.States[i].Y = &v
-			}
+			out.Layers[i].Properties = slices.Clone(layer.Properties)
+			out.Layers[i].Targets = slices.Clone(layer.Targets)
+			out.Layers[i].States = cloneStates(layer.States)
+			out.Layers[i].Transitions = slices.Clone(layer.Transitions)
 		}
 	}
-	out.Transitions = slices.Clone(doc.Transitions)
 	return &out
+}
+
+func cloneStates(src []StateDoc) []StateDoc {
+	if src == nil {
+		return nil
+	}
+	out := make([]StateDoc, len(src))
+	for i, st := range src {
+		out[i] = st
+		if st.Blend1D != nil {
+			b := *st.Blend1D
+			b.Samples = slices.Clone(st.Blend1D.Samples)
+			out[i].Blend1D = &b
+		}
+		if st.Blend2D != nil {
+			b := *st.Blend2D
+			b.Samples = slices.Clone(st.Blend2D.Samples)
+			out[i].Blend2D = &b
+		}
+		if st.Loop != nil {
+			v := *st.Loop
+			out[i].Loop = &v
+		}
+		if st.X != nil {
+			v := *st.X
+			out[i].X = &v
+		}
+		if st.Y != nil {
+			v := *st.Y
+			out[i].Y = &v
+		}
+	}
+	return out
 }
 
 // State returns a pointer to the named state in doc, or nil when absent.
@@ -418,14 +598,38 @@ func (doc *StateMachineDoc) State(name string) *StateDoc {
 	return nil
 }
 
-// UsedParameters returns the set of parameter names referenced by at least one transition's When condition.
+// UsedParameters returns the set of parameter names referenced by any transition condition, blend space axis, or layer weightParam.
 func (doc *StateMachineDoc) UsedParameters() map[string]bool {
 	used := make(map[string]bool)
 	if doc == nil {
 		return used
 	}
 	params := doc.paramTypeMap()
-	for _, tr := range doc.Transitions {
+	collectGraphParams(doc.States, doc.Transitions, params, used)
+	for _, layer := range doc.Layers {
+		if layer.WeightParam != "" {
+			used[layer.WeightParam] = true
+		}
+		collectGraphParams(layer.States, layer.Transitions, params, used)
+	}
+	return used
+}
+
+func collectGraphParams(states []StateDoc, transitions []TransitionDoc, params map[string]ParamType, used map[string]bool) {
+	for _, st := range states {
+		if st.Blend1D != nil && st.Blend1D.Param != "" {
+			used[st.Blend1D.Param] = true
+		}
+		if st.Blend2D != nil {
+			if st.Blend2D.X != "" {
+				used[st.Blend2D.X] = true
+			}
+			if st.Blend2D.Y != "" {
+				used[st.Blend2D.Y] = true
+			}
+		}
+	}
+	for _, tr := range transitions {
 		when := strings.TrimSpace(tr.When)
 		if when == "" {
 			continue
@@ -438,7 +642,6 @@ func (doc *StateMachineDoc) UsedParameters() map[string]bool {
 			used[p] = true
 		}
 	}
-	return used
 }
 
 // UnusedParameters returns the indices into doc.Parameters of parameters that no transition condition reads.

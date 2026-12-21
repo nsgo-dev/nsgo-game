@@ -163,6 +163,10 @@ type SimulationOptions struct {
 	Script []ScriptStep
 	// Driver optionally supplies a custom InputDriver; nil uses NewInputDriver().
 	Driver *InputDriver
+	// States optionally resolves nested *.states.yaml documents referenced by StateDoc.Nested.
+	States StatesResolver
+	// RootPath optionally records the root state machine's path for nested cycle detection.
+	RootPath string
 }
 
 // SimulationReport summarizes a scripted simulation run of a StateMachineDoc.
@@ -232,7 +236,16 @@ func SimulateStateMachine(doc *StateMachineDoc, clips ClipResolver, reg *scenefo
 	if bind == nil {
 		bind = NoopBinder
 	}
-	sm, err := NewStateMachine(doc, clips, reg, bind)
+	smOpts := StateMachineOptions{
+		States:   opts.States,
+		RootPath: opts.RootPath,
+	}
+	if smOpts.States == nil {
+		if sr, ok := clips.(StatesResolver); ok {
+			smOpts.States = sr
+		}
+	}
+	sm, err := NewStateMachineWithOptions(doc, clips, reg, bind, smOpts)
 	if err != nil {
 		return nil, err
 	}
