@@ -1842,4 +1842,76 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 			t.Fatal("expected walking across the slab to wake it")
 		}
 	})
+
+	t.Run("SleepingGroundBodyWakesWhenLoadGoesAway", func(t *testing.T) {
+		// A raft that fell asleep under a standing character must wake when the load leaves, or it stays frozen at its loaded depth.
+		setup := func(t *testing.T) (*physics3d.World, *physics3d.Body, *physics3d.CharacterController) {
+			t.Helper()
+			w := physics3d.NewWorld()
+			water := physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 2.5, Z: 20}}),
+				physics3d.Vec3{Y: -2.5},
+			)
+			water.IsTrigger = true
+			water.Area = physics3d.AreaSettings{FluidDensity: 1000, FluidLinearDrag: 6.0, FluidAngularDrag: 4.0}
+			w.AddBody(water)
+			raftDef := physics3d.NewDynamicBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1.0, Y: 0.25, Z: 1.0}}),
+				physics3d.Vec3{Y: 0.15},
+				400,
+			)
+			raftDef.LockRotation = true
+			raftDef.LinearDamping = 0
+			raft := w.AddBody(raftDef)
+			cc := physics3d.NewCharacterController(physics3d.Vec3{Y: raft.Pos.Y + 0.25}, 0.3, 1.8)
+			cc.Mass = 200
+			for range 600 {
+				cc.Move(w, physics3d.Vec3{}, step60)
+				w.Step(step60)
+				if raft.Sleeping {
+					break
+				}
+			}
+			if !raft.Sleeping || cc.GroundBody != raft {
+				t.Fatalf("expected the loaded raft to fall asleep under the character: sleeping=%v groundBody=%v Y=%v", raft.Sleeping, cc.GroundBody, raft.Pos.Y)
+			}
+			return w, raft, cc
+		}
+
+		t.Run("JumpOff", func(t *testing.T) {
+			w, raft, cc := setup(t)
+			loadedY := raft.Pos.Y
+			cc.Vel.Y = 8
+			res := cc.Move(w, physics3d.Vec3{}, step60)
+			if res.Grounded {
+				t.Fatalf("expected the jump to leave the raft, got Pos=%v", res.Pos)
+			}
+			if raft.Sleeping {
+				t.Fatal("expected the raft to wake when the character jumps off")
+			}
+			w.Step(step60)
+			for range 29 {
+				cc.Move(w, physics3d.Vec3{}, step60)
+				w.Step(step60)
+			}
+			if cc.Grounded {
+				t.Fatalf("expected the character to still be airborne, got Pos=%v", cc.Pos)
+			}
+			if rise := raft.Pos.Y - loadedY; rise < 0.02 {
+				t.Fatalf("expected the unloaded raft to rise, rose %v m (loadedY=%v Y=%v sleeping=%v)", rise, loadedY, raft.Pos.Y, raft.Sleeping)
+			}
+		})
+
+		t.Run("MassSetToZero", func(t *testing.T) {
+			w, raft, cc := setup(t)
+			cc.Mass = 0
+			res := cc.Move(w, physics3d.Vec3{}, step60)
+			if !res.Grounded || res.GroundBody != raft {
+				t.Fatalf("expected the character to stay on the raft: grounded=%v", res.Grounded)
+			}
+			if raft.Sleeping {
+				t.Fatal("expected the raft to wake when the character's Mass drops to 0")
+			}
+		})
+	})
 }
