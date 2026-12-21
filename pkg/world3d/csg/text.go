@@ -567,7 +567,7 @@ func bridgeHole(pts []v2, ring, hole []int) ([]int, error) {
 		}
 	}
 	if m < 0 {
-		return nil, fmt.Errorf("%w: a glyph hole lies outside its outline", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: hole lies outside its outline", ErrInvalidInput)
 	}
 
 	// A ring point inside the triangle (h, ray hit, edge end) may hide the edge end from h; take the one closest in angle to the ray that h can reach from inside the ring.

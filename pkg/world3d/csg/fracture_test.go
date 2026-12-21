@@ -26,7 +26,10 @@ func assertWatertightDirected(t *testing.T, res csg.Result) {
 		}
 	}
 
-	const quant = 1e4
+	b := m.Bounds()
+	sz := b.Size()
+	ext := max(float64(sz.X), max(float64(sz.Y), float64(sz.Z)))
+	quant := 1e4 / max(1e-9, ext)
 	type qKey struct{ x, y, z int64 }
 	weld := make(map[qKey]int, len(m.Positions))
 	vid := make([]int, len(m.Positions))
@@ -516,14 +519,19 @@ func assertVoronoiPartition(t *testing.T, orig csg.Result, sites []math3d.Vec3, 
 				v6Sum += v6
 				cSum = cSum.Add(a.Add(b).Add(c).Scale(float32(v6)))
 			}
+			sz := sh.Bounds.Size()
+			shExt := max(float32(1e-9), max(sz.X, max(sz.Y, sz.Z)))
 			localCentroid := cSum.Scale(float32(1.0 / (4.0 * v6Sum)))
-			if localCentroid.Len() > 2e-3 {
+			if localCentroid.Len() > 2e-3*shExt {
 				t.Errorf("shard %d centered centroid = %v, want ~(0,0,0)", si, localCentroid)
 			}
 		}
 
 		// Verify non-overlapping Voronoi ownership: every vertex in world space
 		// must be at least as close to its owning site as to every other site.
+		origSz := orig.Mesh.Bounds().Size()
+		origExt := max(float32(1e-9), max(origSz.X, max(origSz.Y, origSz.Z)))
+		ownTol := max(2e-3*origExt, 1e-6*sh.Offset.Len())
 		ownSite := sites[sh.SiteIndex]
 		for vi, p := range sh.Mesh.Positions {
 			wp := p
@@ -533,7 +541,7 @@ func assertVoronoiPartition(t *testing.T, orig csg.Result, sites []math3d.Vec3, 
 			dOwn := wp.Dist(ownSite)
 			for j, other := range sites {
 				dOther := wp.Dist(other)
-				if dOwn > dOther+2e-3 {
+				if dOwn > dOther+ownTol {
 					t.Fatalf("shard %d (site %d) vertex %d world=%v is closer to site %d (dist %.5f) than own site (dist %.5f)",
 						si, sh.SiteIndex, vi, wp, j, dOther, dOwn)
 				}
@@ -867,6 +875,342 @@ func TestSliceAndFractureStressScalesAndMultiMaterial(t *testing.T) {
 				}
 				assertApprox(t, sh.name+" summed volume", front.Volume()+back.Volume(), sh.res.Volume(), 5e-3)
 			}
+		}
+	})
+}
+
+func TestSliceAndFractureReviewRegressions(t *testing.T) {
+	t.Run("extreme_world_offset_1e5", func(t *testing.T) {
+		box, err := csg.Box(math3d.Vec3{X: 2, Y: 2, Z: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const off = float32(1e5)
+		shifted := box.Transform(math3d.Translate(math3d.Vec3{X: off, Y: off, Z: off})).ToMesh()
+		// Plane x = 1e5 splits the 2x2x2 cube cleanly into two 1x2x2 halves.
+		pl := math3d.PlaneFromPointNormal(math3d.Vec3{X: off, Y: off, Z: off}, math3d.Vec3{X: 1})
+		front, back, err := csg.SliceMesh(shifted.Mesh, pl, csg.SliceOptions{
+			InteriorMaterialID: 2,
+			CenterResult:       true,
+		})
+		if err != nil {
+			t.Fatalf("SliceMesh at 1e5: %v", err)
+		}
+		assertWatertightDirected(t, front)
+		assertWatertightDirected(t, back)
+		assertApprox(t, "1e5 front volume", front.Volume(), 4.0, 1e-2)
+		assertApprox(t, "1e5 back volume", back.Volume(), 4.0, 1e-2)
+
+		sites := csg.GenerateVoronoiSites(shifted.Mesh.Bounds(), 8, 4242)
+		shards, err := csg.FractureVoronoi(shifted.Mesh, sites, csg.FractureOptions{InteriorMaterialID: 3})
+		if err != nil {
+			t.Fatalf("FractureVoronoi at 1e5: %v", err)
+		}
+		assertVoronoiPartition(t, shifted, sites, shards, csg.FractureOptions{InteriorMaterialID: 3}, 5e-2)
+	})
+
+	t.Run("tiny_scale_1e-4_and_near_coincident_sites", func(t *testing.T) {
+		const s = float32(1e-4)
+		unitBox, err := csg.Box(math3d.Vec3{X: 1, Y: 1, Z: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tinyRes := unitBox.ToMesh()
+		for i := range tinyRes.Mesh.Positions {
+			tinyRes.Mesh.Positions[i] = tinyRes.Mesh.Positions[i].Scale(s)
+		}
+		wantVol := float64(s) * float64(s) * float64(s)
+
+		pl := math3d.PlaneFromPointNormal(math3d.Vec3{X: s * 0.1}, math3d.Vec3{X: 1, Y: 0.5, Z: -0.25})
+		front, back, err := csg.SliceMesh(tinyRes.Mesh, pl, csg.SliceOptions{InteriorMaterialID: 1})
+		if err != nil {
+			t.Fatalf("tiny SliceMesh: %v", err)
+		}
+		assertWatertightDirected(t, front)
+		assertWatertightDirected(t, back)
+		assertApprox(t, "tiny slice summed volume", front.Volume()+back.Volume(), wantVol, wantVol*1e-3)
+
+		// Sites separated by 1e-11 (distinct in float32 at 2e-5, yet within
+		// 1e-6 * 1e-4 = 1e-10) must deduplicate to 2 shards without doubling volume.
+		sites := []math3d.Vec3{
+			{X: -2e-5, Y: 0, Z: 0},
+			{X: -2e-5 + 1e-11, Y: 0, Z: 0},
+			{X: 2e-5, Y: 0, Z: 0},
+		}
+		shards, err := csg.FractureVoronoi(tinyRes.Mesh, sites, csg.FractureOptions{InteriorMaterialID: 2})
+		if err != nil {
+			t.Fatalf("tiny FractureVoronoi: %v", err)
+		}
+		if len(shards) != 2 {
+			t.Fatalf("got %d shards, want 2 after deduplicating near-coincident tiny-scale sites", len(shards))
+		}
+		assertVoronoiPartition(t, tinyRes, sites, shards, csg.FractureOptions{InteriorMaterialID: 2}, wantVol*1e-3)
+	})
+
+	t.Run("perpendicular_thin_rib_inside_plane_eps", func(t *testing.T) {
+		// Build a closed box [-1, 1]^3 whose vertical side walls have an extra
+		// horizontal strip spanning y in [-4e-7, +4e-7] (strictly inside
+		// [-workPlaneEps, +workPlaneEps] for a cut at y = 0). Those vertical
+		// triangles have normal perpendicular to +Y and must be split cleanly
+		// rather than dropped.
+		ys := [4]float32{-1, -4e-7, 4e-7, 1}
+		ring := [4][2]float32{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}
+		var m mesh3d.Mesh
+		for _, y := range ys {
+			for _, xz := range ring {
+				m.Positions = append(m.Positions, math3d.Vec3{X: xz[0], Y: y, Z: xz[1]})
+			}
+		}
+		addQuad := func(a, b, c, d uint32) {
+			m.Indices = append(m.Indices, a, b, c, a, c, d)
+		}
+		// Side wall bands (outward CCW when viewed from outside).
+		for band := uint32(0); band < 3; band++ {
+			lo := band * 4
+			hi := (band + 1) * 4
+			for side := uint32(0); side < 4; side++ {
+				next := (side + 1) % 4
+				addQuad(lo+side, hi+side, hi+next, lo+next)
+			}
+		}
+		// Bottom cap (y = -1, normal -Y) and top cap (y = +1, normal +Y).
+		addQuad(0, 1, 2, 3)
+		addQuad(12, 15, 14, 13)
+
+		pl := math3d.PlaneFromPointNormal(math3d.Vec3{}, math3d.Vec3{Y: 1})
+		front, back, err := csg.SliceMesh(m, pl, csg.SliceOptions{InteriorMaterialID: 5})
+		if err != nil {
+			t.Fatalf("SliceMesh thin perpendicular rib: %v", err)
+		}
+		assertWatertightDirected(t, front)
+		assertWatertightDirected(t, back)
+		assertApprox(t, "front volume", front.Volume(), 4.0, 1e-3)
+		assertApprox(t, "back volume", back.Volume(), 4.0, 1e-3)
+	})
+
+	t.Run("multi_level_nesting_depth_2_island_in_hole", func(t *testing.T) {
+		// Outer hollow box ([-2, 2]^3 minus [-1.2, 1.2]^3) plus a smaller solid
+		// box ([-0.5, 0.5]^3) centered inside the cavity yields 3 nested loops
+		// on y = 0: depth 0 outer CCW, depth 1 hole CW, depth 2 inner island CCW.
+		outerBox, err := csg.Box(math3d.Vec3{X: 4, Y: 4, Z: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		shell, err := outerBox.ConvexShell(0.8, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		core, err := csg.Box(math3d.Vec3{X: 1, Y: 1, Z: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nested, err := shell.Union(core)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := nested.ToMesh()
+		wantVol := 64.0 - math.Pow(2.4, 3) + 1.0
+		assertApprox(t, "nested source volume", res.Volume(), wantVol, 1e-3)
+
+		pl := math3d.PlaneFromPointNormal(math3d.Vec3{}, math3d.Vec3{Y: 1})
+		front, back, err := csg.SliceMesh(res.Mesh, pl, csg.SliceOptions{InteriorMaterialID: 6})
+		if err != nil {
+			t.Fatalf("SliceMesh depth-2 nested: %v", err)
+		}
+		assertWatertightDirected(t, front)
+		assertWatertightDirected(t, back)
+		assertApprox(t, "depth-2 front volume", front.Volume(), wantVol*0.5, 1e-2)
+		assertApprox(t, "depth-2 back volume", back.Volume(), wantVol*0.5, 1e-2)
+	})
+
+	t.Run("open_non_watertight_mesh_graceful", func(t *testing.T) {
+		// Single open quad spanning x in [-1, 1] sliced at x = 0 must not panic or hang.
+		quad := mesh3d.Mesh{
+			Positions: []math3d.Vec3{
+				{X: -1, Y: -1, Z: 0},
+				{X: 1, Y: -1, Z: 0},
+				{X: 1, Y: 1, Z: 0},
+				{X: -1, Y: 1, Z: 0},
+			},
+			Indices: []uint32{0, 1, 2, 0, 2, 3},
+		}
+		pl := math3d.PlaneFromPointNormal(math3d.Vec3{}, math3d.Vec3{X: 1})
+		front, back, err := csg.SliceMesh(quad, pl, csg.SliceOptions{InteriorMaterialID: 1})
+		if err != nil {
+			t.Fatalf("SliceMesh open quad: %v", err)
+		}
+		assertValidMesh(t, front)
+		assertValidMesh(t, back)
+	})
+
+	t.Run("voronoi_budget_and_cap_ring_complexity_guards", func(t *testing.T) {
+		// Dense sphere with many sites must stop cleanly with ErrComplexityLimit.
+		denseSphere, err := csg.Sphere(1.0, 128, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := denseSphere.ToMesh()
+		sites := csg.GenerateVoronoiSites(res.Mesh.Bounds(), 400, 9001)
+		if _, err := csg.FractureVoronoi(res.Mesh, sites, csg.FractureOptions{}); !errors.Is(err, csg.ErrComplexityLimit) {
+			t.Fatalf("dense Voronoi err = %v, want ErrComplexityLimit", err)
+		}
+
+		// Closed prism with 4200 radial segments exceeds maxCapRingVertices (4096)
+		// when sliced across its waist.
+		const nSeg = 4200
+		var prism mesh3d.Mesh
+		prism.Positions = make([]math3d.Vec3, 0, 2*nSeg+2)
+		for i := range nSeg {
+			a := 2 * math.Pi * float64(i) / float64(nSeg)
+			c, s := float32(math.Cos(a)), float32(math.Sin(a))
+			prism.Positions = append(prism.Positions, math3d.Vec3{X: c, Y: -1, Z: s})
+		}
+		for i := range nSeg {
+			a := 2 * math.Pi * float64(i) / float64(nSeg)
+			c, s := float32(math.Cos(a)), float32(math.Sin(a))
+			prism.Positions = append(prism.Positions, math3d.Vec3{X: c, Y: 1, Z: s})
+		}
+		botCenter := uint32(len(prism.Positions))
+		prism.Positions = append(prism.Positions, math3d.Vec3{Y: -1})
+		topCenter := uint32(len(prism.Positions))
+		prism.Positions = append(prism.Positions, math3d.Vec3{Y: 1})
+		for i := range uint32(nSeg) {
+			next := (i + 1) % uint32(nSeg)
+			b0, b1 := i, next
+			t0, t1 := uint32(nSeg)+i, uint32(nSeg)+next
+			prism.Indices = append(prism.Indices, b0, t0, t1, b0, t1, b1)
+			prism.Indices = append(prism.Indices, botCenter, b0, b1)
+			prism.Indices = append(prism.Indices, topCenter, t1, t0)
+		}
+		pl := math3d.PlaneFromPointNormal(math3d.Vec3{}, math3d.Vec3{Y: 1})
+		if _, _, err := csg.SliceMesh(prism, pl, csg.SliceOptions{}); !errors.Is(err, csg.ErrComplexityLimit) {
+			t.Fatalf("oversized cap ring err = %v, want ErrComplexityLimit", err)
+		}
+	})
+
+	t.Run("voronoi_extra_edge_cases_and_non_finite_volume_guard", func(t *testing.T) {
+		box, err := csg.Box(math3d.Vec3{X: 2, Y: 2, Z: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		boxRes := box.ToMesh()
+
+		// Single site with KeepWorldSpace: true.
+		singleWorld, err := csg.FractureVoronoi(boxRes.Mesh, []math3d.Vec3{{X: 0.25}}, csg.FractureOptions{KeepWorldSpace: true})
+		if err != nil || len(singleWorld) != 1 {
+			t.Fatalf("single site KeepWorldSpace: len=%d err=%v", len(singleWorld), err)
+		}
+		assertWatertightDirected(t, singleWorld[0].Result())
+		if singleWorld[0].Bounds.Min.Sub(boxRes.Mesh.Bounds().Min).Len() > 1e-4 {
+			t.Errorf("single site KeepWorldSpace bounds = %v, want %v", singleWorld[0].Bounds, boxRes.Mesh.Bounds())
+		}
+
+		// Collinear sites along X.
+		collinear := []math3d.Vec3{{X: -0.75}, {X: -0.25}, {X: 0.25}, {X: 0.75}}
+		colShards, err := csg.FractureVoronoi(boxRes.Mesh, collinear, csg.FractureOptions{InteriorMaterialID: 1})
+		if err != nil {
+			t.Fatalf("collinear Voronoi: %v", err)
+		}
+		if len(colShards) != 4 {
+			t.Fatalf("collinear shards = %d, want 4", len(colShards))
+		}
+		assertVoronoiPartition(t, boxRes, collinear, colShards, csg.FractureOptions{InteriorMaterialID: 1}, 1e-3)
+
+		// Coplanar sites in y = 0 plane.
+		coplanar := []math3d.Vec3{
+			{X: -0.5, Z: -0.5},
+			{X: 0.5, Z: -0.5},
+			{X: 0.5, Z: 0.5},
+			{X: -0.5, Z: 0.5},
+		}
+		copShards, err := csg.FractureVoronoi(boxRes.Mesh, coplanar, csg.FractureOptions{InteriorMaterialID: 1})
+		if err != nil {
+			t.Fatalf("coplanar Voronoi: %v", err)
+		}
+		if len(copShards) != 4 {
+			t.Fatalf("coplanar shards = %d, want 4", len(copShards))
+		}
+		assertVoronoiPartition(t, boxRes, coplanar, copShards, csg.FractureOptions{InteriorMaterialID: 1}, 1e-3)
+
+		// MinShardVolume larger than entire mesh filters all shards cleanly (len == 0, err == nil).
+		emptySingle, err := csg.FractureVoronoi(boxRes.Mesh, []math3d.Vec3{{}}, csg.FractureOptions{MinShardVolume: 100})
+		if err != nil || len(emptySingle) != 0 {
+			t.Fatalf("single-site filtered all: len=%d err=%v, want 0/nil", len(emptySingle), err)
+		}
+		emptyMulti, err := csg.FractureVoronoi(boxRes.Mesh, collinear, csg.FractureOptions{MinShardVolume: 100})
+		if err != nil || len(emptyMulti) != 0 {
+			t.Fatalf("multi-site filtered all: len=%d err=%v, want 0/nil", len(emptyMulti), err)
+		}
+
+		// NaN / Inf options return ErrInvalidInput.
+		for _, opt := range []csg.FractureOptions{
+			{MinShardVolume: float32(math.NaN())},
+			{MinShardVolume: float32(math.Inf(1))},
+			{CapUVScale: float32(math.NaN())},
+			{CapUVScale: float32(math.Inf(1))},
+		} {
+			if _, err := csg.FractureVoronoi(boxRes.Mesh, []math3d.Vec3{{}}, opt); !errors.Is(err, csg.ErrInvalidInput) {
+				t.Errorf("opt %+v err = %v, want ErrInvalidInput", opt, err)
+			}
+		}
+
+		// Huge box whose volume (1e42) overflows float32 to +Inf must not return
+		// any shard with a non-finite Volume or Offset.
+		hugeBox, err := csg.Box(math3d.Vec3{X: 1e14, Y: 1e14, Z: 1e14})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hugeRes := hugeBox.ToMesh()
+		if sh, err := csg.FractureVoronoi(hugeRes.Mesh, []math3d.Vec3{{}}, csg.FractureOptions{}); err != nil || len(sh) != 0 {
+			t.Fatalf("huge single-site overflow guard: len=%d err=%v, want 0/nil", len(sh), err)
+		}
+		hugeSites := []math3d.Vec3{{X: -1e13}, {X: 1e13}}
+		if sh, err := csg.FractureVoronoi(hugeRes.Mesh, hugeSites, csg.FractureOptions{}); err != nil || len(sh) != 0 {
+			t.Fatalf("huge multi-site overflow guard: len=%d err=%v, want 0/nil", len(sh), err)
+		}
+	})
+
+	t.Run("interop_shade_glb_and_collider", func(t *testing.T) {
+		cyl, err := csg.Cylinder(1.0, 2.0, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl := math3d.PlaneFromPointNormal(math3d.Vec3{Y: 0.2}, math3d.Vec3{X: 0.3, Y: 1, Z: 0})
+		front, _, err := csg.SliceMesh(cyl.ToMesh().Mesh, pl, csg.SliceOptions{InteriorMaterialID: 1})
+		if err != nil {
+			t.Fatalf("SliceMesh: %v", err)
+		}
+		flat := front.Shade(csg.ShadingFlat, 0)
+		smooth := front.Shade(csg.ShadingSmooth, 45)
+		assertValidMesh(t, flat)
+		assertValidMesh(t, smooth)
+		glbBytes, err := csg.EncodeGLB(smooth, csg.GLBOptions{
+			Name: "sliced_cyl",
+			Materials: []csg.GLBMaterial{
+				{Name: "outer", Roughness: 0.5},
+				{Name: "inner", Roughness: 0.9},
+			},
+			Collider: csg.GLBCollider{Enabled: true},
+		})
+		if err != nil || len(glbBytes) == 0 {
+			t.Fatalf("EncodeGLB sliced: len=%d err=%v", len(glbBytes), err)
+		}
+		if col := csg.ColliderFromMesh(front.Mesh, math3d.Mat4Identity()); col == nil {
+			t.Fatal("ColliderFromMesh returned nil for sliced mesh")
+		}
+
+		sites := csg.GenerateVoronoiSites(front.Mesh.Bounds(), 4, 77)
+		shards, err := csg.FractureVoronoiResult(front, sites, csg.FractureOptions{InteriorMaterialID: 2})
+		if err != nil || len(shards) == 0 {
+			t.Fatalf("FractureVoronoiResult: len=%d err=%v", len(shards), err)
+		}
+		shRes := shards[0].Result().Shade(csg.ShadingSmooth, 35)
+		assertValidMesh(t, shRes)
+		if data, err := csg.EncodeGLB(shRes, csg.GLBOptions{Name: "shard0"}); err != nil || len(data) == 0 {
+			t.Fatalf("EncodeGLB shard: len=%d err=%v", len(data), err)
+		}
+		if col := csg.ColliderFromMesh(shards[0].Mesh, math3d.Translate(shards[0].Offset)); col == nil {
+			t.Fatal("ColliderFromMesh returned nil for fracture shard")
 		}
 	})
 }
