@@ -21,6 +21,8 @@ const (
 const (
 	BySight   uint8 = 1
 	ByHearing uint8 = 2
+	ByDamage  uint8 = 3
+	ByTouch   uint8 = 4
 )
 
 // Event kind codes.
@@ -49,6 +51,37 @@ func (a Vec) Sub(b Vec) Vec { return Vec{a.X - b.X, a.Y - b.Y, a.Z - b.Z} }
 func (a Vec) Add(b Vec) Vec { return Vec{a.X + b.X, a.Y + b.Y, a.Z + b.Z} }
 
 func (a Vec) dot(b Vec) float64 { return a.X*b.X + a.Y*b.Y + a.Z*b.Z }
+
+// Cross returns the 3D cross product a × b.
+func (a Vec) Cross(b Vec) Vec {
+	return Vec{
+		X: a.Y*b.Z - a.Z*b.Y,
+		Y: a.Z*b.X - a.X*b.Z,
+		Z: a.X*b.Y - a.Y*b.X,
+	}
+}
+
+// IsFinite reports whether every component of a is finite (neither NaN nor infinite).
+func (a Vec) IsFinite() bool {
+	s := a.X + a.Y + a.Z
+	return s-s == 0
+}
+
+// BuildBasis returns deterministic unit (right, orthoUp) vectors forming an orthonormal frame with unit fwd and hint up.
+func BuildBasis(fwd, up Vec) (right, orthoUp Vec) {
+	u := up.Norm(Vec{Y: 1})
+	r := fwd.Cross(u)
+	if r.dot(r) < 1e-12 {
+		alt := Vec{Y: 1}
+		if math.Abs(fwd.Y) > 0.9 {
+			alt = Vec{Z: -1}
+		}
+		r = fwd.Cross(alt)
+	}
+	right = r.Norm(Vec{X: 1})
+	orthoUp = right.Cross(fwd).Norm(Vec{Y: 1})
+	return right, orthoUp
+}
 
 // finite returns a, or the zero vector when any component is NaN or infinite, so a bad velocity never makes a still target look changed on every step.
 func (a Vec) finite() Vec {
@@ -156,16 +189,28 @@ type Sight struct {
 	maxRange, maxRangeSq   float64
 	coneOn, coneFull       bool
 	cosHalf, cosHalfSq     float64
+	useVert, vertFull      bool
+	sinVertSq              float64
 	periphOn               bool
 	periphFull             bool
 	cosPeriph, cosPeriphSq float64
 	detect                 uint8
 }
 
-// NewSight resolves a sight configuration: a cone of halfAngle radians out to rng, and a peripheral cone of periphHalf radians (zero meaning all around) out to periphRange.
+// NewSight resolves a symmetric sight configuration: a cone of halfAngle radians out to rng, and a peripheral cone of periphHalf radians (zero meaning all around) out to periphRange.
 func NewSight(rng, halfAngle, periphRange, periphHalf float32, detect uint8) Sight {
+	return NewSight3D(rng, halfAngle, 0, periphRange, periphHalf, detect)
+}
+
+// NewSight3D resolves a 3D sight configuration with an optional vertical half-angle.
+// When vertHalfAngle is zero, the primary cone is symmetric around forward with halfAngle.
+// When vertHalfAngle is positive, horizontal yaw is bounded by halfAngle and elevation from the
+// horizontal plane is bounded by vertHalfAngle (π/2 or more imposes no vertical limit).
+// A negative or NaN vertHalfAngle disables the primary cone.
+func NewSight3D(rng, halfAngle, vertHalfAngle, periphRange, periphHalf float32, detect uint8) Sight {
 	p := Sight{detect: detect}
-	if r := float64(rng); r > 0 && halfAngle > 0 {
+	vertValid := vertHalfAngle >= 0 && !math.IsNaN(float64(vertHalfAngle))
+	if r := float64(rng); r > 0 && halfAngle > 0 && vertValid {
 		p.rangeSq = r * r
 		p.maxRange = r
 		p.maxRangeSq = p.rangeSq
@@ -173,6 +218,15 @@ func NewSight(rng, halfAngle, periphRange, periphHalf float32, detect uint8) Sig
 		p.coneFull = float64(halfAngle) >= math.Pi
 		p.cosHalf = math.Cos(float64(halfAngle))
 		p.cosHalfSq = p.cosHalf * p.cosHalf
+		if vertHalfAngle > 0 {
+			p.useVert = true
+			v := float64(vertHalfAngle)
+			p.vertFull = v >= math.Pi/2
+			if !p.vertFull {
+				sv := math.Sin(v)
+				p.sinVertSq = sv * sv
+			}
+		}
 	}
 	if r := float64(periphRange); r > 0 && periphHalf >= 0 {
 		p.periphSq = r * r
@@ -191,8 +245,8 @@ func NewSight(rng, halfAngle, periphRange, periphHalf float32, detect uint8) Sig
 
 func (p *Sight) enabled() bool { return p.coneOn || p.periphOn }
 
-// inView reports whether a point at offset d from the eye lies in the cone or the peripheral range around the unit direction fwd.
-func (p *Sight) inView(fwd, d Vec) bool {
+// inView reports whether a point at offset d from the eye lies in the cone/frustum or the peripheral range around the orthonormal basis (fwd, right, up).
+func (p *Sight) inView(fwd, right, up, d Vec) bool {
 	dsq := d.dot(d)
 	if dsq-dsq != 0 || dsq > p.maxRangeSq {
 		return false
@@ -201,16 +255,50 @@ func (p *Sight) inView(fwd, d Vec) bool {
 		return true
 	}
 	if p.coneOn && dsq <= p.rangeSq {
-		if p.coneFull {
-			return true
-		}
-		dot := fwd.dot(d)
-		if p.cosHalf >= 0 {
-			if dot >= 0 && dot*dot >= dsq*p.cosHalfSq {
+		if !p.useVert {
+			if p.coneFull {
 				return true
 			}
-		} else if dot >= 0 || dot*dot <= dsq*p.cosHalfSq {
-			return true
+			dot := fwd.dot(d)
+			if p.cosHalf >= 0 {
+				if dot >= 0 && dot*dot >= dsq*p.cosHalfSq {
+					return true
+				}
+			} else if dot >= 0 || dot*dot <= dsq*p.cosHalfSq {
+				return true
+			}
+			if !p.periphOn || dsq > p.periphSq {
+				return false
+			}
+			if p.periphFull {
+				return true
+			}
+			if p.cosPeriph >= 0 {
+				return dot >= 0 && dot*dot >= dsq*p.cosPeriphSq
+			}
+			return dot >= 0 || dot*dot <= dsq*p.cosPeriphSq
+		}
+
+		// Separate horizontal (yaw) and vertical (elevation) bounds.
+		y := up.dot(d)
+		if p.vertFull || y*y <= dsq*p.sinVertSq {
+			if p.coneFull {
+				return true
+			}
+			z := fwd.dot(d)
+			x := right.dot(d)
+			hSq := z*z + x*x
+			if hSq == 0 {
+				// Point lies directly on ±up; yaw is 0 and vertical bound already passed.
+				return true
+			}
+			if p.cosHalf >= 0 {
+				if z >= 0 && z*z >= hSq*p.cosHalfSq {
+					return true
+				}
+			} else if z >= 0 || z*z <= hSq*p.cosHalfSq {
+				return true
+			}
 		}
 		if !p.periphOn || dsq > p.periphSq {
 			return false
@@ -218,6 +306,7 @@ func (p *Sight) inView(fwd, d Vec) bool {
 		if p.periphFull {
 			return true
 		}
+		dot := fwd.dot(d)
 		if p.cosPeriph >= 0 {
 			return dot >= 0 && dot*dot >= dsq*p.cosPeriphSq
 		}
@@ -238,22 +327,35 @@ func (p *Sight) inView(fwd, d Vec) bool {
 
 // Agent is one agent's input to a step.
 type Agent struct {
-	State      *State
-	Self       uint64
-	HasSelf    bool
-	Team       uint8
-	Eye, Fwd   Vec
-	Sight      Sight
-	HearRange  float64
-	HearDetect uint8
-	Forget     time.Duration
+	State           *State
+	Self            uint64
+	HasSelf         bool
+	BodyID          int
+	Team            uint8
+	Pos, Eye        Vec
+	Fwd, Right, Up  Vec
+	Sight           Sight
+	HearRange       float64
+	HearDetect      uint8
+	DamageDisabled  bool
+	DamageMinAmount float64
+	DamageRefAmount float64
+	DamageDetect    uint8
+	TouchDisabled   bool
+	TouchRange      float64
+	TouchDetect     uint8
+	Forget          time.Duration
 }
 
 // Target is a stimulus that can be seen during a step.
 type Target struct {
 	ID       uint64
+	BodyID   int
 	Team     uint8
 	Pos, Vel Vec
+
+	offStart int
+	offLen   int
 }
 
 // Noise is a stimulus heard on the next step.
@@ -262,6 +364,57 @@ type Noise struct {
 	Team     uint8
 	Pos      Vec
 	Loudness float64
+}
+
+// Damage is an incoming damage stimulus sensed by Victim on the next step.
+type Damage struct {
+	Victim   uint64
+	Attacker uint64
+	Team     uint8
+	Pos      Vec
+	Dir      Vec
+	Amount   float64
+}
+
+// Touch is a physical contact or proximity stimulus sensed on the next step.
+type Touch struct {
+	Observer uint64
+	Source   uint64
+	Team     uint8
+	Pos      Vec
+}
+
+// ShareAgent describes one registered agent's state during stimulus sharing.
+type ShareAgent struct {
+	State   *State
+	Self    uint64
+	HasSelf bool
+	Team    uint8
+	Pos     Vec
+	Forget  time.Duration
+}
+
+// ShareOptions configures squad stimulus propagation.
+type ShareOptions struct {
+	Radius        float64
+	Delay         time.Duration
+	StrengthScale float64
+	MinStrength   float64
+	OnlyVisible   bool
+	Attitudes     uint8
+	Allow         func(senderIdx, receiverIdx int) bool
+}
+
+type pendingShare struct {
+	receiver  *State
+	id        uint64
+	team      uint8
+	sense     uint8
+	pos, vel  Vec
+	srcAge    time.Duration
+	strength  float64
+	remaining time.Duration
+	delayed   bool
 }
 
 // Stats is the line-of-sight work of a step.
@@ -289,18 +442,23 @@ const (
 	senseMaxGridCoord     = 5e8
 )
 
-// Engine steps agents against targets and noises and owns the round-robin line-of-sight cursor. Fill Agents and call SetTargets before each Step.
+// Engine steps agents against targets, noises, damage, touch, and delayed shared stimuli and owns the round-robin line-of-sight cursor. Fill Agents and call SetTargets before each Step.
 type Engine struct {
 	Agents []Agent
 	Stats  Stats
 
-	targets   []Target
-	noises    []Noise
-	cands     []candidate
-	ranges    []int
-	cursor    pairKey
-	hasCursor bool
-	nextSeq   uint64
+	targets       []Target
+	targetOffsets []Vec
+	maxOffsetLen  float64
+	noises        []Noise
+	damages       []Damage
+	touches       []Touch
+	pendingShares []pendingShare
+	cands         []candidate
+	ranges        []int
+	cursor        pairKey
+	hasCursor     bool
+	nextSeq       uint64
 
 	// Reusable flat spatial hash over targets for sight queries.
 	gridCellSize    float64
@@ -506,16 +664,72 @@ func (e *Engine) PostNoise(n Noise) {
 	e.noises = append(e.noises, n)
 }
 
+// PostDamage queues d for the next Step.
+func (e *Engine) PostDamage(d Damage) {
+	e.damages = append(e.damages, d)
+}
+
+// PostTouch queues tc for the next Step.
+func (e *Engine) PostTouch(tc Touch) {
+	e.touches = append(e.touches, tc)
+}
+
+// DropPending removes any queued delayed shares targeting st.
+func (e *Engine) DropPending(st *State) {
+	if len(e.pendingShares) == 0 {
+		return
+	}
+	w := 0
+	for i := range e.pendingShares {
+		if e.pendingShares[i].receiver == st {
+			continue
+		}
+		if w != i {
+			e.pendingShares[w] = e.pendingShares[i]
+		}
+		w++
+	}
+	if w != len(e.pendingShares) {
+		clear(e.pendingShares[w:])
+		e.pendingShares = e.pendingShares[:w]
+	}
+}
+
 // SetTargets sets the step's targets from n calls to at, sorted by ID with the first of each ID kept.
 func (e *Engine) SetTargets(n int, at func(i int) Target) {
+	e.SetTargetsWithOffsets(n, func(i int) (Target, []Vec) {
+		return at(i), nil
+	})
+}
+
+// SetTargetsWithOffsets sets the step's targets and optional per-target probe offsets, sorted by ID with the first of each ID kept.
+func (e *Engine) SetTargetsWithOffsets(n int, at func(i int) (Target, []Vec)) {
 	e.targets = e.targets[:0]
+	e.targetOffsets = e.targetOffsets[:0]
+	e.maxOffsetLen = 0
 	if cap(e.targets) < n {
 		e.targets = make([]Target, 0, n)
 	}
 	sortedUnique := true
 	var prevID uint64
 	for i := range n {
-		t := at(i)
+		t, offs := at(i)
+		if len(offs) > 0 {
+			t.offStart = len(e.targetOffsets)
+			t.offLen = len(offs)
+			e.targetOffsets = append(e.targetOffsets, offs...)
+			for _, off := range offs {
+				if off.IsFinite() {
+					l := math.Sqrt(off.dot(off))
+					if isFinite64(l) && l > e.maxOffsetLen {
+						e.maxOffsetLen = l
+					}
+				}
+			}
+		} else {
+			t.offStart = 0
+			t.offLen = 0
+		}
 		if i > 0 && t.ID <= prevID {
 			sortedUnique = false
 		}
@@ -535,10 +749,42 @@ func (e *Engine) SetTargets(n int, at func(i int) Target) {
 		return 0
 	})
 	e.targets = slices.CompactFunc(e.targets, func(a, b Target) bool { return a.ID == b.ID })
+	// Recompute maxOffsetLen over surviving deduplicated targets.
+	e.maxOffsetLen = 0
+	for i := range e.targets {
+		t := &e.targets[i]
+		for _, off := range e.targetOffsets[t.offStart : t.offStart+t.offLen] {
+			if off.IsFinite() {
+				l := math.Sqrt(off.dot(off))
+				if isFinite64(l) && l > e.maxOffsetLen {
+					e.maxOffsetLen = l
+				}
+			}
+		}
+	}
 }
 
-// Step advances every agent by dt. attitude rates a team as seen from an observer's team; los reports a clear line of sight and may be nil.
-func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, other uint8) uint8, los func(from, to Vec) bool) {
+func (e *Engine) targetInView(a *Agent, t *Target) bool {
+	if t.offLen == 0 {
+		return a.Sight.inView(a.Fwd, a.Right, a.Up, t.Pos.Sub(a.Eye))
+	}
+	for _, off := range e.targetOffsets[t.offStart : t.offStart+t.offLen] {
+		if a.Sight.inView(a.Fwd, a.Right, a.Up, t.Pos.Add(off).Sub(a.Eye)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Step advances every agent by dt. attitude rates a team as seen from an observer's team;
+// los reports a clear line of sight and may be nil; soundOcc returns sound transmission in [0, 1] and may be nil.
+func (e *Engine) Step(
+	dt time.Duration,
+	budget int,
+	attitude func(observer, other uint8) uint8,
+	los func(a *Agent, t *Target, from, to Vec) bool,
+	soundOcc func(from, to Vec) float64,
+) {
 	if dt < 0 {
 		dt = 0
 	}
@@ -556,6 +802,7 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 	e.ranges = e.ranges[:0]
 	e.buildTargetGrid()
 	nt := len(e.targets)
+	maxOff := e.maxOffsetLen
 	for ai := range e.Agents {
 		a := &e.Agents[ai]
 		candStart := len(e.cands)
@@ -563,9 +810,9 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 		if !a.Sight.enabled() || nt == 0 {
 			continue
 		}
-		useGrid := e.gridActive
+		useGrid := e.gridActive && isFinite64(maxOff)
 		var minCX, maxCX, minCY, maxCY, minCZ, maxCZ int
-		r := a.Sight.maxRange
+		r := a.Sight.maxRange + maxOff
 		if useGrid {
 			inv := e.gridInvCellSize
 			if !isFinite64(r) || !isFinite64(a.Eye.X) || !isFinite64(a.Eye.Y) || !isFinite64(a.Eye.Z) ||
@@ -605,7 +852,7 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 				if a.HasSelf && t.ID == a.Self {
 					continue
 				}
-				if !a.Sight.inView(a.Fwd, t.Pos.Sub(a.Eye)) {
+				if !e.targetInView(a, t) {
 					continue
 				}
 				att := attitude(a.Team, t.Team)
@@ -624,7 +871,8 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 		}
 		stamp := e.gridQueryStamp
 		cellSize := e.gridCellSize
-		rSqTol := a.Sight.maxRangeSq*(1+1e-9) + 1e-18
+		rSq := r * r
+		rSqTol := rSq*(1+1e-9) + 1e-18
 		eye := a.Eye
 
 		for cz := minCZ; cz <= maxCZ; cz++ {
@@ -676,7 +924,7 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 						if a.HasSelf && t.ID == a.Self {
 							continue
 						}
-						if !a.Sight.inView(a.Fwd, t.Pos.Sub(eye)) {
+						if !e.targetInView(a, t) {
 							continue
 						}
 						att := attitude(a.Team, t.Team)
@@ -716,10 +964,65 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 			continue
 		}
 		for ni := range e.noises {
-			hear(a, &e.noises[ni], attitude)
+			hear(a, &e.noises[ni], attitude, soundOcc)
 		}
 	}
 	e.noises = e.noises[:0]
+
+	// Damage, in the order damage stimuli were posted.
+	if len(e.damages) > 0 {
+		for ai := range e.Agents {
+			a := &e.Agents[ai]
+			if a.DamageDisabled || !a.HasSelf {
+				continue
+			}
+			for di := range e.damages {
+				feelDamage(a, &e.damages[di], attitude)
+			}
+		}
+		e.damages = e.damages[:0]
+	}
+
+	// Touch, in the order touch stimuli were posted.
+	if len(e.touches) > 0 {
+		for ai := range e.Agents {
+			a := &e.Agents[ai]
+			if a.TouchDisabled {
+				continue
+			}
+			for ti := range e.touches {
+				feelTouch(a, &e.touches[ti], attitude)
+			}
+		}
+		e.touches = e.touches[:0]
+	}
+
+	// Delayed squad stimulus deliveries.
+	if len(e.pendingShares) > 0 {
+		w := 0
+		for i := range e.pendingShares {
+			ps := e.pendingShares[i]
+			ps.remaining -= dt
+			ps.srcAge += dt
+			if ps.remaining > 0 {
+				e.pendingShares[w] = ps
+				w++
+				continue
+			}
+			// Deliver to matching live agent if still registered in this system.
+			for ai := range e.Agents {
+				a := &e.Agents[ai]
+				if a.State == ps.receiver {
+					applyShared(a.State, a.Self, a.HasSelf, a.Team, a.Forget, ps, attitude)
+					break
+				}
+			}
+		}
+		if w != len(e.pendingShares) {
+			clear(e.pendingShares[w:])
+			e.pendingShares = e.pendingShares[:w]
+		}
+	}
 
 	// Forgetting.
 	for ai := range e.Agents {
@@ -747,7 +1050,7 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 }
 
 // checkLineOfSight resolves each candidate's visibility. A nil los sees every candidate without a check, so the budget does not apply. When a positive budget cannot cover every candidate, it checks budget of them round-robin, starting from the first pair after the cursor in (agent, target ID) order, and the rest keep the visibility they had; otherwise it checks all of them in order.
-func (e *Engine) checkLineOfSight(budget int, los func(from, to Vec) bool) {
+func (e *Engine) checkLineOfSight(budget int, los func(a *Agent, t *Target, from, to Vec) bool) {
 	n := len(e.cands)
 	e.Stats = Stats{Candidates: n}
 	if los == nil {
@@ -766,14 +1069,30 @@ func (e *Engine) checkLineOfSight(budget int, los func(from, to Vec) bool) {
 		i := (start + k) % n
 		c := &e.cands[i]
 		a := &e.Agents[c.agent]
+		t := &e.targets[c.target]
 		if limited && e.Stats.Checks == budget {
-			if j, ok := a.State.Find(e.targets[c.target].ID); ok {
+			if j, ok := a.State.Find(t.ID); ok {
 				c.visible = a.State.Mems[j].Visible
 			}
 			e.Stats.Deferred++
 			continue
 		}
-		c.visible = los(a.Eye, e.targets[c.target].Pos)
+		if t.offLen == 0 {
+			c.visible = los(a, t, a.Eye, t.Pos)
+		} else {
+			vis := false
+			for _, off := range e.targetOffsets[t.offStart : t.offStart+t.offLen] {
+				pt := t.Pos.Add(off)
+				if !a.Sight.inView(a.Fwd, a.Right, a.Up, pt.Sub(a.Eye)) {
+					continue
+				}
+				if los(a, t, a.Eye, pt) {
+					vis = true
+					break
+				}
+			}
+			c.visible = vis
+		}
 		e.Stats.Checks++
 		if limited {
 			e.cursor, e.hasCursor = e.key(i), true
@@ -807,7 +1126,7 @@ func see(a *Agent, t *Target, att uint8) {
 	}
 }
 
-func hear(a *Agent, n *Noise, attitude func(observer, other uint8) uint8) {
+func hear(a *Agent, n *Noise, attitude func(observer, other uint8) uint8, soundOcc func(from, to Vec) float64) {
 	if a.HasSelf && n.ID == a.Self {
 		return
 	}
@@ -824,6 +1143,19 @@ func hear(a *Agent, n *Noise, attitude func(observer, other uint8) uint8) {
 	dist := math.Sqrt(d.dot(d))
 	if math.IsNaN(dist) || math.IsInf(dist, 0) || dist > reach {
 		return
+	}
+	if soundOcc != nil {
+		trans := soundOcc(n.Pos, a.Eye)
+		if math.IsNaN(trans) || trans <= 0 {
+			return
+		}
+		if trans > 1 {
+			trans = 1
+		}
+		reach *= trans
+		if !(reach > 0) || dist > reach {
+			return
+		}
 	}
 	s := 1.0
 	if !math.IsInf(reach, 1) {
@@ -847,4 +1179,282 @@ func hear(a *Agent, n *Noise, attitude func(observer, other uint8) uint8) {
 	m.Pos, m.Vel = n.Pos, Vec{}
 	m.Age, m.sensed = 0, true
 	st.Events = append(st.Events, Event{Updated, *m})
+}
+
+func feelDamage(a *Agent, d *Damage, attitude func(observer, other uint8) uint8) {
+	if d.Victim == 0 || d.Victim != a.Self {
+		return
+	}
+	if d.Attacker == a.Self {
+		return
+	}
+	if !(d.Amount > 0) {
+		return
+	}
+	if math.IsNaN(a.DamageMinAmount) || (a.DamageMinAmount > 0 && d.Amount < a.DamageMinAmount) {
+		return
+	}
+	att := attitude(a.Team, d.Team)
+	if !Detects(a.DamageDetect, att) {
+		return
+	}
+	if !d.Pos.IsFinite() {
+		return
+	}
+	pos := d.Pos
+	if pos == (Vec{}) && d.Dir != (Vec{}) {
+		if !d.Dir.IsFinite() {
+			return
+		}
+		dir := d.Dir.Norm(Vec{})
+		if dir != (Vec{}) {
+			p := a.Eye.Add(dir)
+			if !p.IsFinite() {
+				return
+			}
+			pos = p
+		}
+	}
+	s := 1.0
+	if a.DamageRefAmount > 0 && isFinite64(a.DamageRefAmount) {
+		s = min(max(d.Amount/a.DamageRefAmount, 0), 1)
+	}
+	st := a.State
+	i, ok := st.Find(d.Attacker)
+	if !ok {
+		m := Memory{ID: d.Attacker, Team: d.Team, Attitude: att, Sense: ByDamage, Pos: pos, base: s, sensed: true}
+		st.Mems = slices.Insert(st.Mems, i, m)
+		st.Events = append(st.Events, Event{Gained, m})
+		return
+	}
+	m := &st.Mems[i]
+	if m.Visible {
+		return
+	}
+	m.base = max(float64(m.Strength(a.Forget)), s)
+	m.Team, m.Attitude, m.Sense = d.Team, att, ByDamage
+	m.Pos, m.Vel = pos, Vec{}
+	m.Age, m.sensed = 0, true
+	st.Events = append(st.Events, Event{Updated, *m})
+}
+
+func feelTouch(a *Agent, tc *Touch, attitude func(observer, other uint8) uint8) {
+	if a.HasSelf && tc.Source == a.Self {
+		return
+	}
+	if !tc.Pos.IsFinite() {
+		return
+	}
+	if tc.Observer != 0 {
+		if !a.HasSelf || a.Self != tc.Observer {
+			return
+		}
+	} else {
+		if !(a.TouchRange > 0) {
+			return
+		}
+		d := tc.Pos.Sub(a.Pos)
+		dist := math.Sqrt(d.dot(d))
+		if math.IsNaN(dist) || math.IsInf(dist, 0) || dist > a.TouchRange {
+			return
+		}
+	}
+	att := attitude(a.Team, tc.Team)
+	if !Detects(a.TouchDetect, att) {
+		return
+	}
+	st := a.State
+	i, ok := st.Find(tc.Source)
+	if !ok {
+		m := Memory{ID: tc.Source, Team: tc.Team, Attitude: att, Sense: ByTouch, Pos: tc.Pos, base: 1, sensed: true}
+		st.Mems = slices.Insert(st.Mems, i, m)
+		st.Events = append(st.Events, Event{Gained, m})
+		return
+	}
+	m := &st.Mems[i]
+	if m.Visible {
+		return
+	}
+	m.base = 1
+	m.Team, m.Attitude, m.Sense = tc.Team, att, ByTouch
+	m.Pos, m.Vel = tc.Pos, Vec{}
+	m.Age, m.sensed = 0, true
+	st.Events = append(st.Events, Event{Updated, *m})
+}
+
+// Share propagates eligible memories from agents[senderIdx] (or all agents when senderIdx < 0)
+// to nearby eligible receivers in deterministic order. Immediate shares (Delay <= 0) are applied
+// after snapshotting all outbound items so one call never cascades across multiple hops; delayed
+// shares (Delay > 0) are queued and delivered on subsequent Steps.
+// Returns the number of deliveries applied (Delay <= 0) or queued (Delay > 0).
+func (e *Engine) Share(agents []ShareAgent, senderIdx int, cfg ShareOptions, attitude func(observer, other uint8) uint8) int {
+	if len(agents) < 2 {
+		return 0
+	}
+	if !(cfg.Radius > 0) {
+		return 0
+	}
+	if math.IsNaN(cfg.MinStrength) {
+		return 0
+	}
+	scale := cfg.StrengthScale
+	if scale == 0 {
+		scale = 1
+	}
+	if math.IsNaN(scale) || scale < 0 {
+		return 0
+	}
+	if scale > 1 {
+		scale = 1
+	}
+
+	startS, endS := 0, len(agents)
+	if senderIdx >= 0 {
+		if senderIdx >= len(agents) {
+			return 0
+		}
+		startS, endS = senderIdx, senderIdx+1
+	}
+
+	delayed := cfg.Delay > 0
+	var batch []pendingShare
+	for si := startS; si < endS; si++ {
+		sender := &agents[si]
+		if len(sender.State.Mems) == 0 || !sender.Pos.IsFinite() {
+			continue
+		}
+		for ri := range agents {
+			if ri == si {
+				continue
+			}
+			recv := &agents[ri]
+			if !recv.Pos.IsFinite() {
+				continue
+			}
+			if cfg.Allow != nil {
+				if !cfg.Allow(si, ri) {
+					continue
+				}
+			} else if attitude(sender.Team, recv.Team) != Friendly {
+				continue
+			}
+			d := recv.Pos.Sub(sender.Pos)
+			dist := math.Sqrt(d.dot(d))
+			if math.IsNaN(dist) || math.IsInf(dist, 0) || dist > cfg.Radius {
+				continue
+			}
+			for mi := range sender.State.Mems {
+				m := &sender.State.Mems[mi]
+				if cfg.OnlyVisible && !m.Visible {
+					continue
+				}
+				if recv.HasSelf && m.ID == recv.Self {
+					continue
+				}
+				if !Detects(cfg.Attitudes, m.Attitude) {
+					continue
+				}
+				str := float64(m.Strength(sender.Forget))
+				if str < cfg.MinStrength {
+					continue
+				}
+				scaled := min(max(str*scale, 0), 1)
+				batch = append(batch, pendingShare{
+					receiver:  recv.State,
+					id:        m.ID,
+					team:      m.Team,
+					sense:     m.Sense,
+					pos:       m.Pos,
+					vel:       m.Vel,
+					srcAge:    m.Age,
+					strength:  scaled,
+					remaining: cfg.Delay,
+					delayed:   delayed,
+				})
+			}
+		}
+	}
+
+	if delayed {
+		e.pendingShares = append(e.pendingShares, batch...)
+		return len(batch)
+	}
+
+	delivered := 0
+	for _, ps := range batch {
+		for ri := range agents {
+			recv := &agents[ri]
+			if recv.State == ps.receiver {
+				if applyShared(recv.State, recv.Self, recv.HasSelf, recv.Team, recv.Forget, ps, attitude) {
+					delivered++
+				}
+				break
+			}
+		}
+	}
+	return delivered
+}
+
+func applyShared(st *State, self uint64, hasSelf bool, team uint8, forget time.Duration, ps pendingShare, attitude func(observer, other uint8) uint8) bool {
+	if hasSelf && ps.id == self {
+		return false
+	}
+	att := attitude(team, ps.team)
+	vel := ps.vel.finite()
+
+	// Compute the receiver-side age and base strength so that:
+	// - immediate shares preserve source age when within forget (preventing infinite refresh loops),
+	// - delayed shares or ForgetAfter <= 0 arrive at Age 0 with strength == ps.strength.
+	age := ps.srcAge
+	if age < 0 || ps.delayed || forget <= 0 {
+		age = 0
+	} else if age >= forget {
+		return false
+	}
+	base := ps.strength
+	if age > 0 && forget > 0 {
+		base = ps.strength + age.Seconds()/forget.Seconds()
+	}
+
+	i, ok := st.Find(ps.id)
+	if !ok {
+		m := Memory{
+			ID:       ps.id,
+			Team:     ps.team,
+			Attitude: att,
+			Sense:    ps.sense,
+			Pos:      ps.pos,
+			Vel:      vel,
+			Age:      age,
+			base:     base,
+			sensed:   true,
+		}
+		st.Mems = slices.Insert(st.Mems, i, m)
+		st.Events = append(st.Events, Event{Gained, m})
+		return true
+	}
+	m := &st.Mems[i]
+	if m.Visible {
+		// Direct live sight always wins over shared intel.
+		return false
+	}
+	curStrength := float64(m.Strength(forget))
+	// Never let stale or identical shared intel overwrite a fresher or already-identical memory.
+	if ps.srcAge > m.Age {
+		return false
+	}
+	if ps.srcAge == m.Age && m.Pos == ps.pos && m.Vel == vel && m.Team == ps.team && m.Attitude == att && ps.strength <= curStrength+1e-6 {
+		return false
+	}
+	effStrength := max(curStrength, ps.strength)
+	if age > 0 && forget > 0 {
+		base = effStrength + age.Seconds()/forget.Seconds()
+	} else {
+		base = effStrength
+	}
+	m.Team, m.Attitude, m.Sense = ps.team, att, ps.sense
+	m.Pos, m.Vel = ps.pos, vel
+	m.Age, m.base, m.sensed = age, base, true
+	st.Events = append(st.Events, Event{Updated, *m})
+	return true
 }

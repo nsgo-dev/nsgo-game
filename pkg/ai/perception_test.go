@@ -665,3 +665,56 @@ func BenchmarkPerceptionSystemStep(b *testing.B) {
 		sys.Step(step, targets)
 	}
 }
+
+func TestPerceptionDamageTouchPredictedPosOcclusionAndShare(t *testing.T) {
+	g1 := guard()
+	g1.Sight.VerticalHalfAngle = -1 // ignored in 2D perception
+	g1.Touch.Range = 15
+	g2 := guard()
+	g2.Self = 2
+	g2.Pos = pt(30, 0)
+	g2.Sight = ai.SightConfig{}
+	g2.Hearing = ai.HearingConfig{}
+
+	sys := ai.PerceptionSystem{
+		SoundOcclusion: func(_, _ core.Point) float32 { return 0.5 },
+	}
+	sys.Add(g1)
+	sys.Add(g2)
+
+	// Sight still works in 2D even when VerticalHalfAngle is negative.
+	target := ai.Target{ID: 10, Team: teamIntrude, Pos: pt(50, 0), Vel: pt(20, 10)}
+	sys.PostNoise(ai.Noise{Source: 20, Team: teamIntrude, Pos: pt(0, 20), Loudness: 1}) // reach = 50*0.5 = 25 -> str = 1 - 20/25 = 0.2
+	sys.PostDamage(ai.Damage{Victim: 1, Attacker: 30, Team: teamIntrude, Direction: pt(-1, 0), Amount: 10})
+	sys.PostTouch(ai.Touch{Observer: 0, Source: 40, Team: teamIntrude, Pos: pt(10, 0)})
+	sys.Step(step, []ai.Target{target})
+
+	if !g1.Sees(10) {
+		t.Fatal("2D perception should ignore VerticalHalfAngle")
+	}
+	if m, ok := g1.Memory(20); !ok || math.Abs(float64(m.Strength)-0.2) > 1e-5 {
+		t.Fatalf("2D occluded noise = %+v %v", m, ok)
+	}
+	if m, ok := g1.Memory(30); !ok || m.Sense != ai.SenseDamage || m.Pos != pt(-1, 0) {
+		t.Fatalf("2D damage = %+v %v", m, ok)
+	}
+	if m, ok := g1.Memory(40); !ok || m.Sense != ai.SenseTouch {
+		t.Fatalf("2D touch = %+v %v", m, ok)
+	}
+
+	// PredictedPos on 2D Memory.
+	sys.Step(500*time.Millisecond, nil)
+	m10, _ := g1.Memory(10)
+	if got, want := m10.PredictedPos(500*time.Millisecond), pt(70, 10); got != want {
+		t.Fatalf("2D PredictedPos = %v, want %v", got, want)
+	}
+
+	// ShareStimuli in 2D with delay.
+	if q := sys.ShareStimuli(ai.ShareConfig{Radius: 40, Delay: 100 * time.Millisecond}); q == 0 {
+		t.Fatal("expected queued shares in 2D")
+	}
+	sys.Step(100*time.Millisecond, nil)
+	if _, ok := g2.Memory(10); !ok {
+		t.Fatal("g2 did not receive delayed 2D shared memory")
+	}
+}

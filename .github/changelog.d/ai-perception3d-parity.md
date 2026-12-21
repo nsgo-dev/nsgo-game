@@ -1,0 +1,3 @@
+### Added
+
+- `ai/perception3d`, `ai`: separate horizontal/vertical 3D FOV (`SightConfig.VerticalHalfAngle`, `perception3d.Perception.Up`), acoustic occlusion/attenuation (`SoundOcclusion`, `PhysicsSoundOcclusion`, `PhysicsSoundOcclusionWithConfig`), multi-point LOS and self/target body exclusion (`Target.SampleOffsets`, `System.SampleOffsets`, `LOSQuery`, `LineOfSightContext`, `PhysicsLineOfSightContext`, `PhysicsLineOfSightWithOptions`), damage and touch senses (`SenseDamage`, `SenseTouch`, `PostDamage`, `PostTouch`), velocity prediction (`Memory.PredictedPos`), and deterministic squad stimulus sharing (`ShareStimuli`, `ShareStimuliFrom`, `ShareConfig`) (#4388).
