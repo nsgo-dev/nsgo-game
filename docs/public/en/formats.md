@@ -5581,6 +5581,20 @@ audioChannels: 2
 
 `payload` is the game's state as `encoding/json` writes it, in base64, and `loop_elapsed` is in nanoseconds.
 
+<!-- format: sessionstats -->
+### Playtest event log
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `<session>.jsonl` in the directory passed to `sessionstats.CreateEventLog`, or any writer passed to `sessionstats.NewEventLog` | `v: 1` on each line | `sessionstats.EventLog`, `sessionstats.DecodeEvent`, `sessionstats.ReadEvents` | [sessionstats](sessionstats.md#event-log) |
+
+```json
+{"v":1,"t":0.5,"session":"playtest-1","type":"position","x":1,"y":0,"z":-2}
+{"v":1,"t":12.25,"session":"playtest-1","type":"death","x":4.5,"y":0,"z":-7,"fields":{"cause":"spikes","lives":2}}
+```
+
+`t` is seconds of game time since the log started, `x`, `y` and `z` are the world position, and `fields`, omitted when empty, holds the game's own values. `ReadEvents` refuses an unknown key, a missing one other than `fields` and another version.
+
 <!-- format: online/liveops -->
 ### Cloud save payload
 

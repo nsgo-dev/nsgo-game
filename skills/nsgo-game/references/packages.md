@@ -83,7 +83,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/l10n` | Experimental | JSON string tables with CLDR plurals, script `FontSet`, RTL ordering, localized asset catalogs |
 | `game/pkg/quality` | Experimental | Low/medium/high quality presets from device class and measured frame times; re-exports `qualitylevel` |
 | `game/pkg/quality/qualitylevel` | Experimental | NSGo-free `Level` tier enum (`Low`, `Medium`, `High`), `ParseLevel`, `SettingAuto` and `NormalizeSetting` for headless packages |
-| `game/pkg/sessionstats` | Experimental | Release-safe session metrics (`Recorder`, `Summary`): frame-time percentiles, 2× jank, peak heap, runtime memory and GC pauses |
+| `game/pkg/sessionstats` | Experimental | Release-safe session metrics (`Recorder`, `Summary`): frame-time percentiles, 2× jank, peak heap, runtime memory and GC pauses; opt-in playtest heatmap event log (`EventLog`, `ReadEvents`) as JSON Lines |
 
 ## 3D stage
 

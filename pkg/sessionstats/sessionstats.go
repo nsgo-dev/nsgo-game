@@ -1,6 +1,6 @@
 // Package sessionstats is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package sessionstats records release-safe frame pacing and runtime memory metrics.
+// Package sessionstats records release-safe frame pacing and runtime memory metrics, and, opt-in, a JSON Lines log of positional gameplay events for playtest heatmaps (EventLog).
 package sessionstats
 
 import (

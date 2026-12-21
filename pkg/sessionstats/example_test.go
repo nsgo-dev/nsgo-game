@@ -1,10 +1,12 @@
 package sessionstats_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sessionstats"
 )
 
@@ -40,4 +42,40 @@ func ExampleSummary_MarshalJSON() {
 	fmt.Println(string(b))
 	// Output:
 	// {"version":1,"frames":3,"p50":2000000,"p95":3000000,"p99":3000000,"longest":3000000,"jank2x":1,"heapPeak":12,"totalMemory":34,"gcCycles":5,"maxPause":6000000}
+}
+
+func ExampleEventLog() {
+	var out bytes.Buffer
+	player := math3d.Vec3{X: 1, Z: -2}
+	events, err := sessionstats.NewEventLog(&out, sessionstats.EventLogOptions{
+		Session:     "playtest-1",
+		SampleEvery: 500 * time.Millisecond,
+		Sample:      func() (math3d.Vec3, bool) { return player, true },
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for range 25 {
+		events.Step(20 * time.Millisecond)
+	}
+	if events.Enabled() {
+		_ = events.Record("death", player, map[string]any{"cause": "spikes"})
+	}
+	if err := events.Close(); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Print(out.String())
+
+	read, err := sessionstats.ReadEvents(&out)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(len(read), read[1].Type, read[1].Fields["cause"])
+	// Output:
+	// {"v":1,"t":0.5,"session":"playtest-1","type":"position","x":1,"y":0,"z":-2}
+	// {"v":1,"t":0.5,"session":"playtest-1","type":"death","x":1,"y":0,"z":-2,"fields":{"cause":"spikes"}}
+	// 2 death spikes
 }

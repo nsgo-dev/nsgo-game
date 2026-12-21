@@ -5581,6 +5581,20 @@ audioChannels: 2
 
 `payload` 是 `encoding/json` 写出的游戏状态，以 base64 编码；`loop_elapsed` 的单位是纳秒。
 
+<!-- format: sessionstats -->
+### 试玩事件日志
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| 传给 `sessionstats.CreateEventLog` 的目录下的 `<session>.jsonl`，或传给 `sessionstats.NewEventLog` 的任意 writer | 每行 `v: 1` | `sessionstats.EventLog`、`sessionstats.DecodeEvent`、`sessionstats.ReadEvents` | [sessionstats](sessionstats.md#事件日志) |
+
+```json
+{"v":1,"t":0.5,"session":"playtest-1","type":"position","x":1,"y":0,"z":-2}
+{"v":1,"t":12.25,"session":"playtest-1","type":"death","x":4.5,"y":0,"z":-7,"fields":{"cause":"spikes","lives":2}}
+```
+
+`t` 是日志开始以来的游戏时间（秒），`x`、`y`、`z` 是世界坐标，`fields` 存放游戏自己的数据，为空时省略。`ReadEvents` 拒绝未知键、除 `fields` 外缺失的键以及其他版本。
+
 <!-- format: online/liveops -->
 ### 云存档载荷
 

@@ -84,7 +84,7 @@ order: 200
 | `worldmap` | `github.com/nsgo-dev/nsgo-game/pkg/worldmap` | [worldmap](worldmap.md) | YAML 房间地图、随存档保存的房间发现与标记、当前区域小地图及世界地图 |
 | `fog` | `github.com/nsgo-dev/nsgo-game/pkg/fog` | [fog](fog.md) | 按队伍划分的战争迷雾：阴影投射视野源、已探索与可见格子、地图叠加层与 JSON 存档 |
 | `quality` | `github.com/nsgo-dev/nsgo-game/pkg/quality` | [quality](quality.md) | 按设备类型与实测帧时间选择低、中、高画质预设，可在设置中覆盖 |
-| `sessionstats` | `github.com/nsgo-dev/nsgo-game/pkg/sessionstats` | [sessionstats](sessionstats.md) | 可用于发布构建的会话指标：帧时间百分位、超过两倍间隔的帧数、堆峰值、运行时内存和 GC 暂停，输出版本化的 JSON 或 YAML 摘要 |
+| `sessionstats` | `github.com/nsgo-dev/nsgo-game/pkg/sessionstats` | [sessionstats](sessionstats.md) | 可用于发布构建的会话指标：帧时间百分位、超过两倍间隔的帧数、堆峰值、运行时内存和 GC 暂停，输出版本化的 JSON 或 YAML 摘要；另有可选启用的 JSON Lines 位置玩法事件日志，用于试玩热力图 |
 | `a11y` | `github.com/nsgo-dev/nsgo-game/pkg/a11y` | [a11y](a11y.md) | 实时字幕、色盲调色板与 CVD 模拟、持久化辅助选项及屏幕阅读器菜单 |
 | `l10n` | `github.com/nsgo-dev/nsgo-game/pkg/l10n` | [l10n](l10n.md) | 支持 CLDR 复数的 JSON 字符串表、脚本 `FontSet`、RTL 视觉排序与多语言资源目录 |
 | `mempool` | `github.com/nsgo-dev/nsgo-game/pkg/mempool` | [mempool](mempool.md) | 零分配对象池：`Pool`、带代际 `Handle` 的 `Arena` 与 `SlicePool` |
