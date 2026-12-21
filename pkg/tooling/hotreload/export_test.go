@@ -12,3 +12,11 @@ func WithClock(now func() time.Time) Option {
 type funcClock struct{ now func() time.Time }
 
 func (c *funcClock) Now() time.Time { return c.now() }
+
+// PollWalkCount reports how many filepath.WalkDir passes w's poll loop has executed.
+func PollWalkCount(w *Watcher) int64 {
+	if w == nil {
+		return 0
+	}
+	return w.walkCount.Load()
+}

@@ -504,3 +504,98 @@ func TestWatchPatternSeesChangesToFilesItDidNotHashAtRegistration(t *testing.T) 
 		t.Fatalf("seen = %v after %d calls, want the unchanged file left alone", seen, calls.Load())
 	}
 }
+
+func TestPollCoalescesMultiplePatternWatchesIntoSingleWalk(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"a.json": `{"v":1}`,
+		"b.yaml": "v: 1\n",
+		"c.wgsl": "// v1",
+		"d.wav":  "wav1",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const debounce = 20 * time.Millisecond
+	clock := newWatchClock()
+	var (
+		w          *hotreload.Watcher
+		jsonSeen   atomic.Value
+		yamlSeen   atomic.Value
+		wgslSeen   atomic.Value
+		allCount   atomic.Int32
+		totalCalls atomic.Int32
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		w = hotreload.NewWatcher(cx, dir,
+			hotreload.WithPollInterval(20*time.Millisecond),
+			hotreload.WithDebounce(debounce),
+			hotreload.WithClock(clock.now),
+		)
+		w.WatchPattern(".json", func(rel string, data []byte) {
+			jsonSeen.Store(rel + "=" + string(data))
+			totalCalls.Add(1)
+		})
+		w.WatchPattern(".yaml", func(rel string, data []byte) {
+			yamlSeen.Store(rel + "=" + string(data))
+			totalCalls.Add(1)
+		})
+		w.WatchPattern(".wgsl", func(rel string, data []byte) {
+			wgslSeen.Store(rel + "=" + string(data))
+			totalCalls.Add(1)
+		})
+		w.WatchPattern(".wav", func(string, []byte) {
+			totalCalls.Add(1)
+		})
+		w.WatchPattern("", func(string, []byte) {
+			allCount.Add(1)
+			totalCalls.Add(1)
+		})
+		return core.View{}
+	})
+
+	// Wait until one poll completes, then verify each poll tick does exactly ONE WalkDir across all 5 pattern watches.
+	clock.awaitPoll(app)
+	walksBefore := hotreload.PollWalkCount(w)
+	readsBefore := clock.reads.Load()
+	clock.awaitPoll(app)
+	walksAfter := hotreload.PollWalkCount(w)
+	readsAfter := clock.reads.Load()
+
+	// Each poll calls clock.now() once, so walk delta must be <= read delta (1 walk per poll, never 5 per poll).
+	walkDelta := walksAfter - walksBefore
+	readDelta := readsAfter - readsBefore
+	if walkDelta == 0 || walkDelta > readDelta {
+		t.Fatalf("expected 1 WalkDir per poll across 5 patterns; got walkDelta=%d for readDelta=%d polls", walkDelta, readDelta)
+	}
+
+	// Modifying files matching different patterns delivers to every matching pattern on the shared walk.
+	if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(`{"v":2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.yaml"), []byte("v: 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "c.wgsl"), []byte("// v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clock.awaitPoll(app)
+	clock.advance(debounce)
+
+	// 3 specific pattern callbacks + 3 wildcard ("") callbacks = 6 deliveries.
+	app.WaitUntil(5*time.Second, func() bool { return totalCalls.Load() >= 6 })
+	if got, _ := jsonSeen.Load().(string); got != `a.json={"v":2}` {
+		t.Fatalf("jsonSeen = %q", got)
+	}
+	if got, _ := yamlSeen.Load().(string); got != "b.yaml=v: 2\n" {
+		t.Fatalf("yamlSeen = %q", got)
+	}
+	if got, _ := wgslSeen.Load().(string); got != "c.wgsl=// v2" {
+		t.Fatalf("wgslSeen = %q", got)
+	}
+	if allCount.Load() != 3 {
+		t.Fatalf("wildcard pattern deliveries = %d, want 3", allCount.Load())
+	}
+}

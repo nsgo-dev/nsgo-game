@@ -65,7 +65,13 @@ type resourceHook interface {
 	releaseAll()
 }
 
-// sceneHook decouples AddScene from Group's core load, lookup, stats, and
+type sceneReloadTask interface {
+	fetch(ctx context.Context)
+	apply(m *Manager, replacedExplicit map[string]bool) (replaced bool, asyncSound bool, ignored bool, err error)
+	releaseUnused(m *Manager)
+}
+
+// sceneHook decouples AddScene from Group's core load, lookup, stats, reload, and
 // release paths so binaries that never call AddScene dead-code-eliminate
 // sceneformat.Build and its transitive 3D, skeletal, and tilemap packages.
 type sceneHook interface {
@@ -77,6 +83,8 @@ type sceneHook interface {
 	resetOnLoad(retrying bool)
 	releaseSpec(name string)
 	releaseAll()
+	matchSceneReload(spec assetSpec, key string, changedExplicit map[string]bool) (directMatch bool, matchedExplicit []string)
+	planSceneReload(spec assetSpec, readFn func(context.Context, string) ([]byte, error), atlasScale float32, overrideURI string, overrideData []byte, matchKey string, reloadAllDeps, bulk, directMatch bool, triggerExplicit []string) sceneReloadTask
 }
 
 type customEntry struct {
@@ -108,16 +116,17 @@ type Group struct {
 	remotePins          []string
 	localeReloadPending bool
 
-	atlases     map[string]*sprite.Atlas
-	atlasURIs   map[string]string
-	sounds      map[string]*audio.Sound
-	images      map[string]core.ImageSource
-	bytes       map[string][]byte
-	custom      map[string]customEntry
-	scene       sceneHook
-	resource    resourceHook
-	rawBytes    map[string]int64
-	loadedSpecs map[string]bool
+	atlases        map[string]*sprite.Atlas
+	atlasURIs      map[string]string
+	sounds         map[string]*audio.Sound
+	soundReloadGen map[string]uint64
+	images         map[string]core.ImageSource
+	bytes          map[string][]byte
+	custom         map[string]customEntry
+	scene          sceneHook
+	resource       resourceHook
+	rawBytes       map[string]int64
+	loadedSpecs    map[string]bool
 
 	expectedBytes map[string]int64
 	specWeight    map[string]float64
@@ -564,6 +573,7 @@ func (g *Group) Load(onDone func(error)) {
 		g.atlases = map[string]*sprite.Atlas{}
 		g.atlasURIs = map[string]string{}
 		g.sounds = map[string]*audio.Sound{}
+		g.soundReloadGen = nil
 		g.images = map[string]core.ImageSource{}
 		g.bytes = map[string][]byte{}
 		g.custom = map[string]customEntry{}
@@ -1369,11 +1379,15 @@ func (g *Group) startBytes(gen uint64, loadCtx context.Context, readFn func(cont
 	}()
 }
 
-func (g *Group) startStepped(gen uint64, loadCtx context.Context, readFn func(context.Context, string) ([]byte, error), spec assetSpec) {
-	budget := DefaultStepBudget
-	if g.m.hasStepBudget {
-		budget = g.m.stepBudget
+func (m *Manager) effectiveStepBudget() time.Duration {
+	if m != nil && m.hasStepBudget {
+		return m.stepBudget
 	}
+	return DefaultStepBudget
+}
+
+func (g *Group) startStepped(gen uint64, loadCtx context.Context, readFn func(context.Context, string) ([]byte, error), spec assetSpec) {
+	budget := g.m.effectiveStepBudget()
 	go func() {
 		data, err := g.readSpecBytes(loadCtx, gen, readFn, spec.name, spec.uri, 0)
 		if err != nil {
@@ -1706,6 +1720,7 @@ func (g *Group) releaseLoadedValues() {
 	g.atlases = nil
 	g.atlasURIs = nil
 	g.sounds = nil
+	g.soundReloadGen = nil
 	g.images = nil
 	g.bytes = nil
 	g.custom = nil

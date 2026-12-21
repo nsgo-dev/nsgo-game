@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/assets"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
+	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -184,4 +186,102 @@ func TestWatchAtlasFilesReportsMissingJSON(t *testing.T) {
 	})
 	writeFile(t, filepath.Join(dir, "hero.png"), "pixels v2")
 	app.WaitUntil(time.Second, gotErr.Load)
+}
+
+func TestWatchAssetsReloadsCustomSoundAndSceneLive(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"models", "sounds", "scenes", "prefabs", "sprites"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(dir, "models", "crate.glb"), "glb-v1")
+	writeFile(t, filepath.Join(dir, "sounds", "click.wav"), "wav-v1")
+	writeFile(t, filepath.Join(dir, "sprites", "hero.json"), atlasV1)
+	writeFile(t, filepath.Join(dir, "sprites", "hero.png"), "png-v1")
+	writeFile(t, filepath.Join(dir, "prefabs", "enemy.scene.yaml"), "version: 2\nlayers:\n  - name: actors\n    objects:\n      - id: body\n        x: 10\n        sprite: {atlas: sprites/hero, frame: idle}\n")
+	writeFile(t, filepath.Join(dir, "scenes", "level.scene.yaml"), "version: 2\nlayers:\n  - name: actors\n    objects:\n      - id: enemy_1\n        scene: prefabs/enemy.scene.yaml\n")
+	t.Setenv(hotreload.AssetsDirEnv, dir)
+
+	var (
+		mgr      *assets.Manager
+		mu       sync.Mutex
+		released []string
+		clock    = newWatchClock()
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithFS(os.DirFS(hotreload.DevAssetsDir())))
+		mgr.Group("level").
+			AddCustom("crate", "asset:models/crate.glb", func(b []byte) (any, error) {
+				return "parsed:" + string(b), nil
+			}, func(v any) {
+				mu.Lock()
+				released = append(released, v.(string))
+				mu.Unlock()
+			}).
+			AddSound("click", audio.Source{URI: "asset:sounds/click.wav"}).
+			AddScene("level", "asset:scenes/level.scene.yaml", nil)
+		mgr.LoadGroup("level", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup: %v", err)
+			}
+		})
+		w := hotreload.NewDevWatcher(cx,
+			hotreload.WithPollInterval(20*time.Millisecond),
+			hotreload.WithDebounce(20*time.Millisecond),
+			hotreload.WithClock(clock.now),
+		)
+		w.WatchAssets(mgr, func(path string, _ []string, err error) {
+			if err != nil {
+				t.Errorf("WatchAssets(%s): %v", path, err)
+			}
+		})
+		return core.View{}
+	},
+		nsgotest.Environment(core.Environment{Audio: true}),
+		func(a *nsgotest.App) {
+			a.AudioDurations = map[string]time.Duration{
+				"asset:sounds/click.wav": 100 * time.Millisecond,
+				"wav-v2":                 320 * time.Millisecond,
+			}
+		},
+	)
+	app.WaitUntil(2*time.Second, func() bool { return mgr.Group("level").Done() })
+
+	// Edit custom model, sound, and instanced sub-scene on disk.
+	writeFile(t, filepath.Join(dir, "models", "crate.glb"), "glb-v2")
+	writeFile(t, filepath.Join(dir, "sounds", "click.wav"), "wav-v2")
+	writeFile(t, filepath.Join(dir, "prefabs", "enemy.scene.yaml"), "version: 2\nlayers:\n  - name: actors\n    objects:\n      - id: body\n        x: 88\n        sprite: {atlas: sprites/hero, frame: idle}\n")
+
+	clock.awaitPoll(app)
+	clock.advance(25 * time.Millisecond)
+
+	app.WaitUntil(5*time.Second, func() bool {
+		var (
+			crate any
+			snd   *audio.Sound
+			okSnd bool
+			okSc  bool
+			bodyX float32
+		)
+		app.Post(func() {
+			crate, _ = mgr.Get("crate")
+			snd, okSnd = mgr.Sound("click")
+			if sc, ok := mgr.Scene("level"); ok && sc != nil {
+				if obj := sc.Object("enemy_1/body"); obj != nil {
+					okSc = true
+					bodyX = obj.Doc.X
+				}
+			}
+		})
+		app.Settle()
+		return crate == "parsed:glb-v2" && okSnd && snd.Duration() == 320*time.Millisecond && okSc && bodyX == 88
+	})
+
+	mu.Lock()
+	gotReleased := slices.Clone(released)
+	mu.Unlock()
+	if !slices.Equal(gotReleased, []string{"parsed:glb-v1"}) {
+		t.Fatalf("released custom values = %v, want [parsed:glb-v1]", gotReleased)
+	}
 }

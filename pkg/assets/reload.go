@@ -8,36 +8,57 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/internal/devimage"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Reload replaces the loaded assets that were read from uri with data, the file's new contents, and returns the names of the assets it replaced, in the order of their groups and of the assets in each; hot reload (tooling/hotreload's Watcher.WatchAssets) calls it when a file changes on disk. It runs on the engine goroutine, as the Manager's other methods do.
+// Reload replaces the loaded assets that were read from uri with data, the file's new contents, and returns the names of the assets it replaced (or scheduled for async audio decode), in the order of their groups and of the assets in each; hot reload (tooling/hotreload's Watcher.WatchAssets) calls it when a file changes on disk. It runs on the engine goroutine, as the Manager's other methods do.
 //
-// An atlas whose JSON is uri is parsed again with sprite.LoadAtlas, and one whose image is uri draws data from then on, its frames unchanged; either way the *sprite.Atlas the group holds is updated in place, so code that kept the pointer sees the edit. An image whose source is uri shows data, and raw bytes read from uri become data. For an image, an atlas's too, that ships in several densities (core.ImageSource.Scales), uri is the file the screen's pixel ratio picks, such as "asset:hero@2x.png" on a 2x screen, and the image keeps that file's name and so its density; saving a density the screen does not show changes nothing. Sounds and custom assets are not replaced. Assets a group has not loaded are skipped, as are an atlas's JSON and raw bytes that a group reads from the file system SetFS mounted on it, such as a DLC pack overriding the base file at uri, and an atlas whose new JSON does not parse keeps its previous frames and adds its error to the one returned.
+// An atlas whose JSON is uri is parsed again with sprite.LoadAtlas, and one whose image is uri draws data from then on, its frames unchanged; either way the *sprite.Atlas the group holds is updated in place, so code that kept the pointer sees the edit. An image whose source is uri shows data, and raw bytes read from uri become data. A custom asset (AddCustom, AddCustomSized, AddCustomLoader, or AddStepped) re-runs its loader (off the engine goroutine for custom and sized loaders, on the engine goroutine for stepped loaders), releases the replaced value via its release hook, and preserves the previous value on error. A sound whose URI is uri decodes data asynchronously through audio.LoadSound, swaps the *audio.Sound atomically and closes the previous one, and increments Revision once decoding succeeds; decode errors preserve the previous sound. A scene (AddScene) re-resolves and rebuilds its *sceneformat.BuiltScene whenever uri matches the scene file, an inherited or instanced sub-scene, or any transitive dependency (tilemap, tileset, material, particles, skeleton, model, atlas, image, or sound), preserving the previous scene on parse or build errors.
 //
-// When it replaces anything, Reload increments Revision, so a core.Canvas or core.Effect that reads Revision draws or runs again.
+// For an image, an atlas's too, that ships in several densities (core.ImageSource.Scales), uri is the file the screen's pixel ratio picks, such as "asset:hero@2x.png" on a 2x screen, and the image keeps that file's name and so its density; saving a density the screen does not show changes nothing. Assets a group has not loaded are skipped, as are files that a group reads from the file system SetFS mounted on it, such as a DLC pack overriding the base file at uri.
+//
+// When it replaces anything synchronously, Reload increments Revision once so a core.Canvas or core.Effect that reads Revision draws or runs again; async sound reloads increment Revision when their decode completes.
 func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
-	if m.isDisposed() {
+	if m == nil || m.isDisposed() {
 		return nil, nil
 	}
-	want := normalizeURI(uri)
 	same := func(a, b string) bool { return normalizeURI(a) == normalizeURI(b) }
 	ratio := core.Untracked(m.cx, func() float32 { return m.cx.Env().PixelRatio() })
+	atlasScale := m.effectiveAtlasScale()
+
+	type reloadEntry struct {
+		groupIdx int
+		specIdx  int
+		name     string
+		job      *reloadJob
+		done     bool
+	}
+
 	var (
-		names []string
-		errs  []error
+		entries          []reloadEntry
+		offThreadJobs    []*reloadJob
+		errs             []error
+		replacedExplicit = map[string]bool{}
+		syncReplaced     bool
 	)
-	for _, groupName := range m.groupOrder {
+
+	// Pass 1: handle direct non-scene assets (atlases, images, bytes, custom, sounds).
+	for gi, groupName := range m.groupOrder {
 		g, ok := m.groups[groupName]
 		if !ok {
 			continue
 		}
-		for _, rawSpec := range g.specs {
+		for si, rawSpec := range g.specs {
+			if rawSpec.generated {
+				continue
+			}
 			spec := m.resolveSpec(rawSpec)
 			switch spec.kind {
 			case kindAtlas:
@@ -45,8 +66,12 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 				if !ok || cur == nil {
 					continue
 				}
-				if normalizeURI(spec.uri) == want {
-					if g.readsFromPack(spec.uri) {
+				jsonURI := g.atlasURIs[spec.name]
+				if jsonURI == "" {
+					jsonURI = spec.uri
+				}
+				if matchURI(jsonURI, uri) {
+					if g.readsFromPack(jsonURI) {
 						continue
 					}
 					next, err := sprite.LoadAtlas(cur.Image, data)
@@ -64,6 +89,11 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 				} else {
 					continue
 				}
+				g.m.trackReloadedMemory(g, spec)
+				replacedExplicit[spec.name] = true
+				syncReplaced = true
+				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, done: true})
+
 			case kindImage:
 				if _, ok := g.images[spec.name]; !ok {
 					continue
@@ -77,22 +107,221 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 					g.rawBytes = map[string]int64{}
 				}
 				g.rawBytes[spec.name] = int64(len(data))
+				g.m.trackReloadedMemory(g, spec)
+				replacedExplicit[spec.name] = true
+				syncReplaced = true
+				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, done: true})
+
 			case kindBytes:
-				if _, ok := g.bytes[spec.name]; !ok || normalizeURI(spec.uri) != want || g.readsFromPack(spec.uri) {
+				if _, ok := g.bytes[spec.name]; !ok || !matchURI(spec.uri, uri) || g.readsFromPack(spec.uri) {
 					continue
 				}
 				g.bytes[spec.name] = data
-			default:
-				continue
+				g.m.trackReloadedMemory(g, spec)
+				replacedExplicit[spec.name] = true
+				syncReplaced = true
+				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, done: true})
+
+			case kindCustom:
+				if _, ok := g.custom[spec.name]; !ok || !matchURI(spec.uri, uri) || g.readsFromPack(spec.uri) {
+					continue
+				}
+				j := &reloadJob{
+					g:            g,
+					gen:          g.gen,
+					spec:         spec,
+					inMemoryData: true,
+					data:         data,
+					res: ReloadedAsset{
+						Group: g.name,
+						Name:  spec.name,
+						Kind:  assetKindName(spec.kind),
+						URI:   specURI(spec),
+					},
+				}
+				offThreadJobs = append(offThreadJobs, j)
+				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, job: j})
+
+			case kindSound:
+				s, ok := g.sounds[spec.name]
+				if !ok || s == nil || spec.sound.URI == "" || !matchURI(spec.sound.URI, uri) || g.readsFromPack(spec.sound.URI) {
+					continue
+				}
+				if len(data) == 0 {
+					errs = append(errs, fmt.Errorf("assets: sound %q: file is empty", spec.name))
+					continue
+				}
+				g.startSoundReload(spec.name, data)
+				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, done: true})
 			}
-			g.m.trackReloadedMemory(g, spec)
-			names = append(names, spec.name)
 		}
 	}
-	if len(names) > 0 {
+
+	// Pass 2: match loaded scenes whose file, sub-scenes, or transitive dependencies changed.
+	for gi, groupName := range m.groupOrder {
+		g, ok := m.groups[groupName]
+		if !ok || g.scene == nil {
+			continue
+		}
+		matchKey := uri
+		var overrideData []byte = data
+		if g.readsFromPack(uri) {
+			matchKey = ""
+			overrideData = nil
+		}
+		for si, rawSpec := range g.specs {
+			if rawSpec.kind != kindScene {
+				continue
+			}
+			spec := m.resolveSpec(rawSpec)
+			if !g.scene.sceneLoaded(spec.name) {
+				continue
+			}
+			directMatch, explicitTriggers := g.scene.matchSceneReload(spec, matchKey, replacedExplicit)
+			if !directMatch && len(explicitTriggers) == 0 {
+				continue
+			}
+			task := g.scene.planSceneReload(spec, g.reloadReadAssetFunc(), atlasScale, matchKey, overrideData, matchKey, false, false, directMatch, explicitTriggers)
+			j := &reloadJob{
+				g:         g,
+				gen:       g.gen,
+				spec:      spec,
+				sceneTask: task,
+				res: ReloadedAsset{
+					Group: g.name,
+					Name:  spec.name,
+					Kind:  assetKindName(spec.kind),
+					URI:   specURI(spec),
+				},
+			}
+			offThreadJobs = append(offThreadJobs, j)
+			entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, job: j})
+		}
+	}
+
+	// Run any off-thread custom loaders and scene resolution/dep fetches.
+	if len(offThreadJobs) > 0 {
+		ctx := m.ctx
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for _, j := range offThreadJobs {
+				if ctx.Err() != nil {
+					return
+				}
+				j.fetch(ctx)
+			}
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			go func() {
+				<-done
+				for _, j := range offThreadJobs {
+					j.releaseUnused(m)
+				}
+			}()
+			errs = append(errs, ctx.Err())
+			offThreadJobs = nil
+		}
+		if len(offThreadJobs) > 0 && ctx.Err() != nil {
+			for _, j := range offThreadJobs {
+				j.releaseUnused(m)
+			}
+			errs = append(errs, ctx.Err())
+			offThreadJobs = nil
+		}
+
+		// Apply custom jobs before scene jobs.
+		for _, j := range offThreadJobs {
+			if j.spec.kind == kindScene {
+				continue
+			}
+			if j.apply(ctx, m, replacedExplicit) {
+				syncReplaced = true
+				replacedExplicit[j.spec.name] = true
+			}
+			if j.res.Err != nil {
+				errs = append(errs, j.res.Err)
+			}
+		}
+		for _, j := range offThreadJobs {
+			if j.spec.kind != kindScene {
+				continue
+			}
+			if j.apply(ctx, m, replacedExplicit) {
+				syncReplaced = true
+			}
+			if j.res.Err != nil {
+				errs = append(errs, j.res.Err)
+			}
+		}
+	}
+
+	// Collect replaced/scheduled names in deterministic (group, spec) order.
+	slices.SortStableFunc(entries, func(a, b reloadEntry) int {
+		if a.groupIdx != b.groupIdx {
+			return a.groupIdx - b.groupIdx
+		}
+		return a.specIdx - b.specIdx
+	})
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.done {
+			names = append(names, e.name)
+			continue
+		}
+		if e.job != nil && (e.job.replaced || e.job.asyncSound) && !e.job.ignored && e.job.res.Err == nil {
+			names = append(names, e.name)
+		}
+	}
+	if syncReplaced {
 		m.revision.Set(m.revision.GetUntracked() + 1)
 	}
 	return names, errors.Join(errs...)
+}
+
+// startSoundReload decodes data asynchronously through audio.LoadSound on the
+// engine goroutine, atomically swaps g.sounds[name], closes the previous
+// *audio.Sound, updates memory accounting, and increments Revision on success.
+// Decode errors preserve the previous working sound and leave Revision unchanged.
+func (g *Group) startSoundReload(name string, data []byte) {
+	m := g.m
+	gen := g.gen
+	if g.soundReloadGen == nil {
+		g.soundReloadGen = map[string]uint64{}
+	}
+	g.soundReloadGen[name]++
+	reloadGen := g.soundReloadGen[name]
+	dataLen := int64(len(data))
+
+	m.cx.Run(func() {
+		audio.LoadSound(m.cx, audio.Source{Data: data}, func(next *audio.Sound, err error) {
+			if m.isDisposed() || g.gen != gen || g.state != stateLoaded || g.soundReloadGen[name] != reloadGen {
+				if next != nil {
+					next.Close()
+				}
+				return
+			}
+			if err != nil {
+				if next != nil {
+					next.Close()
+				}
+				return
+			}
+			old := g.sounds[name]
+			g.sounds[name] = next
+			if g.rawBytes == nil {
+				g.rawBytes = map[string]int64{}
+			}
+			g.rawBytes[name] = dataLen
+			if old != nil && old != next {
+				old.Close()
+			}
+			m.trackSoundMemory(g, assetSpec{name: name})
+			m.revision.Set(m.revision.GetUntracked() + 1)
+		})
+	})
 }
 
 // readsFromPack reports whether g reads uri from the file system SetFS mounted on it, such as a DLC pack's, rather than from the Manager's reader: the pack has the file, so the group shows the pack's copy and a change to the base file is not one it sees.
@@ -108,7 +337,7 @@ func (g *Group) readsFromPack(uri string) bool {
 	return err == nil
 }
 
-// Revision counts the Reload, ReloadAsset and ReloadGroup calls that replaced at least one asset; each such call adds one. Reading it inside a core.Canvas Draw callback or a core.Effect subscribes to later reloads.
+// Revision counts the Reload, ReloadAsset, ReloadGroup, and async sound reload completions that replaced at least one asset; each adds one. Reading it inside a core.Canvas Draw callback or a core.Effect subscribes to later reloads.
 func (m *Manager) Revision() int {
 	return m.revision.Get()
 }
@@ -136,17 +365,17 @@ type ReloadedAsset struct {
 
 // Reasons ReloadAsset and ReloadGroup give in ReloadedAsset.Skipped.
 const (
-	// SkippedSound marks a sound: sounds decode asynchronously on the platform, so they are not replaced in place.
+	// SkippedSound is retained for backwards compatibility; file-backed sounds now reload asynchronously through audio.LoadSound, while inline sounds without a file URI use SkippedNoFile.
 	SkippedSound = "sounds are not reloaded in place"
-	// SkippedNoFile marks an image with no file behind it, such as one registered with in-memory pixels, or, in ReloadGroup, one whose URI the group's reader cannot find.
+	// SkippedNoFile marks an image or sound with no file behind it, such as one registered with in-memory pixels or inline bytes, or, in ReloadGroup, one whose URI the group's reader cannot find.
 	SkippedNoFile = "no file to reload from"
 	// SkippedDensity marks an image file at a density the screen does not show, so replacing it would change nothing on screen.
 	SkippedDensity = "file is at a density the screen does not show"
 )
 
-// ReloadAsset reloads the loaded assets that match key by asset name, URI or relative path, reading fresh bytes through each group's reader (the group's FS, Manager.ReadAsset, or the Manager's FS). When groupName is non-empty, only that group is searched. It returns an empty slice and a nil error when no loaded asset matches key, and an error when groupName names no group.
+// ReloadAsset reloads the loaded assets that match key by asset name, URI, relative path, or (for scenes) inherited/instanced sub-scene or transitive dependency path, reading fresh bytes through each group's reader (the group's FS, Manager.ReadAsset, or the Manager's FS). When groupName is non-empty, only that group is searched. It returns an empty slice and a nil error when no loaded asset matches key, and an error when groupName names no group.
 //
-// The reads, atlas parses and custom loaders run off the engine goroutine, as they do in Group.Load, while ReloadAsset waits for them, so a reader or loader must not wait on the engine goroutine. When ctx is done first, ReloadAsset returns ctx's error and changes nothing. The results are applied on the engine goroutine: an atlas is updated in place (*cur = *next), so the *sprite.Atlas pointers the game holds stay valid, and a failed read or parse leaves the previous asset in place and is reported both in the item's Err and in the joined error. Sounds, images with no file behind them and files at a density the screen does not show are reported in Skipped and left unchanged. Revision goes up by one when at least one asset was replaced.
+// The reads, atlas parses, custom loaders, and scene resolution/dependency fetches run off the engine goroutine, as they do in Group.Load, while ReloadAsset waits for them, so a reader or loader must not wait on the engine goroutine. When ctx is done first, ReloadAsset returns ctx's error and changes nothing. The results are applied on the engine goroutine: an atlas is updated in place (*cur = *next), so the *sprite.Atlas pointers the game holds stay valid; custom assets release their replaced values; scenes rebuild their *sceneformat.BuiltScene; file-backed sounds decode asynchronously through audio.LoadSound, closing the replaced *audio.Sound and incrementing Revision once decoding completes. A failed read, parse, or build leaves the previous asset in place and is reported both in the item's Err and in the joined error. Images or sounds with no file behind them and image files at a density the screen does not show are reported in Skipped and left unchanged. Revision goes up by one when at least one asset was replaced synchronously.
 //
 // Call ReloadAsset on the engine goroutine.
 func (m *Manager) ReloadAsset(ctx context.Context, groupName, key string) ([]ReloadedAsset, error) {
@@ -173,9 +402,25 @@ func (m *Manager) ReloadAsset(ctx context.Context, groupName, key string) ([]Rel
 	}
 
 	ratio := core.Untracked(m.cx, func() float32 { return m.cx.Env().PixelRatio() })
-	var jobs []*reloadJob
-	for _, g := range groups {
-		for _, rawSpec := range g.specs {
+	atlasScale := m.effectiveAtlasScale()
+
+	type orderedJob struct {
+		groupIdx int
+		specIdx  int
+		job      *reloadJob
+	}
+
+	var (
+		planned           []orderedJob
+		candidateExplicit = map[string]bool{}
+	)
+
+	// Pass 1: non-scene, non-generated specs.
+	for gi, g := range groups {
+		for si, rawSpec := range g.specs {
+			if rawSpec.generated || rawSpec.kind == kindScene {
+				continue
+			}
 			spec := m.resolveSpec(rawSpec)
 			matchMode, matchedURI := matchSpec(spec, key, ratio)
 			if matchMode == specMatchNone {
@@ -187,13 +432,70 @@ func (m *Manager) ReloadAsset(ctx context.Context, groupName, key string) ([]Rel
 			if matchMode == specMatchNone || !g.isSpecLoaded(spec) {
 				continue
 			}
-			jobs = append(jobs, g.planReload(spec, matchMode, matchedURI, ratio, false))
+			j := g.planReload(spec, matchMode, matchedURI, ratio, atlasScale, false)
+			planned = append(planned, orderedJob{groupIdx: gi, specIdx: si, job: j})
+			candidateExplicit[spec.name] = true
 		}
+	}
+
+	// Pass 2: scenes (direct match, sub-scene/dep match, or explicit-dep trigger).
+	for gi, g := range groups {
+		if g.scene == nil {
+			continue
+		}
+		for si, rawSpec := range g.specs {
+			if rawSpec.kind != kindScene {
+				continue
+			}
+			spec := m.resolveSpec(rawSpec)
+			if !g.isSpecLoaded(spec) {
+				continue
+			}
+			directScene := spec.name == key || matchURI(spec.uri, key) || rawSpec.name == key || matchURI(rawSpec.uri, key)
+			var (
+				directDep        bool
+				explicitTriggers []string
+			)
+			if !directScene {
+				directDep, explicitTriggers = g.scene.matchSceneReload(spec, key, candidateExplicit)
+			}
+			if !directScene && !directDep && len(explicitTriggers) == 0 {
+				continue
+			}
+			reloadAll := directScene
+			task := g.scene.planSceneReload(spec, g.reloadReadAssetFunc(), atlasScale, "", nil, key, reloadAll, false, directScene || directDep, explicitTriggers)
+			j := &reloadJob{
+				g:         g,
+				gen:       g.gen,
+				spec:      spec,
+				ratio:     ratio,
+				readFn:    g.reloadReadAssetFunc(),
+				sceneTask: task,
+				res: ReloadedAsset{
+					Group: g.name,
+					Name:  spec.name,
+					Kind:  assetKindName(spec.kind),
+					URI:   specURI(spec),
+				},
+			}
+			planned = append(planned, orderedJob{groupIdx: gi, specIdx: si, job: j})
+		}
+	}
+
+	slices.SortStableFunc(planned, func(a, b orderedJob) int {
+		if a.groupIdx != b.groupIdx {
+			return a.groupIdx - b.groupIdx
+		}
+		return a.specIdx - b.specIdx
+	})
+	jobs := make([]*reloadJob, len(planned))
+	for i, p := range planned {
+		jobs[i] = p.job
 	}
 	return m.runReloads(ctx, jobs)
 }
 
-// ReloadGroup reloads every loaded asset in the named group in place, as ReloadAsset does for one key. Images whose file the group's reader cannot find are reported as skipped rather than failed, so a group that mixes files with generated textures reloads cleanly.
+// ReloadGroup reloads every loaded asset in the named group in place, as ReloadAsset does for one key. Images and sounds whose file the group's reader cannot find are reported as skipped rather than failed, so a group that mixes files with generated textures or platform-bundled sounds reloads cleanly.
 //
 // Call ReloadGroup on the engine goroutine.
 func (m *Manager) ReloadGroup(ctx context.Context, groupName string) ([]ReloadedAsset, error) {
@@ -215,13 +517,17 @@ func (m *Manager) ReloadGroup(ctx context.Context, groupName string) ([]Reloaded
 	}
 
 	ratio := core.Untracked(m.cx, func() float32 { return m.cx.Env().PixelRatio() })
+	atlasScale := m.effectiveAtlasScale()
 	jobs := make([]*reloadJob, 0, len(g.specs))
 	for _, rawSpec := range g.specs {
+		if rawSpec.generated {
+			continue
+		}
 		spec := m.resolveSpec(rawSpec)
 		if !g.isSpecLoaded(spec) {
 			continue
 		}
-		jobs = append(jobs, g.planReload(spec, specMatchName, "", ratio, true))
+		jobs = append(jobs, g.planReload(spec, specMatchName, "", ratio, atlasScale, true))
 	}
 	return m.runReloads(ctx, jobs)
 }
@@ -261,12 +567,21 @@ func matchSpec(spec assetSpec, key string, ratio float32) (specMatchKind, string
 }
 
 func matchURI(specURI, key string) bool {
+	if specURI == "" || key == "" {
+		return false
+	}
 	normSpec := normalizeURI(specURI)
-	if normalizeURI(key) == normSpec {
+	normKey := normalizeURI(key)
+	if normKey == normSpec {
 		return true
 	}
 	if !strings.HasPrefix(key, "asset:") && !strings.HasPrefix(key, "file://") {
 		if normalizeURI("asset:"+strings.TrimPrefix(key, "/")) == normSpec {
+			return true
+		}
+	}
+	if !strings.HasPrefix(specURI, "asset:") && !strings.HasPrefix(specURI, "file://") {
+		if normalizeURI("asset:"+strings.TrimPrefix(specURI, "/")) == normKey {
 			return true
 		}
 	}
@@ -290,25 +605,31 @@ func (g *Group) isSpecLoaded(spec assetSpec) bool {
 	case kindCustom:
 		_, ok := g.custom[spec.name]
 		return ok
+	case kindScene:
+		return g.scene != nil && g.scene.sceneLoaded(spec.name)
+	case kindSceneDep:
+		return g.loadedSpecs[spec.name]
 	default:
 		return false
 	}
 }
 
-// reloadJob is one asset ReloadAsset or ReloadGroup reloads. planReload fills the plan on the engine goroutine, fetch fills the fetched fields off it, and apply swaps the result in on the engine goroutine.
+// reloadJob is one asset Reload, ReloadAsset, or ReloadGroup reloads. planReload fills the plan on the engine goroutine, fetch fills the fetched fields off it, and apply swaps the result in on the engine goroutine.
 type reloadJob struct {
-	g     *Group
-	gen   uint64
-	spec  assetSpec
-	res   ReloadedAsset
-	bulk  bool
-	ratio float32
+	g            *Group
+	gen          uint64
+	spec         assetSpec
+	res          ReloadedAsset
+	bulk         bool
+	ratio        float32
+	inMemoryData bool
 
-	readFn   func(context.Context, string) ([]byte, error)
-	dataURI  string
-	imgURI   string
-	imgOnly  bool
-	curImage core.ImageSource
+	readFn    func(context.Context, string) ([]byte, error)
+	dataURI   string
+	imgURI    string
+	imgOnly   bool
+	curImage  core.ImageSource
+	sceneTask sceneReloadTask
 
 	data        []byte
 	img         core.ImageSource
@@ -318,6 +639,10 @@ type reloadJob struct {
 	customBytes int64
 	readErr     error
 	err         error
+
+	replaced   bool
+	asyncSound bool
+	ignored    bool
 }
 
 func (g *Group) reloadReadAssetFunc() func(context.Context, string) ([]byte, error) {
@@ -358,14 +683,15 @@ func (g *Group) reloadReadAssetFunc() func(context.Context, string) ([]byte, err
 	}
 }
 
-func (g *Group) planReload(spec assetSpec, mode specMatchKind, matchedURI string, ratio float32, bulk bool) *reloadJob {
+func (g *Group) planReload(spec assetSpec, mode specMatchKind, matchedURI string, ratio, atlasScale float32, bulk bool) *reloadJob {
+	readFn := g.reloadReadAssetFunc()
 	j := &reloadJob{
 		g:      g,
 		gen:    g.gen,
 		spec:   spec,
 		bulk:   bulk,
 		ratio:  ratio,
-		readFn: g.reloadReadAssetFunc(),
+		readFn: readFn,
 		res: ReloadedAsset{
 			Group: g.name,
 			Name:  spec.name,
@@ -375,7 +701,11 @@ func (g *Group) planReload(spec assetSpec, mode specMatchKind, matchedURI string
 	}
 	switch spec.kind {
 	case kindSound:
-		j.res.Skipped = SkippedSound
+		if spec.sound.URI == "" {
+			j.res.Skipped = SkippedNoFile
+			return j
+		}
+		j.dataURI = spec.sound.URI
 	case kindAtlas:
 		j.curImage = g.atlases[spec.name].Image
 		if mode == specMatchImageURI {
@@ -383,7 +713,10 @@ func (g *Group) planReload(spec assetSpec, mode specMatchKind, matchedURI string
 			j.planImage(matchedURI)
 			return j
 		}
-		j.dataURI = spec.uri
+		j.dataURI = g.atlasURIs[spec.name]
+		if j.dataURI == "" {
+			j.dataURI = spec.uri
+		}
 		if mode == specMatchName && spec.img.URI != "" {
 			j.imgURI = devimage.Shown(spec.img, ratio)
 		}
@@ -391,6 +724,10 @@ func (g *Group) planReload(spec assetSpec, mode specMatchKind, matchedURI string
 		j.planImage(matchedURI)
 	case kindBytes, kindCustom:
 		j.dataURI = spec.uri
+	case kindScene:
+		if g.scene != nil {
+			j.sceneTask = g.scene.planSceneReload(spec, readFn, atlasScale, "", nil, "", true, bulk, true, nil)
+		}
 	}
 	return j
 }
@@ -418,6 +755,10 @@ func (j *reloadJob) fetch(ctx context.Context) {
 	if j.res.Skipped != "" {
 		return
 	}
+	if j.sceneTask != nil {
+		j.sceneTask.fetch(ctx)
+		return
+	}
 	same := func(a, b string) bool { return normalizeURI(a) == normalizeURI(b) }
 	name := j.spec.name
 	if j.imgURI != "" {
@@ -434,16 +775,22 @@ func (j *reloadJob) fetch(ctx context.Context) {
 			return
 		}
 	}
-	if j.dataURI == "" {
-		return
+	var data []byte
+	if j.inMemoryData {
+		data = j.data
+	} else {
+		if j.dataURI == "" {
+			return
+		}
+		var err error
+		data, err = j.readFn(ctx, j.dataURI)
+		if err != nil {
+			j.readErr = err
+			j.err = fmt.Errorf("assets: %s %q: read %q: %w", assetKindName(j.spec.kind), name, j.dataURI, err)
+			return
+		}
+		j.data = data
 	}
-	data, err := j.readFn(ctx, j.dataURI)
-	if err != nil {
-		j.readErr = err
-		j.err = fmt.Errorf("assets: %s %q: read %q: %w", assetKindName(j.spec.kind), name, j.dataURI, err)
-		return
-	}
-	j.data = data
 	switch j.spec.kind {
 	case kindAtlas:
 		img := j.curImage
@@ -456,13 +803,21 @@ func (j *reloadJob) fetch(ctx context.Context) {
 			return
 		}
 		j.atlas = atlas
+	case kindSound:
+		if len(data) == 0 {
+			j.err = fmt.Errorf("assets: sound %q: file is empty", name)
+			return
+		}
 	case kindCustom:
 		if j.spec.steppedLoader != nil {
 			// SteppedLoader is documented to run on the engine goroutine (e.g.
 			// render3d.StartLoadKTX2), so apply() drives it there after fetch.
 			return
 		}
-		var val any = data
+		var (
+			val any = data
+			err error
+		)
 		switch {
 		case j.spec.sizedLoader != nil:
 			val, j.customBytes, err = j.spec.sizedLoader(ctx, data)
@@ -477,8 +832,11 @@ func (j *reloadJob) fetch(ctx context.Context) {
 	}
 }
 
-// releaseUnused releases a custom value the job loaded but did not apply.
+// releaseUnused releases a custom or scene value the job loaded but did not apply.
 func (j *reloadJob) releaseUnused(m *Manager) {
+	if j.sceneTask != nil {
+		j.sceneTask.releaseUnused(m)
+	}
 	if j.custom == nil || j.spec.release == nil {
 		return
 	}
@@ -519,14 +877,34 @@ func (m *Manager) runReloads(ctx context.Context, jobs []*reloadJob) ([]Reloaded
 		return nil, err
 	}
 
-	results := make([]ReloadedAsset, 0, len(jobs))
 	var (
-		errs     []error
-		replaced bool
+		errs             []error
+		replaced         bool
+		replacedExplicit = map[string]bool{}
 	)
+	// Apply non-scene jobs first so dependent scenes see freshly updated atlases, images, and bytes.
 	for _, j := range jobs {
-		if j.apply(ctx, m) {
+		if j.spec.kind == kindScene {
+			continue
+		}
+		if j.apply(ctx, m, replacedExplicit) {
 			replaced = true
+			replacedExplicit[j.spec.name] = true
+		}
+	}
+	for _, j := range jobs {
+		if j.spec.kind != kindScene {
+			continue
+		}
+		if j.apply(ctx, m, replacedExplicit) {
+			replaced = true
+		}
+	}
+
+	results := make([]ReloadedAsset, 0, len(jobs))
+	for _, j := range jobs {
+		if j.ignored {
+			continue
 		}
 		if j.res.Err != nil {
 			errs = append(errs, j.res.Err)
@@ -539,10 +917,41 @@ func (m *Manager) runReloads(ctx context.Context, jobs []*reloadJob) ([]Reloaded
 	return results, errors.Join(errs...)
 }
 
-// apply swaps the fetched result in on the engine goroutine and reports whether it replaced the asset.
-func (j *reloadJob) apply(ctx context.Context, m *Manager) bool {
+func (m *Manager) runSteppedReload(ctx context.Context, spec assetSpec, data []byte) (any, error) {
+	s, err := spec.steppedLoader(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("assets: custom %q: %w", spec.name, err)
+	}
+	if s == nil {
+		return nil, fmt.Errorf("assets: custom %q: stepped loader returned nil stepper", spec.name)
+	}
+	budget := m.effectiveStepBudget()
+	for !s.Step(budget) {
+		if err := ctx.Err(); err != nil {
+			if c, ok := s.(interface{ Close() error }); ok {
+				_ = c.Close()
+			}
+			return nil, fmt.Errorf("assets: custom %q: %w", spec.name, err)
+		}
+	}
+	val, err := s.Result()
+	if err != nil {
+		if c, ok := s.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+		return nil, fmt.Errorf("assets: custom %q: %w", spec.name, err)
+	}
+	return val, nil
+}
+
+// apply swaps the fetched result in on the engine goroutine and reports whether it replaced the asset synchronously.
+func (j *reloadJob) apply(ctx context.Context, m *Manager, replacedExplicit map[string]bool) bool {
 	g, spec := j.g, j.spec
-	defer func() { j.res.Bytes, j.res.Frames = g.reloadedSize(spec) }()
+	defer func() {
+		if !j.ignored {
+			j.res.Bytes, j.res.Frames = g.reloadedSize(spec)
+		}
+	}()
 	if j.res.Skipped != "" {
 		return false
 	}
@@ -552,7 +961,7 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager) bool {
 		return false
 	}
 	if j.err != nil {
-		if j.bulk && spec.kind == kindImage && (errors.Is(j.readErr, fs.ErrNotExist) || errors.Is(j.readErr, core.ErrAssetNotFound)) {
+		if j.bulk && (spec.kind == kindImage || spec.kind == kindSound) && (errors.Is(j.readErr, fs.ErrNotExist) || errors.Is(j.readErr, core.ErrAssetNotFound)) {
 			j.res.Skipped = SkippedNoFile
 			return false
 		}
@@ -572,6 +981,7 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager) bool {
 			}
 			cur.Image = j.img
 			m.trackReloadedMemory(g, spec)
+			j.replaced = true
 			return true
 		}
 		*cur = *j.atlas
@@ -585,33 +995,17 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager) bool {
 		g.rawBytes[spec.name] = int64(len(j.img.Data))
 	case kindBytes:
 		g.bytes[spec.name] = j.data
+	case kindSound:
+		g.startSoundReload(spec.name, j.data)
+		j.asyncSound = true
+		return false
 	case kindCustom:
 		val := j.custom
 		if spec.steppedLoader != nil {
-			s, err := spec.steppedLoader(ctx, j.data)
+			var err error
+			val, err = m.runSteppedReload(ctx, spec, j.data)
 			if err != nil {
-				j.res.Err = fmt.Errorf("assets: custom %q: %w", spec.name, err)
-				return false
-			}
-			if s == nil {
-				j.res.Err = fmt.Errorf("assets: custom %q: stepped loader returned nil stepper", spec.name)
-				return false
-			}
-			for !s.Step(DefaultStepBudget) {
-				if err := ctx.Err(); err != nil {
-					if c, ok := s.(interface{ Close() error }); ok {
-						_ = c.Close()
-					}
-					j.res.Err = fmt.Errorf("assets: custom %q: %w", spec.name, err)
-					return false
-				}
-			}
-			val, err = s.Result()
-			if err != nil {
-				if c, ok := s.(interface{ Close() error }); ok {
-					_ = c.Close()
-				}
-				j.res.Err = fmt.Errorf("assets: custom %q: %w", spec.name, err)
+				j.res.Err = err
 				return false
 			}
 		}
@@ -622,6 +1016,19 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager) bool {
 		g.custom[spec.name] = customEntry{value: val, release: spec.release}
 		g.rawBytes[spec.name] = int64(len(j.data))
 		j.custom = nil
+	case kindScene:
+		if j.sceneTask == nil {
+			return false
+		}
+		replaced, asyncSound, ignored, err := j.sceneTask.apply(m, replacedExplicit)
+		j.ignored = ignored
+		j.asyncSound = asyncSound
+		if err != nil {
+			j.res.Err = err
+			return false
+		}
+		j.replaced = replaced
+		return replaced
 	default:
 		return false
 	}
@@ -630,6 +1037,7 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager) bool {
 	} else {
 		m.trackReloadedMemory(g, spec)
 	}
+	j.replaced = true
 	return true
 }
 
@@ -648,6 +1056,8 @@ func (g *Group) reloadedSize(spec assetSpec) (int64, int) {
 		return estimateCustomBytes(g.custom[spec.name].value, g.rawBytes[spec.name]), 0
 	case kindSound:
 		return g.assetStats(spec).Bytes, 0
+	case kindScene, kindSceneDep:
+		return g.rawBytes[spec.name], 0
 	}
 	return 0, 0
 }

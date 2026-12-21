@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/assets"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -457,5 +459,287 @@ func TestGroupAddSceneExplicitAtlasAndGet(t *testing.T) {
 	}
 	if hero := built.Object("hero"); hero == nil || hero.Sprite == nil {
 		t.Fatalf("hero missing explicit atlas sprite: %+v", hero)
+	}
+}
+
+func TestReloadSceneSubSceneAndTransitiveDeps(t *testing.T) {
+	baseSceneV1 := `version: 2
+name: Base
+layers:
+  - name: backdrop
+    objects:
+      - id: banner
+        x: 10
+        "y": 10
+        sprite: {atlas: sprites/hero, frame: idle}
+`
+	baseSceneV2 := `version: 2
+name: Base
+layers:
+  - name: backdrop
+    objects:
+      - id: banner
+        x: 77
+        "y": 10
+        sprite: {atlas: sprites/hero, frame: idle}
+`
+	enemyV2 := `version: 2
+layers:
+  - name: actors
+    objects:
+      - id: body
+        x: 55
+        sprite: {atlas: sprites/hero, frame: idle}
+`
+	bossV1 := `version: 2
+layers:
+  - name: actors
+    objects:
+      - id: crown
+        x: 12
+        sprite: {atlas: sprites/hero, frame: idle}
+`
+	bossV2 := `version: 2
+layers:
+  - name: actors
+    objects:
+      - id: crown
+        x: 99
+        sprite: {atlas: sprites/hero, frame: idle}
+`
+	levelWithExtendsAndSound := `version: 2
+name: Level 1
+inherits: scenes/base.scene.yaml
+virtualWidth: 320
+virtualHeight: 180
+layers:
+  - name: terrain
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 2
+      height: 1
+      tilesetFile: tiles/ground.tileset.yaml
+      tileLayers:
+        - name: floor
+          rows: ["0 1"]
+  - name: actors
+    objects:
+      - id: hero
+        x: 32
+        "y": 48
+        sprite: {atlas: sprites/hero, frame: idle}
+        material: materials/glow.material.yaml
+        particles: {file: fx/sparks.particles.yaml}
+        sound: {sound: sounds/hit.wav}
+      - id: enemy_1
+        scene: prefabs/enemy.scene.yaml
+`
+	files := sceneTestFiles()
+	files["scenes/base.scene.yaml"] = &fstest.MapFile{Data: []byte(baseSceneV1)}
+	files["scenes/level1.scene.yaml"] = &fstest.MapFile{Data: []byte(levelWithExtendsAndSound)}
+	files["sounds/hit.wav"] = &fstest.MapFile{Data: []byte("hit-v1")}
+	files["prefabs/boss.scene.yaml"] = &fstest.MapFile{Data: []byte(bossV1)}
+
+	var (
+		mgr   *assets.Manager
+		group *assets.Group
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithFS(files))
+		group = mgr.Group("level1").AddScene("level1", "scenes/level1.scene.yaml", nil)
+		group.Load(func(err error) {
+			if err != nil {
+				t.Errorf("Load: %v", err)
+			}
+		})
+		return core.View{}
+	},
+		nsgotest.Environment(playsAudio),
+		func(a *nsgotest.App) {
+			a.AudioDurations = map[string]time.Duration{
+				"hit-v1": 100 * time.Millisecond,
+				"hit-v2": 300 * time.Millisecond,
+			}
+		},
+	)
+	app.WaitUntil(2*time.Second, func() bool { return group.Done() })
+
+	getScene := func() (*sceneformat.BuiltScene, int) {
+		var (
+			sc  *sceneformat.BuiltScene
+			rev int
+		)
+		app.Post(func() {
+			sc, _ = group.Scene("level1")
+			rev = mgr.Revision()
+		})
+		app.Settle()
+		return sc, rev
+	}
+
+	sc, rev := getScene()
+	if sc == nil || sc.Object("hero").Doc.X != 32 || sc.Object("banner").Doc.X != 10 || rev != 0 {
+		t.Fatalf("initial built scene unexpected: hero=%+v banner=%+v rev=%d", sc.Object("hero"), sc.Object("banner"), rev)
+	}
+
+	// 1. Direct scene YAML edit via Manager.Reload updates BuiltScene and increments Revision.
+	levelMoved := strings.Replace(levelWithExtendsAndSound, "x: 32", "x: 96", 1)
+	files["scenes/level1.scene.yaml"] = &fstest.MapFile{Data: []byte(levelMoved)}
+	var (
+		names []string
+		err   error
+	)
+	app.Post(func() { names, err = mgr.Reload("asset:scenes/level1.scene.yaml", []byte(levelMoved)) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"level1"}) {
+		t.Fatalf("Reload(scene) = (%v, %v), want [level1], nil", names, err)
+	}
+	sc, rev = getScene()
+	if sc.Object("hero").Doc.X != 96 || rev != 1 {
+		t.Fatalf("after scene reload: hero.X=%v rev=%d, want 96, 1", sc.Object("hero").Doc.X, rev)
+	}
+
+	// 2. Broken scene YAML fails cleanly, preserving previous working BuiltScene and Revision.
+	app.Post(func() {
+		names, err = mgr.Reload("asset:scenes/level1.scene.yaml", []byte("version: 2\nlayers: [unterminated"))
+	})
+	app.Settle()
+	if err == nil || len(names) != 0 {
+		t.Fatalf("broken scene Reload = (%v, %v), want error", names, err)
+	}
+	sc, rev = getScene()
+	if sc.Object("hero").Doc.X != 96 || rev != 1 {
+		t.Fatalf("broken scene mutated live state: hero.X=%v rev=%d", sc.Object("hero").Doc.X, rev)
+	}
+
+	// 3. Inherited base scene edit triggers live rebuild of child scene.
+	files["scenes/base.scene.yaml"] = &fstest.MapFile{Data: []byte(baseSceneV2)}
+	app.Post(func() { names, err = mgr.Reload("asset:scenes/base.scene.yaml", []byte(baseSceneV2)) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"level1"}) {
+		t.Fatalf("Reload(base scene) = (%v, %v), want [level1], nil", names, err)
+	}
+	sc, rev = getScene()
+	if sc.Object("banner").Doc.X != 77 || rev != 2 {
+		t.Fatalf("after inherited base reload: banner.X=%v rev=%d, want 77, 2", sc.Object("banner").Doc.X, rev)
+	}
+
+	// 4. Instanced sub-scene edit triggers live rebuild of parent scene; broken sub-scene keeps previous scene.
+	files["prefabs/enemy.scene.yaml"] = &fstest.MapFile{Data: []byte(enemyV2)}
+	app.Post(func() { names, err = mgr.Reload("asset:prefabs/enemy.scene.yaml", []byte(enemyV2)) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"level1"}) {
+		t.Fatalf("Reload(prefab) = (%v, %v), want [level1], nil", names, err)
+	}
+	sc, rev = getScene()
+	if sc.Object("enemy_1/body").Doc.X != 55 || rev != 3 {
+		t.Fatalf("after prefab reload: enemy_1/body.X=%v rev=%d, want 55, 3", sc.Object("enemy_1/body").Doc.X, rev)
+	}
+	app.Post(func() { names, err = mgr.Reload("asset:prefabs/enemy.scene.yaml", []byte("not: [valid")) })
+	app.Settle()
+	if err == nil || len(names) != 0 {
+		t.Fatalf("broken prefab Reload = (%v, %v), want error", names, err)
+	}
+	sc, rev = getScene()
+	if sc.Object("enemy_1/body").Doc.X != 55 || rev != 3 {
+		t.Fatalf("broken prefab mutated scene: X=%v rev=%d", sc.Object("enemy_1/body").Doc.X, rev)
+	}
+
+	// 5. Transitive tileset and material dependency edits rebuild BuiltScene live.
+	tilesetV2 := strings.Replace(sceneTestTilesetYAML, "tileCount: 4", "tileCount: 8", 1)
+	files["tiles/ground.tileset.yaml"] = &fstest.MapFile{Data: []byte(tilesetV2)}
+	app.Post(func() { names, err = mgr.Reload("asset:tiles/ground.tileset.yaml", []byte(tilesetV2)) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"level1"}) {
+		t.Fatalf("Reload(tileset) = (%v, %v), want [level1], nil", names, err)
+	}
+	if _, rev = getScene(); rev != 4 {
+		t.Fatalf("rev after tileset reload = %d, want 4", rev)
+	}
+
+	matV2 := strings.Replace(sceneTestMaterialYAML, "opacity: 0.75", "opacity: 0.25", 1)
+	files["materials/glow.material.yaml"] = &fstest.MapFile{Data: []byte(matV2)}
+	app.Post(func() { names, err = mgr.Reload("asset:materials/glow.material.yaml", []byte(matV2)) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"level1"}) {
+		t.Fatalf("Reload(material) = (%v, %v), want [level1], nil", names, err)
+	}
+	sc, rev = getScene()
+	if sc.Object("hero").Material == nil || sc.Object("hero").Material.Opacity == nil || *sc.Object("hero").Material.Opacity != 0.25 || rev != 5 {
+		t.Fatalf("after material reload: mat=%+v rev=%d, want opacity 0.25, rev 5", sc.Object("hero").Material, rev)
+	}
+
+	// 6. Scene sound dependency edit decodes asynchronously and preserves previous sound on decode error.
+	var oldHit *audio.Sound
+	app.Post(func() { oldHit, _ = group.Sound("sounds/hit.wav") })
+	app.Settle()
+	if oldHit == nil || oldHit.Duration() != 100*time.Millisecond {
+		t.Fatalf("initial scene sound dep = %v", oldHit)
+	}
+	files["sounds/hit.wav"] = &fstest.MapFile{Data: []byte("hit-v2")}
+	app.Post(func() { names, err = mgr.Reload("asset:sounds/hit.wav", []byte("hit-v2")) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"level1"}) {
+		t.Fatalf("Reload(scene sound dep) = (%v, %v)", names, err)
+	}
+	var newHit *audio.Sound
+	app.Post(func() {
+		newHit, _ = group.Sound("sounds/hit.wav")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if newHit == nil || newHit == oldHit || newHit.Duration() != 300*time.Millisecond || rev != 6 {
+		t.Fatalf("after sound dep reload: sound=%v dur=%v rev=%d, want new 300ms rev=6", newHit, newHit.Duration(), rev)
+	}
+	// Corrupt sound dep preserves working sound and does not bump Revision.
+	app.Post(func() { _, err = mgr.Reload("asset:sounds/hit.wav", []byte("undecodable")) })
+	app.Settle()
+	var afterBadHit *audio.Sound
+	app.Post(func() {
+		afterBadHit, _ = group.Sound("sounds/hit.wav")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if afterBadHit != newHit || rev != 6 {
+		t.Fatalf("corrupt sound dep changed sound or rev=%d", rev)
+	}
+
+	// 7. Adding a brand-new sub-scene via scene edit registers it for subsequent live invalidation.
+	levelWithBoss := levelMoved + "      - id: boss_1\n        scene: prefabs/boss.scene.yaml\n"
+	files["scenes/level1.scene.yaml"] = &fstest.MapFile{Data: []byte(levelWithBoss)}
+	app.Post(func() { _, err = mgr.ReloadAsset(context.Background(), "", "level1") })
+	app.Settle()
+	if err != nil {
+		t.Fatalf("ReloadAsset(level1): %v", err)
+	}
+	sc, rev = getScene()
+	if sc.Object("boss_1/crown") == nil || sc.Object("boss_1/crown").Doc.X != 12 || rev <= 6 {
+		t.Fatalf("after adding boss prefab: crown=%+v rev=%d", sc.Object("boss_1/crown"), rev)
+	}
+	revBeforeBoss := rev
+	files["prefabs/boss.scene.yaml"] = &fstest.MapFile{Data: []byte(bossV2)}
+	var reloaded []assets.ReloadedAsset
+	app.Post(func() { reloaded, err = mgr.ReloadAsset(context.Background(), "", "prefabs/boss.scene.yaml") })
+	app.Settle()
+	if err != nil || len(reloaded) != 1 || reloaded[0].Name != "level1" || reloaded[0].Kind != "scene" {
+		t.Fatalf("ReloadAsset(prefabs/boss.scene.yaml) = (%+v, %v)", reloaded, err)
+	}
+	sc, rev = getScene()
+	if sc.Object("boss_1/crown").Doc.X != 99 || rev != revBeforeBoss+1 {
+		t.Fatalf("after ReloadAsset(boss prefab): crown.X=%v rev=%d, want 99, %d", sc.Object("boss_1/crown").Doc.X, rev, revBeforeBoss+1)
+	}
+
+	// 8. ReloadGroup rebuilds the scene and its dependencies cleanly.
+	matV3 := strings.Replace(sceneTestMaterialYAML, "opacity: 0.75", "opacity: 0.5", 1)
+	files["materials/glow.material.yaml"] = &fstest.MapFile{Data: []byte(matV3)}
+	app.Post(func() { reloaded, err = mgr.ReloadGroup(context.Background(), "level1") })
+	app.Settle()
+	if err != nil || len(reloaded) != 1 || reloaded[0].Name != "level1" || reloaded[0].Kind != "scene" {
+		t.Fatalf("ReloadGroup(level1) = (%+v, %v)", reloaded, err)
+	}
+	sc, _ = getScene()
+	if sc.Object("hero").Material == nil || sc.Object("hero").Material.Opacity == nil || *sc.Object("hero").Material.Opacity != 0.5 {
+		t.Fatalf("after ReloadGroup: mat=%+v, want opacity 0.5", sc.Object("hero").Material)
 	}
 }

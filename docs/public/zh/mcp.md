@@ -247,7 +247,7 @@ bridge, err := mcp.Attach(cx, mcp.Config{
 - **图集就地更新**：在 `assets.Manager` 中按资源名（如 `"hero"`）、完整 URI（`"asset:sprites/hero.json"`）、相对路径（`"sprites/hero.json"`）或图片路径（`"sprites/hero.png"`）重载图集时，会直接就地更新原有的 `*sprite.Atlas` 指针并递增 `assets.Manager.Revision()`，使持有该指针的精灵与读取 `Revision()` 的画布立即刷新。
 - **独立资源与图集**：若游戏在 `assets.Manager` 之外维护了独立的 `*sprite.Atlas` 或自定义资源，可通过 `bridge.RegisterAtlas(...)` 或 `bridge.RegisterAsset(mcp.CustomAsset{...})` 注册。
 - **安全的错误处理**：遇到语法、Schema 或着色器编译错误时，原有可用的图集、着色器、材质或资源会保持激活状态，工具返回 `reloaded: false` 并在 `error` 字段中附带详细诊断信息。
-- **跳过的资源**：音效不会就地替换；没有对应文件的图片（如程序生成的纹理）无从重载；屏幕不显示的密度对应的文件（如 2x 屏幕上的 1x 文件）即使替换也不会改变画面。这些条目会在 `skipped` 中给出原因（`assets.SkippedSound`、`assets.SkippedNoFile`、`assets.SkippedDensity`），既不计入重载成功，也不计入失败。按组重载时，组的读取器找不到文件的图片同样会被跳过；按 key 单独重载该图片则会返回读取错误。
+- **跳过的资源**：没有对应文件的图片和音效（如程序生成的纹理或内联音频字节）无从重载；屏幕不显示的密度对应的文件（如 2x 屏幕上的 1x 文件）即使替换也不会改变画面。这些条目会在 `skipped` 中给出原因（`assets.SkippedNoFile`、`assets.SkippedDensity`），既不计入重载成功，也不计入失败。按组重载时，组的读取器找不到文件的图片或音效同样会被跳过；按 key 单独重载该资源则会返回读取错误。文件音效会通过 `audio.LoadSound` 异步解码并原子替换、关闭旧的 `*audio.Sound`，解码成功后递增 `Revision`。
 - **不在引擎 goroutine 上读取**：`Manager.ReloadAsset` 与 `Manager.ReloadGroup` 与 `Group.Load` 一样，在其他 goroutine 上读取文件、解析图集并运行自定义加载器，完成后再在引擎 goroutine 上应用结果。工具调用会等待这些工作完成，因此自定义读取器或加载器不能等待引擎 goroutine；若调用的 context 先结束，则不会替换任何资源，工具返回该 context 的错误。
 
 ## 截图与诊断叠加层

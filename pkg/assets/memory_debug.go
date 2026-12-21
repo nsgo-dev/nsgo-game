@@ -93,6 +93,8 @@ func (m *Manager) trackReloadedMemory(g *Group, spec assetSpec) {
 		m.trackImageMemory(g, spec, core.Size{})
 	case kindBytes:
 		m.trackBytesMemory(g, spec)
+	case kindSound:
+		m.trackSoundMemory(g, spec)
 	}
 }
 
