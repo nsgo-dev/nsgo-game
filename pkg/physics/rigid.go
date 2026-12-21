@@ -649,16 +649,18 @@ func (w *RigidWorld) RemoveJoint(j Joint) bool {
 			w.Joints = append(w.Joints[:i], w.Joints[i+1:]...)
 			if j != nil {
 				if sj, ok := j.(stampedJoint); ok {
-					sj.setJointWorldStamp(0)
+					sj.setJointWorldStamp(0, -1)
 				}
 				visitJointBodies(j, func(b *RigidBody) {
 					b.wakeIfSleeping()
 				})
 				for _, other := range w.Joints {
 					if gj, ok := other.(*GearJoint); ok && (gj.Joint1 == j || gj.Joint2 == j) {
-						visitJointBodies(gj, func(b *RigidBody) {
-							b.wakeIfSleeping()
-						})
+						var buf [4]*RigidBody
+						n := gj.jointBodiesListRaw(&buf)
+						for k := range n {
+							buf[k].wakeIfSleeping()
+						}
 					}
 				}
 			}
@@ -837,9 +839,9 @@ func (w *RigidWorld) Step(dt time.Duration) {
 		b.prepareMass()
 		b.driveKinematic(h)
 	}
-	for _, j := range w.Joints {
+	for i, j := range w.Joints {
 		if sj, ok := j.(stampedJoint); ok {
-			sj.setJointWorldStamp(w.stamp)
+			sj.setJointWorldStamp(w.stamp, i)
 		}
 	}
 	w.prepareTiles()
@@ -1220,19 +1222,30 @@ func (w *RigidWorld) evaluateBreakableJoints() bool {
 		if bj, ok := j.(breakableJoint); ok {
 			if ev, broken := bj.checkBreak(); broken {
 				if sj, ok := j.(stampedJoint); ok {
-					sj.setJointWorldStamp(0)
+					sj.setJointWorldStamp(0, -1)
 				}
 				w.jointBreakEvents = append(w.jointBreakEvents, ev)
 				// Removing the last support of a sleeping island must let its
 				// bodies fall instead of freezing them at the broken pose.
 				ev.BodyA.Wake()
 				ev.BodyB.Wake()
-				visitJointBodies(j, func(b *RigidBody) {
-					b.Wake()
-				})
+				if gj, ok := j.(*GearJoint); ok {
+					var buf [4]*RigidBody
+					n := gj.jointBodiesListRaw(&buf)
+					for k := range n {
+						buf[k].Wake()
+					}
+				} else {
+					visitJointBodies(j, func(b *RigidBody) {
+						b.Wake()
+					})
+				}
 				brokeAny = true
 				continue
 			}
+		}
+		if sj, ok := j.(stampedJoint); ok {
+			sj.setJointWorldStamp(w.stamp, len(dst))
 		}
 		dst = append(dst, j)
 	}

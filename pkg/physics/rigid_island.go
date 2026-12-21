@@ -400,7 +400,8 @@ func (w *RigidWorld) unionJointBodies(parent []int, j Joint) {
 // jointInWorld reports whether j is in w.Joints during the current Step.
 func (w *RigidWorld) jointInWorld(j Joint) bool {
 	if sj, ok := j.(stampedJoint); ok {
-		return sj.jointWorldStamp() == w.stamp && w.stamp != 0
+		stamp, idx := sj.jointWorldStamp()
+		return w.stamp != 0 && stamp == w.stamp && idx >= 0 && idx < len(w.Joints) && w.Joints[idx] == j
 	}
 	return false
 }
@@ -408,7 +409,7 @@ func (w *RigidWorld) jointInWorld(j Joint) bool {
 // gearJointValid reports whether a GearJoint's two sub-joints are distinct, active
 // in w.Joints, unbroken, non-static-only, and have all bodies present in w.Bodies.
 func (w *RigidWorld) gearJointValid(g *GearJoint) bool {
-	if g == nil || g.Joint1 == nil || g.Joint2 == nil || g.Joint1 == g.Joint2 || !isFinite32(g.Ratio) {
+	if g == nil || g.Joint1 == nil || g.Joint2 == nil || g.Joint1 == g.Joint2 || !isFinite32(g.Ratio) || g.Ratio == 0 || !isFinite32(g.Constant) {
 		return false
 	}
 	if !w.jointInWorld(g.Joint1) || !w.jointInWorld(g.Joint2) {
@@ -443,11 +444,14 @@ func drivenJoint(j Joint) bool {
 	case *MouseJoint:
 		return j != nil && j.MaxForce > 0
 	case *MotorJoint:
-		return j != nil && (j.MaxForce > 0 || j.MaxTorque > 0)
+		return j != nil && isFinitePoint(j.LinearOffset) && isFinite32(j.AngularOffset) &&
+			isFinite32(j.MaxForce) && isFinite32(j.MaxTorque) && (j.MaxForce > 0 || j.MaxTorque > 0)
 	case *RevoluteJoint:
-		return j != nil && ((j.EnableMotor && j.MaxMotorTorque > 0) || (j.EnableDrive && (j.DriveStiffness > 0 || j.DriveDamping > 0)))
+		return j != nil && ((j.EnableMotor && isFinite32(j.MaxMotorTorque) && j.MaxMotorTorque > 0) ||
+			(j.EnableDrive && validDriveParams(j.DriveTarget, j.DriveStiffness, j.DriveDamping, j.DriveMax)))
 	case *PrismaticJoint:
-		return j != nil && ((j.EnableMotor && j.MaxMotorForce > 0) || (j.EnableDrive && (j.DriveStiffness > 0 || j.DriveDamping > 0)))
+		return j != nil && ((j.EnableMotor && isFinite32(j.MaxMotorForce) && j.MaxMotorForce > 0) ||
+			(j.EnableDrive && validDriveParams(j.DriveTarget, j.DriveStiffness, j.DriveDamping, j.DriveMax)))
 	case *WheelJoint:
 		return j != nil && j.EnableMotor && j.MaxMotorTorque > 0
 	}

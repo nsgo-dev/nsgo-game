@@ -22,14 +22,14 @@ Status: implemented
 
 ### Position spring-damper drives on `RevoluteJoint` and `PrismaticJoint` (`pkg/physics/joints.go`)
 
-- Both joints add `EnableDrive`, `DriveTarget`, `DriveStiffness`, `DriveDamping`, and `DriveMax` (`<= 0` means unlimited). When `EnableDrive == false`, `preStep` and `solveVelocity*` execute the exact legacy path unchanged.
+- Both joints add `EnableDrive`, `DriveTarget`, `DriveStiffness`, `DriveDamping`, and `DriveMax` (`0` means unlimited; negative or non-finite values disable the drive). When `EnableDrive == false`, `preStep` and `solveVelocity*` execute the exact legacy path unchanged.
 - Drives use `softSpringParams64` (implicit Euler ERP/CFM) solved after the velocity motor and before hard limits so limits always override drive impulses.
 - On `RevoluteJoint`, when `EnableLimit` is off (or invalid), the angle error wraps into `(-pi, pi]` via `wrapAnglePi` so free hinges take the shortest angular path; when valid limits are enabled, the unwrapped error `angle - DriveTarget` is used so wide bounded ranges (for example `[-2.5, 2.5]` rad) travel inside the range rather than wrapping into the opposite stop.
 - `drivenJoint` returns `true` when `EnableDrive && (DriveStiffness > 0 || DriveDamping > 0)`.
 
 ### Multi-body island coupling and live sub-joint validation (`pkg/physics/rigid.go`, `rigid_island.go`, `rigid_parallel.go`)
 
-- `jointReaction` carries an unexported `worldStamp` stamped once per `RigidWorld.Step` (and cleared on `RemoveJoint` or joint break). `RigidWorld.gearJointValid` verifies in O(1) with zero allocations that both sub-joints are distinct, currently present in `w.Joints`, unbroken, non-static-only, finite-ratio, and have all four bodies in `w.Bodies`; invalid, missing, removed, broken, self-referential, or static-only sub-joints cleanly deactivate the `GearJoint`.
+- `jointReaction` carries unexported `worldStamp` and `worldIndex` stamped once per `RigidWorld.Step` (updated when `evaluateBreakableJoints` compacts `w.Joints`, and cleared on `RemoveJoint` or joint break). `RigidWorld.jointInWorld` verifies both `stamp == w.stamp` and `w.Joints[idx] == j` (preventing cross-world stamp collisions). `RigidWorld.gearJointValid` verifies in O(1) with zero allocations that both sub-joints are distinct, currently present in `w.Joints`, unbroken, non-static-only, non-zero finite ratio with finite constant, and have all four bodies in `w.Bodies`; invalid, missing, removed, broken, self-referential, zero-ratio, or static-only sub-joints cleanly deactivate the `GearJoint`.
 - Unexported `multiBodyJoint` (`jointBodiesList(*[4]*RigidBody) int`) and zero-allocation `collectJointBodies` / `visitJointBodies` / `unionJointBodies` replace two-body `jointPair` loops in `AddJoint`, `RemoveJoint`, `evaluateBreakableJoints`, `wakePartners`, `wakeDisturbed`, `wakeIslands`, `awakeJoints`, `updateSleep`, and `buildSolverIslands`. All awake dynamic bodies coupled by a `GearJoint` (and both sub-joints) are guaranteed to land in one sleep island and one parallel solver island.
 - `GearJoint.jointBodyPair` returns the primary moving bodies of `Joint1` and `Joint2` so `CollideConnected: false` suppresses collisions between meshing gears/racks and `JointBreakEvent` reports the coupled pair.
 
@@ -37,7 +37,7 @@ Status: implemented
 
 - `SnapshotVersion` bumps from `5` to `6`; `Restore` still accepts versions `1` through `5`.
 - `RigidJointSnapshot` adds kinds `"motor"`, `"friction"`, `"gear"`, and `"pulley"`, drive fields on `"revolute"` and `"prismatic"`, and `Joint1Index`/`Joint2Index`/`DetachedJoint1`/`DetachedJoint2` for `"gear"`.
-- `RigidWorld.Restore` restores joints in two passes so `GearJoint` resolves `Joint1` and `Joint2` regardless of slice order (and handles broken `GearJoint` break events). `validateRigidJointSnapshot` strictly rejects out-of-range sub-joint indices, self-referential gear entries, conflicting index + detached sub-joint pairs, nested gear joints inside detached sub-joints, negative pulley ratios, negative drive stiffness/damping, and non-finite parameters.
+- `RigidWorld.Restore` restores joints in two passes so `GearJoint` resolves `Joint1` and `Joint2` regardless of slice order (and handles broken `GearJoint` break events). `validateRigidJointSnapshot` strictly rejects out-of-range sub-joint indices, self-referential or duplicate sub-joint indices, sub-joints of kinds other than `"revolute"`/`"prismatic"`, gear cycles, conflicting index + detached sub-joint pairs, zero or non-finite gear ratios, non-positive pulley ratios, negative drive stiffness/damping/max, and non-finite parameters or persisted solver state before mutating `RigidWorld`.
 - `hashJointDrive` hashes drive fields only when any drive configuration or runtime field is non-zero, keeping all existing golden trajectory checksums bit-identical for worlds that do not enable drives.
 
 ## Alternatives considered
