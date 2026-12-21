@@ -148,6 +148,10 @@ type StaticLight struct {
 	Range          float32 // 0 = unbounded inverse square
 	InnerConeAngle float32 // radians (spot only)
 	OuterConeAngle float32 // radians (spot only)
+	// Up is an optional world-space up axis orienting a spot light's projector cookie around Direction (spot only), matching [render3d.SpotLight.Up]. Zero falls back to [render3d.SpotCookieViewProj]'s default (+Y, or +Z when |dir.Y| > 0.99).
+	Up math3d.Vec3
+	// Projector is an optional sRGB cookie image projected across a spot light's cone (spot only), matching [render3d.EvaluateSpotCookie]. Nil leaves the spot light unprojected.
+	Projector image.Image
 	// Right is an area light's width axis; the tracer makes it orthogonal to Direction (area only).
 	Right math3d.Vec3
 	// Width and Height are an area light's full extents along Right and Right x Direction in world units (area only); a light with either at or below zero emits nothing.
@@ -555,6 +559,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		maps:              bvh.maps,
 		triData:           bvh.triData,
 		lights:            scene.Lights,
+		spotCookies:       buildSpotCookies(scene.Lights),
 		sky:               &scene.Sky,
 		emissives:         emissives,
 		totalEmissiveFlux: totalEmissiveFlux,
@@ -931,6 +936,7 @@ type rayTracer struct {
 	tris              []bvhTriangle
 	materials         []Material
 	lights            []StaticLight
+	spotCookies       []*spotCookie
 	sky               *Sky
 	emissives         []emissiveTri
 	totalEmissiveFlux float32
@@ -1131,11 +1137,18 @@ func (rt *rayTracer) evalDirectLights(pos, n, fn math3d.Vec3) (rad math3d.Vec3, 
 		if ndotl <= 0 {
 			continue
 		}
+		cookie, hasCookie := rt.evalSpotCookie(i, pos)
+		if hasCookie && !(cookie.X > 0 || cookie.Y > 0 || cookie.Z > 0) {
+			continue
+		}
 		if rt.bvh.Occluded(Ray{Origin: origin, Dir: toLight}, shadowTMin, maxT) {
 			continue
 		}
 		// Divide by pi so baked lightmap matches render3d.PBRLightmapWGSL's (1-m)*baseColor*lightmap convention.
 		c := l.Color.Scale(l.Intensity * atten * ndotl * invPi)
+		if hasCookie {
+			c = mulVec3(c, cookie)
+		}
 		rad = rad.Add(c)
 		if rt.opts.Directional {
 			cl := luminance(c)

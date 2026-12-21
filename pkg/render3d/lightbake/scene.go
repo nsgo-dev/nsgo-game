@@ -157,7 +157,11 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 		if l.Doc.Bake != "static" {
 			continue
 		}
-		if sl, ok := staticLightFromScene(l); ok {
+		sl, ok, err := staticLightFromScene(l, ktx2Cache)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			staticLights = append(staticLights, sl)
 		}
 	}
@@ -456,7 +460,7 @@ func decodeKTX2Textures(mat *Material, p *scenemodel.Part, cache map[*scenemodel
 }
 
 // staticLightFromScene converts a built light at its node's current world transform into a StaticLight; it reports false for light kinds the tracer does not evaluate.
-func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
+func staticLightFromScene(l *scenemodel.Light, ktx2Cache map[*scenemodel.Texture]image.Image) (StaticLight, bool, error) {
 	var kind LightKind
 	switch l.Doc.Kind {
 	case sceneformat.LightDirectional:
@@ -468,7 +472,7 @@ func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
 	case sceneformat.LightArea:
 		kind = LightArea
 	default:
-		return StaticLight{}, false
+		return StaticLight{}, false, nil
 	}
 	wt := l.Node.WorldTransform()
 	rot := wt.Rot.Norm()
@@ -486,6 +490,20 @@ func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
 		InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
 		OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
 	}
+	if kind == LightSpot {
+		up := rot.RotateVec3(math3d.Vec3Up())
+		if up.LenSq() <= 1e-12 {
+			up = math3d.Vec3Up()
+		}
+		sl.Up = up
+		if l.Projector != nil {
+			img, err := decodeProjectorImage(l.Projector, ktx2Cache)
+			if err != nil {
+				return StaticLight{}, false, fmt.Errorf("lightbake: light %q projector %q: %w", l.Object, l.Projector.Name, err)
+			}
+			sl.Projector = img
+		}
+	}
 	if kind == LightArea {
 		// The rectangle spans the node's local X and Y, scaled by its world scale, as scenemodel.Built.SceneLights builds render3d.AreaLight.
 		sl.Right = rot.RotateVec3(math3d.Vec3Right())
@@ -498,7 +516,7 @@ func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
 	if kind == LightDirectional {
 		sl.Angle = math3d.DegToRad(l.Doc.Angle)
 	}
-	return sl, true
+	return sl, true, nil
 }
 
 func insetProbeBounds(b math3d.AABB) math3d.AABB {
