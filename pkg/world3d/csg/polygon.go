@@ -1,12 +1,12 @@
 package csg
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/internal/csgpoly"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
@@ -143,6 +143,33 @@ func (t Tube) Build() (*Solid, error) {
 	return extrudePath(pts, [][]v2{pts}, tris, t.Path, t.Interval, t.Rotation, t.Joined, radial)
 }
 
+// PolygonFromShape returns a Polygon populated with the outer contour and holes
+// sampled from shape at divisions subdivisions per curve segment. Set extrusion
+// fields (Mode, Depth, SpinDegrees, Path, etc.) on the returned Polygon before
+// calling Build.
+func PolygonFromShape(shape *math2d.Shape2D, divisions int) Polygon {
+	if shape == nil {
+		return Polygon{}
+	}
+	outer, holes := shape.ExtractPoints(divisions)
+	pts := make([]math3d.Vec2, len(outer))
+	for i, p := range outer {
+		pts[i] = math3d.Vec2{X: p.X, Y: p.Y}
+	}
+	var csgHoles [][]math3d.Vec2
+	if len(holes) > 0 {
+		csgHoles = make([][]math3d.Vec2, len(holes))
+		for h, ring := range holes {
+			hr := make([]math3d.Vec2, len(ring))
+			for i, p := range ring {
+				hr[i] = math3d.Vec2{X: p.X, Y: p.Y}
+			}
+			csgHoles[h] = hr
+		}
+	}
+	return Polygon{Points: pts, Holes: csgHoles}
+}
+
 // Build constructs a closed Solid from p.
 func (p Polygon) Build() (*Solid, error) {
 	outline, holes, err := normalizePolygon(p.Points, p.Holes, p.Mode)
@@ -274,20 +301,20 @@ func pointInTri2D(p, a, b, c v2) bool {
 	return cross2D(a, b, p) >= eps && cross2D(b, c, p) >= eps && cross2D(c, a, p) >= eps
 }
 
-// triangulate2D triangulates a simple CCW 2D polygon using ear clipping.
+// triangulate2D triangulates a simple CCW 2D polygon using math2d.TriangulatePolygon.
 func triangulate2D(pts []v2) ([][3]int, error) {
-	n := len(pts)
-	if n < 3 {
+	if len(pts) < 3 {
 		return nil, fmt.Errorf("%w: cannot triangulate fewer than 3 points", ErrInvalidInput)
 	}
-	if n == 3 {
-		return [][3]int{{0, 1, 2}}, nil
+	outer := make([]math2d.Vec2, len(pts))
+	for i, p := range pts {
+		outer[i] = math2d.Vec2{X: float32(p.x), Y: float32(p.y)}
 	}
-	idx := make([]int, n)
-	for i := range n {
-		idx[i] = i
+	_, tris, err := math2d.TriangulatePolygon(outer, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	return triangulateRing(pts, idx, 0)
+	return tris, nil
 }
 
 // triangulateRing ear-clips the CCW ring idx of indices into pts, consuming idx. A ring that bridges holes into its outline visits each bridge end twice under the same index, so the ear test skips those copies the way it skips the ear's own corners. A positive clear first looks for ears whose tip is farther than clear from the new diagonal and whose diagonal passes no other ring point closer than clear, so the triangles stay wider than the distance ToMesh welds T-junctions at; it takes any ear only when no such ear is left.
@@ -379,342 +406,29 @@ func triangulateRing(pts []v2, idx []int, clear float64) ([][3]int, error) {
 	return tris, nil
 }
 
-func pointInTriClosed(p, a, b, c v2) bool {
-	return cross2D(a, b, p) >= 0 && cross2D(b, c, p) >= 0 && cross2D(c, a, p) >= 0
-}
-
-func pointInTriStrict(p, a, b, c v2) bool {
-	return cross2D(a, b, p) > 0 && cross2D(b, c, p) > 0 && cross2D(c, a, p) > 0
-}
-
-// inCone reports whether the segment curr->target enters the interior of a CCW polygon at vertex curr with incoming edge prev->curr and outgoing edge curr->next.
-func inCone(prev, curr, next, target v2) bool {
-	if cross2D(prev, curr, next) >= 0 {
-		return cross2D(prev, curr, target) > 0 && cross2D(curr, next, target) > 0
-	}
-	return cross2D(prev, curr, target) > 0 || cross2D(curr, next, target) > 0
-}
-
-// triangulateWithHoles bridges each CW hole into the CCW outer outline using the rightmost-vertex visibility bridge and triangulates the resulting single ring by ear clipping.
+// triangulateWithHoles delegates hole-bridged 2D polygon triangulation to math2d.TriangulatePolygon.
 func triangulateWithHoles(outline []v2, holes [][]v2) ([]v2, [][3]int, error) {
-	total := len(outline)
-	for _, h := range holes {
-		total += len(h)
+	outer := make([]math2d.Vec2, len(outline))
+	for i, p := range outline {
+		outer[i] = math2d.Vec2{X: float32(p.x), Y: float32(p.y)}
 	}
-	allPts := make([]v2, 0, total)
-	allPts = append(allPts, outline...)
-
-	type holeMeta struct {
-		start  int
-		length int
-		mLocal int
-		mPt    v2
-		order  int
+	holeRings := make([][]math2d.Vec2, len(holes))
+	for h, ring := range holes {
+		hr := make([]math2d.Vec2, len(ring))
+		for i, p := range ring {
+			hr[i] = math2d.Vec2{X: float32(p.x), Y: float32(p.y)}
+		}
+		holeRings[h] = hr
 	}
-	metas := make([]holeMeta, len(holes))
-	for hi, h := range holes {
-		start := len(allPts)
-		allPts = append(allPts, h...)
-		mLocal := 0
-		for i := 1; i < len(h); i++ {
-			if h[i].x > h[mLocal].x || (h[i].x == h[mLocal].x && h[i].y > h[mLocal].y) {
-				mLocal = i
-			}
-		}
-		metas[hi] = holeMeta{
-			start:  start,
-			length: len(h),
-			mLocal: mLocal,
-			mPt:    h[mLocal],
-			order:  hi,
-		}
-	}
-	// Process holes from rightmost to leftmost so each bridge's +X ray never crosses an unprocessed hole.
-	slices.SortFunc(metas, func(a, b holeMeta) int {
-		if c := cmp.Compare(b.mPt.x, a.mPt.x); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(b.mPt.y, a.mPt.y); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.order, b.order)
-	})
-
-	ring := make([]int, len(outline))
-	for i := range outline {
-		ring[i] = i
-	}
-	for _, hm := range metas {
-		bridgePos, ok := findHoleBridge(allPts, ring, hm.mPt)
-		if !ok {
-			return nil, nil, fmt.Errorf("%w: polygon hole %d could not be bridged to outline", ErrInvalidInput, hm.order)
-		}
-		// Splice ... -> P -> M -> hole[(mLocal+1)%k] -> ... -> hole[(mLocal+k-1)%k] -> M -> P -> ...
-		pIdx := ring[bridgePos]
-		mIdx := hm.start + hm.mLocal
-		splice := make([]int, 0, hm.length+2)
-		splice = append(splice, mIdx)
-		for step := 1; step < hm.length; step++ {
-			splice = append(splice, hm.start+(hm.mLocal+step)%hm.length)
-		}
-		splice = append(splice, mIdx, pIdx)
-		ring = slices.Insert(ring, bridgePos+1, splice...)
-	}
-
-	tris, err := triangulateBridgedRing(allPts, ring)
+	verts, tris, err := math2d.TriangulatePolygon(outer, holeRings)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	allPts := make([]v2, len(verts))
+	for i, p := range verts {
+		allPts[i] = v2{float64(p.X), float64(p.Y)}
 	}
 	return allPts, tris, nil
-}
-
-// findHoleBridge returns the index in ring of a vertex mutually visible from mPt, casting a +X ray from mPt and resolving blocking reflex vertices inside triangle (M, I, P).
-func findHoleBridge(allPts []v2, ring []int, mPt v2) (int, bool) {
-	m := len(ring)
-	bestIx := math.Inf(1)
-	bestIsVertex := false
-	bestPos := -1
-
-	for i := range m {
-		prevPt := allPts[ring[(i+m-1)%m]]
-		a := allPts[ring[i]]
-		b := allPts[ring[(i+1)%m]]
-
-		// Exact vertex hit on the +X ray.
-		if a.y == mPt.y && a.x > mPt.x && inCone(prevPt, a, b, mPt) {
-			if a.x < bestIx-1e-12 || (math.Abs(a.x-bestIx) <= 1e-12 && !bestIsVertex) {
-				bestIx = a.x
-				bestIsVertex = true
-				bestPos = i
-			}
-		}
-
-		// Interior intersection with an upward edge (interior on its left / -X side).
-		if a.y < mPt.y && b.y > mPt.y {
-			ix := a.x + (mPt.y-a.y)*(b.x-a.x)/(b.y-a.y)
-			if ix >= mPt.x-1e-12 && ix < bestIx-1e-12 {
-				bestIx = ix
-				bestIsVertex = false
-				bestPos = i
-			}
-		}
-	}
-	if bestPos < 0 {
-		return 0, false
-	}
-	if bestIsVertex {
-		return bestPos, true
-	}
-
-	aPos := bestPos
-	bPos := (bestPos + 1) % m
-	aPt := allPts[ring[aPos]]
-	bPt := allPts[ring[bPos]]
-	candPos := bPos
-	if aPt.x > bPt.x {
-		candPos = aPos
-	}
-	pPt := allPts[ring[candPos]]
-	hitPt := v2{bestIx, mPt.y}
-
-	// Orient triangle (M, I, P) CCW so pointInTriClosed tests interior and boundary.
-	ta, tb, tc := mPt, hitPt, pPt
-	if cross2D(ta, tb, tc) < 0 {
-		tb, tc = tc, tb
-	}
-
-	// Any ring vertex facing M inside triangle (M, I, P) blocks M->P (including reflex vertices already split into locally convex wedges by an earlier bridge); pick the one with minimum angle to +X (breaking ties by distance).
-	bestReflex := -1
-	bestTan := math.Inf(1)
-	bestDistSq := math.Inf(1)
-	candIdx := ring[candPos]
-	for j := range m {
-		rj := ring[j]
-		if rj == candIdx {
-			continue
-		}
-		rPt := allPts[rj]
-		if rPt.x < mPt.x-1e-12 {
-			continue
-		}
-		if !pointInTriClosed(rPt, ta, tb, tc) {
-			continue
-		}
-		prevPt := allPts[ring[(j+m-1)%m]]
-		nextPt := allPts[ring[(j+1)%m]]
-		if !inCone(prevPt, rPt, nextPt, mPt) {
-			continue
-		}
-		dx := rPt.x - mPt.x
-		dy := math.Abs(rPt.y - mPt.y)
-		distSq := dx*dx + dy*dy
-		tanAngle := math.Inf(1)
-		if dx > 0 {
-			tanAngle = dy / dx
-		}
-		if tanAngle < bestTan-1e-12 || (math.Abs(tanAngle-bestTan) <= 1e-12 && distSq < bestDistSq) {
-			bestTan = tanAngle
-			bestDistSq = distSq
-			bestReflex = j
-		}
-	}
-	if bestReflex >= 0 {
-		return bestReflex, true
-	}
-
-	// Ensure candPos is the occurrence of ring[candPos] whose interior wedge faces M when duplicated by an earlier bridge.
-	prevPt := allPts[ring[(candPos+m-1)%m]]
-	nextPt := allPts[ring[(candPos+1)%m]]
-	if !inCone(prevPt, pPt, nextPt, mPt) {
-		for j := range m {
-			if ring[j] == candIdx && inCone(allPts[ring[(j+m-1)%m]], pPt, allPts[ring[(j+1)%m]], mPt) {
-				candPos = j
-				break
-			}
-		}
-	}
-	return candPos, true
-}
-
-// triangulateBridgedRing ear-clips a bridged CCW vertex index ring whose bridge vertices appear twice in ring.
-func triangulateBridgedRing(pts []v2, ring []int) ([][3]int, error) {
-	idx := slices.Clone(ring)
-	clean := func() {
-		for len(idx) >= 2 {
-			removed := false
-			for i := 0; i < len(idx); i++ {
-				j := (i + 1) % len(idx)
-				if idx[i] == idx[j] {
-					idx = slices.Delete(idx, j, j+1)
-					removed = true
-					break
-				}
-			}
-			if !removed {
-				break
-			}
-		}
-	}
-	clean()
-	if len(idx) < 3 {
-		return nil, fmt.Errorf("%w: cannot triangulate fewer than 3 points", ErrInvalidInput)
-	}
-
-	tris := make([][3]int, 0, len(idx))
-	maxIter := len(idx) * len(idx)
-	for len(idx) > 3 && maxIter > 0 {
-		maxIter--
-		earFound := false
-		m := len(idx)
-		for i := range m {
-			ia := idx[(i+m-1)%m]
-			ib := idx[i]
-			ic := idx[(i+1)%m]
-			if ia == ib || ib == ic || ia == ic {
-				continue
-			}
-			a, b, c := pts[ia], pts[ib], pts[ic]
-			if cross2D(a, b, c) <= 1e-12 {
-				continue
-			}
-			contains := false
-			for j := range m {
-				ij := idx[j]
-				if ij == ia || ij == ib || ij == ic {
-					continue
-				}
-				if pointInTriClosed(pts[ij], a, b, c) {
-					contains = true
-					break
-				}
-			}
-			if contains {
-				continue
-			}
-			tris = append(tris, [3]int{ia, ib, ic})
-			idx = slices.Delete(idx, i, i+1)
-			clean()
-			earFound = true
-			break
-		}
-		if earFound {
-			continue
-		}
-		// Collapse any zero-area back-and-forth bridge fold (P -> M -> P) before touching collinear vertices.
-		collapsed := false
-		for i := range m {
-			ia := idx[(i+m-1)%m]
-			ic := idx[(i+1)%m]
-			if ia == ic {
-				idx = slices.Delete(idx, i, i+1)
-				clean()
-				collapsed = true
-				break
-			}
-		}
-		if collapsed {
-			continue
-		}
-		// Remove collinear boundary vertices if no strict ear could be clipped.
-		for i := range m {
-			ia := idx[(i+m-1)%m]
-			ib := idx[i]
-			ic := idx[(i+1)%m]
-			if math.Abs(cross2D(pts[ia], pts[ib], pts[ic])) <= 1e-12 {
-				idx = slices.Delete(idx, i, i+1)
-				clean()
-				collapsed = true
-				break
-			}
-		}
-		if collapsed {
-			continue
-		}
-		// Final fallback for thin ears with positive area where another vertex sits on the diagonal within float precision.
-		for i := range m {
-			ia := idx[(i+m-1)%m]
-			ib := idx[i]
-			ic := idx[(i+1)%m]
-			if ia == ib || ib == ic || ia == ic {
-				continue
-			}
-			a, b, c := pts[ia], pts[ib], pts[ic]
-			if cross2D(a, b, c) <= 0 {
-				continue
-			}
-			contains := false
-			for j := range m {
-				ij := idx[j]
-				if ij == ia || ij == ib || ij == ic {
-					continue
-				}
-				if pointInTriStrict(pts[ij], a, b, c) {
-					contains = true
-					break
-				}
-			}
-			if contains {
-				continue
-			}
-			tris = append(tris, [3]int{ia, ib, ic})
-			idx = slices.Delete(idx, i, i+1)
-			clean()
-			earFound = true
-			break
-		}
-		if !earFound {
-			return nil, fmt.Errorf("%w: polygon with holes cannot be triangulated", ErrInvalidInput)
-		}
-	}
-	if len(idx) == 3 {
-		if cross2D(pts[idx[0]], pts[idx[1]], pts[idx[2]]) > 0 {
-			tris = append(tris, [3]int{idx[0], idx[1], idx[2]})
-		}
-	}
-	if len(tris) == 0 {
-		return nil, fmt.Errorf("%w: polygon produced no triangles", ErrInvalidInput)
-	}
-	return tris, nil
 }
 
 func polygonUVBounds(pts []v2) (minX, minY, invW, invH float64) {

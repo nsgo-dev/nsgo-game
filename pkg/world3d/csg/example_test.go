@@ -2,7 +2,9 @@ package csg_test
 
 import (
 	"fmt"
+	"math"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
@@ -24,4 +26,20 @@ func ExampleBox() {
 	fmt.Printf("volume=%.0f materials=%d\n", mesh.Volume(), len(mesh.SubMeshes()))
 	// Output:
 	// volume=48 materials=2
+}
+
+func ExamplePolygonFromShape() {
+	washer := math2d.NewShape2D().
+		Arc(0, 0, 2, 0, float32(2*math.Pi), false).
+		AddHole(math2d.NewPath2D().Arc(0, 0, 1, 0, float32(2*math.Pi), true))
+	poly := csg.PolygonFromShape(washer, 24)
+	poly.Mode = csg.PolygonDepth
+	poly.Depth = 1
+	solid, err := poly.Build()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("volume=%.1f\n", solid.ToMesh().Volume())
+	// Output:
+	// volume=9.3
 }

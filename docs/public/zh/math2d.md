@@ -85,3 +85,10 @@ _, _, _ = worldBox, back, ok
 ```
 
 可使用 `Identity()`、`Translate(x, y)`、`Scale(sx, sy)`、`Rotate(rad)`、`RotateAround(rad, cx, cy)`、`TRS(pos, rot, scale)` 与 `m.Mul(other)`（自右向左生效：先应用 `other`，再应用 `m`）。`TransformVector(v)` 仅应用线性部分而忽略平移。
+
+## 曲线、路径、形状与三角剖分
+
+`LineCurve2D`、`QuadraticBezier2D`、`CubicBezier2D`、`EllipseCurve2D`（含 `NewArcCurve2D`）、`SplineCurve2D`、`Path2D` 和 `Shape2D` 实现 `Curve2D` 接口，提供高斯-勒让德弧长参数化（`Point`、`Tangent`、`Length`、`DistanceToT`、`PointAtDistance`、`TangentAtDistance`、`Closed`）。
+
+- 通过 `Path2D` 与 `Shape2D` 流式构造复合 2D 轮廓（`MoveTo`、`LineTo`、`QuadraticCurveTo`、`BezierCurveTo`、`SplineThru`、`Arc`、`Ellipse`、`ClosePath`、`AddHole` / `Holes`），用 `Points`、`SpacedPoints` 或 `ExtractPoints` 采样，并可通过 `csg.PolygonFromShape` 直接送入 3D 挤出。
+- `TriangulatePolygon(outer, holes)` 自动规范绕序（外轮廓逆时针、孔洞顺时针），通过最右顶点可见性桥接孔洞并执行耳切三角剖分，全程避免融合乘加指令以确保 arm64 与 amd64 结果一致。

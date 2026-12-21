@@ -70,3 +70,54 @@ func ExampleCircle() {
 	// Output:
 	// true false {4 4 2 2}
 }
+
+// SplineCurve2D interpolates control points with a centripetal Catmull-Rom spline and uniform arc-length lookup.
+func ExampleSplineCurve2D() {
+	sp := math2d.NewSplineCurve2D([]math2d.Vec2{math2d.V2(0, 0), math2d.V2(2, 2), math2d.V2(4, 0)}, false)
+	fmt.Println(show(sp.Point(0)), show(sp.Point(0.5)), show(sp.Point(1)))
+	// Output:
+	// (0.00, 0.00) (2.00, 2.00) (4.00, 0.00)
+}
+
+// Path2D builds composite 2D curves fluently from lines, arcs, ellipses, and Bézier segments.
+func ExamplePath2D() {
+	p := math2d.NewPath2D().
+		MoveTo(0, 0).
+		LineTo(4, 0).
+		Arc(4, 1, 1, -math.Pi/2, 0, false)
+	fmt.Printf("len=%.2f end=%s\n", p.Length(), show(p.Point(1)))
+	// Output:
+	// len=5.57 end=(5.00, 1.00)
+}
+
+// Shape2D describes a closed 2D contour with optional curved holes and triangulates it into CCW triangles.
+func ExampleShape2D() {
+	plate := math2d.NewShape2D().
+		MoveTo(0, 0).LineTo(4, 0).LineTo(4, 4).LineTo(0, 4).ClosePath().
+		AddHole(math2d.NewPath2D().MoveTo(1, 1).LineTo(1, 3).LineTo(3, 3).LineTo(3, 1).ClosePath())
+	verts, tris, err := plate.Triangulate(8)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("verts=%d tris=%d\n", len(verts), len(tris))
+	// Output:
+	// verts=8 tris=8
+}
+
+// TriangulatePolygon triangulates a polygon with holes into counter-clockwise triangles indexing the returned vertex slice.
+func ExampleTriangulatePolygon() {
+	outer := []math2d.Vec2{math2d.V2(0, 0), math2d.V2(6, 0), math2d.V2(6, 6), math2d.V2(0, 6)}
+	hole := []math2d.Vec2{math2d.V2(2, 2), math2d.V2(2, 4), math2d.V2(4, 4), math2d.V2(4, 2)}
+	verts, tris, err := math2d.TriangulatePolygon(outer, [][]math2d.Vec2{hole})
+	if err != nil {
+		panic(err)
+	}
+	var area float64
+	for _, t := range tris {
+		a, b, c := verts[t[0]], verts[t[1]], verts[t[2]]
+		area += 0.5 * (float64(b.X-a.X)*float64(c.Y-a.Y) - float64(b.Y-a.Y)*float64(c.X-a.X))
+	}
+	fmt.Printf("tris=%d area=%.0f\n", len(tris), area)
+	// Output:
+	// tris=8 area=32
+}

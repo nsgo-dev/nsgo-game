@@ -300,7 +300,7 @@ func csgMaterialPath(root *sceneformat.ObjectDoc, path string) []string {
 type csgEvalPrep struct {
 	matIDs    map[string]int
 	materials []string
-	curves    map[*sceneformat.ObjectDoc]*bezierPath3D
+	curves    map[*sceneformat.ObjectDoc]csgPath
 	meshes    map[*sceneformat.ObjectDoc]csgMesh
 	fonts     map[*sceneformat.ObjectDoc]*sfnt.Font
 }
@@ -324,7 +324,7 @@ func (p *csgEvalPrep) materialID(path string) int {
 func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]byte, csgCacheEntry, error) {
 	prep := &csgEvalPrep{
 		matIDs: make(map[string]int),
-		curves: make(map[*sceneformat.ObjectDoc]*bezierPath3D),
+		curves: make(map[*sceneformat.ObjectDoc]csgPath),
 		meshes: make(map[*sceneformat.ObjectDoc]csgMesh),
 		fonts:  make(map[*sceneformat.ObjectDoc]*sfnt.Font),
 	}
@@ -508,14 +508,14 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 
 	// Resolve and hash external Path3D curve in the shape's local space.
 	if (c.Shape == "polygon" && c.Mode == "path") || c.Shape == "tube" {
-		curve, err := b.resolveCSGPath(o, n, c.Path)
+		path, err := b.resolveCSGPath(o, n, c.Path)
 		if err != nil {
 			return &csgError{rel: csgAt(rel, "csg", "path"), err: err}
 		}
-		prep.curves[o] = curve
-		writeBoolHash(h, curve.closed)
-		writeUint32Hash(h, uint32(len(curve.ctrlPts)))
-		for _, cp := range curve.ctrlPts {
+		prep.curves[o] = path
+		writeBoolHash(h, path.curve.Closed())
+		writeUint32Hash(h, uint32(len(path.ctrlPts)))
+		for _, cp := range path.ctrlPts {
 			for _, v := range []math3d.Vec3{cp.p0, cp.p1, cp.p2, cp.p3} {
 				writeFloat32Hash(h, v.X)
 				writeFloat32Hash(h, v.Y)
@@ -728,7 +728,7 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 		}
 		var curve math3d.Curve3D
 		if mode == csg.PolygonPath {
-			curve = prep.curves[o]
+			curve = prep.curves[o].curve
 		}
 		return csg.Polygon{
 			Points:      pts,
@@ -747,7 +747,7 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 		if err != nil {
 			return nil, err
 		}
-		return csg.Tube{Path: prep.curves[o], Radius: c.Radius, Segments: c.Segments, Interval: c.Interval, Rotation: rot, Joined: c.Joined}.Build()
+		return csg.Tube{Path: prep.curves[o].curve, Radius: c.Radius, Segments: c.Segments, Interval: c.Interval, Rotation: rot, Joined: c.Joined}.Build()
 	case "text":
 		align, err := csg.ParseTextAlign(c.Align)
 		if err != nil {
@@ -762,10 +762,10 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 	}
 }
 
-func (b *builder) resolveCSGPath(o *sceneformat.ObjectDoc, shapeNode *scene3d.Node, pathID string) (*bezierPath3D, error) {
+func (b *builder) resolveCSGPath(o *sceneformat.ObjectDoc, shapeNode *scene3d.Node, pathID string) (csgPath, error) {
 	pathObj, ok := b.path3Ds[pathID]
 	if !ok || pathObj.Path3D == nil {
-		return nil, fmt.Errorf("csg %s %q: path %q does not name a Path3D object", o.CSG.Shape, o.ID, pathID)
+		return csgPath{}, fmt.Errorf("csg %s %q: path %q does not name a Path3D object", o.CSG.Shape, o.ID, pathID)
 	}
 	relMat := math3d.Mat4Identity()
 	if pathNode := b.built.Objects[pathID]; pathNode != nil && shapeNode != nil {
@@ -773,7 +773,7 @@ func (b *builder) resolveCSGPath(o *sceneformat.ObjectDoc, shapeNode *scene3d.No
 			relMat = invShape.Mul(pathNode.WorldTransform().ToMat4())
 		}
 	}
-	return newBezierPath3D(pathObj.Path3D, relMat)
+	return newCSGPath(pathObj.Path3D, relMat)
 }
 
 // errNoFontResolver is why Build cannot load a text shape's font file without a BytesResolver.
@@ -1006,40 +1006,30 @@ func BakeCSG(doc *sceneformat.SceneDoc, objectID string, models ModelResolver) (
 	return glb, triCount, nil
 }
 
-// bezierSegCtrl stores transformed cubic Bezier control points for hashing and curve evaluation.
+// bezierSegCtrl stores transformed cubic Bezier control points for cache hashing.
 type bezierSegCtrl struct {
 	p0, p1, p2, p3 math3d.Vec3
 }
 
-// bezierPath3D adapts a sceneformat.Path3DDoc to math3d.Curve3D with piecewise
-// cubic Bezier segments and arc-length parameterization.
-type bezierPath3D struct {
-	segs    []*math3d.CubicBezier3D
+// csgPath holds a resolved math3d.CurvePath3D along with its transformed Bézier
+// control points for deterministic CSG cache hashing.
+type csgPath struct {
+	curve   *math3d.CurvePath3D
 	ctrlPts []bezierSegCtrl
-	cumLen  []float32
-	total   float32
-	closed  bool
 }
 
-var _ math3d.Curve3D = (*bezierPath3D)(nil)
-
-func newBezierPath3D(doc *sceneformat.Path3DDoc, xform math3d.Mat4) (*bezierPath3D, error) {
+func newCSGPath(doc *sceneformat.Path3DDoc, xform math3d.Mat4) (csgPath, error) {
 	if doc == nil || len(doc.Points) < 2 {
-		return nil, errors.New("scenemodel: Path3D requires at least 2 points")
+		return csgPath{}, errors.New("scenemodel: Path3D requires at least 2 points")
 	}
 	n := len(doc.Points)
 	segCount := n - 1
 	if doc.Closed {
 		segCount = n
 	}
-	p := &bezierPath3D{
-		segs:    make([]*math3d.CubicBezier3D, segCount),
-		ctrlPts: make([]bezierSegCtrl, segCount),
-		cumLen:  make([]float32, segCount+1),
-		closed:  doc.Closed,
-	}
+	segs := make([]math3d.Curve3D, segCount)
+	ctrlPts := make([]bezierSegCtrl, segCount)
 	toV3 := func(a [3]float32) math3d.Vec3 { return math3d.Vec3{X: a[0], Y: a[1], Z: a[2]} }
-	var acc float32
 	for i := range segCount {
 		a := doc.Points[i]
 		b := doc.Points[(i+1)%n]
@@ -1047,93 +1037,11 @@ func newBezierPath3D(doc *sceneformat.Path3DDoc, xform math3d.Mat4) (*bezierPath
 		p1 := xform.TransformPoint(toV3(a.P).Add(toV3(a.Out)))
 		p2 := xform.TransformPoint(toV3(b.P).Add(toV3(b.In)))
 		p3 := xform.TransformPoint(toV3(b.P))
-		seg := math3d.NewCubicBezier3D(p0, p1, p2, p3)
-		p.segs[i] = seg
-		p.ctrlPts[i] = bezierSegCtrl{p0: p0, p1: p1, p2: p2, p3: p3}
-		acc += seg.Length()
-		p.cumLen[i+1] = acc
+		segs[i] = math3d.NewCubicBezier3D(p0, p1, p2, p3)
+		ctrlPts[i] = bezierSegCtrl{p0: p0, p1: p1, p2: p2, p3: p3}
 	}
-	p.total = acc
-	return p, nil
-}
-
-func (p *bezierPath3D) Closed() bool    { return p.closed }
-func (p *bezierPath3D) Length() float32 { return p.total }
-
-func (p *bezierPath3D) normalizeDist(dist float32) float32 {
-	if p.total <= 0 {
-		return 0
-	}
-	if p.closed {
-		d := float32(math.Mod(float64(dist), float64(p.total)))
-		if d < 0 {
-			d += p.total
-		}
-		return d
-	}
-	if dist <= 0 {
-		return 0
-	}
-	if dist >= p.total {
-		return p.total
-	}
-	return dist
-}
-
-func (p *bezierPath3D) locateDist(dist float32) (int, float32) {
-	d := p.normalizeDist(dist)
-	for i := range p.segs {
-		if d <= p.cumLen[i+1] || i == len(p.segs)-1 {
-			return i, d - p.cumLen[i]
-		}
-	}
-	return 0, 0
-}
-
-func (p *bezierPath3D) DistanceToT(dist float32) float32 {
-	if p.total <= 0 {
-		return 0
-	}
-	return p.normalizeDist(dist) / p.total
-}
-
-func (p *bezierPath3D) Point(t float32) math3d.Vec3 {
-	return p.PointAtDistance(t * p.total)
-}
-
-func (p *bezierPath3D) Tangent(t float32) math3d.Vec3 {
-	return p.TangentAtDistance(t * p.total)
-}
-
-func (p *bezierPath3D) PointAtDistance(dist float32) math3d.Vec3 {
-	if len(p.segs) == 0 {
-		return math3d.Vec3{}
-	}
-	idx, local := p.locateDist(dist)
-	return p.segs[idx].PointAtDistance(local)
-}
-
-func (p *bezierPath3D) TangentAtDistance(dist float32) math3d.Vec3 {
-	if len(p.segs) == 0 {
-		return math3d.Vec3Forward()
-	}
-	idx, local := p.locateDist(dist)
-	return p.segs[idx].TangentAtDistance(local)
-}
-
-func (p *bezierPath3D) FrameAt(t float32, worldUp math3d.Vec3) math3d.CurveFrame {
-	if len(p.segs) == 0 {
-		return math3d.CurveFrame{Tangent: math3d.Vec3Forward(), Up: math3d.Vec3Up(), Right: math3d.Vec3Right()}
-	}
-	idx, local := p.locateDist(t * p.total)
-	segT := p.segs[idx].DistanceToT(local)
-	return p.segs[idx].FrameAt(segT, worldUp)
-}
-
-func (p *bezierPath3D) FrameAtDistance(dist float32) math3d.CurveFrame {
-	if len(p.segs) == 0 {
-		return math3d.CurveFrame{Tangent: math3d.Vec3Forward(), Up: math3d.Vec3Up(), Right: math3d.Vec3Right()}
-	}
-	idx, local := p.locateDist(dist)
-	return p.segs[idx].FrameAtDistance(local)
+	return csgPath{
+		curve:   math3d.NewCurvePath3D(segs, doc.Closed),
+		ctrlPts: ctrlPts,
+	}, nil
 }
