@@ -70,6 +70,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/templatemeta"
+	"github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/voxel"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
@@ -680,6 +681,13 @@ var formats = []format{
 		typ:     reflect.TypeFor[rts.MapDoc](),
 		pkg:     "rts",
 		version: rts.MapVersion,
+	},
+	{
+		url:     vehicle3d.TrackSchemaURL,
+		title:   "NSGo game vehicle3d track (version 1)",
+		typ:     reflect.TypeFor[vehicle3d.Track](),
+		pkg:     "vehicle3d",
+		version: vehicle3d.TrackVersion,
 	},
 	{
 		url:       editor.SettingsSchemaURL,

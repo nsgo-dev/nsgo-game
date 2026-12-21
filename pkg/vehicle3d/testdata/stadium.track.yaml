@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/vehicle3d-track.v1.json
+version: 1
+name: stadium
+laps: 2
+checkpoints:
+  - name: start-finish
+    center: [0, 1, 10]
+    halfExtents: [7, 2, 0.5]
+  - name: far-hairpin
+    center: [15, 1, -35]
+    halfExtents: [7, 2, 0.5]
+    rotation: [0, 0.70710677, 0, 0.70710677]
+  - name: back-straight
+    center: [30, 1, 0]
+    halfExtents: [7, 2, 0.5]
+  - name: near-hairpin
+    center: [15, 1, 35]
+    halfExtents: [7, 2, 0.5]
+    rotation: [0, 0.70710677, 0, 0.70710677]
+racingLine:
+  - position: [0, 0, 20]
+    targetSpeed: 22
+  - position: [0, 0, -20]
+    targetSpeed: 13
+  - position: [15, 0, -35]
+    targetSpeed: 13
+  - position: [30, 0, -20]
+    targetSpeed: 22
+  - position: [30, 0, 20]
+    targetSpeed: 13
+  - position: [15, 0, 35]
+    targetSpeed: 13

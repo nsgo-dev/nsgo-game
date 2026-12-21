@@ -3479,6 +3479,33 @@ wheels:
     brake: true
 ```
 
+<!-- format: vehicle3d#track -->
+### Vehicle track
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| Any `.yaml` file the game loads, such as `stadium.track.yaml` | `version: 1` | `vehicle3d.ParseTrack`, `vehicle3d.EncodeTrack`, `vehicle3d.Track.Encode` | [vehicle3d](vehicle3d.md#track-files); schema `https://nsgo.games/schemas/vehicle3d-track.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/vehicle3d-track.v1.json
+version: 1
+name: stadium
+laps: 2
+checkpoints:
+  - name: start-finish
+    center: [0, 1, 10]
+    halfExtents: [7, 2, 0.5]
+  - name: far-hairpin
+    center: [15, 1, -35]
+    halfExtents: [7, 2, 0.5]
+    rotation: [0, 0.70710677, 0, 0.70710677]
+racingLine:
+  - position: [0, 0, 20]
+    targetSpeed: 22
+  - position: [15, 0, -35]
+    targetSpeed: 13
+```
+
 <!-- format: bullets -->
 ### Bullet patterns
 

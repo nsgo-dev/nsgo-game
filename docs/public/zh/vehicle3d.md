@@ -152,6 +152,52 @@ world.Step(dt)
 
 每个 `Racer` 报告 `Laps`、`Next`、`LastLap`、`BestLap`、`Finished` 和 `FinishStep`；每完成一圈，`OnLap` 都会收到一个 `LapEvent`，其中注明这圈是否为该车手的最快圈、是否为最后一圈。`Standings()` 给出名次：已完赛的按完赛步数排，其余按完成圈数和通过的检查点数排，并列时按加入顺序。`Observe` 会忽略不是进入检查点的事件，所以可以接在其他触发器处理函数之后。
 
+## 赛道文件
+
+赛道的检查点门框、可选默认圈数和可选 AI 竞速线可以保存为带版本号的 YAML `Track`（`version: 1`，JSON Schema 为 `https://nsgo.games/schemas/vehicle3d-track.v1.json`）。`ParseTrack` 解码并校验文档，拒绝未知字段、多余文档、显式 `laps: 0` 以及退化或显式零四元数；`EncodeTrack` 和 `(*Track).Encode` 写出带 `TrackSchemaComment` 首行的确定性 2 空格缩进 YAML，`ParseTrack` 读回后不变。
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/vehicle3d-track.v1.json
+version: 1
+name: stadium
+laps: 2
+checkpoints:
+  - name: start-finish
+    center: [0, 1, 10]
+    halfExtents: [7, 2, 0.5]
+  - name: far-hairpin
+    center: [15, 1, -35]
+    halfExtents: [7, 2, 0.5]
+    rotation: [0, 0.70710677, 0, 0.70710677]
+racingLine:
+  - position: [0, 0, 20]
+    targetSpeed: 22
+  - position: [15, 0, -35]
+    targetSpeed: 13
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `name` | 可选赛道名称 |
+| `laps` | 可选默认圈数（显式写出时须 `>= 1`；省略时 `NewRaceFromTrack` 默认为 `1`） |
+| `checkpoints` | 2 到 256 个有序盒状触发门框；索引 0 为起点/终点线 |
+| `checkpoints[].name` | 可选门框名称 |
+| `checkpoints[].center`、`halfExtents` | 门框中心 `[x, y, z]` 与正的盒体半尺寸 `[hx, hy, hz]`（单位：米） |
+| `checkpoints[].rotation` | 可选朝向四元数 `[x, y, z, w]`（省略时默认为单位四元数 `[0, 0, 0, 1]`） |
+| `racingLine` | 可选有序 AI 路点（最多 16384 个），每项含世界坐标 `position` `[x, y, z]`（米）及可选目标速度 `targetSpeed`（m/s，`>= 0`） |
+
+`NewRaceFromTrack` 先校验 `Track`，再通过 `(*Track).AddToWorld`（底层调用 `AddCheckpointAt`）向世界生成带旋转的盒状触发器，并返回按 `track.Laps`（省略时为 `1`）配置的 `Race`：
+
+```go
+track, err := vehicle3d.ParseTrack(data)
+if err != nil { ... }
+race, err := vehicle3d.NewRaceFromTrack(world, track)
+if err != nil { ... }
+world.OnTrigger = race.Observe
+```
+
+如需覆盖圈数或直接获取触发器刚体，可调用 `cps := track.AddToWorld(world)`，再把 `cps...` 传给 `NewRace`。
+
 ## 幽灵
 
 `Ghost` 是一圈的录像：每隔 `Interval` 步采样一次车身姿态，回放时作为半透明的对手。它只是姿态数据，所以回放不需要物理模拟。

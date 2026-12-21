@@ -10,7 +10,7 @@
 //
 // # Files
 //
-// A car's tuning is a Config, written by people as versioned YAML (ParseConfig and EncodeConfig). A lap's ghost is a Ghost, written by the game as versioned YAML (ParseGhost and EncodeGhost). Both refuse unknown fields, encode deterministically and round-trip without change.
+// A car's tuning is a Config, written by people as versioned YAML (ParseConfig and EncodeConfig). A circuit's checkpoint gates and optional AI racing line are a Track, written as versioned YAML (ParseTrack and EncodeTrack / (*Track).Encode) and instantiated into a physics3d.World with (*Track).AddToWorld or NewRaceFromTrack. A lap's ghost is a Ghost, written by the game as versioned YAML (ParseGhost and EncodeGhost). All three refuse unknown fields, encode deterministically and round-trip without change.
 //
 // # Determinism
 //
