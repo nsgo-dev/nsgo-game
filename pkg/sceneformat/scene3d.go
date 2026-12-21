@@ -351,7 +351,7 @@ const (
 	ProjectionOrthographic ProjectionKind = "orthographic"
 )
 
-// GlowDoc configures bloom/glow extraction and compositing (EnvironmentDoc.Glow). Omitted intensity, threshold and softKnee take render3d.DefaultBloomConfig's values, while an explicit 0 is kept; omitted radius (0) uses the default radius. A material file's emissive color is at most 1.0 per channel, so a plain emissive surface needs threshold <= 1; HDR emission above 1.0 comes from emissiveMap.strength > 1 or glTF KHR_materials_emissive_strength.
+// GlowDoc configures bloom/glow extraction and compositing (EnvironmentDoc.Glow). Omitted intensity, threshold and softKnee take render3d.DefaultBloomConfig's values, while an explicit 0 is kept; omitted radius (0) uses the default radius. A material file's emissive color is at most 1.0 per channel, so a plain emissive surface needs threshold <= 1; HDR emission above 1.0 comes from emissiveStrength > 1, emissiveMap.strength > 1 or glTF KHR_materials_emissive_strength.
 type GlowDoc struct {
 	// Intensity scales the bloom added back to the image; nil defaults to render3d.DefaultBloomConfig().Intensity (0.6). Must be finite and non-negative.
 	Intensity *float32 `yaml:"intensity,omitempty" schema:"minimum=0"`

@@ -194,6 +194,7 @@ func cloneMaterial(m resource.Material) resource.Material {
 	out := m
 	out.Opacity = cloneFloat32Ptr(m.Opacity)
 	out.Roughness = cloneFloat32Ptr(m.Roughness)
+	out.EmissiveStrength = cloneFloat32Ptr(m.EmissiveStrength)
 	if m.Procedural != nil {
 		cp := *m.Procedural
 		cp.Colors = slices.Clone(m.Procedural.Colors)

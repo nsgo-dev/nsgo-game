@@ -3775,7 +3775,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands and toon.faceShadow's axes, node and smoothness (Build loads its texture) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the emissive color times emissiveStrength, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands and toon.faceShadow's axes, node and smoothness (Build loads its texture) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -3846,7 +3846,7 @@ func MaterialFromFile(rm *resource.Material) Material {
 	}
 	if c, ok := rm.EmissiveColor(); ok {
 		er, eg, eb, _ := c.Components()
-		m.Emissive = math3d.Vec3{X: srgbToLinear(er), Y: srgbToLinear(eg), Z: srgbToLinear(eb)}
+		m.Emissive = math3d.Vec3{X: srgbToLinear(er), Y: srgbToLinear(eg), Z: srgbToLinear(eb)}.Scale(rm.EffectiveEmissiveStrength())
 	}
 	if rm.Outline != nil {
 		oc := rm.Outline.EffectiveColor()
@@ -4102,10 +4102,11 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 			return Material{}, fmt.Errorf("emissiveMap %q: %w", rm.EmissiveMap.Texture, err)
 		}
 		m.EmissiveTexture = tex
+		// A map given a strength glows white without an emissive color; MaterialFromFile already scaled a non-black color by emissiveStrength.
+		if m.Emissive == (math3d.Vec3{}) && (rm.EmissiveMap.Strength != nil || rm.EmissiveStrength != nil) {
+			m.Emissive = math3d.Vec3{X: 1, Y: 1, Z: 1}.Scale(rm.EffectiveEmissiveStrength())
+		}
 		if rm.EmissiveMap.Strength != nil {
-			if m.Emissive == (math3d.Vec3{}) {
-				m.Emissive = math3d.Vec3{X: 1, Y: 1, Z: 1}
-			}
 			m.Emissive = m.Emissive.Scale(*rm.EmissiveMap.Strength)
 		}
 	}

@@ -95,6 +95,7 @@ func cloneMaterial(m *Material) *Material {
 	out := *m
 	out.Opacity = clonePtr(m.Opacity)
 	out.Roughness = clonePtr(m.Roughness)
+	out.EmissiveStrength = clonePtr(m.EmissiveStrength)
 	out.Params = cloneShaderParams(m.Params)
 	if m.Procedural != nil {
 		p := *m.Procedural

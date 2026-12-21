@@ -128,29 +128,30 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 		h := resource.NewHeader(resource.KindMaterial)
 		h.UID = testCloneUID
 		orig := &resource.Material{
-			Header:       h,
-			Name:         "Stone",
-			BaseColor:    "#8899aa",
-			Texture:      "textures/stone.png",
-			Opacity:      f32(0.75),
-			Blend:        "multiply",
-			Metallic:     0.2,
-			Roughness:    f32(0.6),
-			Emissive:     "#112233",
-			DoubleSided:  true,
-			NormalMap:    &resource.TextureMap{Texture: "textures/stone_n.png", Scale: f32(1.2), Strength: f32(0.8)},
-			ORMMap:       "textures/stone_orm.png",
-			EmissiveMap:  &resource.TextureMap{Texture: "textures/stone_e.png", Strength: f32(2.0)},
-			Alpha:        resource.AlphaSettings{Mode: "cutout", Cutoff: f32(0.4)},
-			Cull:         "none",
-			Depth:        resource.DepthSettings{Write: "on", Test: bp(true)},
-			UV:           resource.UVSettings{Scale: [2]float32{2, 2}, Offset: [2]float32{0.1, 0.2}, Triplanar: true},
-			Filter:       "linear",
-			Repeat:       bp(true),
-			VertexColors: true,
-			Shading:      "toon",
-			Toon:         resource.ToonSettings{Bands: 3, Rim: 0.5, Smoothness: 0.2, Threshold: f32(0.1), ShadowColor: "#6a7fb0", Specular: "#ffffff", SpecularSize: 0.4, SpecularSmoothness: 0.1, SpecularStrands: true, FaceShadow: &resource.ToonFaceShadowSettings{Texture: "textures/face_sdf.png", Forward: &[3]float32{0, 0, 1}, Right: &[3]float32{-1, 0, 0}, Node: "Head", Smoothness: 0.02}},
-			Outline:      &resource.OutlineSettings{Color: "#101018", Width: 2, Space: "screen"},
+			Header:           h,
+			Name:             "Stone",
+			BaseColor:        "#8899aa",
+			Texture:          "textures/stone.png",
+			Opacity:          f32(0.75),
+			Blend:            "multiply",
+			Metallic:         0.2,
+			Roughness:        f32(0.6),
+			Emissive:         "#112233",
+			EmissiveStrength: f32(2.5),
+			DoubleSided:      true,
+			NormalMap:        &resource.TextureMap{Texture: "textures/stone_n.png", Scale: f32(1.2), Strength: f32(0.8)},
+			ORMMap:           "textures/stone_orm.png",
+			EmissiveMap:      &resource.TextureMap{Texture: "textures/stone_e.png", Strength: f32(2.0)},
+			Alpha:            resource.AlphaSettings{Mode: "cutout", Cutoff: f32(0.4)},
+			Cull:             "none",
+			Depth:            resource.DepthSettings{Write: "on", Test: bp(true)},
+			UV:               resource.UVSettings{Scale: [2]float32{2, 2}, Offset: [2]float32{0.1, 0.2}, Triplanar: true},
+			Filter:           "linear",
+			Repeat:           bp(true),
+			VertexColors:     true,
+			Shading:          "toon",
+			Toon:             resource.ToonSettings{Bands: 3, Rim: 0.5, Smoothness: 0.2, Threshold: f32(0.1), ShadowColor: "#6a7fb0", Specular: "#ffffff", SpecularSize: 0.4, SpecularSmoothness: 0.1, SpecularStrands: true, FaceShadow: &resource.ToonFaceShadowSettings{Texture: "textures/face_sdf.png", Forward: &[3]float32{0, 0, 1}, Right: &[3]float32{-1, 0, 0}, Node: "Head", Smoothness: 0.02}},
+			Outline:          &resource.OutlineSettings{Color: "#101018", Width: 2, Space: "screen"},
 		}
 		assertCloneEncodeAndIsolation(t, orig, func(c *resource.Material) {
 			if c.UID != testCloneUID {
@@ -162,6 +163,7 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 			c.NormalMap.Texture = "textures/other.png"
 			*c.NormalMap.Scale = 9
 			*c.NormalMap.Strength = 9
+			*c.EmissiveStrength = 0.3
 			*c.EmissiveMap.Strength = 0.1
 			*c.Alpha.Cutoff = 0.9
 			*c.Depth.Test = false

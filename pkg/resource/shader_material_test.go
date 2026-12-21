@@ -60,6 +60,7 @@ func TestShaderMaterialRefusesMixedAndInvalidParams(t *testing.T) {
 		{"transmission with shader", "transmission: 0.5\n", "transmission"},
 		{"ior with shader", "ior: 1.5\n", "ior"},
 		{"emissive with shader", "emissive: '#ff0000'\n", "emissive"},
+		{"emissive strength with shader", "emissiveStrength: 2\n", "emissiveStrength"},
 		{"shading with shader", "shading: toon\n", "shading"},
 		{"toon with shader", "toon:\n  bands: 3\n", "toon"},
 		{"name in two maps", "params:\n  float:\n    tint: 1\n  vec4:\n    tint: [1, 1, 1, 1]\n", "params.vec4.tint"},

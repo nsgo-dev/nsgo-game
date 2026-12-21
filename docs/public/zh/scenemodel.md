@@ -429,7 +429,7 @@ pass.End()
 
 当 `Built.Environment.HasBloom` 为真且 `RendererOptions.LinearOutput` 为 false 时，`NewRenderer` 会编译线性 HDR 场景和天空管线，并分配内部 `PostTarget`（`render3d.HDRTarget`、带第二张 HDR 纹理的 `render3d.BloomPass` 与 `render3d.ToneMapPass`）。`RecordScene` 将天空、不透明几何体、透明几何体与局部雾体积绘制到 HDR 目标（按线性 `SkyColor` 清屏），在解析后的 HDR 颜色上运行 `BloomPass`，最后用 `Environment.ToneMap` 做一次色调映射写入调用方的颜色附件（多重采样时写入其 `ResolveTarget`）。使用 `RecordScene` 的调用方无需改动 API；视口尺寸变化时可调用 `Renderer.Resize(width, height)`，`Renderer.Close()` 会释放 HDR、泛光与色调映射资源。自行驱动 `PostTarget` 的调用方在 `ResolveTexture(pass, src)` 之前调用 `PostTarget.ApplyBloom(enc, src)`。`RenderImage` 会在其 HDR 路径上、可选 SSR 与景深之后且色调映射之前运行泛光（也在 `environment.screenEffects` 与 `environment.lens` 之前）；辅助着色模式（`ShadingDepth`、`ShadingNormal`、`ShadingObjectID`）和 `ShadingUnlit` 会跳过泛光与色调映射。未设置 `glow` 的场景保持原有单通道着色器内路径不变。
 
-材质文件的 `emissive` 颜色是 sRGB，在线性光下每通道最大为 1.0，因此普通 `emissive` 表面仅在 `threshold <= 1` 时产生泛光。高于 1.0 的 HDR 自发光来自 `emissiveMap.strength > 1` 或 glTF `KHR_materials_emissive_strength`，从而可以用较高的 `threshold`（例如 `1.5`）只让 HDR 发光体泛光而不影响 LDR 表面。
+材质文件的 `emissive` 颜色是 sRGB，在线性光下每通道最大为 1.0，因此普通 `emissive` 表面仅在 `threshold <= 1` 时产生泛光。高于 1.0 的 HDR 自发光来自 `emissiveStrength > 1`、`emissiveMap.strength > 1` 或 glTF `KHR_materials_emissive_strength`，从而可以用较高的 `threshold`（例如 `1.5`）只让 HDR 发光体泛光而不影响 LDR 表面。
 
 ### 自动曝光
 
