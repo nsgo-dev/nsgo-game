@@ -48,13 +48,14 @@ vectors:
       owner: 0
   - name: msg_full
     type: ReplicationMessage
-    hex: "31efcdab89800102010000808001ff01ac02000000800000c07f0000807f000080ffdb0f4940ffffffff0f0400ff102007"
+    hex: "41efcdab8980014d02010000808001ff01ac02000000800000c07f0000807f000080ffdb0f4940ffffffff0f0400ff102007"
     value:
       tag: 1
-      version: 3
+      version: 4
       full:
         epoch: 2309737967
         tick: 128
+        lastInputSeq: 77
         entities:
           - id: 1
             fieldsMask: 0
@@ -80,14 +81,15 @@ vectors:
             owner: 7
   - name: msg_delta
     type: ReplicationMessage
-    hex: "322a000000c801c7010203808001010782010080c642014204"
+    hex: "422a000000c801c701d2090203808001010782010080c642014204"
     value:
       tag: 2
-      version: 3
+      version: 4
       delta:
         epoch: 42
         tick: 200
         baselineTick: 199
+        lastInputSeq: 1234
         despawns:
           - 3
           - 16384
@@ -105,32 +107,33 @@ vectors:
             owner: 4
   - name: msg_ack
     type: ReplicationMessage
-    hex: "332a000000ffffffff0f"
+    hex: "432a000000ffffffff0f"
     value:
       tag: 3
-      version: 3
+      version: 4
       ack:
         epoch: 42
         tick: 4294967295
   - name: msg_resync
     type: ReplicationMessage
-    hex: "3404030201"
+    hex: "4404030201"
     value:
       tag: 4
-      version: 3
+      version: 4
       resync:
         epoch: 16909060
   - name: msg_full_part
     type: ReplicationMessage
-    hex: "3507000000f40301030109010005"
+    hex: "4507000000f4030103e7070109010005"
     value:
       tag: 5
-      version: 3
+      version: 4
       fullPart:
         epoch: 7
         tick: 500
         index: 1
         total: 3
+        lastInputSeq: 999
         entities:
           - id: 9
             fieldsMask: 1
@@ -145,10 +148,10 @@ vectors:
             owner: 0
   - name: msg_owner_update
     type: ReplicationMessage
-    hex: "362a000000c8010907060000004841000050c0"
+    hex: "462a000000c8010907060000004841000050c0"
     value:
       tag: 6
-      version: 3
+      version: 4
       ownerUpdate:
         epoch: 42
         ackedTick: 200
@@ -289,7 +292,7 @@ deltas:
 invalid:
   - name: repl_invalid_tag
     type: ReplicationMessage
-    hex: "3701000000"
+    hex: "4701000000"
     error: invalid_tag
   - name: repl_wrong_version_v1
     type: ReplicationMessage
@@ -299,11 +302,15 @@ invalid:
     type: ReplicationMessage
     hex: "2101000000"
     error: invalid_version
-  - name: repl_wrong_version_v4
+  - name: repl_wrong_version_v3
     type: ReplicationMessage
-    hex: "4101000000"
+    hex: "3101000000"
+    error: invalid_version
+  - name: repl_wrong_version_v5
+    type: ReplicationMessage
+    hex: "5101000000"
     error: invalid_version
   - name: repl_short_buffer
     type: ReplicationMessage
-    hex: "310100"
+    hex: "410100"
     error: short_buffer

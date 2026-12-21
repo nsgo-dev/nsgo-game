@@ -485,7 +485,10 @@ renderEntities := client.Interpolate(renderTick) // 平滑插值远端实体
 _ = renderEntities
 ```
 
-可通过 `server.Stats()`、`client.PredictedState(id)`、`client.Reconciliations()` 与 `client.LastReconcileError()` 监控带宽与纠偏误差。
+可通过 `server.Stats()`、`client.PredictedState(id)`、`client.PredictedRenderState(id)`、`client.LastProcessedInputSeq()`、`client.Reconciliations()` 与 `client.LastReconcileError()` 监控带宽与纠偏误差。
+
+- **输入序号确认与平滑纠偏**：在存在 RTT 与丢包的服务端权威玩法中，服务端处理每条客户端输入后调用 `server.SetPeerInputSeq(peer, seq)`，让快照原子回传 `LastProcessedInputSeq`；客户端通过 `client.PredictInput(entityID, seq, cmd, apply)` 将本地输入写入有界环形缓冲（上限由 `ReconciliationConfig.MaxPendingInputs` 控制，默认 128）。配置 `client.SetReconciliationConfig(ReconciliationConfig{SmoothingRate, MaxSmoothDistance})` 并在每帧调用 `client.StepPredictionSmoothing(dt)` 后，`client.PredictedState(id)` 始终保持精确模拟状态，而 `client.PredictedRenderState(id)` 会对 `MaxSmoothDistance` 以内的纠偏误差做指数衰减平滑，超出阈值则直接瞬移对齐。
+- **Hermite 插值与有界外推**：调用 `client.InterpolateHermite(renderTick)`（或设置 `InterpolationConfig.Mode = SnapshotInterpolateHermite`）可结合位置与速度（`VX`/`VY`）做三次 Hermite 插值以贴合曲线轨迹。设置 `InterpolationConfig.MaxExtrapolationTicks`（可选 `ExtrapolationVelocityDamping` 与 `ConvergenceTicks`）可在短暂丢包间隙内对移动实体做有界航位推算，并在快照恢复后平滑收敛。
 
 - `Step` 交给 `Transport.Send` 的负载永远不超过 `DefaultMaxSnapshotSize`（60000 字节，UDP、中继和 WebSocket 都能容纳），或通过 `server.SetMaxSnapshotSize(n)` 设置的大小。更大的完整快照会被拆成若干分片，`ClientWorld` 在全部到齐后重新组装再应用；超出上限的增量快照会改为发送拆分后的完整快照。丢失一个分片只损失这一份快照：客户端不会确认它，下一次 `Step` 会重新发送一份完整快照。`Stats().PacketsSent` 按分片计数，`SnapshotsSent` 按整份快照计数。单个实体自身就放不进一个分片时，`Step` 返回指明该实体的 `ErrPayloadTooLarge`。
 - tick 为 `uint32`，按序列号算术（serial number arithmetic）比较先后，因此计数器在 2^32 个 tick 后回绕（60 Hz 下约 2.27 年）时复制仍能继续工作。`Interpolate` 以最新快照的 tick 为基准、按模 2^32 解读 `renderTick`，所以 `float64(latest) - delay` 在回绕前后都能正常工作。服务端在同一 epoch 内从头计数 tick 时，客户端会把这些 tick 当作过期快照：请在新一局的第一份快照之前调用 `client.Reset()`，它会丢弃所有快照、预测与 epoch，并通过 `OnDespawn` 报告每个已知实体；也可以用 `server.SetEpoch` 开始新一局，让客户端自行跟上。
@@ -597,22 +600,22 @@ server.SetInterest(func(peer netplay.PeerID, e netplay.EntityState) bool {
 
 ### 线路格式
 
-复制使用其线路协议的第 3 版（`ReplicationVersion`）；第 2 版加入了 epoch，第 3 版把实体字段存在掩码扩展到 16 位、新增了 `EntityState.Owner` 字段，并新增了客户端到服务端的 `OwnerUpdate` 消息。每条消息以一个字节开头，高 4 位是协议版本，低 4 位是消息类型，随后是 4 字节小端序的 epoch。`uv` 指 `encoding/binary` 写出的无符号 varint。
+复制使用其线路协议的第 4 版（`ReplicationVersion`）；第 2 版加入了 epoch，第 3 版把实体字段存在掩码扩展到 16 位、新增了 `EntityState.Owner` 字段与客户端到服务端的 `OwnerUpdate` 消息，第 4 版在完整、增量与分片快照头中加入了按对等端回传的 `lastInputSeq` 以支持服务端权威的客户端预测。每条消息以一个字节开头，高 4 位是协议版本，低 4 位是消息类型，随后是 4 字节小端序的 epoch。`uv` 指 `encoding/binary` 写出的无符号 varint。
 
 | 消息 | 类型 | 方向 | 5 字节头之后的布局 |
 | --- | --- | --- | --- |
-| 完整快照 | 1 | 服务端到客户端 | `tick(uv) count(uv) entity...` |
-| 增量快照 | 2 | 服务端到客户端 | `tick(uv) baselineTick(uv) despawnCount(uv) id(uv)... updateCount(uv) entity...` |
+| 完整快照 | 1 | 服务端到客户端 | `tick(uv) lastInputSeq(uv) count(uv) entity...` |
+| 增量快照 | 2 | 服务端到客户端 | `tick(uv) baselineTick(uv) lastInputSeq(uv) despawnCount(uv) id(uv)... updateCount(uv) entity...` |
 | 确认 | 3 | 客户端到服务端 | `tick(uv)` |
 | 重新同步请求 | 4 | 客户端到服务端 | 无 |
-| 完整快照分片 | 5 | 服务端到客户端 | `tick(uv) index(uv) total(uv) count(uv) entity...` |
+| 完整快照分片 | 5 | 服务端到客户端 | `tick(uv) index(uv) total(uv) lastInputSeq(uv) count(uv) entity...` |
 | 所有者更新 | 6 | 客户端到服务端 | `ackedTick(uv) seq(uv) entity` |
 
 实体为 `id(uv) mask(2 LE)`，后面按位序跟随掩码中置位的字段：kind（uv），x、y、vx、vy 与 rotation（4 字节小端序浮点数），flags（uv），props（uv 长度加字节），以及 owner（uv，第 8 位）。完整快照为每个非零字段置位；增量快照为相对基线发生变化的字段置位，对基线中没有的实体则为其每个非零字段置位。
 
-第 1 版来自加入 epoch 之前，直接以类型 1 到 5 开头且没有版本高半字节；第 2 版使用 1 字节掩码且不含所有者字段与类型 6。不同版本的对端之间无法复制，且双方都不会误读对方的消息。客户端拒绝其他版本的快照并通过 `client.Err()` 报告，服务端拒绝其他版本的确认、重新同步请求与所有者更新并通过 `server.PeerErr(peer)` 报告；两种错误都包装了 `ErrReplicationVersion` 并写明双方版本，游戏可以据此提示玩家更新，而不是一直等待永远不会到来的世界。
+第 1 版来自加入 epoch 之前，直接以类型 1 到 5 开头且没有版本高半字节；第 2 版使用 1 字节掩码且不含所有者字段与类型 6；第 3 版快照头不含 `lastInputSeq`。不同版本的对端之间无法复制，且双方都不会误读对方的消息。客户端拒绝其他版本的快照并通过 `client.Err()` 报告，服务端拒绝其他版本的确认、重新同步请求与所有者更新并通过 `server.PeerErr(peer)` 报告；两种错误都包装了 `ErrReplicationVersion` 并写明双方版本，游戏可以据此提示玩家更新，而不是一直等待永远不会到来的世界。
 
-`pkg/online/netplay` 的每一种线路格式——传输帧、UDP 认证封包、连接握手、中继帧与控制体、复制协议 v3、锁步/回滚输入以及对局中途成员变更——都在 `pkg/online/netplay/wire/` 下以带版本的 YAML Schema（`*.wire.yaml`）描述，并由 `game wire` 生成零分配 Go 编解码器（`AppendX` / `DecodeX`，以及增量掩码的 `DiffX` / `ApplyX`）和零依赖 TypeScript 编解码器（`encodeX` / `decodeX`，以及 `diffX` / `applyX`）。游戏也可以用同一套 Schema 工具配合位打包和纯整数 `qfloat`/`fixed` 量化为 `EntityState.Props` 或自定义消息生成编解码器，详见 [netplay/wire](netplay-wire.md)。
+`pkg/online/netplay` 的每一种线路格式——传输帧、UDP 认证封包、连接握手、中继帧与控制体、复制协议 v4、锁步/回滚输入以及对局中途成员变更——都在 `pkg/online/netplay/wire/` 下以带版本的 YAML Schema（`*.wire.yaml`）描述，并由 `game wire` 生成零分配 Go 编解码器（`AppendX` / `DecodeX`，以及增量掩码的 `DiffX` / `ApplyX`）和零依赖 TypeScript 编解码器（`encodeX` / `decodeX`，以及 `diffX` / `applyX`）。游戏也可以用同一套 Schema 工具配合位打包和纯整数 `qfloat`/`fixed` 量化为 `EntityState.Props` 或自定义消息生成编解码器，详见 [netplay/wire](netplay-wire.md)。
 
 ## 跨语言客户端
 
@@ -917,7 +920,8 @@ import (
 
 - **预制体表一致性校验**：服务端（`NewWorldReplicator`）与客户端（`NewWorldMirror`）均通过 `worldsync.ReplicatorConfig` 注册非零 `uint16` 种类到 `*entities.Prefab` 的映射（或用 `netplay.ParseReplicationYAML` 与 `worldsync.PrefabsFromDocument` 加载 `net/replication.yaml`）。每个复制实体都携带 64 位 SHA-256 预制体表指纹（`netplay.PrefabTableHash`），客户端表不一致时会返回 `ErrPrefabTableMismatch` 而不是静默生成错误预制体，未注册种类则返回 `ErrUnknownKind`。
 - **生成上限与自定义生成数据**：`WorldReplicator.Spawn(kind, spawnData, opts...)` 在服务端本地生成预制体并复制给对等端，严格执行 `ReplicatorConfig.SpawnLimit`（超出时返回 `ErrSpawnLimitReached`），支持 `WithOwnerPeer(peer)` 与 `WithSetup(...)`，并通过 `ReplicatorConfig.OnSpawnData` 将 `spawnData` 传递给每个客户端（含迟到加入者）。若 `OnSpawnData` 返回错误，`WorldMirror.Poll` 会回滚销毁该实体并返回错误。
-- **按组件选择性同步与编解码**：`worldsync.Sync[T](target, mode, opts...)` 可在 `*WorldReplicator` 和 `*WorldMirror` 上注册同步组件，支持 `Always`、`OnChange`、`OnSpawn`、`Never`、发送间隔 `WithEvery[T](n)` 及插值 `Interpolate[T]()` / `WithLerp[T](fn)`。优先使用显式 `WithCodec[T]` 或匹配 `LayoutDocument` 的量化二进制布局编解码器，否则回退到 `entities.RegisterCodec[T]`。未注册同步的组件在两端保持纯本地状态。
+- **按组件选择性同步与编解码**：`worldsync.Sync[T](target, mode, opts...)` 可在 `*WorldReplicator` 和 `*WorldMirror` 上注册同步组件，支持 `Always`、`OnChange`、`OnSpawn`、`Never`、发送间隔 `WithEvery[T](n)` 及插值 `Interpolate[T]()` / `WithInterpolation[T](InterpolateHermite)` / `WithLerp[T](fn)` / `WithHermite[T](fn)` / `WithExtrapolate[T](fn)`。优先使用显式 `WithCodec[T]` 或匹配 `LayoutDocument` 的量化二进制布局编解码器，否则回退到 `entities.RegisterCodec[T]`。未注册同步的组件在两端保持纯本地状态。
+- **服务端权威 2D/3D ECS 预测与 Hermite 外推**：服务端通过 `rep.SetPeerInputSeq(peer, seq)` 记录已处理输入序号，客户端使用 `worldsync.PredictInput(mirror, netID, seq, cmd, apply)` 提交并预测本地 ECS 输入，使用 `worldsync.SmoothPredicted[T](mirror)`（或自定义 `WithSmoothOps`）为 2D 或 3D 位置/变换组件开启平滑纠偏，在每帧调用 `mirror.StepPredictionSmoothing(dt)` 后通过 `worldsync.PredictedRenderState[T](mirror, netID)` 读取渲染态，同时 `entities.World` 始终保留精确模拟态。远端实体可通过 `mirror.InterpolateHermite(renderTick)` 与 `mirror.SetInterpolationConfig` 开启三次 Hermite 插值、有界外推与恢复平滑收敛。
 - **按组件所有权规则**：将组件标记为 `WithOwner[T](worldsync.OwnerClient)`（或在 `net/replication.yaml` / `LayoutDocument` 中设置 `owner: client`）后，拥有该实体的客户端可通过 `WorldMirror.Publish()` / `PublishEntity(id)` 发布本地更新。`WorldReplicator` 通过 `ReplicatorConfig.OnOwnerComponent` 校验或钳制更新，拒绝客户端覆盖 `OwnerServer` 组件，并在拒绝或钳制时向所有者发送权威纠偏快照。
 - **双向映射与生命周期清理**：两端均通过 `Entity(netID)` 与 `NetID(e)` 维护 `netplay.EntityID <-> entities.Entity` 映射。通过 `WorldReplicator.Despawn` 或直接 `world.Destroy` 销毁实体都会在客户端干净移除，服务端重启（纪元切换）也会先销毁旧实体再同步新纪元。
 - **端到端 Host 示例**：参见 `examples/squadhost`，它完整演示了 `gameserver.Host`、`worldsync` 与 `net/replication.yaml` 的迟到加入、所有者钳制与销毁流程。

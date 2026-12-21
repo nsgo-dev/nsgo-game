@@ -64,18 +64,18 @@ func (e EntityState) Clone() EntityState {
 	return e
 }
 
-// Replication wire format, version 3. Every message starts with one byte that holds the protocol version in its high four bits and the message type in its low four, followed by the server's replication epoch as 4 little-endian bytes. uv is an unsigned varint (encoding/binary):
+// Replication wire format, version 4. Every message starts with one byte that holds the protocol version in its high four bits and the message type in its low four, followed by the server's replication epoch as 4 little-endian bytes. uv is an unsigned varint (encoding/binary):
 //
 //	header:       versionType(1) epoch(4)
-//	full:         header tick(uv) count(uv) entity...
-//	delta:        header tick(uv) baselineTick(uv) despawnCount(uv) id(uv)... updateCount(uv) entity...
+//	full:         header tick(uv) lastInputSeq(uv) count(uv) entity...
+//	delta:        header tick(uv) baselineTick(uv) lastInputSeq(uv) despawnCount(uv) id(uv)... updateCount(uv) entity...
 //	ack:          header tick(uv)
 //	resync:       header
-//	part:         header tick(uv) index(uv) total(uv) count(uv) entity...
+//	part:         header tick(uv) index(uv) total(uv) lastInputSeq(uv) count(uv) entity...
 //	owner_update: header ackedTick(uv) seq(uv) entity
 //	entity:       id(uv) mask(2 LE) kind(uv) x(4) y(4) vx(4) vy(4) rotation(4) flags(uv) propsLen(uv) props owner(uv), each field present only when its mask bit is set
 //
-// Version 1 had no epoch and no version bits (bare type 1 to 5, reading as version 1); version 2 had a 1-byte mask without owner or owner updates. A peer of another version is refused, never misparsed (ErrReplicationVersion).
+// Version 1 had no epoch and no version bits (bare type 1 to 5, reading as version 1); version 2 had a 1-byte mask without owner or owner updates; version 3 omitted per-peer lastInputSeq in snapshot headers. A peer of another version is refused, never misparsed (ErrReplicationVersion).
 const (
 	replMsgSnapshotFull  byte = 1
 	replMsgSnapshotDelta byte = 2
@@ -92,8 +92,8 @@ const (
 	replHeaderSize = 1 + 4
 )
 
-// ReplicationVersion is the version of the replication wire protocol that ServerWorld and ClientWorld speak. Version 2 added the replication epoch; version 3 widened the entity mask to 16 bits, added EntityState.Owner, and added client-to-server OwnerUpdate messages. Peers of other versions cannot exchange snapshots and are refused with ErrReplicationVersion.
-const ReplicationVersion = 3
+// ReplicationVersion is the version of the replication wire protocol that ServerWorld and ClientWorld speak. Version 2 added the replication epoch; version 3 widened the entity mask to 16 bits, added EntityState.Owner, and added client-to-server OwnerUpdate messages; version 4 added per-peer LastProcessedInputSeq echo to full, delta, and split-full snapshots for server-authoritative client-side prediction. Peers of other versions cannot exchange snapshots and are refused with ErrReplicationVersion.
+const ReplicationVersion = 4
 
 // ErrReplicationVersion reports a replication message from a peer that speaks another version of the replication wire protocol than ReplicationVersion, such as a client or server built with an older release of this package. ClientWorld.Err and ServerWorld.PeerErr return it wrapped, with both versions.
 var ErrReplicationVersion = errors.New("net: unsupported replication protocol version")
@@ -159,8 +159,8 @@ const (
 	DefaultMaxSnapshotSize = 60000
 	// minSnapshotSize is the smallest size SetMaxSnapshotSize accepts.
 	minSnapshotSize = 256
-	// snapshotPartHeader is the most bytes a part's header takes: the message header and four uvarints of at most 5 bytes each.
-	snapshotPartHeader = replHeaderSize + 4*binary.MaxVarintLen32
+	// snapshotPartHeader is the most bytes a part's header takes: the message header and five uvarints of at most 5 bytes each (tick, index, total, lastInputSeq, count).
+	snapshotPartHeader = replHeaderSize + 5*binary.MaxVarintLen32
 	// maxSnapshotParts bounds how many parts one full snapshot may be split into, on both ends.
 	maxSnapshotParts = 4096
 )
@@ -337,6 +337,9 @@ type worldSnapshot struct {
 type peerReplState struct {
 	ackedTick uint32
 	hasAck    bool
+	// lastInputSeq is the latest client input sequence processed by the server for this peer, echoed in every snapshot sent to the peer.
+	lastInputSeq uint32
+	hasInputSeq  bool
 	// err is the version mismatch of the peer's last replication message, nil once it sends one of ReplicationVersion.
 	err error
 	// budget is the peer's token bucket in bytes under SetPeerBudget; it goes negative after a snapshot larger than what was left.
@@ -527,6 +530,7 @@ func (w *ServerWorld) SetEpoch(epoch uint32) {
 	w.meta = make(map[EntityID]*entityReplMeta)
 	for _, ps := range w.peers {
 		ps.ackedTick, ps.hasAck = 0, false
+		ps.lastInputSeq, ps.hasInputSeq = 0, false
 		ps.sentTicks = nil
 		ps.lastSentIDs = nil
 		ps.hasLastSent = false
@@ -572,6 +576,7 @@ func (w *ServerWorld) SetInterestProvider(p InterestProvider) {
 func (w *ServerWorld) resetFilteredPeerBaselines() {
 	for _, ps := range w.peers {
 		ps.ackedTick, ps.hasAck = 0, false
+		ps.lastInputSeq, ps.hasInputSeq = 0, false
 		ps.sentTicks = nil
 		ps.lastSentIDs = nil
 		ps.hasLastSent = false
@@ -593,6 +598,41 @@ func (w *ServerWorld) PeerAckedTick(peer PeerID) (uint32, bool) {
 	}
 	if ps := w.peers[peer]; ps != nil && ps.hasAck {
 		return ps.ackedTick, true
+	}
+	return 0, false
+}
+
+// SetPeerInputSeq records the latest input command sequence processed by the
+// server for peer so subsequent snapshots echo it atomically alongside the
+// resulting world state. Sequences advance monotonically in RFC 1982
+// serial-number order and reset on peer disconnect or SetEpoch. Passing peer 0
+// or a stale sequence is ignored.
+func (w *ServerWorld) SetPeerInputSeq(peer PeerID, seq uint32) {
+	if w == nil || peer == 0 {
+		return
+	}
+	ps := w.peerState(peer)
+	if !ps.hasInputSeq {
+		if seq == 0 {
+			return
+		}
+		ps.lastInputSeq = seq
+		ps.hasInputSeq = true
+		return
+	}
+	if tickAfter(seq, ps.lastInputSeq) {
+		ps.lastInputSeq = seq
+	}
+}
+
+// PeerInputSeq returns the latest processed input sequence recorded for peer
+// in the current epoch, or (0, false) if none has been set.
+func (w *ServerWorld) PeerInputSeq(peer PeerID) (uint32, bool) {
+	if w == nil {
+		return 0, false
+	}
+	if ps := w.peers[peer]; ps != nil && ps.hasInputSeq {
+		return ps.lastInputSeq, true
 	}
 	return 0, false
 }
@@ -811,7 +851,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 				if base, ok := w.history[ps.ackedTick]; ok {
 					if baseIDs, okSent := ps.sentTicks[ps.ackedTick]; okSent {
 						// A delta that outgrew the packet limit falls back to a split full snapshot.
-						if delta := w.encodeDeltaSubset(tick, ps.ackedTick, base, baseIDs, curIDs, peerID); len(delta) <= w.maxSize {
+						if delta := w.encodeDeltaSubset(tick, ps.ackedTick, ps.lastInputSeq, base, baseIDs, curIDs, peerID); len(delta) <= w.maxSize {
 							parts = [][]byte{delta}
 							isDelta = true
 						}
@@ -820,7 +860,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 			}
 			if !isDelta {
 				var err error
-				parts, err = w.encodeFullSubset(tick, curIDs)
+				parts, err = w.encodeFullSubset(tick, ps.lastInputSeq, curIDs)
 				if err != nil {
 					if firstErr == nil {
 						firstErr = err
@@ -834,7 +874,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 					if _, wasFiltered := w.historyFiltered[ps.ackedTick]; !wasFiltered {
 						var delta []byte
 						_, peerHasOwned := clientOwnedPeers[peerID]
-						if !peerHasOwned {
+						if !peerHasOwned && ps.lastInputSeq == 0 {
 							if sharedHasOne && sharedBaseTick == ps.ackedTick {
 								delta = sharedDelta
 							} else if sharedDeltas != nil {
@@ -843,7 +883,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 								}
 							}
 							if delta == nil {
-								delta = w.encodeDeltaForPeer(tick, ps.ackedTick, base, 0)
+								delta = w.encodeDeltaForPeer(tick, ps.ackedTick, 0, base, 0)
 								if !sharedHasOne {
 									sharedHasOne = true
 									sharedBaseTick = ps.ackedTick
@@ -856,7 +896,11 @@ func (w *ServerWorld) Step(tick uint32) error {
 								}
 							}
 						} else {
-							delta = w.encodeDeltaForPeer(tick, ps.ackedTick, base, peerID)
+							deltaPeer := PeerID(0)
+							if peerHasOwned {
+								deltaPeer = peerID
+							}
+							delta = w.encodeDeltaForPeer(tick, ps.ackedTick, ps.lastInputSeq, base, deltaPeer)
 						}
 						// A delta that outgrew the packet limit falls back to a split full snapshot.
 						if len(delta) <= w.maxSize {
@@ -867,16 +911,27 @@ func (w *ServerWorld) Step(tick uint32) error {
 				}
 			}
 			if !isDelta {
-				if fullParts == nil && fullErr == nil {
-					fullParts, fullErr = w.encodeFull(tick)
-				}
-				if fullErr != nil {
-					if firstErr == nil {
-						firstErr = fullErr
+				if ps.lastInputSeq == 0 {
+					if fullParts == nil && fullErr == nil {
+						fullParts, fullErr = w.encodeFull(tick, 0)
 					}
-					continue
+					if fullErr != nil {
+						if firstErr == nil {
+							firstErr = fullErr
+						}
+						continue
+					}
+					parts = fullParts
+				} else {
+					var err error
+					parts, err = w.encodeFull(tick, ps.lastInputSeq)
+					if err != nil {
+						if firstErr == nil {
+							firstErr = err
+						}
+						continue
+					}
 				}
-				parts = fullParts
 			}
 		}
 
@@ -954,28 +1009,28 @@ func (w *ServerWorld) visibleIDsForPeer(peerID PeerID) []EntityID {
 }
 
 // encodeFull encodes the full snapshot for tick as one payload when it fits the size limit, and as parts otherwise.
-func (w *ServerWorld) encodeFull(tick uint32) ([][]byte, error) {
+func (w *ServerWorld) encodeFull(tick, lastInputSeq uint32) ([][]byte, error) {
 	maxSize := w.maxSize
 	if maxSize == 0 {
 		maxSize = DefaultMaxSnapshotSize
 	}
-	if full := encodeFullSnapshot(w.epoch, tick, w.entities); len(full) <= maxSize {
+	if full := encodeFullSnapshotWithInputSeq(w.epoch, tick, lastInputSeq, w.entities); len(full) <= maxSize {
 		return [][]byte{full}, nil
 	}
-	return encodeFullSnapshotParts(w.epoch, tick, w.entities, maxSize)
+	return encodeFullSnapshotPartsWithInputSeq(w.epoch, tick, lastInputSeq, w.entities, maxSize)
 }
 
 // encodeFullSubset encodes a full snapshot containing only sorted ids as one
 // payload when it fits the size limit, and as parts otherwise.
-func (w *ServerWorld) encodeFullSubset(tick uint32, ids []EntityID) ([][]byte, error) {
+func (w *ServerWorld) encodeFullSubset(tick, lastInputSeq uint32, ids []EntityID) ([][]byte, error) {
 	maxSize := w.maxSize
 	if maxSize == 0 {
 		maxSize = DefaultMaxSnapshotSize
 	}
-	if full := encodeFullSnapshotIDs(w.epoch, tick, w.entities, ids); len(full) <= maxSize {
+	if full := encodeFullSnapshotIDs(w.epoch, tick, lastInputSeq, w.entities, ids); len(full) <= maxSize {
 		return [][]byte{full}, nil
 	}
-	return encodeFullSnapshotPartsIDs(w.epoch, tick, w.entities, ids, maxSize)
+	return encodeFullSnapshotPartsIDs(w.epoch, tick, lastInputSeq, w.entities, ids, maxSize)
 }
 
 type pendingOwnerUpdate struct {
@@ -1434,18 +1489,23 @@ func readEntityFields(src []byte, base EntityState) (EntityID, EntityState, uint
 }
 
 func encodeFullSnapshot(epoch, tick uint32, entities map[EntityID]EntityState) []byte {
+	return encodeFullSnapshotWithInputSeq(epoch, tick, 0, entities)
+}
+
+func encodeFullSnapshotWithInputSeq(epoch, tick, lastInputSeq uint32, entities map[EntityID]EntityState) []byte {
 	ids := make([]EntityID, 0, len(entities))
 	for id := range entities {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	return encodeFullSnapshotIDs(epoch, tick, entities, ids)
+	return encodeFullSnapshotIDs(epoch, tick, lastInputSeq, entities, ids)
 }
 
-func encodeFullSnapshotIDs(epoch, tick uint32, entities map[EntityID]EntityState, ids []EntityID) []byte {
-	buf := make([]byte, 0, replHeaderSize+16+len(ids)*24)
+func encodeFullSnapshotIDs(epoch, tick, lastInputSeq uint32, entities map[EntityID]EntityState, ids []EntityID) []byte {
+	buf := make([]byte, 0, replHeaderSize+24+len(ids)*24)
 	buf = appendReplHeader(buf, replMsgSnapshotFull, epoch)
 	buf = binary.AppendUvarint(buf, uint64(tick))
+	buf = binary.AppendUvarint(buf, uint64(lastInputSeq))
 	buf = binary.AppendUvarint(buf, uint64(len(ids)))
 	var zero EntityState
 	for _, id := range ids {
@@ -1458,15 +1518,19 @@ func encodeFullSnapshotIDs(epoch, tick uint32, entities map[EntityID]EntityState
 
 // encodeFullSnapshotParts splits a full snapshot into parts of at most maxSize bytes, each holding whole entities in ascending ID order. An entity that does not fit in a part on its own, or a snapshot that needs more than maxSnapshotParts parts, returns ErrPayloadTooLarge.
 func encodeFullSnapshotParts(epoch, tick uint32, entities map[EntityID]EntityState, maxSize int) ([][]byte, error) {
+	return encodeFullSnapshotPartsWithInputSeq(epoch, tick, 0, entities, maxSize)
+}
+
+func encodeFullSnapshotPartsWithInputSeq(epoch, tick, lastInputSeq uint32, entities map[EntityID]EntityState, maxSize int) ([][]byte, error) {
 	ids := make([]EntityID, 0, len(entities))
 	for id := range entities {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	return encodeFullSnapshotPartsIDs(epoch, tick, entities, ids, maxSize)
+	return encodeFullSnapshotPartsIDs(epoch, tick, lastInputSeq, entities, ids, maxSize)
 }
 
-func encodeFullSnapshotPartsIDs(epoch, tick uint32, entities map[EntityID]EntityState, ids []EntityID, maxSize int) ([][]byte, error) {
+func encodeFullSnapshotPartsIDs(epoch, tick, lastInputSeq uint32, entities map[EntityID]EntityState, ids []EntityID, maxSize int) ([][]byte, error) {
 	budget := maxSize - snapshotPartHeader
 	type group struct {
 		body  []byte
@@ -1503,13 +1567,14 @@ func encodeFullSnapshotPartsIDs(epoch, tick uint32, entities map[EntityID]Entity
 		buf = binary.AppendUvarint(buf, uint64(tick))
 		buf = binary.AppendUvarint(buf, uint64(i))
 		buf = binary.AppendUvarint(buf, uint64(len(groups)))
+		buf = binary.AppendUvarint(buf, uint64(lastInputSeq))
 		buf = binary.AppendUvarint(buf, uint64(g.count))
 		parts[i] = append(buf, g.body...)
 	}
 	return parts, nil
 }
 
-func (w *ServerWorld) encodeDeltaForPeer(tick, baselineTick uint32, baseline *serverSnapshot, peerID PeerID) []byte {
+func (w *ServerWorld) encodeDeltaForPeer(tick, baselineTick, lastInputSeq uint32, baseline *serverSnapshot, peerID PeerID) []byte {
 	despawns := w.deltaDespawns[:0]
 	for i := range baseline.ents {
 		id := baseline.ents[i].ID
@@ -1550,7 +1615,7 @@ func (w *ServerWorld) encodeDeltaForPeer(tick, baselineTick uint32, baseline *se
 		}
 		return 0
 	})
-	buf := encodeDeltaPacket(w.epoch, tick, baselineTick, despawns, updates)
+	buf := encodeDeltaPacket(w.epoch, tick, baselineTick, lastInputSeq, despawns, updates)
 	clear(updates)
 	w.deltaDespawns = despawns[:0]
 	w.deltaUpdates = updates[:0]
@@ -1562,7 +1627,7 @@ func (w *ServerWorld) encodeDeltaForPeer(tick, baselineTick uint32, baseline *se
 // tick). IDs in baseIDs\curIDs become despawns; IDs in curIDs\baseIDs arrive
 // with full state diffed from zero; IDs in both are diffed against baseSnap.
 func (w *ServerWorld) encodeDeltaSubset(
-	tick, baselineTick uint32,
+	tick, baselineTick, lastInputSeq uint32,
 	baseSnap *serverSnapshot,
 	baseIDs, curIDs []EntityID,
 	peerID PeerID,
@@ -1625,7 +1690,7 @@ func (w *ServerWorld) encodeDeltaSubset(
 		})
 	}
 
-	buf := encodeDeltaPacket(w.epoch, tick, baselineTick, despawns, updates)
+	buf := encodeDeltaPacket(w.epoch, tick, baselineTick, lastInputSeq, despawns, updates)
 	// Clear Props slice references in scratch buffer before retaining capacity.
 	clear(updates)
 	w.deltaDespawns = despawns[:0]
@@ -1634,10 +1699,14 @@ func (w *ServerWorld) encodeDeltaSubset(
 }
 
 func encodeDeltaSnapshot(epoch, tick, baselineTick uint32, baseline, current map[EntityID]EntityState) []byte {
-	return encodeDeltaSnapshotFiltered(epoch, tick, baselineTick, baseline, current, 0, nil, nil)
+	return encodeDeltaSnapshotFiltered(epoch, tick, baselineTick, 0, baseline, current, 0, nil, nil)
 }
 
-func encodeDeltaSnapshotFiltered(epoch, tick, baselineTick uint32, baseline, current map[EntityID]EntityState, peerID PeerID, layouts *LayoutDocument, meta map[EntityID]*entityReplMeta) []byte {
+func encodeDeltaSnapshotWithInputSeq(epoch, tick, baselineTick, lastInputSeq uint32, baseline, current map[EntityID]EntityState) []byte {
+	return encodeDeltaSnapshotFiltered(epoch, tick, baselineTick, lastInputSeq, baseline, current, 0, nil, nil)
+}
+
+func encodeDeltaSnapshotFiltered(epoch, tick, baselineTick, lastInputSeq uint32, baseline, current map[EntityID]EntityState, peerID PeerID, layouts *LayoutDocument, meta map[EntityID]*entityReplMeta) []byte {
 	var despawns []EntityID
 	for id := range baseline {
 		if _, ok := current[id]; !ok {
@@ -1678,14 +1747,15 @@ func encodeDeltaSnapshotFiltered(epoch, tick, baselineTick uint32, baseline, cur
 		return 0
 	})
 
-	return encodeDeltaPacket(epoch, tick, baselineTick, despawns, updates)
+	return encodeDeltaPacket(epoch, tick, baselineTick, lastInputSeq, despawns, updates)
 }
 
-func encodeDeltaPacket(epoch, tick, baselineTick uint32, despawns []EntityID, updates []encodedDeltaUpdate) []byte {
-	buf := make([]byte, 0, replHeaderSize+16+len(despawns)*2+len(updates)*16)
+func encodeDeltaPacket(epoch, tick, baselineTick, lastInputSeq uint32, despawns []EntityID, updates []encodedDeltaUpdate) []byte {
+	buf := make([]byte, 0, replHeaderSize+24+len(despawns)*2+len(updates)*16)
 	buf = appendReplHeader(buf, replMsgSnapshotDelta, epoch)
 	buf = binary.AppendUvarint(buf, uint64(tick))
 	buf = binary.AppendUvarint(buf, uint64(baselineTick))
+	buf = binary.AppendUvarint(buf, uint64(lastInputSeq))
 	buf = binary.AppendUvarint(buf, uint64(len(despawns)))
 	for _, id := range despawns {
 		buf = binary.AppendUvarint(buf, uint64(id))
@@ -1734,6 +1804,8 @@ func decodeOwnerUpdateBody(src []byte) (ackedTick, seq uint32, id EntityID, stat
 }
 
 type pendingPrediction struct {
+	bySeq      bool
+	seq        uint32
 	targetTick uint32
 	input      any
 	apply      func(*EntityState, any)
@@ -1743,6 +1815,21 @@ type predictedTracker struct {
 	state          EntityState
 	lastTargetTick uint32
 	pending        []pendingPrediction
+	visualErrX     float32
+	visualErrY     float32
+	visualErrRot   float32
+}
+
+type entityExtrapState struct {
+	active     bool
+	converging bool
+	startAt    float64
+	poseX      float32
+	poseY      float32
+	poseRot    float32
+	errX       float32
+	errY       float32
+	errRot     float32
 }
 
 const (
@@ -1793,9 +1880,15 @@ type ClientWorld struct {
 	hasLatest  bool
 	latestTick uint32
 
-	predicted          map[EntityID]*predictedTracker
-	reconciliations    int
-	lastReconcileError float32
+	predicted             map[EntityID]*predictedTracker
+	reconcileCfg          ReconciliationConfig
+	interpCfg             InterpolationConfig
+	extrapState           map[EntityID]*entityExtrapState
+	nextInputSeq          uint32
+	lastProcessedInputSeq uint32
+	hasProcessedInputSeq  bool
+	reconciliations       int
+	lastReconcileError    float32
 	// lastResyncTick is the tick of the last resync request, to space them out.
 	lastResyncTick uint32
 	hasResync      bool
@@ -1837,11 +1930,12 @@ const epochRecoveryPackets = 32
 
 // snapshotAssembly is a full snapshot whose parts are still arriving.
 type snapshotAssembly struct {
-	epoch    uint32
-	tick     uint32
-	got      []bool
-	received int
-	entities map[EntityID]EntityState
+	epoch        uint32
+	tick         uint32
+	lastInputSeq uint32
+	got          []bool
+	received     int
+	entities     map[EntityID]EntityState
 }
 
 // NewClientWorld creates a replication client connected to serverID via transport.
@@ -2250,6 +2344,9 @@ func (c *ClientWorld) forget() {
 	c.byTick = make(map[uint32]map[EntityID]EntityState)
 	c.hasLatest, c.latestTick = false, 0
 	c.predicted = make(map[EntityID]*predictedTracker)
+	c.extrapState = nil
+	c.nextInputSeq = 0
+	c.lastProcessedInputSeq, c.hasProcessedInputSeq = 0, false
 	c.localOwned = make(map[EntityID]EntityState)
 	c.publishSeq = make(map[EntityID]uint32)
 	c.lastResyncTick, c.hasResync = 0, false
@@ -2349,11 +2446,17 @@ const MaxEntitiesPerSnapshot = 1 << 16
 // applyFull applies a full snapshot of epoch. One of a new epoch is parsed whole before the client follows the server into that epoch, so a corrupt packet cannot wipe the world.
 func (c *ClientWorld) applyFull(epoch uint32, src []byte) bool {
 	tickVal, n := binary.Uvarint(src)
-	if n <= 0 {
+	if n <= 0 || tickVal > math.MaxUint32 {
 		return false
 	}
 	src = src[n:]
+	seqVal, m := binary.Uvarint(src)
+	if m <= 0 || seqVal > math.MaxUint32 {
+		return false
+	}
+	src = src[m:]
 	tick := uint32(tickVal)
+	lastInputSeq := uint32(seqVal)
 	current := c.hasEpoch && epoch == c.epoch
 	if current && c.hasLatest && !tickAfter(tick, c.latestTick) {
 		return false
@@ -2365,7 +2468,7 @@ func (c *ClientWorld) applyFull(epoch uint32, src []byte) bool {
 	if !current {
 		c.switchEpoch(epoch)
 	}
-	c.commitSnapshot(tick, entities, nil)
+	c.commitSnapshot(tick, lastInputSeq, entities, nil)
 	return true
 }
 
@@ -2396,7 +2499,7 @@ func readFullEntities(src []byte, limit int) (map[EntityID]EntityState, bool) {
 
 // applyFullPart adds one part of a split full snapshot of epoch and applies the snapshot once every part has arrived. Parts of an older tick of the same epoch than the one being assembled are ignored, and a newer tick or another epoch starts over, so a lost part costs one snapshot rather than stalling the client. The client follows the server into a new epoch only when its snapshot is complete.
 func (c *ClientWorld) applyFullPart(epoch uint32, src []byte) bool {
-	var hdr [3]uint64 // tick, index, total
+	var hdr [4]uint64 // tick, index, total, lastInputSeq
 	for i := range hdr {
 		v, n := binary.Uvarint(src)
 		if n <= 0 {
@@ -2405,8 +2508,8 @@ func (c *ClientWorld) applyFullPart(epoch uint32, src []byte) bool {
 		hdr[i] = v
 		src = src[n:]
 	}
-	tick, index, total := uint32(hdr[0]), hdr[1], hdr[2]
-	if total == 0 || total > maxSnapshotParts || index >= total || hdr[0] > math.MaxUint32 {
+	tick, index, total, lastInputSeq := uint32(hdr[0]), hdr[1], hdr[2], uint32(hdr[3])
+	if total == 0 || total > maxSnapshotParts || index >= total || hdr[0] > math.MaxUint32 || hdr[3] > math.MaxUint32 {
 		return false
 	}
 	current := c.hasEpoch && epoch == c.epoch
@@ -2421,11 +2524,11 @@ func (c *ClientWorld) applyFullPart(epoch uint32, src []byte) bool {
 		a = nil
 	}
 	if a == nil {
-		a = &snapshotAssembly{epoch: epoch, tick: tick, got: make([]bool, total), entities: make(map[EntityID]EntityState)}
+		a = &snapshotAssembly{epoch: epoch, tick: tick, lastInputSeq: lastInputSeq, got: make([]bool, total), entities: make(map[EntityID]EntityState)}
 		c.assembly = a
 	}
-	if uint64(len(a.got)) != total {
-		// Parts of one tick that disagree on the count are corrupt; drop the whole snapshot.
+	if uint64(len(a.got)) != total || a.lastInputSeq != lastInputSeq {
+		// Parts of one tick that disagree on the count or input seq are corrupt; drop the whole snapshot.
 		c.assembly = nil
 		return false
 	}
@@ -2448,14 +2551,14 @@ func (c *ClientWorld) applyFullPart(epoch uint32, src []byte) bool {
 	if !current {
 		c.switchEpoch(epoch)
 	}
-	c.commitSnapshot(tick, a.entities, nil)
+	c.commitSnapshot(tick, a.lastInputSeq, a.entities, nil)
 	return true
 }
 
 // applyDelta applies a delta snapshot of epoch. A delta of another epoch than the current one has no baseline the client holds, so it only asks the server for a full snapshot of that epoch.
 func (c *ClientWorld) applyDelta(epoch uint32, src []byte) bool {
 	tickVal, n := binary.Uvarint(src)
-	if n <= 0 {
+	if n <= 0 || tickVal > math.MaxUint32 {
 		return false
 	}
 	src = src[n:]
@@ -2469,11 +2572,18 @@ func (c *ClientWorld) applyDelta(epoch uint32, src []byte) bool {
 	}
 
 	baseTickVal, n := binary.Uvarint(src)
-	if n <= 0 {
+	if n <= 0 || baseTickVal > math.MaxUint32 {
 		return false
 	}
 	src = src[n:]
 	baseTick := uint32(baseTickVal)
+
+	seqVal, n := binary.Uvarint(src)
+	if n <= 0 || seqVal > math.MaxUint32 {
+		return false
+	}
+	src = src[n:]
+	lastInputSeq := uint32(seqVal)
 
 	base, ok := c.byTick[baseTick]
 	if !ok {
@@ -2537,11 +2647,11 @@ func (c *ClientWorld) applyDelta(epoch uint32, src []byte) bool {
 		deltaMasks[parsedID] = mask
 	}
 
-	c.commitSnapshot(tick, entities, deltaMasks)
+	c.commitSnapshot(tick, lastInputSeq, entities, deltaMasks)
 	return true
 }
 
-func (c *ClientWorld) commitSnapshot(tick uint32, entities map[EntityID]EntityState, deltaMasks map[EntityID]uint16) {
+func (c *ClientWorld) commitSnapshot(tick, lastInputSeq uint32, entities map[EntityID]EntityState, deltaMasks map[EntityID]uint16) {
 	var prev map[EntityID]EntityState
 	if c.hasLatest {
 		prev = c.byTick[c.latestTick]
@@ -2582,6 +2692,14 @@ func (c *ClientWorld) commitSnapshot(tick uint32, entities map[EntityID]EntitySt
 	}
 	c.latestTick = tick
 	c.hasLatest = true
+	if !c.hasProcessedInputSeq {
+		if lastInputSeq != 0 {
+			c.lastProcessedInputSeq = lastInputSeq
+			c.hasProcessedInputSeq = true
+		}
+	} else if tickAfter(lastInputSeq, c.lastProcessedInputSeq) {
+		c.lastProcessedInputSeq = lastInputSeq
+	}
 	c.err = nil
 	c.recordSnapshotArrival(ext)
 
@@ -2629,8 +2747,16 @@ func (c *ClientWorld) commitSnapshot(tick uint32, entities map[EntityID]EntitySt
 		}
 	}
 
+	if c.extrapState != nil && prev != nil {
+		for id := range prev {
+			if _, exists := entities[id]; !exists {
+				delete(c.extrapState, id)
+			}
+		}
+	}
+
 	// Reconcile any locally predicted entities against the new authoritative state.
-	c.reconcile(tick, entities)
+	c.reconcile(tick, c.lastProcessedInputSeq, c.hasProcessedInputSeq, entities)
 
 	// Acknowledge receipt to the server so subsequent snapshots use delta compression.
 	_ = c.transport.Send(c.serverID, ChannelUnreliable, encodeSnapshotAck(c.epoch, tick))
@@ -2638,31 +2764,22 @@ func (c *ClientWorld) commitSnapshot(tick uint32, entities map[EntityID]EntitySt
 
 // Predict applies a local input immediately to localEntity and buffers it for
 // reconciliation when authoritative snapshots arrive.
+//
+// Predict prunes buffered inputs by snapshot tick; for server-authoritative
+// games under RTT and jitter, prefer PredictInput together with
+// ServerWorld.SetPeerInputSeq so inputs are acknowledged by sequence number.
 func (c *ClientWorld) Predict(localEntity EntityID, input any, apply func(*EntityState, any)) {
 	if apply == nil {
 		return
 	}
-	tr := c.predicted[localEntity]
-	if tr == nil {
-		var base EntityState
-		if auth, ok := c.Entity(localEntity); ok {
-			base = auth
-		} else {
-			base = EntityState{ID: localEntity}
-		}
-		tr = &predictedTracker{
-			state:          base,
-			lastTargetTick: c.latestTick,
-		}
-		c.predicted[localEntity] = tr
-	}
+	tr := c.ensurePredictedTracker(localEntity)
 
 	targetTick := tr.lastTargetTick + 1
 	if c.hasLatest && !tickAfter(targetTick, c.latestTick) {
 		targetTick = c.latestTick + 1
 	}
 	tr.lastTargetTick = targetTick
-	tr.pending = append(tr.pending, pendingPrediction{
+	c.appendPendingPrediction(tr, pendingPrediction{
 		targetTick: targetTick,
 		input:      input,
 		apply:      apply,
@@ -2698,109 +2815,26 @@ func (c *ClientWorld) LastReconcileError() float32 {
 	return c.lastReconcileError
 }
 
-func (c *ClientWorld) reconcile(authTick uint32, entities map[EntityID]EntityState) {
-	for id, tr := range c.predicted {
-		auth, exists := entities[id]
-		if !exists {
-			delete(c.predicted, id)
-			continue
-		}
-		prevPosX, prevPosY := tr.state.X, tr.state.Y
-
-		// Discard predicted inputs whose targetTick is already covered by authTick.
-		kept := tr.pending[:0]
-		for _, p := range tr.pending {
-			if tickAfter(p.targetTick, authTick) {
-				kept = append(kept, p)
-			}
-		}
-		tr.pending = kept
-
-		// Re-simulate remaining unacknowledged inputs from the authoritative baseline.
-		reconciled := auth.Clone()
-		for _, p := range tr.pending {
-			p.apply(&reconciled, p.input)
-		}
-		dx := reconciled.X - prevPosX
-		dy := reconciled.Y - prevPosY
-		c.lastReconcileError = float32(math.Hypot(float64(dx), float64(dy)))
-		tr.state = reconciled
-		c.reconciliations++
-	}
-}
-
 // Interpolate returns a sorted slice of entities interpolated at renderTick
 // across the buffered authoritative snapshots (smoothly lerping X, Y, VX, VY,
-// and shortest-arc Rotation).
+// and shortest-arc Rotation, or using velocity-aware cubic Hermite
+// interpolation when InterpolationConfig.Mode is SnapshotInterpolateHermite).
+// When InterpolationConfig.MaxExtrapolationTicks > 0, render ticks beyond the
+// latest snapshot dead-reckon moving entities up to that bound and converge
+// smoothly once new snapshots arrive.
 //
 // renderTick is read relative to the latest snapshot's tick, modulo 2^32, so a render time computed from uint32 ticks keeps working across a tick counter wraparound.
 func (c *ClientWorld) Interpolate(renderTick float64) []EntityState {
-	n := len(c.snapshots)
-	if n == 0 {
-		return nil
-	}
-	last := c.snapshots[n-1]
-	// Place renderTick on the extended timeline: its distance from the latest tick, folded into [-2^31, 2^31].
-	delta := math.Remainder(renderTick-float64(last.tick), 1<<32)
-	if math.IsNaN(delta) {
-		return snapshotToSortedSlice(last.entities)
-	}
-	at := float64(last.ext) + delta
-	if at <= float64(c.snapshots[0].ext) {
-		return snapshotToSortedSlice(c.snapshots[0].entities)
-	}
-	if at >= float64(last.ext) {
-		return snapshotToSortedSlice(last.entities)
-	}
+	return c.interpolate(renderTick, c.interpCfg.Mode == SnapshotInterpolateHermite)
+}
 
-	// Find bracketing snapshots s0 <= at <= s1.
-	idx := 0
-	for idx+1 < n && float64(c.snapshots[idx+1].ext) < at {
-		idx++
-	}
-	s0 := c.snapshots[idx]
-	s1 := c.snapshots[idx+1]
-	if s0.ext == s1.ext {
-		return snapshotToSortedSlice(s1.entities)
-	}
-
-	alpha := float32((at - float64(s0.ext)) / float64(s1.ext-s0.ext))
-
-	ids := make([]EntityID, 0, len(s1.entities))
-	for id := range s1.entities {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-
-	out := make([]EntityState, 0, len(ids))
-	for _, id := range ids {
-		e1 := s1.entities[id]
-		e0, existed := s0.entities[id]
-		if !existed {
-			out = append(out, e1.Clone())
-			continue
-		}
-		interp := e1.Clone()
-		if alpha < 0.5 {
-			interp.Owner = e0.Owner
-			interp.Kind = e0.Kind
-			interp.Flags = e0.Flags
-			if len(e0.Props) > 0 {
-				cp := make([]byte, len(e0.Props))
-				copy(cp, e0.Props)
-				interp.Props = cp
-			} else {
-				interp.Props = nil
-			}
-		}
-		interp.X = lerp32(e0.X, e1.X, alpha)
-		interp.Y = lerp32(e0.Y, e1.Y, alpha)
-		interp.VX = lerp32(e0.VX, e1.VX, alpha)
-		interp.VY = lerp32(e0.VY, e1.VY, alpha)
-		interp.Rotation = lerpAngle32(e0.Rotation, e1.Rotation, alpha)
-		out = append(out, interp)
-	}
-	return out
+// InterpolateHermite returns a sorted slice of entities interpolated at
+// renderTick using velocity-aware cubic Hermite splines over X/Y and VX/VY
+// (with shortest-arc Rotation). When InterpolationConfig.MaxExtrapolationTicks > 0,
+// render ticks past the latest snapshot perform bounded extrapolation with
+// smooth convergence when snapshots resume.
+func (c *ClientWorld) InterpolateHermite(renderTick float64) []EntityState {
+	return c.interpolate(renderTick, true)
 }
 
 func snapshotToSortedSlice(entities map[EntityID]EntityState) []EntityState {

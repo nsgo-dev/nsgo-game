@@ -532,6 +532,7 @@ const codecs: Record<string, VectorCodec<any>> = {
         m.full = {
           epoch: asNum(sub.epoch),
           tick: asNum(sub.tick),
+          lastInputSeq: asNum(sub.lastInputSeq),
           entities: ((sub.entities as RawObj[]) ?? []).map(fromYAMLEntityRecord),
         };
       } else if (m.tag === wire.ReplicationMessageTagDelta) {
@@ -540,6 +541,7 @@ const codecs: Record<string, VectorCodec<any>> = {
           epoch: asNum(sub.epoch),
           tick: asNum(sub.tick),
           baselineTick: asNum(sub.baselineTick),
+          lastInputSeq: asNum(sub.lastInputSeq),
           despawns: ((sub.despawns as unknown[]) ?? []).map(asNum),
           updates: ((sub.updates as RawObj[]) ?? []).map(fromYAMLEntityRecord),
         };
@@ -556,6 +558,7 @@ const codecs: Record<string, VectorCodec<any>> = {
           tick: asNum(sub.tick),
           index: asNum(sub.index),
           total: asNum(sub.total),
+          lastInputSeq: asNum(sub.lastInputSeq),
           entities: ((sub.entities as RawObj[]) ?? []).map(fromYAMLEntityRecord),
         };
       } else if (m.tag === wire.ReplicationMessageTagOwnerUpdate) {
@@ -578,6 +581,7 @@ const codecs: Record<string, VectorCodec<any>> = {
       if (want.tag === wire.ReplicationMessageTagFull) {
         expect(got.full.epoch).toBe(want.full.epoch);
         expect(got.full.tick).toBe(want.full.tick);
+        expect(got.full.lastInputSeq).toBe(want.full.lastInputSeq);
         expect(got.full.entities.length).toBe(want.full.entities.length);
         for (let i = 0; i < want.full.entities.length; i++) {
           assertEntityRecordEqual(want.full.entities[i]!, got.full.entities[i]!, `${label}.full.entities[${i}]`);
@@ -586,6 +590,7 @@ const codecs: Record<string, VectorCodec<any>> = {
         expect(got.delta.epoch).toBe(want.delta.epoch);
         expect(got.delta.tick).toBe(want.delta.tick);
         expect(got.delta.baselineTick).toBe(want.delta.baselineTick);
+        expect(got.delta.lastInputSeq).toBe(want.delta.lastInputSeq);
         expect(got.delta.despawns).toEqual(want.delta.despawns);
         expect(got.delta.updates.length).toBe(want.delta.updates.length);
         for (let i = 0; i < want.delta.updates.length; i++) {
@@ -600,6 +605,7 @@ const codecs: Record<string, VectorCodec<any>> = {
         expect(got.fullPart.tick).toBe(want.fullPart.tick);
         expect(got.fullPart.index).toBe(want.fullPart.index);
         expect(got.fullPart.total).toBe(want.fullPart.total);
+        expect(got.fullPart.lastInputSeq).toBe(want.fullPart.lastInputSeq);
         expect(got.fullPart.entities.length).toBe(want.fullPart.entities.length);
         for (let i = 0; i < want.fullPart.entities.length; i++) {
           assertEntityRecordEqual(want.fullPart.entities[i]!, got.fullPart.entities[i]!, `${label}.fullPart.entities[${i}]`);

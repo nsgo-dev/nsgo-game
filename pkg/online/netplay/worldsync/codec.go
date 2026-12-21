@@ -924,6 +924,269 @@ func buildDefaultInterpolator[T any](mode InterpolationMode) func(a, b T, alpha 
 	}
 }
 
+// hermiteScalar64 evaluates a non-uniform cubic Hermite / Catmull-Rom segment
+// between a and b over interval dtMid using optional neighboring samples prev
+// (at distance dtPrev before a) and next (at distance dtNext after b).
+func hermiteScalar64(hasPrev bool, prev, dtPrev, a, b, dtMid float64, hasNext bool, next, dtNext, alpha float64) float64 {
+	al := clampAlpha(alpha)
+	if !isFiniteFloat64(a) || !isFiniteFloat64(b) || !isFiniteFloat64(dtMid) || dtMid <= 0 {
+		return blendFloat64(a, b, al, false)
+	}
+	var m0, m1 float64
+	if hasPrev && isFiniteFloat64(prev) && isFiniteFloat64(dtPrev) && dtPrev > 0 {
+		m0 = (b - prev) / (dtPrev + dtMid)
+	} else {
+		m0 = (b - a) / dtMid
+	}
+	if hasNext && isFiniteFloat64(next) && isFiniteFloat64(dtNext) && dtNext > 0 {
+		m1 = (next - a) / (dtMid + dtNext)
+	} else {
+		m1 = (b - a) / dtMid
+	}
+	if !isFiniteFloat64(m0) || !isFiniteFloat64(m1) {
+		return blendFloat64(a, b, al, false)
+	}
+	u := al
+	u2 := u * u
+	u3 := u2 * u
+	h00 := 2*u3 - 3*u2 + 1
+	h10 := u3 - 2*u2 + u
+	h01 := -2*u3 + 3*u2
+	h11 := u3 - u2
+	res := h00*a + h10*dtMid*m0 + h01*b + h11*dtMid*m1
+	if !isFiniteFloat64(res) {
+		return blendFloat64(a, b, al, false)
+	}
+	return res
+}
+
+func extrapScalar64(prev, latest, dtTicks, effTicks float64, angle bool) float64 {
+	if !isFiniteFloat64(latest) {
+		return 0
+	}
+	if !isFiniteFloat64(prev) || !isFiniteFloat64(dtTicks) || dtTicks <= 0 || !isFiniteFloat64(effTicks) || effTicks <= 0 {
+		return latest
+	}
+	diff := latest - prev
+	if angle {
+		if diff <= -math.Pi || diff >= math.Pi || !isFiniteFloat64(diff) {
+			diff = math.Remainder(diff, 2*math.Pi)
+		}
+	}
+	if !isFiniteFloat64(diff) {
+		return latest
+	}
+	res := latest + (diff/dtTicks)*effTicks
+	if !isFiniteFloat64(res) {
+		return latest
+	}
+	return res
+}
+
+// buildDefaultCatmullRom returns a reflection-free cubic Hermite / Catmull-Rom
+// evaluator for float scalars and structs containing exported float32/float64
+// fields (such as 2D or 3D positions/transforms). Returns nil for other types.
+func buildDefaultCatmullRom[T any]() func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
+	t := reflect.TypeFor[T]()
+	if t.Kind() == reflect.Float32 {
+		return func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
+			var dst T
+			*(*float32)(unsafe.Pointer(&dst)) = float32(hermiteScalar64(
+				hasPrev, float64(*(*float32)(unsafe.Pointer(&prev))), dtPrev,
+				float64(*(*float32)(unsafe.Pointer(&a))), float64(*(*float32)(unsafe.Pointer(&b))), dtMid,
+				hasNext, float64(*(*float32)(unsafe.Pointer(&next))), dtNext,
+				float64(alpha),
+			))
+			return dst
+		}
+	}
+	if t.Kind() == reflect.Float64 {
+		return func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
+			var dst T
+			*(*float64)(unsafe.Pointer(&dst)) = hermiteScalar64(
+				hasPrev, *(*float64)(unsafe.Pointer(&prev)), dtPrev,
+				*(*float64)(unsafe.Pointer(&a)), *(*float64)(unsafe.Pointer(&b)), dtMid,
+				hasNext, *(*float64)(unsafe.Pointer(&next)), dtNext,
+				float64(alpha),
+			)
+			return dst
+		}
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	var floatFields []floatFieldInfo
+	allF32 := true
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		switch f.Type.Kind() {
+		case reflect.Float32:
+			floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: false})
+		case reflect.Float64:
+			floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: true})
+			allF32 = false
+		}
+	}
+	if len(floatFields) == 0 {
+		return nil
+	}
+	if allF32 {
+		offsets := make([]uintptr, len(floatFields))
+		for i, fi := range floatFields {
+			offsets[i] = fi.offset
+		}
+		return func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
+			al := clampAlpha(float64(alpha))
+			var dst T
+			if al < 0.5 {
+				dst = a
+			} else {
+				dst = b
+			}
+			pp := unsafe.Pointer(&prev)
+			pa := unsafe.Pointer(&a)
+			pb := unsafe.Pointer(&b)
+			pn := unsafe.Pointer(&next)
+			pd := unsafe.Pointer(&dst)
+			for _, off := range offsets {
+				*(*float32)(unsafe.Add(pd, off)) = float32(hermiteScalar64(
+					hasPrev, float64(*(*float32)(unsafe.Add(pp, off))), dtPrev,
+					float64(*(*float32)(unsafe.Add(pa, off))), float64(*(*float32)(unsafe.Add(pb, off))), dtMid,
+					hasNext, float64(*(*float32)(unsafe.Add(pn, off))), dtNext,
+					al,
+				))
+			}
+			return dst
+		}
+	}
+	return func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
+		al := clampAlpha(float64(alpha))
+		var dst T
+		if al < 0.5 {
+			dst = a
+		} else {
+			dst = b
+		}
+		pp := unsafe.Pointer(&prev)
+		pa := unsafe.Pointer(&a)
+		pb := unsafe.Pointer(&b)
+		pn := unsafe.Pointer(&next)
+		pd := unsafe.Pointer(&dst)
+		for _, fi := range floatFields {
+			if fi.float64 {
+				*(*float64)(unsafe.Add(pd, fi.offset)) = hermiteScalar64(
+					hasPrev, *(*float64)(unsafe.Add(pp, fi.offset)), dtPrev,
+					*(*float64)(unsafe.Add(pa, fi.offset)), *(*float64)(unsafe.Add(pb, fi.offset)), dtMid,
+					hasNext, *(*float64)(unsafe.Add(pn, fi.offset)), dtNext,
+					al,
+				)
+			} else {
+				*(*float32)(unsafe.Add(pd, fi.offset)) = float32(hermiteScalar64(
+					hasPrev, float64(*(*float32)(unsafe.Add(pp, fi.offset))), dtPrev,
+					float64(*(*float32)(unsafe.Add(pa, fi.offset))), float64(*(*float32)(unsafe.Add(pb, fi.offset))), dtMid,
+					hasNext, float64(*(*float32)(unsafe.Add(pn, fi.offset))), dtNext,
+					al,
+				))
+			}
+		}
+		return dst
+	}
+}
+
+// buildDefaultExtrapolator returns a reflection-free dead-reckoning extrapolator
+// for float scalars and structs containing exported float32/float64 fields.
+func buildDefaultExtrapolator[T any](angle bool) func(prev, latest T, dtTicks, effTicks float64) T {
+	t := reflect.TypeFor[T]()
+	if t.Kind() == reflect.Float32 {
+		return func(prev, latest T, dtTicks, effTicks float64) T {
+			var dst T
+			*(*float32)(unsafe.Pointer(&dst)) = float32(extrapScalar64(
+				float64(*(*float32)(unsafe.Pointer(&prev))),
+				float64(*(*float32)(unsafe.Pointer(&latest))),
+				dtTicks, effTicks, angle,
+			))
+			return dst
+		}
+	}
+	if t.Kind() == reflect.Float64 {
+		return func(prev, latest T, dtTicks, effTicks float64) T {
+			var dst T
+			*(*float64)(unsafe.Pointer(&dst)) = extrapScalar64(
+				*(*float64)(unsafe.Pointer(&prev)),
+				*(*float64)(unsafe.Pointer(&latest)),
+				dtTicks, effTicks, angle,
+			)
+			return dst
+		}
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	var floatFields []floatFieldInfo
+	allF32 := true
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		switch f.Type.Kind() {
+		case reflect.Float32:
+			floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: false})
+		case reflect.Float64:
+			floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: true})
+			allF32 = false
+		}
+	}
+	if len(floatFields) == 0 {
+		return nil
+	}
+	if allF32 {
+		offsets := make([]uintptr, len(floatFields))
+		for i, fi := range floatFields {
+			offsets[i] = fi.offset
+		}
+		return func(prev, latest T, dtTicks, effTicks float64) T {
+			dst := latest
+			pp := unsafe.Pointer(&prev)
+			pl := unsafe.Pointer(&latest)
+			pd := unsafe.Pointer(&dst)
+			for _, off := range offsets {
+				*(*float32)(unsafe.Add(pd, off)) = float32(extrapScalar64(
+					float64(*(*float32)(unsafe.Add(pp, off))),
+					float64(*(*float32)(unsafe.Add(pl, off))),
+					dtTicks, effTicks, angle,
+				))
+			}
+			return dst
+		}
+	}
+	return func(prev, latest T, dtTicks, effTicks float64) T {
+		dst := latest
+		pp := unsafe.Pointer(&prev)
+		pl := unsafe.Pointer(&latest)
+		pd := unsafe.Pointer(&dst)
+		for _, fi := range floatFields {
+			if fi.float64 {
+				*(*float64)(unsafe.Add(pd, fi.offset)) = extrapScalar64(
+					*(*float64)(unsafe.Add(pp, fi.offset)),
+					*(*float64)(unsafe.Add(pl, fi.offset)),
+					dtTicks, effTicks, angle,
+				)
+			} else {
+				*(*float32)(unsafe.Add(pd, fi.offset)) = float32(extrapScalar64(
+					float64(*(*float32)(unsafe.Add(pp, fi.offset))),
+					float64(*(*float32)(unsafe.Add(pl, fi.offset))),
+					dtTicks, effTicks, angle,
+				))
+			}
+		}
+		return dst
+	}
+}
+
 func clampAlpha(alpha float64) float64 {
 	if math.IsNaN(alpha) || alpha <= 0 {
 		return 0

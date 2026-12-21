@@ -57,14 +57,15 @@
           ]
         },
         "interpolate": {
-          "description": "Interpolate controls how clients blend the component between snapshots: none, linear, slerp, angle, or step.",
+          "description": "Interpolate controls how clients blend the component between snapshots: none, linear, slerp, angle, step, or hermite.",
           "type": "string",
           "enum": [
             "none",
             "linear",
             "slerp",
             "angle",
-            "step"
+            "step",
+            "hermite"
           ]
         },
         "every": {

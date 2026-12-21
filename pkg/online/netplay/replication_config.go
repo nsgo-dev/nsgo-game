@@ -38,8 +38,8 @@ type ReplicatedComponent struct {
 	Name string `yaml:"name" schema:"required,minLength=1"`
 	// Sync controls when the component is sent: always, on_change (default when empty), spawn, or never.
 	Sync LayoutSyncMode `yaml:"sync,omitempty" schema:"enum=always|on_change|spawn|never"`
-	// Interpolate controls how clients blend the component between snapshots: none, linear, slerp, angle, or step.
-	Interpolate LayoutInterpolation `yaml:"interpolate,omitempty" schema:"enum=none|linear|slerp|angle|step"`
+	// Interpolate controls how clients blend the component between snapshots: none, linear, slerp, angle, step, or hermite.
+	Interpolate LayoutInterpolation `yaml:"interpolate,omitempty" schema:"enum=none|linear|slerp|angle|step|hermite"`
 	// Every, when non-zero, limits updates of this component to at most once every N ticks.
 	Every uint32 `yaml:"every,omitempty" schema:"minimum=0"`
 	// Owner controls which side may author this component: server (default when empty) or client.
@@ -106,9 +106,9 @@ func (d *ReplicationDocument) Validate() error {
 			return loaderr.Errorf(loaderr.Join(at, "sync"), "set sync to always, on_change, spawn or never", "netplay: component %q has unknown sync mode %q", c.Name, c.Sync)
 		}
 		switch c.Interpolate {
-		case "", InterpolateNone, InterpolateLinear, InterpolateSlerp, InterpolateAngle, InterpolateStep:
+		case "", InterpolateNone, InterpolateLinear, InterpolateSlerp, InterpolateAngle, InterpolateStep, InterpolateHermite:
 		default:
-			return loaderr.Errorf(loaderr.Join(at, "interpolate"), "set interpolate to none, linear, slerp, angle or step", "netplay: component %q has unknown interpolation %q", c.Name, c.Interpolate)
+			return loaderr.Errorf(loaderr.Join(at, "interpolate"), "set interpolate to none, linear, slerp, angle, step or hermite", "netplay: component %q has unknown interpolation %q", c.Name, c.Interpolate)
 		}
 		switch c.Owner {
 		case "", OwnerServer, OwnerClient:

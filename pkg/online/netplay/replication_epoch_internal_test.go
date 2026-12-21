@@ -39,16 +39,22 @@ func (s *scriptTransport) deliver(payloads ...[]byte) {
 
 // The header layout is documented in docs/public/en/netplay.md; these bytes pin it.
 func TestReplicationWireHeader(t *testing.T) {
-	if got, want := encodeSnapshotAck(0x01020304, 300), []byte{0x33, 0x04, 0x03, 0x02, 0x01, 0xac, 0x02}; !bytes.Equal(got, want) {
+	if got, want := encodeSnapshotAck(0x01020304, 300), []byte{0x43, 0x04, 0x03, 0x02, 0x01, 0xac, 0x02}; !bytes.Equal(got, want) {
 		t.Fatalf("ack = % x, want % x", got, want)
 	}
-	if got, want := encodeFullSnapshot(7, 1, nil), []byte{0x31, 7, 0, 0, 0, 1, 0}; !bytes.Equal(got, want) {
+	if got, want := encodeFullSnapshot(7, 1, nil), []byte{0x41, 7, 0, 0, 0, 1, 0, 0}; !bytes.Equal(got, want) {
 		t.Fatalf("empty full snapshot = % x, want % x", got, want)
 	}
-	if got, want := encodeDeltaSnapshot(7, 2, 1, nil, nil), []byte{0x32, 7, 0, 0, 0, 2, 1, 0, 0}; !bytes.Equal(got, want) {
+	if got, want := encodeFullSnapshotWithInputSeq(7, 1, 42, nil), []byte{0x41, 7, 0, 0, 0, 1, 42, 0}; !bytes.Equal(got, want) {
+		t.Fatalf("empty full snapshot with input seq = % x, want % x", got, want)
+	}
+	if got, want := encodeDeltaSnapshot(7, 2, 1, nil, nil), []byte{0x42, 7, 0, 0, 0, 2, 1, 0, 0, 0}; !bytes.Equal(got, want) {
 		t.Fatalf("empty delta = % x, want % x", got, want)
 	}
-	if got, want := encodeOwnerUpdate(7, 5, 1, 3, 0, EntityState{}), []byte{0x36, 7, 0, 0, 0, 5, 1, 3, 0, 0}; !bytes.Equal(got, want) {
+	if got, want := encodeDeltaSnapshotWithInputSeq(7, 2, 1, 9, nil, nil), []byte{0x42, 7, 0, 0, 0, 2, 1, 9, 0, 0}; !bytes.Equal(got, want) {
+		t.Fatalf("empty delta with input seq = % x, want % x", got, want)
+	}
+	if got, want := encodeOwnerUpdate(7, 5, 1, 3, 0, EntityState{}), []byte{0x46, 7, 0, 0, 0, 5, 1, 3, 0, 0}; !bytes.Equal(got, want) {
 		t.Fatalf("empty owner update = % x, want % x", got, want)
 	}
 }
@@ -313,6 +319,7 @@ func replicationSeeds() [][]byte {
 		encodeSnapshotAck(9, 4),
 		appendReplHeader(nil, replMsgResync, 9),
 		{replMsgSnapshotFull, 4, 0},
+		{0x41, 9, 0, 0, 0, 4, 0, 0},
 		{0x31, 9, 0, 0, 0, 4, 0},
 		{0x21},
 	}
