@@ -173,7 +173,7 @@ pals, err := c.Friends(ctx, "high-score", friendIDs, lbclient.FriendsOptions{})
 ```
 
 - **账号令牌**：`Options.Token` 的签名与 `liveops.Account.Token` 一致（`func(context.Context) (string, error)`；测试或工具里可用 `lbclient.StaticToken(tok)`）。仅回环地址（`localhost`、`127.0.0.1`、`::1`）允许明文 `http://`；客户端拒绝跟随重定向，避免泄露持有者令牌。
-- **Web 构建不引入 `net/http`**：`DefaultTransport()` 在原生平台使用 `net/http`（可用 `lbclient.HTTPTransport(httpClient)` 或自定义 `Transport` 替换），在 `js/wasm` 上通过 `syscall/js` 直接调用浏览器 `fetch`（支持 `AbortController` 取消、`redirect: "manual"` 与有界流读取），完全不导入 `net/http`，避免把 Go 的 HTTP 与 TLS 栈打进 `.wasm`。跨 origin 调用时需在 `leaderboards.yaml` 的 `allowedOrigins` 中加入游戏页面 origin。
+- **Web 构建不引入 `net/http`**：`DefaultTransport()` 经 [httpfetch](httpfetch.md) 发送请求，在原生平台使用 `net/http`（可用 `lbclient.HTTPTransport(httpClient)` 或自定义 `Transport` 替换），在 `js/wasm` 上通过 `syscall/js` 直接调用浏览器 `fetch`（支持 `AbortController` 取消、`redirect: "manual"` 与有界流读取），完全不导入 `net/http`，避免把 Go 的 HTTP 与 TLS 栈打进 `.wasm`。跨 origin 调用时需在 `leaderboards.yaml` 的 `allowedOrigins` 中加入游戏页面 origin。
 - **结构化错误与响应上限**：非 2xx 响应解码为 `*lbclient.APIError`（含 `StatusCode`、`Code`、`Message`、`RetryAfter`、`RawRetryAfter`），并可用 `errors.Is` 匹配哨兵错误（`ErrInvalidToken`、`ErrProofRequired`、`ErrInvalidProof`、`ErrProofExpired`、`ErrUnknownBoard`、`ErrUnknownPeriod`、`ErrNotRanked`、`ErrBadRequest`、`ErrInvalidAccount`、`ErrScoreOutOfRange`、`ErrInvalidMetadata`、`ErrRequestTooLarge`、`ErrRateLimited`、`ErrUnavailable`、`ErrInternal`）。响应体大小受 `Options.MaxResponseBytes` 限制（默认 4 MiB，超限时返回 `ErrResponseTooLarge`）。
 - **接入 `leaderboard` 前端**：若想通过统一的 [`leaderboard.Service`](leaderboard.md#自部署排行榜) 提交和读取自部署榜单，在目录条目中添加 `selfHost` 并在 `leaderboard.New` 传入 `leaderboard.WithSelfHost(c)`。
 
