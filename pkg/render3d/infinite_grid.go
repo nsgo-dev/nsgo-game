@@ -27,9 +27,13 @@ const (
 // smooth horizon distance and grazing-angle fade.
 //
 // The vertex stage generates a camera-following world-space quad directly on
-// y = y_offset (no vertex buffer required), so both hardware GPUs and NSGo's
-// software rasterizer interpolate exact clip-space depth for standard [0, 1]
-// and reversed [1, 0] depth buffers without relying on @builtin(frag_depth).
+// y = y_offset snapped to exact multiples of major_step (no vertex buffer
+// required), so both hardware GPUs and NSGo's software rasterizer interpolate
+// exact clip-space depth for standard [0, 1] and reversed [1, 0] depth buffers
+// without relying on @builtin(frag_depth)
+// (https://github.com/nsgo-dev/nsgo/issues/5097), while evaluating fwidth/fract
+// in snapped local XZ coordinates to avoid float32 precision loss at large
+// world coordinates.
 //
 // Bind groups:
 //   - @group(0) @binding(0): [CameraWGSL] camera uniform block ([CameraBuffer])
@@ -50,6 +54,8 @@ struct InfiniteGridOut {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) world_pos: vec3<f32>,
 	@location(1) cam_pos: vec3<f32>,
+	@location(2) local_xz: vec2<f32>,
+	@location(3) cam_local_xz: vec2<f32>,
 }
 
 fn grid_camera_world_pos() -> vec3<f32> {
@@ -93,7 +99,8 @@ fn grid_coverage(coord: vec2<f32>, step_size: f32, line_px: f32) -> f32 {
 }
 
 fn eval_infinite_grid(in: InfiniteGridOut) -> vec4<f32> {
-	let coord = in.world_pos.xz;
+	let world_xz = in.world_pos.xz;
+	let local_xz = in.local_xz;
 	let minor_step = grid.grid_params.x;
 	let major_step = grid.grid_params.y;
 	let fade_start = grid.grid_params.z;
@@ -101,13 +108,15 @@ fn eval_infinite_grid(in: InfiniteGridOut) -> vec4<f32> {
 	let line_px = grid.plane_params.z;
 	let axis_px = grid.plane_params.w;
 
-	let minor_cov = grid_coverage(coord, minor_step, line_px);
-	let major_cov = grid_coverage(coord, major_step, line_px * 1.25);
+	// Evaluate periodic lines in snapped local_xz (centered near 0) so float32
+	// fwidth/fract stays crisp even at large camera coordinates.
+	let minor_cov = grid_coverage(local_xz, minor_step, line_px);
+	let major_cov = grid_coverage(local_xz, major_step, line_px * 1.25);
 
-	let dx = max(fwidth(coord.x), 1e-5);
-	let dz = max(fwidth(coord.y), 1e-5);
-	let x_axis_cov = 1.0 - min(abs(coord.y) / (dz * axis_px), 1.0);
-	let z_axis_cov = 1.0 - min(abs(coord.x) / (dx * axis_px), 1.0);
+	let dx = max(fwidth(local_xz.x), 1e-5);
+	let dz = max(fwidth(local_xz.y), 1e-5);
+	let x_axis_cov = 1.0 - min(abs(world_xz.y) / (dz * axis_px), 1.0);
+	let z_axis_cov = 1.0 - min(abs(world_xz.x) / (dx * axis_px), 1.0);
 
 	// Composite minor -> major -> Z axis -> X axis using premultiplied alpha over.
 	var rgb = vec3<f32>(0.0, 0.0, 0.0);
@@ -134,12 +143,12 @@ fn eval_infinite_grid(in: InfiniteGridOut) -> vec4<f32> {
 		a = a_x + a * (1.0 - a_x);
 	}
 
-	let horiz_dist = length(coord - in.cam_pos.xz);
+	let horiz_dist = length(local_xz - in.cam_local_xz);
 	let dist_fade = 1.0 - smoothstep(fade_start, max(fade_end, fade_start + 1e-3), horiz_dist);
 
 	var view_dir_y: f32 = 1.0;
 	if (camera.eye.w > 0.5) {
-		let to_cam = in.cam_pos - in.world_pos;
+		let to_cam = vec3<f32>(in.cam_local_xz.x - local_xz.x, in.cam_pos.y - in.world_pos.y, in.cam_local_xz.y - local_xz.y);
 		view_dir_y = abs(to_cam.y) / max(length(to_cam), 1e-4);
 	} else {
 		view_dir_y = abs(camera.eye.y) / max(length(camera.eye.xyz), 1e-4);
@@ -170,17 +179,22 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> InfiniteGridOut {
 	}
 
 	let cam_pos = grid_camera_world_pos();
+	let major_step = max(grid.grid_params.y, 1e-4);
+	let snapped_xz = floor(cam_pos.xz / major_step) * major_step;
 	let extent = max(grid.plane_params.y, abs(cam_pos.y - grid.plane_params.x) * 8.0);
+	let local_xz = corner * extent;
 	let world_pos = vec3<f32>(
-		cam_pos.x + corner.x * extent,
+		snapped_xz.x + local_xz.x,
 		grid.plane_params.x,
-		cam_pos.z + corner.y * extent,
+		snapped_xz.y + local_xz.y,
 	);
 
 	var out: InfiniteGridOut;
 	out.clip = camera.view_proj * vec4<f32>(world_pos, 1.0);
 	out.world_pos = world_pos;
 	out.cam_pos = cam_pos;
+	out.local_xz = local_xz;
+	out.cam_local_xz = cam_pos.xz - snapped_xz;
 	return out;
 }
 
@@ -244,6 +258,10 @@ func normalizeInfiniteGridOptions(opts InfiniteGridOptions) (InfiniteGridOptions
 	if opts.MajorEvery == 0 {
 		opts.MajorEvery = 10
 	}
+	majorStep := opts.MinorStep * float32(opts.MajorEvery)
+	if !finite(majorStep) || majorStep <= 0 {
+		return opts, fmt.Errorf("%w: major step (%v * %d) must be finite and positive", ErrInvalidInfiniteGrid, opts.MinorStep, opts.MajorEvery)
+	}
 	if !finite(opts.FadeStart) || opts.FadeStart < 0 {
 		return opts, fmt.Errorf("%w: fade start %v must be finite and non-negative", ErrInvalidInfiniteGrid, opts.FadeStart)
 	}
@@ -258,6 +276,9 @@ func normalizeInfiniteGridOptions(opts InfiniteGridOptions) (InfiniteGridOptions
 		opts.FadeEnd = 100
 	} else if opts.FadeEnd <= opts.FadeStart {
 		opts.FadeEnd = opts.FadeStart + 50
+		if !finite(opts.FadeEnd) {
+			return opts, fmt.Errorf("%w: fade end overflow for fade start %v", ErrInvalidInfiniteGrid, opts.FadeStart)
+		}
 	}
 	if opts.MinorColor == 0 {
 		opts.MinorColor = core.RGBA(0x64748b, 0.35)
@@ -308,6 +329,7 @@ func NewInfiniteGrid(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGroupLa
 	if label == "" {
 		label = "render3d.infinite_grid"
 	}
+	norm.Label = label
 	colorFmt := norm.ColorFormat
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = dev.SurfaceFormat()
@@ -418,6 +440,9 @@ func (g *InfiniteGrid) uploadUniform() {
 	binary.LittleEndian.PutUint32(g.scratch[76:], math.Float32bits(g.opts.FadeEnd))
 
 	quadExtent := max(g.opts.FadeEnd*1.5, 200.0)
+	if !finite(quadExtent) {
+		quadExtent = 200.0
+	}
 	binary.LittleEndian.PutUint32(g.scratch[80:], math.Float32bits(g.opts.YOffset))
 	binary.LittleEndian.PutUint32(g.scratch[84:], math.Float32bits(quadExtent))
 	binary.LittleEndian.PutUint32(g.scratch[88:], math.Float32bits(1.0))
@@ -442,7 +467,12 @@ func (g *InfiniteGrid) Options() InfiniteGridOptions {
 // Update updates the grid's uniform parameters (MinorStep, MajorEvery, colors,
 // FadeStart, FadeEnd, YOffset) without recreating pipelines. Pipeline-level
 // fields (ColorFormat, DepthFormat, ReversedZ, SampleCount, LinearOutput) remain
-// fixed from [NewInfiniteGrid].
+// fixed from [NewInfiniteGrid], and an empty Label preserves the existing label.
+//
+// InfiniteGrid owns a single uniform buffer; calling Update more than once
+// before submitting the frame overwrites the uniform data for earlier draws
+// of the same InfiniteGrid in that submission. Use separate InfiniteGrid
+// instances if one submission must draw distinct grid planes simultaneously.
 func (g *InfiniteGrid) Update(opts InfiniteGridOptions) error {
 	if !g.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid infinite grid"}
@@ -450,6 +480,9 @@ func (g *InfiniteGrid) Update(opts InfiniteGridOptions) error {
 	norm, err := normalizeInfiniteGridOptions(opts)
 	if err != nil {
 		return err
+	}
+	if norm.Label == "" {
+		norm.Label = g.opts.Label
 	}
 	// Preserve pipeline-immutable fields.
 	norm.ColorFormat = g.opts.ColorFormat

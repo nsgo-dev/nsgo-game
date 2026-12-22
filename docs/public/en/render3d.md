@@ -1092,8 +1092,8 @@ vh.Draw(d, cam.Rot, viewportBounds)
 if axis := vh.HitTest(pointerX, pointerY); axis != render3d.ViewAxisNone {
 	vh.StartSnap(cam.Rot, axis, 0.25)
 }
-if rot, active := vh.Update(dt); active {
-	cam.Rot = rot
+if vh.Animating() {
+	cam.Rot, _ = vh.Update(dt)
 }
 ```
 

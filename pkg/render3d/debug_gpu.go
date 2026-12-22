@@ -55,6 +55,7 @@ const (
 
 	defaultXRayAlpha          float32 = 0.28
 	defaultDebugLineCapacity          = 256
+	defaultDebugLineParamCap          = 64
 	defaultDebugLineViewportW float32 = 1280
 	defaultDebugLineViewportH float32 = 720
 )
@@ -78,8 +79,9 @@ func DebugLineVertexLayout() gpu.VertexBufferLayout {
 // (6 vertices per valid finite line segment, [DebugLineVertexStride] bytes per
 // vertex) and appends them to dst. Expanding lines into screen-space quads in
 // the vertex shader preserves per-line width across all backends and avoids
-// NSGo's software rasterizer treating TopologyLineList as triangles. It
-// allocates only when dst lacks capacity.
+// NSGo's software rasterizer treating TopologyLineList as triangles
+// (https://github.com/nsgo-dev/nsgo/issues/5324). It allocates only when dst
+// lacks capacity.
 func AppendDebugLineVertices(dst []byte, lines []DebugLine, defaultWidth float32) []byte {
 	if len(lines) == 0 {
 		return dst
@@ -139,7 +141,7 @@ func AppendDebugLineVertices(dst []byte, lines []DebugLine, defaultWidth float32
 //
 // Bind groups:
 //   - @group(0) @binding(0): [CameraWGSL] camera uniform block ([CameraBuffer])
-//   - @group(1) @binding(0): DebugLineUniform (viewport, alpha_scale, reversed_z)
+//   - @group(1) @binding(0): dynamic-offset DebugLineUniform (viewport, alpha_scale, reversed_z)
 const DebugLineWGSL = CameraWGSL + `
 struct DebugLineUniform {
 	viewport: vec2<f32>,
@@ -309,26 +311,44 @@ type debugLinePipeKey struct {
 // DebugLineRenderer uploads [DebugDraw] segments into a dynamic GPU vertex
 // buffer and renders them inside a [gpu.RenderPass] with occluded, dimmed
 // X-ray, or always-on-top depth testing, supporting both forward-Z and
-// reversed-Z depth buffers and MSAA.
+// reversed-Z depth buffers, MSAA, and multiple draws per encoder via
+// dynamic-offset parameter slots.
+//
+// Call [DebugLineRenderer.BeginFrame] once per frame when issuing multiple
+// [DebugLineRenderer.Upload]/[DebugLineRenderer.UploadLines] batches within a
+// single command encoder so each upload writes to a distinct vertex sub-range
+// and buffers retired by growth are released after submission.
 type DebugLineRenderer struct {
 	cx          *core.Scope
 	dev         *gpu.Device
 	camLayout   *gpu.BindGroupLayout
 	paramLayout *gpu.BindGroupLayout
-	visBuf      *gpu.Buffer
-	occBuf      *gpu.Buffer
-	visGroup    *gpu.BindGroup
-	occGroup    *gpu.BindGroup
+	paramBuf    *gpu.Buffer
+	paramGroup  *gpu.BindGroup
+	paramAlign  uint64
+	paramCap    int
+	paramNext   int
 	shaderMod   *gpu.ShaderModule
 	pipelines   map[debugLinePipeKey]*gpu.Pipeline
-	vbuf        *gpu.Buffer
-	vbTrackID   uint64
-	visTrackID  uint64
-	occTrackID  uint64
-	capSegs     int
-	vertCount   uint32
-	scratch     []byte
-	uniformBuf  [debugLineUniformSize]byte
+
+	vbuf         *gpu.Buffer
+	capSegs      int
+	vbCursor     uint64 // next free byte offset in vbuf during a BeginFrame() frame
+	drawVBOffset uint64 // byte offset in vbuf bound by the next Draw call
+	vertCount    uint32
+	drawnSinceBF bool
+	frameStarted bool
+
+	retiredBufs   []*gpu.Buffer
+	retiredGroups []*gpu.BindGroup
+	retiredBytes  uint64
+
+	vbTrackID      uint64
+	paramTrackID   uint64
+	retiredTrackID uint64
+
+	scratch    []byte
+	uniformBuf [debugLineUniformSize]byte
 
 	label        string
 	colorFormat  gpu.TextureFormat
@@ -387,6 +407,13 @@ func NewDebugLineRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 		sampleCount = 1
 	}
 
+	paramAlign := uint64(dev.Limits().MinUniformBufferAlignment)
+	if paramAlign < 256 {
+		paramAlign = 256
+	}
+	// Round up debugLineUniformSize to a multiple of paramAlign.
+	paramAlign = ((debugLineUniformSize + paramAlign - 1) / paramAlign) * paramAlign
+
 	mod, err := compileCachedWGSL(DebugLineWGSL)
 	if err != nil {
 		return nil, err
@@ -394,17 +421,20 @@ func NewDebugLineRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 	paramLayout, err := dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
 		Label: label + " params",
 		Entries: []gpu.BindGroupLayoutEntry{{
-			Binding:    0,
-			Visibility: gpu.StageVertex | gpu.StageFragment,
-			Type:       gpu.BindingUniform,
+			Binding:          0,
+			Visibility:       gpu.StageVertex | gpu.StageFragment,
+			Type:             gpu.BindingUniform,
+			HasDynamicOffset: true,
 		}},
 	})
 	if err != nil {
 		return nil, err
 	}
-	visBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label:    label + " visible params",
-		Size:     debugLineUniformSize,
+	paramCap := defaultDebugLineParamCap
+	paramBytes := uint64(paramCap) * paramAlign
+	paramBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label:    label + " params",
+		Size:     paramBytes,
 		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 		Retained: opts.Retained,
 	})
@@ -412,37 +442,17 @@ func NewDebugLineRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 		_ = paramLayout.Close()
 		return nil, err
 	}
-	occBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label:    label + " xray params",
-		Size:     debugLineUniformSize,
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Retained: opts.Retained,
+	paramGroup, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+		Label:  label + " params",
+		Layout: paramLayout,
+		Entries: []gpu.BindGroupEntry{{
+			Binding: 0,
+			Buffer:  paramBuf,
+			Size:    debugLineUniformSize,
+		}},
 	})
 	if err != nil {
-		_ = visBuf.Close()
-		_ = paramLayout.Close()
-		return nil, err
-	}
-	visGroup, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:   label + " visible params",
-		Layout:  paramLayout,
-		Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: visBuf, Size: debugLineUniformSize}},
-	})
-	if err != nil {
-		_ = occBuf.Close()
-		_ = visBuf.Close()
-		_ = paramLayout.Close()
-		return nil, err
-	}
-	occGroup, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:   label + " xray params",
-		Layout:  paramLayout,
-		Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: occBuf, Size: debugLineUniformSize}},
-	})
-	if err != nil {
-		_ = visGroup.Close()
-		_ = occBuf.Close()
-		_ = visBuf.Close()
+		_ = paramBuf.Close()
 		_ = paramLayout.Close()
 		return nil, err
 	}
@@ -454,10 +464,8 @@ func NewDebugLineRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 		Retained: opts.Retained,
 	})
 	if err != nil {
-		_ = occGroup.Close()
-		_ = visGroup.Close()
-		_ = occBuf.Close()
-		_ = visBuf.Close()
+		_ = paramGroup.Close()
+		_ = paramBuf.Close()
 		_ = paramLayout.Close()
 		return nil, err
 	}
@@ -467,10 +475,10 @@ func NewDebugLineRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 		dev:          dev,
 		camLayout:    camLayout,
 		paramLayout:  paramLayout,
-		visBuf:       visBuf,
-		occBuf:       occBuf,
-		visGroup:     visGroup,
-		occGroup:     occGroup,
+		paramBuf:     paramBuf,
+		paramGroup:   paramGroup,
+		paramAlign:   paramAlign,
+		paramCap:     paramCap,
 		shaderMod:    mod,
 		pipelines:    make(map[debugLinePipeKey]*gpu.Pipeline, 4),
 		vbuf:         vbuf,
@@ -494,16 +502,10 @@ func NewDebugLineRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 		Bytes: vbBytes,
 		Owner: "debug_lines",
 	})
-	r.visTrackID = trackGPUResource(cx, GPUResource{
-		Label: label + " visible params",
+	r.paramTrackID = trackGPUResource(cx, GPUResource{
+		Label: label + " params",
 		Kind:  GPUResourceBuffer,
-		Bytes: debugLineUniformSize,
-		Owner: "debug_lines",
-	})
-	r.occTrackID = trackGPUResource(cx, GPUResource{
-		Label: label + " xray params",
-		Kind:  GPUResourceBuffer,
-		Bytes: debugLineUniformSize,
+		Bytes: paramBytes,
 		Owner: "debug_lines",
 	})
 
@@ -537,9 +539,71 @@ func NewDebugLineRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 	return r, nil
 }
 
+// BeginFrame marks the start of a new submitted frame: it resets the dynamic
+// uniform slot cursor and vertex sub-allocation cursor and releases any GPU
+// buffers retired during the previous frame's growth. Call BeginFrame once per
+// frame when issuing multiple [DebugLineRenderer.Upload] batches or more than
+// 64 draw passes in a single command encoder.
+func (r *DebugLineRenderer) BeginFrame() {
+	if !r.Valid() {
+		return
+	}
+	r.flushRetired()
+	r.paramNext = 0
+	r.vbCursor = 0
+	r.drawVBOffset = 0
+	r.drawnSinceBF = false
+	r.frameStarted = true
+}
+
+func (r *DebugLineRenderer) retireBuffer(buf *gpu.Buffer, bytes uint64) {
+	if buf == nil {
+		return
+	}
+	r.retiredBufs = append(r.retiredBufs, buf)
+	r.retiredBytes += bytes
+	if r.retiredTrackID == 0 {
+		r.retiredTrackID = trackGPUResource(r.cx, GPUResource{
+			Label: r.label + " retired",
+			Kind:  GPUResourceBuffer,
+			Bytes: r.retiredBytes,
+			Owner: "debug_lines",
+		})
+	} else {
+		updateGPUResource(r.retiredTrackID, GPUResource{
+			Label: r.label + " retired",
+			Kind:  GPUResourceBuffer,
+			Bytes: r.retiredBytes,
+			Owner: "debug_lines",
+		})
+	}
+}
+
+func (r *DebugLineRenderer) flushRetired() error {
+	var err error
+	for _, g := range r.retiredGroups {
+		if g != nil {
+			err = errors.Join(err, g.Close())
+		}
+	}
+	r.retiredGroups = r.retiredGroups[:0]
+	for _, b := range r.retiredBufs {
+		if b != nil {
+			err = errors.Join(err, b.Close())
+		}
+	}
+	r.retiredBufs = r.retiredBufs[:0]
+	if r.retiredTrackID != 0 {
+		untrackGPUResource(r.retiredTrackID)
+		r.retiredTrackID = 0
+	}
+	r.retiredBytes = 0
+	return err
+}
+
 // Valid reports whether r holds open GPU resources and can be uploaded/drawn.
 func (r *DebugLineRenderer) Valid() bool {
-	return r != nil && !r.closed && r.dev != nil && r.vbuf.Valid() && r.visBuf.Valid() && r.occBuf.Valid()
+	return r != nil && !r.closed && r.dev != nil && r.vbuf.Valid() && r.paramBuf.Valid() && r.paramGroup.Valid()
 }
 
 // VertexCount returns the number of expanded GPU vertices currently uploaded.
@@ -605,6 +669,13 @@ func (r *DebugLineRenderer) Upload(dd *DebugDraw) error {
 // UploadLines encodes and uploads lines into r's dynamic GPU vertex buffer,
 // growing the buffer automatically when needed. An empty slice clears the draw
 // count without writing to the GPU.
+//
+// When [DebugLineRenderer.BeginFrame] has been called for the current frame,
+// consecutive UploadLines calls sub-allocate non-overlapping slices within the
+// vertex buffer so earlier [DebugLineRenderer.Draw] calls in the same encoder
+// are never clobbered. When growing a buffer already referenced by a draw in
+// the current encoder, the replaced buffer is retired safely until the next
+// [DebugLineRenderer.BeginFrame] or [DebugLineRenderer.Close].
 func (r *DebugLineRenderer) UploadLines(lines []DebugLine, defaultWidth float32) error {
 	if !r.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid debug line renderer"}
@@ -614,14 +685,20 @@ func (r *DebugLineRenderer) UploadLines(lines []DebugLine, defaultWidth float32)
 		r.vertCount = 0
 		return nil
 	}
+	needBytes := uint64(len(r.scratch))
 	needVerts := len(r.scratch) / DebugLineVertexStride
-	needSegs := needVerts / 6
-	if needSegs > r.capSegs {
+	writeOff := uint64(0)
+	if r.frameStarted {
+		writeOff = r.vbCursor
+	}
+	curCapBytes := uint64(r.capSegs) * 6 * DebugLineVertexStride
+	if writeOff+needBytes > curCapBytes {
+		totalSegs := int((writeOff + needBytes + 6*DebugLineVertexStride - 1) / (6 * DebugLineVertexStride))
 		newCap := r.capSegs
 		if newCap < 1 {
 			newCap = defaultDebugLineCapacity
 		}
-		for newCap < needSegs {
+		for newCap < totalSegs {
 			newCap *= 2
 		}
 		newBytes := uint64(newCap) * 6 * DebugLineVertexStride
@@ -635,24 +712,84 @@ func (r *DebugLineRenderer) UploadLines(lines []DebugLine, defaultWidth float32)
 			return err
 		}
 		oldBuf := r.vbuf
-		oldTrack := r.vbTrackID
+		oldBytes := curCapBytes
 		r.vbuf = newBuf
 		r.capSegs = newCap
-		r.vbTrackID = trackGPUResource(r.cx, GPUResource{
+		updateGPUResource(r.vbTrackID, GPUResource{
 			Label: r.label + " vertices",
 			Kind:  GPUResourceBuffer,
 			Bytes: newBytes,
 			Owner: "debug_lines",
 		})
-		untrackGPUResource(oldTrack)
-		_ = oldBuf.Close()
+		if r.drawnSinceBF {
+			// Earlier Draw in the same unsubmitted encoder may reference oldBuf: defer close.
+			r.retireBuffer(oldBuf, oldBytes)
+			writeOff = 0
+		} else {
+			_ = oldBuf.Close()
+			writeOff = 0
+		}
 	}
-	r.dev.WriteBuffer(r.vbuf, 0, r.scratch)
+	r.dev.WriteBuffer(r.vbuf, writeOff, r.scratch)
+	r.drawVBOffset = writeOff
+	if r.frameStarted {
+		// Align next sub-allocation to 4 bytes (DebugLineVertexStride is already 40).
+		r.vbCursor = writeOff + needBytes
+	}
 	r.vertCount = uint32(needVerts)
 	return nil
 }
 
-func (r *DebugLineRenderer) writeUniform(buf *gpu.Buffer, vpW, vpH, alphaScale float32, reversedZ bool) {
+func (r *DebugLineRenderer) writeParamSlot(vpW, vpH, alphaScale float32, reversedZ bool) (uint32, error) {
+	if r.paramNext >= r.paramCap {
+		if r.frameStarted {
+			newCap := r.paramCap * 2
+			newBytes := uint64(newCap) * r.paramAlign
+			newBuf, err := r.dev.CreateBuffer(r.cx, gpu.BufferDesc{
+				Label:    r.label + " params",
+				Size:     newBytes,
+				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+				Retained: r.retained,
+			})
+			if err != nil {
+				return 0, err
+			}
+			newGroup, err := r.dev.CreateBindGroupDesc(r.cx, gpu.BindGroupDesc{
+				Label:  r.label + " params",
+				Layout: r.paramLayout,
+				Entries: []gpu.BindGroupEntry{{
+					Binding: 0,
+					Buffer:  newBuf,
+					Size:    debugLineUniformSize,
+				}},
+			})
+			if err != nil {
+				_ = newBuf.Close()
+				return 0, err
+			}
+			oldBytes := uint64(r.paramCap) * r.paramAlign
+			r.retiredGroups = append(r.retiredGroups, r.paramGroup)
+			r.retireBuffer(r.paramBuf, oldBytes)
+			r.paramBuf = newBuf
+			r.paramGroup = newGroup
+			r.paramCap = newCap
+			r.paramNext = 0
+			updateGPUResource(r.paramTrackID, GPUResource{
+				Label: r.label + " params",
+				Kind:  GPUResourceBuffer,
+				Bytes: newBytes,
+				Owner: "debug_lines",
+			})
+		} else {
+			// Ring-cycle slots when caller does not call BeginFrame(), supporting up to
+			// defaultDebugLineParamCap (64) distinct draw passes per submitted encoder.
+			r.paramNext = 0
+		}
+	}
+	slot := r.paramNext
+	r.paramNext++
+	offset := uint64(slot) * r.paramAlign
+
 	rev := float32(0)
 	if reversedZ {
 		rev = 1
@@ -661,7 +798,8 @@ func (r *DebugLineRenderer) writeUniform(buf *gpu.Buffer, vpW, vpH, alphaScale f
 	binary.LittleEndian.PutUint32(r.uniformBuf[4:], math.Float32bits(vpH))
 	binary.LittleEndian.PutUint32(r.uniformBuf[8:], math.Float32bits(alphaScale))
 	binary.LittleEndian.PutUint32(r.uniformBuf[12:], math.Float32bits(rev))
-	r.dev.WriteBuffer(buf, 0, r.uniformBuf[:])
+	r.dev.WriteBuffer(r.paramBuf, offset, r.uniformBuf[:])
+	return uint32(offset), nil
 }
 
 func (r *DebugLineRenderer) pipelineFor(key debugLinePipeKey) (*gpu.Pipeline, error) {
@@ -722,7 +860,8 @@ func (r *DebugLineRenderer) Draw(pass *gpu.RenderPass, camGroup *gpu.BindGroup) 
 
 // DrawWithOptions records the uploaded debug lines into pass, allowing per-draw
 // overrides of format, depth mode, reversed-Z, MSAA sample count, viewport, or
-// X-ray alpha with cached pipelines.
+// X-ray alpha with cached pipelines and dynamic-offset parameter slots so
+// multiple calls inside one encoder never clobber each other's uniforms.
 func (r *DebugLineRenderer) DrawWithOptions(pass *gpu.RenderPass, camGroup *gpu.BindGroup, opts DebugLineDrawOptions) error {
 	if pass == nil || camGroup == nil || !camGroup.Valid() || !r.Valid() || r.vertCount == 0 {
 		return nil
@@ -776,13 +915,17 @@ func (r *DebugLineRenderer) DrawWithOptions(pass *gpu.RenderPass, camGroup *gpu.
 	if err != nil {
 		return err
 	}
-	r.writeUniform(r.visBuf, vpW, vpH, 1.0, reversedZ)
+	visOff, err := r.writeParamSlot(vpW, vpH, 1.0, reversedZ)
+	if err != nil {
+		return err
+	}
 
 	pass.SetPipeline(visPipe)
 	pass.SetBindGroup(CameraGroup, camGroup)
-	pass.SetBindGroup(1, r.visGroup)
-	pass.SetVertexBuffer(0, r.vbuf, 0)
+	pass.SetBindGroup(1, r.paramGroup, visOff)
+	pass.SetVertexBuffer(0, r.vbuf, r.drawVBOffset)
 	pass.Draw(r.vertCount, 0)
+	r.drawnSinceBF = true
 
 	if depthMode == DebugDepthXRay && depthFmt != gpu.FormatUndefined {
 		occKey := baseKey
@@ -791,48 +934,47 @@ func (r *DebugLineRenderer) DrawWithOptions(pass *gpu.RenderPass, camGroup *gpu.
 		if err != nil {
 			return err
 		}
-		r.writeUniform(r.occBuf, vpW, vpH, xrayAlpha, reversedZ)
+		occOff, err := r.writeParamSlot(vpW, vpH, xrayAlpha, reversedZ)
+		if err != nil {
+			return err
+		}
 		pass.SetPipeline(occPipe)
 		pass.SetBindGroup(CameraGroup, camGroup)
-		pass.SetBindGroup(1, r.occGroup)
-		pass.SetVertexBuffer(0, r.vbuf, 0)
+		pass.SetBindGroup(1, r.paramGroup, occOff)
+		pass.SetVertexBuffer(0, r.vbuf, r.drawVBOffset)
 		pass.Draw(r.vertCount, 0)
 	}
 	return nil
 }
 
-// Close releases all GPU buffers, bind groups, layouts, and cached pipelines
-// owned by r. Safe to call on nil or more than once.
+// Close releases all GPU buffers, bind groups, layouts, cached pipelines, and
+// any retired growth buffers owned by r. Safe to call on nil or more than once.
 func (r *DebugLineRenderer) Close() error {
 	if r == nil || r.closed {
 		return nil
 	}
 	r.closed = true
 	untrackGPUResource(r.vbTrackID)
-	untrackGPUResource(r.visTrackID)
-	untrackGPUResource(r.occTrackID)
+	untrackGPUResource(r.paramTrackID)
 	r.vbTrackID = 0
-	r.visTrackID = 0
-	r.occTrackID = 0
+	r.paramTrackID = 0
 	r.vertCount = 0
 
-	var err error
+	err := r.flushRetired()
 	for k, p := range r.pipelines {
 		if p != nil {
 			err = errors.Join(err, p.Close())
 		}
 		delete(r.pipelines, k)
 	}
-	for _, c := range []interface{ Close() error }{r.vbuf, r.visGroup, r.occGroup, r.visBuf, r.occBuf, r.paramLayout} {
+	for _, c := range []interface{ Close() error }{r.vbuf, r.paramGroup, r.paramBuf, r.paramLayout} {
 		if c != nil {
 			err = errors.Join(err, c.Close())
 		}
 	}
 	r.vbuf = nil
-	r.visGroup = nil
-	r.occGroup = nil
-	r.visBuf = nil
-	r.occBuf = nil
+	r.paramGroup = nil
+	r.paramBuf = nil
 	r.paramLayout = nil
 	return err
 }
