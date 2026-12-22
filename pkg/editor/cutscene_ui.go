@@ -782,6 +782,41 @@ func cutsceneTimelineDrawer(cx *core.Scope, p theme.Palette, ed *Editor, rev *co
 						},
 						Style: core.Style{FontSize: 11.5, Color: p.TextFaint},
 					},
+					core.Show{
+						When: func() bool {
+							_ = rev.Get()
+							return ed.CutsceneHasCurveTracks() && !ed.CutsceneReviewOpen()
+						},
+						Then: func(cx *core.Scope) core.Node {
+							p := ed.Palette(cx)
+							return core.View{
+								TestID: "cutscene-view-toggle",
+								Style: core.Style{
+									Direction:    core.Row,
+									Gap:          2,
+									Padding:      core.All(2),
+									CornerRadius: 8,
+									Background:   p.Raised,
+									BorderWidth:  1,
+									BorderColor:  p.LineRaised,
+								},
+								Children: []core.Node{
+									cutsceneSegButton(p, "cutscene-view-timeline", ed.T("cutscene.viewTimeline"), func() bool {
+										_ = rev.Get()
+										return ed.CutsceneViewMode() == AnimationViewDopeSheet
+									}, func() {
+										ed.SetCutsceneViewMode(AnimationViewDopeSheet)
+									}),
+									cutsceneSegButton(p, "cutscene-view-fcurve", ed.T("cutscene.viewFCurve"), func() bool {
+										_ = rev.Get()
+										return ed.CutsceneViewMode() == AnimationViewFCurve
+									}, func() {
+										ed.SetCutsceneViewMode(AnimationViewFCurve)
+									}),
+								},
+							}
+						},
+					},
 				},
 			},
 			core.Show{
@@ -1245,9 +1280,20 @@ func cutsceneTimelineDrawer(cx *core.Scope, p theme.Palette, ed *Editor, rev *co
 		},
 		Children: []core.Node{
 			transport,
-			ui.ScrollView{
-				Style:    core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
-				Children: []core.Node{body},
+			core.Show{
+				When: func() bool {
+					_ = rev.Get()
+					return ed.CutsceneViewMode() == AnimationViewFCurve
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return fcurveGraphView(cx, ed, rev, true)
+				},
+				Else: func(*core.Scope) core.Node {
+					return ui.ScrollView{
+						Style:    core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
+						Children: []core.Node{body},
+					}
+				},
 			},
 		},
 	}
@@ -1768,6 +1814,13 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 												}
 											}),
 									)
+									if cl.Animation != "" {
+										nodes = append(nodes, cutsceneActionButton(p, "cutscene-edit-fcurves", func() string {
+											return ed.T("cutscene.editFCurves")
+										}, false, canEdit, func() {
+											ed.report(ed.OpenCutsceneClipFCurve(tIdx, cIdx))
+										}))
+									}
 									if cl.EaseIn > 0 || cl.EaseOut > 0 {
 										nodes = append(nodes, infoLine(ed.T("cutscene.blendRamps",
 											l10n.Param("easeIn", formatCutsceneSecCompact(time.Duration(cl.EaseIn))),

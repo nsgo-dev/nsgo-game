@@ -341,6 +341,23 @@ strings:
   anim.eventNamePlaceholder: Event name
   anim.eventTip: Event {name} @ {time}s
   anim.eventsSection: EVENTS
+  anim.fcurveAutoTangents: Auto Tangents
+  anim.fcurveAutoTangentsTooltip: Recompute smooth cubic Bezier tangents for selected keys
+  anim.fcurveCanvasLabel: F-Curve Graph
+  anim.fcurveFitAll: Fit All
+  anim.fcurveFitAllTooltip: Fit all visible curves into the graph view
+  anim.fcurveFitSelected: Fit Selected
+  anim.fcurveFitSelectedTooltip: Fit selected keyframes into the graph view
+  anim.fcurveHandleModeLabel: Handle Mode {mode}
+  anim.fcurveHandleModeTooltip: Set Bezier tangent handle mode to {mode}
+  anim.fcurveHandles: Bezier Handles
+  anim.fcurveModeAligned: Aligned
+  anim.fcurveModeAuto: Auto
+  anim.fcurveModeBroken: Broken
+  anim.fcurveModeFlat: Flat
+  anim.fcurveModeFree: Free
+  anim.fcurveNoNumericTracks: No numeric tracks
+  anim.fcurveToggleTrack: Toggle visibility for {name}
   anim.flipbookSection: FLIPBOOK
   anim.frameLongerLabel: Longer by 10 ms
   anim.frameLongerTooltip: Extend frame duration by 10 ms
@@ -426,6 +443,11 @@ strings:
   anim.timeSection: TIME
   anim.title: Animation
   anim.valueSection: VALUE
+  anim.viewDopeSheet: Dope Sheet
+  anim.viewDopeSheetTooltip: Show horizontal keyframe lanes
+  anim.viewFCurve: F-Curve
+  anim.viewFCurveTooltip: Show 2D Time vs Value curve graph with Bezier handles
+  anim.viewMode: Animation View Mode
   app.defaultName: NSGo Scene Editor
   askInPlace.announceRestoredDraft: Draft restored. {target}
   askInPlace.announceScene: Asking about open scene {scene}
@@ -1964,6 +1986,7 @@ strings:
   cutscene.easeMoreLabel: More easings
   cutscene.easeOut: Out
   cutscene.easing: Easing
+  cutscene.editFCurves: Edit F-Curves
   cutscene.emptyInspector: Select a clip on the timeline to inspect its timing and easing.
   cutscene.ext.animation: Animation
   cutscene.ext.cutscene: Cutscene
@@ -2035,6 +2058,8 @@ strings:
   cutscene.videoInfoTitle: Video cutscene · {source}
   cutscene.videoKind: video
   cutscene.videoMeta: video · {duration}
+  cutscene.viewFCurve: F-Curve
+  cutscene.viewTimeline: Timeline
   datatable.addFirstRow: Add first row
   datatable.addRefLabel: Add {col} reference
   datatable.addRefPlaceholder: Add…
