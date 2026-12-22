@@ -178,7 +178,7 @@ func ScanFilter(dir string, opts Options, keep func(relPath string) bool) ([]Ent
 
 // Generate scans dir and returns a gofmt-formatted Go source file declaring typed references for every asset in dir.
 //
-// When dir holds an asset groups manifest at its root (assets.GroupsFileName), Generate checks it with assets.ParseGroups and GroupsFile.Expand against the scanned assets, failing on an invalid manifest or a glob that matches no asset, and embeds it unchanged as the GroupsYAML constant for assets.Manager.LoadGroupsFileURIs.
+// When dir holds an asset groups manifest at its root (assets.GroupsFileName), Generate checks it with assets.ParseGroups and GroupsFile.Expand against the scanned assets' asset: URIs, as LoadGroupsFileURIs(f, All) sees them, failing on an invalid manifest or a glob that matches no asset, and embeds it unchanged as the GroupsYAML constant for assets.Manager.LoadGroupsFileURIs.
 func Generate(dir string, opts Options) ([]byte, error) {
 	return GenerateFilter(dir, opts, nil)
 }
@@ -200,7 +200,7 @@ func GenerateFilter(dir string, opts Options, keep func(relPath string) bool) ([
 	return formatEntries(entries, groups, cfg)
 }
 
-// readGroups returns the asset groups manifest at the root of dir, or nil when there is none, after checking that it is valid and that each of its globs matches one of entries.
+// readGroups returns the asset groups manifest at the root of dir, or nil when there is none, after checking that it is valid and that each of its globs matches the address of one of entries.
 func readGroups(dir string, entries []Entry) ([]byte, error) {
 	name := filepath.Join(dir, assets.GroupsFileName)
 	data, err := os.ReadFile(name)
@@ -214,9 +214,14 @@ func readGroups(dir string, entries []Entry) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("manifest: %w", loaderr.WithFile(err, name))
 	}
+	// The game registers the manifest with LoadGroupsFileURIs(f, All), which addresses each asset by its URI without the asset: scheme, so the globs are checked against those addresses; they differ from the scanned paths under a custom prefix.
 	paths := make([]string, len(entries))
 	for i, e := range entries {
-		paths[i] = e.Path
+		p, ok := strings.CutPrefix(e.URI, "asset:")
+		if !ok {
+			return nil, fmt.Errorf("manifest: %s: asset %q has URI %q, but a groups manifest selects assets by their asset: URIs; use a prefix starting with asset:", name, e.Path, e.URI)
+		}
+		paths[i] = p
 	}
 	if _, err := f.Expand(paths); err != nil {
 		return nil, fmt.Errorf("manifest: %w", loaderr.Locate(err, name, data, ""))

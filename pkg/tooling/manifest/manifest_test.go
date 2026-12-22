@@ -710,3 +710,23 @@ func TestGenerateRefusesAGroupsGlobThatMatchesNoAsset(t *testing.T) {
 		t.Fatalf("invalid manifest err = %v", err)
 	}
 }
+
+func TestGenerateChecksTheGroupsManifestAgainstTheAddressesAllLists(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "ui", "button.png"), "png")
+	opts := manifest.DefaultOptions()
+	opts.Prefix = "asset:gfx/"
+	// LoadGroupsFileURIs(f, All) sees asset:gfx/ui/button.png, so a glob written against the scanned folder would match nothing at run time.
+	writeTestFile(t, filepath.Join(dir, "groups.yaml"), "version: 1\ngroups:\n  - name: ui\n    include: [ui/*.png]\n")
+	if _, err := manifest.Generate(dir, opts); err == nil || !strings.Contains(err.Error(), `include glob "ui/*.png" matches no built asset`) {
+		t.Fatalf("err = %v, want the glob checked against asset:gfx/ addresses", err)
+	}
+	writeTestFile(t, filepath.Join(dir, "groups.yaml"), "version: 1\ngroups:\n  - name: ui\n    include: [gfx/ui/*.png]\n")
+	if _, err := manifest.Generate(dir, opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.Prefix = "https://cdn.example/"
+	if _, err := manifest.Generate(dir, opts); err == nil || !strings.Contains(err.Error(), `"https://cdn.example/ui/button.png"`) {
+		t.Fatalf("err = %v, want a refused non-asset: URI", err)
+	}
+}
