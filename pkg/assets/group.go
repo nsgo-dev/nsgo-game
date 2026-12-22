@@ -1408,11 +1408,11 @@ func (g *Group) startBytes(gen uint64, loadCtx context.Context, readFn func(cont
 	}()
 }
 
-// startSharedBytes takes a reference to spec's bytes in the Manager's cache, which reads them unless another holder already has. The group keeps the handle until it releases the asset; a handle left by an earlier load that failed elsewhere is replaced only after the new one holds the entry, so the bytes are not read again.
+// startSharedBytes takes a reference to spec's bytes in the Manager's cache, which reads them with the per-item retry policy unless another holder already has. The group keeps the handle until it releases the asset; a handle left by an earlier load that failed elsewhere is replaced only after the new one holds the entry, so the bytes are not read again.
 func (g *Group) startSharedBytes(gen uint64, spec assetSpec) {
 	name := spec.name
 	var h *Handle[[]byte]
-	h = g.m.AcquireBytes(spec.uri, func(data []byte, err error) {
+	h = g.m.acquireBytes(spec.uri, func(data []byte, err error) {
 		if !g.isActive(gen) || g.handles[name] != h {
 			return
 		}
@@ -1424,6 +1424,20 @@ func (g *Group) startSharedBytes(gen uint64, spec assetSpec) {
 		g.bytes[name] = data
 		g.m.trackBytesMemory(g, spec)
 		g.completeItem(gen, name)
+	}, func(ctx context.Context, finish func(any, error)) {
+		// The read follows the Manager's per-item retry policy, as startBytes does, so a transient network error does not fail a manifest group where a group built in code would retry.
+		uri := g.m.resolveURI(spec.uri)
+		readFn := g.m.readAssetFunc()
+		go func() {
+			data, err := g.readWithRetry(ctx, uri, readFn)
+			g.m.postWithCleanup(nil, func() {
+				if err != nil {
+					finish(nil, fmt.Errorf("assets: read %q: %w", uri, err))
+					return
+				}
+				finish(data, nil)
+			})
+		}()
 	})
 	old := g.handles[name]
 	if g.handles == nil {

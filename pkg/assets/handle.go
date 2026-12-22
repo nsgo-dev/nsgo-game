@@ -165,8 +165,7 @@ func (m *Manager) AcquireBytes(uri string, done func([]byte, error)) *Handle[[]b
 	if m.isDisposed() {
 		return &Handle[[]byte]{}
 	}
-	key := cacheKey{kind: kindBytes, id: m.resolveURI(uri)}
-	return acquire(m, key, true, nil, done, func(ctx context.Context, finish func(any, error)) {
+	return m.acquireBytes(uri, done, func(ctx context.Context, finish func(any, error)) {
 		m.loadBytes(ctx, uri, func(b []byte, err error) {
 			if err != nil {
 				finish(nil, err)
@@ -175,6 +174,11 @@ func (m *Manager) AcquireBytes(uri string, done func([]byte, error)) *Handle[[]b
 			finish(b, nil)
 		})
 	})
+}
+
+// acquireBytes takes a reference to the bytes uri reads to under the key every holder of them shares, AcquireBytes callers and manifest groups alike, starting the read through start when no holder has.
+func (m *Manager) acquireBytes(uri string, done func([]byte, error), start func(ctx context.Context, finish func(any, error))) *Handle[[]byte] {
+	return acquire(m, cacheKey{kind: kindBytes, id: m.resolveURI(uri)}, true, nil, done, start)
 }
 
 // AcquireCustom returns a handle to the value load parses uri into, loading it as Manager.LoadCustom does unless m already holds it. Custom assets are shared by their resolved URI and T: every Acquire of the same file into the same type gets the value the first one parsed, whichever load it passed. release, when non-nil, runs on the value once the last handle is released, the Manager's scope is disposed, or a load finishes after every handle was released. done, when non-nil, runs on the engine goroutine after AcquireCustom returns, once the value is ready or failed, unless the handle is released first.
