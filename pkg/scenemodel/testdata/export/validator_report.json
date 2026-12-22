@@ -8,8 +8,8 @@
       "numWarnings": 0
     },
     "composite.glb": {
-      "sha256": "e10d0af8e1bcd17b2eb15aaaa594a43008a6d7980cbf1c547fbc126502e7426e",
-      "byteLength": 43216,
+      "sha256": "f397bb8c78975023cc37611ad5007cd7a979b77873f7b7f2d17ec4cd1c96ed35",
+      "byteLength": 46384,
       "numErrors": 0,
       "numWarnings": 0
     },
@@ -32,8 +32,8 @@
       "numWarnings": 0
     },
     "meshopt.glb": {
-      "sha256": "6e335063c252bc4d4a921685d3b59528d0b5d3bbc1d5fecfa816b21df12711d0",
-      "byteLength": 24628,
+      "sha256": "85528b95258b5e627be47d44d9882fe577bad3215152ef1a33ac5a4a5b892281",
+      "byteLength": 28108,
       "numErrors": 0,
       "numWarnings": 0
     },

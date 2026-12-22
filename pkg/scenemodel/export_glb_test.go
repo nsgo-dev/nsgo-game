@@ -216,8 +216,7 @@ layers:
 	}
 }
 
-// buildCompositeExportScene constructs a scene combining primitives, a CSG
-// object, a glTF model (crate.glb), and a GridMap, plus PNG and JPEG textures.
+// buildCompositeExportScene constructs a scene combining primitives, a CSG object, a glTF model (crate.glb), and a GridMap of a two-part tile, one cell mirrored, plus PNG and JPEG textures. The grid map's library is the crate with an unrotated lid, so every tile part's transform is exact and the golden bytes are the same on amd64 and arm64.
 func buildCompositeExportScene(t *testing.T) (*sceneformat.SceneDoc, *scenemodel.Assets, *scenemodel.Built) {
 	t.Helper()
 	scenemodel.ClearCSGCache()
@@ -225,7 +224,7 @@ func buildCompositeExportScene(t *testing.T) (*sceneformat.SceneDoc, *scenemodel
 	gridYAML := `version: 1
 name: Tiles
 cellSize: [2, 2, 2]
-meshLibrary: models/crate.glb
+meshLibrary: models/kit.glb
 boxes:
   - min: [0, 0, 0]
     max: [1, 0, 0]
@@ -237,6 +236,7 @@ cells:
 `
 	fsys := fstest.MapFS{
 		"models/crate.glb":                 {Data: crateGLB(t)},
+		"models/kit.glb":                   {Data: crateGLBWithLidRotation(t, nil)},
 		"levels/tiles.gridmap.yaml":        {Data: []byte(gridYAML)},
 		"textures/checker.png":             {Data: checkerPNG(t)},
 		"textures/stripe.jpg":              {Data: jpegTex},
