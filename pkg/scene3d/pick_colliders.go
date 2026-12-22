@@ -2,6 +2,7 @@ package scene3d
 
 import (
 	"math"
+	"reflect"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -12,9 +13,10 @@ import (
 // suitable for [LineCollider] and [PointCloudCollider].
 //
 // For a perspective camera, worldThreshold is 0 and angularThreshold is
-// 2*tan(FOVY/2)*pixelRadius/viewH (world units per unit ray distance). For an
-// orthographic camera, worldThreshold is OrthoHeight*pixelRadius/viewH and
-// angularThreshold is 0. Returns (0, 0) for nil or invalid inputs.
+// 2*tan(FOVY/2)*pixelRadius/viewH (or (TanTop-TanBottom)*pixelRadius/viewH for
+// asymmetric frustums). For an orthographic camera, worldThreshold is
+// OrthoHeight*pixelRadius/viewH and angularThreshold is 0. Returns (0, 0) for
+// nil or invalid inputs (including FOVY >= pi).
 func PixelPickThreshold(cam *Camera, pixelRadius, viewH float32) (worldThreshold, angularThreshold float32) {
 	if cam == nil || !(pixelRadius > 0) || !(viewH > 0) || !finite32Pick(pixelRadius) || !finite32Pick(viewH) {
 		return 0, 0
@@ -23,7 +25,20 @@ func PixelPickThreshold(cam *Camera, pixelRadius, viewH float32) (worldThreshold
 	if eff.Kind == ProjectionOrthographic {
 		return eff.OrthoHeight * (pixelRadius / viewH), 0
 	}
+	if eff.Asymmetric && eff.validAsymmetricTangents() {
+		span := eff.TanTop - eff.TanBottom
+		if !finite32Pick(span) || !(span > 0) {
+			return 0, 0
+		}
+		return 0, span * (pixelRadius / viewH)
+	}
+	if !(eff.FOVY > 0) || eff.FOVY >= math.Pi {
+		return 0, 0
+	}
 	tanHalfY := float32(math.Tan(float64(eff.FOVY) * 0.5))
+	if !finite32Pick(tanHalfY) || !(tanHalfY > 0) {
+		return 0, 0
+	}
 	return 0, 2 * tanHalfY * (pixelRadius / viewH)
 }
 
@@ -136,6 +151,17 @@ func slicePtrBool(s []bool) *bool {
 	return &s[0]
 }
 
+func sameCollider(a, b Collider) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
 func (c *InstancedCollider) snapshot() (base Collider, transforms []math3d.Mat4, vis []bool, bounds math3d.AABB, bvh *staticBVH) {
 	c.mu.RLock()
 	base = c.Base
@@ -151,7 +177,7 @@ func (c *InstancedCollider) snapshot() (base Collider, transforms []math3d.Mat4,
 		return nil, nil, nil, math3d.AABBEmpty(), nil
 	}
 	tPtr, vPtr := slicePtrMat4(transforms), slicePtrBool(vis)
-	if c.boundsOK && c.bvhGen == c.dirty && c.bvhBase == base && c.bvhBaseBox == baseBox &&
+	if c.boundsOK && c.bvhGen == c.dirty && sameCollider(c.bvhBase, base) && c.bvhBaseBox == baseBox &&
 		c.bvhTransLen == len(transforms) && c.bvhTransPtr == tPtr &&
 		c.bvhVisLen == len(vis) && c.bvhVisPtr == vPtr {
 		bounds = c.bounds
@@ -180,12 +206,13 @@ func (c *InstancedCollider) snapshot() (base Collider, transforms []math3d.Mat4,
 		return nil, nil, nil, math3d.AABBEmpty(), nil
 	}
 	tPtr, vPtr = slicePtrMat4(transforms), slicePtrBool(vis)
-	if c.boundsOK && c.bvhGen == c.dirty && c.bvhBase == base && c.bvhBaseBox == baseBox &&
+	if c.boundsOK && c.bvhGen == c.dirty && sameCollider(c.bvhBase, base) && c.bvhBaseBox == baseBox &&
 		c.bvhTransLen == len(transforms) && c.bvhTransPtr == tPtr &&
 		c.bvhVisLen == len(vis) && c.bvhVisPtr == vPtr {
 		return base, transforms, vis, c.bounds, c.bvh
 	}
 
+	worldCol, isWorldCol := base.(WorldBoundsCollider)
 	totalBox := math3d.AABBEmpty()
 	var prims []staticBVHPrim
 	if len(transforms) >= pickBVHBuildMin {
@@ -195,7 +222,12 @@ func (c *InstancedCollider) snapshot() (base Collider, transforms []math3d.Mat4,
 		if !c.instanceVisible(vis, i) || !isValidInstanceMat4(m) {
 			continue
 		}
-		ib := baseBox.Transform(m)
+		var ib math3d.AABB
+		if isWorldCol {
+			ib = worldCol.WorldBounds(m)
+		} else {
+			ib = baseBox.Transform(m)
+		}
 		if ib.Empty() || !ib.IsFinite() {
 			continue
 		}
@@ -233,6 +265,38 @@ func (c *InstancedCollider) LocalBounds() math3d.AABB {
 	}
 	_, _, _, bounds, _ := c.snapshot()
 	return bounds
+}
+
+// WorldBounds implements [WorldBoundsCollider] for InstancedCollider. When Base
+// implements [WorldBoundsCollider], each instance's world bounds are evaluated
+// directly with worldMat * Transforms[i] so world-space thresholds and scaled
+// radii never shrink under node scaling.
+func (c *InstancedCollider) WorldBounds(worldMat math3d.Mat4) math3d.AABB {
+	if c == nil || !mat4Finite(worldMat) {
+		return math3d.AABBEmpty()
+	}
+	base, transforms, vis, bounds, _ := c.snapshot()
+	if base == nil || bounds.Empty() {
+		return math3d.AABBEmpty()
+	}
+	wc, ok := base.(WorldBoundsCollider)
+	if !ok {
+		return bounds.Transform(worldMat)
+	}
+	out := math3d.AABBEmpty()
+	for i, m := range transforms {
+		if !c.instanceVisible(vis, i) || !isValidInstanceMat4(m) {
+			continue
+		}
+		instWorld := worldMat.Mul(m)
+		if !isValidInstanceMat4(instWorld) {
+			continue
+		}
+		if ib := wc.WorldBounds(instWorld); !ib.Empty() && ib.IsFinite() {
+			out = out.Union(ib)
+		}
+	}
+	return out
 }
 
 // IntersectRay implements [Collider] for InstancedCollider.
@@ -311,7 +375,24 @@ func (c *InstancedCollider) IntersectRayDetail(worldRay math3d.Ray, worldMat mat
 		return curBestT
 	}
 
-	if bvh != nil {
+	if worldCol, isWorldCol := base.(WorldBoundsCollider); isWorldCol {
+		// World-space threshold / radius colliders depend on the composed worldMat*m;
+		// test each visible instance's exact world AABB directly to avoid false misses.
+		for i, m := range transforms {
+			if !c.instanceVisible(vis, i) || !isValidInstanceMat4(m) {
+				continue
+			}
+			instWorld := worldMat.Mul(m)
+			if !isValidInstanceMat4(instWorld) {
+				continue
+			}
+			wb := worldCol.WorldBounds(instWorld)
+			if _, okHit := rayAABBSlab(worldRay.Origin, worldRay.Dir, wb.Min, wb.Max, bestT); !okHit {
+				continue
+			}
+			bestT = testInstance(i, bestT)
+		}
+	} else if bvh != nil {
 		bvh.traverseRay(localRay.Origin, localRay.Dir, bestT, func(indices []int32, curBestT float32) float32 {
 			for _, idx := range indices {
 				curBestT = testInstance(int(idx), curBestT)
@@ -365,18 +446,19 @@ type LineCollider struct {
 	AngularThreshold float32 // Optional ray-distance-proportional tolerance (see [PixelAngularThreshold])
 	BoundsPadding    float32 // Optional extra local-bounds padding for scene broad-phase when using AngularThreshold
 
-	mu       sync.RWMutex
-	bounds   math3d.AABB
-	boundsOK bool
-	bvh      *staticBVH
-	bvhPtr   *math3d.Vec3
-	bvhLen   int
-	bvhTopo  LineTopology
-	bvhTh    float32
-	bvhAng   float32
-	bvhPad   float32
-	bvhGen   uint64
-	dirty    uint64
+	mu        sync.RWMutex
+	rawBounds math3d.AABB
+	bounds    math3d.AABB
+	boundsOK  bool
+	bvh       *staticBVH
+	bvhPtr    *math3d.Vec3
+	bvhLen    int
+	bvhTopo   LineTopology
+	bvhTh     float32
+	bvhAng    float32
+	bvhPad    float32
+	bvhGen    uint64
+	dirty     uint64
 }
 
 // NewLineCollider creates a [LineCollider] with the given points, topology, and
@@ -463,22 +545,23 @@ func slicePtrFloat32(s []float32) *float32 {
 	return &s[0]
 }
 
-func (c *LineCollider) snapshot() (pts []math3d.Vec3, topo LineTopology, worldTh, angTh float32, bounds math3d.AABB, bvh *staticBVH) {
+func (c *LineCollider) snapshot() (pts []math3d.Vec3, topo LineTopology, worldTh, angTh, pad float32, rawBounds, bounds math3d.AABB, bvh *staticBVH) {
 	c.mu.RLock()
 	pts = c.Points
 	topo = c.Topology
 	worldTh, angTh = c.effectiveThresholds()
-	pad := c.BoundsPadding
+	pad = c.BoundsPadding
 	if !finite32Pick(pad) || pad < 0 {
 		pad = 0
 	}
 	pPtr := slicePtrVec3(pts)
 	if c.boundsOK && c.bvhGen == c.dirty && c.bvhLen == len(pts) && c.bvhPtr == pPtr &&
 		c.bvhTopo == topo && c.bvhTh == worldTh && c.bvhAng == angTh && c.bvhPad == pad {
+		rawBounds = c.rawBounds
 		bounds = c.bounds
 		bvh = c.bvh
 		c.mu.RUnlock()
-		return pts, topo, worldTh, angTh, bounds, bvh
+		return pts, topo, worldTh, angTh, pad, rawBounds, bounds, bvh
 	}
 	c.mu.RUnlock()
 
@@ -494,11 +577,12 @@ func (c *LineCollider) snapshot() (pts []math3d.Vec3, topo LineTopology, worldTh
 	pPtr = slicePtrVec3(pts)
 	if c.boundsOK && c.bvhGen == c.dirty && c.bvhLen == len(pts) && c.bvhPtr == pPtr &&
 		c.bvhTopo == topo && c.bvhTh == worldTh && c.bvhAng == angTh && c.bvhPad == pad {
-		return pts, topo, worldTh, angTh, c.bounds, c.bvh
+		return pts, topo, worldTh, angTh, pad, c.rawBounds, c.bounds, c.bvh
 	}
 
 	segCount := lineSegmentCount(len(pts), topo)
 	if segCount == 0 {
+		c.rawBounds = math3d.AABBEmpty()
 		c.bounds = math3d.AABBEmpty()
 		c.boundsOK = true
 		c.bvh = nil
@@ -509,10 +593,10 @@ func (c *LineCollider) snapshot() (pts []math3d.Vec3, topo LineTopology, worldTh
 		c.bvhAng = angTh
 		c.bvhPad = pad
 		c.bvhGen = c.dirty
-		return pts, topo, worldTh, angTh, c.bounds, nil
+		return pts, topo, worldTh, angTh, pad, c.rawBounds, c.bounds, nil
 	}
 
-	tight := math3d.AABBEmpty()
+	raw := math3d.AABBEmpty()
 	var prims []staticBVHPrim
 	if segCount >= pickBVHBuildMin {
 		prims = make([]staticBVHPrim, 0, segCount)
@@ -524,7 +608,7 @@ func (c *LineCollider) snapshot() (pts []math3d.Vec3, topo LineTopology, worldTh
 		}
 		minV := p0.Min(p1)
 		maxV := p0.Max(p1)
-		tight = tight.ExpandPoint(minV).ExpandPoint(maxV)
+		raw = raw.ExpandPoint(minV).ExpandPoint(maxV)
 		if prims != nil {
 			prims = append(prims, staticBVHPrim{
 				index:    int32(si),
@@ -534,24 +618,9 @@ func (c *LineCollider) snapshot() (pts []math3d.Vec3, topo LineTopology, worldTh
 			})
 		}
 	}
-	if !tight.Empty() {
-		expand := worldTh
-		if pad > expand {
-			expand = pad
-		}
-		if angTh > 0 {
-			diag := tight.Size().Len()
-			angPad := worldTh + angTh*max(float32(10), diag)
-			if angPad > expand {
-				expand = angPad
-			}
-		}
-		if expand > 0 {
-			ext := math3d.Vec3{X: expand, Y: expand, Z: expand}
-			tight = math3d.AABB{Min: tight.Min.Sub(ext), Max: tight.Max.Add(ext)}
-		}
-	}
+	tight := expandPickBounds(raw, worldTh, angTh, pad)
 
+	c.rawBounds = raw
 	c.bounds = tight
 	c.boundsOK = true
 	if len(prims) > 0 {
@@ -566,17 +635,53 @@ func (c *LineCollider) snapshot() (pts []math3d.Vec3, topo LineTopology, worldTh
 	c.bvhAng = angTh
 	c.bvhPad = pad
 	c.bvhGen = c.dirty
-	return pts, topo, worldTh, angTh, c.bounds, c.bvh
+	return pts, topo, worldTh, angTh, pad, c.rawBounds, c.bounds, c.bvh
+}
+
+func expandPickBounds(box math3d.AABB, worldTh, angTh, pad float32) math3d.AABB {
+	if box.Empty() {
+		return box
+	}
+	expand := worldTh
+	if pad > expand {
+		expand = pad
+	}
+	if angTh > 0 {
+		diag := box.Size().Len()
+		angPad := worldTh + angTh*max(float32(10), diag)
+		if angPad > expand {
+			expand = angPad
+		}
+	}
+	if expand > 0 {
+		ext := math3d.Vec3{X: expand, Y: expand, Z: expand}
+		return math3d.AABB{Min: box.Min.Sub(ext), Max: box.Max.Add(ext)}
+	}
+	return box
 }
 
 // LocalBounds returns the local-space AABB enclosing all finite segments
-// expanded by the picking tolerance so scene broad-phase raycasts reach them.
+// expanded by the picking tolerance.
 func (c *LineCollider) LocalBounds() math3d.AABB {
 	if c == nil {
 		return math3d.AABBEmpty()
 	}
-	_, _, _, _, bounds, _ := c.snapshot()
+	_, _, _, _, _, _, bounds, _ := c.snapshot()
 	return bounds
+}
+
+// WorldBounds implements [WorldBoundsCollider] by transforming the tight local
+// segment AABB by worldMat and then expanding in world space by Threshold (and
+// angular/padding margin), so world-space thresholds never shrink under Scale < 1.
+func (c *LineCollider) WorldBounds(worldMat math3d.Mat4) math3d.AABB {
+	if c == nil || !mat4Finite(worldMat) {
+		return math3d.AABBEmpty()
+	}
+	_, _, worldTh, angTh, pad, rawBounds, _, _ := c.snapshot()
+	if rawBounds.Empty() {
+		return math3d.AABBEmpty()
+	}
+	return expandPickBounds(rawBounds.Transform(worldMat), worldTh, angTh, pad)
 }
 
 // IntersectRay implements [Collider] for LineCollider.
@@ -600,9 +705,9 @@ func (c *LineCollider) IntersectRayDetail(worldRay math3d.Ray, worldMat math3d.M
 	}
 	rayDirLen := float32(math.Sqrt(float64(rayDirLenSq)))
 
-	pts, topo, worldTh, angTh, bounds, bvh := c.snapshot()
+	pts, topo, worldTh, angTh, _, rawBounds, _, bvh := c.snapshot()
 	segCount := lineSegmentCount(len(pts), topo)
-	if segCount == 0 || bounds.Empty() {
+	if segCount == 0 || rawBounds.Empty() {
 		return ColliderHit{}, false
 	}
 
@@ -671,7 +776,8 @@ func (c *LineCollider) IntersectRayDetail(worldRay math3d.Ray, worldMat math3d.M
 				invNorm := mat4Upper3Frobenius(invWorld)
 				r0 := invNorm * worldTh
 				k := invNorm * angTh * rayDirLen
-				bvh.traverseRayExpanded(localRay.Origin, localRay.Dir, r0, k, bestT, func(indices []int32, curBestT float32) float32 {
+				proj := makeWorldRayProj(worldMat, worldRay, rayDirLenSq)
+				bvh.traverseRayExpanded(localRay.Origin, localRay.Dir, r0, k, proj, bestT, 1e-5, func(indices []int32, curBestT float32) float32 {
 					for _, si := range indices {
 						curBestT = testSeg(int(si), curBestT)
 					}
@@ -716,6 +822,7 @@ type PointCloudCollider struct {
 	BoundsPadding    float32   // Optional extra local-bounds padding for scene broad-phase when using AngularThreshold
 
 	mu         sync.RWMutex
+	rawBounds  math3d.AABB
 	bounds     math3d.AABB
 	boundsOK   bool
 	bvh        *staticBVH
@@ -766,12 +873,12 @@ func (c *PointCloudCollider) effectiveThresholds(radii []float32) (worldTh, angT
 	return worldTh, angTh
 }
 
-func (c *PointCloudCollider) snapshot() (pts []math3d.Vec3, radii []float32, maxRad, worldTh, angTh float32, bounds math3d.AABB, bvh *staticBVH) {
+func (c *PointCloudCollider) snapshot() (pts []math3d.Vec3, radii []float32, maxRad, worldTh, angTh, pad float32, rawBounds, bounds math3d.AABB, bvh *staticBVH) {
 	c.mu.RLock()
 	pts = c.Points
 	radii = c.Radii
 	worldTh, angTh = c.effectiveThresholds(radii)
-	pad := c.BoundsPadding
+	pad = c.BoundsPadding
 	if !finite32Pick(pad) || pad < 0 {
 		pad = 0
 	}
@@ -780,10 +887,11 @@ func (c *PointCloudCollider) snapshot() (pts []math3d.Vec3, radii []float32, max
 		c.bvhRadLen == len(radii) && c.bvhRadPtr == rPtr &&
 		c.bvhTh == worldTh && c.bvhAng == angTh && c.bvhPad == pad {
 		maxRad = c.bvhMaxRad
+		rawBounds = c.rawBounds
 		bounds = c.bounds
 		bvh = c.bvh
 		c.mu.RUnlock()
-		return pts, radii, maxRad, worldTh, angTh, bounds, bvh
+		return pts, radii, maxRad, worldTh, angTh, pad, rawBounds, bounds, bvh
 	}
 	c.mu.RUnlock()
 
@@ -800,10 +908,11 @@ func (c *PointCloudCollider) snapshot() (pts []math3d.Vec3, radii []float32, max
 	if c.boundsOK && c.bvhGen == c.dirty && c.bvhLen == len(pts) && c.bvhPtr == pPtr &&
 		c.bvhRadLen == len(radii) && c.bvhRadPtr == rPtr &&
 		c.bvhTh == worldTh && c.bvhAng == angTh && c.bvhPad == pad {
-		return pts, radii, c.bvhMaxRad, worldTh, angTh, c.bounds, c.bvh
+		return pts, radii, c.bvhMaxRad, worldTh, angTh, pad, c.rawBounds, c.bounds, c.bvh
 	}
 
 	if len(pts) == 0 {
+		c.rawBounds = math3d.AABBEmpty()
 		c.bounds = math3d.AABBEmpty()
 		c.boundsOK = true
 		c.bvh = nil
@@ -816,9 +925,10 @@ func (c *PointCloudCollider) snapshot() (pts []math3d.Vec3, radii []float32, max
 		c.bvhAng = angTh
 		c.bvhPad = pad
 		c.bvhGen = c.dirty
-		return pts, radii, 0, worldTh, angTh, c.bounds, nil
+		return pts, radii, 0, worldTh, angTh, pad, c.rawBounds, c.bounds, nil
 	}
 
+	raw := math3d.AABBEmpty()
 	tight := math3d.AABBEmpty()
 	var prims []staticBVHPrim
 	if len(pts) >= pickBVHBuildMin {
@@ -829,6 +939,7 @@ func (c *PointCloudCollider) snapshot() (pts []math3d.Vec3, radii []float32, max
 		if !p.IsFinite() {
 			continue
 		}
+		raw = raw.ExpandPoint(p)
 		var pr float32
 		if i < len(radii) && finite32Pick(radii[i]) && radii[i] > 0 {
 			pr = radii[i]
@@ -849,24 +960,9 @@ func (c *PointCloudCollider) snapshot() (pts []math3d.Vec3, radii []float32, max
 			})
 		}
 	}
-	if !tight.Empty() {
-		expand := worldTh
-		if pad > expand {
-			expand = pad
-		}
-		if angTh > 0 {
-			diag := tight.Size().Len()
-			angPad := worldTh + angTh*max(float32(10), diag)
-			if angPad > expand {
-				expand = angPad
-			}
-		}
-		if expand > 0 {
-			ext := math3d.Vec3{X: expand, Y: expand, Z: expand}
-			tight = math3d.AABB{Min: tight.Min.Sub(ext), Max: tight.Max.Add(ext)}
-		}
-	}
+	tight = expandPickBounds(tight, worldTh, angTh, pad)
 
+	c.rawBounds = raw
 	c.bounds = tight
 	c.boundsOK = true
 	if len(prims) > 0 {
@@ -883,7 +979,7 @@ func (c *PointCloudCollider) snapshot() (pts []math3d.Vec3, radii []float32, max
 	c.bvhAng = angTh
 	c.bvhPad = pad
 	c.bvhGen = c.dirty
-	return pts, radii, maxRad, worldTh, angTh, c.bounds, c.bvh
+	return pts, radii, maxRad, worldTh, angTh, pad, c.rawBounds, c.bounds, c.bvh
 }
 
 // LocalBounds returns the local-space AABB enclosing all finite points expanded
@@ -892,8 +988,24 @@ func (c *PointCloudCollider) LocalBounds() math3d.AABB {
 	if c == nil {
 		return math3d.AABBEmpty()
 	}
-	_, _, _, _, _, bounds, _ := c.snapshot()
+	_, _, _, _, _, _, _, bounds, _ := c.snapshot()
 	return bounds
+}
+
+// WorldBounds implements [WorldBoundsCollider] by transforming the tight local
+// point AABB by worldMat and expanding isotropically in world space by
+// Threshold + maxRadius*maxWorldScale (plus angular/padding margin), so broad-phase
+// bounds always match narrow-phase hits under non-uniform or sub-unit scale.
+func (c *PointCloudCollider) WorldBounds(worldMat math3d.Mat4) math3d.AABB {
+	if c == nil || !mat4Finite(worldMat) {
+		return math3d.AABBEmpty()
+	}
+	_, _, maxRad, worldTh, angTh, pad, rawBounds, _, _ := c.snapshot()
+	if rawBounds.Empty() {
+		return math3d.AABBEmpty()
+	}
+	worldR := worldTh + maxRad*mat4Upper3MaxColLen(worldMat)
+	return expandPickBounds(rawBounds.Transform(worldMat), worldR, angTh, pad)
 }
 
 // IntersectRay implements [Collider] for PointCloudCollider.
@@ -917,8 +1029,8 @@ func (c *PointCloudCollider) IntersectRayDetail(worldRay math3d.Ray, worldMat ma
 	}
 	rayDirLen := float32(math.Sqrt(float64(rayDirLenSq)))
 
-	pts, radii, maxRad, worldTh, angTh, bounds, bvh := c.snapshot()
-	if len(pts) == 0 || bounds.Empty() {
+	pts, radii, maxRad, worldTh, angTh, _, rawBounds, _, bvh := c.snapshot()
+	if len(pts) == 0 || rawBounds.Empty() {
 		return ColliderHit{}, false
 	}
 	maxWorldScale := mat4Upper3MaxColLen(worldMat)
@@ -985,7 +1097,8 @@ func (c *PointCloudCollider) IntersectRayDetail(worldRay math3d.Ray, worldMat ma
 					}
 				}
 				k := invNorm * angTh * rayDirLen
-				bvh.traverseRayExpanded(localRay.Origin, localRay.Dir, r0, k, bestT, func(indices []int32, curBestT float32) float32 {
+				proj := makeWorldRayProj(worldMat, worldRay, rayDirLenSq)
+				bvh.traverseRayExpanded(localRay.Origin, localRay.Dir, r0, k, proj, bestT, 1e-5, func(indices []int32, curBestT float32) float32 {
 					for _, idx := range indices {
 						curBestT = testPoint(int(idx), curBestT)
 					}

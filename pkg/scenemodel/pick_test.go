@@ -137,16 +137,31 @@ func TestUnskinnedMorphColliderAndBoundsSyncOnSetMorphWeights(t *testing.T) {
 		t.Fatalf("morphed LocalBounds = %+v, want centered near X=3", b)
 	}
 
-	// Return to rest pose (weight 0).
-	if err := d.SetMorphWeights([]float32{0.0}); err != nil {
+	// Return to rest pose via SetMorphTargets(0, nil) (clearing morph targets restores bounds & collider!).
+	if err := d.SetMorphWeights([]float32{1.0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetMorphTargets(0, nil); err != nil {
 		t.Fatal(err)
 	}
 	sc.UpdateTransforms()
 	if _, ok := sc.RaycastFirst(restRay, scene3d.LayerAll); !ok {
-		t.Fatal("expected rest pose to hit again after resetting morph weight to 0")
+		t.Fatal("expected rest pose to hit again after clearing morph targets via SetMorphTargets(0, nil)")
 	}
 	if hit, ok := sc.RaycastFirst(shiftedRay, scene3d.LayerAll); ok {
-		t.Fatalf("expected shifted pose to miss after resetting morph weight to 0, got %+v", hit)
+		t.Fatalf("expected shifted pose to miss after clearing morph targets, got %+v", hit)
+	}
+}
+
+func TestNewMeshColliderFromMeshSkipsOutOfRangeIndices(t *testing.T) {
+	malformed := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		UVs:       []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}},
+		Indices:   []uint32{0, 1, 2, 0, 99, 2}, // second triangle out of range
+	}
+	mc := scenemodel.NewMeshColliderFromMesh(malformed)
+	if len(mc.Triangles) != 3 || len(mc.UVs) != 3 {
+		t.Fatalf("Triangles=%d UVs=%d, want 3 valid vertices", len(mc.Triangles), len(mc.UVs))
 	}
 }
 
