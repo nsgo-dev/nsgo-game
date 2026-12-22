@@ -100,7 +100,7 @@ type Viewport struct {
 	Mode Mode
 	// IntegerScale scales by the largest whole integer >= 1 that fits the virtual canvas inside the window, falling back to fractional ModeFit when the window is smaller than 1x, centered with bars. It takes precedence over Mode, so every mode, ModeStretch and ModeExpand included, lays out as an integer-scaled ModeFit. With PixelRatio set, the scale is instead the largest that fits with a whole number of device pixels per virtual pixel (scale*PixelRatio an integer), and the fallback applies when not even one device pixel per virtual pixel fits.
 	IntegerScale bool
-	// PixelSnap aligns viewport offsets to whole points, or to whole device pixels (multiples of 1/PixelRatio points) when PixelRatio is set, and causes the Viewport's Snap and SnapPoint methods to round coordinates to whole virtual pixels. Only ModeFit, ModeFill and IntegerScale have offsets; ModeStretch and ModeExpand always place the canvas at the window's origin.
+	// PixelSnap aligns viewport offsets to whole points, or to whole device pixels (multiples of 1/PixelRatio points) when PixelRatio is set, and causes the Viewport's Snap and SnapPoint methods to round coordinates to whole virtual pixels. Only ModeFit, ModeFill and IntegerScale have offsets; ModeStretch, ModeExpand, ModeKeepWidth, and ModeKeepHeight always place the canvas at the window's origin.
 	PixelSnap bool
 	// PixelRatio is the number of device pixels per point, as core.Env.PixelRatio reports it, that IntegerScale and PixelSnap align to. Zero, a negative value, NaN or infinity leaves both working in points. Keep it equal to the ratio the window has now: it changes when the window moves to another display or the browser zooms. A canvas drawn below the screen's density with core.Canvas.ResolutionScale has PixelRatio times that scale pixels per point, and that product is the value to set. Offsets are aligned relative to the core.Canvas, so they land on device pixels only while the canvas's own origin does.
 	PixelRatio float32
@@ -339,6 +339,29 @@ func (v Viewport) Draw(d *core.Drawing, window core.Size, fn func(d *core.Drawin
 	d.Restore()
 }
 
+func maxScreenOffscreenSlot(d *core.Drawing, visited map[*core.OffscreenCanvas]bool) uint64 {
+	if d == nil {
+		return 0
+	}
+	var maxSlot uint64
+	for _, img := range d.Images {
+		off := img.Offscreen
+		if off == nil || visited[off] {
+			continue
+		}
+		visited[off] = true
+		if (off.ID & screenOffscreenTop4Mask) == screenViewportOffscreenIDBase {
+			if low := off.ID & screenOffscreenLowMask; low > maxSlot {
+				maxSlot = low
+			}
+		}
+		if sub := maxScreenOffscreenSlot(off.Drawing, visited); sub > maxSlot {
+			maxSlot = sub
+		}
+	}
+	return maxSlot
+}
+
 func (v Viewport) drawStretchViewport(d *core.Drawing, window core.Size, p Placement, fn func(d *core.Drawing, size core.Size)) {
 	offW := float64(p.VirtualSize.Width)
 	offH := float64(p.VirtualSize.Height)
@@ -359,23 +382,30 @@ func (v Viewport) drawStretchViewport(d *core.Drawing, window core.Size, p Place
 			effScale *= 0.9
 		}
 	}
-	if math.Ceil(offW*effScale) < 1 || math.Ceil(offH*effScale) < 1 {
+	scaleF32 := float32(effScale)
+	effScale64 := float64(scaleF32)
+	pixW := math.Ceil(offW * effScale64)
+	pixH := math.Ceil(offH * effScale64)
+	if pixW < 1 || pixH < 1 {
 		return
 	}
+	// Size the offscreen canvas to exact integer backing pixels so PixelSize() matches
+	// bufSize * scale on every platform, and scale the DrawImageIn destination by
+	// bufSize * (ScaleX, ScaleY) while clipping any fractional overhang cleanly to the
+	// visible rect so virtual coordinates align identically to GameToView/ViewToGame.
+	bufW := pixW / effScale64
+	bufH := pixH / effScale64
+	bufSize := core.Size{Width: core.Points(bufW), Height: core.Points(bufH)}
 
 	offDraw := core.NewDrawing(nil)
 	fn(offDraw, p.VirtualSize)
 
 	// Reuse a stable per-drawing slot ID under the 0xD prefix so repeated frames
-	// never accumulate unbounded offscreen IDs while multiple StretchViewports in
-	// one drawing still receive distinct IDs.
-	slotIdx := uint64(0)
-	for _, img := range d.Images {
-		if img.Offscreen != nil && (img.Offscreen.ID&screenOffscreenTop4Mask) == screenViewportOffscreenIDBase {
-			slotIdx++
-		}
-	}
-	slotID := screenViewportOffscreenIDBase | ((slotIdx + 1) & screenOffscreenLowMask)
+	// never accumulate unbounded offscreen IDs while sibling or nested StretchViewports
+	// in one drawing still receive distinct IDs.
+	visited := make(map[*core.OffscreenCanvas]bool)
+	maxSlot := max(maxScreenOffscreenSlot(d, visited), maxScreenOffscreenSlot(offDraw, visited))
+	slotID := screenViewportOffscreenIDBase | ((maxSlot + 1) & screenOffscreenLowMask)
 	if slotID == screenViewportOffscreenIDBase {
 		slotID |= 1
 	}
@@ -384,13 +414,13 @@ func (v Viewport) drawStretchViewport(d *core.Drawing, window core.Size, p Place
 	off := &core.OffscreenCanvas{
 		ID:      slotID,
 		Version: ver,
-		Size:    p.VirtualSize,
-		Scale:   float32(effScale),
+		Size:    bufSize,
+		Scale:   scaleF32,
 		Drawing: offDraw,
 	}
 	src := core.ImageSource{
 		Offscreen: off,
-		Size:      p.VirtualSize,
+		Size:      bufSize,
 		Version:   ver,
 	}
 
@@ -400,15 +430,17 @@ func (v Viewport) drawStretchViewport(d *core.Drawing, window core.Size, p Place
 			Rect(float32(clip.Origin.X), float32(clip.Origin.Y), float32(clip.Size.Width), float32(clip.Size.Height)).
 			Clip().
 			BeginPath()
+	} else if float64(bufSize.Width) > offW || float64(bufSize.Height) > offH {
+		d.BeginPath().
+			Rect(float32(p.Rect.Origin.X), float32(p.Rect.Origin.Y), float32(p.Rect.Size.Width), float32(p.Rect.Size.Height)).
+			Clip().
+			BeginPath()
 	}
 	d.SetImageSmoothing(v.ViewportSmoothing)
 	rx, ry := float32(p.Rect.Origin.X), float32(p.Rect.Origin.Y)
-	rw, rh := float32(p.Rect.Size.Width), float32(p.Rect.Size.Height)
-	if offW == math.Ceil(offW) && offH == math.Ceil(offH) {
-		d.DrawImageIn(src, rx, ry, rw, rh)
-	} else {
-		d.DrawImageFrom(src, 0, 0, float32(offW), float32(offH), rx, ry, rw, rh)
-	}
+	blitW := float32(float64(bufSize.Width) * float64(p.ScaleX))
+	blitH := float32(float64(bufSize.Height) * float64(p.ScaleY))
+	d.DrawImageIn(src, rx, ry, blitW, blitH)
 	d.Restore()
 }
 

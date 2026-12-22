@@ -1206,7 +1206,70 @@ func TestStretchViewportLocksRotatedGeometryToVirtualPixelGrid(t *testing.T) {
 		t.Fatalf("multi StretchViewport samplings = %v, want [Nearest, Smooth]", samplings)
 	}
 
-	// Verify StretchViewport with bars (ModeFit pillarbox) and fractional VirtualSize (ModeKeepWidth) renders cleanly.
+	// Verify parent Drawing's ImageSmoothing state is restored after StretchViewport.Draw.
+	dummySrc := dPixel.Images[0]
+	dRestore1 := core.NewDrawing(nil)
+	dRestore1.SetImageSmoothing(true)
+	vpPixel.Draw(dRestore1, win, drawRotated)
+	dRestore1.DrawImageIn(dummySrc, 0, 0, 16, 16)
+	var restoreSamplings1 []core.ImageSampling
+	for _, op := range dRestore1.Ops {
+		if op.Kind == core.DrawImage {
+			restoreSamplings1 = append(restoreSamplings1, op.Sampling)
+		}
+	}
+	if len(restoreSamplings1) != 2 || restoreSamplings1[0] != core.ImageSamplingNearest || restoreSamplings1[1] != core.ImageSamplingSmooth {
+		t.Fatalf("StretchViewport(smooth=false) restore samplings = %v, want [Nearest, Smooth]", restoreSamplings1)
+	}
+
+	dRestore2 := core.NewDrawing(nil)
+	dRestore2.SetImageSmoothing(false)
+	vpSmooth.Draw(dRestore2, win, drawRotated)
+	dRestore2.DrawImageIn(dummySrc, 0, 0, 16, 16)
+	var restoreSamplings2 []core.ImageSampling
+	for _, op := range dRestore2.Ops {
+		if op.Kind == core.DrawImage {
+			restoreSamplings2 = append(restoreSamplings2, op.Sampling)
+		}
+	}
+	if len(restoreSamplings2) != 2 || restoreSamplings2[0] != core.ImageSamplingSmooth || restoreSamplings2[1] != core.ImageSamplingNearest {
+		t.Fatalf("StretchViewport(smooth=true) restore samplings = %v, want [Smooth, Nearest]", restoreSamplings2)
+	}
+
+	// Verify nested StretchViewports receive distinct 0xD IDs and render both outer and inner pixels cleanly.
+	vpOuter := screen.Viewport{Width: 64, Height: 64, Mode: screen.ModeFit, StretchMode: screen.StretchViewport}
+	vpInner := screen.Viewport{Width: 16, Height: 16, Mode: screen.ModeFit, StretchMode: screen.StretchViewport}
+	dNested := core.NewDrawing(nil)
+	vpOuter.Draw(dNested, core.Size{Width: 64, Height: 64}, func(outerD *core.Drawing, outerSz core.Size) {
+		outerD.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, float32(outerSz.Width), float32(outerSz.Height))
+		outerD.Save()
+		outerD.Translate(16, 16)
+		vpInner.Draw(outerD, core.Size{Width: 32, Height: 32}, func(innerD *core.Drawing, innerSz core.Size) {
+			innerD.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, float32(innerSz.Width), float32(innerSz.Height))
+		})
+		outerD.Restore()
+	})
+	if len(dNested.Images) != 1 || dNested.Images[0].Offscreen == nil {
+		t.Fatal("nested outer StretchViewport missing OffscreenCanvas")
+	}
+	outerOff := dNested.Images[0].Offscreen
+	if outerOff.Drawing == nil || len(outerOff.Drawing.Images) != 1 || outerOff.Drawing.Images[0].Offscreen == nil {
+		t.Fatal("nested inner StretchViewport missing OffscreenCanvas")
+	}
+	innerOff := outerOff.Drawing.Images[0].Offscreen
+	if outerOff.ID == innerOff.ID || (outerOff.ID&top4Mask) != wantPrefix || (innerOff.ID&top4Mask) != wantPrefix {
+		t.Fatalf("nested StretchViewport IDs = (outer=%#x, inner=%#x), want distinct 0xD-prefixed IDs", outerOff.ID, innerOff.ID)
+	}
+	imgNested := renderScreenDrawing(t, dNested, 64, 64)
+	if px := imgNested.RGBAAt(4, 4); px.B < 240 || px.R > 10 || px.A != 255 {
+		t.Fatalf("nested StretchViewport outer pixel = %v, want blue", px)
+	}
+	if px := imgNested.RGBAAt(32, 32); px.R < 240 || px.B > 10 || px.A != 255 {
+		t.Fatalf("nested StretchViewport inner pixel = %v, want red", px)
+	}
+
+	// Verify StretchViewport with bars (ModeFit pillarbox), overflow (ModeFill), and fractional VirtualSize
+	// (ModeKeepWidth, ModeKeepHeight, ModeExpand) aligns markers with GameToView and fills edge pixels cleanly!
 	for _, tc := range []struct {
 		name string
 		vp   screen.Viewport
@@ -1216,21 +1279,40 @@ func TestStretchViewportLocksRotatedGeometryToVirtualPixelGrid(t *testing.T) {
 		{"fill_clipped", screen.Viewport{Width: 32, Height: 18, Mode: screen.ModeFill, StretchMode: screen.StretchViewport}, core.Size{Width: 64, Height: 64}},
 		{"keep_width_fractional", screen.Viewport{Width: 32, Height: 18, Mode: screen.ModeKeepWidth, StretchMode: screen.StretchViewport}, core.Size{Width: 96, Height: 50}},
 		{"keep_height_fractional", screen.Viewport{Width: 32, Height: 18, Mode: screen.ModeKeepHeight, StretchMode: screen.StretchViewport}, core.Size{Width: 100, Height: 54}},
+		{"expand_fractional", screen.Viewport{Width: 32, Height: 18, Mode: screen.ModeExpand, StretchMode: screen.StretchViewport}, core.Size{Width: 100, Height: 54}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			pl := tc.vp.Layout(tc.win)
+			// Place a 2x2 white marker at (vx, vy) inside virtual space and verify it lands at GameToView.
+			mx := float32(math.Floor(float64(pl.VirtualSize.Width) * 0.7))
+			my := float32(math.Floor(float64(pl.VirtualSize.Height) * 0.6))
 			d := core.NewDrawing(nil)
 			tc.vp.Draw(d, tc.win, func(off *core.Drawing, sz core.Size) {
-				off.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, float32(sz.Width), float32(sz.Height))
+				// Fill ceil(sz) to guarantee no fractional overhang gap even on fractional VirtualSize.
+				off.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, float32(math.Ceil(float64(sz.Width))), float32(math.Ceil(float64(sz.Height))))
+				off.SetFillColor(core.RGB(0xffffff)).FillRect(mx, my, 2, 2)
 			})
 			img := renderScreenDrawing(t, d, int(tc.win.Width), int(tc.win.Height))
 			center := img.RGBAAt(int(tc.win.Width)/2, int(tc.win.Height)/2)
 			if center.G < 240 || center.A != 255 {
 				t.Fatalf("%s center pixel = %v, want green", tc.name, center)
 			}
+			markerView := tc.vp.GameToView(tc.win, core.Point{X: core.Points(mx + 1), Y: core.Points(my + 1)})
+			mPx := img.RGBAAt(int(markerView.X), int(markerView.Y))
+			if mPx.R < 240 || mPx.G < 240 || mPx.B < 240 || mPx.A != 255 {
+				t.Fatalf("%s GameToView marker at (%d,%d) = %v, want white", tc.name, int(markerView.X), int(markerView.Y), mPx)
+			}
 			if tc.name == "fit_pillarbox" {
 				barPx := img.RGBAAt(2, 18)
 				if barPx.B < 240 || barPx.G > 10 {
 					t.Fatalf("fit_pillarbox left bar pixel = %v, want blue", barPx)
+				}
+			} else {
+				// Non-letterboxed modes must fill the exact bottom-right edge pixel with no transparent seam.
+				edgePx := img.RGBAAt(int(tc.win.Width)-1, int(tc.win.Height)-1)
+				if edgePx.G < 240 || edgePx.A != 255 {
+					t.Fatalf("%s bottom-right edge pixel (%d,%d) = %v, want opaque green",
+						tc.name, int(tc.win.Width)-1, int(tc.win.Height)-1, edgePx)
 				}
 			}
 		})

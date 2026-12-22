@@ -260,6 +260,9 @@ func (ss *SplitScreen) drawViewport(d *core.Drawing, fallback *Scene, idx int) {
 		}
 		effScale = float32(sVal)
 		offDraw := core.NewDrawing(nil)
+		if fw < float64(w) || fh < float64(h) {
+			offDraw.Scale(float32(fw/float64(w)), float32(fh/float64(h)))
+		}
 		renderContents(offDraw)
 		capSize := core.Size{Width: core.Points(fw), Height: core.Points(fh)}
 		ver := nextSceneSubViewportOffscreenVer.Add(1)

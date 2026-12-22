@@ -118,6 +118,7 @@ type SubViewport struct {
 	renderCount    uint64
 	offID          uint64
 	cachedOff      *core.OffscreenCanvas
+	cachedSrc      core.ImageSource
 	offImg         *core.OffscreenImage
 	ownerScope     *core.Scope
 	imgScope       *core.Scope
@@ -196,6 +197,12 @@ func (v *SubViewport) Dirty() bool {
 	if v.dirty || !v.hasRendered {
 		return true
 	}
+	if v.Scope != nil && (v.offImg == nil || v.offImg.Released()) {
+		return true
+	}
+	if v.Scope == nil && v.cachedOff == nil {
+		return true
+	}
 	w, h, scale, ok := v.resolvedDimensions()
 	if !ok {
 		return false
@@ -241,12 +248,20 @@ func (v *SubViewport) Close() {
 	v.boundScope = nil
 	v.offImg = nil
 	v.cachedOff = nil
+	v.cachedSrc = core.ImageSource{}
 	v.pendingDraw = nil
 	if owner != nil && !owner.Disposed() {
 		owner.Dispose()
 	} else if img != nil && !img.Released() {
 		img.Release()
 	}
+}
+
+func (v *SubViewport) closeFromOwner(owner *core.Scope) {
+	if v == nil || v.ownerScope != owner {
+		return
+	}
+	v.closeFromScope()
 }
 
 func (v *SubViewport) closeFromScope() {
@@ -259,6 +274,7 @@ func (v *SubViewport) closeFromScope() {
 	v.boundScope = nil
 	v.offImg = nil
 	v.cachedOff = nil
+	v.cachedSrc = core.ImageSource{}
 	v.pendingDraw = nil
 }
 
@@ -281,24 +297,31 @@ func (v *SubViewport) ensureOwnerScope() bool {
 		return true
 	}
 	// Release any previous child scope before binding to a new parent Scope.
+	// Clear ownerScope before Dispose so closeFromOwner treats the detach as a rebind, not a Close.
 	if prev := v.ownerScope; prev != nil && !prev.Disposed() {
 		v.ownerScope = nil
 		v.imgScope = nil
 		v.offImg = nil
 		v.boundScope = nil
-		// Detach closeFromScope effect when switching scopes: reset closed after disposing previous child.
-		wasClosed := v.closed
+		v.cachedSrc = core.ImageSource{}
 		prev.Dispose()
-		v.closed = wasClosed
 	}
 	var child *core.Scope
 	v.Scope.Run(func() {
 		child = v.Scope.Child()
-		child.Cleanup(v.closeFromScope)
 	})
+	if child == nil || child.Disposed() {
+		return false
+	}
 	v.ownerScope = child
 	v.boundScope = v.Scope
-	return child != nil && !child.Disposed()
+	// Register cleanup inside child.Run so Cleanup attaches to child (not parent v.Scope).
+	child.Run(func() {
+		child.Cleanup(func() {
+			v.closeFromOwner(child)
+		})
+	})
+	return !child.Disposed()
 }
 
 func (v *SubViewport) resolvedDimensions() (w, h, effScale float32, ok bool) {
@@ -410,8 +433,6 @@ func (v *SubViewport) Render(fn func(d *core.Drawing)) bool {
 	}
 
 	capSize := core.Size{Width: core.Points(w), Height: core.Points(h)}
-	v.pendingDraw = fn
-	defer func() { v.pendingDraw = nil }()
 
 	if v.Scope != nil {
 		if !v.ensureOwnerScope() {
@@ -445,17 +466,25 @@ func (v *SubViewport) Render(fn func(d *core.Drawing)) bool {
 		if v.offImg == nil {
 			return false
 		}
-		// Trigger synchronous recording so fn executes inside Render and never escapes.
-		_ = v.offImg.Source()
+		v.pendingDraw = fn
+		defer func() { v.pendingDraw = nil }()
+		// Trigger synchronous untracked recording so fn executes inside Render,
+		// callers do not subscribe to offImg.rev inside Render, and subsequent
+		// external invalidations (e.g. FontsChanged) cannot blank cachedSrc.
+		v.cachedSrc = core.Untracked(v.ownerScope, func() core.ImageSource {
+			return v.offImg.Source()
+		})
 	} else {
 		if prev := v.ownerScope; prev != nil && !prev.Disposed() {
 			v.ownerScope = nil
 			v.imgScope = nil
 			v.offImg = nil
 			v.boundScope = nil
+			v.cachedSrc = core.ImageSource{}
 			prev.Dispose()
-			v.closed = false
 		}
+		v.pendingDraw = fn
+		defer func() { v.pendingDraw = nil }()
 		if v.offID == 0 {
 			v.offID = allocSceneOffscreenID(sceneSubViewportOffscreenIDBase, &nextSceneSubViewportOffscreenID)
 		}
@@ -468,6 +497,11 @@ func (v *SubViewport) Render(fn func(d *core.Drawing)) bool {
 			Size:    capSize,
 			Scale:   effScale,
 			Drawing: offDraw,
+		}
+		v.cachedSrc = core.ImageSource{
+			Offscreen: v.cachedOff,
+			Size:      v.cachedOff.Size,
+			Version:   v.cachedOff.Version,
 		}
 	}
 
@@ -541,7 +575,7 @@ func (v *SubViewport) ImageSource() core.ImageSource {
 		if v.offImg.Released() {
 			return core.ImageSource{}
 		}
-		return v.offImg.Source()
+		return v.cachedSrc
 	}
 	if v.cachedOff != nil {
 		return core.ImageSource{

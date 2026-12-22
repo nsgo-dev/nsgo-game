@@ -235,5 +235,43 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		// Left viewport swapped red->blue; right viewport stayed red.
 		assertPixelNear(t, imgSh, 16, 16, color.RGBA{R: 0, G: 0, B: 255, A: 255}, 4, "shaded left viewport")
 		assertPixelNear(t, imgSh, 48, 16, color.RGBA{R: 255, G: 0, B: 0, A: 255}, 4, "unshaded right viewport")
+
+		// Shaded viewport at non-zero Region.Origin (right-bottom pane at (32, 16, 32, 32)):
+		// verify shaded pixels land at Region.Origin rather than (0, 0).
+		ssOffset := scene.NewSplitScreen(
+			scene.SplitViewport{
+				Camera: &tilemap.Camera{X: 20, Y: 20, Zoom: 1},
+				Region: core.Bounds{Origin: core.Point{X: 32, Y: 16}, Size: core.Size{Width: 32, Height: 32}},
+				Shader: prog.Paint(nil),
+			},
+		)
+		dOffset := core.NewDrawing(nil)
+		ssOffset.Draw(dOffset, redScene)
+		imgOffset := renderTransitionDrawing(t, dOffset, 64, 48)
+		// Top-left (0,0) outside Region remains empty transparent; (48,32) inside Region is shaded blue.
+		assertPixelNear(t, imgOffset, 8, 8, color.RGBA{R: 0, G: 0, B: 0, A: 0}, 2, "outside non-zero shaded Region")
+		assertPixelNear(t, imgOffset, 48, 32, color.RGBA{R: 0, G: 0, B: 255, A: 255}, 4, "inside non-zero shaded Region")
+
+		// Clamped >4096 Shader viewport scales offscreen coordinates to fit capSize cleanly.
+		ssHuge := scene.NewSplitScreen(
+			scene.SplitViewport{
+				Camera: &tilemap.Camera{X: 20, Y: 20, Zoom: 1},
+				Region: core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 8192, Height: 2048}},
+				Shader: prog.Paint(nil),
+			},
+		)
+		dHuge := core.NewDrawing(nil)
+		ssHuge.Draw(dHuge, redScene)
+		if len(dHuge.Images) != 1 || dHuge.Images[0].Offscreen == nil {
+			t.Fatal("clamped >4096 Shader viewport did not emit an offscreen canvas")
+		}
+		hugeOff := dHuge.Images[0].Offscreen
+		if hugeOff.Size.Width != 4096 || hugeOff.Size.Height != 2048 {
+			t.Fatalf("clamped >4096 Shader offscreen size = %v, want 4096x2048", hugeOff.Size)
+		}
+		if len(hugeOff.Drawing.Ops) == 0 || hugeOff.Drawing.Ops[0].Kind != core.DrawScale ||
+			math.Abs(float64(hugeOff.Drawing.Ops[0].X-0.5)) > 1e-4 || math.Abs(float64(hugeOff.Drawing.Ops[0].Y-1)) > 1e-4 {
+			t.Fatalf("clamped >4096 Shader offscreen missing Scale(0.5, 1) op: %+v", hugeOff.Drawing.Ops)
+		}
 	}
 }

@@ -524,3 +524,162 @@ func TestSubViewportToLocalAndToWorld(t *testing.T) {
 		t.Fatalf("closed SubViewport ToLocal returned (%v, true), want false", got)
 	}
 }
+
+func TestSubViewportScaleSupersamplingAndDownsampling(t *testing.T) {
+	runCase := func(t *testing.T, cx *core.Scope, scale float32, wantPW, wantPH int) {
+		t.Helper()
+		var sv *scene.SubViewport
+		if cx != nil {
+			sv = scene.NewSubViewportWithScope(cx, 32, 24)
+		} else {
+			sv = scene.NewSubViewport(32, 24)
+		}
+		sv.Scale = scale
+		sv.Filter = scene.SubViewportFilterNearest
+
+		if !sv.Render(func(d *core.Drawing) {
+			// Blue full background, red top-left quadrant, green bottom-right quadrant.
+			d.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 32, 24)
+			d.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 16, 12)
+			d.SetFillColor(core.RGB(0x00ff00)).FillRect(16, 12, 16, 12)
+		}) {
+			t.Fatal("Render returned false")
+		}
+
+		src := sv.ImageSource()
+		if src.Empty() || src.Offscreen == nil {
+			t.Fatal("ImageSource empty after Render")
+		}
+		if pw, ph := src.Offscreen.PixelSize(); pw != wantPW || ph != wantPH {
+			t.Fatalf("PixelSize() = %dx%d, want %dx%d", pw, ph, wantPW, wantPH)
+		}
+
+		dst := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 32, Height: 24}}
+		d := core.NewDrawing(nil)
+		sv.Draw(d, dst)
+		img := renderTransitionDrawing(t, d, 32, 24)
+
+		// Verify full [0..32, 0..24] logical coverage regardless of backing pixel scale.
+		assertPixelNear(t, img, 4, 4, color.RGBA{R: 255, G: 0, B: 0, A: 255}, 4, "top-left red")
+		assertPixelNear(t, img, 28, 4, color.RGBA{R: 0, G: 0, B: 255, A: 255}, 4, "top-right blue")
+		assertPixelNear(t, img, 4, 20, color.RGBA{R: 0, G: 0, B: 255, A: 255}, 4, "bottom-left blue")
+		assertPixelNear(t, img, 28, 20, color.RGBA{R: 0, G: 255, B: 0, A: 255}, 4, "bottom-right green")
+
+		// ToLocal and ToWorld remain in logical [0..32, 0..24] independent of Scale.
+		dstScaled := core.Bounds{Origin: core.Point{X: 10, Y: 20}, Size: core.Size{Width: 64, Height: 48}}
+		local, ok := sv.ToLocal(dstScaled, core.Point{X: 42, Y: 44})
+		if !ok || math.Abs(float64(local.X-16)) > 1e-3 || math.Abs(float64(local.Y-12)) > 1e-3 {
+			t.Fatalf("ToLocal(center) = (%v, %v), want ((16, 12), true)", local, ok)
+		}
+		cam := &tilemap.Camera{X: 100, Y: 50, Zoom: 1}
+		world, ok := sv.ToWorld(dstScaled, core.Point{X: 42, Y: 44}, cam)
+		if !ok || math.Abs(float64(world.X-100)) > 1e-3 || math.Abs(float64(world.Y-50)) > 1e-3 {
+			t.Fatalf("ToWorld(center) = (%v, %v), want ((100, 50), true)", world, ok)
+		}
+		sv.Close()
+	}
+
+	t.Run("standalone_2x", func(t *testing.T) { runCase(t, nil, 2.0, 64, 48) })
+	t.Run("standalone_0.5x", func(t *testing.T) { runCase(t, nil, 0.5, 16, 12) })
+
+	_ = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		t.Run("scoped_2x", func(t *testing.T) { runCase(t, cx, 2.0, 64, 48) })
+		t.Run("scoped_0.5x", func(t *testing.T) { runCase(t, cx, 0.5, 16, 12) })
+		return core.View{}
+	})
+}
+
+func TestSubViewportScopeRebindExternalInvalidationAndCleanupIsolation(t *testing.T) {
+	var scopeA, scopeB, parentScope *core.Scope
+	var sv *scene.SubViewport
+	_ = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		parentScope = cx
+		scopeA = cx.Child()
+		scopeB = cx.Child()
+		sv = scene.NewSubViewportWithScope(scopeA, 24, 24)
+		return core.View{}
+	})
+
+	// 1. Render on scopeA (red).
+	if !sv.Render(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 24, 24)
+	}) {
+		t.Fatal("initial render on scopeA returned false")
+	}
+	imgA := sv.OffscreenImage()
+	if imgA == nil || imgA.Released() {
+		t.Fatal("expected active OffscreenImage on scopeA")
+	}
+
+	// 2. External OffscreenImage.Invalidate() (simulating FontsChanged / RegisterFont)
+	// must NOT blank out ImageSource() or Draw().
+	imgA.Invalidate()
+	dAfterExtInv := core.NewDrawing(nil)
+	sv.Draw(dAfterExtInv, core.Bounds{Size: core.Size{Width: 24, Height: 24}})
+	pxAfterExtInv := renderTransitionDrawing(t, dAfterExtInv, 24, 24)
+	assertPixelNear(t, pxAfterExtInv, 12, 12, color.RGBA{R: 255, G: 0, B: 0, A: 255}, 3, "preserved after external Invalidate")
+
+	// 3. Rebind sv.Scope from scopeA -> scopeB and render green.
+	// Detaching scopeA must NOT wipe pendingDraw or close sv!
+	sv.Scope = scopeB
+	if !sv.Dirty() {
+		t.Fatal("Dirty() must be true after changing Scope")
+	}
+	if !sv.Render(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, 24, 24)
+	}) {
+		t.Fatal("render after rebinding to scopeB returned false")
+	}
+	if !imgA.Released() {
+		t.Fatal("previous OffscreenImage on scopeA was not released on rebind")
+	}
+	imgB := sv.OffscreenImage()
+	if imgB == nil || imgB.Released() || imgB == imgA {
+		t.Fatal("expected fresh active OffscreenImage on scopeB")
+	}
+	// Disposing old scopeA must NOT close the viewport now owned by scopeB!
+	scopeA.Dispose()
+	if sv.Closed() || imgB.Released() {
+		t.Fatal("disposing previous scopeA closed rebound SubViewport on scopeB")
+	}
+	dB := core.NewDrawing(nil)
+	sv.Draw(dB, core.Bounds{Size: core.Size{Width: 24, Height: 24}})
+	pxB := renderTransitionDrawing(t, dB, 24, 24)
+	assertPixelNear(t, pxB, 12, 12, color.RGBA{R: 0, G: 255, B: 0, A: 255}, 3, "rendered green after rebind to scopeB")
+
+	// 4. Releasing underlying offImg externally makes Dirty() true (matching shouldRender).
+	imgB.Release()
+	if !sv.Dirty() {
+		t.Fatal("Dirty() must be true when underlying OffscreenImage is externally released")
+	}
+
+	// 5. Rebind sv.Scope from scopeB -> nil (standalone) and render blue.
+	// Detaching scopeB must NOT wipe pendingDraw or close sv!
+	sv.Scope = nil
+	if !sv.Render(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 24, 24)
+	}) {
+		t.Fatal("render after rebinding to nil Scope returned false")
+	}
+	scopeB.Dispose()
+	if sv.Closed() {
+		t.Fatal("disposing previous scopeB closed standalone SubViewport")
+	}
+	dStandalone := core.NewDrawing(nil)
+	sv.Draw(dStandalone, core.Bounds{Size: core.Size{Width: 24, Height: 24}})
+	pxStandalone := renderTransitionDrawing(t, dStandalone, 24, 24)
+	assertPixelNear(t, pxStandalone, 12, 12, color.RGBA{R: 0, G: 0, B: 255, A: 255}, 3, "rendered blue after rebind to nil Scope")
+
+	// 6. Verify child-scope cleanup isolation: creating and closing many viewports on parentScope
+	// leaves parentScope live and clean without closing sibling viewports.
+	liveSV := scene.NewSubViewportWithScope(parentScope, 16, 16)
+	liveSV.Render(func(d *core.Drawing) { d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, 16, 16) })
+	for range 20 {
+		tmp := scene.NewSubViewportWithScope(parentScope, 16, 16)
+		tmp.Render(func(d *core.Drawing) { d.SetFillColor(core.RGB(0x112233)).FillRect(0, 0, 16, 16) })
+		tmp.Close()
+	}
+	if liveSV.Closed() || liveSV.OffscreenImage() == nil || liveSV.OffscreenImage().Released() {
+		t.Fatal("closing sibling SubViewports affected live SubViewport on parentScope")
+	}
+}
