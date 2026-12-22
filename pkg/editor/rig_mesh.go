@@ -99,7 +99,7 @@ type rigWeightStrokeState struct {
 	skinName  string
 	slotName  string
 	boneName  string
-	mode      RigWeightBrushMode
+	brush     RigWeightBrushConfig
 	startSnap *rigState
 	cursor    math2d.Vec2
 	hasCursor bool
@@ -135,6 +135,7 @@ func (e *Editor) SetRigTool(mode RigToolMode) {
 	e.cancelRigInteractions()
 	e.rig.tool = mode
 	if mode == RigToolWeightPaint {
+		e.rig.showWeightHeatmap = true
 		if e.rig.weightBone == "" {
 			e.rig.weightBone = e.rig.selectedBone
 		}
@@ -150,7 +151,7 @@ func (e *Editor) RigWeightHeatmap() bool {
 	if !e.RigOpen() {
 		return false
 	}
-	return e.rig.showWeightHeatmap || e.rig.tool == RigToolWeightPaint
+	return e.rig.showWeightHeatmap
 }
 
 // SetRigWeightHeatmap toggles the persistent bone-weight heatmap overlay.
@@ -203,6 +204,7 @@ func (e *Editor) RigWeightBrush() RigWeightBrushConfig {
 }
 
 // SetRigWeightBrush updates the bone-weight brush mode, radius (> 0), strength (in (0, 1]), and subtract flag.
+// Any active drag or weight paint stroke is cancelled first.
 func (e *Editor) SetRigWeightBrush(cfg RigWeightBrushConfig) error {
 	if !e.RigOpen() {
 		return ErrNoRig
@@ -216,6 +218,7 @@ func (e *Editor) SetRigWeightBrush(cfg RigWeightBrushConfig) error {
 	if !isFiniteFloat32(cfg.Strength) || cfg.Strength <= 0 || cfg.Strength > 1 {
 		return fmt.Errorf("editor: weight brush strength %v must be in (0, 1]", cfg.Strength)
 	}
+	e.cancelRigInteractions()
 	e.rig.weightBrush = cfg
 	e.notify()
 	return nil
@@ -312,23 +315,41 @@ func resolveSkinSlotNames(st *rigState, skin, slot string) (string, string) {
 }
 
 func lookupMeshForEdit(sd *skeletal.SkeletonData, st *rigState, skin, slot string) (resolvedSkin, resolvedSlot string, att skeletal.Attachment, slotIdx int, err error) {
+	explicitSkin := skin != ""
 	resolvedSkin, resolvedSlot = resolveSkinSlotNames(st, skin, slot)
 	slotIdx = findRigSlot(sd, resolvedSlot)
 	if slotIdx < 0 {
 		return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: unknown slot %q", resolvedSlot)
 	}
-	sk, ok := sd.Skins[resolvedSkin]
-	if !ok {
+	if sk, ok := sd.Skins[resolvedSkin]; ok {
+		if a, hasAtt := sk[resolvedSlot]; hasAtt {
+			if a.Mesh == nil {
+				return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: skin %q slot %q has no mesh attachment", resolvedSkin, resolvedSlot)
+			}
+			return resolvedSkin, resolvedSlot, a, slotIdx, nil
+		}
+		if explicitSkin {
+			return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: skin %q has no attachment for slot %q", resolvedSkin, resolvedSlot)
+		}
+	} else if explicitSkin {
 		return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: unknown skin %q", resolvedSkin)
 	}
-	att, ok = sk[resolvedSlot]
-	if !ok {
-		return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: skin %q has no attachment for slot %q", resolvedSkin, resolvedSlot)
+	// Match pkg/skeletal and resolveRigSlotAttachment: when skin was defaulted to the active skin
+	// and that skin has no override for resolvedSlot, fall back to "default".
+	if resolvedSkin != "default" {
+		if sk, ok := sd.Skins["default"]; ok {
+			if a, hasAtt := sk[resolvedSlot]; hasAtt {
+				if a.Mesh == nil {
+					return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: skin %q slot %q has no mesh attachment", "default", resolvedSlot)
+				}
+				return "default", resolvedSlot, a, slotIdx, nil
+			}
+		}
 	}
-	if att.Mesh == nil {
-		return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: skin %q slot %q has no mesh attachment", resolvedSkin, resolvedSlot)
+	if _, ok := sd.Skins[resolvedSkin]; !ok {
+		return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: unknown skin %q", resolvedSkin)
 	}
-	return resolvedSkin, resolvedSlot, att, slotIdx, nil
+	return "", "", skeletal.Attachment{}, -1, fmt.Errorf("editor: skin %q has no attachment for slot %q", resolvedSkin, resolvedSlot)
 }
 
 // RigMeshAttachment returns a deep clone of the MeshAttachment on skin/slot (defaulting empty skin/slot to active selection), or (nil, false).
@@ -455,6 +476,9 @@ func (e *Editor) ConvertRigAttachmentToMesh(skin, slot string, opts RigMeshConve
 		}
 
 		nVerts := len(uvPts)
+		if nVerts > 65535 {
+			return errors.New("editor: mesh vertex count exceeds uint16 limit")
+		}
 		verts := make([]float32, nVerts*2)
 		uvs := make([]float32, nVerts*2)
 		weights := make([][]skeletal.MeshWeight, nVerts)
@@ -582,7 +606,10 @@ func (e *Editor) MoveRigMeshVertices(skin, slot string, indices []int, dx, dy fl
 
 // InsertRigMeshVertex inserts a new vertex at attachment-space (x, y) into the mesh on skin/slot,
 // interpolating UVs, bone weights, and all animations' SlotTimeline.Deform keyframes cleanly and
-// deterministically re-triangulating the affected region. Returns the inserted vertex index.
+// deterministically re-triangulating the affected region. Inserting inside an existing triangle or
+// on an edge splits only the incident triangle(s); inserting outside all existing triangles
+// retriangulates the convex hull of all mesh vertices via deterministic Delaunay triangulation.
+// Returns the inserted vertex index.
 func (e *Editor) InsertRigMeshVertex(skin, slot string, x, y float32) (int, error) {
 	if !isFiniteFloat32(x) || !isFiniteFloat32(y) {
 		return -1, errors.New("editor: mesh vertex coordinates must be finite")
@@ -794,6 +821,7 @@ func (e *Editor) DeleteRigMeshVertex(skin, slot string, index int) error {
 		}
 
 		// Collect triangles not referencing index, and directed boundary edges of the star around index.
+		hadTris := len(m.Triangles) >= 3
 		target := uint16(index)
 		kept := make([]uint16, 0, len(m.Triangles))
 		var holeEdges []rigMeshDirEdge
@@ -830,6 +858,9 @@ func (e *Editor) DeleteRigMeshVertex(skin, slot string, index int) error {
 		}
 		if len(kept) < 3 {
 			kept = delaunayTriangulate2D(m.Vertices)
+		}
+		if hadTris && len(kept) < 3 {
+			return errors.New("editor: deleting vertex leaves degenerate mesh with no valid triangles")
 		}
 		m.Triangles = kept
 
@@ -1085,6 +1116,9 @@ func (e *Editor) UnbindRigMeshBone(skin, slot, bone string) error {
 			slices.Sort(remaining)
 		}
 		st.meshBoundBones[rigMeshKey(rSkin, rSlot)] = remaining
+		if st.weightBone == bone {
+			st.weightBone = fallback
+		}
 		sd.Skins[rSkin][rSlot] = att
 		return nil
 	})
@@ -1255,7 +1289,7 @@ func (e *Editor) BeginRigWeightStroke(skin, slot, bone string) error {
 		skinName:  rSkin,
 		slotName:  rSlot,
 		boneName:  bone,
-		mode:      brush.Mode,
+		brush:     brush,
 		startSnap: e.rig.snapshot(),
 	}
 	e.Status = brush.Mode.String()
@@ -1282,7 +1316,7 @@ func (e *Editor) PaintRigWeightAt(canvasX, canvasY float32) bool {
 		return false
 	}
 	wx, wy := e.RigCanvasToWorld(canvasX, canvasY)
-	brush := e.RigWeightBrush()
+	brush := ws.brush
 	radius := float64(brush.Radius)
 	strength := float64(brush.Strength)
 	if radius <= 0 || strength <= 0 {
@@ -1350,6 +1384,9 @@ func (e *Editor) PaintRigWeightAt(canvasX, canvasY float32) bool {
 	default:
 		subtract := brush.Mode == RigBrushSubtractWeight || brush.Subtract
 		targetBone := ws.boneName
+		if targetBone == "" || findRigBone(e.rig.data, targetBone) < 0 {
+			return false
+		}
 		fallbackBone := slotBone
 		if fallbackBone == targetBone {
 			// Pick another bone if available so subtracting the slot bone shifts influence cleanly.
@@ -1462,8 +1499,8 @@ func (e *Editor) EndRigWeightStroke() bool {
 		return false
 	}
 
-	label := st.mode.String() + " " + st.slotName
-	if st.boneName != "" && st.mode != RigBrushSmoothWeight {
+	label := st.brush.Mode.String() + " " + st.slotName
+	if st.boneName != "" && st.brush.Mode != RigBrushSmoothWeight {
 		label += " (" + st.boneName + ")"
 	}
 	e.applyRigState(before, label)
@@ -1484,7 +1521,7 @@ func (e *Editor) CancelRigWeightStroke() bool {
 	st := e.rig.weightStroke
 	e.rig.weightStroke = rigWeightStrokeState{}
 	if st.startSnap != nil {
-		e.applyRigState(st.startSnap, "Cancelled "+st.mode.String())
+		e.applyRigState(st.startSnap, "Cancelled "+st.brush.Mode.String())
 		e.notify()
 	}
 	return true
@@ -1770,7 +1807,7 @@ func normalizeMeshWeights(ws []skeletal.MeshWeight, fallbackBone string) []skele
 	}
 	list := make([]pair, 0, len(accum))
 	for bn, v := range accum {
-		if v > 1e-6 {
+		if v > 0 {
 			list = append(list, pair{bone: bn, w: v})
 		}
 	}
@@ -1803,18 +1840,39 @@ func normalizeMeshWeights(ws []skeletal.MeshWeight, fallbackBone string) []skele
 	if total <= 0 {
 		return []skeletal.MeshWeight{{Bone: fallbackBone, Weight: 1}}
 	}
-	out := make([]skeletal.MeshWeight, len(list))
-	var sum32 float32
+	// Prune negligible weights based on their normalized ratio (always keeping the strongest bone)
+	// so valid small positive inputs (such as distant IDW weights) normalize cleanly while extreme
+	// ratios never emit Weight: 0 ghost entries.
+	kept := make([]pair, 0, len(list))
+	keptTotal := 0.0
 	for i, p := range list {
-		w := cleanZero32(float32(p.w / total))
-		out[i] = skeletal.MeshWeight{Bone: p.bone, Weight: w}
+		if i > 0 && p.w/total <= 1e-6 {
+			continue
+		}
+		kept = append(kept, p)
+		keptTotal += p.w
+	}
+	if len(kept) == 0 || keptTotal <= 0 {
+		return []skeletal.MeshWeight{{Bone: fallbackBone, Weight: 1}}
+	}
+	out := make([]skeletal.MeshWeight, 0, len(kept))
+	var sum32 float32
+	for _, p := range kept {
+		w := cleanZero32(float32(p.w / keptTotal))
+		if w <= 0 && len(out) > 0 {
+			continue
+		}
+		out = append(out, skeletal.MeshWeight{Bone: p.bone, Weight: w})
 		sum32 += w
 	}
-	if len(out) > 0 {
-		diff := 1.0 - sum32
-		if diff != 0 {
-			out[0].Weight = cleanZero32(out[0].Weight + diff)
-		}
+	if len(out) == 0 {
+		return []skeletal.MeshWeight{{Bone: fallbackBone, Weight: 1}}
+	}
+	if out[0].Weight <= 0 {
+		out[0].Weight = 1
+		out = out[:1]
+	} else if diff := 1.0 - sum32; diff != 0 {
+		out[0].Weight = cleanZero32(out[0].Weight + diff)
 	}
 	return out
 }
@@ -2167,14 +2225,22 @@ func buildClosedHoleRing(edges []rigMeshDirEdge) ([]uint16, bool) {
 	}
 	start := edges[0].a
 	ring := make([]uint16, 0, len(edges))
+	visited := make(map[uint16]bool, len(edges))
 	cur := start
-	for range len(edges) {
+	for i := range len(edges) {
+		if visited[cur] {
+			return nil, false
+		}
+		visited[cur] = true
 		ring = append(ring, cur)
 		nx, ok := nextMap[cur]
 		if !ok {
 			return nil, false
 		}
 		cur = nx
+		if cur == start && i < len(edges)-1 {
+			return nil, false
+		}
 	}
 	if cur != start {
 		return nil, false
@@ -2310,11 +2376,22 @@ func delaunayTriangulate2D(verts []float32) []uint16 {
 		}
 	}
 
-	// Super-triangle strictly containing [-1, 1]^2, oriented CW in Y-down (area2 > 0).
+	// Super-triangle strictly containing [-1, 1]^2 with wide margin for thin high-aspect-ratio sprites,
+	// oriented CW in Y-down (area2 > 0).
+	spanX := maxX - minX
+	spanY := maxY - minY
+	minAxis := min(spanX, spanY)
+	superScale := 500.0
+	if minAxis > 1e-6 {
+		aspect := span / minAxis
+		if aspect*4.0 > superScale {
+			superScale = min(aspect*4.0, 2000.0)
+		}
+	}
 	s0, s1, s2 := n, n+1, n+2
-	pts[s0] = pt{x: -40, y: -40}
-	pts[s1] = pt{x: 80, y: -40}
-	pts[s2] = pt{x: -40, y: 80}
+	pts[s0] = pt{x: -superScale, y: -superScale}
+	pts[s1] = pt{x: 3 * superScale, y: -superScale}
+	pts[s2] = pt{x: -superScale, y: 3 * superScale}
 
 	type dTri struct{ a, b, c int }
 	tris := []dTri{{a: s0, b: s1, c: s2}}
