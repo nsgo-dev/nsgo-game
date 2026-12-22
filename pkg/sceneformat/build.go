@@ -358,6 +358,8 @@ type BuiltLayer struct {
 	TilingSprites []*BuiltObject
 	// NineSlices are the layer's built objects that carry a live nine-slice panel (BuiltObject.NineSlice), in Z order.
 	NineSlices []*BuiltObject
+	// Graphics are the layer's built objects that carry a live 2D vector graphic (BuiltObject.Graphics), in Z order.
+	Graphics []*BuiltObject
 	// Objects are the layer's top-level built objects in document order; each one's descendants hang from BuiltObject.Children.
 	Objects []*BuiltObject
 
@@ -383,6 +385,7 @@ type layerDrawItem struct {
 	poly        *BuiltObject
 	tiling      *BuiltObject
 	nineSlice   *BuiltObject
+	graphics    *BuiltObject
 	canvasGroup *BuiltObject
 	backBuffer  *BuiltObject
 	customDraw  *BuiltObject
@@ -413,6 +416,8 @@ type BuiltObject struct {
 	// NineSliceWidth and NineSliceHeight are the local destination dimensions of NineSlice from the "nineslice" component.
 	NineSliceWidth  float32
 	NineSliceHeight float32
+	// Graphics is the live retained 2D vector graphic built from Doc.Graphics2D, or nil when none is configured.
+	Graphics *sprite.Graphics
 	// Material is the material resolved from Doc.Material, or nil when the object names none. When Doc.LocalMaterial is false it is the resolver's shared value, so an edit reloaded into it reaches every scene that uses it; when Doc.LocalMaterial is true it is an independent clone (resource.Clone) whose unmodified fields still follow hot reloads via SyncMaterials.
 	Material *resource.Material
 	// Emitter is the live 2D particle emitter built from Doc.Particles, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform.
@@ -496,6 +501,9 @@ type BuiltObject struct {
 	tilingBaseTint     core.Color
 	nineSliceBaseAlpha float32
 	nineSliceBaseTint  core.Color
+	graphicsBaseAlpha  float32
+	graphicsBaseTint   core.Color
+	graphicsSheared    bool
 	cgAlpha            float32
 	cgModulate         core.Color
 	cgDrawables        []layerDrawable
@@ -823,7 +831,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 			bl.rebuildCanvasGroupDrawItems()
 		}
 
-		bl.Batches, bl.Skeletons, bl.Lines, bl.Polygons, bl.TilingSprites, bl.NineSlices, bl.drawItems = groupLayerDrawables(drawables)
+		bl.Batches, bl.Skeletons, bl.Lines, bl.Polygons, bl.TilingSprites, bl.NineSlices, bl.Graphics, bl.drawItems = groupLayerDrawables(drawables)
 		bl.drawables = drawables
 		for _, bo := range bl.Objects {
 			bl.appendSubtreeSkeletons(bo)
@@ -919,6 +927,7 @@ type layerDrawable struct {
 	poly        *BuiltObject
 	tiling      *BuiltObject
 	nineSlice   *BuiltObject
+	graphics    *BuiltObject
 	canvasGroup *BuiltObject
 	backBuffer  *BuiltObject
 	customDraw  *BuiltObject
@@ -1125,6 +1134,12 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	if bo.NineSlice != nil {
 		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, nineSlice: bo})
 	}
+	if err := buildObjectGraphics2D(bl, bo); err != nil {
+		return nil, err
+	}
+	if bo.Graphics != nil {
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, graphics: bo})
+	}
 	if bo.BackBufferCopy != nil {
 		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, backBuffer: bo})
 	}
@@ -1141,7 +1156,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		}
 	}
 	if bo.CanvasGroup != nil {
-		_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
+		_, _, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
 		bo.cgDrawables = cgDrawables
 		for _, dr := range cgDrawables {
 			if owner := dr.owner(); owner != nil && owner != bo {
@@ -1524,10 +1539,10 @@ func (l tilemapLoc) err(err error, steps ...string) error {
 	return &FieldError{Path: at(l.path, steps...), Err: err}
 }
 
-// groupLayerDrawables sorts drawables stably by Z, groups consecutive sprites sharing an atlas into sprite.Batch values, and returns the sprite batches list, the layer's skeleton, line, polygon, tiling sprite, and nine-slice lists, and the interleaved draw items preserving exact Z order.
-func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltObject, []*BuiltObject, []*BuiltObject, []*BuiltObject, []*BuiltObject, []layerDrawItem) {
+// groupLayerDrawables sorts drawables stably by Z, groups consecutive sprites sharing an atlas into sprite.Batch values, and returns the sprite batches list, the layer's skeleton, line, polygon, tiling sprite, nine-slice, and graphics lists, and the interleaved draw items preserving exact Z order.
+func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltObject, []*BuiltObject, []*BuiltObject, []*BuiltObject, []*BuiltObject, []*BuiltObject, []layerDrawItem) {
 	if len(drawables) == 0 {
-		return nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	slices.SortStableFunc(drawables, func(a, b layerDrawable) int {
 		return cmp.Compare(a.z, b.z)
@@ -1538,6 +1553,7 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 	var polygons []*BuiltObject
 	var tilingSprites []*BuiltObject
 	var nineSlices []*BuiltObject
+	var graphics []*BuiltObject
 	var items []layerDrawItem
 	for _, dr := range drawables {
 		if owner := dr.owner(); !owner.Active() {
@@ -1576,6 +1592,11 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 			items = append(items, layerDrawItem{nineSlice: dr.nineSlice})
 			continue
 		}
+		if dr.graphics != nil {
+			graphics = append(graphics, dr.graphics)
+			items = append(items, layerDrawItem{graphics: dr.graphics})
+			continue
+		}
 		if dr.canvasGroup != nil {
 			items = append(items, layerDrawItem{canvasGroup: dr.canvasGroup})
 			continue
@@ -1600,7 +1621,7 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 		batches = append(batches, b)
 		items = append(items, layerDrawItem{batch: b})
 	}
-	return batches, skeletons, lines, polygons, tilingSprites, nineSlices, items
+	return batches, skeletons, lines, polygons, tilingSprites, nineSlices, graphics, items
 }
 
 func (bo *BuiltObject) computeAppearance(parent *BuiltObject, od *ObjectDoc, visTable *VisibilityLayerTable) error {
@@ -1823,6 +1844,7 @@ func (bo *BuiltObject) Sync() bool {
 		ok = false
 	}
 	bo.syncNineSlice()
+	bo.syncGraphics()
 	for _, c := range bo.Children {
 		if !c.Sync() {
 			ok = false
@@ -1918,7 +1940,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		if !isFinite(scale) || scale == 0 || !isFinite(layer.Rotation) {
 			return
 		}
-		if layer.Tilemap == nil && layer.Map == nil && len(layer.Batches) == 0 && len(layer.Emitters) == 0 && len(layer.Effects) == 0 && len(layer.Skeletons) == 0 && len(layer.Lines) == 0 && len(layer.Polygons) == 0 && len(layer.TilingSprites) == 0 && len(layer.NineSlices) == 0 && len(layer.drawItems) == 0 {
+		if layer.Tilemap == nil && layer.Map == nil && len(layer.Batches) == 0 && len(layer.Emitters) == 0 && len(layer.Effects) == 0 && len(layer.Skeletons) == 0 && len(layer.Lines) == 0 && len(layer.Polygons) == 0 && len(layer.TilingSprites) == 0 && len(layer.NineSlices) == 0 && len(layer.Graphics) == 0 && len(layer.drawItems) == 0 {
 			return
 		}
 		if layer.usesCamera(s.Camera) {

@@ -2155,6 +2155,528 @@
       },
       "additionalProperties": false
     },
+    "Graphics2DDoc": {
+      "description": "Graphics2DDoc declares a retained 2D vector graphic on an ObjectDoc (ObjectDoc.Graphics2D) built into BuiltObject.Graphics (*sprite.Graphics).",
+      "type": "object",
+      "properties": {
+        "shapes": {
+          "description": "Shapes lists the ordered vector shapes drawn by this object's sprite.Graphics.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Graphics2DShapeDoc"
+          }
+        },
+        "alpha": {
+          "description": "Alpha is the graphic's opacity multiplier in [0, 1]; nil defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "tint": {
+          "description": "Tint is an optional CSS color string multiplying fill and stroke channels.",
+          "type": "string"
+        },
+        "blend": {
+          "description": "Blend selects how the vector graphic composites with pixels beneath it (default \"sourceOver\").",
+          "type": "string",
+          "enum": [
+            "sourceOver",
+            "sourceIn",
+            "sourceOut",
+            "sourceAtop",
+            "destinationOver",
+            "destinationIn",
+            "destinationOut",
+            "destinationAtop",
+            "lighter",
+            "copy",
+            "xor",
+            "multiply",
+            "screen",
+            "overlay",
+            "darken",
+            "lighten",
+            "colorDodge",
+            "colorBurn",
+            "hardLight",
+            "softLight",
+            "difference",
+            "exclusion",
+            "hue",
+            "saturation",
+            "color",
+            "luminosity"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Graphics2DFillDoc": {
+      "description": "Graphics2DFillDoc configures the fill paint and fill rule of a Graphics2DShapeDoc.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "Color is a CSS color string parsed by core.ParseColor (mutually exclusive with Gradient).",
+          "type": "string"
+        },
+        "gradient": {
+          "description": "Gradient configures a linear or radial gradient fill (mutually exclusive with Color).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Graphics2DGradientDoc"
+            }
+          ]
+        },
+        "alpha": {
+          "description": "Alpha multiplies fill opacity in [0, 1]; nil defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "fill_rule": {
+          "description": "FillRule selects \"nonzero\" (default) or \"evenodd\".",
+          "type": "string",
+          "enum": [
+            "nonzero",
+            "evenodd"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Graphics2DGradientDoc": {
+      "description": "Graphics2DGradientDoc describes a linear or radial gradient for a Graphics2D fill or stroke.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Kind selects \"linear\" or \"radial\".",
+          "type": "string",
+          "enum": [
+            "linear",
+            "radial"
+          ]
+        },
+        "x0": {
+          "description": "X0 and Y0 set the linear start point or radial inner circle center.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y0": {
+          "description": "X0 and Y0 set the linear start point or radial inner circle center.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "r0": {
+          "description": "R0 sets the inner circle radius for \"radial\" gradients (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "x1": {
+          "description": "X1 and Y1 set the linear end point or radial outer circle center.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y1": {
+          "description": "X1 and Y1 set the linear end point or radial outer circle center.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "r1": {
+          "description": "R1 sets the outer circle radius for \"radial\" gradients (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "spread": {
+          "description": "Spread selects how the gradient extends beyond [0, 1]: \"pad\" (default), \"reflect\", or \"repeat\".",
+          "type": "string",
+          "enum": [
+            "pad",
+            "reflect",
+            "repeat"
+          ]
+        },
+        "stops": {
+          "description": "Stops lists at least 2 color stops in non-decreasing offset order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Graphics2DGradientStopDoc"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Graphics2DGradientStopDoc": {
+      "description": "Graphics2DGradientStopDoc is one offset/color stop of a Graphics2DGradientDoc.",
+      "type": "object",
+      "properties": {
+        "offset": {
+          "description": "Offset is the stop position in [0, 1].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "color": {
+          "description": "Color is a CSS color string parsed by core.ParseColor.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Graphics2DShapeDoc": {
+      "description": "Graphics2DShapeDoc describes one filled and/or stroked vector shape (with optional extra subpaths and cutout holes) inside a Graphics2DDoc.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Kind selects the shape primitive: \"rect\", \"round_rect\", \"circle\", \"ellipse\", \"regular_poly\", \"star\", \"polygon\", or \"svg_path\".",
+          "type": "string",
+          "enum": [
+            "rect",
+            "round_rect",
+            "circle",
+            "ellipse",
+            "regular_poly",
+            "star",
+            "polygon",
+            "svg_path"
+          ]
+        },
+        "x": {
+          "description": "X and Y set the top-left corner for \"rect\" and \"round_rect\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y": {
+          "description": "X and Y set the top-left corner for \"rect\" and \"round_rect\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "width": {
+          "description": "Width and Height set the size for \"rect\" and \"round_rect\" (> 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "height": {
+          "description": "Width and Height set the size for \"rect\" and \"round_rect\" (> 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "radius": {
+          "description": "Radius sets the uniform corner radius for \"round_rect\", radius for \"circle\", or circumradius for \"regular_poly\".",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "radii": {
+          "description": "Radii optionally sets per-corner [topLeft, topRight, bottomRight, bottomLeft] radii for \"round_rect\".",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "cx": {
+          "description": "CX and CY set the center for \"circle\", \"ellipse\", \"regular_poly\", and \"star\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "cy": {
+          "description": "CX and CY set the center for \"circle\", \"ellipse\", \"regular_poly\", and \"star\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rx": {
+          "description": "RX and RY set the horizontal and vertical radii for \"ellipse\" (> 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "ry": {
+          "description": "RX and RY set the horizontal and vertical radii for \"ellipse\" (> 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sides": {
+          "description": "Sides sets the vertex count for \"regular_poly\" (>= 3) or spike count for \"star\" (>= 2).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "outer_radius": {
+          "description": "OuterRadius and InnerRadius set the outer (> 0) and inner (>= 0) radii for \"star\".",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "inner_radius": {
+          "description": "OuterRadius and InnerRadius set the outer (> 0) and inner (>= 0) radii for \"star\".",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rotation": {
+          "description": "Rotation turns \"regular_poly\" or \"star\" clockwise in radians.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "points": {
+          "description": "Points lists the [x, y] vertices for \"polygon\" (at least 3 points).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          }
+        },
+        "d": {
+          "description": "D holds an SVG 1.1 / SVG 2 path data string for \"svg_path\".",
+          "type": "string"
+        },
+        "subpaths": {
+          "description": "Subpaths optionally appends extra subpaths to this compound path before filling or stroking.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Graphics2DSubpathDoc"
+          }
+        },
+        "holes": {
+          "description": "Holes optionally carves cutout hole subpaths out of this shape's fill.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Graphics2DSubpathDoc"
+          }
+        },
+        "fill": {
+          "description": "Fill configures the shape's fill paint and fill rule.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Graphics2DFillDoc"
+            }
+          ]
+        },
+        "stroke": {
+          "description": "Stroke configures the shape's stroke paint, width, caps, joins, miter limit, and dashes.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Graphics2DStrokeDoc"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Graphics2DStrokeDoc": {
+      "description": "Graphics2DStrokeDoc configures the stroke paint, width, caps, joins, and dash pattern of a Graphics2DShapeDoc.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "Color is a CSS color string parsed by core.ParseColor (mutually exclusive with Gradient).",
+          "type": "string"
+        },
+        "gradient": {
+          "description": "Gradient configures a linear or radial gradient stroke (mutually exclusive with Color).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Graphics2DGradientDoc"
+            }
+          ]
+        },
+        "width": {
+          "description": "Width is the stroke thickness in local points (> 0).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "alpha": {
+          "description": "Alpha multiplies stroke opacity in [0, 1]; nil defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "cap": {
+          "description": "Cap selects open endpoint cap shape: \"butt\" (default), \"round\", or \"square\".",
+          "type": "string",
+          "enum": [
+            "butt",
+            "round",
+            "square"
+          ]
+        },
+        "join": {
+          "description": "Join selects corner join shape: \"miter\" (default), \"round\", or \"bevel\".",
+          "type": "string",
+          "enum": [
+            "miter",
+            "round",
+            "bevel"
+          ]
+        },
+        "miter_limit": {
+          "description": "MiterLimit caps miter join length relative to stroke width (0 defaults to 10).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "dash": {
+          "description": "Dash lists alternating dash and gap lengths in local points.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "dash_offset": {
+          "description": "DashOffset shifts where the dash pattern starts along the path.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "Graphics2DSubpathDoc": {
+      "description": "Graphics2DSubpathDoc describes one geometry subpath used in Graphics2DShapeDoc.Subpaths or Graphics2DShapeDoc.Holes.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Kind selects the subpath primitive: \"rect\", \"round_rect\", \"circle\", \"ellipse\", \"regular_poly\", \"star\", \"polygon\", or \"svg_path\".",
+          "type": "string",
+          "enum": [
+            "rect",
+            "round_rect",
+            "circle",
+            "ellipse",
+            "regular_poly",
+            "star",
+            "polygon",
+            "svg_path"
+          ]
+        },
+        "x": {
+          "description": "X and Y set the top-left corner for \"rect\" and \"round_rect\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y": {
+          "description": "X and Y set the top-left corner for \"rect\" and \"round_rect\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "width": {
+          "description": "Width and Height set the size for \"rect\" and \"round_rect\" (> 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "height": {
+          "description": "Width and Height set the size for \"rect\" and \"round_rect\" (> 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "radius": {
+          "description": "Radius sets the uniform corner radius for \"round_rect\", radius for \"circle\", or circumradius for \"regular_poly\".",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "radii": {
+          "description": "Radii optionally sets per-corner [topLeft, topRight, bottomRight, bottomLeft] radii for \"round_rect\".",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "cx": {
+          "description": "CX and CY set the center for \"circle\", \"ellipse\", \"regular_poly\", and \"star\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "cy": {
+          "description": "CX and CY set the center for \"circle\", \"ellipse\", \"regular_poly\", and \"star\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rx": {
+          "description": "RX and RY set the horizontal and vertical radii for \"ellipse\" (> 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "ry": {
+          "description": "RX and RY set the horizontal and vertical radii for \"ellipse\" (> 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sides": {
+          "description": "Sides sets the vertex count for \"regular_poly\" (>= 3) or spike count for \"star\" (>= 2).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "outer_radius": {
+          "description": "OuterRadius and InnerRadius set the outer (> 0) and inner (>= 0) radii for \"star\".",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "inner_radius": {
+          "description": "OuterRadius and InnerRadius set the outer (> 0) and inner (>= 0) radii for \"star\".",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rotation": {
+          "description": "Rotation turns \"regular_poly\" or \"star\" clockwise in radians.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "points": {
+          "description": "Points lists the [x, y] vertices for \"polygon\" (at least 3 points).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          }
+        },
+        "d": {
+          "description": "D holds an SVG 1.1 / SVG 2 path data string for \"svg_path\".",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "Joint3DComponent": {
       "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, sixDof, gear, rackAndPinion, pulley, or path).",
       "type": "object",
@@ -4941,6 +5463,14 @@
             }
           ]
         },
+        "graphics2d": {
+          "description": "Graphics2D optionally attaches a retained 2D vector graphic (shapes, SVG paths, holes, gradients, and strokes) rendered by sprite.Graphics.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Graphics2DDoc"
+            }
+          ]
+        },
         "z": {
           "description": "Z orders objects within the layer, children included; lower Z draws first, and ties keep document order with each parent before its children.",
           "type": "integer",
@@ -5844,6 +6374,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/BackBufferCopyDoc"
+            }
+          ]
+        },
+        "graphics2d": {
+          "description": "Graphics2D replaces the object's retained 2D vector graphic definition.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Graphics2DDoc"
             }
           ]
         },

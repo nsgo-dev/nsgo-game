@@ -1646,6 +1646,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		LightMask:        mergePtr(m, st, ctx, fn("lightMask"), b.LightMask, o.LightMask, t.LightMask),
 		CanvasGroup:      m.mergeCanvasGroup(st, ctx, fn("canvasGroup"), b.CanvasGroup, o.CanvasGroup, t.CanvasGroup),
 		BackBufferCopy:   m.mergeBackBufferCopy(st, ctx, fn("backBufferCopy"), b.BackBufferCopy, o.BackBufferCopy, t.BackBufferCopy),
+		Graphics2D:       m.mergeGraphics2D(st, ctx, fn("graphics2d"), b.Graphics2D, o.Graphics2D, t.Graphics2D),
 		Z:                mergePtr(m, st, ctx, fn("z"), b.Z, o.Z, t.Z),
 		Sprite:           m.mergeSprite(st, ctx, fn("sprite"), b.Sprite, o.Sprite, t.Sprite),
 		Material:         mergePtr(m, st, ctx, fn("material"), b.Material, o.Material, t.Material),
@@ -2140,6 +2141,89 @@ func (m *sceneMerger) mergeBackBufferCopy(st *sideTracker, ctx conflictCtx, pref
 		Rect:    mergePtr(m, st, ctx, prefix+".rect", b.Rect, ours.Rect, theirs.Rect),
 		Padding: mergeScalar(m, st, ctx, prefix+".padding", b.Padding, ours.Padding, theirs.Padding),
 		Scale:   mergePtr(m, st, ctx, prefix+".scale", b.Scale, ours.Scale, theirs.Scale),
+	}
+}
+
+func (m *sceneMerger) mergeGraphics2D(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *Graphics2DDoc) *Graphics2DDoc {
+	if graphics2DEqual(ours, theirs) {
+		if !graphics2DEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if graphics2DEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if graphics2DEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		st.mark(true, true)
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &Graphics2DDoc{}
+	}
+	var shapes []Graphics2DShapeDoc
+	switch {
+	case reflect.DeepEqual(ours.Shapes, theirs.Shapes):
+		if !reflect.DeepEqual(ours.Shapes, b.Shapes) {
+			st.mark(true, true)
+		}
+		shapes = ours.Shapes
+	case reflect.DeepEqual(ours.Shapes, b.Shapes):
+		st.mark(false, true)
+		shapes = theirs.Shapes
+	case reflect.DeepEqual(theirs.Shapes, b.Shapes):
+		st.mark(true, false)
+		shapes = ours.Shapes
+	default:
+		st.mark(true, true)
+		m.addConflict(MergeConflict{
+			Kind:    ConflictField,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix + ".shapes",
+			Message: "both sides modified shapes differently",
+			Base:    toYAMLValue(b.Shapes),
+			Ours:    toYAMLValue(ours.Shapes),
+			Theirs:  toYAMLValue(theirs.Shapes),
+		})
+		shapes = ours.Shapes
+	}
+	var clonedShapes []Graphics2DShapeDoc
+	if shapes != nil {
+		clonedShapes = make([]Graphics2DShapeDoc, len(shapes))
+		for i := range shapes {
+			clonedShapes[i] = shapes[i].Clone()
+		}
+	}
+	return &Graphics2DDoc{
+		Shapes: clonedShapes,
+		Alpha:  mergePtr(m, st, ctx, prefix+".alpha", b.Alpha, ours.Alpha, theirs.Alpha),
+		Tint:   mergeScalar(m, st, ctx, prefix+".tint", b.Tint, ours.Tint, theirs.Tint),
+		Blend:  mergeScalar(m, st, ctx, prefix+".blend", b.Blend, ours.Blend, theirs.Blend),
 	}
 }
 
@@ -3389,6 +3473,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		LightMask:        mergePtr(m, st, ctx, "lightMask", b.LightMask, o.LightMask, t.LightMask),
 		CanvasGroup:      m.mergeCanvasGroup(st, ctx, "canvasGroup", b.CanvasGroup, o.CanvasGroup, t.CanvasGroup),
 		BackBufferCopy:   m.mergeBackBufferCopy(st, ctx, "backBufferCopy", b.BackBufferCopy, o.BackBufferCopy, t.BackBufferCopy),
+		Graphics2D:       m.mergeGraphics2D(st, ctx, "graphics2d", b.Graphics2D, o.Graphics2D, t.Graphics2D),
 		Z:                mergeScalar(m, st, ctx, "z", b.Z, o.Z, t.Z),
 		Sprite:           m.mergeSprite(st, ctx, "sprite", b.Sprite, o.Sprite, t.Sprite),
 		Material:         mergeScalar(m, st, ctx, "material", b.Material, o.Material, t.Material),
@@ -3984,6 +4069,13 @@ func backBufferCopyEqual(a, b *BackBufferCopyDoc) bool {
 		ptrEqual(a.Scale, b.Scale)
 }
 
+func graphics2DEqual(a, b *Graphics2DDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 func camera3DEqual(a, b *Camera3DDoc) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -4261,6 +4353,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.LightMask, b.LightMask) &&
 		canvasGroupEqual(a.CanvasGroup, b.CanvasGroup) &&
 		backBufferCopyEqual(a.BackBufferCopy, b.BackBufferCopy) &&
+		graphics2DEqual(a.Graphics2D, b.Graphics2D) &&
 
 		ptrEqual(a.Z, b.Z) &&
 		spriteEqual(a.Sprite, b.Sprite) &&
@@ -4345,6 +4438,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		ptrEqual(a.LightMask, b.LightMask) &&
 		canvasGroupEqual(a.CanvasGroup, b.CanvasGroup) &&
 		backBufferCopyEqual(a.BackBufferCopy, b.BackBufferCopy) &&
+		graphics2DEqual(a.Graphics2D, b.Graphics2D) &&
 
 		a.Z == b.Z &&
 		spriteEqual(a.Sprite, b.Sprite) &&
@@ -4557,6 +4651,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		LightMask:        clonePtr(o.LightMask),
 		CanvasGroup:      o.CanvasGroup.Clone(),
 		BackBufferCopy:   o.BackBufferCopy.Clone(),
+		Graphics2D:       o.Graphics2D.Clone(),
 		Z:                clonePtr(o.Z),
 		Sprite:           cloneSprite(o.Sprite),
 		Material:         clonePtr(o.Material),
@@ -4654,6 +4749,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.LightMask = clonePtr(o.LightMask)
 	cp.CanvasGroup = o.CanvasGroup.Clone()
 	cp.BackBufferCopy = o.BackBufferCopy.Clone()
+	cp.Graphics2D = o.Graphics2D.Clone()
 	cp.Subdivide = clonePtr(o.Subdivide)
 	cp.Sprite = cloneSprite(o.Sprite)
 	cp.Occluder = cloneOccluder(o.Occluder)

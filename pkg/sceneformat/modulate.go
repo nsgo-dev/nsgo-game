@@ -596,6 +596,8 @@ func drawableObject(dr layerDrawable) *BuiltObject {
 		return dr.tiling
 	case dr.nineSlice != nil:
 		return dr.nineSlice
+	case dr.graphics != nil:
+		return dr.graphics
 	case dr.canvasGroup != nil:
 		return dr.canvasGroup
 	case dr.backBuffer != nil:
@@ -733,6 +735,8 @@ func (l *BuiltLayer) drawWithModulateScopeFilteredZ(d *core.Drawing, view *tilem
 				drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.nineSlice != nil:
 				drawNineSliceWithModulate(dr.nineSlice, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.graphics != nil:
+				drawGraphicsWithModulate(dr.graphics, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.canvasGroup != nil:
 				dr.canvasGroup.drawCanvasGroup(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 			case dr.customDraw != nil:
@@ -887,6 +891,8 @@ func (l *BuiltLayer) drawInterleavedMapAndObjectsScope(d *core.Drawing, view *ti
 			drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case dr.nineSlice != nil:
 			drawNineSliceWithModulate(dr.nineSlice, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+		case dr.graphics != nil:
+			drawGraphicsWithModulate(dr.graphics, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case dr.canvasGroup != nil:
 			dr.canvasGroup.drawCanvasGroup(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 		case dr.customDraw != nil:
@@ -1025,6 +1031,9 @@ func (l *BuiltLayer) drawObjectsWithCullScopeFiltered(d *core.Drawing, sceneScop
 	for _, bo := range l.NineSlices {
 		drawNineSliceWithModulate(bo, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 	}
+	for _, bo := range l.Graphics {
+		drawGraphicsWithModulate(bo, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+	}
 }
 
 func drawBuiltItems(d *core.Drawing, items []layerDrawItem, sceneScope *core.Scope, cullMask uint32, lightFilter objectLightFilter, tintRGB core.Color, alpha float32, tinted bool) {
@@ -1057,6 +1066,8 @@ func drawBuiltItems(d *core.Drawing, items []layerDrawItem, sceneScope *core.Sco
 			drawTilingSpriteWithModulate(item.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case item.nineSlice != nil:
 			drawNineSliceWithModulate(item.nineSlice, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+		case item.graphics != nil:
+			drawGraphicsWithModulate(item.graphics, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case item.canvasGroup != nil:
 			item.canvasGroup.drawCanvasGroup(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 		case item.customDraw != nil:
@@ -1466,6 +1477,9 @@ func builtObjectContainsWithScene(s *BuiltScene, bo *BuiltObject, lx, ly float32
 		}
 	}
 	if bo.Sprite != nil && builtSpriteContains(s, bo, lx, ly) {
+		return true
+	}
+	if bo.Graphics != nil && builtGraphicsContains(bo, lx, ly) {
 		return true
 	}
 	inv, ok := bo.World.Invert()

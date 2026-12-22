@@ -487,6 +487,43 @@ In `*.scene.yaml` files, attach the built-in `tiling_sprite` or `nineslice` comp
 
 Register both with `sceneformat.RegisterSpriteComponents(reg)` (or `sceneformat.SpriteComponentRegistry()`). `sceneformat.Build` populates `BuiltObject.TilingSprite` and `BuiltObject.NineSlice` (with `NineSliceWidth`/`NineSliceHeight`), interleaves them in exact layer Z order in `BuiltLayer`, syncs transforms and modulate on `BuiltObject.Sync`, and reports `image` and `atlas` references in `sceneformat.Dependencies`.
 
+## Retained 2D vector graphics (`Graphics` and `GraphicsContext`)
+
+`sprite.GraphicsContext` retains a resolution-independent command list of 2D vector paths, fills, and strokes that can be shared across multiple transformed `sprite.Graphics` instances without copying path geometry.
+
+```go
+badge := sprite.NewGraphicsContext()
+badge.RoundRect(-30, -20, 60, 40, 10).
+	Hole().
+	Circle(0, 0, 8).
+	FillStyle(sprite.GraphicsFill{
+		Gradient: core.CanvasLinear(-30, -20, 30, 20,
+			core.GradientStop{Offset: 0, Color: core.RGB(0x4488ff)},
+			core.GradientStop{Offset: 1, Color: core.RGB(0x113388)},
+		),
+	}).
+	StrokeStyle(sprite.GraphicsStroke{
+		Color: core.RGB(0xffffff),
+		Width: 2,
+		Cap:   core.CapRound,
+		Join:  core.JoinRound,
+		Dash:  []float32{6, 3},
+	})
+
+left := sprite.NewGraphicsWithContext(badge)
+left.X, left.Y = 60, 80
+right := sprite.NewGraphicsWithContext(badge)
+right.X, right.Y = 160, 80
+right.Rotation = 0.25
+left.Draw(d)
+right.Draw(d)
+```
+
+- **Fluent primitives, curves, and holes**: `Rect`, `RoundRect`, `RoundRectCorners`, `Circle`, `Ellipse`, `RegularPoly`, `Star`, `Polygon`, `MoveTo`, `LineTo`, `QuadTo`, `CubicTo`, `Arc`, `ArcTo`, `Close`, `Hole` (marks upcoming subpaths as opposite-winding holes before `Fill`), and `Cut` (carves the pending path out of the preceding committed `Fill`).
+- **SVG `d` path syntax**: `SVGPath(d)` and `ValidateSVGPath(d)` parse SVG 1.1 / SVG 2 path data (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`), including implicit repeats, compact number syntax, compact arc flags, smooth curve reflections, and endpoint-to-center elliptical arc conversion; parsing is atomic and rejects malformed syntax without mutating the context.
+- **Fills, strokes, bounds, and picking**: `Fill`, `FillWithRule`, `FillStyle` (solid color or linear/radial `core.CanvasGradient`, `core.NonZero` / `core.EvenOdd`), `Stroke`, and `StrokeStyle` (width, color/gradient, `core.LineCap`, `core.LineJoin`, `MiterLimit`, `Dash`, `DashOffset`). `Bounds()` returns the transformed axis-aligned bounds including curves and stroke widths, and `Contains(p)` hit-tests fills, holes, strokes, dashes, caps, joins, transforms, and `Mask`.
+- **Scene authoring (`graphics2d`)**: in `*.scene.yaml`, attach `graphics2d` to any object (`ObjectDoc.Graphics2D`, also overridable in `ObjectOverride.Graphics2D`) with declarative `shapes` (`rect`, `round_rect`, `circle`, `ellipse`, `regular_poly`, `star`, `polygon`, `svg_path`), `subpaths`, `holes`, `fill`, `stroke`, `alpha`, `tint`, and `blend`. `sceneformat.Build` populates `BuiltObject.Graphics`, renders in exact `BuiltLayer` Z order through `BuiltScene.Draw` and `RenderBuilt`, and uses `Graphics.Contains` in `BuiltScene.HitTest` / `HitTestAll`.
+
 ## Testing with nsgotest
 
 Because `Batch.Draw` records ordinary `core.DrawOp` operations on a `core.Canvas`, you can inspect what a batch drew headlessly with `nsgotest`:

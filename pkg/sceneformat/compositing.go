@@ -691,7 +691,7 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 			cgOwner.insertCanvasGroupDrawable(layerDrawable{z: z, customDraw: bo})
 		} else {
 			cgOwner.cgDrawables = removeCustomDrawable(cgOwner.cgDrawables, bo)
-			_, _, _, _, _, _, cgOwner.cgDrawItems = groupLayerDrawables(cgOwner.cgDrawables)
+			_, _, _, _, _, _, _, cgOwner.cgDrawItems = groupLayerDrawables(cgOwner.cgDrawables)
 		}
 		cgOwner.InvalidateCache()
 		if layer := s.Layer(bo.Layer); layer != nil {
@@ -840,7 +840,7 @@ func (bo *BuiltObject) insertCanvasGroupDrawable(dr layerDrawable) {
 		copy(bo.cgDrawables[idx+1:], bo.cgDrawables[idx:])
 		bo.cgDrawables[idx] = dr
 	}
-	_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
+	_, _, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
 }
 
 func (bo *BuiltObject) removeCanvasGroupDrawable(target *BuiltObject) {
@@ -857,7 +857,7 @@ func (bo *BuiltObject) removeCanvasGroupDrawable(target *BuiltObject) {
 	if len(kept) < len(bo.cgDrawables) {
 		clear(bo.cgDrawables[len(kept):])
 		bo.cgDrawables = kept
-		_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
+		_, _, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
 	}
 }
 
@@ -872,7 +872,7 @@ func (l *BuiltLayer) rebuildCanvasGroupDrawItems() {
 				continue
 			}
 			if bo.hasCanvasGroup() {
-				_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
+				_, _, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
 				bo.InvalidateCache()
 			}
 			walk(bo.Children)
@@ -2138,6 +2138,8 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 				drawTilingSpriteWithModulate(dr.tiling, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.nineSlice != nil:
 				drawNineSliceWithModulate(dr.nineSlice, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.graphics != nil:
+				drawGraphicsWithModulate(dr.graphics, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.canvasGroup != nil:
 				dr.canvasGroup.drawCanvasGroup(dst, s.CacheScope, s.CullMask, lightFilter, tintRGB, alpha, tinted)
 			case dr.customDraw != nil:

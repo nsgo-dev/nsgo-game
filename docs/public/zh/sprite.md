@@ -487,6 +487,43 @@ water.Draw(d)
 
 通过 `sceneformat.RegisterSpriteComponents(reg)`（或 `sceneformat.SpriteComponentRegistry()`）可注册这两种组件。`sceneformat.Build` 会构建 `BuiltObject.TilingSprite` 与 `BuiltObject.NineSlice`（含 `NineSliceWidth`/`NineSliceHeight`），在 `BuiltLayer` 中按精确 Z 顺序交错渲染，在 `BuiltObject.Sync` 时同步变换与调制状态，并在 `sceneformat.Dependencies` 中上报 `image` 和 `atlas` 依赖。
 
+## 保留式 2D 矢量图形（`Graphics` 与 `GraphicsContext`）
+
+`sprite.GraphicsContext` 保留一份与分辨率无关的 2D 矢量路径、填充和描边指令列表，可在多个带独立变换的 `sprite.Graphics` 实例之间直接共享而无需拷贝几何数据。
+
+```go
+badge := sprite.NewGraphicsContext()
+badge.RoundRect(-30, -20, 60, 40, 10).
+	Hole().
+	Circle(0, 0, 8).
+	FillStyle(sprite.GraphicsFill{
+		Gradient: core.CanvasLinear(-30, -20, 30, 20,
+			core.GradientStop{Offset: 0, Color: core.RGB(0x4488ff)},
+			core.GradientStop{Offset: 1, Color: core.RGB(0x113388)},
+		),
+	}).
+	StrokeStyle(sprite.GraphicsStroke{
+		Color: core.RGB(0xffffff),
+		Width: 2,
+		Cap:   core.CapRound,
+		Join:  core.JoinRound,
+		Dash:  []float32{6, 3},
+	})
+
+left := sprite.NewGraphicsWithContext(badge)
+left.X, left.Y = 60, 80
+right := sprite.NewGraphicsWithContext(badge)
+right.X, right.Y = 160, 80
+right.Rotation = 0.25
+left.Draw(d)
+right.Draw(d)
+```
+
+- **链式图元、曲线与镂空洞**：支持 `Rect`、`RoundRect`、`RoundRectCorners`、`Circle`、`Ellipse`、`RegularPoly`、`Star`、`Polygon`、`MoveTo`、`LineTo`、`QuadTo`、`CubicTo`、`Arc`、`ArcTo`、`Close`、`Hole`（在 `Fill` 前将后续子路径标记为反向绕序镂空洞）以及 `Cut`（将当前待提交路径从上一条 `Fill` 中挖空）。
+- **SVG `d` 路径语法**：`SVGPath(d)` 与 `ValidateSVGPath(d)` 完整解析 SVG 1.1 / SVG 2 路径数据（`M/m`、`L/l`、`H/h`、`V/v`、`C/c`、`S/s`、`Q/q`、`T/t`、`A/a`、`Z/z`），涵盖隐式重复命令、紧凑数值与紧凑圆弧标志、平滑控制点反射及端点到圆心的椭圆弧转换；解析具备原子性，遇到语法错误时直接报错而不修改上下文。
+- **填充、描边、包围盒与命中测试**：支持 `Fill`、`FillWithRule`、`FillStyle`（纯色或线性/径向 `core.CanvasGradient`，`core.NonZero` / `core.EvenOdd`）、`Stroke` 与 `StrokeStyle`（线宽、纯色/渐变、`core.LineCap`、`core.LineJoin`、`MiterLimit`、`Dash`、`DashOffset`）。`Bounds()` 返回包含曲线与描边扩展的变换后轴对齐包围盒，`Contains(p)` 精确判定填充、洞口、描边、虚线、线帽、连接点、变换与 `Mask`。
+- **场景声明（`graphics2d`）**：在 `*.scene.yaml` 中可为任意对象配置 `graphics2d`（`ObjectDoc.Graphics2D`，并支持 `ObjectOverride.Graphics2D` 覆盖），声明 `shapes`（`rect`、`round_rect`、`circle`、`ellipse`、`regular_poly`、`star`、`polygon`、`svg_path`）、`subpaths`、`holes`、`fill`、`stroke`、`alpha`、`tint` 与 `blend`。`sceneformat.Build` 构建 `BuiltObject.Graphics`，在 `BuiltScene.Draw` 与 `RenderBuilt` 中按精确 `BuiltLayer` Z 顺序绘制，并在 `BuiltScene.HitTest` / `HitTestAll` 中通过 `Graphics.Contains` 精确拾取。
+
 ## 使用 nsgotest 测试
 
 因为 `Batch.Draw` 记录的是 `core.Canvas` 上普通的 `core.DrawOp` 指令，你可以用 `nsgotest` 无头检查批次实际绘制了什么：
