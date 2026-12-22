@@ -1245,6 +1245,14 @@ func (t *TerrainLOD) ChunkWorldSize() float64 {
 	return t.chunkWorldSize
 }
 
+// WorldOrigin returns the double-precision world origin configured for t.
+func (t *TerrainLOD) WorldOrigin() WorldPos64 {
+	if t == nil {
+		return WorldPos64{}
+	}
+	return t.worldOrigin
+}
+
 // MaxLOD returns the coarsest LOD index managed by t.
 func (t *TerrainLOD) MaxLOD() int {
 	if t == nil {

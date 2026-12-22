@@ -1387,6 +1387,9 @@ type Renderer struct {
 	recordedKeys      map[string]struct{}
 
 	batchInst batchInstancingState
+
+	floatingOrigin      *world3d.FloatingOrigin
+	floatingOriginShift world3d.WorldPos64
 }
 
 type gpuDebugGroupTarget interface {

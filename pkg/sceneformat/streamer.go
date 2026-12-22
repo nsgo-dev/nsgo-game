@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 	"go.yaml.in/yaml/v3"
@@ -190,6 +191,10 @@ type StreamerConfig struct {
 	OnWarning func(msg string)
 	// OnError is called on the Update goroutine when reading or instancing a cell fails. A cell whose read fails is read again on the next Update; a cell whose instancing fails stays out of BuiltScene until it unloads and loads again. Neither keeps Waiting true.
 	OnError func(key CellKey, err error)
+	// FloatingOrigin optionally rebases always-loaded and streamed partition
+	// cell root objects into floating-origin local coordinates on commit and
+	// keeps committed cells synchronized across origin shifts.
+	FloatingOrigin *world3d.FloatingOrigin
 }
 
 type cellLoadPayload struct {
@@ -242,16 +247,17 @@ type stagingCell struct {
 }
 
 type committedCell struct {
-	key          CellKey
-	file         string
-	doc          *SceneDoc
-	origByID     map[string]*ObjectDoc
-	parentByID   map[string]string
-	layerByID    map[string]string
-	layerByTopID map[string]string
-	topOrder     []string
-	allOrder     []string
-	liveIDs      map[string]struct{}
+	key           CellKey
+	file          string
+	doc           *SceneDoc
+	origByID      map[string]*ObjectDoc
+	parentByID    map[string]string
+	layerByID     map[string]string
+	layerByTopID  map[string]string
+	topOrder      []string
+	allOrder      []string
+	liveIDs       map[string]struct{}
+	appliedOrigin world3d.WorldPos64
 }
 
 type gridStream struct {
@@ -294,6 +300,10 @@ type Streamer struct {
 
 	lastSources []StreamingSource
 	waitCells   []CellKey
+
+	floatingOrigin      *world3d.FloatingOrigin
+	originOffset        world3d.WorldPos64
+	alwaysAppliedOrigin world3d.WorldPos64
 
 	mu     sync.Mutex
 	closed bool
@@ -393,7 +403,19 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 		})
 	}
 
+	var initialOrigin world3d.WorldPos64
+	if cfg.FloatingOrigin != nil && validWorldPos64(cfg.FloatingOrigin.Origin) {
+		initialOrigin = cfg.FloatingOrigin.Origin
+	}
+
 	effectiveAlways := ApplyPersistence(alwaysDoc, persist, scenePath)
+	if initialOrigin != (world3d.WorldPos64{}) {
+		for li := range effectiveAlways.Layers {
+			for oi := range effectiveAlways.Layers[li].Objects {
+				rebaseObjectDocFromOrigin(&effectiveAlways.Layers[li].Objects[oi], initialOrigin)
+			}
+		}
+	}
 	built, err := buildScene(effectiveAlways, cfg.Resolver, persist, scenePath)
 	if err != nil {
 		return nil, fmt.Errorf("sceneformat: build always-loaded scene: %w", err)
@@ -455,21 +477,24 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 	}
 
 	st := &Streamer{
-		cfg:              cfg,
-		manifest:         manifest,
-		baseDir:          baseDir,
-		scene:            built,
-		signals:          sig,
-		world:            world,
-		compReg:          compReg,
-		persist:          persist,
-		scenePath:        scenePath,
-		cellEntries:      make(map[CellKey]PartitionCellEntry, len(manifest.Cells)),
-		staging:          make(map[CellKey]*stagingCell),
-		committed:        make(map[CellKey]*committedCell),
-		failed:           make(map[CellKey]struct{}),
-		alwaysOrigByID:   alwaysOrig,
-		alwaysParentByID: alwaysParent,
+		cfg:                 cfg,
+		manifest:            manifest,
+		baseDir:             baseDir,
+		scene:               built,
+		signals:             sig,
+		world:               world,
+		compReg:             compReg,
+		persist:             persist,
+		scenePath:           scenePath,
+		cellEntries:         make(map[CellKey]PartitionCellEntry, len(manifest.Cells)),
+		staging:             make(map[CellKey]*stagingCell),
+		committed:           make(map[CellKey]*committedCell),
+		failed:              make(map[CellKey]struct{}),
+		alwaysOrigByID:      alwaysOrig,
+		alwaysParentByID:    alwaysParent,
+		floatingOrigin:      cfg.FloatingOrigin,
+		originOffset:        initialOrigin,
+		alwaysAppliedOrigin: initialOrigin,
 	}
 
 	// Index manifest cells per grid.
@@ -568,6 +593,154 @@ func (s *Streamer) Manifest() *PartitionManifest {
 	return s.manifest
 }
 
+// SetFloatingOrigin attaches or detaches a world3d.FloatingOrigin on s.
+// When origin is non-nil and its current Origin differs from s's cumulative
+// rebase offset, already-committed cell roots and always-loaded root objects
+// are shifted immediately so all live objects share origin's local frame.
+func (s *Streamer) SetFloatingOrigin(origin *world3d.FloatingOrigin) {
+	if s == nil {
+		return
+	}
+	s.floatingOrigin = origin
+	if origin != nil {
+		s.syncFloatingOrigin()
+	}
+}
+
+// FloatingOrigin returns the world3d.FloatingOrigin attached to s, or nil.
+func (s *Streamer) FloatingOrigin() *world3d.FloatingOrigin {
+	if s == nil {
+		return nil
+	}
+	return s.floatingOrigin
+}
+
+// ShiftOrigin translates all currently committed partition cell root objects
+// and always-loaded root objects in s.Scene() by delta (additive shift:
+// newPos = oldPos + delta) and updates s's cumulative floating-origin offset
+// so subsequently committed or reloaded cells spawn in the same rebased frame
+// without double-shifting. Zero or non-finite deltas are ignored.
+func (s *Streamer) ShiftOrigin(delta math3d.Vec3) {
+	if s == nil || s.scene == nil || delta == (math3d.Vec3{}) || !delta.IsFinite() {
+		return
+	}
+	s.shiftCommittedObjects(delta)
+	step := world3d.WorldPos64{X: float64(delta.X), Y: float64(delta.Y), Z: float64(delta.Z)}
+	s.originOffset = s.originOffset.Sub(step)
+	s.alwaysAppliedOrigin = s.alwaysAppliedOrigin.Sub(step)
+	for _, cc := range s.committed {
+		if cc != nil {
+			cc.appliedOrigin = cc.appliedOrigin.Sub(step)
+		}
+	}
+}
+
+func validWorldPos64(p world3d.WorldPos64) bool {
+	return !math.IsNaN(p.X) && !math.IsInf(p.X, 0) &&
+		!math.IsNaN(p.Y) && !math.IsInf(p.Y, 0) &&
+		!math.IsNaN(p.Z) && !math.IsInf(p.Z, 0)
+}
+
+func rebaseObjectDocFromOrigin(o *ObjectDoc, origin world3d.WorldPos64) {
+	if o == nil || origin == (world3d.WorldPos64{}) {
+		return
+	}
+	o.X = float32(float64(o.X) - origin.X)
+	o.Y = float32(float64(o.Y) - origin.Y)
+	o.PosZ = float32(float64(o.PosZ) - origin.Z)
+}
+
+func worldObjectDocFromOrigin(o *ObjectDoc, origin world3d.WorldPos64) {
+	if o == nil || origin == (world3d.WorldPos64{}) {
+		return
+	}
+	o.X = float32(float64(o.X) + origin.X)
+	o.Y = float32(float64(o.Y) + origin.Y)
+	o.PosZ = float32(float64(o.PosZ) + origin.Z)
+}
+
+func (s *Streamer) syncFloatingOrigin() {
+	if s == nil || s.floatingOrigin == nil {
+		return
+	}
+	target := s.floatingOrigin.Origin
+	if target == s.originOffset || !validWorldPos64(target) {
+		return
+	}
+	diff := s.originOffset.Sub(target)
+	delta := math3d.Vec3{X: float32(diff.X), Y: float32(diff.Y), Z: float32(diff.Z)}
+	if delta != (math3d.Vec3{}) && delta.IsFinite() {
+		s.shiftCommittedObjects(delta)
+	}
+	s.originOffset = target
+	s.alwaysAppliedOrigin = target
+	for _, cc := range s.committed {
+		if cc != nil {
+			cc.appliedOrigin = target
+		}
+	}
+}
+
+func (s *Streamer) shiftCommittedObjects(delta math3d.Vec3) {
+	if s == nil || s.scene == nil {
+		return
+	}
+	for id := range s.alwaysOrigByID {
+		if s.alwaysParentByID[id] != "" {
+			continue
+		}
+		s.shiftLiveTopObject(id, delta)
+	}
+	for _, cc := range s.committed {
+		if cc == nil {
+			continue
+		}
+		for _, topID := range cc.topOrder {
+			s.shiftLiveTopObject(topID, delta)
+		}
+	}
+}
+
+func (s *Streamer) shiftLiveTopObject(id string, delta math3d.Vec3) {
+	bo := s.scene.Objects[id]
+	if bo.isDead() || bo.Doc == nil {
+		return
+	}
+	bo.Doc.X += delta.X
+	bo.Doc.Y += delta.Y
+	bo.Doc.PosZ += delta.Z
+	bo.Sync()
+	if s.world != nil && bo.entity != entities.Zero && s.world.Alive(bo.entity) {
+		if tr, ok := entities.Get[entities.Transform2D](s.world, bo.entity); ok && tr != nil {
+			next := *tr
+			next.X += delta.X
+			next.Y += delta.Y
+			s.world.Hierarchy2D().SetLocal(bo.entity, next)
+		}
+	}
+}
+
+func (s *Streamer) appliedOriginForObject(id string) world3d.WorldPos64 {
+	if _, ok := s.alwaysOrigByID[id]; ok {
+		if s.alwaysParentByID[id] == "" {
+			return s.alwaysAppliedOrigin
+		}
+		return world3d.WorldPos64{}
+	}
+	for _, cc := range s.committed {
+		if cc == nil {
+			continue
+		}
+		if _, ok := cc.origByID[id]; ok {
+			if cc.parentByID[id] == "" {
+				return cc.appliedOrigin
+			}
+			return world3d.WorldPos64{}
+		}
+	}
+	return world3d.WorldPos64{}
+}
+
 // SetDataLayer sets the runtime state of declared data layer name on s.Scene()
 // and updates both always-loaded objects and all currently loaded cells.
 func (s *Streamer) SetDataLayer(name string, state DataLayerState) error {
@@ -596,6 +769,8 @@ func (s *Streamer) Update(sources []StreamingSource) {
 		return
 	}
 	s.mu.Unlock()
+
+	s.syncFloatingOrigin()
 
 	s.lastSources = slices.Clone(sources)
 	plane := s.manifest.Partition.EffectivePlane()
@@ -752,7 +927,11 @@ func (s *Streamer) CaptureState() {
 	}
 	for id, orig := range s.alwaysOrigByID {
 		eff := s.effectiveOrigObjectState(id, s.alwaysOrigByID, s.alwaysParentByID)
-		s.captureLiveObject(id, orig, true, eff)
+		var origin world3d.WorldPos64
+		if s.alwaysParentByID[id] == "" {
+			origin = s.alwaysAppliedOrigin
+		}
+		s.captureLiveObject(id, orig, true, eff, origin)
 	}
 	for _, cc := range s.committed {
 		s.captureCellState(cc)
@@ -808,8 +987,20 @@ func (s *Streamer) Restore(snap StreamStateSnapshot) error {
 			s.scene.Free(id)
 			continue
 		}
+		origin := s.appliedOriginForObject(id)
 		if bo.Doc != nil {
 			applyObjectStateToDoc(bo.Doc, st)
+			if origin != (world3d.WorldPos64{}) {
+				if st.X != nil {
+					bo.Doc.X = float32(float64(bo.Doc.X) - origin.X)
+				}
+				if st.Y != nil {
+					bo.Doc.Y = float32(float64(bo.Doc.Y) - origin.Y)
+				}
+				if st.PosZ != nil {
+					bo.Doc.PosZ = float32(float64(bo.Doc.PosZ) - origin.Z)
+				}
+			}
 			bo.Sync()
 		}
 		if s.world != nil && bo.entity != entities.Zero && s.world.Alive(bo.entity) {
@@ -820,10 +1011,10 @@ func (s *Streamer) Restore(snap StreamStateSnapshot) error {
 					next = *tr
 				}
 				if st.X != nil {
-					next.X = *st.X
+					next.X = float32(float64(*st.X) - origin.X)
 				}
 				if st.Y != nil {
-					next.Y = *st.Y
+					next.Y = float32(float64(*st.Y) - origin.Y)
 				}
 				if st.Rotation != nil {
 					next.Rotation = *st.Rotation
@@ -1048,6 +1239,22 @@ func (s *Streamer) commitCell(sc *stagingCell) {
 		liveConns = append(liveConns, cloneConnection(c))
 	}
 
+	s.syncFloatingOrigin()
+	commitOrigin := s.originOffset
+	if commitOrigin != (world3d.WorldPos64{}) {
+		for _, stObj := range sc.staged {
+			if stObj.parent == nil {
+				rebaseObjectDocFromOrigin(&stObj.doc, commitOrigin)
+				if stObj.rootBO != nil {
+					if stObj.rootBO.Doc != nil && stObj.rootBO.Doc != &stObj.doc {
+						rebaseObjectDocFromOrigin(stObj.rootBO.Doc, commitOrigin)
+					}
+					stObj.rootBO.Sync()
+				}
+			}
+		}
+	}
+
 	committedIDs, err := s.scene.commitStagedObjects(sc.staged, liveConns, s.cfg.Resolver, s.world, s.signals)
 	if err != nil {
 		s.failed[sc.key] = struct{}{}
@@ -1058,14 +1265,15 @@ func (s *Streamer) commitCell(sc *stagingCell) {
 	}
 
 	cc := &committedCell{
-		key:          sc.key,
-		file:         sc.file,
-		doc:          sc.doc,
-		origByID:     make(map[string]*ObjectDoc),
-		parentByID:   make(map[string]string),
-		layerByID:    make(map[string]string),
-		layerByTopID: make(map[string]string),
-		liveIDs:      make(map[string]struct{}, len(committedIDs)),
+		key:           sc.key,
+		file:          sc.file,
+		doc:           sc.doc,
+		origByID:      make(map[string]*ObjectDoc),
+		parentByID:    make(map[string]string),
+		layerByID:     make(map[string]string),
+		layerByTopID:  make(map[string]string),
+		liveIDs:       make(map[string]struct{}, len(committedIDs)),
+		appliedOrigin: commitOrigin,
 	}
 	for li := range sc.doc.Layers {
 		ld := &sc.doc.Layers[li]
@@ -1137,7 +1345,11 @@ func (s *Streamer) captureCellState(cc *committedCell) {
 	for id, orig := range cc.origByID {
 		_, wasExpectedLive := cc.liveIDs[id]
 		eff := s.effectiveOrigObjectState(id, cc.origByID, cc.parentByID)
-		s.captureLiveObject(id, orig, wasExpectedLive, eff)
+		var origin world3d.WorldPos64
+		if cc.parentByID[id] == "" {
+			origin = cc.appliedOrigin
+		}
+		s.captureLiveObject(id, orig, wasExpectedLive, eff, origin)
 	}
 }
 
@@ -1160,7 +1372,7 @@ func (s *Streamer) effectiveOrigObjectState(id string, origByID map[string]*Obje
 	return eff
 }
 
-func (s *Streamer) captureLiveObject(id string, orig *ObjectDoc, wasExpectedLive bool, effState DataLayerState) {
+func (s *Streamer) captureLiveObject(id string, orig *ObjectDoc, wasExpectedLive bool, effState DataLayerState, appliedOrigin world3d.WorldPos64) {
 	if !wasExpectedLive {
 		return
 	}
@@ -1182,7 +1394,9 @@ func (s *Streamer) captureLiveObject(id string, orig *ObjectDoc, wasExpectedLive
 	// Sync moved Transform2D from ECS world if the entity's transform changed from orig.
 	if s.world != nil && bo.entity != entities.Zero && s.world.Alive(bo.entity) {
 		if tr, ok := entities.Get[entities.Transform2D](s.world, bo.entity); ok && tr != nil {
-			if tr.X != orig.X || tr.Y != orig.Y {
+			worldX := float32(float64(tr.X) + appliedOrigin.X)
+			worldY := float32(float64(tr.Y) + appliedOrigin.Y)
+			if worldX != orig.X || worldY != orig.Y {
 				liveDoc.X = tr.X
 				liveDoc.Y = tr.Y
 			}
@@ -1191,6 +1405,7 @@ func (s *Streamer) captureLiveObject(id string, orig *ObjectDoc, wasExpectedLive
 			}
 		}
 	}
+	worldObjectDocFromOrigin(&liveDoc, appliedOrigin)
 	st, changed := diffObjectDocState(orig, &liveDoc, existing)
 	if changed {
 		s.persist.SetObject(s.scenePath, id, st)
@@ -1243,7 +1458,11 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 				WalkObjects([]ObjectDoc{*orig}, func(o, _ *ObjectDoc) bool {
 					if _, live := cc.liveIDs[o.ID]; live {
 						if curOrig := cc.origByID[o.ID]; curOrig != nil {
-							s.captureLiveObject(o.ID, curOrig, true, DataLayerUnloaded)
+							var origin world3d.WorldPos64
+							if cc.parentByID[o.ID] == "" {
+								origin = cc.appliedOrigin
+							}
+							s.captureLiveObject(o.ID, curOrig, true, DataLayerUnloaded, origin)
 						}
 					}
 					return true
@@ -1286,6 +1505,9 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 					continue
 				}
 				applyObjectStateToDoc(&objDoc, st)
+			}
+			if parentID == "" && cc.appliedOrigin != (world3d.WorldPos64{}) {
+				rebaseObjectDocFromOrigin(&objDoc, cc.appliedOrigin)
 			}
 			objDoc.Children = s.scene.filterActiveChildrenWithOverrides(objDoc.Children, eff, persistLookup)
 			stagedObj, err := s.scene.stageUnprefixedObject(

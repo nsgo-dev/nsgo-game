@@ -813,19 +813,10 @@ func (r *Renderer) prepareTerrainShadows(cam *scene3d.Camera, writeGPU bool) err
 			continue
 		}
 
-		worldMat := t.Node.WorldMatrix()
-		if !mat4Finite(worldMat) {
+		worldMat, localCamPos, localFrustum, chunks, ok := r.evalTerrainFrame(t, cam)
+		if !ok {
 			clearFoliageShadows()
 			continue
-		}
-		localCamPos := cam.Pos
-		if worldMat != math3d.Mat4Identity() {
-			inv, ok := worldMat.Inverse()
-			if !ok || !mat4Finite(inv) {
-				clearFoliageShadows()
-				continue
-			}
-			localCamPos = inv.TransformPoint(cam.Pos)
 		}
 
 		if gt.lod != t.LOD {
@@ -866,8 +857,6 @@ func (r *Renderer) prepareTerrainShadows(cam *scene3d.Camera, writeGPU bool) err
 			gt.uniformRev = t.uniformRev
 		}
 
-		localFrustum := math3d.FrustumFromMat4(cam.ViewProj().Mul(worldMat))
-		chunks := t.LOD.Update(localCamPos, &localFrustum)
 		for _, ch := range chunks {
 			if ch.Mesh == nil || len(ch.Mesh.Indices) == 0 {
 				if cached, ok := gt.chunks[ch.Coord]; ok {
@@ -1025,19 +1014,10 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 			continue
 		}
 
-		worldMat := t.Node.WorldMatrix()
-		if !mat4Finite(worldMat) {
+		worldMat, localCamPos, localFrustum, chunks, ok := r.evalTerrainFrame(t, cam)
+		if !ok {
 			clearFoliage()
 			continue
-		}
-		localCamPos := cam.Pos
-		if worldMat != math3d.Mat4Identity() {
-			inv, ok := worldMat.Inverse()
-			if !ok || !mat4Finite(inv) {
-				clearFoliage()
-				continue
-			}
-			localCamPos = inv.TransformPoint(cam.Pos)
 		}
 
 		// If the caller replaced t.LOD in place (for example when swapping in a
@@ -1083,8 +1063,6 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 			gt.uniformRev = t.uniformRev
 		}
 
-		localFrustum := math3d.FrustumFromMat4(cam.ViewProj().Mul(worldMat))
-		chunks := t.LOD.Update(localCamPos, &localFrustum)
 		for _, ch := range chunks {
 			if ch.Mesh == nil || len(ch.Mesh.Indices) == 0 {
 				if cached, ok := gt.chunks[ch.Coord]; ok {
