@@ -1040,7 +1040,7 @@ func (c *AssetCaps) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// ParseByteSize parses one delivery.caps value written as text and accepts exactly what nsgo.yaml accepts for caps.main and caps.total: a non-negative YAML integer byte count, or a non-negative decimal integer followed by B, KiB, MiB, GiB, KB, MB or GB, such as 4MiB, 512KiB or 4MB. Surrounding whitespace is ignored. An empty value or YAML null (~, null) yields 0, which leaves a cap unset, as it does in YAML. AssetCaps.UnmarshalYAML decodes each cap with the same code, so a tool that reads sizes with ParseByteSize agrees with game release.
+// ParseByteSize parses one delivery.caps value written as text and accepts exactly what game.yaml accepts for an export preset's delivery.caps.main and delivery.caps.total: a non-negative YAML integer byte count, or a non-negative decimal integer followed by B, KiB, MiB, GiB, KB, MB or GB, such as 4MiB, 512KiB or 4MB. Surrounding whitespace is ignored. An empty value or YAML null (~, null) yields 0, which leaves a cap unset, as it does in YAML. AssetCaps.UnmarshalYAML decodes each cap with the same code, so a tool that reads sizes with ParseByteSize agrees with game release.
 func ParseByteSize(s string) (int64, error) {
 	n, err := decodeCapBytes(&yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(s)})
 	if err != nil {
