@@ -215,6 +215,58 @@ layers:
 	check("tilted_cam", []core.Point{rot(-200, -100), rot(200, -100), rot(200, 100), rot(-200, 100)})
 }
 
+// A polygon confiner reaching past the scene camera bounds is cut to them: the Director clamps every pose to the scene bounds afterwards, which would otherwise push a view the polygon placed past the left edge back across the slanted right wall.
+func TestBuildVCamDirector2DPolygonConfinerCutToSceneBounds(t *testing.T) {
+	src := `version: 3
+name: Edge
+virtualWidth: 160
+virtualHeight: 90
+camera:
+  bounds: {x: 0, y: 0, width: 1000, height: 1000}
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: slope
+        visible: false
+        components:
+          polygon2d:
+            points: [[-400, 0], [200, 0], [-200, 1000], [-400, 1000]]
+      - id: cam
+        x: 500
+        y: 500
+        components:
+          vcam:
+            version: 1
+            kind: fixed
+            priority: 10
+            confiner: slope
+`
+	doc, err := sceneformat.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	cam2d := &tilemap.Camera{Width: 160, Height: 90, Zoom: 1}
+	sys, err := sceneformat.BuildVCamDirector(sceneformat.VCamBuildOptions{Doc: doc, Camera2D: cam2d})
+	if err != nil {
+		t.Fatalf("BuildVCamDirector: %v", err)
+	}
+	for _, p := range sys.VCams["cam"].Confiner2D.Polygon {
+		if p.X < -1e-3 || p.X > 1000+1e-3 || p.Y < -1e-3 || p.Y > 1000+1e-3 {
+			t.Fatalf("Confiner2D.Polygon vertex %v lies outside the scene bounds", p)
+		}
+	}
+	sys.Director.Snap()
+	slope := []core.Point{{X: -400, Y: 0}, {X: 200, Y: 0}, {X: -200, Y: 1000}, {X: -400, Y: 1000}}
+	bounds := []core.Point{{X: 0, Y: 0}, {X: 1000, Y: 0}, {X: 1000, Y: 1000}, {X: 0, Y: 1000}}
+	pose := camera.Pose2D{X: cam2d.X, Y: cam2d.Y, Zoom: cam2d.Zoom}
+	for _, corner := range viewCornersOf(pose, 160, 90) {
+		if !insideConvexPolygon(slope, corner, 1e-2) || !insideConvexPolygon(bounds, corner, 1e-2) {
+			t.Fatalf("view at (%v, %v) has corner %v outside the slope polygon or the scene bounds", cam2d.X, cam2d.Y, corner)
+		}
+	}
+}
+
 func viewCornersOf(pose camera.Pose2D, viewW, viewH float32) []core.Point {
 	cam := tilemap.Camera{X: pose.X, Y: pose.Y, Zoom: pose.Zoom, Rotation: pose.Rotation, Width: viewW, Height: viewH}
 	return []core.Point{
@@ -369,6 +421,28 @@ layers:
         y: 500
         scaleX: 50
         scaleY: 50
+      - id: cam
+        components:
+          vcam:
+            version: 1
+            kind: fixed
+            confiner: zone
+`,
+			want: "outside the scene camera bounds",
+		},
+		"2D polygon outside scene bounds": {
+			src: `version: 3
+name: Bad
+camera:
+  bounds: {x: 0, y: 0, width: 100, height: 100}
+layers:
+  - name: world
+    objects:
+      - id: zone
+        visible: false
+        components:
+          polygon2d:
+            points: [[200, 0], [300, 0], [250, 80]]
       - id: cam
         components:
           vcam:

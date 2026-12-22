@@ -44,7 +44,7 @@ func (s *VCamSystem) resolveWorldTransform2D(id string) math2d.Affine {
 
 // buildConfiner2D builds the Confiner2D of a 2D vcam from its confiner object, or returns nil when spec.Confiner is empty.
 //
-// The area is the object's polygon2d outline (its convex hull), else its collider2d or trigger2d box, else the unit square its transform scales (a scaleX by scaleY box centered on its origin), all placed by the object's world transform. An area that stays an axis-aligned rectangle becomes Confiner2D.Bounds, intersected with the scene camera bounds; any other becomes Confiner2D.Polygon, with the scene camera bounds as Bounds.
+// The area is the object's polygon2d outline (its convex hull), else its collider2d or trigger2d box, else the unit square its transform scales (a scaleX by scaleY box centered on its origin), all placed by the object's world transform. An area that stays an axis-aligned rectangle becomes Confiner2D.Bounds, intersected with the scene camera bounds; any other becomes Confiner2D.Polygon, cut to the scene camera bounds and with them as Bounds.
 func (s *VCamSystem) buildConfiner2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *core.Bounds) (*camera.Confiner2D, error) {
 	if spec.Confiner == "" {
 		return nil, nil
@@ -79,6 +79,12 @@ func (s *VCamSystem) buildConfiner2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D 
 			return nil, vcamConfinerError(o.ID, fmt.Sprintf("confiner object %q outline does not span an area: %v", co.ID, err))
 		}
 		if sceneBounds2D != nil {
+			// The Director clamps every pose to the scene bounds after the confiner, so the polygon is cut to them first; otherwise that clamp could push a view the polygon placed past the bounds back across a slanted wall.
+			clipped, err := camera.NewPolygonConfiner2D(clipPolygonToBounds(conf.Polygon, *sceneBounds2D))
+			if err != nil {
+				return nil, vcamConfinerError(o.ID, fmt.Sprintf("confiner object %q lies outside the scene camera bounds", co.ID))
+			}
+			conf = clipped
 			b := *sceneBounds2D
 			conf.Bounds = &b
 		}
@@ -181,6 +187,40 @@ func intersectBounds(a, b core.Bounds) (core.Bounds, bool) {
 		Origin: core.Point{X: minX, Y: minY},
 		Size:   core.Size{Width: maxX - minX, Height: maxY - minY},
 	}, true
+}
+
+// clipPolygonToBounds returns the part of the convex polygon poly inside b, which is empty or has no area when they do not overlap.
+func clipPolygonToBounds(poly []core.Point, b core.Bounds) []core.Point {
+	minX, minY := float64(b.Origin.X), float64(b.Origin.Y)
+	maxX, maxY := minX+float64(b.Size.Width), minY+float64(b.Size.Height)
+	// Each edge of b keeps the points p with nx*p.X + ny*p.Y <= d.
+	edges := [4]struct{ nx, ny, d float64 }{
+		{-1, 0, -minX},
+		{1, 0, maxX},
+		{0, -1, -minY},
+		{0, 1, maxY},
+	}
+	cur := poly
+	for _, e := range edges {
+		next := make([]core.Point, 0, len(cur)+1)
+		for i := range cur {
+			a, c := cur[(i+len(cur)-1)%len(cur)], cur[i]
+			da := e.nx*float64(a.X) + e.ny*float64(a.Y) - e.d
+			dc := e.nx*float64(c.X) + e.ny*float64(c.Y) - e.d
+			if (da > 0) != (dc > 0) {
+				t := da / (da - dc)
+				next = append(next, core.Point{X: a.X + core.Points(t)*(c.X-a.X), Y: a.Y + core.Points(t)*(c.Y-a.Y)})
+			}
+			if dc <= 0 {
+				next = append(next, c)
+			}
+		}
+		cur = next
+		if len(cur) == 0 {
+			break
+		}
+	}
+	return cur
 }
 
 // buildConfiner3D builds the Confiner3D of a 3D vcam from its confiner object, or returns nil when spec.Confiner is empty.
