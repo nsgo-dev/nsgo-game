@@ -68,9 +68,18 @@ const (
 	// contrast-adaptive 5-tap sharpening pass clamped to the local
 	// neighborhood min/max to restore detail without ringing halos.
 	DynamicResolutionSharpen
+	// DynamicResolutionEASU applies 12-tap edge-directed spatial upscaling
+	// (oriented elliptical Lanczos-2 with min/max neighborhood deringing) and
+	// optional 5-tap RCAS sharpening controlled by RCASSharpness.
+	DynamicResolutionEASU
+	// DynamicResolutionTAAU applies FSR2-style temporal super-resolution
+	// (depth-dilated closest velocity, 5-tap Catmull-Rom history resampling,
+	// 3x3 YCoCg variance clipping, disocclusion and reactive rejection,
+	// 12-tap EASU cold-start fallback, and optional 5-tap RCAS sharpening).
+	DynamicResolutionTAAU
 )
 
-// String returns the filter name: "bilinear", "nearest", or "sharpen".
+// String returns the filter name: "bilinear", "nearest", "sharpen", "easu", or "taau".
 func (f DynamicResolutionFilter) String() string {
 	switch f {
 	case DynamicResolutionBilinear:
@@ -79,6 +88,10 @@ func (f DynamicResolutionFilter) String() string {
 		return "nearest"
 	case DynamicResolutionSharpen:
 		return "sharpen"
+	case DynamicResolutionEASU:
+		return "easu"
+	case DynamicResolutionTAAU:
+		return "taau"
 	default:
 		return fmt.Sprintf("DynamicResolutionFilter(%d)", uint8(f))
 	}
@@ -86,7 +99,7 @@ func (f DynamicResolutionFilter) String() string {
 
 // Valid reports whether f is a recognized filter mode.
 func (f DynamicResolutionFilter) Valid() bool {
-	return f <= DynamicResolutionSharpen
+	return f <= DynamicResolutionTAAU
 }
 
 // DynamicResolutionConfig configures [DynamicResolutionScaler] and
@@ -140,6 +153,10 @@ type DynamicResolutionConfig struct {
 	// Sharpness controls contrast-adaptive sharpening strength in [0, 1] when
 	// Filter is DynamicResolutionSharpen. Zero defaults to DefaultDynamicResolutionSharpness (0.25).
 	Sharpness float32
+	// RCASSharpness controls optional 5-tap Robust Contrast-Adaptive Sharpening
+	// strength in [0, 1] after [DynamicResolutionEASU] or [DynamicResolutionTAAU].
+	// Zero disables the extra RCAS sharpening pass.
+	RCASSharpness float32
 }
 
 // DefaultDynamicResolutionConfig returns the default 60 FPS dynamic resolution
@@ -246,6 +263,9 @@ func (c DynamicResolutionConfig) Validate() error {
 	}
 	if c.Sharpness < 0 || !dynResFinite32(c.Sharpness) {
 		return fmt.Errorf("%w: sharpness %v outside [0, 1]", ErrInvalidDynamicResolution, c.Sharpness)
+	}
+	if c.RCASSharpness < 0 || c.RCASSharpness > 1 || !dynResFinite32(c.RCASSharpness) {
+		return fmt.Errorf("%w: RCAS sharpness %v outside [0, 1]", ErrInvalidDynamicResolution, c.RCASSharpness)
 	}
 	if !c.Filter.Valid() {
 		return fmt.Errorf("%w: unknown filter %v", ErrInvalidDynamicResolution, c.Filter)
@@ -664,6 +684,17 @@ type DynamicResolutionTargetOptions struct {
 	DepthFormat gpu.TextureFormat
 	// DisableDepth creates a color-only offscreen target with no depth attachment.
 	DisableDepth bool
+	// KeepDepth stores the offscreen depth attachment at the end of Begin3D
+	// (DepthStoreOp: gpu.StoreStore) so subsequent passes such as temporal
+	// upscaling can sample [DynamicResolutionTarget.DepthTexture]. Automatically
+	// enabled whenever Filter is [DynamicResolutionTAAU] and DisableDepth is false.
+	KeepDepth bool
+	// ReversedZ configures reversed-Z depth conventions ([1, 0], clearing depth to
+	// 0.0 in Begin3D and using max-depth foreground dilation in TAAU).
+	ReversedZ bool
+	// LinearOutput marks the native output target as linear color space (for HDR
+	// targets or hardware sRGB targets where gamma encoding is performed by hardware).
+	LinearOutput bool
 	// OutputFormat is the color format of the native target passed to Upscale.
 	// Defaults to dev.SurfaceFormat() (or gpu.FormatRGBA8Unorm when undefined).
 	OutputFormat gpu.TextureFormat
@@ -780,19 +811,34 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 // scaled sub-rectangle [0, 0, scaledW, scaledH]. The upscale pass maps that
 // sub-rectangle across the full native viewport with half-texel UV clamping so
 // unused padding texels never bleed into the image.
+type dynResRetiredOffscreen struct {
+	owner        *core.Scope
+	rt           *gpu.RenderTarget
+	linearBG     *gpu.BindGroup
+	nearestBG    *gpu.BindGroup
+	colorTrackID uint64
+	depthTrackID uint64
+}
+
 type DynamicResolutionTarget struct {
-	cx           *core.Scope
-	baseScope    *core.Scope
-	rtOwner      *core.Scope
-	dev          *gpu.Device
-	scaler       *DynamicResolutionScaler
-	label        string
-	timingLabel  string
-	colorFormat  gpu.TextureFormat
-	depthFormat  gpu.TextureFormat
-	outputFormat gpu.TextureFormat
-	filter       DynamicResolutionFilter
-	sharpness    float32
+	cx            *core.Scope
+	baseScope     *core.Scope
+	rtOwner       *core.Scope
+	dev           *gpu.Device
+	scaler        *DynamicResolutionScaler
+	label         string
+	timingLabel   string
+	pass3DLabel   string
+	upscaleLabel  string
+	colorFormat   gpu.TextureFormat
+	depthFormat   gpu.TextureFormat
+	outputFormat  gpu.TextureFormat
+	filter        DynamicResolutionFilter
+	sharpness     float32
+	rcasSharpness float32
+	keepDepth     bool
+	reversedZ     bool
+	linearOutput  bool
 
 	quadVB      *gpu.Buffer
 	paramBuf    *gpu.Buffer
@@ -817,7 +863,15 @@ type DynamicResolutionTarget struct {
 	lastScaledH int
 	closed      bool
 
-	scratch [dynResUniformSize]byte
+	appliedJitterPx  [2]float32
+	hasAppliedJitter bool
+
+	upscaler         *taauUpscaler
+	retiredOffscreen []dynResRetiredOffscreen
+
+	passColorAtt [1]gpu.ColorAttachment
+	passDepthAtt gpu.DepthStencilAttachment
+	scratch      [dynResUniformSize]byte
 }
 
 // NewDynamicResolutionTarget creates the upscale pipelines, static quad buffer,
@@ -827,6 +881,12 @@ type DynamicResolutionTarget struct {
 func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicResolutionTargetOptions) (*DynamicResolutionTarget, error) {
 	if dev == nil {
 		return nil, fmt.Errorf("%w: nil gpu.Device", ErrInvalidDynamicResolution)
+	}
+	if dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is lost"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidDynamicResolution)
 	}
 	scaler := opts.Scaler
 	if scaler == nil {
@@ -865,6 +925,7 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 		return nil, fmt.Errorf("%w: unknown filter %v", ErrInvalidDynamicResolution, filter)
 	}
 	sharpness := cfg.Sharpness
+	rcasSharpness := cfg.RCASSharpness
 
 	// Fullscreen quad: 6 vertices, pos(x,y) + uv(u,v).
 	// Top-left (-1, +1) maps to UV (0, 0), matching top-left render viewport (0, 0).
@@ -877,7 +938,16 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 		-1, 1, 0, 0,
 	)
 
-	baseScope := childScope(cx)
+	blitMod, err := compileCachedWGSL(dynResBlitWGSL)
+	if err != nil {
+		return nil, fmt.Errorf("render3d: compile dynamic resolution blit shader: %w", err)
+	}
+	sharpenMod, err := compileCachedWGSL(dynResSharpenWGSL)
+	if err != nil {
+		return nil, fmt.Errorf("render3d: compile dynamic resolution sharpen shader: %w", err)
+	}
+
+	baseScope := ownedChildScope(cx)
 	var created []interface{ Close() error }
 	cleanupOnErr := func() {
 		for i := len(created) - 1; i >= 0; i-- {
@@ -886,160 +956,161 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 		disposeScope(baseScope)
 	}
 
-	quadVB, err := dev.CreateBuffer(baseScope, gpu.BufferDesc{
-		Label:    label + ".quad",
-		Usage:    gpu.UsageVertex,
-		Data:     quadVerts,
-		Retained: true,
-	})
-	if err != nil {
-		cleanupOnErr()
-		return nil, err
-	}
-	created = append(created, quadVB)
+	var (
+		quadVB      *gpu.Buffer
+		paramBuf    *gpu.Buffer
+		layout      *gpu.BindGroupLayout
+		linearSamp  *gpu.Sampler
+		nearestSamp *gpu.Sampler
+		blitPipe    *gpu.Pipeline
+		sharpenPipe *gpu.Pipeline
+		initErr     error
+	)
 
-	paramBuf, err := dev.CreateBuffer(baseScope, gpu.BufferDesc{
-		Label:    label + ".params",
-		Size:     dynResUniformSize,
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Retained: true,
-	})
-	if err != nil {
-		cleanupOnErr()
-		return nil, err
-	}
-	created = append(created, paramBuf)
+	runInScope(baseScope, func() {
+		if quadVB, initErr = dev.CreateBuffer(baseScope, gpu.BufferDesc{
+			Label:    label + ".quad",
+			Usage:    gpu.UsageVertex,
+			Data:     quadVerts,
+			Retained: true,
+		}); initErr != nil {
+			return
+		}
+		created = append(created, quadVB)
 
-	layout, err := dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-		Label: label + ".layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
-		},
-	})
-	if err != nil {
-		cleanupOnErr()
-		return nil, err
-	}
-	created = append(created, layout)
+		if paramBuf, initErr = dev.CreateBuffer(baseScope, gpu.BufferDesc{
+			Label:    label + ".params",
+			Size:     dynResUniformSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Retained: true,
+		}); initErr != nil {
+			return
+		}
+		created = append(created, paramBuf)
 
-	linearSamp, err := dev.CreateSampler(baseScope, gpu.SamplerDesc{
-		Label:        label + ".linear",
-		MinFilter:    gpu.FilterLinear,
-		MagFilter:    gpu.FilterLinear,
-		MipmapFilter: gpu.FilterNearest,
-		AddressU:     gpu.AddressClampToEdge,
-		AddressV:     gpu.AddressClampToEdge,
-		AddressW:     gpu.AddressClampToEdge,
-		Retained:     true,
-	})
-	if err != nil {
-		cleanupOnErr()
-		return nil, err
-	}
-	created = append(created, linearSamp)
-
-	nearestSamp, err := dev.CreateSampler(baseScope, gpu.SamplerDesc{
-		Label:        label + ".nearest",
-		MinFilter:    gpu.FilterNearest,
-		MagFilter:    gpu.FilterNearest,
-		MipmapFilter: gpu.FilterNearest,
-		AddressU:     gpu.AddressClampToEdge,
-		AddressV:     gpu.AddressClampToEdge,
-		AddressW:     gpu.AddressClampToEdge,
-		Retained:     true,
-	})
-	if err != nil {
-		cleanupOnErr()
-		return nil, err
-	}
-	created = append(created, nearestSamp)
-
-	blitMod, err := compileCachedWGSL(dynResBlitWGSL)
-	if err != nil {
-		cleanupOnErr()
-		return nil, fmt.Errorf("render3d: compile dynamic resolution blit shader: %w", err)
-	}
-	sharpenMod, err := compileCachedWGSL(dynResSharpenWGSL)
-	if err != nil {
-		cleanupOnErr()
-		return nil, fmt.Errorf("render3d: compile dynamic resolution sharpen shader: %w", err)
-	}
-
-	makePipe := func(pipeLabel string, mod *gpu.ShaderModule) (*gpu.Pipeline, error) {
-		return dev.CreatePipeline(baseScope, gpu.PipelineDesc{
-			Label:    pipeLabel,
-			Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
-			Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
-			Layouts:  []*gpu.BindGroupLayout{layout},
-			VertexBuffers: []gpu.VertexBufferLayout{{
-				Stride: 4 * 4,
-				Attributes: []gpu.VertexAttribute{
-					{Location: 0, Offset: 0, Format: gpu.VertexFloat32x2},
-					{Location: 1, Offset: 2 * 4, Format: gpu.VertexFloat32x2},
-				},
-			}},
-			Primitive: gpu.PrimitiveState{
-				Topology:  gpu.TopologyTriangleList,
-				FrontFace: gpu.FrontCCW,
-				CullMode:  gpu.CullNone,
+		if layout, initErr = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
+			Label: label + ".layout",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 			},
-			Targets: []gpu.ColorTargetState{{
-				Format:    outFmt,
-				WriteMask: gpu.ColorWriteAll,
-			}},
-		})
-	}
+		}); initErr != nil {
+			return
+		}
+		created = append(created, layout)
 
-	blitPipe, err := makePipe(label+".blit", blitMod)
-	if err != nil {
-		cleanupOnErr()
-		return nil, err
-	}
-	created = append(created, blitPipe)
+		if linearSamp, initErr = dev.CreateSampler(baseScope, gpu.SamplerDesc{
+			Label:        label + ".linear",
+			MinFilter:    gpu.FilterLinear,
+			MagFilter:    gpu.FilterLinear,
+			MipmapFilter: gpu.FilterNearest,
+			AddressU:     gpu.AddressClampToEdge,
+			AddressV:     gpu.AddressClampToEdge,
+			AddressW:     gpu.AddressClampToEdge,
+			Retained:     true,
+		}); initErr != nil {
+			return
+		}
+		created = append(created, linearSamp)
 
-	sharpenPipe, err := makePipe(label+".sharpen", sharpenMod)
-	if err != nil {
+		if nearestSamp, initErr = dev.CreateSampler(baseScope, gpu.SamplerDesc{
+			Label:        label + ".nearest",
+			MinFilter:    gpu.FilterNearest,
+			MagFilter:    gpu.FilterNearest,
+			MipmapFilter: gpu.FilterNearest,
+			AddressU:     gpu.AddressClampToEdge,
+			AddressV:     gpu.AddressClampToEdge,
+			AddressW:     gpu.AddressClampToEdge,
+			Retained:     true,
+		}); initErr != nil {
+			return
+		}
+		created = append(created, nearestSamp)
+
+		makePipe := func(pipeLabel string, mod *gpu.ShaderModule) (*gpu.Pipeline, error) {
+			return dev.CreatePipeline(baseScope, gpu.PipelineDesc{
+				Label:    pipeLabel,
+				Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+				Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+				Layouts:  []*gpu.BindGroupLayout{layout},
+				VertexBuffers: []gpu.VertexBufferLayout{{
+					Stride: 4 * 4,
+					Attributes: []gpu.VertexAttribute{
+						{Location: 0, Offset: 0, Format: gpu.VertexFloat32x2},
+						{Location: 1, Offset: 2 * 4, Format: gpu.VertexFloat32x2},
+					},
+				}},
+				Primitive: gpu.PrimitiveState{
+					Topology:  gpu.TopologyTriangleList,
+					FrontFace: gpu.FrontCCW,
+					CullMode:  gpu.CullNone,
+				},
+				Targets: []gpu.ColorTargetState{{
+					Format:    outFmt,
+					WriteMask: gpu.ColorWriteAll,
+				}},
+				Retained: true,
+			})
+		}
+
+		if blitPipe, initErr = makePipe(label+".blit", blitMod); initErr != nil {
+			return
+		}
+		created = append(created, blitPipe)
+
+		if sharpenPipe, initErr = makePipe(label+".sharpen", sharpenMod); initErr != nil {
+			return
+		}
+		created = append(created, sharpenPipe)
+	})
+	if initErr != nil {
 		cleanupOnErr()
-		return nil, err
+		return nil, initErr
 	}
-	created = append(created, sharpenPipe)
 
 	t := &DynamicResolutionTarget{
-		cx:           cx,
-		baseScope:    baseScope,
-		dev:          dev,
-		scaler:       scaler,
-		label:        label,
-		timingLabel:  opts.TimingLabel,
-		colorFormat:  colorFmt,
-		depthFormat:  depthFmt,
-		outputFormat: outFmt,
-		filter:       filter,
-		sharpness:    sharpness,
-		quadVB:       quadVB,
-		paramBuf:     paramBuf,
-		layout:       layout,
-		linearSamp:   linearSamp,
-		nearestSamp:  nearestSamp,
-		blitPipe:     blitPipe,
-		sharpenPipe:  sharpenPipe,
+		cx:            cx,
+		baseScope:     baseScope,
+		dev:           dev,
+		scaler:        scaler,
+		label:         label,
+		timingLabel:   opts.TimingLabel,
+		pass3DLabel:   label + ".3d",
+		upscaleLabel:  label + ".upscale",
+		colorFormat:   colorFmt,
+		depthFormat:   depthFmt,
+		outputFormat:  outFmt,
+		filter:        filter,
+		sharpness:     sharpness,
+		rcasSharpness: rcasSharpness,
+		keepDepth:     opts.KeepDepth,
+		reversedZ:     opts.ReversedZ,
+		linearOutput:  opts.LinearOutput,
+		quadVB:        quadVB,
+		paramBuf:      paramBuf,
+		layout:        layout,
+		linearSamp:    linearSamp,
+		nearestSamp:   nearestSamp,
+		blitPipe:      blitPipe,
+		sharpenPipe:   sharpenPipe,
 	}
-	t.baseTracked.add(baseScope, GPUResource{
-		Label: label + ".quad",
-		Kind:  GPUResourceBuffer,
-		Bytes: quadVB.Size(),
-		Owner: "dynres",
+	runInScope(baseScope, func() {
+		t.baseTracked.add(baseScope, GPUResource{
+			Label: label + ".quad",
+			Kind:  GPUResourceBuffer,
+			Bytes: quadVB.Size(),
+			Owner: "dynres",
+		})
+		t.baseTracked.add(baseScope, GPUResource{
+			Label: label + ".params",
+			Kind:  GPUResourceBuffer,
+			Bytes: paramBuf.Size(),
+			Owner: "dynres",
+		})
+		t.baseTracked.addPipeline(baseScope, label+".blit", "dynres")
+		t.baseTracked.addPipeline(baseScope, label+".sharpen", "dynres")
 	})
-	t.baseTracked.add(baseScope, GPUResource{
-		Label: label + ".params",
-		Kind:  GPUResourceBuffer,
-		Bytes: paramBuf.Size(),
-		Owner: "dynres",
-	})
-	t.baseTracked.addPipeline(baseScope, label+".blit", "dynres")
-	t.baseTracked.addPipeline(baseScope, label+".sharpen", "dynres")
 	return t, nil
 }
 
@@ -1113,6 +1184,65 @@ func (t *DynamicResolutionTarget) SetSharpness(s float32) {
 		return
 	}
 	t.sharpness = dynResClamp32(s, 0, 1)
+}
+
+// RCASSharpness returns the optional 5-tap RCAS sharpening strength used after
+// [DynamicResolutionEASU] and [DynamicResolutionTAAU].
+func (t *DynamicResolutionTarget) RCASSharpness() float32 {
+	if t == nil {
+		return 0
+	}
+	return t.rcasSharpness
+}
+
+// SetRCASSharpness updates the optional 5-tap RCAS sharpening strength in [0, 1]
+// for [DynamicResolutionEASU] and [DynamicResolutionTAAU]. Zero disables RCAS.
+// Non-finite inputs are ignored.
+func (t *DynamicResolutionTarget) SetRCASSharpness(s float32) {
+	if t == nil || !dynResFinite32(s) {
+		return
+	}
+	t.rcasSharpness = dynResClamp32(s, 0, 1)
+}
+
+// KeepDepth reports whether [Begin3D] stores the offscreen depth buffer
+// (gpu.StoreStore) so subsequent passes can sample [DepthTexture].
+// Automatically true when Filter is [DynamicResolutionTAAU] and depth is enabled.
+func (t *DynamicResolutionTarget) KeepDepth() bool {
+	if t == nil || t.depthFormat == gpu.FormatUndefined {
+		return false
+	}
+	return t.keepDepth || t.filter == DynamicResolutionTAAU
+}
+
+// SetKeepDepth toggles explicit depth preservation on [Begin3D]. Even when set
+// false, [DynamicResolutionTAAU] automatically retains depth while active.
+func (t *DynamicResolutionTarget) SetKeepDepth(keep bool) {
+	if t == nil {
+		return
+	}
+	t.keepDepth = keep
+}
+
+// ReversedZ reports whether [Begin3D] and temporal upscaling use reversed-Z
+// ([1, 0]) depth conventions.
+func (t *DynamicResolutionTarget) ReversedZ() bool {
+	if t == nil {
+		return false
+	}
+	return t.reversedZ
+}
+
+// SetReversedZ configures reversed-Z depth conventions for [Begin3D] and
+// temporal upscaling.
+func (t *DynamicResolutionTarget) SetReversedZ(reversedZ bool) {
+	if t == nil {
+		return
+	}
+	if t.reversedZ != reversedZ {
+		t.reversedZ = reversedZ
+		t.ResetHistory()
+	}
 }
 
 // ColorFormat returns the offscreen 3D color attachment format.
@@ -1193,24 +1323,38 @@ func (t *DynamicResolutionTarget) NativeSize() (w, h int) {
 	return t.lastNativeW, t.lastNativeH
 }
 
-// ByteSize estimates the resident GPU memory (in bytes) of the offscreen color
-// and depth attachments for [RenderStats.TextureBytes] and [Budget] checks.
+// ByteSize estimates the resident GPU memory (in bytes) of the offscreen color,
+// depth, and (when allocated) temporal/EASU upscaler attachments for
+// [RenderStats.TextureBytes] and [Budget] checks.
 func (t *DynamicResolutionTarget) ByteSize() uint64 {
-	if t == nil || t.rt == nil || !t.rt.Valid() || t.allocW <= 0 || t.allocH <= 0 {
+	if t == nil || t.closed {
 		return 0
 	}
-	pixels := uint64(t.allocW) * uint64(t.allocH)
-	bpp := uint64(dynResFormatBytesPerPixel(t.colorFormat))
-	if t.depthFormat != gpu.FormatUndefined {
-		bpp += uint64(dynResFormatBytesPerPixel(t.depthFormat))
+	var total uint64
+	if t.rt != nil && t.rt.Valid() && t.allocW > 0 && t.allocH > 0 {
+		pixels := uint64(t.allocW) * uint64(t.allocH)
+		bpp := uint64(dynResFormatBytesPerPixel(t.colorFormat))
+		if t.depthFormat != gpu.FormatUndefined {
+			bpp += uint64(dynResFormatBytesPerPixel(t.depthFormat))
+		}
+		total += pixels * bpp
 	}
-	return pixels * bpp
+	if t.upscaler != nil {
+		total += t.upscaler.byteSize()
+	}
+	return total
 }
 
 // Valid reports whether t has not been closed and its core GPU pipelines and
 // buffers are still live on its device.
 func (t *DynamicResolutionTarget) Valid() bool {
 	if t == nil || t.closed {
+		return false
+	}
+	if t.dev == nil || t.dev.IsLost() {
+		return false
+	}
+	if t.baseScope != nil && t.baseScope.Disposed() {
 		return false
 	}
 	return t.quadVB != nil && t.quadVB.Valid() &&
@@ -1249,53 +1393,70 @@ func (t *DynamicResolutionTarget) EnsureCapacity(nativeW, nativeH int) error {
 }
 
 func (t *DynamicResolutionTarget) reallocateTarget(w, h int) error {
-	nextOwner := childScope(t.baseScope)
-	newRT, err := t.dev.CreateRenderTarget(nextOwner, gpu.RenderTargetDesc{
-		Label:       t.label + ".rt",
-		Width:       uint32(w),
-		Height:      uint32(h),
-		ColorFormat: t.colorFormat,
-		DepthFormat: t.depthFormat,
-		Retained:    true,
+	nextOwner := ownedChildScope(t.baseScope)
+	var (
+		newRT        *gpu.RenderTarget
+		newLinearBG  *gpu.BindGroup
+		newNearestBG *gpu.BindGroup
+		newColorID   uint64
+		newDepthID   uint64
+		err          error
+	)
+	runInScope(nextOwner, func() {
+		if newRT, err = t.dev.CreateRenderTarget(nextOwner, gpu.RenderTargetDesc{
+			Label:       t.label + ".rt",
+			Width:       uint32(w),
+			Height:      uint32(h),
+			ColorFormat: t.colorFormat,
+			DepthFormat: t.depthFormat,
+			Retained:    true,
+		}); err != nil {
+			return
+		}
+
+		if newLinearBG, err = t.dev.CreateBindGroupDesc(nextOwner, gpu.BindGroupDesc{
+			Label:  t.label + ".linear.bg",
+			Layout: t.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: t.paramBuf, Size: dynResUniformSize},
+				{Binding: 1, Texture: newRT.Color},
+				{Binding: 2, Sampler: t.linearSamp},
+			},
+		}); err != nil {
+			_ = newRT.Close()
+			newRT = nil
+			return
+		}
+
+		if newNearestBG, err = t.dev.CreateBindGroupDesc(nextOwner, gpu.BindGroupDesc{
+			Label:  t.label + ".nearest.bg",
+			Layout: t.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: t.paramBuf, Size: dynResUniformSize},
+				{Binding: 1, Texture: newRT.Color},
+				{Binding: 2, Sampler: t.nearestSamp},
+			},
+		}); err != nil {
+			_ = newLinearBG.Close()
+			_ = newRT.Close()
+			newLinearBG = nil
+			newRT = nil
+			return
+		}
+
+		newColorID, newDepthID = trackRenderTargetAttachments(nextOwner, t.label+".rt", "dynres", uint32(w), uint32(h), t.colorFormat, t.depthFormat, 1)
 	})
 	if err != nil {
 		disposeScope(nextOwner)
 		return err
 	}
 
-	newLinearBG, err := t.dev.CreateBindGroupDesc(nextOwner, gpu.BindGroupDesc{
-		Label:  t.label + ".linear.bg",
-		Layout: t.layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: t.paramBuf, Size: dynResUniformSize},
-			{Binding: 1, Texture: newRT.Color},
-			{Binding: 2, Sampler: t.linearSamp},
-		},
-	})
-	if err != nil {
-		_ = newRT.Close()
-		disposeScope(nextOwner)
-		return err
+	if t.upscaler != nil {
+		t.retireOffscreen()
+		t.upscaler.resetHistory()
+	} else {
+		_ = t.closeOffscreen()
 	}
-
-	newNearestBG, err := t.dev.CreateBindGroupDesc(nextOwner, gpu.BindGroupDesc{
-		Label:  t.label + ".nearest.bg",
-		Layout: t.layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: t.paramBuf, Size: dynResUniformSize},
-			{Binding: 1, Texture: newRT.Color},
-			{Binding: 2, Sampler: t.nearestSamp},
-		},
-	})
-	if err != nil {
-		_ = newLinearBG.Close()
-		_ = newRT.Close()
-		disposeScope(nextOwner)
-		return err
-	}
-
-	newColorID, newDepthID := trackRenderTargetAttachments(nextOwner, t.label+".rt", "dynres", uint32(w), uint32(h), t.colorFormat, t.depthFormat, 1)
-	_ = t.closeOffscreen()
 	t.rtOwner = nextOwner
 	t.rt = newRT
 	t.linearBG = newLinearBG
@@ -1305,6 +1466,49 @@ func (t *DynamicResolutionTarget) reallocateTarget(w, h int) error {
 	t.allocW = w
 	t.allocH = h
 	return nil
+}
+
+func (t *DynamicResolutionTarget) retireOffscreen() {
+	if t.rt == nil && t.linearBG == nil && t.nearestBG == nil && t.rtOwner == nil {
+		return
+	}
+	t.retiredOffscreen = append(t.retiredOffscreen, dynResRetiredOffscreen{
+		owner:        t.rtOwner,
+		rt:           t.rt,
+		linearBG:     t.linearBG,
+		nearestBG:    t.nearestBG,
+		colorTrackID: t.colorTrackID,
+		depthTrackID: t.depthTrackID,
+	})
+	t.rtOwner = nil
+	t.rt = nil
+	t.linearBG = nil
+	t.nearestBG = nil
+	t.colorTrackID = 0
+	t.depthTrackID = 0
+	t.allocW = 0
+	t.allocH = 0
+}
+
+func (t *DynamicResolutionTarget) flushRetiredOffscreen() error {
+	var first error
+	for i := range t.retiredOffscreen {
+		r := t.retiredOffscreen[i]
+		untrackGPUResource(r.colorTrackID)
+		untrackGPUResource(r.depthTrackID)
+		for _, c := range []interface{ Close() error }{r.linearBG, r.nearestBG, r.rt} {
+			if c == nil {
+				continue
+			}
+			if err := c.Close(); err != nil && first == nil {
+				first = err
+			}
+		}
+		disposeScope(r.owner)
+		t.retiredOffscreen[i] = dynResRetiredOffscreen{}
+	}
+	t.retiredOffscreen = t.retiredOffscreen[:0]
+	return first
 }
 
 // Begin3D ensures offscreen capacity for (nativeW, nativeH), begins a render
@@ -1327,23 +1531,33 @@ func (t *DynamicResolutionTarget) Begin3D(rec RenderPassRecorder, nativeW, nativ
 		return nil, fmt.Errorf("%w: invalid scaled dimensions %dx%d", ErrInvalidDynamicResolution, scaledW, scaledH)
 	}
 
+	t.passColorAtt[0] = gpu.ColorAttachment{
+		Texture:    t.rt.Color,
+		LoadOp:     gpu.LoadClear,
+		StoreOp:    gpu.StoreStore,
+		ClearColor: clearColor,
+	}
 	desc := gpu.RenderPassDesc{
-		Label:       t.label + ".3d",
-		TimingLabel: t.timingLabel,
-		ColorAttachments: []gpu.ColorAttachment{{
-			Texture:    t.rt.Color,
-			LoadOp:     gpu.LoadClear,
-			StoreOp:    gpu.StoreStore,
-			ClearColor: clearColor,
-		}},
+		Label:            t.pass3DLabel,
+		TimingLabel:      t.timingLabel,
+		ColorAttachments: t.passColorAtt[:],
 	}
 	if t.rt.Depth != nil {
-		desc.DepthStencil = &gpu.DepthStencilAttachment{
+		storeOp := gpu.StoreDiscard
+		if t.KeepDepth() {
+			storeOp = gpu.StoreStore
+		}
+		clearDepth := float32(1.0)
+		if t.reversedZ {
+			clearDepth = 0.0
+		}
+		t.passDepthAtt = gpu.DepthStencilAttachment{
 			Texture:      t.rt.Depth,
 			DepthLoadOp:  gpu.LoadClear,
-			DepthStoreOp: gpu.StoreDiscard,
-			ClearDepth:   1.0,
+			DepthStoreOp: storeOp,
+			ClearDepth:   clearDepth,
 		}
+		desc.DepthStencil = &t.passDepthAtt
 	}
 
 	pass := rec.BeginRenderPass(desc)
@@ -1372,18 +1586,22 @@ func (t *DynamicResolutionTarget) Upscale(rec RenderPassRecorder, dst *gpu.Textu
 	if rec == nil {
 		return fmt.Errorf("%w: nil render pass recorder", ErrInvalidDynamicResolution)
 	}
+	if t != nil && (t.filter == DynamicResolutionEASU || t.filter == DynamicResolutionTAAU) {
+		return t.UpscaleTemporal(rec, dst, nativeW, nativeH, TemporalUpscaleInput{})
+	}
 	if err := t.prepareUpscale(nativeW, nativeH); err != nil {
 		return err
 	}
 	pushDebugGroup(rec, "render3d.post.upscale")
 	defer popDebugGroup(rec)
+	t.passColorAtt[0] = gpu.ColorAttachment{
+		Texture: dst,
+		LoadOp:  gpu.LoadClear,
+		StoreOp: gpu.StoreStore,
+	}
 	pass := rec.BeginRenderPass(gpu.RenderPassDesc{
-		Label: t.label + ".upscale",
-		ColorAttachments: []gpu.ColorAttachment{{
-			Texture: dst,
-			LoadOp:  gpu.LoadClear,
-			StoreOp: gpu.StoreStore,
-		}},
+		Label:            t.upscaleLabel,
+		ColorAttachments: t.passColorAtt[:],
 	})
 	t.recordUpscaleDraws(pass, nativeW, nativeH)
 	pass.End()
@@ -1395,9 +1613,21 @@ func (t *DynamicResolutionTarget) Upscale(rec RenderPassRecorder, dst *gpu.Textu
 // setting the viewport and scissor to the full native rectangle. This lets a
 // caller draw native-resolution GPU HUD elements in the same render pass right
 // after the upscaled 3D scene.
+//
+// [DynamicResolutionTAAU] requires internal native-resolution history passes
+// and returns an error wrapping [ErrInvalidDynamicResolution]; use [Upscale] or
+// [UpscaleTemporal] instead.
 func (t *DynamicResolutionTarget) UpscaleIntoPass(pass *gpu.RenderPass, nativeW, nativeH int) error {
 	if pass == nil {
 		return fmt.Errorf("%w: nil render pass", ErrInvalidDynamicResolution)
+	}
+	if t != nil {
+		if t.filter == DynamicResolutionTAAU {
+			return fmt.Errorf("%w: DynamicResolutionTAAU requires Upscale or UpscaleTemporal (cannot run inside an existing render pass)", ErrInvalidDynamicResolution)
+		}
+		if t.filter == DynamicResolutionEASU {
+			return t.upscaleEASUIntoPass(pass, nativeW, nativeH)
+		}
 	}
 	if err := t.prepareUpscale(nativeW, nativeH); err != nil {
 		return err
@@ -1518,7 +1748,19 @@ func (t *DynamicResolutionTarget) Close() error {
 		return nil
 	}
 	t.closed = true
-	first := t.closeOffscreen()
+	var first error
+	if t.upscaler != nil {
+		if err := t.upscaler.close(); err != nil && first == nil {
+			first = err
+		}
+		t.upscaler = nil
+	}
+	if err := t.flushRetiredOffscreen(); err != nil && first == nil {
+		first = err
+	}
+	if err := t.closeOffscreen(); err != nil && first == nil {
+		first = err
+	}
 	t.baseTracked.release()
 	for _, c := range []interface{ Close() error }{
 		t.sharpenPipe,

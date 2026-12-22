@@ -1250,27 +1250,31 @@ target, err := render3d.NewDynamicResolutionTarget(cx, dev, render3d.DynamicReso
 		TargetFrameTime: time.Second / 60,
 		MinScale:        0.5,
 		MaxScale:        1.0,
-		Filter:          render3d.DynamicResolutionBilinear, // or DynamicResolutionNearest / DynamicResolutionSharpen
+		Filter:          render3d.DynamicResolutionTAAU, // or Bilinear / Nearest / Sharpen / EASU
+		RCASSharpness:   0.25,                           // optional 5-tap RCAS sharpening for EASU/TAAU
 	},
 })
 
 // In gpu.ViewProps.OnFrame (with scene.Overlay3D mounted over gpu.View for a native-res HUD):
 w, h := frame.Size()
+target.BeginFrame()
+target.ApplyJitterForSize(cam, frameIndex, w, h) // Halton sub-pixel jitter scaled for TAAU
+camBuf.WriteCamera(cam)
 pass3d, err := target.Begin3D(frame, w, h, core.RGB(0x10141c))
 pass3d.SetPipeline(scenePipe)
 pass3d.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
 mesh.Draw(pass3d)
 pass3d.End()
 
-_ = target.Upscale(frame, nil, w, h) // blits scaled 3D sub-viewport to native surface
+_ = target.UpscaleTemporal(frame, nil, w, h, render3d.TemporalUpscaleInput{Camera: cam})
 frame.Submit()
 target.RecordPassTimings(frame.PassTimings()) // or target.RecordFrameTime(gpuDuration)
 ```
 
 - **Proportional fill-rate controller with hysteresis**: because fragment work scales with `scale²`, `DynamicResolutionScaler.RecordFrameTime` smooths GPU timings with an EMA (`SmoothingAlpha`), ignores loading/resume spikes above `HitchLimit`, holds steady inside `±Deadband`, steps down promptly on overload (`CooldownDown`, `StepDown`), and recovers smoothly under sustained headroom (`CooldownUp`, `StepUp`). Use `SetFixedScale`, `ClearFixedScale`, `SetEnabled`, and `SetScaleBounds` (for example capping `MaxScale` to `quality.Preset.ResolutionScale`) to override or bound adaptation.
-- **Zero-reallocation sub-viewport scaling**: `DynamicResolutionTarget` allocates its offscreen color+depth `gpu.RenderTarget` at native capacity and sets `SetViewport` and `SetScissor` to `[0, 0, scaledW, scaledH]` on each `Begin3D` call, so scale changes never churn GPU textures. `Upscale` clamps UVs to half-texel inset bounds of the active sub-rectangle so unused padding texels never bleed into the edges.
-- **Native-resolution HUD**: mount [`scene.Overlay3D`](scene.md#2d-layers-over-a-3d-view-overlay3d) over `gpu.View` so 2D HUD layers draw in a crisp 1:1 native `core.Canvas`, record a follow-up `gpu.LoadLoad` native HUD pass after `Upscale`, or call `UpscaleIntoPass` inside a single native color pass and draw GPU HUD elements right after it.
-- **Upscale filters**: switch between `DynamicResolutionBilinear`, `DynamicResolutionNearest`, and `DynamicResolutionSharpen` (a 5-tap contrast-adaptive sharpening pass clamped to the local neighborhood min/max) at runtime via `SetFilter` and `SetSharpness` without reallocating pipelines or textures.
+- **Zero-reallocation sub-viewport scaling**: `DynamicResolutionTarget` allocates its offscreen color+depth `gpu.RenderTarget` at native capacity and sets `SetViewport` and `SetScissor` to `[0, 0, scaledW, scaledH]` on each `Begin3D` call, so scale changes never churn GPU textures. `Upscale` and `UpscaleTemporal` clamp every sample strictly inside the active sub-rectangle so unused padding texels never bleed into edges. Set `KeepDepth: true` (automatically enabled for `DynamicResolutionTAAU`) to store the sub-resolution depth attachment for `DepthTexture()` and temporal reprojection, and `ReversedZ: true` for reversed-Z `[1, 0]` depth.
+- **Native-resolution HUD**: mount [`scene.Overlay3D`](scene.md#2d-layers-over-a-3d-view-overlay3d) over `gpu.View` so 2D HUD layers draw in a crisp 1:1 native `core.Canvas`, record a follow-up `gpu.LoadLoad` native HUD pass after `Upscale`/`UpscaleTemporal`, or call `UpscaleIntoPass` inside a single native color pass for single-pass filters (`Bilinear`, `Nearest`, `Sharpen`, `EASU`).
+- **Upscale filters, EASU, and TAAU**: switch via `SetFilter`, `SetSharpness`, and `SetRCASSharpness` across `DynamicResolutionBilinear`, `DynamicResolutionNearest`, `DynamicResolutionSharpen`, `DynamicResolutionEASU` (12-tap oriented elliptical Lanczos-2 edge-directed spatial upscaling with min/max deringing), and `DynamicResolutionTAAU` (FSR2-style temporal super-resolution with 3×3 foreground-dilated closest velocity from an optional `Velocity` texture or `PrevViewProj` fallback, 5-tap Catmull-Rom history resampling, 3×3 YCoCg variance clipping, depth disocclusion and optional `Reactive` mask rejection, 12-tap EASU cold-start fallback, and optional 5-tap RCAS sharpening). Use `HaltonJitter2D`, `JitterPhaseCount`, `JitterOffset` / `ApplyJitter`, `MipLODBias()` (`log2(scale)` below native, `0` at native), `ResetHistory()`, and `BeginFrame()` to drive sub-pixel temporal convergence without ghosting across motion or dynamic scale changes.
 
 ## Baked lightmaps (`LightmapMesh`, `LightmapRenderer`)
 
