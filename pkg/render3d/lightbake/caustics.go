@@ -140,6 +140,9 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 		if n.LenSq() <= 1e-12 {
 			n = hit.FaceNormal
 		}
+		if mat.occludesBase() {
+			base = rt.occludedBase(&hit, r, n, hit.FaceNormal, base, nil)
+		}
 		cosI := math3d.Clamp(float32(math.Abs(float64(n.Dot(r.Dir)))), 0, 1)
 		ior := effectiveIOR(mat.IOR)
 		oneMinusF := max(1-fresnelDielectric(cosI, ior), 0)
@@ -801,6 +804,9 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			n = fn
 		}
 		geomN := n
+		if mat.BevelRadius > 0 {
+			n = rt.bevelShadingNormal(&hit, tri, r, n, wi)
+		}
 		backFace := tri.faceNormal.Dot(r.Dir) > 0
 
 		// Inside a transmissive solid: apply volume absorption, then reflect by exact Fresnel (including TIR) or refract out.
@@ -849,7 +855,8 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			var base math3d.Vec3
 			var metal, rough, tr float32
 			if rt.mapsFor(hit.MatIdx) != nil {
-				sp := rt.shade(&hit, tri, r, n)
+				sp := rt.shade(&hit, tri, r, geomN)
+				sp.applyBevel(r, geomN, n)
 				base = math3d.Vec3{
 					X: nonNegativeOrZero(sp.base.X),
 					Y: nonNegativeOrZero(sp.base.Y),
@@ -866,6 +873,9 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				metal = unitOrZero(mat.Metallic)
 				rough = unitOrZero(mat.Roughness)
 				tr = unitOrZero(mat.Transmission)
+			}
+			if mat.occludesBase() {
+				base = rt.occludedBase(&hit, r, geomN, fn, base, nil)
 			}
 			cc := unitOrZero(mat.Clearcoat)
 			ccRough := unitOrZero(mat.ClearcoatRoughness)

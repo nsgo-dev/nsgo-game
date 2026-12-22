@@ -1759,7 +1759,7 @@ blend: multiply
 roughness: 0.9
 ```
 
-Material resources also accept `clearcoat` and `clearcoatRoughness` (both finite in `[0, 1]`, defaulting to `0`, refused alongside `shader`) for a `KHR_materials_clearcoat` layer over the metallic-roughness base, shaded by `scenemodel.Renderer` on lit parts (ignored on lightmapped and transmissive parts). They also accept a `sheen` block (`color`, `strength` and `roughness`, as `KHR_materials_sheen`) and a `subsurface` block (`amount`, `color` and `radius`, as `KHR_materials_diffuse_transmission` and `KHR_materials_volume`), both refused alongside `shader` ([Resources](resources.md#material)).
+Material resources also accept `clearcoat` and `clearcoatRoughness` (both finite in `[0, 1]`, defaulting to `0`, refused alongside `shader`) for a `KHR_materials_clearcoat` layer over the metallic-roughness base, shaded by `scenemodel.Renderer` on lit parts (ignored on lightmapped and transmissive parts). They also accept a `sheen` block (`color`, `strength` and `roughness`, as `KHR_materials_sheen`) and a `subsurface` block (`amount`, `color` and `radius`, as `KHR_materials_diffuse_transmission` and `KHR_materials_volume`), both refused alongside `shader`, as are the `bevel` (`radius`, `samples`) and `ambientOcclusion` (`radius`, `strength`, `color`, `samples`) blocks that only path-traced renders read ([Resources](resources.md#material)).
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json

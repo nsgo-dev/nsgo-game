@@ -339,6 +339,12 @@ func partMaterial(p *scenemodel.Part) Material {
 		IOR:                p.Material.IOR,
 		Emissive:           p.Material.Emissive,
 		DoubleSided:        p.Material.DoubleSided,
+		BevelRadius:        p.Material.Bevel.Radius,
+		BevelSamples:       p.Material.Bevel.Samples,
+		AORadius:           p.Material.AmbientOcclusion.Radius,
+		AOStrength:         p.Material.AmbientOcclusion.Strength,
+		AOSamples:          p.Material.AmbientOcclusion.Samples,
+		AOColor:            p.Material.AmbientOcclusion.Color,
 	}
 	sampler := func(t *scenemodel.Texture) *render3d.SamplerOptions {
 		s := t.Sampler
