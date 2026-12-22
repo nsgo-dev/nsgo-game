@@ -319,6 +319,37 @@ func TestDecompressGLBInPlaceAndDataURI(t *testing.T) {
 	if len(got.Buffers) != 1 {
 		t.Fatalf("%d buffers, want the fallback and data: URI buffers removed", len(got.Buffers))
 	}
+
+	// Buffer 0 is a fallback buffer with a uri that nothing fetches, the streams sit in a data: URI buffer, and there is no BIN chunk.
+	fallbackFirst := editGLB(t, compressed, func(doc map[string]any, bin []byte) []byte {
+		buffers := doc["buffers"].([]any)
+		n := int(buffers[0].(map[string]any)["byteLength"].(float64))
+		fallback := buffers[1].(map[string]any)
+		fallback["uri"] = "fallback.bin"
+		doc["buffers"] = []any{fallback, map[string]any{"byteLength": n, "uri": "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(bin[:n])}}
+		for _, v := range doc["bufferViews"].([]any) {
+			view := v.(map[string]any)
+			b, _ := view["buffer"].(float64)
+			view["buffer"] = 1 - b
+			exts, _ := view["extensions"].(map[string]any)
+			if ext, ok := exts["KHR_meshopt_compression"].(map[string]any); ok {
+				ext["buffer"] = 1
+			}
+		}
+		return nil
+	})
+	if _, err := gltf.Load(fallbackFirst, nil); err != nil {
+		t.Fatal(err)
+	}
+	out, err = gltf.DecompressGLB(fallbackFirst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNoMeshopt(t, out)
+	if buffer0 := glbJSON(t, out)["buffers"].([]any)[0].(map[string]any); buffer0["uri"] != nil {
+		t.Fatalf("buffer 0 keeps uri %v, want it to name the BIN chunk", buffer0["uri"])
+	}
+	requireSameLoad(t, want, mustLoad(t, out))
 }
 
 func splitGLBBin(t testing.TB, data []byte) []byte {
