@@ -233,3 +233,36 @@ emitters3d:
 		t.Fatal("effect mesh emitter spawned no particles")
 	}
 }
+
+// TestLoadConfig3DMeshShapeKeepsShapeTransform checks that resolving a mesh shape's surface keeps the offset, rotation and scale the definition gives the shape.
+func TestLoadConfig3DMeshShapeKeepsShapeTransform(t *testing.T) {
+	const doc = `version: 1
+shape:
+  kind: mesh
+  meshPath: models/rock.glb
+  offset: {x: 100}
+  rotation: {w: 1}
+  scale: {x: 2, y: 1, z: 1}
+maxParticles: 64
+lifetimeMin: 1s
+lifetimeMax: 1s
+seed: 9
+`
+	cfg, err := particles.UnmarshalConfig3DYAMLWith([]byte(doc), meshResolver(t, "models/rock.glb", liftedTriangle()))
+	if err != nil {
+		t.Fatalf("UnmarshalConfig3DYAMLWith: %v", err)
+	}
+	if got := cfg.Shape; got.Offset != (math3d.Vec3{X: 100}) || got.Rotation != (math3d.Quat{W: 1}) || got.Scale != (math3d.Vec3{X: 2, Y: 1, Z: 1}) {
+		t.Fatalf("shape transform = offset %v rotation %v scale %v, want offset (100, 0, 0), identity rotation, scale (2, 1, 1)", got.Offset, got.Rotation, got.Scale)
+	}
+	e := particles.NewEmitter3D(cfg)
+	e.Burst(32)
+	if e.Count() == 0 {
+		t.Fatal("mesh emitter spawned no particles")
+	}
+	for i := range e.Count() {
+		if x := e.Particle(i).Position.X; x < 120-1e-3 || x > 122+1e-3 {
+			t.Fatalf("particle %d spawned at x = %g, want the scaled and offset triangle in [120, 122]", i, x)
+		}
+	}
+}
