@@ -67,6 +67,62 @@ func TestBuildParticles3DConstructsAndControlsEmitter(t *testing.T) {
 	}
 }
 
+func TestStartEmitterRestartsScheduledBursts(t *testing.T) {
+	const volley = `version: 1
+maxParticles: 64
+lifetimeMin: 30s
+lifetimeMax: 30s
+seed: 7
+bursts:
+  - time: 0s
+    count: 4
+    cycles: 3
+    interval: 200ms
+  - time: 1s
+    count: 1
+`
+	assets := NewAssets(fstest.MapFS{"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(volley)}})
+	built, err := Build(particles3DScene(false), scene3d.NewNode("root"), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	em := built.Emitters3D[0].Emitter
+	step := func(dt time.Duration, want int) {
+		t.Helper()
+		built.StepParticles(dt)
+		if got := em.Count(); got != want {
+			t.Fatalf("Count = %d, want %d", got, want)
+		}
+	}
+
+	// Started 10s after Build, the schedule counts from the start: one volley per 200ms, and the 1s burst a second later.
+	step(10*time.Second, 0)
+	if err := built.StartEmitter("sparks"); err != nil {
+		t.Fatalf("StartEmitter: %v", err)
+	}
+	step(100*time.Millisecond, 4)
+	step(200*time.Millisecond, 8)
+	step(200*time.Millisecond, 12)
+	step(400*time.Millisecond, 12)
+	step(200*time.Millisecond, 13)
+
+	// Starting a running emitter leaves its schedule alone.
+	if err := built.StartEmitter("sparks"); err != nil {
+		t.Fatalf("StartEmitter: %v", err)
+	}
+	step(time.Second, 13)
+
+	// A Stop/Start pair plays the finished bursts again instead of releasing a catch-up burst.
+	if err := built.StopEmitter("sparks"); err != nil {
+		t.Fatalf("StopEmitter: %v", err)
+	}
+	step(5*time.Second, 13)
+	if err := built.StartEmitter("sparks"); err != nil {
+		t.Fatalf("StartEmitter: %v", err)
+	}
+	step(100*time.Millisecond, 17)
+}
+
 func TestBuildParticles3DErrorPointsAtFile(t *testing.T) {
 	doc := particles3DScene(true)
 	doc.Layers[0].Objects[0].Particles3D.File = "fx/missing.particles3d.yaml"

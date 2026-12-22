@@ -123,11 +123,14 @@ func (b *Built) Emitter3D(objectID string) *Emitter3D {
 	return nil
 }
 
-// StartEmitter starts the emitter attached to objectID. It returns an error when the object has no particles3d field.
+// StartEmitter starts the emitter attached to objectID. Starting a stopped emitter restarts its scheduled bursts, so they count from the start rather than from when the scene was built and a one-shot burst plays again. It returns an error when the object has no particles3d field.
 func (b *Built) StartEmitter(objectID string) error {
 	em := b.Emitter3D(objectID)
 	if em == nil {
 		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
+	}
+	if !em.Running && em.Emitter != nil {
+		em.Emitter.RestartBursts()
 	}
 	em.Running = true
 	return nil
