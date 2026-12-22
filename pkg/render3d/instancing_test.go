@@ -343,3 +343,115 @@ func TestInstanceBufferUpdateRangeAndDeferredRetire(t *testing.T) {
 		t.Fatalf("GPU resource leak: after=%+v != base=%+v", afterSummary, baseSummary)
 	}
 }
+
+func TestInstanceBufferCapacityOverflowGuard(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	defer sr.Close()
+	if _, err := render3d.NewInstanceBuffer(nil, sr.Device(), render3d.InstanceBufferOptions{
+		Capacity: math.MaxInt/render3d.InstanceStride + 1,
+	}); err == nil {
+		t.Fatal("expected capacity overflow error")
+	}
+}
+
+func TestGPUCullerCullMultiMeshWithVisibleMask(t *testing.T) {
+	for _, forceCPU := range []bool{false, true} {
+		name := "gpu"
+		if forceCPU {
+			name = "cpu_fallback"
+		}
+		t.Run(name, func(t *testing.T) {
+			baseSummary := render3d.ResourceSummary()
+			const w, h = 64, 64
+			sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+			defer sr.Close()
+			dev := sr.Device()
+
+			gm, err := render3d.UploadMesh(nil, dev, makeUnitQuadMesh(), render3d.MeshUpload{Label: "cull_quad"})
+			if err != nil {
+				t.Fatalf("UploadMesh: %v", err)
+			}
+			defer gm.Close()
+
+			culler, err := render3d.NewGPUCuller(nil, dev, render3d.GPUCullerOptions{
+				Label:            "cull_visible_" + name,
+				ForceCPUFallback: forceCPU,
+			})
+			if err != nil {
+				t.Fatalf("NewGPUCuller: %v", err)
+			}
+			defer func() {
+				_ = culler.Close()
+				_ = gm.Close()
+				if got := render3d.ResourceSummary(); got != baseSummary {
+					t.Errorf("resource leak: got=%+v base=%+v", got, baseSummary)
+				}
+			}()
+
+			// Index 0 and 2 are hidden (Visible=false); index 1 (top-right green) and 3 (bottom-left blue) are visible.
+			mm := render3d.MultiMesh{
+				Mesh: gm,
+				Transforms: []math3d.Mat4{
+					math3d.Translate(math3d.Vec3{X: -0.5, Y: 0.5, Z: 0}),  // 0: hidden red
+					math3d.Translate(math3d.Vec3{X: 0.5, Y: 0.5, Z: 0}),   // 1: visible green
+					math3d.Translate(math3d.Vec3{X: 0.5, Y: -0.5, Z: 0}),  // 2: hidden yellow
+					math3d.Translate(math3d.Vec3{X: -0.5, Y: -0.5, Z: 0}), // 3: visible blue
+				},
+				Colors:  []core.Color{0xff0000ff, 0x00ff00ff, 0xffff00ff, 0x0000ffff},
+				Visible: []bool{false, true, false, true},
+			}
+
+			mod, err := gpu.CompileWGSL(testInstancedQuadWGSL)
+			if err != nil {
+				t.Fatalf("CompileWGSL: %v", err)
+			}
+			pipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
+				Label:         "cull_vis_pipe",
+				Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+				Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+				VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout(), render3d.InstancedMeshLayout()},
+				Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
+				DepthStencil:  &gpu.DepthStencilState{Format: gpu.FormatDepth24Plus, DepthWrite: true, DepthCompare: gpu.CompareLessEqual},
+				Targets:       []gpu.ColorTargetState{{Format: gpu.FormatRGBA8Unorm, WriteMask: gpu.ColorWriteAll}},
+			})
+			if err != nil {
+				t.Fatalf("CreatePipeline: %v", err)
+			}
+			defer pipe.Close()
+
+			culler.BeginFrame()
+			enc := dev.BeginEncoder()
+			res, err := culler.CullMultiMesh(enc, mm, render3d.GPUCullOptions{
+				ViewProj: math3d.Mat4Identity(),
+			})
+			if err != nil {
+				t.Fatalf("CullMultiMesh: %v", err)
+			}
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
+			})
+			pass.SetPipeline(pipe)
+			if err := mm.DrawCulled(pass, res); err != nil {
+				t.Fatalf("DrawCulled: %v", err)
+			}
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			culler.BeginFrame()
+
+			img := sr.Image()
+			check := func(label string, x, y int, r, g, b uint8) {
+				t.Helper()
+				c := img.RGBAAt(x, y)
+				if c.R != r || c.G != g || c.B != b {
+					t.Errorf("%s (%d,%d) = (%d,%d,%d), want (%d,%d,%d)", label, x, y, c.R, c.G, c.B, r, g, b)
+				}
+			}
+			check("hidden-0-top-left-black", 16, 16, 0, 0, 0)
+			check("visible-1-top-right-green", 48, 16, 0, 255, 0)
+			check("hidden-2-bottom-right-black", 48, 48, 0, 0, 0)
+			check("visible-3-bottom-left-blue", 16, 48, 0, 0, 255)
+		})
+	}
+}

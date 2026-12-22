@@ -354,3 +354,99 @@ func TestRendererBatchInstancingMirroredTintAndBufferGrowth(t *testing.T) {
 		t.Fatalf("rBig.Close: %v", err)
 	}
 }
+
+func TestRendererBatchInstancingSameEncoderMultiView(t *testing.T) {
+	baseSummary := render3d.ResourceSummary()
+	const w, h = 96, 64
+	// 4 identical cubes shifted left for Pass 1, then moved right for Pass 2 in the SAME encoder.
+	_, built := buildRepeatedCubesScene(t, 4, func(i int, obj *sceneformat.ObjectDoc) {
+		obj.X = -2.2
+		obj.Y = float32(i-1)*1.1 - 0.5
+		obj.PosZ = 0
+		obj.RotY = 0
+		obj.ScaleX, obj.ScaleY, obj.ScaleZ = f32ptr(0.75), f32ptr(0.75), f32ptr(0.75)
+	})
+
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "batch_same_encoder",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		if got := render3d.ResourceSummary(); got != baseSummary {
+			t.Errorf("GPU resource leak: got=%+v base=%+v", got, baseSummary)
+		}
+	}()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 9}, math3d.DegToRad(50), float32(w)/float32(h), 0.1, 100)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{X: 0, Y: 1, Z: 0})
+	lights := batchTestLights()
+
+	// Single encoder: BeginFrame once, Prepare + DrawOpaque (cubes on left), move cubes right,
+	// Prepare + DrawOpaque (cubes on right) with LoadLoad, Submit once.
+	r.SetDisableBatchInstancing(false)
+	r.BeginFrame()
+	enc := dev.BeginEncoder()
+
+	if _, err := r.Prepare(cam, lights); err != nil {
+		t.Fatalf("Prepare pass 1: %v", err)
+	}
+	pass1 := enc.BeginRenderPass(batchClearPassDesc())
+	r.DrawOpaque(pass1)
+	pass1.End()
+	stats1 := r.OpaqueBatchStats()
+
+	for _, d := range built.Drawables {
+		pos := d.Node.Local.Pos
+		pos.X = 2.2
+		d.Node.SetPosition(pos)
+	}
+	if _, err := r.Prepare(cam, lights); err != nil {
+		t.Fatalf("Prepare pass 2: %v", err)
+	}
+	pass2 := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadLoad, StoreOp: gpu.StoreStore}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadLoad, DepthStoreOp: gpu.StoreStore},
+	})
+	r.DrawOpaque(pass2)
+	pass2.End()
+	stats2 := r.OpaqueBatchStats()
+
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	r.BeginFrame()
+
+	if stats1.InstancedDraws != 1 || stats1.InstancedInstances != 4 || stats2.InstancedDraws != 1 || stats2.InstancedInstances != 4 {
+		t.Fatalf("same-encoder stats1=%+v stats2=%+v, want InstancedDraws=1 InstancedInstances=4 each", stats1, stats2)
+	}
+
+	// Both left half (Pass 1) and right half (Pass 2) must contain lit cube pixels,
+	// proving Pass 2 appended at a fresh ring offset without clobbering Pass 1's instance records.
+	img := sr.Image()
+	leftNonBg, rightNonBg := 0, 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := img.RGBAAt(x, y)
+			if c.R != 18 || c.G != 22 || c.B != 30 {
+				if x < w/2 {
+					leftNonBg++
+				} else {
+					rightNonBg++
+				}
+			}
+		}
+	}
+	if leftNonBg == 0 || rightNonBg == 0 {
+		t.Fatalf("expected non-background cube pixels in both halves (Pass 1 left=%d, Pass 2 right=%d)", leftNonBg, rightNonBg)
+	}
+}

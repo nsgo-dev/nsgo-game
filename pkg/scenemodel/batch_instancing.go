@@ -249,6 +249,11 @@ func (r *Renderer) SetDisableBatchInstancing(disable bool) {
 // BeginFrame resets per-frame instancing ring offsets and releases any GPU
 // instance buffers retired by earlier mid-frame capacity growth. Call once per
 // frame after the previous frame's command encoder has been submitted.
+//
+// Callers submitting multiple [Renderer.Prepare] / [Renderer.DrawOpaque] pairs
+// into the same command encoder (such as multi-view or split-screen passes)
+// must call BeginFrame once per submitted frame/encoder so each pass appends at
+// its own ring offset rather than overwriting earlier draws in the same encoder.
 func (r *Renderer) BeginFrame() {
 	if r == nil || r.closed {
 		return
@@ -312,8 +317,19 @@ func (r *Renderer) hasMultiInstanceBatch() bool {
 	if r.shading == ShadingLit && r.hasSpatialProbes() {
 		return false
 	}
-	for i := range r.plan.Batches {
-		if len(r.plan.Batches[i].Transforms) >= 2 {
+	// Scan r.plan.Opaque directly so items made contiguous by sortByRenderQueueOffset
+	// are batched even if RenderPlan.Batches was built prior to RenderQueueOffset sorting.
+	draws := r.plan.Opaque
+	for i := 1; i < len(draws); i++ {
+		a, b := draws[i-1], draws[i]
+		if a.PipelineID != fogVolumePipelineID &&
+			a.PipelineID == b.PipelineID &&
+			a.MaterialID == b.MaterialID &&
+			a.MeshID == b.MeshID &&
+			a.Blend == b.Blend &&
+			a.Layer == b.Layer &&
+			a.Fade == b.Fade &&
+			a.InvertDither == b.InvertDither {
 			return true
 		}
 	}
@@ -439,7 +455,10 @@ func (r *Renderer) instancedPipelineFor(s Shading, id uint32) *gpu.Pipeline {
 	cleanID := id &^ (normalMapPipelineBit | coloredPipelineBit | toonPipelineBit | featurePipelineBit)
 	key := batchInstPipeKey{shading: s, pipeID: cleanID}
 	if p := r.batchInst.pipes[key]; p != nil {
-		return p
+		if p.Valid() {
+			return p
+		}
+		delete(r.batchInst.pipes, key)
 	}
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	unlitMat := s == ShadingLit && cleanID&unlitPipeline != 0

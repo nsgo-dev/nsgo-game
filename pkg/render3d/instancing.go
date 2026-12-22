@@ -300,6 +300,54 @@ func appendInstanceDataRGBA(dst []byte, transforms []math3d.Mat4, colors [][4]fl
 	return dst
 }
 
+func (m MultiMesh) appendVisibleInstanceData(dst []byte) []byte {
+	n := m.Count()
+	if n == 0 {
+		return dst
+	}
+	if len(m.Visible) == 0 {
+		colors, custom := m.Colors, m.CustomData
+		if len(colors) != 0 {
+			colors = colors[:n]
+		}
+		if len(custom) != 0 {
+			custom = custom[:n]
+		}
+		return AppendInstanceData(dst, m.Transforms[:n], colors, custom)
+	}
+	hasColors := len(m.Colors) == len(m.Transforms)
+	hasCustom := len(m.CustomData) == len(m.Transforms)
+	for i := range n {
+		if !m.isVisible(i) {
+			continue
+		}
+		off := len(dst)
+		dst = grow(dst, InstanceStride)
+		rec := dst[off:]
+		for j, v := range m.Transforms[i] {
+			binary.LittleEndian.PutUint32(rec[j*4:], math.Float32bits(v))
+		}
+		c := uint32(0xffffffff)
+		if hasColors {
+			c = uint32(m.Colors[i])
+		}
+		rec[InstanceColorOffset+0] = byte(c >> 24)
+		rec[InstanceColorOffset+1] = byte(c >> 16)
+		rec[InstanceColorOffset+2] = byte(c >> 8)
+		rec[InstanceColorOffset+3] = byte(c)
+		if hasCustom {
+			v := m.CustomData[i]
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+0:], math.Float32bits(v.X))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+4:], math.Float32bits(v.Y))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+8:], math.Float32bits(v.Z))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+12:], math.Float32bits(v.W))
+		} else {
+			clear(rec[InstanceCustomOffset : InstanceCustomOffset+16])
+		}
+	}
+	return dst
+}
+
 // NewInstanceBuffer creates a growable mesh instance vertex buffer.
 func NewInstanceBuffer(cx *core.Scope, dev *gpu.Device, opts InstanceBufferOptions) (*InstanceBuffer, error) {
 	if dev == nil || dev.IsLost() {
@@ -311,6 +359,12 @@ func NewInstanceBuffer(cx *core.Scope, dev *gpu.Device, opts InstanceBufferOptio
 	capWant := opts.Capacity
 	if capWant <= 0 {
 		capWant = 256
+	}
+	if capWant > math.MaxInt/InstanceStride {
+		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: instance buffer capacity overflows byte size"}
+	}
+	if lim := dev.Limits().MaxBufferSize; lim > 0 && uint64(capWant)*InstanceStride > lim {
+		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: instance buffer capacity exceeds MaxBufferSize"}
 	}
 	label := opts.Label
 	if label == "" {
@@ -368,51 +422,10 @@ func (b *InstanceBuffer) WriteMultiMesh(m MultiMesh) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
-	n := m.Count()
-	if len(m.Visible) == 0 {
-		colors, custom := m.Colors, m.CustomData
-		if len(colors) != 0 {
-			colors = colors[:n]
-		}
-		if len(custom) != 0 {
-			custom = custom[:n]
-		}
-		return b.Upload(m.Transforms[:n], colors, custom)
-	}
 	if !b.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: instance buffer is not valid"}
 	}
-	hasColors := len(m.Colors) == len(m.Transforms)
-	hasCustom := len(m.CustomData) == len(m.Transforms)
-	b.scratch = b.scratch[:0]
-	for i := range n {
-		if !m.isVisible(i) {
-			continue
-		}
-		off := len(b.scratch)
-		b.scratch = grow(b.scratch, InstanceStride)
-		rec := b.scratch[off:]
-		for j, v := range m.Transforms[i] {
-			binary.LittleEndian.PutUint32(rec[j*4:], math.Float32bits(v))
-		}
-		c := uint32(0xffffffff)
-		if hasColors {
-			c = uint32(m.Colors[i])
-		}
-		rec[InstanceColorOffset+0] = byte(c >> 24)
-		rec[InstanceColorOffset+1] = byte(c >> 16)
-		rec[InstanceColorOffset+2] = byte(c >> 8)
-		rec[InstanceColorOffset+3] = byte(c)
-		if hasCustom {
-			v := m.CustomData[i]
-			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+0:], math.Float32bits(v.X))
-			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+4:], math.Float32bits(v.Y))
-			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+8:], math.Float32bits(v.Z))
-			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+12:], math.Float32bits(v.W))
-		} else {
-			clear(rec[InstanceCustomOffset : InstanceCustomOffset+16])
-		}
-	}
+	b.scratch = m.appendVisibleInstanceData(b.scratch[:0])
 	return b.UploadBytes(b.scratch)
 }
 
@@ -471,6 +484,37 @@ func (b *InstanceBuffer) UpdateRange(first int, transforms []math3d.Mat4, colors
 	return nil
 }
 
+// writeBytesAt writes pre-packed InstanceStride records at instance index first
+// without modifying records outside [first, first+len(data)/InstanceStride).
+func (b *InstanceBuffer) writeBytesAt(first int, data []byte) error {
+	if !b.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: instance buffer is not valid"}
+	}
+	if first < 0 {
+		return fmt.Errorf("render3d: writeBytesAt first index %d is negative", first)
+	}
+	if len(data)%InstanceStride != 0 {
+		return fmt.Errorf("render3d: instance byte length %d is not a multiple of %d", len(data), InstanceStride)
+	}
+	n := len(data) / InstanceStride
+	if first > b.capacity || n > b.capacity-first {
+		return fmt.Errorf("render3d: writeBytesAt [%d, %d) exceeds capacity %d", first, first+n, b.capacity)
+	}
+	if n == 0 {
+		return nil
+	}
+	byteOffset := uint64(first) * InstanceStride
+	byteLen := uint64(len(data))
+	if byteOffset%4 != 0 || byteLen%4 != 0 || byteOffset > b.buf.Size() || byteLen > b.buf.Size()-byteOffset {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: writeBytesAt byte range is misaligned or exceeds buffer size"}
+	}
+	b.dev.WriteBuffer(b.buf, byteOffset, data)
+	if end := uint32(first + n); end > b.count {
+		b.count = end
+	}
+	return nil
+}
+
 // UploadBytes uploads pre-packed instance records. When the upload exceeds
 // Capacity, a larger GPU buffer is allocated transactionally before retiring the
 // previous buffer; call [InstanceBuffer.BeginFrame] once per frame to release
@@ -484,9 +528,27 @@ func (b *InstanceBuffer) UploadBytes(data []byte) error {
 	}
 	n := len(data) / InstanceStride
 	if n > b.capacity {
-		newCap := b.capacity * 2
+		const maxCap = math.MaxInt / InstanceStride
+		if n > maxCap {
+			return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: instance count overflows byte size"}
+		}
+		var newCap int
+		if b.capacity > maxCap/2 {
+			newCap = maxCap
+		} else {
+			newCap = b.capacity * 2
+		}
 		if newCap < n {
 			newCap = n
+		}
+		if lim := b.dev.Limits().MaxBufferSize; lim > 0 {
+			limCap := int(min(lim/InstanceStride, uint64(maxCap)))
+			if n > limCap {
+				return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: instance buffer growth exceeds MaxBufferSize"}
+			}
+			if newCap > limCap {
+				newCap = limCap
+			}
 		}
 		nextScope := ownedChildScope(b.cx)
 		var (
