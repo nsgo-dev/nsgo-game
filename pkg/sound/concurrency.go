@@ -119,8 +119,7 @@ type BusDuckRule struct {
 	Release time.Duration
 }
 
-// PlayOptions configures per-playback concurrency and priority settings for Effect.PlayWith,
-// Effect.PlayAtWith, Effect.PlayAt3DWith, Effect.Play3DWith, and their Cue counterparts.
+// PlayOptions configures per-playback concurrency and priority settings for Effect.PlayWith, Effect.PlayHandleWith, Effect.PlayAtWith, Effect.PlayAt3DWith, Effect.Play3DWith, and their Cue counterparts.
 type PlayOptions struct {
 	// Concurrency overrides Effect.Concurrency for this playback when non-empty.
 	Concurrency string
@@ -846,6 +845,10 @@ func (m *Mixer) stealVoice(v voiceRef, fade time.Duration) {
 	if pb.spatial2D != nil {
 		pb.spatial2D.fading = f
 		pb.spatial2D.entry = nil
+	}
+	if pb.handle != nil {
+		pb.handle.fading = f
+		pb.handle.entry = nil
 	}
 	m.fading = append(m.fading, f)
 	m.cx.Run(func() {
