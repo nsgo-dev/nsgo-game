@@ -149,3 +149,37 @@ func TestHitTestFindsRepeatCopyOfCentredContent(t *testing.T) {
 		t.Fatalf("HitTest beyond the view = %+v, %v; want the band at local x -40", hit, ok)
 	}
 }
+
+func TestRepeatRangesMeasureContentInsideGroups(t *testing.T) {
+	_, direct, _ := centredBandScene(true, true)
+	band := sprite.NewSprite(backdropAtlas.Frames["band"])
+	band.OriginX, band.OriginY = 50, 10
+	canvas := scene.NewCanvasGroup(nil)
+	canvas.Items = []scene.Item{{Batch: &sprite.Batch{Atlas: backdropAtlas, Sprites: []*sprite.Sprite{&band}}}}
+	cached := scene.NewCachedGroup(nil, nil)
+	cached.Bounds = core.Bounds{Origin: core.Point{X: -50, Y: -10}, Size: core.Size{Width: 100, Height: 20}}
+	var layers []*scene.Layer
+	for _, add := range []func(*scene.Layer){
+		func(l *scene.Layer) { l.AddCanvasGroup(canvas) },
+		func(l *scene.Layer) { l.AddCachedGroup(cached) },
+	} {
+		l := scene.NewParallaxLayer("grouped", 0, 1, 1)
+		l.RepeatX, l.RepeatWidth = true, 100
+		l.RepeatY, l.RepeatHeight = true, 20
+		add(l)
+		layers = append(layers, l)
+	}
+	for _, view := range []core.Bounds{
+		{Origin: core.Point{X: -20, Y: -25}, Size: core.Size{Width: 100, Height: 50}},
+		{Origin: core.Point{X: 145, Y: 33}, Size: core.Size{Width: 100, Height: 50}},
+	} {
+		minCol, maxCol, minRow, maxRow, _, _ := direct.RepeatRanges(view)
+		want := [4]int{minCol, maxCol, minRow, maxRow}
+		for i, l := range layers {
+			minCol, maxCol, minRow, maxRow, _, _ := l.RepeatRanges(view)
+			if got := [4]int{minCol, maxCol, minRow, maxRow}; got != want {
+				t.Fatalf("group %d view %+v: RepeatRanges = %v, want %v as for the band added directly", i, view, got, want)
+			}
+		}
+	}
+}
