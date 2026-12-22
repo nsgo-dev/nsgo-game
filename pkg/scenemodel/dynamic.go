@@ -104,6 +104,8 @@ type materialResKey struct {
 	outlineLightingMix uint32
 	// trans is the key of the transmission texture of a material Renderer draws as transmissive.
 	trans textureResKey
+	// thickness is the key of the volume thickness texture of a material Renderer draws as transmissive.
+	thickness textureResKey
 	// shaderHash is customShaderKeyHash of a custom shader material, zero otherwise.
 	shaderHash [32]byte
 	// features keeps materials differing only in rim, backlight or anisotropy apart.
@@ -190,6 +192,9 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	if t := transmissionTexture(mat); t != nil {
 		k.trans = makeTextureResKey(t, false)
 	}
+	if t := transThicknessTexture(mat); t != nil {
+		k.thickness = makeTextureResKey(t, false)
+	}
 	if drawsFeatures(mat) {
 		k.features = makeMaterialFeatureKey(*mat)
 	}
@@ -216,6 +221,14 @@ func transmissionTexture(m *Material) *Texture {
 		return nil
 	}
 	return m.TransmissionTexture
+}
+
+// transThicknessTexture returns the linear volume thickness map Renderer samples for a transmissive material, or nil when m is not drawn as transmissive.
+func transThicknessTexture(m *Material) *Texture {
+	if !drawsTransmission(m) {
+		return nil
+	}
+	return m.ThicknessTexture
 }
 
 func makeTextureResKey(t *Texture, srgb bool) textureResKey {
@@ -299,6 +312,8 @@ type sharedMaterial struct {
 	normal *materialNormalMap
 	// trans is the transmission texture and sampler of a material Renderer draws as transmissive, nil when using r.white and r.defaultSampler.
 	trans sharedMaterialMap
+	// thickness is the linear volume thickness texture and sampler of a material Renderer draws as transmissive, nil when using r.white and r.defaultSampler.
+	thickness sharedMaterialMap
 	// outlineMap is the outline width map (OutlineWidthSource.Texture) and its sampler, nil when using r.white and r.defaultSampler.
 	outlineMap sharedMaterialMap
 	// custom is the render3d.CustomMaterial of a custom shader material, built for the lit shading target; customMirrored its front-face-flipped twin for mirrored transforms (created on first use); customTargets the variants for a shading whose color target differs from the lit one (ShadingUnlit on a bloom-enabled renderer, created on first use); customDesc the description all of them are built from, customTex the parameter textures they bind and customPending how many of those are still uploading. A custom material also has a group of default textures so that the auxiliary shadings can draw its parts with their built-in pipelines.
@@ -2005,6 +2020,12 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			return 0, false, err
 		}
 	}
+	if t := transThicknessTexture(mat); t != nil {
+		if sm.thickness.tex, sm.thickness.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+			r.releaseMaterialTextures(sm)
+			return 0, false, err
+		}
+	}
 
 	if sm.normal, err = r.acquireNormalMap(obj, mat, allowAsync); err != nil {
 		r.releaseMaterialTextures(sm)
@@ -2214,9 +2235,9 @@ func (r *Renderer) acquireMaterialTexture(obj string, t *Texture, srgb, allowAsy
 	return st, ss, nil
 }
 
-// textures returns the shared textures sm samples, base color first, then the PBR maps, the normal map, the transmission map, the height map and the outline width map, nil for those it leaves to r.white or omits.
-func (sm *sharedMaterial) textures() [5 + materialMapCount]*sharedTexture {
-	ts := [5 + materialMapCount]*sharedTexture{sm.tex}
+// textures returns the shared textures sm samples, base color first, then the PBR maps, the normal map, the transmission map, the height map, the outline width map, and the transmissive volume thickness map, nil for those it leaves to r.white or omits.
+func (sm *sharedMaterial) textures() [6 + materialMapCount]*sharedTexture {
+	ts := [6 + materialMapCount]*sharedTexture{sm.tex}
 	for i := range sm.maps {
 		ts[1+i] = sm.maps[i].tex
 	}
@@ -2226,6 +2247,7 @@ func (sm *sharedMaterial) textures() [5 + materialMapCount]*sharedTexture {
 	}
 	ts[2+materialMapCount] = sm.trans.tex
 	ts[4+materialMapCount] = sm.outlineMap.tex
+	ts[5+materialMapCount] = sm.thickness.tex
 	return ts
 }
 
@@ -2279,6 +2301,7 @@ func (r *Renderer) releaseMaterialTextures(sm *sharedMaterial) {
 		r.releaseMaterialMap(&sm.maps[i])
 	}
 	r.releaseMaterialMap(&sm.trans)
+	r.releaseMaterialMap(&sm.thickness)
 	r.releaseMaterialMap(&sm.outlineMap)
 	r.releaseLobeMaps(sm)
 	r.releaseClearcoatMaps(sm)

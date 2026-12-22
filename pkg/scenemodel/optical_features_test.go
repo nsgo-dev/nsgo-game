@@ -17,13 +17,20 @@ import (
 )
 
 func TestOpticalTransmissiveShaderBudgetAndBridge(t *testing.T) {
-	// Verify all transmissive WGSL shader variants stay well within NSGo's 256 KiB WGSL source limit.
+	// Verify all transmissive WGSL shader variants (including lit decal variants) stay well within NSGo's 256 KiB WGSL source limit.
 	const wgslBudget = 256 << 10
 	for _, fallback := range []bool{false, true} {
 		for _, linear := range []bool{false, true} {
 			n := scenemodel.TransmissiveShaderByteSize(fallback, linear)
 			if n <= 0 || n > wgslBudget {
 				t.Errorf("transmissive shader (fallback=%v linear=%v) size = %d bytes, want in (0, %d]", fallback, linear, n, wgslBudget)
+			}
+			dn, err := scenemodel.TransmissiveDecalShaderByteSize(fallback, linear)
+			if err != nil {
+				t.Fatalf("TransmissiveDecalShaderByteSize(fallback=%v linear=%v): %v", fallback, linear, err)
+			}
+			if dn <= n || dn > wgslBudget {
+				t.Errorf("transmissive decal shader (fallback=%v linear=%v) size = %d bytes, want in (%d, %d]", fallback, linear, dn, n, wgslBudget)
 			}
 		}
 	}
@@ -53,18 +60,38 @@ func TestOpticalTransmissiveShaderBudgetAndBridge(t *testing.T) {
 		t.Fatalf("finite distance encode = (%v, %v, %v), want (2, 2, [0.1 0.9 0.2])", thick, invDist, col)
 	}
 
-	// Verify OpticalMaterialFromScene bridging.
+	// Verify MaterialVolumeToFeature sanitizes invalid AttenuationColor and IOR values.
+	badVol := scenemodel.MaterialVolume{
+		ThicknessFactor:     1.0,
+		AttenuationDistance: 1.0,
+		AttenuationColor:    math3d.Vec3{X: float32(math.NaN()), Y: -0.5, Z: 2.5},
+	}
+	sanVol := scenemodel.MaterialVolumeToFeature(badVol, 0.5)
+	if sanVol == nil {
+		t.Fatal("MaterialVolumeToFeature returned nil for non-zero volume")
+	}
+	if sanVol.AttenuationColor != [3]float32{0, 0, 1} || sanVol.IOR != render3d.DefaultMaterialIOR {
+		t.Fatalf("sanitized VolumeFeature = %+v, want color=[0 0 1] IOR=%v", sanVol, render3d.DefaultMaterialIOR)
+	}
+	if sanVolNaN := scenemodel.MaterialVolumeToFeature(badVol, float32(math.NaN())); sanVolNaN.IOR != render3d.DefaultMaterialIOR {
+		t.Fatalf("MaterialVolumeToFeature(NaN IOR) = %v, want %v", sanVolNaN.IOR, render3d.DefaultMaterialIOR)
+	}
+
+	// Verify OpticalMaterialFromScene bridging and field forwarding.
 	spec := render3d.DefaultSpecularFeature()
 	spec.SpecularFactor = 0.4
 	irid := render3d.DefaultIridescenceFeature()
 	irid.IridescenceFactor = 0.75
 	disp := render3d.DispersionFeature{Dispersion: 2.0}
 	r3dMat := scenemodel.OpticalMaterialFromScene(&scenemodel.Material{
-		BaseColor:    math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
-		Roughness:    0.1,
-		Transmission: 0.9,
-		IOR:          1.6,
-		Volume:       mFin.Volume,
+		BaseColor:         math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+		Roughness:         0.1,
+		NormalScale:       -0.75,
+		OcclusionStrength: 0.65,
+		AlphaHash:         true,
+		Transmission:      0.9,
+		IOR:               1.6,
+		Volume:            mFin.Volume,
 	}, &scenemodel.OpticalMaterialConfig{
 		Specular:    &spec,
 		Iridescence: &irid,
@@ -72,6 +99,9 @@ func TestOpticalTransmissiveShaderBudgetAndBridge(t *testing.T) {
 	})
 	if err := r3dMat.Validate(); err != nil {
 		t.Fatalf("OpticalMaterialFromScene produced invalid render3d.Material: %v", err)
+	}
+	if r3dMat.NormalScale != -0.75 || r3dMat.OcclusionStrength != 0.65 || r3dMat.Features.AlphaHash == nil {
+		t.Fatalf("OpticalMaterialFromScene did not forward NormalScale/OcclusionStrength/AlphaHash: %+v", r3dMat)
 	}
 	if r3dMat.Features.Volume == nil || r3dMat.Features.Specular == nil || r3dMat.Features.Iridescence == nil || r3dMat.Features.Dispersion == nil {
 		t.Fatalf("OpticalMaterialFromScene missing expected optical features: %+v", r3dMat.Features)
@@ -379,5 +409,211 @@ func TestSceneModelGLTFVolumeBeerLambertEndToEnd(t *testing.T) {
 	px := img.RGBAAt(32, 32)
 	if px.B <= px.R+80 || px.B <= px.G+70 {
 		t.Errorf("glTF cobalt volume glass pixel %v should strongly transmit blue while absorbing red/green", px)
+	}
+}
+
+func TestSceneModelTransmissiveDistinctThicknessTexturesAndDynamicLifecycle(t *testing.T) {
+	const size = 64
+	quadMesh := func(w, h float32) render3d.Mesh {
+		hw, hh := w*0.5, h*0.5
+		return render3d.Mesh{
+			Positions: []math3d.Vec3{
+				{X: -hw, Y: -hh, Z: 0},
+				{X: hw, Y: -hh, Z: 0},
+				{X: hw, Y: hh, Z: 0},
+				{X: -hw, Y: hh, Z: 0},
+			},
+			Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+			UVs:     []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0}},
+			Indices: []uint32{0, 1, 2, 0, 2, 3},
+		}
+	}
+	solidTex := func(name string, g uint8) *scenemodel.Texture {
+		img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+		for y := range 8 {
+			for x := range 8 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 0, G: g, B: 0, A: 255})
+			}
+		}
+		return &scenemodel.Texture{
+			Name:  name,
+			Image: img,
+			Sampler: render3d.SamplerOptions{
+				MinFilter: gpu.FilterNearest, MagFilter: gpu.FilterNearest,
+				AddressU: gpu.AddressClampToEdge, AddressV: gpu.AddressClampToEdge,
+			},
+		}
+	}
+
+	// Two transmissive parts sharing identical material fields except ThicknessTexture (G=0 vs G=255),
+	// verifying makeMaterialResKey keeps them distinct and renders each with its own thickness map.
+	root := scene3d.NewScene().Root()
+	bgNode := scene3d.NewNode("bg")
+	leftNode := scene3d.NewNode("left-glass")
+	rightNode := scene3d.NewNode("right-glass")
+	root.AddChild(bgNode)
+	root.AddChild(leftNode)
+	root.AddChild(rightNode)
+	bgNode.SetLocal(math3d.TransformIdentity())
+	bgNode.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -4, Y: -4, Z: -0.1}, Max: math3d.Vec3{X: 4, Y: 4, Z: 0.1}})
+	leftNode.SetLocal(math3d.Transform{Pos: math3d.Vec3{X: -0.65, Z: 0.5}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
+	leftNode.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -0.6, Y: -1, Z: -0.1}, Max: math3d.Vec3{X: 0.6, Y: 1, Z: 0.1}})
+	rightNode.SetLocal(math3d.Transform{Pos: math3d.Vec3{X: 0.65, Z: 0.5}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
+	rightNode.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -0.6, Y: -1, Z: -0.1}, Max: math3d.Vec3{X: 0.6, Y: 1, Z: 0.1}})
+
+	baseGlass := scenemodel.Material{
+		BaseColor:    math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+		Roughness:    0.05,
+		Transmission: 1.0,
+		IOR:          1.5,
+		Volume: scenemodel.MaterialVolume{
+			ThicknessFactor:     2.0,
+			AttenuationDistance: 1.0,
+			AttenuationColor:    math3d.Vec3{X: 0.1, Y: 0.9, Z: 0.2},
+		},
+	}
+	leftMat := baseGlass
+	leftMat.ThicknessTexture = solidTex("thick-zero", 0)
+	rightMat := baseGlass
+	rightMat.ThicknessTexture = solidTex("thick-full", 255)
+
+	built := &scenemodel.Built{
+		Environment: scenemodel.Environment{
+			ToneMap: render3d.ToneMapOptions{Exposure: 1},
+		},
+		Drawables: []*scenemodel.Drawable{
+			{
+				Object: "bg",
+				Node:   bgNode,
+				Parts: []scenemodel.Part{{
+					Mesh:       quadMesh(8, 8),
+					MeshID:     0,
+					Material:   scenemodel.Material{BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, Unlit: true},
+					MaterialID: 0,
+				}},
+			},
+			{
+				Object: "left-glass",
+				Node:   leftNode,
+				Parts: []scenemodel.Part{{
+					Mesh:       quadMesh(1.1, 2.0),
+					MeshID:     1,
+					Material:   leftMat,
+					MaterialID: 1,
+				}},
+			},
+			{
+				Object: "right-glass",
+				Node:   rightNode,
+				Parts: []scenemodel.Part{{
+					Mesh:       quadMesh(1.1, 2.0),
+					MeshID:     1,
+					Material:   rightMat,
+					MaterialID: 1, // Deliberately reuse MaterialID to verify makeMaterialResKey distinguishes ThicknessTexture.
+				}},
+			},
+		},
+	}
+
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "distinct-thickness-test",
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 3.0}, math3d.DegToRad(45), 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	r.SetViewport(size, size)
+
+	if _, err := r.Prepare(cam, render3d.LightRig{}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	drawFrame := func() *image.RGBA {
+		enc := dev.BeginEncoder()
+		if err := r.RecordTransmissionBackground(enc, core.RGB(0x000000), nil); err != nil {
+			t.Fatalf("RecordTransmissionBackground: %v", err)
+		}
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+			DepthStencil: &gpu.DepthStencilAttachment{
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreStore,
+				ClearDepth:   1,
+			},
+		})
+		r.DrawOpaque(pass)
+		if err := r.DrawTransmissive(pass, nil); err != nil {
+			t.Fatalf("DrawTransmissive: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return sr.Image()
+	}
+
+	img := drawFrame()
+	lPx := img.RGBAAt(16, 32)
+	rPx := img.RGBAAt(48, 32)
+	if lPx.R < 180 || rPx.R > 90 || rPx.G < 160 {
+		t.Errorf("distinct ThicknessTexture cache collision: left(G=0)=%v want ~white, right(G=255)=%v want emerald", lPx, rPx)
+	}
+	baseStats, err := r.Prepare(cam, render3d.LightRig{})
+	if err != nil {
+		t.Fatalf("Prepare baseline: %v", err)
+	}
+
+	// Dynamic Add -> render -> Remove lifecycle with a dedicated ThicknessTexture must release texture bytes cleanly.
+	dynNode := scene3d.NewNode("dyn-glass")
+	root.AddChild(dynNode)
+	dynNode.SetLocal(math3d.Transform{Pos: math3d.Vec3{Z: 0.7}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
+	dynNode.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -0.5, Y: -0.5, Z: -0.1}, Max: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.1}})
+	dynMat := baseGlass
+	dynMat.ThicknessTexture = solidTex("dyn-thick-unique", 200)
+	dynBuilt := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{{
+			Object: "dyn-glass",
+			Node:   dynNode,
+			Parts: []scenemodel.Part{{
+				Mesh:       quadMesh(0.8, 0.8),
+				MeshID:     0,
+				Material:   dynMat,
+				MaterialID: 0,
+			}},
+		}},
+	}
+	hDyn, err := r.Add(dynBuilt)
+	if err != nil {
+		t.Fatalf("Renderer.Add: %v", err)
+	}
+	addedStats, err := r.Prepare(cam, render3d.LightRig{})
+	if err != nil {
+		t.Fatalf("Prepare after Add: %v", err)
+	}
+	if addedStats.TextureBytes <= baseStats.TextureBytes {
+		t.Errorf("expected TextureBytes to grow after Add with unique ThicknessTexture: before=%d after=%d", baseStats.TextureBytes, addedStats.TextureBytes)
+	}
+	_ = drawFrame()
+
+	r.Remove(hDyn)
+	afterRemoveStats, err := r.Prepare(cam, render3d.LightRig{})
+	if err != nil {
+		t.Fatalf("Prepare after Remove: %v", err)
+	}
+	if afterRemoveStats.TextureBytes != baseStats.TextureBytes {
+		t.Errorf("ThicknessTexture leaked after Remove: TextureBytes=%d, want baseline %d", afterRemoveStats.TextureBytes, baseStats.TextureBytes)
 	}
 }

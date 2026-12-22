@@ -49,7 +49,7 @@ func EncodeVolumeTransmissionParams(m *Material) (thickness, invAttenuationDista
 	return thickness, invAttenuationDistance, attenuationColor
 }
 
-// MaterialVolumeToFeature converts a [MaterialVolume] and optional IOR into a [render3d.VolumeFeature], returning nil when v is the zero value.
+// MaterialVolumeToFeature converts a [MaterialVolume] and optional IOR into a [render3d.VolumeFeature], returning nil when v is the zero value. Non-finite or out-of-range channels are sanitized so the returned feature always passes [render3d.Material.Validate].
 func MaterialVolumeToFeature(v MaterialVolume, ior float32) *render3d.VolumeFeature {
 	if v == (MaterialVolume{}) {
 		return nil
@@ -62,9 +62,22 @@ func MaterialVolumeToFeature(v MaterialVolume, ior float32) *render3d.VolumeFeat
 		f.AttenuationDistance = v.AttenuationDistance
 	}
 	if v.AttenuationDistance > 0 && !math.IsInf(float64(v.AttenuationDistance), 0) && !math.IsNaN(float64(v.AttenuationDistance)) {
-		f.AttenuationColor = [3]float32{v.AttenuationColor.X, v.AttenuationColor.Y, v.AttenuationColor.Z}
+		clamp01 := func(x float32) float32 {
+			if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) || x <= 0 {
+				return 0
+			}
+			if x >= 1 {
+				return 1
+			}
+			return x
+		}
+		f.AttenuationColor = [3]float32{
+			clamp01(v.AttenuationColor.X),
+			clamp01(v.AttenuationColor.Y),
+			clamp01(v.AttenuationColor.Z),
+		}
 	}
-	if ior > 0 {
+	if !math.IsNaN(float64(ior)) && !math.IsInf(float64(ior), 0) && ior >= 1 {
 		f.IOR = ior
 	}
 	return &f
@@ -79,6 +92,10 @@ func OpticalMaterialFromScene(m *Material, extra *OpticalMaterialConfig) render3
 	out.BaseColorFactor = [4]float32{m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z, m.BaseColor.W}
 	out.MetallicFactor = m.Metallic
 	out.RoughnessFactor = m.Roughness
+	if m.NormalScale != 0 {
+		out.NormalScale = m.NormalScale
+	}
+	out.OcclusionStrength = m.OcclusionStrength
 	out.EmissiveFactor = [3]float32{m.Emissive.X, m.Emissive.Y, m.Emissive.Z}
 	out.ClearcoatFactor = m.Clearcoat
 	out.ClearcoatRoughnessFactor = m.ClearcoatRoughness
@@ -92,6 +109,9 @@ func OpticalMaterialFromScene(m *Material, extra *OpticalMaterialConfig) render3
 		out.AlphaCutoff = m.AlphaCutoff
 	}
 	out.DoubleSided = m.DoubleSided
+	if m.AlphaHash {
+		out.Features.AlphaHash = &render3d.AlphaHashFeature{Scale: 1}
+	}
 
 	if vol := MaterialVolumeToFeature(m.Volume, m.EffectiveIOR()); vol != nil {
 		out.Features.Volume = vol
@@ -120,4 +140,13 @@ func OpticalMaterialFromScene(m *Material, extra *OpticalMaterialConfig) render3
 // TransmissiveShaderByteSize returns the byte length of the assembled scenemodel transmissive WGSL shader variant (for shader size budget verification).
 func TransmissiveShaderByteSize(fallback, linearOutput bool) int {
 	return len(transmissiveShaderWGSLFor(fallback, linearOutput))
+}
+
+// TransmissiveDecalShaderByteSize returns the byte length of the assembled scenemodel transmissive WGSL shader variant with lit scene decals applied.
+func TransmissiveDecalShaderByteSize(fallback, linearOutput bool) (int, error) {
+	src, err := withSceneDecalsWGSL(transmissiveShaderWGSLFor(fallback, linearOutput))
+	if err != nil {
+		return 0, err
+	}
+	return len(src), nil
 }

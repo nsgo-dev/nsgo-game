@@ -32,8 +32,9 @@ const (
 
 // BeerLambertAttenuation evaluates exact glTF 2.0 KHR_materials_volume Beer-Lambert transmittance:
 //
-//	pow(clamp(attenuationColor, 1e-5, 1.0), thickness / attenuationDistance)
+//	pow(clamp(attenuationColor, 1e-5, 1.0), min(thickness / attenuationDistance, 1e6))
 //
+// Channels with attenuationColor <= 0 return 0 when thickness > 0 and attenuationDistance is finite positive.
 // It returns white (1, 1, 1) when thickness <= 0 or attenuationDistance <= 0 or +Inf/NaN.
 // Matches optical_beer_lambert in [OpticalBRDFWGSL].
 func BeerLambertAttenuation(attenuationColor math3d.Vec3, attenuationDistance, thickness float32) math3d.Vec3 {
@@ -45,9 +46,16 @@ func BeerLambertAttenuation(attenuationColor math3d.Vec3, attenuationDistance, t
 	if !finite(invDist) || invDist <= 0 {
 		return math3d.Vec3{X: 1, Y: 1, Z: 1}
 	}
-	expVal := float64(t * invDist)
+	expVal := min(float64(t)*float64(invDist), 1.0e6)
+	if !(expVal > 0) {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
 	ch := func(v float32) float32 {
-		c := clampF32(sanitizeUnit(v), 1e-5, 1)
+		u := sanitizeUnit(v)
+		if !(u > 0) {
+			return 0
+		}
+		c := clampF32(u, 1e-5, 1)
 		return float32(math.Pow(float64(c), expVal))
 	}
 	return math3d.Vec3{
@@ -101,7 +109,7 @@ func RefractionUVOffset(worldPos, normal, viewDir math3d.Vec3, ior, thickness fl
 	exitPos := worldPos.Add(refr.Scale(t))
 	entryClip := viewProj.MulVec4(math3d.Vec4{X: worldPos.X, Y: worldPos.Y, Z: worldPos.Z, W: 1})
 	exitClip := viewProj.MulVec4(math3d.Vec4{X: exitPos.X, Y: exitPos.Y, Z: exitPos.Z, W: 1})
-	if entryClip.W <= 1e-4 || exitClip.W <= 1e-4 {
+	if !(entryClip.W > 1e-4) || !(exitClip.W > 1e-4) {
 		return math3d.Vec2{}
 	}
 	entryNDCX, entryNDCY := entryClip.X/entryClip.W, entryClip.Y/entryClip.W
@@ -136,6 +144,9 @@ func DielectricSpecularF0F90(ior, specularFactor float32, specularColor math3d.V
 }
 
 func evalIridescenceSensitivity(opd float32, shift math3d.Vec3) math3d.Vec3 {
+	if !(math.Abs(float64(opd)) < 1.0e5) {
+		return math3d.Vec3{}
+	}
 	phase := 2.0 * math.Pi * float64(opd) * 1.0e-9
 	p2 := phase * phase
 
@@ -850,8 +861,11 @@ func (u *OpticalMaterialUniforms) Encode(dst []byte) []byte {
 
 // OpticalMaterialBindGroupLayout creates the [MaterialGroup] bind group layout shared by every [GPUOpticalMaterial]: the 176-byte uniform buffer at binding 0, the nine extended PBR texture/sampler pairs at bindings 1..18, and the five optical extension texture/sampler pairs (thickness, specular, specularColor, iridescence, iridescenceThickness) at bindings 19..28.
 func OpticalMaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidMaterial)
 	}
 	var layout *gpu.BindGroupLayout
 	var err error
@@ -903,8 +917,11 @@ type OpticalMaterialDefaults struct {
 
 // NewOpticalMaterialDefaults allocates an [OpticalMaterialDefaults] on dev owned by cx.
 func NewOpticalMaterialDefaults(cx *core.Scope, dev *gpu.Device, opts MaterialDefaultsOptions) (*OpticalMaterialDefaults, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidMaterial)
 	}
 	child := ownedChildScope(cx)
 	var base *MaterialDefaults
@@ -951,22 +968,52 @@ func (d *OpticalMaterialDefaults) Base() *MaterialDefaults {
 }
 
 // WhiteSRGB returns the shared 1x1 sRGB white fallback texture.
-func (d *OpticalMaterialDefaults) WhiteSRGB() *GPUTexture { return d.base.WhiteSRGB() }
+func (d *OpticalMaterialDefaults) WhiteSRGB() *GPUTexture {
+	if d == nil || d.base == nil {
+		return nil
+	}
+	return d.base.WhiteSRGB()
+}
 
 // WhiteLinear returns the shared 1x1 linear white fallback texture.
-func (d *OpticalMaterialDefaults) WhiteLinear() *GPUTexture { return d.base.WhiteLinear() }
+func (d *OpticalMaterialDefaults) WhiteLinear() *GPUTexture {
+	if d == nil || d.base == nil {
+		return nil
+	}
+	return d.base.WhiteLinear()
+}
 
 // FlatNormal returns the shared 1x1 linear flat tangent-space normal fallback texture.
-func (d *OpticalMaterialDefaults) FlatNormal() *GPUTexture { return d.base.FlatNormal() }
+func (d *OpticalMaterialDefaults) FlatNormal() *GPUTexture {
+	if d == nil || d.base == nil {
+		return nil
+	}
+	return d.base.FlatNormal()
+}
 
 // Black returns the shared 1x1 sRGB black fallback texture.
-func (d *OpticalMaterialDefaults) Black() *GPUTexture { return d.base.Black() }
+func (d *OpticalMaterialDefaults) Black() *GPUTexture {
+	if d == nil || d.base == nil {
+		return nil
+	}
+	return d.base.Black()
+}
 
 // Sampler returns the shared default linear-repeat sampler.
-func (d *OpticalMaterialDefaults) Sampler() *GPUSampler { return d.base.Sampler() }
+func (d *OpticalMaterialDefaults) Sampler() *GPUSampler {
+	if d == nil || d.base == nil {
+		return nil
+	}
+	return d.base.Sampler()
+}
 
 // ByteSize returns the GPU texture memory held by the fallback textures.
-func (d *OpticalMaterialDefaults) ByteSize() uint64 { return d.base.ByteSize() }
+func (d *OpticalMaterialDefaults) ByteSize() uint64 {
+	if d == nil || d.base == nil {
+		return 0
+	}
+	return d.base.ByteSize()
+}
 
 // Valid reports whether the optical layout and fallback textures/sampler are live.
 func (d *OpticalMaterialDefaults) Valid() bool {
@@ -1047,11 +1094,14 @@ func sameOpticalMaterialBindings(a, b Material) bool {
 
 // NewGPUOpticalMaterial validates m and creates its 176-byte uniform buffer and optical [MaterialGroup] bind group on dev, owned by cx. Omitted textures and samplers fall back to defaults.
 func NewGPUOpticalMaterial(cx *core.Scope, dev *gpu.Device, defaults *OpticalMaterialDefaults, m Material, opts MaterialUpload) (*GPUOpticalMaterial, error) {
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidMaterial)
+	}
 	if err := m.Validate(); err != nil {
 		return nil, err
-	}
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
 	if !defaults.Valid() {
 		return nil, fmt.Errorf("%w: optical material defaults are not valid", ErrInvalidMaterial)
@@ -1160,6 +1210,9 @@ func NewGPUOpticalMaterial(cx *core.Scope, dev *gpu.Device, defaults *OpticalMat
 
 // Update validates m and writes its updated 176-byte uniform parameters into g's uniform buffer without rebuilding the bind group.
 func (g *GPUOpticalMaterial) Update(dev *gpu.Device, m Material) error {
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
 	if !g.Valid() {
 		return fmt.Errorf("%w: optical material is not valid", ErrInvalidMaterial)
 	}
@@ -1168,9 +1221,6 @@ func (g *GPUOpticalMaterial) Update(dev *gpu.Device, m Material) error {
 	}
 	if !sameOpticalMaterialBindings(g.material, m) {
 		return fmt.Errorf("%w: Update cannot change texture or sampler bindings; create a new GPUOpticalMaterial", ErrInvalidMaterial)
-	}
-	if dev == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
 	u := m.OpticalUniforms()
 	dev.WriteBuffer(g.uniforms, 0, u.Encode(g.scratch[:]))
@@ -1288,8 +1338,11 @@ type OpticalMaterialPipelineOptions struct {
 
 // NewOpticalMaterialPipeline lazily compiles the opt-in physical optical PBR shader variant matching opts and creates a render pipeline taking [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (0), and matLayout ([OpticalMaterialDefaults.Layout]) at [MaterialGroup] (1), with optional [GPULightBuffer] and/or [TransmissionBackground].
 func NewOpticalMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *gpu.BindGroupLayout, opts OpticalMaterialPipelineOptions) (*gpu.Pipeline, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidMaterial)
 	}
 	if camLayout == nil || !camLayout.Valid() {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid camera bind group layout"}
@@ -1401,12 +1454,13 @@ fn optical_dielectric_f0_ior(ior: f32) -> f32 {
 }
 
 fn optical_beer_lambert(attenuation_color: vec3<f32>, inv_attenuation_distance: f32, thickness: f32) -> vec3<f32> {
-	let exponent = thickness * inv_attenuation_distance;
+	let exponent = min(thickness * inv_attenuation_distance, 1.0e6);
 	if (!(exponent > 0.0)) {
 		return vec3<f32>(1.0, 1.0, 1.0);
 	}
 	let c = clamp(attenuation_color, vec3<f32>(1e-5, 1e-5, 1e-5), vec3<f32>(1.0, 1.0, 1.0));
-	return pow(c, vec3<f32>(exponent, exponent, exponent));
+	let raw = pow(c, vec3<f32>(exponent, exponent, exponent));
+	return select(vec3<f32>(0.0, 0.0, 0.0), raw, attenuation_color > vec3<f32>(0.0, 0.0, 0.0));
 }
 
 fn optical_dispersion_iors(ior: f32, dispersion: f32) -> vec3<f32> {
@@ -1440,7 +1494,7 @@ fn optical_refraction_uv_offset(
 	let exit_pos = world_pos + refr * thickness;
 	let entry_clip = view_proj * vec4<f32>(world_pos, 1.0);
 	let exit_clip = view_proj * vec4<f32>(exit_pos, 1.0);
-	if (entry_clip.w <= 1e-4 || exit_clip.w <= 1e-4) {
+	if (!(entry_clip.w > 1e-4) || !(exit_clip.w > 1e-4)) {
 		return vec2<f32>(0.0, 0.0);
 	}
 	let entry_ndc = entry_clip.xy / entry_clip.w;
@@ -1473,6 +1527,9 @@ fn optical_ior_to_f0_scalar(transmitted_ior: f32, incident_ior: f32) -> f32 {
 }
 
 fn optical_eval_sensitivity(opd: f32, shift: vec3<f32>) -> vec3<f32> {
+	if (!(abs(opd) < 1.0e5)) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
 	let phase = 2.0 * 3.14159265359 * opd * 1.0e-9;
 	let p2 = phase * phase;
 	let val = vec3<f32>(5.4856e-13, 4.4201e-13, 5.2481e-13);
