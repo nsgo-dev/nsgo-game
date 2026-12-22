@@ -1,6 +1,8 @@
 package scenemodel
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"runtime"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -710,4 +713,396 @@ func partMirrored(pr *partRecord, world math3d.Mat4) bool {
 		return pr.skin.mirrored != worldMirrored
 	}
 	return worldMirrored
+}
+
+// PartMorphMesh returns a [render3d.MorphMesh] view of partIndex of d with its
+// unmorphed base geometry, morph targets, and current weights, or false when d
+// is nil, partIndex is out of range, or the part carries no morph targets.
+func (d *Drawable) PartMorphMesh(partIndex int) (render3d.MorphMesh, bool) {
+	if d == nil || partIndex < 0 || partIndex >= len(d.Parts) {
+		return render3d.MorphMesh{}, false
+	}
+	p := &d.Parts[partIndex]
+	mm := partMorph(p)
+	if mm == nil {
+		return render3d.MorphMesh{}, false
+	}
+	out := *mm
+	out.Weights = slices.Clone(d.morphWeights)
+	return out, true
+}
+
+// PartSkinnedMesh returns a [render3d.SkinnedMesh] view of partIndex of d using
+// the unmorphed rest positions and normals when the part also carries morph
+// targets, ready for GPU combined morph+skinning via [render3d.UploadSkinnedMesh]
+// and [render3d.NewGPUMorphTable]. Returns false when d is not skinned or
+// partIndex is out of range.
+func (d *Drawable) PartSkinnedMesh(partIndex int) (render3d.SkinnedMesh, bool) {
+	if d == nil || d.Skin == nil || partIndex < 0 || partIndex >= len(d.Parts) {
+		return render3d.SkinnedMesh{}, false
+	}
+	p := &d.Parts[partIndex]
+	if p.Skin == nil || len(p.Skin.Joints) != len(p.Mesh.Positions) || len(p.Skin.Weights) != len(p.Mesh.Positions) {
+		return render3d.SkinnedMesh{}, false
+	}
+	base := p.Mesh
+	if mm := partMorph(p); mm != nil {
+		base = mm.Base
+	}
+	return render3d.SkinnedMesh{
+		Positions:  base.Positions,
+		Normals:    base.Normals,
+		UVs:        base.UVs,
+		Joints:     p.Skin.Joints,
+		Weights:    p.Skin.Weights,
+		Indices:    base.Indices,
+		JointCount: len(d.Skin.Joints),
+		Tangents:   base.Tangents,
+		UV2s:       base.UV2s,
+		ExtraUVs:   base.ExtraUVs,
+	}, true
+}
+
+// PartGPUMorphSkinOptions configures [NewPartGPUMorphSkin].
+type PartGPUMorphSkinOptions struct {
+	// Label names GPU resources in capture tools and render3d.Resources reports.
+	Label string
+	// Retained preserves owned GPU resources across device loss.
+	Retained bool
+}
+
+// PartGPUMorphSkin uploads a morphed (and optionally skinned) [Drawable] part
+// onto the GPU so morph target evaluation—and skeletal skinning when present—
+// execute entirely in the vertex shader with zero per-frame vertex-buffer
+// re-uploads.
+//
+// Call [PartGPUMorphSkin.BeginFrame] once per frame, [PartGPUMorphSkin.Sync]
+// before recording passes to upload only compact changed morph weights and
+// joint matrices, and [PartGPUMorphSkin.Draw] / [PartGPUMorphSkin.DrawShadow]
+// in main and shadow passes.
+type PartGPUMorphSkin struct {
+	ownerScope *core.Scope
+	baseScope  *core.Scope
+	dev        *gpu.Device
+	drawable   *Drawable
+	partIndex  int
+	closed     bool
+
+	rigidMesh   *render3d.GPUMesh
+	skinnedMesh *render3d.GPUSkinnedMesh
+	morph       *render3d.GPUMorphTable
+	skin        *render3d.GPUSkinPalette
+	morphSkin   *render3d.GPUMorphSkinGroup
+
+	syncedMorphGen uint64
+	morphSynced    bool
+	joints         []math3d.Mat4
+	posed          []math3d.Mat4
+	skinSynced     bool
+}
+
+// NewPartGPUMorphSkin uploads partIndex of d onto dev using [render3d.GPUMorphTable]
+// (and [render3d.GPUSkinnedMesh] + [render3d.GPUSkinPalette] +
+// [render3d.GPUMorphSkinGroup] when the part is skinned), owned by cx.
+func NewPartGPUMorphSkin(cx *core.Scope, dev *gpu.Device, d *Drawable, partIndex int, opts PartGPUMorphSkinOptions) (*PartGPUMorphSkin, error) {
+	if cx != nil && cx.Disposed() {
+		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "scenemodel: owning scope is disposed"}
+	}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
+	}
+	mm, hasMorph := d.PartMorphMesh(partIndex)
+	if !hasMorph {
+		return nil, fmt.Errorf("%w: drawable part %d has no morph targets", render3d.ErrInvalidMesh, partIndex)
+	}
+	label := opts.Label
+	if label == "" {
+		label = fmt.Sprintf("scenemodel.%s.part%d.gpu_morph", d.Object, partIndex)
+	}
+	var baseScope *core.Scope
+	if cx != nil {
+		baseScope = cx.Child()
+	}
+	p := &PartGPUMorphSkin{
+		ownerScope: cx,
+		baseScope:  baseScope,
+		dev:        dev,
+		drawable:   d,
+		partIndex:  partIndex,
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = p.Close()
+		}
+	}()
+
+	var err error
+	p.morph, err = render3d.NewGPUMorphTable(baseScope, dev, mm, render3d.MorphTableOptions{
+		Label:    label + ".morph",
+		Retained: opts.Retained,
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.syncedMorphGen = d.morphGen
+	p.morphSynced = true
+
+	if sm, hasSkin := d.PartSkinnedMesh(partIndex); hasSkin {
+		p.skinnedMesh, err = render3d.UploadSkinnedMesh(baseScope, dev, sm, render3d.MeshUpload{
+			Label:    label + ".mesh",
+			Retained: opts.Retained,
+		})
+		if err != nil {
+			return nil, err
+		}
+		p.skin, err = render3d.NewGPUSkinPalette(baseScope, dev, render3d.SkinPaletteOptions{
+			Label:    label + ".skin",
+			Retained: opts.Retained,
+		})
+		if err != nil {
+			return nil, err
+		}
+		p.joints = d.Skin.JointMatrices(p.joints[:0], d.Node)
+		if err := p.skin.Update(dev, p.joints); err != nil {
+			return nil, err
+		}
+		p.posed = append(p.posed[:0], p.joints...)
+		p.skinSynced = true
+
+		p.morphSkin, err = render3d.NewGPUMorphSkinGroup(baseScope, dev, p.skin, p.morph, label+".group")
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		p.rigidMesh, err = render3d.UploadMesh(baseScope, dev, mm.Base, render3d.MeshUpload{
+			Label:    label + ".mesh",
+			Retained: opts.Retained,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if cx != nil {
+		cx.Cleanup(func() {
+			_ = p.Close()
+		})
+	}
+	ok = true
+	return p, nil
+}
+
+// BeginFrame resets internal dynamic-offset ring cursors and flushes retired
+// GPU objects from prior frames.
+func (p *PartGPUMorphSkin) BeginFrame() {
+	if p == nil || p.closed {
+		return
+	}
+	if p.morph != nil {
+		p.morph.BeginFrame()
+	}
+	if p.morphSkin != nil {
+		p.morphSkin.BeginFrame()
+	}
+}
+
+// Sync checks whether the drawable's morph weights or joint transforms changed
+// and uploads only the compact uniform buffers (never re-uploading vertex
+// buffers). Never calls dev.Submit.
+func (p *PartGPUMorphSkin) Sync(dev *gpu.Device) (morphUpdated, skinUpdated bool, err error) {
+	if p == nil || p.closed {
+		return false, false, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "scenemodel: GPU morph part is nil or closed"}
+	}
+	if p.ownerScope != nil && p.ownerScope.Disposed() {
+		return false, false, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "scenemodel: GPU morph part scope is disposed"}
+	}
+	if dev == nil {
+		dev = p.dev
+	}
+	if dev == nil || dev.IsLost() {
+		return false, false, gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
+	}
+	p.dev = dev
+
+	if !p.morphSynced || p.syncedMorphGen != p.drawable.morphGen || p.morph.Dirty() {
+		if err := p.morph.SetWeights(p.drawable.morphWeights); err != nil {
+			return false, false, err
+		}
+		updated, err := p.morph.Update(dev)
+		if err != nil {
+			return false, false, err
+		}
+		morphUpdated = updated
+		p.syncedMorphGen = p.drawable.morphGen
+		p.morphSynced = true
+	}
+
+	if p.skin != nil && p.drawable.Skin != nil {
+		p.joints = p.drawable.Skin.JointMatrices(p.joints[:0], p.drawable.Node)
+		if !p.skinSynced || !slices.Equal(p.joints, p.posed) {
+			if err := p.skin.Update(dev, p.joints); err != nil {
+				return morphUpdated, false, err
+			}
+			p.posed = append(p.posed[:0], p.joints...)
+			p.skinSynced = true
+			skinUpdated = true
+		}
+		if err := p.morphSkin.Sync(dev); err != nil {
+			return morphUpdated, skinUpdated, err
+		}
+	}
+	return morphUpdated, skinUpdated, nil
+}
+
+// Skinned reports whether this GPU part evaluates combined morph + skinning.
+func (p *PartGPUMorphSkin) Skinned() bool { return p != nil && p.skinnedMesh != nil }
+
+// WorldMatrix returns the model matrix placing this part in world space,
+// matching [Renderer] (identity for WorldSpace skins, Drawable.Node.WorldMatrix
+// otherwise).
+func (p *PartGPUMorphSkin) WorldMatrix() math3d.Mat4 {
+	if p == nil || p.drawable == nil {
+		return math3d.Mat4Identity()
+	}
+	return drawableWorldMatrix(p.drawable)
+}
+
+// RigidMesh returns the immutable base [render3d.GPUMesh] for unskinned parts, or nil.
+func (p *PartGPUMorphSkin) RigidMesh() *render3d.GPUMesh {
+	if p == nil {
+		return nil
+	}
+	return p.rigidMesh
+}
+
+// SkinnedMesh returns the immutable base [render3d.GPUSkinnedMesh] for skinned parts, or nil.
+func (p *PartGPUMorphSkin) SkinnedMesh() *render3d.GPUSkinnedMesh {
+	if p == nil {
+		return nil
+	}
+	return p.skinnedMesh
+}
+
+// MorphTable returns the underlying [render3d.GPUMorphTable].
+func (p *PartGPUMorphSkin) MorphTable() *render3d.GPUMorphTable {
+	if p == nil {
+		return nil
+	}
+	return p.morph
+}
+
+// SkinPalette returns the underlying [render3d.GPUSkinPalette] for skinned parts, or nil.
+func (p *PartGPUMorphSkin) SkinPalette() *render3d.GPUSkinPalette {
+	if p == nil {
+		return nil
+	}
+	return p.skin
+}
+
+// MorphSkinGroup returns the combined [render3d.GPUMorphSkinGroup] for skinned parts, or nil.
+func (p *PartGPUMorphSkin) MorphSkinGroup() *render3d.GPUMorphSkinGroup {
+	if p == nil {
+		return nil
+	}
+	return p.morphSkin
+}
+
+// Bind binds the morph or combined morph+skin group at group on pass.
+func (p *PartGPUMorphSkin) Bind(pass *gpu.RenderPass, group uint32) {
+	if p == nil || pass == nil || !p.Valid() {
+		return
+	}
+	if p.morphSkin != nil {
+		p.morphSkin.Bind(pass, group)
+		return
+	}
+	p.morph.Bind(pass, group)
+}
+
+// Draw binds the morph (or combined morph+skin) group at group and draws the
+// immutable vertex/index buffers on pass.
+func (p *PartGPUMorphSkin) Draw(pass *gpu.RenderPass, group uint32) {
+	if p == nil || pass == nil || !p.Valid() {
+		return
+	}
+	p.Bind(pass, group)
+	if p.skinnedMesh != nil {
+		p.skinnedMesh.Draw(pass)
+		return
+	}
+	p.rigidMesh.Draw(pass)
+}
+
+// DrawShadow records this part into an active directional shadow pass using
+// pipe (created via [render3d.NewMorphShadowPipeline] or
+// [render3d.NewMorphSkinnedShadowPipeline]).
+func (p *PartGPUMorphSkin) DrawShadow(sm *render3d.DirectionalShadowMap, pass *gpu.RenderPass, pipe *gpu.Pipeline) bool {
+	if p == nil || sm == nil || pass == nil || !p.Valid() {
+		return false
+	}
+	world := p.WorldMatrix()
+	if p.skinnedMesh != nil {
+		return sm.DrawMorphSkinnedCaster(pass, pipe, p.skinnedMesh, p.morphSkin, world)
+	}
+	return sm.DrawMorphCaster(pass, pipe, p.rigidMesh, p.morph, world)
+}
+
+// WeightUploadCount returns how many compact weight-uniform uploads occurred
+// after creation.
+func (p *PartGPUMorphSkin) WeightUploadCount() uint64 {
+	if p == nil || p.morph == nil {
+		return 0
+	}
+	return p.morph.WeightUploadCount()
+}
+
+// VertexUploadCount always returns 0 because vertex buffers are immutable after
+// initial upload.
+func (p *PartGPUMorphSkin) VertexUploadCount() uint64 { return 0 }
+
+// Valid reports whether all GPU resources owned by p are live.
+func (p *PartGPUMorphSkin) Valid() bool {
+	if p == nil || p.closed || p.morph == nil || !p.morph.Valid() {
+		return false
+	}
+	if p.skinnedMesh != nil {
+		return p.skinnedMesh.Valid() && p.skin != nil && p.skin.Valid() && p.morphSkin != nil && p.morphSkin.Valid()
+	}
+	return p.rigidMesh != nil && p.rigidMesh.Valid()
+}
+
+// Close releases all GPU resources owned by p immediately. Safe to call more
+// than once.
+func (p *PartGPUMorphSkin) Close() error {
+	if p == nil || p.closed {
+		return nil
+	}
+	p.closed = true
+	var err error
+	if p.morphSkin != nil {
+		err = errors.Join(err, p.morphSkin.Close())
+		p.morphSkin = nil
+	}
+	if p.skin != nil {
+		err = errors.Join(err, p.skin.Close())
+		p.skin = nil
+	}
+	if p.skinnedMesh != nil {
+		err = errors.Join(err, p.skinnedMesh.Close())
+		p.skinnedMesh = nil
+	}
+	if p.rigidMesh != nil {
+		err = errors.Join(err, p.rigidMesh.Close())
+		p.rigidMesh = nil
+	}
+	if p.morph != nil {
+		err = errors.Join(err, p.morph.Close())
+		p.morph = nil
+	}
+	if p.baseScope != nil {
+		p.baseScope.Dispose()
+		p.baseScope = nil
+	}
+	return err
 }

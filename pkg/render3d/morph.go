@@ -10,12 +10,13 @@ import (
 )
 
 // MorphTarget holds per-vertex displacement deltas for a single morph target.
-// Positions and Normals are optional: each is either empty or holds one delta
-// per base vertex. A [github.com/nsgo-dev/nsgo-game/pkg/gltf.MorphTarget]
+// Positions, Normals, and Tangents are optional: each is either empty or holds
+// one delta per base vertex. A [github.com/nsgo-dev/nsgo-game/pkg/gltf.MorphTarget]
 // maps directly to these fields.
 type MorphTarget struct {
 	Positions []math3d.Vec3
 	Normals   []math3d.Vec3
+	Tangents  []math3d.Vec3
 }
 
 // MorphMesh pairs a base [Mesh] with zero or more [MorphTarget] displacement
@@ -46,6 +47,9 @@ func (m MorphMesh) Validate() error {
 		if len(target.Normals) != 0 && len(target.Normals) != n {
 			return fmt.Errorf("%w: morph target %d has %d normal deltas for %d vertices", ErrInvalidMesh, ti, len(target.Normals), n)
 		}
+		if len(target.Tangents) != 0 && len(target.Tangents) != n {
+			return fmt.Errorf("%w: morph target %d has %d tangent deltas for %d vertices", ErrInvalidMesh, ti, len(target.Tangents), n)
+		}
 		for i, p := range target.Positions {
 			if !finite3(p) {
 				return fmt.Errorf("%w: morph target %d position delta %d is not finite", ErrInvalidMesh, ti, i)
@@ -54,6 +58,11 @@ func (m MorphMesh) Validate() error {
 		for i, v := range target.Normals {
 			if !finite3(v) {
 				return fmt.Errorf("%w: morph target %d normal delta %d is not finite", ErrInvalidMesh, ti, i)
+			}
+		}
+		for i, v := range target.Tangents {
+			if !finite3(v) {
+				return fmt.Errorf("%w: morph target %d tangent delta %d is not finite", ErrInvalidMesh, ti, i)
 			}
 		}
 	}
@@ -118,6 +127,7 @@ func UploadMorphMesh(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MeshUplo
 		targets[i] = MorphTarget{
 			Positions: slices.Clone(t.Positions),
 			Normals:   slices.Clone(t.Normals),
+			Tangents:  slices.Clone(t.Tangents),
 		}
 	}
 	weights := make([]float32, len(m.Targets))
@@ -402,4 +412,60 @@ func (m *GPUMorphMesh) blendCPU() {
 		m.mesh.bounds = box
 	}
 	m.cpuDirty = false
+}
+
+// EvalMorphVertex evaluates morph target position and normal displacements for
+// vertexIndex on the CPU, matching [GPUMorphMesh] and [MorphWGSL]. Normal
+// renormalization runs only when at least one active target carries normal
+// deltas, guarding against zero-length normals so NaN is never produced.
+func EvalMorphVertex(basePos, baseNormal math3d.Vec3, vertexIndex int, targets []MorphTarget, weights []float32) (pos, normal math3d.Vec3) {
+	pos, normal, _ = EvalMorphVertexTangent(basePos, baseNormal, math3d.Vec4{}, vertexIndex, targets, weights)
+	return pos, normal
+}
+
+// EvalMorphVertexTangent evaluates morph target position, normal, and tangent
+// displacements for vertexIndex on the CPU, matching [MorphWGSL]. Tangent W
+// (handedness) is preserved from baseTangent.
+func EvalMorphVertexTangent(basePos, baseNormal math3d.Vec3, baseTangent math3d.Vec4, vertexIndex int, targets []MorphTarget, weights []float32) (pos, normal math3d.Vec3, tangent math3d.Vec4) {
+	pos = basePos
+	normal = baseNormal
+	t := math3d.Vec3{X: baseTangent.X, Y: baseTangent.Y, Z: baseTangent.Z}
+	morphedNorm := false
+	morphedTan := false
+	n := min(len(targets), len(weights))
+	for k := range n {
+		w := weights[k]
+		if w == 0 {
+			continue
+		}
+		tgt := targets[k]
+		if vertexIndex >= 0 && vertexIndex < len(tgt.Positions) {
+			d := tgt.Positions[vertexIndex]
+			pos.X += d.X * w
+			pos.Y += d.Y * w
+			pos.Z += d.Z * w
+		}
+		if vertexIndex >= 0 && vertexIndex < len(tgt.Normals) {
+			morphedNorm = true
+			d := tgt.Normals[vertexIndex]
+			normal.X += d.X * w
+			normal.Y += d.Y * w
+			normal.Z += d.Z * w
+		}
+		if vertexIndex >= 0 && vertexIndex < len(tgt.Tangents) {
+			morphedTan = true
+			d := tgt.Tangents[vertexIndex]
+			t.X += d.X * w
+			t.Y += d.Y * w
+			t.Z += d.Z * w
+		}
+	}
+	if morphedNorm && normal.LenSq() > 1e-12 {
+		normal = normal.Norm()
+	}
+	if morphedTan && t.LenSq() > 1e-12 {
+		t = t.Norm()
+	}
+	tangent = math3d.Vec4{X: t.X, Y: t.Y, Z: t.Z, W: baseTangent.W}
+	return pos, normal, tangent
 }
