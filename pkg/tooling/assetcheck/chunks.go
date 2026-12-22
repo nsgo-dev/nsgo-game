@@ -12,7 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// chunks checks the chunk files of the streamed tilemap tm (sceneformat.TilemapDoc.Chunks) at steps, whose YAML tileset tileset is at tilesetPath: its chunks dir must be a folder, a tile layer with no folder in it is a warning, and every chunk file in a layer's folder must load, hold the chunk its name gives, of the tilemap's chunk size, and place only tiles the tileset has.
+// chunks checks the chunk files of the streamed tilemap tm (sceneformat.TilemapDoc.Chunks) at steps, whose YAML tileset tileset is at tilesetPath: its chunks dir must be a folder, a tile layer with no folder in it is a warning, and every chunk file in a layer's folder must load, hold the chunk its name gives, of the tilemap's chunk size, and place only tiles and alternatives the tileset has.
 func (s *sceneCheck) chunks(tm *sceneformat.TilemapDoc, tileset *tilemap.TilesetDoc, tilesetPath string, steps ...string) {
 	c := tm.Chunks
 	line := s.line(append(steps, "chunks", "dir")...)
@@ -89,7 +89,7 @@ func chunkFileCoord(name string, format tilemap.ChunkFormat) (tilemap.ChunkCoord
 	return coord, true
 }
 
-// checkChunkFile checks the chunk file at p, named for the chunk at coord of size tiles in format: it must load, hold that chunk at that size, and place only tiles tileset (the YAML tileset tilesetFile names, at tilesetPath) has.
+// checkChunkFile checks the chunk file at p, named for the chunk at coord of size tiles in format: it must load, hold that chunk at that size, and place only tiles and alternatives tileset (the YAML tileset tilesetFile names, at tilesetPath) has.
 func (c *checker) checkChunkFile(p string, coord tilemap.ChunkCoord, size int, format tilemap.ChunkFormat, tileset *tilemap.TilesetDoc, tilesetFile, tilesetPath string) {
 	data, ok := c.readFile(p)
 	if !ok {
@@ -115,8 +115,15 @@ func (c *checker) checkChunkFile(p string, coord tilemap.ChunkCoord, size int, f
 	}
 	for i, gid := range ch.Tiles {
 		id := gid & tilemap.TileIDMask
-		if id != 0 && !tileset.HasTile(int(id-1)) {
+		if id == 0 {
+			continue
+		}
+		if !tileset.HasTile(int(id - 1)) {
 			c.problem(p, line("runs"), "chunk row %d column %d places tile %d, but tileset %q (%s) has %d tiles", i/size, i%size, id-1, tilesetFile, tilesetPath, tileset.Count())
+			return
+		}
+		if alt := ch.Alts[i]; alt > 0 && !tileset.HasAlternative(int(id-1), alt) {
+			c.problem(p, line("alts"), "chunk row %d column %d places tile %d alternative %d, which tileset %q (%s) does not define", i/size, i%size, id-1, alt, tilesetFile, tilesetPath)
 			return
 		}
 	}

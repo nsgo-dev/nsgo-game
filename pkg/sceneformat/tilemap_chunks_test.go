@@ -70,15 +70,15 @@ layers:
           opacity: 0.5
 `
 
-// writeChunkFiles writes the tiles of every tile layer of m, a bounded map, into fsys as chunk files of size by size tiles under dir, one folder per layer, as a tool such as Kiln writes them with tilemap.DirChunkStore. Chunks with no tile get no file.
+// writeChunkFiles writes the tiles and alternative tile IDs of every tile layer of m, a bounded map, into fsys as chunk files of size by size tiles under dir, one folder per layer, as a tool such as Kiln writes them with tilemap.DirChunkStore. Chunks with no tile get no file.
 func writeChunkFiles(t *testing.T, fsys fstest.MapFS, m *tilemap.Tilemap, dir string, size int, format tilemap.ChunkFormat) {
 	t.Helper()
 	for li, l := range m.Layers {
 		chunks := map[tilemap.ChunkCoord]*tilemap.Chunk{}
 		for row := range m.Height {
 			for col := range m.Width {
-				gid := m.TileAt(li, col, row)
-				if gid == 0 {
+				cell := m.TileCellAt(li, col, row)
+				if cell.GID == 0 {
 					continue
 				}
 				coord, lx, ly := tilemap.TileToChunk(col, row, size)
@@ -87,7 +87,7 @@ func writeChunkFiles(t *testing.T, fsys fstest.MapFS, m *tilemap.Tilemap, dir st
 					ch = tilemap.NewChunk(coord, size)
 					chunks[coord] = ch
 				}
-				ch.SetTile(lx, ly, gid)
+				ch.SetTileAlt(lx, ly, cell.GID, cell.Alt)
 			}
 		}
 		for coord, ch := range chunks {
@@ -245,6 +245,72 @@ func TestStreamedTilemapZoomingOutWidensTheStream(t *testing.T) {
 	}
 }
 
+func TestStreamedTilemapFollowsTheLayersCamera(t *testing.T) {
+	scene := func(layerFields string) *sceneformat.BuiltScene {
+		fsys := wideProject(t)
+		fsys["streamed.scene.yaml"] = &fstest.MapFile{Data: []byte(strings.Replace(wideStreamedScene, "  - name: ground\n", "  - name: ground\n"+layerFields, 1))}
+		return buildScene(t, fsys, "streamed.scene.yaml")
+	}
+
+	// A layer that ignores the camera's zoom draws the same tiles however far the camera zooms out, so its stream does not widen.
+	built := scene("    ignoreCameraZoom: true\n")
+	zoom := float32(0.25)
+	built.Camera.Zoom = &zoom
+	built.Update(0)
+	if load, unload := built.Layer("ground").ChunkStreams[0].Radius(); load != 1 || unload != 2 {
+		t.Fatalf("radius with ignoreCameraZoom at zoom 0.25 = %d, %d, want 1, 2", load, unload)
+	}
+
+	// A layer whose scroll stops at limitEndX keeps showing, and keeping loaded, the chunks at that limit when the camera moves on.
+	built = scene("    limitEndX: 48\n")
+	built.Camera.X = 48 + 32*10
+	built.Update(0)
+	floor := &built.Layer("ground").Map.Layers[0]
+	if floor.Chunk(tilemap.ChunkCoord{X: 1, Y: 0}) == nil || floor.Chunk(tilemap.ChunkCoord{X: 11, Y: 0}) != nil {
+		t.Fatalf("with limitEndX 48 after moving right, loaded chunks are %v, want those around (1, 0)", floor.ChunkCoords())
+	}
+
+	// A screen-space layer that follows the viewport scrolls with the camera, so its chunks follow it too.
+	built = scene("    space: screen\n    followViewport: true\n")
+	built.Camera.X = 48 + 32*10
+	built.Update(0)
+	floor = &built.Layer("ground").Map.Layers[0]
+	if floor.Chunk(tilemap.ChunkCoord{X: 11, Y: 0}) == nil || floor.Chunk(tilemap.ChunkCoord{X: 1, Y: 0}) != nil {
+		t.Fatalf("with followViewport after moving right, loaded chunks are %v, want those around (11, 0)", floor.ChunkCoords())
+	}
+}
+
+// altTileset is caveTileset in version 2 with an alternative of tile 0.
+var altTileset = strings.Replace(strings.Replace(caveTileset, "version: 1", "version: 2", 1), "  - id: 0\n    solid: true\n", "  - id: 0\n    solid: true\n    alternatives:\n      - alt: 1\n        tint: \"#80c0ff\"\n", 1)
+
+func TestStreamedTilemapKeepsTileAlternatives(t *testing.T) {
+	fsys := wideProject(t)
+	fsys["tilesets/cave.tileset.yaml"] = &fstest.MapFile{Data: []byte(altTileset)}
+	fsys["inline.scene.yaml"] = &fstest.MapFile{Data: []byte(strings.Replace(wideInlineScene, "            - . 1 1h 1v 0 . . 3\n", "            - . 1 1h 1v 0a1 . . 3\n", 1))}
+	inline := buildScene(t, fsys, "inline.scene.yaml")
+	writeChunkFiles(t, fsys, inline.Layer("ground").Map, "maps/wide.chunks", 2, tilemap.ChunkFormatYAML)
+	if !bytes.Contains(fsys["maps/wide.chunks/floor/chunk_2_0.yaml"].Data, []byte("alts:")) {
+		t.Fatalf("chunk (2, 0) holds no alternative:\n%s", fsys["maps/wide.chunks/floor/chunk_2_0.yaml"].Data)
+	}
+	built := buildScene(t, fsys, "streamed.scene.yaml")
+	zoom := float32(0.25)
+	built.Camera.Zoom = &zoom
+	built.Update(0)
+	if got, want := built.Layer("ground").Map.TileCellAt(0, 4, 1), (tilemap.TileCell{GID: 1, Alt: 1}); got != want {
+		t.Fatalf("floor (4, 1) = %+v, want %+v", got, want)
+	}
+
+	// An alternative the tileset does not define fails the build, as it does in an inline grid.
+	fsys["maps/wide.chunks/floor/chunk_1_0.yaml"] = &fstest.MapFile{Data: []byte("version: 1\nx: 1\n\"y\": 0\nsize: 2\nruns: [\"1*4\"]\nalts:\n  - {index: 0, alt: 2}\n")}
+	doc, err := sceneformat.Parse([]byte(wideStreamedScene))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys}); err == nil || !strings.Contains(err.Error(), "chunk_1_0.yaml") || !strings.Contains(err.Error(), "alternative 2") {
+		t.Fatalf("Build with an undefined alternative = %v", err)
+	}
+}
+
 func TestStreamedTilemapReadsJSONChunks(t *testing.T) {
 	fsys := fstest.MapFS{
 		"tilesets/cave.tileset.yaml": {Data: []byte(caveTileset)},
@@ -347,6 +413,26 @@ func TestStreamedTilemapValidation(t *testing.T) {
 	}
 	if _, err := sceneformat.Parse([]byte(head + chunks + "        format: json\n        radius: 32\n" + layers)); err != nil {
 		t.Fatalf("Parse of a valid streamed tilemap: %v", err)
+	}
+
+	// A streamed map is unbounded, so a layer drawing it, inline or by ref, cannot repeat.
+	repeats := []struct {
+		name, yaml, field string
+		line              int
+	}{
+		{"inline", strings.Replace(strings.Replace(head, "version: 2", "version: 3", 1), "  - name: a\n", "  - name: a\n    repeatX: true\n", 1) + chunks + layers, "repeatX", 4},
+		{"ref", "version: 3\ntilemaps:\n  big:\n    tileWidth: 16\n    tileHeight: 16\n    tilesetFile: t.tileset.yaml\n    chunks:\n      dir: maps/a.chunks\n      size: 16\n    tileLayers:\n      - name: floor\nlayers:\n  - name: a\n    repeatY: true\n    tilemap:\n      ref: big\n", "repeatY", 14},
+	}
+	for _, tc := range repeats {
+		t.Run("repeat_"+tc.name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), "cannot repeat") {
+				t.Fatalf("Parse = %v, want a streamed layer that cannot repeat", err)
+			}
+			if le, ok := loaderr.As(err); !ok || le.Line != tc.line || le.Field != "layers[0]."+tc.field {
+				t.Fatalf("error %q is at %v, want layers[0].%s on line %d", err, le, tc.field, tc.line)
+			}
+		})
 	}
 }
 
