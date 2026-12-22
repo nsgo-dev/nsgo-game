@@ -1651,7 +1651,7 @@ func (r *Renderer) ensurePartGPUSkinDrawGroupWithClip(s *partSkinState, pd *part
 		slot = 0
 	}
 	drawBuf := pd.drawBuf
-	drawSize := uint64(render3d.PBRDrawUniformSize)
+	drawSize := uint64(sceneDrawUniformSize)
 	if clip {
 		if pd.clip == nil || pd.clip.drawBuf == nil {
 			return nil, errors.New("scenemodel: missing clip draw uniform buffer for skinned part")

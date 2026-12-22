@@ -487,7 +487,7 @@ func TestGPUSkinCrossFadeDrawGroupCacheClothAndLODGuards(t *testing.T) {
 	// 1. Two-slot Bayer LOD cross-fade cache: alternating slot 0 (primary) and slot 1 (cross-fade) produces 0 bind-group churn in steady state.
 	cfBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 		Label: "test_cf_draw",
-		Size:  render3d.PBRDrawUniformSize,
+		Size:  sceneDrawUniformSize,
 		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
 	})
 	if err != nil {

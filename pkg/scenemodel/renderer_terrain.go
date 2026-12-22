@@ -1847,7 +1847,7 @@ func (r *Renderer) rebindFoliageDraw(pd *partDraw, animBuf *gpu.Buffer, tex0, te
 		Label:  r.label + ".foliage.draw",
 		Layout: r.foliageDrawLayout,
 		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: pd.drawBuf, Size: render3d.PBRDrawUniformSize},
+			{Binding: 0, Buffer: pd.drawBuf, Size: sceneDrawUniformSize},
 			{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
 			{Binding: 2, Texture: tex0},
 			{Binding: 3, Texture: tex1},
