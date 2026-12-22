@@ -154,6 +154,8 @@ const (
 	FieldMusicSource = "music source"
 	// FieldMusicStem is a synchronized stem audio path referenced by a music resource clip.
 	FieldMusicStem = "music stem"
+	// FieldSoundBlendSource is a looping layer's audio path referenced by a soundBlend resource.
+	FieldSoundBlendSource = "sound blend source"
 	// FieldSkeletalRig is a .skel.yaml rig path referenced by an object's "skeletal" component.
 	FieldSkeletalRig = "skeletal rig"
 	// FieldSound is a sound resource or audio path referenced by an object's sound emitter or "sound" component.
@@ -752,6 +754,12 @@ func (p *Project) readYAML(name string, asScene bool) bool {
 				p.ref(f, field(clip, "source"), FieldMusicSource)
 				for _, stem := range items(field(clip, "stems")) {
 					p.ref(f, stem, FieldMusicStem)
+				}
+			}
+		case resource.KindSoundBlend:
+			for _, set := range items(field(doc, "sets")) {
+				for _, layer := range items(field(set, "layers")) {
+					p.ref(f, field(layer, "source"), FieldSoundBlendSource)
 				}
 			}
 		case resource.KindTheme:

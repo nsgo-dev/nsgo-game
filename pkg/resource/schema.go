@@ -32,6 +32,7 @@ var schemaKinds = []struct {
 	{KindSound, reflect.TypeFor[Sound]()},
 	{KindMusic, reflect.TypeFor[Music]()},
 	{KindLabelStyle, reflect.TypeFor[LabelStyle]()},
+	{KindSoundBlend, reflect.TypeFor[SoundBlend]()},
 }
 
 // Schema returns the draft-07 JSON Schema of version 1 resource files, for an editor or AI tool to validate and complete them while they are written. A nil opts.Docs takes this package's doc comments from schemadocs and a nil opts.Types the published duration form, so with the published ID and title it is resource.v1.json.

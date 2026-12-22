@@ -42,6 +42,8 @@ const (
 	KindMusic Kind = "music"
 	// KindLabelStyle is a LabelStyle: reusable font, size, color and text effects shared across labels.
 	KindLabelStyle Kind = "labelStyle"
+	// KindSoundBlend is a SoundBlend: looping layers crossfaded and pitched by a parameter, such as engine loops by RPM.
+	KindSoundBlend Kind = "soundBlend"
 )
 
 // Kinds returns every resource type this package reads: the built-in kinds in a fixed order, followed by any plugin kinds registered with [RegisterKind] in sorted order.
@@ -85,7 +87,7 @@ func (h *Header) validate(want Kind) error {
 	return nil
 }
 
-// Resource is one parsed resource file: a *Material, *Curve, *Gradient, *Animation, *Theme, *BusLayout, *PhysicsMaterial, *AnimGraph, *Sound, *Music or *LabelStyle.
+// Resource is one parsed resource file: a *Material, *Curve, *Gradient, *Animation, *Theme, *BusLayout, *PhysicsMaterial, *AnimGraph, *Sound, *Music, *LabelStyle or *SoundBlend.
 type Resource interface {
 	// Kind returns the resource's type.
 	Kind() Kind
@@ -121,6 +123,8 @@ func New(kind Kind) (Resource, error) {
 		return &Music{Header: h}, nil
 	case KindLabelStyle:
 		return &LabelStyle{Header: h}, nil
+	case KindSoundBlend:
+		return &SoundBlend{Header: h}, nil
 	}
 	if spec, ok := LookupKind(kind); ok {
 		r := spec.New(h)
@@ -146,11 +150,11 @@ func Parse(data []byte) (Resource, error) {
 		return nil, loaderr.Locate(fmt.Errorf("resource: decode header: %w", err), "", data, "check the YAML syntax and header fields (type, version) in the resource file")
 	}
 	if h.Type == "" {
-		return nil, loaderr.Locate(loaderr.Errorf("type", "set type to material, curve, gradient, animation, theme, busLayout, physicsMaterial, animgraph, sound, music, labelStyle or a registered <plugin>.<name> kind", "resource: missing type"), "", data, "")
+		return nil, loaderr.Locate(loaderr.Errorf("type", "set type to material, curve, gradient, animation, theme, busLayout, physicsMaterial, animgraph, sound, music, labelStyle, soundBlend or a registered <plugin>.<name> kind", "resource: missing type"), "", data, "")
 	}
 	r, err := New(h.Type)
 	if err != nil {
-		fix := "set type to material, curve, gradient, animation, theme, busLayout, physicsMaterial, animgraph, sound, music, labelStyle or a registered <plugin>.<name> kind"
+		fix := "set type to material, curve, gradient, animation, theme, busLayout, physicsMaterial, animgraph, sound, music, labelStyle, soundBlend or a registered <plugin>.<name> kind"
 		if prefix, ok := pluginPrefixOf(h.Type); ok {
 			fix = fmt.Sprintf("install and register plugin %q to load %s resources", prefix, h.Type)
 		}
@@ -223,6 +227,8 @@ func kindOf[T Resource]() Kind {
 		return KindMusic
 	case *LabelStyle:
 		return KindLabelStyle
+	case *SoundBlend:
+		return KindSoundBlend
 	}
 	return kindForType(reflect.TypeFor[T]())
 }

@@ -3697,6 +3697,116 @@
           "additionalProperties": false
         }
       }
+    },
+    {
+      "description": "A soundBlend resource file.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "Type names the resource's type; it must match the Go type holding it.",
+          "type": "string",
+          "const": "soundBlend"
+        },
+        "version": {
+          "description": "Version is the schema version; it must equal CurrentVersion (1).",
+          "type": "integer",
+          "const": 1
+        },
+        "uid": {
+          "description": "UID is the file's stable ID, which stays the same when the file is renamed or moved so the tools can find it again (see package refs); empty until a tool such as game index gives it one. When set it must be a UID as NewUID returns it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name optionally labels the blend.",
+          "type": "string"
+        },
+        "parameter": {
+          "description": "Parameter optionally names the parameter the layers are placed on, such as \"rpm\" or \"speed\".",
+          "type": "string"
+        },
+        "crossfadeParameter": {
+          "description": "CrossfadeParameter optionally names the second axis that crossfades from the first set (0) to the second (1), such as \"throttle\".",
+          "type": "string"
+        },
+        "curve": {
+          "description": "Curve is how layers fade over their ranges and the two sets into each other: equalPower (the default) keeps the summed power of uncorrelated loops, linear their summed amplitude.",
+          "type": "string"
+        },
+        "pitch": {
+          "description": "Pitch plays each layer at rate parameter/value, held to [0.5, 2], so a loop recorded at value RPM follows the engine's RPM.",
+          "type": "boolean"
+        },
+        "sets": {
+          "description": "Sets holds one or two sets of layers; with two, the crossfade parameter fades from the first to the second.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SoundBlendSet"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "version"
+      ],
+      "additionalProperties": false,
+      "definitions": {
+        "SoundBlendLayer": {
+          "description": "SoundBlendLayer is one looping clip and where on the parameter it plays: at full volume at value, crossfading with its neighbours, or, with range, between range's ends, fading in over fadeIn above the low end and out over fadeOut below the high end.",
+          "type": "object",
+          "properties": {
+            "source": {
+              "description": "Source is the clip's project-relative audio path.",
+              "type": "string"
+            },
+            "value": {
+              "description": "Value is the parameter value the clip was recorded at, such as the RPM of an engine loop; it must be above 0 when pitch is on.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "range": {
+              "description": "Range is the [min, max] parameter range the layer plays over, with min below max; omit it to blend the layer between its neighbours by value.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            },
+            "fadeIn": {
+              "description": "FadeIn is how far above the range's min the layer reaches full volume, in parameter units.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "fadeOut": {
+              "description": "FadeOut is how far below the range's max the layer starts fading out, in parameter units; fadeIn plus fadeOut stay within the range's width.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
+        "SoundBlendSet": {
+          "description": "SoundBlendSet is one set of layers crossfaded by the parameter, such as an engine's on-load or off-load loops.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "Name optionally labels the set, such as \"on\" or \"off\".",
+              "type": "string"
+            },
+            "layers": {
+              "description": "Layers holds 1 to 64 layers. Either every layer has a range or none has: layers without one blend between neighbours by value, which must rise from layer to layer.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SoundBlendLayer"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
     }
   ],
   "definitions": {
@@ -5586,6 +5696,62 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "SoundBlendLayer": {
+      "description": "SoundBlendLayer is one looping clip and where on the parameter it plays: at full volume at value, crossfading with its neighbours, or, with range, between range's ends, fading in over fadeIn above the low end and out over fadeOut below the high end.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "Source is the clip's project-relative audio path.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Value is the parameter value the clip was recorded at, such as the RPM of an engine loop; it must be above 0 when pitch is on.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "range": {
+          "description": "Range is the [min, max] parameter range the layer plays over, with min below max; omit it to blend the layer between its neighbours by value.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "fadeIn": {
+          "description": "FadeIn is how far above the range's min the layer reaches full volume, in parameter units.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fadeOut": {
+          "description": "FadeOut is how far below the range's max the layer starts fading out, in parameter units; fadeIn plus fadeOut stay within the range's width.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "SoundBlendSet": {
+      "description": "SoundBlendSet is one set of layers crossfaded by the parameter, such as an engine's on-load or off-load loops.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name optionally labels the set, such as \"on\" or \"off\".",
+          "type": "string"
+        },
+        "layers": {
+          "description": "Layers holds 1 to 64 layers. Either every layer has a range or none has: layers without one blend between neighbours by value, which must rise from layer to layer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SoundBlendLayer"
+          }
         }
       },
       "additionalProperties": false

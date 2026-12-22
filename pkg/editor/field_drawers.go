@@ -219,6 +219,8 @@ func resourceKindExtensions(kind string) string {
 		return ".music.yaml,.music.yml"
 	case "labelStyle":
 		return ".labelstyle.yaml,.labelstyle.yml"
+	case "soundBlend":
+		return ".soundblend.yaml,.soundblend.yml"
 	case "image":
 		return ".png,.jpg,.jpeg,.gif,.webp,.hdr"
 	case "atlas":

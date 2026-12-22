@@ -39,6 +39,8 @@ func Clone[T Resource](r T) T {
 		copied = cloneMusic(v)
 	case *LabelStyle:
 		copied = cloneLabelStyle(v)
+	case *SoundBlend:
+		copied = cloneSoundBlend(v)
 	default:
 		copied = cloneReflect(r)
 	}
@@ -400,6 +402,26 @@ func cloneMusic(m *Music) *Music {
 	}
 	out.Transitions = slices.Clone(m.Transitions)
 	out.Playlist = clonePtr(m.Playlist)
+	return &out
+}
+
+func cloneSoundBlend(b *SoundBlend) *SoundBlend {
+	if b == nil {
+		return nil
+	}
+	out := *b
+	if b.Sets != nil {
+		out.Sets = make([]SoundBlendSet, len(b.Sets))
+		for i, s := range b.Sets {
+			if s.Layers != nil {
+				s.Layers = slices.Clone(s.Layers)
+				for j := range s.Layers {
+					s.Layers[j].Range = slices.Clone(s.Layers[j].Range)
+				}
+			}
+			out.Sets[i] = s
+		}
+	}
 	return &out
 }
 

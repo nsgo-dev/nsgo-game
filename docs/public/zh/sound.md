@@ -468,6 +468,34 @@ func startAdaptiveMusic(mixer *sound.Mixer, lib *resource.Library) (*sound.Inter
 
 暂停（`SetPaused`、切到后台、`Suspend` 或分组音量为 0）在两条播放路径上表现不同。通过 `audio.Player` 播放的片段会停在当前位置，其节拍时钟、排队中的切换、`next` 衔接与播放列表推进一同冻结，恢复后从停下处继续。经调度播放的片段无法暂停（`audio.Playback` 不支持暂停或定位），因此会像音效一样静音继续播放：节拍时钟、排队中的切换、过门衔接与播放列表推进都与静音中的音频保持同步，恢复后从音频实际播放到的位置继续发声，而不是从暂停处继续。分组静音期间不会触发 `OnBeat` 和 `OnBar` 回调；静音期间经过的节拍会被跳过，恢复后不会补发。
 
+### 混合容器
+
+混合容器按游戏参数对一组循环层做交叉淡化与变调，即 FMOD 与 Wwise 所说的参数表（parameter sheet）或混合容器（blend container）：按转速分档录制的引擎循环、随速度变化的风声、随强度变化的雨声、随情绪变化的人群声。`Mixer.Blend` 可播放 `sound.Blend`、来自 [`soundBlend` 资源](resources.md#soundblend) 的 `*resource.SoundBlend`，或用 `resource.ParseKilnEngine` 读入的 Kiln 引擎循环组。由 [`vehicle3d`](vehicle3d.md) 车辆的引擎驱动：
+
+```go
+func startEngineSound(mixer *sound.Mixer, lib *resource.Library, world *physics3d.World, car *vehicle3d.Vehicle) (*gameloop.Loop, error) {
+	blend, err := lib.SoundBlend("sounds/engine/v8.soundblend.yaml")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := mixer.Blend("engine", blend, sound.BlendOptions{})
+	if err != nil {
+		return nil, err
+	}
+	engine.Play(300 * time.Millisecond)
+	return &gameloop.Loop{Update: func(dt time.Duration) {
+		car.Step(world, dt)
+		world.Step(dt)
+		engine.SetParameter(car.RPM())
+		engine.SetCrossfade(car.Throttle())
+	}}, nil
+}
+```
+
+所有层在同一批命令中开始循环，`audio.CanSchedule` 为真时落在同一个 `audio.Now` 时刻，并在混合播放期间一直播放，因此参数变化从不启动或停止声音：它只沿交叉淡化曲线（默认 `equalPower`，或 `linear`）设置每层的音量，开启 `pitch` 时还把播放速率设为 `参数 / value`。速率限制在 `audio.Playback.SetRate` 接受的 `0.5` 到 `2` 之间，因此循环组需足够密，使每个循环的范围不超出它。`SetCrossfade` 按第二个轴淡入第二组，例如按油门淡入带负载的循环。两者都应传入逐帧平滑变化的值，`Vehicle.RPM` 与 `Vehicle.Throttle` 正是如此。
+
+`Play(fade)` 与 `Stop(fade)` 让整个混合淡入淡出。分组音量、闪避、声音区域与总线效果和该分组的其他声音一样生效；分组静音（暂停、切到后台、`Suspend`、音量为 0）时所有层在同一批命令中暂停和恢复，保持同步。每层都需在 `audio.SoundLimits` 之内（默认解码后 5 秒）；无法加载的层会以 `*sound.BlendError` 交给 `OnError`，其余层照常播放。
+
 ### 动态效果
 
 `sound.Compressor(thresholdDB, ratio, attackMs, releaseMs)` 是前馈峰值压缩器：超过阈值后，输入每升高 1 dB，各声道电平只升高 1/`ratio` dB；电平跟随峰值的时间为 `attackMs`，回落时间为 `releaseMs`。`sound.SidechainCompressor(thresholdDB, ratio, attackMs, releaseMs, sidechain)` 在 `SoftwareMixer` 中以另一条总线作为键控信号，用于对话压低音乐等侧链闪避。`sound.Limiter(ceilingDB)` 把每个采样削到上限以内，`sound.LookaheadLimiter(ceilingDB, releaseMs)` 提供 5ms 前瞻、真峰值安全、按 `releaseMs` 平滑释放的限制器。`busLayout` 资源文件与 `game.yaml` 的 `audio.buses` 均支持 `compressor.sidechain` 与 `limiter.releaseMs`，并在加载时拒绝不存在的侧链总线及侧链环路。

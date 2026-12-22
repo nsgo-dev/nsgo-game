@@ -17,7 +17,7 @@ Every resource file is one YAML document that starts with the same fields:
 
 | Field | Description |
 | --- | --- |
-| `type` | The resource's type: `material`, `curve`, `gradient`, `animation`, `theme`, `busLayout`, `physicsMaterial`, `animgraph`, `sound`, `music`, `labelStyle`, or a plugin kind registered with `resource.RegisterKind` in `<plugin>.<name>` form (such as `dialoguekit.graph`). |
+| `type` | The resource's type: `material`, `curve`, `gradient`, `animation`, `theme`, `busLayout`, `physicsMaterial`, `animgraph`, `sound`, `music`, `labelStyle`, `soundBlend`, or a plugin kind registered with `resource.RegisterKind` in `<plugin>.<name>` form (such as `dialoguekit.graph`). |
 | `version` | The schema version. Must be `1`. |
 | `uid` | Optional stable ID that stays the same when the file is renamed or moved, 13 characters of `0`-`9` and `a`-`z` without `i`, `l`, `o` and `u`. `go tool game index` writes it; see [Stable references](project.md#stable-references). |
 
@@ -298,6 +298,54 @@ transitions:
 ```
 
 `Library.Music(path)` loads and shares one `*Music` per path. `*Music` implements `sound.MusicPieceSource` via `Music.MusicPiece()`, so it can be passed directly to `sound.Mixer.Interactive`. Every `source` and `stems` entry is checked by `game check` and rewritten automatically by `game mv` and `game index`.
+
+### soundBlend
+
+Looping layers crossfaded and pitched by a parameter (`*.soundblend.yaml`), played with `sound.Mixer.Blend` ([Sound](sound.md#blend-containers)). `sets` holds one set of `layers`, or two that a second axis (`crossfadeParameter`, such as throttle) fades between. A layer plays its `source` either at full volume at `value`, crossfading with its neighbours by value, or over `range: [min, max]`, fading in over `fadeIn` above `min` and out over `fadeOut` below `max`; a set's layers all have a range or none does. `curve` is `equalPower` (the default) or `linear`, and `pitch: true` plays each layer at rate `parameter / value`, held to `[0.5, 2]`. `parameter` and `crossfadeParameter` only name the axes.
+
+```yaml
+type: soundBlend
+version: 1
+name: v8
+parameter: rpm
+crossfadeParameter: throttle
+pitch: true
+sets:
+  - name: "off"
+    layers:
+      - source: sounds/engine/v8-off-01000.wav
+        value: 1000
+        range: [800, 1958]
+        fadeOut: 707
+      - source: sounds/engine/v8-off-02449.wav
+        value: 2449.49
+        range: [1251, 4796]
+        fadeIn: 707
+  - name: "on"
+    layers:
+      - source: sounds/engine/v8-on-01000.wav
+        value: 1000
+        range: [800, 1958]
+        fadeOut: 707
+      - source: sounds/engine/v8-on-02449.wav
+        value: 2449.49
+        range: [1251, 4796]
+        fadeIn: 707
+```
+
+`Library.SoundBlend(path)` loads and shares one `*SoundBlend` per path, which implements `sound.BlendSource`. Every `source` is checked by `game check` and rewritten by `game mv` and `game index`.
+
+`resource.ParseKilnEngine(manifest, dir)` reads the `<name>.engine.yaml` manifest that Kiln's `kiln enginesound` writes and returns the same blend: off-load loops as the first set and on-load loops as the second, each loop at its exact `rpm` over its `minRpm` to `maxRpm`, and each crossfade as the neighbours' `fadeOut` and `fadeIn`. A game can play the manifest directly or write it once as a `soundBlend` file:
+
+```go
+func convertKilnEngine(manifest []byte) ([]byte, error) {
+	blend, err := resource.ParseKilnEngine(manifest, "sounds/engine")
+	if err != nil {
+		return nil, err
+	}
+	return resource.Encode(blend)
+}
+```
 
 ### physicsMaterial
 

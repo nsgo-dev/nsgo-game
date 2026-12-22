@@ -17,7 +17,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/resource"
 
 | 字段 | 说明 |
 | --- | --- |
-| `type` | 资源类型：`material`、`curve`、`gradient`、`animation`、`theme`、`busLayout`、`physicsMaterial`、`animgraph`、`sound`、`music`、`labelStyle`，或通过 `resource.RegisterKind` 注册的 `<插件>.<名称>` 插件类型（如 `dialoguekit.graph`）。 |
+| `type` | 资源类型：`material`、`curve`、`gradient`、`animation`、`theme`、`busLayout`、`physicsMaterial`、`animgraph`、`sound`、`music`、`labelStyle`、`soundBlend`，或通过 `resource.RegisterKind` 注册的 `<插件>.<名称>` 插件类型（如 `dialoguekit.graph`）。 |
 | `version` | 模式版本，必须为 `1`。 |
 | `uid` | 可选的稳定 ID，文件改名或移动后保持不变，由 13 个字符组成，取自 `0`-`9` 和去掉 `i`、`l`、`o`、`u` 的 `a`-`z`。由 `go tool game index` 写入，见[稳定引用](project.md#稳定引用)。 |
 
@@ -298,6 +298,54 @@ transitions:
 ```
 
 `Library.Music(path)` 按路径加载并共享单个 `*Music`。`*Music` 通过 `Music.MusicPiece()` 实现 `sound.MusicPieceSource`，可直接传给 `sound.Mixer.Interactive`。所有 `source` 与 `stems` 路径都会由 `game check` 检查，并在 `game mv` 和 `game index` 移动音频文件时自动改写。
+
+### soundBlend
+
+按参数交叉淡化并变调的循环层（`*.soundblend.yaml`），由 `sound.Mixer.Blend` 播放（见 [声音](sound.md#混合容器)）。`sets` 包含一组 `layers`，或由第二个轴（`crossfadeParameter`，例如油门）在其间淡化的两组。每层的 `source` 要么在 `value` 处满音量播放、按数值与相邻层交叉淡化，要么在 `range: [min, max]` 内播放，在 `min` 之上的 `fadeIn` 内淡入、在 `max` 之下的 `fadeOut` 内淡出；同一组的层要么都有范围，要么都没有。`curve` 为 `equalPower`（默认）或 `linear`，`pitch: true` 让每层以 `参数 / value` 的速率播放，限制在 `[0.5, 2]` 内。`parameter` 与 `crossfadeParameter` 只为两个轴命名。
+
+```yaml
+type: soundBlend
+version: 1
+name: v8
+parameter: rpm
+crossfadeParameter: throttle
+pitch: true
+sets:
+  - name: "off"
+    layers:
+      - source: sounds/engine/v8-off-01000.wav
+        value: 1000
+        range: [800, 1958]
+        fadeOut: 707
+      - source: sounds/engine/v8-off-02449.wav
+        value: 2449.49
+        range: [1251, 4796]
+        fadeIn: 707
+  - name: "on"
+    layers:
+      - source: sounds/engine/v8-on-01000.wav
+        value: 1000
+        range: [800, 1958]
+        fadeOut: 707
+      - source: sounds/engine/v8-on-02449.wav
+        value: 2449.49
+        range: [1251, 4796]
+        fadeIn: 707
+```
+
+`Library.SoundBlend(path)` 按路径加载并共享单个 `*SoundBlend`，它实现了 `sound.BlendSource`。所有 `source` 都会由 `game check` 检查，并由 `game mv` 和 `game index` 自动改写。
+
+`resource.ParseKilnEngine(manifest, dir)` 读取 Kiln 的 `kiln enginesound` 写出的 `<name>.engine.yaml` 清单，返回同样的混合：无负载循环为第一组、带负载循环为第二组，每个循环以其精确的 `rpm` 覆盖 `minRpm` 到 `maxRpm`，每段交叉淡化成为相邻两层的 `fadeOut` 与 `fadeIn`。游戏可以直接播放该清单，也可以一次性写成 `soundBlend` 文件：
+
+```go
+func convertKilnEngine(manifest []byte) ([]byte, error) {
+	blend, err := resource.ParseKilnEngine(manifest, "sounds/engine")
+	if err != nil {
+		return nil, err
+	}
+	return resource.Encode(blend)
+}
+```
 
 ### physicsMaterial
 

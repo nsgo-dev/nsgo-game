@@ -15,7 +15,7 @@ import (
 // builtInKinds lists the kinds Schema has an arm for, in its oneOf order.
 var builtInKinds = []resource.Kind{
 	resource.KindMaterial, resource.KindCurve, resource.KindGradient, resource.KindAnimation, resource.KindTheme, resource.KindBusLayout,
-	resource.KindPhysicsMaterial, resource.KindAnimGraph, resource.KindSound, resource.KindMusic, resource.KindLabelStyle,
+	resource.KindPhysicsMaterial, resource.KindAnimGraph, resource.KindSound, resource.KindMusic, resource.KindLabelStyle, resource.KindSoundBlend,
 }
 
 // TestKindSchemaValidatesMaterialFixtures checks that the material schema accepts every material file in the repository that Parse accepts, and points at the key of a material that has one its kind does not define.

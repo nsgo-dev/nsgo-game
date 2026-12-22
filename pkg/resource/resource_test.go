@@ -34,6 +34,7 @@ var testdataKinds = map[string]resource.Kind{
 	"hero.animgraph.yaml":          resource.KindAnimGraph,
 	"dungeon.music.yaml":           resource.KindMusic,
 	"hud_title.labelstyle.yaml":    resource.KindLabelStyle,
+	"v8.soundblend.yaml":           resource.KindSoundBlend,
 }
 
 func readTestdata(tb testing.TB, name string) []byte {
