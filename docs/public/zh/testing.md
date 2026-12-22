@@ -17,6 +17,7 @@ NSGo 的测试使用与游戏相同的固定步长和无头路径。单元测试
 | 精确 2D 绘制 | `gametest.RenderOps`、`AssertGolden` | 黄金 PNG 和差异图 |
 | 精灵位置或批处理 | `gametest.ImageDraws`、`AssertSameImages` | 图像矩形、变换、透明度和裁剪 |
 | 无 GPU 的 3D 渲染 | `gpu.NewSoftwareRenderer`、`nsgotest` | CPU 参考值和黄金 PNG |
+| 跨 GPU 后端 3D 一致性 | `gametest.AssertBackendParity`、`scenemodel.BackendParityCorpus` | 软件参考图对比 Metal、Direct3D 11、OpenGL/EGL、WebGPU 与 WebGL 2 |
 | 长运行或智能体行为 | `go tool game playtest` | 报告、指标、目标和录像 |
 | 整个世界状态 | `statedump.Run`、`statedump.Diff` | 确定性 YAML 转储 |
 
@@ -109,6 +110,52 @@ func TestBossReplay(t *testing.T) {
 有 CPU 参考实现的特效可不依赖窗口或 GPU 测试。构造输入帧，调用 `postfx.Chain.Reference` 或效果的 `Reference` 函数，再用 `gametest.AssertGolden` 比较结果。[postfx](postfx.md) 介绍参考路径和 uniform。
 
 3D 参考测试使用软件渲染器和 CPU 方程。`render3d` 比较 `EvaluateMaterial`、`ShadePoint` 等函数与 GPU 输出和黄金 PNG。使用 `nsgotest.NoGPUCompute` 可同时覆盖 WebGL 2、OpenGL ES 3.0 和完整软件设备，见 [render3d](render3d.md)。
+
+## 跨 GPU 后端 3D 视觉一致性
+
+仅靠软件渲染测试无法发现 Metal、Direct3D 11、OpenGL/EGL、WebGPU 和 WebGL 2 上的着色器翻译缺陷、NDC Y 轴翻转或像素格式差异。`gametest.CompareImages` 与 `gametest.AssertBackendParity` 将硬件或浏览器帧与 `gpu.NewSoftwareRenderer` 参考帧对比，计算 RGB RMSE、PSNR、窗口亮度 SSIM、单通道阈值超限比例和空白帧检测，并通过 `gametest.DefaultBackendParityTolerance` 按 `dev.Adapter().API` 选择默认容差：
+
+| 后端（`gpu.GraphicsAPI`） | 最大 RMSE | 最小 SSIM | 单通道阈值 | 最大超限比例 |
+| --- | --- | --- | --- | --- |
+| `software` | `0.5` | `0.999` | `1` | `0.1%` |
+| `metal`、`d3d11`、`webgpu` | `6.0` | `0.96` | `12` | `3%` |
+| `opengl`、`opengles` | `7.0` | `0.95` | `14` | `4%` |
+| `webgl2` | `8.0` | `0.94` | `16` | `5%` |
+
+```go
+func TestMetalParity(t *testing.T) {
+	corpus, err := scenemodel.BackendParityCorpus(scenemodel.BackendParityWidth, scenemodel.BackendParityHeight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr := gametest.OpenHardwareRenderer(t, scenemodel.BackendParityWidth, scenemodel.BackendParityHeight, gpu.FormatDepth24Plus)
+	ref, err := scenemodel.RenderBackendParitySoftware(corpus[0], scenemodel.BackendParityWidth, scenemodel.BackendParityHeight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := hr.Device()
+	enc := dev.BeginEncoder()
+	cleanup, err := scenemodel.RecordBackendParityScene(dev, enc, corpus[0], scenemodel.BackendParityWidth, scenemodel.BackendParityHeight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cleanup() }()
+	dev.Submit(enc.Finish())
+	got, err := hr.Image()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gametest.AssertBackendParity(t, corpus[0].Name, ref, got, gametest.ParityOptions{API: dev.Adapter().API})
+}
+```
+
+在 CI 中设置 `NSGO_REQUIRE_HARDWARE_GPU=1` 可让 `gametest.OpenHardwareRenderer` 在硬件或 EGL 设备初始化失败时直接报错而非静默跳过；设置 `NSGO_PARITY_DIFF_DIR` 可在失配时输出并排对比 PNG（`参考 | 实际 | 洋红差异`）与 JSON 指标报告：
+
+```sh
+NSGO_REQUIRE_HARDWARE_GPU=1 NSGO_PARITY_DIFF_DIR=/tmp/parity-diffs go tool nsgo test ./pkg/scenemodel -- -v -run TestBackendVisualParity
+```
+
+`scenemodel` 的 `TestBackendVisualParity` 覆盖 7 个过程化场景（PBR 金属度/粗糙度与法线贴图、清漆/光泽/次表面材质瓣、IBL 与 CSM 阴影、Alpha 镂空与折射透射、骨骼蒙皮与变形目标网格、卡通着色与屏幕空间描边、HDR 泛光/色调映射/FXAA 后处理）。`tools/backendparity/wasm` 与 `tools/backendparity/run-web.mjs` 在 Playwright Chromium 中以 WebGPU 和 WebGL 2 回退路径运行同一套语料。
 
 ## 智能体、长运行和状态转储
 

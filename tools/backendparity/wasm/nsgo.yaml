@@ -1,0 +1,8 @@
+name: backendparity
+id: dev.nsgo.backendparity
+version: 0.1.0
+build_number: 1
+
+build:
+  output: dist
+  targets: [web]
