@@ -64,7 +64,7 @@ type Config struct {
 	ResolveAttach func(target, attach string) (x, y float32, ok bool)
 	// ResolveAttach3D maps a target ID and attach point name to a 3D world position in metres. Called on spawn and on every Update so active 3D emitters follow moving targets; when nil or not ok, 3D emitters spawn at the world origin plus their offsets.
 	ResolveAttach3D func(target, attach string) (pos math3d.Vec3, ok bool)
-	// Camera, when non-nil, receives every shake cue as a camera impulse: a translation of up to Amplitude along each axis (points for a 2D Director, metres for a 3D one) that fades to zero over Duration, scaled by the Director's impulse gain and reduced-motion settings. ShakeOffset keeps tracking the same shakes, so position a camera from one of them, not both.
+	// Camera, when non-nil, receives every shake cue as a camera impulse: a translation of up to Amplitude along each axis (points for a 2D Director, metres for a 3D one) that fades to zero over Duration, scaled by the Director's impulse gain and reduced-motion settings. ShakeOffset keeps tracking the same shakes, so position a camera from one of them, not both. Reset does not withdraw impulses already sent; call Director.ClearImpulses for that.
 	Camera *camera.Director
 	// OnShake is called whenever a shake cue fires, in addition to Runner's built-in deterministic ShakeOffset state.
 	OnShake func(s cues.Shake, ev cues.Event)
@@ -762,7 +762,9 @@ func (r *Runner) handleShake(s cues.Shake, ev cues.Event) {
 			phaseY:    phaseY,
 		})
 		if r.cfg.Camera != nil {
-			r.cfg.Camera.Impulse(shakeImpulse(s.Amplitude, dur, sum), 1)
+			if src := shakeImpulse(s.Amplitude, dur, sum); src != nil {
+				r.cfg.Camera.Impulse(src, 1)
+			}
 		}
 	}
 	if r.cfg.OnShake != nil {
@@ -770,9 +772,12 @@ func (r *Runner) handleShake(s cues.Shake, ev cues.Event) {
 	}
 }
 
-// shakeImpulse returns the camera impulse of a cue shake: a translation-only profile whose per-axis amplitude is the shake's at strength 1, decaying to zero strength over dur, seeded from the shake event so a replay shakes the same way.
+// shakeImpulse returns the camera impulse of a cue shake: a translation-only profile whose per-axis amplitude is the shake's at strength 1, decaying to zero strength over dur, seeded from the shake event so a replay shakes the same way. It returns nil when the amplitude rounds to zero as a float32, because camera.Director replaces an all-zero profile amplitude with its default shake.
 func shakeImpulse(amplitude float64, dur time.Duration, seed uint64) *camera.ImpulseSource {
 	a := float32(min(amplitude, math.MaxFloat32))
+	if !(a > 0) {
+		return nil
+	}
 	if seed == 0 {
 		seed = 1
 	}

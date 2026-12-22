@@ -263,6 +263,29 @@ cues:
 			t.Fatalf("step %d: offsets %+v and %+v differ for the same shake event", i, a[i], b[i])
 		}
 	}
+
+	// An amplitude too small for a float32 must not reach the Director, which would replace an all-zero profile with its default shake.
+	tiny, err := cues.Parse([]byte(`version: 1
+cues:
+  - tag: cue.hit.tiny
+    once: true
+    shake:
+      amplitude: 1e-50
+      duration: 200ms
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(60), 16.0/9.0, 0.1, 200)
+	dir := camera.NewDirector3D(cam)
+	r, err := cuefx.NewRunner(tiny, cuefx.Config{Camera: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Dispatch(cues.Event{Tag: "cue.hit.tiny", Target: "hero", Kind: cues.EventExecuted, Step: 1})
+	if n := dir.ActiveImpulses(); n != 0 {
+		t.Fatalf("ActiveImpulses after a 1e-50 shake = %d, want 0", n)
+	}
 }
 
 // TestFlashComposite pins the flash composite cues.Flash defines: an sRGB lerp toward the flash color by alpha times the color's own alpha, keeping the pixel's alpha, which sprite.Flash draws.
