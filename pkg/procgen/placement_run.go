@@ -28,7 +28,7 @@ type placed struct {
 	prefab                          string
 	mesh                            string
 	tile                            uint32
-	// key names the world anchor a seamless step sampled the point at, such as "4,8" for a grid cell or "3,-1-7" for a poisson tile's eighth point; it is empty for a point of a step that is not seamless.
+	// key names the world anchor a seamless sampler sampled the point at, such as "4,8" for a grid cell or "3,-1-7" for a poisson tile's eighth point; it is empty for a point whose sampler is not seamless.
 	key string
 }
 
@@ -157,11 +157,11 @@ func (p *Placement) run(in PlacementInput, cell *PlacementCell) ([]PlacementPoin
 			assignSpawns(stream.Fork("spawn"), s, pts)
 			j := 0
 			for _, pt := range pts {
+				if plan.anchored && ((cell != nil && !cellR.contains(pt.x, pt.y)) || (cell == nil && plan.windowed && !area.contains(pt.x, pt.y))) {
+					continue
+				}
 				var id string
 				if plan.seamless {
-					if (cell != nil && !cellR.contains(pt.x, pt.y)) || (cell == nil && plan.windowed && !area.contains(pt.x, pt.y)) {
-						continue
-					}
 					id = s.ID + "@" + pt.key
 				} else {
 					id = fmt.Sprintf("%s-%d", stepKey, j)
