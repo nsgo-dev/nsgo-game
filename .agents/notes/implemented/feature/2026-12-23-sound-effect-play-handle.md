@@ -16,6 +16,8 @@ Status: implemented
 - `Stop` stops that voice alone and calls `Mixer.onPlaybackEnded` so ducking releases at once; `Ended` is untracked, like the positional handles'.
 - Wherever `Play` reports false, and where the backend's playback ends at once, the handle is ended and every method is a no-op.
 
+`Cue.PlayHandle()` and `PlayHandleWith(opts)` pick the cue's next variant as `Cue.PlayWith` does and play it through `Effect.PlayHandleWith` with the cue's concurrency group, priority and caption merged in, returning the pick and the handle, as `Cue.Play2D` and `Cue.Play3D` do for the positional handles. The cue's options are unexported, so `Cue.Pick` followed by `Effect.PlayHandle` would drop them.
+
 `Effect.Play`'s signature and behaviour are unchanged.
 
 ## Alternatives considered
@@ -32,9 +34,9 @@ Strongest argument: no new type, the 2D handle already has `Stop`, `Ended` and `
 
 - Benefit: games stop or reshape one voice of an effect without touching the others, and without positional plumbing; `Effect.Stop` still stops them all.
 - Benefit: the handle shares the plain path, so group, master, pause, suspend, background, mono, balance, concurrency and ducking rules cannot drift from `Play`'s.
-- Cost: `Cue` has no handle form yet; a cue variant that needs one goes through `Cue.Pick` and `Effect.PlayHandle`.
+- Cost: one more handle type beside `Playback2D` and `Playback3D`, with `SetVolume` that the positional handles do not have.
 - Related: [sound emitters, pan, Doppler and zones](2026-12-02-sound-emitters-pan-doppler-zones-1402.md) introduced `Playback2D`, whose `entry` and `fading` handover this handle follows.
 
 ## Verification
 
-- `pkg/sound/handle_test.go`: `TestPlayHandleStopsOneLoopingPlaybackAtATime` (two looping handles stopped one at a time, rate changes, nil and ended handles), `TestPlayHandleFollowsGroupMasterPauseAndDucking` (own volume times group and master, silence and refusal while paused, bus ducking before and after `SetVolume`), `TestPlayHandleStolenWithFadeStopsAndFollowsVolume` (a handle stolen with a fade still takes `SetVolume` and `Stop`), and `TestPlayHandleRealtimeStopsOneVoice` (the software output path).
+- `pkg/sound/handle_test.go`: `TestPlayHandleStopsOneLoopingPlaybackAtATime` (two looping handles stopped one at a time, rate changes, nil and ended handles), `TestPlayHandleFollowsGroupMasterPauseAndDucking` (own volume times group and master, silence and refusal while paused, bus ducking before and after `SetVolume`), `TestPlayHandleStolenWithFadeStopsAndFollowsVolume` (a handle stolen with a fade still takes `SetVolume` and `Stop`), `TestPlayHandleRealtimeStopsOneVoice` (the software output path), and `TestCuePlayHandleKeepsTheCueConcurrencyGroup` (a cue's concurrency group still refuses through the handle form, which fails when `Cue.PlayHandleWith` skips `mergePlayOptions`).

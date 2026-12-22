@@ -616,6 +616,30 @@ func (c *Cue) PlayWith(opts PlayOptions) (CuePick, bool) {
 	return pick, played
 }
 
+// PlayHandle selects the next variant via Pick and plays its Effect as Effect.PlayHandle does, with the sampled volume and pitch rate and the cue's concurrency group, priority and caption, returning the pick and a handle to that one playback. Where Play would report false the handle is already ended.
+func (c *Cue) PlayHandle() (CuePick, *Playback) {
+	return c.PlayHandleWith(PlayOptions{})
+}
+
+// PlayHandleWith behaves like PlayHandle while applying per-call concurrency, owner, and priority overrides from opts.
+func (c *Cue) PlayHandleWith(opts PlayOptions) (CuePick, *Playback) {
+	if c == nil {
+		return CuePick{Index: -1}, &Playback{rate: 1}
+	}
+	pick := c.Pick()
+	if !pick.Valid() || pick.Clip.Effect == nil {
+		return pick, &Playback{rate: 1}
+	}
+	vol := float32(pick.Volume)
+	if !(vol > 0) {
+		return pick, &Playback{rate: 1}
+	}
+	return pick, pick.Clip.Effect.PlayHandleWith(audio.Voice{
+		Volume: vol,
+		Rate:   float32(pick.Pitch),
+	}, c.mergePlayOptions(pick.Clip.Effect, opts))
+}
+
 // PlayPCM selects the next variant via Pick and returns its resampled and gain-scaled PCM buffer.
 func (c *Cue) PlayPCM() (CuePick, PCM) {
 	if c == nil {

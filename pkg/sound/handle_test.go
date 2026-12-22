@@ -189,3 +189,38 @@ func TestPlayHandleRealtimeStopsOneVoice(t *testing.T) {
 		t.Fatalf("RMS %v after stopping both, want silence", rest)
 	}
 }
+
+func TestCuePlayHandleKeepsTheCueConcurrencyGroup(t *testing.T) {
+	h := startConcurrencyHarness(t, nil)
+	h.mixer.SetConcurrencyGroup("fuses", sound.ConcurrencyGroup{Max: 1, Resolve: sound.ResolveRefuse})
+	cue := sound.NewCue(7, sound.CueOptions{
+		Clips:       []sound.Clip{sound.EffectClip(h.hitA)},
+		Concurrency: "fuses",
+		PitchMin:    1.25,
+		PitchMax:    1.25,
+		VolumeMin:   0.5,
+		VolumeMax:   0.5,
+	})
+	pick, fuse := cue.PlayHandle()
+	if !pick.Valid() || fuse.Ended() || !near(fuse.Volume(), 0.5) || fuse.Rate() != 1.25 {
+		t.Fatalf("pick %+v, handle ended %v at volume %v and rate %v; want playing at 0.5 and 1.25", pick, fuse.Ended(), fuse.Volume(), fuse.Rate())
+	}
+	// The cue's group refuses a second voice, which the plain Effect.PlayHandle would not know about.
+	if _, refused := cue.PlayHandle(); !refused.Ended() {
+		t.Fatal("the cue's concurrency group did not refuse the second handle")
+	}
+	pbs := h.playbacks(hitAURI)
+	if len(pbs) != 1 || !near(pbs[0].Volume, 0.5) || pbs[0].Rate != 1.25 {
+		t.Fatalf("playbacks %+v, want one at 0.5 and 1.25", pbs)
+	}
+	fuse.Stop()
+	h.app.Settle()
+	if !pbs[0].Ended || !fuse.Ended() {
+		t.Fatal("the cue's handle did not stop its playback")
+	}
+
+	var none *sound.Cue
+	if pick, pb := none.PlayHandle(); pick.Valid() || !pb.Ended() {
+		t.Fatal("a nil cue returned a playing handle")
+	}
+}
