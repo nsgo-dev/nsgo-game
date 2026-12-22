@@ -152,7 +152,7 @@ func TestMetalParity(t *testing.T) {
 }
 ```
 
-Set `NSGO_REQUIRE_HARDWARE_GPU=1` so `gametest.OpenHardwareRenderer` fails loudly instead of skipping when CI expects a hardware or EGL GPU, and set `NSGO_PARITY_DIFF_DIR` to write side-by-side composite PNGs (`reference | actual | magenta diff`) and JSON metric reports on mismatch:
+Blank-import `_ "github.com/nsgo-dev/nsgo/gpu/headless"` in test packages that call `gametest.OpenHardwareRenderer` outside a mounted NSGo app, so the host hardware GPU backend is linked. Set `NSGO_REQUIRE_HARDWARE_GPU=1` so `gametest.OpenHardwareRenderer` fails loudly instead of skipping when CI expects a hardware or EGL GPU, and set `NSGO_PARITY_DIFF_DIR` to write side-by-side composite PNGs (`reference | actual | magenta diff`) and JSON metric reports on mismatch:
 
 ```sh
 NSGO_REQUIRE_HARDWARE_GPU=1 NSGO_PARITY_DIFF_DIR=/tmp/parity-diffs go tool nsgo test ./pkg/scenemodel -- -v -run TestBackendVisualParity

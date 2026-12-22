@@ -149,7 +149,7 @@ func TestMetalParity(t *testing.T) {
 }
 ```
 
-在 CI 中设置 `NSGO_REQUIRE_HARDWARE_GPU=1` 可让 `gametest.OpenHardwareRenderer` 在硬件或 EGL 设备初始化失败时直接报错而非静默跳过；设置 `NSGO_PARITY_DIFF_DIR` 可在失配时输出并排对比 PNG（`参考 | 实际 | 洋红差异`）与 JSON 指标报告：
+在未挂载 NSGo 应用而直接调用 `gametest.OpenHardwareRenderer` 的测试包中，请匿名导入 `_ "github.com/nsgo-dev/nsgo/gpu/headless"` 以链接宿主硬件 GPU 后端。在 CI 中设置 `NSGO_REQUIRE_HARDWARE_GPU=1` 可让 `gametest.OpenHardwareRenderer` 在硬件或 EGL 设备初始化失败时直接报错而非静默跳过；设置 `NSGO_PARITY_DIFF_DIR` 可在失配时输出并排对比 PNG（`参考 | 实际 | 洋红差异`）与 JSON 指标报告：
 
 ```sh
 NSGO_REQUIRE_HARDWARE_GPU=1 NSGO_PARITY_DIFF_DIR=/tmp/parity-diffs go tool nsgo test ./pkg/scenemodel -- -v -run TestBackendVisualParity

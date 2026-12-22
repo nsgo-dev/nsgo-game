@@ -67,4 +67,21 @@ func TestCompareSoftwareReferencesPassesAndRejectsBlank(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(diffDir, corpus[0].Name+"_webgpu.parity.png")); err != nil {
 		t.Fatalf("expected diff PNG in %s: %v", diffDir, err)
 	}
+
+	// Allowing that specific tracked scene via -allow-fail-scenes must still emit diff artifacts
+	// while enforcing every other scene strictly.
+	allowDiffDir := t.TempDir()
+	if err := run([]string{"-compare", refDir, "-diff-dir", allowDiffDir, "-allow-fail-scenes", corpus[0].Name, "-width", "64", "-height", "48"}); err != nil {
+		t.Fatalf("compare with -allow-fail-scenes=%s failed: %v", corpus[0].Name, err)
+	}
+	if _, err := os.Stat(filepath.Join(allowDiffDir, corpus[0].Name+"_webgpu.parity.png")); err != nil {
+		t.Fatalf("expected diff PNG for allowed-fail scene in %s: %v", allowDiffDir, err)
+	}
+	// A non-allowlisted failing scene must still fail loudly.
+	if err := gametest.WritePNG(filepath.Join(refDir, corpus[1].Name+".png"), black); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"-compare", refDir, "-diff-dir", allowDiffDir, "-allow-fail-scenes", corpus[0].Name, "-width", "64", "-height", "48"}); err == nil {
+		t.Fatal("compare with un-allowlisted black frame succeeded, want failure")
+	}
 }

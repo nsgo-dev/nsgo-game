@@ -45,8 +45,16 @@ func run(args []string) error {
 	width := fs.Int("width", scenemodel.BackendParityWidth, "render width in pixels")
 	height := fs.Int("height", scenemodel.BackendParityHeight, "render height in pixels")
 	writeAll := fs.Bool("write-all-diffs", false, "write composite PNGs and JSON reports even for passing scenes")
+	allowFailScenes := fs.String("allow-fail-scenes", "", "comma-separated scene names permitted to fail due to tracked upstream backend issues (metrics and diff artifacts are still emitted)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	allowedFail := make(map[string]bool)
+	for _, s := range strings.Split(*allowFailScenes, ",") {
+		if name := strings.TrimSpace(s); name != "" {
+			allowedFail[name] = true
+		}
 	}
 
 	if *dumpRefsDir == "" && *compareDir == "" {
@@ -95,19 +103,26 @@ func run(args []string) error {
 	}
 
 	tol := gametest.DefaultBackendParityTolerance(meta.API)
-	var failures []string
+	var (
+		sceneFailures []string
+		artifactErrs  []string
+	)
 
 	fmt.Printf("Comparing %d corpus scenes against software reference (api=%s adapter=%q)\n", len(corpus), meta.API, meta.Adapter)
 	for _, scene := range corpus {
 		if sceneErr := strings.TrimSpace(meta.Errors[scene.Name]); sceneErr != "" {
-			failures = append(failures, fmt.Sprintf("%s: backend render error: %s", scene.Name, sceneErr))
+			if allowedFail[scene.Name] {
+				fmt.Printf("  XFAIL %-23s backend error (tracked upstream): %s\n", scene.Name, sceneErr)
+				continue
+			}
+			sceneFailures = append(sceneFailures, fmt.Sprintf("%s: backend render error: %s", scene.Name, sceneErr))
 			fmt.Printf("  FAIL %-24s backend error: %s\n", scene.Name, sceneErr)
 			continue
 		}
 		actPath := filepath.Join(*compareDir, scene.Name+".png")
 		actImg, err := gametest.ReadPNG(actPath)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: read captured PNG %s: %v", scene.Name, actPath, err))
+			sceneFailures = append(sceneFailures, fmt.Sprintf("%s: read captured PNG %s: %v", scene.Name, actPath, err))
 			fmt.Printf("  FAIL %-24s missing PNG: %v\n", scene.Name, err)
 			continue
 		}
@@ -117,10 +132,14 @@ func run(args []string) error {
 		violations := gametest.CheckParity(metrics, tol)
 		status := "PASS"
 		if len(violations) > 0 {
-			status = "FAIL"
-			failures = append(failures, fmt.Sprintf("%s: %s", scene.Name, strings.Join(violations, "; ")))
+			if allowedFail[scene.Name] {
+				status = "XFAIL"
+			} else {
+				status = "FAIL"
+				sceneFailures = append(sceneFailures, fmt.Sprintf("%s: %s", scene.Name, strings.Join(violations, "; ")))
+			}
 		}
-		fmt.Printf("  %s %-24s RMSE=%6.3f SSIM=%.4f maxDiff=%3d exceeding=%5.2f%% nonDom=%.3f\n",
+		fmt.Printf("  %-5s %-23s RMSE=%6.3f SSIM=%.4f maxDiff=%3d exceeding=%5.2f%% nonDom=%.3f\n",
 			status, scene.Name, metrics.RMSE, metrics.SSIM, metrics.MaxChannelDiff, metrics.ExceedingRatio*100, metrics.NonDominantRatio)
 
 		if len(violations) > 0 || *writeAll {
@@ -130,16 +149,23 @@ func run(args []string) error {
 			}
 			cPath, rPath, werr := gametest.WriteParityArtifacts(outDir, scene.Name, meta.API, refImg, actImg, metrics, tol, violations)
 			if werr != nil {
-				failures = append(failures, fmt.Sprintf("%s: write diff artifacts: %v", scene.Name, werr))
+				artifactErrs = append(artifactErrs, fmt.Sprintf("%s: write diff artifacts: %v", scene.Name, werr))
 			} else if len(violations) > 0 {
-				fmt.Printf("       diff: %s (%s)\n", cPath, rPath)
+				fmt.Printf("        diff: %s (%s)\n", cPath, rPath)
 			}
 		}
 	}
 
-	if len(failures) > 0 {
-		return fmt.Errorf("%d/%d scene(s) failed visual parity on %s:\n  - %s",
-			len(failures), len(corpus), meta.API, strings.Join(failures, "\n  - "))
+	if len(sceneFailures) > 0 || len(artifactErrs) > 0 {
+		var parts []string
+		if len(sceneFailures) > 0 {
+			parts = append(parts, fmt.Sprintf("%d/%d scene(s) failed visual parity on %s:\n  - %s",
+				len(sceneFailures), len(corpus), meta.API, strings.Join(sceneFailures, "\n  - ")))
+		}
+		if len(artifactErrs) > 0 {
+			parts = append(parts, fmt.Sprintf("artifact write errors:\n  - %s", strings.Join(artifactErrs, "\n  - ")))
+		}
+		return errors.New(strings.Join(parts, "\n"))
 	}
 	return nil
 }
