@@ -465,6 +465,19 @@ func TestIridescenceSubsurfaceEntry(t *testing.T) {
 	}
 }
 
+// TestIridescenceDarkFilmStaysSampled looks at a film of a nanometer over a dielectric whose own reflection is off. Its two faces cancel each other head-on but not at a grazing angle, so the specular lobe has to be sampled although it reflects next to nothing at the view's angle.
+func TestIridescenceDarkFilmStaysSampled(t *testing.T) {
+	m := Material{BaseColor: math3d.Vec3One(), Roughness: 1, Transmission: 1, IOR: 1.5, Specular: specular(0, 1, 1, 1), Iridescence: thinFilm(1.3, 1)}
+	s := newSurface(&m, m.BaseColor, 1)
+	reflected, _, _ := s.fresnel(1)
+	if grazing, _, _ := s.fresnel(0.1); luminance(reflected) > 3e-3 || luminance(grazing) < 0.1 {
+		t.Fatalf("the film reflects %v head-on and %v aslant, want it dark and bright", reflected, grazing)
+	}
+	if s.pSpec < 0.005 {
+		t.Errorf("specular probability %v, want it sampled", s.pSpec)
+	}
+}
+
 // TestIridescenceRendersAreDeterministic checks films with every option for any worker count, and adaptive sampling with its plan replayed.
 func TestIridescenceRendersAreDeterministic(t *testing.T) {
 	o := everyLobe()

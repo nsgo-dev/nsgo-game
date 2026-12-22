@@ -212,7 +212,7 @@ func (s *surface) layerSpecular(m *Material, ndotv float32) (reflected, taken, w
 	bare := taken
 	f, t, _ := s.fresnel(ndotv)
 	taken = luminance(t)
-	return max(reflected, luminance(f)), taken, min(bare, taken, 1-minBaseShare)
+	return max(reflected, luminance(f), minSpecularShare*m.Iridescence.Factor), taken, min(bare, taken, 1-minBaseShare)
 }
 
 // fresnel returns the share of light at cosine cosTheta to the microfacet that the specular lobe of a surface with an active specular layer reflects, the share it keeps from the base below it, and the part of the latter due to the film alone, before Factor.

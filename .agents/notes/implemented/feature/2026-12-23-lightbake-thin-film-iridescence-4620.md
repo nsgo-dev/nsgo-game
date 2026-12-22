@@ -15,7 +15,7 @@ Status: implemented
 - **The result is clamped to [0, 1]**, because interference colors leave the RGB gamut and an unclamped channel would return more light than arrives.
 - **Diffuse light also loses what the film reflects at the view angle.** A film's reflectance is not monotonic, so subtracting only the half vector's share, as the extension does, returned 1.2% more light than arrives head-on at roughness 0.15 and 41% more at 80 degrees. With the larger of the two shares no furnace of a wholly covered surface exceeds 1. The cost is a base that is somewhat darker than the extension's under rough films, and a term that is not reciprocal, like the clearcoat's.
 - **The way out of glass uses the cosine outside.** A lossless stack reflects the same share from both sides along one refracted path, so entry and exit agree and total internal reflection stays total.
-- **Sampling weights do not trust the film at the view angle alone.** Its reflectance rises and falls with the angle, so the specular lobe weighs at least what it would without the film, and the lobes below keep at least `minBaseShare`.
+- **Sampling weights do not trust the film at the view angle alone.** Its reflectance rises and falls with the angle, so the specular lobe weighs at least what it would without the film and never less than `minSpecularShare` of the film's factor, and the lobes below keep at least `minBaseShare`.
 - **`HardwareShading` falls back to the CPU** for a scene with a film, as for active specular inputs. The other GPU modes, adaptive sampling, sample plans, caustics and random-walk subsurface work with it.
 
 ## Alternatives considered
