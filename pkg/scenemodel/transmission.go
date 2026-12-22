@@ -15,7 +15,8 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-const sceneTransDrawUniformSize = render3d.PBRDrawUniformSize + 32
+// sceneTransDrawUniformSize is the size of a transmissive part's draw buffer: the scene draw uniform (sceneDrawUniformSize) followed by trans_params and volume_attenuation.
+const sceneTransDrawUniformSize = sceneDrawUniformSize + 32
 
 const transSnapshotCopyWGSL = `
 @group(0) @binding(0) var snap_src_tex: texture_2d<f32>;
@@ -47,7 +48,7 @@ fn fs_copy(in: CopyVertexOut) -> @location(0) vec4<f32> {
 }
 `
 
-// drawUniformSize returns the size of a part's draw uniform buffer: the transmissive layout for a part registered as transmissive, the PBR draw uniform and its tint colors for one registered as lobe-mapped (tinted), the toon layout otherwise, so a part whose material turns to cel shading after it was registered still has the toon extension its shader reads.
+// drawUniformSize returns the size of a part's draw uniform buffer: the transmissive layout for a part registered as transmissive, the PBR draw uniform and its tint colors for one registered as lobe-mapped (tinted), the toon layout (sceneToonDrawUniformSize, which starts with the sceneDrawUniformSize bytes every part has) otherwise, so a part whose material turns to cel shading after it was registered still has the toon extension its shader reads.
 func drawUniformSize(trans, tinted bool) uint64 {
 	switch {
 	case trans:
@@ -58,10 +59,10 @@ func drawUniformSize(trans, tinted bool) uint64 {
 	return sceneToonDrawUniformSize
 }
 
-// encodeTransDrawUniform encodes u into dst as encodeDrawUniform does, followed by trans_params (transmission, effective IOR, volume thickness factor, inverse Beer-Lambert attenuation distance) and volume_attenuation (linear RGB attenuation color, reserved padding).
+// encodeTransDrawUniform encodes u into dst as encodeDrawUniform does (draw_ext included), followed by trans_params (transmission, effective IOR, volume thickness factor, inverse Beer-Lambert attenuation distance) and volume_attenuation (linear RGB attenuation color, reserved padding).
 func encodeTransDrawUniform(dst []byte, u *render3d.PBRDrawUniform, m *Material) []byte {
 	dst = dst[:sceneTransDrawUniformSize]
-	encodeDrawUniform(u, m, dst[:render3d.PBRDrawUniformSize])
+	encodeDrawUniform(u, m, dst[:sceneDrawUniformSize])
 	tr := min(max(m.Transmission, 0), 1)
 	if math.IsNaN(float64(tr)) || math.IsInf(float64(tr), 0) {
 		tr = 0
@@ -71,14 +72,14 @@ func encodeTransDrawUniform(dst []byte, u *render3d.PBRDrawUniform, m *Material)
 		ior = render3d.DefaultMaterialIOR
 	}
 	thickness, invAttenDist, attenColor := EncodeVolumeTransmissionParams(m)
-	binary.LittleEndian.PutUint32(dst[render3d.PBRDrawUniformSize+0:], math.Float32bits(tr))
-	binary.LittleEndian.PutUint32(dst[render3d.PBRDrawUniformSize+4:], math.Float32bits(ior))
-	binary.LittleEndian.PutUint32(dst[render3d.PBRDrawUniformSize+8:], math.Float32bits(thickness))
-	binary.LittleEndian.PutUint32(dst[render3d.PBRDrawUniformSize+12:], math.Float32bits(invAttenDist))
-	binary.LittleEndian.PutUint32(dst[render3d.PBRDrawUniformSize+16:], math.Float32bits(attenColor[0]))
-	binary.LittleEndian.PutUint32(dst[render3d.PBRDrawUniformSize+20:], math.Float32bits(attenColor[1]))
-	binary.LittleEndian.PutUint32(dst[render3d.PBRDrawUniformSize+24:], math.Float32bits(attenColor[2]))
-	binary.LittleEndian.PutUint32(dst[render3d.PBRDrawUniformSize+28:], 0)
+	binary.LittleEndian.PutUint32(dst[sceneDrawUniformSize+0:], math.Float32bits(tr))
+	binary.LittleEndian.PutUint32(dst[sceneDrawUniformSize+4:], math.Float32bits(ior))
+	binary.LittleEndian.PutUint32(dst[sceneDrawUniformSize+8:], math.Float32bits(thickness))
+	binary.LittleEndian.PutUint32(dst[sceneDrawUniformSize+12:], math.Float32bits(invAttenDist))
+	binary.LittleEndian.PutUint32(dst[sceneDrawUniformSize+16:], math.Float32bits(attenColor[0]))
+	binary.LittleEndian.PutUint32(dst[sceneDrawUniformSize+20:], math.Float32bits(attenColor[1]))
+	binary.LittleEndian.PutUint32(dst[sceneDrawUniformSize+24:], math.Float32bits(attenColor[2]))
+	binary.LittleEndian.PutUint32(dst[sceneDrawUniformSize+28:], 0)
 	return dst
 }
 
@@ -461,6 +462,7 @@ func buildTransmissiveShaderPreludeWGSL(fallback bool) string {
 		spotShadowWGSL+"\n"+
 		pointShadowWGSL+"\n"+
 		render3d.TransmissionBackgroundWGSL+"\n"+
+		render3d.DepthLayerWGSL+"\n"+
 		sceneTonemapWGSL+"\n"+
 		transmissiveHelpersWGSL+"\n"+
 		clusteredTransShade+`
@@ -473,6 +475,7 @@ struct TransPBRDrawUniform {
 	visibility: vec4<u32>,
 	uv_transform: vec4<f32>,
 	ext_params: vec4<f32>,
+	draw_ext: vec4<f32>,
 	trans_params: vec4<f32>,
 	volume_attenuation: vec4<f32>,
 }
@@ -511,7 +514,7 @@ struct VertexOut {
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
 	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
-	out.clip = camera.view_proj * world;
+	out.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);

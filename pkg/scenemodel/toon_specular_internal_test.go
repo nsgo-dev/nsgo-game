@@ -406,7 +406,7 @@ func TestToonSpecularParams(t *testing.T) {
 
 	model := math3d.Translate(math3d.Vec3{X: 1, Y: 2, Z: 3})
 	u := render3d.NewPBRDrawUniform(model, render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 1, Y: 1, Z: 1}})
-	var plain, dst [render3d.PBRDrawUniformSize]byte
+	var plain, dst [sceneDrawUniformSize]byte
 	u.Encode(plain[:])
 	m := Material{Shading: MaterialToon, Toon: ToonShading{Bands: 3}}
 	out := encodePartDrawUniform(&u, &m, nil, dst[:])

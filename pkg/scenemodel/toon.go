@@ -27,13 +27,13 @@ func drawsToon(m *Material) bool {
 	return m.Shading == MaterialToon && !m.Unlit && !drawsTransmission(m) && m.Shader == nil && m.ShaderGraph == nil
 }
 
-// sceneToonDrawUniformSize is the size of the draw uniform of a part registered with cel shading: render3d's PBR draw uniform followed by toon_rim and toon_ext (toonDrawExt), which hold the rim's color, edge and softness and the ramp flag the packed fields have no room for (#4233).
-const sceneToonDrawUniformSize = render3d.PBRDrawUniformSize + 32
+// sceneToonDrawUniformSize is the size of the draw uniform of a part registered with cel shading: the sceneDrawUniformSize bytes every part has (render3d's PBR draw uniform and draw_ext) followed by toon_rim and toon_ext (toonDrawExt), which hold the rim's color, edge and softness and the ramp flag the packed fields have no room for (#4233).
+const sceneToonDrawUniformSize = sceneDrawUniformSize + 32
 
-// toonDrawUniformWGSL replaces the prelude's PBRDrawUniform declaration in the toon shader with one that adds toon_rim and toon_ext after ext_params, at render3d.PBRDrawUniformSize, where encodePartDrawUniform writes toonDrawExt.
+// toonDrawUniformWGSL replaces the prelude's PBRDrawUniform declaration in the toon shader with one that adds toon_rim and toon_ext after draw_ext, at sceneDrawUniformSize, where encodePartDrawUniform writes toonDrawExt.
 const (
-	pbrDrawUniformTailWGSL  = "\text_params: vec4<f32>,\n}\n\n@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;"
-	toonDrawUniformTailWGSL = "\text_params: vec4<f32>,\n\ttoon_rim: vec4<f32>,\n\ttoon_ext: vec4<f32>,\n}\n\n@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;"
+	pbrDrawUniformTailWGSL  = "\text_params: vec4<f32>,\n\tdraw_ext: vec4<f32>,\n}\n\n@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;"
+	toonDrawUniformTailWGSL = "\text_params: vec4<f32>,\n\tdraw_ext: vec4<f32>,\n\ttoon_rim: vec4<f32>,\n\ttoon_ext: vec4<f32>,\n}\n\n@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;"
 )
 
 // drawExtParamsOffset is the byte offset of ext_params in the PBRDrawUniform block: clearcoat, clearcoat roughness, transmission and IOR for a PBR part, which a toon part draws without, so the toon shader reads its shadow color and smoothness there.
@@ -338,8 +338,8 @@ func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, faceNode *sc
 		out = dst[:sceneToonDrawUniformSize]
 		rim, ext := toonDrawExt(m)
 		for i := range 4 {
-			binary.LittleEndian.PutUint32(out[render3d.PBRDrawUniformSize+4*i:], math.Float32bits(rim[i]))
-			binary.LittleEndian.PutUint32(out[render3d.PBRDrawUniformSize+16+4*i:], math.Float32bits(ext[i]))
+			binary.LittleEndian.PutUint32(out[sceneDrawUniformSize+4*i:], math.Float32bits(rim[i]))
+			binary.LittleEndian.PutUint32(out[sceneDrawUniformSize+16+4*i:], math.Float32bits(ext[i]))
 		}
 	}
 	if drawsToon(m) {

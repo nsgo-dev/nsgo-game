@@ -45,14 +45,14 @@ func TestToonRimDefaultsKeepTheFixedEdge(t *testing.T) {
 	}
 }
 
-// TestToonDrawExtEncoding pins what encodePartDrawUniform writes after the PBR draw uniform for a toon-sized buffer, and that a PBR-sized one keeps its size (#4233).
+// TestToonDrawExtEncoding pins what encodePartDrawUniform writes after the PBR draw uniform and draw_ext for a toon-sized buffer, and that a buffer of sceneDrawUniformSize keeps its size (#4233).
 func TestToonDrawExtEncoding(t *testing.T) {
 	ramp := &Texture{Name: "ramp"}
 	threshold, smooth := float32(0.4), float32(0.1)
 	m := &Material{Shading: MaterialToon, Toon: ToonShading{Rim: 1, CelRimColor: math3d.Vec3{X: 1, Y: 0.25}, RimThreshold: &threshold, RimSmoothness: &smooth, Ramp: ramp}}
 	var u render3d.PBRDrawUniform
-	if out := encodePartDrawUniform(&u, m, nil, make([]byte, render3d.PBRDrawUniformSize)); len(out) != render3d.PBRDrawUniformSize {
-		t.Fatalf("PBR-sized encode returned %d bytes, want %d", len(out), render3d.PBRDrawUniformSize)
+	if out := encodePartDrawUniform(&u, m, nil, make([]byte, sceneDrawUniformSize)); len(out) != sceneDrawUniformSize {
+		t.Fatalf("scene-sized encode returned %d bytes, want %d", len(out), sceneDrawUniformSize)
 	}
 	out := encodePartDrawUniform(&u, m, nil, make([]byte, sceneToonDrawUniformSize))
 	if len(out) != sceneToonDrawUniformSize {
@@ -60,7 +60,7 @@ func TestToonDrawExtEncoding(t *testing.T) {
 	}
 	want := []float32{1, 0.25, 0, 0.4, 0.1, 1, 0, 0}
 	for i, w := range want {
-		if got := math.Float32frombits(binary.LittleEndian.Uint32(out[render3d.PBRDrawUniformSize+4*i:])); got != w {
+		if got := math.Float32frombits(binary.LittleEndian.Uint32(out[sceneDrawUniformSize+4*i:])); got != w {
 			t.Fatalf("toon extension[%d] = %v, want %v", i, got, w)
 		}
 	}
@@ -89,7 +89,7 @@ func TestToonDrawExtEncoding(t *testing.T) {
 	}
 }
 
-// TestToonShaderDeclaresDrawExtension checks that every toon and extended MToon shader variant reads toon_rim and toon_ext from a PBRDrawUniform declared once, with them after ext_params at render3d.PBRDrawUniformSize, and compiles.
+// TestToonShaderDeclaresDrawExtension checks that every toon and extended MToon shader variant reads toon_rim and toon_ext from a PBRDrawUniform declared once, with them after draw_ext at sceneDrawUniformSize, and compiles.
 func TestToonShaderDeclaresDrawExtension(t *testing.T) {
 	for _, fallback := range []bool{false, true} {
 		for _, colored := range []bool{false, true} {
@@ -106,9 +106,9 @@ func TestToonShaderDeclaresDrawExtension(t *testing.T) {
 			}
 		}
 	}
-	// Two mat4s and six vec4s precede the extension: 2*64 + 6*16 bytes.
-	if render3d.PBRDrawUniformSize != 2*64+6*16 {
-		t.Fatalf("render3d.PBRDrawUniformSize = %d, want the toon extension right after ext_params", render3d.PBRDrawUniformSize)
+	// Two mat4s, six vec4s and draw_ext precede the extension: 2*64 + 7*16 bytes.
+	if sceneDrawUniformSize != 2*64+7*16 {
+		t.Fatalf("sceneDrawUniformSize = %d, want the toon extension right after draw_ext", sceneDrawUniformSize)
 	}
 }
 

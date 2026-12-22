@@ -51,7 +51,7 @@ fn depth_alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
 }
 `
 
-const depthPBRDrawUniformWGSL = `
+const depthPBRDrawUniformWGSL = render3d.DepthLayerWGSL + `
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -60,6 +60,8 @@ struct PBRDrawUniform {
 	emissive: vec4<f32>,
 	visibility: vec4<u32>,
 	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
+	draw_ext: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
@@ -73,7 +75,7 @@ struct DepthVertexIn {
 
 @vertex
 fn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {
-	return camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
+	return apply_depth_layer(camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0)), camera.proj, pbr_draw.draw_ext.x);
 }
 `
 	depthMaskPrepassWGSL = render3d.CameraWGSL + depthPBRDrawUniformWGSL + depthDiscardHelpersWGSL + `
@@ -97,7 +99,7 @@ struct DepthMaskVertexOut {
 @vertex
 fn vs_depth(in: DepthMaskVertexIn) -> DepthMaskVertexOut {
 	var out: DepthMaskVertexOut;
-	out.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
+	out.clip = apply_depth_layer(camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0)), camera.proj, pbr_draw.draw_ext.x);
 	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
@@ -144,7 +146,7 @@ struct DepthColoredMaskVertexOut {
 @vertex
 fn vs_depth(in: DepthColoredMaskVertexIn) -> DepthColoredMaskVertexOut {
 	var out: DepthColoredMaskVertexOut;
-	out.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
+	out.clip = apply_depth_layer(camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0)), camera.proj, pbr_draw.draw_ext.x);
 	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.color = in.color;
 	out.local_pos = in.pos;

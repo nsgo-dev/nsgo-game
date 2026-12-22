@@ -578,7 +578,7 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 					u.ObjectID = objectIDHash(t.Object)
 					drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 						Label:    fmt.Sprintf("%s.foliage.%d.%d.%d.draw", label, ti, fi, pi),
-						Size:     render3d.PBRDrawUniformSize,
+						Size:     sceneDrawUniformSize,
 						Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 						Data:     encodeDrawUniform(&u, &fp.Material, r.drawScratch[:]),
 						Retained: opts.Retained,
@@ -587,7 +587,7 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 						return fmt.Errorf("scenemodel: terrain %q foliage %q draw buffer: %w", t.Object, fl.Name, err)
 					}
 					gp.draw.drawBuf = drawBuf
-					r.residentBufferBytes += render3d.PBRDrawUniformSize
+					r.residentBufferBytes += sceneDrawUniformSize
 
 					probeBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 						Label:    fmt.Sprintf("%s.foliage.%d.%d.%d.probe", label, ti, fi, pi),
@@ -1424,8 +1424,8 @@ func (r *Renderer) closeTerrains() error {
 				}
 				if fp.draw.drawBuf != nil {
 					err = errors.Join(err, fp.draw.drawBuf.Close())
-					if r.residentBufferBytes >= render3d.PBRDrawUniformSize {
-						r.residentBufferBytes -= render3d.PBRDrawUniformSize
+					if r.residentBufferBytes >= sceneDrawUniformSize {
+						r.residentBufferBytes -= sceneDrawUniformSize
 					} else {
 						r.residentBufferBytes = 0
 					}

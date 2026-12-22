@@ -302,6 +302,8 @@ type Material struct {
 	Blend MaterialBlend
 	// NoDepthTest draws the part without testing depth, over whatever is already drawn; Renderer draws such parts after the other parts of their pass.
 	NoDepthTest bool
+	// DepthLayer pulls the part's depth toward the camera (positive) or pushes it away (negative) by render3d.ApplyDepthLayer's step per unit, a few depth-buffer units at every camera distance, so an overlay that lies on another surface, such as a decal, trim, sign, road marking or rug, draws over it without z-fighting; screen positions do not move. It is clamped to [-render3d.MaxDepthLayer, render3d.MaxDepthLayer], and 0 leaves depth unchanged. Build takes it from a glTF material's extras.depthLayer (or depth_layer) and a material file's depthLayer. Renderer applies it in every pass that draws the part's depth from the camera, the SSAO and SSR prepasses included; parts with a custom Shader, terrain foliage, fur and outlines ignore it.
+	DepthLayer float32
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
 	UVTransform render3d.UVTransform
 	// UVRotation is an optional counter-clockwise UV rotation in radians written to KHR_texture_transform by ExportGLB; zero means no rotation.
@@ -3622,6 +3624,10 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		if err != nil {
 			return Material{}, 0, materialKey{}, err
 		}
+		depthLayer, err := gm.DepthLayer()
+		if err != nil {
+			return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q): %w", mi, gm.Name, err)
+		}
 		m = Material{
 			BaseColor:   gm.BaseColorFactor,
 			Metallic:    gm.MetallicFactor,
@@ -3632,6 +3638,7 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			AlphaCutoff: gm.AlphaCutoff,
 			DoubleSided: gm.DoubleSided,
 			Unlit:       gm.Unlit && gm.MToon == nil,
+			DepthLayer:  render3d.ClampDepthLayer(depthLayer),
 		}
 		if mt := gm.MToon; mt != nil {
 			m.Shading = MaterialToon
@@ -4163,7 +4170,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the emissive color times emissiveStrength, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands, toon.rimColor (sRGB converted to linear light, as CelRimColor), toon.rimThreshold, toon.rimSmoothness and toon.faceShadow's axes, node and smoothness (Build loads its texture and toon.ramp's) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the emissive color times emissiveStrength, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands, toon.rimColor (sRGB converted to linear light, as CelRimColor), toon.rimThreshold, toon.rimSmoothness and toon.faceShadow's axes, node and smoothness (Build loads its texture and toon.ramp's) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, depthLayer as DepthLayer, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -4214,6 +4221,7 @@ func MaterialFromFile(rm *resource.Material) Material {
 	m.NoToneMap = rm.NoToneMap
 	m.FlatShading = rm.FlatShading
 	m.Dithering = rm.Dithering
+	m.DepthLayer = render3d.ClampDepthLayer(rm.DepthLayer)
 	switch rm.Cull {
 	case "back":
 		m.DoubleSided = false

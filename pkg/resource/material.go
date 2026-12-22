@@ -574,6 +574,9 @@ func (s *SubsurfaceSettings) ParsedColor() core.Color {
 	return parsedOrWhite(s.Color)
 }
 
+// maxDepthLayer is the largest magnitude Material.DepthLayer takes, render3d.MaxDepthLayer.
+const maxDepthLayer = 16
+
 // Material describes how a surface draws: its color and texture, how opaque it is and how it blends with what is beneath. 2D sprites use Opacity and Blend; 3D renderers also read the PBR fields.
 type Material struct {
 	Header `yaml:",inline"`
@@ -615,7 +618,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion, vertexColors and depthLayer).
 	Shader string `yaml:"shader,omitempty"`
 	// ShaderGraph is an optional slash-separated path, relative to the project root, to a declarative *.shadergraph.yaml file; a material that sets it may not set Shader or the built-in PBR fields listed on Shader, and may pass parameter overrides through Params.
 	ShaderGraph string `yaml:"shaderGraph,omitempty"`
@@ -643,6 +646,8 @@ type Material struct {
 	Cull string `yaml:"cull,omitempty"`
 	// Depth controls depth writes and testing.
 	Depth DepthSettings `yaml:"depth,omitempty"`
+	// DepthLayer draws a 3D surface that lies on another one, such as a decal, road marking or rug, above it without z-fighting at any camera distance: a positive layer pulls the surface's depth toward the camera by a step that stays a few depth-buffer units at every distance, a negative one pushes it away, and 0 leaves it unchanged. It is a finite number in [-16, 16]; a glTF material's extras.depthLayer sets the same layer on a model.
+	DepthLayer float32 `yaml:"depthLayer,omitempty" schema:"minimum=-16,maximum=16"`
 	// UV controls scale, offset and triplanar projection.
 	UV UVSettings `yaml:"uv,omitempty"`
 	// Filter is the texture filter: nearest, linear, nearestMipmap or linearMipmap.
@@ -766,7 +771,7 @@ func (m *Material) Validate() error {
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"emissiveStrength", m.EmissiveStrength != nil}, {"unlit", m.Unlit},
 			{"clearcoatMap", m.ClearcoatMap != nil}, {"clearcoatRoughnessMap", m.ClearcoatRoughnessMap != nil}, {"transmissionMap", m.TransmissionMap != nil},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil}, {"displacement", m.Displacement != nil}, {"tintMask", m.TintMask != nil},
-			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
+			{"vertexColors", m.VertexColors}, {"depthLayer", m.DepthLayer != 0}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
 			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
 			{"bevel", m.Bevel != nil}, {"ambientOcclusion", m.AmbientOcclusion != nil},
 		} {
@@ -886,6 +891,9 @@ func (m *Material) Validate() error {
 	}
 	if m.Depth.Write != "" && !contains([]string{"auto", "on", "off"}, m.Depth.Write) {
 		return loaderr.Errorf("depth.write", "set depth.write to auto, on or off", "resource: material depth write %q is unknown", m.Depth.Write)
+	}
+	if !isFinite(m.DepthLayer) || m.DepthLayer < -maxDepthLayer || m.DepthLayer > maxDepthLayer {
+		return loaderr.Errorf("depthLayer", "set depthLayer to a finite number in [-16, 16], such as 1 for an overlay that lies on another surface", "resource: material depthLayer %v must be in [-16, 16]", m.DepthLayer)
 	}
 	if m.Filter != "" && !contains([]string{"nearest", "linear", "nearestMipmap", "linearMipmap"}, m.Filter) {
 		return loaderr.Errorf("filter", "set filter to nearest, linear, nearestMipmap or linearMipmap", "resource: material filter %q is unknown", m.Filter)

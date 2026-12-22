@@ -14,7 +14,7 @@ import (
 // ssrClearNormalRoughness clears the view-space normal+roughness target to encoded view normal (0, 0, 1) and roughness 1.0 so pixels not written by any opaque surface (such as the sky or transparent-only regions) never reflect.
 var ssrClearNormalRoughness = core.RGBA(0x8080ff, 1)
 
-var ssrNormalRoughnessWGSL = render3d.CameraWGSL + `
+var ssrNormalRoughnessWGSL = render3d.CameraWGSL + render3d.DepthLayerWGSL + `
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -23,6 +23,8 @@ struct PBRDrawUniform {
 	emissive: vec4<f32>,
 	visibility: vec4<u32>,
 	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
+	draw_ext: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
@@ -91,7 +93,7 @@ fn ssr_alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
 	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
-	out.clip = camera.view_proj * world;
+	out.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
