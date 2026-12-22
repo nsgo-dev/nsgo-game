@@ -198,10 +198,11 @@ func (s LiquidSource) contains(p [3]float32) bool {
 
 // LiquidSnapshot is a deep copy of a LiquidDomain's particles and secondary whitewater at a specific step.
 type LiquidSnapshot struct {
-	Step       int
-	Positions  [][3]float32
-	Velocities [][3]float32
-	Whitewater []WhitewaterParticle
+	Step              int
+	Positions         [][3]float32
+	Velocities        [][3]float32
+	Whitewater        []WhitewaterParticle
+	WhitewaterSubStep uint64
 }
 
 // LiquidDomain is a deterministic fixed-step FLIP liquid: particles carry the liquid and its velocity, and a MAC grid with a free surface, static obstacles, and closed walls enforces incompressibility. Setting Workers > 1 runs deterministic parallel Z-slice bucketed P2G, grid, G2P, advection, and SurfaceSDF passes with bit-identical results regardless of Workers or GOMAXPROCS.
@@ -229,6 +230,8 @@ type LiquidDomain struct {
 	dynObstacles     []Obstacle
 	hasDynamicSolids bool
 	hasOpenBoundary  bool
+	staticCellSolid  []bool
+	dynCellSolid     []bool
 	cellSolid        []bool
 	liquid           []bool
 	count            []int32
@@ -274,6 +277,7 @@ type faceGrid struct {
 	saved    []float32
 	w        []float32
 	tmp      []float32
+	visc     []float32
 	valid    []bool
 	next     []bool
 	solid    []bool
@@ -342,6 +346,8 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 		}
 	}
 
+	d.staticCellSolid = make([]bool, d.n)
+	d.dynCellSolid = make([]bool, d.n)
 	d.cellSolid = make([]bool, d.n)
 	for k := range nz {
 		for j := range ny {
@@ -349,7 +355,10 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 				if err := d.checkResolved(i, j, k); err != nil {
 					return nil, err
 				}
-				d.cellSolid[d.cellIdx(i, j, k)] = d.nodePhi(float32(i)+0.5, float32(j)+0.5, float32(k)+0.5) < 0
+				solid := d.nodePhi(float32(i)+0.5, float32(j)+0.5, float32(k)+0.5) < 0
+				idx := d.cellIdx(i, j, k)
+				d.staticCellSolid[idx] = solid
+				d.cellSolid[idx] = solid
 			}
 		}
 	}
@@ -459,13 +468,25 @@ func (d *LiquidDomain) ObstacleDistance(p [3]float32) float32 {
 	return d.nodePhi(g[0], g[1], g[2])
 }
 
-// Reset removes every particle and secondary whitewater particle and resets StepCount to zero.
+// Reset removes every particle and secondary whitewater particle, restores static-only obstacles, and resets StepCount to zero.
 func (d *LiquidDomain) Reset() {
 	d.pos = d.pos[:0]
 	d.vel = d.vel[:0]
 	d.whitewater = d.whitewater[:0]
 	d.wwSubStep = 0
 	d.stepCount = 0
+	if d.hasDynamicSolids || len(d.dynObstacles) > 0 {
+		d.dynObstacles = d.dynObstacles[:0]
+		d.hasDynamicSolids = false
+		copy(d.solidPhi, d.staticSolidPhi)
+		copy(d.cellSolid, d.staticCellSolid)
+		clear(d.dynCellSolid)
+		d.rebuildFaceSolids(nil)
+	}
+	for a := range 3 {
+		clear(d.face[a].vel)
+		clear(d.face[a].saved)
+	}
 }
 
 // Snapshot returns a deep copy of d's particles, secondary whitewater, and step count.
@@ -475,16 +496,21 @@ func (d *LiquidDomain) Snapshot() LiquidSnapshot {
 		ww = append([]WhitewaterParticle(nil), d.whitewater...)
 	}
 	return LiquidSnapshot{
-		Step:       d.stepCount,
-		Positions:  append([][3]float32(nil), d.pos...),
-		Velocities: append([][3]float32(nil), d.vel...),
-		Whitewater: ww,
+		Step:              d.stepCount,
+		Positions:         append([][3]float32(nil), d.pos...),
+		Velocities:        append([][3]float32(nil), d.vel...),
+		Whitewater:        ww,
+		WhitewaterSubStep: d.wwSubStep,
 	}
 }
 
-// Restore loads a LiquidSnapshot; it returns false when the snapshot is malformed or exceeds MaxParticles.
+// Restore loads a LiquidSnapshot; it returns false when the snapshot is malformed, exceeds MaxParticles,
+// or supplies whitewater state to a domain with Whitewater disabled.
 func (d *LiquidDomain) Restore(s LiquidSnapshot) bool {
 	if s.Step < 0 || len(s.Positions) != len(s.Velocities) || len(s.Positions) > d.cfg.MaxParticles {
+		return false
+	}
+	if !d.cfg.Whitewater.Enabled && (len(s.Whitewater) > 0 || s.WhitewaterSubStep != 0) {
 		return false
 	}
 	if d.cfg.Whitewater.Enabled && len(s.Whitewater) > d.cfg.Whitewater.MaxParticles {
@@ -493,11 +519,12 @@ func (d *LiquidDomain) Restore(s LiquidSnapshot) bool {
 	d.pos = append(d.pos[:0], s.Positions...)
 	d.vel = append(d.vel[:0], s.Velocities...)
 	d.whitewater = append(d.whitewater[:0], s.Whitewater...)
+	d.wwSubStep = s.WhitewaterSubStep
 	d.stepCount = s.Step
 	return true
 }
 
-// Hash computes a deterministic 64-bit FNV-1a digest of the grid dimensions, step count, and particle positions and velocities (plus secondary whitewater when enabled).
+// Hash computes a deterministic 64-bit FNV-1a digest of the grid dimensions, step count, and particle positions and velocities (plus secondary whitewater state when enabled).
 func (d *LiquidDomain) Hash() uint64 {
 	h := detmath.NewHasher()
 	h.WriteString("fluid3d.LiquidDomain.v1")
@@ -513,6 +540,7 @@ func (d *LiquidDomain) Hash() uint64 {
 		}
 	}
 	if d.cfg.Whitewater.Enabled {
+		h.WriteUint64(d.wwSubStep)
 		h.WriteInt(len(d.whitewater))
 		for i := range d.whitewater {
 			w := d.whitewater[i]

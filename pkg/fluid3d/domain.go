@@ -117,6 +117,7 @@ type Domain struct {
 	// Solid obstacle masks and moving solid MAC face velocities (allocated lazily when obstacles exist).
 	hasSolid        bool
 	staticCellSolid []bool
+	dynCellSolid    []bool
 	cellSolid       []bool
 	uSolid          []bool
 	vSolid          []bool
@@ -259,6 +260,36 @@ func (d *Domain) Reset() {
 	clear(d.div)
 	clear(d.pressure)
 	d.stepCount = 0
+	if len(d.dynObstacles) > 0 || d.hasSolid {
+		d.dynObstacles = d.dynObstacles[:0]
+		if d.dynCellSolid != nil {
+			clear(d.dynCellSolid)
+		}
+		if d.staticCellSolid != nil {
+			copy(d.cellSolid, d.staticCellSolid)
+			anyStatic := false
+			for _, s := range d.staticCellSolid {
+				if s {
+					anyStatic = true
+					break
+				}
+			}
+			d.hasSolid = anyStatic
+			if anyStatic {
+				d.rebuildSolidFaces(nil)
+			} else {
+				clear(d.uSolid)
+				clear(d.vSolid)
+				clear(d.wSolid)
+				clear(d.uSolidVel)
+				clear(d.vSolidVel)
+				clear(d.wSolidVel)
+			}
+		} else {
+			d.hasSolid = false
+		}
+		d.enforceVelocityBoundaries()
+	}
 }
 
 // Snapshot returns a deep copy of d's current simulation fields and step count.
