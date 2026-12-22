@@ -9,7 +9,7 @@ Status: implemented
 ## Decision
 
 - `addMorphDeltaAccessor` keeps, for the whole export, a map from a `hash/maphash` sum of a delta accessor's content (count, then the dense bytes or the sparse indices and values, with their lengths) to the accessors written with that sum. On a hit it compares count, type, bounds bit for bit, sparse count and index type, and the bytes already in the BIN chunk, and returns the earlier accessor only when all match, so a hash collision can never merge different data.
-- Only delta accessors go through it; geometry keeps `geomCache` and other accessors are untouched.
+- Only delta accessors (`POSITION`, `NORMAL` and, since #4079, `TANGENT`) go through it; geometry keeps `geomCache` and other accessors are untouched.
 - Bounds are part of the match, so a `POSITION` delta (with `min`/`max`) and a `NORMAL` delta (without) of the same bytes stay separate accessors.
 - The bufferViews are written only after the lookup misses, in the same order as before, so an export without duplicates is byte-identical to the previous output; the existing goldens confirm it.
 
