@@ -159,7 +159,7 @@ func EncodeLevels(levels []image.Image, opts Options) ([]byte, error) {
 		return nil, fmt.Errorf("ktx2: invalid image dimensions %dx%d", w, h)
 	}
 	if maxLevels := MipLevelCount(w, h); len(levels) > maxLevels {
-		return nil, fmt.Errorf("ktx2: %d levels exceed the %d a %dx%d texture has", len(levels), maxLevels, w, h)
+		return nil, fmt.Errorf("ktx2: %d levels exceed the %d mip levels of base level %dx%d", len(levels), maxLevels, w, h)
 	}
 	format, vkFmt, err := encodeFormat(opts)
 	if err != nil {
@@ -172,7 +172,7 @@ func EncodeLevels(levels []image.Image, opts Options) ([]byte, error) {
 		}
 		wantW, wantH := MipDimensions(w, h, i)
 		if lb := lvl.Bounds(); lb.Dx() != wantW || lb.Dy() != wantH {
-			return nil, fmt.Errorf("ktx2: level %d is %dx%d, want %dx%d for a %dx%d base level", i, lb.Dx(), lb.Dy(), wantW, wantH, w, h)
+			return nil, fmt.Errorf("ktx2: level %d is %dx%d, want %dx%d for base level %dx%d", i, lb.Dx(), lb.Dy(), wantW, wantH, w, h)
 		}
 		mips[i] = levelNRGBA(lvl)
 	}

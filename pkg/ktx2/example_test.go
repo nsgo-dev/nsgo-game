@@ -51,7 +51,7 @@ func ExampleEncodeLevels() {
 	fmt.Println(err)
 	// Output:
 	// (4,2) {40 90 160 255}
-	// ktx2: level 1 is 8x4, want 4x2 for a 8x4 base level
+	// ktx2: level 1 is 8x4, want 4x2 for base level 8x4
 }
 
 // MipLevelCount and MipDimensions give the size of each level in a mipmap chain.
