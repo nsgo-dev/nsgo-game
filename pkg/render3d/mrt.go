@@ -8,6 +8,11 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
+// renderTextureUnframedRetiredCap bounds retired attachment sets when a caller
+// resizes after pass recording without calling [RenderTexture.BeginFrame],
+// mirroring [CustomMaterial]'s unframed bind group cap.
+const renderTextureUnframedRetiredCap = 4
+
 // RenderAttachmentDesc configures one color attachment of a multi-attachment
 // [RenderTexture] created via [NewRenderTexture] with [RenderTextureDesc.ColorAttachments].
 type RenderAttachmentDesc struct {
@@ -57,6 +62,17 @@ func (a RenderAttachmentDesc) effectiveFormat() gpu.TextureFormat {
 		return gpu.FormatRGBA8Unorm
 	}
 	return a.Format
+}
+
+func isFloat32ColorFormat(format gpu.TextureFormat) bool {
+	return format == gpu.FormatR32Float || format == gpu.FormatRGBA32Float
+}
+
+func defaultSamplerForFormat(format gpu.TextureFormat) SamplerOptions {
+	if isFloat32ColorFormat(format) {
+		return SamplerNearestClamp()
+	}
+	return SamplerLinearClamp()
 }
 
 func validateRenderableColorFormat(format gpu.TextureFormat) error {
@@ -117,15 +133,10 @@ type retiredRenderTextureSet struct {
 
 func (d RenderTextureDesc) resolveAttachmentSpecs(baseLabel string) []renderTextureAttachmentSpec {
 	if len(d.ColorAttachments) == 0 {
-		spec := renderTextureAttachmentSpec{
+		return []renderTextureAttachmentSpec{{
 			label:  baseLabel,
 			format: d.effectiveColorFormat(),
-		}
-		if d.Sampler != nil {
-			spec.hasSamplerOpts = true
-			spec.samplerOpts = *d.Sampler
-		}
-		return []renderTextureAttachmentSpec{spec}
+		}}
 	}
 	specs := make([]renderTextureAttachmentSpec, len(d.ColorAttachments))
 	for i, att := range d.ColorAttachments {
@@ -140,18 +151,19 @@ func (d RenderTextureDesc) resolveAttachmentSpecs(baseLabel string) []renderText
 		if att.Sampler != nil {
 			spec.hasSamplerOpts = true
 			spec.samplerOpts = *att.Sampler
-		} else if d.Sampler != nil {
-			spec.hasSamplerOpts = true
-			spec.samplerOpts = *d.Sampler
 		}
 		specs[i] = spec
 	}
 	return specs
 }
 
-func wrapSampleGPUTexture(sampleTex *gpu.Texture, w, h, mipLevels, layers uint32, format gpu.TextureFormat) *GPUTexture {
+func wrapSampleGPUTexture(sampleTex *gpu.Texture, label string, w, h, mipLevels, layers uint32, format gpu.TextureFormat) *GPUTexture {
 	if sampleTex == nil {
 		return nil
+	}
+	lbl := sampleTex.Desc().Label
+	if lbl == "" {
+		lbl = label
 	}
 	return &GPUTexture{
 		tex:       sampleTex,
@@ -160,7 +172,7 @@ func wrapSampleGPUTexture(sampleTex *gpu.Texture, w, h, mipLevels, layers uint32
 		mipLevels: max(mipLevels, 1),
 		layers:    max(layers, 1),
 		format:    format,
-		label:     sampleTex.Desc().Label,
+		label:     lbl,
 		nonOwning: true,
 	}
 }
@@ -185,7 +197,7 @@ func allocateRenderTextureSet(
 	samples int,
 	retained bool,
 ) (*gpu.RenderTarget, []renderTextureAttachment, *gpu.Texture, uint64, error) {
-	if len(specs) == 1 {
+	if len(specs) == 1 && specs[0].label == label {
 		var (
 			target  *gpu.RenderTarget
 			colorID uint64
@@ -305,7 +317,7 @@ func allocateRenderTextureSet(
 			attachments[i] = renderTextureAttachment{
 				color:   colorTex,
 				resolve: resolveTex,
-				gpuTex:  wrapSampleGPUTexture(sampleTex, w, h, mipLevels, layers, spec.format),
+				gpuTex:  wrapSampleGPUTexture(sampleTex, spec.label, w, h, mipLevels, layers, spec.format),
 				trackID: trackID,
 			}
 		}
@@ -432,9 +444,14 @@ func (rt *RenderTexture) ColorAttachmentTexture(index int) *gpu.Texture {
 
 // ColorGPUTexture returns a non-owning [*GPUTexture] view of color attachment
 // index's sampleable output so it can be passed directly to
-// [CustomMaterial.SetTexture], [BindTexture], or any material texture slot
-// without double-closing. Returns nil if rt is nil/closed or index is out of
-// range. After a [RenderTexture.Resize] that returns resized == true, re-fetch
+// [CustomMaterial.SetTexture], [BindTexture], or any material texture slot.
+//
+// The returned handle is borrowed from rt; do not close it while other
+// consumers hold it (calling [GPUTexture.Close] detaches the shared wrapper
+// without closing the underlying GPU texture, and a subsequent call to
+// ColorGPUTexture or [RenderTexture.GPUTexture] re-wraps the live texture).
+// Returns nil if rt is nil/closed or index is out of range. After a
+// [RenderTexture.Resize] that returns resized == true, re-fetch
 // ColorGPUTexture(index) and rebind any material or bind group referencing the
 // previous handle.
 func (rt *RenderTexture) ColorGPUTexture(index int) *GPUTexture {
@@ -443,10 +460,7 @@ func (rt *RenderTexture) ColorGPUTexture(index int) *GPUTexture {
 	}
 	att := &rt.attachments[index]
 	if att.gpuTex == nil || att.gpuTex.tex == nil {
-		att.gpuTex = wrapSampleGPUTexture(att.sampleTexture(), rt.width, rt.height, rt.mipLevels, rt.layers, rt.specs[index].format)
-		if index == 0 {
-			rt.gpuTex = att.gpuTex
-		}
+		att.gpuTex = wrapSampleGPUTexture(att.sampleTexture(), rt.specs[index].label, rt.width, rt.height, rt.mipLevels, rt.layers, rt.specs[index].format)
 	}
 	return att.gpuTex
 }
@@ -488,8 +502,10 @@ func (rt *RenderTexture) ColorTargets() []gpu.ColorTargetState {
 }
 
 // ColorSamplerOptions returns the [SamplerOptions] configured for sampling
-// color attachment index, falling back to [RenderTexture.SamplerOptions] when
-// the attachment does not specify a custom sampler.
+// color attachment index. When neither the attachment nor the parent
+// [RenderTextureDesc] specifies a sampler, unfilterable 32-bit float formats
+// ([gpu.FormatR32Float], [gpu.FormatRGBA32Float]) default to
+// [SamplerNearestClamp] and all other formats default to [SamplerLinearClamp].
 func (rt *RenderTexture) ColorSamplerOptions(index int) SamplerOptions {
 	if rt == nil || index < 0 || index >= len(rt.specs) {
 		return SamplerLinearClamp()
@@ -505,14 +521,22 @@ func (rt *RenderTexture) ColorSamplerOptions(index int) SamplerOptions {
 		}
 		return opts
 	}
-	opts := rt.SamplerOptions()
+	if rt.hasSamplerOpts {
+		opts := rt.SamplerOptions()
+		opts.Label = spec.label + ".sampler"
+		return opts
+	}
+	opts := defaultSamplerForFormat(spec.format)
 	opts.Label = spec.label + ".sampler"
+	opts.Retained = rt.retained
 	return opts
 }
 
 // ColorSampler returns a lazily created [*GPUSampler] configured with
-// [RenderTexture.ColorSamplerOptions](index). The sampler is owned by rt and
-// released by [RenderTexture.Close].
+// [RenderTexture.ColorSamplerOptions](index). Attachments sharing the parent
+// sampler configuration reuse [RenderTexture.Sampler]; attachments with an
+// explicit override or a different format-default filter mode cache their own
+// sampler. All samplers are owned by rt and released by [RenderTexture.Close].
 func (rt *RenderTexture) ColorSampler(dev *gpu.Device, index int) (*GPUSampler, error) {
 	if rt == nil || !rt.Valid() {
 		return nil, fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
@@ -523,7 +547,9 @@ func (rt *RenderTexture) ColorSampler(dev *gpu.Device, index int) (*GPUSampler, 
 	if dev == nil || dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
-	if !rt.specs[index].hasSamplerOpts {
+	spec := rt.specs[index]
+	sharesDefault := !spec.hasSamplerOpts && (rt.hasSamplerOpts || isFloat32ColorFormat(spec.format) == isFloat32ColorFormat(rt.colorFormat))
+	if sharesDefault {
 		return rt.Sampler(dev)
 	}
 	if len(rt.attSamplers) < len(rt.specs) {
@@ -560,6 +586,7 @@ func (rt *RenderTexture) BeginFrame() {
 		return
 	}
 	rt.usedInFrame = false
+	rt.frameStarted = true
 	_ = rt.releaseRetired()
 }
 
