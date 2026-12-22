@@ -29,7 +29,7 @@ type RenderImageOptions struct {
 	Region image.Rectangle
 	// TransparentBackground clears the frame to transparent black {0, 0, 0, 0} instead of the sky color and does not draw the sky, like Blender's Film > Transparent, so pixels no geometry covers have alpha 0 and opaque geometry has alpha 1. Alpha is kept through the tone map, depth of field, FXAA and the screen effects, and colors are premultiplied by alpha, as image.RGBA defines; bloom can still add glow to pixels whose alpha is 0. It applies in every Shading, replacing the fixed backgrounds of ShadingNormal, ShadingDepth and ShadingObjectID too.
 	TransparentBackground bool
-	// Antialiasing overrides the scene's environment.antialiasing (Built.Environment.Antialiasing); nil uses the scene's mode. render3d.AAFXAA runs render3d.ApplyFXAA with render3d.DefaultFXAAOptions on the tone-mapped frame, before the screen effects, in every Shading but ShadingDepth, ShadingNormal and ShadingObjectID; FXAA leaves alpha unchanged, and with Region it clamps its samples at the region's edge, so the region's outermost pixels can differ from the same pixels of a full render. render3d.AASMAA runs render3d.SMAAPass with render3d.DefaultSMAAConfig inside PostComposer on the display-referred frame before lens and screen effects, skipping auxiliary shadings. render3d.AAMSAA2x and render3d.AAMSAA4x render with 4 samples per pixel when MSAA is 0, or with 1 when the scene needs a single-sampled target (environment.ssr, fog volumes, smoke domains or a camera with depth of field).
+	// Antialiasing overrides the scene's environment.antialiasing (Built.Environment.Antialiasing); nil uses the scene's mode. render3d.AAFXAA runs render3d.ApplyFXAA with render3d.DefaultFXAAOptions on the tone-mapped frame, before the screen effects, in every Shading but ShadingDepth, ShadingNormal and ShadingObjectID; FXAA leaves alpha unchanged, and with Region it clamps its samples at the region's edge, so the region's outermost pixels can differ from the same pixels of a full render. render3d.AASMAA runs render3d.SMAAPass with render3d.DefaultSMAAConfig inside PostComposer on the display-referred frame before lens and screen effects, skipping auxiliary shadings. render3d.AATAA applies Halton sub-pixel jitter and runs render3d.TAAPass inside PostComposer (in linear HDR before tone mapping on the HDR path, or before lens effects on the direct path), skipping auxiliary shadings. render3d.AAMSAA2x and render3d.AAMSAA4x render with 4 samples per pixel when MSAA is 0, or with 1 when the scene needs a single-sampled target (environment.ssr, fog volumes, smoke domains or a camera with depth of field).
 	Antialiasing *render3d.AAMode
 	// Lights optionally overrides the scene's authored 3D lights with an explicit LightRig (using Renderer.Prepare instead of Renderer.PrepareScene). When nil, the scene's own lights and environment apply.
 	Lights *render3d.LightRig
@@ -110,9 +110,11 @@ type ImageRenderer struct {
 	// width and height are the software target's size, the size of opts.Region.
 	width, height int
 	depthFormat   gpu.TextureFormat
-	// fxaa runs render3d.ApplyFXAA on each tone-mapped frame; smaa runs render3d.SMAAPass in PostComposer.
-	fxaa bool
-	smaa bool
+	// fxaa runs render3d.ApplyFXAA on each tone-mapped frame; smaa runs render3d.SMAAPass and taa runs render3d.TAAPass in PostComposer.
+	fxaa     bool
+	smaa     bool
+	taa      bool
+	taaFrame uint64
 	// stats is a pointer so ImageRenderer stays comparable: render3d.RenderStats holds a slice.
 	stats *render3d.RenderStats
 	// meter renders the full frame to meter auto exposure for a Region render, created by the first such frame.
@@ -124,6 +126,7 @@ type ImageRenderer struct {
 	// Persistent post-processing passes & targets reused across frames without per-frame recreation.
 	hdrSSRRT       *gpu.RenderTarget
 	hdrDoFPass     *render3d.DepthOfFieldPostPass
+	hdrTAAPass     *render3d.TAAPass
 	hdrFXAAPass    *render3d.FXAAPostPass
 	hdrSMAAPass    *render3d.SMAAPass
 	hdrLinearOutRT *gpu.RenderTarget
@@ -131,6 +134,7 @@ type ImageRenderer struct {
 	directSSRRT    *gpu.RenderTarget
 	directComposer *render3d.PostComposer
 	directDoFPass  *render3d.DepthOfFieldPostPass
+	directTAAPass  *render3d.TAAPass
 	directFXAAPass *render3d.FXAAPostPass
 	directSMAAPass *render3d.SMAAPass
 	directLensPass *render3d.LensPass
@@ -162,11 +166,12 @@ func NewImageRenderer(built *Built, opts RenderImageOptions) (*ImageRenderer, er
 		return nil, errors.New("scenemodel: SSR requires MSAA=1")
 	}
 	ir := &ImageRenderer{built: built, opts: opts, width: opts.Region.Dx(), height: opts.Region.Dy(), depthFormat: gpu.FormatDepth24Plus}
-	// Blending neighboring depth, normal or object ID values would make ones no surface has, so FXAA and SMAA skip the auxiliary shadings.
+	// Blending neighboring depth, normal or object ID values would make ones no surface has, so FXAA, SMAA and TAA skip the auxiliary shadings.
 	ir.fxaa = aa == render3d.AAFXAA && !opts.Shading.auxiliary()
 	ir.smaa = aa == render3d.AASMAA && !opts.Shading.auxiliary()
-	// Depth of field, SSR, fog volumes, and smoke domains sample the depth buffer, which needs a Depth32Float target. The format is fixed for the renderer's lifetime, so it is chosen for any camera object that may be drawn with depth of field.
-	if (built.Environment.HasSSR && opts.Shading == ShadingLit) || anyCameraHasDOF(built) || hasVolumes {
+	ir.taa = aa == render3d.AATAA && !opts.Shading.auxiliary()
+	// Depth of field, SSR, TAA, fog volumes, and smoke domains sample the depth buffer, which needs a Depth32Float target. The format is fixed for the renderer's lifetime, so it is chosen for any camera object that may be drawn with depth of field.
+	if (built.Environment.HasSSR && opts.Shading == ShadingLit) || anyCameraHasDOF(built) || hasVolumes || ir.taa {
 		ir.depthFormat = gpu.FormatDepth32Float
 	}
 	var err error
@@ -220,7 +225,7 @@ func (ir *ImageRenderer) initDirect() error {
 	// directSceneRT matching opts.MSAA and resolves into a single-sampled texture before
 	// PostComposer writes into the single-sampled software swapchain.
 	swapSamples := opts.MSAA
-	if ir.gpuLensActive() || ir.smaa {
+	if ir.gpuLensActive() || ir.smaa || ir.taa {
 		swapSamples = 1
 	}
 	ir.sr = gpu.NewSoftwareRendererWithConfig(ir.width, ir.height, gpu.FormatRGBA8Unorm, ir.depthFormat, swapSamples)
@@ -297,6 +302,7 @@ func (ir *ImageRenderer) Close() {
 		_ = ir.directComposer.Close()
 		ir.directComposer = nil
 		ir.directDoFPass = nil
+		ir.directTAAPass = nil
 		ir.directFXAAPass = nil
 		ir.directSMAAPass = nil
 		ir.directLensPass = nil
@@ -318,6 +324,7 @@ func (ir *ImageRenderer) Close() {
 		ir.hdrSSRRT = nil
 	}
 	ir.hdrDoFPass = nil
+	ir.hdrTAAPass = nil
 	ir.hdrFXAAPass = nil
 	ir.hdrSMAAPass = nil
 	if ir.r != nil {
@@ -442,6 +449,13 @@ func (ir *ImageRenderer) draw(cam *scene3d.Camera, dof render3d.DepthOfFieldConf
 		}
 		cam = &regional
 	}
+	if ir.taa && !linear {
+		jittered := *cam
+		dx, dy := render3d.HaltonJitter(ir.taaFrame)
+		jittered.SetSubPixelJitter(dx, dy, float32(ir.opts.Width), float32(ir.opts.Height))
+		cam = &jittered
+		ir.taaFrame++
+	}
 	var stats render3d.RenderStats
 	var err error
 	if ir.opts.Lights != nil {
@@ -457,9 +471,9 @@ func (ir *ImageRenderer) draw(cam *scene3d.Camera, dof render3d.DepthOfFieldConf
 	enc := dev.BeginEncoder()
 	var hdrColor *gpu.Texture
 	if ir.post != nil {
-		hdrColor, err = ir.recordHDR(enc, dof, hasDOF, linear)
+		hdrColor, err = ir.recordHDR(enc, cam, dof, hasDOF, linear)
 	} else {
-		err = ir.recordDirect(enc, dof, hasDOF)
+		err = ir.recordDirect(enc, cam, dof, hasDOF)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -523,7 +537,7 @@ func (ir *ImageRenderer) meterFullFrame(cam *scene3d.Camera, dof render3d.DepthO
 	}
 	dev := m.sr.Device()
 	enc := dev.BeginEncoder()
-	_, err := m.recordHDR(enc, dof, hasDOF, false)
+	_, err := m.recordHDR(enc, cam, dof, hasDOF, false)
 	if err != nil {
 		return 0, err
 	}
@@ -696,14 +710,15 @@ func (ir *ImageRenderer) ensureDirectComposer(dev *gpu.Device) error {
 
 // recordDirect records a frame drawn straight into the RGBA8 software swapchain, or through
 // persistent PostComposer stages when SSR, depth of field, or unlit lens effects are active.
-func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) error {
+func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, cam *scene3d.Camera, dof render3d.DepthOfFieldConfig, hasDOF bool) error {
 	r, dev := ir.r, ir.sr.Device()
 	width, height := ir.width, ir.height
 	hasSSR := ir.built.Environment.HasSSR && ir.opts.Shading == ShadingLit
 	hasLens := ir.gpuLensActive()
 	hasSMAA := ir.smaa
+	hasTAA := ir.taa
 
-	if !hasSSR && !hasDOF && !hasLens && !hasSMAA {
+	if !hasSSR && !hasDOF && !hasLens && !hasSMAA && !hasTAA {
 		// Fast path: draw directly into the swapchain with zero offscreen passes.
 		r.RecordShadows(enc)
 		if err := r.RecordDepthPrepass(enc); err != nil {
@@ -756,7 +771,7 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 		depthTex = ir.directSceneRT.Depth
 	}
 	if hasSSR {
-		if !hasDOF && !hasLens && !hasSMAA {
+		if !hasDOF && !hasLens && !hasSMAA && !hasTAA {
 			return r.RecordPost(enc, color, depthTex, nil)
 		}
 		if ir.directSSRRT == nil || !ir.directSSRRT.Valid() {
@@ -887,11 +902,45 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 		ir.directSMAAPass.SetEnabled(false)
 	}
 
+	if hasTAA {
+		if ir.directTAAPass == nil {
+			taaPass, err := render3d.NewTAAPass(nil, dev, render3d.TAAPassOptions{
+				Label:        "scenemodel.render_image.taa",
+				Width:        uint32(width),
+				Height:       uint32(height),
+				ColorFormat:  gpu.FormatRGBA8Unorm,
+				TargetFormat: gpu.FormatRGBA8Unorm,
+				Config:       render3d.DefaultTAAConfig(),
+			})
+			if err != nil {
+				return err
+			}
+			insertIdx := composerPassIndex(ir.directComposer, ir.directLensPass)
+			if insertIdx < 0 {
+				insertIdx = ir.directComposer.Len()
+			}
+			if err := ir.directComposer.InsertPass(insertIdx, taaPass); err != nil {
+				_ = taaPass.Close()
+				return err
+			}
+			ir.directTAAPass = taaPass
+		}
+		ir.directTAAPass.SetEnabled(true)
+	} else if ir.directTAAPass != nil {
+		ir.directTAAPass.SetEnabled(false)
+	}
+
 	ir.directComposer.BeginFrame()
+	if hasTAA && ir.directTAAPass != nil {
+		if err := ir.directTAAPass.ApplyCamera(cam); err != nil {
+			return err
+		}
+	}
 	return ir.directComposer.Execute(dev, enc, render3d.PostFrameInputs{
 		SceneColor: color,
 		Depth:      depthTex,
 		DstColor:   nil,
+		Camera:     render3d.PostCameraUniformsFromCamera(cam),
 		FrameIndex: uint32(ir.lensFrame),
 	})
 }
@@ -912,7 +961,7 @@ func composerPassIndex(c *render3d.PostComposer, target render3d.PostPass) int {
 // PostComposer pass list (SSR -> DoF -> Bloom -> AutoExposure -> ToneMap -> Lens -> swapchain)
 // using persistent GPU passes and targets with zero per-frame pass recreation. When linear is
 // true, it runs only the pre-tonemap linear HDR stages and returns the linear texture for readback.
-func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF, linear bool) (*gpu.Texture, error) {
+func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, cam *scene3d.Camera, dof render3d.DepthOfFieldConfig, hasDOF, linear bool) (*gpu.Texture, error) {
 	r, post, dev := ir.r, ir.post, ir.sr.Device()
 	if err := r.RecordDepthPrepass(enc); err != nil {
 		return nil, err
@@ -1034,6 +1083,40 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 		ir.hdrSMAAPass.SetEnabled(false)
 	}
 
+	if ir.taa {
+		if ir.hdrTAAPass == nil {
+			taaPass, err := render3d.NewTAAPass(nil, dev, render3d.TAAPassOptions{
+				Label:        "scenemodel.render_image.taa",
+				Width:        w,
+				Height:       h,
+				ColorFormat:  post.ColorFormat(),
+				TargetFormat: post.ColorFormat(),
+				Config:       render3d.DefaultTAAConfig(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			insertIdx := composerPassIndex(post.Composer(), post.autoExpPass)
+			if insertIdx < 0 {
+				insertIdx = composerPassIndex(post.Composer(), post.tonemapPass)
+			}
+			if insertIdx < 0 {
+				insertIdx = composerPassIndex(post.Composer(), post.lens)
+			}
+			if insertIdx < 0 {
+				insertIdx = post.Composer().Len()
+			}
+			if err := post.Composer().InsertPass(insertIdx, taaPass); err != nil {
+				_ = taaPass.Close()
+				return nil, err
+			}
+			ir.hdrTAAPass = taaPass
+		}
+		ir.hdrTAAPass.SetEnabled(true)
+	} else if ir.hdrTAAPass != nil {
+		ir.hdrTAAPass.SetEnabled(false)
+	}
+
 	if linear {
 		hasPreToneMap := hasDOF || (post.bloomPass != nil && post.bloomPass.Enabled())
 		if !hasPreToneMap {
@@ -1052,7 +1135,7 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 			ir.hdrLinearOutRT = rt
 		}
 		// Run only pre-tonemap stages into the persistent linear HDR readback target.
-		var prevAutoExp, prevToneMap, prevFXAA, prevSMAA, prevLens bool
+		var prevAutoExp, prevToneMap, prevTAA, prevFXAA, prevSMAA, prevLens bool
 		if post.autoExpPass != nil {
 			prevAutoExp = post.autoExpPass.Enabled()
 			post.autoExpPass.SetEnabled(false)
@@ -1060,6 +1143,10 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 		if post.tonemapPass != nil {
 			prevToneMap = post.tonemapPass.Enabled()
 			post.tonemapPass.SetEnabled(false)
+		}
+		if ir.hdrTAAPass != nil {
+			prevTAA = ir.hdrTAAPass.Enabled()
+			ir.hdrTAAPass.SetEnabled(false)
 		}
 		if ir.hdrFXAAPass != nil {
 			prevFXAA = ir.hdrFXAAPass.Enabled()
@@ -1080,6 +1167,9 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 			if post.tonemapPass != nil {
 				post.tonemapPass.SetEnabled(prevToneMap)
 			}
+			if ir.hdrTAAPass != nil {
+				ir.hdrTAAPass.SetEnabled(prevTAA)
+			}
 			if ir.hdrFXAAPass != nil {
 				ir.hdrFXAAPass.SetEnabled(prevFXAA)
 			}
@@ -1095,6 +1185,7 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 			SceneColor:   color,
 			Depth:        depthTex,
 			DstColor:     ir.hdrLinearOutRT.Color,
+			Camera:       render3d.PostCameraUniformsFromCamera(cam),
 			LinearOutput: true,
 		}); err != nil {
 			return nil, err
@@ -1119,10 +1210,16 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 		}
 	}
 	post.BeginFrame()
+	if ir.taa && ir.hdrTAAPass != nil {
+		if err := ir.hdrTAAPass.ApplyCamera(cam); err != nil {
+			return nil, err
+		}
+	}
 	if err := post.ExecuteInputs(enc, render3d.PostFrameInputs{
 		SceneColor: color,
 		Depth:      depthTex,
 		DstColor:   nil,
+		Camera:     render3d.PostCameraUniformsFromCamera(cam),
 		DeltaTime:  0,
 		FrameIndex: uint32(ir.lensFrame),
 	}); err != nil {

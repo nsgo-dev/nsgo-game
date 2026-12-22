@@ -26,9 +26,11 @@ const (
 	AAMSAA4x
 	// AASMAA applies a 3-pass Subpixel Morphological Anti-Aliasing (SMAA 1x) post-processing pass over a single-sampled color texture, preserving fine texture detail better than FXAA while working on single-sampled / deferred pipelines (#4284).
 	AASMAA
+	// AATAA applies Temporal Anti-Aliasing ([TAAPass]) with Halton sub-pixel jitter, screen-space velocity reprojection, and YCoCg variance clipping over single-sampled color and depth targets (#4280).
+	AATAA
 )
 
-// String returns a stable lowercase identifier for m ("none", "fxaa", "msaa2x", "msaa4x", "smaa", or "unknown").
+// String returns a stable lowercase identifier for m ("none", "fxaa", "msaa2x", "msaa4x", "smaa", "taa", or "unknown").
 func (m AAMode) String() string {
 	switch m {
 	case AANone:
@@ -41,12 +43,14 @@ func (m AAMode) String() string {
 		return "msaa4x"
 	case AASMAA:
 		return "smaa"
+	case AATAA:
+		return "taa"
 	default:
 		return "unknown"
 	}
 }
 
-// ParseAAMode parses a canonical anti-aliasing mode name ("none", "fxaa", "msaa2x", "msaa4x", or "smaa", case-insensitive, with empty string returning AANone). Unknown strings return (AANone, false).
+// ParseAAMode parses a canonical anti-aliasing mode name ("none", "fxaa", "msaa2x", "msaa4x", "smaa", or "taa", case-insensitive, with empty string returning AANone). Unknown strings return (AANone, false).
 func ParseAAMode(s string) (AAMode, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "none":
@@ -59,6 +63,8 @@ func ParseAAMode(s string) (AAMode, bool) {
 		return AAMSAA4x, true
 	case "smaa":
 		return AASMAA, true
+	case "taa":
+		return AATAA, true
 	default:
 		return AANone, false
 	}
@@ -67,14 +73,14 @@ func ParseAAMode(s string) (AAMode, bool) {
 // Validate reports an error if m is not a recognized [AAMode].
 func (m AAMode) Validate() error {
 	switch m {
-	case AANone, AAFXAA, AAMSAA2x, AAMSAA4x, AASMAA:
+	case AANone, AAFXAA, AAMSAA2x, AAMSAA4x, AASMAA, AATAA:
 		return nil
 	default:
 		return fmt.Errorf("%w: unknown AAMode %d", ErrInvalidPostProcess, m)
 	}
 }
 
-// SampleCount returns the requested hardware sample count for m (1 for AANone, AAFXAA, and AASMAA; 2 for AAMSAA2x; 4 for AAMSAA4x). Pass it through [ClampSampleCount] before creating a GPU render target or pipeline.
+// SampleCount returns the requested hardware sample count for m (1 for AANone, AAFXAA, AASMAA, and AATAA; 2 for AAMSAA2x; 4 for AAMSAA4x). Pass it through [ClampSampleCount] before creating a GPU render target or pipeline.
 func (m AAMode) SampleCount() int {
 	switch m {
 	case AAMSAA2x:
@@ -99,6 +105,11 @@ func (m AAMode) UsesFXAA() bool {
 // UsesSMAA reports whether m requests the SMAA post-processing pass.
 func (m AAMode) UsesSMAA() bool {
 	return m == AASMAA
+}
+
+// UsesTAA reports whether m requests Temporal Anti-Aliasing ([TAAPass]).
+func (m AAMode) UsesTAA() bool {
+	return m == AATAA
 }
 
 // ClampSampleCount returns a sample count accepted by dev for requested: 1 when requested <= 1 or dev is nil or lacks Features.MSAA4x, and 4 when requested >= 2 and dev supports Features.MSAA4x. This matches WebGPU and NSGo's portable 1x/4x sample-count set so the returned value is always valid for [gpu.TextureDesc.SampleCount], [gpu.RenderTargetDesc.SampleCount], and [gpu.PipelineDesc.SampleCount].

@@ -1526,7 +1526,8 @@ func TestAAModeSMAAAndParse(t *testing.T) {
 		{"SMAA", render3d.AASMAA, true},
 		{"msaa2x", render3d.AAMSAA2x, true},
 		{"msaa4x", render3d.AAMSAA4x, true},
-		{"taa", render3d.AANone, false},
+		{"taa", render3d.AATAA, true},
+		{"unknown_aa", render3d.AANone, false},
 	} {
 		got, ok := render3d.ParseAAMode(tc.in)
 		if got != tc.want || ok != tc.ok {
