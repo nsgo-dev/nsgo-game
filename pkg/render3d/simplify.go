@@ -343,7 +343,7 @@ type wedgeKey struct {
 	tx, ty, tz, tw     uint32
 	joints             [4]uint16
 	wx, wy, wz, ww     uint32
-	// custom is the ID simplifyCustomKeys gives the vertex's custom attribute values.
+	// custom is the ID newSimplifyCustom gives the vertex's custom attribute values (simplifyCustom.keys).
 	custom uint32
 }
 
