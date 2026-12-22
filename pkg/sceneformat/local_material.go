@@ -409,6 +409,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		maps.Equal(a.Params.Vec4, b.Params.Vec4) &&
 		maps.Equal(a.Params.Colors, b.Params.Colors) &&
 		maps.Equal(a.Params.Textures, b.Params.Textures) &&
+		maps.Equal(a.Params.TexturePrecision, b.Params.TexturePrecision) &&
 		textureMapsEqual(a.NormalMap, b.NormalMap) &&
 		a.ORMMap == b.ORMMap &&
 		a.MetallicMap == b.MetallicMap &&
