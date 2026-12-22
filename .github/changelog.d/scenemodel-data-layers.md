@@ -1,6 +1,6 @@
 ### Added
 
-- `scenemodel`: `Built.SetDataLayer` and `Built.DataLayerState` switch a 3D scene's data layers at run time, loading and unloading objects with their children and colliders, and `BuildOptions.EditorOnlyLayers` builds editor-only layers (#4171).
+- `scenemodel`: `Built.SetDataLayer` and `Built.DataLayerState` switch a 3D scene's data layers at run time, loading and unloading objects with their children and colliders, and `BuildOptions.IgnoreDataLayers` builds every object whatever its layers, as the editor's 3D viewport does (#4171).
 
 ### Fixed
 

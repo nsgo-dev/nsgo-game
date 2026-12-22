@@ -17,9 +17,8 @@ type dataLayers struct {
 	decls map[string]sceneformat.DataLayerDoc
 	// states holds each declared layer's configured state.
 	states map[string]sceneformat.DataLayerState
-	// editorOnly holds the layers that are editor-only themselves or through a parent layer; their objects are never built unless withEditorOnly is set.
-	editorOnly     map[string]bool
-	withEditorOnly bool
+	// editorOnly holds the layers that are editor-only themselves or through a parent layer; their objects are never built.
+	editorOnly map[string]bool
 	// ordinal is each object's position in a depth-first walk of doc's layers, the order Built's lists keep their entries in.
 	ordinal map[string]int
 	// blueprints are the objects that list data layers, in depth-first document order: each one is built when its layers allow and removed when they leave it unloaded.
@@ -47,7 +46,7 @@ type dataLayerBlueprint struct {
 	path []string
 }
 
-// dataLayerSegment is the part of a Built that SetDataLayer built for one blueprint: view holds its drawables, emitters, furs, billboards and occluders, which a Renderer created before the load registers through Renderer.Add.
+// dataLayerSegment is the part of a Built that SetDataLayer built for one blueprint: view holds its drawables, emitters, furs, lines, billboards and occluders, which a Renderer created before the load registers through Renderer.Add.
 type dataLayerSegment struct {
 	root *scene3d.Node
 	view *Built
@@ -56,14 +55,13 @@ type dataLayerSegment struct {
 
 func newDataLayers(doc *sceneformat.SceneDoc, opts BuildOptions) *dataLayers {
 	dl := &dataLayers{
-		doc:            doc,
-		decls:          make(map[string]sceneformat.DataLayerDoc, len(doc.DataLayers)),
-		states:         make(map[string]sceneformat.DataLayerState, len(doc.DataLayers)),
-		editorOnly:     make(map[string]bool),
-		withEditorOnly: opts.EditorOnlyLayers,
-		ordinal:        make(map[string]int),
-		inactive:       make(map[string]bool),
-		opts:           opts,
+		doc:        doc,
+		decls:      make(map[string]sceneformat.DataLayerDoc, len(doc.DataLayers)),
+		states:     make(map[string]sceneformat.DataLayerState, len(doc.DataLayers)),
+		editorOnly: make(map[string]bool),
+		ordinal:    make(map[string]int),
+		inactive:   make(map[string]bool),
+		opts:       opts,
 	}
 	for _, d := range doc.DataLayers {
 		dl.decls[d.Name] = d
@@ -144,11 +142,8 @@ func (dl *dataLayers) objectState(layers []string) sceneformat.DataLayerState {
 	return eff
 }
 
-// skipped reports whether o is never built: it lists an editor-only layer and the Built leaves those out.
+// skipped reports whether o is never built because it lists an editor-only layer.
 func (dl *dataLayers) skipped(o *sceneformat.ObjectDoc) bool {
-	if dl.withEditorOnly {
-		return false
-	}
 	return slices.ContainsFunc(o.DataLayers, func(name string) bool { return dl.editorOnly[name] })
 }
 
@@ -305,6 +300,8 @@ func (b *Built) SetDataLayer(name string, state sceneformat.DataLayerState) erro
 	if dataLayerRank(state) > dataLayerRank(prev) {
 		if err := b.loadDataLayerObjects(); err != nil {
 			dl.states[name] = prev
+			// The load disabled and enabled nodes by the new state before it failed.
+			dl.syncActive(b)
 			return err
 		}
 	} else {
@@ -369,6 +366,8 @@ func (b *Built) loadDataLayerObjects() error {
 	}
 	bld.finalizeCSGColliders()
 	if len(bld.pendingCloths) > 0 {
+		// A cloth collides only with the objects the data layers leave active, the ones just loaded included.
+		dl.syncActive(b)
 		// finalizeCloths makes the maps anew for the cloths it finalizes, so the earlier cloths are put back beside them.
 		err := bld.finalizeCloths(dl.activeDoc(b))
 		newMap, newList := b.Cloths, b.ClothList
@@ -540,6 +539,7 @@ func (b *Built) newSegment(root *scene3d.Node, mark listMark) *dataLayerSegment 
 		Drawables:  entriesUnder(b.Drawables, mark.lists[drawablesList], drawableNode, in),
 		Emitters3D: entriesUnder(b.Emitters3D, mark.lists[emittersList], emitterNode, in),
 		Furs:       entriesUnder(b.Furs, mark.lists[fursList], furNode, in),
+		Lines:      entriesUnder(b.Lines, mark.lists[linesList], lineNode, in),
 		Labels3D:   entriesUnder(b.Labels3D, mark.lists[labelsList], labelNode, in),
 		Sprites3D:  entriesUnder(b.Sprites3D, mark.lists[spritesList], spriteNode, in),
 		Occluders:  entriesUnder(b.Occluders, mark.lists[occludersList], occluderNode, in),
@@ -631,6 +631,8 @@ const (
 	labelsList
 	spritesList
 	fursList
+	linesList
+	socketsList
 	csgCollidersList
 	listCount
 )
@@ -707,6 +709,13 @@ func spriteNode(s *Sprite3D) *scene3d.Node {
 	return s.Node
 }
 
+func lineNode(l *LineDrawable) *scene3d.Node {
+	if l == nil {
+		return nil
+	}
+	return l.Node
+}
+
 func occluderNode(o Occluder) *scene3d.Node { return o.Node }
 
 func (b *Built) lists() [listCount]builtList {
@@ -777,6 +786,8 @@ func (b *Built) lists() [listCount]builtList {
 		nodeList[*Label3D]{labelsList, &b.Labels3D, labelNode},
 		nodeList[*Sprite3D]{spritesList, &b.Sprites3D, spriteNode},
 		nodeList[*Fur]{fursList, &b.Furs, furNode},
+		nodeList[*LineDrawable]{linesList, &b.Lines, lineNode},
+		nodeList[Socket]{socketsList, &b.Sockets, func(s Socket) *scene3d.Node { return s.ModelNode }},
 		nodeList[csgColliderSource]{csgCollidersList, &b.csgColliders, func(c csgColliderSource) *scene3d.Node { return c.node }},
 	}
 }

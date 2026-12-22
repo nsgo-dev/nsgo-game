@@ -30,8 +30,8 @@ type BuildOptions struct {
 	MaterialVariants bool
 	// PhysicsLayers optionally resolves named collision layers and masks on cloth3d and collider3d components when building cloth simulations.
 	PhysicsLayers *sceneformat.PhysicsLayerTable
-	// EditorOnlyLayers builds the objects of editor-only data layers (sceneformat.DataLayerDoc.EditorOnly) by their layers' states, as an editor's viewport shows them. Off by default, so a game leaves them out as sceneformat.PartitionScene does.
-	EditorOnlyLayers bool
+	// IgnoreDataLayers builds every object as if the scene declared no data layers (SceneDoc.DataLayers), whatever their states and editor-only flags, as an editor's viewport shows a scene for editing. The Built then has no data layers for Built.SetDataLayer to switch. Off by default, so a game builds the objects the layers allow and leaves editor-only ones out, as sceneformat.Build and sceneformat.PartitionScene do.
+	IgnoreDataLayers bool
 }
 
 // LightmapTexture is a decoded baked lightmap image (an 8-bit PNG image for RGBM/RGBD/sRGB/linear

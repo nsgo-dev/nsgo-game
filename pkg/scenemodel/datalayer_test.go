@@ -148,11 +148,70 @@ func TestBuildDataLayersInitialStates(t *testing.T) {
 	}
 }
 
-// TestBuildDataLayersEditorOnlyOption checks that BuildOptions.EditorOnlyLayers builds the objects of editor-only layers.
-func TestBuildDataLayersEditorOnlyOption(t *testing.T) {
-	_, _, built := buildDataLayerTown(t, scenemodel.BuildOptions{EditorOnlyLayers: true})
-	if n := built.Objects["guide"]; n == nil || !n.EffectiveEnabled() {
-		t.Fatal("guide of the editor-only layer is not built with EditorOnlyLayers")
+// TestBuildIgnoreDataLayers checks that BuildOptions.IgnoreDataLayers, which the editor's viewport sets, builds and enables every object whatever its data layers, and leaves the Built no layer to switch.
+func TestBuildIgnoreDataLayers(t *testing.T) {
+	_, _, built := buildDataLayerTown(t, scenemodel.BuildOptions{IgnoreDataLayers: true})
+	for _, id := range []string{"hall", "hall_lamp", "rubble", "rubble_a", "rubble_b", "debris", "debris_fire", "street_lamp", "npc", "guide"} {
+		if n := built.Objects[id]; n == nil || !n.EffectiveEnabled() {
+			t.Errorf("object %q = %v with IgnoreDataLayers, want a built, enabled node", id, n)
+		}
+	}
+	if built.CSGColliders["rubble"] == nil {
+		t.Error("rubble has no CSG collider with IgnoreDataLayers")
+	}
+	if err := built.SetDataLayer("destroyed", sceneformat.DataLayerUnloaded); err == nil {
+		t.Error("SetDataLayer switched a layer of a Built made with IgnoreDataLayers")
+	}
+}
+
+// TestSetDataLayerLinesAndSockets checks that loading a layer adds its models' glTF line primitives and sockets to Built.Lines and Built.Sockets, and unloading it takes them out again.
+func TestSetDataLayerLinesAndSockets(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+dataLayers:
+  - name: props
+    state: unloaded
+layers:
+  - name: level
+    objects:
+      - id: floor
+        mesh: box
+      - id: hero
+        dataLayers: [props]
+        model: models/rig.gltf
+      - id: wires
+        dataLayers: [props]
+        model: models/lines.glb
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{
+		"models/rig.gltf":  &fstest.MapFile{Data: socketRigModelGLTF(t)},
+		"models/lines.glb": &fstest.MapFile{Data: buildGLBWithLines(t)},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(built.Lines) != 0 || len(built.Sockets) != 0 {
+		t.Fatalf("Build made %d lines and %d sockets for the unloaded props layer, want none", len(built.Lines), len(built.Sockets))
+	}
+	if err := built.SetDataLayer("props", sceneformat.DataLayerActive); err != nil {
+		t.Fatal(err)
+	}
+	if len(built.Lines) != 3 || len(built.Sockets) != 4 {
+		t.Fatalf("after loading props: %d lines and %d sockets, want 3 and 4", len(built.Lines), len(built.Sockets))
+	}
+	if _, ok := built.Socket("hero/HandR"); !ok {
+		t.Error("Socket(hero/HandR) is missing after loading props")
+	}
+	if err := built.SetDataLayer("props", sceneformat.DataLayerUnloaded); err != nil {
+		t.Fatal(err)
+	}
+	if len(built.Lines) != 0 || len(built.Sockets) != 0 {
+		t.Errorf("after unloading props: %d lines and %d sockets remain, want none", len(built.Lines), len(built.Sockets))
+	}
+	if _, ok := built.Socket("hero/HandR"); ok {
+		t.Error("Socket(hero/HandR) still resolves after unloading props")
 	}
 }
 
