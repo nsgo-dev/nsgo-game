@@ -27,7 +27,7 @@ const PositionEvent = "position"
 // DefaultFlushBytes is the buffered size at which an EventLog writes its lines out when EventLogOptions.FlushBytes is zero or negative.
 const DefaultFlushBytes = 64 << 10
 
-// maxEventLineBytes bounds one line ReadEvents accepts, so a corrupt file cannot make it buffer without limit.
+// maxEventLineBytes bounds one line, newline included, that Record writes and ReadEvents accepts, so a corrupt file cannot make the reader buffer without limit.
 const maxEventLineBytes = 1 << 20
 
 // maxSessionLen bounds a session ID, which also names the file CreateEventLog writes.
@@ -230,7 +230,7 @@ func (l *EventLog) Step(dt time.Duration) {
 	_ = l.Record(PositionEvent, pos, nil)
 }
 
-// Record appends one event at the current game time. It returns an error, and records nothing, for an empty type, a position that is not finite or fields encoding/json cannot encode, and returns the write error when the buffer fills and writing it out fails. A nil log returns nil. The fields are encoded before Record returns, so the caller may reuse the map.
+// Record appends one event at the current game time. It returns an error, and records nothing, for an empty type, a position that is not finite, fields encoding/json cannot encode and a line longer than the 1 MiB ReadEvents accepts, and returns the write error when the buffer fills and writing it out fails. A nil log returns nil. The fields are encoded before Record returns, so the caller may reuse the map.
 func (l *EventLog) Record(typ string, pos math3d.Vec3, fields map[string]any) error {
 	if l == nil {
 		return nil
@@ -252,9 +252,16 @@ func (l *EventLog) Record(typ string, pos math3d.Vec3, fields map[string]any) er
 		return err
 	}
 	line := eventLine{V: EventLogVersion, T: l.now.Seconds(), Session: l.session, Type: typ, X: pos.X, Y: pos.Y, Z: pos.Z, Fields: fields}
+	start := l.buf.Len()
 	if err := l.enc.Encode(&line); err != nil {
 		l.mu.Unlock()
 		return fmt.Errorf("sessionstats: encode event %q: %w", typ, err)
+	}
+	// A line ReadEvents would refuse is dropped, so every log the writer produces reads back.
+	if n := l.buf.Len() - start; n > maxEventLineBytes {
+		l.buf.Truncate(start)
+		l.mu.Unlock()
+		return fmt.Errorf("sessionstats: event %q encodes to %d bytes, more than %d", typ, n, maxEventLineBytes)
 	}
 	var err error
 	if l.buf.Len() >= l.flushBytes {
@@ -378,7 +385,8 @@ func decodeEvent(line []byte) (Event, error) {
 		return Event{}, fmt.Errorf(`"v" is %d, want %d`, *raw.V, EventLogVersion)
 	case raw.T == nil:
 		return Event{}, errors.New(`missing "t"`)
-	case *raw.T < 0 || *raw.T > math.MaxInt64/float64(time.Second):
+	// float64(math.MaxInt64) is 2^63, the first value a Duration cannot hold.
+	case *raw.T < 0 || math.Round(*raw.T*float64(time.Second)) >= float64(math.MaxInt64):
 		return Event{}, fmt.Errorf(`"t" %v is out of range`, *raw.T)
 	case !validSession(raw.Session):
 		return Event{}, fmt.Errorf(`"session" %q must be 1 to %d ASCII letters, digits, '-' or '_'`, raw.Session, maxSessionLen)
