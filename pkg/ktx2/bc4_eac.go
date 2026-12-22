@@ -60,7 +60,7 @@ func encodeChannelBlocks(img *image.NRGBA, channels int, encodeBlock func(dst []
 	return out
 }
 
-// decodeChannelBlocks decodes blocks encodeChannelBlocks wrote into an opaque image whose missing green and blue channels are 0, as a GPU samples a one- or two-channel texture.
+// decodeChannelBlocks decodes blocks encodeChannelBlocks wrote into an opaque image whose colour channels past the encoded ones are 0 (green and blue after red alone, blue after red and green), as a GPU samples a one- or two-channel texture.
 func decodeChannelBlocks(raw []byte, width, height, channels int, decodeBlock func(src []byte, dst *image.NRGBA, x0, y0, w, h, ch int)) *image.NRGBA {
 	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
 	for i := 3; i < len(dst.Pix); i += 4 {
@@ -83,7 +83,7 @@ func decodeChannelBlocks(raw []byte, width, height, channels int, decodeBlock fu
 	return dst
 }
 
-// eacR11Value is the unsigned 11-bit value an EAC R11 block's base, multiplier and modifier decode to (Khronos Data Format Specification §21.3).
+// eacR11Value is the unsigned 11-bit value an EAC R11 block's base, multiplier and modifier decode to (Khronos Data Format Specification, "Format Unsigned R11 EAC"); multiplier 0 means a multiplier of 1/8.
 func eacR11Value(base, mul, mod int) int {
 	v := base*8 + 4
 	if mul == 0 {
