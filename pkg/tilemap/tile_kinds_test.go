@@ -278,7 +278,9 @@ func TestLoadLDtkTileMetadataErrors(t *testing.T) {
 	}{
 		{"negative tag tile", `[{"enumValueId": "Wall", "tileIds": [1, -1]}]`, `[]`, "defs.tilesets[1].enumTags[0].tileIds[1]"},
 		{"empty enum value", `[{"enumValueId": "", "tileIds": [1]}]`, `[]`, "defs.tilesets[1].enumTags[0].enumValueId"},
+		{"oversized tag tile", `[{"enumValueId": "Wall", "tileIds": [1073741824]}]`, `[]`, "defs.tilesets[1].enumTags[0].tileIds[0]"},
 		{"negative data tile", `[]`, `[{"tileId": -2, "data": "x"}]`, "defs.tilesets[1].customData[0].tileId"},
+		{"oversized data tile", `[]`, `[{"tileId": 1073741824, "data": "x"}]`, "defs.tilesets[1].customData[0].tileId"},
 		{"duplicate data tile", `[]`, `[{"tileId": 2, "data": "x"}, {"tileId": 2, "data": "y"}]`, "defs.tilesets[1].customData[1].tileId"},
 	}
 	for _, tc := range cases {
