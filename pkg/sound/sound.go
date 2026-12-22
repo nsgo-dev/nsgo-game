@@ -577,6 +577,7 @@ type playback struct {
 	elevationDeg float32
 	spatial      *Playback3D
 	spatial2D    *Playback2D
+	handle       *Playback
 	seq          uint64
 	concurrency  string
 	owner        any
@@ -662,16 +663,126 @@ func (s *Effect) Play(v audio.Voice) bool {
 
 // PlayWith behaves like Play while applying per-call concurrency, owner, and priority overrides from opts.
 func (s *Effect) PlayWith(v audio.Voice, opts PlayOptions) bool {
+	_, ok := s.play(v, opts)
+	return ok
+}
+
+// play runs Play's pipeline and caption for a non-positional voice, returning the tracked playback (nil where none started) and whether it asked for one.
+func (s *Effect) play(v audio.Voice, opts PlayOptions) (*playback, bool) {
 	if !s.playable() {
-		return false
+		return nil, false
 	}
-	_, ok := s.playInternal(v, 0, nil, nil, opts)
+	entry, ok := s.playInternal(v, 0, nil, nil, opts)
 	if ok {
 		loudness := voiceVolume(v.Volume) * s.m.gain(s.Group)
 		s.emitCaptionEvent(opts, 0, 0, 0, loudness, false, false, false)
 	}
-	return ok
+	return entry, ok
 }
+
+// Playback is one non-positional playback of an effect started by Effect.PlayHandle, stopped and changed on its own while the effect's other playbacks play on, such as one looping voice per burning fuse. Its own volume is multiplied by its group's and the master volume, pause, suspend, the background and ducking, as a Play voice's is, and it counts towards Limit, concurrency groups and the voice budget, which may stop it to make room.
+//
+// All methods on a nil or ended Playback are safe no-ops.
+type Playback struct {
+	effect   *Effect
+	playback voicePlayback
+	// entry is the tracked voice while it plays, and fading the same voice once a concurrency group steals it with a fade.
+	entry  *playback
+	fading *fadingPlayback
+	volume float32
+	rate   float32
+}
+
+// PlayHandle starts a playback of the sound as Play does and returns a handle that stops it, or changes its volume and rate, without touching the effect's other playbacks. Where Play would report false it starts nothing and returns an ended Playback, as it does where the playback ends at once because the backend could not start or address it.
+func (s *Effect) PlayHandle(v audio.Voice) *Playback {
+	return s.PlayHandleWith(v, PlayOptions{})
+}
+
+// PlayHandleWith behaves like PlayHandle while applying per-call concurrency, owner, and priority overrides from opts.
+func (s *Effect) PlayHandleWith(v audio.Voice, opts PlayOptions) *Playback {
+	h := &Playback{volume: voiceVolume(v.Volume), rate: voiceRate(v.Rate)}
+	if v.Muted {
+		h.volume = 0
+	}
+	entry, _ := s.play(v, opts)
+	if entry == nil {
+		return h
+	}
+	h.effect, h.playback, h.entry = s, entry.playback, entry
+	entry.handle = h
+	return h
+}
+
+// Volume returns the playback's own volume from 0 to 1, before its group's, the master volume and ducking apply.
+func (p *Playback) Volume() float32 {
+	if p == nil {
+		return 0
+	}
+	return p.volume
+}
+
+// SetVolume changes the playback's own volume, from 0 (silent, still playing) to 1, clamped, with NaN as 1. It plays at that volume times its group's and the master volume and any ducking, and goes on following them as they change.
+func (p *Playback) SetVolume(v float32) {
+	if p == nil {
+		return
+	}
+	if v != v {
+		v = 1
+	}
+	p.volume = min(max(v, 0), 1)
+	if p.Ended() {
+		return
+	}
+	g := p.effect.m.gain(p.effect.Group)
+	switch {
+	case p.fading != nil:
+		p.fading.volume = p.volume
+		p.playback.SetVolume(p.fading.effectiveVolume(g))
+	case p.entry != nil:
+		p.entry.volume = p.volume
+		p.playback.SetVolume(p.entry.effectiveVolume(g))
+	}
+}
+
+// Rate returns the playback's rate, from 0.5 to 2.
+func (p *Playback) Rate() float32 {
+	if p == nil {
+		return 0
+	}
+	return p.rate
+}
+
+// SetRate changes the playback's rate, clamped to 0.5 to 2, with 0 or NaN as 1, as audio.Voice.Rate is.
+func (p *Playback) SetRate(rate float32) {
+	if p == nil {
+		return
+	}
+	p.rate = voiceRate(rate)
+	if p.Ended() {
+		return
+	}
+	p.playback.SetRate(p.rate)
+}
+
+// Stop stops the playback, leaving the effect's other playbacks playing. Calling it on an ended Playback does nothing.
+func (p *Playback) Stop() {
+	if p.Ended() {
+		return
+	}
+	p.playback.Stop()
+	p.effect.m.onPlaybackEnded()
+}
+
+// Ended reports whether the playback finished, was stopped (by Stop, Effect.Stop, or to make room for another), or never started.
+func (p *Playback) Ended() bool {
+	if p == nil || p.playback == nil || p.effect == nil || p.effect.m == nil {
+		return true
+	}
+	return ended(p.effect.m.cx, p.playback)
+}
+
+// Playing reports whether the playback is still playing.
+func (p *Playback) Playing() bool { return !p.Ended() }
 
 // oneShotSpatial3D carries initial 3D spatialization direction and listener mode for PlayAt3D
 // voices so startVoiceSpatial publishes HRTF state atomically before enqueuing rtCmdStartVoice.
