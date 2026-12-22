@@ -28,8 +28,33 @@ func localizedTerrainBrushMode(ed *Editor, mode TerrainBrushMode) string {
 		return ed.T("terrain.brush.paintLayer")
 	case TerrainBrushPaintFoliage:
 		return ed.T("terrain.brush.paintFoliage")
+	case TerrainBrushRamp:
+		return ed.T("terrain.brush.ramp")
+	case TerrainBrushTerrace:
+		return ed.T("terrain.brush.terrace")
+	case TerrainBrushNoise:
+		return ed.T("terrain.brush.noise")
+	case TerrainBrushErosion:
+		return ed.T("terrain.brush.erosion")
+	case TerrainBrushStamp:
+		return ed.T("terrain.brush.stamp")
+	case TerrainBrushHole:
+		return ed.T("terrain.brush.hole")
 	default:
 		return mode.String()
+	}
+}
+
+func localizedTerrainStampPreset(ed *Editor, p TerrainStampPreset) string {
+	switch p {
+	case TerrainStampCrater:
+		return ed.T("terrain.stamp.crater")
+	case TerrainStampRidge:
+		return ed.T("terrain.stamp.ridge")
+	case TerrainStampCone:
+		return ed.T("terrain.stamp.cone")
+	default:
+		return ed.T("terrain.stamp.plateau")
 	}
 }
 
@@ -207,8 +232,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 		},
 	}
 
-	brushes := ui.HStack{
-		Gap: 4,
+	brushes := core.View{
+		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignCenter, Gap: 4},
 		Children: []core.Node{
 			modeBtn("terrain-brush-off", TerrainBrushNone),
 			modeBtn("terrain-brush-raise", TerrainBrushRaise),
@@ -216,10 +241,221 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 			modeBtn("terrain-brush-smooth", TerrainBrushSmooth),
 			modeBtn("terrain-brush-flatten", TerrainBrushFlatten),
 			modeBtn("terrain-brush-set-height", TerrainBrushSetHeight),
+			modeBtn("terrain-brush-ramp", TerrainBrushRamp),
+			modeBtn("terrain-brush-terrace", TerrainBrushTerrace),
+			modeBtn("terrain-brush-noise", TerrainBrushNoise),
+			modeBtn("terrain-brush-erosion", TerrainBrushErosion),
+			modeBtn("terrain-brush-stamp", TerrainBrushStamp),
+			modeBtn("terrain-brush-hole", TerrainBrushHole),
 			modeBtn("terrain-brush-paint-layer", TerrainBrushPaintLayer),
 			modeBtn("terrain-brush-paint-foliage", TerrainBrushPaintFoliage),
 		},
 	}
+
+	intField := func(testID, label string, get func() int, set func(int)) core.Node {
+		return core.View{
+			Style: core.Style{Width: core.Pt(78), Gap: 2},
+			Children: []core.Node{
+				core.Text{
+					Content: label,
+					Style:   core.Style{FontSize: 10, Color: colors.Muted()},
+				},
+				ui.Input{
+					TestID:   testID,
+					Label:    label,
+					Disabled: disabled,
+					Value: func() string {
+						_ = rev.Get()
+						return strconv.Itoa(get())
+					},
+					OnChange: func(text string) {
+						if v, err := strconv.Atoi(strings.TrimSpace(text)); err == nil {
+							set(v)
+						}
+					},
+				},
+			},
+		}
+	}
+
+	stampPresetBtn := func(testID string, preset TerrainStampPreset) core.Node {
+		return ui.ToggleButton{
+			TestID:   testID,
+			Text:     localizedTerrainStampPreset(ed, preset),
+			Disabled: disabled,
+			On: func() bool {
+				_ = rev.Get()
+				b := ed.TerrainBrush()
+				return len(b.StampGrid) == 0 && (b.StampPreset == preset || (b.StampPreset == TerrainStampCustom && preset == TerrainStampPlateau))
+			},
+			OnChange: func(on bool) {
+				if on {
+					b := ed.TerrainBrush()
+					b.StampPreset = preset
+					b.StampGrid = nil
+					b.StampWidth = 0
+					b.StampHeight = 0
+					ed.SetTerrainBrush(b)
+				}
+			},
+		}
+	}
+
+	modeSig := core.NewMemo(cx, func() TerrainBrushMode {
+		_ = rev.Get()
+		return ed.TerrainBrush().Mode
+	})
+
+	modeParamsRow := core.Dynamic(func(cx *core.Scope) core.Node {
+		switch modeSig.Get() {
+		case TerrainBrushRamp:
+			return ui.HStack{
+				Gap: 8,
+				Children: []core.Node{
+					floatField("terrain-brush-ramp-width", ed.T("terrain.rampWidth"),
+						func() float32 { return ed.TerrainBrush().effectiveRampWidth() },
+						func(v float32) {
+							if v > 0 {
+								b := ed.TerrainBrush()
+								b.RampWidth = v
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+				},
+			}
+		case TerrainBrushTerrace:
+			return ui.HStack{
+				Gap: 8,
+				Children: []core.Node{
+					intField("terrain-brush-terrace-steps", ed.T("terrain.terraceSteps"),
+						func() int { return ed.TerrainBrush().effectiveTerraceSteps() },
+						func(v int) {
+							if v >= 1 {
+								b := ed.TerrainBrush()
+								b.TerraceSteps = v
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+					floatField("terrain-brush-terrace-sharpness", ed.T("terrain.terraceSharpness"),
+						func() float32 { return ed.TerrainBrush().effectiveTerraceSharpness() },
+						func(v float32) {
+							if v > 0 && v <= 1 {
+								b := ed.TerrainBrush()
+								b.TerraceSharpness = v
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+				},
+			}
+		case TerrainBrushNoise:
+			return ui.HStack{
+				Gap: 8,
+				Children: []core.Node{
+					floatField("terrain-brush-noise-scale", ed.T("terrain.noiseScale"),
+						func() float32 { return ed.TerrainBrush().effectiveNoiseScale() },
+						func(v float32) {
+							if v > 0 {
+								b := ed.TerrainBrush()
+								b.NoiseScale = v
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+					intField("terrain-brush-noise-octaves", ed.T("terrain.noiseOctaves"),
+						func() int { return ed.TerrainBrush().effectiveNoiseOctaves() },
+						func(v int) {
+							if v >= 1 {
+								b := ed.TerrainBrush()
+								b.NoiseOctaves = v
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+					intField("terrain-brush-noise-seed", ed.T("terrain.noiseSeed"),
+						func() int { return int(ed.TerrainBrush().NoiseSeed) },
+						func(v int) {
+							if v >= 0 {
+								b := ed.TerrainBrush()
+								b.NoiseSeed = uint64(v)
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+				},
+			}
+		case TerrainBrushErosion:
+			return ui.HStack{
+				Gap: 8,
+				Children: []core.Node{
+					intField("terrain-brush-erosion-iterations", ed.T("terrain.erosionIterations"),
+						func() int { return ed.TerrainBrush().effectiveErosionIterations() },
+						func(v int) {
+							if v >= 1 {
+								b := ed.TerrainBrush()
+								b.ErosionIterations = v
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+					floatField("terrain-brush-erosion-talus", ed.T("terrain.talusAngle"),
+						func() float32 { return ed.TerrainBrush().effectiveTalusAngle() },
+						func(v float32) {
+							if v >= 1 && v <= 89 {
+								b := ed.TerrainBrush()
+								b.TalusAngle = v
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+				},
+			}
+		case TerrainBrushStamp:
+			return ui.HStack{
+				Gap: 6,
+				Children: []core.Node{
+					stampPresetBtn("terrain-stamp-plateau", TerrainStampPlateau),
+					stampPresetBtn("terrain-stamp-crater", TerrainStampCrater),
+					stampPresetBtn("terrain-stamp-ridge", TerrainStampRidge),
+					stampPresetBtn("terrain-stamp-cone", TerrainStampCone),
+					floatField("terrain-brush-stamp-scale", ed.T("terrain.stampScale"),
+						func() float32 { return ed.TerrainBrush().effectiveStampScale() },
+						func(v float32) {
+							if v > 0 {
+								b := ed.TerrainBrush()
+								b.StampScale = v
+								ed.SetTerrainBrush(b)
+							}
+						},
+					),
+				},
+			}
+		case TerrainBrushHole:
+			return ui.HStack{
+				Gap: 6,
+				Children: []core.Node{
+					ui.ToggleButton{
+						TestID:   "terrain-brush-hole-erase",
+						Text:     ed.T("terrain.holeRestore"),
+						Disabled: disabled,
+						On: func() bool {
+							_ = rev.Get()
+							return ed.TerrainBrush().HoleErase
+						},
+						OnChange: func(on bool) {
+							b := ed.TerrainBrush()
+							b.HoleErase = on
+							ed.SetTerrainBrush(b)
+						},
+					},
+				},
+			}
+		default:
+			return nil
+		}
+	})
 
 	params := ui.HStack{
 		Gap: 8,
@@ -353,6 +589,7 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 			header,
 			brushes,
 			params,
+			modeParamsRow,
 			layersRow,
 		},
 	}

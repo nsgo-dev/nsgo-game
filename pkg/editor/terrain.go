@@ -49,6 +49,18 @@ const (
 	TerrainBrushPaintLayer
 	// TerrainBrushPaintFoliage blends the density of TerrainBrush.FoliageIndex toward TerrainBrush.TargetDensity.
 	TerrainBrushPaintFoliage
+	// TerrainBrushRamp interpolates a smooth sloped ramp between two world points across RampWidth.
+	TerrainBrushRamp
+	// TerrainBrushTerrace quantizes heights toward stepped contour bands.
+	TerrainBrushTerrace
+	// TerrainBrushNoise applies seeded deterministic FBM procedural detail.
+	TerrainBrushNoise
+	// TerrainBrushErosion applies deterministic local thermal and hydraulic erosion.
+	TerrainBrushErosion
+	// TerrainBrushStamp stamps a custom grayscale heightmap or procedural preset onto the terrain.
+	TerrainBrushStamp
+	// TerrainBrushHole paints or restores per-cell terrain holes (world3d.Heightmap.SetHole).
+	TerrainBrushHole
 )
 
 // String returns a human-readable label for m.
@@ -70,6 +82,18 @@ func (m TerrainBrushMode) String() string {
 		return "Paint Layer"
 	case TerrainBrushPaintFoliage:
 		return "Paint Foliage"
+	case TerrainBrushRamp:
+		return "Ramp"
+	case TerrainBrushTerrace:
+		return "Terrace"
+	case TerrainBrushNoise:
+		return "Noise"
+	case TerrainBrushErosion:
+		return "Erosion"
+	case TerrainBrushStamp:
+		return "Stamp"
+	case TerrainBrushHole:
+		return "Hole"
 	default:
 		return "Unknown"
 	}
@@ -138,16 +162,59 @@ type TerrainBrush struct {
 	LayerIndex int
 	// FoliageIndex selects the foliage layer (0..len(doc.Foliage)-1) painted by TerrainBrushPaintFoliage.
 	FoliageIndex int
+	// RampWidth is the full world-space width of TerrainBrushRamp in meters (defaults to 2*Radius when <= 0).
+	RampWidth float32
+	// TerraceSteps is the number of contour bands across [0, 1] for TerrainBrushTerrace (defaults to 8 when <= 0).
+	TerraceSteps int
+	// TerraceStepHeight optionally sets an explicit world-space step height for TerrainBrushTerrace (overrides TerraceSteps when > 0).
+	TerraceStepHeight float32
+	// TerraceSharpness controls riser crispness in (0, 1] for TerrainBrushTerrace (defaults to 0.75 when <= 0).
+	TerraceSharpness float32
+	// NoiseSeed seeds deterministic FBM noise for TerrainBrushNoise.
+	NoiseSeed uint64
+	// NoiseScale sets the world-space frequency of TerrainBrushNoise (defaults to 0.08 when <= 0).
+	NoiseScale float32
+	// NoiseOctaves sets the FBM octave count in [1, 8] for TerrainBrushNoise (defaults to 4 when <= 0).
+	NoiseOctaves int
+	// NoiseMode selects bipolar, additive, or subtractive detail for TerrainBrushNoise.
+	NoiseMode TerrainNoiseMode
+	// ErosionIterations sets the deterministic erosion passes per dab in [1, 32] for TerrainBrushErosion (defaults to 4 when <= 0).
+	ErosionIterations int
+	// TalusAngle sets the critical thermal repose angle in degrees [1, 89] for TerrainBrushErosion (defaults to 35 when <= 0).
+	TalusAngle float32
+	// StampPreset selects a built-in procedural alpha stamp for TerrainBrushStamp when StampGrid is empty.
+	StampPreset TerrainStampPreset
+	// StampMode selects Add, Subtract, Set, or Max blending for TerrainBrushStamp.
+	StampMode TerrainStampMode
+	// StampGrid holds an optional row-major StampWidth x StampHeight normalized [0, 1] custom alpha stamp.
+	StampGrid []float32
+	// StampWidth and StampHeight are the dimensions of StampGrid.
+	StampWidth  int
+	StampHeight int
+	// StampRotation rotates the stamp around its center in radians.
+	StampRotation float32
+	// StampScale multiplies the brush radius for TerrainBrushStamp (defaults to 1 when <= 0).
+	StampScale float32
+	// HoleErase makes TerrainBrushHole restore solid cells instead of carving holes.
+	HoleErase bool
 }
 
 // DefaultTerrainBrush returns sensible defaults for terrain sculpting and painting.
 func DefaultTerrainBrush() TerrainBrush {
 	return TerrainBrush{
-		Mode:          TerrainBrushNone,
-		Radius:        8,
-		Strength:      0.5,
-		Falloff:       TerrainFalloffSmooth,
-		TargetDensity: 1,
+		Mode:              TerrainBrushNone,
+		Radius:            8,
+		Strength:          0.5,
+		Falloff:           TerrainFalloffSmooth,
+		TargetDensity:     1,
+		TerraceSteps:      8,
+		TerraceSharpness:  0.75,
+		NoiseScale:        0.08,
+		NoiseOctaves:      4,
+		ErosionIterations: 4,
+		TalusAngle:        35,
+		StampPreset:       TerrainStampPlateau,
+		StampScale:        1,
 	}
 }
 
@@ -228,21 +295,35 @@ type terrainState struct {
 	curStateID    uint64
 	savedStateID  uint64
 	nextStateID   uint64
-	stroke        *terrainStroke
-	hoverOK       bool
-	hoverPos      math3d.Vec3
+	stroke      *terrainStroke
+	hoverOK     bool
+	hoverPos    math3d.Vec3
+	rampStartOK bool
+	rampStartX  float32
+	rampStartZ  float32
 }
 
 type terrainStroke struct {
 	mode          TerrainBrushMode
 	brush         TerrainBrush
 	lastX, lastZ  float32
+	rampStartX    float32
+	rampStartZ    float32
+	rampStartH    float32
 	flattenTarget float32 // normalized [0, 1] height target for Flatten/SetHeight
 	layerCount    int
 	foliageName   string
 	heightBefore  map[int]float32
 	weightBefore  map[int][]float32
 	densityBefore map[int]float32
+	holeBefore    map[int]bool
+}
+
+type holeDelta struct {
+	col    int
+	row    int
+	before bool
+	after  bool
 }
 
 type heightDelta struct {
@@ -273,6 +354,7 @@ type terrainStrokeCmd struct {
 	weights       []weightDelta
 	foliageName   string
 	densities     []densityDelta
+	holes         []holeDelta
 }
 
 func (c *terrainStrokeCmd) Label() string { return c.label }
@@ -330,8 +412,20 @@ func (c *terrainStrokeCmd) apply(undo bool) {
 			}
 		}
 	}
+	if len(c.holes) > 0 {
+		for _, d := range c.holes {
+			if undo {
+				t.hm.SetHole(d.col, d.row, d.before)
+			} else {
+				t.hm.SetHole(d.col, d.row, d.after)
+			}
+		}
+	}
 	if c.ed != nil {
-		c.ed.syncTerrainStateToScene3D(t, 0, 0, 0, 0, true, len(c.heights) > 0, len(c.weights) > 0, len(c.densities) > 0)
+		if len(c.heights) > 0 || len(c.holes) > 0 {
+			c.ed.terrainDiagRev++
+		}
+		c.ed.syncTerrainStateToScene3D(t, 0, 0, 0, 0, true, len(c.heights) > 0 || len(c.holes) > 0, len(c.weights) > 0, len(c.densities) > 0)
 	}
 }
 
@@ -386,7 +480,11 @@ func (e *Editor) TerrainBrush() TerrainBrush {
 	if e == nil {
 		return DefaultTerrainBrush()
 	}
-	return e.terrainBrush
+	b := e.terrainBrush
+	if len(b.StampGrid) > 0 {
+		b.StampGrid = slices.Clone(b.StampGrid)
+	}
+	return b
 }
 
 // SetTerrainBrush updates the active terrain brush configuration, ending any in-progress stroke first.
@@ -395,6 +493,9 @@ func (e *Editor) SetTerrainBrush(b TerrainBrush) {
 		return
 	}
 	e.endTerrainStrokeForChange()
+	if b.Mode < TerrainBrushNone || b.Mode > TerrainBrushHole {
+		b.Mode = TerrainBrushNone
+	}
 	if b.Radius <= 0 || !finite32(b.Radius) {
 		b.Radius = 8
 	}
@@ -413,8 +514,75 @@ func (e *Editor) SetTerrainBrush(b TerrainBrush) {
 	if b.FoliageIndex < 0 {
 		b.FoliageIndex = 0
 	}
+	if !finite32(b.RampWidth) || b.RampWidth < 0 {
+		b.RampWidth = 0
+	}
+	if b.TerraceSteps < 0 {
+		b.TerraceSteps = 0
+	} else if b.TerraceSteps > 256 {
+		b.TerraceSteps = 256
+	}
+	if !finite32(b.TerraceStepHeight) || b.TerraceStepHeight < 0 {
+		b.TerraceStepHeight = 0
+	}
+	if !finite32(b.TerraceSharpness) || b.TerraceSharpness <= 0 {
+		b.TerraceSharpness = 0.75
+	} else if b.TerraceSharpness > 1 {
+		b.TerraceSharpness = 1
+	}
+	if !finite32(b.NoiseScale) || b.NoiseScale <= 0 {
+		b.NoiseScale = 0.08
+	}
+	if b.NoiseOctaves <= 0 {
+		b.NoiseOctaves = 4
+	} else if b.NoiseOctaves > 8 {
+		b.NoiseOctaves = 8
+	}
+	if b.NoiseMode < TerrainNoiseBipolar || b.NoiseMode > TerrainNoiseSubtract {
+		b.NoiseMode = TerrainNoiseBipolar
+	}
+	if b.ErosionIterations <= 0 {
+		b.ErosionIterations = 4
+	} else if b.ErosionIterations > 32 {
+		b.ErosionIterations = 32
+	}
+	if !finite32(b.TalusAngle) || b.TalusAngle <= 0 {
+		b.TalusAngle = 35
+	} else if b.TalusAngle < 1 {
+		b.TalusAngle = 1
+	} else if b.TalusAngle > 89 {
+		b.TalusAngle = 89
+	}
+	if b.StampPreset < TerrainStampCustom || b.StampPreset > TerrainStampCone {
+		b.StampPreset = TerrainStampPlateau
+	}
+	if b.StampMode < TerrainStampAdd || b.StampMode > TerrainStampMax {
+		b.StampMode = TerrainStampAdd
+	}
+	if !finite32(b.StampRotation) {
+		b.StampRotation = 0
+	}
+	if !finite32(b.StampScale) || b.StampScale <= 0 {
+		b.StampScale = 1
+	}
+	if len(b.StampGrid) > 0 && b.StampWidth >= 2 && b.StampHeight >= 2 && len(b.StampGrid) >= b.StampWidth*b.StampHeight {
+		cp := make([]float32, b.StampWidth*b.StampHeight)
+		for i := range cp {
+			cp[i] = clamp01f32(b.StampGrid[i])
+		}
+		b.StampGrid = cp
+	} else {
+		b.StampGrid = nil
+		b.StampWidth = 0
+		b.StampHeight = 0
+	}
+	if e.terrain != nil && b.Mode != TerrainBrushRamp {
+		e.terrain.rampStartOK = false
+	}
 	e.terrainBrush = b
 	if b.Mode != TerrainBrushNone {
+		e.endScatter3DStrokeForChange()
+		e.scatter3D.brush.Mode = ScatterBrushOff
 		if !e.TerrainOpen() {
 			e.autoOpenSceneTerrain()
 		} else if obj, _ := e.SelectedObject(); obj != nil && obj.Terrain != "" && !e.TerrainDirty() && (e.terrain.objectID != obj.ID || e.terrain.relPath != obj.Terrain) {
@@ -1012,6 +1180,10 @@ func (e *Editor) SaveTerrainTo(yamlPath string) error {
 		t.doc.Origin = nil
 	}
 	assignDefaultTerrainAssetPaths(t.doc, yamlPath, rootDir, t.useWeightMaps)
+	if t.hm.HasHoles() && t.doc.HoleMap == "" {
+		stem := terrainAssetStem(yamlPath, rootDir)
+		t.doc.HoleMap = stem + "_holes.png"
+	}
 
 	resolveOut := func(rel string) string {
 		if filepath.IsAbs(rel) {
@@ -1042,6 +1214,21 @@ func (e *Editor) SaveTerrainTo(yamlPath string) error {
 	}
 	if err := writeFileAtomic(hmDst, hmPNG); err != nil {
 		return err
+	}
+
+	// 1b. Write hole mask PNG when terrain has carved holes or references a holeMap.
+	if t.doc.HoleMap != "" {
+		holePNG, err := world3d.EncodeHeightmapHolesPNG(t.hm)
+		if err != nil {
+			return err
+		}
+		holeDst := resolveOut(t.doc.HoleMap)
+		if err := os.MkdirAll(filepath.Dir(holeDst), 0o755); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(holeDst, holePNG); err != nil {
+			return err
+		}
 	}
 
 	// 2. Write per-layer weight maps OR packed RGBA splat maps.
@@ -1108,7 +1295,7 @@ func (e *Editor) SaveTerrainTo(yamlPath string) error {
 	return nil
 }
 
-func assignDefaultTerrainAssetPaths(doc *world3d.TerrainDoc, yamlPath, rootDir string, useWeightMaps bool) {
+func terrainAssetStem(yamlPath, rootDir string) string {
 	relYAML := filepath.Base(yamlPath)
 	if rootDir != "" {
 		if r, err := filepath.Rel(rootDir, yamlPath); err == nil && !strings.HasPrefix(r, "..") {
@@ -1122,6 +1309,11 @@ func assignDefaultTerrainAssetPaths(doc *world3d.TerrainDoc, yamlPath, rootDir s
 	if stem == "" {
 		stem = "terrain"
 	}
+	return stem
+}
+
+func assignDefaultTerrainAssetPaths(doc *world3d.TerrainDoc, yamlPath, rootDir string, useWeightMaps bool) {
+	stem := terrainAssetStem(yamlPath, rootDir)
 
 	if doc.Heightmap == "" {
 		doc.Heightmap = stem + "_height.png"
@@ -1249,6 +1441,25 @@ func cloneTerrainDoc(doc *world3d.TerrainDoc) *world3d.TerrainDoc {
 				v := *fl.MaxHeight
 				fc.MaxHeight = &v
 			}
+			if fl.Wind != nil {
+				w := *fl.Wind
+				if fl.Wind.Direction != nil {
+					dir := *fl.Wind.Direction
+					w.Direction = &dir
+				}
+				fc.Wind = &w
+			}
+			if fl.InteractiveBend != nil {
+				ib := *fl.InteractiveBend
+				fc.InteractiveBend = &ib
+			}
+			if fl.CastShadows != nil {
+				v := *fl.CastShadows
+				fc.CastShadows = &v
+			}
+			if fl.Instances != nil {
+				fc.Instances = slices.Clone(fl.Instances)
+			}
 			cp.Foliage[i] = fc
 		}
 	}
@@ -1268,6 +1479,9 @@ func (e *Editor) TerrainStrokeActive() bool {
 // EndTerrainStroke commits the entire stroke as one undo step in History.
 func (e *Editor) BeginTerrainStroke(worldX, worldZ float32) bool {
 	if e == nil || e.playing || e.HistoryPreviewActive() || !e.TerrainOpen() || e.terrain.stroke != nil {
+		return false
+	}
+	if !finite32(worldX) || !finite32(worldZ) {
 		return false
 	}
 	b := e.terrainBrush
@@ -1312,17 +1526,32 @@ func (e *Editor) BeginTerrainStroke(worldX, worldZ float32) bool {
 		flattenTarget: flattenTarget,
 		layerCount:    len(t.doc.Layers),
 	}
+	if len(b.StampGrid) > 0 {
+		stroke.brush.StampGrid = slices.Clone(b.StampGrid)
+	}
 	switch b.Mode {
 	case TerrainBrushPaintLayer:
 		stroke.weightBefore = make(map[int][]float32)
 	case TerrainBrushPaintFoliage:
 		stroke.foliageName = t.doc.Foliage[b.FoliageIndex].Name
 		stroke.densityBefore = make(map[int]float32)
+	case TerrainBrushHole:
+		stroke.holeBefore = make(map[int]bool)
+	case TerrainBrushRamp:
+		stroke.rampStartX = worldX
+		stroke.rampStartZ = worldZ
+		stroke.rampStartH = sampleTerrainNormHeight(t.hm, worldX, worldZ)
+		stroke.heightBefore = make(map[int]float32)
+		t.rampStartOK = true
+		t.rampStartX = worldX
+		t.rampStartZ = worldZ
 	default:
 		stroke.heightBefore = make(map[int]float32)
 	}
 	t.stroke = stroke
-	e.applyTerrainDab(worldX, worldZ)
+	if b.Mode != TerrainBrushRamp {
+		e.applyTerrainDab(worldX, worldZ)
+	}
 	e.notify()
 	return true
 }
@@ -1331,11 +1560,18 @@ func (e *Editor) BeginTerrainStroke(worldX, worldZ float32) bool {
 // world position to (worldX, worldZ), interpolating dabs along the segment so fast
 // drags remain smooth without gaps.
 func (e *Editor) ContinueTerrainStroke(worldX, worldZ float32) {
-	if !e.TerrainStrokeActive() {
+	if !e.TerrainStrokeActive() || !finite32(worldX) || !finite32(worldZ) {
 		return
 	}
 	t := e.terrain
 	s := t.stroke
+	if s.mode == TerrainBrushRamp {
+		e.applyTerrainRamp(s.rampStartX, s.rampStartZ, s.rampStartH, worldX, worldZ)
+		s.lastX = worldX
+		s.lastZ = worldZ
+		e.notify()
+		return
+	}
 	dx := worldX - s.lastX
 	dz := worldZ - s.lastZ
 	dist := float32(math.Hypot(float64(dx), float64(dz)))
@@ -1418,7 +1654,34 @@ func (e *Editor) EndTerrainStroke() bool {
 		}
 		cmd.label = "Terrain Foliage " + s.foliageName
 
+	case TerrainBrushHole:
+		cellCols := t.hm.Cols - 1
+		if cellCols <= 0 {
+			return false
+		}
+		keys := slices.Sorted(maps.Keys(s.holeBefore))
+		for _, cellIdx := range keys {
+			col := cellIdx % cellCols
+			row := cellIdx / cellCols
+			before := s.holeBefore[cellIdx]
+			after := t.hm.IsHole(col, row)
+			if after != before {
+				cmd.holes = append(cmd.holes, holeDelta{col: col, row: row, before: before, after: after})
+			}
+		}
+		if len(cmd.holes) == 0 {
+			return false
+		}
+		if s.brush.HoleErase {
+			cmd.label = "Terrain Restore Holes"
+		} else {
+			cmd.label = "Terrain Carve Holes"
+		}
+
 	default:
+		if s.mode == TerrainBrushRamp {
+			t.rampStartOK = false
+		}
 		keys := slices.Sorted(maps.Keys(s.heightBefore))
 		for _, idx := range keys {
 			before := s.heightBefore[idx]
@@ -1441,12 +1704,17 @@ func (e *Editor) EndTerrainStroke() bool {
 // CancelTerrainStroke aborts the active terrain brush stroke and restores all
 // modified samples without recording a History entry.
 func (e *Editor) CancelTerrainStroke() {
+	if e != nil && e.terrain != nil && e.terrain.rampStartOK && e.terrain.stroke == nil {
+		e.terrain.rampStartOK = false
+		e.notify()
+	}
 	if !e.TerrainStrokeActive() {
 		return
 	}
 	t := e.terrain
 	s := t.stroke
 	t.stroke = nil
+	t.rampStartOK = false
 
 	for idx, old := range s.heightBefore {
 		if idx >= 0 && idx < len(t.hm.Heights) {
@@ -1474,13 +1742,25 @@ func (e *Editor) CancelTerrainStroke() {
 			}
 		}
 	}
-	e.syncEditedTerrainToScene3D(0, 0, 0, 0, true, len(s.heightBefore) > 0, len(s.weightBefore) > 0, len(s.densityBefore) > 0)
+	if len(s.holeBefore) > 0 && t.hm.Cols > 1 {
+		cellCols := t.hm.Cols - 1
+		for cellIdx, old := range s.holeBefore {
+			t.hm.SetHole(cellIdx%cellCols, cellIdx/cellCols, old)
+		}
+	}
+	if len(s.heightBefore) > 0 || len(s.holeBefore) > 0 {
+		e.terrainDiagRev++
+	}
+	e.syncEditedTerrainToScene3D(0, 0, 0, 0, true, len(s.heightBefore) > 0 || len(s.holeBefore) > 0, len(s.weightBefore) > 0, len(s.densityBefore) > 0)
 	e.notify()
 }
 
 func (e *Editor) endTerrainStrokeForChange() {
 	if e != nil && e.TerrainStrokeActive() {
 		e.EndTerrainStroke()
+	}
+	if e != nil && e.terrain != nil {
+		e.terrain.rampStartOK = false
 	}
 }
 
@@ -1726,15 +2006,35 @@ func (e *Editor) applyTerrainDab(wx, wz float32) {
 				dm.Data[idx] = clamp01f32(old + (target-old)*alpha)
 			}
 		}
+
+	case TerrainBrushTerrace:
+		e.applyTerrainTerrace(wx, wz)
+
+	case TerrainBrushNoise:
+		e.applyTerrainNoise(wx, wz)
+
+	case TerrainBrushErosion:
+		e.applyTerrainErosion(wx, wz)
+
+	case TerrainBrushStamp:
+		e.applyTerrainStamp(wx, wz)
+
+	case TerrainBrushHole:
+		e.applyTerrainHole(wx, wz)
 	}
 
+	syncRadius := radius
+	if s.mode == TerrainBrushStamp {
+		syncRadius = radius * s.brush.effectiveStampScale()
+	}
 	switch s.mode {
 	case TerrainBrushPaintLayer:
-		e.syncEditedTerrainToScene3D(wx-radius, wz-radius, wx+radius, wz+radius, false, false, true, false)
+		e.syncEditedTerrainToScene3D(wx-syncRadius, wz-syncRadius, wx+syncRadius, wz+syncRadius, false, false, true, false)
 	case TerrainBrushPaintFoliage:
-		e.syncEditedTerrainToScene3D(wx-radius, wz-radius, wx+radius, wz+radius, false, false, false, true)
+		e.syncEditedTerrainToScene3D(wx-syncRadius, wz-syncRadius, wx+syncRadius, wz+syncRadius, false, false, false, true)
 	default:
-		e.syncEditedTerrainToScene3D(wx-radius, wz-radius, wx+radius, wz+radius, false, true, false, false)
+		e.terrainDiagRev++
+		e.syncEditedTerrainToScene3D(wx-syncRadius, wz-syncRadius, wx+syncRadius, wz+syncRadius, false, true, false, false)
 	}
 }
 
@@ -1786,6 +2086,9 @@ func (e *Editor) RaycastTerrain3D(sx, sy, w, h float32) (world3d.TerrainHit, boo
 			return world3d.TerrainHit{}, false
 		}
 		ray = math3d.Ray{Origin: lo, Dir: ld.Scale(1 / l)}
+	}
+	if e.terrainBrush.Mode == TerrainBrushHole && e.terrainBrush.HoleErase {
+		return raycastHeightmapRaw(e.terrain.hm, ray, 50000)
 	}
 	return e.terrain.hm.Raycast(ray, 50000)
 }
@@ -1922,14 +2225,14 @@ func (e *Editor) drawTerrain3D(d *core.Drawing, w, h float32) {
 				}
 				d.Save().SetStrokeColor(col).SetLineWidth(1.1).BeginPath()
 				hasSeg := false
-				if nextC > c {
+				if nextC > c && !(hm.IsHole(c, min(r, hm.Rows-2)) && (r == 0 || hm.IsHole(c, r-1))) {
 					w1 := toWorld(samplePos(nextC, r))
 					if x0, y0, x1, y1, vis := e.Camera3D.projectSegment(w0, w1, w, h); vis {
 						d.MoveTo(x0, y0).LineTo(x1, y1)
 						hasSeg = true
 					}
 				}
-				if nextR > r {
+				if nextR > r && !(hm.IsHole(min(c, hm.Cols-2), r) && (c == 0 || hm.IsHole(c-1, r))) {
 					w2 := toWorld(samplePos(c, nextR))
 					if x0, y0, x1, y1, vis := e.Camera3D.projectSegment(w0, w2, w, h); vis {
 						d.MoveTo(x0, y0).LineTo(x1, y1)
@@ -1963,18 +2266,36 @@ func (e *Editor) drawTerrain3D(d *core.Drawing, w, h float32) {
 		}
 	}
 
+	// Highlight ramp anchor and preview line when TerrainBrushRamp has a start point.
+	if !e.playing && e.terrainBrush.Mode == TerrainBrushRamp && t.rampStartOK {
+		sy := hm.Origin.Y + sampleTerrainNormHeight(hm, t.rampStartX, t.rampStartZ)*hm.HeightScale
+		startW := toWorld([3]float32{t.rampStartX, sy + 0.08, t.rampStartZ})
+		if sx, sy2, _, vis := e.Camera3D.Project(startW, w, h); vis {
+			d.Save().SetFillColor(spec.Accent.Fg).BeginPath().Arc(sx, sy2, 4, 0, float32(2*math.Pi), false).Fill().Restore()
+		}
+		if t.hoverOK {
+			endW := toWorld([3]float32{t.hoverPos.X, t.hoverPos.Y + 0.08, t.hoverPos.Z})
+			if x0, y0, x1, y1, vis := e.Camera3D.projectSegment(startW, endW, w, h); vis {
+				d.Save().SetStrokeColor(ui.Alpha(spec.Accent.Fg, 0.9)).SetLineWidth(2.0).BeginPath().MoveTo(x0, y0).LineTo(x1, y1).Stroke().Restore()
+			}
+		}
+	}
+
 	// Draw brush radius ring projected onto the terrain surface.
 	if !e.playing && e.terrainBrush.Mode != TerrainBrushNone && t.hoverOK {
 		const ringSteps = 32
 		radius := e.terrainBrush.effectiveRadius()
+		if e.terrainBrush.Mode == TerrainBrushStamp {
+			radius *= e.terrainBrush.effectiveStampScale()
+		}
 		center := t.hoverPos
 		ringColor := ui.Alpha(spec.Accent.Fg, 0.95)
 		switch e.terrainBrush.Mode {
-		case TerrainBrushLower:
+		case TerrainBrushLower, TerrainBrushHole:
 			ringColor = ui.Alpha(spec.Removed.Fg, 0.95)
 		case TerrainBrushPaintFoliage:
 			ringColor = ui.Alpha(spec.Added.Fg, 0.95)
-		case TerrainBrushPaintLayer:
+		case TerrainBrushPaintLayer, TerrainBrushErosion, TerrainBrushTerrace:
 			ringColor = ui.Alpha(spec.Warning.Fg, 0.95)
 		}
 		ringPt := func(i int) [3]float32 {

@@ -1948,7 +1948,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						_, strokeActive := ed.TileStrokeActive()
 						selVisible := ed.ViewMode == ViewMode2D && isTileTool(ed.Tool) && ed.hasTileSel
 						navPreview := ed.Tool == ToolNavTestPath && (ed.nav2D.preview.HasStart || ed.nav2D.preview.HasEnd)
-						activeOp := ed.Dragging2D() != Handle2DNone || ed.GuideDragging2D() || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible
+						activeOp := ed.Dragging2D() != Handle2DNone || ed.GuideDragging2D() || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || gmActive || (ed.terrain != nil && (ed.terrain.stroke != nil || ed.terrain.rampStartOK)) || ed.Scatter3DStrokeActive() || strokeActive || selVisible
 						if activeOp {
 							ed.CancelPluginDrag2D()
 							ed.CancelShapeDrag2D()
@@ -1970,6 +1970,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 							ed.CancelCameraDrag()
 							ed.CancelGridMapStroke()
 							ed.CancelTerrainStroke()
+							ed.CancelScatter3DStroke()
 							ed.CancelCameraBoundsDrag()
 							ed.CancelRoomDrag()
 							g.cameraDrag = false
@@ -2317,6 +2318,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 							if ed.TerrainOpen() {
 								ed.SetTerrainHoverAt(x, y, cw, ch)
 							}
+							if ed.ScatterBrush3D().Mode != ScatterBrushOff {
+								ed.SetScatter3DHoverAt(x, y, cw, ch)
+							}
 							ed.SetPluginHover3D(x, y, cw, ch)
 							g3.mouseMove(ed, ev)
 							return
@@ -2412,6 +2416,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						ed.ClearPluginHover2D()
 						ed.ClearPluginHover3D()
 						ed.ClearTerrainHover()
+						ed.ClearScatter3DHover()
 					},
 					OnTouch: func(ev core.TouchEvent) {
 						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
@@ -2506,6 +2511,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 											ed.ClearGridMapHover()
 											ed.ClearPluginHover3D()
 											ed.ClearTerrainHover()
+											ed.ClearScatter3DHover()
 										},
 									})
 								})

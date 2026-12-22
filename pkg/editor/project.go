@@ -172,6 +172,9 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	_ = e.DisconnectRemote()
 	_ = e.StopGame()
 	e.CancelFCurveDrag()
+	e.CancelTerrainStroke()
+	e.CancelScatter3DStroke()
+	e.scatter3D.hoverOK = false
 	e.fcurve = fcurveEditorState{}
 	e.clip = nil
 	e.clipMeta = clipMeta{}

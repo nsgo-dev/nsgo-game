@@ -523,7 +523,7 @@ func (e *Editor) PickHandle3D(sx, sy, w, h float32) Handle3DKind {
 	if e == nil || e.playing || w <= 0 || h <= 0 || e.SelectionCount() != 1 {
 		return Handle3DNone
 	}
-	if e.gridMap.tool != GridMapToolNone || (e.TerrainOpen() && e.terrainBrush.Mode != TerrainBrushNone) {
+	if e.gridMap.tool != GridMapToolNone || (e.TerrainOpen() && e.terrainBrush.Mode != TerrainBrushNone) || e.scatter3D.brush.Mode != ScatterBrushOff {
 		return Handle3DNone
 	}
 	obj, _ := e.SelectedObject()

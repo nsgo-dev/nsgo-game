@@ -741,7 +741,7 @@ func (e *Editor) GizmoLength3D(pos [3]float32) float32 {
 }
 
 func (e *Editor) gizmo3DBlocked() bool {
-	return e == nil || e.playing || e.HistoryPreviewActive() || e.gridMap.tool != GridMapToolNone || (e.TerrainOpen() && e.terrainBrush.Mode != TerrainBrushNone)
+	return e == nil || e.playing || e.HistoryPreviewActive() || e.gridMap.tool != GridMapToolNone || (e.TerrainOpen() && e.terrainBrush.Mode != TerrainBrushNone) || e.scatter3D.brush.Mode != ScatterBrushOff
 }
 
 type mat3 [3][3]float64
@@ -1054,6 +1054,7 @@ const (
 	drag3DPan
 	drag3DDolly
 	drag3DTerrain
+	drag3DScatter
 	drag3DMarquee
 	drag3DVertexSnap
 )
@@ -2068,8 +2069,23 @@ func (e *Editor) HandleViewport3DPressWithModifiers(sx, sy, w, h float32, shift,
 		}
 		return
 	}
+	if e.scatter3D.brush.Mode != ScatterBrushOff {
+		if e.BeginScatter3DStrokeAt(sx, sy, w, h) {
+			e.EndScatter3DStroke()
+			return
+		}
+	}
 	if e.TerrainOpen() && e.terrainBrush.Mode != TerrainBrushNone {
-		if e.BeginTerrainStrokeAt(sx, sy, w, h) {
+		if e.terrainBrush.Mode == TerrainBrushRamp {
+			if hit, ok := e.RaycastTerrain3D(sx, sy, w, h); ok {
+				if start, hasStart := e.TerrainRampStart(); hasStart {
+					e.ApplyTerrainRamp(start[0], start[1], hit.Point.X, hit.Point.Z)
+				} else {
+					e.SetTerrainRampStart(hit.Point.X, hit.Point.Z)
+				}
+				return
+			}
+		} else if e.BeginTerrainStrokeAt(sx, sy, w, h) {
 			e.EndTerrainStroke()
 			return
 		}
@@ -2142,6 +2158,20 @@ func (e *Editor) beginViewport3DDragWithModifiers(sx, sy, w, h float32, action N
 	}
 	if allowTools && !e.playing && !e.HistoryPreviewActive() && (vertexHold || e.vertexSnapHold) {
 		if e.BeginVertexSnapDrag3D(sx, sy, w, h) {
+			return true
+		}
+	}
+	if allowTools && !e.playing && e.scatter3D.brush.Mode != ScatterBrushOff {
+		if e.BeginScatter3DStrokeAt(sx, sy, w, h) {
+			e.drag3D = drag3DState{
+				kind:    drag3DScatter,
+				startSX: sx,
+				startSY: sy,
+				lastSX:  sx,
+				lastSY:  sy,
+				vpW:     w,
+				vpH:     h,
+			}
 			return true
 		}
 	}
@@ -2225,6 +2255,10 @@ func (e *Editor) UpdateViewport3DDrag(sx, sy float32) {
 		e.drag3D.lastSX = sx
 		e.drag3D.lastSY = sy
 		e.ContinueTerrainStrokeAt(sx, sy, e.drag3D.vpW, e.drag3D.vpH)
+	case drag3DScatter:
+		e.drag3D.lastSX = sx
+		e.drag3D.lastSY = sy
+		e.ContinueScatter3DStrokeAt(sx, sy, e.drag3D.vpW, e.drag3D.vpH)
 	case drag3DHandle:
 		e.UpdateHandleDrag3D(sx, sy)
 	case drag3DPlugin:
@@ -2275,6 +2309,10 @@ func (e *Editor) EndViewport3DDrag() {
 		e.drag3D = drag3DState{}
 		e.EndTerrainStroke()
 		return
+	case drag3DScatter:
+		e.drag3D = drag3DState{}
+		e.EndScatter3DStroke()
+		return
 	case drag3DHandle:
 		e.EndHandleDrag3D()
 		return
@@ -2306,6 +2344,10 @@ func (e *Editor) CancelViewport3DDrag() {
 	case drag3DTerrain:
 		e.drag3D = drag3DState{}
 		e.CancelTerrainStroke()
+		return
+	case drag3DScatter:
+		e.drag3D = drag3DState{}
+		e.CancelScatter3DStroke()
 		return
 	case drag3DHandle:
 		e.CancelHandleDrag3D()
@@ -2379,6 +2421,7 @@ func (e *Editor) DrawViewport3D(d *core.Drawing, size core.Size) {
 
 	// 3b. Open terrain heightmap surface, painted layers, foliage density preview, and brush cursor.
 	e.drawTerrain3D(d, w, h)
+	e.drawScatterBrush3D(d, w, h)
 
 	// 4. Evaluate 3D LODs and occlusion buffer, then draw projected 3D wireframe bounding boxes for the visible scene objects.
 	e.ensureViewport3DPlan(w, h)

@@ -354,6 +354,7 @@ func (e *Editor) cancelTransientInteraction() {
 	e.endTileStrokeForChange()
 	e.endGridMapStrokeForChange()
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.exitTileReviewBeforePreview()
 	e.ExitHistoryPreview()
 	e.CancelAgentPointing()
@@ -640,6 +641,7 @@ func (e *Editor) SaveTab(index int) error {
 		e.saveViewStateQuietly()
 		e.endGridMapStrokeForChange()
 		e.endTerrainStrokeForChange()
+		e.endScatter3DStrokeForChange()
 		if !e.SceneDirty() && (e.OnSave != nil || e.FilePath == "" || fileExists(e.FilePath)) {
 			return nil
 		}
