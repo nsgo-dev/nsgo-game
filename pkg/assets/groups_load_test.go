@@ -289,6 +289,40 @@ func TestLoadLabelRetriesAFailedSharedRead(t *testing.T) {
 	}
 }
 
+func TestLoadLabelRetriesATransientSharedReadAsGroupItemsDo(t *testing.T) {
+	var attempts atomic.Int32
+	read := func(_ context.Context, uri string) ([]byte, error) {
+		if attempts.Add(1) == 1 {
+			return nil, errors.New("connection reset by peer")
+		}
+		p, _ := strings.CutPrefix(uri, "asset:")
+		return fs.ReadFile(builtAssets, p)
+	}
+	var (
+		set    *assets.GroupSet
+		done   atomic.Bool
+		gotErr error
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr := assets.NewManager(cx, assets.WithReadAsset(read), assets.WithRetry(1, time.Millisecond))
+		if err := mgr.LoadGroupsFileURIs(parseGroupsT(t, "version: 1\ngroups:\n  - name: menu\n    include: [menu/*]\n    labels: [menu]\n"), []string{"asset:menu/title.png"}); err != nil {
+			t.Error(err)
+		}
+		set = mgr.LoadLabel("menu", func(err error) {
+			gotErr = err
+			done.Store(true)
+		})
+		return core.View{}
+	})
+	app.WaitUntil(time.Second, done.Load)
+	if gotErr != nil || attempts.Load() != 2 {
+		t.Fatalf("onDone err = %v after %d reads, want the WithRetry retry to recover from a transient error", gotErr, attempts.Load())
+	}
+	if b, ok := set.Bytes("asset:menu/title.png"); !ok || string(b) != "title" {
+		t.Fatalf("title = %q, %v", b, ok)
+	}
+}
+
 func TestLoadLabelReportsAnUnknownLabel(t *testing.T) {
 	var (
 		set *assets.GroupSet
