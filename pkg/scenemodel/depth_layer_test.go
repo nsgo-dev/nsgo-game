@@ -10,11 +10,13 @@ import (
 	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // depthLayerOverlayGLTF returns a .gltf model of two unit quads facing +Z: a red base quad and a green half-size overlay quad offset by z along Z, the overlay's material carrying overlayExtras as its extras. overlayFirst lists the overlay node first in the scene.
@@ -291,4 +293,80 @@ layers:
 	if !slices.Equal(got, []float32{0, 2}) {
 		t.Fatalf("rebuilt depth layers = %v, want [0 2]", got)
 	}
+}
+
+// TestDepthLayerSurvivesBatchInstancing checks that overlays drawn through an automatic instanced batch keep their depth layer: five overlay quads sharing a depthLayer 1 material file, each a fraction of a layer behind its own base quad, draw over their bases with batch instancing on, the same as without it.
+func TestDepthLayerSurvivesBatchInstancing(t *testing.T) {
+	const (
+		w, h     = 80, 16
+		count    = 5
+		spacing  = 2.4
+		distance = 20
+	)
+	quad := buildMinimalQuadGLTF(t, `[{"name":"m"}]`, "", "",
+		`"meshes":[{"name":"Quad","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3,"material":0}]}],
+		"nodes":[{"name":"QuadNode","mesh":0}],"scenes":[{"nodes":[0]}],"scene":0`)
+	files := fstest.MapFS{
+		"models/quad.gltf":                {Data: quad},
+		"materials/base.material.yaml":    {Data: []byte("type: material\nversion: 1\nbaseColor: '#ff0000'\nunlit: true\n")},
+		"materials/overlay.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#00ff00'\nunlit: true\ndepthLayer: 1\n")},
+	}
+	var objects strings.Builder
+	for i := range count {
+		x := float32(i-count/2) * spacing
+		fmt.Fprintf(&objects, "      - id: base%d\n        model: models/quad.gltf\n        material: materials/base.material.yaml\n        x: %g\n", i, x)
+		fmt.Fprintf(&objects, "      - id: overlay%d\n        model: models/quad.gltf\n        material: materials/overlay.material.yaml\n        x: %g\n        posZ: %g\n        scaleX: 0.5\n        scaleY: 0.5\n", i, x, -depthLayerBehind(distance))
+	}
+	doc, err := sceneformat.Parse([]byte(depthLayerScene(distance, objects.String())))
+	if err != nil {
+		t.Fatalf("sceneformat.Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(files))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+		Label:       "depth_layer_batch",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+	halfH := float32(1.2)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: distance}, 2*float32(math.Atan(float64(halfH/distance))), float32(w)/float32(h), 0.1, 1000)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+	lights := batchTestLights()
+
+	r.SetDisableBatchInstancing(false)
+	r.BeginFrame()
+	batched := renderBatchImage(t, sr, r, cam, lights)
+	if stats := r.OpaqueBatchStats(); stats.InstancedDraws == 0 || stats.InstancedInstances < count {
+		t.Fatalf("batch stats = %+v, want the overlays drawn as an instanced batch", stats)
+	}
+	pxPerUnit := float32(w) / (2 * halfH * float32(w) / float32(h))
+	px := func(x float32) [4]uint8 {
+		i := batched.PixOffset(int((x+halfH*float32(w)/float32(h))*pxPerUnit), h/2)
+		return [4]uint8{batched.Pix[i], batched.Pix[i+1], batched.Pix[i+2], batched.Pix[i+3]}
+	}
+	for i := range count {
+		x := float32(i-count/2) * spacing
+		if c := px(x); !isGreen(c) {
+			t.Errorf("overlay %d pixel = %v, want the green overlay over the red base", i, c)
+		}
+		if c := px(x - 0.8); !isRed(c) {
+			t.Errorf("base %d pixel = %v, want the red base", i, c)
+		}
+	}
+
+	r.SetDisableBatchInstancing(true)
+	r.BeginFrame()
+	assertImagesMatch(t, "depth layer batched vs unbatched", batched, renderBatchImage(t, sr, r, cam, lights), 1)
 }

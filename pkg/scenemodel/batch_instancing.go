@@ -69,6 +69,7 @@ type batchInstCompatKey struct {
 	clearcoat          uint32
 	clearcoatRoughness uint32
 	occlusionStrength  uint32
+	depthLayer         uint32
 	alphaHash          bool
 	triplanar          bool
 	noReceiveShadow    bool
@@ -121,7 +122,7 @@ struct VertexOut {
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
 	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
-	out.clip = camera.view_proj * world;
+	out.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
@@ -157,7 +158,7 @@ struct VertexOut {
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
 	let world = in.inst_m0 * in.pos.x + in.inst_m1 * in.pos.y + in.inst_m2 * in.pos.z + in.inst_m3;
-	out.clip = camera.view_proj * world;
+	out.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);
 	out.world_pos = world.xyz;
 	let nx = cross(in.inst_m1.xyz, in.inst_m2.xyz);
 	let ny = cross(in.inst_m2.xyz, in.inst_m0.xyz);
@@ -480,6 +481,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 		clearcoat:          float32KeyBits(m.Clearcoat),
 		clearcoatRoughness: float32KeyBits(m.ClearcoatRoughness),
 		occlusionStrength:  float32KeyBits(occStrength),
+		depthLayer:         float32KeyBits(render3d.ClampDepthLayer(m.DepthLayer)),
 		alphaHash:          m.AlphaHash && m.AlphaMode != render3d.AlphaBlend,
 		triplanar:          m.Triplanar,
 		noReceiveShadow:    rd.NoReceiveShadow,

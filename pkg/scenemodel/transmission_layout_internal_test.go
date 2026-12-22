@@ -79,8 +79,16 @@ func TestDrawUniformWGSLPlacesDrawExtAtDrawExtOffset(t *testing.T) {
 	}
 	for _, fallback := range []bool{false, true} {
 		for _, colored := range []bool{false, true} {
-			sources["prelude fallback="+strconv.FormatBool(fallback)+" colored="+strconv.FormatBool(colored)] = shaderPreludeWGSL(fallback, colored)
+			prelude := shaderPreludeWGSL(fallback, colored)
+			name := "prelude fallback=" + strconv.FormatBool(fallback) + " colored=" + strconv.FormatBool(colored)
+			sources[name] = prelude
+			skinned, err := skinSceneShaderWGSL(prelude+litFragmentBodyWGSL+litFragmentTailWGSL, colored, false)
+			if err != nil {
+				t.Fatalf("%s: skinSceneShaderWGSL: %v", name, err)
+			}
+			sources["skinned "+name] = skinned
 		}
+		sources["instanced fallback="+strconv.FormatBool(fallback)] = instancedShaderPreludeWGSL(fallback)
 	}
 	for name, src := range sources {
 		offset := wgslFieldOffset(t, src, "PBRDrawUniform", "draw_ext")
