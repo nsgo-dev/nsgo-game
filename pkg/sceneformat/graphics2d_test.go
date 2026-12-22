@@ -3,11 +3,13 @@ package sceneformat_test
 import (
 	"bytes"
 	"image/color"
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/scene"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -581,6 +583,227 @@ func TestGraphics2DOverrideMergeAndSchema(t *testing.T) {
 	}
 	if !strings.Contains(string(rawSchema), `"graphics2d"`) || !strings.Contains(string(rawSchema), `"Graphics2DDoc"`) {
 		t.Fatal("SceneSchema missing graphics2d / Graphics2DDoc definitions")
+	}
+}
+
+func TestGraphics2DInvisibleFillWithStrokeYAML(t *testing.T) {
+	raw := `version: 1
+layers:
+  - name: art
+    objects:
+      - id: pair
+        graphics2d:
+          shapes:
+            - kind: rect
+              x: 0
+              y: 0
+              width: 20
+              height: 20
+              fill:
+                color: "#ff0000"
+            - kind: rect
+              x: 60
+              y: 0
+              width: 20
+              height: 20
+              fill:
+                color: "#00ff00"
+                alpha: 0
+              stroke:
+                color: "#0000ff"
+                width: 4
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	if hit := built.HitTest(10, -1); hit != nil {
+		t.Fatalf("invisible YAML fill leaked stroke onto previous shape: HitTest(10,-1) = %v", hit.ID)
+	}
+	if hit := built.HitTest(70, -1); hit == nil || hit.ID != "pair" {
+		t.Fatalf("stroke on shape with alpha=0 YAML fill missed: HitTest(70,-1) = %v", hit)
+	}
+	if hit := built.HitTest(70, 10); hit != nil {
+		t.Fatalf("interior of shape with alpha=0 YAML fill should miss, got %v", hit.ID)
+	}
+}
+
+func TestGraphics2DPointerDispatcherDeactivatesWhenFadedOut(t *testing.T) {
+	raw := `version: 1
+virtualWidth: 100
+virtualHeight: 100
+layers:
+  - name: ui
+    objects:
+      - id: btn
+        x: 20
+        y: 20
+        graphics2d:
+          shapes:
+            - kind: rect
+              width: 40
+              height: 40
+              fill:
+                color: "#3388ff"
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	btn := built.Object("btn")
+	leaves := 0
+	btn.OnPointerLeave = func(ev *sceneformat.BuiltPointerEvent) {
+		leaves++
+	}
+	disp := built.PointerDispatcher()
+	disp.DispatchMove(1, core.Point{X: 35, Y: 35}, core.Modifiers{})
+	if disp.Hovered(1) != btn {
+		t.Fatalf("expected btn to be hovered, got %v", disp.Hovered(1))
+	}
+	disp.DispatchDown(1, core.Point{X: 35, Y: 35}, core.MouseButtonLeft, core.Modifiers{})
+	if !disp.Capture(1, btn) || disp.Captured(1) != btn {
+		t.Fatal("Capture on graphics2d object failed")
+	}
+
+	// Fade graphics2d out to Alpha == 0: capture must release and PointerLeave must fire.
+	btn.Graphics.Alpha = 0
+	disp.DispatchMove(1, core.Point{X: 36, Y: 36}, core.Modifiers{})
+	if disp.Captured(1) != nil {
+		t.Fatalf("expected capture released when Graphics.Alpha==0, still %v", disp.Captured(1).ID)
+	}
+	if disp.Hovered(1) != nil {
+		t.Fatalf("expected hover cleared when Graphics.Alpha==0, still %v", disp.Hovered(1).ID)
+	}
+	if leaves != 1 {
+		t.Fatalf("PointerLeave count = %d, want 1", leaves)
+	}
+
+	// Restore Alpha, re-hover/capture, then set alpha-0 Tint: must also deactivate.
+	btn.Graphics.Alpha = 1
+	disp.DispatchMove(1, core.Point{X: 35, Y: 35}, core.Modifiers{})
+	if disp.Hovered(1) != btn {
+		t.Fatal("expected restored btn to hover")
+	}
+	if !disp.Capture(1, btn) {
+		t.Fatal("expected restored btn to capture")
+	}
+	btn.Graphics.Tint = core.RGBA(0xffffff, 0)
+	disp.DispatchMove(1, core.Point{X: 36, Y: 36}, core.Modifiers{})
+	if disp.Captured(1) != nil || disp.Hovered(1) != nil || leaves != 2 {
+		t.Fatalf("alpha-0 Tint failed to deactivate graphics2d target: cap=%v hov=%v leaves=%d", disp.Captured(1), disp.Hovered(1), leaves)
+	}
+}
+
+func TestGraphics2DHitBoundsAndShearedRespectTintAndMask(t *testing.T) {
+	// 1. Non-sheared HitBounds respects alpha-0 Tint and Mask.
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "ui",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "box",
+				X:  10,
+				Y:  10,
+				Graphics2D: &sceneformat.Graphics2DDoc{
+					Shapes: []sceneformat.Graphics2DShapeDoc{{
+						Kind:   "rect",
+						Width:  40,
+						Height: 40,
+						Fill:   &sceneformat.Graphics2DFillDoc{Color: "#ff0000"},
+					}},
+				},
+			}},
+		}},
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	box := built.Object("box")
+	box.HitMode = sceneformat.HitBounds
+	if hit := built.HitTest(20, 20); hit != box {
+		t.Fatalf("HitBounds baseline HitTest(20,20) = %v, want box", hit)
+	}
+	box.Graphics.Tint = core.RGBA(0xffffff, 0)
+	if hit := built.HitTest(20, 20); hit != nil {
+		t.Fatalf("HitBounds with alpha-0 Tint should miss, got %v", hit.ID)
+	}
+	box.Graphics.Tint = 0
+	mask := sprite.RectMask(core.Bounds{Origin: core.Point{X: 30, Y: 10}, Size: core.Size{Width: 20, Height: 40}})
+	box.Graphics.Mask = &mask
+	if hit := built.HitTest(20, 20); hit != nil {
+		t.Fatalf("HitBounds outside Mask should miss, got %v", hit.ID)
+	}
+	if hit := built.HitTest(40, 20); hit != box {
+		t.Fatalf("HitBounds inside Mask should hit, got %v", hit)
+	}
+
+	// 2. Sheared parent hierarchy (non-uniformly scaled parent + rotated child) respects alpha-0 Tint and Mask.
+	shearedDoc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "ui",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:     "parent",
+				X:      50,
+				Y:      50,
+				ScaleX: sceneformat.Float32(2),
+				ScaleY: sceneformat.Float32(0.5),
+				Children: []sceneformat.ObjectDoc{{
+					ID:       "child",
+					Rotation: float32(math.Pi / 4),
+					Graphics2D: &sceneformat.Graphics2DDoc{
+						Shapes: []sceneformat.Graphics2DShapeDoc{{
+							Kind:   "rect",
+							X:      -20,
+							Y:      -20,
+							Width:  40,
+							Height: 40,
+							Fill:   &sceneformat.Graphics2DFillDoc{Color: "#00cc66"},
+						}},
+					},
+				}},
+			}},
+		}},
+	}
+	sBuilt, err := sceneformat.Build(shearedDoc, nil)
+	if err != nil {
+		t.Fatalf("Build sheared failed: %v", err)
+	}
+	child := sBuilt.Object("child")
+	if hit := sBuilt.HitTest(50, 50); hit != child {
+		t.Fatalf("sheared HitAuto baseline HitTest(50,50) = %v, want child", hit)
+	}
+	for _, mode := range []sceneformat.HitMode{sceneformat.HitAuto, sceneformat.HitBounds} {
+		child.HitMode = mode
+		child.Graphics.Mask = nil
+		child.Graphics.Tint = core.RGBA(0xffffff, 0)
+		if hit := sBuilt.HitTest(50, 50); hit != nil {
+			t.Fatalf("sheared mode=%v alpha-0 Tint should miss, got %v", mode, hit.ID)
+		}
+		child.Graphics.Tint = 0
+		// Mask in child's local drawing space excluding (0, 0): [5, 20] x [-20, 20].
+		localMask := sprite.RectMask(core.Bounds{Origin: core.Point{X: 5, Y: -20}, Size: core.Size{Width: 15, Height: 40}})
+		child.Graphics.Mask = &localMask
+		if hit := sBuilt.HitTest(50, 50); hit != nil {
+			t.Fatalf("sheared mode=%v outside Mask at (50,50)->local(0,0) should miss, got %v", mode, hit.ID)
+		}
+		// Local point (10, 0) transforms via World = Translate(50,50) * Scale(2,0.5) * Rot(45deg).
+		c := float32(math.Cos(math.Pi / 4))
+		s := float32(math.Sin(math.Pi / 4))
+		wx := 50 + 2*(10*c)
+		wy := 50 + 0.5*(10*s)
+		if hit := sBuilt.HitTest(wx, wy); hit != child {
+			t.Fatalf("sheared mode=%v inside Mask at (%v,%v) should hit, got %v", mode, wx, wy, hit)
+		}
 	}
 }
 

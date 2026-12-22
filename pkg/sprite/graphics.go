@@ -137,12 +137,15 @@ type graphicsSubpath struct {
 	subY   float32
 }
 
+var emptyGraphicsLineDash core.LineDash
+
 type graphicsCmd struct {
-	isStroke bool
-	fill     GraphicsFill
-	stroke   GraphicsStroke
-	opStart  int
-	opLen    int
+	isStroke   bool
+	fill       GraphicsFill
+	stroke     GraphicsStroke
+	strokeDash core.LineDash
+	opStart    int
+	opLen      int
 }
 
 type graphicsFlatSubpath struct {
@@ -151,9 +154,10 @@ type graphicsFlatSubpath struct {
 }
 
 type graphicsCmdGeom struct {
-	bounds math2d.Rect
-	valid  bool
-	subs   []graphicsFlatSubpath
+	bounds     math2d.Rect
+	valid      bool
+	subs       []graphicsFlatSubpath
+	strokeSubs []graphicsFlatSubpath
 }
 
 type graphicsGeomCache struct {
@@ -171,12 +175,15 @@ type graphicsGeomCache struct {
 // geometry. Read operations (Draw, Bounds, Contains) are safe for concurrent use
 // once the context is no longer being mutated.
 type GraphicsContext struct {
-	ops           []graphicsPathOp
-	cmds          []graphicsCmd
-	pending       []graphicsSubpath
-	pathCommitted bool
-	nextIsHole    bool
-	lastFillCmd   int
+	ops              []graphicsPathOp
+	cmds             []graphicsCmd
+	pending          []graphicsSubpath
+	pathCommitted    bool
+	pendingSpanValid bool
+	pendingOpStart   int
+	pendingOpLen     int
+	nextIsHole       bool
+	lastFillCmd      int
 
 	geom atomic.Pointer[graphicsGeomCache]
 }
@@ -195,6 +202,9 @@ func (c *GraphicsContext) Clear() *GraphicsContext {
 	c.cmds = c.cmds[:0]
 	c.pending = c.pending[:0]
 	c.pathCommitted = false
+	c.pendingSpanValid = false
+	c.pendingOpStart = 0
+	c.pendingOpLen = 0
 	c.nextIsHole = false
 	c.lastFillCmd = -1
 	c.geom.Store(nil)
@@ -208,17 +218,21 @@ func (c *GraphicsContext) Clone() *GraphicsContext {
 		return nil
 	}
 	out := &GraphicsContext{
-		ops:           slices.Clone(c.ops),
-		cmds:          make([]graphicsCmd, len(c.cmds)),
-		pending:       make([]graphicsSubpath, len(c.pending)),
-		pathCommitted: c.pathCommitted,
-		nextIsHole:    c.nextIsHole,
-		lastFillCmd:   c.lastFillCmd,
+		ops:              slices.Clone(c.ops),
+		cmds:             make([]graphicsCmd, len(c.cmds)),
+		pending:          make([]graphicsSubpath, len(c.pending)),
+		pathCommitted:    c.pathCommitted,
+		pendingSpanValid: c.pendingSpanValid,
+		pendingOpStart:   c.pendingOpStart,
+		pendingOpLen:     c.pendingOpLen,
+		nextIsHole:       c.nextIsHole,
+		lastFillCmd:      c.lastFillCmd,
 	}
 	for i, cmd := range c.cmds {
 		cmd.fill.Gradient = cloneCanvasGradient(cmd.fill.Gradient)
 		cmd.stroke.Gradient = cloneCanvasGradient(cmd.stroke.Gradient)
 		cmd.stroke.Dash = slices.Clone(cmd.stroke.Dash)
+		cmd.strokeDash = core.LineDash(cmd.stroke.Dash)
 		out.cmds[i] = cmd
 	}
 	for i, sub := range c.pending {
@@ -237,6 +251,9 @@ func (c *GraphicsContext) beginShapeEdit() {
 	if c.pathCommitted {
 		c.pending = c.pending[:0]
 		c.pathCommitted = false
+		c.pendingSpanValid = false
+		c.pendingOpStart = 0
+		c.pendingOpLen = 0
 		c.nextIsHole = false
 	}
 }
@@ -270,7 +287,11 @@ func (c *GraphicsContext) activeSubpath() *graphicsSubpath {
 	if len(c.pending) == 0 {
 		return nil
 	}
-	return &c.pending[len(c.pending)-1]
+	sub := &c.pending[len(c.pending)-1]
+	if sub.isHole != c.nextIsHole {
+		return nil
+	}
+	return sub
 }
 
 // MoveTo starts a new subpath at (x, y) and returns c.
@@ -346,19 +367,24 @@ func (c *GraphicsContext) CubicTo(c1x, c1y, c2x, c2y, x, y float32) *GraphicsCon
 // subpath is active, a straight segment connects the current point to the arc's
 // start point, matching Canvas 2D arc semantics.
 func (c *GraphicsContext) Arc(cx, cy, r, startAngle, endAngle float32, ccw bool) *GraphicsContext {
-	if c == nil || !finite(cx) || !finite(cy) || !finite(r) || !finite(startAngle) || !finite(endAngle) || r < 0 {
+	if c == nil || !finite(cx) || !finite(cy) || !finite(r) || !finite(startAngle) || !finite(endAngle) || !(r > 0) {
+		return c
+	}
+	a0, sweep := normalizeArcSweep(float64(startAngle), float64(endAngle), ccw)
+	a1 := a0 + sweep
+	s0, c0 := math.Sincos(a0)
+	sx := float32(float64(cx) + float64(r)*c0)
+	sy := float32(float64(cy) + float64(r)*s0)
+	s1, c1 := math.Sincos(a1)
+	ex := float32(float64(cx) + float64(r)*c1)
+	ey := float32(float64(cy) + float64(r)*s1)
+	if !finite(sx) || !finite(sy) || !finite(ex) || !finite(ey) || !finite(float32(a1)) {
 		return c
 	}
 	c.beginShapeEdit()
 	if !c.canAddOps(2) {
 		return c
 	}
-	s0, c0 := math.Sincos(float64(startAngle))
-	sx := float32(float64(cx) + float64(r)*c0)
-	sy := float32(float64(cy) + float64(r)*s0)
-	s1, c1 := math.Sincos(float64(endAngle))
-	ex := float32(float64(cx) + float64(r)*c1)
-	ey := float32(float64(cy) + float64(r)*s1)
 
 	sub := c.activeSubpath()
 	if sub == nil || !sub.hasPen {
@@ -369,8 +395,8 @@ func (c *GraphicsContext) Arc(cx, cy, r, startAngle, endAngle float32, ccw bool)
 		x:    cx,
 		y:    cy,
 		x1:   r,
-		y1:   startAngle,
-		x2:   endAngle,
+		y1:   float32(a0),
+		x2:   float32(a1),
 		ccw:  ccw,
 	})
 	sub.penX, sub.penY = ex, ey
@@ -466,6 +492,9 @@ func (c *GraphicsContext) Cut() *GraphicsContext {
 	if c.pathCommitted || len(c.pending) == 0 || c.lastFillCmd < 0 || c.lastFillCmd >= len(c.cmds) {
 		c.pending = c.pending[:0]
 		c.pathCommitted = true
+		c.pendingSpanValid = false
+		c.pendingOpStart = 0
+		c.pendingOpLen = 0
 		c.nextIsHole = false
 		return c
 	}
@@ -473,6 +502,9 @@ func (c *GraphicsContext) Cut() *GraphicsContext {
 	if cmd.isStroke {
 		c.pending = c.pending[:0]
 		c.pathCommitted = true
+		c.pendingSpanValid = false
+		c.pendingOpStart = 0
+		c.pendingOpLen = 0
 		c.nextIsHole = false
 		return c
 	}
@@ -496,6 +528,9 @@ func (c *GraphicsContext) Cut() *GraphicsContext {
 	if len(holeOps) == 0 {
 		c.pending = c.pending[:0]
 		c.pathCommitted = true
+		c.pendingSpanValid = false
+		c.pendingOpStart = 0
+		c.pendingOpLen = 0
 		c.nextIsHole = false
 		return c
 	}
@@ -513,6 +548,9 @@ func (c *GraphicsContext) Cut() *GraphicsContext {
 	}
 	c.pending = c.pending[:0]
 	c.pathCommitted = true
+	c.pendingSpanValid = false
+	c.pendingOpStart = 0
+	c.pendingOpLen = 0
 	c.nextIsHole = false
 	c.geom.Store(nil)
 	return c
@@ -614,8 +652,8 @@ func (c *GraphicsContext) RoundRectCorners(x, y, w, h, tl, tr, br, bl float32) *
 		sub.ops = append(sub.ops, graphicsPathOp{
 			kind: gOpCubicTo,
 			x1:   x + w - tr + tr*k, y1: y,
-			x2:   x + w, y2: y + tr - tr*k,
-			x:    x + w, y: y + tr,
+			x2: x + w, y2: y + tr - tr*k,
+			x: x + w, y: y + tr,
 		})
 	}
 	sub.ops = append(sub.ops, graphicsPathOp{kind: gOpLineTo, x: x + w, y: y + h - br})
@@ -623,8 +661,8 @@ func (c *GraphicsContext) RoundRectCorners(x, y, w, h, tl, tr, br, bl float32) *
 		sub.ops = append(sub.ops, graphicsPathOp{
 			kind: gOpCubicTo,
 			x1:   x + w, y1: y + h - br + br*k,
-			x2:   x + w - br + br*k, y2: y + h,
-			x:    x + w - br, y: y + h,
+			x2: x + w - br + br*k, y2: y + h,
+			x: x + w - br, y: y + h,
 		})
 	}
 	sub.ops = append(sub.ops, graphicsPathOp{kind: gOpLineTo, x: x + bl, y: y + h})
@@ -632,8 +670,8 @@ func (c *GraphicsContext) RoundRectCorners(x, y, w, h, tl, tr, br, bl float32) *
 		sub.ops = append(sub.ops, graphicsPathOp{
 			kind: gOpCubicTo,
 			x1:   x + bl - bl*k, y1: y + h,
-			x2:   x, y2: y + h - bl + bl*k,
-			x:    x, y: y + h - bl,
+			x2: x, y2: y + h - bl + bl*k,
+			x: x, y: y + h - bl,
 		})
 	}
 	sub.ops = append(sub.ops, graphicsPathOp{kind: gOpLineTo, x: x, y: y + tl})
@@ -641,8 +679,8 @@ func (c *GraphicsContext) RoundRectCorners(x, y, w, h, tl, tr, br, bl float32) *
 		sub.ops = append(sub.ops, graphicsPathOp{
 			kind: gOpCubicTo,
 			x1:   x, y1: y + tl - tl*k,
-			x2:   x + tl - tl*k, y2: y,
-			x:    x + tl, y: y,
+			x2: x + tl - tl*k, y2: y,
+			x: x + tl, y: y,
 		})
 	}
 	sub.ops = append(sub.ops, graphicsPathOp{kind: gOpClose})
@@ -803,6 +841,7 @@ func (c *GraphicsContext) FillStyle(style GraphicsFill) *GraphicsContext {
 	}
 	if !style.visible() {
 		c.pathCommitted = true
+		c.lastFillCmd = -1
 		c.nextIsHole = false
 		return c
 	}
@@ -852,10 +891,11 @@ func (c *GraphicsContext) StrokeStyle(style GraphicsStroke) *GraphicsContext {
 		strokeCopy.DashOffset = 0
 	}
 	c.cmds = append(c.cmds, graphicsCmd{
-		isStroke: true,
-		stroke:   strokeCopy,
-		opStart:  start,
-		opLen:    count,
+		isStroke:   true,
+		stroke:     strokeCopy,
+		strokeDash: core.LineDash(strokeCopy.Dash),
+		opStart:    start,
+		opLen:      count,
 	})
 	c.pathCommitted = true
 	c.nextIsHole = false
@@ -867,11 +907,10 @@ func (c *GraphicsContext) commitPendingOps() (start, count int) {
 	if len(c.pending) == 0 {
 		return 0, 0
 	}
-	// If the immediately preceding command was committed from the exact same
-	// unedited pending path (e.g. .Rect(...).Fill(...).Stroke(...)), reuse its op span.
-	if c.pathCommitted && len(c.cmds) > 0 {
-		prev := c.cmds[len(c.cmds)-1]
-		return prev.opStart, prev.opLen
+	// If the current unedited pending path was already committed into c.ops
+	// (e.g. .Rect(...).Fill(...).Stroke(...)), reuse its exact op span.
+	if c.pendingSpanValid {
+		return c.pendingOpStart, c.pendingOpLen
 	}
 	// Determine outer winding sign from the first non-hole subpath (default CW = +1 in Y-down).
 	outerSign := 0
@@ -900,7 +939,13 @@ func (c *GraphicsContext) commitPendingOps() (start, count int) {
 		}
 		c.ops = append(c.ops, ops...)
 	}
-	return start, len(c.ops) - start
+	count = len(c.ops) - start
+	if count > 0 {
+		c.pendingSpanValid = true
+		c.pendingOpStart = start
+		c.pendingOpLen = count
+	}
+	return start, count
 }
 
 // Bounds returns the local-space axis-aligned bounding rectangle of all committed
@@ -939,7 +984,7 @@ func (c *GraphicsContext) Contains(p math2d.Vec2) bool {
 				return true
 			}
 		} else {
-			if pointInStrokedSubpaths(p, cg.subs, cmd.stroke) {
+			if pointInStrokedSubpaths(p, cg.strokeSubs, cmd.stroke) {
 				return true
 			}
 		}
@@ -1104,13 +1149,8 @@ func (g *Graphics) transformFinite() bool {
 		!finite(g.SkewX) || !finite(g.SkewY) {
 		return false
 	}
-	if g.SkewX != 0 || g.SkewY != 0 {
-		m := g.Transform()
-		if !finite(m.A) || !finite(m.B) || !finite(m.C) || !finite(m.D) || !finite(m.Tx) || !finite(m.Ty) {
-			return false
-		}
-	}
-	return true
+	m := g.Transform()
+	return finite(m.A) && finite(m.B) && finite(m.C) && finite(m.D) && finite(m.Tx) && finite(m.Ty)
 }
 
 func (g *Graphics) hidden() bool {
@@ -1379,7 +1419,7 @@ func (g *Graphics) Draw(d *core.Drawing) {
 
 	alphaApplied := false
 	curAlpha := float32(1)
-	hadDash := false
+	dashCleared := false
 
 	for i := range ctx.cmds {
 		cmd := &ctx.cmds[i]
@@ -1446,13 +1486,13 @@ func (g *Graphics) Draw(d *core.Drawing) {
 			d.SetLineJoin(cmd.stroke.Join)
 			d.SetMiterLimit(cmd.stroke.effectiveMiterLimit())
 			if len(cmd.stroke.Dash) > 0 {
-				d.SetLineDash(cmd.stroke.Dash...)
+				d.Ops = append(d.Ops, core.DrawOp{Kind: core.DrawLineDash, Dash: &cmd.strokeDash})
 				d.SetLineDashOffset(cmd.stroke.DashOffset)
-				hadDash = true
-			} else if hadDash {
-				d.SetLineDash()
+				dashCleared = false
+			} else if !dashCleared {
+				d.Ops = append(d.Ops, core.DrawOp{Kind: core.DrawLineDash, Dash: &emptyGraphicsLineDash})
 				d.SetLineDashOffset(0)
-				hadDash = false
+				dashCleared = true
 			}
 			d.Stroke()
 		}
@@ -1491,7 +1531,7 @@ func (g *Graphics) Bounds() math2d.Rect {
 				}
 			}
 		} else {
-			addStrokedBoundsTransformed(&bb, cg.subs, cmd.stroke, m)
+			addStrokedBoundsTransformed(&bb, cg.strokeSubs, cmd.stroke, m)
 		}
 	}
 	return bb.rect()
@@ -1591,6 +1631,7 @@ func buildGraphicsGeomCache(cmds []graphicsCmd, ops []graphicsPathOp) *graphicsG
 			continue
 		}
 		var cb boundsBuilder
+		var strokeSubs []graphicsFlatSubpath
 		if !cmd.isStroke {
 			for _, sub := range subs {
 				for _, pt := range sub.pts {
@@ -1598,14 +1639,20 @@ func buildGraphicsGeomCache(cmds []graphicsCmd, ops []graphicsPathOp) *graphicsG
 				}
 			}
 		} else {
-			addStrokedBoundsTransformed(&cb, subs, cmd.stroke, math2d.Identity())
+			if len(cmd.stroke.Dash) > 0 {
+				strokeSubs = cleanStrokeSubpaths(applyDashToSubpaths(subs, cmd.stroke.Dash, cmd.stroke.DashOffset))
+			} else {
+				strokeSubs = cleanStrokeSubpaths(subs)
+			}
+			addStrokedBoundsTransformed(&cb, strokeSubs, cmd.stroke, math2d.Identity())
 		}
 		if cb.has {
 			r := cb.rect()
 			cache.cmds[i] = graphicsCmdGeom{
-				bounds: r,
-				valid:  true,
-				subs:   subs,
+				bounds:     r,
+				valid:      true,
+				subs:       subs,
+				strokeSubs: strokeSubs,
 			}
 			total.addRect(r)
 		}
@@ -1645,8 +1692,14 @@ func flattenPathOps(ops []graphicsPathOp) []graphicsFlatSubpath {
 				subX, subY = nx, ny
 				hasPen = true
 				cur = []math2d.Vec2{{X: op.x, Y: op.y}}
-			} else if nx != penX || ny != penY {
-				cur = append(cur, math2d.Vec2{X: op.x, Y: op.y})
+			} else {
+				if len(cur) == 0 {
+					subX, subY = penX, penY
+					cur = []math2d.Vec2{{X: float32(penX), Y: float32(penY)}}
+				}
+				if nx != penX || ny != penY {
+					cur = append(cur, math2d.Vec2{X: op.x, Y: op.y})
+				}
 			}
 			penX, penY = nx, ny
 		case gOpQuadTo:
@@ -1657,6 +1710,9 @@ func flattenPathOps(ops []graphicsPathOp) []graphicsFlatSubpath {
 				subX, subY = c1x, c1y
 				hasPen = true
 				cur = []math2d.Vec2{{X: op.x1, Y: op.y1}}
+			} else if len(cur) == 0 {
+				subX, subY = penX, penY
+				cur = []math2d.Vec2{{X: float32(penX), Y: float32(penY)}}
 			}
 			cur = flattenQuad(cur, penX, penY, c1x, c1y, ex, ey, 0)
 			penX, penY = ex, ey
@@ -1669,6 +1725,9 @@ func flattenPathOps(ops []graphicsPathOp) []graphicsFlatSubpath {
 				subX, subY = c1x, c1y
 				hasPen = true
 				cur = []math2d.Vec2{{X: op.x1, Y: op.y1}}
+			} else if len(cur) == 0 {
+				subX, subY = penX, penY
+				cur = []math2d.Vec2{{X: float32(penX), Y: float32(penY)}}
 			}
 			cur = flattenCubic(cur, penX, penY, c1x, c1y, c2x, c2y, ex, ey, 0)
 			penX, penY = ex, ey
@@ -1694,10 +1753,20 @@ func flattenPathOps(ops []graphicsPathOp) []graphicsFlatSubpath {
 				ang := a0 + sweep*float64(s)/float64(steps)
 				sn, cs := math.Sincos(ang)
 				px, py := cx+r*cs, cy+r*sn
-				if s == 0 && !hasPen {
-					subX, subY = px, py
-					hasPen = true
-					cur = []math2d.Vec2{{X: float32(px), Y: float32(py)}}
+				if s == 0 {
+					if !hasPen {
+						subX, subY = px, py
+						hasPen = true
+						cur = []math2d.Vec2{{X: float32(px), Y: float32(py)}}
+					} else {
+						if len(cur) == 0 {
+							subX, subY = penX, penY
+							cur = []math2d.Vec2{{X: float32(penX), Y: float32(penY)}}
+						}
+						if math.Abs(px-penX) > 1e-7 || math.Abs(py-penY) > 1e-7 {
+							cur = append(cur, math2d.Vec2{X: float32(px), Y: float32(py)})
+						}
+					}
 				} else if len(cur) == 0 || math.Abs(px-penX) > 1e-7 || math.Abs(py-penY) > 1e-7 {
 					cur = append(cur, math2d.Vec2{X: float32(px), Y: float32(py)})
 				}
@@ -1707,7 +1776,6 @@ func flattenPathOps(ops []graphicsPathOp) []graphicsFlatSubpath {
 			if hasPen {
 				flush(true)
 				penX, penY = subX, subY
-				hasPen = false
 			}
 		}
 	}
@@ -1854,10 +1922,15 @@ func reverseSubpathOps(ops []graphicsPathOp) []graphicsPathOp {
 			segs = append(segs, seg{op: op, startX: penX, startY: penY, endX: op.x, endY: op.y})
 			penX, penY = op.x, op.y
 		case gOpArc:
-			s0, c0 := math.Sincos(float64(op.y1))
+			if !(op.x1 > 0) {
+				continue
+			}
+			a0, sweep := normalizeArcSweep(float64(op.y1), float64(op.x2), op.ccw)
+			a1 := a0 + sweep
+			s0, c0 := math.Sincos(a0)
 			ax0 := float32(float64(op.x) + float64(op.x1)*c0)
 			ay0 := float32(float64(op.y) + float64(op.x1)*s0)
-			s1, c1 := math.Sincos(float64(op.x2))
+			s1, c1 := math.Sincos(a1)
 			ax1 := float32(float64(op.x) + float64(op.x1)*c1)
 			ay1 := float32(float64(op.y) + float64(op.x1)*s1)
 			if hasStart && (math.Abs(float64(ax0-penX)) > 1e-5 || math.Abs(float64(ay0-penY)) > 1e-5) {
@@ -1869,7 +1942,10 @@ func reverseSubpathOps(ops []graphicsPathOp) []graphicsPathOp {
 				subX, subY = ax0, ay0
 				hasStart = true
 			}
-			segs = append(segs, seg{op: op, startX: ax0, startY: ay0, endX: ax1, endY: ay1})
+			normOp := op
+			normOp.y1 = float32(a0)
+			normOp.x2 = float32(a1)
+			segs = append(segs, seg{op: normOp, startX: ax0, startY: ay0, endX: ax1, endY: ay1})
 			penX, penY = ax1, ay1
 		case gOpClose:
 			closed = true
@@ -1993,6 +2069,20 @@ func cleanStrokePolyline(pts []math2d.Vec2, closed bool) []math2d.Vec2 {
 	return out
 }
 
+func cleanStrokeSubpaths(subs []graphicsFlatSubpath) []graphicsFlatSubpath {
+	if len(subs) == 0 {
+		return nil
+	}
+	out := make([]graphicsFlatSubpath, 0, len(subs))
+	for _, sub := range subs {
+		pts := cleanStrokePolyline(sub.pts, sub.closed)
+		if len(pts) > 0 {
+			out = append(out, graphicsFlatSubpath{pts: pts, closed: sub.closed})
+		}
+	}
+	return out
+}
+
 func applyDashToSubpaths(subs []graphicsFlatSubpath, dash []float32, offset float32) []graphicsFlatSubpath {
 	if len(dash) == 0 {
 		return subs
@@ -2004,6 +2094,29 @@ func applyDashToSubpaths(subs []graphicsFlatSubpath, dash []float32, offset floa
 	if !(period > 1e-9) {
 		return subs
 	}
+	// Pre-check total dash expansion budget against maxGraphicsOps so tiny dashes
+	// on huge paths degrade safely to the solid stroke envelope instead of OOM/hanging.
+	var totalLen float64
+	for _, sub := range subs {
+		n := len(sub.pts)
+		if n < 2 {
+			continue
+		}
+		segCount := n - 1
+		if sub.closed {
+			segCount = n
+		}
+		for i := 0; i < segCount; i++ {
+			p0 := sub.pts[i]
+			p1 := sub.pts[(i+1)%n]
+			totalLen += math.Hypot(float64(p1.X)-float64(p0.X), float64(p1.Y)-float64(p0.Y))
+		}
+	}
+	estTransitions := (totalLen / period) * float64(len(dash))
+	if math.IsNaN(estTransitions) || math.IsInf(estTransitions, 0) || estTransitions > float64(maxGraphicsOps) {
+		return subs
+	}
+
 	off := math.Mod(float64(offset), period)
 	if off < 0 {
 		off += period
@@ -2011,13 +2124,20 @@ func applyDashToSubpaths(subs []graphicsFlatSubpath, dash []float32, offset floa
 	startIdx := 0
 	startDrawing := true
 	remInit := float64(dash[0])
-	for off >= remInit-1e-9 {
+	// Preserve a leading zero-length dash dot at distance 0 (e.g. [0, 10] with offset 0).
+	for steps := 0; steps < len(dash) && off > 1e-9 && off >= remInit-1e-9; steps++ {
 		off -= remInit
+		if off < 0 {
+			off = 0
+		}
 		startIdx = (startIdx + 1) % len(dash)
 		startDrawing = !startDrawing
 		remInit = float64(dash[startIdx])
 	}
 	remInit -= off
+	if remInit < 0 {
+		remInit = 0
+	}
 
 	var out []graphicsFlatSubpath
 	for _, sub := range subs {
@@ -2034,11 +2154,15 @@ func applyDashToSubpaths(subs []graphicsFlatSubpath, dash []float32, offset floa
 		drawing := startDrawing
 		rem := remInit
 		var active []math2d.Vec2
-		flush := func() {
+		flush := func() bool {
 			if len(active) >= 2 {
+				if len(out) >= maxGraphicsOps {
+					return false
+				}
 				out = append(out, graphicsFlatSubpath{pts: active, closed: false})
 			}
 			active = nil
+			return true
 		}
 		for i := 0; i < segCount; i++ {
 			p0 := pts[i]
@@ -2066,7 +2190,9 @@ func applyDashToSubpaths(subs []graphicsFlatSubpath, dash []float32, offset floa
 				rem -= step
 				if rem <= 1e-9 {
 					if drawing {
-						flush()
+						if !flush() {
+							return subs
+						}
 					}
 					dashIdx = (dashIdx + 1) % len(dash)
 					rem = float64(dash[dashIdx])
@@ -2074,21 +2200,23 @@ func applyDashToSubpaths(subs []graphicsFlatSubpath, dash []float32, offset floa
 				}
 			}
 		}
-		flush()
+		if !sub.closed && drawing && rem <= 1e-9 && len(active) == 0 {
+			endPt := pts[n-1]
+			active = []math2d.Vec2{endPt, endPt}
+		}
+		if !flush() {
+			return subs
+		}
 	}
 	return out
 }
 
-func addStrokedBoundsTransformed(bb *boundsBuilder, subs []graphicsFlatSubpath, st GraphicsStroke, m math2d.Affine) {
+func addStrokedBoundsTransformed(bb *boundsBuilder, effectiveSubs []graphicsFlatSubpath, st GraphicsStroke, m math2d.Affine) {
 	hw := float64(st.Width) * 0.5
 	if !(hw > 0) || math.IsInf(hw, 0) {
 		return
 	}
 	miterLimit := float64(st.effectiveMiterLimit())
-	effectiveSubs := subs
-	if len(st.Dash) > 0 {
-		effectiveSubs = applyDashToSubpaths(subs, st.Dash, st.DashOffset)
-	}
 	addLocal := func(lx, ly float64) {
 		tp := m.TransformPoint(math2d.Vec2{X: float32(lx), Y: float32(ly)})
 		bb.addVec(tp)
@@ -2104,7 +2232,7 @@ func addStrokedBoundsTransformed(bb *boundsBuilder, subs []graphicsFlatSubpath, 
 	}
 
 	for _, sub := range effectiveSubs {
-		pts := cleanStrokePolyline(sub.pts, sub.closed)
+		pts := sub.pts
 		n := len(pts)
 		if n < 2 {
 			if n == 1 && st.Cap == core.CapRound {
@@ -2203,7 +2331,7 @@ func addStrokedBoundsTransformed(bb *boundsBuilder, subs []graphicsFlatSubpath, 
 	}
 }
 
-func pointInStrokedSubpaths(p math2d.Vec2, subs []graphicsFlatSubpath, st GraphicsStroke) bool {
+func pointInStrokedSubpaths(p math2d.Vec2, effectiveSubs []graphicsFlatSubpath, st GraphicsStroke) bool {
 	hw := float64(st.Width) * 0.5
 	if !(hw > 0) {
 		return false
@@ -2212,13 +2340,8 @@ func pointInStrokedSubpaths(p math2d.Vec2, subs []graphicsFlatSubpath, st Graphi
 	miterLimit := float64(st.effectiveMiterLimit())
 	px, py := float64(p.X), float64(p.Y)
 
-	effectiveSubs := subs
-	if len(st.Dash) > 0 {
-		effectiveSubs = applyDashToSubpaths(subs, st.Dash, st.DashOffset)
-	}
-
 	for _, sub := range effectiveSubs {
-		pts := cleanStrokePolyline(sub.pts, sub.closed)
+		pts := sub.pts
 		n := len(pts)
 		if n < 2 {
 			if n == 1 && st.Cap == core.CapRound {

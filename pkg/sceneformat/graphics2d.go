@@ -877,7 +877,11 @@ func builtGraphicsContains(bo *BuiltObject, lx, ly float32) bool {
 	if bo == nil || bo.Graphics == nil || bo.Graphics.Context == nil {
 		return false
 	}
-	if bo.Graphics.Alpha <= 0 || !isFinite(bo.Graphics.Alpha) || math.IsNaN(float64(lx)) || math.IsNaN(float64(ly)) {
+	g := bo.Graphics
+	if g.Alpha <= 0 || !isFinite(g.Alpha) || math.IsNaN(float64(lx)) || math.IsNaN(float64(ly)) {
+		return false
+	}
+	if g.Tint != 0 && g.Tint&0xff == 0 {
 		return false
 	}
 	if bo.graphicsSheared {
@@ -889,20 +893,22 @@ func builtGraphicsContains(bo *BuiltObject, lx, ly float32) bool {
 		if !isFinite(local.X) || !isFinite(local.Y) {
 			return false
 		}
-		if bo.Doc != nil {
-			local.X += bo.Doc.OriginX
-			local.Y += bo.Doc.OriginY
+		if g.Mask != nil && !g.Mask.Contains(local) {
+			return false
 		}
 		if bo.HitMode == HitBounds {
-			b := bo.Graphics.Context.Bounds()
+			b := g.Bounds()
 			return !b.Empty() && local.X >= b.X && local.X <= b.X+b.W && local.Y >= b.Y && local.Y <= b.Y+b.H
 		}
-		return bo.Graphics.Context.Contains(local)
+		return g.Contains(local)
 	}
 	pt := math2d.Vec2{X: lx, Y: ly}
+	if g.Mask != nil && !g.Mask.Contains(pt) {
+		return false
+	}
 	if bo.HitMode == HitBounds {
-		b := bo.Graphics.Bounds()
+		b := g.Bounds()
 		return !b.Empty() && pt.X >= b.X && pt.X <= b.X+b.W && pt.Y >= b.Y && pt.Y <= b.Y+b.H
 	}
-	return bo.Graphics.Contains(pt)
+	return g.Contains(pt)
 }

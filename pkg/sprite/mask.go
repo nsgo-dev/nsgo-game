@@ -4,6 +4,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -59,6 +60,16 @@ func EllipseMask(cx, cy, rx, ry float32) Mask {
 // PolygonMask returns a mask that clips drawing to the closed polygon formed by points.
 func PolygonMask(points []core.Point) Mask {
 	return Mask{kind: maskPolygon, points: slices.Clone(points)}
+}
+
+// Contains reports whether drawing-space point p lies inside m.
+// A zero (unmasked) Mask returns true for any finite point; an empty mask or
+// non-finite point returns false.
+func (m Mask) Contains(p math2d.Vec2) bool {
+	if !finite(p.X) || !finite(p.Y) {
+		return false
+	}
+	return maskContainsPoint(m, p)
 }
 
 // DrawMasked clips d to mask, runs draw, and restores d's state. A zero Mask runs draw without clipping; a mask with no area skips draw.
