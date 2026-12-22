@@ -63,6 +63,28 @@ func (r *Renderer) SetParticles3D(emitters ...*particles.Emitter3D) {
 	r.particlesDirty = true
 }
 
+const initialParticleGPUCap = 256
+
+// initialParticleBufferCap returns the initial GPU instance buffer capacity for a 3D particle emitter:
+// bounded by particles.MaxParticlesLimit and capped at initialParticleGPUCap when idle so a scene with a
+// large maxParticles never allocates its full buffer at build time; GPUParticles3D.Upload grows geometrically on demand.
+func initialParticleBufferCap(maxParticles, live int) int {
+	capWant := maxParticles
+	if capWant <= 0 {
+		capWant = initialParticleGPUCap
+	}
+	if capWant > particles.MaxParticlesLimit {
+		capWant = particles.MaxParticlesLimit
+	}
+	if capWant > initialParticleGPUCap {
+		capWant = initialParticleGPUCap
+	}
+	if live > capWant {
+		capWant = live
+	}
+	return capWant
+}
+
 func (r *Renderer) setupHandleParticles(slot uint32, b *Built) error {
 	if len(b.Emitters3D) == 0 {
 		return nil
@@ -74,10 +96,7 @@ func (r *Renderer) setupHandleParticles(slot uint32, b *Built) error {
 			continue
 		}
 		flipbook := em.Emitter.Flipbook.Active()
-		capWant := em.Emitter.MaxParticles
-		if capWant <= 0 {
-			capWant = 256
-		}
+		capWant := initialParticleBufferCap(em.Emitter.MaxParticles, em.Emitter.TotalCount())
 		gp, err := particles.NewGPUParticles3D(nil, r.dev, particles.GPUParticles3DOptions{
 			Label:    fmt.Sprintf("%s.particles3d.%d.%d", r.label, slot, i),
 			Capacity: capWant,
@@ -329,7 +348,7 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
 				flipbook := em.Emitter.Flipbook.Active()
 				textured := pe.texGroup != nil || flipbook
 				if pe.gpu == nil || pe.flipbook != flipbook {
-					capWant := max(em.Emitter.MaxParticles, n)
+					capWant := initialParticleBufferCap(em.Emitter.MaxParticles, n)
 					next, err := particles.NewGPUParticles3D(nil, r.dev, particles.GPUParticles3DOptions{
 						Label:    fmt.Sprintf("%s.particles3d.%d.%d", r.label, hSlot, i),
 						Capacity: capWant,

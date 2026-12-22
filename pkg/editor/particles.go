@@ -924,10 +924,13 @@ func (e *Editor) SetParticleShape(shape particles.Shape) error {
 	})
 }
 
-// SetParticleRate sets Config.Rate to a finite, non-negative number of particles per second; zero disables continuous emission.
+// SetParticleRate sets Config.Rate to a finite, non-negative number of particles per second up to particles.MaxRateLimit; zero disables continuous emission.
 func (e *Editor) SetParticleRate(rate float32) error {
 	if !isFiniteFloat32(rate) || rate < 0 {
 		return errors.New("editor: particle rate must be finite and non-negative")
+	}
+	if rate > particles.MaxRateLimit {
+		return fmt.Errorf("editor: particle rate %g exceeds limit %d", rate, particles.MaxRateLimit)
 	}
 	return e.EditParticleEmitter("Set particle rate", func(cfg *particles.Config) error {
 		cfg.Rate = rate
@@ -935,10 +938,13 @@ func (e *Editor) SetParticleRate(rate float32) error {
 	})
 }
 
-// SetParticleMaxParticles sets Config.MaxParticles to a non-negative live-particle cap; zero selects the emitter's default.
+// SetParticleMaxParticles sets Config.MaxParticles to a non-negative live-particle cap up to particles.MaxParticlesLimit; zero selects the emitter's default.
 func (e *Editor) SetParticleMaxParticles(n int) error {
 	if n < 0 {
 		return errors.New("editor: maxParticles must be non-negative")
+	}
+	if n > particles.MaxParticlesLimit {
+		return fmt.Errorf("editor: maxParticles %d exceeds limit %d", n, particles.MaxParticlesLimit)
 	}
 	return e.EditParticleEmitter("Set max particles", func(cfg *particles.Config) error {
 		cfg.MaxParticles = n
@@ -946,10 +952,26 @@ func (e *Editor) SetParticleMaxParticles(n int) error {
 	})
 }
 
-// AddParticleBurst appends b to Config.Bursts; Time and Interval are non-negative durations and Count is non-negative.
-func (e *Editor) AddParticleBurst(b particles.Burst) error {
-	if b.Time < 0 || b.Count < 0 || b.Interval < 0 {
+func validateEditorParticleBurst(b particles.Burst) error {
+	if b.Time < 0 || b.Count < 0 || b.CountMax < 0 || b.Interval < 0 {
 		return errors.New("editor: burst time, count and interval must be non-negative")
+	}
+	if b.Count > particles.MaxParticlesLimit {
+		return fmt.Errorf("editor: burst count %d exceeds limit %d", b.Count, particles.MaxParticlesLimit)
+	}
+	if b.CountMax > particles.MaxParticlesLimit {
+		return fmt.Errorf("editor: burst countMax %d exceeds limit %d", b.CountMax, particles.MaxParticlesLimit)
+	}
+	if b.CountMax > 0 && b.CountMax < b.Count {
+		return fmt.Errorf("editor: burst countMax %d must not be less than count %d", b.CountMax, b.Count)
+	}
+	return nil
+}
+
+// AddParticleBurst appends b to Config.Bursts; Time and Interval are non-negative durations and Count/CountMax are in [0, particles.MaxParticlesLimit].
+func (e *Editor) AddParticleBurst(b particles.Burst) error {
+	if err := validateEditorParticleBurst(b); err != nil {
+		return err
 	}
 	return e.EditParticleEmitter("Add particle burst", func(cfg *particles.Config) error {
 		cfg.Bursts = append(cfg.Bursts, b)
@@ -957,10 +979,10 @@ func (e *Editor) AddParticleBurst(b particles.Burst) error {
 	})
 }
 
-// SetParticleBurst replaces Config.Bursts[index] with b; index must exist, Time and Interval are non-negative durations, and Count is non-negative.
+// SetParticleBurst replaces Config.Bursts[index] with b; index must exist, Time and Interval are non-negative durations, and Count/CountMax are in [0, particles.MaxParticlesLimit].
 func (e *Editor) SetParticleBurst(index int, b particles.Burst) error {
-	if b.Time < 0 || b.Count < 0 || b.Interval < 0 {
-		return errors.New("editor: burst time, count and interval must be non-negative")
+	if err := validateEditorParticleBurst(b); err != nil {
+		return err
 	}
 	return e.EditParticleEmitter("Edit particle burst", func(cfg *particles.Config) error {
 		if index < 0 || index >= len(cfg.Bursts) {
@@ -1113,11 +1135,14 @@ func (e *Editor) SetParticleTrailEnabled(enabled bool) error {
 	})
 }
 
-// SetParticleTrail copies trail to Config.Trail or clears it with nil; MaxPoints is non-negative, Lifetime is non-negative finite seconds, and MinDistance and Width are non-negative finite points.
+// SetParticleTrail copies trail to Config.Trail or clears it with nil; MaxPoints is in [0, particles.MaxTrailPointsLimit], Lifetime is non-negative finite seconds, and MinDistance and Width are non-negative finite points.
 func (e *Editor) SetParticleTrail(trail *particles.TrailConfig) error {
 	if trail != nil {
 		if trail.MaxPoints < 0 {
 			return errors.New("editor: trail maxPoints must be non-negative")
+		}
+		if trail.MaxPoints > particles.MaxTrailPointsLimit {
+			return fmt.Errorf("editor: trail maxPoints %d exceeds limit %d", trail.MaxPoints, particles.MaxTrailPointsLimit)
 		}
 		if !isFiniteFloat32(trail.Lifetime) || trail.Lifetime < 0 {
 			return errors.New("editor: trail lifetime must be finite and non-negative")
@@ -1142,8 +1167,17 @@ func (e *Editor) SetParticleTrail(trail *particles.TrailConfig) error {
 	})
 }
 
-// AddParticleSubEmitter appends a deep copy of rule to Config.SubEmitters; BurstCount <= 0 defaults to one child per trigger and InheritVelocity is a parent-velocity multiplier.
+// AddParticleSubEmitter appends a deep copy of rule to Config.SubEmitters; BurstCount must be in [0, particles.MaxParticlesLimit] (0 defaults to one child per trigger) and InheritVelocity is a finite parent-velocity multiplier.
 func (e *Editor) AddParticleSubEmitter(rule particles.SubEmitterRule) error {
+	if !isFiniteFloat32(rule.InheritVelocity) {
+		return errors.New("editor: sub-emitter inheritVelocity must be finite")
+	}
+	if rule.BurstCount < 0 {
+		return errors.New("editor: sub-emitter burstCount must be non-negative")
+	}
+	if rule.BurstCount > particles.MaxParticlesLimit {
+		return fmt.Errorf("editor: sub-emitter burstCount %d exceeds limit %d", rule.BurstCount, particles.MaxParticlesLimit)
+	}
 	return e.EditParticleEmitter("Add sub-emitter", func(cfg *particles.Config) error {
 		r := rule
 		r.Config = cloneParticleConfig(rule.Config)
@@ -1152,13 +1186,16 @@ func (e *Editor) AddParticleSubEmitter(rule particles.SubEmitterRule) error {
 	})
 }
 
-// SetParticleSubEmitter sets Trigger, BurstCount, and InheritVelocity on Config.SubEmitters[index]; index must exist, burstCount must be non-negative, and inheritVelocity must be a finite parent-velocity multiplier.
+// SetParticleSubEmitter sets Trigger, BurstCount, and InheritVelocity on Config.SubEmitters[index]; index must exist, burstCount must be in [0, particles.MaxParticlesLimit], and inheritVelocity must be a finite parent-velocity multiplier.
 func (e *Editor) SetParticleSubEmitter(index int, trigger particles.SubEmitterTrigger, burstCount int, inheritVelocity float32) error {
 	if !isFiniteFloat32(inheritVelocity) {
 		return errors.New("editor: sub-emitter inheritVelocity must be finite")
 	}
 	if burstCount < 0 {
 		return errors.New("editor: sub-emitter burstCount must be non-negative")
+	}
+	if burstCount > particles.MaxParticlesLimit {
+		return fmt.Errorf("editor: sub-emitter burstCount %d exceeds limit %d", burstCount, particles.MaxParticlesLimit)
 	}
 	return e.EditParticleEmitter("Edit sub-emitter", func(cfg *particles.Config) error {
 		if index < 0 || index >= len(cfg.SubEmitters) {

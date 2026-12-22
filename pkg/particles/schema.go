@@ -22,16 +22,16 @@ type EmitterFieldsDoc struct {
 	Space string `yaml:"space,omitempty" schema:"enum=world|local"`
 	// Shape controls where new particles spawn relative to the emitter's origin.
 	Shape *ShapeDoc `yaml:"shape,omitempty"`
-	// Rate is how many particles emit per second during Update; 0 disables continuous emission.
-	Rate float32 `yaml:"rate,omitempty"`
+	// Rate is how many particles emit per second during Update (0 disables continuous emission; at most 100000).
+	Rate float32 `yaml:"rate,omitempty" schema:"minimum=0,maximum=100000"`
 	// RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.
 	RateCurve []FloatStopDoc `yaml:"rateCurve,omitempty"`
 	// RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as "1s".
 	RateCurveDuration time.Duration `yaml:"rateCurveDuration,omitempty"`
 	// Bursts schedules automatic bursts of particles at specific elapsed times during Update.
 	Bursts []BurstDoc `yaml:"bursts,omitempty"`
-	// MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).
-	MaxParticles int `yaml:"maxParticles,omitempty"`
+	// MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000).
+	MaxParticles int `yaml:"maxParticles,omitempty" schema:"minimum=0,maximum=100000"`
 	// Overflow controls what happens when emission reaches maxParticles: "drop" (default) or "killOldest".
 	Overflow string `yaml:"overflow,omitempty" schema:"enum=drop|killOldest"`
 	// LifetimeMin is the minimum particle lifetime as a Go duration string such as "300ms".
@@ -162,10 +162,10 @@ type ShapeDoc struct {
 type BurstDoc struct {
 	// Time is the elapsed emitter time when the first burst fires, as a Go duration string such as "250ms".
 	Time time.Duration `yaml:"time,omitempty"`
-	// Count is the minimum number of particles emitted on each firing.
-	Count int `yaml:"count,omitempty" schema:"minimum=0"`
-	// CountMax, when greater than count, picks a uniform random integer count in [count, countMax] inclusive on each firing.
-	CountMax int `yaml:"countMax,omitempty" schema:"minimum=0"`
+	// Count is the minimum number of particles emitted on each firing (at most 100000).
+	Count int `yaml:"count,omitempty" schema:"minimum=0,maximum=100000"`
+	// CountMax, when greater than count, picks a uniform random integer count in [count, countMax] inclusive on each firing (at most 100000).
+	CountMax int `yaml:"countMax,omitempty" schema:"minimum=0,maximum=100000"`
 	// Cycles is how many times the burst fires (0 or 1 means once; negative repeats indefinitely every interval).
 	Cycles int `yaml:"cycles,omitempty"`
 	// Interval is the delay between repeated firings as a Go duration string such as "1s".
@@ -210,8 +210,8 @@ type CollisionDoc struct {
 
 // TrailDoc describes per-particle ribbon trail settings in YAML.
 type TrailDoc struct {
-	// MaxPoints caps the recorded polyline vertices per trail (defaults to 64 when 0).
-	MaxPoints int `yaml:"maxPoints,omitempty"`
+	// MaxPoints caps the recorded polyline vertices per trail (defaults to 64 when 0; at most 512).
+	MaxPoints int `yaml:"maxPoints,omitempty" schema:"minimum=0,maximum=512"`
 	// Lifetime is how long each trail vertex lives in seconds (defaults to 0.5 when 0).
 	Lifetime float32 `yaml:"lifetime,omitempty"`
 	// MinDistance is the minimum spacing in points between consecutive trail vertices.
@@ -232,8 +232,8 @@ type TrailDoc struct {
 type SubEmitterDoc struct {
 	// Trigger selects which parent particle event fires the burst: "birth", "death" or "collision".
 	Trigger string `yaml:"trigger,omitempty" schema:"enum=birth|death|collision"`
-	// BurstCount is how many child particles to emit on each trigger event.
-	BurstCount int `yaml:"burstCount,omitempty"`
+	// BurstCount is how many child particles to emit on each trigger event (at most 100000).
+	BurstCount int `yaml:"burstCount,omitempty" schema:"minimum=0,maximum=100000"`
 	// InheritVelocity multiplies parent velocity added to each spawned child particle.
 	InheritVelocity float32 `yaml:"inheritVelocity,omitempty"`
 	// Config configures the child emitter (without a version key).

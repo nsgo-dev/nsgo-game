@@ -567,7 +567,14 @@ func clampBoundFloat(field string, v float64) float64 {
 		last = field[dot+1:]
 	}
 	switch last {
-	case "rate", "dampingMin", "dampingMax", "drag", "spread",
+	case "rate", "frequency":
+		if v < 0 {
+			return 0
+		}
+		if v > MaxRateLimit {
+			return MaxRateLimit
+		}
+	case "dampingMin", "dampingMax", "drag", "spread",
 		"scaleMin", "scaleMax",
 		"sizeMin", "sizeMax", "radius", "innerRadius", "width", "height", "depth", "length", "angle",
 		"bounce", "lifetime", "minDistance",
@@ -579,14 +586,35 @@ func clampBoundFloat(field string, v float64) float64 {
 	return v
 }
 
-// clampBoundInt clamps a scaled int value for inherently non-negative integer fields.
-func clampBoundInt(field string, v int) int {
+// clampBoundInt clamps a scaled int value for bounded integer fields.
+func clampBoundInt(field string, v, maxParticlesLimit int) int {
 	last := field
 	if dot := strings.LastIndexByte(field, '.'); dot >= 0 {
 		last = field[dot+1:]
 	}
 	switch last {
-	case "maxParticles", "fallbackMaxParticles", "count", "countMax", "burstCount", "maxPoints", "columns", "rows":
+	case "maxParticles":
+		if v < 0 {
+			return 0
+		}
+		if maxParticlesLimit > 0 && v > maxParticlesLimit {
+			return maxParticlesLimit
+		}
+	case "fallbackMaxParticles", "maxTotalParticles", "count", "countMax", "burstCount", "amount":
+		if v < 0 {
+			return 0
+		}
+		if v > MaxParticlesLimit {
+			return MaxParticlesLimit
+		}
+	case "maxPoints":
+		if v < 0 {
+			return 0
+		}
+		if v > MaxTrailPointsLimit {
+			return MaxTrailPointsLimit
+		}
+	case "columns", "rows":
 		if v < 0 {
 			return 0
 		}
@@ -608,7 +636,7 @@ func scaleFloat32Param(b EffectBinding, p EffectParam) (float64, error) {
 	return scaled, nil
 }
 
-func scaleIntParam(b EffectBinding, p EffectParam) (int, error) {
+func scaleIntParam(b EffectBinding, p EffectParam, maxParticlesLimit int) (int, error) {
 	if p.Type != EffectParamInt {
 		return 0, fmt.Errorf("particles: param %q is %s and cannot drive an int field", b.Param, p.Type)
 	}
@@ -616,20 +644,20 @@ func scaleIntParam(b EffectBinding, p EffectParam) (int, error) {
 	if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled < float64(math.MinInt) || scaled >= -float64(math.MinInt) {
 		return 0, fmt.Errorf("particles: binding %q: scaled value overflows int", b.Field)
 	}
-	return clampBoundInt(b.Field, int(scaled)), nil
+	return clampBoundInt(b.Field, int(scaled), maxParticlesLimit), nil
 }
 
 // applyBindingValue writes one parameter value into cfg, the emitter's inline config (or the emitted document's resolved config).
 func applyBindingValue(cfg *Config, b EffectBinding, p EffectParam) error {
-	return applyBindingToRoot(reflect.ValueOf(cfg), b, p)
+	return applyBindingToRoot(reflect.ValueOf(cfg), b, p, MaxParticlesLimit)
 }
 
 // applyBindingValue3D writes one parameter value into a 3D emitter's inline config.
 func applyBindingValue3D(cfg *Emitter3DConfig, b EffectBinding, p EffectParam) error {
-	return applyBindingToRoot(reflect.ValueOf(cfg), b, p)
+	return applyBindingToRoot(reflect.ValueOf(cfg), b, p, maxParticlesLimit3D(cfg.Simulation))
 }
 
-func applyBindingToRoot(root reflect.Value, b EffectBinding, p EffectParam) error {
+func applyBindingToRoot(root reflect.Value, b EffectBinding, p EffectParam, maxParticlesLimit int) error {
 	if p.Type != b.Kind {
 		return fmt.Errorf("particles: param %q is %s and cannot drive a %s field", b.Param, p.Type, b.Kind)
 	}
@@ -652,7 +680,7 @@ func applyBindingToRoot(root reflect.Value, b EffectBinding, p EffectParam) erro
 			return fmt.Errorf("particles: %q does not hold a float", b.Field)
 		})
 	case EffectParamInt:
-		n, err := scaleIntParam(b, p)
+		n, err := scaleIntParam(b, p, maxParticlesLimit)
 		if err != nil {
 			return err
 		}

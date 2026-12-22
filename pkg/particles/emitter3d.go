@@ -3184,7 +3184,7 @@ func (e *Emitter3D) ensureCap(want int) {
 		}
 		return
 	}
-	newCap := max(want, e.maxParticles())
+	newCap := grownParticleCap(cap(e.pos), want, e.maxParticles())
 	growVec3 := func(s []math3d.Vec3) []math3d.Vec3 {
 		next := make([]math3d.Vec3, newCap)
 		copy(next, s[:min(e.count, len(s))])
@@ -3276,7 +3276,7 @@ func (e *Emitter3D) ensureConstSubAcc(constCount int) {
 	if constCount <= 0 {
 		return
 	}
-	needCap := max(cap(e.pos), e.maxParticles())
+	needCap := max(cap(e.pos), e.count)
 	need := needCap * constCount
 	if e.constSubStride == constCount && len(e.subAcc) >= need {
 		return
@@ -3296,7 +3296,7 @@ func (e *Emitter3D) ensureConstSubAcc(constCount int) {
 
 func (e *Emitter3D) ensureSortScratch(n int) {
 	if cap(e.sortKeys) < n {
-		newCap := max(n, e.maxParticles())
+		newCap := grownParticleCap(cap(e.sortKeys), n, e.maxParticles())
 		e.sortKeys = make([]uint32, newCap)
 		e.sortOrder = make([]int32, newCap)
 		e.sortTmpK = make([]uint32, newCap)
