@@ -13,6 +13,7 @@ Status: implemented
 - **Speaker mask**: `Buffer.ChannelMask` is a `WAVE_FORMAT_EXTENSIBLE` channel mask, exported as `Speaker*` bits; channels take its set bits in increasing order. It is defined only for more than two channels, so mono and stereo always encode as the canonical 44-byte PCM header. `DecodeWAV` keeps only the 18 defined speaker bits and no more of them than there are channels (`fileChannelMask`), so every decoded buffer passes `Validate`, which refuses masks on mono or stereo, reserved bits and more speakers than channels.
 - **Encoding**: more than two channels are written as `WAVE_FORMAT_EXTENSIBLE` (40-byte fmt chunk, PCM subformat, the buffer's mask), as the format requires for that many channels.
 - **Downmix** (`ConvertChannels`, `channels.go`): stereo to mono stays the mean of the two channels. A buffer of more than two channels whose mask puts every channel on front left, right or centre, LFE, back or side speakers uses the ITU-R BS.775 gains: mono `0.7071 (L + R) + C + 0.5 (Ls + Rs)`, stereo `L + 0.7071 (C + Ls)` and `R + 0.7071 (C + Rs)`, LFE dropped; 7.1's back and side pairs both take the surround gains. Any other buffer of more than two channels mixes to mono as the mean of its channels and refuses a stereo downmix.
+- **Editor gate**: the asset generator used `DecodeWAV` to refuse generated WAVs of more than two channels; it now refuses them itself (`decodeUntrustedAudio` in `pkg/editor/asset_gen.go`), as it does OGG, because the game plays only the first two channels of a WAV.
 
 ## Alternatives considered
 
