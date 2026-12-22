@@ -774,7 +774,7 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 			trackX := vx + vw - scrollbarThickness - scrollbarInset
 			trackY := vy + scrollbarInset
 			trackH := vh - 2*scrollbarInset - cornerReserve
-			if !drawPart(d, trackBox, trackX, trackY, scrollbarThickness, trackH) {
+			if !drawPart(d, trackBox, trackX, trackY, scrollbarThickness, trackH, barState, theme) {
 				d.SetFillColor(trackCol).FillPath(rectPath(trackX, trackY, scrollbarThickness, trackH, scrollbarThickness/2), core.NonZero)
 			}
 
@@ -785,7 +785,7 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 				progress := clampf(s.axisY.offset/maxY, 0, 1)
 				thumbY = trackY + float32(progress*(trackH-thumbH))
 			}
-			if !drawPart(d, thumbBox, trackX, thumbY, scrollbarThickness, thumbH) {
+			if !drawPart(d, thumbBox, trackX, thumbY, scrollbarThickness, thumbH, barState, theme) {
 				d.SetFillColor(thumbCol).FillPath(rectPath(trackX, thumbY, scrollbarThickness, thumbH, scrollbarThickness/2), core.NonZero)
 			}
 		}
@@ -794,7 +794,7 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 			trackX := vx + scrollbarInset
 			trackY := vy + vh - scrollbarThickness - scrollbarInset
 			trackW := vw - 2*scrollbarInset - cornerReserve
-			if !drawPart(d, trackBox, trackX, trackY, trackW, scrollbarThickness) {
+			if !drawPart(d, trackBox, trackX, trackY, trackW, scrollbarThickness, barState, theme) {
 				d.SetFillColor(trackCol).FillPath(rectPath(trackX, trackY, trackW, scrollbarThickness, scrollbarThickness/2), core.NonZero)
 			}
 
@@ -805,7 +805,7 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 				progress := clampf(s.axisX.offset/maxX, 0, 1)
 				thumbX = trackX + float32(progress*(trackW-thumbW))
 			}
-			if !drawPart(d, thumbBox, thumbX, trackY, thumbW, scrollbarThickness) {
+			if !drawPart(d, thumbBox, thumbX, trackY, thumbW, scrollbarThickness, barState, theme) {
 				d.SetFillColor(thumbCol).FillPath(rectPath(thumbX, trackY, thumbW, scrollbarThickness, scrollbarThickness/2), core.NonZero)
 			}
 		}

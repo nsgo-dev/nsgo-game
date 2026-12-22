@@ -68,7 +68,7 @@ uiRoot.Theme = &theme
 
 每个属性逐状态解析：按下时依次查 `Pressed`、`Hover`、`Normal`；悬停时查 `Hover`、`Normal`；禁用时查 `Disabled`、`Normal`。同一状态内先查变体再查其基础样式，因此只设置了 `Normal` 的 `danger_button` 仍会使用按钮类型的悬停与按下边框。`Focus` 的 `Box` 会画在获得焦点的控件之上，代替焦点框。
 
-`WidgetStyle.Parts` 为控件在边框之外绘制的各个部件提供 `PartStyle`（每个状态一个边框），键是 `StyleParts` 列出的名称：滑块有 `StylePartTrack`、`StylePartFill` 与 `StylePartThumb`；开关与复选框有 `StylePartTrack`、`StylePartKnob`（开关）与 `StylePartCheck`（选中时画在轨道之上）；进度条有 `StylePartFill`；`StyleTypeScrollbar` 有 `StylePartTrack` 与 `StylePartThumb`，用于 `Scroll` 的滚动条，或 `Scroll.ScrollbarVariation` 指定的变体。部件按 `Box` 的规则解析；没有边框的部件，以及设置了自身 `FillColor` 的进度条，沿用主题颜色。
+`WidgetStyle.Parts` 为控件在边框之外绘制的各个部件提供 `PartStyle`（每个状态一个边框），键是 `StyleParts` 列出的名称：滑块有 `StylePartTrack`、`StylePartFill` 与 `StylePartThumb`；开关与复选框有 `StylePartTrack`、`StylePartKnob`（开关）与 `StylePartCheck`（选中时画在轨道之上）；进度条有 `StylePartFill`；`StyleTypeScrollbar` 有 `StylePartTrack` 与 `StylePartThumb`，用于 `Scroll` 与 `Tree` 的滚动条，或它们的 `ScrollbarVariation` 指定的变体。部件按 `Box` 的规则解析；没有边框的部件，以及设置了自身 `FillColor` 的进度条，沿用主题颜色。
 
 `StyleBox` 绘制四类边框：`StyleBoxFlat`（填充色、逐边边框宽度、逐角圆角、投影）、`StyleBoxImage`（一个 `NineSlice`）、`StyleBoxLine`（水平或垂直线）与 `StyleBoxShader`（通过 `Drawing.DrawShader` 或 `Drawing.SetShader` 绘制 `UIMaterial`，着色器不可用时回退到 `Image`、扁平填充/边框或 `FallbackColor`）。`Expand` 让任一类边框超出控件范围绘制，但不改变布局。控件自身的 `DrawBackground`、`FrameDrawer`、`NineSlice` 或 `Background` 仍优先于样式的 `Box`，样式的 `Box` 又优先于 `Theme.ButtonFrame`、`Theme.PanelFrame` 与 `Theme.FrameDrawer`。没有 `Styles` 的主题绘制效果与之前相同。
 

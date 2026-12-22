@@ -101,6 +101,8 @@ type Tree struct {
 	TooltipText    string
 	Drag           *DragSource
 	Drop           *DropTarget
+	// ScrollbarVariation names a Theme.Styles entry that styles the scrollbar in place of the StyleTypeScrollbar style.
+	ScrollbarVariation string
 
 	bounds        core.Bounds
 	viewport      core.Bounds
@@ -1148,10 +1150,14 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			thumbY = (vpH - thumbH) * (t.scrollY / maxS)
 		}
 		sbX := vpX + vpW - scrollbarThickness - scrollbarInset
-		d.SetFillColor(theme.MutedText).FillPath(
-			rectPath(sbX, vpY+thumbY, scrollbarThickness, thumbH, scrollbarThickness/2),
-			core.NonZero,
-		)
+		barState := WidgetState{Hovered: state.Hovered, Disabled: state.Disabled}
+		drawPart(d, theme.partBox(StyleTypeScrollbar, t.ScrollbarVariation, StylePartTrack, barState), sbX, vpY, scrollbarThickness, vpH, barState, theme)
+		if !drawPart(d, theme.partBox(StyleTypeScrollbar, t.ScrollbarVariation, StylePartThumb, barState), sbX, vpY+thumbY, scrollbarThickness, thumbH, barState, theme) {
+			d.SetFillColor(theme.MutedText).FillPath(
+				rectPath(sbX, vpY+thumbY, scrollbarThickness, thumbH, scrollbarThickness/2),
+				core.NonZero,
+			)
+		}
 	}
 
 	d.Restore()
