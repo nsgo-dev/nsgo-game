@@ -1364,6 +1364,9 @@ type Renderer struct {
 	dispatchEntered   []string
 	dispatchExited    []string
 	dispatchingVis    bool
+
+	recordingManifest bool
+	recordedManifest  *render3d.PipelineManifest
 }
 
 type gpuDebugGroupTarget interface {
@@ -3783,6 +3786,9 @@ func (r *Renderer) SetShading(s Shading) error {
 		}
 	}
 	r.shading = s
+	if r.recordingManifest {
+		r.captureCompiledVariants()
+	}
 	return nil
 }
 
@@ -5014,6 +5020,9 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		r.plan.Stats.GPUMs = r.gpuTimer.TotalMs()
 	}
 	// The frame is planned; the error is an earlier draw call's failed upload of SetParticles3D emitters, which had no error result to carry it.
+	if r.recordingManifest {
+		r.captureCompiledVariants()
+	}
 	return r.plan.Stats, particleSyncErr
 }
 
@@ -5826,6 +5835,9 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.blended) > 0 || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() {
 		r.DrawTransparent(pass)
 	}
+	if r.recordingManifest {
+		r.captureCompiledVariants()
+	}
 }
 
 // RecordScene records the complete prepared scene into target (a *gpu.Frame or *gpu.Encoder): shadow passes followed by sky, opaque, transmissive and transparent draws targeting desc.
@@ -5845,9 +5857,15 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 
 	if r.bloomPost != nil && r.shading == ShadingLit {
 		r.recordSceneWithBloom(target, desc)
+		if r.recordingManifest {
+			r.captureCompiledVariants()
+		}
 		return
 	}
 	r.recordScenePass(target, desc)
+	if r.recordingManifest {
+		r.captureCompiledVariants()
+	}
 }
 
 func (r *Renderer) postTargetSizeFor(desc gpu.RenderPassDesc) (int, int) {

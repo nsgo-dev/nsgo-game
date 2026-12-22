@@ -95,6 +95,14 @@ func defineCheck(a *app, fs *flag.FlagSet) func() error {
 		for _, problem := range generatedProblems {
 			fmt.Fprintln(a.stderr, problem)
 		}
+		var pipelineProblems []string
+		pipelineProblems, err = scanPipelineManifestProblems(dir)
+		if err != nil {
+			return err
+		}
+		for _, problem := range pipelineProblems {
+			fmt.Fprintln(a.stderr, problem)
+		}
 		var unusedProblems []string
 		if *unused {
 			unusedProblems, err = scanUnusedAssetProblems(dir, keep)
@@ -123,10 +131,13 @@ func defineCheck(a *app, fs *flag.FlagSet) func() error {
 				if err != nil {
 					return err
 				}
-				switch total := len(generatedProblems) + len(pluginProblems) + len(unusedProblems); total {
+				switch total := len(generatedProblems) + len(pluginProblems) + len(unusedProblems) + len(pipelineProblems); total {
 				case 0:
 					return nil
 				case 1:
+					if len(pipelineProblems) == 1 {
+						return errors.New("1 problem")
+					}
 					if len(unusedProblems) == 1 {
 						return errors.New("1 unreferenced asset")
 					}
@@ -135,10 +146,10 @@ func defineCheck(a *app, fs *flag.FlagSet) func() error {
 					}
 					return errors.New("1 generated asset problem")
 				default:
-					if len(generatedProblems) == 0 && len(pluginProblems) == 0 {
+					if len(generatedProblems) == 0 && len(pluginProblems) == 0 && len(pipelineProblems) == 0 {
 						return fmt.Errorf("%d unreferenced assets", total)
 					}
-					if len(generatedProblems) == 0 && len(unusedProblems) == 0 {
+					if len(generatedProblems) == 0 && len(unusedProblems) == 0 && len(pipelineProblems) == 0 {
 						return fmt.Errorf("%d generated plugin file problems", total)
 					}
 					return fmt.Errorf("%d problems", total)
@@ -170,7 +181,7 @@ func defineCheck(a *app, fs *flag.FlagSet) func() error {
 		if inProject {
 			fmt.Fprintln(a.stderr, "check: note: skipped typed data table checks without a compatible project editor command; run `game generate editor` and register row types to enable them")
 		}
-		problemCount := len(report.Problems) + len(generatedProblems) + len(pluginProblems) + len(unusedProblems)
+		problemCount := len(report.Problems) + len(generatedProblems) + len(pluginProblems) + len(unusedProblems) + len(pipelineProblems)
 		switch n := problemCount; n {
 		case 0:
 		case 1:

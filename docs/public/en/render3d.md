@@ -1658,9 +1658,15 @@ textBatch.Draw(pass)
 
 Replaced by NSGo timestamp-query timing in `GPUTimer`; see [Render stats, GPU timing, and GPU budgets](#render-stats-gpu-timing-and-gpu-budgets).
 
-## Persistent pipeline cache
+## Persistent pipeline cache and pre-warming
 
-Call `render3d.AttachPipelineCache(cx, dev)` once after the device is created. Native targets store compiled artifacts under `cx.CacheDir()/pipelines`; web targets use an in-memory cache because browsers have no app cache directory. The GPU cache is versioned by the shader and pipeline descriptors, so changing either creates a new entry while retaining unrelated entries. Inspect `cache.CacheStats()` when diagnosing first-use shader hitches.
+Call `render3d.AttachPipelineCache(cx, dev)` once after the device is created (or `render3d.AttachPipelineCacheWithOptions(cx, dev, dir, opts)` with `PipelineCacheOptions{MaxDiskBytes, VersionPrefix, PruneObsoleteVersions}` to namespace cache subdirectories per shader/app version and enforce LRU oldest-first disk caps without touching in-flight temporary files; `render3d.PrunePipelineCache(dir, opts)` runs the same bounded pruning on demand). Native targets store compiled artifacts under `cx.CacheDir()/pipelines`; web targets use an in-memory cache because browsers have no app cache directory. The GPU cache is versioned by the shader and pipeline descriptors, so changing either creates a new entry while retaining unrelated entries. Inspect `cache.CacheStats()` when diagnosing first-use shader hitches.
+
+To eliminate first-sighting pipeline compilation stutters when dynamically spawned prefabs, 3D particles, billboards, outlines, or transmissive materials first enter the camera frustum (#4438):
+
+- **Deterministic YAML variant manifest (`*.pipelines.yaml`)**: `render3d.PipelineManifest` (`version: 1`, `KnownFields(true)`, structured `*loaderr.Error` diagnostics via `ParsePipelineManifest`, `LoadPipelineManifest`, `LoadPipelineManifestFS`, `EncodePipelineManifest`, `SavePipelineManifest`) records canonical `PipelineVariant` keys (`Kind`, `Shading`, `VertexAttributes`, `MaterialFeatures`, `Blend`, `Cull`, `FrontFace`, `DepthWrite`, `DepthCompare`, `ReversedZ`, `SampleCount`, `ColorFormat`, `DepthFormat`, `LinearOutput`) with deterministic sorting and deduplication (`Add`, `Merge`, `Sort`).
+- **Recording and static derivation**: call `r.RecordPipelineManifest()` / `r.PipelineManifest()` on `scenemodel.Renderer` during automated playtests to capture every compiled pipeline variant, or call `scenemodel.DerivePipelineManifest(scenes, prefabs, materials, opts)` (or `go tool game assets pipelines -in . -out scenes/game.pipelines.yaml`) to derive required variants statically from scenes, prefabs, `.material.yaml` files, and 3D particle emitters. `go tool game check` validates every `*.pipelines.yaml` file in the project.
+- **Frame-budgeted pre-warming (`PipelinePrewarmer`)**: construct `pw := r.NewPrewarmer(manifest)` and advance it on a loading screen with `compiled, total, done := pw.Step(8 * time.Millisecond)` (monitoring `Progress()`, `Err()`, and `CacheStats()`). Each `Step` warms variants directly into `Renderer`'s own pipeline caches within the frame budget (always advancing at least one variant per call) so subsequent gameplay frames trigger zero new `PipelineCacheStats.Compilations` and release cleanly on `Renderer.Close()`.
 
 ## Instanced meshes and MultiMesh
 
