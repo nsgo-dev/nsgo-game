@@ -172,7 +172,8 @@ func (g *GridMap) AddCollidersToWorld(w *physics3d.World, opts GridColliderOptio
 }
 
 // Collider constructs a static physics3d.HeightfieldCollider matching h's grid
-// dimensions, cell size, origin, and scaled vertex heights.
+// dimensions, cell size, origin, scaled vertex heights, quad triangulation
+// diagonal, and carved per-cell hole mask.
 func (h *Heightmap) Collider() *physics3d.HeightfieldCollider {
 	if !h.valid() {
 		return physics3d.NewHeightfieldCollider(0, 0, 0, physics3d.Vec3{}, nil)
@@ -181,11 +182,63 @@ func (h *Heightmap) Collider() *physics3d.HeightfieldCollider {
 	for i := range scaled {
 		scaled[i] = h.Heights[i] * h.HeightScale
 	}
-	return physics3d.NewHeightfieldCollider(
+	hf := physics3d.NewHeightfieldCollider(
 		h.Cols,
 		h.Rows,
 		h.CellSize,
 		physics3d.Vec3{X: h.Origin.X, Y: h.Origin.Y, Z: h.Origin.Z},
 		scaled,
 	)
+	hf.Diagonal = physics3d.HeightfieldDiagonalAnti
+	if h.HasHoles() {
+		cellCount := (h.Cols - 1) * (h.Rows - 1)
+		byteLen := (cellCount + 7) >> 3
+		hf.Holes = make([]byte, byteLen)
+		copy(hf.Holes, h.Holes)
+		if rem := cellCount & 7; rem > 0 {
+			hf.Holes[byteLen-1] &= (1 << uint(rem)) - 1
+		}
+	}
+	return hf
+}
+
+// SyncColliderRegion copies scaled vertex heights and carved hole bits for the
+// inclusive vertex sample range [c0..c1] x [r0..r1] from h into hf and invokes
+// hf.UpdateRegion to refresh bounds, broadphase proxies, and sleeping bodies in
+// place without recreating the collider.
+func (h *Heightmap) SyncColliderRegion(hf *physics3d.HeightfieldCollider, c0, r0, c1, r1 int) {
+	if !h.valid() || hf == nil || hf.Cols != h.Cols || hf.Rows != h.Rows || len(hf.Heights) < h.Cols*h.Rows {
+		return
+	}
+	if c0 > c1 || r0 > r1 || c1 < 0 || r1 < 0 || c0 >= h.Cols || r0 >= h.Rows {
+		return
+	}
+	if c0 < 0 {
+		c0 = 0
+	}
+	if c1 >= h.Cols {
+		c1 = h.Cols - 1
+	}
+	if r0 < 0 {
+		r0 = 0
+	}
+	if r1 >= h.Rows {
+		r1 = h.Rows - 1
+	}
+	for r := r0; r <= r1; r++ {
+		base := r * h.Cols
+		for c := c0; c <= c1; c++ {
+			hf.Heights[base+c] = h.Heights[base+c] * h.HeightScale
+		}
+	}
+	cellC0 := max(0, c0-1)
+	cellC1 := min(h.Cols-2, c1)
+	cellR0 := max(0, r0-1)
+	cellR1 := min(h.Rows-2, r1)
+	for r := cellR0; r <= cellR1; r++ {
+		for c := cellC0; c <= cellC1; c++ {
+			hf.SetHole(c, r, h.IsHole(c, r))
+		}
+	}
+	hf.UpdateRegion(c0, r0, c1, r1)
 }

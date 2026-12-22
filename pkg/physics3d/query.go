@@ -868,6 +868,9 @@ func (hf *HeightfieldCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPoi
 	found := false
 
 	testCell := func(cx, cz int) {
+		if hf.IsHole(cx, cz) {
+			return
+		}
 		t0, t1 := hf.cellTriangles(cx, cz)
 		q0 := closestPointOnTriangle64(pd, toDV(t0.A), toDV(t0.B), toDV(t0.C))
 		if ds := pd.sub(q0).lenSq(); ds < bestDistSq || (!found && ds == bestDistSq) {

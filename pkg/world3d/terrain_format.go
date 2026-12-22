@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -34,6 +35,15 @@ const fixTerrainDoc = "correct the terrain document to match its version 1 schem
 // [TerrainLayerDoc] omits both roughness and a metallicRoughness texture.
 const DefaultTerrainLayerRoughness float32 = 0.85
 
+const (
+	// maxTerrainHoleMapDim caps HoleMap image width/height before decoding pixels.
+	maxTerrainHoleMapDim = 8192
+	// maxTerrainHoleMapPixels caps total HoleMap pixel count before decoding pixels.
+	maxTerrainHoleMapPixels int64 = maxTerrainHoleMapDim * maxTerrainHoleMapDim
+	// maxTerrainHoleMapBytes caps compressed HoleMap file size read from fs.FS.
+	maxTerrainHoleMapBytes int64 = 64 << 20
+)
+
 // TerrainDoc is the root of a versioned YAML terrain definition specifying
 // heightmap dimensions, splat or per-layer weight-map asset paths,
 // height-blending and triplanar settings, up to 8 PBR material layers, and
@@ -47,6 +57,8 @@ type TerrainDoc struct {
 	Size *[2]int `yaml:"size,omitempty"`
 	// Heightmap is the asset path to the 16-bit (or 8-bit) grayscale PNG heightmap image.
 	Heightmap string `yaml:"heightmap,omitempty"`
+	// HoleMap is an optional asset path to a grayscale PNG mask marking carved terrain holes (pixel brightness > 127 marks a hole cell). Dimensions must match (Cols-1)x(Rows-1) or Cols x Rows.
+	HoleMap string `yaml:"holeMap,omitempty"`
 	// CellSize is the world-space XZ spacing between adjacent heightmap samples; omitted or 0 defaults to 1.
 	CellSize float32 `yaml:"cellSize,omitempty" schema:"exclusiveMinimum=0"`
 	// HeightScale scales normalized [0, 1] heightmap samples into world-space Y units.
@@ -191,6 +203,8 @@ func (d *TerrainDoc) LODConfig() TerrainLODConfig {
 type TerrainImages struct {
 	// Heightmap is the grayscale heightmap image (required when TerrainDoc.Size is nil; at least 2x2 pixels).
 	Heightmap image.Image
+	// HoleMap is an optional grayscale (or color) mask image marking carved terrain holes (brightness > 127 = hole).
+	HoleMap image.Image
 	// SplatMaps holds 0, 1, or 2 RGBA weight-map images matching TerrainDoc.SplatMaps.
 	SplatMaps []image.Image
 	// LayerWeights optionally maps a layer's Name to its decoded grayscale weight-map PNG when per-layer weightMap paths are used instead of SplatMaps.
@@ -241,6 +255,17 @@ func (d *TerrainDoc) BuildHeightmap(imgs TerrainImages) (*Heightmap, error) {
 		hm = LoadHeightmapGray(imgs.Heightmap, d.EffectiveCellSize(), d.HeightScale)
 	}
 	hm.Origin = d.EffectiveOrigin()
+
+	if imgs.HoleMap != nil {
+		if err := hm.ApplyHoleMaskImage(imgs.HoleMap); err != nil {
+			return nil, &loaderr.Error{
+				Field:    "holeMap",
+				Problem:  err.Error(),
+				Expected: fmt.Sprintf("%dx%d or %dx%d mask image", hm.Cols-1, hm.Rows-1, hm.Cols, hm.Rows),
+				Fix:      "export holeMap at (cols-1)x(rows-1) cell resolution or cols x rows heightmap resolution",
+			}
+		}
+	}
 
 	attachLayerHeights := func(infos []TerrainLayerInfo) {
 		if len(imgs.LayerHeights) == 0 {
@@ -377,6 +402,19 @@ func (d *TerrainDoc) LoadHeightmap(fsys fs.FS) (*Heightmap, error) {
 		}
 	}
 
+	if d.HoleMap != "" {
+		holeImg, err := decodeFSHoleMapImage(fsys, d.HoleMap)
+		if err != nil {
+			return nil, &loaderr.Error{
+				Field:   "holeMap",
+				Problem: fmt.Sprintf("world3d: load holeMap %q: %v", d.HoleMap, err),
+				Err:     err,
+				Fix:     "ensure holeMap is a safe relative path to a valid image within dimension limits",
+			}
+		}
+		imgs.HoleMap = holeImg
+	}
+
 	hasWeights := false
 	if len(d.SplatMaps) > 0 {
 		hasWeights = true
@@ -485,6 +523,37 @@ func decodeFSImage(fsys fs.FS, p string) (image.Image, error) {
 	}
 	defer f.Close()
 	img, _, err := image.Decode(f)
+	return img, err
+}
+
+func isSafeRelativeAssetPath(p string) bool {
+	return p != "" && p != "." && !strings.ContainsRune(p, '\\') && fs.ValidPath(p)
+}
+
+func decodeFSHoleMapImage(fsys fs.FS, p string) (image.Image, error) {
+	if !isSafeRelativeAssetPath(p) {
+		return nil, fmt.Errorf("world3d: invalid holeMap path %q", p)
+	}
+	f, err := fsys.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxTerrainHoleMapBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxTerrainHoleMapBytes {
+		return nil, fmt.Errorf("world3d: holeMap %q exceeds maximum size of %d bytes", p, maxTerrainHoleMapBytes)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxTerrainHoleMapDim || cfg.Height > maxTerrainHoleMapDim || int64(cfg.Width)*int64(cfg.Height) > maxTerrainHoleMapPixels {
+		return nil, fmt.Errorf("world3d: holeMap %q dimensions %dx%d exceed maximum %dx%d", p, cfg.Width, cfg.Height, maxTerrainHoleMapDim, maxTerrainHoleMapDim)
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
 	return img, err
 }
 
@@ -732,6 +801,14 @@ func ValidateTerrain(doc *TerrainDoc) error {
 				Expected: "two integers >= 2 ([cols, rows])",
 				Fix:      "set size to [cols, rows] where both dimensions are at least 2",
 			}
+		}
+	}
+	if doc.HoleMap != "" && !isSafeRelativeAssetPath(doc.HoleMap) {
+		return &loaderr.Error{
+			Field:    "holeMap",
+			Problem:  fmt.Sprintf("world3d: invalid holeMap path %q", doc.HoleMap),
+			Expected: "clean relative slash-separated asset path without '..' or leading '/'",
+			Fix:      "use a project-relative path such as \"worlds/terrain_holes.png\"",
 		}
 	}
 	if doc.CellSize != 0 && (!terrainFinite(doc.CellSize) || doc.CellSize <= 0) {

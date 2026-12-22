@@ -868,6 +868,12 @@ func (r *Renderer) prepareTerrainShadows(cam *scene3d.Camera, writeGPU bool) err
 		chunks := t.LOD.Update(localCamPos, &localFrustum)
 		for _, ch := range chunks {
 			if ch.Mesh == nil || len(ch.Mesh.Indices) == 0 {
+				if cached, ok := gt.chunks[ch.Coord]; ok {
+					if cached.mesh != nil {
+						_ = cached.mesh.Close()
+					}
+					delete(gt.chunks, ch.Coord)
+				}
 				continue
 			}
 			cached, ok := gt.chunks[ch.Coord]
@@ -1077,6 +1083,12 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 		chunks := t.LOD.Update(localCamPos, &localFrustum)
 		for _, ch := range chunks {
 			if ch.Mesh == nil || len(ch.Mesh.Indices) == 0 {
+				if cached, ok := gt.chunks[ch.Coord]; ok {
+					if cached.mesh != nil {
+						_ = cached.mesh.Close()
+					}
+					delete(gt.chunks, ch.Coord)
+				}
 				continue
 			}
 			cached, ok := gt.chunks[ch.Coord]

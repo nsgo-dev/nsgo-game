@@ -351,19 +351,21 @@ type TriMeshSnapshot struct {
 
 // HeightfieldSnapshot captures a static HeightfieldCollider.
 type HeightfieldSnapshot struct {
-	ID              int       `json:"id"`
-	Tag             string    `json:"tag,omitempty"`
-	Layer           LayerMask `json:"layer"`
-	Mask            LayerMask `json:"mask"`
-	Friction        float32   `json:"friction"`
-	Restitution     float32   `json:"restitution"`
-	MaterialIndices []int     `json:"materialIndices,omitempty"`
-	CellMaterials   []uint16  `json:"cellMaterials,omitempty"`
-	Cols            int       `json:"cols"`
-	Rows            int       `json:"rows"`
-	CellSize        float32   `json:"cellSize"`
-	Origin          Vec3      `json:"origin"`
-	Heights         []float32 `json:"heights,omitempty"`
+	ID              int                 `json:"id"`
+	Tag             string              `json:"tag,omitempty"`
+	Layer           LayerMask           `json:"layer"`
+	Mask            LayerMask           `json:"mask"`
+	Friction        float32             `json:"friction"`
+	Restitution     float32             `json:"restitution"`
+	MaterialIndices []int               `json:"materialIndices,omitempty"`
+	CellMaterials   []uint16            `json:"cellMaterials,omitempty"`
+	Diagonal        HeightfieldDiagonal `json:"diagonal,omitempty"`
+	Holes           []byte              `json:"holes,omitempty"`
+	Cols            int                 `json:"cols"`
+	Rows            int                 `json:"rows"`
+	CellSize        float32             `json:"cellSize"`
+	Origin          Vec3                `json:"origin"`
+	Heights         []float32           `json:"heights,omitempty"`
 }
 
 // VoxelColliderSnapshot captures the metadata of a VoxelCollider (its backing
@@ -1503,6 +1505,16 @@ func (w *World) Save() WorldSnapshot {
 				cellMats = make([]uint16, len(hf.CellMaterials))
 				copy(cellMats, hf.CellMaterials)
 			}
+			var holes []byte
+			if hf.HasHoles() {
+				cellCount := (hf.Cols - 1) * (hf.Rows - 1)
+				byteLen := (cellCount + 7) >> 3
+				holes = make([]byte, byteLen)
+				copy(holes, hf.Holes)
+				if rem := cellCount & 7; rem > 0 {
+					holes[byteLen-1] &= (1 << uint(rem)) - 1
+				}
+			}
 			snap.Heightfields = append(snap.Heightfields, HeightfieldSnapshot{
 				ID:              hf.ID,
 				Tag:             hf.Tag,
@@ -1512,6 +1524,8 @@ func (w *World) Save() WorldSnapshot {
 				Restitution:     hf.Restitution,
 				MaterialIndices: matIndices,
 				CellMaterials:   cellMats,
+				Diagonal:        hf.Diagonal,
+				Holes:           holes,
 				Cols:            hf.Cols,
 				Rows:            hf.Rows,
 				CellSize:        hf.CellSize,
@@ -2067,6 +2081,7 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	}
 
 	var restoredHFs []*HeightfieldCollider
+	keptHFs := make(map[*HeightfieldCollider]bool, len(snap.Heightfields))
 	if len(snap.Heightfields) > 0 {
 		restoredHFs = make([]*HeightfieldCollider, len(snap.Heightfields))
 		for i, hfs := range snap.Heightfields {
@@ -2080,9 +2095,11 @@ func (w *World) Restore(snap WorldSnapshot) error {
 					slices.Equal(existing.Heights, hfs.Heights) {
 					hf = existing
 				} else {
+					savedWorlds := existing.worlds
 					rebuilt := NewHeightfieldCollider(hfs.Cols, hfs.Rows, hfs.CellSize, hfs.Origin, hfs.Heights)
 					*existing = *rebuilt
 					existing.ID = hfs.ID
+					existing.worlds = savedWorlds
 					hf = existing
 				}
 			} else {
@@ -2094,6 +2111,13 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			hf.Mask = hfs.Mask
 			hf.Friction = hfs.Friction
 			hf.Restitution = hfs.Restitution
+			hf.Diagonal = hfs.Diagonal
+			if len(hfs.Holes) > 0 {
+				hf.Holes = make([]byte, len(hfs.Holes))
+				copy(hf.Holes, hfs.Holes)
+			} else {
+				hf.Holes = nil
+			}
 			hf.Materials = restoreMaterialTable(hfs.MaterialIndices)
 			if len(hfs.CellMaterials) > 0 {
 				hf.CellMaterials = make([]uint16, len(hfs.CellMaterials))
@@ -2101,7 +2125,14 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			} else {
 				hf.CellMaterials = nil
 			}
+			hf.attachWorld(w)
+			keptHFs[hf] = true
 			restoredHFs[i] = hf
+		}
+	}
+	for _, hf := range w.heightfields {
+		if hf != nil && !keptHFs[hf] {
+			hf.detachWorld(w)
 		}
 	}
 
@@ -2377,6 +2408,27 @@ func (w *World) Checksum() uint64 {
 			h.WriteInt(len(hf.CellMaterials))
 			for _, idx := range hf.CellMaterials {
 				h.WriteInt(int(idx))
+			}
+		}
+		if hf.Diagonal != 0 || hf.HasHoles() {
+			h.WriteUint8(2)
+			h.WriteUint8(uint8(hf.Diagonal))
+			if hf.HasHoles() {
+				cellCount := (hf.Cols - 1) * (hf.Rows - 1)
+				byteLen := (cellCount + 7) >> 3
+				h.WriteInt(byteLen)
+				for i := range byteLen {
+					var b byte
+					if i < len(hf.Holes) {
+						b = hf.Holes[i]
+					}
+					if i == byteLen-1 && cellCount&7 != 0 {
+						b &= (1 << uint(cellCount&7)) - 1
+					}
+					h.WriteUint8(b)
+				}
+			} else {
+				h.WriteInt(0)
 			}
 		}
 	}

@@ -459,6 +459,10 @@ const (
 	// waking sleeping bodies on Refit so resting bodies sitting slightly above
 	// a flat surface by positionSlop still wake reliably.
 	triMeshRefitWakePad float32 = 0.05
+	// heightfieldUpdateWakePad expands the modified heightfield region bounds
+	// when waking sleeping bodies on UpdateRegion so resting bodies sitting
+	// slightly above the terrain by positionSlop wake reliably.
+	heightfieldUpdateWakePad float32 = 0.05
 )
 
 type bvhNode struct {
@@ -935,9 +939,22 @@ func (tm *TriMeshCollider) CollectContacts(s Shape, dst []Contact) []Contact {
 	return dst
 }
 
+// HeightfieldDiagonal selects which quad diagonal splits each heightfield cell
+// into two counter-clockwise (+Y upward) triangles.
+type HeightfieldDiagonal uint8
+
+const (
+	// HeightfieldDiagonalAnti splits each cell (cx, cz) along (cx+1, cz) -> (cx, cz+1),
+	// matching world3d.Heightmap's mesh triangulation, HeightAt, and Raycast.
+	// This is the zero value and default.
+	HeightfieldDiagonalAnti HeightfieldDiagonal = iota
+	// HeightfieldDiagonalMain splits each cell (cx, cz) along (cx, cz) -> (cx+1, cz+1).
+	HeightfieldDiagonalMain
+)
+
 // HeightfieldCollider is a static terrain heightfield collider on a regular XZ
-// grid with exact barycentric surface interpolation, DDA raycasting, and
-// sphere/capsule/box collision.
+// grid with exact barycentric surface interpolation, DDA raycasting,
+// per-cell carved holes, in-place region updates, and sphere/capsule/box collision.
 //
 // Vertex (cx, cz) sits at world position:
 //
@@ -959,16 +976,29 @@ type HeightfieldCollider struct {
 	// surface ID when Materials is empty). Missing or out-of-range entries fall
 	// back to Friction and Restitution.
 	CellMaterials []uint16
-	Cols          int
-	Rows          int
-	CellSize      float32
-	Origin        Vec3
-	Heights       []float32
-	Bounds        Box
+	// Diagonal selects the quad triangulation diagonal for HeightAt, NormalAt,
+	// Raycast, ShapeCast, ClosestPoint, and narrowphase collisions.
+	// The zero value (HeightfieldDiagonalAnti) matches world3d.Heightmap.
+	Diagonal HeightfieldDiagonal
+	// Holes is an optional packed per-cell bitset of length ((Cols-1)*(Rows-1)+7)/8
+	// where bit (idx&7) of Holes[idx>>3] marks cell idx = cz*(Cols-1)+cx as a
+	// carved hole omitted from queries and collision. Prefer IsHole, SetHole,
+	// SetHoleMask, HoleMask, and ClearHoles over indexing Holes directly.
+	Holes    []byte
+	Cols     int
+	Rows     int
+	CellSize float32
+	Origin   Vec3
+	Heights  []float32
+	Bounds   Box
+
+	rowMinY []float32
+	rowMaxY []float32
+	worlds  []*World
 }
 
 // NewHeightfieldCollider constructs a HeightfieldCollider matching world3d.Heightmap
-// grid conventions (row-major heights[cz*cols + cx]).
+// grid conventions (row-major heights[cz*cols + cx] and anti-diagonal cell split).
 func NewHeightfieldCollider(cols, rows int, cellSize float32, origin Vec3, heights []float32) *HeightfieldCollider {
 	hf := &HeightfieldCollider{
 		Friction: 0.5,
@@ -982,26 +1012,89 @@ func NewHeightfieldCollider(cols, rows int, cellSize float32, origin Vec3, heigh
 	}
 	hf.Heights = make([]float32, cols*rows)
 	copy(hf.Heights, heights[:cols*rows])
+	hf.initRowBounds()
+	hf.recomputeBoundsFromRows()
+	return hf
+}
 
-	minY := hf.Heights[0]
-	maxY := hf.Heights[0]
-	for _, h := range hf.Heights[1:] {
-		if h < minY {
-			minY = h
+func (hf *HeightfieldCollider) initRowBounds() {
+	hf.rowMinY = make([]float32, hf.Rows)
+	hf.rowMaxY = make([]float32, hf.Rows)
+	for r := range hf.Rows {
+		hf.recomputeRowBounds(r)
+	}
+}
+
+func (hf *HeightfieldCollider) recomputeRowBounds(r int) {
+	base := r * hf.Cols
+	hasFinite := false
+	var rMin, rMax float32
+	for c := range hf.Cols {
+		h := hf.Heights[base+c]
+		if !isFinite32(h) {
+			continue
 		}
-		if h > maxY {
-			maxY = h
+		if !hasFinite {
+			rMin, rMax = h, h
+			hasFinite = true
+		} else {
+			if h < rMin {
+				rMin = h
+			}
+			if h > rMax {
+				rMax = h
+			}
+		}
+	}
+	hf.rowMinY[r] = rMin
+	hf.rowMaxY[r] = rMax
+}
+
+func (hf *HeightfieldCollider) recomputeBoundsFromRows() {
+	if !hf.valid() || len(hf.rowMinY) != hf.Rows || len(hf.rowMaxY) != hf.Rows {
+		hf.Bounds = Box{}
+		return
+	}
+	minY := hf.rowMinY[0]
+	maxY := hf.rowMaxY[0]
+	for r := 1; r < hf.Rows; r++ {
+		if hf.rowMinY[r] < minY {
+			minY = hf.rowMinY[r]
+		}
+		if hf.rowMaxY[r] > maxY {
+			maxY = hf.rowMaxY[r]
 		}
 	}
 	hf.Bounds = BoxFromMinMax(
-		Vec3{X: origin.X, Y: origin.Y + minY - 0.01, Z: origin.Z},
+		Vec3{X: hf.Origin.X, Y: hf.Origin.Y + minY - 0.01, Z: hf.Origin.Z},
 		Vec3{
-			X: origin.X + float32(float32(cols-1)*cellSize),
-			Y: origin.Y + maxY + 0.01,
-			Z: origin.Z + float32(float32(rows-1)*cellSize),
+			X: hf.Origin.X + float32(float32(hf.Cols-1)*hf.CellSize),
+			Y: hf.Origin.Y + maxY + 0.01,
+			Z: hf.Origin.Z + float32(float32(hf.Rows-1)*hf.CellSize),
 		},
 	)
-	return hf
+}
+
+func (hf *HeightfieldCollider) attachWorld(w *World) {
+	if hf == nil || w == nil || slices.Contains(hf.worlds, w) {
+		return
+	}
+	hf.worlds = append(hf.worlds, w)
+}
+
+func (hf *HeightfieldCollider) detachWorld(w *World) {
+	if hf == nil || w == nil {
+		return
+	}
+	for i, existing := range hf.worlds {
+		if existing == w {
+			last := len(hf.worlds) - 1
+			copy(hf.worlds[i:], hf.worlds[i+1:])
+			hf.worlds[last] = nil
+			hf.worlds = hf.worlds[:last]
+			return
+		}
+	}
 }
 
 func (hf *HeightfieldCollider) valid() bool {
@@ -1010,6 +1103,258 @@ func (hf *HeightfieldCollider) valid() bool {
 
 func (hf *HeightfieldCollider) cellIndex(cx, cz int) int {
 	return cz*(hf.Cols-1) + cx
+}
+
+// IsHole reports whether terrain cell (cx, cz) is marked as a carved hole.
+// Out-of-bounds indices or an invalid heightfield return false.
+func (hf *HeightfieldCollider) IsHole(cx, cz int) bool {
+	if !hf.valid() || len(hf.Holes) == 0 || cx < 0 || cx >= hf.Cols-1 || cz < 0 || cz >= hf.Rows-1 {
+		return false
+	}
+	idx := cz*(hf.Cols-1) + cx
+	byteIdx := idx >> 3
+	if byteIdx >= len(hf.Holes) {
+		return false
+	}
+	return hf.Holes[byteIdx]&(1<<uint(idx&7)) != 0
+}
+
+// SetHole marks or clears terrain cell (cx, cz) as a carved hole. Out-of-bounds
+// indices are ignored. Call UpdateRegion afterwards to wake sleeping dynamic
+// bodies over the modified region in attached Worlds.
+func (hf *HeightfieldCollider) SetHole(cx, cz int, hole bool) {
+	if !hf.valid() || cx < 0 || cx >= hf.Cols-1 || cz < 0 || cz >= hf.Rows-1 {
+		return
+	}
+	cellCount := (hf.Cols - 1) * (hf.Rows - 1)
+	idx := cz*(hf.Cols-1) + cx
+	byteIdx := idx >> 3
+	mask := byte(1 << uint(idx&7))
+	if !hole {
+		if byteIdx < len(hf.Holes) {
+			hf.Holes[byteIdx] &^= mask
+		}
+		return
+	}
+	need := (cellCount + 7) >> 3
+	if len(hf.Holes) < need {
+		next := make([]byte, need)
+		copy(next, hf.Holes)
+		hf.Holes = next
+	}
+	hf.Holes[byteIdx] |= mask
+}
+
+// HasHoles reports whether any cell in hf is currently marked as a carved hole.
+func (hf *HeightfieldCollider) HasHoles() bool {
+	if !hf.valid() || len(hf.Holes) == 0 {
+		return false
+	}
+	cellCount := (hf.Cols - 1) * (hf.Rows - 1)
+	fullBytes := cellCount >> 3
+	n := min(len(hf.Holes), fullBytes)
+	for i := range n {
+		if hf.Holes[i] != 0 {
+			return true
+		}
+	}
+	rem := cellCount & 7
+	if rem > 0 && fullBytes < len(hf.Holes) {
+		if hf.Holes[fullBytes]&((1<<uint(rem))-1) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ClearHoles removes all carved holes from hf.
+func (hf *HeightfieldCollider) ClearHoles() {
+	if hf == nil {
+		return
+	}
+	hf.Holes = nil
+}
+
+// SetHoleMask replaces hf's hole bitset from a row-major (Cols-1)*(Rows-1)
+// boolean slice. Passing nil or an all-false slice clears all holes.
+func (hf *HeightfieldCollider) SetHoleMask(mask []bool) {
+	if !hf.valid() {
+		return
+	}
+	cellCount := (hf.Cols - 1) * (hf.Rows - 1)
+	if len(mask) == 0 {
+		hf.Holes = nil
+		return
+	}
+	n := min(len(mask), cellCount)
+	var bits []byte
+	for idx := range n {
+		if !mask[idx] {
+			continue
+		}
+		if bits == nil {
+			bits = make([]byte, (cellCount+7)>>3)
+		}
+		bits[idx>>3] |= 1 << uint(idx&7)
+	}
+	hf.Holes = bits
+}
+
+// HoleMask returns a newly allocated row-major (Cols-1)*(Rows-1) boolean slice
+// indicating which cells are carved holes, or nil if hf is invalid.
+func (hf *HeightfieldCollider) HoleMask() []bool {
+	if !hf.valid() {
+		return nil
+	}
+	cellCount := (hf.Cols - 1) * (hf.Rows - 1)
+	out := make([]bool, cellCount)
+	if len(hf.Holes) == 0 {
+		return out
+	}
+	for idx := range cellCount {
+		byteIdx := idx >> 3
+		if byteIdx >= len(hf.Holes) {
+			break
+		}
+		out[idx] = hf.Holes[byteIdx]&(1<<uint(idx&7)) != 0
+	}
+	return out
+}
+
+// UpdateRegion refreshes hf's height bounds, updates broadphase proxies on
+// every attached World, and wakes sleeping dynamic bodies overlapping the
+// modified world-space region after in-place edits to hf.Heights and/or
+// hf.Holes within inclusive vertex sample coordinates [c0..c1] x [r0..r1].
+//
+// Out-of-range coordinates are clamped to valid sample indices; inverted or
+// completely out-of-bounds regions are ignored without panicking. Any non-finite
+// height samples inside the updated region are sanitized to 0 so bounds remain finite.
+func (hf *HeightfieldCollider) UpdateRegion(c0, r0, c1, r1 int) {
+	if !hf.valid() || c0 > c1 || r0 > r1 {
+		return
+	}
+	if c1 < 0 || r1 < 0 || c0 >= hf.Cols || r0 >= hf.Rows {
+		return
+	}
+	if c0 < 0 {
+		c0 = 0
+	}
+	if c1 >= hf.Cols {
+		c1 = hf.Cols - 1
+	}
+	if r0 < 0 {
+		r0 = 0
+	}
+	if r1 >= hf.Rows {
+		r1 = hf.Rows - 1
+	}
+
+	hadOld := boxIsFinite(hf.Bounds)
+	oldMinY, oldMaxY := hf.Bounds.Min().Y, hf.Bounds.Max().Y
+
+	// Sanitize any non-finite samples in the updated region so broadphase and
+	// triangle queries never observe NaN/Inf.
+	for r := r0; r <= r1; r++ {
+		base := r * hf.Cols
+		for c := c0; c <= c1; c++ {
+			if !isFinite32(hf.Heights[base+c]) {
+				hf.Heights[base+c] = 0
+			}
+		}
+	}
+
+	if len(hf.rowMinY) != hf.Rows || len(hf.rowMaxY) != hf.Rows {
+		hf.initRowBounds()
+	} else {
+		for r := r0; r <= r1; r++ {
+			hf.recomputeRowBounds(r)
+		}
+	}
+	hf.recomputeBoundsFromRows()
+
+	if len(hf.worlds) == 0 {
+		return
+	}
+
+	// Changing vertex (c, r) affects triangles in adjacent cells [c-1, c] x [r-1, r].
+	xLoIdx := max(0, c0-1)
+	xHiIdx := min(hf.Cols-1, c1+1)
+	zLoIdx := max(0, r0-1)
+	zHiIdx := min(hf.Rows-1, r1+1)
+
+	xMin := hf.Origin.X + float32(float32(xLoIdx)*hf.CellSize) - heightfieldUpdateWakePad
+	xMax := hf.Origin.X + float32(float32(xHiIdx)*hf.CellSize) + heightfieldUpdateWakePad
+	zMin := hf.Origin.Z + float32(float32(zLoIdx)*hf.CellSize) - heightfieldUpdateWakePad
+	zMax := hf.Origin.Z + float32(float32(zHiIdx)*hf.CellSize) + heightfieldUpdateWakePad
+
+	newMinY, newMaxY := hf.Bounds.Min().Y, hf.Bounds.Max().Y
+	wakeMinY, wakeMaxY := newMinY, newMaxY
+	if hadOld {
+		wakeMinY = min(oldMinY, newMinY)
+		wakeMaxY = max(oldMaxY, newMaxY)
+	}
+	wakeBox := BoxFromMinMax(
+		Vec3{X: xMin, Y: wakeMinY - heightfieldUpdateWakePad, Z: zMin},
+		Vec3{X: xMax, Y: wakeMaxY + heightfieldUpdateWakePad, Z: zMax},
+	)
+
+	for _, w := range hf.worlds {
+		w.allSleepingStable = false
+		w.bp.updateHeightfield(w, hf)
+		w.WakeInBox(wakeBox)
+	}
+}
+
+// UpdateRegionData validates and copies a sub-rectangle of heights and/or holes
+// into hf for inclusive vertex sample range [c0..c1] x [r0..r1], then calls
+// UpdateRegion to refresh bounds, broadphase proxies, and sleeping bodies in place.
+//
+// If heights is non-nil, its length must equal (c1-c0+1)*(r1-r0+1) in row-major
+// order and every entry must be finite. If holes is non-nil, its length must
+// equal (c1-c0)*(r1-r0) in row-major cell order for the cells inside [c0..c1) x [r0..r1).
+// On error, hf is not mutated.
+func (hf *HeightfieldCollider) UpdateRegionData(c0, r0, c1, r1 int, heights []float32, holes []bool) error {
+	if !hf.valid() {
+		return errors.New("physics3d: cannot update region of invalid HeightfieldCollider")
+	}
+	if c0 < 0 || r0 < 0 || c1 >= hf.Cols || r1 >= hf.Rows || c0 > c1 || r0 > r1 {
+		return fmt.Errorf("physics3d: heightfield region [%d..%d]x[%d..%d] out of range for %dx%d grid", c0, c1, r0, r1, hf.Cols, hf.Rows)
+	}
+	w := c1 - c0 + 1
+	h := r1 - r0 + 1
+	if heights != nil {
+		if len(heights) != w*h {
+			return fmt.Errorf("physics3d: heightfield region heights length %d does not match %dx%d (%d)", len(heights), w, h, w*h)
+		}
+		for i, v := range heights {
+			if !isFinite32(v) {
+				return fmt.Errorf("physics3d: heightfield region height[%d] is not finite", i)
+			}
+		}
+	}
+	cw := c1 - c0
+	ch := r1 - r0
+	if holes != nil {
+		if len(holes) != cw*ch {
+			return fmt.Errorf("physics3d: heightfield region holes length %d does not match %dx%d (%d)", len(holes), cw, ch, cw*ch)
+		}
+	}
+	if heights != nil {
+		for dr := range h {
+			dstOff := (r0+dr)*hf.Cols + c0
+			srcOff := dr * w
+			copy(hf.Heights[dstOff:dstOff+w], heights[srcOff:srcOff+w])
+		}
+	}
+	if holes != nil {
+		for dr := range ch {
+			for dc := range cw {
+				hf.SetHole(c0+dc, r0+dr, holes[dr*cw+dc])
+			}
+		}
+	}
+	hf.UpdateRegion(c0, r0, c1, r1)
+	return nil
 }
 
 func (hf *HeightfieldCollider) cellMaterialIndex(cx, cz int) int {
@@ -1057,12 +1402,17 @@ func (hf *HeightfieldCollider) cellTriangles(cx, cz int) (Triangle, Triangle) {
 	p10 := hf.vertex(cx+1, cz)
 	p01 := hf.vertex(cx, cz+1)
 	p11 := hf.vertex(cx+1, cz+1)
-	// Shared diagonal p00 -> p11; both triangles have CCW +Y upward normals.
-	return Triangle{A: p00, B: p11, C: p10}, Triangle{A: p00, B: p01, C: p11}
+	if hf.Diagonal == HeightfieldDiagonalMain {
+		// Shared diagonal p00 -> p11; both triangles have CCW +Y upward normals.
+		return Triangle{A: p00, B: p11, C: p10}, Triangle{A: p00, B: p01, C: p11}
+	}
+	// Shared diagonal p10 -> p01 (matching world3d.Heightmap); both triangles have CCW +Y upward normals.
+	return Triangle{A: p00, B: p01, C: p10}, Triangle{A: p10, B: p01, C: p11}
 }
 
 // HeightAt returns the exact barycentric terrain elevation at world (x, z) and
-// whether (x, z) lies within the heightfield's XZ footprint.
+// whether (x, z) lies on a solid cell within the heightfield's XZ footprint.
+// Returns (0, false) outside the footprint or inside a carved hole cell.
 func (hf *HeightfieldCollider) HeightAt(x, z float32) (float32, bool) {
 	if !hf.valid() {
 		return 0, false
@@ -1082,8 +1432,11 @@ func (hf *HeightfieldCollider) HeightAt(x, z float32) (float32, bool) {
 	if cz >= hf.Rows-1 {
 		cz = hf.Rows - 2
 	}
-	u := gx - float32(cx)
-	v := gz - float32(cz)
+	if hf.IsHole(cx, cz) {
+		return 0, false
+	}
+	u := clamp32(gx-float32(cx), 0, 1)
+	v := clamp32(gz-float32(cz), 0, 1)
 
 	h00 := hf.Heights[cz*hf.Cols+cx]
 	h10 := hf.Heights[cz*hf.Cols+cx+1]
@@ -1091,18 +1444,29 @@ func (hf *HeightfieldCollider) HeightAt(x, z float32) (float32, bool) {
 	h11 := hf.Heights[(cz+1)*hf.Cols+cx+1]
 
 	var h float32
-	if u >= v {
-		// Triangle (p00, p11, p10)
-		h = float32(h00+float32((h10-h00)*u)) + float32((h11-h10)*v)
+	if hf.Diagonal == HeightfieldDiagonalMain {
+		if u >= v {
+			// Triangle (p00, p11, p10)
+			h = float32(h00+float32((h10-h00)*u)) + float32((h11-h10)*v)
+		} else {
+			// Triangle (p00, p01, p11)
+			h = float32(h00+float32((h11-h01)*u)) + float32((h01-h00)*v)
+		}
 	} else {
-		// Triangle (p00, p01, p11)
-		h = float32(h00+float32((h11-h01)*u)) + float32((h01-h00)*v)
+		if u+v <= 1 {
+			// Triangle (p00, p01, p10)
+			h = float32(float32(float32(1-u-v)*h00)+float32(u*h10)) + float32(v*h01)
+		} else {
+			// Triangle (p10, p01, p11)
+			h = float32(float32(float32(1-v)*h10)+float32(float32(1-u)*h01)) + float32(float32(u+v-1)*h11)
+		}
 	}
 	return hf.Origin.Y + h, true
 }
 
 // NormalAt returns the outward unit surface normal of the terrain at world (x, z).
-// Coordinates outside the footprint are clamped to the nearest boundary cell.
+// Coordinates outside the footprint are clamped to the nearest boundary cell;
+// carved hole cells return Vec3{Y: 1}.
 func (hf *HeightfieldCollider) NormalAt(x, z float32) Vec3 {
 	if !hf.valid() {
 		return Vec3{Y: 1}
@@ -1120,10 +1484,19 @@ func (hf *HeightfieldCollider) NormalAt(x, z float32) Vec3 {
 	if cz >= hf.Rows-1 {
 		cz = hf.Rows - 2
 	}
-	u := gx - float32(cx)
-	v := gz - float32(cz)
+	if hf.IsHole(cx, cz) {
+		return Vec3{Y: 1}
+	}
+	u := clamp32(gx-float32(cx), 0, 1)
+	v := clamp32(gz-float32(cz), 0, 1)
 	t0, t1 := hf.cellTriangles(cx, cz)
-	if u >= v {
+	if hf.Diagonal == HeightfieldDiagonalMain {
+		if u >= v {
+			return t0.Normal()
+		}
+		return t1.Normal()
+	}
+	if u+v <= 1 {
 		return t0.Normal()
 	}
 	return t1.Normal()
@@ -1169,6 +1542,9 @@ func (hf *HeightfieldCollider) raycastOpt(ray Ray, backfaceCulling bool) (Raycas
 	found := false
 
 	testCell := func(x, z int) {
+		if hf.IsHole(x, z) {
+			return
+		}
 		t0, t1 := hf.cellTriangles(x, z)
 		matIdx := hf.cellMaterialIndex(x, z)
 		if h, ok := raycastTriangleNormOpt(ray.Origin, dir, bestDist, t0, backfaceCulling); ok {
@@ -1284,6 +1660,9 @@ func (hf *HeightfieldCollider) queryCellTriangles(bounds Box, visit func(cx, cz 
 
 	for cz := cz0; cz <= cz1; cz++ {
 		for cx := cx0; cx <= cx1; cx++ {
+			if hf.IsHole(cx, cz) {
+				continue
+			}
 			t0, t1 := hf.cellTriangles(cx, cz)
 			visit(cx, cz, t0)
 			visit(cx, cz, t1)
@@ -1538,6 +1917,7 @@ func (w *World) AddHeightfield(hf *HeightfieldCollider) *HeightfieldCollider {
 	hf.Restitution = clampUnit32(hf.Restitution)
 	w.allSleepingStable = false
 	w.heightfields = append(w.heightfields, hf)
+	hf.attachWorld(w)
 	w.bp.addHeightfield(w, hf)
 	return hf
 }
@@ -1549,6 +1929,7 @@ func (w *World) RemoveHeightfield(id int) bool {
 			w.allSleepingStable = false
 			w.heightfields = append(w.heightfields[:i], w.heightfields[i+1:]...)
 			w.bp.removeHeightfield(w, i)
+			hf.detachWorld(w)
 			w.wakeAllDynamic()
 			return true
 		}

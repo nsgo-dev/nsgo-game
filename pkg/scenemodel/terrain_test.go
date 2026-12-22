@@ -14,6 +14,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -907,4 +908,95 @@ func absInt(v int) int {
 		return -v
 	}
 	return v
+}
+
+func TestTerrainSetHoleAndInvalidateWorldRectSyncsVisualAndPhysics(t *testing.T) {
+	hm := world3d.NewHeightmap(17, 17, 2.0, 10.0)
+	for i := range hm.Heights {
+		hm.Heights[i] = 0.5 // world Y = 5.0
+	}
+	lod := world3d.NewTerrainLOD(hm, world3d.TerrainLODConfig{ChunkCells: 8})
+	hf := hm.Collider()
+	w := physics3d.NewWorld()
+	w.AddHeightfield(hf)
+
+	node := scene3d.NewNode("terrain")
+	node.SetLocalBounds(hm.Bounds())
+	tr := &scenemodel.Terrain{
+		Node:      node,
+		Object:    "terrain",
+		Heightmap: hm,
+		LOD:       lod,
+		Collider:  hf,
+	}
+
+	// Settle two spheres to sleep: one above cells (3,3)-(4,4) at (8, 5.45, 8)
+	// and one far away at (28, 5.45, 28).
+	ballHole := w.AddBody(physics3d.NewDynamicBody(
+		physics3d.SphereShape(physics3d.Sphere{Radius: 0.4}),
+		physics3d.Vec3{X: 8.0, Y: 5.45, Z: 8.0},
+		1.0,
+	))
+	ballFar := w.AddBody(physics3d.NewDynamicBody(
+		physics3d.SphereShape(physics3d.Sphere{Radius: 0.4}),
+		physics3d.Vec3{X: 28.0, Y: 5.45, Z: 28.0},
+		1.0,
+	))
+	dt := time.Second / 60
+	for range 120 {
+		w.Step(dt)
+	}
+	if !ballHole.Sleeping || !ballFar.Sleeping {
+		t.Fatalf("expected both resting balls to sleep: hole=%v far=%v", ballHole.Sleeping, ballFar.Sleeping)
+	}
+
+	// Initial visual LOD update.
+	camPos := math3d.Vec3{X: 8, Y: 10, Z: 8}
+	_ = tr.LOD.Update(camPos, nil)
+	origTris := tr.LOD.Stats().TotalTriangles
+
+	// Carve a 2x2 cave opening via Terrain.SetHole: updates both visual LOD and physics collider in place.
+	tr.SetHole(3, 3, true)
+	tr.SetHole(4, 3, true)
+	tr.SetHole(3, 4, true)
+	tr.SetHole(4, 4, true)
+
+	if ballHole.Sleeping {
+		t.Fatal("Terrain.SetHole did not wake sleeping body over carved hole")
+	}
+	if !ballFar.Sleeping {
+		t.Fatal("Terrain.SetHole woke distant sleeping body")
+	}
+	_ = tr.LOD.Update(camPos, nil)
+	if got := tr.LOD.Stats().TotalTriangles; got != origTris-8 {
+		t.Fatalf("visual LOD triangles after carving 4 hole cells = %d, want %d", got, origTris-8)
+	}
+	if _, ok := tr.Collider.HeightAt(8.0, 8.0); ok {
+		t.Fatal("attached Collider.HeightAt still reports solid inside carved hole")
+	}
+
+	for range 120 {
+		w.Step(dt)
+	}
+	if ballHole.Pos.Y > 0.0 {
+		t.Fatalf("dynamic sphere did not fall through Terrain.SetHole cutout: Y=%v", ballHole.Pos.Y)
+	}
+
+	// Raise terrain height in a region and call Terrain.InvalidateWorldRect:
+	// both visual Node.LocalBounds and physics Collider heights/bounds must sync in place.
+	for r := 1; r <= 2; r++ {
+		for c := 1; c <= 2; c++ {
+			hm.Heights[r*hm.Cols+c] = 1.2 // world Y = 12.0
+		}
+	}
+	tr.InvalidateWorldRect(2.0, 2.0, 4.0, 4.0)
+	if node.LocalBounds.Max.Y < 11.9 {
+		t.Fatalf("Node.LocalBounds.Max.Y = %v, want >= 12.0", node.LocalBounds.Max.Y)
+	}
+	if tr.Collider.Bounds.Max().Y < 12.0 {
+		t.Fatalf("Collider.Bounds.Max().Y = %v, want >= 12.0", tr.Collider.Bounds.Max().Y)
+	}
+	if py, ok := tr.Collider.HeightAt(3.0, 3.0); !ok || math.Abs(float64(py-12.0)) > 1e-4 {
+		t.Fatalf("Collider.HeightAt(3,3) after InvalidateWorldRect = (%v, %v), want (12.0, true)", py, ok)
+	}
 }
