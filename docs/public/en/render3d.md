@@ -1065,11 +1065,14 @@ dbgGPU, err := render3d.NewDebugLineRenderer(cx, dev, camBuf.Layout(), render3d.
 	ReversedZ:   cam.Projection.ReversedZ,
 })
 // Per frame inside the 3D render pass:
+dbgGPU.SetViewport(viewW, viewH) // the view's size in points, the unit of DebugLine.Width
 _ = dbgGPU.Upload(&dbg)
 _ = dbgGPU.Draw(pass, camBuf.BindGroup())
 ```
 
 `DebugDepthTest` occludes hidden segments against the scene depth buffer, `DebugDepthXRay` draws visible segments at full brightness and occluded segments at `XRayAlpha`, and `DebugDepthAlways` disables depth occlusion. Pipelines are cached per `(ColorFormat, DepthFormat, SampleCount, ReversedZ, DepthMode)` combination and released by `Close()`.
+
+Line widths are measured in the viewport's units. Without a viewport the renderer uses the surface's current size at each draw, which is in physical pixels, so a HiDPI view passes its size in points to match `DebugDraw.Flush`.
 
 `InfiniteGrid` renders an analytical `fwidth` anti-aliased infinite XZ ground plane inside a `gpu.RenderPass` with major/minor subdivisions, highlighted X/Z axes, smooth horizon distance and grazing-angle fade, and exact clip-space depth testing for forward-Z and reversed-Z depth buffers:
 
