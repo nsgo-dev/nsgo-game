@@ -63,6 +63,17 @@ func hashEnvironment(h hash.Hash, env *EnvironmentDoc) {
 	} else {
 		writeTag(h, "sky:nil")
 	}
+	if env.Hemisphere != nil {
+		hm := env.Hemisphere
+		writeTag(h, "hemisphere")
+		writeString(h, hm.EffectiveSkyColor())
+		writeString(h, hm.EffectiveGroundColor())
+		writeFloat32(h, hm.EffectiveIntensity())
+		up := hm.EffectiveUp()
+		writeFloat32(h, up[0])
+		writeFloat32(h, up[1])
+		writeFloat32(h, up[2])
+	}
 }
 
 // subtreeAffectsLightmap reports whether o or any descendant contributes static geometry, a 3D light, or a light probe grid.
@@ -197,10 +208,17 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				writeFloat32(h, l.Size[0])
 				writeFloat32(h, l.Size[1])
 			}
-			// Like temperature, a disk is written only when set, so rectangular area lights, "rect" or unset, keep their hash.
-			if l.Shape == AreaDisk {
+			// Written only when set so rectangular area lights ("rect" or unset) and non-hemisphere lights keep their existing hash.
+			if l.Shape != "" && l.Shape != AreaRect {
 				writeTag(h, "shape")
 				writeString(h, string(l.Shape))
+			}
+			if l.TwoSided {
+				writeTag(h, "twoSided")
+			}
+			if l.GroundColor != "" {
+				writeTag(h, "groundColor")
+				writeString(h, l.GroundColor)
 			}
 			if l.Angle != 0 {
 				writeTag(h, "angle")

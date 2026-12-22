@@ -583,10 +583,11 @@ fn shade_pbr_features_lobes_layered_spots_ao(
 	if (has_ss) {
 		amb_base = base_color * (vec3<f32>(1.0 - subsurface.w) + subsurface.w * subsurface.xyz);
 	}
-	var lo = lights.ambient.xyz * amb_base * ao;
+	let amb_fill = lights.ambient.xyz + hemisphere_fill(n);
+	var lo = amb_fill * amb_base * ao;
 	if (sheen.x > 0.0 || sheen.y > 0.0 || sheen.z > 0.0) {
 		let e = material_sheen_albedo(dot(n, v), sheen.w);
-		lo = lo * (1.0 - max(sheen.x, max(sheen.y, sheen.z)) * e) + lights.ambient.xyz * sheen.xyz * (e * ao);
+		lo = lo * (1.0 - max(sheen.x, max(sheen.y, sheen.z)) * e) + amb_fill * sheen.xyz * (e * ao);
 	}
 	let dir_count = lights.counts.x;
 	for (var di: u32 = 0u; di < 4u; di = di + 1u) {
@@ -706,13 +707,23 @@ fn area_light_radiance_lobes(light: ClusterLightGPU, world_pos: vec3<f32>, n: ve
 	if (ndotv_raw <= 0.0 || half_w <= 0.0 || half_h <= 0.0) {
 		return lo;
 	}
+	let shape = light.mask_pad.w & 7u;
+	let two_sided = (light.mask_pad.w & 8u) != 0u;
 	let light_n = light.dir_kind.xyz;
 	let right = light.spot_params.xyz;
 	let rel = world_pos - light.pos_range.xyz;
-	let d_plane = dot(rel, light_n);
+	var d_plane = dot(rel, light_n);
 	let dist_sq = dot(rel, rel);
-	if (d_plane <= 0.0 || dist_sq <= 1e-12) {
+	if (dist_sq <= 1e-12) {
 		return lo;
+	}
+	if (shape <= 1u) {
+		if (d_plane <= 0.0) {
+			if (!two_sided) {
+				return lo;
+			}
+			d_plane = -d_plane;
+		}
 	}
 	let up = cross(right, light_n);
 	let closest = length(right * clamp(dot(rel, right), -half_w, half_w) + up * clamp(dot(rel, up), -half_h, half_h) - rel);
@@ -729,7 +740,11 @@ fn area_light_radiance_lobes(light: ClusterLightGPU, world_pos: vec3<f32>, n: ve
 	let dist = sqrt(dist_sq);
 	let lc = -rel / dist;
 	let area = 4.0 * half_w * half_h;
-	let omega = min(area * (d_plane / dist) / max(dist_sq, 1e-4), 6.2831853);
+	var cos_emit = d_plane / dist;
+	if (shape >= 2u) {
+		cos_emit = 1.0;
+	}
+	let omega = min(area * cos_emit / max(dist_sq, 1e-4), 6.2831853);
 	let irr = light.color_intensity.rgb * (light.color_intensity.w / area * window * omega);
 	let ndotl = dot(n, lc);
 	var extra = vec3<f32>(0.0, 0.0, 0.0);

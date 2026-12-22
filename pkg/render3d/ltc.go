@@ -3,28 +3,25 @@ package render3d
 import (
 	"encoding/base64"
 	"encoding/binary"
-	"errors"
 	"math"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 const (
-	// ltcLUTSize is the edge resolution (64x64) of the GPU LTC1 and LTC2 lookup textures.
-	ltcLUTSize = 64
-	// ltcLUTBytesPerTex is the byte size of one 64x64 FormatRGBA16Float LTC lookup texture (32 KiB).
-	ltcLUTBytesPerTex = ltcLUTSize * ltcLUTSize * 8
+	// ltcLUTSize is the edge resolution (16x16) of the LTC1 and LTC2 lookup tables
+	// embedded inside ClusterParams and FallbackLightUniform (0 extra GPU texture bindings).
+	ltcLUTSize = 16
+	// ltcUniformByteSize is the std140/WGSL byte size of ltc1 (256 vec4<f32> = 4096 B)
+	// plus ltc2 (128 vec4<f32> = 2048 B, packing two (fScale, fBias) pairs per vec4) = 6144 B.
+	ltcUniformByteSize = ltcLUTSize*ltcLUTSize*16 + (ltcLUTSize*ltcLUTSize/2)*16
 )
 
 type ltcLUTData struct {
-	// Float32 copies quantized through float16 so CPU evaluation matches GPU RGBA16F sampling.
-	ltc1F32   [ltcLUTSize * ltcLUTSize][4]float32
-	ltc2F32   [ltcLUTSize * ltcLUTSize][4]float32
-	ltc1Bytes [ltcLUTBytesPerTex]byte
-	ltc2Bytes [ltcLUTBytesPerTex]byte
+	ltc1F32  [ltcLUTSize * ltcLUTSize][4]float32
+	ltc2F32  [ltcLUTSize * ltcLUTSize][2]float32
+	uboBytes [ltcUniformByteSize]byte
 }
 
 var (
@@ -59,6 +56,8 @@ func ltcTables() *ltcLUTData {
 			y = min(max(y, 0), ltcControlGridSize-1)
 			return ctrl[y*ltcControlGridSize+x][ch]
 		}
+		// Monotonicity-preserving Catmull-Rom bicubic resampling clamped to the enclosing
+		// 2x2 control knot range so overshoot can never flip the sign of m00, m22, or det(Minv).
 		bicubic := func(u, v float64, ch int) float32 {
 			fx := u * float64(ltcControlGridSize-1)
 			fy := v * float64(ltcControlGridSize-1)
@@ -78,208 +77,89 @@ func ltcTables() *ltcLUTData {
 			}
 			val := catmullRom(row[0], row[1], row[2], row[3], ty)
 			if math.IsNaN(val) || math.IsInf(val, 0) {
-				return 0
+				val = sampleCtrl(ix, iy, ch)
 			}
-			return float32(val)
+			k00 := sampleCtrl(ix, iy, ch)
+			k10 := sampleCtrl(ix+1, iy, ch)
+			k01 := sampleCtrl(ix, iy+1, ch)
+			k11 := sampleCtrl(ix+1, iy+1, ch)
+			lo := min(min(k00, k10), min(k01, k11))
+			hi := max(max(k00, k10), max(k01, k11))
+			return float32(min(max(val, lo), hi))
 		}
 
+		const ltc2Offset = ltcLUTSize * ltcLUTSize * 16
 		for y := range ltcLUTSize {
 			v := float64(y) / float64(ltcLUTSize-1)
 			for x := range ltcLUTSize {
 				u := float64(x) / float64(ltcLUTSize-1)
 				idx := y*ltcLUTSize + x
 
-				m00 := bicubic(u, v, 0)
+				m00 := max(bicubic(u, v, 0), 1e-4)
 				m02 := bicubic(u, v, 1)
 				m20 := bicubic(u, v, 2)
 				m22 := max(bicubic(u, v, 3), 1e-4)
 				fScale := clamp01(bicubic(u, v, 4))
 				fBias := clamp01(bicubic(u, v, 5))
 
-				h1 := [4]uint16{
-					float32ToFloat16(m00),
-					float32ToFloat16(m02),
-					float32ToFloat16(m20),
-					float32ToFloat16(m22),
-				}
-				h2 := [4]uint16{
-					float32ToFloat16(fScale),
-					float32ToFloat16(fBias),
-					float32ToFloat16(0),
-					float32ToFloat16(1),
-				}
-				off := idx * 8
-				for c := range 4 {
-					binary.LittleEndian.PutUint16(ltcTablesVal.ltc1Bytes[off+c*2:], h1[c])
-					binary.LittleEndian.PutUint16(ltcTablesVal.ltc2Bytes[off+c*2:], h2[c])
-					ltcTablesVal.ltc1F32[idx][c] = float16ToFloat32(h1[c])
-					ltcTablesVal.ltc2F32[idx][c] = float16ToFloat32(h2[c])
-				}
+				ltcTablesVal.ltc1F32[idx] = [4]float32{m00, m02, m20, m22}
+				ltcTablesVal.ltc2F32[idx] = [2]float32{fScale, fBias}
+
+				off1 := idx * 16
+				binary.LittleEndian.PutUint32(ltcTablesVal.uboBytes[off1+0:], math.Float32bits(m00))
+				binary.LittleEndian.PutUint32(ltcTablesVal.uboBytes[off1+4:], math.Float32bits(m02))
+				binary.LittleEndian.PutUint32(ltcTablesVal.uboBytes[off1+8:], math.Float32bits(m20))
+				binary.LittleEndian.PutUint32(ltcTablesVal.uboBytes[off1+12:], math.Float32bits(m22))
+
+				// Pack two consecutive (fScale, fBias) pairs into one vec4<f32>:
+				// even idx -> .xy, odd idx -> .zw.
+				off2 := ltc2Offset + (idx/2)*16 + (idx&1)*8
+				binary.LittleEndian.PutUint32(ltcTablesVal.uboBytes[off2+0:], math.Float32bits(fScale))
+				binary.LittleEndian.PutUint32(ltcTablesVal.uboBytes[off2+4:], math.Float32bits(fBias))
 			}
 		}
 	})
 	return &ltcTablesVal
 }
 
-// ltcSampleCPU evaluates the 64x64 LTC1 (Minv components) and LTC2 (GGX split-sum Fresnel
-// scale and bias) tables with bilinear interpolation matching GPU textureSampleLevel.
+// encodeLTCUniformBytes copies the static 16x16 LTC1 + LTC2 uniform table (6144 bytes) into dst.
+func encodeLTCUniformBytes(dst []byte) {
+	copy(dst, ltcTables().uboBytes[:])
+}
+
+// ltcSampleCPU evaluates the 16x16 LTC1 (Minv components) and LTC2 (GGX split-sum Fresnel
+// scale and bias) tables with bilinear interpolation matching ltc_sample in WGSL.
 func ltcSampleCPU(roughness, ndotv float32) (m00, m02, m20, m22, fScale, fBias float32) {
 	tab := ltcTables()
 	r := clampRange(roughness, minPerceptualRoughness, 1)
-	u := (r - minPerceptualRoughness) / (1.0 - minPerceptualRoughness)
-	v := float32(math.Sqrt(math.Max(0, 1.0-float64(clamp01(ndotv)))))
+	u := clamp01((r - minPerceptualRoughness) / (1.0 - minPerceptualRoughness))
+	v := clamp01(float32(math.Sqrt(math.Max(0, 1.0-float64(clamp01(ndotv))))))
 
-	fx := float64(clamp01(u)) * float64(ltcLUTSize-1)
-	fy := float64(clamp01(v)) * float64(ltcLUTSize-1)
-	x0 := int(math.Floor(fx))
-	y0 := int(math.Floor(fy))
+	fx := float64(u) * float64(ltcLUTSize-1)
+	fy := float64(v) * float64(ltcLUTSize-1)
+	x0 := min(int(math.Floor(fx)), ltcLUTSize-1)
+	y0 := min(int(math.Floor(fy)), ltcLUTSize-1)
 	x1 := min(x0+1, ltcLUTSize-1)
 	y1 := min(y0+1, ltcLUTSize-1)
 	tx := float32(fx - float64(x0))
 	ty := float32(fy - float64(y0))
 
-	bilerp := func(arr *[ltcLUTSize * ltcLUTSize][4]float32, ch int) float32 {
-		c00 := arr[y0*ltcLUTSize+x0][ch]
-		c10 := arr[y0*ltcLUTSize+x1][ch]
-		c01 := arr[y1*ltcLUTSize+x0][ch]
-		c11 := arr[y1*ltcLUTSize+x1][ch]
-		top := c00*(1-tx) + c10*tx
-		bot := c01*(1-tx) + c11*tx
+	i00 := y0*ltcLUTSize + x0
+	i10 := y0*ltcLUTSize + x1
+	i01 := y1*ltcLUTSize + x0
+	i11 := y1*ltcLUTSize + x1
+
+	bilerp4 := func(ch int) float32 {
+		top := tab.ltc1F32[i00][ch]*(1-tx) + tab.ltc1F32[i10][ch]*tx
+		bot := tab.ltc1F32[i01][ch]*(1-tx) + tab.ltc1F32[i11][ch]*tx
 		return top*(1-ty) + bot*ty
 	}
-	return bilerp(&tab.ltc1F32, 0),
-		bilerp(&tab.ltc1F32, 1),
-		bilerp(&tab.ltc1F32, 2),
-		bilerp(&tab.ltc1F32, 3),
-		bilerp(&tab.ltc2F32, 0),
-		bilerp(&tab.ltc2F32, 1)
-}
-
-// ltcBindingIndices returns the bind-group binding slots for LTC1 and LTC2 textures given
-// a clustered system's baseBinding. For baseBinding < 16 (standalone ClusteredLightSystem at 3,
-// or custom groups), slots are baseBinding+4 and baseBinding+5; for baseBinding >= 16
-// (scenemodel's composite scene bind group where +4 and +5 hold CSM uniforms and decal atlas),
-// slots are baseBinding+6 and baseBinding+7 (22 and 23) to avoid any collision.
-func ltcBindingIndices(baseBinding uint32) (ltc1, ltc2 uint32) {
-	if baseBinding >= 16 {
-		return baseBinding + 6, baseBinding + 7
+	bilerp2 := func(ch int) float32 {
+		top := tab.ltc2F32[i00][ch]*(1-tx) + tab.ltc2F32[i10][ch]*tx
+		bot := tab.ltc2F32[i01][ch]*(1-tx) + tab.ltc2F32[i11][ch]*tx
+		return top*(1-ty) + bot*ty
 	}
-	return baseBinding + 4, baseBinding + 5
-}
-
-// ltcGPULUT owns the pair of 64x64 FormatRGBA16Float textures holding LTC1 and LTC2 on a GPU device.
-type ltcGPULUT struct {
-	scope   *core.Scope
-	ltc1    *gpu.Texture
-	ltc2    *gpu.Texture
-	tracked trackedResourceSet
-}
-
-func newLTCGPULUT(cx *core.Scope, dev *gpu.Device, retained bool, label string) (*ltcGPULUT, error) {
-	if dev == nil || dev.IsLost() {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
-	}
-	if cx != nil && cx.Disposed() {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: disposed scope"}
-	}
-	if label == "" {
-		label = "render3d.ltc"
-	}
-	tab := ltcTables()
-	sc := ownedChildScope(cx)
-	var (
-		t1, t2 *gpu.Texture
-		err    error
-	)
-	runInScope(sc, func() {
-		t1, err = dev.CreateTexture(sc, gpu.TextureDesc{
-			Label:     label + ".ltc1",
-			Dimension: gpu.Dim2D,
-			Width:     ltcLUTSize,
-			Height:    ltcLUTSize,
-			MipLevels: 1,
-			Format:    gpu.FormatRGBA16Float,
-			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
-			Retained:  retained,
-		})
-		if err != nil {
-			return
-		}
-		t2, err = dev.CreateTexture(sc, gpu.TextureDesc{
-			Label:     label + ".ltc2",
-			Dimension: gpu.Dim2D,
-			Width:     ltcLUTSize,
-			Height:    ltcLUTSize,
-			MipLevels: 1,
-			Format:    gpu.FormatRGBA16Float,
-			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
-			Retained:  retained,
-		})
-	})
-	if err != nil {
-		if t1 != nil {
-			_ = t1.Close()
-		}
-		if sc != nil {
-			sc.Dispose()
-		}
-		return nil, err
-	}
-	dev.WriteTextureMip(t1, 0, 0, tab.ltc1Bytes[:], ltcLUTSize*8)
-	dev.WriteTextureMip(t2, 0, 0, tab.ltc2Bytes[:], ltcLUTSize*8)
-
-	lut := &ltcGPULUT{
-		scope: sc,
-		ltc1:  t1,
-		ltc2:  t2,
-	}
-	lut.tracked.add(sc, GPUResource{
-		Label:  label + ".ltc1",
-		Kind:   GPUResourceTexture,
-		Bytes:  ltcLUTBytesPerTex,
-		Format: gpu.FormatRGBA16Float.String(),
-		Owner:  "lighting",
-	})
-	lut.tracked.add(sc, GPUResource{
-		Label:  label + ".ltc2",
-		Kind:   GPUResourceTexture,
-		Bytes:  ltcLUTBytesPerTex,
-		Format: gpu.FormatRGBA16Float.String(),
-		Owner:  "lighting",
-	})
-	return lut, nil
-}
-
-func (l *ltcGPULUT) valid() bool {
-	return l != nil && l.ltc1.Valid() && l.ltc2.Valid()
-}
-
-func (l *ltcGPULUT) byteSize() uint64 {
-	if l == nil {
-		return 0
-	}
-	return 2 * ltcLUTBytesPerTex
-}
-
-func (l *ltcGPULUT) close() error {
-	if l == nil {
-		return nil
-	}
-	l.tracked.release()
-	var err error
-	if l.ltc1 != nil {
-		err = errors.Join(err, l.ltc1.Close())
-		l.ltc1 = nil
-	}
-	if l.ltc2 != nil {
-		err = errors.Join(err, l.ltc2.Close())
-		l.ltc2 = nil
-	}
-	if l.scope != nil {
-		l.scope.Dispose()
-		l.scope = nil
-	}
-	return err
+	return bilerp4(0), bilerp4(1), bilerp4(2), bilerp4(3), bilerp2(0), bilerp2(1)
 }
 
 // clippedDiskIrradiance returns the exact analytical horizon-clipped cosine-weighted
@@ -374,7 +254,15 @@ func ltcEvaluateDisk(c, v1, v2 math3d.Vec3) float32 {
 		lamMin = q + 2.0*p*float32(math.Cos(float64(phi+twoPiThirds)))
 		lamMid = 3.0*q - lamMax - lamMin
 	}
-	if lamMax <= 1e-8 {
+	if lamMax <= 1e-12 {
+		// Very close / large disk (d/R -> 0) fills the entire emitter half-space.
+		if lamMin < -1e-6 && lamMid < -1e-6 {
+			planeN := cr.Scale(1.0 / crLen)
+			if planeN.Dot(cs) < 0 {
+				planeN = planeN.Scale(-1)
+			}
+			return clippedDiskIrradiance(planeN.Z, 1.0)
+		}
 		return 0
 	}
 
@@ -410,7 +298,9 @@ func ltcEvaluateDisk(c, v1, v2 math3d.Vec3) float32 {
 
 	a2 := max(-lamMin/lamMax, 0)
 	b2 := max(-lamMid/lamMax, 0)
-	l := float32(math.Sqrt(math.Max(float64(a2*b2)/math.Max(float64((1.0+a2)*(1.0+b2)), 1e-12), 0)))
+	fa := a2 / (1.0 + a2)
+	fb := b2 / (1.0 + b2)
+	l := float32(math.Sqrt(math.Max(float64(fa*fb), 0)))
 	h := float32(math.Sqrt(math.Max(float64(clamp01(l)), 0)))
 	return clippedDiskIrradiance(best.Z, h)
 }

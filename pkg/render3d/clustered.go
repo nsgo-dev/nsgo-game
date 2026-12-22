@@ -41,12 +41,16 @@ const (
 
 	// ClusterLightGPUSize is the byte size of one GPU light record (4 vec4<f32> + 1 vec4<u32> + 1 mat4x4<f32> + 1 vec4<f32>, 16-byte aligned in both std140 and std430).
 	ClusterLightGPUSize = 160
-	// ClusterParamsUniformSize is the byte size of the clustered-path ClusterParams uniform block at [LightGroup] binding 3: grid_info (16) + viewport_depth (16) + 17*vec4 slice_depths (272) = 304 bytes.
-	ClusterParamsUniformSize = 304
+	// clusterParamsHeaderSize is the dynamic per-frame prefix of ClusterParams: grid_info (16) + viewport_depth (16) + 17*vec4 slice_depths (272) = 304 bytes.
+	clusterParamsHeaderSize = 304
+	// ClusterParamsUniformSize is the total byte size of the clustered-path ClusterParams uniform block at [LightGroup] binding 3: 304-byte header + 6144-byte static 16x16 LTC lookup table = 6448 bytes.
+	ClusterParamsUniformSize = clusterParamsHeaderSize + ltcUniformByteSize
 	// ClusterCellGPUSize is the byte size of one cluster cell offset/count entry (vec4<u32>, 16-byte aligned across all backends).
 	ClusterCellGPUSize = 16
-	// ClusteredFallbackUniformSize is the byte size of the fallback uniform block at [LightGroup] binding 3: info (16) + 16*ClusterLightGPUSize (2560) = 2576 bytes.
-	ClusteredFallbackUniformSize = 16 + MaxFallbackLights*ClusterLightGPUSize
+	// clusterFallbackHeaderSize is the dynamic per-frame prefix of FallbackLightUniform: info (16) + 16*ClusterLightGPUSize (2560) = 2576 bytes.
+	clusterFallbackHeaderSize = 16 + MaxFallbackLights*ClusterLightGPUSize
+	// ClusteredFallbackUniformSize is the total byte size of the fallback uniform block at [LightGroup] binding 3: 2576-byte header + 6144-byte static 16x16 LTC lookup table = 8720 bytes.
+	ClusteredFallbackUniformSize = clusterFallbackHeaderSize + ltcUniformByteSize
 
 	// ClusterRangeCutoff is the radiance below which [ClusterLightFromPoint] and [ClusterLightFromSpot] treat a light with Range 0 (unbounded, the glTF default) as finished: the derived range is sqrt(Intensity * max(Color) / ClusterRangeCutoff).
 	ClusterRangeCutoff = 1.0 / 256
@@ -1502,12 +1506,20 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 				lx := dir.Dot(right)
 				ly := dir.Dot(up)
 				lz := dir.Dot(lightN)
-				u := float32(math.Atan2(float64(lx), float64(lz)))/(2*pi) + 0.5
+				var phi float32
+				if math.Abs(float64(lx))+math.Abs(float64(lz)) > 1e-8 {
+					phi = float32(math.Atan2(float64(lx), float64(lz)))
+				}
+				u := phi/(2*pi) + 0.5
 				vv := 0.5 - float32(math.Asin(float64(clampRange(ly, -1, 1))))/pi
 				return l.Projector.sampleLinearRGBMip(u, vv, areaCookieLODCPU(l.Projector, blur))
 			}
 			cd := sampleSph(lDir.Scale(-1), clamp01(dist/max(radius, 1e-4)*0.5))
-			cs := sampleSph(toRep.Norm().Scale(-1), clamp01(r*dist/max(radius, 1e-4)))
+			sNeg := math3d.Vec3{Z: -1}
+			if repDistSq := toRep.LenSq(); repDistSq > 1e-12 {
+				sNeg = toRep.Scale(-1.0 / float32(math.Sqrt(float64(repDistSq))))
+			}
+			cs := sampleSph(sNeg, clamp01(r*dist/max(radius, 1e-4)))
 			diffRad = math3d.Vec3{X: diffRad.X * cd.X, Y: diffRad.Y * cd.Y, Z: diffRad.Z * cd.Z}
 			specRad = math3d.Vec3{X: specRad.X * cs.X, Y: specRad.Y * cs.Y, Z: specRad.Z * cs.Z}
 		}
@@ -1705,13 +1717,19 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 		cd := l.Projector.sampleLinearRGBMip(du, dv, areaCookieLODCPU(l.Projector, clamp01(dPlane/minHalf*0.5)))
 
 		// Specular cookie UV from reflection ray intersection with emitter plane.
+		// Fall back to (du, dv) at max mip blur when the reflection points away from the emitter plane.
 		rDir := n.Scale(2.0 * n.Dot(v)).Sub(v)
-		denomPlane := max(-rDir.Dot(lightN), 1e-4)
-		tPlane := min(dPlane/denomPlane, (dPlane+halfW+halfH)*1000.0)
-		planeHit := rDir.Scale(tPlane).Sub(toCenter)
-		su := math3d.Clamp(planeHit.Dot(right)/max(2.0*halfW, 1e-6)+0.5, 0, 1)
-		sv := math3d.Clamp(0.5-planeHit.Dot(origUp)/max(2.0*halfH, 1e-6), 0, 1)
-		cs := l.Projector.sampleLinearRGBMip(su, sv, areaCookieLODCPU(l.Projector, clamp01(r*tPlane/minHalf)))
+		negRDotN := -rDir.Dot(lightN)
+		var cs math3d.Vec3
+		if negRDotN > 1e-4 {
+			tPlane := min(dPlane/negRDotN, (dPlane+halfW+halfH)*1000.0)
+			planeHit := rDir.Scale(tPlane).Sub(toCenter)
+			su := math3d.Clamp(planeHit.Dot(right)/max(2.0*halfW, 1e-6)+0.5, 0, 1)
+			sv := math3d.Clamp(0.5-planeHit.Dot(origUp)/max(2.0*halfH, 1e-6), 0, 1)
+			cs = l.Projector.sampleLinearRGBMip(su, sv, areaCookieLODCPU(l.Projector, clamp01(r*tPlane/minHalf)))
+		} else {
+			cs = l.Projector.sampleLinearRGBMip(du, dv, areaCookieLODCPU(l.Projector, 1.0))
+		}
 
 		diffRad = math3d.Vec3{X: diffRad.X * cd.X, Y: diffRad.Y * cd.Y, Z: diffRad.Z * cd.Z}
 		specRad = math3d.Vec3{X: specRad.X * cs.X, Y: specRad.Y * cs.Y, Z: specRad.Z * cs.Z}
@@ -1745,31 +1763,25 @@ const ClusteredBindingsWGSL = LightWGSL + clusteredStorageWGSL
 // ClusteredFallbackBindingsWGSL is [LightWGSL] plus the fallback uniform block at [LightGroup] binding 1 and shade_pbr_clustered / shade_pbr_clustered_visibility with the same signatures as in [ClusteredBindingsWGSL], using no storage buffers or compute, for WebGL 2 and OpenGL ES 3.0 targets. frag_pos is ignored: every uploaded light is evaluated for every fragment.
 const ClusteredFallbackBindingsWGSL = LightWGSL + clusteredFallbackWGSL
 
-// ClusteredLocalBindingsWGSL returns the clustered local-light WGSL declarations (after [LightWGSL]) with bindings placed at @group(group) starting at baseBinding (params at baseBinding, lights at baseBinding+1, cells at baseBinding+2, indices at baseBinding+3, and LTC1/LTC2 lookup textures at ltcBindingIndices(baseBinding)), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
+// ClusteredLocalBindingsWGSL returns the clustered local-light WGSL declarations (after [LightWGSL]) with bindings placed at @group(group) starting at baseBinding (params at baseBinding, lights at baseBinding+1, cells at baseBinding+2, indices at baseBinding+3), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
 func ClusteredLocalBindingsWGSL(group, baseBinding uint32) string {
-	ltc1, ltc2 := ltcBindingIndices(baseBinding)
 	return strings.NewReplacer(
 		"@group(1) @binding(3)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding),
 		"@group(1) @binding(4)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+1),
 		"@group(1) @binding(5)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+2),
 		"@group(1) @binding(6)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+3),
-		"@group(1) @binding(7)", fmt.Sprintf("@group(%d) @binding(%d)", group, ltc1),
-		"@group(1) @binding(8)", fmt.Sprintf("@group(%d) @binding(%d)", group, ltc2),
 	).Replace(clusteredStorageWGSL)
 }
 
-// ClusteredFallbackLocalBindingsWGSL returns the fallback local-light WGSL declarations (after [LightWGSL]) with the fallback uniform block placed at @group(group) @binding(baseBinding) and LTC1/LTC2 lookup textures at ltcBindingIndices(baseBinding), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
+// ClusteredFallbackLocalBindingsWGSL returns the fallback local-light WGSL declarations (after [LightWGSL]) with the fallback uniform block placed at @group(group) @binding(baseBinding), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
 func ClusteredFallbackLocalBindingsWGSL(group, baseBinding uint32) string {
-	ltc1, ltc2 := ltcBindingIndices(baseBinding)
 	return strings.NewReplacer(
 		"@group(1) @binding(3)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding),
-		"@group(1) @binding(7)", fmt.Sprintf("@group(%d) @binding(%d)", group, ltc1),
-		"@group(1) @binding(8)", fmt.Sprintf("@group(%d) @binding(%d)", group, ltc2),
 	).Replace(clusteredFallbackWGSL)
 }
 
-// clusterLightRadianceWGSL declares the light record both paths upload, LTC lookup textures, and cluster_light_radiance / cluster_light_radiance_shadowed, matching clusterLightRadiance.
-const clusterLightRadianceWGSL = `
+// clusterLightStructWGSL declares the local-light GPU record shared by clustered and fallback paths.
+const clusterLightStructWGSL = `
 struct ClusterLightGPU {
 	pos_range: vec4<f32>,
 	color_intensity: vec4<f32>,
@@ -1779,9 +1791,43 @@ struct ClusterLightGPU {
 	cookie_view_proj: mat4x4<f32>,
 	cookie_uv_rect: vec4<f32>,
 }
+`
 
-@group(1) @binding(7) var ltc_mat_tex: texture_2d<f32>;
-@group(1) @binding(8) var ltc_amp_tex: texture_2d<f32>;
+// clusterLightRadianceWGSL declares LTC sampling and cluster_light_radiance / cluster_light_radiance_shadowed,
+// matching clusterLightRadiance. Placed after the uniform buffer declaration and ltc_read_mat / ltc_read_amp
+// helpers so zero extra GPU texture bindings are required and every helper is declared before its callers.
+const clusterLightRadianceWGSL = `
+fn ltc_sample_mat(u: f32, v: f32) -> vec4<f32> {
+	let fx = clamp(u, 0.0, 1.0) * 15.0;
+	let fy = clamp(v, 0.0, 1.0) * 15.0;
+	let x0 = min(u32(floor(fx)), 15u);
+	let y0 = min(u32(floor(fy)), 15u);
+	let x1 = min(x0 + 1u, 15u);
+	let y1 = min(y0 + 1u, 15u);
+	let tx = fx - f32(x0);
+	let ty = fy - f32(y0);
+	let r0 = y0 * 16u;
+	let r1 = y1 * 16u;
+	let top = mix(ltc_read_mat(r0 + x0), ltc_read_mat(r0 + x1), tx);
+	let bot = mix(ltc_read_mat(r1 + x0), ltc_read_mat(r1 + x1), tx);
+	return mix(top, bot, ty);
+}
+
+fn ltc_sample_amp(u: f32, v: f32) -> vec2<f32> {
+	let fx = clamp(u, 0.0, 1.0) * 15.0;
+	let fy = clamp(v, 0.0, 1.0) * 15.0;
+	let x0 = min(u32(floor(fx)), 15u);
+	let y0 = min(u32(floor(fy)), 15u);
+	let x1 = min(x0 + 1u, 15u);
+	let y1 = min(y0 + 1u, 15u);
+	let tx = fx - f32(x0);
+	let ty = fy - f32(y0);
+	let r0 = y0 * 16u;
+	let r1 = y1 * 16u;
+	let top = mix(ltc_read_amp(r0 + x0), ltc_read_amp(r0 + x1), tx);
+	let bot = mix(ltc_read_amp(r1 + x0), ltc_read_amp(r1 + x1), tx);
+	return mix(top, bot, ty);
+}
 
 fn area_clip_horizon(a: vec3<f32>, za: f32, b: vec3<f32>, zb: f32) -> vec3<f32> {
 	let t = za / (za - zb);
@@ -1896,7 +1942,8 @@ fn ltc_evaluate_disk(c: vec3<f32>, v1: vec3<f32>, v2: vec3<f32>) -> f32 {
 	let u2 = v2 * inv_s;
 	let cs_len = length(cs);
 	let cr = cross(u1, u2);
-	if (length(cr) <= 1e-12) {
+	let cr_len = length(cr);
+	if (cr_len <= 1e-12) {
 		return 0.0;
 	}
 	if (cs_len > 1e-4 && (dot(u1, u1) + dot(u2, u2)) < 1e-4 * cs_len * cs_len) {
@@ -1941,7 +1988,14 @@ fn ltc_evaluate_disk(c: vec3<f32>, v1: vec3<f32>, v2: vec3<f32>) -> f32 {
 		lam_min = q + 2.0 * p * cos(phi + 2.09439510);
 		lam_mid = 3.0 * q - lam_max - lam_min;
 	}
-	if (lam_max <= 1e-8) {
+	if (lam_max <= 1e-12) {
+		if (lam_min < -1e-6 && lam_mid < -1e-6) {
+			var plane_n = cr / cr_len;
+			if (dot(plane_n, cs) < 0.0) {
+				plane_n = -plane_n;
+			}
+			return clipped_disk_irradiance(plane_n.z, 1.0);
+		}
 		return 0.0;
 	}
 	let r0 = vec3<f32>(s00 - lam_max, s01, s02);
@@ -1975,7 +2029,9 @@ fn ltc_evaluate_disk(c: vec3<f32>, v1: vec3<f32>, v2: vec3<f32>) -> f32 {
 	}
 	let a2 = max(-lam_min / lam_max, 0.0);
 	let b2 = max(-lam_mid / lam_max, 0.0);
-	let l_val = sqrt(max((a2 * b2) / max((1.0 + a2) * (1.0 + b2), 1e-12), 0.0));
+	let fa = a2 / (1.0 + a2);
+	let fb = b2 / (1.0 + b2);
+	let l_val = sqrt(max(fa * fb, 0.0));
 	return clipped_disk_irradiance(best.z, sqrt(max(clamp(l_val, 0.0, 1.0), 0.0)));
 }
 
@@ -2100,11 +2156,20 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 		if (has_cookie) {
 			let up_s = cross(right, light_n);
 			let d_neg = -l_dir;
-			let u_d = atan2(dot(d_neg, right), dot(d_neg, light_n)) * 0.15915494 + 0.5;
+			let d_lx = dot(d_neg, right);
+			let d_lz = dot(d_neg, light_n);
+			let d_phi = select(0.0, atan2(d_lx, d_lz), abs(d_lx) + abs(d_lz) > 1e-8);
+			let u_d = d_phi * 0.15915494 + 0.5;
 			let v_d = 0.5 - asin(clamp(dot(d_neg, up_s), -1.0, 1.0)) * 0.31830989;
 			let cd = sample_area_cookie(vec2<f32>(u_d, v_d), light.cookie_uv_rect, clamp(dist / max(radius, 1e-4) * 0.5, 0.0, 1.0));
-			let s_neg = -normalize(to_rep);
-			let u_s = atan2(dot(s_neg, right), dot(s_neg, light_n)) * 0.15915494 + 0.5;
+			var s_neg = vec3<f32>(0.0, 0.0, -1.0);
+			if (rep_dist_sq > 1e-12) {
+				s_neg = -to_rep / sqrt(rep_dist_sq);
+			}
+			let s_lx = dot(s_neg, right);
+			let s_lz = dot(s_neg, light_n);
+			let s_phi = select(0.0, atan2(s_lx, s_lz), abs(s_lx) + abs(s_lz) > 1e-8);
+			let u_s = s_phi * 0.15915494 + 0.5;
 			let v_s = 0.5 - asin(clamp(dot(s_neg, up_s), -1.0, 1.0)) * 0.31830989;
 			let cs = sample_area_cookie(vec2<f32>(u_s, v_s), light.cookie_uv_rect, clamp(r * dist / max(radius, 1e-4), 0.0, 1.0));
 			diff_rad = diff_rad * cd;
@@ -2229,9 +2294,8 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 
 	let ltc_u = (r - 0.045) / (1.0 - 0.045);
 	let ltc_v = sqrt(max(1.0 - clamp(ndotv, 0.0, 1.0), 0.0));
-	let ltc_uv = vec2<f32>(ltc_u, ltc_v) * 0.984375 + vec2<f32>(0.0078125, 0.0078125);
-	let t1_ltc = textureSampleLevel(ltc_mat_tex, spot_cookie_sampler, ltc_uv, 0.0);
-	let t2_ltc = textureSampleLevel(ltc_amp_tex, spot_cookie_sampler, ltc_uv, 0.0);
+	let t1_ltc = ltc_sample_mat(ltc_u, ltc_v);
+	let t2_ltc = ltc_sample_amp(ltc_u, ltc_v);
 	let spec_fresnel = f0 * t2_ltc.x + vec3<f32>(t2_ltc.y, t2_ltc.y, t2_ltc.y);
 
 	let ex = right * half_w;
@@ -2290,12 +2354,17 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 		let cd = sample_area_cookie(vec2<f32>(du, dv), light.cookie_uv_rect, clamp(d_plane / min_half * 0.5, 0.0, 1.0));
 
 		let r_dir = reflect(-v, n);
-		let denom_plane = max(-dot(r_dir, light_n), 1e-4);
-		let t_plane = min(d_plane / denom_plane, (d_plane + half_w + half_h) * 1000.0);
-		let plane_hit = r_dir * t_plane - to_center;
-		let su = clamp(dot(plane_hit, right) / max(2.0 * half_w, 1e-6) + 0.5, 0.0, 1.0);
-		let sv = clamp(0.5 - dot(plane_hit, orig_up) / max(2.0 * half_h, 1e-6), 0.0, 1.0);
-		let cs = sample_area_cookie(vec2<f32>(su, sv), light.cookie_uv_rect, clamp(r * t_plane / min_half, 0.0, 1.0));
+		let neg_r_dot_n = -dot(r_dir, light_n);
+		var cs = vec3<f32>(1.0, 1.0, 1.0);
+		if (neg_r_dot_n > 1e-4) {
+			let t_plane = min(d_plane / neg_r_dot_n, (d_plane + half_w + half_h) * 1000.0);
+			let plane_hit = r_dir * t_plane - to_center;
+			let su = clamp(dot(plane_hit, right) / max(2.0 * half_w, 1e-6) + 0.5, 0.0, 1.0);
+			let sv = clamp(0.5 - dot(plane_hit, orig_up) / max(2.0 * half_h, 1e-6), 0.0, 1.0);
+			cs = sample_area_cookie(vec2<f32>(su, sv), light.cookie_uv_rect, clamp(r * t_plane / min_half, 0.0, 1.0));
+		} else {
+			cs = sample_area_cookie(vec2<f32>(du, dv), light.cookie_uv_rect, 1.0);
+		}
 		diff_rad = diff_rad * cd;
 		spec_rad = spec_rad * cs;
 	}
@@ -2419,17 +2488,29 @@ fn cluster_light_radiance_clearcoat(light: ClusterLightGPU, world_pos: vec3<f32>
 `
 
 // clusteredStorageWGSL is the storage-buffer half of [ClusteredBindingsWGSL], after [LightWGSL].
-const clusteredStorageWGSL = clusterLightRadianceWGSL + `
+const clusteredStorageWGSL = clusterLightStructWGSL + `
 struct ClusterParams {
 	grid_info: vec4<u32>,
 	viewport_depth: vec4<f32>,
 	slice_depths: array<vec4<f32>, 17>,
+	ltc1: array<vec4<f32>, 256>,
+	ltc2: array<vec4<f32>, 128>,
 }
 
 @group(1) @binding(3) var<uniform> cluster_params: ClusterParams;
 @group(1) @binding(4) var<storage, read> cluster_lights: array<ClusterLightGPU>;
 @group(1) @binding(5) var<storage, read> cluster_cells: array<vec4<u32>>;
 @group(1) @binding(6) var<storage, read> cluster_indices: array<u32>;
+
+fn ltc_read_mat(idx: u32) -> vec4<f32> {
+	return cluster_params.ltc1[idx];
+}
+
+fn ltc_read_amp(idx: u32) -> vec2<f32> {
+	let p = cluster_params.ltc2[idx >> 1u];
+	return select(p.xy, p.zw, (idx & 1u) != 0u);
+}
+` + clusterLightRadianceWGSL + `
 
 fn cluster_slice_depth(idx: u32) -> f32 {
 	let v = cluster_params.slice_depths[idx / 4u];
@@ -2540,13 +2621,25 @@ fn shade_pbr_clustered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f
 `
 
 // clusteredFallbackWGSL is the uniform-buffer half of [ClusteredFallbackBindingsWGSL], after [LightWGSL].
-const clusteredFallbackWGSL = clusterLightRadianceWGSL + `
+const clusteredFallbackWGSL = clusterLightStructWGSL + `
 struct FallbackLightUniform {
 	info: vec4<u32>,
 	local: array<ClusterLightGPU, 16>,
+	ltc1: array<vec4<f32>, 256>,
+	ltc2: array<vec4<f32>, 128>,
 }
 
 @group(1) @binding(3) var<uniform> fallback_lights: FallbackLightUniform;
+
+fn ltc_read_mat(idx: u32) -> vec4<f32> {
+	return fallback_lights.ltc1[idx];
+}
+
+fn ltc_read_amp(idx: u32) -> vec2<f32> {
+	let p = fallback_lights.ltc2[idx >> 1u];
+	return select(p.xy, p.zw, (idx & 1u) != 0u);
+}
+` + clusterLightRadianceWGSL + `
 
 fn shade_pbr_clustered_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	var lo = shade_pbr_layered_spots_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
@@ -2676,7 +2769,6 @@ type ClusteredLightSystem struct {
 	retiredGroups []retiredCookieGroup
 	rigBuf        *gpu.Buffer // binding 0: LightRig uniform
 	cookies       *spotCookieAtlas
-	ltc           *ltcGPULUT
 	paramsBuf     *gpu.Buffer // binding 3: clustered ClusterParams uniform, or fallback FallbackLightUniform
 	lightsBuf   *gpu.Buffer // clustered only, binding 4: storage array<ClusterLightGPU>
 	cellsBuf    *gpu.Buffer // clustered only, binding 5: storage array<vec4<u32>>
@@ -2749,9 +2841,6 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	var toClose []interface{ Close() error }
 	fail := func(err error) (*ClusteredLightSystem, error) {
 		s.tracked.release()
-		if s.ltc != nil {
-			_ = s.ltc.close()
-		}
 		if s.cookies != nil {
 			_ = s.cookies.close()
 		}
@@ -2789,9 +2878,6 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	if s.cookies, err = newSpotCookieAtlas(cx, dev, cfg.CookieTileSize, cfg.CookieTileSize > 0, false, true, cfg.Retained, label+" cookies"); err != nil {
 		return fail(err)
 	}
-	if s.ltc, err = newLTCGPULUT(cx, dev, cfg.Retained, label+" ltc"); err != nil {
-		return fail(err)
-	}
 	if s.rigBuf, err = newBuffer("rig", LightUniformSize, gpu.UsageUniform); err != nil {
 		return fail(err)
 	}
@@ -2801,6 +2887,13 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	}
 	if s.paramsBuf, err = newBuffer("params", paramsSize, gpu.UsageUniform); err != nil {
 		return fail(err)
+	}
+	if fallback {
+		encodeLTCUniformBytes(s.fallbackData[clusterFallbackHeaderSize:])
+		dev.WriteBuffer(s.paramsBuf, 0, s.fallbackData[:])
+	} else {
+		encodeLTCUniformBytes(s.paramsBytes[clusterParamsHeaderSize:])
+		dev.WriteBuffer(s.paramsBuf, 0, s.paramsBytes[:])
 	}
 	layoutEntries := []gpu.BindGroupLayoutEntry{
 		{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
@@ -2827,10 +2920,6 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 		s.cellsBytes = make([]byte, cellsSize)
 		s.indicesBytes = make([]byte, indicesSize)
 	}
-	layoutEntries = append(layoutEntries,
-		gpu.BindGroupLayoutEntry{Binding: 7, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		gpu.BindGroupLayoutEntry{Binding: 8, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-	)
 
 	runInScope(cx, func() {
 		s.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{Label: label + " layout", Entries: layoutEntries, Retained: cfg.Retained})
@@ -2869,10 +2958,6 @@ func (s *ClusteredLightSystem) rebuildGroup(dev *gpu.Device) error {
 			gpu.BindGroupEntry{Binding: 6, Buffer: s.indicesBuf, Size: s.indicesBuf.Size()},
 		)
 	}
-	groupEntries = append(groupEntries,
-		gpu.BindGroupEntry{Binding: 7, Texture: s.ltc.ltc1},
-		gpu.BindGroupEntry{Binding: 8, Texture: s.ltc.ltc2},
-	)
 	newScope := ownedChildScope(s.cx)
 	var (
 		bg  *gpu.BindGroup
@@ -3017,7 +3102,7 @@ func (s *ClusteredLightSystem) CookieAtlasUploads() uint64 {
 	return s.cookies.uploads
 }
 
-// AppendLocalLayoutEntries appends the bind group layout entries for s's local-light buffers starting at baseBinding (1 uniform buffer in fallback mode; 1 uniform buffer plus 3 read-only storage buffers in clustered mode) plus the LTC1/LTC2 lookup textures, matching [ClusteredLightSystem.LocalBindingsWGSL].
+// AppendLocalLayoutEntries appends the bind group layout entries for s's local-light buffers starting at baseBinding (1 uniform buffer in fallback mode; 1 uniform buffer plus 3 read-only storage buffers in clustered mode), matching [ClusteredLightSystem.LocalBindingsWGSL].
 func (s *ClusteredLightSystem) AppendLocalLayoutEntries(dst []gpu.BindGroupLayoutEntry, baseBinding uint32) []gpu.BindGroupLayoutEntry {
 	if s == nil {
 		return dst
@@ -3030,15 +3115,10 @@ func (s *ClusteredLightSystem) AppendLocalLayoutEntries(dst []gpu.BindGroupLayou
 			gpu.BindGroupLayoutEntry{Binding: baseBinding + 3, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
 		)
 	}
-	ltc1, ltc2 := ltcBindingIndices(baseBinding)
-	dst = append(dst,
-		gpu.BindGroupLayoutEntry{Binding: ltc1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		gpu.BindGroupLayoutEntry{Binding: ltc2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-	)
 	return dst
 }
 
-// AppendLocalBindGroupEntries appends the bind group entries for s's local-light buffers starting at baseBinding plus the LTC1/LTC2 lookup textures, matching [ClusteredLightSystem.AppendLocalLayoutEntries].
+// AppendLocalBindGroupEntries appends the bind group entries for s's local-light buffers starting at baseBinding, matching [ClusteredLightSystem.AppendLocalLayoutEntries].
 func (s *ClusteredLightSystem) AppendLocalBindGroupEntries(dst []gpu.BindGroupEntry, baseBinding uint32) []gpu.BindGroupEntry {
 	if s == nil {
 		return dst
@@ -3055,11 +3135,6 @@ func (s *ClusteredLightSystem) AppendLocalBindGroupEntries(dst []gpu.BindGroupEn
 			gpu.BindGroupEntry{Binding: baseBinding + 3, Buffer: s.indicesBuf, Size: s.indicesBuf.Size()},
 		)
 	}
-	ltc1, ltc2 := ltcBindingIndices(baseBinding)
-	dst = append(dst,
-		gpu.BindGroupEntry{Binding: ltc1, Texture: s.ltc.ltc1},
-		gpu.BindGroupEntry{Binding: ltc2, Texture: s.ltc.ltc2},
-	)
 	return dst
 }
 
@@ -3095,7 +3170,7 @@ func (s *ClusteredLightSystem) ByteSize() uint64 {
 
 // Valid reports whether s's GPU resources are open and belong to a live device.
 func (s *ClusteredLightSystem) Valid() bool {
-	if s == nil || !s.rigBuf.Valid() || !s.cookies.valid() || !s.ltc.valid() || !s.paramsBuf.Valid() || !s.layout.Valid() || !s.group.Valid() {
+	if s == nil || !s.rigBuf.Valid() || !s.cookies.valid() || !s.paramsBuf.Valid() || !s.layout.Valid() || !s.group.Valid() {
 		return false
 	}
 	if s.fallback {
@@ -3157,7 +3232,7 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 			dev.WriteBuffer(s.rigBuf, 0, s.rigBytes[:])
 
 			encodeFallbackUniform(&s.fallbackData, s.fallbackDst, s.cookies)
-			dev.WriteBuffer(s.paramsBuf, 0, s.fallbackData[:])
+			dev.WriteBuffer(s.paramsBuf, 0, s.fallbackData[:clusterFallbackHeaderSize])
 		}
 		return stats, nil
 	}
@@ -3185,7 +3260,7 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 	dev.WriteBuffer(s.rigBuf, 0, s.rigBytes[:])
 
 	encodeClusterParams(&s.paramsBytes, s.cfg, uint32(len(active)), viewportW, viewportH, near, far, s.grid.SliceDepths())
-	dev.WriteBuffer(s.paramsBuf, 0, s.paramsBytes[:])
+	dev.WriteBuffer(s.paramsBuf, 0, s.paramsBytes[:clusterParamsHeaderSize])
 
 	if len(active) > 0 {
 		for i := range active {
@@ -3247,10 +3322,6 @@ func (s *ClusteredLightSystem) Close() error {
 	if s.groupScope != nil {
 		s.groupScope.Dispose()
 		s.groupScope = nil
-	}
-	if s.ltc != nil {
-		err = errors.Join(err, s.ltc.close())
-		s.ltc = nil
 	}
 	if s.cookies != nil {
 		err = errors.Join(err, s.cookies.close())
@@ -3365,7 +3436,7 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 }
 
 func encodeClusterParams(dst *[ClusterParamsUniformSize]byte, cfg ClusterConfig, lightCount uint32, viewportW, viewportH, near, far float32, sliceDepths []float32) {
-	clear(dst[:])
+	clear(dst[:clusterParamsHeaderSize])
 	// grid_info: vec4<u32>
 	binary.LittleEndian.PutUint32(dst[0:], uint32(cfg.TilesX))
 	binary.LittleEndian.PutUint32(dst[4:], uint32(cfg.TilesY))
@@ -3384,7 +3455,7 @@ func encodeClusterParams(dst *[ClusterParamsUniformSize]byte, cfg ClusterConfig,
 }
 
 func encodeFallbackUniform(dst *[ClusteredFallbackUniformSize]byte, lights []ClusterLight, cookies *spotCookieAtlas) {
-	clear(dst[:])
+	clear(dst[:clusterFallbackHeaderSize])
 	n := min(len(lights), MaxFallbackLights)
 	binary.LittleEndian.PutUint32(dst[0:], uint32(n))
 	for i := range n {

@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -337,5 +338,181 @@ layers:
 	}
 	if int(rightPx.G) < int(rightPx.R)+35 {
 		t.Errorf("right floor pixel %v not green-lit by back side of twoSided split projector", rightPx)
+	}
+}
+
+func TestAreaLightSphereScaleYZeroSurvives(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: orb_flat_y
+        scaleX: 2
+        scaleY: 0
+        light:
+          kind: area
+          size: [1, 1]
+          shape: sphere
+          intensity: 10
+      - id: orb_flat_x
+        scaleX: 0
+        scaleY: 2
+        light:
+          kind: area
+          size: [1, 1]
+          shape: sphere
+          intensity: 10
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	_, local := built.SceneLights()
+	if len(local) != 1 {
+		t.Fatalf("expected 1 surviving sphere light (scaleY: 0 kept, scaleX: 0 dropped), got %d", len(local))
+	}
+	if local[0].Shape != render3d.AreaShapeSphere || math.Abs(float64(local[0].HalfWidth-1.0)) > 1e-4 {
+		t.Fatalf("surviving sphere light = %+v, want sphere HalfWidth=1.0", local[0])
+	}
+}
+
+func TestHemisphereLightInToonAndTransmissiveScenesGPU(t *testing.T) {
+	fsys := fstest.MapFS{
+		"materials/toon.material.yaml":  {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nshading: toon\ntoon:\n  bands: 3\n")},
+		"materials/glass.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nroughness: 0.4\ntransmission: 0.35\n")},
+	}
+	assets := scenemodel.NewAssets(fsys)
+
+	// Verify hemisphere_fill(n) illuminates toon materials on live GPU.
+	toonDoc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+  ambientIntensity: 0
+  iblIntensity: 0
+  tonemapping: none
+  hemisphere:
+    skyColor: "#1040ff"
+    groundColor: "#ff3010"
+    intensity: 1.0
+layers:
+  - name: world
+    objects:
+      - id: ball
+        mesh: sphere
+        scaleX: 1.5
+        scaleY: 1.5
+        scaleZ: 1.5
+        material: materials/toon.material.yaml
+      - id: cam
+        posZ: 4
+        camera:
+          fov: 45
+          current: true
+`))
+	if err != nil {
+		t.Fatalf("Parse toonDoc: %v", err)
+	}
+	const w, h = 64, 64
+	toonBuilt, err := scenemodel.Build(toonDoc, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build toonDoc: %v", err)
+	}
+	toonImg := renderSceneModelTest(t, toonBuilt, w, h)
+	topPx := toonImg.RGBAAt(w/2, h/2-12)
+	botPx := toonImg.RGBAAt(w/2, h/2+12)
+	if int(topPx.B) < int(topPx.R)+50 {
+		t.Errorf("toon sphere top pixel %v not blue sky-lit by hemisphere_fill", topPx)
+	}
+	if int(botPx.R) < int(botPx.B)+50 {
+		t.Errorf("toon sphere bottom pixel %v not red ground-lit by hemisphere_fill", botPx)
+	}
+
+	// Verify twoSided area light illuminates toon materials from behind (not planar back-face culled).
+	toonTwoSidedDoc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+  ambientIntensity: 0
+  iblIntensity: 0
+  tonemapping: none
+layers:
+  - name: world
+    objects:
+      - id: floor
+        scaleX: 8
+        scaleZ: 8
+        mesh: plane
+        material: materials/toon.material.yaml
+      - id: panel
+        "y": 1.2
+        rotX: 1.5707963
+        light:
+          kind: area
+          color: "#20ff40"
+          intensity: 18
+          range: 8
+          size: [1.5, 1.5]
+          twoSided: true
+      - id: cam
+        "y": 3.0
+        posZ: 3.0
+        rotX: -0.785398
+        camera:
+          fov: 45
+          current: true
+`))
+	if err != nil {
+		t.Fatalf("Parse toonTwoSidedDoc: %v", err)
+	}
+	toonTwoSidedBuilt, err := scenemodel.Build(toonTwoSidedDoc, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build toonTwoSidedDoc: %v", err)
+	}
+	toonTwoSidedImg := renderSceneModelTest(t, toonTwoSidedBuilt, w, h)
+	floorPx := toonTwoSidedImg.RGBAAt(w/2, h/2)
+	if floorPx.G < 80 {
+		t.Errorf("toon floor under back-facing twoSided area light = %v, want green illumination >= 80", floorPx)
+	}
+
+	// Verify hemisphere_fill(n) illuminates transmissive materials on live GPU.
+	transDoc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+  ambientIntensity: 0
+  iblIntensity: 0
+  tonemapping: none
+  hemisphere:
+    skyColor: "#1040ff"
+    groundColor: "#ff3010"
+    intensity: 1.0
+layers:
+  - name: world
+    objects:
+      - id: glass_ball
+        mesh: sphere
+        scaleX: 1.5
+        scaleY: 1.5
+        scaleZ: 1.5
+        material: materials/glass.material.yaml
+      - id: cam
+        posZ: 4
+        camera:
+          fov: 45
+          current: true
+`))
+	if err != nil {
+		t.Fatalf("Parse transDoc: %v", err)
+	}
+	transBuilt, err := scenemodel.Build(transDoc, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build transDoc: %v", err)
+	}
+	transImg := renderSceneModelTest(t, transBuilt, w, h)
+	tTop := transImg.RGBAAt(w/2, h/2-12)
+	tBot := transImg.RGBAAt(w/2, h/2+12)
+	if int(tTop.B) < int(tTop.R)+40 {
+		t.Errorf("transmissive sphere top pixel %v not blue sky-lit by hemisphere_fill", tTop)
+	}
+	if int(tBot.R) < int(tBot.B)+40 {
+		t.Errorf("transmissive sphere bottom pixel %v not red ground-lit by hemisphere_fill", tBot)
 	}
 }
