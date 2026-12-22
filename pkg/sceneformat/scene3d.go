@@ -698,7 +698,9 @@ const (
 	TonemapAgX TonemapMode = "agx"
 )
 
-// ColorAdjustDoc configures post-tone-map brightness, contrast, saturation and an optional LUT path (EnvironmentDoc.Adjustments).
+// ColorAdjustDoc configures linear-space white balance, post-tone-map brightness, contrast,
+// 3-way lift/gamma/gain color balance, hue shift, saturation, and an optional LUT path
+// (EnvironmentDoc.Adjustments).
 type ColorAdjustDoc struct {
 	// Brightness scales the image's brightness; must be finite and non-negative. 0 defaults to 1.
 	Brightness float32 `yaml:"brightness,omitempty" schema:"minimum=0"`
@@ -706,10 +708,64 @@ type ColorAdjustDoc struct {
 	Contrast float32 `yaml:"contrast,omitempty" schema:"minimum=0"`
 	// Saturation scales the image's color saturation; must be finite and non-negative. 0 defaults to 1.
 	Saturation float32 `yaml:"saturation,omitempty" schema:"minimum=0"`
-	// LUT is the slash-separated path from the project root to a color lookup table (.cube text file or 2D horizontal strip image); empty applies none.
+	// Temperature shifts linear-space white balance in [-1, 1] before tone mapping (0 = neutral D65, > 0 warmer, < 0 cooler).
+	Temperature float32 `yaml:"temperature,omitempty" schema:"minimum=-1,maximum=1"`
+	// Tint shifts linear-space white balance along the green-magenta axis in [-1, 1] before tone mapping (0 = neutral, > 0 magenta, < 0 green).
+	Tint float32 `yaml:"tint,omitempty" schema:"minimum=-1,maximum=1"`
+	// Lift adds a per-channel shadow offset in [-1, 1] during post-tone-map 3-way color balance ([0, 0, 0] = neutral).
+	Lift [3]float32 `yaml:"lift,omitempty"`
+	// Gamma adjusts per-channel midtones in [-1, 1] during post-tone-map 3-way color balance ([0, 0, 0] = neutral).
+	Gamma [3]float32 `yaml:"gamma,omitempty"`
+	// Gain adjusts per-channel highlight multiplier offset in [-1, 4] during post-tone-map 3-way color balance ([0, 0, 0] = neutral; multiplier is 1 + gain).
+	Gain [3]float32 `yaml:"gain,omitempty"`
+	// HueShift rotates display-space hue in degrees in [-180, 180] (0 = no shift).
+	HueShift float32 `yaml:"hueShift,omitempty" schema:"minimum=-180,maximum=180"`
+	// LUT is the slash-separated path from the project root to a color lookup table (.cube, .3dl, or 2D horizontal strip image); empty applies none.
 	LUT string `yaml:"lut,omitempty"`
 	// LUTStrength blends between the adjusted color (0) and the LUT output (1) in [0, 1]; nil defaults to 1 when LUT is set.
 	LUTStrength *float32 `yaml:"lutStrength,omitempty" schema:"minimum=0,maximum=1"`
+}
+
+// MarshalYAML omits zero Lift, Gamma, and Gain arrays (yaml/v3's omitempty does not omit
+// fixed-length arrays) and writes non-zero triples in compact flow style ([r, g, b]) so
+// existing scene YAML without 3-way balance keeps byte-identical output.
+func (c ColorAdjustDoc) MarshalYAML() (any, error) {
+	type colorAdjustDocYAML struct {
+		Brightness  float32     `yaml:"brightness,omitempty"`
+		Contrast    float32     `yaml:"contrast,omitempty"`
+		Saturation  float32     `yaml:"saturation,omitempty"`
+		Temperature float32     `yaml:"temperature,omitempty"`
+		Tint        float32     `yaml:"tint,omitempty"`
+		Lift        *[3]float32 `yaml:"lift,omitempty,flow"`
+		Gamma       *[3]float32 `yaml:"gamma,omitempty,flow"`
+		Gain        *[3]float32 `yaml:"gain,omitempty,flow"`
+		HueShift    float32     `yaml:"hueShift,omitempty"`
+		LUT         string      `yaml:"lut,omitempty"`
+		LUTStrength *float32    `yaml:"lutStrength,omitempty"`
+	}
+	out := colorAdjustDocYAML{
+		Brightness:  c.Brightness,
+		Contrast:    c.Contrast,
+		Saturation:  c.Saturation,
+		Temperature: c.Temperature,
+		Tint:        c.Tint,
+		HueShift:    c.HueShift,
+		LUT:         c.LUT,
+		LUTStrength: c.LUTStrength,
+	}
+	if c.Lift != ([3]float32{}) {
+		v := c.Lift
+		out.Lift = &v
+	}
+	if c.Gamma != ([3]float32{}) {
+		v := c.Gamma
+		out.Gamma = &v
+	}
+	if c.Gain != ([3]float32{}) {
+		v := c.Gain
+		out.Gain = &v
+	}
+	return out, nil
 }
 
 // EffectiveBrightness returns c.Brightness, defaulting to 1 when zero or nil.
@@ -1223,6 +1279,30 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 			if !isFinite(value) || value < 0 {
 				return fieldErr(at(ep, "adjustments", name), "sceneformat: environment adjustment %s %v must be finite and non-negative", name, value)
 			}
+		}
+		for _, nv := range []namedFloat{{"temperature", env.Adjustments.Temperature}, {"tint", env.Adjustments.Tint}} {
+			name, value := nv.name, nv.value
+			if !isFinite(value) || value < -1 || value > 1 {
+				return fieldErr(at(ep, "adjustments", name), "sceneformat: environment adjustment %s %v must be finite and in [-1, 1]", name, value)
+			}
+		}
+		for i, v := range env.Adjustments.Lift {
+			if !isFinite(v) || v < -1 || v > 1 {
+				return fieldErr(at(ep, "adjustments", "lift", strconv.Itoa(i)), "sceneformat: environment adjustment lift[%d] %v must be finite and in [-1, 1]", i, v)
+			}
+		}
+		for i, v := range env.Adjustments.Gamma {
+			if !isFinite(v) || v < -1 || v > 1 {
+				return fieldErr(at(ep, "adjustments", "gamma", strconv.Itoa(i)), "sceneformat: environment adjustment gamma[%d] %v must be finite and in [-1, 1]", i, v)
+			}
+		}
+		for i, v := range env.Adjustments.Gain {
+			if !isFinite(v) || v < -1 || v > 4 {
+				return fieldErr(at(ep, "adjustments", "gain", strconv.Itoa(i)), "sceneformat: environment adjustment gain[%d] %v must be finite and in [-1, 4]", i, v)
+			}
+		}
+		if !isFinite(env.Adjustments.HueShift) || env.Adjustments.HueShift < -180 || env.Adjustments.HueShift > 180 {
+			return fieldErr(at(ep, "adjustments", "hueShift"), "sceneformat: environment adjustment hueShift %v must be finite and in [-180, 180]", env.Adjustments.HueShift)
 		}
 		if env.Adjustments.LUT != "" && !validFilePath(env.Adjustments.LUT) {
 			return fieldErr(at(ep, "adjustments", "lut"), "sceneformat: environment adjustment lut %q must be a slash-separated project-relative path", env.Adjustments.LUT)

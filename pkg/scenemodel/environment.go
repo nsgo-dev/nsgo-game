@@ -1147,6 +1147,12 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 			Brightness:  doc.Adjustments.EffectiveBrightness(),
 			Contrast:    doc.Adjustments.EffectiveContrast(),
 			Saturation:  doc.Adjustments.EffectiveSaturation(),
+			Temperature: doc.Adjustments.Temperature,
+			Tint:        doc.Adjustments.Tint,
+			Lift:        doc.Adjustments.Lift,
+			Gamma:       doc.Adjustments.Gamma,
+			Gain:        doc.Adjustments.Gain,
+			HueShift:    doc.Adjustments.HueShift,
 			LUTStrength: doc.Adjustments.EffectiveLUTStrength(),
 		}
 		env.ColorAdjust = adj

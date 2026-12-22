@@ -1334,7 +1334,7 @@
       "additionalProperties": false
     },
     "ColorAdjustDoc": {
-      "description": "ColorAdjustDoc configures post-tone-map brightness, contrast, saturation and an optional LUT path (EnvironmentDoc.Adjustments).",
+      "description": "ColorAdjustDoc configures linear-space white balance, post-tone-map brightness, contrast, 3-way lift/gamma/gain color balance, hue shift, saturation, and an optional LUT path (EnvironmentDoc.Adjustments).",
       "type": "object",
       "properties": {
         "brightness": {
@@ -1355,8 +1355,53 @@
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
+        "temperature": {
+          "description": "Temperature shifts linear-space white balance in [-1, 1] before tone mapping (0 = neutral D65, > 0 warmer, < 0 cooler).",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "tint": {
+          "description": "Tint shifts linear-space white balance along the green-magenta axis in [-1, 1] before tone mapping (0 = neutral, > 0 magenta, < 0 green).",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "lift": {
+          "description": "Lift adds a per-channel shadow offset in [-1, 1] during post-tone-map 3-way color balance ([0, 0, 0] = neutral).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "gamma": {
+          "description": "Gamma adjusts per-channel midtones in [-1, 1] during post-tone-map 3-way color balance ([0, 0, 0] = neutral).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "gain": {
+          "description": "Gain adjusts per-channel highlight multiplier offset in [-1, 4] during post-tone-map 3-way color balance ([0, 0, 0] = neutral; multiplier is 1 + gain).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "hueShift": {
+          "description": "HueShift rotates display-space hue in degrees in [-180, 180] (0 = no shift).",
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
         "lut": {
-          "description": "LUT is the slash-separated path from the project root to a color lookup table (.cube text file or 2D horizontal strip image); empty applies none.",
+          "description": "LUT is the slash-separated path from the project root to a color lookup table (.cube, .3dl, or 2D horizontal strip image); empty applies none.",
           "type": "string"
         },
         "lutStrength": {
