@@ -99,6 +99,8 @@ tp.Update(cam, heroPos, heroForward, dt)
 
 `StereoCamera`（`NewStereoCamera()`）通过 `Update(center)`（或针对带父级/缩放场景节点的 `UpdateFromNode(node, center)`）从中心相机派生离轴汇聚的左右眼 `*Camera`：双眼保持平行光轴并沿世界右轴偏移 `±EyeSeparation/2`（默认 `0.064`），同时按 `±(EyeSeparation/2)/Focus`（默认 `10.0`）平移水平视锥正切，使零视差平面精确落在距离 `Focus` 处。可与 `render3d.StereoCompositePass` 以及 `scenemodel.Renderer` 的 `PrepareStereoFrame` / `PrepareEye` / `PrepareStereo` 配合完成双目渲染。
 
+`Camera.ReflectAcrossPlane(plane)` 在不修改原相机的前提下计算关于平面 `plane` 镜像的 `ReflectedCamera`（含行列式为 `-1` 的 `View`、`ClipPlaneView`、Lengyel 斜近平面 `ObliqueProj`、`ViewProj`、`Eye` 与 `Frustum()`），完整保留 `ReversedZ`、`Aspect`、`Near`、`Far`、`FOVY` 与 `OrthoHeight`；当相机位于平面上/背面或平面退化时返回 `ok == false`。可与 `render3d.PlanarReflectionPass`（`Reflector`）及 `render3d.WaterPass` 配合使用。
+
 在 `gameloop.Loop.Update` 中推进相机，在 `Draw` 中绘制插值后的相机：保留上一次更新时的相机，绘制 `prev.Lerp(cam, alpha)`。`Lerp` 对 `Pos` 线性插值，对 `Rot` 做最短路径球面插值，对投影的各字段在 `Matrix` 实际使用的值之间线性插值，因此留为零的字段从其默认值开始插值，而不是从零开始，`Region` 插值时把零值当作完整画面；类型不同的投影不混合，`t` 到达 1 之前保持第一个。
 
 ```go

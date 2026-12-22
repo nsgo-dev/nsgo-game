@@ -643,6 +643,129 @@ func (c *Camera) Frustum() math3d.Frustum {
 	return f
 }
 
+// ReflectedCamera holds the reflected camera view, Lengyel oblique-clipped
+// projection, and world-space reflection metadata returned by
+// [Camera.ReflectAcrossPlane].
+//
+// Because planar reflection across a mirror plane has determinant -1, View
+// (mainView * Reflection) inverts triangle winding relative to a rigid camera;
+// reflection render passes must invert face culling (for example gpu.CullFront
+// instead of gpu.CullBack) while keeping the main pass untouched.
+type ReflectedCamera struct {
+	// Camera is a copy of the source camera positioned at the reflected eye with
+	// reflected orientation and the source Projection parameters (ReversedZ,
+	// Aspect, Near, Far, FOVY, OrthoHeight) preserved and CustomMatrix set to
+	// ObliqueProj. Because Camera.ViewMatrix() is always proper right-handed
+	// (det +1), reflection shaders should upload View, ObliqueProj, ViewProj,
+	// and Eye rather than calling Camera.ViewMatrix().
+	Camera Camera
+	// Plane is the normalized world-space reflection plane (Normal · p + D = 0).
+	Plane math3d.Plane
+	// Reflection is the world-space Householder reflection matrix across Plane.
+	Reflection math3d.Mat4
+	// View is the reflected view matrix (mainView * Reflection, determinant -1).
+	View math3d.Mat4
+	// Proj is the source camera's projection matrix prior to oblique clipping.
+	Proj math3d.Mat4
+	// ObliqueProj is Proj with its near plane replaced by ClipPlaneView via
+	// [math3d.ObliqueProjection].
+	ObliqueProj math3d.Mat4
+	// ViewProj is the combined reflected view-projection matrix (ObliqueProj * View).
+	ViewProj math3d.Mat4
+	// ClipPlaneView is Plane transformed into the reflected camera's view space
+	// ((View^-1)^T * Plane), oriented so ClipPlaneView · p_view > 0 on the
+	// visible side of Plane.
+	ClipPlaneView math3d.Vec4
+	// Eye is the homogeneous reflected eye point: (reflectedPos, 1) for a
+	// perspective camera or (-reflectedForward, 0) for an orthographic camera.
+	Eye math3d.Vec4
+}
+
+// Frustum extracts the 6-plane world-space frustum of the reflected camera
+// (including its oblique near plane).
+func (r ReflectedCamera) Frustum() math3d.Frustum {
+	f := math3d.FrustumFromMat4(r.ViewProj)
+	if r.Camera.Projection.ReversedZ {
+		f.Planes[math3d.FrustumNear], f.Planes[math3d.FrustumFar] = f.Planes[math3d.FrustumFar], f.Planes[math3d.FrustumNear]
+	}
+	return f
+}
+
+// ReflectAcrossPlane computes the planar-reflected view and Lengyel oblique
+// near-plane projection for c mirrored across plane (Normal · p + D = 0)
+// without mutating c.
+//
+// It returns (ReflectedCamera{}, false) if c is nil, plane is degenerate or
+// non-finite, or c.Pos lies on or behind plane (SignedDist(c.Pos) <= 0).
+func (c *Camera) ReflectAcrossPlane(plane math3d.Plane) (ReflectedCamera, bool) {
+	if c == nil {
+		return ReflectedCamera{}, false
+	}
+	if !finite32(plane.Normal.X) || !finite32(plane.Normal.Y) || !finite32(plane.Normal.Z) || !finite32(plane.D) {
+		return ReflectedCamera{}, false
+	}
+	if plane.Normal.LenSq() <= 1e-12 {
+		return ReflectedCamera{}, false
+	}
+	np := plane.Normalized()
+	if !finite32(np.Normal.X) || !finite32(np.Normal.Y) || !finite32(np.Normal.Z) || !finite32(np.D) {
+		return ReflectedCamera{}, false
+	}
+	dist := np.SignedDist(c.Pos)
+	if !finite32(dist) || dist <= 1e-5 {
+		return ReflectedCamera{}, false
+	}
+
+	reflMat := math3d.ReflectionMatrix(np)
+	mainView := c.ViewMatrix()
+	reflView := mainView.Mul(reflMat)
+	invReflView, ok := reflView.Inverse()
+	if !ok {
+		return ReflectedCamera{}, false
+	}
+
+	planeVec := math3d.Vec4{X: np.Normal.X, Y: np.Normal.Y, Z: np.Normal.Z, W: np.D}
+	clipPlaneView := invReflView.Transpose().MulVec4(planeVec)
+
+	proj := c.ProjMatrix()
+	obliqueProj := math3d.ObliqueProjection(proj, clipPlaneView, c.Projection.ReversedZ)
+	viewProj := obliqueProj.Mul(reflView)
+
+	reflPos := reflMat.TransformPoint(c.Pos)
+	reflFwd := reflMat.TransformDir(c.Forward()).Norm()
+	reflUp := reflMat.TransformDir(c.Up()).Norm()
+
+	reflCam := *c
+	reflCam.Pos = reflPos
+	reflCam.Rot = math3d.LookRotation(reflFwd, reflUp)
+	// Store ObliqueProj as CustomMatrix and clear Region/Jitter because proj
+	// already includes them; keep FOVY, OrthoHeight, Aspect, Near, Far, and
+	// ReversedZ intact for consumers inspecting Projection fields.
+	reflCam.Projection.CustomMatrix = obliqueProj
+	reflCam.Projection.HasCustomMatrix = true
+	reflCam.Projection.Region = ProjectionRegion{}
+	reflCam.Projection.Jitter = math3d.Vec2{}
+
+	var eye math3d.Vec4
+	if c.Projection.Kind == ProjectionOrthographic {
+		eye = reflFwd.Neg().Vec4(0)
+	} else {
+		eye = reflPos.Vec4(1)
+	}
+
+	return ReflectedCamera{
+		Camera:        reflCam,
+		Plane:         np,
+		Reflection:    reflMat,
+		View:          reflView,
+		Proj:          proj,
+		ObliqueProj:   obliqueProj,
+		ViewProj:      viewProj,
+		ClipPlaneView: clipPlaneView,
+		Eye:           eye,
+	}, true
+}
+
 // ScreenRay unprojects pixel coordinates (screenX, screenY) in a viewport of
 // size (viewW, viewH) through the inverse ViewProj matrix into a world-space
 // Ray with unit direction.
