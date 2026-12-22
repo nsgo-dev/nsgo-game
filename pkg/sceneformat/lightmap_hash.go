@@ -273,6 +273,15 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				writeTag(h, "angle")
 				writeFloat32(h, l.Angle)
 			}
+			if l.Radius != 0 {
+				writeTag(h, "radius")
+				writeFloat32(h, l.Radius)
+			}
+			// 180, the whole half-space, is what an unset spread means, so neither is written.
+			if s := l.EffectiveSpread(); s != 180 {
+				writeTag(h, "spread")
+				writeFloat32(h, s)
+			}
 			if l.Projector != "" {
 				writeTag(h, "projector")
 				writeString(h, l.Projector)

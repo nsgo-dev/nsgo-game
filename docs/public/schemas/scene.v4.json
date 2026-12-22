@@ -4658,6 +4658,19 @@
           "minimum": 0,
           "maximum": 180
         },
+        "radius": {
+          "description": "Radius is a point or spot light's radius in world units, not multiplied by the object's scale: lightmap bakes and path-traced renders treat the light as a glowing sphere, so its shadows soften with distance from the occluder, while intensity, range and the spot cone keep their meaning, measured from the sphere's center. 0 keeps an infinitesimal light and sharp traced shadows. Rasterized lights and shadows ignore it. Must be finite and non-negative; refused on other kinds when non-zero.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "spread": {
+          "description": "Spread is the full angle in degrees, in (0, 180], of the cone around an area light's normal that each point of it emits into in lightmap bakes and path-traced renders, like a grid on a softbox; nil defaults to 180, the whole half-space in front of the light. The light inside the cone keeps its brightness, so a narrower spread shrinks the lit area and lowers the total power. Rasterized lights ignore it. Refused on other kinds.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 180
+        },
         "innerCone": {
           "description": "InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.",
           "type": "number",

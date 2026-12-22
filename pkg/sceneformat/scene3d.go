@@ -132,6 +132,10 @@ type LightDoc struct {
 	TwoSided bool `yaml:"twoSided,omitempty"`
 	// Angle is a directional light's angular diameter in degrees, in [0, 180] (the real sun is about 0.53): lightmap bakes, path-traced renders, and PCSS shadow maps soften its shadows with distance from the occluder, about distance * tan(angle) wide. 0 keeps a single direction and sharp shadows. Refused on other kinds when non-zero.
 	Angle float32 `yaml:"angle,omitempty" schema:"minimum=0,maximum=180"`
+	// Radius is a point or spot light's radius in world units, not multiplied by the object's scale: lightmap bakes and path-traced renders treat the light as a glowing sphere, so its shadows soften with distance from the occluder, while intensity, range and the spot cone keep their meaning, measured from the sphere's center. 0 keeps an infinitesimal light and sharp traced shadows. Rasterized lights and shadows ignore it. Must be finite and non-negative; refused on other kinds when non-zero.
+	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// Spread is the full angle in degrees, in (0, 180], of the cone around an area light's normal that each point of it emits into in lightmap bakes and path-traced renders, like a grid on a softbox; nil defaults to 180, the whole half-space in front of the light. The light inside the cone keeps its brightness, so a narrower spread shrinks the lit area and lowers the total power. Rasterized lights ignore it. Refused on other kinds.
+	Spread *float32 `yaml:"spread,omitempty" schema:"exclusiveMinimum=0,maximum=180"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
 	InnerCone float32 `yaml:"innerCone,omitempty" schema:"minimum=0,maximum=90"`
 	// OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. On an area light with shadows it is instead the half-angle of the cone its shadow covers (nil defaults to 60), and surfaces outside it are lit unshadowed. Refused on other lights.
@@ -168,6 +172,8 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Shape       AreaShape      `yaml:"shape,omitempty"`
 		TwoSided    bool           `yaml:"twoSided,omitempty"`
 		Angle       float32        `yaml:"angle,omitempty"`
+		Radius      float32        `yaml:"radius,omitempty"`
+		Spread      *float32       `yaml:"spread,omitempty"`
 		InnerCone   float32        `yaml:"innerCone,omitempty"`
 		OuterCone   *float32       `yaml:"outerCone,omitempty"`
 		Shadows     bool           `yaml:"shadows,omitempty"`
@@ -188,6 +194,8 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Shape:       l.Shape,
 		TwoSided:    l.TwoSided,
 		Angle:       l.Angle,
+		Radius:      l.Radius,
+		Spread:      l.Spread,
 		InnerCone:   l.InnerCone,
 		OuterCone:   l.OuterCone,
 		Shadows:     l.Shadows,
@@ -219,6 +227,14 @@ func (l *LightDoc) EffectiveOuterCone() float32 {
 		return 45
 	}
 	return *l.OuterCone
+}
+
+// EffectiveSpread returns l.Spread in degrees, defaulting to 180, an area light's whole half-space, when nil.
+func (l *LightDoc) EffectiveSpread() float32 {
+	if l == nil || l.Spread == nil {
+		return 180
+	}
+	return *l.Spread
 }
 
 // EffectiveColor returns l.Color, defaulting to "#ffffff" when empty.
@@ -321,6 +337,7 @@ func (l *LightDoc) Clone() *LightDoc {
 	out.Temperature = clonePtr(l.Temperature)
 	out.Intensity = clonePtr(l.Intensity)
 	out.OuterCone = clonePtr(l.OuterCone)
+	out.Spread = clonePtr(l.Spread)
 	return &out
 }
 
@@ -1857,6 +1874,18 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	}
 	if l.Kind == LightHemisphere && l.Shadows {
 		return fieldErr(at(lp, "shadows"), "sceneformat: %s hemisphere light cannot cast shadows", where)
+	}
+	if !isFinite(l.Radius) || l.Radius < 0 {
+		return fieldErr(at(lp, "radius"), "sceneformat: %s light radius %v must be finite and non-negative", where, l.Radius)
+	}
+	if l.Kind != LightPoint && l.Kind != LightSpot && l.Radius != 0 {
+		return fieldErr(at(lp, "radius"), "sceneformat: %s %s light cannot set radius", where, l.Kind)
+	}
+	if l.Spread != nil && (!isFinite(*l.Spread) || *l.Spread <= 0 || *l.Spread > 180) {
+		return fieldErr(at(lp, "spread"), "sceneformat: %s light spread %v must be finite and in (0, 180]", where, *l.Spread)
+	}
+	if l.Kind != LightArea && l.Spread != nil {
+		return fieldErr(at(lp, "spread"), "sceneformat: %s %s light cannot set spread", where, l.Kind)
 	}
 	if !isFinite(l.InnerCone) || l.InnerCone < 0 || l.InnerCone > 90 {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s light innerCone %v must be finite and in [0, 90]", where, l.InnerCone)

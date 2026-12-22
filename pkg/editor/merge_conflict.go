@@ -2306,6 +2306,10 @@ func applyLightFieldFrom(dst **sceneformat.LightDoc, src *sceneformat.LightDoc, 
 		(*dst).Range = src.Range
 	case "angle":
 		(*dst).Angle = src.Angle
+	case "radius":
+		(*dst).Radius = src.Radius
+	case "spread":
+		(*dst).Spread = cloneFloat32Ptr(src.Spread)
 	case "innerCone":
 		(*dst).InnerCone = src.InnerCone
 	case "outerCone":
