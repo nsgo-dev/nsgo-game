@@ -1675,75 +1675,10 @@ func hitPointOnSegment(px, py, ax, ay, bx, by float64) bool {
 }
 
 func polygonContainsPoint(poly *sprite.Polygon, p math2d.Vec2) bool {
-	if poly == nil || !polygonRingValidAndNonZeroArea(poly.Points) {
+	if poly == nil {
 		return false
 	}
-	minX, maxX := float64(poly.Points[0].X), float64(poly.Points[0].X)
-	minY, maxY := float64(poly.Points[0].Y), float64(poly.Points[0].Y)
-	for _, pt := range poly.Points {
-		x, y := float64(pt.X), float64(pt.Y)
-		if x < minX {
-			minX = x
-		}
-		if x > maxX {
-			maxX = x
-		}
-		if y < minY {
-			minY = y
-		}
-		if y > maxY {
-			maxY = y
-		}
-	}
-	if !poly.Invert {
-		if float64(p.X) < minX-1e-5 || float64(p.X) > maxX+1e-5 || float64(p.Y) < minY-1e-5 || float64(p.Y) > maxY+1e-5 {
-			return false
-		}
-		if !pointInPolygonRing(p, poly.Points) {
-			return false
-		}
-		for _, hole := range poly.Holes {
-			if polygonRingValidAndNonZeroArea(hole) && pointStrictlyInsidePolygon(p, hole) {
-				return false
-			}
-		}
-		return true
-	}
-	border := float64(poly.InvertBorder)
-	if !isFinite64(border) || border <= 0 {
-		border = 100
-	}
-	px, py := float64(p.X), float64(p.Y)
-	if px < minX-border || px > maxX+border || py < minY-border || py > maxY+border {
-		return false
-	}
-	// Inside the inverted border rect and outside the interior hole (boundary counts as solid).
-	return !pointStrictlyInsidePolygon(p, poly.Points)
-}
-
-func pointStrictlyInsidePolygon(p math2d.Vec2, pts []math2d.Vec2) bool {
-	n := len(pts)
-	if n < 3 {
-		return false
-	}
-	px, py := float64(p.X), float64(p.Y)
-	inside := false
-	j := n - 1
-	for i := 0; i < n; i++ {
-		xi, yi := float64(pts[i].X), float64(pts[i].Y)
-		xj, yj := float64(pts[j].X), float64(pts[j].Y)
-		if hitPointOnSegment(px, py, xi, yi, xj, yj) {
-			return false
-		}
-		if (yi > py) != (yj > py) {
-			xIntersect := (xj-xi)*(py-yi)/(yj-yi) + xi
-			if px < xIntersect {
-				inside = !inside
-			}
-		}
-		j = i
-	}
-	return inside
+	return poly.Contains(p)
 }
 
 // lineContainsPoint hit-tests p against line's cached core triangle mesh,

@@ -1294,6 +1294,54 @@ func cloneAny(v any) any {
 		return slices.Clone(x)
 	case [][2]float64:
 		return slices.Clone(x)
+	case [][2]float32:
+		return slices.Clone(x)
+	case [][]float64:
+		out := make([][]float64, len(x))
+		for i, s := range x {
+			out[i] = slices.Clone(s)
+		}
+		return out
+	case [][]float32:
+		out := make([][]float32, len(x))
+		for i, s := range x {
+			out[i] = slices.Clone(s)
+		}
+		return out
+	case [][][2]float64:
+		out := make([][][2]float64, len(x))
+		for i, ring := range x {
+			out[i] = slices.Clone(ring)
+		}
+		return out
+	case [][][2]float32:
+		out := make([][][2]float32, len(x))
+		for i, ring := range x {
+			out[i] = slices.Clone(ring)
+		}
+		return out
+	case [][][]float64:
+		out := make([][][]float64, len(x))
+		for i, ring := range x {
+			r := make([][]float64, len(ring))
+			for j, pt := range ring {
+				r[j] = slices.Clone(pt)
+			}
+			out[i] = r
+		}
+		return out
+	case [][][]float32:
+		out := make([][][]float32, len(x))
+		for i, ring := range x {
+			r := make([][]float32, len(ring))
+			for j, pt := range ring {
+				r[j] = slices.Clone(pt)
+			}
+			out[i] = r
+		}
+		return out
+	case [][3]float64:
+		return slices.Clone(x)
 	case []Point:
 		return slices.Clone(x)
 	case []PathPoint2D:
