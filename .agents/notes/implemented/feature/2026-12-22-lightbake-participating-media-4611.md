@@ -29,6 +29,7 @@ Status: implemented
 ## Consequences
 
 - Fire and glowing fog light surfaces only through bounces, so not at a path's last surface nor with `DirectOnly`.
+- Tinted glass filled with a volume absorbs along the way to each particle, but not the light of a fire inside the solid itself.
 - A point light inside fog is noisy close to it, since distances are drawn by extinction alone.
 - A volume without a closed form is tracked as if its longest path had an optical depth of at most ten thousand, which bounds the steps and is opaque all the same.
 - `volumes_internal_test.go` and `volumes_test.go` cover the acceptance items: transmittance against numeric integration, the white furnace, analytic single scattering, light sampling against phase sampling, shadows, firelight, caustics, and determinism with every option above.
