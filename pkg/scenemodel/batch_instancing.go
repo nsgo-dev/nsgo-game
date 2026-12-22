@@ -269,6 +269,7 @@ func (r *Renderer) BeginFrame() {
 	r.beginFramePerMaterialShading()
 	r.beginSkyPMREMFrame()
 	r.beginFramePointClouds()
+	r.beginSurfaceMapsFrame()
 }
 
 func (r *Renderer) flushRetiredBatchBuffers() error {
@@ -374,6 +375,9 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if !r.shading.auxiliary() && hasPerMaterialShading(&pr.part.Material) {
+		return batchInstCompatKey{}, nil, nil, nil, nil, false
+	}
+	if drawsSurfaceMaps(&pr.part.Material) {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if pr.draw.lm != nil && r.shading == ShadingLit && !pr.part.Material.Unlit {

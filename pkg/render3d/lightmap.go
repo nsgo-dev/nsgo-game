@@ -114,13 +114,22 @@ func ParseLightmapEncoding(s string) (LightmapEncoding, error) {
 	}
 }
 
-// UVTransform applies an affine scale and offset (uv * Scale + Offset) to texture coordinates: lightmap coordinates, so multiple meshes can share regions of a single baked lightmap atlas, or a material's texture coordinates, so its textures tile and shift across a surface.
+// UVTransform applies an affine 2D texture-coordinate transform in glTF 2.0
+// KHR_texture_transform order around Center:
+//
+//	T(Offset) * T(Center) * R(Rotation) * S(Scale) * T(-Center)
+//
+// where Rotation is counter-clockwise in radians in top-left UV space (+U right,
+// +V down), a zero Scale ({0, 0}) defaults to {1, 1}, and a zero Center defaults
+// to (0, 0). When Rotation == 0 and Center == (0, 0), it reduces to uv * Scale + Offset.
 type UVTransform struct {
-	Scale  [2]float32
-	Offset [2]float32
+	Scale    [2]float32
+	Offset   [2]float32
+	Rotation float32
+	Center   math3d.Vec2
 }
 
-// IdentityUVTransform returns the identity UV transform (Scale {1, 1}, Offset {0, 0}).
+// IdentityUVTransform returns the identity UV transform (Scale {1, 1}, Offset {0, 0}, Rotation 0, Center {0, 0}).
 func IdentityUVTransform() UVTransform {
 	return UVTransform{Scale: [2]float32{1, 1}}
 }
@@ -133,22 +142,41 @@ func (t UVTransform) Normalized() UVTransform {
 	return t
 }
 
-// Apply transforms uv by t.Normalized().
+// Apply transforms uv by t.Normalized() in glTF KHR_texture_transform order
+// around Center: T(Offset) * T(Center) * R(Rotation) * S(Scale) * T(-Center).
 func (t UVTransform) Apply(uv math3d.Vec2) math3d.Vec2 {
 	n := t.Normalized()
+	su := (uv.X - n.Center.X) * n.Scale[0]
+	sv := (uv.Y - n.Center.Y) * n.Scale[1]
+	if n.Rotation != 0 {
+		s, c := math.Sincos(float64(n.Rotation))
+		sf, cf := float32(s), float32(c)
+		ru := cf*su + sf*sv
+		rv := -sf*su + cf*sv
+		return math3d.Vec2{
+			X: ru + n.Center.X + n.Offset[0],
+			Y: rv + n.Center.Y + n.Offset[1],
+		}
+	}
 	return math3d.Vec2{
-		X: uv.X*n.Scale[0] + n.Offset[0],
-		Y: uv.Y*n.Scale[1] + n.Offset[1],
+		X: su + n.Center.X + n.Offset[0],
+		Y: sv + n.Center.Y + n.Offset[1],
 	}
 }
 
-// Validate checks that all scale and offset components are finite.
+// Validate checks that all scale, offset, rotation, and center components are finite.
 func (t UVTransform) Validate() error {
 	if !finite(t.Scale[0]) || !finite(t.Scale[1]) {
 		return fmt.Errorf("%w: UVTransform scale %v is not finite", ErrInvalidLightmap, t.Scale)
 	}
 	if !finite(t.Offset[0]) || !finite(t.Offset[1]) {
 		return fmt.Errorf("%w: UVTransform offset %v is not finite", ErrInvalidLightmap, t.Offset)
+	}
+	if !finite(t.Rotation) {
+		return fmt.Errorf("%w: UVTransform rotation %v is not finite", ErrInvalidLightmap, t.Rotation)
+	}
+	if !finite(t.Center.X) || !finite(t.Center.Y) {
+		return fmt.Errorf("%w: UVTransform center %v is not finite", ErrInvalidLightmap, t.Center)
 	}
 	return nil
 }

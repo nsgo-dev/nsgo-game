@@ -550,34 +550,53 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 	for i, gm := range doc.Materials {
 		mat := parsedMats[i]
 
+		slotUV := func(slot GLTFTextureSlot) TextureUV {
+			if !slot.Present {
+				return TextureUV{}
+			}
+			var uvSet uint8
+			if tc := slot.EffectiveTexCoord(); tc == 1 {
+				uvSet = 1
+			}
+			return TextureUV{
+				Transform: UVTransformFromGLTF(slot.Transform),
+				UVSet:     uvSet,
+			}
+		}
+
 		bcSlot := resolveSlot(gm.BaseColorTexture, true)
 		if bcSlot.Present {
 			mat.BaseColorTexture = bcSlot.Texture
 			mat.BaseColorSampler = bcSlot.Sampler
+			mat.SlotUVs.BaseColor = slotUV(bcSlot)
 		}
 
 		mrSlot := resolveSlot(gm.MetallicRoughnessTexture, false)
 		if mrSlot.Present {
 			mat.MetallicRoughnessTexture = mrSlot.Texture
 			mat.MetallicRoughnessSampler = mrSlot.Sampler
+			mat.SlotUVs.MetallicRoughness = slotUV(mrSlot)
 		}
 
 		normSlot := resolveSlot(gm.NormalTexture, false)
 		if normSlot.Present {
 			mat.NormalTexture = normSlot.Texture
 			mat.NormalSampler = normSlot.Sampler
+			mat.SlotUVs.Normal = slotUV(normSlot)
 		}
 
 		occSlot := resolveSlot(gm.OcclusionTexture, false)
 		if occSlot.Present {
 			mat.OcclusionTexture = occSlot.Texture
 			mat.OcclusionSampler = occSlot.Sampler
+			mat.SlotUVs.Occlusion = slotUV(occSlot)
 		}
 
 		emisSlot := resolveSlot(gm.EmissiveTexture, true)
 		if emisSlot.Present {
 			mat.EmissiveTexture = emisSlot.Texture
 			mat.EmissiveSampler = emisSlot.Sampler
+			mat.SlotUVs.Emissive = slotUV(emisSlot)
 		}
 
 		var ccSlot, ccRoughSlot, ccNormSlot, trSlot GLTFTextureSlot

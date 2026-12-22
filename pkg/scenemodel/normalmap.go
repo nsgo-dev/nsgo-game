@@ -60,9 +60,14 @@ func heightLayers(mat *Material) (minLayers, maxLayers uint32) {
 	return min(minLayers, 256), min(max(maxLayers, minLayers), 256)
 }
 
-// needsTangents reports whether mat samples a map in tangent space (a base normal map, parallax height map, or clearcoat normal map) or is anisotropic, so its parts with UVs get tangents. glTF requires a tangent space for KHR_materials_anisotropy, so ExportGLB writes these tangents with it.
+// needsTangents reports whether mat samples a map in tangent space (a base normal map, parallax height map, clearcoat normal map, detail normal map, or anisotropy flow map) or is anisotropic, so its parts with UVs get tangents. glTF requires a tangent space for KHR_materials_anisotropy, so ExportGLB writes these tangents with it.
 func needsTangents(mat *Material) bool {
-	return mat.NormalTexture != nil || mat.HeightTexture != nil || (mat.Clearcoat > 0 && mat.ClearcoatNormalTexture != nil) || anisotropic(mat)
+	return mat.NormalTexture != nil ||
+		mat.HeightTexture != nil ||
+		(mat.Clearcoat > 0 && mat.ClearcoatNormalTexture != nil) ||
+		mat.DetailNormalTexture != nil ||
+		mat.AnisotropyFlowMap != nil ||
+		anisotropic(mat)
 }
 
 // anisotropic reports whether mat has an anisotropy ExportGLB writes as KHR_materials_anisotropy: a non-zero Anisotropy.Strength or an AnisotropyTexture.
