@@ -166,10 +166,6 @@ func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error
 		for c := range 4 {
 			copyChannel(lobeTexTintMask, l, c, c)
 		}
-		out := layers[l]
-		for p := 0; p < len(out); p += 4 {
-			out[p], out[p+1], out[p+2] = lobeMaskSRGB[out[p]], lobeMaskSRGB[out[p+1]], lobeMaskSRGB[out[p+2]]
-		}
 	}
 	levels := uint32(1)
 	if mips {
@@ -191,7 +187,7 @@ func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error
 	}
 	var bytes uint64
 	for l, pix := range layers {
-		chain := gpu.GenerateMipChainRGBA(&image.RGBA{Pix: pix, Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}, levels)
+		chain := lobeMapMipChain(pix, w, h, levels, l == layerOf[lobeLayerTint])
 		for mip, img := range chain {
 			r.dev.WriteTextureMip(tex, uint32(mip), uint32(l), img.Pix, uint32(img.Stride))
 			bytes += uint64(len(img.Pix))
@@ -208,6 +204,20 @@ func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error
 	}
 	r.residentTextureBytes += bytes
 	return lm, nil
+}
+
+// lobeMapMipChain returns the mip chain of a w by h lobe map layer. A tint mask layer (mask) holds linear red, green and blue, so its chain is box filtered in linear space and each level is sRGB encoded through lobeMaskSRGB afterwards: averaging the encoded bytes would weaken partial coverage, such as a thin region or a region's edge seen from afar, once the GPU decodes it.
+func lobeMapMipChain(pix []byte, w, h int, levels uint32, mask bool) []*image.RGBA {
+	chain := gpu.GenerateMipChainRGBA(&image.RGBA{Pix: pix, Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}, levels)
+	if mask {
+		for _, img := range chain {
+			out := img.Pix
+			for p := 0; p+3 < len(out); p += 4 {
+				out[p], out[p+1], out[p+2] = lobeMaskSRGB[out[p]], lobeMaskSRGB[out[p+1]], lobeMaskSRGB[out[p+2]]
+			}
+		}
+	}
+	return chain
 }
 
 // releaseLobeMaps frees sm's lobe map array and releases its sampler.
