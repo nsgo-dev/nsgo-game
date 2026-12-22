@@ -932,4 +932,621 @@ func TestPlanarReflectionAndWaterValidation(t *testing.T) {
 			t.Fatalf("badWater[%d] error = %v, want ErrInvalidWater", i, err)
 		}
 	}
+
+	// Verify MSAA, 2D array, and depth-as-color textures are rejected by Validate().
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	msaaRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "val.msaa",
+		Width:       16,
+		Height:      16,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+		SampleCount: 4,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget MSAA: %v", err)
+	}
+	defer msaaRT.Close()
+	if err := (render3d.WaterOptions{SceneDepth: msaaRT.Depth}).Validate(); !errors.Is(err, render3d.ErrInvalidWater) {
+		t.Fatalf("expected MSAA SceneDepth rejected, got %v", err)
+	}
+
+	arrRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "val.array",
+		Width:       16,
+		Height:      16,
+		Layers:      2,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture array: %v", err)
+	}
+	defer arrRT.Close()
+	if err := (render3d.ReflectorOptions{NormalMap: arrRT.GPUTexture()}).Validate(); !errors.Is(err, render3d.ErrInvalidPlanarReflection) {
+		t.Fatalf("expected 2D array NormalMap rejected on ReflectorOptions, got %v", err)
+	}
+	if err := (render3d.WaterOptions{ReflectionTexture: arrRT.GPUTexture()}).Validate(); !errors.Is(err, render3d.ErrInvalidWater) {
+		t.Fatalf("expected 2D array ReflectionTexture rejected on WaterOptions, got %v", err)
+	}
+	if err := (render3d.WaterOptions{SceneColor: arrRT.GPUTexture()}).Validate(); !errors.Is(err, render3d.ErrInvalidWater) {
+		t.Fatalf("expected 2D array SceneColor rejected on WaterOptions, got %v", err)
+	}
+
+	depthArrTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "val.depth.array",
+		Dimension: gpu.Dim2DArray,
+		Width:     16,
+		Height:    16,
+		Layers:    2,
+		MipLevels: 1,
+		Format:    gpu.FormatDepth32Float,
+		Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture depth array: %v", err)
+	}
+	defer depthArrTex.Close()
+	if err := (render3d.WaterOptions{SceneDepth: depthArrTex}).Validate(); !errors.Is(err, render3d.ErrInvalidWater) {
+		t.Fatalf("expected 2D array SceneDepth rejected, got %v", err)
+	}
+}
+
+func TestPlanarReflectionVerticalMirrorStylingAndNegativeClipBias(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(planarTestW, planarTestH, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	const colorFmt = gpu.FormatRGBA8Unorm
+	const depthFmt = gpu.FormatDepth32Float
+
+	// 1. Vertical mirror at z = 0 with Normal = +Z and negative ClipBias larger than camera height in subtest 2.
+	t.Run("vertical_mirror", func(t *testing.T) {
+		prp, err := render3d.NewPlanarReflectionPass(nil, dev, render3d.PlanarReflectionOptions{
+			Label:       "vert.planar",
+			Width:       planarTestW,
+			Height:      planarTestH,
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+		})
+		if err != nil {
+			t.Fatalf("NewPlanarReflectionPass: %v", err)
+		}
+		defer prp.Close()
+
+		mainRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Label:       "vert.main",
+			Width:       planarTestW,
+			Height:      planarTestH,
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderTexture: %v", err)
+		}
+		defer mainRT.Close()
+
+		scene := newPlanarTestScene(t, dev, colorFmt, depthFmt, false, prp.ReflectionCullMode())
+		defer scene.close()
+		box := makeOutlineUnitBoxMesh(t, dev)
+		defer box.Close()
+		wallMirror := makeOutlineQuadMesh(t, dev, 4, 4, false) // lies on z = 0 facing +Z
+		defer wallMirror.Close()
+
+		// Camera at (0, 0, 5) looking at vertical mirror z = 0.
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 5}, math3d.DegToRad(55), 1.0, 0.1, 100)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		wallPlane := math3d.PlaneFromPointNormal(math3d.Vec3Zero(), math3d.Vec3UnitZ())
+
+		// RED box in front of mirror at z = +2.5 (visible in reflection); GREEN box behind mirror at z = -1.5 (must be clipped!).
+		redModel := math3d.TRS(math3d.Vec3{X: 0, Y: 0, Z: 2.5}, math3d.QuatIdentity(), math3d.Vec3{X: 1.6, Y: 1.6, Z: 1.6})
+		greenModel := math3d.TRS(math3d.Vec3{X: 0, Y: 0, Z: -1.5}, math3d.QuatIdentity(), math3d.Vec3{X: 3.0, Y: 3.0, Z: 1.0})
+
+		// Build a non-flat tangent normal map for testing NormalMap + Distortion + Tint + Roughness + Fresnel.
+		normPixels := make([]byte, 16*16*4)
+		for i := 0; i < len(normPixels); i += 4 {
+			normPixels[i+0] = 190
+			normPixels[i+1] = 150
+			normPixels[i+2] = 240
+			normPixels[i+3] = 255
+		}
+		normTex, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+			Width:  16,
+			Height: 16,
+			Format: gpu.FormatRGBA8Unorm,
+			Pixels: normPixels,
+		}, render3d.TextureUpload{Label: "vert.norm"})
+		if err != nil {
+			t.Fatalf("UploadTexturePixels: %v", err)
+		}
+		defer normTex.Close()
+
+		enc := dev.BeginEncoder()
+		prp.BeginFrame()
+		rp, active, err := prp.BeginReflectionPass(enc, cam, wallPlane, core.RGB(0x081020))
+		if err != nil || !active {
+			t.Fatalf("BeginReflectionPass vertical: active=%v err=%v", active, err)
+		}
+		scene.draw(rp, prp.CameraBuffer(), scene.pipeRefl, box, redModel, [4]float32{1.0, 0.05, 0.05, 1.0})
+		scene.draw(rp, prp.CameraBuffer(), scene.pipeRefl, box, greenModel, [4]float32{0.05, 1.0, 0.05, 1.0})
+		rp.End()
+
+		mp := enc.BeginRenderPass(mainRT.PassDesc("vert.main", core.RGB(0x081020), 1.0))
+		opts := render3d.ReflectorOptions{
+			Tint:          math3d.Vec3{X: 1.0, Y: 0.9, Z: 0.9},
+			BaseColor:     math3d.Vec3{X: 0.05, Y: 0.05, Z: 0.15},
+			Reflectivity:  0.9,
+			Roughness:     0.15,
+			RoughnessFade: 0.5,
+			FresnelPower:  3.0,
+			FresnelF0:     0.5,
+			Distortion:    0.03,
+			NormalMap:     normTex,
+			NormalUVScale: math3d.Vec2{X: 2, Y: 2},
+			Opacity:       1.0,
+		}
+		if err := prp.DrawReflector(mp, cam, wallMirror, math3d.Mat4Identity(), opts); err != nil {
+			t.Fatalf("DrawReflector vertical: %v", err)
+		}
+		mp.End()
+		dev.Submit(enc.Finish())
+
+		img := readPlanarRGBA(t, dev, mainRT.Texture())
+		redPx, greenPx := 0, 0
+		for y := range planarTestH {
+			for x := range planarTestW {
+				c := img.RGBAAt(x, y)
+				if c.R > 90 && c.G < 60 {
+					redPx++
+				}
+				if c.G > 120 && c.R < 80 {
+					greenPx++
+				}
+			}
+		}
+		if redPx < 30 {
+			t.Fatalf("expected >= 30 reflected RED pixels on vertical mirror, got %d", redPx)
+		}
+		if greenPx != 0 {
+			t.Fatalf("vertical mirror leaked %d GREEN pixels from behind plane", greenPx)
+		}
+	})
+
+	// 2. Negative ClipBias whose magnitude exceeds camera height must clamp cleanly and keep clipping active.
+	t.Run("negative_clip_bias_clamped", func(t *testing.T) {
+		prp, err := render3d.NewPlanarReflectionPass(nil, dev, render3d.PlanarReflectionOptions{
+			Label:       "bias.planar",
+			Width:       planarTestW,
+			Height:      planarTestH,
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+			ClipBias:    -0.5, // larger than camera height 0.15!
+		})
+		if err != nil {
+			t.Fatalf("NewPlanarReflectionPass: %v", err)
+		}
+		defer prp.Close()
+
+		mainRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Label:       "bias.main",
+			Width:       planarTestW,
+			Height:      planarTestH,
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderTexture: %v", err)
+		}
+		defer mainRT.Close()
+
+		scene := newPlanarTestScene(t, dev, colorFmt, depthFmt, false, prp.ReflectionCullMode())
+		defer scene.close()
+		box := makeOutlineUnitBoxMesh(t, dev)
+		defer box.Close()
+		mirror := makeHorizontalQuadMesh(t, dev, 8, 8)
+		defer mirror.Close()
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0.15, Z: 4.5}, math3d.DegToRad(50), 1.0, 0.05, 100)
+		cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3Up())
+		plane := math3d.PlaneFromPointNormal(math3d.Vec3Zero(), math3d.Vec3Up())
+
+		redAbove := math3d.TRS(math3d.Vec3{X: 0, Y: 1.5, Z: -1.0}, math3d.QuatIdentity(), math3d.Vec3{X: 2.5, Y: 2.0, Z: 2.5})
+		greenBelow := math3d.TRS(math3d.Vec3{X: 0, Y: -1.5, Z: 0.5}, math3d.QuatIdentity(), math3d.Vec3{X: 4.0, Y: 1.4, Z: 4.0})
+
+		enc := dev.BeginEncoder()
+		rp, active, err := prp.BeginReflectionPass(enc, cam, plane, core.RGB(0x081020))
+		if err != nil || !active {
+			t.Fatalf("BeginReflectionPass bias: active=%v err=%v", active, err)
+		}
+		scene.draw(rp, prp.CameraBuffer(), scene.pipeRefl, box, redAbove, [4]float32{1.0, 0.05, 0.05, 1.0})
+		scene.draw(rp, prp.CameraBuffer(), scene.pipeRefl, box, greenBelow, [4]float32{0.05, 1.0, 0.05, 1.0})
+		rp.End()
+
+		mp := enc.BeginRenderPass(mainRT.PassDesc("bias.main", core.RGB(0x081020), 1.0))
+		if err := prp.DrawReflector(mp, cam, mirror, math3d.Mat4Identity(), render3d.DefaultReflectorOptions()); err != nil {
+			t.Fatalf("DrawReflector bias: %v", err)
+		}
+		mp.End()
+		dev.Submit(enc.Finish())
+
+		img := readPlanarRGBA(t, dev, mainRT.Texture())
+		greenPx := 0
+		for y := range planarTestH {
+			for x := range planarTestW {
+				c := img.RGBAAt(x, y)
+				if c.G > 140 && c.R < 80 {
+					greenPx++
+				}
+			}
+		}
+		if greenPx != 0 {
+			t.Fatalf("clamped negative ClipBias leaked %d GREEN pixels from behind plane", greenPx)
+		}
+	})
+}
+
+func TestPlanarReflectionAndWaterRingGrowthAndUnframedResizes(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	baseTex, baseBuf := render3d.ResourceTotals()
+
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+	cx := root.Child()
+
+	prp, err := render3d.NewPlanarReflectionPass(cx, dev, render3d.PlanarReflectionOptions{
+		Label:       "ring.planar",
+		Width:       32,
+		Height:      32,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("NewPlanarReflectionPass: %v", err)
+	}
+	water, err := render3d.NewWaterPass(cx, dev, render3d.WaterPassOptions{
+		Label:       "ring.water",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewWaterPass: %v", err)
+	}
+	rt, err := render3d.NewRenderTexture(cx, dev, render3d.RenderTextureDesc{
+		Label:       "ring.target",
+		Width:       32,
+		Height:      32,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	quad := makeHorizontalQuadMesh(t, dev, 2, 2)
+	defer quad.Close()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3, Z: 5}, math3d.DegToRad(50), 1.0, 0.1, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	// 1. Exercise >64 draws in a single framed encoder to force uniform ring growth on both passes,
+	// then call BeginFrame() to verify retired buffers & bind groups flush cleanly.
+	enc := dev.BeginEncoder()
+	prp.BeginFrame()
+	water.BeginFrame()
+	pass := enc.BeginRenderPass(rt.PassDesc("ring.draws", core.RGB(0), 1.0))
+	for i := range 72 {
+		opts := render3d.DefaultReflectorOptions()
+		opts.Tint = math3d.Vec3{X: float32(i%5) * 0.2, Y: 0.5, Z: 0.8}
+		if err := prp.DrawReflector(pass, cam, quad, math3d.Mat4Identity(), opts); err != nil {
+			t.Fatalf("DrawReflector[%d]: %v", i, err)
+		}
+	}
+	pass.End()
+
+	wpass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label: "ring.water.draws",
+		ColorAttachments: []gpu.ColorAttachment{{
+			Texture: rt.ColorTexture(),
+			LoadOp:  gpu.LoadLoad,
+			StoreOp: gpu.StoreStore,
+		}},
+	})
+	for i := range 72 {
+		wopts := render3d.DefaultWaterOptions()
+		wopts.Time = float32(i) * 0.1
+		if err := water.DrawWater(wpass, cam, quad, math3d.Mat4Identity(), wopts); err != nil {
+			t.Fatalf("DrawWater[%d]: %v", i, err)
+		}
+	}
+	wpass.End()
+	dev.Submit(enc.Finish())
+
+	// Next frame BeginFrame flushes retired buffers and bind groups.
+	prp.BeginFrame()
+	water.BeginFrame()
+
+	// 2. Repeated unframed resizes (24x) without calling BeginFrame on a fresh pass must stay bounded and leak-free.
+	prpUnframed, err := render3d.NewPlanarReflectionPass(cx, dev, render3d.PlanarReflectionOptions{
+		Label:       "unframed.planar",
+		Width:       16,
+		Height:      16,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("NewPlanarReflectionPass unframed: %v", err)
+	}
+	for i := range 24 {
+		sz := uint32(16 + (i%4)*4)
+		if _, err := prpUnframed.Resize(dev, sz, sz); err != nil {
+			t.Fatalf("unframed Resize[%d]: %v", i, err)
+		}
+		enc2 := dev.BeginEncoder()
+		p2 := enc2.BeginRenderPass(rt.PassDesc("unframed.draw", core.RGB(0), 1.0))
+		if err := prpUnframed.DrawReflector(p2, cam, quad, math3d.Mat4Identity(), render3d.DefaultReflectorOptions()); err != nil {
+			t.Fatalf("unframed DrawReflector[%d]: %v", i, err)
+		}
+		p2.End()
+		dev.Submit(enc2.Finish())
+	}
+
+	cx.Dispose()
+	_ = quad.Close()
+
+	endTex, endBuf := render3d.ResourceTotals()
+	if endTex != baseTex || endBuf != baseBuf {
+		t.Fatalf("ResourceTotals leaked after ring growth + unframed resizes + scope Dispose: got (%d, %d), want (%d, %d)", endTex, endBuf, baseTex, baseBuf)
+	}
+}
+
+func TestWaterPassInfiniteReversedZOrthoHardwareDepthAndBleedClamping(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(planarTestW, planarTestH, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	const colorFmt = gpu.FormatRGBA8Unorm
+	const depthFmt = gpu.FormatDepth32Float
+
+	// 1. Infinite reversed-Z (Far = +Inf) distant occlusion at Z = 600 where fixed 1e-5 epsilon would fail.
+	t.Run("infinite_reversedZ_distant_occlusion", func(t *testing.T) {
+		water, err := render3d.NewWaterPass(nil, dev, render3d.WaterPassOptions{
+			Label:       "inf.water",
+			ColorFormat: colorFmt,
+			ReversedZ:   true,
+		})
+		if err != nil {
+			t.Fatalf("NewWaterPass: %v", err)
+		}
+		defer water.Close()
+
+		rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Label:       "inf.rt",
+			Width:       planarTestW,
+			Height:      planarTestH,
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderTexture: %v", err)
+		}
+		defer rt.Close()
+
+		scene := newPlanarTestScene(t, dev, colorFmt, depthFmt, true, gpu.CullFront)
+		defer scene.close()
+		box := makeOutlineUnitBoxMesh(t, dev)
+		defer box.Close()
+		waterMesh := makeHorizontalQuadMesh(t, dev, 1200, 1200)
+		defer waterMesh.Close()
+
+		// Camera looking at distant water around z = -600; bright yellow pillar stands ABOVE water at z = -550.
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 40, Z: 0}, math3d.DegToRad(40), 1.0, 0.2, float32(math.Inf(1)))
+		cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: -600}, math3d.Vec3Up())
+		cam.Projection.ReversedZ = true
+
+		pillarModel := math3d.TRS(math3d.Vec3{X: 0, Y: 40, Z: -520}, math3d.QuatIdentity(), math3d.Vec3{X: 90, Y: 120, Z: 40})
+
+		enc := dev.BeginEncoder()
+		scene.cam.WriteCamera(cam)
+		op := enc.BeginRenderPass(rt.PassDesc("inf.opaque", core.RGB(0x050810), render3d.ClearDepth(true)))
+		scene.draw(op, scene.cam, scene.pipeMain, box, pillarModel, [4]float32{0.95, 0.85, 0.10, 1.0})
+		op.End()
+
+		wp := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label: "inf.water",
+			ColorAttachments: []gpu.ColorAttachment{{
+				Texture: rt.ColorTexture(),
+				LoadOp:  gpu.LoadLoad,
+				StoreOp: gpu.StoreStore,
+			}},
+		})
+		wopts := render3d.DefaultWaterOptions()
+		wopts.SceneDepth = rt.DepthTexture()
+		wopts.DeepColor = math3d.Vec3{X: 0.02, Y: 0.08, Z: 0.35}
+		wopts.WaveStrength = 0
+		wopts.SunIntensity = 0
+		if err := water.DrawWater(wp, cam, waterMesh, math3d.Mat4Identity(), wopts); err != nil {
+			t.Fatalf("DrawWater inf revZ: %v", err)
+		}
+		wp.End()
+		dev.Submit(enc.Finish())
+
+		// Center pixel sits on the yellow foreground pillar at z=-520 (in front of water at z=-600).
+		// Proportional reversed-Z depth epsilon must keep the pillar unoccluded by water!
+		img := readPlanarRGBA(t, dev, rt.Texture())
+		center := img.RGBAAt(planarTestW/2, planarTestH/2)
+		if center.R < 200 || center.G < 180 || center.B > 60 {
+			t.Fatalf("distant reversed-Z pillar overwritten by water at center: got RGBA=%v", center)
+		}
+	})
+
+	// 2. Orthographic camera + hardware depth mode + nil SceneColor/SceneDepth analytical sky fallback.
+	t.Run("ortho_hw_depth_fallback", func(t *testing.T) {
+		water, err := render3d.NewWaterPass(nil, dev, render3d.WaterPassOptions{
+			Label:       "ortho.water",
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+			DepthWrite:  true,
+		})
+		if err != nil {
+			t.Fatalf("NewWaterPass hw depth: %v", err)
+		}
+		defer water.Close()
+
+		rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Label:       "ortho.rt",
+			Width:       planarTestW,
+			Height:      planarTestH,
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderTexture: %v", err)
+		}
+		defer rt.Close()
+
+		waterMesh := makeHorizontalQuadMesh(t, dev, 6, 6)
+		defer waterMesh.Close()
+
+		ortho := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Y: 4, Z: 6}, 8, 1.0, 0.1, 50)
+		ortho.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+		enc := dev.BeginEncoder()
+		wp := enc.BeginRenderPass(rt.PassDesc("ortho.water", core.RGB(0x000000), 1.0))
+		wopts := render3d.DefaultWaterOptions()
+		wopts.SkyColor = math3d.Vec3{X: 0.2, Y: 0.6, Z: 1.0}
+		wopts.HorizonColor = math3d.Vec3{X: 0.5, Y: 0.8, Z: 1.0}
+		if err := water.DrawWater(wp, ortho, waterMesh, math3d.Mat4Identity(), wopts); err != nil {
+			t.Fatalf("DrawWater ortho hw depth: %v", err)
+		}
+		wp.End()
+		dev.Submit(enc.Finish())
+
+		img := readPlanarRGBA(t, dev, rt.Texture())
+		c := img.RGBAAt(planarTestW/2, planarTestH/2)
+		if c.B < 40 {
+			t.Fatalf("expected blue water/sky fallback under ortho + hw depth, got RGBA=%v", c)
+		}
+	})
+
+	// 3. Refraction bleed clamping: bright red above-water pillar and bright cyan sky-cleared background
+	// must NOT bleed into refracted underwater floor pixels even with strong RefractionDistortion.
+	t.Run("refraction_bleed_clamping", func(t *testing.T) {
+		water, err := render3d.NewWaterPass(nil, dev, render3d.WaterPassOptions{
+			Label:       "bleed.water",
+			ColorFormat: colorFmt,
+		})
+		if err != nil {
+			t.Fatalf("NewWaterPass: %v", err)
+		}
+		defer water.Close()
+
+		rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Label:       "bleed.rt",
+			Width:       planarTestW,
+			Height:      planarTestH,
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderTexture: %v", err)
+		}
+		defer rt.Close()
+
+		snap, err := render3d.NewFramebufferSnapshot(nil, dev, render3d.FramebufferSnapshotOptions{Label: "bleed.snap"})
+		if err != nil {
+			t.Fatalf("NewFramebufferSnapshot: %v", err)
+		}
+		defer snap.Close()
+
+		scene := newPlanarTestScene(t, dev, colorFmt, depthFmt, false, gpu.CullFront)
+		defer scene.close()
+		box := makeOutlineUnitBoxMesh(t, dev)
+		defer box.Close()
+		waterMesh := makeHorizontalQuadMesh(t, dev, 10, 10)
+		defer waterMesh.Close()
+
+		// Constant normal map pushing refract_uv strongly to the right (+U) so pixels immediately to the
+		// left of the red pillar or sky gap attempt to sample into the pillar/sky!
+		pushNormPix := make([]byte, 4*4*4)
+		for i := 0; i < len(pushNormPix); i += 4 {
+			pushNormPix[i+0] = 255 // nx = +1 -> shifts refract_uv +U
+			pushNormPix[i+1] = 128 // ny = 0
+			pushNormPix[i+2] = 128
+			pushNormPix[i+3] = 255
+		}
+		pushNorm, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+			Width:  4,
+			Height: 4,
+			Format: gpu.FormatRGBA8Unorm,
+			Pixels: pushNormPix,
+		}, render3d.TextureUpload{Label: "bleed.norm"})
+		if err != nil {
+			t.Fatalf("UploadTexturePixels: %v", err)
+		}
+		defer pushNorm.Close()
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 5, Z: 5}, math3d.DegToRad(50), 1.0, 0.2, 50)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+		// Left half (x in [-2, 0]): dark blue submerged platform at y = -0.3.
+		// Right half (x in [0.5, 2.5]): bright RED above-water wall rising to y = +2.5.
+		// Gap between them (x in [0, 0.5]): sky-cleared bright GREEN background (no floor!).
+		submerged := math3d.TRS(math3d.Vec3{X: -1.2, Y: -0.5, Z: 0}, math3d.QuatIdentity(), math3d.Vec3{X: 2.0, Y: 0.4, Z: 4.0})
+		abovePillar := math3d.TRS(math3d.Vec3{X: 1.5, Y: 1.0, Z: 0}, math3d.QuatIdentity(), math3d.Vec3{X: 1.6, Y: 2.5, Z: 4.0})
+
+		enc := dev.BeginEncoder()
+		scene.cam.WriteCamera(cam)
+		// Clear background to bright GREEN sky to detect sky-depth bleed!
+		op := enc.BeginRenderPass(rt.PassDesc("bleed.opaque", core.RGB(0x00ff00), 1.0))
+		scene.draw(op, scene.cam, scene.pipeMain, box, submerged, [4]float32{0.05, 0.10, 0.60, 1.0})
+		scene.draw(op, scene.cam, scene.pipeMain, box, abovePillar, [4]float32{1.0, 0.0, 0.0, 1.0})
+		op.End()
+
+		if err := snap.CaptureRenderTexture(enc, rt); err != nil {
+			t.Fatalf("CaptureRenderTexture: %v", err)
+		}
+
+		wp := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label: "bleed.water",
+			ColorAttachments: []gpu.ColorAttachment{{
+				Texture: rt.ColorTexture(),
+				LoadOp:  gpu.LoadLoad,
+				StoreOp: gpu.StoreStore,
+			}},
+		})
+		wopts := render3d.DefaultWaterOptions()
+		wopts.SceneColor = snap.Texture()
+		wopts.SceneDepth = rt.DepthTexture()
+		wopts.NormalMap = pushNorm
+		wopts.WaveStrength = 1.0
+		wopts.RefractionDistortion = 0.25 // aggressive +U push across the sky gap and into the red pillar!
+		wopts.ReflectionStrength = 0.01
+		wopts.FresnelF0 = 0.01
+		wopts.SunIntensity = 0
+		wopts.FoamDepth = 0
+		wopts.ShallowColor = math3d.Vec3{X: 0.2, Y: 0.2, Z: 0.9}
+		wopts.DeepColor = math3d.Vec3{X: 0.02, Y: 0.04, Z: 0.2}
+		if err := water.DrawWater(wp, cam, waterMesh, math3d.Mat4Identity(), wopts); err != nil {
+			t.Fatalf("DrawWater bleed: %v", err)
+		}
+		wp.End()
+		dev.Submit(enc.Finish())
+
+		img := readPlanarRGBA(t, dev, rt.Texture())
+		// Sample right on the submerged blue platform near its right edge (just left of the sky gap & red pillar).
+		scr, _, vis := cam.WorldToScreen(math3d.Vec3{X: -0.4, Y: 0, Z: 0}, planarTestW, planarTestH)
+		if !vis {
+			t.Fatal("expected submerged test point visible")
+		}
+		c := img.RGBAAt(int(scr.X), int(scr.Y))
+		if c.R > 80 {
+			t.Fatalf("above-water red pillar bled into underwater refraction at (%d,%d): RGBA=%v", int(scr.X), int(scr.Y), c)
+		}
+		if c.G > 100 {
+			t.Fatalf("sky-cleared bright green background bled into underwater refraction at (%d,%d): RGBA=%v", int(scr.X), int(scr.Y), c)
+		}
+	})
 }

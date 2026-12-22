@@ -696,7 +696,9 @@ func (r ReflectedCamera) Frustum() math3d.Frustum {
 // without mutating c.
 //
 // It returns (ReflectedCamera{}, false) if c is nil, plane is degenerate or
-// non-finite, or c.Pos lies on or behind plane (SignedDist(c.Pos) <= 0).
+// non-finite, c.Pos lies on or behind plane (SignedDist(c.Pos) <= 0), or the
+// entire reflected frustum lies behind plane (for example when the camera looks
+// completely away from the reflector).
 func (c *Camera) ReflectAcrossPlane(plane math3d.Plane) (ReflectedCamera, bool) {
 	if c == nil {
 		return ReflectedCamera{}, false
@@ -728,6 +730,9 @@ func (c *Camera) ReflectAcrossPlane(plane math3d.Plane) (ReflectedCamera, bool) 
 	clipPlaneView := invReflView.Transpose().MulVec4(planeVec)
 
 	proj := c.ProjMatrix()
+	if !obliqueClipPlaneActive(proj, clipPlaneView, c.Projection.ReversedZ) {
+		return ReflectedCamera{}, false
+	}
 	obliqueProj := math3d.ObliqueProjection(proj, clipPlaneView, c.Projection.ReversedZ)
 	viewProj := obliqueProj.Mul(reflView)
 
@@ -764,6 +769,43 @@ func (c *Camera) ReflectAcrossPlane(plane math3d.Plane) (ReflectedCamera, bool) 
 		ClipPlaneView: clipPlaneView,
 		Eye:           eye,
 	}, true
+}
+
+// obliqueClipPlaneActive reports whether clipPlaneView validly intersects or
+// clips proj in the requested depth orientation (matching math3d.ObliqueProjection's
+// cNDC.Z sign and positive far-corner C·Q checks).
+func obliqueClipPlaneActive(proj math3d.Mat4, clipPlaneView math3d.Vec4, reversedZ bool) bool {
+	if !finite32(clipPlaneView.X) || !finite32(clipPlaneView.Y) || !finite32(clipPlaneView.Z) || !finite32(clipPlaneView.W) {
+		return false
+	}
+	nLen := math3d.Vec3{X: clipPlaneView.X, Y: clipPlaneView.Y, Z: clipPlaneView.Z}.Len()
+	if !finite32(nLen) || nLen <= 1e-6 {
+		return false
+	}
+	invN := 1 / nLen
+	c := math3d.Vec4{
+		X: clipPlaneView.X * invN,
+		Y: clipPlaneView.Y * invN,
+		Z: clipPlaneView.Z * invN,
+		W: clipPlaneView.W * invN,
+	}
+	invP, ok := proj.Inverse()
+	if !ok {
+		return false
+	}
+	cNDC := invP.Transpose().MulVec4(c)
+	if !finite32(cNDC.X) || !finite32(cNDC.Y) || !finite32(cNDC.Z) || !finite32(cNDC.W) {
+		return false
+	}
+	if (!reversedZ && cNDC.Z <= 1e-6) || (reversedZ && cNDC.Z >= -1e-6) {
+		return false
+	}
+	farZ := float32(1)
+	if reversedZ {
+		farZ = 0
+	}
+	maxFar := float32(math.Abs(float64(cNDC.X))+math.Abs(float64(cNDC.Y))) + farZ*cNDC.Z + cNDC.W
+	return finite32(maxFar) && maxFar > 1e-6
 }
 
 // ScreenRay unprojects pixel coordinates (screenX, screenY) in a viewport of

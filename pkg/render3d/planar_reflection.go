@@ -130,7 +130,9 @@ fn fs_reflector(in: ReflectorVertexOut) -> @location(0) vec4<f32> {
 	let f_pow = u.params.z;
 	if (f_pow > 0.0) {
 		let f0 = u.params.w;
-		fresnel = clamp(f0 + (1.0 - f0) * pow(1.0 - ndotv, f_pow), 0.0, 1.0);
+		let om = 1.0 - ndotv;
+		let f_term = select(0.0, pow(max(om, 1e-6), f_pow), om > 1e-6);
+		fresnel = clamp(f0 + (1.0 - f0) * f_term, 0.0, 1.0);
 	}
 
 	let rough_atten = clamp(1.0 - roughness * u.params.y, 0.0, 1.0);
@@ -293,11 +295,64 @@ func (o ReflectorOptions) Validate() error {
 	if !finite(o.Opacity) || o.Opacity < 0 || o.Opacity > 1 {
 		return fmt.Errorf("%w: Opacity %v must be in [0, 1]", ErrInvalidPlanarReflection, o.Opacity)
 	}
-	if o.NormalMap != nil && !o.NormalMap.Valid() {
-		return fmt.Errorf("%w: NormalMap is not valid", ErrInvalidPlanarReflection)
+	if err := validateSampled2DColorTexture(ErrInvalidPlanarReflection, "NormalMap", o.NormalMap); err != nil {
+		return err
 	}
 	if o.NormalSampler != nil && !o.NormalSampler.Valid() {
 		return fmt.Errorf("%w: NormalSampler is not valid", ErrInvalidPlanarReflection)
+	}
+	return nil
+}
+
+func validateSampled2DColorTexture(errSentinel error, name string, gt *GPUTexture) error {
+	if gt == nil {
+		return nil
+	}
+	if !gt.Valid() {
+		return fmt.Errorf("%w: %s is not valid", errSentinel, name)
+	}
+	tex := gt.Texture()
+	if tex == nil || !tex.Valid() {
+		return fmt.Errorf("%w: %s texture is not valid", errSentinel, name)
+	}
+	td := tex.Desc()
+	if td.Usage&gpu.TextureSampled == 0 {
+		return fmt.Errorf("%w: %s must have TextureSampled usage", errSentinel, name)
+	}
+	if td.SampleCount > 1 {
+		return fmt.Errorf("%w: %s must be single-sampled (got SampleCount=%d)", errSentinel, name, td.SampleCount)
+	}
+	if td.Dimension != 0 && td.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: %s must be a 2D texture (got %v)", errSentinel, name, td.Dimension)
+	}
+	if td.Layers > 1 {
+		return fmt.Errorf("%w: %s must have a single array layer (got %d)", errSentinel, name, td.Layers)
+	}
+	if td.Format.IsDepthStencil() {
+		return fmt.Errorf("%w: %s must be a color texture (got depth/stencil format %s)", errSentinel, name, td.Format)
+	}
+	return nil
+}
+
+func validateSampled2DDepthTexture(errSentinel error, name string, tex *gpu.Texture) error {
+	if tex == nil {
+		return nil
+	}
+	if !tex.Valid() {
+		return fmt.Errorf("%w: %s is not valid", errSentinel, name)
+	}
+	td := tex.Desc()
+	if !td.Format.IsDepthStencil() || td.Usage&gpu.TextureSampled == 0 {
+		return fmt.Errorf("%w: %s must be a sampleable depth texture", errSentinel, name)
+	}
+	if td.SampleCount > 1 {
+		return fmt.Errorf("%w: %s must be single-sampled (got SampleCount=%d)", errSentinel, name, td.SampleCount)
+	}
+	if td.Dimension != 0 && td.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: %s must be a 2D texture (got %v)", errSentinel, name, td.Dimension)
+	}
+	if td.Layers > 1 {
+		return fmt.Errorf("%w: %s must have a single array layer (got %d)", errSentinel, name, td.Layers)
 	}
 	return nil
 }
@@ -824,12 +879,25 @@ func (p *PlanarReflectionPass) BeginFrame() {
 	p.frameStarted = true
 }
 
+func (p *PlanarReflectionPass) checkReady() error {
+	if p == nil || p.closed {
+		return fmt.Errorf("%w: planar reflection pass is closed", ErrInvalidPlanarReflection)
+	}
+	if p.dev == nil || p.dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if !p.rt.Valid() || !p.pipe.Valid() {
+		return fmt.Errorf("%w: planar reflection pass is not valid", ErrInvalidPlanarReflection)
+	}
+	return nil
+}
+
 // Resize reallocates the offscreen reflection target to match a new main
 // viewport size (width x height, scaled by Scale). If the scaled dimensions are
 // unchanged and the target is valid, Resize is a no-op and returns (false, nil).
 func (p *PlanarReflectionPass) Resize(dev *gpu.Device, width, height uint32) (bool, error) {
-	if !p.Valid() {
-		return false, fmt.Errorf("%w: planar reflection pass is closed", ErrInvalidPlanarReflection)
+	if err := p.checkReady(); err != nil {
+		return false, err
 	}
 	if width == 0 || height == 0 {
 		return false, fmt.Errorf("%w: dimensions %dx%d must be positive", ErrInvalidPlanarReflection, width, height)
@@ -859,17 +927,18 @@ func (p *PlanarReflectionPass) Resize(dev *gpu.Device, width, height uint32) (bo
 // and begins a render pass targeting the offscreen reflection [RenderTexture].
 //
 // Returns (nil, false, nil) without starting a pass when mainCam lies on or
-// behind plane or plane is degenerate. Otherwise the caller renders reflected
-// geometry using p.CameraBuffer() at [CameraGroup] and p.ReflectionCullMode()
-// ([gpu.CullFront]) on its pipelines, then calls pass.End().
+// behind plane, plane is degenerate, or the entire reflected frustum lies behind
+// the clip plane. Otherwise the caller renders reflected geometry using
+// p.CameraBuffer() at [CameraGroup] and p.ReflectionCullMode() ([gpu.CullFront])
+// on its pipelines, then calls pass.End().
 func (p *PlanarReflectionPass) BeginReflectionPass(
 	rec RenderPassTarget,
 	mainCam *scene3d.Camera,
 	plane math3d.Plane,
 	clearColor core.Color,
 ) (*gpu.RenderPass, bool, error) {
-	if !p.Valid() {
-		return nil, false, fmt.Errorf("%w: planar reflection pass is closed", ErrInvalidPlanarReflection)
+	if err := p.checkReady(); err != nil {
+		return nil, false, err
 	}
 	if isNilPassTarget(rec) {
 		return nil, false, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass target"}
@@ -889,14 +958,36 @@ func (p *PlanarReflectionPass) BeginReflectionPass(
 	}
 
 	if p.clipBias != 0 {
-		biased := rc.Plane
-		biased.D -= p.clipBias
-		if invView, invOK := rc.View.Inverse(); invOK {
-			pv := math3d.Vec4{X: biased.Normal.X, Y: biased.Normal.Y, Z: biased.Normal.Z, W: biased.D}
-			rc.ClipPlaneView = invView.Transpose().MulVec4(pv)
-			rc.ObliqueProj = math3d.ObliqueProjection(rc.Proj, rc.ClipPlaneView, camCopy.Projection.ReversedZ)
-			rc.ViewProj = rc.ObliqueProj.Mul(rc.View)
-			rc.Camera.Projection.CustomMatrix = rc.ObliqueProj
+		// Clamp negative ClipBias so the biased clip plane stays strictly on the
+		// visible side of the reflected eye (biased.SignedDist(reflPos) < -1e-5)
+		// even when the camera skims closer than |ClipBias| to the water/mirror plane.
+		effectiveBias := p.clipBias
+		if effectiveBias < 0 {
+			dist := rc.Plane.SignedDist(camCopy.Pos)
+			margin := max(dist*0.1, 2e-5)
+			minBias := -(dist - margin)
+			if minBias > 0 {
+				minBias = 0
+			}
+			if effectiveBias < minBias {
+				effectiveBias = minBias
+			}
+		}
+		if effectiveBias != 0 {
+			biased := rc.Plane
+			biased.D -= effectiveBias
+			if invView, invOK := rc.View.Inverse(); invOK {
+				pv := math3d.Vec4{X: biased.Normal.X, Y: biased.Normal.Y, Z: biased.Normal.Z, W: biased.D}
+				biasedView := invView.Transpose().MulVec4(pv)
+				if !obliquePlaneIntersectsProj(rc.Proj, biasedView, camCopy.Projection.ReversedZ) {
+					p.hasReflCam = false
+					return nil, false, nil
+				}
+				rc.ClipPlaneView = biasedView
+				rc.ObliqueProj = math3d.ObliqueProjection(rc.Proj, biasedView, camCopy.Projection.ReversedZ)
+				rc.ViewProj = rc.ObliqueProj.Mul(rc.View)
+				rc.Camera.Projection.CustomMatrix = rc.ObliqueProj
+			}
 		}
 	}
 
@@ -954,11 +1045,50 @@ func (p *PlanarReflectionPass) allocDrawSlot() (uint64, error) {
 	return off, nil
 }
 
+func obliquePlaneIntersectsProj(proj math3d.Mat4, clipPlaneView math3d.Vec4, reversedZ bool) bool {
+	if !finite(clipPlaneView.X) || !finite(clipPlaneView.Y) || !finite(clipPlaneView.Z) || !finite(clipPlaneView.W) {
+		return false
+	}
+	nLen := math3d.Vec3{X: clipPlaneView.X, Y: clipPlaneView.Y, Z: clipPlaneView.Z}.Len()
+	if !finite(nLen) || nLen <= 1e-6 {
+		return false
+	}
+	invN := 1 / nLen
+	c := math3d.Vec4{
+		X: clipPlaneView.X * invN,
+		Y: clipPlaneView.Y * invN,
+		Z: clipPlaneView.Z * invN,
+		W: clipPlaneView.W * invN,
+	}
+	invP, ok := proj.Inverse()
+	if !ok {
+		return false
+	}
+	cNDC := invP.Transpose().MulVec4(c)
+	if !finite(cNDC.X) || !finite(cNDC.Y) || !finite(cNDC.Z) || !finite(cNDC.W) {
+		return false
+	}
+	if (!reversedZ && cNDC.Z <= 1e-6) || (reversedZ && cNDC.Z >= -1e-6) {
+		return false
+	}
+	farZ := float32(1)
+	if reversedZ {
+		farZ = 0
+	}
+	maxFar := float32(math.Abs(float64(cNDC.X))+math.Abs(float64(cNDC.Y))) + farZ*cNDC.Z + cNDC.W
+	return finite(maxFar) && maxFar > 1e-6
+}
+
 func (p *PlanarReflectionPass) bindGroupFor(reflTex, normalTex *gpu.Texture, normalSamp *gpu.Sampler) (*gpu.BindGroup, error) {
 	key := reflectorBGKey{reflTex: reflTex, normalTex: normalTex, normalSamp: normalSamp}
-	if entry, ok := p.cachedBGs[key]; ok && entry.bg.Valid() {
-		return entry.bg, nil
+	if entry, ok := p.cachedBGs[key]; ok {
+		if entry.bg.Valid() {
+			return entry.bg, nil
+		}
+		p.retireBG(entry)
+		delete(p.cachedBGs, key)
 	}
+	p.pruneInvalidBGs()
 	owner := childScope(p.cx)
 	bg, err := p.dev.CreateBindGroupDesc(owner, gpu.BindGroupDesc{
 		Label:  p.label + ".reflector.bg",
@@ -989,8 +1119,8 @@ func (p *PlanarReflectionPass) DrawReflector(
 	worldMat math3d.Mat4,
 	opts ReflectorOptions,
 ) error {
-	if !p.Valid() {
-		return fmt.Errorf("%w: planar reflection pass is closed", ErrInvalidPlanarReflection)
+	if err := p.checkReady(); err != nil {
+		return err
 	}
 	if pass == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}

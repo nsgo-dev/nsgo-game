@@ -79,6 +79,9 @@ func TestReflectionMatrixDegenerate(t *testing.T) {
 		{Normal: Vec3{X: 0, Y: inf, Z: 0}, D: 0},
 		{Normal: Vec3Up(), D: nan},
 		{Normal: Vec3Up(), D: inf},
+		// Float32 translation overflow: finite float64 -2*d*n overflows float32.
+		{Normal: Vec3Up(), D: math.MaxFloat32 * 0.75},
+		{Normal: Vec3{X: 0, Y: 1e-20, Z: 0}, D: 1e25},
 	}
 	for i, p := range cases {
 		if got := ReflectionMatrix(p); got != Mat4Identity() {
@@ -227,6 +230,13 @@ func TestObliqueProjectionDegenerateSafety(t *testing.T) {
 		{"entire_frustum_behind_rev", PerspectiveReversedZO(DegToRad(60), 1.5, 0.1, 100), Vec4{X: 0, Y: 0, Z: 1, W: -10}, true},
 		// Plane passing directly through camera eye (c_w == 0 makes perspective oblique matrix singular).
 		{"through_eye", proj, Vec4{X: 0, Y: 1, Z: 0, W: 0}, false},
+		// Wrong-sign cNDCz: perspective camera on visible side (cw > 0) must not invert depth axis.
+		{"persp_wrong_sign_std", proj, Vec4{X: 0, Y: 1, Z: -0.2, W: 2.0}, false},
+		{"persp_wrong_sign_rev", PerspectiveReversedZO(DegToRad(60), 1.5, 0.1, 100), Vec4{X: 0, Y: 1, Z: -0.2, W: 2.0}, true},
+		{"persp_inf_wrong_sign_rev", PerspectiveReversedZO(DegToRad(60), 1.5, 0.1, float32(math.Inf(1))), Vec4{X: 0, Y: 1, Z: -0.2, W: 2.0}, true},
+		// Wrong-sign cNDCz: orthographic plane facing toward camera (cz > 0) must not invert depth axis.
+		{"ortho_wrong_sign_std", OrthoZO(-5, 5, -5, 5, 0.1, 100), Vec4{X: 0, Y: 0.2, Z: 0.98, W: 5.0}, false},
+		{"ortho_wrong_sign_rev", OrthoReversedZO(-5, 5, -5, 5, 0.1, 100), Vec4{X: 0, Y: 0.2, Z: 0.98, W: 5.0}, true},
 	}
 
 	for _, tc := range cases {
