@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -33,9 +34,13 @@ const (
 	// core.OffscreenImage (0x0) or other subsystems (0x1..0xD).
 	worldUIPanelOffscreenPrefix uint64 = uint64(0xE) << 60
 
-	defaultCurvedPanelSegments = 24
-	maxWorldUIPanelSegments    = 256
-	worldUIPanelOffBoundsCoord = -1e6
+	defaultCurvedPanelSegments        = 24
+	maxWorldUIPanelSegments           = 256
+	worldUIPanelOffBoundsCoord        = -1e6
+	defaultWorldUIPanelUniformSlots   = 16
+	worldUIPanelUnframedMaxSlots      = 64
+	maxWorldUIPanelCachedPipelines    = 8
+	worldUIPanelFlatCurvatureArcLimit = 1e-6
 )
 
 var nextWorldUIPanelOffscreenID atomic.Uint64
@@ -48,7 +53,7 @@ const (
 	WorldUIPanelUnlit WorldUIPanelLighting = iota
 	// WorldUIPanelPBR shades the UI surface with metallic-roughness PBR lighting (and optional self-emission via EmissiveStrength).
 	WorldUIPanelPBR
-	// WorldUIPanelEmissive renders a self-illuminated emissive UI screen scaled by EmissiveStrength (default 1).
+	// WorldUIPanelEmissive renders a self-illuminated emissive UI screen scaled by EmissiveStrength (default 1 in [WorldUIPanelOptions]).
 	WorldUIPanelEmissive
 )
 
@@ -105,11 +110,11 @@ type WorldUIPanelOptions struct {
 	Segments int
 
 	// Pos, Rot, and Scale3D position the panel in world space when Transform and Node are unset.
-	// A zero Rot defaults to identity; a zero Scale3D defaults to (1, 1, 1).
+	// A zero Rot defaults to identity; a zero Scale3D defaults to (1, 1, 1). Negative-determinant (mirrored) scales are rejected.
 	Pos     math3d.Vec3
 	Rot     math3d.Quat
 	Scale3D math3d.Vec3
-	// Transform, when non-zero, sets the panel's world transform matrix directly instead of Pos/Rot/Scale3D.
+	// Transform, when non-zero, sets the panel's world transform matrix directly instead of Pos/Rot/Scale3D. Must be finite with positive determinant.
 	Transform math3d.Mat4
 	// Node, when non-nil, attaches the panel to a scene3d hierarchy so WorldMatrix tracks Node.WorldMatrix().
 	Node *scene3d.Node
@@ -117,6 +122,7 @@ type WorldUIPanelOptions struct {
 	// Lighting selects unlit, PBR, or emissive shading (default [WorldUIPanelUnlit]).
 	Lighting WorldUIPanelLighting
 	// EmissiveStrength scales self-emission (>= 0). Defaults to 1 when Lighting is [WorldUIPanelEmissive] and EmissiveStrength is 0.
+	// Call [WorldUIPanel.SetLighting] to fade an emissive panel down to 0 at runtime.
 	EmissiveStrength float32
 	// Roughness sets the PBR roughness factor in [0, 1] (0 defaults to 0.5 when Lighting is [WorldUIPanelPBR]).
 	Roughness float32
@@ -141,11 +147,11 @@ type WorldUIPanelOptions struct {
 	DisableDepthTest bool
 	// ReversedZ selects [gpu.CompareGreater] depth comparison for [1, 0] reversed-Z depth buffers.
 	ReversedZ bool
-	// LinearOutput outputs linear radiance without sRGB encoding or tone mapping (for HDR targets).
+	// LinearOutput outputs unclamped linear radiance without tone mapping or sRGB encoding (for HDR targets).
 	LinearOutput bool
 	// SampleCount sets the MSAA sample count (0 or 1 = single-sampled).
 	SampleCount int
-	// Mipmaps generates CPU mipmaps on texture upload.
+	// Mipmaps generates CPU mipmaps on texture upload and updates (safe inside both Sync and SyncPass).
 	Mipmaps bool
 	// GPUMipmaps allocates a TextureRenderAttachment mip chain for GPU mipmap regeneration on updates.
 	GPUMipmaps bool
@@ -189,7 +195,7 @@ type PanelHit struct {
 	Panel *WorldUIPanel
 }
 
-// WorldUIPanelWGSL is the portable WGSL shader for [WorldUIPanel] supporting unlit, PBR, and emissive modes with model-matrix transformation, alpha masking/blending, double-sided normal flipping, depth-layer biasing, and linear/sRGB output.
+// WorldUIPanelWGSL is the portable WGSL shader for [WorldUIPanel] supporting unlit, PBR, and emissive modes with dynamic-offset model-matrix uniforms, alpha masking/blending, double-sided normal flipping, depth-layer biasing, and distinct SDR non-sRGB (`fs_main`), SDR sRGB-target (`fs_srgb_target`), and HDR linear (`fs_linear`) fragment entry points.
 const WorldUIPanelWGSL = CameraWGSL + `
 struct WorldUIPanelUniforms {
 	model: mat4x4<f32>,
@@ -272,10 +278,22 @@ fn wui_linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
 	);
 }
 
-fn wui_tonemap_srgb(rgb: vec3<f32>) -> vec3<f32> {
+fn wui_tonemap_reinhard(rgb: vec3<f32>) -> vec3<f32> {
 	let c = max(rgb, vec3<f32>(0.0, 0.0, 0.0));
-	let mapped = c / (c + vec3<f32>(1.0, 1.0, 1.0));
-	return wui_linear_to_srgb(mapped);
+	return c / (c + vec3<f32>(1.0, 1.0, 1.0));
+}
+
+// wui_tonemap_emissive_sdr preserves exact linear colors in [0, 1] and monotonically
+// compresses HDR excess (> 1) toward white without any brightness cliff at 1.0.
+fn wui_tonemap_emissive_sdr(rgb: vec3<f32>) -> vec3<f32> {
+	let c = max(rgb, vec3<f32>(0.0, 0.0, 0.0));
+	let m = max(c.x, max(c.y, c.z));
+	if (m <= 1.0) {
+		return c;
+	}
+	let clamped = min(c, vec3<f32>(1.0, 1.0, 1.0));
+	let desat = 1.0 - (1.0 / m);
+	return mix(clamped, vec3<f32>(1.0, 1.0, 1.0), desat);
 }
 
 fn wui_pow5(x: f32) -> f32 {
@@ -296,7 +314,11 @@ fn wui_shade_pbr(n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f3
 
 	var direct = vec3<f32>(0.0, 0.0, 0.0);
 	if (ndl > 0.0) {
-		let h = normalize(v + l);
+		let h_raw = v + l;
+		var h = n;
+		if (dot(h_raw, h_raw) > 1e-12) {
+			h = normalize(h_raw);
+		}
 		let ndh = max(dot(n, h), 0.0);
 		let vdh = max(dot(v, h), 0.0);
 		let pi = 3.14159265359;
@@ -325,7 +347,7 @@ fn wui_shade_pbr(n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f3
 	return direct + amb_diff + amb_spec;
 }
 
-fn wui_eval_frag(in: WorldUIPanelVertexOut, front_facing: bool, linear_out: bool) -> vec4<f32> {
+fn wui_eval_frag(in: WorldUIPanelVertexOut, front_facing: bool, tonemap: bool, encode_srgb: bool) -> vec4<f32> {
 	let texel = textureSample(panel_tex, panel_samp, in.uv);
 	let base = texel * panel_u.tint;
 
@@ -345,18 +367,15 @@ fn wui_eval_frag(in: WorldUIPanelVertexOut, front_facing: bool, linear_out: bool
 	if (mode > 1.5) {
 		// Emissive mode: self-illuminated radiance scaled by emissive_strength.
 		rgb = base.rgb * emissive_strength;
-		if (!linear_out) {
-			if (emissive_strength > 1.0) {
-				rgb = wui_tonemap_srgb(rgb);
-			} else {
-				rgb = wui_linear_to_srgb(rgb);
-			}
+		if (tonemap) {
+			rgb = wui_tonemap_emissive_sdr(rgb);
 		}
-		return vec4<f32>(rgb, out_alpha);
-	}
-	if (mode > 0.5) {
+	} else if (mode > 0.5) {
 		// PBR mode with optional emissive boost.
-		var n = normalize(in.world_normal);
+		var n = vec3<f32>(0.0, 0.0, 1.0);
+		if (dot(in.world_normal, in.world_normal) > 1e-12) {
+			n = normalize(in.world_normal);
+		}
 		if (panel_u.flags.z > 0.5 && !front_facing) {
 			n = -n;
 		}
@@ -369,13 +388,13 @@ fn wui_eval_frag(in: WorldUIPanelVertexOut, front_facing: bool, linear_out: bool
 		if (emissive_strength > 0.0) {
 			lit = lit + base.rgb * emissive_strength;
 		}
-		if (!linear_out) {
-			return vec4<f32>(wui_tonemap_srgb(lit), out_alpha);
+		if (tonemap) {
+			rgb = wui_tonemap_reinhard(lit);
+		} else {
+			rgb = lit;
 		}
-		return vec4<f32>(lit, out_alpha);
 	}
-	// Unlit mode.
-	if (!linear_out) {
+	if (encode_srgb) {
 		rgb = wui_linear_to_srgb(rgb);
 	}
 	return vec4<f32>(rgb, out_alpha);
@@ -383,17 +402,43 @@ fn wui_eval_frag(in: WorldUIPanelVertexOut, front_facing: bool, linear_out: bool
 
 @fragment
 fn fs_main(in: WorldUIPanelVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	return wui_eval_frag(in, front_facing, panel_u.flags.w > 0.5);
+	let linear_out = panel_u.flags.w > 0.5;
+	return wui_eval_frag(in, front_facing, !linear_out, !linear_out);
+}
+
+@fragment
+fn fs_srgb_target(in: WorldUIPanelVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+	let linear_out = panel_u.flags.w > 0.5;
+	return wui_eval_frag(in, front_facing, !linear_out, false);
 }
 
 @fragment
 fn fs_linear(in: WorldUIPanelVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	return wui_eval_frag(in, front_facing, true);
+	return wui_eval_frag(in, front_facing, false, false);
 }
 `
 
+func runInScope(cx *core.Scope, fn func()) {
+	if cx != nil {
+		cx.Run(fn)
+		return
+	}
+	fn()
+}
+
+func runChildScope(parent *core.Scope) *core.Scope {
+	if parent == nil {
+		return nil
+	}
+	var child *core.Scope
+	parent.Run(func() {
+		child = parent.Child()
+	})
+	return child
+}
+
 // WorldUIPanelBindGroupLayout creates the @group(1) bind group layout for [WorldUIPanelWGSL]:
-//   - binding 0: uniform buffer ([WorldUIPanelUniformSize] bytes, vertex & fragment visible)
+//   - binding 0: dynamic-offset uniform buffer ([WorldUIPanelUniformSize] bytes per slot, vertex & fragment visible)
 //   - binding 1: sampled 2D UI texture (fragment visible)
 //   - binding 2: linear clamp sampler (fragment visible)
 func WorldUIPanelBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout, error) {
@@ -403,14 +448,21 @@ func WorldUIPanelBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGrou
 	if dev == nil || dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
-	return dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: "render3d.world_ui_panel.layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
-			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
-		},
+	var (
+		layout *gpu.BindGroupLayout
+		err    error
+	)
+	runInScope(cx, func() {
+		layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+			Label: "render3d.world_ui_panel.layout",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			},
+		})
 	})
+	return layout, err
 }
 
 // NewWorldUIPanelPipeline compiles [WorldUIPanelWGSL] and builds a reusable render pipeline for [WorldUIPanel] draws using [MeshVertexLayout] at slot 0, camLayout at [CameraGroup], and panelLayout at [WorldUIPanelGroup].
@@ -439,8 +491,11 @@ func NewWorldUIPanelPipeline(cx *core.Scope, dev *gpu.Device, camLayout, panelLa
 		colorFmt = dev.SurfaceFormat()
 	}
 	fragEntry := "fs_main"
-	if opts.LinearOutput || colorFmt.IsSRGB() {
+	switch {
+	case opts.LinearOutput:
 		fragEntry = "fs_linear"
+	case colorFmt.IsSRGB():
+		fragEntry = "fs_srgb_target"
 	}
 	target := gpu.ColorTargetState{Format: colorFmt}
 	if opts.AlphaMode == AlphaBlend {
@@ -476,26 +531,43 @@ func NewWorldUIPanelPipeline(cx *core.Scope, dev *gpu.Device, camLayout, panelLa
 			desc.DepthStencil = DepthStencilState(opts.DepthFormat, opts.AlphaMode != AlphaBlend, opts.ReversedZ)
 		}
 	}
-	return dev.CreatePipeline(cx, desc)
+	var pipe *gpu.Pipeline
+	runInScope(cx, func() {
+		pipe, err = dev.CreatePipeline(cx, desc)
+	})
+	return pipe, err
+}
+
+type worldUIPanelPipelineEntry struct {
+	camLayout *gpu.BindGroupLayout
+	pipe      *gpu.Pipeline
+	scope     *core.Scope
 }
 
 type worldUIPanelRetired struct {
 	tex       *GPUTexture
 	bindGroup *gpu.BindGroup
 	mesh      *GPUMesh
+	buf       *gpu.Buffer
+	trackID   uint64
+	pipe      *gpu.Pipeline
 	scope     *core.Scope
 }
 
 // WorldUIPanel renders an interactive 2D UI tree ([gamewidget.Root], type-identical to *gameui.Root, or a custom [core.Drawing] callback) onto an offscreen [GPUTexture] mapped onto a 3D flat quad or curved cylindrical panel with depth testing, dirty-flag redraw, and 3D ray-to-2D pointer/keyboard interaction.
 //
 // Create with [NewWorldUIPanel], call [WorldUIPanel.Sync] (outside a pass) or [WorldUIPanel.SyncPass] (inside an active [*gpu.Frame] or [*gpu.Encoder]) once per frame to rasterize and upload only when dirty (0 redraws and 0 GPU uploads on idle frames), and draw with [WorldUIPanel.Draw] or [WorldUIPanel.DrawWithPipeline].
+// Call [WorldUIPanel.BeginFrame] once per frame before recording draws to reset the dynamic uniform ring cursor and reclaim resources retired by mid-frame resizes, geometry changes, or ring growth.
+// Software clip-batching honors [core.CompositeSourceOver], [core.CompositeLighter], and [core.DrawClear] across [core.DrawClip] boundaries.
 type WorldUIPanel struct {
-	cx        *core.Scope
-	baseScope *core.Scope
-	texScope  *core.Scope
-	meshScope *core.Scope
-	dev       *gpu.Device
-	label     string
+	cx           *core.Scope
+	baseScope    *core.Scope
+	texScope     *core.Scope
+	bgScope      *core.Scope
+	uniformScope *core.Scope
+	meshScope    *core.Scope
+	dev          *gpu.Device
+	label        string
 
 	// UI source & rasterization config.
 	root       *gamewidget.Root
@@ -553,12 +625,17 @@ type WorldUIPanel struct {
 	sampler        *GPUSampler
 	uniformBuf     *gpu.Buffer
 	uniformTrackID uint64
+	uniformStride  uint32
+	uniformCap     uint32
+	uniformSlot    uint32
+	slotWritten    bool
+	frameStarted   bool
+	frameResetNext bool
 	tex            *GPUTexture
 	bindGroup      *gpu.BindGroup
 	localMesh      Mesh
 	gpuMesh        *GPUMesh
-	pipeline       *gpu.Pipeline
-	pipeCamLayout  *gpu.BindGroupLayout
+	pipelines      []worldUIPanelPipelineEntry
 
 	// Offscreen drawing snapshot & scratch buffers.
 	offscreenID      uint64
@@ -675,7 +752,13 @@ func NewWorldUIPanel(cx *core.Scope, dev *gpu.Device, opts WorldUIPanelOptions) 
 		label = "render3d.world_ui_panel"
 	}
 
-	baseScope := childScope(cx)
+	align := uint32(dev.Limits().MinUniformBufferAlignment)
+	if align < 256 {
+		align = 256
+	}
+	uniformStride := ((WorldUIPanelUniformSize + align - 1) / align) * align
+
+	baseScope := runChildScope(cx)
 	p := &WorldUIPanel{
 		cx:               cx,
 		baseScope:        baseScope,
@@ -720,6 +803,8 @@ func NewWorldUIPanel(cx *core.Scope, dev *gpu.Device, opts WorldUIPanelOptions) 
 		gpuMipmaps:       opts.GPUMipmaps,
 		maxMipLevels:     opts.MaxMipLevels,
 		retained:         opts.Retained,
+		uniformStride:    uniformStride,
+		uniformCap:       defaultWorldUIPanelUniformSlots,
 		offscreenID:      worldUIPanelOffscreenPrefix | nextWorldUIPanelOffscreenID.Add(1),
 		dirty:            true,
 		uniformDirty:     true,
@@ -738,27 +823,20 @@ func NewWorldUIPanel(cx *core.Scope, dev *gpu.Device, opts WorldUIPanelOptions) 
 	sampOpts := SamplerLinearClamp()
 	sampOpts.Label = label + ".sampler"
 	sampOpts.Retained = opts.Retained
-	if p.sampler, err = NewGPUSampler(baseScope, dev, sampOpts); err != nil {
+	runInScope(baseScope, func() {
+		p.sampler, err = NewGPUSampler(baseScope, dev, sampOpts)
+	})
+	if err != nil {
 		return cleanup(err)
 	}
 
 	p.encodeUniforms(p.worldMat)
-	if p.uniformBuf, err = dev.CreateBuffer(baseScope, gpu.BufferDesc{
-		Label:    label + ".uniforms",
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Data:     p.uniformScratch[:],
-		Retained: opts.Retained,
-	}); err != nil {
+	if err := p.allocUniformRing(p.uniformCap, p.uniformScratch[:], false); err != nil {
 		return cleanup(err)
 	}
-	p.uniformTrackID = trackGPUResource(baseScope, GPUResource{
-		Label: label + ".uniforms",
-		Kind:  GPUResourceBuffer,
-		Bytes: WorldUIPanelUniformSize,
-		Owner: "world_ui_panel",
-	})
 	p.uniformMod = p.worldMat
 	p.uniformDirty = false
+	p.slotWritten = true
 
 	if err := p.allocateTexture(texW, texH, false); err != nil {
 		return cleanup(err)
@@ -771,9 +849,11 @@ func NewWorldUIPanel(cx *core.Scope, dev *gpu.Device, opts WorldUIPanelOptions) 
 			return cleanup(err)
 		}
 	}
-	if cx != nil {
-		cx.Cleanup(func() {
-			_ = p.Close()
+	if baseScope != nil {
+		baseScope.Run(func() {
+			baseScope.Cleanup(func() {
+				_ = p.Close()
+			})
 		})
 	}
 	return p, nil
@@ -847,6 +927,9 @@ func validatePanelTransformOptions(pos math3d.Vec3, rot math3d.Quat, scale3D mat
 		if _, ok := custom.Inverse(); !ok {
 			return math3d.Vec3{}, math3d.Quat{}, math3d.Vec3{}, math3d.Mat4{}, false, fmt.Errorf("%w: Transform matrix is singular", ErrInvalidWorldUIPanel)
 		}
+		if custom.Det() < 0 {
+			return math3d.Vec3{}, math3d.Quat{}, math3d.Vec3{}, math3d.Mat4{}, false, fmt.Errorf("%w: Transform matrix has negative determinant (mirrored transforms are not supported)", ErrInvalidWorldUIPanel)
+		}
 		return math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3One(), custom, true, nil
 	}
 	if !vec3Finite(pos) {
@@ -868,6 +951,8 @@ func validatePanelTransformOptions(pos math3d.Vec3, rot math3d.Quat, scale3D mat
 		scale3D = math3d.Vec3One()
 	} else if !vec3Finite(scale3D) || scale3D.X == 0 || scale3D.Y == 0 || scale3D.Z == 0 {
 		return math3d.Vec3{}, math3d.Quat{}, math3d.Vec3{}, math3d.Mat4{}, false, fmt.Errorf("%w: Scale3D (%v) must be finite and non-zero on every axis", ErrInvalidWorldUIPanel, scale3D)
+	} else if scale3D.X*scale3D.Y*scale3D.Z < 0 {
+		return math3d.Vec3{}, math3d.Quat{}, math3d.Vec3{}, math3d.Mat4{}, false, fmt.Errorf("%w: Scale3D (%v) has negative determinant (mirrored transforms are not supported)", ErrInvalidWorldUIPanel, scale3D)
 	}
 	return pos, rot, scale3D, math3d.Mat4{}, false, nil
 }
@@ -885,51 +970,157 @@ func mat4Finite(m math3d.Mat4) bool {
 	return true
 }
 
-func (p *WorldUIPanel) allocateTexture(texW, texH uint32, retireOld bool) error {
-	nextScope := childScope(p.baseScope)
-	initPixels := make([]byte, int(texW)*int(texH)*4)
-	tex, err := UploadTexturePixels(nextScope, p.dev, PixelBuffer{
-		Width:  int(texW),
-		Height: int(texH),
-		Stride: int(texW) * 4,
-		Format: gpu.FormatRGBA8Unorm,
-		Pixels: initPixels,
-	}, TextureUpload{
-		Label:        p.label + ".texture",
-		SRGB:         true,
-		Mipmaps:      p.mipmaps,
-		GPUMipmaps:   p.gpuMipmaps,
-		MaxMipLevels: p.maxMipLevels,
-		Retained:     p.retained,
+func (p *WorldUIPanel) allocUniformRing(slots uint32, initial []byte, retireOld bool) error {
+	ringScope := runChildScope(p.baseScope)
+	bufSize := uint64(p.uniformStride) * uint64(slots)
+	data := make([]byte, bufSize)
+	copy(data, initial)
+
+	var (
+		buf     *gpu.Buffer
+		trackID uint64
+		err     error
+	)
+	runInScope(ringScope, func() {
+		buf, err = p.dev.CreateBuffer(ringScope, gpu.BufferDesc{
+			Label:    p.label + ".uniforms",
+			Size:     bufSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     data,
+			Retained: p.retained,
+		})
+		if err == nil {
+			trackID = trackGPUResource(ringScope, GPUResource{
+				Label: p.label + ".uniforms",
+				Kind:  GPUResourceBuffer,
+				Bytes: buf.Size(),
+				Owner: "world_ui_panel",
+			})
+		}
 	})
 	if err != nil {
-		disposeScope(nextScope)
+		disposeScope(ringScope)
+		return err
+	}
+
+	// Rebuild bind group when a texture is already allocated (e.g. mid-frame ring growth).
+	var (
+		nextBGScope *core.Scope
+		nextBG      *gpu.BindGroup
+	)
+	if p.tex != nil {
+		nextBGScope = runChildScope(p.baseScope)
+		runInScope(nextBGScope, func() {
+			nextBG, err = p.dev.CreateBindGroupDesc(nextBGScope, gpu.BindGroupDesc{
+				Label:  p.label + ".bindgroup",
+				Layout: p.layout,
+				Entries: []gpu.BindGroupEntry{
+					{Binding: 0, Buffer: buf, Size: WorldUIPanelUniformSize},
+					{Binding: 1, Texture: p.tex.Texture()},
+					{Binding: 2, Sampler: p.sampler.Sampler()},
+				},
+			})
+		})
+		if err != nil {
+			untrackGPUResource(trackID)
+			_ = buf.Close()
+			disposeScope(nextBGScope)
+			disposeScope(ringScope)
+			return err
+		}
+	}
+
+	if retireOld && (p.uniformBuf != nil || p.uniformScope != nil) {
+		p.retired = append(p.retired, worldUIPanelRetired{
+			buf:     p.uniformBuf,
+			trackID: p.uniformTrackID,
+			scope:   p.uniformScope,
+		})
+	}
+	p.uniformScope = ringScope
+	p.uniformBuf = buf
+	p.uniformTrackID = trackID
+	p.uniformCap = slots
+	p.uniformSlot = 0
+
+	if nextBG != nil {
+		if retireOld && (p.bindGroup != nil || p.bgScope != nil) {
+			p.retired = append(p.retired, worldUIPanelRetired{
+				bindGroup: p.bindGroup,
+				scope:     p.bgScope,
+			})
+		}
+		p.bgScope = nextBGScope
+		p.bindGroup = nextBG
+	}
+	return nil
+}
+
+func (p *WorldUIPanel) allocateTexture(texW, texH uint32, retireOld bool) error {
+	nextTexScope := runChildScope(p.baseScope)
+	initPixels := make([]byte, int(texW)*int(texH)*4)
+	var (
+		tex *GPUTexture
+		err error
+	)
+	runInScope(nextTexScope, func() {
+		tex, err = UploadTexturePixels(nextTexScope, p.dev, PixelBuffer{
+			Width:  int(texW),
+			Height: int(texH),
+			Stride: int(texW) * 4,
+			Format: gpu.FormatRGBA8Unorm,
+			Pixels: initPixels,
+		}, TextureUpload{
+			Label:        p.label + ".texture",
+			SRGB:         true,
+			Mipmaps:      p.mipmaps,
+			GPUMipmaps:   p.gpuMipmaps,
+			MaxMipLevels: p.maxMipLevels,
+			Retained:     p.retained,
+		})
+	})
+	if err != nil {
+		disposeScope(nextTexScope)
 		return err
 	}
 	setGPUResourceOwner(tex.trackID, "world_ui_panel")
-	bg, err := p.dev.CreateBindGroupDesc(nextScope, gpu.BindGroupDesc{
-		Label:  p.label + ".bindgroup",
-		Layout: p.layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: p.uniformBuf, Size: WorldUIPanelUniformSize},
-			{Binding: 1, Texture: tex.Texture()},
-			{Binding: 2, Sampler: p.sampler.Sampler()},
-		},
+
+	nextBGScope := runChildScope(p.baseScope)
+	var bg *gpu.BindGroup
+	runInScope(nextBGScope, func() {
+		bg, err = p.dev.CreateBindGroupDesc(nextBGScope, gpu.BindGroupDesc{
+			Label:  p.label + ".bindgroup",
+			Layout: p.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: p.uniformBuf, Size: WorldUIPanelUniformSize},
+				{Binding: 1, Texture: tex.Texture()},
+				{Binding: 2, Sampler: p.sampler.Sampler()},
+			},
+		})
 	})
 	if err != nil {
 		_ = tex.Close()
-		disposeScope(nextScope)
+		disposeScope(nextBGScope)
+		disposeScope(nextTexScope)
 		return err
 	}
-	if retireOld && (p.tex != nil || p.bindGroup != nil || p.texScope != nil) {
-		p.retired = append(p.retired, worldUIPanelRetired{
-			tex:       p.tex,
-			bindGroup: p.bindGroup,
-			scope:     p.texScope,
-		})
+	if retireOld {
+		if p.tex != nil || p.texScope != nil {
+			p.retired = append(p.retired, worldUIPanelRetired{
+				tex:   p.tex,
+				scope: p.texScope,
+			})
+		}
+		if p.bindGroup != nil || p.bgScope != nil {
+			p.retired = append(p.retired, worldUIPanelRetired{
+				bindGroup: p.bindGroup,
+				scope:     p.bgScope,
+			})
+		}
 	}
-	p.texScope = nextScope
+	p.texScope = nextTexScope
 	p.tex = tex
+	p.bgScope = nextBGScope
 	p.bindGroup = bg
 	return nil
 }
@@ -947,11 +1138,12 @@ func buildWorldUIPanelMesh(worldW, worldH, curvature float32, segments int) Mesh
 	halfH := worldH * 0.5
 	w64 := float64(worldW)
 	k64 := float64(curvature)
+	flat := math.Abs(k64)*w64 < worldUIPanelFlatCurvatureArcLimit
 
 	for i := 0; i <= segments; i++ {
 		u := float64(i) / float64(segments)
 		var x, z, nx, nz float64
-		if k64 == 0 {
+		if flat {
 			x = (u - 0.5) * w64
 			z = 0
 			nx = 0
@@ -959,8 +1151,10 @@ func buildWorldUIPanelMesh(worldW, worldH, curvature float32, segments int) Mesh
 		} else {
 			theta := (u - 0.5) * w64 * k64
 			sn, cs := math.Sincos(theta)
+			sh := math.Sin(0.5 * theta)
 			x = sn / k64
-			z = (1 - cs) / k64
+			// 1 - cos(theta) == 2*sin^2(theta/2) avoids cancellation for small angles.
+			z = (2 * sh * sh) / k64
 			nx = -sn
 			nz = cs
 		}
@@ -992,10 +1186,16 @@ func buildWorldUIPanelMesh(worldW, worldH, curvature float32, segments int) Mesh
 
 func (p *WorldUIPanel) rebuildMesh(retireOld bool) error {
 	mesh := buildWorldUIPanelMesh(p.worldW, p.worldH, p.curvature, p.segments)
-	nextScope := childScope(p.baseScope)
-	gm, err := UploadMesh(nextScope, p.dev, mesh, MeshUpload{
-		Label:    p.label + ".mesh",
-		Retained: p.retained,
+	nextScope := runChildScope(p.baseScope)
+	var (
+		gm  *GPUMesh
+		err error
+	)
+	runInScope(nextScope, func() {
+		gm, err = UploadMesh(nextScope, p.dev, mesh, MeshUpload{
+			Label:    p.label + ".mesh",
+			Retained: p.retained,
+		})
 	})
 	if err != nil {
 		disposeScope(nextScope)
@@ -1092,18 +1292,50 @@ func (p *WorldUIPanel) encodeUniforms(model math3d.Mat4) {
 	put(0)
 }
 
-func (p *WorldUIPanel) syncUniforms() {
+func (p *WorldUIPanel) syncUniforms() error {
 	m, _, ok := p.currentWorldMatrix()
 	if !ok {
-		return
+		return nil
 	}
-	if !p.uniformDirty && m == p.uniformMod {
-		return
+	if p.frameResetNext && p.uniformSlot == 0 && !p.uniformDirty && m == p.uniformMod {
+		p.frameResetNext = false
+		return nil
+	}
+	if !p.frameResetNext && !p.uniformDirty && m == p.uniformMod {
+		return nil
 	}
 	p.encodeUniforms(m)
-	p.dev.WriteBuffer(p.uniformBuf, 0, p.uniformScratch[:])
+	switch {
+	case p.frameResetNext:
+		p.uniformSlot = 0
+		p.frameResetNext = false
+	case p.slotWritten:
+		nextSlot := p.uniformSlot + 1
+		if nextSlot >= p.uniformCap {
+			if !p.frameStarted && p.uniformCap >= worldUIPanelUnframedMaxSlots {
+				p.uniformSlot = 0
+			} else {
+				newCap := p.uniformCap * 2
+				if !p.frameStarted && newCap > worldUIPanelUnframedMaxSlots {
+					newCap = worldUIPanelUnframedMaxSlots
+				}
+				if err := p.allocUniformRing(newCap, p.uniformScratch[:], true); err != nil {
+					return err
+				}
+				p.uniformMod = m
+				p.uniformDirty = false
+				p.slotWritten = true
+				return nil
+			}
+		} else {
+			p.uniformSlot = nextSlot
+		}
+	}
+	p.dev.WriteBuffer(p.uniformBuf, uint64(p.uniformSlot)*uint64(p.uniformStride), p.uniformScratch[:])
 	p.uniformMod = m
 	p.uniformDirty = false
+	p.slotWritten = true
+	return nil
 }
 
 // Valid reports whether p is open and backed by live GPU resources on a live device.
@@ -1117,18 +1349,26 @@ func (p *WorldUIPanel) Valid() bool {
 	return p.tex.Valid() && p.gpuMesh.Valid() && p.uniformBuf.Valid() && p.bindGroup.Valid()
 }
 
-// BeginFrame releases GPU resources retired by earlier [WorldUIPanel.Resize], [WorldUIPanel.SetWorldSize], or [WorldUIPanel.SetCurvature] calls.
-// Call once per frame before recording passes when using [WorldUIPanel.SyncPass].
+// BeginFrame resets the dynamic uniform ring cursor for a new frame and releases GPU resources retired by earlier [WorldUIPanel.Resize], [WorldUIPanel.SetWorldSize], [WorldUIPanel.SetCurvature], pipeline eviction, or uniform ring growth.
+// Call once per frame before recording draws when mutating panel state across multiple draws or using [WorldUIPanel.SyncPass].
 func (p *WorldUIPanel) BeginFrame() {
 	if p == nil || p.closed {
 		return
 	}
 	p.flushRetired()
+	p.frameStarted = true
+	p.frameResetNext = true
 }
 
 func (p *WorldUIPanel) flushRetired() {
 	for i := range p.retired {
 		r := p.retired[i]
+		if r.trackID != 0 {
+			untrackGPUResource(r.trackID)
+		}
+		if r.pipe != nil {
+			_ = r.pipe.Close()
+		}
 		if r.bindGroup != nil {
 			_ = r.bindGroup.Close()
 		}
@@ -1137,6 +1377,9 @@ func (p *WorldUIPanel) flushRetired() {
 		}
 		if r.mesh != nil {
 			_ = r.mesh.Close()
+		}
+		if r.buf != nil {
+			_ = r.buf.Close()
 		}
 		disposeScope(r.scope)
 	}
@@ -1159,11 +1402,13 @@ func (p *WorldUIPanel) Close() error {
 			first = err
 		}
 	}
-	if p.pipeline != nil {
-		record(p.pipeline.Close())
-		p.pipeline = nil
-		p.pipeCamLayout = nil
+	for i := range p.pipelines {
+		if p.pipelines[i].pipe != nil {
+			record(p.pipelines[i].pipe.Close())
+		}
+		disposeScope(p.pipelines[i].scope)
 	}
+	p.pipelines = nil
 	if p.bindGroup != nil {
 		record(p.bindGroup.Close())
 		p.bindGroup = nil
@@ -1188,8 +1433,12 @@ func (p *WorldUIPanel) Close() error {
 		record(p.layout.Close())
 		p.layout = nil
 	}
+	disposeScope(p.bgScope)
+	p.bgScope = nil
 	disposeScope(p.texScope)
 	p.texScope = nil
+	disposeScope(p.uniformScope)
+	p.uniformScope = nil
 	disposeScope(p.meshScope)
 	p.meshScope = nil
 	disposeScope(p.baseScope)
@@ -1313,12 +1562,17 @@ func (p *WorldUIPanel) GPUMesh() *GPUMesh {
 	return p.gpuMesh
 }
 
-// LocalMesh returns a copy of the panel's CPU local-space [Mesh].
+// LocalMesh returns a defensive copy of the panel's CPU local-space [Mesh].
 func (p *WorldUIPanel) LocalMesh() Mesh {
 	if p == nil {
 		return Mesh{}
 	}
-	return p.localMesh
+	return Mesh{
+		Positions: slices.Clone(p.localMesh.Positions),
+		Normals:   slices.Clone(p.localMesh.Normals),
+		UVs:       slices.Clone(p.localMesh.UVs),
+		Indices:   slices.Clone(p.localMesh.Indices),
+	}
 }
 
 // Layout returns the panel's @group(1) [*gpu.BindGroupLayout].
@@ -1329,7 +1583,7 @@ func (p *WorldUIPanel) Layout() *gpu.BindGroupLayout {
 	return p.layout
 }
 
-// BindGroup returns the panel's @group(1) [*gpu.BindGroup].
+// BindGroup returns the panel's @group(1) [*gpu.BindGroup]. Pair with [WorldUIPanel.DynamicOffset] when binding manually.
 func (p *WorldUIPanel) BindGroup() *gpu.BindGroup {
 	if p == nil {
 		return nil
@@ -1337,7 +1591,15 @@ func (p *WorldUIPanel) BindGroup() *gpu.BindGroup {
 	return p.bindGroup
 }
 
-// OffscreenCanvas returns the latest recorded [*core.OffscreenCanvas] snapshot (carrying a disjoint 0xE-prefixed ID), or nil before the first sync.
+// DynamicOffset returns the current byte offset into the panel's dynamic uniform ring buffer for binding [WorldUIPanel.BindGroup].
+func (p *WorldUIPanel) DynamicOffset() uint32 {
+	if p == nil {
+		return 0
+	}
+	return p.uniformSlot * p.uniformStride
+}
+
+// OffscreenCanvas returns the latest recorded [*core.OffscreenCanvas] snapshot (in unscaled logical coordinates with Scale set to p.Scale() and a disjoint 0xE-prefixed ID), or nil before the first sync.
 func (p *WorldUIPanel) OffscreenCanvas() *core.OffscreenCanvas {
 	if p == nil {
 		return nil
@@ -1387,7 +1649,7 @@ func (p *WorldUIPanel) SetPose(pos math3d.Vec3, rot math3d.Quat, scale3D math3d.
 	return nil
 }
 
-// SetTransform sets the panel's world transform matrix directly (detaching any Node).
+// SetTransform sets the panel's world transform matrix directly (detaching any Node). Must be finite with positive determinant.
 // Updating the transform performs 0 UI redraws or texture uploads.
 func (p *WorldUIPanel) SetTransform(m math3d.Mat4) error {
 	if p == nil || p.closed {
@@ -1398,6 +1660,9 @@ func (p *WorldUIPanel) SetTransform(m math3d.Mat4) error {
 	}
 	if _, ok := m.Inverse(); !ok {
 		return fmt.Errorf("%w: Transform matrix is singular", ErrInvalidWorldUIPanel)
+	}
+	if m.Det() < 0 {
+		return fmt.Errorf("%w: Transform matrix has negative determinant (mirrored transforms are not supported)", ErrInvalidWorldUIPanel)
 	}
 	p.node = nil
 	p.useCustom = true
@@ -1414,7 +1679,7 @@ func (p *WorldUIPanel) SetNode(node *scene3d.Node) {
 	}
 	if node == nil && p.node != nil {
 		m := p.node.WorldMatrix()
-		if mat4Finite(m) {
+		if mat4Finite(m) && m.Det() >= 0 {
 			if _, ok := m.Inverse(); ok {
 				p.customXfm = m
 				p.useCustom = true
@@ -1483,7 +1748,7 @@ func (p *WorldUIPanel) SetCylinderRadius(radius float32, segments int) error {
 }
 
 // Resize changes the logical UI resolution and backing pixel scale.
-// When backing pixel dimensions change, a new texture and bind group are allocated in a fresh child scope, the previous ones are retired safely, [WorldUIPanel.Generation] increments, and the panel is marked dirty.
+// When backing pixel dimensions change, a new texture and bind group are allocated in fresh child scopes, the previous ones are retired safely, [WorldUIPanel.Generation] increments, and the panel is marked dirty.
 func (p *WorldUIPanel) Resize(pixelW, pixelH int, scale float32) error {
 	if !p.Valid() {
 		return p.invalidStateErr()
@@ -1512,6 +1777,7 @@ func (p *WorldUIPanel) Resize(pixelW, pixelH int, scale float32) error {
 }
 
 // SetLighting updates the panel's shading mode and emissive strength without redrawing the UI texture.
+// Passing emissiveStrength == 0 is preserved verbatim (allowing emissive panels to fade to black).
 func (p *WorldUIPanel) SetLighting(mode WorldUIPanelLighting, emissiveStrength float32) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: panel is closed", ErrInvalidWorldUIPanel)
@@ -1521,9 +1787,6 @@ func (p *WorldUIPanel) SetLighting(mode WorldUIPanelLighting, emissiveStrength f
 	}
 	if !finite(emissiveStrength) || emissiveStrength < 0 {
 		return fmt.Errorf("%w: EmissiveStrength (%v) must be finite and >= 0", ErrInvalidWorldUIPanel, emissiveStrength)
-	}
-	if mode == WorldUIPanelEmissive && emissiveStrength == 0 {
-		emissiveStrength = 1
 	}
 	p.lighting = mode
 	p.emissiveStrength = emissiveStrength
@@ -1546,7 +1809,7 @@ func (p *WorldUIPanel) SetTint(tint [4]float32) error {
 	return nil
 }
 
-// EnsurePipeline compiles and caches the panel's built-in [*gpu.Pipeline] for camLayout.
+// EnsurePipeline compiles and caches the panel's built-in [*gpu.Pipeline] per camLayout (supporting multi-camera / stereo / reflection draws in one encoder without destroying in-flight pipelines).
 func (p *WorldUIPanel) EnsurePipeline(camLayout *gpu.BindGroupLayout) (*gpu.Pipeline, error) {
 	if !p.Valid() {
 		return nil, p.invalidStateErr()
@@ -1554,10 +1817,25 @@ func (p *WorldUIPanel) EnsurePipeline(camLayout *gpu.BindGroupLayout) (*gpu.Pipe
 	if camLayout == nil || !camLayout.Valid() {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid camera bind group layout"}
 	}
-	if p.pipeline != nil && p.pipeline.Valid() && p.pipeCamLayout == camLayout {
-		return p.pipeline, nil
+	// Prune invalid cached pipelines via deferred retirement and look for a cache hit.
+	for i := 0; i < len(p.pipelines); i++ {
+		e := p.pipelines[i]
+		if !e.pipe.Valid() || !e.camLayout.Valid() {
+			p.retired = append(p.retired, worldUIPanelRetired{pipe: e.pipe, scope: e.scope})
+			p.pipelines = slices.Delete(p.pipelines, i, i+1)
+			i--
+			continue
+		}
+		if e.camLayout == camLayout {
+			// Move hit to back (MRU).
+			if i != len(p.pipelines)-1 {
+				p.pipelines = append(slices.Delete(p.pipelines, i, i+1), e)
+			}
+			return e.pipe, nil
+		}
 	}
-	pipe, err := NewWorldUIPanelPipeline(p.baseScope, p.dev, camLayout, p.layout, WorldUIPanelPipelineOptions{
+	pipeScope := runChildScope(p.baseScope)
+	pipe, err := NewWorldUIPanelPipeline(pipeScope, p.dev, camLayout, p.layout, WorldUIPanelPipelineOptions{
 		Label:            p.label + ".pipeline",
 		ColorFormat:      p.colorFormat,
 		DepthFormat:      p.depthFormat,
@@ -1570,13 +1848,19 @@ func (p *WorldUIPanel) EnsurePipeline(camLayout *gpu.BindGroupLayout) (*gpu.Pipe
 		Retained:         p.retained,
 	})
 	if err != nil {
+		disposeScope(pipeScope)
 		return nil, err
 	}
-	if p.pipeline != nil {
-		_ = p.pipeline.Close()
+	if len(p.pipelines) >= maxWorldUIPanelCachedPipelines {
+		evicted := p.pipelines[0]
+		p.pipelines = p.pipelines[1:]
+		p.retired = append(p.retired, worldUIPanelRetired{pipe: evicted.pipe, scope: evicted.scope})
 	}
-	p.pipeline = pipe
-	p.pipeCamLayout = camLayout
+	p.pipelines = append(p.pipelines, worldUIPanelPipelineEntry{
+		camLayout: camLayout,
+		pipe:      pipe,
+		scope:     pipeScope,
+	})
 	return pipe, nil
 }
 
@@ -1611,34 +1895,43 @@ func (p *WorldUIPanel) ensureLayout() {
 }
 
 func (p *WorldUIPanel) recordAndRasterize() (PixelBuffer, error) {
-	var d core.Drawing
-	if p.scale != 1 {
-		d.Scale(p.scale, p.scale)
-	}
+	var logicalDraw core.Drawing
 	bounds := p.logicalBounds()
 	if p.root != nil {
-		p.root.Draw(&d, bounds)
+		p.root.Draw(&logicalDraw, bounds)
 		p.laidOut = true
 	}
 	if p.drawFn != nil {
-		p.drawFn(&d, bounds)
+		p.drawFn(&logicalDraw, bounds)
 	}
 
+	// Store the unscaled logical Drawing in OffscreenCanvas (paired with Scale: p.scale)
+	// so callers compositing OffscreenCanvas() do not double-scale.
 	p.offscreenVersion++
-	snap := d
+	logicalSnap := logicalDraw
 	p.lastOffscreen = &core.OffscreenCanvas{
 		ID:      p.offscreenID,
 		Version: p.offscreenVersion,
 		Size:    bounds.Size,
 		Scale:   p.scale,
-		Drawing: &snap,
+		Drawing: &logicalSnap,
+	}
+
+	rasterDraw := &logicalDraw
+	if p.scale != 1 {
+		scaledOps := make([]core.DrawOp, 0, len(logicalDraw.Ops)+1)
+		scaledOps = append(scaledOps, core.DrawOp{Kind: core.DrawScale, X: p.scale, Y: p.scale})
+		scaledOps = append(scaledOps, logicalDraw.Ops...)
+		scaled := logicalDraw
+		scaled.Ops = scaledOps
+		rasterDraw = &scaled
 	}
 
 	tw, th := int(p.texW), int(p.texH)
 	var img image.Image
 	if p.rasterizer != nil {
 		var err error
-		img, err = p.rasterizer(&d, tw, th, p.background)
+		img, err = p.rasterizer(rasterDraw, tw, th, p.background)
 		if err != nil {
 			return PixelBuffer{}, err
 		}
@@ -1646,7 +1939,7 @@ func (p *WorldUIPanel) recordAndRasterize() (PixelBuffer, error) {
 			return PixelBuffer{}, fmt.Errorf("%w: custom rasterizer returned nil image", ErrInvalidWorldUIPanel)
 		}
 	} else {
-		img = rasterizeWorldUIDrawing(tw, th, &d, p.background, p.images)
+		img = rasterizeWorldUIDrawing(tw, th, rasterDraw, p.background, p.images)
 	}
 
 	need := tw * th * 4
@@ -1729,7 +2022,9 @@ func (p *WorldUIPanel) Sync() error {
 		return p.invalidStateErr()
 	}
 	p.flushRetired()
-	p.syncUniforms()
+	if err := p.syncUniforms(); err != nil {
+		return err
+	}
 	if !p.dirty {
 		return nil
 	}
@@ -1737,8 +2032,15 @@ func (p *WorldUIPanel) Sync() error {
 	if err != nil {
 		return err
 	}
-	if err := p.tex.UpdateRegion(p.dev, 0, 0, buf); err != nil {
-		return err
+	if p.mipmaps && !p.gpuMipmaps && p.tex.MipLevels() > 1 {
+		// Regenerate CPU mip chain levels 1..N without calling dev.Submit.
+		if err := p.tex.UpdatePixels(p.dev, buf); err != nil {
+			return err
+		}
+	} else {
+		if err := p.tex.UpdateRegion(p.dev, 0, 0, buf); err != nil {
+			return err
+		}
 	}
 	p.redrawCount++
 	p.uploadCount++
@@ -1746,7 +2048,7 @@ func (p *WorldUIPanel) Sync() error {
 	return nil
 }
 
-// SyncPass updates uniforms and, when [WorldUIPanel.Dirty] is true, rasterizes the 2D UI and uploads it via [GPUTexture.UpdateRegionPass] onto target (a [*gpu.Frame] or [*gpu.Encoder]) without calling dev.Submit.
+// SyncPass updates uniforms and, when [WorldUIPanel.Dirty] is true, rasterizes the 2D UI and uploads it onto target (a [*gpu.Frame] or [*gpu.Encoder]) without calling dev.Submit.
 // Safe to call inside live gpu.View OnFrame callbacks. Performs 0 redraws and 0 uploads on idle frames.
 func (p *WorldUIPanel) SyncPass(target RenderPassTarget) error {
 	if !p.Valid() {
@@ -1755,7 +2057,9 @@ func (p *WorldUIPanel) SyncPass(target RenderPassTarget) error {
 	if isNilPassTarget(target) {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass target"}
 	}
-	p.syncUniforms()
+	if err := p.syncUniforms(); err != nil {
+		return err
+	}
 	if !p.dirty {
 		return nil
 	}
@@ -1763,8 +2067,15 @@ func (p *WorldUIPanel) SyncPass(target RenderPassTarget) error {
 	if err != nil {
 		return err
 	}
-	if err := p.tex.UpdateRegionPass(p.dev, target, 0, 0, buf); err != nil {
-		return err
+	if p.mipmaps && !p.gpuMipmaps && p.tex.MipLevels() > 1 {
+		// UpdatePixels regenerates CPU mip levels and queues WriteTextureMip without calling dev.Submit.
+		if err := p.tex.UpdatePixels(p.dev, buf); err != nil {
+			return err
+		}
+	} else {
+		if err := p.tex.UpdateRegionPass(p.dev, target, 0, 0, buf); err != nil {
+			return err
+		}
 	}
 	p.redrawCount++
 	p.uploadCount++
@@ -1772,16 +2083,18 @@ func (p *WorldUIPanel) SyncPass(target RenderPassTarget) error {
 	return nil
 }
 
-// Bind binds p's @group(1) uniform/texture/sampler bind group on pass.
+// Bind syncs uniforms and binds p's @group(1) uniform/texture/sampler bind group (with its active dynamic uniform offset) on pass.
 func (p *WorldUIPanel) Bind(pass *gpu.RenderPass) {
 	if !p.Valid() || pass == nil {
 		return
 	}
-	p.syncUniforms()
-	pass.SetBindGroup(WorldUIPanelGroup, p.bindGroup)
+	if err := p.syncUniforms(); err != nil {
+		return
+	}
+	pass.SetBindGroup(WorldUIPanelGroup, p.bindGroup, p.uniformSlot*p.uniformStride)
 }
 
-// Draw records the panel draw into pass using cam and the panel's built-in pipeline (creating it lazily on the owning scope if needed).
+// Draw records the panel draw into pass using cam and a per-camera-layout cached built-in pipeline (creating it lazily on the owning scope if needed).
 // Draw never calls dev.Submit and never triggers a UI redraw; call [WorldUIPanel.Sync] or [WorldUIPanel.SyncPass] before beginning the render pass.
 func (p *WorldUIPanel) Draw(pass *gpu.RenderPass, cam *CameraBuffer) error {
 	if !p.Valid() {
@@ -1815,10 +2128,12 @@ func (p *WorldUIPanel) DrawWithPipeline(pass *gpu.RenderPass, pipe *gpu.Pipeline
 	if camBindGroup == nil || !camBindGroup.Valid() {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid camera bind group"}
 	}
-	p.syncUniforms()
+	if err := p.syncUniforms(); err != nil {
+		return err
+	}
 	pass.SetPipeline(pipe)
 	pass.SetBindGroup(CameraGroup, camBindGroup)
-	pass.SetBindGroup(WorldUIPanelGroup, p.bindGroup)
+	pass.SetBindGroup(WorldUIPanelGroup, p.bindGroup, p.uniformSlot*p.uniformStride)
 	p.gpuMesh.Draw(pass)
 	return nil
 }
@@ -1885,7 +2200,7 @@ func (p *WorldUIPanel) HitTestMax(ray math3d.Ray, maxT float32) (PanelHit, bool)
 	if !vec3Finite(ro) || !vec3Finite(rd) {
 		return PanelHit{}, false
 	}
-	if p.curvature == 0 {
+	if math.Abs(float64(p.curvature))*float64(p.worldW) < worldUIPanelFlatCurvatureArcLimit {
 		return p.hitTestFlat(ray, world, ro, rd, maxT)
 	}
 	return p.hitTestCylinder(ray, world, ro, rd, maxT)
@@ -1918,6 +2233,9 @@ func PickWorldUIPanel(ray math3d.Ray, maxT float32, panels ...*WorldUIPanel) (Pa
 		if !found || hit.T < best.T {
 			best = hit
 			found = true
+			if hit.T == 0 {
+				return best, true
+			}
 			limit = hit.T
 		}
 	}
@@ -1937,6 +2255,9 @@ func (p *WorldUIPanel) hitTestFlat(ray math3d.Ray, world math3d.Mat4, ro, rd mat
 		return PanelHit{}, false
 	}
 	front := rdz < 0
+	if world.Det() < 0 {
+		front = !front
+	}
 	if !front && !p.doubleSided {
 		return PanelHit{}, false
 	}
@@ -1957,65 +2278,78 @@ func (p *WorldUIPanel) hitTestFlat(ray math3d.Ray, world math3d.Mat4, ro, rd mat
 	return p.buildHit(ray, world, t, u, v, math3d.Vec3{Z: 1}, front), true
 }
 
+func solveCylinderRoots(k, ox, oz, rx, rz float64) (roots [2]float64, count int) {
+	// Curvature-factored cylinder equation (cancels 1/k^2 analytically):
+	// k*(ox + t*rx)^2 + k*(oz + t*rz)^2 - 2*(oz + t*rz) = 0
+	a := k * (rx*rx + rz*rz)
+	b := 2 * (k*(ox*rx+oz*rz) - rz)
+	c := k*(ox*ox+oz*oz) - 2*oz
+
+	if math.Abs(a) < 1e-12 {
+		if math.Abs(b) < 1e-12 {
+			return roots, 0
+		}
+		roots[0] = -c / b
+		return roots, 1
+	}
+	disc := b*b - 4*a*c
+	if disc < 0 {
+		return roots, 0
+	}
+	sqrtDisc := math.Sqrt(disc)
+	t0 := (-b - sqrtDisc) / (2 * a)
+	t1 := (-b + sqrtDisc) / (2 * a)
+	if t0 > t1 {
+		t0, t1 = t1, t0
+	}
+	roots[0], roots[1] = t0, t1
+	return roots, 2
+}
+
 func (p *WorldUIPanel) hitTestCylinder(ray math3d.Ray, world math3d.Mat4, ro, rd math3d.Vec3, maxT float32) (PanelHit, bool) {
 	k := float64(p.curvature)
 	sign := 1.0
 	if k < 0 {
 		sign = -1.0
 	}
-	invK := 1.0 / k
 	absK := math.Abs(k)
-	r := 1.0 / absK
 	w := float64(p.worldW)
 	h := float64(p.worldH)
 
-	dx := float64(ro.X)
-	dz := float64(ro.Z) - invK
-	rx := float64(rd.X)
-	rz := float64(rd.Z)
-
-	a := rx*rx + rz*rz
-	if a < 1e-12 {
+	ox, oz := float64(ro.X), float64(ro.Z)
+	rx, rz := float64(rd.X), float64(rd.Z)
+	roots, nRoots := solveCylinderRoots(k, ox, oz, rx, rz)
+	if nRoots == 0 {
 		return PanelHit{}, false
 	}
-	b := 2 * (dx*rx + dz*rz)
-	c := dx*dx + dz*dz - r*r
-	disc := b*b - 4*a*c
-	if disc < 0 {
-		return PanelHit{}, false
-	}
-	sqrtDisc := math.Sqrt(disc)
-	roots := [2]float64{
-		(-b - sqrtDisc) / (2 * a),
-		(-b + sqrtDisc) / (2 * a),
-	}
 
+	mirrored := world.Det() < 0
 	const eps = 1e-6
-	for _, t := range roots {
+	for i := range nRoots {
+		t := roots[i]
 		if t < 0 || (maxT > 0 && t > float64(maxT)) {
 			continue
 		}
-		px := float64(ro.X) + t*rx
+		px := ox + t*rx
 		py := float64(ro.Y) + t*float64(rd.Y)
-		pz := float64(ro.Z) + t*rz
+		pz := oz + t*rz
 
 		v := 0.5 - py/h
 		if v < -eps || v > 1+eps {
 			continue
 		}
-		theta := math.Atan2(px, sign*(invK-pz))
+		theta := math.Atan2(absK*px, 1-k*pz)
 		u := 0.5 + theta/(w*absK)
 		if u < -eps || u > 1+eps {
 			continue
 		}
-		// Front face normal matches buildWorldUIPanelMesh:
-		// for k > 0 (concave), n = (-sin(theta), 0, cos(theta));
-		// for k < 0 (convex),  n = (+sin(theta), 0, cos(theta)).
 		sn, cs := math.Sincos(theta)
 		nx := -sign * sn
 		nz := cs
-		dot := rx*nx + rz*nz
-		front := dot < 0
+		front := rx*nx+rz*nz < 0
+		if mirrored {
+			front = !front
+		}
 		if !front && !p.doubleSided {
 			continue
 		}
@@ -2054,13 +2388,13 @@ func (p *WorldUIPanel) buildHit(ray math3d.Ray, world math3d.Mat4, t, u, v float
 	}
 }
 
-// projectRayUnbounded maps ray onto the panel's unbounded plane/cylinder for drag tracking
+// projectRayUnbounded maps ray onto the panel's unbounded plane or cylinder for drag tracking
 // when a captured pointer leaves the panel rectangle.
 func (p *WorldUIPanel) projectRayUnbounded(ray math3d.Ray) (core.Point, bool) {
 	if !validPanelRay(ray) {
 		return core.Point{}, false
 	}
-	_, inv, ok := p.currentWorldMatrix()
+	world, inv, ok := p.currentWorldMatrix()
 	if !ok {
 		return core.Point{}, false
 	}
@@ -2069,6 +2403,76 @@ func (p *WorldUIPanel) projectRayUnbounded(ray math3d.Ray) (core.Point, bool) {
 	if !vec3Finite(ro) || !vec3Finite(rd) {
 		return core.Point{}, false
 	}
+	w := float64(p.worldW)
+	h := float64(p.worldH)
+	if math.Abs(float64(p.curvature))*w >= worldUIPanelFlatCurvatureArcLimit {
+		k := float64(p.curvature)
+		absK := math.Abs(k)
+		sign := 1.0
+		if k < 0 {
+			sign = -1.0
+		}
+		ox, oz := float64(ro.X), float64(ro.Z)
+		rx, rz := float64(rd.X), float64(rd.Z)
+		mirrored := world.Det() < 0
+		roots, nRoots := solveCylinderRoots(k, ox, oz, rx, rz)
+		bestT := -1.0
+		for i := range nRoots {
+			t := roots[i]
+			if t < 0 {
+				continue
+			}
+			px := ox + t*rx
+			pz := oz + t*rz
+			theta := math.Atan2(absK*px, 1-k*pz)
+			sn, cs := math.Sincos(theta)
+			nx := -sign * sn
+			nz := cs
+			front := rx*nx+rz*nz < 0
+			if mirrored {
+				front = !front
+			}
+			if front || p.doubleSided {
+				bestT = t
+				break
+			}
+			if bestT < 0 {
+				bestT = t
+			}
+		}
+		if bestT >= 0 {
+			px := ox + bestT*rx
+			py := float64(ro.Y) + bestT*float64(rd.Y)
+			pz := oz + bestT*rz
+			theta := math.Atan2(absK*px, 1-k*pz)
+			u := 0.5 + theta/(w*absK)
+			v := 0.5 - py/h
+			return core.Point{
+				X: core.Points(u * float64(p.pixelW)),
+				Y: core.Points(v * float64(p.pixelH)),
+			}, true
+		}
+		// Ray missed the cylinder silhouette: project onto closest point along ray to cylinder axis.
+		denom := rx*rx + rz*rz
+		if denom > 1e-12 {
+			cz := 1 / k
+			tClosest := -(ox*rx + (oz-cz)*rz) / denom
+			if tClosest > 0 {
+				px := ox + tClosest*rx
+				py := float64(ro.Y) + tClosest*float64(rd.Y)
+				pz := oz + tClosest*rz
+				theta := math.Atan2(absK*px, 1-k*pz)
+				u := 0.5 + theta/(w*absK)
+				v := 0.5 - py/h
+				return core.Point{
+					X: core.Points(u * float64(p.pixelW)),
+					Y: core.Points(v * float64(p.pixelH)),
+				}, true
+			}
+		}
+		return core.Point{}, false
+	}
+
 	if math.Abs(float64(rd.Z)) < 1e-9 {
 		return core.Point{}, false
 	}
@@ -2078,8 +2482,8 @@ func (p *WorldUIPanel) projectRayUnbounded(ray math3d.Ray) (core.Point, bool) {
 	}
 	lx := float64(ro.X) + t*float64(rd.X)
 	ly := float64(ro.Y) + t*float64(rd.Y)
-	u := lx/float64(p.worldW) + 0.5
-	v := 0.5 - ly/float64(p.worldH)
+	u := lx/w + 0.5
+	v := 0.5 - ly/h
 	return core.Point{
 		X: core.Points(u * float64(p.pixelW)),
 		Y: core.Points(v * float64(p.pixelH)),
@@ -2127,7 +2531,7 @@ func (p *WorldUIPanel) OnRayMove(ray math3d.Ray, maxT float32) (PanelHit, bool) 
 	return hit, handled
 }
 
-// OnRayDown forwards a 3D pointer button press into the panel's UI tree, capturing the pointer on primary button press so drags continue even if the ray leaves panel bounds.
+// OnRayDown forwards a 3D pointer button press into the panel's UI tree, capturing the pointer on handled primary button presses so drags continue even if the ray leaves panel bounds.
 func (p *WorldUIPanel) OnRayDown(ray math3d.Ray, button core.MouseButton, maxT float32) (PanelHit, bool) {
 	if p == nil || p.closed || p.root == nil {
 		return PanelHit{}, false
@@ -2140,17 +2544,21 @@ func (p *WorldUIPanel) OnRayDown(ray math3d.Ray, button core.MouseButton, maxT f
 	}
 	p.pointerInside = true
 	p.lastLocal = hit.LocalPoint
+	prevHovered := p.root.Hovered()
+	prevFocused := p.root.Focused()
 	handled := p.root.OnMouseDown(core.MouseButtonEvent{
 		Button:   button,
 		Position: hit.LocalPoint,
 	})
-	if button == core.MouseButtonLeft || button == core.MouseButtonNone {
+	if handled && (button == core.MouseButtonLeft || button == core.MouseButtonNone) {
 		p.pointerCaptured = true
 	}
 	if handled {
 		p.focused = true
+		p.dirty = true
+	} else if p.root.Hovered() != prevHovered || p.root.Focused() != prevFocused {
+		p.dirty = true
 	}
-	p.dirty = true
 	return hit, handled
 }
 
@@ -2160,9 +2568,10 @@ func (p *WorldUIPanel) OnRayUp(ray math3d.Ray, button core.MouseButton, maxT flo
 		return PanelHit{}, false
 	}
 	p.ensureLayout()
+	isPrimary := button == core.MouseButtonLeft || button == core.MouseButtonNone
 	wasCaptured := p.pointerCaptured
 	hit, ok := p.HitTestMax(ray, maxT)
-	if !ok && !wasCaptured {
+	if !ok && !(wasCaptured && isPrimary) {
 		return PanelHit{}, false
 	}
 	pt := p.lastLocal
@@ -2177,17 +2586,19 @@ func (p *WorldUIPanel) OnRayUp(ray math3d.Ray, button core.MouseButton, maxT flo
 			p.lastLocal = pt
 		}
 	}
-	if button == core.MouseButtonLeft || button == core.MouseButtonNone {
+	if isPrimary {
 		p.pointerCaptured = false
 	}
 	handled := p.root.OnMouseUp(core.MouseButtonEvent{
 		Button:   button,
 		Position: pt,
 	})
-	if !ok {
+	if !p.pointerCaptured && !ok {
 		p.root.OnPointerMove(core.Point{X: worldUIPanelOffBoundsCoord, Y: worldUIPanelOffBoundsCoord})
 	}
-	p.dirty = true
+	if handled || (wasCaptured && isPrimary) {
+		p.dirty = true
+	}
 	return hit, handled
 }
 
@@ -2251,13 +2662,14 @@ func (p *WorldUIPanel) OnRayWheelEvent(ray math3d.Ray, ev core.WheelEvent, maxT 
 }
 
 // OnRayTouch forwards a single-finger touch ray event into the panel's UI tree with touch capture across TouchStart/TouchMove/TouchEnd/TouchCancel.
+// Secondary TouchStart events are ignored while an active touch holds capture, matching [gamewidget.Root.OnTouch].
 func (p *WorldUIPanel) OnRayTouch(ray math3d.Ray, phase core.TouchPhase, touchID int, maxT float32) (PanelHit, bool) {
 	if p == nil || p.closed || p.root == nil {
 		return PanelHit{}, false
 	}
 	p.ensureLayout()
 	if phase == core.TouchCancel {
-		if !p.touchCaptured {
+		if !p.touchCaptured || touchID != p.activeTouchID {
 			return PanelHit{}, false
 		}
 		p.touchCaptured = false
@@ -2273,20 +2685,20 @@ func (p *WorldUIPanel) OnRayTouch(ray math3d.Ray, phase core.TouchPhase, touchID
 	hit, ok := p.HitTestMax(ray, maxT)
 	switch phase {
 	case core.TouchStart:
-		if !ok {
+		if p.touchCaptured || !ok {
 			return PanelHit{}, false
 		}
-		p.touchCaptured = true
-		p.activeTouchID = touchID
-		p.lastLocal = hit.LocalPoint
 		handled := p.root.OnTouch(core.TouchEvent{
 			Phase:   core.TouchStart,
 			Touches: []core.Touch{{ID: touchID, Position: hit.LocalPoint, Changed: true}},
 		})
 		if handled {
+			p.touchCaptured = true
+			p.activeTouchID = touchID
+			p.lastLocal = hit.LocalPoint
 			p.focused = true
+			p.dirty = true
 		}
-		p.dirty = true
 		return hit, handled
 	case core.TouchMove:
 		if !p.touchCaptured || touchID != p.activeTouchID {
@@ -2383,7 +2795,7 @@ func (p *WorldUIPanel) Step(dt time.Duration) bool {
 	return false
 }
 
-// PointerCaptured reports whether a pointer drag is currently captured by p.
+// PointerCaptured reports whether a pointer drag or touch is currently captured by p.
 func (p *WorldUIPanel) PointerCaptured() bool {
 	return p != nil && (p.pointerCaptured || p.touchCaptured)
 }
@@ -2447,19 +2859,16 @@ func (s clipPaintState) emitSetup(dst *[]core.DrawOp) {
 		core.DrawOp{Kind: core.DrawStrokeColor, Color: s.strokeColor},
 		core.DrawOp{Kind: core.DrawLineWidth, W: s.lineWidth},
 		core.DrawOp{Kind: core.DrawComposite, Composite: s.composite},
-	)
-	if s.dash != nil && len(*s.dash) > 0 {
-		*dst = append(*dst, core.DrawOp{Kind: core.DrawLineDash, Dash: s.dash})
-	}
-	if s.shadowColor != 0 && s.shadowColor != core.Transparent {
-		*dst = append(*dst, core.DrawOp{
+		// Always emit DrawLineDash and DrawShadow (even when nil/zero) so restored state clears any active dash or shadow.
+		core.DrawOp{Kind: core.DrawLineDash, Dash: s.dash},
+		core.DrawOp{
 			Kind:  core.DrawShadow,
 			Color: s.shadowColor,
 			X:     s.shadowX,
 			Y:     s.shadowY,
 			R:     s.shadowR,
-		})
-	}
+		},
+	)
 }
 
 func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, images map[string]image.Image) *image.RGBA {
@@ -2508,12 +2917,15 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 	var pathPts [][2]float64
 	var batchOps []core.DrawOp
 	batchClip := full
+	batchComposite := core.CompositeSourceOver
+	batchSaveDepth := 0
 	batchHasDraw := false
 
 	flushBatch := func() {
 		if !batchHasDraw || batchClip.Empty() {
 			batchOps = batchOps[:0]
 			batchHasDraw = false
+			batchSaveDepth = 0
 			return
 		}
 		seg := core.Drawing{
@@ -2523,18 +2935,21 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			Sprites:  d.Sprites,
 		}
 		layer := softraster.RenderOps(width, height, &seg, softraster.Options{Images: images})
-		compositeRGBAOverClipped(dst, layer, batchClip)
+		compositeRGBAClipped(dst, layer, batchClip, batchComposite)
 		batchOps = batchOps[:0]
 		batchHasDraw = false
+		batchSaveDepth = 0
 	}
 
-	startBatch := func(clip image.Rectangle) {
+	startBatch := func(clip image.Rectangle, comp core.CompositeOp) {
 		batchClip = clip
+		batchComposite = comp
+		batchSaveDepth = 0
 		batchOps = batchOps[:0]
 		cur.emitSetup(&batchOps)
 		batchHasDraw = false
 	}
-	startBatch(full)
+	startBatch(full, cur.composite)
 
 	for i := range d.Ops {
 		op := d.Ops[i]
@@ -2542,17 +2957,23 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 		case core.DrawSave:
 			stack = append(stack, cur)
 			batchOps = append(batchOps, op)
+			batchSaveDepth++
 		case core.DrawRestore:
 			prevClip := cur.clip
+			prevComp := cur.composite
 			if n := len(stack); n > 0 {
 				cur = stack[n-1]
 				stack = stack[:n-1]
 			}
-			if cur.clip != prevClip {
+			if cur.clip != prevClip || cur.composite != prevComp {
 				flushBatch()
-				startBatch(cur.clip)
-			} else {
+				startBatch(cur.clip, cur.composite)
+			} else if batchSaveDepth > 0 {
+				batchSaveDepth--
 				batchOps = append(batchOps, op)
+			} else {
+				// Outer DrawSave preceded a clip flush; emit the full restored paint/transform state.
+				cur.emitSetup(&batchOps)
 			}
 		case core.DrawTranslate:
 			cur.m = cur.m.mul(clipAffine2D{a: 1, d: 1, e: float64(op.X), f: float64(op.Y)})
@@ -2596,8 +3017,11 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			cur.dash = op.Dash
 			batchOps = append(batchOps, op)
 		case core.DrawComposite:
-			cur.composite = op.Composite
-			batchOps = append(batchOps, op)
+			if op.Composite != cur.composite {
+				flushBatch()
+				cur.composite = op.Composite
+				startBatch(cur.clip, cur.composite)
+			}
 		case core.DrawShadow:
 			cur.shadowColor = op.Color
 			cur.shadowX = op.X
@@ -2621,7 +3045,6 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			pathPts = append(pathPts, [2]float64{px, py})
 			batchOps = append(batchOps, op)
 		case core.DrawClip:
-			// Flush everything drawn under the previous clip before narrowing the clip rect.
 			flushBatch()
 			if len(pathPts) > 0 {
 				minX, minY := pathPts[0][0], pathPts[0][1]
@@ -2649,8 +3072,12 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 				cur.clip = cur.clip.Intersect(r)
 			}
 			pathPts = pathPts[:0]
-			startBatch(cur.clip)
-		case core.DrawFill, core.DrawStroke, core.DrawFillText, core.DrawStrokeText, core.DrawClear, core.DrawImage, core.DrawAtlas, core.DrawVertices:
+			startBatch(cur.clip, cur.composite)
+		case core.DrawClear:
+			flushBatch()
+			clearClippedRect(dst, cur.clip, cur.m, float64(op.X), float64(op.Y), float64(op.W), float64(op.H))
+			startBatch(cur.clip, cur.composite)
+		case core.DrawFill, core.DrawStroke, core.DrawFillText, core.DrawStrokeText, core.DrawImage, core.DrawAtlas, core.DrawVertices:
 			batchHasDraw = true
 			batchOps = append(batchOps, op)
 		default:
@@ -2661,9 +3088,83 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 	return dst
 }
 
-func compositeRGBAOverClipped(dst, src *image.RGBA, clip image.Rectangle) {
+func clearClippedRect(dst *image.RGBA, clip image.Rectangle, m clipAffine2D, x, y, w, h float64) {
+	if clip.Empty() || w == 0 || h == 0 {
+		return
+	}
+	if w < 0 {
+		x += w
+		w = -w
+	}
+	if h < 0 {
+		y += h
+		h = -h
+	}
+	ax, ay := m.apply(x, y)
+	bx, by := m.apply(x+w, y)
+	cx, cy := m.apply(x+w, y+h)
+	dx, dy := m.apply(x, y+h)
+	minX := min(min(ax, bx), min(cx, dx))
+	minY := min(min(ay, by), min(cy, dy))
+	maxX := max(max(ax, bx), max(cx, dx))
+	maxY := max(max(ay, by), max(cy, dy))
+	r := image.Rect(
+		int(math.Floor(minX)),
+		int(math.Floor(minY)),
+		int(math.Ceil(maxX)),
+		int(math.Ceil(maxY)),
+	).Intersect(clip).Intersect(dst.Bounds())
+	if r.Empty() {
+		return
+	}
+	det := m.a*m.d - m.b*m.c
+	if math.Abs(det) < 1e-12 {
+		return
+	}
+	invDet := 1 / det
+	ia, ib := m.d*invDet, -m.b*invDet
+	ic, id := -m.c*invDet, m.a*invDet
+	ie, if_ := (m.c*m.f-m.d*m.e)*invDet, (m.b*m.e-m.a*m.f)*invDet
+	for py := r.Min.Y; py < r.Max.Y; py++ {
+		row := dst.Pix[dst.PixOffset(r.Min.X, py):]
+		fy := float64(py) + 0.5
+		for px := r.Min.X; px < r.Max.X; px++ {
+			fx := float64(px) + 0.5
+			lx := ia*fx + ic*fy + ie
+			ly := ib*fx + id*fy + if_
+			if lx >= x && lx <= x+w && ly >= y && ly <= y+h {
+				off := (px - r.Min.X) * 4
+				row[off+0] = 0
+				row[off+1] = 0
+				row[off+2] = 0
+				row[off+3] = 0
+			}
+		}
+	}
+}
+
+func compositeRGBAClipped(dst, src *image.RGBA, clip image.Rectangle, comp core.CompositeOp) {
 	r := clip.Intersect(dst.Bounds()).Intersect(src.Bounds())
 	if r.Empty() {
+		return
+	}
+	if comp == core.CompositeLighter {
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			sRow := src.Pix[src.PixOffset(r.Min.X, y):]
+			dRow := dst.Pix[dst.PixOffset(r.Min.X, y):]
+			cols := r.Dx()
+			for x := range cols {
+				off := x * 4
+				sa := uint32(sRow[off+3])
+				if sa == 0 && sRow[off+0] == 0 && sRow[off+1] == 0 && sRow[off+2] == 0 {
+					continue
+				}
+				dRow[off+0] = uint8(min(255, uint32(dRow[off+0])+uint32(sRow[off+0])))
+				dRow[off+1] = uint8(min(255, uint32(dRow[off+1])+uint32(sRow[off+1])))
+				dRow[off+2] = uint8(min(255, uint32(dRow[off+2])+uint32(sRow[off+2])))
+				dRow[off+3] = uint8(min(255, uint32(dRow[off+3])+sa))
+			}
+		}
 		return
 	}
 	for y := r.Min.Y; y < r.Max.Y; y++ {
