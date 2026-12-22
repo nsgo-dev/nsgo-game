@@ -324,6 +324,8 @@ type InstancedSkinnedMesh struct {
 	curBoneDynOff uint32
 	hasBoneSnap   bool
 	useSharedBone bool
+	// curBoneFrame is the bone texture's frameSeq when m took its snapshot: after a later BeginFrame another mesh sharing the texture may reuse the snapshot's slot and rows.
+	curBoneFrame uint64
 
 	frameStart    bool
 	frameReset    bool
@@ -853,9 +855,7 @@ func (m *InstancedSkinnedMesh) Update(dev *gpu.Device) (bool, error) {
 			_ = stagedV.close()
 			return false, err
 		}
-		m.curBoneBG = m.bones.BindGroup()
-		m.curBoneDynOff = m.bones.DynamicOffset()
-		m.hasBoneSnap = true
+		m.snapshotBones()
 	}
 
 	if stagedV != nil {
@@ -886,11 +886,35 @@ func (m *InstancedSkinnedMesh) reserveRingForDraw() {
 	}
 }
 
-// Bind binds m's packed [GPUBoneTexture] at group and reserves the active instance vertex and bone ring slices for the current encoder. When multiple crowds share one [GPUBoneTexture] in the same encoder, Bind uses the bind group and dynamic offset snapshotted by m's own Update.
+// snapshotBones keeps the bind group and dynamic offset of m's latest upload into its bone texture.
+func (m *InstancedSkinnedMesh) snapshotBones() {
+	m.curBoneBG = m.bones.BindGroup()
+	m.curBoneDynOff = m.bones.DynamicOffset()
+	m.curBoneFrame = m.bones.frameSeq
+	m.hasBoneSnap = true
+}
+
+// refreshSharedBones uploads the poses of m, which shares its bone texture ([NewInstancedSkinnedMeshShared]), again when the texture began a frame since m's last upload, since another mesh's update may since have reused that upload's slot and rows or its bind group was closed.
+func (m *InstancedSkinnedMesh) refreshSharedBones() {
+	if m.ownsBones || m.useSharedBone || !m.hasBoneSnap {
+		return
+	}
+	if m.curBoneFrame == m.bones.frameSeq && m.curBoneBG != nil && m.curBoneBG.Valid() {
+		return
+	}
+	if err := m.bones.UpdatePacked(m.dev, m.jointCount, m.packedMats); err != nil {
+		m.hasBoneSnap = false
+		return
+	}
+	m.snapshotBones()
+}
+
+// Bind binds m's packed [GPUBoneTexture] at group and reserves the active instance vertex and bone ring slices for the current encoder. When multiple crowds share one [GPUBoneTexture] in the same encoder, Bind uses the bind group and dynamic offset snapshotted by m's own Update, uploading m's poses again when the shared texture began a frame since.
 func (m *InstancedSkinnedMesh) Bind(pass *gpu.RenderPass, group uint32) {
 	if pass == nil || !m.Valid() {
 		return
 	}
+	m.refreshSharedBones()
 	m.reserveRingForDraw()
 	if !m.useSharedBone && m.hasBoneSnap && m.curBoneBG != nil && m.curBoneBG.Valid() {
 		pass.SetBindGroup(group, m.curBoneBG, m.curBoneDynOff)

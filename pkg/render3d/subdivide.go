@@ -19,7 +19,7 @@ const (
 var ErrSubdivideTooLarge = mesh3d.ErrSubdivideTooLarge
 
 // The skin accumulator of loopsubdiv sizes its tables by loopsubdiv.MaxJoints, so every joint [SkinnedMesh.Validate] accepts must fit.
-var _ [loopsubdiv.MaxJoints - MaxSkinJoints]struct{}
+var _ [loopsubdiv.MaxJoints - MaxBoneTextureJoints]struct{}
 
 // SubdivideSkinned returns m smoothed by levels rounds of Loop subdivision, from 1 to [MaxSubdivideLevels], carrying joint indices and weights across the subdivided surface; m is left unchanged.
 //

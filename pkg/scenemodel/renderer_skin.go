@@ -78,7 +78,9 @@ type partSkinState struct {
 	// GPU bone-texture skinning state (zero per-frame full vertex-buffer re-uploads).
 	// skinDraw holds 2 cached bind-group slots (0: primary, 1: Bayer LOD cross-fade)
 	// so cross-fading parts allocate zero bind groups per frame in steady state.
-	gpuMode           bool
+	gpuMode bool
+	// bonesPosed reports that boneTex holds the joint matrices in posed. The CPU path poses a part without uploading them, so a part that moves to the GPU path (canGPUSkinPart reads runtime state) uploads its joints even when they did not move.
+	bonesPosed        bool
 	gpuMesh           *render3d.GPUFullSkinnedMesh
 	lodGPUMeshes      []*render3d.GPUFullSkinnedMesh
 	boneTex           *render3d.GPUBoneTexture
@@ -191,6 +193,7 @@ func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Me
 	s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, srcMesh, ps, s.joints)
 	s.tan = skinTangents(s.tan, srcMesh, s.nrm, ps, s.joints)
 	s.posed = append(s.posed[:0], s.joints...)
+	s.bonesPosed = false
 	if s.jointWeight == nil {
 		s.jointWeight = skinWeightPerJoint(ps)
 	}
@@ -319,11 +322,12 @@ func (r *Renderer) writeSkinnedMesh(s *partSkinState, mesh *render3d.Mesh, color
 // skinParallelMinVertices is how many vertices the parts skinned in one frame must hold together before poseSkinnedParts spreads them over goroutines; below it starting them costs more than it saves.
 var skinParallelMinVertices = 4096
 
-// skinJob is a part poseSkinnedParts skins in a frame, with the morph mesh blended into it first, or nil, and the encoding of its vertices for the GPU when encode is set.
+// skinJob is a part poseSkinnedParts skins in a frame, with the morph mesh blended into it first, or nil, and the encoding of its vertices for the GPU when encode is set. When gpu is set the GPU skins the part's vertices, and the job only measures their bounds.
 type skinJob struct {
 	pr     *partRecord
 	mm     *render3d.MorphMesh
 	encode bool
+	gpu    bool
 }
 
 // skinRun is the jobs[lo:hi] of one drawable's visible skinned parts, which poseSkinnedParts poses or culls together; always reports that the run is posed whatever the view.
@@ -401,7 +405,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 		}
 		r.skinBoundsReach = false
 	}
-	kept, vertices, gpuUpdated := 0, 0, 0
+	kept, vertices := 0, 0
 	for _, run := range runs {
 		seen := run.always
 		for _, j := range jobs[run.lo:run.hi] {
@@ -418,17 +422,22 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				continue
 			}
 			if r.canGPUSkinPart(j.pr) {
+				gpuPosed, onGPU := false, false
 				if writeGPU {
 					if err := r.ensurePartGPUSkin(j.pr); err == nil {
-						if r.updatePartGPUSkin(j.pr) {
-							gpuUpdated++
-						}
-						continue
+						gpuPosed, onGPU = r.updatePartGPUSkin(j.pr), true
 					}
 				} else if s.gpuActive() {
-					if r.updatePartGPUSkinStateOnly(j.pr) {
-						gpuUpdated++
-					}
+					gpuPosed, onGPU = r.updatePartGPUSkinStateOnly(j.pr), true
+				}
+				if gpuPosed {
+					// Its bounds are skinned with the other jobs, so the renderer's bounds stay those Built.WorldBounds reports.
+					j.gpu = true
+					jobs[kept] = j
+					kept++
+					vertices += len(j.pr.part.Mesh.Positions)
+				}
+				if onGPU {
 					continue
 				}
 			}
@@ -450,7 +459,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	}
 	clear(jobs[kept:])
 	jobs = jobs[:kept]
-	r.skinnedParts = len(jobs) + gpuUpdated
+	r.skinnedParts = len(jobs)
 	if workers := min(runtime.GOMAXPROCS(0), len(jobs)); workers > 1 && vertices >= skinParallelMinVertices {
 		runSkinJobs(jobs, workers)
 	} else {
@@ -550,9 +559,13 @@ func runSkinJobs(jobs []skinJob, workers int) {
 	wg.Wait()
 }
 
-// run skins j's part on the CPU (skinMeshCPU) and, when j.encode is set, encodes its vertices for the buffers in its writes.
+// run skins j's part on the CPU (skinMeshCPU) and, when j.encode is set, encodes its vertices for the buffers in its writes. A GPU-skinned part only gets the bounds of its skinned vertices.
 func (j skinJob) run() {
 	p, s := j.pr.part, j.pr.skin
+	if j.gpu {
+		s.bounds = skinnedBounds(&p.Mesh, p.Skin, s.posed)
+		return
+	}
 	skinMeshCPU(s, j.pr.drawable, &p.Material, &p.Mesh, p.Skin, j.mm)
 	if j.encode && s.changed {
 		encodeSkinWrites(s, &p.Mesh, p.VertexColors)
@@ -1309,7 +1322,11 @@ func (s *partSkinState) closeGPU() error {
 		err = errors.Join(err, s.boneTex.Close())
 		s.boneTex = nil
 	}
-	s.gpuMode = false
+	if s.gpuMode {
+		// The GPU path posed the part last, so its CPU vertices are not at the pose.
+		s.valid = false
+	}
+	s.gpuMode, s.bonesPosed = false, false
 	return err
 }
 
@@ -1494,6 +1511,7 @@ func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
 			return err
 		}
 		s.boneTex = bt
+		s.bonesPosed = false
 	}
 	r.gpuSkin.states[s] = struct{}{}
 	s.gpuMode = true
@@ -1545,43 +1563,43 @@ func (r *Renderer) ensureGPUSkinnedLODMesh(pr *partRecord, li int) error {
 	return nil
 }
 
+// updatePartGPUSkin uploads the frame's joint matrices of pr to its bone texture when they moved or the texture does not hold them yet, and reports whether it posed the part, whose bounds the caller then measures (skinJob.run).
 func (r *Renderer) updatePartGPUSkin(pr *partRecord) bool {
 	s := pr.skin
 	s.changed = false
-	if s.valid && slices.Equal(s.joints, s.posed) {
+	if s.valid && s.bonesPosed && slices.Equal(s.joints, s.posed) {
 		return false
 	}
 	if err := s.boneTex.Update(r.dev, s.joints); err != nil {
 		return false
 	}
 	r.gpuSkin.boneUploads++
-	return r.finishPartGPUSkinState(pr)
+	r.finishPartGPUSkinState(pr)
+	s.bonesPosed = true
+	return true
 }
 
+// updatePartGPUSkinStateOnly poses pr for a frame that writes nothing to the GPU, leaving its bone texture behind the pose.
 func (r *Renderer) updatePartGPUSkinStateOnly(pr *partRecord) bool {
 	s := pr.skin
 	s.changed = false
 	if s.valid && slices.Equal(s.joints, s.posed) {
 		return false
 	}
-	return r.finishPartGPUSkinState(pr)
+	r.finishPartGPUSkinState(pr)
+	s.bonesPosed = false
+	return true
 }
 
-func (r *Renderer) finishPartGPUSkinState(pr *partRecord) bool {
+func (r *Renderer) finishPartGPUSkinState(pr *partRecord) {
 	s := pr.skin
 	s.posed = append(s.posed[:0], s.joints...)
 	if s.jointWeight == nil {
 		s.jointWeight = skinWeightPerJoint(pr.part.Skin)
 	}
 	s.mirrored = jointsMirror(s.jointWeight, s.joints)
-	if s.reachOK {
-		s.bounds = s.reach
-	} else {
-		s.bounds = render3d.SkinnedBounds(pr.part.Mesh.Bounds(), s.joints)
-	}
 	s.valid = true
 	s.changed = true
-	return true
 }
 
 func (r *Renderer) ensureGPUSkinDrawLayout() (*gpu.BindGroupLayout, error) {
@@ -1936,6 +1954,17 @@ func shadowPipeKey(mode render3d.ShadowMode, mirrored bool) (idx int, cull gpu.C
 	return idx, cull, front
 }
 
+// localShadowPipeKey picks the cull mode and winding of a GPU-skinned spot or point caster as the map's own depth pipelines do: the map's configured cull mode with no rasterizer depth bias, no culling for a double-sided caster, and clockwise winding for a mirrored one when the map culls.
+func localShadowPipeKey(mapCull gpu.CullMode, mode render3d.ShadowMode, mirrored bool) (idx int, cull gpu.CullMode, front gpu.FrontFace) {
+	if mapCull == gpu.CullNone || mode.DoubleSided() {
+		return 1, gpu.CullNone, gpu.FrontCCW
+	}
+	if mirrored {
+		return 2, mapCull, gpu.FrontCW
+	}
+	return 0, mapCull, gpu.FrontCCW
+}
+
 func (r *Renderer) drawGPUSkinnedDirShadow(pass *gpu.RenderPass, s *partSkinState, model math3d.Mat4, mode render3d.ShadowMode, mirrored bool) bool {
 	idx, cull, front := shadowPipeKey(mode, mirrored)
 	pipe := r.gpuSkin.dirShadowPipes[idx]
@@ -1986,7 +2015,7 @@ func (r *Renderer) drawGPUSkinnedCSMShadow(pass *gpu.RenderPass, s *partSkinStat
 }
 
 func (r *Renderer) drawGPUSkinnedSpotShadow(pass *gpu.RenderPass, s *partSkinState, model math3d.Mat4, mode render3d.ShadowMode, mirrored bool) bool {
-	idx, cull, front := shadowPipeKey(mode, mirrored)
+	idx, cull, front := localShadowPipeKey(r.spotShadow.Config().CullMode, mode, mirrored)
 	pipe := r.gpuSkin.spotShadowPipes[idx]
 	if pipe == nil {
 		boneLayout, err := r.ensureGPUSkinBoneLayout()
@@ -1998,8 +2027,6 @@ func (r *Renderer) drawGPUSkinnedSpotShadow(pass *gpu.RenderPass, s *partSkinSta
 			DepthFormat:         gpu.FormatDepth32Float,
 			CullMode:            cull,
 			FrontFace:           front,
-			DepthBias:           2,
-			DepthBiasSlopeScale: 2,
 			UseFullVertexLayout: true,
 			Retained:            r.opts.Retained,
 		})
@@ -2012,7 +2039,7 @@ func (r *Renderer) drawGPUSkinnedSpotShadow(pass *gpu.RenderPass, s *partSkinSta
 }
 
 func (r *Renderer) drawGPUSkinnedPointShadow(pass *gpu.RenderPass, s *partSkinState, model math3d.Mat4, mode render3d.ShadowMode, mirrored bool) bool {
-	idx, cull, front := shadowPipeKey(mode, mirrored)
+	idx, cull, front := localShadowPipeKey(r.pointShadow.Config().CullMode, mode, mirrored)
 	pipe := r.gpuSkin.pointShadowPipes[idx]
 	if pipe == nil {
 		boneLayout, err := r.ensureGPUSkinBoneLayout()
@@ -2024,8 +2051,6 @@ func (r *Renderer) drawGPUSkinnedPointShadow(pass *gpu.RenderPass, s *partSkinSt
 			DepthFormat:         gpu.FormatDepth32Float,
 			CullMode:            cull,
 			FrontFace:           front,
-			DepthBias:           2,
-			DepthBiasSlopeScale: 2,
 			UseFullVertexLayout: true,
 			Retained:            r.opts.Retained,
 		})

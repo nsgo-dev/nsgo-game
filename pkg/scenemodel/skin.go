@@ -461,6 +461,22 @@ func skinMesh(pos, nrm []math3d.Vec3, m *render3d.Mesh, ps *PartSkin, joints []m
 	return pos, nrm, bounds
 }
 
+// skinnedBounds returns the box skinMesh gives m's positions skinned by joints, without keeping the vertices, for a part the GPU skins.
+func skinnedBounds(m *render3d.Mesh, ps *PartSkin, joints []math3d.Mat4) math3d.AABB {
+	bounds := math3d.AABBEmpty()
+	if allIdentityMatrices(joints) {
+		for _, p := range m.Positions {
+			bounds = bounds.ExpandPoint(p)
+		}
+		return bounds
+	}
+	for i, p := range m.Positions {
+		sp, _ := render3d.SkinVertex(p, math3d.Vec3{}, ps.Joints[i], ps.Weights[i], joints)
+		bounds = bounds.ExpandPoint(sp)
+	}
+	return bounds
+}
+
 // skinWeightPerJoint returns the normalized skin weight ps gives each joint, summed over its vertices and indexed by joint.
 func skinWeightPerJoint(ps *PartSkin) []float32 {
 	var total []float32

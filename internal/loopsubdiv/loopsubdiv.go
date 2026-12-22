@@ -8,8 +8,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// MaxJoints bounds the joint indices of [Input].Joints; render3d.MaxSkinJoints, which render3d.SkinnedMesh.Validate enforces, must not exceed it.
-const MaxJoints = 128
+// MaxJoints bounds the joint indices of [Input].Joints; render3d.MaxBoneTextureJoints, which render3d.SkinnedMesh.Validate enforces, must not exceed it.
+const MaxJoints = 4096
 
 // Input is validated triangle-list geometry: Positions, Indices (empty for a non-indexed mesh) and the optional per-vertex attributes Loop subdivision interpolates. Joints and Weights are either both empty or hold one entry per position, with every joint below [MaxJoints].
 type Input struct {
