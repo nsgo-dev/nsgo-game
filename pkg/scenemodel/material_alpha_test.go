@@ -1100,15 +1100,19 @@ layers:
         material: materials/card.material.yaml
 `
 
-// TestAlphaCutoutDistantCardKeepsThinLines renders a cutout card of thin lines small enough to sample a coarse mip level and checks that the lines stay visible: the card's mip chain preserves the share of texels passing the cutoff, where a box-filtered chain averages the lines below it.
-func TestAlphaCutoutDistantCardKeepsThinLines(t *testing.T) {
-	card := func(alpha string) fstest.MapFS {
-		return fstest.MapFS{
-			"textures/lines.png":               {Data: thinLinesCardPNG(t)},
-			"materials/backdrop.material.yaml": {Data: []byte(backdropMatYAML)},
-			"materials/card.material.yaml":     {Data: []byte("type: material\nversion: 1\ntexture: textures/lines.png\ndoubleSided: true\nalpha: " + alpha + "\n")},
-		}
+// distantCardFS returns the files of distantCardSceneYAML with its card textured by thinLinesCardPNG and alpha set to alpha.
+func distantCardFS(t *testing.T, alpha string) fstest.MapFS {
+	t.Helper()
+	return fstest.MapFS{
+		"textures/lines.png":               {Data: thinLinesCardPNG(t)},
+		"materials/backdrop.material.yaml": {Data: []byte(backdropMatYAML)},
+		"materials/card.material.yaml":     {Data: []byte("type: material\nversion: 1\ntexture: textures/lines.png\ndoubleSided: true\nalpha: " + alpha + "\n")},
 	}
+}
+
+// distantCardPixels counts the pixels of img strictly inside the distant card of distantCardSceneYAML seen by alphaBackdropCamera that do not show the backdrop, and the pixels inside it.
+func distantCardPixels(t *testing.T, img *image.RGBA) (kept, total int) {
+	t.Helper()
 	cam := alphaBackdropCamera()
 	x0, y0 := projectPoint(cam, math3d.Vec3{X: -0.25, Y: 0.25})
 	x1, y1 := projectPoint(cam, math3d.Vec3{X: 0.25, Y: -0.25})
@@ -1116,31 +1120,95 @@ func TestAlphaCutoutDistantCardKeepsThinLines(t *testing.T) {
 	if w := x1 - x0; w < 20 || w > 34 {
 		t.Fatalf("card spans %d pixels, want a distant card", w)
 	}
-	backdropAt := func(img *image.RGBA) color.RGBA {
-		bx, by := projectPoint(cam, math3d.Vec3{X: 1.4})
-		return img.RGBAAt(bx, by)
-	}
-	// cardPixels counts the pixels strictly inside the card that do not show the backdrop.
-	cardPixels := func(img *image.RGBA) (int, int) {
-		backdrop := backdropAt(img)
-		kept, total := 0, 0
-		for y := y0 + 1; y < y1; y++ {
-			for x := x0 + 1; x < x1; x++ {
-				total++
-				if colorDelta(img.RGBAAt(x, y), backdrop) > 40 {
-					kept++
-				}
+	bx, by := projectPoint(cam, math3d.Vec3{X: 1.4})
+	backdrop := img.RGBAAt(bx, by)
+	for y := y0 + 1; y < y1; y++ {
+		for x := x0 + 1; x < x1; x++ {
+			total++
+			if colorDelta(img.RGBAAt(x, y), backdrop) > 40 {
+				kept++
 			}
 		}
-		return kept, total
 	}
-	opaque, total := cardPixels(renderAlphaScene(t, distantCardSceneYAML, card("{mode: opaque}"), scenemodel.ShadingUnlit))
+	return kept, total
+}
+
+// checkDistantCardKeepsLines checks that a fully drawn opaque card and a cutout card of thinLinesCardPNG keep about the share of pixels its lines cover.
+func checkDistantCardKeepsLines(t *testing.T, opaqueImg, cutoutImg *image.RGBA) {
+	t.Helper()
+	opaque, total := distantCardPixels(t, opaqueImg)
 	if opaque != total {
 		t.Fatalf("opaque card shows %d of its %d pixels, want all", opaque, total)
 	}
-	cutout, _ := cardPixels(renderAlphaScene(t, distantCardSceneYAML, card("{mode: cutout, cutoff: 0.5}"), scenemodel.ShadingUnlit))
+	cutout, _ := distantCardPixels(t, cutoutImg)
 	// The lines cover about 7.6% of the texture; a box-filtered mip chain keeps almost none of them.
 	if share := float64(cutout) / float64(total); share < 0.04 || share > 0.2 {
 		t.Errorf("cutout card keeps %d of its %d pixels (%.3f), want about the 0.076 its lines cover", cutout, total, share)
 	}
+}
+
+// TestAlphaCutoutDistantCardKeepsThinLines renders a cutout card of thin lines small enough to sample a coarse mip level and checks that the lines stay visible: the card's mip chain preserves the share of texels passing the cutoff, where a box-filtered chain averages the lines below it.
+func TestAlphaCutoutDistantCardKeepsThinLines(t *testing.T) {
+	checkDistantCardKeepsLines(t,
+		renderAlphaScene(t, distantCardSceneYAML, distantCardFS(t, "{mode: opaque}"), scenemodel.ShadingUnlit),
+		renderAlphaScene(t, distantCardSceneYAML, distantCardFS(t, "{mode: cutout, cutoff: 0.5}"), scenemodel.ShadingUnlit))
+}
+
+// TestAlphaCutoutLightmappedDistantCardKeepsThinLines is TestAlphaCutoutDistantCardKeepsThinLines for a card drawn through the PBR lightmap pipeline, which uploads its own copy of the base color texture.
+func TestAlphaCutoutLightmappedDistantCardKeepsThinLines(t *testing.T) {
+	sceneYAML := distantCardSceneYAML + "        lightmap:\n          static: true\n"
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	const lmSize = 4
+	irr := make([]math3d.Vec3, lmSize*lmSize)
+	for i := range irr {
+		irr[i] = math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	rgbm, err := render3d.EncodeRGBMImage(irr, lmSize, lmSize, 8)
+	if err != nil {
+		t.Fatalf("EncodeRGBMImage: %v", err)
+	}
+	var lmPNG bytes.Buffer
+	if err := png.Encode(&lmPNG, rgbm); err != nil {
+		t.Fatal(err)
+	}
+	plane, err := scenemodel.PrimitiveMesh("plane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uv2, err := render3d.EncodeUV2Buffer(plane.UVs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar, err := render3d.EncodeLightmapSidecar(&render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases:   []render3d.LightmapAtlasDoc{{ID: "atlas0", Path: "scenes/card.lightmap_0.png", Width: lmSize, Height: lmSize, Encoding: "rgbm", RGBMMaxRange: 8}},
+		Objects: []render3d.LightmapObjectDoc{{
+			Object: "card", Atlas: "atlas0", Scale: render3d.LightmapVec2{1, 1}, Intensity: 1,
+			UV2: render3d.LightmapUV2Doc{Source: render3d.LightmapUV2Bin, Buffer: "scenes/card.uv2.bin", VertexCount: len(plane.UVs)},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func(alpha string) *image.RGBA {
+		t.Helper()
+		fsys := distantCardFS(t, alpha)
+		fsys["scenes/card.scene.yaml"] = &fstest.MapFile{Data: []byte(sceneYAML)}
+		fsys["scenes/card.lightmaps.yaml"] = &fstest.MapFile{Data: sidecar}
+		fsys["scenes/card.lightmap_0.png"] = &fstest.MapFile{Data: lmPNG.Bytes()}
+		fsys["scenes/card.uv2.bin"] = &fstest.MapFile{Data: uv2}
+		built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{ScenePath: "scenes/card.scene.yaml"})
+		if err != nil {
+			t.Fatalf("BuildWith: %v", err)
+		}
+		if !built.HasLightmaps() {
+			t.Fatal("HasLightmaps() = false, want true")
+		}
+		return renderSceneCamera(t, built, alphaBackdropCamera(), renderWidth, renderHeight)
+	}
+	checkDistantCardKeepsLines(t, render("{mode: opaque}"), render("{mode: cutout, cutoff: 0.5}"))
 }
