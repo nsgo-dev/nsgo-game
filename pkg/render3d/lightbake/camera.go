@@ -588,7 +588,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				break
 			}
 			if !(mat.Unlit && diffused) {
-				interreflected = depth > 0
+				// An unlit one is seen as an emitter is; a lit one scatters the light once more.
+				interreflected = depth > 1 || (depth > 0 && !mat.Unlit)
 				rt.compositeEffect(&hit, tri, r, rng, &throughput, add, shadows, ps, diffused)
 			}
 			r = Ray{Origin: hit.Pos.Add(r.Dir.Scale(rayNormalBias)), Dir: r.Dir}
