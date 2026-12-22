@@ -440,17 +440,26 @@ func ConnectWith(doc *SceneDoc, reg *ComponentRegistry, ctx any, opts ConnectOpt
 //
 // Once an entity is destroyed, its object emits nothing: Emit, Enqueue and their entity forms refuse it, Flush drops the events it enqueued before, and the connections to it are skipped, a once connection staying connected.
 func SpawnConnected(doc *SceneDoc, w *entities.World, reg *ComponentRegistry, ctx any) (map[string]entities.Entity, *Signals, error) {
+	return SpawnConnectedWith(doc, w, SpawnOptions{Components: reg}, ctx)
+}
+
+// SpawnConnectedWith is SpawnConnected with every SpawnOptions field: opts.Components is the registry the connections are checked against, opts.Scripts binds each object's gameplay script after its components spawn (as SpawnEntitiesWith does), and opts.Persistence with opts.ScenePath is applied to doc before both the checks and the spawn, so the connections see the same objects that are spawned.
+func SpawnConnectedWith(doc *SceneDoc, w *entities.World, opts SpawnOptions, ctx any) (map[string]entities.Entity, *Signals, error) {
 	if w == nil {
 		return nil, nil, errors.New("sceneformat: nil entity world")
 	}
 	if w.Disposed() {
 		return nil, nil, fmt.Errorf("sceneformat: spawn entities: %w", entities.ErrWorldDisposed)
 	}
-	s, err := Connect(doc, reg, ctx)
+	if opts.Persistence != nil && opts.ScenePath != "" {
+		doc = ApplyPersistence(doc, opts.Persistence, opts.ScenePath)
+		opts.Persistence, opts.ScenePath = nil, ""
+	}
+	s, err := Connect(doc, opts.Components, ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	spawned, err := SpawnEntitiesWith(doc, w, SpawnOptions{Components: reg})
+	spawned, err := SpawnEntitiesWith(doc, w, opts)
 	if err != nil {
 		return nil, nil, err
 	}

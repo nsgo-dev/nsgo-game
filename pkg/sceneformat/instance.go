@@ -1994,19 +1994,9 @@ func spawnSubtreeEntities(
 	spawned := make(map[string]entities.Entity)
 	layerByID := make(map[string]string)
 	var created []entities.Entity
-	type boundScript struct {
-		bo *BuiltObject
-		e  entities.Entity
-	}
 	var boundScripts []boundScript
 	rollback := func() {
-		if scripts != nil {
-			for i := len(boundScripts) - 1; i >= 0; i-- {
-				bs := boundScripts[i]
-				scripts.UnbindEntityScript(w, bs.e)
-				bs.bo.scripts = nil
-			}
-		}
+		unbindSubtreeScripts(scripts, w, boundScripts)
 		for i := len(created) - 1; i >= 0; i-- {
 			w.Destroy(created[i])
 		}
@@ -2022,38 +2012,62 @@ func spawnSubtreeEntities(
 		return nil, err
 	}
 	// Pass 3: bind gameplay script controllers in depth-first order.
-	if scripts != nil {
-		var bindErr error
-		var walkScripts func(bo *BuiltObject) bool
-		walkScripts = func(bo *BuiltObject) bool {
-			o := bo.Doc
-			spec, hasScript, err := ExtractScript(o)
-			if err != nil {
-				bindErr = fmt.Errorf("sceneformat: layer %q object %q script: %w", bl.Name, o.ID, err)
-				return false
-			}
-			if hasScript {
-				e := spawned[o.ID]
-				if err := scripts.BindEntityScript(w, e, o.ID, bl.Name, spec.Path, spec.EffectiveEnabled(), spec.Props); err != nil {
-					bindErr = fmt.Errorf("sceneformat: layer %q object %q script %q: %w", bl.Name, o.ID, spec.Path, err)
-					return false
-				}
-				bo.scripts = scripts
-				boundScripts = append(boundScripts, boundScript{bo: bo, e: e})
-			}
-			for _, child := range bo.Children {
-				if !walkScripts(child) {
-					return false
-				}
-			}
-			return true
-		}
-		if !walkScripts(root) {
-			rollback()
-			return nil, bindErr
-		}
+	if err := bindSubtreeScripts(root, bl, w, spawned, scripts, &boundScripts); err != nil {
+		rollback()
+		return nil, err
 	}
 	return spawned, nil
+}
+
+// boundScript records an object whose entity a ScriptBinder bound during a spawn, so a failed spawn can unbind it.
+type boundScript struct {
+	bo *BuiltObject
+	e  entities.Entity
+}
+
+// bindSubtreeScripts binds the gameplay script of every object under root to its entity in spawned, in depth-first order, recording each binding in bound and on BuiltObject.scripts so Free unbinds it. It does nothing when scripts is nil.
+func bindSubtreeScripts(root *BuiltObject, bl *BuiltLayer, w *entities.World, spawned map[string]entities.Entity, scripts ScriptBinder, bound *[]boundScript) error {
+	if scripts == nil {
+		return nil
+	}
+	var bindErr error
+	var walk func(bo *BuiltObject) bool
+	walk = func(bo *BuiltObject) bool {
+		o := bo.Doc
+		spec, hasScript, err := ExtractScript(o)
+		if err != nil {
+			bindErr = fmt.Errorf("sceneformat: layer %q object %q script: %w", bl.Name, o.ID, err)
+			return false
+		}
+		if hasScript {
+			e := spawned[o.ID]
+			if err := scripts.BindEntityScript(w, e, o.ID, bl.Name, spec.Path, spec.EffectiveEnabled(), spec.Props); err != nil {
+				bindErr = fmt.Errorf("sceneformat: layer %q object %q script %q: %w", bl.Name, o.ID, spec.Path, err)
+				return false
+			}
+			bo.scripts = scripts
+			*bound = append(*bound, boundScript{bo: bo, e: e})
+		}
+		for _, child := range bo.Children {
+			if !walk(child) {
+				return false
+			}
+		}
+		return true
+	}
+	walk(root)
+	return bindErr
+}
+
+// unbindSubtreeScripts undoes the bindings bindSubtreeScripts recorded, newest first.
+func unbindSubtreeScripts(scripts ScriptBinder, w *entities.World, bound []boundScript) {
+	if scripts == nil {
+		return
+	}
+	for i := len(bound) - 1; i >= 0; i-- {
+		scripts.UnbindEntityScript(w, bound[i].e)
+		bound[i].bo.scripts = nil
+	}
 }
 
 func indexOfBuiltObject(slice []*BuiltObject, target *BuiltObject) int {
