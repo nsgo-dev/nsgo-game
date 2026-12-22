@@ -167,7 +167,7 @@ func (r *tintLODResolver) Material(p string) (*resource.Material, error) { retur
 
 func (r *tintLODResolver) Image(p string) (image.Image, error) { return r.assets.Image(p) }
 
-// TestTintMaskLODCrossFadeTintsBothDraws checks that a tinted part keeps its tint colors while it cross-fades between LODs: the inverted-dither draw has its own draw buffer, which must be sized for, and carry, the colors after the draw uniform as the primary one does.
+// TestTintMaskLODCrossFadeTintsBothDraws checks that a tinted part keeps its tint colors while it cross-fades between LODs: the inverted-dither draw has its own draw buffer, which must be sized for, and carry, the colors after the draw uniform as the primary one does. The two LODs are a red and a blue quad, so a grey tint darkens the pixels of both draws.
 func TestTintMaskLODCrossFadeTintsBothDraws(t *testing.T) {
 	const w, h = 64, 64
 	maskImg := image.NewNRGBA(image.Rect(0, 0, 4, 4))
@@ -178,75 +178,97 @@ func TestTintMaskLODCrossFadeTintsBothDraws(t *testing.T) {
 	if err := png.Encode(&mask, maskImg); err != nil {
 		t.Fatal(err)
 	}
-	resolver := &tintLODResolver{
-		mapModelResolver: mapModelResolver{
-			models: map[string]*gltf.Document{"models/prop.glb": twoColoredQuadLODDoc(t)},
-			sidecars: map[string]*importsettings.File{
-				"models/prop.glb": {
-					Version: importsettings.CurrentVersion,
-					Model:   &importsettings.Model{LODs: []importsettings.ModelLOD{{MaxDistance: 20}, {MaxDistance: 0}}},
+	render := func(material string) *image.RGBA {
+		t.Helper()
+		resolver := &tintLODResolver{
+			mapModelResolver: mapModelResolver{
+				models: map[string]*gltf.Document{"models/prop.glb": twoColoredQuadLODDoc(t)},
+				sidecars: map[string]*importsettings.File{
+					"models/prop.glb": {
+						Version: importsettings.CurrentVersion,
+						Model:   &importsettings.Model{LODs: []importsettings.ModelLOD{{MaxDistance: 20}, {MaxDistance: 0}}},
+					},
 				},
 			},
-		},
-		assets: scenemodel.NewAssets(fstest.MapFS{
-			"textures/mask.png":           {Data: mask.Bytes()},
-			"materials/dye.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nroughness: 1\ntintMask: {texture: textures/mask.png, colors: ['#0000ff']}\n")},
-		}),
-	}
-	sceneDoc := &sceneformat.SceneDoc{
-		Version: sceneformat.CurrentVersion,
-		Layers: []sceneformat.LayerDoc{{
-			Name:    "world",
-			Objects: []sceneformat.ObjectDoc{{ID: "prop", Model: "models/prop.glb", Material: "materials/dye.material.yaml"}},
-		}},
-	}
-	built, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), resolver)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
-	t.Cleanup(sr.Close)
-	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "tint_xfade", LODCrossFade: 0.25})
-	if err != nil {
-		t.Fatalf("NewRenderer: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := r.Close(); err != nil {
-			t.Errorf("Close: %v", err)
+			assets: scenemodel.NewAssets(fstest.MapFS{
+				"textures/mask.png":           {Data: mask.Bytes()},
+				"materials/dye.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nroughness: 1\n" + material)},
+			}),
 		}
-	})
+		sceneDoc := &sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Layers: []sceneformat.LayerDoc{{
+				Name:    "world",
+				Objects: []sceneformat.ObjectDoc{{ID: "prop", Model: "models/prop.glb", Material: "materials/dye.material.yaml"}},
+			}},
+		}
+		built, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), resolver)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "tint_xfade", LODCrossFade: 0.25})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := r.Close(); err != nil {
+				t.Errorf("Close: %v", err)
+			}
+		})
+		// z = 17.5 is the middle of the [15, 20] cross-fade band, so each LOD covers half the pixels.
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 17.5}, 3, 1, 0.1, 100)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		if _, err := r.Prepare(cam, render3d.LightRig{Ambient: render3d.AmbientLight{Color: math3d.Vec3One(), Intensity: 1}}); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		var invert bool
+		for _, rd := range r.Plan().Opaque {
+			invert = invert || rd.InvertDither
+		}
+		if len(r.Plan().Opaque) != 2 || !invert {
+			t.Fatalf("plan = %+v, want a primary and an inverted-dither cross-fade draw", r.Plan().Opaque)
+		}
+		enc := sr.Device().BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x00ff00)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		src := sr.Image()
+		img := image.NewRGBA(src.Bounds())
+		copy(img.Pix, src.Pix)
+		return img
+	}
 
-	// z = 17.5 is the middle of the [15, 20] cross-fade band, so each LOD covers half the pixels.
-	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 17.5}, 3, 1, 0.1, 100)
-	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
-	if _, err := r.Prepare(cam, render3d.LightRig{Ambient: render3d.AmbientLight{Color: math3d.Vec3One(), Intensity: 1}}); err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
-	var invert bool
-	for _, rd := range r.Plan().Opaque {
-		invert = invert || rd.InvertDither
-	}
-	if len(r.Plan().Opaque) != 2 || !invert {
-		t.Fatalf("plan = %+v, want a primary and an inverted-dither cross-fade draw", r.Plan().Opaque)
-	}
-	enc := sr.Device().BeginEncoder()
-	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
-		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x00ff00)}},
-		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
-	})
-	r.Draw(pass)
-	pass.End()
-	sr.Device().Submit(enc.Finish())
-	sr.WaitIdle()
-	if err := sr.LastError(); err != nil {
-		t.Fatalf("software renderer: %v", err)
-	}
-	img := sr.Image()
+	plain := render("")
+	tinted := render("tintMask: {texture: textures/mask.png, colors: ['#808080']}\n")
+	var red, blue int
 	for y := 16; y < 48; y++ {
 		for x := 16; x < 48; x++ {
-			if c := img.RGBAAt(x, y); c.B < 120 || c.R > 60 || c.G > 60 {
-				t.Fatalf("pixel (%d, %d) = %v, want the white base tinted blue by both cross-fade draws", x, y, c)
+			was, got := plain.RGBAAt(x, y), tinted.RGBAAt(x, y)
+			lit := max(was.R, was.B)
+			if was.G > 60 || lit < 200 {
+				t.Fatalf("untinted pixel (%d, %d) = %v, want the red or blue quad", x, y, was)
+			}
+			if was.R > was.B {
+				red++
+			} else {
+				blue++
+			}
+			if tl := max(got.R, got.B); got.G > 60 || tl < 60 || 10*int(tl) > 6*int(lit) {
+				t.Fatalf("tinted pixel (%d, %d) = %v, want the untinted %v darkened by the grey tint", x, y, got, was)
 			}
 		}
+	}
+	if red == 0 || blue == 0 {
+		t.Fatalf("cross-fade drew %d red and %d blue pixels, want both LODs", red, blue)
 	}
 }
