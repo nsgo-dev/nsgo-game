@@ -22,7 +22,7 @@ const aeroTurbulenceWaves = 4
 //
 // Triangles with an out-of-range or repeated particle index are skipped, negative coefficients act as zero, and a surface with a non-finite field is ignored.
 type AeroSurface struct {
-	// Triangles lists the surface's triangles as SoftWorld.Particles index triples (ClothGrid.Triangles for a cloth grid).
+	// Triangles lists the surface's triangles as SoftWorld.Particles index triples (ClothGrid.Triangles for a cloth grid). Tearing does not rewrite it, so copy TearableMesh.Triangles back after TearEdge or TearBrokenConstraints.
 	Triangles [][3]int
 	// Wind is the mean world-space wind: an air velocity in m/s when Drag or Lift is positive, otherwise an acceleration in m/s².
 	Wind Vec3

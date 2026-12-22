@@ -10,7 +10,7 @@ A `cloth3d` sheet's `wind` was a constant world-space acceleration added to ever
 
 ### `physics3d.AeroSurface` (`pkg/physics3d/xpbd_aero.go`)
 
-- `SoftWorld.AeroSurfaces` lists triangle surfaces; `ClothGrid.Triangles()` returns a grid's triangles with the same diagonal split as `AddCloth`'s contact triangles.
+- `SoftWorld.AeroSurfaces` lists triangle surfaces; a cloth passes `ClothGrid.Triangles()`. Tearing does not rewrite a surface's triangles, so a torn cloth copies `TearableMesh.Triangles` back.
 - With positive `Drag` or `Lift`, `Wind` is an air velocity in m/s. Each substep, every triangle takes the air velocity relative to its mean particle velocity, `v`, and its unit normal `n`, and gets drag `½·AirDensity·Drag·A·|v|·(v·n)·n` and lift `½·AirDensity·Lift·A·|v|·(v·n)·(n − (n·v̂)·v̂)`, split evenly over its three particles. Both terms are unchanged when `n` flips, so the sheet is double-sided, and both vanish edge-on. `AirDensity` is `1.225` kg/m³ and the coefficients are dimensionless, as in NvCloth and Chaos Cloth.
 - With `Drag` and `Lift` zero, `Wind` is an acceleration on every vertex of the surface, which keeps turbulence usable without the aerodynamic model.
 - `Turbulence` adds a gust per axis: the mean of four sine waves travelling in seeded directions, with wavelengths in `[TurbulenceScale/1.5, TurbulenceScale/0.5)` and frequencies in `[0.5, 1.5)·TurbulenceFrequency`, drawn from `Seed` with splitmix64, so every axis stays within `±Turbulence`. Gusts are sampled once per `Step` at each vertex's position and at `SoftWorld.Elapsed`, a `time.Duration` that `Step` advances by `dt`; the temporal phase is reduced to one cycle before `detmath.Sin`, so long runs keep their precision.
