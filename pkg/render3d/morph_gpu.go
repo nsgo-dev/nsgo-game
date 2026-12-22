@@ -915,7 +915,7 @@ func (r *retiredMorphRing) close() error {
 }
 
 // GPUMorphTable packs immutable per-vertex morph target deltas (positions,
-// optional normals, and optional tangents) into a portable 2D
+// optional normals, and optional tangents) into a 2D
 // [gpu.FormatRGBA32Float] texture sampled via WGSL textureLoad, paired with a
 // dynamic-offset active weight uniform ring buffer ([MorphUniformSize] = 528B).
 //
@@ -968,8 +968,10 @@ type GPUMorphTable struct {
 }
 
 // NewGPUMorphTable validates m, packs its immutable morph target deltas into a
-// portable 2D FormatRGBA32Float texture on dev, and initializes a dynamic-offset
+// 2D FormatRGBA32Float texture on dev, and initializes a dynamic-offset
 // weight uniform ring owned by cx.
+//
+// It returns gpu.ErrUnsupported when dev.SupportsFormat(gpu.FormatRGBA32Float) is false, which NSGo currently reports on every backend except Vulkan and the software device; use the CPU [GPUMorphMesh] there.
 func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTableOptions) (*GPUMorphTable, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err

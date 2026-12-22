@@ -804,6 +804,8 @@ type PartGPUMorphSkin struct {
 // NewPartGPUMorphSkin uploads partIndex of d onto dev using [render3d.GPUMorphTable]
 // (and [render3d.GPUSkinnedMesh] + [render3d.GPUSkinPalette] +
 // [render3d.GPUMorphSkinGroup] when the part is skinned), owned by cx.
+//
+// Like [render3d.NewGPUMorphTable], it returns gpu.ErrUnsupported on devices without [gpu.FormatRGBA32Float] textures; keep the CPU morph path there.
 func NewPartGPUMorphSkin(cx *core.Scope, dev *gpu.Device, d *Drawable, partIndex int, opts PartGPUMorphSkinOptions) (*PartGPUMorphSkin, error) {
 	if cx != nil && cx.Disposed() {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "scenemodel: owning scope is disposed"}
