@@ -1088,7 +1088,7 @@ type Built struct {
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
-// A scene that declares SceneDoc.DataLayers is built as sceneformat.Build builds it: an object its data layers leave unloaded is not built, with its children, an object they leave loaded is built with its node disabled (scene3d.Node.Enabled false), so it neither draws nor lights nor picks and BuildPhysics gives it no body, and Built.SetDataLayer switches a layer at run time. The objects of editor-only layers (DataLayerDoc.EditorOnly, or under such a parent layer) are not built unless BuildWith is given BuildOptions.EditorOnlyLayers.
+// A scene that declares SceneDoc.DataLayers is built as sceneformat.Build builds it: an object its data layers leave unloaded is not built, with its children, an object they leave loaded is built with its node disabled (scene3d.Node.Enabled false), so it neither draws nor lights nor picks and BuildPhysics gives it no body, and Built.SetDataLayer switches a layer at run time. The objects of editor-only layers (DataLayerDoc.EditorOnly, or under such a parent layer) are never built. BuildWith with BuildOptions.IgnoreDataLayers builds every object instead, as an editor shows the scene.
 //
 // Build returns an error and leaves parent unchanged when doc is invalid or still instances or inherits other scene files (pass it through sceneformat.Resolve first), when parent is nil, or when a model, node, mesh, grid map, particle emitter, material or image cannot be loaded or found.
 func Build(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelResolver) (*Built, error) {
@@ -1110,7 +1110,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		return nil, err
 	}
 	var dl *dataLayers
-	if len(doc.DataLayers) > 0 {
+	if len(doc.DataLayers) > 0 && !opts.IgnoreDataLayers {
 		dl = newDataLayers(doc, opts)
 		dl.prune(nodes)
 	}

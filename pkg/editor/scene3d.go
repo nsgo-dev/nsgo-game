@@ -362,8 +362,8 @@ func (e *Editor) build3D(s *scene3DState) {
 		doc = resolved
 	}
 	world := scene3d.NewScene()
-	// The viewport shows the objects of editor-only data layers, which a game's Build leaves out.
-	built, err := scenemodel.BuildWith(doc, world.Root(), scene3DAssets{models: e.ModelResolver, resolver: e.Resolver, files: s.files}, scenemodel.BuildOptions{EditorOnlyLayers: true})
+	// The viewport shows every object for editing, including those of unloaded, loaded and editor-only data layers, which a game's Build leaves out or disables.
+	built, err := scenemodel.BuildWith(doc, world.Root(), scene3DAssets{models: e.ModelResolver, resolver: e.Resolver, files: s.files}, scenemodel.BuildOptions{IgnoreDataLayers: true})
 	if err != nil {
 		s.err = err
 		return
