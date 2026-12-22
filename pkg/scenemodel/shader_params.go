@@ -63,8 +63,9 @@ func (r *Renderer) syncPartShaderParams(pr *partRecord, cm *render3d.CustomMater
 	}
 	inst := pr.shaderInstanceFor(cm)
 	if inst == nil {
+		// Drop this variant's stale instance and any whose material variant was closed since (a reloaded or released material), so a part does not accumulate dead instances.
 		pr.shaderInsts = slices.DeleteFunc(pr.shaderInsts, func(e partShaderInstance) bool {
-			if e.cm != cm {
+			if e.cm != cm && e.inst.Valid() {
 				return false
 			}
 			r.releaseShaderInstance(e.inst)

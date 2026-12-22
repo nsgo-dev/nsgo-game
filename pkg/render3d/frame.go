@@ -152,7 +152,7 @@ func (b *FrameBuffer) Close() error {
 // wgslReadsFrame matches a field access on the identifier frame, as in frame.time, in comment-stripped WGSL or Kage source.
 var wgslReadsFrame = regexp.MustCompile(`\bframe\s*\.\s*[A-Za-z_]`)
 
-// sourceReadsFrame reports whether src reads a field of frame outside comments, so [FrameWGSL] is declared only for shaders that use it and a shader with its own frame identifier keeps compiling.
+// sourceReadsFrame reports whether src reads a field of frame outside comments, so [FrameWGSL] is declared only for shaders that use it and a shader that never reads a field of frame compiles exactly as before. A source that declares its own module-scope frame or Frame and reads a field of it collides with FrameWGSL and must rename it.
 func sourceReadsFrame(src string) bool {
 	return wgslReadsFrame.MatchString(stripWGSLComments(src))
 }
