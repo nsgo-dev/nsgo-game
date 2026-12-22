@@ -8,9 +8,25 @@ package screen
 
 import (
 	"math"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
+
+const (
+	// Top-4-bit offscreen ID prefix 0xD reserved for pkg/screen StretchViewport,
+	// strictly disjoint from core.OffscreenImage (0x0), pkg/sprite (0x1),
+	// pkg/postfx (0x2), pkg/lights2d (0x4), pkg/scene (0x5, 0x7, 0x8, 0x9, 0xC),
+	// and pkg/sceneformat (0x6, 0xA, 0xB).
+	screenViewportOffscreenIDBase uint64 = uint64(0xD) << 60
+	screenOffscreenTop4Mask       uint64 = uint64(0xF) << 60
+	screenOffscreenLowMask        uint64 = (uint64(1) << 60) - 1
+
+	maxViewportOffscreenDim    = 4096
+	maxViewportOffscreenPixels = 1 << 24
+)
+
+var nextScreenViewportOffscreenVer atomic.Uint64
 
 // Mode chooses how a Viewport fits its virtual canvas into a window of another aspect ratio.
 type Mode uint8
@@ -24,6 +40,10 @@ const (
 	ModeStretch
 	// ModeExpand scales uniformly to match the virtual canvas on the tighter axis and expands the visible virtual world along the other so the window fills with no bars or cropping.
 	ModeExpand
+	// ModeKeepWidth scales uniformly so the virtual Width fills the window's width and adapts the visible virtual Height to match the window's aspect ratio with no bars.
+	ModeKeepWidth
+	// ModeKeepHeight scales uniformly so the virtual Height fills the window's height and adapts the visible virtual Width to match the window's aspect ratio with no bars.
+	ModeKeepHeight
 )
 
 // String returns the mode's name.
@@ -37,6 +57,36 @@ func (m Mode) String() string {
 		return "stretch"
 	case ModeExpand:
 		return "expand"
+	case ModeKeepWidth:
+		return "keep_width"
+	case ModeKeepHeight:
+		return "keep_height"
+	default:
+		return "unknown"
+	}
+}
+
+// StretchMode selects whether Viewport.Draw transforms the parent drawing directly
+// or renders into a fixed virtual-resolution offscreen canvas and blits it onto the window.
+type StretchMode uint8
+
+const (
+	// StretchCanvasItems scales drawing operations directly on the parent canvas so rotated sprites,
+	// lines, and vector shapes rasterize at display resolution (default).
+	StretchCanvasItems StretchMode = iota
+	// StretchViewport renders the game callback into a virtual-resolution core.OffscreenCanvas
+	// (at 1:1 virtual pixels) and blits it into Placement.Rect with nearest-neighbor sampling by default,
+	// locking rotated sprites, lines, and particles strictly to the virtual pixel grid.
+	StretchViewport
+)
+
+// String returns the stretch mode's name.
+func (m StretchMode) String() string {
+	switch m {
+	case StretchCanvasItems:
+		return "canvas_items"
+	case StretchViewport:
+		return "viewport"
 	default:
 		return "unknown"
 	}
@@ -56,13 +106,19 @@ type Viewport struct {
 	PixelRatio float32
 	// BarColor is the color filled into letterbox and pillarbox bars. Zero defaults to opaque black; core.Transparent draws no bars.
 	BarColor core.Color
+	// StretchMode chooses between transforming the parent drawing directly (StretchCanvasItems, default)
+	// and rendering into a fixed virtual-resolution offscreen surface before blitting (StretchViewport).
+	StretchMode StretchMode
+	// ViewportSmoothing enables linear image filtering when StretchMode is StretchViewport.
+	// Its zero value (false) uses nearest-neighbor sampling (SetImageSmoothing(false)) for crisp pixel art.
+	ViewportSmoothing bool
 }
 
 // Placement is where a Viewport places its virtual canvas in a window.
 type Placement struct {
 	// Rect is the virtual canvas's rectangle in view coordinates. In ModeFill it may extend past the window's edges.
 	Rect core.Bounds
-	// VirtualSize is the visible virtual canvas size passed to Draw's callback: (Width, Height) in ModeFit, ModeFill and ModeStretch, and expanded along the longer axis in ModeExpand.
+	// VirtualSize is the visible virtual canvas size passed to Draw's callback: (Width, Height) in ModeFit, ModeFill, ModeStretch, and IntegerScale; expanded along the longer axis in ModeExpand; and aspect-adapted along height or width in ModeKeepWidth and ModeKeepHeight.
 	VirtualSize core.Size
 	// ScaleX and ScaleY convert virtual coordinates to view coordinates.
 	ScaleX, ScaleY float32
@@ -76,7 +132,7 @@ type Placement struct {
 func (v Viewport) Layout(window core.Size) Placement {
 	winW, winH := float64(window.Width), float64(window.Height)
 	virW, virH := float64(v.Width), float64(v.Height)
-	if winW <= 0 || winH <= 0 || virW <= 0 || virH <= 0 {
+	if !isPositiveFinite64(winW) || !isPositiveFinite64(winH) || !isPositiveFinite64(virW) || !isPositiveFinite64(virH) {
 		return Placement{}
 	}
 
@@ -188,6 +244,26 @@ func (v Viewport) Layout(window core.Size) Placement {
 			ScaleY:      float32(scale),
 		}
 
+	case ModeKeepWidth:
+		scale := sx
+		outH := winH / sx
+		return Placement{
+			Rect:        core.Bounds{Size: window},
+			VirtualSize: core.Size{Width: core.Points(virW), Height: core.Points(outH)},
+			ScaleX:      float32(scale),
+			ScaleY:      float32(scale),
+		}
+
+	case ModeKeepHeight:
+		scale := sy
+		outW := winW / sy
+		return Placement{
+			Rect:        core.Bounds{Size: window},
+			VirtualSize: core.Size{Width: core.Points(outW), Height: core.Points(virH)},
+			ScaleX:      float32(scale),
+			ScaleY:      float32(scale),
+		}
+
 	default: // ModeFit
 		var scale, rectW, rectH float64
 		if cross < 0 {
@@ -220,7 +296,11 @@ func (v Viewport) Layout(window core.Size) Placement {
 }
 
 // Draw records the viewport's bars, clip (when bars or overflow are present), translation and scale into d, calls fn with the visible virtual size, and restores d's state to what it was before.
+// When StretchMode is StretchViewport, fn draws into an offscreen surface at Placement.VirtualSize (1:1 virtual pixels) which is then blitted into Placement.Rect.
 func (v Viewport) Draw(d *core.Drawing, window core.Size, fn func(d *core.Drawing, size core.Size)) {
+	if d == nil {
+		return
+	}
 	p := v.Layout(window)
 	if p.ScaleX <= 0 || p.ScaleY <= 0 {
 		return
@@ -236,6 +316,10 @@ func (v Viewport) Draw(d *core.Drawing, window core.Size, fn func(d *core.Drawin
 		}
 	}
 	if fn == nil {
+		return
+	}
+	if v.StretchMode == StretchViewport {
+		v.drawStretchViewport(d, window, p, fn)
 		return
 	}
 	d.Save()
@@ -255,10 +339,86 @@ func (v Viewport) Draw(d *core.Drawing, window core.Size, fn func(d *core.Drawin
 	d.Restore()
 }
 
+func (v Viewport) drawStretchViewport(d *core.Drawing, window core.Size, p Placement, fn func(d *core.Drawing, size core.Size)) {
+	offW := float64(p.VirtualSize.Width)
+	offH := float64(p.VirtualSize.Height)
+	if !isPositiveFinite64(offW) || !isPositiveFinite64(offH) {
+		return
+	}
+
+	effScale := 1.0
+	if offW > maxViewportOffscreenDim {
+		effScale = min(effScale, float64(maxViewportOffscreenDim)/offW)
+	}
+	if offH > maxViewportOffscreenDim {
+		effScale = min(effScale, float64(maxViewportOffscreenDim)/offH)
+	}
+	if pw, ph := math.Ceil(offW*effScale), math.Ceil(offH*effScale); pw*ph > maxViewportOffscreenPixels {
+		effScale *= math.Sqrt(float64(maxViewportOffscreenPixels) / (pw * ph))
+		for math.Ceil(offW*effScale)*math.Ceil(offH*effScale) > maxViewportOffscreenPixels && effScale > 1e-4 {
+			effScale *= 0.9
+		}
+	}
+	if math.Ceil(offW*effScale) < 1 || math.Ceil(offH*effScale) < 1 {
+		return
+	}
+
+	offDraw := core.NewDrawing(nil)
+	fn(offDraw, p.VirtualSize)
+
+	// Reuse a stable per-drawing slot ID under the 0xD prefix so repeated frames
+	// never accumulate unbounded offscreen IDs while multiple StretchViewports in
+	// one drawing still receive distinct IDs.
+	slotIdx := uint64(0)
+	for _, img := range d.Images {
+		if img.Offscreen != nil && (img.Offscreen.ID&screenOffscreenTop4Mask) == screenViewportOffscreenIDBase {
+			slotIdx++
+		}
+	}
+	slotID := screenViewportOffscreenIDBase | ((slotIdx + 1) & screenOffscreenLowMask)
+	if slotID == screenViewportOffscreenIDBase {
+		slotID |= 1
+	}
+	ver := nextScreenViewportOffscreenVer.Add(1)
+
+	off := &core.OffscreenCanvas{
+		ID:      slotID,
+		Version: ver,
+		Size:    p.VirtualSize,
+		Scale:   float32(effScale),
+		Drawing: offDraw,
+	}
+	src := core.ImageSource{
+		Offscreen: off,
+		Size:      p.VirtualSize,
+		Version:   ver,
+	}
+
+	d.Save()
+	if clip, ok := p.clipRect(window); ok {
+		d.BeginPath().
+			Rect(float32(clip.Origin.X), float32(clip.Origin.Y), float32(clip.Size.Width), float32(clip.Size.Height)).
+			Clip().
+			BeginPath()
+	}
+	d.SetImageSmoothing(v.ViewportSmoothing)
+	rx, ry := float32(p.Rect.Origin.X), float32(p.Rect.Origin.Y)
+	rw, rh := float32(p.Rect.Size.Width), float32(p.Rect.Size.Height)
+	if offW == math.Ceil(offW) && offH == math.Ceil(offH) {
+		d.DrawImageIn(src, rx, ry, rw, rh)
+	} else {
+		d.DrawImageFrom(src, 0, 0, float32(offW), float32(offH), rx, ry, rw, rh)
+	}
+	d.Restore()
+}
+
 // ViewToGame converts a point in view coordinates (such as core.PressEvent.Position) to virtual game coordinates.
 //
-// It returns ok == false when p falls on a letterbox or pillarbox bar, outside the window, or when the viewport has a non-positive layout.
+// It returns ok == false when p falls on a letterbox or pillarbox bar, outside the window, has non-finite coordinates, or when the viewport has a non-positive layout.
 func (v Viewport) ViewToGame(window core.Size, p core.Point) (core.Point, bool) {
+	if !isFinite64(float64(p.X)) || !isFinite64(float64(p.Y)) {
+		return core.Point{}, false
+	}
 	pl := v.Layout(window)
 	if pl.ScaleX <= 0 || pl.ScaleY <= 0 {
 		return core.Point{}, false
@@ -274,6 +434,9 @@ func (v Viewport) ViewToGame(window core.Size, p core.Point) (core.Point, bool) 
 
 // GameToView converts a point in virtual game coordinates to view coordinates.
 func (v Viewport) GameToView(window core.Size, p core.Point) core.Point {
+	if !isFinite64(float64(p.X)) || !isFinite64(float64(p.Y)) {
+		return core.Point{}
+	}
 	pl := v.Layout(window)
 	if pl.ScaleX <= 0 || pl.ScaleY <= 0 {
 		return core.Point{}
@@ -460,4 +623,12 @@ func round(v float64) float64 {
 		return 0
 	}
 	return r
+}
+
+func isFinite64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func isPositiveFinite64(v float64) bool {
+	return v > 0 && !math.IsInf(v, 0)
 }

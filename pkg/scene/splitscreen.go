@@ -12,18 +12,31 @@ import (
 // SplitViewport defines one clipped viewport region within a SplitScreen layout.
 type SplitViewport struct {
 	// Camera is the world camera used to draw and hit-test the scene in this viewport.
+	// When nil and Scene is non-nil, the viewport uses Scene.Camera fitted temporarily to Region.
 	Camera *tilemap.Camera
 	// Region is the viewport rectangle in parent view coordinates.
 	Region core.Bounds
 	// CullMask restricts which scene layers draw and hit-test in this viewport.
 	// A layer is included when CullMask is 0, Layer.VisibilityLayers is 0, or (Layer.VisibilityLayers & CullMask) != 0.
 	CullMask uint32
+	// Scene optionally overrides the scene passed to SplitScreen.Draw, HitTest, HitTestAll,
+	// DispatchPress, and DispatchTouch so each viewport can display an independent Scene.
+	Scene *Scene
+	// DrawLit optionally renders per-viewport 2D lighting inside the clipped, translated viewport
+	// region. When a target scene is present, SplitScreen invokes target.DrawLit(d, DrawLit) so
+	// mask is each lit run's effective LightMask; when no target scene is present, SplitScreen
+	// invokes DrawLit(d, CullMask) directly inside the clipped viewport.
+	DrawLit func(d *core.Drawing, mask uint32)
+	// Shader optionally shades this viewport's rendered output via Drawing.SetShader by isolating
+	// the viewport into a bounded per-viewport offscreen canvas so shader state never leaks to
+	// sibling viewports.
+	Shader core.ShaderPaint
 	// DrawHUD optionally draws per-viewport HUD elements in viewport-local coordinates
 	// (0..Region.Size.Width, 0..Region.Size.Height) after the scene draws.
 	DrawHUD func(d *core.Drawing, size core.Size)
 }
 
-// SplitScreen renders and hit-tests a Scene across multiple clipped viewports with independent cameras.
+// SplitScreen renders and hit-tests one or more Scenes across multiple clipped viewports with independent cameras.
 type SplitScreen struct {
 	// Viewports are the active screen regions drawn in slice order.
 	Viewports []SplitViewport
@@ -31,6 +44,8 @@ type SplitScreen struct {
 	DividerWidth float32
 	// DividerColor is the fill color of divider lines when DividerWidth > 0; a zero color defaults to opaque black.
 	DividerColor core.Color
+
+	shaderSlots []uint64
 }
 
 // NewSplitScreen returns a SplitScreen configured with the given viewports.
@@ -133,55 +148,142 @@ func (ss *SplitScreen) syncCameraSizes() {
 	}
 }
 
-// Draw renders s into each viewport clipped strictly to its Region under its Camera, draws any per-viewport HUD, draws divider lines when DividerWidth > 0, and restores both d and s.Camera cleanly.
+func (ss *SplitScreen) ensureShaderSlot(idx int) uint64 {
+	for len(ss.shaderSlots) <= idx {
+		ss.shaderSlots = append(ss.shaderSlots, allocSceneOffscreenID(sceneSubViewportOffscreenIDBase, &nextSceneSubViewportOffscreenID))
+	}
+	return ss.shaderSlots[idx]
+}
+
+// Draw renders s (or each viewport's own SplitViewport.Scene when set) into each viewport clipped
+// strictly to its Region under its Camera, runs per-viewport DrawLit / Shader / DrawHUD hooks
+// cleanly without leaking clip, transform, shader, or camera state, draws divider lines when
+// DividerWidth > 0, and restores d and every touched Scene's Camera and CullMask afterwards.
 func (ss *SplitScreen) Draw(d *core.Drawing, s *Scene) {
 	if ss == nil || d == nil {
 		return
 	}
-	var savedCam *tilemap.Camera
-	var savedMask uint32
-	if s != nil {
-		savedCam = s.Camera
-		savedMask = s.CullMask
-		defer func() {
-			s.Camera = savedCam
-			s.CullMask = savedMask
-		}()
-	}
 
 	for i := range ss.Viewports {
-		v := ss.Viewports[i]
-		w := float32(v.Region.Size.Width)
-		h := float32(v.Region.Size.Height)
-		if w <= 0 || h <= 0 {
-			continue
-		}
-		ox := float32(v.Region.Origin.X)
-		oy := float32(v.Region.Origin.Y)
-
-		d.Save()
-		d.BeginPath().Rect(ox, oy, w, h).Clip().BeginPath()
-		if ox != 0 || oy != 0 {
-			d.Translate(ox, oy)
-		}
-		if v.Camera != nil {
-			v.Camera.Width = w
-			v.Camera.Height = h
-		}
-		if s != nil {
-			s.Camera = v.Camera
-			s.CullMask = v.CullMask
-			s.Draw(d)
-		}
-		if v.DrawHUD != nil {
-			d.Save()
-			v.DrawHUD(d, v.Region.Size)
-			d.Restore()
-		}
-		d.Restore()
+		ss.drawViewport(d, s, i)
 	}
 
 	ss.drawDividers(d)
+}
+
+func (ss *SplitScreen) drawViewport(d *core.Drawing, fallback *Scene, idx int) {
+	v := ss.Viewports[idx]
+	ox := float32(v.Region.Origin.X)
+	oy := float32(v.Region.Origin.Y)
+	w := float32(v.Region.Size.Width)
+	h := float32(v.Region.Size.Height)
+	if !isFinite32(ox) || !isFinite32(oy) || !isFinite32(w) || !isFinite32(h) || !(w > 0) || !(h > 0) {
+		return
+	}
+
+	target := fallback
+	if v.Scene != nil {
+		target = v.Scene
+	}
+
+	renderContents := func(dst *core.Drawing) {
+		if target != nil {
+			savedCam := target.Camera
+			savedMask := target.CullMask
+			var restoreCamSize bool
+			var savedCamW, savedCamH float32
+			var sizedCam *tilemap.Camera
+			defer func() {
+				if restoreCamSize && sizedCam != nil {
+					sizedCam.Width = savedCamW
+					sizedCam.Height = savedCamH
+				}
+				target.Camera = savedCam
+				target.CullMask = savedMask
+			}()
+
+			if v.Camera != nil {
+				v.Camera.Width = w
+				v.Camera.Height = h
+				target.Camera = v.Camera
+			} else if v.Scene != nil && target.Camera != nil {
+				sizedCam = target.Camera
+				savedCamW, savedCamH = sizedCam.Width, sizedCam.Height
+				restoreCamSize = true
+				sizedCam.Width = w
+				sizedCam.Height = h
+			} else {
+				target.Camera = nil
+			}
+			target.CullMask = v.CullMask
+			if v.DrawLit != nil {
+				target.DrawLit(dst, func(ld *core.Drawing, mask uint32) {
+					ld.Save()
+					v.DrawLit(ld, mask)
+					ld.Restore()
+				})
+			} else {
+				target.Draw(dst)
+			}
+		} else if v.DrawLit != nil {
+			dst.Save()
+			v.DrawLit(dst, v.CullMask)
+			dst.Restore()
+		}
+
+		if v.DrawHUD != nil {
+			dst.Save()
+			v.DrawHUD(dst, v.Region.Size)
+			dst.Restore()
+		}
+	}
+
+	d.Save()
+	defer d.Restore()
+	d.BeginPath().Rect(ox, oy, w, h).Clip().BeginPath()
+
+	if v.Shader != (core.ShaderPaint{}) {
+		effScale := float32(1)
+		fw, fh := float64(w), float64(h)
+		if fw > maxSubViewportDim {
+			fw = maxSubViewportDim
+		}
+		if fh > maxSubViewportDim {
+			fh = maxSubViewportDim
+		}
+		sVal := 1.0
+		if math.Ceil(fw)*math.Ceil(fh) > maxSubViewportPixels {
+			sVal = math.Sqrt(float64(maxSubViewportPixels) / (math.Ceil(fw) * math.Ceil(fh)))
+			for math.Ceil(fw*sVal)*math.Ceil(fh*sVal) > maxSubViewportPixels && sVal > 1e-4 {
+				sVal *= 0.9
+			}
+		}
+		effScale = float32(sVal)
+		offDraw := core.NewDrawing(nil)
+		renderContents(offDraw)
+		capSize := core.Size{Width: core.Points(fw), Height: core.Points(fh)}
+		ver := nextSceneSubViewportOffscreenVer.Add(1)
+		off := &core.OffscreenCanvas{
+			ID:      ss.ensureShaderSlot(idx),
+			Version: ver,
+			Size:    capSize,
+			Scale:   effScale,
+			Drawing: offDraw,
+		}
+		src := core.ImageSource{
+			Offscreen: off,
+			Size:      capSize,
+			Version:   ver,
+		}
+		d.SetShader(v.Shader)
+		d.DrawImageIn(src, ox, oy, w, h)
+		return
+	}
+
+	if ox != 0 || oy != 0 {
+		d.Translate(ox, oy)
+	}
+	renderContents(d)
 }
 
 type dividerSeg struct {
@@ -314,11 +416,21 @@ func (ss *SplitScreen) ViewportAt(p core.Point) int {
 	return -1
 }
 
-// HitTest routes parent view-space point p to the viewport containing p, hit-tests s under that viewport's Camera, and restores s.Camera afterwards.
+func (ss *SplitScreen) viewportScene(s *Scene, idx int) *Scene {
+	if idx < 0 || idx >= len(ss.Viewports) {
+		return nil
+	}
+	if ss.Viewports[idx].Scene != nil {
+		return ss.Viewports[idx].Scene
+	}
+	return s
+}
+
+// HitTest routes parent view-space point p to the viewport containing p, hit-tests that viewport's Scene (or s when SplitViewport.Scene is nil) under that viewport's Camera, and restores Camera and CullMask afterwards.
 //
 // When p lies outside all viewports, it returns (-1, nil, false). When p falls inside viewport i but hits nothing, it returns (i, nil, false).
 func (ss *SplitScreen) HitTest(s *Scene, p core.Point) (viewportIndex int, hit *HitResult, ok bool) {
-	if ss == nil || s == nil {
+	if ss == nil {
 		return -1, nil, false
 	}
 	idx := ss.ViewportAt(p)
@@ -326,25 +438,44 @@ func (ss *SplitScreen) HitTest(s *Scene, p core.Point) (viewportIndex int, hit *
 		return -1, nil, false
 	}
 	v := ss.Viewports[idx]
+	target := ss.viewportScene(s, idx)
+	if target == nil {
+		return idx, nil, false
+	}
 	localP := core.Point{
 		X: p.X - v.Region.Origin.X,
 		Y: p.Y - v.Region.Origin.Y,
 	}
 
-	savedCam := s.Camera
-	savedMask := s.CullMask
+	savedCam := target.Camera
+	savedMask := target.CullMask
+	var restoreCamSize bool
+	var savedCamW, savedCamH float32
+	var sizedCam *tilemap.Camera
 	defer func() {
-		s.Camera = savedCam
-		s.CullMask = savedMask
+		if restoreCamSize && sizedCam != nil {
+			sizedCam.Width = savedCamW
+			sizedCam.Height = savedCamH
+		}
+		target.Camera = savedCam
+		target.CullMask = savedMask
 	}()
 	if v.Camera != nil {
 		v.Camera.Width = float32(v.Region.Size.Width)
 		v.Camera.Height = float32(v.Region.Size.Height)
+		target.Camera = v.Camera
+	} else if v.Scene != nil && target.Camera != nil {
+		sizedCam = target.Camera
+		savedCamW, savedCamH = sizedCam.Width, sizedCam.Height
+		restoreCamSize = true
+		sizedCam.Width = float32(v.Region.Size.Width)
+		sizedCam.Height = float32(v.Region.Size.Height)
+	} else {
+		target.Camera = nil
 	}
-	s.Camera = v.Camera
-	s.CullMask = v.CullMask
+	target.CullMask = v.CullMask
 
-	hit, ok = s.HitTest(localP)
+	hit, ok = target.HitTest(localP)
 	if !ok {
 		return idx, nil, false
 	}
@@ -354,7 +485,7 @@ func (ss *SplitScreen) HitTest(s *Scene, p core.Point) (viewportIndex int, hit *
 
 // HitTestAll routes parent view-space point p to the viewport containing p and returns all hits in topmost-to-bottommost order.
 func (ss *SplitScreen) HitTestAll(s *Scene, p core.Point) (viewportIndex int, hits []HitResult) {
-	if ss == nil || s == nil {
+	if ss == nil {
 		return -1, nil
 	}
 	idx := ss.ViewportAt(p)
@@ -362,25 +493,44 @@ func (ss *SplitScreen) HitTestAll(s *Scene, p core.Point) (viewportIndex int, hi
 		return -1, nil
 	}
 	v := ss.Viewports[idx]
+	target := ss.viewportScene(s, idx)
+	if target == nil {
+		return idx, nil
+	}
 	localP := core.Point{
 		X: p.X - v.Region.Origin.X,
 		Y: p.Y - v.Region.Origin.Y,
 	}
 
-	savedCam := s.Camera
-	savedMask := s.CullMask
+	savedCam := target.Camera
+	savedMask := target.CullMask
+	var restoreCamSize bool
+	var savedCamW, savedCamH float32
+	var sizedCam *tilemap.Camera
 	defer func() {
-		s.Camera = savedCam
-		s.CullMask = savedMask
+		if restoreCamSize && sizedCam != nil {
+			sizedCam.Width = savedCamW
+			sizedCam.Height = savedCamH
+		}
+		target.Camera = savedCam
+		target.CullMask = savedMask
 	}()
 	if v.Camera != nil {
 		v.Camera.Width = float32(v.Region.Size.Width)
 		v.Camera.Height = float32(v.Region.Size.Height)
+		target.Camera = v.Camera
+	} else if v.Scene != nil && target.Camera != nil {
+		sizedCam = target.Camera
+		savedCamW, savedCamH = sizedCam.Width, sizedCam.Height
+		restoreCamSize = true
+		sizedCam.Width = float32(v.Region.Size.Width)
+		sizedCam.Height = float32(v.Region.Size.Height)
+	} else {
+		target.Camera = nil
 	}
-	s.Camera = v.Camera
-	s.CullMask = v.CullMask
+	target.CullMask = v.CullMask
 
-	hits = s.HitTestAll(localP)
+	hits = target.HitTestAll(localP)
 	for i := range hits {
 		hits[i].ViewPoint = p
 	}
@@ -400,8 +550,9 @@ func (ss *SplitScreen) DispatchPress(s *Scene, ev core.PressEvent) (viewportInde
 		}
 		return idx, false
 	}
-	if hit.Sprite != nil && s.spriteHits != nil {
-		if cb := s.spriteHits[hit.Sprite].OnPress; cb != nil {
+	target := ss.viewportScene(s, idx)
+	if hit.Sprite != nil && target != nil && target.spriteHits != nil {
+		if cb := target.spriteHits[hit.Sprite].OnPress; cb != nil {
 			cb(*hit, ev)
 			return idx, true
 		}
@@ -411,7 +562,7 @@ func (ss *SplitScreen) DispatchPress(s *Scene, ev core.PressEvent) (viewportInde
 
 // DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) against its containing viewport and routes it to OnTouch (or OnPress on TouchStart when OnTouch is nil).
 func (ss *SplitScreen) DispatchTouch(s *Scene, ev core.TouchEvent) bool {
-	if ss == nil || s == nil || len(ev.Touches) == 0 {
+	if ss == nil || len(ev.Touches) == 0 {
 		return false
 	}
 	hasChanged := false
@@ -426,7 +577,7 @@ func (ss *SplitScreen) DispatchTouch(s *Scene, ev core.TouchEvent) bool {
 		if hasChanged && !t.Changed {
 			continue
 		}
-		_, hit, ok := ss.HitTest(s, t.Position)
+		idx, hit, ok := ss.HitTest(s, t.Position)
 		if !ok {
 			continue
 		}
@@ -444,8 +595,9 @@ func (ss *SplitScreen) DispatchTouch(s *Scene, ev core.TouchEvent) bool {
 			}
 			continue
 		}
-		if hit.Sprite != nil && s.spriteHits != nil {
-			opts := s.spriteHits[hit.Sprite]
+		target := ss.viewportScene(s, idx)
+		if hit.Sprite != nil && target != nil && target.spriteHits != nil {
+			opts := target.spriteHits[hit.Sprite]
 			if opts.OnTouch != nil {
 				opts.OnTouch(*hit, ev)
 				handled = true

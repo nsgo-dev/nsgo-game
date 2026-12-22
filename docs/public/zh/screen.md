@@ -30,6 +30,8 @@ vp := screen.Viewport{
 | `ModeFill` | 等比缩放铺满整个窗口并居中，超出窗口的部分会被裁剪。 |
 | `ModeStretch` | 独立拉伸 X 与 Y 轴填满窗口，无黑边也不裁剪。 |
 | `ModeExpand` | 按较紧的轴等比缩放，并沿另一条轴扩展可见的 `VirtualSize`，无黑边也无裁剪。 |
+| `ModeKeepWidth` | 按虚拟 `Width` 铺满窗口宽度等比缩放，并按窗口宽高比自适应可见虚拟高度，无黑边。 |
+| `ModeKeepHeight` | 按虚拟 `Height` 铺满窗口高度等比缩放，并按窗口宽高比自适应可见虚拟宽度，无黑边。 |
 
 在 `Canvas.Draw` 中用 `vp.Draw(d, size, fn)` 包裹游戏绘制：
 
@@ -39,7 +41,7 @@ return core.Canvas{
 	Draw: func(d *core.Drawing, window core.Size) {
 		vp.Draw(d, window, func(d *core.Drawing, virtualSize core.Size) {
 			gameScene.Draw(d)
-			_ = virtualSize // 除 ModeExpand 外始终等于 (320, 180)
+			_ = virtualSize // 除 ModeExpand、ModeKeepWidth 和 ModeKeepHeight 外始终等于 (320, 180)
 		})
 	},
 }
@@ -79,7 +81,11 @@ return core.Canvas{
 
 此时 `IntegerScale` 选取让每个虚拟像素覆盖整数个设备像素的最大缩放（比例 1.25、窗口 1000×600 时取 2.4 点，即 3 个设备像素，而不是 3 点，即 3.75 个），连一个设备像素都放不下时仍回退到浮点 Fit；`PixelSnap` 把偏移对齐到整数设备像素。在 `Draw` 里读取比例会在它变化时（例如窗口移到另一块显示器）重绘画布。为 0 时两者都按点计算。偏移是在 `core.Canvas` 自身的坐标里对齐的，所以只有画布本身落在设备像素上时，游戏画面才落在设备像素上：布局会把视图放在设备像素上，但移动或缩放画布的变换、动画可能让它偏离像素网格。
 
-`IntegerScale` 优先于 `Mode`，任何模式都按整数缩放的 `ModeFit` 布局。`PixelSnap` 调整 `ModeFit`、`ModeFill` 与 `IntegerScale` 的偏移；`ModeStretch` 与 `ModeExpand` 始终从窗口原点开始。
+`IntegerScale` 优先于 `Mode`，任何模式都按整数缩放的 `ModeFit` 布局。`PixelSnap` 调整 `ModeFit`、`ModeFill` 与 `IntegerScale` 的偏移；`ModeStretch`、`ModeExpand`、`ModeKeepWidth` 与 `ModeKeepHeight` 始终从窗口原点开始。
+
+### 固定虚拟分辨率像素网格（`StretchViewport`）
+
+默认模式（`StretchMode: screen.StretchCanvasItems`）直接缩放父画布绘制指令，因此旋转后的精灵、斜线与矢量图形会按显示器分辨率光栅化。将 `StretchMode` 设为 `screen.StretchViewport` 后，`Viewport.Draw` 会先把游戏回调渲染到虚拟分辨率离屏画布（1:1 虚拟像素），再以最近邻采样（默认 `SetImageSmoothing(false)`；设置 `ViewportSmoothing: true` 可开启线性平滑）贴图到 `Placement.Rect`，将旋转精灵、线条与粒子严格锁定在虚拟像素网格上，同时保持 `Layout`、`ViewToGame`、`GameToView` 与 `SafeGameRect` 完全一致。
 
 ## 转换指针坐标
 
