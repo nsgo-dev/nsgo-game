@@ -1051,6 +1051,12 @@ type toneMapBGEntry struct {
 	bg  *gpu.BindGroup
 }
 
+type toneMapFormatPipeline struct {
+	format  gpu.TextureFormat
+	pipe    *gpu.Pipeline
+	trackID uint64
+}
+
 // ToneMapPass draws a full-screen triangle that samples a linear HDR texture, applies fixed or automatic exposure and a configurable [ToneMapOperator], optionally grades colors with [ColorAdjust] (brightness, contrast, saturation and a 2D strip LUT), and encodes to sRGB or power-law gamma for display (#250, #1389).
 //
 // A pass holds one uniform block, and NSGo applies [gpu.Device.WriteBuffer] ahead of the commands of the submission it belongs to, so every draw one ToneMapPass records into a submission uses the options of its last [ToneMapPass.Draw]. To tone-map several views with different options in one frame (split screen, a picture-in-picture camera, a photo-mode preview), create one ToneMapPass per view.
@@ -1060,6 +1066,7 @@ type ToneMapPass struct {
 	cx           *core.Scope
 	dev          *gpu.Device
 	targetFormat gpu.TextureFormat
+	depthFormat  gpu.TextureFormat
 	label        string
 	retained     bool
 
@@ -1071,6 +1078,7 @@ type ToneMapPass struct {
 	layout      *gpu.BindGroupLayout
 	pipeline    *gpu.Pipeline
 	pipeTrackID uint64
+	extraPipes  []toneMapFormatPipeline
 
 	bgCache         [2]toneMapBGEntry
 	bgNext          int
@@ -1108,6 +1116,7 @@ func NewToneMapPass(cx *core.Scope, dev *gpu.Device, desc ToneMapPassDesc) (*Ton
 		cx:           cx,
 		dev:          dev,
 		targetFormat: targetFmt,
+		depthFormat:  desc.DepthFormat,
 		label:        label,
 		retained:     desc.Retained,
 	}
@@ -1290,12 +1299,83 @@ func (p *ToneMapPass) SetDevice(dev *gpu.Device) {
 }
 
 func (p *ToneMapPass) effectiveOptions(opts ToneMapOptions) ToneMapOptions {
+	return p.effectiveOptionsForFormat(opts, p.targetFormat)
+}
+
+func (p *ToneMapPass) effectiveOptionsForFormat(opts ToneMapOptions, dstFmt gpu.TextureFormat) ToneMapOptions {
 	n := opts.Normalized()
-	if p.targetFormat.IsSRGB() {
+	if dstFmt.IsSRGB() {
 		// Hardware sRGB targets apply linear-to-sRGB automatically on write; emit linear tone-mapped values so gamma is never applied twice.
 		n.LinearOutput = true
 	}
 	return n
+}
+
+func (p *ToneMapPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat) (*gpu.Pipeline, error) {
+	if dstFmt == gpu.FormatUndefined || dstFmt == p.targetFormat {
+		return p.pipeline, nil
+	}
+	for i := range p.extraPipes {
+		if p.extraPipes[i].format == dstFmt && p.extraPipes[i].pipe.Valid() {
+			return p.extraPipes[i].pipe, nil
+		}
+	}
+	if dev == nil {
+		dev = p.dev
+	}
+	if dev == nil {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	}
+	mod, err := compileToneMapShader()
+	if err != nil {
+		return nil, fmt.Errorf("render3d: compile tonemap shader: %w", err)
+	}
+	pipeLabel := p.label + " pipeline." + dstFmt.String()
+	pipeDesc := gpu.PipelineDesc{
+		Label:    pipeLabel,
+		Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Layouts:  []*gpu.BindGroupLayout{ToneMapGroup: p.layout},
+		Primitive: gpu.PrimitiveState{
+			Topology:  gpu.TopologyTriangleList,
+			FrontFace: gpu.FrontCCW,
+			CullMode:  gpu.CullNone,
+		},
+		Targets:  []gpu.ColorTargetState{{Format: dstFmt, WriteMask: gpu.ColorWriteAll}},
+		Retained: p.retained,
+	}
+	if p.depthFormat != gpu.FormatUndefined {
+		pipeDesc.DepthStencil = &gpu.DepthStencilState{
+			Format:       p.depthFormat,
+			DepthWrite:   false,
+			DepthCompare: gpu.CompareAlways,
+		}
+	}
+	var pipe *gpu.Pipeline
+	var trackID uint64
+	create := func() {
+		pipe, err = dev.CreatePipeline(p.cx, pipeDesc)
+		if err == nil {
+			trackID = trackGPUPipeline(p.cx, pipeLabel, "tonemap")
+		}
+	}
+	if p.cx != nil {
+		p.cx.Run(create)
+	} else {
+		create()
+	}
+	if err != nil {
+		return nil, err
+	}
+	for i := range p.extraPipes {
+		if p.extraPipes[i].format == dstFmt {
+			untrackGPUResource(p.extraPipes[i].trackID)
+			p.extraPipes[i] = toneMapFormatPipeline{format: dstFmt, pipe: pipe, trackID: trackID}
+			return pipe, nil
+		}
+	}
+	p.extraPipes = append(p.extraPipes, toneMapFormatPipeline{format: dstFmt, pipe: pipe, trackID: trackID})
+	return pipe, nil
 }
 
 // Write uploads opts to the pass's uniform buffer without allocating into the caller's heap (encodes into internal scratch storage). Pass dev (such as frame.Device()) after a device restore, or nil to use the pass's stored device.
@@ -1313,7 +1393,11 @@ func (p *ToneMapPass) Write(dev *gpu.Device, opts ToneMapOptions) {
 }
 
 func (p *ToneMapPass) write(opts ToneMapOptions, region toneMapRegion) {
-	data := appendToneMapUniforms(p.scratch[:0], p.effectiveOptions(opts), region)
+	p.writeForFormat(opts, region, p.targetFormat)
+}
+
+func (p *ToneMapPass) writeForFormat(opts ToneMapOptions, region toneMapRegion, dstFmt gpu.TextureFormat) {
+	data := appendToneMapUniforms(p.scratch[:0], p.effectiveOptionsForFormat(opts, dstFmt), region)
 	epoch := p.dev.Epoch()
 	if p.uniformUploaded && p.lastDev == p.dev && p.lastEpoch == epoch && p.lastUniform == p.scratch {
 		return
@@ -1385,8 +1469,15 @@ func (p *ToneMapPass) Draw(pass *gpu.RenderPass, dev *gpu.Device, src *gpu.Textu
 }
 
 func (p *ToneMapPass) drawRegion(pass *gpu.RenderPass, dev *gpu.Device, src *gpu.Texture, opts ToneMapOptions, region toneMapRegion) error {
+	return p.drawRegionToFormat(pass, dev, src, opts, region, p.targetFormat)
+}
+
+func (p *ToneMapPass) drawRegionToFormat(pass *gpu.RenderPass, dev *gpu.Device, src *gpu.Texture, opts ToneMapOptions, region toneMapRegion, dstFmt gpu.TextureFormat) error {
 	if pass == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if dstFmt == gpu.FormatUndefined {
+		dstFmt = p.targetFormat
 	}
 	norm := opts.Normalized()
 	var lutTex, expTex *gpu.Texture
@@ -1400,10 +1491,14 @@ func (p *ToneMapPass) drawRegion(pass *gpu.RenderPass, dev *gpu.Device, src *gpu
 	if err != nil {
 		return err
 	}
-	p.write(norm, region)
+	pipe, err := p.pipelineForFormat(dev, dstFmt)
+	if err != nil {
+		return err
+	}
+	p.writeForFormat(norm, region, dstFmt)
 	pushPassDebugGroup(pass, "render3d.post.tonemap")
 	defer popPassDebugGroup(pass)
-	pass.SetPipeline(p.pipeline)
+	pass.SetPipeline(pipe)
 	pass.SetBindGroup(ToneMapGroup, bg)
 	pass.Draw(3, 0)
 	return nil
@@ -1448,6 +1543,13 @@ func (p *ToneMapPass) Close() error {
 	untrackGPUResource(p.pipeTrackID)
 	p.pipeTrackID = 0
 	var err error
+	for i := range p.extraPipes {
+		untrackGPUResource(p.extraPipes[i].trackID)
+		if p.extraPipes[i].pipe != nil {
+			err = errors.Join(err, p.extraPipes[i].pipe.Close())
+		}
+	}
+	p.extraPipes = nil
 	for i := range p.bgCache {
 		if p.bgCache[i].bg != nil {
 			err = errors.Join(err, p.bgCache[i].bg.Close())

@@ -850,6 +850,23 @@ type BloomPass struct {
 	cachedCompTex    *gpu.Texture
 	cachedCompBG     *gpu.BindGroup
 
+	extractLbl   string
+	blurHLbl     string
+	blurVLbl     string
+	compLbl      string
+	colorAtt     [1]gpu.ColorAttachment
+	extractBufS  [postBloomExtractUniformSize]byte
+	hBufS        [postBloomBlurUniformSize]byte
+	vBufS        [postBloomBlurUniformSize]byte
+	compBufS     [postBloomCompositeUniformSize]byte
+	lastExtract  [postBloomExtractUniformSize]byte
+	lastH        [postBloomBlurUniformSize]byte
+	lastV        [postBloomBlurUniformSize]byte
+	lastComp     [postBloomCompositeUniformSize]byte
+	lastDev      *gpu.Device
+	lastEpoch    uint32
+	uniUploaded  bool
+
 	pipeScope        *core.Scope
 	trackedTargets   trackedResourceSet
 	trackedBuffers   trackedResourceSet
@@ -890,6 +907,10 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 	p := &BloomPass{
 		cx:           cx,
 		label:        label,
+		extractLbl:   label + ".extract",
+		blurHLbl:     label + ".blur.h",
+		blurVLbl:     label + ".blur.v",
+		compLbl:      label + ".composite",
 		width:        opts.Width,
 		height:       opts.Height,
 		colorFormat:  colorFmt,
@@ -1252,27 +1273,39 @@ func (p *BloomPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 		}
 	}
 
-	// Upload uniforms (each pass reads its own dedicated uniform buffer).
-	var extractData [postBloomExtractUniformSize]byte
-	postPutFloat32(extractData[:], 0, p.cfg.Threshold)
-	postPutFloat32(extractData[:], 4, p.cfg.SoftKnee)
-	dev.WriteBuffer(p.extractBuf, 0, extractData[:])
+	// Upload uniforms (each pass reads its own dedicated uniform buffer, skipping unchanged writes in steady state).
+	postPutFloat32(p.extractBufS[:], 0, p.cfg.Threshold)
+	postPutFloat32(p.extractBufS[:], 4, p.cfg.SoftKnee)
 
 	stepX := p.cfg.Radius / float32(p.blurW)
 	stepY := p.cfg.Radius / float32(p.blurH)
-	var hData [postBloomBlurUniformSize]byte
-	postPutFloat32(hData[:], 0, stepX)
-	postPutFloat32(hData[:], 4, 0)
-	dev.WriteBuffer(p.horizBlurBuf, 0, hData[:])
+	postPutFloat32(p.hBufS[:], 0, stepX)
+	postPutFloat32(p.hBufS[:], 4, 0)
+	postPutFloat32(p.vBufS[:], 0, 0)
+	postPutFloat32(p.vBufS[:], 4, stepY)
+	postPutFloat32(p.compBufS[:], 0, p.cfg.Intensity)
 
-	var vData [postBloomBlurUniformSize]byte
-	postPutFloat32(vData[:], 0, 0)
-	postPutFloat32(vData[:], 4, stepY)
-	dev.WriteBuffer(p.vertBlurBuf, 0, vData[:])
-
-	var compData [postBloomCompositeUniformSize]byte
-	postPutFloat32(compData[:], 0, p.cfg.Intensity)
-	dev.WriteBuffer(p.compBuf, 0, compData[:])
+	epoch := dev.Epoch()
+	needAll := !p.uniUploaded || p.lastDev != dev || p.lastEpoch != epoch
+	if needAll || p.lastExtract != p.extractBufS {
+		dev.WriteBuffer(p.extractBuf, 0, p.extractBufS[:])
+		p.lastExtract = p.extractBufS
+	}
+	if needAll || p.lastH != p.hBufS {
+		dev.WriteBuffer(p.horizBlurBuf, 0, p.hBufS[:])
+		p.lastH = p.hBufS
+	}
+	if needAll || p.lastV != p.vBufS {
+		dev.WriteBuffer(p.vertBlurBuf, 0, p.vBufS[:])
+		p.lastV = p.vBufS
+	}
+	if needAll || p.lastComp != p.compBufS {
+		dev.WriteBuffer(p.compBuf, 0, p.compBufS[:])
+		p.lastComp = p.compBufS
+	}
+	p.lastDev = dev
+	p.lastEpoch = epoch
+	p.uniUploaded = true
 
 	if p.cachedExtractTex != srcColor || !p.cachedExtractBG.Valid() {
 		bg, err := dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
@@ -1311,19 +1344,19 @@ func (p *BloomPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 	}
 
 	// 1. Bright extract -> pingRT.
-	drawPostFullscreen(rec, p.label+".extract", p.pingRT.Color, p.extractPipe, p.cachedExtractBG, p.vb)
+	drawPostFullscreenScratch(rec, p.extractLbl, p.pingRT.Color, p.extractPipe, p.cachedExtractBG, p.vb, &p.colorAtt)
 
 	// 2. Separable Gaussian blur iterations: pingRT -> pongRT -> pingRT.
 	if p.cfg.Intensity > 0 && p.cfg.Radius > 0 {
 		for range p.cfg.BlurPasses {
-			drawPostFullscreen(rec, p.label+".blur.h", p.pongRT.Color, p.blurPipe, p.horizBlurBG, p.vb)
-			drawPostFullscreen(rec, p.label+".blur.v", p.pingRT.Color, p.blurPipe, p.vertBlurBG, p.vb)
+			drawPostFullscreenScratch(rec, p.blurHLbl, p.pongRT.Color, p.blurPipe, p.horizBlurBG, p.vb, &p.colorAtt)
+			drawPostFullscreenScratch(rec, p.blurVLbl, p.pingRT.Color, p.blurPipe, p.vertBlurBG, p.vb, &p.colorAtt)
 		}
 	}
 
 	// 3. Additive composite -> dstColor (or swapchain).
 	pipe := postPickPipeline(dstFmt, p.colorFormat, p.compPipe, p.compOutPipe)
-	drawPostFullscreen(rec, p.label+".composite", dstColor, pipe, p.cachedCompBG, p.vb)
+	drawPostFullscreenScratch(rec, p.compLbl, dstColor, pipe, p.cachedCompBG, p.vb, &p.colorAtt)
 	return nil
 }
 

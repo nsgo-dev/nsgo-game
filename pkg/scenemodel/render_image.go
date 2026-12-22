@@ -119,6 +119,17 @@ type ImageRenderer struct {
 	// seedEV, when hasSeedEV is set, is the full frame's converged EV that the next recordHDR applies instead of metering its own region.
 	seedEV    float32
 	hasSeedEV bool
+
+	// Persistent post-processing passes & targets reused across frames without per-frame recreation.
+	hdrSSRRT       *gpu.RenderTarget
+	hdrDoFPass     *render3d.DepthOfFieldPostPass
+	hdrLinearOutRT *gpu.RenderTarget
+	directSceneRT  *gpu.RenderTarget
+	directSSRRT    *gpu.RenderTarget
+	directComposer *render3d.PostComposer
+	directDoFPass  *render3d.DepthOfFieldPostPass
+	directLensPass *render3d.LensPass
+	lensFrame      int
 }
 
 // NewImageRenderer creates a reusable software renderer for built. It takes the HDR path when opts.HDR is set or when the scene's environment needs a tone map pass or declares fog volumes / smoke domains and opts.Shading is ShadingLit, as RenderImage does. The caller must Close it.
@@ -153,7 +164,7 @@ func NewImageRenderer(built *Built, opts RenderImageOptions) (*ImageRenderer, er
 		ir.depthFormat = gpu.FormatDepth32Float
 	}
 	var err error
-	if opts.HDR || ((built.Environment.RequiresToneMapPass() || hasVolumes) && opts.Shading == ShadingLit) {
+	if opts.HDR || ((built.Environment.RequiresToneMapPass() || built.Environment.HasLens || hasVolumes) && opts.Shading == ShadingLit) {
 		err = ir.initHDR()
 	} else {
 		err = ir.initDirect()
@@ -240,11 +251,58 @@ func (ir *ImageRenderer) initHDR() error {
 	return nil
 }
 
-// Close releases the renderer, the post target and the software device.
+// SetLensFrame sets the deterministic film grain frame counter used by native GPU lens effects
+// on subsequent Render / RenderSceneCamera calls.
+func (ir *ImageRenderer) SetLensFrame(frame int) {
+	if ir == nil {
+		return
+	}
+	ir.lensFrame = frame
+	if ir.post != nil {
+		ir.post.SetLensFrame(frame)
+	}
+	if ir.directLensPass != nil {
+		ir.directLensPass.SetGrainFrame(frame)
+	}
+}
+
+// PostTarget returns the underlying HDR [PostTarget] (and its [PostTarget.Composer]) when ir runs
+// on the HDR path, or nil on the direct path.
+func (ir *ImageRenderer) PostTarget() *PostTarget {
+	if ir == nil {
+		return nil
+	}
+	return ir.post
+}
+
+// Close releases the renderer, the post target, persistent post-processing passes, and the software device.
 func (ir *ImageRenderer) Close() {
 	if ir == nil {
 		return
 	}
+	if ir.directComposer != nil {
+		_ = ir.directComposer.Close()
+		ir.directComposer = nil
+		ir.directDoFPass = nil
+		ir.directLensPass = nil
+	}
+	if ir.directSSRRT != nil {
+		_ = ir.directSSRRT.Close()
+		ir.directSSRRT = nil
+	}
+	if ir.directSceneRT != nil {
+		_ = ir.directSceneRT.Close()
+		ir.directSceneRT = nil
+	}
+	if ir.hdrLinearOutRT != nil {
+		_ = ir.hdrLinearOutRT.Close()
+		ir.hdrLinearOutRT = nil
+	}
+	if ir.hdrSSRRT != nil {
+		_ = ir.hdrSSRRT.Close()
+		ir.hdrSSRRT = nil
+	}
+	ir.hdrDoFPass = nil
 	if ir.r != nil {
 		ir.r.Close()
 		ir.r = nil
@@ -380,18 +438,11 @@ func (ir *ImageRenderer) draw(cam *scene3d.Camera, dof render3d.DepthOfFieldConf
 	ir.stats = &stats
 	dev := ir.sr.Device()
 	enc := dev.BeginEncoder()
-	// Per-frame passes and targets close only after the encoder is submitted and the device has finished with them.
-	var closers []func() error
-	defer func() {
-		for _, c := range closers {
-			_ = c()
-		}
-	}()
 	var hdrColor *gpu.Texture
 	if ir.post != nil {
-		closers, hdrColor, err = ir.recordHDR(enc, dof, hasDOF)
+		hdrColor, err = ir.recordHDR(enc, dof, hasDOF, linear)
 	} else {
-		closers, err = ir.recordDirect(enc, dof, hasDOF)
+		err = ir.recordDirect(enc, dof, hasDOF)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -446,12 +497,7 @@ func (ir *ImageRenderer) meterFullFrame(cam *scene3d.Camera, dof render3d.DepthO
 	}
 	dev := m.sr.Device()
 	enc := dev.BeginEncoder()
-	closers, _, err := m.recordHDR(enc, dof, hasDOF)
-	defer func() {
-		for _, c := range closers {
-			_ = c()
-		}
-	}()
+	_, err := m.recordHDR(enc, dof, hasDOF, false)
 	if err != nil {
 		return 0, err
 	}
@@ -545,163 +591,311 @@ func (b *Built) ApplyScreenEffects(frame *image.RGBA) (*image.RGBA, error) {
 	return b.Environment.ScreenEffects.Reference(frame, frame.Rect.Dx(), frame.Rect.Dy(), b.Environment.ScreenEffectUniforms)
 }
 
-// recordDirect records a frame drawn straight into the RGBA8 software swapchain, with SSR and/or depth of field when the scene asks for them.
-func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func() error, err error) {
+func (ir *ImageRenderer) ensureDirectSceneTarget(dev *gpu.Device) error {
+	if ir.directSceneRT != nil && ir.directSceneRT.Valid() {
+		return nil
+	}
+	rt, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "scenemodel.render_image.direct.scene",
+		Width:       uint32(ir.width),
+		Height:      uint32(ir.height),
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: ir.depthFormat,
+	})
+	if err != nil {
+		return err
+	}
+	ir.directSceneRT = rt
+	return nil
+}
+
+func (ir *ImageRenderer) ensureDirectComposer(dev *gpu.Device) error {
+	if ir.directComposer != nil && ir.directComposer.Valid() {
+		return nil
+	}
+	comp, err := render3d.NewPostComposer(nil, dev, render3d.PostComposerOptions{
+		Label:        "scenemodel.render_image.direct.composer",
+		Width:        uint32(ir.width),
+		Height:       uint32(ir.height),
+		HDRFormat:    gpu.FormatRGBA8Unorm,
+		LDRFormat:    gpu.FormatRGBA8Unorm,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		return err
+	}
+	ir.directComposer = comp
+	return nil
+}
+
+// recordDirect records a frame drawn straight into the RGBA8 software swapchain, or through
+// persistent PostComposer stages when SSR, depth of field, or unlit lens effects are active.
+func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) error {
 	r, dev := ir.r, ir.sr.Device()
 	width, height := ir.width, ir.height
 	hasSSR := ir.built.Environment.HasSSR && ir.opts.Shading == ShadingLit
-	if hasSSR {
-		sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
-			Label:       "scenemodel.render_image.ssr.scene",
-			Width:       uint32(width),
-			Height:      uint32(height),
-			ColorFormat: gpu.FormatRGBA8Unorm,
-			DepthFormat: ir.depthFormat,
-		})
-		if err != nil {
-			return closers, err
-		}
-		closers = append(closers, sceneRT.Close)
+	hasLens := ir.built.Environment.HasLens && !ir.opts.Shading.auxiliary()
+
+	if !hasSSR && !hasDOF && !hasLens {
+		// Fast path: draw directly into the swapchain with zero offscreen passes.
+		r.RecordShadows(enc)
 		if err := r.RecordDepthPrepass(enc); err != nil {
-			return closers, err
+			return err
 		}
-		r.RecordScene(enc, gpu.RenderPassDesc{
-			Label:            "scenemodel.render_image.scene",
-			ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: ir.clearColor()}},
-			DepthStencil:     &gpu.DepthStencilAttachment{Texture: sceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
-		})
-		if !hasDOF {
-			return closers, r.RecordPost(enc, sceneRT.Color, sceneRT.Depth, nil)
+		if err := r.RecordTransmissionBackground(enc, ir.clearColor(), nil); err != nil {
+			return err
 		}
-		ssrRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
-			Label:       "scenemodel.render_image.ssr.out",
-			Width:       uint32(width),
-			Height:      uint32(height),
-			ColorFormat: gpu.FormatRGBA8Unorm,
-		})
-		if err != nil {
-			return closers, err
-		}
-		closers = append(closers, ssrRT.Close)
-		if err := r.RecordPost(enc, sceneRT.Color, sceneRT.Depth, ssrRT.Color); err != nil {
-			return closers, err
-		}
-		dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{
-			Label:        "scenemodel.render_image.dof",
-			Width:        uint32(width),
-			Height:       uint32(height),
-			ColorFormat:  gpu.FormatRGBA8Unorm,
-			OutputFormat: gpu.FormatRGBA8Unorm,
-			Config:       dof,
-		})
-		if err != nil {
-			return closers, err
-		}
-		closers = append(closers, dofPass.Close)
-		return closers, dofPass.Apply(dev, enc, ssrRT.Color, sceneRT.Depth, nil)
-	}
-	var post *render3d.PostStack3D
-	if hasDOF {
-		post, err = render3d.NewPostStack3D(nil, dev, render3d.PostStack3DOptions{
-			Width: uint32(width), Height: uint32(height),
-			ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float,
-			OutputFormat: gpu.FormatRGBA8Unorm, EnableDoF: true, DoF: dof,
-		})
-		if err != nil {
-			return closers, err
-		}
-		closers = append(closers, post.Close)
-	}
-	// Same order as the editor viewport: the shadow maps are recorded before the main pass samples them, and a `sky: color` scene clears to its sky color.
-	r.RecordShadows(enc)
-	if err := r.RecordDepthPrepass(enc); err != nil {
-		return closers, err
-	}
-	if err := r.RecordTransmissionBackground(enc, ir.clearColor(), nil); err != nil {
-		return closers, err
-	}
-	var pass *gpu.RenderPass
-	if post != nil {
-		pass = post.BeginScenePass(enc, ir.clearColor())
-	} else {
-		pass = enc.BeginRenderPass(gpu.RenderPassDesc{
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: ir.clearColor()}},
 			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
 		})
+		if pass == nil {
+			return errors.New("scenemodel: failed to begin render pass")
+		}
+		r.DrawSky(pass)
+		r.Draw(pass)
+		pass.End()
+		return nil
 	}
-	if pass == nil {
-		return closers, errors.New("scenemodel: failed to begin render pass")
-	}
-	r.DrawSky(pass)
-	r.Draw(pass)
-	pass.End()
-	if post != nil {
-		return closers, post.ApplyScene(dev, enc, nil)
-	}
-	return closers, nil
-}
 
-// recordHDR records a frame into the PostTarget's linear HDR target, runs SSR, depth of field and/or bloom there, meters converged auto exposure on the result, then tone-maps and grades it into the RGBA8 software swapchain. It returns the linear color the tone map reads.
-func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func() error, color *gpu.Texture, err error) {
-	r, post, dev := ir.r, ir.post, ir.sr.Device()
-	if err := r.RecordDepthPrepass(enc); err != nil {
-		return closers, nil, err
+	if err := ir.ensureDirectSceneTarget(dev); err != nil {
+		return err
 	}
-	r.RecordScene(enc, post.RenderPassDesc(ir.clearColor()))
-	color = post.HDRTarget().ColorTexture()
-	w, h := post.HDRTarget().Width(), post.HDRTarget().Height()
-	if r.HasSSR() {
-		ssrOut, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "scenemodel.render_image.ssr.out", Width: w, Height: h, ColorFormat: post.ColorFormat()})
-		if err != nil {
-			return closers, nil, err
+	if err := r.RecordDepthPrepass(enc); err != nil {
+		return err
+	}
+	r.RecordScene(enc, gpu.RenderPassDesc{
+		Label:            "scenemodel.render_image.scene",
+		ColorAttachments: []gpu.ColorAttachment{{Texture: ir.directSceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: ir.clearColor()}},
+		DepthStencil:     &gpu.DepthStencilAttachment{Texture: ir.directSceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
+	})
+
+	color := ir.directSceneRT.Color
+	if hasSSR {
+		if !hasDOF && !hasLens {
+			return r.RecordPost(enc, color, ir.directSceneRT.Depth, nil)
 		}
-		closers = append(closers, ssrOut.Close)
-		if err := r.RecordPost(enc, color, post.DepthTexture(), ssrOut.Color); err != nil {
-			return closers, nil, err
+		if ir.directSSRRT == nil || !ir.directSSRRT.Valid() {
+			rt, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+				Label:       "scenemodel.render_image.ssr.out",
+				Width:       uint32(width),
+				Height:      uint32(height),
+				ColorFormat: gpu.FormatRGBA8Unorm,
+			})
+			if err != nil {
+				return err
+			}
+			ir.directSSRRT = rt
 		}
-		color = ssrOut.Color
+		if err := r.RecordPost(enc, color, ir.directSceneRT.Depth, ir.directSSRRT.Color); err != nil {
+			return err
+		}
+		color = ir.directSSRRT.Color
+	}
+
+	if err := ir.ensureDirectComposer(dev); err != nil {
+		return err
 	}
 	if hasDOF {
-		dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{Label: "scenemodel.render_image.dof", Width: w, Height: h, ColorFormat: post.ColorFormat(), OutputFormat: post.ColorFormat(), Config: dof})
-		if err != nil {
-			return closers, nil, err
+		if ir.directDoFPass == nil {
+			dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{
+				Label:        "scenemodel.render_image.dof",
+				Width:        uint32(width),
+				Height:       uint32(height),
+				ColorFormat:  gpu.FormatRGBA8Unorm,
+				OutputFormat: gpu.FormatRGBA8Unorm,
+				Config:       dof,
+			})
+			if err != nil {
+				return err
+			}
+			ir.directDoFPass = render3d.NewDepthOfFieldPostPass(dofPass)
+			if err := ir.directComposer.InsertPass(0, ir.directDoFPass); err != nil {
+				_ = dofPass.Close()
+				ir.directDoFPass = nil
+				return err
+			}
+		} else if err := ir.directDoFPass.Pass().SetConfig(dof); err != nil {
+			return err
 		}
-		closers = append(closers, dofPass.Close)
-		blurred, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "scenemodel.render_image.dof.out", Width: w, Height: h, ColorFormat: post.ColorFormat()})
-		if err != nil {
-			return closers, nil, err
-		}
-		closers = append(closers, blurred.Close)
-		if err := dofPass.Apply(dev, enc, color, post.DepthTexture(), blurred.Color); err != nil {
-			return closers, nil, err
-		}
-		color = blurred.Color
+		ir.directDoFPass.SetEnabled(true)
+	} else if ir.directDoFPass != nil {
+		ir.directDoFPass.SetEnabled(false)
 	}
-	if post.HasBloom() {
-		color, err = post.ApplyBloom(enc, color)
-		if err != nil {
-			return closers, nil, err
+
+	if hasLens {
+		if ir.directLensPass == nil {
+			lp, err := render3d.NewLensPass(nil, dev, render3d.LensPassOptions{
+				Label:        "scenemodel.render_image.lens",
+				TargetFormat: gpu.FormatRGBA8Unorm,
+				Config:       ir.built.Environment.LensConfig(ir.lensFrame),
+			})
+			if err != nil {
+				return err
+			}
+			ir.directLensPass = lp
+			if err := ir.directComposer.AddPass(lp); err != nil {
+				_ = lp.Close()
+				ir.directLensPass = nil
+				return err
+			}
 		}
+		ir.directLensPass.SetGrainFrame(ir.lensFrame)
+		ir.directLensPass.SetEnabled(true)
+	} else if ir.directLensPass != nil {
+		ir.directLensPass.SetEnabled(false)
 	}
+
+	ir.directComposer.BeginFrame()
+	return ir.directComposer.Execute(dev, enc, render3d.PostFrameInputs{
+		SceneColor: color,
+		Depth:      ir.directSceneRT.Depth,
+		DstColor:   nil,
+		FrameIndex: uint32(ir.lensFrame),
+	})
+}
+
+// recordHDR records a frame into the PostTarget's linear HDR target and executes the unified
+// PostComposer pass list (SSR -> DoF -> Bloom -> AutoExposure -> ToneMap -> Lens -> swapchain)
+// using persistent GPU passes and targets with zero per-frame pass recreation. When linear is
+// true, it runs only the pre-tonemap linear HDR stages and returns the linear texture for readback.
+func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF, linear bool) (*gpu.Texture, error) {
+	r, post, dev := ir.r, ir.post, ir.sr.Device()
+	if err := r.RecordDepthPrepass(enc); err != nil {
+		return nil, err
+	}
+	r.RecordScene(enc, post.RenderPassDesc(ir.clearColor()))
+	color := post.HDRTarget().ColorTexture()
+	w, h := post.HDRTarget().Width(), post.HDRTarget().Height()
+
+	if r.HasSSR() {
+		if ir.hdrSSRRT == nil || !ir.hdrSSRRT.Valid() {
+			rt, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+				Label:       "scenemodel.render_image.ssr.out",
+				Width:       w,
+				Height:      h,
+				ColorFormat: post.ColorFormat(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			ir.hdrSSRRT = rt
+		}
+		if err := r.RecordPost(enc, color, post.DepthTexture(), ir.hdrSSRRT.Color); err != nil {
+			return nil, err
+		}
+		color = ir.hdrSSRRT.Color
+	}
+
+	// Lazily attach a persistent DepthOfFieldPostPass ahead of Bloom / AutoExposure / ToneMap.
+	if hasDOF {
+		if ir.hdrDoFPass == nil {
+			dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{
+				Label:        "scenemodel.render_image.dof",
+				Width:        w,
+				Height:       h,
+				ColorFormat:  post.ColorFormat(),
+				OutputFormat: post.ColorFormat(),
+				Config:       dof,
+			})
+			if err != nil {
+				return nil, err
+			}
+			ir.hdrDoFPass = render3d.NewDepthOfFieldPostPass(dofPass)
+			if err := post.Composer().InsertPass(0, ir.hdrDoFPass); err != nil {
+				_ = dofPass.Close()
+				ir.hdrDoFPass = nil
+				return nil, err
+			}
+		} else if err := ir.hdrDoFPass.Pass().SetConfig(dof); err != nil {
+			return nil, err
+		}
+		ir.hdrDoFPass.SetEnabled(true)
+	} else if ir.hdrDoFPass != nil {
+		ir.hdrDoFPass.SetEnabled(false)
+	}
+
+	// Keep Bloom disabled inside the composer if its intensity is non-positive, matching ApplyBloom.
+	if post.bloomPass != nil {
+		post.bloomPass.SetEnabled(post.bloom.Config().Intensity > 0)
+	}
+
+	if linear {
+		hasPreToneMap := hasDOF || (post.bloomPass != nil && post.bloomPass.Enabled())
+		if !hasPreToneMap {
+			return color, nil
+		}
+		if ir.hdrLinearOutRT == nil || !ir.hdrLinearOutRT.Valid() {
+			rt, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+				Label:       "scenemodel.render_image.linear.out",
+				Width:       w,
+				Height:      h,
+				ColorFormat: post.ColorFormat(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			ir.hdrLinearOutRT = rt
+		}
+		// Run only pre-tonemap stages into the persistent linear HDR readback target.
+		var prevAutoExp, prevToneMap, prevLens bool
+		if post.autoExpPass != nil {
+			prevAutoExp = post.autoExpPass.Enabled()
+			post.autoExpPass.SetEnabled(false)
+		}
+		if post.tonemapPass != nil {
+			prevToneMap = post.tonemapPass.Enabled()
+			post.tonemapPass.SetEnabled(false)
+		}
+		if post.lens != nil {
+			prevLens = post.lens.Enabled()
+			post.lens.SetEnabled(false)
+		}
+		defer func() {
+			if post.autoExpPass != nil {
+				post.autoExpPass.SetEnabled(prevAutoExp)
+			}
+			if post.tonemapPass != nil {
+				post.tonemapPass.SetEnabled(prevToneMap)
+			}
+			if post.lens != nil {
+				post.lens.SetEnabled(prevLens)
+			}
+		}()
+		post.BeginFrame()
+		if err := post.ExecuteInputs(enc, render3d.PostFrameInputs{
+			SceneColor:   color,
+			Depth:        post.DepthTexture(),
+			DstColor:     ir.hdrLinearOutRT.Color,
+			LinearOutput: true,
+		}); err != nil {
+			return nil, err
+		}
+		return ir.hdrLinearOutRT.Color, nil
+	}
+
 	// Each frame is metered on its own, so a frame's exposure does not depend on which frames were rendered before it or in what order. A region applies the full frame's EV: with zero elapsed time, adaptation seeded by ResetToEV stays at that EV.
-	if ir.hasSeedEV {
-		ir.hasSeedEV = false
-		post.AutoExposure().ResetToEV(ir.seedEV)
-		err = post.ApplyAutoExposure(enc, color, 0)
-	} else {
-		err = post.ConvergeAutoExposure(enc, color)
+	if post.autoExpPass != nil {
+		if ir.hasSeedEV {
+			ir.hasSeedEV = false
+			post.AutoExposure().ResetToEV(ir.seedEV)
+			post.autoExpPass.SetConverge(false)
+		} else {
+			post.autoExpPass.SetConverge(true)
+		}
 	}
-	if err != nil {
-		return closers, nil, err
+	if post.HasLens() {
+		post.SetLensFrame(ir.lensFrame)
 	}
-	pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
-	if pass == nil {
-		return closers, nil, errors.New("scenemodel: failed to begin render pass")
+	post.BeginFrame()
+	if err := post.ExecuteInputs(enc, render3d.PostFrameInputs{
+		SceneColor: color,
+		Depth:      post.DepthTexture(),
+		DstColor:   nil,
+		DeltaTime:  0,
+		FrameIndex: uint32(ir.lensFrame),
+	}); err != nil {
+		return nil, err
 	}
-	if err := post.ResolveTexture(pass, color); err != nil {
-		pass.End()
-		return closers, nil, err
-	}
-	pass.End()
-	return closers, color, nil
+	return color, nil
 }

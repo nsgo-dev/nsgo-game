@@ -3,7 +3,9 @@ package scenemodel
 import (
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/postfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -168,4 +170,41 @@ func (e Environment) LensChain(frame int) (*postfx.Chain, []core.Uniforms) {
 		return nil, nil
 	}
 	return compiledLensChain(mask), uniforms
+}
+
+// ToRender3D converts l into a native GPU [render3d.LensConfig] for [render3d.LensPass],
+// wrapping frame modulo 2^24 (lensGrainFrameWrap) to match [Environment.LensChain].
+func (l Lens) ToRender3D(frame int) render3d.LensConfig {
+	var cfg render3d.LensConfig
+	if l.HasDistortion {
+		cfg.DistortionK1 = float32(l.K1)
+		cfg.DistortionK2 = float32(l.K2)
+		cfg.DistortionScale = float32(l.Scale)
+	}
+	if l.HasChromaticAberration {
+		cfg.ChromaticAberration = float32(l.ChromaticAberration)
+	}
+	if l.HasVignette {
+		r, g, b, _ := l.VignetteColor.Components()
+		cfg.VignetteStrength = float32(l.VignetteStrength)
+		cfg.VignetteRadius = float32(l.VignetteRadius)
+		cfg.VignetteSoftness = float32(l.VignetteSoftness)
+		cfg.VignetteColor = math3d.Vec3{X: float32(r), Y: float32(g), Z: float32(b)}
+	}
+	if l.HasGrain {
+		cfg.GrainStrength = float32(l.GrainStrength)
+		cfg.GrainSize = float32(l.GrainSize)
+		cfg.GrainSeed = l.GrainSeed
+		cfg.GrainFrame = frame % lensGrainFrameWrap
+	}
+	return cfg
+}
+
+// LensConfig returns the native GPU [render3d.LensConfig] for e.Lens at frame.
+// When e.HasLens is false, the zero config (with Active() == false) is returned.
+func (e Environment) LensConfig(frame int) render3d.LensConfig {
+	if !e.HasLens {
+		return render3d.LensConfig{}
+	}
+	return e.Lens.ToRender3D(frame)
 }
