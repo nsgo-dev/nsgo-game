@@ -1,6 +1,7 @@
 package flash
 
 import (
+	"encoding/json"
 	"image"
 	"image/color"
 	"math"
@@ -162,6 +163,18 @@ func TestTheAreaOfAFlashDecides(t *testing.T) {
 	}
 	if !strings.HasSuffix(r.Windows[0].String(), "of a 10-degree field") {
 		t.Errorf("desktop window %q does not name the field", r.Windows[0])
+	}
+	// a window read back from JSON still names the field it measured
+	data, err := json.Marshal(r.Windows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Window
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back != r.Windows[0] || back.String() != r.Windows[0].String() {
+		t.Errorf("JSON round trip of %q gave %q (%s)", r.Windows[0], back, data)
 	}
 }
 
