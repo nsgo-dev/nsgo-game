@@ -17,6 +17,7 @@ NSGo keeps game tests in the same fixed-step and headless paths used by the game
 | Exact 2D drawing | `gametest.RenderOps` and `AssertGolden` | A committed PNG and the generated diff image |
 | Sprite placement or batching | `gametest.ImageDraws` and `AssertSameImages` | Image rectangles, transforms, alpha and clips |
 | A 3D render path without a GPU | `gpu.NewSoftwareRenderer`, `nsgotest` and package reference tests | CPU reference values and golden PNGs |
+| Cross-GPU 3D backend parity | `gametest.AssertBackendParity` and `scenemodel.BackendParityCorpus` | Software reference vs. Metal, Direct3D 11, OpenGL/EGL, WebGPU and WebGL 2 |
 | A long run or agent behavior | `go tool game playtest` | `playtest.report.yaml`, metrics, goals and recordings |
 | Whole-world state | `statedump.Run` and `statedump.Diff` | Deterministic YAML state dumps |
 
@@ -112,6 +113,52 @@ Run `go tool game replay` to play every recording under the directories you give
 Effects that have a CPU reference can be tested without a window or GPU. Build the input frame, call `postfx.Chain.Reference` or the effect's `Reference` function, and compare the resulting image with `gametest.AssertGolden`. The [postfx](postfx.md) guide shows the reference path and its uniforms.
 
 The 3D packages use the software renderer and CPU equations in their reference tests. `render3d` compares `EvaluateMaterial`, `ShadePoint` and related functions with GPU output and golden PNGs. Use `nsgotest.NoGPUCompute` when a test must exercise the WebGL 2 and OpenGL ES 3.0 capability profile as well as the full software device. See [render3d](render3d.md) for the existing reference fixtures.
+
+## Cross-GPU 3D visual parity
+
+Software tests alone do not catch backend shader-translation bugs, NDC Y-flips, or format divergences across Metal, Direct3D 11, OpenGL/EGL, WebGPU, and WebGL 2. `gametest.CompareImages` and `gametest.AssertBackendParity` compare a hardware or browser frame against `gpu.NewSoftwareRenderer` using RGB RMSE, PSNR, windowed luminance SSIM, per-channel thresholds, and blank-frame detection, with default tolerances keyed by `dev.Adapter().API` via `gametest.DefaultBackendParityTolerance`:
+
+| Backend (`gpu.GraphicsAPI`) | Max RMSE | Min SSIM | Channel threshold | Max exceeding share |
+| --- | --- | --- | --- | --- |
+| `software` | `0.5` | `0.999` | `1` | `0.1%` |
+| `metal`, `d3d11`, `webgpu` | `6.0` | `0.96` | `12` | `3%` |
+| `opengl`, `opengles` | `7.0` | `0.95` | `14` | `4%` |
+| `webgl2` | `8.0` | `0.94` | `16` | `5%` |
+
+```go
+func TestMetalParity(t *testing.T) {
+	corpus, err := scenemodel.BackendParityCorpus(scenemodel.BackendParityWidth, scenemodel.BackendParityHeight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr := gametest.OpenHardwareRenderer(t, scenemodel.BackendParityWidth, scenemodel.BackendParityHeight, gpu.FormatDepth24Plus)
+	ref, err := scenemodel.RenderBackendParitySoftware(corpus[0], scenemodel.BackendParityWidth, scenemodel.BackendParityHeight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := hr.Device()
+	enc := dev.BeginEncoder()
+	cleanup, err := scenemodel.RecordBackendParityScene(dev, enc, corpus[0], scenemodel.BackendParityWidth, scenemodel.BackendParityHeight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cleanup() }()
+	dev.Submit(enc.Finish())
+	got, err := hr.Image()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gametest.AssertBackendParity(t, corpus[0].Name, ref, got, gametest.ParityOptions{API: dev.Adapter().API})
+}
+```
+
+Set `NSGO_REQUIRE_HARDWARE_GPU=1` so `gametest.OpenHardwareRenderer` fails loudly instead of skipping when CI expects a hardware or EGL GPU, and set `NSGO_PARITY_DIFF_DIR` to write side-by-side composite PNGs (`reference | actual | magenta diff`) and JSON metric reports on mismatch:
+
+```sh
+NSGO_REQUIRE_HARDWARE_GPU=1 NSGO_PARITY_DIFF_DIR=/tmp/parity-diffs go tool nsgo test ./pkg/scenemodel -- -v -run TestBackendVisualParity
+```
+
+`scenemodel`'s `TestBackendVisualParity` covers seven procedural scenes (PBR metallic/roughness + normal maps, clearcoat/sheen/subsurface lobes, IBL + CSM shadows, alpha cutout + refractive transmission, skinned + morph-target meshes, toon shading + screen-space outlines, and HDR bloom + tone map + FXAA). `tools/backendparity/wasm` and `tools/backendparity/run-web.mjs` run the same corpus in Playwright Chromium under both WebGPU and WebGL 2 fallback.
 
 ## Bots, long runs and state dumps
 
