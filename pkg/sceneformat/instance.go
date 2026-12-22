@@ -425,6 +425,21 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 		return nil
 	}
 	if err := buildControllers(rootBO); err != nil {
+		var ce *ComponentError
+		if errors.As(err, &ce) && ce.Object != "" {
+			if orig, ok := strings.CutPrefix(ce.Object, prefix+"/"); ok {
+				if p := docObjectPath(resolved, -1, orig); len(p) > 0 {
+					p = append(p, "components")
+					if ce.Component != "" {
+						p = append(p, ce.Component)
+					}
+					if ce.Field != "" {
+						p = append(p, ce.Field)
+					}
+					return nil, &FieldError{Path: p, Err: err}
+				}
+			}
+		}
 		return nil, err
 	}
 	// Validate and pre-build map_event components.
@@ -898,8 +913,12 @@ func (s *BuiltScene) teardownSubtree(bo *BuiltObject, layer *BuiltLayer, keepChi
 	}
 
 	if oc := s.controllerByID[id]; oc != nil {
-		if oc.hasPathAgent && oc.pathAgent.agent != nil {
-			oc.pathAgent.agent.Close()
+		if oc.hasPathAgent {
+			s.detachPathAgentFromCrowd(&oc.pathAgent)
+			if oc.pathAgent.agent != nil {
+				oc.pathAgent.agent.Close()
+				oc.pathAgent.agent = nil
+			}
 		}
 		delete(s.controllerByID, id)
 		if s.stepping == 0 {
@@ -2101,6 +2120,7 @@ type InstancePool struct {
 	conns            []poolConnTemplate
 	origIDs          []string
 	hasNavObstacle2D bool
+	hasPathAgent     bool
 
 	free   []*instancePoolSlot
 	active int
@@ -2117,6 +2137,8 @@ type poolNodeTemplate struct {
 	material   *resource.Material
 	hasLight2D       bool
 	hasNavObstacle2D bool
+	hasPathAgent     bool
+	pathAgentSpec    pathAgentSpec
 	lightTpl         lights2d.Light
 	lightOffX  float32
 	lightOffY  float32
@@ -2177,9 +2199,10 @@ type instancePoolSlot struct {
 	childBufs  [][]ObjectDoc  // per-node pre-allocated Children slice backing arrays
 	bos        []*BuiltObject // pre-allocated BuiltObject per node
 	boChildBuf [][]*BuiltObject
-	sprites    []*sprite.Sprite
-	lights     []*lights2d.Light
-	physBodies []*physicsBinding2D
+	sprites     []*sprite.Sprite
+	lights      []*lights2d.Light
+	controllers []*objectControllers
+	physBodies  []*physicsBinding2D
 	physTrigs  []*physicsBinding2D
 	conns      []ConnectionDoc
 	bindings   []*binding
@@ -2340,6 +2363,15 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 					p.hasNavObstacle2D = true
 				}
 			}
+		}
+		if rawPA, hasPA := od.Components[PathAgentComponentName]; hasPA {
+			spec, err := decodePathAgentComponent(od.ID, rawPA)
+			if err != nil {
+				return wrapControllerComponentFieldErr(err, resolved)
+			}
+			node.hasPathAgent = true
+			node.pathAgentSpec = spec
+			p.hasPathAgent = true
 		}
 		if s.Physics != nil {
 			if err := compilePoolPhysics2D(&node, od, s.Physics, resolver); err != nil {
@@ -2675,12 +2707,15 @@ func (p *InstancePool) newSlot() *instancePoolSlot {
 		childBufs:  make([][]ObjectDoc, nNodes),
 		bos:        make([]*BuiltObject, nNodes),
 		boChildBuf: make([][]*BuiltObject, nNodes),
-		sprites:    make([]*sprite.Sprite, nNodes),
-		lights:     make([]*lights2d.Light, nNodes),
-		physBodies: make([]*physicsBinding2D, nNodes),
-		physTrigs:  make([]*physicsBinding2D, nNodes),
-		evNames:    make([]map[string]memberRef, nNodes),
-		allDocs:    make([]*ObjectDoc, nNodes),
+		sprites:     make([]*sprite.Sprite, nNodes),
+		lights:      make([]*lights2d.Light, nNodes),
+		physBodies:  make([]*physicsBinding2D, nNodes),
+		physTrigs:   make([]*physicsBinding2D, nNodes),
+		evNames:     make([]map[string]memberRef, nNodes),
+		allDocs:     make([]*ObjectDoc, nNodes),
+	}
+	if p.hasPathAgent {
+		slot.controllers = make([]*objectControllers, nNodes)
 	}
 	if p.world != nil {
 		slot.instance.Entities = make(map[string]entities.Entity, nNodes)
@@ -2728,6 +2763,12 @@ func (p *InstancePool) newSlot() *instancePoolSlot {
 		if node.hasLight2D {
 			l := node.lightTpl
 			slot.lights[i] = &l
+		}
+		if node.hasPathAgent {
+			slot.controllers[i] = &objectControllers{
+				bo:           bo,
+				hasPathAgent: true,
+			}
 		}
 		slot.bos[i] = bo
 		if i > 0 {
@@ -3029,6 +3070,25 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 					}
 				}
 			})
+		}
+	}
+	if p.hasPathAgent {
+		if s.controllerByID == nil {
+			s.controllerByID = make(map[string]*objectControllers)
+		}
+		for i := 1; i < nNodes; i++ {
+			if !p.nodes[i].hasPathAgent {
+				continue
+			}
+			oc := slot.controllers[i]
+			oc.bo = slot.bos[i]
+			oc.hasPathAgent = true
+			oc.pathAgent = newPathAgentRuntimeFromSpec(p.nodes[i].pathAgentSpec)
+			s.controllers = append(s.controllers, oc)
+			s.controllerByID[oc.bo.ID] = oc
+			if s.TiledNavMesh2D != nil || s.NavMesh2D != nil {
+				oc.pathAgent.ensureAgent(s, oc.bo)
+			}
 		}
 	}
 

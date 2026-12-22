@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/ai"
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
@@ -220,8 +221,12 @@ type BuiltScene struct {
 	lightByObj        map[string]*lights2d.Light
 	dirLightByObj     map[string]*lights2d.DirectionalLight
 	occluderOwner     []string
-	navTileSize2D     float32
-	navObstacles2D    map[string]navObstacle2DState
+	navTileSize2D         float32
+	navObstacles2D        map[string]navObstacle2DState
+	navCrowd2D            *ai.NavCrowd
+	navCrowdStaticScratch []ai.ORCAObstacle
+	navCrowdObstKeys      []string
+	pathAgentStepScratch  []pathAgentStepItem
 	lights2DSpare     *lights2d.Scene
 	appliedLighting2D *Lighting2DDoc
 	litOffBase        uint64
@@ -932,7 +937,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 
 	controllers, controllerByID, err := extractControllers(built, resolver)
 	if err != nil {
-		return nil, err
+		return nil, wrapControllerComponentFieldErr(err, pathDoc)
 	}
 	built.controllers = controllers
 	built.controllerByID = controllerByID
