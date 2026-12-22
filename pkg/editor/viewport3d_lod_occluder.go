@@ -337,7 +337,12 @@ func (e *Editor) SetObjectOccluder(id string, occ *sceneformat.OccluderDoc) erro
 	obj, _, _ := e.FindObject(id)
 	if obj == nil {
 		if info := e.ObjectOverrideInfo(id); info.Origin != ObjectLocal {
-			return e.editObjectOverride(id, "Set occluder of "+id, 2, func(ov *sceneformat.ObjectOverride, resolved, base *sceneformat.ObjectDoc) error {
+			// A "mesh" occluder needs version 4, so an override setting one raises the scene as setting it on a local object does.
+			minVersion := 2
+			if occ != nil && occ.Mode == sceneformat.OccluderMesh {
+				minVersion = sceneformat.CurrentVersion
+			}
+			return e.editObjectOverride(id, "Set occluder of "+id, minVersion, func(ov *sceneformat.ObjectOverride, resolved, base *sceneformat.ObjectDoc) error {
 				if occluderEqual(resolved.Occluder, occ) {
 					return nil
 				}
