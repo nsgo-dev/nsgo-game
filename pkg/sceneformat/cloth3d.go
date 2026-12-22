@@ -135,23 +135,48 @@ var cloth3DGridFields = []string{"width", "height", "cols", "rows", "pins"}
 // cloth3DMeshFields are the fields that read a mesh cloth's vertices and so need mesh.
 var cloth3DMeshFields = []string{"maxDistanceAttribute", "maxDistanceScale", "backstopAttribute", "backstopScale"}
 
-// cloth3DFieldConflict returns the first field of m that does not apply to the kind of cloth m declares, with the reason, or "" when every field applies.
+// cloth3DFieldConflict returns the first field of m that does not apply to the kind of cloth m declares, with the reason, or "" when every field applies. A field left at its default is no conflict: the editor writes every field at its default when it adds the component.
 func cloth3DFieldConflict(m map[string]any) (string, string) {
+	ct := Cloth3DComponent()
 	mesh, _ := m["mesh"].(string)
 	if mesh != "" {
 		for _, k := range cloth3DGridFields {
-			if _, has := m[k]; has {
+			if cloth3DFieldSet(&ct, m, k) {
 				return k, fmt.Sprintf("shapes a grid cloth and does not apply with mesh %q; remove it", mesh)
 			}
 		}
 		return "", ""
 	}
 	for _, k := range cloth3DMeshFields {
-		if _, has := m[k]; has {
+		if cloth3DFieldSet(&ct, m, k) {
 			return k, "reads the vertices of a mesh cloth and needs mesh"
 		}
 	}
 	return "", ""
+}
+
+// cloth3DFieldSet reports whether m gives field k of ct a value other than its default; an empty pins list counts as the default.
+func cloth3DFieldSet(ct *ComponentType, m map[string]any, k string) bool {
+	v, has := m[k]
+	if !has || v == nil {
+		return false
+	}
+	if k == "pins" {
+		switch xs := v.(type) {
+		case []string:
+			return len(xs) > 0
+		case []any:
+			return len(xs) > 0
+		}
+		return true
+	}
+	f, _ := ct.Field(k)
+	norm, msg := f.check(v)
+	if msg != "" {
+		return true
+	}
+	def, _ := f.check(f.Default)
+	return norm != def
 }
 
 // ParseCloth3DVertexAttribute splits a cloth3d maxDistanceAttribute or backstopAttribute selector into the glTF vertex attribute it names, "COLOR_0" or an application-specific attribute starting with an underscore, and the component it reads (0 to 3). COLOR_0 needs a channel (.r, .g, .b or .a); an underscore attribute reads .x, .y, .z or .w, or its first component without one.

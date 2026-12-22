@@ -379,7 +379,7 @@ An object can declare the built-in `cloth3d` component (registered with the phys
 | `bendCompliance` | `0.01` | Dihedral bending constraint compliance in `1 / (N·m)` per hinge (`>= 0`, matching `physics3d.ClothConfig.BendCompliance`; small values behave like stiff card, while soft fabrics use larger values such as `50`–`500` or `disableBending: true`). |
 | `disableBending` | `false` | Omits dihedral bending constraints when `true`. |
 | `pins` | `[]` | Pinned corners (`topLeft`, `topRight`, `bottomLeft`, `bottomRight`) and edges (`top`, `bottom`, `left`, `right`). |
-| `mesh` | `""` | Drawing node whose one triangle primitive is simulated instead of a grid: an object ID or `<objectID>/<glTF node name>`. `width`, `height`, `cols`, `rows` and `pins` are refused with it. |
+| `mesh` | `""` | Drawing node whose one triangle primitive is simulated instead of a grid: an object ID or `<objectID>/<glTF node name>`. `width`, `height`, `cols`, `rows` and `pins` are refused with it unless left at their defaults. |
 | `maxDistanceAttribute`, `maxDistanceScale` | `""`, `1.0` | Mesh cloth only: the vertex attribute (`COLOR_0.r` to `.a`, or an underscore attribute such as `_MAX_DISTANCE` with an optional `.x` to `.w`) giving each vertex's max distance from its skinned position, times the scale in meters. `0` keeps a vertex skinned; empty leaves every vertex free. |
 | `backstopAttribute`, `backstopScale` | `""`, `1.0` | Mesh cloth only: the vertex attribute giving how far behind its skinned position, against the skinned normal, a vertex may move, times the scale in meters; empty disables the backstop. |
 | `friction` | `0.4` | Coulomb friction coefficient against static colliders (`>= 0`). |
