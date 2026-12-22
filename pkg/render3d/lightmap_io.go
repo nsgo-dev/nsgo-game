@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"math"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
@@ -29,6 +30,9 @@ const (
 
 	// LightmapSidecarSuffix is the suffix used for baked scene lightmap sidecar files beside a scene (for example "scenes/level.lightmaps.yaml").
 	LightmapSidecarSuffix = ".lightmaps.yaml"
+
+	// MaxShadowmaskChannels is the maximum number of mixed lights packed into one RGBA8 shadowmask atlas (R, G, B, A).
+	MaxShadowmaskChannels = 4
 )
 
 // LightmapSidecarPath returns the default slash-separated lightmap sidecar path beside scenePath
@@ -83,6 +87,10 @@ type LightmapAtlasDoc struct {
 	Path string `yaml:"path" schema:"required,minLength=1"`
 	// DirectionalPath is an optional slash-separated path from the project root to the companion L1 SH directional atlas PNG when directional lightmaps were baked.
 	DirectionalPath string `yaml:"directionalPath,omitempty"`
+	// ShadowmaskPath is an optional slash-separated path from the project root to the companion 4-channel linear RGBA8 shadowmask atlas PNG when mixed lights were baked.
+	ShadowmaskPath string `yaml:"shadowmaskPath,omitempty"`
+	// ShadowmaskLights lists up to 4 scene light object IDs assigned to the R, G, B, and A channels of ShadowmaskPath in order.
+	ShadowmaskLights []string `yaml:"shadowmaskLights,omitempty" schema:"maxItems=4"`
 	// Width is the atlas width in texels (must be positive).
 	Width int `yaml:"width" schema:"required,minimum=1"`
 	// Height is the atlas height in texels (must be positive).
@@ -207,6 +215,27 @@ func ValidateLightmapSidecarDoc(d *LightmapSidecarDoc) error {
 		if a.DirectionalPath != "" && !validSidecarProjectPath(a.DirectionalPath) {
 			return loaderr.Errorf(prefix+".directionalPath", "set directionalPath to a slash-separated path relative to the project root", "%w: atlas %q has invalid directionalPath %q", ErrInvalidLightmap, a.ID, a.DirectionalPath)
 		}
+		if a.ShadowmaskPath != "" && !validSidecarProjectPath(a.ShadowmaskPath) {
+			return loaderr.Errorf(prefix+".shadowmaskPath", "set shadowmaskPath to a slash-separated path relative to the project root", "%w: atlas %q has invalid shadowmaskPath %q", ErrInvalidLightmap, a.ID, a.ShadowmaskPath)
+		}
+		if len(a.ShadowmaskLights) > MaxShadowmaskChannels {
+			return loaderr.Errorf(prefix+".shadowmaskLights", fmt.Sprintf("list at most %d mixed light IDs in shadowmaskLights (R, G, B, A channels)", MaxShadowmaskChannels), "%w: atlas %q has %d shadowmaskLights (max %d)", ErrInvalidLightmap, a.ID, len(a.ShadowmaskLights), MaxShadowmaskChannels)
+		}
+		if len(a.ShadowmaskLights) > 0 && a.ShadowmaskPath == "" {
+			return loaderr.Errorf(prefix+".shadowmaskPath", "set shadowmaskPath when shadowmaskLights is non-empty", "%w: atlas %q lists shadowmaskLights without shadowmaskPath", ErrInvalidLightmap, a.ID)
+		}
+		if len(a.ShadowmaskLights) > 0 {
+			seenLights := make(map[string]bool, len(a.ShadowmaskLights))
+			for li, lid := range a.ShadowmaskLights {
+				if strings.TrimSpace(lid) == "" {
+					return loaderr.Errorf(fmt.Sprintf("%s.shadowmaskLights[%d]", prefix, li), "set each shadowmaskLights entry to a non-empty scene light object ID", "%w: atlas %q shadowmaskLights[%d] is empty", ErrInvalidLightmap, a.ID, li)
+				}
+				if seenLights[lid] {
+					return loaderr.Errorf(fmt.Sprintf("%s.shadowmaskLights[%d]", prefix, li), "list each mixed light ID at most once per atlas", "%w: atlas %q has duplicate shadowmask light ID %q", ErrInvalidLightmap, a.ID, lid)
+				}
+				seenLights[lid] = true
+			}
+		}
 		if a.Width <= 0 || a.Width > maxSidecarAtlasDim {
 			return loaderr.Errorf(prefix+".width", "set width to a positive integer up to 16384", "%w: atlas %q width %d must be in [1, %d]", ErrInvalidLightmap, a.ID, a.Width, maxSidecarAtlasDim)
 		}
@@ -315,6 +344,9 @@ func EncodeLightmapSidecar(d *LightmapSidecarDoc) ([]byte, error) {
 	cp.Atlases = make([]LightmapAtlasDoc, len(d.Atlases))
 	for i, a := range d.Atlases {
 		a.RGBMMaxRange = cleanZero32(a.RGBMMaxRange)
+		if len(a.ShadowmaskLights) > 0 {
+			a.ShadowmaskLights = slices.Clone(a.ShadowmaskLights)
+		}
 		cp.Atlases[i] = a
 	}
 	cp.Objects = make([]LightmapObjectDoc, len(d.Objects))

@@ -64,6 +64,18 @@
           "description": "DirectionalPath is an optional slash-separated path from the project root to the companion L1 SH directional atlas PNG when directional lightmaps were baked.",
           "type": "string"
         },
+        "shadowmaskPath": {
+          "description": "ShadowmaskPath is an optional slash-separated path from the project root to the companion 4-channel linear RGBA8 shadowmask atlas PNG when mixed lights were baked.",
+          "type": "string"
+        },
+        "shadowmaskLights": {
+          "description": "ShadowmaskLights lists up to 4 scene light object IDs assigned to the R, G, B, and A channels of ShadowmaskPath in order.",
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string"
+          }
+        },
         "width": {
           "description": "Width is the atlas width in texels (must be positive).",
           "type": "integer",
