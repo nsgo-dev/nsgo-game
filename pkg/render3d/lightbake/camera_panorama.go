@@ -29,9 +29,9 @@ const (
 	PanoramaFisheyeEquidistant
 	// PanoramaFisheyeEquisolid keeps solid angle in proportion to image area, as most real fisheye lenses nearly do: the angle from the view direction is 2*asin(r / (2*FocalLength)) at r millimeters from the middle of the sensor.
 	PanoramaFisheyeEquisolid
-	// PanoramaFisheyePolynomial takes the angle from the view direction from Polynomial, to match a measured lens.
+	// PanoramaFisheyePolynomial takes the angle from the view direction from Polynomial, to match a measured lens. Only FieldOfView bounds the image, so where a fit turns back beyond the radii it was measured for, a FieldOfView it should not reach can show a second ring outside the circle.
 	PanoramaFisheyePolynomial
-	// PanoramaMirrorBall shows the whole sphere as a distant viewer sees it reflected in a mirrored ball, the camera's view direction in the middle and the opposite one around the rim. The ball fills the largest circle that fits in the image.
+	// PanoramaMirrorBall shows the whole sphere squeezed into a disk as a mirrored ball reflects it to a distant viewer, the camera's view direction in the middle and the opposite one around the rim. The camera's right stays on the right, so the image is a photograph of such a ball flipped left to right. The ball fills the largest circle that fits in the image.
 	PanoramaMirrorBall
 	// PanoramaCylindrical projects from the middle of an upright cylinder of radius 1 around the camera: longitude is even over the image's width and height on the cylinder over its height, so vertical lines stay straight.
 	PanoramaCylindrical
