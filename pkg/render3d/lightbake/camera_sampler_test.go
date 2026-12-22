@@ -97,6 +97,39 @@ func TestSobolSamplerStratifiesPrefixes(t *testing.T) {
 	}
 }
 
+func TestSobolSamplerShufflesSets(t *testing.T) {
+	// Without its own order of the sequence's points, one set's number would decide another's, and the product of two decisions, such as a light's point after a bounce, would be sampled along a few lines only. Of the 256 cells two independent numbers share, 256 samples reach about 162, while two numbers in the same order reach 16.
+	const samples, grid, pixels = 256, 16, 8
+	var drawn [pixels][samples][][3]float32
+	for pixel := range drawn {
+		for s := range samples {
+			drawn[pixel][s] = openedSets(3, pixel, 5, s)
+		}
+	}
+	sets := len(drawn[0][0])
+	least := samples
+	for a := range 3 * sets {
+		for b := range a / 3 * 3 {
+			reached := 0
+			for pixel := range drawn {
+				var seen [grid * grid]bool
+				for _, row := range drawn[pixel] {
+					cell := int(row[a/3][a%3]*grid)*grid + int(row[b/3][b%3]*grid)
+					if !seen[cell] {
+						seen[cell] = true
+						reached++
+					}
+				}
+			}
+			least = min(least, reached/pixels)
+			if reached < 120*pixels {
+				t.Errorf("numbers %d and %d of a sample reach %d of %d cells on average", a, b, reached/pixels, grid*grid)
+			}
+		}
+	}
+	t.Logf("every pair of numbers reaches at least %d cells on average", least)
+}
+
 func TestSobolSamplerNumbersAreUniformAndIndependent(t *testing.T) {
 	// A single sample index over many pixels must look like independent uniform numbers, or a pixel's average would be biased whatever its sample count.
 	const size = 128
