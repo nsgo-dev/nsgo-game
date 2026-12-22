@@ -340,7 +340,8 @@ func UpdateAssetsPlanItem(data []byte, id string, fn func(*AssetsPlanItem)) ([]b
 	if bi < 0 {
 		return nil, loaderr.Errorf("", "name an item the plan lists", "project: assets plan has no item %q", id)
 	}
-	item := plan.Batches[bi].Assets[ai]
+	orig := plan.Batches[bi].Assets[ai]
+	item := orig
 	fn(&item)
 	plan.Batches[bi].Assets[ai] = item
 	if err := ValidateAssetsPlan(plan); err != nil {
@@ -354,11 +355,14 @@ func UpdateAssetsPlanItem(data []byte, id string, fn func(*AssetsPlanItem)) ([]b
 	if itemNode == nil {
 		return nil, fmt.Errorf("project: assets plan item %q has no mapping in the document", id)
 	}
-	var fresh yaml.Node
-	if err := fresh.Encode(item); err != nil {
+	var before, after yaml.Node
+	if err := before.Encode(orig); err != nil {
 		return nil, fmt.Errorf("project: encode assets plan item: %w", err)
 	}
-	mergeAssetsPlanMapping(itemNode, &fresh)
+	if err := after.Encode(item); err != nil {
+		return nil, fmt.Errorf("project: encode assets plan item: %w", err)
+	}
+	mergeAssetsPlanMapping(itemNode, &before, &after)
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -395,11 +399,15 @@ func assetsPlanItemNode(doc *yaml.Node, bi, ai int) *yaml.Node {
 	return nil
 }
 
-// mergeAssetsPlanMapping makes the scalar mapping old hold fresh's keys and values while keeping old's key order, comments and unchanged value nodes. Keys fresh adds go after old's; the comments of a key fresh drops go above the key that follows it, or below the last value when none does.
-func mergeAssetsPlanMapping(old, fresh *yaml.Node) {
-	want := map[string]*yaml.Node{}
-	for i := 0; i+1 < len(fresh.Content); i += 2 {
-		want[fresh.Content[i].Value] = fresh.Content[i+1]
+// mergeAssetsPlanMapping changes the scalar mapping old, which decodes to the item before encodes, so that it decodes to the item after encodes. Only the fields whose encoded value differs between before and after are touched, so old's key order, comments and every other value node are kept as written, including a zero value an omitempty encoding leaves out. A changed field is rewritten in place, keeping its comments; a field after adds goes after old's keys; the comments of a field after drops go above the key that follows it, or below the last value when none does.
+func mergeAssetsPlanMapping(old, before, after *yaml.Node) {
+	was, want := scalarMappingValues(before), scalarMappingValues(after)
+	changed := func(key string) bool {
+		b, a := was[key], want[key]
+		if b == nil || a == nil {
+			return b != a
+		}
+		return b.Value != a.Value || b.ShortTag() != a.ShortTag()
 	}
 	var content []*yaml.Node
 	var orphan []string
@@ -410,24 +418,25 @@ func mergeAssetsPlanMapping(old, fresh *yaml.Node) {
 		}
 		content = append(content, key, val)
 	}
-	kept := map[string]bool{}
+	present := map[string]bool{}
 	for i := 0; i+1 < len(old.Content); i += 2 {
 		key, val := old.Content[i], old.Content[i+1]
-		nv, ok := want[key.Value]
-		if !ok {
+		present[key.Value] = true
+		if !changed(key.Value) {
+			emit(key, val)
+			continue
+		}
+		nv := want[key.Value]
+		if nv == nil {
 			orphan = append(orphan, nodeComments(key, val)...)
 			continue
 		}
-		kept[key.Value] = true
-		if val.Kind != yaml.ScalarNode || nv.Kind != yaml.ScalarNode || val.Value != nv.Value || val.ShortTag() != nv.ShortTag() {
-			nv.HeadComment, nv.LineComment, nv.FootComment = val.HeadComment, val.LineComment, val.FootComment
-			val = nv
-		}
-		emit(key, val)
+		nv.HeadComment, nv.LineComment, nv.FootComment = val.HeadComment, val.LineComment, val.FootComment
+		emit(key, nv)
 	}
-	for i := 0; i+1 < len(fresh.Content); i += 2 {
-		if !kept[fresh.Content[i].Value] {
-			emit(fresh.Content[i], fresh.Content[i+1])
+	for i := 0; i+1 < len(after.Content); i += 2 {
+		if !present[after.Content[i].Value] {
+			emit(after.Content[i], after.Content[i+1])
 		}
 	}
 	if len(orphan) > 0 && len(content) >= 2 {
@@ -435,6 +444,15 @@ func mergeAssetsPlanMapping(old, fresh *yaml.Node) {
 		last.FootComment = joinComments(append([]string{last.FootComment}, orphan...)...)
 	}
 	old.Content = content
+}
+
+// scalarMappingValues indexes a mapping node's values by key.
+func scalarMappingValues(m *yaml.Node) map[string]*yaml.Node {
+	out := map[string]*yaml.Node{}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		out[m.Content[i].Value] = m.Content[i+1]
+	}
+	return out
 }
 
 // nodeComments returns the non-empty comments of a key and its value in document order.
