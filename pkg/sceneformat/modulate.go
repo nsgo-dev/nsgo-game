@@ -742,34 +742,8 @@ func (l *BuiltLayer) drawWithModulateScopeFilteredZ(d *core.Drawing, view *tilem
 	}
 
 	// Suppress objects culled by cullMask or excluded by lightFilter for this draw call.
-	type savedSprite struct {
-		sp    *sprite.Sprite
-		alpha float32
-		tint  core.Color
-	}
-	var savedSprites []savedSprite
-	if cullMask != 0 || lightFilter != lightFilterAll {
-		var walk func(objs []*BuiltObject)
-		walk = func(objs []*BuiltObject) {
-			for _, bo := range objs {
-				if bo == nil {
-					continue
-				}
-				if bo.Sprite != nil && (!visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter)) {
-					savedSprites = append(savedSprites, savedSprite{sp: bo.Sprite, alpha: bo.Sprite.Alpha, tint: bo.Sprite.Tint})
-					bo.Sprite.Alpha = 0
-				}
-				walk(bo.Children)
-			}
-		}
-		walk(l.Objects)
-		defer func() {
-			for i := len(savedSprites) - 1; i >= 0; i-- {
-				s := savedSprites[i]
-				s.sp.Alpha = s.alpha
-				s.sp.Tint = s.tint
-			}
-		}()
+	if restore := suppressCulledSprites(l.Objects, cullMask, lightFilter); restore != nil {
+		defer restore()
 	}
 
 	drawTilemaps := lightFilter != lightFilterUnlitOnly
@@ -810,35 +784,45 @@ func (l *BuiltLayer) drawWithModulateScopeFilteredZ(d *core.Drawing, view *tilem
 	l.drawObjectsWithCullScopeFiltered(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 }
 
-func (l *BuiltLayer) drawUnmodulatedContent(d *core.Drawing, view *tilemap.Camera, sceneScope *core.Scope, cullMask uint32, lightFilter objectLightFilter) {
+func suppressCulledSprites(objs []*BuiltObject, cullMask uint32, lightFilter objectLightFilter) func() {
+	if (cullMask == 0 && lightFilter == lightFilterAll) || len(objs) == 0 {
+		return nil
+	}
 	type savedSprite struct {
 		sp    *sprite.Sprite
 		alpha float32
 		tint  core.Color
 	}
 	var savedSprites []savedSprite
-	if cullMask != 0 || lightFilter != lightFilterAll {
-		var walk func(objs []*BuiltObject)
-		walk = func(objs []*BuiltObject) {
-			for _, bo := range objs {
-				if bo == nil {
-					continue
-				}
-				if bo.Sprite != nil && (!visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter)) {
-					savedSprites = append(savedSprites, savedSprite{sp: bo.Sprite, alpha: bo.Sprite.Alpha, tint: bo.Sprite.Tint})
-					bo.Sprite.Alpha = 0
-				}
-				walk(bo.Children)
+	var walk func(list []*BuiltObject)
+	walk = func(list []*BuiltObject) {
+		for _, bo := range list {
+			if bo == nil {
+				continue
 			}
+			if bo.Sprite != nil && (!visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter)) {
+				savedSprites = append(savedSprites, savedSprite{sp: bo.Sprite, alpha: bo.Sprite.Alpha, tint: bo.Sprite.Tint})
+				bo.Sprite.Alpha = 0
+			}
+			walk(bo.Children)
 		}
-		walk(l.Objects)
-		defer func() {
-			for i := len(savedSprites) - 1; i >= 0; i-- {
-				s := savedSprites[i]
-				s.sp.Alpha = s.alpha
-				s.sp.Tint = s.tint
-			}
-		}()
+	}
+	walk(objs)
+	if len(savedSprites) == 0 {
+		return nil
+	}
+	return func() {
+		for i := len(savedSprites) - 1; i >= 0; i-- {
+			s := savedSprites[i]
+			s.sp.Alpha = s.alpha
+			s.sp.Tint = s.tint
+		}
+	}
+}
+
+func (l *BuiltLayer) drawUnmodulatedContent(d *core.Drawing, view *tilemap.Camera, sceneScope *core.Scope, cullMask uint32, lightFilter objectLightFilter) {
+	if restore := suppressCulledSprites(l.Objects, cullMask, lightFilter); restore != nil {
+		defer restore()
 	}
 	drawTilemaps := lightFilter != lightFilterUnlitOnly
 	if l.Map != nil && l.Map.HasAltZ() {

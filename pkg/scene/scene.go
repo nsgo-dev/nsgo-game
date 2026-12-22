@@ -168,7 +168,10 @@ type Layer struct {
 	opacitySet        bool
 	scaleSet          bool
 	lightMaskSet      bool
-	isolateOffID      uint64
+	isolateSlots      []uint64
+	isolateLastTarget *core.Drawing
+	isolateLastOps    int
+	isolateTargetUses int
 	texCache          *CachedGroup
 	order             []Item
 	itemScratch       []Item
@@ -452,20 +455,31 @@ func (s *Scene) Update(dt time.Duration) {
 	}
 }
 
-// ReleaseCaches releases retained CacheAsTexture offscreen images across every layer and cached group item in s.
+// ReleaseCaches releases retained CacheAsTexture offscreen images across every layer and cached group item in s (including nested groups).
 func (s *Scene) ReleaseCaches() {
 	if s == nil {
 		return
 	}
+	visited := make(map[any]bool)
 	for _, l := range s.Layers {
 		if l == nil {
 			continue
 		}
 		l.ReleaseCache()
-		for _, it := range l.Items {
-			if it.CachedGroup != nil {
-				it.CachedGroup.Release()
-			}
+		releaseItemCaches(l.Items, visited)
+	}
+}
+
+func releaseItemCaches(items []Item, visited map[any]bool) {
+	for _, it := range items {
+		if cg := it.CachedGroup; cg != nil && !visited[cg] {
+			visited[cg] = true
+			cg.Release()
+			releaseItemCaches(cg.Items, visited)
+		}
+		if g := it.CanvasGroup; g != nil && !visited[g] {
+			visited[g] = true
+			releaseItemCaches(g.Items, visited)
 		}
 	}
 }
@@ -486,7 +500,7 @@ func (s *Scene) Draw(d *core.Drawing) {
 		if l == nil || !l.Visible || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
 			continue
 		}
-		totalBBC += l.countActiveBackBufferCopies()
+		totalBBC += l.countActiveBackBufferCopies(s.Tint)
 	}
 	if totalBBC > 0 {
 		s.drawWithBackBufferCopies(d, layers, totalBBC)
@@ -530,11 +544,17 @@ func (s *Scene) DrawLit(d *core.Drawing, drawLight func(d *core.Drawing, mask ui
 	defer clear(s.order)
 
 	var visible []*Layer
+	totalBBC := 0
 	for _, l := range layers {
 		if l == nil || !l.Visible || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
 			continue
 		}
 		visible = append(visible, l)
+		totalBBC += l.countActiveBackBufferCopies(s.Tint)
+	}
+	if totalBBC > 0 {
+		s.drawLitWithBackBufferCopies(d, visible, totalBBC, drawLight)
+		return
 	}
 
 	canIsolate := s.Camera != nil && s.Camera.Width > 0 && s.Camera.Height > 0
@@ -602,11 +622,17 @@ func (s *Scene) DrawLitRange(d *core.Drawing, splitZ bool, drawLight func(d *cor
 	defer clear(s.order)
 
 	var visible []*Layer
+	totalBBC := 0
 	for _, l := range layers {
 		if l == nil || !l.Visible || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
 			continue
 		}
 		visible = append(visible, l)
+		totalBBC += l.countActiveBackBufferCopies(s.Tint)
+	}
+	if totalBBC > 0 {
+		s.drawLitRangeWithBackBufferCopies(d, visible, totalBBC, splitZ, drawLight)
+		return
 	}
 
 	canIsolate := s.Camera != nil && s.Camera.Width > 0 && s.Camera.Height > 0

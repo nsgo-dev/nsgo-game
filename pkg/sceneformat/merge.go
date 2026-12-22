@@ -2052,14 +2052,20 @@ func (m *sceneMerger) mergeCanvasGroup(st *sideTracker, ctx conflictCtx, prefix 
 		st.mark(true, false)
 		return ours.Clone()
 	}
-	if ours == nil || theirs == nil {
+	if base != nil && (ours == nil || theirs == nil) {
 		st.mark(true, true)
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
 		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
 			Layer:   ctx.layer,
 			Object:  ctx.object,
 			Target:  ctx.target,
 			Field:   prefix,
-			Message: "canvasGroup added/removed on one side and edited on the other",
+			Message: msg,
 			Base:    toYAMLValue(base),
 			Ours:    toYAMLValue(ours),
 			Theirs:  toYAMLValue(theirs),
@@ -2096,14 +2102,20 @@ func (m *sceneMerger) mergeBackBufferCopy(st *sideTracker, ctx conflictCtx, pref
 		st.mark(true, false)
 		return ours.Clone()
 	}
-	if ours == nil || theirs == nil {
+	if base != nil && (ours == nil || theirs == nil) {
 		st.mark(true, true)
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
 		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
 			Layer:   ctx.layer,
 			Object:  ctx.object,
 			Target:  ctx.target,
 			Field:   prefix,
-			Message: "backBufferCopy added/removed on one side and edited on the other",
+			Message: msg,
 			Base:    toYAMLValue(base),
 			Ours:    toYAMLValue(ours),
 			Theirs:  toYAMLValue(theirs),

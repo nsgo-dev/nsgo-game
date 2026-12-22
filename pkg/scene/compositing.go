@@ -247,10 +247,69 @@ type CanvasGroup struct {
 	// Visible controls whether the group draws when placed in a Layer.
 	Visible bool
 
-	alphaSet bool
-	slots    []uint64
-	depth    int
-	helper   Layer
+	alphaSet      bool
+	slots         []uint64
+	depth         int
+	lastTarget    *core.Drawing
+	lastTargetOps int
+	targetUses    int
+	pendingProbe  *probedSubtree
+	helper        Layer
+}
+
+type probedSubtree struct {
+	rect  math2d.Rect
+	items []probedDrawable
+	draw  *core.Drawing
+	ok    bool
+}
+
+func nextTargetSlot(d *core.Drawing, lastTarget **core.Drawing, lastOps *int, uses *int) int {
+	if *lastTarget == d && len(d.Ops) >= *lastOps {
+		slot := *uses
+		*uses = slot + 1
+		*lastOps = len(d.Ops)
+		return slot
+	}
+	*lastTarget = d
+	*uses = 1
+	*lastOps = len(d.Ops)
+	return 0
+}
+
+func scopePixelRatio(scope *core.Scope) float32 {
+	if scope == nil {
+		return 1
+	}
+	dpr := float32(1)
+	scope.Run(func() {
+		if env := scope.Env(); env != nil {
+			if r := env.PixelRatio(); isFinite32(r) && r > 0 {
+				dpr = r
+			}
+		}
+	})
+	return dpr
+}
+
+// shiftDrawing returns a drawing equivalent to src preceded by Translate(dx, dy)
+// without mutating src, when src contains no op-index-bearing Slots or ViewPaints.
+func shiftDrawing(src *core.Drawing, dx, dy float32) (*core.Drawing, bool) {
+	if src == nil {
+		return nil, false
+	}
+	if dx == 0 && dy == 0 {
+		return src, true
+	}
+	if len(src.Slots) > 0 || len(src.ViewPaints) > 0 {
+		return nil, false
+	}
+	shifted := *src
+	ops := make([]core.DrawOp, len(src.Ops)+1)
+	ops[0] = core.DrawOp{Kind: core.DrawTranslate, X: dx, Y: dy}
+	copy(ops[1:], src.Ops)
+	shifted.Ops = ops
+	return &shifted, true
 }
 
 // NewCanvasGroup returns a visible CanvasGroup with Alpha 1 and draw as its Draw callback.
@@ -392,7 +451,6 @@ func (g *CanvasGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 
 	depth := g.depth
 	if depth >= maxCompositingNestDepth {
-		g.drawSubtree(d, stats, nil, nil)
 		return
 	}
 	g.depth = depth + 1
@@ -401,6 +459,12 @@ func (g *CanvasGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 	var rawRect math2d.Rect
 	var probedDraw *core.Drawing
 	var probedItems []probedDrawable
+	var cleanups []func()
+	defer func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}()
 	hasRect := false
 
 	switch r, st := classifyBounds(g.Bounds); st {
@@ -410,7 +474,13 @@ func (g *CanvasGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 		rawRect = r
 		hasRect = true
 	default:
-		rawRect, probedItems, probedDraw, hasRect = computeSubtreeBoundsWithProbe(g.Items, g.Draw)
+		if p := g.pendingProbe; p != nil {
+			g.pendingProbe = nil
+			rawRect, probedItems, probedDraw, hasRect = p.rect, p.items, p.draw, p.ok
+		} else {
+			visited := map[any]bool{g: true}
+			rawRect, probedItems, probedDraw, hasRect = computeSubtreeBoundsWithProbeDepth(g.Items, g.Draw, depth+1, visited, &cleanups)
+		}
 	}
 	if !hasRect {
 		return
@@ -420,7 +490,8 @@ func (g *CanvasGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 		return
 	}
 
-	slotID := g.ensureSlot(depth)
+	targetSlot := nextTargetSlot(d, &g.lastTarget, &g.lastTargetOps, &g.targetUses)
+	slotID := g.ensureSlot(targetSlot*maxCompositingNestDepth + depth)
 	ver := nextSceneCanvasGroupOffscreenVer.Add(1)
 
 	offDraw := core.NewDrawing(nil)
@@ -466,22 +537,45 @@ func (g *CanvasGroup) drawSubtree(dst *core.Drawing, stats *sprite.DrawCounter, 
 }
 
 func (g *CanvasGroup) contentBounds() (math2d.Rect, bool) {
-	if g == nil || (len(g.Items) == 0 && g.Draw == nil) {
+	return g.contentBoundsDepth(0, make(map[any]bool), nil)
+}
+
+func (g *CanvasGroup) contentBoundsDepth(depth int, visited map[any]bool, cleanups *[]func()) (math2d.Rect, bool) {
+	if g == nil || (len(g.Items) == 0 && g.Draw == nil) || depth >= maxCompositingNestDepth {
 		return math2d.Rect{}, false
 	}
-	if r, ok := boundsToRect(g.Bounds); ok {
+	if visited != nil && visited[g] {
+		return math2d.Rect{}, false
+	}
+	switch r, st := classifyBounds(g.Bounds); st {
+	case boundsInvalid:
+		return math2d.Rect{}, false
+	case boundsValid:
 		p := sanitizeCompositingPadding(g.Padding)
 		return math2d.Rect{X: r.X - p, Y: r.Y - p, W: r.W + 2*p, H: r.H + 2*p}, true
 	}
-	r, _, _, ok := computeSubtreeBoundsWithProbe(g.Items, g.Draw)
+	if visited == nil {
+		visited = make(map[any]bool)
+	}
+	visited[g] = true
+	defer delete(visited, g)
+	r, pItems, pDraw, ok := computeSubtreeBoundsWithProbeDepth(g.Items, g.Draw, depth+1, visited, cleanups)
 	if !ok {
 		return math2d.Rect{}, false
+	}
+	if cleanups != nil {
+		g.pendingProbe = &probedSubtree{rect: r, items: pItems, draw: pDraw, ok: true}
+		grp := g
+		*cleanups = append(*cleanups, func() { grp.pendingProbe = nil })
 	}
 	p := sanitizeCompositingPadding(g.Padding)
 	return math2d.Rect{X: r.X - p, Y: r.Y - p, W: r.W + 2*p, H: r.H + 2*p}, true
 }
 
-func computeItemsBoundsWithProbe(items []Item, xform math2d.Affine) (math2d.Rect, []probedDrawable, bool) {
+func computeItemsBoundsWithProbeDepth(items []Item, xform math2d.Affine, depth int, visited map[any]bool, cleanups *[]func()) (math2d.Rect, []probedDrawable, bool) {
+	if depth > maxCompositingNestDepth {
+		return math2d.Rect{}, nil, false
+	}
 	var union math2d.Rect
 	has := false
 	addRect := func(r math2d.Rect) {
@@ -519,12 +613,12 @@ func computeItemsBoundsWithProbe(items []Item, xform math2d.Affine) (math2d.Rect
 			}
 		}
 		if it.CanvasGroup != nil && it.CanvasGroup.Visible {
-			if r, ok := it.CanvasGroup.contentBounds(); ok {
+			if r, ok := it.CanvasGroup.contentBoundsDepth(depth, visited, cleanups); ok {
 				addRect(xform.TransformRect(r))
 			}
 		}
 		if it.CachedGroup != nil && it.CachedGroup.Visible {
-			if r, ok := it.CachedGroup.contentBounds(); ok {
+			if r, ok := it.CachedGroup.contentBoundsDepth(depth, visited, cleanups); ok {
 				addRect(xform.TransformRect(r))
 			}
 		}
@@ -548,8 +642,8 @@ func computeItemsBoundsWithProbe(items []Item, xform math2d.Affine) (math2d.Rect
 	return union, probed, true
 }
 
-func computeSubtreeBoundsWithProbe(items []Item, drawFn func(*core.Drawing)) (math2d.Rect, []probedDrawable, *core.Drawing, bool) {
-	union, probedItems, has := computeItemsBoundsWithProbe(items, math2d.Identity())
+func computeSubtreeBoundsWithProbeDepth(items []Item, drawFn func(*core.Drawing), depth int, visited map[any]bool, cleanups *[]func()) (math2d.Rect, []probedDrawable, *core.Drawing, bool) {
+	union, probedItems, has := computeItemsBoundsWithProbeDepth(items, math2d.Identity(), depth, visited, cleanups)
 	var probedDraw *core.Drawing
 	if drawFn != nil {
 		p := core.NewDrawing(nil)
@@ -632,6 +726,9 @@ type CachedGroup struct {
 	lastContentVer     uint64
 	lastExplicitBounds bool
 	lastVersion        uint64
+	lastDepthSort      SortMode
+	depth              int
+	pendingProbe       *probedSubtree
 
 	pendingX, pendingY float32
 	pendingStats       *sprite.DrawCounter
@@ -846,6 +943,11 @@ func (g *CachedGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 	if hidden {
 		return
 	}
+	if g.depth >= maxCompositingNestDepth {
+		return
+	}
+	g.depth++
+	defer func() { g.depth-- }()
 
 	reqScale := g.Scale
 	if !isFinite32(reqScale) || reqScale < 0 {
@@ -866,13 +968,26 @@ func (g *CachedGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 		metaChanged = true
 	}
 
+	budgetReqScale := reqScale
+	var dpr float32 = 1
+	if g.Scope != nil && reqScale == 0 {
+		dpr = scopePixelRatio(g.Scope)
+		budgetReqScale = dpr
+	}
+
 	var x0, y0, w, h, effScale float32
 	var probedItems []probedDrawable
 	var probedDraw *core.Drawing
+	var cleanups []func()
+	defer func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}()
 
 	if hasExplicit {
 		var ok bool
-		x0, y0, w, h, effScale, ok = sanitizeCompositingRect(explicitRect, pad, reqScale)
+		x0, y0, w, h, effScale, ok = sanitizeCompositingRect(explicitRect, pad, budgetReqScale)
 		if !ok {
 			return
 		}
@@ -882,16 +997,22 @@ func (g *CachedGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 	} else if !metaChanged && g.hasCache {
 		x0, y0, w, h, effScale = g.lastX, g.lastY, g.lastW, g.lastH, g.lastScale
 	} else {
-		rawRect, pItems, pDraw, ok := computeSubtreeBoundsWithProbe(g.Items, g.Draw)
+		var rawRect math2d.Rect
+		var ok bool
+		if p := g.pendingProbe; p != nil {
+			g.pendingProbe = nil
+			rawRect, probedItems, probedDraw, ok = p.rect, p.items, p.draw, p.ok
+		} else {
+			visited := map[any]bool{g: true}
+			rawRect, probedItems, probedDraw, ok = computeSubtreeBoundsWithProbeDepth(g.Items, g.Draw, g.depth, visited, &cleanups)
+		}
 		if !ok {
 			return
 		}
-		x0, y0, w, h, effScale, ok = sanitizeCompositingRect(rawRect, pad, reqScale)
+		x0, y0, w, h, effScale, ok = sanitizeCompositingRect(rawRect, pad, budgetReqScale)
 		if !ok {
 			return
 		}
-		probedItems = pItems
-		probedDraw = pDraw
 		metaChanged = true
 	}
 
@@ -908,10 +1029,10 @@ func (g *CachedGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 
 	var src core.ImageSource
 	if g.Scope != nil {
-		// Pass 0 to core.OffscreenImage when reqScale == 0 so it tracks display pixel ratio (DPI);
-		// otherwise pass the budget-clamped effScale.
+		// Pass 0 to core.OffscreenImage when reqScale == 0 and full DPR fits within the pixel budget
+		// so NSGo tracks live display pixel ratio changes; clamp explicitly when HiDPI would exceed 1<<24 pixels.
 		imgScale := float64(effScale)
-		if reqScale == 0 {
+		if reqScale == 0 && effScale >= dpr-1e-4 {
 			imgScale = 0
 		}
 		if g.offImg == nil || g.offImg.Released() || scopeChanged {
@@ -974,19 +1095,39 @@ func (g *CachedGroup) renderWithModulate(d *core.Drawing, stats *sprite.DrawCoun
 }
 
 func (g *CachedGroup) contentBounds() (math2d.Rect, bool) {
-	if g == nil || (len(g.Items) == 0 && g.Draw == nil) {
+	return g.contentBoundsDepth(0, make(map[any]bool), nil)
+}
+
+func (g *CachedGroup) contentBoundsDepth(depth int, visited map[any]bool, cleanups *[]func()) (math2d.Rect, bool) {
+	if g == nil || (len(g.Items) == 0 && g.Draw == nil) || depth >= maxCompositingNestDepth {
 		return math2d.Rect{}, false
 	}
-	if r, ok := boundsToRect(g.Bounds); ok {
+	if visited != nil && visited[g] {
+		return math2d.Rect{}, false
+	}
+	switch r, st := classifyBounds(g.Bounds); st {
+	case boundsInvalid:
+		return math2d.Rect{}, false
+	case boundsValid:
 		p := sanitizeCompositingPadding(g.Padding)
 		return math2d.Rect{X: r.X - p, Y: r.Y - p, W: r.W + 2*p, H: r.H + 2*p}, true
 	}
 	if g.hasCache && !g.dirty {
 		return math2d.Rect{X: g.lastX, Y: g.lastY, W: g.lastW, H: g.lastH}, true
 	}
-	r, _, _, ok := computeSubtreeBoundsWithProbe(g.Items, g.Draw)
+	if visited == nil {
+		visited = make(map[any]bool)
+	}
+	visited[g] = true
+	defer delete(visited, g)
+	r, pItems, pDraw, ok := computeSubtreeBoundsWithProbeDepth(g.Items, g.Draw, depth+1, visited, cleanups)
 	if !ok {
 		return math2d.Rect{}, false
+	}
+	if cleanups != nil {
+		g.pendingProbe = &probedSubtree{rect: r, items: pItems, draw: pDraw, ok: true}
+		grp := g
+		*cleanups = append(*cleanups, func() { grp.pendingProbe = nil })
 	}
 	p := sanitizeCompositingPadding(g.Padding)
 	return math2d.Rect{X: r.X - p, Y: r.Y - p, W: r.W + 2*p, H: r.H + 2*p}, true
@@ -1034,10 +1175,13 @@ type BackBufferCopy struct {
 	// Visible controls whether the BackBufferCopy captures during Draw (false skips capture).
 	Visible bool
 
-	lastImage  core.ImageSource
-	lastBounds core.Bounds
-	capSlots   []uint64
-	passSlots  []uint64
+	lastImage     core.ImageSource
+	lastBounds    core.Bounds
+	capSlots      []uint64
+	passSlots     []uint64
+	capLastTarget *core.Drawing
+	capLastOps    int
+	capTargetUses int
 }
 
 // NewBackBufferCopy returns a visible BackBufferCopy configured with mode.
@@ -1110,7 +1254,8 @@ func (b *BackBufferCopy) Capture(d *core.Drawing, viewport core.Size, drawPrior 
 	if drawPrior != nil {
 		drawPrior(prior)
 	}
-	nextBuf := b.finalizeSegment(d, prior, viewport, 0, false)
+	useIdx := nextTargetSlot(d, &b.capLastTarget, &b.capLastOps, &b.capTargetUses)
+	nextBuf := b.finalizeSegment(d, prior, viewport, useIdx, false)
 	_ = nextBuf
 	return b.lastImage
 }
@@ -1182,21 +1327,22 @@ func (b *BackBufferCopy) finalizeSegment(
 		var capDraw *core.Drawing
 		if x0 == 0 && y0 == 0 {
 			capDraw = curBuf
-		} else {
+		} else if shifted, ok := shiftDrawing(curBuf, -x0, -y0); ok {
+			capDraw = shifted
+		} else if canReplayDrawing(curBuf) {
 			capDraw = core.NewDrawing(nil)
 			capDraw.Translate(-x0, -y0)
-			if canReplayDrawing(curBuf) {
-				replayDrawing(capDraw, curBuf)
-			} else {
-				// Wrap curBuf at its natural origin when non-replayable.
-				passID := b.ensurePassID(useIdx)
-				passW, passH := x0+w, y0+h
-				if passW > 0 && passH > 0 {
-					passSize := core.Size{Width: core.Points(passW), Height: core.Points(passH)}
-					passOff := &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: effScale, Drawing: curBuf}
-					passSrc := core.ImageSource{Offscreen: passOff, Size: passSize, Version: ver}
-					capDraw.DrawImageIn(passSrc, 0, 0, passW, passH)
-				}
+			replayDrawing(capDraw, curBuf)
+		} else {
+			// Non-replayable drawing with slots/viewpaints: wrap curBuf inside clamped natural bounds.
+			capDraw = core.NewDrawing(nil)
+			capDraw.Translate(-x0, -y0)
+			passID := b.ensurePassID(useIdx)
+			if _, _, passW, passH, pScale, pok := sanitizeCompositingRect(math2d.Rect{W: max(w, x0+w), H: max(h, y0+h)}, 0, effScale); pok {
+				passSize := core.Size{Width: core.Points(passW), Height: core.Points(passH)}
+				passOff := &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: pScale, Drawing: curBuf}
+				passSrc := core.ImageSource{Offscreen: passOff, Size: passSize, Version: ver}
+				capDraw.DrawImageIn(passSrc, 0, 0, passW, passH)
 			}
 		}
 		off := &core.OffscreenCanvas{
@@ -1308,11 +1454,13 @@ func (b *BackBufferCopy) finalizeSegment(
 		if hasMore {
 			return curBuf
 		}
+		finalTarget.Save()
 		replayDrawing(finalTarget, curBuf)
+		finalTarget.Restore()
 		return finalTarget
 	}
 
-	// Non-replayable unsized fallback: wrap curBuf inside a bounding pass offscreen.
+	// Non-replayable unsized fallback: wrap curBuf inside a sanitized bounding pass offscreen.
 	passRect := math2d.Rect{X: x0, Y: y0, W: w, H: h}
 	if dr, ok := drawingOpBounds(curBuf); ok {
 		passRect = passRect.Union(dr)
@@ -1321,18 +1469,40 @@ func (b *BackBufferCopy) finalizeSegment(
 	if !pok {
 		b.lastImage = core.ImageSource{}
 		b.lastBounds = core.Bounds{}
-		return finalTarget
+		if !hasMore {
+			replayOrBlitFallback(finalTarget, curBuf, viewport, b.ensurePassID(useIdx))
+			return finalTarget
+		}
+		return curBuf
 	}
 	passID := b.ensurePassID(useIdx)
-	passW, passH := max(pw, px0+pw), max(ph, py0+ph)
-	passSize := core.Size{Width: core.Points(passW), Height: core.Points(passH)}
-	passOff := &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: pScale, Drawing: curBuf}
-	passSrc := core.ImageSource{Offscreen: passOff, Size: passSize, Version: ver}
+	var passOff *core.OffscreenCanvas
+	var drawPX, drawPY, drawPW, drawPH float32
+	if shifted, ok := shiftDrawing(curBuf, -px0, -py0); ok {
+		passSize := core.Size{Width: core.Points(pw), Height: core.Points(ph)}
+		passOff = &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: pScale, Drawing: shifted}
+		drawPX, drawPY, drawPW, drawPH = px0, py0, pw, ph
+	} else {
+		_, _, natW, natH, natScale, nok := sanitizeCompositingRect(math2d.Rect{W: max(pw, px0+pw), H: max(ph, py0+ph)}, 0, pScale)
+		if !nok {
+			b.lastImage = core.ImageSource{}
+			b.lastBounds = core.Bounds{}
+			if !hasMore {
+				replayOrBlitFallback(finalTarget, curBuf, viewport, passID)
+				return finalTarget
+			}
+			return curBuf
+		}
+		passSize := core.Size{Width: core.Points(natW), Height: core.Points(natH)}
+		passOff = &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: natScale, Drawing: curBuf}
+		drawPX, drawPY, drawPW, drawPH = 0, 0, natW, natH
+	}
+	passSrc := core.ImageSource{Offscreen: passOff, Size: passOff.Size, Version: ver}
 	rectDraw := core.NewDrawing(nil)
 	if x0 != 0 || y0 != 0 {
 		rectDraw.Translate(-x0, -y0)
 	}
-	rectDraw.DrawImageIn(passSrc, 0, 0, passW, passH)
+	rectDraw.DrawImageIn(passSrc, drawPX, drawPY, drawPW, drawPH)
 	rectOff := &core.OffscreenCanvas{ID: capID, Version: ver, Size: capSize, Scale: effScale, Drawing: rectDraw}
 	src := core.ImageSource{Offscreen: rectOff, Size: capSize, Version: ver}
 	b.lastImage = src
@@ -1342,12 +1512,12 @@ func (b *BackBufferCopy) finalizeSegment(
 	}
 	if hasMore {
 		nextBuf := core.NewDrawing(nil)
-		nextBuf.DrawImageIn(passSrc, 0, 0, passW, passH)
+		nextBuf.DrawImageIn(passSrc, drawPX, drawPY, drawPW, drawPH)
 		return nextBuf
 	}
 	finalTarget.Save()
 	finalTarget.SetComposite(core.CompositeSourceOver)
-	finalTarget.DrawImageIn(passSrc, 0, 0, passW, passH)
+	finalTarget.DrawImageIn(passSrc, drawPX, drawPY, drawPW, drawPH)
 	finalTarget.Restore()
 	return finalTarget
 }
@@ -1357,26 +1527,64 @@ func replayOrBlitFallback(dst, src *core.Drawing, viewport core.Size, passID uin
 		return
 	}
 	if canReplayDrawing(src) {
+		dst.Save()
 		replayDrawing(dst, src)
+		dst.Restore()
 		return
 	}
-	w, h := float32(viewport.Width), float32(viewport.Height)
-	if !(w > 0 && h > 0) {
-		if dr, ok := drawingOpBounds(src); ok {
-			w, h = dr.X+dr.W, dr.Y+dr.H
-		}
+	var rawRect math2d.Rect
+	hasRect := false
+	vw, vh := float32(viewport.Width), float32(viewport.Height)
+	if isFinite32(vw) && isFinite32(vh) && vw > 0 && vh > 0 {
+		rawRect = math2d.Rect{W: vw, H: vh}
+		hasRect = true
+	} else if dr, ok := drawingOpBounds(src); ok {
+		rawRect = dr
+		hasRect = true
 	}
-	if !(w > 0 && h > 0) {
+	if !hasRect {
+		return
+	}
+	x0, y0, w, h, effScale, ok := sanitizeCompositingRect(rawRect, 0, 1)
+	if !ok {
 		return
 	}
 	ver := nextSceneBackBufferOffscreenVer.Add(1)
-	sz := core.Size{Width: core.Points(w), Height: core.Points(h)}
-	off := &core.OffscreenCanvas{ID: passID, Version: ver, Size: sz, Scale: 1, Drawing: src}
-	dst.DrawImageIn(core.ImageSource{Offscreen: off, Size: sz, Version: ver}, 0, 0, w, h)
+	if shifted, ok := shiftDrawing(src, -x0, -y0); ok {
+		sz := core.Size{Width: core.Points(w), Height: core.Points(h)}
+		off := &core.OffscreenCanvas{ID: passID, Version: ver, Size: sz, Scale: effScale, Drawing: shifted}
+		dst.Save()
+		dst.SetComposite(core.CompositeSourceOver)
+		dst.DrawImageIn(core.ImageSource{Offscreen: off, Size: sz, Version: ver}, x0, y0, w, h)
+		dst.Restore()
+		return
+	}
+	_, _, natW, natH, natScale, nok := sanitizeCompositingRect(math2d.Rect{W: max(w, x0+w), H: max(h, y0+h)}, 0, effScale)
+	if !nok {
+		return
+	}
+	sz := core.Size{Width: core.Points(natW), Height: core.Points(natH)}
+	off := &core.OffscreenCanvas{ID: passID, Version: ver, Size: sz, Scale: natScale, Drawing: src}
+	dst.Save()
+	dst.SetComposite(core.CompositeSourceOver)
+	dst.DrawImageIn(core.ImageSource{Offscreen: off, Size: sz, Version: ver}, 0, 0, natW, natH)
+	dst.Restore()
 }
 
-func (l *Layer) countActiveBackBufferCopies() int {
-	if l == nil || !l.Visible || len(l.Items) == 0 {
+func (l *Layer) canDraw(sceneTint core.Color) bool {
+	if l == nil || !l.Visible {
+		return false
+	}
+	scale := l.EffectiveScale()
+	if !isFinite32(scale) || scale == 0 || !isFinite32(l.Rotation) {
+		return false
+	}
+	_, _, _, hidden := combineTintOpacity(sceneTint, l.Tint, l.EffectiveOpacity())
+	return !hidden
+}
+
+func (l *Layer) countActiveBackBufferCopies(sceneTint core.Color) int {
+	if !l.canDraw(sceneTint) || len(l.Items) == 0 {
 		return 0
 	}
 	n := 0
@@ -1386,6 +1594,13 @@ func (l *Layer) countActiveBackBufferCopies() int {
 		}
 	}
 	return n
+}
+
+func (l *Layer) ensureIsolateSlot(idx int) uint64 {
+	for len(l.isolateSlots) <= idx {
+		l.isolateSlots = append(l.isolateSlots, allocSceneOffscreenID(sceneCanvasGroupOffscreenIDBase, &nextSceneCanvasGroupOffscreenID))
+	}
+	return l.isolateSlots[idx]
 }
 
 func (l *Layer) drawIsolated(d *core.Drawing, cam *tilemap.Camera, stats *sprite.DrawCounter, sceneTint core.Color) {
@@ -1415,14 +1630,16 @@ func (l *Layer) drawIsolated(d *core.Drawing, cam *tilemap.Camera, stats *sprite
 	}
 	pad := l.IsolatePadding
 	filterActive := l.Filters != nil && l.Filters.Active()
+	contentRect := rawRect
+	captureRect := rawRect
 	if filterActive {
 		fp := l.Filters.Padding()
-		rawRect.X -= fp.Left
-		rawRect.Y -= fp.Top
-		rawRect.W += fp.Left + fp.Right
-		rawRect.H += fp.Top + fp.Bottom
+		captureRect.X -= fp.Left
+		captureRect.Y -= fp.Top
+		captureRect.W += fp.Left + fp.Right
+		captureRect.H += fp.Top + fp.Bottom
 	}
-	x0, y0, w, h, effScale, ok := sanitizeCompositingRect(rawRect, pad, 1)
+	x0, y0, w, h, effScale, ok := sanitizeCompositingRect(captureRect, pad, 1)
 	if !ok {
 		return
 	}
@@ -1435,9 +1652,8 @@ func (l *Layer) drawIsolated(d *core.Drawing, cam *tilemap.Camera, stats *sprite
 		}()
 	}
 
-	if l.isolateOffID == 0 {
-		l.isolateOffID = allocSceneOffscreenID(sceneCanvasGroupOffscreenIDBase, &nextSceneCanvasGroupOffscreenID)
-	}
+	isoSlot := nextTargetSlot(d, &l.isolateLastTarget, &l.isolateLastOps, &l.isolateTargetUses)
+	isoID := l.ensureIsolateSlot(isoSlot)
 	ver := nextSceneCanvasGroupOffscreenVer.Add(1)
 
 	offDraw := core.NewDrawing(nil)
@@ -1445,7 +1661,7 @@ func (l *Layer) drawIsolated(d *core.Drawing, cam *tilemap.Camera, stats *sprite
 		offDraw.Translate(-x0, -y0)
 	}
 	if filterActive {
-		l.Filters.Draw(offDraw, rawRect, func(sub *core.Drawing) {
+		l.Filters.Draw(offDraw, contentRect, func(sub *core.Drawing) {
 			l.drawWithParallaxMod(sub, cam, stats, layerModulate{})
 		})
 	} else {
@@ -1454,7 +1670,7 @@ func (l *Layer) drawIsolated(d *core.Drawing, cam *tilemap.Camera, stats *sprite
 
 	capSize := core.Size{Width: core.Points(w), Height: core.Points(h)}
 	off := &core.OffscreenCanvas{
-		ID:      l.isolateOffID,
+		ID:      isoID,
 		Version: ver,
 		Size:    capSize,
 		Scale:   effScale,
@@ -1478,6 +1694,14 @@ func (l *Layer) drawCachedContent(d *core.Drawing, stats *sprite.DrawCounter, mo
 		}
 	}
 	cg := l.texCache
+	if cg.hasCache && cg.lastDepthSort != l.DepthSort {
+		cg.dirty = true
+	}
+	cg.lastDepthSort = l.DepthSort
+	cg.helper.DepthSort = l.DepthSort
+	cg.helper.SortKey = l.SortKey
+	cg.helper.SpriteSortKey = l.SpriteSortKey
+	cg.helper.SortFunc = l.SortFunc
 	cg.Scope = l.CacheScope
 	cg.Bounds = l.CacheBounds
 	cg.Padding = l.CachePadding
@@ -1503,11 +1727,228 @@ func (s *Scene) drawWithBackBufferCopies(d *core.Drawing, layers []*Layer, total
 		if l == nil || !l.Visible || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
 			continue
 		}
-		if l.countActiveBackBufferCopies() == 0 {
+		if l.countActiveBackBufferCopies(s.Tint) == 0 {
 			l.drawWithStatsAndTint(curBuf, s.Camera, s.Stats, s.Tint)
 			continue
 		}
-		curBuf = l.drawSegmentedWithBackBufferCopies(curBuf, d, s.Camera, s.Stats, s.Tint, viewport, &remaining, bbcUses)
+		curBuf = l.drawSegmentedWithBackBufferCopies(curBuf, d, s.Camera, s.Stats, s.Tint, viewport, &remaining, bbcUses, nil)
+	}
+	if curBuf != d {
+		flushID := allocSceneOffscreenID(sceneBackBufferOffscreenIDBase, &nextSceneBackBufferOffscreenID)
+		replayOrBlitFallback(d, curBuf, viewport, flushID)
+	}
+}
+
+func (s *Scene) drawLitWithBackBufferCopies(d *core.Drawing, visible []*Layer, totalCopies int, drawLight func(d *core.Drawing, mask uint32)) {
+	var viewport core.Size
+	canIsolate := s.Camera != nil && isFinite32(s.Camera.Width) && isFinite32(s.Camera.Height) && s.Camera.Width > 0 && s.Camera.Height > 0
+	if canIsolate {
+		viewport = core.Size{Width: core.Points(s.Camera.Width), Height: core.Points(s.Camera.Height)}
+	}
+	remaining := totalCopies
+	curBuf := core.NewDrawing(nil)
+	bbcUses := make(map[*BackBufferCopy]int, totalCopies)
+	drewBelow := false
+	runIdx := 0
+
+	for i := 0; i < len(visible); {
+		l := visible[i]
+		mask := l.EffectiveLightMask()
+		if l.Space == SpaceScreen || mask == 0 {
+			if l.countActiveBackBufferCopies(s.Tint) > 0 {
+				curBuf = l.drawSegmentedWithBackBufferCopies(curBuf, d, s.Camera, s.Stats, s.Tint, viewport, &remaining, bbcUses, nil)
+			} else {
+				l.drawWithStatsAndTint(curBuf, s.Camera, s.Stats, s.Tint)
+			}
+			drewBelow = true
+			i++
+			continue
+		}
+		if l.countActiveBackBufferCopies(s.Tint) > 0 {
+			lightSeg := func(dst *core.Drawing, drawSeg func(*core.Drawing)) {
+				if drewBelow && canIsolate {
+					s.drawIsolatedLitRunFunc(dst, runIdx, drawSeg, func(ld *core.Drawing) { drawLight(ld, mask) })
+				} else {
+					drawSeg(dst)
+					drawLight(dst, mask)
+				}
+				drewBelow = true
+				runIdx++
+			}
+			curBuf = l.drawSegmentedWithBackBufferCopies(curBuf, d, s.Camera, s.Stats, s.Tint, viewport, &remaining, bbcUses, lightSeg)
+			drewBelow = true
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(visible) && visible[end].Space != SpaceScreen && visible[end].EffectiveLightMask() == mask && visible[end].countActiveBackBufferCopies(s.Tint) == 0 {
+			end++
+		}
+		group := visible[i:end]
+		drawGroup := func(dst *core.Drawing) {
+			for _, gl := range group {
+				gl.drawWithStatsAndTint(dst, s.Camera, s.Stats, s.Tint)
+			}
+		}
+		if drewBelow && canIsolate {
+			s.drawIsolatedLitRunFunc(curBuf, runIdx, drawGroup, func(ld *core.Drawing) { drawLight(ld, mask) })
+		} else {
+			drawGroup(curBuf)
+			drawLight(curBuf, mask)
+		}
+		drewBelow = true
+		runIdx++
+		i = end
+	}
+	if curBuf != d {
+		flushID := allocSceneOffscreenID(sceneBackBufferOffscreenIDBase, &nextSceneBackBufferOffscreenID)
+		replayOrBlitFallback(d, curBuf, viewport, flushID)
+	}
+}
+
+func (s *Scene) drawLitRangeWithBackBufferCopies(d *core.Drawing, visible []*Layer, totalCopies int, splitZ bool, drawLight func(d *core.Drawing, r LitRange)) {
+	var viewport core.Size
+	canIsolate := s.Camera != nil && isFinite32(s.Camera.Width) && isFinite32(s.Camera.Height) && s.Camera.Width > 0 && s.Camera.Height > 0
+	if canIsolate {
+		viewport = core.Size{Width: core.Points(s.Camera.Width), Height: core.Points(s.Camera.Height)}
+	}
+	remaining := totalCopies
+	curBuf := core.NewDrawing(nil)
+	bbcUses := make(map[*BackBufferCopy]int, totalCopies)
+	drewBelow := false
+	runIdx := 0
+
+	for i := 0; i < len(visible); {
+		l := visible[i]
+		mask := l.EffectiveLightMask()
+		if l.Space == SpaceScreen || mask == 0 {
+			if l.countActiveBackBufferCopies(s.Tint) > 0 {
+				curBuf = l.drawSegmentedWithBackBufferCopies(curBuf, d, s.Camera, s.Stats, s.Tint, viewport, &remaining, bbcUses, nil)
+			} else {
+				l.drawWithStatsAndTint(curBuf, s.Camera, s.Stats, s.Tint)
+			}
+			drewBelow = true
+			i++
+			continue
+		}
+		if !splitZ {
+			if l.countActiveBackBufferCopies(s.Tint) > 0 {
+				r := LitRange{Mask: mask, Layer: l.Order}
+				lightSeg := func(dst *core.Drawing, drawSeg func(*core.Drawing)) {
+					if drewBelow && canIsolate {
+						s.drawIsolatedLitRunFunc(dst, runIdx, drawSeg, func(ld *core.Drawing) { drawLight(ld, r) })
+					} else {
+						drawSeg(dst)
+						drawLight(dst, r)
+					}
+					drewBelow = true
+					runIdx++
+				}
+				curBuf = l.drawSegmentedWithBackBufferCopies(curBuf, d, s.Camera, s.Stats, s.Tint, viewport, &remaining, bbcUses, lightSeg)
+				drewBelow = true
+				i++
+				continue
+			}
+			order := l.Order
+			end := i + 1
+			for end < len(visible) && visible[end].Space != SpaceScreen && visible[end].EffectiveLightMask() == mask && visible[end].Order == order && visible[end].countActiveBackBufferCopies(s.Tint) == 0 {
+				end++
+			}
+			group := visible[i:end]
+			r := LitRange{Mask: mask, Layer: order}
+			drawGroup := func(dst *core.Drawing) {
+				for _, gl := range group {
+					gl.drawWithStatsAndTint(dst, s.Camera, s.Stats, s.Tint)
+				}
+			}
+			if drewBelow && canIsolate {
+				s.drawIsolatedLitRunFunc(curBuf, runIdx, drawGroup, func(ld *core.Drawing) { drawLight(ld, r) })
+			} else {
+				drawGroup(curBuf)
+				drawLight(curBuf, r)
+			}
+			drewBelow = true
+			runIdx++
+			i = end
+			continue
+		}
+
+		zs := l.distinctZs()
+		if len(zs) == 0 {
+			zs = []int{0}
+		}
+		if l.Filters != nil && l.Filters.Active() && l.countActiveBackBufferCopies(s.Tint) == 0 {
+			r := LitRange{Mask: mask, Layer: l.Order}
+			if len(zs) == 1 {
+				r.HasZ = true
+				r.Z = zs[0]
+			}
+			drawLayer := func(dst *core.Drawing) {
+				l.drawWithStatsAndTint(dst, s.Camera, s.Stats, s.Tint)
+			}
+			if drewBelow && canIsolate {
+				s.drawIsolatedLitRunFunc(curBuf, runIdx, drawLayer, func(ld *core.Drawing) { drawLight(ld, r) })
+			} else {
+				drawLayer(curBuf)
+				drawLight(curBuf, r)
+			}
+			drewBelow = true
+			runIdx++
+			i++
+			continue
+		}
+		for _, z := range zs {
+			r := LitRange{Mask: mask, Layer: l.Order, HasZ: true, Z: z}
+			hasZBBC := false
+			if l.canDraw(s.Tint) {
+				for _, it := range l.Items {
+					if it.BackBufferCopy != nil && it.BackBufferCopy.active() && it.z() == z {
+						hasZBBC = true
+						break
+					}
+				}
+			}
+			if hasZBBC {
+				orig := l.Items
+				filtered := make([]Item, 0, len(orig))
+				for _, it := range orig {
+					if it.z() == z {
+						filtered = append(filtered, it)
+					}
+				}
+				l.Items = filtered
+				lightSeg := func(dst *core.Drawing, drawSeg func(*core.Drawing)) {
+					if drewBelow && canIsolate {
+						s.drawIsolatedLitRunFunc(dst, runIdx, drawSeg, func(ld *core.Drawing) { drawLight(ld, r) })
+					} else {
+						drawSeg(dst)
+						drawLight(dst, r)
+					}
+					drewBelow = true
+					runIdx++
+				}
+				curBuf = l.drawSegmentedWithBackBufferCopies(curBuf, d, s.Camera, s.Stats, s.Tint, viewport, &remaining, bbcUses, lightSeg)
+				l.Items = orig
+				drewBelow = true
+				continue
+			}
+			drawSlice := func(dst *core.Drawing) {
+				l.drawWithStatsAndTintZ(dst, s.Camera, s.Stats, s.Tint, z)
+			}
+			if drewBelow && canIsolate {
+				s.drawIsolatedLitRunFunc(curBuf, runIdx, drawSlice, func(ld *core.Drawing) { drawLight(ld, r) })
+			} else {
+				drawSlice(curBuf)
+				drawLight(curBuf, r)
+			}
+			drewBelow = true
+			runIdx++
+		}
+		i++
+	}
+	if curBuf != d {
+		flushID := allocSceneOffscreenID(sceneBackBufferOffscreenIDBase, &nextSceneBackBufferOffscreenID)
+		replayOrBlitFallback(d, curBuf, viewport, flushID)
 	}
 }
 
@@ -1520,6 +1961,7 @@ func (l *Layer) drawSegmentedWithBackBufferCopies(
 	viewport core.Size,
 	remaining *int,
 	bbcUses map[*BackBufferCopy]int,
+	lightSegment func(dst *core.Drawing, drawSeg func(*core.Drawing)),
 ) *core.Drawing {
 	scale := l.EffectiveScale()
 	if !isFinite32(scale) || scale == 0 || !isFinite32(l.Rotation) {
@@ -1543,14 +1985,17 @@ func (l *Layer) drawSegmentedWithBackBufferCopies(
 	var pcam tilemap.Camera
 	var cc tilemap.Camera
 	useWorldCam := l.Space == SpaceWorld && cam != nil
+	var minCol, maxCol, minRow, maxRow int
+	var rx, ry bool
 	if useWorldCam {
 		pcam = l.parallaxCamera(cam)
 		cc = l.contentCamera(pcam, scale)
 		tmCam = &cc
+		minCol, maxCol, minRow, maxRow, rx, ry = l.repeatRanges(cc.VisibleBounds())
 	}
 
 	allEntries := l.buildDrawEntries(nil, tmCam, true)
-	drawSlice := func(dst *core.Drawing, slice []drawEntry) {
+	drawSliceRaw := func(dst *core.Drawing, slice []drawEntry) {
 		if len(slice) == 0 {
 			return
 		}
@@ -1563,7 +2008,33 @@ func (l *Layer) drawSegmentedWithBackBufferCopies(
 			if scale != 1 {
 				dst.Scale(scale, scale)
 			}
-			l.drawEntries(dst, slice, tmCam, stats, mod)
+			if !rx && !ry {
+				l.drawEntries(dst, slice, tmCam, stats, mod)
+			} else {
+				for row := minRow; row <= maxRow; row++ {
+					var ty float32
+					if ry {
+						ty = float32(row) * l.RepeatHeight
+					}
+					for col := minCol; col <= maxCol; col++ {
+						var tx float32
+						if rx {
+							tx = float32(col) * l.RepeatWidth
+						}
+						tileCam := cc
+						tileCam.X -= tx
+						tileCam.Y -= ty
+						if tx != 0 || ty != 0 {
+							dst.Save()
+							dst.Translate(tx, ty)
+						}
+						l.drawEntries(dst, slice, &tileCam, stats, mod)
+						if tx != 0 || ty != 0 {
+							dst.Restore()
+						}
+					}
+				}
+			}
 			dst.Restore()
 			return
 		}
@@ -1584,6 +2055,18 @@ func (l *Layer) drawSegmentedWithBackBufferCopies(
 		if hasXform {
 			dst.Restore()
 		}
+	}
+	drawSlice := func(dst *core.Drawing, slice []drawEntry) {
+		if len(slice) == 0 {
+			return
+		}
+		if lightSegment != nil {
+			lightSegment(dst, func(sub *core.Drawing) {
+				drawSliceRaw(sub, slice)
+			})
+			return
+		}
+		drawSliceRaw(dst, slice)
 	}
 
 	segStart := 0

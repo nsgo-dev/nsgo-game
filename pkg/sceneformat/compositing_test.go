@@ -6,7 +6,10 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -640,5 +643,522 @@ func TestCompositingYAMLRoundTripValidationResolveMergeApplyAndPartition(t *test
 	}
 	if !foundCG || !foundBBC {
 		t.Fatalf("PartitionScene lost objects: foundCG=%v foundBBC=%v", foundCG, foundBBC)
+	}
+
+	// 7. Merge delete-vs-modify on canvasGroup and backBufferCopy emits valid ConflictDeleteModify with Scope.
+	oursDel := base.Clone()
+	oursDel.Layers[0].Objects[0].CanvasGroup = nil
+	oursDel.Layers[0].Objects[1].BackBufferCopy = nil
+	theirsMod := base.Clone()
+	theirsMod.Layers[0].Objects[0].CanvasGroup.Padding = 20
+	theirsMod.Layers[0].Objects[1].BackBufferCopy.Padding = 16
+	delRes, err := sceneformat.Merge(base, oursDel, theirsMod)
+	if err != nil {
+		t.Fatalf("Merge delete-vs-modify: %v", err)
+	}
+	foundCGDel, foundBBCDel := false, false
+	for _, c := range delRes.Conflicts {
+		if c.Object == "hero" && c.Field == "canvasGroup" {
+			foundCGDel = true
+			if c.Kind != sceneformat.ConflictDeleteModify || c.Scope != "object" {
+				t.Fatalf("canvasGroup delete-modify conflict = {Kind:%q Scope:%q}, want {delete_modify, object}", c.Kind, c.Scope)
+			}
+		}
+		if c.Object == "water_copy" && c.Field == "backBufferCopy" {
+			foundBBCDel = true
+			if c.Kind != sceneformat.ConflictDeleteModify || c.Scope != "object" {
+				t.Fatalf("backBufferCopy delete-modify conflict = {Kind:%q Scope:%q}, want {delete_modify, object}", c.Kind, c.Scope)
+			}
+		}
+	}
+	if !foundCGDel || !foundBBCDel {
+		t.Fatalf("missing delete-modify conflicts: foundCGDel=%v foundBBCDel=%v (%+v)", foundCGDel, foundBBCDel, delRes.Conflicts)
+	}
+}
+
+func TestBuiltSceneCompositingEdgeCasesAndLifecycleRegressions(t *testing.T) {
+	atlas := makeCompositingTestAtlas()
+	resolver := sceneformat.AtlasMap{"ui": atlas}
+
+	// 1. BackBufferCopy on a layer with Opacity == 0 must not swallow prior layers.
+	docSkip := &sceneformat.SceneDoc{
+		Version:         sceneformat.CurrentVersion,
+		VirtualWidth:    48,
+		VirtualHeight:   36,
+		BackgroundColor: "#22aa44",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:    "hidden_bbc",
+				Space:   sceneformat.SpaceScreen,
+				Opacity: sceneformat.Float32(0),
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "bbc", BackBufferCopy: &sceneformat.BackBufferCopyDoc{Mode: sceneformat.BackBufferCopyViewport}},
+				},
+			},
+		},
+	}
+	builtSkip, err := sceneformat.Build(docSkip, nil)
+	if err != nil {
+		t.Fatalf("Build skip: %v", err)
+	}
+	dSkip := core.NewDrawing(nil)
+	builtSkip.Draw(dSkip)
+	if !builtSkip.BackBufferImage("bbc").Empty() {
+		t.Fatal("opacity-0 layer must not capture BackBufferCopy")
+	}
+	imgSkip := renderBuiltDrawing(t, dSkip, 48, 36)
+	if p := imgSkip.RGBAAt(24, 18); math.Abs(float64(p.R)-0x22) > 4 || math.Abs(float64(p.G)-0xaa) > 4 || math.Abs(float64(p.B)-0x44) > 4 || p.A != 255 {
+		t.Fatalf("skipped BBC layer background pixel = %v, want ~(34,170,68,255)", p)
+	}
+
+	// 2. CanvasGroup with Tint "#00000000" or Modulate "#00000000" must render hidden (NOT opaque white).
+	for _, tc := range []struct {
+		name     string
+		tint     string
+		modulate string
+	}{
+		{"transparent_cg_tint", "#00000000", ""},
+		{"transparent_obj_modulate", "", "#00000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &sceneformat.SceneDoc{
+				Version:       sceneformat.CurrentVersion,
+				VirtualWidth:  32,
+				VirtualHeight: 32,
+				Layers: []sceneformat.LayerDoc{
+					{
+						Name:  "main",
+						Space: sceneformat.SpaceScreen,
+						Objects: []sceneformat.ObjectDoc{
+							{
+								ID:          "grp",
+								Modulate:    tc.modulate,
+								CanvasGroup: &sceneformat.CanvasGroupDoc{Tint: tc.tint},
+								Children: []sceneformat.ObjectDoc{
+									{ID: "s", X: 4, Y: 4, Sprite: &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"}},
+								},
+							},
+						},
+					},
+				},
+			}
+			b, err := sceneformat.Build(doc, resolver)
+			if err != nil {
+				t.Fatalf("Build %s: %v", tc.name, err)
+			}
+			d := core.NewDrawing(nil)
+			b.Draw(d)
+			img := renderBuiltDrawing(t, d, 32, 32)
+			if p := img.RGBAAt(12, 12); p.A != 0 {
+				t.Fatalf("%s rendered pixel = %v, want transparent (A=0)", tc.name, p)
+			}
+		})
+	}
+
+	// 3. Vector path & arc inside auto-bounded CanvasGroup and BuiltLayer.Isolate (builtDrawingOpBounds path coverage).
+	docVec := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  48,
+		VirtualHeight: 48,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:    "vec_cg",
+				Space:   sceneformat.SpaceScreen,
+				Isolate: true,
+				Opacity: sceneformat.Float32(0.5),
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID:          "vg",
+						CanvasGroup: &sceneformat.CanvasGroupDoc{},
+						Children:    []sceneformat.ObjectDoc{{ID: "circle"}, {ID: "stroke"}},
+					},
+				},
+			},
+		},
+	}
+	builtVec, err := sceneformat.Build(docVec, nil)
+	if err != nil {
+		t.Fatalf("Build vec: %v", err)
+	}
+	builtVec.SetObjectDraw("circle", func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xff0000)).BeginPath().Arc(16, 16, 10, 0, 2*math.Pi, false).Fill()
+	})
+	builtVec.SetObjectDraw("stroke", func(d *core.Drawing) {
+		d.SetStrokeColor(core.RGB(0x00ff00)).SetLineWidth(4).BeginPath().MoveTo(28, 12).LineTo(40, 12).Stroke()
+	})
+	dVec := core.NewDrawing(nil)
+	builtVec.Draw(dVec)
+	imgVec := renderBuiltDrawing(t, dVec, 48, 48)
+	if p := imgVec.RGBAAt(16, 16); p.A < 110 || p.A > 145 || p.R < 110 || p.G > 5 || p.B > 5 {
+		t.Fatalf("vector arc inside auto-bounded CanvasGroup+Isolate pixel = %v, want ~(128,0,0,128)", p)
+	}
+	if p := imgVec.RGBAAt(34, 12); p.A < 110 || p.A > 145 || p.G < 110 || p.R > 5 || p.B > 5 {
+		t.Fatalf("vector stroke inside auto-bounded CanvasGroup+Isolate pixel = %v, want ~(0,128,0,128)", p)
+	}
+
+	// 4. SetObjectDraw replacing an existing non-nil hook invalidates cached layer immediately.
+	docHook := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  32,
+		VirtualHeight: 32,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:           "cached",
+				Space:          sceneformat.SpaceScreen,
+				CacheAsTexture: true,
+				Objects:        []sceneformat.ObjectDoc{{ID: "box"}},
+			},
+		},
+	}
+	builtHook, err := sceneformat.Build(docHook, nil)
+	if err != nil {
+		t.Fatalf("Build hook: %v", err)
+	}
+	builtHook.SetObjectDraw("box", func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(4, 4, 16, 16)
+	})
+	builtHook.Draw(core.NewDrawing(nil))
+	builtHook.SetObjectDraw("box", func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0x0000ff)).FillRect(4, 4, 16, 16)
+	})
+	dHook := core.NewDrawing(nil)
+	builtHook.Draw(dHook)
+	imgHook := renderBuiltDrawing(t, dHook, 32, 32)
+	if p := imgHook.RGBAAt(12, 12); p.B < 250 || p.R > 5 {
+		t.Fatalf("replacing SetObjectDraw hook did not invalidate cache: pixel = %v, want blue", p)
+	}
+
+	// 5. Skeletal animation inside a CanvasGroup advances on BuiltScene.Update(dt).
+	skelYAML := `version: 4
+virtualWidth: 64
+virtualHeight: 64
+layers:
+  - name: actors
+    objects:
+      - id: grp
+        canvasGroup:
+          alpha: 0.5
+        children:
+          - id: runner
+            x: 20
+            "y": 20
+            components:
+              skeletal:
+                version: 1
+                rig: rigs/hero.skel.yaml
+                atlas: hero
+                animation: wave
+`
+	skelDoc, err := sceneformat.ParseWith([]byte(skelYAML), sceneformat.ParseOptions{
+		File:       "scenes/cg_rig.scene.yaml",
+		Components: sceneformat.SkeletalComponentRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("ParseWith skel: %v", err)
+	}
+	skelAssets := sceneformat.FSAssets{
+		FS:      fstest.MapFS{"rigs/hero.skel.yaml": &fstest.MapFile{Data: []byte(testRigYAML)}},
+		Atlases: sceneformat.AtlasMap{"hero": testRigAtlas()},
+	}
+	builtSkel, err := sceneformat.Build(skelDoc, skelAssets)
+	if err != nil {
+		t.Fatalf("Build skel: %v", err)
+	}
+	runner := builtSkel.Object("runner")
+	if runner == nil || runner.Skeleton == nil {
+		t.Fatal("skeleton inside CanvasGroup was not built")
+	}
+	beforeBone, ok := runner.Skeleton.WorldBone("arm")
+	if !ok {
+		t.Fatal("missing arm bone on skeleton inside CanvasGroup")
+	}
+	builtSkel.Update(200 * time.Millisecond)
+	afterBone, _ := runner.Skeleton.WorldBone("arm")
+	if math.Abs(float64(afterBone.Rotation-beforeBone.Rotation)) < 0.1 {
+		t.Fatalf("skeleton inside CanvasGroup did not advance on Update: before=%+v after=%+v", beforeBone, afterBone)
+	}
+
+	// 6. Dynamic Free and Instantiate inside a CanvasGroup (including cache invalidation and no double-multiply).
+	docDyn := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  48,
+		VirtualHeight: 32,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:  "main",
+				Space: sceneformat.SpaceScreen,
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "grp",
+						CanvasGroup: &sceneformat.CanvasGroupDoc{
+							Alpha:          sceneformat.Float32(0.5),
+							CacheAsTexture: true,
+						},
+						Children: []sceneformat.ObjectDoc{
+							{ID: "child_a", X: 2, Y: 4, Tint: "#ff0000", Sprite: &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	builtDyn, err := sceneformat.Build(docDyn, resolver)
+	if err != nil {
+		t.Fatalf("Build dyn: %v", err)
+	}
+	builtDyn.Draw(core.NewDrawing(nil)) // populate cache with child_a
+
+	// Instantiate child_b into grp (overlapping child_a at X=10).
+	childScene := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "b", X: 10, Y: 4, Tint: "#0000ff", Sprite: &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"}},
+				},
+			},
+		},
+	}
+	if _, err := builtDyn.Instantiate(childScene, resolver, sceneformat.InstanceOptions{
+		Layer:  "main",
+		Parent: "grp",
+		Prefix: "dyn",
+	}); err != nil {
+		t.Fatalf("Instantiate inside CanvasGroup: %v", err)
+	}
+	dInst := core.NewDrawing(nil)
+	builtDyn.Draw(dInst)
+	imgInst := renderBuiltDrawing(t, dInst, 48, 32)
+	// Overlap (14, 12): uniform ~128 alpha, blue on top!
+	if p := imgInst.RGBAAt(14, 12); math.Abs(float64(p.A)-128) > 5 || math.Abs(float64(p.B)-128) > 5 || p.R > 5 {
+		t.Fatalf("instantiated child inside CanvasGroup overlap = %v, want blue ~128 alpha", p)
+	}
+	// Free child_a: left non-overlap region (4, 12) must vanish immediately.
+	if !builtDyn.Free("child_a") {
+		t.Fatal("Free(child_a) returned false")
+	}
+	dFree := core.NewDrawing(nil)
+	builtDyn.Draw(dFree)
+	imgFree := renderBuiltDrawing(t, dFree, 48, 32)
+	if p := imgFree.RGBAAt(4, 12); p.A != 0 {
+		t.Fatalf("freed child_a inside CanvasGroup still rendered: pixel = %v, want A=0", p)
+	}
+	if p := imgFree.RGBAAt(18, 12); math.Abs(float64(p.A)-128) > 5 {
+		t.Fatalf("remaining child inside CanvasGroup after Free = %v, want ~128 alpha", p)
+	}
+
+	// 7. Sprite CullMask on a layer with BackBufferCopy AND inside a CanvasGroup.
+	docCull := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  48,
+		VirtualHeight: 32,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:  "main",
+				Space: sceneformat.SpaceScreen,
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "vis", X: 2, Y: 4, VisibilityLayers: []string{"visible"}, Tint: "#00ff00", Sprite: &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"}},
+					{ID: "culled", X: 24, Y: 4, VisibilityLayers: []string{"secret"}, Tint: "#ff0000", Sprite: &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"}},
+					{ID: "bbc", Z: 1, BackBufferCopy: &sceneformat.BackBufferCopyDoc{Mode: sceneformat.BackBufferCopyViewport}},
+				},
+			},
+		},
+	}
+	cullVis := sceneformat.MustVisibilityLayerTable([]sceneformat.VisibilityLayerDef{
+		{Name: "visible", Bit: 0},
+		{Name: "secret", Bit: 1},
+	})
+	cullRes := &modulateTestResolver{
+		atlases:   map[string]*sprite.Atlas{"ui": atlas},
+		visLayers: cullVis,
+	}
+	builtCull, err := sceneformat.Build(docCull, cullRes)
+	if err != nil {
+		t.Fatalf("Build cull: %v", err)
+	}
+	visMask, err := cullVis.Mask("visible")
+	if err != nil {
+		t.Fatalf("cullVis.Mask: %v", err)
+	}
+	builtCull.CullMask = visMask
+	dCull := core.NewDrawing(nil)
+	builtCull.Draw(dCull)
+	imgCull := renderBuiltDrawing(t, dCull, 48, 32)
+	if p := imgCull.RGBAAt(10, 12); p.G < 240 || p.A != 255 {
+		t.Fatalf("visible sprite on BBC layer = %v, want green", p)
+	}
+	if p := imgCull.RGBAAt(32, 12); p.A != 0 {
+		t.Fatalf("culled sprite on BBC layer was NOT suppressed: pixel = %v", p)
+	}
+
+	// 8. BuiltScene with Lights2D + BackBufferCopy captures lit prior world while HUD stays crisp on top.
+	invertProg, err := core.CompileShader(`package main
+func Fragment(dst vec4, pos vec2) vec4 {
+	c := image0At(pos)
+	a := clamp(c.a, 0.0, 1.0)
+	if a <= 0.0001 {
+		return vec4(0.0)
+	}
+	rgb := clamp(c.rgb/a, 0.0, 1.0)
+	return vec4((vec3(1.0)-rgb)*a, a)
+}
+`)
+	if err != nil {
+		t.Fatalf("CompileShader: %v", err)
+	}
+	docLit := &sceneformat.SceneDoc{
+		Version:         sceneformat.CurrentVersion,
+		VirtualWidth:    64,
+		VirtualHeight:   48,
+		BackgroundColor: "#ffffff",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:    "world",
+				Space:   sceneformat.SpaceWorld,
+				Order:   0,
+				Objects: []sceneformat.ObjectDoc{{ID: "bg"}},
+			},
+			{
+				Name:  "fx",
+				Space: sceneformat.SpaceScreen,
+				Order: 5,
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "copy", Z: 1, BackBufferCopy: &sceneformat.BackBufferCopyDoc{Mode: sceneformat.BackBufferCopyViewport}},
+					{ID: "glass", Z: 2},
+				},
+			},
+			{
+				Name:    "hud",
+				Space:   sceneformat.SpaceScreen,
+				Order:   10,
+				Objects: []sceneformat.ObjectDoc{{ID: "badge"}},
+			},
+		},
+	}
+	builtLit, err := sceneformat.Build(docLit, nil)
+	if err != nil {
+		t.Fatalf("Build lit: %v", err)
+	}
+	builtLit.Lights2D = &lights2d.Scene{
+		Mode:    lights2d.Multiply,
+		Ambient: core.RGB(0xff0000), // red ambient light multiplies white world -> red!
+	}
+	capturedLit := false
+	builtLit.Object("copy").OnBackBufferCapture = func(img core.ImageSource, _ core.Bounds) {
+		if !img.Empty() {
+			capturedLit = true
+		}
+	}
+	builtLit.SetObjectDraw("bg", func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, 64, 48)
+	})
+	builtLit.SetObjectDraw("glass", func(d *core.Drawing) {
+		src := builtLit.BackBufferImage("copy")
+		if src.Empty() {
+			t.Error("Lights2D BackBufferImage is empty")
+			return
+		}
+		d.DrawShader(invertProg.Paint(nil, src), 8, 8, 24, 24)
+	})
+	builtLit.SetObjectDraw("badge", func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0x00ff00)).FillRect(40, 8, 16, 16)
+	})
+	dLit := core.NewDrawing(nil)
+	builtLit.Draw(dLit)
+	if !capturedLit {
+		t.Fatal("OnBackBufferCapture did not fire in Lights2D scene")
+	}
+	imgLit := renderBuiltDrawing(t, dLit, 64, 48)
+	// Outside shader (4, 4): lit red.
+	if p := imgLit.RGBAAt(4, 4); p.R < 245 || p.G > 10 || p.B > 10 || p.A != 255 {
+		t.Fatalf("Lights2D+BBC outside pixel = %v, want red", p)
+	}
+	// Inside shader (16, 16): inverted lit red -> cyan!
+	if p := imgLit.RGBAAt(16, 16); p.R > 10 || p.G < 245 || p.B < 245 || p.A != 255 {
+		t.Fatalf("Lights2D+BBC shader pixel = %v, want cyan", p)
+	}
+	// HUD (48, 16): crisp green on top!
+	if p := imgLit.RGBAAt(48, 16); p.R > 5 || p.G < 250 || p.B > 5 || p.A != 255 {
+		t.Fatalf("Lights2D+BBC HUD pixel = %v, want green", p)
+	}
+
+	// 9. Semi-transparent prior content before BuiltScene BackBufferCopy -> zero double-blending (~128 alpha).
+	docSemiBBC := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  48,
+		VirtualHeight: 36,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:    "semi",
+				Space:   sceneformat.SpaceScreen,
+				Order:   0,
+				Objects: []sceneformat.ObjectDoc{{ID: "semi_rect"}},
+			},
+			{
+				Name:  "fx",
+				Space: sceneformat.SpaceScreen,
+				Order: 5,
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "bbc", BackBufferCopy: &sceneformat.BackBufferCopyDoc{Mode: sceneformat.BackBufferCopyViewport}},
+				},
+			},
+		},
+	}
+	builtSemiBBC, err := sceneformat.Build(docSemiBBC, nil)
+	if err != nil {
+		t.Fatalf("Build semi BBC: %v", err)
+	}
+	builtSemiBBC.SetObjectDraw("semi_rect", func(d *core.Drawing) {
+		d.Save().SetAlpha(0.5).SetFillColor(core.RGB(0xff0000)).FillRect(4, 4, 32, 24).Restore()
+	})
+	dSemiBBC := core.NewDrawing(nil)
+	builtSemiBBC.Draw(dSemiBBC)
+	imgSemiBBC := renderBuiltDrawing(t, dSemiBBC, 48, 36)
+	if p := imgSemiBBC.RGBAAt(16, 16); math.Abs(float64(p.A)-128) > 5 {
+		t.Fatalf("BuiltScene semi-transparent prior before BBC pixel = %v, want ~128 alpha (no double-blend)", p)
+	}
+
+	// 10. Semi-transparent children (0.5) inside CanvasGroup (Alpha 0.5) under ancestor Modulate/Alpha:
+	//     non-overlap = 0.25 (~64), overlap = 0.375 (~96).
+	docSemiCG := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  48,
+		VirtualHeight: 32,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:  "main",
+				Space: sceneformat.SpaceScreen,
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID:       "anc",
+						Modulate: "#ff0000",
+						Children: []sceneformat.ObjectDoc{
+							{
+								ID:          "grp",
+								CanvasGroup: &sceneformat.CanvasGroupDoc{Alpha: sceneformat.Float32(0.5)},
+								Children: []sceneformat.ObjectDoc{
+									{ID: "a", X: 4, Y: 4, Alpha: sceneformat.Float32(0.5), Sprite: &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"}},
+									{ID: "b", X: 14, Y: 4, Alpha: sceneformat.Float32(0.5), Sprite: &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	builtSemiCG, err := sceneformat.Build(docSemiCG, resolver)
+	if err != nil {
+		t.Fatalf("Build semi CG: %v", err)
+	}
+	dSemiCG := core.NewDrawing(nil)
+	builtSemiCG.Draw(dSemiCG)
+	imgSemiCG := renderBuiltDrawing(t, dSemiCG, 48, 32)
+	if p := imgSemiCG.RGBAAt(8, 12); math.Abs(float64(p.A)-64) > 5 || math.Abs(float64(p.R)-64) > 5 || p.G > 5 || p.B > 5 {
+		t.Fatalf("BuiltScene semi child non-overlap = %v, want red ~64 alpha", p)
+	}
+	if p := imgSemiCG.RGBAAt(18, 12); math.Abs(float64(p.A)-96) > 5 || math.Abs(float64(p.R)-96) > 5 || p.G > 5 || p.B > 5 {
+		t.Fatalf("BuiltScene semi child overlap = %v, want red ~96 alpha", p)
 	}
 }
