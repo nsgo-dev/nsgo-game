@@ -322,8 +322,8 @@ func TestCancelledDragRestoresTheObject(t *testing.T) {
 	}
 }
 
-// A scale that would shear a child's sprite is refused, as ScaleObject refuses it, while a uniform one is taken.
-func TestScaleHandleRefusesShearingAChild(t *testing.T) {
+// A non-uniform scale that shears a rotated child's sprite is accepted by both ScaleObject and an edge drag, as is a uniform Shift drag.
+func TestScaleHandleAllowsShearingAChild(t *testing.T) {
 	doc := testSceneDoc()
 	hero := &doc.Layers[1].Objects[0]
 	hero.Children = []sceneformat.ObjectDoc{{ID: "sword", X: 8, Rotation: 0.5, Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "slime"}}}
@@ -334,22 +334,31 @@ func TestScaleHandleRefusesShearingAChild(t *testing.T) {
 	ed.SelectObject("hero")
 	app := mountEditor(t, ed)
 	ed.SetView2D(editor.View2D{X: 40, Y: 40, Zoom: 4})
-	if err := ed.ScaleObject("hero", 2, 1); err == nil {
-		t.Fatal("ScaleObject took a scale that shears the child's sprite")
+	if err := ed.ScaleObject("hero", 2, 1); err != nil {
+		t.Fatalf("ScaleObject shearing child sprite: %v", err)
 	}
-	before := saveYAML(t, ed)
+	if ed.BuildErr != nil {
+		t.Fatalf("BuildErr after ScaleObject = %v", ed.BuildErr)
+	}
+	if !ed.Undo() {
+		t.Fatal("Undo ScaleObject returned false")
+	}
 	x, y := ed.WorldToCanvas(48, 40)
 	app.DragAt("id:editor-viewport", pt(x, y), pt(32, 0))
-	if got := saveYAML(t, ed); !bytes.Equal(got, before) || ed.History.Len() != 0 {
-		t.Fatalf("a shearing edge drag changed the scene to\n%s", got)
+	h, _, _ := ed.FindObject("hero")
+	if sx, sy := h.EffectiveScaleX(), h.EffectiveScaleY(); !near(sx, 2, 1e-4) || !near(sy, 1, 1e-4) {
+		t.Fatalf("non-uniform edge drag gave (%v, %v), want (2, 1)", sx, sy)
 	}
 	if ed.BuildErr != nil {
 		t.Fatalf("BuildErr = %v", ed.BuildErr)
 	}
+	if !ed.Undo() {
+		t.Fatal("Undo edge drag returned false")
+	}
 	app.KeyDown("shift")
 	app.DragAt("id:editor-viewport", pt(x, y), pt(32, 0))
 	app.KeyUp("shift")
-	h, _, _ := ed.FindObject("hero")
+	h, _, _ = ed.FindObject("hero")
 	if sx, sy := h.EffectiveScaleX(), h.EffectiveScaleY(); !near(sx, 2, 1e-4) || !near(sy, 2, 1e-4) {
 		t.Fatalf("a uniform scale with Shift gave (%v, %v), want (2, 2)", sx, sy)
 	}
@@ -463,8 +472,8 @@ func TestDragNestedChildUnderATurnedScaledParent(t *testing.T) {
 	checkOneUndoStep(t, app, ed, before)
 }
 
-// Turning a nested child with the ring is refused, as RotateObject refuses it, when its parent's non-uniform scale would shear its sprite.
-func TestRingRefusesShearingANestedChild(t *testing.T) {
+// Turning a nested child with the ring succeeds cleanly under a non-uniformly scaled parent, as RotateObject does.
+func TestRingAllowsShearingANestedChild(t *testing.T) {
 	doc := testSceneDoc()
 	hero := &doc.Layers[1].Objects[0]
 	hero.ScaleX = sceneformat.Float32(2)
@@ -475,10 +484,15 @@ func TestRingRefusesShearingANestedChild(t *testing.T) {
 	}
 	ed.SetCanvasSize(800, 600)
 	ed.SelectObject("sword")
-	if err := ed.RotateObject("sword", math.Pi/4); err == nil {
-		t.Fatal("RotateObject took a rotation that shears the child's sprite")
+	if err := ed.RotateObject("sword", math.Pi/4); err != nil {
+		t.Fatalf("RotateObject shearing child sprite: %v", err)
 	}
-	before := saveYAML(t, ed)
+	if ed.BuildErr != nil {
+		t.Fatalf("BuildErr after RotateObject = %v", ed.BuildErr)
+	}
+	if !ed.Undo() {
+		t.Fatal("Undo RotateObject returned false")
+	}
 	ox, oy := ed.WorldToCanvas(40, 40)
 	// The ring sits outside the outline's farthest corner, here past the 72-point minimum.
 	const r = 72
@@ -486,12 +500,13 @@ func TestRingRefusesShearingANestedChild(t *testing.T) {
 		t.Fatalf("BeginDrag2D on the ring = %v, want Rotate", h)
 	}
 	ed.UpdateDrag2D(ox+r*0.7071, oy+r*0.7071, false)
-	if !strings.HasPrefix(ed.Status, "Rotate refused") {
-		t.Fatalf("Status = %q, want it to say the rotation was refused", ed.Status)
-	}
 	ed.EndDrag2D()
-	if got := saveYAML(t, ed); !bytes.Equal(got, before) || ed.History.Len() != 0 {
-		t.Fatalf("a shearing ring drag changed the scene to\n%s", got)
+	if ed.BuildErr != nil {
+		t.Fatalf("BuildErr after shearing ring drag = %v", ed.BuildErr)
+	}
+	sw, _, _ := ed.FindObject("sword")
+	if math.Abs(float64(sw.Rotation)) < 0.1 {
+		t.Fatalf("sword rotation after shearing ring drag = %v, want non-zero", sw.Rotation)
 	}
 }
 
