@@ -914,7 +914,7 @@ func (d *BuiltPointerDispatcher) objectStillActive(bo *BuiltObject) bool {
 	if !visibilityMatches(bo.VisibilityLayers, d.Scene.CullMask) {
 		return false
 	}
-	if bo.Sprite != nil && bo.Polygon == nil && bo.Line == nil && bo.Skeleton == nil && bo.TilingSprite == nil && bo.NineSlice == nil {
+	if bo.Sprite != nil && bo.Polygon == nil && bo.Line == nil && bo.Skeleton == nil && bo.TilingSprite == nil && bo.NineSlice == nil && bo.Graphics == nil {
 		if bo.Sprite.Alpha <= 0 || !isFinite(bo.Sprite.Alpha) {
 			return false
 		}

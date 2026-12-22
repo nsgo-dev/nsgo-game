@@ -1463,6 +1463,8 @@ type ObjectDoc struct {
 	CanvasGroup *CanvasGroupDoc `yaml:"canvasGroup,omitempty"`
 	// BackBufferCopy optionally snapshots everything drawn before this object in the current frame into a reusable offscreen canvas, blits it seamlessly back, and exposes it to subsequent shader hooks in the same frame.
 	BackBufferCopy *BackBufferCopyDoc `yaml:"backBufferCopy,omitempty"`
+	// Graphics2D optionally attaches a retained 2D vector graphic (shapes, SVG paths, holes, gradients, and strokes) rendered by sprite.Graphics.
+	Graphics2D *Graphics2DDoc `yaml:"graphics2d,omitempty"`
 
 	// Z orders objects within the layer, children included; lower Z draws first, and ties keep document order with each parent before its children.
 	Z int `yaml:"z,omitempty"`
@@ -1630,6 +1632,8 @@ type ObjectOverride struct {
 	CanvasGroup *CanvasGroupDoc `yaml:"canvasGroup,omitempty"`
 	// BackBufferCopy replaces the object's mid-frame back-buffer copy settings.
 	BackBufferCopy *BackBufferCopyDoc `yaml:"backBufferCopy,omitempty"`
+	// Graphics2D replaces the object's retained 2D vector graphic definition.
+	Graphics2D *Graphics2DDoc `yaml:"graphics2d,omitempty"`
 
 	// Z replaces the object's draw order within its layer.
 	Z *int `yaml:"z,omitempty"`
@@ -2508,6 +2512,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.LightMask != nil ||
 		o.CanvasGroup != nil ||
 		o.BackBufferCopy != nil ||
+		o.Graphics2D != nil ||
 		o.AlwaysLoaded ||
 		o.Grid != "" ||
 		len(o.DataLayers) > 0 ||
@@ -3033,6 +3038,11 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	}
 	if o.BackBufferCopy != nil {
 		if err := validateBackBufferCopyDoc(at(path, "backBufferCopy"), where, o.BackBufferCopy); err != nil {
+			return err
+		}
+	}
+	if o.Graphics2D != nil {
+		if err := validateGraphics2DDoc(at(path, "graphics2d"), where, o.Graphics2D); err != nil {
 			return err
 		}
 	}

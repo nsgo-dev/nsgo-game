@@ -296,6 +296,9 @@ func (dr layerDrawable) owner() *BuiltObject {
 	if dr.nineSlice != nil {
 		return dr.nineSlice
 	}
+	if dr.graphics != nil {
+		return dr.graphics
+	}
 	if dr.canvasGroup != nil {
 		return dr.canvasGroup
 	}

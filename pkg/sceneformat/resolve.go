@@ -743,6 +743,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	if ov.BackBufferCopy != nil {
 		o.BackBufferCopy = ov.BackBufferCopy.Clone()
 	}
+	if ov.Graphics2D != nil {
+		o.Graphics2D = ov.Graphics2D.Clone()
+	}
 
 	setValue(&o.Z, ov.Z)
 	setPointer(&o.Sprite, ov.Sprite)
@@ -1040,6 +1043,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.LightMask = clonePtr(o.LightMask)
 	out.CanvasGroup = o.CanvasGroup.Clone()
 	out.BackBufferCopy = o.BackBufferCopy.Clone()
+	out.Graphics2D = o.Graphics2D.Clone()
 	out.Subdivide = clonePtr(o.Subdivide)
 	out.Sprite = clonePtr(o.Sprite)
 	out.Occluder = cloneOccluder(o.Occluder)
@@ -1127,6 +1131,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.LightMask = clonePtr(ov.LightMask)
 		c.CanvasGroup = ov.CanvasGroup.Clone()
 		c.BackBufferCopy = ov.BackBufferCopy.Clone()
+		c.Graphics2D = ov.Graphics2D.Clone()
 
 		c.Z = clonePtr(ov.Z)
 		c.Sprite = clonePtr(ov.Sprite)

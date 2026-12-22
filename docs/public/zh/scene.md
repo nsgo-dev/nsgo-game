@@ -80,7 +80,7 @@ sc.SetSpriteHit(&coinSprite, scene.HitOptions{
 使用 `d := sc.NewPointerDispatcher()`（或在 `*sceneformat.BuiltScene` 上调用 `built.PointerDispatcher()`）可获得多指针的 `PointerDown`、`PointerUp`、`PointerMove`、`PointerEnter`、`PointerLeave`、`PointerCancel` 与 `PointerWheel` 派发，支持 `EventMode`（`EventAuto`、`EventPassive`、`EventNone`）、指针捕获（`Capture(pointerID, target)`、`ReleaseCapture(pointerID)`）、`StopPropagation()` / `StopImmediatePropagation()` 以及悬停/拖拽光标解析 `Cursor() core.Cursor`：
 
 - **悬停与拖拽捕获**：在重叠目标间移动时会触发精确的 `PointerEnter`/`PointerLeave` 转换（含悬停目标隐藏或切换为 `EventNone` 的情况）。调用 `Capture(pointerID, target)` 后，即使拖离目标范围，后续移动、抬起与取消事件仍直接路由至 `target`，并在 `PointerUp`/`PointerCancel` 时自动释放捕获并同步释放位置处的悬停状态。
-- **`sceneformat.BuiltScene` 层级传播与精确拾取**：`BuiltScene.HitTest` / `HitTestAll` 支持凹多边形与反转 `polygon2d`、开放/闭合 `line2d` 折线描边（含宽度曲线与端点帽）、`Sprite.Frame.Shapes`、可选 Alpha 阈值像素拾取（`HitMode` / `AlphaHitThreshold`）、非居中原点下的翻转精灵以及 `RepeatX`/`RepeatY` 平铺层。`BuiltScene.PointerDispatcher()` 沿 `BuiltObject.Parent` 链按 `capture -> target -> bubble` 顺序传播事件，提供祖先感知的 `PointerEnter`/`PointerLeave` 与可继承的 `Cursor` 提示。
+- **`sceneformat.BuiltScene` 层级传播与精确拾取**：`BuiltScene.HitTest` / `HitTestAll` 支持保留式 `graphics2d` 矢量图形（含镂空洞与描边）、凹多边形与反转 `polygon2d`、开放/闭合 `line2d` 折线描边（含宽度曲线与端点帽）、`Sprite.Frame.Shapes`、可选 Alpha 阈值像素拾取（`HitMode` / `AlphaHitThreshold`）、非居中原点下的翻转精灵以及 `RepeatX`/`RepeatY` 平铺层。`BuiltScene.PointerDispatcher()` 沿 `BuiltObject.Parent` 链按 `capture -> target -> bubble` 顺序传播事件，提供祖先感知的 `PointerEnter`/`PointerLeave` 与可继承的 `Cursor` 提示。
 
 ## Manager、场景栈与过渡动画
 
