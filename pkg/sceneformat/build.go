@@ -370,7 +370,7 @@ type BuiltLayer struct {
 	Tilemap *sprite.Batch
 	// Map is the tilemap built from the layer's tilemap when it is a layered grid (TilemapDoc.TileLayers) or a Tiled or LDtk source, or nil. It holds the tileset's flags, properties, shapes, animations and terrains, so in the layer's coordinates it answers FlagsAt, TileProperties, TilesInRect and Raycast and serves tileshape.New; Draw draws only its tiles inside the view, and BuiltScene.Update animates them.
 	Map *tilemap.Tilemap
-	// ChunkStreams stream the tile layers of Map from the chunk files its tilemap names (TilemapDoc.Chunks), one per tile layer in order, or are nil when the tilemap holds its own tiles. Build loads the chunks the scene's view of the layer covers, and BuiltScene.Update loads and unloads them as that view moves; a chunk the game edits keeps its edits when it unloads and loads again.
+	// ChunkStreams stream the tile layers of Map from the chunk files its tilemap names (TilemapDoc.Chunks), one per tile layer in order, or are nil when the tilemap holds its own tiles. Build loads the chunks the scene's view of the layer covers, through BuiltScene.Camera as Draw sees it, and BuiltScene.Update loads and unloads them as that view moves; the extra views given to UpdateWithViews do not stream chunks. A chunk the game edits keeps its edits when it unloads and loads again.
 	ChunkStreams []*tilemap.ChunkStream
 	// Batches are the sprite batches for the layer's sprite objects, grouped in exact Z order.
 	Batches []*sprite.Batch

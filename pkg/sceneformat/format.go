@@ -2587,6 +2587,14 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 			if err := validateTilemap(doc.Version, at(lp, "tilemap"), fmt.Sprintf("layer %q tilemap", l.Name), l.Tilemap, true, doc.Tilemaps, doc.Inherits == ""); err != nil {
 				return err
 			}
+			// A streamed map is unbounded, so it has no period to repeat by, and its chunks stream around the view rather than around each repeated copy.
+			if tm := l.Tilemap; (l.RepeatX || l.RepeatY) && (tm.IsStreamed() || (tm.IsRef() && doc.Tilemaps[tm.Ref].IsStreamed())) {
+				field := "repeatX"
+				if !l.RepeatX {
+					field = "repeatY"
+				}
+				return fieldErr(at(lp, field), "sceneformat: layer %q streams its tilemap from chunk files, so it cannot repeat", l.Name)
+			}
 		}
 		if len(l.Objects) > 0 {
 			if err := validateObjects(doc.Version, append(lp, "objects"), l.Name, "", false, l.Objects, 1, objectIDs, &currentCameraID, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {

@@ -91,7 +91,7 @@ func (b *tilemapBuilder) streamed(bl *BuiltLayer, tm *TilemapDoc, loc tilemapLoc
 	return nil
 }
 
-// readChunkFile fills ch, the empty chunk at coord of the tile layer named layer, from its chunk file, read through files, leaving it empty when the file does not exist. The file must hold the chunk at coord, of ch's size, placing only tiles tileset (the YAML tileset at tilesetFile) has.
+// readChunkFile fills ch, the empty chunk at coord of the tile layer named layer, with the tiles and alternative tile IDs of its chunk file, read through files, leaving it empty when the file does not exist. The file must hold the chunk at coord, of ch's size, placing only tiles and alternatives tileset (the YAML tileset at tilesetFile) has.
 func readChunkFile(files FileResolver, chunks *TilemapChunksDoc, layer string, coord tilemap.ChunkCoord, ch *tilemap.Chunk, tileset *tilemap.TilesetDoc, tilesetFile string) error {
 	p := chunks.ChunkFile(layer, coord)
 	data, err := files.ReadFile(p)
@@ -113,11 +113,18 @@ func readChunkFile(files FileResolver, chunks *TilemapChunksDoc, layer string, c
 	}
 	for i, gid := range loaded.Tiles {
 		id := gid & tilemap.TileIDMask
-		if id != 0 && !tileset.HasTile(int(id-1)) {
+		if id == 0 {
+			continue
+		}
+		if !tileset.HasTile(int(id - 1)) {
 			return fmt.Errorf("chunk file %q row %d column %d places tile %d, but tileset %q has %d tiles", p, i/ch.Size, i%ch.Size, id-1, tilesetFile, tileset.Count())
+		}
+		if alt := loaded.Alts[i]; alt > 0 && !tileset.HasAlternative(int(id-1), alt) {
+			return fmt.Errorf("chunk file %q row %d column %d places tile %d alternative %d, which tileset %q does not define", p, i/ch.Size, i%ch.Size, id-1, alt, tilesetFile)
 		}
 	}
 	copy(ch.Tiles, loaded.Tiles)
+	ch.Alts = loaded.Alts
 	return nil
 }
 
@@ -153,7 +160,7 @@ func (s *BuiltScene) streamChunks(layer *BuiltLayer) error {
 	return err
 }
 
-// chunkView returns the centre (cx, cy) and half extents (hx, hy) of the axis-aligned rectangle the scene's view covers in the coordinates of layer's content, as Draw transforms them: the virtual viewport seen through the camera, with the layer's parallax, offset, rotation and scale, for a world-space layer, or the virtual viewport itself otherwise. A scene with no virtual size has no extent (hx and hy are 0). ok is false when the transform does not give a finite view.
+// chunkView returns the centre (cx, cy) and half extents (hx, hy) of the axis-aligned rectangle the scene's view covers in the coordinates of layer's content, as Draw transforms them: the virtual viewport seen through the layer's camera (layerCameraParams, with its parallax, scroll limits, ignored zoom or rotation and followed viewport), then the layer's rotation and scale, for a layer that uses the camera, or the virtual viewport through the layer's offset, rotation and scale otherwise. A scene with no virtual size has no extent (hx and hy are 0). ok is false when the transform does not give a finite view.
 func (s *BuiltScene) chunkView(layer *BuiltLayer) (cx, cy, hx, hy float32, ok bool) {
 	var vw, vh float32
 	if s.Doc != nil {
@@ -164,12 +171,10 @@ func (s *BuiltScene) chunkView(layer *BuiltLayer) (cx, cy, hx, hy float32, ok bo
 		return 0, 0, 0, 0, false
 	}
 	var px, py, zoom, rot float64
-	if layer.Space == SpaceWorld && s.Camera != nil {
-		cam := s.Camera
-		z := cam.EffectiveZoom()
-		camX, camY := clampCamera(cam.X, cam.Y, vw, vh, z, cam.Bounds)
-		px, py = float64(camX*layer.ParallaxX-layer.OffsetX), float64(camY*layer.ParallaxY-layer.OffsetY)
-		zoom, rot = float64(z), float64(cam.Rotation-layer.Rotation)
+	if layer.usesCamera(s.Camera) {
+		lc := s.layerCameraParams(layer, vw, vh)
+		px, py = float64(lc.pcamX), float64(lc.pcamY)
+		zoom, rot = float64(lc.zoom), float64(lc.rot-layer.Rotation)
 	} else {
 		px, py = float64(vw/2-layer.OffsetX), float64(vh/2-layer.OffsetY)
 		zoom, rot = 1, float64(-layer.Rotation)
