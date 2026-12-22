@@ -509,6 +509,24 @@ type GPUCubemap struct {
 	mipLevels uint32
 	format    gpu.TextureFormat
 	trackID   uint64
+	nonOwning bool
+}
+
+// newNonOwningGPUCubemap wraps an externally owned [gpu.DimCube] texture and
+// sampler (such as a [CubeRenderTarget]) as a [*GPUCubemap] whose Close is a
+// no-op, preventing double-closes when bound into skybox or IBL helpers.
+func newNonOwningGPUCubemap(tex *gpu.Texture, sampler *gpu.Sampler, size, mipLevels uint32, format gpu.TextureFormat) *GPUCubemap {
+	if tex == nil || sampler == nil {
+		return nil
+	}
+	return &GPUCubemap{
+		tex:       tex,
+		sampler:   sampler,
+		size:      size,
+		mipLevels: mipLevels,
+		format:    format,
+		nonOwning: true,
+	}
 }
 
 // UploadCubemap validates cm and uploads all six faces and their mip chain to dev, scoped to cx. A malformed cubemap returns an error wrapping [ErrInvalidCubemap] before creating any GPU resources.
@@ -679,8 +697,10 @@ func (g *GPUCubemap) Valid() bool {
 }
 
 // Close releases the sampler and texture immediately. Safe to call more than once.
+// For non-owning views (such as those returned by [CubeRenderTarget.GPUCubemap]),
+// Close is a no-op so the owning target's resources are not closed prematurely.
 func (g *GPUCubemap) Close() error {
-	if g == nil {
+	if g == nil || g.nonOwning {
 		return nil
 	}
 	untrackGPUResource(g.trackID)

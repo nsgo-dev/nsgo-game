@@ -1096,6 +1096,7 @@ type Renderer struct {
 	skyUniform *gpu.Buffer
 	skyCube    *render3d.GPUCubemap
 	skyGroup   *gpu.BindGroup
+	skyPMREM   *skyPMREMState
 
 	drawLayout *gpu.BindGroupLayout
 	// texLayout is the material bind group at BaseColorGroup: the base color, metallic-roughness, occlusion and emissive textures, each followed by its sampler.
@@ -5066,6 +5067,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		probeSet.Probes = r.probeScratchList
 	}
 
+	r.prepareSkyIBL(writeGPU)
 	envIBL := r.built.Environment.IBLIntensity
 	skyCube := r.iblCube
 	if envIBL <= 0 {
@@ -6154,6 +6156,7 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 	}
 	r.syncDirtyParticles()
 	_ = r.syncOverrideMaterial()
+	_ = r.RecordSkyIBL(target)
 	pushDebugGroup(target, "render3d.scene")
 	defer popDebugGroup(target)
 
@@ -6979,6 +6982,7 @@ func (r *Renderer) Close() error {
 	}
 	err = errors.Join(err, r.fogVols.close())
 	err = errors.Join(err, r.ssr.close())
+	err = errors.Join(err, r.closeSkyPMREM())
 	*r = Renderer{closed: true}
 	return err
 }

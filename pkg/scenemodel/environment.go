@@ -224,7 +224,7 @@ type Environment struct {
 	SkyColor math3d.Vec3
 	// SkyClearColor is the display-space clear color for SkyColor, tone-mapped with exposure and the operator but not ColorAdjust, for a Renderer drawing straight to the screen.
 	SkyClearColor core.Color
-	// SkyCubemap is the linear HDR cubemap for SkyGradient, SkyProcedural, SkyHDR or SkyPhysical skies, or nil.
+	// SkyCubemap is the linear HDR cubemap for SkyGradient, SkyProcedural, SkyHDR, SkyPhysical or SkyStudio skies, or nil.
 	SkyCubemap *render3d.HDRCubemap
 	// IBLIrradiance is the L2 spherical-harmonic diffuse irradiance when IBLIntensity > 0.
 	IBLIrradiance render3d.IrradianceSH
@@ -1410,6 +1410,27 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 			}
 		case sceneformat.SkyProcedural:
 			// Baked in bakeProceduralSky after BuildWith finishes walking objects and lights, so the sun disk can follow the first visible directional light's world transform.
+		case sceneformat.SkyStudio:
+			faceSize := defaultStudioSkyFaceSize
+			if doc.Sky.RadianceSize != 0 {
+				faceSize = int(doc.Sky.RadianceSize)
+			}
+			var cube *render3d.HDRCubemap
+			var err error
+			if hasSkyRotation {
+				cube, err = render3d.StudioEnvironmentHDRCubemapRotated(faceSize, skyRotation)
+			} else {
+				cube, err = render3d.StudioEnvironmentHDRCubemap(faceSize)
+			}
+			if err != nil {
+				return Environment{}, fmt.Errorf("scenemodel: environment studio sky: %w", err)
+			}
+			env.SkyCubemap = cube
+			if env.IBLIntensity > 0 {
+				if err := computeEnvIBL(&env, cube); err != nil {
+					return Environment{}, err
+				}
+			}
 		}
 	}
 
@@ -1427,6 +1448,8 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 const (
 	// defaultProceduralSkyFaceSize is the cubemap face edge length in pixels used for SkyProcedural when SkyDoc.RadianceSize is zero.
 	defaultProceduralSkyFaceSize = 128
+	// defaultStudioSkyFaceSize is the cubemap face edge length in pixels used for SkyStudio when SkyDoc.RadianceSize is zero.
+	defaultStudioSkyFaceSize = 64
 	// proceduralSkyBaseSunRadiusDeg is the base angular radius in degrees scaled by SkyDoc.SunDiskScale.
 	proceduralSkyBaseSunRadiusDeg = 1.5
 )

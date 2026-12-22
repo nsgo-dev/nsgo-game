@@ -522,12 +522,14 @@ const (
 	SkyProcedural SkyKind = "procedural"
 	// SkyPhysical describes a physically based atmospheric sky lit by the scene's first directional light. scenemodel bakes it once at build time into the skybox cubemap and image-based lighting (SkyDoc.Rotation, RadianceSize and SunDiskScale); a sun moved after the build does not re-bake it.
 	SkyPhysical SkyKind = "physical"
+	// SkyStudio draws a procedural asset-free studio softbox environment (render3d.StudioEnvironmentHDRCubemap) with neutral room bounce and HDR softboxes for PBR look-dev without external .hdr files.
+	SkyStudio SkyKind = "studio"
 )
 
 // SkyDoc configures the 3D scene sky and IBL source (EnvironmentDoc.Sky). Version 4.
 type SkyDoc struct {
-	// Kind selects SkyColor ("color"), SkyGradient ("gradient"), SkyHDR ("hdr"), SkyProcedural ("procedural") or SkyPhysical ("physical").
-	Kind SkyKind `yaml:"kind" schema:"required,enum=color|gradient|hdr|procedural|physical"`
+	// Kind selects SkyColor ("color"), SkyGradient ("gradient"), SkyHDR ("hdr"), SkyProcedural ("procedural"), SkyPhysical ("physical") or SkyStudio ("studio").
+	Kind SkyKind `yaml:"kind" schema:"required,enum=color|gradient|hdr|procedural|physical|studio"`
 	// Color is the CSS color of a SkyColor sky; empty defaults to "#141824". Refused on other sky kinds.
 	Color string `yaml:"color,omitempty"`
 	// Zenith is the upper-hemisphere CSS color of a SkyGradient sky; empty defaults to "#3d6194". Refused on other sky kinds.
@@ -542,11 +544,11 @@ type SkyDoc struct {
 	Top string `yaml:"top,omitempty"`
 	// HorizonCurve shapes how a SkyProcedural sky blends from Horizon toward Top and Ground; must be finite and non-negative, and zero defaults to 0.15. Accepted on SkyProcedural and SkyPhysical (the physical sky bake ignores it).
 	HorizonCurve float32 `yaml:"horizonCurve,omitempty" schema:"minimum=0"`
-	// Rotation rotates gradient, HDR, procedural and physical skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx (matching an object's rotX, rotY and rotZ), and applies the inverse when sampling the source so the skybox and image-based lighting turn together (including the procedural and physical sun disks). Color skies are direction-invariant.
+	// Rotation rotates gradient, HDR, procedural, physical and studio skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx (matching an object's rotX, rotY and rotZ), and applies the inverse when sampling the source so the skybox and image-based lighting turn together (including the procedural and physical sun disks). Color skies are direction-invariant.
 	Rotation [3]float32 `yaml:"rotation,omitempty"`
 	// Update selects when the sky's radiance is recomputed: "automatic", "incremental" or "everyFrame"; empty leaves it to the renderer.
 	Update string `yaml:"update,omitempty" schema:"enum=automatic|incremental|everyFrame"`
-	// RadianceSize is the edge length in pixels of a SkyHDR, SkyProcedural or SkyPhysical sky's visible radiance cubemap, in [16, 2048]. When zero, SkyHDR derives the size from one quarter of the panorama width (clamped to [16, 1024]), SkyProcedural uses 128, and SkyPhysical uses 32.
+	// RadianceSize is the edge length in pixels of a SkyHDR, SkyProcedural, SkyPhysical or SkyStudio sky's visible radiance cubemap, in [16, 2048]. When zero, SkyHDR derives the size from one quarter of the panorama width (clamped to [16, 1024]), SkyProcedural uses 128, SkyPhysical uses 32, and SkyStudio uses 64.
 	RadianceSize uint32 `yaml:"radianceSize,omitempty" schema:"maximum=2048"`
 	// SunDiskScale scales the sun disk drawn in a SkyProcedural or SkyPhysical sky: 0 hides it, while 1 draws a 1.5 degree angular radius disk for SkyProcedural or the real ~0.53 degree disk for SkyPhysical, aligned to the first visible directional light at build time. Must be finite and non-negative.
 	SunDiskScale float32 `yaml:"sunDiskScale,omitempty" schema:"minimum=0"`
@@ -1051,7 +1053,7 @@ type EnvironmentDoc struct {
 	AmbientIntensity *float32 `yaml:"ambientIntensity,omitempty" schema:"minimum=0"`
 	// Hemisphere optionally adds a two-color sky/ground ambient fill light; nil leaves hemisphere fill disabled.
 	Hemisphere *HemisphereDoc `yaml:"hemisphere,omitempty"`
-	// IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR and SkyPhysical and 0 otherwise. Must be finite and non-negative.
+	// IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR, SkyPhysical and SkyStudio and 0 otherwise. Must be finite and non-negative.
 	IBLIntensity *float32 `yaml:"iblIntensity,omitempty" schema:"minimum=0"`
 	// Fog configures 3D distance and analytical height fog; nil leaves fog disabled.
 	Fog *FogDoc `yaml:"fog,omitempty"`
@@ -1229,7 +1231,7 @@ func (e *EnvironmentDoc) EffectiveAmbientIntensity() float32 {
 	return *e.AmbientIntensity
 }
 
-// EffectiveIBLIntensity returns e.IBLIntensity when set, 1 when Sky is SkyHDR or SkyPhysical, and 0 otherwise.
+// EffectiveIBLIntensity returns e.IBLIntensity when set, 1 when Sky is SkyHDR, SkyPhysical or SkyStudio, and 0 otherwise.
 func (e *EnvironmentDoc) EffectiveIBLIntensity() float32 {
 	if e == nil {
 		return 0
@@ -1237,7 +1239,7 @@ func (e *EnvironmentDoc) EffectiveIBLIntensity() float32 {
 	if e.IBLIntensity != nil {
 		return *e.IBLIntensity
 	}
-	if e.Sky != nil && (e.Sky.Kind == SkyHDR || e.Sky.Kind == SkyPhysical) {
+	if e.Sky != nil && (e.Sky.Kind == SkyHDR || e.Sky.Kind == SkyPhysical || e.Sky.Kind == SkyStudio) {
 		return 1
 	}
 	return 0
@@ -1551,9 +1553,9 @@ func validateLens(lp []string, lens *LensDoc) error {
 
 func validateSky(p []string, s *SkyDoc) error {
 	switch s.Kind {
-	case SkyColor, SkyGradient, SkyHDR, SkyProcedural, SkyPhysical:
+	case SkyColor, SkyGradient, SkyHDR, SkyProcedural, SkyPhysical, SkyStudio:
 	default:
-		return fieldErr(at(p, "kind"), "sceneformat: environment sky kind %q is invalid (want color, gradient, hdr, procedural or physical)", s.Kind)
+		return fieldErr(at(p, "kind"), "sceneformat: environment sky kind %q is invalid (want color, gradient, hdr, procedural, physical or studio)", s.Kind)
 	}
 	if s.Color != "" {
 		if s.Kind != SkyColor {
