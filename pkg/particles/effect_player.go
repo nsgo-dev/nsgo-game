@@ -17,6 +17,8 @@ type EffectFiles struct {
 	Particle2D func(path string) (Config, error)
 	// Particle3D loads a 3D emitter definition, required when the effect has a file-backed 3D emitter.
 	Particle3D func(path string) (Emitter3DConfig, error)
+	// ReadFile reads an asset by its slash-separated path from the asset root, required when a 3D emitter's points shape names a point cache that Particle3D did not already load ([ResolvePointCaches3D]).
+	ReadFile func(path string) ([]byte, error)
 }
 
 // EffectCull controls distance and off-screen culling of an EffectPlayer.
@@ -148,6 +150,9 @@ func NewEffectPlayer(e *Effect, files EffectFiles) (*EffectPlayer, error) {
 			}
 		case em.Config != nil:
 			cfg = em.Config.clone()
+		}
+		if err := ResolvePointCaches3D(&cfg, files.ReadFile); err != nil {
+			return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
 		}
 		min, hasMin, err := probeMinQuality(em.MinQuality)
 		if err != nil {

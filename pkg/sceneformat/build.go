@@ -765,6 +765,9 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		if err != nil {
 			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: parse 3D particles %q: %w", file, loaderr.WithFile(err, file))
 		}
+		if err := particles.ResolvePointCaches3D(&cfg, fr.ReadFile); err != nil {
+			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q: %w", file, loaderr.WithFile(err, file))
+		}
 		particle3DConfigs[file] = cfg
 		return cfg, nil
 	}
@@ -1144,7 +1147,12 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 				return nil, objectErr(bl.Name, od.ID, fmt.Errorf("particles params: %w", err))
 			}
 		}
-		player, err := particles.NewEffectPlayer(&objectEffect, particles.EffectFiles{Particle2D: getParticles, Particle3D: getParticles3D})
+		// ReadFile lets the effect's inline 3D emitters load the point caches their shapes name; it stays nil without a FileResolver, which NewEffectPlayer reports only when a point cache needs it.
+		files := particles.EffectFiles{Particle2D: getParticles, Particle3D: getParticles3D}
+		if fr, ok := resolver.(FileResolver); ok {
+			files.ReadFile = fr.ReadFile
+		}
+		player, err := particles.NewEffectPlayer(&objectEffect, files)
 		if err != nil {
 			return nil, objectErr(bl.Name, od.ID, err)
 		}

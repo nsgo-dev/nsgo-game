@@ -1447,6 +1447,24 @@
             "$ref": "#/definitions/Vec3Doc"
           }
         },
+        "colors": {
+          "description": "Colors lists optional per-point hex colors \"#rrggbb\" or \"#rrggbbaa\" matching points in length; each multiplies the color and alpha of the particles spawned at its point.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "uvs": {
+          "description": "UVs lists optional per-point texture coordinates matching points in length, reported on the particles spawned at each point.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UVDoc"
+          }
+        },
+        "pointCache": {
+          "description": "PointCache is the project-relative asset path of a Unity VFX Graph .pcache file supplying a \"points\" shape's positions, normals, colors and UVs, in place of inline points.",
+          "type": "string"
+        },
         "meshPath": {
           "description": "MeshPath is the project-relative asset path of the mesh surface for a \"mesh\" shape.",
           "type": "string"
@@ -1585,6 +1603,25 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709552000
+        }
+      },
+      "additionalProperties": false
+    },
+    "UVDoc": {
+      "description": "UVDoc describes one point's texture coordinate in YAML.",
+      "type": "object",
+      "properties": {
+        "u": {
+          "description": "U is the horizontal texture coordinate.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "v": {
+          "description": "V is the vertical texture coordinate.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false

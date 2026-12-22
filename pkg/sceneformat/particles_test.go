@@ -305,3 +305,35 @@ type customParticlesResolver struct {
 func (r customParticlesResolver) Particles(string) (particles.Config, error) {
 	return r.cfg, nil
 }
+
+func TestParticlesEffect3DEmittersLoadPointCaches(t *testing.T) {
+	const pcache = "pcache\nformat ascii 1.0\nelements 2\nproperty float position.x\nproperty float position.y\nproperty float position.z\nproperty uchar color.r\nproperty uchar color.g\nproperty uchar color.b\nend_header\n1 0 0 255 0 0\n2 0 0 0 0 255\n"
+	const shape = "shape: {kind: points, pointCache: fx/embers.pcache}"
+	fsys := fstest.MapFS{
+		"fx/embers.pcache":           &fstest.MapFile{Data: []byte(pcache)},
+		"fx/embers.particles3d.yaml": &fstest.MapFile{Data: []byte("version: 1\n" + shape + "\n")},
+		"fx/burst.effect.yaml":       &fstest.MapFile{Data: []byte("version: 1\nemitters3d:\n  - file: fx/embers.particles3d.yaml\n  - config:\n      " + shape + "\n")},
+	}
+	doc, err := sceneformat.Parse([]byte(objectScene("2", "particles: {effect: fx/burst.effect.yaml}")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	o := built.Object("o")
+	if o == nil || o.Effect == nil || len(o.Effect.Emitters3D()) != 2 {
+		t.Fatalf("built object %+v has no effect with two 3D emitters", o)
+	}
+	for i, em := range o.Effect.Emitters3D() {
+		if got := em.Shape.PointColors(); len(got) != 2 || got[0] != 0xff0000ff || got[1] != 0x0000ffff {
+			t.Fatalf("3D emitter %d point colors = %v, want the cache's", i, got)
+		}
+	}
+
+	delete(fsys, "fx/embers.pcache")
+	if _, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys}); err == nil || !strings.Contains(err.Error(), "fx/embers.pcache") {
+		t.Fatalf("Build without the cache: err = %v, want one naming fx/embers.pcache", err)
+	}
+}

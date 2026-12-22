@@ -402,6 +402,10 @@ func (p *TimelinePlayer) loadParticle3DConfig(relPath string) (particles.Emitter
 		if err != nil {
 			return particles.Emitter3DConfig{}, fmt.Errorf("parse 3D particles %q: %w", relPath, err)
 		}
+		readAsset := func(name string) ([]byte, error) { return fs.ReadFile(p.target.FS, name) }
+		if err := particles.ResolvePointCaches3D(&cfg, readAsset); err != nil {
+			return particles.Emitter3DConfig{}, fmt.Errorf("load 3D particles %q: %w", relPath, err)
+		}
 		return cfg, nil
 	}
 	return particles.Emitter3DConfig{}, fmt.Errorf("load 3D particles %q: configure TimelineTarget.LoadParticles3D or FS", relPath)
