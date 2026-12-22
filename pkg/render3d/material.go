@@ -144,6 +144,9 @@ type Material struct {
 	// VisibilityFade is the optional screen-door dither fade factor in (0, 1]
 	// resolved from [VisibilityRange.Evaluate]. Zero (or 1) disables dithering (#1370).
 	VisibilityFade float32
+	// InvertDither inverts the 4x4 Bayer screen-door threshold test when
+	// VisibilityFade is in (0, 1) for complementary LOD cross-fading (#4290).
+	InvertDither bool
 	// DepthLayer shifts clip-space depth in [-MaxDepthLayer, MaxDepthLayer] without altering screen-space XY positions to resolve coplanar multi-material Z-fighting (positive pulls toward the camera, negative pushes away, 0 disables).
 	DepthLayer float32
 	// Features contains optional advanced PBR effects.
@@ -321,6 +324,7 @@ type MaterialUniforms struct {
 	HasEmissiveMap    bool
 	Layer             uint32
 	VisibilityFade    float32
+	InvertDither      bool
 	AlphaHash         bool
 	DepthLayer        float32
 }
@@ -341,6 +345,7 @@ func (m Material) Uniforms() MaterialUniforms {
 		HasEmissiveMap:    m.EmissiveTexture != nil,
 		Layer:             m.Layer,
 		VisibilityFade:    m.VisibilityFade,
+		InvertDither:      m.InvertDither,
 		AlphaHash:         m.Features.AlphaHash != nil && m.AlphaMode != AlphaBlend,
 		DepthLayer:        ClampDepthLayer(m.DepthLayer),
 	}
@@ -394,9 +399,9 @@ func (u *MaterialUniforms) Encode(dst []byte) []byte {
 	putF32(52, boolF32(u.DoubleSided))
 	putF32(56, boolF32(u.HasNormalMap))
 	putF32(60, boolF32(u.HasEmissiveMap))
-	// vec4<u32> visibility (offset 64..79): layer, dissolve_u16, alpha_hash, depth_layer (f32 bits)
+	// vec4<u32> visibility (offset 64..79): layer, dissolve_u16 | invert_bit31, alpha_hash, depth_layer (f32 bits)
 	binary.LittleEndian.PutUint32(dst[64:], EffectiveLayer(u.Layer))
-	binary.LittleEndian.PutUint32(dst[68:], encodeDissolveU16(u.VisibilityFade))
+	binary.LittleEndian.PutUint32(dst[68:], encodeVisibilityDither(u.VisibilityFade, u.InvertDither))
 	var alphaHash uint32
 	if u.AlphaHash {
 		alphaHash = 1
@@ -1288,9 +1293,14 @@ const materialFragmentShadeWGSL = `	if (material.flags.x > 0.5 && material.flags
 	if (material.visibility.z > 0u && base_color.a <= mat_alpha_hash(in.clip_pos.xy)) {
 		discard;
 	}
-	if (material.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(material.visibility.y, 65535u)) / 65535.0;
-		if (vis_fade <= mat_visibility_dither(in.clip_pos.xy)) {
+	let vis_dissolve = material.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_thresh = mat_visibility_dither(in.clip_pos.xy);
+		if ((material.visibility.y & 0x80000000u) != 0u) {
+			if (vis_thresh < 1.0 - f32(65535u - vis_dissolve) / 65535.0) {
+				discard;
+			}
+		} else if (1.0 - f32(vis_dissolve) / 65535.0 <= vis_thresh) {
 			discard;
 		}
 	}

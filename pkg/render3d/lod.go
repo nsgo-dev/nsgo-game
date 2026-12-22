@@ -9,12 +9,39 @@ import "github.com/nsgo-dev/nsgo-game/pkg/math3d"
 //   - If MaxDistance > 0, camera distance must be <= MaxDistance.
 //   - If MinScreenRatio > 0, projected screen-height ratio must be >= MinScreenRatio.
 //   - Leaving both zero marks an unbounded coarsest fallback level.
+//
+// Optional CrossFade sets a per-level relative transition band width in [0, 0.5]
+// for smooth Bayer-dithered cross-fading to the next coarser level (#4290);
+// zero falls back to the caller's or [Queue.LODCrossFade] width.
 type LODLevel struct {
 	MeshID         uint32
 	MaxDistance    float32
 	MinScreenRatio float32
+	CrossFade      float32
 	Triangles      uint32
 	Vertices       uint32
+}
+
+// LODCrossFadeSelection describes one or two adjacent [LODLevel] indices and
+// their complementary 4x4 Bayer-dither fade weights returned by
+// [SelectLODCrossFade] (#4290).
+//
+// Outside a transition band, SecondaryIndex is -1, PrimaryFade is 1, and
+// SecondaryFade is 0. Inside a transition band between levels[PrimaryIndex]
+// and levels[SecondaryIndex], PrimaryFade is in (0, 1), SecondaryFade equals
+// 1 - PrimaryFade, and callers draw PrimaryIndex with InvertDither=false and
+// SecondaryIndex with InvertDither=true so every 4x4 Bayer cell partitions
+// cleanly with zero background holes and zero overlap.
+type LODCrossFadeSelection struct {
+	PrimaryIndex   int
+	PrimaryFade    float32
+	SecondaryIndex int
+	SecondaryFade  float32
+}
+
+// CrossFading reports whether s selects two overlapping LOD levels.
+func (s LODCrossFadeSelection) CrossFading() bool {
+	return s.SecondaryIndex >= 0 && s.SecondaryFade > 0
 }
 
 // SelectLOD chooses the index of the appropriate [LODLevel] from levels
@@ -73,6 +100,158 @@ func SelectLOD(levels []LODLevel, dist float32, screenRatio float32, hysteresis 
 		}
 	}
 	return prevIndex
+}
+
+// SelectLODCrossFade selects one or two adjacent [LODLevel]s from levels
+// (ordered finest to coarsest) with optional smooth Bayer-dithered cross-fading
+// across transition bands (#4290).
+//
+// crossFade specifies the default relative transition band width clamped to
+// [0, 0.5] (non-finite or <= 0 disables queue-wide cross-fading). Any level
+// with [LODLevel.CrossFade] > 0 overrides crossFade for its transition to the
+// next coarser level.
+//
+// When no effective cross-fade width is active, SelectLODCrossFade matches
+// [SelectLOD] identically (returning SecondaryIndex = -1, PrimaryFade = 1).
+// When a level i < len(levels)-1 has effective width w > 0, it cross-fades
+// smoothly into level i+1 across:
+//   - Distance band [max(MaxDistance*(1-w), prevMaxDistance), MaxDistance],
+//   - Screen-ratio band [MinScreenRatio, min(MinScreenRatio*(1+w), prevMinScreenRatio, 1)].
+//
+// Clamping against preceding thresholds prevents overlapping 3-way bands when
+// adjacent thresholds are closely spaced. When both distance and screen-ratio
+// thresholds are active on level i, the tighter (larger) progress t in (0, 1)
+// drives the blend (PrimaryFade = 1 - t, SecondaryFade = t).
+//
+// SelectLODCrossFade returns PrimaryIndex = -1, SecondaryIndex = -1 when
+// levels is empty.
+func SelectLODCrossFade(levels []LODLevel, dist float32, screenRatio float32, hysteresis float32, crossFade float32, prevIndex int) LODCrossFadeSelection {
+	n := len(levels)
+	if n == 0 {
+		return LODCrossFadeSelection{PrimaryIndex: -1, SecondaryIndex: -1}
+	}
+	if n == 1 {
+		return LODCrossFadeSelection{PrimaryIndex: 0, PrimaryFade: 1, SecondaryIndex: -1}
+	}
+
+	defaultW := clampCrossFade(crossFade)
+	anyCrossFade := defaultW > 0
+	if !anyCrossFade {
+		for i := 0; i < n-1; i++ {
+			if clampCrossFade(levels[i].CrossFade) > 0 {
+				anyCrossFade = true
+				break
+			}
+		}
+	}
+	if !anyCrossFade {
+		return LODCrossFadeSelection{
+			PrimaryIndex:   SelectLOD(levels, dist, screenRatio, hysteresis, prevIndex),
+			PrimaryFade:    1,
+			SecondaryIndex: -1,
+		}
+	}
+
+	raw := selectLODRaw(levels, dist, screenRatio)
+	idx := raw
+
+	// Preserve discrete hysteresis only across boundaries whose exiting level
+	// has cross-fade disabled; levels with cross-fade active already transition
+	// continuously without popping.
+	h := clampCrossFade(hysteresis)
+	if h > 0 && prevIndex >= 0 && prevIndex < n && prevIndex != raw {
+		if raw > prevIndex {
+			if effectiveLevelCrossFade(levels[prevIndex], defaultW) == 0 && lodMatches(levels[prevIndex], dist, screenRatio, 1+h, 1-h) {
+				idx = prevIndex
+			}
+		} else {
+			if effectiveLevelCrossFade(levels[raw], defaultW) == 0 && !lodMatches(levels[raw], dist, screenRatio, 1-h, 1+h) {
+				idx = prevIndex
+			}
+		}
+	}
+
+	if idx >= n-1 {
+		return LODCrossFadeSelection{PrimaryIndex: idx, PrimaryFade: 1, SecondaryIndex: -1}
+	}
+
+	w := effectiveLevelCrossFade(levels[idx], defaultW)
+	if w <= 0 {
+		return LODCrossFadeSelection{PrimaryIndex: idx, PrimaryFade: 1, SecondaryIndex: -1}
+	}
+
+	lv := levels[idx]
+	var tDist, tRatio float32
+
+	if lv.MaxDistance > 0 && finite(lv.MaxDistance) && finite(dist) && dist >= 0 {
+		dMax := lv.MaxDistance
+		dStart := dMax * (1 - w)
+		var prevMaxDist float32
+		for j := idx - 1; j >= 0; j-- {
+			if levels[j].MaxDistance > 0 && finite(levels[j].MaxDistance) && levels[j].MaxDistance < dMax {
+				prevMaxDist = levels[j].MaxDistance
+				break
+			}
+		}
+		if dStart < prevMaxDist {
+			dStart = prevMaxDist
+		}
+		if dMax > dStart && dist > dStart {
+			tDist = math3d.Clamp((dist-dStart)/(dMax-dStart), 0, 1)
+		}
+	}
+
+	if lv.MinScreenRatio > 0 && finite(lv.MinScreenRatio) && finite(screenRatio) && screenRatio >= 0 {
+		rMin := lv.MinScreenRatio
+		rTop := rMin * (1 + w)
+		var prevMinRatio float32
+		for j := idx - 1; j >= 0; j-- {
+			if levels[j].MinScreenRatio > rMin && finite(levels[j].MinScreenRatio) {
+				prevMinRatio = levels[j].MinScreenRatio
+				break
+			}
+		}
+		if prevMinRatio > 0 && rTop > prevMinRatio {
+			rTop = prevMinRatio
+		}
+		if rMin < 1 && rTop > 1 {
+			rTop = 1
+		}
+		if rTop > rMin && screenRatio < rTop {
+			tRatio = math3d.Clamp((rTop-screenRatio)/(rTop-rMin), 0, 1)
+		}
+	}
+
+	t := max(tDist, tRatio)
+	if t <= 0 {
+		return LODCrossFadeSelection{PrimaryIndex: idx, PrimaryFade: 1, SecondaryIndex: -1}
+	}
+	if t >= 1 {
+		return LODCrossFadeSelection{PrimaryIndex: idx + 1, PrimaryFade: 1, SecondaryIndex: -1}
+	}
+	return LODCrossFadeSelection{
+		PrimaryIndex:   idx,
+		PrimaryFade:    1 - t,
+		SecondaryIndex: idx + 1,
+		SecondaryFade:  t,
+	}
+}
+
+func clampCrossFade(w float32) float32 {
+	if !finite(w) || w <= 0 {
+		return 0
+	}
+	if w > 0.5 {
+		return 0.5
+	}
+	return w
+}
+
+func effectiveLevelCrossFade(lv LODLevel, defaultW float32) float32 {
+	if w := clampCrossFade(lv.CrossFade); w > 0 {
+		return w
+	}
+	return defaultW
 }
 
 func selectLODRaw(levels []LODLevel, dist, screenRatio float32) int {

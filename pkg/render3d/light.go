@@ -163,6 +163,18 @@ fn visibility_dither_threshold(frag_xy: vec2<f32>) -> f32 {
 	return (b + 0.5) / 16.0;
 }
 
+fn visibility_dither_discard(vis_dissolve: u32, vis_y: u32, frag_xy: vec2<f32>) -> bool {
+	if (vis_dissolve == 0u) {
+		return false;
+	}
+	let threshold = visibility_dither_threshold(frag_xy);
+	if ((vis_y & 0x80000000u) != 0u) {
+		return threshold < 1.0 - f32(65535u - vis_dissolve) / 65535.0;
+	}
+	let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
+	return vis_fade <= threshold;
+}
+
 fn alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
 	let p = floor(frag_xy);
 	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
@@ -629,11 +641,8 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	let lit = shade_pbr_clearcoat_layered(
@@ -660,11 +669,8 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	let lit = shade_pbr_clearcoat_layered(
@@ -1398,6 +1404,11 @@ type PBRDrawUniform struct {
 	// [VisibilityRange.Evaluate]. Zero (or >= 1) disables dithering so zero-value
 	// struct literals render fully opaque.
 	Fade float32
+	// InvertDither inverts the 4x4 Bayer screen-door threshold test when Fade is
+	// in (0, 1) so overlapping LOD meshes with complementary weights (1-t, false)
+	// and (t, true) partition every 4x4 pixel cell cleanly with zero holes,
+	// encoded in bit 31 (0x80000000) of visibility.y (#4290).
+	InvertDither bool
 	// AlphaHash enables deterministic screen-space alpha-hashed discard in
 	// shaders that read bit 16 (0x10000) of visibility.y, discarding fragments
 	// whose base alpha is at or below the pixel's screen-space hash threshold
@@ -1481,7 +1492,7 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	}
 	putVec4(dst[160:], emissive)
 	binary.LittleEndian.PutUint32(dst[176:], EffectiveLayer(u.Layer))
-	visY := encodeDissolveU16(u.Fade)
+	visY := encodeVisibilityDither(u.Fade, u.InvertDither)
 	if u.AlphaHash {
 		visY |= 1 << 16
 	}

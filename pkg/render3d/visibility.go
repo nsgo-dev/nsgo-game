@@ -284,14 +284,34 @@ func VisibilityDitherThreshold(x, y int) float32 {
 // screen-door dithering for fade factor fade in [0, 1] (0 or >= 1 in a uniform
 // default means fully visible; pass explicit fade values from [VisibilityRange.Evaluate]).
 func VisibilityDitherKeep(fade float32, x, y int) bool {
+	return VisibilityDitherKeepInverted(fade, false, x, y)
+}
+
+// VisibilityDitherKeepInverted reports whether a fragment at pixel (x, y)
+// survives 4x4 Bayer screen-door dithering for fade factor fade in [0, 1],
+// optionally inverting the threshold test when invert is true (#4290).
+//
+// For any weight t in (0, 1), VisibilityDitherKeepInverted(1-t, false, x, y)
+// and VisibilityDitherKeepInverted(t, true, x, y) accept disjoint complementary
+// subsets of every 4x4 pixel cell with zero background holes and zero overlap.
+func VisibilityDitherKeepInverted(fade float32, invert bool, x, y int) bool {
 	if !finite(fade) || fade <= 0 {
 		return false
 	}
 	if fade >= 1 {
 		return true
 	}
-	return fade > VisibilityDitherThreshold(x, y)
+	thresh := VisibilityDitherThreshold(x, y)
+	if invert {
+		return thresh >= 1-fade
+	}
+	return fade > thresh
 }
+
+// visibilityDitherInvertBit is bit 31 (0x80000000) of visibility.y in
+// [PBRDrawUniform] and [MaterialUniforms], inverting the 4x4 Bayer screen-door
+// threshold test for complementary LOD cross-fading (#4290).
+const visibilityDitherInvertBit uint32 = 1 << 31
 
 // encodeDissolveU16 encodes a visibility fade factor into the uint32 dissolve
 // lane written to PBRDrawUniform / MaterialUniforms (0 = fully visible, no
@@ -309,6 +329,34 @@ func encodeDissolveU16(fade float32) uint32 {
 		return 65535
 	}
 	return uint32(d)
+}
+
+// encodeDissolveU16Inverted encodes a fade factor for inverted Bayer dithering
+// as the exact 16-bit complement of encodeDissolveU16(1 - fade) so that for any
+// t in (0, 1), dissolve(1-t, false) + dissolve(t, true) == 65535 identically and
+// both shaders evaluate bit-identical cutoffs with zero holes or overlap (#4290).
+func encodeDissolveU16Inverted(fade float32) uint32 {
+	if !finite(fade) || fade <= 0 || fade >= 1 {
+		return 0
+	}
+	kept := math.Round(float64(fade) * 65535.0)
+	if kept >= 65535 {
+		return 0
+	}
+	if kept <= 0 {
+		return 65535
+	}
+	return uint32(65535 - kept)
+}
+
+// encodeVisibilityDither packs the low 16-bit dissolve value and bit 31 invert
+// flag for visibility.y in [PBRDrawUniform] and [MaterialUniforms]. When invert
+// is false, the output is bit-identical to encodeDissolveU16(fade).
+func encodeVisibilityDither(fade float32, invert bool) uint32 {
+	if invert {
+		return encodeDissolveU16Inverted(fade) | visibilityDitherInvertBit
+	}
+	return encodeDissolveU16(fade)
 }
 
 // VisibilityTracker diffs per-frame visible object ID sets produced by
