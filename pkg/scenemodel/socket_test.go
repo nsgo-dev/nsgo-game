@@ -169,11 +169,29 @@ layers:
 		t.Fatalf("Socket(hero/HandR) = %+v, ok=%v", qualified, ok)
 	}
 
-	// Tag lookup returns deterministic order.
+	// Tag lookup returns deterministic order and defensively clones Tags slices.
 	weapons := built.SocketsByTag("weapon")
 	if len(weapons) != 2 || weapons[0].Name != "HandR" || weapons[1].Name != "Muzzle" {
 		t.Fatalf("SocketsByTag(weapon) = %+v, want [HandR, Muzzle]", weapons)
 	}
+	weapons[0].Tags[0] = "mutated"
+	if handAgain, ok := built.Socket("HandR"); !ok || handAgain.Tags[0] == "mutated" {
+		t.Fatalf("mutating SocketsByTag result leaked into Built.Sockets: %+v", handAgain)
+	}
+
+	// Non-finite modelWorld must be rejected cleanly.
+	nanWorld := math3d.Mat4Identity()
+	nanWorld[12] = float32(math.NaN())
+	if _, ok := built.SocketWorldTransform("HandR", nanWorld); ok {
+		t.Fatal("expected SocketWorldTransform with NaN modelWorld to return false")
+	}
+
+	// BindWorldMatrix for extras.socket.bone socket matches ModelTransform() at rest.
+	shoulderSock, ok := built.Socket("ShoulderMount")
+	if !ok {
+		t.Fatal("Socket(ShoulderMount) not found")
+	}
+	assertSocketVec3Near(t, "ShoulderMount BindWorldMatrix vs ModelTransform", shoulderSock.BindWorldMatrix.TransformPoint(math3d.Vec3{}), shoulderSock.ModelTransform().TransformPoint(math3d.Vec3{}), 1e-4)
 	vfx := built.SocketsByTag("vfx")
 	if len(vfx) != 2 || vfx[0].Name != "Muzzle" || vfx[1].Name != "Anchor" {
 		t.Fatalf("SocketsByTag(vfx) = %+v, want [Muzzle, Anchor]", vfx)
@@ -332,8 +350,17 @@ payload = {
     "collider_name": build_collider_name("HeroBounds", "box", draw=False),
     "collider_extras": {"collider": build_collider_extras("box", draw=False, friction=0.6, restitution=0.1)},
     "socket_name": build_socket_name("WeaponR", style="prefix"),
-    "socket_extras": {"socket": build_socket_extras("WeaponR", bone="Hand.R", tags=["weapon", "right_hand"], offset=[0.0, 0.1, 0.0])},
+    "socket_extras": {"socket": build_socket_extras("WeaponR", bone="Hand.R", tags=["weapon", "right_hand"], tags_as_csv=True, offset=[0.0, 0.1, 0.0])},
     "events": pose_markers_to_events([(0, "swing_start"), (15, "swing_hit"), (30, "swing_end")], fps=30.0),
+    "special_materials": [
+        render_material_yaml(MaterialSpec(name=nm))
+        for nm in ("Armor:", "Helper:", "...", ".inf", "Line\u2028Break")
+    ],
+    "special_import": render_import_yaml(ImportSidecarSpec(
+        animations=True,
+        materials={"Armor:": "materials/armor.material.yaml"},
+        skip_nodes=["Helper:", "...", ".inf", "Line\u2028Break"],
+    )),
 }
 print(json.dumps(payload))
 `
@@ -343,20 +370,41 @@ print(json.dumps(payload))
 	}
 
 	var generated struct {
-		MaterialYAML   string         `json:"material_yaml"`
-		ImportYAML     string         `json:"import_yaml"`
-		LOD0Name       string         `json:"lod0_name"`
-		LOD1Name       string         `json:"lod1_name"`
-		MSFTExt        map[string]any `json:"msft_ext"`
-		MSFTExtras     map[string]any `json:"msft_extras"`
-		ColliderName   string         `json:"collider_name"`
-		ColliderExtras map[string]any `json:"collider_extras"`
-		SocketName     string         `json:"socket_name"`
-		SocketExtras   map[string]any `json:"socket_extras"`
-		Events         []any          `json:"events"`
+		MaterialYAML     string         `json:"material_yaml"`
+		ImportYAML       string         `json:"import_yaml"`
+		LOD0Name         string         `json:"lod0_name"`
+		LOD1Name         string         `json:"lod1_name"`
+		MSFTExt          map[string]any `json:"msft_ext"`
+		MSFTExtras       map[string]any `json:"msft_extras"`
+		ColliderName     string         `json:"collider_name"`
+		ColliderExtras   map[string]any `json:"collider_extras"`
+		SocketName       string         `json:"socket_name"`
+		SocketExtras     map[string]any `json:"socket_extras"`
+		Events           []any          `json:"events"`
+		SpecialMaterials []string       `json:"special_materials"`
+		SpecialImport    string         `json:"special_import"`
 	}
 	if err := json.Unmarshal(out, &generated); err != nil {
 		t.Fatalf("unmarshal python output: %v", err)
+	}
+
+	// Verify special YAML names round-trip cleanly through hotreload.ParseMaterial & importsettings.Parse.
+	wantSpecialNames := []string{"Armor:", "Helper:", "...", ".inf", "Line\u2028Break"}
+	for i, rawYAML := range generated.SpecialMaterials {
+		md, err := hotreload.ParseMaterial([]byte(rawYAML))
+		if err != nil {
+			t.Fatalf("hotreload.ParseMaterial(special[%d]) failed: %v\n%s", i, err, rawYAML)
+		}
+		if md.Name != wantSpecialNames[i] {
+			t.Fatalf("special[%d].Name = %q, want %q", i, md.Name, wantSpecialNames[i])
+		}
+	}
+	specialImp, err := importsettings.Parse([]byte(generated.SpecialImport))
+	if err != nil {
+		t.Fatalf("importsettings.Parse(special_import) failed: %v\n%s", err, generated.SpecialImport)
+	}
+	if specialImp.Model == nil || specialImp.Model.Materials["Armor:"] != "materials/armor.material.yaml" || len(specialImp.Model.SkipNodes) != 4 {
+		t.Fatalf("unexpected special import sidecar: %+v", specialImp.Model)
 	}
 
 	// 1. Verify .material.yaml parses cleanly through hotreload.ParseMaterial with KnownFields(true).

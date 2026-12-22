@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .exporter import ExportConfig, export_scene
@@ -234,6 +235,9 @@ if bpy is not None:
 
             try:
                 cov = _parse_float_csv(props.lod_screen_coverage)
+                for val in cov:
+                    if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+                        raise ValueError(f"screen coverage {val!r} must be finite and in [0, 1]")
             except ValueError as exc:
                 self.report({"ERROR"}, f"Invalid screen coverage list: {exc}")
                 return {"CANCELLED"}
@@ -254,10 +258,10 @@ if bpy is not None:
                 self.report({"ERROR"}, "Socket name must not be empty.")
                 return {"CANCELLED"}
             obj_name = build_socket_name(name, style=props.socket_style)
+            cursor_loc = context.scene.cursor.location.copy()
             empty = bpy.data.objects.new(obj_name, None)
             empty.empty_display_type = "ARROWS"
             empty.empty_display_size = 0.2
-            empty.location = context.scene.cursor.location.copy()
             context.collection.objects.link(empty)
 
             bone_name = props.socket_bone.strip()
@@ -273,10 +277,22 @@ if bpy is not None:
                 elif active != empty:
                     empty.parent = active
 
+            # Place at the 3D cursor in world space after parenting so parented sockets do not offset twice.
+            if empty.parent is not None:
+                try:
+                    if getattr(context, "view_layer", None) is not None:
+                        context.view_layer.update()
+                    empty.matrix_parent_inverse = empty.parent.matrix_world.inverted()
+                except Exception:
+                    pass
+            empty.matrix_world.translation = cursor_loc
+
+            # Blender's C IDPropertyGroup rejects list[str]; serialize tags as CSV which pkg/gltf/socket.go parses identically.
             empty["socket"] = build_socket_extras(
                 name,
                 bone=bone_name,
                 tags=_parse_tag_csv(props.socket_tags),
+                tags_as_csv=True,
             )
             self.report({"INFO"}, f"Created socket {obj_name}.")
             return {"FINISHED"}
@@ -288,6 +304,10 @@ if bpy is not None:
 
         def execute(self, context: Any) -> set[str]:
             props = context.scene.nsgo_bridge
+            if not getattr(bpy.data, "filepath", ""):
+                if props.output_path.startswith("//") or (props.run_game_check and props.project_dir.startswith("//")):
+                    self.report({"ERROR"}, "Save the .blend file first or enter an absolute Output GLB / Project Dir path.")
+                    return {"CANCELLED"}
             out_path = bpy.path.abspath(props.output_path)
             proj_dir = bpy.path.abspath(props.project_dir) if props.run_game_check else ""
             cfg = ExportConfig(

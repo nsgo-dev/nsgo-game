@@ -226,6 +226,130 @@ class TestPreflight(unittest.TestCase):
         )
         self.assertEqual(sync_blender_pose_markers(scene, [action]), 1)
 
+    def test_concave_ngon_newell_normal_not_falsely_flagged(self) -> None:
+        # Concave L-shaped polygon in XY plane with CCW winding (+Z normal),
+        # where vertex 0 is the reflex corner so (v1-v0)x(v2-v0) points -Z,
+        # while Newell's normal over the full polygon correctly points +Z.
+        verts = [
+            (1.0, 1.0, 0.0),  # 0: reflex corner
+            (1.0, 2.0, 0.0),  # 1
+            (0.0, 2.0, 0.0),  # 2
+            (0.0, 0.0, 0.0),  # 3
+            (2.0, 0.0, 0.0),  # 4
+            (2.0, 1.0, 0.0),  # 5
+        ]
+        polys = [(0, 1, 2, 3, 4, 5)]
+        normals = [(0.0, 0.0, 1.0)]
+        self.assertEqual(check_inverted_normals("ConcaveNGon", verts, polys, normals), [])
+        # Opposite normal must be flagged.
+        issues = check_inverted_normals("ConcaveNGon", verts, polys, [(0.0, 0.0, -1.0)])
+        self.assertEqual([i.code for i in issues], ["INVERTED_NORMALS"])
+
+    def test_socket_extras_csv_mode_for_blender_idproperty(self) -> None:
+        csv_sock = build_socket_extras(
+            "HandR",
+            bone="Hand.R",
+            tags=["weapon", "right_hand", "weapon"],
+            tags_as_csv=True,
+        )
+        self.assertEqual(csv_sock["tags"], "right_hand, weapon")
+
+    def test_auto_fix_preserves_selection_active_mode_and_skips_zero_scale(self) -> None:
+        transform_applied: list[str] = []
+
+        class _Obj:
+            def __init__(self, name: str, scale: tuple[float, float, float]) -> None:
+                self.name = name
+                self.type = "MESH"
+                self.scale = list(scale)
+                self.data = None
+                self.vertex_groups = None
+                self.selected = False
+                self.mode = "OBJECT"
+
+            def select_set(self, val: bool) -> None:
+                self.selected = val
+
+        obj_a = _Obj("MeshA", (2.0, 2.0, 2.0))
+        obj_b = _Obj("MeshB", (1.0, 1.0, 1.0))
+        obj_zero = _Obj("ZeroMesh", (0.0, 1.0, 1.0))
+        obj_a.selected = True
+        obj_b.selected = True
+        obj_a.mode = "EDIT"
+        all_objs = [obj_a, obj_b, obj_zero]
+
+        class _Units:
+            system = "METRIC"
+            scale_length = 1.0
+
+        class _Render:
+            fps = 30
+            fps_base = 1.0
+
+        class _Scene:
+            unit_settings = _Units()
+            render = _Render()
+
+        class _ViewLayerObjs:
+            active = obj_a
+
+        class _ViewLayer:
+            objects = _ViewLayerObjs()
+
+        class _Context:
+            scene = _Scene()
+            view_layer = _ViewLayer()
+            mode = "EDIT"
+
+            @property
+            def selected_objects(self):
+                return [o for o in all_objs if o.selected]
+
+            @property
+            def active_object(self):
+                return self.view_layer.objects.active
+
+        ctx = _Context()
+
+        class _ObjOps:
+            @staticmethod
+            def select_all(action="DESELECT"):
+                for o in all_objs:
+                    o.selected = action == "SELECT"
+
+            @staticmethod
+            def mode_set(mode="OBJECT"):
+                ctx.mode = mode
+                if ctx.view_layer.objects.active is not None:
+                    ctx.view_layer.objects.active.mode = mode
+
+            @staticmethod
+            def transform_apply(location=False, rotation=True, scale=True):
+                act = ctx.view_layer.objects.active
+                transform_applied.append(act.name)
+                act.scale = [1.0, 1.0, 1.0]
+
+        class _Ops:
+            object = _ObjOps()
+
+        class _MockBpy:
+            context = ctx
+            ops = _Ops()
+
+        report = run_blender_preflight(
+            ctx.scene,
+            [obj_a, obj_b, obj_zero],
+            auto_fix=True,
+            bpy_module=_MockBpy(),
+        )
+        # Only fixable MeshA should have transform_apply called; ZERO_SCALE ZeroMesh must NOT be collapsed.
+        self.assertEqual(transform_applied, ["MeshA"])
+        self.assertEqual([i.code for i in report.errors], ["ZERO_SCALE"])
+        # Original selection, active object, and mode must be restored.
+        self.assertEqual([o.name for o in ctx.selected_objects], ["MeshA", "MeshB"])
+        self.assertIs(ctx.view_layer.objects.active, obj_a)
+        self.assertEqual(ctx.mode, "EDIT")
+
 
 if __name__ == "__main__":
     unittest.main()

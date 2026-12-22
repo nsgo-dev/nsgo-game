@@ -1793,13 +1793,15 @@ type blenderExportTarget struct {
 }
 
 // locateBlenderExportScript resolves tools/blender/export_glb.py from an explicit
-// plugin setting or by searching project, ancestor, working, and executable directories.
-func locateBlenderExportScript(projectDir, configured string) (string, error) {
+// plugin setting or by searching project, repoDir, ancestor, working, and executable directories.
+func locateBlenderExportScript(projectDir, repoDir, configured string) (string, error) {
+	expandedProj := expandHome(strings.TrimSpace(projectDir))
+	expandedRepo := expandHome(strings.TrimSpace(repoDir))
 	trimmed := strings.TrimSpace(configured)
 	if trimmed != "" {
-		cand := trimmed
-		if !filepath.IsAbs(cand) && projectDir != "" {
-			cand = filepath.Join(projectDir, cand)
+		cand := expandHome(trimmed)
+		if !filepath.IsAbs(cand) && expandedProj != "" {
+			cand = filepath.Join(expandedProj, cand)
 		}
 		info, err := os.Stat(cand)
 		if err != nil || info.IsDir() {
@@ -1809,7 +1811,7 @@ func locateBlenderExportScript(projectDir, configured string) (string, error) {
 	}
 
 	relScript := filepath.Join("tools", "blender", "export_glb.py")
-	searchRoots := make([]string, 0, 12)
+	searchRoots := make([]string, 0, 16)
 	addAncestors := func(start string, maxLevels int) {
 		if start == "" {
 			return
@@ -1824,7 +1826,8 @@ func locateBlenderExportScript(projectDir, configured string) (string, error) {
 			cur = parent
 		}
 	}
-	addAncestors(projectDir, 6)
+	addAncestors(expandedProj, 6)
+	addAncestors(expandedRepo, 4)
 	if wd, err := os.Getwd(); err == nil {
 		addAncestors(wd, 6)
 	}
@@ -1846,24 +1849,50 @@ func locateBlenderExportScript(projectDir, configured string) (string, error) {
 	return "", fmt.Errorf("export script %q not found (set kiln-blender-sync exportScript or include tools/blender/export_glb.py)", filepath.ToSlash(relScript))
 }
 
+// resolveContainedSubdir resolves relDir inside projectDir and refuses absolute
+// paths or ".." traversal escaping projectDir.
+func resolveContainedSubdir(projectDir, relDir, fallback, field string) (string, error) {
+	raw := strings.TrimSpace(relDir)
+	if raw == "" {
+		raw = fallback
+	}
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "~") {
+		return "", fmt.Errorf("%s %q must be a relative path inside the project directory", field, relDir)
+	}
+	absProj, err := filepath.Abs(projectDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve project directory: %w", err)
+	}
+	target := filepath.Clean(filepath.Join(absProj, filepath.FromSlash(raw)))
+	rel, err := filepath.Rel(absProj, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("%s %q escapes the project directory", field, relDir)
+	}
+	return target, nil
+}
+
 // discoverBlendExports finds .blend sources under projectDir/sourceDir (falling
 // back to top-level *.blend files in projectDir) and maps each to a deterministic
 // .glb target under projectDir/outputDir.
 func discoverBlendExports(projectDir, sourceDir, outputDir string) ([]blenderExportTarget, error) {
-	if strings.TrimSpace(projectDir) == "" {
+	expandedProj := expandHome(strings.TrimSpace(projectDir))
+	if expandedProj == "" {
 		return nil, errors.New("no active project directory selected")
 	}
-	if strings.TrimSpace(sourceDir) == "" {
-		sourceDir = "art"
+	srcRoot, err := resolveContainedSubdir(expandedProj, sourceDir, "art", "sourceDir")
+	if err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(outputDir) == "" {
-		outputDir = filepath.Join("resources", "models")
+	outRoot, err := resolveContainedSubdir(expandedProj, outputDir, filepath.Join("resources", "models"), "outputDir")
+	if err != nil {
+		return nil, err
+	}
+	absProj, err := filepath.Abs(expandedProj)
+	if err != nil {
+		return nil, fmt.Errorf("resolve project directory: %w", err)
 	}
 
-	srcRoot := filepath.Join(projectDir, filepath.FromSlash(sourceDir))
-	outRoot := filepath.Join(projectDir, filepath.FromSlash(outputDir))
 	var targets []blenderExportTarget
-
 	if info, err := os.Stat(srcRoot); err == nil && info.IsDir() {
 		_ = filepath.WalkDir(srcRoot, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
@@ -1884,7 +1913,7 @@ func discoverBlendExports(projectDir, sourceDir, outputDir string) ([]blenderExp
 				return nil
 			}
 			glbRel := strings.TrimSuffix(rel, filepath.Ext(rel)) + ".glb"
-			projRel, _ := filepath.Rel(projectDir, path)
+			projRel, _ := filepath.Rel(absProj, path)
 			targets = append(targets, blenderExportTarget{
 				blendPath: filepath.Clean(path),
 				outputGLB: filepath.Clean(filepath.Join(outRoot, glbRel)),
@@ -1895,13 +1924,13 @@ func discoverBlendExports(projectDir, sourceDir, outputDir string) ([]blenderExp
 	}
 
 	if len(targets) == 0 {
-		entries, err := os.ReadDir(projectDir)
+		entries, err := os.ReadDir(absProj)
 		if err == nil {
 			for _, ent := range entries {
 				if ent.IsDir() || !strings.EqualFold(filepath.Ext(ent.Name()), ".blend") {
 					continue
 				}
-				full := filepath.Join(projectDir, ent.Name())
+				full := filepath.Join(absProj, ent.Name())
 				stem := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
 				targets = append(targets, blenderExportTarget{
 					blendPath: filepath.Clean(full),
@@ -1913,7 +1942,11 @@ func discoverBlendExports(projectDir, sourceDir, outputDir string) ([]blenderExp
 	}
 
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("no .blend files found under %q or project root", sourceDir)
+		displaySrc := strings.TrimSpace(sourceDir)
+		if displaySrc == "" {
+			displaySrc = "art"
+		}
+		return nil, fmt.Errorf("no .blend files found under %q or project root", displaySrc)
 	}
 	slices.SortFunc(targets, func(a, b blenderExportTarget) int {
 		return strings.Compare(a.relSource, b.relSource)
@@ -1928,7 +1961,7 @@ func (l *Launcher) runKilnBlenderSync(proj Project) {
 	const pluginID = "kiln-blender-sync"
 	label := l.tr("Blender 资产同步", "Blender asset sync")
 
-	bin := strings.TrimSpace(l.PluginSetting(pluginID, "blenderBin"))
+	bin := expandHome(strings.TrimSpace(l.PluginSetting(pluginID, "blenderBin")))
 	if bin == "" {
 		bin = "blender"
 	}
@@ -1941,19 +1974,22 @@ func (l *Launcher) runKilnBlenderSync(proj Project) {
 	l.mu.Lock()
 	runCmd := l.hooks.RunCommand
 	runGame := l.hooks.RunGameTool
+	repoDir := l.repoDir
 	l.showLog = true
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
 
+	projDir := expandHome(strings.TrimSpace(proj.Path))
+
 	l.runAsync(func() {
-		scriptPath, err := locateBlenderExportScript(proj.Path, scriptSetting)
+		scriptPath, err := locateBlenderExportScript(projDir, repoDir, scriptSetting)
 		if err != nil {
 			l.AppendLog(LogError, fmt.Sprintf("[%s] %v", pluginID, err))
 			l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
 			return
 		}
-		targets, err := discoverBlendExports(proj.Path, sourceDir, outputDir)
+		targets, err := discoverBlendExports(projDir, sourceDir, outputDir)
 		if err != nil {
 			l.AppendLog(LogError, fmt.Sprintf("[%s] %v", pluginID, err))
 			l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
@@ -1987,7 +2023,7 @@ func (l *Launcher) runKilnBlenderSync(proj Project) {
 				args = append(args, "--import-yaml")
 			}
 			l.AppendLog(LogInfo, fmt.Sprintf("[%s] $ %s %s", pluginID, bin, strings.Join(args, " ")))
-			if err := runCmd(proj.Path, bin, args, l.AppendLog); err != nil {
+			if err := runCmd(projDir, bin, args, l.AppendLog); err != nil {
 				l.AppendLog(LogError, fmt.Sprintf("[%s] %s export failed for %s: %v", pluginID, bin, target.relSource, err))
 				l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
 				return
@@ -1995,7 +2031,7 @@ func (l *Launcher) runKilnBlenderSync(proj Project) {
 		}
 
 		l.AppendLog(LogInfo, fmt.Sprintf("[%s] $ game check", pluginID))
-		if err := runGame(proj.Path, []string{"check"}, l.AppendLog); err != nil {
+		if err := runGame(projDir, []string{"check"}, l.AppendLog); err != nil {
 			l.AppendLog(LogError, fmt.Sprintf("[%s] game check failed: %v", pluginID, err))
 			l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
 			return

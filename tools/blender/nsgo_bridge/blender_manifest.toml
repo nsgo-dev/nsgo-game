@@ -8,9 +8,9 @@ maintainer = "NSGo Team"
 type = "add-on"
 
 website = "https://github.com/nsgo-dev/nsgo-game"
-tags = ["Import-Export", "Game Engine", "Pipeline"]
+tags = ["Import-Export", "Game Engine", "3D View"]
 
-blender_version_min = "4.0.0"
+blender_version_min = "4.2.0"
 
 license = [
   "SPDX:MIT",

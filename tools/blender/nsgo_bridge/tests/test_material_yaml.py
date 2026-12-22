@@ -132,6 +132,64 @@ class TestMaterialYAML(unittest.TestCase):
         self.assertEqual(linear_rgba_to_css((1.0, 0.0, 0.0, 1.0)), "#ff0000")
         self.assertEqual(material_filename("My Hero.001"), "my_hero_001.material.yaml")
 
+    def test_yaml_special_chars_and_control_chars_quoted(self) -> None:
+        from nsgo_bridge.material_yaml import _yaml_scalar_str
+
+        for special in ("Armor:", "Helper:", "...", "---", ".inf", "+.inf", "-.inf", ".nan", "0x10", "0o77", "0b101", "1_000", "a\u2028b", "a\x07b"):
+            rendered = _yaml_scalar_str(special)
+            self.assertTrue(rendered.startswith('"') and rendered.endswith('"'), f"{special!r} -> {rendered!r}")
+        self.assertEqual(_yaml_scalar_str("a\u2028b"), '"a\\Lb"')
+        self.assertEqual(_yaml_scalar_str("a\u2029b"), '"a\\Pb"')
+        self.assertEqual(_yaml_scalar_str("a\x07b"), '"a\\x07b"')
+
+    def test_extract_blender_42_surface_render_method_and_separate_mr_warning(self) -> None:
+        from nsgo_bridge.material_yaml import extract_principled_material
+
+        class _Img:
+            def __init__(self, path: str) -> None:
+                self.filepath_raw = path
+
+        class _TexNode:
+            type = "TEX_IMAGE"
+
+            def __init__(self, path: str) -> None:
+                self.image = _Img(path)
+
+        class _Link:
+            def __init__(self, node) -> None:
+                self.from_node = node
+
+        class _Socket:
+            def __init__(self, default_value, tex_path: str = "") -> None:
+                self.default_value = default_value
+                self.is_linked = bool(tex_path)
+                self.links = [_Link(_TexNode(tex_path))] if tex_path else []
+
+        class _BSDF:
+            type = "BSDF_PRINCIPLED"
+            inputs = {
+                "Base Color": _Socket((1.0, 1.0, 1.0, 1.0)),
+                "Alpha": _Socket(1.0),
+                "Metallic": _Socket(0.5, "textures/metal.png"),
+                "Roughness": _Socket(0.5, "textures/rough.png"),
+            }
+
+        class _Tree:
+            nodes = [_BSDF()]
+
+        class _Mat42:
+            name = "Glass42"
+            use_nodes = True
+            node_tree = _Tree()
+            use_backface_culling = True
+            surface_render_method = "BLENDED"
+            blend_method = "OPAQUE"
+
+        spec = extract_principled_material(_Mat42())
+        self.assertEqual(spec.alpha_mode, "BLEND")
+        self.assertEqual(len(spec.warnings), 1)
+        self.assertIn("ORM", spec.warnings[0])
+
 
 if __name__ == "__main__":
     unittest.main()

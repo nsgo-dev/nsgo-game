@@ -130,10 +130,14 @@ The repository ships an official Blender 4.0–4.3+ add-on under [`tools/blender
 Package a deterministic installable `.zip` with plain Python 3.11+ (no Blender install needed to package):
 
 ```sh
+# Blender 4.2+ Extension archive (blender_manifest.toml at ZIP root)
 python3 tools/blender/export_glb.py --package-addon dist/nsgo_bridge.zip
+
+# Blender 4.0–4.1 legacy add-on archive (nsgo_bridge/ top-level folder)
+python3 tools/blender/export_glb.py --package-addon dist/nsgo_bridge_legacy.zip --legacy-zip
 ```
 
-Install `dist/nsgo_bridge.zip` in Blender via *Edit → Preferences → Get Extensions → Install from Disk* (or *Add-ons → Install*) and open the **NSGo Bridge** tab in the 3D Viewport *N* sidebar:
+Install `dist/nsgo_bridge.zip` in Blender 4.2+ via *Edit → Preferences → Get Extensions → Install from Disk* (or `dist/nsgo_bridge_legacy.zip` via *Add-ons → Install* on Blender 4.0–4.1) and open the **NSGo Bridge** tab in the 3D Viewport *N* sidebar:
 
 - **NSGo Export & Pre-Flight**: checks and optionally auto-fixes Metric `1.0` units, `-Y` forward / `+Z` up conventions, negative or unapplied object scales, inverted face winding, 4-bone skinning weights (`Limit Total (4)` + `Normalize All`), and Pose Marker → `action["events"]` sync before exporting a deterministic `.glb` into `resources/`, emitting optional `.material.yaml` / `.import.yaml` sidecars, and running `game check`.
 - **Colliders**: tags selected objects with `-colonly`, `-boxcolonly`, `-spherecolonly`, `-capsulecolonly`, or `-convcolonly` suffixes and structured `extras.collider` custom properties (shape, draw, trigger, tag, friction, restitution) without hand-typing JSON.

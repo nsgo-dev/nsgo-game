@@ -497,26 +497,58 @@ func (d *Document) defaultSceneIndex() int {
 // DrawableNodes returns the deterministic slice of node indices in the
 // document's default scene (or all nodes when no scenes are defined) that
 // reference a valid mesh and should be drawn visually, excluding collider-only
-// nodes such as *-colonly and extras.collider.draw == false.
+// nodes (such as *-colonly and extras.collider.draw == false) as well as socket
+// nodes and any debug helper meshes parented beneath them.
 func (d *Document) DrawableNodes() []int {
 	return d.SceneDrawableNodes(d.defaultSceneIndex())
 }
 
 // SceneDrawableNodes returns the deterministic slice of node indices in
 // d.Scenes[sceneIdx] (or all nodes when sceneIdx < 0) that reference a valid
-// mesh and should be drawn visually, excluding collider-only nodes.
+// mesh and should be drawn visually, excluding collider-only nodes, socket
+// nodes, and meshes parented under socket nodes.
 func (d *Document) SceneDrawableNodes(sceneIdx int) []int {
 	if d == nil {
 		return nil
 	}
 	indices := d.sceneNodeIndices(sceneIdx)
+	if len(indices) == 0 {
+		return nil
+	}
+	nNodes := len(d.Nodes)
+	parents := make([]int, nNodes)
+	for i := range parents {
+		if d.Nodes[i].Parent >= 0 && d.Nodes[i].Parent < nNodes {
+			parents[i] = d.Nodes[i].Parent
+		} else {
+			parents[i] = -1
+		}
+	}
+	for p := range d.Nodes {
+		for _, c := range d.Nodes[p].Children {
+			if c >= 0 && c < nNodes && c != p && parents[c] == -1 {
+				parents[c] = p
+			}
+		}
+	}
+	inSocketSubtree := func(idx int) bool {
+		visited := make([]bool, nNodes)
+		for cur := idx; cur >= 0 && cur < nNodes && !visited[cur]; cur = parents[cur] {
+			visited[cur] = true
+			if d.Nodes[cur].IsSocket() {
+				return true
+			}
+		}
+		return false
+	}
+
 	var out []int
 	for _, ni := range indices {
 		n := d.Nodes[ni]
 		if n.Mesh < 0 || n.Mesh >= len(d.Meshes) {
 			continue
 		}
-		if !n.IsDrawable() {
+		if !n.IsDrawable() || inSocketSubtree(ni) {
 			continue
 		}
 		out = append(out, ni)

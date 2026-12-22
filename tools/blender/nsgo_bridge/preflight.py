@@ -334,6 +334,31 @@ def _is_watertight_manifold(polygons: Sequence[Sequence[int]]) -> bool:
     return all(count == 2 for count in edge_counts.values())
 
 
+def _polygon_newell_normal(
+    vertices: Sequence[Sequence[float]],
+    poly: Sequence[int],
+) -> tuple[float, float, float] | None:
+    """Compute an unnormalized polygon normal via Newell's method (robust for concave n-gons)."""
+    m = len(poly)
+    if m < 3:
+        return None
+    n_verts = len(vertices)
+    nx = 0.0
+    ny = 0.0
+    nz = 0.0
+    for idx in range(m):
+        i0 = poly[idx]
+        i1 = poly[(idx + 1) % m]
+        if i0 < 0 or i0 >= n_verts or i1 < 0 or i1 >= n_verts:
+            return None
+        v0 = vertices[i0]
+        v1 = vertices[i1]
+        nx += (v0[1] - v1[1]) * (v0[2] + v1[2])
+        ny += (v0[2] - v1[2]) * (v0[0] + v1[0])
+        nz += (v0[0] - v1[0]) * (v0[1] + v1[1])
+    return (nx, ny, nz)
+
+
 def check_inverted_normals(
     object_name: str,
     vertices: Sequence[Sequence[float]],
@@ -348,10 +373,9 @@ def check_inverted_normals(
     if face_normals is not None and len(face_normals) == len(polygons):
         inverted_faces = 0
         for poly, nrm in zip(polygons, face_normals):
-            if len(poly) < 3:
+            geo = _polygon_newell_normal(vertices, poly)
+            if geo is None:
                 continue
-            v0, v1, v2 = vertices[poly[0]], vertices[poly[1]], vertices[poly[2]]
-            geo = _cross(_sub(v1, v0), _sub(v2, v0))
             if _dot(geo, nrm) < -1e-7:
                 inverted_faces += 1
         if inverted_faces > 0:
@@ -658,11 +682,17 @@ def build_socket_extras(
     *,
     bone: str = "",
     tags: Iterable[str] | None = None,
+    tags_as_csv: bool = False,
     offset: Sequence[float] | None = None,
     rotation: Sequence[float] | None = None,
     scale: Sequence[float] | None = None,
 ) -> dict[str, Any]:
-    """Build a canonical ``extras.socket`` dict matching ``pkg/gltf/socket.go``."""
+    """Build a canonical ``extras.socket`` dict matching ``pkg/gltf/socket.go``.
+
+    When ``tags_as_csv=True``, encodes ``tags`` as a comma-separated string so
+    it can be assigned directly to a Blender ``IDPropertyGroup`` (which rejects
+    ``list[str]`` values); ``pkg/gltf/socket.go`` accepts both array and CSV forms.
+    """
     clean_name = name.strip()
     if not clean_name:
         raise ValueError("socket name must not be empty")
@@ -672,7 +702,7 @@ def build_socket_extras(
     if tags is not None:
         norm_tags = sorted({str(t).strip() for t in tags if str(t).strip()})
         if norm_tags:
-            out["tags"] = norm_tags
+            out["tags"] = ", ".join(norm_tags) if tags_as_csv else norm_tags
     if offset is not None:
         if len(offset) != 3 or not all(_is_finite(v) for v in offset):
             raise ValueError("socket offset must be 3 finite numbers")
@@ -713,6 +743,16 @@ def sync_blender_pose_markers(scene: Any, actions: Iterable[Any]) -> int:
     return updated
 
 
+def _safe_set_mode(bpy_module: Any, mode: str) -> None:
+    try:
+        ops_obj = getattr(getattr(bpy_module, "ops", None), "object", None)
+        mode_set = getattr(ops_obj, "mode_set", None)
+        if mode_set is not None:
+            mode_set(mode=mode)
+    except Exception:
+        pass
+
+
 def run_blender_preflight(
     scene: Any,
     objects: Sequence[Any],
@@ -726,7 +766,9 @@ def run_blender_preflight(
 
     When ``auto_fix=True``, fixes metric units, applies object transforms,
     recalculates outward normals on inverted meshes, enforces Limit Total (4)
-    + Normalize All on skinned meshes, and syncs Pose Markers to ``action["events"]``.
+    + Normalize All on skinned meshes, and syncs Pose Markers to ``action["events"]``,
+    while preserving and restoring the caller's object selection, active object,
+    and interaction mode.
     """
     report = PreflightReport()
 
@@ -744,74 +786,126 @@ def run_blender_preflight(
     )
     report.issues.extend(check_forward_convention("-Y", "+Z", export_yup=export_yup))
 
-    for obj in objects:
-        obj_type = getattr(obj, "type", "")
-        if obj_type not in ("MESH", "ARMATURE", "EMPTY"):
-            continue
-        scale_issues = check_object_scale(obj.name, tuple(obj.scale))
-        if auto_fix and scale_issues and bpy_module is not None and obj_type in ("MESH", "ARMATURE"):
-            try:
-                bpy_module.ops.object.select_all(action="DESELECT")
-                obj.select_set(True)
-                bpy_module.context.view_layer.objects.active = obj
-                bpy_module.ops.object.transform_apply(location=False, rotation=True, scale=True)
-                report.fixes_applied.append(f"Applied Rotation & Scale on {obj.name}")
-                scale_issues = check_object_scale(obj.name, tuple(obj.scale))
-            except Exception:
-                pass
-        report.issues.extend(scale_issues)
+    # Preserve selection, active object, and mode across any auto-fix operations.
+    saved_state = False
+    prev_selected: list[Any] = []
+    prev_active: Any = None
+    prev_mode: str = "OBJECT"
+    if auto_fix and bpy_module is not None:
+        ctx = getattr(bpy_module, "context", None)
+        if ctx is not None:
+            saved_state = True
+            prev_selected = list(getattr(ctx, "selected_objects", ()) or ())
+            view_layer = getattr(ctx, "view_layer", None)
+            prev_active = (
+                getattr(getattr(view_layer, "objects", None), "active", None)
+                if view_layer is not None
+                else getattr(ctx, "active_object", None)
+            )
+            prev_mode = str(getattr(prev_active, "mode", None) or getattr(ctx, "mode", "OBJECT") or "OBJECT")
+            if prev_mode != "OBJECT":
+                _safe_set_mode(bpy_module, "OBJECT")
 
-        if obj_type == "MESH" and getattr(obj, "data", None) is not None:
-            mesh = obj.data
-            verts = [tuple(v.co) for v in getattr(mesh, "vertices", ())]
-            polys = [tuple(p.vertices) for p in getattr(mesh, "polygons", ())]
-            normals = [tuple(p.normal) for p in getattr(mesh, "polygons", ())]
-            norm_issues = check_inverted_normals(obj.name, verts, polys, normals)
-            if auto_fix and norm_issues and bpy_module is not None:
+    try:
+        for obj in objects:
+            obj_type = getattr(obj, "type", "")
+            if obj_type not in ("MESH", "ARMATURE", "EMPTY"):
+                continue
+            scale_issues = check_object_scale(obj.name, tuple(obj.scale))
+            if (
+                auto_fix
+                and any(i.fixable for i in scale_issues)
+                and bpy_module is not None
+                and obj_type in ("MESH", "ARMATURE")
+            ):
                 try:
+                    _safe_set_mode(bpy_module, "OBJECT")
                     bpy_module.ops.object.select_all(action="DESELECT")
                     obj.select_set(True)
                     bpy_module.context.view_layer.objects.active = obj
-                    bpy_module.ops.object.mode_set(mode="EDIT")
-                    bpy_module.ops.mesh.select_all(action="SELECT")
-                    bpy_module.ops.mesh.normals_make_consistent(inside=False)
-                    bpy_module.ops.object.mode_set(mode="OBJECT")
-                    report.fixes_applied.append(f"Recalculated outward normals on {obj.name}")
-                    verts = [tuple(v.co) for v in mesh.vertices]
-                    polys = [tuple(p.vertices) for p in mesh.polygons]
-                    normals = [tuple(p.normal) for p in mesh.polygons]
-                    norm_issues = check_inverted_normals(obj.name, verts, polys, normals)
+                    bpy_module.ops.object.transform_apply(location=False, rotation=True, scale=True)
+                    report.fixes_applied.append(f"Applied Rotation & Scale on {obj.name}")
+                    scale_issues = check_object_scale(obj.name, tuple(obj.scale))
                 except Exception:
                     pass
-            report.issues.extend(norm_issues)
+            report.issues.extend(scale_issues)
 
-            vertex_groups = getattr(obj, "vertex_groups", None)
-            if vertex_groups:
-                vw_list = [
-                    [(g.group, g.weight) for g in getattr(v, "groups", ())]
-                    for v in getattr(mesh, "vertices", ())
-                ]
-                skin_issues = check_vertex_weights(obj.name, vw_list, max_influences=4)
-                if auto_fix and skin_issues and bpy_module is not None:
+            if obj_type == "MESH" and getattr(obj, "data", None) is not None:
+                mesh = obj.data
+                verts = [tuple(v.co) for v in getattr(mesh, "vertices", ())]
+                polys = [tuple(p.vertices) for p in getattr(mesh, "polygons", ())]
+                normals = [tuple(p.normal) for p in getattr(mesh, "polygons", ())]
+                norm_issues = check_inverted_normals(obj.name, verts, polys, normals)
+                if auto_fix and any(i.fixable for i in norm_issues) and bpy_module is not None:
                     try:
+                        _safe_set_mode(bpy_module, "OBJECT")
                         bpy_module.ops.object.select_all(action="DESELECT")
                         obj.select_set(True)
                         bpy_module.context.view_layer.objects.active = obj
-                        bpy_module.ops.object.mode_set(mode="WEIGHT_PAINT")
-                        bpy_module.ops.object.vertex_group_limit_total(limit=4)
-                        bpy_module.ops.object.vertex_group_normalize_all(lock_active=False)
-                        bpy_module.ops.object.mode_set(mode="OBJECT")
-                        report.fixes_applied.append(
-                            f"Ran Limit Total (4) + Normalize All on {obj.name}"
-                        )
-                        vw_list = [
-                            [(g.group, g.weight) for g in getattr(v, "groups", ())]
-                            for v in mesh.vertices
-                        ]
-                        skin_issues = check_vertex_weights(obj.name, vw_list, max_influences=4)
+                        bpy_module.ops.object.mode_set(mode="EDIT")
+                        try:
+                            bpy_module.ops.mesh.select_all(action="SELECT")
+                            bpy_module.ops.mesh.normals_make_consistent(inside=False)
+                        finally:
+                            _safe_set_mode(bpy_module, "OBJECT")
+                        report.fixes_applied.append(f"Recalculated outward normals on {obj.name}")
+                        verts = [tuple(v.co) for v in mesh.vertices]
+                        polys = [tuple(p.vertices) for p in mesh.polygons]
+                        normals = [tuple(p.normal) for p in mesh.polygons]
+                        norm_issues = check_inverted_normals(obj.name, verts, polys, normals)
                     except Exception:
-                        pass
-                report.issues.extend(skin_issues)
+                        _safe_set_mode(bpy_module, "OBJECT")
+                report.issues.extend(norm_issues)
+
+                vertex_groups = getattr(obj, "vertex_groups", None)
+                if vertex_groups:
+                    vw_list = [
+                        [(g.group, g.weight) for g in getattr(v, "groups", ())]
+                        for v in getattr(mesh, "vertices", ())
+                    ]
+                    skin_issues = check_vertex_weights(obj.name, vw_list, max_influences=4)
+                    if auto_fix and any(i.fixable for i in skin_issues) and bpy_module is not None:
+                        try:
+                            _safe_set_mode(bpy_module, "OBJECT")
+                            bpy_module.ops.object.select_all(action="DESELECT")
+                            obj.select_set(True)
+                            bpy_module.context.view_layer.objects.active = obj
+                            bpy_module.ops.object.mode_set(mode="WEIGHT_PAINT")
+                            try:
+                                bpy_module.ops.object.vertex_group_limit_total(limit=4)
+                                bpy_module.ops.object.vertex_group_normalize_all(lock_active=False)
+                            finally:
+                                _safe_set_mode(bpy_module, "OBJECT")
+                            report.fixes_applied.append(
+                                f"Ran Limit Total (4) + Normalize All on {obj.name}"
+                            )
+                            vw_list = [
+                                [(g.group, g.weight) for g in getattr(v, "groups", ())]
+                                for v in mesh.vertices
+                            ]
+                            skin_issues = check_vertex_weights(obj.name, vw_list, max_influences=4)
+                        except Exception:
+                            _safe_set_mode(bpy_module, "OBJECT")
+                    report.issues.extend(skin_issues)
+    finally:
+        if saved_state and bpy_module is not None:
+            try:
+                _safe_set_mode(bpy_module, "OBJECT")
+                ops_obj = getattr(getattr(bpy_module, "ops", None), "object", None)
+                select_all = getattr(ops_obj, "select_all", None)
+                if select_all is not None:
+                    select_all(action="DESELECT")
+                for sel_obj in prev_selected:
+                    sel_fn = getattr(sel_obj, "select_set", None)
+                    if sel_fn is not None:
+                        sel_fn(True)
+                view_layer = getattr(getattr(bpy_module, "context", None), "view_layer", None)
+                if view_layer is not None and getattr(view_layer, "objects", None) is not None:
+                    view_layer.objects.active = prev_active
+                if prev_mode and prev_mode != "OBJECT" and prev_active is not None:
+                    _safe_set_mode(bpy_module, prev_mode)
+            except Exception:
+                pass
 
     if auto_fix and actions:
         synced = sync_blender_pose_markers(scene, actions)

@@ -1,11 +1,21 @@
 package scenemodel
 
 import (
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
+
+func isFiniteMat4(m math3d.Mat4) bool {
+	for i := range m {
+		if math.IsNaN(float64(m[i])) || math.IsInf(float64(m[i]), 0) {
+			return false
+		}
+	}
+	return true
+}
 
 // Socket is a named attachment mount point built from a glTF socket node
 // (Socket_*, *-socket, or extras.socket). Its transform tracks live skeletal
@@ -113,9 +123,12 @@ func (s *Socket) ModelTransform() math3d.Mat4 {
 // WorldTransform returns the socket's live animated world transform composed
 // with modelWorld: modelWorld * animatedParentWorld * socketLocal.
 // When modelWorld is the zero Mat4, it defaults to s.ModelNode.WorldMatrix()
-// (or identity if ModelNode is nil).
+// (or identity if ModelNode is nil). Non-finite modelWorld falls back to identity.
 func (s *Socket) WorldTransform(modelWorld math3d.Mat4) math3d.Mat4 {
 	if s == nil {
+		return math3d.Mat4Identity()
+	}
+	if !isFiniteMat4(modelWorld) {
 		return math3d.Mat4Identity()
 	}
 	if modelWorld == (math3d.Mat4{}) {
@@ -192,7 +205,8 @@ func (b *Built) Socket(name string) (*Socket, bool) {
 	return nil, false
 }
 
-// SocketsByTag returns all built sockets carrying tag, in deterministic order.
+// SocketsByTag returns all built sockets carrying tag, in deterministic order,
+// with defensive copies of each socket's Tags slice.
 func (b *Built) SocketsByTag(tag string) []Socket {
 	if b == nil || tag == "" {
 		return nil
@@ -200,7 +214,9 @@ func (b *Built) SocketsByTag(tag string) []Socket {
 	var out []Socket
 	for i := range b.Sockets {
 		if b.Sockets[i].HasTag(tag) {
-			out = append(out, b.Sockets[i])
+			cp := b.Sockets[i]
+			cp.Tags = slices.Clone(cp.Tags)
+			out = append(out, cp)
 		}
 	}
 	return out
@@ -208,7 +224,11 @@ func (b *Built) SocketsByTag(tag string) []Socket {
 
 // SocketWorldTransform resolves socket name and returns its live animated world
 // transform matrix (modelWorld * animatedParentWorld * socketLocal).
+// Returns (zero, false) if name is not found or modelWorld contains non-finite values.
 func (b *Built) SocketWorldTransform(name string, modelWorld math3d.Mat4) (math3d.Mat4, bool) {
+	if !isFiniteMat4(modelWorld) {
+		return math3d.Mat4{}, false
+	}
 	s, ok := b.Socket(name)
 	if !ok {
 		return math3d.Mat4{}, false
