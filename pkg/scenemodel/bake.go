@@ -62,6 +62,175 @@ func BakeReflectionProbe(b *Built, probe *ReflectionProbe, opts ProbeBakeOptions
 	return baker.captureCubemap(pos)
 }
 
+// BakeReflectionProbeGPU renders b's 3D scene from probe's world position
+// directly into a GPU-native [render3d.CubeRenderTarget] on dev using
+// [render3d.CubeCamera] and prefilters roughness mips on the GPU via
+// [render3d.GPUPMREMGenerator] with zero [gpu.Device.ReadTexture] stalls.
+//
+// The returned [*render3d.CubeRenderTarget] owns a prefiltered [gpu.DimCube]
+// cubemap (up to 5 roughness mip levels, in [gpu.FormatRGBA16Float] when
+// supported by dev or [gpu.FormatRGBA8Unorm] otherwise) scoped to cx whose
+// [render3d.CubeRenderTarget.GPUCubemap] is immediately ready for PBR IBL.
+func BakeReflectionProbeGPU(cx *core.Scope, dev *gpu.Device, b *Built, probe *ReflectionProbe, opts ProbeBakeOptions) (*render3d.CubeRenderTarget, error) {
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
+	}
+	if b == nil {
+		return nil, errors.New("scenemodel: nil Built")
+	}
+	if probe == nil {
+		return nil, errors.New("scenemodel: nil ReflectionProbe")
+	}
+	size := opts.Size
+	if size <= 0 {
+		size = probe.Doc.EffectiveResolution()
+	}
+	if size <= 0 || size > sceneformat.MaxReflectionProbeResolution {
+		return nil, fmt.Errorf("scenemodel: reflection probe bake size %d out of range [1, %d]", size, sceneformat.MaxReflectionProbeResolution)
+	}
+	near := opts.Near
+	if math.IsNaN(float64(near)) || math.IsInf(float64(near), 0) || near <= 0 {
+		near = defaultProbeBakeNear
+	}
+	far := opts.Far
+	if math.IsNaN(float64(far)) || math.IsInf(float64(far), 0) || far <= near {
+		far = near + defaultProbeBakeFar
+	}
+
+	colorFmt := gpu.FormatRGBA8Unorm
+	isHDR := false
+	if dev.SupportsFormat(gpu.FormatRGBA16Float) {
+		colorFmt = gpu.FormatRGBA16Float
+		isHDR = true
+	}
+
+	captureRT, err := render3d.NewCubeRenderTarget(nil, dev, render3d.CubeRenderTargetOptions{
+		Label:       "scenemodel.probe_bake_capture",
+		Size:        uint32(size),
+		ColorFormat: colorFmt,
+		DepthFormat: gpu.FormatDepth24Plus,
+		MipLevels:   1,
+	})
+	if err != nil && isHDR {
+		colorFmt = gpu.FormatRGBA8Unorm
+		isHDR = false
+		captureRT, err = render3d.NewCubeRenderTarget(nil, dev, render3d.CubeRenderTargetOptions{
+			Label:       "scenemodel.probe_bake_capture",
+			Size:        uint32(size),
+			ColorFormat: colorFmt,
+			DepthFormat: gpu.FormatDepth24Plus,
+			MipLevels:   1,
+		})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: GPU probe bake capture target: %w", err)
+	}
+	defer func() { _ = captureRT.Close() }()
+
+	maxMips := gpu.MaxMipLevels(uint32(size), uint32(size))
+	prefilterMips := min(maxMips, 5)
+	prefilterRT, err := render3d.NewCubeRenderTarget(cx, dev, render3d.CubeRenderTargetOptions{
+		Label:       "scenemodel.probe_bake_prefilter",
+		Size:        uint32(size),
+		ColorFormat: colorFmt,
+		DepthFormat: gpu.FormatUndefined,
+		MipLevels:   prefilterMips,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: GPU probe bake prefilter target: %w", err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = prefilterRT.Close()
+		}
+	}()
+
+	pmremGen, err := render3d.NewGPUPMREMGenerator(nil, dev, render3d.GPUPMREMOptions{
+		Label:       "scenemodel.probe_bake_pmrem",
+		SampleCount: 32,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: GPU probe bake PMREM generator: %w", err)
+	}
+	defer func() { _ = pmremGen.Close() }()
+
+	r, err := NewRenderer(nil, dev, b, RendererOptions{
+		Label:            "scenemodel.probe_bake_gpu",
+		ColorFormat:      colorFmt,
+		DepthFormat:      gpu.FormatDepth24Plus,
+		DisableOcclusion: true,
+		LinearOutput:     isHDR,
+		DisableProbes:    true,
+		DisableOutlines:  true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: GPU probe bake renderer: %w", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	clearColor := opts.FallbackClearColor
+	if b.Environment.SkyKind == sceneformat.SkyColor {
+		if isHDR {
+			clearColor = srgbColorFromVec3(b.Environment.SkyColor)
+		} else {
+			clearColor = b.Environment.SkyClearColor
+		}
+	}
+	hasDirectLighting := len(b.Lights) > 0 || b.Environment.Present
+	useFallback := opts.FallbackLights != nil && !hasDirectLighting
+	var fallbackRig render3d.LightRig
+	if useFallback {
+		fallbackRig = *opts.FallbackLights
+	}
+
+	pos, _, _ := probe.WorldBounds()
+	cubeCam := render3d.NewCubeCamera(render3d.CubeCameraOptions{
+		Position: pos,
+		Near:     near,
+		Far:      far,
+	})
+
+	for f := range render3d.ProbeCubeFaceCount {
+		face := gpu.CubeFace(f)
+		cam := cubeCam.FaceSceneCamera(face)
+		r.SetViewport(float32(size), float32(size))
+		if useFallback {
+			if _, err := r.Prepare(cam, fallbackRig); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := r.PrepareScene(cam); err != nil {
+				return nil, err
+			}
+		}
+		enc := dev.BeginEncoder()
+		if !useFallback {
+			r.RecordShadows(enc)
+		}
+		if err := r.RecordTransmissionBackground(enc, clearColor, nil); err != nil {
+			return nil, err
+		}
+		if _, err := cubeCam.CaptureFacesCore(enc, captureRT, 1, clearColor, func(pass *gpu.RenderPass, _ gpu.CubeFace, _ render3d.CameraUniform) {
+			r.DrawSky(pass)
+			r.Draw(pass)
+		}); err != nil {
+			return nil, fmt.Errorf("scenemodel: GPU probe bake face %d: %w", f, err)
+		}
+		dev.Submit(enc.Finish())
+	}
+
+	enc := dev.BeginEncoder()
+	pmremGen.BeginFrame()
+	if err := pmremGen.Prefilter(dev, enc, captureRT.GPUCubemap(), prefilterRT); err != nil {
+		return nil, fmt.Errorf("scenemodel: GPU probe bake PMREM prefilter: %w", err)
+	}
+	dev.Submit(enc.Finish())
+
+	ok = true
+	return prefilterRT, nil
+}
+
 // BakeLightProbeGrid renders b's 3D scene from every lattice point of grid into a small linear
 // HDR cubemap using render3d on an offscreen software GPU renderer and integrates each probe's
 // cosine-convolved L2 spherical harmonic irradiance coefficients.

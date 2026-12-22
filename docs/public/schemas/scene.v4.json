@@ -1978,7 +1978,7 @@
           ]
         },
         "iblIntensity": {
-          "description": "IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR and SkyPhysical and 0 otherwise. Must be finite and non-negative.",
+          "description": "IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR, SkyPhysical and SkyStudio and 0 otherwise. Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -9095,14 +9095,15 @@
       "type": "object",
       "properties": {
         "kind": {
-          "description": "Kind selects SkyColor (\"color\"), SkyGradient (\"gradient\"), SkyHDR (\"hdr\"), SkyProcedural (\"procedural\") or SkyPhysical (\"physical\").",
+          "description": "Kind selects SkyColor (\"color\"), SkyGradient (\"gradient\"), SkyHDR (\"hdr\"), SkyProcedural (\"procedural\"), SkyPhysical (\"physical\") or SkyStudio (\"studio\").",
           "type": "string",
           "enum": [
             "color",
             "gradient",
             "hdr",
             "procedural",
-            "physical"
+            "physical",
+            "studio"
           ]
         },
         "color": {
@@ -9136,7 +9137,7 @@
           "maximum": 3.4028234663852886e+38
         },
         "rotation": {
-          "description": "Rotation rotates gradient, HDR, procedural and physical skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx (matching an object's rotX, rotY and rotZ), and applies the inverse when sampling the source so the skybox and image-based lighting turn together (including the procedural and physical sun disks). Color skies are direction-invariant.",
+          "description": "Rotation rotates gradient, HDR, procedural, physical and studio skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx (matching an object's rotX, rotY and rotZ), and applies the inverse when sampling the source so the skybox and image-based lighting turn together (including the procedural and physical sun disks). Color skies are direction-invariant.",
           "type": "array",
           "items": {
             "type": "number",
@@ -9154,7 +9155,7 @@
           ]
         },
         "radianceSize": {
-          "description": "RadianceSize is the edge length in pixels of a SkyHDR, SkyProcedural or SkyPhysical sky's visible radiance cubemap, in [16, 2048]. When zero, SkyHDR derives the size from one quarter of the panorama width (clamped to [16, 1024]), SkyProcedural uses 128, and SkyPhysical uses 32.",
+          "description": "RadianceSize is the edge length in pixels of a SkyHDR, SkyProcedural, SkyPhysical or SkyStudio sky's visible radiance cubemap, in [16, 2048]. When zero, SkyHDR derives the size from one quarter of the panorama width (clamped to [16, 1024]), SkyProcedural uses 128, SkyPhysical uses 32, and SkyStudio uses 64.",
           "type": "integer",
           "minimum": 0,
           "maximum": 2048
