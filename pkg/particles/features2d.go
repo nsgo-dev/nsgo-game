@@ -569,6 +569,10 @@ func (f Flipbook2D) gridCell(base sprite.Frame, idx int) sprite.Frame {
 	row := idx / cols
 	cellW := base.W / float32(cols)
 	cellH := base.H / float32(rows)
+	if base.Rotated || base.Mesh != nil {
+		// SubRect finds a cell's turned part of the image and clips a mesh to it; the grid covers the trimmed rectangle, which starts at the frame's offset.
+		return base.SubRect(base.OffsetX+float32(col)*cellW, base.OffsetY+float32(row)*cellH, cellW, cellH)
+	}
 	return sprite.Frame{
 		Name:   base.Name,
 		X:      base.X + float32(col)*cellW,

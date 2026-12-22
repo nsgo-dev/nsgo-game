@@ -23,6 +23,39 @@ func testAtlas(c *vn.Cast) *sprite.Atlas {
 	return atlas
 }
 
+func TestDrawTurnsRotatedPortraitsBack(t *testing.T) {
+	cast := mustCast(t)
+	p := newPresenter(t, sceneYarn, vn.Options{CharsPerSecond: -1})
+	// Every portrait frame is stored turned a quarter turn: its 20x40 picture is a 40x20 part of the image.
+	atlas := testAtlas(cast)
+	atlas.Image = core.ImageSource{Pixels: image.NewRGBA(image.Rect(0, 0, 40, 40)), Version: 1}
+	for name, f := range atlas.Frames {
+		f.Rotated = true
+		atlas.Frames[name] = f
+	}
+	st := vn.Style{Atlas: atlas, PortraitHeight: 80}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.Canvas{
+			TestID: "stage",
+			Style:  core.Style{Width: core.Pt(400), Height: core.Pt(300)},
+			Draw:   func(d *core.Drawing, size core.Size) { p.Draw(d, size, st) },
+		}
+	})
+	images := 0
+	for _, op := range app.Find("stage").Ops {
+		if op.Kind != core.DrawImage {
+			continue
+		}
+		images++
+		if op.X2 != 40 || op.Y2 != 20 {
+			t.Fatalf("portrait drew a %vx%v part of the image, want its stored 40x20 part", op.X2, op.Y2)
+		}
+	}
+	if images != 2 {
+		t.Fatalf("drew %d portraits, want 2", images)
+	}
+}
+
 func TestLayoutAndChoiceAt(t *testing.T) {
 	size := core.Size{Width: 400, Height: 300}
 	st := vn.Style{BoxHeight: 80, Margin: 10, Padding: 10, ChoiceWidth: 200, ChoiceHeight: 40, ChoiceGap: 10}

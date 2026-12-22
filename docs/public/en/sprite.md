@@ -34,7 +34,7 @@ if err != nil {
 
 ### Export settings and scale
 
-- **Rotation**: a frame TexturePacker rotated (`"rotated": true`, stored a quarter turn clockwise) loads with `Frame.Rotated` set, and sprites, nine-slices, tiling sprites, `Frame.SubRect` parts and effects turn it back as they draw it, so it looks the same as the frame packed upright. `EffectShader` refuses rotated and mesh frames; draw those through a `Batch`.
+- **Rotation**: a frame TexturePacker rotated (`"rotated": true`, stored a quarter turn clockwise) loads with `Frame.Rotated` set, and sprites, nine-slices, tiling sprites, `Frame.SubRect` parts and effects turn it back as they draw it, so it looks the same as the frame packed upright. `EffectShader` refuses rotated and mesh frames; draw those through a `Batch`. Particle emitters, `vn` portraits and pixel-perfect hit testing handle both kinds; `render3d.Sprite3D` refuses them.
 - **Polygon packing**: the `vertices`, `verticesUV` and `triangles` that TexturePacker's Polygon algorithm writes load as `Frame.Mesh`. A sprite with a mesh frame draws only the mesh's triangles, never the slivers of neighbouring frames that share its rectangle in a polygon-packed sheet. Collision `Shapes`, `Points`, the pivot and hit testing stay in untrimmed frame points.
 - **Keep frame names unique**: duplicate frame names return an error.
 - **High-DPI sheets (`meta.scale`)**: all frame rectangles, offsets and source sizes are divided by `meta.scale` (defaults to `1`). A 2× sheet exported with `"scale": "2"` produces coordinates in 1× points, matching NSGo's point coordinates.

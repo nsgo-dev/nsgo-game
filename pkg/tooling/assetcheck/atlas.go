@@ -73,6 +73,13 @@ func (c *checker) checkAtlas(a *atlasInfo) {
 			if !okX || !okY || !okW || !okH {
 				continue // sprite.LoadAtlas reports a malformed rectangle.
 			}
+			if f.value.field("rotated").isTrue() {
+				// A rotated frame's w and h are its upright size; the image holds it turned a quarter turn, h wide and w high.
+				if x < 0 || y < 0 || x+h > float64(img.width) || y+w > float64(img.height) {
+					c.problem(a.path, r.line, "rotated frame %q at (%g, %g) stored %gx%g lies outside its %dx%d image", f.name, x, y, h, w, img.width, img.height)
+				}
+				continue
+			}
 			if x < 0 || y < 0 || x+w > float64(img.width) || y+h > float64(img.height) {
 				c.problem(a.path, r.line, "frame %q at (%g, %g) size %gx%g lies outside its %dx%d image", f.name, x, y, w, h, img.width, img.height)
 			}
