@@ -1969,6 +1969,14 @@
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
+        "hemisphere": {
+          "description": "Hemisphere optionally adds a two-color sky/ground ambient fill light; nil leaves hemisphere fill disabled.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/HemisphereDoc"
+            }
+          ]
+        },
         "iblIntensity": {
           "description": "IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR and SkyPhysical and 0 otherwise. Must be finite and non-negative.",
           "type": "number",
@@ -2948,6 +2956,36 @@
         "d": {
           "description": "D holds an SVG 1.1 / SVG 2 path data string for \"svg_path\".",
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HemisphereDoc": {
+      "description": "HemisphereDoc configures a two-color sky/ground ambient fill light (EnvironmentDoc.Hemisphere).",
+      "type": "object",
+      "properties": {
+        "skyColor": {
+          "description": "SkyColor is the CSS color for surfaces facing +Up (sRGB, converted to linear light when shaded); empty defaults to \"#ffffff\".",
+          "type": "string"
+        },
+        "groundColor": {
+          "description": "GroundColor is the CSS color for surfaces facing -Up (sRGB, converted to linear light when shaded); empty defaults to \"#2b2b2e\".",
+          "type": "string"
+        },
+        "intensity": {
+          "description": "Intensity scales the hemisphere fill light; nil defaults to 1 when the hemisphere block is present. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "up": {
+          "description": "Up is the hemisphere sky axis; zero defaults to [0, 1, 0]. All components must be finite.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
         }
       },
       "additionalProperties": false
@@ -4311,17 +4349,22 @@
       "type": "object",
       "properties": {
         "kind": {
-          "description": "Kind selects LightDirectional (\"directional\"), LightPoint (\"point\"), LightSpot (\"spot\") or LightArea (\"area\").",
+          "description": "Kind selects LightDirectional (\"directional\"), LightPoint (\"point\"), LightSpot (\"spot\"), LightArea (\"area\") or LightHemisphere (\"hemisphere\").",
           "type": "string",
           "enum": [
             "directional",
             "point",
             "spot",
-            "area"
+            "area",
+            "hemisphere"
           ]
         },
         "color": {
-          "description": "Color is an optional CSS color string parsed with core.ParseColor (sRGB, converted to linear light when shaded); empty defaults to white.",
+          "description": "Color is an optional CSS color string parsed with core.ParseColor (sRGB, converted to linear light when shaded); empty defaults to white. On LightHemisphere it is the sky color.",
+          "type": "string"
+        },
+        "groundColor": {
+          "description": "GroundColor is an optional CSS color string for the lower hemisphere of a LightHemisphere light; empty defaults to \"#2b2b2e\". Refused on other kinds.",
           "type": "string"
         },
         "temperature": {
@@ -4337,13 +4380,13 @@
           "maximum": 3.4028234663852886e+38
         },
         "range": {
-          "description": "Range is the smooth distance falloff cutoff in world units for point, spot and area lights; 0 derives a range from intensity on clustered lights or gives unbounded inverse-square falloff on rig lights. Must be finite and non-negative; refused on directional lights when non-zero.",
+          "description": "Range is the smooth distance falloff cutoff in world units for point, spot and area lights; 0 derives a range from intensity on clustered lights or gives unbounded inverse-square falloff on rig lights. Must be finite and non-negative; refused on directional and hemisphere lights when non-zero.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "size": {
-          "description": "Size is an area light's width along local X and height along local Y in world units, multiplied by the object's world scale X and Y. Required, finite and positive on area lights; refused on other kinds.",
+          "description": "Size is an area light's width along local X and height along local Y in world units (for AreaTube, length and diameter; for AreaSphere, diameter in X), multiplied by the object's world scale X and Y. Required, finite and positive on area lights; refused on other kinds.",
           "type": "array",
           "items": {
             "type": "number",
@@ -4352,12 +4395,18 @@
           }
         },
         "shape": {
-          "description": "Shape is an area light's outline within Size: AreaRect (\"rect\"), the default when empty, or AreaDisk (\"disk\"), the inscribed ellipse, whose area is pi * width * height / 4. Refused on other kinds.",
+          "description": "Shape is an area light's outline within Size: AreaRect (\"rect\"), the default when empty, AreaDisk (\"disk\"), AreaTube (\"tube\") or AreaSphere (\"sphere\"). Refused on other kinds.",
           "type": "string",
           "enum": [
             "rect",
-            "disk"
+            "disk",
+            "tube",
+            "sphere"
           ]
+        },
+        "twoSided": {
+          "description": "TwoSided makes a planar area light (AreaRect or AreaDisk) emit from both front and back faces instead of culling back-facing points. Refused on non-area lights.",
+          "type": "boolean"
         },
         "angle": {
           "description": "Angle is a directional light's angular diameter in degrees, in [0, 180] (the real sun is about 0.53): lightmap bakes and path-traced renders soften its shadows with distance from the occluder, about distance * tan(angle) wide. 0 keeps a single direction and sharp traced shadows. Rasterized shadow maps ignore it (shadow.softness blurs them by a fixed number of texels). Refused on other kinds when non-zero.",
@@ -4420,7 +4469,7 @@
           ]
         },
         "projector": {
-          "description": "Projector is the slash-separated path from the project root to an sRGB cookie texture: a 2D texture projected across a spot light's cone, or a cubemap texture (6x1 or 1x6 strip, 4x3 or 3x4 cross) or .ies photometric profile projected omnidirectionally by a point light. Refused on directional and area lights.",
+          "description": "Projector is the slash-separated path from the project root to an sRGB cookie texture: a 2D texture projected across a spot light's cone or an area light's emitter surface, or a cubemap texture (6x1 or 1x6 strip, 4x3 or 3x4 cross) or .ies photometric profile projected omnidirectionally by a point light. Refused on directional and hemisphere lights.",
           "type": "string"
         }
       },

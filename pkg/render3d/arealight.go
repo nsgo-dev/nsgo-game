@@ -15,22 +15,35 @@ const (
 	AreaShapeRect AreaShape = iota
 	// AreaShapeDisk is the ellipse inscribed in the Width by Height rectangle: a disk when they are equal.
 	AreaShapeDisk
+	// AreaShapeTube is a cylindrical/capsule segment emitter of length Width along Right and diameter Height (radius = Height * 0.5), radiating around its axis.
+	AreaShapeTube
+	// AreaShapeSphere is an omnidirectional spherical emitter of diameter Width (radius = Width * 0.5).
+	AreaShapeSphere
 )
 
-// Area returns the emitting area of shape s with full extents width and height: width * height for [AreaShapeRect] and pi * width * height / 4 for [AreaShapeDisk].
+// Area returns the emitting surface area of shape s with full extents width and height:
+// width * height for [AreaShapeRect], pi * width * height / 4 for [AreaShapeDisk],
+// pi * height * (width + height) for [AreaShapeTube] (capsule surface area), and
+// pi * width * width for [AreaShapeSphere] (sphere surface area).
 func (s AreaShape) Area(width, height float32) float32 {
-	if s == AreaShapeDisk {
+	switch s {
+	case AreaShapeDisk:
 		return math.Pi / 4 * width * height
+	case AreaShapeTube:
+		return math.Pi * height * (width + height)
+	case AreaShapeSphere:
+		return math.Pi * width * width
+	default:
+		return width * height
 	}
-	return width * height
 }
 
-// AreaLight is a one-sided emitter centered on Position, emitting along Direction with width
+// AreaLight is an area emitter centered on Position, oriented along Direction with width
 // along Right and height along Right x Direction (matching local +X, +Y, -Z), shaped as Shape.
 // Intensity is the same total luminous quantity as a [PointLight]'s, spread uniformly over
-// the shape (radiance = Intensity / Shape.Area(Width, Height)), so a small area light seen from
-// far away along its normal matches a point light of the same Intensity multiplied by the
-// emitter's cosine.
+// the shape, so a small area light seen from far away along its normal matches a point light
+// of the same Intensity multiplied by the emitter's cosine (or matching the point light
+// isotropically for [AreaShapeSphere]).
 //
 // Convert an AreaLight into a clustered light with [ClusterLightFromArea].
 type AreaLight struct {
@@ -39,8 +52,10 @@ type AreaLight struct {
 	Right     math3d.Vec3
 	Width     float32
 	Height    float32
-	// Shape is the emitter's outline; the zero value is [AreaShapeRect]. The rasterized paths ([ClusterLightFromArea], [NewAreaShadowAtlasTile]) shade an [AreaShapeDisk] as the rectangle of the same area and aspect ratio, which keeps its total power and footprint but squares its highlight; the lightmap tracer in render3d/lightbake samples the exact ellipse.
-	Shape     AreaShape
+	// Shape is the emitter's outline; the zero value is [AreaShapeRect].
+	Shape AreaShape
+	// TwoSided makes planar emitters ([AreaShapeRect], [AreaShapeDisk]) emit from both front and back faces instead of culling back-facing points. Ignored for omnidirectional shapes ([AreaShapeTube], [AreaShapeSphere]).
+	TwoSided  bool
 	Color     math3d.Vec3
 	Intensity float32
 	Range     float32
@@ -49,6 +64,8 @@ type AreaLight struct {
 	LightMask uint32
 	// ShadowConeAngle is the half-angle in radians of the frustum a [SpotShadowAtlas] tile shadows this light through (see [NewAreaShadowAtlasTile]); surfaces outside it are lit unshadowed. Zero defaults to [DefaultAreaShadowConeAngle], and values above [MaxSpotShadowConeAngle] are clamped to it.
 	ShadowConeAngle float32
+	// Projector is an optional 2D sRGB cookie texture uploaded with [TextureUpload.Projector] whose linear RGB modulates the area light's emitted radiance across its local (u, v) coordinates. Nil leaves the light unprojected.
+	Projector *GPUTexture
 }
 
 // DefaultAreaShadowConeAngle is the shadow frustum half-angle (60 degrees) of an [AreaLight] whose ShadowConeAngle is zero: wide enough for the bright center of its cosine lobe while keeping shadow map texels small.
@@ -73,30 +90,49 @@ func AreaShadowViewProj(light AreaLight, near, far float32) math3d.Mat4 {
 // EffectiveLightMask returns l.LightMask, defaulting zero to [scene3d.LayerAll].
 func (l AreaLight) EffectiveLightMask() uint32 { return EffectiveLightMask(l.LightMask) }
 
-// Validate reports whether l has a finite position, finite non-zero direction, finite right axis
-// not collinear with direction, finite positive width and height, and finite non-negative color,
-// intensity and range. Every error wraps [ErrInvalidLight].
+// Validate reports whether l has valid finite position, axes, shape, positive size,
+// non-negative color, intensity and range, and valid Projector when set. Every error wraps [ErrInvalidLight].
 func (l AreaLight) Validate() error {
 	if !finite3(l.Position) {
 		return fmt.Errorf("%w: area light position must be finite", ErrInvalidLight)
 	}
-	if !finite3(l.Direction) || l.Direction.LenSq() <= minLightDirLenSq {
-		return fmt.Errorf("%w: area light direction must be finite and non-zero", ErrInvalidLight)
-	}
-	if !finite3(l.Right) || l.Right.LenSq() <= minLightDirLenSq {
-		return fmt.Errorf("%w: area light right axis must be finite and non-zero", ErrInvalidLight)
-	}
-	dir := l.Direction.Norm()
-	rightUnit := l.Right.Norm()
-	perp := rightUnit.Sub(dir.Scale(rightUnit.Dot(dir)))
-	if perp.LenSq() <= minLightDirLenSq {
-		return fmt.Errorf("%w: area light right axis must not be collinear with direction", ErrInvalidLight)
-	}
-	if !finite(l.Width) || l.Width <= 0 || !finite(l.Height) || l.Height <= 0 {
-		return fmt.Errorf("%w: area light size (%v, %v) must be finite and positive", ErrInvalidLight, l.Width, l.Height)
-	}
-	if l.Shape > AreaShapeDisk {
+	if l.Shape > AreaShapeSphere {
 		return fmt.Errorf("%w: area light shape %d is unknown", ErrInvalidLight, l.Shape)
+	}
+	if !finite3(l.Direction) {
+		return fmt.Errorf("%w: area light direction must be finite", ErrInvalidLight)
+	}
+	if !finite3(l.Right) {
+		return fmt.Errorf("%w: area light right axis must be finite", ErrInvalidLight)
+	}
+	switch l.Shape {
+	case AreaShapeSphere:
+		if !finite(l.Width) || l.Width <= 0 || !finite(l.Height) || l.Height < 0 {
+			return fmt.Errorf("%w: sphere area light size (%v, %v) must have finite positive width and non-negative height", ErrInvalidLight, l.Width, l.Height)
+		}
+	case AreaShapeTube:
+		if l.Right.LenSq() <= minLightDirLenSq {
+			return fmt.Errorf("%w: tube area light right axis must be finite and non-zero", ErrInvalidLight)
+		}
+		if !finite(l.Width) || l.Width <= 0 || !finite(l.Height) || l.Height <= 0 {
+			return fmt.Errorf("%w: tube area light size (%v, %v) must be finite and positive", ErrInvalidLight, l.Width, l.Height)
+		}
+	default:
+		if l.Direction.LenSq() <= minLightDirLenSq {
+			return fmt.Errorf("%w: area light direction must be finite and non-zero", ErrInvalidLight)
+		}
+		if l.Right.LenSq() <= minLightDirLenSq {
+			return fmt.Errorf("%w: area light right axis must be finite and non-zero", ErrInvalidLight)
+		}
+		dir := l.Direction.Norm()
+		rightUnit := l.Right.Norm()
+		perp := rightUnit.Sub(dir.Scale(rightUnit.Dot(dir)))
+		if perp.LenSq() <= minLightDirLenSq {
+			return fmt.Errorf("%w: area light right axis must not be collinear with direction", ErrInvalidLight)
+		}
+		if !finite(l.Width) || l.Width <= 0 || !finite(l.Height) || l.Height <= 0 {
+			return fmt.Errorf("%w: area light size (%v, %v) must be finite and positive", ErrInvalidLight, l.Width, l.Height)
+		}
 	}
 	if !validLinearColor(l.Color) {
 		return fmt.Errorf("%w: area light color must be finite and non-negative", ErrInvalidLight)
@@ -107,14 +143,22 @@ func (l AreaLight) Validate() error {
 	if !finite(l.Range) || l.Range < 0 {
 		return fmt.Errorf("%w: area light range must be finite and non-negative", ErrInvalidLight)
 	}
+	if l.Projector != nil {
+		if !l.Projector.Valid() {
+			return fmt.Errorf("%w: area light projector texture is not valid", ErrInvalidLight)
+		}
+		if !l.Projector.hasCookiePixels() {
+			return fmt.Errorf("%w: area light projector texture has no CPU pixels; upload it with TextureUpload.Projector", ErrInvalidLight)
+		}
+	}
 	return nil
 }
 
-// shadedSize returns the full extents of the rectangle the rasterized paths shade l as: Width and Height for a rectangle, and both scaled by sqrt(pi) / 2 for a disk so the rectangle keeps the ellipse's area and aspect ratio.
+// shadedSize returns the full extents used by [NewAreaShadowAtlasTile] and area-light packing:
+// Width and Height for planar and tube emitters, and (Width, Width) for a sphere whose Height is zero.
 func (l AreaLight) shadedSize() (width, height float32) {
-	if l.Shape == AreaShapeDisk {
-		const k = 0.88622692545275801 // sqrt(pi) / 2
-		return l.Width * k, l.Height * k
+	if l.Shape == AreaShapeSphere && l.Height <= 0 {
+		return l.Width, l.Width
 	}
 	return l.Width, l.Height
 }

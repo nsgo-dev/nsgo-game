@@ -71,13 +71,13 @@ const (
 	ClusterLightPoint ClusterLightKind = 0
 	// ClusterLightSpot radiates within a cone around Direction with smooth inner-to-outer angular attenuation.
 	ClusterLightSpot ClusterLightKind = 1
-	// ClusterLightArea is a one-sided rectangular area light centered on Position, emitting along Direction with half-extents HalfWidth along Right and HalfHeight along Right x Direction.
+	// ClusterLightArea is an area light (rectangle, disk/ellipse, tube, or sphere selected by Shape) centered on Position, oriented along Direction with half-extents HalfWidth along Right and HalfHeight along Right x Direction.
 	ClusterLightArea ClusterLightKind = 2
 )
 
-// ClusterLight is the record [ClusterGrid] bins and [ClusteredLightSystem] uploads for one local point, spot or rectangular area light in world space. Build it from a [PointLight], [SpotLight] or [AreaLight] with [ClusterLightFromPoint], [ClusterLightFromSpot] or [ClusterLightFromArea], or directly with [NewPointClusterLight], [NewSpotClusterLight] and [NewAreaClusterLight].
+// ClusterLight is the record [ClusterGrid] bins and [ClusteredLightSystem] uploads for one local point, spot or area light in world space. Build it from a [PointLight], [SpotLight] or [AreaLight] with [ClusterLightFromPoint], [ClusterLightFromSpot] or [ClusterLightFromArea], or directly with [NewPointClusterLight], [NewSpotClusterLight] and [NewAreaClusterLight].
 //
-// Distance falloff for point and spot lights is [PointLightAttenuation] with Range, and spot lights also multiply by [SpotConeAttenuation], so they shade identically to the [PointLight] or [SpotLight] they came from. Rectangular area lights use the exact clipped-rectangle Lambertian form factor for diffuse shading and Karis' representative point with roughness energy normalization for specular shading, multiplied by the same smooth range window evaluated from the closest point on the rectangle. Unlike [PointLight], [SpotLight] and [AreaLight], Range must be positive: clustering needs a bounding sphere, so a light with Range 0 (unbounded) is refused by [ClusterLight.Validate] and [ClusteredLightSystem.Update]; the converters derive a range for it from [ClusterRangeCutoff].
+// Distance falloff for point and spot lights is [PointLightAttenuation] with Range, and spot lights also multiply by [SpotConeAttenuation], so they shade identically to the [PointLight] or [SpotLight] they came from. Rectangular and disk area lights use horizon-clipped Lambertian diffuse and Heitz et al. Linearly Transformed Cosines (LTC) specular; tube and sphere area lights use analytical diffuse and representative-point specular with roughness energy normalization, all multiplied by the smooth range window evaluated from the closest point on the emitter. Unlike [PointLight], [SpotLight] and [AreaLight], Range must be positive: clustering needs a bounding sphere, so a light with Range 0 (unbounded) is refused by [ClusterLight.Validate] and [ClusteredLightSystem.Update]; the converters derive a range for it from [ClusterRangeCutoff].
 type ClusterLight struct {
 	Kind      ClusterLightKind
 	Position  math3d.Vec3
@@ -91,11 +91,15 @@ type ClusterLight struct {
 	// InnerConeCos and OuterConeCos are cos(innerHalfAngle) and cos(outerHalfAngle) for [ClusterLightSpot] with 1 >= InnerConeCos >= OuterConeCos >= -1.
 	InnerConeCos float32
 	OuterConeCos float32
-	// Right is the world-space width axis for [ClusterLightArea], orthonormalized against Direction; the height axis is Right x Direction.
+	// Right is the world-space width axis (or tube length axis) for [ClusterLightArea], orthonormalized against Direction; the height axis is Right x Direction.
 	Right math3d.Vec3
-	// HalfWidth and HalfHeight are the half-extents of a [ClusterLightArea] rectangle; both must be finite and positive.
+	// HalfWidth and HalfHeight are the half-extents of a [ClusterLightArea] (half-width and half-height for rect/disk, half-length and radius for tube, radius for sphere).
 	HalfWidth  float32
 	HalfHeight float32
+	// Shape selects the emitter geometry of a [ClusterLightArea] (zero is [AreaShapeRect]).
+	Shape AreaShape
+	// TwoSided makes planar [ClusterLightArea] emitters ([AreaShapeRect], [AreaShapeDisk]) emit from both front and back faces instead of culling back-facing points.
+	TwoSided bool
 	// LightMask selects which object render layers ([DrawItem.Layer], [scene3d.Node.Layer])
 	// this local light illuminates. Zero defaults to [scene3d.LayerAll] (#1370).
 	LightMask uint32
@@ -103,7 +107,7 @@ type ClusterLight struct {
 	ShadowTile int32
 	// Rotation is the optional world-space orientation of a [ClusterLightPoint] (unit quaternion; zero defaults to identity), orienting a point light's cubemap [ClusterLight.Projector].
 	Rotation math3d.Quat
-	// Projector is an optional sRGB cookie texture: a 2D texture for [ClusterLightSpot], or a cubemap strip/cross (6x1, 1x6, 4x3, or 3x4) for [ClusterLightPoint]. Nil leaves the light unprojected; refused on [ClusterLightArea].
+	// Projector is an optional sRGB cookie texture: a 2D texture for [ClusterLightSpot] or [ClusterLightArea], or a cubemap strip/cross (6x1, 1x6, 4x3, or 3x4) for [ClusterLightPoint]. Nil leaves the light unprojected.
 	Projector *GPUTexture
 }
 
@@ -144,12 +148,17 @@ func ClusterLightFromSpot(l SpotLight) (ClusterLight, error) {
 	}, nil
 }
 
-// ClusterLightFromArea validates l and converts it to a [ClusterLightArea], deriving a range for Range 0 as [ClusterLightFromPoint] does. An [AreaShapeDisk] light becomes the rectangle of the same area and aspect ratio (see [AreaLight].Shape). Errors wrap [ErrInvalidLight].
+// ClusterLightFromArea validates l and converts it to a [ClusterLightArea], preserving its Shape, TwoSided flag, and Projector texture, and deriving a range for Range 0 as [ClusterLightFromPoint] does. Errors wrap [ErrInvalidLight].
 func ClusterLightFromArea(l AreaLight) (ClusterLight, error) {
 	if err := l.Validate(); err != nil {
 		return ClusterLight{}, err
 	}
-	dir, right := areaOrthonormalAxes(l.Direction, l.Right)
+	var dir, right math3d.Vec3
+	if l.Shape == AreaShapeTube {
+		dir, right = tubeOrthonormalAxes(l.Direction, l.Right)
+	} else {
+		dir, right = areaOrthonormalAxes(l.Direction, l.Right)
+	}
 	w, h := l.shadedSize()
 	return ClusterLight{
 		Kind:       ClusterLightArea,
@@ -161,9 +170,35 @@ func ClusterLightFromArea(l AreaLight) (ClusterLight, error) {
 		Right:      right,
 		HalfWidth:  w * 0.5,
 		HalfHeight: h * 0.5,
+		Shape:      l.Shape,
+		TwoSided:   l.TwoSided,
 		LightMask:  l.LightMask,
 		ShadowTile: -1,
+		Projector:  l.Projector,
 	}, nil
+}
+
+// tubeOrthonormalAxes normalizes right (the tube's primary axis, defaulting zero to (1, 0, 0))
+// and orthonormalizes dir perpendicular to right.
+func tubeOrthonormalAxes(dir, right math3d.Vec3) (unitDir, unitRight math3d.Vec3) {
+	if right.LenSq() < minLightDirLenSq {
+		unitRight = math3d.Vec3{X: 1}
+	} else {
+		unitRight = right.Norm()
+	}
+	var perp math3d.Vec3
+	if dir.LenSq() >= minLightDirLenSq {
+		dUnit := dir.Norm()
+		perp = dUnit.Sub(unitRight.Scale(dUnit.Dot(unitRight)))
+	}
+	if perp.LenSq() < minLightDirLenSq {
+		ref := math3d.Vec3{Y: -1}
+		if math.Abs(float64(unitRight.Y)) > 0.9 {
+			ref = math3d.Vec3{Z: -1}
+		}
+		perp = ref.Sub(unitRight.Scale(ref.Dot(unitRight)))
+	}
+	return perp.Norm(), unitRight
 }
 
 // clusterRange returns lightRange when it is positive, and otherwise the distance at which intensity * max(color) / d^2 falls to [ClusterRangeCutoff], at least minClusterLightRange.
@@ -250,8 +285,8 @@ func (l ClusterLight) Validate() error {
 	if !finite(l.Intensity) || l.Intensity < 0 {
 		return fmt.Errorf("%w: intensity %v must be finite and non-negative", ErrInvalidClusterLight, l.Intensity)
 	}
-	if l.Kind != ClusterLightSpot && l.Kind != ClusterLightPoint && l.Projector != nil {
-		return fmt.Errorf("%w: only a spot or point cluster light can set Projector", ErrInvalidClusterLight)
+	if l.Kind != ClusterLightSpot && l.Kind != ClusterLightPoint && l.Kind != ClusterLightArea && l.Projector != nil {
+		return fmt.Errorf("%w: only a spot, point, or area cluster light can set Projector", ErrInvalidClusterLight)
 	}
 	if l.Kind == ClusterLightPoint {
 		if err := validatePointRotation(l.Rotation); err != nil {
@@ -293,14 +328,27 @@ func (l ClusterLight) Validate() error {
 		return fmt.Errorf("%w: shadow tile %d must be in [-1, %d]", ErrInvalidClusterLight, l.ShadowTile, MaxShadowedSpotLights-1)
 	}
 	if l.Kind == ClusterLightArea {
+		if l.Shape > AreaShapeSphere {
+			return fmt.Errorf("%w: unknown area light shape %d", ErrInvalidClusterLight, l.Shape)
+		}
 		if !finite3(l.Direction) {
 			return fmt.Errorf("%w: area direction is not finite", ErrInvalidClusterLight)
 		}
 		if !finite3(l.Right) {
 			return fmt.Errorf("%w: area right axis is not finite", ErrInvalidClusterLight)
 		}
-		if !finite(l.HalfWidth) || l.HalfWidth <= 0 || !finite(l.HalfHeight) || l.HalfHeight <= 0 {
+		if l.Shape == AreaShapeSphere {
+			if !finite(l.HalfWidth) || l.HalfWidth <= 0 || !finite(l.HalfHeight) || l.HalfHeight < 0 {
+				return fmt.Errorf("%w: sphere area half extents (%v, %v) must have finite positive HalfWidth and non-negative HalfHeight", ErrInvalidClusterLight, l.HalfWidth, l.HalfHeight)
+			}
+		} else if !finite(l.HalfWidth) || l.HalfWidth <= 0 || !finite(l.HalfHeight) || l.HalfHeight <= 0 {
 			return fmt.Errorf("%w: area half extents (%v, %v) must be finite and positive", ErrInvalidClusterLight, l.HalfWidth, l.HalfHeight)
+		}
+		if l.Projector != nil && !l.Projector.Valid() {
+			return fmt.Errorf("%w: area projector texture is not valid", ErrInvalidClusterLight)
+		}
+		if l.Projector != nil && !l.Projector.hasCookiePixels() {
+			return fmt.Errorf("%w: area projector texture has no CPU pixels; upload it with TextureUpload.Projector", ErrInvalidClusterLight)
 		}
 	}
 	return nil
@@ -314,6 +362,9 @@ func (l ClusterLight) normalizedDir() math3d.Vec3 {
 }
 
 func (l ClusterLight) normalizedAreaAxes() (dir, right math3d.Vec3) {
+	if l.Shape == AreaShapeTube {
+		return tubeOrthonormalAxes(l.Direction, l.Right)
+	}
 	return areaOrthonormalAxes(l.Direction, l.Right)
 }
 
@@ -321,7 +372,14 @@ func (l ClusterLight) areaHalfDiagonal() float32 {
 	if l.Kind != ClusterLightArea {
 		return 0
 	}
-	return float32(math.Sqrt(float64(l.HalfWidth)*float64(l.HalfWidth) + float64(l.HalfHeight)*float64(l.HalfHeight)))
+	switch l.Shape {
+	case AreaShapeSphere:
+		return l.HalfWidth
+	case AreaShapeTube:
+		return l.HalfWidth + l.HalfHeight
+	default:
+		return float32(math.Sqrt(float64(l.HalfWidth)*float64(l.HalfWidth) + float64(l.HalfHeight)*float64(l.HalfHeight)))
+	}
 }
 
 func (l ClusterLight) spotScaleOffset() (scale, offset float32) {
@@ -350,7 +408,13 @@ func (l ClusterLight) isActive() bool {
 		return false
 	}
 	if l.Kind == ClusterLightArea {
-		if !finite3(l.Direction) || !finite3(l.Right) || !finite(l.HalfWidth) || l.HalfWidth <= 0 || !finite(l.HalfHeight) || l.HalfHeight <= 0 {
+		if l.Shape > AreaShapeSphere || !finite3(l.Direction) || !finite3(l.Right) || !finite(l.HalfWidth) || l.HalfWidth <= 0 || !finite(l.HalfHeight) {
+			return false
+		}
+		if l.Shape != AreaShapeSphere && l.HalfHeight <= 0 {
+			return false
+		}
+		if l.Shape == AreaShapeSphere && l.HalfHeight < 0 {
 			return false
 		}
 	}
@@ -1235,72 +1299,8 @@ func areaEdgeVector(a, b math3d.Vec3) math3d.Vec3 {
 	return crossAB.Scale(theta / sinTheta)
 }
 
-// areaLightRadiance evaluates outgoing radiance from a rectangular [ClusterLightArea] at worldPos
-// for unit surface normal n and unit view direction v, matching area_light_radiance in WGSL:
-// diffuse uses the exact Lambertian polygon form factor of the horizon-clipped rectangle, and
-// specular uses Karis' representative point on the rectangle with roughness energy normalization.
-func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
-	if !l.isActive() {
-		return math3d.Vec3{}
-	}
-	lightN, right := l.normalizedAreaAxes()
-	rel := worldPos.Sub(l.Position)
-	dPlane := rel.Dot(lightN)
-	if dPlane <= 0 {
-		return math3d.Vec3{}
-	}
-	ndotvRaw := n.Dot(v)
-	if ndotvRaw <= 0 {
-		return math3d.Vec3{}
-	}
-	halfW := l.HalfWidth
-	halfH := l.HalfHeight
-	if halfW <= 0 || halfH <= 0 {
-		return math3d.Vec3{}
-	}
-	up := right.Cross(lightN)
-	toCenter := l.Position.Sub(worldPos)
-
-	clU := math3d.Clamp(rel.Dot(right), -halfW, halfW)
-	clV := math3d.Clamp(rel.Dot(up), -halfH, halfH)
-	toClosest := toCenter.Add(right.Scale(clU)).Add(up.Scale(clV))
-	closestDist := float32(math.Sqrt(float64(max(toClosest.LenSq(), 0))))
-	rangeWindow := float32(1.0)
-	if l.Range > 0 {
-		ratio := closestDist / l.Range
-		ratio2 := ratio * ratio
-		w := math3d.Clamp(1.0-ratio2*ratio2, 0, 1)
-		rangeWindow = w * w
-	}
-	if rangeWindow <= 0 {
-		return math3d.Vec3{}
-	}
-
-	ndotv := max(ndotvRaw, 1e-4)
-	m := math3d.Clamp(mat.Metallic, 0, 1)
-	r := math3d.Clamp(mat.Roughness, minPerceptualRoughness, 1)
-	a := r * r
-	a2 := a * a
-	const pi = float32(3.14159265)
-	baseColor := math3d.Vec3{X: mat.BaseColor.X, Y: mat.BaseColor.Y, Z: mat.BaseColor.Z}
-	f0 := math3d.Vec3{
-		X: dielectricF0*(1-m) + baseColor.X*m,
-		Y: dielectricF0*(1-m) + baseColor.Y*m,
-		Z: dielectricF0*(1-m) + baseColor.Z*m,
-	}
-
-	ex := right.Scale(halfW)
-	ey := up.Scale(halfH)
-	q0 := toCenter.Sub(ex).Sub(ey)
-	q1 := toCenter.Add(ex).Sub(ey)
-	q2 := toCenter.Add(ex).Add(ey)
-	q3 := toCenter.Sub(ex).Add(ey)
-
-	z0 := q0.Dot(n)
-	z1 := q1.Dot(n)
-	z2 := q2.Dot(n)
-	z3 := q3.Dot(n)
-
+func ltcIntegrateQuadCPU(q0, q1, q2, q3 math3d.Vec3) float32 {
+	z0, z1, z2, z3 := q0.Z, q1.Z, q2.Z, q3.Z
 	var config uint32
 	if z0 > 0 {
 		config |= 1
@@ -1314,178 +1314,407 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 	if z3 > 0 {
 		config |= 8
 	}
-
 	var v0, v1, v2, v3, v4 math3d.Vec3
 	var nv uint32
 	switch config {
 	case 1:
-		nv = 3
-		v0 = q0
-		v1 = areaClipHorizon(q0, z0, q1, z1)
-		v2 = areaClipHorizon(q3, z3, q0, z0)
+		nv, v0, v1, v2 = 3, q0, areaClipHorizon(q0, z0, q1, z1), areaClipHorizon(q3, z3, q0, z0)
 	case 2:
-		nv = 3
-		v0 = q1
-		v1 = areaClipHorizon(q1, z1, q2, z2)
-		v2 = areaClipHorizon(q0, z0, q1, z1)
+		nv, v0, v1, v2 = 3, q1, areaClipHorizon(q1, z1, q2, z2), areaClipHorizon(q0, z0, q1, z1)
 	case 3:
-		nv = 4
-		v0 = q0
-		v1 = q1
-		v2 = areaClipHorizon(q1, z1, q2, z2)
-		v3 = areaClipHorizon(q3, z3, q0, z0)
+		nv, v0, v1, v2, v3 = 4, q0, q1, areaClipHorizon(q1, z1, q2, z2), areaClipHorizon(q3, z3, q0, z0)
 	case 4:
-		nv = 3
-		v0 = q2
-		v1 = areaClipHorizon(q2, z2, q3, z3)
-		v2 = areaClipHorizon(q1, z1, q2, z2)
+		nv, v0, v1, v2 = 3, q2, areaClipHorizon(q2, z2, q3, z3), areaClipHorizon(q1, z1, q2, z2)
 	case 6:
-		nv = 4
-		v0 = q1
-		v1 = q2
-		v2 = areaClipHorizon(q2, z2, q3, z3)
-		v3 = areaClipHorizon(q0, z0, q1, z1)
+		nv, v0, v1, v2, v3 = 4, q1, q2, areaClipHorizon(q2, z2, q3, z3), areaClipHorizon(q0, z0, q1, z1)
 	case 7:
-		nv = 5
-		v0 = q0
-		v1 = q1
-		v2 = q2
-		v3 = areaClipHorizon(q2, z2, q3, z3)
-		v4 = areaClipHorizon(q3, z3, q0, z0)
+		nv, v0, v1, v2, v3, v4 = 5, q0, q1, q2, areaClipHorizon(q2, z2, q3, z3), areaClipHorizon(q3, z3, q0, z0)
 	case 8:
-		nv = 3
-		v0 = q3
-		v1 = areaClipHorizon(q3, z3, q0, z0)
-		v2 = areaClipHorizon(q2, z2, q3, z3)
+		nv, v0, v1, v2 = 3, q3, areaClipHorizon(q3, z3, q0, z0), areaClipHorizon(q2, z2, q3, z3)
 	case 9:
-		nv = 4
-		v0 = q3
-		v1 = q0
-		v2 = areaClipHorizon(q0, z0, q1, z1)
-		v3 = areaClipHorizon(q2, z2, q3, z3)
+		nv, v0, v1, v2, v3 = 4, q3, q0, areaClipHorizon(q0, z0, q1, z1), areaClipHorizon(q2, z2, q3, z3)
 	case 11:
-		nv = 5
-		v0 = q3
-		v1 = q0
-		v2 = q1
-		v3 = areaClipHorizon(q1, z1, q2, z2)
-		v4 = areaClipHorizon(q2, z2, q3, z3)
+		nv, v0, v1, v2, v3, v4 = 5, q3, q0, q1, areaClipHorizon(q1, z1, q2, z2), areaClipHorizon(q2, z2, q3, z3)
 	case 12:
-		nv = 4
-		v0 = q2
-		v1 = q3
-		v2 = areaClipHorizon(q3, z3, q0, z0)
-		v3 = areaClipHorizon(q1, z1, q2, z2)
+		nv, v0, v1, v2, v3 = 4, q2, q3, areaClipHorizon(q3, z3, q0, z0), areaClipHorizon(q1, z1, q2, z2)
 	case 13:
-		nv = 5
-		v0 = q2
-		v1 = q3
-		v2 = q0
-		v3 = areaClipHorizon(q0, z0, q1, z1)
-		v4 = areaClipHorizon(q1, z1, q2, z2)
+		nv, v0, v1, v2, v3, v4 = 5, q2, q3, q0, areaClipHorizon(q0, z0, q1, z1), areaClipHorizon(q1, z1, q2, z2)
 	case 14:
-		nv = 5
-		v0 = q1
-		v1 = q2
-		v2 = q3
-		v3 = areaClipHorizon(q3, z3, q0, z0)
-		v4 = areaClipHorizon(q0, z0, q1, z1)
+		nv, v0, v1, v2, v3, v4 = 5, q1, q2, q3, areaClipHorizon(q3, z3, q0, z0), areaClipHorizon(q0, z0, q1, z1)
 	case 15:
-		nv = 4
-		v0 = q0
-		v1 = q1
-		v2 = q2
-		v3 = q3
+		nv, v0, v1, v2, v3 = 4, q0, q1, q2, q3
+	default:
+		return 0
+	}
+	flux := areaEdgeVector(v0, v1).Add(areaEdgeVector(v1, v2))
+	switch nv {
+	case 3:
+		flux = flux.Add(areaEdgeVector(v2, v0))
+	case 4:
+		flux = flux.Add(areaEdgeVector(v2, v3)).Add(areaEdgeVector(v3, v0))
+	default:
+		flux = flux.Add(areaEdgeVector(v2, v3)).Add(areaEdgeVector(v3, v4)).Add(areaEdgeVector(v4, v0))
+	}
+	const invTwoPi = float32(1.0 / (2.0 * 3.14159265))
+	return max(flux.Z*invTwoPi, 0)
+}
+
+func areaGGXRepPointCPU(n, v, lSpec, f0 math3d.Vec3, ndotv, a2, specNorm, invD2 float32) math3d.Vec3 {
+	ndotlSpec := n.Dot(lSpec)
+	if ndotlSpec <= 0 {
+		return math3d.Vec3{}
+	}
+	hsRaw := v.Add(lSpec)
+	hsLen2 := hsRaw.LenSq()
+	if hsLen2 <= 1e-8 {
+		return math3d.Vec3{}
+	}
+	hs := hsRaw.Scale(float32(1.0 / math.Sqrt(float64(hsLen2))))
+	ndoth := max(n.Dot(hs), 0)
+	vdoth := max(v.Dot(hs), 0)
+	const pi = float32(3.14159265)
+	denom := ndoth*ndoth*(a2-1.0) + 1.0
+	dGGX := a2 / (pi * denom * denom)
+	gv := ndotlSpec * float32(math.Sqrt(float64(ndotv*ndotv*(1.0-a2)+a2)))
+	gl := ndotv * float32(math.Sqrt(float64(ndotlSpec*ndotlSpec*(1.0-a2)+a2)))
+	vis := 0.5 / max(gv+gl, 1e-6)
+	ts := math3d.Clamp(1.0-vdoth, 0, 1)
+	ts5 := ts * ts * ts * ts * ts
+	fSpec := math3d.Vec3{
+		X: f0.X + (1-f0.X)*ts5,
+		Y: f0.Y + (1-f0.Y)*ts5,
+		Z: f0.Z + (1-f0.Z)*ts5,
+	}
+	return fSpec.Scale(dGGX * vis * specNorm * invD2 * ndotlSpec)
+}
+
+func areaDiffuseFresnelCPU(v, lDir, f0 math3d.Vec3) math3d.Vec3 {
+	hdRaw := v.Add(lDir)
+	hdLen2 := hdRaw.LenSq()
+	if hdLen2 <= 1e-8 {
+		return f0
+	}
+	hd := hdRaw.Scale(float32(1.0 / math.Sqrt(float64(hdLen2))))
+	vdoth := max(v.Dot(hd), 0)
+	td := math3d.Clamp(1.0-vdoth, 0, 1)
+	td5 := td * td * td * td * td
+	return math3d.Vec3{
+		X: f0.X + (1-f0.X)*td5,
+		Y: f0.Y + (1-f0.Y)*td5,
+		Z: f0.Z + (1-f0.Z)*td5,
+	}
+}
+
+func areaRangeWindowCPU(closestDist, lightRange float32) float32 {
+	if lightRange <= 0 {
+		return 1
+	}
+	ratio := closestDist / lightRange
+	ratio2 := ratio * ratio
+	w := math3d.Clamp(1.0-ratio2*ratio2, 0, 1)
+	return w * w
+}
+
+func areaCookieLODCPU(tex *GPUTexture, blurFrac float32) float32 {
+	if tex == nil {
+		return 0
+	}
+	dim := float32(max(tex.width, tex.height))
+	if dim <= 1 {
+		return 0
+	}
+	return float32(math.Log2(math.Max(float64(blurFrac*dim*0.5), 1.0)))
+}
+
+// areaLightRadiance evaluates outgoing radiance from a [ClusterLightArea] (rect, disk, tube, or
+// sphere, optionally two-sided and/or textured via Projector) at worldPos for unit surface normal n
+// and unit view direction v, matching area_light_radiance in WGSL.
+func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
+	if !l.isActive() {
+		return math3d.Vec3{}
+	}
+	ndotvRaw := n.Dot(v)
+	if ndotvRaw <= 0 {
+		return math3d.Vec3{}
+	}
+	halfW := l.HalfWidth
+	halfH := l.HalfHeight
+	if l.Shape == AreaShapeSphere && halfH <= 0 {
+		halfH = halfW
+	}
+	if halfW <= 0 || halfH <= 0 {
+		return math3d.Vec3{}
 	}
 
-	var diffRad math3d.Vec3
-	if nv >= 3 {
-		flux := areaEdgeVector(v0, v1).Add(areaEdgeVector(v1, v2))
-		switch nv {
-		case 3:
-			flux = flux.Add(areaEdgeVector(v2, v0))
-		case 4:
-			flux = flux.Add(areaEdgeVector(v2, v3)).Add(areaEdgeVector(v3, v0))
-		default:
-			flux = flux.Add(areaEdgeVector(v2, v3)).Add(areaEdgeVector(v3, v4)).Add(areaEdgeVector(v4, v0))
+	lightN, right := l.normalizedAreaAxes()
+	toCenter := l.Position.Sub(worldPos)
+	ndotv := max(ndotvRaw, 1e-4)
+	m := math3d.Clamp(mat.Metallic, 0, 1)
+	r := math3d.Clamp(mat.Roughness, minPerceptualRoughness, 1)
+	a := r * r
+	a2 := a * a
+	const pi = float32(3.14159265)
+	baseColor := mat.BaseColor
+	f0 := math3d.Vec3{
+		X: dielectricF0*(1-m) + baseColor.X*m,
+		Y: dielectricF0*(1-m) + baseColor.Y*m,
+		Z: dielectricF0*(1-m) + baseColor.Z*m,
+	}
+
+	// Sphere area light: exact horizon-clipped spherical cap diffuse + Karis sphere representative-point specular.
+	if l.Shape == AreaShapeSphere {
+		radius := halfW
+		distSq := toCenter.LenSq()
+		dist := float32(math.Sqrt(float64(max(distSq, 1e-8))))
+		rangeWindow := areaRangeWindowCPU(max(dist-radius, 0), l.Range)
+		if rangeWindow <= 0 {
+			return math3d.Vec3{}
 		}
-		flux = flux.Scale(0.5)
-		formFactor := max(flux.Dot(n), 0)
-		area := 4.0 * halfW * halfH
-		if formFactor > 0 && area > 0 {
-			fDiff := f0
-			if fluxLen := flux.Len(); fluxLen > 1e-8 {
-				lDiff := flux.Scale(1.0 / fluxLen)
-				hdRaw := v.Add(lDiff)
-				if hdLen2 := hdRaw.LenSq(); hdLen2 > 1e-8 {
-					hd := hdRaw.Scale(float32(1.0 / math.Sqrt(float64(hdLen2))))
-					vdothD := max(v.Dot(hd), 0)
-					td := math3d.Clamp(1.0-vdothD, 0, 1)
-					td5 := td * td * td * td * td
-					fDiff = math3d.Vec3{
-						X: f0.X + (1-f0.X)*td5,
-						Y: f0.Y + (1-f0.Y)*td5,
-						Z: f0.Z + (1-f0.Z)*td5,
-					}
-				}
-			}
-			scale := (1.0 - m) * formFactor / (pi * area)
+		lDir := toCenter.Scale(1.0 / max(dist, 1e-4))
+		h := math3d.Clamp(radius/max(dist, radius), 0, 1)
+		iSph := clippedDiskIrradiance(n.Dot(lDir), h)
+		var diffRad math3d.Vec3
+		if iSph > 0 {
+			fDiff := areaDiffuseFresnelCPU(v, lDir, f0)
+			scale := (1.0 - m) * iSph / (pi * radius * radius)
 			diffRad = math3d.Vec3{
 				X: (1 - fDiff.X) * baseColor.X * scale,
 				Y: (1 - fDiff.Y) * baseColor.Y * scale,
 				Z: (1 - fDiff.Z) * baseColor.Z * scale,
 			}
 		}
+		rDir := n.Scale(2.0 * n.Dot(v)).Sub(v)
+		centerToRay := rDir.Scale(toCenter.Dot(rDir)).Sub(toCenter)
+		c2rLen := centerToRay.Len()
+		toRep := toCenter.Add(centerToRay.Scale(math3d.Clamp(radius/max(c2rLen, 1e-6), 0, 1)))
+		var specRad math3d.Vec3
+		if repDistSq := toRep.LenSq(); repDistSq > minLightDirLenSq {
+			repDist := float32(math.Sqrt(float64(repDistSq)))
+			lSpec := toRep.Scale(1.0 / repDist)
+			aPrime := math3d.Clamp(a+radius/(2.0*max(dist, radius)), 0, 1)
+			specNorm := (a / aPrime) * (a / aPrime)
+			invD2 := 1.0 / max(repDistSq, minPointLightDistSq)
+			specRad = areaGGXRepPointCPU(n, v, lSpec, f0, ndotv, a2, specNorm, invD2)
+		}
+		if l.Projector != nil {
+			up := right.Cross(lightN)
+			sampleSph := func(dir math3d.Vec3, blur float32) math3d.Vec3 {
+				lx := dir.Dot(right)
+				ly := dir.Dot(up)
+				lz := dir.Dot(lightN)
+				u := float32(math.Atan2(float64(lx), float64(lz)))/(2*pi) + 0.5
+				vv := 0.5 - float32(math.Asin(float64(clampRange(ly, -1, 1))))/pi
+				return l.Projector.sampleLinearRGBMip(u, vv, areaCookieLODCPU(l.Projector, blur))
+			}
+			cd := sampleSph(lDir.Scale(-1), clamp01(dist/max(radius, 1e-4)*0.5))
+			cs := sampleSph(toRep.Norm().Scale(-1), clamp01(r*dist/max(radius, 1e-4)))
+			diffRad = math3d.Vec3{X: diffRad.X * cd.X, Y: diffRad.Y * cd.Y, Z: diffRad.Z * cd.Z}
+			specRad = math3d.Vec3{X: specRad.X * cs.X, Y: specRad.Y * cs.Y, Z: specRad.Z * cs.Z}
+		}
+		rad := l.Color.Scale(l.Intensity * rangeWindow)
+		total := diffRad.Add(specRad)
+		return math3d.Vec3{X: total.X * rad.X, Y: total.Y * rad.Y, Z: total.Z * rad.Z}
 	}
 
-	var specRad math3d.Vec3
-	// reflect(-v, n) = 2*(n.v)*n - v
-	rDir := n.Scale(2.0 * n.Dot(v)).Sub(v)
-	rDotLn := rDir.Dot(lightN)
-	denomPlane := max(-rDotLn, 1e-4)
-	tPlane := min(dPlane/denomPlane, (dPlane+halfW+halfH)*1000.0)
-	planeHit := rDir.Scale(tPlane).Sub(toCenter)
-	repU := math3d.Clamp(planeHit.Dot(right), -halfW, halfW)
-	repV := math3d.Clamp(planeHit.Dot(up), -halfH, halfH)
-	toRep := toCenter.Add(right.Scale(repU)).Add(up.Scale(repV))
-	if repDistSq := toRep.LenSq(); repDistSq > minLightDirLenSq {
-		repDist := float32(math.Sqrt(float64(repDistSq)))
-		lSpec := toRep.Scale(1.0 / repDist)
-		ndotlSpec := n.Dot(lSpec)
-		if ndotlSpec > 0 {
-			hsRaw := v.Add(lSpec)
-			if hsLen2 := hsRaw.LenSq(); hsLen2 > 1e-8 {
-				hs := hsRaw.Scale(float32(1.0 / math.Sqrt(float64(hsLen2))))
-				ndoth := max(n.Dot(hs), 0)
-				vdoth := max(v.Dot(hs), 0)
+	// Tube area light: horizon-clipped Picott/Karis segment diffuse + Karis capsule-tube specular.
+	if l.Shape == AreaShapeTube {
+		radius := halfH
+		segHalf := right.Scale(halfW)
+		p0 := toCenter.Sub(segHalf)
+		p1 := toCenter.Add(segHalf)
+		segLen := 2.0 * halfW
+		tClose := math3d.Clamp(-p0.Dot(right)/max(segLen, 1e-6), 0, 1)
+		closestSeg := p0.Add(right.Scale(segLen * tClose))
+		rangeWindow := areaRangeWindowCPU(max(closestSeg.Len()-radius, 0), l.Range)
+		if rangeWindow <= 0 {
+			return math3d.Vec3{}
+		}
 
-				denom := ndoth*ndoth*(a2-1.0) + 1.0
-				dGGX := a2 / (pi * denom * denom)
-
-				gv := ndotlSpec * float32(math.Sqrt(float64(ndotv*ndotv*(1.0-a2)+a2)))
-				gl := ndotv * float32(math.Sqrt(float64(ndotlSpec*ndotlSpec*(1.0-a2)+a2)))
-				vis := 0.5 / max(gv+gl, 1e-6)
-
-				ts := math3d.Clamp(1.0-vdoth, 0, 1)
-				ts5 := ts * ts * ts * ts * ts
-				fSpec := math3d.Vec3{
-					X: f0.X + (1-f0.X)*ts5,
-					Y: f0.Y + (1-f0.Y)*ts5,
-					Z: f0.Z + (1-f0.Z)*ts5,
+		// Diffuse: horizon-clipped segment integral.
+		var diffRad math3d.Vec3
+		z0 := p0.Dot(n)
+		z1 := p1.Dot(n)
+		if z0 > 0 || z1 > 0 {
+			aPt, bPt := p0, p1
+			if z0 <= 0 {
+				aPt = areaClipHorizon(p1, z1, p0, z0)
+			} else if z1 <= 0 {
+				bPt = areaClipHorizon(p0, z0, p1, z1)
+			}
+			frac := clamp01(bPt.Sub(aPt).Len() / max(segLen, 1e-6))
+			la := max(aPt.Len(), max(radius, 1e-4))
+			lb := max(bPt.Len(), max(radius, 1e-4))
+			num := max(aPt.Dot(n)/la, 0) + max(bPt.Dot(n)/lb, 0)
+			den := max(la*lb+aPt.Dot(bPt), max(radius*radius, 1e-4))
+			irrad := frac * num / den
+			if irrad > 0 {
+				lDiff := closestSeg.Norm()
+				fDiff := areaDiffuseFresnelCPU(v, lDiff, f0)
+				scale := (1.0 - m) * irrad / pi
+				diffRad = math3d.Vec3{
+					X: (1 - fDiff.X) * baseColor.X * scale,
+					Y: (1 - fDiff.Y) * baseColor.Y * scale,
+					Z: (1 - fDiff.Z) * baseColor.Z * scale,
 				}
-
-				const invSqrtPi = float32(0.56418958)
-				invDEff := 1.0 / max(repDist, 1e-2)
-				aX := a + halfW*invSqrtPi*invDEff
-				aY := a + halfH*invSqrtPi*invDEff
-				specNorm := (a / aX) * (a / aY)
-
-				cosE := math3d.Clamp(dPlane/max(repDist, 1e-4), 0, 1)
-				invD2 := 1.0 / max(repDistSq, minPointLightDistSq)
-				specScale := dGGX * vis * specNorm * cosE * invD2 * ndotlSpec
-				specRad = fSpec.Scale(specScale)
 			}
 		}
+
+		// Specular: Karis closest point on segment to reflection ray + capsule radius offset.
+		rDir := n.Scale(2.0 * n.Dot(v)).Sub(v)
+		ld := p1.Sub(p0)
+		rDotL0 := rDir.Dot(p0)
+		rDotLd := rDir.Dot(ld)
+		l0DotLd := p0.Dot(ld)
+		ldLen2 := ld.LenSq()
+		tSeg := math3d.Clamp((rDotL0*rDotLd-l0DotLd)/max(ldLen2-rDotLd*rDotLd, 1e-6), 0, 1)
+		toSeg := p0.Add(ld.Scale(tSeg))
+		c2r := rDir.Scale(toSeg.Dot(rDir)).Sub(toSeg)
+		toRep := toSeg.Add(c2r.Scale(math3d.Clamp(radius/max(c2r.Len(), 1e-6), 0, 1)))
+		var specRad math3d.Vec3
+		if repDistSq := toRep.LenSq(); repDistSq > minLightDirLenSq {
+			repDist := float32(math.Sqrt(float64(repDistSq)))
+			lSpec := toRep.Scale(1.0 / repDist)
+			aRad := math3d.Clamp(a+radius/(2.0*max(repDist, radius)), 0, 1)
+			aLen := math3d.Clamp(a+halfW/(2.0*max(repDist, 1e-2)), 0, 1)
+			specNorm := (a / aRad) * (a / aLen)
+			invD2 := 1.0 / max(repDistSq, minPointLightDistSq)
+			specRad = areaGGXRepPointCPU(n, v, lSpec, f0, ndotv, a2, specNorm, invD2)
+		}
+		if l.Projector != nil {
+			dClose := closestSeg.Len()
+			cd := l.Projector.sampleLinearRGBMip(tClose, 0.5, areaCookieLODCPU(l.Projector, clamp01(dClose/max(halfW, 1e-4)*0.5)))
+			cs := l.Projector.sampleLinearRGBMip(tSeg, 0.5, areaCookieLODCPU(l.Projector, clamp01(r*toRep.Len()/max(halfW, 1e-4))))
+			diffRad = math3d.Vec3{X: diffRad.X * cd.X, Y: diffRad.Y * cd.Y, Z: diffRad.Z * cd.Z}
+			specRad = math3d.Vec3{X: specRad.X * cs.X, Y: specRad.Y * cs.Y, Z: specRad.Z * cs.Z}
+		}
+		rad := l.Color.Scale(l.Intensity * rangeWindow)
+		total := diffRad.Add(specRad)
+		return math3d.Vec3{X: total.X * rad.X, Y: total.Y * rad.Y, Z: total.Z * rad.Z}
+	}
+
+	// Planar emitters: AreaShapeRect and AreaShapeDisk.
+	rel := worldPos.Sub(l.Position)
+	origUp := right.Cross(lightN)
+	dPlane := rel.Dot(lightN)
+	if dPlane <= 0 {
+		if !l.TwoSided || dPlane >= -1e-6 {
+			return math3d.Vec3{}
+		}
+		lightN = lightN.Scale(-1)
+		dPlane = -dPlane
+	}
+	up := right.Cross(lightN)
+
+	// Closest point on rectangle or inscribed ellipse for smooth range windowing.
+	localU := rel.Dot(right)
+	localV := rel.Dot(up)
+	var clU, clV float32
+	if l.Shape == AreaShapeDisk {
+		nu := localU / halfW
+		nv := localV / halfH
+		r2 := nu*nu + nv*nv
+		if r2 > 1 {
+			invR := float32(1.0 / math.Sqrt(float64(r2)))
+			nu *= invR
+			nv *= invR
+		}
+		clU = nu * halfW
+		clV = nv * halfH
+	} else {
+		clU = math3d.Clamp(localU, -halfW, halfW)
+		clV = math3d.Clamp(localV, -halfH, halfH)
+	}
+	toClosest := toCenter.Add(right.Scale(clU)).Add(up.Scale(clV))
+	closestDist := float32(math.Sqrt(float64(max(toClosest.LenSq(), 0))))
+	rangeWindow := areaRangeWindowCPU(closestDist, l.Range)
+	if rangeWindow <= 0 {
+		return math3d.Vec3{}
+	}
+
+	// Orthonormal shading frame (t1, t2, n) aligned with view projection onto tangent plane.
+	t1Raw := v.Sub(n.Scale(v.Dot(n)))
+	var t1 math3d.Vec3
+	if t1Len2 := t1Raw.LenSq(); t1Len2 > 1e-10 {
+		t1 = t1Raw.Scale(float32(1.0 / math.Sqrt(float64(t1Len2))))
+	} else {
+		ref := math3d.Vec3{Y: 1}
+		if math.Abs(float64(n.Y)) > 0.9 {
+			ref = math3d.Vec3{X: 1}
+		}
+		t1 = ref.Cross(n).Norm()
+	}
+	t2 := n.Cross(t1)
+	toLocal := func(w math3d.Vec3) math3d.Vec3 {
+		return math3d.Vec3{X: w.Dot(t1), Y: w.Dot(t2), Z: w.Dot(n)}
+	}
+	m00, m02, m20, m22, fScale, fBias := ltcSampleCPU(r, ndotv)
+	applyMinv := func(p math3d.Vec3) math3d.Vec3 {
+		return math3d.Vec3{X: m00*p.X + m02*p.Z, Y: p.Y, Z: m20*p.X + m22*p.Z}
+	}
+	specFresnel := math3d.Vec3{
+		X: f0.X*fScale + fBias,
+		Y: f0.Y*fScale + fBias,
+		Z: f0.Z*fScale + fBias,
+	}
+
+	ex := right.Scale(halfW)
+	ey := up.Scale(halfH)
+	var iDiff, iSpec, area float32
+	if l.Shape == AreaShapeDisk {
+		area = pi * halfW * halfH
+		lc := toLocal(toCenter)
+		lv1 := toLocal(ex)
+		lv2 := toLocal(ey)
+		iDiff = ltcEvaluateDisk(lc, lv1, lv2)
+		iSpec = ltcEvaluateDisk(applyMinv(lc), applyMinv(lv1), applyMinv(lv2))
+	} else {
+		area = 4.0 * halfW * halfH
+		l0 := toLocal(toCenter.Sub(ex).Sub(ey))
+		l1 := toLocal(toCenter.Add(ex).Sub(ey))
+		l2 := toLocal(toCenter.Add(ex).Add(ey))
+		l3 := toLocal(toCenter.Sub(ex).Add(ey))
+		iDiff = ltcIntegrateQuadCPU(l0, l1, l2, l3)
+		iSpec = ltcIntegrateQuadCPU(applyMinv(l0), applyMinv(l1), applyMinv(l2), applyMinv(l3))
+	}
+
+	var diffRad, specRad math3d.Vec3
+	if area > 0 {
+		if iDiff > 0 {
+			lDiff := toCenter
+			if lLen := lDiff.Len(); lLen > 1e-8 {
+				lDiff = lDiff.Scale(1.0 / lLen)
+			}
+			fDiff := areaDiffuseFresnelCPU(v, lDiff, f0)
+			scale := (1.0 - m) * iDiff / area
+			diffRad = math3d.Vec3{
+				X: (1 - fDiff.X) * baseColor.X * scale,
+				Y: (1 - fDiff.Y) * baseColor.Y * scale,
+				Z: (1 - fDiff.Z) * baseColor.Z * scale,
+			}
+		}
+		if iSpec > 0 {
+			specRad = specFresnel.Scale(iSpec / area)
+		}
+	}
+
+	if l.Projector != nil {
+		minHalf := max(min(halfW, halfH), 1e-4)
+		// Diffuse cookie UV from closest point on the emitter plane.
+		du := math3d.Clamp(rel.Dot(right)/max(2.0*halfW, 1e-6)+0.5, 0, 1)
+		dv := math3d.Clamp(0.5-rel.Dot(origUp)/max(2.0*halfH, 1e-6), 0, 1)
+		cd := l.Projector.sampleLinearRGBMip(du, dv, areaCookieLODCPU(l.Projector, clamp01(dPlane/minHalf*0.5)))
+
+		// Specular cookie UV from reflection ray intersection with emitter plane.
+		rDir := n.Scale(2.0 * n.Dot(v)).Sub(v)
+		denomPlane := max(-rDir.Dot(lightN), 1e-4)
+		tPlane := min(dPlane/denomPlane, (dPlane+halfW+halfH)*1000.0)
+		planeHit := rDir.Scale(tPlane).Sub(toCenter)
+		su := math3d.Clamp(planeHit.Dot(right)/max(2.0*halfW, 1e-6)+0.5, 0, 1)
+		sv := math3d.Clamp(0.5-planeHit.Dot(origUp)/max(2.0*halfH, 1e-6), 0, 1)
+		cs := l.Projector.sampleLinearRGBMip(su, sv, areaCookieLODCPU(l.Projector, clamp01(r*tPlane/minHalf)))
+
+		diffRad = math3d.Vec3{X: diffRad.X * cd.X, Y: diffRad.Y * cd.Y, Z: diffRad.Z * cd.Z}
+		specRad = math3d.Vec3{X: specRad.X * cs.X, Y: specRad.Y * cs.Y, Z: specRad.Z * cs.Z}
 	}
 
 	rad := l.Color.Scale(l.Intensity * rangeWindow)
@@ -1516,22 +1745,30 @@ const ClusteredBindingsWGSL = LightWGSL + clusteredStorageWGSL
 // ClusteredFallbackBindingsWGSL is [LightWGSL] plus the fallback uniform block at [LightGroup] binding 1 and shade_pbr_clustered / shade_pbr_clustered_visibility with the same signatures as in [ClusteredBindingsWGSL], using no storage buffers or compute, for WebGL 2 and OpenGL ES 3.0 targets. frag_pos is ignored: every uploaded light is evaluated for every fragment.
 const ClusteredFallbackBindingsWGSL = LightWGSL + clusteredFallbackWGSL
 
-// ClusteredLocalBindingsWGSL returns the clustered local-light WGSL declarations (after [LightWGSL]) with bindings placed at @group(group) starting at baseBinding (params at baseBinding, lights at baseBinding+1, cells at baseBinding+2, indices at baseBinding+3), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
+// ClusteredLocalBindingsWGSL returns the clustered local-light WGSL declarations (after [LightWGSL]) with bindings placed at @group(group) starting at baseBinding (params at baseBinding, lights at baseBinding+1, cells at baseBinding+2, indices at baseBinding+3, and LTC1/LTC2 lookup textures at ltcBindingIndices(baseBinding)), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
 func ClusteredLocalBindingsWGSL(group, baseBinding uint32) string {
+	ltc1, ltc2 := ltcBindingIndices(baseBinding)
 	return strings.NewReplacer(
 		"@group(1) @binding(3)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding),
 		"@group(1) @binding(4)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+1),
 		"@group(1) @binding(5)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+2),
 		"@group(1) @binding(6)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+3),
+		"@group(1) @binding(7)", fmt.Sprintf("@group(%d) @binding(%d)", group, ltc1),
+		"@group(1) @binding(8)", fmt.Sprintf("@group(%d) @binding(%d)", group, ltc2),
 	).Replace(clusteredStorageWGSL)
 }
 
-// ClusteredFallbackLocalBindingsWGSL returns the fallback local-light WGSL declarations (after [LightWGSL]) with the fallback uniform block placed at @group(group) @binding(baseBinding), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
+// ClusteredFallbackLocalBindingsWGSL returns the fallback local-light WGSL declarations (after [LightWGSL]) with the fallback uniform block placed at @group(group) @binding(baseBinding) and LTC1/LTC2 lookup textures at ltcBindingIndices(baseBinding), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
 func ClusteredFallbackLocalBindingsWGSL(group, baseBinding uint32) string {
-	return strings.Replace(clusteredFallbackWGSL, "@group(1) @binding(3)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding), 1)
+	ltc1, ltc2 := ltcBindingIndices(baseBinding)
+	return strings.NewReplacer(
+		"@group(1) @binding(3)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding),
+		"@group(1) @binding(7)", fmt.Sprintf("@group(%d) @binding(%d)", group, ltc1),
+		"@group(1) @binding(8)", fmt.Sprintf("@group(%d) @binding(%d)", group, ltc2),
+	).Replace(clusteredFallbackWGSL)
 }
 
-// clusterLightRadianceWGSL declares the light record both paths upload and cluster_light_radiance / cluster_light_radiance_shadowed, the outgoing radiance one local light adds, matching clusterLightRadiance.
+// clusterLightRadianceWGSL declares the light record both paths upload, LTC lookup textures, and cluster_light_radiance / cluster_light_radiance_shadowed, matching clusterLightRadiance.
 const clusterLightRadianceWGSL = `
 struct ClusterLightGPU {
 	pos_range: vec4<f32>,
@@ -1542,6 +1779,9 @@ struct ClusterLightGPU {
 	cookie_view_proj: mat4x4<f32>,
 	cookie_uv_rect: vec4<f32>,
 }
+
+@group(1) @binding(7) var ltc_mat_tex: texture_2d<f32>;
+@group(1) @binding(8) var ltc_amp_tex: texture_2d<f32>;
 
 fn area_clip_horizon(a: vec3<f32>, za: f32, b: vec3<f32>, zb: f32) -> vec3<f32> {
 	let t = za / (za - zb);
@@ -1568,14 +1808,239 @@ fn area_edge_vector(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
 	return cross_ab * (theta / sin_theta);
 }
 
-fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
-	let light_pos = light.pos_range.xyz;
-	let light_n = light.dir_kind.xyz;
-	let rel = world_pos - light_pos;
-	let d_plane = dot(rel, light_n);
-	if (d_plane <= 0.0) {
+fn ltc_integrate_quad(q0: vec3<f32>, q1: vec3<f32>, q2: vec3<f32>, q3: vec3<f32>) -> f32 {
+	let z0 = q0.z;
+	let z1 = q1.z;
+	let z2 = q2.z;
+	let z3 = q3.z;
+	var config: u32 = 0u;
+	if (z0 > 0.0) { config = config + 1u; }
+	if (z1 > 0.0) { config = config + 2u; }
+	if (z2 > 0.0) { config = config + 4u; }
+	if (z3 > 0.0) { config = config + 8u; }
+	var v0 = q0;
+	var v1 = q1;
+	var v2 = q2;
+	var v3 = q3;
+	var v4 = q0;
+	var nv: u32 = 0u;
+	if (config == 1u) {
+		nv = 3u; v0 = q0; v1 = area_clip_horizon(q0, z0, q1, z1); v2 = area_clip_horizon(q3, z3, q0, z0);
+	} else if (config == 2u) {
+		nv = 3u; v0 = q1; v1 = area_clip_horizon(q1, z1, q2, z2); v2 = area_clip_horizon(q0, z0, q1, z1);
+	} else if (config == 3u) {
+		nv = 4u; v0 = q0; v1 = q1; v2 = area_clip_horizon(q1, z1, q2, z2); v3 = area_clip_horizon(q3, z3, q0, z0);
+	} else if (config == 4u) {
+		nv = 3u; v0 = q2; v1 = area_clip_horizon(q2, z2, q3, z3); v2 = area_clip_horizon(q1, z1, q2, z2);
+	} else if (config == 6u) {
+		nv = 4u; v0 = q1; v1 = q2; v2 = area_clip_horizon(q2, z2, q3, z3); v3 = area_clip_horizon(q0, z0, q1, z1);
+	} else if (config == 7u) {
+		nv = 5u; v0 = q0; v1 = q1; v2 = q2; v3 = area_clip_horizon(q2, z2, q3, z3); v4 = area_clip_horizon(q3, z3, q0, z0);
+	} else if (config == 8u) {
+		nv = 3u; v0 = q3; v1 = area_clip_horizon(q3, z3, q0, z0); v2 = area_clip_horizon(q2, z2, q3, z3);
+	} else if (config == 9u) {
+		nv = 4u; v0 = q3; v1 = q0; v2 = area_clip_horizon(q0, z0, q1, z1); v3 = area_clip_horizon(q2, z2, q3, z3);
+	} else if (config == 11u) {
+		nv = 5u; v0 = q3; v1 = q0; v2 = q1; v3 = area_clip_horizon(q1, z1, q2, z2); v4 = area_clip_horizon(q2, z2, q3, z3);
+	} else if (config == 12u) {
+		nv = 4u; v0 = q2; v1 = q3; v2 = area_clip_horizon(q3, z3, q0, z0); v3 = area_clip_horizon(q1, z1, q2, z2);
+	} else if (config == 13u) {
+		nv = 5u; v0 = q2; v1 = q3; v2 = q0; v3 = area_clip_horizon(q0, z0, q1, z1); v4 = area_clip_horizon(q1, z1, q2, z2);
+	} else if (config == 14u) {
+		nv = 5u; v0 = q1; v1 = q2; v2 = q3; v3 = area_clip_horizon(q3, z3, q0, z0); v4 = area_clip_horizon(q0, z0, q1, z1);
+	} else if (config == 15u) {
+		nv = 4u; v0 = q0; v1 = q1; v2 = q2; v3 = q3;
+	}
+	if (nv < 3u) {
+		return 0.0;
+	}
+	var flux = area_edge_vector(v0, v1) + area_edge_vector(v1, v2);
+	if (nv == 3u) {
+		flux = flux + area_edge_vector(v2, v0);
+	} else if (nv == 4u) {
+		flux = flux + area_edge_vector(v2, v3) + area_edge_vector(v3, v0);
+	} else {
+		flux = flux + area_edge_vector(v2, v3) + area_edge_vector(v3, v4) + area_edge_vector(v4, v0);
+	}
+	return max(flux.z * 0.15915494, 0.0);
+}
+
+fn clipped_disk_irradiance(z_in: f32, h_in: f32) -> f32 {
+	let h = clamp(h_in, 0.0, 1.0);
+	if (h <= 0.0) {
+		return 0.0;
+	}
+	let z = clamp(z_in, -1.0, 1.0);
+	if (z >= h) {
+		return z * h * h;
+	}
+	if (z <= -h) {
+		return 0.0;
+	}
+	let cos_alpha = sqrt(max(1.0 - h * h, 0.0));
+	let sin_theta = sqrt(max(1.0 - z * z, 1e-8));
+	let phi0 = acos(clamp(-z * cos_alpha / max(sin_theta * h, 1e-6), -1.0, 1.0));
+	let psi0 = acos(clamp(cos_alpha / max(sin_theta, 1e-6), -1.0, 1.0));
+	let rad = sqrt(max(h * h - z * z, 0.0));
+	return max((z * h * h * phi0 + psi0 - cos_alpha * rad) * 0.31830989, 0.0);
+}
+
+fn ltc_evaluate_disk(c: vec3<f32>, v1: vec3<f32>, v2: vec3<f32>) -> f32 {
+	let scale = max(length(c), max(length(v1), length(v2)));
+	if (scale <= 1e-8) {
+		return 0.0;
+	}
+	let inv_s = 1.0 / scale;
+	let cs = c * inv_s;
+	let u1 = v1 * inv_s;
+	let u2 = v2 * inv_s;
+	let cs_len = length(cs);
+	let cr = cross(u1, u2);
+	if (length(cr) <= 1e-12) {
+		return 0.0;
+	}
+	if (cs_len > 1e-4 && (dot(u1, u1) + dot(u2, u2)) < 1e-4 * cs_len * cs_len) {
+		let l_sm = abs(dot(cs, cr)) / max(cs_len * cs_len * cs_len, 1e-8);
+		return clipped_disk_irradiance(cs.z / cs_len, sqrt(max(clamp(l_sm, 0.0, 1.0), 0.0)));
+	}
+	let s00 = cs.x * cs.x - u1.x * u1.x - u2.x * u2.x;
+	let s11 = cs.y * cs.y - u1.y * u1.y - u2.y * u2.y;
+	let s22 = cs.z * cs.z - u1.z * u1.z - u2.z * u2.z;
+	let s01 = cs.x * cs.y - u1.x * u1.y - u2.x * u2.y;
+	let s02 = cs.x * cs.z - u1.x * u1.z - u2.x * u2.z;
+	let s12 = cs.y * cs.z - u1.y * u1.z - u2.y * u2.z;
+
+	let p1 = s01 * s01 + s02 * s02 + s12 * s12;
+	let q = (s00 + s11 + s22) / 3.0;
+	let d0 = s00 - q;
+	let d1 = s11 - q;
+	let d2 = s22 - q;
+	let p2 = d0 * d0 + d1 * d1 + d2 * d2 + 2.0 * p1;
+	let p = sqrt(max(p2 / 6.0, 0.0));
+	if (p <= 1e-8) {
+		return 0.0;
+	}
+	var lam_max: f32 = 0.0;
+	var lam_mid: f32 = 0.0;
+	var lam_min: f32 = 0.0;
+	if (p1 <= 1e-12 * p2) {
+		lam_max = max(s00, max(s11, s22));
+		lam_min = min(s00, min(s11, s22));
+		lam_mid = (s00 + s11 + s22) - lam_max - lam_min;
+	} else {
+		let inv_p = 1.0 / p;
+		let b00 = d0 * inv_p;
+		let b11 = d1 * inv_p;
+		let b22 = d2 * inv_p;
+		let b01 = s01 * inv_p;
+		let b02 = s02 * inv_p;
+		let b12 = s12 * inv_p;
+		let det_b = b00 * (b11 * b22 - b12 * b12) - b01 * (b01 * b22 - b12 * b02) + b02 * (b01 * b12 - b11 * b02);
+		let phi = acos(clamp(det_b * 0.5, -1.0, 1.0)) / 3.0;
+		lam_max = q + 2.0 * p * cos(phi);
+		lam_min = q + 2.0 * p * cos(phi + 2.09439510);
+		lam_mid = 3.0 * q - lam_max - lam_min;
+	}
+	if (lam_max <= 1e-8) {
+		return 0.0;
+	}
+	let r0 = vec3<f32>(s00 - lam_max, s01, s02);
+	let r1 = vec3<f32>(s01, s11 - lam_max, s12);
+	let r2 = vec3<f32>(s02, s12, s22 - lam_max);
+	var best = cross(r0, r1);
+	var best_l2 = dot(best, best);
+	let c12 = cross(r1, r2);
+	let c12_l2 = dot(c12, c12);
+	if (c12_l2 > best_l2) {
+		best = c12;
+		best_l2 = c12_l2;
+	}
+	let c20 = cross(r2, r0);
+	let c20_l2 = dot(c20, c20);
+	if (c20_l2 > best_l2) {
+		best = c20;
+		best_l2 = c20_l2;
+	}
+	if (best_l2 <= 1e-16) {
+		if (cs_len > 1e-8) {
+			best = cs / cs_len;
+		} else {
+			return 0.0;
+		}
+	} else {
+		best = best / sqrt(best_l2);
+	}
+	if (dot(best, cs) < 0.0) {
+		best = -best;
+	}
+	let a2 = max(-lam_min / lam_max, 0.0);
+	let b2 = max(-lam_mid / lam_max, 0.0);
+	let l_val = sqrt(max((a2 * b2) / max((1.0 + a2) * (1.0 + b2), 1e-12), 0.0));
+	return clipped_disk_irradiance(best.z, sqrt(max(clamp(l_val, 0.0, 1.0), 0.0)));
+}
+
+fn sample_area_cookie(uv: vec2<f32>, cookie_uv_rect: vec4<f32>, blur_frac: f32) -> vec3<f32> {
+	let atlas_dims = max(vec2<f32>(textureDimensions(spot_cookie_atlas)), vec2<f32>(1.0, 1.0));
+	let inv_atlas = vec2<f32>(1.0, 1.0) / atlas_dims;
+	let tile_origin = cookie_uv_rect.xy - 0.5 * inv_atlas;
+	let tile_span = cookie_uv_rect.zw + inv_atlas;
+	let tile_px = max(tile_span.x * atlas_dims.x, 1.0);
+	let max_lod = max(log2(tile_px), 0.0);
+	let lod = clamp(log2(max(blur_frac * tile_px * 0.5, 1.0)), 0.0, max_lod);
+	let inset = min(0.5 * exp2(lod) * inv_atlas, 0.5 * tile_span);
+	let span_eff = max(tile_span - 2.0 * inset, vec2<f32>(0.0, 0.0));
+	let atlas_uv = tile_origin + inset + clamp(uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0)) * span_eff;
+	return textureSampleLevel(spot_cookie_atlas, spot_cookie_sampler, atlas_uv, lod).rgb;
+}
+
+fn area_diffuse_fresnel(v: vec3<f32>, l_dir: vec3<f32>, f0: vec3<f32>) -> vec3<f32> {
+	let hd_raw = v + l_dir;
+	let hd_len2 = dot(hd_raw, hd_raw);
+	if (hd_len2 <= 1e-8) {
+		return f0;
+	}
+	let hd = hd_raw / sqrt(hd_len2);
+	let td = clamp(1.0 - max(dot(v, hd), 0.0), 0.0, 1.0);
+	let td2 = td * td;
+	return f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * (td2 * td2 * td);
+}
+
+fn area_range_window(closest_dist: f32, light_range: f32) -> f32 {
+	if (light_range <= 0.0) {
+		return 1.0;
+	}
+	let ratio = closest_dist / light_range;
+	let ratio2 = ratio * ratio;
+	let w = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
+	return w * w;
+}
+
+fn area_ggx_rep_point(n: vec3<f32>, v: vec3<f32>, l_spec: vec3<f32>, f0: vec3<f32>, ndotv: f32, a2: f32, spec_norm: f32, inv_d2: f32) -> vec3<f32> {
+	let ndotl_spec = dot(n, l_spec);
+	if (ndotl_spec <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
+	let hs_raw = v + l_spec;
+	let hs_len2 = dot(hs_raw, hs_raw);
+	if (hs_len2 <= 1e-8) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let hs = hs_raw / sqrt(hs_len2);
+	let ndoth = max(dot(n, hs), 0.0);
+	let vdoth = max(dot(v, hs), 0.0);
+	let pi = 3.14159265;
+	let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+	let d_ggx = a2 / (pi * denom * denom);
+	let gv = ndotl_spec * sqrt(ndotv * ndotv * (1.0 - a2) + a2);
+	let gl = ndotv * sqrt(ndotl_spec * ndotl_spec * (1.0 - a2) + a2);
+	let vis = 0.5 / max(gv + gl, 1e-6);
+	let ts = clamp(1.0 - vdoth, 0.0, 1.0);
+	let ts2 = ts * ts;
+	let f_spec = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * (ts2 * ts2 * ts);
+	return f_spec * (d_ggx * vis * spec_norm * inv_d2 * ndotl_spec);
+}
+
+fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
 	let ndotv_raw = dot(n, v);
 	if (ndotv_raw <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
@@ -1585,24 +2050,15 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 	if (half_w <= 0.0 || half_h <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
-	let right = light.spot_params.xyz;
-	let up = cross(right, light_n);
-	let to_center = light_pos - world_pos;
+	let flags = light.mask_pad.w;
+	let shape = flags & 7u;
+	let two_sided = (flags & 8u) != 0u;
+	let has_cookie = light.cookie_uv_rect.z > 0.0;
 
-	let cl_u = clamp(dot(rel, right), -half_w, half_w);
-	let cl_v = clamp(dot(rel, up), -half_h, half_h);
-	let to_closest = to_center + right * cl_u + up * cl_v;
-	let closest_dist = sqrt(max(dot(to_closest, to_closest), 0.0));
-	var range_window = 1.0;
-	if (light.pos_range.w > 0.0) {
-		let ratio = closest_dist / light.pos_range.w;
-		let ratio2 = ratio * ratio;
-		let w = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
-		range_window = w * w;
-	}
-	if (range_window <= 0.0) {
-		return vec3<f32>(0.0, 0.0, 0.0);
-	}
+	let light_pos = light.pos_range.xyz;
+	var light_n = light.dir_kind.xyz;
+	let right = light.spot_params.xyz;
+	let to_center = light_pos - world_pos;
 
 	let ndotv = max(ndotv_raw, 1e-4);
 	let m = clamp(metallic, 0.0, 1.0);
@@ -1612,186 +2068,236 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 	let pi = 3.14159265;
 	let f0 = mix(vec3<f32>(0.04, 0.04, 0.04), base_color, m);
 
+	if (shape == 3u) {
+		let radius = half_w;
+		let dist_sq = dot(to_center, to_center);
+		let dist = sqrt(max(dist_sq, 1e-8));
+		let range_window = area_range_window(max(dist - radius, 0.0), light.pos_range.w);
+		if (range_window <= 0.0) {
+			return vec3<f32>(0.0, 0.0, 0.0);
+		}
+		let l_dir = to_center / max(dist, 1e-4);
+		let h = clamp(radius / max(dist, radius), 0.0, 1.0);
+		let i_sph = clipped_disk_irradiance(dot(n, l_dir), h);
+		var diff_rad = vec3<f32>(0.0, 0.0, 0.0);
+		if (i_sph > 0.0) {
+			let f_diff = area_diffuse_fresnel(v, l_dir, f0);
+			diff_rad = (vec3<f32>(1.0, 1.0, 1.0) - f_diff) * (1.0 - m) * base_color * (i_sph / (pi * radius * radius));
+		}
+		let r_dir = reflect(-v, n);
+		let c2r = r_dir * dot(to_center, r_dir) - to_center;
+		let to_rep = to_center + c2r * clamp(radius / max(length(c2r), 1e-6), 0.0, 1.0);
+		var spec_rad = vec3<f32>(0.0, 0.0, 0.0);
+		let rep_dist_sq = dot(to_rep, to_rep);
+		if (rep_dist_sq > 1e-12) {
+			let rep_dist = sqrt(rep_dist_sq);
+			let l_spec = to_rep / rep_dist;
+			let a_prime = clamp(a + radius / (2.0 * max(dist, radius)), 0.0, 1.0);
+			let spec_norm = (a / a_prime) * (a / a_prime);
+			let inv_d2 = 1.0 / max(rep_dist_sq, 1e-4);
+			spec_rad = area_ggx_rep_point(n, v, l_spec, f0, ndotv, a2, spec_norm, inv_d2);
+		}
+		if (has_cookie) {
+			let up_s = cross(right, light_n);
+			let d_neg = -l_dir;
+			let u_d = atan2(dot(d_neg, right), dot(d_neg, light_n)) * 0.15915494 + 0.5;
+			let v_d = 0.5 - asin(clamp(dot(d_neg, up_s), -1.0, 1.0)) * 0.31830989;
+			let cd = sample_area_cookie(vec2<f32>(u_d, v_d), light.cookie_uv_rect, clamp(dist / max(radius, 1e-4) * 0.5, 0.0, 1.0));
+			let s_neg = -normalize(to_rep);
+			let u_s = atan2(dot(s_neg, right), dot(s_neg, light_n)) * 0.15915494 + 0.5;
+			let v_s = 0.5 - asin(clamp(dot(s_neg, up_s), -1.0, 1.0)) * 0.31830989;
+			let cs = sample_area_cookie(vec2<f32>(u_s, v_s), light.cookie_uv_rect, clamp(r * dist / max(radius, 1e-4), 0.0, 1.0));
+			diff_rad = diff_rad * cd;
+			spec_rad = spec_rad * cs;
+		}
+		return (diff_rad + spec_rad) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
+	}
+
+	if (shape == 2u) {
+		let radius = half_h;
+		let seg_half = right * half_w;
+		let p0 = to_center - seg_half;
+		let p1 = to_center + seg_half;
+		let seg_len = 2.0 * half_w;
+		let t_close = clamp(-dot(p0, right) / max(seg_len, 1e-6), 0.0, 1.0);
+		let closest_seg = p0 + right * (seg_len * t_close);
+		let range_window = area_range_window(max(length(closest_seg) - radius, 0.0), light.pos_range.w);
+		if (range_window <= 0.0) {
+			return vec3<f32>(0.0, 0.0, 0.0);
+		}
+		var diff_rad = vec3<f32>(0.0, 0.0, 0.0);
+		let z0 = dot(p0, n);
+		let z1 = dot(p1, n);
+		if (z0 > 0.0 || z1 > 0.0) {
+			var a_pt = p0;
+			var b_pt = p1;
+			if (z0 <= 0.0) {
+				a_pt = area_clip_horizon(p1, z1, p0, z0);
+			} else if (z1 <= 0.0) {
+				b_pt = area_clip_horizon(p0, z0, p1, z1);
+			}
+			let frac = clamp(length(b_pt - a_pt) / max(seg_len, 1e-6), 0.0, 1.0);
+			let la = max(length(a_pt), max(radius, 1e-4));
+			let lb = max(length(b_pt), max(radius, 1e-4));
+			let num = max(dot(a_pt, n) / la, 0.0) + max(dot(b_pt, n) / lb, 0.0);
+			let den = max(la * lb + dot(a_pt, b_pt), max(radius * radius, 1e-4));
+			let irrad = frac * num / den;
+			if (irrad > 0.0) {
+				let cs_len = max(length(closest_seg), 1e-6);
+				let f_diff = area_diffuse_fresnel(v, closest_seg / cs_len, f0);
+				diff_rad = (vec3<f32>(1.0, 1.0, 1.0) - f_diff) * (1.0 - m) * base_color * (irrad / pi);
+			}
+		}
+		let r_dir = reflect(-v, n);
+		let ld = p1 - p0;
+		let r_dot_l0 = dot(r_dir, p0);
+		let r_dot_ld = dot(r_dir, ld);
+		let l0_dot_ld = dot(p0, ld);
+		let ld_len2 = dot(ld, ld);
+		let t_seg = clamp((r_dot_l0 * r_dot_ld - l0_dot_ld) / max(ld_len2 - r_dot_ld * r_dot_ld, 1e-6), 0.0, 1.0);
+		let to_seg = p0 + ld * t_seg;
+		let c2r = r_dir * dot(to_seg, r_dir) - to_seg;
+		let to_rep = to_seg + c2r * clamp(radius / max(length(c2r), 1e-6), 0.0, 1.0);
+		var spec_rad = vec3<f32>(0.0, 0.0, 0.0);
+		let rep_dist_sq = dot(to_rep, to_rep);
+		if (rep_dist_sq > 1e-12) {
+			let rep_dist = sqrt(rep_dist_sq);
+			let l_spec = to_rep / rep_dist;
+			let a_rad = clamp(a + radius / (2.0 * max(rep_dist, radius)), 0.0, 1.0);
+			let a_len = clamp(a + half_w / (2.0 * max(rep_dist, 1e-2)), 0.0, 1.0);
+			let spec_norm = (a / a_rad) * (a / a_len);
+			let inv_d2 = 1.0 / max(rep_dist_sq, 1e-4);
+			spec_rad = area_ggx_rep_point(n, v, l_spec, f0, ndotv, a2, spec_norm, inv_d2);
+		}
+		if (has_cookie) {
+			let cd = sample_area_cookie(vec2<f32>(t_close, 0.5), light.cookie_uv_rect, clamp(length(closest_seg) / max(half_w, 1e-4) * 0.5, 0.0, 1.0));
+			let cs = sample_area_cookie(vec2<f32>(t_seg, 0.5), light.cookie_uv_rect, clamp(r * length(to_rep) / max(half_w, 1e-4), 0.0, 1.0));
+			diff_rad = diff_rad * cd;
+			spec_rad = spec_rad * cs;
+		}
+		return (diff_rad + spec_rad) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
+	}
+
+	let rel = world_pos - light_pos;
+	let orig_up = cross(right, light_n);
+	var d_plane = dot(rel, light_n);
+	if (d_plane <= 0.0) {
+		if (!two_sided || d_plane >= -1e-6) {
+			return vec3<f32>(0.0, 0.0, 0.0);
+		}
+		light_n = -light_n;
+		d_plane = -d_plane;
+	}
+	let up = cross(right, light_n);
+
+	let local_u = dot(rel, right);
+	let local_v = dot(rel, up);
+	var cl_u = clamp(local_u, -half_w, half_w);
+	var cl_v = clamp(local_v, -half_h, half_h);
+	if (shape == 1u) {
+		var nu = local_u / half_w;
+		var nv = local_v / half_h;
+		let r2 = nu * nu + nv * nv;
+		if (r2 > 1.0) {
+			let inv_r = 1.0 / sqrt(r2);
+			nu = nu * inv_r;
+			nv = nv * inv_r;
+		}
+		cl_u = nu * half_w;
+		cl_v = nv * half_h;
+	}
+	let to_closest = to_center + right * cl_u + up * cl_v;
+	let closest_dist = sqrt(max(dot(to_closest, to_closest), 0.0));
+	let range_window = area_range_window(closest_dist, light.pos_range.w);
+	if (range_window <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+
+	let t1_raw = v - n * dot(v, n);
+	let t1_l2 = dot(t1_raw, t1_raw);
+	var t1 = vec3<f32>(1.0, 0.0, 0.0);
+	if (t1_l2 > 1e-10) {
+		t1 = t1_raw / sqrt(t1_l2);
+	} else {
+		var ref_v = vec3<f32>(0.0, 1.0, 0.0);
+		if (abs(n.y) > 0.9) {
+			ref_v = vec3<f32>(1.0, 0.0, 0.0);
+		}
+		t1 = normalize(cross(ref_v, n));
+	}
+	let t2 = cross(n, t1);
+
+	let ltc_u = (r - 0.045) / (1.0 - 0.045);
+	let ltc_v = sqrt(max(1.0 - clamp(ndotv, 0.0, 1.0), 0.0));
+	let ltc_uv = vec2<f32>(ltc_u, ltc_v) * 0.984375 + vec2<f32>(0.0078125, 0.0078125);
+	let t1_ltc = textureSampleLevel(ltc_mat_tex, spot_cookie_sampler, ltc_uv, 0.0);
+	let t2_ltc = textureSampleLevel(ltc_amp_tex, spot_cookie_sampler, ltc_uv, 0.0);
+	let spec_fresnel = f0 * t2_ltc.x + vec3<f32>(t2_ltc.y, t2_ltc.y, t2_ltc.y);
+
 	let ex = right * half_w;
 	let ey = up * half_h;
-	let q0 = to_center - ex - ey;
-	let q1 = to_center + ex - ey;
-	let q2 = to_center + ex + ey;
-	let q3 = to_center - ex + ey;
-
-	let z0 = dot(q0, n);
-	let z1 = dot(q1, n);
-	let z2 = dot(q2, n);
-	let z3 = dot(q3, n);
-
-	var config: u32 = 0u;
-	if (z0 > 0.0) { config = config + 1u; }
-	if (z1 > 0.0) { config = config + 2u; }
-	if (z2 > 0.0) { config = config + 4u; }
-	if (z3 > 0.0) { config = config + 8u; }
-
-	var v0 = q0;
-	var v1 = q1;
-	var v2 = q2;
-	var v3 = q3;
-	var v4 = q0;
-	var nv: u32 = 0u;
-
-	if (config == 1u) {
-		nv = 3u;
-		v0 = q0;
-		v1 = area_clip_horizon(q0, z0, q1, z1);
-		v2 = area_clip_horizon(q3, z3, q0, z0);
-	} else if (config == 2u) {
-		nv = 3u;
-		v0 = q1;
-		v1 = area_clip_horizon(q1, z1, q2, z2);
-		v2 = area_clip_horizon(q0, z0, q1, z1);
-	} else if (config == 3u) {
-		nv = 4u;
-		v0 = q0;
-		v1 = q1;
-		v2 = area_clip_horizon(q1, z1, q2, z2);
-		v3 = area_clip_horizon(q3, z3, q0, z0);
-	} else if (config == 4u) {
-		nv = 3u;
-		v0 = q2;
-		v1 = area_clip_horizon(q2, z2, q3, z3);
-		v2 = area_clip_horizon(q1, z1, q2, z2);
-	} else if (config == 6u) {
-		nv = 4u;
-		v0 = q1;
-		v1 = q2;
-		v2 = area_clip_horizon(q2, z2, q3, z3);
-		v3 = area_clip_horizon(q0, z0, q1, z1);
-	} else if (config == 7u) {
-		nv = 5u;
-		v0 = q0;
-		v1 = q1;
-		v2 = q2;
-		v3 = area_clip_horizon(q2, z2, q3, z3);
-		v4 = area_clip_horizon(q3, z3, q0, z0);
-	} else if (config == 8u) {
-		nv = 3u;
-		v0 = q3;
-		v1 = area_clip_horizon(q3, z3, q0, z0);
-		v2 = area_clip_horizon(q2, z2, q3, z3);
-	} else if (config == 9u) {
-		nv = 4u;
-		v0 = q3;
-		v1 = q0;
-		v2 = area_clip_horizon(q0, z0, q1, z1);
-		v3 = area_clip_horizon(q2, z2, q3, z3);
-	} else if (config == 11u) {
-		nv = 5u;
-		v0 = q3;
-		v1 = q0;
-		v2 = q1;
-		v3 = area_clip_horizon(q1, z1, q2, z2);
-		v4 = area_clip_horizon(q2, z2, q3, z3);
-	} else if (config == 12u) {
-		nv = 4u;
-		v0 = q2;
-		v1 = q3;
-		v2 = area_clip_horizon(q3, z3, q0, z0);
-		v3 = area_clip_horizon(q1, z1, q2, z2);
-	} else if (config == 13u) {
-		nv = 5u;
-		v0 = q2;
-		v1 = q3;
-		v2 = q0;
-		v3 = area_clip_horizon(q0, z0, q1, z1);
-		v4 = area_clip_horizon(q1, z1, q2, z2);
-	} else if (config == 14u) {
-		nv = 5u;
-		v0 = q1;
-		v1 = q2;
-		v2 = q3;
-		v3 = area_clip_horizon(q3, z3, q0, z0);
-		v4 = area_clip_horizon(q0, z0, q1, z1);
-	} else if (config == 15u) {
-		nv = 4u;
-		v0 = q0;
-		v1 = q1;
-		v2 = q2;
-		v3 = q3;
+	var i_diff: f32 = 0.0;
+	var i_spec: f32 = 0.0;
+	var area: f32 = 4.0 * half_w * half_h;
+	if (shape == 1u) {
+		area = pi * half_w * half_h;
+		let lc = vec3<f32>(dot(to_center, t1), dot(to_center, t2), dot(to_center, n));
+		let lv1 = vec3<f32>(dot(ex, t1), dot(ex, t2), dot(ex, n));
+		let lv2 = vec3<f32>(dot(ey, t1), dot(ey, t2), dot(ey, n));
+		i_diff = ltc_evaluate_disk(lc, lv1, lv2);
+		let mc = vec3<f32>(t1_ltc.x * lc.x + t1_ltc.y * lc.z, lc.y, t1_ltc.z * lc.x + t1_ltc.w * lc.z);
+		let mv1 = vec3<f32>(t1_ltc.x * lv1.x + t1_ltc.y * lv1.z, lv1.y, t1_ltc.z * lv1.x + t1_ltc.w * lv1.z);
+		let mv2 = vec3<f32>(t1_ltc.x * lv2.x + t1_ltc.y * lv2.z, lv2.y, t1_ltc.z * lv2.x + t1_ltc.w * lv2.z);
+		i_spec = ltc_evaluate_disk(mc, mv1, mv2);
+	} else {
+		let q0 = to_center - ex - ey;
+		let q1 = to_center + ex - ey;
+		let q2 = to_center + ex + ey;
+		let q3 = to_center - ex + ey;
+		let l0 = vec3<f32>(dot(q0, t1), dot(q0, t2), dot(q0, n));
+		let l1 = vec3<f32>(dot(q1, t1), dot(q1, t2), dot(q1, n));
+		let l2 = vec3<f32>(dot(q2, t1), dot(q2, t2), dot(q2, n));
+		let l3 = vec3<f32>(dot(q3, t1), dot(q3, t2), dot(q3, n));
+		i_diff = ltc_integrate_quad(l0, l1, l2, l3);
+		let m0 = vec3<f32>(t1_ltc.x * l0.x + t1_ltc.y * l0.z, l0.y, t1_ltc.z * l0.x + t1_ltc.w * l0.z);
+		let m1 = vec3<f32>(t1_ltc.x * l1.x + t1_ltc.y * l1.z, l1.y, t1_ltc.z * l1.x + t1_ltc.w * l1.z);
+		let m2 = vec3<f32>(t1_ltc.x * l2.x + t1_ltc.y * l2.z, l2.y, t1_ltc.z * l2.x + t1_ltc.w * l2.z);
+		let m3 = vec3<f32>(t1_ltc.x * l3.x + t1_ltc.y * l3.z, l3.y, t1_ltc.z * l3.x + t1_ltc.w * l3.z);
+		i_spec = ltc_integrate_quad(m0, m1, m2, m3);
 	}
 
 	var diff_rad = vec3<f32>(0.0, 0.0, 0.0);
-	if (nv >= 3u) {
-		var flux = area_edge_vector(v0, v1) + area_edge_vector(v1, v2);
-		if (nv == 3u) {
-			flux = flux + area_edge_vector(v2, v0);
-		} else if (nv == 4u) {
-			flux = flux + area_edge_vector(v2, v3) + area_edge_vector(v3, v0);
-		} else {
-			flux = flux + area_edge_vector(v2, v3) + area_edge_vector(v3, v4) + area_edge_vector(v4, v0);
-		}
-		flux = flux * 0.5;
-		let form_factor = max(dot(flux, n), 0.0);
-		let area = 4.0 * half_w * half_h;
-		if (form_factor > 0.0 && area > 0.0) {
-			var f_diff = f0;
-			let flux_len = length(flux);
-			if (flux_len > 1e-8) {
-				let l_diff = flux / flux_len;
-				let hd_raw = v + l_diff;
-				let hd_len2 = dot(hd_raw, hd_raw);
-				if (hd_len2 > 1e-8) {
-					let hd = hd_raw / sqrt(hd_len2);
-					let vdoth_d = max(dot(v, hd), 0.0);
-					let td = clamp(1.0 - vdoth_d, 0.0, 1.0);
-					let td2 = td * td;
-					f_diff = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * (td2 * td2 * td);
-				}
+	var spec_rad = vec3<f32>(0.0, 0.0, 0.0);
+	if (area > 0.0) {
+		if (i_diff > 0.0) {
+			let tc_len = length(to_center);
+			var l_diff = to_center;
+			if (tc_len > 1e-8) {
+				l_diff = to_center / tc_len;
 			}
-			diff_rad = (vec3<f32>(1.0, 1.0, 1.0) - f_diff) * (1.0 - m) * base_color * (form_factor / (pi * area));
+			let f_diff = area_diffuse_fresnel(v, l_diff, f0);
+			diff_rad = (vec3<f32>(1.0, 1.0, 1.0) - f_diff) * (1.0 - m) * base_color * (i_diff / area);
+		}
+		if (i_spec > 0.0) {
+			spec_rad = spec_fresnel * (i_spec / area);
 		}
 	}
 
-	var spec_rad = vec3<f32>(0.0, 0.0, 0.0);
-	let r_dir = reflect(-v, n);
-	let r_dot_ln = dot(r_dir, light_n);
-	let denom_plane = max(-r_dot_ln, 1e-4);
-	let t_plane = min(d_plane / denom_plane, (d_plane + half_w + half_h) * 1000.0);
-	let plane_hit = r_dir * t_plane - to_center;
-	let rep_u = clamp(dot(plane_hit, right), -half_w, half_w);
-	let rep_v = clamp(dot(plane_hit, up), -half_h, half_h);
-	let to_rep = to_center + right * rep_u + up * rep_v;
-	let rep_dist_sq = dot(to_rep, to_rep);
-	if (rep_dist_sq > 1e-12) {
-		let rep_dist = sqrt(rep_dist_sq);
-		let l_spec = to_rep / rep_dist;
-		let ndotl_spec = dot(n, l_spec);
-		if (ndotl_spec > 0.0) {
-			let hs_raw = v + l_spec;
-			let hs_len2 = dot(hs_raw, hs_raw);
-			if (hs_len2 > 1e-8) {
-				let hs = hs_raw / sqrt(hs_len2);
-				let ndoth = max(dot(n, hs), 0.0);
-				let vdoth = max(dot(v, hs), 0.0);
+	if (has_cookie) {
+		let min_half = max(min(half_w, half_h), 1e-4);
+		let du = clamp(dot(rel, right) / max(2.0 * half_w, 1e-6) + 0.5, 0.0, 1.0);
+		let dv = clamp(0.5 - dot(rel, orig_up) / max(2.0 * half_h, 1e-6), 0.0, 1.0);
+		let cd = sample_area_cookie(vec2<f32>(du, dv), light.cookie_uv_rect, clamp(d_plane / min_half * 0.5, 0.0, 1.0));
 
-				let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-				let d_ggx = a2 / (pi * denom * denom);
-
-				let gv = ndotl_spec * sqrt(ndotv * ndotv * (1.0 - a2) + a2);
-				let gl = ndotv * sqrt(ndotl_spec * ndotl_spec * (1.0 - a2) + a2);
-				let vis = 0.5 / max(gv + gl, 1e-6);
-
-				let ts = clamp(1.0 - vdoth, 0.0, 1.0);
-				let ts2 = ts * ts;
-				let f_spec = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * (ts2 * ts2 * ts);
-
-				let inv_d_eff = 1.0 / max(rep_dist, 1e-2);
-				let a_x = a + half_w * 0.56418958 * inv_d_eff;
-				let a_y = a + half_h * 0.56418958 * inv_d_eff;
-				let spec_norm = (a / a_x) * (a / a_y);
-
-				let cos_e = clamp(d_plane / max(rep_dist, 1e-4), 0.0, 1.0);
-				let inv_d2 = 1.0 / max(rep_dist_sq, 1e-4);
-				spec_rad = (d_ggx * vis * f_spec) * (spec_norm * cos_e * inv_d2 * ndotl_spec);
-			}
-		}
+		let r_dir = reflect(-v, n);
+		let denom_plane = max(-dot(r_dir, light_n), 1e-4);
+		let t_plane = min(d_plane / denom_plane, (d_plane + half_w + half_h) * 1000.0);
+		let plane_hit = r_dir * t_plane - to_center;
+		let su = clamp(dot(plane_hit, right) / max(2.0 * half_w, 1e-6) + 0.5, 0.0, 1.0);
+		let sv = clamp(0.5 - dot(plane_hit, orig_up) / max(2.0 * half_h, 1e-6), 0.0, 1.0);
+		let cs = sample_area_cookie(vec2<f32>(su, sv), light.cookie_uv_rect, clamp(r * t_plane / min_half, 0.0, 1.0));
+		diff_rad = diff_rad * cd;
+		spec_rad = spec_rad * cs;
 	}
 
 	return (diff_rad + spec_rad) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
@@ -2136,8 +2642,11 @@ const ClusteredFallbackWGSL = litPBRPreludeWGSL + clusteredFallbackWGSL + cluste
 
 // NewClusteredLitPBRPipeline compiles sys's ready-made shader ([ClusteredLitWGSL] or [ClusteredFallbackWGSL]) and creates the same back-face-culled pipeline as [NewLitPBRPipeline], with sys's layout at [LightGroup] in place of a [GPULightBuffer]'s. Pass depthFormat = [gpu.FormatUndefined] when rendering without a depth attachment.
 func NewClusteredLitPBRPipeline(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGroupLayout, sys *ClusteredLightSystem, drawLayout *gpu.BindGroupLayout, depthFormat gpu.TextureFormat) (*gpu.Pipeline, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: disposed scope"}
 	}
 	if sys == nil {
 		return nil, fmt.Errorf("%w: nil ClusteredLightSystem", ErrInvalidClusterConfig)
@@ -2166,8 +2675,9 @@ type ClusteredLightSystem struct {
 	groupEpoch    uint64
 	retiredGroups []retiredCookieGroup
 	rigBuf        *gpu.Buffer // binding 0: LightRig uniform
-	cookies     *spotCookieAtlas
-	paramsBuf   *gpu.Buffer // binding 3: clustered ClusterParams uniform, or fallback FallbackLightUniform
+	cookies       *spotCookieAtlas
+	ltc           *ltcGPULUT
+	paramsBuf     *gpu.Buffer // binding 3: clustered ClusterParams uniform, or fallback FallbackLightUniform
 	lightsBuf   *gpu.Buffer // clustered only, binding 4: storage array<ClusterLightGPU>
 	cellsBuf    *gpu.Buffer // clustered only, binding 5: storage array<vec4<u32>>
 	indicesBuf  *gpu.Buffer // clustered only, binding 6: storage array<u32>
@@ -2190,8 +2700,11 @@ func NewClusteredLightSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: disposed scope"}
 	}
 	cfg = cfg.withDefaults()
 
@@ -2236,6 +2749,9 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	var toClose []interface{ Close() error }
 	fail := func(err error) (*ClusteredLightSystem, error) {
 		s.tracked.release()
+		if s.ltc != nil {
+			_ = s.ltc.close()
+		}
 		if s.cookies != nil {
 			_ = s.cookies.close()
 		}
@@ -2270,7 +2786,10 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	}
 
 	var err error
-	if s.cookies, err = newSpotCookieAtlas(cx, dev, cfg.CookieTileSize, cfg.CookieTileSize > 0, false, cfg.Retained, label+" cookies"); err != nil {
+	if s.cookies, err = newSpotCookieAtlas(cx, dev, cfg.CookieTileSize, cfg.CookieTileSize > 0, false, true, cfg.Retained, label+" cookies"); err != nil {
+		return fail(err)
+	}
+	if s.ltc, err = newLTCGPULUT(cx, dev, cfg.Retained, label+" ltc"); err != nil {
 		return fail(err)
 	}
 	if s.rigBuf, err = newBuffer("rig", LightUniformSize, gpu.UsageUniform); err != nil {
@@ -2308,9 +2827,13 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 		s.cellsBytes = make([]byte, cellsSize)
 		s.indicesBytes = make([]byte, indicesSize)
 	}
+	layoutEntries = append(layoutEntries,
+		gpu.BindGroupLayoutEntry{Binding: 7, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		gpu.BindGroupLayoutEntry{Binding: 8, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+	)
 
 	runInScope(cx, func() {
-		s.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{Label: label + " layout", Entries: layoutEntries})
+		s.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{Label: label + " layout", Entries: layoutEntries, Retained: cfg.Retained})
 	})
 	if err != nil {
 		return fail(err)
@@ -2346,6 +2869,10 @@ func (s *ClusteredLightSystem) rebuildGroup(dev *gpu.Device) error {
 			gpu.BindGroupEntry{Binding: 6, Buffer: s.indicesBuf, Size: s.indicesBuf.Size()},
 		)
 	}
+	groupEntries = append(groupEntries,
+		gpu.BindGroupEntry{Binding: 7, Texture: s.ltc.ltc1},
+		gpu.BindGroupEntry{Binding: 8, Texture: s.ltc.ltc2},
+	)
 	newScope := ownedChildScope(s.cx)
 	var (
 		bg  *gpu.BindGroup
@@ -2490,7 +3017,7 @@ func (s *ClusteredLightSystem) CookieAtlasUploads() uint64 {
 	return s.cookies.uploads
 }
 
-// AppendLocalLayoutEntries appends the bind group layout entries for s's local-light buffers starting at baseBinding (1 uniform buffer in fallback mode; 1 uniform buffer plus 3 read-only storage buffers in clustered mode), matching [ClusteredLightSystem.LocalBindingsWGSL].
+// AppendLocalLayoutEntries appends the bind group layout entries for s's local-light buffers starting at baseBinding (1 uniform buffer in fallback mode; 1 uniform buffer plus 3 read-only storage buffers in clustered mode) plus the LTC1/LTC2 lookup textures, matching [ClusteredLightSystem.LocalBindingsWGSL].
 func (s *ClusteredLightSystem) AppendLocalLayoutEntries(dst []gpu.BindGroupLayoutEntry, baseBinding uint32) []gpu.BindGroupLayoutEntry {
 	if s == nil {
 		return dst
@@ -2503,10 +3030,15 @@ func (s *ClusteredLightSystem) AppendLocalLayoutEntries(dst []gpu.BindGroupLayou
 			gpu.BindGroupLayoutEntry{Binding: baseBinding + 3, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
 		)
 	}
+	ltc1, ltc2 := ltcBindingIndices(baseBinding)
+	dst = append(dst,
+		gpu.BindGroupLayoutEntry{Binding: ltc1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		gpu.BindGroupLayoutEntry{Binding: ltc2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+	)
 	return dst
 }
 
-// AppendLocalBindGroupEntries appends the bind group entries for s's local-light buffers starting at baseBinding, matching [ClusteredLightSystem.AppendLocalLayoutEntries].
+// AppendLocalBindGroupEntries appends the bind group entries for s's local-light buffers starting at baseBinding plus the LTC1/LTC2 lookup textures, matching [ClusteredLightSystem.AppendLocalLayoutEntries].
 func (s *ClusteredLightSystem) AppendLocalBindGroupEntries(dst []gpu.BindGroupEntry, baseBinding uint32) []gpu.BindGroupEntry {
 	if s == nil {
 		return dst
@@ -2523,6 +3055,11 @@ func (s *ClusteredLightSystem) AppendLocalBindGroupEntries(dst []gpu.BindGroupEn
 			gpu.BindGroupEntry{Binding: baseBinding + 3, Buffer: s.indicesBuf, Size: s.indicesBuf.Size()},
 		)
 	}
+	ltc1, ltc2 := ltcBindingIndices(baseBinding)
+	dst = append(dst,
+		gpu.BindGroupEntry{Binding: ltc1, Texture: s.ltc.ltc1},
+		gpu.BindGroupEntry{Binding: ltc2, Texture: s.ltc.ltc2},
+	)
 	return dst
 }
 
@@ -2558,7 +3095,7 @@ func (s *ClusteredLightSystem) ByteSize() uint64 {
 
 // Valid reports whether s's GPU resources are open and belong to a live device.
 func (s *ClusteredLightSystem) Valid() bool {
-	if s == nil || !s.rigBuf.Valid() || !s.cookies.valid() || !s.paramsBuf.Valid() || !s.layout.Valid() || !s.group.Valid() {
+	if s == nil || !s.rigBuf.Valid() || !s.cookies.valid() || !s.ltc.valid() || !s.paramsBuf.Valid() || !s.layout.Valid() || !s.group.Valid() {
 		return false
 	}
 	if s.fallback {
@@ -2711,6 +3248,10 @@ func (s *ClusteredLightSystem) Close() error {
 		s.groupScope.Dispose()
 		s.groupScope = nil
 	}
+	if s.ltc != nil {
+		err = errors.Join(err, s.ltc.close())
+		s.ltc = nil
+	}
 	if s.cookies != nil {
 		err = errors.Join(err, s.cookies.close())
 	}
@@ -2745,6 +3286,10 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 	clusterPutFloat32LE(dst[28:], l.Intensity)
 	if l.Kind == ClusterLightArea {
 		dir, right := l.normalizedAreaAxes()
+		halfH := l.HalfHeight
+		if l.Shape == AreaShapeSphere && halfH <= 0 {
+			halfH = l.HalfWidth
+		}
 		// vec4 dir_kind
 		clusterPutFloat32LE(dst[32:], dir.X)
 		clusterPutFloat32LE(dst[36:], dir.Y)
@@ -2755,17 +3300,25 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 		clusterPutFloat32LE(dst[52:], right.Y)
 		clusterPutFloat32LE(dst[56:], right.Z)
 		clusterPutFloat32LE(dst[60:], l.HalfWidth)
-		// vec4 mask_pad: x = light mask, y = float32 bits of half_height, z = shadow tile + 1 or 0
+		// vec4 mask_pad: x = light mask, y = float32 bits of half_height, z = shadow tile + 1 or 0, w = shape (bits 0..2) | twoSided (bit 3)
 		var tileCode uint32
 		if l.ShadowTile >= 0 && l.ShadowTile < MaxShadowedSpotLights {
 			tileCode = uint32(l.ShadowTile) + 1
 		}
+		flags := uint32(l.Shape) & 0x7
+		if l.TwoSided {
+			flags |= 8
+		}
 		binary.LittleEndian.PutUint32(dst[64:], l.EffectiveLightMask())
-		binary.LittleEndian.PutUint32(dst[68:], math.Float32bits(l.HalfHeight))
+		binary.LittleEndian.PutUint32(dst[68:], math.Float32bits(halfH))
 		binary.LittleEndian.PutUint32(dst[72:], tileCode)
-		binary.LittleEndian.PutUint32(dst[76:], 0)
-		// Area lights carry no cookie: zero cookie_view_proj and cookie_uv_rect.
-		clear(dst[80:ClusterLightGPUSize])
+		binary.LittleEndian.PutUint32(dst[76:], flags)
+		clear(dst[80:144])
+		var cookieUV math3d.Vec4
+		if l.Projector != nil && cookies != nil {
+			cookieUV = cookies.uvRectFor(l.Projector)
+		}
+		putVec4(dst[144:], cookieUV)
 		return
 	}
 	dir := l.normalizedDir()

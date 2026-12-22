@@ -138,8 +138,8 @@ func TestSpotConeAttenuation(t *testing.T) {
 }
 
 func TestSpotLightUniformLayout(t *testing.T) {
-	if render3d.LightUniformSize != 2320 {
-		t.Fatalf("LightUniformSize = %d, want 2320", render3d.LightUniformSize)
+	if render3d.LightUniformSize != 2368 {
+		t.Fatalf("LightUniformSize = %d, want 2368", render3d.LightUniformSize)
 	}
 	spot := render3d.SpotLight{
 		Position:       math3d.Vec3{X: 1, Y: 2, Z: 3},

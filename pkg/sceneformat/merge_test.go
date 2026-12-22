@@ -689,7 +689,8 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.CameraDeadZoneDoc]():  4,
 		reflect.TypeFor[sceneformat.CameraShakeDoc]():     5,
 		reflect.TypeFor[sceneformat.BoundsDoc]():          4,
-		reflect.TypeFor[sceneformat.EnvironmentDoc]():     15,
+		reflect.TypeFor[sceneformat.EnvironmentDoc]():     16,
+		reflect.TypeFor[sceneformat.HemisphereDoc]():      4,
 		reflect.TypeFor[sceneformat.GlowDoc]():            5,
 		reflect.TypeFor[sceneformat.LensDoc]():            4,
 		reflect.TypeFor[sceneformat.LensDistortionDoc]():  3,
@@ -717,7 +718,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.OccluderDoc]():        4,
 		reflect.TypeFor[sceneformat.SpriteRef]():          2,
 		reflect.TypeFor[sceneformat.ParticlesRef]():       4,
-		reflect.TypeFor[sceneformat.LightDoc]():           17,
+		reflect.TypeFor[sceneformat.LightDoc]():           19,
 		reflect.TypeFor[sceneformat.Camera3DDoc]():        19,
 		reflect.TypeFor[sceneformat.ReflectionProbeDoc](): 8,
 		reflect.TypeFor[sceneformat.LightProbeGridDoc]():  5,
@@ -1295,5 +1296,68 @@ func TestMergeGlowFieldLevel(t *testing.T) {
 	g := res.Doc.Environment.Glow
 	if g == nil || g.Intensity == nil || *g.Intensity != 1.2 || g.Threshold == nil || *g.Threshold != 1.5 || g.SoftKnee == nil || *g.SoftKnee != 0.5 || g.Radius != 3 || !g.HalfRes {
 		t.Fatalf("merged glow = %+v, want intensity=1.2 threshold=1.5 softKnee=0.5 radius=3 halfRes=true", g)
+	}
+}
+
+func TestMergeHemisphereAndAreaLightUpgrades(t *testing.T) {
+	base := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Environment: &sceneformat.EnvironmentDoc{
+			Hemisphere: &sceneformat.HemisphereDoc{
+				SkyColor:    "#88bbff",
+				GroundColor: "#332211",
+				Intensity:   sceneformat.Float32(0.5),
+			},
+		},
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "hemi",
+					Light: &sceneformat.LightDoc{
+						Kind:        sceneformat.LightHemisphere,
+						Color:       "#aaccff",
+						GroundColor: "#221100",
+						Intensity:   sceneformat.Float32(0.7),
+					},
+				},
+				{
+					ID: "panel",
+					Light: &sceneformat.LightDoc{
+						Kind:     sceneformat.LightArea,
+						Size:     [2]float32{2, 1},
+						Shape:    sceneformat.AreaRect,
+						TwoSided: false,
+					},
+				},
+			},
+		}},
+	}
+	ours := cloneDoc(t, base)
+	theirs := cloneDoc(t, base)
+	ours.Environment.Hemisphere.SkyColor = "#99ccff"
+	theirs.Environment.Hemisphere.GroundColor = "#443322"
+	theirs.Environment.Hemisphere.Up = [3]float32{0, 1, 0.2}
+	ours.Layers[0].Objects[0].Light.GroundColor = "#332211"
+	theirs.Layers[0].Objects[0].Light.Intensity = sceneformat.Float32(1.1)
+	ours.Layers[0].Objects[1].Light.TwoSided = true
+	theirs.Layers[0].Objects[1].Light.Projector = "tex/gobo.png"
+
+	res, err := sceneformat.Merge(base, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if res.HasConflicts() {
+		t.Fatalf("unexpected conflicts: %+v", res.Conflicts)
+	}
+	h := res.Doc.Environment.Hemisphere
+	if h == nil || h.SkyColor != "#99ccff" || h.GroundColor != "#443322" || h.Up != ([3]float32{0, 1, 0.2}) {
+		t.Fatalf("merged environment.hemisphere = %+v", h)
+	}
+	if got := res.Doc.Layers[0].Objects[0].Light; got.GroundColor != "#332211" || got.EffectiveIntensity() != 1.1 {
+		t.Fatalf("merged hemi light = %+v", got)
+	}
+	if got := res.Doc.Layers[0].Objects[1].Light; !got.TwoSided || got.Projector != "tex/gobo.png" {
+		t.Fatalf("merged area light = %+v", got)
 	}
 }

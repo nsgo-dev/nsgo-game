@@ -1759,7 +1759,7 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 			name:      "unknown_shape",
 			lightYAML: "          kind: area\n          size: [2, 1]\n          shape: ellipse\n",
 			wantPath:  "layers.0.objects.0.light.shape",
-			wantSub:   "want rect or disk",
+			wantSub:   "want rect, disk, tube or sphere",
 		},
 		{
 			name:      "inner_cone_on_area",
@@ -1780,10 +1780,34 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 			wantSub:   "point light cannot set outerCone",
 		},
 		{
-			name:      "projector_on_area",
-			lightYAML: "          kind: area\n          size: [2, 1]\n          projector: tex/gobo.png\n",
+			name:      "projector_on_hemisphere",
+			lightYAML: "          kind: hemisphere\n          projector: tex/gobo.png\n",
 			wantPath:  "layers.0.objects.0.light.projector",
-			wantSub:   "area light cannot set projector",
+			wantSub:   "hemisphere light cannot set projector",
+		},
+		{
+			name:      "ground_color_on_point",
+			lightYAML: "          kind: point\n          groundColor: \"#221100\"\n",
+			wantPath:  "layers.0.objects.0.light.groundColor",
+			wantSub:   "point light cannot set groundColor",
+		},
+		{
+			name:      "two_sided_on_spot",
+			lightYAML: "          kind: spot\n          twoSided: true\n",
+			wantPath:  "layers.0.objects.0.light.twoSided",
+			wantSub:   "spot light cannot set twoSided",
+		},
+		{
+			name:      "shadows_on_hemisphere",
+			lightYAML: "          kind: hemisphere\n          shadows: true\n",
+			wantPath:  "layers.0.objects.0.light.shadows",
+			wantSub:   "hemisphere light cannot cast shadows",
+		},
+		{
+			name:      "range_on_hemisphere",
+			lightYAML: "          kind: hemisphere\n          range: 10\n",
+			wantPath:  "layers.0.objects.0.light.range",
+			wantSub:   "hemisphere light cannot set range",
 		},
 	}
 	for _, tc := range invalidCases {
@@ -1800,6 +1824,72 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 				t.Fatalf("error %q missing substring %q", err.Error(), tc.wantSub)
 			}
 		})
+	}
+}
+
+func TestScene3DHemisphereAndAreaUpgradesRoundTrip(t *testing.T) {
+	yamlSrc := `version: 4
+environment:
+  hemisphere:
+    skyColor: "#88bbff"
+    groundColor: "#443322"
+    intensity: 0.65
+    up: [0, 0.8, 0.6]
+layers:
+  - name: world
+    objects:
+      - id: hemi_obj
+        light:
+          kind: hemisphere
+          color: "#aaccff"
+          groundColor: "#332211"
+          intensity: 0.8
+      - id: rect_panel
+        light:
+          kind: area
+          size: [2, 1]
+          shape: rect
+          twoSided: true
+          projector: tex/stained_glass.png
+      - id: tube_lamp
+        light:
+          kind: area
+          size: [3, 0.2]
+          shape: tube
+      - id: orb_lamp
+        light:
+          kind: area
+          size: [0.5, 0.5]
+          shape: sphere
+`
+	doc, err := sceneformat.Parse([]byte(yamlSrc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	rt, err := sceneformat.Parse(encoded)
+	if err != nil {
+		t.Fatalf("round-trip Parse: %v", err)
+	}
+	if rt.Environment == nil || rt.Environment.Hemisphere == nil {
+		t.Fatal("missing environment.hemisphere after round-trip")
+	}
+	h := rt.Environment.Hemisphere
+	if h.SkyColor != "#88bbff" || h.GroundColor != "#443322" || h.EffectiveIntensity() != 0.65 || h.Up != ([3]float32{0, 0.8, 0.6}) {
+		t.Fatalf("environment.hemisphere = %+v", h)
+	}
+	objs := rt.Layers[0].Objects
+	if objs[0].Light.Kind != sceneformat.LightHemisphere || objs[0].Light.GroundColor != "#332211" {
+		t.Fatalf("hemi_obj light = %+v", objs[0].Light)
+	}
+	if !objs[1].Light.TwoSided || objs[1].Light.Projector != "tex/stained_glass.png" {
+		t.Fatalf("rect_panel light = %+v", objs[1].Light)
+	}
+	if objs[2].Light.Shape != sceneformat.AreaTube || objs[3].Light.Shape != sceneformat.AreaSphere {
+		t.Fatalf("shapes = %q, %q", objs[2].Light.Shape, objs[3].Light.Shape)
 	}
 }
 

@@ -28,8 +28,8 @@ const (
 	// MaxPointLights is the maximum number of point lights a [LightRig] encodes into the GPU uniform block.
 	MaxPointLights = 16
 
-	// LightUniformSize is the byte size of the light uniform block that [LightRig.AppendUniformData] and [LightUniforms.Encode] write and [LightWGSL] declares: ambient (16) + counts (16) + MaxDirectionalLights*32 + MaxPointLights*32 + [MaxSpotLights]*48 + dir_masks (16) + point_masks (64) + spot_masks (32) + spot_cookie_vp ([MaxSpotLights]*64) + spot_cookie_uv ([MaxSpotLights]*16) + point_cookie_inv_rot (MaxPointLights*16) + point_cookie_uv (MaxPointLights*16) = 2320 bytes.
-	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32 + MaxSpotLights*64 + MaxSpotLights*16 + MaxPointLights*16 + MaxPointLights*16
+	// LightUniformSize is the byte size of the light uniform block that [LightRig.AppendUniformData] and [LightUniforms.Encode] write and [LightWGSL] declares: ambient (16) + counts (16) + MaxDirectionalLights*32 + MaxPointLights*32 + [MaxSpotLights]*48 + dir_masks (16) + point_masks (64) + spot_masks (32) + spot_cookie_vp ([MaxSpotLights]*64) + spot_cookie_uv ([MaxSpotLights]*16) + point_cookie_inv_rot (MaxPointLights*16) + point_cookie_uv (MaxPointLights*16) + hemisphere (48) = 2368 bytes.
+	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32 + MaxSpotLights*64 + MaxSpotLights*16 + MaxPointLights*16 + MaxPointLights*16 + 48
 
 	// PBRDrawUniformSize is the byte size of the per-draw PBR uniform block that [PBRDrawUniform.Encode]
 	// writes: model (64) + normal_matrix (64) + base_color (16) + pbr_params (16) + emissive (16) + visibility (16) + uv_transform (16) + ext_params (16) = 224 bytes.
@@ -95,11 +95,27 @@ struct LightRigUniform {
 	spot_cookie_uv: array<vec4<f32>, 8>,
 	point_cookie_inv_rot: array<vec4<f32>, 16>,
 	point_cookie_uv: array<vec4<f32>, 16>,
+	hemi_sky: vec4<f32>,
+	hemi_ground: vec4<f32>,
+	hemi_up: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> lights: LightRigUniform;
 @group(1) @binding(1) var spot_cookie_atlas: texture_2d<f32>;
 @group(1) @binding(2) var spot_cookie_sampler: sampler;
+
+fn hemisphere_fill(n: vec3<f32>) -> vec3<f32> {
+	if (lights.hemi_sky.w <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let up_len2 = dot(lights.hemi_up.xyz, lights.hemi_up.xyz);
+	var up = vec3<f32>(0.0, 1.0, 0.0);
+	if (up_len2 > 1e-12) {
+		up = lights.hemi_up.xyz / sqrt(up_len2);
+	}
+	let t = clamp(0.5 * dot(n, up) + 0.5, 0.0, 1.0);
+	return mix(lights.hemi_ground.xyz, lights.hemi_sky.xyz, t);
+}
 
 fn light_mask_u32(v: vec4<u32>, lane: u32) -> u32 {
 	if (lane == 0u) { return v.x; }
@@ -369,7 +385,7 @@ fn pbr_brdf_clearcoat(n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32>, b
 const lightShadingWGSL = `fn shade_pbr_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	let n = normalize(normal);
 	let v = normalize(view_dir);
-	var lo = lights.ambient.xyz * base_color * ao;
+	var lo = (lights.ambient.xyz + hemisphere_fill(n)) * base_color * ao;
 	let dir_count = lights.counts.x;
 	for (var di: u32 = 0u; di < 4u; di = di + 1u) {
 		if (di >= dir_count) {
@@ -469,7 +485,9 @@ fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, co
 	let tv = clamp(1.0 - ndotv, 0.0, 1.0);
 	let tv2 = tv * tv;
 	let f_cc_view = 0.04 + (1.0 - 0.04) * (tv2 * tv2 * tv);
-	var lo = (lights.ambient.xyz * base_color * (1.0 - cc * f_cc_view) + lights.ambient.xyz * (cc * f_cc_view)) * ao;
+	let amb_base = lights.ambient.xyz + hemisphere_fill(n);
+	let amb_coat = lights.ambient.xyz + hemisphere_fill(nc);
+	var lo = (amb_base * base_color * (1.0 - cc * f_cc_view) + amb_coat * (cc * f_cc_view)) * ao;
 	let dir_count = lights.counts.x;
 	for (var di: u32 = 0u; di < 4u; di = di + 1u) {
 		if (di >= dir_count) {
@@ -898,9 +916,67 @@ func (l AmbientLight) Validate() error {
 	return nil
 }
 
-// LightRig holds the active lights for a 3D scene: an ambient fill, up to [MaxDirectionalLights] directional lights, up to [MaxPointLights] point lights, and up to [MaxSpotLights] spot lights, all shaded together by one pass.
+// HemisphereLight is a two-color sky/ground fill light evaluated along Up in linear RGB space.
+//
+// Zero Up defaults to (0, 1, 0). At unit surface normal N, t = clamp(0.5 * dot(N, unitUp) + 0.5, 0, 1)
+// blends GroundColor (at -Up, t=0) to SkyColor (at +Up, t=1), scaled by Intensity and applied as
+// hemi * BaseColor * ao identically on GPU and CPU.
+type HemisphereLight struct {
+	SkyColor    math3d.Vec3
+	GroundColor math3d.Vec3
+	Up          math3d.Vec3
+	Intensity   float32
+}
+
+// EffectiveUp returns the unit hemisphere up axis, defaulting zero-length Up to (0, 1, 0).
+func (l HemisphereLight) EffectiveUp() math3d.Vec3 {
+	if !finite3(l.Up) || l.Up.LenSq() <= minLightDirLenSq {
+		return math3d.Vec3{Y: 1}
+	}
+	return l.Up.Norm()
+}
+
+// Validate reports whether l has finite non-negative sky and ground colors, a finite Up axis
+// (zero defaults to (0, 1, 0)), and finite non-negative Intensity. Every error wraps [ErrInvalidLight].
+func (l HemisphereLight) Validate() error {
+	if !validLinearColor(l.SkyColor) {
+		return fmt.Errorf("%w: hemisphere light sky color must be finite and non-negative", ErrInvalidLight)
+	}
+	if !validLinearColor(l.GroundColor) {
+		return fmt.Errorf("%w: hemisphere light ground color must be finite and non-negative", ErrInvalidLight)
+	}
+	if !finite3(l.Up) {
+		return fmt.Errorf("%w: hemisphere light up axis must be finite", ErrInvalidLight)
+	}
+	if !finite(l.Intensity) || l.Intensity < 0 {
+		return fmt.Errorf("%w: hemisphere light intensity must be finite and non-negative", ErrInvalidLight)
+	}
+	return nil
+}
+
+// Evaluate returns the linear RGB hemisphere fill radiance at surface normal normal, matching
+// hemisphere_fill in [LightWGSL]. Degenerate normals evaluate at the horizon (t = 0.5).
+func (l HemisphereLight) Evaluate(normal math3d.Vec3) math3d.Vec3 {
+	if !finite(l.Intensity) || l.Intensity <= 0 {
+		return math3d.Vec3{}
+	}
+	up := l.EffectiveUp()
+	t := float32(0.5)
+	if lenSq := normal.LenSq(); finite(lenSq) && lenSq > minLightDirLenSq {
+		n := normal.Scale(float32(1.0 / math.Sqrt(float64(lenSq))))
+		t = clamp01(0.5*n.Dot(up) + 0.5)
+	}
+	return math3d.Vec3{
+		X: (l.GroundColor.X + (l.SkyColor.X-l.GroundColor.X)*t) * l.Intensity,
+		Y: (l.GroundColor.Y + (l.SkyColor.Y-l.GroundColor.Y)*t) * l.Intensity,
+		Z: (l.GroundColor.Z + (l.SkyColor.Z-l.GroundColor.Z)*t) * l.Intensity,
+	}
+}
+
+// LightRig holds the active lights for a 3D scene: an ambient fill, an optional sky/ground hemisphere fill, up to [MaxDirectionalLights] directional lights, up to [MaxPointLights] point lights, and up to [MaxSpotLights] spot lights, all shaded together by one pass.
 type LightRig struct {
 	Ambient     AmbientLight
+	Hemisphere  HemisphereLight
 	Directional []DirectionalLight
 	Point       []PointLight
 	Spot        []SpotLight
@@ -929,9 +1005,12 @@ func (r LightRig) spotShadowTile(i int) int32 {
 	return tile
 }
 
-// Validate checks ambient, directional, point, and spot lights and enforces [MaxDirectionalLights], [MaxPointLights], and [MaxSpotLights]. Every error wraps [ErrInvalidLight].
+// Validate checks ambient, hemisphere, directional, point, and spot lights and enforces [MaxDirectionalLights], [MaxPointLights], and [MaxSpotLights]. Every error wraps [ErrInvalidLight].
 func (r LightRig) Validate() error {
 	if err := r.Ambient.Validate(); err != nil {
+		return err
+	}
+	if err := r.Hemisphere.Validate(); err != nil {
 		return err
 	}
 	if len(r.Directional) > MaxDirectionalLights {
@@ -1034,6 +1113,12 @@ type LightUniforms struct {
 	PointCookieInvRot [MaxPointLights]math3d.Vec4
 	// PointCookieUV holds each point light's cubemap cookie atlas strip rect (uBase, vBase, faceStrideU, faceStrideV), or zero when unprojected.
 	PointCookieUV [MaxPointLights]math3d.Vec4
+	// HemiSky holds premultiplied linear sky radiance (SkyColor * Intensity) in rgb and Intensity in w (0 when disabled).
+	HemiSky math3d.Vec4
+	// HemiGround holds premultiplied linear ground radiance (GroundColor * Intensity) in rgb.
+	HemiGround math3d.Vec4
+	// HemiUp holds the unit hemisphere up axis in xyz (defaulting to (0, 1, 0)).
+	HemiUp math3d.Vec4
 }
 
 // NewLightUniforms validates rig and packs it into a GPU-ready [LightUniforms].
@@ -1048,6 +1133,14 @@ func packLightUniforms(rig LightRig) LightUniforms {
 	var u LightUniforms
 	amb := rig.Ambient.Color.Scale(rig.Ambient.Intensity)
 	u.Ambient = math3d.Vec4{X: amb.X, Y: amb.Y, Z: amb.Z, W: rig.Ambient.Intensity}
+	hemiUp := rig.Hemisphere.EffectiveUp()
+	u.HemiUp = math3d.Vec4{X: hemiUp.X, Y: hemiUp.Y, Z: hemiUp.Z}
+	if finite(rig.Hemisphere.Intensity) && rig.Hemisphere.Intensity > 0 {
+		sky := rig.Hemisphere.SkyColor.Scale(rig.Hemisphere.Intensity)
+		gnd := rig.Hemisphere.GroundColor.Scale(rig.Hemisphere.Intensity)
+		u.HemiSky = math3d.Vec4{X: sky.X, Y: sky.Y, Z: sky.Z, W: rig.Hemisphere.Intensity}
+		u.HemiGround = math3d.Vec4{X: gnd.X, Y: gnd.Y, Z: gnd.Z}
+	}
 
 	nDir := min(len(rig.Directional), MaxDirectionalLights)
 	u.DirectionalCount = uint32(nDir)
@@ -1182,6 +1275,11 @@ func (u *LightUniforms) Encode(dst []byte) []byte {
 		putVec4(dst[off:], u.PointCookieUV[i])
 		off += 16
 	}
+	putVec4(dst[off:], u.HemiSky)
+	off += 16
+	putVec4(dst[off:], u.HemiGround)
+	off += 16
+	putVec4(dst[off:], u.HemiUp)
 	return dst
 }
 
@@ -1255,7 +1353,7 @@ func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts Ligh
 			break
 		}
 	}
-	cookies, err := newSpotCookieAtlas(cx, dev, opts.CookieTileSize, preallocateSpot, preallocateCube, opts.Retained, label+".cookies")
+	cookies, err := newSpotCookieAtlas(cx, dev, opts.CookieTileSize, preallocateSpot, preallocateCube, false, opts.Retained, label+".cookies")
 	if err != nil {
 		return nil, err
 	}
@@ -2251,7 +2349,7 @@ func ShadePointVisibility(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial
 // LightMask defaults to [scene3d.LayerAll]), matching shade_pbr_layered in [LightWGSL].
 func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, rig LightRig, vis LightVisibility, layer uint32) math3d.Vec3 {
 	effLayer := EffectiveLayer(layer)
-	amb := rig.Ambient.Color.Scale(rig.Ambient.Intensity)
+	amb := rig.Ambient.Color.Scale(rig.Ambient.Intensity).Add(rig.Hemisphere.Evaluate(normal))
 	tr := clamp01(mat.Transmission)
 	cc := clamp01(mat.Clearcoat)
 	ambScale := 1 - tr

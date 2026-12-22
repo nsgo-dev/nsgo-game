@@ -1013,24 +1013,36 @@ type spotCookieAtlas struct {
 	cx            *core.Scope
 	texScope      *core.Scope
 	label         string
-	tileSize      uint32
-	atlasW        uint32
-	atlasH        uint32
-	retained      bool
-	tex           *gpu.Texture
-	sampler       *gpu.Sampler
-	fullAllocated bool
-	cubeAllocated bool
-	epoch         uint64
-	uploads       uint64
-	slots         [MaxSpotLights]cookieSlot
-	pointSlots    [MaxPointCookieSlots]cookieSlot
-	tileScratch   []byte
-	pointScratch  []byte
+	tileSize       uint32
+	atlasW         uint32
+	atlasH         uint32
+	enableMips     bool
+	mipLevels      uint32
+	retained       bool
+	tex            *gpu.Texture
+	sampler        *gpu.Sampler
+	fullAllocated  bool
+	cubeAllocated  bool
+	epoch          uint64
+	uploads        uint64
+	slots          [MaxSpotLights]cookieSlot
+	pointSlots     [MaxPointCookieSlots]cookieSlot
+	tileScratch    []byte
+	mipScratchA    []byte
+	mipScratchB    []byte
+	pointScratch   []byte
 	faceSrcScratch []byte
 	faceDstScratch []byte
-	tracked       trackedResourceSet
-	retired       []retiredCookieTex
+	tracked        trackedResourceSet
+	retired        []retiredCookieTex
+}
+
+func tileMipLevels(tileSize uint32) uint32 {
+	levels := uint32(1)
+	for s := tileSize; s > 1; s >>= 1 {
+		levels++
+	}
+	return levels
 }
 
 func (a *spotCookieAtlas) cubeFaceSize() uint32 {
@@ -1040,7 +1052,7 @@ func (a *spotCookieAtlas) cubeFaceSize() uint32 {
 	return a.tileSize
 }
 
-func newSpotCookieAtlas(cx *core.Scope, dev *gpu.Device, tileSize uint32, preallocateSpot, preallocateCube, retained bool, label string) (*spotCookieAtlas, error) {
+func newSpotCookieAtlas(cx *core.Scope, dev *gpu.Device, tileSize uint32, preallocateSpot, preallocateCube, enableMips, retained bool, label string) (*spotCookieAtlas, error) {
 	if !validCookieTileSize(tileSize) {
 		return nil, fmt.Errorf("%w: cookie tile size %d must be 0 or a power of two in [%d, %d]", ErrInvalidLight, tileSize, MinCookieTileSize, MaxCookieTileSize)
 	}
@@ -1063,7 +1075,7 @@ func newSpotCookieAtlas(cx *core.Scope, dev *gpu.Device, tileSize uint32, preall
 			Label:         label + ".sampler",
 			MinFilter:     gpu.FilterLinear,
 			MagFilter:     gpu.FilterLinear,
-			MipmapFilter:  gpu.FilterNearest,
+			MipmapFilter:  gpu.FilterLinear,
 			AddressU:      gpu.AddressClampToEdge,
 			AddressV:      gpu.AddressClampToEdge,
 			AddressW:      gpu.AddressClampToEdge,
@@ -1077,12 +1089,14 @@ func newSpotCookieAtlas(cx *core.Scope, dev *gpu.Device, tileSize uint32, preall
 		return nil, err
 	}
 	a := &spotCookieAtlas{
-		cx:       cx,
-		label:    label,
-		tileSize: tileSize,
-		retained: retained,
-		sampler:  samp,
-		epoch:    1,
+		cx:         cx,
+		label:      label,
+		tileSize:   tileSize,
+		enableMips: enableMips,
+		mipLevels:  1,
+		retained:   retained,
+		sampler:    samp,
+		epoch:      1,
 	}
 	if preallocateSpot || preallocateCube {
 		if err := a.allocateFull(dev, preallocateCube); err != nil {
@@ -1143,6 +1157,10 @@ func (a *spotCookieAtlas) allocateFull(dev *gpu.Device, withCube bool) error {
 		}
 		atlasH += MaxPointCookieSlots * faceSize
 	}
+	mipLevels := uint32(1)
+	if a.enableMips {
+		mipLevels = tileMipLevels(a.tileSize)
+	}
 	newScope := ownedChildScope(a.cx)
 	var (
 		tex *gpu.Texture
@@ -1154,7 +1172,7 @@ func (a *spotCookieAtlas) allocateFull(dev *gpu.Device, withCube bool) error {
 			Dimension: gpu.Dim2D,
 			Width:     atlasW,
 			Height:    atlasH,
-			MipLevels: 1,
+			MipLevels: mipLevels,
 			Format:    gpu.FormatRGBA8UnormSRGB,
 			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
 			Retained:  a.retained,
@@ -1180,6 +1198,7 @@ func (a *spotCookieAtlas) allocateFull(dev *gpu.Device, withCube bool) error {
 	a.texScope = newScope
 	a.atlasW = atlasW
 	a.atlasH = atlasH
+	a.mipLevels = mipLevels
 	a.fullAllocated = true
 	a.cubeAllocated = withCube
 	a.epoch++
@@ -1283,7 +1302,7 @@ func (a *spotCookieAtlas) pack(dev *gpu.Device, rigPoints []PointLight, rigSpots
 	}
 	for i := range localLights {
 		switch localLights[i].Kind {
-		case ClusterLightSpot:
+		case ClusterLightSpot, ClusterLightArea:
 			addWantSpot(localLights[i].Projector)
 		case ClusterLightPoint:
 			addWantPoint(localLights[i].Projector)
@@ -1413,7 +1432,122 @@ func (a *spotCookieAtlas) packTile(dev *gpu.Device, slot int, src *GPUTexture) {
 		BytesPerRow:  a.tileSize * 4,
 		RowsPerImage: a.tileSize,
 	})
+	if a.mipLevels > 1 {
+		srcBuf := a.tileScratch
+		srcDim := ts
+		halfNeed := (ts / 2) * (ts / 2) * 4
+		if cap(a.mipScratchA) < halfNeed {
+			a.mipScratchA = make([]byte, halfNeed)
+		}
+		if cap(a.mipScratchB) < halfNeed {
+			a.mipScratchB = make([]byte, halfNeed)
+		}
+		for mip := uint32(1); mip < a.mipLevels; mip++ {
+			dstDim := max(srcDim>>1, 1)
+			var dstBuf []byte
+			if mip&1 == 1 {
+				dstBuf = a.mipScratchA[:dstDim*dstDim*4]
+			} else {
+				dstBuf = a.mipScratchB[:dstDim*dstDim*4]
+			}
+			downsamplePixelsBoxInto(dstBuf, srcBuf, srcDim, srcDim, dstDim, dstDim, 4, true)
+			mipU := uint32(dstDim)
+			dev.WriteTextureRegion(gpu.TextureWrite{
+				Texture:  a.tex,
+				MipLevel: mip,
+				OriginX:  col * mipU,
+				OriginY:  row * mipU,
+				Width:    mipU,
+				Height:   mipU,
+			}, dstBuf, gpu.DataLayout{
+				BytesPerRow:  mipU * 4,
+				RowsPerImage: mipU,
+			})
+			srcBuf = dstBuf
+			srcDim = dstDim
+		}
+	}
 	a.uploads++
+}
+
+// sampleLinearRGBMip samples t with trilinear box-downsampled mip filtering at lod >= 0,
+// matching GPU textureSampleLevel of a mipmapped cookie atlas tile.
+func (t *GPUTexture) sampleLinearRGBMip(u, v, lod float32) math3d.Vec3 {
+	if t == nil || len(t.cpuPixels) == 0 || t.width == 0 || t.height == 0 {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	if !finite(lod) || lod <= 0 {
+		return t.sampleLinearRGB(u, v)
+	}
+	maxDim := max(int(t.width), int(t.height))
+	maxMip := 0
+	for d := maxDim; d > 1; d >>= 1 {
+		maxMip++
+	}
+	if maxMip == 0 {
+		return t.sampleLinearRGB(u, v)
+	}
+	clLod := clampRange(lod, 0, float32(maxMip))
+	m0 := int(math.Floor(float64(clLod)))
+	m1 := min(m0+1, maxMip)
+	frac := clLod - float32(m0)
+
+	sampleMip := func(mip int) math3d.Vec3 {
+		if mip <= 0 {
+			return t.sampleLinearRGB(u, v)
+		}
+		mw := max(int(t.width)>>mip, 1)
+		mh := max(int(t.height)>>mip, 1)
+		// Box-filter source pixels over the texel footprint of the 2x2 bilinear neighborhood at mip.
+		fx := float64(clamp01(u))*float64(mw) - 0.5
+		fy := float64(clamp01(v))*float64(mh) - 0.5
+		x0 := int(math.Floor(fx))
+		y0 := int(math.Floor(fy))
+		tx := float32(fx - float64(x0))
+		ty := float32(fy - float64(y0))
+		x1 := min(max(x0+1, 0), mw-1)
+		y1 := min(max(y0+1, 0), mh-1)
+		x0 = min(max(x0, 0), mw-1)
+		y0 = min(max(y0, 0), mh-1)
+
+		readMipTexel := func(mx, my int) math3d.Vec3 {
+			sx0 := mx * int(t.width) / mw
+			sx1 := max((mx+1)*int(t.width)/mw, sx0+1)
+			sy0 := my * int(t.height) / mh
+			sy1 := max((my+1)*int(t.height)/mh, sy0+1)
+			sx1 = min(sx1, int(t.width))
+			sy1 = min(sy1, int(t.height))
+			var sum math3d.Vec3
+			var count float32
+			for sy := sy0; sy < sy1; sy++ {
+				sv := (float32(sy) + 0.5) / float32(t.height)
+				for sx := sx0; sx < sx1; sx++ {
+					su := (float32(sx) + 0.5) / float32(t.width)
+					c := t.sampleLinearRGB(su, sv)
+					sum = sum.Add(c)
+					count++
+				}
+			}
+			if count <= 0 {
+				return math3d.Vec3{X: 1, Y: 1, Z: 1}
+			}
+			return sum.Scale(1.0 / count)
+		}
+		c00 := readMipTexel(x0, y0)
+		c10 := readMipTexel(x1, y0)
+		c01 := readMipTexel(x0, y1)
+		c11 := readMipTexel(x1, y1)
+		top := c00.Scale(1 - tx).Add(c10.Scale(tx))
+		bot := c01.Scale(1 - tx).Add(c11.Scale(tx))
+		return top.Scale(1 - ty).Add(bot.Scale(ty))
+	}
+
+	c0 := sampleMip(m0)
+	if m1 == m0 || frac <= 1e-4 {
+		return c0
+	}
+	c1 := sampleMip(m1)
+	return c0.Scale(1 - frac).Add(c1.Scale(frac))
 }
 
 func (a *spotCookieAtlas) packPointCookie(dev *gpu.Device, slot int, src *GPUTexture) {

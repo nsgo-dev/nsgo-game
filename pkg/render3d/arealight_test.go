@@ -285,8 +285,26 @@ func TestAreaLightCPUAndWGSLParity(t *testing.T) {
 				img := clusterTestRenderSoftware(t, sr, g, sys, mesh)
 				_ = mesh.Close()
 
-				// Sample the exact center pixel (32, 32) which maps to tc.pos.
-				wantLin := render3d.ShadeClusteredPoint(tc.pos, n, eye.Sub(tc.pos), mat, rig, lights)
+				// Intersect the exact center-pixel (32.5, 32.5) camera ray with the quad plane (tc.pos, n)
+				// so CPU reference matches the exact worldPos interpolated by the GPU fragment shader.
+				ndcX := (float32(viewW/2)+0.5)/float32(viewW)*2 - 1
+				ndcY := 1 - (float32(viewH/2)+0.5)/float32(viewH)*2
+				invVP, okInv := cam.ViewProj().Inverse()
+				samplePos := tc.pos
+				if okInv {
+					unproj := func(z float32) math3d.Vec3 {
+						h := invVP.MulVec4(math3d.Vec4{X: ndcX, Y: ndcY, Z: z, W: 1})
+						return math3d.Vec3{X: h.X / h.W, Y: h.Y / h.W, Z: h.Z / h.W}
+					}
+					pNear := unproj(0)
+					pFar := unproj(1)
+					rayDir := pFar.Sub(pNear)
+					if denom := rayDir.Dot(n); math.Abs(float64(denom)) > 1e-6 {
+						tHit := tc.pos.Sub(pNear).Dot(n) / denom
+						samplePos = pNear.Add(rayDir.Scale(tHit))
+					}
+				}
+				wantLin := render3d.ShadeClusteredPoint(samplePos, n, eye.Sub(samplePos), mat, rig, lights)
 				want := clusterTestSRGB(wantLin)
 				clusterTestAssertPixelNear(t, img, viewW/2, viewH/2, want, 3, tc.name)
 			}
@@ -502,7 +520,8 @@ func TestAreaLightFallbackNoGPUCompute(t *testing.T) {
 	clusterTestAssertPixelNear(t, gotImg, px, py, want, 3, "fallback-area-center")
 }
 
-// TestAreaLightDiskShape checks a disk's area and that the rasterized paths shade it as the rectangle of the same area and aspect ratio, leaving a rectangle unchanged.
+// TestAreaLightDiskShape checks a disk's area and that ClusterLightFromArea preserves its true
+// half-extents and AreaShapeDisk tag for analytical elliptical GPU shading.
 func TestAreaLightDiskShape(t *testing.T) {
 	if got, want := render3d.AreaShapeDisk.Area(2, 1), float32(math.Pi/2); math.Abs(float64(got-want)) > 1e-6 {
 		t.Errorf("disk Area(2, 1) = %v, want %v", got, want)
@@ -515,13 +534,16 @@ func TestAreaLightDiskShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := 4*cl.HalfWidth*cl.HalfHeight, l.Shape.Area(l.Width, l.Height); math.Abs(float64(got-want)) > 1e-5 || math.Abs(float64(cl.HalfWidth/cl.HalfHeight-2)) > 1e-5 {
-		t.Errorf("disk cluster light half extents (%v, %v): want area %v at aspect 2", cl.HalfWidth, cl.HalfHeight, want)
+	if cl.Shape != render3d.AreaShapeDisk {
+		t.Errorf("disk cluster light shape = %v, want AreaShapeDisk", cl.Shape)
+	}
+	if math.Abs(float64(cl.HalfWidth-1.0)) > 1e-5 || math.Abs(float64(cl.HalfHeight-0.5)) > 1e-5 {
+		t.Errorf("disk cluster light half extents (%v, %v): want (1, 0.5)", cl.HalfWidth, cl.HalfHeight)
 	}
 	if cl.Intensity != l.Intensity {
 		t.Errorf("disk cluster light intensity %v, want %v", cl.Intensity, l.Intensity)
 	}
-	l.Shape = render3d.AreaShape(2)
+	l.Shape = render3d.AreaShape(4)
 	if err := l.Validate(); !errors.Is(err, render3d.ErrInvalidLight) {
 		t.Errorf("unknown shape: Validate = %v, want ErrInvalidLight", err)
 	}
