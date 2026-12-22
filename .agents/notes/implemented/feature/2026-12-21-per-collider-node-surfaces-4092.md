@@ -1,0 +1,29 @@
+# Agent Note: Per-collider-node friction, restitution and surface names
+
+Status: implemented
+
+## Problem
+
+`gltf.ParseNodeCollider` reads `extras.collider.friction` and `restitution`, but a scene body built from a model's collider nodes (`body3d.modelColliders`, `physics3dgltf.BuildBodyShape`) dropped them: a compound body had one friction and restitution, and a static body's triangle-mesh nodes merged into one `TriMeshCollider` that got the body's values. A level mesh with a concrete floor and an ice patch, or a crate with metal bands, could only carry its dominant surface, silently, and there was no surface name for footstep or impact lookups (#4092).
+
+## Decision
+
+- **One material type**: per-part materials reuse `*physics3d.PhysicsMaterial`, as the per-triangle and per-cell tables of [per-triangle materials](2026-12-21-physics3d-per-tri-materials-bvh-refit.md) already do, so snapshots keep one deduplicated `Materials` table and a pointer can be shared between children, triangles and bodies. `PhysicsMaterial.Name` (`json:"name,omitempty"`) names the surface; the solver and `Checksum` ignore it.
+- **Compound children**: `CompoundChild.Material *PhysicsMaterial`, nil meaning the body's material. `Body.childSurface(ci)` resolves clamped friction and restitution for every contact path that knows the child index: body-body manifolds (`recordContact`), body against triangle meshes, heightfields and voxels (`testStaticForChild`), the CCD `PreSolve` defaults and `resolveImpact3D` (`ccdHit3D.childA`/`childB`), and XPBD particles against compound children. Combine rules (geometric-mean friction, max restitution) are unchanged. Only top-level children count, matching the child indices contacts and events carry. Damping stays the body's.
+- **Triangle meshes**: `NewTriMeshColliderWithMaterials` takes `TriangleMaterials` per input triangle and drops the entries of the triangles `NewTriMeshCollider` skips, since a caller cannot know which degenerate triangles disappear after its own transform.
+- **Queries**: `RaycastHit.Material()` resolves the struck child's material, else `Body.Material`, or the mesh or terrain `Materials` entry at `MaterialIndex`, so ray and shape casts answer "which surface" in one call. `Body.ChildMaterial(i)` does the same from `ContactEvent.ChildIndexA`/`B` without widening `ContactEvent`.
+- **glTF and scenes**: `NodeCollider.Surface` reads `extras.collider.surface`. `BuildBodyShape` gives a node with any of friction, restitution or surface one complete material, filling unset values from the new `BodyShapeOptions.Friction`/`Restitution`; nodes with equal values share a pointer. Triangle-mesh nodes go to `BodyShape.ConcaveMaterials` (entry 0 nil) and `ConcaveTriangleMaterials`, which `sceneformat` hands to `NewTriMeshColliderWithMaterials`; `sceneformat` passes the body's resolved friction and restitution (`staticSurface`, which matches what the body ends up with). `BodyShape.Shape` keeps a lone child with a material as a one-child compound.
+- **Snapshots and checksums**: `SnapshotVersion` 10 adds `BodySnapshot.ChildMaterialIndices` into the shared table; `Save` strips child pointers from the cloned shape, and `Restore` validates the indices, keeps a caller's matching pointer in place and re-shares restored ones. An older build refuses the snapshot instead of dropping child materials. `Checksum` hashes a child material only when set, so existing worlds and the golden trajectories keep their hashes.
+
+## Alternatives considered
+
+- **A separate `SurfaceMaterial` with optional `*float32` friction and restitution**: this was the first implementation, written before per-triangle materials landed on main. It let a node override one value and inherit the other live, but on top of main it would put two material systems on `TriMeshCollider` and a second snapshot table, which that note had already rejected. The cost of reusing `PhysicsMaterial` is that unset values are baked at build time, so a later change to the body's material does not reach a child that overrode only one value.
+- **One `TriMeshCollider` per distinct node material**: no per-triangle state, but `PhysicsScene.TriMeshes3D` maps an object to one collider and object removal deletes only that one.
+- **Material or surface fields on `ContactEvent`**: convenient, but static meshes produce no events and every event construction site would need the lookup; the child index plus `Body.ChildMaterial` already identifies the part.
+- **Reusing `extras.collider.tag` as the surface name**: `Tag` defaults to the node's base name and identifies the node, not its material.
+
+## Consequences
+
+- **Benefits**: per-node values authored by tools such as Kiln's `surfacetype` take effect per part; ray and shape casts report the struck material and its name; models without per-node values build the same shapes and checksums as before.
+- **Costs and known limits**: nested compound children use their top-level child's material. Child materials bake unset values from the body at build time. `BuildColliders` (one static body per node) already applied per-node friction and restitution and still carries no surface name. `vehicle3d` tire friction still reads the body's scalar friction, as it does for per-triangle materials. Snapshots now write version 10.
+- **Verification**: `pkg/physics3d/child_material_test.go` slides a crate across an icy and a gravel half as compound children and as triangles of one mesh against plain baselines, bounces a fast ball off a restitution child through the CCD sweep, checks raycast, shape cast and contact-event lookups, and round-trips shared child materials through in-place, fresh and JSON restores with matching checksums and rejection of bad indices; `TestBuildBodyShapeKeepsNodeMaterials` and `TestParseNodeColliderExtras` cover the glTF side; `TestBuildPhysics3DModelCollidersPerNodeSurfaces` pushes a crate across a scene model's two nodes for box and triangle-mesh nodes.

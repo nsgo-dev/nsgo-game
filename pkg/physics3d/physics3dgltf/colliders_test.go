@@ -618,3 +618,84 @@ func TestBuildBodyShapeDecomposeConcave(t *testing.T) {
 		t.Fatalf("decomposed glTF L-bracket sealed concave corner: %+v", c)
 	}
 }
+
+func TestBuildBodyShapeKeepsNodeMaterials(t *testing.T) {
+	nodes := []map[string]any{
+		{"name": "Ice-boxcolonly", "mesh": 0, "translation": []float32{-1, 0, 0}, "extras": map[string]any{"collider": map[string]any{"friction": 0, "surface": "ice"}}},
+		{"name": "Rubber-convcolonly", "mesh": 0, "translation": []float32{1, 0, 0}, "extras": map[string]any{"collider": map[string]any{"restitution": 0.9}}},
+		{"name": "Plain-spherecolonly", "mesh": 0, "translation": []float32{0, 1, 0}},
+		{"name": "Rock-colonly", "mesh": 0, "translation": []float32{0, -2, 0}},
+		{"name": "Mud-colonly", "mesh": 0, "translation": []float32{0, -4, 0}, "extras": map[string]any{"collider": map[string]any{"friction": 1, "surface": "mud"}}},
+		{"name": "Sand-colonly", "mesh": 0, "translation": []float32{0, -6, 0}},
+		{"name": "Ice2-boxcolonly", "mesh": 0, "translation": []float32{-3, 0, 0}, "extras": map[string]any{"collider": map[string]any{"friction": 0, "surface": "ice"}}},
+	}
+	doc, err := gltf.Load(buildGLTFJSONWithBoxMesh(t, nodes, []int{0, 1, 2, 3, 4, 5, 6}), nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	ncs, err := doc.ColliderNodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opts := physics3dgltf.BodyShapeOptions{Friction: 0.6, Restitution: 0.2}
+	bs := physics3dgltf.BuildBodyShape(doc, ncs, opts)
+	if len(bs.Children) != 4 {
+		t.Fatalf("%d children, want 4", len(bs.Children))
+	}
+	if m := bs.Children[0].Material; m == nil || *m != (physics3d.PhysicsMaterial{Name: "ice", Friction: 0, Restitution: 0.2}) {
+		t.Fatalf("ice child material = %+v, want ice with friction 0 and the body's restitution", m)
+	}
+	if m := bs.Children[1].Material; m == nil || m.Name != "" || m.Friction != 0.6 || !approx(m.Restitution, 0.9, 1e-6) {
+		t.Fatalf("rubber child material = %+v, want restitution 0.9 and the body's friction", m)
+	}
+	if m := bs.Children[2].Material; m != nil {
+		t.Fatalf("plain child material = %+v, want nil", m)
+	}
+	if bs.Children[3].Material != bs.Children[0].Material {
+		t.Fatal("two nodes with equal values did not share one material")
+	}
+
+	// Rock's 12 triangles come before the first node with an override, Mud's 12 carry it and Sand's 12 keep the mesh's own material.
+	if len(bs.ConcaveMaterials) != 2 || bs.ConcaveMaterials[0] != nil || *bs.ConcaveMaterials[1] != (physics3d.PhysicsMaterial{Name: "mud", Friction: 1, Restitution: 0.2}) || len(bs.ConcaveTriangleMaterials) != 36 {
+		t.Fatalf("concave materials = %+v with %d triangle entries, want [nil mud] and 36", bs.ConcaveMaterials, len(bs.ConcaveTriangleMaterials))
+	}
+	for i, idx := range bs.ConcaveTriangleMaterials {
+		want := uint16(0)
+		if i >= 12 && i < 24 {
+			want = 1
+		}
+		if idx != want {
+			t.Fatalf("ConcaveTriangleMaterials[%d] = %d, want %d", i, idx, want)
+		}
+	}
+	tm := physics3d.NewTriMeshColliderWithMaterials(bs.ConcaveVertices, bs.ConcaveIndices, bs.ConcaveMaterials, bs.ConcaveTriangleMaterials)
+	w := physics3d.NewWorld()
+	w.AddTriMesh(tm)
+	for _, probe := range []struct {
+		y    float32
+		name string
+	}{{-2, ""}, {-4, "mud"}, {-6, ""}} {
+		hit, ok := w.RaycastFirst(physics3d.Vec3{Y: probe.y, Z: 5}, physics3d.Vec3{Y: probe.y, Z: -5})
+		if !ok {
+			t.Fatalf("ray at y %v missed the mesh", probe.y)
+		}
+		if m := hit.Material(); (m == nil) != (probe.name == "") || (m != nil && m.Name != probe.name) {
+			t.Fatalf("ray at y %v hit material %+v, want %q", probe.y, m, probe.name)
+		}
+	}
+
+	// One node with an override stays a compound child so its material is not lost.
+	if shape, ok := physics3dgltf.BuildBodyShape(doc, ncs[:1], opts).Shape(); !ok || shape.Kind != physics3d.ShapeCompound || len(shape.Children) != 1 || shape.Children[0].Material == nil {
+		t.Fatalf("single overridden Shape() = %+v, %v; want a compound of one child keeping its material", shape, ok)
+	}
+
+	// Models without per-node values gather exactly as before: no materials anywhere.
+	plain := physics3dgltf.BuildBodyShape(doc, []gltf.NodeCollider{ncs[2], ncs[3], ncs[5]}, opts)
+	if plain.ConcaveMaterials != nil || plain.ConcaveTriangleMaterials != nil || plain.Children[0].Material != nil {
+		t.Fatalf("plain nodes carried materials: %+v", plain)
+	}
+	if shape, ok := physics3dgltf.BuildBodyShape(doc, []gltf.NodeCollider{ncs[2]}, opts).Shape(); !ok || shape.Kind != physics3d.ShapeSphere {
+		t.Fatalf("single plain Shape() = %+v, %v; want the bare sphere", shape, ok)
+	}
+}

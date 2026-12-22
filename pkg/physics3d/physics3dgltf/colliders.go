@@ -2,6 +2,8 @@ package physics3dgltf
 
 import (
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -678,6 +680,9 @@ type BodyShapeOptions struct {
 	DecomposeConcave bool
 	// DecomposeOptions configures physics3d.DecomposeMesh when DecomposeConcave is true. When MaxVerticesPerHull <= 0, MaxHullVertices is used.
 	DecomposeOptions physics3d.DecomposeOptions
+	// Friction and Restitution are the body's own values. They fill in whichever of extras.collider.friction and restitution a node with an override leaves unset, since each node's part gets one complete physics3d.PhysicsMaterial.
+	Friction    float32
+	Restitution float32
 }
 
 // BodyShape is the collision of a set of glTF collider nodes gathered onto one body, in the body's frame.
@@ -687,14 +692,17 @@ type BodyShape struct {
 	// ConcaveVertices and ConcaveIndices hold the triangles of the triangle-mesh nodes, for a static TriMeshCollider placed with the body.
 	ConcaveVertices []physics3d.Vec3
 	ConcaveIndices  []uint32
+	// ConcaveMaterials and ConcaveTriangleMaterials carry the triangle-mesh nodes' materials onto their triangles, as physics3d.NewTriMeshColliderWithMaterials takes them with ConcaveVertices and ConcaveIndices: one ConcaveTriangleMaterials entry per triangle of ConcaveIndices, indexing ConcaveMaterials, whose entry 0 is nil for the triangles of nodes without an override. Both are empty when no triangle-mesh node has one.
+	ConcaveMaterials         []*physics3d.PhysicsMaterial
+	ConcaveTriangleMaterials []uint16
 }
 
-// Shape returns the body's shape: the only child's shape placed by its offset and rotation when there is one child with no trigger flag, layer or mask of its own, and a ShapeCompound of Children otherwise. ok is false when there are no children.
+// Shape returns the body's shape: the only child's shape placed by its offset and rotation when there is one child with no trigger flag, layer, mask or material of its own, and a ShapeCompound of Children otherwise. ok is false when there are no children.
 func (s BodyShape) Shape() (shape physics3d.Shape, ok bool) {
 	switch {
 	case len(s.Children) == 0:
 		return physics3d.Shape{}, false
-	case len(s.Children) == 1 && !s.Children[0].Trigger && s.Children[0].Layer == 0 && s.Children[0].Mask == 0:
+	case len(s.Children) == 1 && !s.Children[0].Trigger && s.Children[0].Layer == 0 && s.Children[0].Mask == 0 && s.Children[0].Material == nil:
 		return s.Children[0].LocalShape(), true
 	default:
 		return physics3d.CompoundShape(s.Children...), true
@@ -703,11 +711,30 @@ func (s BodyShape) Shape() (shape physics3d.Shape, ok bool) {
 
 // BuildBodyShape builds nodes, collider annotations of doc such as gltf.Document.ColliderNodes returns, as the shape of one body: a model's convex decomposition becomes a compound of hulls that moves as one. Each node's WorldMatrix places it in the body's frame rather than the world, so a caller attaching a model to a body passes the nodes' transforms relative to the model's root, multiplied by any scale the body's object carries.
 //
-// Box, sphere and capsule nodes keep the primitive shapes BuildColliders makes for them (a box under a sheared transform becomes the hull of its mesh), convex nodes become ConvexHull shapes, and each child keeps its node's trigger flag and layer and mask overrides. Friction and restitution overrides are dropped, since a body has one of each. A node without a mesh where one is needed, or whose mesh spans no volume, is skipped.
+// Box, sphere and capsule nodes keep the primitive shapes BuildColliders makes for them (a box under a sheared transform becomes the hull of its mesh), convex nodes become ConvexHull shapes, and each child keeps its node's trigger flag and layer and mask overrides. A node that sets extras.collider.friction, restitution or surface gets a physics3d.PhysicsMaterial with those values, named by surface, and opts.Friction and opts.Restitution for what it leaves unset: its children's CompoundChild.Material, or its triangles' ConcaveMaterials entry. Nodes with equal values share one material. A node without a mesh where one is needed, or whose mesh spans no volume, is skipped.
 func BuildBodyShape(doc *gltf.Document, nodes []gltf.NodeCollider, opts BodyShapeOptions) BodyShape {
 	var out BodyShape
 	if doc == nil {
 		return out
+	}
+	shared := make(map[physics3d.PhysicsMaterial]*physics3d.PhysicsMaterial)
+	nodeMaterial := func(nc gltf.NodeCollider) *physics3d.PhysicsMaterial {
+		if !nc.HasFriction && !nc.HasRestitution && nc.Surface == "" {
+			return nil
+		}
+		m := physics3d.PhysicsMaterial{Friction: opts.Friction, Restitution: opts.Restitution, Name: nc.Surface}
+		if nc.HasFriction {
+			m.Friction = nc.Friction
+		}
+		if nc.HasRestitution {
+			m.Restitution = clamp32(nc.Restitution, 0, 1)
+		}
+		if p, ok := shared[m]; ok {
+			return p
+		}
+		p := &m
+		shared[m] = p
+		return p
 	}
 	for _, nc := range nodes {
 		var mesh *gltf.Mesh
@@ -718,7 +745,8 @@ func BuildBodyShape(doc *gltf.Document, nodes []gltf.NodeCollider, opts BodyShap
 			localBounds, hasBounds = gltfMeshLocalBounds(*mesh)
 		}
 		world := effectiveWorldMat4(nc.WorldMatrix)
-		child := physics3d.CompoundChild{Trigger: nc.IsTrigger}
+		material := nodeMaterial(nc)
+		child := physics3d.CompoundChild{Trigger: nc.IsTrigger, Material: material}
 		if nc.HasLayer {
 			child.Layer = physics3d.LayerMask(nc.Layer)
 		}
@@ -774,8 +802,12 @@ func BuildBodyShape(doc *gltf.Document, nodes []gltf.NodeCollider, opts BodyShap
 			}
 			if mesh != nil {
 				flip := mat4Det3x3(world) < 0
+				first := len(out.ConcaveIndices) / 3
 				for _, prim := range mesh.Primitives {
 					out.ConcaveVertices, out.ConcaveIndices = appendGLTFPrimitiveTriangles(prim, world, flip, out.ConcaveVertices, out.ConcaveIndices)
+				}
+				if material != nil {
+					out.addConcaveMaterial(material, first)
 				}
 			}
 		case gltf.ColliderConvex:
@@ -799,7 +831,36 @@ func BuildBodyShape(doc *gltf.Document, nodes []gltf.NodeCollider, opts BodyShap
 			out.Children = append(out.Children, child)
 		}
 	}
+	if len(out.ConcaveMaterials) > 0 {
+		out.padConcaveTriangleMaterials(len(out.ConcaveIndices)/3, 0)
+	}
 	return out
+}
+
+// addConcaveMaterial gives material to the triangles of ConcaveIndices from first on, the ones the last triangle-mesh node appended, after the earlier triangles not yet listed in ConcaveTriangleMaterials get entry 0, which is nil.
+func (s *BodyShape) addConcaveMaterial(material *physics3d.PhysicsMaterial, first int) {
+	if len(s.ConcaveMaterials) == 0 {
+		s.ConcaveMaterials = []*physics3d.PhysicsMaterial{nil}
+	}
+	idx := slices.Index(s.ConcaveMaterials, material)
+	if idx < 0 {
+		if len(s.ConcaveMaterials) > math.MaxUint16 {
+			// TriangleMaterials holds uint16 indices; past 65535 distinct materials the rest keep the body's.
+			idx = 0
+		} else {
+			idx = len(s.ConcaveMaterials)
+			s.ConcaveMaterials = append(s.ConcaveMaterials, material)
+		}
+	}
+	s.padConcaveTriangleMaterials(first, 0)
+	s.padConcaveTriangleMaterials(len(s.ConcaveIndices)/3, uint16(idx))
+}
+
+// padConcaveTriangleMaterials gives the triangles from len(ConcaveTriangleMaterials) up to n the material entry idx.
+func (s *BodyShape) padConcaveTriangleMaterials(n int, idx uint16) {
+	for len(s.ConcaveTriangleMaterials) < n {
+		s.ConcaveTriangleMaterials = append(s.ConcaveTriangleMaterials, idx)
+	}
 }
 
 func abs32(x float32) float32 {

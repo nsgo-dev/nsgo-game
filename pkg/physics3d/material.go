@@ -12,6 +12,8 @@ type PhysicsMaterial struct {
 	LinearDamping float32 `json:"linearDamping"`
 	// AngularDamping reduces angular velocity smoothly over time (>= 0).
 	AngularDamping float32 `json:"angularDamping"`
+	// Name optionally names the surface (for example "ice" or "metal") for gameplay lookups such as footstep or impact sounds through RaycastHit.Material. The solver ignores it.
+	Name string `json:"name,omitempty"`
 }
 
 // ApplyMaterial copies m's surface and damping properties onto b, clamping them
@@ -65,6 +67,22 @@ func (b *Body) effectiveAngularDamping() float32 {
 		return clampNonNegative32(b.Material.AngularDamping)
 	}
 	return clampNonNegative32(b.AngularDamping)
+}
+
+// ChildMaterial returns the Material of b's top-level compound child childIndex, or nil when b is not a compound, childIndex is out of range (such as the -1 ContactEvent and RaycastHit report for a non-compound body), or the child has none.
+func (b *Body) ChildMaterial(childIndex int) *PhysicsMaterial {
+	if b == nil || b.Shape.Kind != ShapeCompound || childIndex < 0 || childIndex >= len(b.Shape.Children) {
+		return nil
+	}
+	return b.Shape.Children[childIndex].Material
+}
+
+// childSurface returns the clamped friction and restitution of contacts on b's top-level compound child childIndex: the child's Material when it has one, and b's effective material otherwise.
+func (b *Body) childSurface(childIndex int) (friction, restitution float32) {
+	if m := b.ChildMaterial(childIndex); m != nil {
+		return clampNonNegative32(m.Friction), clampUnit32(m.Restitution)
+	}
+	return b.effectiveFriction(), b.effectiveRestitution()
 }
 
 func clampNonNegative32(v float32) float32 {

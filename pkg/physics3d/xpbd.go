@@ -1638,7 +1638,8 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 					if b.SurfaceVel != (Vec3{}) || b.SurfaceAngularVel != (Vec3{}) {
 						sv = bodySurfacePointVel(b, c.Point.Sub(b.WorldCenterOfMass()))
 					}
-					applySurface(toVec3d(c.Normal), float64(c.Depth), float64(b.effectiveFriction()), float64(b.effectiveRestitution()), sv)
+					childFriction, childRestitution := b.childSurface(ci)
+					applySurface(toVec3d(c.Normal), float64(c.Depth), float64(childFriction), float64(childRestitution), sv)
 					pShape, pBounds = makeParticleShape()
 				}
 			}

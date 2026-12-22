@@ -268,7 +268,7 @@ Author level colliders directly alongside visual geometry in Blender using colli
 | `-capsulecol` / `-capsulecolonly` | Capsule (`ColliderCapsule`) | Yes / No |
 | `-convcol` / `-convcolonly` | Convex hull (`ColliderConvex`) | Yes / No |
 
-Suffix matching is case-insensitive and strips Blender's trailing duplicate numbers (such as `Wall-colonly.001`). Nodes can also declare `extras.collider` (as a shape string, `true`/`false`, or an object with `shape`/`type`, `draw`/`only`/`visible`, `trigger`, `tag`, `center`, `halfExtents`/`size`, `radius`, `height`, `friction`, `restitution`, `layer`, and `mask`) — including on meshless Empty nodes.
+Suffix matching is case-insensitive and strips Blender's trailing duplicate numbers (such as `Wall-colonly.001`). Nodes can also declare `extras.collider` (as a shape string, `true`/`false`, or an object with `shape`/`type`, `draw`/`only`/`visible`, `trigger`, `tag`, `center`, `halfExtents`/`size`, `radius`, `height`, `friction`, `restitution`, `surface`, `layer`, and `mask`) — including on meshless Empty nodes.
 
 - **Filter visual draws**: `scenemodel.Build` skips them for you; elsewhere call `doc.DrawableNodes()` (or `doc.SceneDrawableNodes(sceneIdx)` / `node.IsDrawable()`) so `-colonly` and `draw: false` nodes are excluded from rendering.
 - **Use them in a scene**: a scene object with this model, a `body3d` and no `collider3d` takes its shape from the nodes, so several `-convcolonly` hulls of a convex decomposition move as one compound body ([details](physics3d.md#authoring-in-scene-files)).

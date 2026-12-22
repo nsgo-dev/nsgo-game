@@ -19,8 +19,9 @@ import (
 // Version 7 added per-triangle and per-cell material tables (MaterialIndices, TriangleMaterials, CellMaterials) and indexed TriMesh topology (VertexCount, Indices) on TriMeshSnapshot and HeightfieldSnapshot.
 // Version 8 added BodySnapshot.AllowedDOFs, SurfaceVel, SurfaceAngularVel, Force, and Torque, plus TriMeshSnapshot.SurfaceVel and SurfaceAngularVel.
 // Version 9 added HeightfieldSnapshot.Diagonal and Holes for configurable quad diagonals and per-cell carved terrain holes.
-// Restore still reads version 1 through 8 snapshots and refuses any other version.
-const SnapshotVersion = 9
+// Version 10 added BodySnapshot.ChildMaterialIndices for per-child CompoundChild.Material.
+// Restore still reads version 1 through 9 snapshots and refuses any other version.
+const SnapshotVersion = 10
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -73,6 +74,9 @@ type BodySnapshot struct {
 	LastEffectiveDOFs AllowedDOFs `json:"lastEffectiveDOFs,omitempty"`
 	HavePose          bool        `json:"havePose,omitempty"`
 	RestingOnVoxel    bool        `json:"restingOnVoxel,omitempty"`
+
+	// ChildMaterialIndices maps each top-level compound child of Shape to its CompoundChild.Material in WorldSnapshot.Materials (-1 for none); Shape's children carry no Material of their own. It is empty when no child has a material.
+	ChildMaterialIndices []int `json:"childMaterialIndices,omitempty"`
 }
 
 // PairKeySnapshot is a JSON-serializable body ID pair.
@@ -1315,7 +1319,25 @@ func (w *World) Save() WorldSnapshot {
 				idx := internMaterial(b.Material)
 				matIdx = &idx
 			}
-			snap.Bodies = append(snap.Bodies, snapshotBody3D(b, matIdx))
+			bs := snapshotBody3D(b, matIdx)
+			if bs.Shape.Kind == ShapeCompound {
+				// snapshotBody3D cloned the children, so clearing Material here leaves b untouched.
+				for ci := range bs.Shape.Children {
+					child := &bs.Shape.Children[ci]
+					if child.Material == nil {
+						continue
+					}
+					if bs.ChildMaterialIndices == nil {
+						bs.ChildMaterialIndices = make([]int, len(bs.Shape.Children))
+						for k := range bs.ChildMaterialIndices {
+							bs.ChildMaterialIndices[k] = -1
+						}
+					}
+					bs.ChildMaterialIndices[ci] = internMaterial(child.Material)
+					child.Material = nil
+				}
+			}
+			snap.Bodies = append(snap.Bodies, bs)
 		}
 	}
 
@@ -1731,6 +1753,14 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		if bs.MaterialIndex != nil && (*bs.MaterialIndex < 0 || *bs.MaterialIndex >= len(snap.Materials)) {
 			return fmt.Errorf("physics3d: bodies[%d] has out-of-range materialIndex %d (materials len %d)", i, *bs.MaterialIndex, len(snap.Materials))
 		}
+		if len(bs.ChildMaterialIndices) > 0 && (bs.Shape.Kind != ShapeCompound || len(bs.ChildMaterialIndices) != len(bs.Shape.Children)) {
+			return fmt.Errorf("physics3d: bodies[%d] has %d childMaterialIndices for %d compound children", i, len(bs.ChildMaterialIndices), len(bs.Shape.Children))
+		}
+		for j, idx := range bs.ChildMaterialIndices {
+			if idx < -1 || idx >= len(snap.Materials) {
+				return fmt.Errorf("physics3d: bodies[%d].childMaterialIndices[%d] has out-of-range materialIndex %d (materials len %d)", i, j, idx, len(snap.Materials))
+			}
+		}
 		if bs.AllowedDOFs&^LockAll != 0 || bs.LastEffectiveDOFs&^LockAll != 0 {
 			return fmt.Errorf("physics3d: bodies[%d] has invalid allowedDOFs bitmask %#x", i, uint8(bs.AllowedDOFs|bs.LastEffectiveDOFs))
 		}
@@ -1816,6 +1846,21 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			claimedMaterials[existing.Material] = true
 		}
 	}
+	for _, bs := range snap.Bodies {
+		existing := existingByID[bs.ID]
+		if existing == nil {
+			continue
+		}
+		for j, idx := range bs.ChildMaterialIndices {
+			if idx < 0 || resolvedMaterials[idx] != nil {
+				continue
+			}
+			if em := existing.ChildMaterial(j); em != nil && !claimedMaterials[em] && *em == snap.Materials[idx] {
+				resolvedMaterials[idx] = em
+				claimedMaterials[em] = true
+			}
+		}
+	}
 	existingTriByID := make(map[int]*TriMeshCollider, len(w.triMeshes))
 	for _, tm := range w.triMeshes {
 		if tm != nil {
@@ -1887,6 +1932,11 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			}
 		}
 		applyBody3DSnapshot(dst, bs, mat, snap.Version)
+		for j, idx := range bs.ChildMaterialIndices {
+			if idx >= 0 {
+				dst.Shape.Children[j].Material = resolvedMaterials[idx]
+			}
+		}
 		restoredBodies[i] = dst
 		bodyByID[dst.ID] = dst
 	}
@@ -2543,6 +2593,12 @@ func hashShape3D(h *detmath.Hasher, s Shape) {
 			h.WriteFloat32(c.Mass)
 			h.WriteFloat32(c.Density)
 			h.WriteBool(c.Trigger)
+			if c.Material != nil {
+				// Hashed only when set so worlds without child materials keep their checksums.
+				h.WriteUint8(1)
+				h.WriteFloat32(c.Material.Friction)
+				h.WriteFloat32(c.Material.Restitution)
+			}
 			h.WriteUint32(uint32(c.Layer))
 			h.WriteUint32(uint32(c.Mask))
 		}

@@ -291,3 +291,75 @@ func TestCollider3DShapesValidation(t *testing.T) {
 		t.Fatalf("ParseColliderShapes3D = %v, %v; want one sphere with defaults filled in", got, err)
 	}
 }
+
+// roadGLTF is a road of two collider nodes of the kind suffix names (for example "boxcolonly"), an icy left half 6 wide with its top at y 0.5 and a gravel right half 2 cm lower so a crate steps down onto it instead of catching the seam, each with extrasFmt formatted with its friction and surface ("" for none).
+func roadGLTF(suffix, extrasFmt string) []byte {
+	extras := func(friction float64, surface string) string {
+		if extrasFmt == "" {
+			return ""
+		}
+		return fmt.Sprintf(`, "extras": `+extrasFmt, friction, surface)
+	}
+	return unitCubeGLTF(fmt.Sprintf(`[
+  {"name": "Ice-%s", "mesh": 0, "translation": [-3, 0.25, 0], "scale": [6, 0.5, 4]%s},
+  {"name": "Gravel-%s", "mesh": 0, "translation": [3, 0.24, 0], "scale": [6, 0.48, 4]%s}
+]`, suffix, extras(0, "ice"), suffix, extras(1, "gravel")), []int{0, 1})
+}
+
+// slideCrateAcrossRoad builds a static object drawing model and a 0.5 m crate pushed at 4 m/s along +X from x = -5, and returns the scene with the crate's X position and velocity after 0.5 s, while it is still on the left half, and after 4 s.
+func slideCrateAcrossRoad(t *testing.T, model []byte) (ps *sceneformat.PhysicsScene, midX, midVX, endX, endVX float32) {
+	t.Helper()
+	ps = buildModelCollidersScene(t, sceneformat.FSAssets{FS: fstest.MapFS{"models/road.gltf": &fstest.MapFile{Data: model}}},
+		sceneformat.ObjectDoc{
+			ID: "road", Model: "models/road.gltf",
+			Components: map[string]any{"body3d": map[string]any{"version": 1, "kind": "static"}},
+		},
+		sceneformat.ObjectDoc{
+			ID: "crate", X: -5, Y: 0.75,
+			Components: map[string]any{
+				"body3d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0, "vx": 4.0, "lockRotation": true},
+				"collider3d": map[string]any{"version": 1, "shape": "box", "width": 0.5, "height": 0.5, "depth": 0.5},
+			},
+		},
+	)
+	stepPhysics(ps, 0.5)
+	crate := ps.Bodies3D["crate"]
+	midX, midVX = crate.Pos.X, crate.Vel.X
+	stepPhysics(ps, 3.5)
+	return ps, midX, midVX, crate.Pos.X, crate.Vel.X
+}
+
+func TestBuildPhysics3DModelCollidersPerNodeSurfaces(t *testing.T) {
+	const surfaced = `{"collider": {"friction": %v, "surface": %q}}`
+	for _, tc := range []struct {
+		name, suffix string
+	}{
+		{"compound of boxes", "boxcolonly"},
+		{"static triangle mesh", "colonly"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Without per-node values the road's own friction stops the crate on the left half, as before.
+			_, _, _, endX, endVX := slideCrateAcrossRoad(t, roadGLTF(tc.suffix, ""))
+			if endX > -2 || math.Abs(float64(endVX)) > 0.05 {
+				t.Fatalf("crate on a plain road ends at x %v moving %v, want it stopped on the left half", endX, endVX)
+			}
+
+			ps, midX, midVX, endX, endVX := slideCrateAcrossRoad(t, roadGLTF(tc.suffix, surfaced))
+			if midX > -2 || midVX < 3.9 {
+				t.Fatalf("crate on the ice is at x %v moving %v after 0.5 s, want it still sliding at about 4 m/s", midX, midVX)
+			}
+			if endX < 0.3 || endX > 3 || math.Abs(float64(endVX)) > 0.05 {
+				t.Fatalf("crate ends at x %v moving %v, want it stopped on the gravel near the seam", endX, endVX)
+			}
+			for _, probe := range []struct {
+				x    float32
+				name string
+			}{{-3, "ice"}, {3, "gravel"}} {
+				hit, ok := ps.World3D.RaycastFirst(physics3d.Vec3{X: probe.x, Y: 2}, physics3d.Vec3{X: probe.x, Y: -1})
+				if m := hit.Material(); !ok || m == nil || m.Name != probe.name {
+					t.Fatalf("ray at x %v hit %+v with material %+v, want %q", probe.x, hit, m, probe.name)
+				}
+			}
+		})
+	}
+}
