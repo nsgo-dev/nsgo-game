@@ -2247,10 +2247,19 @@ func (g *NavAgentGroup) PrepareStep(dt time.Duration) {
 // steering agent i toward velocities[i] (or toward DesiredVelocity when i >= len(velocities)).
 // Non-finite velocities are treated as zero.
 func (g *NavAgentGroup) MoveWithVelocities(velocities []core.Point, dt time.Duration) {
+	g.MoveWithVelocitiesMasked(velocities, nil, dt)
+}
+
+// MoveWithVelocitiesMasked runs the movement phase of a group step for dt after PrepareStep,
+// like MoveWithVelocities, skipping any agent i where i < len(skip) && skip[i].
+func (g *NavAgentGroup) MoveWithVelocitiesMasked(velocities []core.Point, skip []bool, dt time.Duration) {
 	if g == nil || dt <= 0 {
 		return
 	}
 	for i, a := range g.agents {
+		if i < len(skip) && skip[i] {
+			continue
+		}
 		if i >= len(velocities) {
 			a.stepMovement(dt)
 			continue

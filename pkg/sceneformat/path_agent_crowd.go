@@ -471,14 +471,24 @@ func (pa *pathAgentRuntime) onLinkCallback() func(*pathfind.NavAgent, pathfind.N
 }
 
 func (pa *pathAgentRuntime) ensureAgent(s *BuiltScene, bo *BuiltObject) *pathfind.NavAgent {
+	agent, _ := pa.ensureAgentWithSwitch(s, bo)
+	return agent
+}
+
+func (pa *pathAgentRuntime) ensureAgentWithSwitch(s *BuiltScene, bo *BuiltObject) (*pathfind.NavAgent, bool) {
 	if s == nil || bo == nil || bo.Doc == nil {
-		return nil
+		return nil, false
 	}
 	tiled := s.TiledNavMesh2D
 	plain := s.NavMesh2D
 	if tiled == nil && plain == nil {
 		s.detachPathAgentFromCrowd(pa)
-		return nil
+		if pa.agent != nil {
+			pa.agent.SetMesh(nil)
+			pa.mesh = nil
+			pa.tiledMesh = nil
+		}
+		return nil, false
 	}
 
 	if pa.agent == nil {
@@ -507,18 +517,22 @@ func (pa *pathAgentRuntime) ensureAgent(s *BuiltScene, bo *BuiltObject) *pathfin
 		pa.lastSyncedY = wy
 		s.syncPathAgentCrowdMembership(bo, pa)
 		if pa.hasPending {
+			pa.arrivedEmitted = false
 			pa.unreachableEmitted = false
 			pa.agent.SetTarget(core.Point{X: core.Points(pa.pendingX), Y: core.Points(pa.pendingY)})
 			pa.hasPending = false
 		}
-		return pa.agent
+		return pa.agent, false
 	}
 
+	meshSwitched := false
 	if tiled != nil {
 		if pa.tiledMesh != tiled {
 			pa.agent.SetTiledMesh(tiled)
 			pa.tiledMesh = tiled
 			pa.mesh = nil
+			pa.unreachableEmitted = false
+			meshSwitched = true
 			if s.navCrowd2D != nil {
 				s.navCrowd2D.InvalidateAgentBoundary(pa.agent)
 			}
@@ -527,6 +541,8 @@ func (pa *pathAgentRuntime) ensureAgent(s *BuiltScene, bo *BuiltObject) *pathfin
 		pa.agent.SetMesh(plain)
 		pa.mesh = plain
 		pa.tiledMesh = nil
+		pa.unreachableEmitted = false
+		meshSwitched = true
 		if s.navCrowd2D != nil {
 			s.navCrowd2D.InvalidateAgentBoundary(pa.agent)
 		}
@@ -534,16 +550,60 @@ func (pa *pathAgentRuntime) ensureAgent(s *BuiltScene, bo *BuiltObject) *pathfin
 
 	s.syncPathAgentCrowdMembership(bo, pa)
 	if pa.hasPending {
+		pa.arrivedEmitted = false
 		pa.unreachableEmitted = false
 		pa.agent.SetTarget(core.Point{X: core.Points(pa.pendingX), Y: core.Points(pa.pendingY)})
 		pa.hasPending = false
 	}
-	return pa.agent
+	return pa.agent, meshSwitched
 }
 
 type pathAgentStepItem struct {
-	oc        *objectControllers
-	prevState pathfind.NavAgentState
+	oc           *objectControllers
+	meshSwitched bool
+}
+
+type navObstaclePolyEdge2D struct {
+	ax, ay, bx, by float64
+	nx, ny         float64
+}
+
+func setObjectWorldPosLocal2D(bo *BuiltObject, wx, wy float32) {
+	if bo == nil || bo.Doc == nil {
+		return
+	}
+	if bo.Parent == nil {
+		bo.Doc.X = wx
+		bo.Doc.Y = wy
+		return
+	}
+	if inv, ok := bo.Parent.World.Invert(); ok {
+		lp := inv.TransformPoint(math2d.Vec2{X: wx, Y: wy})
+		bo.Doc.X = lp.X
+		bo.Doc.Y = lp.Y
+	} else {
+		bo.Doc.X = wx
+		bo.Doc.Y = wy
+	}
+}
+
+func setObjectWorldRotLocal2D(bo *BuiltObject, wrot float32) {
+	if bo == nil || bo.Doc == nil {
+		return
+	}
+	if bo.Parent == nil {
+		bo.Doc.Rotation = wrot
+		return
+	}
+	if _, _, prot, psx, psy, ok := decomposeTRS(bo.Parent.World); ok {
+		if psx*psy < 0 {
+			bo.Doc.Rotation = prot - wrot
+		} else {
+			bo.Doc.Rotation = wrot - prot
+		}
+	} else {
+		bo.Doc.Rotation = wrot
+	}
 }
 
 func (s *BuiltScene) stepPathAgents(dt time.Duration) {
@@ -562,7 +622,7 @@ func (s *BuiltScene) stepPathAgents(dt time.Duration) {
 			s.detachPathAgentFromCrowd(pa)
 			continue
 		}
-		agent := pa.ensureAgent(s, bo)
+		agent, meshSwitched := pa.ensureAgentWithSwitch(s, bo)
 		if agent == nil {
 			continue
 		}
@@ -579,8 +639,8 @@ func (s *BuiltScene) stepPathAgents(dt time.Duration) {
 			}
 		}
 		s.pathAgentStepScratch = append(s.pathAgentStepScratch, pathAgentStepItem{
-			oc:        oc,
-			prevState: agent.State(),
+			oc:           oc,
+			meshSwitched: meshSwitched,
 		})
 	}
 
@@ -603,37 +663,39 @@ func (s *BuiltScene) stepPathAgents(dt time.Duration) {
 		pos := agent.Pos()
 		vel := agent.Vel()
 		state := agent.State()
+		stepTarget := agent.Target()
+		stepHasTarget := agent.HasTarget()
 
 		changed := false
 		wx, wy, wrot := objectWorldPose(bo)
 		nx, ny := float32(pos.X), float32(pos.Y)
 		if nx != wx || ny != wy {
-			setObjectWorldPos2D(bo, nx, ny)
+			setObjectWorldPosLocal2D(bo, nx, ny)
 			changed = true
 		}
 		if pa.rotateObject && (vel.X != 0 || vel.Y != 0) {
 			newRot := float32(math.Atan2(float64(vel.Y), float64(vel.X)))
 			if newRot != wrot {
-				setObjectWorldRot2D(bo, newRot)
+				setObjectWorldRotLocal2D(bo, newRot)
 				changed = true
 			}
 		}
-		pa.hasSyncedPos = true
-		pa.lastSyncedX = nx
-		pa.lastSyncedY = ny
-
 		if changed && !bo.isDead() {
 			bo.Sync()
 			if s.Physics != nil {
 				s.Physics.syncMovedObject2D(bo)
 			}
 		}
+		syncedX, syncedY := objectWorldPos(bo)
+		pa.hasSyncedPos = true
+		pa.lastSyncedX = syncedX
+		pa.lastSyncedY = syncedY
 
 		if len(pa.pendingLinks) > 0 {
 			links := slices.Clone(pa.pendingLinks)
 			pa.pendingLinks = pa.pendingLinks[:0]
 			for _, link := range links {
-				if bo.isDead() {
+				if bo.isDead() || pa.agent == nil {
 					break
 				}
 				s.emitBehaviorEvent(bo.ID, PathAgentComponentName+".link_entered", PathAgentLinkEnteredEvent{
@@ -647,35 +709,44 @@ func (s *BuiltScene) stepPathAgents(dt time.Duration) {
 					OffMesh:  link.OffMesh,
 				})
 			}
-			if bo.isDead() {
+			if bo.isDead() || pa.agent == nil {
 				continue
 			}
+			agent = pa.agent
+			state = agent.State()
 		}
 
-		if state == pathfind.NavAgentArrived && item.prevState != pathfind.NavAgentArrived {
-			tgt := agent.Target()
-			s.emitBehaviorEvent(bo.ID, PathAgentComponentName+".arrived", PathAgentArrivedEvent{
-				ObjectID: bo.ID,
-				X:        nx,
-				Y:        ny,
-				TargetX:  float32(tgt.X),
-				TargetY:  float32(tgt.Y),
-			})
-			if bo.isDead() {
-				continue
+		if state == pathfind.NavAgentArrived {
+			if !pa.arrivedEmitted && stepHasTarget && agent.HasTarget() && agent.Target() == stepTarget {
+				pa.arrivedEmitted = true
+				s.emitBehaviorEvent(bo.ID, PathAgentComponentName+".arrived", PathAgentArrivedEvent{
+					ObjectID: bo.ID,
+					X:        nx,
+					Y:        ny,
+					TargetX:  float32(stepTarget.X),
+					TargetY:  float32(stepTarget.Y),
+				})
+				if bo.isDead() || pa.agent == nil {
+					continue
+				}
+				agent = pa.agent
+				state = agent.State()
 			}
+		} else if !item.meshSwitched || state != pathfind.NavAgentMoving {
+			pa.arrivedEmitted = false
 		}
 
 		if state == pathfind.NavAgentUnreachable {
 			if !pa.unreachableEmitted {
 				tgt := agent.Target()
+				curPos := agent.Pos()
 				pa.unreachableEmitted = true
 				pa.lastUnreachableTarget = tgt
 				pa.lastUnreachableRev = agent.MeshRevision()
 				s.emitBehaviorEvent(bo.ID, PathAgentComponentName+".unreachable", PathAgentUnreachableEvent{
 					ObjectID: bo.ID,
-					X:        nx,
-					Y:        ny,
+					X:        float32(curPos.X),
+					Y:        float32(curPos.Y),
 					TargetX:  float32(tgt.X),
 					TargetY:  float32(tgt.Y),
 				})
@@ -692,7 +763,7 @@ func (s *BuiltScene) syncNavCrowdStaticObstacles2D() {
 	}
 	s.navCrowdStaticScratch = s.navCrowdStaticScratch[:0]
 
-	if len(s.navObstacles2D) > 0 {
+	if s.NavBake2D != nil {
 		s.navCrowdObstKeys = s.navCrowdObstKeys[:0]
 		for id := range s.navObstacles2D {
 			s.navCrowdObstKeys = append(s.navCrowdObstKeys, id)
@@ -710,10 +781,11 @@ func (s *BuiltScene) syncNavCrowdStaticObstacles2D() {
 			if !navObstacle2DHasAvoidanceEnabled(bo.Doc) {
 				continue
 			}
-			s.navCrowdStaticScratch = appendNavObstacleORCASegments(s.navCrowdStaticScratch, s.navObstacles2D[id].obs)
+			s.appendNavObstacleORCASegments(s.navObstacles2D[id].obs)
 		}
-	} else if s.NavBake2D == nil {
-		// Fallback when a scene sets NavMesh2D/TiledNavMesh2D manually without navregion2d baking.
+	} else {
+		// Manual NavMesh2D/TiledNavMesh2D scene without navregion2d baking: always walk visible
+		// world-space layers so untouched obstacles stay included even if one obstacle called Sync.
 		var walk func(objs []*BuiltObject)
 		walk = func(objs []*BuiltObject) {
 			for _, bo := range objs {
@@ -721,8 +793,10 @@ func (s *BuiltScene) syncNavCrowdStaticObstacles2D() {
 					continue
 				}
 				if navObstacle2DHasAvoidanceEnabled(bo.Doc) {
-					if dbg, ok, err := ExtractNavObstacle2D(bo.Doc, &bo.World); err == nil && ok && dbg.Enabled && dbg.AvoidanceEnabled && dbg.ValidObstacle {
-						s.navCrowdStaticScratch = appendNavObstacleORCASegments(s.navCrowdStaticScratch, dbg.Obstacle)
+					if st, ok := s.navObstacles2D[bo.ID]; ok {
+						s.appendNavObstacleORCASegments(st.obs)
+					} else if dbg, ok, err := ExtractNavObstacle2D(bo.Doc, &bo.World); err == nil && ok && dbg.Enabled && dbg.AvoidanceEnabled && dbg.ValidObstacle {
+						s.appendNavObstacleORCASegments(dbg.Obstacle)
 					}
 				}
 				if len(bo.Children) > 0 {
@@ -763,7 +837,7 @@ func navObstacle2DHasAvoidanceEnabled(od *ObjectDoc) bool {
 	return true
 }
 
-func appendNavObstacleORCASegments(dst []ai.ORCAObstacle, obs pathfind.NavObstacle) []ai.ORCAObstacle {
+func (s *BuiltScene) appendNavObstacleORCASegments(obs pathfind.NavObstacle) {
 	margin := float64(obs.Margin)
 	if !isFinite64(margin) || margin < 0 {
 		margin = 0
@@ -773,7 +847,7 @@ func appendNavObstacleORCASegments(dst []ai.ORCAObstacle, obs pathfind.NavObstac
 		hx := float64(obs.HalfExtents.X) + margin
 		hy := float64(obs.HalfExtents.Y) + margin
 		if !(hx > 0) || !(hy > 0) {
-			return dst
+			return
 		}
 		cx, cy := float64(obs.Center.X), float64(obs.Center.Y)
 		cosA, sinA := math.Cos(float64(obs.Angle)), math.Sin(float64(obs.Angle))
@@ -790,18 +864,17 @@ func appendNavObstacleORCASegments(dst []ai.ORCAObstacle, obs pathfind.NavObstac
 			verts[i] = math2d.Vec2{X: float32(vx), Y: float32(vy)}
 		}
 		for i := range 4 {
-			dst = append(dst, ai.ORCAObstacle{
+			s.navCrowdStaticScratch = append(s.navCrowdStaticScratch, ai.ORCAObstacle{
 				A:     verts[i],
 				B:     verts[(i+1)%4],
 				Layer: ai.ORCAMaskAll,
 			})
 		}
-		return dst
 
 	case pathfind.NavObstacleCircle:
 		r := float64(obs.Radius) + margin
 		if !(r > 0) {
-			return dst
+			return
 		}
 		segs := obs.Segments
 		if segs < 3 {
@@ -819,51 +892,45 @@ func appendNavObstacleORCASegments(dst []ai.ORCAObstacle, obs pathfind.NavObstac
 			if i == 0 {
 				first = cur
 			} else {
-				dst = append(dst, ai.ORCAObstacle{A: prev, B: cur, Layer: ai.ORCAMaskAll})
+				s.navCrowdStaticScratch = append(s.navCrowdStaticScratch, ai.ORCAObstacle{A: prev, B: cur, Layer: ai.ORCAMaskAll})
 			}
 			prev = cur
 		}
-		dst = append(dst, ai.ORCAObstacle{A: prev, B: first, Layer: ai.ORCAMaskAll})
-		return dst
+		s.navCrowdStaticScratch = append(s.navCrowdStaticScratch, ai.ORCAObstacle{A: prev, B: first, Layer: ai.ORCAMaskAll})
 
 	case pathfind.NavObstaclePolygon:
 		n := len(obs.Vertices)
 		if n < 3 {
-			return dst
+			return
 		}
 		pts := obs.Vertices
 		if margin > 0 {
-			pts = offsetNavObstaclePoly2D(pts, margin)
+			s.navCrowdPolyEdges, s.navCrowdPolyPts = offsetNavObstaclePoly2DScratch(s.navCrowdPolyEdges[:0], s.navCrowdPolyPts[:0], pts, margin)
+			pts = s.navCrowdPolyPts
 			n = len(pts)
 			if n < 3 {
-				return dst
+				return
 			}
 		}
 		for i := range n {
 			a := pts[i]
 			b := pts[(i+1)%n]
-			dst = append(dst, ai.ORCAObstacle{
+			s.navCrowdStaticScratch = append(s.navCrowdStaticScratch, ai.ORCAObstacle{
 				A:     math2d.Vec2{X: float32(a.X), Y: float32(a.Y)},
 				B:     math2d.Vec2{X: float32(b.X), Y: float32(b.Y)},
 				Layer: ai.ORCAMaskAll,
 			})
 		}
-		return dst
 	}
-	return dst
 }
 
-// offsetNavObstaclePoly2D inflates a CCW 2D polygon outward by margin > 0 for static ORCA avoidance segments.
-func offsetNavObstaclePoly2D(poly []core.Point, margin float64) []core.Point {
+// offsetNavObstaclePoly2DScratch inflates a CCW 2D polygon outward by margin > 0 for static ORCA
+// avoidance segments, reusing caller-provided scratch slices to avoid per-frame allocations.
+func offsetNavObstaclePoly2DScratch(edges []navObstaclePolyEdge2D, out []core.Point, poly []core.Point, margin float64) ([]navObstaclePolyEdge2D, []core.Point) {
 	n := len(poly)
 	if n < 3 || !(margin > 0) {
-		return poly
+		return edges, append(out, poly...)
 	}
-	type edge struct {
-		ax, ay, bx, by float64
-		nx, ny         float64
-	}
-	edges := make([]edge, 0, n)
 	for i := range n {
 		a := poly[i]
 		b := poly[(i+1)%n]
@@ -875,7 +942,7 @@ func offsetNavObstaclePoly2D(poly []core.Point, margin float64) []core.Point {
 		}
 		// Outward unit normal for CCW edge a->b is (dy/l, -dx/l).
 		nx, ny := dy/l, -dx/l
-		edges = append(edges, edge{
+		edges = append(edges, navObstaclePolyEdge2D{
 			ax: float64(a.X) + nx*margin,
 			ay: float64(a.Y) + ny*margin,
 			bx: float64(b.X) + nx*margin,
@@ -886,9 +953,8 @@ func offsetNavObstaclePoly2D(poly []core.Point, margin float64) []core.Point {
 	}
 	m := len(edges)
 	if m < 3 {
-		return poly
+		return edges, append(out, poly...)
 	}
-	out := make([]core.Point, 0, m*2)
 	for i := range m {
 		e0 := edges[(i+m-1)%m]
 		e1 := edges[i]
@@ -909,7 +975,7 @@ func offsetNavObstaclePoly2D(poly []core.Point, margin float64) []core.Point {
 			)
 		}
 	}
-	return out
+	return edges, out
 }
 
 func handlePathAgentSetAvoidance(c Call) {

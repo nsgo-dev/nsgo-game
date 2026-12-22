@@ -44,8 +44,10 @@ type NavCrowdAgentOptions struct {
 	// less to lower-priority agents; equal priorities split avoidance 50/50. Negative or
 	// non-finite values are treated as 0.
 	Priority float32
-	// Stationary marks an agent holding its position: it outputs zero velocity and forces
-	// avoiding neighbors to take full responsibility for steering around it.
+	// Stationary marks an agent holding its position: it outputs zero velocity, does not
+	// advance or enter new off-mesh links, and forces avoiding neighbors to take full
+	// responsibility for steering around it. An agent that is already mid-traversal across
+	// an off-mesh link finishes its current link traversal before holding position.
 	Stationary bool
 	// Layer is a bitmask of avoidance layers this agent occupies (0 defaults to ORCALayerDefault).
 	Layer uint32
@@ -86,6 +88,7 @@ type NavCrowd struct {
 	orcaAgents  []ORCAAgent
 	entryToORCA []int
 	solvedVels  []core.Point
+	skipMove    []bool
 	segScratch  []pathfind.NavBoundarySegment
 	obstScratch []ORCAObstacle
 
@@ -398,18 +401,27 @@ func (c *NavCrowd) Step(dt time.Duration) {
 	} else {
 		c.solvedVels = c.solvedVels[:n]
 	}
+	if cap(c.skipMove) < n {
+		c.skipMove = make([]bool, n)
+	} else {
+		c.skipMove = c.skipMove[:n]
+	}
 
 	// Phase 1: refresh cached local boundary segments and assemble ORCA agent snapshots.
+	anySkipMove := false
 	for i := range c.entries {
 		e := &c.entries[i]
 		a := e.agent
 		_, traversing := a.TraversingLink()
+		hold := e.opts.Stationary && !traversing
+		c.skipMove[i] = hold
+		if hold {
+			anySkipMove = true
+			a.SetVelocity(core.Point{})
+		}
 		if e.opts.DisableAvoidance {
 			c.entryToORCA[i] = -1
 			if e.opts.Stationary {
-				if !traversing {
-					a.SetVelocity(core.Point{})
-				}
 				c.solvedVels[i] = core.Point{}
 			} else {
 				c.solvedVels[i] = a.DesiredVelocity()
@@ -449,8 +461,7 @@ func (c *NavCrowd) Step(dt time.Duration) {
 			e.boundaryValid = true
 		}
 
-		if e.opts.Stationary && !traversing {
-			a.SetVelocity(core.Point{})
+		if hold {
 			vel = core.Point{}
 		}
 		des := a.DesiredVelocityWithClearance(acfg.Radius)
@@ -495,7 +506,11 @@ func (c *NavCrowd) Step(dt time.Duration) {
 	}
 
 	// Phase 3: integrate acceleration and move along the navmesh surface.
-	c.group.MoveWithVelocities(c.solvedVels, dt)
+	if anySkipMove {
+		c.group.MoveWithVelocitiesMasked(c.solvedVels, c.skipMove, dt)
+	} else {
+		c.group.MoveWithVelocities(c.solvedVels, dt)
+	}
 
 	// Phase 4: resolve any residual overlaps strictly along the navmesh surface.
 	if !c.cfg.DisableSeparation && len(c.orcaAgents) > 1 {

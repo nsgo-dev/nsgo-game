@@ -117,13 +117,15 @@ type LineOfSightControllerSnapshot struct {
 
 // PathAgentControllerSnapshot is the serializable state of a "path_agent" controller.
 type PathAgentControllerSnapshot struct {
-	Enabled   bool    `yaml:"enabled" json:"enabled"`
-	HasTarget bool    `yaml:"hasTarget,omitempty" json:"hasTarget,omitempty"`
-	TargetX   float32 `yaml:"targetX,omitempty" json:"targetX,omitempty"`
-	TargetY   float32 `yaml:"targetY,omitempty" json:"targetY,omitempty"`
-	VelocityX float32 `yaml:"velocityX,omitempty" json:"velocityX,omitempty"`
-	VelocityY float32 `yaml:"velocityY,omitempty" json:"velocityY,omitempty"`
-	State     string  `yaml:"state,omitempty" json:"state,omitempty"`
+	Enabled          bool    `yaml:"enabled" json:"enabled"`
+	HasTarget        bool    `yaml:"hasTarget,omitempty" json:"hasTarget,omitempty"`
+	TargetX          float32 `yaml:"targetX,omitempty" json:"targetX,omitempty"`
+	TargetY          float32 `yaml:"targetY,omitempty" json:"targetY,omitempty"`
+	VelocityX        float32 `yaml:"velocityX,omitempty" json:"velocityX,omitempty"`
+	VelocityY        float32 `yaml:"velocityY,omitempty" json:"velocityY,omitempty"`
+	State            string  `yaml:"state,omitempty" json:"state,omitempty"`
+	AvoidanceEnabled *bool   `yaml:"avoidanceEnabled,omitempty" json:"avoidanceEnabled,omitempty"`
+	Stationary       *bool   `yaml:"stationary,omitempty" json:"stationary,omitempty"`
 }
 
 // Snapshot returns a versioned, deterministic, YAML/JSON-serializable snapshot of all live
@@ -246,9 +248,13 @@ func (s *BuiltScene) Snapshot() ControllerSnapshot {
 		if oc.hasPathAgent {
 			pa := &oc.pathAgent
 			agent := pa.ensureAgent(s, bo)
+			avoid := pa.avoidanceEnabled
+			stat := pa.stationary
 			ps := &PathAgentControllerSnapshot{
-				Enabled: pa.enabled,
-				State:   pathfind.NavAgentIdle.String(),
+				Enabled:          pa.enabled,
+				State:            pathfind.NavAgentIdle.String(),
+				AvoidanceEnabled: &avoid,
+				Stationary:       &stat,
 			}
 			if agent != nil {
 				ps.HasTarget = agent.HasTarget()
@@ -505,12 +511,31 @@ func (s *BuiltScene) Restore(snap ControllerSnapshot) error {
 			oc.lineOfSight.seenIDs = slices.Compact(seen)
 		}
 		if pa := osnap.PathAgent; pa != nil {
-			oc.pathAgent.enabled = pa.Enabled
-			agent := oc.pathAgent.ensureAgent(s, bo)
+			pr := &oc.pathAgent
+			pr.enabled = pa.Enabled
+			if pa.AvoidanceEnabled != nil {
+				pr.avoidanceEnabled = *pa.AvoidanceEnabled
+			}
+			if pa.Stationary != nil {
+				pr.stationary = *pa.Stationary
+			}
+			pr.unreachableEmitted = false
+			pr.lastUnreachableTarget = core.Point{}
+			pr.lastUnreachableRev = 0
+			pr.inLink = false
+			pr.pendingLinks = pr.pendingLinks[:0]
+			pr.arrivedEmitted = false
+			pr.hasSyncedPos = false
+			pr.lastSyncedX = 0
+			pr.lastSyncedY = 0
+			agent := pr.ensureAgent(s, bo)
 			if agent != nil {
-				oc.pathAgent.hasPending = false
+				pr.hasPending = false
 				wx, wy := objectWorldPos(bo)
 				agent.SetPosition(core.Point{X: core.Points(wx), Y: core.Points(wy)})
+				pr.hasSyncedPos = true
+				pr.lastSyncedX = wx
+				pr.lastSyncedY = wy
 				if pa.HasTarget {
 					agent.SetTarget(core.Point{X: core.Points(pa.TargetX), Y: core.Points(pa.TargetY)})
 					agent.SetVelocity(core.Point{X: core.Points(pa.VelocityX), Y: core.Points(pa.VelocityY)})
@@ -518,12 +543,13 @@ func (s *BuiltScene) Restore(snap ControllerSnapshot) error {
 					agent.ClearTarget()
 				}
 			} else if pa.HasTarget {
-				oc.pathAgent.hasPending = true
-				oc.pathAgent.pendingX = pa.TargetX
-				oc.pathAgent.pendingY = pa.TargetY
+				pr.hasPending = true
+				pr.pendingX = pa.TargetX
+				pr.pendingY = pa.TargetY
 			} else {
-				oc.pathAgent.hasPending = false
+				pr.hasPending = false
 			}
+			s.syncPathAgentCrowdMembership(bo, pr)
 		}
 	}
 	return nil

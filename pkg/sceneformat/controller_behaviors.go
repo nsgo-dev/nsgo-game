@@ -440,7 +440,7 @@ func PathAgentComponent() ComponentType {
 		Doc:  "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events.",
 		Fields: []Field{
 			controllerVersionField(),
-			{Name: "maxSpeed", Kind: FieldFloat, Default: 80.0, Min: Float64(0), Step: 10, Doc: "Maximum navigation speed in points per second (>= 0)."},
+			{Name: "maxSpeed", Kind: FieldFloat, Default: 80.0, Min: Float64(0), Step: 10, Doc: "Maximum navigation speed in points per second (>= 0; 0 defaults to 100 in pathfind.NavAgentConfig)."},
 			{Name: "maxAcceleration", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 20, Doc: "Maximum velocity acceleration in points/s^2 (>= 0; 0 defaults to 4 * maxSpeed)."},
 			{Name: "radius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Agent body radius in world units (>= 0; 0 defaults to 0.5)."},
 			{Name: "stoppingDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Distance from target at which the agent counts as arrived (>= 0; 0 defaults to max(radius, 0.25))."},
@@ -660,6 +660,7 @@ type pathAgentRuntime struct {
 	lastSyncedY           float32
 	inLink                bool
 	pendingLinks          []pathfind.NavLinkEvent
+	arrivedEmitted        bool
 	unreachableEmitted    bool
 	lastUnreachableTarget core.Point
 	lastUnreachableRev    uint64
@@ -2300,6 +2301,7 @@ func handlePathAgentStop(c Call) {
 		return
 	}
 	oc.pathAgent.hasPending = false
+	oc.pathAgent.arrivedEmitted = false
 	oc.pathAgent.unreachableEmitted = false
 	oc.pathAgent.inLink = false
 	oc.pathAgent.pendingLinks = oc.pathAgent.pendingLinks[:0]
@@ -2449,6 +2451,7 @@ func (s *BuiltScene) pathAgentMoveToOn(oc *objectControllers, x, y float64) bool
 		return false
 	}
 	pa := &oc.pathAgent
+	pa.arrivedEmitted = false
 	target := core.Point{X: core.Points(x), Y: core.Points(y)}
 	agent := pa.ensureAgent(s, oc.bo)
 	if agent == nil {
@@ -2519,6 +2522,7 @@ func (s *BuiltScene) PathAgentStop(objectID string) bool {
 		return false
 	}
 	oc.pathAgent.hasPending = false
+	oc.pathAgent.arrivedEmitted = false
 	oc.pathAgent.unreachableEmitted = false
 	oc.pathAgent.inLink = false
 	oc.pathAgent.pendingLinks = oc.pathAgent.pendingLinks[:0]

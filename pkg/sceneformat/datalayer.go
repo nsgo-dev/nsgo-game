@@ -687,6 +687,13 @@ func (s *BuiltScene) syncActiveStates() error {
 				if _, hasObs := bo.Doc.Components[NavObstacle2DComponentName]; hasObs {
 					navObsDirty = true
 				}
+				if oc := s.controllerByID[bo.ID]; oc != nil && oc.hasPathAgent {
+					if !wantInactive && (s.TiledNavMesh2D != nil || s.NavMesh2D != nil) {
+						oc.pathAgent.ensureAgent(s, bo)
+					} else {
+						s.syncPathAgentCrowdMembership(bo, &oc.pathAgent)
+					}
+				}
 				if s.Physics != nil {
 					if wantInactive {
 						s.Physics.removeObject2D(bo.ID)
