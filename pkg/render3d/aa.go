@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -23,9 +24,11 @@ const (
 	AAMSAA2x
 	// AAMSAA4x requests 4x hardware multisample anti-aliasing, resolving to 4x when the device supports Features.MSAA4x and falling back to 1x otherwise.
 	AAMSAA4x
+	// AASMAA applies a 3-pass Subpixel Morphological Anti-Aliasing (SMAA 1x) post-processing pass over a single-sampled color texture, preserving fine texture detail better than FXAA while working on single-sampled / deferred pipelines (#4284).
+	AASMAA
 )
 
-// String returns a stable lowercase identifier for m ("none", "fxaa", "msaa2x", "msaa4x", or "unknown").
+// String returns a stable lowercase identifier for m ("none", "fxaa", "msaa2x", "msaa4x", "smaa", or "unknown").
 func (m AAMode) String() string {
 	switch m {
 	case AANone:
@@ -36,12 +39,42 @@ func (m AAMode) String() string {
 		return "msaa2x"
 	case AAMSAA4x:
 		return "msaa4x"
+	case AASMAA:
+		return "smaa"
 	default:
 		return "unknown"
 	}
 }
 
-// SampleCount returns the requested hardware sample count for m (1 for AANone and AAFXAA, 2 for AAMSAA2x, 4 for AAMSAA4x). Pass it through [ClampSampleCount] before creating a GPU render target or pipeline.
+// ParseAAMode parses a canonical anti-aliasing mode name ("none", "fxaa", "msaa2x", "msaa4x", or "smaa", case-insensitive, with empty string returning AANone). Unknown strings return (AANone, false).
+func ParseAAMode(s string) (AAMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "none":
+		return AANone, true
+	case "fxaa":
+		return AAFXAA, true
+	case "msaa2x":
+		return AAMSAA2x, true
+	case "msaa4x":
+		return AAMSAA4x, true
+	case "smaa":
+		return AASMAA, true
+	default:
+		return AANone, false
+	}
+}
+
+// Validate reports an error if m is not a recognized [AAMode].
+func (m AAMode) Validate() error {
+	switch m {
+	case AANone, AAFXAA, AAMSAA2x, AAMSAA4x, AASMAA:
+		return nil
+	default:
+		return fmt.Errorf("%w: unknown AAMode %d", ErrInvalidPostProcess, m)
+	}
+}
+
+// SampleCount returns the requested hardware sample count for m (1 for AANone, AAFXAA, and AASMAA; 2 for AAMSAA2x; 4 for AAMSAA4x). Pass it through [ClampSampleCount] before creating a GPU render target or pipeline.
 func (m AAMode) SampleCount() int {
 	switch m {
 	case AAMSAA2x:
@@ -61,6 +94,11 @@ func (m AAMode) IsMSAA() bool {
 // UsesFXAA reports whether m requests the FXAA post-processing pass.
 func (m AAMode) UsesFXAA() bool {
 	return m == AAFXAA
+}
+
+// UsesSMAA reports whether m requests the SMAA post-processing pass.
+func (m AAMode) UsesSMAA() bool {
+	return m == AASMAA
 }
 
 // ClampSampleCount returns a sample count accepted by dev for requested: 1 when requested <= 1 or dev is nil or lacks Features.MSAA4x, and 4 when requested >= 2 and dev supports Features.MSAA4x. This matches WebGPU and NSGo's portable 1x/4x sample-count set so the returned value is always valid for [gpu.TextureDesc.SampleCount], [gpu.RenderTargetDesc.SampleCount], and [gpu.PipelineDesc.SampleCount].

@@ -684,6 +684,9 @@ func TestPostProcessSceneSettings(t *testing.T) {
 	if rg == nil || rg.Intensity == nil || *rg.Intensity != 0 || rg.Threshold == nil || *rg.Threshold != 0 || rg.SoftKnee == nil || *rg.SoftKnee != 0 {
 		t.Fatalf("round-trip explicit zero glow = %+v, want non-nil zero pointers", rg)
 	}
+	if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {antialiasing: smaa}\n")); err != nil {
+		t.Fatalf("parse smaa antialiasing: %v", err)
+	}
 	if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {antialiasing: taa}\n")); err == nil {
 		t.Fatal("expected invalid AA mode")
 	}
