@@ -6808,7 +6808,7 @@
               ]
             },
             "path_agent": {
-              "description": "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events.",
+              "description": "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events; in a 3D scene it walks BuiltScene.NavMesh3D via pathfind3d.NavAgent and can patrol a path3d.",
               "allOf": [
                 {
                   "$ref": "#/definitions/PathAgentComponent"
@@ -8227,7 +8227,7 @@
       "additionalProperties": false
     },
     "PathAgentComponent": {
-      "description": "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events.",
+      "description": "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events; in a 3D scene it walks BuiltScene.NavMesh3D via pathfind3d.NavAgent and can patrol a path3d.",
       "type": "object",
       "properties": {
         "version": {
@@ -8238,19 +8238,19 @@
           "maximum": 1
         },
         "maxSpeed": {
-          "description": "Maximum navigation speed in points per second (>= 0; 0 defaults to 100 in pathfind.NavAgentConfig).",
+          "description": "Maximum navigation speed in world units per second (>= 0; 0 defaults to 100 in 2D and 5 in 3D).",
           "type": "number",
           "default": 80,
           "minimum": 0
         },
         "maxAcceleration": {
-          "description": "Maximum velocity acceleration in points/s^2 (>= 0; 0 defaults to 4 * maxSpeed).",
+          "description": "Maximum velocity acceleration in world units/s^2 (>= 0; 0 defaults to 4 * maxSpeed).",
           "type": "number",
           "default": 0,
           "minimum": 0
         },
         "radius": {
-          "description": "Agent body radius in world units (>= 0; 0 defaults to 0.5).",
+          "description": "Agent body radius in world units (>= 0; 0 defaults to 0.5 in 2D and 0.4 in 3D).",
           "type": "number",
           "default": 0,
           "minimum": 0
@@ -8273,32 +8273,32 @@
           "default": true
         },
         "avoidanceEnabled": {
-          "description": "When true, participates in BuiltScene's ai.NavCrowd ORCA local avoidance and surface overlap separation.",
+          "description": "When true, participates in BuiltScene's ai.NavCrowd ORCA local avoidance and surface overlap separation (2D only).",
           "type": "boolean",
           "default": false
         },
         "avoidanceLayer": {
-          "description": "Avoidance layer bitmask occupied by this agent (uint32; 0 defaults to ai.ORCALayerDefault).",
+          "description": "Avoidance layer bitmask occupied by this agent (uint32; 0 defaults to ai.ORCALayerDefault; 2D only).",
           "type": "integer",
           "default": 0,
           "minimum": 0,
           "maximum": 4294967295
         },
         "avoidanceMask": {
-          "description": "Avoidance layer bitmask avoided by this agent (uint32; 0 defaults to ai.ORCAMaskAll).",
+          "description": "Avoidance layer bitmask avoided by this agent (uint32; 0 defaults to ai.ORCAMaskAll; 2D only).",
           "type": "integer",
           "default": 0,
           "minimum": 0,
           "maximum": 4294967295
         },
         "avoidancePriority": {
-          "description": "Reciprocal ORCA avoidance priority (>= 0; higher yields less, equal priorities split 50/50).",
+          "description": "Reciprocal ORCA avoidance priority (>= 0; higher yields less, equal priorities split 50/50; 2D only).",
           "type": "number",
           "default": 0,
           "minimum": 0
         },
         "stationary": {
-          "description": "When true, holds position with zero velocity so avoiding neighbors steer around this agent.",
+          "description": "When true, holds position with zero velocity so avoiding neighbors steer around this agent (2D only).",
           "type": "boolean",
           "default": false
         },
@@ -8331,6 +8331,15 @@
             "type": "number",
             "minimum": 0
           }
+        },
+        "follow": {
+          "description": "Optional object whose path3d the agent patrols in a 3D scene, walking to each path point in order on BuiltScene.NavMesh3D and back to the first point when the path is closed. (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "type": "string"
+        },
+        "loop": {
+          "description": "When true, repeats the follow route forever instead of stopping after its last point.",
+          "type": "boolean",
+          "default": false
         },
         "enabled": {
           "description": "When false, BuiltScene.Step pauses this controller.",
