@@ -108,11 +108,13 @@ fn fs_water(in: WaterVertexOut) -> @location(0) vec4<f32> {
 	let has_scene_depth = u.flags.z > 0.5;
 	let manual_depth_test = u.depth_flags.x > 0.5;
 
+	let depth_eps = select(1e-6, max(frag_d * 1e-4, 1e-7), is_rev);
+
 	var scene_d: f32 = select(1.0, 0.0, is_rev);
 	if (has_scene_depth) {
 		scene_d = textureSampleLevel(scene_depth_tex, depth_samp, base_uv, 0);
 		if (manual_depth_test) {
-			let occluded = select(frag_d > scene_d + 1e-5, frag_d < scene_d - 1e-5, is_rev);
+			let occluded = select(frag_d > scene_d + depth_eps, frag_d < scene_d - depth_eps, is_rev);
 			if (occluded) {
 				discard;
 			}
@@ -163,11 +165,18 @@ fn fs_water(in: WaterVertexOut) -> @location(0) vec4<f32> {
 	var refract_depth = water_depth;
 	if (has_scene_depth) {
 		let d_dist = textureSampleLevel(scene_depth_tex, depth_samp, refract_uv, 0);
-		// Prevent above-water objects from bleeding into underwater refraction.
-		let above_water = select(d_dist < frag_d - 1e-5, d_dist > frag_d + 1e-5, is_rev);
+		// Prevent above-water objects and sky-cleared open water from bleeding into
+		// underwater refraction around submerged silhouettes.
+		let above_water = select(d_dist < frag_d - depth_eps, d_dist > frag_d + depth_eps, is_rev);
 		if (above_water) {
 			refract_uv = base_uv;
-		} else if (!is_sky_depth(d_dist, u.proj)) {
+		} else if (is_sky_depth(d_dist, u.proj)) {
+			if (has_floor) {
+				refract_uv = base_uv;
+			} else {
+				refract_depth = abs_depth * 4.0;
+			}
+		} else {
 			refract_depth = max(linear_view_depth(d_dist, u.proj) - water_lin, 0.0);
 		}
 	}
@@ -190,14 +199,16 @@ fn fs_water(in: WaterVertexOut) -> @location(0) vec4<f32> {
 	} else {
 		let r_dir = reflect(-V, N);
 		let sky_t = clamp(r_dir.y, 0.0, 1.0);
-		refl_rgb = mix(u.horizon_color.rgb, u.sky_color.rgb, pow(sky_t, 0.5));
+		refl_rgb = mix(u.horizon_color.rgb, u.sky_color.rgb, sqrt(sky_t));
 	}
 
 	// Schlick Fresnel blending (F0 = 0.02 default).
 	let ndotv = clamp(dot(N, V), 0.0, 1.0);
 	let f0 = u.fresnel_params.x;
 	let f_pow = u.fresnel_params.y;
-	let fresnel = clamp(f0 + (1.0 - f0) * pow(1.0 - ndotv, f_pow), 0.0, 1.0);
+	let om = 1.0 - ndotv;
+	let f_term = select(0.0, pow(max(om, 1e-6), f_pow), om > 1e-6);
+	let fresnel = clamp(f0 + (1.0 - f0) * f_term, 0.0, 1.0);
 	let refl_weight = clamp(fresnel * u.sky_color.w, 0.0, 1.0);
 	var col = mix(underwater, refl_rgb, refl_weight);
 
@@ -207,15 +218,18 @@ fn fs_water(in: WaterVertexOut) -> @location(0) vec4<f32> {
 		let L = normalize(-u.sun_dir.xyz);
 		let ndotl = max(dot(N, L), 0.0);
 		if (ndotl > 0.0) {
-			let H = normalize(L + V);
-			let ndoth = max(dot(N, H), 0.0);
-			let rough = clamp(u.horizon_color.w, 0.03, 1.0);
-			let a = rough * rough;
-			let a2 = a * a;
-			let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-			let D = a2 / max(3.14159265 * denom * denom, 1e-5);
-			let spec = D * 0.25 * (0.2 + 0.8 * fresnel) * ndotl;
-			col = col + u.sun_color.rgb * (spec * sun_intensity);
+			let h_raw = L + V;
+			if (dot(h_raw, h_raw) > 1e-10) {
+				let H = normalize(h_raw);
+				let ndoth = max(dot(N, H), 0.0);
+				let rough = clamp(u.horizon_color.w, 0.03, 1.0);
+				let a = rough * rough;
+				let a2 = a * a;
+				let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+				let D = a2 / max(3.14159265 * denom * denom, 1e-5);
+				let spec = D * 0.25 * (0.2 + 0.8 * fresnel) * ndotl;
+				col = col + u.sun_color.rgb * (spec * sun_intensity);
+			}
 		}
 	}
 
@@ -448,23 +462,17 @@ func (o WaterOptions) Validate() error {
 	if !finite(o.Opacity) || o.Opacity < 0 || o.Opacity > 1 {
 		return fmt.Errorf("%w: Opacity %v must be in [0, 1]", ErrInvalidWater, o.Opacity)
 	}
-	if o.ReflectionTexture != nil && !o.ReflectionTexture.Valid() {
-		return fmt.Errorf("%w: ReflectionTexture is not valid", ErrInvalidWater)
+	if err := validateSampled2DColorTexture(ErrInvalidWater, "ReflectionTexture", o.ReflectionTexture); err != nil {
+		return err
 	}
-	if o.SceneColor != nil && !o.SceneColor.Valid() {
-		return fmt.Errorf("%w: SceneColor is not valid", ErrInvalidWater)
+	if err := validateSampled2DColorTexture(ErrInvalidWater, "SceneColor", o.SceneColor); err != nil {
+		return err
 	}
-	if o.SceneDepth != nil {
-		if !o.SceneDepth.Valid() {
-			return fmt.Errorf("%w: SceneDepth is not valid", ErrInvalidWater)
-		}
-		td := o.SceneDepth.Desc()
-		if !td.Format.IsDepthStencil() || td.Usage&gpu.TextureSampled == 0 {
-			return fmt.Errorf("%w: SceneDepth must be a sampleable depth texture", ErrInvalidWater)
-		}
+	if err := validateSampled2DDepthTexture(ErrInvalidWater, "SceneDepth", o.SceneDepth); err != nil {
+		return err
 	}
-	if o.NormalMap != nil && !o.NormalMap.Valid() {
-		return fmt.Errorf("%w: NormalMap is not valid", ErrInvalidWater)
+	if err := validateSampled2DColorTexture(ErrInvalidWater, "NormalMap", o.NormalMap); err != nil {
+		return err
 	}
 	if o.NormalSampler != nil && !o.NormalSampler.Valid() {
 		return fmt.Errorf("%w: NormalSampler is not valid", ErrInvalidWater)
@@ -582,6 +590,12 @@ type waterBGKey struct {
 // normal-distorted underwater refraction, Schlick Fresnel blending, animated
 // dual-scrolling procedural or custom normal ripples, GGX sun specular, and
 // depth-based shoreline foam.
+//
+// Typical frame usage: call [WaterPass.BeginFrame] once per submitted frame
+// (resets dynamic-offset uniform cursors and flushes retired bind groups and
+// uniform buffers, optional for single-draw frames), then call
+// [WaterPass.DrawWater] for each water surface mesh inside the active render
+// pass.
 //
 // It uses fragment-only WGSL with zero compute or storage-buffer dependencies,
 // running uniformly across desktop hardware, WebGL 2 / GLES 3.0
@@ -996,6 +1010,19 @@ func (w *WaterPass) allocDrawSlot() (uint64, error) {
 	return off, nil
 }
 
+func (w *WaterPass) checkReady() error {
+	if w == nil || w.closed {
+		return fmt.Errorf("%w: water pass is closed", ErrInvalidWater)
+	}
+	if w.dev == nil || w.dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if !w.pipe.Valid() {
+		return fmt.Errorf("%w: water pass is not valid", ErrInvalidWater)
+	}
+	return nil
+}
+
 func (w *WaterPass) bindGroupFor(reflTex, sceneColorTex, sceneDepthTex, normalTex *gpu.Texture, normalSamp *gpu.Sampler) (*gpu.BindGroup, error) {
 	key := waterBGKey{
 		reflTex:       reflTex,
@@ -1004,9 +1031,14 @@ func (w *WaterPass) bindGroupFor(reflTex, sceneColorTex, sceneDepthTex, normalTe
 		normalTex:     normalTex,
 		normalSamp:    normalSamp,
 	}
-	if entry, ok := w.cachedBGs[key]; ok && entry.bg.Valid() {
-		return entry.bg, nil
+	if entry, ok := w.cachedBGs[key]; ok {
+		if entry.bg.Valid() {
+			return entry.bg, nil
+		}
+		w.retireBG(entry)
+		delete(w.cachedBGs, key)
 	}
+	w.pruneInvalidBGs()
 	owner := childScope(w.cx)
 	bg, err := w.dev.CreateBindGroupDesc(owner, gpu.BindGroupDesc{
 		Label:  w.label + ".bg",
@@ -1038,8 +1070,8 @@ func (w *WaterPass) DrawWater(
 	worldMat math3d.Mat4,
 	opts WaterOptions,
 ) error {
-	if !w.Valid() {
-		return fmt.Errorf("%w: water pass is closed", ErrInvalidWater)
+	if err := w.checkReady(); err != nil {
+		return err
 	}
 	if pass == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}

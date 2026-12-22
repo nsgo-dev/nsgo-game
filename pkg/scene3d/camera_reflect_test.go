@@ -170,4 +170,45 @@ func TestCameraReflectAcrossPlaneOrthographicAndInvalid(t *testing.T) {
 	if _, ok := ortho.ReflectAcrossPlane(math3d.Plane{Normal: math3d.Vec3{X: nan, Y: 1}}); ok {
 		t.Fatal("NaN plane should return ok=false")
 	}
+
+	// Looking completely away from the mirror (reflected frustum lies entirely behind the mirror plane)
+	// must return ok=false so callers skip an unclipped reflection pass.
+	for _, revZ := range []bool{false, true} {
+		awayPersp := NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3, Z: 5}, math3d.DegToRad(45), 1.5, 0.1, 50)
+		awayPersp.LookAt(math3d.Vec3{X: 0, Y: 20, Z: 5}, math3d.Vec3Forward())
+		awayPersp.Projection.ReversedZ = revZ
+		if _, ok := awayPersp.ReflectAcrossPlane(plane); ok {
+			t.Fatalf("revZ=%v: perspective camera looking away from mirror should return ok=false", revZ)
+		}
+
+		awayOrtho := NewOrthographicCamera(math3d.Vec3{X: 0, Y: 3, Z: 5}, 4, 1.0, 0.1, 50)
+		awayOrtho.LookAt(math3d.Vec3{X: 0, Y: 20, Z: 5}, math3d.Vec3Forward())
+		awayOrtho.Projection.ReversedZ = revZ
+		if _, ok := awayOrtho.ReflectAcrossPlane(plane); ok {
+			t.Fatalf("revZ=%v: orthographic camera looking away from mirror should return ok=false", revZ)
+		}
+	}
+}
+
+func TestReflectedCameraFrustum(t *testing.T) {
+	for _, revZ := range []bool{false, true} {
+		cam := NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3, Z: 6}, math3d.DegToRad(55), 1.5, 0.1, 100)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		cam.Projection.ReversedZ = revZ
+		plane := math3d.PlaneFromPointNormal(math3d.Vec3Zero(), math3d.Vec3Up())
+
+		rc, ok := cam.ReflectAcrossPlane(plane)
+		if !ok {
+			t.Fatalf("revZ=%v: ReflectAcrossPlane failed", revZ)
+		}
+		f := rc.Frustum()
+		// Point above the mirror inside the reflected view must be inside the frustum.
+		if !f.ContainsPoint(math3d.Vec3{X: 0, Y: 2, Z: 0}) {
+			t.Fatalf("revZ=%v: expected (0, 2, 0) above mirror inside ReflectedCamera.Frustum()", revZ)
+		}
+		// Point below the mirror (behind the oblique near plane) must be culled outside.
+		if f.ContainsPoint(math3d.Vec3{X: 0, Y: -2, Z: 0}) {
+			t.Fatalf("revZ=%v: expected (0, -2, 0) below mirror outside ReflectedCamera.Frustum()", revZ)
+		}
+	}
 }

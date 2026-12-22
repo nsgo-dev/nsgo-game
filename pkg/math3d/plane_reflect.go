@@ -35,7 +35,8 @@ func ReflectionMatrix(plane Plane) Mat4 {
 	tx := -2.0 * d * nx
 	ty := -2.0 * d * ny
 	tz := -2.0 * d * nz
-	if !finite64(tx) || !finite64(ty) || !finite64(tz) {
+	tx32, ty32, tz32 := float32(tx), float32(ty), float32(tz)
+	if !finite64(tx) || !finite64(ty) || !finite64(tz) || !finite32(tx32) || !finite32(ty32) || !finite32(tz32) {
 		return Mat4Identity()
 	}
 
@@ -56,9 +57,9 @@ func ReflectionMatrix(plane Plane) Mat4 {
 		float32(1.0 - 2.0*nz*nz),
 		0,
 		// Column 3
-		float32(tx),
-		float32(ty),
-		float32(tz),
+		tx32,
+		ty32,
+		tz32,
 		1,
 	}
 }
@@ -181,16 +182,19 @@ func ObliqueProjection(proj Mat4, clipPlaneView Vec4, reversedZ bool) Mat4 {
 		return proj
 	}
 
-	// Choose the frustum corner Q_clip in [-1, 1] x [-1, 1] x [0, 1] that maximizes
-	// C · P / (M3 · P) = cNDC · Q_clip so every visible point inside the original
-	// frustum stays within [0, 1] NDC depth after replacing row 2.
-	// For standard-Z near planes cNDCz >= 0 -> qz = 1 (far); for reversed-Z
-	// near planes cNDCz <= 0 -> qz = 0 (far).
+	// Enforce strict depth-axis orientation matching reversedZ so replacing row 2
+	// never inverts the depth axis (e.g., perspective camera on the visible side
+	// with cw > 0 or orthographic plane facing away from the far plane).
+	// For standard-Z [0, 1], near-to-far increases C·P/w (cNDCz > 0 -> qzClip = 1).
+	// For reversed-Z [1, 0], near-to-far decreases z_ndc while increasing C·P/w (cNDCz < 0 -> qzClip = 0).
+	if (!reversedZ && cNDCz <= 1e-12) || (reversedZ && cNDCz >= -1e-12) {
+		return proj
+	}
 	qxClip := sign64(cNDCx)
 	qyClip := sign64(cNDCy)
-	qzClip := 0.0
-	if cNDCz >= 0 {
-		qzClip = 1.0
+	qzClip := 1.0
+	if reversedZ {
+		qzClip = 0.0
 	}
 
 	// Compute Q = invP * Q_clip in view space.
