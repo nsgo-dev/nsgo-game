@@ -220,6 +220,36 @@ func TestPixelFilterKeepsUnitWeight(t *testing.T) {
 	}
 }
 
+func TestPixelFilterDefaultKeepsUniformJitterStream(t *testing.T) {
+	const size, samples, seed = 8, 64, 9
+	// The emitter's edge runs along the image diagonal, so sample (u, v) of a diagonal pixel is lit exactly when u > v, and every other pixel lies entirely on one side.
+	img, err := renderSceneCamera(stripScene(math.Pi/4, 0), frontCamera(), CameraRenderOptions{Width: size, Height: size, Samples: samples, DirectOnly: true, Seed: seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for y := range size {
+		for x := range size {
+			var want float32
+			if x > y {
+				want = 1
+			}
+			if x == y {
+				for s := range samples {
+					rng := newTexelRNG(seed, uint64(x), uint64(y), uint64(s))
+					u := rng.float32()
+					v := rng.float32()
+					if u > v {
+						want += 1.0 / samples
+					}
+				}
+			}
+			if got := img.At(x, y).X; got != want {
+				t.Errorf("pixel (%d, %d) = %v, want %v from the first two draws of each sample", x, y, got, want)
+			}
+		}
+	}
+}
+
 func TestPixelFilterDefaultsAndDeterminism(t *testing.T) {
 	scene := cornerScene()
 	scene.Meshes[3].Material = Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.6, Z: 0.4}, Roughness: 0.5, Subsurface: render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 0.4, 0.2}, Radius: 0.1}}
