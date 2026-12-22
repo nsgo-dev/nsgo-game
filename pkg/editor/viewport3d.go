@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -2483,7 +2484,7 @@ func (e *Editor) DrawViewport3D(d *core.Drawing, size core.Size) {
 func (e *Editor) background3D() core.Color {
 	bg := e.activePalette().Viewport
 	if e.Doc != nil && e.Doc.BackgroundColor != "" {
-		if parsed, err := core.ParseColor(e.Doc.BackgroundColor); err == nil {
+		if parsed, err := csscolor.Parse(e.Doc.BackgroundColor); err == nil {
 			bg = parsed
 		}
 	}

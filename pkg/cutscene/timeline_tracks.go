@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
@@ -1254,7 +1255,7 @@ func parseColorOrWhite(css string) core.Color {
 	if css == "" {
 		return core.RGBA(0xffffff, 1)
 	}
-	c, err := core.ParseColor(css)
+	c, err := csscolor.Parse(css)
 	if err != nil {
 		return core.RGBA(0xffffff, 1)
 	}

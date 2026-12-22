@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -181,7 +182,7 @@ func (p *ProceduralTexture) Validate() error {
 		return loaderr.Errorf("procedural.colors", "set two through eight colors", "resource: material procedural %s has %d colors, want 2 through 8", p.Kind, len(p.Colors))
 	}
 	for i, c := range p.Colors {
-		if _, err := core.ParseColor(c); err != nil {
+		if _, err := csscolor.Parse(c); err != nil {
 			field := fmt.Sprintf("procedural.colors[%d]", i)
 			return loaderr.Errorf(field, "set "+field+" to a valid CSS color such as #3a3a3a", "resource: material %s %q: %w", field, c, err)
 		}
@@ -298,7 +299,7 @@ func (o *OutlineSettings) EffectiveColor() core.Color {
 	if o == nil || o.Color == "" {
 		return core.RGB(0x000000)
 	}
-	c, err := core.ParseColor(o.Color)
+	c, err := csscolor.Parse(o.Color)
 	if err != nil {
 		return core.RGB(0x000000)
 	}
@@ -342,7 +343,7 @@ func (b *BacklightSettings) ParsedColor() (core.Color, bool) {
 	if b == nil || b.Color == "" {
 		return 0, false
 	}
-	c, err := core.ParseColor(b.Color)
+	c, err := csscolor.Parse(b.Color)
 	if err != nil {
 		return 0, false
 	}
@@ -401,7 +402,7 @@ func parsedOrWhite(c string) core.Color {
 	if c == "" {
 		return core.RGB(0xffffff)
 	}
-	parsed, err := core.ParseColor(c)
+	parsed, err := csscolor.Parse(c)
 	if err != nil {
 		return core.RGB(0xffffff)
 	}
@@ -584,12 +585,12 @@ func (m *Material) Validate() error {
 		return loaderr.Errorf("params", "set shader to the shader the params are for, or remove params", "resource: material params require shader")
 	}
 	if m.BaseColor != "" {
-		if _, err := core.ParseColor(m.BaseColor); err != nil {
+		if _, err := csscolor.Parse(m.BaseColor); err != nil {
 			return loaderr.Errorf("baseColor", "set baseColor to a valid CSS color such as #ffffff or rgba(255, 255, 255, 1)", "resource: material baseColor %q: %w", m.BaseColor, err)
 		}
 	}
 	if m.Emissive != "" {
-		if _, err := core.ParseColor(m.Emissive); err != nil {
+		if _, err := csscolor.Parse(m.Emissive); err != nil {
 			return loaderr.Errorf("emissive", "set emissive to a valid CSS color such as #ff4400", "resource: material emissive %q: %w", m.Emissive, err)
 		}
 	}
@@ -689,12 +690,12 @@ func (m *Material) Validate() error {
 		return loaderr.Errorf("toon.threshold", "set toon.threshold to a finite number from -1 up to but not including 1, or remove it", "resource: material toon threshold %v must be in [-1, 1)", *t)
 	}
 	if m.Toon.ShadowColor != "" {
-		if _, err := core.ParseColor(m.Toon.ShadowColor); err != nil {
+		if _, err := csscolor.Parse(m.Toon.ShadowColor); err != nil {
 			return loaderr.Errorf("toon.shadowColor", "set toon.shadowColor to a valid CSS color such as #6a7fb0", "resource: material toon shadowColor %q: %w", m.Toon.ShadowColor, err)
 		}
 	}
 	if m.Toon.Specular != "" {
-		if _, err := core.ParseColor(m.Toon.Specular); err != nil {
+		if _, err := csscolor.Parse(m.Toon.Specular); err != nil {
 			return loaderr.Errorf("toon.specular", "set toon.specular to a valid CSS color such as #ffffff", "resource: material toon specular %q: %w", m.Toon.Specular, err)
 		}
 	}
@@ -724,7 +725,7 @@ func (m *Material) Validate() error {
 	}
 	if m.Backlight != nil {
 		if m.Backlight.Color != "" {
-			if _, err := core.ParseColor(m.Backlight.Color); err != nil {
+			if _, err := csscolor.Parse(m.Backlight.Color); err != nil {
 				return loaderr.Errorf("backlight.color", "set backlight.color to a valid CSS color such as #ff9966", "resource: material backlight color %q: %w", m.Backlight.Color, err)
 			}
 		}
@@ -744,7 +745,7 @@ func (m *Material) Validate() error {
 	}
 	if m.Sheen != nil {
 		if m.Sheen.Color != "" {
-			if _, err := core.ParseColor(m.Sheen.Color); err != nil {
+			if _, err := csscolor.Parse(m.Sheen.Color); err != nil {
 				return loaderr.Errorf("sheen.color", "set sheen.color to a valid CSS color such as #ffffff", "resource: material sheen color %q: %w", m.Sheen.Color, err)
 			}
 		}
@@ -764,7 +765,7 @@ func (m *Material) Validate() error {
 			return err
 		}
 		if m.Subsurface.Color != "" {
-			if _, err := core.ParseColor(m.Subsurface.Color); err != nil {
+			if _, err := csscolor.Parse(m.Subsurface.Color); err != nil {
 				return loaderr.Errorf("subsurface.color", "set subsurface.color to a valid CSS color such as #ff8866", "resource: material subsurface color %q: %w", m.Subsurface.Color, err)
 			}
 		}
@@ -828,7 +829,7 @@ func (p *ShaderParams) validate() error {
 		return err
 	}
 	if err := check("color", slices.Sorted(maps.Keys(p.Colors)), func(n string) error {
-		if _, err := core.ParseColor(p.Colors[n]); err != nil {
+		if _, err := csscolor.Parse(p.Colors[n]); err != nil {
 			return loaderr.Errorf("params.color."+n, "set a valid CSS color", "resource: material shader color parameter %q: %w", n, err)
 		}
 		return nil
@@ -848,7 +849,7 @@ func (m *Material) Color() core.Color {
 	if m == nil || m.BaseColor == "" {
 		return core.RGB(0xffffff)
 	}
-	c, err := core.ParseColor(m.BaseColor)
+	c, err := csscolor.Parse(m.BaseColor)
 	if err != nil {
 		return core.RGB(0xffffff)
 	}
@@ -860,7 +861,7 @@ func (m *Material) EmissiveColor() (core.Color, bool) {
 	if m == nil || m.Emissive == "" {
 		return 0, false
 	}
-	c, err := core.ParseColor(m.Emissive)
+	c, err := csscolor.Parse(m.Emissive)
 	if err != nil {
 		return 0, false
 	}
@@ -968,7 +969,7 @@ func validateOutline(o *OutlineSettings) error {
 		return loaderr.Errorf("outline.width", "set outline.width to a finite number greater than 0", "resource: material outline width %v must be greater than 0", o.Width)
 	}
 	if o.Color != "" {
-		if _, err := core.ParseColor(o.Color); err != nil {
+		if _, err := csscolor.Parse(o.Color); err != nil {
 			return loaderr.Errorf("outline.color", "set outline.color to a valid CSS color such as #101018 or rgba(16, 16, 24, 1)", "resource: material outline color %q: %w", o.Color, err)
 		}
 	}

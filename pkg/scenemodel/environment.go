@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/postfx"
 	"github.com/nsgo-dev/nsgo-game/pkg/quality"
@@ -1603,7 +1604,7 @@ func buildScreenEffects(docs []sceneformat.ScreenEffectDoc) (*postfx.Chain, []co
 				if !ok {
 					return nil, nil, fmt.Errorf("scenemodel: environment screenEffects[%d]: %s uniform %s must be a CSS color string", i, effect.Effect, name)
 				}
-				c, err := core.ParseColor(s)
+				c, err := csscolor.Parse(s)
 				if err != nil {
 					return nil, nil, fmt.Errorf("scenemodel: environment screenEffects[%d]: %s uniform %s %q: %w", i, effect.Effect, name, s, err)
 				}
@@ -1780,7 +1781,7 @@ func solidHDRCubemap(rgb math3d.Vec3, size int) (*render3d.HDRCubemap, error) {
 }
 
 func parseCSSLinearRGB(css string) math3d.Vec3 {
-	c, err := core.ParseColor(css)
+	c, err := csscolor.Parse(css)
 	if err != nil {
 		return math3d.Vec3{X: 1, Y: 1, Z: 1}
 	}

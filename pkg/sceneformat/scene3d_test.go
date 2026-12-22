@@ -257,6 +257,8 @@ func TestSceneV4ValidationErrors(t *testing.T) {
 		{"neg_exposure", "version: 4\nenvironment:\n  exposure: -0.5\n", "exposure"},
 		{"neg_ambient", "version: 4\nenvironment:\n  ambientIntensity: -0.1\n", "ambientIntensity"},
 		{"neg_ibl", "version: 4\nenvironment:\n  iblIntensity: -0.1\n", "iblIntensity"},
+		{"current_color_ambient", "version: 4\nenvironment:\n  ambientColor: currentColor\n", "ambientColor"},
+		{"current_color_mix_sky", "version: 4\nenvironment:\n  sky:\n    kind: color\n    color: \"color-mix(in srgb, currentColor 50%, red)\"\n", "sky color"},
 	}
 
 	for _, tc := range cases {

@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/base"
@@ -108,7 +109,7 @@ func sceneInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		Value: func() core.Color {
 			_ = rev.Get()
 			if ed.Doc != nil && ed.Doc.BackgroundColor != "" {
-				if c, err := core.ParseColor(ed.Doc.BackgroundColor); err == nil {
+				if c, err := csscolor.Parse(ed.Doc.BackgroundColor); err == nil {
 					return c
 				}
 			}

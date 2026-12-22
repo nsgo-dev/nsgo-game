@@ -9,9 +9,9 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
-	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -963,7 +963,7 @@ func (f Field) check(v any) (any, string) {
 			return nil, "want color string, got " + describeValue(v)
 		}
 		if s != "" {
-			if _, err := core.ParseColor(s); err != nil {
+			if _, err := csscolor.Parse(s); err != nil {
 				return nil, fmt.Sprintf("invalid color %q: %v", s, err)
 			}
 		}

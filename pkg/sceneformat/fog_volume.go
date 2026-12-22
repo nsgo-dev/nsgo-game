@@ -3,7 +3,7 @@ package sceneformat
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 )
 
 // FogVolumeShape selects the analytic local fog volume primitive (FogVolumeDoc.Shape).
@@ -99,12 +99,12 @@ func validateFogVolume(version int, p []string, where string, fv *FogVolumeDoc) 
 		return fieldErr(at(fp, "density"), "sceneformat: %s fogVolume density %v must be finite and non-negative", where, *fv.Density)
 	}
 	if fv.Color != "" {
-		if _, err := core.ParseColor(fv.Color); err != nil {
+		if _, err := csscolor.Parse(fv.Color); err != nil {
 			return fieldErr(at(fp, "color"), "sceneformat: %s fogVolume color %q: %w", where, fv.Color, err)
 		}
 	}
 	if fv.Emission != "" {
-		if _, err := core.ParseColor(fv.Emission); err != nil {
+		if _, err := csscolor.Parse(fv.Emission); err != nil {
 			return fieldErr(at(fp, "emission"), "sceneformat: %s fogVolume emission %q: %w", where, fv.Emission, err)
 		}
 	}

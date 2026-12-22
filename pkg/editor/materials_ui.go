@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo/base"
@@ -185,7 +186,7 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 
 	// Base color and emissive color controls: ColorWell + ColorPicker + text Input + Clear button.
 	colorControl := func(testPrefix, label, placeholder string, emissive bool, getStr func() string, setStr func(string) error) core.Node {
-		fallback, _ := core.ParseColor(placeholder)
+		fallback, _ := csscolor.Parse(placeholder)
 		pickerOpen := core.NewSignal(cx, false)
 		cx.Effect(func() {
 			if disabled() {
@@ -221,7 +222,7 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 			Value: func() core.Color {
 				_ = rev.Get()
 				if raw := getStr(); raw != "" {
-					if c, err := core.ParseColor(raw); err == nil {
+					if c, err := csscolor.Parse(raw); err == nil {
 						return c
 					}
 				}

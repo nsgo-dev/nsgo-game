@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
@@ -51,7 +52,7 @@ func (e *Editor) SetAmbientColor(color string) error {
 		return ErrPlaying
 	}
 	if color != "" {
-		if _, err := core.ParseColor(color); err != nil {
+		if _, err := csscolor.Parse(color); err != nil {
 			return fmt.Errorf("editor: ambientColor %q: %w", color, err)
 		}
 	}

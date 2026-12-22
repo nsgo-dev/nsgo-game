@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
@@ -69,7 +70,7 @@ func (s *LabelStyle) Validate() error {
 		if c.val == "" {
 			continue
 		}
-		if _, err := core.ParseColor(c.val); err != nil {
+		if _, err := csscolor.Parse(c.val); err != nil {
 			return loaderr.Errorf(c.field, "set the color to a valid CSS color such as #ffffff or rgba(0, 0, 0, 0.8)", "resource: labelStyle %s %q: %w", c.field, c.val, err)
 		}
 	}
@@ -99,7 +100,7 @@ func (s *LabelStyle) Effects() text.TextEffects {
 		Strike:     s.Strike,
 	}
 	if s.OutlineColor != "" {
-		if c, err := core.ParseColor(s.OutlineColor); err == nil {
+		if c, err := csscolor.Parse(s.OutlineColor); err == nil {
 			fx.OutlineColor = core.SetColor(c)
 		}
 	}
@@ -107,7 +108,7 @@ func (s *LabelStyle) Effects() text.TextEffects {
 		fx.Shadow = core.Point{X: core.Points(s.Shadow.X), Y: core.Points(s.Shadow.Y)}
 	}
 	if s.ShadowColor != "" {
-		if c, err := core.ParseColor(s.ShadowColor); err == nil {
+		if c, err := csscolor.Parse(s.ShadowColor); err == nil {
 			fx.ShadowColor = core.SetColor(c)
 		}
 	}
@@ -133,7 +134,7 @@ func (s *LabelStyle) ApplyLabel(l *gamewidget.Label) {
 		l.Font.Italic = true
 	}
 	if s.Color != "" {
-		if c, err := core.ParseColor(s.Color); err == nil {
+		if c, err := csscolor.Parse(s.Color); err == nil {
 			l.Color = c
 		}
 	}
@@ -180,7 +181,7 @@ func (s *LabelStyle) PlatformStyle(base text.PlatformStyle) text.PlatformStyle {
 		out.Font.Italic = true
 	}
 	if s.Color != "" {
-		if c, err := core.ParseColor(s.Color); err == nil {
+		if c, err := csscolor.Parse(s.Color); err == nil {
 			out.Color = c
 		}
 	}

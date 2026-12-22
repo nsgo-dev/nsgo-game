@@ -1,6 +1,7 @@
 package vn
 
 import (
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
@@ -188,7 +189,7 @@ func (p *Presenter) drawLine(d *core.Drawing, st Style, l Layout, line Line) {
 		x, y := float32(box.Origin.X)+pad, float32(box.Origin.Y)-plateH*0.6
 		plate := orColor(st.NamePlateColor, core.RGB(0x3b4b6b))
 		if line.Color != "" {
-			if c, err := core.ParseColor(line.Color); err == nil {
+			if c, err := csscolor.Parse(line.Color); err == nil {
 				plate = c
 			}
 		}
@@ -277,7 +278,7 @@ func (p *Presenter) DrawBacklog(d *core.Drawing, size core.Size, st Style, scrol
 		ty := top
 		if e.Name != "" {
 			color := orColor(st.NamePlateColor, core.RGB(0x8fa3c8))
-			if c, err := core.ParseColor(e.Color); e.Color != "" && err == nil {
+			if c, err := csscolor.Parse(e.Color); e.Color != "" && err == nil {
 				color = c
 			}
 			text.DrawPlatform(d, e.Name, x, ty, text.PlatformStyle{Font: nf, Color: color, Baseline: core.BaselineTop})

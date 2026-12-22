@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
@@ -24,7 +25,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
-	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -3614,13 +3614,13 @@ func MaterialFromFile(rm *resource.Material) Material {
 			m.Toon.Threshold = &t
 		}
 		if rm.Toon.ShadowColor != "" {
-			if c, err := core.ParseColor(rm.Toon.ShadowColor); err == nil {
+			if c, err := csscolor.Parse(rm.Toon.ShadowColor); err == nil {
 				sr, sg, sb, _ := c.Components()
 				m.Toon.ShadowColor = math3d.Vec3{X: srgbToLinear(sr), Y: srgbToLinear(sg), Z: srgbToLinear(sb)}
 			}
 		}
 		if rm.Toon.Specular != "" {
-			if c, err := core.ParseColor(rm.Toon.Specular); err == nil {
+			if c, err := csscolor.Parse(rm.Toon.Specular); err == nil {
 				sr, sg, sb, _ := c.Components()
 				m.Toon.Specular = math3d.Vec3{X: srgbToLinear(sr), Y: srgbToLinear(sg), Z: srgbToLinear(sb)}
 			}
@@ -3856,7 +3856,7 @@ func proceduralKey(p *resource.ProceduralTexture) (string, error) {
 	r := p.Resolved()
 	colors := make([]string, len(r.Colors))
 	for i, s := range r.Colors {
-		c, err := core.ParseColor(s)
+		c, err := csscolor.Parse(s)
 		if err != nil {
 			return "", err
 		}

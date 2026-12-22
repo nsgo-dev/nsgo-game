@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
@@ -1519,7 +1520,7 @@ func validateScreenOverrides(nodeID string, overrides map[string]ScreenNodeOverr
 			{"background", ov.Background},
 		} {
 			if colorField.val != nil && *colorField.val != "" {
-				if _, err := core.ParseColor(*colorField.val); err != nil {
+				if _, err := csscolor.Parse(*colorField.val); err != nil {
 					return loaderr.Errorf(ovPath(colorField.name), fmt.Sprintf("write %s as a valid CSS color such as #ffffff or rgba(16,18,22,0.78)", colorField.name), "gameui: node %q override %q invalid %s %q: %v", nodeID, targetID, colorField.name, *colorField.val, err)
 				}
 			}
@@ -2135,7 +2136,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 		if effType != NodeProgressBar {
 			return fail(loaderr.Errorf(fieldPath("fillColor"), "remove fillColor; only progress_bar nodes support fillColor", "gameui: node %q of type %q does not support fillColor", n.ID, effType))
 		}
-		if _, err := core.ParseColor(n.FillColor); err != nil {
+		if _, err := csscolor.Parse(n.FillColor); err != nil {
 			return fail(loaderr.Errorf(fieldPath("fillColor"), "write fillColor as a CSS color such as #e04040 or rgba(224,64,64,1)", "gameui: node %q invalid fillColor %q: %v", n.ID, n.FillColor, err))
 		}
 	}
@@ -2182,7 +2183,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 		if !nodeSupportsTextColor(effType) {
 			return fail(loaderr.Errorf(fieldPath("textColor"), "remove textColor; this node does not display styled text or a thumbstick", "gameui: node %q of type %q does not support textColor", n.ID, effType))
 		}
-		if _, err := core.ParseColor(n.TextColor); err != nil {
+		if _, err := csscolor.Parse(n.TextColor); err != nil {
 			return fail(loaderr.Errorf(fieldPath("textColor"), "write textColor as a CSS color such as #ffffff or rgba(255,255,255,0.9)", "gameui: node %q invalid textColor %q: %v", n.ID, n.TextColor, err))
 		}
 	}
@@ -2196,7 +2197,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 		if !nodeSupportsTextStyle(effType) {
 			return fail(loaderr.Errorf(fieldPath("outlineColor"), "remove outlineColor; this node does not display styled text", "gameui: node %q of type %q does not support outlineColor", n.ID, effType))
 		}
-		if _, err := core.ParseColor(n.OutlineColor); err != nil {
+		if _, err := csscolor.Parse(n.OutlineColor); err != nil {
 			return fail(loaderr.Errorf(fieldPath("outlineColor"), "write outlineColor as a CSS color such as #000000 or rgba(0,0,0,0.85)", "gameui: node %q invalid outlineColor %q: %v", n.ID, n.OutlineColor, err))
 		}
 	}
@@ -2215,7 +2216,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 		if !nodeSupportsTextStyle(effType) {
 			return fail(loaderr.Errorf(fieldPath("shadowColor"), "remove shadowColor; this node does not display styled text", "gameui: node %q of type %q does not support shadowColor", n.ID, effType))
 		}
-		if _, err := core.ParseColor(n.ShadowColor); err != nil {
+		if _, err := csscolor.Parse(n.ShadowColor); err != nil {
 			return fail(loaderr.Errorf(fieldPath("shadowColor"), "write shadowColor as a CSS color such as #00000088 or rgba(0,0,0,0.5)", "gameui: node %q invalid shadowColor %q: %v", n.ID, n.ShadowColor, err))
 		}
 	}
@@ -2259,7 +2260,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 		if !nodeSupportsBackground(effType) {
 			return fail(loaderr.Errorf(fieldPath("background"), "remove background; image_progress draws its under, progress, and over layers and rich_label draws only its text", "gameui: node %q of type %q does not support background", n.ID, effType))
 		}
-		if _, err := core.ParseColor(n.Background); err != nil {
+		if _, err := csscolor.Parse(n.Background); err != nil {
 			return fail(loaderr.Errorf(fieldPath("background"), "write background as a CSS color such as #101216 or rgba(16,18,22,0.78)", "gameui: node %q invalid background %q: %v", n.ID, n.Background, err))
 		}
 	}

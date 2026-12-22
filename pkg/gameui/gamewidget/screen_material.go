@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -100,7 +101,7 @@ func validateScreenMaterial(nodeID string, m *ScreenMaterialDoc, fieldPath func(
 		}
 	}
 	if m.FallbackColor != "" {
-		if _, err := core.ParseColor(m.FallbackColor); err != nil {
+		if _, err := csscolor.Parse(m.FallbackColor); err != nil {
 			return loaderr.Errorf(fieldPath("material", "fallbackColor"), "write material.fallbackColor as a CSS color such as #1e293b or rgba(30,41,59,0.9)", "gameui: node %q material has invalid fallbackColor %q: %v", nodeID, m.FallbackColor, err)
 		}
 	}
@@ -163,7 +164,7 @@ func validatePresetUniformValue(nodeID string, preset UIMaterialPreset, spec pre
 		if !ok {
 			return loaderr.Errorf(fieldPath, fmt.Sprintf("set uniform %q to a CSS color string such as #38bdf8 or rgba(56,189,248,0.8)", spec.yamlName), "gameui: node %q material preset %q uniform %q expects a CSS color string, got %T", nodeID, preset, spec.yamlName, val)
 		}
-		if _, err := core.ParseColor(s); err != nil {
+		if _, err := csscolor.Parse(s); err != nil {
 			return loaderr.Errorf(fieldPath, fmt.Sprintf("write uniform %q as a valid CSS color string", spec.yamlName), "gameui: node %q material preset %q uniform %q has invalid color %q: %v", nodeID, preset, spec.yamlName, s, err)
 		}
 		return nil
@@ -182,7 +183,7 @@ func parseCustomYAMLUniform(nodeID, key string, val any, fieldPath string) (any,
 	case bool:
 		return x, nil
 	case string:
-		c, err := core.ParseColor(x)
+		c, err := csscolor.Parse(x)
 		if err != nil {
 			return nil, loaderr.Errorf(fieldPath, fmt.Sprintf("write string uniform %q as a valid CSS color, or pass a number, bool, or 2-4 element numeric vector", key), "gameui: node %q material uniform %q string value %q is not a valid CSS color: %v", nodeID, key, x, err)
 		}
@@ -347,7 +348,7 @@ func buildScreenMaterial(nodeID string, doc *ScreenMaterialDoc, opts ScreenBuild
 		mat.ClipRadius = UniformCorners(doc.ClipRadius)
 	}
 	if doc.FallbackColor != "" {
-		c, err := core.ParseColor(doc.FallbackColor)
+		c, err := csscolor.Parse(doc.FallbackColor)
 		if err != nil {
 			return nil, fmt.Errorf("gameui: node %q material fallbackColor: %w", nodeID, err)
 		}
@@ -382,7 +383,7 @@ func buildScreenMaterial(nodeID string, doc *ScreenMaterialDoc, opts ScreenBuild
 					}
 				case presetUniformColor:
 					if s, ok := raw.(string); ok {
-						if c, err := core.ParseColor(s); err == nil {
+						if c, err := csscolor.Parse(s); err == nil {
 							mat.Uniforms[spec.kageName] = c
 						}
 					}

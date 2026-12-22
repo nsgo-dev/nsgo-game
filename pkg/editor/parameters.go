@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
-	"github.com/nsgo-dev/nsgo/core"
 )
 
 // ParameterBindingFor returns a copy of the declared SceneParameter in Editor.Doc
@@ -179,7 +179,7 @@ func inferRegisteredFieldParam(kind sceneformat.FieldKind, val any) (sceneformat
 	case sceneformat.FieldString:
 		if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
 			if strings.HasPrefix(strings.TrimSpace(s), "#") {
-				if _, err := core.ParseColor(s); err == nil {
+				if _, err := csscolor.Parse(s); err == nil {
 					return sceneformat.ParameterColor, s, true
 				}
 			}
@@ -211,7 +211,7 @@ func inferRuntimeParam(val any) (sceneformat.ParameterType, any, bool) {
 	case string:
 		if strings.TrimSpace(v) != "" {
 			if strings.HasPrefix(strings.TrimSpace(v), "#") {
-				if _, err := core.ParseColor(v); err == nil {
+				if _, err := csscolor.Parse(v); err == nil {
 					return sceneformat.ParameterColor, v, true
 				}
 			}
@@ -322,7 +322,7 @@ func inferObjectFieldParam(obj *sceneformat.ObjectDoc, field string) (sceneforma
 		}
 	case "light.color":
 		if obj.Light != nil && obj.Light.Color != "" {
-			if _, err := core.ParseColor(obj.Light.Color); err == nil {
+			if _, err := csscolor.Parse(obj.Light.Color); err == nil {
 				return sceneformat.ParameterColor, obj.Light.Color, true
 			}
 		}
@@ -352,7 +352,7 @@ func inferObjectFieldParam(obj *sceneformat.ObjectDoc, field string) (sceneforma
 		}
 	case "label3d.outline":
 		if obj.Label3D != nil && obj.Label3D.Outline != "" {
-			if _, err := core.ParseColor(obj.Label3D.Outline); err == nil {
+			if _, err := csscolor.Parse(obj.Label3D.Outline); err == nil {
 				return sceneformat.ParameterColor, obj.Label3D.Outline, true
 			}
 		}

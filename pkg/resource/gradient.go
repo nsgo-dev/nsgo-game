@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -47,7 +48,7 @@ func (g *Gradient) Validate() error {
 		if i > 0 && s.Offset < g.Stops[i-1].Offset {
 			return loaderr.Errorf(sPath+".offset", fmt.Sprintf("order gradient stops in non-decreasing offset order (at or after %v)", g.Stops[i-1].Offset), "resource: gradient stop %d offset %v is before the previous stop's %v", i, s.Offset, g.Stops[i-1].Offset)
 		}
-		if _, err := core.ParseColor(s.Color); err != nil {
+		if _, err := csscolor.Parse(s.Color); err != nil {
 			return loaderr.Errorf(sPath+".color", "set color to a valid CSS color such as #ff8800 or rgba(255, 136, 0, 1)", "resource: gradient stop %d color %q: %w", i, s.Color, err)
 		}
 	}
@@ -61,7 +62,7 @@ func (g *Gradient) CoreStops() []core.GradientStop {
 	}
 	out := make([]core.GradientStop, len(g.Stops))
 	for i, s := range g.Stops {
-		c, _ := core.ParseColor(s.Color)
+		c, _ := csscolor.Parse(s.Color)
 		out[i] = core.GradientStop{Offset: s.Offset, Color: c}
 	}
 	return out
@@ -73,7 +74,7 @@ func (g *Gradient) At(t float32) core.Color {
 		return 0
 	}
 	color := func(i int) core.Color {
-		c, _ := core.ParseColor(g.Stops[i].Color)
+		c, _ := csscolor.Parse(g.Stops[i].Color)
 		return c
 	}
 	n := len(g.Stops)

@@ -258,6 +258,10 @@ func TestLights2DValidationAndInheritance(t *testing.T) {
 	if _, err := sceneformat.Parse([]byte("version: 2\nambientColor: not-a-color\n")); err == nil || !strings.Contains(err.Error(), "ambientColor") {
 		t.Fatalf("expected ambientColor validation error, got %v", err)
 	}
+	// currentColor parses as a deferred NSGo color with no RGBA channels, so scene data refuses it.
+	if _, err := sceneformat.Parse([]byte("version: 2\nambientColor: currentColor\n")); err == nil || !strings.Contains(err.Error(), "ambientColor") {
+		t.Fatalf("expected ambientColor currentColor validation error, got %v", err)
+	}
 	// Invalid light2d color fails Build.
 	badLight := `version: 2
 layers:

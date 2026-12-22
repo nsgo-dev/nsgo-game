@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -520,7 +521,7 @@ func (p Property) CheckColor(color string) error {
 	if p.Kind != KindColor {
 		return fmt.Errorf("animclip: property %q takes numbers, not colors", p.Name)
 	}
-	if _, err := core.ParseColor(color); err != nil {
+	if _, err := csscolor.Parse(color); err != nil {
 		return fmt.Errorf("animclip: property %q color %q: %w", p.Name, color, err)
 	}
 	return nil

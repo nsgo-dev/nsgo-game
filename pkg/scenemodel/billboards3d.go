@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -112,7 +113,7 @@ func (l *Label3D) Value() (render3d.Label3D, bool) {
 		lab.Billboard = render3d.BillboardFixed
 	}
 	if l.Doc.Outline != "" {
-		if oc, err := core.ParseColor(l.Doc.Outline); err == nil {
+		if oc, err := csscolor.Parse(l.Doc.Outline); err == nil {
 			lab.Options.Outline = Label3DOutlineWidth
 			lab.Options.OutlineColor = oc
 		}

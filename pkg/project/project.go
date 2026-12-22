@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/internal/semver"
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
@@ -2065,7 +2066,7 @@ func validateDisplay(d *Display) error {
 		return loaderr.Errorf("display.mode", "set display.mode to one of "+strings.Join(displayModes, ", "), "project: display mode %q must be one of %s", d.Mode, strings.Join(displayModes, ", "))
 	}
 	if d.BarColor != "" {
-		if _, err := core.ParseColor(d.BarColor); err != nil {
+		if _, err := csscolor.Parse(d.BarColor); err != nil {
 			return loaderr.Errorf("display.barColor", "set display.barColor to a valid CSS color such as #000000", "project: display barColor %q: %w", d.BarColor, err)
 		}
 	}

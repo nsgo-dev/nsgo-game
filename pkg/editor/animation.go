@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
@@ -736,7 +737,7 @@ func (e *Editor) KeyColor(target, property, color string, at time.Duration) (tra
 
 // SetKeyColor sets the CSS color of key key on color track track as an undoable command.
 func (e *Editor) SetKeyColor(track, key int, color string) error {
-	if _, err := core.ParseColor(color); err != nil {
+	if _, err := csscolor.Parse(color); err != nil {
 		return fmt.Errorf("editor: invalid color %q: %w", color, err)
 	}
 	return e.editKey("Set key color", track, key, func(c *resource.Animation, tr *resource.Track) error {

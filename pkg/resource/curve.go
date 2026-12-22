@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/random"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource/interp"
@@ -217,7 +218,7 @@ func validateColorKeys(fieldPrefix, where string, colors []ColorKey, minTime, ma
 		if i > 0 && k.Time <= colors[i-1].Time {
 			return loaderr.Errorf(cPath+".time", fmt.Sprintf("order color keys in strictly increasing time order (after %v)", colors[i-1].Time), "resource: %s color key %d time %v must be after the previous color key's %v", where, i, k.Time, colors[i-1].Time)
 		}
-		if _, err := core.ParseColor(k.Color); err != nil {
+		if _, err := csscolor.Parse(k.Color); err != nil {
 			return loaderr.Errorf(cPath+".color", `set color to a valid CSS color such as "#ff4040" or "rgba(255, 64, 64, 1)"`, "resource: %s color key %d color %q: %w", where, i, k.Color, err)
 		}
 		if k.Interp != "" && (!k.Interp.Valid() || k.Interp == InterpBezier) {
@@ -385,7 +386,7 @@ func evalColorKeys(colors []ColorKey, t float32) core.Color {
 		return 0
 	}
 	parse := func(i int) core.Color {
-		c, _ := core.ParseColor(colors[i].Color)
+		c, _ := csscolor.Parse(colors[i].Color)
 		return c
 	}
 	if t <= colors[0].Time || math.IsNaN(float64(t)) {

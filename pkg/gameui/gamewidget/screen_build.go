@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/input"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -962,7 +963,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 
 		var bgColor core.Color
 		if n.Background != "" {
-			c, err := core.ParseColor(n.Background)
+			c, err := csscolor.Parse(n.Background)
 			if err != nil {
 				return nil, fmt.Errorf("gameui: node %q background: %w", n.ID, err)
 			}
@@ -970,7 +971,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		}
 		var textColor core.Color
 		if n.TextColor != "" {
-			c, err := core.ParseColor(n.TextColor)
+			c, err := csscolor.Parse(n.TextColor)
 			if err != nil {
 				return nil, fmt.Errorf("gameui: node %q textColor: %w", n.ID, err)
 			}
@@ -985,7 +986,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 			textFX.Outline = n.Outline
 		}
 		if n.OutlineColor != "" {
-			c, err := core.ParseColor(n.OutlineColor)
+			c, err := csscolor.Parse(n.OutlineColor)
 			if err != nil {
 				return nil, fmt.Errorf("gameui: node %q outlineColor: %w", n.ID, err)
 			}
@@ -995,7 +996,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 			textFX.Shadow = core.Point{X: core.Points(n.Shadow.X), Y: core.Points(n.Shadow.Y)}
 		}
 		if n.ShadowColor != "" {
-			c, err := core.ParseColor(n.ShadowColor)
+			c, err := csscolor.Parse(n.ShadowColor)
 			if err != nil {
 				return nil, fmt.Errorf("gameui: node %q shadowColor: %w", n.ID, err)
 			}
@@ -1502,7 +1503,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		case NodeProgressBar:
 			var fillColor core.Color
 			if n.FillColor != "" {
-				c, err := core.ParseColor(n.FillColor)
+				c, err := csscolor.Parse(n.FillColor)
 				if err != nil {
 					return nil, fmt.Errorf("gameui: node %q fillColor: %w", n.ID, err)
 				}

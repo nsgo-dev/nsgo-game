@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/internal/csgpoly"
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/expr"
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
@@ -1832,7 +1833,7 @@ func (o *ObjectDoc) EffectiveTint() core.Color {
 	if o == nil || o.Tint == "" {
 		return 0
 	}
-	c, err := core.ParseColor(o.Tint)
+	c, err := csscolor.Parse(o.Tint)
 	if err != nil {
 		return 0
 	}
@@ -2393,12 +2394,12 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 		return fieldErr([]string{field}, "sceneformat: virtualWidth (%v) and virtualHeight (%v) must both be positive or both be 0", doc.VirtualWidth, doc.VirtualHeight)
 	}
 	if doc.BackgroundColor != "" {
-		if _, err := core.ParseColor(doc.BackgroundColor); err != nil {
+		if _, err := csscolor.Parse(doc.BackgroundColor); err != nil {
 			return fieldErr([]string{"backgroundColor"}, "sceneformat: backgroundColor %q: %w", doc.BackgroundColor, err)
 		}
 	}
 	if doc.AmbientColor != "" {
-		if _, err := core.ParseColor(doc.AmbientColor); err != nil {
+		if _, err := csscolor.Parse(doc.AmbientColor); err != nil {
 			return fieldErr([]string{"ambientColor"}, "sceneformat: ambientColor %q: %w", doc.AmbientColor, err)
 		}
 	}
@@ -3146,7 +3147,7 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		return err
 	}
 	if o.Tint != "" {
-		if _, err := core.ParseColor(o.Tint); err != nil {
+		if _, err := csscolor.Parse(o.Tint); err != nil {
 			return fieldErr(at(path, "tint"), "sceneformat: %s tint %q: %w", where, o.Tint, err)
 		}
 	}
@@ -3818,7 +3819,7 @@ func validateScene3DAttachments(path []string, where string, o *ObjectDoc) error
 			return fieldErr(at(path, "label3d", "size"), "sceneformat: %s label3d size must be finite and non-negative", where)
 		}
 		if l.Outline != "" {
-			if _, err := core.ParseColor(l.Outline); err != nil {
+			if _, err := csscolor.Parse(l.Outline); err != nil {
 				return fieldErr(at(path, "label3d", "outline"), "sceneformat: %s label3d outline: %w", where, err)
 			}
 		}

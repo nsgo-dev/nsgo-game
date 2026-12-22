@@ -13,6 +13,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -1804,7 +1805,7 @@ func parseRichColor(s string) (core.Color, bool) {
 	if s == "" {
 		return 0, false
 	}
-	if c, err := core.ParseColor(s); err == nil && c != 0 {
+	if c, err := csscolor.Parse(s); err == nil && c != 0 {
 		return c, true
 	}
 	if c, ok := namedRichColors[strings.ToLower(s)]; ok {

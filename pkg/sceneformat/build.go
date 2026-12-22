@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/ai"
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
@@ -215,20 +216,20 @@ type BuiltScene struct {
 	listener2DLastComp   sound.Listener2D
 
 	// Runtime instancing, deferred free, and incremental subsystem ownership state.
-	groups            map[string][]*BuiltObject
-	visTable          *VisibilityLayerTable
-	prefixCounters    map[string]int
-	stepping          int
-	flushingFrees     bool
-	pendingFrees      []string
-	instantiateDepth  int
-	instantiateStack  []string
-	instantiateDocs   []*SceneDoc
-	boundSignals      []*Signals
-	lightResolver     AssetResolver
-	lightByObj        map[string]*lights2d.Light
-	dirLightByObj     map[string]*lights2d.DirectionalLight
-	occluderOwner     []string
+	groups                map[string][]*BuiltObject
+	visTable              *VisibilityLayerTable
+	prefixCounters        map[string]int
+	stepping              int
+	flushingFrees         bool
+	pendingFrees          []string
+	instantiateDepth      int
+	instantiateStack      []string
+	instantiateDocs       []*SceneDoc
+	boundSignals          []*Signals
+	lightResolver         AssetResolver
+	lightByObj            map[string]*lights2d.Light
+	dirLightByObj         map[string]*lights2d.DirectionalLight
+	occluderOwner         []string
 	navTileSize2D         float32
 	navObstacles2D        map[string]navObstacle2DState
 	navCrowd2D            *ai.NavCrowd
@@ -237,10 +238,10 @@ type BuiltScene struct {
 	navCrowdPolyEdges     []navObstaclePolyEdge2D
 	navCrowdPolyPts       []core.Point
 	pathAgentStepScratch  []pathAgentStepItem
-	lights2DSpare     *lights2d.Scene
-	appliedLighting2D *Lighting2DDoc
-	litOffBase        uint64
-	entityByObj       map[string]entities.Entity
+	lights2DSpare         *lights2d.Scene
+	appliedLighting2D     *Lighting2DDoc
+	litOffBase            uint64
+	entityByObj           map[string]entities.Entity
 	// resolver is the AssetResolver Build received. Scene connection handlers use it when they spawn assets.
 	resolver AssetResolver
 	// Runtime data layer state and standalone blueprints.
@@ -404,14 +405,14 @@ type BuiltLayer struct {
 }
 
 type layerDrawItem struct {
-	batch       *sprite.Batch
-	emitter     *BuiltObject
-	effect      *BuiltObject
-	skel        *BuiltObject
-	line        *BuiltObject
-	poly        *BuiltObject
-	tiling      *BuiltObject
-	nineSlice   *BuiltObject
+	batch        *sprite.Batch
+	emitter      *BuiltObject
+	effect       *BuiltObject
+	skel         *BuiltObject
+	line         *BuiltObject
+	poly         *BuiltObject
+	tiling       *BuiltObject
+	nineSlice    *BuiltObject
 	graphics     *BuiltObject
 	clipChildren *BuiltObject
 	canvasGroup  *BuiltObject
@@ -657,7 +658,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		}
 	}
 	if doc.BackgroundColor != "" {
-		c, err := core.ParseColor(doc.BackgroundColor)
+		c, err := csscolor.Parse(doc.BackgroundColor)
 		if err != nil {
 			return nil, fmt.Errorf("sceneformat: backgroundColor %q: %w", doc.BackgroundColor, err)
 		}
@@ -665,7 +666,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		built.HasBackground = true
 	}
 	if doc.AmbientColor != "" {
-		c, err := core.ParseColor(doc.AmbientColor)
+		c, err := csscolor.Parse(doc.AmbientColor)
 		if err != nil {
 			return nil, fmt.Errorf("sceneformat: ambientColor %q: %w", doc.AmbientColor, err)
 		}
@@ -985,15 +986,15 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 }
 
 type layerDrawable struct {
-	z           int
-	sprite      *BuiltObject
-	emitter     *BuiltObject
-	effect      *BuiltObject
-	skel        *BuiltObject
-	line        *BuiltObject
-	poly        *BuiltObject
-	tiling      *BuiltObject
-	nineSlice   *BuiltObject
+	z            int
+	sprite       *BuiltObject
+	emitter      *BuiltObject
+	effect       *BuiltObject
+	skel         *BuiltObject
+	line         *BuiltObject
+	poly         *BuiltObject
+	tiling       *BuiltObject
+	nineSlice    *BuiltObject
 	graphics     *BuiltObject
 	clipChildren *BuiltObject
 	canvasGroup  *BuiltObject
@@ -1829,7 +1830,7 @@ func (bo *BuiltObject) syncSpriteAppearance() {
 	var tint core.Color
 	hasTint := false
 	if bo.Doc != nil && bo.Doc.Tint != "" {
-		if c, err := core.ParseColor(bo.Doc.Tint); err == nil {
+		if c, err := csscolor.Parse(bo.Doc.Tint); err == nil {
 			tint = c
 			hasTint = true
 		}

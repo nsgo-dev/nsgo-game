@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
@@ -161,7 +162,7 @@ func (t Transition) Curve() core.Curve {
 // FadeColor returns the color a fade covers the view with: Color parsed as a CSS color, or opaque black when Color is empty or malformed.
 func (t Transition) FadeColor() core.Color {
 	if t.Color != "" {
-		if c, err := core.ParseColor(t.Color); err == nil {
+		if c, err := csscolor.Parse(t.Color); err == nil {
 			return c
 		}
 	}
@@ -450,7 +451,7 @@ func validTransition(tPath, where string, t Transition) error {
 		if t.Kind != KindFade {
 			return loaderr.Errorf(loaderr.Join(tPath, "color"), "remove color or change kind to fade", "%w: %s: only a fade takes a color, not a %s", ErrInvalidMap, where, t.Kind)
 		}
-		if _, err := core.ParseColor(t.Color); err != nil {
+		if _, err := csscolor.Parse(t.Color); err != nil {
 			return loaderr.Errorf(loaderr.Join(tPath, "color"), `set color to a CSS color such as "#000" or "rgb(20 10 40)"`, "%w: %s: color %q: %v", ErrInvalidMap, where, t.Color, err)
 		}
 	}

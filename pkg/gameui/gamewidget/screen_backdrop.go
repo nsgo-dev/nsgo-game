@@ -3,6 +3,7 @@ package gamewidget
 import (
 	"fmt"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -42,7 +43,7 @@ func validateScreenBackdrop(nodeID string, b *ScreenBackdropDoc, fieldPath func(
 	}
 	var tint core.Color
 	if b.Tint != "" {
-		c, err := core.ParseColor(b.Tint)
+		c, err := csscolor.Parse(b.Tint)
 		if err != nil {
 			return loaderr.Errorf(fieldPath("backdrop", "tint"), "write backdrop.tint as a CSS color such as rgba(15,23,42,0.55) or #0f172a88", "gameui: node %q backdrop has invalid tint %q: %v", nodeID, b.Tint, err)
 		}
@@ -91,7 +92,7 @@ func buildScreenBackdrop(nodeID string, doc *ScreenBackdropDoc) (*BackdropEffect
 		GlassEffect: doc.GlassEffect,
 	}
 	if doc.Tint != "" {
-		c, err := core.ParseColor(doc.Tint)
+		c, err := csscolor.Parse(doc.Tint)
 		if err != nil {
 			return nil, fmt.Errorf("gameui: node %q backdrop tint: %w", nodeID, err)
 		}

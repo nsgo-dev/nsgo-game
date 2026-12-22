@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
-	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -577,7 +577,7 @@ func validateBriefAssets(a *BriefAssets) error {
 				return loaderr.Errorf(loaderr.Join(at, "label"), "use a single-line label without surrounding spaces or control characters", "project: brief asset background label %q is invalid", bg.Label)
 			}
 			if bg.Color != "" {
-				if _, err := core.ParseColor(bg.Color); err != nil || strings.TrimSpace(bg.Color) != bg.Color {
+				if _, err := csscolor.Parse(bg.Color); err != nil || strings.TrimSpace(bg.Color) != bg.Color {
 					return loaderr.Errorf(loaderr.Join(at, "color"), "use a CSS colour such as #20242c", "project: brief asset background color %q is invalid", bg.Color)
 				}
 			}

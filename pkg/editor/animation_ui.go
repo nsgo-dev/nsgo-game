@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
@@ -1224,7 +1225,7 @@ func colorTrackLane(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Signa
 	for ki, ck := range tr.Colors {
 		keyIdx := ki
 		colorKey := ck
-		swatch, err := core.ParseColor(colorKey.Color)
+		swatch, err := csscolor.Parse(colorKey.Color)
 		if err != nil {
 			swatch = p.TextMuted
 		}

@@ -5,7 +5,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 )
 
 // SmokeBoundary selects how a smoke domain's six outer walls behave (SmokeDomainDoc.Boundary).
@@ -327,7 +327,7 @@ func validateSmokeDomain(version int, p []string, where string, o *ObjectDoc, sd
 		return fieldErr(at(sp, "density"), "sceneformat: %s smokeDomain density %v must be finite and non-negative", where, *sd.Density)
 	}
 	if sd.Color != "" {
-		if _, err := core.ParseColor(sd.Color); err != nil {
+		if _, err := csscolor.Parse(sd.Color); err != nil {
 			return fieldErr(at(sp, "color"), "sceneformat: %s smokeDomain color %q: %w", where, sd.Color, err)
 		}
 	}
@@ -350,7 +350,7 @@ func validateSmokeDomain(version int, p []string, where string, o *ObjectDoc, sd
 				if col == "" {
 					return fieldErr(at(fp, "emissionRamp", strconv.Itoa(i)), "sceneformat: %s smokeDomain fire emissionRamp[%d] is empty", where, i)
 				}
-				if _, err := core.ParseColor(col); err != nil {
+				if _, err := csscolor.Parse(col); err != nil {
 					return fieldErr(at(fp, "emissionRamp", strconv.Itoa(i)), "sceneformat: %s smokeDomain fire emissionRamp[%d] %q: %w", where, i, col, err)
 				}
 			}

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
-	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -252,7 +252,7 @@ func (c *Cast) Validate() error {
 		}
 		ids[ch.ID] = true
 		if ch.Color != "" {
-			if _, err := core.ParseColor(ch.Color); err != nil {
+			if _, err := csscolor.Parse(ch.Color); err != nil {
 				return loaderr.Errorf(loaderr.Join(cPath, "color"), `set color to a CSS color such as "#e06c75"`, "vn: character %q: color %q: %w", ch.ID, ch.Color, err)
 			}
 		}

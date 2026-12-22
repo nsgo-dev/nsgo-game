@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
-	"github.com/nsgo-dev/nsgo/core"
 )
 
 // LightKind selects the kind of 3D light an object emits (LightDoc.Kind).
@@ -1328,7 +1328,7 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 		}
 	}
 	if env.AmbientColor != "" {
-		if _, err := core.ParseColor(env.AmbientColor); err != nil {
+		if _, err := csscolor.Parse(env.AmbientColor); err != nil {
 			return fieldErr(at(ep, "ambientColor"), "sceneformat: environment ambientColor %q: %w", env.AmbientColor, err)
 		}
 	}
@@ -1338,12 +1338,12 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 	if env.Hemisphere != nil {
 		hp := at(ep, "hemisphere")
 		if env.Hemisphere.SkyColor != "" {
-			if _, err := core.ParseColor(env.Hemisphere.SkyColor); err != nil {
+			if _, err := csscolor.Parse(env.Hemisphere.SkyColor); err != nil {
 				return fieldErr(at(hp, "skyColor"), "sceneformat: environment hemisphere skyColor %q: %w", env.Hemisphere.SkyColor, err)
 			}
 		}
 		if env.Hemisphere.GroundColor != "" {
-			if _, err := core.ParseColor(env.Hemisphere.GroundColor); err != nil {
+			if _, err := csscolor.Parse(env.Hemisphere.GroundColor); err != nil {
 				return fieldErr(at(hp, "groundColor"), "sceneformat: environment hemisphere groundColor %q: %w", env.Hemisphere.GroundColor, err)
 			}
 		}
@@ -1382,7 +1382,7 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 				if !ok {
 					return fieldErr(up, "sceneformat: screen effect color must be a CSS color string")
 				}
-				if _, err := core.ParseColor(color); err != nil {
+				if _, err := csscolor.Parse(color); err != nil {
 					return fieldErr(up, "sceneformat: screen effect color %q: %w", color, err)
 				}
 			default:
@@ -1531,7 +1531,7 @@ func validateLens(lp []string, lens *LensDoc) error {
 			return fieldErr(at(vp, "softness"), "sceneformat: environment lens vignette softness %v must be finite and non-negative", *lens.Vignette.Softness)
 		}
 		if lens.Vignette.Color != "" {
-			if _, err := core.ParseColor(lens.Vignette.Color); err != nil {
+			if _, err := csscolor.Parse(lens.Vignette.Color); err != nil {
 				return fieldErr(at(vp, "color"), "sceneformat: environment lens vignette color %q: %w", lens.Vignette.Color, err)
 			}
 		}
@@ -1561,7 +1561,7 @@ func validateSky(p []string, s *SkyDoc) error {
 		if s.Kind != SkyColor {
 			return fieldErr(at(p, "color"), "sceneformat: environment sky color is only valid for kind %q, not %q", SkyColor, s.Kind)
 		}
-		if _, err := core.ParseColor(s.Color); err != nil {
+		if _, err := csscolor.Parse(s.Color); err != nil {
 			return fieldErr(at(p, "color"), "sceneformat: environment sky color %q: %w", s.Color, err)
 		}
 	}
@@ -1569,7 +1569,7 @@ func validateSky(p []string, s *SkyDoc) error {
 		if s.Kind != SkyGradient {
 			return fieldErr(at(p, "zenith"), "sceneformat: environment sky zenith is only valid for kind %q, not %q", SkyGradient, s.Kind)
 		}
-		if _, err := core.ParseColor(s.Zenith); err != nil {
+		if _, err := csscolor.Parse(s.Zenith); err != nil {
 			return fieldErr(at(p, "zenith"), "sceneformat: environment sky zenith %q: %w", s.Zenith, err)
 		}
 	}
@@ -1586,7 +1586,7 @@ func validateSky(p []string, s *SkyDoc) error {
 		if s.Kind != SkyGradient && s.Kind != SkyProcedural {
 			return fieldErr(at(p, f.name), "sceneformat: environment sky %s is only valid for kinds %q and %q, not %q", f.name, SkyGradient, SkyProcedural, s.Kind)
 		}
-		if _, err := core.ParseColor(f.val); err != nil {
+		if _, err := csscolor.Parse(f.val); err != nil {
 			return fieldErr(at(p, f.name), "sceneformat: environment sky %s %q: %w", f.name, f.val, err)
 		}
 	}
@@ -1607,7 +1607,7 @@ func validateSky(p []string, s *SkyDoc) error {
 		if s.Kind != SkyProcedural && s.Kind != SkyPhysical {
 			return fieldErr(at(p, "top"), "sceneformat: environment sky top is only valid for kinds %q and %q, not %q", SkyProcedural, SkyPhysical, s.Kind)
 		}
-		if _, err := core.ParseColor(s.Top); err != nil {
+		if _, err := csscolor.Parse(s.Top); err != nil {
 			return fieldErr(at(p, "top"), "sceneformat: environment sky top %q: %w", s.Top, err)
 		}
 	}
@@ -1637,7 +1637,7 @@ func validateFog(p []string, f *FogDoc) error {
 		return fieldErr(at(p, "mode"), "sceneformat: environment fog mode %q is invalid (want off, linear, exp or exp2)", f.Mode)
 	}
 	if f.Color != "" {
-		if _, err := core.ParseColor(f.Color); err != nil {
+		if _, err := csscolor.Parse(f.Color); err != nil {
 			return fieldErr(at(p, "color"), "sceneformat: environment fog color %q: %w", f.Color, err)
 		}
 	}
@@ -1683,7 +1683,7 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		return fieldErr(at(lp, "kind"), "sceneformat: %s light kind %q is invalid (want directional, point, spot, area or hemisphere)", where, l.Kind)
 	}
 	if l.Color != "" {
-		if _, err := core.ParseColor(l.Color); err != nil {
+		if _, err := csscolor.Parse(l.Color); err != nil {
 			return fieldErr(at(lp, "color"), "sceneformat: %s light color %q: %w", where, l.Color, err)
 		}
 	}
@@ -1691,7 +1691,7 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		if l.Kind != LightHemisphere {
 			return fieldErr(at(lp, "groundColor"), "sceneformat: %s %s light cannot set groundColor", where, l.Kind)
 		}
-		if _, err := core.ParseColor(l.GroundColor); err != nil {
+		if _, err := csscolor.Parse(l.GroundColor); err != nil {
 			return fieldErr(at(lp, "groundColor"), "sceneformat: %s light groundColor %q: %w", where, l.GroundColor, err)
 		}
 	}

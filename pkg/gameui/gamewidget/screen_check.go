@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
@@ -335,7 +336,7 @@ func flattenScreenNodesForCheck(doc *ScreenDoc, backdrop core.Color, overrides m
 
 		nextBG, nextHasBG := ancBG, hasAncBG
 		if effDoc.Background != "" {
-			if parsed, err := core.ParseColor(effDoc.Background); err == nil && parsed != core.Transparent {
+			if parsed, err := csscolor.Parse(effDoc.Background); err == nil && parsed != core.Transparent {
 				base := backdrop
 				if hasAncBG {
 					base = ancBG
@@ -347,7 +348,7 @@ func flattenScreenNodesForCheck(doc *ScreenDoc, backdrop core.Color, overrides m
 				nextHasBG = true
 			}
 		} else if effDoc.Backdrop != nil && effDoc.Backdrop.Tint != "" {
-			if parsed, err := core.ParseColor(effDoc.Backdrop.Tint); err == nil && parsed != core.Transparent {
+			if parsed, err := csscolor.Parse(effDoc.Backdrop.Tint); err == nil && parsed != core.Transparent {
 				base := backdrop
 				if hasAncBG {
 					base = ancBG
@@ -1161,7 +1162,7 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 			// is measured against the effective outline color surrounding the glyphs.
 			nodeFX := text.TextEffects{Outline: n.Outline}
 			if n.OutlineColor != "" {
-				if parsed, err := core.ParseColor(n.OutlineColor); err == nil {
+				if parsed, err := csscolor.Parse(n.OutlineColor); err == nil {
 					nodeFX.OutlineColor = core.SetColor(parsed)
 				}
 			}
@@ -1195,7 +1196,7 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 				// Interactive controls fill hover and pressed looks with theme colors over their own background, as Button.draw, Toggle.draw and Slider.draw do.
 				stateFill := (n.Type == NodeButton || n.Type == NodeToggle || n.Type == NodeSlider) && (state.Hovered || state.Pressed)
 				if n.Background != "" && !stateFill {
-					if parsed, err := core.ParseColor(n.Background); err == nil && parsed != core.Transparent {
+					if parsed, err := csscolor.Parse(n.Background); err == nil && parsed != core.Transparent {
 						if parsed&0xff < 0xff {
 							parsed = parsed.Over(base)
 						}
@@ -1264,7 +1265,7 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 					fromStyle = true
 				}
 				if n.TextColor != "" {
-					if parsed, err := core.ParseColor(n.TextColor); err == nil {
+					if parsed, err := csscolor.Parse(n.TextColor); err == nil {
 						fg = parsed
 					}
 				}
