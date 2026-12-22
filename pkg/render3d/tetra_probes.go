@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"math"
 	"sort"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -46,7 +47,8 @@ type TetraProbe struct {
 	// SH holds the baked cosine-convolved L2 spherical harmonic irradiance coefficients.
 	SH IrradianceSH
 	// Validity is the probe's validity weight in [0, 1] (0 for probes embedded inside solid geometry, 1 for open-space probes).
-	// When every probe passed to [NewTetrahedralProbeVolume] has Validity == 0 and Invalid == false, all probes default to Validity = 1.
+	// When every probe passed to [NewTetrahedralProbeVolume] has Validity == 0, Invalid == false, and BackfaceFraction == 0,
+	// all probes default to Validity = 1.
 	Validity float32
 	// BackfaceFraction records the fraction of rays that hit backfaces during baking, in [0, 1].
 	BackfaceFraction float32
@@ -55,6 +57,9 @@ type TetraProbe struct {
 	// Normal optionally records the outward room direction away from a nearby wall (zero when unconstrained).
 	// Used by [TetrahedralProbeVolume.SampleSHWithNormal] to suppress light leaks across thin separating walls.
 	Normal math3d.Vec3
+	// WallDistance optionally records the distance from Position to the nearest wall plane behind -Normal
+	// (> 0 when baked near a wall). Used with Normal to evaluate exact wall-side half-space consistency.
+	WallDistance float32
 	// Invalid explicitly marks a probe embedded inside solid geometry so it receives zero blend weight.
 	Invalid bool
 }
@@ -86,7 +91,7 @@ type TetraQueryResult struct {
 	Indices [4]int32
 	// Weights holds the non-negative barycentric or boundary-projection weights corresponding to Indices, summing to 1 when valid.
 	Weights [4]float32
-	// Exterior is true when the queried position lay outside the probe convex hull and was projected onto the hull boundary.
+	// Exterior is true when the queried position lay outside the probe convex hull and was projected onto the hull boundary (or when empty/invalid).
 	Exterior bool
 }
 
@@ -98,6 +103,18 @@ type tetraHullFace struct {
 	bounds   math3d.AABB
 }
 
+// tetraAccel holds immutable spatial lookup structures published atomically so concurrent Query/SampleSH
+// calls are race-free even on freshly decoded or manually populated volumes.
+type tetraAccel struct {
+	hullFaces  []tetraHullFace
+	gridCounts [3]int
+	gridMin    math3d.Vec3
+	gridInvSz  math3d.Vec3
+	cellSeeds  []int32
+	degenerate bool
+	degenTris  [][3]int32
+}
+
 // TetrahedralProbeVolume stores an irregular 3D cloud of L2 spherical harmonic light probes partitioned by
 // a 3D Delaunay tetrahedralization for O(1) cell-seeded tetrahedral walks, C0-continuous barycentric SH
 // interpolation inside the convex hull, and C0-continuous closest-point projection outside the hull.
@@ -107,13 +124,7 @@ type TetrahedralProbeVolume struct {
 	Bounds     math3d.AABB
 	FallbackSH IrradianceSH
 
-	hullFaces  []tetraHullFace
-	gridCounts [3]int
-	gridMin    math3d.Vec3
-	gridInvSz  math3d.Vec3
-	cellSeeds  []int32
-	degenerate bool
-	degenTris  [][3]int32
+	accel atomic.Pointer[tetraAccel]
 }
 
 // NewTetrahedralProbeVolume builds a [TetrahedralProbeVolume] from an arbitrary 3D probe cloud using
@@ -147,11 +158,11 @@ func BuildTetrahedralProbeVolume(probes []TetraProbe, fallbackSH IrradianceSH) (
 		FallbackSH: fallbackSH,
 	}
 	if len(probes) == 0 {
-		vol.degenerate = true
+		vol.rebuildAccelerators()
 		return vol, nil
 	}
 
-	// Normalize default validity: if no probe specifies a positive Validity and none are marked Invalid,
+	// Normalize default validity: if no probe specifies a positive Validity, Invalid, or BackfaceFraction,
 	// default all probes to Validity = 1 so manually constructed TetraProbe{Position, SH} slices work directly.
 	anyExplicitValidity := false
 	for i := range probes {
@@ -162,7 +173,8 @@ func BuildTetrahedralProbeVolume(probes []TetraProbe, fallbackSH IrradianceSH) (
 	}
 
 	cleaned := make([]TetraProbe, len(probes))
-	bounds := math3d.AABBEmpty()
+	minX, minY, minZ := math.MaxFloat64, math.MaxFloat64, math.MaxFloat64
+	maxX, maxY, maxZ := -math.MaxFloat64, -math.MaxFloat64, -math.MaxFloat64
 	for i, p := range probes {
 		if !anyExplicitValidity {
 			p.Validity = 1
@@ -173,28 +185,62 @@ func BuildTetrahedralProbeVolume(probes []TetraProbe, fallbackSH IrradianceSH) (
 			p.Normal = p.Normal.Norm()
 		} else {
 			p.Normal = math3d.Vec3Zero()
+			p.WallDistance = 0
 		}
 		cleaned[i] = p
-		bounds = bounds.ExpandPoint(p.Position)
+		px, py, pz := float64(p.Position.X), float64(p.Position.Y), float64(p.Position.Z)
+		if px < minX {
+			minX = px
+		}
+		if py < minY {
+			minY = py
+		}
+		if pz < minZ {
+			minZ = pz
+		}
+		if px > maxX {
+			maxX = px
+		}
+		if py > maxY {
+			maxY = py
+		}
+		if pz > maxZ {
+			maxZ = pz
+		}
 	}
 
-	// Deduplicate coincident probes within scene-relative tolerance deterministically.
-	sz := bounds.Size()
-	maxExt := max(sz.X, max(sz.Y, sz.Z))
-	dedupEps := float64(max(maxExt*1e-5, 1e-5))
+	// Deduplicate coincident probes in O(N) using a spatial hash grid (checking the 27 neighboring cells).
+	maxExt := math.Max(maxX-minX, math.Max(maxY-minY, maxZ-minZ))
+	dedupEps := math.Max(maxExt*1e-5, 1e-5)
 	dedupEpsSq := dedupEps * dedupEps
+	invCell := 1.0 / dedupEps
 
+	type cellKey struct{ ix, iy, iz int64 }
+	grid := make(map[cellKey][]int, len(cleaned))
 	unique := make([]TetraProbe, 0, len(cleaned))
+
 	for i := range cleaned {
 		p := cleaned[i]
+		px, py, pz := float64(p.Position.X), float64(p.Position.Y), float64(p.Position.Z)
+		cx := int64(math.Floor((px - minX) * invCell))
+		cy := int64(math.Floor((py - minY) * invCell))
+		cz := int64(math.Floor((pz - minZ) * invCell))
+
 		dupIdx := -1
-		for j := range unique {
-			dx := float64(p.Position.X) - float64(unique[j].Position.X)
-			dy := float64(p.Position.Y) - float64(unique[j].Position.Y)
-			dz := float64(p.Position.Z) - float64(unique[j].Position.Z)
-			if dx*dx+dy*dy+dz*dz <= dedupEpsSq {
-				dupIdx = j
-				break
+		for dz := int64(-1); dz <= 1; dz++ {
+			for dy := int64(-1); dy <= 1; dy++ {
+				for dx := int64(-1); dx <= 1; dx++ {
+					for _, j := range grid[cellKey{cx + dx, cy + dy, cz + dz}] {
+						dxp := px - float64(unique[j].Position.X)
+						dyp := py - float64(unique[j].Position.Y)
+						dzp := pz - float64(unique[j].Position.Z)
+						if dxp*dxp+dyp*dyp+dzp*dzp <= dedupEpsSq {
+							if dupIdx < 0 || j < dupIdx {
+								dupIdx = j
+							}
+						}
+					}
+				}
 			}
 		}
 		if dupIdx >= 0 {
@@ -204,7 +250,10 @@ func BuildTetrahedralProbeVolume(probes []TetraProbe, fallbackSH IrradianceSH) (
 			}
 			continue
 		}
+		idx := len(unique)
 		unique = append(unique, p)
+		ck := cellKey{cx, cy, cz}
+		grid[ck] = append(grid[ck], idx)
 	}
 
 	vol.Probes = unique
@@ -241,6 +290,9 @@ func validateTetraProbe(i int, p *TetraProbe) error {
 	if !finite3(p.Normal) {
 		return fmt.Errorf("%w: probe %d normal is not finite", ErrInvalidProbe, i)
 	}
+	if !finite(p.WallDistance) || p.WallDistance < 0 {
+		return fmt.Errorf("%w: probe %d wallDistance %v must be finite and non-negative", ErrInvalidProbe, i, p.WallDistance)
+	}
 	if !finite(p.Validity) || p.Validity < 0 || p.Validity > 1 {
 		return fmt.Errorf("%w: probe %d validity %v must be finite and in [0, 1]", ErrInvalidProbe, i, p.Validity)
 	}
@@ -250,7 +302,38 @@ func validateTetraProbe(i int, p *TetraProbe) error {
 	return validateTetraSH(p.SH, fmt.Sprintf("probe %d", i))
 }
 
-// Validate checks that v's probes, bounds, and tetrahedral mesh indices/orientations are valid.
+func validateNeighborSymmetry(nTets int, getVerts func(int) [4]int32, getNeighbors func(int) [4]int32) (badTet, badFace int, badNb int32, ok bool) {
+	for ti := range nTets {
+		v := getVerts(ti)
+		nbArr := getNeighbors(ti)
+		for f := range 4 {
+			nb := nbArr[f]
+			if nb < 0 {
+				continue
+			}
+			fv := tetFaceVerts[f]
+			myKey := makeFaceKey(v[fv[0]], v[fv[1]], v[fv[2]])
+			nbV := getVerts(int(nb))
+			nbN := getNeighbors(int(nb))
+			matched := false
+			for nf := range 4 {
+				if nbN[nf] == int32(ti) {
+					nfv := tetFaceVerts[nf]
+					if makeFaceKey(nbV[nfv[0]], nbV[nfv[1]], nbV[nfv[2]]) == myKey {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				return ti, f, nb, false
+			}
+		}
+	}
+	return 0, 0, 0, true
+}
+
+// Validate checks that v's probes, bounds, and tetrahedral mesh indices, neighbor symmetry, and orientations are valid.
 // Every error wraps [ErrInvalidProbe].
 func (v *TetrahedralProbeVolume) Validate() error {
 	if v == nil {
@@ -301,6 +384,13 @@ func (v *TetrahedralProbeVolume) Validate() error {
 		if !(orient3d64(p0, p1, p2, p3) > 0) {
 			return fmt.Errorf("%w: tetrahedron %d has non-positive orientation", ErrInvalidProbe, ti)
 		}
+	}
+	if ti, f, nb, ok := validateNeighborSymmetry(
+		len(v.Tetrahedra),
+		func(i int) [4]int32 { return v.Tetrahedra[i].Vertices },
+		func(i int) [4]int32 { return v.Tetrahedra[i].Neighbors },
+	); !ok {
+		return fmt.Errorf("%w: tetrahedron %d face %d neighbor %d is not symmetric across the shared face", ErrInvalidProbe, ti, f, nb)
 	}
 	return nil
 }
@@ -397,9 +487,7 @@ func makeFaceKey(a, b, c int32) faceKey {
 func (v *TetrahedralProbeVolume) tetrahedralize() error {
 	n := len(v.Probes)
 	if n < 4 {
-		v.degenerate = true
 		v.Tetrahedra = nil
-		v.buildDegenerateFallback()
 		return nil
 	}
 
@@ -414,9 +502,7 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 	extZ := float64(v.Bounds.Max.Z) - float64(v.Bounds.Min.Z)
 	maxExt := math.Max(extX, math.Max(extY, extZ))
 	if !(maxExt > 1e-12) {
-		v.degenerate = true
 		v.Tetrahedra = nil
-		v.buildDegenerateFallback()
 		return nil
 	}
 	invScale := 1.0 / maxExt
@@ -443,9 +529,7 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		}
 	}
 	if i1 < 0 || bestD2 < 1e-14 {
-		v.degenerate = true
 		v.Tetrahedra = nil
-		v.buildDegenerateFallback()
 		return nil
 	}
 	e01 := pts[i1].sub(pts[i0])
@@ -462,9 +546,7 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		}
 	}
 	if i2 < 0 || bestArea2 < 1e-16 {
-		v.degenerate = true
 		v.Tetrahedra = nil
-		v.buildDegenerateFallback()
 		return nil
 	}
 	i3 := -1
@@ -480,9 +562,7 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		}
 	}
 	if i3 < 0 || bestVol < 1e-12 {
-		v.degenerate = true
 		v.Tetrahedra = nil
-		v.buildDegenerateFallback()
 		return nil
 	}
 
@@ -500,8 +580,7 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		alive: true,
 	}
 
-	// Deterministic spatial insertion order (Morton-like Z-order by sorted quantized coords)
-	// improves tetrahedral walk locality and Bowyer-Watson speed.
+	// Deterministic spatial insertion order (Morton Z-order) improves tetrahedral walk locality.
 	order := make([]int32, n)
 	for i := range n {
 		order[i] = int32(i)
@@ -568,11 +647,9 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		// Directed walk to the tetrahedron containing p.
 		for range min(len(tets)+16, 4096) {
 			t := &tets[cur]
-			p0, p1, p2, p3 := pts[t.v[0]], pts[t.v[1]], pts[t.v[2]], pts[t.v[3]]
 			worstFace := -1
 			worstVal := -tetraOrientEps
-			// Check whether p is outside face f (face opposite v[f] has outward normal (B-A)x(C-A)).
-			// Point is outside face f when orient3d(A, B, C, p) > 0, equivalently orient3d(A, C, B, p) < 0.
+			// Point is outside face f (outward normal (B-A)x(C-A)) when orient3d(A, C, B, p) < 0.
 			for f := range 4 {
 				fv := tetFaceVerts[f]
 				val := orient3d64(pts[t.v[fv[0]]], pts[t.v[fv[2]]], pts[t.v[fv[1]]], p)
@@ -581,10 +658,6 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 					worstFace = f
 				}
 			}
-			_ = p0
-			_ = p1
-			_ = p2
-			_ = p3
 			if worstFace < 0 {
 				return cur
 			}
@@ -621,133 +694,22 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		return best
 	}
 
-	for _, pi := range order {
-		p := pts[pi]
-		seed := findContaining(p, lastTet)
-		if seed < 0 {
-			continue
-		}
-
-		stamp++
-		ensureCap(len(tets))
-		badList = badList[:0]
-		queue = queue[:0]
-
-		// Seed cavity with seed tet; expand immediately across any face p lies on (orient3d <= eps).
-		inBad[seed] = stamp
-		isSeed[seed] = stamp
-		badList = append(badList, seed)
-		queue = append(queue, seed)
-
-		for head := 0; head < len(queue); head++ {
-			ti := queue[head]
-			t := &tets[ti]
-			for f := range 4 {
-				nb := t.nb[f]
-				if nb < 0 || !tets[nb].alive || inBad[nb] == stamp {
-					continue
-				}
-				// Check whether p is inside nb's circumsphere or lies on the shared face f.
-				fv := tetFaceVerts[f]
-				faceOrient := orient3d64(pts[t.v[fv[0]]], pts[t.v[fv[2]]], pts[t.v[fv[1]]], p)
-				onFace := isSeed[ti] == stamp && faceOrient <= tetraOrientEps
-				nt := &tets[nb]
-				inSph := inSphere64(pts[nt.v[0]], pts[nt.v[1]], pts[nt.v[2]], pts[nt.v[3]], p) < -tetraSphereEps
-				if onFace || inSph {
-					inBad[nb] = stamp
-					if onFace {
-						isSeed[nb] = stamp
-					}
-					badList = append(badList, nb)
-					queue = append(queue, nb)
-				}
-			}
-		}
-
-		// Enforce strict star-shapedness of the cavity with respect to p so every new tet
-		// has strictly positive volume orient3d(A, C, B, p) > tetraOrientEps.
-		for iter := 0; iter < len(badList)*2+16; iter++ {
-			changed := false
-			for idx := 0; idx < len(badList); idx++ {
-				ti := badList[idx]
-				if inBad[ti] != stamp {
-					continue
-				}
-				t := &tets[ti]
-				for f := range 4 {
-					nb := t.nb[f]
-					if nb >= 0 && inBad[nb] == stamp {
-						continue
-					}
-					fv := tetFaceVerts[f]
-					vol := orient3d64(pts[t.v[fv[0]]], pts[t.v[fv[2]]], pts[t.v[fv[1]]], p)
-					if vol > tetraOrientEps {
-						continue
-					}
-					if isSeed[ti] != stamp {
-						// Non-seed tet created a non-visible boundary face: shrink cavity by removing ti.
-						inBad[ti] = 0
-						changed = true
-						break
-					}
-					// Seed tet has p lying on/outside face f: expand cavity into nb so face f becomes internal.
-					if nb >= 0 && tets[nb].alive && inBad[nb] != stamp {
-						inBad[nb] = stamp
-						isSeed[nb] = stamp
-						badList = append(badList, nb)
-						changed = true
-					}
-				}
-			}
-			if !changed {
-				break
-			}
-		}
-
-		// Keep only the connected component of badList containing seed so the cavity is a single topological ball.
-		if len(badList) > 1 {
-			stampVis := stamp
-			queue = queue[:0]
-			visited[seed] = stampVis
-			queue = append(queue, seed)
-			for head := 0; head < len(queue); head++ {
-				ti := queue[head]
-				for f := range 4 {
-					nb := tets[ti].nb[f]
-					if nb >= 0 && inBad[nb] == stamp && visited[nb] != stampVis {
-						visited[nb] = stampVis
-						queue = append(queue, nb)
-					}
-				}
-			}
-			if len(queue) < len(badList) {
-				for _, ti := range badList {
-					if visited[ti] != stampVis {
-						inBad[ti] = 0
-					}
-				}
-				badList = append(badList[:0], queue...)
-			}
-		}
-
-		// Collect cavity boundary faces and verify positive volume for every new tetrahedron.
+	collectBoundary := func(p tetraVec3d, curStamp uint32) ([]boundaryFace, bool) {
 		boundary = boundary[:0]
-		allPositive := true
 		for _, ti := range badList {
-			if inBad[ti] != stamp {
+			if inBad[ti] != curStamp {
 				continue
 			}
 			t := &tets[ti]
 			for f := range 4 {
 				nb := t.nb[f]
-				if nb >= 0 && inBad[nb] == stamp {
+				if nb >= 0 && inBad[nb] == curStamp {
 					continue
 				}
 				fv := tetFaceVerts[f]
 				a, b, c := t.v[fv[0]], t.v[fv[1]], t.v[fv[2]]
 				if !(orient3d64(pts[a], pts[c], pts[b], p) > 0) {
-					allPositive = false
-					break
+					return nil, false
 				}
 				outerOp := int8(-1)
 				if nb >= 0 {
@@ -766,17 +728,163 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 					outerOp: outerOp,
 				})
 			}
-			if !allPositive {
+		}
+		return boundary, len(boundary) > 0
+	}
+
+	pruneDisconnected := func(seed int32, curStamp uint32) bool {
+		if len(badList) <= 1 {
+			return false
+		}
+		stamp++
+		visStamp := stamp
+		queue = queue[:0]
+		visited[seed] = visStamp
+		queue = append(queue, seed)
+		for head := 0; head < len(queue); head++ {
+			ti := queue[head]
+			for f := range 4 {
+				nb := tets[ti].nb[f]
+				if nb >= 0 && inBad[nb] == curStamp && visited[nb] != visStamp {
+					visited[nb] = visStamp
+					queue = append(queue, nb)
+				}
+			}
+		}
+		pruned := false
+		if len(queue) < len(badList) {
+			for _, ti := range badList {
+				if inBad[ti] == curStamp && visited[ti] != visStamp {
+					inBad[ti] = 0
+					pruned = true
+				}
+			}
+			badList = append(badList[:0], queue...)
+		}
+		return pruned
+	}
+
+	for _, pi := range order {
+		p := pts[pi]
+		seed := findContaining(p, lastTet)
+		if seed < 0 {
+			continue
+		}
+
+		stamp++
+		cavStamp := stamp
+		ensureCap(len(tets))
+		badList = badList[:0]
+		queue = queue[:0]
+
+		// Seed cavity with seed tet; expand across any face p lies on and across circumsphere-violating neighbors.
+		inBad[seed] = cavStamp
+		isSeed[seed] = cavStamp
+		badList = append(badList, seed)
+		queue = append(queue, seed)
+
+		for head := 0; head < len(queue); head++ {
+			ti := queue[head]
+			t := &tets[ti]
+			for f := range 4 {
+				nb := t.nb[f]
+				if nb < 0 || !tets[nb].alive || inBad[nb] == cavStamp {
+					continue
+				}
+				fv := tetFaceVerts[f]
+				faceOrient := orient3d64(pts[t.v[fv[0]]], pts[t.v[fv[2]]], pts[t.v[fv[1]]], p)
+				onFace := isSeed[ti] == cavStamp && faceOrient <= tetraOrientEps
+				nt := &tets[nb]
+				inSph := inSphere64(pts[nt.v[0]], pts[nt.v[1]], pts[nt.v[2]], pts[nt.v[3]], p) < -tetraSphereEps
+				if onFace || inSph {
+					inBad[nb] = cavStamp
+					if onFace {
+						isSeed[nb] = cavStamp
+					}
+					badList = append(badList, nb)
+					queue = append(queue, nb)
+				}
+			}
+		}
+
+		// Iterate star-shapedness repair AND connected-component pruning together to a fixed point
+		// so pruning disconnected tets cannot expose a non-positive boundary face.
+		for iter := 0; iter < len(badList)*2+16; iter++ {
+			changed := false
+			for idx := 0; idx < len(badList); idx++ {
+				ti := badList[idx]
+				if inBad[ti] != cavStamp {
+					continue
+				}
+				t := &tets[ti]
+				for f := range 4 {
+					nb := t.nb[f]
+					if nb >= 0 && inBad[nb] == cavStamp {
+						continue
+					}
+					fv := tetFaceVerts[f]
+					vol := orient3d64(pts[t.v[fv[0]]], pts[t.v[fv[2]]], pts[t.v[fv[1]]], p)
+					if vol > tetraOrientEps {
+						continue
+					}
+					if isSeed[ti] != cavStamp {
+						inBad[ti] = 0
+						changed = true
+						break
+					}
+					if nb >= 0 && tets[nb].alive && inBad[nb] != cavStamp {
+						inBad[nb] = cavStamp
+						isSeed[nb] = cavStamp
+						badList = append(badList, nb)
+						changed = true
+					}
+				}
+			}
+			if pruneDisconnected(seed, cavStamp) {
+				changed = true
+			}
+			if !changed {
 				break
 			}
 		}
-		if !allPositive || len(boundary) == 0 {
-			continue
+
+		faces, allPositive := collectBoundary(p, cavStamp)
+		if !allPositive {
+			// Fall back to splitting only the minimal seed cluster containing p (guaranteed star-shaped).
+			stamp++
+			cavStamp = stamp
+			badList = badList[:0]
+			queue = queue[:0]
+			inBad[seed] = cavStamp
+			isSeed[seed] = cavStamp
+			badList = append(badList, seed)
+			queue = append(queue, seed)
+			for head := 0; head < len(queue); head++ {
+				ti := queue[head]
+				t := &tets[ti]
+				for f := range 4 {
+					nb := t.nb[f]
+					if nb < 0 || !tets[nb].alive || inBad[nb] == cavStamp {
+						continue
+					}
+					fv := tetFaceVerts[f]
+					if orient3d64(pts[t.v[fv[0]]], pts[t.v[fv[2]]], pts[t.v[fv[1]]], p) <= tetraOrientEps {
+						inBad[nb] = cavStamp
+						isSeed[nb] = cavStamp
+						badList = append(badList, nb)
+						queue = append(queue, nb)
+					}
+				}
+			}
+			faces, allPositive = collectBoundary(p, cavStamp)
+			if !allPositive {
+				continue
+			}
 		}
 
 		// Mark cavity tets dead.
 		for _, ti := range badList {
-			if inBad[ti] == stamp {
+			if inBad[ti] == cavStamp {
 				tets[ti].alive = false
 			}
 		}
@@ -784,14 +892,13 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		// Create one new positively oriented tet (a, c, b, pi) per boundary face and wire neighbors.
 		clear(faceMap)
 		baseIdx := int32(len(tets))
-		for bi, bf := range boundary {
+		for bi, bf := range faces {
 			ntIdx := baseIdx + int32(bi)
 			nt := bwTet{
 				v:     [4]int32{bf.a, bf.c, bf.b, pi},
 				nb:    [4]int32{-1, -1, -1, bf.outerNb},
 				alive: true,
 			}
-			// Face opposite v[3] (= pi) is (v[0], v[2], v[1]) = (bf.a, bf.b, bf.c), which borders bf.outerNb.
 			if bf.outerNb >= 0 && bf.outerOp >= 0 {
 				tets[bf.outerNb].nb[bf.outerOp] = ntIdx
 			}
@@ -800,7 +907,7 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		ensureCap(len(tets))
 
 		// Stitch the 3 internal faces (opp v[0], v[1], v[2]) of each newly created tetrahedron.
-		for bi := range boundary {
+		for bi := range faces {
 			ntIdx := baseIdx + int32(bi)
 			nt := &tets[ntIdx]
 			for f := range 3 {
@@ -821,7 +928,8 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		lastTet = baseIdx
 	}
 
-	// Compact live tetrahedra that do not reference any of the 4 super-vertices [n..n+3].
+	// Compact all live real-vertex tetrahedra (every live real tet is positively oriented by construction;
+	// never drop an interior real tet so no interior -1 holes can appear in the mesh).
 	remap := make([]int32, len(tets))
 	for i := range remap {
 		remap[i] = -1
@@ -836,22 +944,12 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		if t.v[0] >= realN || t.v[1] >= realN || t.v[2] >= realN || t.v[3] >= realN {
 			continue
 		}
-		// Verify strictly positive orientation in original world coordinates as well.
-		p0 := tetraVec3From32(v.Probes[t.v[0]].Position)
-		p1 := tetraVec3From32(v.Probes[t.v[1]].Position)
-		p2 := tetraVec3From32(v.Probes[t.v[2]].Position)
-		p3 := tetraVec3From32(v.Probes[t.v[3]].Position)
-		if !(orient3d64(p0, p1, p2, p3) > 0) {
-			continue
-		}
 		remap[i] = liveCount
 		liveCount++
 	}
 
 	if liveCount == 0 {
-		v.degenerate = true
 		v.Tetrahedra = nil
-		v.buildDegenerateFallback()
 		return nil
 	}
 
@@ -875,7 +973,6 @@ func (v *TetrahedralProbeVolume) tetrahedralize() error {
 		})
 	}
 	v.Tetrahedra = finalTets
-	v.degenerate = false
 	return nil
 }
 
@@ -900,28 +997,25 @@ func mortonKey3D(p tetraVec3d) uint64 {
 	return split(quant(p.x)) | (split(quant(p.y)) << 1) | (split(quant(p.z)) << 2)
 }
 
-func (v *TetrahedralProbeVolume) buildDegenerateFallback() {
-	v.degenTris = nil
-	n := len(v.Probes)
+func buildDegenerateTris(probes []TetraProbe) [][3]int32 {
+	n := len(probes)
 	if n < 3 {
-		return
+		return nil
 	}
-	// If >= 3 probes are roughly coplanar, build a 2D fan/Delaunay triangulation in their best plane
-	// so coplanar probe sheets (e.g. a single horizontal floor layer) interpolate cleanly via triangle barycentrics.
-	p0 := tetraVec3From32(v.Probes[0].Position)
+	p0 := tetraVec3From32(probes[0].Position)
 	i1 := -1
 	bestD2 := 0.0
 	for i := 1; i < n; i++ {
-		d2 := tetraVec3From32(v.Probes[i].Position).sub(p0).lenSq()
+		d2 := tetraVec3From32(probes[i].Position).sub(p0).lenSq()
 		if d2 > bestD2 {
 			bestD2 = d2
 			i1 = i
 		}
 	}
 	if i1 < 0 || bestD2 < 1e-12 {
-		return
+		return nil
 	}
-	axisU := tetraVec3From32(v.Probes[i1].Position).sub(p0)
+	axisU := tetraVec3From32(probes[i1].Position).sub(p0)
 	uLen := math.Sqrt(axisU.lenSq())
 	axisU = tetraVec3d{axisU.x / uLen, axisU.y / uLen, axisU.z / uLen}
 
@@ -931,7 +1025,7 @@ func (v *TetrahedralProbeVolume) buildDegenerateFallback() {
 		if i == 0 || i == i1 {
 			continue
 		}
-		cr := axisU.cross(tetraVec3From32(v.Probes[i].Position).sub(p0))
+		cr := axisU.cross(tetraVec3From32(probes[i].Position).sub(p0))
 		a2 := cr.lenSq()
 		if a2 > bestArea2 {
 			bestArea2 = a2
@@ -939,20 +1033,18 @@ func (v *TetrahedralProbeVolume) buildDegenerateFallback() {
 		}
 	}
 	if bestArea2 < 1e-12 {
-		return // collinear
+		return nil // collinear
 	}
 	nLen := math.Sqrt(bestArea2)
 	planeN = tetraVec3d{planeN.x / nLen, planeN.y / nLen, planeN.z / nLen}
 	axisV := planeN.cross(axisU)
 
-	type pt2 struct {
-		x, y float64
-	}
+	type pt2 struct{ x, y float64 }
 	pts2 := make([]pt2, n+3)
 	minX, minY := math.MaxFloat64, math.MaxFloat64
 	maxX, maxY := -math.MaxFloat64, -math.MaxFloat64
 	for i := range n {
-		d := tetraVec3From32(v.Probes[i].Position).sub(p0)
+		d := tetraVec3From32(probes[i].Position).sub(p0)
 		px, py := d.dot(axisU), d.dot(axisV)
 		pts2[i] = pt2{px, py}
 		minX = math.Min(minX, px)
@@ -962,7 +1054,7 @@ func (v *TetrahedralProbeVolume) buildDegenerateFallback() {
 	}
 	span := math.Max(maxX-minX, maxY-minY)
 	if span < 1e-9 {
-		return
+		return nil
 	}
 	cx, cy := 0.5*(minX+maxX), 0.5*(minY+maxY)
 	r := span * 100.0
@@ -1022,7 +1114,6 @@ func (v *TetrahedralProbeVolume) buildDegenerateFallback() {
 				}
 			}
 		}
-		// Sort edges deterministically before emitting new triangles.
 		edges := make([]edge2, 0, len(edgeCount))
 		for e, cnt := range edgeCount {
 			if cnt > 0 {
@@ -1043,28 +1134,27 @@ func (v *TetrahedralProbeVolume) buildDegenerateFallback() {
 	}
 
 	realN := int32(n)
+	var out [][3]int32
 	for _, t := range tris {
 		if !t.alive || t.v[0] >= realN || t.v[1] >= realN || t.v[2] >= realN {
 			continue
 		}
-		v.degenTris = append(v.degenTris, t.v)
+		out = append(out, t.v)
 	}
+	return out
 }
 
 // --- Spatial Seed Grid & Convex-Hull Boundary Extraction ---
 
-func (v *TetrahedralProbeVolume) rebuildAccelerators() {
-	v.hullFaces = nil
-	v.cellSeeds = nil
-	v.gridCounts = [3]int{}
+func (v *TetrahedralProbeVolume) buildAccel() *tetraAccel {
+	a := &tetraAccel{}
 	if len(v.Tetrahedra) == 0 {
-		v.degenerate = true
-		if len(v.degenTris) == 0 && len(v.Probes) >= 3 {
-			v.buildDegenerateFallback()
+		a.degenerate = true
+		if len(v.Probes) >= 3 {
+			a.degenTris = buildDegenerateTris(v.Probes)
 		}
-		return
+		return a
 	}
-	v.degenerate = false
 
 	// 1. Extract convex-hull boundary faces (where Neighbors[f] == -1).
 	for ti := range v.Tetrahedra {
@@ -1074,17 +1164,17 @@ func (v *TetrahedralProbeVolume) rebuildAccelerators() {
 				continue
 			}
 			fv := tetFaceVerts[f]
-			a, b, c := t.Vertices[fv[0]], t.Vertices[fv[1]], t.Vertices[fv[2]]
-			pa, pb, pc := v.Probes[a].Position, v.Probes[b].Position, v.Probes[c].Position
+			va, vb, vc := t.Vertices[fv[0]], t.Vertices[fv[1]], t.Vertices[fv[2]]
+			pa, pb, pc := v.Probes[va].Position, v.Probes[vb].Position, v.Probes[vc].Position
 			n := pb.Sub(pa).Cross(pc.Sub(pa))
 			if l := n.Len(); l > 1e-12 {
 				n = n.Scale(1 / l)
 			}
 			box := math3d.AABBEmpty().ExpandPoint(pa).ExpandPoint(pb).ExpandPoint(pc)
-			v.hullFaces = append(v.hullFaces, tetraHullFace{
+			a.hullFaces = append(a.hullFaces, tetraHullFace{
 				tet:      int32(ti),
 				localOpp: int8(f),
-				verts:    [3]int32{a, b, c},
+				verts:    [3]int32{va, vb, vc},
 				normal:   n,
 				bounds:   box,
 			})
@@ -1095,11 +1185,11 @@ func (v *TetrahedralProbeVolume) rebuildAccelerators() {
 	sz := v.Bounds.Size()
 	maxExt := max(sz.X, max(sz.Y, sz.Z))
 	if !(maxExt > 1e-8) {
-		v.gridCounts = [3]int{1, 1, 1}
-		v.gridMin = v.Bounds.Min
-		v.gridInvSz = math3d.Vec3Zero()
-		v.cellSeeds = []int32{0}
-		return
+		a.gridCounts = [3]int{1, 1, 1}
+		a.gridMin = v.Bounds.Min
+		a.gridInvSz = math3d.Vec3Zero()
+		a.cellSeeds = []int32{0}
+		return a
 	}
 	targetCells := math.Cbrt(float64(len(v.Tetrahedra)))
 	axisCount := func(extent float32) int {
@@ -1110,15 +1200,15 @@ func (v *TetrahedralProbeVolume) rebuildAccelerators() {
 		return clampInt(c, 1, tetraMaxGridDim)
 	}
 	nx, ny, nz := axisCount(sz.X), axisCount(sz.Y), axisCount(sz.Z)
-	v.gridCounts = [3]int{nx, ny, nz}
-	v.gridMin = v.Bounds.Min
+	a.gridCounts = [3]int{nx, ny, nz}
+	a.gridMin = v.Bounds.Min
 	invAxis := func(extent float32, cnt int) float32 {
 		if extent <= 1e-6 || cnt <= 1 {
 			return 0
 		}
 		return float32(cnt) / extent
 	}
-	v.gridInvSz = math3d.Vec3{
+	a.gridInvSz = math3d.Vec3{
 		X: invAxis(sz.X, nx),
 		Y: invAxis(sz.Y, ny),
 		Z: invAxis(sz.Z, nz),
@@ -1131,16 +1221,20 @@ func (v *TetrahedralProbeVolume) rebuildAccelerators() {
 	cellIdx := func(ix, iy, iz int) int {
 		return (iz*ny+iy)*nx + ix
 	}
-	coordRange := func(lo, hi, gMin, gInv float32, cnt int) (int, int) {
+	coordIdx := func(p, gMin, gInv float32, cnt int) int {
 		if cnt <= 1 || gInv == 0 {
-			return 0, 0
+			return 0
 		}
-		c0 := clampInt(int(math.Floor(float64((lo-gMin)*gInv))), 0, cnt-1)
-		c1 := clampInt(int(math.Floor(float64((hi-gMin)*gInv))), 0, cnt-1)
-		return c0, c1
+		u := math.Floor((float64(p) - float64(gMin)) * float64(gInv))
+		if math.IsNaN(u) || u <= 0 {
+			return 0
+		}
+		if u >= float64(cnt-1) {
+			return cnt - 1
+		}
+		return int(u)
 	}
 
-	// Rasterize each tetrahedron's AABB into cells, preferring the tetrahedron whose centroid falls inside the cell.
 	for ti := range v.Tetrahedra {
 		t := &v.Tetrahedra[ti]
 		p0 := v.Probes[t.Vertices[0]].Position
@@ -1148,9 +1242,9 @@ func (v *TetrahedralProbeVolume) rebuildAccelerators() {
 		p2 := v.Probes[t.Vertices[2]].Position
 		p3 := v.Probes[t.Vertices[3]].Position
 		tb := math3d.AABBEmpty().ExpandPoint(p0).ExpandPoint(p1).ExpandPoint(p2).ExpandPoint(p3)
-		x0, x1 := coordRange(tb.Min.X, tb.Max.X, v.gridMin.X, v.gridInvSz.X, nx)
-		y0, y1 := coordRange(tb.Min.Y, tb.Max.Y, v.gridMin.Y, v.gridInvSz.Y, ny)
-		z0, z1 := coordRange(tb.Min.Z, tb.Max.Z, v.gridMin.Z, v.gridInvSz.Z, nz)
+		x0, x1 := coordIdx(tb.Min.X, a.gridMin.X, a.gridInvSz.X, nx), coordIdx(tb.Max.X, a.gridMin.X, a.gridInvSz.X, nx)
+		y0, y1 := coordIdx(tb.Min.Y, a.gridMin.Y, a.gridInvSz.Y, ny), coordIdx(tb.Max.Y, a.gridMin.Y, a.gridInvSz.Y, ny)
+		z0, z1 := coordIdx(tb.Min.Z, a.gridMin.Z, a.gridInvSz.Z, nz), coordIdx(tb.Max.Z, a.gridMin.Z, a.gridInvSz.Z, nz)
 		for iz := z0; iz <= z1; iz++ {
 			for iy := y0; iy <= y1; iy++ {
 				for ix := x0; ix <= x1; ix++ {
@@ -1162,9 +1256,9 @@ func (v *TetrahedralProbeVolume) rebuildAccelerators() {
 			}
 		}
 		cent := p0.Add(p1).Add(p2).Add(p3).Scale(0.25)
-		cx, _ := coordRange(cent.X, cent.X, v.gridMin.X, v.gridInvSz.X, nx)
-		cy, _ := coordRange(cent.Y, cent.Y, v.gridMin.Y, v.gridInvSz.Y, ny)
-		cz, _ := coordRange(cent.Z, cent.Z, v.gridMin.Z, v.gridInvSz.Z, nz)
+		cx := coordIdx(cent.X, a.gridMin.X, a.gridInvSz.X, nx)
+		cy := coordIdx(cent.Y, a.gridMin.Y, a.gridInvSz.Y, ny)
+		cz := coordIdx(cent.Z, a.gridMin.Z, a.gridInvSz.Z, nz)
 		seeds[cellIdx(cx, cy, cz)] = int32(ti)
 	}
 
@@ -1201,19 +1295,48 @@ func (v *TetrahedralProbeVolume) rebuildAccelerators() {
 			}
 		}
 	}
-	v.cellSeeds = seeds
+	a.cellSeeds = seeds
+	return a
 }
 
-func (v *TetrahedralProbeVolume) seedTetFor(pos math3d.Vec3) int32 {
-	if len(v.cellSeeds) == 0 {
+func (v *TetrahedralProbeVolume) rebuildAccelerators() {
+	v.accel.Store(v.buildAccel())
+}
+
+func (v *TetrahedralProbeVolume) ensureAccel() *tetraAccel {
+	if a := v.accel.Load(); a != nil {
+		return a
+	}
+	a := v.buildAccel()
+	if v.accel.CompareAndSwap(nil, a) {
+		return a
+	}
+	return v.accel.Load()
+}
+
+func (a *tetraAccel) seedTetFor(pos math3d.Vec3, nTets int) int32 {
+	if len(a.cellSeeds) == 0 {
 		return 0
 	}
-	nx, ny, nz := v.gridCounts[0], v.gridCounts[1], v.gridCounts[2]
-	ix := clampInt(int(math.Floor(float64((pos.X-v.gridMin.X)*v.gridInvSz.X))), 0, nx-1)
-	iy := clampInt(int(math.Floor(float64((pos.Y-v.gridMin.Y)*v.gridInvSz.Y))), 0, ny-1)
-	iz := clampInt(int(math.Floor(float64((pos.Z-v.gridMin.Z)*v.gridInvSz.Z))), 0, nz-1)
-	s := v.cellSeeds[(iz*ny+iy)*nx+ix]
-	if s < 0 || int(s) >= len(v.Tetrahedra) {
+	nx, ny, nz := a.gridCounts[0], a.gridCounts[1], a.gridCounts[2]
+	axisCell := func(p, gMin, gInv float32, cnt int) int {
+		if cnt <= 1 || gInv == 0 {
+			return 0
+		}
+		u := math.Floor((float64(p) - float64(gMin)) * float64(gInv))
+		if math.IsNaN(u) || u <= 0 {
+			return 0
+		}
+		if u >= float64(cnt-1) {
+			return cnt - 1
+		}
+		return int(u)
+	}
+	ix := axisCell(pos.X, a.gridMin.X, a.gridInvSz.X, nx)
+	iy := axisCell(pos.Y, a.gridMin.Y, a.gridInvSz.Y, ny)
+	iz := axisCell(pos.Z, a.gridMin.Z, a.gridInvSz.Z, nz)
+	s := a.cellSeeds[(iz*ny+iy)*nx+ix]
+	if s < 0 || int(s) >= nTets {
 		return 0
 	}
 	return s
@@ -1243,40 +1366,40 @@ func (v *TetrahedralProbeVolume) Query(pos math3d.Vec3) TetraQueryResult {
 	empty := TetraQueryResult{
 		Tetrahedron: -1,
 		Indices:     [4]int32{-1, -1, -1, -1},
+		Exterior:    true,
 	}
 	if v == nil || len(v.Probes) == 0 || !finite3(pos) {
 		return empty
 	}
-	if v.degenerate || len(v.Tetrahedra) == 0 {
-		return v.queryDegenerate(pos)
-	}
-	if len(v.cellSeeds) == 0 && len(v.Tetrahedra) > 0 {
-		// Handle structs constructed directly without rebuildAccelerators (e.g., deserialized manually).
-		v.rebuildAccelerators()
+	acc := v.ensureAccel()
+	if acc.degenerate || len(v.Tetrahedra) == 0 {
+		return v.queryDegenerate(acc, pos)
 	}
 
 	p := tetraVec3From32(pos)
-	cur := v.seedTetFor(pos)
-	prev := int32(-1)
+	cur := acc.seedTetFor(pos, len(v.Tetrahedra))
+	var recent [8]int32
+	for i := range recent {
+		recent[i] = -1
+	}
+	recentPos := 0
 	maxSteps := min(len(v.Tetrahedra)+16, 2048)
-	stalled := false
+	exitedHull := false
 
 	for range maxSteps {
 		w, ok := v.tetBarycentrics(cur, p)
 		if !ok {
-			stalled = true
 			break
 		}
 		if w[0] >= -tetraBaryEps && w[1] >= -tetraBaryEps && w[2] >= -tetraBaryEps && w[3] >= -tetraBaryEps {
 			return makeInsideResult(cur, v.Tetrahedra[cur].Vertices, w)
 		}
-		// Pick the most negative weight face whose neighbor is valid; if every negative face exits the hull,
-		// then pos is mathematically outside the convex hull.
+		recent[recentPos] = cur
+		recentPos = (recentPos + 1) & 7
+
 		t := &v.Tetrahedra[cur]
 		bestInterior := -1
 		bestInteriorW := -tetraBaryEps
-		altInterior := -1
-		altInteriorW := -tetraBaryEps
 		hitHull := false
 
 		for f := range 4 {
@@ -1288,11 +1411,14 @@ func (v *TetrahedralProbeVolume) Query(pos math3d.Vec3) TetraQueryResult {
 				hitHull = true
 				continue
 			}
-			if nb == prev {
-				if w[f] < altInteriorW {
-					altInteriorW = w[f]
-					altInterior = f
+			cycled := false
+			for _, r := range recent {
+				if r == nb {
+					cycled = true
+					break
 				}
+			}
+			if cycled {
 				continue
 			}
 			if w[f] < bestInteriorW {
@@ -1301,24 +1427,18 @@ func (v *TetrahedralProbeVolume) Query(pos math3d.Vec3) TetraQueryResult {
 			}
 		}
 		if bestInterior >= 0 {
-			prev = cur
 			cur = t.Neighbors[bestInterior]
 			continue
 		}
 		if hitHull {
-			// Every non-reversing negative face is a hull face: pos is strictly outside a supporting plane of the convex hull.
-			return v.projectOntoHull(pos)
+			// Every non-cycling negative face is a hull face: pos is strictly outside a supporting plane of the convex hull.
+			exitedHull = true
 		}
-		if altInterior >= 0 {
-			stalled = true
-			break
-		}
-		stalled = true
 		break
 	}
 
-	if stalled {
-		// Exact linear scan fallback guarantees we never miss an interior tetrahedron due to numerical walk stalls.
+	if !exitedHull {
+		// Exact linear scan fallback handles cycles on sliver tetrahedra or walks exceeding maxSteps.
 		for ti := range v.Tetrahedra {
 			w, ok := v.tetBarycentrics(int32(ti), p)
 			if ok && w[0] >= -tetraBaryEps && w[1] >= -tetraBaryEps && w[2] >= -tetraBaryEps && w[3] >= -tetraBaryEps {
@@ -1326,7 +1446,7 @@ func (v *TetrahedralProbeVolume) Query(pos math3d.Vec3) TetraQueryResult {
 			}
 		}
 	}
-	return v.projectOntoHull(pos)
+	return v.projectOntoHull(acc, pos)
 }
 
 func makeInsideResult(tet int32, verts [4]int32, w [4]float64) TetraQueryResult {
@@ -1358,16 +1478,15 @@ func makeInsideResult(tet int32, verts [4]int32, w [4]float64) TetraQueryResult 
 
 // projectOntoHull projects pos onto the exact closest point on the closed convex hull surface,
 // yielding a unique 1-Lipschitz C0-continuous mapping across every hull face, edge, and vertex.
-func (v *TetrahedralProbeVolume) projectOntoHull(pos math3d.Vec3) TetraQueryResult {
+func (v *TetrahedralProbeVolume) projectOntoHull(acc *tetraAccel, pos math3d.Vec3) TetraQueryResult {
 	p := tetraVec3From32(pos)
 	bestDistSq := math.MaxFloat64
 	bestTet := int32(-1)
 	bestVerts := [3]int32{-1, -1, -1}
 	bestBary := [3]float64{1, 0, 0}
 
-	for i := range v.hullFaces {
-		hf := &v.hullFaces[i]
-		// Fast AABB lower-bound reject.
+	for i := range acc.hullFaces {
+		hf := &acc.hullFaces[i]
 		if aabbPointDistSq64(hf.bounds, p) > bestDistSq {
 			continue
 		}
@@ -1384,7 +1503,7 @@ func (v *TetrahedralProbeVolume) projectOntoHull(pos math3d.Vec3) TetraQueryResu
 	}
 
 	if bestTet < 0 {
-		return v.queryDegenerate(pos)
+		return v.queryDegenerate(acc, pos)
 	}
 	return TetraQueryResult{
 		Tetrahedron: bestTet,
@@ -1441,7 +1560,11 @@ func closestPointOnTriangle3D64(p, a, b, c tetraVec3d) (u, v, w, distSq float64)
 
 	vc := d1*d4 - d3*d2
 	if vc <= 0 && d1 >= 0 && d3 <= 0 {
-		t := d1 / (d1 - d3)
+		denom := d1 - d3
+		t := 0.0
+		if denom > 0 {
+			t = clamp64(d1/denom, 0, 1)
+		}
 		q := tetraVec3d{a.x + ab.x*t, a.y + ab.y*t, a.z + ab.z*t}
 		return 1 - t, t, 0, p.sub(q).lenSq()
 	}
@@ -1455,7 +1578,11 @@ func closestPointOnTriangle3D64(p, a, b, c tetraVec3d) (u, v, w, distSq float64)
 
 	vb := d5*d2 - d1*d6
 	if vb <= 0 && d2 >= 0 && d6 <= 0 {
-		t := d2 / (d2 - d6)
+		denom := d2 - d6
+		t := 0.0
+		if denom > 0 {
+			t = clamp64(d2/denom, 0, 1)
+		}
 		q := tetraVec3d{a.x + ac.x*t, a.y + ac.y*t, a.z + ac.z*t}
 		return 1 - t, 0, t, p.sub(q).lenSq()
 	}
@@ -1463,15 +1590,29 @@ func closestPointOnTriangle3D64(p, a, b, c tetraVec3d) (u, v, w, distSq float64)
 	va := d3*d6 - d5*d4
 	if va <= 0 && (d4-d3) >= 0 && (d5-d6) >= 0 {
 		denom := (d4 - d3) + (d5 - d6)
-		t := (d4 - d3) / denom
+		t := 0.0
+		if denom > 0 {
+			t = clamp64((d4-d3)/denom, 0, 1)
+		}
 		bc := c.sub(b)
 		q := tetraVec3d{b.x + bc.x*t, b.y + bc.y*t, b.z + bc.z*t}
 		return 0, 1 - t, t, p.sub(q).lenSq()
 	}
 
-	denom := 1.0 / (va + vb + vc)
-	v = vb * denom
-	w = vc * denom
+	sum := va + vb + vc
+	if !(sum > 0) {
+		da, db, dc := ap.lenSq(), bp.lenSq(), cp.lenSq()
+		if da <= db && da <= dc {
+			return 1, 0, 0, da
+		}
+		if db <= dc {
+			return 0, 1, 0, db
+		}
+		return 0, 0, 1, dc
+	}
+	inv := 1.0 / sum
+	v = vb * inv
+	w = vc * inv
 	u = 1.0 - v - w
 	q := tetraVec3d{
 		a.x*u + b.x*v + c.x*w,
@@ -1482,7 +1623,7 @@ func closestPointOnTriangle3D64(p, a, b, c tetraVec3d) (u, v, w, distSq float64)
 }
 
 // queryDegenerate handles < 4 probes, collinear probes, and coplanar probe sheets smoothly without zero-volume tetrahedra.
-func (v *TetrahedralProbeVolume) queryDegenerate(pos math3d.Vec3) TetraQueryResult {
+func (v *TetrahedralProbeVolume) queryDegenerate(acc *tetraAccel, pos math3d.Vec3) TetraQueryResult {
 	p := tetraVec3From32(pos)
 	n := len(v.Probes)
 	if n == 1 {
@@ -1493,12 +1634,11 @@ func (v *TetrahedralProbeVolume) queryDegenerate(pos math3d.Vec3) TetraQueryResu
 			Exterior:    true,
 		}
 	}
-	// Coplanar 2D triangulation available: find closest point on any triangle.
-	if len(v.degenTris) > 0 {
+	if len(acc.degenTris) > 0 {
 		bestD2 := math.MaxFloat64
 		bestTri := [3]int32{-1, -1, -1}
 		bestBary := [3]float64{1, 0, 0}
-		for _, tri := range v.degenTris {
+		for _, tri := range acc.degenTris {
 			a := tetraVec3From32(v.Probes[tri[0]].Position)
 			b := tetraVec3From32(v.Probes[tri[1]].Position)
 			c := tetraVec3From32(v.Probes[tri[2]].Position)
@@ -1516,7 +1656,6 @@ func (v *TetrahedralProbeVolume) queryDegenerate(pos math3d.Vec3) TetraQueryResu
 			Exterior:    bestD2 > 1e-8,
 		}
 	}
-	// Collinear or 2-3 probes: project onto closest segment along the sorted principal line.
 	if n == 2 {
 		a := tetraVec3From32(v.Probes[0].Position)
 		b := tetraVec3From32(v.Probes[1].Position)
@@ -1533,7 +1672,6 @@ func (v *TetrahedralProbeVolume) queryDegenerate(pos math3d.Vec3) TetraQueryResu
 			Exterior:    true,
 		}
 	}
-	// Collinear >= 3 probes: sort along line direction and interpolate between adjacent probes on the closest segment.
 	p0 := tetraVec3From32(v.Probes[0].Position)
 	dir := tetraVec3From32(v.Probes[1].Position).sub(p0)
 	for i := 2; i < n && dir.lenSq() < 1e-12; i++ {
@@ -1606,15 +1744,26 @@ func (v *TetrahedralProbeVolume) SampleSH(pos math3d.Vec3) IrradianceSH {
 	return v.SampleSHWithNormal(pos, math3d.Vec3Zero())
 }
 
-// SampleSHWithNormal interpolates L2 [IrradianceSH] at pos with optional surface normal bias to suppress
-// light leaking across thin separating walls. When normal is non-zero, tetrahedron corners lying behind
-// the shaded surface plane (negative dot(probe - pos, normal)) or on the opposite side of a wall from
-// a probe's baked wall-avoidance [TetraProbe.Normal] are smoothly down-weighted.
+// SampleSHWithNormal interpolates L2 [IrradianceSH] at pos with wall-plane consistency and optional
+// receiver surface normal bias to eliminate light leaks across thin separating walls (even for
+// dynamic-object surfaces whose normal faces directly toward the separating wall).
 func (v *TetrahedralProbeVolume) SampleSHWithNormal(pos, normal math3d.Vec3) IrradianceSH {
 	if v == nil {
 		return IrradianceSH{}
 	}
 	if len(v.Probes) == 0 || !finite3(pos) {
+		return v.FallbackSH
+	}
+	return v.SampleSHFromQuery(v.Query(pos), pos, normal)
+}
+
+// SampleSHFromQuery evaluates L2 [IrradianceSH] using a precomputed [TetraQueryResult] from [Query],
+// avoiding duplicate tetrahedral walks when callers inspect query metadata before sampling.
+func (v *TetrahedralProbeVolume) SampleSHFromQuery(q TetraQueryResult, pos, normal math3d.Vec3) IrradianceSH {
+	if v == nil || len(v.Probes) == 0 || !finite3(pos) {
+		if v == nil {
+			return IrradianceSH{}
+		}
 		return v.FallbackSH
 	}
 	hasNormal := finite3(normal) && normal.LenSq() > 1e-12
@@ -1623,11 +1772,63 @@ func (v *TetrahedralProbeVolume) SampleSHWithNormal(pos, normal math3d.Vec3) Irr
 		unitN = normal.Norm()
 	}
 
-	q := v.Query(pos)
+	// Detect whether any corner of this cell carries wall-plane or opposing-wall separation info.
+	wallGated := false
+	var wallWeight [4]float32
+	for k := range 4 {
+		wallWeight[k] = 1
+		idx := q.Indices[k]
+		if idx < 0 || int(idx) >= len(v.Probes) || q.Weights[k] <= 0 {
+			continue
+		}
+		pr := &v.Probes[idx]
+		if pr.EffectiveValidity() <= 0 || pr.Normal.LenSq() <= 1e-12 {
+			continue
+		}
+		if pr.WallDistance > 0 {
+			// Exact half-space test against the wall plane behind -pr.Normal at distance pr.WallDistance:
+			// signedDist > 0 means pos is on the probe's open side of the wall; < 0 means pos is across the wall.
+			signedDist := pos.Sub(pr.Position).Dot(pr.Normal) + pr.WallDistance
+			if signedDist <= -0.02 {
+				wallWeight[k] = 0
+				wallGated = true
+			} else if signedDist < 0.02 {
+				s := (signedDist + 0.02) / 0.04
+				wallWeight[k] = s * s
+				wallGated = true
+			}
+			continue
+		}
+		// Without an explicit WallDistance, detect tetrahedra straddling a thin wall via opposing corner normals.
+		for j := range 4 {
+			if j == k {
+				continue
+			}
+			oIdx := q.Indices[j]
+			if oIdx < 0 || int(oIdx) >= len(v.Probes) {
+				continue
+			}
+			other := &v.Probes[oIdx]
+			if other.EffectiveValidity() <= 0 || other.Normal.LenSq() <= 1e-12 {
+				continue
+			}
+			if pr.Normal.Dot(other.Normal) < -0.25 && pr.Position.Sub(other.Position).Dot(pr.Normal) > 0 {
+				mid := pr.Position.Add(other.Position).Scale(0.5)
+				side := pos.Sub(mid).Dot(pr.Normal)
+				if side <= 0 {
+					wallWeight[k] = 0
+					wallGated = true
+					break
+				}
+			}
+		}
+	}
+
 	var accum IrradianceSH
 	var wSum float32
 
-	// Pass 1: barycentric weights modulated by probe validity and optional wall/normal visibility.
+	// Pass 1: barycentric weights modulated by probe validity, wall-side consistency (primary),
+	// and receiver surface normal weighting (secondary).
 	for k := range 4 {
 		idx := q.Indices[k]
 		if idx < 0 || int(idx) >= len(v.Probes) {
@@ -1643,81 +1844,88 @@ func (v *TetrahedralProbeVolume) SampleSHWithNormal(pos, normal math3d.Vec3) Irr
 			continue
 		}
 		w := bw * val
-
 		if hasNormal {
+			w *= wallWeight[k]
+			if w <= 0 {
+				continue
+			}
 			delta := pr.Position.Sub(pos)
 			distSq := delta.LenSq()
 			if distSq > 1e-8 {
 				invDist := float32(1.0 / math.Sqrt(float64(distSq)))
-				toProbe := delta.Scale(invDist)
-				// Smooth hemisphere weight: 1 in front of surface, 0 directly behind it (suppressing cross-wall leaks).
-				nd := toProbe.Dot(unitN)
-				if nd <= -0.05 {
-					w = 0
+				nd := delta.Scale(invDist).Dot(unitN)
+				if wallGated {
+					// Wall-side gating already eliminated cross-wall probes; keep a positive floor so
+					// a surface facing toward the separating wall still samples its own room's probes.
+					s := math3d.Clamp((nd+1)*0.5, 0, 1)
+					w *= 0.1 + 0.9*s*s
 				} else {
-					s := math3d.Clamp((nd+0.05)/1.05, 0, 1)
-					w *= s * s
-				}
-			}
-			// If the probe recorded a nearby wall's outward normal that opposes the receiver's normal,
-			// it belongs to the opposite side of a thin wall; down-weight it smoothly to zero.
-			if w > 0 && pr.Normal.LenSq() > 1e-12 {
-				pn := pr.Normal.Dot(unitN)
-				if pn <= -0.25 {
-					w = 0
-				} else if pn < 0.25 {
-					s := (pn + 0.25) / 0.50
-					w *= s * s
+					if nd <= -0.05 {
+						w = 0
+					} else {
+						s := math3d.Clamp((nd+0.05)/1.05, 0, 1)
+						w *= s * s
+					}
 				}
 			}
 		}
-
 		if w > 0 {
 			accum = accum.Add(pr.SH.Scale(w))
 			wSum += w
 		}
 	}
-
 	if wSum > 1e-8 {
 		return accum.Scale(1.0 / wSum)
 	}
 
-	// Pass 2: if normal/wall gating rejected all 4 corners of the local cell, fall back to validity-weighted
-	// barycentric weights (or nearest valid probe if every corner of this tetrahedron is invalid).
-	for k := range 4 {
-		idx := q.Indices[k]
-		if idx < 0 || int(idx) >= len(v.Probes) {
-			continue
+	// Pass 2: if receiver normal gating rejected every valid corner, fall back to wall-consistent
+	// (then pure validity-weighted) barycentric weights inside the cell.
+	for _, useWall := range [...]bool{true, false} {
+		accum = IrradianceSH{}
+		wSum = 0
+		for k := range 4 {
+			idx := q.Indices[k]
+			if idx < 0 || int(idx) >= len(v.Probes) {
+				continue
+			}
+			bw := q.Weights[k]
+			if bw <= 0 {
+				continue
+			}
+			val := v.Probes[idx].EffectiveValidity()
+			if val <= 0 {
+				continue
+			}
+			w := bw * val
+			if useWall && hasNormal {
+				w *= wallWeight[k]
+			}
+			if w > 0 {
+				accum = accum.Add(v.Probes[idx].SH.Scale(w))
+				wSum += w
+			}
 		}
-		bw := q.Weights[k]
-		if bw <= 0 {
-			continue
+		if wSum > 1e-8 {
+			return accum.Scale(1.0 / wSum)
 		}
-		val := v.Probes[idx].EffectiveValidity()
-		if val <= 0 {
-			continue
-		}
-		w := bw * val
-		accum = accum.Add(v.Probes[idx].SH.Scale(w))
-		wSum += w
-	}
-	if wSum > 1e-8 {
-		return accum.Scale(1.0 / wSum)
 	}
 
-	// Pass 3: nearest valid probe in the volume, or FallbackSH if none are valid.
+	// Pass 3: nearest valid probe in float64 distance (avoiding float32 overflow on large coordinates).
+	p64 := tetraVec3From32(pos)
 	bestIdx := -1
-	bestScore := float32(math.MaxFloat32)
+	bestScore := math.MaxFloat64
 	for i := range v.Probes {
 		val := v.Probes[i].EffectiveValidity()
 		if val <= 0 {
 			continue
 		}
-		d2 := pos.DistSq(v.Probes[i].Position)
+		d64 := tetraVec3From32(v.Probes[i].Position).sub(p64)
+		d2 := d64.lenSq()
 		if hasNormal && d2 > 1e-8 {
-			toProbe := v.Probes[i].Position.Sub(pos).Norm()
-			if toProbe.Dot(unitN) < -0.1 {
-				d2 *= 16 // strongly prefer probes on the receiver's side of a wall
+			invD := 1.0 / math.Sqrt(d2)
+			nd := d64.x*invD*float64(unitN.X) + d64.y*invD*float64(unitN.Y) + d64.z*invD*float64(unitN.Z)
+			if nd < -0.1 {
+				d2 *= 16
 			}
 		}
 		if d2 < bestScore {
@@ -1757,6 +1965,7 @@ type TetraProbeDoc struct {
 	BackfaceFraction float32      `yaml:"backfaceFraction,omitempty"`
 	VirtualOffset    *ProbeVec3   `yaml:"virtualOffset,omitempty"`
 	Normal           *ProbeVec3   `yaml:"normal,omitempty"`
+	WallDistance     float32      `yaml:"wallDistance,omitempty"`
 	Invalid          bool         `yaml:"invalid,omitempty"`
 }
 
@@ -1782,10 +1991,15 @@ func TetrahedralProbeVolumeToDoc(v *TetrahedralProbeVolume) (*TetrahedralProbeVo
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
+	var bMin, bMax ProbeVec3
+	if len(v.Probes) > 0 {
+		bMin = ProbeVec3{cleanZero32(v.Bounds.Min.X), cleanZero32(v.Bounds.Min.Y), cleanZero32(v.Bounds.Min.Z)}
+		bMax = ProbeVec3{cleanZero32(v.Bounds.Max.X), cleanZero32(v.Bounds.Max.Y), cleanZero32(v.Bounds.Max.Z)}
+	}
 	doc := &TetrahedralProbeVolumeDoc{
 		Version:   tetraProbeFormatVersion,
-		BoundsMin: ProbeVec3{cleanZero32(v.Bounds.Min.X), cleanZero32(v.Bounds.Min.Y), cleanZero32(v.Bounds.Min.Z)},
-		BoundsMax: ProbeVec3{cleanZero32(v.Bounds.Max.X), cleanZero32(v.Bounds.Max.Y), cleanZero32(v.Bounds.Max.Z)},
+		BoundsMin: bMin,
+		BoundsMax: bMax,
 		Probes:    make([]TetraProbeDoc, len(v.Probes)),
 	}
 	for i, p := range v.Probes {
@@ -1793,6 +2007,7 @@ func TetrahedralProbeVolumeToDoc(v *TetrahedralProbeVolume) (*TetrahedralProbeVo
 			Position:         ProbeVec3{cleanZero32(p.Position.X), cleanZero32(p.Position.Y), cleanZero32(p.Position.Z)},
 			Validity:         cleanZero32(p.Validity),
 			BackfaceFraction: cleanZero32(p.BackfaceFraction),
+			WallDistance:     cleanZero32(p.WallDistance),
 			Invalid:          p.Invalid,
 		}
 		for k := range 9 {
@@ -1886,6 +2101,9 @@ func ValidateTetrahedralProbeVolumeDoc(d *TetrahedralProbeVolumeDoc) error {
 		if !finite(p.BackfaceFraction) || p.BackfaceFraction < 0 || p.BackfaceFraction > 1 {
 			return loaderr.Errorf(fmt.Sprintf("probes[%d].backfaceFraction", i), "set backfaceFraction to a finite number in [0, 1]", "%w: probe %d backfaceFraction %v must be in [0, 1]", ErrInvalidProbe, i, p.BackfaceFraction)
 		}
+		if !finite(p.WallDistance) || p.WallDistance < 0 {
+			return loaderr.Errorf(fmt.Sprintf("probes[%d].wallDistance", i), "set wallDistance to a finite non-negative number", "%w: probe %d wallDistance %v must be finite and non-negative", ErrInvalidProbe, i, p.WallDistance)
+		}
 		if p.VirtualOffset != nil {
 			for axis := range 3 {
 				if !finite((*p.VirtualOffset)[axis]) {
@@ -1934,11 +2152,18 @@ func ValidateTetrahedralProbeVolumeDoc(d *TetrahedralProbeVolumeDoc) error {
 			return loaderr.Errorf(fmt.Sprintf("tetrahedra[%d].vertices", ti), "orient tetrahedron vertices positively (orient3d > 0)", "%w: tetrahedron %d has non-positive orientation", ErrInvalidProbe, ti)
 		}
 	}
+	if ti, f, nb, ok := validateNeighborSymmetry(
+		len(d.Tetrahedra),
+		func(i int) [4]int32 { return [4]int32(d.Tetrahedra[i].Vertices) },
+		func(i int) [4]int32 { return [4]int32(d.Tetrahedra[i].Neighbors) },
+	); !ok {
+		return loaderr.Errorf(fmt.Sprintf("tetrahedra[%d].neighbors[%d]", ti, f), "ensure adjacent tetrahedra reference each other across matching shared faces", "%w: tetrahedron %d face %d neighbor %d is not symmetric across the shared face", ErrInvalidProbe, ti, f, nb)
+	}
 	return nil
 }
 
 // ToVolume converts a validated [TetrahedralProbeVolumeDoc] into a runtime [*TetrahedralProbeVolume],
-// preserving its exact tetrahedral mesh (or rebuilding it if Tetrahedra is empty and probes are 3D)
+// preserving its exact tetrahedral mesh (or rebuilding it when Tetrahedra is omitted on a 3D probe cloud)
 // and constructing its spatial seed grid and convex-hull boundary table.
 func (d *TetrahedralProbeVolumeDoc) ToVolume() (*TetrahedralProbeVolume, error) {
 	if err := ValidateTetrahedralProbeVolumeDoc(d); err != nil {
@@ -1956,12 +2181,17 @@ func (d *TetrahedralProbeVolumeDoc) ToVolume() (*TetrahedralProbeVolume, error) 
 			vol.FallbackSH.Coeff[k] = [3]float32{d.FallbackSH.SH[k][0], d.FallbackSH.SH[k][1], d.FallbackSH.SH[k][2]}
 		}
 	}
+	probeBounds := math3d.AABBEmpty()
 	for i, p := range d.Probes {
 		tp := TetraProbe{
 			Position:         math3d.Vec3{X: p.Position[0], Y: p.Position[1], Z: p.Position[2]},
 			Validity:         p.Validity,
 			BackfaceFraction: p.BackfaceFraction,
+			WallDistance:     p.WallDistance,
 			Invalid:          p.Invalid,
+		}
+		if tp.Invalid {
+			tp.Validity = 0
 		}
 		for k := range 9 {
 			tp.SH.Coeff[k] = [3]float32{p.SH[k][0], p.SH[k][1], p.SH[k][2]}
@@ -1970,9 +2200,17 @@ func (d *TetrahedralProbeVolumeDoc) ToVolume() (*TetrahedralProbeVolume, error) 
 			tp.VirtualOffset = math3d.Vec3{X: (*p.VirtualOffset)[0], Y: (*p.VirtualOffset)[1], Z: (*p.VirtualOffset)[2]}
 		}
 		if p.Normal != nil {
-			tp.Normal = math3d.Vec3{X: (*p.Normal)[0], Y: (*p.Normal)[1], Z: (*p.Normal)[2]}
+			n := math3d.Vec3{X: (*p.Normal)[0], Y: (*p.Normal)[1], Z: (*p.Normal)[2]}
+			if n.LenSq() > 1e-12 {
+				tp.Normal = n.Norm()
+			} else {
+				tp.WallDistance = 0
+			}
+		} else {
+			tp.WallDistance = 0
 		}
 		vol.Probes[i] = tp
+		probeBounds = probeBounds.ExpandPoint(tp.Position)
 	}
 	if len(d.Tetrahedra) > 0 {
 		vol.Tetrahedra = make([]Tetrahedron, len(d.Tetrahedra))
@@ -1981,6 +2219,13 @@ func (d *TetrahedralProbeVolumeDoc) ToVolume() (*TetrahedralProbeVolume, error) 
 				Vertices:  [4]int32(t.Vertices),
 				Neighbors: [4]int32(t.Neighbors),
 			}
+		}
+	} else if len(vol.Probes) >= 4 {
+		if vol.Bounds.Min == (math3d.Vec3{}) && vol.Bounds.Max == (math3d.Vec3{}) {
+			vol.Bounds = probeBounds
+		}
+		if err := vol.tetrahedralize(); err != nil {
+			return nil, err
 		}
 	}
 	vol.rebuildAccelerators()
@@ -2090,6 +2335,10 @@ func (v *TetrahedralProbeVolume) UnmarshalYAML(value *yaml.Node) error {
 	if err != nil {
 		return err
 	}
-	*v = *parsed
+	v.Probes = parsed.Probes
+	v.Tetrahedra = parsed.Tetrahedra
+	v.Bounds = parsed.Bounds
+	v.FallbackSH = parsed.FallbackSH
+	v.accel.Store(parsed.accel.Load())
 	return nil
 }

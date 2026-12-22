@@ -478,3 +478,378 @@ func TestRayQueryRenderCameraMatchesCPU(t *testing.T) {
 		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
 	}
 }
+
+func meanAtlasRGB(a AtlasData) math3d.Vec3 {
+	var sum math3d.Vec3
+	var n int
+	for i, ok := range a.Valid {
+		if ok {
+			sum = sum.Add(a.Irradiance[i])
+			n++
+		}
+	}
+	if n == 0 {
+		return math3d.Vec3{}
+	}
+	return sum.Scale(1 / float32(n))
+}
+
+func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
+	beforeRes := render3d.ResourceSummary()
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+
+	// 1. Alpha == 0 with AlphaCutoff == 0.5 must be fully cut out (transparent, no shadow),
+	// matching CPU camera_maps.go (no Alpha==0 -> 1 override).
+	t.Run("alpha_zero_transparent", func(t *testing.T) {
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{
+					Object:   "floor",
+					Mesh:     makeQuadMesh(3, 3),
+					World:    math3d.Mat4Identity(),
+					Material: Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Roughness: 1},
+				},
+				{
+					Object: "cutout_blocker",
+					Mesh:   makeQuadMesh(3, 3),
+					World:  math3d.Translate(math3d.Vec3{Y: 1.5}),
+					Material: Material{
+						BaseColor:   math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5},
+						AlphaMode:   render3d.AlphaMask,
+						Alpha:       0,
+						AlphaCutoff: 0.5,
+						DoubleSided: true,
+					},
+				},
+			},
+			Lights: []StaticLight{{
+				Kind:      LightDirectional,
+				Direction: math3d.Vec3{Y: -1},
+				Color:     math3d.Vec3One(),
+				Intensity: 4,
+			}},
+		}
+		cpuOpts := Options{Resolution: 16, Samples: 8, Bounces: 1, Seed: 3, Workers: 2, Denoise: DenoiseNone}
+		gpuOpts := cpuOpts
+		gpuOpts.GPUDevice = sr.Device()
+		gpuOpts.GPUWaiter = sr
+
+		cpuRes, err := Bake(scene, cpuOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gpuRes, err := Bake(scene, gpuOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cpuMean := meanAtlasRGB(cpuRes.Atlases[0])
+		gpuMean := meanAtlasRGB(gpuRes.Atlases[0])
+		if gpuMean.X < 0.8 || math.Abs(float64(cpuMean.X-gpuMean.X)) > 0.1 {
+			t.Fatalf("Alpha=0 AlphaMask should pass light: cpu=%v gpu=%v", cpuMean, gpuMean)
+		}
+	})
+
+	// 2. AlphaCutoff == 0 must be completely opaque (no AlphaCutoff==0 -> 0.5 override), even with low-alpha texture.
+	t.Run("cutoff_zero_opaque", func(t *testing.T) {
+		lowAlpha := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+		for y := range 2 {
+			for x := range 2 {
+				lowAlpha.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 10})
+			}
+		}
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{
+					Object:   "floor",
+					Mesh:     makeQuadMesh(2, 2),
+					World:    math3d.Mat4Identity(),
+					Material: Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Roughness: 1},
+				},
+				{
+					Object: "opaque_mask",
+					Mesh:   makeQuadMesh(3, 3),
+					World:  math3d.Translate(math3d.Vec3{Y: 1.5}),
+					Material: Material{
+						BaseColor:        math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5},
+						BaseColorTexture: lowAlpha,
+						AlphaMode:        render3d.AlphaMask,
+						Alpha:            1,
+						AlphaCutoff:      0,
+						DoubleSided:      true,
+					},
+				},
+			},
+			Lights: []StaticLight{{
+				Kind:      LightDirectional,
+				Direction: math3d.Vec3{Y: -1},
+				Color:     math3d.Vec3One(),
+				Intensity: 4,
+			}},
+		}
+		cpuOpts := Options{Resolution: 16, Samples: 8, Bounces: 1, Seed: 4, Workers: 2, Denoise: DenoiseNone}
+		gpuOpts := cpuOpts
+		gpuOpts.GPUDevice = sr.Device()
+		gpuOpts.GPUWaiter = sr
+
+		cpuRes, err := Bake(scene, cpuOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gpuRes, err := Bake(scene, gpuOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Compare the shadow-receiving floor probe directly below the blocker.
+		cpuGrid, err := BakeLightProbeGrid(cpuRes.BVH, scene, math3d.AABB{Min: math3d.Vec3{X: -0.5, Y: 0.5, Z: -0.5}, Max: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}, [3]int{1, 1, 1}, Options{ProbeSamples: 16, Bounces: 1, Seed: 4, Workers: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gpuGrid, err := BakeLightProbeGrid(gpuRes.BVH, scene, math3d.AABB{Min: math3d.Vec3{X: -0.5, Y: 0.5, Z: -0.5}, Max: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}, [3]int{1, 1, 1}, Options{ProbeSamples: 16, Bounces: 1, Seed: 4, Workers: 1, GPUDevice: sr.Device(), GPUWaiter: sr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cIrr := cpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: 1})
+		gIrr := gpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: 1})
+		if gIrr[0] > 0.05 || math.Abs(float64(cIrr[0]-gIrr[0])) > 0.05 {
+			t.Fatalf("AlphaCutoff=0 should stay fully opaque and block light: cpu=%v gpu=%v", cIrr, gIrr)
+		}
+	})
+
+	// 3. Default bilinear AlphaMask sampler (Samplers.BaseColor == nil) + constant non-white RGB tint.
+	t.Run("bilinear_and_constant_rgb_tint", func(t *testing.T) {
+		tex := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+		tex.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 0, B: 0, A: 255})
+		tex.SetNRGBA(1, 0, color.NRGBA{R: 255, G: 0, B: 0, A: 0})
+
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{
+					Object: "red_mask_wall",
+					Mesh:   makeQuadMesh(2, 2),
+					World:  math3d.Mat4Identity(),
+					Material: Material{
+						BaseColor:        math3d.Vec3One(),
+						BaseColorTexture: tex,
+						AlphaMode:        render3d.AlphaMask,
+						Alpha:            1,
+						AlphaCutoff:      0.6,
+						DoubleSided:      true,
+					},
+				},
+			},
+			Lights: []StaticLight{{
+				Kind:      LightDirectional,
+				Direction: math3d.Vec3{Y: -1},
+				Color:     math3d.Vec3One(),
+				Intensity: 6,
+			}},
+		}
+		bvh, _, err := buildSceneBVH(scene)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bounds := math3d.AABB{Min: math3d.Vec3{X: -1.5, Y: 0.6, Z: 0}, Max: math3d.Vec3{X: 1.5, Y: 0.6, Z: 0}}
+		cpuGrid, err := BakeLightProbeGrid(bvh, scene, bounds, [3]int{3, 1, 1}, Options{ProbeSamples: 64, Bounces: 2, Seed: 7, Workers: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gpuGrid, err := BakeLightProbeGrid(bvh, scene, bounds, [3]int{3, 1, 1}, Options{ProbeSamples: 64, Bounces: 2, Seed: 7, Workers: 2, GPUDevice: sr.Device(), GPUWaiter: sr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cDown := cpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: -1})
+		gDown := gpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: -1})
+		if gDown[0] < 0.2 || gDown[1] > gDown[0]*0.25 {
+			t.Fatalf("expected red diffuse bounce from constant-red AlphaMask texture: cpu=%v gpu=%v", cDown, gDown)
+		}
+		if math.Abs(float64(cDown[0]-gDown[0])) > 0.25*max(float64(cDown[0]), 0.1) {
+			t.Fatalf("GPU bilinear constant-RGB AlphaMask bounce diverged from CPU: cpu=%v gpu=%v", cDown, gDown)
+		}
+	})
+
+	// 4. RenderCamera with an all-cutout scene must succeed and return sky-only image matching CPU.
+	t.Run("camera_all_cutout_sky_only", func(t *testing.T) {
+		scene := &Scene{
+			Meshes: []StaticMesh{{
+				Object: "all_cut",
+				Mesh:   makeQuadMesh(4, 4),
+				World:  math3d.Translate(math3d.Vec3{Y: 1}),
+				Material: Material{
+					BaseColor:   math3d.Vec3One(),
+					AlphaMode:   render3d.AlphaMask,
+					Alpha:       0,
+					AlphaCutoff: 0.5,
+					DoubleSided: true,
+				},
+			}},
+			Sky: Sky{Enabled: true, SolidColor: math3d.Vec3{X: 0.2, Y: 0.5, Z: 0.9}, Intensity: 1},
+		}
+		camOpts := CameraRenderOptions{Width: 8, Height: 6, Samples: 2, Bounces: 1, Seed: 5, Workers: 2}
+		cpuImg, err := renderSceneCamera(scene, frontCamera(), camOpts)
+		if err != nil {
+			t.Fatalf("CPU all-cutout camera: %v", err)
+		}
+		gpuOpts := camOpts
+		gpuOpts.GPUDevice = sr.Device()
+		gpuOpts.GPUWaiter = sr
+		gpuImg, err := renderSceneCamera(scene, frontCamera(), gpuOpts)
+		if err != nil {
+			t.Fatalf("GPU RayQuery all-cutout camera: %v", err)
+		}
+		for i := range cpuImg.Pix {
+			if cpuImg.Pix[i].Sub(gpuImg.Pix[i]).Len() > 1e-4 {
+				t.Fatalf("all-cutout pixel %d mismatch: cpu=%v gpu=%v", i, cpuImg.Pix[i], gpuImg.Pix[i])
+			}
+		}
+	})
+
+	// 5. RenderCamera with VertexColors and Triplanar AlphaMask must resolve accurately via host retry.
+	t.Run("camera_triplanar_and_vertex_colors_alphamask", func(t *testing.T) {
+		tex := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+		tex.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		tex.SetNRGBA(1, 0, color.NRGBA{R: 255, G: 255, B: 255, A: 0})
+		tex.SetNRGBA(0, 1, color.NRGBA{R: 255, G: 255, B: 255, A: 0})
+		tex.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+
+		vcQuad := makeQuadMesh(1.5, 1.5)
+		vcQuad.LinearColors = []math3d.Vec4{
+			{X: 1, Y: 0.4, Z: 0.2, W: 1.0},
+			{X: 1, Y: 0.4, Z: 0.2, W: 0.0},
+			{X: 1, Y: 0.4, Z: 0.2, W: 0.0},
+			{X: 1, Y: 0.4, Z: 0.2, W: 1.0},
+		}
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{
+					Object: "vc_mask",
+					Mesh:   vcQuad,
+					World:  math3d.Translate(math3d.Vec3{X: -0.6, Y: 1.0, Z: 0}).Mul(math3d.RotateX(math.Pi / 2)),
+					Material: Material{
+						BaseColor:    math3d.Vec3One(),
+						AlphaMode:    render3d.AlphaMask,
+						Alpha:        1,
+						AlphaCutoff:  0.5,
+						VertexColors: true,
+						DoubleSided:  true,
+					},
+				},
+				{
+					Object: "triplanar_mask",
+					Mesh:   makeQuadMesh(1.5, 1.5),
+					World:  math3d.Translate(math3d.Vec3{X: 0.6, Y: 1.0, Z: 0.2}).Mul(math3d.RotateX(math.Pi / 2)),
+					Material: Material{
+						BaseColor:        math3d.Vec3{X: 0.2, Y: 0.8, Z: 0.3},
+						BaseColorTexture: tex,
+						AlphaMode:        render3d.AlphaMask,
+						Alpha:            1,
+						AlphaCutoff:      0.5,
+						Triplanar:        true,
+						DoubleSided:      true,
+					},
+				},
+			},
+			Lights: []StaticLight{{
+				Kind:      LightDirectional,
+				Direction: math3d.Vec3{X: 0, Y: -0.6, Z: -0.8},
+				Color:     math3d.Vec3One(),
+				Intensity: 3,
+			}},
+			Sky: Sky{Enabled: true, SolidColor: math3d.Vec3{X: 0.1, Y: 0.2, Z: 0.4}, Intensity: 1},
+		}
+		camOpts := CameraRenderOptions{Width: 16, Height: 12, Samples: 2, Bounces: 1, Seed: 13, Workers: 2}
+		cpuImg, err := renderSceneCamera(scene, frontCamera(), camOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gpuOpts := camOpts
+		gpuOpts.GPUDevice = sr.Device()
+		gpuOpts.GPUWaiter = sr
+		gpuImg, err := renderSceneCamera(scene, frontCamera(), gpuOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var total, diff float32
+		for i := range cpuImg.Pix {
+			total += cpuImg.Pix[i].Len()
+			diff += cpuImg.Pix[i].Sub(gpuImg.Pix[i]).Len()
+		}
+		if !(total > 0 && diff < 0.01*total) {
+			t.Fatalf("VertexColors/Triplanar AlphaMask camera mismatch: diff=%v total=%v", diff, total)
+		}
+	})
+
+	afterRes := render3d.ResourceSummary()
+	if afterRes != beforeRes {
+		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
+	}
+}
+
+func TestRayQueryDegenerateLightsSanitized(t *testing.T) {
+	beforeRes := render3d.ResourceSummary()
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+
+	nan := float32(math.NaN())
+	scene := &Scene{
+		Meshes: []StaticMesh{{
+			Object:   "floor",
+			Mesh:     makeQuadMesh(2, 2),
+			World:    math3d.Mat4Identity(),
+			Material: Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Roughness: 1},
+		}},
+		Lights: []StaticLight{
+			// Zero-direction directional light must NOT fabricate Vec3{Y:-1}.
+			{Kind: LightDirectional, Direction: math3d.Vec3{}, Color: math3d.Vec3One(), Intensity: 10},
+			// Zero-direction spot light must emit nothing.
+			{Kind: LightSpot, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{}, OuterConeAngle: 0.5, Color: math3d.Vec3One(), Intensity: 10},
+			// NaN position point light must emit nothing and produce no NaN.
+			{Kind: LightPoint, Position: math3d.Vec3{X: nan, Y: 2, Z: 0}, Color: math3d.Vec3One(), Intensity: 10},
+			// NaN width area light must emit nothing and produce no NaN.
+			{Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Width: nan, Height: 1, Color: math3d.Vec3One(), Intensity: 10},
+		},
+		Sky: Sky{Enabled: false},
+	}
+
+	cpuOpts := Options{Resolution: 16, Samples: 8, Bounces: 1, Seed: 1, Workers: 2, Denoise: DenoiseNone}
+	gpuOpts := cpuOpts
+	gpuOpts.GPUDevice = sr.Device()
+	gpuOpts.GPUWaiter = sr
+
+	cpuRes, err := Bake(scene, cpuOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpuRes, err := Bake(scene, gpuOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, px := range gpuRes.Atlases[0].Irradiance {
+		if !isFiniteVec3(px) || px.Len() > 1e-5 {
+			t.Fatalf("GPU texel %d expected zero light from degenerate lights, got %v (cpu=%v)", i, px, cpuRes.Atlases[0].Irradiance[i])
+		}
+	}
+
+	bvh, _, err := buildSceneBVH(scene)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpuGrid, err := BakeLightProbeGrid(bvh, scene, math3d.AABB{Min: math3d.Vec3{Y: 1}, Max: math3d.Vec3{Y: 1}}, [3]int{1, 1, 1}, Options{
+		ProbeSamples: 16, Bounces: 1, Seed: 1, Workers: 1, GPUDevice: sr.Device(), GPUWaiter: sr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, c := range gpuGrid.Probes[0].Coeff {
+		for ch := range 3 {
+			if math.IsNaN(float64(c[ch])) || math.IsInf(float64(c[ch]), 0) || math.Abs(float64(c[ch])) > 1e-5 {
+				t.Fatalf("GPU probe SH[%d][%d] expected 0 for degenerate lights, got %v", k, ch, c[ch])
+			}
+		}
+	}
+
+	afterRes := render3d.ResourceSummary()
+	if afterRes != beforeRes {
+		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
+	}
+}
