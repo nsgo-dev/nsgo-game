@@ -23,8 +23,10 @@ const (
 	maxColladaXMLElements  = 1_000_000
 	maxColladaTextBytes    = 64 << 20
 	maxColladaNodeDepth    = 64
+	maxColladaInputOffset  = 64
+	maxColladaStride       = 64
 	maxColladaFloats       = 16_000_000
-	maxColladaIndices      = 48_000_000
+	maxColladaIndices      = 16_000_000
 	maxColladaVertices     = 4_000_000
 	maxColladaTriangles    = 16_000_000
 	maxColladaNodes        = 250_000
@@ -145,9 +147,9 @@ type colladaPrim struct {
 	material string
 	count    int
 	inputs   []colladaInput
-	vcount   []int
-	p        []int   // flat index stream (triangles, polylist, lines)
-	polys    [][]int // per-polygon index lists (polygons)
+	vcount   []int32
+	p        []int32   // flat index stream (triangles, polylist, lines)
+	polys    [][]int32 // per-polygon index lists (polygons)
 }
 
 type colladaGeometry struct {
@@ -183,43 +185,75 @@ func stripColladaFrag(ref string) string {
 	return strings.TrimPrefix(strings.TrimSpace(ref), "#")
 }
 
+func isColladaSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+// parseColladaFloats scans whitespace-separated floats in a single pass without
+// allocating an intermediate []string slice via strings.Fields.
 func parseColladaFloats(s string, maxCount int, totalFloats *int) ([]float64, error) {
-	fields := strings.Fields(s)
-	if len(fields) > maxCount {
-		return nil, fmt.Errorf("float array length %d exceeds limit %d", len(fields), maxCount)
-	}
-	if totalFloats != nil {
-		if *totalFloats+len(fields) > maxColladaFloats {
-			return nil, fmt.Errorf("total float count exceeds limit %d", maxColladaFloats)
+	var out []float64
+	n := len(s)
+	pos := 0
+	for pos < n {
+		for pos < n && isColladaSpace(s[pos]) {
+			pos++
 		}
-		*totalFloats += len(fields)
-	}
-	out := make([]float64, len(fields))
-	for i, f := range fields {
-		v, err := strconv.ParseFloat(f, 64)
+		if pos >= n {
+			break
+		}
+		start := pos
+		for pos < n && !isColladaSpace(s[pos]) {
+			pos++
+		}
+		if len(out) >= maxCount {
+			return nil, fmt.Errorf("float array length exceeds limit %d", maxCount)
+		}
+		if totalFloats != nil {
+			if *totalFloats >= maxColladaFloats {
+				return nil, fmt.Errorf("total float count exceeds limit %d", maxColladaFloats)
+			}
+			*totalFloats++
+		}
+		tok := s[start:pos]
+		v, err := strconv.ParseFloat(tok, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-			return nil, fmt.Errorf("invalid float %q", f)
+			return nil, fmt.Errorf("invalid float %q", tok)
 		}
-		out[i] = v
+		out = append(out, v)
 	}
 	return out, nil
 }
 
-func parseColladaInts(s string, totalIndices *int) ([]int, error) {
-	fields := strings.Fields(s)
-	if totalIndices != nil {
-		if *totalIndices+len(fields) > maxColladaIndices {
-			return nil, fmt.Errorf("total index count exceeds limit %d", maxColladaIndices)
+// parseColladaInts scans whitespace-separated int32 indices in a single pass
+// without allocating an intermediate []string slice.
+func parseColladaInts(s string, totalIndices *int) ([]int32, error) {
+	var out []int32
+	n := len(s)
+	pos := 0
+	for pos < n {
+		for pos < n && isColladaSpace(s[pos]) {
+			pos++
 		}
-		*totalIndices += len(fields)
-	}
-	out := make([]int, len(fields))
-	for i, f := range fields {
-		v, err := strconv.Atoi(f)
+		if pos >= n {
+			break
+		}
+		start := pos
+		for pos < n && !isColladaSpace(s[pos]) {
+			pos++
+		}
+		if totalIndices != nil {
+			if *totalIndices >= maxColladaIndices {
+				return nil, fmt.Errorf("total index count exceeds limit %d", maxColladaIndices)
+			}
+			*totalIndices++
+		}
+		tok := s[start:pos]
+		v, err := strconv.ParseInt(tok, 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("invalid integer %q", f)
+			return nil, fmt.Errorf("invalid integer %q", tok)
 		}
-		out[i] = v
+		out = append(out, int32(v))
 	}
 	return out, nil
 }
@@ -355,7 +389,7 @@ func parseColladaAsset(xs *safeXMLState, doc *colladaDoc) error {
 		case "unit":
 			if ms := colladaAttr(se.Attr, "meter"); ms != "" {
 				v, err := strconv.ParseFloat(ms, 64)
-				if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+				if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || math.IsInf(1.0/v, 0) || math.IsNaN(1.0/v) {
 					return fmt.Errorf("invalid <unit meter=%q>", ms)
 				}
 				doc.meterScale = v
@@ -415,12 +449,40 @@ func parseColladaLibraryImages(xs *safeXMLState, doc *colladaDoc) error {
 			}
 			if ce.Name.Local == "init_from" {
 				// Supports both Collada 1.4 (<init_from>path</init_from>) and
-				// Collada 1.5 (<init_from><ref>path</ref></init_from>).
-				txt, err := xs.readText(4096)
-				if err != nil {
-					return err
+				// Collada 1.5 (<init_from><ref>path</ref></init_from>), preferring
+				// <ref> over direct text and skipping sibling elements such as <extra>.
+				var directBuf strings.Builder
+				var refText string
+				ifd := xs.depth
+				for xs.depth >= ifd {
+					it, err := xs.nextToken()
+					if err != nil {
+						return err
+					}
+					switch t := it.(type) {
+					case xml.StartElement:
+						if t.Name.Local == "ref" {
+							txt, err := xs.readText(4096)
+							if err != nil {
+								return err
+							}
+							refText = strings.TrimSpace(txt)
+						} else {
+							if err := xs.skipElement(); err != nil {
+								return err
+							}
+						}
+					case xml.CharData:
+						if xs.depth == ifd && directBuf.Len()+len(t) <= 4096 {
+							directBuf.Write(t)
+						}
+					}
 				}
-				initFrom = strings.TrimSpace(txt)
+				if refText != "" {
+					initFrom = refText
+				} else {
+					initFrom = strings.TrimSpace(directBuf.String())
+				}
 			} else {
 				if err := xs.skipElement(); err != nil {
 					return err
@@ -959,15 +1021,15 @@ func parseColladaSource(xs *safeXMLState, se xml.StartElement, totalFloats *int)
 				}
 				if te.Name.Local == "accessor" {
 					cnt, _, err := colladaAttrInt(te.Attr, "count")
-					if err != nil || cnt < 0 {
+					if err != nil || cnt < 0 || cnt > maxColladaFloats {
 						return nil, fmt.Errorf("<source id=%q>: invalid accessor count", src.id)
 					}
 					stride, hasStride, err := colladaAttrInt(te.Attr, "stride")
-					if err != nil || (hasStride && stride <= 0) {
+					if err != nil || (hasStride && (stride <= 0 || stride > maxColladaStride)) {
 						return nil, fmt.Errorf("<source id=%q>: invalid accessor stride", src.id)
 					}
 					off, _, err := colladaAttrInt(te.Attr, "offset")
-					if err != nil || off < 0 {
+					if err != nil || off < 0 || off > maxColladaFloats {
 						return nil, fmt.Errorf("<source id=%q>: invalid accessor offset", src.id)
 					}
 					paramCount := 0
@@ -1019,8 +1081,8 @@ func parseColladaInputAttr(attrs []xml.Attr) (colladaInput, error) {
 		source:   stripColladaFrag(colladaAttr(attrs, "source")),
 	}
 	off, _, err := colladaAttrInt(attrs, "offset")
-	if err != nil || off < 0 {
-		return inp, errors.New("<input> offset must be non-negative")
+	if err != nil || off < 0 || off > maxColladaInputOffset {
+		return inp, fmt.Errorf("<input> offset must be in [0, %d]", maxColladaInputOffset)
 	}
 	inp.offset = off
 	setVal, hasSet, err := colladaAttrInt(attrs, "set")
@@ -1652,9 +1714,17 @@ func (b *colladaBuilder) convertMaterial(matID string) (int, error) {
 		switch eff.shader {
 		case "constant":
 			isUnlit = true
-			if !eff.diffuse.hasColor && eff.emission.hasColor {
+			if eff.emission.hasColor {
 				baseColor = eff.emission.color
 			}
+			if emissiveTex >= 0 && baseTex < 0 {
+				baseTex = emissiveTex
+			}
+			// Unlit materials render baseColor directly; suppress separate
+			// emissive output so brightness is not doubled.
+			hasEmissive = false
+			emissive = [3]float32{}
+			emissiveTex = -1
 		case "phong", "blinn":
 			specBlack := eff.specular.hasColor && max(eff.specular.color[0], eff.specular.color[1], eff.specular.color[2]) == 0
 			if specBlack {
@@ -1675,10 +1745,16 @@ func (b *colladaBuilder) convertMaterial(matID string) (int, error) {
 		if eff.hasTransp || eff.hasTranspFact {
 			tFactor := clamp01(eff.transparency)
 			var alpha float32
-			if eff.opaqueMode == "RGB_ZERO" {
+			switch eff.opaqueMode {
+			case "RGB_ZERO":
 				lum := 0.2126*eff.transparent[0] + 0.7152*eff.transparent[1] + 0.0722*eff.transparent[2]
 				alpha = clamp01(1 - lum*tFactor)
-			} else { // A_ONE default
+			case "RGB_ONE":
+				lum := 0.2126*eff.transparent[0] + 0.7152*eff.transparent[1] + 0.0722*eff.transparent[2]
+				alpha = clamp01(lum * tFactor)
+			case "A_ZERO":
+				alpha = clamp01(1 - eff.transparent[3]*tFactor)
+			default: // A_ONE default
 				alpha = clamp01(eff.transparent[3] * tFactor)
 			}
 			baseColor[3] = clamp01(baseColor[3] * alpha)
@@ -1721,15 +1797,26 @@ func (s *colladaSource) readVec(index, width int) ([]float64, error) {
 	if s == nil {
 		return nil, errors.New("nil Collada source")
 	}
-	if index < 0 || index >= s.count {
+	if width <= 0 || s.stride < width {
+		return nil, fmt.Errorf("source %q stride %d is smaller than required width %d", s.id, s.stride, width)
+	}
+	if s.offset < 0 || index < 0 || index >= s.count {
 		return nil, fmt.Errorf("source %q index %d out of range [0, %d)", s.id, index, s.count)
 	}
-	start := s.offset + index*s.stride
-	end := start + width
-	if start < 0 || end > len(s.floatArray) {
+	arrLen := uint64(len(s.floatArray))
+	uIdx := uint64(index)
+	uStride := uint64(s.stride)
+	uOff := uint64(s.offset)
+	uWidth := uint64(width)
+	if uIdx > arrLen/uStride {
 		return nil, fmt.Errorf("source %q element %d out of float_array bounds", s.id, index)
 	}
-	return s.floatArray[start:end], nil
+	start := uOff + uIdx*uStride
+	end := start + uWidth
+	if start < uOff || end < start || end > arrLen {
+		return nil, fmt.Errorf("source %q element %d out of float_array bounds", s.id, index)
+	}
+	return s.floatArray[int(start):int(end)], nil
 }
 
 type colladaResolvedInput struct {
@@ -1891,25 +1978,25 @@ func (b *colladaBuilder) buildPrimitive(geom *colladaGeometry, prim colladaPrim,
 		uv1  int
 		col  int
 	}
-	readTuple := func(pSlice []int, base int) vertTuple {
+	readTuple := func(pSlice []int32, base int) vertTuple {
 		t := vertTuple{
-			pos:  pSlice[base+ri.pos.offset],
+			pos:  int(pSlice[base+ri.pos.offset]),
 			norm: -1,
 			uv0:  -1,
 			uv1:  -1,
 			col:  -1,
 		}
 		if ri.norm != nil {
-			t.norm = pSlice[base+ri.norm.offset]
+			t.norm = int(pSlice[base+ri.norm.offset])
 		}
 		if ri.uv0 != nil {
-			t.uv0 = pSlice[base+ri.uv0.offset]
+			t.uv0 = int(pSlice[base+ri.uv0.offset])
 		}
 		if ri.uv1 != nil {
-			t.uv1 = pSlice[base+ri.uv1.offset]
+			t.uv1 = int(pSlice[base+ri.uv1.offset])
 		}
 		if ri.color != nil {
-			t.col = pSlice[base+ri.color.offset]
+			t.col = int(pSlice[base+ri.color.offset])
 		}
 		return t
 	}
@@ -2118,12 +2205,13 @@ func (b *colladaBuilder) buildPrimitive(geom *colladaGeometry, prim colladaPrim,
 
 	switch prim.kind {
 	case "triangles":
-		need := prim.count * 3 * ri.stride
-		if len(prim.p) < need {
+		uStride := uint64(ri.stride)
+		need := uint64(prim.count) * 3 * uStride
+		if uint64(len(prim.p)) < need {
 			return nil, fmt.Errorf("<triangles> has %d indices, need %d", len(prim.p), need)
 		}
 		for i := range prim.count {
-			base := i * 3 * ri.stride
+			base := int(uint64(i) * 3 * uStride)
 			t0 := readTuple(prim.p, base)
 			t1 := readTuple(prim.p, base+ri.stride)
 			t2 := readTuple(prim.p, base+2*ri.stride)
@@ -2139,18 +2227,19 @@ func (b *colladaBuilder) buildPrimitive(geom *colladaGeometry, prim colladaPrim,
 		cursor := 0
 		var tuples []vertTuple
 		for i := range prim.count {
-			vc := prim.vcount[i]
+			vc := int(prim.vcount[i])
 			if vc < 3 || vc > 65536 {
 				return nil, fmt.Errorf("<polylist> polygon %d has invalid vertex count %d", i, vc)
 			}
-			if cursor+vc*ri.stride > len(prim.p) {
+			step := uint64(vc) * uint64(ri.stride)
+			if step > uint64(len(prim.p)-cursor) {
 				return nil, fmt.Errorf("<polylist> truncated index stream at polygon %d", i)
 			}
 			tuples = tuples[:0]
 			for k := range vc {
 				tuples = append(tuples, readTuple(prim.p, cursor+k*ri.stride))
 			}
-			cursor += vc * ri.stride
+			cursor += int(step)
 			if err := emitPolygon(tuples); err != nil {
 				return nil, err
 			}
@@ -2166,6 +2255,9 @@ func (b *colladaBuilder) buildPrimitive(geom *colladaGeometry, prim colladaPrim,
 				return nil, fmt.Errorf("<polygons> face %d index count %d is not a multiple of stride %d", pi, len(poly), ri.stride)
 			}
 			vc := len(poly) / ri.stride
+			if vc < 3 || vc > 65536 {
+				return nil, fmt.Errorf("<polygons> face %d has invalid vertex count %d", pi, vc)
+			}
 			tuples = tuples[:0]
 			for k := range vc {
 				tuples = append(tuples, readTuple(poly, k*ri.stride))
@@ -2176,15 +2268,16 @@ func (b *colladaBuilder) buildPrimitive(geom *colladaGeometry, prim colladaPrim,
 		}
 
 	case "lines":
-		need := prim.count * 2 * ri.stride
-		if len(prim.p) < need {
+		uStride := uint64(ri.stride)
+		need := uint64(prim.count) * 2 * uStride
+		if uint64(len(prim.p)) < need {
 			return nil, fmt.Errorf("<lines> has %d indices, need %d", len(prim.p), need)
 		}
 		for i := range prim.count {
 			if err := b.chargeBytes(8); err != nil {
 				return nil, err
 			}
-			base := i * 2 * ri.stride
+			base := int(uint64(i) * 2 * uStride)
 			i0, err := emitVertexDedup(readTuple(prim.p, base))
 			if err != nil {
 				return nil, err

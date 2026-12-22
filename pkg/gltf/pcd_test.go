@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 )
 
@@ -255,6 +256,64 @@ func TestLoadPCDAllEncodingsAndFields(t *testing.T) {
 			}
 		}
 	})
+	t.Run("binary_compressed_with_underscore_padding_fields", func(t *testing.T) {
+		// Real PCL binary_compressed files declare "_" padding fields in header
+		// (e.g. 16-byte SSE alignment) but omit "_" columns from the LZF SoA payload.
+		const n = 4
+		hdr := `VERSION 0.7
+FIELDS x y z _ rgb _
+SIZE 4 4 4 4 4 4
+TYPE F F F U U U
+COUNT 1 1 1 1 1 3
+WIDTH 4
+HEIGHT 1
+POINTS 4
+DATA binary_compressed
+`
+		var soa bytes.Buffer
+		for i := range n {
+			_ = binary.Write(&soa, binary.LittleEndian, float32(i+1))
+		}
+		for i := range n {
+			_ = binary.Write(&soa, binary.LittleEndian, float32(i+10))
+		}
+		for i := range n {
+			_ = binary.Write(&soa, binary.LittleEndian, float32(i+100))
+		}
+		for range n {
+			_ = binary.Write(&soa, binary.LittleEndian, uint32(0x00FF8040))
+		}
+		raw := soa.Bytes()
+		comp := compressLZFTest(raw)
+		var buf bytes.Buffer
+		buf.WriteString(hdr)
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(len(comp)))
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(len(raw)))
+		buf.Write(comp)
+
+		doc, err := gltf.LoadPCDBytes(buf.Bytes())
+		if err != nil {
+			t.Fatalf("LoadPCDBytes(binary_compressed with _ padding): %v", err)
+		}
+		prim := doc.Meshes[0].Primitives[0]
+		if len(prim.Positions) != n || prim.Positions[3].X != 4 || prim.Positions[3].Y != 13 || prim.Positions[3].Z != 103 {
+			t.Fatalf("unexpected positions: %+v", prim.Positions)
+		}
+		if len(prim.Colors0) != n || prim.Colors0[0].X < 0.99 || math.Abs(float64(prim.Colors0[0].Y-128.0/255.0)) > 1e-3 {
+			t.Fatalf("unexpected colors: %+v", prim.Colors0)
+		}
+	})
+
+	t.Run("ascii_organized_scan_nan_rgb_skipped", func(t *testing.T) {
+		scan := []byte("VERSION 0.7\nFIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F F\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA ascii\nnan nan nan -nan\n1 2 3 0\n")
+		doc, err := gltf.LoadPCDBytes(scan)
+		if err != nil {
+			t.Fatalf("LoadPCDBytes(organized nan -nan): %v", err)
+		}
+		if got := len(doc.Meshes[0].Primitives[0].Positions); got != 1 {
+			t.Fatalf("len(Positions) = %d, want 1", got)
+		}
+	})
 }
 
 func TestLoadPCDRejectsMalformedAndAdversarial(t *testing.T) {
@@ -264,6 +323,17 @@ func TestLoadPCDRejectsMalformedAndAdversarial(t *testing.T) {
 		}
 		if _, err := gltf.LoadPCD(nil); err == nil {
 			t.Fatal("expected error on nil reader")
+		}
+	})
+
+	t.Run("truncated_huge_points_bounded_alloc", func(t *testing.T) {
+		for _, enc := range []string{"ascii", "binary", "binary_compressed"} {
+			hdr := []byte("VERSION 0.7\nFIELDS x y z rgb normal_x normal_y normal_z intensity\nSIZE 4 4 4 4 4 4 4 4\nTYPE F F F U F F F F\nWIDTH 1000000\nHEIGHT 1\nPOINTS 1000000\nDATA " + enc + "\n")
+			fuzztest.CheckAlloc(t, "LoadPCDBytes/"+enc, len(hdr), 1024, 1<<20, func() {
+				if _, err := gltf.LoadPCDBytes(hdr); err == nil {
+					t.Errorf("expected error for truncated huge %s PCD", enc)
+				}
+			})
 		}
 	})
 
@@ -316,7 +386,13 @@ func FuzzLoadPCD(f *testing.F) {
 	f.Add([]byte("VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA binary_compressed\n\x02\x00\x00\x00\x0c\x00\x00\x00\x20\x00"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		doc, err := gltf.LoadPCDBytes(data)
+		var (
+			doc *gltf.Document
+			err error
+		)
+		fuzztest.CheckAlloc(t, "LoadPCDBytes", len(data), 1024, 16<<20, func() {
+			doc, err = gltf.LoadPCDBytes(data)
+		})
 		if err != nil || doc == nil {
 			return
 		}

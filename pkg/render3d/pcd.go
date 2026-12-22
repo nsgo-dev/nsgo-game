@@ -31,7 +31,7 @@ type PCDCloud struct {
 }
 
 // Validate checks that c has at least one finite point and that all present
-// attribute slices match len(Positions).
+// attribute slices match len(Positions) and contain finite values.
 func (c *PCDCloud) Validate() error {
 	if c == nil || len(c.Positions) == 0 {
 		return fmt.Errorf("%w: empty point cloud", ErrInvalidPCD)
@@ -45,6 +45,26 @@ func (c *PCDCloud) Validate() error {
 	}
 	if len(c.Intensities) != 0 && len(c.Intensities) != n {
 		return fmt.Errorf("%w: intensity count %d does not match position count %d", ErrInvalidPCD, len(c.Intensities), n)
+	}
+	for i, p := range c.Positions {
+		if !finite3(p) {
+			return fmt.Errorf("%w: non-finite position at index %d", ErrInvalidPCD, i)
+		}
+	}
+	for i, nm := range c.Normals {
+		if !finite3(nm) {
+			return fmt.Errorf("%w: non-finite normal at index %d", ErrInvalidPCD, i)
+		}
+	}
+	for i, col := range c.Colors {
+		if !finite(col.X) || !finite(col.Y) || !finite(col.Z) || !finite(col.W) {
+			return fmt.Errorf("%w: non-finite color at index %d", ErrInvalidPCD, i)
+		}
+	}
+	for i, v := range c.Intensities {
+		if !finite(v) {
+			return fmt.Errorf("%w: non-finite intensity at index %d", ErrInvalidPCD, i)
+		}
 	}
 	return nil
 }
@@ -176,50 +196,58 @@ func PCDCloudFromGLTF(doc *gltf.Document) (*PCDCloud, error) {
 			}
 		}
 		n := len(prim.Positions)
+		primHasNormals := len(prim.Normals) == n
+		primHasColors := len(prim.Colors0) == n
+		intensAttr, primHasInt := prim.Custom["_intensity"]
+		primHasInt = primHasInt && intensAttr.Components == 1 && len(intensAttr.Data) == n
+
 		for i := range n {
 			p := prim.Positions[i]
 			if !isIdentity {
 				p = e.world.TransformPoint(p)
 			}
+			if !finite3(p) {
+				continue
+			}
 			cloud.Positions = append(cloud.Positions, p)
 			cloud.Bounds = cloud.Bounds.ExpandPoint(p)
-		}
-		if hasNormals {
-			if len(prim.Normals) == n {
-				for i := range n {
-					nm := prim.Normals[i]
+			if hasNormals {
+				var nm math3d.Vec3
+				if primHasNormals {
+					nm = prim.Normals[i]
 					if !isIdentity {
 						nm = normMat.TransformDir(nm)
-						if l := nm.Len(); l > 1e-8 {
+						if l := nm.Len(); finite(l) && l > 1e-8 {
 							nm = nm.Scale(1 / l)
 						}
 					}
-					cloud.Normals = append(cloud.Normals, nm)
+					if !finite3(nm) {
+						nm = math3d.Vec3{}
+					}
 				}
-			} else {
-				for range n {
-					cloud.Normals = append(cloud.Normals, math3d.Vec3{})
+				cloud.Normals = append(cloud.Normals, nm)
+			}
+			if hasColors {
+				col := math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+				if primHasColors {
+					c := prim.Colors0[i]
+					if finite(c.X) && finite(c.Y) && finite(c.Z) && finite(c.W) {
+						col = c
+					}
 				}
+				cloud.Colors = append(cloud.Colors, col)
+			}
+			if hasIntensity {
+				var iv float32
+				if primHasInt && finite(intensAttr.Data[i]) {
+					iv = intensAttr.Data[i]
+				}
+				cloud.Intensities = append(cloud.Intensities, iv)
 			}
 		}
-		if hasColors {
-			if len(prim.Colors0) == n {
-				cloud.Colors = append(cloud.Colors, prim.Colors0...)
-			} else {
-				for range n {
-					cloud.Colors = append(cloud.Colors, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1})
-				}
-			}
-		}
-		if hasIntensity {
-			if attr, ok := prim.Custom["_intensity"]; ok && attr.Components == 1 && len(attr.Data) == n {
-				cloud.Intensities = append(cloud.Intensities, attr.Data...)
-			} else {
-				for range n {
-					cloud.Intensities = append(cloud.Intensities, 0)
-				}
-			}
-		}
+	}
+	if len(cloud.Positions) == 0 {
+		return nil, fmt.Errorf("%w: glTF document contains no finite ModePoints positions", ErrInvalidPCD)
 	}
 	return cloud, nil
 }

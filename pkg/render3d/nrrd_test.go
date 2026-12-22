@@ -165,6 +165,32 @@ func TestLoadNRRDTypesEncodingsAndGPUUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("space_directions_with_spaces_and_trilinear_edge_cases", func(t *testing.T) {
+		hdr := "NRRD0004\ntype: uint8\ndimension: 3\nsizes: 1 1 1\nencoding: raw\nspace: RAS\nspace directions: (1.5, 0, 0) (0, 2.5, 0) (0, 0, 3.5)\n\n\x2a"
+		vol, err := render3d.LoadNRRDBytes([]byte(hdr))
+		if err != nil {
+			t.Fatalf("LoadNRRDBytes(spaced tuples): %v", err)
+		}
+		if !vol.HasSpaceDirs || vol.Spacings != [3]float64{1.5, 2.5, 3.5} {
+			t.Errorf("spaced directions unexpected: has=%v spacings=%v dirs=%v", vol.HasSpaceDirs, vol.Spacings, vol.SpaceDirections)
+		}
+		if got := vol.SampleTrilinear(0.5, 0.5, 0.5); got != 42 {
+			t.Errorf("1x1x1 SampleTrilinear = %v, want 42", got)
+		}
+		if got := vol.SampleTrilinear(float32(math.NaN()), float32(math.NaN()), float32(math.NaN())); got != 42 {
+			t.Errorf("1x1x1 SampleTrilinear(NaN) = %v, want 42", got)
+		}
+
+		// Overflowing manually constructed volume must report VoxelCount() == 0 without panicking.
+		ovfVol := &render3d.NRRDVolume{Sizes: [3]int{1_000_000, 1_000_000, 1_000_000}}
+		if vc := ovfVol.VoxelCount(); vc != 0 {
+			t.Errorf("overflow VoxelCount() = %d, want 0", vc)
+		}
+		if got := ovfVol.SampleTrilinear(0.5, 0.5, 0.5); got != 0 {
+			t.Errorf("overflow SampleTrilinear = %v, want 0", got)
+		}
+	})
+
 	t.Run("upload_gpu_texture3d", func(t *testing.T) {
 		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
 		defer sr.Close()
@@ -247,6 +273,29 @@ func TestLoadNRRDRejectsMalformedAndAdversarial(t *testing.T) {
 		if _, err := render3d.LoadNRRDBytes(data); !errors.Is(err, render3d.ErrInvalidNRRD) {
 			t.Fatalf("expected ErrInvalidNRRD for gzip bomb, got %v", err)
 		}
+	})
+
+	t.Run("truncated_huge_volumes_bounded_alloc", func(t *testing.T) {
+		rawHdr := []byte("NRRD0004\ntype: uint8\ndimension: 3\nsizes: 300 300 300\nencoding: raw\n\n\x01\x02")
+		fuzztest.CheckAlloc(t, "LoadNRRDBytes/raw", len(rawHdr), 1024, 1<<20, func() {
+			if _, err := render3d.LoadNRRDBytes(rawHdr); !errors.Is(err, render3d.ErrInvalidNRRD) {
+				t.Errorf("expected ErrInvalidNRRD for truncated raw, got %v", err)
+			}
+		})
+
+		gzHdr := append([]byte("NRRD0004\ntype: uint8\ndimension: 3\nsizes: 300 300 300\nencoding: gzip\n\n"), gzipBytes(t, []byte{1, 2, 3})...)
+		fuzztest.CheckAlloc(t, "LoadNRRDBytes/gzip", len(gzHdr), 1024, 1<<20, func() {
+			if _, err := render3d.LoadNRRDBytes(gzHdr); !errors.Is(err, render3d.ErrInvalidNRRD) {
+				t.Errorf("expected ErrInvalidNRRD for truncated gzip, got %v", err)
+			}
+		})
+
+		asciiHdr := []byte("NRRD0004\ntype: uint8\ndimension: 3\nsizes: 300 300 300\nencoding: ascii\n\n1 2 3\n")
+		fuzztest.CheckAlloc(t, "LoadNRRDBytes/ascii", len(asciiHdr), 1024, 1<<20, func() {
+			if _, err := render3d.LoadNRRDBytes(asciiHdr); !errors.Is(err, render3d.ErrInvalidNRRD) {
+				t.Errorf("expected ErrInvalidNRRD for truncated ascii, got %v", err)
+			}
+		})
 	})
 
 	t.Run("detached_traversal_and_no_fs_rejected", func(t *testing.T) {
