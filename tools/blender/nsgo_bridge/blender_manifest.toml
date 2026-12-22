@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "nsgo_bridge"
+version = "1.0.0"
+name = "NSGo Bridge"
+tagline = "Author NSGo colliders, LODs, sockets, and deterministic GLB/.material.yaml exports"
+maintainer = "NSGo Team"
+type = "add-on"
+
+website = "https://github.com/nsgo-dev/nsgo-game"
+tags = ["Import-Export", "Game Engine", "Pipeline"]
+
+blender_version_min = "4.0.0"
+
+license = [
+  "SPDX:MIT",
+]

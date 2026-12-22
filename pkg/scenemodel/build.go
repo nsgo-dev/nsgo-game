@@ -877,6 +877,8 @@ type Built struct {
 	Sprites3D []*Sprite3D
 	// Furs are the static fur/hair strand sets built from objects that set ObjectDoc.Fur, in depth-first document order.
 	Furs []*Fur
+	// Sockets are the named attachment sockets discovered on built glTF models (Socket_*, *-socket, or extras.socket), in deterministic object and glTF node-index order.
+	Sockets []Socket
 	// Environment holds the resolved sky, ambient/IBL lighting, fog, tone mapping and exposure from SceneDoc.Environment.
 	Environment Environment
 	// Meshes and Materials count the distinct MeshID and MaterialID values the parts use.
@@ -1836,6 +1838,7 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		if buildErr == nil {
 			g.bindSkins()
 			g.recordModel(n)
+			g.recordSockets(n)
 		}
 	}()
 	if o.Skin != nil {
@@ -2278,7 +2281,12 @@ func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
 
 // nodeWithConsumed builds glTF node ni: under n as a new child node with the glTF node's transform when child is true, and on n itself otherwise. Any coarser _LOD sibling nodes listed in primary[ni] are attached as Part.LODs instead of being emitted as separate nodes, and nodes in consumed are skipped.
 func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int) error {
+	return g.nodeWithConsumedInSocket(ni, n, child, consumed, primary, false)
+}
+
+func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int, inSocket bool) error {
 	gn := &g.doc.Nodes[ni]
+	isSocket := inSocket || gn.IsSocket()
 	at := n
 	if child {
 		if gn.MatrixNotTRS {
@@ -2319,8 +2327,8 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 		g.nodes = make(map[int]*scene3d.Node)
 	}
 	g.nodes[ni] = at
-	// A collision-only node (such as one named *-convcolonly, or with extras.collider.draw false) keeps its scene3d node for transforms and children but draws nothing; physics reads its mesh through sceneformat.BuildPhysics.
-	drawable := gn.IsDrawable()
+	// A collision-only node (such as one named *-convcolonly, or with extras.collider.draw false) or a socket node (and any debug helper mesh under it) keeps its scene3d node for transforms and children but draws nothing.
+	drawable := !isSocket && gn.IsDrawable()
 	var thresholdSidecar []importsettings.ModelLOD
 	if !hasExplicitLODTargets(g.sidecarLODs) {
 		thresholdSidecar = g.sidecarLODs
@@ -2381,7 +2389,7 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 		if consumed[c] || childConsumed[c] {
 			continue
 		}
-		if err := g.nodeWithConsumed(c, at, true, consumed, childPrimary); err != nil {
+		if err := g.nodeWithConsumedInSocket(c, at, true, consumed, childPrimary, isSocket); err != nil {
 			return err
 		}
 	}

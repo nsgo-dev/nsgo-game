@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,4 +301,207 @@ func TestPluginLocalDiscoveryCatalogAndProjectPlugins(t *testing.T) {
 	if len(l.AllTemplates()) != beforeTpl {
 		t.Fatalf("expected templates restored after uninstall, got %d want %d", len(l.AllTemplates()), beforeTpl)
 	}
+}
+
+func TestKilnBlenderSyncWorkflowAndErrorHandling(t *testing.T) {
+	setupProject := func(t *testing.T, createScript bool, blendFiles []string) (string, string) {
+		t.Helper()
+		root := t.TempDir()
+		scriptPath := filepath.Join(root, "tools", "blender", "export_glb.py")
+		if createScript {
+			if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(scriptPath, []byte("# stub export_glb.py\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, rel := range blendFiles {
+			full := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte("BLENDER"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root, scriptPath
+	}
+
+	type cmdCall struct {
+		dir  string
+		name string
+		args []string
+	}
+
+	runExportCmd := func(t *testing.T, l *launcher.Launcher, proj launcher.Project) {
+		t.Helper()
+		for _, act := range l.PluginProjectActions() {
+			if act.ID == "kiln-blender-sync.sync" {
+				act.Run(l, proj)
+				return
+			}
+		}
+		t.Fatal("expected kiln-blender-sync.sync project action")
+	}
+
+	t.Run("exports blend files in order then runs game check", func(t *testing.T) {
+		projDir, scriptPath := setupProject(t, true, []string{"art/crate.blend", "art/chars/hero.blend"})
+		var calls []cmdCall
+		var gameCalls [][]string
+
+		l := launcher.New(launcher.Options{
+			ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+			SeedDefaults: false,
+			Hooks: launcher.Hooks{
+				RunCommand: func(dir, name string, args []string, logf func(launcher.LogLevel, string)) error {
+					calls = append(calls, cmdCall{dir: dir, name: name, args: slices.Clone(args)})
+					return nil
+				},
+				RunGameTool: func(dir string, args []string, logf func(launcher.LogLevel, string)) error {
+					gameCalls = append(gameCalls, slices.Clone(args))
+					return nil
+				},
+			},
+		})
+		if _, err := l.InstallCatalogPlugin("kiln-blender-sync"); err != nil {
+			t.Fatalf("InstallCatalogPlugin: %v", err)
+		}
+		if err := l.SetPluginSetting("kiln-blender-sync", "materialYAML", "true"); err != nil {
+			t.Fatalf("SetPluginSetting(materialYAML): %v", err)
+		}
+		if err := l.SetPluginSetting("kiln-blender-sync", "importYAML", "true"); err != nil {
+			t.Fatalf("SetPluginSetting(importYAML): %v", err)
+		}
+
+		// Verify command palette also exposes the export command.
+		foundPaletteCmd := false
+		for _, item := range l.CommandItems() {
+			if strings.Contains(item.Label, "Blender") {
+				foundPaletteCmd = true
+				break
+			}
+		}
+		if !foundPaletteCmd {
+			t.Fatal("expected kiln-blender-sync command in command palette")
+		}
+
+		runExportCmd(t, l, launcher.Project{ID: "demo", Name: "Demo", Path: projDir})
+
+		if len(calls) != 2 {
+			t.Fatalf("blender calls = %d, want 2: %+v", len(calls), calls)
+		}
+		wantFirst := []string{
+			"--background", filepath.Join(projDir, "art", "chars", "hero.blend"),
+			"--python", scriptPath,
+			"--",
+			"--output", filepath.Join(projDir, "resources", "models", "chars", "hero.glb"),
+			"--material-yaml",
+			"--import-yaml",
+		}
+		if calls[0].name != "blender" || !slices.Equal(calls[0].args, wantFirst) {
+			t.Fatalf("call[0] = (%q, %v), want (%q, %v)", calls[0].name, calls[0].args, "blender", wantFirst)
+		}
+		wantSecond := []string{
+			"--background", filepath.Join(projDir, "art", "crate.blend"),
+			"--python", scriptPath,
+			"--",
+			"--output", filepath.Join(projDir, "resources", "models", "crate.glb"),
+			"--material-yaml",
+			"--import-yaml",
+		}
+		if calls[1].name != "blender" || !slices.Equal(calls[1].args, wantSecond) {
+			t.Fatalf("call[1] = (%q, %v), want (%q, %v)", calls[1].name, calls[1].args, "blender", wantSecond)
+		}
+		if len(gameCalls) != 1 || !slices.Equal(gameCalls[0], []string{"check"}) {
+			t.Fatalf("gameCalls = %v, want [[check]]", gameCalls)
+		}
+	})
+
+	t.Run("stops before game check when blender fails", func(t *testing.T) {
+		projDir, _ := setupProject(t, true, []string{"art/crate.blend"})
+		gameCalled := false
+		l := launcher.New(launcher.Options{
+			ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+			SeedDefaults: false,
+			Hooks: launcher.Hooks{
+				RunCommand: func(dir, name string, args []string, logf func(launcher.LogLevel, string)) error {
+					return errors.New("exit status 1: blender binary not found")
+				},
+				RunGameTool: func(dir string, args []string, logf func(launcher.LogLevel, string)) error {
+					gameCalled = true
+					return nil
+				},
+			},
+		})
+		if _, err := l.InstallCatalogPlugin("kiln-blender-sync"); err != nil {
+			t.Fatalf("InstallCatalogPlugin: %v", err)
+		}
+		runExportCmd(t, l, launcher.Project{ID: "demo", Name: "Demo", Path: projDir})
+		if gameCalled {
+			t.Fatal("expected game check to be skipped when blender export fails")
+		}
+		if !strings.Contains(l.Toast(), "blender binary not found") {
+			t.Fatalf("expected error in toast, got %q", l.Toast())
+		}
+	})
+
+	t.Run("reports missing configured export script cleanly", func(t *testing.T) {
+		projDir, _ := setupProject(t, false, []string{"art/crate.blend"})
+		blenderCalled := false
+		l := launcher.New(launcher.Options{
+			ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+			SeedDefaults: false,
+			Hooks: launcher.Hooks{
+				RunCommand: func(dir, name string, args []string, logf func(launcher.LogLevel, string)) error {
+					blenderCalled = true
+					return nil
+				},
+				RunGameTool: func(dir string, args []string, logf func(launcher.LogLevel, string)) error {
+					return nil
+				},
+			},
+		})
+		if _, err := l.InstallCatalogPlugin("kiln-blender-sync"); err != nil {
+			t.Fatalf("InstallCatalogPlugin: %v", err)
+		}
+		if err := l.SetPluginSetting("kiln-blender-sync", "exportScript", "missing/export_glb.py"); err != nil {
+			t.Fatal(err)
+		}
+		runExportCmd(t, l, launcher.Project{ID: "demo", Name: "Demo", Path: projDir})
+		if blenderCalled {
+			t.Fatal("expected blender not to be invoked when export script is missing")
+		}
+		if !strings.Contains(l.Toast(), "exportScript") {
+			t.Fatalf("expected missing exportScript message in toast, got %q", l.Toast())
+		}
+	})
+
+	t.Run("reports missing blend files cleanly", func(t *testing.T) {
+		projDir, _ := setupProject(t, true, nil)
+		blenderCalled := false
+		l := launcher.New(launcher.Options{
+			ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+			SeedDefaults: false,
+			Hooks: launcher.Hooks{
+				RunCommand: func(dir, name string, args []string, logf func(launcher.LogLevel, string)) error {
+					blenderCalled = true
+					return nil
+				},
+				RunGameTool: func(dir string, args []string, logf func(launcher.LogLevel, string)) error {
+					return nil
+				},
+			},
+		})
+		if _, err := l.InstallCatalogPlugin("kiln-blender-sync"); err != nil {
+			t.Fatalf("InstallCatalogPlugin: %v", err)
+		}
+		runExportCmd(t, l, launcher.Project{ID: "demo", Name: "Demo", Path: projDir})
+		if blenderCalled {
+			t.Fatal("expected blender not to be invoked when no .blend files exist")
+		}
+		if !strings.Contains(l.Toast(), ".blend") {
+			t.Fatalf("expected missing .blend error in toast, got %q", l.Toast())
+		}
+	})
 }
