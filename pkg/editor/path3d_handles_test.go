@@ -896,3 +896,318 @@ layers:
 		t.Fatal("Undo did not restore prefab Path3D.Closed=false")
 	}
 }
+
+func TestPath3DReviewRegressionsPrefabCancelZeroDeltaPriorityAndEdgeGeometry(t *testing.T) {
+	// 1. Prefab zero-delta drag, CancelHandleDrag3D override cleanup, and stale-obj cancel-before-read guard.
+	const prefabRail = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: rail
+        path3d:
+          points:
+            - p: [-3, 0, 0]
+              out: [1, 1, 0]
+            - p: [0, 1, 0]
+              in: [-1, 0, 0]
+              out: [1, 0, 0]
+            - p: [3, 0, 0]
+              in: [-1, 1, 0]
+`
+	const mainScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: track_inst
+        scene: prefabs/rail.scene.yaml
+`
+	resolver := sceneFiles{
+		AtlasMap: testResolver(),
+		files:    map[string]string{"prefabs/rail.scene.yaml": prefabRail},
+	}
+	ped, err := editor.New(&sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers:  []sceneformat.LayerDoc{{Name: "world"}},
+	}, resolver)
+	if err != nil {
+		t.Fatalf("editor.New prefab: %v", err)
+	}
+	if err := ped.OpenYAML([]byte(mainScene)); err != nil {
+		t.Fatalf("OpenYAML prefab: %v", err)
+	}
+	ped.SetViewMode(editor.ViewMode3D)
+	ped.SetCanvasSize(800, 600)
+	ped.Camera3D = editor.OrbitCamera3D{Target: [3]float32{0, 1, 0}, Distance: 12, Yaw: 0, Pitch: 0.15}
+	instRailID := "track_inst/rail"
+	ped.SelectObject(instRailID)
+
+	findInstOverride := func() (sceneformat.ObjectOverride, bool) {
+		inst, _, _ := ped.FindObject("track_inst")
+		if inst == nil || inst.Overrides == nil {
+			return sceneformat.ObjectOverride{}, false
+		}
+		ov, ok := inst.Overrides["rail"]
+		return ov, ok
+	}
+
+	var knot1 editor.Path3DHandle
+	for _, h := range ped.Path3DHandles() {
+		if h.Kind == editor.Handle3DPathKnot && h.Index == 1 {
+			knot1 = h
+		}
+	}
+	sx, sy, _, vis := ped.Camera3D.Project(knot1.WorldPos, 800, 600)
+	if !vis {
+		t.Fatal("prefab knot 1 not visible")
+	}
+
+	// Zero-delta drag (with and without UpdateHandleDrag3D at start pixel) leaves zero overrides & 0 History entries.
+	hist0 := ped.History.Len()
+	if got := ped.BeginHandleDrag3D(sx, sy, 800, 600); got != editor.Handle3DPathKnot {
+		t.Fatalf("BeginHandleDrag3D zero-delta = %v, want Handle3DPathKnot", got)
+	}
+	ped.UpdateHandleDrag3D(sx, sy)
+	if ped.EndHandleDrag3D() {
+		t.Fatal("EndHandleDrag3D on zero-delta prefab drag returned true, want false")
+	}
+	if ped.History.Len() != hist0 {
+		t.Fatalf("zero-delta prefab drag added History entry: got %d, want %d", ped.History.Len(), hist0)
+	}
+	if ov, ok := findInstOverride(); ok && ov.Path3D != nil {
+		t.Fatalf("zero-delta prefab drag left ObjectOverride.Path3D = %+v, want nil", ov.Path3D)
+	}
+
+	// CancelHandleDrag3D after moving prefab knot leaves zero overrides & 0 History entries.
+	if got := ped.BeginHandleDrag3D(sx, sy, 800, 600); got != editor.Handle3DPathKnot {
+		t.Fatalf("BeginHandleDrag3D cancel = %v, want Handle3DPathKnot", got)
+	}
+	ped.UpdateHandleDrag3D(sx+60, sy-40)
+	ped.CancelHandleDrag3D()
+	if ped.History.Len() != hist0 {
+		t.Fatalf("CancelHandleDrag3D on prefab added History entry: got %d, want %d", ped.History.Len(), hist0)
+	}
+	if ov, ok := findInstOverride(); ok && ov.Path3D != nil {
+		t.Fatalf("CancelHandleDrag3D on prefab left ObjectOverride.Path3D = %+v, want nil", ov.Path3D)
+	}
+
+	// Active prefab live drag + InsertPath3DPoint / RemovePath3DPoint / SetPath3DPoint must cancel drag BEFORE reading points!
+	origObj, _ := ped.FindResolvedObject(instRailID)
+	origP1 := origObj.Path3D.Points[1].P
+	if got := ped.BeginHandleDrag3D(sx, sy, 800, 600); got != editor.Handle3DPathKnot {
+		t.Fatalf("BeginHandleDrag3D live-edit = %v, want Handle3DPathKnot", got)
+	}
+	ped.UpdateHandleDrag3D(sx+90, sy-50)
+	// While drag is active (knot 1 temporarily moved), insert a knot on segment 0: knot 1 must revert to origP1, NOT bake the cancelled drag!
+	if err := ped.InsertPath3DPoint(instRailID, 0, 0.5); err != nil {
+		t.Fatalf("InsertPath3DPoint during active prefab drag: %v", err)
+	}
+	pObj, _ := ped.FindResolvedObject(instRailID)
+	if len(pObj.Path3D.Points) != 4 || pObj.Path3D.Points[2].P != origP1 {
+		t.Fatalf("InsertPath3DPoint baked stale cancelled drag: len=%d p2=%v want p2=%v", len(pObj.Path3D.Points), pObj.Path3D.Points[2].P, origP1)
+	}
+	ped.Undo()
+
+	// Start curve-insert drag (4 live points) on prefab, then call RemovePath3DPoint(instRailID, 3) -> must cancel insert drag first so index 3 is out of range on the restored 3-point path!
+	midPt := evalCubic3DTest(origObj.Path3D.Points[0].P, add3Test(origObj.Path3D.Points[0].P, origObj.Path3D.Points[0].Out), add3Test(origObj.Path3D.Points[1].P, origObj.Path3D.Points[1].In), origObj.Path3D.Points[1].P, 0.5)
+	mx, my, _, mVis := ped.Camera3D.Project([3]float32{float32(midPt[0]), float32(midPt[1]), float32(midPt[2])}, 800, 600)
+	if !mVis {
+		t.Fatal("prefab midpoint not visible")
+	}
+	if got := ped.BeginHandleDrag3D(mx, my, 800, 600); got != editor.Handle3DPathKnot {
+		t.Fatalf("BeginHandleDrag3D curve-insert on prefab = %v, want Handle3DPathKnot", got)
+	}
+	if err := ped.RemovePath3DPoint(instRailID, 3); err == nil {
+		t.Fatal("RemovePath3DPoint(3) during cancelled insert drag succeeded against stale 4-point slice, want out-of-range error")
+	}
+	pObj, _ = ped.FindResolvedObject(instRailID)
+	if len(pObj.Path3D.Points) != 3 {
+		t.Fatalf("len(Points) after cancelled insert drag = %d, want 3", len(pObj.Path3D.Points))
+	}
+
+	// Start knot drag on prefab, then call SetPath3DPoint on knot 2 -> must restore knot 1 first and only modify knot 2.
+	if got := ped.BeginHandleDrag3D(sx, sy, 800, 600); got != editor.Handle3DPathKnot {
+		t.Fatalf("BeginHandleDrag3D set-point = %v, want Handle3DPathKnot", got)
+	}
+	ped.UpdateHandleDrag3D(sx+80, sy-40)
+	pt2 := sceneformat.Path3DPoint{P: [3]float32{5, 0, 0}, In: [3]float32{-1, 1, 0}}
+	if err := ped.SetPath3DPoint(instRailID, 2, pt2); err != nil {
+		t.Fatalf("SetPath3DPoint during active prefab drag: %v", err)
+	}
+	pObj, _ = ped.FindResolvedObject(instRailID)
+	if pObj.Path3D.Points[1].P != origP1 || pObj.Path3D.Points[2].P != pt2.P {
+		t.Fatalf("SetPath3DPoint during drag left p1=%v (want %v) p2=%v (want %v)", pObj.Path3D.Points[1].P, origP1, pObj.Path3D.Points[2].P, pt2.P)
+	}
+
+	// 2. HandleViewport3DPressWithModifiers priority (Light handle beats Path3D insert) & LookThroughCamera3D guard.
+	ed, _ := newPath3DTestEditor(t, false)
+	comboID, err := ed.PlaceObject("world", sceneformat.ObjectDoc{
+		ID: "combo_light_path",
+		Light: &sceneformat.LightDoc{
+			Kind:  sceneformat.LightPoint,
+			Range: 2,
+		},
+		Path3D: &sceneformat.Path3DDoc{
+			Points: []sceneformat.Path3DPoint{
+				{P: [3]float32{0, 0, 0}},
+				{P: [3]float32{4, 0, 0}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceObject combo_light_path: %v", err)
+	}
+	ed.SelectObject(comboID)
+	// Point light range handle sits at (2, 0, 0), directly on top of the Path3D segment midpoint!
+	rangePos, ok := ed.HandlePosition3D(editor.Handle3DLightRange)
+	if !ok {
+		t.Fatal("HandlePosition3D(Handle3DLightRange) returned false")
+	}
+	rx, ry, _, rVis := ed.Camera3D.Project(rangePos, 800, 600)
+	if !rVis {
+		t.Fatal("light range handle not visible")
+	}
+	if kind := ed.PickHandle3D(rx, ry, 800, 600); kind != editor.Handle3DLightRange {
+		t.Fatalf("PickHandle3D at overlapping light range / curve midpoint = %v, want Handle3DLightRange", kind)
+	}
+	ed.HandleViewport3DPress(rx, ry, 800, 600)
+	comboObj, _ := ed.FindResolvedObject(comboID)
+	if len(comboObj.Path3D.Points) != 2 {
+		t.Fatalf("HandleViewport3DPress on Handle3DLightRange inserted a Path3D knot (len=%d), want 2", len(comboObj.Path3D.Points))
+	}
+
+	// LookThroughCamera3D guard on object carrying both Camera and Path3D.
+	camPathID, err := ed.PlaceObject("world", sceneformat.ObjectDoc{
+		ID:   "cam_path",
+		PosZ: 8,
+		Camera: &sceneformat.Camera3DDoc{
+			Current: true,
+		},
+		Path3D: &sceneformat.Path3DDoc{
+			Points: []sceneformat.Path3DPoint{
+				{P: [3]float32{-2, 0, -5}},
+				{P: [3]float32{2, 0, -5}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceObject cam_path: %v", err)
+	}
+	ed.SelectObject(camPathID)
+	ed.SetLookThroughCamera3D(true)
+	if _, camID, ok := ed.ActiveSceneCamera3D(800, 600); !ok || camID != camPathID {
+		t.Fatalf("ActiveSceneCamera3D = (%q, %v), want (%q, true)", camID, ok, camPathID)
+	}
+	// Center of screen hits the segment midpoint at world (0, 0, 3), directly in front of cam_path.
+	if kind := ed.PickHandle3D(400, 300, 800, 600); kind != editor.Handle3DNone {
+		t.Fatalf("PickHandle3D while looking through own camera = %v, want Handle3DNone", kind)
+	}
+	ed.HandleViewport3DPress(400, 300, 800, 600)
+	camObj, _ := ed.FindResolvedObject(camPathID)
+	if len(camObj.Path3D.Points) != 2 {
+		t.Fatalf("HandleViewport3DPress while looking through own camera inserted knot (len=%d), want 2", len(camObj.Path3D.Points))
+	}
+	ed.SetLookThroughCamera3D(false)
+
+	// 3. Edge geometry: coincident knots, Tilt: 180°, and dragging a tangent handle to exact (0, 0, 0).
+	coincID, err := ed.PlaceObject("world", sceneformat.ObjectDoc{
+		ID: "coincident_path",
+		Path3D: &sceneformat.Path3DDoc{
+			Points: []sceneformat.Path3DPoint{
+				{P: [3]float32{1, 1, 1}},
+				{P: [3]float32{1, 1, 1}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceObject coincident_path: %v", err)
+	}
+	ed.SelectObject(coincID)
+	for i, s := range ed.SamplePath3DWorld(coincID, 8) {
+		for axis := range 3 {
+			if math.IsNaN(float64(s.Pos[axis])) || math.IsInf(float64(s.Pos[axis]), 0) {
+				t.Fatalf("coincident sample %d non-finite Pos: %v", i, s.Pos)
+			}
+		}
+	}
+	ed.DrawViewport3D(core.NewDrawing(nil), core.Size{Width: 800, Height: 600})
+
+	tilt180ID, err := ed.PlaceObject("world", sceneformat.ObjectDoc{
+		ID: "tilt_180",
+		Path3D: &sceneformat.Path3DDoc{
+			Points: []sceneformat.Path3DPoint{
+				{P: [3]float32{0, 0, 0}, Out: [3]float32{1, 0, 0}, Tilt: 0},
+				{P: [3]float32{4, 0, 0}, In: [3]float32{-1, 0, 0}, Tilt: 180},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceObject tilt_180: %v", err)
+	}
+	ts180 := ed.SamplePath3DWorld(tilt180ID, 12)
+	u0, uEnd := ts180[0].Up, ts180[len(ts180)-1].Up
+	dot180 := float64(u0[0]*uEnd[0] + u0[1]*uEnd[1] + u0[2]*uEnd[2])
+	if math.Abs(dot180+1) > 1e-3 {
+		t.Fatalf("180-deg tilt dot(Up0, UpEnd) = %v, want -1 (u0=%v uEnd=%v)", dot180, u0, uEnd)
+	}
+
+	// Drag Out handle directly onto knot P (exact zero tangent).
+	ed.SelectObject(tilt180ID)
+	var knot0H, out0H editor.Path3DHandle
+	for _, h := range ed.Path3DHandles() {
+		if h.Kind == editor.Handle3DPathKnot && h.Index == 0 {
+			knot0H = h
+		}
+		if h.Kind == editor.Handle3DPathOut && h.Index == 0 {
+			out0H = h
+		}
+	}
+	kx0, ky0, _, _ := ed.Camera3D.Project(knot0H.WorldPos, 800, 600)
+	ox0, oy0, _, _ := ed.Camera3D.Project(out0H.WorldPos, 800, 600)
+	ed.SetSnapSettings(editor.SnapSettings{Grid: true, GridSize: 1})
+	if got := ed.BeginHandleDrag3D(ox0, oy0, 800, 600); got != editor.Handle3DPathOut {
+		t.Fatalf("BeginHandleDrag3D(out0) = %v, want Handle3DPathOut", got)
+	}
+	ed.UpdateHandleDrag3D(kx0, ky0)
+	// Handle stays exposed in Path3DHandles() while dragging even at zero offset.
+	foundZeroWhileDragging := false
+	for _, h := range ed.Path3DHandles() {
+		if h.Kind == editor.Handle3DPathOut && h.Index == 0 {
+			foundZeroWhileDragging = true
+		}
+	}
+	if !foundZeroWhileDragging {
+		t.Fatal("dragging Out handle to (0,0,0) hid handle mid-drag")
+	}
+	if !ed.EndHandleDrag3D() {
+		t.Fatal("EndHandleDrag3D zero-tangent returned false")
+	}
+	t180Obj, _ := ed.FindResolvedObject(tilt180ID)
+	if t180Obj.Path3D.Points[0].Out != ([3]float32{0, 0, 0}) {
+		t.Fatalf("zero-tangent Out = %v, want [0 0 0]", t180Obj.Path3D.Points[0].Out)
+	}
+	ed.SetSnapSettings(editor.DefaultSnapSettings())
+
+	// 4. Inspector inspectedKnot persistence across section remounts in ViewMode2D (when SelectedPath3DPoint is inactive).
+	ed2, id2 := newPath3DTestEditor(t, false)
+	ed2.SetViewMode(editor.ViewMode2D)
+	ed2.SelectObject(id2)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed2)
+	}, nsgotest.Size(1280, 1400))
+	app.Press("id:inspector-path3d-knot-2")
+	app.Settle()
+	app.Press("id:inspector-path3d-add-pt")
+	app.Settle()
+	// After adding knot #3 in ViewMode2D (triggering |PT:3 -> |PT:4 remount), removing should delete knot #3 (not knot #0!).
+	oBeforeRem, _ := ed2.FindResolvedObject(id2)
+	origKnot0Pos := oBeforeRem.Path3D.Points[0].P
+	app.Press("id:inspector-path3d-remove-pt")
+	app.Settle()
+	oAfterRem, _ := ed2.FindResolvedObject(id2)
+	if len(oAfterRem.Path3D.Points) != 3 {
+		t.Fatalf("len(Points) after 2D inspector remove = %d, want 3", len(oAfterRem.Path3D.Points))
+	}
+	if oAfterRem.Path3D.Points[0].P != origKnot0Pos {
+		t.Fatalf("2D inspector remount reset inspectedKnot to #0 and deleted knot #0! p0=%v want %v", oAfterRem.Path3D.Points[0].P, origKnot0Pos)
+	}
+}

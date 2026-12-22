@@ -379,6 +379,11 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 			var started bool
 			ed.withSnapInvert(invert, func() {
 				started = ed.beginViewport3DDragWithModifiers(float32(g.pressPos.X), float32(g.pressPos.Y), cw, ch, action, allowTools, mods, vertexHold)
+				if started && ed.drag3D.kind == drag3DHandle && (ev.Translation.X != 0 || ev.Translation.Y != 0) {
+					curX := float32(g.pressPos.X) + float32(ev.Translation.X)
+					curY := float32(g.pressPos.Y) + float32(ev.Translation.Y)
+					ed.UpdateHandleDrag3DWith(curX, curY, mods.Alt)
+				}
 			})
 			g.began = started
 			return
@@ -390,6 +395,7 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 			return
 		}
 		if g.began && g.hasPress {
+			g.lastPan = ev.Translation
 			invert := g.snapInvert != nil && g.snapInvert()
 			curX := float32(g.pressPos.X) + float32(ev.Translation.X)
 			curY := float32(g.pressPos.Y) + float32(ev.Translation.Y)
@@ -433,6 +439,11 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 			}
 			invert := g.snapInvert != nil && g.snapInvert()
 			ed.withSnapInvert(invert, func() {
+				if g.hasPress && ed.drag3D.kind == drag3DHandle && ev.Translation != g.lastPan {
+					curX := float32(g.pressPos.X) + float32(ev.Translation.X)
+					curY := float32(g.pressPos.Y) + float32(ev.Translation.Y)
+					ed.UpdateHandleDrag3DWith(curX, curY, altHeld != nil && altHeld())
+				}
 				ed.EndViewport3DDrag()
 			})
 			g.began = false

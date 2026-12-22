@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
-	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -255,7 +255,7 @@ func tessellatePath3DWorld(doc *sceneformat.Path3DDoc, world aff3, stepsPerSeg i
 		tiltB := float64(pts[(seg+1)%n].Tilt)
 
 		startK := 0
-		if seg > 0 {
+		if len(out) > 0 {
 			startK = 1
 		}
 		for k := startK; k <= stepsPerSeg; k++ {
@@ -274,7 +274,7 @@ func tessellatePath3DWorld(doc *sceneformat.Path3DDoc, world aff3, stepsPerSeg i
 				prevT = tan
 				tiltDeg := tiltA + (tiltB-tiltA)*t
 				if !math.IsNaN(tiltDeg) && !math.IsInf(tiltDeg, 0) && tiltDeg != 0 {
-					tiltedUp = normalize64(rotateAroundUnitAxis64(baseUp, tan, float64(math3d.DegToRad(float32(tiltDeg)))))
+					tiltedUp = normalize64(rotateAroundUnitAxis64(baseUp, tan, tiltDeg*(math.Pi/180)))
 				} else {
 					tiltedUp = baseUp
 				}
@@ -339,6 +339,9 @@ func subdividePath3DPoints(pts []sceneformat.Path3DPoint, closed bool, seg int, 
 		},
 		Tilt: float32(tiltA + (tiltB-tiltA)*t),
 	})
+	if !isFinitePath3DPoint(out[seg]) || !isFinitePath3DPoint(out[nextIdx]) || !isFinitePath3DPoint(inserted) {
+		return nil, -1, false
+	}
 	insertAt := seg + 1
 	out = slices.Insert(out, insertAt, inserted)
 	return out, insertAt, true
@@ -545,9 +548,18 @@ func (e *Editor) PickPath3DHandle(sx, sy, w, h float32) (Path3DHandle, bool) {
 		if d > float64(handle3DHitRadius) {
 			continue
 		}
-		better := bestIdx < 0 ||
-			d < bestDist-1e-3 ||
-			(math.Abs(d-bestDist) <= 1e-3 && (hd.Kind == Handle3DPathKnot && handles[bestIdx].Kind != Handle3DPathKnot || depth < bestDepth))
+		better := false
+		if bestIdx < 0 || d < bestDist-1e-3 {
+			better = true
+		} else if math.Abs(d-bestDist) <= 1e-3 {
+			candIsKnot := hd.Kind == Handle3DPathKnot
+			bestIsKnot := handles[bestIdx].Kind == Handle3DPathKnot
+			if candIsKnot != bestIsKnot {
+				better = candIsKnot
+			} else {
+				better = depth < bestDepth
+			}
+		}
 		if better {
 			bestIdx = i
 			bestDist = d
@@ -874,7 +886,7 @@ func (e *Editor) endPath3DHandleDrag() bool {
 		e.notify()
 		return false
 	}
-	if !st.pathChanged || st.pathCurrent == nil {
+	if !st.pathChanged || st.pathCurrent == nil || (!st.pathInserted && reflect.DeepEqual(st.pathOrig, st.pathCurrent)) {
 		e.Rebuild()
 		e.notify()
 		return false
@@ -938,8 +950,41 @@ func (e *Editor) SelectPath3DPoint(objectID string, index int) bool {
 		objectID: objectID,
 		index:    index,
 	}
+	e.inspectedPath3DKnot = e.selectedPath3DKnot
 	e.notify()
 	return true
+}
+
+func (e *Editor) inspectedPath3DPoint(objectID string, ptsLen int) int {
+	if ptsLen <= 0 {
+		return 0
+	}
+	if selID, selIdx, ok := e.SelectedPath3DPoint(); ok && selID == objectID && selIdx >= 0 && selIdx < ptsLen {
+		return selIdx
+	}
+	if e != nil && e.inspectedPath3DKnot.objectID == objectID {
+		idx := e.inspectedPath3DKnot.index
+		if idx < 0 {
+			return 0
+		}
+		if idx >= ptsLen {
+			return ptsLen - 1
+		}
+		return idx
+	}
+	return 0
+}
+
+func (e *Editor) setInspectedPath3DPoint(objectID string, index int) {
+	if e == nil || objectID == "" || index < 0 {
+		return
+	}
+	next := selectedPath3DKnot{objectID: objectID, index: index}
+	if e.inspectedPath3DKnot == next {
+		return
+	}
+	e.inspectedPath3DKnot = next
+	e.notify()
 }
 
 // ClearPath3DPointSelection clears any active Path3D knot selection without deselecting the object.
@@ -956,7 +1001,7 @@ func (e *Editor) ClearPath3DPointSelection() bool {
 	return wasValid
 }
 
-func (e *Editor) checkPath3DEditGuards(objectID string) (*sceneformat.ObjectDoc, error) {
+func (e *Editor) beginPath3DEdit(objectID string) (*sceneformat.ObjectDoc, error) {
 	if e == nil || e.Doc == nil {
 		return nil, errors.New("editor: no scene open")
 	}
@@ -972,6 +1017,8 @@ func (e *Editor) checkPath3DEditGuards(objectID string) (*sceneformat.ObjectDoc,
 	if err := e.checkAgentTouchLock(objectID); err != nil {
 		return nil, err
 	}
+	// Cancel any active 3D handle drag BEFORE reading obj so live drag/override mutations are restored first.
+	e.CancelHandleDrag3D()
 	obj, _ := e.FindResolvedObject(objectID)
 	if obj == nil {
 		return nil, fmt.Errorf("editor: object %q not found", objectID)
@@ -981,13 +1028,12 @@ func (e *Editor) checkPath3DEditGuards(objectID string) (*sceneformat.ObjectDoc,
 
 // SetObjectPath3D replaces objectID's Path3D definition as a single undoable History step.
 func (e *Editor) SetObjectPath3D(objectID string, path *sceneformat.Path3DDoc) error {
-	if _, err := e.checkPath3DEditGuards(objectID); err != nil {
-		return err
-	}
 	if err := validatePath3DDoc(path); err != nil {
 		return err
 	}
-	e.CancelHandleDrag3D()
+	if _, err := e.beginPath3DEdit(objectID); err != nil {
+		return err
+	}
 	cleaned := clonePath3DDoc(path)
 	for i := range cleaned.Points {
 		cleaned.Points[i] = normalizePath3DPoint(cleaned.Points[i])
@@ -999,7 +1045,10 @@ func (e *Editor) SetObjectPath3D(objectID string, path *sceneformat.Path3DDoc) e
 
 // SetPath3DPoint updates knot index on objectID's Path3D as a single undoable History step.
 func (e *Editor) SetPath3DPoint(objectID string, index int, pt sceneformat.Path3DPoint) error {
-	obj, err := e.checkPath3DEditGuards(objectID)
+	if !isFinitePath3DPoint(pt) {
+		return errors.New("editor: path3d point contains non-finite values")
+	}
+	obj, err := e.beginPath3DEdit(objectID)
 	if err != nil {
 		return err
 	}
@@ -1009,10 +1058,6 @@ func (e *Editor) SetPath3DPoint(objectID string, index int, pt sceneformat.Path3
 	if index < 0 || index >= len(obj.Path3D.Points) {
 		return fmt.Errorf("editor: path3d point index %d out of range [0, %d)", index, len(obj.Path3D.Points))
 	}
-	if !isFinitePath3DPoint(pt) {
-		return errors.New("editor: path3d point contains non-finite values")
-	}
-	e.CancelHandleDrag3D()
 	cleaned := normalizePath3DPoint(pt)
 	return e.EditObjectDoc(objectID, fmt.Sprintf("Edit Path3D point %d", index), func(o *sceneformat.ObjectDoc) {
 		if o.Path3D != nil && index >= 0 && index < len(o.Path3D.Points) {
@@ -1023,14 +1068,13 @@ func (e *Editor) SetPath3DPoint(objectID string, index int, pt sceneformat.Path3
 
 // AddPath3DPoint appends a new knot to objectID's Path3D as one undoable History step and returns its index.
 func (e *Editor) AddPath3DPoint(objectID string) (int, error) {
-	obj, err := e.checkPath3DEditGuards(objectID)
+	obj, err := e.beginPath3DEdit(objectID)
 	if err != nil {
 		return -1, err
 	}
 	if obj.Path3D == nil {
 		return -1, fmt.Errorf("editor: object %q has no Path3D", objectID)
 	}
-	e.CancelHandleDrag3D()
 	pts := obj.Path3D.Points
 	nextPos := [3]float32{0, 0, 0}
 	if n := len(pts); n > 0 {
@@ -1056,10 +1100,11 @@ func (e *Editor) AddPath3DPoint(objectID string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
+	e.inspectedPath3DKnot = selectedPath3DKnot{objectID: objectID, index: newIdx}
 	if e.path3DHandlesEnabled() && e.SelectedID == objectID {
 		e.selectedPath3DKnot = selectedPath3DKnot{objectID: objectID, index: newIdx}
-		e.notify()
 	}
+	e.notify()
 	return newIdx, nil
 }
 
@@ -1067,17 +1112,16 @@ func (e *Editor) AddPath3DPoint(objectID string) (int, error) {
 // t in (0, 1) using exact 3D De Casteljau subdivision (preserving curve geometry and interpolating Tilt)
 // as a single undoable History step.
 func (e *Editor) InsertPath3DPoint(objectID string, segmentIndex int, t float64) error {
-	obj, err := e.checkPath3DEditGuards(objectID)
+	if math.IsNaN(t) || math.IsInf(t, 0) || t <= 0 || t >= 1 {
+		return fmt.Errorf("editor: path3d insert parameter %v must be in (0, 1)", t)
+	}
+	obj, err := e.beginPath3DEdit(objectID)
 	if err != nil {
 		return err
 	}
 	if obj.Path3D == nil || len(obj.Path3D.Points) < minPath3DPoints {
 		return fmt.Errorf("editor: object %q has no Path3D", objectID)
 	}
-	if math.IsNaN(t) || math.IsInf(t, 0) || t <= 0 || t >= 1 {
-		return fmt.Errorf("editor: path3d insert parameter %v must be in (0, 1)", t)
-	}
-	e.CancelHandleDrag3D()
 	nextPts, insertAt, subdivided := subdividePath3DPoints(obj.Path3D.Points, obj.Path3D.Closed, segmentIndex, t)
 	if !subdivided {
 		return fmt.Errorf("editor: path3d segment index %d out of range", segmentIndex)
@@ -1090,17 +1134,18 @@ func (e *Editor) InsertPath3DPoint(objectID string, segmentIndex int, t float64)
 	if err != nil {
 		return err
 	}
+	e.inspectedPath3DKnot = selectedPath3DKnot{objectID: objectID, index: insertAt}
 	if e.path3DHandlesEnabled() && e.SelectedID == objectID {
 		e.selectedPath3DKnot = selectedPath3DKnot{objectID: objectID, index: insertAt}
-		e.notify()
 	}
+	e.notify()
 	return nil
 }
 
 // RemovePath3DPoint removes knot index from objectID's Path3D as a single undoable History step,
 // refusing removals that would leave fewer than 2 knots.
 func (e *Editor) RemovePath3DPoint(objectID string, index int) error {
-	obj, err := e.checkPath3DEditGuards(objectID)
+	obj, err := e.beginPath3DEdit(objectID)
 	if err != nil {
 		return err
 	}
@@ -1113,7 +1158,6 @@ func (e *Editor) RemovePath3DPoint(objectID string, index int) error {
 	if len(obj.Path3D.Points) <= minPath3DPoints {
 		return fmt.Errorf("editor: path3d must keep at least %d points", minPath3DPoints)
 	}
-	e.CancelHandleDrag3D()
 	nextLen := len(obj.Path3D.Points) - 1
 	err = e.EditObjectDoc(objectID, "Remove Path3D point", func(o *sceneformat.ObjectDoc) {
 		if o.Path3D != nil && index >= 0 && index < len(o.Path3D.Points) && len(o.Path3D.Points) > minPath3DPoints {
@@ -1123,16 +1167,24 @@ func (e *Editor) RemovePath3DPoint(objectID string, index int) error {
 	if err != nil {
 		return err
 	}
-	if e.selectedPath3DKnot.objectID == objectID {
+	adjustKnot := func(k *selectedPath3DKnot) bool {
+		if k.objectID != objectID {
+			return false
+		}
 		switch {
-		case index < e.selectedPath3DKnot.index:
-			e.selectedPath3DKnot.index--
-		case index == e.selectedPath3DKnot.index && e.selectedPath3DKnot.index >= nextLen:
-			e.selectedPath3DKnot.index = nextLen - 1
+		case index < k.index:
+			k.index--
+		case index == k.index && k.index >= nextLen:
+			k.index = nextLen - 1
 		}
-		if e.selectedPath3DKnot.index < 0 || e.selectedPath3DKnot.index >= nextLen {
-			e.selectedPath3DKnot = selectedPath3DKnot{}
+		if k.index < 0 || k.index >= nextLen {
+			*k = selectedPath3DKnot{}
 		}
+		return true
+	}
+	changed := adjustKnot(&e.selectedPath3DKnot)
+	changed = adjustKnot(&e.inspectedPath3DKnot) || changed
+	if changed {
 		e.notify()
 	}
 	return nil
@@ -1149,14 +1201,13 @@ func (e *Editor) DeleteSelectedPath3DPoint() error {
 
 // SetPath3DClosed sets objectID's Path3D Closed loop flag as a single undoable History step.
 func (e *Editor) SetPath3DClosed(objectID string, closed bool) error {
-	obj, err := e.checkPath3DEditGuards(objectID)
+	obj, err := e.beginPath3DEdit(objectID)
 	if err != nil {
 		return err
 	}
 	if obj.Path3D == nil {
 		return fmt.Errorf("editor: object %q has no Path3D", objectID)
 	}
-	e.CancelHandleDrag3D()
 	return e.EditObjectDoc(objectID, "Set Path3D closed", func(o *sceneformat.ObjectDoc) {
 		if o.Path3D != nil {
 			o.Path3D.Closed = closed
@@ -1166,7 +1217,7 @@ func (e *Editor) SetPath3DClosed(objectID string, closed bool) error {
 
 // TogglePath3DClosed toggles objectID's Path3D Closed loop flag as a single undoable History step.
 func (e *Editor) TogglePath3DClosed(objectID string) error {
-	obj, err := e.checkPath3DEditGuards(objectID)
+	obj, err := e.beginPath3DEdit(objectID)
 	if err != nil {
 		return err
 	}

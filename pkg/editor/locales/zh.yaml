@@ -3016,7 +3016,7 @@ strings:
   inspectorExt.path3dPoint: 控制点
   inspectorExt.path3dPos: 位置
   inspectorExt.path3dTilt: 滚转角 (°)
-  inspectorExt.removePoint: 删除末点
+  inspectorExt.removePoint: 移除控制点
   inspectorExt.renderLayers: 3D 渲染层掩码
   inspectorExt.resolution: 网格分辨率
   inspectorExt.reverbSend: 混响发送量

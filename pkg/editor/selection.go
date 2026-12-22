@@ -176,12 +176,16 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 			if e.selectedPath3DKnot.objectID != primary {
 				e.selectedPath3DKnot = selectedPath3DKnot{}
 			}
+			if e.inspectedPath3DKnot.objectID != primary {
+				e.inspectedPath3DKnot = selectedPath3DKnot{}
+			}
 			return
 		}
 		e.SelectedID = ""
 		e.selectedIDs = nil
 		e.selectedBezierKnot = selectedBezierKnot{}
 		e.selectedPath3DKnot = selectedPath3DKnot{}
+		e.inspectedPath3DKnot = selectedPath3DKnot{}
 		return
 	}
 	clean := make([]string, 0, len(ids))
@@ -195,6 +199,7 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 		e.selectedIDs = nil
 		e.selectedBezierKnot = selectedBezierKnot{}
 		e.selectedPath3DKnot = selectedPath3DKnot{}
+		e.inspectedPath3DKnot = selectedPath3DKnot{}
 		return
 	}
 	if primary == "" || !slices.Contains(clean, primary) {
@@ -208,6 +213,9 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 	if len(clean) != 1 || e.selectedPath3DKnot.objectID != primary {
 		e.selectedPath3DKnot = selectedPath3DKnot{}
 	}
+	if len(clean) != 1 || e.inspectedPath3DKnot.objectID != primary {
+		e.inspectedPath3DKnot = selectedPath3DKnot{}
+	}
 }
 
 func (e *Editor) clearSelectionFields() {
@@ -215,6 +223,7 @@ func (e *Editor) clearSelectionFields() {
 	e.selectedIDs = nil
 	e.selectedBezierKnot = selectedBezierKnot{}
 	e.selectedPath3DKnot = selectedPath3DKnot{}
+	e.inspectedPath3DKnot = selectedPath3DKnot{}
 }
 
 func (e *Editor) pruneSelection() {
@@ -245,6 +254,9 @@ func (e *Editor) pruneSelection() {
 	if len(kept) != 1 || e.selectedPath3DKnot.objectID != primary {
 		e.selectedPath3DKnot = selectedPath3DKnot{}
 	}
+	if len(kept) != 1 || e.inspectedPath3DKnot.objectID != primary {
+		e.inspectedPath3DKnot = selectedPath3DKnot{}
+	}
 }
 
 func (e *Editor) renameSelectionID(from, to string) {
@@ -261,6 +273,9 @@ func (e *Editor) renameSelectionID(from, to string) {
 	}
 	if e.selectedPath3DKnot.objectID == from {
 		e.selectedPath3DKnot.objectID = to
+	}
+	if e.inspectedPath3DKnot.objectID == from {
+		e.inspectedPath3DKnot.objectID = to
 	}
 }
 

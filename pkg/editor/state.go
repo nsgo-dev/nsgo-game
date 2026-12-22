@@ -926,6 +926,8 @@ type Editor struct {
 	selectedBezierKnot selectedBezierKnot
 	// selectedPath3DKnot tracks the active knot on a selected 3D object's Path3D curve.
 	selectedPath3DKnot selectedPath3DKnot
+	// inspectedPath3DKnot remembers the active Path3D knot shown in the Inspector across section remounts.
+	inspectedPath3DKnot selectedPath3DKnot
 	// hidePath3DTiltTicks hides parallel-transport tilt normal ticks on selected Path3D curves when true.
 	hidePath3DTiltTicks bool
 	// guides2D holds per-scene 2D horizontal/vertical world-coordinate guide lines (persisted in ViewStateFile).

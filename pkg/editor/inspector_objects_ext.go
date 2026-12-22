@@ -1240,23 +1240,8 @@ func inspectorExtendedObjectSections(
 	if obj.Path3D != nil {
 		t := ed.T("inspectorExt.section.path3d")
 		if !filtering || matchesInspectorFilter(q, t, "", "path", "spline", "curve", "closed", "knot", "point", "tangent", "tilt", "bezier") {
-			spec := ed.Palette(cx)
-			inspectedKnot := core.NewSignal(cx, 0)
 			activeKnotIndex := func(ptsLen int) int {
-				if ptsLen <= 0 {
-					return 0
-				}
-				if selID, selIdx, ok := ed.SelectedPath3DPoint(); ok && selID == objID && selIdx >= 0 && selIdx < ptsLen {
-					return selIdx
-				}
-				idx := inspectedKnot.Get()
-				if idx < 0 {
-					return 0
-				}
-				if idx >= ptsLen {
-					return ptsLen - 1
-				}
-				return idx
+				return ed.inspectedPath3DPoint(objID, ptsLen)
 			}
 			currentPoint := func() (sceneformat.Path3DPoint, int, bool) {
 				o, _ := ed.FindResolvedObject(objID)
@@ -1268,13 +1253,12 @@ func inspectorExtendedObjectSections(
 			}
 			vec3Field := func(prefix, label string, get func(sceneformat.Path3DPoint) [3]float32, set func(*sceneformat.Path3DPoint, int, float32)) core.Node {
 				axes := [3]struct {
-					name  string
-					tag   string
-					color core.Color
+					name string
+					tag  string
 				}{
-					{"X", "x", spec.AxisX},
-					{"Y", "y", spec.AxisY},
-					{"Z", "z", spec.AxisZ},
+					{"X", "x"},
+					{"Y", "y"},
+					{"Z", "z"},
 				}
 				cells := make([]core.Node, 3)
 				for axisIdx, ax := range axes {
@@ -1292,11 +1276,23 @@ func inspectorExtendedObjectSections(
 							core.Text{
 								Content:  ax.name,
 								MaxLines: 1,
-								Style: core.Style{
-									FontSize:   10.5,
-									FontWeight: core.FontWeightSemibold,
-									Color:      ax.color,
-									FlexShrink: core.NoShrink,
+								StyleFunc: func() core.Style {
+									dynSpec := ed.Palette(cx)
+									var col core.Color
+									switch ai {
+									case 0:
+										col = dynSpec.AxisX
+									case 1:
+										col = dynSpec.AxisY
+									default:
+										col = dynSpec.AxisZ
+									}
+									return core.Style{
+										FontSize:   10.5,
+										FontWeight: core.FontWeightSemibold,
+										Color:      col,
+										FlexShrink: core.NoShrink,
+									}
 								},
 							},
 							ui.NumberInput{
@@ -1356,12 +1352,13 @@ func inspectorExtendedObjectSections(
 					Label:    fmt.Sprintf("%s #%d", ed.T("inspectorExt.path3dPoint"), idx),
 					Selected: isActive,
 					StyleFunc: func() core.Style {
+						dynSpec := ed.Palette(cx)
 						on := isActive()
-						bg := spec.Raised
-						border := spec.Line
+						bg := dynSpec.Raised
+						border := dynSpec.Line
 						if on {
-							bg = spec.Accent.Fill
-							border = spec.Accent.Edge
+							bg = dynSpec.Accent.Fill
+							border = dynSpec.Accent.Edge
 						}
 						return core.Style{
 							Height:         core.Pt(24),
@@ -1372,11 +1369,11 @@ func inspectorExtendedObjectSections(
 							BorderColor:    border,
 							AlignItems:     core.AlignCenter,
 							JustifyContent: core.JustifyCenter,
-							FocusVisible:   spec.FocusRing(2),
+							FocusVisible:   dynSpec.FocusRing(2),
 						}
 					},
 					OnPress: func(core.PressEvent) {
-						inspectedKnot.Set(idx)
+						ed.setInspectedPath3DPoint(objID, idx)
 						ed.SelectPath3DPoint(objID, idx)
 					},
 					Children: []core.Node{
@@ -1384,9 +1381,10 @@ func inspectorExtendedObjectSections(
 							Content:  fmt.Sprintf("#%d", idx),
 							MaxLines: 1,
 							StyleFunc: func() core.Style {
-								col := spec.TextSecondary
+								dynSpec := ed.Palette(cx)
+								col := dynSpec.TextSecondary
 								if isActive() {
-									col = spec.Accent.Fg
+									col = dynSpec.Accent.Fg
 								}
 								return core.Style{
 									FontSize:   11,
@@ -1423,10 +1421,7 @@ func inspectorExtendedObjectSections(
 							Variant:  ui.ButtonOutline,
 							Disabled: editDisabled,
 							OnPress: func() {
-								idx, err := ed.AddPath3DPoint(objID)
-								if err == nil && idx >= 0 {
-									inspectedKnot.Set(idx)
-								}
+								_, err := ed.AddPath3DPoint(objID)
 								ed.report(err)
 							},
 						},
@@ -1446,11 +1441,7 @@ func inspectorExtendedObjectSections(
 								if seg > maxSeg {
 									seg = maxSeg
 								}
-								if err := ed.InsertPath3DPoint(objID, seg, 0.5); err != nil {
-									ed.report(err)
-								} else {
-									inspectedKnot.Set(seg + 1)
-								}
+								ed.report(ed.InsertPath3DPoint(objID, seg, 0.5))
 							},
 						},
 						ui.Button{
@@ -1469,13 +1460,7 @@ func inspectorExtendedObjectSections(
 									return
 								}
 								idx := activeKnotIndex(len(o.Path3D.Points))
-								if err := ed.RemovePath3DPoint(objID, idx); err != nil {
-									ed.report(err)
-									return
-								}
-								if idx >= len(o.Path3D.Points)-1 && idx > 0 {
-									inspectedKnot.Set(idx - 1)
-								}
+								ed.report(ed.RemovePath3DPoint(objID, idx))
 							},
 						},
 					},
