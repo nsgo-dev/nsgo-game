@@ -138,6 +138,10 @@ go tool nsgo test ./...
 
 Theo dõi lỗi, đề xuất và kế hoạch tại [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues), và lịch sử phát hành tại [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases).
 
+## Nhà tài trợ
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## Giấy phép
 
 Phát hành theo [Giấy phép Apache-2.0](../../LICENSE). Mọi đóng góp được chấp nhận theo cùng giấy phép.

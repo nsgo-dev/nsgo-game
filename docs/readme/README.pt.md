@@ -138,6 +138,10 @@ go tool nsgo test ./...
 
 Acompanhe bugs, propostas e planos em [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues), e o histórico de versões em [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases).
 
+## Patrocinadores
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## Licença
 
 Licenciado sob a [Licença Apache-2.0](../../LICENSE). Contribuições são aceitas sob a mesma licença.

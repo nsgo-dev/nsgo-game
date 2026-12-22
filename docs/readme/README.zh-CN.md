@@ -138,6 +138,10 @@ go tool nsgo test ./...
 
 缺陷、提案与计划工作统一在 [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues) 跟踪，版本历史见 [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases)。
 
+## 赞助
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## 许可证
 
 采用 [Apache-2.0 许可证](../../LICENSE)。提交的贡献同样适用该许可证。
