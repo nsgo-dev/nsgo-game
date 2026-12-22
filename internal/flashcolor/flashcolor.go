@@ -5,10 +5,11 @@ package flashcolor
 
 import "math"
 
-// DesaturateRed returns c, or the gray of c's relative luminance when c is a
-// saturated red (R/(R+G+B) >= 0.8), preserving its alpha byte. C is any
-// RGBA8888 uint32 color type such as core.Color (R<<24 | G<<16 | B<<8 | A).
-func DesaturateRed[C ~uint32](c C) C {
+// DesaturateRed returns c, or the gray of c's relative luminance when c is a saturated red (R/(R+G+B) >= 0.8), preserving its alpha byte. C is a color type that packs RGBA8888 in its low 32 bits (R<<24 | G<<16 | B<<8 | A): a uint32 color, or NSGo's 64-bit core.Color, whose high 32 bits mark a semantic or deferred color that is returned unchanged because its channels are only known once a scope resolves it.
+func DesaturateRed[C ~uint32 | ~uint64](c C) C {
+	if uint64(c)>>32 != 0 {
+		return c
+	}
 	u := uint32(c)
 	r8 := u >> 24 & 0xff
 	g8 := u >> 16 & 0xff
