@@ -121,6 +121,8 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 			sep,
 			cmdItem(CmdTogglePath2DClosed, e.T("menu.togglePath2dClosed"), false),
 			cmdItem(CmdDeleteBezierPoint, e.T("menu.deleteBezierPoint"), false),
+			cmdItem(CmdTogglePath3DClosed, e.T("menu.togglePath3dClosed"), false),
+			cmdItem(CmdDeletePath3DPoint, e.T("menu.deletePath3dPoint"), false),
 			sep,
 			cmdItem(CmdDropToGround3D, e.T("cmd.dropToGround3d.label"), false),
 			cmdItem(CmdDropToGroundAlign3D, e.T("cmd.dropToGroundAlign3d.label"), false),

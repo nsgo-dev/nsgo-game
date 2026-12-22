@@ -41,6 +41,14 @@ const (
 	Handle3DProbeBoundsPosZ
 	// Handle3DProbeBoundsNegZ edits the -Z face of a selected reflection probe or light probe grid's bounds box.
 	Handle3DProbeBoundsNegZ
+	// Handle3DPathKnot moves a knot's local position P of a selected Path3D object.
+	Handle3DPathKnot
+	// Handle3DPathIn moves a knot's incoming tangent handle In of a selected Path3D object (mirrored by default, independent with Alt).
+	Handle3DPathIn
+	// Handle3DPathOut moves a knot's outgoing tangent handle Out of a selected Path3D object (mirrored by default, independent with Alt).
+	Handle3DPathOut
+	// Handle3DPathInsert inserts a new knot on a selected Path3D cubic Bézier segment via exact De Casteljau subdivision.
+	Handle3DPathInsert
 )
 
 // String returns a human-readable label for the handle kind.
@@ -70,6 +78,14 @@ func (h Handle3DKind) String() string {
 		return "Probe Bounds +Z"
 	case Handle3DProbeBoundsNegZ:
 		return "Probe Bounds -Z"
+	case Handle3DPathKnot:
+		return "Path3D Knot"
+	case Handle3DPathIn:
+		return "Path3D In Handle"
+	case Handle3DPathOut:
+		return "Path3D Out Handle"
+	case Handle3DPathInsert:
+		return "Path3D Insert"
 	default:
 		return "None"
 	}
@@ -445,6 +461,28 @@ func (e *Editor) handlePosition3D(kind Handle3DKind, aspect float64) ([3]float32
 		pt := center
 		pt[axis] += sign * size[axis] * 0.5
 		return vec32(world.point(pt)), true
+
+	case Handle3DPathKnot, Handle3DPathIn, Handle3DPathOut:
+		if obj.Path3D == nil || len(obj.Path3D.Points) < 2 {
+			return [3]float32{}, false
+		}
+		idx := 0
+		if selID, selIdx, selOK := e.SelectedPath3DPoint(); selOK && selID == obj.ID {
+			idx = selIdx
+		}
+		world := e.path3DWorldMatrix(obj)
+		pt := obj.Path3D.Points[idx]
+		local := vec64(pt.P)
+		if kind == Handle3DPathIn {
+			local = add64(local, vec64(pt.In))
+		} else if kind == Handle3DPathOut {
+			local = add64(local, vec64(pt.Out))
+		}
+		wp := world.point(local)
+		if !isFinite3F64(wp) {
+			return [3]float32{}, false
+		}
+		return vec32(wp), true
 	}
 	return [3]float32{}, false
 }
@@ -515,6 +553,20 @@ func (e *Editor) PickHandle3D(sx, sy, w, h float32) Handle3DKind {
 			best = kind
 		}
 	}
+	if obj.Path3D != nil && e.path3DHandlesEnabled() {
+		if ph, ok := e.PickPath3DHandle(sx, sy, w, h); ok {
+			if best == Handle3DNone {
+				return ph.Kind
+			}
+			if ph.Kind != Handle3DPathInsert {
+				if px, py, _, vis := vc.project(ph.WorldPos, w, h); vis {
+					if math.Hypot(float64(sx-px), float64(sy-py)) < bestDist {
+						return ph.Kind
+					}
+				}
+			}
+		}
+	}
 	return best
 }
 
@@ -531,7 +583,7 @@ func (e *Editor) DraggingHandle3D() bool {
 	return e != nil && e.drag3D.kind == drag3DHandle
 }
 
-// BeginHandleDrag3D picks an interactive light/camera handle at (sx, sy) and begins dragging it.
+// BeginHandleDrag3D picks an interactive light, 3D camera, probe, or Path3D handle at (sx, sy) and begins dragging it.
 func (e *Editor) BeginHandleDrag3D(sx, sy, w, h float32) Handle3DKind {
 	if e == nil || e.playing || e.HistoryPreviewActive() {
 		return Handle3DNone
@@ -539,6 +591,13 @@ func (e *Editor) BeginHandleDrag3D(sx, sy, w, h float32) Handle3DKind {
 	kind := e.PickHandle3D(sx, sy, w, h)
 	if kind == Handle3DNone {
 		return Handle3DNone
+	}
+	if isPath3DHandleKind(kind) {
+		ph, ok := e.PickPath3DHandle(sx, sy, w, h)
+		if !ok || !e.BeginPath3DHandleDrag(ph, sx, sy, w, h) {
+			return Handle3DNone
+		}
+		return e.drag3D.handle
 	}
 	if !e.BeginHandleDragKind3D(kind, sx, sy, w, h) {
 		return Handle3DNone
@@ -550,6 +609,26 @@ func (e *Editor) BeginHandleDrag3D(sx, sy, w, h float32) Handle3DKind {
 func (e *Editor) BeginHandleDragKind3D(kind Handle3DKind, sx, sy, w, h float32) bool {
 	if e == nil || e.playing || kind == Handle3DNone || w <= 0 || h <= 0 {
 		return false
+	}
+	if isPath3DHandleKind(kind) {
+		obj, _ := e.SelectedObject()
+		if obj == nil || obj.Path3D == nil || len(obj.Path3D.Points) < 2 {
+			return false
+		}
+		idx := 0
+		if selID, selIdx, ok := e.SelectedPath3DPoint(); ok && selID == obj.ID {
+			idx = selIdx
+		}
+		hp, ok := e.handlePosition3D(kind, viewportAspect3D(w, h))
+		if !ok {
+			return false
+		}
+		return e.BeginPath3DHandleDrag(Path3DHandle{
+			ObjectID: obj.ID,
+			Kind:     kind,
+			Index:    idx,
+			WorldPos: hp,
+		}, sx, sy, w, h)
 	}
 	obj, _ := e.SelectedObject()
 	if obj == nil || e.viewportFrozen(obj.ID) || e.checkAgentTouchLock(obj.ID) != nil {
@@ -687,9 +766,19 @@ func (e *Editor) BeginHandleDragKind3D(kind Handle3DKind, sx, sy, w, h float32) 
 	return true
 }
 
-// UpdateHandleDrag3D updates the light or 3D camera live during an active handle drag.
+// UpdateHandleDrag3D updates the active light, 3D camera, probe, or Path3D handle live during a drag.
 func (e *Editor) UpdateHandleDrag3D(sx, sy float32) {
+	e.UpdateHandleDrag3DWith(sx, sy, false)
+}
+
+// UpdateHandleDrag3DWith updates the active 3D handle drag live. When breakTangent is true (Alt-drag),
+// dragging a Path3D In/Out tangent handle edits it independently without mirroring the opposite tangent.
+func (e *Editor) UpdateHandleDrag3DWith(sx, sy float32, breakTangent bool) {
 	if e == nil || e.playing || e.drag3D.kind != drag3DHandle {
+		return
+	}
+	if isPath3DHandleKind(e.drag3D.handle) {
+		e.updatePath3DHandleDrag(sx, sy, breakTangent)
 		return
 	}
 	obj, _, _ := e.FindObject(e.drag3D.objectID)
@@ -882,10 +971,13 @@ func (e *Editor) UpdateHandleDrag3D(sx, sy float32) {
 	e.notify()
 }
 
-// EndHandleDrag3D commits an active light/camera handle drag as a single undoable History step.
+// EndHandleDrag3D commits an active light/camera/probe/Path3D handle drag as a single undoable History step.
 func (e *Editor) EndHandleDrag3D() bool {
 	if e == nil || e.drag3D.kind != drag3DHandle {
 		return false
+	}
+	if isPath3DHandleKind(e.drag3D.handle) {
+		return e.endPath3DHandleDrag()
 	}
 	st := e.drag3D
 	e.drag3D = drag3DState{}
@@ -959,9 +1051,13 @@ func (e *Editor) EndHandleDrag3D() bool {
 	return false
 }
 
-// CancelHandleDrag3D aborts any active light/camera/probe handle drag and restores the pre-drag values.
+// CancelHandleDrag3D aborts any active light/camera/probe/Path3D handle drag and restores the pre-drag values.
 func (e *Editor) CancelHandleDrag3D() {
 	if e == nil || e.drag3D.kind != drag3DHandle {
+		return
+	}
+	if isPath3DHandleKind(e.drag3D.handle) {
+		e.cancelPath3DHandleDrag()
 		return
 	}
 	st := e.drag3D
@@ -1225,7 +1321,7 @@ func (e *Editor) drawSceneHandles3D(d *core.Drawing, w, h float32) {
 	if obj == nil || e.viewportFrozen(obj.ID) {
 		return
 	}
-	if obj.Light == nil && obj.Camera == nil && obj.ReflectionProbe == nil && obj.LightProbeGrid == nil {
+	if obj.Light == nil && obj.Camera == nil && obj.ReflectionProbe == nil && obj.LightProbeGrid == nil && obj.Path3D == nil {
 		return
 	}
 	spec := e.activePalette()
@@ -1657,33 +1753,7 @@ func (e *Editor) drawSceneHandles3D(d *core.Drawing, w, h float32) {
 			}
 		}
 		if obj.Path3D != nil && len(obj.Path3D.Points) >= 2 {
-			pts := obj.Path3D.Points
-			d.Save().SetStrokeColor(ui.Alpha(spec.Accent.Fg, 0.95)).SetLineWidth(1.8).BeginPath()
-			hasSeg := false
-			nSeg := len(pts) - 1
-			if obj.Path3D.Closed {
-				nSeg = len(pts)
-			}
-			for i := 0; i < nSeg; i++ {
-				a := pts[i].P
-				b := pts[(i+1)%len(pts)].P
-				w0 := vec32(world.point([3]float64{float64(a[0]), float64(a[1]), float64(a[2])}))
-				w1 := vec32(world.point([3]float64{float64(b[0]), float64(b[1]), float64(b[2])}))
-				if x0, y0, x1, y1, vis := vc.projectSegment(w0, w1, w, h); vis {
-					d.MoveTo(x0, y0).LineTo(x1, y1)
-					hasSeg = true
-				}
-			}
-			if hasSeg {
-				d.Stroke()
-			}
-			d.Restore()
-			for _, pt := range pts {
-				wp := vec32(world.point([3]float64{float64(pt.P[0]), float64(pt.P[1]), float64(pt.P[2])}))
-				if sx, sy, _, vis := vc.project(wp, w, h); vis {
-					d.Save().SetFillColor(spec.Warning.Fg).BeginPath().Arc(sx, sy, 3.2, 0, float32(2*math.Pi), false).Fill().Restore()
-				}
-			}
+			e.drawPath3DHandles3D(d, w, h, obj, vc, spec)
 		}
 	}
 }

@@ -924,6 +924,10 @@ type Editor struct {
 	pivotMode2D bool
 	// selectedBezierKnot tracks the active knot on a selected object's FieldBezierPoints component.
 	selectedBezierKnot selectedBezierKnot
+	// selectedPath3DKnot tracks the active knot on a selected 3D object's Path3D curve.
+	selectedPath3DKnot selectedPath3DKnot
+	// hidePath3DTiltTicks hides parallel-transport tilt normal ticks on selected Path3D curves when true.
+	hidePath3DTiltTicks bool
 	// guides2D holds per-scene 2D horizontal/vertical world-coordinate guide lines (persisted in ViewStateFile).
 	guides2D Guides2D
 	// guideDrag tracks an interactive guide creation/move drag from the 2D rulers or guide lines.
@@ -1562,6 +1566,9 @@ func (e *Editor) SetTool(t Tool) {
 	if t != ToolSelect && t != ToolMove {
 		e.selectedBezierKnot = selectedBezierKnot{}
 	}
+	if t == ToolPlace || t == ToolPlugin || isTileTool(t) {
+		e.selectedPath3DKnot = selectedPath3DKnot{}
+	}
 	switch t {
 	case ToolMove:
 		e.GizmoMode = Gizmo3DTranslate
@@ -1609,6 +1616,7 @@ func (e *Editor) SetViewMode(mode ViewMode) {
 	e.overlaysPopoverOpen = false
 	e.snapSettingsPopoverOpen = false
 	e.selectedBezierKnot = selectedBezierKnot{}
+	e.selectedPath3DKnot = selectedPath3DKnot{}
 	e.ViewMode = mode
 	e.Status = "View: " + mode.String()
 	e.notify()

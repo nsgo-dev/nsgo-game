@@ -579,7 +579,8 @@ func inspectorSchemaKey(ed *Editor) string {
 		b.WriteString("|S3")
 	}
 	if obj.Path3D != nil {
-		b.WriteString("|PT")
+		b.WriteString("|PT:")
+		b.WriteString(strconv.Itoa(len(obj.Path3D.Points)))
 	}
 	if obj.Sound != nil {
 		b.WriteString("|SD")
