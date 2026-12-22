@@ -2471,17 +2471,17 @@
           "minimum": 0
         },
         "planeX": {
-          "description": "Local swing plane axis X component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted.",
+          "description": "Local swing plane axis X component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted or all 0.",
           "type": "number",
           "default": 0
         },
         "planeY": {
-          "description": "Local swing plane axis Y component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted.",
+          "description": "Local swing plane axis Y component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted or all 0.",
           "type": "number",
           "default": 0
         },
         "planeZ": {
-          "description": "Local swing plane axis Z component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted.",
+          "description": "Local swing plane axis Z component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted or all 0.",
           "type": "number",
           "default": 0
         },
