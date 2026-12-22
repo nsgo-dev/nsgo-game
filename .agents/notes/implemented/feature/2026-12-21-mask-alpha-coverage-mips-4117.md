@@ -16,9 +16,12 @@ The fit is exact and linear in the level size: for each sample `passScale` solve
 
 The synchronous upload (`uploadTextureLevels`), `GPUTexture.UpdatePixels` (the cutoff is stored on `GPUTexture`) and the `Uploader` (`packPixelTexture`) share `alphaCoverage`, so streamed, re-uploaded, CPU-rendered and GPU-rendered textures hold the same texels.
 
+A valid cutoff on an RGBA8 texture overrides `TextureUpload.GPUMipmaps` in `UploadTexturePixels` and `UpdatePixels` (`uploadTextureWithOptions`): `gpu.Device.GenerateMipmaps` is a plain 2x2 box filter that cannot rescale alpha, so the chain is built on the CPU instead. `UpdateRegion` and `GenerateMipmaps` still regenerate GPU levels with the plain box filter, as documented on the field.
+
 ## Wiring
 
 - `scenemodel`: `baseColorCoverage` gives the cutoff for a built-in `AlphaMask` material whose base color is mipmapped from a decoded image (not KTX2, not a custom shader, not alpha hash). It is part of `textureResKey` and `materialResKey`, so a texture shared by a cutout and an opaque material uploads twice and materials testing at different cutoffs do not share a bind group. It is chosen when the part is first acquired; a later runtime change of the cutoff keeps the chain built for the old one.
+- `scenemodel` lightmapped parts: `setupHandleLightmaps` builds its own `render3d.Material` per material and uploads its own textures, so its base color upload takes `baseColorCoverage` too and is cached per (texture, cutoff); without it a baked foliage card would still thin out (`TestAlphaCutoutLightmappedDistantCardKeepsThinLines`).
 - `render3d.UploadGLTFMaterials` / `UploadGLTFExtendedMaterials`: `gltfTextureKey.coverage` keeps a MASK material's mipmapped base color apart; `GLTFMaterialSet.Texture(image, srgb)` returns the box-filtered upload when there is one and otherwise the first coverage-preserving one. `UploadGLTFUnlitMaterial` sets the option on its single texture.
 - KTX2 containers keep the levels they carry; `game assets` does not rescale alpha when it encodes mipmaps.
 
