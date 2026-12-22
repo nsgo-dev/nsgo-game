@@ -43,6 +43,9 @@ func NavRegion2DComponent() ComponentType {
 			{Name: "tileLayer", Kind: FieldString, Default: "", Doc: "Scene layer whose tilemap provides subtracted collision (empty uses this object's layer or all visible world-space tilemap layers)."},
 			{Name: "tileLayers", Kind: FieldStringList, Doc: "Optional tile layer names inside the tilemap whose solid collision is subtracted (empty uses all tile layers)."},
 			{Name: "agentRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Agent clearance radius in world units (>= 0) used to shrink walkable edges and inflate obstacles during baking."},
+			{Name: "area", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(255), Step: 1, Doc: "Navigation area ID (pathfind.NavArea, 0..255) assigned to walkable polygons baked from this region."},
+			{Name: "flags", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Optional runtime traversal flag bitmask (pathfind.NavFlags, 0 defaults to NavFlagWalk) assigned to walkable polygons baked from this region."},
+			{Name: "tileSize", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 16, Doc: "Optional square tile size in world units (> 0) for building BuiltScene.TiledNavMesh2D; 0 leaves the mesh untiled unless nav_obstacle2d components are present."},
 			{Name: "enabled", Kind: FieldBool, Default: true, Doc: "Includes this navigation region in the built 2D navigation mesh when true."},
 		},
 	}
@@ -96,6 +99,9 @@ type NavRegion2DDebug struct {
 	TileLayer             string
 	TileLayers            []string
 	AgentRadius           float32
+	Area                  pathfind.NavArea
+	Flags                 pathfind.NavFlags
+	TileSize              float32
 	Enabled               bool
 	// WorldVertices are the transformed closed polygon vertices in world space.
 	WorldVertices []core.Point
@@ -132,6 +138,12 @@ func ExtractNavRegion2D(o *ObjectDoc, world *math2d.Affine) (NavRegion2DDebug, b
 	if !isFinite64(float64(agentRadius)) {
 		return NavRegion2DDebug{}, false, fmt.Errorf("sceneformat: object %q component %q agentRadius overflows float32", o.ID, NavRegion2DComponentName)
 	}
+	area := pathfind.NavArea(res["area"].(int))
+	flags := pathfind.NavFlags(res["flags"].(int))
+	tileSize := float32(res["tileSize"].(float64))
+	if !isFinite64(float64(tileSize)) {
+		return NavRegion2DDebug{}, false, fmt.Errorf("sceneformat: object %q component %q tileSize overflows float32", o.ID, NavRegion2DComponentName)
+	}
 	enabled := res["enabled"].(bool)
 
 	dbg := NavRegion2DDebug{
@@ -143,6 +155,9 @@ func ExtractNavRegion2D(o *ObjectDoc, world *math2d.Affine) (NavRegion2DDebug, b
 		TileLayer:             tileLayer,
 		TileLayers:            slices.Clone(tileLayers),
 		AgentRadius:           agentRadius,
+		Area:                  area,
+		Flags:                 flags,
+		TileSize:              tileSize,
 		Enabled:               enabled,
 	}
 	if len(pts) > 0 {
@@ -171,12 +186,19 @@ func ExtractNavRegion2D(o *ObjectDoc, world *math2d.Affine) (NavRegion2DDebug, b
 // It returns (nil, nil, nil) when the scene declares no navregion2d components.
 // When navregion2d components exist but no enabled walkable polygon has at least 3 vertices, it returns an empty *navbake.Mesh and empty *pathfind.NavMesh without error.
 func BuildNavMesh2D(scene *BuiltScene) (*navbake.Mesh, *pathfind.NavMesh, error) {
+	bake, nav, _, _, _, err := buildNav2D(scene, false)
+	return bake, nav, err
+}
+
+func buildNav2D(scene *BuiltScene, buildTiled bool) (*navbake.Mesh, *pathfind.NavMesh, *pathfind.TiledNavMesh, float32, map[string]navObstacle2DState, error) {
 	if scene == nil {
-		return nil, nil, nil
+		return nil, nil, nil, 0, nil, nil
 	}
 	var src navbake.Source
 	var maxRadius float32
+	var tileSize float32
 	hasAny := false
+	hasAnyObstacle := false
 
 	type tileSubKey struct {
 		layer      *BuiltLayer
@@ -189,6 +211,7 @@ func BuildNavMesh2D(scene *BuiltScene) (*navbake.Mesh, *pathfind.NavMesh, error)
 		world math2d.Affine
 	}
 	var linkObjects []pendingLink
+	var pendingObs []stagedNavObstacle2D
 
 	var walk func(layer *BuiltLayer, objs []*BuiltObject) error
 	walk = func(layer *BuiltLayer, objs []*BuiltObject) error {
@@ -207,13 +230,20 @@ func BuildNavMesh2D(scene *BuiltScene) (*navbake.Mesh, *pathfind.NavMesh, error)
 						if reg.AgentRadius > maxRadius {
 							maxRadius = reg.AgentRadius
 						}
+						if tileSize == 0 && reg.TileSize > 0 {
+							tileSize = reg.TileSize
+						}
 						if len(reg.WorldVertices) >= 3 {
 							poly := normalizeNavPolyWinding(reg.WorldVertices)
 							if len(poly) >= 3 {
 								if reg.Mode == "obstacle" {
 									src.Obstacles = append(src.Obstacles, poly)
 								} else {
-									src.Outlines = append(src.Outlines, poly)
+									src.Regions = append(src.Regions, navbake.AreaPolygon{
+										Polygon: poly,
+										Area:    reg.Area,
+										Flags:   reg.Flags,
+									})
 								}
 							}
 						}
@@ -237,6 +267,23 @@ func BuildNavMesh2D(scene *BuiltScene) (*navbake.Mesh, *pathfind.NavMesh, error)
 			if rawLink, hasLink := bo.Doc.Components[NavLinkComponentName]; hasLink {
 				linkObjects = append(linkObjects, pendingLink{objID: bo.Doc.ID, raw: rawLink, world: bo.World})
 			}
+			if buildTiled {
+				if _, hasObs := bo.Doc.Components[NavObstacle2DComponentName]; hasObs {
+					obsDbg, ok, err := ExtractNavObstacle2D(bo.Doc, &bo.World)
+					if err != nil {
+						return err
+					}
+					if ok {
+						hasAnyObstacle = true
+						if obsDbg.Enabled && bo.Active() && obsDbg.ValidObstacle {
+							pendingObs = append(pendingObs, stagedNavObstacle2D{
+								id:  bo.ID,
+								obs: obsDbg.Obstacle,
+							})
+						}
+					}
+				}
+			}
 			if len(bo.Children) > 0 {
 				if err := walk(layer, bo.Children); err != nil {
 					return err
@@ -251,25 +298,34 @@ func BuildNavMesh2D(scene *BuiltScene) (*navbake.Mesh, *pathfind.NavMesh, error)
 			continue
 		}
 		if err := walk(layer, layer.Objects); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, 0, nil, err
 		}
 	}
 
 	if !hasAny {
-		return nil, nil, nil
+		return nil, nil, nil, tileSize, nil, nil
 	}
-	if len(src.Outlines) == 0 {
+	wantTiled := buildTiled && (tileSize > 0 || hasAnyObstacle)
+	effectiveTS := tileSize
+	if effectiveTS <= 0 {
+		effectiveTS = DefaultNavTileSize2D
+	}
+	if len(src.Outlines) == 0 && len(src.Regions) == 0 {
 		empty := &navbake.Mesh{
 			Version: navbake.FormatVersion,
 			Agent:   "default",
 			Radius:  maxRadius,
 		}
-		return empty, pathfind.BuildNavMesh(nil), nil
+		var tm *pathfind.TiledNavMesh
+		if wantTiled {
+			tm = empty.TiledNavMesh(effectiveTS)
+		}
+		return empty, pathfind.BuildNavMesh(nil), tm, tileSize, nil, nil
 	}
 	for _, pl := range linkObjects {
 		d, err := decodeNavLink(pl.objID, pl.raw)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, 0, nil, err
 		}
 		start := pl.world.TransformPoint(math2d.V2(d.startX, d.startY))
 		end := pl.world.TransformPoint(math2d.V2(d.endX, d.endY))
@@ -281,6 +337,7 @@ func BuildNavMesh2D(scene *BuiltScene) (*navbake.Mesh, *pathfind.NavMesh, error)
 			Radius:        d.radius,
 			Bidirectional: d.bidirectional,
 			Cost:          d.cost,
+			EnterCost:     d.enterCost,
 			Area:          d.area,
 			Flags:         d.flags,
 			UserData:      ud,
@@ -288,22 +345,44 @@ func BuildNavMesh2D(scene *BuiltScene) (*navbake.Mesh, *pathfind.NavMesh, error)
 	}
 	mesh, err := navbake.Bake(src, navbake.Agent{Name: "default", Radius: maxRadius}, navbake.Options{})
 	if err != nil {
-		return nil, nil, fmt.Errorf("sceneformat: build 2D navmesh: %w", err)
+		return nil, nil, nil, 0, nil, fmt.Errorf("sceneformat: build 2D navmesh: %w", err)
 	}
-	return mesh, mesh.NavMesh(), nil
+	var tm *pathfind.TiledNavMesh
+	var tracked map[string]navObstacle2DState
+	if wantTiled {
+		tm = mesh.TiledNavMesh(effectiveTS)
+		if len(pendingObs) > 0 {
+			tracked = make(map[string]navObstacle2DState, len(pendingObs))
+			tm.Batch(func() {
+				for _, item := range pendingObs {
+					if obsID, ok := tm.AddObstacle(item.obs); ok {
+						tracked[item.id] = navObstacle2DState{
+							id:  obsID,
+							obs: cloneNavObstacle2D(item.obs),
+						}
+					}
+				}
+			})
+		}
+	}
+	return mesh, mesh.NavMesh(), tm, tileSize, tracked, nil
 }
 
-// SyncNavMesh2D rebuilds s.NavBake2D and s.NavMesh2D from the scene's current object transforms, navregion2d components, and tilemaps.
+// SyncNavMesh2D rebuilds s.NavBake2D, s.NavMesh2D, and (when configured) s.TiledNavMesh2D from the scene's current object transforms, navregion2d and nav_obstacle2d components, and tilemaps.
 func (s *BuiltScene) SyncNavMesh2D() error {
 	if s == nil {
 		return nil
 	}
-	bake, nav, err := BuildNavMesh2D(s)
+	bake, nav, tm, tileSize, tracked, err := buildNav2D(s, true)
 	if err != nil {
 		return err
 	}
 	s.NavBake2D = bake
 	s.NavMesh2D = nav
+	s.TiledNavMesh2D = tm
+	s.navTileSize2D = tileSize
+	s.navObstacles2D = tracked
+	s.navBake2DCount++
 	return nil
 }
 

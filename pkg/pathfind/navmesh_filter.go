@@ -92,6 +92,12 @@ type NavFilter struct {
 	// of that area.
 	AreaCosts map[NavArea]float64
 
+	// AreaEnterCosts adds a flat, non-negative entry penalty whenever a path
+	// transitions into a polygon of that NavArea from a different NavArea
+	// (including across an off-mesh link). Omitted areas default to 0.
+	// Negative, NaN, or infinite values are treated as 0.
+	AreaEnterCosts map[NavArea]float32
+
 	// ExcludedAreas optionally forbids specific NavArea IDs regardless of flags.
 	ExcludedAreas map[NavArea]bool
 }
@@ -149,6 +155,38 @@ func (f *NavFilter) SetAreaCost(area NavArea, cost float64) {
 	f.AreaCosts[area] = cost
 }
 
+// EnterCost returns the flat additive entry penalty for transitioning into area
+// from a different NavArea. Omitted, non-positive, NaN, or infinite values return 0.
+func (f NavFilter) EnterCost(area NavArea) float32 {
+	if len(f.AreaEnterCosts) == 0 {
+		return 0
+	}
+	c, ok := f.AreaEnterCosts[area]
+	if !ok || !(c > 0) || math.IsInf(float64(c), 0) {
+		return 0
+	}
+	return c
+}
+
+// SetAreaEnterCost sets the flat additive entry penalty for transitioning into area on f.
+// Setting cost == 0 clears any existing entry cost for area; negative, NaN, or infinite
+// values are ignored so A* heuristics remain admissible.
+func (f *NavFilter) SetAreaEnterCost(area NavArea, cost float32) {
+	if f == nil || math.IsNaN(float64(cost)) || math.IsInf(float64(cost), 0) || cost < 0 {
+		return
+	}
+	if cost == 0 {
+		if f.AreaEnterCosts != nil {
+			delete(f.AreaEnterCosts, area)
+		}
+		return
+	}
+	if f.AreaEnterCosts == nil {
+		f.AreaEnterCosts = make(map[NavArea]float32)
+	}
+	f.AreaEnterCosts[area] = cost
+}
+
 // ExcludeArea marks area as non-traversable on f regardless of polygon flags.
 func (f *NavFilter) ExcludeArea(area NavArea) {
 	if f == nil {
@@ -176,6 +214,9 @@ func (f NavFilter) Clone() NavFilter {
 	}
 	if f.AreaCosts != nil {
 		out.AreaCosts = maps.Clone(f.AreaCosts)
+	}
+	if f.AreaEnterCosts != nil {
+		out.AreaEnterCosts = maps.Clone(f.AreaEnterCosts)
 	}
 	if f.ExcludedAreas != nil {
 		out.ExcludedAreas = maps.Clone(f.ExcludedAreas)

@@ -3806,6 +3806,26 @@
           "default": 0,
           "minimum": 0
         },
+        "area": {
+          "description": "Navigation area ID (pathfind.NavArea, 0..255) assigned to walkable polygons baked from this region.",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 255
+        },
+        "flags": {
+          "description": "Optional runtime traversal flag bitmask (pathfind.NavFlags, 0 defaults to NavFlagWalk) assigned to walkable polygons baked from this region.",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "tileSize": {
+          "description": "Optional square tile size in world units (> 0) for building BuiltScene.TiledNavMesh2D; 0 leaves the mesh untiled unless nav_obstacle2d components are present.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
         "enabled": {
           "description": "Includes this navigation region in the built 2D navigation mesh when true.",
           "type": "boolean",

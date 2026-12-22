@@ -256,8 +256,8 @@ if res.Found {
 ```
 
 - **Path segment metadata**: `NavPathResult.Links` lists every off-mesh link traversed in path order (`StartIndex`, `EndIndex == StartIndex + 1`, `FromPoly`, `ToPoly`, `Start`, `End`, `Radius`, `Area`, `Flags`, `LinkID`, `UserData`), with `HasLinks()` and `LinkAt(segmentIndex)` helpers. Collinear simplification never collapses link entry or exit points.
-- **Shortcut-aware optimal search & filtering**: A\* treats off-mesh links as directed edges (or two directed edges when `Bidirectional` is true), filters them by `NavFilter` (`Area` and `Flags`, including `NavAreaJump`, `NavAreaClimb`, `NavAreaTeleport`, `NavFlagJump`, `NavFlagClimb`, `NavFlagTeleport`), scales traversal cost by `filter.AreaCost(link.Area)`, and adjusts its heuristic when a link's effective cost is cheaper than straight-line distance so teleporters are used only when strictly cheaper than walking.
-- **YAML storage and scene placement**: store 2D off-mesh links in baked YAML files via `navbake.Source.Links` / `navbake.Mesh.Links` (applied automatically by `navbake.Mesh.NavMesh`), or place them on scene objects using the built-in `"nav_link"` component (`sceneformat.RegisterNavLink`, `sceneformat.ExtractNavLinks2D`, `sceneformat.ExtractBuiltNavLinks2D`).
+- **Shortcut-aware optimal search & filtering**: A\* treats off-mesh links as directed edges (or two directed edges when `Bidirectional` is true), filters them by `NavFilter` (`Area` and `Flags`, including `NavAreaJump`, `NavAreaClimb`, `NavAreaTeleport`, `NavFlagJump`, `NavFlagClimb`, `NavFlagTeleport`), scales traversal cost by `filter.AreaCost(link.Area)`, adds any non-negative flat `link.EnterCost` (plus `filter.EnterCost(dstPolyArea)` when transitioning into a different area), and adjusts its heuristic when a link's effective cost is cheaper than straight-line distance so teleporters are used only when strictly cheaper than walking.
+- **YAML storage and scene placement**: store 2D off-mesh links in baked YAML files via `navbake.Source.Links` / `navbake.Mesh.Links` (including optional `enterCost`, applied automatically by `navbake.Mesh.NavMesh` and `TiledNavMesh`), or place them on scene objects using the built-in `"nav_link"` component (`sceneformat.RegisterNavLink`, `sceneformat.ExtractNavLinks2D`, `sceneformat.ExtractBuiltNavLinks2D`).
 
 ### Navigation agents and path corridors (`NavAgent`, `NavAgentGroup`)
 
@@ -308,9 +308,10 @@ mesh := pathfind.BuildNavMeshWithAreas([]pathfind.NavPolygonInput{
 })
 
 filter := pathfind.DefaultNavFilter()
-filter.SetAreaCost(pathfind.NavAreaRoad, 0.5)   // roads cost half as much per unit distance
+filter.SetAreaCost(pathfind.NavAreaRoad, 0.5)       // roads cost half as much per unit distance
 filter.SetAreaCost(pathfind.NavAreaMud, 2.5)
-filter.ExcludeFlags |= pathfind.NavFlagSwim     // land agents route around water
+filter.SetAreaEnterCost(pathfind.NavAreaHazard, 40) // flat entry penalty on area transition
+filter.ExcludeFlags |= pathfind.NavFlagSwim         // land agents route around water
 
 path, ok := mesh.FindPathWithFilter(start, goal, filter)
 
@@ -322,7 +323,8 @@ _, _, _ = path, detour, ok
 ```
 
 - **Default compatibility**: `BuildNavMesh` assigns `NavAreaDefault` and `NavFlagWalk` to every polygon, and `FindPath` runs with `DefaultNavFilter()` (`IncludeFlags: NavFlagAll`, `ExcludeFlags: NavFlagDisabled`, cost `1.0` per area).
-- **Admissible weighted A\***: `FindPathWithFilter` weights distance inside each polygon by `filter.AreaCost(area)` and scales the A\* distance heuristic by the minimum allowed area cost across the mesh so sub-unit road costs remain optimal. Non-positive, `NaN`, or infinite area costs forbid traversal.
+- **Admissible weighted A\* and additive `EnterCost`**: `FindPathWithFilter` weights distance inside each polygon by `filter.AreaCost(area)`, adds any non-negative `filter.EnterCost(toArea)` (`AreaEnterCosts` / `SetAreaEnterCost`) once per area transition (`fromArea != toArea`, not re-charged across internal polygons of the same area) in both `NavMesh` and `TiledNavMesh`, and scales the A\* distance heuristic by the minimum allowed area cost across the mesh so sub-unit road costs and flat hazard entry penalties remain optimal. Non-positive, `NaN`, or infinite `AreaCost` values forbid traversal; negative or non-finite `EnterCost` values are ignored.
+- **Scene authoring**: 2D scenes author walkable area IDs, runtime flags, and optional tile sizes on built-in `navregion2d` components (`area`, `flags`, `tileSize`), populating `navbake.Source.Regions`, `PolygonAreas`, `PolygonFlags`, and `BuiltScene.TiledNavMesh2D`.
 - **Runtime updates without rebuild**: inspect or mutate polygons in O(1) via `PolygonArea`, `SetPolygonArea`, `PolygonFlags`, `SetPolygonFlags`, `AddPolygonFlags`, and `ClearPolygonFlags`. Filtered spatial queries (`FindPolygonWithFilter`, `ContainsWithFilter`, `NearestPolygonWithFilter`, `NearestPointWithFilter`, `RaycastWithFilter`, `MoveAlongSurfaceWithFilter`, `RandomPointWithFilter`, `RandomPointAroundWithFilter`) and filtered bounded/incremental searches (`FindPathWithFilterAndOptions`, `StartSearchWithFilter`) honor the same `NavFilter`.
 
 ### Spatial queries, surface movement, and zero-allocation path reuse
@@ -385,7 +387,7 @@ _, _ = detour, watchID
 - **Two-level spatial index**: `FindPolygon`, `NearestPoint`, `NearestPolygon`, and `Raycast` use an O(1) tile coordinate lookup (or branch-and-bound over a coarse tile BVH for unbounded queries) plus per-tile flat AABB BVHs, avoiding whole-mesh scans.
 - **Per-tile path invalidation**: `TiledNavPathResult.Tiles` stamps every crossed tile's version so `tm.IsPathValid(res)` detects invalidation in O(crossed tiles); `WatchPath` indexes watchers per tile and notifies only paths whose corridor crossed a modified or removed tile (`AddTileListener` observes all tile events).
 - **Off-mesh links across tiles**: register one-way or bidirectional jumps, drops, ladders, and teleports on `TiledNavMesh` with `AddOffMeshLink(NavOffMeshLink)` (`OffMeshLinks`, `ClearOffMeshLinks`), supporting endpoint `Radius` snapping, `NavFilter` area/flag filtering and cost scaling, shortcut-aware A\*, and explicit `TiledNavPathResult.Links` (`HasLinks`, `LinkAt`) with `NavPolyRef` endpoints. Links stay indexed by their candidate endpoint tiles so they automatically detach when covered or unloaded and re-attach whenever touched tiles are replaced, rebuilt, or restored after dynamic obstacle carving.
-- **Baked bridge**: convert any 2D baked mesh directly into a tiled mesh with `navbake.Mesh.TiledNavMesh(tileSize)`, which registers all baked `Links` automatically.
+- **Baked bridge and 2D scene dynamic obstacles**: convert any 2D baked mesh directly into a tiled mesh with `navbake.Mesh.TiledNavMesh(tileSize)`, which registers all baked `Links` automatically. In 2D scenes, place built-in `nav_obstacle2d` components (`shape`: `box|circle|polygon`, dimensions/`points`, `margin`, `mode`: `carve|mark`, `area`, `flags`, `avoidanceEnabled`, `enabled`) alongside `navregion2d` to populate `BuiltScene.TiledNavMesh2D`: moving, rotating, scaling, toggling `enabled`, instancing prefabs, or freeing obstacles (`BuiltObject.Sync`, `BuiltScene.SyncNavObstacles2D`, `Instantiate`, `Free`) incrementally updates only touched tiles without running a full `navbake.Bake`.
 
 ## Bounded, partial, and incremental path searches
 

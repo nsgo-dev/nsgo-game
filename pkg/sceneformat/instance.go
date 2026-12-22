@@ -241,7 +241,7 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 	var emitters []*BuiltObject
 	var materialed []*BuiltObject
 
-	rootBO, err := buildSubtreeObject(s.visTable, bl, parent, &rootDoc, resolver, getters, localObjs, &drawables, &emitters, &materialed)
+	rootBO, err := buildSubtreeObject(s, s.visTable, bl, parent, &rootDoc, resolver, getters, localObjs, &drawables, &emitters, &materialed)
 	if err != nil {
 		return nil, locateObjectField(err, func(id string) []string {
 			orig, ok := strings.CutPrefix(id, prefix+"/")
@@ -268,6 +268,7 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 	var stagedLights []stagedLight
 	var stagedDirLights []stagedDirLight
 	var stagedOccs []stagedOcc
+	var stagedNavObs []stagedNavObstacle2D
 	ir, _ := resolver.(ImageResolver)
 	if ir == nil {
 		ir, _ = s.lightResolver.(ImageResolver)
@@ -311,6 +312,15 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 					return err
 				}
 				hasNav = true
+			}
+			if _, hasObs := bo.Doc.Components[NavObstacle2DComponentName]; hasObs {
+				obsDbg, ok, err := ExtractNavObstacle2D(bo.Doc, &bo.World)
+				if err != nil {
+					return err
+				}
+				if ok && obsDbg.Enabled && bo.Active() && obsDbg.ValidObstacle {
+					stagedNavObs = append(stagedNavObs, stagedNavObstacle2D{id: bo.ID, obs: obsDbg.Obstacle})
+				}
 			}
 			for _, c := range bo.Children {
 				if err := checkVis(c); err != nil {
@@ -649,6 +659,8 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 	}
 	if hasNav {
 		_ = s.SyncNavMesh2D()
+	} else if len(stagedNavObs) > 0 {
+		s.registerNavObstacles2D(stagedNavObs)
 	}
 
 	if opts.Signals != nil {
@@ -807,7 +819,13 @@ func (s *BuiltScene) freeNow(id string) bool {
 	}
 
 	// Tear down descendants bottom-up (children before parent) so entity destruction hooks run child-first.
-	s.teardownSubtree(bo, layer, poolSlot != nil)
+	if !hasNav && s.TiledNavMesh2D != nil {
+		s.TiledNavMesh2D.Batch(func() {
+			s.teardownSubtree(bo, layer, poolSlot != nil)
+		})
+	} else {
+		s.teardownSubtree(bo, layer, poolSlot != nil)
+	}
 
 	if hasNav {
 		_ = s.SyncNavMesh2D()
@@ -900,6 +918,7 @@ func (s *BuiltScene) teardownSubtree(bo *BuiltObject, layer *BuiltLayer, keepChi
 	}
 
 	s.removeObjectLights2D(id)
+	s.removeNavObstacle2D(id)
 	s.removeSoundEmitter(bo)
 	s.removeAudioListener2D(bo)
 
@@ -1603,6 +1622,7 @@ func makeAssetGetters(resolver AssetResolver) assetGetters {
 }
 
 func buildSubtreeObject(
+	scene *BuiltScene,
 	visTable *VisibilityLayerTable,
 	bl *BuiltLayer,
 	parent *BuiltObject,
@@ -1618,6 +1638,7 @@ func buildSubtreeObject(
 		Doc:            od,
 		ID:             od.ID,
 		Layer:          bl.Name,
+		scene:          scene,
 		Parent:         parent,
 		World:          od.LocalTransform(),
 		LightMask:      bl.LightMask,
@@ -1752,7 +1773,7 @@ func buildSubtreeObject(
 	}
 	localObjs[od.ID] = bo
 	for i := range od.Children {
-		child, err := buildSubtreeObject(visTable, bl, bo, &od.Children[i], resolver, g, localObjs, childDrawables, emitters, materialed)
+		child, err := buildSubtreeObject(scene, visTable, bl, bo, &od.Children[i], resolver, g, localObjs, childDrawables, emitters, materialed)
 		if err != nil {
 			return nil, err
 		}
@@ -2681,6 +2702,7 @@ func (p *InstancePool) newSlot() *instancePoolSlot {
 		bo := &BuiltObject{
 			ID:       slot.ids[i],
 			Layer:    p.layer.Name,
+			scene:    p.scene,
 			Atlas:    node.atlas,
 			Material: node.material,
 			world:    p.world,

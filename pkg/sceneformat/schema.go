@@ -112,6 +112,8 @@ func builtinComponentsSchema() *jsonschema.Schema {
 	reg := PhysicsComponentRegistry()
 	_ = RegisterSkeletalComponent(reg)
 	_ = RegisterNavRegion2DComponent(reg)
+	_ = RegisterNavObstacle2DComponent(reg)
+	_ = RegisterNavLink(reg)
 	_ = RegisterMesh2DComponents(reg)
 	_ = RegisterSpriteComponents(reg)
 	_ = RegisterSmartObjectComponent(reg)

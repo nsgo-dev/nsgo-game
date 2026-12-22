@@ -81,6 +81,8 @@ type OffMeshLink struct {
 	Bidirectional bool `yaml:"bidirectional,omitempty"`
 	// Cost overrides the A* traversal cost when positive; 0 uses 2D Euclidean distance.
 	Cost float32 `yaml:"cost,omitempty"`
+	// EnterCost adds an optional flat, non-negative entry penalty whenever a path traverses this link.
+	EnterCost float32 `yaml:"enterCost,omitempty"`
 	// Area is the link's navigation area ID (0 for default).
 	Area pathfind.NavArea `yaml:"area,omitempty"`
 	// Flags holds optional custom link flag bits; pathfind.NavLinkOffMesh is always added on load.
@@ -136,6 +138,7 @@ func newMesh(a Agent, polys []taggedPoly, tags []regionTag, step float64, links 
 			l.End = Point{noNegZero32(l.End[0]), noNegZero32(l.End[1])}
 			l.Radius = noNegZero32(l.Radius)
 			l.Cost = noNegZero32(l.Cost)
+			l.EnterCost = noNegZero32(l.EnterCost)
 			m.Links[i] = l
 		}
 	}
@@ -162,6 +165,7 @@ func (l OffMeshLink) navOffMeshLink() pathfind.NavOffMeshLink {
 		Flags:         l.Flags,
 		ID:            l.ID,
 		Cost:          l.Cost,
+		EnterCost:     l.EnterCost,
 		Area:          l.Area,
 		UserData:      ud,
 	}
@@ -332,6 +336,9 @@ func (l OffMeshLink) validateAt(lPath string, i int) error {
 	}
 	if !(l.Cost >= 0) || math.IsInf(float64(l.Cost), 0) {
 		return loaderr.Errorf(loaderr.Join(lPath, "cost"), "set cost to a finite number >= 0", "navbake: link %d: cost %v is not a finite number of 0 or more", i, l.Cost)
+	}
+	if !(l.EnterCost >= 0) || math.IsInf(float64(l.EnterCost), 0) {
+		return loaderr.Errorf(loaderr.Join(lPath, "enterCost"), "set enterCost to a finite number >= 0", "navbake: link %d: enterCost %v is not a finite number of 0 or more", i, l.EnterCost)
 	}
 	return nil
 }

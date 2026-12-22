@@ -256,8 +256,8 @@ if res.Found {
 ```
 
 - **路径段标记**：`NavPathResult.Links` 按路径顺序记录每一段穿越的离网连接（含 `StartIndex`、`EndIndex == StartIndex + 1`、`FromPoly`、`ToPoly`、`Start`、`End`、`Radius`、`Area`、`Flags`、`LinkID`、`UserData`），并提供 `HasLinks()` 与 `LinkAt(segmentIndex)` 辅助方法；共线路径简化不会折叠连接的起止点。
-- **捷径感知最优搜索与过滤**：A\* 将离网连接视为有向边（`Bidirectional` 为 `true` 时双向建边），按 `NavFilter` 对其 `Area` 与 `Flags`（含 `NavAreaJump`、`NavAreaClimb`、`NavAreaTeleport`、`NavFlagJump`、`NavFlagClimb`、`NavFlagTeleport`）进行过滤并按 `filter.AreaCost(link.Area)` 缩放代价；当存在代价低于直线距离的传送连接时自动调整启发式以保持可采纳性，确保仅在比步行更便宜时才选用传送连接。
-- **YAML 持久化与场景摆放**：可在 2D 烘焙网格 YAML 中通过 `navbake.Source.Links` / `navbake.Mesh.Links` 保存离网连接（`navbake.Mesh.NavMesh` 加载时自动注册），或在场景对象上挂载内置 `"nav_link"` 组件（`sceneformat.RegisterNavLink`、`sceneformat.ExtractNavLinks2D`、`sceneformat.ExtractBuiltNavLinks2D`）。
+- **捷径感知最优搜索与过滤**：A\* 将离网连接视为有向边（`Bidirectional` 为 `true` 时双向建边），按 `NavFilter` 对其 `Area` 与 `Flags`（含 `NavAreaJump`、`NavAreaClimb`、`NavAreaTeleport`、`NavFlagJump`、`NavFlagClimb`、`NavFlagTeleport`）进行过滤并按 `filter.AreaCost(link.Area)` 缩放代价，同时叠加非负固定进入惩罚 `link.EnterCost`（跨区域落点时额外叠加 `filter.EnterCost(dstPolyArea)`）；当存在代价低于直线距离的传送连接时自动调整启发式以保持可采纳性，确保仅在比步行更便宜时才选用传送连接。
+- **YAML 持久化与场景摆放**：可在 2D 烘焙网格 YAML 中通过 `navbake.Source.Links` / `navbake.Mesh.Links` 保存离网连接（含可选 `enterCost`，`navbake.Mesh.NavMesh` 与 `TiledNavMesh` 加载时自动注册），或在场景对象上挂载内置 `"nav_link"` 组件（`sceneformat.RegisterNavLink`、`sceneformat.ExtractNavLinks2D`、`sceneformat.ExtractBuiltNavLinks2D`）。
 
 ### 导航智能体与路径走廊（`NavAgent`、`NavAgentGroup`）
 
@@ -308,9 +308,10 @@ mesh := pathfind.BuildNavMeshWithAreas([]pathfind.NavPolygonInput{
 })
 
 filter := pathfind.DefaultNavFilter()
-filter.SetAreaCost(pathfind.NavAreaRoad, 0.5)   // 道路每单位距离代价减半
+filter.SetAreaCost(pathfind.NavAreaRoad, 0.5)       // 道路每单位距离代价减半
 filter.SetAreaCost(pathfind.NavAreaMud, 2.5)
-filter.ExcludeFlags |= pathfind.NavFlagSwim     // 陆地单位绕开水域
+filter.SetAreaEnterCost(pathfind.NavAreaHazard, 40) // 跨区域进入危险区的一次性惩罚
+filter.ExcludeFlags |= pathfind.NavFlagSwim         // 陆地单位绕开水域
 
 path, ok := mesh.FindPathWithFilter(start, goal, filter)
 
@@ -322,7 +323,8 @@ _, _, _ = path, detour, ok
 ```
 
 - **默认兼容**：`BuildNavMesh` 为所有多边形设置 `NavAreaDefault` 与 `NavFlagWalk`，`FindPath` 使用 `DefaultNavFilter()`（`IncludeFlags: NavFlagAll`、`ExcludeFlags: NavFlagDisabled`、各区域默认代价 `1.0`），与既有行为完全一致。
-- **可采纳加权 A\***：`FindPathWithFilter` 按 `filter.AreaCost(area)` 对每个多边形内的移动距离加权，并以网格内可通行区域的最小代价缩放 A\* 距离启发值，确保道路代价低于 `1.0` 时仍能求得最优走廊；非正值、`NaN` 或无穷大代价视为禁止通行。
+- **可采纳加权 A\* 与固定进入代价 `EnterCost`**：`FindPathWithFilter` 按 `filter.AreaCost(area)` 对每个多边形内的移动距离加权，在 `NavMesh` 与 `TiledNavMesh` 中跨区域切换时（`fromArea != toArea`，同一区域内部多边形之间不重复计费）一次性叠加非负固定惩罚 `filter.EnterCost(toArea)`（`AreaEnterCosts` / `SetAreaEnterCost`），并以网格内可通行区域的最小代价缩放 A\* 距离启发值，确保道路减耗与危险区固定进入惩罚下仍求得最优走廊；非正值、`NaN` 或无穷大 `AreaCost` 视为禁止通行，负值或非有限 `EnterCost` 会被忽略。
+- **场景编排**：2D 场景可在内置 `navregion2d` 组件上配置 `area`、`flags` 与可选 `tileSize`，烘焙时写入 `navbake.Source.Regions`、`PolygonAreas`、`PolygonFlags` 并构建 `BuiltScene.TiledNavMesh2D`。
 - **运行时零重建修改**：通过 `PolygonArea`、`SetPolygonArea`、`PolygonFlags`、`SetPolygonFlags`、`AddPolygonFlags` 和 `ClearPolygonFlags` 以 O(1) 修改多边形区域或标志；空间查询 `FindPolygonWithFilter`、`ContainsWithFilter`、`NearestPolygonWithFilter`、`NearestPointWithFilter`、`RaycastWithFilter`、`MoveAlongSurfaceWithFilter`、`RandomPointWithFilter`、`RandomPointAroundWithFilter` 以及带过滤的有界/增量搜索 `FindPathWithFilterAndOptions`、`StartSearchWithFilter` 同样遵循 `NavFilter`。
 
 ### 空间查询、表面滑动与零分配路径复用
@@ -385,7 +387,7 @@ _, _ = detour, watchID
 - **两级空间索引**：`FindPolygon`、`NearestPoint`、`NearestPolygon` 与 `Raycast` 结合 O(1) 瓦片网格定位（大范围/无界查询走粗粒度瓦片 BVH 分支定界）与单瓦片扁平 AABB BVH，无需扫描整张导航网格。
 - **按瓦片精准路径失效**：`TiledNavPathResult.Tiles` 记录路径经过的每个瓦片及其版本号，`tm.IsPathValid(res)` 按经过瓦片数 O(K) 判断有效性；`WatchPath` 按瓦片建立反向索引，仅通知经过变更或卸载瓦片的路径（`AddTileListener` 可监听所有瓦片事件）。
 - **跨瓦片离网连接**：通过 `AddOffMeshLink(NavOffMeshLink)`（以及 `OffMeshLinks`、`ClearOffMeshLinks`）在 `TiledNavMesh` 上注册单向或双向跳跃、跌落、梯子与传送门，支持端点 `Radius` 吸附、`NavFilter` 区域/标志过滤与代价缩放、捷径感知 A\*，并通过 `TiledNavPathResult.Links`（`HasLinks`、`LinkAt`）返回带 `NavPolyRef` 端点的连接段。连接按候选端点瓦片索引，在端点被障碍物覆盖或瓦片卸载时自动解绑，并在瓦片替换、重建或移除障碍物后自动重新挂接。
-- **烘焙桥接**：调用 `navbake.Mesh.TiledNavMesh(tileSize)` 可直接将 2D 烘焙网格转为支持动态障碍物的分块导航网格，并自动注册所有已烘焙的 `Links`。
+- **烘焙桥接与 2D 场景动态障碍物**：调用 `navbake.Mesh.TiledNavMesh(tileSize)` 可直接将 2D 烘焙网格转为支持动态障碍物的分块导航网格，并自动注册所有已烘焙的 `Links`。在 2D 场景中可配合 `navregion2d` 使用内置 `nav_obstacle2d` 组件（`shape`：`box|circle|polygon`、尺寸/`points`、`margin`、`mode`：`carve|mark`、`area`、`flags`、`avoidanceEnabled`、`enabled`）驱动 `BuiltScene.TiledNavMesh2D`：移动、旋转、缩放、开关 `enabled`、实例化预制体或释放障碍物（`BuiltObject.Sync`、`BuiltScene.SyncNavObstacles2D`、`Instantiate`、`Free`）时仅增量重建受影响瓦片，无需重新运行完整 `navbake.Bake`。
 
 ## 有界、部分路径与增量寻路
 

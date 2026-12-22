@@ -1588,7 +1588,8 @@ func (q *NavMeshQuery) runPortalAStar(sVec, gVec vec2, filter NavFilter, opts Pa
 	}
 
 	for _, sp := range q.startPolys {
-		spCost := filter.AreaCost(m.polys[sp].area)
+		spArea := m.polys[sp].area
+		spCost := filter.AreaCost(spArea)
 		for _, pid := range m.polys[sp].outPortals {
 			p := m.portals[pid]
 			tp := &m.polys[p.toPoly]
@@ -1599,6 +1600,10 @@ func (q *NavMeshQuery) runPortalAStar(sVec, gVec vec2, filter NavFilter, opts Pa
 			if tc <= 0 || math.IsNaN(tc) || math.IsInf(tc, 0) {
 				continue
 			}
+			var enterPenalty float64
+			if tp.area != spArea {
+				enterPenalty = float64(filter.EnterCost(tp.area))
+			}
 			var g float64
 			var exitPt vec2
 			if p.offMesh {
@@ -1606,11 +1611,11 @@ func (q *NavMeshQuery) runPortalAStar(sVec, gVec vec2, filter NavFilter, opts Pa
 				if !ok {
 					continue
 				}
-				g = float64(dist(sVec, p.left)*spCost) + linkCost
+				g = float64(dist(sVec, p.left)*spCost) + linkCost + enterPenalty
 				exitPt = p.endPos
 			} else {
 				exitPt = bestPortalPoint(sVec, gVec, p.left, p.right)
-				g = dist(sVec, exitPt) * spCost
+				g = dist(sVec, exitPt)*spCost + enterPenalty
 			}
 			if q.seen[pid] != gen || g < q.gScore[pid] {
 				h := heuristic2D(exitPt, gVec, minCost, q.shortcuts, zeroH)
@@ -1679,6 +1684,10 @@ func (q *NavMeshQuery) runPortalAStar(sVec, gVec vec2, filter NavFilter, opts Pa
 			if ntc <= 0 || math.IsNaN(ntc) || math.IsInf(ntc, 0) {
 				continue
 			}
+			var enterPenalty float64
+			if ntp.area != toPoly.area {
+				enterPenalty = float64(filter.EnterCost(ntp.area))
+			}
 			var ng float64
 			var exitPt vec2
 			if np.offMesh {
@@ -1686,11 +1695,11 @@ func (q *NavMeshQuery) runPortalAStar(sVec, gVec vec2, filter NavFilter, opts Pa
 				if !ok {
 					continue
 				}
-				ng = curG + float64(dist(curPt, np.left)*toCost) + linkCost
+				ng = curG + float64(dist(curPt, np.left)*toCost) + linkCost + enterPenalty
 				exitPt = np.endPos
 			} else {
 				exitPt = bestPortalPoint(curPt, gVec, np.left, np.right)
-				ng = curG + dist(curPt, exitPt)*toCost
+				ng = curG + dist(curPt, exitPt)*toCost + enterPenalty
 			}
 			if q.seen[npid] != gen || ng < q.gScore[npid] {
 				h := heuristic2D(exitPt, gVec, minCost, q.shortcuts, zeroH)

@@ -1747,6 +1747,9 @@ func (tm *TiledNavMesh) AddOffMeshLink(link NavOffMeshLink) bool {
 	if !isFinite32(link.Radius) || link.Radius < 0 {
 		return false
 	}
+	if !isFinite32(link.EnterCost) || link.EnterCost < 0 {
+		return false
+	}
 	if !isFiniteVec2(toVec2(link.Start)) || !isFiniteVec2(toVec2(link.End)) {
 		return false
 	}
@@ -1860,6 +1863,16 @@ func (tm *TiledNavMesh) offMeshMeta(p tiledPortal2D) (radius float32, area NavAr
 	return 0, NavAreaDefault, offMeshFilterFlags(p.flags), nil
 }
 
+func (tm *TiledNavMesh) offMeshEnterCost(p tiledPortal2D) float64 {
+	if p.offMeshIdx > 0 && int(p.offMeshIdx) <= len(tm.offMeshLinks) {
+		ec := tm.offMeshLinks[p.offMeshIdx-1].link.EnterCost
+		if ec > 0 && isFinite32(ec) {
+			return float64(ec)
+		}
+	}
+	return 0
+}
+
 func (tm *TiledNavMesh) offMeshPortalCost2D(p tiledPortal2D, filter NavFilter) (float64, bool) {
 	_, area, filterFlags, _ := tm.offMeshMeta(p)
 	if !filter.Allows(area, filterFlags) {
@@ -1869,7 +1882,7 @@ func (tm *TiledNavMesh) offMeshPortalCost2D(p tiledPortal2D, filter NavFilter) (
 	if mult <= 0 || math.IsNaN(mult) || math.IsInf(mult, 0) {
 		return 0, false
 	}
-	c := p.cost * mult
+	c := p.cost*mult + tm.offMeshEnterCost(p)
 	if math.IsNaN(c) || math.IsInf(c, 0) {
 		return 0, false
 	}
@@ -1892,7 +1905,11 @@ func (tm *TiledNavMesh) buildTiledNavShortcuts2D(gVec vec2, minCost float64, fil
 		if mult <= 0 || math.IsNaN(mult) || math.IsInf(mult, 0) {
 			continue
 		}
-		effCost := e.cost * mult
+		var linkEnter float64
+		if e.link.EnterCost > 0 && isFinite32(e.link.EnterCost) {
+			linkEnter = float64(e.link.EnterCost)
+		}
+		effCost := e.cost*mult + linkEnter
 		if math.IsNaN(effCost) || math.IsInf(effCost, 0) {
 			continue
 		}
@@ -3388,6 +3405,10 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 			if dc <= 0 || math.IsNaN(dc) || math.IsInf(dc, 0) {
 				continue
 			}
+			var enterPenalty float64
+			if dp.area != sp.area {
+				enterPenalty = float64(filter.EnterCost(dp.area))
+			}
 			var g, h, apexG, areaCost float64
 			var exitPt, apex, fLeft, fRight vec2
 			if tp.offMesh {
@@ -3395,7 +3416,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 				if !ok {
 					continue
 				}
-				g = float64(dist(sVec, tp.left)*spCost) + linkCost
+				g = float64(dist(sVec, tp.left)*spCost) + linkCost + enterPenalty
 				exitPt = tp.endPos
 				apex = tp.endPos
 				fLeft = tp.endPos
@@ -3407,9 +3428,10 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 				apex = sVec
 				fLeft = tp.left
 				fRight = tp.right
-				apexG = 0
+				apexG = enterPenalty
 				areaCost = spCost
 				exitPt, g, h = bestPortalPointAndHeuristic2D(sVec, tp.left, tp.right, gVec, tp.left, tp.right, false, 0, 0, spCost, minCost, shortcuts, zeroH)
+				g += enterPenalty
 			}
 			pushOrUpdate(sl.slot, int32(pid), g, h, -1, exitPt, apex, fLeft, fRight, apexG, areaCost, slot.coord, sl.poly, dst.coord, tp.toPoly, tp.offMeshIdx)
 		}
@@ -3484,6 +3506,10 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 			if ndc <= 0 || math.IsNaN(ndc) || math.IsInf(ndc, 0) {
 				continue
 			}
+			var enterPenalty float64
+			if ndp.area != toPoly.area {
+				enterPenalty = float64(filter.EnterCost(ndp.area))
+			}
 			var ng, h, newApexG, nextAreaCost float64
 			var exitPt, newApex, newLeft, newRight vec2
 			if ntp.offMesh {
@@ -3497,7 +3523,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 				} else {
 					walkToLink = vp.gScore + dist(vp.entryPt, ntp.left)*toCost
 				}
-				ng = walkToLink + linkCost
+				ng = walkToLink + linkCost + enterPenalty
 				exitPt = ntp.endPos
 				newApex = ntp.endPos
 				newLeft = ntp.endPos
@@ -3516,6 +3542,8 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 					newRight = ntp.right
 					exitPt, ng, h = bestPortalPointAndHeuristic2D(vp.entryPt, ntp.left, ntp.right, gVec, ntp.left, ntp.right, false, vp.gScore, vp.gScore, toCost, minCost, shortcuts, zeroH)
 				}
+				ng += enterPenalty
+				newApexG += enterPenalty
 				nextAreaCost = toCost
 			}
 			pushOrUpdate(tp.toSlot, int32(npid), ng, h, cur.idx, exitPt, newApex, newLeft, newRight, newApexG, nextAreaCost, toSlot.coord, tp.toPoly, ndst.coord, ntp.toPoly, ntp.offMeshIdx)
@@ -3799,14 +3827,34 @@ func (tm *TiledNavMesh) tightenTiledPath2D(pts []core.Point, corridor []NavPolyR
 	if len(pts) <= 2 || len(corridor) == 0 {
 		return pts, nil
 	}
-	// Only tighten when the corridor has uniform area cost (otherwise bends may follow cheap roads).
-	refCost := filter.AreaCost(tm.PolygonArea(corridor[0]))
+	// Only tighten when the corridor has uniform area cost and no penalized area transitions
+	// (otherwise bends may follow cheap roads or avoid area EnterCost penalties).
+	refArea := tm.PolygonArea(corridor[0])
+	refCost := filter.AreaCost(refArea)
 	for _, ref := range corridor[1:] {
-		if math.Abs(filter.AreaCost(tm.PolygonArea(ref))-refCost) > 1e-9 {
+		a := tm.PolygonArea(ref)
+		if math.Abs(filter.AreaCost(a)-refCost) > 1e-9 {
+			return pts, nil
+		}
+		if a != refArea && (filter.EnterCost(a) > 0 || filter.EnterCost(refArea) > 0) {
 			return pts, nil
 		}
 	}
-	// Restrict raycasts to polygons costing no more than refCost (covering all areas, including implicit cost 1.0 when refCost < 1).
+	// Restrict raycasts to polygons costing no more than refCost and never shortcut across
+	// areas carrying an additive EnterCost penalty.
+	rayFilter := filter
+	if len(filter.AreaEnterCosts) > 0 {
+		cloned := false
+		for area := range filter.AreaEnterCosts {
+			if area != refArea && filter.EnterCost(area) > 0 {
+				if !cloned {
+					rayFilter = filter.Clone()
+					cloned = true
+				}
+				rayFilter.ExcludeArea(area)
+			}
+		}
+	}
 	maxCost := refCost + 1e-9
 
 	out := make([]vec2, len(pts))
@@ -3822,7 +3870,7 @@ func (tm *TiledNavMesh) tightenTiledPath2D(pts []core.Point, corridor []NavPolyR
 		for i+2 < len(out) {
 			bestJ := i + 1
 			for j := len(out) - 1; j > i+1; j-- {
-				if _, hit := tm.raycastWithFilterInternal(toPoint(out[i]), toPoint(out[j]), filter, maxCost, nil); !hit {
+				if _, hit := tm.raycastWithFilterInternal(toPoint(out[i]), toPoint(out[j]), rayFilter, maxCost, nil); !hit {
 					bestJ = j
 					break
 				}
@@ -3838,7 +3886,7 @@ func (tm *TiledNavMesh) tightenTiledPath2D(pts []core.Point, corridor []NavPolyR
 		// 2. Pull bends stuck on an interior tile-grid corner onto the true obstructing obstacle vertex.
 		for k := 1; k+1 < len(out); k++ {
 			a, b, c := out[k-1], out[k], out[k+1]
-			hit, blocked := tm.raycastWithFilterInternal(toPoint(a), toPoint(c), filter, maxCost, nil)
+			hit, blocked := tm.raycastWithFilterInternal(toPoint(a), toPoint(c), rayFilter, maxCost, nil)
 			if !blocked {
 				out = append(out[:k], out[k+1:]...)
 				changed = true
@@ -3865,10 +3913,10 @@ func (tm *TiledNavMesh) tightenTiledPath2D(pts []core.Point, corridor []NavPolyR
 					if candLen >= bestLen {
 						continue
 					}
-					if _, h1 := tm.raycastWithFilterInternal(toPoint(a), toPoint(cand), filter, maxCost, nil); h1 {
+					if _, h1 := tm.raycastWithFilterInternal(toPoint(a), toPoint(cand), rayFilter, maxCost, nil); h1 {
 						continue
 					}
-					if _, h2 := tm.raycastWithFilterInternal(toPoint(cand), toPoint(c), filter, maxCost, nil); h2 {
+					if _, h2 := tm.raycastWithFilterInternal(toPoint(cand), toPoint(c), rayFilter, maxCost, nil); h2 {
 						continue
 					}
 					bestLen = candLen
@@ -3895,7 +3943,7 @@ func (tm *TiledNavMesh) tightenTiledPath2D(pts []core.Point, corridor []NavPolyR
 	if modified && len(res) >= 2 {
 		visited := make(map[NavTileCoord]bool, len(corridor))
 		for i := 0; i+1 < len(res); i++ {
-			tm.raycastWithFilterInternal(res[i], res[i+1], filter, maxCost, visited)
+			tm.raycastWithFilterInternal(res[i], res[i+1], rayFilter, maxCost, visited)
 		}
 		if len(visited) > 0 {
 			extraTiles = make([]NavTileCoord, 0, len(visited))

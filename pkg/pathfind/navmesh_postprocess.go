@@ -490,7 +490,11 @@ func (m *NavMesh) raycastPost2D(sVec, tVec vec2, filter NavFilter, maxAreaCost f
 			}
 		}
 		if reached {
-			npCost := filter.AreaCost(m.polys[nextPoly].area)
+			nextArea := m.polys[nextPoly].area
+			if nextArea != poly.area {
+				totalCost += float64(filter.EnterCost(nextArea))
+			}
+			npCost := filter.AreaCost(nextArea)
 			rem := max(1.0-tExit, 0.0)
 			if rem > 0 || maxCostSeen == 0 {
 				totalCost += rem * segLen * npCost
@@ -504,6 +508,9 @@ func (m *NavMesh) raycastPost2D(sVec, tVec vec2, filter NavFilter, maxAreaCost f
 			}
 		}
 		if nextPoly >= 0 {
+			if nextArea := m.polys[nextPoly].area; nextArea != poly.area {
+				totalCost += float64(filter.EnterCost(nextArea))
+			}
 			curPoly = nextPoly
 			curT = tExit
 			visited = append(visited, curPoly)
@@ -812,6 +819,10 @@ func (tm *TiledNavMesh) raycastPost2D(sVec, tVec vec2, filter NavFilter, maxArea
 			}
 		}
 		if reached || nextLoc.slot >= 0 {
+			nextArea := tm.slots[nextLoc.slot].polys[nextLoc.poly].area
+			if nextArea != poly.area {
+				totalCost += float64(filter.EnterCost(nextArea))
+			}
 			curLoc = nextLoc
 			curT = tExit
 			visited[curLoc] = true
@@ -819,7 +830,7 @@ func (tm *TiledNavMesh) raycastPost2D(sVec, tVec vec2, filter NavFilter, maxArea
 				visitedTiles[tm.slots[curLoc.slot].coord] = true
 			}
 			if reached {
-				npCost := filter.AreaCost(tm.slots[curLoc.slot].polys[curLoc.poly].area)
+				npCost := filter.AreaCost(nextArea)
 				rem := max(1.0-tExit, 0.0)
 				if rem > 0 || maxCostSeen == 0 {
 					totalCost += rem * segLen * npCost

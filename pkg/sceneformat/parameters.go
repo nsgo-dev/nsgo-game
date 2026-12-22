@@ -72,6 +72,7 @@ func builtinParamComponents() *ComponentRegistry {
 		_ = RegisterSkeletalComponent(reg)
 		_ = RegisterSpriteComponents(reg)
 		_ = RegisterNavRegion2DComponent(reg)
+		_ = RegisterNavObstacle2DComponent(reg)
 		_ = RegisterBehaviorComponents(reg)
 		_ = RegisterInputBehaviorComponents(reg)
 		_ = RegisterAnimatorComponent(reg)
