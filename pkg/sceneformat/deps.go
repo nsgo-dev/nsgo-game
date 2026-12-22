@@ -492,6 +492,18 @@ func collectMaterialImageDeps(mat *resource.Material, add func(kind, p string)) 
 	if mat.Toon.FaceShadow != nil && mat.Toon.FaceShadow.Texture != "" {
 		add(DependencyImage, mat.Toon.FaceShadow.Texture)
 	}
+	if mat.Toon.Ramp != "" {
+		add(DependencyImage, mat.Toon.Ramp)
+	}
+	layerMaps := []*resource.TextureMap{mat.ClearcoatMap, mat.ClearcoatRoughnessMap, mat.TransmissionMap}
+	if mat.Sheen != nil {
+		layerMaps = append(layerMaps, mat.Sheen.ColorMap, mat.Sheen.RoughnessMap)
+	}
+	for _, tm := range layerMaps {
+		if tm != nil && tm.Texture != "" {
+			add(DependencyImage, tm.Texture)
+		}
+	}
 	for _, tex := range mat.Params.Textures {
 		if tex.Path != "" {
 			add(DependencyImage, tex.Path)

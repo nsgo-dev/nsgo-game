@@ -242,8 +242,15 @@ type: material
 texture: textures/stone.png
 normalMap:
   texture: textures/stone_n.png
+clearcoat: 1
+clearcoatMap:
+  texture: textures/stone_cc.png
+sheen:
+  colorMap:
+    texture: textures/stone_sheen.png
 shading: toon
 toon:
+  ramp: textures/stone_ramp.png
   faceShadow:
     texture: textures/stone_face.png
 `
@@ -302,8 +309,11 @@ layers:
 	}
 	wantDeep := []sceneformat.Dependency{
 		{Kind: sceneformat.DependencyImage, Path: "textures/stone.png"},
+		{Kind: sceneformat.DependencyImage, Path: "textures/stone_cc.png"},
 		{Kind: sceneformat.DependencyImage, Path: "textures/stone_face.png"},
 		{Kind: sceneformat.DependencyImage, Path: "textures/stone_n.png"},
+		{Kind: sceneformat.DependencyImage, Path: "textures/stone_ramp.png"},
+		{Kind: sceneformat.DependencyImage, Path: "textures/stone_sheen.png"},
 		{Kind: sceneformat.DependencyImage, Path: "tiles/cave.png"},
 		{Kind: sceneformat.DependencyImage, Path: "tiles/dungeon.png"},
 		{Kind: sceneformat.DependencyMaterial, Path: "materials/stone.material.yaml"},
