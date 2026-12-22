@@ -157,6 +157,9 @@ func (r GPUCullResult) DrawMesh(pass *gpu.RenderPass, mesh *GPUMesh) error {
 	if mesh == nil || !mesh.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid GPU mesh"}
 	}
+	if r.Indexed != mesh.Indexed() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: GPUCullResult indexed mode does not match GPUMesh"}
+	}
 	if r.InstanceBuffer != nil {
 		return mesh.DrawInstancedIndirect(pass, r.InstanceBuffer, r.InstanceOffset, r.IndirectBuffer, r.IndirectOffset)
 	}
@@ -218,13 +221,17 @@ type GPUCuller struct {
 	usedInFrame bool
 
 	// Compute pipeline & fixed dummy bindings (compute mode only).
-	layout       *gpu.BindGroupLayout
-	resetPipe    *gpu.ComputePipeline
-	cullPipe     *gpu.ComputePipeline
-	dummyStorage *gpu.Buffer
-	dummyTrackID uint64
-	dummyHiZTex  *gpu.Texture
-	dummyHiZID   uint64
+	// Separate read-only (binding 2) and read-write (binding 3) dummy storage
+	// buffers prevent WebGPU/D3D11 resource-usage aliasing errors on CullBounds.
+	layout          *gpu.BindGroupLayout
+	resetPipe       *gpu.ComputePipeline
+	cullPipe        *gpu.ComputePipeline
+	dummySrcStorage *gpu.Buffer
+	dummySrcTrackID uint64
+	dummyDstStorage *gpu.Buffer
+	dummyDstTrackID uint64
+	dummyHiZTex     *gpu.Texture
+	dummyHiZID      uint64
 
 	// Per-frame dynamic-offset uniform ring (compute mode only).
 	uniformScope   *core.Scope
@@ -323,7 +330,7 @@ fn reset_indirect() {
 }
 
 fn frustum_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
-	if (bmin.x > bmax.x || bmin.y > bmax.y || bmin.z > bmax.z) {
+	if (!(bmin.x <= bmax.x && bmin.y <= bmax.y && bmin.z <= bmax.z)) {
 		return false;
 	}
 	for (var i = 0u; i < 6u; i = i + 1u) {
@@ -333,7 +340,7 @@ fn frustum_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
 		let pz = select(bmin.z, bmax.z, p.z >= 0.0);
 		let dist = p.x * px + p.y * py + p.z * pz + p.w;
 		let tol = 1e-5 * (1.0 + abs(p.w));
-		if (dist < -tol) {
+		if (!(dist >= -tol)) {
 			return false;
 		}
 	}
@@ -373,6 +380,9 @@ fn hiz_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
 		let u = clip.x * inv_w * 0.5 + 0.5;
 		let v = 0.5 - clip.y * inv_w * 0.5;
 		let z = clamp(clip.z * inv_w, 0.0, 1.0);
+		if (!(u == u && v == v && z == z)) {
+			return true;
+		}
 
 		min_u = min(min_u, u);
 		max_u = max(max_u, u);
@@ -532,7 +542,7 @@ func NewGPUCuller(cx *core.Scope, dev *gpu.Device, opts GPUCullerOptions) (*GPUC
 
 	c := &GPUCuller{
 		cx:             cx,
-		baseScope:      childScope(cx),
+		baseScope:      ownedChildScope(cx),
 		dev:            dev,
 		label:          label,
 		retained:       opts.Retained,
@@ -566,8 +576,10 @@ func NewGPUCuller(cx *core.Scope, dev *gpu.Device, opts GPUCullerOptions) (*GPUC
 	}
 
 	if cx != nil {
-		cx.Cleanup(func() {
-			_ = c.Close()
+		runInScope(cx, func() {
+			cx.Cleanup(func() {
+				_ = c.Close()
+			})
 		})
 	}
 	return c, nil
@@ -576,88 +588,108 @@ func NewGPUCuller(cx *core.Scope, dev *gpu.Device, opts GPUCullerOptions) (*GPUC
 func (c *GPUCuller) initCompute() error {
 	dev, sc := c.dev, c.baseScope
 	var err error
-	c.layout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
-		Label: c.label + ".layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform, HasDynamicOffset: true},
-			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
-		},
-		Retained: c.retained,
-	})
-	if err != nil {
-		return err
-	}
+	runInScope(sc, func() {
+		c.layout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
+			Label: c.label + ".layout",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform, HasDynamicOffset: true},
+				{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+				{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+				{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+				{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+				{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+				{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
+			},
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
 
-	mod, err := gpu.CompileWGSL(gpuCullComputeWGSL)
-	if err != nil {
-		return fmt.Errorf("%w: compile compute culler shader: %w", ErrInvalidGPUCuller, err)
-	}
-	c.resetPipe, err = dev.CreateComputePipeline(sc, gpu.ComputePipelineDesc{
-		Label:    c.label + ".reset",
-		Compute:  gpu.ShaderStage{Module: mod, EntryPoint: "reset_indirect"},
-		Layouts:  []*gpu.BindGroupLayout{c.layout},
-		Retained: c.retained,
-	})
-	if err != nil {
-		return err
-	}
-	c.cullPipe, err = dev.CreateComputePipeline(sc, gpu.ComputePipelineDesc{
-		Label:    c.label + ".cull",
-		Compute:  gpu.ShaderStage{Module: mod, EntryPoint: "cull_instances"},
-		Layouts:  []*gpu.BindGroupLayout{c.layout},
-		Retained: c.retained,
-	})
-	if err != nil {
-		return err
-	}
+		var mod *gpu.ShaderModule
+		mod, err = gpu.CompileWGSL(gpuCullComputeWGSL)
+		if err != nil {
+			err = fmt.Errorf("%w: compile compute culler shader: %w", ErrInvalidGPUCuller, err)
+			return
+		}
+		c.resetPipe, err = dev.CreateComputePipeline(sc, gpu.ComputePipelineDesc{
+			Label:    c.label + ".reset",
+			Compute:  gpu.ShaderStage{Module: mod, EntryPoint: "reset_indirect"},
+			Layouts:  []*gpu.BindGroupLayout{c.layout},
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
+		c.cullPipe, err = dev.CreateComputePipeline(sc, gpu.ComputePipelineDesc{
+			Label:    c.label + ".cull",
+			Compute:  gpu.ShaderStage{Module: mod, EntryPoint: "cull_instances"},
+			Layouts:  []*gpu.BindGroupLayout{c.layout},
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
 
-	c.dummyStorage, err = dev.CreateBuffer(sc, gpu.BufferDesc{
-		Label:    c.label + ".dummy_storage",
-		Size:     4,
-		Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
-		Retained: c.retained,
-	})
-	if err != nil {
-		return err
-	}
-	c.dummyTrackID = trackGPUResource(sc, GPUResource{
-		Label: c.label + ".dummy_storage",
-		Kind:  GPUResourceBuffer,
-		Bytes: c.dummyStorage.Size(),
-		Owner: gpuCullResourceOwner,
-	})
+		c.dummySrcStorage, err = dev.CreateBuffer(sc, gpu.BufferDesc{
+			Label:    c.label + ".dummy_src_storage",
+			Size:     4,
+			Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
+		c.dummySrcTrackID = trackGPUResource(sc, GPUResource{
+			Label: c.label + ".dummy_src_storage",
+			Kind:  GPUResourceBuffer,
+			Bytes: c.dummySrcStorage.Size(),
+			Owner: gpuCullResourceOwner,
+		})
 
-	dummyFmt := gpu.FormatRGBA8Unorm
-	if dev.SupportsFormat(gpu.FormatR32Float) {
-		dummyFmt = gpu.FormatR32Float
-	}
-	c.dummyHiZTex, err = dev.CreateTexture(sc, gpu.TextureDesc{
-		Label:     c.label + ".dummy_hiz",
-		Dimension: gpu.Dim2D,
-		Width:     1,
-		Height:    1,
-		Layers:    1,
-		MipLevels: 1,
-		Format:    dummyFmt,
-		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
-		Retained:  c.retained,
+		c.dummyDstStorage, err = dev.CreateBuffer(sc, gpu.BufferDesc{
+			Label:    c.label + ".dummy_dst_storage",
+			Size:     4,
+			Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
+		c.dummyDstTrackID = trackGPUResource(sc, GPUResource{
+			Label: c.label + ".dummy_dst_storage",
+			Kind:  GPUResourceBuffer,
+			Bytes: c.dummyDstStorage.Size(),
+			Owner: gpuCullResourceOwner,
+		})
+
+		dummyFmt := gpu.FormatRGBA8Unorm
+		if dev.SupportsFormat(gpu.FormatR32Float) {
+			dummyFmt = gpu.FormatR32Float
+		}
+		c.dummyHiZTex, err = dev.CreateTexture(sc, gpu.TextureDesc{
+			Label:     c.label + ".dummy_hiz",
+			Dimension: gpu.Dim2D,
+			Width:     1,
+			Height:    1,
+			Layers:    1,
+			MipLevels: 1,
+			Format:    dummyFmt,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+			Retained:  c.retained,
+		})
+		if err != nil {
+			return
+		}
+		c.dummyHiZID = trackGPUResource(sc, GPUResource{
+			Label:  c.label + ".dummy_hiz",
+			Kind:   GPUResourceTexture,
+			Bytes:  dummyFmt.ByteSize(1, 1),
+			Format: dummyFmt.String(),
+			Owner:  gpuCullResourceOwner,
+		})
 	})
-	if err != nil {
-		return err
-	}
-	c.dummyHiZID = trackGPUResource(sc, GPUResource{
-		Label:  c.label + ".dummy_hiz",
-		Kind:   GPUResourceTexture,
-		Bytes:  dummyFmt.ByteSize(1, 1),
-		Format: dummyFmt.String(),
-		Owner:  gpuCullResourceOwner,
-	})
-	return nil
+	return err
 }
 
 // Valid reports whether c is open, its owning scope is live, and its GPU device
@@ -808,23 +840,33 @@ func (c *GPUCuller) ensureUniformCapacity(need uint32) error {
 	if maxBuf := c.dev.Limits().MaxBufferSize; maxBuf > 0 && size > maxBuf {
 		return fmt.Errorf("%w: uniform ring size %d exceeds MaxBufferSize %d", ErrInvalidGPUCuller, size, maxBuf)
 	}
-	sc := childScope(c.cx)
-	buf, err := c.dev.CreateBuffer(sc, gpu.BufferDesc{
-		Label:    c.label + ".uniforms",
-		Size:     size,
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Retained: c.retained,
+	sc := ownedChildScope(c.cx)
+	var (
+		buf *gpu.Buffer
+		tid uint64
+		err error
+	)
+	runInScope(sc, func() {
+		buf, err = c.dev.CreateBuffer(sc, gpu.BufferDesc{
+			Label:    c.label + ".uniforms",
+			Size:     size,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
+		tid = trackGPUResource(sc, GPUResource{
+			Label: c.label + ".uniforms",
+			Kind:  GPUResourceBuffer,
+			Bytes: buf.Size(),
+			Owner: gpuCullResourceOwner,
+		})
 	})
 	if err != nil {
 		disposeScope(sc)
 		return err
 	}
-	tid := trackGPUResource(sc, GPUResource{
-		Label: c.label + ".uniforms",
-		Kind:  GPUResourceBuffer,
-		Bytes: buf.Size(),
-		Owner: gpuCullResourceOwner,
-	})
 	c.retireAllCachedBGs()
 	c.retireBuffer(c.uniformScope, c.uniformBuf, c.uniformTrackID)
 	c.uniformScope = sc
@@ -847,24 +889,37 @@ func (c *GPUCuller) ensureIndirectCapacity(need uint32) error {
 	usage := gpu.UsageIndirect | gpu.UsageCopyDst | gpu.UsageCopySrc
 	if c.useCompute {
 		usage |= gpu.UsageStorage
+		if maxSB := c.dev.Limits().MaxStorageBufferBindingSize; maxSB > 0 && size > maxSB {
+			return fmt.Errorf("%w: indirect buffer size %d exceeds MaxStorageBufferBindingSize %d", ErrInvalidGPUCuller, size, maxSB)
+		}
 	}
-	sc := childScope(c.cx)
-	buf, err := c.dev.CreateBuffer(sc, gpu.BufferDesc{
-		Label:    c.label + ".indirect",
-		Size:     size,
-		Usage:    usage,
-		Retained: c.retained,
+	sc := ownedChildScope(c.cx)
+	var (
+		buf *gpu.Buffer
+		tid uint64
+		err error
+	)
+	runInScope(sc, func() {
+		buf, err = c.dev.CreateBuffer(sc, gpu.BufferDesc{
+			Label:    c.label + ".indirect",
+			Size:     size,
+			Usage:    usage,
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
+		tid = trackGPUResource(sc, GPUResource{
+			Label: c.label + ".indirect",
+			Kind:  GPUResourceBuffer,
+			Bytes: buf.Size(),
+			Owner: gpuCullResourceOwner,
+		})
 	})
 	if err != nil {
 		disposeScope(sc)
 		return err
 	}
-	tid := trackGPUResource(sc, GPUResource{
-		Label: c.label + ".indirect",
-		Kind:  GPUResourceBuffer,
-		Bytes: buf.Size(),
-		Owner: gpuCullResourceOwner,
-	})
 	c.retireAllCachedBGs()
 	c.retireBuffer(c.indirectScope, c.indirectBuf, c.indirectTrackID)
 	c.indirectScope = sc
@@ -890,23 +945,33 @@ func (c *GPUCuller) ensureBoundsCapacity(need uint32) error {
 	if maxSB := c.dev.Limits().MaxStorageBufferBindingSize; maxSB > 0 && size > maxSB {
 		return fmt.Errorf("%w: bounds buffer size %d exceeds MaxStorageBufferBindingSize %d", ErrInvalidGPUCuller, size, maxSB)
 	}
-	sc := childScope(c.cx)
-	buf, err := c.dev.CreateBuffer(sc, gpu.BufferDesc{
-		Label:    c.label + ".bounds",
-		Size:     size,
-		Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
-		Retained: c.retained,
+	sc := ownedChildScope(c.cx)
+	var (
+		buf *gpu.Buffer
+		tid uint64
+		err error
+	)
+	runInScope(sc, func() {
+		buf, err = c.dev.CreateBuffer(sc, gpu.BufferDesc{
+			Label:    c.label + ".bounds",
+			Size:     size,
+			Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
+		tid = trackGPUResource(sc, GPUResource{
+			Label: c.label + ".bounds",
+			Kind:  GPUResourceBuffer,
+			Bytes: buf.Size(),
+			Owner: gpuCullResourceOwner,
+		})
 	})
 	if err != nil {
 		disposeScope(sc)
 		return err
 	}
-	tid := trackGPUResource(sc, GPUResource{
-		Label: c.label + ".bounds",
-		Kind:  GPUResourceBuffer,
-		Bytes: buf.Size(),
-		Owner: gpuCullResourceOwner,
-	})
 	c.retireAllCachedBGs()
 	c.retireBuffer(c.boundsScope, c.boundsBuf, c.boundsTrackID)
 	c.boundsScope = sc
@@ -936,23 +1001,33 @@ func (c *GPUCuller) ensureVisIdxCapacity(need uint32) error {
 			return fmt.Errorf("%w: visible indices buffer size %d exceeds MaxStorageBufferBindingSize %d", ErrInvalidGPUCuller, size, maxSB)
 		}
 	}
-	sc := childScope(c.cx)
-	buf, err := c.dev.CreateBuffer(sc, gpu.BufferDesc{
-		Label:    c.label + ".visible_indices",
-		Size:     size,
-		Usage:    usage,
-		Retained: c.retained,
+	sc := ownedChildScope(c.cx)
+	var (
+		buf *gpu.Buffer
+		tid uint64
+		err error
+	)
+	runInScope(sc, func() {
+		buf, err = c.dev.CreateBuffer(sc, gpu.BufferDesc{
+			Label:    c.label + ".visible_indices",
+			Size:     size,
+			Usage:    usage,
+			Retained: c.retained,
+		})
+		if err != nil {
+			return
+		}
+		tid = trackGPUResource(sc, GPUResource{
+			Label: c.label + ".visible_indices",
+			Kind:  GPUResourceBuffer,
+			Bytes: buf.Size(),
+			Owner: gpuCullResourceOwner,
+		})
 	})
 	if err != nil {
 		disposeScope(sc)
 		return err
 	}
-	tid := trackGPUResource(sc, GPUResource{
-		Label: c.label + ".visible_indices",
-		Kind:  GPUResourceBuffer,
-		Bytes: buf.Size(),
-		Owner: gpuCullResourceOwner,
-	})
 	c.retireAllCachedBGs()
 	c.retireBuffer(c.visIdxScope, c.visIdxBuf, c.visIdxTrackID)
 	c.visIdxScope = sc
@@ -977,23 +1052,33 @@ func (c *GPUCuller) ensureInstanceCapacity(needSrc, needDst uint32) error {
 			if maxSB := c.dev.Limits().MaxStorageBufferBindingSize; maxSB > 0 && size > maxSB {
 				return fmt.Errorf("%w: source instance buffer size %d exceeds MaxStorageBufferBindingSize %d", ErrInvalidGPUCuller, size, maxSB)
 			}
-			sc := childScope(c.cx)
-			buf, err := c.dev.CreateBuffer(sc, gpu.BufferDesc{
-				Label:    c.label + ".src_instances",
-				Size:     size,
-				Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
-				Retained: c.retained,
+			sc := ownedChildScope(c.cx)
+			var (
+				buf *gpu.Buffer
+				tid uint64
+				err error
+			)
+			runInScope(sc, func() {
+				buf, err = c.dev.CreateBuffer(sc, gpu.BufferDesc{
+					Label:    c.label + ".src_instances",
+					Size:     size,
+					Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
+					Retained: c.retained,
+				})
+				if err != nil {
+					return
+				}
+				tid = trackGPUResource(sc, GPUResource{
+					Label: c.label + ".src_instances",
+					Kind:  GPUResourceBuffer,
+					Bytes: buf.Size(),
+					Owner: gpuCullResourceOwner,
+				})
 			})
 			if err != nil {
 				disposeScope(sc)
 				return err
 			}
-			tid := trackGPUResource(sc, GPUResource{
-				Label: c.label + ".src_instances",
-				Kind:  GPUResourceBuffer,
-				Bytes: buf.Size(),
-				Owner: gpuCullResourceOwner,
-			})
 			c.retireAllCachedBGs()
 			c.retireBuffer(c.srcInstScope, c.srcInstBuf, c.srcInstTrackID)
 			c.srcInstScope = sc
@@ -1019,23 +1104,33 @@ func (c *GPUCuller) ensureInstanceCapacity(needSrc, needDst uint32) error {
 				return fmt.Errorf("%w: compacted instance buffer size %d exceeds MaxStorageBufferBindingSize %d", ErrInvalidGPUCuller, size, maxSB)
 			}
 		}
-		sc := childScope(c.cx)
-		buf, err := c.dev.CreateBuffer(sc, gpu.BufferDesc{
-			Label:    c.label + ".dst_instances",
-			Size:     size,
-			Usage:    usage,
-			Retained: c.retained,
+		sc := ownedChildScope(c.cx)
+		var (
+			buf *gpu.Buffer
+			tid uint64
+			err error
+		)
+		runInScope(sc, func() {
+			buf, err = c.dev.CreateBuffer(sc, gpu.BufferDesc{
+				Label:    c.label + ".dst_instances",
+				Size:     size,
+				Usage:    usage,
+				Retained: c.retained,
+			})
+			if err != nil {
+				return
+			}
+			tid = trackGPUResource(sc, GPUResource{
+				Label: c.label + ".dst_instances",
+				Kind:  GPUResourceBuffer,
+				Bytes: buf.Size(),
+				Owner: gpuCullResourceOwner,
+			})
 		})
 		if err != nil {
 			disposeScope(sc)
 			return err
 		}
-		tid := trackGPUResource(sc, GPUResource{
-			Label: c.label + ".dst_instances",
-			Kind:  GPUResourceBuffer,
-			Bytes: buf.Size(),
-			Owner: gpuCullResourceOwner,
-		})
 		c.retireAllCachedBGs()
 		c.retireBuffer(c.dstInstScope, c.dstInstBuf, c.dstInstTrackID)
 		c.dstInstScope = sc
@@ -1049,10 +1144,10 @@ func (c *GPUCuller) ensureInstanceCapacity(needSrc, needDst uint32) error {
 
 func (c *GPUCuller) getComputeBindGroup(srcInst, dstInst *gpu.Buffer, hizTex *gpu.Texture) (*gpu.BindGroup, error) {
 	if srcInst == nil {
-		srcInst = c.dummyStorage
+		srcInst = c.dummySrcStorage
 	}
 	if dstInst == nil {
-		dstInst = c.dummyStorage
+		dstInst = c.dummyDstStorage
 	}
 	if hizTex == nil {
 		hizTex = c.dummyHiZTex
@@ -1071,19 +1166,25 @@ func (c *GPUCuller) getComputeBindGroup(srcInst, dstInst *gpu.Buffer, hizTex *gp
 			return c.bgCache[i].bg, nil
 		}
 	}
-	sc := childScope(c.cx)
-	bg, err := c.dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
-		Label:  c.label + ".bg",
-		Layout: c.layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: c.uniformBuf, Size: gpuCullUniformByteSize},
-			{Binding: 1, Buffer: c.boundsBuf},
-			{Binding: 2, Buffer: srcInst},
-			{Binding: 3, Buffer: dstInst},
-			{Binding: 4, Buffer: c.visIdxBuf},
-			{Binding: 5, Buffer: c.indirectBuf},
-			{Binding: 6, Texture: hizTex},
-		},
+	sc := ownedChildScope(c.cx)
+	var (
+		bg  *gpu.BindGroup
+		err error
+	)
+	runInScope(sc, func() {
+		bg, err = c.dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
+			Label:  c.label + ".bg",
+			Layout: c.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: c.uniformBuf, Size: gpuCullUniformByteSize},
+				{Binding: 1, Buffer: c.boundsBuf},
+				{Binding: 2, Buffer: srcInst},
+				{Binding: 3, Buffer: dstInst},
+				{Binding: 4, Buffer: c.visIdxBuf},
+				{Binding: 5, Buffer: c.indirectBuf},
+				{Binding: 6, Texture: hizTex},
+			},
+		})
 	})
 	if err != nil {
 		disposeScope(sc)
@@ -1113,6 +1214,9 @@ func validateGPUCullOptions(opts GPUCullOptions) (float32, error) {
 		if opts.HiZ.ReversedZ() != opts.ReversedZ {
 			return 0, fmt.Errorf("%w: HiZPyramid ReversedZ (%v) does not match GPUCullOptions.ReversedZ (%v)", ErrInvalidGPUCuller, opts.HiZ.ReversedZ(), opts.ReversedZ)
 		}
+	}
+	if opts.CPUSoftwareOccluder != nil && opts.CPUSoftwareOccluder.ReversedZ != opts.ReversedZ {
+		return 0, fmt.Errorf("%w: CPUSoftwareOccluder ReversedZ (%v) does not match GPUCullOptions.ReversedZ (%v)", ErrInvalidGPUCuller, opts.CPUSoftwareOccluder.ReversedZ, opts.ReversedZ)
 	}
 	return bias, nil
 }
@@ -1171,6 +1275,9 @@ func (c *GPUCuller) CullBounds(target ComputePassTarget, bounds []math3d.AABB, d
 // indices into [GPUCullResult.VisibleIndicesBuffer], and writes the indirect
 // draw arguments for m.Mesh with zero CPU readbacks on the GPU path.
 func (c *GPUCuller) CullMultiMesh(target ComputePassTarget, m MultiMesh, opts GPUCullOptions) (GPUCullResult, error) {
+	if c == nil || c.closed {
+		return GPUCullResult{}, fmt.Errorf("%w: GPUCuller is closed", ErrInvalidGPUCuller)
+	}
 	if err := m.Validate(); err != nil {
 		return GPUCullResult{}, err
 	}
@@ -1239,6 +1346,14 @@ func (c *GPUCuller) cullInternal(target ComputePassTarget, bounds []math3d.AABB,
 	}
 
 	count := uint32(len(bounds))
+	var gx, gy uint32
+	if c.useCompute && count > 0 {
+		gx, gy, err = computeGPUCullDispatch(count, c.maxWGDim)
+		if err != nil {
+			return GPUCullResult{}, err
+		}
+	}
+
 	if err := c.ensureIndirectCapacity(c.indirectUsed + 1); err != nil {
 		return GPUCullResult{}, err
 	}
@@ -1289,14 +1404,6 @@ func (c *GPUCuller) cullInternal(target ComputePassTarget, bounds []math3d.AABB,
 		c.dev.WriteBuffer(c.boundsBuf, uint64(boundsBase)*gpuCullBoundsStride, c.boundsScratch)
 		if compactInstances && len(packedInstances) > 0 {
 			c.dev.WriteBuffer(c.srcInstBuf, uint64(srcInstBase)*InstanceStride, packedInstances)
-		}
-	}
-
-	var gx, gy uint32
-	if count > 0 {
-		gx, gy, err = computeGPUCullDispatch(count, c.maxWGDim)
-		if err != nil {
-			return GPUCullResult{}, err
 		}
 	}
 
@@ -1492,11 +1599,17 @@ func (c *GPUCuller) Close() error {
 	closeBuf(&c.srcInstScope, &c.srcInstBuf, &c.srcInstTrackID)
 	closeBuf(&c.dstInstScope, &c.dstInstBuf, &c.dstInstTrackID)
 
-	untrackGPUResource(c.dummyTrackID)
-	c.dummyTrackID = 0
-	if c.dummyStorage != nil {
-		err = errors.Join(err, c.dummyStorage.Close())
-		c.dummyStorage = nil
+	untrackGPUResource(c.dummySrcTrackID)
+	c.dummySrcTrackID = 0
+	if c.dummySrcStorage != nil {
+		err = errors.Join(err, c.dummySrcStorage.Close())
+		c.dummySrcStorage = nil
+	}
+	untrackGPUResource(c.dummyDstTrackID)
+	c.dummyDstTrackID = 0
+	if c.dummyDstStorage != nil {
+		err = errors.Join(err, c.dummyDstStorage.Close())
+		c.dummyDstStorage = nil
 	}
 	untrackGPUResource(c.dummyHiZID)
 	c.dummyHiZID = 0
@@ -1556,7 +1669,7 @@ func extractCullFrustumPlanes(vp math3d.Mat4) [6]math3d.Vec4 {
 }
 
 func frustumVisibleCPU(b math3d.AABB, planes [6]math3d.Vec4) bool {
-	if b.Empty() {
+	if !finite3(b.Min) || !finite3(b.Max) || b.Empty() {
 		return false
 	}
 	for _, p := range planes {
@@ -1586,13 +1699,20 @@ func packCullBounds(dst []byte, bounds []math3d.AABB) []byte {
 	dst = grow(dst, len(bounds)*gpuCullBoundsStride)
 	for i, b := range bounds {
 		rec := dst[start+i*gpuCullBoundsStride:]
-		binary.LittleEndian.PutUint32(rec[0:], math.Float32bits(b.Min.X))
-		binary.LittleEndian.PutUint32(rec[4:], math.Float32bits(b.Min.Y))
-		binary.LittleEndian.PutUint32(rec[8:], math.Float32bits(b.Min.Z))
+		bmin, bmax := b.Min, b.Max
+		if !finite3(bmin) || !finite3(bmax) || b.Empty() {
+			// Sanitize non-finite or empty AABBs to an inverted finite sentinel so
+			// WGSL frustum_visible rejects them without NaN/Inf arithmetic or UB.
+			bmin = math3d.Vec3{X: 1, Y: 1, Z: 1}
+			bmax = math3d.Vec3{X: -1, Y: -1, Z: -1}
+		}
+		binary.LittleEndian.PutUint32(rec[0:], math.Float32bits(bmin.X))
+		binary.LittleEndian.PutUint32(rec[4:], math.Float32bits(bmin.Y))
+		binary.LittleEndian.PutUint32(rec[8:], math.Float32bits(bmin.Z))
 		binary.LittleEndian.PutUint32(rec[12:], 0)
-		binary.LittleEndian.PutUint32(rec[16:], math.Float32bits(b.Max.X))
-		binary.LittleEndian.PutUint32(rec[20:], math.Float32bits(b.Max.Y))
-		binary.LittleEndian.PutUint32(rec[24:], math.Float32bits(b.Max.Z))
+		binary.LittleEndian.PutUint32(rec[16:], math.Float32bits(bmax.X))
+		binary.LittleEndian.PutUint32(rec[20:], math.Float32bits(bmax.Y))
+		binary.LittleEndian.PutUint32(rec[24:], math.Float32bits(bmax.Z))
 		binary.LittleEndian.PutUint32(rec[28:], 0)
 	}
 	return dst

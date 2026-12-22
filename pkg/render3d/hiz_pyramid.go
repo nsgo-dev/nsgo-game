@@ -70,6 +70,31 @@ type hizRetiredBG struct {
 	bg    *gpu.BindGroup
 }
 
+// runInScope executes fn with sc as the active NSGo scope owner when sc is
+// non-nil, ensuring Scope.Child, Scope.Cleanup, dev.Create*, and
+// trackGPUResource bind to sc rather than any transient enclosing reactive
+// Effect scope.
+func runInScope(sc *core.Scope, fn func()) {
+	if sc == nil {
+		fn()
+		return
+	}
+	sc.Run(fn)
+}
+
+// ownedChildScope creates a child scope explicitly owned by parent even when
+// called from inside an active reactive core.Effect.
+func ownedChildScope(parent *core.Scope) *core.Scope {
+	if parent == nil {
+		return nil
+	}
+	var child *core.Scope
+	parent.Run(func() {
+		child = parent.Child()
+	})
+	return child
+}
+
 // HiZPyramid builds and maintains a conservative hierarchical-Z (Hi-Z) depth
 // mip pyramid in [gpu.FormatR32Float] from a single-sampled scene depth texture.
 //
@@ -83,7 +108,9 @@ type hizRetiredBG struct {
 // HiZPyramid runs on WGSL compute shaders when dev.SupportsCompute() and
 // storage textures are available, and automatically falls back to fullscreen
 // fragment render passes otherwise (or when ForceFragmentFallback is set).
-// Build never calls dev.Submit.
+// Build never calls dev.Submit. Call [HiZPyramid.BeginFrame] once per frame
+// (after submitting the previous frame's commands) to flush any textures or
+// bind groups retired by mid-frame [HiZPyramid.Resize] or sceneDepth swaps.
 //
 // Use HiZPyramid from the engine goroutine, like the [gpu.Device] it came from.
 type HiZPyramid struct {
@@ -346,7 +373,7 @@ func NewHiZPyramid(cx *core.Scope, dev *gpu.Device, opts HiZPyramidOptions) (*Hi
 
 	h := &HiZPyramid{
 		cx:         cx,
-		baseScope:  childScope(cx),
+		baseScope:  ownedChildScope(cx),
 		dev:        dev,
 		label:      label,
 		retained:   opts.Retained,
@@ -368,8 +395,10 @@ func NewHiZPyramid(cx *core.Scope, dev *gpu.Device, opts HiZPyramidOptions) (*Hi
 	}
 
 	if cx != nil {
-		cx.Cleanup(func() {
-			_ = h.Close()
+		runInScope(cx, func() {
+			cx.Cleanup(func() {
+				_ = h.Close()
+			})
 		})
 	}
 	return h, nil
@@ -378,151 +407,212 @@ func NewHiZPyramid(cx *core.Scope, dev *gpu.Device, opts HiZPyramidOptions) (*Hi
 func (h *HiZPyramid) createPipelines() error {
 	dev, sc := h.dev, h.baseScope
 	var err error
+	runInScope(sc, func() {
+		if h.useCompute {
+			h.copyDepthLayout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
+				Label: h.label + ".cs_copy.layout",
+				Entries: []gpu.BindGroupLayoutEntry{
+					{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
+					{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageTexture},
+				},
+				Retained: h.retained,
+			})
+			if err != nil {
+				return
+			}
+			h.reduceLayout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
+				Label: h.label + ".cs_reduce.layout",
+				Entries: []gpu.BindGroupLayoutEntry{
+					{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
+					{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageTexture},
+					{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingUniform, HasDynamicOffset: true},
+				},
+				Retained: h.retained,
+			})
+			if err != nil {
+				return
+			}
+			var copyMod *gpu.ShaderModule
+			copyMod, err = gpu.CompileWGSL(hizComputeCopyDepthWGSL)
+			if err != nil {
+				err = fmt.Errorf("%w: compile copy depth compute shader: %w", ErrInvalidHiZ, err)
+				return
+			}
+			h.csCopyDepthPipe, err = dev.CreateComputePipeline(sc, gpu.ComputePipelineDesc{
+				Label:    h.label + ".cs_copy",
+				Compute:  gpu.ShaderStage{Module: copyMod, EntryPoint: "cs_copy_depth"},
+				Layouts:  []*gpu.BindGroupLayout{h.copyDepthLayout},
+				Retained: h.retained,
+			})
+			if err != nil {
+				return
+			}
+			var redMod *gpu.ShaderModule
+			redMod, err = gpu.CompileWGSL(hizComputeReduceWGSL)
+			if err != nil {
+				err = fmt.Errorf("%w: compile reduce compute shader: %w", ErrInvalidHiZ, err)
+				return
+			}
+			h.csReducePipe, err = dev.CreateComputePipeline(sc, gpu.ComputePipelineDesc{
+				Label:    h.label + ".cs_reduce",
+				Compute:  gpu.ShaderStage{Module: redMod, EntryPoint: "cs_reduce"},
+				Layouts:  []*gpu.BindGroupLayout{h.reduceLayout},
+				Retained: h.retained,
+			})
+			return
+		}
 
-	if h.useCompute {
+		// Fragment-shader fallback path (WebGL 2 / GLES 3.0 / NoGPUCompute).
+		// fsBlitPipe and blitLayout are created lazily only when a bare
+		// RenderPassTarget without CopyTextureToTexture is passed to Build.
 		h.copyDepthLayout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
-			Label: h.label + ".cs_copy.layout",
+			Label: h.label + ".fs_copy.layout",
 			Entries: []gpu.BindGroupLayoutEntry{
-				{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
-				{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageTexture},
+				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 			},
 			Retained: h.retained,
 		})
 		if err != nil {
-			return err
+			return
 		}
 		h.reduceLayout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
-			Label: h.label + ".cs_reduce.layout",
+			Label: h.label + ".fs_reduce.layout",
 			Entries: []gpu.BindGroupLayoutEntry{
-				{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
-				{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageTexture},
-				{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingUniform, HasDynamicOffset: true},
+				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
 			},
 			Retained: h.retained,
 		})
 		if err != nil {
-			return err
+			return
 		}
-		copyMod, err := gpu.CompileWGSL(hizComputeCopyDepthWGSL)
+
+		var copyMod *gpu.ShaderModule
+		copyMod, err = gpu.CompileWGSL(hizFragCopyDepthWGSL)
 		if err != nil {
-			return fmt.Errorf("%w: compile copy depth compute shader: %w", ErrInvalidHiZ, err)
+			err = fmt.Errorf("%w: compile copy depth fragment shader: %w", ErrInvalidHiZ, err)
+			return
 		}
-		h.csCopyDepthPipe, err = dev.CreateComputePipeline(sc, gpu.ComputePipelineDesc{
-			Label:    h.label + ".cs_copy",
-			Compute:  gpu.ShaderStage{Module: copyMod, EntryPoint: "cs_copy_depth"},
-			Layouts:  []*gpu.BindGroupLayout{h.copyDepthLayout},
-			Retained: h.retained,
+		h.fsCopyDepthPipe, err = dev.CreatePipeline(sc, gpu.PipelineDesc{
+			Label:     h.label + ".fs_copy",
+			Vertex:    gpu.ShaderStage{Module: copyMod, EntryPoint: "vs_hiz"},
+			Fragment:  gpu.ShaderStage{Module: copyMod, EntryPoint: "fs_copy_depth"},
+			Layouts:   []*gpu.BindGroupLayout{h.copyDepthLayout},
+			Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
+			Targets:   []gpu.ColorTargetState{{Format: gpu.FormatR32Float, WriteMask: gpu.ColorWriteAll}},
+			Retained:  h.retained,
 		})
 		if err != nil {
-			return err
+			return
 		}
-		redMod, err := gpu.CompileWGSL(hizComputeReduceWGSL)
+
+		var redMod *gpu.ShaderModule
+		redMod, err = gpu.CompileWGSL(hizFragReduceWGSL)
 		if err != nil {
-			return fmt.Errorf("%w: compile reduce compute shader: %w", ErrInvalidHiZ, err)
+			err = fmt.Errorf("%w: compile reduce fragment shader: %w", ErrInvalidHiZ, err)
+			return
 		}
-		h.csReducePipe, err = dev.CreateComputePipeline(sc, gpu.ComputePipelineDesc{
-			Label:    h.label + ".cs_reduce",
-			Compute:  gpu.ShaderStage{Module: redMod, EntryPoint: "cs_reduce"},
-			Layouts:  []*gpu.BindGroupLayout{h.reduceLayout},
-			Retained: h.retained,
+		h.fsReducePipe, err = dev.CreatePipeline(sc, gpu.PipelineDesc{
+			Label:     h.label + ".fs_reduce",
+			Vertex:    gpu.ShaderStage{Module: redMod, EntryPoint: "vs_hiz"},
+			Fragment:  gpu.ShaderStage{Module: redMod, EntryPoint: "fs_reduce"},
+			Layouts:   []*gpu.BindGroupLayout{h.reduceLayout},
+			Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
+			Targets:   []gpu.ColorTargetState{{Format: gpu.FormatR32Float, WriteMask: gpu.ColorWriteAll}},
+			Retained:  h.retained,
 		})
-		return err
-	}
-
-	// Fragment-shader fallback path (WebGL 2 / GLES 3.0 / NoGPUCompute).
-	h.copyDepthLayout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
-		Label: h.label + ".fs_copy.layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		},
-		Retained: h.retained,
-	})
-	if err != nil {
-		return err
-	}
-	h.reduceLayout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
-		Label: h.label + ".fs_reduce.layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
-		},
-		Retained: h.retained,
-	})
-	if err != nil {
-		return err
-	}
-	h.blitLayout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
-		Label: h.label + ".fs_blit.layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		},
-		Retained: h.retained,
-	})
-	if err != nil {
-		return err
-	}
-
-	copyMod, err := gpu.CompileWGSL(hizFragCopyDepthWGSL)
-	if err != nil {
-		return fmt.Errorf("%w: compile copy depth fragment shader: %w", ErrInvalidHiZ, err)
-	}
-	h.fsCopyDepthPipe, err = dev.CreatePipeline(sc, gpu.PipelineDesc{
-		Label:     h.label + ".fs_copy",
-		Vertex:    gpu.ShaderStage{Module: copyMod, EntryPoint: "vs_hiz"},
-		Fragment:  gpu.ShaderStage{Module: copyMod, EntryPoint: "fs_copy_depth"},
-		Layouts:   []*gpu.BindGroupLayout{h.copyDepthLayout},
-		Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
-		Targets:   []gpu.ColorTargetState{{Format: gpu.FormatR32Float, WriteMask: gpu.ColorWriteAll}},
-		Retained:  h.retained,
-	})
-	if err != nil {
-		return err
-	}
-
-	redMod, err := gpu.CompileWGSL(hizFragReduceWGSL)
-	if err != nil {
-		return fmt.Errorf("%w: compile reduce fragment shader: %w", ErrInvalidHiZ, err)
-	}
-	h.fsReducePipe, err = dev.CreatePipeline(sc, gpu.PipelineDesc{
-		Label:     h.label + ".fs_reduce",
-		Vertex:    gpu.ShaderStage{Module: redMod, EntryPoint: "vs_hiz"},
-		Fragment:  gpu.ShaderStage{Module: redMod, EntryPoint: "fs_reduce"},
-		Layouts:   []*gpu.BindGroupLayout{h.reduceLayout},
-		Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
-		Targets:   []gpu.ColorTargetState{{Format: gpu.FormatR32Float, WriteMask: gpu.ColorWriteAll}},
-		Retained:  h.retained,
-	})
-	if err != nil {
-		return err
-	}
-
-	blitMod, err := gpu.CompileWGSL(hizFragBlitWGSL)
-	if err != nil {
-		return fmt.Errorf("%w: compile blit fragment shader: %w", ErrInvalidHiZ, err)
-	}
-	h.fsBlitPipe, err = dev.CreatePipeline(sc, gpu.PipelineDesc{
-		Label:     h.label + ".fs_blit",
-		Vertex:    gpu.ShaderStage{Module: blitMod, EntryPoint: "vs_hiz"},
-		Fragment:  gpu.ShaderStage{Module: blitMod, EntryPoint: "fs_blit"},
-		Layouts:   []*gpu.BindGroupLayout{h.blitLayout},
-		Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
-		Targets:   []gpu.ColorTargetState{{Format: gpu.FormatR32Float, WriteMask: gpu.ColorWriteAll}},
-		Retained:  h.retained,
 	})
 	return err
+}
+
+func (h *HiZPyramid) ensureBlitFallback() error {
+	var err error
+	if h.fsBlitPipe == nil || !h.fsBlitPipe.Valid() {
+		dev, sc := h.dev, h.baseScope
+		runInScope(sc, func() {
+			if h.blitLayout == nil || !h.blitLayout.Valid() {
+				h.blitLayout, err = dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
+					Label: h.label + ".fs_blit.layout",
+					Entries: []gpu.BindGroupLayoutEntry{
+						{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+					},
+					Retained: h.retained,
+				})
+				if err != nil {
+					return
+				}
+			}
+			var blitMod *gpu.ShaderModule
+			blitMod, err = gpu.CompileWGSL(hizFragBlitWGSL)
+			if err != nil {
+				err = fmt.Errorf("%w: compile blit fragment shader: %w", ErrInvalidHiZ, err)
+				return
+			}
+			h.fsBlitPipe, err = dev.CreatePipeline(sc, gpu.PipelineDesc{
+				Label:     h.label + ".fs_blit",
+				Vertex:    gpu.ShaderStage{Module: blitMod, EntryPoint: "vs_hiz"},
+				Fragment:  gpu.ShaderStage{Module: blitMod, EntryPoint: "fs_blit"},
+				Layouts:   []*gpu.BindGroupLayout{h.blitLayout},
+				Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
+				Targets:   []gpu.ColorTargetState{{Format: gpu.FormatR32Float, WriteMask: gpu.ColorWriteAll}},
+				Retained:  h.retained,
+			})
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if len(h.blitBGs) == int(h.mipCount) {
+		allValid := true
+		for _, bg := range h.blitBGs {
+			if bg == nil || !bg.Valid() {
+				allValid = false
+				break
+			}
+		}
+		if allValid {
+			return nil
+		}
+	}
+	bgs := make([]*gpu.BindGroup, h.mipCount)
+	runInScope(h.levelScope, func() {
+		for lvl := range h.mipCount {
+			var bg *gpu.BindGroup
+			bg, err = h.dev.CreateBindGroupDesc(h.levelScope, gpu.BindGroupDesc{
+				Label:  fmt.Sprintf("%s.blit.bg.%d", h.label, lvl),
+				Layout: h.blitLayout,
+				Entries: []gpu.BindGroupEntry{
+					{Binding: 0, Texture: h.mipTex[lvl]},
+				},
+			})
+			if err != nil {
+				return
+			}
+			bgs[lvl] = bg
+		}
+	})
+	if err != nil {
+		for _, bg := range bgs {
+			if bg != nil {
+				_ = bg.Close()
+			}
+		}
+		return err
+	}
+	h.blitBGs = bgs
+	return nil
 }
 
 func (h *HiZPyramid) allocateLevels(w, hgt uint32, deferRelease bool) error {
 	dev := h.dev
 	mipCount := gpu.MaxMipLevels(w, hgt)
-	sc := childScope(h.cx)
+	sc := ownedChildScope(h.cx)
 
 	var (
 		pyramidTex *gpu.Texture
 		mipTex     = make([]*gpu.Texture, mipCount)
 		paramBuf   *gpu.Buffer
 		reduceBGs  []*gpu.BindGroup
-		blitBGs    []*gpu.BindGroup
 		trackIDs   []uint64
 	)
 
@@ -531,11 +621,6 @@ func (h *HiZPyramid) allocateLevels(w, hgt uint32, deferRelease bool) error {
 			untrackGPUResource(id)
 		}
 		for _, bg := range reduceBGs {
-			if bg != nil {
-				_ = bg.Close()
-			}
-		}
-		for _, bg := range blitBGs {
 			if bg != nil {
 				_ = bg.Close()
 			}
@@ -556,144 +641,134 @@ func (h *HiZPyramid) allocateLevels(w, hgt uint32, deferRelease bool) error {
 	}
 
 	var err error
-	pyramidTex, err = dev.CreateTexture(sc, gpu.TextureDesc{
-		Label:     h.label + ".pyramid",
-		Dimension: gpu.Dim2D,
-		Width:     w,
-		Height:    hgt,
-		Layers:    1,
-		MipLevels: mipCount,
-		Format:    gpu.FormatR32Float,
-		Usage:     gpu.TextureSampled | gpu.TextureCopyDst | gpu.TextureCopySrc | gpu.TextureRenderAttachment,
-		Retained:  h.retained,
+	runInScope(sc, func() {
+		pyramidTex, err = dev.CreateTexture(sc, gpu.TextureDesc{
+			Label:     h.label + ".pyramid",
+			Dimension: gpu.Dim2D,
+			Width:     w,
+			Height:    hgt,
+			Layers:    1,
+			MipLevels: mipCount,
+			Format:    gpu.FormatR32Float,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst | gpu.TextureCopySrc | gpu.TextureRenderAttachment,
+			Retained:  h.retained,
+		})
+		if err != nil {
+			return
+		}
+		var pyramidBytes uint64
+		for lvl := range mipCount {
+			mw, mh := gpu.MipSize(w, hgt, lvl)
+			pyramidBytes += gpu.FormatR32Float.ByteSize(mw, mh)
+		}
+		trackIDs = append(trackIDs, trackGPUResource(sc, GPUResource{
+			Label:  h.label + ".pyramid",
+			Kind:   GPUResourceTexture,
+			Bytes:  pyramidBytes,
+			Format: gpu.FormatR32Float.String(),
+			Owner:  hizResourceOwner,
+		}))
+
+		mipUsage := gpu.TextureSampled | gpu.TextureCopySrc | gpu.TextureRenderAttachment
+		if h.useCompute {
+			mipUsage = gpu.TextureSampled | gpu.TextureCopySrc | gpu.TextureStorageBinding
+		}
+		var mipTotalBytes uint64
+		for lvl := range mipCount {
+			mw, mh := gpu.MipSize(w, hgt, lvl)
+			var t *gpu.Texture
+			t, err = dev.CreateTexture(sc, gpu.TextureDesc{
+				Label:     fmt.Sprintf("%s.mip%d", h.label, lvl),
+				Dimension: gpu.Dim2D,
+				Width:     mw,
+				Height:    mh,
+				Layers:    1,
+				MipLevels: 1,
+				Format:    gpu.FormatR32Float,
+				Usage:     mipUsage,
+				Retained:  h.retained,
+			})
+			if err != nil {
+				return
+			}
+			mipTex[lvl] = t
+			mipTotalBytes += gpu.FormatR32Float.ByteSize(mw, mh)
+		}
+		trackIDs = append(trackIDs, trackGPUResource(sc, GPUResource{
+			Label:  h.label + ".mips",
+			Kind:   GPUResourceTexture,
+			Bytes:  mipTotalBytes,
+			Format: gpu.FormatR32Float.String(),
+			Owner:  hizResourceOwner,
+		}))
+
+		// Pre-populate dynamic-offset uniform slots for levels 1..mipCount-1 for
+		// BOTH forward-Z (slots 0..mipCount-2) and reversed-Z (slots mipCount-1..2*(mipCount-1)-1),
+		// so Build needs zero per-frame WriteBuffer calls and SetReversedZ never
+		// clobbers earlier Build calls in the same encoder.
+		if mipCount > 1 {
+			perMode := uint64(mipCount - 1)
+			bufBytes := make([]byte, perMode*2*h.align)
+			for mode := range uint64(2) {
+				rev := uint32(mode)
+				for lvl := uint32(1); lvl < mipCount; lvl++ {
+					sw, sh := gpu.MipSize(w, hgt, lvl-1)
+					dw, dh := gpu.MipSize(w, hgt, lvl)
+					off := (mode*perMode + uint64(lvl-1)) * h.align
+					binary.LittleEndian.PutUint32(bufBytes[off+0:], sw)
+					binary.LittleEndian.PutUint32(bufBytes[off+4:], sh)
+					binary.LittleEndian.PutUint32(bufBytes[off+8:], dw)
+					binary.LittleEndian.PutUint32(bufBytes[off+12:], dh)
+					binary.LittleEndian.PutUint32(bufBytes[off+16:], rev)
+				}
+			}
+			paramBuf, err = dev.CreateBuffer(sc, gpu.BufferDesc{
+				Label:    h.label + ".params",
+				Size:     uint64(len(bufBytes)),
+				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+				Data:     bufBytes,
+				Retained: h.retained,
+			})
+			if err != nil {
+				return
+			}
+			trackIDs = append(trackIDs, trackGPUResource(sc, GPUResource{
+				Label: h.label + ".params",
+				Kind:  GPUResourceBuffer,
+				Bytes: paramBuf.Size(),
+				Owner: hizResourceOwner,
+			}))
+
+			reduceBGs = make([]*gpu.BindGroup, mipCount)
+			for lvl := uint32(1); lvl < mipCount; lvl++ {
+				var entries []gpu.BindGroupEntry
+				if h.useCompute {
+					entries = []gpu.BindGroupEntry{
+						{Binding: 0, Texture: mipTex[lvl-1]},
+						{Binding: 1, Texture: mipTex[lvl]},
+						{Binding: 2, Buffer: paramBuf, Size: hizParamsByteSize},
+					}
+				} else {
+					entries = []gpu.BindGroupEntry{
+						{Binding: 0, Texture: mipTex[lvl-1]},
+						{Binding: 1, Buffer: paramBuf, Size: hizParamsByteSize},
+					}
+				}
+				var bg *gpu.BindGroup
+				bg, err = dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
+					Label:   fmt.Sprintf("%s.reduce.bg.%d", h.label, lvl),
+					Layout:  h.reduceLayout,
+					Entries: entries,
+				})
+				if err != nil {
+					return
+				}
+				reduceBGs[lvl] = bg
+			}
+		}
 	})
 	if err != nil {
 		return rollback(err)
-	}
-	var pyramidBytes uint64
-	for lvl := range mipCount {
-		mw, mh := gpu.MipSize(w, hgt, lvl)
-		pyramidBytes += gpu.FormatR32Float.ByteSize(mw, mh)
-	}
-	trackIDs = append(trackIDs, trackGPUResource(sc, GPUResource{
-		Label:  h.label + ".pyramid",
-		Kind:   GPUResourceTexture,
-		Bytes:  pyramidBytes,
-		Format: gpu.FormatR32Float.String(),
-		Owner:  hizResourceOwner,
-	}))
-
-	mipUsage := gpu.TextureSampled | gpu.TextureCopySrc | gpu.TextureRenderAttachment
-	if h.useCompute {
-		mipUsage = gpu.TextureSampled | gpu.TextureCopySrc | gpu.TextureStorageBinding
-	}
-	var mipTotalBytes uint64
-	for lvl := range mipCount {
-		mw, mh := gpu.MipSize(w, hgt, lvl)
-		t, tErr := dev.CreateTexture(sc, gpu.TextureDesc{
-			Label:     fmt.Sprintf("%s.mip%d", h.label, lvl),
-			Dimension: gpu.Dim2D,
-			Width:     mw,
-			Height:    mh,
-			Layers:    1,
-			MipLevels: 1,
-			Format:    gpu.FormatR32Float,
-			Usage:     mipUsage,
-			Retained:  h.retained,
-		})
-		if tErr != nil {
-			return rollback(tErr)
-		}
-		mipTex[lvl] = t
-		mipTotalBytes += gpu.FormatR32Float.ByteSize(mw, mh)
-	}
-	trackIDs = append(trackIDs, trackGPUResource(sc, GPUResource{
-		Label:  h.label + ".mips",
-		Kind:   GPUResourceTexture,
-		Bytes:  mipTotalBytes,
-		Format: gpu.FormatR32Float.String(),
-		Owner:  hizResourceOwner,
-	}))
-
-	// Pre-populate dynamic-offset uniform slots for levels 1..mipCount-1 for
-	// BOTH forward-Z (slots 0..mipCount-2) and reversed-Z (slots mipCount-1..2*(mipCount-1)-1),
-	// so Build needs zero per-frame WriteBuffer calls and SetReversedZ never
-	// clobbers earlier Build calls in the same encoder.
-	if mipCount > 1 {
-		perMode := uint64(mipCount - 1)
-		bufBytes := make([]byte, perMode*2*h.align)
-		for mode := range uint64(2) {
-			rev := uint32(mode)
-			for lvl := uint32(1); lvl < mipCount; lvl++ {
-				sw, sh := gpu.MipSize(w, hgt, lvl-1)
-				dw, dh := gpu.MipSize(w, hgt, lvl)
-				off := (mode*perMode + uint64(lvl-1)) * h.align
-				binary.LittleEndian.PutUint32(bufBytes[off+0:], sw)
-				binary.LittleEndian.PutUint32(bufBytes[off+4:], sh)
-				binary.LittleEndian.PutUint32(bufBytes[off+8:], dw)
-				binary.LittleEndian.PutUint32(bufBytes[off+12:], dh)
-				binary.LittleEndian.PutUint32(bufBytes[off+16:], rev)
-			}
-		}
-		paramBuf, err = dev.CreateBuffer(sc, gpu.BufferDesc{
-			Label:    h.label + ".params",
-			Size:     uint64(len(bufBytes)),
-			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Data:     bufBytes,
-			Retained: h.retained,
-		})
-		if err != nil {
-			return rollback(err)
-		}
-		trackIDs = append(trackIDs, trackGPUResource(sc, GPUResource{
-			Label: h.label + ".params",
-			Kind:  GPUResourceBuffer,
-			Bytes: paramBuf.Size(),
-			Owner: hizResourceOwner,
-		}))
-
-		reduceBGs = make([]*gpu.BindGroup, mipCount)
-		for lvl := uint32(1); lvl < mipCount; lvl++ {
-			var entries []gpu.BindGroupEntry
-			if h.useCompute {
-				entries = []gpu.BindGroupEntry{
-					{Binding: 0, Texture: mipTex[lvl-1]},
-					{Binding: 1, Texture: mipTex[lvl]},
-					{Binding: 2, Buffer: paramBuf, Size: hizParamsByteSize},
-				}
-			} else {
-				entries = []gpu.BindGroupEntry{
-					{Binding: 0, Texture: mipTex[lvl-1]},
-					{Binding: 1, Buffer: paramBuf, Size: hizParamsByteSize},
-				}
-			}
-			bg, bgErr := dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
-				Label:   fmt.Sprintf("%s.reduce.bg.%d", h.label, lvl),
-				Layout:  h.reduceLayout,
-				Entries: entries,
-			})
-			if bgErr != nil {
-				return rollback(bgErr)
-			}
-			reduceBGs[lvl] = bg
-		}
-	}
-
-	if !h.useCompute {
-		blitBGs = make([]*gpu.BindGroup, mipCount)
-		for lvl := range mipCount {
-			bg, bgErr := dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
-				Label:  fmt.Sprintf("%s.blit.bg.%d", h.label, lvl),
-				Layout: h.blitLayout,
-				Entries: []gpu.BindGroupEntry{
-					{Binding: 0, Texture: mipTex[lvl]},
-				},
-			})
-			if bgErr != nil {
-				return rollback(bgErr)
-			}
-			blitBGs[lvl] = bg
-		}
 	}
 
 	// Swap in new levels; retire or release old levels safely.
@@ -721,7 +796,7 @@ func (h *HiZPyramid) allocateLevels(w, hgt uint32, deferRelease bool) error {
 	h.mipTex = mipTex
 	h.paramBuf = paramBuf
 	h.reduceBGs = reduceBGs
-	h.blitBGs = blitBGs
+	h.blitBGs = nil
 	h.trackIDs = trackIDs
 	h.depthScope = nil
 	h.depthSrc = nil
@@ -943,7 +1018,7 @@ func (h *HiZPyramid) depthBindGroup(sceneDepth *gpu.Texture) (*gpu.BindGroup, er
 	if h.depthSrc == sceneDepth && h.depthBG != nil && h.depthBG.Valid() {
 		return h.depthBG, nil
 	}
-	sc := childScope(h.cx)
+	sc := ownedChildScope(h.cx)
 	var entries []gpu.BindGroupEntry
 	if h.useCompute {
 		entries = []gpu.BindGroupEntry{
@@ -955,10 +1030,16 @@ func (h *HiZPyramid) depthBindGroup(sceneDepth *gpu.Texture) (*gpu.BindGroup, er
 			{Binding: 0, Texture: sceneDepth},
 		}
 	}
-	bg, err := h.dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
-		Label:   h.label + ".depth.bg",
-		Layout:  h.copyDepthLayout,
-		Entries: entries,
+	var (
+		bg  *gpu.BindGroup
+		err error
+	)
+	runInScope(sc, func() {
+		bg, err = h.dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
+			Label:   h.label + ".depth.bg",
+			Layout:  h.copyDepthLayout,
+			Entries: entries,
+		})
 	})
 	if err != nil {
 		disposeScope(sc)
@@ -1024,6 +1105,25 @@ func (h *HiZPyramid) Build(target RenderPassTarget, sceneDepth *gpu.Texture) err
 		return fmt.Errorf("%w: sceneDepth dimensions %dx%d do not match HiZPyramid %dx%d (call Resize first)", ErrInvalidHiZ, td.Width, td.Height, h.width, h.height)
 	}
 
+	var ct hiZComputeTarget
+	if h.useCompute {
+		var ok bool
+		ct, ok = target.(hiZComputeTarget)
+		if !ok {
+			return fmt.Errorf("%w: compute HiZPyramid requires *gpu.Encoder or *gpu.Frame target", ErrInvalidHiZ)
+		}
+	}
+
+	var blitNeeded bool
+	if !h.useCompute {
+		if _, ok := target.(hiZCopyTarget); !ok {
+			blitNeeded = true
+			if err := h.ensureBlitFallback(); err != nil {
+				return err
+			}
+		}
+	}
+
 	depthBG, err := h.depthBindGroup(sceneDepth)
 	if err != nil {
 		return err
@@ -1036,10 +1136,6 @@ func (h *HiZPyramid) Build(target RenderPassTarget, sceneDepth *gpu.Texture) err
 	}
 
 	if h.useCompute {
-		ct, ok := target.(hiZComputeTarget)
-		if !ok {
-			return fmt.Errorf("%w: compute HiZPyramid requires *gpu.Encoder or *gpu.Frame target", ErrInvalidHiZ)
-		}
 		// Level 0: load depth_tex -> mipTex[0].
 		cp := ct.BeginComputePass()
 		if cp == nil {
@@ -1125,10 +1221,11 @@ func (h *HiZPyramid) Build(target RenderPassTarget, sceneDepth *gpu.Texture) err
 		rp.End()
 	}
 
-	if ct, ok := target.(hiZCopyTarget); ok {
+	if !blitNeeded {
+		copyTarget := target.(hiZCopyTarget)
 		for lvl := range h.mipCount {
 			mw, mh := gpu.MipSize(h.width, h.height, lvl)
-			ct.CopyTextureToTexture(
+			copyTarget.CopyTextureToTexture(
 				gpu.TextureCopy{Texture: h.mipTex[lvl]},
 				gpu.TextureCopy{Texture: h.pyramidTex, MipLevel: lvl},
 				mw, mh, 1,
