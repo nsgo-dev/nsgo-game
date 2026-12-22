@@ -290,6 +290,8 @@ type TouchSkinRegion struct {
 	OffsetX, OffsetY float32
 	// Width and Height are the untrimmed picture's size, which TouchControls stretches over the control; 0 uses W and H.
 	Width, Height float32
+	// FlipX and FlipY draw the stored picture mirrored left to right and top to bottom inside the untrimmed picture, as a sprite.Frame's do, so a region can reuse another's pixels, such as a d-pad's left arrow drawn from its right one. The other fields describe the stored, unmirrored picture.
+	FlipX, FlipY bool
 }
 
 // TouchSkinRegions finds the region an atlas holds under name, reporting false when it holds none. A game backs it with the atlas a layout's atlas field names:
@@ -298,7 +300,7 @@ type TouchSkinRegion struct {
 //	// ...
 //	err = touch.SetSkinRegions(func(name string) (input.TouchSkinRegion, bool) {
 //		f, ok := atlas.Frames[name]
-//		return input.TouchSkinRegion{Image: atlas.Image, X: f.X, Y: f.Y, W: f.W, H: f.H, OffsetX: f.OffsetX, OffsetY: f.OffsetY, Width: f.Width, Height: f.Height}, ok
+//		return input.TouchSkinRegion{Image: atlas.Image, X: f.X, Y: f.Y, W: f.W, H: f.H, OffsetX: f.OffsetX, OffsetY: f.OffsetY, Width: f.Width, Height: f.Height, FlipX: f.FlipX, FlipY: f.FlipY}, ok
 //	})
 type TouchSkinRegions func(name string) (TouchSkinRegion, bool)
 
@@ -367,6 +369,8 @@ func (t *TouchControls) build(l TouchLayout) error {
 	entries := make([]touchEntry, 0, len(l.Controls))
 	var warnings []*loaderr.Error
 	for i, spec := range l.Controls {
+		// The entry keeps its own copy, so a caller changing l's skin afterwards cannot change what Draw draws behind checkSkinRegions.
+		spec = cloneTouchSpec(spec)
 		touchRegistry.RLock()
 		factory := touchRegistry.kinds[spec.Kind]
 		_, iconKnown := touchRegistry.icons[spec.Icon]
@@ -902,7 +906,23 @@ func drawSkinRegion(d *core.Drawing, r TouchSkinRegion, frame core.Bounds) {
 	}
 	sx, sy := float32(frame.Size.Width)/pw, float32(frame.Size.Height)/ph
 	x, y := float32(frame.Origin.X)+r.OffsetX*sx, float32(frame.Origin.Y)+r.OffsetY*sy
+	if !r.FlipX && !r.FlipY {
+		d.DrawImageFrom(r.Image, r.X, r.Y, r.W, r.H, x, y, r.W*sx, r.H*sy)
+		return
+	}
+	// Mirror about the frame's center, which is the untrimmed picture's once stretched over it.
+	mx, my := float32(1), float32(1)
+	if r.FlipX {
+		mx = -1
+	}
+	if r.FlipY {
+		my = -1
+	}
+	cx, cy := float32(frame.Origin.X)+float32(frame.Size.Width)/2, float32(frame.Origin.Y)+float32(frame.Size.Height)/2
+	d.Save()
+	d.Translate(cx, cy).Scale(mx, my).Translate(-cx, -cy)
 	d.DrawImageFrom(r.Image, r.X, r.Y, r.W, r.H, x, y, r.W*sx, r.H*sy)
+	d.Restore()
 }
 
 // Controls describes every control in layout order, with where it is on screen.

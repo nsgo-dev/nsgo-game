@@ -313,7 +313,7 @@ if err != nil {
 }
 err = touch.SetSkinRegions(func(name string) (input.TouchSkinRegion, bool) {
 	f, ok := atlas.Frames[name]
-	return input.TouchSkinRegion{Image: atlas.Image, X: f.X, Y: f.Y, W: f.W, H: f.H, OffsetX: f.OffsetX, OffsetY: f.OffsetY, Width: f.Width, Height: f.Height}, ok
+	return input.TouchSkinRegion{Image: atlas.Image, X: f.X, Y: f.Y, W: f.W, H: f.H, OffsetX: f.OffsetX, OffsetY: f.OffsetY, Width: f.Width, Height: f.Height, FlipX: f.FlipX, FlipY: f.FlipY}, ok
 })
 ```
 
