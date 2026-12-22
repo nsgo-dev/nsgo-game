@@ -536,3 +536,388 @@ func TestGLTFModePointsBuildRenderAndDynamicLifecycle(t *testing.T) {
 		t.Fatalf("tracked point_cloud resources after renderer.Close = %d, want %d (leak!)", got, beforeTracked)
 	}
 }
+
+func TestGLTFModePointsNormalizedColorsControlsSanitizationAndFog(t *testing.T) {
+	// 1. Build a GLB with UNSIGNED_BYTE normalized VEC3 COLOR_0 and UNSIGNED_SHORT normalized VEC4 COLOR_0.
+	var bin []byte
+	type bvDesc struct {
+		Buffer     int `json:"buffer"`
+		ByteOffset int `json:"byteOffset"`
+		ByteLength int `json:"byteLength"`
+	}
+	type accDesc struct {
+		BufferView    int       `json:"bufferView"`
+		ComponentType int       `json:"componentType"`
+		Normalized    bool      `json:"normalized,omitempty"`
+		Count         int       `json:"count"`
+		Type          string    `json:"type"`
+		Min           []float32 `json:"min,omitempty"`
+		Max           []float32 `json:"max,omitempty"`
+	}
+	var bufferViews []bvDesc
+	var accessors []accDesc
+
+	appendVec3 := func(pts []math3d.Vec3) int {
+		for len(bin)%4 != 0 {
+			bin = append(bin, 0)
+		}
+		off := len(bin)
+		minV := [3]float32{pts[0].X, pts[0].Y, pts[0].Z}
+		maxV := minV
+		for _, p := range pts {
+			for _, f := range [3]float32{p.X, p.Y, p.Z} {
+				bin = binary.LittleEndian.AppendUint32(bin, math.Float32bits(f))
+			}
+			minV[0], maxV[0] = min(minV[0], p.X), max(maxV[0], p.X)
+			minV[1], maxV[1] = min(minV[1], p.Y), max(maxV[1], p.Y)
+			minV[2], maxV[2] = min(minV[2], p.Z), max(maxV[2], p.Z)
+		}
+		bv := len(bufferViews)
+		bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: off, ByteLength: len(bin) - off})
+		acc := len(accessors)
+		accessors = append(accessors, accDesc{
+			BufferView: bv, ComponentType: 5126, Count: len(pts), Type: "VEC3", Min: minV[:], Max: maxV[:],
+		})
+		return acc
+	}
+
+	// Left point: UNSIGNED_BYTE normalized VEC3 (255, 0, 0) -> red
+	u8Pos := appendVec3([]math3d.Vec3{{X: -1.0, Y: 0.4, Z: 0.5}})
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	u8Off := len(bin)
+	bin = append(bin, 255, 0, 0, 0) // 3 bytes + pad
+	u8BV := len(bufferViews)
+	bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: u8Off, ByteLength: 3})
+	u8Col := len(accessors)
+	accessors = append(accessors, accDesc{
+		BufferView: u8BV, ComponentType: 5121, Normalized: true, Count: 1, Type: "VEC3",
+	})
+
+	// Right point: UNSIGNED_SHORT normalized VEC4 (0, 65535, 65535, 65535) -> cyan
+	u16Pos := appendVec3([]math3d.Vec3{{X: 1.0, Y: 0.4, Z: 0.5}})
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	u16Off := len(bin)
+	for _, v := range []uint16{0, 65535, 65535, 65535} {
+		bin = binary.LittleEndian.AppendUint16(bin, v)
+	}
+	u16BV := len(bufferViews)
+	bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: u16Off, ByteLength: 8})
+	u16Col := len(accessors)
+	accessors = append(accessors, accDesc{
+		BufferView: u16BV, ComponentType: 5123, Normalized: true, Count: 1, Type: "VEC4",
+	})
+
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	gltfJSON := map[string]any{
+		"asset":       map[string]any{"version": "2.0"},
+		"scene":       0,
+		"scenes":      []any{map[string]any{"name": "main", "nodes": []int{0, 1}}},
+		"buffers":     []any{map[string]any{"byteLength": len(bin)}},
+		"bufferViews": bufferViews,
+		"accessors":   accessors,
+		"meshes": []any{
+			map[string]any{"name": "u8_pts", "primitives": []any{map[string]any{
+				"mode": int(gltf.ModePoints), "attributes": map[string]int{"POSITION": u8Pos, "COLOR_0": u8Col},
+			}}},
+			map[string]any{"name": "u16_pts", "primitives": []any{map[string]any{
+				"mode": int(gltf.ModePoints), "attributes": map[string]int{"POSITION": u16Pos, "COLOR_0": u16Col},
+			}}},
+		},
+		"nodes": []any{
+			map[string]any{"name": "u8_node", "mesh": 0},
+			map[string]any{"name": "u16_node", "mesh": 1},
+		},
+	}
+	jsonBytes, err := json.Marshal(gltfJSON)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	for len(jsonBytes)%4 != 0 {
+		jsonBytes = append(jsonBytes, ' ')
+	}
+	totalLen := 12 + 8 + len(jsonBytes) + 8 + len(bin)
+	glb := make([]byte, 0, totalLen)
+	glb = binary.LittleEndian.AppendUint32(glb, 0x46546C67)
+	glb = binary.LittleEndian.AppendUint32(glb, 2)
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(totalLen))
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(len(jsonBytes)))
+	glb = binary.LittleEndian.AppendUint32(glb, 0x4E4F534A)
+	glb = append(glb, jsonBytes...)
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(len(bin)))
+	glb = binary.LittleEndian.AppendUint32(glb, 0x004E4942)
+	glb = append(glb, bin...)
+
+	parsed, err := gltf.Load(glb, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load normalized COLOR_0: %v", err)
+	}
+
+	f32p := func(v float32) *float32 { return &v }
+	fvDensity := float32(0.05)
+	sceneDoc := &sceneformat.SceneDoc{
+		Version: 4,
+		Name:    "gltf_points_extras",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "norm_pts", Model: "norm.glb"},
+				{
+					ID:     "occ_box",
+					Mesh:   "box",
+					PosZ:   0,
+					ScaleX: f32p(1.2),
+					ScaleY: f32p(1.2),
+					ScaleZ: f32p(0.1),
+					Tint:   "#0000ff",
+				},
+				{
+					ID:     "fog_box",
+					PosZ:   -2,
+					ScaleX: f32p(4),
+					ScaleY: f32p(4),
+					ScaleZ: f32p(2),
+					FogVolume: &sceneformat.FogVolumeDoc{
+						Density: &fvDensity,
+						Color:   "#203040",
+					},
+				},
+			},
+		}},
+	}
+	root := scene3d.NewNode("root")
+	built, err := scenemodel.Build(sceneDoc, root, pointTestModelResolver{"norm.glb": parsed})
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+	if len(built.PointClouds) != 2 {
+		t.Fatalf("len(built.PointClouds) = %d, want 2", len(built.PointClouds))
+	}
+	built.PointClouds[0].Size = 14
+	built.PointClouds[1].Size = 14
+	// Put u16_node on Layer 2 so LayerMask filtering can be verified.
+	built.PointClouds[1].Node.Layer = 1 << 1
+
+	// Add programmatic PointCloudDrawables for:
+	// (a) NoDepthTest + RenderOrder overlay point BEHIND blue box (z = -1) -> must draw OVER blue box!
+	overlayNode := scene3d.NewNode("overlay_pts")
+	overlayNode.RenderOrder = 10
+	_ = root.AddChild(overlayNode)
+	built.PointClouds = append(built.PointClouds, &scenemodel.PointCloudDrawable{
+		Node:   overlayNode,
+		Object: "overlay_pts",
+		Cloud: render3d.PointCloud{
+			Positions:    []math3d.Vec3{{X: 0, Y: 0.25, Z: -1.0}},
+			LinearColors: [][4]float32{{1, 1, 0, 1}},
+		},
+		Material: scenemodel.Material{
+			BaseColor:   math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+			AlphaMode:   render3d.AlphaOpaque,
+			NoDepthTest: true,
+		},
+		Size:        12,
+		LocalBounds: math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0.25, Z: -1.0}, Max: math3d.Vec3{X: 0, Y: 0.25, Z: -1.0}},
+	})
+
+	// (b) Transparent AlphaBlend green point in front of box -> must render in FogVolume path!
+	fogTransNode := scene3d.NewNode("fog_trans_pts")
+	_ = root.AddChild(fogTransNode)
+	built.PointClouds = append(built.PointClouds, &scenemodel.PointCloudDrawable{
+		Node:   fogTransNode,
+		Object: "fog_trans_pts",
+		Cloud: render3d.PointCloud{
+			Positions:    []math3d.Vec3{{X: 0, Y: -0.35, Z: 0.6}},
+			LinearColors: [][4]float32{{0, 1, 0, 1}},
+		},
+		Material: scenemodel.Material{
+			BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 0.9},
+			AlphaMode: render3d.AlphaBlend,
+		},
+		Size:        12,
+		LocalBounds: math3d.AABB{Min: math3d.Vec3{X: 0, Y: -0.35, Z: 0.6}, Max: math3d.Vec3{X: 0, Y: -0.35, Z: 0.6}},
+	})
+
+	// (c) Unsanitized material values (NaN/negative BaseColor, Emissive, Size) -> must sanitize and still render magenta!
+	badMatNode := scene3d.NewNode("sanitized_pts")
+	_ = root.AddChild(badMatNode)
+	nan := float32(math.NaN())
+	built.PointClouds = append(built.PointClouds, &scenemodel.PointCloudDrawable{
+		Node:   badMatNode,
+		Object: "sanitized_pts",
+		Cloud: render3d.PointCloud{
+			Positions:    []math3d.Vec3{{X: -1.2, Y: -0.8, Z: 0.5}},
+			LinearColors: [][4]float32{{1, 0, 1, 1}},
+		},
+		Material: scenemodel.Material{
+			BaseColor: math3d.Vec4{X: 1, Y: -2, Z: 1, W: nan},
+			Emissive:  math3d.Vec3{X: -1, Y: nan, Z: 0},
+			AlphaMode: render3d.AlphaOpaque,
+		},
+		Size:        -5, // sanitized -> 0 -> DefaultPointSize
+		LocalBounds: math3d.AABB{Min: math3d.Vec3{X: -1.2, Y: -0.8, Z: 0.5}, Max: math3d.Vec3{X: -1.2, Y: -0.8, Z: 0.5}},
+	})
+
+	// (d) SizeAttenuation=true point whose center is slightly OUTSIDE the right frustum edge
+	//     (at z=0, camera z=4, fov=60deg -> half-width at z=0 is 4*tan(30deg) ≈ 2.309).
+	//     Center at x=2.55 is outside frustum, but world-space Size=1.2 (radius 0.6) extends to x=1.95 (inside!).
+	edgeNode := scene3d.NewNode("edge_atten_pts")
+	_ = root.AddChild(edgeNode)
+	built.PointClouds = append(built.PointClouds, &scenemodel.PointCloudDrawable{
+		Node:   edgeNode,
+		Object: "edge_atten_pts",
+		Cloud: render3d.PointCloud{
+			Positions:    []math3d.Vec3{{X: 2.55, Y: -0.8, Z: 0.0}},
+			LinearColors: [][4]float32{{1, 0.5, 0, 1}},
+		},
+		Material: scenemodel.Material{
+			BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+			AlphaMode: render3d.AlphaOpaque,
+		},
+		Size:            1.2,
+		SizeAttenuation: true,
+		LocalBounds:     math3d.AABB{Min: math3d.Vec3{X: 2.55, Y: -0.8, Z: 0.0}, Max: math3d.Vec3{X: 2.55, Y: -0.8, Z: 0.0}},
+	})
+
+	const sz = 128
+	sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	renderer, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "test.gltf_points_extras",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("scenemodel.NewRenderer: %v", err)
+	}
+	defer renderer.Close()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 0.2, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	renderFrame := func() *image.RGBA {
+		renderer.BeginFrame()
+		if _, err := renderer.Prepare(cam, render3d.LightRig{}); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		renderer.RecordScene(enc, gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+			DepthStencil: &gpu.DepthStencilAttachment{
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreStore,
+				ClearDepth:   1.0,
+			},
+		})
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error: %v", err)
+		}
+		return sr.Image()
+	}
+
+	img := renderFrame()
+	var redU8, cyanU16, yellowOverlay, greenFogTrans, magentaSanitized, orangeEdge int
+	for y := range sz {
+		for x := range sz {
+			c := img.RGBAAt(x, y)
+			if x < sz/2 && y < sz/2 && c.R > 200 && c.G < 40 && c.B < 40 {
+				redU8++
+			}
+			if x > sz/2 && y < sz/2 && c.G > 200 && c.B > 200 && c.R < 40 {
+				cyanU16++
+			}
+			if x >= sz/2-12 && x <= sz/2+12 && y < sz/2 && c.R > 200 && c.G > 200 && c.B < 40 {
+				yellowOverlay++
+			}
+			if x >= sz/2-12 && x <= sz/2+12 && y > sz/2 && c.G > 140 && c.R < 40 && c.B < 60 {
+				greenFogTrans++
+			}
+			if x < sz/2 && y > sz/2 && c.R > 200 && c.B > 200 && c.G < 40 {
+				magentaSanitized++
+			}
+			if x > sz-24 && y > sz/2 && c.R > 200 && c.G > 120 && c.G < 220 && c.B < 40 {
+				orangeEdge++
+			}
+		}
+	}
+	if redU8 < 80 {
+		t.Errorf("UNSIGNED_BYTE normalized COLOR_0 red point = %d px, want >= 80", redU8)
+	}
+	if cyanU16 < 80 {
+		t.Errorf("UNSIGNED_SHORT normalized COLOR_0 cyan point = %d px, want >= 80", cyanU16)
+	}
+	if yellowOverlay < 60 {
+		t.Errorf("NoDepthTest yellow overlay point behind box = %d px, want >= 60", yellowOverlay)
+	}
+	if greenFogTrans < 50 {
+		t.Errorf("AlphaBlend green point in FogVolume scene = %d px, want >= 50", greenFogTrans)
+	}
+	if magentaSanitized < 8 {
+		t.Errorf("sanitized NaN/negative material point = %d px, want >= 8", magentaSanitized)
+	}
+	if orangeEdge < 20 {
+		t.Errorf("SizeAttenuation=true edge point (center outside frustum, radius overlapping) was culled: %d px", orangeEdge)
+	}
+
+	// LayerMask filtering: mask to layer 1 only -> cyan point on layer 2 disappears, red point on layer 1 stays.
+	renderer.SetLayerMask(1)
+	imgLayer1 := renderFrame()
+	var cyanFiltered, redKept int
+	for y := 0; y < sz/2; y++ {
+		for x := range sz {
+			c := imgLayer1.RGBAAt(x, y)
+			if x > sz/2 && c.G > 200 && c.B > 200 && c.R < 40 {
+				cyanFiltered++
+			}
+			if x < sz/2 && c.R > 200 && c.G < 40 && c.B < 40 {
+				redKept++
+			}
+		}
+	}
+	if cyanFiltered != 0 || redKept < 80 {
+		t.Fatalf("LayerMask(1): cyanFiltered=%d (want 0), redKept=%d (want >= 80)", cyanFiltered, redKept)
+	}
+	renderer.SetLayerMask(0)
+
+	// SetScissorRect clips the right half (x >= sz/2) cleanly.
+	renderer.SetScissorRect(0, 0, sz/2, sz)
+	imgScissor := renderFrame()
+	for y := 0; y < sz/2; y++ {
+		for x := sz / 2; x < sz; x++ {
+			c := imgScissor.RGBAAt(x, y)
+			if c.G > 200 && c.B > 200 && c.R < 40 {
+				t.Fatalf("SetScissorRect failed to clip cyan point at (%d,%d)", x, y)
+			}
+		}
+	}
+	renderer.ClearScissorRect()
+
+	// SetViewportRect confines rendering into the top-left quadrant (sz/2 x sz/2).
+	renderer.SetViewportRect(0, 0, sz/2, sz/2)
+	imgVP := renderFrame()
+	var bottomRightLit int
+	for y := sz / 2; y < sz; y++ {
+		for x := sz / 2; x < sz; x++ {
+			c := imgVP.RGBAAt(x, y)
+			if c.R > 10 || c.G > 10 || c.B > 10 {
+				bottomRightLit++
+			}
+		}
+	}
+	if bottomRightLit != 0 {
+		t.Fatalf("SetViewportRect(0,0,sz/2,sz/2) leaked %d lit pixels into bottom-right quadrant", bottomRightLit)
+	}
+	renderer.ClearViewportRect()
+}

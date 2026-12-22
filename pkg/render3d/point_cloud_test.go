@@ -6,11 +6,14 @@ import (
 	"image/color"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestPointCloudValidationAndConstructors(t *testing.T) {
@@ -946,5 +949,677 @@ func TestPointsPipelineSingleGammaSRGBTarget(t *testing.T) {
 	c := img.RGBAAt(sz/2, sz/2)
 	if c.R < 115 || c.R > 142 {
 		t.Fatalf("sRGB target mid-gray center = %+v, want ~128 (single gamma, no double encoding)", c)
+	}
+}
+
+func TestPointCloudBoundsMixedFiniteAndNonFinite(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	pc := render3d.PointCloud{
+		Positions: []math3d.Vec3{
+			{X: nan, Y: 10, Z: 10},
+			{X: -2, Y: 3, Z: -4},
+			{X: inf, Y: -99, Z: 0},
+			{X: 5, Y: -1, Z: 2},
+			{X: 0, Y: float32(math.Inf(-1)), Z: 0},
+		},
+	}
+	b := pc.Bounds()
+	if b.Min != (math3d.Vec3{X: -2, Y: -1, Z: -4}) || b.Max != (math3d.Vec3{X: 5, Y: 3, Z: 2}) {
+		t.Fatalf("Bounds() with mixed finite/NaN/Inf = %+v, want [-2,-1,-4]..[5,3,2]", b)
+	}
+}
+
+func TestPointsPipelineMidFrameGrowthUpdateDeferredRetirement(t *testing.T) {
+	const sz = 128
+	sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 0.2, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.Write(render3d.NewCameraUniform(cam))
+
+	countTracked := func() int {
+		n := 0
+		for _, r := range render3d.Resources() {
+			if r.Owner == "point_cloud" {
+				n++
+			}
+		}
+		return n
+	}
+	before := countTracked()
+
+	pipe, err := render3d.NewPointsPipeline(nil, dev, render3d.PointsPipelineOptions{
+		Label:        "test.points.midframe_growth",
+		ColorFormat:  gpu.FormatRGBA8Unorm,
+		DepthFormat:  gpu.FormatDepth24Plus,
+		CameraLayout: camBuf.Layout(),
+	})
+	if err != nil {
+		t.Fatalf("NewPointsPipeline: %v", err)
+	}
+	defer pipe.Close()
+
+	// Start with capacity 1 (red point on the left).
+	cloud, err := render3d.UploadPointCloud(nil, dev, render3d.PointCloud{
+		Positions:    []math3d.Vec3{{X: -1.1, Y: 0, Z: 0}},
+		LinearColors: [][4]float32{{1, 0, 0, 1}},
+	}, render3d.PointCloudUpload{Label: "midframe"})
+	if err != nil {
+		t.Fatalf("UploadPointCloud: %v", err)
+	}
+	defer cloud.Close()
+
+	cloud.BeginFrame()
+	pipe.BeginFrame()
+	trackedBeforeGrowth := countTracked()
+
+	mat := render3d.DefaultPointsMaterial()
+	mat.Size = 14
+
+	// Record Draw 1, grow cloud mid-encoder, record Draw 2, THEN submit the encoder.
+	img := renderSoftwareFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+		if err := pipe.Draw(pass, camBuf.BindGroup(), cloud, mat, render3d.PointsDrawOptions{
+			Resolution: math3d.Vec2{X: sz, Y: sz},
+		}); err != nil {
+			t.Errorf("Draw 1: %v", err)
+		}
+		// Reallocate cloud (> capacity 1) mid-encoder; old buffer must stay alive until BeginFrame.
+		if err := cloud.Update(dev, render3d.PointCloud{
+			Positions: []math3d.Vec3{
+				{X: 1.0, Y: -0.4, Z: 0},
+				{X: 1.0, Y: 0.4, Z: 0},
+				{X: 1.4, Y: 0.0, Z: 0},
+			},
+			LinearColors: [][4]float32{
+				{0, 1, 0, 1},
+				{0, 1, 0, 1},
+				{0, 1, 0, 1},
+			},
+		}); err != nil {
+			t.Errorf("mid-encoder Update: %v", err)
+		}
+		if err := pipe.Draw(pass, camBuf.BindGroup(), cloud, mat, render3d.PointsDrawOptions{
+			Resolution: math3d.Vec2{X: sz, Y: sz},
+		}); err != nil {
+			t.Errorf("Draw 2: %v", err)
+		}
+	})
+
+	redPx := countMatchingPixels(img, func(c color.RGBA) bool { return c.R > 200 && c.G < 30 && c.B < 30 })
+	greenPx := countMatchingPixels(img, func(c color.RGBA) bool { return c.G > 200 && c.R < 30 && c.B < 30 })
+	if redPx < 100 || greenPx < 250 {
+		t.Fatalf("mid-encoder growth Update broke earlier or later draw: red=%d px, green=%d px", redPx, greenPx)
+	}
+	// Retired old buffer is still tracked until BeginFrame drains it.
+	if got := countTracked(); got != trackedBeforeGrowth+1 {
+		t.Fatalf("tracked resources before BeginFrame = %d, want %d (old buffer retired, not yet closed)", got, trackedBeforeGrowth+1)
+	}
+	cloud.BeginFrame()
+	if got := countTracked(); got != trackedBeforeGrowth {
+		t.Fatalf("tracked resources after cloud.BeginFrame = %d, want %d (retired buffer drained)", got, trackedBeforeGrowth)
+	}
+	_ = cloud.Close()
+	_ = pipe.Close()
+	if got := countTracked(); got != before {
+		t.Fatalf("tracked resources after Close = %d, want %d (leak!)", got, before)
+	}
+}
+
+func TestPointsPipelineOrthographicCameraAndBehindClipping(t *testing.T) {
+	const sz = 128
+	for _, reversedZ := range []bool{false, true} {
+		name := "std_z"
+		if reversedZ {
+			name = "rev_z"
+		}
+		t.Run("ortho_"+name, func(t *testing.T) {
+			sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+			defer sr.Close()
+			dev := sr.Device()
+
+			camBuf, err := render3d.NewCameraBuffer(nil, dev)
+			if err != nil {
+				t.Fatalf("NewCameraBuffer: %v", err)
+			}
+			defer camBuf.Close()
+
+			// Orthographic camera: height 4 world units across 128 px -> 32 px per world unit.
+			ortho := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, 4, 1, 0.5, 20)
+			ortho.Projection.ReversedZ = reversedZ
+			ortho.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+			camBuf.Write(render3d.NewCameraUniform(ortho))
+
+			pipe, err := render3d.NewPointsPipeline(nil, dev, render3d.PointsPipelineOptions{
+				Label:        "test.points.ortho." + name,
+				ColorFormat:  gpu.FormatRGBA8Unorm,
+				DepthFormat:  gpu.FormatDepth24Plus,
+				ReversedZ:    reversedZ,
+				CameraLayout: camBuf.Layout(),
+			})
+			if err != nil {
+				t.Fatalf("NewPointsPipeline: %v", err)
+			}
+			defer pipe.Close()
+
+			cloud, err := render3d.UploadPointCloud(nil, dev, render3d.PointCloud{
+				Positions: []math3d.Vec3{
+					{X: -0.8, Y: 0, Z: 1.0},  // nearer
+					{X: 0.8, Y: 0, Z: -2.0},  // farther
+					{X: 0.0, Y: 0, Z: 3.8},   // behind near plane (z_dist = 0.2 < near 0.5)
+				},
+				LinearColors: [][4]float32{
+					{1, 0, 0, 1},
+					{0, 1, 0, 1},
+					{0, 0, 1, 1},
+				},
+			}, render3d.PointCloudUpload{Label: "ortho_pts"})
+			if err != nil {
+				t.Fatalf("UploadPointCloud: %v", err)
+			}
+			defer cloud.Close()
+
+			// 1. Ortho with SizeAttenuation=true (world-space diameter 0.5 -> ~16 px for both near & far in ortho!).
+			matWorld := render3d.DefaultPointsMaterial()
+			matWorld.Size = 0.5
+			matWorld.SizeAttenuation = true
+			imgW := renderSoftwareFrame(t, sr, render3d.ClearDepth(reversedZ), func(pass *gpu.RenderPass) {
+				if err := pipe.Draw(pass, camBuf.BindGroup(), cloud, matWorld, render3d.PointsDrawOptions{
+					Resolution: math3d.Vec2{X: sz, Y: sz},
+				}); err != nil {
+					t.Errorf("Draw ortho world: %v", err)
+				}
+			})
+			redW := countMatchingPixels(imgW, func(c color.RGBA) bool { return c.R > 200 && c.G < 30 && c.B < 30 })
+			greenW := countMatchingPixels(imgW, func(c color.RGBA) bool { return c.G > 200 && c.R < 30 && c.B < 30 })
+			blueW := countMatchingPixels(imgW, func(c color.RGBA) bool { return c.B > 200 && c.R < 30 && c.G < 30 })
+			if redW < 180 || greenW < 180 || math.Abs(float64(redW-greenW)) > 40 {
+				t.Fatalf("ortho SizeAttenuation=true: red=%d green=%d, want ~256 px each", redW, greenW)
+			}
+			if blueW != 0 {
+				t.Fatalf("ortho near-clipped blue point rendered %d px, want 0", blueW)
+			}
+
+			// 2. Ortho with SizeAttenuation=false (10 px constant).
+			matPx := render3d.DefaultPointsMaterial()
+			matPx.Size = 10
+			matPx.SizeAttenuation = false
+			pipe.BeginFrame()
+			imgP := renderSoftwareFrame(t, sr, render3d.ClearDepth(reversedZ), func(pass *gpu.RenderPass) {
+				if err := pipe.Draw(pass, camBuf.BindGroup(), cloud, matPx, render3d.PointsDrawOptions{
+					Resolution: math3d.Vec2{X: sz, Y: sz},
+				}); err != nil {
+					t.Errorf("Draw ortho px: %v", err)
+				}
+			})
+			redP := countMatchingPixels(imgP, func(c color.RGBA) bool { return c.R > 200 && c.G < 30 && c.B < 30 })
+			if redP < 70 || redP > 130 {
+				t.Fatalf("ortho SizeAttenuation=false (10 px): red=%d px, want ~100 px", redP)
+			}
+		})
+
+		// Perspective clipping of points behind camera (clip.w <= 0) and behind near plane.
+		t.Run("persp_clip_"+name, func(t *testing.T) {
+			sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+			defer sr.Close()
+			dev := sr.Device()
+
+			camBuf, err := render3d.NewCameraBuffer(nil, dev)
+			if err != nil {
+				t.Fatalf("NewCameraBuffer: %v", err)
+			}
+			defer camBuf.Close()
+			cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 1.0, 50)
+			cam.Projection.ReversedZ = reversedZ
+			cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+			camBuf.Write(render3d.NewCameraUniform(cam))
+
+			pipe, err := render3d.NewPointsPipeline(nil, dev, render3d.PointsPipelineOptions{
+				Label:        "test.points.clip." + name,
+				ColorFormat:  gpu.FormatRGBA8Unorm,
+				DepthFormat:  gpu.FormatDepth24Plus,
+				ReversedZ:    reversedZ,
+				CameraLayout: camBuf.Layout(),
+			})
+			if err != nil {
+				t.Fatalf("NewPointsPipeline: %v", err)
+			}
+			defer pipe.Close()
+
+			// Behind camera (z=6 -> clip.w = -2), at camera (z=4 -> clip.w = 0), behind near plane (z=3.5 -> dist 0.5 < near 1.0).
+			cloud, err := render3d.UploadPointCloud(nil, dev, render3d.PointCloud{
+				Positions: []math3d.Vec3{
+					{X: 0, Y: 0, Z: 6.0},
+					{X: 0, Y: 0, Z: 4.0},
+					{X: 0, Y: 0, Z: 3.5},
+				},
+				LinearColors: [][4]float32{
+					{1, 0, 0, 1},
+					{0, 1, 0, 1},
+					{0, 0, 1, 1},
+				},
+			}, render3d.PointCloudUpload{Label: "behind"})
+			if err != nil {
+				t.Fatalf("UploadPointCloud: %v", err)
+			}
+			defer cloud.Close()
+
+			mat := render3d.DefaultPointsMaterial()
+			mat.Size = 1.0
+			mat.SizeAttenuation = true
+			img := renderSoftwareFrame(t, sr, render3d.ClearDepth(reversedZ), func(pass *gpu.RenderPass) {
+				if err := pipe.Draw(pass, camBuf.BindGroup(), cloud, mat, render3d.PointsDrawOptions{
+					Resolution: math3d.Vec2{X: sz, Y: sz},
+				}); err != nil {
+					t.Errorf("Draw behind: %v", err)
+				}
+			})
+			anyLit := countMatchingPixels(img, func(c color.RGBA) bool { return c.R > 0 || c.G > 0 || c.B > 0 })
+			if anyLit != 0 {
+				t.Fatalf("points behind camera / near plane rendered %d pixels, want 0", anyLit)
+			}
+		})
+	}
+}
+
+func TestPointsPipelineNonUniformScaleSubRangeAspectLinearAndSubUnitFastPath(t *testing.T) {
+	// 1. Non-square viewport (160x80): CircleDisc stays circular in pixels (dx ≈ dy) + non-uniform scale + sub-range + sub-unit fast path.
+	const w, h = 160, 80
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), float32(w)/float32(h), 0.2, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.Write(render3d.NewCameraUniform(cam))
+
+	pipe, err := render3d.NewPointsPipeline(nil, dev, render3d.PointsPipelineOptions{
+		Label:        "test.points.aspect",
+		ColorFormat:  gpu.FormatRGBA8Unorm,
+		DepthFormat:  gpu.FormatDepth24Plus,
+		CameraLayout: camBuf.Layout(),
+	})
+	if err != nil {
+		t.Fatalf("NewPointsPipeline: %v", err)
+	}
+	defer pipe.Close()
+
+	// CircleDisc on 2:1 non-square viewport must have horizontal span ≈ vertical span.
+	centerCloud, err := render3d.UploadPointCloud(nil, dev, render3d.PointCloud{
+		Positions:    []math3d.Vec3{{X: 0, Y: 0, Z: 0}},
+		LinearColors: [][4]float32{{1, 0, 0, 1}},
+	}, render3d.PointCloudUpload{Label: "center"})
+	if err != nil {
+		t.Fatalf("UploadPointCloud: %v", err)
+	}
+	defer centerCloud.Close()
+
+	discMat := render3d.DefaultPointsMaterial()
+	discMat.Size = 30
+	discMat.CircleDisc = true
+	imgCircle := renderSoftwareFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+		_ = pipe.Draw(pass, camBuf.BindGroup(), centerCloud, discMat, render3d.PointsDrawOptions{
+			Resolution: math3d.Vec2{X: w, Y: h},
+		})
+	})
+	minX, maxX, minY, maxY := w, -1, h, -1
+	for y := range h {
+		for x := range w {
+			if imgCircle.RGBAAt(x, y).R > 200 {
+				minX, maxX = min(minX, x), max(maxX, x)
+				minY, maxY = min(minY, y), max(maxY, y)
+			}
+		}
+	}
+	spanX, spanY := maxX-minX+1, maxY-minY+1
+	if spanX < 24 || spanY < 24 || math.Abs(float64(spanX-spanY)) > 3 {
+		t.Fatalf("non-square viewport CircleDisc spans = %dx%d, want circular (~30x30)", spanX, spanY)
+	}
+
+	// Non-uniform model scale (3, 1, 1): scales SizeAttenuation=true, does NOT scale SizeAttenuation=false.
+	nonUni := math3d.Scale(math3d.Vec3{X: 3, Y: 1, Z: 1})
+	renderArea := func(model math3d.Mat4, mat render3d.PointsMaterial) int {
+		pipe.BeginFrame()
+		img := renderSoftwareFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+			_ = pipe.Draw(pass, camBuf.BindGroup(), centerCloud, mat, render3d.PointsDrawOptions{
+				Model:      model,
+				Resolution: math3d.Vec2{X: w, Y: h},
+			})
+		})
+		return countMatchingPixels(img, func(c color.RGBA) bool { return c.R > 200 })
+	}
+	attenMat := render3d.DefaultPointsMaterial()
+	attenMat.Size = 0.6
+	attenMat.SizeAttenuation = true
+	areaUnitAtten := renderArea(math3d.Mat4Identity(), attenMat)
+	areaScaledAtten := renderArea(nonUni, attenMat)
+	if areaScaledAtten <= areaUnitAtten*2 {
+		t.Fatalf("non-uniform scale (3,1,1) under SizeAttenuation=true: scaled=%d px, unit=%d px; expected > 2x area", areaScaledAtten, areaUnitAtten)
+	}
+	constMat := render3d.DefaultPointsMaterial()
+	constMat.Size = 14
+	constMat.SizeAttenuation = false
+	areaUnitConst := renderArea(math3d.Mat4Identity(), constMat)
+	areaScaledConst := renderArea(nonUni, constMat)
+	if math.Abs(float64(areaScaledConst-areaUnitConst)) > 4 {
+		t.Fatalf("non-uniform scale under SizeAttenuation=false should keep constant pixel area: scaled=%d, unit=%d", areaScaledConst, areaUnitConst)
+	}
+
+	// Sub-range draw (FirstPoint=1, PointCount=2 out of 4 points): only green & blue render, red & yellow skipped.
+	fourCloud, err := render3d.UploadPointCloud(nil, dev, render3d.PointCloud{
+		Positions: []math3d.Vec3{
+			{X: -2.0, Y: 0, Z: 0},
+			{X: -0.7, Y: 0, Z: 0},
+			{X: 0.7, Y: 0, Z: 0},
+			{X: 2.0, Y: 0, Z: 0},
+		},
+		LinearColors: [][4]float32{
+			{1, 0, 0, 1},
+			{0, 1, 0, 1},
+			{0, 0, 1, 1},
+			{1, 1, 0, 1},
+		},
+	}, render3d.PointCloudUpload{Label: "four"})
+	if err != nil {
+		t.Fatalf("UploadPointCloud four: %v", err)
+	}
+	defer fourCloud.Close()
+
+	pipe.BeginFrame()
+	imgSub := renderSoftwareFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+		_ = pipe.Draw(pass, camBuf.BindGroup(), fourCloud, constMat, render3d.PointsDrawOptions{
+			Resolution: math3d.Vec2{X: w, Y: h},
+			FirstPoint: 1,
+			PointCount: 2,
+		})
+	})
+	if countMatchingPixels(imgSub, func(c color.RGBA) bool { return c.R > 200 && c.G < 30 }) != 0 {
+		t.Fatalf("sub-range draw unexpectedly rendered index 0 (red)")
+	}
+	if countMatchingPixels(imgSub, func(c color.RGBA) bool { return c.R > 200 && c.G > 200 }) != 0 {
+		t.Fatalf("sub-range draw unexpectedly rendered index 3 (yellow)")
+	}
+	if countMatchingPixels(imgSub, func(c color.RGBA) bool { return c.G > 200 && c.R < 30 }) < 100 ||
+		countMatchingPixels(imgSub, func(c color.RGBA) bool { return c.B > 200 && c.R < 30 }) < 100 {
+		t.Fatalf("sub-range draw missed index 1 (green) or index 2 (blue)")
+	}
+
+	// Sub-unit per-point size (0.25) under 1 px fast path must render visibly (matching hardware TopologyPointList),
+	// while size 0.0 is still culled.
+	subUnitCloud, err := render3d.UploadPointCloud(nil, dev, render3d.PointCloud{
+		Positions:    []math3d.Vec3{{X: -0.5, Y: 0, Z: 0}, {X: 0.5, Y: 0, Z: 0}},
+		LinearColors: [][4]float32{{1, 0, 0, 1}, {0, 1, 0, 1}},
+		Sizes:        []float32{0.25, 0.0},
+	}, render3d.PointCloudUpload{Label: "subunit"})
+	if err != nil {
+		t.Fatalf("UploadPointCloud subunit: %v", err)
+	}
+	defer subUnitCloud.Close()
+
+	fastMat := render3d.DefaultPointsMaterial()
+	fastMat.Size = 1.0
+	if !pipe.CanUsePointListFastPath(subUnitCloud, fastMat) {
+		t.Fatalf("sub-unit cloud should qualify for 1 px fast path")
+	}
+	pipe.BeginFrame()
+	imgSubUnit := renderSoftwareFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+		_ = pipe.Draw(pass, camBuf.BindGroup(), subUnitCloud, fastMat, render3d.PointsDrawOptions{
+			Resolution: math3d.Vec2{X: w, Y: h},
+		})
+	})
+	if countMatchingPixels(imgSubUnit, func(c color.RGBA) bool { return c.R > 200 && c.G < 30 }) == 0 {
+		t.Fatalf("sub-unit per-point size (0.25) dropped under 1 px fast path on software GPU")
+	}
+	if countMatchingPixels(imgSubUnit, func(c color.RGBA) bool { return c.G > 200 && c.R < 30 }) != 0 {
+		t.Fatalf("zero per-point size rendered pixels under 1 px fast path")
+	}
+
+	// LinearOutput: true outputs linear RGB without sRGB gamma encoding (0.25 -> ~64 instead of ~137).
+	linPipe, err := render3d.NewPointsPipeline(nil, dev, render3d.PointsPipelineOptions{
+		Label:        "test.points.linear_hdr",
+		ColorFormat:  gpu.FormatRGBA8Unorm,
+		DepthFormat:  gpu.FormatDepth24Plus,
+		LinearOutput: true,
+		CameraLayout: camBuf.Layout(),
+	})
+	if err != nil {
+		t.Fatalf("NewPointsPipeline LinearOutput: %v", err)
+	}
+	defer linPipe.Close()
+
+	linMat := render3d.DefaultPointsMaterial()
+	linMat.Color = [4]float32{0.25, 0.25, 0.25, 1}
+	linMat.Size = 16
+	imgLin := renderSoftwareFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+		_ = linPipe.Draw(pass, camBuf.BindGroup(), centerCloud, linMat, render3d.PointsDrawOptions{
+			Resolution: math3d.Vec2{X: w, Y: h},
+		})
+	})
+	lc := imgLin.RGBAAt(w/2, h/2)
+	if lc.R < 55 || lc.R > 74 {
+		t.Fatalf("LinearOutput=true center = %+v, want linear ~64 (not sRGB ~137)", lc)
+	}
+}
+
+func TestPointsLostDeviceDisposedUpdateCamLayoutAndUnframedBounds(t *testing.T) {
+	// 1. Disposed scope on GPUPointCloud.Update + closed camLayout invalidating PointsPipeline.Valid().
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	root := testNewRootScope(t)
+	sc := testChildScope(root)
+	cloud, err := render3d.UploadPointCloud(sc, dev, render3d.NewPointCloud([]math3d.Vec3{{}}), render3d.PointCloudUpload{Label: "disp_upd"})
+	if err != nil {
+		t.Fatalf("UploadPointCloud: %v", err)
+	}
+	sc.Dispose()
+	if err := cloud.Update(dev, render3d.NewPointCloud([]math3d.Vec3{{X: 1}})); !errors.Is(err, render3d.ErrInvalidPointCloud) {
+		t.Fatalf("Update on disposed-scope cloud = %v, want ErrInvalidPointCloud", err)
+	}
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	pipe, err := render3d.NewPointsPipeline(nil, dev, render3d.PointsPipelineOptions{
+		Label:        "test.points.camlayout",
+		ColorFormat:  gpu.FormatRGBA8Unorm,
+		DepthFormat:  gpu.FormatDepth24Plus,
+		CameraLayout: camBuf.Layout(),
+	})
+	if err != nil {
+		t.Fatalf("NewPointsPipeline: %v", err)
+	}
+	defer pipe.Close()
+	if !pipe.Valid() {
+		t.Fatalf("expected pipe.Valid() before closing camBuf")
+	}
+
+	// Unframed texture bind group churn (> 20 closed textures without BeginFrame) must prune cleanly and never error.
+	c1, err := render3d.UploadPointCloud(nil, dev, render3d.NewPointCloud([]math3d.Vec3{{}}), render3d.PointCloudUpload{Label: "churn"})
+	if err != nil {
+		t.Fatalf("UploadPointCloud churn: %v", err)
+	}
+	defer c1.Close()
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 0.2, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.Write(render3d.NewCameraUniform(cam))
+	for range 20 {
+		tx, terr := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+			Width: 1, Height: 1, Format: gpu.FormatRGBA8UnormSRGB, Pixels: []byte{255, 255, 255, 255},
+		}, render3d.TextureUpload{Label: "tmp", SRGB: true})
+		if terr != nil {
+			t.Fatalf("UploadTexturePixels: %v", terr)
+		}
+		m := render3d.DefaultPointsMaterial()
+		m.Texture = tx
+		renderSoftwareFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+			if derr := pipe.Draw(pass, camBuf.BindGroup(), c1, m, render3d.PointsDrawOptions{Resolution: math3d.Vec2{X: 64, Y: 64}}); derr != nil {
+				t.Errorf("Draw churn: %v", derr)
+			}
+		})
+		_ = tx.Close()
+	}
+
+	// Closing camBuf closes camLayout -> PointsPipeline.Valid() must report false.
+	_ = camBuf.Close()
+	if pipe.Valid() {
+		t.Fatalf("expected pipe.Valid() == false after closing CameraLayout")
+	}
+
+	// 2. Real lost device (dev.IsLost() == true) and Retained restoration via nsgotest.
+	const sz = 64
+	var (
+		liveDev   *gpu.Device
+		camLayout *gpu.BindGroupLayout
+		camUBuf   *gpu.Buffer
+		camBG     *gpu.BindGroup
+		retCloud  *render3d.GPUPointCloud
+		retPipe   *render3d.PointsPipeline
+		drawCount int
+		initErr   error
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID:      "points-view",
+			Style:       core.Style{Width: core.Pt(sz), Height: core.Pt(sz)},
+			DepthFormat: gpu.FormatDepth24Plus,
+			OnReady: func(d *gpu.Device) {
+				liveDev = d
+				if retPipe != nil {
+					retPipe.SetDevice(d)
+					return
+				}
+				var cerr error
+				camLayout, cerr = d.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+					Label: "pts.lost.cam.layout",
+					Entries: []gpu.BindGroupLayoutEntry{{
+						Binding:    0,
+						Visibility: gpu.StageVertex | gpu.StageFragment,
+						Type:       gpu.BindingUniform,
+					}},
+					Retained: true,
+				})
+				if cerr != nil {
+					initErr = cerr
+					return
+				}
+				cu := render3d.NewCameraUniform(cam)
+				buf := make([]byte, render3d.CameraUniformSize)
+				cu.Encode(buf)
+				camUBuf, cerr = d.CreateBuffer(cx, gpu.BufferDesc{
+					Label:    "pts.lost.cam.buf",
+					Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+					Data:     buf,
+					Retained: true,
+				})
+				if cerr != nil {
+					initErr = cerr
+					return
+				}
+				camBG, cerr = d.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+					Label:   "pts.lost.cam.bg",
+					Layout:  camLayout,
+					Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: camUBuf, Size: render3d.CameraUniformSize}},
+				})
+				if cerr != nil {
+					initErr = cerr
+					return
+				}
+				retCloud, cerr = render3d.UploadPointCloud(cx, d, render3d.PointCloud{
+					Positions:    []math3d.Vec3{{X: 0, Y: 0, Z: 0}},
+					LinearColors: [][4]float32{{1, 0, 0, 1}},
+				}, render3d.PointCloudUpload{Label: "pts.lost.cloud", Retained: true})
+				if cerr != nil {
+					initErr = cerr
+					return
+				}
+				retPipe, cerr = render3d.NewPointsPipeline(cx, d, render3d.PointsPipelineOptions{
+					Label:        "pts.lost.pipe",
+					ColorFormat:  d.SurfaceFormat(),
+					DepthFormat:  gpu.FormatDepth24Plus,
+					CameraLayout: camLayout,
+					Retained:     true,
+				})
+				if cerr != nil {
+					initErr = cerr
+					return
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				if retPipe == nil || !retPipe.Valid() {
+					return
+				}
+				retCloud.BeginFrame()
+				retPipe.BeginFrame()
+				pass := frame.BeginRenderPass(gpu.RenderPassDesc{
+					ColorAttachments: []gpu.ColorAttachment{{
+						LoadOp:     gpu.LoadClear,
+						StoreOp:    gpu.StoreStore,
+						ClearColor: core.RGB(0x000000),
+					}},
+					DepthStencil: &gpu.DepthStencilAttachment{
+						DepthLoadOp:  gpu.LoadClear,
+						DepthStoreOp: gpu.StoreStore,
+						ClearDepth:   1.0,
+					},
+				})
+				m := render3d.DefaultPointsMaterial()
+				m.Size = 14
+				if derr := retPipe.Draw(pass, camBG, retCloud, m, render3d.PointsDrawOptions{
+					Resolution: math3d.Vec2{X: sz, Y: sz},
+				}); derr == nil {
+					drawCount++
+				}
+				pass.End()
+			},
+		})
+	}, nsgotest.Size(sz, sz), nsgotest.ManualFrames())
+
+	app.Advance(32 * time.Millisecond)
+	if initErr != nil {
+		t.Fatalf("nsgotest init: %v", initErr)
+	}
+	if liveDev == nil || drawCount == 0 {
+		t.Fatalf("expected initial frame draw before device loss")
+	}
+
+	// Trigger real device loss and verify dev.IsLost() guards on every entry point.
+	app.TriggerGPUDeviceLost("id:points-view", nsgotest.GPULostContextLost, "context lost")
+	if !liveDev.IsLost() {
+		t.Fatalf("expected liveDev.IsLost() == true after TriggerGPUDeviceLost")
+	}
+	if _, err := render3d.UploadPointCloud(nil, liveDev, render3d.NewPointCloud([]math3d.Vec3{{}}), render3d.PointCloudUpload{}); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Fatalf("UploadPointCloud(lost dev) = %v, want ErrDeviceLost", err)
+	}
+	if err := retCloud.Update(liveDev, render3d.NewPointCloud([]math3d.Vec3{{}})); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Fatalf("GPUPointCloud.Update(lost dev) = %v, want ErrDeviceLost", err)
+	}
+	if _, err := render3d.NewPointsPipeline(nil, liveDev, render3d.PointsPipelineOptions{CameraLayout: camLayout}); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Fatalf("NewPointsPipeline(lost dev) = %v, want ErrDeviceLost", err)
+	}
+	if err := retPipe.Draw(nil, camBG, retCloud, render3d.DefaultPointsMaterial(), render3d.PointsDrawOptions{}); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Fatalf("PointsPipeline.Draw(lost dev) = %v, want ErrDeviceLost", err)
+	}
+
+	// Restore device and verify Retained point cloud & pipeline keep rendering.
+	prevDraws := drawCount
+	app.RestoreGPUDevice("id:points-view")
+	app.Advance(32 * time.Millisecond)
+	if drawCount <= prevDraws {
+		t.Fatalf("expected Retained PointsPipeline to render after device restore (before=%d after=%d)", prevDraws, drawCount)
 	}
 }
