@@ -375,9 +375,13 @@ func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, g
 			if exitN.Dot(exitFN) <= 0 {
 				exitN = exitFN
 			}
+			outN := exitN
+			if mat.BevelRadius > 0 {
+				outN = rt.bevelNormal(&exitHit, &rt.tris[exitHit.TriIdx], Ray{Origin: pos, Dir: dir}, exitN)
+			}
 			return subsurfaceExit{
 				pos:    exitHit.Pos,
-				n:      exitN,
+				n:      outN,
 				fn:     exitFN,
 				geomN:  exitN,
 				weight: weight,

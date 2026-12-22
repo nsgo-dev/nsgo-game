@@ -42,6 +42,13 @@ type Material struct {
 	SubsurfaceAnisotropy float32
 	// SubsurfaceRadius optionally overrides the per-channel world-space mean free path (RGB) for random-walk subsurface scattering; when all positive channels are zero, the mean free path is derived from Subsurface.Radius * Subsurface.Color (both scaled by ThicknessTexture when present). RenderCamera only.
 	SubsurfaceRadius math3d.Vec3
+	// BevelRadius rounds the shading normal within this world-space distance of the object's edges, as Cycles' Bevel node does, so sharp edges catch highlights as wide as the radius; geometry, silhouettes and shadows stay as they are, and 0 disables it. The normal becomes the average of the normals of the object's surfaces in reach, found by BevelSamples short probe rays per hit (0 uses DefaultBevelSamples, at most MaxBevelSamples): more samples narrow the spread of the averaged normal, which blurs the highlight a little when there are few. The parts of one StaticMesh.Object round into each other; a mesh without an object name rounds alone. Unlit surfaces ignore it. RenderCamera only.
+	BevelRadius  float32
+	BevelSamples int
+	// AORadius and AOStrength darken or mask the base color where geometry is near, both off at 0: the base color mixes toward the linear RGB AOColor (the zero value darkens) by AOStrength, in [0, 1], times the share of cosine-weighted rays that hit something within the world-space AORadius, as Options.AORadius and Options.AOStrength darken a lightmap. AOSamples is the ray count per hit (0 uses DefaultMaterialAOSamples, at most MaxMaterialAOSamples), which changes only the noise. Unlit surfaces ignore it. RenderCamera only.
+	AORadius, AOStrength float32
+	AOSamples            int
+	AOColor              math3d.Vec3
 	// Emissive is the linear RGB emitted radiance of the surface.
 	Emissive math3d.Vec3
 	// BaseColorTexture is an optional sRGB albedo image sampled at UV0.
@@ -977,6 +984,8 @@ type rayTracer struct {
 	pixelFilter *pixelFilterSampler
 	// paths holds RenderCamera's bounce limits, clamps, glossy filter and caustic toggles, nil when they are all at their defaults.
 	paths *lightPaths
+	// bevelGroups numbers the object each mesh belongs to for bevel probes, nil when no material has a bevel.
+	bevelGroups []int
 }
 
 const (
