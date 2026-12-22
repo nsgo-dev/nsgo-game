@@ -130,11 +130,30 @@
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
     },
+    "rateCurve": {
+      "description": "RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "rateCurveDuration": {
+      "description": "RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as \"1s\".",
+      "type": "string"
+    },
     "maxParticles": {
       "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).",
       "type": "integer",
       "minimum": 0,
       "maximum": 9223372036854776000
+    },
+    "overflow": {
+      "description": "Overflow controls what happens when emission reaches maxParticles: \"drop\" (default) or \"killOldest\".",
+      "type": "string",
+      "enum": [
+        "drop",
+        "killOldest"
+      ]
     },
     "maxTotalParticles": {
       "description": "MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters.",
@@ -222,6 +241,22 @@
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
     },
+    "sizeScaleMin": {
+      "description": "SizeScaleMin is the optional per-axis minimum scale multiplier for non-square billboards and non-uniform mesh particles.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Vec3Doc"
+        }
+      ]
+    },
+    "sizeScaleMax": {
+      "description": "SizeScaleMax is the optional per-axis maximum scale multiplier for non-square billboards and non-uniform mesh particles.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Vec3Doc"
+        }
+      ]
+    },
     "initialRotationMin": {
       "description": "InitialRotationMin is the minimum starting roll angle in radians.",
       "type": "number",
@@ -273,8 +308,22 @@
         "$ref": "#/definitions/FloatStopDoc"
       }
     },
+    "sizeCurveMax": {
+      "description": "SizeCurveMax, when set, forms the upper curve for random per-particle interpolation with sizeCurve.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
     "alphaCurve": {
       "description": "AlphaCurve fades each particle's opacity over its normalized age in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "alphaCurveMax": {
+      "description": "AlphaCurveMax, when set, forms the upper curve for random per-particle interpolation with alphaCurve.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/FloatStopDoc"
@@ -287,8 +336,22 @@
         "$ref": "#/definitions/FloatStopDoc"
       }
     },
+    "rotationCurveMax": {
+      "description": "RotationCurveMax, when set, forms the upper curve for random per-particle interpolation with rotationCurve.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
     "colorCurve": {
       "description": "ColorCurve evaluates RGBA color over normalized age in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ColorStopDoc"
+      }
+    },
+    "startColor": {
+      "description": "StartColor is a gradient sampled once at a random point per particle at spawn and multiplied with color or colorCurve.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/ColorStopDoc"
@@ -550,6 +613,17 @@
         "color": {
           "description": "Color is a quoted hex color string \"#rrggbb\" or \"#rrggbbaa\".",
           "type": "string"
+        },
+        "ease": {
+          "description": "Ease selects how the segment starting at this stop interpolates: \"linear\" (default), \"step\", \"smooth\", \"easeIn\" or \"easeOut\".",
+          "type": "string",
+          "enum": [
+            "linear",
+            "step",
+            "smooth",
+            "easeIn",
+            "easeOut"
+          ]
         }
       },
       "additionalProperties": false
@@ -702,11 +776,30 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "rateCurve": {
+          "description": "RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "rateCurveDuration": {
+          "description": "RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as \"1s\".",
+          "type": "string"
+        },
         "maxParticles": {
           "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).",
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854776000
+        },
+        "overflow": {
+          "description": "Overflow controls what happens when emission reaches maxParticles: \"drop\" (default) or \"killOldest\".",
+          "type": "string",
+          "enum": [
+            "drop",
+            "killOldest"
+          ]
         },
         "maxTotalParticles": {
           "description": "MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters.",
@@ -794,6 +887,22 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "sizeScaleMin": {
+          "description": "SizeScaleMin is the optional per-axis minimum scale multiplier for non-square billboards and non-uniform mesh particles.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec3Doc"
+            }
+          ]
+        },
+        "sizeScaleMax": {
+          "description": "SizeScaleMax is the optional per-axis maximum scale multiplier for non-square billboards and non-uniform mesh particles.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec3Doc"
+            }
+          ]
+        },
         "initialRotationMin": {
           "description": "InitialRotationMin is the minimum starting roll angle in radians.",
           "type": "number",
@@ -845,8 +954,22 @@
             "$ref": "#/definitions/FloatStopDoc"
           }
         },
+        "sizeCurveMax": {
+          "description": "SizeCurveMax, when set, forms the upper curve for random per-particle interpolation with sizeCurve.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
         "alphaCurve": {
           "description": "AlphaCurve fades each particle's opacity over its normalized age in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "alphaCurveMax": {
+          "description": "AlphaCurveMax, when set, forms the upper curve for random per-particle interpolation with alphaCurve.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/FloatStopDoc"
@@ -859,8 +982,22 @@
             "$ref": "#/definitions/FloatStopDoc"
           }
         },
+        "rotationCurveMax": {
+          "description": "RotationCurveMax, when set, forms the upper curve for random per-particle interpolation with rotationCurve.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
         "colorCurve": {
           "description": "ColorCurve evaluates RGBA color over normalized age in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ColorStopDoc"
+          }
+        },
+        "startColor": {
+          "description": "StartColor is a gradient sampled once at a random point per particle at spawn and multiplied with color or colorCurve.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/ColorStopDoc"
@@ -991,6 +1128,17 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "ease": {
+          "description": "Ease selects how the segment starting at this stop interpolates: \"linear\" (default), \"step\", \"smooth\", \"easeIn\" or \"easeOut\".",
+          "type": "string",
+          "enum": [
+            "linear",
+            "step",
+            "smooth",
+            "easeIn",
+            "easeOut"
+          ]
         }
       },
       "additionalProperties": false

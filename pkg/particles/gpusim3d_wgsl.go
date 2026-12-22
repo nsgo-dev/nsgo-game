@@ -27,18 +27,24 @@ const gpuSimCommonWGSL = `struct Params {
 	sort: vec4<u32>,
 	cam_pos: vec4<f32>,
 	cam_fwd: vec4<f32>,
+	curve_max_off: vec4<u32>,
+	curve_max_len: vec4<u32>,
 }
 
 struct Particle {
 	pos_age: vec4<f32>,
 	vel_life: vec4<f32>,
 	attrs: vec4<f32>,
+	scale_curve: vec4<f32>,
+	tint: vec4<f32>,
 }
 
 struct Spawn {
 	pos_age: vec4<f32>,
 	vel_life: vec4<f32>,
 	attrs: vec4<f32>,
+	scale_curve: vec4<f32>,
+	tint: vec4<f32>,
 	slot: vec4<u32>,
 }
 
@@ -70,6 +76,26 @@ fn clamp_byte(v: f32) -> f32 {
 	return floor(v + 0.5);
 }
 
+fn apply_ease(ease: f32, u: f32) -> f32 {
+	if (ease < 0.5) {
+		return u;
+	}
+	if (ease < 1.5) {
+		if (u >= 1.0) {
+			return 1.0;
+		}
+		return 0.0;
+	}
+	if (ease < 2.5) {
+		return u * u * (3.0 - 2.0 * u);
+	}
+	if (ease < 3.5) {
+		return u * u;
+	}
+	let inv = 1.0 - u;
+	return 1.0 - inv * inv;
+}
+
 fn float_curve(off: u32, n: u32, t: f32) -> f32 {
 	let first = stops[off * 2u];
 	if (n == 1u || t <= first.x) {
@@ -87,7 +113,11 @@ fn float_curve(off: u32, n: u32, t: f32) -> f32 {
 			if (span <= 0.0) {
 				return b.y;
 			}
-			return a.y + (b.y - a.y) * ((t - a.x) / span);
+			var f = (t - a.x) / span;
+			if (a.z > 0.5) {
+				f = apply_ease(a.z, f);
+			}
+			return a.y + (b.y - a.y) * f;
 		}
 	}
 	return last.y;
@@ -105,14 +135,17 @@ fn color_curve(off: u32, n: u32, t: f32) -> vec4<f32> {
 	for (var i = 1u; i < n; i = i + 1u) {
 		let bt = stops[(off + i) * 2u].x;
 		if (t <= bt) {
-			let at = stops[(off + i - 1u) * 2u].x;
+			let a_meta = stops[(off + i - 1u) * 2u];
 			let b = stops[(off + i) * 2u + 1u];
-			let span = bt - at;
+			let span = bt - a_meta.x;
 			if (span <= 0.0) {
 				return b;
 			}
 			let a = stops[(off + i - 1u) * 2u + 1u];
-			let f = (t - at) / span;
+			var f = (t - a_meta.x) / span;
+			if (a_meta.z > 0.5) {
+				f = apply_ease(a_meta.z, f);
+			}
 			return vec4<f32>(
 				clamp_byte(a.x + (b.x - a.x) * f),
 				clamp_byte(a.y + (b.y - a.y) * f),
@@ -170,6 +203,8 @@ fn clear_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
 	p.pos_age = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 	p.vel_life = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 	p.attrs = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+	p.scale_curve = vec4<f32>(1.0, 1.0, 0.0, 0.0);
+	p.tint = vec4<f32>(255.0, 255.0, 255.0, 255.0);
 	particles[i] = p;
 }
 `
@@ -215,6 +250,8 @@ fn spawn(@builtin(global_invocation_id) gid: vec3<u32>) {
 	p.pos_age = s.pos_age;
 	p.vel_life = s.vel_life;
 	p.attrs = s.attrs;
+	p.scale_curve = s.scale_curve;
+	p.tint = s.tint;
 	particles[slot] = p;
 }
 `
@@ -389,17 +426,39 @@ fn pack(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	let age = p.pos_age.w;
 	let t = clamp01(age * p.attrs.w);
-	var size = p.attrs.x;
+	let cf = p.scale_curve.z;
+	var sz_mult = 1.0;
 	if (params.curve_len.x > 0u) {
-		size = size * float_curve(params.curve_off.x, params.curve_len.x, t);
+		sz_mult = float_curve(params.curve_off.x, params.curve_len.x, t);
 	}
+	if (params.curve_max_len.x > 0u) {
+		let sz_max = float_curve(params.curve_max_off.x, params.curve_max_len.x, t);
+		sz_mult = sz_mult + (sz_max - sz_mult) * cf;
+	}
+	let size = p.attrs.x * sz_mult;
 	var al = 1.0;
 	if (params.curve_len.y > 0u) {
 		al = float_curve(params.curve_off.y, params.curve_len.y, t);
 	}
+	if (params.curve_max_len.y > 0u) {
+		let al_max = float_curve(params.curve_max_off.y, params.curve_max_len.y, t);
+		al = al + (al_max - al) * cf;
+	}
 	var c = params.base_color;
-	if (params.curve_len.w > 0u) {
-		c = color_curve(params.curve_off.w, params.curve_len.w, t);
+	if (p.scale_curve.w > 1.5) {
+		c = p.tint;
+	} else {
+		if (params.curve_len.w > 0u) {
+			c = color_curve(params.curve_off.w, params.curve_len.w, t);
+		}
+		if (p.scale_curve.w > 0.5) {
+			c = vec4<f32>(
+				floor((c.x * p.tint.x + 127.0) / 255.0),
+				floor((c.y * p.tint.y + 127.0) / 255.0),
+				floor((c.z * p.tint.z + 127.0) / 255.0),
+				floor((c.w * p.tint.w + 127.0) / 255.0),
+			);
+		}
 	}
 	al = al * (c.w / 255.0);
 	if (params.flags.z != 0u) {
@@ -408,8 +467,17 @@ fn pack(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 	let alpha = clamp01(al);
 	var rot = p.attrs.y + p.attrs.z * age;
-	if (params.curve_len.z > 0u) {
-		rot = rot + float_curve(params.curve_off.z, params.curve_len.z, t);
+	if (params.curve_len.z > 0u || params.curve_max_len.z > 0u) {
+		var r_lo = 0.0;
+		if (params.curve_len.z > 0u) {
+			r_lo = float_curve(params.curve_off.z, params.curve_len.z, t);
+		}
+		if (params.curve_max_len.z > 0u) {
+			let r_hi = float_curve(params.curve_max_off.z, params.curve_max_len.z, t);
+			rot = rot + r_lo + (r_hi - r_lo) * cf;
+		} else {
+			rot = rot + r_lo;
+		}
 	}
 
 	let local = params.flags.x != 0u;
@@ -420,15 +488,17 @@ fn pack(@builtin(global_invocation_id) gid: vec3<u32>) {
 	if (!(sz > 0.0)) {
 		sz = 0.0;
 	}
+	let sx = sz * p.scale_curve.x;
+	let sy = sz * p.scale_curve.y;
 	let c_right = params.cam_right.xyz;
 	let c_up = params.cam_up.xyz;
 	let c_back = params.cam_back.xyz;
-	var q_right = c_right * sz;
-	var q_up = c_up * sz;
+	var q_right = c_right * sx;
+	var q_up = c_up * sy;
 	let mode = params.counts.w;
 	if (mode == 1u) {
-		q_right = params.cyl_right.xyz * sz;
-		q_up = params.cyl_up.xyz * sz;
+		q_right = params.cyl_right.xyz * sx;
+		q_up = params.cyl_up.xyz * sy;
 	} else if (mode == 2u) {
 		var v = p.vel_life.xyz;
 		if (local && local_rot) {
@@ -444,15 +514,15 @@ fn pack(@builtin(global_invocation_id) gid: vec3<u32>) {
 			if (cl > 1e-12) {
 				side = cr * (1.0 / sqrt(cl));
 			}
-			let length = sz + spd * params.sim.z;
-			q_right = side * sz;
+			let length = sy + spd * params.sim.z;
+			q_right = side * sx;
 			q_up = v_dir * length;
 		}
 	} else if (rot != 0.0) {
-		let sf = sin(rot) * sz;
-		let cf = cos(rot) * sz;
-		q_right = c_right * cf + c_up * sf;
-		q_up = c_up * cf - c_right * sf;
+		let s = sin(rot);
+		let cs = cos(rot);
+		q_right = (c_right * cs + c_up * s) * sx;
+		q_up = (c_up * cs - c_right * s) * sy;
 	}
 
 	instances[base + 0u] = bitcast<u32>(pos.x);

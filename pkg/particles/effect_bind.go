@@ -95,6 +95,7 @@ func buildConfigBindSpec() *bindSpec {
 		"speedMin", "speedMax", "angleMin", "angleMax",
 		"gravityX", "gravityY", "dampingMin", "dampingMax",
 		"radialAccelMin", "radialAccelMax", "tangentialAccelMin", "tangentialAccelMax",
+		"scaleMin", "scaleMax",
 		"initialRotationMin", "initialRotationMax", "rotationSpeedMin", "rotationSpeedMax",
 		"velocityStretch", "stretchMin", "stretchMax",
 	)
@@ -107,7 +108,8 @@ func buildConfigBindSpec() *bindSpec {
 	trail.fields["color"] = bindScalar(EffectParamColor)
 	trail.fields["widthCurve"] = floatCurve
 	trail.fields["colorGradient"] = colorCurve
-	burst := scalarSpec(EffectParamInt, "count", "cycles")
+	burst := scalarSpec(EffectParamInt, "count", "countMax", "cycles")
+	addScalars(burst, EffectParamFloat, "probability")
 	collision := scalarSpec(EffectParamFloat, "bounce", "friction", "radius")
 	flipbook := scalarSpec(EffectParamFloat, "fps", "offset")
 	addScalars(flipbook, EffectParamInt, "columns", "rows")
@@ -122,6 +124,7 @@ func buildConfigBindSpec() *bindSpec {
 	shape2D.fields["offset"] = vec2
 	shape2D.fields["scale"] = vec2
 	root.fields["shape"] = shape2D
+	root.fields["rateCurve"] = floatCurve
 	root.fields["bursts"] = bindList(burst)
 	root.fields["flipbook"] = flipbook
 	root.fields["attractors"] = bindList(attractor)
@@ -129,9 +132,13 @@ func buildConfigBindSpec() *bindSpec {
 	root.fields["collision"] = collision
 	root.fields["trail"] = trail
 	root.fields["sizeCurve"] = floatCurve
+	root.fields["sizeCurveMax"] = floatCurve
 	root.fields["alphaCurve"] = floatCurve
+	root.fields["alphaCurveMax"] = floatCurve
 	root.fields["rotationCurve"] = floatCurve
+	root.fields["rotationCurveMax"] = floatCurve
 	root.fields["colorCurve"] = colorCurve
+	root.fields["startColor"] = colorCurve
 	root.fields["subEmitters"] = bindList(sub)
 	return root
 }
@@ -153,16 +160,23 @@ func buildConfig3DBindSpec() *bindSpec {
 	root.fields["up"] = vec3
 	root.fields["axis"] = vec3
 	root.fields["gravity"] = vec3
+	root.fields["sizeScaleMin"] = vec3
+	root.fields["sizeScaleMax"] = vec3
 	root.fields["rotation"] = quat
 	shape3D := scalarSpec(EffectParamFloat, "radius", "angle", "length", "width", "height", "depth", "thickness", "arc")
 	shape3D.fields["offset"] = vec3
 	shape3D.fields["rotation"] = quat
 	shape3D.fields["scale"] = vec3
 	root.fields["shape"] = shape3D
+	root.fields["rateCurve"] = floatCurve
 	root.fields["sizeCurve"] = floatCurve
+	root.fields["sizeCurveMax"] = floatCurve
 	root.fields["alphaCurve"] = floatCurve
+	root.fields["alphaCurveMax"] = floatCurve
 	root.fields["rotationCurve"] = floatCurve
+	root.fields["rotationCurveMax"] = floatCurve
 	root.fields["colorCurve"] = colorCurve
+	root.fields["startColor"] = colorCurve
 	return root
 }
 
@@ -511,6 +525,7 @@ func checkBindingField(root *bindSpec, field string, kind EffectParamType) error
 func clampBoundFloat(field string, v float64) float64 {
 	if field == "collision.friction" || strings.HasSuffix(field, ".collision.friction") ||
 		strings.HasSuffix(field, ".directionality") ||
+		strings.HasSuffix(field, ".probability") ||
 		field == "spherize" || strings.HasSuffix(field, ".spherize") ||
 		field == "randomizeDirection" || strings.HasSuffix(field, ".randomizeDirection") ||
 		field == "shape.thickness" || strings.HasSuffix(field, ".shape.thickness") {
@@ -519,6 +534,13 @@ func clampBoundFloat(field string, v float64) float64 {
 		}
 		if v > 1 {
 			return 1
+		}
+		return v
+	}
+	if strings.HasPrefix(field, "sizeScaleMin.") || strings.HasPrefix(field, "sizeScaleMax.") ||
+		strings.Contains(field, ".sizeScaleMin.") || strings.Contains(field, ".sizeScaleMax.") {
+		if v < 0 {
+			return 0
 		}
 		return v
 	}
@@ -546,6 +568,7 @@ func clampBoundFloat(field string, v float64) float64 {
 	}
 	switch last {
 	case "rate", "dampingMin", "dampingMax", "drag", "spread",
+		"scaleMin", "scaleMax",
 		"sizeMin", "sizeMax", "radius", "innerRadius", "width", "height", "depth", "length", "angle",
 		"bounce", "lifetime", "minDistance",
 		"velocityStretch", "stretchMin", "stretchMax", "fps", "offset", "attenuation", "scale":
@@ -563,7 +586,7 @@ func clampBoundInt(field string, v int) int {
 		last = field[dot+1:]
 	}
 	switch last {
-	case "maxParticles", "fallbackMaxParticles", "count", "burstCount", "maxPoints", "columns", "rows":
+	case "maxParticles", "fallbackMaxParticles", "count", "countMax", "burstCount", "maxPoints", "columns", "rows":
 		if v < 0 {
 			return 0
 		}

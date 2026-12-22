@@ -81,12 +81,14 @@ fire.Draw(d)
 
 ## 生命周期曲线
 
-曲线按粒子归一化年龄 `t = Age / Lifetime`（`[0, 1]`）在按 `T` 排列的控制点之间线性插值：
+曲线按粒子归一化年龄 `t = Age / Lifetime`（`[0, 1]`）在按 `T` 排列的控制点之间插值：
 
-- **`SizeCurve`（`FloatCurve`）**：生命周期内的等比缩放（空曲线恒为 `1`）。
-- **`AlphaCurve`（`FloatCurve`）**：生命周期内的不透明度（空曲线恒为 `1`）。
-- **`RotationCurve`（`FloatCurve`）**：生命周期内叠加的旋转弧度（空曲线恒为 `0`）。
-- **`ColorCurve`（`ColorCurve`）**：线性 RGBA 颜色插值并写入 `Particle.Color`（空曲线恒为不透明白色）。`Draw` 用颜色的 RGB 为每个粒子的精灵着色，并将其 alpha 通道与 `AlphaCurve` 相乘。
+- **`SizeCurve`（`FloatCurve`）**：生命周期内的等比缩放（空曲线恒为 `1`），可搭配 `ScaleMin`/`ScaleMax`（2D 逐粒子缩放倍数）与 `SizeCurveMax`（双曲线随机插值）。
+- **`AlphaCurve`（`FloatCurve`）**：生命周期内的不透明度（空曲线恒为 `1`），可搭配 `AlphaCurveMax`。
+- **`RotationCurve`（`FloatCurve`）**：生命周期内叠加的旋转弧度（空曲线恒为 `0`），可搭配 `RotationCurveMax`。
+- **`ColorCurve`（`ColorCurve`）**：RGBA 颜色插值并写入 `Particle.Color`（空曲线恒为不透明白色）。`Draw` 用颜色的 RGB 为每个粒子的精灵着色，并将其 alpha 通道与 `AlphaCurve` 相乘。可选的 `StartColor`（`ColorCurve`）在出生时对每个粒子随机采样一次渐变点，并与 `ColorCurve`（2D）或 `Color`/`ColorCurve`（3D）逐分量相乘。
+- **逐控制点缓动（`Ease CurveEase`）**：每个 `FloatStop` 与 `ColorStop` 均支持可选的 `Ease`（默认 `EaseLinear`，可选 `EaseStep`、`EaseSmooth`、`EaseIn`、`EaseOut`；YAML 为 `ease: linear|step|smooth|easeIn|easeOut`），作用于从该控制点开始的线段。
+- **随时间变化的发射率（`RateCurve`、`RateCurveDuration`）**：在 2D `Emitter` 或 3D `Emitter3D` / `GPUEmitter3D` 上同时设置两者后，实际发射率为 `Rate * max(0, RateCurve.At(elapsed / RateCurveDuration))`，超出 `RateCurveDuration` 后保持末点值，并与任何 `"rate"` 效果参数绑定相乘。
 
 ```go
 glow := particles.ColorCurve{
@@ -104,7 +106,9 @@ sparks.X, sparks.Y = hit.X, hit.Y
 sparks.Burst(24) // 立即发射，最多到 MaxParticles 上限
 ```
 
-对于定时或周期性爆发，可配置 `Bursts`（`[]Burst`，YAML 键为 `bursts`），设置 `Time`（从启动或重置起的延迟）、`Count`（每次触发发射的粒子数）、`Cycles`（`0` 或 `1` 表示触发一次，`> 1` 表示固定重复次数，`< 0` 表示无限循环）和 `Interval`（各次循环间隔）。`Update(dt)` 按确定性时序触发到期爆发，`ReloadConfig` 会更新爆发计划而不清除存活粒子，`Clear()` / `Reset()` 会重置爆发计时。
+对于定时或周期性爆发，可配置 `Bursts`（`[]Burst`，YAML 键为 `bursts`），设置 `Time`（从启动或重置起的延迟）、`Count`（每次触发最少发射的粒子数）、可选 `CountMax`（在 `[Count, CountMax]` 闭区间内均匀随机取整）、`Cycles`（`0` 或 `1` 表示触发一次，`> 1` 表示固定重复次数，`< 0` 表示无限循环）、`Interval`（各次循环间隔）以及可选 `Probability`（`0` 或 `1` 总是触发，`(0, 1)` 每次按概率掷骰，被跳过的触发仍计入 `Cycles`）。`Update(dt)` 按确定性时序触发到期爆发，`ReloadConfig` 会更新爆发计划而不清除存活粒子，`Clear()` / `Reset()` 会重置爆发计时。
+
+设置 `Overflow`（`overflow: drop|killOldest`）可控制达到 `MaxParticles` 时的溢出策略：`OverflowDrop`（默认）在满员时丢弃新粒子，而 `OverflowKillOldest` 会静默回收最老的存活粒子腾出空间，不触发死亡事件或死亡子发射器。若需在不移动发射器的情况下按需覆盖单次发射参数，可调用 `Emitter.Emit(count, EmitParams{...})`（或 3D 的 `Emitter3D.Emit` / `GPUEmitter3D.Emit` / `SimulatedEmitter3D.Emit` 配合 `EmitParams3D`），按次覆盖位置（`HasPosition`）、速度（`HasVelocity`）、`Color`、`Size` 或 `Lifetime`，同时遵守 `Shape`、`MaxParticles`/`Overflow`、层级预算与 `ReduceFlashes`。
 
 对于频闪式粒子发射器，可将 `assist.ReduceFlashes` 接入 `Emitter.ReduceFlashes`（或 `Emitter3D.ReduceFlashes`）：当其返回 true 时，定时爆发和手动 `Burst` 在任意滚动的一秒模拟时间内最多触发 `MaxReducedBurstsPerSecond`（3）次，粒子透明度限制在 `ReducedFlashAlpha`（0.25）以内，高饱和红色（`R/(R+G+B) >= 0.8`）会去饱和为同等相对亮度的灰色。子发射器未单独设置时会继承父发射器的 `ReduceFlashes`。
 
@@ -336,7 +340,7 @@ cd examples/fountain && go tool nsgo test -run '^$' -bench Scene5000 .
 
 ## 3D GPU 友好粒子
 
-`Emitter3D` 与 2D 发射器共享同一套核心模型（`Rate`、`MaxParticles`、`LifetimeMin`/`Max`、`SpeedMin`/`Max`、`SizeCurve`、`AlphaCurve`、`RotationCurve`、`ColorCurve`、`SimulationSpace`、`Seed`、`Burst`、`Clear`、`Reset`），并扩展了 3D 发射形状、3D 重力、线性阻力、散射角、多种公告板朝向模式、从远到近深度排序，以及面向 `gpu.View` 的紧凑实例化 GPU 上传管线。
+`Emitter3D` 与 2D 发射器共享同一套核心模型（`Rate`、`RateCurve`/`RateCurveDuration`、`MaxParticles`、`Overflow`、`LifetimeMin`/`Max`、`SpeedMin`/`Max`、`SizeCurve`/`SizeCurveMax`、`AlphaCurve`/`AlphaCurveMax`、`RotationCurve`/`RotationCurveMax`、`ColorCurve`、`StartColor`、`SimulationSpace`、`Seed`、`Burst`、`Emit`、`Clear`、`Reset`），并扩展了 3D 发射形状、用于非方形公告板与非均匀网格粒子的分轴 `SizeScaleMin`/`SizeScaleMax`、3D 重力、线性阻力、散射角、多种公告板朝向模式、从远到近深度排序，以及面向 `gpu.View` 的紧凑实例化 GPU 上传管线。
 
 ```go
 sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
@@ -510,10 +514,10 @@ pass.SetBindGroup(0, camBuf.BindGroup())
 rain.Draw(pass)
 ```
 
-`Step`、`Advance`、`Burst`、`Count`、`Active`、`Clear` 与 `Reset` 在两种模拟器上的行为都与 `Emitter3D` 相同。GPU 路径 `GPUEmitter3D`：
+`Step`、`Advance`、`Burst`、`Emit`、`Count`、`Active`、`Clear` 与 `Reset` 在两种模拟器上的行为都与 `Emitter3D` 相同。GPU 路径 `GPUEmitter3D`：
 
-- 在 CPU 上用与 `Emitter3D` 相同的带种子 PCG 序列发射，粒子的出生位置、速度、寿命、尺寸与旋转都与 CPU 路径一致，且只上传新粒子；GPU 负责每个槽位的老化、积分、过期与打包，CPU 从不回读粒子数据。
-- 支持 3D 定义中发射、运动、大小、颜色、透明度与旋转的字段及其曲线，以及 `space: local`、所有公告板模式与 `ReduceFlashes`。
+- 在 CPU 上用与 `Emitter3D` 相同的带种子 PCG 序列发射，粒子的出生位置、速度、寿命、尺寸、分轴 `SizeScale`、`StartColor`、曲线插值因子与旋转都与 CPU 路径一致，且只上传新粒子；GPU 负责每个槽位的老化、积分、过期与打包，CPU 从不回读粒子数据。
+- 支持 3D 定义中发射（`RateCurve`、`OverflowKillOldest`、`Emit`）、运动、大小、分轴缩放、颜色、`StartColor`、透明度与旋转的字段及其上下限曲线与逐控制点缓动，以及 `space: local`、所有公告板模式与 `ReduceFlashes`。
 - 不提供逐粒子读取（`Particle`、`Particles`）：`CPU()` 返回 nil。
 - 透明混合与预乘混合的特效在计算着色器中由远到近排序：`Prepare` 以 `camPos` 为起点、沿 `camForward` 做双调排序，与 CPU 路径的 `SortByDepth` 一致；加法混合的特效跳过排序，改用计算着色器前缀和按槽位顺序压缩存活粒子。排序把 `maxParticles` 补齐到 2 的幂 n，每帧执行 log2(n)·(log2(n)+1)/2 次调度（20 万粒子时为 171 次），而加法混合压缩只需 ceil(log2(`maxParticles`)) 次调度（20 万粒子时为 18 次），因此最大的特效宜用顺序无关的 `blend: additive`。
 - 在 GPU 上把存活实例压缩到实例缓冲头部并写入 20 字节的 `DrawIndexedIndirect` 参数缓冲，随后用单次 `DrawIndexedIndirect` 调用只绘制存活粒子，CPU 无需回读。

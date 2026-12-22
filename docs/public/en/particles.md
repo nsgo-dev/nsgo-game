@@ -81,12 +81,14 @@ fire.Draw(d)
 
 ## Lifetime curves
 
-Curves evaluate a particle's normalized age `t = Age / Lifetime` in `[0, 1]` by linear interpolation between stops ordered by `T`:
+Curves evaluate a particle's normalized age `t = Age / Lifetime` in `[0, 1]` between stops ordered by `T`:
 
-- **`SizeCurve` (`FloatCurve`)**: uniform sprite scale over life (empty = `1`).
-- **`AlphaCurve` (`FloatCurve`)**: opacity over life (empty = `1`).
-- **`RotationCurve` (`FloatCurve`)**: additive rotation in radians over life (empty = `0`).
-- **`ColorCurve` (`ColorCurve`)**: linear RGBA interpolation stored on `Particle.Color` (empty = opaque white). `Draw` tints each particle's sprite by the color's RGB, and multiplies its alpha channel with `AlphaCurve`.
+- **`SizeCurve` (`FloatCurve`)**: uniform sprite scale over life (empty = `1`), optionally paired with `ScaleMin`/`ScaleMax` (2D per-particle scale multiplier) and `SizeCurveMax` ("random between two curves").
+- **`AlphaCurve` (`FloatCurve`)**: opacity over life (empty = `1`), optionally paired with `AlphaCurveMax`.
+- **`RotationCurve` (`FloatCurve`)**: additive rotation in radians over life (empty = `0`), optionally paired with `RotationCurveMax`.
+- **`ColorCurve` (`ColorCurve`)**: RGBA interpolation stored on `Particle.Color` (empty = opaque white). `Draw` tints each particle's sprite by the color's RGB, and multiplies its alpha channel with `AlphaCurve`. Optional `StartColor` (`ColorCurve`) samples a random gradient point once at spawn and multiplies it component-wise with `ColorCurve` (2D) or `Color`/`ColorCurve` (3D).
+- **Per-stop easing (`Ease CurveEase`)**: each `FloatStop` and `ColorStop` accepts optional `Ease` (`EaseLinear` default, `EaseStep`, `EaseSmooth`, `EaseIn`, `EaseOut`; YAML `ease: linear|step|smooth|easeIn|easeOut`) applied to the segment starting at that stop.
+- **Rate over time (`RateCurve`, `RateCurveDuration`)**: when both are set on 2D `Emitter` or 3D `Emitter3D` / `GPUEmitter3D`, effective emission rate is `Rate * max(0, RateCurve.At(elapsed / RateCurveDuration))`, holding the last stop after `RateCurveDuration` and multiplying any `"rate"` effect binding.
 
 ```go
 glow := particles.ColorCurve{
@@ -104,7 +106,9 @@ sparks.X, sparks.Y = hit.X, hit.Y
 sparks.Burst(24) // emits immediately, stopping at MaxParticles
 ```
 
-For timed or repeating bursts, configure `Bursts` (`[]Burst`, YAML key `bursts`) with `Time` (delay from start/reset), `Count` (particles per trigger), `Cycles` (`0` or `1` for one-shot, `> 1` for a fixed repeat count, `< 0` to repeat indefinitely), and `Interval` (time between cycles). `Update(dt)` fires due bursts deterministically, `ReloadConfig` updates burst schedules without clearing live particles, and `Clear()` / `Reset()` reset the schedule clock.
+For timed or repeating bursts, configure `Bursts` (`[]Burst`, YAML key `bursts`) with `Time` (delay from start/reset), `Count` (minimum particles per trigger), optional `CountMax` (uniform inclusive integer range `[Count, CountMax]`), `Cycles` (`0` or `1` for one-shot, `> 1` for a fixed repeat count, `< 0` to repeat indefinitely), `Interval` (time between cycles), and optional `Probability` (`0` or `1` always fires; `(0, 1)` rolls once per firing, with skipped firings still counting toward `Cycles`). `Update(dt)` fires due bursts deterministically, `ReloadConfig` updates burst schedules without clearing live particles, and `Clear()` / `Reset()` reset the schedule clock.
+
+Set `Overflow` (`overflow: drop|killOldest`) to control capacity behavior at `MaxParticles`: `OverflowDrop` (default) drops new spawns while full, whereas `OverflowKillOldest` silently evicts the oldest live particles to make room without firing death events or death sub-emitters. For gameplay-driven spawns without moving the emitter, call `Emitter.Emit(count, EmitParams{...})` (or `Emitter3D.Emit` / `GPUEmitter3D.Emit` / `SimulatedEmitter3D.Emit` with `EmitParams3D`) to override position (`HasPosition`), velocity (`HasVelocity`), `Color`, `Size`, or `Lifetime` per call while respecting `Shape`, `MaxParticles`/`Overflow`, hierarchy budgets, and `ReduceFlashes`.
 
 For strobe-like emitters, wire `Emitter.ReduceFlashes` (or `Emitter3D.ReduceFlashes`) to `assist.ReduceFlashes`: while it reports true, scheduled and manual bursts are rate-limited to at most `MaxReducedBurstsPerSecond` (3) per rolling simulated second, particle opacity is capped at `ReducedFlashAlpha` (0.25), and saturated-red colors (`R/(R+G+B) >= 0.8`) are desaturated to gray of equal relative luminance. Child sub-emitters inherit `ReduceFlashes` unless they set their own.
 
@@ -336,7 +340,7 @@ Both `Emitter10kTintedAdditiveStretchedDraw` and `Emitter5000UpdateDraw` run wit
 
 ## 3D GPU-friendly particles
 
-`Emitter3D` shares the 2D emitter model (`Rate`, `MaxParticles`, `LifetimeMin`/`Max`, `SpeedMin`/`Max`, `SizeCurve`, `AlphaCurve`, `RotationCurve`, `ColorCurve`, `SimulationSpace`, `Seed`, `Burst`, `Clear`, `Reset`) and adds 3D shapes, 3D gravity, linear drag, spread, billboard orientation modes, back-to-front depth sorting, and packed instanced GPU upload for `gpu.View`.
+`Emitter3D` shares the 2D emitter model (`Rate`, `RateCurve`/`RateCurveDuration`, `MaxParticles`, `Overflow`, `LifetimeMin`/`Max`, `SpeedMin`/`Max`, `SizeCurve`/`SizeCurveMax`, `AlphaCurve`/`AlphaCurveMax`, `RotationCurve`/`RotationCurveMax`, `ColorCurve`, `StartColor`, `SimulationSpace`, `Seed`, `Burst`, `Emit`, `Clear`, `Reset`) and adds 3D shapes, per-axis `SizeScaleMin`/`SizeScaleMax` for non-square billboards and non-uniform mesh particles, 3D gravity, linear drag, spread, billboard orientation modes, back-to-front depth sorting, and packed instanced GPU upload for `gpu.View`.
 
 ```go
 sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
@@ -510,10 +514,10 @@ pass.SetBindGroup(0, camBuf.BindGroup())
 rain.Draw(pass)
 ```
 
-`Step`, `Advance`, `Burst`, `Count`, `Active`, `Clear` and `Reset` behave on both simulators as on `Emitter3D`. The GPU path, `GPUEmitter3D`:
+`Step`, `Advance`, `Burst`, `Emit`, `Count`, `Active`, `Clear` and `Reset` behave on both simulators as on `Emitter3D`. The GPU path, `GPUEmitter3D`:
 
-- Emits on the CPU from the same seeded PCG stream as `Emitter3D`, so a particle's spawn position, velocity, lifetime, size and rotation match the CPU path, and uploads only the new particles; the GPU ages, integrates, expires and packs every slot, and the CPU never reads particle data back.
-- Runs the 3D definition's emission, motion, size, color, alpha and rotation fields, their curves, `space: local`, all billboard modes and `ReduceFlashes`.
+- Emits on the CPU from the same seeded PCG stream as `Emitter3D`, so a particle's spawn position, velocity, lifetime, size, per-axis `SizeScale`, `StartColor`, curve interpolation factor and rotation match the CPU path, and uploads only the new particles; the GPU ages, integrates, expires and packs every slot, and the CPU never reads particle data back.
+- Runs the 3D definition's emission (`RateCurve`, `OverflowKillOldest`, `Emit`), motion, size, per-axis scale, color, `StartColor`, alpha and rotation fields, their min/max curves and per-stop easing, `space: local`, all billboard modes and `ReduceFlashes`.
 - Has no per-particle reads (`Particle`, `Particles`): `CPU()` returns nil.
 - Sorts alpha-blended and premultiplied effects back to front in compute shaders, a bitonic sort run by `Prepare` from `camPos` along `camForward`, as the CPU path's `SortByDepth` does; additive effects skip sorting and instead compact live slots in slot order with a prefix sum in compute shaders. The sort pads `maxParticles` to a power of two, n, and runs log2(n)·(log2(n)+1)/2 dispatches a frame (171 at 200,000 particles), whereas additive compaction takes only ceil(log2(`maxParticles`)) dispatches (18 at 200,000), so prefer `blend: additive` for the largest effects, where order does not matter.
 - Compacts live instances to the front of the instance buffer and writes the 20-byte `DrawIndexedIndirect` argument buffer on the GPU, then draws only live particles in one `DrawIndexedIndirect` call with no CPU readback.
