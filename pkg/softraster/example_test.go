@@ -2,9 +2,11 @@ package softraster_test
 
 import (
 	"fmt"
+	"image"
 	"image/color"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/softraster"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -37,4 +39,18 @@ func ExampleRenderOps() {
 	fmt.Println(img.RGBAAt(1, 1))
 	// Output:
 	// {0 255 0 255}
+}
+
+// RenderOpsReport also counts the ops shaded by programs it cannot draw on the CPU. A sprite color matrix has a CPU version, so the white sprite comes out inverted with or without -tags nsgo_noshader, and nothing is counted.
+func ExampleRenderOpsReport() {
+	px := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	copy(px.Pix, []uint8{255, 255, 255, 255})
+	s := sprite.NewSprite(sprite.Frame{Name: "white", W: 1, H: 1, Width: 1, Height: 1})
+	m := sprite.Invert()
+	d := core.NewDrawing(nil)
+	(&sprite.Batch{Atlas: &sprite.Atlas{Image: core.ImageSource{Pixels: px}}, Sprites: []*sprite.Sprite{&s}, ColorMatrix: &m}).Draw(d)
+	img, rep := softraster.RenderOpsReport(1, 1, d, softraster.Options{})
+	fmt.Println(img.RGBAAt(0, 0), len(rep.Unshaded))
+	// Output:
+	// {0 0 0 255} 0
 }

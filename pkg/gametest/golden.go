@@ -52,15 +52,22 @@ type RenderOptions struct {
 // RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels with softraster.RenderOps, then applies ColorVision. A program outside tests can call softraster.RenderOps without linking the testing package. It supports source-over and additive CompositeLighter blending, and bitmap FillText and StrokeText with recorded alignment and baseline offsets. Other composite modes currently follow source-over.
 //
 // Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetLineWidth, Clear, Rect + Fill/Stroke (including FillRect and StrokeRect), polygon paths (MoveTo, LineTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom, DrawAtlas, and DrawVertices. Images and atlas sprites resolve against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require.
+//
+// Ops shaded by a program (Drawing.SetShader) draw as softraster.RenderOps draws them: sprite's ColorMatrix and Effect paints as its CPU fallback (-tags nsgo_noshader) draws them, and any other shaded image unshaded and DrawShader not at all, as a platform without canvas shading draws them. AssertOpsGolden fails on the latter; softraster.RenderOpsReport counts them.
 func RenderOps(width, height int, d *core.Drawing, opts ...RenderOptions) *image.RGBA {
+	img, _ := renderOps(width, height, d, opts...)
+	return img
+}
+
+func renderOps(width, height int, d *core.Drawing, opts ...RenderOptions) (*image.RGBA, softraster.Report) {
 	if width <= 0 || height <= 0 {
-		return image.NewRGBA(image.Rectangle{})
+		return image.NewRGBA(image.Rectangle{}), softraster.Report{}
 	}
 	var opt RenderOptions
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	dst := softraster.RenderOps(width, height, d, softraster.Options{Background: opt.Background, Images: opt.Images})
+	dst, rep := softraster.RenderOpsReport(width, height, d, softraster.Options{Background: opt.Background, Images: opt.Images})
 	if opt.ColorVision != a11y.VisionNormal {
 		sev := opt.ColorVisionSeverity
 		if sev == 0 {
@@ -68,7 +75,7 @@ func RenderOps(width, height int, d *core.Drawing, opts ...RenderOptions) *image
 		}
 		dst = ApplyColorVision(dst, opt.ColorVision, sev, opt.ColorVisionCorrect)
 	}
-	return dst
+	return dst, rep
 }
 
 // DiffImage compares got and want pixel by pixel and returns a visual diff
@@ -389,11 +396,13 @@ func AssertGoldenTolerant(t testing.TB, goldenPath string, got image.Image, tol 
 		goldenPath, mismatched, tol.Channel, allowed, gotPath, diffPath, writeNote)
 }
 
-// AssertOpsGolden rasterizes d with RenderOps and asserts the resulting image
-// matches testdata/golden/<name>.png.
+// AssertOpsGolden rasterizes d with RenderOps and asserts the resulting image matches testdata/golden/<name>.png. It also fails when d has an op shaded by a program RenderOps cannot draw on the CPU (softraster.Report.Unshaded), since the golden would hold a picture no GPU platform shows; sprite's ColorMatrix and Effect paints draw, and under -tags nsgo_noshader sprite records no shaded ops at all.
 func AssertOpsGolden(t testing.TB, name string, width, height int, d *core.Drawing, opts ...RenderOptions) {
 	t.Helper()
-	img := RenderOps(width, height, d, opts...)
+	img, rep := renderOps(width, height, d, opts...)
+	if len(rep.Unshaded) > 0 {
+		t.Errorf("golden %s: RenderOps drew ops shaded by programs it has no CPU reference for without them (%v); draw them unshaded on purpose with RenderOps and AssertGolden, or record the drawing under -tags nsgo_noshader", name, rep.Unshaded)
+	}
 	AssertGolden(t, name, img)
 }
 

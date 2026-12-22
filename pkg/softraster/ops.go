@@ -24,11 +24,20 @@ type Options struct {
 // RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels. It implements all 26 W3C Compositing and Blending Level 1 core.CompositeOp modes (Porter-Duff and separable/non-separable Photoshop blend modes), scanline NonZero and EvenOdd clipping (DrawClip / Drawing.ClipPath), and bitmap FillText and StrokeText with recorded alignment and baseline offsets. A size that is not positive gives an empty image.
 //
 // Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetLineWidth, SetLineDash, SetShadow, SetComposite, Clear, Clip / ClipEvenOdd / ClipPath, Rect + Fill/Stroke (including FillRect and StrokeRect), RoundRect, Arc, Ellipse, polygon and Bezier paths (MoveTo, LineTo, QuadTo, CubicTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom (including offscreen drawings), DrawAtlas, and DrawVertices. Images and atlas sprites resolve against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require.
+//
+// An image, atlas or vertices op shaded by a program (Drawing.SetShader) draws as the program does when the program has a CPU reference: the ColorMatrix and Effect paints package sprite makes in a program that links softraster, drawn as sprite's CPU fallback (-tags nsgo_noshader) draws them. The reference shades each texel of the source image before it is sampled. Any other shaded op draws as a platform without canvas shading draws it, an image unshaded and a DrawShader not at all; RenderOpsReport counts those ops.
 func RenderOps(width, height int, d *core.Drawing, opt Options) *image.RGBA {
-	return renderOps(width, height, d, opt, 1, 0)
+	return renderOps(width, height, d, opt, 1, 0, nil)
 }
 
-func renderOps(width, height int, d *core.Drawing, opt Options, initScale float64, offscreenDepth int) *image.RGBA {
+// RenderOpsReport draws as RenderOps does and reports the shaded ops it could not draw as their program does.
+func RenderOpsReport(width, height int, d *core.Drawing, opt Options) (*image.RGBA, Report) {
+	var rep Report
+	img := renderOps(width, height, d, opt, 1, 0, &rep)
+	return img, rep
+}
+
+func renderOps(width, height int, d *core.Drawing, opt Options, initScale float64, offscreenDepth int, rep *Report) *image.RGBA {
 	if width <= 0 || height <= 0 {
 		return image.NewRGBA(image.Rectangle{})
 	}
@@ -90,6 +99,24 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 	hasClosedPt := false
 	decoded := make(map[string]image.Image)
 	offscreens := make(map[offscreenKey]image.Image)
+	shadedImages := make(map[shadeKey]shaded)
+
+	// shade returns img as op's program draws it, the offset to add to a source coordinate in img's pixels to sample the result, and whether it shaded img. An op without a program, or with one that has no CPU reference, gets img unshifted; the latter is reported.
+	shade := func(op *core.DrawOp, src *core.ImageSource, img image.Image) (image.Image, image.Point, bool) {
+		if op.Shader == (core.ShaderPaint{}) || img == nil || img.Bounds().Empty() {
+			return img, image.Point{}, false
+		}
+		key := shadeKey{paint: op.Shader, src: src}
+		sh, ok := shadedImages[key]
+		if !ok {
+			if sh, ok = shadeImage(op.Shader, img); !ok {
+				rep.unshaded(op.Kind)
+				return img, image.Point{}, false
+			}
+			shadedImages[key] = sh
+		}
+		return sh.img, sh.shift, true
+	}
 
 	resolveImage := func(src *core.ImageSource) image.Image {
 		if src == nil {
@@ -112,7 +139,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				return nil
 			}
 			scale := float64(src.Offscreen.EffectiveScale())
-			img := renderOps(pw, ph, src.Offscreen.Drawing, Options{Images: opt.Images}, scale, offscreenDepth+1)
+			img := renderOps(pw, ph, src.Offscreen.Drawing, Options{Images: opt.Images}, scale, offscreenDepth+1, rep)
 			offscreens[key] = img
 			return img
 		}
@@ -536,12 +563,17 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			if (img == nil || img.Bounds().Empty()) && !unbounded {
 				continue
 			}
+			var srcBounds image.Rectangle
+			if img != nil {
+				srcBounds = img.Bounds()
+			}
+			img, shadeShift, _ := shade(&op, src, img)
 			if unbounded {
 				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
 					if cur.alpha <= 0 || img == nil || img.Bounds().Empty() {
 						return
 					}
-					b := img.Bounds()
+					b := srcBounds
 					sx, sy, sw, sh := float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2)
 					dx, dy, dw, dh := float64(op.X), float64(op.Y), float64(op.W), float64(op.H)
 					if src != nil && src.Offscreen != nil {
@@ -565,11 +597,11 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 							dw, dh = sw, sh
 						}
 					}
-					drawTransformedImage(tmp, nil, shift.mul(cur.m), img, sx, sy, sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, core.CompositeSourceOver)
+					drawTransformedImage(tmp, nil, shift.mul(cur.m), img, sx+float64(shadeShift.X), sy+float64(shadeShift.Y), sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, core.CompositeSourceOver)
 				})
 				continue
 			}
-			b := img.Bounds()
+			b := srcBounds
 			sx, sy, sw, sh := float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2)
 			dx, dy, dw, dh := float64(op.X), float64(op.Y), float64(op.W), float64(op.H)
 			if src != nil && src.Offscreen != nil {
@@ -593,7 +625,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 					dw, dh = sw, sh
 				}
 			}
-			drawTransformedImage(dst, cur.clip, cur.m, img, sx, sy, sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, cur.composite)
+			drawTransformedImage(dst, cur.clip, cur.m, img, sx+float64(shadeShift.X), sy+float64(shadeShift.Y), sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, cur.composite)
 		case core.DrawAtlas:
 			if cur.clip.empty() {
 				continue
@@ -610,6 +642,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			if (img == nil || img.Bounds().Empty()) && !unbounded {
 				continue
 			}
+			img, shadeShift, _ := shade(&op, src, img)
 			srcScale := 1.0
 			if src != nil && src.Offscreen != nil {
 				srcScale = float64(src.Offscreen.EffectiveScale())
@@ -635,7 +668,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 						e: float64(t.TX), f: float64(t.TY),
 					})
 					sw, sh := float64(s.Rect.Size.Width), float64(s.Rect.Size.Height)
-					drawTransformedImage(target, clip, m, img, float64(s.Rect.Origin.X)*srcScale, float64(s.Rect.Origin.Y)*srcScale, sw*srcScale, sh*srcScale, 0, 0, sw, sh, cur.alpha, true, c, comp)
+					drawTransformedImage(target, clip, m, img, float64(s.Rect.Origin.X)*srcScale+float64(shadeShift.X), float64(s.Rect.Origin.Y)*srcScale+float64(shadeShift.Y), sw*srcScale, sh*srcScale, 0, 0, sw, sh, cur.alpha, true, c, comp)
 				}
 			}
 			if unbounded {
@@ -661,6 +694,10 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			}
 			if (img == nil || img.Bounds().Empty()) && !unbounded {
 				continue
+			}
+			if sh, _, ok := shade(&op, src, img); ok {
+				// The mesh samples by texture coordinates over the image's bounds, so the shaded image takes the source's bounds.
+				img = cropRGBA(sh.(*image.RGBA), img.Bounds())
 			}
 			drawVerts := func(target *image.RGBA, clip *clipMask, shift affine, comp core.CompositeOp) {
 				if cur.alpha <= 0 || len(vertices) < 3 || img == nil || img.Bounds().Empty() {
@@ -689,6 +726,8 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				continue
 			}
 			drawVerts(dst, cur.clip, identityAffine(), cur.composite)
+		case core.DrawShader:
+			rep.unshaded(op.Kind)
 		}
 	}
 
