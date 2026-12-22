@@ -41,11 +41,14 @@ type visibility struct {
 	alpha []float32
 	// with and without light shadow catchers in the whole scene and in one where only the catchers block or reflect light, both without a film; nil when the scene has no catcher.
 	with, without *rayTracer
+	// whole is the BVH of the whole scene in the vis of without, nil elsewhere, and scene names the object of each mesh; see ownBody.
+	whole *BVH
+	scene *Scene
 }
 
 // newVisibility returns what the ray flags of scene's meshes change for rt, or nil when none is set.
 func (rt *rayTracer) newVisibility(scene *Scene) (*visibility, error) {
-	vis := &visibility{meshes: make([]scenemodel.RayFlags, len(scene.Meshes))}
+	vis := &visibility{meshes: make([]scenemodel.RayFlags, len(scene.Meshes)), scene: scene}
 	flagged, catchers := false, false
 	for i := range scene.Meshes {
 		m := &scene.Meshes[i]
@@ -98,13 +101,31 @@ func (vis *visibility) addCatchersOnly(rt *rayTracer, opts *CameraRenderOptions)
 	}
 	bvh.tris, bvh.leafTris, bvh.shadowFlagged = hide(rt.bvh.tris), hide(rt.bvh.leafTris), true
 	without.bvh, without.tris = &bvh, bvh.tris
-	without.vis = &visibility{meshes: vis.meshes}
+	without.vis = &visibility{meshes: vis.meshes, whole: rt.bvh, scene: vis.scene}
 	without.vis.scan(&without)
 	if opts.Caustics != nil {
 		without.causticMap = without.buildCausticMap(opts.Caustics, opts.Seed, opts.Workers)
 	}
 	vis.without = &without
 	vis.with.causticMap = rt.causticMap
+}
+
+// ownBody reports whether, in the scene of the shadow catchers alone, the object of emissive mesh matIdx itself blocks ray r before tMax, as it does in the whole scene. The far side of a closed double-sided lamp, or a bulb inside its shade, is hidden from a catcher without another object's help, so it must be missing from both renders.
+func (rt *rayTracer) ownBody(r Ray, tMax float32, matIdx int) bool {
+	if rt.vis == nil || rt.vis.whole == nil {
+		return false
+	}
+	b, meshes := rt.vis.whole, rt.vis.scene.Meshes
+	blocked := false
+	b.each(r, shadowTMin, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
+		same := t.matIdx == matIdx || (meshes[matIdx].Object != "" && meshes[t.matIdx].Object == meshes[matIdx].Object)
+		if !same || t.noShadow || t.effect || b.passes(t, r, u, v) {
+			return tMax
+		}
+		blocked = true
+		return 0
+	})
+	return blocked
 }
 
 // each calls visit for the triangles ray meets within [tMin, tMax], passes through alpha-masked and blended ones included, roughly nearest first. visit returns the distance to go on to.
@@ -313,7 +334,7 @@ func (rt *rayTracer) strayEmitters(r Ray, tMax, bsdfPdf float32, kind scenemodel
 			return tMax
 		}
 		hit := t.surfaceHit(r, d, u, v)
-		if e := rt.emitterAt(&hit, r, bsdfPdf, kind); e != (math3d.Vec3{}) {
+		if e := rt.emitterAt(&hit, r, bsdfPdf, kind); e != (math3d.Vec3{}) && !rt.ownBody(r, d-rayNormalBias*2, t.matIdx) {
 			if through != nil {
 				e = mulVec3(e, through(d))
 			}

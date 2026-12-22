@@ -1254,7 +1254,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		if maxT := dist - rayNormalBias*2; maxT > shadowTMin {
 			var lit bool
 			vis, lit = rt.shadowVisibility(query, Ray{Origin: from, Dir: lDir}, shadowTMin, maxT, false)
-			if !lit {
+			if !lit || rt.ownBody(Ray{Origin: from, Dir: lDir}, maxT, tri.matIdx) {
 				return out
 			}
 		}

@@ -284,8 +284,12 @@ func TestHoldoutOverlay(t *testing.T) {
 
 func TestToneMapPremultipliesAlpha(t *testing.T) {
 	img := &CameraImage{Width: 4, Height: 1, Pix: []math3d.Vec3{{X: 1, Y: 1, Z: 1}, {X: 0.5, Y: 0.5, Z: 0.5}, {}, {X: 1}}, Alpha: []float32{1, 0.5, 0.5, 0}}
-	out := img.ToneMap(render3d.ToneMapOptions{})
-	opaque := (&CameraImage{Width: 1, Height: 1, Pix: []math3d.Vec3{{X: 1, Y: 1, Z: 1}}}).ToneMap(render3d.ToneMapOptions{}).RGBAAt(0, 0)
+	opts := render3d.DefaultToneMapOptions()
+	out := img.ToneMap(opts)
+	opaque := (&CameraImage{Width: 1, Height: 1, Pix: []math3d.Vec3{{X: 1, Y: 1, Z: 1}}}).ToneMap(opts).RGBAAt(0, 0)
+	if opaque.R < 100 || opaque.R == 255 {
+		t.Fatalf("white maps to %v, which cannot tell the order of tone mapping and premultiplying", opaque)
+	}
 	half := out.RGBAAt(1, 0)
 	if out.RGBAAt(0, 0) != opaque || half.A != 128 || math.Abs(float64(half.R)-float64(opaque.R)/2) > 1 {
 		t.Errorf("full and half coverage give %v and %v, want %v and half of it", out.RGBAAt(0, 0), half, opaque)
@@ -541,6 +545,22 @@ func TestDrawableRaysMapsCastShadow(t *testing.T) {
 		d := &scenemodel.Drawable{Shadow: tc.mode, Rays: scenemodel.RayFlags{Hidden: scenemodel.RayGlossy, Holdout: true}}
 		if got := drawableRays(d); got != (scenemodel.RayFlags{Hidden: tc.want | scenemodel.RayGlossy, Holdout: true}) {
 			t.Errorf("mode %v gives %+v", tc.mode, got)
+		}
+	}
+}
+
+// TestShadowCatcherIgnoresLampsOwnBody lights a catcher with nothing but a closed, double-sided emissive ball: its far side is hidden by the ball itself, not by another object, so the ground must stay transparent.
+func TestShadowCatcherIgnoresLampsOwnBody(t *testing.T) {
+	scene := &Scene{Meshes: []StaticMesh{
+		{Object: "ground", Mesh: cameraQuad(4), Material: Material{BaseColor: math3d.Vec3One().Scale(0.6), Roughness: 0.6}, rays: scenemodel.RayFlags{ShadowCatcher: true}},
+		{Object: "lamp", Mesh: unitSphere(t), World: math3d.Translate(math3d.Vec3{X: -3.5, Z: 2}).Mul(math3d.Scale(math3d.Vec3One().Scale(0.7))), Material: Material{Roughness: 1, IOR: 1, Emissive: math3d.Vec3One().Scale(4), DoubleSided: true}},
+	}}
+	for name, o := range map[string]CameraRenderOptions{"direct": {DirectOnly: true}, "bounced": {Bounces: 2}, "transparent": {Bounces: 1, TransparentBounces: 2}} {
+		o.Width, o.Height, o.Samples = 16, 8, 32
+		for i, a := range renderPaths(t, scene, wideCamera(), o).Alpha {
+			if a > 0.02 {
+				t.Fatalf("%s: pixel %d has alpha %v under a lone lamp, want 0", name, i, a)
+			}
 		}
 	}
 }
