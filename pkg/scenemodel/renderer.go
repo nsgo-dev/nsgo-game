@@ -460,11 +460,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	// glTF: roughness in green, metalness in blue, occlusion in red blended by its strength (visibility.w, as f32 bits), emission multiplied by the emissive texel.
 	let metallic = pbr_draw.pbr_params.x * mr_texel.b;
@@ -531,11 +528,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 `
 
@@ -586,11 +580,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	let lit = base.rgb + pbr_draw.emissive.rgb * emissive_texel.rgb;
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
@@ -609,11 +600,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	var alpha = 1.0;
 	if (pbr_draw.emissive.w > 0.5) {
@@ -737,11 +725,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	// glTF: roughness in green, metalness in blue, occlusion in red blended by its strength (visibility.w, as f32 bits), emission multiplied by the emissive texel.
 	let metallic = pbr_draw.pbr_params.x * mr_texel.b;
@@ -921,6 +906,8 @@ type RendererOptions struct {
 	OcclusionWidth, OcclusionHeight int
 	// LODHysteresis overrides the relative deadband [0, 0.5] used by render3d.Queue for LOD selection; 0 uses Built.LODHysteresis.
 	LODHysteresis float32
+	// LODCrossFade sets the relative transition band width [0, 0.5] used by render3d.Queue for smooth complementary Bayer-dithered LOD cross-fading (#4290); 0 disables queue-wide cross-fading.
+	LODCrossFade float32
 	// LinearOutput compiles linear HDR shaders (no tone mapping or sRGB encode) for rendering into a floating-point target such as FormatRGBA16Float when baking reflection or light probes.
 	LinearOutput bool
 	// DisableProbes excludes baked local reflection probes and light probe grids from shading (still keeping direct lights, shadows, sky and emissives), used when baking or rebaking probes.
@@ -1030,6 +1017,11 @@ type partDraw struct {
 	transTex1   *gpu.Texture
 	transTexSky *gpu.Texture
 	transMat    *gpu.BindGroup
+}
+
+type crossFadeDraw struct {
+	pd    partDraw
+	trans bool
 }
 
 // Renderer draws a Built scene's drawables, lights, shadows, reflection probes, light probe grids and environment on a gpu.Device, culled and ordered by a render3d.Queue (frustum culling, software occlusion culling when Built has occluders, LOD selection with hysteresis, opaque surfaces front to back by pipeline, material and mesh, blended ones back to front). Each frame, call PrepareScene (or Prepare with custom lights), call RecordShadows before the main render pass when any light casts shadows, and call DrawSky and Draw inside the render pass. Its GPU resources belong to the scope given to NewRenderer, or are released by Close. Use it from the engine goroutine, like the device.
@@ -1369,6 +1361,9 @@ type Renderer struct {
 	dispatchEntered   []string
 	dispatchExited    []string
 	dispatchingVis    bool
+
+	// crossFadeDraws lazily holds a secondary draw/probe uniform buffer pair for parts currently emitting a complementary inverted-Bayer LOD cross-fade draw (#4290).
+	crossFadeDraws map[uint64]*crossFadeDraw
 }
 
 type gpuDebugGroupTarget interface {
@@ -1585,6 +1580,9 @@ func (r *Renderer) setup(opts RendererOptions) error {
 		r.queue.LODHysteresis = opts.LODHysteresis
 	} else {
 		r.queue.LODHysteresis = r.built.LODHysteresis
+	}
+	if opts.LODCrossFade > 0 {
+		r.queue.LODCrossFade = opts.LODCrossFade
 	}
 	if err := r.setupSkybox(nil, label, opts); err != nil {
 		return err
@@ -2801,6 +2799,97 @@ func (r *Renderer) uploadProjectorTexture(label string, t *Texture, retained boo
 		return render3d.UploadTexture(nil, r.dev, img, opts)
 	}
 	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
+}
+
+func (r *Renderer) ensureCrossFadeDraw(id uint64, trans bool) (*partDraw, error) {
+	if cf := r.crossFadeDraws[id]; cf != nil {
+		if cf.trans == trans && cf.pd.drawBuf != nil && cf.pd.drawBuf.Valid() && cf.pd.probeBuf != nil && cf.pd.probeBuf.Valid() {
+			return &cf.pd, nil
+		}
+		_ = r.closeCrossFadeEntry(cf)
+		delete(r.crossFadeDraws, id)
+	}
+	drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
+		Label:    fmt.Sprintf("%s.xfade.draw.%d", r.label, id),
+		Size:     drawUniformSize(trans),
+		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+		Retained: r.opts.Retained,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: cross-fade draw buffer: %w", err)
+	}
+	probeBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
+		Label:    fmt.Sprintf("%s.xfade.probe.%d", r.label, id),
+		Size:     render3d.ProbeIBLUniformSize,
+		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+		Retained: r.opts.Retained,
+	})
+	if err != nil {
+		_ = drawBuf.Close()
+		return nil, fmt.Errorf("scenemodel: cross-fade probe buffer: %w", err)
+	}
+	cf := &crossFadeDraw{
+		pd:    partDraw{drawBuf: drawBuf, probeBuf: probeBuf},
+		trans: trans,
+	}
+	if r.crossFadeDraws == nil {
+		r.crossFadeDraws = make(map[uint64]*crossFadeDraw)
+	}
+	r.crossFadeDraws[id] = cf
+	r.residentBufferBytes += drawUniformSize(trans) + render3d.ProbeIBLUniformSize
+	return &cf.pd, nil
+}
+
+func (r *Renderer) partDrawFor(pr *partRecord, rd render3d.ResolvedDraw) *partDraw {
+	if rd.InvertDither {
+		if cf := r.crossFadeDraws[rd.ID]; cf != nil && cf.pd.group != nil {
+			return &cf.pd
+		}
+	}
+	return &pr.draw
+}
+
+func (r *Renderer) closeCrossFadeEntry(cf *crossFadeDraw) error {
+	var err error
+	if cf.pd.group != nil {
+		err = errors.Join(err, cf.pd.group.Close())
+		cf.pd.group = nil
+	}
+	if cf.pd.transGroup != nil {
+		err = errors.Join(err, cf.pd.transGroup.Close())
+		cf.pd.transGroup = nil
+	}
+	if cf.pd.drawBuf != nil {
+		err = errors.Join(err, cf.pd.drawBuf.Close())
+		cf.pd.drawBuf = nil
+		if size := drawUniformSize(cf.trans); r.residentBufferBytes >= size {
+			r.residentBufferBytes -= size
+		} else {
+			r.residentBufferBytes = 0
+		}
+	}
+	if cf.pd.probeBuf != nil {
+		err = errors.Join(err, cf.pd.probeBuf.Close())
+		cf.pd.probeBuf = nil
+		if r.residentBufferBytes >= render3d.ProbeIBLUniformSize {
+			r.residentBufferBytes -= render3d.ProbeIBLUniformSize
+		} else {
+			r.residentBufferBytes = 0
+		}
+	}
+	return err
+}
+
+func (r *Renderer) closeCrossFadeDraws() error {
+	var err error
+	for id, cf := range r.crossFadeDraws {
+		if cf != nil {
+			err = errors.Join(err, r.closeCrossFadeEntry(cf))
+		}
+		delete(r.crossFadeDraws, id)
+	}
+	r.crossFadeDraws = nil
+	return err
 }
 
 func (r *Renderer) rebindPartDraw(pd *partDraw, tex0, tex1, texSky *gpu.Texture) error {
@@ -4829,8 +4918,15 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			return nil
 		}
 		d, p, pd := pr.drawable, pr.part, &pr.draw
+		if rd.InvertDither {
+			var err error
+			if pd, err = r.ensureCrossFadeDraw(rd.ID, pr.trans); err != nil {
+				return err
+			}
+		}
 		world := drawableWorldMatrix(d)
 		u := drawUniform(d, p, rd.Layer, rd.Fade)
+		u.InvertDither = rd.InvertDither
 		var drawEncoded []byte
 		if pr.trans {
 			drawEncoded = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
@@ -5414,6 +5510,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if pr == nil {
 		return
 	}
+	pd := r.partDrawFor(pr, rd)
 	if int(rd.MaterialID) < len(r.materials) && int(rd.MeshID) < len(r.meshes) {
 		mat := r.materials[rd.MaterialID]
 		mesh := r.meshes[rd.MeshID]
@@ -5426,7 +5523,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if cm == nil {
 				return
 			}
-			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+			pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 			r.bindCustomDecals(pass, mat)
 			cm.Draw(pass, mesh.gpu)
 			st.pipe = cm.Pipeline()
@@ -5477,7 +5574,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 				if pipe := r.featurePipe(mat, true, true, litPipeIndex(id)); pipe != nil {
 					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+					pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 					pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
 					pass.SetVertexBuffer(1, mesh.tangents, 0)
 					mesh.colored.Draw(pass)
@@ -5487,7 +5584,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if mat.featureGroup != nil {
 				if pipe := r.featurePipe(mat, true, false, litPipeIndex(id)); pipe != nil {
 					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+					pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 					pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
 					mesh.colored.Draw(pass)
 					return
@@ -5498,7 +5595,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if isNormal && mat.clearcoatNormalGroup != nil && mesh.tangents != nil {
 				if pipe := r.clearcoatPipes[featurePipeVariant(true, true)][litPipeIndex(id)]; pipe != nil {
 					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+					pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 					pass.SetBindGroup(BaseColorGroup, mat.clearcoatNormalGroup)
 					pass.SetVertexBuffer(1, mesh.tangents, 0)
 					mesh.colored.Draw(pass)
@@ -5508,7 +5605,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if mat.clearcoatGroup != nil {
 				if pipe := r.clearcoatPipes[featurePipeVariant(true, false)][litPipeIndex(id)]; pipe != nil {
 					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+					pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 					pass.SetBindGroup(BaseColorGroup, mat.clearcoatGroup)
 					mesh.colored.Draw(pass)
 					return
@@ -5518,7 +5615,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 			if pipe := r.normalColoredPipes[litPipeIndex(id)]; pipe != nil {
 				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 				pass.SetBindGroup(BaseColorGroup, mat.normal.group)
 				pass.SetVertexBuffer(1, mesh.tangents, 0)
 				mesh.colored.Draw(pass)
@@ -5538,7 +5635,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			}
 		}
 		st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-		pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+		pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 		pass.SetBindGroup(BaseColorGroup, matGroup)
 		mesh.colored.Draw(pass)
 		return
@@ -5551,7 +5648,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 			if pipe := r.featurePipe(mat, false, true, litPipeIndex(id)); pipe != nil {
 				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 				pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
 				pass.SetVertexBuffer(1, mesh.tangents, 0)
 				mesh.gpu.Draw(pass)
@@ -5561,7 +5658,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if mat.featureGroup != nil {
 			if pipe := r.featurePipe(mat, false, false, litPipeIndex(id)); pipe != nil {
 				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 				pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
 				mesh.gpu.Draw(pass)
 				return
@@ -5572,7 +5669,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isNormal && mat.clearcoatNormalGroup != nil && mesh.tangents != nil {
 			if pipe := r.clearcoatPipes[featurePipeVariant(false, true)][litPipeIndex(id)]; pipe != nil {
 				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 				pass.SetBindGroup(BaseColorGroup, mat.clearcoatNormalGroup)
 				pass.SetVertexBuffer(1, mesh.tangents, 0)
 				mesh.gpu.Draw(pass)
@@ -5582,7 +5679,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if mat.clearcoatGroup != nil {
 			if pipe := r.clearcoatPipes[featurePipeVariant(false, false)][litPipeIndex(id)]; pipe != nil {
 				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 				pass.SetBindGroup(BaseColorGroup, mat.clearcoatGroup)
 				mesh.gpu.Draw(pass)
 				return
@@ -5592,7 +5689,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 		if pipe := r.normalPipes[litPipeIndex(id)]; pipe != nil {
 			st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+			pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 			pass.SetBindGroup(BaseColorGroup, mat.normal.group)
 			pass.SetVertexBuffer(1, mesh.tangents, 0)
 			mesh.gpu.Draw(pass)
@@ -5612,7 +5709,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		}
 	}
 	st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-	pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+	pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 	pass.SetBindGroup(BaseColorGroup, matGroup)
 	mesh.gpu.Draw(pass)
 }
@@ -6114,6 +6211,7 @@ func (r *Renderer) Close() error {
 	r.framePrepared = false
 	var err error
 	err = errors.Join(err, r.closeTerrains())
+	err = errors.Join(err, r.closeCrossFadeDraws())
 	for slot := range r.handles {
 		if r.handles[slot].alive {
 			r.releaseHandle(uint32(slot))

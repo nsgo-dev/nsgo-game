@@ -70,9 +70,10 @@ type ResolvedDraw struct {
 	PipelineID uint32
 	Blend      BlendMode
 	Shadow     ShadowMode
-	Layer      uint32  // effective render layer bitmask (never zero)
-	Fade       float32 // screen-door visibility fade factor in (0, 1]; 1 when not fading
-	LODIndex   int     // selected index into DrawItem.LODs, or -1 if LODs is empty
+	Layer        uint32  // effective render layer bitmask (never zero)
+	Fade         float32 // screen-door visibility fade factor in (0, 1]; 1 when not fading
+	InvertDither bool    // inverts 4x4 Bayer screen-door test for complementary LOD cross-fading (#4290)
+	LODIndex     int     // selected index into DrawItem.LODs, or -1 if LODs is empty
 	Transform  math3d.Mat4
 	DistanceSq float32
 	// SortDepth is the center's clip-space depth after perspective divide:
@@ -114,6 +115,11 @@ type Queue struct {
 	// LODHysteresis is the relative deadband [0, 0.5] used by [SelectLOD] when
 	// DrawItem.ID != 0 to prevent LOD popping near distance/screen thresholds.
 	LODHysteresis float32
+	// LODCrossFade is the optional relative transition band width [0, 0.5] used
+	// by [SelectLODCrossFade] to cross-fade between adjacent [LODLevel]s with
+	// complementary 4x4 Bayer dithering (#4290). Zero preserves discrete single-LOD
+	// selection unless an individual [LODLevel.CrossFade] is set.
+	LODCrossFade float32
 	// FrustumNO is kept for source compatibility and ignored: [Queue.Build]
 	// always extracts the [-1, 1] form, which is conservative for both depth
 	// conventions. A [0, 1] extraction of an OpenGL [-1, 1] matrix, such as
@@ -358,6 +364,9 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		tris := item.Triangles
 		verts := item.Vertices
 		lodIdx := -1
+		primaryFade := fade
+		secondaryIdx := -1
+		var secondaryFade float32
 		if len(item.LODs) > 0 {
 			if dist < 0 {
 				dist = float32(math.Sqrt(float64(distSq)))
@@ -369,7 +378,8 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 					prev = p
 				}
 			}
-			lodIdx = SelectLOD(item.LODs, dist, screenRatio, q.LODHysteresis, prev)
+			sel := SelectLODCrossFade(item.LODs, dist, screenRatio, q.LODHysteresis, q.LODCrossFade, prev)
+			lodIdx = sel.PrimaryIndex
 			if lodIdx >= 0 {
 				lv := item.LODs[lodIdx]
 				meshID = lv.MeshID
@@ -380,6 +390,14 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				}
 				if lv.Vertices > 0 {
 					verts = lv.Vertices
+				}
+				if sel.CrossFading() {
+					// Multiplying VisibilityRange fade v by (1-t) (!invert) and t (invert)
+					// keeps the two Bayer pixel subsets strictly disjoint (v*(1-t) <= 1 - v*t)
+					// with combined pixel coverage equal to v (1.0 with zero holes when v == 1).
+					primaryFade = fade * sel.PrimaryFade
+					secondaryIdx = sel.SecondaryIndex
+					secondaryFade = fade * sel.SecondaryFade
 				}
 				if q.LODHysteresis > 0 && item.ID != 0 {
 					if q.prevLOD == nil {
@@ -400,21 +418,44 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			sortDepth /= clip.W
 		}
 
-		draw := ResolvedDraw{
-			ID:         item.ID,
-			MeshID:     meshID,
-			MaterialID: item.MaterialID,
-			PipelineID: item.PipelineID,
-			Blend:      item.Blend,
-			Shadow:     item.Shadow,
-			Layer:      layer,
-			Fade:       fade,
-			LODIndex:   lodIdx,
-			Transform:  item.Transform,
-			DistanceSq: distSq,
-			SortDepth:  sortDepth,
-			Triangles:  tris,
-			Vertices:   verts,
+		emitDraw := func(dMeshID uint32, dLODIdx int, dFade float32, dInvert bool, dTris, dVerts uint32) {
+			draw := ResolvedDraw{
+				ID:           item.ID,
+				MeshID:       dMeshID,
+				MaterialID:   item.MaterialID,
+				PipelineID:   item.PipelineID,
+				Blend:        item.Blend,
+				Shadow:       item.Shadow,
+				Layer:        layer,
+				Fade:         dFade,
+				InvertDither: dInvert,
+				LODIndex:     dLODIdx,
+				Transform:    item.Transform,
+				DistanceSq:   distSq,
+				SortDepth:    sortDepth,
+				Triangles:    dTris,
+				Vertices:     dVerts,
+			}
+			stats.Triangles += uint64(dTris)
+			stats.Vertices += uint64(dVerts)
+
+			if item.Blend == BlendAlphaBlend {
+				idx := uint32(len(q.transparentRaw))
+				q.transparentRaw = append(q.transparentRaw, draw)
+				q.transparentSort = append(q.transparentSort, queueSortEntry{
+					key: uint64(float32SortKeyDesc(draw.SortDepth))<<32 | uint64(draw.PipelineID),
+					sub: draw.MaterialID,
+					idx: idx,
+				})
+			} else {
+				idx := uint32(len(q.opaqueRaw))
+				q.opaqueRaw = append(q.opaqueRaw, draw)
+				q.opaqueSort = append(q.opaqueSort, queueSortEntry{
+					key: uint64(draw.PipelineID)<<32 | uint64(draw.MaterialID),
+					sub: draw.MeshID,
+					idx: idx,
+				})
+			}
 		}
 
 		if item.ID != 0 {
@@ -424,25 +465,18 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			q.visibleIDs[item.ID] = struct{}{}
 		}
 
-		stats.Triangles += uint64(tris)
-		stats.Vertices += uint64(verts)
-
-		if item.Blend == BlendAlphaBlend {
-			idx := uint32(len(q.transparentRaw))
-			q.transparentRaw = append(q.transparentRaw, draw)
-			q.transparentSort = append(q.transparentSort, queueSortEntry{
-				key: uint64(float32SortKeyDesc(draw.SortDepth))<<32 | uint64(draw.PipelineID),
-				sub: draw.MaterialID,
-				idx: idx,
-			})
-		} else {
-			idx := uint32(len(q.opaqueRaw))
-			q.opaqueRaw = append(q.opaqueRaw, draw)
-			q.opaqueSort = append(q.opaqueSort, queueSortEntry{
-				key: uint64(draw.PipelineID)<<32 | uint64(draw.MaterialID),
-				sub: draw.MeshID,
-				idx: idx,
-			})
+		emitDraw(meshID, lodIdx, primaryFade, false, tris, verts)
+		if secondaryIdx >= 0 && secondaryFade > 0 {
+			secLv := item.LODs[secondaryIdx]
+			secTris := item.Triangles
+			secVerts := item.Vertices
+			if secLv.Triangles > 0 {
+				secTris = secLv.Triangles
+			}
+			if secLv.Vertices > 0 {
+				secVerts = secLv.Vertices
+			}
+			emitDraw(secLv.MeshID, secondaryIdx, secondaryFade, true, secTris, secVerts)
 		}
 	}
 
@@ -613,7 +647,8 @@ func canInstanceTogether(a, b ResolvedDraw) bool {
 		a.MeshID == b.MeshID &&
 		a.Blend == b.Blend &&
 		a.Layer == b.Layer &&
-		a.Fade == b.Fade
+		a.Fade == b.Fade &&
+		a.InvertDither == b.InvertDither
 }
 
 func cmpOpaque(a, b ResolvedDraw) int {
