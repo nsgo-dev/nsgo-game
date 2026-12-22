@@ -62,7 +62,7 @@ func (m *Material) occludesBase() bool {
 	return m.AORadius > 0 && m.AOStrength > 0
 }
 
-// bevelGroups numbers the meshes that bevel probes treat as one object: the parts of an object share a number, as Cycles' Bevel node sees the whole object, and a mesh without an object name keeps to itself. Fur strands get -1, which no probe hits, since their normals are root normals rather than a surface's. It returns nil when no material has a bevel.
+// bevelGroups numbers the meshes that bevel probes treat as one object: the parts of an object share a number, as Cycles' Bevel node sees the whole object, a mesh without an object name keeps to itself, and so does each foliage instance of a terrain. Fur strands, labels and sprites get -1, which no probe hits: strands carry root normals rather than a surface's, and the other two are turned toward the camera. It returns nil when no material has a bevel.
 func bevelGroups(meshes []StaticMesh) []int {
 	used := false
 	for i := range meshes {
@@ -72,16 +72,21 @@ func bevelGroups(meshes []StaticMesh) []int {
 		return nil
 	}
 	groups := make([]int, len(meshes))
-	byName := make(map[string]int)
+	type object struct {
+		name     string
+		instance int
+	}
+	first := make(map[object]int)
 	for i := range meshes {
 		groups[i] = i
-		if meshes[i].Material.strand {
+		if m := &meshes[i].Material; m.strand || m.overlay {
 			groups[i] = -1
-		} else if name := meshes[i].Object; name != "" {
-			if first, ok := byName[name]; ok {
-				groups[i] = first
+		} else if meshes[i].Object != "" {
+			key := object{meshes[i].Object, meshes[i].instance}
+			if g, ok := first[key]; ok {
+				groups[i] = g
 			} else {
-				byName[name] = i
+				first[key] = i
 			}
 		}
 	}
@@ -124,7 +129,7 @@ func (rt *rayTracer) bevelSum(hit *Hit, radius float32, samples int, ref math3d.
 	t, b := orthonormalBasis(hit.FaceNormal)
 	axes := [3]math3d.Vec3{hit.FaceNormal, t, b}
 	pick := [3]float32{0.5, 0.25, 0.25}
-	group := rt.bevelGroups[hit.MatIdx]
+	group, effect := rt.bevelGroups[hit.MatIdx], rt.tris[hit.TriIdx].effect
 	for i := range samples {
 		// Stratify the choice of axis over the samples.
 		u := (float32(i) + rng.float32()) / float32(samples)
@@ -139,7 +144,7 @@ func (rt *rayTracer) bevelSum(hit *Hit, radius float32, samples int, ref math3d.
 		half := float32(math.Sqrt(float64(max(radius*radius-d*d, 0))))
 		offset := axes[(a+1)%3].Scale(d * float32(cos)).Add(axes[(a+2)%3].Scale(d * float32(sin)))
 		probe := Ray{Origin: hit.Pos.Add(offset).Add(axes[a].Scale(half)), Dir: axes[a].Scale(-1)}
-		rt.bvh.visitObject(probe, 2*half, rt.bevelGroups, group, func(tri *bvhTriangle, dist, u, v float32) {
+		rt.bvh.visitObject(probe, 2*half, rt.bevelGroups, group, effect, func(tri *bvhTriangle, dist, u, v float32) {
 			// The offset from the hit, without the rounding of world positions.
 			rel := offset.Add(axes[a].Scale(half - dist))
 			k := bevelKernel(rel.Len(), radius)
@@ -245,8 +250,8 @@ func (rt *rayTracer) occludedBase(hit *Hit, r Ray, n, fn, base math3d.Vec3, quer
 	return base.Scale(1 - k).Add(mat.AOColor.Scale(k))
 }
 
-// visitObject calls visit for every triangle whose mesh is in group that ray crosses within maxT, from either side, in traversal order. It passes through the triangles camera rays do not shade as a surface: effect and shadow-only ones, and alpha-tested ones where they let the ray through.
-func (b *BVH) visitObject(ray Ray, maxT float32, groups []int, group int, visit func(tri *bvhTriangle, dist, u, v float32)) {
+// visitObject calls visit for every triangle whose mesh is in group that ray crosses within maxT, from either side, in traversal order. It visits either the effect triangles alone or the others alone, so a glow blended over a surface does not round it, and passes through shadow-only triangles and through alpha-tested ones where they let the ray through.
+func (b *BVH) visitObject(ray Ray, maxT float32, groups []int, group int, effect bool, visit func(tri *bvhTriangle, dist, u, v float32)) {
 	if b == nil || len(b.nodes) == 0 {
 		return
 	}
@@ -266,7 +271,7 @@ func (b *BVH) visitObject(ray Ray, maxT float32, groups []int, group int, visit 
 		}
 		for i := n.leftFirst; i < n.leftFirst+n.triCount; i++ {
 			t := &b.leafTris[i]
-			if groups[t.matIdx] != group || t.effect || t.shadowOnly {
+			if groups[t.matIdx] != group || t.effect != effect || t.shadowOnly {
 				continue
 			}
 			dist, u, v, _, ok := intersectTriangleDoubleSided(t, ray, 0, maxT)

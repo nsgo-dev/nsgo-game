@@ -260,6 +260,7 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, 
 		if inv, ok := world.Inverse(); ok {
 			localCam = inv.TransformPoint(cam.Pos)
 		}
+		instances := 0
 		for _, fl := range t.Foliage {
 			if fl == nil || fl.Field == nil {
 				continue
@@ -273,19 +274,22 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, 
 			if len(fl.Field.Layer.Instances) > 0 {
 				insts = append(insts, fl.Field.Layer.ExplicitInstances(t.Heightmap)...)
 			}
+			firstInstance := instances + 1
+			instances += len(insts)
 			for pi := range fl.Parts {
 				fp := &fl.Parts[pi]
 				mat := partMaterial(&fp.Part)
 				if err := decodeKTX2Textures(&mat, &fp.Part, ktx2Cache); err != nil {
 					return fmt.Errorf("lightbake: terrain %q foliage %q part %d: %w", t.Object, fl.Name, pi, err)
 				}
-				for _, inst := range insts {
+				for ii, inst := range insts {
 					scene.Meshes = append(scene.Meshes, StaticMesh{
 						Object:   t.Object,
 						Part:     pi,
 						Mesh:     fp.Mesh,
 						World:    world.Mul(inst.Transform).Mul(fp.LocalMatrix),
 						Material: mat,
+						instance: firstInstance + ii,
 					})
 				}
 			}
