@@ -45,12 +45,26 @@ type rigState struct {
 	viewZoom           float32
 	canvasW            float32
 	canvasH            float32
+	tool               RigToolMode
+	selectedVertices   []int
+	weightBone         string
+	weightBrush        RigWeightBrushConfig
+	showWeightHeatmap  bool
+	meshBoundBones     map[string][]string
 	drag               rigDragState
+	weightStroke       rigWeightStrokeState
 }
 
 func (s *rigState) snapshot() *rigState {
 	if s == nil {
 		return nil
+	}
+	var boundCopy map[string][]string
+	if len(s.meshBoundBones) > 0 {
+		boundCopy = make(map[string][]string, len(s.meshBoundBones))
+		for k, v := range s.meshBoundBones {
+			boundCopy[k] = slices.Clone(v)
+		}
 	}
 	return &rigState{
 		data:               cloneSkeletonData(s.data),
@@ -70,6 +84,12 @@ func (s *rigState) snapshot() *rigState {
 		viewZoom:           s.viewZoom,
 		canvasW:            s.canvasW,
 		canvasH:            s.canvasH,
+		tool:               s.tool,
+		selectedVertices:   slices.Clone(s.selectedVertices),
+		weightBone:         s.weightBone,
+		weightBrush:        s.weightBrush,
+		showWeightHeatmap:  s.showWeightHeatmap,
+		meshBoundBones:     boundCopy,
 	}
 }
 
@@ -78,10 +98,11 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 		return nil
 	}
 	out := &skeletal.SkeletonData{
-		Version: sd.Version,
-		Name:    sd.Name,
-		Bones:   slices.Clone(sd.Bones),
-		Slots:   slices.Clone(sd.Slots),
+		Version:     sd.Version,
+		Name:        sd.Name,
+		Bones:       slices.Clone(sd.Bones),
+		Slots:       slices.Clone(sd.Slots),
+		Constraints: slices.Clone(sd.Constraints),
 	}
 	if sd.Skins != nil {
 		out.Skins = make(map[string]skeletal.Skin, len(sd.Skins))
@@ -102,6 +123,18 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 					}
 					att.Mesh = &m
 				}
+				if att.Clipping != nil {
+					c := *att.Clipping
+					c.Vertices = slices.Clone(c.Vertices)
+					if c.Weights != nil {
+						ws := make([][]skeletal.MeshWeight, len(c.Weights))
+						for i, row := range c.Weights {
+							ws[i] = slices.Clone(row)
+						}
+						c.Weights = ws
+					}
+					att.Clipping = &c
+				}
 				cp[sn] = att
 			}
 			out.Skins[k] = cp
@@ -113,11 +146,20 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 			if a == nil {
 				continue
 			}
+			var drawOrder []skeletal.DrawOrderKeyframe
+			if a.DrawOrder != nil {
+				drawOrder = make([]skeletal.DrawOrderKeyframe, len(a.DrawOrder))
+				for i, dk := range a.DrawOrder {
+					dk.Offsets = slices.Clone(dk.Offsets)
+					drawOrder[i] = dk
+				}
+			}
 			ca := &skeletal.Animation{
-				Name:     a.Name,
-				Duration: a.Duration,
-				Loop:     a.Loop,
-				Events:   slices.Clone(a.Events),
+				Name:      a.Name,
+				Duration:  a.Duration,
+				Loop:      a.Loop,
+				DrawOrder: drawOrder,
+				Events:    slices.Clone(a.Events),
 			}
 			if a.Bones != nil {
 				ca.Bones = make(map[string]skeletal.BoneTimeline, len(a.Bones))
@@ -143,6 +185,7 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 					ca.Slots[sn] = skeletal.SlotTimeline{
 						Attachment: slices.Clone(st.Attachment),
 						Alpha:      slices.Clone(st.Alpha),
+						Color:      slices.Clone(st.Color),
 						Deform:     deform,
 					}
 				}
@@ -547,6 +590,7 @@ func (e *Editor) SaveRigYAML() ([]byte, error) {
 	if !e.RigOpen() {
 		return nil, ErrNoRig
 	}
+	e.cancelRigInteractions()
 	if !e.rig.dirty && len(e.rig.raw) > 0 {
 		return bytes.Clone(e.rig.raw), nil
 	}
@@ -564,7 +608,7 @@ func (e *Editor) SaveRigFile(filePath string) error {
 	if !e.RigOpen() {
 		return ErrNoRig
 	}
-	e.CancelRigDrag()
+	e.cancelRigInteractions()
 	data, err := e.SaveRigYAML()
 	if err != nil {
 		return err
@@ -603,7 +647,7 @@ func (e *Editor) saveRigFromPanel() error {
 		return ErrNoRig
 	}
 	if e.OnSaveRig != nil {
-		e.CancelRigDrag()
+		e.cancelRigInteractions()
 		data, err := e.SaveRigYAML()
 		if err != nil {
 			return err
@@ -632,7 +676,7 @@ func (e *Editor) followRigMove(moveFile func(*string)) {
 
 func (e *Editor) swapRig(label string, next *rigState) {
 	e.stopRigLoop()
-	e.CancelRigDrag()
+	e.cancelRigInteractions()
 	e.History.Execute(&swapRigCmd{
 		ed:     e,
 		label:  label,
@@ -689,7 +733,7 @@ func (e *Editor) editRig(label string, mutate func(sd *skeletal.SkeletonData, st
 	if !e.RigOpen() {
 		return ErrNoRig
 	}
-	e.CancelRigDrag()
+	e.cancelRigInteractions()
 	before := e.rig.snapshot()
 	after := e.rig.snapshot()
 	if err := mutate(after.data, after); err != nil {
@@ -754,6 +798,37 @@ func (e *Editor) clampRigSelections(st *rigState) {
 			st.time = a.Duration
 		}
 	}
+	if st.weightBone != "" && findRigBone(st.data, st.weightBone) < 0 {
+		st.weightBone = st.selectedBone
+	}
+	if len(st.selectedVertices) > 0 {
+		skinName := st.skin
+		if skinName == "" {
+			skinName = "default"
+		}
+		var nVerts int
+		if sk, ok := st.data.Skins[skinName]; ok {
+			if att, ok := sk[st.selectedSlot]; ok && att.Mesh != nil {
+				nVerts = len(att.Mesh.Vertices) / 2
+			}
+		}
+		st.selectedVertices = cleanVertexIndices(st.selectedVertices, nVerts)
+	}
+	if len(st.meshBoundBones) > 0 {
+		for k, bones := range st.meshBoundBones {
+			kept := make([]string, 0, len(bones))
+			for _, bn := range bones {
+				if findRigBone(st.data, bn) >= 0 {
+					kept = append(kept, bn)
+				}
+			}
+			if len(kept) == 0 {
+				delete(st.meshBoundBones, k)
+			} else {
+				st.meshBoundBones[k] = kept
+			}
+		}
+	}
 }
 
 func (e *Editor) rebuildRigPreview() {
@@ -790,6 +865,7 @@ func (e *Editor) SetRigAtlas(atlasName string) error {
 	if !e.RigOpen() {
 		return ErrNoRig
 	}
+	e.cancelRigInteractions()
 	if atlasName != "" && e.Resolver != nil {
 		if _, err := e.Resolver.Atlas(atlasName); err != nil {
 			return fmt.Errorf("editor: resolve atlas %q: %w", atlasName, err)
@@ -831,6 +907,10 @@ func (e *Editor) SelectRigSlot(name string) {
 	}
 	if name != "" && findRigSlot(e.rig.data, name) < 0 {
 		return
+	}
+	if e.rig.selectedSlot != name {
+		e.cancelRigInteractions()
+		e.rig.selectedVertices = nil
 	}
 	e.rig.selectedSlot = name
 	if name != "" {
@@ -909,6 +989,19 @@ func (e *Editor) DeleteRigBone(name string) error {
 				return fmt.Errorf("editor: bone %q is used by slot %q; rebind or delete the slot first", name, sl.Name)
 			}
 		}
+		for skinName, sk := range sd.Skins {
+			for slotName, att := range sk {
+				if att.Mesh != nil {
+					for _, ws := range att.Mesh.Weights {
+						for _, w := range ws {
+							if w.Bone == name {
+								return fmt.Errorf("editor: bone %q is weighted by mesh on skin %q slot %q; unbind it first", name, skinName, slotName)
+							}
+						}
+					}
+				}
+			}
+		}
 		grandparent := sd.Bones[idx].Parent
 		sd.Bones = slices.Delete(sd.Bones, idx, idx+1)
 		for i := range sd.Bones {
@@ -957,6 +1050,42 @@ func (e *Editor) RenameRigBone(oldName, newName string) error {
 			if sd.Slots[i].Bone == oldName {
 				sd.Slots[i].Bone = newName
 			}
+		}
+		for skinName, sk := range sd.Skins {
+			for slotName, att := range sk {
+				if att.Mesh != nil {
+					for vi := range att.Mesh.Weights {
+						for wi := range att.Mesh.Weights[vi] {
+							if att.Mesh.Weights[vi][wi].Bone == oldName {
+								att.Mesh.Weights[vi][wi].Bone = newName
+							}
+						}
+					}
+				}
+				if att.Clipping != nil {
+					for vi := range att.Clipping.Weights {
+						for wi := range att.Clipping.Weights[vi] {
+							if att.Clipping.Weights[vi][wi].Bone == oldName {
+								att.Clipping.Weights[vi][wi].Bone = newName
+							}
+						}
+					}
+				}
+				sk[slotName] = att
+			}
+			sd.Skins[skinName] = sk
+		}
+		for k, bones := range st.meshBoundBones {
+			for i := range bones {
+				if bones[i] == oldName {
+					bones[i] = newName
+				}
+			}
+			slices.Sort(bones)
+			st.meshBoundBones[k] = bones
+		}
+		if st.weightBone == oldName {
+			st.weightBone = newName
 		}
 		for _, anim := range sd.Animations {
 			if anim != nil && anim.Bones != nil {
@@ -1258,10 +1387,14 @@ func (e *Editor) SelectRigSkin(name string) error {
 	if !e.RigOpen() {
 		return ErrNoRig
 	}
+	e.cancelRigInteractions()
 	if name != "" {
 		if _, ok := e.rig.data.Skins[name]; !ok {
 			return fmt.Errorf("editor: unknown skin %q", name)
 		}
+	}
+	if e.rig.skin != name {
+		e.rig.selectedVertices = nil
 	}
 	e.rig.skin = name
 	if e.rig.skel != nil && name != "" {
@@ -1328,6 +1461,11 @@ func (e *Editor) AttachRigFrame(skin, slot, frame string, originX, originY float
 		}
 	}
 	att.Frame = frame
+	if att.Mesh != nil {
+		m := *att.Mesh
+		m.Frame = frame
+		att.Mesh = &m
+	}
 	att.OriginX = originX
 	att.OriginY = originY
 	return e.SetRigAttachment(skin, slot, att)
@@ -1487,6 +1625,7 @@ func (e *Editor) SelectRigAnimation(name string) error {
 	if !e.RigOpen() {
 		return ErrNoRig
 	}
+	e.cancelRigInteractions()
 	e.stopRigLoop()
 	if name != "" {
 		if a, ok := e.rig.data.Animations[name]; !ok || a == nil {
@@ -1784,7 +1923,7 @@ func (e *Editor) DeleteRigBoneKeyframe(anim, bone, track string, index int) erro
 	})
 }
 
-// DeleteRigSlotKeyframe deletes keyframe index from slot's track ("attachment" or "alpha") in anim as an undoable command.
+// DeleteRigSlotKeyframe deletes keyframe index from slot's track ("attachment", "alpha", or "deform") in anim as an undoable command.
 func (e *Editor) DeleteRigSlotKeyframe(anim, slot, track string, index int) error {
 	return e.editRig("Delete "+slot+" "+track+" key", func(sd *skeletal.SkeletonData, _ *rigState) error {
 		a, ok := sd.Animations[anim]
@@ -1806,10 +1945,15 @@ func (e *Editor) DeleteRigSlotKeyframe(anim, slot, track string, index int) erro
 				return fmt.Errorf("editor: alpha key %d out of range", index)
 			}
 			tl.Alpha = slices.Delete(tl.Alpha, index, index+1)
+		case "deform":
+			if index < 0 || index >= len(tl.Deform) {
+				return fmt.Errorf("editor: deform key %d out of range", index)
+			}
+			tl.Deform = slices.Delete(tl.Deform, index, index+1)
 		default:
 			return fmt.Errorf("editor: unknown slot track %q", track)
 		}
-		if len(tl.Attachment) == 0 && len(tl.Alpha) == 0 {
+		if len(tl.Attachment) == 0 && len(tl.Alpha) == 0 && len(tl.Color) == 0 && len(tl.Deform) == 0 {
 			delete(a.Slots, slot)
 			if len(a.Slots) == 0 {
 				a.Slots = nil
@@ -1835,6 +1979,7 @@ func (e *Editor) SeekRig(at time.Duration) {
 	if !e.RigOpen() {
 		return
 	}
+	e.cancelRigInteractions()
 	a := e.activeRigAnim()
 	if a == nil {
 		e.rig.time = 0
@@ -1868,6 +2013,7 @@ func (e *Editor) PlayRig() error {
 	if !e.RigOpen() {
 		return ErrNoRig
 	}
+	e.cancelRigInteractions()
 	a := e.activeRigAnim()
 	if a == nil {
 		return errors.New("editor: select a rig animation to play")
@@ -1956,6 +2102,7 @@ func (e *Editor) CrossfadeRig(toAnim string, duration time.Duration) error {
 	if !e.RigOpen() {
 		return ErrNoRig
 	}
+	e.cancelRigInteractions()
 	a, ok := e.rig.data.Animations[toAnim]
 	if !ok || a == nil {
 		return fmt.Errorf("editor: unknown animation %q", toAnim)

@@ -4605,6 +4605,8 @@ strings:
   rig.addSlot: Add Slot
   rig.atlasLabel: Rig Atlas
   rig.atlasPlaceholder: Atlas
+  rig.autoWeights: Auto Weights
+  rig.bindBone: Bind Bone
   rig.bindPose: (Bind Pose)
   rig.blend: Blend
   rig.blendLabel: Crossfade to selected animation
@@ -4613,14 +4615,25 @@ strings:
   rig.boneRotationLabel: Bone Rotation
   rig.boneXLabel: Bone X
   rig.boneYLabel: Bone Y
+  rig.brushPaint: Paint
+  rig.brushRadiusLabel: Brush Radius
+  rig.brushSmooth: Smooth
+  rig.brushStrengthLabel: Brush Strength
+  rig.brushSubtract: Subtract
+  rig.clearDeformKey: Clear Deform Key
   rig.close: Close
+  rig.convertToMesh: Convert to Mesh
   rig.crossfadeDurationLabel: Crossfade Duration (s)
   rig.crossfadeTargetLabel: Crossfade Target
   rig.crossfadeTargetPlaceholder: Crossfade to
   rig.delete: Delete
   rig.deleteSlot: Delete Slot
+  rig.deleteVertex: Delete Vertex
+  rig.ffdSection: FFD
   rig.frameSection: FRAME
+  rig.heatmap: Heatmap
   rig.hiddenOption: (Hidden)
+  rig.insertVertex: Insert Vertex
   rig.keyAttachFrameLabel: Key Attachment Frame
   rig.keyR: Key R
   rig.keyRotateLabel: Key Rotate
@@ -4632,6 +4645,11 @@ strings:
   rig.keyTxLabel: Key TX
   rig.keyTyLabel: Key TY
   rig.lenSection: LEN
+  rig.meshStats: '{verts} verts · {tris} tris'
+  rig.meshSubdivXLabel: Mesh Subdiv X
+  rig.meshSubdivYLabel: Mesh Subdiv Y
+  rig.meshUvULabel: Vertex U
+  rig.meshUvVLabel: Vertex V
   rig.nameLabel: Rig Name
   rig.newAnimNameLabel: New Animation Name
   rig.newAnimNamePlaceholder: New anim
@@ -4650,6 +4668,8 @@ strings:
   rig.placeInScene: Place in Scene
   rig.play: Play
   rig.playheadLabel: Rig Playhead
+  rig.resetDeform: Reset Deform
+  rig.retriangulate: Retriangulate
   rig.rootOption: (Root)
   rig.rotSection: ROT
   rig.saveRig: Save Rig
@@ -4658,13 +4678,20 @@ strings:
   rig.slotFrameLabel: Slot Frame
   rig.slotFramePlaceholder: Slot frame
   rig.tabBones: Bones
+  rig.tabMesh: Mesh
   rig.tabSlotsSkins: Slots & Skins
   rig.tabTimeline: Timeline
   rig.timeReadout: '{current} / {total} s'
   rig.title: Rig Editor
   rig.tlBoneRow: 'Bone {name}: T({t}) R({r}) S({s})'
-  rig.tlSlotRow: 'Slot {name}: Attach({attach}) Alpha({alpha})'
+  rig.tlSlotRow: 'Slot {name}: Attach({attach}) Alpha({alpha}) Deform({deform})'
+  rig.toolMesh: Mesh
+  rig.toolPose: Pose
+  rig.toolWeights: Weights
+  rig.unbindBone: Unbind Bone
   rig.viewportLabel: Skeletal Rig Viewport
+  rig.weightBoneLabel: Weight Bone
+  rig.weightsSection: WEIGHTS
   saveStatus.errDiskFull: 'Couldn''t save: disk is full'
   saveStatus.errDiskFullFree: 'Couldn''t save: disk is full · {free} free'
   saveStatus.errOther: 'Couldn''t save: {reason}'

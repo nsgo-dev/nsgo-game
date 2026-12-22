@@ -720,7 +720,7 @@ func (e *Editor) IsDragging() bool {
 	}
 	_, gmActive := e.GridMapStrokeActive()
 	_, strokeActive := e.TileStrokeActive()
-	rigDragging := e.RigOpen() && e.rig.drag.handle != RigHandleNone
+	rigDragging := e.RigOpen() && (e.rig.drag.handle != RigHandleNone || e.rig.weightStroke.active)
 	return e.Dragging2D() != Handle2DNone ||
 		e.MarqueeActive() ||
 		e.InspectorScrubbing() ||
