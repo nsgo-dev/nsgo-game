@@ -1262,8 +1262,8 @@ func (im *InteractiveMusic) commitPending(gen uint64) {
 		if p.via == "" && p.preScheduled == nil {
 			dest := im.clips[p.to]
 			offset = im.entryOffset(dest, p.enter, entry.pos)
-			if offset > 0 && anchor.Before(now) {
-				// A clip entered partway plays through audio.Player from now, so it enters where the music has reached now.
+			if offset > 0 && !anchor.Equal(now) {
+				// A clip entered partway plays through audio.Player from now, whether the commit turn runs late or ahead of the audio clock, so it enters where the music has reached now and its clock starts now.
 				anchor = now
 				offset = im.entryOffset(dest, p.enter, im.clipPosition(old, now))
 			}
