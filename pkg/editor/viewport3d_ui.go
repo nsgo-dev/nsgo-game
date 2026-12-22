@@ -402,6 +402,10 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 					ed.UpdateMarquee3D(curX, curY, mode)
 					return
 				}
+				if ed.drag3D.kind == drag3DHandle {
+					ed.UpdateHandleDrag3DWith(curX, curY, altHeld != nil && altHeld())
+					return
+				}
 				ed.UpdateViewport3DDrag(curX, curY)
 			})
 			return

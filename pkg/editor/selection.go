@@ -173,11 +173,15 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 			if e.selectedBezierKnot.objectID != primary {
 				e.selectedBezierKnot = selectedBezierKnot{}
 			}
+			if e.selectedPath3DKnot.objectID != primary {
+				e.selectedPath3DKnot = selectedPath3DKnot{}
+			}
 			return
 		}
 		e.SelectedID = ""
 		e.selectedIDs = nil
 		e.selectedBezierKnot = selectedBezierKnot{}
+		e.selectedPath3DKnot = selectedPath3DKnot{}
 		return
 	}
 	clean := make([]string, 0, len(ids))
@@ -190,6 +194,7 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 		e.SelectedID = ""
 		e.selectedIDs = nil
 		e.selectedBezierKnot = selectedBezierKnot{}
+		e.selectedPath3DKnot = selectedPath3DKnot{}
 		return
 	}
 	if primary == "" || !slices.Contains(clean, primary) {
@@ -200,12 +205,16 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 	if len(clean) != 1 || e.selectedBezierKnot.objectID != primary {
 		e.selectedBezierKnot = selectedBezierKnot{}
 	}
+	if len(clean) != 1 || e.selectedPath3DKnot.objectID != primary {
+		e.selectedPath3DKnot = selectedPath3DKnot{}
+	}
 }
 
 func (e *Editor) clearSelectionFields() {
 	e.SelectedID = ""
 	e.selectedIDs = nil
 	e.selectedBezierKnot = selectedBezierKnot{}
+	e.selectedPath3DKnot = selectedPath3DKnot{}
 }
 
 func (e *Editor) pruneSelection() {
@@ -233,6 +242,9 @@ func (e *Editor) pruneSelection() {
 	if len(kept) != 1 || e.selectedBezierKnot.objectID != primary {
 		e.selectedBezierKnot = selectedBezierKnot{}
 	}
+	if len(kept) != 1 || e.selectedPath3DKnot.objectID != primary {
+		e.selectedPath3DKnot = selectedPath3DKnot{}
+	}
 }
 
 func (e *Editor) renameSelectionID(from, to string) {
@@ -246,6 +258,9 @@ func (e *Editor) renameSelectionID(from, to string) {
 	}
 	if e.selectedBezierKnot.objectID == from {
 		e.selectedBezierKnot.objectID = to
+	}
+	if e.selectedPath3DKnot.objectID == from {
+		e.selectedPath3DKnot.objectID = to
 	}
 }
 

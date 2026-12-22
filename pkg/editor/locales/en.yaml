@@ -1433,6 +1433,8 @@ strings:
   cmd.delete.label: Delete Selected Object
   cmd.deleteBezierPoint.desc: Remove the selected Bézier anchor point from the selected object's 2D path (minimum 2 points)
   cmd.deleteBezierPoint.label: 'Path2D: Delete Selected Point'
+  cmd.deletePath3dPoint.desc: Remove the selected knot from the selected object's 3D path (minimum 2 points)
+  cmd.deletePath3dPoint.label: 'Path3D: Delete Selected Point'
   cmd.distributeHorizontal2d.desc: Distribute three or more selected 2D objects evenly horizontally
   cmd.distributeHorizontal2d.label: Distribute Horizontally
   cmd.distributeVertical2d.desc: Distribute three or more selected 2D objects evenly vertically
@@ -1665,6 +1667,8 @@ strings:
   cmd.toggleAllShapes.label: Show All Component Shapes
   cmd.togglePath2dClosed.desc: Toggle whether the selected object's 2D Bézier path connects its last anchor back to the first
   cmd.togglePath2dClosed.label: 'Path2D: Toggle Closed Loop'
+  cmd.togglePath3dClosed.desc: Toggle whether the selected 3D Path connects its last knot back to the first
+  cmd.togglePath3dClosed.label: 'Path3D: Toggle Closed Loop'
   cmd.togglePivotMode2d.desc: Toggle interactive on-canvas 2D pivot-point editing (keeps sprite visually stationary; hold Alt to skip position compensation)
   cmd.togglePivotMode2d.label: Edit 2D Pivot
   cmd.toggleShowGrid.desc: Toggle the 2D snap grid overlay in the 2D viewport
@@ -3006,6 +3010,12 @@ strings:
   inspectorExt.loop: Loop
   inspectorExt.modelLights: Model Lights
   inspectorExt.modulate: Modulate
+  inspectorExt.path3dIn: In Handle
+  inspectorExt.path3dInsert: Split Segment
+  inspectorExt.path3dOut: Out Handle
+  inspectorExt.path3dPoint: Knot
+  inspectorExt.path3dPos: Position
+  inspectorExt.path3dTilt: Tilt (°)
   inspectorExt.removePoint: Remove Point
   inspectorExt.renderLayers: 3D Layer Mask
   inspectorExt.resolution: Resolution
@@ -3338,6 +3348,7 @@ strings:
   menu.debugGame: Debug Game
   menu.delete: Delete
   menu.deleteBezierPoint: Delete Path2D Point
+  menu.deletePath3dPoint: Delete Path3D Point
   menu.duplicate: Duplicate
   menu.edit: Edit
   menu.editorSettings: Editor Settings...
@@ -3429,6 +3440,7 @@ strings:
   menu.terrainEditor: 3D Terrain Editor
   menu.toggleAllShapes: Show All Component Shapes
   menu.togglePath2dClosed: Toggle Path2D Closed Loop
+  menu.togglePath3dClosed: Toggle Path3D Closed Loop
   menu.togglePivotMode2d: Edit 2D Pivot
   menu.toggleShowGrid: Show Snap Grid
   menu.toggleShowRulers: Show 2D Rulers

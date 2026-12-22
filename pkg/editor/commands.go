@@ -62,6 +62,8 @@ const (
 	CmdTogglePivotMode2D      = "gizmo.2d.pivotMode"
 	CmdTogglePath2DClosed     = "path2d.toggleClosed"
 	CmdDeleteBezierPoint      = "path2d.deletePoint"
+	CmdTogglePath3DClosed     = "path3d.toggleClosed"
+	CmdDeletePath3DPoint      = "path3d.deletePoint"
 	CmdGridMapPaint           = "gridmap.paint"
 	CmdGridMapErase           = "gridmap.erase"
 	CmdGridMapPick            = "gridmap.pick"
@@ -746,11 +748,15 @@ func (e *Editor) initBuiltinCommands() {
 			AlternateShortcuts: []string{"backspace"},
 			Enabled: func() bool {
 				return canEdit() && (e.allSelectedObjectsAreLocal() || e.SelectedRoomID() != "" ||
-					(e.ViewMode == ViewMode2D && e.SelectionCount() == 1 && e.hasSelectedBezierPoint2D()))
+					(e.ViewMode == ViewMode2D && e.SelectionCount() == 1 && e.hasSelectedBezierPoint2D()) ||
+					(e.ViewMode == ViewMode3D && e.SelectionCount() == 1 && e.hasSelectedPath3DPoint()))
 			},
 			Run: func() error {
 				if e.ViewMode == ViewMode2D && e.SelectionCount() == 1 && e.hasSelectedBezierPoint2D() {
 					return e.DeleteSelectedBezierPoint2D()
+				}
+				if e.ViewMode == ViewMode3D && e.SelectionCount() == 1 && e.hasSelectedPath3DPoint() {
+					return e.DeleteSelectedPath3DPoint()
 				}
 				if e.allSelectedObjectsAreLocal() {
 					return e.DeleteSelected()
@@ -1148,6 +1154,46 @@ func (e *Editor) initBuiltinCommands() {
 			},
 			Run: func() error {
 				return e.DeleteSelectedBezierPoint2D()
+			},
+		},
+		{
+			ID:          CmdTogglePath3DClosed,
+			Label:       "Path3D: Toggle Closed Loop",
+			Description: "Toggle whether the selected 3D Path connects its last knot back to the first",
+			Category:    "Edit",
+			Keywords:    []string{"path3d", "bezier", "spline", "curve", "closed", "loop", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled: func() bool {
+				if !canEdit() {
+					return false
+				}
+				_, _, ok := e.selectedPath3DClosed()
+				return ok
+			},
+			Checked: func() bool {
+				_, closed, ok := e.selectedPath3DClosed()
+				return ok && closed
+			},
+			Run: func() error {
+				objID, closed, ok := e.selectedPath3DClosed()
+				if !ok {
+					return nil
+				}
+				return e.SetPath3DClosed(objID, !closed)
+			},
+		},
+		{
+			ID:          CmdDeletePath3DPoint,
+			Label:       "Path3D: Delete Selected Point",
+			Description: "Remove the selected knot from the selected object's 3D path (minimum 2 points)",
+			Category:    "Edit",
+			Keywords:    []string{"path3d", "bezier", "spline", "curve", "delete", "remove", "knot", "point", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled: func() bool {
+				return canEdit() && e.ViewMode == ViewMode3D && e.hasSelectedPath3DPoint()
+			},
+			Run: func() error {
+				return e.DeleteSelectedPath3DPoint()
 			},
 		},
 		gridMapToolCommand(e, CmdGridMapPaint, "GridMap: Paint", "Toggle the 3D GridMap Paint tool to paint mesh tiles on the active floor", GridMapToolPaint, notPlaying, "paint", "brush"),
@@ -3512,6 +3558,8 @@ var builtinCommandKeys = map[string][3]string{
 	CmdTogglePivotMode2D:         {"cmd.togglePivotMode2d.label", "cmd.togglePivotMode2d.desc", "cmd.category.tools"},
 	CmdTogglePath2DClosed:        {"cmd.togglePath2dClosed.label", "cmd.togglePath2dClosed.desc", "cmd.category.edit"},
 	CmdDeleteBezierPoint:         {"cmd.deleteBezierPoint.label", "cmd.deleteBezierPoint.desc", "cmd.category.edit"},
+	CmdTogglePath3DClosed:        {"cmd.togglePath3dClosed.label", "cmd.togglePath3dClosed.desc", "cmd.category.edit"},
+	CmdDeletePath3DPoint:         {"cmd.deletePath3dPoint.label", "cmd.deletePath3dPoint.desc", "cmd.category.edit"},
 	CmdGridMapPaint:              {"cmd.gridMapPaint.label", "cmd.gridMapPaint.desc", "cmd.category.tools"},
 	CmdGridMapErase:              {"cmd.gridMapErase.label", "cmd.gridMapErase.desc", "cmd.category.tools"},
 	CmdGridMapPick:               {"cmd.gridMapPick.label", "cmd.gridMapPick.desc", "cmd.category.tools"},

@@ -586,9 +586,9 @@ func (e *Editor) AddPath3D() (string, error) {
 		Name: "Path 3D",
 		Path3D: &sceneformat.Path3DDoc{
 			Points: []sceneformat.Path3DPoint{
-				{P: [3]float32{-3, 0, 0}},
-				{P: [3]float32{0, 1, -2}},
-				{P: [3]float32{3, 0, 0}},
+				{P: [3]float32{-3, 0, 0}, Out: [3]float32{1, 0.4, -0.6}},
+				{P: [3]float32{0, 1, -2}, In: [3]float32{-1, 0, 0}, Out: [3]float32{1, 0, 0}},
+				{P: [3]float32{3, 0, 0}, In: [3]float32{-1, 0.4, -0.6}},
 			},
 		},
 	})

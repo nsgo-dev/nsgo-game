@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -1238,7 +1239,166 @@ func inspectorExtendedObjectSections(
 	// 9. Path3D section
 	if obj.Path3D != nil {
 		t := ed.T("inspectorExt.section.path3d")
-		if !filtering || matchesInspectorFilter(q, t, "", "path", "spline", "curve", "closed") {
+		if !filtering || matchesInspectorFilter(q, t, "", "path", "spline", "curve", "closed", "knot", "point", "tangent", "tilt", "bezier") {
+			spec := ed.Palette(cx)
+			inspectedKnot := core.NewSignal(cx, 0)
+			activeKnotIndex := func(ptsLen int) int {
+				if ptsLen <= 0 {
+					return 0
+				}
+				if selID, selIdx, ok := ed.SelectedPath3DPoint(); ok && selID == objID && selIdx >= 0 && selIdx < ptsLen {
+					return selIdx
+				}
+				idx := inspectedKnot.Get()
+				if idx < 0 {
+					return 0
+				}
+				if idx >= ptsLen {
+					return ptsLen - 1
+				}
+				return idx
+			}
+			currentPoint := func() (sceneformat.Path3DPoint, int, bool) {
+				o, _ := ed.FindResolvedObject(objID)
+				if o == nil || o.Path3D == nil || len(o.Path3D.Points) == 0 {
+					return sceneformat.Path3DPoint{}, 0, false
+				}
+				idx := activeKnotIndex(len(o.Path3D.Points))
+				return o.Path3D.Points[idx], idx, true
+			}
+			vec3Field := func(prefix, label string, get func(sceneformat.Path3DPoint) [3]float32, set func(*sceneformat.Path3DPoint, int, float32)) core.Node {
+				axes := [3]struct {
+					name  string
+					tag   string
+					color core.Color
+				}{
+					{"X", "x", spec.AxisX},
+					{"Y", "y", spec.AxisY},
+					{"Z", "z", spec.AxisZ},
+				}
+				cells := make([]core.Node, 3)
+				for axisIdx, ax := range axes {
+					ai := axisIdx
+					cells[ai] = core.View{
+						Style: core.Style{
+							Direction:  core.Row,
+							AlignItems: core.AlignCenter,
+							Gap:        3,
+							FlexGrow:   1,
+							FlexBasis:  core.Pt(0),
+							MinWidth:   core.Pt(0),
+						},
+						Children: []core.Node{
+							core.Text{
+								Content:  ax.name,
+								MaxLines: 1,
+								Style: core.Style{
+									FontSize:   10.5,
+									FontWeight: core.FontWeightSemibold,
+									Color:      ax.color,
+									FlexShrink: core.NoShrink,
+								},
+							},
+							ui.NumberInput{
+								TestID:   prefix + "-" + ax.tag,
+								Label:    label + " " + ax.name,
+								Step:     0.25,
+								Format:   fmtF,
+								Disabled: editDisabled,
+								Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+								Value: func() float64 {
+									_ = rev.Get()
+									pt, _, ok := currentPoint()
+									if !ok {
+										return 0
+									}
+									return float64(get(pt)[ai])
+								},
+								OnChange: func(v float64) {
+									if math.IsNaN(v) || math.IsInf(v, 0) {
+										return
+									}
+									pt, idx, ok := currentPoint()
+									if !ok {
+										return
+									}
+									set(&pt, ai, float32(v))
+									ed.report(ed.SetPath3DPoint(objID, idx, pt))
+								},
+							},
+						},
+					}
+				}
+				return fieldRow(label, core.View{
+					Style: core.Style{
+						Direction:  core.Row,
+						AlignItems: core.AlignCenter,
+						Gap:        4,
+						FlexGrow:   1,
+					},
+					Children: cells,
+				})
+			}
+
+			knotChips := make([]core.Node, len(obj.Path3D.Points))
+			for i := range obj.Path3D.Points {
+				idx := i
+				isActive := func() bool {
+					_ = rev.Get()
+					o, _ := ed.FindResolvedObject(objID)
+					if o == nil || o.Path3D == nil {
+						return false
+					}
+					return activeKnotIndex(len(o.Path3D.Points)) == idx
+				}
+				knotChips[i] = base.Button{
+					TestID:   fmt.Sprintf("inspector-path3d-knot-%d", idx),
+					Label:    fmt.Sprintf("%s #%d", ed.T("inspectorExt.path3dPoint"), idx),
+					Selected: isActive,
+					StyleFunc: func() core.Style {
+						on := isActive()
+						bg := spec.Raised
+						border := spec.Line
+						if on {
+							bg = spec.Accent.Fill
+							border = spec.Accent.Edge
+						}
+						return core.Style{
+							Height:         core.Pt(24),
+							Padding:        core.Symmetric(0, 8),
+							CornerRadius:   5,
+							Background:     bg,
+							BorderWidth:    1,
+							BorderColor:    border,
+							AlignItems:     core.AlignCenter,
+							JustifyContent: core.JustifyCenter,
+							FocusVisible:   spec.FocusRing(2),
+						}
+					},
+					OnPress: func(core.PressEvent) {
+						inspectedKnot.Set(idx)
+						ed.SelectPath3DPoint(objID, idx)
+					},
+					Children: []core.Node{
+						core.Text{
+							Content:  fmt.Sprintf("#%d", idx),
+							MaxLines: 1,
+							StyleFunc: func() core.Style {
+								col := spec.TextSecondary
+								if isActive() {
+									col = spec.Accent.Fg
+								}
+								return core.Style{
+									FontSize:   11,
+									FontWeight: core.FontWeightSemibold,
+									Color:      col,
+								}
+							},
+						},
+					},
+				}
+			}
+
 			pathRows := []core.Node{
 				fieldRow(ed.T("inspectorExt.closed"), SpecSwitch{
 					TestID:   "inspector-path3d-closed",
@@ -1250,11 +1410,7 @@ func inspectorExtendedObjectSections(
 						return o != nil && o.Path3D != nil && o.Path3D.Closed
 					},
 					OnChange: func(on bool) {
-						ed.report(ed.EditObjectDoc(objID, "Set path3d closed", func(o *sceneformat.ObjectDoc) {
-							if o.Path3D != nil {
-								o.Path3D.Closed = on
-							}
-						}))
+						ed.report(ed.SetPath3DClosed(objID, on))
 					},
 				}),
 				ui.HStack{
@@ -1267,17 +1423,34 @@ func inspectorExtendedObjectSections(
 							Variant:  ui.ButtonOutline,
 							Disabled: editDisabled,
 							OnPress: func() {
-								ed.report(ed.EditObjectDoc(objID, "Add path3d point", func(o *sceneformat.ObjectDoc) {
-									if o.Path3D == nil {
-										return
-									}
-									next := [3]float32{0, 0, 0}
-									if n := len(o.Path3D.Points); n > 0 {
-										last := o.Path3D.Points[n-1].P
-										next = [3]float32{last[0] + 2, last[1], last[2]}
-									}
-									o.Path3D.Points = append(o.Path3D.Points, sceneformat.Path3DPoint{P: next})
-								}))
+								idx, err := ed.AddPath3DPoint(objID)
+								if err == nil && idx >= 0 {
+									inspectedKnot.Set(idx)
+								}
+								ed.report(err)
+							},
+						},
+						ui.Button{
+							TestID:   "inspector-path3d-insert-pt",
+							Text:     ed.T("inspectorExt.path3dInsert"),
+							Size:     ui.SizeSmall,
+							Variant:  ui.ButtonOutline,
+							Disabled: editDisabled,
+							OnPress: func() {
+								o, _ := ed.FindResolvedObject(objID)
+								if o == nil || o.Path3D == nil || len(o.Path3D.Points) < 2 {
+									return
+								}
+								seg := activeKnotIndex(len(o.Path3D.Points))
+								maxSeg := path3DSegmentCount(len(o.Path3D.Points), o.Path3D.Closed) - 1
+								if seg > maxSeg {
+									seg = maxSeg
+								}
+								if err := ed.InsertPath3DPoint(objID, seg, 0.5); err != nil {
+									ed.report(err)
+								} else {
+									inspectedKnot.Set(seg + 1)
+								}
 							},
 						},
 						ui.Button{
@@ -1291,15 +1464,69 @@ func inspectorExtendedObjectSections(
 								return editDisabled() || o == nil || o.Path3D == nil || len(o.Path3D.Points) <= 2
 							},
 							OnPress: func() {
-								ed.report(ed.EditObjectDoc(objID, "Remove path3d point", func(o *sceneformat.ObjectDoc) {
-									if o.Path3D != nil && len(o.Path3D.Points) > 2 {
-										o.Path3D.Points = o.Path3D.Points[:len(o.Path3D.Points)-1]
-									}
-								}))
+								o, _ := ed.FindResolvedObject(objID)
+								if o == nil || o.Path3D == nil || len(o.Path3D.Points) <= 2 {
+									return
+								}
+								idx := activeKnotIndex(len(o.Path3D.Points))
+								if err := ed.RemovePath3DPoint(objID, idx); err != nil {
+									ed.report(err)
+									return
+								}
+								if idx >= len(o.Path3D.Points)-1 && idx > 0 {
+									inspectedKnot.Set(idx - 1)
+								}
 							},
 						},
 					},
 				},
+				fieldRow(ed.T("inspectorExt.path3dPoint"), ui.Wrap{
+					Children: knotChips,
+				}),
+				vec3Field(
+					"inspector-path3d-pt-p",
+					ed.T("inspectorExt.path3dPos"),
+					func(pt sceneformat.Path3DPoint) [3]float32 { return pt.P },
+					func(pt *sceneformat.Path3DPoint, axis int, v float32) { pt.P[axis] = v },
+				),
+				vec3Field(
+					"inspector-path3d-pt-in",
+					ed.T("inspectorExt.path3dIn"),
+					func(pt sceneformat.Path3DPoint) [3]float32 { return pt.In },
+					func(pt *sceneformat.Path3DPoint, axis int, v float32) { pt.In[axis] = v },
+				),
+				vec3Field(
+					"inspector-path3d-pt-out",
+					ed.T("inspectorExt.path3dOut"),
+					func(pt sceneformat.Path3DPoint) [3]float32 { return pt.Out },
+					func(pt *sceneformat.Path3DPoint, axis int, v float32) { pt.Out[axis] = v },
+				),
+				fieldRow(ed.T("inspectorExt.path3dTilt"), ui.NumberInput{
+					TestID:   "inspector-path3d-pt-tilt",
+					Label:    ed.T("inspectorExt.path3dTilt"),
+					Step:     5,
+					Format:   fmtF,
+					Disabled: editDisabled,
+					Value: func() float64 {
+						_ = rev.Get()
+						pt, _, ok := currentPoint()
+						if !ok {
+							return 0
+						}
+						return float64(pt.Tilt)
+					},
+					OnChange: func(v float64) {
+						if math.IsNaN(v) || math.IsInf(v, 0) {
+							return
+						}
+						pt, idx, ok := currentPoint()
+						if !ok {
+							return
+						}
+						pt.Tilt = float32(v)
+						ed.report(ed.SetPath3DPoint(objID, idx, pt))
+					},
+				}),
 			}
 			sections = append(sections, inspectorTitledSection(cx, ed, rev, "path3d", "", t, "", len(pathRows), nil, nil, nil, filtering, pathRows))
 		}

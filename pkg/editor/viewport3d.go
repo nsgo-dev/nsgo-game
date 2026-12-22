@@ -1119,6 +1119,16 @@ type drag3DState struct {
 	handleBoundsScale  float64
 	handleBoundsIsRefl bool
 
+	// Path3D spline handle drag state (active when kind == drag3DHandle && isPath3DHandleKind(handle)).
+	pathIndex     int
+	pathInserted  bool
+	pathChanged   bool
+	pathOrig      *sceneformat.Path3DDoc
+	pathDragBase  *sceneformat.Path3DDoc
+	pathCurrent   *sceneformat.Path3DDoc
+	pathWorldInv  aff3
+	pathGrabLocal [3]float64
+
 	// Collider size-handle drag state (active when mode == Gizmo3DCollider).
 	colliderComp         string
 	colliderField        string
@@ -2078,6 +2088,15 @@ func (e *Editor) HandleViewport3DPressWithModifiers(sx, sy, w, h float32, shift,
 		return
 	}
 	if !shift && !mod && !alt {
+		if ph, ok := e.PickPath3DHandle(sx, sy, w, h); ok {
+			switch ph.Kind {
+			case Handle3DPathKnot, Handle3DPathIn, Handle3DPathOut:
+				e.SelectPath3DPoint(ph.ObjectID, ph.Index)
+			case Handle3DPathInsert:
+				e.report(e.InsertPath3DPoint(ph.ObjectID, ph.Index, ph.Param))
+			}
+			return
+		}
 		if e.PickHandle3D(sx, sy, w, h) != Handle3DNone {
 			return
 		}
