@@ -123,7 +123,7 @@ squad := goblin.SpawnN(world, 5)
 
 ## 2D 变换层级
 
-`world.Hierarchy2D()`（或 `entities.NewHierarchy2D(world)`）为 World 挂载父子 2D 变换层级。局部变换保存在 `Transform2D` 组件中（`X`、`Y`、`Rotation`、`ScaleX`、`ScaleY`、`Hidden`；零值的缩放为 0，请用 `NewTransform2D` 或 `IdentityTransform2D` 构造），`Sync()` 把它们组合成缓存的 `WorldTransform2D` 组件，可直接用 `Each1`/`Each2`/`Each3` 遍历。
+`world.Hierarchy2D()`（或 `entities.NewHierarchy2D(world)`）为 World 挂载父子 2D 变换层级。局部变换保存在 `Transform2D` 组件中（`X`、`Y`、`Rotation`、`ScaleX`、`ScaleY`、`SkewX`、`SkewY`、`Hidden`；零值的缩放为 0，请用 `NewTransform2D` 或 `IdentityTransform2D` 构造），`Sync()` 把它们组合成缓存的 `WorldTransform2D` 组件，可直接用 `Each1`/`Each2`/`Each3` 遍历。
 
 ```go
 h := world.Hierarchy2D()
@@ -137,9 +137,9 @@ wt, _ := h.WorldTransform(turret)
 _ = wt
 ```
 
-- `SetLocal`、`SetPosition`、`SetRotation`、`SetScale`、`SetVisible` 以及用 `entities.Set` 写入 `Transform2D`，都会把该实体及其子树标记为脏。通过 `Get` 或存储拿到 `*Transform2D` 并直接修改后，需调用 `h.MarkDirty(e)`。
+- `SetLocal`、`SetPosition`、`SetRotation`、`SetScale`、`SetSkew`、`SetVisible` 以及用 `entities.Set` 写入 `Transform2D`，都会把该实体及其子树标记为脏。通过 `Get` 或存储拿到 `*Transform2D` 并直接修改后，需调用 `h.MarkDirty(e)`。
 - 可见性会继承：实体本身或任一祖先隐藏时，`WorldTransform2D.WorldVisible` 为 false。
-- `SetParent(child, parent, keepWorld)` 与 `Detach(child, keepWorld)` 默认保留子节点的局部变换；传入 `keepWorld` 时会重新计算局部变换，让子节点在屏幕上保持原位。若保持世界变换所需的相对变换含有切变（非均匀缩放父节点下的旋转子节点），会返回 `ErrNotDecomposable` 且不做任何修改；形成环时返回 `ErrCycle`，实体已销毁时返回 `ErrDeadEntity`。
+- `SetParent(child, parent, keepWorld)` 与 `Detach(child, keepWorld)` 默认保留子节点的局部变换；传入 `keepWorld` 时会重新计算局部变换（含 `SkewX`/`SkewY`），即使在旋转且非均匀缩放的父节点下也能保持精确世界矩阵。若相对变换含非有限值或非零共线轴，会返回 `ErrNotDecomposable` 且不做任何修改；形成环时返回 `ErrCycle`，实体已销毁时返回 `ErrDeadEntity`。
 - 销毁父节点时按层级的 `RemovePolicy`（`SetRemovePolicy`）处理子节点：`RemoveDetach`（默认）分离子节点并保留其局部变换，`RemoveDetachKeepWorld` 分离子节点并保留其世界变换，`RemoveCascade` 销毁整棵子树。`DestroyWithPolicy(e, policy)` 可为单次调用指定策略。
 - 层级导航与兄弟排序：`h.Index(e)` 返回 `e` 在父节点直接子列表中的 0-based 位置（根节点或无效实体返回 `-1`）；`h.MoveChild(child, index)` 将子节点移动到指定兄弟索引（无父节点返回 `ErrNoParent`，越界返回 `ErrIndexOutOfRange`）；`h.EachDescendant(e, fn)` 按确定性前序遍历所有严格后代且稳态零分配（支持重入及遍历期间修改）；`h.IsAncestor(a, e)` 判断 `a` 是否为 `e` 的严格祖先。
 - 快照只包含已注册的组件：调用 `RegisterCodec[entities.Transform2D](w, "transform2d")` 才会保存局部变换。`WorldTransform2D` 是派生数据，无需编解码器，层级会根据恢复后的局部变换重新建立。

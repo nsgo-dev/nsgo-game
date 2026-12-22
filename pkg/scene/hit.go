@@ -241,7 +241,7 @@ func SpriteToLocal(s *sprite.Sprite, p core.Point) (core.Point, bool) {
 	return core.Point{X: core.Points(u), Y: core.Points(v)}, true
 }
 
-// SpriteContains reports whether layer-space point p lies inside s's transformed untrimmed frame bounds (position, origin, scale, rotation, and flip). Invisible sprites (Alpha <= 0) never hit.
+// SpriteContains reports whether layer-space point p lies inside s's transformed untrimmed frame bounds (position, origin, scale, skew, rotation, and flip). Invisible sprites (Alpha <= 0) never hit.
 func SpriteContains(s *sprite.Sprite, p core.Point) bool {
 	if s == nil || s.Alpha <= 0 {
 		return false

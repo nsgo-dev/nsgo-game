@@ -223,17 +223,7 @@ func ExtractPlacementInput(doc *SceneDoc, opts PlacementSceneOptions) (procgen.P
 }
 
 func objectLocalAffine2D(o *ObjectDoc) math2d.Affine {
-	sx := float32(1)
-	if o.ScaleX != nil {
-		sx = *o.ScaleX
-	}
-	sy := float32(1)
-	if o.ScaleY != nil {
-		sy = *o.ScaleY
-	}
-	return math2d.Translate(o.X, o.Y).
-		Mul(math2d.Rotate(o.Rotation)).
-		Mul(math2d.Scale(sx, sy))
+	return o.LocalTransform()
 }
 
 func extractTilemapForPlacement(doc *SceneDoc, tm *TilemapDoc, fsys fs.FS) (*tilemap.Tilemap, error) {

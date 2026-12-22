@@ -36,6 +36,6 @@ type DrawCounter struct {
 	SingleCalls int
 	// LayerCalls counts whole-layer single draw submissions such as cached tilemap layers and image layers.
 	LayerCalls int
-	// Reasons counts why sprites or tiles drew on their own or a run was cut short, keyed by the Break* constants ("tint", "blend", "mask", "effect", "mirror", "unevenScale", "alphaChange", "lone" and "imageChange").
+	// Reasons counts why sprites or tiles drew on their own or a run was cut short, keyed by the Break* constants ("tint", "blend", "mask", "effect", "filter", "mirror", "skew", "unevenScale", "alphaChange", "shaderChange", "lone" and "imageChange").
 	Reasons map[string]int
 }

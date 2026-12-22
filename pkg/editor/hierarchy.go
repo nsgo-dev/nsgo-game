@@ -199,7 +199,7 @@ func moveObjectIn(doc *sceneformat.SceneDoc, id string, slot objectSlot, t objec
 	return insertObject(doc, slot, o)
 }
 
-// checkTransformEdit reports whether the tree that holds the object id would still be valid (sceneformat.CheckObjectTree), from its top-level ancestor down, after edit changes id's fields: a nested child's sprite is sheared by its ancestors' scales and rotations, so checking the object's own subtree is not enough.
+// checkTransformEdit reports whether the tree that holds the object id would still be valid (sceneformat.CheckObjectTree), from its top-level ancestor down, after edit changes id's fields.
 func (e *Editor) checkTransformEdit(id string, edit func(o *sceneformat.ObjectDoc)) error {
 	path := e.resolvedObjectPath(id)
 	if path == nil {
@@ -235,7 +235,7 @@ func (t objectTransform) apply(o *sceneformat.ObjectDoc) {
 	o.Rotation = t.Rotation
 }
 
-// ReparentObject moves the object id, with its descendants, under the object parentID at index among its children, or to the top level of its own layer at index when parentID is empty, as one undoable command; an index below 0 or past the last sibling puts it last. A child belongs to its parent's layer, so moving under an object of another layer moves it to that layer. The object keeps its world transform: its local transform is recomputed under the new parent in 2D, its depth too when the object or an old or new ancestor sets a 3D field, and its whole 3D world transform instead when one of them sets a 3D rotation (see keepWorldTransform); Undo restores the fields exactly. It refuses to move an object under itself or one of its descendants, a move that would nest deeper than sceneformat.MaxObjectDepth, and a move whose new world transform could not be written as a local one or would shear a sprite.
+// ReparentObject moves the object id, with its descendants, under the object parentID at index among its children, or to the top level of its own layer at index when parentID is empty, as one undoable command; an index below 0 or past the last sibling puts it last. A child belongs to its parent's layer, so moving under an object of another layer moves it to that layer. The object keeps its world transform: its local transform is recomputed under the new parent in 2D, its depth too when the object or an old or new ancestor sets a 3D field, and its whole 3D world transform instead when one of them sets a 3D rotation (see keepWorldTransform); Undo restores the fields exactly. It refuses to move an object under itself or one of its descendants, a move that would nest deeper than sceneformat.MaxObjectDepth, and a move whose new world transform could not be written as a local one.
 func (e *Editor) ReparentObject(id, parentID string, index int) error {
 	if e.playing {
 		return ErrPlaying

@@ -1633,6 +1633,13 @@ func builtSpriteToLocal(bo *BuiltObject, lx, ly float32) (math2d.Vec2, float32, 
 	} else {
 		spriteWorld = sp.Transform()
 	}
+	a, b := float64(spriteWorld.A), float64(spriteWorld.B)
+	c, dd := float64(spriteWorld.C), float64(spriteWorld.D)
+	det := a*dd - b*c
+	norm := math.Hypot(a, b) * math.Hypot(c, dd)
+	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) || math.Abs(det) <= 1e-6*norm {
+		return math2d.Vec2{}, 0, 0, false
+	}
 	inv, ok := spriteWorld.Invert()
 	if !ok {
 		return math2d.Vec2{}, 0, 0, false
@@ -1645,7 +1652,7 @@ func builtSpriteToLocal(bo *BuiltObject, lx, ly float32) (math2d.Vec2, float32, 
 }
 
 func builtSpriteContains(s *BuiltScene, bo *BuiltObject, lx, ly float32) bool {
-	if bo.Sprite == nil || bo.Sprite.Alpha <= 0 || !isFinite(bo.Sprite.Alpha) {
+	if bo.Sprite == nil || bo.Sprite.Alpha <= 0 || !isFinite(bo.Sprite.Alpha) || bo.Sprite.ScaleX == 0 || bo.Sprite.ScaleY == 0 {
 		return false
 	}
 	lp, fw, fh, ok := builtSpriteToLocal(bo, lx, ly)

@@ -1019,7 +1019,8 @@ type Graphics struct {
 	Rotation float32
 	// ScaleX and ScaleY scale the graphics about its origin; negative values mirror, 0 draws nothing.
 	ScaleX, ScaleY float32
-	// SkewX and SkewY apply horizontal and vertical shear angles in radians about the origin.
+	// SkewX and SkewY tilt the graphics' local axes about its origin, in radians:
+	// SkewX tilts +Y toward +X and SkewY tilts +X toward +Y, matching math2d.TRSSkew.
 	SkewX, SkewY float32
 	// Alpha is the instance opacity in [0, 1]; <= 0 draws nothing.
 	Alpha float32
@@ -1089,6 +1090,14 @@ func (g *Graphics) Scale() math2d.Vec2 {
 	return math2d.Vec2{X: g.ScaleX, Y: g.ScaleY}
 }
 
+// Skew returns g's angular skew (SkewX, SkewY) in radians.
+func (g *Graphics) Skew() math2d.Vec2 {
+	if g == nil {
+		return math2d.Vec2{}
+	}
+	return math2d.Vec2{X: g.SkewX, Y: g.SkewY}
+}
+
 // Transform returns the 2D affine matrix mapping local GraphicsContext coordinates
 // to drawing coordinates.
 func (g *Graphics) Transform() math2d.Affine {
@@ -1106,40 +1115,17 @@ func (g *Graphics) Transform() math2d.Affine {
 			Ty: g.ScaleY*(-g.OriginY) + g.Y,
 		}
 	}
-	if g.SkewX == 0 && g.SkewY == 0 {
-		sn, cs := math.Sincos(float64(g.Rotation))
-		a := float32(cs * float64(g.ScaleX))
-		b := float32(sn * float64(g.ScaleX))
-		c := float32(-sn * float64(g.ScaleY))
-		d := float32(cs * float64(g.ScaleY))
-		return math2d.Affine{
-			A:  a,
-			B:  b,
-			C:  c,
-			D:  d,
-			Tx: a*(-g.OriginX) + c*(-g.OriginY) + g.X,
-			Ty: b*(-g.OriginX) + d*(-g.OriginY) + g.Y,
-		}
+	m := math2d.TRSSkew(g.Pos(), g.Rotation, g.Scale(), g.Skew())
+	if g.OriginX == 0 && g.OriginY == 0 {
+		return m
 	}
-	sn, cs := math.Sincos(float64(g.Rotation))
-	tx := math.Tan(float64(g.SkewX))
-	ty := math.Tan(float64(g.SkewY))
-	// Rotate * [1 tx; ty 1] * Scale(ScaleX, ScaleY)
-	r00 := cs + (-sn)*ty
-	r10 := sn + cs*ty
-	r01 := cs*tx + (-sn)
-	r11 := sn*tx + cs
-	a := float32(r00 * float64(g.ScaleX))
-	b := float32(r10 * float64(g.ScaleX))
-	c := float32(r01 * float64(g.ScaleY))
-	d := float32(r11 * float64(g.ScaleY))
 	return math2d.Affine{
-		A:  a,
-		B:  b,
-		C:  c,
-		D:  d,
-		Tx: a*(-g.OriginX) + c*(-g.OriginY) + g.X,
-		Ty: b*(-g.OriginX) + d*(-g.OriginY) + g.Y,
+		A:  m.A,
+		B:  m.B,
+		C:  m.C,
+		D:  m.D,
+		Tx: m.A*(-g.OriginX) + m.C*(-g.OriginY) + m.Tx,
+		Ty: m.B*(-g.OriginX) + m.D*(-g.OriginY) + m.Ty,
 	}
 }
 

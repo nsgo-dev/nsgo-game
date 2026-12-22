@@ -147,3 +147,74 @@ func TestSpriteSkewRendersPixelsAndBreaksAtlasBatch(t *testing.T) {
 		t.Fatalf("unskewed fast path stats = %+v, want 1 AtlasCall with 2 sprites", fastCounter)
 	}
 }
+
+func TestSpriteSkewFlipAndOriginPixelRendering(t *testing.T) {
+	// Asymmetric 16x16 image: left half (x<8) red, right half (x>=8) green.
+	red := color.RGBA{R: 255, G: 0, B: 0, A: 255}
+	green := color.RGBA{R: 0, G: 255, B: 0, A: 255}
+	raw := solidImageSource(16, 16, red)
+	for y := range 16 {
+		for x := 8; x < 16; x++ {
+			raw.Pixels.SetRGBA(x, y, green)
+		}
+	}
+	atlas := &sprite.Atlas{
+		Image:  raw,
+		Frames: map[string]sprite.Frame{"split": {Name: "split", W: 16, H: 16, Width: 16, Height: 16}},
+	}
+
+	sp := sprite.NewSprite(atlas.Frames["split"])
+	sp.X, sp.Y = 32, 32
+	sp.OriginX, sp.OriginY = 8, 8
+	sp.FlipX = true
+	sp.FlipY = true
+	sp.SkewX = float32(math.Pi / 6)
+	sp.SkewY = -0.15
+
+	var d core.Drawing
+	(&sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&sp}}).Draw(&d)
+	img := softraster.RenderOps(64, 64, &d, softraster.Options{})
+
+	// Local (3, 4) is in the red half of the stored texture; transform maps it to world coordinates.
+	m := sp.Transform()
+	redPt := m.TransformPoint(math2d.V2(3, 4))
+	if got := img.RGBAAt(int(math.Round(float64(redPt.X))), int(math.Round(float64(redPt.Y)))); got != red {
+		t.Fatalf("flipped+skewed red sample at (%v, %v) = %v, want red %v", redPt.X, redPt.Y, got, red)
+	}
+	greenPt := m.TransformPoint(math2d.V2(13, 12))
+	if got := img.RGBAAt(int(math.Round(float64(greenPt.X))), int(math.Round(float64(greenPt.Y)))); got != green {
+		t.Fatalf("flipped+skewed green sample at (%v, %v) = %v, want green %v", greenPt.X, greenPt.Y, got, green)
+	}
+}
+
+func TestGraphicsSkewMatchesTRSSkew(t *testing.T) {
+	g := sprite.NewGraphics()
+	g.Rect(0, 0, 20, 10).Fill(core.RGB(0x00ff00))
+	g.X, g.Y = 30, 20
+	g.OriginX, g.OriginY = 5, 4
+	g.Rotation = 0.25
+	g.ScaleX, g.ScaleY = 1.5, 2
+	g.SkewX, g.SkewY = 0.4, -0.2
+
+	if got := g.Skew(); got != math2d.V2(0.4, -0.2) {
+		t.Fatalf("Graphics.Skew() = %+v, want (0.4, -0.2)", got)
+	}
+	want := math2d.TRSSkew(g.Pos(), g.Rotation, g.Scale(), g.Skew()).
+		Mul(math2d.Translate(-g.OriginX, -g.OriginY))
+	if got := g.Transform(); !got.ApproxEqual(want, 1e-5) {
+		t.Fatalf("Graphics.Transform() = %+v, want TRSSkew %+v", got, want)
+	}
+
+	// Verify Graphics.Contains and pixel rendering agree on the skewed parallelogram.
+	inside := want.TransformPoint(math2d.V2(10, 5))
+	if !g.Contains(inside) {
+		t.Fatalf("Graphics.Contains(%+v) = false, want true", inside)
+	}
+	var d core.Drawing
+	g.Draw(&d)
+	img := softraster.RenderOps(90, 70, &d, softraster.Options{})
+	green := color.RGBA{R: 0, G: 255, B: 0, A: 255}
+	if got := img.RGBAAt(int(math.Round(float64(inside.X))), int(math.Round(float64(inside.Y)))); got != green {
+		t.Fatalf("Graphics skewed interior pixel = %v, want green %v", got, green)
+	}
+}

@@ -11,7 +11,7 @@ import (
 
 // Sprite is a frame of an atlas placed in a drawing: moved, turned, scaled, flipped, faded, tinted, blended and masked about its origin.
 //
-// Its zero value draws nothing, as its scale and alpha are 0: NewSprite returns one at full size and opacity. Nor does a sprite whose position, origin, rotation, scale or alpha is NaN or infinite.
+// Its zero value draws nothing, as its scale and alpha are 0: NewSprite returns one at full size and opacity. Nor does a sprite whose position, origin, rotation, scale, skew or alpha is NaN or infinite.
 //
 // Tint recolors only the sprite's own pixels, leaving what is drawn under it unchanged; Blend sets how the sprite mixes with what is already drawn under it, as Drawing.SetComposite does.
 type Sprite struct {
@@ -151,7 +151,7 @@ func (s *Sprite) mirrored() bool {
 }
 
 // PointWorld returns the named image point of s.Frame transformed into world (drawing) coordinates,
-// with FlipX, FlipY, OriginX, OriginY, ScaleX, ScaleY, Rotation, and (X, Y) applied.
+// with FlipX, FlipY, OriginX, OriginY, ScaleX, ScaleY, SkewX, SkewY, Rotation, and (X, Y) applied.
 // It returns (zero, false) when s.Frame has no point with that name.
 func (s Sprite) PointWorld(name string) (math2d.Vec2, bool) {
 	p, ok := s.Frame.Point(name)
@@ -162,7 +162,7 @@ func (s Sprite) PointWorld(name string) (math2d.Vec2, bool) {
 }
 
 // ShapesWorld returns s.Frame.Shapes transformed into world (drawing) coordinates with FlipX, FlipY,
-// OriginX, OriginY, ScaleX, ScaleY, Rotation, and (X, Y) applied. When the transform mirrors the sprite
+// OriginX, OriginY, ScaleX, ScaleY, SkewX, SkewY, Rotation, and (X, Y) applied. When the transform mirrors the sprite
 // (negative determinant), each polygon's vertices are reversed so every polygon keeps clockwise winding
 // in Y-down screen space. It returns nil when s.Frame has no shapes, scale is zero, or the transform is non-finite.
 func (s Sprite) ShapesWorld() [][]math2d.Vec2 {
@@ -385,7 +385,7 @@ func (b *Batch) ContentBounds() math2d.Rect {
 
 // Draw draws the batch's sprites into d, lowest Z first, and leaves d's state (including any active shader) as it found it.
 //
-// Consecutive sprites (in Z order) that are only moved, turned and scaled evenly, with the default blend, no tint, no mask, no active effect, no active per-sprite filter, and the same effective ShaderPaint (including identical ColorMatrix or Batch.Shader), draw with one Drawing.DrawAtlas. A run of sprites at full opacity keeps the drawing's alpha, as a lone such sprite does; a run of faded sprites draws between Save and Restore with the alpha set to 1, so that each sprite's Alpha replaces the drawing's, as Sprite.Alpha says. A sprite that is mirrored, scaled unevenly, tinted, blended, masked, has an active effect or filter, and a run of one, draws on its own, between Save and Restore when it turns, mirrors, fades, blends, clips or shades.
+// Consecutive sprites (in Z order) that are only moved, turned and scaled evenly, with zero skew, the default blend, no tint, no mask, no active effect, no active per-sprite filter, and the same effective ShaderPaint (including identical ColorMatrix or Batch.Shader), draw with one Drawing.DrawAtlas. A run of sprites at full opacity keeps the drawing's alpha, as a lone such sprite does; a run of faded sprites draws between Save and Restore with the alpha set to 1, so that each sprite's Alpha replaces the drawing's, as Sprite.Alpha says. A sprite that is skewed, mirrored, scaled unevenly, tinted, blended, masked, has an active effect or filter, and a run of one, draws on its own, between Save and Restore when it skews, turns, mirrors, fades, blends, clips or shades.
 func (b *Batch) Draw(d *core.Drawing) {
 	if b == nil || b.Atlas == nil || d == nil {
 		return
@@ -591,7 +591,7 @@ func (s *Sprite) tinted() bool { return s.Tint != 0 && s.Tint != untinted }
 // effectActive reports whether the sprite has an active per-sprite Effect.
 func (s *Sprite) effectActive() bool { return s.Effect != nil && s.Effect.Active() }
 
-// hidden reports whether the sprite draws nothing: an empty frame, no opacity, a zero scale, a tint with no alpha, which multiplies every pixel's alpha to 0, a mask with no area, a fully dissolved effect with no custom hook, or a NaN or infinite placement or alpha, which DrawAtlas would drop and DrawImageFrom would draw nowhere.
+// hidden reports whether the sprite draws nothing: an empty frame, no opacity, a zero scale, a tint with no alpha, which multiplies every pixel's alpha to 0, a mask with no area, a fully dissolved effect with no custom hook, or a NaN or infinite placement, skew or alpha, which DrawAtlas would drop and DrawImageFrom would draw nowhere.
 func (s *Sprite) hidden() bool {
 	f := &s.Frame
 	if !(f.W > 0) || !(f.H > 0) || !(s.Alpha > 0) || s.ScaleX == 0 || s.ScaleY == 0 {

@@ -1276,8 +1276,14 @@ func relativeTransform(parent, child WorldTransform2D, hidden bool) (Transform2D
 				Hidden:   hidden,
 			}, true
 		}
-		// Degenerate or collapsed child under an invertible parent (e.g. zero scale on one or both axes).
+		// Collapsed-axis child under an invertible parent (zero scale on one or both axes).
+		// Reject non-finite matrices and non-zero collinear matrices (such as SkewX = pi/2).
 		if !isFiniteMatrix([6]float32{rel.A, rel.B, rel.C, rel.D, rel.Tx, rel.Ty}) {
+			return Transform2D{}, false
+		}
+		rsx := math.Hypot(float64(rel.A), float64(rel.B))
+		rsy := math.Hypot(float64(rel.C), float64(rel.D))
+		if rsx != 0 && rsy != 0 {
 			return Transform2D{}, false
 		}
 		x, y, rot, sx, sy, skewX, skewY := decomposeAffine([6]float32{rel.A, rel.B, rel.C, rel.D, rel.Tx, rel.Ty})
@@ -1293,7 +1299,7 @@ func relativeTransform(parent, child WorldTransform2D, hidden bool) (Transform2D
 		}, true
 	}
 
-	// Singular parent (e.g. zero scale): fall back cleanly without NaN/Inf.
+	// Singular parent (e.g. zero scale): fall back cleanly when finite; refuse overflow/NaN.
 	var sx, sy float32
 	if parent.ScaleX != 0 {
 		sx = child.ScaleX / parent.ScaleX
@@ -1301,7 +1307,7 @@ func relativeTransform(parent, child WorldTransform2D, hidden bool) (Transform2D
 	if parent.ScaleY != 0 {
 		sy = child.ScaleY / parent.ScaleY
 	}
-	return Transform2D{
+	out := Transform2D{
 		X:        child.X - parent.X,
 		Y:        child.Y - parent.Y,
 		Rotation: child.Rotation - parent.Rotation,
@@ -1310,5 +1316,12 @@ func relativeTransform(parent, child WorldTransform2D, hidden bool) (Transform2D
 		SkewX:    child.SkewX,
 		SkewY:    child.SkewY,
 		Hidden:   hidden,
-	}, true
+	}
+	for _, v := range [7]float32{out.X, out.Y, out.Rotation, out.ScaleX, out.ScaleY, out.SkewX, out.SkewY} {
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return Transform2D{}, false
+		}
+	}
+	return out, true
 }

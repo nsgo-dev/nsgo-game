@@ -114,13 +114,16 @@ func TestNestedTreeShapeIsCheckedBeforeItReachesHistory(t *testing.T) {
 		t.Fatal("a refused tree was pushed onto the undo history")
 	}
 
-	// A sheared sprite cannot be drawn, whether placed that way or made so by a later rotate or scale of its parent.
+	// Sheared sprites are now accepted and built cleanly, whether placed directly or created by scaling a parent.
 	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
 		ID:       "stretched",
 		ScaleX:   sceneformat.Float32(2),
 		Children: []sceneformat.ObjectDoc{{ID: "tilted", Rotation: 0.5, Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"}}},
-	}); err == nil || !strings.Contains(err.Error(), "sheared") {
+	}); err != nil {
 		t.Fatalf("placing a sheared sprite: err = %v", err)
+	}
+	if ed.BuildErr != nil {
+		t.Fatalf("Rebuild after placing a sheared sprite: %v", ed.BuildErr)
 	}
 	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
 		ID:       "parent",
@@ -128,18 +131,14 @@ func TestNestedTreeShapeIsCheckedBeforeItReachesHistory(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PlaceObject: %v", err)
 	}
-	saved, err := ed.SaveYAML()
-	if err != nil {
-		t.Fatalf("SaveYAML: %v", err)
-	}
-	if err := ed.ScaleObject("parent", 2, 1); err == nil || !strings.Contains(err.Error(), "sheared") {
+	if err := ed.ScaleObject("parent", 2, 1); err != nil {
 		t.Fatalf("ScaleObject shearing a child sprite: err = %v", err)
 	}
-	if err := ed.ScaleObject3D("parent", 1, 3, 1); err == nil || !strings.Contains(err.Error(), "sheared") {
+	if err := ed.ScaleObject3D("parent", 1, 3, 1); err != nil {
 		t.Fatalf("ScaleObject3D shearing a child sprite: err = %v", err)
 	}
-	if after, _ := ed.SaveYAML(); !bytes.Equal(after, saved) || ed.BuildErr != nil {
-		t.Fatalf("a refused scale changed the scene (build error %v)", ed.BuildErr)
+	if ed.BuildErr != nil {
+		t.Fatalf("Rebuild after shearing scale: %v", ed.BuildErr)
 	}
 
 	// Uniform scales, and a scale that collapses an axis to zero, keep every sprite drawable.

@@ -1137,11 +1137,9 @@ func (ps *PhysicsScene) buildObject2D(
 		return nil
 	}
 
-	wx, wy, wrot, sx, sy, ok := decomposeTRS(bo.World)
-	if !ok {
-		wx, wy = o.X, o.Y
-		wrot = o.Rotation
-		sx, sy = o.EffectiveScaleX(), o.EffectiveScaleY()
+	wx, wy, wrot, sx, sy := bo.World.Tx, bo.World.Ty, o.Rotation, o.EffectiveScaleX(), o.EffectiveScaleY()
+	if pos, rot, sc, _, ok := bo.World.Decompose(); ok {
+		wx, wy, wrot, sx, sy = pos.X, pos.Y, rot, sc.X, sc.Y
 	}
 	asx := float32(math.Abs(float64(sx)))
 	asy := float32(math.Abs(float64(sy)))
@@ -2425,9 +2423,9 @@ func (ps *PhysicsScene) stepKinematic2D(b2 *physicsBinding2D, dtSec float32) {
 	}
 
 	if b2.spriteShape {
-		wx, wy, wrot, _, _, ok := decomposeTRS(b2.bo.World)
-		if !ok {
-			wx, wy, wrot = b2.bo.Doc.X, b2.bo.Doc.Y, b2.bo.Doc.Rotation
+		wx, wy, wrot := b2.bo.World.Tx, b2.bo.World.Ty, b2.bo.Doc.Rotation
+		if pos, rot, _, _, ok := b2.bo.World.Decompose(); ok {
+			wx, wy, wrot = pos.X, pos.Y, rot
 		}
 		syncBuiltObject2D(b2.bo, wx+movedX, wy+movedY, wrot)
 		if b2.rigid != nil {
@@ -2455,7 +2453,7 @@ func (ps *PhysicsScene) stepKinematic2D(b2 *physicsBinding2D, dtSec float32) {
 		syncRigidShape2D(b2.rigid)
 	}
 	wrot := b2.bo.Doc.Rotation
-	if _, _, dr, _, _, ok := decomposeTRS(b2.bo.World); ok {
+	if _, dr, _, _, ok := b2.bo.World.Decompose(); ok {
 		wrot = dr
 	}
 	syncBuiltObject2D(b2.bo, cx-b2.offsetX, cy-b2.offsetY, wrot)
@@ -2467,9 +2465,9 @@ func (ps *PhysicsScene) syncMovedObject2D(bo *BuiltObject) {
 	if ps == nil || bo == nil || bo.Doc == nil {
 		return
 	}
-	wx, wy, wrot, _, _, ok := decomposeTRS(bo.World)
-	if !ok {
-		wx, wy, wrot = bo.Doc.X, bo.Doc.Y, bo.Doc.Rotation
+	wx, wy, wrot := bo.World.Tx, bo.World.Ty, bo.Doc.Rotation
+	if pos, rot, _, _, ok := bo.World.Decompose(); ok {
+		wx, wy, wrot = pos.X, pos.Y, rot
 	}
 	for _, b2 := range ps.bindings2D {
 		if b2.bo != bo {
@@ -2574,9 +2572,9 @@ func (ps *PhysicsScene) syncCharacterMoved2D(bo *BuiltObject, b *physics.Body) {
 		return
 	}
 	cx, cy := shapeCenter2D(b.Shape)
-	wx, wy, _, _, _, ok := decomposeTRS(bo.World)
-	if !ok && bo.Doc != nil {
-		wx, wy = bo.Doc.X, bo.Doc.Y
+	wx, wy := bo.World.Tx, bo.World.Ty
+	if pos, _, _, _, ok := bo.World.Decompose(); ok {
+		wx, wy = pos.X, pos.Y
 	}
 	for _, b2 := range ps.bindings2D {
 		if b2.bo != bo {
@@ -2922,8 +2920,8 @@ func syncBuiltObject2D(bo *BuiltObject, wx, wy, wrot float32) {
 			bo.Doc.X = wx
 			bo.Doc.Y = wy
 		}
-		if _, _, prot, psx, psy, ok := decomposeTRS(bo.Parent.World); ok {
-			if psx*psy < 0 {
+		if _, prot, ps, _, ok := bo.Parent.World.Decompose(); ok {
+			if ps.X*ps.Y < 0 {
 				bo.Doc.Rotation = prot - wrot
 			} else {
 				bo.Doc.Rotation = wrot - prot
@@ -3044,8 +3042,10 @@ func ExtractPhysicsDebug2D(o *ObjectDoc, world *math2d.Affine) []PhysicsDebugSha
 	}
 	wx, wy, wrot, sx, sy := o.X, o.Y, o.Rotation, o.EffectiveScaleX(), o.EffectiveScaleY()
 	if world != nil {
-		if dx, dy, dr, dsx, dsy, ok := decomposeTRS(*world); ok {
-			wx, wy, wrot, sx, sy = dx, dy, dr, dsx, dsy
+		if pos, dr, sc, _, ok := world.Decompose(); ok {
+			wx, wy, wrot, sx, sy = pos.X, pos.Y, dr, sc.X, sc.Y
+		} else {
+			wx, wy = world.Tx, world.Ty
 		}
 	}
 	asx := float32(math.Abs(float64(sx)))

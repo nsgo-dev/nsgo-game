@@ -117,15 +117,7 @@ func ExtractBuiltCoverPoints(scene *BuiltScene) ([]ai.CoverPoint, error) {
 }
 
 func objectLocalAffine(o *ObjectDoc) math2d.Affine {
-	sx := float32(1)
-	if o.ScaleX != nil {
-		sx = *o.ScaleX
-	}
-	sy := float32(1)
-	if o.ScaleY != nil {
-		sy = *o.ScaleY
-	}
-	return math2d.TRS(math2d.V2(o.X, o.Y), o.Rotation, math2d.V2(sx, sy))
+	return o.LocalTransform()
 }
 
 func decodeCoverPoint(

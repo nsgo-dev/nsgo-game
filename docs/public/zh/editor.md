@@ -160,7 +160,7 @@ layers:
 
 同一棵树可以用三种方式加载：
 
-- `Build` 把每个 `BuiltObject` 与其 `Parent`、`Children` 关联起来，把 `World` 设为复合后的 2D 仿射变换、`WorldAlpha` 设为复合后的透明度、`WorldModulate` 设为复合后的 RGBA 着色（包含自身 `selfModulate`，但只向子对象传递 `modulate`）、`WorldVisible` 设为继承后的可见状态，并按它们绘制每个可见的精灵、骨骼和粒子发射器。复合变换带有切变（非等比缩放的父对象下有旋转的子对象）的精灵无法作为精灵绘制，`Validate` 会拒绝它，`Parse`、`Encode` 和 `Build` 因此也会拒绝；`CheckObjectTree` 对单棵树做同样的检查以及嵌套层数检查。父对象在某一轴上缩放为零（例如 `scaleX: 0`）不算切变：其子对象的精灵以零缩放绘制。没有精灵的对象则在 `World` 中保留精确矩阵。`BuiltLayer.Objects` 列出图层的顶层对象，`BuiltScene.Objects` 按 ID 索引所有对象，`BuiltScene.InGroup(group)` 按确定性构建顺序返回带有 `group` 的存活对象（稳态零分配，并随 `Instantiate` 与 `Free` 自动同步），`BuiltObject.Find(path)` 按相对斜杠路径（如 `"body/sprite"` 或 `"Body/Sprite"`）查找子节点（依次匹配精确 ID、实例化局部 ID 后缀与显示名称 `name`，并支持 `.` 与 `..`，零堆分配）。修改已构建对象的文档字段后，`BuiltObject.Sync` 会重新复合它及其后代的 `World`、`WorldAlpha`、`WorldModulate` 和 `WorldVisible` 并更新精灵、骨骼与粒子发射器，若修改会使精灵产生切变则返回 false。macOS 实机截图（图层着色与对象 `modulate`/`selfModulate`）：[染色前](../../screenshots/scene-modulate/before.png)、[染色后](../../screenshots/scene-modulate/after.png)。
+- `Build` 把每个 `BuiltObject` 与其 `Parent`、`Children` 关联起来，把 `World` 设为复合后的 2D 仿射变换（含 `skewX`/`skewY` 以及非等比缩放父对象下旋转子对象产生的切变）、`WorldAlpha` 设为复合后的透明度、`WorldModulate` 设为复合后的 RGBA 着色（包含自身 `selfModulate`，但只向子对象传递 `modulate`）、`WorldVisible` 设为继承后的可见状态，并按它们绘制每个可见的精灵、骨骼、平铺精灵、矢量图形和粒子发射器。`CheckObjectTree` 对单棵树做嵌套层数（`MaxObjectDepth`）检查。父对象在某一轴上缩放为零（例如 `scaleX: 0`）时，其子对象的精灵以零缩放绘制。没有精灵的对象则在 `World` 中保留精确矩阵。`BuiltLayer.Objects` 列出图层的顶层对象，`BuiltScene.Objects` 按 ID 索引所有对象，`BuiltScene.InGroup(group)` 按确定性构建顺序返回带有 `group` 的存活对象（稳态零分配，并随 `Instantiate` 与 `Free` 自动同步），`BuiltObject.Find(path)` 按相对斜杠路径（如 `"body/sprite"` 或 `"Body/Sprite"`）查找子节点（依次匹配精确 ID、实例化局部 ID 后缀与显示名称 `name`，并支持 `.` 与 `..`，零堆分配）。修改已构建对象的文档字段后，`BuiltObject.Sync` 会重新复合它及其后代的 `World`、`WorldAlpha`、`WorldModulate` 和 `WorldVisible` 并更新精灵、骨骼、平铺精灵、矢量图形与粒子发射器。macOS 实机截图（图层着色与对象 `modulate`/`selfModulate`）：[染色前](../../screenshots/scene-modulate/before.png)、[染色后](../../screenshots/scene-modulate/after.png)。
 - `SpawnEntities(doc, world)` 为每个对象在 `entities.World` 中生成一个实体，按对象的嵌套关系在其 `Hierarchy2D` 中设置父子关系，并写入对象的局部 `Transform2D`、记录对象 ID、所在图层与实体的 `ObjectRef` 组件，以及在对象声明了 `groups` 时附加 `entities.Groups` 组件（自动同步到 `World` 的分组索引供 `InGroup`/`FirstInGroup` 查询）。隐藏图层的顶层对象生成时即为隐藏，因此其整棵子树在世界中不可见。通过 `SpawnEntitiesWith(doc, world, SpawnOptions{Components: reg})` 传入注册表时，会在生成前校验并解析所有组件默认值，先创建全部场景实体使 `FieldObject` 字段即使面对前向引用也能解析到目标对象的 `entities.Entity`，再按深度优先文档顺序对每个实体调用对应组件类型的 `ComponentType.Spawn` 工厂（任一出错都会回滚全部已创建的实体）。
 - `BuildNodes3D(doc, scene.Root())` 构建 `scene3d` 节点树：每个图层一个分组节点（带有图层的可见性），每个对象一个以其 ID 命名的节点，`UserData` 指向对应的 `ObjectDoc`，并将 `groups` 中的每一项通过 `AddTag` 写入节点标签（可直接用 `FindByTag` 查找）。`ObjectLocalTransform3D` 给出每个节点的局部变换；`rotX`、`rotY`、`rotZ` 按此顺序绕固定轴旋转，与编辑器 3D 视口使用的顺序相同。
 - `scenemodel.Build(doc, scene.Root(), assets)` 构建同样的节点树，并把每个对象 `mesh`、`model` 或 `gridMap` 的几何体和材质挂到它的节点上，用几何体设置节点的 `LocalBounds`，可直接交给 `render3d.Queue`（[scenemodel](scenemodel.md)）。
@@ -181,7 +181,7 @@ if err != nil {
 pos := nodes.Objects["barrel"].WorldTransform().Pos
 ```
 
-编辑器在移动、删除和撤销对象时会连同其子对象一起处理，并且不会分配已被嵌套子对象占用的 ID。它会拒绝放置嵌套超过 `MaxObjectDepth` 层或含有切变精灵的树，也会拒绝在祖先变换之下会让精灵（对象自身或其后代的）产生切变的缩放或旋转。两个视口都能绘制、拾取和编辑嵌套的子对象，[场景树](#场景树861)可以选择、重新指定父对象、调整顺序和重命名它们。
+编辑器在移动、删除和撤销对象时会连同其子对象一起处理，并且不会分配已被嵌套子对象占用的 ID。它会拒绝放置嵌套超过 `MaxObjectDepth` 层的树，并允许在旋转和非均匀缩放的父对象下嵌套精灵。两个视口都能绘制、拾取和编辑嵌套的子对象，[场景树](#场景树861)可以选择、重新指定父对象、调整顺序和重命名它们。
 
 ### 实例化与继承（#483）
 
@@ -776,7 +776,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 - 选中的对象带有一个控件，在画布上以固定尺寸绘制：原点处的方块自由移动对象；红色和绿色箭头沿对象自身的 X 轴和 Y 轴移动它，两轴随对象的旋转而转动；对象外的圆环绕原点旋转它；当对象轮廓在画布上每条边都至少有 24 点时（小对象请先放大），四角和四边中点的手柄以原点为中心缩放它，边手柄缩放一个轴，角手柄同时缩放两个轴。在所缩放的某个轴上位于原点所在直线上或紧挨着它的手柄不会提供，例如原点在左上角的精灵的上边和左边手柄；移动方块与某个手柄重叠时，取移动方块。缩放时按住 Shift 保持宽高比。把缩放手柄拖过原点会以负缩放镜像对象。
 - 每次拖动是一个可撤销的步骤，在拖动结束时记录（"Move hero"、"Rotate hero"、"Scale hero"）；撤销会精确恢复对象的字段，原本未设置的 `scaleX` 或 `scaleY` 仍保持未设置，边手柄也不会改动另一个轴的字段。在起点结束的拖动不记录任何步骤。
 - 按 Escape、系统取消手势或放下第二根手指，都会把对象恢复到拖动前的样子且不记录任何步骤；该手势剩下的部分不再起作用。拖动过程中执行撤销、重做、Play、保存、删除、复制，或切换工具、视图模式，都会先取消拖动。
-- 会使缩放为零或接近零（小于 0.001）的缩放，以及会让对象所在树中的精灵产生切变（包括祖先的影响）的缩放或旋转（非均匀缩放的父对象下有旋转的子对象，`ScaleObject` 和 `RotateObject` 同样拒绝），不会被采用：对象保持上一次有效的变换，状态栏说明原因。
+- 会使缩放为零或接近零（小于 0.001）的缩放不会被采用：对象保持上一次有效的变换，状态栏说明原因。
 - 嵌套的子对象同样带有控件，并在其父对象的空间中拖动，因此在旋转或缩放过的父对象下也会跟随指针。在场景树中隐藏或锁定的对象，或位于这类对象之下的对象，即使被选中也没有控件，也不会被拖动。
 - **画布内 2D 枢轴编辑（#4363）**：切换 **View > Tools > 编辑 2D 枢轴**（`CmdTogglePivotMode2D`、`shift+p`、`SetPivotEditMode2D`、`PivotEditMode2D`）后，单选 2D 对象的变换控件会切换为原点十字准星（`Handle2DPivot`）。拖动该准星可直接在画布上调整 `OriginX`/`OriginY`（遵循 `SnapSettings`，完整支持旋转、非均匀/负缩放、父子层级链与 `SpaceScreen` 图层），同时自动补偿 `X`/`Y` 使精灵在屏幕上保持视觉静止（按住 `Alt` 或调用 `UpdateDrag2DWith(..., true)` 可关闭位置补偿），整次拖动记为单个可撤销 `History` 步骤；按 `Escape` 可取消拖动或退出枢轴编辑模式。
 

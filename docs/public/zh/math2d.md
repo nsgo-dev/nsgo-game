@@ -84,7 +84,7 @@ back, ok := math2d.FromCore(mat3d)
 _, _, _ = worldBox, back, ok
 ```
 
-可使用 `Identity()`、`Translate(x, y)`、`Scale(sx, sy)`、`Rotate(rad)`、`RotateAround(rad, cx, cy)`、`Skew(skewX, skewY)`、`TRS(pos, rot, scale)`、`TRSSkew(pos, rot, scale, skew)`、`m.Decompose()` 与 `m.Mul(other)`（自右向左生效：先应用 `other`，再应用 `m`）。`Skew` 以弧度分别将 `+Y` 轴向 `+X` 倾斜 `skewX`、将 `+X` 轴向 `+Y` 倾斜 `skewY`（与 PixiJS v8 基轴倾斜约定一致，在 ±π/2 处无奇点）；`Decompose` 可将任意可逆 `Affine` 精确分解为平移、旋转、带符号轴向缩放与规范倾斜角，并由 `TRSSkew` 原样重构。`TransformVector(v)` 仅应用线性部分而忽略平移。
+可使用 `Identity()`、`Translate(x, y)`、`Scale(sx, sy)`、`Rotate(rad)`、`RotateAround(rad, cx, cy)`、`Skew(skewX, skewY)`、`TRS(pos, rot, scale)`、`TRSSkew(pos, rot, scale, skew)`、`m.Decompose()` 与 `m.Mul(other)`（自右向左生效：先应用 `other`，再应用 `m`）。`Skew` 以弧度分别将 `+Y` 轴向 `+X` 倾斜 `skewX`、将 `+X` 轴向 `+Y` 倾斜 `skewY`（与 PixiJS v8 基轴倾斜约定一致，所有角度均保持有限而无 `±π/2` 处的正切发散，但 `cos(skewX+skewY) == 0` 时矩阵奇异）；`Decompose` 可将任意可逆 `Affine` 精确分解为平移、旋转、带符号轴向缩放与规范倾斜角，并由 `TRSSkew` 原样重构。`TransformVector(v)` 仅应用线性部分而忽略平移。
 
 ## 曲线、路径、形状与三角剖分
 
