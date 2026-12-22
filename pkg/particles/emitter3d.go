@@ -1195,7 +1195,7 @@ type Emitter3D struct {
 	RateCurve FloatCurve
 	// RateCurveDuration is the elapsed duration over which RateCurve is evaluated; values after the end hold the last stop.
 	RateCurveDuration time.Duration
-	// Bursts schedules automatic bursts during Step: each fires Count particles (or a random count up to CountMax, with chance Probability) when the emitter's elapsed time reaches Time, and again every Interval for Cycles firings in all, respecting MaxParticles and Overflow. Clear and Reset restart the schedule, and while ReduceFlashes reports true the firings share the MaxReducedBurstsPerSecond limit with Burst. Advance fires none.
+	// Bursts schedules automatic bursts during Step: each fires Count particles (or a random count up to CountMax, with chance Probability) when the emitter's elapsed time reaches Time, and again every Interval for Cycles firings in all, respecting MaxParticles and Overflow. Clear, Reset and RestartBursts restart the schedule, and while ReduceFlashes reports true the firings share the MaxReducedBurstsPerSecond limit with Burst. Advance fires none.
 	Bursts []Burst
 	// MaxParticles caps how many particles may be live at once, 256 when 0 or less.
 	MaxParticles int
@@ -1325,9 +1325,10 @@ type Emitter3D struct {
 	emitAcc float64
 	simTime float32
 
-	// Simulated time, recent burst times for ReduceFlashes burst rate limiting, and how many times each scheduled burst has fired.
+	// Simulated time, recent burst times for ReduceFlashes burst rate limiting, the elapsed time the burst schedule counts from, and how many times each scheduled burst has fired.
 	elapsed    time.Duration
 	burstTimes []time.Duration
+	burstStart time.Duration
 	burstFired []int64
 
 	// Reusable scratch buffers for zero-allocation depth sorting (4-pass LSB radix sort).
@@ -2278,7 +2279,7 @@ func (e *Emitter3D) fireScheduledBursts(budget *subEmitterBudget, constCount int
 	e.burstFired = resizeBurstFired(e.burstFired, len(e.Bursts))
 	reduce := e.ReduceFlashes != nil && e.ReduceFlashes()
 	for i, b := range e.Bursts {
-		due := takeDueBurstFirings(b, e.elapsed, &e.burstFired[i])
+		due := takeDueBurstFirings(b, e.elapsed-e.burstStart, &e.burstFired[i])
 		if due == 0 || e.burstRoom(budget) <= 0 {
 			continue
 		}
@@ -2821,6 +2822,7 @@ func (e *Emitter3D) Clear() {
 	e.emitAcc = 0
 	e.elapsed = 0
 	e.burstTimes = e.burstTimes[:0]
+	e.burstStart = 0
 	clear(e.burstFired)
 	e.sorted = false
 	for _, ch := range e.children {
@@ -2828,6 +2830,12 @@ func (e *Emitter3D) Clear() {
 			ch.Clear()
 		}
 	}
+}
+
+// RestartBursts restarts the Bursts schedule from the current elapsed time without touching live particles: each burst fires again Time after this call, and firings that came due earlier, including those that came due while only Advance ran, are dropped. Call it when a stopped emitter starts emitting again, so the schedule counts from the start instead of releasing every overdue firing on the next Step.
+func (e *Emitter3D) RestartBursts() {
+	e.burstStart = e.elapsed
+	clear(e.burstFired)
 }
 
 // Reset clears all live particles, child sub-emitters, trails, and elapsed time, and re-seeds the PRNG from Seed so subsequent steps replay identically.

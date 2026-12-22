@@ -84,6 +84,30 @@ func TestEmitter3DScheduledBurstsFireAtTheirTimes(t *testing.T) {
 	if got := adv.Count(); got != 43 {
 		t.Fatalf("Step after Advance Count = %d, want 43", got)
 	}
+
+	// RestartBursts drops firings that came due while only Advance ran and counts the schedule from the call, keeping live particles.
+	restart := particles.NewEmitter3D(burstConfig3D())
+	restart.Step(50 * time.Millisecond)
+	restart.Advance(10 * time.Second)
+	restart.RestartBursts()
+	for _, step := range []struct {
+		dt   time.Duration
+		want int
+	}{
+		{50 * time.Millisecond, 40},  // 50ms after the restart: the t=0 burst again, the first run's particles expired
+		{50 * time.Millisecond, 43},  // 100ms: first of three cycles, not all three at once
+		{100 * time.Millisecond, 46}, // 200ms
+	} {
+		restart.Step(step.dt)
+		if got := restart.Count(); got != step.want {
+			t.Fatalf("after RestartBursts Count = %d, want %d", got, step.want)
+		}
+	}
+	restart.RestartBursts()
+	restart.Step(50 * time.Millisecond)
+	if got := restart.Count(); got != 86 {
+		t.Fatalf("second RestartBursts kept %d particles, want the 46 live plus 40", got)
+	}
 }
 
 func TestEmitter3DScheduledBurstsRespectCapsAndReduceFlashes(t *testing.T) {
