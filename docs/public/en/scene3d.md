@@ -99,6 +99,8 @@ For VR/AR headsets, off-axis walls, and stereoscopic displays, `Projection` also
 
 `StereoCamera` (`NewStereoCamera()`) derives converging off-axis `Left` and `Right` `*Camera` views from a center camera via `Update(center)` (or from a parented/scaled scene node via `UpdateFromNode(node, center)`): both eyes keep parallel optical axes shifted by `±EyeSeparation/2` (default `0.064`) along world right, with asymmetric horizontal frustum shifts `±(EyeSeparation/2)/Focus` (default `10.0`) so the zero-parallax plane lies at `Focus`. Pair it with `render3d.StereoCompositePass` and `scenemodel.Renderer.PrepareStereoFrame` / `PrepareEye` / `PrepareStereo` for dual-eye rendering.
 
+`Camera.ReflectAcrossPlane(plane)` computes a `ReflectedCamera` (`View` with `det == -1`, `ClipPlaneView`, Lengyel `ObliqueProj`, `ViewProj`, `Eye`, and `Frustum()`) mirrored across `plane` without mutating the source camera, preserving `ReversedZ`, `Aspect`, `Near`, `Far`, `FOVY`, and `OrthoHeight` and returning `ok == false` when the camera lies on or behind `plane` or `plane` is degenerate. Pair it with `render3d.PlanarReflectionPass` (`Reflector`) and `render3d.WaterPass`.
+
 Step the camera in `gameloop.Loop.Update` and draw it interpolated in `Draw`: keep the camera from the previous update and draw `prev.Lerp(cam, alpha)`. `Lerp` blends `Pos` linearly, `Rot` by shortest-path slerp and the projection's fields linearly between the values `Matrix` uses, so a field left at zero blends from its default rather than from zero, and `Region` blends with the zero value standing for the full frame; projections of different kinds do not blend, so the first holds until `t` reaches 1.
 
 ```go
