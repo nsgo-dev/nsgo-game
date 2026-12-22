@@ -390,6 +390,11 @@ func partMaterial(p *scenemodel.Part) Material {
 		mat.Samplers.Transmission = sampler(t)
 	}
 	mat.Triplanar = p.Material.Triplanar
+	if t := p.Material.DisplacementTexture; t != nil && p.Material.Shader == nil {
+		mat.DisplacementTexture = t.Image
+		mat.Displacement = p.Material.Displacement
+		mat.Samplers.Displacement = sampler(t)
+	}
 	// Renderer shades sheen and subsurface on its opaque PBR pipelines only, not on transmissive or toon parts.
 	if !p.Material.Unlit && p.Material.Shader == nil && !(p.Material.Transmission > 0) && p.Material.Shading != scenemodel.MaterialToon {
 		mat.Anisotropy = p.Material.Anisotropy
@@ -449,6 +454,7 @@ func decodeKTX2Textures(mat *Material, p *scenemodel.Part, cache map[*scenemodel
 		{"subsurface", p.Material.SubsurfaceTexture, &mat.SubsurfaceTexture},
 		{"subsurface color", p.Material.SubsurfaceColorTexture, &mat.SubsurfaceColorTexture},
 		{"thickness", p.Material.ThicknessTexture, &mat.ThicknessTexture},
+		{"displacement", p.Material.DisplacementTexture, &mat.DisplacementTexture},
 	}
 	for _, s := range slots {
 		if s.tex == nil || s.tex.Image != nil || s.tex.KTX2 == nil {

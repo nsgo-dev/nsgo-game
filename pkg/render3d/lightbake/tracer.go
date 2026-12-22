@@ -94,6 +94,10 @@ type Material struct {
 	ThicknessTexture image.Image
 	// Blend is how a blended surface (AlphaMode render3d.AlphaBlend) mixes with what lies behind it, as the rasterizer draws a material's blend: scenemodel.MaterialBlendNormal (the zero value) by its alpha as above; MaterialBlendAdd adds the surface's color times its alpha, MaterialBlendMultiply multiplies what lies behind by its color, and MaterialBlendScreen lightens what lies behind by it. RenderCamera composites the three over what the ray reaches beyond the surface; like the rasterizer's blended parts they cast no shadow, and bakes see through them.
 	Blend scenemodel.MaterialBlend
+	// DisplacementTexture is an optional linear map RenderCamera moves the mesh's surface by, as Displacement says, after dicing the mesh finely (see CameraRenderOptions.Displacement), so silhouettes, shadows, reflections and shading normals follow the relief. It is read once per diced vertex at full precision, through UVTransform or the triplanar projection. The other maps, a normal map included, apply on top of the displaced surface; decals and fur stay placed by the undisplaced mesh. A mesh without UVs needs Triplanar, and a vector map needs Tangents. RenderCamera only.
+	DisplacementTexture image.Image
+	// Displacement is how far, in mesh units, and which way DisplacementTexture moves the surface; a zero Scale disables it. RenderCamera only.
+	Displacement render3d.DisplacementFeature
 	// overlay marks a label or sprite: an unlit, double-sided quad that RenderCamera composites over what lies behind it by its alpha, as the rasterizer blends billboards, and that casts no shadow, as the rasterizer's shadow pass leaves billboards out.
 	overlay bool
 	// strand marks fur ribbons, whose normals are their strands' root normals: RenderCamera shades and lights them through that normal whichever side a ray reaches them from and whichever way it faces, never through the ribbon's own face, as the rasterizer draws fur without flipping or replacing the root normal.
@@ -110,6 +114,7 @@ type TextureSamplers struct {
 	SheenColor, SheenRoughness, Subsurface, SubsurfaceColor, Thickness      *render3d.SamplerOptions
 	Specular, SpecularColor                                                 *render3d.SamplerOptions
 	Iridescence, IridescenceThickness                                       *render3d.SamplerOptions
+	Displacement                                                            *render3d.SamplerOptions
 }
 
 var (
