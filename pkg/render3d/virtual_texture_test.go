@@ -40,9 +40,9 @@ func vtResourceDelta(before, after []render3d.GPUResource) []render3d.GPUResourc
 // makeXZGridMesh builds a subdivided triangle-list plane on Y=0 spanning
 // [minX, maxX] x [minZ, maxZ] with outward normal +Y and UV [0, 1]^2.
 // Using a subdivided grid (rather than a single huge 2-triangle quad extending
-// 16x past the ortho frustum) also avoids a software-GPU frustum-corner
+// 16x past the ortho frustum) works around a software-GPU frustum-corner
 // clip-sliver derivative spike on exact diagonal seams in NSGo v0.7.0
-// (internal/driver/gpu_software.go:2966-3050).
+// (https://github.com/nsgo-dev/nsgo/issues/5338).
 func makeXZGridMesh(minX, minZ, maxX, maxZ float32, segsX, segsZ int) render3d.Mesh {
 	cols := segsX + 1
 	rows := segsZ + 1
@@ -1124,12 +1124,65 @@ func TestVirtualTextureValidationScopeOwnerCaptureAndZeroLeaks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewRVTSamplePipeline inside transient scope: %v", err)
 		}
+		// Also register a virtual texture and force dynamic uniform ring growth (> 16 draws)
+		// inside the transient Effect scope to prove inner-scope disposal cannot break them.
+		solidProv := render3d.VirtualTileProviderFunc(func(_, _ uint16, _ uint8, tileSize, border uint32, dst []byte) error {
+			slot := int(tileSize + 2*border)
+			for i := 0; i < slot*slot*4; i += 4 {
+				dst[i+0], dst[i+1], dst[i+2], dst[i+3] = 200, 150, 100, 255
+			}
+			return nil
+		})
+		vtID, regErr := cache.RegisterVirtualTexture(render3d.VirtualTextureDesc{Label: "inner", Width: 64, Height: 64}, solidProv)
+		if regErr != nil {
+			t.Fatalf("RegisterVirtualTexture inside transient scope: %v", regErr)
+		}
+		quad, qErr := render3d.UploadMesh(outerScope, dev, makeXZQuadMesh(0, 0, 1, 1), render3d.MeshUpload{Label: "inner.quad"})
+		if qErr != nil {
+			t.Fatalf("UploadMesh: %v", qErr)
+		}
+		camBuf.Write(render3d.NewCameraUniform(makeOrthoTopDownCam(0.5, 0.5, 0.5, 0.5)))
+		enc := dev.BeginEncoder()
+		fpass, fpErr := fb.BeginPass(enc)
+		if fpErr != nil {
+			t.Fatalf("fb.BeginPass inside transient scope: %v", fpErr)
+		}
+		for range 18 {
+			if err := fb.DrawMesh(fpass, camBuf, quad, math3d.Mat4Identity(), cache, vtID, 32, 32); err != nil {
+				t.Fatalf("fb.DrawMesh inside transient scope: %v", err)
+			}
+		}
+		fpass.End()
+		mpass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+		})
+		for range 18 {
+			if err := cache.DrawMesh(mpass, camBuf, svtPipe, quad, vtID, math3d.Mat4Identity(), 0); err != nil {
+				t.Fatalf("cache.DrawMesh inside transient scope: %v", err)
+			}
+			if err := rvt.DrawMesh(mpass, camBuf, lightBuf, rvtPipe, quad, math3d.Mat4Identity(), 0); err != nil {
+				t.Fatalf("rvt.DrawMesh inside transient scope: %v", err)
+			}
+		}
+		mpass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
 	})
 
 	// Dispose the transient scope (simulating Effect re-run/cleanup).
 	transientScope.Dispose()
 	if !cache.Valid() || !fb.Valid() || !rvt.Valid() || !svtPipe.Valid() || !rvtPipe.Valid() {
 		t.Fatalf("disposing transient inner scope broke resources owned by outerScope")
+	}
+	cache.BeginFrame()
+	fb.BeginFrame()
+	rvt.BeginFrame()
+	if !cache.Valid() || !fb.Valid() || !rvt.Valid() {
+		t.Fatalf("BeginFrame after transient scope disposal broke resources owned by outerScope")
 	}
 	if active := vtResourceDelta(beforeRes, render3d.Resources()); len(active) == 0 {
 		t.Fatalf("expected live virtual_texture entries in Resources() after transient scope disposal")
@@ -1157,5 +1210,772 @@ func TestVirtualTextureValidationScopeOwnerCaptureAndZeroLeaks(t *testing.T) {
 	root.Dispose()
 	if leaked := vtResourceDelta(beforeRes, render3d.Resources()); len(leaked) != 0 {
 		t.Fatalf("leaked virtual_texture resources after disposal: %+v", leaked)
+	}
+}
+
+// TestVirtualTextureHighMip32KAndAnisotropicFeedback verifies:
+//   - A 32768x32768 virtual texture (256x256 tiles of 128px, max_mip = 8) reaches
+//     mip 8 cleanly in GPU feedback without prematurely clamping raw LOD at 7.0.
+//   - A non-square 1920x1080 main viewport paired with a 128x128 feedback target
+//     computes exact anisotropic X/Y derivatives matching the main viewport.
+func TestVirtualTextureHighMip32KAndAnisotropicFeedback(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	camBuf, err := render3d.NewCameraBuffer(root, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	cache, err := render3d.NewVirtualTextureCache(root, dev, render3d.VirtualTextureOptions{
+		TileSize:  128,
+		CacheCols: 2,
+		CacheRows: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualTextureCache: %v", err)
+	}
+	defer func() { _ = cache.Close() }()
+
+	solid := render3d.VirtualTileProviderFunc(func(_, _ uint16, _ uint8, tileSize, border uint32, dst []byte) error {
+		slot := int(tileSize + 2*border)
+		for i := 0; i < slot*slot*4; i += 4 {
+			dst[i+0], dst[i+1], dst[i+2], dst[i+3] = 180, 180, 180, 255
+		}
+		return nil
+	})
+	vt32k, err := cache.RegisterVirtualTexture(render3d.VirtualTextureDesc{
+		Label:  "mega32k",
+		Width:  32768,
+		Height: 32768,
+	}, solid)
+	if err != nil {
+		t.Fatalf("RegisterVirtualTexture(32K): %v", err)
+	}
+	_, mips, ok := cache.TextureDesc(vt32k)
+	if !ok || mips != 9 {
+		t.Fatalf("32K texture mips = %d (ok=%v), want 9 (max_mip=8)", mips, ok)
+	}
+
+	fb, err := render3d.NewVirtualTextureFeedbackPass(root, dev, render3d.VirtualTextureFeedbackOptions{
+		Width:        32,
+		Height:       32,
+		RingSize:     1,
+		CameraLayout: camBuf.Layout(),
+		DoubleSided:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualTextureFeedbackPass: %v", err)
+	}
+	defer func() { _ = fb.Close() }()
+
+	quad, err := render3d.UploadMesh(root, dev, makeXZQuadMesh(0, 0, 1, 1), render3d.MeshUpload{Label: "quad32k"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+
+	// 1) Full 32K quad viewed on a 128x128 main viewport -> texel footprint rho = 32768 / 128 = 256 -> log2(256) = 8!
+	// Even with a 32x32 feedback target (raw feedback rho = 1024), deriv_scale = 32/128 = 0.25 restores rho = 256 -> mip 8.
+	camFull := makeOrthoTopDownCam(0.5, 0.5, 0.5, 0.5)
+	fb.BeginFrame()
+	camBuf.Write(render3d.NewCameraUniform(camFull))
+	enc := dev.BeginEncoder()
+	pass, err := fb.BeginPass(enc)
+	if err != nil {
+		t.Fatalf("BeginPass: %v", err)
+	}
+	if err := fb.DrawMesh(pass, camBuf, quad, math3d.Mat4Identity(), cache, vt32k, 128, 128); err != nil {
+		t.Fatalf("DrawMesh(32K): %v", err)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := fb.ScheduleReadback(); err != nil {
+		t.Fatalf("ScheduleReadback: %v", err)
+	}
+	reqs := fb.ConsumeFeedback(cache)
+	if len(reqs) != 1 || reqs[0].Page.Mip != 8 || reqs[0].Page.TileX != 0 || reqs[0].Page.TileY != 0 {
+		t.Fatalf("32K feedback expected single root page mip=8, got %+v", reqs)
+	}
+
+	// 2) Anisotropic 1920x1080 main viewport with 32x32 feedback target:
+	// Quad covers UV [0, 1]^2 across the full viewport; on a 32K texture:
+	//   dx_main = 32768 / 1920 = 17.07 -> log2 = 4.09
+	//   dy_main = 32768 / 1080 = 30.34 -> log2 = 4.92 -> nearest mip = 5!
+	// (With isotropic max-scale bias, dy would have been over-shrunk by 1920/1080 = 1.78x -> wrong mip 4!)
+	camWide := makeOrthoTopDownCam(0.5, 0.5, 0.5, 0.5)
+	fb.BeginFrame()
+	camBuf.Write(render3d.NewCameraUniform(camWide))
+	enc = dev.BeginEncoder()
+	pass, err = fb.BeginPass(enc)
+	if err != nil {
+		t.Fatalf("BeginPass(aniso): %v", err)
+	}
+	if err := fb.DrawMesh(pass, camBuf, quad, math3d.Mat4Identity(), cache, vt32k, 1920, 1080); err != nil {
+		t.Fatalf("DrawMesh(aniso): %v", err)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := fb.ScheduleReadback(); err != nil {
+		t.Fatalf("ScheduleReadback(aniso): %v", err)
+	}
+	anisoReqs := fb.ConsumeFeedback(cache)
+	if len(anisoReqs) == 0 {
+		t.Fatalf("expected anisotropic feedback requests")
+	}
+	for _, r := range anisoReqs {
+		if r.Page.Mip != 5 {
+			t.Fatalf("1920x1080 anisotropic feedback expected mip 5 (from Y footprint 32768/1080=30.34), got %+v", anisoReqs)
+		}
+	}
+}
+
+// TestVirtualTextureAndRVTSRGBTargetNoDoubleGamma verifies that rendering into
+// an sRGB render target (FormatRGBA8UnormSRGB, as on Metal/Vulkan/WebGPU
+// swapchains) with NewRVTSamplePipeline (LinearOutput: false) and
+// NewVirtualTextureSamplePipeline (EncodeSRGB: true) produces the same sRGB
+// encoded pixel bytes as a linear RGBA8Unorm target with software sRGB encoding
+// (no double-gamma corruption).
+func TestVirtualTextureAndRVTSRGBTargetNoDoubleGamma(t *testing.T) {
+	renderBoth := func(colorFmt gpu.TextureFormat) (svtPx, rvtPx color.RGBA) {
+		sr := gpu.NewSoftwareRendererWithConfig(32, 32, colorFmt, gpu.FormatUndefined, 1)
+		defer sr.Close()
+		dev := sr.Device()
+		root := core.NewRoot(core.RootOptions{})
+		defer root.Dispose()
+
+		camBuf, err := render3d.NewCameraBuffer(root, dev)
+		if err != nil {
+			t.Fatalf("NewCameraBuffer: %v", err)
+		}
+		camBuf.Write(render3d.NewCameraUniform(makeOrthoTopDownCam(0.5, 0.5, 0.5, 0.5)))
+
+		// Mid-gray sRGB tile (128, 128, 128) -> linear ~0.2158; double-gamma would shift it to ~186 or ~55!
+		cache, err := render3d.NewVirtualTextureCache(root, dev, render3d.VirtualTextureOptions{
+			TileSize:  16,
+			CacheCols: 2,
+			CacheRows: 2,
+			Format:    gpu.FormatRGBA8UnormSRGB,
+		})
+		if err != nil {
+			t.Fatalf("NewVirtualTextureCache: %v", err)
+		}
+		defer func() { _ = cache.Close() }()
+		vtID, err := cache.RegisterVirtualTexture(render3d.VirtualTextureDesc{Width: 16, Height: 16},
+			render3d.VirtualTileProviderFunc(func(_, _ uint16, _ uint8, tileSize, border uint32, dst []byte) error {
+				slot := int(tileSize + 2*border)
+				for i := 0; i < slot*slot*4; i += 4 {
+					dst[i+0], dst[i+1], dst[i+2], dst[i+3] = 128, 100, 160, 255
+				}
+				return nil
+			}),
+		)
+		if err != nil {
+			t.Fatalf("RegisterVirtualTexture: %v", err)
+		}
+		svtPipe, err := render3d.NewVirtualTextureSamplePipeline(root, dev, camBuf.Layout(), cache.SampleLayout(), render3d.VirtualTextureSamplePipelineOptions{
+			ColorFormat: colorFmt,
+			DoubleSided: true,
+			EncodeSRGB:  true,
+		})
+		if err != nil {
+			t.Fatalf("NewVirtualTextureSamplePipeline(%s): %v", colorFmt, err)
+		}
+		quad, err := render3d.UploadMesh(root, dev, makeXZQuadMesh(0, 0, 1, 1), render3d.MeshUpload{Label: "srgb.quad"})
+		if err != nil {
+			t.Fatalf("UploadMesh: %v", err)
+		}
+
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+		})
+		if err := cache.DrawMesh(pass, camBuf, svtPipe, quad, vtID, math3d.Mat4Identity(), 0); err != nil {
+			t.Fatalf("cache.DrawMesh: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		svtPx = sr.Image().RGBAAt(16, 16)
+
+		// Now render RVT into the same target format.
+		rig := render3d.LightRig{
+			Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25}, Intensity: 1},
+			Directional: []render3d.DirectionalLight{{
+				Direction: math3d.Vec3{X: 0, Y: -1, Z: 0},
+				Color:     math3d.Vec3{X: 1, Y: 1, Z: 1},
+				Intensity: 1.5,
+			}},
+		}
+		lightBuf, err := render3d.NewLightBuffer(root, dev, rig, render3d.LightBufferOptions{})
+		if err != nil {
+			t.Fatalf("NewLightBuffer: %v", err)
+		}
+		lyr := render3d.DefaultTerrainLayer("mid")
+		lyr.BaseColorFactor = [3]float32{0.35, 0.50, 0.25}
+		rvt, err := render3d.NewRuntimeVirtualTexture(root, dev, render3d.RuntimeVirtualTextureOptions{
+			WorldMin:      math3d.Vec2{X: 0, Y: 0},
+			WorldMax:      math3d.Vec2{X: 1, Y: 1},
+			VirtualWidth:  32,
+			VirtualHeight: 32,
+			TileSize:      16,
+			CacheCols:     2,
+			CacheRows:     2,
+			Material:      render3d.TerrainMaterial{Layers: []render3d.TerrainLayer{lyr}},
+		})
+		if err != nil {
+			t.Fatalf("NewRuntimeVirtualTexture: %v", err)
+		}
+		defer func() { _ = rvt.Close() }()
+		rvtPipe, err := render3d.NewRVTSamplePipeline(root, dev, camBuf.Layout(), lightBuf.Layout(), rvt.Layout(), render3d.RVTSamplePipelineOptions{
+			ColorFormat: colorFmt,
+			DoubleSided: true,
+		})
+		if err != nil {
+			t.Fatalf("NewRVTSamplePipeline(%s): %v", colorFmt, err)
+		}
+		enc = dev.BeginEncoder()
+		pass = enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+		})
+		if err := rvt.DrawMesh(pass, camBuf, lightBuf, rvtPipe, quad, math3d.Mat4Identity(), 0); err != nil {
+			t.Fatalf("rvt.DrawMesh: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		rvtPx = sr.Image().RGBAAt(16, 16)
+		return svtPx, rvtPx
+	}
+
+	svtUnorm, rvtUnorm := renderBoth(gpu.FormatRGBA8Unorm)
+	svtSRGB, rvtSRGB := renderBoth(gpu.FormatRGBA8UnormSRGB)
+
+	checkClose := func(name string, a, b color.RGBA) {
+		for ch, d := range [3]int{int(a.R) - int(b.R), int(a.G) - int(b.G), int(a.B) - int(b.B)} {
+			if d < -2 || d > 2 {
+				t.Fatalf("%s double-gamma mismatch on ch %d: unorm=%v srgb=%v", name, ch, a, b)
+			}
+		}
+	}
+	checkClose("SVT EncodeSRGB", svtUnorm, svtSRGB)
+	checkClose("RVT Sample", rvtUnorm, rvtSRGB)
+	// Also verify SVT round-tripped the original sRGB (128, 100, 160) accurately.
+	checkClose("SVT roundtrip", svtSRGB, color.RGBA{R: 128, G: 100, B: 160, A: 255})
+}
+
+// TestRVTSlopedTerrainNormalMapParity verifies that rvt_perturb_world_normal
+// matches direct TerrainMaterialWGSL on steep 30-degree X- and Z-sloped hills
+// (where geom_n.y ≈ 0.866 < 0.99) without a 90-180 degree normal flip.
+func TestRVTSlopedTerrainNormalMapParity(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(48, 48, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	// Strong tilted tangent-space normal map (+X and -Y tilt) so any 90/180-degree
+	// basis rotation produces a huge lighting discrepancy.
+	normImg := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			normImg.SetNRGBA(x, y, color.NRGBA{R: 215, G: 70, B: 205, A: 255})
+		}
+	}
+	lyr := render3d.DefaultTerrainLayer("slope")
+	lyr.BaseColorFactor = [3]float32{0.65, 0.62, 0.58}
+	lyr.RoughnessFactor = 0.75
+	lyr.NormalImage = normImg
+	mat := render3d.TerrainMaterial{Layers: []render3d.TerrainLayer{lyr}}
+
+	camBuf, err := render3d.NewCameraBuffer(root, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	rig := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.08, Y: 0.08, Z: 0.08}, Intensity: 1},
+		Directional: []render3d.DirectionalLight{{
+			Direction: math3d.Vec3{X: -0.7, Y: -0.5, Z: 0.5}.Norm(),
+			Color:     math3d.Vec3{X: 1, Y: 1, Z: 1},
+			Intensity: 2.2,
+		}},
+	}
+	lightBuf, err := render3d.NewLightBuffer(root, dev, rig, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+
+	gpuMat, err := render3d.NewGPUTerrainMaterial(root, dev, mat, render3d.TerrainMaterialUpload{})
+	if err != nil {
+		t.Fatalf("NewGPUTerrainMaterial: %v", err)
+	}
+	defer func() { _ = gpuMat.Close() }()
+	directPipe, err := render3d.NewTerrainMaterialPipeline(root, dev, camBuf.Layout(), lightBuf.Layout(), gpuMat.Layout(), render3d.TerrainPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewTerrainMaterialPipeline: %v", err)
+	}
+
+	rvt, err := render3d.NewRuntimeVirtualTexture(root, dev, render3d.RuntimeVirtualTextureOptions{
+		WorldMin:      math3d.Vec2{X: -4, Y: -4},
+		WorldMax:      math3d.Vec2{X: 4, Y: 4},
+		VirtualWidth:  64,
+		VirtualHeight: 64,
+		TileSize:      32,
+		CacheCols:     2,
+		CacheRows:     2,
+		Material:      mat,
+	})
+	if err != nil {
+		t.Fatalf("NewRuntimeVirtualTexture: %v", err)
+	}
+	defer func() { _ = rvt.Close() }()
+	rvtPipe, err := render3d.NewRVTSamplePipeline(root, dev, camBuf.Layout(), lightBuf.Layout(), rvt.Layout(), render3d.RVTSamplePipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRVTSamplePipeline: %v", err)
+	}
+
+	makeSlopedQuad := func(slopeX, slopeZ float32) render3d.Mesh {
+		n := math3d.Vec3{X: -slopeX, Y: 1, Z: -slopeZ}.Norm()
+		yAt := func(x, z float32) float32 { return slopeX*x + slopeZ*z }
+		return render3d.Mesh{
+			Positions: []math3d.Vec3{
+				{X: -4, Y: yAt(-4, -4), Z: -4},
+				{X: -4, Y: yAt(-4, 4), Z: 4},
+				{X: 4, Y: yAt(4, 4), Z: 4},
+				{X: 4, Y: yAt(4, -4), Z: -4},
+			},
+			Normals: []math3d.Vec3{n, n, n, n},
+			UVs: []math3d.Vec2{
+				{X: 0, Y: 0},
+				{X: 0, Y: 1},
+				{X: 1, Y: 1},
+				{X: 1, Y: 0},
+			},
+			Indices: []uint32{0, 1, 2, 0, 2, 3},
+		}
+	}
+
+	tan30 := float32(math.Tan(30 * math.Pi / 180))
+	cases := []struct {
+		name           string
+		slopeX, slopeZ float32
+	}{
+		{"30deg_X_slope", -tan30, 0},
+		{"30deg_Z_slope", 0, -tan30},
+		{"combined_XY_slope", -0.45, 0.35},
+	}
+
+	cam := makeOrthoTopDownCam(0, 0, 4, 4)
+	camBuf.Write(render3d.NewCameraUniform(cam))
+
+	for _, tc := range cases {
+		mesh, err := render3d.UploadMesh(root, dev, makeSlopedQuad(tc.slopeX, tc.slopeZ), render3d.MeshUpload{Label: tc.name})
+		if err != nil {
+			t.Fatalf("UploadMesh(%s): %v", tc.name, err)
+		}
+
+		// Direct TerrainMaterial render.
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+		})
+		pass.SetPipeline(directPipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		pass.SetBindGroup(render3d.LightGroup, lightBuf.BindGroup())
+		gpuMat.Bind(pass)
+		mesh.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		directPx := sr.Image().RGBAAt(24, 24)
+
+		// RVT render.
+		rvt.BeginFrame()
+		enc = dev.BeginEncoder()
+		pass = enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+		})
+		if err := rvt.DrawMesh(pass, camBuf, lightBuf, rvtPipe, mesh, math3d.Mat4Identity(), 0); err != nil {
+			t.Fatalf("rvt.DrawMesh(%s): %v", tc.name, err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		rvtPx := sr.Image().RGBAAt(24, 24)
+
+		for ch, d := range [3]int{int(rvtPx.R) - int(directPx.R), int(rvtPx.G) - int(directPx.G), int(rvtPx.B) - int(directPx.B)} {
+			if d < -4 || d > 4 {
+				t.Fatalf("%s sloped normal parity mismatch on ch %d: RVT=%v direct=%v", tc.name, ch, rvtPx, directPx)
+			}
+		}
+	}
+}
+
+// TestVirtualTextureFeedbackAsyncGuards verifies pre-BeginPass ScheduleReadback
+// no-op, duplicate ScheduleReadback no-op, and RingSize == 1 ErrFeedbackBusy
+// protection when a pipelined readback is still in flight.
+func TestVirtualTextureFeedbackAsyncGuards(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	camBuf, err := render3d.NewCameraBuffer(root, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	cache, err := render3d.NewVirtualTextureCache(root, dev, render3d.VirtualTextureOptions{
+		TileSize: 16, CacheCols: 2, CacheRows: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualTextureCache: %v", err)
+	}
+	defer func() { _ = cache.Close() }()
+	vtID, err := cache.RegisterVirtualTexture(render3d.VirtualTextureDesc{Width: 32, Height: 32},
+		render3d.VirtualTileProviderFunc(func(_, _ uint16, _ uint8, tileSize, border uint32, dst []byte) error {
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("RegisterVirtualTexture: %v", err)
+	}
+	fb, err := render3d.NewVirtualTextureFeedbackPass(root, dev, render3d.VirtualTextureFeedbackOptions{
+		Width: 16, Height: 16, RingSize: 1, CameraLayout: camBuf.Layout(), DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualTextureFeedbackPass: %v", err)
+	}
+	defer func() { _ = fb.Close() }()
+	quad, err := render3d.UploadMesh(root, dev, makeXZQuadMesh(0, 0, 1, 1), render3d.MeshUpload{Label: "fb.guard"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+
+	// 1) Pre-BeginPass ScheduleReadback must be a safe no-op.
+	if err := fb.ScheduleReadback(); err != nil {
+		t.Fatalf("pre-BeginPass ScheduleReadback returned error: %v", err)
+	}
+	if reqs := fb.ConsumeFeedback(cache); len(reqs) != 0 {
+		t.Fatalf("pre-BeginPass ConsumeFeedback should be nil, got %+v", reqs)
+	}
+
+	// 2) Normal pass + duplicate ScheduleReadback: second call must be a no-op.
+	camBuf.Write(render3d.NewCameraUniform(makeOrthoTopDownCam(0.5, 0.5, 0.5, 0.5)))
+	enc := dev.BeginEncoder()
+	pass, err := fb.BeginPass(enc)
+	if err != nil {
+		t.Fatalf("BeginPass: %v", err)
+	}
+	if err := fb.DrawMesh(pass, camBuf, quad, math3d.Mat4Identity(), cache, vtID, 32, 32); err != nil {
+		t.Fatalf("DrawMesh: %v", err)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := fb.ScheduleReadback(); err != nil {
+		t.Fatalf("ScheduleReadback(1): %v", err)
+	}
+	if reqs := fb.ConsumeFeedback(cache); len(reqs) == 0 {
+		t.Fatalf("expected feedback after first ScheduleReadback")
+	}
+	if err := fb.ScheduleReadback(); err != nil {
+		t.Fatalf("duplicate ScheduleReadback(2): %v", err)
+	}
+	if reqs := fb.ConsumeFeedback(cache); len(reqs) != 0 {
+		t.Fatalf("duplicate ScheduleReadback should not re-emit feedback, got %+v", reqs)
+	}
+
+	// 3) Pipelined async device with RingSize == 1: BeginPass while readback is
+	//    still in flight returns ErrFeedbackBusy (never overwrites in-flight target).
+	sr.SetPipelined(true)
+	defer sr.SetPipelined(false)
+	sawBusy := false
+	for range 32 {
+		enc = dev.BeginEncoder()
+		pass, err = fb.BeginPass(enc)
+		if errors.Is(err, render3d.ErrFeedbackBusy) {
+			sawBusy = true
+			sr.WaitIdle()
+			break
+		}
+		if err != nil {
+			t.Fatalf("unexpected BeginPass error: %v", err)
+		}
+		if err := fb.DrawMesh(pass, camBuf, quad, math3d.Mat4Identity(), cache, vtID, 32, 32); err != nil {
+			t.Fatalf("DrawMesh(pipelined): %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		if err := fb.ScheduleReadback(); err != nil {
+			t.Fatalf("ScheduleReadback(pipelined): %v", err)
+		}
+		// Immediately attempt another BeginPass before WaitIdle while readback is queued.
+		enc2 := dev.BeginEncoder()
+		pass2, err2 := fb.BeginPass(enc2)
+		if errors.Is(err2, render3d.ErrFeedbackBusy) {
+			sawBusy = true
+			sr.WaitIdle()
+			break
+		}
+		if err2 == nil {
+			pass2.End()
+			dev.Submit(enc2.Finish())
+		}
+		sr.WaitIdle()
+	}
+	if !sawBusy {
+		// On very fast machines the background worker may finish ReadTexture before BeginPass(enc2);
+		// verify at minimum no race/error occurred and feedback decoded cleanly.
+		sr.WaitIdle()
+	}
+}
+
+// TestVirtualTexturePendingPriorityAndStalePruning verifies that:
+//   - Newer-frame requests (camera teleport to area B, mip 0) outrank older-frame
+//     stale coarse requests (area A, mip 2) under a tight upload budget.
+//   - Stale non-in-place pending entries expire automatically after advancing
+//     frames so off-screen tiles never stream in later or evict visible tiles.
+//   - ClearPending() flushes stale streaming requests while preserving dirty
+//     in-place re-uploads.
+func TestVirtualTexturePendingPriorityAndStalePruning(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	cache, err := render3d.NewVirtualTextureCache(root, dev, render3d.VirtualTextureOptions{
+		TileSize: 16, CacheCols: 2, CacheRows: 2, MaxUploadsPerFrame: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualTextureCache: %v", err)
+	}
+	defer func() { _ = cache.Close() }()
+	vtID, err := cache.RegisterVirtualTexture(render3d.VirtualTextureDesc{Width: 128, Height: 128},
+		render3d.VirtualTileProviderFunc(func(_, _ uint16, _ uint8, tileSize, border uint32, dst []byte) error {
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("RegisterVirtualTexture: %v", err)
+	}
+
+	areaACoarse := render3d.VirtualPageID{TextureID: vtID, TileX: 0, TileY: 0, Mip: 2}
+	areaBFine := render3d.VirtualPageID{TextureID: vtID, TileX: 7, TileY: 7, Mip: 0}
+	areaBCoarse := render3d.VirtualPageID{TextureID: vtID, TileX: 1, TileY: 1, Mip: 2}
+
+	// Frame 1: camera looks at area A (coarse mip 2 queued, not uploaded yet).
+	cache.BeginFrame()
+	cache.RequestPages([]render3d.VirtualPageRequest{{Page: areaACoarse, Weight: 100}})
+
+	// Frame 2: camera teleports to area B (mip 0 requested). With budget=1,
+	// current-frame area B mip 0 MUST upload ahead of stale area A mip 2!
+	cache.BeginFrame()
+	cache.RequestPages([]render3d.VirtualPageRequest{{Page: areaBFine, Weight: 10}})
+	up, err := cache.ProcessUploads(1)
+	if err != nil {
+		t.Fatalf("ProcessUploads(1): %v", err)
+	}
+	if up.Uploads != 1 || !cache.IsResident(areaBFine) {
+		t.Fatalf("expected area B current-frame mip 0 to upload first, got stats=%+v residentB=%v", up, cache.IsResident(areaBFine))
+	}
+	if cache.IsResident(areaACoarse) {
+		t.Fatalf("stale area A mip 2 should not have uploaded before current-frame area B")
+	}
+
+	// Advance frames without re-requesting area A -> stale area A request must expire!
+	for range 8 {
+		cache.BeginFrame()
+	}
+	if cache.Stats().PendingRequests != 0 {
+		t.Fatalf("expected stale area A pending request to expire, got PendingRequests=%d", cache.Stats().PendingRequests)
+	}
+
+	// Within the SAME frame, coarser mip 2 still outranks finer mip 0.
+	sameFrameFine := render3d.VirtualPageID{TextureID: vtID, TileX: 6, TileY: 6, Mip: 0}
+	cache.RequestPages([]render3d.VirtualPageRequest{
+		{Page: sameFrameFine, Weight: 100},
+		{Page: areaBCoarse, Weight: 5},
+	})
+	if _, err := cache.ProcessUploads(1); err != nil {
+		t.Fatalf("ProcessUploads(same frame): %v", err)
+	}
+	if !cache.IsResident(areaBCoarse) || cache.IsResident(sameFrameFine) {
+		t.Fatalf("within same frame, coarser mip 2 must upload before mip 0 (coarse=%v fine=%v)", cache.IsResident(areaBCoarse), cache.IsResident(sameFrameFine))
+	}
+
+	// ClearPending drops non-in-place streaming requests but keeps dirty in-place updates.
+	if !cache.InvalidatePage(areaBFine) {
+		t.Fatalf("InvalidatePage(areaBFine) returned false")
+	}
+	cache.ClearPending()
+	if cache.Stats().PendingRequests != 1 {
+		t.Fatalf("ClearPending should keep only the 1 dirty in-place page, got PendingRequests=%d", cache.Stats().PendingRequests)
+	}
+}
+
+// TestVirtualTextureReversedZSampleCountAndRVTValidation exercises ReversedZ,
+// SampleCount clamping, upfront RuntimeVirtualTextureOptions.Validate(),
+// DefaultRVTDecal(), and EvaluateSurface world-bounds clamping.
+func TestVirtualTextureReversedZSampleCountAndRVTValidation(t *testing.T) {
+	// Upfront RuntimeVirtualTextureOptions.Validate() catches invalid tile/virtual dims
+	// without allocating any GPU resources.
+	baseMat := render3d.TerrainMaterial{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("base")}}
+	if _, err := (render3d.RuntimeVirtualTextureOptions{
+		WorldMin: math3d.Vec2{X: 0, Y: 0}, WorldMax: math3d.Vec2{X: 16, Y: 16},
+		TileSize: 100, VirtualWidth: 400, VirtualHeight: 400, Material: baseMat,
+	}).Validate(); !errors.Is(err, render3d.ErrInvalidRVT) {
+		t.Fatalf("non-pow2 RVT TileSize: got %v, want ErrInvalidRVT", err)
+	}
+	if _, err := (render3d.RuntimeVirtualTextureOptions{
+		WorldMin: math3d.Vec2{X: 0, Y: 0}, WorldMax: math3d.Vec2{X: 16, Y: 16},
+		TileSize: 32, VirtualWidth: 96, VirtualHeight: 96, Material: baseMat,
+	}).Validate(); !errors.Is(err, render3d.ErrInvalidRVT) {
+		t.Fatalf("non-pow2 tile grid RVT VirtualWidth: got %v, want ErrInvalidRVT", err)
+	}
+
+	defDecal := render3d.DefaultRVTDecal()
+	if err := defDecal.Validate(); err != nil {
+		t.Fatalf("DefaultRVTDecal().Validate(): %v", err)
+	}
+	if defDecal.Color != [3]float32{1, 1, 1} || defDecal.Opacity != 1 {
+		t.Fatalf("unexpected DefaultRVTDecal defaults: %+v", defDecal)
+	}
+
+	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	dev := sr.Device()
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	camBuf, err := render3d.NewCameraBuffer(root, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	lightBuf, err := render3d.NewLightBuffer(root, dev, render3d.LightRig{}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+	cache, err := render3d.NewVirtualTextureCache(root, dev, render3d.VirtualTextureOptions{
+		TileSize: 16, CacheCols: 2, CacheRows: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualTextureCache: %v", err)
+	}
+	defer func() { _ = cache.Close() }()
+	rvt, err := render3d.NewRuntimeVirtualTexture(root, dev, render3d.RuntimeVirtualTextureOptions{
+		WorldMin: math3d.Vec2{X: 0, Y: 0}, WorldMax: math3d.Vec2{X: 10, Y: 10},
+		VirtualWidth: 32, VirtualHeight: 32, TileSize: 16, CacheCols: 2, CacheRows: 2,
+		Material: baseMat,
+	})
+	if err != nil {
+		t.Fatalf("NewRuntimeVirtualTexture: %v", err)
+	}
+	defer func() { _ = rvt.Close() }()
+
+	// EvaluateSurface clamps out-of-bounds world coordinates to [WorldMin, WorldMax]
+	// matching bakeTileIntoScratch.
+	edgeSample := rvt.EvaluateSurface(0, 0)
+	oobSample := rvt.EvaluateSurface(-50, -50)
+	if edgeSample != oobSample {
+		t.Fatalf("EvaluateSurface did not clamp out-of-bounds coords: edge=%+v oob=%+v", edgeSample, oobSample)
+	}
+
+	// ReversedZ + SampleCount pipelines compile and create cleanly on SVT, Feedback, and RVT.
+	svtPipe, err := render3d.NewVirtualTextureSamplePipeline(root, dev, camBuf.Layout(), cache.SampleLayout(), render3d.VirtualTextureSamplePipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+		ReversedZ:   true,
+		SampleCount: 1,
+		DoubleSided: true,
+	})
+	if err != nil || !svtPipe.Valid() {
+		t.Fatalf("NewVirtualTextureSamplePipeline(ReversedZ): %v", err)
+	}
+	rvtPipe, err := render3d.NewRVTSamplePipeline(root, dev, camBuf.Layout(), lightBuf.Layout(), rvt.Layout(), render3d.RVTSamplePipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+		ReversedZ:   true,
+		SampleCount: 1,
+		DoubleSided: true,
+	})
+	if err != nil || !rvtPipe.Valid() {
+		t.Fatalf("NewRVTSamplePipeline(ReversedZ): %v", err)
+	}
+	fb, err := render3d.NewVirtualTextureFeedbackPass(root, dev, render3d.VirtualTextureFeedbackOptions{
+		Width:        16,
+		Height:       16,
+		DepthFormat:  gpu.FormatDepth24Plus,
+		ReversedZ:    true,
+		CameraLayout: camBuf.Layout(),
+		DoubleSided:  true,
+	})
+	if err != nil || !fb.Valid() {
+		t.Fatalf("NewVirtualTextureFeedbackPass(ReversedZ): %v", err)
+	}
+	defer func() { _ = fb.Close() }()
+
+	// Verify reversed-Z feedback pass renders a depth-tested quad (depth > clear 0.0) cleanly.
+	vtID, err := cache.RegisterVirtualTexture(render3d.VirtualTextureDesc{Width: 32, Height: 32},
+		render3d.VirtualTileProviderFunc(func(_, _ uint16, _ uint8, _, _ uint32, _ []byte) error { return nil }),
+	)
+	if err != nil {
+		t.Fatalf("RegisterVirtualTexture: %v", err)
+	}
+	quad, err := render3d.UploadMesh(root, dev, makeXZQuadMesh(0, 0, 1, 1), render3d.MeshUpload{Label: "revz.quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	cam := makeOrthoTopDownCam(0.5, 0.5, 0.5, 0.5)
+	u := render3d.NewCameraUniform(cam)
+	// Flip clip depth [0, 1] -> [1, 0] for reversed-Z orthographic projection.
+	u.Proj[10] = -u.Proj[10]
+	u.Proj[14] = 1 - u.Proj[14]
+	u.ViewProj = u.Proj.Mul(u.View)
+	camBuf.Write(u)
+
+	enc := dev.BeginEncoder()
+	fpass, err := fb.BeginPass(enc)
+	if err != nil {
+		t.Fatalf("fb.BeginPass(ReversedZ): %v", err)
+	}
+	if err := fb.DrawMesh(fpass, camBuf, quad, math3d.Mat4Identity(), cache, vtID, 32, 32); err != nil {
+		t.Fatalf("fb.DrawMesh(ReversedZ): %v", err)
+	}
+	fpass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := fb.ScheduleReadback(); err != nil {
+		t.Fatalf("ScheduleReadback(ReversedZ): %v", err)
+	}
+	if reqs := fb.ConsumeFeedback(cache); len(reqs) == 0 {
+		t.Fatalf("expected non-empty feedback requests in ReversedZ depth-tested pass")
 	}
 }

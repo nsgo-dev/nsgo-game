@@ -47,7 +47,9 @@ type RVTDecal struct {
 	HalfExtents math3d.Vec2
 	// RotationY rotates the decal counter-clockwise around the world +Y axis in radians.
 	RotationY float32
-	// Color is the linear RGB base-color tint in [0, 1]^3 (multiplied with AlbedoImage when set).
+	// Color is the linear RGB base-color tint in [0, 1]^3 multiplied with
+	// AlbedoImage when set. A zero value tints black; use [DefaultRVTDecal] or
+	// [3]float32{1, 1, 1} for untinted textured decals.
 	Color [3]float32
 	// Opacity scales decal alpha blending in [0, 1].
 	Opacity float32
@@ -68,6 +70,16 @@ type RVTDecal struct {
 	EdgeFade float32
 	// SortOrder orders overlapping decals (ascending; ties preserve insertion order).
 	SortOrder int32
+}
+
+// DefaultRVTDecal returns an [RVTDecal] initialized with unit half-extents
+// (1, 1), untinted white linear Color ([1, 1, 1]), and full Opacity (1.0).
+func DefaultRVTDecal() RVTDecal {
+	return RVTDecal{
+		HalfExtents: math3d.Vec2{X: 1, Y: 1},
+		Color:       [3]float32{1, 1, 1},
+		Opacity:     1,
+	}
 }
 
 // Validate checks that every field of d is finite and within valid ranges.
@@ -194,6 +206,27 @@ func (o RuntimeVirtualTextureOptions) Validate() (RuntimeVirtualTextureOptions, 
 	}
 	if out.MaxBakesPerFrame <= 0 {
 		out.MaxBakesPerFrame = DefaultRVTMaxBakesPerFrame
+	}
+	vtNorm, err := (VirtualTextureOptions{
+		Label:              out.Label + ".albedo",
+		TileSize:           out.TileSize,
+		BorderPixels:       out.BorderPixels,
+		DisableBorder:      out.DisableBorder,
+		CacheCols:          out.CacheCols,
+		CacheRows:          out.CacheRows,
+		Format:             gpu.FormatRGBA8UnormSRGB,
+		MaxUploadsPerFrame: out.MaxBakesPerFrame,
+		Retained:           out.Retained,
+	}).Validate()
+	if err != nil {
+		return out, fmt.Errorf("%w: %v", ErrInvalidRVT, err)
+	}
+	out.TileSize = vtNorm.TileSize
+	out.BorderPixels = vtNorm.BorderPixels
+	out.CacheCols = vtNorm.CacheCols
+	out.CacheRows = vtNorm.CacheRows
+	if err := validateVirtualDims(out.VirtualWidth, out.VirtualHeight, out.TileSize); err != nil {
+		return out, fmt.Errorf("%w: %v", ErrInvalidRVT, err)
 	}
 	if err := out.Material.Validate(); err != nil {
 		return out, fmt.Errorf("%w: %v", ErrInvalidRVT, err)
@@ -649,7 +682,7 @@ func (r *RuntimeVirtualTexture) UVToWorld(u, v float32) (worldX, worldZ float32)
 
 // EvaluateSurface evaluates the exact analytical CPU reference (multi-layer
 // [TerrainMaterial] splat blend + sorted [RVTDecal] stack) at world-space
-// (worldX, worldZ), matching the values baked into RVT physical pages.
+// (worldX, worldZ), clamped to [WorldMin, WorldMax] to match baked RVT pages.
 func (r *RuntimeVirtualTexture) EvaluateSurface(worldX, worldZ float32) RVTSurfaceSample {
 	if r == nil {
 		return RVTSurfaceSample{
@@ -659,16 +692,18 @@ func (r *RuntimeVirtualTexture) EvaluateSurface(worldX, worldZ float32) RVTSurfa
 			Roughness:     DefaultTerrainRoughness,
 		}
 	}
-	uv := r.WorldToUV(worldX, worldZ)
+	wx := clampF32(worldX, r.worldMin.X, r.worldMax.X)
+	wz := clampF32(worldZ, r.worldMin.Y, r.worldMax.Y)
+	uv := r.WorldToUV(wx, wz)
 	active := make([]*rvtDecodedDecal, 0, len(r.decals))
 	for i := range r.decals {
 		d := &r.decals[i]
-		if worldX < d.minX || worldX > d.maxX || worldZ < d.minZ || worldZ > d.maxZ {
+		if wx < d.minX || wx > d.maxX || wz < d.minZ || wz > d.maxZ {
 			continue
 		}
 		active = append(active, d)
 	}
-	return r.evalSurfaceUVWorld(uv.X, uv.Y, worldX, worldZ, active)
+	return r.evalSurfaceUVWorld(uv.X, uv.Y, wx, wz, active)
 }
 
 func (r *RuntimeVirtualTexture) evalSurfaceUVWorld(u, v, worldX, worldZ float32, activeDecals []*rvtDecodedDecal) RVTSurfaceSample {
@@ -1107,8 +1142,10 @@ func (r *RuntimeVirtualTexture) RequestWorldRect(minX, minZ, maxX, maxZ float32,
 }
 
 // ProcessBakes bakes and uploads up to maxBakes pending or invalidated RVT
-// pages into both physical atlases and updates the indirection page table.
-// Never calls dev.Submit.
+// pages into both physical atlases and updates the indirection page table via
+// [gpu.Device.WriteTextureRegion]. Never calls dev.Submit. Call between frame
+// submissions before recording passes that sample r—not between two passes in
+// the same unsubmitted encoder.
 func (r *RuntimeVirtualTexture) ProcessBakes(maxBakes int) (VirtualTextureUploadStats, error) {
 	if !r.Valid() {
 		return VirtualTextureUploadStats{}, fmt.Errorf("%w: RVT is closed or invalid", ErrInvalidRVT)
@@ -1132,8 +1169,8 @@ func (r *RuntimeVirtualTexture) DrawFeedbackMesh(
 	if fb == nil {
 		return fmt.Errorf("%w: nil feedback pass", ErrInvalidRVT)
 	}
-	mipBias := feedbackResolutionMipBias(targetWidth, targetHeight, fb.Width(), fb.Height())
-	return fb.drawMeshInternal(pass, camBuf, mesh, model, r.cache, r.vtID, mipBias, true, r.worldMin, r.worldMax)
+	sx, sy := feedbackDerivativeScale(targetWidth, targetHeight, fb.Width(), fb.Height())
+	return fb.drawMeshInternal(pass, camBuf, mesh, model, r.cache, r.vtID, 0, sx, sy, true, r.worldMin, r.worldMax)
 }
 
 // BeginFrame resets dynamic uniform ring cursors and disposes retired GPU
@@ -1608,16 +1645,23 @@ type RVTSamplePipelineOptions struct {
 	ColorFormat gpu.TextureFormat
 	// DepthFormat enables depth testing and depth writes when non-zero.
 	DepthFormat gpu.TextureFormat
+	// ReversedZ selects [gpu.CompareGreater] depth comparison for [1, 0] reversed-Z depth buffers.
+	ReversedZ bool
+	// SampleCount sets the MSAA sample count (0 or 1 = single-sampled; clamped via [ClampSampleCount]).
+	SampleCount int
 	// DoubleSided disables back-face culling when true.
 	DoubleSided bool
-	// LinearOutput skips sRGB encoding and outputs linear radiance directly (for HDR targets).
+	// LinearOutput outputs unclamped linear radiance without manual sRGB encoding (for HDR targets).
+	// When ColorFormat.IsSRGB() is true, manual sRGB encoding is skipped automatically so the GPU
+	// encodes linear radiance once without double-gamma corruption.
 	LinearOutput bool
 }
 
 // NewRVTSamplePipeline compiles [SampleRVTWGSL] (or [SampleRVTLinearWGSL] when
-// opts.LinearOutput is true) and builds a render pipeline using [MeshVertexLayout]
-// at vertex slot 0, camLayout at [CameraGroup] (group 0), lightLayout at
-// [LightGroup] (group 1), and rvtLayout at [RVTGroup] (group 2).
+// opts.LinearOutput is true or the resolved ColorFormat is sRGB) and builds a
+// render pipeline using [MeshVertexLayout] at vertex slot 0, camLayout at
+// [CameraGroup] (group 0), lightLayout at [LightGroup] (group 1), and
+// rvtLayout at [RVTGroup] (group 2).
 func NewRVTSamplePipeline(cx *core.Scope, dev *gpu.Device, camLayout, lightLayout, rvtLayout *gpu.BindGroupLayout, opts RVTSamplePipelineOptions) (*gpu.Pipeline, error) {
 	if cx != nil && cx.Disposed() {
 		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidRVT)
@@ -1634,17 +1678,17 @@ func NewRVTSamplePipeline(cx *core.Scope, dev *gpu.Device, camLayout, lightLayou
 	if rvtLayout == nil || !rvtLayout.Valid() {
 		return nil, fmt.Errorf("%w: invalid RVT bind group layout", ErrInvalidRVT)
 	}
+	colorFmt := opts.ColorFormat
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = dev.SurfaceFormat()
+	}
 	src := SampleRVTWGSL
-	if opts.LinearOutput {
+	if opts.LinearOutput || colorFmt.IsSRGB() {
 		src = SampleRVTLinearWGSL
 	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
-	}
-	colorFmt := opts.ColorFormat
-	if colorFmt == gpu.FormatUndefined {
-		colorFmt = dev.SurfaceFormat()
 	}
 	cull := gpu.CullBack
 	if opts.DoubleSided {
@@ -1665,13 +1709,8 @@ func NewRVTSamplePipeline(cx *core.Scope, dev *gpu.Device, camLayout, lightLayou
 		VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{{Format: colorFmt}},
-	}
-	if opts.DepthFormat != gpu.FormatUndefined {
-		desc.DepthStencil = &gpu.DepthStencilState{
-			Format:       opts.DepthFormat,
-			DepthWrite:   true,
-			DepthCompare: gpu.CompareLess,
-		}
+		DepthStencil:  DepthStencilState(opts.DepthFormat, true, opts.ReversedZ),
+		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
 	}
 	var pipe *gpu.Pipeline
 	runInScope(cx, func() {
@@ -1748,19 +1787,37 @@ fn rvt_sample_surface(uv: vec2<f32>, duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> RV
 }
 
 fn rvt_perturb_world_normal(geom_n: vec3<f32>, n_ts: vec3<f32>) -> vec3<f32> {
-	var up_ref = vec3<f32>(0.0, 1.0, 0.0);
-	if (geom_n.y > 0.99) {
-		up_ref = vec3<f32>(0.0, 0.0, -1.0);
-	} else if (geom_n.y < -0.99) {
-		up_ref = vec3<f32>(0.0, 0.0, 1.0);
-	}
-	let raw_t = cross(up_ref, geom_n);
+	// Match the world-XZ baking basis (+T = dP/dx along +X/+U, +B = -dP/dz along -Z/-V,
+	// +N = geom_n) continuously across all upward-facing terrain slopes without flipping
+	// at geom_n.y == 0.99; fall back to an orthonormal basis on vertical cliffs/undersides.
 	var t_vec = vec3<f32>(1.0, 0.0, 0.0);
-	let tl = length(raw_t);
-	if (tl > 1e-6) {
-		t_vec = raw_t / tl;
+	var b_vec = vec3<f32>(0.0, 0.0, -1.0);
+	if (geom_n.y > 0.01) {
+		let t_raw = vec3<f32>(geom_n.y, -geom_n.x, 0.0);
+		let b_raw = vec3<f32>(0.0, geom_n.z, -geom_n.y);
+		let tl = length(t_raw);
+		let bl = length(b_raw);
+		if (tl > 1e-6) {
+			t_vec = t_raw / tl;
+		}
+		if (bl > 1e-6) {
+			b_vec = b_raw / bl;
+		}
+	} else if (abs(geom_n.x) <= 0.99) {
+		let t_raw = vec3<f32>(1.0, 0.0, 0.0) - geom_n * geom_n.x;
+		let tl = length(t_raw);
+		if (tl > 1e-6) {
+			t_vec = t_raw / tl;
+		}
+		b_vec = cross(geom_n, t_vec);
+	} else {
+		let b_raw = vec3<f32>(0.0, 0.0, -1.0) - geom_n * (-geom_n.z);
+		let bl = length(b_raw);
+		if (bl > 1e-6) {
+			b_vec = b_raw / bl;
+		}
+		t_vec = cross(b_vec, geom_n);
 	}
-	let b_vec = cross(geom_n, t_vec);
 	let combined = t_vec * n_ts.x + b_vec * n_ts.y + geom_n * n_ts.z;
 	let cl = length(combined);
 	if (cl > 1e-6) {
