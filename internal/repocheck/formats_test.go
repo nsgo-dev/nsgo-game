@@ -337,6 +337,7 @@ var formatVersions = map[string]string{
 	"tooling/storecapture.Version":                  "tooling/storecapture",
 	"render3d.LightProbeGridVersion":                "render3d#lightprobes",
 	"render3d.LightmapSidecarVersion":               "render3d#lightmaps",
+	"render3d.PipelineManifestVersion":              "render3d#pipelines",
 	"render3d.ShaderGraphVersion":                   "render3d#shadergraph",
 	"replay.FormatVersion":                          "replay",
 	"resource.CurrentVersion":                       "resource",

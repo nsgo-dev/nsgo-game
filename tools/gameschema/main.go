@@ -434,6 +434,13 @@ var formats = []format{
 		version: render3d.ShaderGraphVersion,
 	},
 	{
+		url:     render3d.PipelineManifestSchemaURL,
+		title:   "NSGo game GPU pipeline variant manifest (version 1)",
+		typ:     reflect.TypeFor[render3d.PipelineManifest](),
+		pkg:     "render3d",
+		version: render3d.PipelineManifestVersion,
+	},
+	{
 		url:       project.SchemaURLV1,
 		title:     "NSGo game project (version 1)",
 		typ:       reflect.TypeFor[project.FileVersion1](),

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -18,6 +19,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
+	"gopkg.in/yaml.v3"
 )
 
 // scanPipelineManifestProblems walks dir and strictly validates every *.pipelines.yaml
@@ -30,7 +32,7 @@ func scanPipelineManifestProblems(dir string) ([]string, error) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if p != dir && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor") {
+			if p != dir && (project.SkipDir(name) || name == "node_modules" || name == "vendor") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -117,7 +119,9 @@ func runAssetsPipelines(a *app, args []string) error {
 		if _, err := render3d.ParsePipelineManifest(existing); err != nil {
 			return fmt.Errorf("pipelines manifest %s is invalid: %w", out, err)
 		}
-		if !bytes.Equal(existing, encoded) {
+		normExisting := bytes.ReplaceAll(existing, []byte("\r\n"), []byte("\n"))
+		normEncoded := bytes.ReplaceAll(encoded, []byte("\r\n"), []byte("\n"))
+		if !bytes.Equal(normExisting, normEncoded) {
 			return fmt.Errorf("pipelines manifest %s is out of date; rerun `game assets pipelines -in %s -out %s`", out, dir, out)
 		}
 		fmt.Fprintf(a.stdout, "%s up to date (%d variants)\n", out, len(manifest.Variants))
@@ -163,16 +167,16 @@ func deriveProjectPipelineManifest(dir, appKey string, includeMirrored bool) (*r
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if p != dir && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor") {
+			if p != dir && (project.SkipDir(name) || name == "node_modules" || name == "vendor") {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		name := d.Name()
 		switch {
-		case strings.HasSuffix(name, ".scene.yaml"):
+		case strings.HasSuffix(name, ".scene.yaml") || strings.HasSuffix(name, ".scene.yml"):
 			scenePaths = append(scenePaths, p)
-		case strings.HasSuffix(name, ".prefab.yaml"):
+		case strings.HasSuffix(name, ".prefab.yaml") || strings.HasSuffix(name, ".prefab.yml"):
 			prefabPaths = append(prefabPaths, p)
 		case strings.HasSuffix(name, ".material.yaml"):
 			materialPaths = append(materialPaths, p)
@@ -221,6 +225,16 @@ func deriveProjectPipelineManifest(dir, appKey string, includeMirrored bool) (*r
 		if err != nil {
 			return nil, err
 		}
+		if isResourceMaterialYAML(raw) {
+			rm, rerr := resource.ParseAs[*resource.Material](raw)
+			if rerr != nil {
+				return nil, loaderr.WithFile(rerr, p)
+			}
+			if rm != nil {
+				materials = append(materials, rm)
+			}
+			continue
+		}
 		if rm, rerr := resource.ParseAs[*resource.Material](raw); rerr == nil && rm != nil {
 			materials = append(materials, rm)
 			continue
@@ -229,15 +243,23 @@ func deriveProjectPipelineManifest(dir, appKey string, includeMirrored bool) (*r
 		if herr != nil {
 			return nil, herr
 		}
-		customMaterialVariants = append(customMaterialVariants, variantFromMaterialDef(def))
+		v := variantFromMaterialDef(def)
+		customMaterialVariants = append(customMaterialVariants, v)
+		if includeMirrored && v.FrontFace != "cw" {
+			mirrored := v
+			mirrored.FrontFace = "cw"
+			customMaterialVariants = append(customMaterialVariants, mirrored)
+		}
 	}
 
 	var emitters []*particles.Emitter3D
+	var particleConfigs []particles.Emitter3DConfig
 	for _, p := range particlePaths {
 		cfg, err := particles.LoadConfig3DFile(p)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
+		particleConfigs = append(particleConfigs, cfg)
 		emitters = append(emitters, particles.NewEmitter3D(cfg))
 	}
 
@@ -245,6 +267,7 @@ func deriveProjectPipelineManifest(dir, appKey string, includeMirrored bool) (*r
 		AppKey:          appKey,
 		Assets:          scenemodel.NewAssets(os.DirFS(dir)),
 		Emitters:        emitters,
+		ParticleConfigs: particleConfigs,
 		IncludeMirrored: includeMirrored,
 	})
 	for _, v := range customMaterialVariants {
@@ -252,6 +275,19 @@ func deriveProjectPipelineManifest(dir, appKey string, includeMirrored bool) (*r
 	}
 	manifest.Sort()
 	return manifest, nil
+}
+
+// isResourceMaterialYAML returns true when raw declares top-level `type: material`,
+// so parse errors on resource.Material files are reported directly rather than
+// masked by the hotreload.MaterialDef fallback parser.
+func isResourceMaterialYAML(raw []byte) bool {
+	var header struct {
+		Type string `yaml:"type"`
+	}
+	if err := yaml.Unmarshal(raw, &header); err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(header.Type), string(resource.KindMaterial))
 }
 
 func variantFromMaterialDef(def *hotreload.MaterialDef) render3d.PipelineVariant {

@@ -18,10 +18,19 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// PipelineManifestExt is the canonical filename suffix for YAML pipeline variant manifests.
-const PipelineManifestExt = ".pipelines.yaml"
+const (
+	// PipelineManifestExt is the canonical filename suffix for YAML pipeline variant manifests.
+	PipelineManifestExt = ".pipelines.yaml"
 
-const pipelineManifestSchemaVersion = 1
+	// PipelineManifestVersion is the YAML pipeline variant manifest schema version this package reads and writes.
+	PipelineManifestVersion = 1
+
+	// PipelineManifestSchemaURL is where the JSON Schema of version 1 pipeline variant manifests is published.
+	PipelineManifestSchemaURL = "https://nsgo.games/schemas/pipelines.v1.json"
+
+	// PipelineManifestSchemaComment is the optional schema header comment pointing YAML editors at PipelineManifestSchemaURL.
+	PipelineManifestSchemaComment = "# yaml-language-server: $schema=" + PipelineManifestSchemaURL
+)
 
 // ErrInvalidPipelineManifest is returned whenever a *.pipelines.yaml manifest fails parsing or validation.
 var ErrInvalidPipelineManifest = errors.New("render3d: invalid pipeline manifest")
@@ -46,32 +55,52 @@ const (
 // (*.pipelines.yaml) listing the GPU pipeline variants a scene or project uses
 // so loading screens can pre-warm them smoothly without first-sighting hitches.
 type PipelineManifest struct {
-	Version  int               `yaml:"version"`
-	AppKey   string            `yaml:"appKey,omitempty"`
-	Variants []PipelineVariant `yaml:"variants"`
+	// Version is the schema version; it must equal [PipelineManifestVersion] (1).
+	Version int `yaml:"version" schema:"required"`
+	// AppKey optionally records the shader or application version token used to namespace persistent pipeline caches.
+	AppKey string `yaml:"appKey,omitempty"`
+	// Variants lists the deduplicated GPU pipeline state permutations to pre-warm.
+	Variants []PipelineVariant `yaml:"variants" schema:"required"`
 }
 
 // PipelineVariant describes one canonical GPU pipeline state permutation.
 type PipelineVariant struct {
-	Kind             PipelineKind `yaml:"kind"`
-	Shading          string       `yaml:"shading,omitempty"`
-	VertexAttributes []string     `yaml:"vertexAttributes,omitempty"`
-	MaterialFeatures []string     `yaml:"materialFeatures,omitempty"`
-	Blend            string       `yaml:"blend,omitempty"`
-	Cull             string       `yaml:"cull,omitempty"`
-	FrontFace        string       `yaml:"frontFace,omitempty"`
-	DepthWrite       *bool        `yaml:"depthWrite,omitempty"`
-	DepthCompare     string       `yaml:"depthCompare,omitempty"`
-	ReversedZ        bool         `yaml:"reversedZ,omitempty"`
-	SampleCount      int          `yaml:"sampleCount,omitempty"`
-	ColorFormat      string       `yaml:"colorFormat,omitempty"`
-	DepthFormat      string       `yaml:"depthFormat,omitempty"`
-	LinearOutput     bool         `yaml:"linearOutput,omitempty"`
+	// Kind selects the pipeline family (mesh, skinned, particle, billboard, transmission, toon, outline, ssao, shadow, or post).
+	Kind PipelineKind `yaml:"kind" schema:"required,enum=mesh|skinned|particle|billboard|transmission|toon|outline|ssao|shadow|post"`
+	// Shading selects the renderer shading mode (lit, unlit, wireframe, normal, depth, or object_id).
+	Shading string `yaml:"shading,omitempty" schema:"enum=lit|unlit|wireframe|normal|depth|object_id"`
+	// VertexAttributes lists required vertex input attributes (colored, tangents, uv2, skinned, instanced).
+	VertexAttributes []string `yaml:"vertexAttributes,omitempty"`
+	// MaterialFeatures lists active material/pass features (for example lightmap, clearcoat, sheen, transmission, alpha_mask, double_sided, shadows, ibl, fog).
+	MaterialFeatures []string `yaml:"materialFeatures,omitempty"`
+	// Blend selects color target blending (opaque, alpha, additive, multiply, screen, or premultiplied).
+	Blend string `yaml:"blend,omitempty" schema:"enum=opaque|alpha|additive|multiply|screen|premultiplied"`
+	// Cull selects face culling (back, front, or none).
+	Cull string `yaml:"cull,omitempty" schema:"enum=back|front|none"`
+	// FrontFace selects front-facing triangle winding (ccw or cw).
+	FrontFace string `yaml:"frontFace,omitempty" schema:"enum=ccw|cw"`
+	// DepthWrite controls whether fragments write depth; nil uses the blend mode's default.
+	DepthWrite *bool `yaml:"depthWrite,omitempty"`
+	// DepthCompare selects the depth comparison function (never, less, equal, less_equal, greater, not_equal, greater_equal, or always).
+	DepthCompare string `yaml:"depthCompare,omitempty" schema:"enum=never|less|equal|less_equal|greater|not_equal|greater_equal|always"`
+	// ReversedZ indicates reversed-Z depth conventions ([1, 0]).
+	ReversedZ bool `yaml:"reversedZ,omitempty"`
+	// SampleCount selects the MSAA sample count (1, 2, 4, or 8; 0 uses the renderer default).
+	SampleCount int `yaml:"sampleCount,omitempty" schema:"minimum=0,maximum=8"`
+	// ColorFormat names the render target color format (such as RGBA8Unorm, RGBA8UnormSRGB, BGRA8Unorm, or RGBA16Float).
+	ColorFormat string `yaml:"colorFormat,omitempty" schema:"enum=RGBA8Unorm|RGBA8UnormSRGB|BGRA8Unorm|BGRA8UnormSRGB|RGBA16Float|RGBA32Float|RG11B10Float|RGB10A2Unorm|R8Unorm|RG8Unorm|R16Unorm|RG16Unorm|R32Float"`
+	// DepthFormat names the depth attachment format (Depth24Plus, Depth24PlusStencil8, or Depth32Float).
+	DepthFormat string `yaml:"depthFormat,omitempty" schema:"enum=Depth24Plus|Depth24PlusStencil8|Depth32Float"`
+	// LinearOutput indicates linear HDR shader output without tone mapping or sRGB encoding.
+	LinearOutput bool `yaml:"linearOutput,omitempty"`
 }
 
 // NewPipelineManifest returns an empty version 1 PipelineManifest.
 func NewPipelineManifest() *PipelineManifest {
-	return &PipelineManifest{Version: pipelineManifestSchemaVersion}
+	return &PipelineManifest{
+		Version:  PipelineManifestVersion,
+		Variants: []PipelineVariant{},
+	}
 }
 
 // Clone returns a deep copy of m, or nil if m is nil.
@@ -83,7 +112,7 @@ func (m *PipelineManifest) Clone() *PipelineManifest {
 		Version: m.Version,
 		AppKey:  m.AppKey,
 	}
-	if len(m.Variants) > 0 {
+	if m.Variants != nil {
 		out.Variants = make([]PipelineVariant, len(m.Variants))
 		for i, v := range m.Variants {
 			out.Variants[i] = v.Clone()
@@ -171,7 +200,7 @@ func (m *PipelineManifest) Add(v PipelineVariant) bool {
 		return false
 	}
 	if m.Version == 0 {
-		m.Version = pipelineManifestSchemaVersion
+		m.Version = PipelineManifestVersion
 	}
 	c := v.Canonical()
 	key := c.Key()
@@ -191,7 +220,7 @@ func (m *PipelineManifest) Merge(other *PipelineManifest) int {
 		return 0
 	}
 	if m.Version == 0 {
-		m.Version = pipelineManifestSchemaVersion
+		m.Version = PipelineManifestVersion
 	}
 	if m.AppKey == "" && other.AppKey != "" {
 		m.AppKey = other.AppKey
@@ -220,10 +249,10 @@ func (m *PipelineManifest) Sort() {
 	if m == nil {
 		return
 	}
-	if m.Version == 0 {
-		m.Version = pipelineManifestSchemaVersion
-	}
 	if len(m.Variants) == 0 {
+		if m.Variants == nil {
+			m.Variants = []PipelineVariant{}
+		}
 		return
 	}
 	type keyed struct {
@@ -254,12 +283,12 @@ func (m *PipelineManifest) Validate() error {
 	if m == nil {
 		return loaderr.Errorf("", "pass a non-nil *render3d.PipelineManifest", "%w: nil pipeline manifest", ErrInvalidPipelineManifest)
 	}
-	if m.Version != pipelineManifestSchemaVersion {
-		return loaderr.Errorf("version", fmt.Sprintf("set version: %d at the top of the pipeline manifest", pipelineManifestSchemaVersion), "%w: unsupported pipeline manifest version %d (want %d)", ErrInvalidPipelineManifest, m.Version, pipelineManifestSchemaVersion)
+	if m.Version != PipelineManifestVersion {
+		return loaderr.Errorf("version", fmt.Sprintf("set version: %d at the top of the pipeline manifest", PipelineManifestVersion), "%w: unsupported pipeline manifest version %d (want %d)", ErrInvalidPipelineManifest, m.Version, PipelineManifestVersion)
 	}
 	if m.AppKey != "" {
-		if strings.Contains(m.AppKey, "..") || strings.ContainsAny(m.AppKey, "/\\\n\r\t\x00") {
-			return loaderr.Errorf("appKey", "use a plain version identifier without path separators or control characters", "%w: invalid appKey %q", ErrInvalidPipelineManifest, m.AppKey)
+		if err := validatePipelineVersionToken(m.AppKey); err != nil {
+			return loaderr.Errorf("appKey", "use a version token with A-Z, a-z, 0-9, '.', '_', '-', or '+' (no leading/trailing '.' or reserved names)", "%w: invalid appKey %q: %s", ErrInvalidPipelineManifest, m.AppKey, err)
 		}
 	}
 	for i := range m.Variants {
@@ -329,16 +358,13 @@ func (v PipelineVariant) validateAt(idx int) error {
 	return nil
 }
 
-// MarshalYAML encodes m in deterministic canonical order after validation.
+// MarshalYAML validates m and encodes it in deterministic canonical order.
 func (m PipelineManifest) MarshalYAML() (any, error) {
-	cp := m.Clone()
-	if cp.Version == 0 {
-		cp.Version = pipelineManifestSchemaVersion
-	}
-	cp.Sort()
-	if err := cp.Validate(); err != nil {
+	if err := m.Validate(); err != nil {
 		return nil, err
 	}
+	cp := m.Clone()
+	cp.Sort()
 	type rawPipelineManifest struct {
 		Version  int               `yaml:"version"`
 		AppKey   string            `yaml:"appKey,omitempty"`
@@ -355,7 +381,8 @@ func (m PipelineManifest) MarshalYAML() (any, error) {
 	}, nil
 }
 
-// EncodePipelineManifest validates m and encodes it as deterministic 2-space YAML.
+// EncodePipelineManifest validates m and encodes it as deterministic 2-space YAML
+// starting with PipelineManifestSchemaComment.
 func EncodePipelineManifest(m *PipelineManifest) ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -363,6 +390,7 @@ func EncodePipelineManifest(m *PipelineManifest) ([]byte, error) {
 	cp := m.Clone()
 	cp.Sort()
 	var buf bytes.Buffer
+	buf.WriteString(PipelineManifestSchemaComment + "\n")
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(*cp); err != nil {
@@ -381,7 +409,7 @@ func EncodePipelineManifest(m *PipelineManifest) ([]byte, error) {
 func ParsePipelineManifest(data []byte) (*PipelineManifest, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, loaderr.Locate(
-			loaderr.Errorf("", fmt.Sprintf("add a pipeline manifest YAML document starting with version: %d", pipelineManifestSchemaVersion), "%w: empty pipeline manifest document", ErrInvalidPipelineManifest),
+			loaderr.Errorf("", fmt.Sprintf("add a pipeline manifest YAML document starting with version: %d", PipelineManifestVersion), "%w: empty pipeline manifest document", ErrInvalidPipelineManifest),
 			"", data, "",
 		)
 	}
@@ -453,7 +481,7 @@ func LoadPipelineManifestFS(fsys fs.FS, name string) (*PipelineManifest, error) 
 }
 
 // SavePipelineManifest validates, canonically sorts, and atomically writes m as
-// deterministic YAML to path.
+// deterministic YAML to path with 0644 permissions and fsync durability.
 func SavePipelineManifest(path string, m *PipelineManifest) error {
 	data, err := EncodePipelineManifest(m)
 	if err != nil {
@@ -472,6 +500,16 @@ func SavePipelineManifest(path string, m *PipelineManifest) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("render3d: write pipeline manifest: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("render3d: sync pipeline manifest: %w", err)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("render3d: chmod pipeline manifest: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)

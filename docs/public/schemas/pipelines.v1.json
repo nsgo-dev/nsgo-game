@@ -1,0 +1,173 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nsgo.games/schemas/pipelines.v1.json",
+  "title": "NSGo game GPU pipeline variant manifest (version 1)",
+  "description": "PipelineManifest is a versioned, deterministic plain-text YAML document (*.pipelines.yaml) listing the GPU pipeline variants a scene or project uses so loading screens can pre-warm them smoothly without first-sighting hitches.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "Version is the schema version; it must equal [PipelineManifestVersion] (1).",
+      "type": "integer",
+      "const": 1
+    },
+    "appKey": {
+      "description": "AppKey optionally records the shader or application version token used to namespace persistent pipeline caches.",
+      "type": "string"
+    },
+    "variants": {
+      "description": "Variants lists the deduplicated GPU pipeline state permutations to pre-warm.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/PipelineVariant"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "variants"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "PipelineVariant": {
+      "description": "PipelineVariant describes one canonical GPU pipeline state permutation.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Kind selects the pipeline family (mesh, skinned, particle, billboard, transmission, toon, outline, ssao, shadow, or post).",
+          "type": "string",
+          "enum": [
+            "mesh",
+            "skinned",
+            "particle",
+            "billboard",
+            "transmission",
+            "toon",
+            "outline",
+            "ssao",
+            "shadow",
+            "post"
+          ]
+        },
+        "shading": {
+          "description": "Shading selects the renderer shading mode (lit, unlit, wireframe, normal, depth, or object_id).",
+          "type": "string",
+          "enum": [
+            "lit",
+            "unlit",
+            "wireframe",
+            "normal",
+            "depth",
+            "object_id"
+          ]
+        },
+        "vertexAttributes": {
+          "description": "VertexAttributes lists required vertex input attributes (colored, tangents, uv2, skinned, instanced).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "materialFeatures": {
+          "description": "MaterialFeatures lists active material/pass features (for example lightmap, clearcoat, sheen, transmission, alpha_mask, double_sided, shadows, ibl, fog).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blend": {
+          "description": "Blend selects color target blending (opaque, alpha, additive, multiply, screen, or premultiplied).",
+          "type": "string",
+          "enum": [
+            "opaque",
+            "alpha",
+            "additive",
+            "multiply",
+            "screen",
+            "premultiplied"
+          ]
+        },
+        "cull": {
+          "description": "Cull selects face culling (back, front, or none).",
+          "type": "string",
+          "enum": [
+            "back",
+            "front",
+            "none"
+          ]
+        },
+        "frontFace": {
+          "description": "FrontFace selects front-facing triangle winding (ccw or cw).",
+          "type": "string",
+          "enum": [
+            "ccw",
+            "cw"
+          ]
+        },
+        "depthWrite": {
+          "description": "DepthWrite controls whether fragments write depth; nil uses the blend mode's default.",
+          "type": "boolean"
+        },
+        "depthCompare": {
+          "description": "DepthCompare selects the depth comparison function (never, less, equal, less_equal, greater, not_equal, greater_equal, or always).",
+          "type": "string",
+          "enum": [
+            "never",
+            "less",
+            "equal",
+            "less_equal",
+            "greater",
+            "not_equal",
+            "greater_equal",
+            "always"
+          ]
+        },
+        "reversedZ": {
+          "description": "ReversedZ indicates reversed-Z depth conventions ([1, 0]).",
+          "type": "boolean"
+        },
+        "sampleCount": {
+          "description": "SampleCount selects the MSAA sample count (1, 2, 4, or 8; 0 uses the renderer default).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "colorFormat": {
+          "description": "ColorFormat names the render target color format (such as RGBA8Unorm, RGBA8UnormSRGB, BGRA8Unorm, or RGBA16Float).",
+          "type": "string",
+          "enum": [
+            "RGBA8Unorm",
+            "RGBA8UnormSRGB",
+            "BGRA8Unorm",
+            "BGRA8UnormSRGB",
+            "RGBA16Float",
+            "RGBA32Float",
+            "RG11B10Float",
+            "RGB10A2Unorm",
+            "R8Unorm",
+            "RG8Unorm",
+            "R16Unorm",
+            "RG16Unorm",
+            "R32Float"
+          ]
+        },
+        "depthFormat": {
+          "description": "DepthFormat names the depth attachment format (Depth24Plus, Depth24PlusStencil8, or Depth32Float).",
+          "type": "string",
+          "enum": [
+            "Depth24Plus",
+            "Depth24PlusStencil8",
+            "Depth32Float"
+          ]
+        },
+        "linearOutput": {
+          "description": "LinearOutput indicates linear HDR shader output without tone mapping or sRGB encoding.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
