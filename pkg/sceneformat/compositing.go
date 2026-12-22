@@ -1,10 +1,11 @@
 package sceneformat
 
 import (
-	"fmt"
 	"math"
+	"slices"
 	"sync/atomic"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
@@ -306,6 +307,53 @@ type retainedTextureCache struct {
 	pendingX      float32
 	pendingY      float32
 	pendingDrawFn func(dst *core.Drawing)
+	lastDrawFn    func(dst *core.Drawing)
+}
+
+func builtNextTargetSlot(d *core.Drawing, lastTarget **core.Drawing, lastOps *int, uses *int) int {
+	if *lastTarget == d && len(d.Ops) >= *lastOps {
+		slot := *uses
+		*uses = slot + 1
+		*lastOps = len(d.Ops)
+		return slot
+	}
+	*lastTarget = d
+	*uses = 1
+	*lastOps = len(d.Ops)
+	return 0
+}
+
+func builtScopePixelRatio(scope *core.Scope) float32 {
+	if scope == nil {
+		return 1
+	}
+	dpr := float32(1)
+	scope.Run(func() {
+		if env := scope.Env(); env != nil {
+			if r := env.PixelRatio(); isFinite(r) && r > 0 {
+				dpr = r
+			}
+		}
+	})
+	return dpr
+}
+
+func builtShiftDrawing(src *core.Drawing, dx, dy float32) (*core.Drawing, bool) {
+	if src == nil {
+		return nil, false
+	}
+	if dx == 0 && dy == 0 {
+		return src, true
+	}
+	if len(src.Slots) > 0 || len(src.ViewPaints) > 0 {
+		return nil, false
+	}
+	shifted := *src
+	ops := make([]core.DrawOp, len(src.Ops)+1)
+	ops[0] = core.DrawOp{Kind: core.DrawTranslate, X: dx, Y: dy}
+	copy(ops[1:], src.Ops)
+	shifted.Ops = ops
+	return &shifted, true
 }
 
 func (c *retainedTextureCache) invalidate() {
@@ -330,23 +378,30 @@ func (c *retainedTextureCache) release() {
 	c.hasCache = false
 	c.dirty = true
 	c.lastScope = nil
+	c.pendingDrawFn = nil
+	c.lastDrawFn = nil
 }
 
 func (c *retainedTextureCache) record(offDraw *core.Drawing) {
 	if c.pendingX != 0 || c.pendingY != 0 {
 		offDraw.Translate(-c.pendingX, -c.pendingY)
 	}
-	if c.pendingDrawFn != nil {
-		c.pendingDrawFn(offDraw)
+	fn := c.pendingDrawFn
+	if fn == nil {
+		fn = c.lastDrawFn
+	}
+	if fn != nil {
+		fn(offDraw)
 	}
 }
 
 func (c *retainedTextureCache) acquire(
 	scope *core.Scope,
-	x0, y0, w, h, reqScale, effScale float32,
+	x0, y0, w, h, reqScale, effScale, dpr float32,
 	cullMask uint32,
 	lightFilter objectLightFilter,
 	drawFn func(dst *core.Drawing),
+	fallbackDrawFn func(dst *core.Drawing),
 ) core.ImageSource {
 	capSize := core.Size{Width: core.Points(w), Height: core.Points(h)}
 	scopeChanged := c.lastScope != scope
@@ -360,12 +415,17 @@ func (c *retainedTextureCache) acquire(
 
 	c.pendingX, c.pendingY = x0, y0
 	c.pendingDrawFn = drawFn
+	if fallbackDrawFn != nil {
+		c.lastDrawFn = fallbackDrawFn
+	} else {
+		c.lastDrawFn = drawFn
+	}
 	defer func() { c.pendingDrawFn = nil }()
 
 	var src core.ImageSource
 	if scope != nil {
 		imgScale := float64(effScale)
-		if reqScale <= 0 {
+		if reqScale <= 0 && effScale >= dpr-1e-4 {
 			imgScale = 0
 		}
 		if c.offImg == nil || c.offImg.Released() || scopeChanged {
@@ -613,6 +673,12 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 	hadHook := bo.customDraw != nil
 	bo.customDraw = fn
 	if hadHook == (fn != nil) {
+		if cgOwner := bo.enclosingCanvasGroup(); cgOwner != nil {
+			cgOwner.InvalidateCache()
+		}
+		if layer := s.Layer(bo.Layer); layer != nil {
+			layer.InvalidateCache()
+		}
 		return
 	}
 	// Find enclosing CanvasGroup ancestor if any, otherwise the containing BuiltLayer.
@@ -622,12 +688,15 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 			if bo.Doc != nil {
 				z = bo.Doc.Z
 			}
-			cgOwner.cgDrawables = append(cgOwner.cgDrawables, layerDrawable{z: z, customDraw: bo})
+			cgOwner.insertCanvasGroupDrawable(layerDrawable{z: z, customDraw: bo})
 		} else {
 			cgOwner.cgDrawables = removeCustomDrawable(cgOwner.cgDrawables, bo)
+			_, _, _, _, _, _, cgOwner.cgDrawItems = groupLayerDrawables(cgOwner.cgDrawables)
 		}
-		_, _, _, _, _, _, cgOwner.cgDrawItems = groupLayerDrawables(cgOwner.cgDrawables)
 		cgOwner.InvalidateCache()
+		if layer := s.Layer(bo.Layer); layer != nil {
+			layer.InvalidateCache()
+		}
 		return
 	}
 	layer := s.Layer(bo.Layer)
@@ -749,6 +818,88 @@ func (s *BuiltScene) Close() {
 	}
 }
 
+func (bo *BuiltObject) insertCanvasGroupDrawable(dr layerDrawable) {
+	if bo == nil {
+		return
+	}
+	if owner := dr.owner(); owner != nil && owner != bo {
+		owner.cgOwner = bo
+	}
+	n := len(bo.cgDrawables)
+	if n == 0 || dr.z >= bo.cgDrawables[n-1].z {
+		bo.cgDrawables = append(bo.cgDrawables, dr)
+	} else {
+		idx := n
+		for i := 0; i < n; i++ {
+			if bo.cgDrawables[i].z > dr.z {
+				idx = i
+				break
+			}
+		}
+		bo.cgDrawables = append(bo.cgDrawables, layerDrawable{})
+		copy(bo.cgDrawables[idx+1:], bo.cgDrawables[idx:])
+		bo.cgDrawables[idx] = dr
+	}
+	_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
+}
+
+func (bo *BuiltObject) removeCanvasGroupDrawable(target *BuiltObject) {
+	if bo == nil || target == nil || len(bo.cgDrawables) == 0 {
+		return
+	}
+	kept := bo.cgDrawables[:0]
+	for _, dr := range bo.cgDrawables {
+		if dr.owner() == target {
+			continue
+		}
+		kept = append(kept, dr)
+	}
+	if len(kept) < len(bo.cgDrawables) {
+		clear(bo.cgDrawables[len(kept):])
+		bo.cgDrawables = kept
+		_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
+	}
+}
+
+func (l *BuiltLayer) rebuildCanvasGroupDrawItems() {
+	if l == nil {
+		return
+	}
+	var walk func(objs []*BuiltObject)
+	walk = func(objs []*BuiltObject) {
+		for _, bo := range objs {
+			if bo == nil {
+				continue
+			}
+			if bo.hasCanvasGroup() {
+				_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
+				bo.InvalidateCache()
+			}
+			walk(bo.Children)
+		}
+	}
+	walk(l.Objects)
+}
+
+func (l *BuiltLayer) appendSubtreeSkeletons(root *BuiltObject) {
+	if l == nil || root == nil {
+		return
+	}
+	var walk func(bo *BuiltObject)
+	walk = func(bo *BuiltObject) {
+		if bo == nil {
+			return
+		}
+		if bo.Skeleton != nil && bo.Active() && !slices.Contains(l.Skeletons, bo) {
+			l.Skeletons = append(l.Skeletons, bo)
+		}
+		for _, c := range bo.Children {
+			walk(c)
+		}
+	}
+	walk(root)
+}
+
 // --- CanvasGroup subtree bounds and drawing ---
 
 func (bo *BuiltObject) ensureCanvasGroupSlot(depth int) uint64 {
@@ -776,6 +927,9 @@ func (bo *BuiltObject) drawCanvasGroup(
 	}
 
 	// Combine outer (scene/layer) modulate with this CanvasGroup's own composite alpha & tint ONCE.
+	if bo.cgAlpha <= 0 || bo.cgModulate&0xff == 0 {
+		return
+	}
 	var outerMod core.Color
 	if outerTinted {
 		outerMod = outerTintRGB
@@ -783,6 +937,12 @@ func (bo *BuiltObject) drawCanvasGroup(
 	tintRGB, alpha, tinted, hidden := combineSceneLayerModulate(outerMod, bo.cgModulate, bo.cgAlpha*outerAlpha)
 	if hidden {
 		return
+	}
+
+	// Suppress sprites inside this CanvasGroup that do not match cullMask or lightFilter
+	// (needed when called directly from hasZ mode or isolated rendering).
+	if restore := suppressCulledSprites([]*BuiltObject{bo}, cullMask, lightFilter); restore != nil {
+		defer restore()
 	}
 
 	depth := bo.cgDepth
@@ -801,6 +961,12 @@ func (bo *BuiltObject) drawCanvasGroup(
 	reqScale := float32(0)
 	if cg.Scale != nil {
 		reqScale = *cg.Scale
+	}
+	dpr := float32(1)
+	budgetScale := cg.EffectiveScale()
+	if cg.CacheAsTexture && scope != nil && reqScale <= 0 {
+		dpr = builtScopePixelRatio(scope)
+		budgetScale = dpr
 	}
 
 	var x0, y0, w, h, effScale float32
@@ -826,12 +992,18 @@ func (bo *BuiltObject) drawCanvasGroup(
 			return
 		}
 		var ok bool
-		x0, y0, w, h, effScale, ok = sanitizeBuiltCompositingRect(rawRect, cg.Padding, cg.EffectiveScale())
+		x0, y0, w, h, effScale, ok = sanitizeBuiltCompositingRect(rawRect, cg.Padding, budgetScale)
 		if !ok {
 			return
 		}
 	}
 
+	liveRecord := func(offDraw *core.Drawing) {
+		if restore := suppressCulledSprites([]*BuiltObject{bo}, cullMask, lightFilter); restore != nil {
+			defer restore()
+		}
+		drawBuiltItems(offDraw, bo.cgDrawItems, sceneScope, cullMask, lightFilter, 0, 1, false)
+	}
 	recordSubtree := func(offDraw *core.Drawing) {
 		if probe != nil && builtCanReplayDrawing(probe) {
 			builtReplayDrawing(offDraw, probe)
@@ -845,9 +1017,10 @@ func (bo *BuiltObject) drawCanvasGroup(
 		if bo.cgCache == nil {
 			bo.cgCache = &retainedTextureCache{dirty: true}
 		}
-		src = bo.cgCache.acquire(scope, x0, y0, w, h, reqScale, effScale, cullMask, lightFilter, recordSubtree)
+		src = bo.cgCache.acquire(scope, x0, y0, w, h, reqScale, effScale, dpr, cullMask, lightFilter, recordSubtree, liveRecord)
 	} else {
-		slotID := bo.ensureCanvasGroupSlot(depth)
+		targetSlot := builtNextTargetSlot(d, &bo.cgLastTarget, &bo.cgLastTargetOps, &bo.cgTargetUses)
+		slotID := bo.ensureCanvasGroupSlot(targetSlot*maxCompositingNestDepth + depth)
 		ver := nextBuiltCanvasGroupOffVer.Add(1)
 		offDraw := core.NewDrawing(nil)
 		if x0 != 0 || y0 != 0 {
@@ -872,21 +1045,24 @@ func (bo *BuiltObject) drawCanvasGroup(
 	compositeBuiltOffscreen(d, src, x0, y0, w, h, tintRGB, alpha, tinted, cg.EffectiveBlend(), bo.CanvasGroupColorMatrix, bo.CanvasGroupShader)
 }
 
-// builtDrawingOpBounds estimates the bounding box of recorded 2D ops in d.
+type builtBoundsDrawState struct {
+	xform     math2d.Affine
+	lineWidth float32
+}
+
+// builtDrawingOpBounds estimates the bounding box of recorded 2D ops in d
+// (rects, round rects, images, atlas sprites, meshes, shaders, arcs, ellipses,
+// and filled/stroked paths).
 func builtDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 	if d == nil || len(d.Ops) == 0 {
 		return math2d.Rect{}, false
 	}
-	cur := math2d.Identity()
-	var stack []math2d.Affine
+	cur := builtBoundsDrawState{xform: math2d.Identity(), lineWidth: 1}
+	var stack []builtBoundsDrawState
 	var union math2d.Rect
 	has := false
-	add := func(r math2d.Rect) {
-		if r.W <= 0 || r.H <= 0 || !isFinite(r.X) || !isFinite(r.Y) || !isFinite(r.W) || !isFinite(r.H) {
-			return
-		}
-		tr := cur.TransformRect(r)
-		if tr.Empty() || !isFinite(tr.X) || !isFinite(tr.Y) || !isFinite(tr.W) || !isFinite(tr.H) {
+	addTransformed := func(tr math2d.Rect) {
+		if tr.W <= 0 || tr.H <= 0 || !isFinite(tr.X) || !isFinite(tr.Y) || !isFinite(tr.W) || !isFinite(tr.H) {
 			return
 		}
 		if !has {
@@ -896,6 +1072,48 @@ func builtDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 			union = union.Union(tr)
 		}
 	}
+	add := func(r math2d.Rect) {
+		if r.W <= 0 || r.H <= 0 || !isFinite(r.X) || !isFinite(r.Y) || !isFinite(r.W) || !isFinite(r.H) {
+			return
+		}
+		addTransformed(cur.xform.TransformRect(r))
+	}
+
+	var pathMinX, pathMinY, pathMaxX, pathMaxY float32
+	hasPath := false
+	addPathPoint := func(px, py float32) {
+		if !isFinite(px) || !isFinite(py) {
+			return
+		}
+		tp := cur.xform.TransformPoint(math2d.Vec2{X: px, Y: py})
+		if !isFinite(tp.X) || !isFinite(tp.Y) {
+			return
+		}
+		if !hasPath {
+			pathMinX, pathMaxX = tp.X, tp.X
+			pathMinY, pathMaxY = tp.Y, tp.Y
+			hasPath = true
+		} else {
+			pathMinX = min(pathMinX, tp.X)
+			pathMaxX = max(pathMaxX, tp.X)
+			pathMinY = min(pathMinY, tp.Y)
+			pathMaxY = max(pathMaxY, tp.Y)
+		}
+	}
+	strokePad := func() float32 {
+		lw := cur.lineWidth
+		if !isFinite(lw) || lw <= 0 {
+			lw = 1
+		}
+		sx := float32(math.Hypot(float64(cur.xform.A), float64(cur.xform.B)))
+		sy := float32(math.Hypot(float64(cur.xform.C), float64(cur.xform.D)))
+		sc := max(sx, sy)
+		if !isFinite(sc) || sc <= 0 {
+			sc = 1
+		}
+		return max(lw*0.5*sc, 0.5)
+	}
+
 	for i := range d.Ops {
 		op := &d.Ops[i]
 		switch op.Kind {
@@ -907,15 +1125,48 @@ func builtDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 				stack = stack[:n-1]
 			}
 		case core.DrawTranslate:
-			cur = cur.Mul(math2d.Translate(op.X, op.Y))
+			cur.xform = cur.xform.Mul(math2d.Translate(op.X, op.Y))
 		case core.DrawScale:
-			cur = cur.Mul(math2d.Scale(op.X, op.Y))
+			cur.xform = cur.xform.Mul(math2d.Scale(op.X, op.Y))
 		case core.DrawRotate:
-			cur = cur.Mul(math2d.Rotate(op.A))
+			cur.xform = cur.xform.Mul(math2d.Rotate(op.A))
 		case core.DrawTransform:
-			cur = cur.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
+			cur.xform = cur.xform.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
 		case core.DrawSetTransform:
-			cur = math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y}
+			cur.xform = math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y}
+		case core.DrawLineWidth:
+			if isFinite(op.W) && op.W > 0 {
+				cur.lineWidth = op.W
+			}
+		case core.DrawBeginPath:
+			hasPath = false
+		case core.DrawMoveTo, core.DrawLineTo:
+			addPathPoint(op.X, op.Y)
+		case core.DrawQuadTo:
+			addPathPoint(op.X1, op.Y1)
+			addPathPoint(op.X, op.Y)
+		case core.DrawCubicTo:
+			addPathPoint(op.X1, op.Y1)
+			addPathPoint(op.X2, op.Y2)
+			addPathPoint(op.X, op.Y)
+		case core.DrawFill:
+			if hasPath {
+				w := pathMaxX - pathMinX
+				h := pathMaxY - pathMinY
+				if w > 0 && h > 0 {
+					addTransformed(math2d.Rect{X: pathMinX, Y: pathMinY, W: w, H: h})
+				}
+			}
+		case core.DrawStroke:
+			if hasPath {
+				pad := strokePad()
+				addTransformed(math2d.Rect{
+					X: pathMinX - pad,
+					Y: pathMinY - pad,
+					W: (pathMaxX - pathMinX) + 2*pad,
+					H: (pathMaxY - pathMinY) + 2*pad,
+				})
+			}
 		case core.DrawRect, core.DrawRoundRect, core.DrawShader:
 			add(math2d.Rect{X: op.X, Y: op.Y, W: op.W, H: op.H})
 		case core.DrawImage:
@@ -954,6 +1205,17 @@ func builtDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 				if vHas {
 					add(math2d.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY})
 				}
+			}
+		case core.DrawArc:
+			r := float32(math.Abs(float64(op.R)))
+			if r > 0 {
+				add(math2d.Rect{X: op.X - r, Y: op.Y - r, W: 2 * r, H: 2 * r})
+			}
+		case core.DrawEllipse:
+			rx := float32(math.Abs(float64(op.R)))
+			ry := float32(math.Abs(float64(op.RY)))
+			if rx > 0 && ry > 0 {
+				add(math2d.Rect{X: op.X - rx, Y: op.Y - ry, W: 2 * rx, H: 2 * ry})
 			}
 		case core.DrawAtlas:
 			for _, sp := range d.AtlasSprites(op) {
@@ -1017,6 +1279,86 @@ func builtReplayDrawing(dst, src *core.Drawing) {
 	}
 }
 
+func (l *BuiltLayer) ensureIsolateSlot(idx int) uint64 {
+	for len(l.isolateSlots) <= idx {
+		l.isolateSlots = append(l.isolateSlots, allocBuiltOffscreenID(builtSceneCanvasGroupOffscreenBase, &nextBuiltCanvasGroupOffID))
+	}
+	return l.isolateSlots[idx]
+}
+
+func (l *BuiltLayer) buildIsolatedSource(
+	d *core.Drawing,
+	view *tilemap.Camera,
+	sceneScope *core.Scope,
+	cullMask uint32,
+	lightFilter objectLightFilter,
+) (src core.ImageSource, x0, y0, w, h float32, ok bool) {
+	probe := core.NewDrawing(nil)
+	l.drawUnmodulatedContent(probe, view, sceneScope, cullMask, lightFilter)
+	rawRect, rok := builtDrawingOpBounds(probe)
+	if !rok {
+		return core.ImageSource{}, 0, 0, 0, 0, false
+	}
+	var effScale float32
+	x0, y0, w, h, effScale, ok = sanitizeBuiltCompositingRect(rawRect, 0, 1)
+	if !ok {
+		return core.ImageSource{}, 0, 0, 0, 0, false
+	}
+	isoSlot := builtNextTargetSlot(d, &l.isolateLastTarget, &l.isolateLastOps, &l.isolateTargetUses)
+	isoID := l.ensureIsolateSlot(isoSlot)
+	ver := nextBuiltCanvasGroupOffVer.Add(1)
+	offDraw := core.NewDrawing(nil)
+	if x0 != 0 || y0 != 0 {
+		offDraw.Translate(-x0, -y0)
+	}
+	if builtCanReplayDrawing(probe) {
+		builtReplayDrawing(offDraw, probe)
+	} else {
+		l.drawUnmodulatedContent(offDraw, view, sceneScope, cullMask, lightFilter)
+	}
+	capSize := core.Size{Width: core.Points(w), Height: core.Points(h)}
+	off := &core.OffscreenCanvas{
+		ID:      isoID,
+		Version: ver,
+		Size:    capSize,
+		Scale:   effScale,
+		Drawing: offDraw,
+	}
+	return core.ImageSource{Offscreen: off, Size: capSize, Version: ver}, x0, y0, w, h, true
+}
+
+func (l *BuiltLayer) drawRepeatedIsolated(
+	d *core.Drawing,
+	minCol, maxCol, minRow, maxRow int,
+	rx, ry bool,
+	sceneScope *core.Scope,
+	sceneMod core.Color,
+	cullMask uint32,
+	lightFilter objectLightFilter,
+) {
+	tintRGB, alpha, tinted, hidden := combineSceneLayerModulate(sceneMod, l.Tint, l.effectiveOpacity())
+	if hidden {
+		return
+	}
+	src, x0, y0, w, h, ok := l.buildIsolatedSource(d, nil, sceneScope, cullMask, lightFilter)
+	if !ok {
+		return
+	}
+	for row := minRow; row <= maxRow; row++ {
+		var ty float32
+		if ry {
+			ty = float32(row) * l.RepeatHeight
+		}
+		for col := minCol; col <= maxCol; col++ {
+			var tx float32
+			if rx {
+				tx = float32(col) * l.RepeatWidth
+			}
+			compositeBuiltOffscreen(d, src, x0+tx, y0+ty, w, h, tintRGB, alpha, tinted, core.CompositeSourceOver, nil, nil)
+		}
+	}
+}
+
 func (l *BuiltLayer) drawCachedOrIsolated(
 	d *core.Drawing,
 	view *tilemap.Camera,
@@ -1041,6 +1383,10 @@ func (l *BuiltLayer) drawCachedOrIsolated(
 		if scope == nil {
 			scope = sceneScope
 		}
+		dpr := float32(1)
+		if scope != nil {
+			dpr = builtScopePixelRatio(scope)
+		}
 		var x0, y0, w, h, effScale float32
 		var probe *core.Drawing
 		if !l.texCache.dirty && l.texCache.hasCache && l.texCache.lastScope == scope &&
@@ -1054,58 +1400,29 @@ func (l *BuiltLayer) drawCachedOrIsolated(
 			if !ok {
 				return true
 			}
-			x0, y0, w, h, effScale, ok = sanitizeBuiltCompositingRect(rawRect, 0, 1)
+			x0, y0, w, h, effScale, ok = sanitizeBuiltCompositingRect(rawRect, 0, dpr)
 			if !ok {
 				return true
 			}
 		}
-		src := l.texCache.acquire(scope, x0, y0, w, h, 0, effScale, cullMask, lightFilter, func(offDraw *core.Drawing) {
+		liveRecord := func(offDraw *core.Drawing) {
+			l.drawUnmodulatedContent(offDraw, nil, sceneScope, cullMask, lightFilter)
+		}
+		src := l.texCache.acquire(scope, x0, y0, w, h, 0, effScale, dpr, cullMask, lightFilter, func(offDraw *core.Drawing) {
 			if probe != nil && builtCanReplayDrawing(probe) {
 				builtReplayDrawing(offDraw, probe)
 				return
 			}
 			l.drawUnmodulatedContent(offDraw, nil, sceneScope, cullMask, lightFilter)
-		})
+		}, liveRecord)
 		compositeBuiltOffscreen(d, src, x0, y0, w, h, tintRGB, alpha, tinted, core.CompositeSourceOver, nil, nil)
 		return true
 	}
 
 	// Isolate (per-frame offscreen compositing without retained caching).
-	probe := core.NewDrawing(nil)
-	l.drawUnmodulatedContent(probe, view, sceneScope, cullMask, lightFilter)
-	rawRect, ok := builtDrawingOpBounds(probe)
+	src, x0, y0, w, h, ok := l.buildIsolatedSource(d, view, sceneScope, cullMask, lightFilter)
 	if !ok {
 		return true
-	}
-	x0, y0, w, h, effScale, ok := sanitizeBuiltCompositingRect(rawRect, 0, 1)
-	if !ok {
-		return true
-	}
-	if l.isolateOffID == 0 {
-		l.isolateOffID = allocBuiltOffscreenID(builtSceneCanvasGroupOffscreenBase, &nextBuiltCanvasGroupOffID)
-	}
-	ver := nextBuiltCanvasGroupOffVer.Add(1)
-	offDraw := core.NewDrawing(nil)
-	if x0 != 0 || y0 != 0 {
-		offDraw.Translate(-x0, -y0)
-	}
-	if builtCanReplayDrawing(probe) {
-		builtReplayDrawing(offDraw, probe)
-	} else {
-		l.drawUnmodulatedContent(offDraw, view, sceneScope, cullMask, lightFilter)
-	}
-	capSize := core.Size{Width: core.Points(w), Height: core.Points(h)}
-	off := &core.OffscreenCanvas{
-		ID:      l.isolateOffID,
-		Version: ver,
-		Size:    capSize,
-		Scale:   effScale,
-		Drawing: offDraw,
-	}
-	src := core.ImageSource{
-		Offscreen: off,
-		Size:      capSize,
-		Version:   ver,
 	}
 	compositeBuiltOffscreen(d, src, x0, y0, w, h, tintRGB, alpha, tinted, core.CompositeSourceOver, nil, nil)
 	return true
@@ -1127,8 +1444,20 @@ func (bo *BuiltObject) ensureBackBufferPassID(useIdx int) uint64 {
 	return bo.bbcPassSlots[useIdx]
 }
 
-func (l *BuiltLayer) countActiveBackBufferCopies(cullMask uint32) int {
-	if l == nil || !l.Visible || !visibilityMatches(l.VisibilityLayers, cullMask) {
+func (l *BuiltLayer) canDraw(sceneMod core.Color) bool {
+	if l == nil || !l.Visible {
+		return false
+	}
+	scale := l.effectiveScale()
+	if !isFinite(scale) || scale == 0 || !isFinite(l.Rotation) {
+		return false
+	}
+	_, _, _, hidden := combineSceneLayerModulate(sceneMod, l.Tint, l.effectiveOpacity())
+	return !hidden
+}
+
+func (l *BuiltLayer) countActiveBackBufferCopies(sceneMod core.Color, cullMask uint32) int {
+	if !l.canDraw(sceneMod) || !visibilityMatches(l.VisibilityLayers, cullMask) {
 		return 0
 	}
 	n := 0
@@ -1208,19 +1537,20 @@ func (bo *BuiltObject) finalizeBackBufferSegment(
 		var capDraw *core.Drawing
 		if x0 == 0 && y0 == 0 {
 			capDraw = curBuf
+		} else if shifted, ok := builtShiftDrawing(curBuf, -x0, -y0); ok {
+			capDraw = shifted
+		} else if builtCanReplayDrawing(curBuf) {
+			capDraw = core.NewDrawing(nil)
+			capDraw.Translate(-x0, -y0)
+			builtReplayDrawing(capDraw, curBuf)
 		} else {
 			capDraw = core.NewDrawing(nil)
 			capDraw.Translate(-x0, -y0)
-			if builtCanReplayDrawing(curBuf) {
-				builtReplayDrawing(capDraw, curBuf)
-			} else {
-				passID := bo.ensureBackBufferPassID(useIdx)
-				passW, passH := x0+w, y0+h
-				if passW > 0 && passH > 0 {
-					passSize := core.Size{Width: core.Points(passW), Height: core.Points(passH)}
-					passOff := &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: effScale, Drawing: curBuf}
-					capDraw.DrawImageIn(core.ImageSource{Offscreen: passOff, Size: passSize, Version: ver}, 0, 0, passW, passH)
-				}
+			passID := bo.ensureBackBufferPassID(useIdx)
+			if _, _, passW, passH, pScale, pok := sanitizeBuiltCompositingRect(math2d.Rect{W: max(w, x0+w), H: max(h, y0+h)}, 0, effScale); pok {
+				passSize := core.Size{Width: core.Points(passW), Height: core.Points(passH)}
+				passOff := &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: pScale, Drawing: curBuf}
+				capDraw.DrawImageIn(core.ImageSource{Offscreen: passOff, Size: passSize, Version: ver}, 0, 0, passW, passH)
 			}
 		}
 		off := &core.OffscreenCanvas{
@@ -1298,7 +1628,9 @@ func (bo *BuiltObject) finalizeBackBufferSegment(
 		if hasMore {
 			return curBuf
 		}
+		finalTarget.Save()
 		builtReplayDrawing(finalTarget, curBuf)
+		finalTarget.Restore()
 		return finalTarget
 	}
 
@@ -1310,18 +1642,40 @@ func (bo *BuiltObject) finalizeBackBufferSegment(
 	if !pok {
 		bo.backBufferImage = core.ImageSource{}
 		bo.backBufferBounds = core.Bounds{}
-		return finalTarget
+		if !hasMore {
+			builtReplayOrBlitFallback(finalTarget, curBuf, vw, vh, bo.ensureBackBufferPassID(useIdx))
+			return finalTarget
+		}
+		return curBuf
 	}
 	passID := bo.ensureBackBufferPassID(useIdx)
-	passW, passH := max(pw, px0+pw), max(ph, py0+ph)
-	passSize := core.Size{Width: core.Points(passW), Height: core.Points(passH)}
-	passOff := &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: pScale, Drawing: curBuf}
-	passSrc := core.ImageSource{Offscreen: passOff, Size: passSize, Version: ver}
+	var passOff *core.OffscreenCanvas
+	var drawPX, drawPY, drawPW, drawPH float32
+	if shifted, ok := builtShiftDrawing(curBuf, -px0, -py0); ok {
+		passSize := core.Size{Width: core.Points(pw), Height: core.Points(ph)}
+		passOff = &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: pScale, Drawing: shifted}
+		drawPX, drawPY, drawPW, drawPH = px0, py0, pw, ph
+	} else {
+		_, _, natW, natH, natScale, nok := sanitizeBuiltCompositingRect(math2d.Rect{W: max(pw, px0+pw), H: max(ph, py0+ph)}, 0, pScale)
+		if !nok {
+			bo.backBufferImage = core.ImageSource{}
+			bo.backBufferBounds = core.Bounds{}
+			if !hasMore {
+				builtReplayOrBlitFallback(finalTarget, curBuf, vw, vh, passID)
+				return finalTarget
+			}
+			return curBuf
+		}
+		passSize := core.Size{Width: core.Points(natW), Height: core.Points(natH)}
+		passOff = &core.OffscreenCanvas{ID: passID, Version: ver, Size: passSize, Scale: natScale, Drawing: curBuf}
+		drawPX, drawPY, drawPW, drawPH = 0, 0, natW, natH
+	}
+	passSrc := core.ImageSource{Offscreen: passOff, Size: passOff.Size, Version: ver}
 	rectDraw := core.NewDrawing(nil)
 	if x0 != 0 || y0 != 0 {
 		rectDraw.Translate(-x0, -y0)
 	}
-	rectDraw.DrawImageIn(passSrc, 0, 0, passW, passH)
+	rectDraw.DrawImageIn(passSrc, drawPX, drawPY, drawPW, drawPH)
 	rectOff := &core.OffscreenCanvas{ID: capID, Version: ver, Size: capSize, Scale: effScale, Drawing: rectDraw}
 	src := core.ImageSource{Offscreen: rectOff, Size: capSize, Version: ver}
 	bo.backBufferImage = src
@@ -1331,12 +1685,12 @@ func (bo *BuiltObject) finalizeBackBufferSegment(
 	}
 	if hasMore {
 		nextBuf := core.NewDrawing(nil)
-		nextBuf.DrawImageIn(passSrc, 0, 0, passW, passH)
+		nextBuf.DrawImageIn(passSrc, drawPX, drawPY, drawPW, drawPH)
 		return nextBuf
 	}
 	finalTarget.Save()
 	finalTarget.SetComposite(core.CompositeSourceOver)
-	finalTarget.DrawImageIn(passSrc, 0, 0, passW, passH)
+	finalTarget.DrawImageIn(passSrc, drawPX, drawPY, drawPW, drawPH)
 	finalTarget.Restore()
 	return finalTarget
 }
@@ -1346,22 +1700,47 @@ func builtReplayOrBlitFallback(dst, src *core.Drawing, vw, vh float32, passID ui
 		return
 	}
 	if builtCanReplayDrawing(src) {
+		dst.Save()
 		builtReplayDrawing(dst, src)
+		dst.Restore()
 		return
 	}
-	w, h := vw, vh
-	if !(w > 0 && h > 0) {
-		if dr, ok := builtDrawingOpBounds(src); ok {
-			w, h = dr.X+dr.W, dr.Y+dr.H
-		}
+	var rawRect math2d.Rect
+	hasRect := false
+	if isFinite(vw) && isFinite(vh) && vw > 0 && vh > 0 {
+		rawRect = math2d.Rect{W: vw, H: vh}
+		hasRect = true
+	} else if dr, ok := builtDrawingOpBounds(src); ok {
+		rawRect = dr
+		hasRect = true
 	}
-	if !(w > 0 && h > 0) {
+	if !hasRect {
+		return
+	}
+	x0, y0, w, h, effScale, ok := sanitizeBuiltCompositingRect(rawRect, 0, 1)
+	if !ok {
 		return
 	}
 	ver := nextBuiltBackBufferOffVer.Add(1)
-	sz := core.Size{Width: core.Points(w), Height: core.Points(h)}
-	off := &core.OffscreenCanvas{ID: passID, Version: ver, Size: sz, Scale: 1, Drawing: src}
-	dst.DrawImageIn(core.ImageSource{Offscreen: off, Size: sz, Version: ver}, 0, 0, w, h)
+	if shifted, ok := builtShiftDrawing(src, -x0, -y0); ok {
+		sz := core.Size{Width: core.Points(w), Height: core.Points(h)}
+		off := &core.OffscreenCanvas{ID: passID, Version: ver, Size: sz, Scale: effScale, Drawing: shifted}
+		dst.Save()
+		dst.SetComposite(core.CompositeSourceOver)
+		dst.DrawImageIn(core.ImageSource{Offscreen: off, Size: sz, Version: ver}, x0, y0, w, h)
+		dst.Restore()
+		return
+	}
+	_, _, natW, natH, natScale, nok := sanitizeBuiltCompositingRect(math2d.Rect{W: max(w, x0+w), H: max(h, y0+h)}, 0, effScale)
+	if !nok {
+		return
+	}
+	sz := core.Size{Width: core.Points(natW), Height: core.Points(natH)}
+	off := &core.OffscreenCanvas{ID: passID, Version: ver, Size: sz, Scale: natScale, Drawing: src}
+	dst.Save()
+	dst.SetComposite(core.CompositeSourceOver)
+	dst.DrawImageIn(core.ImageSource{Offscreen: off, Size: sz, Version: ver}, 0, 0, natW, natH)
+	dst.Restore()
 }
 
 func (s *BuiltScene) drawWithBackBufferCopies(
@@ -1381,11 +1760,184 @@ func (s *BuiltScene) drawWithBackBufferCopies(
 		if !layer.Visible || !visibilityMatches(layer.VisibilityLayers, s.CullMask) {
 			continue
 		}
-		if layer.countActiveBackBufferCopies(s.CullMask) == 0 {
+		if layer.countActiveBackBufferCopies(s.Modulate, s.CullMask) == 0 {
 			drawOneLayer(curBuf, layer, lightFilterAll)
 			continue
 		}
-		curBuf = s.drawBuiltLayerSegmentedBackBuffer(curBuf, d, vw, vh, layer, &remaining, bbcUses)
+		curBuf = s.drawBuiltLayerSegmentedBackBuffer(curBuf, d, vw, vh, layer, lightFilterAll, &remaining, bbcUses, nil)
+	}
+	if curBuf != d {
+		flushID := allocBuiltOffscreenID(builtSceneBackBufferOffscreenBase, &nextBuiltBackBufferOffID)
+		builtReplayOrBlitFallback(d, curBuf, vw, vh, flushID)
+	}
+}
+
+func (s *BuiltScene) drawLitWithBackBufferCopies(
+	d *core.Drawing,
+	visible []*BuiltLayer,
+	vw, vh float32,
+	totalCopies int,
+	hasMasks, hasLayerRange, hasZRange bool,
+	drawOneLayer func(dst *core.Drawing, layer *BuiltLayer, filter objectLightFilter),
+	drawOneLayerZ func(dst *core.Drawing, layer *BuiltLayer, filter objectLightFilter, hasZ bool, targetZ int),
+) {
+	curBuf := core.NewDrawing(nil)
+	if s.HasBackground && vw > 0 && vh > 0 {
+		curBuf.Save().SetFillColor(s.BackgroundColor).FillRect(0, 0, vw, vh).Restore()
+	}
+	remaining := totalCopies
+	bbcUses := make(map[*BuiltObject]int, totalCopies)
+	canIsolate := vw > 0 && vh > 0
+	drewBelow := false
+	runIdx := 0
+
+	drawLightsFor := func(dst *core.Drawing, mask uint32, rf lights2d.RangeFilter) {
+		if !hasLayerRange && !hasZRange {
+			if hasMasks {
+				s.drawLights2DMask(dst, vw, vh, mask)
+			} else {
+				s.drawLights2D(dst, vw, vh)
+			}
+			return
+		}
+		effMask := ^uint32(0)
+		if hasMasks {
+			effMask = mask
+		}
+		s.drawLights2DMaskRange(dst, vw, vh, effMask, rf)
+	}
+
+	hasWorld := false
+	unlitObjs := make([]bool, len(visible))
+	for i, l := range visible {
+		if l.Space == SpaceWorld {
+			hasWorld = true
+			unlitObjs[i] = l.LightMask != 0 && l.hasUnlitObjects()
+		}
+	}
+	if !hasWorld {
+		drawLightsFor(curBuf, ^uint32(0), lights2d.RangeFilter{})
+	}
+
+	for i := 0; i < len(visible); {
+		l := visible[i]
+		lBBC := l.countActiveBackBufferCopies(s.Modulate, s.CullMask)
+		if l.Space != SpaceWorld || l.LightMask == 0 {
+			if lBBC > 0 {
+				curBuf = s.drawBuiltLayerSegmentedBackBuffer(curBuf, d, vw, vh, l, lightFilterAll, &remaining, bbcUses, nil)
+			} else {
+				drawOneLayer(curBuf, l, lightFilterAll)
+			}
+			drewBelow = true
+			i++
+			continue
+		}
+		mask := l.LightMask
+		if lBBC > 0 {
+			rf := lights2d.RangeFilter{HasLayer: hasLayerRange, Layer: l.Order}
+			part := lightFilterAll
+			if unlitObjs[i] {
+				part = lightFilterLitOnly
+			}
+			lightSeg := func(dst *core.Drawing, drawSeg func(*core.Drawing)) {
+				if drewBelow && canIsolate {
+					s.drawIsolatedLitRun(dst, vw, vh, runIdx, drawSeg, func(ld *core.Drawing) { drawLightsFor(ld, mask, rf) })
+				} else {
+					drawSeg(dst)
+					drawLightsFor(dst, mask, rf)
+				}
+				drewBelow = true
+				runIdx++
+			}
+			curBuf = s.drawBuiltLayerSegmentedBackBuffer(curBuf, d, vw, vh, l, part, &remaining, bbcUses, lightSeg)
+			if unlitObjs[i] {
+				drawOneLayer(curBuf, l, lightFilterUnlitOnly)
+			}
+			drewBelow = true
+			i++
+			continue
+		}
+		if hasZRange {
+			zs := l.distinctZs()
+			if len(zs) == 0 {
+				rf := lights2d.RangeFilter{HasLayer: hasLayerRange, Layer: l.Order, HasZ: true, Z: 0}
+				drawGroup := func(dst *core.Drawing) {
+					drawOneLayerZ(dst, l, lightFilterAll, true, 0)
+				}
+				if drewBelow && canIsolate {
+					s.drawIsolatedLitRun(curBuf, vw, vh, runIdx, drawGroup, func(ld *core.Drawing) { drawLightsFor(ld, mask, rf) })
+				} else {
+					drawGroup(curBuf)
+					drawLightsFor(curBuf, mask, rf)
+				}
+				drewBelow = true
+				runIdx++
+				i++
+				continue
+			}
+			for _, z := range zs {
+				hasLit, hasUnlit := l.hasLitOrUnlitAtZ(z)
+				if hasLit {
+					part := lightFilterAll
+					if hasUnlit {
+						part = lightFilterLitOnly
+					}
+					rf := lights2d.RangeFilter{HasLayer: hasLayerRange, Layer: l.Order, HasZ: true, Z: z}
+					drawSlice := func(dst *core.Drawing) {
+						drawOneLayerZ(dst, l, part, true, z)
+					}
+					if drewBelow && canIsolate {
+						s.drawIsolatedLitRun(curBuf, vw, vh, runIdx, drawSlice, func(ld *core.Drawing) { drawLightsFor(ld, mask, rf) })
+					} else {
+						drawSlice(curBuf)
+						drawLightsFor(curBuf, mask, rf)
+					}
+					drewBelow = true
+					runIdx++
+				}
+				if hasUnlit {
+					drawOneLayerZ(curBuf, l, lightFilterUnlitOnly, true, z)
+					drewBelow = true
+				}
+			}
+			i++
+			continue
+		}
+
+		order := l.Order
+		end := i + 1
+		for end < len(visible) && !unlitObjs[end-1] && visible[end].Space == SpaceWorld &&
+			visible[end].LightMask == mask && (!hasLayerRange || visible[end].Order == order) &&
+			visible[end].countActiveBackBufferCopies(s.Modulate, s.CullMask) == 0 {
+			end++
+		}
+		group, groupUnlit := visible[i:end], unlitObjs[i:end]
+		rf := lights2d.RangeFilter{HasLayer: hasLayerRange, Layer: order}
+		drawGroup := func(dst *core.Drawing) {
+			for j, gl := range group {
+				part := lightFilterAll
+				if groupUnlit[j] {
+					part = lightFilterLitOnly
+				}
+				drawOneLayer(dst, gl, part)
+			}
+		}
+		if drewBelow && canIsolate {
+			s.drawIsolatedLitRun(curBuf, vw, vh, runIdx, drawGroup, func(ld *core.Drawing) { drawLightsFor(ld, mask, rf) })
+		} else {
+			drawGroup(curBuf)
+			drawLightsFor(curBuf, mask, rf)
+		}
+		if groupUnlit[len(group)-1] {
+			drawOneLayer(curBuf, group[len(group)-1], lightFilterUnlitOnly)
+		}
+		drewBelow = true
+		runIdx++
+		i = end
+	}
+	if curBuf != d {
+		flushID := allocBuiltOffscreenID(builtSceneBackBufferOffscreenBase, &nextBuiltBackBufferOffID)
+		builtReplayOrBlitFallback(d, curBuf, vw, vh, flushID)
 	}
 }
 
@@ -1394,8 +1946,10 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 	finalTarget *core.Drawing,
 	vw, vh float32,
 	layer *BuiltLayer,
+	lightFilter objectLightFilter,
 	remaining *int,
 	bbcUses map[*BuiltObject]int,
+	lightSegment func(dst *core.Drawing, drawSeg func(*core.Drawing)),
 ) *core.Drawing {
 	scale := layer.effectiveScale()
 	if !isFinite(scale) || scale == 0 || !isFinite(layer.Rotation) {
@@ -1405,10 +1959,48 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 	if hidden {
 		return curBuf
 	}
+	if restore := suppressCulledSprites(layer.Objects, s.CullMask, lightFilter); restore != nil {
+		defer restore()
+	}
 	modActive := tinted || alpha < 1
 	view := s.tileView(layer.Space, vw, vh)
 
-	applyLayerXform := func(dst *core.Drawing, drawContent func(*core.Drawing)) {
+	var layerView *tilemap.Camera
+	var minCol, maxCol, minRow, maxRow int
+	var rx, ry bool
+	if layer.Space == SpaceWorld && s.Camera != nil {
+		cam := s.Camera
+		zoom := cam.EffectiveZoom()
+		camX, camY := clampCamera(cam.X, cam.Y, vw, vh, zoom, cam.Bounds)
+		pcamX, pcamY := camX*layer.ParallaxX-layer.OffsetX, camY*layer.ParallaxY-layer.OffsetY
+		contentX, contentY := pcamX, pcamY
+		contentZoom := zoom
+		contentRot := cam.Rotation
+		if layer.Rotation != 0 || scale != 1 {
+			rxp, ryp := float64(pcamX), float64(pcamY)
+			if layer.Rotation != 0 {
+				sn, cs := math.Sincos(float64(-layer.Rotation))
+				rxp, ryp = rxp*cs-ryp*sn, rxp*sn+ryp*cs
+			}
+			contentX = float32(rxp / float64(scale))
+			contentY = float32(ryp / float64(scale))
+			contentZoom = zoom * float32(math.Abs(float64(scale)))
+			contentRot = cam.Rotation - layer.Rotation
+		}
+		if view != nil {
+			pview := *view
+			pview.X = contentX
+			pview.Y = contentY
+			pview.Zoom = contentZoom
+			pview.Rotation = contentRot
+			layerView = &pview
+		}
+		minCol, maxCol, minRow, maxRow, rx, ry = layer.RepeatTileRanges(contentX, contentY, vw, vh, contentZoom, contentRot)
+	} else {
+		layerView = view
+	}
+
+	applyLayerXform := func(dst *core.Drawing, drawContent func(*core.Drawing, *tilemap.Camera)) {
 		if layer.Space == SpaceWorld && s.Camera != nil {
 			cam := s.Camera
 			zoom := cam.EffectiveZoom()
@@ -1440,7 +2032,37 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 			if scale != 1 {
 				dst.Scale(scale, scale)
 			}
-			drawContent(dst)
+			if !rx && !ry {
+				drawContent(dst, layerView)
+			} else {
+				for row := minRow; row <= maxRow; row++ {
+					var ty float32
+					if ry {
+						ty = float32(row) * layer.RepeatHeight
+					}
+					for col := minCol; col <= maxCol; col++ {
+						var tx float32
+						if rx {
+							tx = float32(col) * layer.RepeatWidth
+						}
+						tv := layerView
+						if tv != nil && (tx != 0 || ty != 0) {
+							copyView := *tv
+							copyView.X -= tx
+							copyView.Y -= ty
+							tv = &copyView
+						}
+						if tx != 0 || ty != 0 {
+							dst.Save()
+							dst.Translate(tx, ty)
+						}
+						drawContent(dst, tv)
+						if tx != 0 || ty != 0 {
+							dst.Restore()
+						}
+					}
+				}
+			}
 			dst.Restore()
 			return
 		}
@@ -1457,29 +2079,148 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 				dst.Scale(scale, scale)
 			}
 		}
-		drawContent(dst)
+		drawContent(dst, layerView)
 		if hasXform {
 			dst.Restore()
 		}
 	}
 
-	// Draw tilemap/map first (beneath all objects).
-	if layer.Tilemap != nil || layer.Map != nil {
-		applyLayerXform(curBuf, func(dst *core.Drawing) {
-			if layer.Tilemap != nil {
+	emitSegment := func(dst *core.Drawing, drawFn func(*core.Drawing)) {
+		if lightSegment != nil {
+			lightSegment(dst, drawFn)
+			return
+		}
+		drawFn(dst)
+	}
+
+	drawTilemaps := lightFilter != lightFilterUnlitOnly
+	if drawTilemaps && layer.Map != nil && layer.Map.HasAltZ() {
+		// Interleave tilemap Z slices with object drawables around BackBufferCopy points.
+		if layer.Tilemap != nil {
+			emitSegment(curBuf, func(dst *core.Drawing) {
+				applyLayerXform(dst, func(sub *core.Drawing, _ *tilemap.Camera) {
+					if !modActive {
+						layer.Tilemap.Draw(sub)
+					} else {
+						drawBatchWithModulate(layer.Tilemap, sub, tintRGB, alpha, tinted)
+					}
+				})
+			})
+		}
+		mapZs := layer.Map.DistinctZs()
+		mapZi := 0
+		drawOneDrawable := func(dst *core.Drawing, dr layerDrawable) {
+			switch {
+			case dr.sprite != nil:
+				if dr.sprite.Sprite == nil || dr.sprite.Atlas == nil || !objectMatchesLightFilter(dr.sprite, lightFilter) {
+					return
+				}
+				b := sprite.Batch{Atlas: dr.sprite.Atlas, Sprites: []*sprite.Sprite{dr.sprite.Sprite}}
 				if !modActive {
-					layer.Tilemap.Draw(dst)
+					b.Draw(dst)
 				} else {
-					drawBatchWithModulate(layer.Tilemap, dst, tintRGB, alpha, tinted)
+					drawBatchWithModulate(&b, dst, tintRGB, alpha, tinted)
+				}
+			case dr.emitter != nil:
+				drawEmitterWithModulate(dr.emitter, dst, s.CullMask, lightFilter, tintRGB, alpha, modActive)
+			case dr.effect != nil:
+				if dr.effect.Effect != nil && dr.effect.WorldVisible && visibilityMatches(dr.effect.VisibilityLayers, s.CullMask) && objectMatchesLightFilter(dr.effect, lightFilter) {
+					dr.effect.Effect.Draw(dst)
+				}
+			case dr.skel != nil:
+				drawSkeletonWithModulate(dr.skel, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.poly != nil:
+				if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, s.CullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
+					drawMesh2DObject(dst, dr.poly, dr.poly.Polygon.Draw)
+				}
+			case dr.line != nil:
+				if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, s.CullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
+					drawMesh2DObject(dst, dr.line, dr.line.Line.Draw)
+				}
+			case dr.tiling != nil:
+				drawTilingSpriteWithModulate(dr.tiling, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.nineSlice != nil:
+				drawNineSliceWithModulate(dr.nineSlice, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.canvasGroup != nil:
+				dr.canvasGroup.drawCanvasGroup(dst, s.CacheScope, s.CullMask, lightFilter, tintRGB, alpha, tinted)
+			case dr.customDraw != nil:
+				drawCustomObjectHook(dr.customDraw, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			}
+		}
+		segStart := 0
+		flushDrawableRange := func(endIdx int, upToZ int, hasZLimit bool) {
+			hasMapSlices := false
+			for k := mapZi; k < len(mapZs); k++ {
+				if !hasZLimit || mapZs[k] <= upToZ {
+					hasMapSlices = true
+					break
 				}
 			}
-			if layer.Map != nil {
-				if !modActive {
-					layer.Map.Draw(dst, view)
-				} else {
-					drawTilemapWithModulate(layer.Map, dst, view, tintRGB, alpha, tinted)
-				}
+			if segStart >= endIdx && !hasMapSlices {
+				return
 			}
+			slice := layer.drawables[segStart:endIdx]
+			startZi := mapZi
+			for mapZi < len(mapZs) && (!hasZLimit || mapZs[mapZi] <= upToZ) {
+				mapZi++
+			}
+			zSlice := mapZs[startZi:mapZi]
+			emitSegment(curBuf, func(dst *core.Drawing) {
+				applyLayerXform(dst, func(sub *core.Drawing, tv *tilemap.Camera) {
+					di := 0
+					for _, z := range zSlice {
+						for di < len(slice) && slice[di].z < z {
+							drawOneDrawable(sub, slice[di])
+							di++
+						}
+						if !modActive {
+							layer.Map.DrawZ(sub, tv, z)
+						} else {
+							drawTilemapZWithModulate(layer.Map, sub, tv, z, tintRGB, alpha, tinted)
+						}
+					}
+					for di < len(slice) {
+						drawOneDrawable(sub, slice[di])
+						di++
+					}
+				})
+			})
+		}
+		for i := range layer.drawables {
+			bo := layer.drawables[i].backBuffer
+			if bo == nil || !bo.backBufferActive() || !visibilityMatches(bo.VisibilityLayers, s.CullMask) {
+				continue
+			}
+			flushDrawableRange(i, layer.drawables[i].z, true)
+			*remaining--
+			useIdx := bbcUses[bo]
+			bbcUses[bo] = useIdx + 1
+			curBuf = bo.finalizeBackBufferSegment(finalTarget, curBuf, vw, vh, useIdx, *remaining > 0)
+			segStart = i + 1
+		}
+		flushDrawableRange(len(layer.drawables), 0, false)
+		return curBuf
+	}
+
+	// Non-AltZ path: draw tilemap/map first (beneath all objects).
+	if drawTilemaps && (layer.Tilemap != nil || layer.Map != nil) {
+		emitSegment(curBuf, func(dst *core.Drawing) {
+			applyLayerXform(dst, func(sub *core.Drawing, tv *tilemap.Camera) {
+				if layer.Tilemap != nil {
+					if !modActive {
+						layer.Tilemap.Draw(sub)
+					} else {
+						drawBatchWithModulate(layer.Tilemap, sub, tintRGB, alpha, tinted)
+					}
+				}
+				if layer.Map != nil {
+					if !modActive {
+						layer.Map.Draw(sub, tv)
+					} else {
+						drawTilemapWithModulate(layer.Map, sub, tv, tintRGB, alpha, tinted)
+					}
+				}
+			})
 		})
 	}
 
@@ -1491,8 +2232,10 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 		}
 		if segStart < i {
 			slice := layer.drawItems[segStart:i]
-			applyLayerXform(curBuf, func(dst *core.Drawing) {
-				drawBuiltItems(dst, slice, s.CacheScope, s.CullMask, lightFilterAll, tintRGB, alpha, tinted)
+			emitSegment(curBuf, func(dst *core.Drawing) {
+				applyLayerXform(dst, func(sub *core.Drawing, _ *tilemap.Camera) {
+					drawBuiltItems(sub, slice, s.CacheScope, s.CullMask, lightFilter, tintRGB, alpha, tinted)
+				})
 			})
 		}
 		*remaining--
@@ -1503,12 +2246,11 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 	}
 	if segStart < len(layer.drawItems) {
 		slice := layer.drawItems[segStart:]
-		applyLayerXform(curBuf, func(dst *core.Drawing) {
-			drawBuiltItems(dst, slice, s.CacheScope, s.CullMask, lightFilterAll, tintRGB, alpha, tinted)
+		emitSegment(curBuf, func(dst *core.Drawing) {
+			applyLayerXform(dst, func(sub *core.Drawing, _ *tilemap.Camera) {
+				drawBuiltItems(sub, slice, s.CacheScope, s.CullMask, lightFilter, tintRGB, alpha, tinted)
+			})
 		})
 	}
 	return curBuf
 }
-
-// Compile-time guard to keep fmt imported if diagnostics are adjusted.
-var _ = fmt.Sprintf

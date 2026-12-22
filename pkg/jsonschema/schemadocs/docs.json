@@ -12751,7 +12751,7 @@
 		"BuiltObject.AudioListener2D": "AudioListener2D is the live 2D audio listener built from the built-in \"audio_listener2d\" component, or nil when the object has none.",
 		"BuiltObject.BackBufferCopy": "BackBufferCopy holds the mid-frame back-buffer copy settings from Doc.BackBufferCopy, or nil when not configured.",
 		"BuiltObject.CacheScope": "CacheScope optionally owns the retained *core.OffscreenImage when CanvasGroup.CacheAsTexture is true (falling back to BuiltScene.CacheScope when nil).",
-		"BuiltObject.CanvasGroup": "CanvasGroup holds the offscreen subtree compositing settings from Doc.CanvasGroup, or nil when not configured.",
+		"BuiltObject.CanvasGroup": "CanvasGroup holds the offscreen subtree compositing settings cloned from Doc.CanvasGroup, or nil when not configured. Runtime mutations to CanvasGroup take effect immediately on subsequent draws (falling back to Doc.CanvasGroup only when CanvasGroup is nil).",
 		"BuiltObject.CanvasGroupColorMatrix": "CanvasGroupColorMatrix optionally applies a runtime 4x5 color transform when compositing CanvasGroup.",
 		"BuiltObject.CanvasGroupShader": "CanvasGroupShader optionally shades the composited CanvasGroup texture via Drawing.SetShader.",
 		"BuiltObject.Children": "Children are the object's built children in document order.",

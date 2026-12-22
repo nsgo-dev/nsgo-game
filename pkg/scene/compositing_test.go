@@ -585,3 +585,405 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		t.Fatal("disabled BackBufferCopy must leave Image() empty")
 	}
 }
+
+func TestBackBufferCopySkippedLayerPreservesScene(t *testing.T) {
+	const w, h = 48, 36
+	cam := &tilemap.Camera{X: 24, Y: 18, Zoom: 1, Width: w, Height: h}
+
+	cases := []struct {
+		name      string
+		configure func(l *scene.Layer)
+	}{
+		{"opacity_zero", func(l *scene.Layer) { l.SetOpacity(0) }},
+		{"transparent_tint", func(l *scene.Layer) { l.Tint = core.RGBA(0xff0000, 0) }},
+		{"scale_zero", func(l *scene.Layer) { l.SetScale(0) }},
+		{"nan_rotation", func(l *scene.Layer) { l.Rotation = float32(math.NaN()) }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bg := scene.NewLayer("bg", scene.SpaceWorld, 0)
+			bg.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
+				d.SetFillColor(core.RGB(0x22aa44)).FillRect(0, 0, w, h)
+			}))
+
+			skip := scene.NewLayer("skip", scene.SpaceWorld, 5)
+			tc.configure(skip)
+			bbc := scene.NewBackBufferCopy(scene.BackBufferCopyViewport)
+			skip.AddBackBufferCopy(bbc)
+
+			sc := scene.NewScene(cam)
+			sc.AddLayer(bg)
+			sc.AddLayer(skip)
+
+			d := core.NewDrawing(nil)
+			sc.Draw(d)
+			if !bbc.Image().Empty() {
+				t.Fatalf("%s: skipped layer must not capture BackBufferCopy", tc.name)
+			}
+			img := renderTransitionDrawing(t, d, w, h)
+			assertPixelNear(t, img, 24, 18, color.RGBA{R: 0x22, G: 0xaa, B: 0x44, A: 255}, 3, tc.name+" prior bg preserved")
+		})
+	}
+}
+
+func TestCanvasGroupCyclicNoOverflowAndNestedSingleProbe(t *testing.T) {
+	// 1. Cyclic CanvasGroup without explicit bounds (and with explicit bounds) must not overflow stack.
+	cyclic := scene.NewCanvasGroup(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 12, 12)
+	})
+	cyclic.AddCanvasGroup(cyclic)
+	d := core.NewDrawing(nil)
+	cyclic.Render(d)
+
+	cyclicExplicit := scene.NewCanvasGroup(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, 12, 12)
+	})
+	cyclicExplicit.Bounds = core.Bounds{Size: core.Size{Width: 12, Height: 12}}
+	cyclicExplicit.AddCanvasGroup(cyclicExplicit)
+	cyclicExplicit.Render(core.NewDrawing(nil))
+
+	// 2. Cyclic CachedGroup without explicit bounds must not overflow stack.
+	cyclicCache := scene.NewCachedGroup(nil, func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 12, 12)
+	})
+	cyclicCache.AddItem(scene.Item{CachedGroup: cyclicCache})
+	cyclicCache.Render(core.NewDrawing(nil))
+
+	// 3. Nested 3-level auto-bounded CanvasGroups invoke innermost Draw callback ONCE per Render.
+	innerCalls := 0
+	inner := scene.NewCanvasGroup(func(d *core.Drawing) {
+		innerCalls++
+		d.SetFillColor(core.RGB(0x3366ff)).FillRect(4, 4, 16, 16)
+	})
+	mid := scene.NewCanvasGroup(nil)
+	mid.AddCanvasGroup(inner)
+	outer := scene.NewCanvasGroup(nil)
+	outer.AddCanvasGroup(mid)
+	outer.SetAlpha(0.5)
+
+	dNest := core.NewDrawing(nil)
+	outer.Render(dNest)
+	if innerCalls != 1 {
+		t.Fatalf("3-level nested auto-bounded CanvasGroup invoked inner Draw %d times, want 1", innerCalls)
+	}
+	img := renderTransitionDrawing(t, dNest, 28, 28)
+	assertPixelNear(t, img, 10, 10, color.RGBA{R: 26, G: 51, B: 128, A: 128}, 5, "nested auto-bounded pixel")
+}
+
+func TestBackBufferCopyDrawLitAndDrawLitRange(t *testing.T) {
+	const w, h = 64, 48
+	cam := &tilemap.Camera{X: 32, Y: 24, Zoom: 1, Width: w, Height: h}
+
+	invertProg, err := core.CompileShader(`package main
+func Fragment(dst vec4, pos vec2) vec4 {
+	c := image0At(pos)
+	a := clamp(c.a, 0.0, 1.0)
+	if a <= 0.0001 {
+		return vec4(0.0)
+	}
+	rgb := clamp(c.rgb/a, 0.0, 1.0)
+	return vec4((vec3(1.0)-rgb)*a, a)
+}
+`)
+	if err != nil {
+		t.Fatalf("CompileShader: %v", err)
+	}
+
+	makeLitScene := func() (*scene.Scene, *scene.BackBufferCopy) {
+		bg := scene.NewLayer("world", scene.SpaceWorld, 0)
+		bg.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
+			d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, w, h)
+		}))
+
+		fx := scene.NewLayer("fx", scene.SpaceScreen, 5)
+		bbc := scene.NewBackBufferCopy(scene.BackBufferCopyViewport)
+		bbc.Z = 1
+		fx.AddBackBufferCopy(bbc)
+		sh := scene.NewDrawable(func(d *core.Drawing) {
+			src := bbc.Image()
+			if src.Empty() {
+				t.Error("DrawLit BackBufferCopy.Image() is empty")
+				return
+			}
+			d.DrawShader(invertProg.Paint(nil, src), 8, 8, 24, 24)
+		})
+		sh.Z = 2
+		fx.AddDrawable(sh)
+
+		hud := scene.NewLayer("hud", scene.SpaceScreen, 10)
+		hud.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
+			d.SetFillColor(core.RGB(0x00ff00)).FillRect(40, 8, 16, 16)
+		}))
+
+		sc := scene.NewScene(cam)
+		sc.AddLayer(bg)
+		sc.AddLayer(fx)
+		sc.AddLayer(hud)
+		return sc, bbc
+	}
+
+	// DrawLit: darken world by multiplying with red (leaves red = (255,0,0)), then BBC shader inverts red -> cyan!
+	scLit, bbcLit := makeLitScene()
+	dLit := core.NewDrawing(nil)
+	scLit.DrawLit(dLit, func(dst *core.Drawing, _ uint32) {
+		dst.Save()
+		dst.SetComposite(core.CompositeMultiply)
+		dst.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, w, h)
+		dst.Restore()
+	})
+	if bbcLit.Image().Empty() {
+		t.Fatal("DrawLit did not capture BackBufferCopy")
+	}
+	imgLit := renderTransitionDrawing(t, dLit, w, h)
+	assertPixelNear(t, imgLit, 4, 4, color.RGBA{R: 255, G: 0, B: 0, A: 255}, 4, "DrawLit prior red")
+	assertPixelNear(t, imgLit, 16, 16, color.RGBA{R: 0, G: 255, B: 255, A: 255}, 5, "DrawLit shader inverted cyan")
+	assertPixelNear(t, imgLit, 48, 16, color.RGBA{R: 0, G: 255, B: 0, A: 255}, 3, "DrawLit crisp HUD")
+
+	// DrawLitRange (splitZ=true)
+	scRange, bbcRange := makeLitScene()
+	dRange := core.NewDrawing(nil)
+	scRange.DrawLitRange(dRange, true, func(dst *core.Drawing, _ scene.LitRange) {
+		dst.Save()
+		dst.SetComposite(core.CompositeMultiply)
+		dst.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, w, h)
+		dst.Restore()
+	})
+	if bbcRange.Image().Empty() {
+		t.Fatal("DrawLitRange did not capture BackBufferCopy")
+	}
+	imgRange := renderTransitionDrawing(t, dRange, w, h)
+	assertPixelNear(t, imgRange, 4, 4, color.RGBA{R: 0, G: 0, B: 255, A: 255}, 4, "DrawLitRange prior blue")
+	assertPixelNear(t, imgRange, 16, 16, color.RGBA{R: 255, G: 255, B: 0, A: 255}, 5, "DrawLitRange shader inverted yellow")
+	assertPixelNear(t, imgRange, 48, 16, color.RGBA{R: 0, G: 255, B: 0, A: 255}, 3, "DrawLitRange crisp HUD")
+}
+
+func TestBackBufferCopyNonReplayablePaddingAndSemiTransparentNoDoubleBlend(t *testing.T) {
+	// 1. Non-replayable prior drawing (SetShader) + Padding > 0 (negative x0/y0) preserves pixels cleanly.
+	solidProg, err := core.CompileShader(`package main
+func Fragment(dst vec4, pos vec2) vec4 {
+	return vec4(0.8, 0.2, 0.4, 1.0)
+}
+`)
+	if err != nil {
+		t.Fatalf("CompileShader solid: %v", err)
+	}
+	const w, h = 48, 36
+	cam := &tilemap.Camera{X: 24, Y: 18, Zoom: 1, Width: w, Height: h}
+
+	bg := scene.NewLayer("bg", scene.SpaceScreen, 0)
+	bg.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
+		d.Save()
+		d.SetShader(solidProg.Paint(nil))
+		d.SetFillColor(core.RGB(0xffffff)).FillRect(4, 4, 32, 24)
+		d.Restore()
+	}))
+	bbcPad := scene.NewBackBufferCopy(scene.BackBufferCopyViewport)
+	bbcPad.Padding = 6 // x0 = -6, y0 = -6
+	fx := scene.NewLayer("fx", scene.SpaceScreen, 1)
+	fx.AddBackBufferCopy(bbcPad)
+
+	sc := scene.NewScene(cam)
+	sc.AddLayer(bg)
+	sc.AddLayer(fx)
+	d := core.NewDrawing(nil)
+	sc.Draw(d)
+	if bbcPad.Image().Empty() {
+		t.Fatal("non-replayable padded BackBufferCopy did not capture")
+	}
+	img := renderTransitionDrawing(t, d, w, h)
+	if p := img.RGBAAt(16, 16); p.A < 250 {
+		t.Fatalf("non-replayable padded BackBufferCopy pixel = %v, want opaque", p)
+	}
+
+	// 2. Unsized non-replayable BackBufferCopyRect with huge coords clamps safely without dropping drawing.
+	bbcHuge := scene.NewBackBufferCopyRect(core.Bounds{
+		Origin: core.Point{X: -10, Y: -10},
+		Size:   core.Size{Width: 6000, Height: 6000},
+	})
+	dHuge := core.NewDrawing(nil)
+	bbcHuge.Capture(dHuge, core.Size{}, func(sub *core.Drawing) {
+		sub.Save()
+		sub.SetShader(solidProg.Paint(nil))
+		sub.SetFillColor(core.RGB(0xffffff)).FillRect(4, 4, 24, 24)
+		sub.Restore()
+	})
+	if bbcHuge.Image().Empty() {
+		t.Fatal("huge BackBufferCopyRect did not capture")
+	}
+	if bbcHuge.Image().Size.Width > 4096 || bbcHuge.Image().Size.Height > 4096 {
+		t.Fatalf("huge BackBufferCopyRect was not clamped: %v", bbcHuge.Image().Size)
+	}
+
+	// 3. Semi-transparent (Alpha: 0.5) prior content before BackBufferCopy in Viewport, Rect, and chained modes
+	//    must have uniform ~128 alpha (zero double-blending!).
+	semiBG := scene.NewLayer("semi", scene.SpaceScreen, 0)
+	semiBG.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
+		d.Save()
+		d.SetAlpha(0.5)
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(4, 4, 36, 28)
+		d.Restore()
+	}))
+	for _, tc := range []struct {
+		name  string
+		setup func(*scene.Layer)
+	}{
+		{"viewport", func(l *scene.Layer) {
+			l.AddBackBufferCopy(scene.NewBackBufferCopy(scene.BackBufferCopyViewport))
+		}},
+		{"rect", func(l *scene.Layer) {
+			l.AddBackBufferCopy(scene.NewBackBufferCopyRect(core.Bounds{
+				Origin: core.Point{X: 8, Y: 8},
+				Size:   core.Size{Width: 20, Height: 16},
+			}))
+		}},
+		{"chained", func(l *scene.Layer) {
+			b1 := scene.NewBackBufferCopy(scene.BackBufferCopyViewport)
+			b1.Z = 1
+			b2 := scene.NewBackBufferCopy(scene.BackBufferCopyViewport)
+			b2.Z = 2
+			l.AddBackBufferCopy(b1)
+			l.AddBackBufferCopy(b2)
+		}},
+	} {
+		t.Run("semi_"+tc.name, func(t *testing.T) {
+			l := scene.NewLayer("bbc", scene.SpaceScreen, 5)
+			tc.setup(l)
+			scSemi := scene.NewScene(cam)
+			scSemi.AddLayer(semiBG)
+			scSemi.AddLayer(l)
+			dSemi := core.NewDrawing(nil)
+			scSemi.Draw(dSemi)
+			imgSemi := renderTransitionDrawing(t, dSemi, w, h)
+			// Inside rect (16, 16) and outside rect (6, 6) both must be ~128 alpha (NOT ~191 double-blended!).
+			assertPixelNear(t, imgSemi, 16, 16, color.RGBA{R: 128, G: 0, B: 0, A: 128}, 5, tc.name+" inside")
+			assertPixelNear(t, imgSemi, 6, 6, color.RGBA{R: 128, G: 0, B: 0, A: 128}, 5, tc.name+" outside")
+		})
+	}
+}
+
+func TestLayerCacheAsTextureDepthSortReleaseCachesSameFrameIDsAndWorldCamera(t *testing.T) {
+	// 1. Layer.CacheAsTexture preserves DepthSort = SortY (lower Y drawn behind higher Y).
+	lSort := scene.NewLayer("ysort_cache", scene.SpaceScreen, 0)
+	lSort.CacheAsTexture = true
+	lSort.DepthSort = scene.SortY
+	top := scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0x0000ff)).FillRect(4, 4, 20, 20)
+	})
+	top.Y = 30 // higher Y -> drawn on top!
+	bottom := scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(4, 4, 20, 20)
+	})
+	bottom.Y = 10 // lower Y -> drawn behind!
+	// Add higher Y FIRST so without SortY red would overwrite blue.
+	lSort.AddDrawable(top)
+	lSort.AddDrawable(bottom)
+
+	scSort := scene.NewScene(nil)
+	scSort.AddLayer(lSort)
+	dSort := core.NewDrawing(nil)
+	scSort.Draw(dSort)
+	imgSort := renderTransitionDrawing(t, dSort, 28, 28)
+	assertPixelNear(t, imgSort, 12, 12, color.RGBA{R: 0, G: 0, B: 255, A: 255}, 3, "SortY cached layer blue on top")
+
+	// 2. Scene.ReleaseCaches recurses into nested CachedGroup inside CanvasGroup.
+	var scope *core.Scope
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{}
+	})
+	nestedCached := scene.NewCachedGroup(scope, func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xffaa00)).FillRect(0, 0, 16, 16)
+	})
+	parentCG := scene.NewCanvasGroup(nil)
+	parentCG.AddCachedGroup(nestedCached)
+	lNest := scene.NewLayer("nest", scene.SpaceScreen, 0)
+	lNest.AddCanvasGroup(parentCG)
+	scNest := scene.NewScene(nil)
+	scNest.AddLayer(lNest)
+	scNest.Draw(core.NewDrawing(nil))
+	off := nestedCached.OffscreenImage()
+	if off == nil || off.Released() {
+		t.Fatal("nested CachedGroup OffscreenImage was not created")
+	}
+	scNest.ReleaseCaches()
+	if !off.Released() {
+		t.Fatal("Scene.ReleaseCaches did not release nested CachedGroup inside CanvasGroup")
+	}
+
+	// 3. Same CanvasGroup and BackBufferCopy drawn twice in one Drawing allocate distinct offscreen IDs.
+	cgDup := scene.NewCanvasGroup(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 10, 10)
+	})
+	dDup := core.NewDrawing(nil)
+	cgDup.Render(dDup)
+	cgDup.Render(dDup)
+	if len(dDup.Images) < 2 || dDup.Images[0].Offscreen == nil || dDup.Images[1].Offscreen == nil {
+		t.Fatalf("expected 2 offscreen images, got %d", len(dDup.Images))
+	}
+	if dDup.Images[0].Offscreen.ID == dDup.Images[1].Offscreen.ID {
+		t.Fatalf("same-frame repeated CanvasGroup reused offscreen ID %#x", dDup.Images[0].Offscreen.ID)
+	}
+
+	bbcDup := scene.NewBackBufferCopy(scene.BackBufferCopyViewport)
+	dDupBBC := core.NewDrawing(nil)
+	img1 := bbcDup.Capture(dDupBBC, core.Size{Width: 16, Height: 16}, func(sub *core.Drawing) {
+		sub.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, 16, 16)
+	})
+	img2 := bbcDup.Capture(dDupBBC, core.Size{Width: 16, Height: 16}, func(sub *core.Drawing) {
+		sub.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 16, 16)
+	})
+	if img1.Offscreen == nil || img2.Offscreen == nil || img1.Offscreen.ID == img2.Offscreen.ID {
+		t.Fatalf("same-frame repeated BackBufferCopy.Capture reused offscreen ID")
+	}
+
+	// 4. Semi-transparent children (0.5) inside CanvasGroup{Alpha: 0.5}:
+	//    non-overlap = 0.25 (~64), overlap = 0.5 * (0.5 + 0.5*0.5) = 0.375 (~96).
+	cgSemi := scene.NewCanvasGroup(func(d *core.Drawing) {
+		d.Save()
+		d.SetAlpha(0.5)
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(4, 4, 20, 20)
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(14, 4, 20, 20)
+		d.Restore()
+	})
+	cgSemi.SetAlpha(0.5)
+	dSemiCG := core.NewDrawing(nil)
+	cgSemi.Render(dSemiCG)
+	imgSemiCG := renderTransitionDrawing(t, dSemiCG, 40, 28)
+	assertPixelNear(t, imgSemiCG, 8, 12, color.RGBA{R: 64, G: 0, B: 0, A: 64}, 5, "semi child non-overlap ~0.25")
+	assertPixelNear(t, imgSemiCG, 18, 12, color.RGBA{R: 96, G: 0, B: 0, A: 96}, 5, "semi child overlap ~0.375")
+
+	// 5. SpaceWorld CanvasGroup under camera pan + zoom + rotation + parallax.
+	cam := &tilemap.Camera{X: 10, Y: 10, Zoom: 2, Rotation: math.Pi / 2, Width: 64, Height: 64}
+	lWorld := scene.NewLayer("world_cg", scene.SpaceWorld, 0)
+	lWorld.SetParallax(0.5, 0.5) // parallax camera at (5, 5)
+	worldCG := scene.NewCanvasGroup(func(d *core.Drawing) {
+		// Draw centered on (5, 5) -> maps to screen center (32, 32) regardless of zoom/rotation.
+		d.SetFillColor(core.RGB(0x00cc88)).FillRect(1, 1, 8, 8)
+	})
+	worldCG.SetAlpha(0.5)
+	lWorld.AddCanvasGroup(worldCG)
+	scWorld := scene.NewScene(cam)
+	scWorld.AddLayer(lWorld)
+	dWorld := core.NewDrawing(nil)
+	scWorld.Draw(dWorld)
+	imgWorld := renderTransitionDrawing(t, dWorld, 64, 64)
+	assertPixelNear(t, imgWorld, 32, 32, color.RGBA{R: 0, G: 102, B: 68, A: 128}, 5, "world camera+parallax CanvasGroup center")
+
+	// 6. Layer.Isolate + active Layer.Filters does not clip or double-pad.
+	lFilt := scene.NewLayer("iso_filt", scene.SpaceScreen, 0)
+	lFilt.Isolate = true
+	lFilt.SetOpacity(0.5)
+	lFilt.Filters = sprite.NewFilterStack(&sprite.BlurFilter{Radius: 2})
+	lFilt.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(core.RGB(0xff4400)).FillRect(12, 12, 16, 16)
+	}))
+	scFilt := scene.NewScene(nil)
+	scFilt.AddLayer(lFilt)
+	dFilt := core.NewDrawing(nil)
+	scFilt.Draw(dFilt)
+	imgFilt := renderTransitionDrawing(t, dFilt, 40, 40)
+	if p := imgFilt.RGBAAt(20, 20); p.A < 110 || p.A > 145 {
+		t.Fatalf("Layer.Isolate + Filters center pixel = %v, want ~128 alpha", p)
+	}
+}

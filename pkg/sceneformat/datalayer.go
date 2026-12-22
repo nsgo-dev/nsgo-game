@@ -706,6 +706,8 @@ func (s *BuiltScene) syncActiveStates() error {
 		}
 		if layerDirty {
 			bl.rebuildDrawablesFromSlice()
+			bl.rebuildCanvasGroupDrawItems()
+			bl.InvalidateCache()
 		}
 	}
 	if lightsDirty {
@@ -1119,9 +1121,18 @@ func (s *BuiltScene) commitStagedObjects(
 		if len(st.materialed) > 0 {
 			s.materialed = append(s.materialed, st.materialed...)
 		}
-		for _, dr := range st.drawables {
-			bl.insertDrawable(dr)
+		if cgOwner := st.parent.enclosingCanvasGroup(); cgOwner != nil {
+			for _, dr := range st.drawables {
+				cgOwner.insertCanvasGroupDrawable(dr)
+			}
+			cgOwner.InvalidateCache()
+		} else {
+			for _, dr := range st.drawables {
+				bl.insertDrawable(dr)
+			}
+			bl.InvalidateCache()
 		}
+		bl.appendSubtreeSkeletons(st.rootBO)
 		if len(st.notifiers) > 0 {
 			if s.notifierByObject == nil {
 				s.notifierByObject = make(map[*BuiltObject]*ScreenNotifier, len(st.notifiers))

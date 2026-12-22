@@ -346,9 +346,12 @@ type BuiltLayer struct {
 	// drawables keeps every live drawable in exact ascending Z order so runtime inserts/removals maintain Z order and batch splitting.
 	drawables []layerDrawable
 	// batchPool recycles emptied sprite.Batch structs for zero-allocation steady-state spawning.
-	batchPool    []*sprite.Batch
-	isolateOffID uint64
-	texCache     *retainedTextureCache
+	batchPool         []*sprite.Batch
+	isolateSlots      []uint64
+	isolateLastTarget *core.Drawing
+	isolateLastOps    int
+	isolateTargetUses int
+	texCache          *retainedTextureCache
 }
 
 type layerDrawItem struct {
@@ -418,7 +421,8 @@ type BuiltObject struct {
 	Hidden bool
 	// LightMask is the 32-bit 2D light mask bitmask resolved from Doc.LightMask (inheriting parent or layer LightMask when unset); 0 marks an unlit object drawn right after its layer's light pass, above the layer's lit content.
 	LightMask uint32
-	// CanvasGroup holds the offscreen subtree compositing settings from Doc.CanvasGroup, or nil when not configured.
+	// CanvasGroup holds the offscreen subtree compositing settings cloned from Doc.CanvasGroup, or nil when not configured.
+	// Runtime mutations to CanvasGroup take effect immediately on subsequent draws (falling back to Doc.CanvasGroup only when CanvasGroup is nil).
 	CanvasGroup *CanvasGroupDoc
 	// CanvasGroupColorMatrix optionally applies a runtime 4x5 color transform when compositing CanvasGroup.
 	CanvasGroupColorMatrix *sprite.ColorMatrix
@@ -447,6 +451,10 @@ type BuiltObject struct {
 	cgDrawItems        []layerDrawItem
 	cgSlots            []uint64
 	cgDepth            int
+	cgLastTarget       *core.Drawing
+	cgLastTargetOps    int
+	cgTargetUses       int
+	cgOwner            *BuiltObject
 	cgCache            *retainedTextureCache
 	backBufferImage    core.ImageSource
 	backBufferBounds   core.Bounds
@@ -753,10 +761,14 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 			for _, bo := range bl.Objects {
 				built.applyInitialDataLayerActivity(bo, DataLayerActive)
 			}
+			bl.rebuildCanvasGroupDrawItems()
 		}
 
 		bl.Batches, bl.Skeletons, bl.Lines, bl.Polygons, bl.TilingSprites, bl.NineSlices, bl.drawItems = groupLayerDrawables(drawables)
 		bl.drawables = drawables
+		for _, bo := range bl.Objects {
+			bl.appendSubtreeSkeletons(bo)
+		}
 		built.Layers = append(built.Layers, bl)
 	}
 
@@ -1072,6 +1084,11 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	if bo.CanvasGroup != nil {
 		_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
 		bo.cgDrawables = cgDrawables
+		for _, dr := range cgDrawables {
+			if owner := dr.owner(); owner != nil && owner != bo {
+				owner.cgOwner = bo
+			}
+		}
 		*drawables = append(*drawables, layerDrawable{z: od.Z, canvasGroup: bo})
 	}
 	return bo, nil
@@ -1548,6 +1565,9 @@ func (bo *BuiltObject) computeAppearance(parent *BuiltObject, od *ObjectDoc, vis
 		cgTint := parseColorOrWhite(cg.Tint)
 		bo.cgAlpha = parentAlpha * od.EffectiveAlpha() * cg.EffectiveAlpha()
 		bo.cgModulate = multiplyColor(multiplyColor(parentMod, ownMod), cgTint)
+		if bo.cgModulate&0xff == 0 {
+			bo.cgAlpha = 0
+		}
 		bo.WorldAlpha = 1
 		bo.inheritedModulate = opaqueWhite
 		bo.hasInheritedMod = true
@@ -1872,7 +1892,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 	if s.SkipLights2D || s.Lights2D == nil {
 		totalBBC := 0
 		for _, layer := range s.Layers {
-			totalBBC += layer.countActiveBackBufferCopies(s.CullMask)
+			totalBBC += layer.countActiveBackBufferCopies(s.Modulate, s.CullMask)
 		}
 		if totalBBC > 0 {
 			s.drawWithBackBufferCopies(d, vw, vh, totalBBC, drawOneLayer)
@@ -1889,20 +1909,26 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		}
 		return
 	}
-	if s.HasBackground && vw > 0 && vh > 0 {
-		d.Save().SetFillColor(s.BackgroundColor).FillRect(0, 0, vw, vh).Restore()
-	}
 
 	var visible []*BuiltLayer
+	totalBBC := 0
 	for _, layer := range s.Layers {
 		if !layer.Visible || !visibilityMatches(layer.VisibilityLayers, s.CullMask) {
 			continue
 		}
 		visible = append(visible, layer)
+		totalBBC += layer.countActiveBackBufferCopies(s.Modulate, s.CullMask)
 	}
 	hasMasks := s.lights2DHasItemMasks()
 	hasLayerRange := s.Lights2D.HasLayerRangeBounds()
 	hasZRange := s.Lights2D.HasZRangeBounds()
+	if totalBBC > 0 {
+		s.drawLitWithBackBufferCopies(d, visible, vw, vh, totalBBC, hasMasks, hasLayerRange, hasZRange, drawOneLayer, drawOneLayerZ)
+		return
+	}
+	if s.HasBackground && vw > 0 && vh > 0 {
+		d.Save().SetFillColor(s.BackgroundColor).FillRect(0, 0, vw, vh).Restore()
+	}
 	if !hasLayerRange && !hasZRange {
 		s.DrawLayersLit(d, visible, vw, vh, drawOneLayer, func(dst *core.Drawing, mask uint32) {
 			if hasMasks {
@@ -2266,6 +2292,8 @@ func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, la
 	}
 	if !rx && !ry {
 		layer.drawWithModulateScopeFilteredZ(d, layerView, s.CacheScope, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
+	} else if !hasZ && layer.Isolate && !layer.CacheAsTexture {
+		layer.drawRepeatedIsolated(d, minCol, maxCol, minRow, maxRow, rx, ry, s.CacheScope, s.Modulate, s.CullMask, lightFilter)
 	} else {
 		for row := minRow; row <= maxRow; row++ {
 			var ty float32

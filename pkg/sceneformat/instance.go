@@ -564,9 +564,18 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 	if len(materialed) > 0 {
 		s.materialed = append(s.materialed, materialed...)
 	}
-	for _, dr := range drawables {
-		bl.insertDrawable(dr)
+	if cgOwner := parent.enclosingCanvasGroup(); cgOwner != nil {
+		for _, dr := range drawables {
+			cgOwner.insertCanvasGroupDrawable(dr)
+		}
+		cgOwner.InvalidateCache()
+	} else {
+		for _, dr := range drawables {
+			bl.insertDrawable(dr)
+		}
+		bl.InvalidateCache()
 	}
+	bl.appendSubtreeSkeletons(rootBO)
 
 	if len(notifiers) > 0 {
 		if s.notifierByObject == nil {
@@ -1200,6 +1209,7 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 		}
 		if dr.canvasGroup != nil {
 			l.drawItems = append(l.drawItems, layerDrawItem{canvasGroup: dr.canvasGroup})
+			l.appendSubtreeSkeletons(dr.canvasGroup)
 			continue
 		}
 		if dr.backBuffer != nil {
@@ -1302,6 +1312,12 @@ func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 			l.drawItems = kept
 		}
 	}
+	if cgOwner := bo.cgOwner; cgOwner != nil && cgOwner != bo {
+		cgOwner.removeCanvasGroupDrawable(bo)
+		cgOwner.InvalidateCache()
+		bo.cgOwner = nil
+	}
+	l.InvalidateCache()
 }
 
 // --- Shared helpers for Instantiate & InstancePool ---
@@ -1685,6 +1701,11 @@ func buildSubtreeObject(
 	if bo.CanvasGroup != nil {
 		_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
 		bo.cgDrawables = cgDrawables
+		for _, dr := range cgDrawables {
+			if owner := dr.owner(); owner != nil && owner != bo {
+				owner.cgOwner = bo
+			}
+		}
 		*drawables = append(*drawables, layerDrawable{z: od.Z, canvasGroup: bo})
 	}
 	return bo, nil
