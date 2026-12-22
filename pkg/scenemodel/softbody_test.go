@@ -231,3 +231,138 @@ func TestSoftBodyBridgeTwoWayTrampolineWithPhysicsWorld(t *testing.T) {
 		t.Fatalf("dynamic rigid sphere did not rebound off scenemodel softBody3d trampoline (final pos=%+v vel=%+v)", sphere.Pos, sphere.Vel)
 	}
 }
+
+func TestSoftBodyBridgeDoesNotAliasSharedPrimitiveMeshes(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "static_box", Mesh: "box", X: -4, Y: 1},
+				{
+					ID:   "soft_a",
+					Mesh: "box",
+					X:    0, Y: 2.0,
+					SoftBody3D: &sceneformat.SoftBody3DDoc{
+						Mode:      sceneformat.SoftBody3DShapeMatching,
+						Stiffness: sceneformat.Float32(0.35),
+					},
+				},
+				{
+					ID:   "soft_b",
+					Mesh: "box",
+					X:    4, Y: 4.0,
+					SoftBody3D: &sceneformat.SoftBody3DDoc{
+						Mode:             sceneformat.SoftBody3DTetMesh,
+						VolumeCompliance: 1e-5,
+					},
+				},
+			},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	var staticDraw *scenemodel.Drawable
+	for _, d := range built.Drawables {
+		if d.Object == "static_box" {
+			staticDraw = d
+		}
+	}
+	if staticDraw == nil {
+		t.Fatal("missing static_box drawable")
+	}
+	origStaticPos := append([]float32(nil), staticDraw.Parts[0].Mesh.Positions[0].Y)
+	origStaticNorm := staticDraw.Parts[0].Mesh.Normals[0]
+
+	br, err := scenemodel.BuildSoftBodies(built, nil)
+	if err != nil {
+		t.Fatalf("BuildSoftBodies: %v", err)
+	}
+	idStatic := staticDraw.Parts[0].MeshID
+	idA := br.Bodies["soft_a"].Drawable.Parts[0].MeshID
+	idB := br.Bodies["soft_b"].Drawable.Parts[0].MeshID
+	if idStatic == idA || idStatic == idB || idA == idB {
+		t.Fatalf("expected unique MeshIDs for static and soft boxes, got static=%d soft_a=%d soft_b=%d", idStatic, idA, idB)
+	}
+
+	const dt = time.Second / 60
+	for range 20 {
+		br.Step(dt)
+	}
+	if staticDraw.Parts[0].Mesh.Positions[0].Y != origStaticPos[0] || staticDraw.Parts[0].Mesh.Normals[0] != origStaticNorm {
+		t.Fatalf("static box mesh was mutated by soft-body Sync: posY=%v norm=%+v",
+			staticDraw.Parts[0].Mesh.Positions[0].Y, staticDraw.Parts[0].Mesh.Normals[0])
+	}
+}
+
+func TestSoftBodyBridgeExplicitZeroDefaultsSubstepsAndRestitution(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:   "cloth",
+				Mesh: "plane",
+				Y:    1.5,
+				SoftBody3D: &sceneformat.SoftBody3DDoc{
+					Mode:           sceneformat.SoftBody3DCloth,
+					Cols:           2,
+					Rows:           2,
+					Friction:       sceneformat.Float32(0),
+					BendCompliance: sceneformat.Float32(0),
+					Restitution:    0.45,
+					Substeps:       3,
+					Iterations:     2,
+					Pins:           []string{"topLeft"},
+				},
+			}},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	br, err := scenemodel.BuildSoftBodies(built, nil)
+	if err != nil {
+		t.Fatalf("BuildSoftBodies: %v", err)
+	}
+	sw := br.SoftWorld
+	if sw.Substeps != 3 || sw.Iterations != 2 {
+		t.Fatalf("expected below-default substeps=3 iterations=2, got substeps=%d iterations=%d", sw.Substeps, sw.Iterations)
+	}
+	for i, p := range sw.Particles {
+		if p.Friction != 0 {
+			t.Fatalf("particle %d friction = %v, want explicit 0", i, p.Friction)
+		}
+		if math.Abs(float64(p.Restitution-0.45)) > 1e-6 {
+			t.Fatalf("particle %d restitution = %v, want 0.45", i, p.Restitution)
+		}
+	}
+	for i, b := range sw.Bendings {
+		if b.Compliance != 0 {
+			t.Fatalf("bending %d compliance = %v, want explicit 0", i, b.Compliance)
+		}
+	}
+
+	// Tear both vertical center edges to create a pinch split at center vertex (1,1)
+	// and verify the duplicated vertex preserves its source UV (0.5, 0.5).
+	sb := br.Bodies["cloth"]
+	sw.TearEdge(sb.Tearable, sb.Grid.Index(1, 0), sb.Grid.Index(1, 1))
+	splits, tore := sw.TearEdge(sb.Tearable, sb.Grid.Index(1, 1), sb.Grid.Index(1, 2))
+	if !tore || len(splits) == 0 {
+		t.Fatalf("expected pinch split on vertical cut, tore=%v splits=%v", tore, splits)
+	}
+	br.Sync()
+	uvs := sb.Drawable.Parts[0].Mesh.UVs
+	if len(uvs) != len(sb.Tearable.Particles) {
+		t.Fatalf("UV count %d != particle count %d", len(uvs), len(sb.Tearable.Particles))
+	}
+	lastUV := uvs[len(uvs)-1]
+	if math.Abs(float64(lastUV.X-0.5)) > 1e-5 || math.Abs(float64(lastUV.Y-0.5)) > 1e-5 {
+		t.Fatalf("duplicated pinch vertex UV = %+v, want (0.5, 0.5)", lastUV)
+	}
+	// Reset restores clean rest state without panics.
+	br.Reset()
+}

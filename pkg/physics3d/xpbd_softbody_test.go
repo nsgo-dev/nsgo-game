@@ -820,3 +820,358 @@ func TestSoftWorldNewFeaturesDeterminismAndParallel(t *testing.T) {
 		t.Fatalf("parallel determinism mismatch (Workers=1 vs 4): (%#x,%#x) vs (%#x,%#x)", s1, w1, s4, w4)
 	}
 }
+
+func TestSoftWorldTwoWayMomentumConservationAndSubstepIndependence(t *testing.T) {
+	const dt = time.Second / 60
+
+	run := func(substeps int, restitution float32) (pVelY, bVelY float32) {
+		world := physics3d.NewWorld()
+		world.Gravity = physics3d.Vec3{}
+		sphere := world.AddBody(physics3d.NewDynamicBody(
+			physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}),
+			physics3d.Vec3{Y: 0},
+			1.0,
+		))
+		sphere.LinearDamping = 0
+		sphere.AngularDamping = 0
+		sphere.Friction = 0
+		sphere.Restitution = restitution
+
+		sw := physics3d.NewSoftWorld()
+		sw.World = world
+		sw.Gravity = physics3d.Vec3{}
+		sw.Damping = 0
+		sw.Substeps = substeps
+		sw.Iterations = 6
+		sw.AddParticle(physics3d.Particle{
+			Pos:         physics3d.Vec3{Y: 0.42},
+			Vel:         physics3d.Vec3{Y: -10.0},
+			InvMass:     1.0, // mass = 1.0, equal to sphere
+			Radius:      0.1,
+			Friction:    0,
+			Restitution: restitution,
+		})
+
+		for range 4 {
+			world.Step(dt)
+			sw.Step(dt)
+			assertBodyFinite(t, sphere)
+			assertAllParticlesFinite(t, sw)
+		}
+		return sw.Particles[0].Vel.Y, sphere.Vel.Y
+	}
+
+	// Inelastic (e = 0): equal masses -> both move at -5.0, momentum conserved = -10.0.
+	p4Inel, b4Inel := run(4, 0)
+	p8Inel, b8Inel := run(8, 0)
+	for _, tc := range []struct {
+		name   string
+		pv, bv float32
+	}{
+		{"substeps=4 inelastic", p4Inel, b4Inel},
+		{"substeps=8 inelastic", p8Inel, b8Inel},
+	} {
+		mom := tc.pv + tc.bv
+		if math.Abs(float64(mom+10.0)) > 0.1 {
+			t.Fatalf("%s momentum not conserved: p=%v b=%v sum=%v want -10", tc.name, tc.pv, tc.bv, mom)
+		}
+		if math.Abs(float64(tc.bv+5.0)) > 0.25 {
+			t.Fatalf("%s body vel = %v, want ~-5.0", tc.name, tc.bv)
+		}
+	}
+	if math.Abs(float64(b4Inel-b8Inel)) > 0.1 {
+		t.Fatalf("inelastic substep dependence: sub4=%v vs sub8=%v", b4Inel, b8Inel)
+	}
+
+	// Elastic (e = 1.0): equal masses -> complete momentum exchange (p ~ 0, b ~ -10).
+	p4El, b4El := run(4, 1.0)
+	p8El, b8El := run(8, 1.0)
+	for _, tc := range []struct {
+		name   string
+		pv, bv float32
+	}{
+		{"substeps=4 elastic", p4El, b4El},
+		{"substeps=8 elastic", p8El, b8El},
+	} {
+		mom := tc.pv + tc.bv
+		if math.Abs(float64(mom+10.0)) > 0.15 {
+			t.Fatalf("%s momentum not conserved: p=%v b=%v sum=%v want -10", tc.name, tc.pv, tc.bv, mom)
+		}
+		if math.Abs(float64(tc.bv+10.0)) > 0.5 {
+			t.Fatalf("%s body vel = %v, want ~-10.0", tc.name, tc.bv)
+		}
+	}
+	if math.Abs(float64(b4El-b8El)) > 0.2 {
+		t.Fatalf("elastic substep dependence: sub4=%v vs sub8=%v", b4El, b8El)
+	}
+}
+
+func TestSoftWorldAttachedAndCollidingDynamicBody(t *testing.T) {
+	const dt = time.Second / 60
+
+	world := physics3d.NewWorld()
+	box := world.AddBody(physics3d.NewDynamicBody(
+		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.3, Y: 0.3, Z: 0.3}}),
+		physics3d.Vec3{X: 0, Y: 2.0, Z: 0},
+		3.0,
+	))
+
+	sw := physics3d.NewSoftWorld()
+	sw.World = world
+	rope := sw.AddRope(physics3d.RopeConfig{
+		Start:    physics3d.Vec3{X: 0, Y: 4.3, Z: 0},
+		End:      physics3d.Vec3{X: 0, Y: 2.3, Z: 0},
+		Segments: 6, TotalMass: 0.3, Compliance: 0, PinStart: true,
+	})
+	sw.AttachBody(rope[len(rope)-1], box, physics3d.Vec3{Y: 0.3}, 0)
+
+	// Projectile soft particle hitting the hanging attached box from the -X side.
+	proj := sw.AddParticle(physics3d.Particle{
+		Pos:         physics3d.Vec3{X: -0.6, Y: 2.0, Z: 0},
+		Vel:         physics3d.Vec3{X: 12.0},
+		InvMass:     0.5, // mass = 2.0
+		Radius:      0.1,
+		Restitution: 0.3,
+	})
+
+	const restLen = float32(2.0)
+	for step := range 40 {
+		world.Step(dt)
+		sw.Step(dt)
+		assertBodyFinite(t, box)
+		assertAllParticlesFinite(t, sw)
+
+		anchorWorld := box.Pos.Add(box.Rot.RotateVec(physics3d.Vec3{Y: 0.3}))
+		if d := anchorWorld.Dist(physics3d.Vec3{X: 0, Y: 4.3, Z: 0}); d > restLen*1.03 {
+			t.Fatalf("step %d: attachment clobbered by collision: dist=%.4f > %.4f", step, d, restLen*1.03)
+		}
+	}
+	if box.Pos.X <= 0.05 {
+		t.Fatalf("expected projectile particle to push attached box in +X, got box.Pos=%+v (proj.Vel=%+v)", box.Pos, sw.Particles[proj].Vel)
+	}
+}
+
+func TestSoftWorldTearableClothNoBridgingConstraints(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cols, rows int
+	}{
+		{"2x1", 2, 1},
+		{"2x2", 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := physics3d.NewSoftWorld()
+			sw.Gravity = physics3d.Vec3{}
+			grid, mesh := sw.AddTearableCloth(physics3d.ClothConfig{
+				Width: 2.0, Height: 1.0, Cols: tc.cols, Rows: tc.rows, MeshSelfContact: true,
+			})
+			// Cut down the middle column c = 1 across every row.
+			for r := 0; r < tc.rows; r++ {
+				sw.TearEdge(mesh, grid.Index(1, r), grid.Index(1, r+1))
+			}
+
+			// Calling TearBrokenConstraints with no new breaks must report 0 newly torn edges.
+			if _, n := sw.TearBrokenConstraints(mesh); n != 0 {
+				t.Fatalf("expected 0 newly torn edges on idempotent second TearBrokenConstraints, got %d", n)
+			}
+
+			// Collect connected components of remaining triangles.
+			leftCol := make(map[int]bool)
+			rightCol := make(map[int]bool)
+			for r := 0; r <= tc.rows; r++ {
+				leftCol[grid.Index(0, r)] = true
+				rightCol[grid.Index(tc.cols, r)] = true
+			}
+			// Flood-fill via unbroken DistanceConstraints starting from leftCol.
+			adj := make(map[int][]int)
+			for _, d := range sw.Distances {
+				if d.Broken {
+					continue
+				}
+				adj[d.A] = append(adj[d.A], d.B)
+				adj[d.B] = append(adj[d.B], d.A)
+			}
+			visited := make(map[int]bool)
+			var queue []int
+			for v := range leftCol {
+				visited[v] = true
+				queue = append(queue, v)
+			}
+			for len(queue) > 0 {
+				cur := queue[0]
+				queue = queue[1:]
+				for _, nxt := range adj[cur] {
+					if !visited[nxt] {
+						visited[nxt] = true
+						queue = append(queue, nxt)
+					}
+				}
+			}
+			for rv := range rightCol {
+				if visited[rv] {
+					t.Fatalf("intact DistanceConstraint still bridges left and right halves after middle cut (reached particle %d)", rv)
+				}
+			}
+		})
+	}
+}
+
+func TestSoftWorldShapeMatchingNonUniformMassAndSubstepConsistency(t *testing.T) {
+	const dt = time.Second / 60
+	corners := [8]physics3d.Vec3{
+		{X: -0.4, Y: -0.4, Z: -0.4}, {X: +0.4, Y: -0.4, Z: -0.4},
+		{X: +0.4, Y: +0.4, Z: -0.4}, {X: -0.4, Y: +0.4, Z: -0.4},
+		{X: -0.4, Y: -0.4, Z: +0.4}, {X: +0.4, Y: -0.4, Z: +0.4},
+		{X: +0.4, Y: +0.4, Z: +0.4}, {X: -0.4, Y: +0.4, Z: +0.4},
+	}
+
+	// 1. Non-uniform mass momentum conservation (masses 1..8) for both Compliance > 0 and Stiffness mode.
+	for _, tc := range []struct {
+		name string
+		opts physics3d.ShapeMatchingOptions
+	}{
+		{"compliant", physics3d.ShapeMatchingOptions{Compliance: 1e-4}},
+		{"stiffness", physics3d.ShapeMatchingOptions{Stiffness: 0.35}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := physics3d.NewSoftWorld()
+			sw.Gravity = physics3d.Vec3{}
+			sw.Damping = 0
+			ids := make([]int, 8)
+			initVel := physics3d.Vec3{X: 2.0, Y: -1.0, Z: 0.5}
+			var totalMass float64
+			for i, c := range corners {
+				m := float32(i + 1)
+				totalMass += float64(m)
+				ids[i] = sw.AddParticle(physics3d.Particle{Pos: c, Vel: initVel, InvMass: 1 / m})
+			}
+			if _, err := sw.AddShapeMatching(ids, tc.opts); err != nil {
+				t.Fatalf("AddShapeMatching: %v", err)
+			}
+			// Asymmetric deformation to trigger non-uniform-mass corrections.
+			sw.Particles[ids[0]].Pos.X -= 0.15
+			sw.Particles[ids[7]].Pos.Y += 0.18
+			for range 30 {
+				sw.Step(dt)
+				assertAllParticlesFinite(t, sw)
+			}
+			var mom physics3d.Vec3
+			for i, id := range ids {
+				mom = mom.Add(sw.Particles[id].Vel.Scale(float32(i + 1)))
+			}
+			comVel := mom.Scale(float32(1.0 / totalMass))
+			if comVel.Dist(initVel) > 1e-3 {
+				t.Fatalf("non-uniform mass momentum drifted: comVel=%+v want %+v", comVel, initVel)
+			}
+		})
+	}
+
+	// 2. Substep consistency (Substeps=4 vs Substeps=8) for stiffness mode.
+	measureResidual := func(substeps int) float32 {
+		sw := physics3d.NewSoftWorld()
+		sw.Gravity = physics3d.Vec3{}
+		sw.Damping = 0
+		sw.Substeps = substeps
+		sw.Iterations = 6
+		ids := make([]int, 8)
+		for i, c := range corners {
+			ids[i] = sw.AddParticle(physics3d.Particle{Pos: c, InvMass: 1.0})
+		}
+		if _, err := sw.AddShapeMatching(ids, physics3d.ShapeMatchingOptions{Stiffness: 0.25}); err != nil {
+			t.Fatalf("AddShapeMatching: %v", err)
+		}
+		// Stretch along X by 50% (x -> 1.5x).
+		for _, id := range ids {
+			sw.Particles[id].Pos.X *= 1.5
+		}
+		sw.Step(dt)
+		return sw.Particles[ids[1]].Pos.X - sw.Particles[ids[0]].Pos.X
+	}
+	w4 := measureResidual(4)
+	w8 := measureResidual(8)
+	// With Stiffness = 0.25 (not collapsed to rigid 0.8), 1 step should pull 1.2 toward 0.8 partially (~1.05..1.15).
+	if w8 < 0.9 || w8 > 1.18 {
+		t.Fatalf("Stiffness=0.25 collapsed or did not relax: width=%v (rest=0.8, init=1.2)", w8)
+	}
+	if math.Abs(float64(w4-w8)) > 0.05 {
+		t.Fatalf("shape-matching stiffness depended strongly on Substeps: sub4=%v vs sub8=%v", w4, w8)
+	}
+}
+
+func TestSoftWorldPressureValidationOpenMeshAndAddPressureFlip(t *testing.T) {
+	sw := physics3d.NewSoftWorld()
+	// Open surface (missing one face of a tetrahedron -> boundary edges with count=1) must be rejected.
+	verts := []math3d.Vec3{{}, {X: 1}, {Y: 1}, {Z: 1}}
+	openTris := [][3]int{{0, 1, 2}, {0, 2, 3}, {0, 3, 1}}
+	if _, err := sw.AddPressureMesh(verts, openTris, physics3d.PressureMeshOptions{}); err == nil {
+		t.Fatal("expected AddPressureMesh to reject open surface mesh")
+	}
+
+	// AddPressure with restVolume <= 0 on an inward-wound tetrahedron flips winding to positive RestVolume.
+	ids := make([]int, 4)
+	for i, v := range verts {
+		ids[i] = sw.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{X: v.X, Y: v.Y, Z: v.Z}, InvMass: 1})
+	}
+	inward := [][3]int{
+		{ids[0], ids[1], ids[2]},
+		{ids[0], ids[3], ids[1]},
+		{ids[0], ids[2], ids[3]},
+		{ids[1], ids[3], ids[2]},
+	}
+	// Ensure we pass inward winding (negative signed volume).
+	if signedMeshVolume(sw, inward) > 0 {
+		for i := range inward {
+			inward[i][1], inward[i][2] = inward[i][2], inward[i][1]
+		}
+	}
+	ci := sw.AddPressure(inward, 0, 1.0, 0)
+	if sw.Pressures[ci].RestVolume <= 0 {
+		t.Fatalf("AddPressure did not flip inward-wound mesh to positive RestVolume: got %v", sw.Pressures[ci].RestVolume)
+	}
+	if v := signedMeshVolume(sw, sw.Pressures[ci].Triangles); v <= 0 {
+		t.Fatalf("AddPressure stored triangles still inward-wound: signedVol=%v", v)
+	}
+}
+
+func TestSoftWorldMaxForceTensionOnly(t *testing.T) {
+	const dt = time.Second / 60
+
+	// Single-substep pure compression must NOT break a tension-only MaxForce constraint.
+	swComp := physics3d.NewSoftWorld()
+	swComp.Gravity = physics3d.Vec3{}
+	swComp.Substeps = 1
+	a := swComp.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{X: 0}, Pinned: true})
+	b := swComp.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{X: 0.5}, InvMass: 0.1}) // compressed to 0.5 of rest 1.0
+	ci := swComp.AddDistance(a, b, 1.0, 0)
+	swComp.Distances[ci].MaxForce = 5.0
+	swComp.Step(dt)
+	if swComp.Distances[ci].Broken {
+		t.Fatal("MaxForce constraint broke under pure compression; expected tension-only breaking")
+	}
+
+	// Steady multi-substep compressive load (200N downward on vertical strut) must NOT break MaxForce=50N.
+	swSteadyComp := physics3d.NewSoftWorld()
+	swSteadyComp.Gravity = physics3d.Vec3{Y: -20}
+	sa := swSteadyComp.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{Y: 0}, Pinned: true})
+	sb := swSteadyComp.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{Y: 1.0}, InvMass: 0.1}) // mass 10kg -> 200N downward
+	sci := swSteadyComp.AddDistance(sa, sb, 1.0, 0)
+	swSteadyComp.Distances[sci].MaxForce = 50.0
+	for range 10 {
+		swSteadyComp.Step(dt)
+	}
+	if swSteadyComp.Distances[sci].Broken {
+		t.Fatal("MaxForce constraint broke under steady multi-substep compression")
+	}
+
+	// Tension exceeding MaxForce MUST break it (both immediate stretch and steady tensile load).
+	swTens := physics3d.NewSoftWorld()
+	swTens.Gravity = physics3d.Vec3{Y: 20} // 200N upward tension > 50N
+	ta := swTens.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{Y: 0}, Pinned: true})
+	tb := swTens.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{Y: 1.0}, InvMass: 0.1})
+	tci := swTens.AddDistance(ta, tb, 1.0, 0)
+	swTens.Distances[tci].MaxForce = 50.0
+	swTens.Step(dt)
+	if !swTens.Distances[tci].Broken {
+		t.Fatal("MaxForce constraint did not break under excessive tension")
+	}
+}

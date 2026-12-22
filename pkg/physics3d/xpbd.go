@@ -71,7 +71,7 @@ func (p *Particle) effectiveInvMass() float64 {
 // When MaxOnly is true, the constraint acts as a unilateral tether that only pulls
 // particles together when their separation exceeds RestLength.
 // Set BreakStretch > 0 (relative length ratio dist/RestLength, or absolute distance when
-// RestLength == 0) or MaxForce > 0 (XPBD tension |lambda|/dt^2) to make the constraint
+// RestLength == 0) or MaxForce > 0 (XPBD tension -lambda/dt^2) to make the constraint
 // tearable; once exceeded, Broken is set to true and subsequent iterations skip it.
 type DistanceConstraint struct {
 	A, B         int
@@ -897,6 +897,44 @@ func (sw *SoftWorld) saveBodyHistory(b *Body, pos vec3d, rot quatd) {
 	sw.bodyHistory = append(sw.bodyHistory, rigidBodyPose3D{body: b, pos: pos, rot: rot})
 }
 
+// ClearBodyHistory clears cached rigid-body poses used for substep interpolation
+// (for example when resetting a scene to its rest state).
+func (sw *SoftWorld) ClearBodyHistory() {
+	if sw == nil {
+		return
+	}
+	sw.bodyHistory = sw.bodyHistory[:0]
+}
+
+func (sw *SoftWorld) pruneBodyHistory(worldBodies []*Body, tracked []trackedBody3D) {
+	if len(sw.bodyHistory) == 0 {
+		return
+	}
+	kept := sw.bodyHistory[:0]
+	for _, h := range sw.bodyHistory {
+		alive := false
+		for _, b := range worldBodies {
+			if b == h.body {
+				alive = true
+				break
+			}
+		}
+		if !alive {
+			for ti := range tracked {
+				if tracked[ti].body == h.body {
+					alive = true
+					break
+				}
+			}
+		}
+		if alive {
+			kept = append(kept, h)
+		}
+	}
+	clear(sw.bodyHistory[len(kept):])
+	sw.bodyHistory = kept
+}
+
 type collisionHit3D struct {
 	hit    bool
 	normal vec3d
@@ -1065,6 +1103,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		pressGrad = make([]vec3d, len(sw.Particles))
 		pressMark = make([]int, len(sw.Particles))
 	}
+	var shapeDeltaBuf []vec3d
 
 	syncRigidAttached := func() {
 		for ai := range sw.Attachments {
@@ -1093,17 +1132,29 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			}
 		}
 		if hasDynamicBodies {
+			clear(dynRestHits)
 			for bi := range dynBodies {
 				db := &dynBodies[bi]
 				if !db.active {
 					continue
 				}
+				db.substepCorrPos = vec3d{}
+				db.substepCorrAng = vec3d{}
+				db.substepTouched = false
 				if db.trackedIdx >= 0 {
 					tb := &tracked[db.trackedIdx]
+					db.substepStartCOM = db.worldCOM()
+					db.substepStartRot = db.curRot
 					db.curPos = tb.curPos
 					db.curRot = tb.curRot
 					db.invIWorld = bodyWorldInvInertiaAt(db.body, db.curRot, db.locks)
+					db.substepPreVel = db.curVel
+					db.substepPreAng = db.curAngVel
 				} else {
+					db.substepStartCOM = db.worldCOM()
+					db.substepStartRot = db.curRot
+					db.substepPreVel = db.curVel
+					db.substepPreAng = db.curAngVel
 					db.curPos = db.curPos.add(db.stepDPos)
 					if db.stepDRot.lenSq() > 0 {
 						db.curRot = integrateQuatd(db.curRot, db.stepDRot)
@@ -1158,6 +1209,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		}
 		for i := range sw.Pressures {
 			sw.Pressures[i].lambda = 0
+		}
+		for i := range sw.ShapeMatchings {
+			clear(sw.ShapeMatchings[i].lambdas)
 		}
 		for i := range sw.Attachments {
 			sw.Attachments[i].lambda = 0
@@ -1236,7 +1290,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 
 			// Polar shape-matching constraints.
 			for si := range sw.ShapeMatchings {
-				sw.solveShapeMatching3D(&sw.ShapeMatchings[si], pos, invHSq, rigidAttachForParticle)
+				shapeDeltaBuf = sw.solveShapeMatching3D(&sw.ShapeMatchings[si], pos, invHSq, substeps, iters, rigidAttachForParticle, shapeDeltaBuf)
 			}
 
 			// Compliant rigid attachments.
@@ -1260,6 +1314,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 
 			// Resolve collisions against 3D world bodies, triangle meshes, and heightfields.
 			if sw.World != nil {
+				if hasDynamicBodies {
+					syncTrackedDynBodies(dynBodies, tracked, bodyShapes, bodyBounds)
+				}
 				collideRange := func(lo, hi int) {
 					for i := lo; i < hi; i++ {
 						if rigidAttachForParticle[i] >= 0 {
@@ -1315,6 +1372,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		} else {
 			velRange(0, len(sw.Particles))
 		}
+		if hasDynamicBodies {
+			finishDynSubstep(sw, dynBodies, dynRestHits, vel, extAccel, h, invH)
+		}
 	}
 
 	// Write back particle state and clear accumulated forces.
@@ -1344,6 +1404,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		} else {
 			b.Pos = tb.curPos.toVec3()
 			b.Rot = tb.curRot.toQuat()
+			b.refreshInvICache()
 			if tb.corrPos.lenSq() > 0 || tb.corrAng.lenSq() > 0 {
 				b.Wake()
 				b.Vel = toVec3d(b.Vel).add(maskVec3dLinear(tb.corrPos.scale(invDt), tb.locks)).toVec3()
@@ -1355,8 +1416,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		sw.saveBodyHistory(b, toVec3d(b.Pos), toQuatd(b.Rot))
 	}
 	if hasDynamicBodies {
-		applyDynBodyWriteback(sw, dynBodies, dynRestHits, extAccel, h, invDt)
+		applyDynBodyWriteback(sw, dynBodies)
 	}
+	sw.pruneBodyHistory(worldBodies, tracked)
 }
 
 func (sw *SoftWorld) solveDistance3D(
@@ -1449,7 +1511,7 @@ func (sw *SoftWorld) solveDistance3D(
 	} else {
 		newLambda = c.lambda + dLambda
 	}
-	if c.MaxForce > 0 && float64(math.Abs(newLambda)*invHSq) > float64(c.MaxForce) {
+	if c.MaxForce > 0 && float64((-newLambda)*invHSq) > float64(c.MaxForce) {
 		c.Broken = true
 		c.lambda = 0
 		return
@@ -1728,19 +1790,49 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 			return
 		}
 
-		dpN := depth / wSum
-		if wP > 0 {
-			pos[i] = pos[i].add(n.scale(dpN * wP))
+		// Split penetration depth into velocity-bearing approach vs pre-existing static overlap
+		// (split-impulse depenetration) so overlapping initial poses separate cleanly without
+		// injecting phantom kinetic energy (depth / h).
+		dispP := pos[i].sub(prev[i])
+		dispB := db.substepPointDisp(lever)
+		if surfVel != (Vec3{}) {
+			dispB = dispB.add(toVec3d(surfVel).scale(h))
 		}
+		approachDepth := -dispP.sub(dispB).dot(n)
+		if approachDepth < 0 {
+			approachDepth = 0
+		}
+		velDepth := min(depth, approachDepth)
+		depenDepth := depth - velDepth
+
+		dpN := velDepth / wSum
 		movedBody := false
-		if wB > 0 {
-			movedBody = db.applyPosImpulse(n.scale(-dpN), lever, tracked)
+		if velDepth > 0 {
+			if wP > 0 {
+				pos[i] = pos[i].add(n.scale(dpN * wP))
+			}
+			if wB > 0 {
+				movedBody = db.applyPosImpulse(n.scale(-dpN), lever, tracked, false)
+			}
+		}
+		if depenDepth > 0 {
+			dpDepen := depenDepth / wSum
+			if wP > 0 {
+				shift := n.scale(dpDepen * wP)
+				pos[i] = pos[i].add(shift)
+				prev[i] = prev[i].add(shift)
+			}
+			if wB > 0 {
+				if db.applyPosImpulse(n.scale(-dpDepen), lever, tracked, true) {
+					movedBody = true
+				}
+			}
 		}
 
 		mu := math.Sqrt(max(0, float64(p.Friction)) * max(0, surfaceFriction))
-		if mu > 0 {
-			dispP := pos[i].sub(prev[i])
-			dispB := db.stepDPos.add(db.stepDRot.cross(lever))
+		if mu > 0 && dpN > 0 {
+			dispP = pos[i].sub(prev[i])
+			dispB = db.substepPointDisp(lever)
 			if surfVel != (Vec3{}) {
 				dispB = dispB.add(toVec3d(surfVel).scale(h))
 			}
@@ -1758,7 +1850,7 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 						pos[i] = pos[i].sub(tDir.scale(dpT * wP))
 					}
 					if wTB > 0 {
-						if db.applyPosImpulse(tDir.scale(dpT), lever, tracked) {
+						if db.applyPosImpulse(tDir.scale(dpT), lever, tracked, false) {
 							movedBody = true
 						}
 					}
@@ -1771,7 +1863,7 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 
 		rest := max(float64(p.Restitution), surfaceRest)
 		if rest > 0 && i < len(dynRestHits) {
-			bVelPt := db.initVel.add(db.initAngVel.cross(lever))
+			bVelPt := db.substepPreVel.add(db.substepPreAng.cross(lever))
 			preRelVN := preVel.sub(bVelPt).dot(n)
 			if preRelVN < 0 {
 				rh := &dynRestHits[i]

@@ -44,10 +44,13 @@ type SoftBody struct {
 	worldToLocal  math3d.Mat4
 	renderToSim   []int
 	trilinearVert []math3d.Vec3 // normalized [0,1]^3 coordinates inside tet box for SoftBody3DTetMesh
+	particleUV    map[int]math3d.Vec2
 	restPositions []math3d.Vec3
+	restUVs       []math3d.Vec2
 	restIndices   []uint32
 	restTearTris  [][3]int
 	restTearParts []int
+	restPartUV    map[int]math3d.Vec2
 	revision      uint64
 }
 
@@ -89,8 +92,17 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 	}
 
 	drawableByObj := make(map[string]*Drawable, len(b.Drawables))
+	var nextMeshID uint32
 	for _, d := range b.Drawables {
-		if d != nil && d.Object != "" {
+		if d == nil {
+			continue
+		}
+		for i := range d.Parts {
+			if d.Parts[i].MeshID >= nextMeshID {
+				nextMeshID = d.Parts[i].MeshID + 1
+			}
+		}
+		if d.Object != "" {
 			if _, exists := drawableByObj[d.Object]; !exists {
 				drawableByObj[d.Object] = d
 			}
@@ -130,6 +142,7 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 	br.Bodies = make(map[string]*SoftBody, len(pending))
 	br.BodyList = make([]*SoftBody, 0, len(pending))
 
+	maxSubsteps, maxIters := 0, 0
 	for _, item := range pending {
 		sbDoc := *item.doc.Clone()
 		mode := sbDoc.EffectiveMode()
@@ -139,10 +152,17 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 			return nil, fmt.Errorf("scenemodel: object %q softBody3d has a singular world transform", item.id)
 		}
 
-		sw.Substeps = max(sw.Substeps, sbDoc.EffectiveSubsteps())
-		sw.Iterations = max(sw.Iterations, sbDoc.EffectiveIterations())
+		maxSubsteps = max(maxSubsteps, sbDoc.EffectiveSubsteps())
+		maxIters = max(maxIters, sbDoc.EffectiveIterations())
 		if sbDoc.SelfContact {
 			sw.SelfContact = true
+		}
+
+		// Deep-clone any shared cached primitive mesh slices and assign a unique MeshID
+		// so deforming this soft body never mutates static primitives or aliases GPU caches.
+		if item.draw != nil && len(item.draw.Parts) > 0 {
+			detachSoftBodyPartMesh(&item.draw.Parts[0], nextMeshID)
+			nextMeshID++
 		}
 
 		sb := &SoftBody{
@@ -157,6 +177,8 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 			worldToLocal:            invWorld,
 		}
 
+		firstParticle := len(sw.Particles)
+		firstBend := len(sw.Bendings)
 		switch mode {
 		case sceneformat.SoftBody3DPressure:
 			if err := initPressureSoftBody(sw, sb, worldMat); err != nil {
@@ -178,23 +200,62 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 			return nil, fmt.Errorf("scenemodel: object %q softBody3d: unsupported mode %q", item.id, mode)
 		}
 
+		// Restore explicit zero Friction and BendCompliance where physics3d builders apply non-zero defaults.
+		if sb.Doc.Friction != nil && *sb.Doc.Friction == 0 {
+			for pi := firstParticle; pi < len(sw.Particles); pi++ {
+				sw.Particles[pi].Friction = 0
+			}
+		}
+		if !sb.Doc.DisableBending && sb.Doc.BendCompliance != nil && *sb.Doc.BendCompliance == 0 {
+			for bi := firstBend; bi < len(sw.Bendings); bi++ {
+				sw.Bendings[bi].Compliance = 0
+			}
+		}
+
 		if sb.Drawable != nil && len(sb.Drawable.Parts) > 0 {
 			m := &sb.Drawable.Parts[0].Mesh
 			sb.restPositions = slices.Clone(m.Positions)
+			sb.restUVs = slices.Clone(m.UVs)
 			sb.restIndices = slices.Clone(m.Indices)
 		}
 		if sb.Tearable != nil {
 			sb.restTearTris = slices.Clone(sb.Tearable.Triangles)
 			sb.restTearParts = slices.Clone(sb.Tearable.Particles)
+			if len(sb.particleUV) > 0 {
+				sb.restPartUV = make(map[int]math3d.Vec2, len(sb.particleUV))
+				for k, v := range sb.particleUV {
+					sb.restPartUV[k] = v
+				}
+			}
 		}
 
 		br.Bodies[item.id] = sb
 		br.BodyList = append(br.BodyList, sb)
 	}
 
+	if maxSubsteps > 0 {
+		sw.Substeps = maxSubsteps
+	}
+	if maxIters > 0 {
+		sw.Iterations = maxIters
+	}
+
 	br.snapshotRest()
 	br.Sync()
 	return br, nil
+}
+
+func detachSoftBodyPartMesh(part *Part, uniqueMeshID uint32) {
+	part.Mesh.Positions = slices.Clone(part.Mesh.Positions)
+	part.Mesh.Normals = slices.Clone(part.Mesh.Normals)
+	part.Mesh.UVs = slices.Clone(part.Mesh.UVs)
+	part.Mesh.Indices = slices.Clone(part.Mesh.Indices)
+	part.Mesh.LinearColors = slices.Clone(part.Mesh.LinearColors)
+	part.Mesh.Tangents = slices.Clone(part.Mesh.Tangents)
+	part.LODs = nil
+	part.lodLevels = nil
+	part.MeshID = uniqueMeshID
+	part.meshKey = meshKey{}
 }
 
 // Step advances SoftWorld by dt, splits any newly broken tearable cloth constraints,
@@ -206,7 +267,8 @@ func (br *SoftBodyBridge) Step(dt time.Duration) {
 	br.SoftWorld.Step(dt)
 	for _, sb := range br.BodyList {
 		if sb.Tearable != nil {
-			br.SoftWorld.TearBrokenConstraints(sb.Tearable)
+			splits, _ := br.SoftWorld.TearBrokenConstraints(sb.Tearable)
+			sb.propagateSplitUVs(splits)
 			sb.Particles = sb.Tearable.Particles
 			sb.Triangles = sb.Tearable.Triangles
 		}
@@ -225,7 +287,8 @@ func (br *SoftBodyBridge) Sync() {
 	}
 }
 
-// Reset restores SoftWorld and all bound meshes to their build-time rest state.
+// Reset restores SoftWorld (including cached rigid-body pose history) and all bound meshes
+// to their build-time rest state.
 func (br *SoftBodyBridge) Reset() {
 	if br == nil || br.SoftWorld == nil {
 		return
@@ -238,12 +301,14 @@ func (br *SoftBodyBridge) Reset() {
 	sw.Pressures = clonePressureConstraints(br.restPressures)
 	sw.ShapeMatchings = cloneShapeMatchingConstraints(br.restShapes)
 	sw.ContactTriangles = slices.Clone(br.restContactTris)
+	sw.ClearBodyHistory()
 
 	for _, sb := range br.BodyList {
 		if sb.Drawable != nil && len(sb.Drawable.Parts) > 0 && len(sb.restPositions) > 0 {
 			m := &sb.Drawable.Parts[0].Mesh
 			m.Positions = slices.Clone(sb.restPositions)
 			m.Normals = make([]math3d.Vec3, len(sb.restPositions))
+			m.UVs = slices.Clone(sb.restUVs)
 			m.Indices = slices.Clone(sb.restIndices)
 		}
 		if sb.Tearable != nil {
@@ -251,6 +316,12 @@ func (br *SoftBodyBridge) Reset() {
 			sb.Tearable.Particles = slices.Clone(sb.restTearParts)
 			sb.Particles = sb.Tearable.Particles
 			sb.Triangles = sb.Tearable.Triangles
+			if len(sb.restPartUV) > 0 {
+				sb.particleUV = make(map[int]math3d.Vec2, len(sb.restPartUV))
+				for k, v := range sb.restPartUV {
+					sb.particleUV[k] = v
+				}
+			}
 		}
 	}
 	br.Sync()
@@ -293,13 +364,58 @@ func cloneShapeMatchingConstraints(src []physics3d.ShapeMatchingConstraint) []ph
 	return out
 }
 
+// propagateSplitUVs copies source-vertex UVs onto duplicate pinch particles created by tearing.
+func (sb *SoftBody) propagateSplitUVs(splits []int) {
+	if len(splits) == 0 || len(sb.particleUV) == 0 || sb.SoftWorld == nil || sb.Tearable == nil {
+		return
+	}
+	particles := sb.SoftWorld.Particles
+	for _, vNew := range splits {
+		if vNew < 0 || vNew >= len(particles) {
+			continue
+		}
+		if _, exists := sb.particleUV[vNew]; exists {
+			continue
+		}
+		targetPos := particles[vNew].Pos
+		bestUV := math3d.Vec2{}
+		bestDistSq := float32(math.MaxFloat32)
+		found := false
+		for _, existing := range sb.Tearable.Particles {
+			if existing == vNew || existing < 0 || existing >= len(particles) {
+				continue
+			}
+			uv, ok := sb.particleUV[existing]
+			if !ok {
+				continue
+			}
+			if particles[existing].Pos == targetPos {
+				sb.particleUV[vNew] = uv
+				found = true
+				break
+			}
+			d := particles[existing].Pos.Sub(targetPos)
+			dSq := d.X*d.X + d.Y*d.Y + d.Z*d.Z
+			if dSq < bestDistSq {
+				bestDistSq = dSq
+				bestUV = uv
+				found = true
+			}
+		}
+		if found {
+			if _, ok := sb.particleUV[vNew]; !ok {
+				sb.particleUV[vNew] = bestUV
+			}
+		}
+	}
+}
+
 func (sb *SoftBody) syncMesh() {
 	if sb == nil || sb.SoftWorld == nil {
 		return
 	}
 	particles := sb.SoftWorld.Particles
 	if sb.Drawable == nil || len(sb.Drawable.Parts) == 0 {
-		// Still keep Node LocalBounds updated from particle bounds.
 		bounds := math3d.AABBEmpty()
 		for _, pi := range sb.Particles {
 			if pi >= 0 && pi < len(particles) {
@@ -320,8 +436,6 @@ func (sb *SoftBody) syncMesh() {
 
 	switch {
 	case sb.Tearable != nil:
-		// Rebuild local positions/indices directly from the tearable topology so split vertices
-		// and removed triangles render cleanly with zero dangling indices.
 		nP := len(sb.Tearable.Particles)
 		particleToLocal := make(map[int]uint32, nP)
 		if cap(mesh.Positions) < nP {
@@ -334,6 +448,22 @@ func (sb *SoftBody) syncMesh() {
 		} else {
 			mesh.Normals = mesh.Normals[:nP]
 		}
+		if cap(mesh.UVs) < nP {
+			mesh.UVs = make([]math3d.Vec2, nP)
+		} else {
+			mesh.UVs = mesh.UVs[:nP]
+		}
+		if sb.particleUV != nil {
+			var missing []int
+			for _, pi := range sb.Tearable.Particles {
+				if _, ok := sb.particleUV[pi]; !ok {
+					missing = append(missing, pi)
+				}
+			}
+			if len(missing) > 0 {
+				sb.propagateSplitUVs(missing)
+			}
+		}
 		for li, pi := range sb.Tearable.Particles {
 			particleToLocal[pi] = uint32(li)
 			if pi >= 0 && pi < len(particles) {
@@ -341,6 +471,9 @@ func (sb *SoftBody) syncMesh() {
 				local := sb.worldToLocal.TransformPoint(math3d.Vec3{X: p.X, Y: p.Y, Z: p.Z})
 				mesh.Positions[li] = local
 				bounds = bounds.ExpandPoint(local)
+			}
+			if uv, ok := sb.particleUV[pi]; ok {
+				mesh.UVs[li] = uv
 			}
 		}
 		indices := mesh.Indices[:0]
@@ -353,13 +486,6 @@ func (sb *SoftBody) syncMesh() {
 			}
 		}
 		mesh.Indices = indices
-		if len(mesh.UVs) < nP {
-			uvs := make([]math3d.Vec2, nP)
-			copy(uvs, mesh.UVs)
-			mesh.UVs = uvs
-		} else {
-			mesh.UVs = mesh.UVs[:nP]
-		}
 		recomputeSmoothNormals(mesh.Positions, mesh.Indices, mesh.Normals)
 
 	case len(sb.trilinearVert) == len(mesh.Positions) && len(sb.Particles) == 8:
@@ -423,11 +549,16 @@ func weldSoftBodyMesh(positions []math3d.Vec3, indices []uint32, worldMat math3d
 		renderToWelded[i] = idx
 	}
 
+	nVerts := len(renderToWelded)
 	tris := make([][3]int, 0, len(indices)/3)
 	for i := 0; i+2 < len(indices); i += 3 {
-		a := renderToWelded[indices[i]]
-		b := renderToWelded[indices[i+1]]
-		c := renderToWelded[indices[i+2]]
+		i0, i1, i2 := int(indices[i]), int(indices[i+1]), int(indices[i+2])
+		if i0 < 0 || i0 >= nVerts || i1 < 0 || i1 >= nVerts || i2 < 0 || i2 >= nVerts {
+			continue
+		}
+		a := renderToWelded[i0]
+		b := renderToWelded[i1]
+		c := renderToWelded[i2]
 		if a == b || a == c || b == c {
 			continue
 		}
@@ -641,8 +772,6 @@ func initTetMeshSoftBody(sw *physics3d.SoftWorld, sb *SoftBody, worldMat math3d.
 }
 
 func trilinearEval(c [8]math3d.Vec3, u, v, w float32) math3d.Vec3 {
-	// Corner order: 0:(0,0,0), 1:(1,0,0), 2:(1,1,0), 3:(0,1,0),
-	//               4:(0,0,1), 5:(1,0,1), 6:(1,1,1), 7:(0,1,1).
 	iu, iv, iw := 1-u, 1-v, 1-w
 	return c[0].Scale(iu * iv * iw).
 		Add(c[1].Scale(u * iv * iw)).
@@ -658,12 +787,14 @@ func initClothSoftBody(sw *physics3d.SoftWorld, sb *SoftBody, worldMat math3d.Ma
 	cols := sb.Doc.EffectiveCols()
 	rows := sb.Doc.EffectiveRows()
 	localW, localH := float32(1), float32(1)
+	var center math3d.Vec3
 	if sb.Drawable != nil && len(sb.Drawable.Parts) > 0 && len(sb.Drawable.Parts[0].Mesh.Positions) > 0 {
 		aabb := math3d.AABBEmpty()
 		for _, p := range sb.Drawable.Parts[0].Mesh.Positions {
 			aabb = aabb.ExpandPoint(p)
 		}
 		if !aabb.Empty() {
+			center = aabb.Min.Add(aabb.Max).Scale(0.5)
 			if dx := aabb.Max.X - aabb.Min.X; dx > 1e-4 {
 				localW = dx
 			}
@@ -675,9 +806,9 @@ func initClothSoftBody(sw *physics3d.SoftWorld, sb *SoftBody, worldMat math3d.Ma
 
 	halfW := localW * 0.5
 	halfH := localH * 0.5
-	p00 := worldMat.TransformPoint(math3d.Vec3{X: -halfW, Y: 0, Z: -halfH})
-	p10 := worldMat.TransformPoint(math3d.Vec3{X: +halfW, Y: 0, Z: -halfH})
-	p01 := worldMat.TransformPoint(math3d.Vec3{X: -halfW, Y: 0, Z: +halfH})
+	p00 := worldMat.TransformPoint(center.Add(math3d.Vec3{X: -halfW, Y: 0, Z: -halfH}))
+	p10 := worldMat.TransformPoint(center.Add(math3d.Vec3{X: +halfW, Y: 0, Z: -halfH}))
+	p01 := worldMat.TransformPoint(center.Add(math3d.Vec3{X: -halfW, Y: 0, Z: +halfH}))
 	uVec := p10.Sub(p00)
 	vVec := p01.Sub(p00)
 	worldW := uVec.Len()
@@ -719,6 +850,12 @@ func initClothSoftBody(sw *physics3d.SoftWorld, sb *SoftBody, worldMat math3d.Ma
 		}
 	}
 	grid, tearMesh := sw.AddTearableCloth(cfg)
+	restitution := sb.Doc.Restitution
+	if restitution > 0 {
+		for _, pi := range grid.Particles {
+			sw.Particles[pi].Restitution = restitution
+		}
+	}
 	for _, pin := range sb.Doc.Pins {
 		switch pin {
 		case "top":
@@ -744,8 +881,21 @@ func initClothSoftBody(sw *physics3d.SoftWorld, sb *SoftBody, worldMat math3d.Ma
 	sb.Tearable = tearMesh
 	sb.Particles = tearMesh.Particles
 	sb.Triangles = tearMesh.Triangles
+
+	restMesh := buildClothRestMesh(localW, localH, cols, rows)
+	if center != (math3d.Vec3{}) {
+		for i := range restMesh.Positions {
+			restMesh.Positions[i] = restMesh.Positions[i].Add(center)
+		}
+	}
+	sb.particleUV = make(map[int]math3d.Vec2, len(grid.Particles))
+	for i, pi := range grid.Particles {
+		if i < len(restMesh.UVs) {
+			sb.particleUV[pi] = restMesh.UVs[i]
+		}
+	}
 	if sb.Drawable != nil && len(sb.Drawable.Parts) > 0 {
-		sb.Drawable.Parts[0].Mesh = buildClothRestMesh(localW, localH, cols, rows)
+		sb.Drawable.Parts[0].Mesh = restMesh
 		sb.Drawable.Parts[0].Material.DoubleSided = true
 	}
 	return nil

@@ -1,6 +1,10 @@
 package physics3d
 
-import "math"
+import (
+	"math"
+
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+)
 
 // mulVec3d multiplies a float64 symmetric 3x3 matrix by a vec3d without FMA contraction.
 func (m sym3d) mulVec3d(v vec3d) vec3d {
@@ -63,25 +67,32 @@ func dynGenInvMass(invMass float64, invI sym3d, locks AllowedDOFs, r, dir vec3d)
 	return wLin + wAng
 }
 
-// dynCollisionBody tracks substep pose and accumulated two-way XPBD collision
-// reaction impulses for a dynamic rigid Body in SoftWorld.World.
+// dynCollisionBody tracks per-substep pose, velocity, and accumulated two-way XPBD
+// collision reaction impulses for a dynamic rigid Body in SoftWorld.World.
 type dynCollisionBody struct {
-	active     bool
-	trackedIdx int // >= 0 when this body is also tracked by RigidAttachment
-	body       *Body
-	locks      AllowedDOFs
-	invMass    float64
-	invIWorld  sym3d
-	localCOM   vec3d
-	curPos     vec3d
-	curRot     quatd
-	stepDPos   vec3d
-	stepDRot   vec3d
-	corrPos    vec3d
-	corrAng    vec3d
-	initVel    vec3d
-	initAngVel vec3d
-	touched    bool
+	active          bool
+	trackedIdx      int // >= 0 when this body is also tracked by RigidAttachment
+	body            *Body
+	locks           AllowedDOFs
+	invMass         float64
+	invIWorld       sym3d
+	localCOM        vec3d
+	curPos          vec3d
+	curRot          quatd
+	substepStartCOM vec3d
+	substepStartRot quatd
+	stepDPos        vec3d
+	stepDRot        vec3d
+	substepCorrPos  vec3d
+	substepCorrAng  vec3d
+	substepPreVel   vec3d
+	substepPreAng   vec3d
+	curVel          vec3d
+	curAngVel       vec3d
+	trackedVelImp   vec3d // post-step restitution delta for trackedIdx >= 0 bodies
+	trackedAngImp   vec3d
+	substepTouched  bool
+	touched         bool
 }
 
 type dynRestitutionHit struct {
@@ -117,7 +128,13 @@ func (db *dynCollisionBody) generalizedInvMass(r, dir vec3d) float64 {
 	return dynGenInvMass(db.invMass, db.invIWorld, db.locks, r, dir)
 }
 
-func (db *dynCollisionBody) applyPosImpulse(imp, r vec3d, tracked []trackedBody3D) bool {
+func (db *dynCollisionBody) substepPointDisp(lever vec3d) vec3d {
+	comDisp := db.worldCOM().sub(db.substepStartCOM)
+	rotDisp := db.stepDRot.add(db.substepCorrAng).cross(lever)
+	return comDisp.add(rotDisp)
+}
+
+func (db *dynCollisionBody) applyPosImpulse(imp, r vec3d, tracked []trackedBody3D, positionalOnly bool) bool {
 	if !db.active {
 		return false
 	}
@@ -143,16 +160,24 @@ func (db *dynCollisionBody) applyPosImpulse(imp, r vec3d, tracked []trackedBody3
 		}
 		db.curPos = comWorld.sub(db.curRot.rotate(db.localCOM))
 	}
-	db.corrPos = db.corrPos.add(dp)
-	db.corrAng = db.corrAng.add(da)
+	if positionalOnly {
+		// Split-impulse depenetration: separate static overlap without injecting phantom velocity.
+		db.substepStartCOM = db.substepStartCOM.add(dp)
+	} else {
+		db.substepCorrPos = db.substepCorrPos.add(dp)
+		db.substepCorrAng = db.substepCorrAng.add(da)
+		db.substepTouched = true
+	}
 	db.touched = true
 
 	if db.trackedIdx >= 0 && db.trackedIdx < len(tracked) {
 		tb := &tracked[db.trackedIdx]
 		tb.curPos = db.curPos
 		tb.curRot = db.curRot
-		tb.corrPos = tb.corrPos.add(dp)
-		tb.corrAng = tb.corrAng.add(da)
+		if !positionalOnly {
+			tb.corrPos = tb.corrPos.add(dp)
+			tb.corrAng = tb.corrAng.add(da)
+		}
 	}
 	return true
 }
@@ -226,6 +251,12 @@ func initDynCollisionBodies(
 			stepDPos = tPos.sub(sPos).scale(invSub)
 			stepDRot = shortestArcStepRot(sRot, tRot, invSub)
 		}
+		initV := toVec3d(b.Vel)
+		initW := toVec3d(b.AngVel)
+		if b.Sleeping {
+			initV = vec3d{}
+			initW = vec3d{}
+		}
 		out[bi] = dynCollisionBody{
 			active:     true,
 			trackedIdx: ti,
@@ -238,8 +269,8 @@ func initDynCollisionBodies(
 			curRot:     sRot,
 			stepDPos:   stepDPos,
 			stepDRot:   stepDRot,
-			initVel:    toVec3d(b.Vel),
-			initAngVel: toVec3d(b.AngVel),
+			curVel:     initV,
+			curAngVel:  initW,
 		}
 	}
 	return out, true
@@ -254,7 +285,7 @@ func shortestArcStepRot(sRot, tRot quatd, invSub float64) vec3d {
 	if sinHalf <= 1e-12 {
 		return vec3d{}
 	}
-	ang := 2.0 * detmathAtan2(sinHalf, dQ.w)
+	ang := 2.0 * detmath.Atan2(sinHalf, dQ.w)
 	scale := float64(ang*invSub) / sinHalf
 	return vec3d{dQ.x * scale, dQ.y * scale, dQ.z * scale}
 }
@@ -266,16 +297,119 @@ func (db *dynCollisionBody) refreshBodyShape(shape *Shape, bounds *Box) {
 	*bounds = shape.Bounds()
 }
 
-func applyDynBodyWriteback(
+// syncTrackedDynBodies refreshes dynamic collision state for bodies that also participate
+// in RigidAttachments before each iteration's collision pass so attachment corrections
+// are never clobbered by stale poses.
+func syncTrackedDynBodies(dynBodies []dynCollisionBody, tracked []trackedBody3D, bodyShapes []Shape, bodyBounds []Box) {
+	for bi := range dynBodies {
+		db := &dynBodies[bi]
+		if !db.active || db.trackedIdx < 0 {
+			continue
+		}
+		tb := &tracked[db.trackedIdx]
+		if db.curPos != tb.curPos || db.curRot != tb.curRot {
+			db.curPos = tb.curPos
+			db.curRot = tb.curRot
+			db.invIWorld = bodyWorldInvInertiaAt(db.body, db.curRot, db.locks)
+			db.refreshBodyShape(&bodyShapes[bi], &bodyBounds[bi])
+		}
+	}
+}
+
+// finishDynSubstep derives per-substep linear/angular velocities for touched dynamic
+// bodies symmetrically with XPBD particle velocity derivation and applies per-substep
+// two-way restitution impulses so momentum is conserved independent of Substeps.
+func finishDynSubstep(
 	sw *SoftWorld,
 	dynBodies []dynCollisionBody,
 	dynRestHits []dynRestitutionHit,
+	vel []vec3d,
 	extAccel vec3d,
-	h, invDt float64,
+	h, invH float64,
 ) {
-	// 1. Write back position/rotation/velocity deltas for non-attached dynamic bodies
-	// that actually collided with particles. Attached bodies are written back by the
-	// trackedBody3D loop (whose corrPos/corrAng already include collision corrections).
+	// 1. Update per-substep velocity and per-substep integration increment for non-attached dynamic bodies.
+	for bi := range dynBodies {
+		db := &dynBodies[bi]
+		if !db.active || !db.substepTouched || db.trackedIdx >= 0 {
+			continue
+		}
+		dv := maskVec3dLinear(db.substepCorrPos.scale(invH), db.locks)
+		dw := maskVec3dAngular(db.substepCorrAng.scale(invH), db.locks)
+		if isFiniteVec3d(dv) {
+			db.curVel = db.curVel.add(dv)
+			db.stepDPos = db.stepDPos.add(db.substepCorrPos)
+		}
+		if isFiniteVec3d(dw) && !db.body.allAngularLocked() {
+			db.curAngVel = db.curAngVel.add(dw)
+			db.stepDRot = db.stepDRot.add(db.substepCorrAng)
+		}
+	}
+
+	// 2. Apply two-way velocity restitution impulses for hits recorded in this substep.
+	for i := range dynRestHits {
+		rh := &dynRestHits[i]
+		if !rh.hit || rh.rest <= 0 || rh.bodyIdx < 0 || rh.bodyIdx >= len(dynBodies) {
+			continue
+		}
+		db := &dynBodies[rh.bodyIdx]
+		if !db.active {
+			continue
+		}
+		p := &sw.Particles[i]
+		restThresh := max(0.5, 2.0*extAccel.add(toVec3d(p.Wind)).len()*h)
+		if -rh.preRelVN <= restThresh {
+			continue
+		}
+		r := rh.contactPt.sub(db.worldCOM())
+		curBVelPt := db.curVel.add(db.curAngVel.cross(r))
+		curRelVN := vel[i].sub(curBVelPt).dot(rh.normal)
+		targetVN := float64(-rh.rest * rh.preRelVN)
+		if targetVN <= curRelVN {
+			continue
+		}
+		wP := p.effectiveInvMass()
+		wB := db.generalizedInvMass(r, rh.normal)
+		wSum := wP + wB
+		if wSum <= 1e-12 {
+			continue
+		}
+		j := (targetVN - curRelVN) / wSum
+		if math.IsNaN(j) || math.IsInf(j, 0) || j <= 0 {
+			continue
+		}
+		if wP > 0 {
+			nextP := vel[i].add(rh.normal.scale(j * wP))
+			if isFiniteVec3d(nextP) {
+				vel[i] = nextP
+			}
+		}
+		if wB > 0 {
+			dv := maskVec3dLinear(rh.normal.scale(-j), db.locks).scale(db.invMass)
+			dw := db.invIWorld.mulVec3d(maskVec3dAngular(r.cross(rh.normal.scale(-j)), db.locks))
+			if isFiniteVec3d(dv) && isFiniteVec3d(dw) {
+				db.touched = true
+				if db.trackedIdx < 0 {
+					db.curVel = db.curVel.add(dv)
+					db.stepDPos = db.stepDPos.add(dv.scale(h))
+					if !db.body.allAngularLocked() {
+						db.curAngVel = db.curAngVel.add(dw)
+						db.stepDRot = db.stepDRot.add(dw.scale(h))
+					}
+				} else {
+					db.trackedVelImp = db.trackedVelImp.add(dv)
+					if !db.body.allAngularLocked() {
+						db.trackedAngImp = db.trackedAngImp.add(dw)
+					}
+				}
+			}
+		}
+	}
+}
+
+func applyDynBodyWriteback(
+	sw *SoftWorld,
+	dynBodies []dynCollisionBody,
+) {
 	for bi := range dynBodies {
 		db := &dynBodies[bi]
 		if !db.active {
@@ -286,76 +420,23 @@ func applyDynBodyWriteback(
 			if db.touched {
 				b.Pos = db.curPos.toVec3()
 				b.Rot = db.curRot.toQuat()
-				if db.corrPos.lenSq() > 0 || db.corrAng.lenSq() > 0 {
-					b.Wake()
-					dv := maskVec3dLinear(db.corrPos.scale(invDt), db.locks)
-					if isFiniteVec3d(dv) {
-						b.Vel = toVec3d(b.Vel).add(dv).toVec3()
-					}
-					if !b.allAngularLocked() {
-						dw := maskVec3dAngular(db.corrAng.scale(invDt), db.locks)
-						if isFiniteVec3d(dw) {
-							b.AngVel = toVec3d(b.AngVel).add(dw).toVec3()
-						}
-					}
+				b.Wake()
+				if isFiniteVec3d(db.curVel) {
+					b.Vel = db.curVel.toVec3()
+				}
+				if !b.allAngularLocked() && isFiniteVec3d(db.curAngVel) {
+					b.AngVel = db.curAngVel.toVec3()
 				}
 				b.refreshInvICache()
 			}
 			sw.saveBodyHistory(b, toVec3d(b.Pos), toQuatd(b.Rot))
-		}
-	}
-
-	// 2. Apply once-per-step two-way velocity restitution impulses for dynamic collisions.
-	for i := range dynRestHits {
-		rh := &dynRestHits[i]
-		if !rh.hit || rh.rest <= 0 || rh.bodyIdx < 0 || rh.bodyIdx >= len(dynBodies) {
-			continue
-		}
-		db := &dynBodies[rh.bodyIdx]
-		if !db.active {
-			continue
-		}
-		b := db.body
-		p := &sw.Particles[i]
-		restThresh := max(0.5, 2.0*extAccel.add(toVec3d(p.Wind)).len()*h)
-		if -rh.preRelVN <= restThresh {
-			continue
-		}
-		r := rh.contactPt.sub(toVec3d(b.WorldCenterOfMass()))
-		curBVelPt := toVec3d(b.Vel).add(toVec3d(b.AngVel).cross(r))
-		curPVel := toVec3d(p.Vel)
-		curRelVN := curPVel.sub(curBVelPt).dot(rh.normal)
-		targetVN := float64(-rh.rest * rh.preRelVN)
-		if targetVN <= curRelVN {
-			continue
-		}
-		wP := p.effectiveInvMass()
-		locks := b.effectiveDOFLocks()
-		invI := bodyWorldInvInertiaAt(b, toQuatd(b.Rot), locks)
-		wB := dynGenInvMass(float64(b.InvMass), invI, locks, r, rh.normal)
-		wSum := wP + wB
-		if wSum <= 1e-12 {
-			continue
-		}
-		j := (targetVN - curRelVN) / wSum
-		if math.IsNaN(j) || math.IsInf(j, 0) || j <= 0 {
-			continue
-		}
-		if wP > 0 {
-			nextP := curPVel.add(rh.normal.scale(j * wP))
-			if isFiniteVec3d(nextP) {
-				p.Vel = nextP.toVec3()
+		} else if db.trackedVelImp.lenSq() > 0 || db.trackedAngImp.lenSq() > 0 {
+			b.Wake()
+			if isFiniteVec3d(db.trackedVelImp) {
+				b.Vel = toVec3d(b.Vel).add(db.trackedVelImp).toVec3()
 			}
-		}
-		if wB > 0 {
-			dv := maskVec3dLinear(rh.normal.scale(-j), locks).scale(float64(b.InvMass))
-			dw := invI.mulVec3d(maskVec3dAngular(r.cross(rh.normal.scale(-j)), locks))
-			if isFiniteVec3d(dv) && isFiniteVec3d(dw) {
-				b.Wake()
-				b.Vel = toVec3d(b.Vel).add(dv).toVec3()
-				if !b.allAngularLocked() {
-					b.AngVel = toVec3d(b.AngVel).add(dw).toVec3()
-				}
+			if !b.allAngularLocked() && isFiniteVec3d(db.trackedAngImp) {
+				b.AngVel = toVec3d(b.AngVel).add(db.trackedAngImp).toVec3()
 			}
 		}
 	}

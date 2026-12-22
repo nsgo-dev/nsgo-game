@@ -2051,8 +2051,16 @@ func validateSoftBody3D(version int, p []string, where string, sb *SoftBody3DDoc
 	if sb.VolumeCompliance > 0 && mode != SoftBody3DTetMesh {
 		return fieldErr(at(sp, "volumeCompliance"), "sceneformat: %s softBody3d volumeCompliance is only valid for mode %q, not %q", where, SoftBody3DTetMesh, mode)
 	}
-	if sb.BendCompliance != nil && (!isFinite(*sb.BendCompliance) || *sb.BendCompliance < 0) {
-		return fieldErr(at(sp, "bendCompliance"), "sceneformat: %s softBody3d bendCompliance %v must be finite and non-negative", where, *sb.BendCompliance)
+	if sb.BendCompliance != nil {
+		if !isFinite(*sb.BendCompliance) || *sb.BendCompliance < 0 {
+			return fieldErr(at(sp, "bendCompliance"), "sceneformat: %s softBody3d bendCompliance %v must be finite and non-negative", where, *sb.BendCompliance)
+		}
+		if mode != SoftBody3DPressure && mode != SoftBody3DCloth {
+			return fieldErr(at(sp, "bendCompliance"), "sceneformat: %s softBody3d bendCompliance is only valid for modes %q and %q, not %q", where, SoftBody3DPressure, SoftBody3DCloth, mode)
+		}
+	}
+	if sb.DisableBending && mode != SoftBody3DPressure && mode != SoftBody3DCloth {
+		return fieldErr(at(sp, "disableBending"), "sceneformat: %s softBody3d disableBending is only valid for modes %q and %q, not %q", where, SoftBody3DPressure, SoftBody3DCloth, mode)
 	}
 	if !isFinite(sb.BreakStretch) || sb.BreakStretch < 0 || (sb.BreakStretch > 0 && sb.BreakStretch <= 1) {
 		return fieldErr(at(sp, "breakStretch"), "sceneformat: %s softBody3d breakStretch %v must be 0 or > 1", where, sb.BreakStretch)

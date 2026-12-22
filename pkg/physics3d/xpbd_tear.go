@@ -6,6 +6,10 @@ import "slices"
 // broken DistanceConstraints split vertices cleanly and keep render triangles,
 // ContactTriangles, DistanceConstraints, and BendingConstraints consistent without
 // dangling or out-of-range indices.
+//
+// Note: vertex duplication updates TearableMesh, DistanceConstraint, BendingConstraint,
+// and SoftWorld.ContactTriangles; it does not rewrite VolumeConstraint, PressureConstraint,
+// ShapeMatchingConstraint, or RigidAttachment particle indices.
 type TearableMesh struct {
 	Particles       []int
 	Triangles       [][3]int
@@ -32,8 +36,9 @@ func (sw *SoftWorld) AddTearableCloth(cfg ClothConfig) (ClothGrid, *TearableMesh
 
 // TearEdge breaks any DistanceConstraint between particles a and b, removes any
 // BendingConstraint across edge (a, b), removes triangles spanning the torn edge from
-// mesh (and ContactTriangles when SyncContactTris is enabled), and duplicates pinch
-// vertices whose remaining incident triangles split into disconnected fans.
+// mesh (and ContactTriangles when SyncContactTris is enabled), duplicates pinch vertices
+// whose remaining incident triangles split into disconnected fans, and breaks any
+// orphaned structural or cross-shear constraints that would bridge across the cut.
 // It returns any newly created duplicate particle indices and whether a tear occurred.
 func (sw *SoftWorld) TearEdge(mesh *TearableMesh, a, b int) ([]int, bool) {
 	if sw == nil || !sw.validParticle(a) || !sw.validParticle(b) || a == b {
@@ -49,21 +54,23 @@ func (sw *SoftWorld) TearEdge(mesh *TearableMesh, a, b int) ([]int, bool) {
 			torn = true
 		}
 	}
-	if sw.removeEdgeBendings(ek) {
+	brokenEdges := map[[2]int]struct{}{ek: {}}
+	if sw.removeBendingsForEdges(brokenEdges) > 0 {
 		torn = true
 	}
 	if mesh == nil {
 		return nil, torn
 	}
-	splits, meshChanged := sw.applyMeshTears(mesh, map[[2]int]struct{}{ek: {}})
-	return splits, torn || meshChanged
+	splits, meshEdgesTorn := sw.applyMeshTears(mesh, brokenEdges)
+	return splits, torn || meshEdgesTorn > 0
 }
 
-// TearBrokenConstraints synchronizes mesh (and SoftWorld.ContactTriangles / Bendings)
-// with every DistanceConstraint marked Broken in sw, removing triangles spanning broken
-// edges and cleanly duplicating vertices whose remaining triangle fans disconnect.
-// It returns newly created duplicate particle indices and the number of broken edges
-// whose topology was split.
+// TearBrokenConstraints synchronizes mesh (and SoftWorld.ContactTriangles / Bendings /
+// bridging DistanceConstraints) with every DistanceConstraint marked Broken in sw,
+// removing triangles spanning broken edges and cleanly duplicating vertices whose
+// remaining triangle fans disconnect.
+// It returns newly created duplicate particle indices and the number of newly torn edges
+// processed on this call.
 func (sw *SoftWorld) TearBrokenConstraints(mesh *TearableMesh) ([]int, int) {
 	if sw == nil || len(sw.Distances) == 0 {
 		return nil, 0
@@ -79,46 +86,45 @@ func (sw *SoftWorld) TearBrokenConstraints(mesh *TearableMesh) ([]int, int) {
 	if len(brokenEdges) == 0 {
 		return nil, 0
 	}
-	tornCount := 0
-	for ek := range brokenEdges {
-		if sw.removeEdgeBendings(ek) {
-			tornCount++
-		}
-	}
+	bendRemovedEdges := sw.removeBendingsForEdges(brokenEdges)
 	if mesh == nil {
-		return nil, tornCount
+		return nil, bendRemovedEdges
 	}
-	splits, meshChanged := sw.applyMeshTears(mesh, brokenEdges)
-	if meshChanged && tornCount == 0 {
-		tornCount = len(brokenEdges)
-	}
-	return splits, tornCount
+	splits, meshTornEdges := sw.applyMeshTears(mesh, brokenEdges)
+	return splits, max(bendRemovedEdges, meshTornEdges)
 }
 
-func (sw *SoftWorld) removeEdgeBendings(ek [2]int) bool {
-	if len(sw.Bendings) == 0 {
-		return false
+// removeBendingsForEdges filters sw.Bendings in a single deterministic pass, returning
+// the number of distinct broken edges whose bending constraints were removed.
+func (sw *SoftWorld) removeBendingsForEdges(brokenEdges map[[2]int]struct{}) int {
+	if len(sw.Bendings) == 0 || len(brokenEdges) == 0 {
+		return 0
 	}
 	kept := sw.Bendings[:0]
-	removed := false
+	var removedEdges map[[2]int]struct{}
 	for _, b := range sw.Bendings {
-		if [2]int{min(b.A, b.B), max(b.A, b.B)} == ek {
-			removed = true
+		ek := [2]int{min(b.A, b.B), max(b.A, b.B)}
+		if _, broken := brokenEdges[ek]; broken {
+			if removedEdges == nil {
+				removedEdges = make(map[[2]int]struct{})
+			}
+			removedEdges[ek] = struct{}{}
 			continue
 		}
 		kept = append(kept, b)
 	}
-	if removed {
+	if len(removedEdges) > 0 {
 		sw.Bendings = kept
 	}
-	return removed
+	return len(removedEdges)
 }
 
-func (sw *SoftWorld) applyMeshTears(mesh *TearableMesh, brokenEdges map[[2]int]struct{}) ([]int, bool) {
+func (sw *SoftWorld) applyMeshTears(mesh *TearableMesh, brokenEdges map[[2]int]struct{}) ([]int, int) {
 	if mesh == nil || len(mesh.Triangles) == 0 {
-		return nil, false
+		return nil, 0
 	}
 	removedTris := make(map[[3]int]struct{})
+	tornEdgesHit := make(map[[2]int]struct{})
 	affectedVerts := make(map[int]struct{})
 	var affectedList []int
 	markAffected := func(v int) {
@@ -144,6 +150,15 @@ func (sw *SoftWorld) applyMeshTears(mesh *TearableMesh, brokenEdges map[[2]int]s
 		_, b1 := brokenEdges[e1]
 		_, b2 := brokenEdges[e2]
 		if b0 || b1 || b2 {
+			if b0 {
+				tornEdgesHit[e0] = struct{}{}
+			}
+			if b1 {
+				tornEdgesHit[e1] = struct{}{}
+			}
+			if b2 {
+				tornEdgesHit[e2] = struct{}{}
+			}
 			removedTris[canonicalTriKey(a, b, c)] = struct{}{}
 			markAffected(a)
 			markAffected(b)
@@ -156,7 +171,7 @@ func (sw *SoftWorld) applyMeshTears(mesh *TearableMesh, brokenEdges map[[2]int]s
 	mesh.Triangles = keptTris
 
 	if !removedAny {
-		return nil, false
+		return nil, 0
 	}
 
 	// 2. Remove matching deleted triangles from ContactTriangles.
@@ -200,7 +215,12 @@ func (sw *SoftWorld) applyMeshTears(mesh *TearableMesh, brokenEdges map[[2]int]s
 		splitParticles = append(splitParticles, newParts...)
 	}
 
-	// 5. Prune any BendingConstraint whose triangles no longer share an edge after vertex splits.
+	// 5. Prune any orphaned structural or off-diagonal shear DistanceConstraint whose
+	// endpoints both belong to this mesh when it is neither a live triangle edge nor a
+	// shear diagonal across two live triangles sharing an edge.
+	sw.pruneBridgingConstraints(mesh)
+
+	// 6. Prune any BendingConstraint whose triangles no longer exist in mesh after splits.
 	if len(splitParticles) > 0 && len(sw.Bendings) > 0 {
 		liveTris := make(map[[3]int]struct{}, len(mesh.Triangles))
 		for _, t := range mesh.Triangles {
@@ -215,9 +235,7 @@ func (sw *SoftWorld) applyMeshTears(mesh *TearableMesh, brokenEdges map[[2]int]s
 			if !sw.validParticle(b.A) || !sw.validParticle(b.B) || !sw.validParticle(b.C) || !sw.validParticle(b.D) {
 				continue
 			}
-			// Only validate bending constraints belonging to this mesh.
-			_, inMesh := meshVerts[b.A]
-			if inMesh {
+			if _, inMesh := meshVerts[b.A]; inMesh {
 				t1 := canonicalTriKey(b.A, b.B, b.C)
 				t2 := canonicalTriKey(b.B, b.A, b.D)
 				if _, ok1 := liveTris[t1]; !ok1 {
@@ -232,7 +250,60 @@ func (sw *SoftWorld) applyMeshTears(mesh *TearableMesh, brokenEdges map[[2]int]s
 		sw.Bendings = keptB
 	}
 
-	return splitParticles, true
+	return splitParticles, len(tornEdgesHit)
+}
+
+func (sw *SoftWorld) pruneBridgingConstraints(mesh *TearableMesh) {
+	if len(sw.Distances) == 0 || len(mesh.Particles) == 0 {
+		return
+	}
+	meshVerts := make(map[int]struct{}, len(mesh.Particles))
+	for _, p := range mesh.Particles {
+		meshVerts[p] = struct{}{}
+	}
+	liveEdges := make(map[[2]int]struct{}, len(mesh.Triangles)*2)
+	edgeOpp := make(map[[2]int][]int, len(mesh.Triangles)*2)
+	for _, t := range mesh.Triangles {
+		a, b, c := t[0], t[1], t[2]
+		for _, te := range [3][3]int{{a, b, c}, {b, c, a}, {c, a, b}} {
+			ek := [2]int{min(te[0], te[1]), max(te[0], te[1])}
+			liveEdges[ek] = struct{}{}
+			edgeOpp[ek] = append(edgeOpp[ek], te[2])
+		}
+	}
+	liveQuadDiags := make(map[[2]int]struct{}, len(mesh.Triangles))
+	for _, opps := range edgeOpp {
+		if len(opps) < 2 {
+			continue
+		}
+		for i := 0; i < len(opps); i++ {
+			for j := i + 1; j < len(opps); j++ {
+				if opps[i] != opps[j] {
+					liveQuadDiags[[2]int{min(opps[i], opps[j]), max(opps[i], opps[j])}] = struct{}{}
+				}
+			}
+		}
+	}
+	for di := range sw.Distances {
+		c := &sw.Distances[di]
+		if c.Broken {
+			continue
+		}
+		_, inA := meshVerts[c.A]
+		_, inB := meshVerts[c.B]
+		if !inA || !inB {
+			continue
+		}
+		ek := [2]int{min(c.A, c.B), max(c.A, c.B)}
+		if _, isEdge := liveEdges[ek]; isEdge {
+			continue
+		}
+		if _, isDiag := liveQuadDiags[ek]; isDiag {
+			continue
+		}
+		c.Broken = true
+		c.lambda = 0
+	}
 }
 
 func (sw *SoftWorld) splitPinchVertex(mesh *TearableMesh, v int, brokenEdges map[[2]int]struct{}) []int {
@@ -384,7 +455,6 @@ func (sw *SoftWorld) splitPinchVertex(mesh *TearableMesh, v int, brokenEdges map
 			}
 		}
 		if multi {
-			// Cross-cut edge bridging two separated fans: break cleanly.
 			c.Broken = true
 			c.lambda = 0
 		} else if owner > 0 {
