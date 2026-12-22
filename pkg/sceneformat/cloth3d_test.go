@@ -606,3 +606,134 @@ func TestCloth3DDefaultFieldsDoNotConflict(t *testing.T) {
 		t.Fatalf("ParseWith mesh cloth with grid fields at their defaults: %v", err)
 	}
 }
+
+// clothMeshOf returns the cloth3d mesh of object id among layers, or fails t.
+func clothMeshOf(t *testing.T, layers []sceneformat.LayerDoc, id string) string {
+	t.Helper()
+	var mesh string
+	found := false
+	for li := range layers {
+		sceneformat.WalkObjects(layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+			if o.ID != id {
+				return true
+			}
+			found = true
+			m, _ := o.Components[sceneformat.Cloth3DComponentName].(map[string]any)
+			mesh, _ = m["mesh"].(string)
+			return false
+		})
+	}
+	if !found {
+		t.Fatalf("no object %q", id)
+	}
+	return mesh
+}
+
+func TestCloth3DMeshPrefixedInResolvedInstance(t *testing.T) {
+	scenes := newMemScenes(map[string]string{
+		"prefabs/body.scene.yaml": `version: 4
+layers:
+  - name: main
+    objects:
+      - id: body
+        mesh: capsule
+`,
+		"prefabs/character.scene.yaml": `version: 4
+layers:
+  - name: main
+    objects:
+      - id: body
+        mesh: capsule
+      - id: rig
+        scene: prefabs/body.scene.yaml
+      - id: skirt
+        components:
+          cloth3d:
+            mesh: body/Skirt
+            maxDistanceAttribute: COLOR_0.r
+      - id: cape
+        components:
+          cloth3d:
+            mesh: body
+      - id: sleeve
+        components:
+          cloth3d:
+            mesh: rig/body/Sleeve
+      - id: banner
+        components:
+          cloth3d:
+            mesh: lamp/Flag
+`,
+	})
+	host := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "lamp", Mesh: "capsule"},
+				{ID: "hero", Scene: "prefabs/character.scene.yaml"},
+			},
+		}},
+	}
+	resolved, err := sceneformat.Resolve(host, scenes)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for id, want := range map[string]string{
+		"hero/skirt":  "hero/body/Skirt",
+		"hero/cape":   "hero/body",
+		"hero/sleeve": "hero/rig/body/Sleeve",
+		"hero/banner": "lamp/Flag",
+	} {
+		if got := clothMeshOf(t, resolved.Layers, id); got != want {
+			t.Errorf("%s cloth3d mesh = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestCloth3DMeshPrefixedInRuntimeInstance(t *testing.T) {
+	levelDoc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: lamp
+        mesh: capsule
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := sceneformat.Build(levelDoc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kitDoc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: body
+        mesh: capsule
+      - id: skirt
+        components:
+          cloth3d:
+            mesh: body/Skirt
+      - id: banner
+        components:
+          cloth3d:
+            mesh: lamp/Flag
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := built.Instantiate(kitDoc, nil, sceneformat.InstanceOptions{Layer: "world", Prefix: "hero"}); err != nil {
+		t.Fatalf("Instantiate: %v", err)
+	}
+	if got := clothMeshOf(t, built.Doc.Layers, "hero/skirt"); got != "hero/body/Skirt" {
+		t.Errorf("hero/skirt cloth3d mesh = %q, want %q", got, "hero/body/Skirt")
+	}
+	if got := clothMeshOf(t, built.Doc.Layers, "hero/banner"); got != "lamp/Flag" {
+		t.Errorf("hero/banner cloth3d mesh = %q, want %q", got, "lamp/Flag")
+	}
+	if got := clothMeshOf(t, kitDoc.Layers, "skirt"); got != "body/Skirt" {
+		t.Errorf("instanced doc cloth3d mesh changed to %q", got)
+	}
+}
