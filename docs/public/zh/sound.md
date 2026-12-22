@@ -67,7 +67,7 @@ audio.LoadSound(cx, audio.Source{URI: "asset:sounds/hit.wav"}, func(s *audio.Sou
 第三个参数 `limit` 限制该音效同时最多有几个重叠播放（`0` 表示不设单独上限，仍受平台全部声音最多 32 个并发发声通道的约束），避免连续拾取金币或脚步声占满全部声道。
 
 - `Play(v audio.Voice) bool` 启动一次播放并返回是否发出了播放请求。有效音量为 `0`（包括设置了 `Muted` 的 voice）或应用在后台时返回 `false`，其余情况返回 `true`，即使后端起播失败、该播放立刻结束。仍有 `Limit` 个播放在进行时，它会停止其中最早的一个来腾出名额，让最新的声音被听到；自然播放结束的播放会直接让出名额，不会停止其他播放，起播失败的播放也不会让其他播放停下。无法单独控制播放的后端会按开始时的设置播放，不受上限和之后音量变化的约束；NSGo 所有支持音频的后端都可以单独控制。
-- `PlayHandle(v audio.Voice) *sound.Playback`（以及带 `PlayOptions` 的 `PlayHandleWith`）像 `Play` 一样启动一次播放，并返回只对应这一次播放的句柄：`Stop`、`SetVolume` 和 `SetRate` 只作用于它，例如每颗炸弹各自一条循环的引信声；它的音量仍跟随分组、主音量、暂停和闪避变化。`Play` 会返回 `false` 的情况下，句柄一开始就已结束。
+- `PlayHandle(v audio.Voice) *sound.Playback`（以及带 `PlayOptions` 的 `PlayHandleWith`）像 `Play` 一样启动一次播放，并返回只对应这一次播放的句柄：`Stop`、`SetVolume` 和 `SetRate` 只作用于它，例如每颗炸弹各自一条循环的引信声；它的音量仍跟随分组、主音量、暂停和闪避变化。`Play` 会返回 `false` 的情况下，句柄一开始就已结束。`Cue.PlayHandle` 对 cue 的下一个变体做同样的事。
 - `Stop()` 停止该音效的所有播放（以及共享同一音频源的其他 `*audio.Sound`）。
 - 不再需要该音效时调用底层 `*audio.Sound` 的 `Close()`，或等待 `cx` 作用域销毁时自动释放。
 
