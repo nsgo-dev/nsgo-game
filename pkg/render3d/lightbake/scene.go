@@ -522,6 +522,9 @@ func staticLightFromScene(l *scenemodel.Light, ktx2Cache map[*scenemodel.Texture
 		sl.Projector = img
 		sl.Rotation = rot
 	}
+	if kind == LightPoint || kind == LightSpot {
+		sl.Radius = l.Doc.Radius
+	}
 	if kind == LightArea {
 		// The rectangle spans the node's local X and Y, scaled by its world scale, as scenemodel.Built.SceneLights builds render3d.AreaLight.
 		sl.Right = rot.RotateVec3(math3d.Vec3Right())
@@ -529,6 +532,10 @@ func staticLightFromScene(l *scenemodel.Light, ktx2Cache map[*scenemodel.Texture
 		sl.Height = l.Doc.Size[1] * float32(math.Abs(float64(wt.Scale.Y)))
 		if l.Doc.Shape == sceneformat.AreaDisk {
 			sl.Shape = render3d.AreaShapeDisk
+		}
+		// Left at zero, the full spread, for 180 degrees, which a conversion to radians could round below pi.
+		if spread := l.Doc.EffectiveSpread(); spread < 180 {
+			sl.Spread = math3d.DegToRad(spread)
 		}
 	}
 	if kind == LightDirectional {
