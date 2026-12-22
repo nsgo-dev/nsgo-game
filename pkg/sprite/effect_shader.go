@@ -1,6 +1,7 @@
 package sprite
 
 import (
+	"fmt"
 	"math"
 	"sync"
 
@@ -268,7 +269,8 @@ func EffectProgram() (*core.ShaderProgram, error) {
 // atlasPixelScale (pixels per point; values <= 0 default to 1), tint and
 // alpha. Callers may replace individual keys such as "FlashStrength" or
 // "DissolveThreshold" with a core.AnimatedNode to animate on the platform's
-// frame clock with no commit per frame.
+// frame clock with no commit per frame. The uniforms describe frame upright at
+// frame.X, frame.Y, so they do not fit a Rotated or Mesh frame's stored part.
 func (e Effect) Uniforms(frame Frame, atlasPixelScale float32, tint core.Color, alpha float32) core.Uniforms {
 	return e.uniformsWithOptions(frame, atlasPixelScale, tint, alpha, e.ReduceFlashes != nil && e.ReduceFlashes(), false, nil)
 }
@@ -502,7 +504,13 @@ func (s *Sprite) drawEffectGPU(d *core.Drawing, atlas *Atlas, img core.ImageSour
 // The returned Shader's Style sets Width and Height to the sprite's scaled
 // frame size plus any outline padding; callers position it in their layout or
 // override Uniforms entries with AnimatedNode values.
+//
+// It returns an error for a Rotated or Mesh frame, which the shader can only
+// read as its stored rectangle; draw such a sprite through a Batch instead.
 func EffectShader(atlas *Atlas, s Sprite) (core.Shader, error) {
+	if s.Frame.Rotated || s.Frame.Mesh != nil {
+		return core.Shader{}, fmt.Errorf("sprite: EffectShader cannot draw frame %q: it is rotated or polygon-packed; draw the sprite with a Batch", s.Frame.Name)
+	}
 	prog, err := EffectProgram()
 	if err != nil {
 		return core.Shader{}, err

@@ -123,11 +123,13 @@ func pictureSprites(a *sprite.Atlas) []*sprite.Sprite {
 		func(s *sprite.Sprite) { s.Blend = core.CompositeLighter },
 		// A scale of 2/3 puts no pixel centre on a texel's edge, where the two packings could round either way.
 		func(s *sprite.Sprite) { s.Rotation, s.ScaleX, s.ScaleY = -math.Pi/2, 2.0/3, 2.0/3 },
+		// An outline this thick draws through the CPU effect path for both packings, as a GPU shader does not run in RenderOps.
 		func(s *sprite.Sprite) {
-			s.Effect = &sprite.Effect{Outline: sprite.Outline{Color: core.RGB(0x00ff00), Thickness: 1}}
+			s.Effect = &sprite.Effect{Outline: sprite.Outline{Color: core.RGB(0x00ff00), Thickness: 5}}
 		},
 		func(s *sprite.Sprite) { s.FlipX, s.Alpha = true, 0.75 },
 		func(s *sprite.Sprite) { s.Tint, s.Alpha = core.RGB(0x4080ff), 0.5 },
+		func(s *sprite.Sprite) { m := sprite.Invert(); s.ColorMatrix, s.Tint = &m, core.RGB(0xc0ff80) },
 	}
 	sprites := make([]*sprite.Sprite, len(edits))
 	for i, edit := range edits {
@@ -204,17 +206,47 @@ func TestARotatedFrameAppliesEffectsToItsUprightPicture(t *testing.T) {
 	}
 }
 
+func TestARotatedOrMeshFrameDrawsItsEffectFromUprightPixels(t *testing.T) {
+	for _, mesh := range []bool{false, true} {
+		_, rotated := pictureAtlases(t, mesh)
+		s := sprite.NewSprite(rotated.Frames["p"])
+		s.X, s.Y = 12, 12
+		// Thin enough for the GPU effect shader, which would read the stored part sideways and, for a mesh, with its neighbours.
+		s.Effect = &sprite.Effect{Outline: sprite.Outline{Color: core.RGB(0x00ff00), Thickness: 1}}
+		var d core.Drawing
+		d.SetImageSmoothing(false)
+		(&sprite.Batch{Atlas: rotated, Sprites: []*sprite.Sprite{&s}}).Draw(&d)
+		if d.Shaded() {
+			t.Fatalf("mesh %v: the effect drew through the GPU shader", mesh)
+		}
+		got := gametest.RenderOps(32, 32, &d)
+		if hasColor(got, neighbour) {
+			t.Fatalf("mesh %v: the effect drew pixels from outside the frame", mesh)
+		}
+		if !hasColor(got, color.RGBA{G: 255, A: 255}) {
+			t.Fatalf("mesh %v: the effect drew no outline", mesh)
+		}
+	}
+}
+
 func TestARotatedNineSliceDrawsAsTheSameFramePackedUpright(t *testing.T) {
 	upright, rotated := pictureAtlases(t, false)
 	render := func(a *sprite.Atlas) *image.RGBA {
 		var d core.Drawing
-		for i, tile := range []bool{false, true} {
-			n := sprite.NineSlice{Image: a.Image, Frame: a.Frames["p"], Insets: sprite.Insets{Left: 1, Top: 1, Right: 2, Bottom: 1}, TileCenter: tile}
+		for i, edit := range []func(n *sprite.NineSlice){
+			func(*sprite.NineSlice) {},
+			func(n *sprite.NineSlice) { n.TileCenter = true },
+			func(n *sprite.NineSlice) {
+				n.HorizontalStretch, n.VerticalStretch, n.Tint = sprite.StretchModeTileFit, sprite.StretchModeTile, core.RGB(0x80ff40)
+			},
+		} {
+			n := sprite.NineSlice{Image: a.Image, Frame: a.Frames["p"], Insets: sprite.Insets{Left: 1, Top: 1, Right: 2, Bottom: 1}}
+			edit(&n)
 			n.Draw(&d, 4, float32(4+i*30), 37, 22)
 			// Too narrow for the side insets, which shrink to fit.
 			n.Draw(&d, 50, float32(4+i*30), 2, 4)
 		}
-		return gametest.RenderOps(64, 64, &d)
+		return gametest.RenderOps(64, 96, &d)
 	}
 	got, want := render(rotated), render(upright)
 	if _, n := gametest.DiffImage(got, want); n != 0 {
@@ -317,5 +349,94 @@ func TestMeshSpritesBatchIntoOneDrawVertices(t *testing.T) {
 	// Four triangles of three vertices a sprite.
 	if n := len(d.MeshVertices(&d.Ops[0])); n != 6*4*3 {
 		t.Fatalf("the run drew %d vertices, want %d", n, 6*4*3)
+	}
+}
+
+func TestARotatedFrameTilesAsTheSameFramePackedUpright(t *testing.T) {
+	upright, rotated := pictureAtlases(t, false)
+	render := func(a *sprite.Atlas) *image.RGBA {
+		var d core.Drawing
+		d.SetImageSmoothing(false)
+		for i, edit := range []func(ts *sprite.TilingSprite){
+			func(*sprite.TilingSprite) {},
+			func(ts *sprite.TilingSprite) {
+				ts.TileOffsetX, ts.TileOffsetY, ts.TileScaleX, ts.TileScaleY = 3, -2, 2, 2
+			},
+			func(ts *sprite.TilingSprite) { ts.TileRotation = math.Pi / 2 },
+			func(ts *sprite.TilingSprite) { ts.Frame.FlipX = true },
+			func(ts *sprite.TilingSprite) { ts.Tint = core.RGB(0x80ff40) },
+		} {
+			ts := sprite.NewTilingSprite(a.Image, a.Frames["p"], 40, 20)
+			ts.X, ts.Y = 4, float32(4+i*24)
+			edit(&ts)
+			ts.Draw(&d)
+		}
+		return gametest.RenderOps(48, 128, &d)
+	}
+	got, want := render(rotated), render(upright)
+	if _, n := gametest.DiffImage(got, want); n != 0 {
+		t.Fatalf("%d pixels differ from the frame packed upright: %s", n, differentPixels(got, want))
+	}
+	if hasColor(got, neighbour) {
+		t.Fatal("the tiling sprite drew pixels from outside the frame")
+	}
+}
+
+func TestASubRectOfARotatedOrMeshFrameDrawsAsTheSamePartPackedUpright(t *testing.T) {
+	// Parts of the 8 by 6 untrimmed box: all of it, one inside the picture, one across its trimmed margin, one at its right edge, and one in the margin above it.
+	parts := [][4]float32{{0, 0, 8, 6}, {2, 1, 3, 3}, {0, 2, 5, 4}, {5, 0, 3, 3}, {0, 0, 8, 1}}
+	for _, mesh := range []bool{false, true} {
+		t.Run(map[bool]string{false: "rectangle", true: "mesh"}[mesh], func(t *testing.T) {
+			upright, rotated := pictureAtlases(t, mesh)
+			render := func(a *sprite.Atlas) *image.RGBA {
+				var sprites []*sprite.Sprite
+				for i, r := range parts {
+					s := sprite.NewSprite(a.Frames["p"].SubRect(r[0], r[1], r[2], r[3]))
+					s.X, s.Y, s.ScaleX, s.ScaleY = float32(4+(i%4)*22), float32(4+(i/4)*22), 2, 2
+					sprites = append(sprites, &s)
+				}
+				return renderBatch(&sprite.Batch{Atlas: a, Sprites: sprites})
+			}
+			got, want := render(rotated), render(upright)
+			if _, n := gametest.DiffImage(got, want); n != 0 {
+				t.Fatalf("%d pixels differ from the part packed upright: %s", n, differentPixels(got, want))
+			}
+			if hasColor(got, neighbour) {
+				t.Fatal("a part drew pixels from outside the frame")
+			}
+			if blank := gametest.RenderOps(96, 96, nil); func() bool { _, n := gametest.DiffImage(got, blank); return n == 0 }() {
+				t.Fatal("the parts drew no pixels")
+			}
+		})
+	}
+
+	_, a := pictureAtlases(t, true)
+	f := a.Frames["p"]
+	sub := f.SubRect(2, 1, 3, 3)
+	if !sub.Rotated || sub.X != 6 || sub.Y != 3 || sub.W != 3 || sub.H != 3 || sub.OffsetX != 0 || sub.OffsetY != 0 {
+		t.Fatalf("SubRect of the rotated frame = %+v, want the 3 by 3 part turned at 6, 3", sub)
+	}
+	for _, v := range sub.Mesh.Vertices {
+		if v.X < 0 || v.X > 3 || v.Y < 0 || v.Y > 3 {
+			t.Fatalf("clipped mesh vertex %v lies outside the 3 by 3 part", v)
+		}
+	}
+	// The hexagon's edge from 2, 1 to 1, 3 leaves the picture's top left corner 1, 1, 0.5, 0.5 with no triangle, so the part shows nothing.
+	if empty := f.SubRect(1, 1, 0.5, 0.5); empty.W != 0 || empty.H != 0 || empty.Mesh != nil || empty.Width != 0.5 || empty.Height != 0.5 {
+		t.Fatalf("SubRect outside the mesh = %+v, want an empty part of the half-point box", empty)
+	}
+}
+
+func TestEffectShaderRefusesARotatedOrMeshFrame(t *testing.T) {
+	for _, mesh := range []bool{false, true} {
+		upright, rotated := pictureAtlases(t, mesh)
+		if _, err := sprite.EffectShader(rotated, sprite.NewSprite(rotated.Frames["p"])); err == nil {
+			t.Fatalf("mesh %v: EffectShader of a rotated frame returned no error", mesh)
+		}
+		if mesh {
+			if _, err := sprite.EffectShader(upright, sprite.NewSprite(upright.Frames["p"])); err == nil {
+				t.Fatal("EffectShader of a mesh frame returned no error")
+			}
+		}
 	}
 }

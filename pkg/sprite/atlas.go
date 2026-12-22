@@ -116,10 +116,11 @@ func (f Frame) Size() math2d.Vec2 {
 //
 // The requested rectangle is clamped to the untrimmed bounds and intersected with f's trimmed pixel
 // rectangle ([OffsetX, OffsetX+W] × [OffsetY, OffsetY+H]), adjusting X, Y, W, H, OffsetX, OffsetY,
-// Width, and Height accordingly while preserving Name, FlipX, and FlipY. Non-finite inputs, non-positive
-// dimensions, or sub-rectangles completely outside the untrimmed bounds return an empty frame (W=0, H=0,
-// Width=0, Height=0). A clamped sub-rectangle that lies wholly within the transparent trimmed margin
-// returns W=0, H=0 with the clamped Width and Height.
+// Width, and Height accordingly while preserving Name, FlipX, FlipY, and Rotated; a Rotated frame's X and Y
+// point at the sub-rectangle's turned part of the image, and a Mesh is clipped to the sub-rectangle. Non-finite
+// inputs, non-positive dimensions, or sub-rectangles completely outside the untrimmed bounds return an empty
+// frame (W=0, H=0, Width=0, Height=0). A clamped sub-rectangle that lies wholly within the transparent trimmed
+// margin, or outside every triangle of a Mesh, returns W=0, H=0 with the clamped Width and Height.
 func (f Frame) SubRect(x, y, w, h float32) Frame {
 	if !finite(x) || !finite(y) || !finite(w) || !finite(h) || !(w > 0) || !(h > 0) {
 		return Frame{}
@@ -171,12 +172,87 @@ func (f Frame) SubRect(x, y, w, h float32) Frame {
 		return out
 	}
 
-	out.X = float32(float64(f.X) + (px0 - trimX0))
-	out.Y = float32(float64(f.Y) + (py0 - trimY0))
+	var mesh *FrameMesh
+	if f.Mesh != nil {
+		if mesh = f.Mesh.clip(rx0, ry0, rx1, ry1); mesh == nil {
+			return out
+		}
+	}
+	if f.Rotated {
+		// The stored part holds the picture turned a quarter turn clockwise: upright columns are its rows from the top, and upright rows its columns from the right.
+		out.X = float32(float64(f.X) + float64(f.H) - (py1 - trimY0))
+		out.Y = float32(float64(f.Y) + (px0 - trimX0))
+		out.Rotated = true
+	} else {
+		out.X = float32(float64(f.X) + (px0 - trimX0))
+		out.Y = float32(float64(f.Y) + (py0 - trimY0))
+	}
 	out.W = pw
 	out.H = ph
 	out.OffsetX = float32(px0 - rx0)
 	out.OffsetY = float32(py0 - ry0)
+	out.Mesh = mesh
+	return out
+}
+
+// clip returns the part of m inside the rectangle x0, y0, x1, y1 of its vertex space, moved so that the rectangle's top left is the origin, or nil when no triangle reaches into it. A cut triangle's new corners take UVs interpolated along its edges, and it is split into a fan of triangles.
+func (m *FrameMesh) clip(x0, y0, x1, y1 float64) *FrameMesh {
+	type corner struct{ x, y, u, v float64 }
+	// inside returns how far c is inside edge e of the rectangle: left, right, top, then bottom.
+	inside := func(c corner, e int) float64 {
+		switch e {
+		case 0:
+			return c.x - x0
+		case 1:
+			return x1 - c.x
+		case 2:
+			return c.y - y0
+		default:
+			return y1 - c.y
+		}
+	}
+	out := &FrameMesh{}
+	n := min(len(m.Vertices), len(m.UV))
+	// A triangle cut by four edges has at most seven corners.
+	var bufA, bufB [7]corner
+	for _, t := range m.Triangles {
+		if uint(t[0]) >= uint(n) || uint(t[1]) >= uint(n) || uint(t[2]) >= uint(n) {
+			continue
+		}
+		poly, spare := bufA[:0], bufB[:0]
+		for _, i := range t {
+			poly = append(poly, corner{float64(m.Vertices[i].X), float64(m.Vertices[i].Y), float64(m.UV[i].X), float64(m.UV[i].Y)})
+		}
+		for e := 0; e < 4 && len(poly) >= 3; e++ {
+			next := spare[:0]
+			for k, p := range poly {
+				q := poly[(k+1)%len(poly)]
+				dp, dq := inside(p, e), inside(q, e)
+				if dp >= 0 {
+					next = append(next, p)
+				}
+				if (dp >= 0) != (dq >= 0) {
+					s := dp / (dp - dq)
+					next = append(next, corner{p.x + s*(q.x-p.x), p.y + s*(q.y-p.y), p.u + s*(q.u-p.u), p.v + s*(q.v-p.v)})
+				}
+			}
+			poly, spare = next, poly[:0]
+		}
+		if len(poly) < 3 {
+			continue
+		}
+		base := len(out.Vertices)
+		for _, c := range poly {
+			out.Vertices = append(out.Vertices, math2d.Vec2{X: float32(c.x - x0), Y: float32(c.y - y0)})
+			out.UV = append(out.UV, math2d.Vec2{X: float32(c.u), Y: float32(c.v)})
+		}
+		for k := 1; k+1 < len(poly); k++ {
+			out.Triangles = append(out.Triangles, [3]int{base, base + k, base + k + 1})
+		}
+	}
+	if len(out.Triangles) == 0 {
+		return nil
+	}
 	return out
 }
 
