@@ -695,7 +695,7 @@ func TestDisplacementOffIsByteIdentical(t *testing.T) {
 	assertImagesBitIdentical(t, want, render(zero, nil))
 }
 
-// TestDisplacementGPU checks that GPU tracing, shadows and shading see the displaced triangles, within the tolerance undisplaced scenes are held to.
+// TestDisplacementGPU checks that GPU tracing, shadows, shading and ray queries see the displaced triangles, within the tolerance undisplaced scenes are held to.
 func TestDisplacementGPU(t *testing.T) {
 	hw, err := gpu.NewHardwareRenderer(8, 8, gpu.FormatUndefined)
 	if err != nil {
@@ -711,9 +711,10 @@ func TestDisplacementGPU(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.Hardware = hw
-	for _, mode := range []string{"tracing", "shadows", "shading"} {
+	for _, mode := range []string{"tracing", "shadows", "shading", "ray query"} {
 		o.HardwareShadows = mode != "tracing"
 		o.HardwareShading = mode == "shading"
+		o.HardwareRayQuery = mode == "ray query" // The devices without ray queries trace this one as "shadows".
 		img, err := renderSceneCamera(displacedCorner(), cornerCamera(), o)
 		if err != nil {
 			t.Fatal(err)
