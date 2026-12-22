@@ -756,6 +756,37 @@ func TestExternallyEncodedAudio(t *testing.T) {
 	}
 }
 
+func TestMultichannelAudioNeedsADownmix(t *testing.T) {
+	root := newProject(t)
+	// A 5.1 file whose centre channel alone carries sound, as dialogue often does.
+	const frames = 1600
+	samples := make([]float64, frames*6)
+	for i := range frames {
+		samples[i*6+2] = 0.25
+	}
+	surround := audioconv.Buffer{SampleRate: 16000, Channels: 6, ChannelMask: 0x3F, Samples: samples}
+	var wav bytes.Buffer
+	if err := audioconv.EncodeWAV(&wav, &surround); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "sfx/jump.wav"), wav.Bytes())
+
+	// The game plays only the first two channels, so keeping all six would drop the centre without a word.
+	if _, err := tryBuild(root, assetbuild.Builder{}); err == nil || !strings.Contains(err.Error(), "sfx/jump.wav has 6 channels") {
+		t.Fatalf("Build error = %v, want a refusal of the 6-channel input", err)
+	}
+
+	writeFile(t, filepath.Join(root, "sfx/jump.wav.import.yaml"), []byte("version: 1\naudio: {channels: 2}\n"))
+	build(t, root, assetbuild.Builder{})
+	got, err := audioconv.ReadWAVFile(filepath.Join(root, "assets/jump.wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Channels != 2 || got.PeakDBFS() < -1.01 {
+		t.Fatalf("converted %d channels peaking at %.2f dBFS; want the centre downmixed to stereo and normalized to -1", got.Channels, got.PeakDBFS())
+	}
+}
+
 func TestCustomCachePath(t *testing.T) {
 	dir := newProject(t)
 	editProject(t, dir, "\nassets:\n", "\nassets:\n  cache: build/cache.yaml\n")

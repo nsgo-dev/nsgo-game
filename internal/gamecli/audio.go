@@ -98,6 +98,10 @@ func defineAudio(a *app, fs *flag.FlagSet) func() error {
 		if err != nil {
 			return err
 		}
+		// The game plays only the first two channels of a WAV, so a file of more than two converts only to the mono or stereo mix it asks for, as game assets requires.
+		if buf.Channels > 2 && opts.Channels == 0 {
+			return fmt.Errorf("%s has %d channels, but the game plays only mono or stereo: pass -channels 1 or 2, or set channels in %s, to downmix it", *inPath, buf.Channels, *inPath+importsettings.Suffix)
+		}
 		if loop != nil {
 			end := loop.End
 			if end == 0 {

@@ -1056,6 +1056,10 @@ func (b *Builder) audio(ctx context.Context, au project.AudioTarget) (prepared, 
 		if err != nil {
 			return nil, nil, fmt.Errorf("decode %s: %w", au.In, err)
 		}
+		// The game plays only the first two channels of a WAV, so a file of more than two converts only to the mono or stereo mix it asks for.
+		if buf.Channels > 2 && opts.Channels == 0 {
+			return nil, nil, fmt.Errorf("%s has %d channels, but the game plays only mono or stereo: set channels to 1 or 2 in %s's audio target or in %s to downmix it", au.In, buf.Channels, project.FileName, importsettings.Path(au.In))
+		}
 		if loop != nil {
 			end := loop.End
 			if end == 0 {

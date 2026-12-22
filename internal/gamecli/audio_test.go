@@ -151,6 +151,36 @@ func TestAudioValidationErrors(t *testing.T) {
 	}
 }
 
+func TestAudioRefusesMoreThanTwoChannelsWithoutADownmix(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "surround.wav")
+	surround := &audioconv.Buffer{SampleRate: 16000, Channels: 6, ChannelMask: 0x3F, Samples: make([]float64, 6*1600)}
+	for i := range 1600 {
+		surround.Samples[i*6+2] = 0.25
+	}
+	if err := audioconv.WriteWAVFile(inPath, surround); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(dir, "out.wav")
+	if code, stderr := runAudio(t, &audioconv.Encoder{}, []string{"-in", inPath, "-out", outPath}); code != 1 || !strings.Contains(stderr, "has 6 channels") {
+		t.Fatalf("exit %d, stderr=%s; want a refusal of the 6-channel input", code, stderr)
+	}
+	if _, err := os.Stat(outPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused conversion left %s: %v", outPath, err)
+	}
+
+	if code, stderr := runAudio(t, &audioconv.Encoder{}, []string{"-in", inPath, "-out", outPath, "-channels", "2"}); code != 0 {
+		t.Fatalf("exit %d with -channels 2, stderr=%s", code, stderr)
+	}
+	got, err := audioconv.ReadWAVFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Channels != 2 || got.Peak() == 0 {
+		t.Fatalf("got %d channels peaking at %v; want the centre downmixed to stereo", got.Channels, got.Peak())
+	}
+}
+
 // runAudio runs game audio with args and enc, and returns its exit code and what it wrote to stderr.
 func runAudio(t *testing.T, enc *audioconv.Encoder, args []string) (int, string) {
 	t.Helper()
