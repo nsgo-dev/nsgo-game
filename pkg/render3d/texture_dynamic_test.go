@@ -468,6 +468,23 @@ func TestUploadTextureMipsAndUpdateMip(t *testing.T) {
 	}
 	_ = npotTex.Close()
 
+	// UploadTextureMips with Mipmaps: true and GPUMipmaps: true still preserves caller-supplied levels verbatim.
+	keepTex, err := render3d.UploadTextureMips(nil, dev, levels, render3d.TextureUpload{
+		Label:      "custom-mips-preserve",
+		Mipmaps:    true,
+		GPUMipmaps: true,
+	})
+	if err != nil {
+		t.Fatalf("UploadTextureMips(Mipmaps+GPUMipmaps): %v", err)
+	}
+	if px := readTexMipSync(t, dev, sr, keepTex.Texture(), 1); !bytes.Equal(px[:4], green[:]) {
+		t.Fatalf("UploadTextureMips(Mipmaps+GPUMipmaps) overwrote mip 1: got %v want %v", px[:4], green)
+	}
+	if px := readTexMipSync(t, dev, sr, keepTex.Texture(), 2); !bytes.Equal(px[:4], blue[:]) {
+		t.Fatalf("UploadTextureMips(Mipmaps+GPUMipmaps) overwrote mip 2: got %v want %v", px[:4], blue)
+	}
+	_ = keepTex.Close()
+
 	// Closing must untrack the full mip-chain byte size cleanly.
 	if err := tex.Close(); err != nil {
 		t.Fatalf("tex.Close: %v", err)
@@ -513,14 +530,33 @@ func TestUploadTextureMipsAndUpdateMipValidationErrors(t *testing.T) {
 	if _, err := render3d.UploadTextureMips(nil, dev, badFmt, render3d.TextureUpload{}); !errors.Is(err, render3d.ErrInvalidTexture) {
 		t.Fatalf("UploadTextureMips(badFmt) = %v, want ErrInvalidTexture", err)
 	}
-	// Inconsistent sRGB vs linear across levels when opts.SRGB == false.
+	// Inconsistent sRGB vs linear across levels when opts.SRGB == false (both directions symmetric).
 	badSRGB := []render3d.PixelBuffer{
 		{Width: 4, Height: 4, Format: gpu.FormatRGBA8Unorm, Pixels: make([]byte, 64)},
 		{Width: 2, Height: 2, Format: gpu.FormatRGBA8UnormSRGB, Pixels: make([]byte, 16)},
 	}
 	if _, err := render3d.UploadTextureMips(nil, dev, badSRGB, render3d.TextureUpload{}); !errors.Is(err, render3d.ErrInvalidTexture) {
-		t.Fatalf("UploadTextureMips(badSRGB) = %v, want ErrInvalidTexture", err)
+		t.Fatalf("UploadTextureMips(linear->sRGB) = %v, want ErrInvalidTexture", err)
 	}
+	badSRGBReverse := []render3d.PixelBuffer{
+		{Width: 4, Height: 4, Format: gpu.FormatRGBA8UnormSRGB, Pixels: make([]byte, 64)},
+		{Width: 2, Height: 2, Format: gpu.FormatRGBA8Unorm, Pixels: make([]byte, 16)},
+	}
+	if _, err := render3d.UploadTextureMips(nil, dev, badSRGBReverse, render3d.TextureUpload{}); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("UploadTextureMips(sRGB->linear) = %v, want ErrInvalidTexture", err)
+	}
+	// FormatUndefined in higher levels inherits level 0's sRGB format cleanly.
+	inheritSRGB, err := render3d.UploadTextureMips(nil, dev, []render3d.PixelBuffer{
+		{Width: 4, Height: 4, Format: gpu.FormatRGBA8UnormSRGB, Pixels: make([]byte, 64)},
+		{Width: 2, Height: 2, Format: gpu.FormatUndefined, Pixels: make([]byte, 16)},
+	}, render3d.TextureUpload{})
+	if err != nil {
+		t.Fatalf("UploadTextureMips(sRGB->Undefined): %v", err)
+	}
+	if !inheritSRGB.SRGB() {
+		t.Fatal("UploadTextureMips(sRGB->Undefined) did not preserve sRGB format")
+	}
+	_ = inheritSRGB.Close()
 	// Short pixels in level 1.
 	shortLvl := []render3d.PixelBuffer{
 		{Width: 4, Height: 4, Pixels: make([]byte, 64)},
@@ -968,5 +1004,470 @@ func TestWrapGPUTextureValidationErrors(t *testing.T) {
 		if _, err := render3d.WrapGPUTexture(msaaTex); !errors.Is(err, render3d.ErrInvalidTexture) {
 			t.Fatalf("WrapGPUTexture(MSAA) = %v, want ErrInvalidTexture", err)
 		}
+	}
+}
+
+func TestTextureGenerateMipmapsPassAndUpdateRegionPass(t *testing.T) {
+	modes := []struct {
+		name     string
+		features *gpu.Features
+	}{
+		{"native-gpu-mipgen", nil},
+		{"shader-fallback-without-feature", &gpu.Features{Depth32Float: true}},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			var sr *gpu.SoftwareRenderer
+			if mode.features == nil {
+				sr = gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+			} else {
+				sr = gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, *mode.features)
+			}
+			t.Cleanup(sr.Close)
+			dev := sr.Device()
+
+			baseTexBytes, baseBufBytes := render3d.ResourceTotals()
+
+			tex, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+				Width:  4,
+				Height: 4,
+				Format: gpu.FormatRGBA8Unorm,
+				Pixels: solidPixels(4, 4, [4]byte{255, 0, 0, 255}),
+			}, render3d.TextureUpload{Label: "pass-mips", GPUMipmaps: true})
+			if err != nil {
+				t.Fatalf("UploadTexturePixels: %v", err)
+			}
+
+			layout, err := render3d.TextureBindingLayout(nil, dev)
+			if err != nil {
+				t.Fatalf("TextureBindingLayout: %v", err)
+			}
+			pipeMip1 := clipTexturedPipeline(t, nil, dev, layout, "fs_mip1", gpu.FormatUndefined)
+			samp, err := render3d.NewGPUSampler(nil, dev, render3d.SamplerNearestClamp())
+			if err != nil {
+				t.Fatalf("NewGPUSampler: %v", err)
+			}
+			bg, err := render3d.BindTexture(nil, dev, layout, tex, samp)
+			if err != nil {
+				t.Fatalf("BindTexture: %v", err)
+			}
+			gm, err := render3d.UploadMesh(nil, dev, texturedQuadMesh(-1, -1, 1, 1, 0, 0, 1, 1), render3d.MeshUpload{})
+			if err != nil {
+				t.Fatalf("UploadMesh: %v", err)
+			}
+
+			// Record UpdateRegionPass (updating left half to green) AND a render pass sampling mip 1 in the SAME encoder submission (zero hidden dev.Submit!).
+			enc := dev.BeginEncoder()
+			if err := tex.UpdateRegionPass(dev, enc, 0, 0, render3d.PixelBuffer{
+				Width:  2,
+				Height: 4,
+				Format: gpu.FormatRGBA8Unorm,
+				Pixels: solidPixels(2, 4, [4]byte{0, 255, 0, 255}),
+			}); err != nil {
+				t.Fatalf("UpdateRegionPass: %v", err)
+			}
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
+			pass.SetPipeline(pipeMip1)
+			pass.SetBindGroup(0, bg)
+			gm.Draw(pass)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+
+			// Left side of mip 1 (x=0 -> u=0.25 -> screen x=4) is green; right side (x=1 -> u=0.75 -> screen x=12) is red.
+			wantPixel(t, sr.Image(), 4, 8, color.RGBA{R: 0, G: 255, B: 0, A: 255})
+			wantPixel(t, sr.Image(), 12, 8, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+
+			// Record UpdateSubImagePass (updating full 4x4 to blue) + explicit GenerateMipmapsPass in one encoder.
+			blueImg := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+			for y := range 4 {
+				for x := range 4 {
+					blueImg.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 255, A: 255})
+				}
+			}
+			enc2 := dev.BeginEncoder()
+			if err := tex.UpdateSubImagePass(dev, enc2, 0, 0, blueImg); err != nil {
+				t.Fatalf("UpdateSubImagePass: %v", err)
+			}
+			if err := tex.GenerateMipmapsPass(dev, enc2); err != nil {
+				t.Fatalf("GenerateMipmapsPass: %v", err)
+			}
+			dev.Submit(enc2.Finish())
+			sr.WaitIdle()
+
+			mip2 := readTexMipSync(t, dev, sr, tex.Texture(), 2)
+			if !bytes.Equal(mip2, []byte{0, 0, 255, 255}) {
+				t.Fatalf("mip 2 after GenerateMipmapsPass = %v, want [0 0 255 255]", mip2)
+			}
+
+			// Verify mipDownsampler resources are attributed to Owner "texture" (not "render_target").
+			foundTextureMipScratch := false
+			for _, r := range render3d.Resources() {
+				if r.Label == "pass-mips.mipgen.scratch" {
+					if r.Owner != "texture" {
+						t.Fatalf("mipgen scratch Owner = %q, want %q", r.Owner, "texture")
+					}
+					foundTextureMipScratch = true
+				}
+			}
+			if !foundTextureMipScratch {
+				t.Fatal("expected pass-mips.mipgen.scratch entry in Resources() after GenerateMipmapsPass")
+			}
+
+			// Error paths: nil pass target, CPU-only mip texture without TextureRenderAttachment.
+			if err := tex.GenerateMipmapsPass(dev, nil); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+				t.Fatalf("GenerateMipmapsPass(nil target) = %v, want ErrInvalidDescriptor", err)
+			}
+			if err := tex.UpdateRegionPass(dev, nil, 0, 0, render3d.PixelBuffer{Width: 1, Height: 1, Pixels: make([]byte, 4)}); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+				t.Fatalf("UpdateRegionPass(nil target) = %v, want ErrInvalidDescriptor", err)
+			}
+			cpuOnly, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+				Width: 4, Height: 4, Pixels: make([]byte, 64),
+			}, render3d.TextureUpload{Mipmaps: true})
+			if err != nil {
+				t.Fatalf("UploadTexturePixels cpuOnly: %v", err)
+			}
+			enc3 := dev.BeginEncoder()
+			if err := cpuOnly.GenerateMipmapsPass(dev, enc3); !errors.Is(err, gpu.ErrUnsupported) {
+				t.Fatalf("GenerateMipmapsPass(no RenderAttachment) = %v, want ErrUnsupported", err)
+			}
+			_ = enc3.Finish()
+			_ = cpuOnly.Close()
+
+			_ = gm.Close()
+			_ = bg.Close()
+			_ = samp.Close()
+			_ = pipeMip1.Close()
+			_ = layout.Close()
+			_ = tex.Close()
+
+			endTexBytes, endBufBytes := render3d.ResourceTotals()
+			if endTexBytes != baseTexBytes || endBufBytes != baseBufBytes {
+				t.Fatalf("ResourceTotals after pass mipgen Close = (%d, %d), want (%d, %d)", endTexBytes, endBufBytes, baseTexBytes, baseBufBytes)
+			}
+		})
+	}
+}
+
+func TestNonOwningTextureMipgenZeroLeaksAndOwnedConsistency(t *testing.T) {
+	// Disable Features.MipmapGeneration to force the shader fallback path on non-owning wrappers.
+	sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	baseTexBytes, baseBufBytes := render3d.ResourceTotals()
+
+	// 1. WrapGPUTexture (Dim2D) + GenerateMipmaps WITHOUT calling wrapped.Close(): zero Resources() leak!
+	raw2D, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "wrapped-mip-2d",
+		Dimension: gpu.Dim2D,
+		Width:     4,
+		Height:    4,
+		MipLevels: 3,
+		Format:    gpu.FormatRGBA8Unorm,
+		Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture raw2D: %v", err)
+	}
+	defer func() { _ = raw2D.Close() }()
+	dev.WriteTextureMip(raw2D, 0, 0, solidPixels(4, 4, [4]byte{40, 180, 90, 255}), 16)
+
+	wrap2D, err := render3d.WrapGPUTexture(raw2D)
+	if err != nil {
+		t.Fatalf("WrapGPUTexture(raw2D): %v", err)
+	}
+	if err := wrap2D.GenerateMipmaps(dev); err != nil {
+		t.Fatalf("wrap2D.GenerateMipmaps: %v", err)
+	}
+	sr.WaitIdle()
+	if got := readTexMipSync(t, dev, sr, raw2D, 2); !bytes.Equal(got, []byte{40, 180, 90, 255}) {
+		t.Fatalf("wrap2D mip 2 = %v, want [40 180 90 255]", got)
+	}
+	// Deliberately do NOT call wrap2D.Close() yet: Resources() delta must already be 0!
+	if curTex, curBuf := render3d.ResourceTotals(); curTex != baseTexBytes || curBuf != baseBufBytes {
+		t.Fatalf("ResourceTotals leaked after non-owning wrap2D.GenerateMipmaps without Close: got (%d,%d), want (%d,%d)", curTex, curBuf, baseTexBytes, baseBufBytes)
+	}
+	// GenerateMipmapsPass must reject non-owning wrappers so they can never retain unscoped scratch resources.
+	enc := dev.BeginEncoder()
+	if err := wrap2D.GenerateMipmapsPass(dev, enc); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("wrap2D.GenerateMipmapsPass = %v, want ErrInvalidTexture", err)
+	}
+	_ = enc.Finish()
+
+	// 2. WrapGPUTexture (Dim2DArray) + GenerateMipmaps WITHOUT calling Close(): zero leak & both layers downsampled!
+	rawArr, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "wrapped-mip-arr",
+		Dimension: gpu.Dim2DArray,
+		Width:     4,
+		Height:    4,
+		Layers:    2,
+		MipLevels: 3,
+		Format:    gpu.FormatRGBA8Unorm,
+		Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture rawArr: %v", err)
+	}
+	defer func() { _ = rawArr.Close() }()
+	dev.WriteTextureMip(rawArr, 0, 0, solidPixels(4, 4, [4]byte{200, 10, 20, 255}), 16)
+	dev.WriteTextureMip(rawArr, 0, 1, solidPixels(4, 4, [4]byte{10, 20, 200, 255}), 16)
+
+	wrapArr, err := render3d.WrapGPUTexture(rawArr)
+	if err != nil {
+		t.Fatalf("WrapGPUTexture(rawArr): %v", err)
+	}
+	if err := wrapArr.GenerateMipmaps(dev); err != nil {
+		t.Fatalf("wrapArr.GenerateMipmaps: %v", err)
+	}
+	sr.WaitIdle()
+	readLayerMip := func(layer, mip uint32) []byte {
+		var out []byte
+		var rerr error
+		dev.ReadTexture(rawArr, gpu.TextureRegion{ArrayLayer: layer, MipLevel: mip}, func(b []byte, err error) {
+			out = append([]byte(nil), b...)
+			rerr = err
+		})
+		sr.WaitIdle()
+		if rerr != nil {
+			t.Fatalf("ReadTexture(layer=%d, mip=%d): %v", layer, mip, rerr)
+		}
+		return out
+	}
+	if got := readLayerMip(0, 2); !bytes.Equal(got, []byte{200, 10, 20, 255}) {
+		t.Fatalf("wrapArr layer 0 mip 2 = %v, want [200 10 20 255]", got)
+	}
+	if got := readLayerMip(1, 2); !bytes.Equal(got, []byte{10, 20, 200, 255}) {
+		t.Fatalf("wrapArr layer 1 mip 2 = %v, want [10 20 200 255]", got)
+	}
+	if curTex, curBuf := render3d.ResourceTotals(); curTex != baseTexBytes || curBuf != baseBufBytes {
+		t.Fatalf("ResourceTotals leaked after non-owning wrapArr.GenerateMipmaps without Close: got (%d,%d), want (%d,%d)", curTex, curBuf, baseTexBytes, baseBufBytes)
+	}
+
+	// 3. RenderTexture.GPUTexture() and FramebufferSnapshot.Texture() must report Owned() == false and protect underlying texture on Close().
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label: "owned-check-rt", Width: 4, Height: 4, MipLevels: 3,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	if rt.GPUTexture().Owned() {
+		t.Fatal("RenderTexture.GPUTexture().Owned() = true, want false")
+	}
+	if err := rt.GPUTexture().Close(); err != nil {
+		t.Fatalf("rt.GPUTexture().Close(): %v", err)
+	}
+	if !rt.Texture().Valid() || !rt.Valid() {
+		t.Fatal("closing RenderTexture.GPUTexture() invalidated underlying RenderTexture")
+	}
+
+	snap, err := render3d.NewFramebufferSnapshot(nil, dev, render3d.FramebufferSnapshotOptions{Label: "owned-check-snap"})
+	if err != nil {
+		t.Fatalf("NewFramebufferSnapshot: %v", err)
+	}
+	encSnap := dev.BeginEncoder()
+	if err := snap.CaptureRenderTexture(encSnap, rt); err != nil {
+		t.Fatalf("CaptureRenderTexture: %v", err)
+	}
+	dev.Submit(encSnap.Finish())
+	sr.WaitIdle()
+	if snap.Texture().Owned() {
+		t.Fatal("FramebufferSnapshot.Texture().Owned() = true, want false")
+	}
+	if err := snap.Texture().Close(); err != nil {
+		t.Fatalf("snap.Texture().Close(): %v", err)
+	}
+	if !snap.Valid() {
+		t.Fatal("closing FramebufferSnapshot.Texture() invalidated underlying FramebufferSnapshot")
+	}
+	_ = snap.Close()
+	_ = rt.Close()
+
+	if curTex, curBuf := render3d.ResourceTotals(); curTex != baseTexBytes || curBuf != baseBufBytes {
+		t.Fatalf("ResourceTotals after RenderTexture & Snapshot Close = (%d,%d), want (%d,%d)", curTex, curBuf, baseTexBytes, baseBufBytes)
+	}
+}
+
+func TestTextureProjectorUpdateRegionAndMips(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	// Spot light straight down from (0, 2, 0) onto (0, 0, 0) hits UV center (0.5, 0.5).
+	spot := render3d.SpotLight{
+		Position:       math3d.Vec3{Y: 2},
+		Direction:      math3d.Vec3{Y: -1},
+		OuterConeAngle: math3d.DegToRad(45),
+		Range:          10,
+	}
+
+	// Start with a 4x4 black projector uploaded via UploadTextureMips.
+	cookie, err := render3d.UploadTextureMips(nil, dev, []render3d.PixelBuffer{
+		{Width: 4, Height: 4, Format: gpu.FormatRGBA8UnormSRGB, Pixels: solidPixels(4, 4, [4]byte{0, 0, 0, 255})},
+		{Width: 2, Height: 2, Format: gpu.FormatRGBA8UnormSRGB, Pixels: solidPixels(2, 2, [4]byte{0, 0, 0, 255})},
+	}, render3d.TextureUpload{Label: "proj-cookie", SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTextureMips(Projector): %v", err)
+	}
+	defer func() { _ = cookie.Close() }()
+	spot.Projector = cookie
+
+	center := math3d.Vec3{}
+	if got := render3d.EvaluateSpotCookie(spot, center); got.X > 0.01 || got.Y > 0.01 || got.Z > 0.01 {
+		t.Fatalf("initial black projector center = %v, want ~0", got)
+	}
+
+	// UpdateRegion covering center 2x2 (1,1)..(2,2) with bright red -> EvaluateSpotCookie reflects it immediately!
+	if err := cookie.UpdateRegion(dev, 1, 1, render3d.PixelBuffer{
+		Width: 2, Height: 2, Format: gpu.FormatRGBA8UnormSRGB, Pixels: solidPixels(2, 2, [4]byte{255, 0, 0, 255}),
+	}); err != nil {
+		t.Fatalf("UpdateRegion(Projector): %v", err)
+	}
+	if got := render3d.EvaluateSpotCookie(spot, center); got.X < 0.95 || got.Y > 0.05 || got.Z > 0.05 {
+		t.Fatalf("projector center after UpdateRegion(red) = %v, want ~(1,0,0)", got)
+	}
+
+	// UpdateMip(0, solid green) refreshes cpuPixels too!
+	if err := cookie.UpdateMip(dev, 0, render3d.PixelBuffer{
+		Width: 4, Height: 4, Format: gpu.FormatRGBA8UnormSRGB, Pixels: solidPixels(4, 4, [4]byte{0, 255, 0, 255}),
+	}); err != nil {
+		t.Fatalf("UpdateMip(0, Projector): %v", err)
+	}
+	if got := render3d.EvaluateSpotCookie(spot, center); got.X > 0.05 || got.Y < 0.95 || got.Z > 0.05 {
+		t.Fatalf("projector center after UpdateMip(0, green) = %v, want ~(0,1,0)", got)
+	}
+}
+
+func TestTextureUpdateRegionExactPaddingSubImagesAndWrappedEdgeCases(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	// 1. Exact minimum padded buffer length: (h-1)*stride + w*bpp (last row has NO trailing padding!).
+	tex, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+		Width: 4, Height: 4, Format: gpu.FormatRGBA8Unorm, Pixels: solidPixels(4, 4, [4]byte{10, 10, 10, 255}),
+	}, render3d.TextureUpload{Label: "exact-pad"})
+	if err != nil {
+		t.Fatalf("UploadTexturePixels: %v", err)
+	}
+	defer func() { _ = tex.Close() }()
+
+	// 2x2 with stride 12 -> exact minimum bytes = 1*12 + 2*4 = 20.
+	exactMin := make([]byte, 20)
+	copy(exactMin[0:8], []byte{100, 110, 120, 255, 101, 111, 121, 255})
+	copy(exactMin[8:12], []byte{0xFF, 0xFF, 0xFF, 0xFF}) // row 0 padding
+	copy(exactMin[12:20], []byte{102, 112, 122, 255, 103, 113, 123, 255})
+	if err := tex.UpdateRegion(dev, 1, 1, render3d.PixelBuffer{
+		Width: 2, Height: 2, Stride: 12, Format: gpu.FormatRGBA8Unorm, Pixels: exactMin,
+	}); err != nil {
+		t.Fatalf("UpdateRegion(exact-min padded): %v", err)
+	}
+	got := readTexMipSync(t, dev, sr, tex.Texture(), 0)
+	wantAt := func(x, y int, want [4]byte) {
+		t.Helper()
+		off := (y*4 + x) * 4
+		px := [4]byte{got[off], got[off+1], got[off+2], got[off+3]}
+		if px != want {
+			t.Fatalf("texel (%d,%d) = %v, want %v", x, y, px, want)
+		}
+	}
+	wantAt(1, 1, [4]byte{100, 110, 120, 255})
+	wantAt(2, 1, [4]byte{101, 111, 121, 255})
+	wantAt(1, 2, [4]byte{102, 112, 122, 255})
+	wantAt(2, 2, [4]byte{103, 113, 123, 255})
+	wantAt(0, 0, [4]byte{10, 10, 10, 255})
+
+	// 2. Non-zero-origin sub-images of *image.RGBA and *image.Gray.
+	rgbaFull := image.NewRGBA(image.Rect(0, 0, 5, 5))
+	rgbaFull.SetRGBA(3, 2, color.RGBA{R: 128, G: 0, B: 64, A: 128}) // un-premultiplies to ~(255, 0, 128, 128)
+	if err := tex.UpdateSubImage(dev, 0, 0, rgbaFull.SubImage(image.Rect(3, 2, 4, 3))); err != nil {
+		t.Fatalf("UpdateSubImage(RGBA SubImage): %v", err)
+	}
+	grayFull := image.NewGray(image.Rect(0, 0, 5, 5))
+	grayFull.SetGray(2, 3, color.Gray{Y: 77})
+	if err := tex.UpdateSubImage(dev, 3, 3, grayFull.SubImage(image.Rect(2, 3, 3, 4))); err != nil {
+		t.Fatalf("UpdateSubImage(Gray SubImage): %v", err)
+	}
+	got = readTexMipSync(t, dev, sr, tex.Texture(), 0)
+	if got[0] < 253 || got[1] != 0 || got[2] < 126 || got[2] > 129 || got[3] != 128 {
+		t.Fatalf("RGBA SubImage pixel (0,0) = %v, want ~[255 0 128 128]", got[:4])
+	}
+	wantAt(3, 3, [4]byte{77, 77, 77, 255})
+
+	// 3. WrapGPUTexture: BindTexture draw + UpdateRegion on writable wrapped texture.
+	rawTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Dimension: gpu.Dim2D, Width: 2, Height: 2, Format: gpu.FormatRGBA8Unorm,
+		Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture rawTex: %v", err)
+	}
+	defer func() { _ = rawTex.Close() }()
+	dev.WriteTextureMip(rawTex, 0, 0, solidPixels(2, 2, [4]byte{20, 30, 40, 255}), 8)
+
+	wrapped, err := render3d.WrapGPUTexture(rawTex)
+	if err != nil {
+		t.Fatalf("WrapGPUTexture: %v", err)
+	}
+	defer func() { _ = wrapped.Close() }()
+	if err := wrapped.UpdateRegion(dev, 0, 0, render3d.PixelBuffer{
+		Width: 2, Height: 2, Format: gpu.FormatRGBA8Unorm, Pixels: solidPixels(2, 2, [4]byte{210, 45, 95, 255}),
+	}); err != nil {
+		t.Fatalf("wrapped.UpdateRegion: %v", err)
+	}
+
+	layout, err := render3d.TextureBindingLayout(nil, dev)
+	if err != nil {
+		t.Fatalf("TextureBindingLayout: %v", err)
+	}
+	pipe := clipTexturedPipeline(t, nil, dev, layout, "fs_main", gpu.FormatUndefined)
+	samp, err := render3d.NewGPUSampler(nil, dev, render3d.SamplerNearestClamp())
+	if err != nil {
+		t.Fatalf("NewGPUSampler: %v", err)
+	}
+	bg, err := render3d.BindTexture(nil, dev, layout, wrapped, samp)
+	if err != nil {
+		t.Fatalf("BindTexture(wrapped): %v", err)
+	}
+	gm, err := render3d.UploadMesh(nil, dev, texturedQuadMesh(-1, -1, 1, 1, 0, 0, 1, 1), render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
+	pass.SetPipeline(pipe)
+	pass.SetBindGroup(0, bg)
+	gm.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	wantPixel(t, sr.Image(), 8, 8, color.RGBA{R: 210, G: 45, B: 95, A: 255})
+
+	// 4. Unsupported pixel formats (BGRA8Unorm, RGBA16Float) wrapped via WrapGPUTexture must reject UpdateRegion and UpdateMip cleanly.
+	for _, fmtUnsupported := range []gpu.TextureFormat{gpu.FormatBGRA8Unorm, gpu.FormatRGBA16Float} {
+		if !dev.SupportsFormat(fmtUnsupported) {
+			continue
+		}
+		rawFmt, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Dimension: gpu.Dim2D, Width: 2, Height: 2, Format: fmtUnsupported,
+			Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture(%s): %v", fmtUnsupported, err)
+		}
+		wrapFmt, err := render3d.WrapGPUTexture(rawFmt)
+		if err != nil {
+			_ = rawFmt.Close()
+			t.Fatalf("WrapGPUTexture(%s): %v", fmtUnsupported, err)
+		}
+		if err := wrapFmt.UpdateRegion(dev, 0, 0, render3d.PixelBuffer{Width: 1, Height: 1, Pixels: make([]byte, 4)}); !errors.Is(err, render3d.ErrInvalidTexture) {
+			t.Errorf("UpdateRegion(%s) = %v, want ErrInvalidTexture", fmtUnsupported, err)
+		}
+		if err := wrapFmt.UpdateMip(dev, 0, render3d.PixelBuffer{Width: 2, Height: 2, Pixels: make([]byte, 16)}); !errors.Is(err, render3d.ErrInvalidTexture) {
+			t.Errorf("UpdateMip(%s) = %v, want ErrInvalidTexture", fmtUnsupported, err)
+		}
+		_ = wrapFmt.Close()
+		_ = rawFmt.Close()
 	}
 }

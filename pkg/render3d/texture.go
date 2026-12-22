@@ -12,7 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// ErrInvalidTexture is wrapped by every error [PixelBuffer.Validate], [PixelBufferFromImage], [UploadTexture], [UploadTexturePixels], [UploadTextureMips], [WrapGPUTexture], [GPUTexture.UpdateImage], [GPUTexture.UpdatePixels], [GPUTexture.UpdateRegion], [GPUTexture.UpdateSubImage], [GPUTexture.UpdateMip], [GPUTexture.GenerateMipmaps], and [BindTexture] return for malformed texture data or an invalid texture handle.
+// ErrInvalidTexture is wrapped by every error [PixelBuffer.Validate], [PixelBufferFromImage], [UploadTexture], [UploadTexturePixels], [UploadTextureMips], [WrapGPUTexture], [GPUTexture.UpdateImage], [GPUTexture.UpdatePixels], [GPUTexture.UpdateRegion], [GPUTexture.UpdateRegionPass], [GPUTexture.UpdateSubImage], [GPUTexture.UpdateSubImagePass], [GPUTexture.UpdateMip], [GPUTexture.GenerateMipmaps], [GPUTexture.GenerateMipmapsPass], and [BindTexture] return for malformed texture data or an invalid texture handle.
 var ErrInvalidTexture = errors.New("render3d: invalid texture")
 
 // ErrInvalidSampler is wrapped by every error [SamplerOptions.Validate], [NewGPUSampler] and [BindTexture] return for malformed sampler settings or an invalid sampler handle.
@@ -412,7 +412,11 @@ func UploadTextureMips(cx *core.Scope, dev *gpu.Device, levels []PixelBuffer, op
 		if uint32(levels[i].Width) != wantW || uint32(levels[i].Height) != wantH {
 			return nil, fmt.Errorf("%w: mip level %d dimensions %dx%d do not match expected %dx%d", ErrInvalidTexture, i, levels[i].Width, levels[i].Height, wantW, wantH)
 		}
-		lvlFmt, err := resolveTextureFormat(levels[i].Format, format.IsSRGB())
+		lvlSRGB := opts.SRGB
+		if levels[i].Format == gpu.FormatUndefined {
+			lvlSRGB = format.IsSRGB()
+		}
+		lvlFmt, err := resolveTextureFormat(levels[i].Format, lvlSRGB)
 		if err != nil {
 			return nil, fmt.Errorf("mip level %d: %w", i, err)
 		}
@@ -552,8 +556,62 @@ func (t *GPUTexture) UpdatePixels(dev *gpu.Device, buf PixelBuffer) error {
 
 // UpdateRegion copies buf into the sub-rectangle (x, y, buf.Width, buf.Height) of mip level 0 of t without disturbing surrounding texels.
 //
-// t must be a live, writable, uncompressed 2D texture, and the rectangle must lie within t's base dimensions. When t was created with [TextureUpload.GPUMipmaps] and has more than one mip level, UpdateRegion automatically regenerates mip levels 1..MipLevels-1 via [GPUTexture.GenerateMipmaps]. For textures uploaded with CPU mipmaps or custom mip chains, UpdateRegion updates mip 0 only so callers can batch multiple sub-rect updates before calling [GPUTexture.GenerateMipmaps] or [GPUTexture.UpdateMip].
+// t must be a live, writable, uncompressed 2D texture, and the rectangle must lie within t's base dimensions. When t was created with [TextureUpload.GPUMipmaps] and has more than one mip level, UpdateRegion automatically regenerates mip levels 1..MipLevels-1 via [GPUTexture.GenerateMipmaps]. On devices where [gpu.Features].MipmapGeneration is false, that shader fallback submits a standalone command buffer via dev.Submit and must not be called between BeginFrame and EndFrame (such as inside a gpu.View OnFrame callback); use [GPUTexture.UpdateRegionPass] inside OnFrame instead. For textures uploaded with CPU mipmaps or custom mip chains, UpdateRegion updates mip 0 only so callers can batch multiple sub-rect updates before calling [GPUTexture.GenerateMipmaps], [GPUTexture.GenerateMipmapsPass], or [GPUTexture.UpdateMip].
 func (t *GPUTexture) UpdateRegion(dev *gpu.Device, x, y uint32, buf PixelBuffer) error {
+	if err := t.writeRegionMip0(dev, x, y, buf); err != nil {
+		return err
+	}
+	if t.gpuMipmaps && t.mipLevels > 1 {
+		return t.GenerateMipmaps(dev)
+	}
+	return nil
+}
+
+// UpdateRegionPass copies buf into the sub-rectangle (x, y, buf.Width, buf.Height) of mip level 0 of t and, when t was created with [TextureUpload.GPUMipmaps] and has more than one mip level, regenerates mip levels 1..MipLevels-1 without submitting a standalone command buffer.
+//
+// When dev supports [gpu.Features].MipmapGeneration, mip regeneration uses [gpu.Device.GenerateMipmaps] (which executes after the region write and before passes in the same submission). Otherwise it records fullscreen 2x2 downsample render passes directly onto target (a [*gpu.Encoder] or [*gpu.Frame]) via [GPUTexture.GenerateMipmapsPass], making UpdateRegionPass safe to call inside live gpu.View OnFrame callbacks on every backend.
+func (t *GPUTexture) UpdateRegionPass(dev *gpu.Device, target RenderPassTarget, x, y uint32, buf PixelBuffer) error {
+	if err := validateRegionWrite(t, dev, x, y, buf); err != nil {
+		return err
+	}
+	if isNilPassTarget(target) {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass target"}
+	}
+	t.applyRegionMip0(dev, x, y, buf)
+	if t.gpuMipmaps && t.mipLevels > 1 {
+		if dev.Features().MipmapGeneration {
+			err := dev.GenerateMipmaps(t.tex)
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, gpu.ErrUnsupported) {
+				return err
+			}
+		}
+		return t.GenerateMipmapsPass(dev, target)
+	}
+	return nil
+}
+
+// UpdateSubImage converts img to straight-alpha RGBA8 and copies it into the sub-rectangle starting at (x, y) in mip level 0 of t. See [GPUTexture.UpdateRegion] for bounds, mipmap, and frame-boundary behavior; use [GPUTexture.UpdateSubImagePass] inside live gpu.View OnFrame callbacks for [TextureUpload.GPUMipmaps] textures.
+func (t *GPUTexture) UpdateSubImage(dev *gpu.Device, x, y uint32, img image.Image) error {
+	buf, err := pixelBufferViewForUpload(img)
+	if err != nil {
+		return err
+	}
+	return t.UpdateRegion(dev, x, y, buf)
+}
+
+// UpdateSubImagePass converts img to straight-alpha RGBA8 and copies it into the sub-rectangle starting at (x, y) in mip level 0 of t, recording any GPU mipmap generation onto target without calling dev.Submit. See [GPUTexture.UpdateRegionPass] for details.
+func (t *GPUTexture) UpdateSubImagePass(dev *gpu.Device, target RenderPassTarget, x, y uint32, img image.Image) error {
+	buf, err := pixelBufferViewForUpload(img)
+	if err != nil {
+		return err
+	}
+	return t.UpdateRegionPass(dev, target, x, y, buf)
+}
+
+func validateRegionWrite(t *GPUTexture, dev *gpu.Device, x, y uint32, buf PixelBuffer) error {
 	if err := validateWritable2DTexture(t); err != nil {
 		return err
 	}
@@ -569,6 +627,10 @@ func (t *GPUTexture) UpdateRegion(dev *gpu.Device, x, y uint32, buf PixelBuffer)
 	if dev == nil || dev.IsLost() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
+	return nil
+}
+
+func (t *GPUTexture) applyRegionMip0(dev *gpu.Device, x, y uint32, buf PixelBuffer) {
 	bpp := pixelBytesPerPixel(t.format)
 	stride := buf.Stride
 	if stride == 0 {
@@ -590,19 +652,14 @@ func (t *GPUTexture) UpdateRegion(dev *gpu.Device, x, y uint32, buf PixelBuffer)
 		copyRegionIntoTightPixels(t.cpuPixels, int(t.width), int(x), int(y), buf, bpp)
 		t.cpuGen++
 	}
-	if t.gpuMipmaps && t.mipLevels > 1 {
-		return t.GenerateMipmaps(dev)
-	}
-	return nil
 }
 
-// UpdateSubImage converts img to straight-alpha RGBA8 and copies it into the sub-rectangle starting at (x, y) in mip level 0 of t. See [GPUTexture.UpdateRegion] for bounds and mipmap behavior.
-func (t *GPUTexture) UpdateSubImage(dev *gpu.Device, x, y uint32, img image.Image) error {
-	buf, err := pixelBufferViewForUpload(img)
-	if err != nil {
+func (t *GPUTexture) writeRegionMip0(dev *gpu.Device, x, y uint32, buf PixelBuffer) error {
+	if err := validateRegionWrite(t, dev, x, y, buf); err != nil {
 		return err
 	}
-	return t.UpdateRegion(dev, x, y, buf)
+	t.applyRegionMip0(dev, x, y, buf)
+	return nil
 }
 
 // UpdateMip replaces the pixels of a single mipmap level of t without modifying any other mip level.
@@ -654,23 +711,11 @@ func (t *GPUTexture) UpdateMip(dev *gpu.Device, level uint32, buf PixelBuffer) e
 
 // GenerateMipmaps populates mip levels 1..MipLevels-1 from mip 0 on the GPU.
 //
-// When dev supports [gpu.Features].MipmapGeneration, GenerateMipmaps delegates to [gpu.Device.GenerateMipmaps]. Otherwise (or if the backend reports [gpu.ErrUnsupported]), if t's underlying texture has [gpu.TextureSampled] and [gpu.TextureRenderAttachment] usage (including textures uploaded with [TextureUpload.GPUMipmaps]), it runs a pass-ordered fullscreen 2x2 box-downsample shader chain on dev. If neither path is supported by dev and t's usage flags, it returns [gpu.ErrUnsupported].
+// When dev supports [gpu.Features].MipmapGeneration, GenerateMipmaps delegates to [gpu.Device.GenerateMipmaps]. Otherwise (or if the backend reports [gpu.ErrUnsupported]), if t's underlying texture has [gpu.TextureSampled] and [gpu.TextureRenderAttachment] usage (including textures uploaded with [TextureUpload.GPUMipmaps]), it encodes and submits a fullscreen 2x2 box-downsample shader chain via dev.Submit. Do not call GenerateMipmaps between BeginFrame and EndFrame (such as inside a gpu.View OnFrame callback) when falling back to the shader path; use [GPUTexture.GenerateMipmapsPass] with the active [*gpu.Frame] or [*gpu.Encoder] instead. For non-owning wrappers (such as [WrapGPUTexture]), the shader fallback uses ephemeral per-call scratch resources that are closed immediately after submission so dropping the wrapper never leaks GPU resources or [Resources] entries. If neither path is supported by dev and t's usage flags, GenerateMipmaps returns [gpu.ErrUnsupported].
 func (t *GPUTexture) GenerateMipmaps(dev *gpu.Device) error {
-	if t == nil || !t.Valid() {
-		return fmt.Errorf("%w: texture is not valid", ErrInvalidTexture)
-	}
-	if dev == nil || dev.IsLost() {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
-	}
-	if t.tex.Imported() {
-		return fmt.Errorf("%w: cannot generate mipmaps for an imported external texture", ErrInvalidTexture)
-	}
-	if t.format.IsCompressed() || t.format.IsDepthStencil() {
-		return fmt.Errorf("%w: cannot generate mipmaps for texture format %s", ErrInvalidTexture, t.format)
-	}
-	td := t.tex.Desc()
-	if td.SampleCount > 1 {
-		return fmt.Errorf("%w: cannot generate mipmaps for multisampled texture", ErrInvalidTexture)
+	td, err := validateMipGenTexture(t, dev)
+	if err != nil {
+		return err
 	}
 	if t.mipLevels <= 1 {
 		return nil
@@ -686,16 +731,27 @@ func (t *GPUTexture) GenerateMipmaps(dev *gpu.Device) error {
 	}
 	if (td.Dimension == gpu.Dim2D || td.Dimension == gpu.Dim2DArray) &&
 		td.Usage&gpu.TextureSampled != 0 && td.Usage&gpu.TextureRenderAttachment != 0 {
-		if t.mipGen == nil {
-			mipLabel := t.label
-			if mipLabel != "" {
-				mipLabel += ".mipgen"
+		mipLabel := t.label
+		if mipLabel != "" {
+			mipLabel += ".mipgen"
+		}
+		if t.nonOwning {
+			// Non-owning wrappers (WrapGPUTexture, RenderTexture.GPUTexture, FramebufferSnapshot.Texture) have no owning scope; release scratch resources right after Submit so dropping the wrapper never leaks GPU objects or Resources() entries.
+			tmp := newMipDownsampler(nil, mipLabel, "texture", false)
+			defer func() { _ = tmp.Close() }()
+			enc := dev.BeginEncoder()
+			if err := tmp.Record(dev, enc, t.tex); err != nil {
+				return wrapGPUTextureMipGenError(err)
 			}
-			t.mipGen = newMipDownsampler(t.cx, mipLabel, t.retained)
+			dev.Submit(enc.Finish())
+			return nil
+		}
+		if t.mipGen == nil {
+			t.mipGen = newMipDownsampler(t.cx, mipLabel, "texture", t.retained)
 		}
 		enc := dev.BeginEncoder()
 		if err := t.mipGen.Record(dev, enc, t.tex); err != nil {
-			return err
+			return wrapGPUTextureMipGenError(err)
 		}
 		dev.Submit(enc.Finish())
 		return nil
@@ -703,7 +759,68 @@ func (t *GPUTexture) GenerateMipmaps(dev *gpu.Device) error {
 	return gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: GPU mipmap generation requires Features.MipmapGeneration or TextureRenderAttachment usage"}
 }
 
-// Owned reports whether t owns its underlying [gpu.Texture] and releases it on [GPUTexture.Close]. It returns false for a nil receiver and for non-owning wrappers created by [WrapGPUTexture].
+// GenerateMipmapsPass records pass-ordered fullscreen 2x2 box-downsample render passes onto target (a [*gpu.Encoder] or [*gpu.Frame]) populating mip levels 1..MipLevels-1 from mip 0 without submitting a command buffer.
+//
+// Use GenerateMipmapsPass inside live gpu.View OnFrame callbacks (or mid-encoder after rendering into mip 0). t must be an owned, single-sampled [gpu.Dim2D] or [gpu.Dim2DArray] texture with [gpu.TextureSampled] and [gpu.TextureRenderAttachment] usage (such as one uploaded with [TextureUpload.GPUMipmaps]). For [RenderTexture] or [FramebufferSnapshot] views, call [RenderTexture.GenerateMipmapsPass] or [FramebufferSnapshot.Capture] directly.
+func (t *GPUTexture) GenerateMipmapsPass(dev *gpu.Device, target RenderPassTarget) error {
+	td, err := validateMipGenTexture(t, dev)
+	if err != nil {
+		return err
+	}
+	if isNilPassTarget(target) {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass target"}
+	}
+	if t.nonOwning {
+		return fmt.Errorf("%w: GenerateMipmapsPass requires an owned GPUTexture (use RenderTexture.GenerateMipmapsPass, FramebufferSnapshot.Capture, or standalone GenerateMipmaps outside an active frame)", ErrInvalidTexture)
+	}
+	if t.mipLevels <= 1 {
+		return nil
+	}
+	if (td.Dimension != gpu.Dim2D && td.Dimension != gpu.Dim2DArray) ||
+		td.Usage&gpu.TextureSampled == 0 || td.Usage&gpu.TextureRenderAttachment == 0 {
+		return gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: pass-ordered GPU mipmap generation requires Dim2D or Dim2DArray with TextureSampled and TextureRenderAttachment usage"}
+	}
+	if t.mipGen == nil {
+		mipLabel := t.label
+		if mipLabel != "" {
+			mipLabel += ".mipgen"
+		}
+		t.mipGen = newMipDownsampler(t.cx, mipLabel, "texture", t.retained)
+	}
+	return wrapGPUTextureMipGenError(t.mipGen.Record(dev, target, t.tex))
+}
+
+func validateMipGenTexture(t *GPUTexture, dev *gpu.Device) (gpu.TextureDesc, error) {
+	if t == nil || !t.Valid() {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: texture is not valid", ErrInvalidTexture)
+	}
+	if dev == nil || dev.IsLost() {
+		return gpu.TextureDesc{}, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if t.tex.Imported() {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: cannot generate mipmaps for an imported external texture", ErrInvalidTexture)
+	}
+	if t.format.IsCompressed() || t.format.IsDepthStencil() {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: cannot generate mipmaps for texture format %s", ErrInvalidTexture, t.format)
+	}
+	td := t.tex.Desc()
+	if td.SampleCount > 1 {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: cannot generate mipmaps for multisampled texture", ErrInvalidTexture)
+	}
+	return td, nil
+}
+
+func wrapGPUTextureMipGenError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrInvalidRenderTexture) {
+		return fmt.Errorf("%w: %v", ErrInvalidTexture, err)
+	}
+	return err
+}
+
+// Owned reports whether t owns its underlying [gpu.Texture] and releases it on [GPUTexture.Close]. It returns false for a nil receiver and for non-owning views created by [WrapGPUTexture], [RenderTexture.GPUTexture], or [FramebufferSnapshot.Texture].
 func (t *GPUTexture) Owned() bool {
 	return t != nil && !t.nonOwning
 }

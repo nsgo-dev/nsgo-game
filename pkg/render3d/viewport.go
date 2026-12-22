@@ -325,6 +325,8 @@ func wrapRenderTargetSampleTexture(target *gpu.RenderTarget, w, h, mipLevels, la
 		mipLevels: max(mipLevels, 1),
 		layers:    max(layers, 1),
 		format:    format,
+		label:     sampleTex.Desc().Label,
+		nonOwning: true,
 	}
 }
 
@@ -338,10 +340,13 @@ func (rt *RenderTexture) Target() *gpu.RenderTarget {
 
 // Texture returns the single-sampled [*gpu.Texture] suitable for shader sampling (the MSAA resolve texture when SampleCount > 1, otherwise the color texture), or nil for a nil receiver.
 func (rt *RenderTexture) Texture() *gpu.Texture {
-	if rt == nil || rt.gpuTex == nil {
+	if rt == nil || rt.target == nil {
 		return nil
 	}
-	return rt.gpuTex.tex
+	if rt.target.Resolve != nil {
+		return rt.target.Resolve
+	}
+	return rt.target.Color
 }
 
 // ColorTexture returns the renderable color attachment [*gpu.Texture], or nil for a nil receiver.
@@ -695,7 +700,7 @@ func (rt *RenderTexture) GenerateMipmapsPass(dev *gpu.Device, target RenderPassT
 		return nil
 	}
 	if rt.mipGen == nil {
-		rt.mipGen = newMipDownsampler(rt.owner, rt.label+".mipgen", rt.retained)
+		rt.mipGen = newMipDownsampler(rt.owner, rt.label+".mipgen", "render_target", rt.retained)
 	}
 	return rt.mipGen.Record(dev, target, rt.Texture())
 }
