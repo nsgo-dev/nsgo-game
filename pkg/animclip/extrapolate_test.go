@@ -223,3 +223,29 @@ tracks:
 		assertMatches(t, "Seek("+tc.at.String()+")", got, sampleInto(t, clip, tc.at))
 	}
 }
+
+func TestRootMotionExtrapolatesOneSide(t *testing.T) {
+	// Only the before side is linear: x runs at 20/s from -10 at 0s up to the first key at 0.5s, so root motion over the first 0.25s moves 5.
+	const clip = `type: animation
+version: 1
+length: 1
+tracks:
+  - property: x
+    extrapolateBefore: linear
+    keys:
+      - time: 0.5
+        value: 0
+      - time: 1
+        value: 10
+`
+	p, err := animclip.NewPlayer(parseClip(t, clip), nil, animclip.NoopBinder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.WithRootMotion("")
+	p.Play()
+	p.Update(250 * time.Millisecond)
+	if dx, _, _ := p.ConsumeRootMotion(); math.Abs(dx-5) > 1e-4 {
+		t.Fatalf("root motion dx over the extrapolated first 0.25s = %v, want 5", dx)
+	}
+}
