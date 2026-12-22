@@ -1546,6 +1546,9 @@ type Renderer struct {
 	hasParticleFrustum  bool
 	particlesDirty      bool
 	particleSyncErr     error
+	// particleTree and particleScratch are the reusable sub-emitter list and instance bytes of appendSubEmitterDraws.
+	particleTree    []*particles.Emitter3D
+	particleScratch []byte
 
 	spawnedDefs      map[string]*spawnedParticleDef
 	spawnedLive      []*spawnedParticle
