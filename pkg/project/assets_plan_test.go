@@ -225,3 +225,15 @@ func TestUpdateAssetsPlanItemRefusesInvalidResults(t *testing.T) {
 		t.Fatal("UpdateAssetsPlanItem accepted an invalid plan")
 	}
 }
+
+func TestUpdateAssetsPlanItemKeepsUntouchedZeroAndNonCanonicalValues(t *testing.T) {
+	const plan = "version: 1\nbatches:\n  - id: a\n    approval: ok\n    assets:\n      - id: crate\n        kind: texture\n        target: art/crate.png\n        priority: 'low'\n        maxRetries: 0x2 # two retries\n        reuse: 0 # not placed yet\n        status: planned\n"
+	out, err := project.UpdateAssetsPlanItem([]byte(plan), "crate", func(it *project.AssetsPlanItem) { it.Status = "generating" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(plan, "status: planned", "status: generating", 1)
+	if string(out) != want {
+		t.Fatalf("updating status touched other fields:\n%s\nwant:\n%s", out, want)
+	}
+}
