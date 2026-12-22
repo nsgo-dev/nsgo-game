@@ -1881,6 +1881,8 @@ type vtFeedbackSlot struct {
 	depthTex  *gpu.Texture
 	inFlight  bool
 	submitted bool
+	// cache is the only cache whose draws this slot holds since its last BeginPass; feedback pixels carry no cache identity and IDs restart at 1 in every cache.
+	cache *VirtualTextureCache
 }
 
 // VirtualTextureFeedbackPass runs a low-resolution GPU visibility pass that
@@ -1892,6 +1894,12 @@ type vtFeedbackSlot struct {
 // frame, then call [VirtualTextureFeedbackPass.ScheduleReadback] and
 // [VirtualTextureFeedbackPass.ConsumeFeedback] (or [VirtualTextureFeedbackPass.FeedCache]).
 // Recording methods never call dev.Submit.
+//
+// Feedback pixels carry a [VirtualTextureID] but no cache identity, and every
+// cache (including the private one of each [RuntimeVirtualTexture]) numbers
+// its textures from 1, so one feedback pass serves one cache per frame: draws
+// for a second cache in the same pass are refused, and a readback is handed
+// only to the cache it was recorded for. Give each cache its own feedback pass.
 type VirtualTextureFeedbackPass struct {
 	dev          *gpu.Device
 	baseScope    *core.Scope
@@ -1922,6 +1930,7 @@ type VirtualTextureFeedbackPass struct {
 
 	mu          sync.Mutex
 	readyPixels []byte
+	readyCache  *VirtualTextureCache
 	readyGen    uint64
 	readySeq    uint64
 	readbackSeq uint64
@@ -2261,6 +2270,7 @@ func (fb *VirtualTextureFeedbackPass) BeginPass(target RenderPassTarget) (*gpu.R
 	colorTex := slot.colorTex
 	depthTex := slot.depthTex
 	slot.submitted = true
+	slot.cache = nil
 	fb.mu.Unlock()
 
 	desc := gpu.RenderPassDesc{
@@ -2351,6 +2361,13 @@ func (fb *VirtualTextureFeedbackPass) drawMeshInternal(
 	if !ok {
 		return fmt.Errorf("%w: virtual texture %d is not registered", ErrInvalidVirtualTexture, id)
 	}
+	fb.mu.Lock()
+	slot := &fb.slots[fb.ringIdx]
+	other := slot.cache != nil && slot.cache != cache
+	fb.mu.Unlock()
+	if other {
+		return fmt.Errorf("%w: feedback pass already holds draws for another cache this frame; give each cache its own feedback pass", ErrInvalidVirtualTexture)
+	}
 	if model == (math3d.Mat4{}) {
 		model = math3d.Mat4Identity()
 	}
@@ -2393,6 +2410,9 @@ func (fb *VirtualTextureFeedbackPass) drawMeshInternal(
 	offset := fb.uniformCursor * fb.uniformStride
 	fb.dev.WriteBuffer(fb.uniformBuf, uint64(offset), dst)
 	fb.uniformCursor++
+	fb.mu.Lock()
+	slot.cache = cache
+	fb.mu.Unlock()
 
 	pass.SetPipeline(fb.pipeline)
 	pass.SetBindGroup(CameraGroup, camBuf.BindGroup())
@@ -2426,6 +2446,7 @@ func (fb *VirtualTextureFeedbackPass) ScheduleReadback() error {
 		return nil
 	}
 	tex := slot.colorTex
+	owner := slot.cache
 	slot.submitted = false
 	slot.inFlight = true
 	fb.readbackSeq++
@@ -2455,6 +2476,7 @@ func (fb *VirtualTextureFeedbackPass) ScheduleReadback() error {
 			fb.readyPixels = fb.readyPixels[:len(raw)]
 		}
 		copy(fb.readyPixels, raw)
+		fb.readyCache = owner
 		fb.readySeq = seq
 		fb.readyGen++
 	})
@@ -2480,13 +2502,18 @@ func (fb *VirtualTextureFeedbackPass) HasPendingReadback() bool {
 // ConsumeFeedback decodes the most recently completed feedback readback buffer
 // into deduplicated, weighted, deterministically sorted [VirtualPageRequest]s
 // validated against cache (or unfiltered when cache is nil). Returns nil when
-// no new readback has arrived since the last call.
+// no new readback has arrived since the last call, or when the readback was
+// recorded for draws of another cache, which it leaves for that cache.
 func (fb *VirtualTextureFeedbackPass) ConsumeFeedback(cache *VirtualTextureCache) []VirtualPageRequest {
 	if fb == nil {
 		return nil
 	}
 	fb.mu.Lock()
 	if fb.closed || fb.readyGen == fb.consumedGen || len(fb.readyPixels) == 0 {
+		fb.mu.Unlock()
+		return nil
+	}
+	if cache != nil && fb.readyCache != nil && fb.readyCache != cache {
 		fb.mu.Unlock()
 		return nil
 	}
@@ -2498,8 +2525,8 @@ func (fb *VirtualTextureFeedbackPass) ConsumeFeedback(cache *VirtualTextureCache
 	return DecodeFeedbackPixels(raw, w, h, cache)
 }
 
-// FeedCache consumes any completed feedback readback, submits the decoded page
-// requests to cache, and runs [VirtualTextureCache.ProcessUploads](maxUploads).
+// FeedCache consumes any completed feedback readback recorded for cache,
+// submits the decoded page requests to cache, and runs [VirtualTextureCache.ProcessUploads](maxUploads).
 func (fb *VirtualTextureFeedbackPass) FeedCache(cache *VirtualTextureCache, maxUploads int) (VirtualTextureUploadStats, error) {
 	if cache == nil || !cache.Valid() {
 		return VirtualTextureUploadStats{}, fmt.Errorf("%w: invalid virtual texture cache", ErrInvalidVirtualTexture)
@@ -2660,6 +2687,10 @@ func (fb *VirtualTextureFeedbackPass) Close() error {
 		return nil
 	}
 	fb.closed = true
+	fb.readyCache = nil
+	for i := range fb.slots {
+		fb.slots[i].cache = nil
+	}
 	fb.mu.Unlock()
 
 	var err error
