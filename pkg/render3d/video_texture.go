@@ -293,12 +293,43 @@ func (f VideoFrame) Validate() error {
 	}
 }
 
+func isFilterableVideoColorFormat(f gpu.TextureFormat) bool {
+	if f == gpu.FormatUndefined || f.IsDepthStencil() {
+		return false
+	}
+	if f.IsCompressed() {
+		return true
+	}
+	switch f {
+	case gpu.FormatRGBA8Unorm,
+		gpu.FormatRGBA8UnormSRGB,
+		gpu.FormatBGRA8Unorm,
+		gpu.FormatBGRA8UnormSRGB,
+		gpu.FormatRG8Unorm,
+		gpu.FormatR8Unorm,
+		gpu.FormatRGBA16Float,
+		gpu.FormatRG11B10Float,
+		gpu.FormatRGB10A2Unorm,
+		gpu.FormatR16Unorm,
+		gpu.FormatRG16Unorm:
+		return true
+	default:
+		return false
+	}
+}
+
 func validateExternalPlaneDesc(name string, td gpu.TextureDesc) error {
 	if td.Width == 0 || td.Height == 0 {
 		return fmt.Errorf("%w: %s dimensions %dx%d must be positive", ErrInvalidVideoTexture, name, td.Width, td.Height)
 	}
 	if td.Format == gpu.FormatUndefined {
 		return fmt.Errorf("%w: %s format is undefined", ErrInvalidVideoTexture, name)
+	}
+	if td.Format.IsDepthStencil() {
+		return fmt.Errorf("%w: %s format %s cannot be depth or stencil", ErrInvalidVideoTexture, name, td.Format)
+	}
+	if !isFilterableVideoColorFormat(td.Format) {
+		return fmt.Errorf("%w: %s format %s is not a filterable color format", ErrInvalidVideoTexture, name, td.Format)
 	}
 	if td.Dimension != gpu.Dim2D {
 		return fmt.Errorf("%w: %s must be Dim2D, got dimension %d", ErrInvalidVideoTexture, name, td.Dimension)
@@ -335,23 +366,25 @@ type VideoFrameSource interface {
 	Duration() time.Duration
 }
 
-// FrameSequenceSource is an in-memory pure-Go [VideoFrameSource] backed by a fixed slice
-// of [VideoFrame] entries, suited to animated textures, cutscene clips, and deterministic tests.
+// FrameSequenceSource is an immutable, race-free pure-Go [VideoFrameSource] backed by a fixed
+// slice of [VideoFrame] entries, suited to animated textures, cutscene clips, and deterministic tests.
 type FrameSequenceSource struct {
 	frames   []VideoFrame
 	pts      []time.Duration
 	duration time.Duration
 	fps      float64
-	cursor   int
 }
 
 // NewFrameSequenceSource builds a [FrameSequenceSource] from frames at the given frame rate.
 //
 // frames must be non-empty. When fps > 0, any frame with PTS == 0 (after index 0) receives
 // uniform presentation timestamps i / fps and the total duration is len(frames) / fps unless
-// the final frame's explicit PTS exceeds it. When fps == 0, frames must specify non-decreasing
-// PTS values (with a single frame allowed at PTS == 0). Frames with Sequence == 0 receive
-// automatic 1-based revision numbers so repeated acquires of the same frame skip GPU uploads.
+// the final frame's explicit PTS exceeds it; fps values whose frame interval or total duration
+// would overflow or underflow [time.Duration] return an error wrapping [ErrInvalidVideoTexture].
+// When fps == 0, frames must specify non-decreasing PTS values (with a single frame allowed at
+// PTS == 0). Frames with Sequence == 0 receive automatic revision numbers strictly greater than
+// the maximum explicit Sequence in frames so repeated acquires of the same frame skip GPU uploads
+// without colliding with explicit sequence numbers.
 func NewFrameSequenceSource(frames []VideoFrame, fps float64) (*FrameSequenceSource, error) {
 	if len(frames) == 0 {
 		return nil, fmt.Errorf("%w: frame sequence must contain at least one frame", ErrInvalidVideoTexture)
@@ -361,11 +394,25 @@ func NewFrameSequenceSource(frames []VideoFrame, fps float64) (*FrameSequenceSou
 	}
 	var step time.Duration
 	if fps > 0 {
-		step = time.Duration(float64(time.Second) / fps)
+		stepF := float64(time.Second) / fps
+		if math.IsNaN(stepF) || math.IsInf(stepF, 0) || stepF >= float64(math.MaxInt64) {
+			return nil, fmt.Errorf("%w: fps %v frame interval overflows time.Duration", ErrInvalidVideoTexture, fps)
+		}
+		step = time.Duration(stepF)
 		if step <= 0 {
-			step = time.Nanosecond
+			return nil, fmt.Errorf("%w: fps %v frame interval is smaller than 1ns", ErrInvalidVideoTexture, fps)
+		}
+		if step > time.Duration(math.MaxInt64)/time.Duration(len(frames)) {
+			return nil, fmt.Errorf("%w: fps %v total sequence duration overflows time.Duration", ErrInvalidVideoTexture, fps)
 		}
 	}
+	var maxExplicitSeq uint64
+	for _, f := range frames {
+		if f.Sequence > maxExplicitSeq {
+			maxExplicitSeq = f.Sequence
+		}
+	}
+	nextAutoSeq := maxExplicitSeq
 	copied := make([]VideoFrame, len(frames))
 	pts := make([]time.Duration, len(frames))
 	for i, f := range frames {
@@ -374,6 +421,9 @@ func NewFrameSequenceSource(frames []VideoFrame, fps float64) (*FrameSequenceSou
 		}
 		t := f.PTS
 		if i > 0 && t == 0 && step > 0 {
+			if step > time.Duration(math.MaxInt64)/time.Duration(i) {
+				return nil, fmt.Errorf("%w: frame %d PTS overflows time.Duration", ErrInvalidVideoTexture, i)
+			}
 			t = time.Duration(i) * step
 		}
 		if i > 0 && t < pts[i-1] {
@@ -381,7 +431,11 @@ func NewFrameSequenceSource(frames []VideoFrame, fps float64) (*FrameSequenceSou
 		}
 		f.PTS = t
 		if f.Sequence == 0 {
-			f.Sequence = uint64(i + 1)
+			if nextAutoSeq == math.MaxUint64 {
+				return nil, fmt.Errorf("%w: automatic frame sequence number overflow", ErrInvalidVideoTexture)
+			}
+			nextAutoSeq++
+			f.Sequence = nextAutoSeq
 		}
 		copied[i] = f
 		pts[i] = t
@@ -392,6 +446,9 @@ func NewFrameSequenceSource(frames []VideoFrame, fps float64) (*FrameSequenceSou
 	}
 	if last := pts[len(pts)-1]; last > 0 {
 		if step > 0 {
+			if last > time.Duration(math.MaxInt64)-step {
+				return nil, fmt.Errorf("%w: sequence duration overflows time.Duration", ErrInvalidVideoTexture)
+			}
 			if end := last + step; end > dur {
 				dur = end
 			}
@@ -399,6 +456,9 @@ func NewFrameSequenceSource(frames []VideoFrame, fps float64) (*FrameSequenceSou
 			lastDelta := pts[len(pts)-1] - pts[len(pts)-2]
 			if lastDelta <= 0 {
 				lastDelta = time.Millisecond
+			}
+			if last > time.Duration(math.MaxInt64)-lastDelta {
+				return nil, fmt.Errorf("%w: sequence duration overflows time.Duration", ErrInvalidVideoTexture)
 			}
 			dur = last + lastDelta
 		} else {
@@ -433,16 +493,12 @@ func (s *FrameSequenceSource) AcquireFrame(at time.Duration) (VideoFrame, bool, 
 			hi = mid - 1
 		}
 	}
-	s.cursor = idx
 	return s.frames[idx], true, nil
 }
 
-// Seek moves the sequence cursor to the frame corresponding to at.
+// Seek is a no-op for [FrameSequenceSource] because [FrameSequenceSource.AcquireFrame] resolves
+// timestamps directly from its immutable PTS table.
 func (s *FrameSequenceSource) Seek(at time.Duration) error {
-	if s == nil || len(s.frames) == 0 {
-		return nil
-	}
-	_, _, _ = s.AcquireFrame(at)
 	return nil
 }
 
@@ -573,7 +629,8 @@ type videoRetiredEntry struct {
 	extBG      *gpu.BindGroup
 	extTex     *gpu.Texture
 	extUVTex   *gpu.Texture
-	extOwned   bool
+	extYOwned  bool
+	extUVOwned bool
 	extRelease func()
 	tracked    trackedResourceSet
 }
@@ -618,17 +675,16 @@ func (e *videoRetiredEntry) release() error {
 		record(e.uvPlane.Close())
 		e.uvPlane = nil
 	}
-	if e.extOwned {
-		if e.extTex != nil {
-			record(e.extTex.Close())
-		}
-		if e.extUVTex != nil {
-			record(e.extUVTex.Close())
-		}
+	if e.extYOwned && e.extTex != nil {
+		record(e.extTex.Close())
+	}
+	if e.extUVOwned && e.extUVTex != nil && (!e.extYOwned || e.extUVTex != e.extTex) {
+		record(e.extUVTex.Close())
 	}
 	e.extTex = nil
 	e.extUVTex = nil
-	e.extOwned = false
+	e.extYOwned = false
+	e.extUVOwned = false
 	if e.extRelease != nil {
 		fn := e.extRelease
 		e.extRelease = nil
@@ -641,6 +697,78 @@ func (e *videoRetiredEntry) release() error {
 	return first
 }
 
+type videoFrameResources struct {
+	scope    *core.Scope
+	ownedTex *GPUTexture
+	yPlane   *gpu.Texture
+	uPlane   *gpu.Texture
+	vPlane   *gpu.Texture
+	uvPlane  *gpu.Texture
+	nv12BG   *gpu.BindGroup
+	i420BG   *gpu.BindGroup
+	tracked  trackedResourceSet
+}
+
+func (r *videoFrameResources) empty() bool {
+	return r.scope == nil && r.ownedTex == nil && r.yPlane == nil && r.uPlane == nil && r.vPlane == nil && r.uvPlane == nil && r.nv12BG == nil && r.i420BG == nil
+}
+
+func (r *videoFrameResources) toRetired() videoRetiredEntry {
+	return videoRetiredEntry{
+		scope:    r.scope,
+		ownedTex: r.ownedTex,
+		yPlane:   r.yPlane,
+		uPlane:   r.uPlane,
+		vPlane:   r.vPlane,
+		uvPlane:  r.uvPlane,
+		nv12BG:   r.nv12BG,
+		i420BG:   r.i420BG,
+		tracked:  r.tracked,
+	}
+}
+
+func (r *videoFrameResources) releaseStaging() error {
+	var first error
+	record := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	r.tracked.release()
+	if r.nv12BG != nil {
+		record(r.nv12BG.Close())
+		r.nv12BG = nil
+	}
+	if r.i420BG != nil {
+		record(r.i420BG.Close())
+		r.i420BG = nil
+	}
+	if r.yPlane != nil {
+		record(r.yPlane.Close())
+		r.yPlane = nil
+	}
+	if r.uPlane != nil {
+		record(r.uPlane.Close())
+		r.uPlane = nil
+	}
+	if r.vPlane != nil {
+		record(r.vPlane.Close())
+		r.vPlane = nil
+	}
+	if r.uvPlane != nil {
+		record(r.uvPlane.Close())
+		r.uvPlane = nil
+	}
+	r.tracked = trackedResourceSet{}
+	return first
+}
+
+func (r *videoFrameResources) release() error {
+	e := r.toRetired()
+	*r = videoFrameResources{}
+	return e.release()
+}
+
 // VideoTexture streams decoded video frames from a [VideoFrameSource] into a bindable 3D
 // [*GPUTexture] with playback controls, GPU NV12/I420 YCbCr-to-RGB conversion, optional GPU
 // mipmap generation, dynamic resolution changes, and zero-copy external texture wrapping.
@@ -650,8 +778,8 @@ func (e *videoRetiredEntry) release() error {
 // [*gpu.Encoder] so YUV conversion and mipmap passes record directly into the frame without
 // calling dev.Submit. Outside an active frame, [VideoTexture.Update] handles standalone uploads
 // and submissions automatically. Call [VideoTexture.BeginFrame] at the start of each frame to
-// promptly reclaim resources retired by mid-frame resizes or external frame switches, and call
-// [VideoTexture.Close] (or dispose the owning [*core.Scope]) when finished.
+// promptly reclaim resources retired by mid-frame resizes, same-target uploads, or external frame
+// switches, and call [VideoTexture.Close] (or dispose the owning [*core.Scope]) when finished.
 type VideoTexture struct {
 	cx        *core.Scope
 	baseScope *core.Scope
@@ -677,6 +805,8 @@ type VideoTexture struct {
 	lastPTS        time.Duration
 	lastSeq        uint64
 	lastFormat     VideoFrameFormat
+	lastColorSpace VideoColorSpace
+	lastColorRange VideoColorRange
 	lastWidth      uint32
 	lastHeight     uint32
 	generation     uint64
@@ -693,30 +823,24 @@ type VideoTexture struct {
 	i420Pipe    *gpu.Pipeline
 	baseTracked trackedResourceSet
 
-	// Current size-dependent owned output & YUV staging resources (owned by frameScope).
-	frameScope   *core.Scope
-	ownedTex     *GPUTexture
-	yPlane       *gpu.Texture
-	uPlane       *gpu.Texture
-	vPlane       *gpu.Texture
-	uvPlane      *gpu.Texture
-	nv12BG       *gpu.BindGroup
-	i420BG       *gpu.BindGroup
-	frameTracked trackedResourceSet
+	// Current size-dependent owned output & YUV staging resources.
+	frameRes videoFrameResources
 
 	// Current external-texture state (single-plane zero-copy wrap or external NV12 pair).
 	extWrap    *GPUTexture
 	extTex     *gpu.Texture
 	extUVTex   *gpu.Texture
-	extOwned   bool
+	extYOwned  bool
+	extUVOwned bool
 	extRelease func()
 	extBGScope *core.Scope
 	extBG      *gpu.BindGroup
 	extBGY     *gpu.Texture
 	extBGUV    *gpu.Texture
 
-	// Deferred retirement for safe mid-encoder replacement during UpdatePass.
+	// Deferred retirement & per-pass write isolation during UpdatePass.
 	lastPassTarget RenderPassTarget
+	passWroteOwned bool
 	retired        []videoRetiredEntry
 	closed         bool
 }
@@ -941,17 +1065,17 @@ func (v *VideoTexture) Generation() uint64 {
 	return v.generation
 }
 
-// Width returns the width in texels of the currently presented video frame, or 0 before the first frame.
+// Width returns the width in texels of the currently presented video frame, or 0 before the first frame or after Close.
 func (v *VideoTexture) Width() uint32 {
-	if v == nil || !v.hasFrame {
+	if v == nil || v.closed || !v.hasFrame {
 		return 0
 	}
 	return v.lastWidth
 }
 
-// Height returns the height in texels of the currently presented video frame, or 0 before the first frame.
+// Height returns the height in texels of the currently presented video frame, or 0 before the first frame or after Close.
 func (v *VideoTexture) Height() uint32 {
-	if v == nil || !v.hasFrame {
+	if v == nil || v.closed || !v.hasFrame {
 		return 0
 	}
 	return v.lastHeight
@@ -986,14 +1110,81 @@ func (v *VideoTexture) Valid() bool {
 	return true
 }
 
+// SetDevice updates the device handle used by v after GPU device loss and restore in OnReady.
+// When dev or its epoch changes, non-retained staging planes, bind groups, external texture
+// wrappers, and frame deduplication state are reset so retained converter pipelines and output
+// textures recover cleanly and the next Update/UpdatePass re-uploads the current frame.
+func (v *VideoTexture) SetDevice(dev *gpu.Device) {
+	if v == nil || v.closed || dev == nil || dev.IsLost() {
+		return
+	}
+	if v.dev == dev && v.devEpoch == dev.Epoch() {
+		return
+	}
+	keepRetained := v.retained && (v.dev == dev || v.dev == nil || v.dev.IsLost())
+
+	v.lastPassTarget = nil
+	v.passWroteOwned = false
+	_ = v.flushRetired()
+	v.retireExternalState()
+	if keepRetained && v.frameRes.ownedTex != nil && v.frameRes.ownedTex.Valid() {
+		_ = v.frameRes.releaseStaging()
+	} else {
+		v.retireFrameResources()
+	}
+	_ = v.flushRetired()
+
+	align := uint64(dev.Limits().MinUniformBufferAlignment)
+	if align < 256 {
+		align = 256
+	}
+	if v.yuvParamBuf != nil && (!keepRetained || !v.yuvParamBuf.Valid() || align != v.align) {
+		v.baseTracked.release()
+		_ = v.yuvParamBuf.Close()
+		v.yuvParamBuf = nil
+	}
+	if v.nv12Pipe != nil && (!keepRetained || !v.nv12Pipe.Valid()) {
+		_ = v.nv12Pipe.Close()
+		v.nv12Pipe = nil
+	}
+	if v.i420Pipe != nil && (!keepRetained || !v.i420Pipe.Valid()) {
+		_ = v.i420Pipe.Close()
+		v.i420Pipe = nil
+	}
+	if v.nv12Layout != nil && (!keepRetained || !v.nv12Layout.Valid()) {
+		_ = v.nv12Layout.Close()
+		v.nv12Layout = nil
+	}
+	if v.i420Layout != nil && (!keepRetained || !v.i420Layout.Valid()) {
+		_ = v.i420Layout.Close()
+		v.i420Layout = nil
+	}
+	if v.yuvSampler != nil && (!keepRetained || !v.yuvSampler.Valid()) {
+		_ = v.yuvSampler.Close()
+		v.yuvSampler = nil
+	}
+
+	v.dev = dev
+	v.devEpoch = dev.Epoch()
+	v.align = align
+	v.hasFrame = false
+	v.lastSeq = 0
+	v.lastPTS = 0
+	if !v.frameRes.ownedTex.Valid() {
+		v.activeTex = nil
+	}
+}
+
 // BeginFrame releases GPU resources and external-frame handles retired during earlier
-// [VideoTexture.UpdatePass] resizes or external texture switches. Call it once per frame before
-// recording passes when using [VideoTexture.UpdatePass].
+// [VideoTexture.UpdatePass] resizes, same-target uploads, or external texture switches, and
+// resets per-pass write isolation. Call it once per frame before recording passes when using
+// [VideoTexture.UpdatePass].
 func (v *VideoTexture) BeginFrame() {
 	if v == nil || v.closed {
 		return
 	}
 	v.lastPassTarget = nil
+	v.passWroteOwned = false
 	_ = v.flushRetired()
 }
 
@@ -1009,6 +1200,7 @@ func (v *VideoTexture) Update(dt time.Duration) (bool, error) {
 		return false, err
 	}
 	v.lastPassTarget = nil
+	v.passWroteOwned = false
 	_ = v.flushRetired()
 	return v.updateInternal(nil, dt)
 }
@@ -1025,8 +1217,15 @@ func (v *VideoTexture) UpdatePass(target RenderPassTarget, dt time.Duration) (bo
 	if isNilPassTarget(target) {
 		return false, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass target"}
 	}
-	if v.lastPassTarget != nil && v.lastPassTarget != target {
-		_ = v.flushRetired()
+	// Auto-flush retired resources and reset per-pass write tracking only when advancing between
+	// two distinct *gpu.Frame values (at most one *gpu.Frame can be active at a time). Distinct
+	// *gpu.Encoder targets may be batched into one dev.Submit(cb1, cb2), so their retired
+	// resources remain alive until BeginFrame(), Update(), or Close().
+	if prevFrame, okPrev := v.lastPassTarget.(*gpu.Frame); okPrev {
+		if nextFrame, okNext := target.(*gpu.Frame); okNext && prevFrame != nextFrame {
+			_ = v.flushRetired()
+			v.passWroteOwned = false
+		}
 	}
 	v.lastPassTarget = target
 	return v.updateInternal(target, dt)
@@ -1120,8 +1319,17 @@ func (v *VideoTexture) updateInternal(target RenderPassTarget, dt time.Duration)
 	}
 
 	if v.isDuplicateFrame(frame) {
-		// Never release the exact external texture currently displayed by v.
-		if frame.Format != VideoFrameExternal {
+		// Never release the exact external texture currently displayed by v; promote ownership if requested.
+		if frame.Format == VideoFrameExternal {
+			if frame.ExternalOwned {
+				if frame.External == v.extTex {
+					v.extYOwned = true
+				}
+				if frame.ExternalUV != nil && frame.ExternalUV == v.extUVTex {
+					v.extUVOwned = true
+				}
+			}
+		} else {
 			releaseFrameIfNeeded(frame)
 		}
 		return false, nil
@@ -1136,6 +1344,8 @@ func (v *VideoTexture) updateInternal(target RenderPassTarget, dt time.Duration)
 	v.lastPTS = frame.PTS
 	v.lastSeq = frame.Sequence
 	v.lastFormat = frame.Format
+	v.lastColorSpace = frame.ColorSpace
+	v.lastColorRange = frame.ColorRange
 	v.lastWidth = frame.Width
 	v.lastHeight = frame.Height
 
@@ -1157,6 +1367,9 @@ func (v *VideoTexture) isDuplicateFrame(frame VideoFrame) bool {
 		return false
 	}
 	if frame.Format != v.lastFormat || frame.Width != v.lastWidth || frame.Height != v.lastHeight {
+		return false
+	}
+	if frame.ColorSpace != v.lastColorSpace || frame.ColorRange != v.lastColorRange {
 		return false
 	}
 	if frame.Format == VideoFrameExternal {
@@ -1192,9 +1405,72 @@ func (v *VideoTexture) applyFrame(target RenderPassTarget, frame VideoFrame) err
 	}
 }
 
+func (v *VideoTexture) prepareFrameResources(w, h uint32, forceFresh bool) (res *videoFrameResources, fresh bool, err error) {
+	if !forceFresh && v.frameRes.ownedTex != nil && v.frameRes.ownedTex.Valid() &&
+		v.frameRes.ownedTex.width == w && v.frameRes.ownedTex.height == h && v.frameRes.ownedTex.format == v.outFormat {
+		return &v.frameRes, false, nil
+	}
+	mipLevels := uint32(1)
+	if v.mipmaps {
+		mipLevels = gpu.MaxMipLevels(w, h)
+		if v.maxMips > 0 && v.maxMips < mipLevels {
+			mipLevels = v.maxMips
+		}
+	}
+	nextScope := childScope(v.cx)
+	tex, err := v.dev.CreateTexture(nextScope, gpu.TextureDesc{
+		Label:     v.label,
+		Dimension: gpu.Dim2D,
+		Width:     w,
+		Height:    h,
+		MipLevels: mipLevels,
+		Format:    v.outFormat,
+		Usage:     gpu.TextureSampled | gpu.TextureCopyDst | gpu.TextureRenderAttachment,
+		Retained:  v.retained,
+	})
+	if err != nil {
+		disposeScope(nextScope)
+		return nil, false, err
+	}
+	gt := &GPUTexture{
+		tex:        tex,
+		cx:         nextScope,
+		width:      w,
+		height:     h,
+		mipLevels:  mipLevels,
+		layers:     1,
+		format:     v.outFormat,
+		label:      v.label,
+		gpuMipmaps: v.mipmaps && mipLevels > 1,
+		retained:   v.retained,
+	}
+	gt.trackID = trackGPUResource(nextScope, GPUResource{
+		Label:  v.label,
+		Kind:   GPUResourceTexture,
+		Bytes:  gt.ByteSize(),
+		Format: v.outFormat.String(),
+		Owner:  videoTextureResourceOwner,
+	})
+	return &videoFrameResources{
+		scope:    nextScope,
+		ownedTex: gt,
+	}, true, nil
+}
+
+func (v *VideoTexture) commitFrameResources(res *videoFrameResources, fresh bool) {
+	if fresh {
+		v.retireFrameResources()
+		v.frameRes = *res
+	}
+	if fresh || v.activeTex != v.frameRes.ownedTex {
+		v.activeTex = v.frameRes.ownedTex
+		v.generation++
+	}
+}
+
 func (v *VideoTexture) applyRGBA8(target RenderPassTarget, frame VideoFrame) error {
-	v.retireExternalState()
-	replaced, err := v.ensureOwnedOutput(frame.Width, frame.Height)
+	forceFresh := target != nil && v.passWroteOwned
+	res, fresh, err := v.prepareFrameResources(frame.Width, frame.Height, forceFresh)
 	if err != nil {
 		return err
 	}
@@ -1206,31 +1482,41 @@ func (v *VideoTexture) applyRGBA8(target RenderPassTarget, frame VideoFrame) err
 		Pixels: frame.Data,
 	}
 	if target != nil {
-		if err := v.ownedTex.UpdateRegionPass(v.dev, target, 0, 0, buf); err != nil {
+		if err := res.ownedTex.UpdateRegionPass(v.dev, target, 0, 0, buf); err != nil {
+			if fresh {
+				_ = res.release()
+			}
 			return err
 		}
 	} else {
-		if err := v.ownedTex.UpdateRegion(v.dev, 0, 0, buf); err != nil {
+		if err := res.ownedTex.UpdateRegion(v.dev, 0, 0, buf); err != nil {
+			if fresh {
+				_ = res.release()
+			}
 			return err
 		}
 	}
-	if replaced || v.activeTex != v.ownedTex {
-		v.activeTex = v.ownedTex
-		v.generation++
+	v.commitFrameResources(res, fresh)
+	v.retireExternalState()
+	if target != nil {
+		v.passWroteOwned = true
 	}
 	return nil
 }
 
 func (v *VideoTexture) applyNV12(target RenderPassTarget, frame VideoFrame) error {
-	v.retireExternalState()
 	if err := v.ensureYUVBase(true, false); err != nil {
 		return err
 	}
-	replaced, err := v.ensureOwnedOutput(frame.Width, frame.Height)
+	forceFresh := target != nil && v.passWroteOwned
+	res, fresh, err := v.prepareFrameResources(frame.Width, frame.Height, forceFresh)
 	if err != nil {
 		return err
 	}
-	if err := v.ensureNV12Staging(frame.Width, frame.Height); err != nil {
+	if err := v.ensureNV12Staging(res, frame.Width, frame.Height); err != nil {
+		if fresh {
+			_ = res.release()
+		}
 		return err
 	}
 
@@ -1239,7 +1525,7 @@ func (v *VideoTexture) applyNV12(target RenderPassTarget, frame VideoFrame) erro
 		yStride = int(frame.Width)
 	}
 	v.dev.WriteTextureRegion(gpu.TextureWrite{
-		Texture: v.yPlane,
+		Texture: res.yPlane,
 		Width:   frame.Width,
 		Height:  frame.Height,
 	}, frame.Data, gpu.DataLayout{
@@ -1253,7 +1539,7 @@ func (v *VideoTexture) applyNV12(target RenderPassTarget, frame VideoFrame) erro
 		uvStride = int(cw) * 2
 	}
 	v.dev.WriteTextureRegion(gpu.TextureWrite{
-		Texture: v.uvPlane,
+		Texture: res.uvPlane,
 		Width:   cw,
 		Height:  ch,
 	}, frame.UV, gpu.DataLayout{
@@ -1261,26 +1547,33 @@ func (v *VideoTexture) applyNV12(target RenderPassTarget, frame VideoFrame) erro
 		RowsPerImage: ch,
 	})
 
-	if err := v.recordYUVConvert(target, v.nv12Pipe, v.nv12BG, frame.ColorSpace, frame.ColorRange); err != nil {
+	if err := v.recordYUVConvert(target, res.ownedTex, v.nv12Pipe, res.nv12BG, frame.ColorSpace, frame.ColorRange); err != nil {
+		if fresh {
+			_ = res.release()
+		}
 		return err
 	}
-	if replaced || v.activeTex != v.ownedTex {
-		v.activeTex = v.ownedTex
-		v.generation++
+	v.commitFrameResources(res, fresh)
+	v.retireExternalState()
+	if target != nil {
+		v.passWroteOwned = true
 	}
 	return nil
 }
 
 func (v *VideoTexture) applyI420(target RenderPassTarget, frame VideoFrame) error {
-	v.retireExternalState()
 	if err := v.ensureYUVBase(false, true); err != nil {
 		return err
 	}
-	replaced, err := v.ensureOwnedOutput(frame.Width, frame.Height)
+	forceFresh := target != nil && v.passWroteOwned
+	res, fresh, err := v.prepareFrameResources(frame.Width, frame.Height, forceFresh)
 	if err != nil {
 		return err
 	}
-	if err := v.ensureI420Staging(frame.Width, frame.Height); err != nil {
+	if err := v.ensureI420Staging(res, frame.Width, frame.Height); err != nil {
+		if fresh {
+			_ = res.release()
+		}
 		return err
 	}
 
@@ -1289,7 +1582,7 @@ func (v *VideoTexture) applyI420(target RenderPassTarget, frame VideoFrame) erro
 		yStride = int(frame.Width)
 	}
 	v.dev.WriteTextureRegion(gpu.TextureWrite{
-		Texture: v.yPlane,
+		Texture: res.yPlane,
 		Width:   frame.Width,
 		Height:  frame.Height,
 	}, frame.Data, gpu.DataLayout{
@@ -1303,7 +1596,7 @@ func (v *VideoTexture) applyI420(target RenderPassTarget, frame VideoFrame) erro
 		uStride = int(cw)
 	}
 	v.dev.WriteTextureRegion(gpu.TextureWrite{
-		Texture: v.uPlane,
+		Texture: res.uPlane,
 		Width:   cw,
 		Height:  ch,
 	}, frame.U, gpu.DataLayout{
@@ -1316,7 +1609,7 @@ func (v *VideoTexture) applyI420(target RenderPassTarget, frame VideoFrame) erro
 		vStride = int(cw)
 	}
 	v.dev.WriteTextureRegion(gpu.TextureWrite{
-		Texture: v.vPlane,
+		Texture: res.vPlane,
 		Width:   cw,
 		Height:  ch,
 	}, frame.V, gpu.DataLayout{
@@ -1324,14 +1617,40 @@ func (v *VideoTexture) applyI420(target RenderPassTarget, frame VideoFrame) erro
 		RowsPerImage: ch,
 	})
 
-	if err := v.recordYUVConvert(target, v.i420Pipe, v.i420BG, frame.ColorSpace, frame.ColorRange); err != nil {
+	if err := v.recordYUVConvert(target, res.ownedTex, v.i420Pipe, res.i420BG, frame.ColorSpace, frame.ColorRange); err != nil {
+		if fresh {
+			_ = res.release()
+		}
 		return err
 	}
-	if replaced || v.activeTex != v.ownedTex {
-		v.activeTex = v.ownedTex
-		v.generation++
+	v.commitFrameResources(res, fresh)
+	v.retireExternalState()
+	if target != nil {
+		v.passWroteOwned = true
 	}
 	return nil
+}
+
+func (v *VideoTexture) mergeExternalOwnership(nextY, nextUV *gpu.Texture, frameOwned bool) (yOwned, uvOwned bool) {
+	yOwned = frameOwned
+	uvOwned = frameOwned && nextUV != nil
+	if v.extYOwned && v.extTex != nil {
+		if v.extTex == nextY {
+			yOwned = true
+		}
+		if nextUV != nil && v.extTex == nextUV {
+			uvOwned = true
+		}
+	}
+	if v.extUVOwned && v.extUVTex != nil {
+		if v.extUVTex == nextY {
+			yOwned = true
+		}
+		if nextUV != nil && v.extUVTex == nextUV {
+			uvOwned = true
+		}
+	}
+	return yOwned, uvOwned
 }
 
 func (v *VideoTexture) applyExternalSingle(_ RenderPassTarget, frame VideoFrame) error {
@@ -1347,6 +1666,8 @@ func (v *VideoTexture) applyExternalSingle(_ RenderPassTarget, frame VideoFrame)
 			return fmt.Errorf("%w: %v", ErrInvalidVideoTexture, err)
 		}
 	}
+	nextYOwned, _ := v.mergeExternalOwnership(frame.External, nil, frame.ExternalOwned)
+
 	// Retire any previously owned frame textures/staging planes since external mode is zero-copy.
 	v.retireFrameResources()
 	if sameHandle {
@@ -1360,7 +1681,8 @@ func (v *VideoTexture) applyExternalSingle(_ RenderPassTarget, frame VideoFrame)
 	v.extWrap = wrapped
 	v.extTex = frame.External
 	v.extUVTex = nil
-	v.extOwned = frame.ExternalOwned
+	v.extYOwned = nextYOwned
+	v.extUVOwned = false
 	v.extRelease = frame.Release
 	if !sameHandle || v.activeTex != wrapped {
 		v.activeTex = wrapped
@@ -1374,39 +1696,64 @@ func (v *VideoTexture) applyExternalNV12(target RenderPassTarget, frame VideoFra
 		releaseFrameIfNeeded(frame)
 		return err
 	}
-	replaced, err := v.ensureOwnedOutput(frame.Width, frame.Height)
+	forceFresh := target != nil && v.passWroteOwned
+	res, fresh, err := v.prepareFrameResources(frame.Width, frame.Height, forceFresh)
 	if err != nil {
 		releaseFrameIfNeeded(frame)
 		return err
 	}
-	bg, err := v.ensureExternalNV12BindGroup(frame.External, frame.ExternalUV)
+	bg, bgScope, bgFresh, err := v.prepareExternalNV12BindGroup(frame.External, frame.ExternalUV)
 	if err != nil {
+		if fresh {
+			_ = res.release()
+		}
 		releaseFrameIfNeeded(frame)
 		return err
 	}
-	if err := v.recordYUVConvert(target, v.nv12Pipe, bg, frame.ColorSpace, frame.ColorRange); err != nil {
+	if err := v.recordYUVConvert(target, res.ownedTex, v.nv12Pipe, bg, frame.ColorSpace, frame.ColorRange); err != nil {
+		if bgFresh {
+			_ = bg.Close()
+			disposeScope(bgScope)
+		}
+		if fresh {
+			_ = res.release()
+		}
 		releaseFrameIfNeeded(frame)
 		return err
 	}
-	// Swap external lifetime tracking after the conversion pass is recorded.
+	nextYOwned, nextUVOwned := v.mergeExternalOwnership(frame.External, frame.ExternalUV, frame.ExternalOwned)
+	// Swap external lifetime tracking and bind group only after the conversion pass is recorded.
+	v.commitFrameResources(res, fresh)
+	if bgFresh {
+		if v.extBG != nil || v.extBGScope != nil {
+			v.retired = append(v.retired, videoRetiredEntry{
+				scope: v.extBGScope,
+				extBG: v.extBG,
+			})
+		}
+		v.extBGScope = bgScope
+		v.extBG = bg
+		v.extBGY = frame.External
+		v.extBGUV = frame.ExternalUV
+	}
 	v.retireExternalHandlesExcept(frame.External, frame.ExternalUV)
 	v.extTex = frame.External
 	v.extUVTex = frame.ExternalUV
-	v.extOwned = frame.ExternalOwned
+	v.extYOwned = nextYOwned
+	v.extUVOwned = nextUVOwned
 	v.extRelease = frame.Release
-	if replaced || v.activeTex != v.ownedTex {
-		v.activeTex = v.ownedTex
-		v.generation++
+	if target != nil {
+		v.passWroteOwned = true
 	}
 	return nil
 }
 
-func (v *VideoTexture) ensureExternalNV12BindGroup(yTex, uvTex *gpu.Texture) (*gpu.BindGroup, error) {
+func (v *VideoTexture) prepareExternalNV12BindGroup(yTex, uvTex *gpu.Texture) (bg *gpu.BindGroup, scope *core.Scope, fresh bool, err error) {
 	if v.extBG != nil && v.extBG.Valid() && v.extBGY == yTex && v.extBGUV == uvTex {
-		return v.extBG, nil
+		return v.extBG, v.extBGScope, false, nil
 	}
 	nextScope := childScope(v.cx)
-	bg, err := v.dev.CreateBindGroupDesc(nextScope, gpu.BindGroupDesc{
+	bg, err = v.dev.CreateBindGroupDesc(nextScope, gpu.BindGroupDesc{
 		Label:  v.label + ".ext_nv12.bg",
 		Layout: v.nv12Layout,
 		Entries: []gpu.BindGroupEntry{
@@ -1418,19 +1765,9 @@ func (v *VideoTexture) ensureExternalNV12BindGroup(yTex, uvTex *gpu.Texture) (*g
 	})
 	if err != nil {
 		disposeScope(nextScope)
-		return nil, err
+		return nil, nil, false, err
 	}
-	if v.extBG != nil || v.extBGScope != nil {
-		v.retired = append(v.retired, videoRetiredEntry{
-			scope: v.extBGScope,
-			extBG: v.extBG,
-		})
-	}
-	v.extBGScope = nextScope
-	v.extBG = bg
-	v.extBGY = yTex
-	v.extBGUV = uvTex
-	return bg, nil
+	return bg, nextScope, true, nil
 }
 
 func (v *VideoTexture) ensureYUVBase(needNV12, needI420 bool) error {
@@ -1539,64 +1876,11 @@ func (v *VideoTexture) ensureYUVBase(needNV12, needI420 bool) error {
 	return nil
 }
 
-func (v *VideoTexture) ensureOwnedOutput(w, h uint32) (bool, error) {
-	if v.ownedTex != nil && v.ownedTex.Valid() && v.ownedTex.width == w && v.ownedTex.height == h && v.ownedTex.format == v.outFormat {
-		return false, nil
-	}
-	mipLevels := uint32(1)
-	if v.mipmaps {
-		mipLevels = gpu.MaxMipLevels(w, h)
-		if v.maxMips > 0 && v.maxMips < mipLevels {
-			mipLevels = v.maxMips
-		}
-	}
-	nextScope := childScope(v.cx)
-	tex, err := v.dev.CreateTexture(nextScope, gpu.TextureDesc{
-		Label:     v.label,
-		Dimension: gpu.Dim2D,
-		Width:     w,
-		Height:    h,
-		MipLevels: mipLevels,
-		Format:    v.outFormat,
-		Usage:     gpu.TextureSampled | gpu.TextureCopyDst | gpu.TextureRenderAttachment,
-		Retained:  v.retained,
-	})
-	if err != nil {
-		disposeScope(nextScope)
-		return false, err
-	}
-	gt := &GPUTexture{
-		tex:        tex,
-		cx:         nextScope,
-		width:      w,
-		height:     h,
-		mipLevels:  mipLevels,
-		layers:     1,
-		format:     v.outFormat,
-		label:      v.label,
-		gpuMipmaps: v.mipmaps && mipLevels > 1,
-		retained:   v.retained,
-	}
-	gt.trackID = trackGPUResource(nextScope, GPUResource{
-		Label:  v.label,
-		Kind:   GPUResourceTexture,
-		Bytes:  gt.ByteSize(),
-		Format: v.outFormat.String(),
-		Owner:  videoTextureResourceOwner,
-	})
-
-	// Retire previous size-dependent frame scope and staging planes safely.
-	v.retireFrameResources()
-	v.frameScope = nextScope
-	v.ownedTex = gt
-	return true, nil
-}
-
-func (v *VideoTexture) ensureYPlane(w, h uint32) error {
-	if v.yPlane != nil && v.yPlane.Valid() {
+func (v *VideoTexture) ensureYPlane(res *videoFrameResources, w, h uint32) error {
+	if res.yPlane != nil && res.yPlane.Valid() {
 		return nil
 	}
-	tex, err := v.dev.CreateTexture(v.frameScope, gpu.TextureDesc{
+	tex, err := v.dev.CreateTexture(res.scope, gpu.TextureDesc{
 		Label:     v.label + ".y",
 		Dimension: gpu.Dim2D,
 		Width:     w,
@@ -1608,8 +1892,8 @@ func (v *VideoTexture) ensureYPlane(w, h uint32) error {
 	if err != nil {
 		return err
 	}
-	v.yPlane = tex
-	v.frameTracked.add(v.frameScope, GPUResource{
+	res.yPlane = tex
+	res.tracked.add(res.scope, GPUResource{
 		Label:  v.label + ".y",
 		Kind:   GPUResourceTexture,
 		Bytes:  gpu.FormatR8Unorm.ByteSize(w, h),
@@ -1619,13 +1903,13 @@ func (v *VideoTexture) ensureYPlane(w, h uint32) error {
 	return nil
 }
 
-func (v *VideoTexture) ensureNV12Staging(w, h uint32) error {
-	if err := v.ensureYPlane(w, h); err != nil {
+func (v *VideoTexture) ensureNV12Staging(res *videoFrameResources, w, h uint32) error {
+	if err := v.ensureYPlane(res, w, h); err != nil {
 		return err
 	}
 	cw, ch := chroma420Size(w, h)
-	if v.uvPlane == nil || !v.uvPlane.Valid() {
-		tex, err := v.dev.CreateTexture(v.frameScope, gpu.TextureDesc{
+	if res.uvPlane == nil || !res.uvPlane.Valid() {
+		tex, err := v.dev.CreateTexture(res.scope, gpu.TextureDesc{
 			Label:     v.label + ".uv",
 			Dimension: gpu.Dim2D,
 			Width:     cw,
@@ -1637,8 +1921,8 @@ func (v *VideoTexture) ensureNV12Staging(w, h uint32) error {
 		if err != nil {
 			return err
 		}
-		v.uvPlane = tex
-		v.frameTracked.add(v.frameScope, GPUResource{
+		res.uvPlane = tex
+		res.tracked.add(res.scope, GPUResource{
 			Label:  v.label + ".uv",
 			Kind:   GPUResourceTexture,
 			Bytes:  gpu.FormatRG8Unorm.ByteSize(cw, ch),
@@ -1646,32 +1930,32 @@ func (v *VideoTexture) ensureNV12Staging(w, h uint32) error {
 			Owner:  videoTextureResourceOwner,
 		})
 	}
-	if v.nv12BG == nil || !v.nv12BG.Valid() {
-		bg, err := v.dev.CreateBindGroupDesc(v.frameScope, gpu.BindGroupDesc{
+	if res.nv12BG == nil || !res.nv12BG.Valid() {
+		bg, err := v.dev.CreateBindGroupDesc(res.scope, gpu.BindGroupDesc{
 			Label:  v.label + ".nv12.bg",
 			Layout: v.nv12Layout,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Buffer: v.yuvParamBuf, Size: videoYUVUniformSize},
-				{Binding: 1, Texture: v.yPlane},
-				{Binding: 2, Texture: v.uvPlane},
+				{Binding: 1, Texture: res.yPlane},
+				{Binding: 2, Texture: res.uvPlane},
 				{Binding: 3, Sampler: v.yuvSampler},
 			},
 		})
 		if err != nil {
 			return err
 		}
-		v.nv12BG = bg
+		res.nv12BG = bg
 	}
 	return nil
 }
 
-func (v *VideoTexture) ensureI420Staging(w, h uint32) error {
-	if err := v.ensureYPlane(w, h); err != nil {
+func (v *VideoTexture) ensureI420Staging(res *videoFrameResources, w, h uint32) error {
+	if err := v.ensureYPlane(res, w, h); err != nil {
 		return err
 	}
 	cw, ch := chroma420Size(w, h)
-	if v.uPlane == nil || !v.uPlane.Valid() {
-		tex, err := v.dev.CreateTexture(v.frameScope, gpu.TextureDesc{
+	if res.uPlane == nil || !res.uPlane.Valid() {
+		tex, err := v.dev.CreateTexture(res.scope, gpu.TextureDesc{
 			Label:     v.label + ".u",
 			Dimension: gpu.Dim2D,
 			Width:     cw,
@@ -1683,8 +1967,8 @@ func (v *VideoTexture) ensureI420Staging(w, h uint32) error {
 		if err != nil {
 			return err
 		}
-		v.uPlane = tex
-		v.frameTracked.add(v.frameScope, GPUResource{
+		res.uPlane = tex
+		res.tracked.add(res.scope, GPUResource{
 			Label:  v.label + ".u",
 			Kind:   GPUResourceTexture,
 			Bytes:  gpu.FormatR8Unorm.ByteSize(cw, ch),
@@ -1692,8 +1976,8 @@ func (v *VideoTexture) ensureI420Staging(w, h uint32) error {
 			Owner:  videoTextureResourceOwner,
 		})
 	}
-	if v.vPlane == nil || !v.vPlane.Valid() {
-		tex, err := v.dev.CreateTexture(v.frameScope, gpu.TextureDesc{
+	if res.vPlane == nil || !res.vPlane.Valid() {
+		tex, err := v.dev.CreateTexture(res.scope, gpu.TextureDesc{
 			Label:     v.label + ".v",
 			Dimension: gpu.Dim2D,
 			Width:     cw,
@@ -1705,8 +1989,8 @@ func (v *VideoTexture) ensureI420Staging(w, h uint32) error {
 		if err != nil {
 			return err
 		}
-		v.vPlane = tex
-		v.frameTracked.add(v.frameScope, GPUResource{
+		res.vPlane = tex
+		res.tracked.add(res.scope, GPUResource{
 			Label:  v.label + ".v",
 			Kind:   GPUResourceTexture,
 			Bytes:  gpu.FormatR8Unorm.ByteSize(cw, ch),
@@ -1714,27 +1998,27 @@ func (v *VideoTexture) ensureI420Staging(w, h uint32) error {
 			Owner:  videoTextureResourceOwner,
 		})
 	}
-	if v.i420BG == nil || !v.i420BG.Valid() {
-		bg, err := v.dev.CreateBindGroupDesc(v.frameScope, gpu.BindGroupDesc{
+	if res.i420BG == nil || !res.i420BG.Valid() {
+		bg, err := v.dev.CreateBindGroupDesc(res.scope, gpu.BindGroupDesc{
 			Label:  v.label + ".i420.bg",
 			Layout: v.i420Layout,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Buffer: v.yuvParamBuf, Size: videoYUVUniformSize},
-				{Binding: 1, Texture: v.yPlane},
-				{Binding: 2, Texture: v.uPlane},
-				{Binding: 3, Texture: v.vPlane},
+				{Binding: 1, Texture: res.yPlane},
+				{Binding: 2, Texture: res.uPlane},
+				{Binding: 3, Texture: res.vPlane},
 				{Binding: 4, Sampler: v.yuvSampler},
 			},
 		})
 		if err != nil {
 			return err
 		}
-		v.i420BG = bg
+		res.i420BG = bg
 	}
 	return nil
 }
 
-func (v *VideoTexture) recordYUVConvert(target RenderPassTarget, pipe *gpu.Pipeline, bg *gpu.BindGroup, space VideoColorSpace, rng VideoColorRange) error {
+func (v *VideoTexture) recordYUVConvert(target RenderPassTarget, dstTex *GPUTexture, pipe *gpu.Pipeline, bg *gpu.BindGroup, space VideoColorSpace, rng VideoColorRange) error {
 	presetIdx := videoYUVPresetIndex(space, rng, v.outFormat.IsSRGB())
 	dynOffset := uint32(uint64(presetIdx) * v.align)
 
@@ -1748,7 +2032,7 @@ func (v *VideoTexture) recordYUVConvert(target RenderPassTarget, pipe *gpu.Pipel
 	pass := passTarget.BeginRenderPass(gpu.RenderPassDesc{
 		Label: v.label + ".yuv_convert",
 		ColorAttachments: []gpu.ColorAttachment{{
-			Texture: v.ownedTex.Texture(),
+			Texture: dstTex.Texture(),
 			LoadOp:  gpu.LoadClear,
 			StoreOp: gpu.StoreStore,
 		}},
@@ -1763,8 +2047,8 @@ func (v *VideoTexture) recordYUVConvert(target RenderPassTarget, pipe *gpu.Pipel
 
 	// Mipmaps MUST be recorded as render passes after the YUV conversion render pass
 	// (never dev.GenerateMipmaps, which runs in frame.Ops before frame.Passes).
-	if v.mipmaps && v.ownedTex.MipLevels() > 1 {
-		if err := v.ownedTex.GenerateMipmapsPass(v.dev, passTarget); err != nil {
+	if v.mipmaps && dstTex.MipLevels() > 1 {
+		if err := dstTex.GenerateMipmapsPass(v.dev, passTarget); err != nil {
 			return err
 		}
 	}
@@ -1776,29 +2060,11 @@ func (v *VideoTexture) recordYUVConvert(target RenderPassTarget, pipe *gpu.Pipel
 }
 
 func (v *VideoTexture) retireFrameResources() {
-	if v.frameScope == nil && v.ownedTex == nil && v.yPlane == nil && v.uPlane == nil && v.vPlane == nil && v.uvPlane == nil && v.nv12BG == nil && v.i420BG == nil {
+	if v.frameRes.empty() {
 		return
 	}
-	v.retired = append(v.retired, videoRetiredEntry{
-		scope:    v.frameScope,
-		ownedTex: v.ownedTex,
-		yPlane:   v.yPlane,
-		uPlane:   v.uPlane,
-		vPlane:   v.vPlane,
-		uvPlane:  v.uvPlane,
-		nv12BG:   v.nv12BG,
-		i420BG:   v.i420BG,
-		tracked:  v.frameTracked,
-	})
-	v.frameScope = nil
-	v.ownedTex = nil
-	v.yPlane = nil
-	v.uPlane = nil
-	v.vPlane = nil
-	v.uvPlane = nil
-	v.nv12BG = nil
-	v.i420BG = nil
-	v.frameTracked = trackedResourceSet{}
+	v.retired = append(v.retired, v.frameRes.toRetired())
+	v.frameRes = videoFrameResources{}
 }
 
 func (v *VideoTexture) retireExternalHandlesExcept(keepY, keepUV *gpu.Texture) {
@@ -1807,25 +2073,25 @@ func (v *VideoTexture) retireExternalHandlesExcept(keepY, keepUV *gpu.Texture) {
 		v.extWrap = nil
 	}
 	var closeY, closeUV *gpu.Texture
-	if v.extOwned {
-		if v.extTex != nil && v.extTex != keepY && v.extTex != keepUV {
-			closeY = v.extTex
-		}
-		if v.extUVTex != nil && v.extUVTex != keepY && v.extUVTex != keepUV {
-			closeUV = v.extUVTex
-		}
+	if v.extYOwned && v.extTex != nil && v.extTex != keepY && v.extTex != keepUV {
+		closeY = v.extTex
+	}
+	if v.extUVOwned && v.extUVTex != nil && v.extUVTex != keepY && v.extUVTex != keepUV && v.extUVTex != closeY {
+		closeUV = v.extUVTex
 	}
 	if closeY != nil || closeUV != nil || v.extRelease != nil {
 		v.retired = append(v.retired, videoRetiredEntry{
 			extTex:     closeY,
 			extUVTex:   closeUV,
-			extOwned:   closeY != nil || closeUV != nil,
+			extYOwned:  closeY != nil,
+			extUVOwned: closeUV != nil,
 			extRelease: v.extRelease,
 		})
 	}
 	v.extTex = nil
 	v.extUVTex = nil
-	v.extOwned = false
+	v.extYOwned = false
+	v.extUVOwned = false
 	v.extRelease = nil
 }
 
@@ -1867,8 +2133,12 @@ func (v *VideoTexture) Close() error {
 	}
 	v.closed = true
 	v.state = VideoStateStopped
+	v.hasFrame = false
+	v.lastWidth = 0
+	v.lastHeight = 0
 	v.activeTex = nil
 	v.lastPassTarget = nil
+	v.passWroteOwned = false
 
 	var first error
 	record := func(err error) {
