@@ -18,14 +18,14 @@ const (
 
 	rqWorkgroupSize = 64
 
-	rqParamsSize      = 10 * 16 // 10 vec4s (160 bytes)
-	rqTriStride       = 9 * 16  // 9 vec4<f32>s (144 bytes)
-	rqLightStride     = 5 * 16  // 5 vec4<f32>s (80 bytes)
-	rqEmissiveStride  = 1 * 16  // 1 vec4<f32> (16 bytes)
-	rqTexelWorkStride = 3 * 16  // 3 vec4<f32>s (48 bytes)
-	rqProbeWorkStride = 1 * 16  // 1 vec4<f32> (16 bytes)
-	rqCamRayStride       = 3 * 16 // 3 vec4s (48 bytes)
-	rqCamHitStride       = 2 * 16 // 2 vec4<f32>s (32 bytes)
+	rqParamsSize         = 10 * 16 // 10 vec4s (160 bytes)
+	rqTriStride          = 9 * 16  // 9 vec4<f32>s (144 bytes)
+	rqLightStride        = 5 * 16  // 5 vec4<f32>s (80 bytes)
+	rqEmissiveStride     = 1 * 16  // 1 vec4<f32> (16 bytes)
+	rqTexelWorkStride    = 3 * 16  // 3 vec4<f32>s (48 bytes)
+	rqProbeWorkStride    = 1 * 16  // 1 vec4<f32> (16 bytes)
+	rqCamRayStride       = 3 * 16  // 3 vec4s (48 bytes)
+	rqCamHitStride       = 2 * 16  // 2 vec4<f32>s (32 bytes)
 	rqMaxAlphaMaskPixels = 1 << 22
 
 	rqFlagDirectional   uint32 = 1 << 0
