@@ -880,25 +880,47 @@ func dampingAlpha(rate float32, dt time.Duration) float32 {
 	return float32(1 - math.Exp(-float64(rate)*dt.Seconds()))
 }
 
-// OrbitController orbits a Camera around Target using spherical coordinates
-// (Yaw, Pitch, Distance) with clamped pitch, zoom limits, screen-plane panning,
-// and optional exponential per-step damping.
-type OrbitController struct {
-	Target      math3d.Vec3
-	Yaw         float32 // Radians around +Y (0 places camera at +Z looking down -Z)
-	Pitch       float32 // Radians elevation above Target (clamped to [MinPitch, MaxPitch])
-	Distance    float32 // Distance from Target (clamped to [MinDistance, MaxDistance])
-	MinPitch    float32 // Defaults to -89° when MinPitch == MaxPitch == 0
-	MaxPitch    float32 // Defaults to +89° when MinPitch == MaxPitch == 0
-	MinDistance float32 // Minimum zoom distance (clamped >= 0.001)
-	MaxDistance float32 // Maximum zoom distance (<= 0 means unbounded)
-	Damping     float32 // Exponential damping rate in 1/s (<= 0 disables damping)
+// OrbitPanMode selects the plane in which [OrbitController.Pan] moves Target.
+type OrbitPanMode uint8
 
-	initialized     bool
-	desiredTarget   math3d.Vec3
-	desiredYaw      float32
-	desiredPitch    float32
-	desiredDistance float32
+const (
+	// PanScreenSpace pans Target in the camera's local right/up plane (default).
+	PanScreenSpace OrbitPanMode = iota
+	// PanGroundPlane pans Target horizontally on the world XZ plane (MapControls style).
+	PanGroundPlane
+)
+
+// OrbitController orbits a Camera around Target using spherical coordinates
+// (Yaw, Pitch, Distance) with clamped pitch, optional azimuth clamps,
+// auto-rotation, zoom limits, screen-space or ground-plane panning,
+// orthographic OrthoHeight zooming, zoom-to-cursor, and optional exponential
+// per-step damping.
+type OrbitController struct {
+	Target          math3d.Vec3
+	Yaw             float32      // Radians around +Y (0 places camera at +Z looking down -Z)
+	Pitch           float32      // Radians elevation above Target (clamped to [MinPitch, MaxPitch])
+	Distance        float32      // Distance from Target (clamped to [MinDistance, MaxDistance])
+	MinPitch        float32      // Defaults to -89° when MinPitch == MaxPitch == 0
+	MaxPitch        float32      // Defaults to +89° when MinPitch == MaxPitch == 0
+	MinYaw          float32      // Minimum azimuth in radians (clamping active when MinYaw < MaxYaw)
+	MaxYaw          float32      // Maximum azimuth in radians (clamping active when MinYaw < MaxYaw)
+	MinDistance     float32      // Minimum zoom distance (clamped >= 0.001)
+	MaxDistance     float32      // Maximum zoom distance (<= 0 means unbounded)
+	Damping         float32      // Exponential damping rate in 1/s (<= 0 disables damping)
+	PanMode         OrbitPanMode // PanScreenSpace (default) or PanGroundPlane (MapControls)
+	AutoRotate      bool         // Continuously orbits Yaw in Step/Update when true
+	AutoRotateSpeed float32      // Radians per second when AutoRotate is true (defaults to 30°/s when 0)
+
+	initialized      bool
+	desiredTarget    math3d.Vec3
+	desiredYaw       float32
+	desiredPitch     float32
+	desiredDistance  float32
+	orthoRefDistance float32
+	orthoRatio       float32
+	orthoSynced      bool
+	lastOrthoHeight  float32
+	lastOrthoDist    float32
 }
 
 // NewOrbitController creates an OrbitController orbiting target at distance
@@ -916,42 +938,96 @@ func NewOrbitController(target math3d.Vec3, distance float32) *OrbitController {
 	return c
 }
 
+// NewMapController creates an [OrbitController] configured for horizontal
+// map/terrain navigation (MapControls preset): [PanGroundPlane] XZ panning,
+// pitch clamped to [0°, 89°] above the ground plane, initial 45° elevation,
+// and zoom limits [0.1, 1000].
+func NewMapController(target math3d.Vec3, distance float32) *OrbitController {
+	c := &OrbitController{
+		Target:      target,
+		Pitch:       math3d.DegToRad(45),
+		Distance:    distance,
+		MinPitch:    0,
+		MaxPitch:    defaultMaxPitch,
+		MinDistance: 0.1,
+		MaxDistance: 1000,
+		PanMode:     PanGroundPlane,
+	}
+	c.ensureInit()
+	return c
+}
+
 func (c *OrbitController) ensureInit() {
 	if c.initialized {
 		return
 	}
+	if !c.Target.IsFinite() {
+		c.Target = math3d.Vec3Zero()
+	}
+	if !finite32(c.Yaw) {
+		c.Yaw = 0
+	}
+	if !finite32(c.Pitch) {
+		c.Pitch = 0
+	}
+	if !finite32(c.Distance) {
+		c.Distance = 1
+	}
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
 	c.MinPitch, c.MaxPitch = minP, maxP
+	c.Yaw = c.clampYaw(c.Yaw)
 	c.Pitch = math3d.Clamp(c.Pitch, c.MinPitch, c.MaxPitch)
 	c.Distance = c.clampDistance(c.Distance)
 	c.desiredTarget = c.Target
 	c.desiredYaw = c.Yaw
 	c.desiredPitch = c.Pitch
 	c.desiredDistance = c.Distance
+	c.orthoRefDistance = c.Distance
 	c.initialized = true
+}
+
+func (c *OrbitController) hasYawBounds() bool {
+	return finite32(c.MinYaw) && finite32(c.MaxYaw) && c.MinYaw < c.MaxYaw
+}
+
+func (c *OrbitController) clampYaw(yaw float32) float32 {
+	if !finite32(yaw) {
+		return 0
+	}
+	if c.hasYawBounds() {
+		return math3d.Clamp(yaw, c.MinYaw, c.MaxYaw)
+	}
+	return yaw
 }
 
 func (c *OrbitController) clampDistance(d float32) float32 {
 	minD := c.MinDistance
-	if minD < 1e-3 {
+	if !finite32(minD) || minD < 1e-3 {
 		minD = 1e-3
 	}
-	if d < minD {
+	if !finite32(d) || d < minD {
 		d = minD
 	}
-	if c.MaxDistance > 0 && d > c.MaxDistance {
+	if finite32(c.MaxDistance) && c.MaxDistance > 0 && d > c.MaxDistance {
+		if c.MaxDistance < minD {
+			return minD
+		}
 		d = c.MaxDistance
 	}
 	return d
 }
 
 // Orbit adjusts the desired yaw and pitch by (deltaYaw, deltaPitch) radians,
-// clamping pitch to [MinPitch, MaxPitch]. When Damping <= 0, current angles
-// update immediately.
+// clamping pitch to [MinPitch, MaxPitch] and yaw to [MinYaw, MaxYaw] when
+// MinYaw < MaxYaw. Non-finite deltas are ignored. When Damping <= 0, current
+// angles update immediately.
 func (c *OrbitController) Orbit(deltaYaw, deltaPitch float32) {
+	if c == nil || !finite32(deltaYaw) || !finite32(deltaPitch) {
+		return
+	}
 	c.ensureInit()
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
-	c.desiredYaw += deltaYaw
+	c.desiredYaw = c.clampYaw(c.desiredYaw + deltaYaw)
 	c.desiredPitch = math3d.Clamp(c.desiredPitch+deltaPitch, minP, maxP)
 	if c.Damping <= 0 {
 		c.Yaw = c.desiredYaw
@@ -960,8 +1036,12 @@ func (c *OrbitController) Orbit(deltaYaw, deltaPitch float32) {
 }
 
 // Zoom adjusts the desired orbit distance by delta (positive zooms out,
-// negative zooms in), clamped to [MinDistance, MaxDistance].
+// negative zooms in), clamped to [MinDistance, MaxDistance]. Non-finite deltas
+// are ignored.
 func (c *OrbitController) Zoom(delta float32) {
+	if c == nil || !finite32(delta) {
+		return
+	}
 	c.ensureInit()
 	c.desiredDistance = c.clampDistance(c.desiredDistance + delta)
 	if c.Damping <= 0 {
@@ -969,8 +1049,25 @@ func (c *OrbitController) Zoom(delta float32) {
 	}
 }
 
+// ZoomBy scales the desired orbit distance by 1/factor: factor > 1 zooms in,
+// 0 < factor < 1 zooms out. Non-finite or non-positive factors are ignored.
+func (c *OrbitController) ZoomBy(factor float32) {
+	if c == nil || !isFinitePos32(factor) {
+		return
+	}
+	c.ensureInit()
+	c.desiredDistance = c.clampDistance(c.desiredDistance / factor)
+	if c.Damping <= 0 {
+		c.Distance = c.desiredDistance
+	}
+}
+
 // SetDistance sets the desired orbit distance, clamped to [MinDistance, MaxDistance].
+// Non-finite distances are ignored.
 func (c *OrbitController) SetDistance(distance float32) {
+	if c == nil || !finite32(distance) {
+		return
+	}
 	c.ensureInit()
 	c.desiredDistance = c.clampDistance(distance)
 	if c.Damping <= 0 {
@@ -978,8 +1075,11 @@ func (c *OrbitController) SetDistance(distance float32) {
 	}
 }
 
-// SetTarget updates the desired orbit target.
+// SetTarget updates the desired orbit target. Non-finite targets are ignored.
 func (c *OrbitController) SetTarget(target math3d.Vec3) {
+	if c == nil || !target.IsFinite() {
+		return
+	}
 	c.ensureInit()
 	c.desiredTarget = target
 	if c.Damping <= 0 {
@@ -987,11 +1087,15 @@ func (c *OrbitController) SetTarget(target math3d.Vec3) {
 	}
 }
 
-// SetAngles sets the desired yaw and pitch in radians, clamping pitch.
+// SetAngles sets the desired yaw and pitch in radians, clamping pitch and
+// optional yaw bounds. Non-finite angles are ignored.
 func (c *OrbitController) SetAngles(yaw, pitch float32) {
+	if c == nil || !finite32(yaw) || !finite32(pitch) {
+		return
+	}
 	c.ensureInit()
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
-	c.desiredYaw = yaw
+	c.desiredYaw = c.clampYaw(yaw)
 	c.desiredPitch = math3d.Clamp(pitch, minP, maxP)
 	if c.Damping <= 0 {
 		c.Yaw = c.desiredYaw
@@ -999,21 +1103,136 @@ func (c *OrbitController) SetAngles(yaw, pitch float32) {
 	}
 }
 
-// Pan shifts the orbit target within the camera's local right/up plane.
+// Pan shifts the orbit target in either the camera's local right/up plane
+// ([PanScreenSpace], default) or the horizontal XZ ground plane
+// ([PanGroundPlane]). Non-finite deltas are ignored.
 func (c *OrbitController) Pan(deltaRight, deltaUp float32) {
+	if c == nil || !finite32(deltaRight) || !finite32(deltaUp) {
+		return
+	}
 	c.ensureInit()
-	right, up := orbitBasis(c.desiredYaw, c.desiredPitch)
+	var right, up math3d.Vec3
+	if c.PanMode == PanGroundPlane {
+		right, up = orbitGroundBasis(c.desiredYaw)
+	} else {
+		right, up = orbitBasis(c.desiredYaw, c.desiredPitch)
+	}
 	c.desiredTarget = c.desiredTarget.Add(right.Scale(deltaRight)).Add(up.Scale(deltaUp))
 	if c.Damping <= 0 {
 		c.Target = c.desiredTarget
 	}
 }
 
+// ZoomToCursor zooms by factor (factor > 1 zooms in, 0 < factor < 1 zooms out)
+// while keeping the world point under viewport pixel (screenX, screenY)
+// anchored on the target plane (horizontal XZ plane through Target when
+// PanMode == PanGroundPlane, or camera-facing plane through Target when
+// PanMode == PanScreenSpace). Works for both perspective and orthographic
+// cameras. Non-finite or invalid arguments are ignored.
+func (c *OrbitController) ZoomToCursor(cam *Camera, screenX, screenY, viewW, viewH, factor float32) {
+	if c == nil || cam == nil || !isFinitePos32(factor) || !validViewportSize(viewW) || !validViewportSize(viewH) ||
+		!finite32(screenX) || !finite32(screenY) {
+		return
+	}
+	if factor == 1 {
+		return
+	}
+	c.ensureInit()
+
+	oldDist := c.clampDistance(c.desiredDistance)
+	newDist := c.clampDistance(oldDist / factor)
+	if newDist == oldDist {
+		return
+	}
+	ratio := newDist / oldDist
+
+	// Build a temporary camera matching the controller's desired pose so repeated
+	// ZoomToCursor calls before Apply stay accurate.
+	beforeCam := *cam
+	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
+	yaw := c.clampYaw(c.desiredYaw)
+	pitch := math3d.Clamp(c.desiredPitch, minP, maxP)
+	offset := orbitOffset(yaw, pitch, oldDist)
+	beforeCam.Pos = c.desiredTarget.Add(offset)
+	beforeCam.Rot = math3d.LookRotation(offset.Neg(), math3d.Vec3Up())
+	if beforeCam.Projection.Kind == ProjectionOrthographic {
+		beforeCam.Projection.OrthoHeight = c.projectedOrthoHeight(cam, oldDist)
+	}
+
+	ray := beforeCam.ScreenRay(screenX, screenY, viewW, viewH)
+	var plane math3d.Plane
+	hit := false
+	var t float32
+	if c.PanMode == PanGroundPlane {
+		plane = math3d.PlaneFromPointNormal(c.desiredTarget, math3d.Vec3Up())
+		if math.Abs(float64(ray.Dir.Dot(plane.Normal))) >= 0.02 {
+			t, hit = ray.IntersectPlane(plane)
+		}
+	}
+	if !hit {
+		plane = math3d.PlaneFromPointNormal(c.desiredTarget, beforeCam.Forward().Neg())
+		t, hit = ray.IntersectPlane(plane)
+	}
+	if hit && finite32(t) {
+		anchor := ray.At(t)
+		if anchor.IsFinite() {
+			c.desiredTarget = anchor.Add(c.desiredTarget.Sub(anchor).Scale(ratio))
+		}
+	}
+
+	c.desiredDistance = newDist
+	if c.Damping <= 0 {
+		c.Target = c.desiredTarget
+		c.Distance = c.desiredDistance
+	}
+}
+
+func (c *OrbitController) projectedOrthoHeight(cam *Camera, dist float32) float32 {
+	curH := cam.Projection.effective().OrthoHeight
+	if !c.orthoSynced {
+		refDist := c.orthoRefDistance
+		if !isFinitePos32(refDist) {
+			refDist = dist
+		}
+		ratio := curH / refDist
+		return max(dist*ratio, 1e-4)
+	}
+	if math.Abs(float64(curH-c.lastOrthoHeight)) > 1e-4 && isFinitePos32(c.lastOrthoDist) {
+		return max(dist*(curH/c.lastOrthoDist), 1e-4)
+	}
+	return max(dist*c.orthoRatio, 1e-4)
+}
+
+func (c *OrbitController) applyOrthoHeight(cam *Camera, dist float32) {
+	if cam.Projection.Kind != ProjectionOrthographic {
+		return
+	}
+	curH := cam.Projection.effective().OrthoHeight
+	if !c.orthoSynced {
+		refDist := c.orthoRefDistance
+		if !isFinitePos32(refDist) {
+			refDist = dist
+		}
+		c.orthoRatio = curH / refDist
+		c.orthoSynced = true
+	} else if math.Abs(float64(curH-c.lastOrthoHeight)) > 1e-4 && isFinitePos32(c.lastOrthoDist) {
+		c.orthoRatio = curH / c.lastOrthoDist
+	}
+	newH := max(dist*c.orthoRatio, 1e-4)
+	cam.Projection.OrthoHeight = newH
+	c.lastOrthoHeight = newH
+	c.lastOrthoDist = dist
+}
+
 // Snap immediately sets current Target, Yaw, Pitch, and Distance to their
 // desired values with no damping lag.
 func (c *OrbitController) Snap() {
+	if c == nil {
+		return
+	}
 	c.ensureInit()
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
+	c.desiredYaw = c.clampYaw(c.desiredYaw)
 	c.desiredPitch = math3d.Clamp(c.desiredPitch, minP, maxP)
 	c.desiredDistance = c.clampDistance(c.desiredDistance)
 	c.Target = c.desiredTarget
@@ -1022,13 +1241,27 @@ func (c *OrbitController) Snap() {
 	c.Distance = c.desiredDistance
 }
 
-// Step advances orbit damping by dt. Call this inside gameloop.Loop.Update.
+// Step advances auto-rotation and orbit damping by dt. Call this inside
+// gameloop.Loop.Update.
 func (c *OrbitController) Step(dt time.Duration) {
+	if c == nil {
+		return
+	}
 	c.ensureInit()
+	if c.AutoRotate && dt > 0 {
+		speed := c.AutoRotateSpeed
+		if !finite32(speed) {
+			speed = 0
+		} else if speed == 0 {
+			speed = math3d.DegToRad(30)
+		}
+		c.desiredYaw = c.clampYaw(c.desiredYaw + speed*float32(dt.Seconds()))
+	}
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
+	c.desiredYaw = c.clampYaw(c.desiredYaw)
 	c.desiredPitch = math3d.Clamp(c.desiredPitch, minP, maxP)
 	c.desiredDistance = c.clampDistance(c.desiredDistance)
-	if c.Damping <= 0 {
+	if !finite32(c.Damping) || c.Damping <= 0 {
 		c.Snap()
 		return
 	}
@@ -1037,27 +1270,35 @@ func (c *OrbitController) Step(dt time.Duration) {
 	}
 	alpha := dampingAlpha(c.Damping, dt)
 	c.Target = c.Target.Lerp(c.desiredTarget, alpha)
-	c.Yaw = math3d.Lerp(c.Yaw, c.desiredYaw, alpha)
+	c.Yaw = c.clampYaw(math3d.Lerp(c.Yaw, c.desiredYaw, alpha))
 	c.Pitch = math3d.Clamp(math3d.Lerp(c.Pitch, c.desiredPitch, alpha), minP, maxP)
 	c.Distance = c.clampDistance(math3d.Lerp(c.Distance, c.desiredDistance, alpha))
 }
 
-// Apply writes the controller's current pose into cam.
+// Apply writes the controller's current pose into cam. When cam uses an
+// orthographic projection, cam.Projection.OrthoHeight scales proportionally
+// with Distance.
 func (c *OrbitController) Apply(cam *Camera) {
-	if cam == nil {
+	if c == nil || cam == nil {
 		return
 	}
 	c.ensureInit()
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
+	yaw := c.clampYaw(c.Yaw)
 	pitch := math3d.Clamp(c.Pitch, minP, maxP)
 	dist := c.clampDistance(c.Distance)
-	offset := orbitOffset(c.Yaw, pitch, dist)
+	offset := orbitOffset(yaw, pitch, dist)
 	cam.Pos = c.Target.Add(offset)
 	cam.Rot = math3d.LookRotation(offset.Neg(), math3d.Vec3Up())
+	c.applyOrthoHeight(cam, dist)
 }
 
-// Update advances damping by dt and applies the resulting pose to cam.
+// Update advances auto-rotation and damping by dt and applies the resulting
+// pose to cam.
 func (c *OrbitController) Update(cam *Camera, dt time.Duration) {
+	if c == nil {
+		return
+	}
 	c.Step(dt)
 	c.Apply(cam)
 }
@@ -1077,6 +1318,13 @@ func orbitBasis(yaw, pitch float32) (right, up math3d.Vec3) {
 	offset := orbitOffset(yaw, pitch, 1)
 	rot := math3d.LookRotation(offset.Neg(), math3d.Vec3Up())
 	return rot.RotateVec3(math3d.Vec3Right()), rot.RotateVec3(math3d.Vec3Up())
+}
+
+func orbitGroundBasis(yaw float32) (right, forward math3d.Vec3) {
+	sy, cy := math.Sincos(float64(yaw))
+	right = math3d.Vec3{X: float32(cy), Z: float32(-sy)}
+	forward = math3d.Vec3{X: float32(-sy), Z: float32(-cy)}
+	return right, forward
 }
 
 // FPSController implements a first-person camera controller with yaw/pitch

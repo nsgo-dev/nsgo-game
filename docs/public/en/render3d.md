@@ -1045,7 +1045,7 @@ if axis != render3d.AxisNone {
 gizmo.DrawGizmo(d, cam.ViewProj(), viewportBounds, objPos, gizmoScale, render3d.GizmoTranslate, axis)
 ```
 
-Debug lines and gizmos clip at the near plane of a `[0, 1]` depth projection, which `math3d.Perspective` and `math3d.Ortho` produce. For an OpenGL-style `[-1, 1]` projection set `DebugDraw.DepthNO` and `Gizmo.DepthNO`, or call `ProjectSegmentNO`, so the near half of its depth range is not hidden. Each planar translate handle is drawn as the square that `PickAxis` tests. `DrawGizmo` allocates nothing; to read the segments yourself without allocating, reuse a slice with `gizmo.AppendSegments(buf[:0], objPos, gizmoScale, mode)`.
+Debug lines and gizmos clip at the near plane of a `[0, 1]` depth projection, which `math3d.Perspective` and `math3d.Ortho` produce. For an OpenGL-style `[-1, 1]` projection set `DebugDraw.DepthNO` and `Gizmo.DepthNO`, or call `ProjectSegmentNO`, so the near half of its depth range is not hidden. Set `Gizmo.Orientation` for local-space handles (identity or zero keeps world axes), set `Gizmo.ViewDir` to add the view-aligned outer rotate ring (`AxisScreen`), use `GizmoCameraScale(cam, pos, fraction)` to keep handles at a constant viewport fraction across camera distances and projections, and call `DrawTransformControls` to render a `scene3d.TransformControls` directly. Planar translate and scale handles (`AxisXY`, `AxisXZ`, `AxisYZ`) are drawn as the exact squares that `PickAxis` tests. `DrawGizmo` allocates nothing; to read the segments yourself without allocating, reuse a slice with `gizmo.AppendSegments(buf[:0], objPos, gizmoScale, mode)`.
 
 ### 3D inspection helpers, GPU depth-tested debug lines, infinite grid, and `ViewHelper`
 

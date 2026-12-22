@@ -1045,7 +1045,7 @@ if axis != render3d.AxisNone {
 gizmo.DrawGizmo(d, cam.ViewProj(), viewportBounds, objPos, gizmoScale, render3d.GizmoTranslate, axis)
 ```
 
-调试线框和操作柄按 `[0, 1]` 深度投影的近平面裁剪，`math3d.Perspective` 和 `math3d.Ortho` 生成的就是这种投影。使用 OpenGL 风格的 `[-1, 1]` 投影时，设置 `DebugDraw.DepthNO` 和 `Gizmo.DepthNO`，或改用 `ProjectSegmentNO`，避免其深度范围的近半段被隐藏。每个平面平移手柄都绘制成 `PickAxis` 实际测试的那个正方形。`DrawGizmo` 不分配内存；需要自己读取线段且不分配时，用 `gizmo.AppendSegments(buf[:0], objPos, gizmoScale, mode)` 复用切片。
+调试线框和操作柄按 `[0, 1]` 深度投影的近平面裁剪，`math3d.Perspective` 和 `math3d.Ortho` 生成的就是这种投影。使用 OpenGL 风格的 `[-1, 1]` 投影时，设置 `DebugDraw.DepthNO` 和 `Gizmo.DepthNO`，或改用 `ProjectSegmentNO`，避免其深度范围的近半段被隐藏。设置 `Gizmo.Orientation` 可启用局部空间操作柄（零值或单位四元数保持世界轴），设置 `Gizmo.ViewDir` 可启用面向视角的旋转外环（`AxisScreen`），使用 `GizmoCameraScale(cam, pos, fraction)` 可在任意相机距离与投影下保持操作柄在视口中的恒定占比，使用 `DrawTransformControls` 可直接绘制 `scene3d.TransformControls`。平移与缩放的平面手柄（`AxisXY`、`AxisXZ`、`AxisYZ`）均按 `PickAxis` 实际测试的正方形绘制。`DrawGizmo` 不分配内存；需要自己读取线段且不分配时，用 `gizmo.AppendSegments(buf[:0], objPos, gizmoScale, mode)` 复用切片。
 
 ### 3D 检查辅助器、GPU 深度测试调试线、无限渐隐网格与 `ViewHelper`
 
