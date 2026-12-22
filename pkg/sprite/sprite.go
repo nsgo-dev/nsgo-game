@@ -31,7 +31,7 @@ type Sprite struct {
 	SkewX, SkewY float32
 	// FlipX and FlipY mirror the picture inside its untrimmed frame, left to right and top to bottom, before it is placed, so the origin keeps its place in the frame's box. They mirror on top of the frame's own FlipX and FlipY, so either one undoes the other.
 	FlipX, FlipY bool
-	// Alpha is its opacity, from 0, which draws nothing, to 1. It replaces the drawing's alpha for the sprite, as Drawing.SetAlpha does.
+	// Alpha is its opacity, from 0, which draws nothing, to 1. It replaces the drawing's alpha for the sprite, as Drawing.SetAlpha does, so Drawing.SetAlpha around Batch.Draw fades only the sprites at full opacity: to fade a group, set Batch.Alpha, which multiplies into every sprite's Alpha.
 	Alpha float32
 	// Tint multiplies each of the picture's sRGB and alpha channels by the matching channel of a color before the sprite is composited, as Drawing.DrawTintedImageFrom does: core.RGB(0xff0000) keeps only its red, and a tint's alpha fades it on top of Alpha. Transparent pixels stay transparent, so the tint never reaches what is drawn under the sprite. The zero value, like opaque white, leaves the picture as it is, and any other tint with alpha 0 draws nothing. To fade a sprite out, lower Alpha rather than the tint's alpha: a tint that reaches transparent black is the zero value and draws the picture unchanged.
 	Tint core.Color
@@ -248,6 +248,8 @@ type Batch struct {
 	Atlas *Atlas
 	// Sprites are the sprites it draws.
 	Sprites []*Sprite
+	// Alpha multiplies into every sprite's Alpha when Draw draws it, as scene.Layer.Opacity does, so a group of sprites, faded or not, fades alike; Batch.Sprites is never changed. The zero value, like 1 and above, draws the sprites at their own Alpha, and a negative or NaN one draws nothing.
+	Alpha float32
 	// Mask, if set, clips the whole batch to a shape in the drawing's coordinates.
 	Mask *Mask
 	// Shader, if non-zero, shades sprites in the batch via Drawing.SetShader unless overridden by a sprite's own Shader, Effect, or ColorMatrix. Consecutive DrawAtlas-eligible sprites sharing the batch's Shader stay batched in one DrawAtlas call. Shader state is always cleared and restored before Batch.Draw returns.
@@ -260,6 +262,8 @@ type Batch struct {
 	ReduceFlashes func() bool
 
 	order []*Sprite
+	// fadedSprites holds the copies of the sprites, with Batch.Alpha multiplied into their Alpha, that Draw draws in their place while Batch.Alpha is below 1.
+	fadedSprites []Sprite
 	// sprites is the run of DrawAtlas sprites that Draw is collecting, lone is its first sprite, faded whether its sprites have an Alpha below 1, and runShader the shared ShaderPaint for the run.
 	sprites   []core.AtlasSprite
 	lone      *Sprite
@@ -277,6 +281,17 @@ type Batch struct {
 	cmCacheValid bool
 	cmCacheMat   ColorMatrix
 	cmCachePaint core.ShaderPaint
+}
+
+// alpha returns the opacity Batch.Alpha multiplies into its sprites: 1 for the zero value and above, and 0 for a negative or NaN one.
+func (b *Batch) alpha() float32 {
+	if !(b.Alpha >= 0) {
+		return 0
+	}
+	if b.Alpha == 0 || b.Alpha >= 1 {
+		return 1
+	}
+	return b.Alpha
 }
 
 func (b *Batch) colorMatrixPaint(m ColorMatrix) (core.ShaderPaint, bool) {
@@ -397,11 +412,17 @@ func (b *Batch) ContentBounds() math2d.Rect {
 
 // Draw draws the batch's sprites into d, lowest Z first, and leaves d's state (including any active shader) as it found it.
 //
+// Each sprite's Alpha replaces d's alpha (see Sprite.Alpha), so to fade the whole batch set Batch.Alpha rather than calling Drawing.SetAlpha around Draw: Drawing.SetAlpha fades only the sprites at full opacity.
+//
 // Consecutive sprites (in Z order) that are only moved, turned and scaled evenly, with zero skew, the default blend, no tint, no mask, no active effect, no active per-sprite filter, and the same effective ShaderPaint (including identical ColorMatrix or Batch.Shader), draw with one Drawing.DrawAtlas. A run of sprites at full opacity keeps the drawing's alpha, as a lone such sprite does; a run of faded sprites draws between Save and Restore with the alpha set to 1, so that each sprite's Alpha replaces the drawing's, as Sprite.Alpha says. A sprite that is skewed, mirrored, scaled unevenly, tinted, blended, masked, has an active effect or filter, and a run of one, draws on its own, between Save and Restore when it skews, turns, mirrors, fades, blends, clips or shades.
 //
 // Consecutive sprites whose frames have a Mesh, with the default blend, no mask, no active effect or filter and the same effective ShaderPaint, draw with one Drawing.DrawVertices however they are placed or tinted, their opacity split into runs as DrawAtlas's is.
 func (b *Batch) Draw(d *core.Drawing) {
 	if b == nil || b.Atlas == nil || d == nil {
+		return
+	}
+	alpha := b.alpha()
+	if alpha <= 0 {
 		return
 	}
 	drawSprites := func(d *core.Drawing) {
@@ -434,11 +455,26 @@ func (b *Batch) Draw(d *core.Drawing) {
 			})
 			sprites = b.order
 		}
+		if alpha < 1 {
+			// A run points at the copies until it is flushed, so the slice holds every sprite before any is taken and never moves.
+			if cap(b.fadedSprites) < len(sprites) {
+				b.fadedSprites = make([]Sprite, 0, len(sprites))
+			}
+			b.fadedSprites = b.fadedSprites[:0]
+		}
 		img := b.Atlas.imageSource()
 		batchReduceFlashes := b.ReduceFlashes != nil && b.ReduceFlashes()
 		fxIdx := 0
 		for _, s := range sprites {
-			if s == nil || s.hidden() {
+			if s == nil {
+				continue
+			}
+			if alpha < 1 {
+				b.fadedSprites = append(b.fadedSprites, *s)
+				s = &b.fadedSprites[len(b.fadedSprites)-1]
+				s.Alpha *= alpha
+			}
+			if s.hidden() {
 				continue
 			}
 			if s.Filters != nil && s.Filters.Active() {
@@ -520,6 +556,7 @@ func (b *Batch) Draw(d *core.Drawing) {
 		if !sorted {
 			clear(b.order)
 		}
+		clear(b.fadedSprites)
 	}
 
 	draw := drawSprites
