@@ -3830,6 +3830,10 @@ func decodeUntrustedAudio(raw []byte) (*decodedAudioInfo, error) {
 		if err := buf.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid WAV buffer: %w", err)
 		}
+		// audioconv reads up to MaxChannels channels, but the game plays only the first two channels of a WAV, so generated sound stays mono or stereo, as OGG does below.
+		if buf.Channels > 2 {
+			return nil, fmt.Errorf("WAV has %d channels (want 1 or 2)", buf.Channels)
+		}
 		var clean bytes.Buffer
 		if err := audioconv.EncodeWAV(&clean, buf); err != nil {
 			return nil, fmt.Errorf("re-encode clean WAV: %w", err)
