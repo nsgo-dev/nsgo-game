@@ -276,6 +276,7 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 		lane := &lanes[i]
 		lane.next, lane.stop = iter.Pull(func(yield func(Ray) bool) {
 			stopped := false
+			rt := rt.recording()
 			var query rayQuery
 			if shade {
 				query.batch = &lane.lighting

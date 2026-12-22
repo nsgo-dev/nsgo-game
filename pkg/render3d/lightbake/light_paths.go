@@ -305,7 +305,9 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 		one := rayTracer{lights: rt.lights[i : i+1]}
 		if c := one.areaLightsAlong(r, inf, bsdfPdf); c != (math3d.Vec3{}) {
 			dir, _ := areaLightAxes(l.Direction, l.Right)
-			area = area.Add(mulVec3(c, seen(l.Position.Sub(r.Origin).Dot(dir)/dir.Dot(r.Dir))))
+			vis := seen(l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir))
+			area = area.Add(mulVec3(c, vis))
+			rt.rec.reachesThrough(i, c, vis)
 		}
 	}
 	tMin := float32(shadowTMin)
@@ -319,7 +321,9 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 		if tri.hidden&query.seen() == 0 && !mat.Unlit && mat.Emissive != (math3d.Vec3{}) && (tri.faceNormal.Dot(r.Dir) <= 0 || mat.DoubleSided) {
 			tc := rt.hitTexCoord(&hit, tri)
 			e := rt.emission(hit.MatIdx, &tc).Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T)))
-			emitted = emitted.Add(mulVec3(e, seen(hit.T)))
+			vis := seen(hit.T)
+			emitted = emitted.Add(mulVec3(e, vis))
+			rt.rec.reachesEmitter(hit.MatIdx, e, vis)
 		}
 		if mat.Unlit || !(mat.Transmission > 0) {
 			break

@@ -292,6 +292,7 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, 
 						Material: mat,
 						instance: firstInstance + ii,
 						rays:     t.Rays,
+						material: int(fp.MaterialID) + 1,
 					})
 				}
 			}

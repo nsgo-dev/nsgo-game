@@ -169,6 +169,8 @@ type StaticLight struct {
 	Shape render3d.AreaShape
 	// Angle is a directional light's angular diameter in radians, in [0, pi] (directional only). Above zero the tracer and RenderCamera aim each shadow ray at a direction drawn uniformly inside the cone of that diameter around -Direction, so shadows sharpen at contact and soften with distance from the occluder; 0 traces the single direction. Probes' direct term keeps the cone's axis.
 	Angle float32
+	// object is the ID of the scene object the light belongs to (RenderCamera only).
+	object string
 }
 
 // Sky evaluates directional background sky radiance for rays that escape static scene geometry.
@@ -321,6 +323,8 @@ type StaticMesh struct {
 	decals []*cameraDecal
 	// rays is how the object takes part in the image (RenderCamera only).
 	rays scenemodel.RayFlags
+	// material is one more than the scenemodel.Part.MaterialID the mesh is drawn with, or 0 for a material of its own (RenderCamera only).
+	material int
 }
 
 // Scene holds the static geometry, static lights, and sky baked by [Bake].
@@ -1003,6 +1007,9 @@ type rayTracer struct {
 	bevelGroups []int
 	// vis holds what RenderCamera's per-object ray flags change, nil when no object sets any.
 	vis *visibility
+	// passes holds the passes RenderCamera records, nil for none, and rec records them for the goroutine this copy of the tracer belongs to; see recording.
+	passes *passFilm
+	rec    *passPixel
 }
 
 const (

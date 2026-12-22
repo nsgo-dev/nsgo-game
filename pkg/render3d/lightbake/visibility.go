@@ -306,6 +306,7 @@ func (rt *rayTracer) seenEmitters(r Ray, bsdfPdf float32, query *rayQuery) (area
 		tMax = hit.T
 		if !query.stopped() {
 			emitted = rt.emitterAt(&hit, r, bsdfPdf, query.seen())
+			rt.rec.reachesEmitter(hit.MatIdx, emitted, math3d.Vec3One())
 		}
 	}
 	area = rt.areaLightsAlong(r, tMax, bsdfPdf)
@@ -339,6 +340,7 @@ func (rt *rayTracer) strayEmitters(r Ray, tMax, bsdfPdf float32, kind scenemodel
 				e = mulVec3(e, through(d))
 			}
 			out = out.Add(e)
+			rt.rec.reachesEmitter(t.matIdx, e, math3d.Vec3One())
 		}
 		return tMax
 	})

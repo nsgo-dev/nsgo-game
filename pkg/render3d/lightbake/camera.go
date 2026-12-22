@@ -86,6 +86,10 @@ type CameraRenderOptions struct {
 	FilterWidth float64
 	// Sampler selects the numbers camera paths are sampled with (default CameraSamplerIndependent). Both samplers work with every other option and converge to the same image. Caustics photons always use the independent stream.
 	Sampler CameraSampler
+	// Passes selects the light and data passes to record in CameraImage.Passes; 0 records none. They come from the paths of the image, whose Pix they do not change, and work with every option but HardwareShading, which returns the light of all lobes and lights summed and so is an error with light passes or LightGroups.
+	Passes CameraPasses
+	// LightGroups splits the light by its source into one buffer per group in CameraImage.Passes, with or without Passes.
+	LightGroups *CameraLightGroups
 }
 
 func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {
@@ -149,6 +153,9 @@ func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {
 	if err := o.validateLightPaths(); err != nil {
 		return o, err
 	}
+	if err := o.validatePasses(); err != nil {
+		return o, err
+	}
 	if o.DirectOnly {
 		o.Bounces = 0
 	}
@@ -179,6 +186,8 @@ type CameraImage struct {
 	Alpha []float32
 	// SamplePlan is nil for fixed sampling. Replay renders share the caller's plan.
 	SamplePlan *CameraSamplePlan
+	// Passes holds what CameraRenderOptions.Passes and LightGroups asked for, and is nil when they asked for nothing.
+	Passes *CameraPassImages
 }
 
 // At returns the linear radiance of pixel (x, y), with (0, 0) at the top left.
@@ -219,7 +228,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft), and spot light projector cookies evaluated with [render3d.EvaluateSpotCookie]'s projection and roll rules; a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular, clearcoat and sheen) and the rasterizer's per-light subsurface weight (see [Material].Subsurface), and Bounces further directions importance-sampled from those lobes (DirectOnly samples one, which gathers only the environment if it escapes) or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive, occlusion, transmission, sheen, subsurface and thickness textures are sampled at UV0 through the material's UV transform, or by its triplanar projection, each with its sampler's wrapping and magnification filter and with straight alpha, KTX2 textures decoded from their base level (one that cannot be decoded fails the render), the base color and alpha are multiplied by the vertex colors the rasterizer draws, a normal-mapped normal on a material without sheen or subsurface shades the specular, clearcoat and transmission lobes by microfacet-based normal mapping (Schüssler et al. 2017), so they reflect nothing below the surface and lose no energy there, and the diffuse lobe with the normal bent toward the geometric normal until the view's reflection clears the surface (Cycles' ensure_valid_reflection), which keeps the rasterizer's relief but still loses the part of its cosine lobe below the surface (a few percent of a rough dielectric's brightness where the map tilts steeply), and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. An unlit surface shows its textured, vertex-colored base color plus emission to the rays that see it directly or by specular reflection or refraction, and lights nothing. Base colors are multiplied by the object color the rasterizer applies (see [scenemodel.Drawable.ObjectColor]), and lighter, multiply and screen blends composite over what lies behind them and cast no shadow. An instanced drawable ([scenemodel.Drawable.Instances]) is traced once per instance, tinted by its instance color as the rasterizer tints it. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. A part mirrored by a negative scale or by its skin's joints (see [scenemodel.Drawable.PartMirrored]) keeps its outside as the front face, as the rasterizer draws it. Terrains are traced at full detail and shaded per hit by [render3d.EvaluateTerrainMaterial] from the samples the terrain shader reads, with the foliage instances the rasterizer draws within their draw distance of cam, including those outside the view, which still cast shadows. Decals blend their color and normal map into the lit surface of each receiver the rasterizer picks, terrains never among them, weighted by their alpha; the rasterizer draws decals unlit, so a decal's shading can differ between the two. Labels and sprites are traced as unlit quads turned toward cam as the rasterizer turns them, composited over what lies behind them by their alpha and casting no shadow, as the rasterizer blends billboards and leaves them out of its shadow pass, each label's distance-field glyphs shaded into one image with the rasterizer's coverage and outline; fur is traced as the strand ribbons the rasterizer turns toward cam, colored from root to tip, shaded and lit only through each strand's root normal as the rasterizer is (a strand whose root faces away from cam gets no direct light, where the rasterizer clamps N·V and still lights it from the lights its root faces), and casting shadows as its castShadow says, fur whose castShadow is only showing nowhere but in its shadow, for lights and emissive surfaces a bounced ray reaches as for shadow rays. Setting [CameraRenderOptions.TransmissiveShadows] accumulates RGB transmittance through transmissive surfaces along direct-light shadow rays (exact dielectric Fresnel 1 - F, base-color tint and optional Beer-Lambert volume absorption from [Material.AttenuationDistance] and [Material.AttenuationColor]), setting [CameraRenderOptions.Caustics] enables a deterministic caustic photon map tracing L-S+-D paths from punctual lights (point, spot and directional) through specular transmissive and reflective surfaces onto diffuse receivers without double-counting straight-line shadow transmittance, and setting [CameraRenderOptions.RandomWalkSubsurface] enables volumetric random-walk subsurface scattering inside closed meshes with per-channel mean free path (from [Material.SubsurfaceRadius] or Subsurface.Radius * Subsurface.Color), single-scattering albedo matched to target diffuse reflectance, and Henyey-Greenstein phase anisotropy ([Material.SubsurfaceAnisotropy] or [RandomWalkSubsurfaceOptions.Anisotropy]). Bounces of each kind and passes through alpha surfaces can be limited separately, direct and interreflected light clamped, and glossy lobes and caustics softened or dropped after a diffuse bounce, as with Cycles' Light Paths settings (see [CameraRenderOptions]). A material's bevel (see [Material].BevelRadius) rounds the shading normal near the object's edges, and its ambient occlusion input (see [Material].AORadius) tints the base color where geometry is near, both by short rays traced at every hit the path shades, bounces and caustic photons included, with every other option and on the GPU as on the CPU; unlit surfaces ignore both, and straight shadow rays through glass take the tint but not the bevel, as they ignore normal maps. A drawable whose castShadow is off lets shadow rays through, and one whose castShadow is only shows nowhere but in its shadow. An object's rayVisibility hides it from chosen kinds of rays, its holdout flag cuts it out of the image, and its shadowCatcher flag keeps nothing of it but the shadows on it (see [scenemodel.RayFlags]); either of the last two gives the image an alpha channel (see [CameraImage].Alpha). They work with every option: rays that need them are traced on the CPU when Hardware is set, adaptive sampling also waits for the alpha to settle, photons see an object as shadow rays do, and light a random walk brings out of a surface leaves by diffuse rays. Rim and backlight, the environment's LUT and fog, particle emitters, smoke domains, fog volumes, motion blur and denoising are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft), and spot light projector cookies evaluated with [render3d.EvaluateSpotCookie]'s projection and roll rules; a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular, clearcoat and sheen) and the rasterizer's per-light subsurface weight (see [Material].Subsurface), and Bounces further directions importance-sampled from those lobes (DirectOnly samples one, which gathers only the environment if it escapes) or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive, occlusion, transmission, sheen, subsurface and thickness textures are sampled at UV0 through the material's UV transform, or by its triplanar projection, each with its sampler's wrapping and magnification filter and with straight alpha, KTX2 textures decoded from their base level (one that cannot be decoded fails the render), the base color and alpha are multiplied by the vertex colors the rasterizer draws, a normal-mapped normal on a material without sheen or subsurface shades the specular, clearcoat and transmission lobes by microfacet-based normal mapping (Schüssler et al. 2017), so they reflect nothing below the surface and lose no energy there, and the diffuse lobe with the normal bent toward the geometric normal until the view's reflection clears the surface (Cycles' ensure_valid_reflection), which keeps the rasterizer's relief but still loses the part of its cosine lobe below the surface (a few percent of a rough dielectric's brightness where the map tilts steeply), and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. An unlit surface shows its textured, vertex-colored base color plus emission to the rays that see it directly or by specular reflection or refraction, and lights nothing. Base colors are multiplied by the object color the rasterizer applies (see [scenemodel.Drawable.ObjectColor]), and lighter, multiply and screen blends composite over what lies behind them and cast no shadow. An instanced drawable ([scenemodel.Drawable.Instances]) is traced once per instance, tinted by its instance color as the rasterizer tints it. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. A part mirrored by a negative scale or by its skin's joints (see [scenemodel.Drawable.PartMirrored]) keeps its outside as the front face, as the rasterizer draws it. Terrains are traced at full detail and shaded per hit by [render3d.EvaluateTerrainMaterial] from the samples the terrain shader reads, with the foliage instances the rasterizer draws within their draw distance of cam, including those outside the view, which still cast shadows. Decals blend their color and normal map into the lit surface of each receiver the rasterizer picks, terrains never among them, weighted by their alpha; the rasterizer draws decals unlit, so a decal's shading can differ between the two. Labels and sprites are traced as unlit quads turned toward cam as the rasterizer turns them, composited over what lies behind them by their alpha and casting no shadow, as the rasterizer blends billboards and leaves them out of its shadow pass, each label's distance-field glyphs shaded into one image with the rasterizer's coverage and outline; fur is traced as the strand ribbons the rasterizer turns toward cam, colored from root to tip, shaded and lit only through each strand's root normal as the rasterizer is (a strand whose root faces away from cam gets no direct light, where the rasterizer clamps N·V and still lights it from the lights its root faces), and casting shadows as its castShadow says, fur whose castShadow is only showing nowhere but in its shadow, for lights and emissive surfaces a bounced ray reaches as for shadow rays. Setting [CameraRenderOptions.TransmissiveShadows] accumulates RGB transmittance through transmissive surfaces along direct-light shadow rays (exact dielectric Fresnel 1 - F, base-color tint and optional Beer-Lambert volume absorption from [Material.AttenuationDistance] and [Material.AttenuationColor]), setting [CameraRenderOptions.Caustics] enables a deterministic caustic photon map tracing L-S+-D paths from punctual lights (point, spot and directional) through specular transmissive and reflective surfaces onto diffuse receivers without double-counting straight-line shadow transmittance, and setting [CameraRenderOptions.RandomWalkSubsurface] enables volumetric random-walk subsurface scattering inside closed meshes with per-channel mean free path (from [Material.SubsurfaceRadius] or Subsurface.Radius * Subsurface.Color), single-scattering albedo matched to target diffuse reflectance, and Henyey-Greenstein phase anisotropy ([Material.SubsurfaceAnisotropy] or [RandomWalkSubsurfaceOptions.Anisotropy]). Bounces of each kind and passes through alpha surfaces can be limited separately, direct and interreflected light clamped, and glossy lobes and caustics softened or dropped after a diffuse bounce, as with Cycles' Light Paths settings (see [CameraRenderOptions]). A material's bevel (see [Material].BevelRadius) rounds the shading normal near the object's edges, and its ambient occlusion input (see [Material].AORadius) tints the base color where geometry is near, both by short rays traced at every hit the path shades, bounces and caustic photons included, with every other option and on the GPU as on the CPU; unlit surfaces ignore both, and straight shadow rays through glass take the tint but not the bevel, as they ignore normal maps. A drawable whose castShadow is off lets shadow rays through, and one whose castShadow is only shows nowhere but in its shadow. An object's rayVisibility hides it from chosen kinds of rays, its holdout flag cuts it out of the image, and its shadowCatcher flag keeps nothing of it but the shadows on it (see [scenemodel.RayFlags]); either of the last two gives the image an alpha channel (see [CameraImage].Alpha). They work with every option: rays that need them are traced on the CPU when Hardware is set, adaptive sampling also waits for the alpha to settle, photons see an object as shadow rays do, and light a random walk brings out of a surface leaves by diffuse rays. Passes and LightGroups also record the image's light by lobe and by light source, and depth, normals and other data of the first surface, in [CameraImage].Passes, without changing the image. Rim and backlight, the environment's LUT and fog, particle emitters, smoke domains, fog volumes, motion blur and denoising are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. Each pixel averages its samples with the reconstruction filter opts.Filter selects, a one-pixel box by default, and draws them with the sampler opts.Sampler selects: independent random numbers by default, or an Owen-scrambled Sobol sequence. opts.DepthOfField blurs with a thin lens, whose opening opts.Aperture makes polygonal or anamorphic. The CPU output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -228,6 +237,9 @@ func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRende
 	}
 	if cam == nil {
 		return nil, errors.New("lightbake: nil camera")
+	}
+	if err := opts.checkLightGroups(built); err != nil {
+		return nil, err
 	}
 	scene, err := cameraScene(built, cam)
 	if err != nil {
@@ -239,8 +251,11 @@ func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRende
 	return renderSceneCamera(scene, cam, opts)
 }
 
-// RenderCameraImage tone-maps [RenderCamera]'s result with built.Environment.ToneMap (exposure, operator and color adjustments) through [render3d.ApplyToneMap]. It is experimental.
+// RenderCameraImage tone-maps [RenderCamera]'s result with built.Environment.ToneMap (exposure, operator and color adjustments) through [render3d.ApplyToneMap]. It returns the image alone, so passes and light groups are an error. It is experimental.
 func RenderCameraImage(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*image.RGBA, error) {
+	if opts.Passes != 0 || len(opts.lightGroups()) > 0 {
+		return nil, errors.New("lightbake: RenderCameraImage cannot return camera passes or light groups; use RenderCamera")
+	}
 	img, err := RenderCamera(built, cam, opts)
 	if err != nil {
 		return nil, err
@@ -287,6 +302,7 @@ func cameraScene(built *scenemodel.Built, cam *scene3d.Camera) (*Scene, error) {
 				skinMirrored: d.PartMirrored(pi) != (world.Mat3().Det() < 0),
 				decals:       onto,
 				rays:         drawableRays(d),
+				material:     int(p.MaterialID) + 1,
 			}
 			if d.Instances == nil {
 				scene.Meshes = append(scene.Meshes, sm)
@@ -319,6 +335,7 @@ func cameraScene(built *scenemodel.Built, cam *scene3d.Camera) (*Scene, error) {
 		if !ok {
 			return nil, fmt.Errorf("lightbake: light %q: kind %q is not supported by RenderCamera", l.Object, l.Doc.Kind)
 		}
+		sl.object = l.Object
 		scene.Lights = append(scene.Lights, sl)
 	}
 	return scene, nil
@@ -419,6 +436,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		meshBounds:              meshBounds,
 		pixelFilter:             newPixelFilterSampler(opts.Filter, opts.FilterWidth),
 		bevelGroups:             bevelGroups(scene.Meshes),
+		passes:                  newPassFilm(scene, cam, &opts),
 	}
 	rt.paths = rt.newLightPaths(&opts)
 	if rt.vis, err = rt.newVisibility(scene); err != nil {
@@ -436,7 +454,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	if opts.AdaptiveError > 0 {
 		opts.SamplePlan = &CameraSamplePlan{Width: w, Height: h, Counts: make([]uint32, w*h)}
 	}
-	out := &CameraImage{Width: w, Height: h, SamplePlan: opts.SamplePlan, Pix: make([]math3d.Vec3, w*h)}
+	out := &CameraImage{Width: w, Height: h, SamplePlan: opts.SamplePlan, Pix: make([]math3d.Vec3, w*h), Passes: rt.passes.images()}
 	if rt.vis != nil && rt.vis.film {
 		out.Alpha = make([]float32, w*h)
 		rt.vis.alpha = out.Alpha
@@ -461,6 +479,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	for range workers {
 		go func() {
 			defer wg.Done()
+			rt := rt.recording()
 			for tile := range tileCh {
 				x0 := (tile % tilesX) * cameraTileSize
 				y0 := (tile / tilesX) * cameraTileSize
@@ -548,6 +567,7 @@ func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderO
 			ray = lens.sample(ray, &rng)
 		}
 		query.restart()
+		rt.rec.restart()
 		sample := rt.cameraRadiance(ray, opts.Bounces, opts.DirectOnly, &rng, query, shadows)
 		sum = sum.Add(sample)
 		if opts.AdaptiveError > 0 {
@@ -562,6 +582,7 @@ func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderO
 		opts.SamplePlan.Counts[pixel] = uint32(count)
 	}
 	query.writeAlpha(pixel, count)
+	rt.rec.resolve(pixel, count)
 	return sum.Scale(1 / float32(count))
 }
 
@@ -592,6 +613,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			c = clampRadianceMax(c, maxIndirectClamp)
 		}
 		radiance = radiance.Add(c)
+		rt.rec.added(c, interreflected)
 	}
 	for depth := 0; ; depth++ {
 		rng.nextVertex()
@@ -632,12 +654,16 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				if query.opensSky(throughput) {
 					break
 				}
+				rt.rec.sky()
 				if layers > 0 || ps != nil {
 					add(rt.sky.background(r.Dir))
 					break
 				}
-				return rt.sky.background(r.Dir)
+				seen := rt.sky.background(r.Dir)
+				rt.rec.added(seen, false)
+				return seen
 			}
+			rt.rec.sky()
 			add(rt.sky.eval(r.Dir))
 			break
 		}
@@ -668,7 +694,9 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 		if mat.Unlit {
 			// An unlit surface shows its color whatever lights it and ends the path. It lights nothing, as in the rasterizer: it is left out of the emissive table, and a path that has scattered diffusely gathers nothing from it.
+			rt.rec.unlit(rt, &hit, tri)
 			if !diffused {
+				rt.rec.shows(rt, &hit, tri)
 				add(rt.unlitRadiance(&hit, tri))
 			}
 			break
@@ -677,6 +705,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		if !counted && mat.Emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
 			tc := rt.hitTexCoord(&hit, tri)
 			e := rt.emission(hit.MatIdx, &tc)
+			rt.rec.emits(rt, hit.MatIdx, &tc)
 			if depth == 0 || bsdfPdf == 0 {
 				add(e)
 			} else {
@@ -704,6 +733,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			if mat.AttenuationDistance > 0 {
 				throughput = mulVec3(throughput, volumeAbsorption(mat, hit.T))
 			}
+			rt.rec.inside(rt, &hit, tri, dotRounded(n, v), throughput)
 			if depth >= bounces {
 				break
 			}
@@ -731,6 +761,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				r = Ray{Origin: hit.Pos.Sub(fn.Scale(rayNormalBias)), Dir: l}
 			}
 			query.leavesSolid(l, fn)
+			rt.rec.leavesSolid(l, fn)
 			if ps != nil && !ps.leaveSolid(n, v, l, alpha, ior, diffused) {
 				break
 			}
@@ -777,6 +808,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		if matte {
 			s.dropGlossy()
 		}
+		rt.rec.surface(&hit, &sp, &s, dotRounded(n, v), throughput)
 		last := depth >= bounces || (ps != nil && ps.exhausted(&s, diffused))
 		interreflected = depth > 0
 		// The last vertex samples no further direction, so light sampling there carries the whole estimate, a microsurface's random walk included.
@@ -803,6 +835,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 								c = clampRadianceMax(c, maxIndirectClamp)
 							}
 							radiance = radiance.Add(c)
+							rt.rec.added(c, interreflected)
 						}
 						addWalk(rt.directLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, false, rng, shadows), false)
 						if rt.causticMap != nil {
@@ -814,6 +847,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 							rng.open(setBSDF, 2)
 							exitDir := sampleCosineHemisphere(exit.n, rng.float32(), rng.float32())
 							if exitDir.Dot(exit.fn) > 0 && !shadows.hidesSky(rt.bvh, Ray{Origin: exit.pos.Add(exit.fn.Scale(rayNormalBias)), Dir: exitDir}, true, exit.fn) {
+								rt.rec.skyDiffused()
 								addWalk(rt.sky.eval(exitDir).Scale(sp.occlusion), true)
 							}
 						}
@@ -832,6 +866,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 								if !shadows.hidesSky(rt.bvh, next, false, fn) {
 									w := s.transmissionWeight(v, h).Scale(smithG1Rounded(-n.Dot(t), s.alpha) / s.pTrans * rem)
 									throughput = mulVec3(throughput, w)
+									rt.rec.carries(transmissionPass)
+									rt.rec.sky()
 									add(rt.sky.eval(next.Dir))
 								}
 							}
@@ -843,6 +879,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 									if !shadows.hidesSky(rt.bvh, next, diffuse, fn) {
 										throughput = mulVec3(throughput, s.evalReflect(n, v, l).Scale(ndotl/pdf*rem*sp.occlusion))
 										diffused = diffused || diffuse
+										rt.rec.leaves(&s, nil, n, fn, v, next.Dir, diffuse, false)
+										rt.rec.sky()
 										add(rt.sky.eval(next.Dir))
 									}
 								}
@@ -854,10 +892,13 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 			if environment && rt.sky.lightsSurfaces() {
 				// DirectOnly still counts the environment as direct light: one direction sampled from the lobes gathers the ambient term and the sky's image-based lighting if it escapes, and nothing if it hits geometry. Lights and emissive surfaces are never reached this way, so nothing is weighted against light sampling.
+				refracted := rt.rec.willRefract(&s, ms, rng)
 				if next, w, diffuse, ok := rt.scatter(&s, ms, &hit, mat, n, fn, v, sp.occlusion, rng); ok {
 					if !shadows.hidesSky(rt.bvh, next, diffuse, fn) {
 						throughput = mulVec3(throughput, w)
 						diffused = diffused || diffuse
+						rt.rec.leaves(&s, ms, n, fn, v, next.Dir, diffuse, refracted)
+						rt.rec.sky()
 						add(rt.sky.eval(next.Dir))
 					}
 				}
@@ -897,6 +938,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 			rng.nextVertex()
 			exitSurf := surface{lambertExit: true, pDiffuse: 1}
+			rt.rec.carries(diffusePass)
 			add(rt.directLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, true, rng, shadows))
 			if rt.causticMap != nil {
 				interreflected = true
@@ -948,6 +990,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			break
 		}
 		query.leaves(lobeDiffuse, r.Dir, fn)
+		rt.rec.leaves(&s, ms, n, fn, v, r.Dir, lobeDiffuse, bsdfPdf == 0)
 		if ps != nil {
 			kind := scatterKind(lobeDiffuse, r.Dir, fn)
 			if !ps.advance(kind, diffused, scatterPdf(kind, &s, ms, n, v, r.Dir, mat.IOR, bsdfPdf)) {
@@ -973,6 +1016,7 @@ func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *tex
 	var c math3d.Vec3
 	if mat.Unlit {
 		c = rt.texturedBase(hit, tri, &tc).Add(rt.emission(hit.MatIdx, &tc))
+		rt.rec.shows(rt, hit, tri)
 	} else {
 		v := r.Dir.Scale(-1)
 		n, fn := hit.Normal, hit.FaceNormal
@@ -998,6 +1042,8 @@ func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *tex
 			s.dropGlossy()
 		}
 		c = rt.directLight(hit.Pos, sp.n, fn, v, &s, nil, false, rng, query).Add(rt.emission(hit.MatIdx, &tc))
+		rt.rec.emits(rt, hit.MatIdx, &tc)
+		rt.rec.effect(rt, hit, tri, &tc, &s, sp.n.Dot(v), *throughput)
 	}
 	if mat.overlay {
 		// A label or sprite: over blending by its alpha.
@@ -1018,6 +1064,7 @@ func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *tex
 		}
 		add(c.Scale(math3d.Clamp(a, 0, 1)))
 	case scenemodel.MaterialBlendMultiply:
+		rt.rec.discard()
 		*throughput = mulVec3(*throughput, c)
 	case scenemodel.MaterialBlendScreen:
 		add(c)
@@ -1216,6 +1263,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 				lc = mulVec3(lc, vis)
 			}
 			out = out.Add(mulVec3(f, lc))
+			rt.rec.sampled(i, f, lc, n, fn, v, as.toLight, s, ms)
 			continue
 		}
 		toLight, atten, maxT, ok := punctualLight(l, pos)
@@ -1270,6 +1318,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			lc = mulVec3(lc, vis)
 		}
 		out = out.Add(mulVec3(f, lc))
+		rt.rec.sampled(i, f, lc, n, fn, v, toLight, s, ms)
 	}
 	flush()
 	if len(rt.emissives) > 0 {
@@ -1319,6 +1368,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			em = mulVec3(em, vis)
 		}
 		out = out.Add(clampRadiance(mulVec3(f, em)))
+		rt.rec.sampledEmitter(tri, f, em, n, fn, v, lDir, s, ms)
 	}
 	return out
 }
@@ -1365,6 +1415,7 @@ func (rt *rayTracer) emittersAlong(r Ray, bsdfPdf float32, query *rayQuery) (are
 		return area, emitted
 	}
 	tc := rt.hitTexCoord(&hit, tri)
+	rt.rec.reachesEmitter(hit.MatIdx, math3d.Vec3One(), math3d.Vec3One())
 	return area, rt.emission(hit.MatIdx, &tc).Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T)))
 }
 
@@ -1406,7 +1457,9 @@ func (rt *rayTracer) areaLightsAlong(r Ray, tMax, bsdfPdf float32) math3d.Vec3 {
 		if bsdfPdf > 0 {
 			w = powerHeuristic(bsdfPdf, t*t/(l.areaSize()*cosEmit))
 		}
-		out = out.Add(l.Color.Scale(l.Intensity / l.areaSize() * window * w))
+		k := l.Intensity / l.areaSize() * window * w
+		out = out.Add(l.Color.Scale(k))
+		rt.rec.reaches(i, l.Color, k)
 	}
 	return out
 }
