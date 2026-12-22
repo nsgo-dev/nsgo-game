@@ -2088,22 +2088,31 @@ func (e *Editor) HandleViewport3DPressWithModifiers(sx, sy, w, h float32, shift,
 		return
 	}
 	if !shift && !mod && !alt {
-		if ph, ok := e.PickPath3DHandle(sx, sy, w, h); ok {
-			switch ph.Kind {
-			case Handle3DPathKnot, Handle3DPathIn, Handle3DPathOut:
-				e.SelectPath3DPoint(ph.ObjectID, ph.Index)
-			case Handle3DPathInsert:
-				e.report(e.InsertPath3DPoint(ph.ObjectID, ph.Index, ph.Param))
+		if kind := e.PickHandle3D(sx, sy, w, h); kind != Handle3DNone {
+			if isPath3DHandleKind(kind) {
+				if ph, ok := e.PickPath3DHandle(sx, sy, w, h); ok {
+					switch ph.Kind {
+					case Handle3DPathKnot, Handle3DPathIn, Handle3DPathOut:
+						e.SelectPath3DPoint(ph.ObjectID, ph.Index)
+					case Handle3DPathInsert:
+						e.report(e.InsertPath3DPoint(ph.ObjectID, ph.Index, ph.Param))
+					}
+				}
 			}
-			return
-		}
-		if e.PickHandle3D(sx, sy, w, h) != Handle3DNone {
 			return
 		}
 		if _, hit := e.PickComponentGizmo3D(sx, sy, w, h); hit {
 			return
 		}
 		if e.PickGizmo3D(sx, sy, w, h) != Axis3DNone && !e.isHierarchicalCyclePress3D(sx, sy, w, h) {
+			return
+		}
+	}
+	if !shift && !mod && alt {
+		if kind := e.PickHandle3D(sx, sy, w, h); kind == Handle3DPathIn || kind == Handle3DPathOut {
+			if ph, ok := e.PickPath3DHandle(sx, sy, w, h); ok && (ph.Kind == Handle3DPathIn || ph.Kind == Handle3DPathOut) {
+				e.SelectPath3DPoint(ph.ObjectID, ph.Index)
+			}
 			return
 		}
 	}
@@ -2162,6 +2171,13 @@ func (e *Editor) beginViewport3DDragWithModifiers(sx, sy, w, h float32, action N
 		}
 		if axis := e.BeginGizmoDrag3D(sx, sy, w, h); axis != Axis3DNone {
 			return true
+		}
+	} else if !e.playing && !e.HistoryPreviewActive() && mods.Alt && !mods.Shift && !mods.Control && !mods.Platform {
+		// Allow Alt-dragging Path3D tangent handles to break tangents even in presets where Alt+primary drags orbit.
+		if kind := e.PickHandle3D(sx, sy, w, h); kind == Handle3DPathIn || kind == Handle3DPathOut {
+			if handle := e.BeginHandleDrag3D(sx, sy, w, h); handle != Handle3DNone {
+				return true
+			}
 		}
 	}
 	var kind drag3DKind

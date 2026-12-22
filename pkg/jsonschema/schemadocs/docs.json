@@ -2399,6 +2399,7 @@
 		"Editor.inputMap": "inputMap holds the Input Map panel state, key capture mode, and region canvas drag preview.",
 		"Editor.inspectAssetFile": "inspectAssetFile prefers the selected asset's import settings in InspectorView over SelectedID after selecting an asset in FilesView.",
 		"Editor.inspectLayer": "inspectLayer prefers ActiveLayer's parallax/repeat settings in InspectorView over Scene Settings when no object or asset file is selected (set by SetActiveLayer, cleared by SelectObject or opening a scene).",
+		"Editor.inspectedPath3DKnot": "inspectedPath3DKnot remembers the active Path3D knot shown in the Inspector across section remounts.",
 		"Editor.inspectorCollapsed": "inspectorCollapsed tracks which titled inspector sections are collapsed by section ID.",
 		"Editor.inspectorFieldProblems": "inspectorFieldProblems holds explicit field-level problems shown as problem pills in the inspector.",
 		"Editor.inspectorFilter": "inspectorFilter narrows visible inspector sections and fields by case-insensitive substring match.",
