@@ -113,14 +113,16 @@ struct ShadowCutoutCaster {
 
 @vertex
 fn vs_shadow_cutout(in: ShadowCutoutVertexIn) -> ShadowCutoutVertexOut {
-	let clip = cutout_caster.light_view_proj * (cutout_caster.model * vec4<f32>(in.pos, 1.0));
-	return shadow_cutout_vertex(clip, in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
+	let world = cutout_caster.model * vec4<f32>(in.pos, 1.0);
+	let clip = cutout_caster.light_view_proj * world;
+	return shadow_cutout_vertex(clip, world.xyz, in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
 }
 
 @vertex
 fn vs_shadow_cutout_colored(in: ShadowCutoutColoredVertexIn) -> ShadowCutoutVertexOut {
-	let clip = cutout_caster.light_view_proj * (cutout_caster.model * vec4<f32>(in.pos, 1.0));
-	return shadow_cutout_vertex(clip, in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
+	let world = cutout_caster.model * vec4<f32>(in.pos, 1.0);
+	let clip = cutout_caster.light_view_proj * world;
+	return shadow_cutout_vertex(clip, world.xyz, in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
 }
 `
 
@@ -1105,6 +1107,7 @@ func (s *SpotShadowMap) BeginShadowPass(dev *gpu.Device, target ShadowPassTarget
 	insertPassDebugMarker(pass, "render3d.shadow.spot")
 	s.passDev = dev
 	s.casterSlot = 0
+	s.res.cutout.resetClipSlots()
 	r := s.cfg.Resolution
 	pass.SetViewport(0, 0, float32(r), float32(r), 0, 1)
 	pass.SetScissor(0, 0, int32(r), int32(r))
@@ -1221,6 +1224,7 @@ func (p *PointShadowMap) Update(dev *gpu.Device, light PointLight) error {
 		p.faceViewProj[face] = u.FaceViewProj(face)
 	}
 	p.updated = true
+	p.res.cutout.resetClipSlots()
 	dev.WriteBuffer(p.res.uniformBuf, 0, p.uniforms.Encode(p.uniformBytes[:]))
 	return nil
 }

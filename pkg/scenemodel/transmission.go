@@ -789,7 +789,7 @@ func (r *Renderer) ensureTransmissionResources() error {
 				return err
 			}
 		}
-		if r.transMod, err = gpu.CompileWGSL(src); err != nil {
+		if r.transMod, err = compileCachedWGSL(src); err != nil {
 			return fmt.Errorf("scenemodel: compile transmissive shader: %w", err)
 		}
 	}
@@ -823,7 +823,7 @@ func (r *Renderer) ensureTransmissionPipeline(id uint32) error {
 		render3d.PBRDrawGroup:                r.transDrawLayout,
 		render3d.TransmissionBackgroundGroup: r.transBG.Layout(),
 	}
-	pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+	desc := gpu.PipelineDesc{
 		Label:         fmt.Sprintf("%s.pipeline.%d.trans", r.label, id),
 		Layouts:       layouts,
 		Vertex:        gpu.ShaderStage{Module: r.transMod, EntryPoint: "vs_main"},
@@ -834,10 +834,12 @@ func (r *Renderer) ensureTransmissionPipeline(id uint32) error {
 		Targets:       []gpu.ColorTargetState{target},
 		SampleCount:   r.opts.SampleCount,
 		Retained:      r.opts.Retained,
-	})
+	}
+	pipe, err := r.dev.CreatePipeline(nil, desc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: transmissive pipeline %d: %w", id, err)
 	}
+	r.clip.recordDesc(pipe, desc)
 	r.transPipes[id] = pipe
 	return nil
 }
@@ -936,7 +938,14 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				continue
 			}
 			pd := r.partDrawFor(pr, rd)
-			if pd.transGroup == nil {
+			drawGroup := pd.transGroup
+			if r.partNeedsClip(pr) {
+				if pd.clip == nil || pd.clip.transGroup == nil {
+					continue
+				}
+				drawGroup = pd.clip.transGroup
+			}
+			if drawGroup == nil {
 				continue
 			}
 			mesh := r.meshes[rd.MeshID]
@@ -944,6 +953,9 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				continue
 			}
 			pipe := r.transPipes[transPipelineID(rd.PipelineID)]
+			if r.partNeedsClip(pr) {
+				pipe = r.clippedPipeline(pipe)
+			}
 			if pipe == nil {
 				continue
 			}
@@ -951,7 +963,7 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				curPipe = pipe
 				pass.SetPipeline(pipe)
 			}
-			pass.SetBindGroup(render3d.PBRDrawGroup, pd.transGroup)
+			pass.SetBindGroup(render3d.PBRDrawGroup, drawGroup)
 			mesh.gpu.Draw(pass)
 		}
 	}

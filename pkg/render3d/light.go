@@ -1937,6 +1937,8 @@ type LitPBRPipelineOptions struct {
 	SampleCount int
 	// ReversedZ selects [gpu.CompareGreater] depth comparison for reversed [1, 0] NDC depth buffers.
 	ReversedZ bool
+	// ClipPlanesLayout, when set, binds a [GPUClipPlanes] layout at bind group 3 (exclusive with other group-3 layouts) and discards world-space clipped fragments. Zero overhead when nil.
+	ClipPlanesLayout *gpu.BindGroupLayout
 }
 
 // NewLitPBRPipelineWithOptions creates a lit PBR pipeline like [NewLitPBRPipeline], [NewLitPBRFogPipeline], [NewLitPBRIBLPipeline], [NewLitPBRShadowPipeline], [NewLitPBRSpotShadowPipeline], [NewLitPBRPointShadowPipeline] or [NewLitPBRCSMPipeline], with a configurable color format, with [LitPBRPipelineOptions].VertexColors linear vertex colors, with [LitPBRPipelineOptions].LinearOutput linear HDR output for an [HDRTarget], and with [LitPBRPipelineOptions].SkinLayout GPU skinning.
@@ -1971,6 +1973,16 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 		for _, l := range [...]*gpu.BindGroupLayout{opts.FogLayout, opts.IBLLayout, opts.SkinLayout, opts.ShadowLayout, opts.SpotShadowLayout, opts.SpotShadowAtlasLayout, opts.PointShadowLayout} {
 			if l != nil {
 				return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: the cascaded shadow map uses bind group 3 like the directional, spot and point shadows, fog, IBL and skinning; set CSMLayout without any of them"}
+			}
+		}
+	}
+	if opts.ClipPlanesLayout != nil {
+		if !opts.ClipPlanesLayout.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid clip planes bind group layout"}
+		}
+		for _, l := range [...]*gpu.BindGroupLayout{opts.FogLayout, opts.IBLLayout, opts.SkinLayout, opts.ShadowLayout, opts.SpotShadowLayout, opts.SpotShadowAtlasLayout, opts.PointShadowLayout, opts.CSMLayout} {
+			if l != nil {
+				return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: clip planes share bind group 3 with shadows, fog, IBL and skinning; set ClipPlanesLayout without any of them"}
 			}
 		}
 	}
@@ -2019,6 +2031,15 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 	if opts.LinearOutput {
 		src = linearSrc
 		label += ".linear"
+	}
+	if opts.ClipPlanesLayout != nil {
+		clipped, err := litPBRWithClipPlanes(src, uint32(len(layouts)))
+		if err != nil {
+			return nil, err
+		}
+		src = clipped
+		layouts = append(layouts, opts.ClipPlanesLayout)
+		label += ".clip"
 	}
 	if opts.Label != "" {
 		label = opts.Label

@@ -26,6 +26,10 @@ type ShadowCutout struct {
 	UVTransform UVTransform
 	// Triplanar samples Texture by object-space box projection of the vertex positions and normals through UVTransform instead of at the mesh UVs.
 	Triplanar bool
+	// ClipPlanes optionally clips shadow caster fragments in world space when non-nil with ClipShadows == true and at least one valid plane. Held as a pointer so ShadowCutout stays comparable.
+	ClipPlanes *ClipPlanes
+	// SecondaryClipPlanes optionally supplies a second independent set of world-space clipping planes (for example, per-material local planes paired with global scene planes). When non-nil with ClipShadows == true and active, fragments clipped by either ClipPlanes or SecondaryClipPlanes are discarded.
+	SecondaryClipPlanes *ClipPlanes
 }
 
 // ShadowCutoutMesh is a mesh a shadow map draws as a [ShadowCutout] caster: a [*GPUMesh], or a [*GPUColoredMesh] whose vertex color alpha multiplies the caster's alpha.
@@ -99,7 +103,7 @@ struct ShadowCutoutVertexOut {
 	@location(4) uv_transform: vec4<f32>,
 }
 
-fn shadow_cutout_vertex(clip: vec4<f32>, pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, color_alpha: f32, params: vec4<f32>, uv_transform: vec4<f32>) -> ShadowCutoutVertexOut {
+fn shadow_cutout_vertex(clip: vec4<f32>, world_pos: vec3<f32>, pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, color_alpha: f32, params: vec4<f32>, uv_transform: vec4<f32>) -> ShadowCutoutVertexOut {
 	var out: ShadowCutoutVertexOut;
 	out.clip = clip;
 	out.uv = uv * uv_transform.xy + uv_transform.zw;
@@ -197,17 +201,20 @@ type shadowCutoutCasters struct {
 	groups       map[shadowCutoutTexKey]*gpu.BindGroup
 	white        *GPUTexture
 	whiteSampler *GPUSampler
+	clip         shadowClipState
 }
 
 func newShadowCutoutCasters(cx *core.Scope, label, casterWGSL string, casterBuf *gpu.Buffer, casterSize uint64, base gpu.PipelineDesc, pre ...*gpu.BindGroupLayout) *shadowCutoutCasters {
+	texGroup := len(pre) + 1
 	return &shadowCutoutCasters{
 		cx:         cx,
 		label:      label + " cutout",
-		shader:     shadowCutoutWGSL(casterWGSL, len(pre)+1),
+		shader:     shadowCutoutWGSL(casterWGSL, texGroup),
 		casterBuf:  casterBuf,
 		casterSize: casterSize,
 		pre:        pre,
 		base:       base,
+		clip:       shadowClipState{shader: shadowCutoutClippedWGSL(casterWGSL, texGroup)},
 	}
 }
 
@@ -363,22 +370,47 @@ func (c *shadowCutoutCasters) bind(dev *gpu.Device, pass *gpu.RenderPass, cur **
 	if !c.prepare(dev) {
 		return false
 	}
-	pipe := c.pipeline(dev, mesh.shadowCutoutColored(), mode, mirrored)
-	if pipe == nil {
-		return false
-	}
 	texGroup := c.textureGroup(dev, cut)
 	if texGroup == nil {
+		return false
+	}
+	slot := uint32(len(c.pre))
+	if shadowCutoutHasActiveClip(cut) {
+		clipOff, ok := c.clip.slotOffset(c.cx, dev, c.label, c.base.Retained, cut)
+		if !ok {
+			return false
+		}
+		pipe := c.clip.pipeline(c.cx, dev, c.label, c.base, c.pre, c.casterLayout, c.texLayout, mesh.shadowCutoutColored(), mode, mirrored)
+		if pipe == nil {
+			return false
+		}
+		if pipe != *cur {
+			pass.SetPipeline(pipe)
+			*cur = pipe
+		}
+		pass.SetBindGroup(slot, c.casterGroup, casterOffset)
+		pass.SetBindGroup(slot+1, texGroup)
+		pass.SetBindGroup(slot+2, c.clip.group, clipOff)
+		return true
+	}
+	pipe := c.pipeline(dev, mesh.shadowCutoutColored(), mode, mirrored)
+	if pipe == nil {
 		return false
 	}
 	if pipe != *cur {
 		pass.SetPipeline(pipe)
 		*cur = pipe
 	}
-	slot := uint32(len(c.pre))
 	pass.SetBindGroup(slot, c.casterGroup, casterOffset)
 	pass.SetBindGroup(slot+1, texGroup)
 	return true
+}
+
+func (c *shadowCutoutCasters) resetClipSlots() {
+	if c == nil {
+		return
+	}
+	c.clip.resetSlots()
 }
 
 // pipelineCount returns how many cutout pipelines have been created.
@@ -386,7 +418,7 @@ func (c *shadowCutoutCasters) pipelineCount() int {
 	if c == nil {
 		return 0
 	}
-	n := 0
+	n := c.clip.pipelineCount()
 	for _, row := range c.pipes {
 		for _, p := range row {
 			if p != nil {
@@ -402,6 +434,7 @@ func (c *shadowCutoutCasters) close() error {
 		return nil
 	}
 	var err error
+	err = errors.Join(err, c.clip.close())
 	for k, g := range c.groups {
 		err = errors.Join(err, g.Close())
 		delete(c.groups, k)

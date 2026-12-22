@@ -485,6 +485,15 @@ type OpticalMaterialEvalInput struct {
 
 // EvaluateOpticalMaterial is the pure-Go CPU reference for [GPUOpticalMaterial] / [NewOpticalMaterialPipeline], matching [OpticalMaterialWGSL] and [OpticalMaterialLitTransmissionWGSL] across Beer-Lambert volume absorption, screen-space IOR refraction, chromatic dispersion, dielectric specular F0/F90, and Belcour & Barla thin-film iridescence.
 func EvaluateOpticalMaterial(m Material, in OpticalMaterialEvalInput) MaterialEvalResult {
+	if m.ClipPlanes != nil {
+		pos := in.WorldPos
+		if pos == (math3d.Vec3{}) {
+			pos = in.MaterialEvalInput.WorldPos
+		}
+		if m.ClipPlanes.ShouldClip(pos) {
+			return MaterialEvalResult{Discarded: true}
+		}
+	}
 	baseSample := in.BaseColorSample
 	if !in.HasBaseColorSample {
 		baseSample = [4]float32{1, 1, 1, 1}
@@ -1334,6 +1343,8 @@ type OpticalMaterialPipelineOptions struct {
 	ReversedZ bool
 	// Retained keeps a CPU shadow copy of the pipeline across GPU device loss.
 	Retained bool
+	// ClipPlanesLayout, when set, binds a [GPUClipPlanes] layout at the next free bind group slot (group 2 or 3; cannot be combined with both LightLayout and TransmissionLayout due to the 4-group limit) and discards world-space clipped fragments. Zero overhead when nil.
+	ClipPlanesLayout *gpu.BindGroupLayout
 }
 
 // NewOpticalMaterialPipeline lazily compiles the opt-in physical optical PBR shader variant matching opts and creates a render pipeline taking [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (0), and matLayout ([OpticalMaterialDefaults.Layout]) at [MaterialGroup] (1), with optional [GPULightBuffer] and/or [TransmissionBackground].
@@ -1375,6 +1386,20 @@ func NewOpticalMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matL
 	}
 
 	src := opticalMaterialShaderWGSL(opts.LightLayout != nil, opts.TransmissionLayout != nil, opts.LinearOutput, srgbTarget)
+	if opts.ClipPlanesLayout != nil {
+		if !opts.ClipPlanesLayout.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid clip planes bind group layout"}
+		}
+		if len(layouts) >= 4 {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: ClipPlanesLayout cannot be combined with both LightLayout and TransmissionLayout (4 bind group limit)"}
+		}
+		clipped, err := materialWithClipPlanes(src, uint32(len(layouts)))
+		if err != nil {
+			return nil, err
+		}
+		src = clipped
+		layouts = append(layouts, opts.ClipPlanesLayout)
+	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
@@ -1396,6 +1421,9 @@ func NewOpticalMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matL
 		}
 		if opts.TransmissionLayout != nil {
 			label += ".transmission"
+		}
+		if opts.ClipPlanesLayout != nil {
+			label += ".clip"
 		}
 		if opts.LinearOutput {
 			label += ".linear"

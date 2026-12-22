@@ -286,6 +286,8 @@ type Material struct {
 	UVTexCoord int
 	// Shader is non-nil when the material comes from a material file with a custom .wgsl or .kage shader; Renderer draws it through render3d.CustomMaterial instead of the built-in PBR pipeline. It is a pointer so Material stays comparable.
 	Shader *CustomShader
+	// ClipPlanes optionally specifies per-material world-space clipping planes evaluated in addition to Renderer.ClipPlanes. It is a pointer so Material stays comparable.
+	ClipPlanes *render3d.ClipPlanes
 	// Triplanar projects the material's textures along the three object-space axes (YZ, XZ, XY) blended by normal weights instead of reading mesh UVs, using UVTransform as repeats per object-space meter and post-scale offset. Lightmapped parts do not use it.
 	Triplanar bool
 	// OutlineColor is the linear RGBA color of the inverted-hull silhouette outline pass; an alpha of 0 disables the outline.

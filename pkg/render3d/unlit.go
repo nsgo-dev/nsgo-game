@@ -520,6 +520,8 @@ type UnlitMaterial struct {
 	UseVertexColor bool
 	// DepthLayer shifts clip-space depth in [-MaxDepthLayer, MaxDepthLayer] without altering screen-space XY positions to resolve coplanar multi-material Z-fighting (positive pulls toward the camera, negative pushes away, 0 disables).
 	DepthLayer float32
+	// ClipPlanes optionally attaches per-material world-space clipping planes. Held as a pointer so UnlitMaterial stays comparable.
+	ClipPlanes *ClipPlanes
 }
 
 // DefaultUnlitMaterial returns the glTF 2.0 KHR_materials_unlit defaults: opaque white BaseColorFactor [1, 1, 1, 1], AlphaMode [AlphaOpaque], AlphaCutoff 0.5, single-sided, and UseVertexColor enabled.
@@ -563,6 +565,11 @@ func (m UnlitMaterial) validateUniforms() error {
 	}
 	if !finite(m.DepthLayer) || m.DepthLayer < -MaxDepthLayer || m.DepthLayer > MaxDepthLayer {
 		return fmt.Errorf("%w: DepthLayer = %v must be finite in [%v, %v]", ErrInvalidUnlitMaterial, m.DepthLayer, -MaxDepthLayer, MaxDepthLayer)
+	}
+	if m.ClipPlanes != nil {
+		if err := m.ClipPlanes.Validate(); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidUnlitMaterial, err)
+		}
 	}
 	return nil
 }
@@ -1090,6 +1097,8 @@ type UnlitPipelineOptions struct {
 	SampleCount int
 	// Retained opts the pipeline into automatic recreation after device loss.
 	Retained bool
+	// ClipPlanesLayout, when set, binds a [GPUClipPlanes] layout at group 2 and discards world-space clipped fragments in both fs_main and fs_linear. Zero overhead when nil.
+	ClipPlanesLayout *gpu.BindGroupLayout
 }
 
 // NewUnlitPipeline compiles [UnlitWGSL] and builds a render pipeline using [ColoredVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (group 0), and matLayout ([MaterialDefaults.UnlitLayout]) at [MaterialGroup] (group 1).
@@ -1106,7 +1115,20 @@ func NewUnlitPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *gpu
 	if !validAlphaMode(opts.AlphaMode) {
 		return nil, fmt.Errorf("%w: invalid AlphaMode %d", ErrInvalidUnlitMaterial, opts.AlphaMode)
 	}
-	mod, err := compileCachedWGSL(UnlitWGSL)
+	src := UnlitWGSL
+	layouts := []*gpu.BindGroupLayout{CameraGroup: camLayout, MaterialGroup: matLayout}
+	if opts.ClipPlanesLayout != nil {
+		if !opts.ClipPlanesLayout.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid clip planes bind group layout"}
+		}
+		var err error
+		src, err = unlitWithClipPlanes(uint32(len(layouts)))
+		if err != nil {
+			return nil, err
+		}
+		layouts = append(layouts, opts.ClipPlanesLayout)
+	}
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}
@@ -1131,6 +1153,9 @@ func NewUnlitPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *gpu
 	label := opts.Label
 	if label == "" {
 		label = "render3d.unlit." + opts.AlphaMode.String()
+		if opts.ClipPlanesLayout != nil {
+			label += ".clip"
+		}
 		if opts.LinearOutput {
 			label += ".linear"
 		}
@@ -1140,7 +1165,7 @@ func NewUnlitPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *gpu
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: fragEntry},
-		Layouts:       []*gpu.BindGroupLayout{CameraGroup: camLayout, MaterialGroup: matLayout},
+		Layouts:       layouts,
 		VertexBuffers: []gpu.VertexBufferLayout{ColoredVertexLayout()},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{target},

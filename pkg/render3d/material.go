@@ -181,6 +181,8 @@ type Material struct {
 	EnvMapRotation math3d.Quat
 	// EnvMapIntensity scales EnvMap reflections (0 defaults to 1.0 when EnvMap is set).
 	EnvMapIntensity float32
+	// ClipPlanes optionally attaches per-material world-space clipping planes. Held as a pointer so Material stays comparable.
+	ClipPlanes *ClipPlanes
 }
 
 // MetallicRoughnessMaterial is an explicit alias for [Material] naming the glTF 2.0 metallic-roughness workflow.
@@ -315,6 +317,11 @@ func (m Material) Validate() error {
 	}
 	if err := m.Features.Validate(); err != nil {
 		return err
+	}
+	if m.ClipPlanes != nil {
+		if err := m.ClipPlanes.Validate(); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidMaterial, err)
+		}
 	}
 	if !finite(m.IOR) || (m.IOR != 0 && m.IOR < 1) {
 		return fmt.Errorf("%w: IOR = %v must be 0 (default 1.5) or finite >= 1.0", ErrInvalidMaterial, m.IOR)
@@ -904,6 +911,8 @@ type MaterialPipelineOptions struct {
 	SampleCount int
 	// ReversedZ selects [gpu.CompareGreater] depth comparison for reversed [1, 0] NDC depth buffers.
 	ReversedZ bool
+	// ClipPlanesLayout, when set, appends a [GPUClipPlanes] bind group layout at the next free bind group slot (group 2 when FogLayout/SkinLayout/ShadowLayout are nil, or group 3 otherwise) and discards fragments clipped in world space. Zero overhead when nil.
+	ClipPlanesLayout *gpu.BindGroupLayout
 }
 
 // NewMaterialPipeline compiles [MaterialWGSL] and builds a render pipeline using [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (group 0), and matLayout at [MaterialGroup] (group 1). With [MaterialPipelineOptions].VertexColors set it compiles [MaterialColoredWGSL] and takes [ColoredVertexLayout] vertices; with [MaterialPipelineOptions].FogLayout set it compiles [MaterialFogWGSL] (or its colored variant when VertexColors is also set) and adds the fog layout at [MaterialFogGroup] (group 2); with [MaterialPipelineOptions].SkinLayout set it compiles [MaterialSkinnedWGSL], takes [SkinnedVertexLayout] vertices and adds the skin layout at [MaterialSkinGroup] (group 2). Pass a non-nil cx so scope disposal untracks the pipeline from [ResourceSummary] and [Resources] (https://github.com/nsgo-dev/nsgo/issues/5334).
@@ -979,6 +988,18 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 		}
 		src = shadowed
 	}
+	if opts.ClipPlanesLayout != nil {
+		if !opts.ClipPlanesLayout.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid clip planes bind group layout"}
+		}
+		clipGroup := uint32(len(layouts))
+		clipped, err := materialWithClipPlanes(src, clipGroup)
+		if err != nil {
+			return nil, err
+		}
+		src = clipped
+		layouts = append(layouts, opts.ClipPlanesLayout)
+	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
@@ -1009,6 +1030,9 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 		}
 		if opts.ShadowLayout != nil {
 			label += ".shadow"
+		}
+		if opts.ClipPlanesLayout != nil {
+			label += ".clip"
 		}
 		if opts.LinearOutput {
 			label += ".linear"
@@ -1458,6 +1482,7 @@ type MaterialEvalInput struct {
 	HasTransmissionSample       bool
 	BackgroundColor             [3]float32 // linear RGB opaque scene background sampled behind a transmissive surface
 
+	WorldPos    math3d.Vec3   // optional world-space fragment position evaluated against Material.ClipPlanes
 	Normal      math3d.Vec3   // geometric world-space normal
 	Tangent     math3d.Vec3   // optional world-space tangent (+U); derived from Normal when zero
 	Bitangent   math3d.Vec3   // optional world-space bitangent (+Y normal map / -V); derived from Normal x Tangent when zero
@@ -1495,6 +1520,9 @@ func EvaluateMaterial(in MaterialEvalInput) MaterialEvalResult {
 	baseAlpha := m.BaseColorFactor[3] * baseSample[3] * vertexColor[3]
 
 	if m.AlphaMode == AlphaMask && baseAlpha < m.AlphaCutoff {
+		return MaterialEvalResult{Discarded: true}
+	}
+	if m.ClipPlanes != nil && m.ClipPlanes.ShouldClip(in.WorldPos) {
 		return MaterialEvalResult{Discarded: true}
 	}
 

@@ -332,24 +332,25 @@ func (r *Renderer) perMatAuxPipelineFor(key perMatAuxPipeKey) *gpu.Pipeline {
 	layouts[render3d.PBRDrawGroup] = r.drawLayout
 	layouts[BaseColorGroup] = r.texLayout
 
+	desc := gpu.PipelineDesc{
+		Label:         r.label + ".permat" + suffix,
+		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Layouts:       layouts,
+		VertexBuffers: []gpu.VertexBufferLayout{vLayout},
+		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
+		DepthStencil: &gpu.DepthStencilState{
+			Format:       key.pipe.depthFmt,
+			DepthWrite:   key.pipe.depthWrite,
+			DepthCompare: cmp,
+		},
+		Targets:     []gpu.ColorTargetState{target},
+		SampleCount: key.pipe.sampleCount,
+		Retained:    r.opts.Retained,
+	}
 	var pipe *gpu.Pipeline
 	runInScopeScenemodel(r.cx, func() {
-		pipe, err = r.dev.CreatePipeline(nil, gpu.PipelineDesc{
-			Label:         r.label + ".permat" + suffix,
-			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
-			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
-			Layouts:       layouts,
-			VertexBuffers: []gpu.VertexBufferLayout{vLayout},
-			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
-			DepthStencil: &gpu.DepthStencilState{
-				Format:       key.pipe.depthFmt,
-				DepthWrite:   key.pipe.depthWrite,
-				DepthCompare: cmp,
-			},
-			Targets:     []gpu.ColorTargetState{target},
-			SampleCount: key.pipe.sampleCount,
-			Retained:    r.opts.Retained,
-		})
+		pipe, err = r.dev.CreatePipeline(nil, desc)
 	})
 	if err != nil || pipe == nil {
 		return nil
@@ -358,6 +359,7 @@ func (r *Renderer) perMatAuxPipelineFor(key perMatAuxPipeKey) *gpu.Pipeline {
 		r.perMat.auxPipes = make(map[perMatAuxPipeKey]*gpu.Pipeline)
 	}
 	r.perMat.auxPipes[key] = pipe
+	r.clip.recordDesc(pipe, desc)
 	return pipe
 }
 
@@ -767,9 +769,19 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 		if pipe == nil {
 			return
 		}
+		drawPipe, drawBG := pipe, pd.group
+		if r.partNeedsClip(pr) {
+			if pd.clip == nil || pd.clip.group == nil {
+				return
+			}
+			if drawPipe = r.clippedPipeline(pipe); drawPipe == nil {
+				return
+			}
+			drawBG = pd.clip.group
+		}
 		st.setLightGroup(pass, r.sceneGroup)
-		st.setPipeline(pass, pipe)
-		pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
+		st.setPipeline(pass, drawPipe)
+		pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 		pass.SetBindGroup(BaseColorGroup, mat.group)
 		if isColored && mesh.colored != nil {
 			mesh.colored.Draw(pass)

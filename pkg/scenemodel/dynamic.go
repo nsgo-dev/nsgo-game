@@ -999,6 +999,7 @@ func (r *Renderer) releasePart(pr *partRecord) {
 		_ = pr.draw.group.Close()
 		pr.draw.group = nil
 	}
+	_ = r.closePartClipDraw(&pr.draw)
 	if pr.draw.transGroup != nil {
 		_ = pr.draw.transGroup.Close()
 		pr.draw.transGroup = nil
