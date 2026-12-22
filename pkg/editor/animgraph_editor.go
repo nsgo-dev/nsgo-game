@@ -35,16 +35,19 @@ type animGraphBlendDrag struct {
 	sampleIdx    int
 	before       *resource.AnimGraph
 	changed      bool
+	minX, maxX   float32
+	minY, maxY   float32
 }
 
 type animGraphEditorState struct {
-	doc       *resource.AnimGraph
-	meta      animGraphMeta
-	saved     []byte
-	dirty     bool
-	positions map[string]GraphPos
-	canvas    *NodeGraphCanvas
-	blendDrag animGraphBlendDrag
+	doc           *resource.AnimGraph
+	meta          animGraphMeta
+	saved         []byte
+	dirty         bool
+	positions     map[string]GraphPos
+	canvas        *NodeGraphCanvas
+	blendDrag     animGraphBlendDrag
+	blendPlotSize core.Size
 }
 
 func isAnimGraphFile(relPath string) bool {
@@ -59,17 +62,18 @@ func (e *Editor) ensureAnimGraphCanvas() *NodeGraphCanvas {
 	return e.animGraph.canvas
 }
 
-func (e *Editor) animGraphLayoutKey() string {
-	if e.animGraph.meta.relPath != "" {
-		return normalizeGraphLayoutKey(e.animGraph.meta.relPath)
+func animGraphLayoutKeyFor(filePath, relPath string) string {
+	if relPath != "" {
+		return normalizeGraphLayoutKey(relPath)
 	}
-	if e.animGraph.meta.path != "" {
-		return normalizeGraphLayoutKey(e.animGraph.meta.path)
-	}
-	if e.animGraph.doc != nil && e.animGraph.doc.Name != "" {
-		return "animgraph:" + e.animGraph.doc.Name
+	if filePath != "" {
+		return normalizeGraphLayoutKey(filePath)
 	}
 	return ""
+}
+
+func (e *Editor) animGraphLayoutKey() string {
+	return animGraphLayoutKeyFor(e.animGraph.meta.path, e.animGraph.meta.relPath)
 }
 
 // AnimGraphOpen reports whether a *.animgraph.yaml document is open in the visual editor.
@@ -198,10 +202,7 @@ func (e *Editor) openAnimGraph(data []byte, filePath, relPath string) error {
 	}
 	beforeMeta := e.animGraph.meta
 	afterMeta := animGraphMeta{path: filePath, relPath: relPath}
-	layoutKey := normalizeGraphLayoutKey(relPath)
-	if layoutKey == "" {
-		layoutKey = normalizeGraphLayoutKey(filePath)
-	}
+	layoutKey := animGraphLayoutKeyFor(filePath, relPath)
 	loadedPos := e.LoadGraphLayout(layoutKey)
 	e.History.Execute(&animGraphCmd{
 		ed:          e,
@@ -248,10 +249,33 @@ func (e *Editor) CloseAnimGraph() error {
 	return nil
 }
 
-// SaveAnimGraphYAML validates and encodes the open 3D animation graph as canonical deterministic YAML.
+// SaveAnimGraphYAML validates (including transition conditions) and encodes the open 3D animation graph as canonical deterministic YAML.
 func (e *Editor) SaveAnimGraphYAML() ([]byte, error) {
 	if e == nil || e.animGraph.doc == nil {
 		return nil, ErrNoAnimGraph
+	}
+	paramTypes := make(map[string]animclip.ParamType, len(e.animGraph.doc.Params))
+	for _, p := range e.animGraph.doc.Params {
+		switch p.Type {
+		case "float":
+			paramTypes[p.Name] = animclip.ParamFloat
+		case "bool":
+			paramTypes[p.Name] = animclip.ParamBool
+		case "trigger":
+			paramTypes[p.Name] = animclip.ParamTrigger
+		}
+	}
+	for _, l := range e.animGraph.doc.Root.Layers {
+		if l.Machine == nil {
+			continue
+		}
+		for ti, tr := range l.Machine.Transitions {
+			if strings.TrimSpace(tr.When) != "" {
+				if _, err := animclip.CompileCondition(tr.When, paramTypes); err != nil {
+					return nil, fmt.Errorf("editor: animgraph layer %q transition %d invalid condition %q: %w", l.Name, ti, tr.When, err)
+				}
+			}
+		}
 	}
 	return resource.Encode(e.animGraph.doc)
 }
@@ -476,43 +500,70 @@ func (e *Editor) RemoveAnimGraphState(layerName, stateName string) error {
 	})
 }
 
-// RenameAnimGraphState renames a state and updates Entry and transitions referencing it as one undoable command.
+// RenameAnimGraphState renames a state, migrates its saved layout position, and updates Entry and transitions referencing it as one undoable command.
 func (e *Editor) RenameAnimGraphState(layerName, oldName, newName string) error {
+	if e == nil {
+		return errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	if e.animGraph.doc == nil {
+		return ErrNoAnimGraph
+	}
 	newName = strings.TrimSpace(newName)
 	if newName == "" {
 		return errors.New("editor: state name must not be empty")
 	}
-	return e.editAnimGraph("Rename AnimGraph state "+oldName+" to "+newName, func(d *resource.AnimGraph) error {
-		l := findAnimGraphLayer(d, layerName)
-		if l == nil || l.Machine == nil {
-			return fmt.Errorf("editor: state machine layer %q not found", layerName)
-		}
-		idx := -1
-		for i, st := range l.Machine.States {
-			if st.Name == newName && st.Name != oldName {
-				return fmt.Errorf("editor: state %q already exists", newName)
-			}
-			if st.Name == oldName {
-				idx = i
-			}
-		}
-		if idx < 0 {
-			return fmt.Errorf("editor: state %q not found", oldName)
-		}
-		l.Machine.States[idx].Name = newName
-		if l.Machine.Entry == oldName {
-			l.Machine.Entry = newName
-		}
-		for i := range l.Machine.Transitions {
-			if l.Machine.Transitions[i].From == oldName {
-				l.Machine.Transitions[i].From = newName
-			}
-			if l.Machine.Transitions[i].To == oldName {
-				l.Machine.Transitions[i].To = newName
-			}
-		}
+	if oldName == newName {
 		return nil
+	}
+	e.CancelAnimGraphBlendDrag()
+	next := cloneAnimGraph(e.animGraph.doc)
+	l := findAnimGraphLayer(next, layerName)
+	if l == nil || l.Machine == nil {
+		return fmt.Errorf("editor: state machine layer %q not found", layerName)
+	}
+	idx := -1
+	for i, st := range l.Machine.States {
+		if st.Name == newName && st.Name != oldName {
+			return fmt.Errorf("editor: state %q already exists", newName)
+		}
+		if st.Name == oldName {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("editor: state %q not found", oldName)
+	}
+	l.Machine.States[idx].Name = newName
+	if l.Machine.Entry == oldName {
+		l.Machine.Entry = newName
+	}
+	for i := range l.Machine.Transitions {
+		if l.Machine.Transitions[i].From == oldName {
+			l.Machine.Transitions[i].From = newName
+		}
+		if l.Machine.Transitions[i].To == oldName {
+			l.Machine.Transitions[i].To = newName
+		}
+	}
+	nextPos := cloneGraphPositions(e.animGraph.positions)
+	oldID := animGraphStateNodeID(layerName, oldName)
+	newID := animGraphStateNodeID(layerName, newName)
+	if pos, ok := nextPos[oldID]; ok {
+		delete(nextPos, oldID)
+		nextPos[newID] = pos
+	}
+	e.History.Execute(&animGraphCmd{
+		ed:        e,
+		label:     "Rename AnimGraph state " + oldName + " to " + newName,
+		before:    cloneAnimGraph(e.animGraph.doc),
+		after:     next,
+		beforePos: cloneGraphPositions(e.animGraph.positions),
+		afterPos:  nextPos,
 	})
+	return nil
 }
 
 // SetAnimGraphEntryState sets the entry state of layerName's machine as an undoable command.
@@ -618,6 +669,9 @@ func (e *Editor) UpdateAnimGraphModifier(index int, fn func(*resource.AnimGraphM
 
 // AddAnimGraphBlend1DSample adds a sample to the Blend1D owned by nodeID (layer:<name> or state:<layer>:<state>), keeping samples sorted by At.
 func (e *Editor) AddAnimGraphBlend1DSample(nodeID string, sample resource.AnimGraphSample) error {
+	if !isFiniteFloat32(sample.At) || !isFiniteFloat32(sample.FootPhaseOffset) {
+		return errors.New("editor: blend1d sample coordinates must be finite")
+	}
 	return e.editAnimGraph("Add Blend1D sample", func(d *resource.AnimGraph) error {
 		b1, _ := resolveAnimGraphBlendTarget(d, nodeID)
 		if b1 == nil {
@@ -646,6 +700,9 @@ func (e *Editor) RemoveAnimGraphBlend1DSample(nodeID string, idx int) error {
 
 // SetAnimGraphBlend1DSample updates sample idx on nodeID's Blend1D and keeps samples ordered by At.
 func (e *Editor) SetAnimGraphBlend1DSample(nodeID string, idx int, sample resource.AnimGraphSample) error {
+	if !isFiniteFloat32(sample.At) || !isFiniteFloat32(sample.FootPhaseOffset) {
+		return errors.New("editor: blend1d sample coordinates must be finite")
+	}
 	return e.editAnimGraph("Edit Blend1D sample", func(d *resource.AnimGraph) error {
 		b1, _ := resolveAnimGraphBlendTarget(d, nodeID)
 		if b1 == nil {
@@ -662,6 +719,9 @@ func (e *Editor) SetAnimGraphBlend1DSample(nodeID string, idx int, sample resour
 
 // AddAnimGraphBlend2DSample adds a 2D sample to the Blend2D owned by nodeID.
 func (e *Editor) AddAnimGraphBlend2DSample(nodeID string, sample resource.AnimGraphSample2D) error {
+	if !isFiniteFloat32(sample.X) || !isFiniteFloat32(sample.Y) || !isFiniteFloat32(sample.FootPhaseOffset) {
+		return errors.New("editor: blend2d sample coordinates must be finite")
+	}
 	return e.editAnimGraph("Add Blend2D sample", func(d *resource.AnimGraph) error {
 		_, b2 := resolveAnimGraphBlendTarget(d, nodeID)
 		if b2 == nil {
@@ -689,6 +749,9 @@ func (e *Editor) RemoveAnimGraphBlend2DSample(nodeID string, idx int) error {
 
 // SetAnimGraphBlend2DSample updates sample idx on nodeID's Blend2D.
 func (e *Editor) SetAnimGraphBlend2DSample(nodeID string, idx int, sample resource.AnimGraphSample2D) error {
+	if !isFiniteFloat32(sample.X) || !isFiniteFloat32(sample.Y) || !isFiniteFloat32(sample.FootPhaseOffset) {
+		return errors.New("editor: blend2d sample coordinates must be finite")
+	}
 	return e.editAnimGraph("Edit Blend2D sample", func(d *resource.AnimGraph) error {
 		_, b2 := resolveAnimGraphBlendTarget(d, nodeID)
 		if b2 == nil {
@@ -702,7 +765,8 @@ func (e *Editor) SetAnimGraphBlend2DSample(nodeID string, idx int, sample resour
 	})
 }
 
-// BeginAnimGraphBlendDrag begins dragging sample sampleIdx on a BlendSpace1D or BlendSpace2D scatter plot.
+// BeginAnimGraphBlendDrag begins dragging sample sampleIdx on a BlendSpace1D or BlendSpace2D scatter plot,
+// snapshotting axis bounds so dragging outward or inward does not rescale the plot underneath the cursor.
 func (e *Editor) BeginAnimGraphBlendDrag(nodeID string, sampleIdx int) error {
 	if e == nil || e.animGraph.doc == nil {
 		return ErrNoAnimGraph
@@ -711,15 +775,18 @@ func (e *Editor) BeginAnimGraphBlendDrag(nodeID string, sampleIdx int) error {
 		return ErrPlaying
 	}
 	b1, b2 := resolveAnimGraphBlendTarget(e.animGraph.doc, nodeID)
+	var minX, maxX, minY, maxY float32
 	switch {
 	case b1 != nil:
 		if sampleIdx < 0 || sampleIdx >= len(b1.Samples) {
 			return fmt.Errorf("editor: blend1d sample index %d out of range", sampleIdx)
 		}
+		minX, maxX = blend1DRange(b1)
 	case b2 != nil:
 		if sampleIdx < 0 || sampleIdx >= len(b2.Samples) {
 			return fmt.Errorf("editor: blend2d sample index %d out of range", sampleIdx)
 		}
+		minX, maxX, minY, maxY = blend2DRange(b2)
 	default:
 		return fmt.Errorf("editor: node %q has no blend space", nodeID)
 	}
@@ -728,6 +795,10 @@ func (e *Editor) BeginAnimGraphBlendDrag(nodeID string, sampleIdx int) error {
 		targetNodeID: nodeID,
 		sampleIdx:    sampleIdx,
 		before:       cloneAnimGraph(e.animGraph.doc),
+		minX:         minX,
+		maxX:         maxX,
+		minY:         minY,
+		maxY:         maxY,
 	}
 	return nil
 }
@@ -853,7 +924,7 @@ func parseAnimGraphStateNodeID(nodeID string) (layerName, stateName string, ok b
 	if !ok {
 		return "", "", false
 	}
-	idx := strings.IndexByte(rest, ':')
+	idx := strings.LastIndexByte(rest, ':')
 	if idx <= 0 || idx >= len(rest)-1 {
 		return "", "", false
 	}
@@ -1121,6 +1192,14 @@ func validateAnimGraphDiagnostics(ag *resource.AnimGraph) []GraphDiagnostic {
 			diags = append(diags, GraphDiagnostic{NodeID: mNodeID, Field: "footPlacement", Severity: GraphDiagError, Message: "footPlacement requires foot or feet"})
 		}
 	}
+	if len(diags) == 0 {
+		if err := ag.Validate(); err != nil {
+			diags = append(diags, GraphDiagnostic{
+				Severity: GraphDiagError,
+				Message:  err.Error(),
+			})
+		}
+	}
 	return diags
 }
 
@@ -1165,11 +1244,12 @@ func (e *Editor) AnimGraphGraphModel() *NodeGraphModel {
 	}
 	ag := e.animGraph.doc
 	m := &NodeGraphModel{
-		LayoutDir:       GraphLayoutLeftToRight,
-		AllowCycles:     true,
-		AllowDuplicates: true,
-		AllowSelfLoops:  false,
-		Diagnostics:     validateAnimGraphDiagnostics(ag),
+		LayoutDir:        GraphLayoutLeftToRight,
+		AllowCycles:      true,
+		AllowDuplicates:  true,
+		AllowSelfLoops:   false,
+		Diagnostics:      validateAnimGraphDiagnostics(ag),
+		ValidateWireFunc: validateAnimGraphWire,
 	}
 
 	const finalPoseID = "output:pose"
@@ -1488,6 +1568,21 @@ func (e *Editor) AutoLayoutAnimGraph() {
 	})
 }
 
+func validateAnimGraphWire(fromNode, _, toNode, _ string) error {
+	fromLayer, _, ok1 := parseAnimGraphStateNodeID(fromNode)
+	toLayer, _, ok2 := parseAnimGraphStateNodeID(toNode)
+	if ok1 && ok2 {
+		if fromLayer != toLayer {
+			return errors.New("editor: transitions can only connect states in the same machine layer")
+		}
+		return nil
+	}
+	if anyLayer, ok := strings.CutPrefix(fromNode, "any:"); ok && ok2 && anyLayer == toLayer {
+		return nil
+	}
+	return errors.New("editor: unsupported AnimGraph wire connection")
+}
+
 func (e *Editor) connectAnimGraphWire(fromNode, _, toNode, _ string) error {
 	// Wire state -> state within the same machine layer creates a transition.
 	fromLayer, fromState, ok1 := parseAnimGraphStateNodeID(fromNode)
@@ -1524,20 +1619,81 @@ func (e *Editor) deleteAnimGraphSelection(nodeIDs []string, edgeID string) error
 			}
 		}
 	}
-	for _, id := range nodeIDs {
-		if layerName, stateName, ok := parseAnimGraphStateNodeID(id); ok {
-			return e.RemoveAnimGraphState(layerName, stateName)
-		}
-		if layerName, ok := strings.CutPrefix(id, "layer:"); ok {
-			return e.RemoveAnimGraphLayer(layerName)
-		}
-		if idxStr, ok := strings.CutPrefix(id, "mod:"); ok {
-			if idx, err := strconv.Atoi(idxStr); err == nil {
-				return e.RemoveAnimGraphModifier(idx)
+	if len(nodeIDs) == 0 {
+		return nil
+	}
+	return e.editAnimGraph("Remove AnimGraph selection", func(d *resource.AnimGraph) error {
+		var (
+			modIndices []int
+			layerDel   = map[string]bool{}
+			statesDel  = map[string]map[string]bool{}
+		)
+		for _, id := range nodeIDs {
+			if layerName, stateName, ok := parseAnimGraphStateNodeID(id); ok {
+				if statesDel[layerName] == nil {
+					statesDel[layerName] = map[string]bool{}
+				}
+				statesDel[layerName][stateName] = true
+			} else if layerName, ok := strings.CutPrefix(id, "layer:"); ok {
+				layerDel[layerName] = true
+			} else if idxStr, ok := strings.CutPrefix(id, "mod:"); ok {
+				if idx, err := strconv.Atoi(idxStr); err == nil {
+					if !slices.Contains(modIndices, idx) {
+						modIndices = append(modIndices, idx)
+					}
+				}
 			}
 		}
-	}
-	return nil
+		// Delete modifiers in descending index order.
+		slices.Sort(modIndices)
+		for i := len(modIndices) - 1; i >= 0; i-- {
+			idx := modIndices[i]
+			if idx < 0 || idx >= len(d.Modifiers) {
+				return fmt.Errorf("editor: modifier index %d out of range", idx)
+			}
+			d.Modifiers = slices.Delete(d.Modifiers, idx, idx+1)
+		}
+		// Delete selected states on layers not themselves being removed.
+		for layerName, names := range statesDel {
+			if layerDel[layerName] {
+				continue
+			}
+			l := findAnimGraphLayer(d, layerName)
+			if l == nil || l.Machine == nil {
+				continue
+			}
+			remaining := make([]resource.AnimGraphState, 0, len(l.Machine.States))
+			for _, st := range l.Machine.States {
+				if !names[st.Name] {
+					remaining = append(remaining, st)
+				}
+			}
+			if len(remaining) == 0 {
+				return errors.New("editor: cannot remove the last state")
+			}
+			l.Machine.States = remaining
+			if names[l.Machine.Entry] {
+				l.Machine.Entry = remaining[0].Name
+			}
+			l.Machine.Transitions = slices.DeleteFunc(l.Machine.Transitions, func(tr resource.AnimGraphTransition) bool {
+				return names[tr.From] || names[tr.To]
+			})
+		}
+		// Delete selected layers while keeping at least one layer.
+		if len(layerDel) > 0 {
+			remaining := make([]resource.AnimGraphLayer, 0, len(d.Root.Layers))
+			for _, l := range d.Root.Layers {
+				if !layerDel[l.Name] {
+					remaining = append(remaining, l)
+				}
+			}
+			if len(remaining) == 0 {
+				return errors.New("editor: cannot remove the last layer")
+			}
+			d.Root.Layers = remaining
+		}
+		return nil
+	})
 }
 
 // AnimGraphPanelView renders the 3D AnimGraph visual editor panel (graph canvas, blend-space scatter plot,
@@ -1622,7 +1778,7 @@ func animGraphPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 					Children: []core.Node{
 						specButton(p, "animgraph-add-state", func() string { return ed.T("animGraph.addState") }, false, func() bool {
 							_ = rev.Get()
-							return ed.Playing() || ed.animGraph.doc == nil
+							return ed.Playing() || ed.animGraphTargetMachineLayer() == nil
 						}, func() {
 							ed.addDefaultAnimGraphState()
 						}),
@@ -1688,13 +1844,42 @@ func animGraphPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 	})
 }
 
+func (e *Editor) animGraphTargetMachineLayer() *resource.AnimGraphLayer {
+	if e == nil || e.animGraph.doc == nil {
+		return nil
+	}
+	if e.animGraph.canvas != nil {
+		selID := e.animGraph.canvas.PrimarySelectedNode()
+		if layerName, _, ok := parseAnimGraphStateNodeID(selID); ok {
+			if l := findAnimGraphLayer(e.animGraph.doc, layerName); l != nil && l.Machine != nil {
+				return l
+			}
+		} else if layerName, ok := strings.CutPrefix(selID, "layer:"); ok {
+			if l := findAnimGraphLayer(e.animGraph.doc, layerName); l != nil && l.Machine != nil {
+				return l
+			}
+		}
+	}
+	for i := range e.animGraph.doc.Root.Layers {
+		if e.animGraph.doc.Root.Layers[i].Machine != nil {
+			return &e.animGraph.doc.Root.Layers[i]
+		}
+	}
+	return nil
+}
+
 func (e *Editor) addDefaultAnimGraphState() {
-	if e.animGraph.doc == nil {
+	l := e.animGraphTargetMachineLayer()
+	if l == nil || l.Machine == nil {
 		return
 	}
-	for _, l := range e.animGraph.doc.Root.Layers {
-		if l.Machine != nil {
-			name := fmt.Sprintf("state_%d", len(l.Machine.States)+1)
+	used := make(map[string]bool, len(l.Machine.States))
+	for _, st := range l.Machine.States {
+		used[st.Name] = true
+	}
+	for n := len(l.Machine.States) + 1; ; n++ {
+		name := fmt.Sprintf("state_%d", n)
+		if !used[name] {
 			e.report(e.AddAnimGraphState(l.Name, resource.AnimGraphState{Name: name, Clip: "idle"}))
 			return
 		}
@@ -1705,11 +1890,56 @@ func (e *Editor) addDefaultAnimGraphLayer() {
 	if e.animGraph.doc == nil {
 		return
 	}
-	name := fmt.Sprintf("layer_%d", len(e.animGraph.doc.Root.Layers)+1)
-	e.report(e.AddAnimGraphLayer(resource.AnimGraphLayer{Name: name, Clip: "idle"}))
+	used := make(map[string]bool, len(e.animGraph.doc.Root.Layers))
+	for _, l := range e.animGraph.doc.Root.Layers {
+		used[l.Name] = true
+	}
+	for n := len(e.animGraph.doc.Root.Layers) + 1; ; n++ {
+		name := fmt.Sprintf("layer_%d", n)
+		if !used[name] {
+			e.report(e.AddAnimGraphLayer(resource.AnimGraphLayer{Name: name, Clip: "idle"}))
+			return
+		}
+	}
 }
 
 func animGraphSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.Palette) core.Node {
+	// Stable blend-space plot mount keyed only by selected blend target ID and kind so rev updates during drag never remount the view or clear plotSize.
+	blendKey := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		ag := ed.animGraph.doc
+		if ag == nil {
+			return ""
+		}
+		selID := ed.ensureAnimGraphCanvas().PrimarySelectedNode()
+		b1, b2 := resolveAnimGraphBlendTarget(ag, selID)
+		switch {
+		case b1 != nil:
+			return "1d:" + selID
+		case b2 != nil:
+			return "2d:" + selID
+		default:
+			return ""
+		}
+	})
+
+	blendSection := core.Dynamic(func(cx *core.Scope) core.Node {
+		key := blendKey.Get()
+		if key == "" {
+			return nil
+		}
+		is1D := strings.HasPrefix(key, "1d:")
+		nodeID := key[3:]
+		curPal := ed.Palette(cx)
+		return core.View{
+			Style: core.Style{Gap: 6},
+			Children: []core.Node{
+				specSectionLabel(curPal, ed.T("animGraph.blendSpace")),
+				animGraphBlendPlotView(cx, ed, rev, nodeID, is1D),
+			},
+		}
+	})
+
 	inspector := core.Dynamic(func(cx *core.Scope) core.Node {
 		_ = rev.Get()
 		curPal := ed.Palette(cx)
@@ -1719,14 +1949,6 @@ func animGraphSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p th
 		}
 		selID := ed.ensureAnimGraphCanvas().PrimarySelectedNode()
 		var sections []core.Node
-
-		// Selected node blend-space 1D/2D interactive scatter plot preview.
-		if b1, b2 := resolveAnimGraphBlendTarget(ag, selID); b1 != nil || b2 != nil {
-			sections = append(sections,
-				specSectionLabel(curPal, ed.T("animGraph.blendSpace")),
-				animGraphBlendPlotView(cx, ed, rev, selID, b1 != nil),
-			)
-		}
 
 		// Selected state or layer quick summary & actions.
 		if layerName, stateName, ok := parseAnimGraphStateNodeID(selID); ok {
@@ -1825,15 +2047,23 @@ func animGraphSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p th
 		},
 		Children: []core.Node{
 			ui.ScrollView{
-				Style:    core.Style{FlexGrow: 1},
-				Children: []core.Node{inspector},
+				Style: core.Style{FlexGrow: 1},
+				Children: []core.Node{
+					core.View{
+						Style:    core.Style{Gap: 8},
+						Children: []core.Node{blendSection, inspector},
+					},
+				},
 			},
 		},
 	}
 }
 
 func animGraphBlendPlotView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], nodeID string, is1D bool) core.Node {
-	var plotSize core.Size
+	plotRev := core.NewSignal(cx, uint64(0))
+	bumpPlot := func() {
+		plotRev.Set(plotRev.GetUntracked() + 1)
+	}
 	return core.View{
 		TestID: "animgraph-blend-plot",
 		Style: core.Style{
@@ -1849,7 +2079,7 @@ func animGraphBlendPlotView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 				return
 			}
 			b1, b2 := resolveAnimGraphBlendTarget(ed.animGraph.doc, nodeID)
-			w, h := float32(plotSize.Width), float32(plotSize.Height)
+			w, h := float32(ed.animGraph.blendPlotSize.Width), float32(ed.animGraph.blendPlotSize.Height)
 			if w <= 16 || h <= 16 {
 				return
 			}
@@ -1857,20 +2087,30 @@ func animGraphBlendPlotView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 			if is1D && b1 != nil {
 				minV, maxV := blend1DRange(b1)
 				for i, s := range b1.Samples {
+					if !isFiniteFloat32(s.At) {
+						continue
+					}
 					sx := 14 + (s.At-minV)/max(maxV-minV, 1e-4)*(w-28)
 					sy := h / 2
 					if math.Hypot(float64(mx-sx), float64(my-sy)) <= 10 {
-						_ = ed.BeginAnimGraphBlendDrag(nodeID, i)
+						if err := ed.BeginAnimGraphBlendDrag(nodeID, i); err == nil {
+							bumpPlot()
+						}
 						return
 					}
 				}
 			} else if b2 != nil {
 				minX, maxX, minY, maxY := blend2DRange(b2)
 				for i, s := range b2.Samples {
+					if !isFiniteFloat32(s.X) || !isFiniteFloat32(s.Y) {
+						continue
+					}
 					sx := 14 + (s.X-minX)/max(maxX-minX, 1e-4)*(w-28)
 					sy := h - 14 - (s.Y-minY)/max(maxY-minY, 1e-4)*(h-28)
 					if math.Hypot(float64(mx-sx), float64(my-sy)) <= 10 {
-						_ = ed.BeginAnimGraphBlendDrag(nodeID, i)
+						if err := ed.BeginAnimGraphBlendDrag(nodeID, i); err == nil {
+							bumpPlot()
+						}
 						return
 					}
 				}
@@ -1882,38 +2122,56 @@ func animGraphBlendPlotView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 			}
 			if ev.PressedButton == core.MouseButtonNone {
 				_ = ed.EndAnimGraphBlendDrag()
+				bumpPlot()
 				return
 			}
-			b1, b2 := resolveAnimGraphBlendTarget(ed.animGraph.doc, nodeID)
-			w, h := float32(plotSize.Width), float32(plotSize.Height)
+			w, h := float32(ed.animGraph.blendPlotSize.Width), float32(ed.animGraph.blendPlotSize.Height)
 			if w <= 28 || h <= 28 {
 				return
 			}
 			mx, my := float32(ev.Position.X), float32(ev.Position.Y)
-			if is1D && b1 != nil {
-				minV, maxV := blend1DRange(b1)
-				nx := minV + (mx-14)/(w-28)*(maxV-minV)
+			bd := ed.animGraph.blendDrag
+			if is1D {
+				nx := bd.minX + (mx-14)/(w-28)*(bd.maxX-bd.minX)
 				_ = ed.UpdateAnimGraphBlendDrag(nx, 0)
-			} else if b2 != nil {
-				minX, maxX, minY, maxY := blend2DRange(b2)
-				nx := minX + (mx-14)/(w-28)*(maxX-minX)
-				ny := minY + (h-14-my)/(h-28)*(maxY-minY)
+			} else {
+				nx := bd.minX + (mx-14)/(w-28)*(bd.maxX-bd.minX)
+				ny := bd.minY + (h-14-my)/(h-28)*(bd.maxY-bd.minY)
 				_ = ed.UpdateAnimGraphBlendDrag(nx, ny)
 			}
+			bumpPlot()
 		},
 		OnMouseUp: func(core.MouseButtonEvent) {
 			if ed.animGraph.blendDrag.active {
 				_ = ed.EndAnimGraphBlendDrag()
+				bumpPlot()
 			}
 		},
 		Children: []core.Node{
+			core.Show{
+				When: func() bool {
+					_ = rev.Get()
+					_ = plotRev.Get()
+					return ed.animGraph.blendDrag.active
+				},
+				Then: func(cx *core.Scope) core.Node {
+					cx.OnKey("escape", func() {
+						if ed.CancelAnimGraphBlendDrag() {
+							bumpPlot()
+							ed.notify()
+						}
+					})
+					return core.View{PointerEvents: core.PointerEventsNone}
+				},
+			},
 			core.Canvas{
 				TestID: "animgraph-blend-plot-canvas",
 				Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
 				Draw: func(d *core.Drawing, size core.Size) {
 					_ = rev.Get()
-					plotSize = size
-					drawAnimGraphBlendPlot(d, size, ed.Palette(cx), ed.animGraph.doc, nodeID)
+					_ = plotRev.Get()
+					ed.animGraph.blendPlotSize = size
+					drawAnimGraphBlendPlot(d, size, ed.Palette(cx), ed.animGraph.doc, nodeID, ed.animGraph.blendDrag)
 				},
 			},
 		},
@@ -1922,31 +2180,45 @@ func animGraphBlendPlotView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 
 func blend1DRange(b1 *resource.AnimGraphBlend1D) (float32, float32) {
 	minV, maxV := float32(0), float32(1)
-	if len(b1.Samples) > 0 {
-		minV, maxV = b1.Samples[0].At, b1.Samples[0].At
-		for _, s := range b1.Samples {
-			minV = min(minV, s.At)
-			maxV = max(maxV, s.At)
+	found := false
+	for _, s := range b1.Samples {
+		if !isFiniteFloat32(s.At) {
+			continue
 		}
-		if maxV-minV < 1e-3 {
-			minV -= 1
-			maxV += 1
+		if !found {
+			minV, maxV = s.At, s.At
+			found = true
+			continue
 		}
+		minV = min(minV, s.At)
+		maxV = max(maxV, s.At)
+	}
+	if found && maxV-minV < 1e-3 {
+		minV -= 1
+		maxV += 1
 	}
 	return minV, maxV
 }
 
 func blend2DRange(b2 *resource.AnimGraphBlend2D) (float32, float32, float32, float32) {
 	minX, maxX, minY, maxY := float32(-1), float32(1), float32(-1), float32(1)
-	if len(b2.Samples) > 0 {
-		minX, maxX = b2.Samples[0].X, b2.Samples[0].X
-		minY, maxY = b2.Samples[0].Y, b2.Samples[0].Y
-		for _, s := range b2.Samples {
-			minX = min(minX, s.X)
-			maxX = max(maxX, s.X)
-			minY = min(minY, s.Y)
-			maxY = max(maxY, s.Y)
+	found := false
+	for _, s := range b2.Samples {
+		if !isFiniteFloat32(s.X) || !isFiniteFloat32(s.Y) {
+			continue
 		}
+		if !found {
+			minX, maxX = s.X, s.X
+			minY, maxY = s.Y, s.Y
+			found = true
+			continue
+		}
+		minX = min(minX, s.X)
+		maxX = max(maxX, s.X)
+		minY = min(minY, s.Y)
+		maxY = max(maxY, s.Y)
+	}
+	if found {
 		if maxX-minX < 1e-3 {
 			minX -= 1
 			maxX += 1
@@ -1959,7 +2231,7 @@ func blend2DRange(b2 *resource.AnimGraphBlend2D) (float32, float32, float32, flo
 	return minX, maxX, minY, maxY
 }
 
-func drawAnimGraphBlendPlot(d *core.Drawing, size core.Size, p theme.Palette, ag *resource.AnimGraph, nodeID string) {
+func drawAnimGraphBlendPlot(d *core.Drawing, size core.Size, p theme.Palette, ag *resource.AnimGraph, nodeID string, drag animGraphBlendDrag) {
 	w, h := float32(size.Width), float32(size.Height)
 	if w <= 0 || h <= 0 {
 		return
@@ -1971,7 +2243,13 @@ func drawAnimGraphBlendPlot(d *core.Drawing, size core.Size, p theme.Palette, ag
 		midY := h / 2
 		d.SetStrokeColor(p.LineRaised).SetLineWidth(1.5).BeginPath().MoveTo(14, midY).LineTo(w-14, midY).Stroke()
 		minV, maxV := blend1DRange(b1)
+		if drag.active && drag.targetNodeID == nodeID && drag.maxX > drag.minX {
+			minV, maxV = drag.minX, drag.maxX
+		}
 		for _, s := range b1.Samples {
+			if !isFiniteFloat32(s.At) {
+				continue
+			}
 			sx := 14 + (s.At-minV)/max(maxV-minV, 1e-4)*(w-28)
 			d.SetFillColor(p.Accent.Fg).BeginPath().Arc(sx, midY, 5, 0, float32(2*math.Pi), false).Fill()
 			d.SetFillColor(p.TextMuted).FillText(truncateGraphText(s.Clip, 10), sx-12, midY-10, labelFont)
@@ -1982,7 +2260,13 @@ func drawAnimGraphBlendPlot(d *core.Drawing, size core.Size, p theme.Palette, ag
 		// Crosshair axes.
 		d.SetStrokeColor(p.Line).SetLineWidth(1).BeginPath().MoveTo(14, h/2).LineTo(w-14, h/2).MoveTo(w/2, 14).LineTo(w/2, h-14).Stroke()
 		minX, maxX, minY, maxY := blend2DRange(b2)
+		if drag.active && drag.targetNodeID == nodeID && drag.maxX > drag.minX && drag.maxY > drag.minY {
+			minX, maxX, minY, maxY = drag.minX, drag.maxX, drag.minY, drag.maxY
+		}
 		for _, s := range b2.Samples {
+			if !isFiniteFloat32(s.X) || !isFiniteFloat32(s.Y) {
+				continue
+			}
 			sx := 14 + (s.X-minX)/max(maxX-minX, 1e-4)*(w-28)
 			sy := h - 14 - (s.Y-minY)/max(maxY-minY, 1e-4)*(h-28)
 			d.SetFillColor(p.Added.Fg).BeginPath().Arc(sx, sy, 5, 0, float32(2*math.Pi), false).Fill()
@@ -2012,6 +2296,8 @@ func (c *animGraphCmd) apply(doc *resource.AnimGraph, meta *animGraphMeta, saved
 	if meta != nil {
 		e.animGraph.meta = *meta
 		e.animGraph.saved = slices.Clone(saved)
+	}
+	if pos != nil || meta != nil {
 		e.animGraph.positions = cloneGraphPositions(pos)
 	}
 	e.updateAnimGraphDirty()

@@ -3,7 +3,9 @@ package editor
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
@@ -55,6 +57,13 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 	localRev := core.NewSignal(cx, uint64(0))
 	bumpLocal := func() {
 		localRev.Set(localRev.GetUntracked() + 1)
+	}
+	if cx != nil {
+		cx.Cleanup(func() {
+			if c := cfg.Canvas(); c != nil {
+				c.CancelInteraction()
+			}
+		})
 	}
 
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -247,7 +256,7 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 						return false
 					}
 					if len(c.SelectedNodes) > 0 || c.SelectedEdge != "" {
-						ed.report(cfg.OnDelete(c.SelectedNodes, c.SelectedEdge))
+						ed.report(cfg.OnDelete(slices.Clone(c.SelectedNodes), c.SelectedEdge))
 						bumpLocal()
 						return true
 					}
@@ -280,11 +289,17 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 				c.ZoomAt(factor, float32(ev.Position.X), float32(ev.Position.Y))
 				bumpLocal()
 			},
+			OnBlur: func() {
+				if c := cfg.Canvas(); c != nil && c.CancelInteraction() {
+					bumpLocal()
+					ed.notify()
+				}
+			},
 			OnMouseDown: func(ev core.MouseButtonEvent) {
 				canvasRef.Focus()
 				c := cfg.Canvas()
 				m := cfg.Model()
-				if c == nil || m == nil {
+				if c == nil || m == nil || c.Dragging() {
 					return
 				}
 				sx, sy := float32(ev.Position.X), float32(ev.Position.Y)
@@ -294,8 +309,7 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 				if ev.Button == core.MouseButtonLeft {
 					if mmX, mmY, mmW, mmH, vis := c.MinimapRect(vw, vh); vis {
 						if sx >= mmX && sx <= mmX+mmW && sy >= mmY && sy <= mmY+mmH {
-							c.MinimapDrag = true
-							c.PanFromMinimapPoint(m, sx, sy, vw, vh)
+							c.BeginMinimapDrag(m, sx, sy, vw, vh)
 							bumpLocal()
 							return
 						}
@@ -371,7 +385,7 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 				if ev.PressedButton == core.MouseButtonNone {
 					// Pointer released outside view: finalize gracefully.
 					if c.NodeDrag.Active {
-						if moved, changed := c.EndNodeDrag(); changed && cfg.OnCommitDrag != nil {
+						if moved, changed := c.EndNodeDrag(); changed && cfg.OnCommitDrag != nil && !ed.Playing() {
 							cfg.OnCommitDrag(moved)
 						}
 					}
@@ -410,7 +424,7 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 				}
 				switch {
 				case c.MinimapDrag:
-					c.MinimapDrag = false
+					c.EndMinimapDrag()
 					bumpLocal()
 				case c.Panning:
 					c.Panning = false
@@ -570,7 +584,7 @@ func drawNodeGraphCanvas(d *core.Drawing, size core.Size, p theme.Palette, c *No
 		if e.Label != "" && c.Zoom >= 0.55 {
 			mx, my := evalCubicBezier(sx1, sy1, sc1x, sc1y, sc2x, sc2y, sx2, sy2, 0.5)
 			lbl := truncateGraphText(e.Label, 24)
-			pillW := float32(len(lbl))*6.2 + 12
+			pillW := float32(utf8.RuneCountInString(lbl))*6.2 + 12
 			pillH := float32(18)
 			d.SetFillColor(p.Bg).FillRect(mx-pillW/2, my-pillH/2, pillW, pillH)
 			d.SetStrokeColor(p.LineRaised).SetLineWidth(1).StrokeRect(mx-pillW/2, my-pillH/2, pillW, pillH)
@@ -672,7 +686,7 @@ func drawNodeGraphCanvas(d *core.Drawing, size core.Size, p theme.Palette, c *No
 					}
 					br := graphToneRole(p, b.Tone)
 					txt := truncateGraphText(b.Text, 12)
-					bw := float32(len(txt))*5.6 + 8
+					bw := float32(utf8.RuneCountInString(txt))*5.6 + 8
 					bh := float32(14)
 					d.SetFillColor(br.Fill).FillRect(bx, by, bw, bh)
 					d.SetStrokeColor(br.Edge).SetLineWidth(1).StrokeRect(bx, by, bw, bh)
@@ -689,7 +703,7 @@ func drawNodeGraphCanvas(d *core.Drawing, size core.Size, p theme.Palette, c *No
 			if hasErr {
 				badgeRole = p.Removed
 			}
-			bw := float32(len(badgeText))*6.4 + 10
+			bw := float32(utf8.RuneCountInString(badgeText))*6.4 + 10
 			bh := float32(16)
 			bx := sx + sw - bw - 4
 			by := sy - bh/2
@@ -760,8 +774,19 @@ func drawNodeGraphCanvas(d *core.Drawing, size core.Size, p theme.Palette, c *No
 			col := p.TextFaint
 			if c.IsNodeSelected(n.ID) {
 				col = p.Accent.Fg
-			} else if len(m.NodeDiagnostics(n.ID)) > 0 {
-				col = p.Removed.Fg
+			} else if nDiags := m.NodeDiagnostics(n.ID); len(nDiags) > 0 {
+				hasErr := false
+				for _, dg := range nDiags {
+					if dg.Severity == GraphDiagError {
+						hasErr = true
+						break
+					}
+				}
+				if hasErr {
+					col = p.Removed.Fg
+				} else {
+					col = p.Warning.Fg
+				}
 			} else if n.Tone != GraphToneNeutral {
 				col = graphToneRole(p, n.Tone).Fg
 			}

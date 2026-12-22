@@ -1,6 +1,7 @@
 package editor_test
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -835,5 +836,493 @@ func TestNodeGraphDragCancellationOnLifecycle(t *testing.T) {
 	}
 	if ed.AnimGraphOpen() {
 		t.Fatal("expected OpenDemo to reset open AnimGraph editor")
+	}
+}
+
+func TestAnimGraphBlendPlotDragStabilityAndFiniteGuards(t *testing.T) {
+	ed, dir := newTestProjectEditor(t)
+	agPath := filepath.Join(dir, "anim", "hero.animgraph.yaml")
+	if err := os.MkdirAll(filepath.Dir(agPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agPath, []byte(sampleAnimGraphYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenAnimGraphProjectFile("anim/hero.animgraph.yaml"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-finite blend sample coordinates must be rejected.
+	nan32 := float32(math.NaN())
+	inf32 := float32(math.Inf(1))
+	if err := ed.AddAnimGraphBlend1DSample("state:locomotion:move", resource.AnimGraphSample{At: nan32, Clip: "Bad"}); err == nil {
+		t.Fatal("expected NaN blend1d At to be rejected")
+	}
+	if err := ed.SetAnimGraphBlend1DSample("state:locomotion:move", 0, resource.AnimGraphSample{At: inf32, Clip: "Bad"}); err == nil {
+		t.Fatal("expected Inf blend1d At to be rejected")
+	}
+	if err := ed.AddAnimGraphBlend2DSample("state:locomotion:strafe2d", resource.AnimGraphSample2D{X: nan32, Y: 0, Clip: "Bad"}); err == nil {
+		t.Fatal("expected NaN blend2d X to be rejected")
+	}
+	if err := ed.SetAnimGraphBlend2DSample("state:locomotion:strafe2d", 0, resource.AnimGraphSample2D{X: 0, Y: inf32, Clip: "Bad"}); err == nil {
+		t.Fatal("expected Inf blend2d Y to be rejected")
+	}
+
+	// Unsupported pose->pose and cross-layer wires must be rejected at live ValidateWire time.
+	model := ed.AnimGraphGraphModel()
+	if err := model.ValidateWire("layer:locomotion", "pose", "mod:0", "pose"); err == nil {
+		t.Fatal("expected pose->pose wire to be rejected by ValidateWire")
+	}
+	if err := model.ValidateWire("state:locomotion:idle", "out", "state:locomotion:move", "in"); err != nil {
+		t.Fatalf("expected valid same-layer state transition wire, got %v", err)
+	}
+
+	// RenameAnimGraphState migrates persisted node position key.
+	ed.CommitAnimGraphNodePositions(map[string]editor.GraphPos{
+		"state:locomotion:move": {X: 250, Y: 140},
+	})
+	if err := ed.RenameAnimGraphState("locomotion", "move", "run_blend"); err != nil {
+		t.Fatalf("RenameAnimGraphState: %v", err)
+	}
+	renamedNode := ed.AnimGraphGraphModel().Node("state:locomotion:run_blend")
+	if renamedNode == nil || renamedNode.X != 250 || renamedNode.Y != 140 {
+		t.Fatalf("expected migrated node position (250,140), got %+v", renamedNode)
+	}
+
+	// SaveAnimGraphYAML rejects invalid transition When condition; AnimGraphDiagnostics runs catch-all Validate().
+	if err := ed.AddAnimGraphTransition("locomotion", resource.AnimGraphTransition{From: "idle", To: "run_blend", When: "bogus_param > 1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.SaveAnimGraphYAML(); err == nil {
+		t.Fatal("expected SaveAnimGraphYAML to reject invalid transition condition")
+	}
+	ed.Undo()
+
+	// Catch-all ag.Validate() catches negative fadeIn in diagnostics.
+	if err := ed.UpdateAnimGraphLayer("upper", func(l *resource.AnimGraphLayer) {
+		l.OneShot.FadeIn = -1
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if diags := ed.AnimGraphDiagnostics(); len(diags) == 0 {
+		t.Fatal("expected catch-all ag.Validate() diagnostic for negative fadeIn")
+	}
+	ed.Undo()
+
+	// Blend drag cancel restores pre-drag state without recording history.
+	if err := ed.BeginAnimGraphBlendDrag("state:locomotion:strafe2d", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.UpdateAnimGraphBlendDrag(4.5, 4.5); err != nil {
+		t.Fatal(err)
+	}
+	if !ed.CancelAnimGraphBlendDrag() {
+		t.Fatal("expected CancelAnimGraphBlendDrag to return true")
+	}
+	if s := ed.AnimGraph().Root.Layers[0].Machine.States[2].Blend2D.Samples[1]; s.X != 1 || s.Y != 1 {
+		t.Fatalf("expected CancelAnimGraphBlendDrag to restore (1,1), got (%v,%v)", s.X, s.Y)
+	}
+
+	// Unsaved indicator: dirty AnimGraph marks Editor.HasUnsavedChanges and window title "*".
+	if err := ed.AddAnimGraphState("locomotion", resource.AnimGraphState{Name: "dash", Clip: "Run"}); err != nil {
+		t.Fatal(err)
+	}
+	if !ed.HasUnsavedChanges() || !strings.Contains(ed.WindowTitle(), "*") {
+		t.Fatalf("expected unsaved state and '*' window title, dirty=%v title=%q", ed.HasUnsavedChanges(), ed.WindowTitle())
+	}
+}
+
+func TestBehaviorTreeDetachedSubtreesMultiDeleteAndRelinkGuards(t *testing.T) {
+	ed, dir := newTestProjectEditor(t)
+	btPath := filepath.Join(dir, "ai", "guard.bt.yaml")
+	if err := os.MkdirAll(filepath.Dir(btPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(btPath, []byte(sampleBTYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenBehaviorTreeProjectFile("ai/guard.bt.yaml"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Detached subtree editing: create composite in detached workspace, add/edit/reorder/wire/delete children inside detached:0/...!
+	detComp, err := ed.AddBTDetachedNode(ai.BTNodeDoc{Type: ai.BTNodeSequence, Name: "DetSeq"})
+	if err != nil {
+		t.Fatalf("AddBTDetachedNode: %v", err)
+	}
+	detC0, err := ed.AddBTChildNode(detComp, ai.BTNodeDoc{Type: ai.BTNodeAction, Action: "step_a"})
+	if err != nil {
+		t.Fatalf("AddBTChildNode under detached composite: %v", err)
+	}
+	detC1, err := ed.AddBTChildNode(detComp, ai.BTNodeDoc{Type: ai.BTNodeAction, Action: "step_b"})
+	if err != nil {
+		t.Fatalf("AddBTChildNode 2 under detached composite: %v", err)
+	}
+	if err := ed.UpdateBTNode(detC0, func(n *ai.BTNodeDoc) { n.Name = "StepA" }); err != nil {
+		t.Fatalf("UpdateBTNode inside detached subtree: %v", err)
+	}
+	if err := ed.ReorderBTChild(detComp, 0, 1); err != nil {
+		t.Fatalf("ReorderBTChild inside detached subtree: %v", err)
+	}
+	// Wire a child from detached:0/1 onto root directly.
+	if err := ed.WireBTNode("root", detC1); err != nil {
+		t.Fatalf("WireBTNode from detached subtree child to root: %v", err)
+	}
+	// Delete remaining child inside detached:0 and then delete detached:0 itself.
+	if err := ed.RemoveBTNode(detComp+"/0", false); err != nil {
+		t.Fatalf("RemoveBTNode inside detached subtree: %v", err)
+	}
+	if err := ed.RemoveBTNode(detComp, false); err != nil {
+		t.Fatalf("RemoveBTNode detached root: %v", err)
+	}
+
+	// Relinking a multi-child composite under a single-child decorator preserves ALL children (first promoted, extras detached).
+	decID, err := ed.AddBTChildNode("root", ai.BTNodeDoc{Type: ai.BTNodeInverter, Name: "Wrap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compID, err := ed.AddBTChildNode(decID, ai.BTNodeDoc{Type: ai.BTNodeSequence, Name: "Multi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.AddBTChildNode(compID, ai.BTNodeDoc{Type: ai.BTNodeAction, Action: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.AddBTChildNode(compID, ai.BTNodeDoc{Type: ai.BTNodeAction, Action: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.RemoveBTNode(compID, true); err != nil {
+		t.Fatalf("RemoveBTNode(relink multi-child under decorator): %v", err)
+	}
+	// First child promoted to decorator's child; second child preserved as detached:0!
+	m := ed.BehaviorTreeGraphModel()
+	if m.Node(decID+"/c") == nil || m.Node("detached:0") == nil {
+		t.Fatalf("expected promoted child at %s/c and preserved extra at detached:0", decID)
+	}
+	// Detached nodes keep BT dirty and block silent-drop saves until wired or deleted.
+	if !ed.BehaviorTreeDirty() {
+		t.Fatal("expected BehaviorTreeDirty when detached nodes exist")
+	}
+	if _, err := ed.SaveBehaviorTreeYAML(); err == nil {
+		t.Fatal("expected SaveBehaviorTreeYAML to refuse silently dropping detached nodes")
+	}
+	if err := ed.RemoveBTNode("detached:0", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// DetachBTNode detaches without destroying, and Undo restores it.
+	if err := ed.DetachBTNode(decID); err != nil {
+		t.Fatalf("DetachBTNode: %v", err)
+	}
+	if ed.BehaviorTreeGraphModel().Node("detached:0") == nil {
+		t.Fatal("expected DetachBTNode to move subtree into detached:0")
+	}
+	ed.Undo()
+
+	// Non-finite weight guard on weighted_selector.
+	wsID, err := ed.AddBTChildNode("root", ai.BTNodeDoc{Type: ai.BTNodeWeightedSelector, Name: "WS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.AddBTChildNode(wsID, ai.BTNodeDoc{Type: ai.BTNodeAction, Action: "a", Weight: math.NaN()}); err != nil {
+		t.Fatal(err)
+	}
+	// Relative subtree self-cycle and invalid Wait duration diagnostics.
+	subID, err := ed.AddBTChildNode("root", ai.BTNodeDoc{Type: ai.BTNodeSubtree, Path: "./guard.bt.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitID, err := ed.AddBTChildNode("root", ai.BTNodeDoc{Type: ai.BTNodeWait, Duration: "not-a-duration"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasSelfCycle, hasBadWait := false, false
+	for _, dg := range ed.BehaviorTreeDiagnostics() {
+		if dg.NodeID == subID && strings.Contains(dg.Message, "self-cycle") {
+			hasSelfCycle = true
+		}
+		if dg.NodeID == waitID && strings.Contains(dg.Message, "invalid wait duration") {
+			hasBadWait = true
+		}
+	}
+	if !hasSelfCycle || !hasBadWait {
+		t.Fatalf("expected relative self-cycle and invalid wait diagnostics, got %+v", ed.BehaviorTreeDiagnostics())
+	}
+
+	// Typed slice cloning in blackboard defaults does not alias caller slice.
+	vec := []float64{1, 2}
+	var def any = vec
+	if err := ed.AddBTBlackboardKey(ai.BTBlackboardKeyDoc{Key: "spawn_pos", Type: ai.BBTypeVec2, Default: &def}); err != nil {
+		t.Fatal(err)
+	}
+	vec[0] = 999
+	bb := ed.BehaviorTree().Blackboard
+	gotVec := (*bb[len(bb)-1].Default).([]float64)
+	if gotVec[0] != 1 {
+		t.Fatalf("expected cloned typed slice independent of caller mutation, got %v", gotVec)
+	}
+}
+
+func TestYarnHeaderCommentsTitleValidationChoiceDeleteAndDraftInput(t *testing.T) {
+	ed, _ := newTestProjectEditor(t)
+	src := `title: Start // entry passage comment
+url: https://nsgo.games/docs // keep url scheme
+---
+Guide: Hello!
+-> Choice with trailing comment
+    <<jump End>>
+    // comment before next line
+    Guide: Still inside choice!
+===
+
+title: End
+---
+Guide: Bye!
+<<stop>>
+===
+`
+	if err := ed.OpenYarnText(src); err != nil {
+		t.Fatalf("OpenYarnText with header inline comments: %v", err)
+	}
+	doc := ed.YarnDoc()
+	if doc.Passages[0].Title != "Start" {
+		t.Fatalf("expected inline comment stripped from title, got %q", doc.Passages[0].Title)
+	}
+	if len(doc.Passages[0].Headers) != 1 || doc.Passages[0].Headers[0].Value != "https://nsgo.games/docs" {
+		t.Fatalf("expected https:// preserved while stripping comment, got %+v", doc.Passages[0].Headers)
+	}
+
+	// Reserved syntax in passage titles and jump targets must be rejected.
+	for _, bad := range []string{"foo//bar", "a<<b", "a>>b", "---", "==="} {
+		if err := ed.AddYarnPassage(bad, "", "hi"); err == nil {
+			t.Fatalf("expected AddYarnPassage(%q) to fail", bad)
+		}
+		if err := ed.RenameYarnPassage("End", bad); err == nil {
+			t.Fatalf("expected RenameYarnPassage(%q) to fail", bad)
+		}
+		if err := ed.AddYarnJumpEdge("Start", bad, ""); err == nil {
+			t.Fatalf("expected AddYarnJumpEdge(%q) to fail", bad)
+		}
+	}
+
+	// RemoveYarnJumpEdge preserves the enclosing '-> choice' line when further indented lines follow after a comment/blank line.
+	if err := ed.RemoveYarnJumpEdge("Start", 0); err != nil {
+		t.Fatalf("RemoveYarnJumpEdge: %v", err)
+	}
+	if !strings.Contains(ed.YarnDoc().Passages[0].Body, "-> Choice with trailing comment") {
+		t.Fatalf("expected enclosing choice header preserved when choice body continues after comment: %q", ed.YarnDoc().Passages[0].Body)
+	}
+	ed.Undo()
+
+	// UpdateYarnPassage preserves trailing newline while editing; SaveYarnText normalizes cleanly.
+	if err := ed.UpdateYarnPassage("End", "", "Guide: Bye!\n<<stop>>\n"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(ed.YarnDoc().Passages[1].Body, "\n") {
+		t.Fatalf("expected trailing newline preserved in UpdateYarnPassage, got %q", ed.YarnDoc().Passages[1].Body)
+	}
+	if saved, err := ed.SaveYarnText(); err != nil {
+		t.Fatalf("SaveYarnText: %v", err)
+	} else if _, err := dialogue.ParseYarn(saved); err != nil {
+		t.Fatalf("dialogue.ParseYarn on saved text: %v", err)
+	}
+
+	// Syntax error alongside a broken jump must still surface in YarnDiagnostics().
+	if err := ed.UpdateYarnPassage("End", "", "<<jump Missing>>\n<<endif>>"); err != nil {
+		t.Fatal(err)
+	}
+	diags := ed.YarnDiagnostics()
+	hasBroken, hasSyntax := false, false
+	for _, dg := range diags {
+		if strings.Contains(dg.Message, "Missing") {
+			hasBroken = true
+		}
+		if strings.Contains(dg.Message, "endif") {
+			hasSyntax = true
+		}
+	}
+	if !hasBroken || !hasSyntax {
+		t.Fatalf("expected both broken-jump and syntax diagnostics, got %+v", diags)
+	}
+	ed.Undo()
+
+	// UI test: Yarn multiline input uses specInputField (setting Editor.IsTyping while focused) and commits on blur.
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1280, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: true, Locale: "en-US"}))
+	app.Settle()
+	if !app.Exists("id:yarn-body-input") {
+		t.Fatal("expected yarn-body-input to render")
+	}
+	app.Focus("id:yarn-body-input")
+	app.Settle()
+	if !ed.IsTyping() {
+		t.Fatal("expected Editor.IsTyping() == true while yarn-body-input is focused")
+	}
+	app.Type("id:yarn-body-input", "Edited line\n")
+	app.Settle()
+	app.Focus("id:yarn-canvas-wrap")
+	app.Settle()
+	if ed.IsTyping() {
+		t.Fatal("expected Editor.IsTyping() == false after blurring yarn-body-input")
+	}
+	if !strings.Contains(ed.YarnDoc().Passages[len(ed.YarnDoc().Passages)-1].Body, "Edited line") &&
+		!strings.Contains(ed.YarnDoc().Passages[0].Body, "Edited line") {
+		t.Fatalf("expected blur to commit yarn-body-input draft into YarnDoc, got passages=%+v", ed.YarnDoc().Passages)
+	}
+}
+
+func TestNodeGraphCanvasGuardsSymlinksDisconnectedCyclesAndUnsavedMemo(t *testing.T) {
+	// Nil canvas safety.
+	var nilCanvas *editor.NodeGraphCanvas
+	if x, y := nilCanvas.WorldToScreen(10, 20); x != 10 || y != 20 {
+		t.Fatalf("nil WorldToScreen = (%v,%v)", x, y)
+	}
+	if x, y := nilCanvas.ScreenToWorld(10, 20); x != 10 || y != 20 {
+		t.Fatalf("nil ScreenToWorld = (%v,%v)", x, y)
+	}
+
+	// Non-finite guards + MinZoom > MaxZoom + PruneSelection(nil) + EndWireDrag(nil).
+	c := editor.NewNodeGraphCanvas()
+	nan32 := float32(math.NaN())
+	inf32 := float32(math.Inf(1))
+	c.MinZoom = 3
+	c.MaxZoom = 1
+	c.Zoom = nan32
+	c.PanX = inf32
+	c.PanY = nan32
+	c.ZoomAt(1.5, nan32, 10)
+	c.ZoomAt(nan32, 10, 10)
+	if _, _, _, _, vis := c.MinimapRect(nan32, 400); vis {
+		t.Fatal("expected MinimapRect(NaN, 400) to return visible=false")
+	}
+	c.SelectNode("a")
+	c.PruneSelection(nil)
+	if len(c.SelectedNodes) != 0 || c.SelectedEdge != "" {
+		t.Fatal("expected PruneSelection(nil) to clear selection")
+	}
+
+	// Disconnected cycle spreads across distinct ranks in AutoLayoutGraph.
+	cycModel := &editor.NodeGraphModel{
+		LayoutDir: editor.GraphLayoutLeftToRight,
+		Nodes: []editor.GraphNode{
+			{ID: "root", Entry: true, W: 160, H: 70},
+			{ID: "c1", W: 160, H: 70},
+			{ID: "c2", W: 160, H: 70},
+		},
+		Edges: []editor.GraphEdge{
+			{ID: "e1", FromNode: "c1", ToNode: "c2"},
+			{ID: "e2", FromNode: "c2", ToNode: "c1"},
+		},
+	}
+	pos := editor.AutoLayoutGraph(cycModel)
+	if pos["c1"].X == pos["c2"].X {
+		t.Fatalf("expected disconnected cycle nodes c1 and c2 in distinct columns, got c1=%v c2=%v", pos["c1"], pos["c2"])
+	}
+
+	// BeginMinimapDrag snapshots bounds cleanly.
+	editor.ApplyGraphPositions(cycModel, pos)
+	c.FitAll(cycModel, 800, 400)
+	mmX, mmY, mmW, mmH, vis := c.MinimapRect(800, 400)
+	if !vis || !c.BeginMinimapDrag(cycModel, mmX+mmW*0.8, mmY+mmH*0.5, 800, 400) {
+		t.Fatal("BeginMinimapDrag failed")
+	}
+	c.PanFromMinimapPoint(cycModel, mmX+mmW*0.2, mmY+mmH*0.5, 800, 400)
+	c.EndMinimapDrag()
+	if c.MinimapDrag {
+		t.Fatal("expected MinimapDrag=false after EndMinimapDrag")
+	}
+
+	// Symlink containment check for .nsgo directory on SaveGraphLayout / LoadGraphLayout.
+	ed, dir := newTestProjectEditor(t)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, ".nsgo")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := ed.SaveGraphLayout("anim/hero.animgraph.yaml", pos); err == nil {
+		t.Fatal("expected SaveGraphLayout to refuse symlinked .nsgo directory")
+	}
+	if loaded := ed.LoadGraphLayout("anim/hero.animgraph.yaml"); loaded != nil {
+		t.Fatalf("expected LoadGraphLayout to refuse symlinked .nsgo directory, got %v", loaded)
+	}
+
+	// Multi-node atomic deletion via Delete key on Yarn canvas removes all selected nodes in one undo step.
+	if err := ed.OpenYarnText(sampleYarnText); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddYarnPassage("Extra1", "", "One."); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddYarnPassage("Extra2", "", "Two."); err != nil {
+		t.Fatal(err)
+	}
+	ed.YarnCanvas().SelectNode("Extra1")
+	ed.YarnCanvas().ToggleSelectNode("Extra2")
+	desktopEnv := nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: true, Locale: "en-US"})
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		rev := core.NewSignal(cx, uint64(0))
+		return editor.YarnPanelView(cx, ed, rev)
+	}, nsgotest.Size(1120, 500), desktopEnv)
+	app.Focus("id:yarn-canvas-wrap")
+	app.Key("Delete")
+	if len(ed.YarnDoc().Passages) != 3 {
+		t.Fatalf("expected multi-node Delete to remove both Extra1 and Extra2 in one step, got %d passages", len(ed.YarnDoc().Passages))
+	}
+	ed.Undo()
+	if len(ed.YarnDoc().Passages) != 5 {
+		t.Fatalf("expected single Undo to restore both deleted passages, got %d passages", len(ed.YarnDoc().Passages))
+	}
+
+	// Verify unsavedMemo reflects AnimGraphDirty, BehaviorTreeDirty, and YarnDirty in the editor toolbar/title.
+	edUnsaved, _ := newTestProjectEditor(t)
+	_ = edUnsaved.SetAutoSave(false)
+	fullApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, edUnsaved)
+	}, nsgotest.Size(1280, 760), desktopEnv)
+	fullApp.Settle()
+	if fullApp.Exists("id:toolbar-unsaved") || strings.Contains(fullApp.Title, "*") {
+		t.Fatalf("expected clean editor without unsaved marker, title=%q", fullApp.Title)
+	}
+	fullApp.Post(func() {
+		if err := edUnsaved.OpenYarnText(sampleYarnText); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := edUnsaved.AddYarnPassage("DirtyCheck", "", "Hi."); err != nil {
+			t.Error(err)
+		}
+	})
+	fullApp.Settle()
+	if !fullApp.Exists("id:toolbar-unsaved") || !strings.Contains(fullApp.Title, "*") {
+		t.Fatalf("expected unsavedMemo to show unsaved marker for dirty Yarn doc, marker=%v title=%q", fullApp.Exists("id:toolbar-unsaved"), fullApp.Title)
+	}
+	fullApp.Post(func() {
+		edUnsaved.CloseYarn()
+		if err := edUnsaved.OpenBehaviorTreeYAML([]byte(sampleBTYAML)); err != nil {
+			t.Error(err)
+			return
+		}
+		var flagDefault any = true
+		if err := edUnsaved.AddBTBlackboardKey(ai.BTBlackboardKeyDoc{Key: "flag", Type: "bool", Default: &flagDefault}); err != nil {
+			t.Error(err)
+		}
+	})
+	fullApp.Settle()
+	if !fullApp.Exists("id:toolbar-unsaved") || !strings.Contains(fullApp.Title, "*") {
+		t.Fatalf("expected unsavedMemo to show unsaved marker for dirty Behavior Tree doc, marker=%v title=%q", fullApp.Exists("id:toolbar-unsaved"), fullApp.Title)
+	}
+	fullApp.Post(func() {
+		edUnsaved.CloseBehaviorTree()
+		if err := edUnsaved.OpenAnimGraphYAML([]byte(sampleAnimGraphYAML)); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := edUnsaved.AddAnimGraphState("locomotion", resource.AnimGraphState{Name: "Sprint", Clip: "sprint"}); err != nil {
+			t.Error(err)
+		}
+	})
+	fullApp.Settle()
+	if !fullApp.Exists("id:toolbar-unsaved") || !strings.Contains(fullApp.Title, "*") {
+		t.Fatalf("expected unsavedMemo to show unsaved marker for dirty AnimGraph doc, marker=%v title=%q", fullApp.Exists("id:toolbar-unsaved"), fullApp.Title)
 	}
 }

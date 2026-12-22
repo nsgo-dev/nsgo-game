@@ -1031,12 +1031,14 @@ strings:
   bake3d.section.render: Offline Render
   bake3d.texelsPerUnit: Texels / Unit
   bake3d.title: 3D Bake, Render & Export
+  bt.addBlackboardKey: Add blackboard key
   bt.addComposite: + Composite
   bt.addDecorator: + Decorator
   bt.addLeaf: + Leaf
   bt.blackboard: BLACKBOARD
   bt.meta: · {keys} blackboard keys
   bt.noBlackboard: No blackboard keys
+  bt.removeBlackboardKey: Remove blackboard key {key}
   bt.selectedNode: NODE
   buildRelease.actionBuild: Build
   buildRelease.actionResume: Resume
