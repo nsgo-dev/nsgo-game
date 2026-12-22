@@ -2,9 +2,13 @@ package scenemodel
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"image"
 	"math"
+	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -360,6 +364,8 @@ struct SmToonParams {
 	face_smooth: f32,
 	face_map_right: f32,
 	face_map_left: f32,
+	shade_direct_on: bool,
+	shade_direct: vec3<f32>,
 }
 
 // sm_toon_oct_decode matches octDecode24.
@@ -477,7 +483,12 @@ fn sm_toon_light(n: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, vis: f32, base
 	} else {
 		band = sm_toon_band(dot(n, l), vis, p);
 	}
-	var c = base_color * (radiance * sm_toon_tint(band, p, key));
+	var c: vec3<f32>;
+	if (p.shade_direct_on && (!p.key_only || key)) {
+		c = mix(p.shade_direct, base_color, band) * radiance;
+	} else {
+		c = base_color * (radiance * sm_toon_tint(band, p, key));
+	}
 	if (p.spec.r + p.spec.g + p.spec.b > 0.0) {
 		c = c + p.spec * radiance * sm_toon_specular(n, l, vis, p);
 	}
@@ -688,6 +699,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	toon.face_smooth = f32((face_bits >> 1u) & 2047u) / 4094.0;
 	toon.face_map_right = face_map_right;
 	toon.face_map_left = face_map_left;
+	toon.shade_direct_on = false;
+	toon.shade_direct = vec3<f32>(0.0, 0.0, 0.0);
 	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, toon, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
@@ -803,4 +816,629 @@ func (r *Renderer) ensureToonPipelines() error {
 		return err
 	}
 	return r.ensureToonPipelineGroups(r.toonPipeGroups[1], true)
+}
+
+// --- Extended MToon 1.0 shader and per-part GPU map array (VRMC_materials_mtoon) ---
+
+const (
+	mtoonTexShade = iota
+	mtoonTexShift
+	mtoonTexMatcap
+	mtoonTexRim
+	mtoonTexUVMask
+	mtoonTexCount
+)
+
+const mtoonUniformSize = 7 * 16 // 112 bytes
+
+type mtoonTexKey [mtoonTexCount]*Texture
+
+type mtoonPartGPU struct {
+	matSlot uint32
+	texKey  mtoonTexKey
+	uniform *gpu.Buffer
+	mapTex  *gpu.Texture
+	sampler *sharedSampler
+	group   *gpu.BindGroup
+	layers  [mtoonTexCount]float32
+	bytes   uint64
+}
+
+// drawsMToonExtended reports whether m needs the extended MToon pipeline
+// (shadeMultiplyTexture, shadingShiftTexture, matcapTexture, rimMultiplyTexture,
+// colored parametric rim, GI equalization, or UV animation).
+func drawsMToonExtended(m *Material) bool {
+	if !drawsToon(m) {
+		return false
+	}
+	t := &m.Toon
+	return t.ShadeMultiplyTexture != nil ||
+		t.ShadingShiftTexture != nil ||
+		t.MatcapTexture != nil ||
+		t.RimMultiplyTexture != nil ||
+		t.UVAnimationMaskTexture != nil ||
+		t.UVAnimationScrollX != 0 ||
+		t.UVAnimationScrollY != 0 ||
+		t.UVAnimationRotation != 0 ||
+		t.GIEqualization > 0 ||
+		t.RimColor != (math3d.Vec3{})
+}
+
+func mtoonTextures(t *ToonShading) mtoonTexKey {
+	return mtoonTexKey{
+		mtoonTexShade:  t.ShadeMultiplyTexture,
+		mtoonTexShift:  t.ShadingShiftTexture,
+		mtoonTexMatcap: t.MatcapTexture,
+		mtoonTexRim:    t.RimMultiplyTexture,
+		mtoonTexUVMask: t.UVAnimationMaskTexture,
+	}
+}
+
+func encodeMToonUniform(m *Material, layers [mtoonTexCount]float32, dst []byte) []byte {
+	if cap(dst) < mtoonUniformSize {
+		dst = make([]byte, mtoonUniformSize)
+	} else {
+		dst = dst[:mtoonUniformSize]
+	}
+	t := &m.Toon
+	hasShadeDirect := float32(0)
+	if t.ShadeMultiplyTexture != nil {
+		hasShadeDirect = 1
+	}
+	hasRimColor := float32(0)
+	if t.RimColor != (math3d.Vec3{}) || t.RimMultiplyTexture != nil {
+		hasRimColor = 1
+	}
+	rimColor := t.RimColor
+	if rimColor == (math3d.Vec3{}) && t.Rim > 0 {
+		rimColor = math3d.Vec3{X: t.Rim, Y: t.Rim, Z: t.Rim}
+	}
+	rimPower := t.RimFresnelPower
+	if rimPower <= 0 && t.RimMultiplyTexture != nil && t.RimColor == (math3d.Vec3{}) {
+		rimPower = 5
+	}
+	hasMatcap := float32(0)
+	if t.MatcapTexture != nil {
+		hasMatcap = 1
+	}
+	vals := [28]float32{
+		// shade_color
+		max(t.ShadeColor.X, 0), max(t.ShadeColor.Y, 0), max(t.ShadeColor.Z, 0), hasShadeDirect,
+		// matcap_gi
+		max(t.MatcapFactor.X, 0), max(t.MatcapFactor.Y, 0), max(t.MatcapFactor.Z, 0), toonUnit(t.GIEqualization),
+		// rim_params
+		max(rimColor.X, 0), max(rimColor.Y, 0), max(rimColor.Z, 0), max(rimPower, 0),
+		// shift_rimlift
+		t.ShadingShiftTextureScale, t.RimLift, hasRimColor, hasMatcap,
+		// uv_anim
+		t.UVAnimationScrollX, t.UVAnimationScrollY, t.UVAnimationRotation, t.UVAnimationTime,
+		// layers: shade, shift, matcap, rim (each layer+1, 0 when absent)
+		layers[mtoonTexShade], layers[mtoonTexShift], layers[mtoonTexMatcap], layers[mtoonTexRim],
+		// layers2: uv_mask (layer+1, 0 when absent)
+		layers[mtoonTexUVMask], 0, 0, 0,
+	}
+	for i, v := range vals {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			v = 0
+		}
+		binary.LittleEndian.PutUint32(dst[i*4:], math.Float32bits(v))
+	}
+	return dst
+}
+
+const mtoonExtWGSL = `
+struct SmMToonUniform {
+	shade_color: vec4<f32>,
+	matcap_gi: vec4<f32>,
+	rim_params: vec4<f32>,
+	shift_rimlift: vec4<f32>,
+	uv_anim: vec4<f32>,
+	layers: vec4<f32>,
+	layers2: vec4<f32>,
+}
+
+@group(3) @binding(8) var<uniform> mtoon: SmMToonUniform;
+@group(3) @binding(9) var mtoon_maps_tex: texture_2d_array<f32>;
+@group(3) @binding(10) var mtoon_maps_samp: sampler;
+
+fn sm_mtoon_srgb_ch(c: f32) -> f32 {
+	if (c <= 0.04045) {
+		return c / 12.92;
+	}
+	return pow((c + 0.055) / 1.055, 2.4);
+}
+
+fn sm_mtoon_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(sm_mtoon_srgb_ch(c.x), sm_mtoon_srgb_ch(c.y), sm_mtoon_srgb_ch(c.z));
+}
+
+fn sm_mtoon_sample_layer(layer: f32, uv: vec2<f32>, def: vec4<f32>) -> vec4<f32> {
+	let idx = max(i32(layer + 0.5) - 1, 0);
+	let s = textureSample(mtoon_maps_tex, mtoon_maps_samp, uv, idx);
+	return select(def, s, layer > 0.5);
+}
+`
+
+const mtoonFragmentBodyWGSL = `
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+	let uv_mask = sm_mtoon_sample_layer(mtoon.layers2.x, in.uv, vec4<f32>(1.0, 1.0, 1.0, 1.0)).b;
+	var anim_uv = in.uv;
+	let uv_time = mtoon.uv_anim.w;
+	if (uv_time != 0.0 && (mtoon.uv_anim.x != 0.0 || mtoon.uv_anim.y != 0.0 || mtoon.uv_anim.z != 0.0)) {
+		let t = uv_time * uv_mask;
+		let angle = mtoon.uv_anim.z * t;
+		if (angle != 0.0) {
+			let p = anim_uv - vec2<f32>(0.5, 0.5);
+			let ca = cos(angle);
+			let sa = sin(angle);
+			anim_uv = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca) + vec2<f32>(0.5, 0.5);
+		}
+		anim_uv = anim_uv + vec2<f32>(mtoon.uv_anim.x * t, mtoon.uv_anim.y * t);
+	}
+
+	// Sample every texture in uniform control flow before discards.
+	let texel = sample_base_color(anim_uv, in.local_pos, in.local_normal);
+	let emissive_texel = sample_emissive(anim_uv, in.local_pos, in.local_normal);
+	let face_map_right = textureSample(occlusion_tex, occlusion_samp, anim_uv).r;
+	let face_map_left = textureSample(occlusion_tex, occlusion_samp, vec2<f32>(1.0 - anim_uv.x, anim_uv.y)).r;
+	let shade_raw = sm_mtoon_sample_layer(mtoon.layers.x, anim_uv, vec4<f32>(1.0, 1.0, 1.0, 1.0));
+	let shift_val = sm_mtoon_sample_layer(mtoon.layers.y, anim_uv, vec4<f32>(0.0, 0.0, 0.0, 1.0)).r;
+	let rim_raw = sm_mtoon_sample_layer(mtoon.layers.w, anim_uv, vec4<f32>(1.0, 1.0, 1.0, 1.0));
+
+	var n = normalize(in.world_normal);
+	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+		n = -n;
+	}
+	let vn_raw = (camera.view * vec4<f32>(n, 0.0)).xyz;
+	let vn_len = length(vn_raw);
+	var vn = vec3<f32>(0.0, 0.0, 1.0);
+	if (vn_len > 0.00001) {
+		vn = vn_raw / vn_len;
+	}
+	let mc_uv = clamp(vec2<f32>(vn.x * 0.5 + 0.5, 0.5 - vn.y * 0.5), vec2<f32>(0.001, 0.001), vec2<f32>(0.999, 0.999));
+	let matcap_raw = sm_mtoon_sample_layer(mtoon.layers.z, mc_uv, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+
+	let base = pbr_draw.base_color * texel;
+	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
+		discard;
+	}
+	if ((pbr_draw.visibility.y & 65536u) != 0u && base.a <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
+		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
+			discard;
+		}
+	}
+
+	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
+	var dir_vis: f32 = 1.0;
+	if (scene_env.params.z > 0.5) {
+		dir_vis = scene_dir_shadow(in.world_pos, n);
+	}
+	var pt_vis: f32 = 1.0;
+	if (scene_env.params.w > 0.5) {
+		pt_vis = sample_point_shadow(in.world_pos, n);
+	}
+	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
+	if (scene_env.extra.x > 0.5) {
+		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+	}
+
+	var toon: SmToonParams;
+	toon.bands = f32((pbr_draw.visibility.w & 7u) + 1u);
+	toon.key_only = (pbr_draw.visibility.w & 8u) != 0u;
+	let base_threshold = f32(pbr_draw.visibility.w >> 16u) / 65535.0 * 2.0 - 1.0;
+	toon.threshold = clamp(base_threshold - shift_val * mtoon.shift_rimlift.x, -1.0, 0.999);
+	toon.smoothness = pbr_draw.ext_params.w;
+	toon.shadow = pbr_draw.ext_params.xyz;
+	let spec = pbr_draw.normal_matrix[3];
+	let spec_bits = u32(spec.w);
+	toon.spec = spec.xyz;
+	toon.spec_size = f32(spec_bits & 4095u) / 4095.0;
+	toon.spec_smooth = f32((spec_bits >> 12u) & 2047u) / 4094.0;
+	toon.spec_strands = f32(spec_bits >> 23u);
+	toon.view = view_dir;
+	toon.axis = pbr_draw.model[1].xyz / max(length(pbr_draw.model[1].xyz), 0.000001);
+	let face_bits = u32(pbr_draw.normal_matrix[2].w);
+	toon.face_on = (face_bits & 1u) != 0u;
+	toon.face_forward = sm_toon_oct_decode(pbr_draw.normal_matrix[0].w);
+	toon.face_right = sm_toon_oct_decode(pbr_draw.normal_matrix[1].w);
+	toon.face_smooth = f32((face_bits >> 1u) & 2047u) / 4094.0;
+	toon.face_map_right = face_map_right;
+	toon.face_map_left = face_map_left;
+	toon.shade_direct_on = mtoon.shade_color.w > 0.5;
+	let shade_lin = select(vec3<f32>(1.0, 1.0, 1.0), sm_mtoon_srgb_to_linear(shade_raw.rgb), mtoon.layers.x > 0.5);
+	toon.shade_direct = mtoon.shade_color.rgb * shade_lin;
+
+	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
+	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
+	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, toon, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
+	if (probe_ibl.params.x > 0.0) {
+		let sh_dir = evaluate_probe_irradiance_sh(n);
+		let sh_uni = max(probe_ibl.sh[0].xyz * 0.28209479, vec3<f32>(0.0, 0.0, 0.0));
+		let sh_gi = mix(sh_dir, sh_uni, mtoon.matcap_gi.w);
+		lit = lit + base.rgb * (sh_gi * (0.31830989 * probe_ibl.params.x * ssao));
+	}
+	if (mtoon.shift_rimlift.z > 0.5) {
+		let rim_fresnel = pow(clamp(1.0 - clamp(dot(n, view_dir), 0.0, 1.0) + mtoon.shift_rimlift.y, 0.0, 1.0), max(mtoon.rim_params.w, 0.00001));
+		let rim_lin = select(vec3<f32>(1.0, 1.0, 1.0), sm_mtoon_srgb_to_linear(rim_raw.rgb), mtoon.layers.w > 0.5);
+		lit = lit + mtoon.rim_params.xyz * rim_lin * rim_fresnel;
+	} else if (rim_strength > 0.0) {
+		let rim = sm_toon_smoothstep(0.61, 0.69, 1.0 - clamp(dot(n, view_dir), 0.0, 1.0));
+		lit = lit + vec3<f32>(rim_strength * rim);
+	}
+	if (mtoon.shift_rimlift.w > 0.5) {
+		let mc_lin = sm_mtoon_srgb_to_linear(matcap_raw.rgb);
+		lit = lit + mtoon.matcap_gi.xyz * mc_lin;
+	}
+	lit = lit + pbr_draw.emissive.rgb * emissive_texel.rgb;
+	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+`
+
+func mtoonShaderWGSL(fallback, linear, colored bool) string {
+	clustered, tail := toonClusteredStorageWGSL, litFragmentTailWGSL
+	if fallback {
+		clustered = toonClusteredFallbackWGSL
+	}
+	if linear {
+		tail = linearFragmentTailWGSL
+	}
+	return shaderPreludeWGSL(fallback, colored) + toonLightingWGSL + clustered + mtoonExtWGSL + coloredBaseExpr(mtoonFragmentBodyWGSL, colored) + tail
+}
+
+func (r *Renderer) ensureMToonTexLayout() error {
+	if r.mtoonTexLayout != nil {
+		return nil
+	}
+	baseCount := uint32(2 * (1 + materialMapCount))
+	entries := make([]gpu.BindGroupLayoutEntry, 0, baseCount+3)
+	for b := uint32(0); b < baseCount; b += 2 {
+		entries = append(entries,
+			gpu.BindGroupLayoutEntry{Binding: b, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			gpu.BindGroupLayoutEntry{Binding: b + 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler})
+	}
+	entries = append(entries,
+		gpu.BindGroupLayoutEntry{Binding: baseCount, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		gpu.BindGroupLayoutEntry{Binding: baseCount + 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		gpu.BindGroupLayoutEntry{Binding: baseCount + 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+	)
+	var err error
+	if r.mtoonTexLayout, err = r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label:   r.label + ".material.mtoon",
+		Entries: entries,
+	}); err != nil {
+		return fmt.Errorf("scenemodel: mtoon texture layout: %w", err)
+	}
+	return nil
+}
+
+func (r *Renderer) createMToonPipelineGroup(g int, colored bool) error {
+	if err := r.ensureMToonTexLayout(); err != nil {
+		return err
+	}
+	label, opts := r.label, r.opts
+	fallback := r.clustered != nil && r.clustered.IsFallback()
+	mod, err := r.litShaderModule(mtoonShaderWGSL(fallback, opts.LinearOutput, colored))
+	if err != nil {
+		return fmt.Errorf("scenemodel: compile mtoon shader: %w", err)
+	}
+	depthFormat := opts.DepthFormat
+	if depthFormat == gpu.FormatUndefined {
+		depthFormat = gpu.FormatDepth24Plus
+	}
+	layouts := make([]*gpu.BindGroupLayout, BaseColorGroup+1)
+	layouts[render3d.CameraGroup] = r.cam.Layout()
+	layouts[render3d.LightGroup] = r.sceneLayout
+	layouts[render3d.PBRDrawGroup] = r.drawLayout
+	layouts[BaseColorGroup] = r.mtoonTexLayout
+	base, frontFace := g<<3, gpu.FrontCCW
+	if base&mirroredPipeline != 0 {
+		frontFace = gpu.FrontCW
+	}
+	vertexLayout, suffix := render3d.MeshVertexLayout(), ".mtoon"
+	if colored {
+		vertexLayout, suffix = render3d.ColoredVertexLayout(), ".colored.mtoon"
+	}
+	c := toonPipeIndex(colored)
+	for id := base; id < base+8; id++ {
+		if id&unlitPipeline != 0 {
+			continue
+		}
+		cull, depth := pipelineState(id, depthFormat)
+		target := gpu.ColorTargetState{Format: r.colorFormatFor(ShadingLit), WriteMask: gpu.ColorWriteAll}
+		if id&2 != 0 {
+			target.Blend = gpu.BlendAlpha()
+		}
+		pipe, err := r.createPartPipeline(gpu.PipelineDesc{
+			Label:         fmt.Sprintf("%s.pipeline.%d%s", label, id, suffix),
+			Layouts:       layouts,
+			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+			VertexBuffers: []gpu.VertexBufferLayout{vertexLayout},
+			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
+			DepthStencil:  depth,
+			Targets:       []gpu.ColorTargetState{target},
+			SampleCount:   r.sampleCountFor(ShadingLit),
+			Retained:      opts.Retained,
+		})
+		if err != nil {
+			return fmt.Errorf("scenemodel: mtoon pipeline %d: %w", id, err)
+		}
+		r.mtoonPipes[c][litPipeIndex(uint32(id))] = pipe
+	}
+	return nil
+}
+
+func (r *Renderer) ensureMToonPipelineGroups(groups uint16, colored bool) error {
+	c := toonPipeIndex(colored)
+	for g := 0; g < pipelineIDs>>3; g++ {
+		if groups&(1<<g) == 0 || r.mtoonPipes[c][g<<2] != nil {
+			continue
+		}
+		if err := r.createMToonPipelineGroup(g, colored); err != nil {
+			for id := g << 2; id < g<<2+4; id++ {
+				if p := r.mtoonPipes[c][id]; p != nil {
+					_ = p.Close()
+					r.mtoonPipes[c][id] = nil
+				}
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Renderer) ensureMToonPipelines() error {
+	if err := r.ensureMToonPipelineGroups(r.mtoonPipeGroups[0], false); err != nil {
+		return err
+	}
+	return r.ensureMToonPipelineGroups(r.mtoonPipeGroups[1], true)
+}
+
+func (r *Renderer) buildMToonMapArray(obj string, ts mtoonTexKey) (*gpu.Texture, *sharedSampler, [mtoonTexCount]float32, uint64, error) {
+	var layerOf [mtoonTexCount]int
+	var imgs [mtoonTexCount]image.Image
+	var first *Texture
+	w, h := 1, 1
+	n := 0
+	for i, t := range ts {
+		layerOf[i] = -1
+		if t == nil {
+			continue
+		}
+		img := t.Image
+		if img == nil && t.KTX2 != nil {
+			dec, err := ktx2.DecodeRGBA(t.KTX2.Bytes, 0)
+			if err != nil {
+				return nil, nil, [mtoonTexCount]float32{}, 0, fmt.Errorf("scenemodel: object %q mtoon texture %s: decode KTX2: %w", obj, t.Name, err)
+			}
+			img = dec
+		}
+		if img == nil || img.Bounds().Empty() {
+			return nil, nil, [mtoonTexCount]float32{}, 0, fmt.Errorf("scenemodel: object %q mtoon texture %s: no image", obj, t.Name)
+		}
+		imgs[i] = img
+		layerOf[i] = n
+		n++
+		w, h = max(w, img.Bounds().Dx()), max(h, img.Bounds().Dy())
+		if first == nil {
+			first = t
+		}
+	}
+	if maxSide := int(r.dev.Limits().MaxTextureDimension2D); maxSide > 0 {
+		for w > maxSide || h > maxSide {
+			w, h = max(w/2, 1), max(h/2, 1)
+		}
+	}
+	arrayLayers := max(n, 1)
+	tex, err := r.dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     fmt.Sprintf("%s.mtoonmaps.%s", r.label, obj),
+		Dimension: gpu.Dim2DArray,
+		Width:     uint32(w),
+		Height:    uint32(h),
+		Layers:    uint32(arrayLayers),
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA8Unorm,
+		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+		Retained:  r.opts.Retained,
+	})
+	if err != nil {
+		return nil, nil, [mtoonTexCount]float32{}, 0, fmt.Errorf("scenemodel: object %q mtoon maps: %w", obj, err)
+	}
+	var totalBytes uint64
+	if n == 0 {
+		white := []byte{255, 255, 255, 255}
+		r.dev.WriteTextureMip(tex, 0, 0, white, 4)
+		totalBytes = 4
+	} else {
+		for i, img := range imgs {
+			if img == nil {
+				continue
+			}
+			pix := lobeMapPixels(img, w, h)
+			r.dev.WriteTextureMip(tex, 0, uint32(layerOf[i]), pix, uint32(4*w))
+			totalBytes += uint64(len(pix))
+		}
+	}
+	sampOpts := render3d.SamplerLinearRepeat()
+	if first != nil {
+		sampOpts = first.Sampler
+	}
+	ss, err := r.acquireSampler(sampOpts)
+	if err != nil {
+		_ = tex.Close()
+		return nil, nil, [mtoonTexCount]float32{}, 0, fmt.Errorf("scenemodel: object %q mtoon sampler: %w", obj, err)
+	}
+	var layerFloats [mtoonTexCount]float32
+	for i, l := range layerOf {
+		layerFloats[i] = float32(l + 1)
+	}
+	r.residentTextureBytes += totalBytes
+	return tex, ss, layerFloats, totalBytes, nil
+}
+
+func (r *Renderer) closeMToonPart(mp *mtoonPartGPU) error {
+	if mp == nil {
+		return nil
+	}
+	var err error
+	if mp.group != nil {
+		err = errors.Join(err, mp.group.Close())
+	}
+	if mp.uniform != nil {
+		err = errors.Join(err, mp.uniform.Close())
+	}
+	if mp.mapTex != nil {
+		err = errors.Join(err, mp.mapTex.Close())
+	}
+	if mp.sampler != nil {
+		r.releaseSampler(mp.sampler)
+	}
+	r.residentTextureBytes -= min(r.residentTextureBytes, mp.bytes)
+	return err
+}
+
+func (r *Renderer) syncMToonPart(pr *partRecord, matSlot uint32, writeGPU bool) error {
+	if pr == nil || pr.part == nil || int(matSlot) >= len(r.materials) {
+		return nil
+	}
+	sm := r.materials[matSlot]
+	if sm == nil {
+		return nil
+	}
+	if err := r.ensureMToonTexLayout(); err != nil {
+		return err
+	}
+	if r.mtoonParts == nil {
+		r.mtoonParts = make(map[*Part]*mtoonPartGPU)
+	}
+	ts := mtoonTextures(&pr.part.Material.Toon)
+	mp := r.mtoonParts[pr.part]
+	if mp == nil || mp.texKey != ts || mp.matSlot != matSlot {
+		if mp != nil {
+			_ = r.closeMToonPart(mp)
+			delete(r.mtoonParts, pr.part)
+		}
+		tex, ss, layers, bytes, err := r.buildMToonMapArray(pr.drawable.Object, ts)
+		if err != nil {
+			return err
+		}
+		enc := encodeMToonUniform(&pr.part.Material, layers, nil)
+		buf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
+			Label:    fmt.Sprintf("%s.mtoon.u.%s", r.label, pr.drawable.Object),
+			Size:     mtoonUniformSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     enc,
+			Retained: r.opts.Retained,
+		})
+		if err != nil {
+			_ = tex.Close()
+			r.releaseSampler(ss)
+			r.residentTextureBytes -= min(r.residentTextureBytes, bytes)
+			return err
+		}
+		baseCount := uint32(2 * (1 + materialMapCount))
+		entries := append(r.materialBaseEntries(sm),
+			gpu.BindGroupEntry{Binding: baseCount, Buffer: buf, Size: mtoonUniformSize},
+			gpu.BindGroupEntry{Binding: baseCount + 1, Texture: tex},
+			gpu.BindGroupEntry{Binding: baseCount + 2, Sampler: ss.gpu.Sampler()},
+		)
+		bg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+			Label:   fmt.Sprintf("%s.mtoon.bg.%s", r.label, pr.drawable.Object),
+			Layout:  r.mtoonTexLayout,
+			Entries: entries,
+		})
+		if err != nil {
+			_ = buf.Close()
+			_ = tex.Close()
+			r.releaseSampler(ss)
+			r.residentTextureBytes -= min(r.residentTextureBytes, bytes)
+			return err
+		}
+		mp = &mtoonPartGPU{
+			matSlot: matSlot,
+			texKey:  ts,
+			uniform: buf,
+			mapTex:  tex,
+			sampler: ss,
+			group:   bg,
+			layers:  layers,
+			bytes:   bytes,
+		}
+		r.mtoonParts[pr.part] = mp
+		return nil
+	}
+	if writeGPU {
+		var scratch [mtoonUniformSize]byte
+		enc := encodeMToonUniform(&pr.part.Material, mp.layers, scratch[:])
+		r.dev.WriteBuffer(mp.uniform, 0, enc)
+	}
+	return nil
+}
+
+func (r *Renderer) mtoonPartFor(p *Part) *mtoonPartGPU {
+	if r == nil || p == nil || r.mtoonParts == nil {
+		return nil
+	}
+	return r.mtoonParts[p]
+}
+
+func (r *Renderer) closeMToonResources() error {
+	var err error
+	for p, mp := range r.mtoonParts {
+		err = errors.Join(err, r.closeMToonPart(mp))
+		delete(r.mtoonParts, p)
+	}
+	r.mtoonParts = nil
+	for _, set := range r.mtoonPipes {
+		for _, p := range set {
+			if p != nil {
+				err = errors.Join(err, p.Close())
+			}
+		}
+	}
+	if r.mtoonTexLayout != nil {
+		err = errors.Join(err, r.mtoonTexLayout.Close())
+		r.mtoonTexLayout = nil
+	}
+	return err
+}
+
+func (r *Renderer) sortByRenderQueueOffset(draws []render3d.ResolvedDraw) {
+	hasOffset := false
+	for _, rd := range draws {
+		if rd.PipelineID == fogVolumePipelineID {
+			continue
+		}
+		if pr := r.partRecordFor(rd.ID); pr != nil && pr.part != nil && pr.part.Material.RenderQueueOffset != 0 {
+			hasOffset = true
+			break
+		}
+	}
+	if !hasOffset {
+		return
+	}
+	queueOf := func(rd render3d.ResolvedDraw) int {
+		if rd.PipelineID == fogVolumePipelineID {
+			return 0
+		}
+		if pr := r.partRecordFor(rd.ID); pr != nil && pr.part != nil {
+			return pr.part.Material.RenderQueueOffset
+		}
+		return 0
+	}
+	slices.SortStableFunc(draws, func(a, b render3d.ResolvedDraw) int {
+		qa, qb := queueOf(a), queueOf(b)
+		if qa < qb {
+			return -1
+		}
+		if qa > qb {
+			return 1
+		}
+		return 0
+	})
 }

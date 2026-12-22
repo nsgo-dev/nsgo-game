@@ -181,7 +181,9 @@ type Document struct {
 	Animations         []Animation
 	// XMPPackets holds the JSON-LD metadata packets declared in root extensions.KHR_xmp_json_ld.packets.
 	XMPPackets []XMPPacket
-	Extras     json.RawMessage
+	// VRM holds the parsed root VRMC_vrm (specVersion "1.0") extension when present.
+	VRM    *VRM1
+	Extras json.RawMessage
 	// Extensions keeps root-level glTF extension payloads by name.
 	Extensions map[string]json.RawMessage
 
@@ -358,6 +360,9 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 	if err := doc.loadXMP(); err != nil {
 		return nil, jsonData, err
 	}
+	if err := doc.loadVRM(); err != nil {
+		return nil, jsonData, err
+	}
 	if err := doc.ComputeWorldMatrices(); err != nil {
 		return nil, jsonData, loaderr.Errorf("nodes", fixGLTF, "%w", err)
 	}
@@ -367,12 +372,15 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 		case "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_ior", extMaterialsClearcoat, extMaterialsTransmission, extMaterialsSheen, extMaterialsDiffuseTransmission, extMaterialsVolume, ExtVRMCMaterialsMToon, extTextureBasisU, ExtTextureWebP,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
 			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual, ExtMSFTLOD,
-			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer, ExtXMPJSONLD:
+			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtVRMCVRM, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer, ExtXMPJSONLD:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {
 				validatedSpringBone = true
 				if _, err := doc.SpringBone(); err != nil {
 					return nil, jsonData, err
 				}
+			}
+			if ext == ExtVRMCVRM && doc.VRM == nil {
+				return nil, jsonData, loaderr.Errorf(loaderr.Path("extensionsRequired", i), fixVRMCVRM, "gltf: %s is listed in extensionsRequired but missing from root extensions", ExtVRMCVRM)
 			}
 		default:
 			// Loading without it would silently substitute zeros or defaults for the data the extension supplies (other texture or mesh compression…).
@@ -422,7 +430,7 @@ func LoadFSWithOptions(fsys fs.FS, path string, opts LoadOptions) (*Document, er
 	if err != nil {
 		return nil, loaderr.Locate(err, path, nil, "check that the model exists at this path and can be read")
 	}
-	if strings.EqualFold(pathpkg.Ext(cleanPath), ".glb") {
+	if ext := pathpkg.Ext(cleanPath); strings.EqualFold(ext, ".glb") || strings.EqualFold(ext, ".vrm") {
 		if err := glbFileError(data); err != nil {
 			return nil, loaderr.Locate(err, path, nil, fixNotGLB)
 		}

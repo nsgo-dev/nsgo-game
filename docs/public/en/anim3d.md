@@ -209,6 +209,14 @@ springs.Reset() // clear accumulated velocity on teleport
 
 For scene-object chains authored in a cutscene, use the `kind: spring` track documented in [Spring tracks (3D)](cutscene.md#spring-tracks-3d). It shares these stiffness, drag, gravity, wind, and collider concepts; glTF skin modifiers remain a separate path.
 
+### VRM 1.0 humanoid mapping, expressions, and look-at
+
+For `.vrm` / glTF documents carrying `VRMC_vrm` (`specVersion: "1.0"`), `anim3d` provides headless avatar helpers with no GPU dependency:
+
+- **Humanoid retargeting (`BoneMapFromVRM`, `VRMHumanBoneNode`)**: builds a `ProfileHumanoid` `BoneMap` directly from `doc.VRM.Humanoid.HumanBones` (falling back from `upperChest` to `Chest` when `chest` is omitted) so any BVH or glTF clip plugs straight into `anim3d.Retarget` and `anim3d.Library`.
+- **Expressions (`NewVRMExpressionState`)**: tracks preset and custom expression weights (`SetWeight`, `Weight`, `Reset`) and evaluates VRM 1.0 `IsBinary` thresholding (`>= 0.5 -> 1`), `overrideBlink` / `overrideLookAt` / `overrideMouth` (`block` and `blend` suppression), additive morph-target weights, material color binds, and texture transform binds into a `VRMExpressionEval`.
+- **Look-at (`NewVRMLookAtEvaluator`)**: converts a world-space target relative to the head bone's `OffsetFromHeadBone` into head-local yaw and pitch, evaluates VRM 1.0's asymmetric inner/outer horizontal and up/down vertical range curves, and outputs either left/right eye bone delta quaternions (`type: "bone"`) or `lookLeft`/`lookRight`/`lookUp`/`lookDown` expression weights (`type: "expression"`), scaled by `VRMExpressionEval.LookAtOverrideScale`.
+
 ### Modifier stacks
 
 Build a `Rig` from a loaded `*gltf.Document` (`anim3d.NewRig(doc, skinIndex)`, or `anim3d.NewRigAllSkins(doc)` for every skin's joints) or an explicit bone hierarchy (`anim3d.NewRigFromBones(bones)`), then stack post-animation pose corrections addressed by bone name with `anim3d.NewModifierStack(rig, modifiers...)`:

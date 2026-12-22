@@ -267,7 +267,7 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 - **`KHR_materials_diffuse_transmission`**：解析到 `Material.DiffuseTransmission`（`*DiffuseTransmission`），包含 `Factor`、`ColorFactor`（默认白色）、`Texture` 与 `ColorTexture`。
 - **`KHR_materials_volume`**：解析到 `Material.Volume`（`*Volume`），包含 `ThicknessFactor`、`ThicknessTexture`、`AttenuationDistance`（默认 `+Inf`）与 `AttenuationColor`。构建场景时，体积参数保存在 `scenemodel.Material.Volume`，贴图保存在 `ThicknessTexture`。即使没有漫透射，导出 GLB 时也会保留这些数据。
 - **`KHR_materials_pbrSpecularGlossiness`**（已归档，常见于 2021 年以前导出的模型）：没有 `pbrMetallicRoughness` 的材质在加载时按 Babylon.js 的近似转换为金属度-粗糙度：`diffuseTexture` 成为 `BaseColorTexture`，粗糙度为 `1 - glossiness`，金属度与基础色由漫反射色和镜面色求解。`specularGlossinessTexture` 以其平均镜面色和光泽度计入这些因子，而不是作为贴图使用。`Material.ConvertedFrom` 记录该扩展名，供工具报告这次转换。
-- **`VRMC_materials_mtoon`**（VRM 1.0，`specVersion: "1.0"`）：解析到 `Material.MToon`（`*MToon`），包含 `TransparentWithZWrite`、`ShadeColorFactor`、`ShadingShiftFactor`、`ShadingToonyFactor`（默认 `0.9`）、`ParametricRimColorFactor`、`ParametricRimFresnelPowerFactor`（默认 `5.0`）、`ParametricRimLiftFactor`、`OutlineWidthMode`（`"none"`、`"worldCoordinates"`、`"screenCoordinates"`）、`OutlineWidthFactor`、`OutlineWidthMultiplyTexture` 与 `OutlineColorFactor`。不支持的 MToon 属性（阴影贴图、MatCap、边缘光乘算贴图、光照混合因子、渲染队列偏移与 UV 动画）会被静默忽略而不会导致加载失败。当 `scenemodel.Build` 构建未设置对象级 `material` 覆盖的 glTF 模型时，每个 MToon 材质会按 `MaterialToon` 导入（与 `KHR_materials_unlit` 并存时优先采用 MToon）。
+- **`VRMC_materials_mtoon`**（VRM 1.0，`specVersion: "1.0"`）：解析到 `Material.MToon`（`*MToon`），完整包含 `TransparentWithZWrite`、`RenderQueueOffsetNumber`（`[-9, 9]`）、`ShadeColorFactor`、`ShadeMultiplyTexture`、`ShadingShiftFactor`、`ShadingShiftTexture`（`TextureRef` 与 `Scale`）、`ShadingToonyFactor`（默认 `0.9`）、`GIEqualizationFactor`（默认 `0.9`）、`MatcapFactor`（默认 `[1, 1, 1]`）、`MatcapTexture`、`ParametricRimColorFactor`、`ParametricRimFresnelPowerFactor`（默认 `5.0`）、`ParametricRimLiftFactor`、`RimMultiplyTexture`、`RimLightingMixFactor`（默认 `1.0`）、`OutlineWidthMode`（`"none"`、`"worldCoordinates"`、`"screenCoordinates"`）、`OutlineWidthFactor`、`OutlineWidthMultiplyTexture`、`OutlineColorFactor`、`OutlineLightingMixFactor`（默认 `1.0`）、`UVAnimationMaskTexture`、`UVAnimationScrollXSpeedFactor`、`UVAnimationScrollYSpeedFactor` 与 `UVAnimationRotationSpeedFactor`。当 `scenemodel.Build` 构建未设置对象级 `material` 覆盖的 glTF 或 `.vrm` 模型时，每个 MToon 材质会按 `MaterialToon` 导入（与 `KHR_materials_unlit` 并存时优先采用 MToon），并在 GPU 上完整求值上述贴图与参数。
 
 ## 烘焙光照贴图
 
@@ -414,3 +414,12 @@ glTF 读取器同时接受出现在 `extensionsUsed` 和 `extensionsRequired` �
 
 - **从 Blender 导出**：使用 Blender 的 VRM 插件以 **VRM 1.0**（`VRMC_springBone` `specVersion: "1.0"`）为目标配置头发、尾巴、耳朵或饰品骨骼链与球体/胶囊/平面碰撞体。每条弹簧链末尾都应保留末端节点，以便最后一节可动骨骼拥有明确的静息长度。
 - **不支持的版本**：遇到未知的 `VRMC_springBone` `specVersion` 或旧版 VRM 0.x（`VRM` `secondaryAnimation`）文件时，会返回指明扩展版本的清晰错误；请重新导出为 VRM 1.0，或改在 `*.animgraph.yaml` 的 `springBones` 修改器中列出骨骼链。
+
+### VRM 1.0 虚拟形象（`VRMC_vrm`）
+
+`game/gltf` 通过 `gltf.LoadFS` 与 `gltf.LoadModelFS` 直接读取 `.vrm` 二进制容器，在 `extensionsUsed` 和 `extensionsRequired` 中接受 `VRMC_vrm`（`specVersion: "1.0"`），并将其校验并解析到 `Document.VRM`（`*VRM1`）：
+
+- **元数据（`Meta`）**：许可证 URL、作者、使用权限、商业/修改/再分发条款与经过越界校验的 `ThumbnailImage` 索引。
+- **人形骨骼（`Humanoid.HumanBones`）**：经校验的 VRM 1.0 标准骨骼到节点映射（55 根标准骨骼）；可通过 `anim3d.BoneMapFromVRM(doc)` 直接生成重定向骨骼映射。
+- **表情（`Expressions.Preset` 与 `Custom`）**：全部 18 种 VRM 1.0 预设表情及自定义表情，包含 `IsBinary`、`OverrideBlink`/`OverrideLookAt`/`OverrideMouth`、变形目标绑定（校验目标索引范围）、材质颜色绑定与纹理变换绑定。
+- **视线追踪与第一人称（`LookAt`、`FirstPerson`）**：面向 `bone` 与 `expression` 两种视线模式的头部偏移与内/外/上/下范围曲线，以及逐节点的 `firstPerson.meshAnnotations`（`auto`、`both`、`thirdPersonOnly`、`firstPersonOnly`）。运行时可通过 [`anim3d`](anim3d.md#vrm-10-人形映射表情与视线追踪) 或 [`scenemodel.VRMController`](scenemodel.md#vrm-10-虚拟形象控制器vrmcontroller) 驱动。
