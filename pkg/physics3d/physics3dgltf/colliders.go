@@ -680,9 +680,9 @@ type BodyShapeOptions struct {
 	DecomposeConcave bool
 	// DecomposeOptions configures physics3d.DecomposeMesh when DecomposeConcave is true. When MaxVerticesPerHull <= 0, MaxHullVertices is used.
 	DecomposeOptions physics3d.DecomposeOptions
-	// Friction and Restitution are the body's own values. They fill in whichever of extras.collider.friction and restitution a node with an override leaves unset, since each node's part gets one complete physics3d.PhysicsMaterial.
-	Friction    float32
-	Restitution float32
+	// Friction and Restitution are the body's own values, nil for the defaults physics3d.NewDynamicBody and NewStaticBody give (friction 0.5, restitution 0). They fill in whichever of extras.collider.friction and restitution a node with an override leaves unset, since each node's part gets one complete physics3d.PhysicsMaterial. They are pointers so that a body's explicit 0 (such as an ice body's friction) is kept rather than mistaken for unset.
+	Friction    *float32
+	Restitution *float32
 }
 
 // BodyShape is the collision of a set of glTF collider nodes gathered onto one body, in the body's frame.
@@ -711,18 +711,25 @@ func (s BodyShape) Shape() (shape physics3d.Shape, ok bool) {
 
 // BuildBodyShape builds nodes, collider annotations of doc such as gltf.Document.ColliderNodes returns, as the shape of one body: a model's convex decomposition becomes a compound of hulls that moves as one. Each node's WorldMatrix places it in the body's frame rather than the world, so a caller attaching a model to a body passes the nodes' transforms relative to the model's root, multiplied by any scale the body's object carries.
 //
-// Box, sphere and capsule nodes keep the primitive shapes BuildColliders makes for them (a box under a sheared transform becomes the hull of its mesh), convex nodes become ConvexHull shapes, and each child keeps its node's trigger flag and layer and mask overrides. A node that sets extras.collider.friction, restitution or surface gets a physics3d.PhysicsMaterial with those values, named by surface, and opts.Friction and opts.Restitution for what it leaves unset: its children's CompoundChild.Material, or its triangles' ConcaveMaterials entry. Nodes with equal values share one material. A node without a mesh where one is needed, or whose mesh spans no volume, is skipped.
+// Box, sphere and capsule nodes keep the primitive shapes BuildColliders makes for them (a box under a sheared transform becomes the hull of its mesh), convex nodes become ConvexHull shapes, and each child keeps its node's trigger flag and layer and mask overrides. A node that sets extras.collider.friction, restitution or surface gets a physics3d.PhysicsMaterial with those values, named by surface, and opts.Friction and opts.Restitution (or the body defaults when nil) for what it leaves unset: its children's CompoundChild.Material, or its triangles' ConcaveMaterials entry. Nodes with equal values share one material. A node without a mesh where one is needed, or whose mesh spans no volume, is skipped.
 func BuildBodyShape(doc *gltf.Document, nodes []gltf.NodeCollider, opts BodyShapeOptions) BodyShape {
 	var out BodyShape
 	if doc == nil {
 		return out
+	}
+	bodyFriction, bodyRestitution := float32(0.5), float32(0)
+	if opts.Friction != nil {
+		bodyFriction = *opts.Friction
+	}
+	if opts.Restitution != nil {
+		bodyRestitution = *opts.Restitution
 	}
 	shared := make(map[physics3d.PhysicsMaterial]*physics3d.PhysicsMaterial)
 	nodeMaterial := func(nc gltf.NodeCollider) *physics3d.PhysicsMaterial {
 		if !nc.HasFriction && !nc.HasRestitution && nc.Surface == "" {
 			return nil
 		}
-		m := physics3d.PhysicsMaterial{Friction: opts.Friction, Restitution: opts.Restitution, Name: nc.Surface}
+		m := physics3d.PhysicsMaterial{Friction: bodyFriction, Restitution: bodyRestitution, Name: nc.Surface}
 		if nc.HasFriction {
 			m.Friction = nc.Friction
 		}
