@@ -1485,3 +1485,62 @@ func TestRenderTextureAndViewportValidationAndNilSafety(t *testing.T) {
 		t.Errorf("closed renderer = %v, want ErrInvalidViewport", err)
 	}
 }
+
+func TestViewportRendererSyncsCameraLayerMask(t *testing.T) {
+	const (
+		layerA uint32 = 1 << 0
+		layerB uint32 = 1 << 1
+	)
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	r, err := render3d.NewViewportRenderer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewViewportRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Width:       16,
+		Height:      16,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(60), 1, 0.1, 50)
+	cam.LayerMask = layerA
+
+	views := []render3d.CameraView{
+		{Name: "inherit", Camera: cam, Target: rt},
+		{Name: "override", Camera: cam, Target: rt, LayerMask: layerB},
+	}
+
+	var gotCtxMasks []uint32
+	var gotCamMasks []uint32
+	enc := dev.BeginEncoder()
+	if err := r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 32, Height: 32}, views, func(ctx render3d.ViewportContext) {
+		gotCtxMasks = append(gotCtxMasks, ctx.LayerMask)
+		gotCamMasks = append(gotCamMasks, ctx.Camera.LayerMask)
+	}); err != nil {
+		t.Fatalf("RenderEncoder: %v", err)
+	}
+	_ = enc.Finish()
+
+	if len(gotCtxMasks) != 2 {
+		t.Fatalf("rendered %d views, want 2", len(gotCtxMasks))
+	}
+	if gotCtxMasks[0] != layerA || gotCamMasks[0] != layerA {
+		t.Fatalf("view 0 (inherit): ctx.LayerMask=%#x ctx.Camera.LayerMask=%#x, want %#x/%#x", gotCtxMasks[0], gotCamMasks[0], layerA, layerA)
+	}
+	if gotCtxMasks[1] != layerB || gotCamMasks[1] != layerB {
+		t.Fatalf("view 1 (override): ctx.LayerMask=%#x ctx.Camera.LayerMask=%#x, want %#x/%#x", gotCtxMasks[1], gotCamMasks[1], layerB, layerB)
+	}
+	if cam.LayerMask != layerA {
+		t.Fatalf("View.Camera.LayerMask was mutated to %#x, want %#x", cam.LayerMask, layerA)
+	}
+}

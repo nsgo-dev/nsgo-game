@@ -117,3 +117,70 @@ func TestQueueSkipFrustumCull(t *testing.T) {
 		t.Fatalf("steady-state Queue.Build allocated %v times/op, want 0", allocs)
 	}
 }
+
+func TestQueueSkipFrustumCullBypassesOcclusionBuffer(t *testing.T) {
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 5}, math3d.DegToRad(60), 16.0/9.0, 0.1, 100)
+	vp := cam.ViewProj()
+
+	box := func(center math3d.Vec3) math3d.AABB {
+		half := math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}
+		return math3d.AABB{Min: center.Sub(half), Max: center.Add(half)}
+	}
+
+	// Build a large opaque occluder wall spanning the entire view at z = 0.
+	occ := render3d.NewOcclusionBuffer(64, 64)
+	occ.Clear()
+	wall := render3d.NewBoxOccluder(math3d.AABB{
+		Min: math3d.Vec3{X: -20, Y: -20, Z: -0.5},
+		Max: math3d.Vec3{X: 20, Y: 20, Z: 0.5},
+	}, math3d.Mat4Identity())
+	occ.Rasterize(vp, wall)
+	occ.BuildPyramid()
+
+	items := []render3d.DrawItem{
+		{
+			ID:          1,
+			MeshID:      1,
+			MaterialID:  1,
+			Transform:   math3d.Translate(math3d.Vec3{X: 0, Y: 0, Z: -10}), // behind occluder wall
+			WorldBounds: box(math3d.Vec3{X: 0, Y: 0, Z: -10}),
+			Triangles:   12,
+			Vertices:    8,
+		},
+		{
+			ID:              2,
+			MeshID:          2,
+			MaterialID:      1,
+			Transform:       math3d.Translate(math3d.Vec3{X: 0, Y: 0, Z: -10}), // behind occluder wall, opted out
+			WorldBounds:     box(math3d.Vec3{X: 0, Y: 0, Z: -10}),
+			SkipFrustumCull: true,
+			Triangles:       12,
+			Vertices:        8,
+		},
+		{
+			ID:              3,
+			MeshID:          3,
+			MaterialID:      1,
+			Transform:       math3d.Translate(math3d.Vec3{X: 0, Y: 0, Z: 50}), // behind camera (off-frustum), opted out
+			WorldBounds:     box(math3d.Vec3{X: 0, Y: 0, Z: 50}),
+			SkipFrustumCull: true,
+			Triangles:       12,
+			Vertices:        8,
+		},
+	}
+
+	var q render3d.Queue
+	plan := q.BuildWithOcclusion(vp, cam.Pos, items, occ)
+	if q.Visible(1) {
+		t.Fatal("normal occluded item (ID=1) should be culled by OcclusionBuffer")
+	}
+	if !q.Visible(2) {
+		t.Fatal("SkipFrustumCull item behind occluder wall (ID=2) should survive occlusion culling")
+	}
+	if !q.Visible(3) {
+		t.Fatal("off-frustum SkipFrustumCull item (ID=3) should survive when OcclusionBuffer is active")
+	}
+	if plan.Stats.VisibleItems != 2 || plan.Stats.Occluded != 1 {
+		t.Fatalf("stats = visible:%d occluded:%d, want 2/1", plan.Stats.VisibleItems, plan.Stats.Occluded)
+	}
+}

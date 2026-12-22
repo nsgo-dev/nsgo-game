@@ -434,7 +434,7 @@ func finiteQuat(q math3d.Quat) bool {
 
 func normDir64(x, y, z float64) (math3d.Vec3, bool) {
 	lenSq := x*x + y*y + z*z
-	if math.IsNaN(lenSq) || math.IsInf(lenSq, 0) || lenSq <= 1e-12 {
+	if math.IsNaN(lenSq) || math.IsInf(lenSq, 0) || lenSq <= 1e-24 {
 		return math3d.Vec3{}, false
 	}
 	inv := 1 / math.Sqrt(lenSq)
@@ -454,14 +454,29 @@ func normDir64(x, y, z float64) (math3d.Vec3, bool) {
 // target coincident with n's world position, or a singular/non-finite parent
 // world matrix) leave n's rotation unchanged without producing NaN.
 func (n *Node) LookAt(target, up math3d.Vec3) {
-	if n == nil || !target.IsFinite() || !up.IsFinite() {
+	if n == nil || !target.IsFinite() || !up.IsFinite() || !n.Local.Pos.IsFinite() {
 		return
 	}
-	wm := n.WorldMatrix()
-	if !finiteMat4(wm) {
-		return
+	var (
+		worldPos  math3d.Vec3
+		parentInv math3d.Mat4
+		hasParent bool
+	)
+	if n.parent != nil {
+		parentMat := n.parent.WorldMatrix()
+		if !finiteMat4(parentMat) {
+			return
+		}
+		var invOK bool
+		parentInv, invOK = parentMat.Inverse()
+		if !invOK || !finiteMat4(parentInv) {
+			return
+		}
+		worldPos = parentMat.TransformPoint(n.Local.Pos)
+		hasParent = true
+	} else {
+		worldPos = n.Local.Pos
 	}
-	worldPos := wm.TransformPoint(math3d.Vec3Zero())
 	if !worldPos.IsFinite() {
 		return
 	}
@@ -480,15 +495,7 @@ func (n *Node) LookAt(target, up math3d.Vec3) {
 
 	localFwd := fwdWorld
 	localUp := upWorld
-	if n.parent != nil {
-		parentMat := n.parent.WorldMatrix()
-		if !finiteMat4(parentMat) {
-			return
-		}
-		parentInv, invOK := parentMat.Inverse()
-		if !invOK || !finiteMat4(parentInv) {
-			return
-		}
+	if hasParent {
 		lf := parentInv.TransformDir(fwdWorld)
 		localFwd, ok = normDir64(float64(lf.X), float64(lf.Y), float64(lf.Z))
 		if !ok {

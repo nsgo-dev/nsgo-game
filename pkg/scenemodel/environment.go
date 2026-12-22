@@ -145,10 +145,22 @@ func (c *Camera) DepthOfField(cam *scene3d.Camera, pixelScale float32) (render3d
 		dof.FocusDistance = max(depth, view.Projection.Near, 1e-4)
 	}
 	if fStop := c.Doc.DOF.FStop; fStop > 0 {
-		tanHalf := float32(math.Tan(float64(view.Projection.FOVY) / 2))
+		zoom := view.Projection.Zoom
+		if math.IsNaN(float64(zoom)) || math.IsInf(float64(zoom), 0) || zoom <= 0 {
+			zoom = 1
+		}
+		var tanHalf float32
+		if view.Projection.Kind == scene3d.ProjectionPerspective && view.Projection.Asymmetric &&
+			view.Projection.TanBottom < view.Projection.TanTop &&
+			!math.IsNaN(float64(view.Projection.TanBottom)) && !math.IsNaN(float64(view.Projection.TanTop)) &&
+			!math.IsInf(float64(view.Projection.TanBottom), 0) && !math.IsInf(float64(view.Projection.TanTop), 0) {
+			tanHalf = (view.Projection.TanTop - view.Projection.TanBottom) * 0.5 / zoom
+		} else {
+			tanHalf = float32(math.Tan(float64(view.Projection.FOVY)/2)) / zoom
+		}
 		focal := float32(12) / tanHalf
 		if c.Doc.FocalLength != nil {
-			focal = *c.Doc.FocalLength
+			focal = *c.Doc.FocalLength * zoom
 		}
 		focusMM := dof.FocusDistance * 1000
 		if focusMM <= focal || tanHalf <= 0 {

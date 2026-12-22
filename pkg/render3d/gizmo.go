@@ -100,9 +100,10 @@ func (g Gizmo) viewAxis() (math3d.Vec3, bool) {
 
 // GizmoCameraScale computes a world-space handle radius at pos so the gizmo
 // spans roughly desiredScreenFraction of the viewport height under cam
-// (supporting perspective, asymmetric perspective, and orthographic cameras).
-// When desiredScreenFraction <= 0 or non-finite, 0.15 is used; when cam is nil
-// or pos is non-finite, 1 is returned.
+// (supporting perspective, asymmetric perspective, symmetric and asymmetric
+// orthographic cameras, and Projection.Zoom). When desiredScreenFraction <= 0
+// or non-finite, 0.15 is used; when cam is nil or pos is non-finite, 1 is
+// returned.
 func GizmoCameraScale(cam *scene3d.Camera, pos math3d.Vec3, desiredScreenFraction float32) float32 {
 	if cam == nil || !pos.IsFinite() {
 		return 1
@@ -111,10 +112,27 @@ func GizmoCameraScale(cam *scene3d.Camera, pos math3d.Vec3, desiredScreenFractio
 	if !gizmoFinite32(frac) || frac <= 0 {
 		frac = 0.15
 	}
+	zoom := cam.Projection.Zoom
+	if !gizmoFinite32(zoom) || zoom <= 0 {
+		zoom = 1
+	}
 	if cam.Projection.Kind == scene3d.ProjectionOrthographic {
-		h := cam.Projection.OrthoHeight
+		var h float32
+		if cam.Projection.Asymmetric &&
+			gizmoFinite32(cam.Projection.OrthoLeft) && gizmoFinite32(cam.Projection.OrthoRight) &&
+			gizmoFinite32(cam.Projection.OrthoBottom) && gizmoFinite32(cam.Projection.OrthoTop) &&
+			cam.Projection.OrthoLeft < cam.Projection.OrthoRight &&
+			cam.Projection.OrthoBottom < cam.Projection.OrthoTop {
+			h = cam.Projection.OrthoTop - cam.Projection.OrthoBottom
+		} else {
+			h = cam.Projection.OrthoHeight
+			if !gizmoFinite32(h) || h <= 0 {
+				h = 2
+			}
+		}
+		h /= zoom
 		if !gizmoFinite32(h) || h <= 0 {
-			h = 2
+			return 1
 		}
 		return max(h*frac, 1e-3)
 	}
@@ -130,13 +148,13 @@ func GizmoCameraScale(cam *scene3d.Camera, pos math3d.Vec3, desiredScreenFractio
 		gizmoFinite32(cam.Projection.TanLeft) && gizmoFinite32(cam.Projection.TanRight) &&
 		gizmoFinite32(cam.Projection.TanBottom) && gizmoFinite32(cam.Projection.TanTop) &&
 		cam.Projection.TanLeft < cam.Projection.TanRight && cam.Projection.TanBottom < cam.Projection.TanTop {
-		visH = depth * (cam.Projection.TanTop - cam.Projection.TanBottom)
+		visH = depth * (cam.Projection.TanTop - cam.Projection.TanBottom) / zoom
 	} else {
 		fovY := cam.Projection.FOVY
 		if !gizmoFinite32(fovY) || fovY <= 0 {
 			fovY = math3d.DegToRad(60)
 		}
-		visH = 2 * depth * float32(math.Tan(float64(fovY)*0.5))
+		visH = 2 * depth * float32(math.Tan(float64(fovY)*0.5)) / zoom
 	}
 	s := visH * frac
 	if !gizmoFinite32(s) || s <= 0 {
