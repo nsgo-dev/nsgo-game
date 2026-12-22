@@ -448,6 +448,8 @@ type convolutionChannel struct {
 	output []float64
 	fdl    splitSpectrum
 	head   int
+	// silent counts the consecutive input partitions that held only zeros. Once it exceeds the partition count, every window in the delay line is silent, so the tail has rung out and convolve skips the transforms, which keeps an idle room bus from costing a full convolution every block.
+	silent int
 }
 
 // Process convolves an interleaved block in place.
@@ -484,6 +486,26 @@ func (s *convolutionInstance) convolve(ch *convolutionChannel) {
 		b    = ConvolutionPartitionFrames
 		bins = b + 1
 	)
+	ch.silent++
+	for _, v := range ch.input[b:] {
+		if v != 0 {
+			ch.silent = 0
+			break
+		}
+	}
+	// The windows in the delay line span the last parts+1 partitions, so with that many silent ones the output is silent too. Clearing the slot this window would fill keeps every slot silent, so the delay line is ready when sound returns.
+	if ch.silent > s.parts {
+		ch.silent = s.parts + 1
+		clear(ch.fdl.re[ch.head*bins : (ch.head+1)*bins])
+		clear(ch.fdl.im[ch.head*bins : (ch.head+1)*bins])
+		clear(ch.output)
+		clear(ch.input)
+		ch.head++
+		if ch.head == s.parts {
+			ch.head = 0
+		}
+		return
+	}
 	s.plan.forward(ch.input, s.spec, s.scratch)
 	ch.fdl.store(ch.head*bins, s.spec)
 	accRe, accIm := s.accRe[:bins], s.accIm[:bins]
