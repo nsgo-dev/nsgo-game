@@ -50,7 +50,7 @@ type HairOptions struct {
 	Roughness, AzimuthalRoughness float32
 	// IOR is the fiber's index of refraction, from 1 to 3 (0 uses DefaultHairIOR).
 	IOR float32
-	// CuticleTilt is how far the scales of the fiber's surface tilt, in radians, within MaxHairCuticleTilt; nil uses DefaultHairCuticleTilt. It turns the primary highlight toward the root by twice the angle and the secondary one toward the tip by four times it.
+	// CuticleTilt is how far the scales of the fiber's surface tilt, in radians, within MaxHairCuticleTilt; nil uses DefaultHairCuticleTilt. The scales' free edges point to the tip, so light reflected off the surface leaves turned toward the root by twice the angle, and light reflected off the fiber's far side toward the tip by four times it: on a coat seen as a whole, a positive tilt moves the primary highlight along the strands toward their tips and the secondary one toward their roots.
 	CuticleTilt *float32
 }
 
