@@ -2022,7 +2022,8 @@ func resolveMeshShapes3D(cfg *Emitter3DConfig, resolve func(path string) (*MeshS
 		if surf.TriangleCount() == 0 {
 			return loaderr.Errorf(field, "point meshPath at a model with triangle geometry", "particles: mesh shape %q has no triangles to emit from", p)
 		}
-		cfg.Shape = MeshShape3D(p, surf)
+		// Replace only the mesh data so the shape's emitFrom, offset, rotation and scale survive.
+		cfg.Shape.mesh = &shape3DMeshData{meshPath: p, surface: surf}
 	}
 	for i := range cfg.SubEmitters {
 		if err := resolveMeshShapes3D(&cfg.SubEmitters[i].Config, resolve, loaderr.Join(at, "subEmitters", i, "config")); err != nil {
