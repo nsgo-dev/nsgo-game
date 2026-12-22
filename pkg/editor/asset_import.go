@@ -1757,6 +1757,7 @@ func pruneEmptyImportSections(f *importsettings.File) {
 		f.Image.Format == "" &&
 		f.Image.Mipmaps == nil &&
 		f.Image.SRGB == nil &&
+		f.Image.Array == nil &&
 		f.Image.Slice == nil &&
 		f.Image.Pivot == nil &&
 		f.Image.Collision == nil &&

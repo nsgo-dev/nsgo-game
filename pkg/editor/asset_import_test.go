@@ -284,6 +284,74 @@ layers:
 	}
 }
 
+// Clearing the last other image override must keep image.array, or the next build writes the cut-up sheet as a plain 2D texture.
+func TestClearingImageFilterKeepsTextureArray(t *testing.T) {
+	dir := t.TempDir()
+	gameYAML := `version: 2
+name: ImportArrayFixture
+id: dev.example.importarrayfixture
+appVersion: 1.0.0
+window:
+  width: 640
+  height: 360
+autoload:
+  mainScene: room
+  scenes:
+    - name: room
+      path: scenes/room.scene.yaml
+assets:
+  textures:
+    - in: art/layers.png
+      out: assets/layers.ktx2
+`
+	roomScene := `version: 2
+name: Room
+layers:
+  - name: actors
+    objects:
+      - id: hero
+        x: 32
+        y: 32
+        sprite:
+          atlas: actors
+          frame: hero
+`
+	writeFixtureFiles(t, dir, map[string]string{
+		project.FileName:             gameYAML,
+		project.NSGoFileName:         fixtureNSGoYAML,
+		"art/actors.json":            fixtureAtlasJSON,
+		"scenes/room.scene.yaml":     roomScene,
+		"art/layers.png.import.yaml": "version: 1\nimage:\n  filter: nearest\n  array:\n    columns: 4\n    rows: 1\n",
+	}, map[string][]byte{
+		"art/actors.png": encodeTestPNG(t, 32, 16),
+		"art/layers.png": encodeTestPNG(t, 64, 16),
+	})
+
+	ed, err := editor.New(nil, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	ed.WaitForProblems()
+
+	if err := ed.SetImageImportFilter("art/layers.png", ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "art", "layers.png.import.yaml"))
+	if err != nil {
+		t.Fatalf("sidecar after clearing the filter: %v", err)
+	}
+	f, err := importsettings.Parse(data)
+	if err != nil {
+		t.Fatalf("sidecar did not parse: %v\n%s", err, data)
+	}
+	if f.Image == nil || f.Image.Filter != "" || f.Image.Array == nil || f.Image.Array.Columns != 4 || f.Image.Array.Rows != 1 {
+		t.Fatalf("sidecar image = %+v, want no filter and array 4x1\n%s", f.Image, data)
+	}
+}
+
 type recordingReloader struct {
 	sceneformat.AtlasMap
 	calls [][]string
