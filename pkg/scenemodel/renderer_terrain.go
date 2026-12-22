@@ -448,6 +448,11 @@ type gpuTerrain struct {
 	// idBuf and idGroup hold the terrain's objectIDHash at terrainObjectIDGroup, made with the ShadingObjectID terrain pipeline.
 	idBuf   *gpu.Buffer
 	idGroup *gpu.BindGroup
+
+	basePosInit     bool
+	basePos         world3d.WorldPos64
+	lastNodePos     math3d.Vec3
+	pendingShiftTol float32
 }
 
 func (r *Renderer) hasFoliage() bool {
@@ -813,7 +818,7 @@ func (r *Renderer) prepareTerrainShadows(cam *scene3d.Camera, writeGPU bool) err
 			continue
 		}
 
-		worldMat, localCamPos, localFrustum, chunks, ok := r.evalTerrainFrame(t, cam)
+		worldMat, localCamPos, localFrustum, chunks, ok := r.evalTerrainFrame(gt, t, cam)
 		if !ok {
 			clearFoliageShadows()
 			continue
@@ -1014,7 +1019,7 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 			continue
 		}
 
-		worldMat, localCamPos, localFrustum, chunks, ok := r.evalTerrainFrame(t, cam)
+		worldMat, localCamPos, localFrustum, chunks, ok := r.evalTerrainFrame(gt, t, cam)
 		if !ok {
 			clearFoliage()
 			continue

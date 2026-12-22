@@ -603,3 +603,280 @@ func TestFloatingOriginEndToEndIntegration(t *testing.T) {
 		t.Fatalf("later_cell_prop after second rebase = (%v, %v, %v), want (0, 4, -16)", laterObj.Doc.X, laterObj.Doc.Y, laterObj.Doc.PosZ)
 	}
 }
+
+// TestRendererFloatingOriginClothStaticCollidersAndSharedCSG verifies that
+// Renderer.RebaseOrigin shifts Built's private cloth static collision world
+// (keeping cloth colliding with static CSG geometry after rebasing) without
+// double-shifting caller-owned physics3d.World colliders or multiple cloths.
+func TestRendererFloatingOriginClothStaticCollidersAndSharedCSG(t *testing.T) {
+	const ox float32 = 10_000
+	const oz float32 = -10_000
+	delta := math3d.Vec3{X: -ox, Y: 0, Z: -oz}
+
+	sceneYAML := `
+version: 4
+name: cloth-fo
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: table
+        x: 10000
+        "y": 0
+        posZ: -10000
+        csg:
+          shape: box
+          size: [6, 1, 6]
+          collision: true
+      - id: cloth_a
+        x: 9999
+        "y": 1.2
+        posZ: -10000
+        components:
+          cloth3d:
+            width: 1.0
+            height: 1.0
+            cols: 4
+            rows: 4
+            mass: 0.5
+            rate: 60
+      - id: cloth_b
+        x: 10001
+        "y": 1.2
+        posZ: -10000
+        components:
+          cloth3d:
+            width: 1.0
+            height: 1.0
+            cols: 4
+            rows: 4
+            mass: 0.5
+            rate: 60
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse cloth scene: %v", err)
+	}
+	world := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, world.Root(), nil)
+	if err != nil {
+		t.Fatalf("Build cloth scene: %v", err)
+	}
+	if len(built.ClothList) != 2 {
+		t.Fatalf("expected 2 built cloths, got %d", len(built.ClothList))
+	}
+
+	// Register Built.CSGColliders into a separate user-owned physics world to verify
+	// shifting both Renderer and userWorld does NOT double-shift Built.CSGColliders.
+	userWorld := physics3d.NewWorld()
+	built.AddCSGCollidersToWorld(userWorld)
+
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+		Label:       "cloth-fo",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	// Step briefly before rebase, then rebase both Renderer/Scene and userWorld.
+	built.SimulateTo(100 * time.Millisecond)
+	r.RebaseOrigin(world, delta)
+	userWorld.ShiftOrigin(physics3d.Vec3{X: delta.X, Y: delta.Y, Z: delta.Z})
+
+	// User-owned CSG collider must be centered at (0, 0, 0), NOT double-shifted to (-10000, 0, +10000).
+	hit, ok := userWorld.RaycastFirst(physics3d.Vec3{X: 0, Y: 5, Z: 0}, physics3d.Vec3{X: 0, Y: -5, Z: 0})
+	if !ok || math.Abs(float64(hit.Point.Y-0.5)) > 1e-2 {
+		t.Fatalf("userWorld CSG raycast after rebase = (%+v, %v), want hit at y=0.5 (no double-shift)", hit, ok)
+	}
+
+	// Simulate both cloths for 0.8s after rebase: both must rest on top of the rebased
+	// table (y >= 0.45), NOT fall through to y << 0 because of unshifted private colliders.
+	built.SimulateTo(900 * time.Millisecond)
+	for _, id := range []string{"cloth_a", "cloth_b"} {
+		c := built.Cloths[id]
+		minY := float32(math.Inf(1))
+		for _, idx := range c.Grid.Particles {
+			if y := c.SoftWorld.Particles[idx].Pos.Y; y < minY {
+				minY = y
+			}
+		}
+		if minY < 0.4 {
+			t.Fatalf("%s fell through rebased CSG table: minY=%v, want >= 0.4", id, minY)
+		}
+	}
+}
+
+// TestRendererFloatingOriginRotatedScaledTerrainAndFractionalShifts verifies
+// rotated+scaled terrain nodes under FloatingOrigin, directional shadow fitting
+// via worldBounds, and zero cumulative basePos drift across fractional shifts.
+func TestRendererFloatingOriginRotatedScaledTerrainAndFractionalShifts(t *testing.T) {
+	const w, h = 96, 64
+	fsys, _, sceneYAML := buildFourLayerAlpineTerrainFS(t)
+	doc, err := sceneformat.Parse(sceneYAML)
+	if err != nil {
+		t.Fatalf("Parse terrain scene: %v", err)
+	}
+	// Keep only the terrain object plus a shadow-casting directional light so
+	// pixel comparison isolates rotated+scaled terrain and shadow fitting without
+	// unrelated float32 mesh round-trip drift.
+	var terrainObjs []sceneformat.ObjectDoc
+	for _, o := range doc.Layers[0].Objects {
+		if o.ID == "ground" {
+			terrainObjs = append(terrainObjs, o)
+		}
+	}
+	sunIntensity := float32(2.6)
+	terrainObjs = append(terrainObjs, sceneformat.ObjectDoc{
+		ID:   "sun",
+		RotX: -0.9,
+		RotY: 0.4,
+		Light: &sceneformat.LightDoc{
+			Kind:      sceneformat.LightDirectional,
+			Intensity: &sunIntensity,
+			Shadows:   true,
+		},
+	})
+	doc.Layers[0].Objects = terrainObjs
+
+	basePos := math3d.Vec3{X: 1.3, Y: 0.2, Z: -2.7}
+	rot := math3d.QuatFromAxisAngle(math3d.Vec3Up(), math3d.DegToRad(30))
+	scale := math3d.Vec3{X: 1.5, Y: 1.2, Z: 1.5}
+
+	sunDir := math3d.Vec3{X: -0.6, Y: -0.8, Z: -0.35}.Norm()
+	rig := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.25, Y: 0.25, Z: 0.3}, Intensity: 1},
+		Directional: []render3d.DirectionalLight{
+			{Direction: sunDir, Color: math3d.Vec3{X: 1, Y: 0.96, Z: 0.9}, Intensity: 2.6},
+		},
+	}
+
+	worldCamPos := world3d.WorldPos64{X: 2.3, Y: 14.2, Z: 19.3}
+	worldCamTarget := world3d.WorldPos64{X: 1.3, Y: 2.2, Z: -2.7}
+
+	// Reference rotated+scaled terrain placed at a non-zero fractional basePos.
+	refWorld := scene3d.NewScene()
+	refBuilt, err := scenemodel.Build(doc, refWorld.Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build ref: %v", err)
+	}
+	refBuilt.Terrains["ground"].Node.SetPosition(basePos)
+	refBuilt.Terrains["ground"].Node.SetRotation(rot)
+	refBuilt.Terrains["ground"].Node.SetScale(scale)
+	refWorld.UpdateTransforms()
+
+	refCam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: float32(worldCamPos.X), Y: float32(worldCamPos.Y), Z: float32(worldCamPos.Z)}, math3d.DegToRad(45), float32(w)/float32(h), 0.2, 120)
+	refCam.LookAt(math3d.Vec3{X: float32(worldCamTarget.X), Y: float32(worldCamTarget.Y), Z: float32(worldCamTarget.Z)}, math3d.Vec3Up())
+
+	srRef := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(srRef.Close)
+	rRef, err := scenemodel.NewRenderer(nil, srRef.Device(), refBuilt, scenemodel.RendererOptions{
+		Label:       "rot-ref",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer ref: %v", err)
+	}
+	t.Cleanup(func() { _ = rRef.Close() })
+	rRef.SetViewport(w, h)
+	refImg := renderSceneToRGBA(t, srRef, rRef, refCam, rig)
+
+	// Shifted rotated+scaled terrain starting at basePos, rebased through 8
+	// fractional steps out and back to origin (0, 0, 0) with Prepare run on every
+	// intermediate step to verify gt.basePos never accumulates float32 drift.
+	foWorld := scene3d.NewScene()
+	foBuilt, err := scenemodel.Build(doc, foWorld.Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build fo: %v", err)
+	}
+	foBuilt.Terrains["ground"].Node.SetPosition(basePos)
+	foBuilt.Terrains["ground"].Node.SetRotation(rot)
+	foBuilt.Terrains["ground"].Node.SetScale(scale)
+	foWorld.UpdateTransforms()
+
+	foCam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: float32(worldCamPos.X), Y: float32(worldCamPos.Y), Z: float32(worldCamPos.Z)}, math3d.DegToRad(45), float32(w)/float32(h), 0.2, 120)
+	foCam.LookAt(math3d.Vec3{X: float32(worldCamTarget.X), Y: float32(worldCamTarget.Y), Z: float32(worldCamTarget.Z)}, math3d.Vec3Up())
+
+	fo := world3d.NewFloatingOrigin(100)
+	srFO := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(srFO.Close)
+	rFO, err := scenemodel.NewRenderer(nil, srFO.Device(), foBuilt, scenemodel.RendererOptions{
+		Label:       "rot-fo",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer fo: %v", err)
+	}
+	t.Cleanup(func() { _ = rFO.Close() })
+	rFO.SetViewport(w, h)
+	rFO.SetFloatingOrigin(fo)
+
+	// Warm initial frame (caches basePos on gpuTerrain).
+	_ = renderSceneToRGBA(t, srFO, rFO, foCam, rig)
+
+	// Apply 4 fractional outward rebases and 4 exact opposite rebases back to (0, 0, 0),
+	// preparing each intermediate frame so evalTerrainFrame runs while shifted.
+	fractionalMoves := []math3d.Vec3{
+		{X: 1234.567, Y: 12.345, Z: -2345.678},
+		{X: 2345.678, Y: -4.321, Z: -3456.789},
+		{X: 3456.789, Y: 6.789, Z: -4567.891},
+		{X: 4567.891, Y: -14.813, Z: -5678.912},
+	}
+	applyStep := func(m math3d.Vec3) {
+		_, shift := fo.Update(m)
+		rFO.RebaseOrigin(foWorld, shift)
+		foCam.Pos = fo.WorldToLocal(worldCamPos)
+		foCam.LookAt(fo.WorldToLocal(worldCamTarget), math3d.Vec3Up())
+		if _, err := rFO.Prepare(foCam, rig); err != nil {
+			t.Fatalf("Prepare during fractional shift: %v", err)
+		}
+	}
+	for _, m := range fractionalMoves {
+		applyStep(m)
+	}
+	for i := len(fractionalMoves) - 1; i >= 0; i-- {
+		applyStep(fractionalMoves[i].Scale(-1))
+	}
+
+	gotImg := renderSceneToRGBA(t, srFO, rFO, foCam, rig)
+	if rebuilt := foBuilt.Terrains["ground"].LOD.Stats().RebuiltChunks; rebuilt != 0 {
+		t.Fatalf("rotated/scaled terrain rebuilt %d chunks across fractional shifts, want 0", rebuilt)
+	}
+	maxDiff := 0
+	for y := range h {
+		for x := range w {
+			a := refImg.RGBAAt(x, y)
+			b := gotImg.RGBAAt(x, y)
+			d := max(max(absInt(int(a.R)-int(b.R)), absInt(int(a.G)-int(b.G))), absInt(int(a.B)-int(b.B)))
+			if d > maxDiff {
+				maxDiff = d
+			}
+		}
+	}
+	if maxDiff > 2 {
+		t.Fatalf("rotated/scaled terrain diverged after fractional shifts: maxChannelDiff=%d foOrigin=%+v foCamPos=%+v refCamPos=%+v nodePos=%+v",
+			maxDiff, fo.Origin, foCam.Pos, refCam.Pos, foBuilt.Terrains["ground"].Node.Local.Pos)
+	}
+
+	// Verify directional shadow fitting via worldBounds / terrainEffectiveModel matches ref.
+	if _, err := rRef.PrepareScene(refCam); err != nil {
+		t.Fatalf("PrepareScene ref: %v", err)
+	}
+	if _, err := rFO.PrepareScene(foCam); err != nil {
+		t.Fatalf("PrepareScene fo: %v", err)
+	}
+	refShadow := rRef.ShadowInfo().Directional
+	foShadow := rFO.ShadowInfo().Directional
+	if !refShadow.Active || !foShadow.Active {
+		t.Fatalf("expected active directional shadow: ref=%+v fo=%+v", refShadow, foShadow)
+	}
+	if math.Abs(float64(refShadow.Extent-foShadow.Extent)) > 1e-2 {
+		t.Fatalf("directional shadow extent diverged after fractional shifts: ref=%v fo=%v", refShadow.Extent, foShadow.Extent)
+	}
+}

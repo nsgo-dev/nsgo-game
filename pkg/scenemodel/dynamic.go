@@ -2899,7 +2899,7 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 				}
 			}
 		}
-		bounds = bounds.Union(b.Transform(t.Node.WorldMatrix()))
+		bounds = bounds.Union(b.Transform(r.terrainEffectiveModel(t)))
 		any = true
 	}
 	return bounds, any

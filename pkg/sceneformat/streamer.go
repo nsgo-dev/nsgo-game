@@ -16,10 +16,12 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -296,6 +298,7 @@ type Streamer struct {
 	failed           map[CellKey]struct{}
 	alwaysOrigByID   map[string]*ObjectDoc
 	alwaysParentByID map[string]string
+	alwaysLayerByID  map[string]string
 	extConns         []*externalConnTrack
 
 	lastSources []StreamingSource
@@ -392,10 +395,13 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 	// Keep original always-loaded object docs for state diffing before applying persisted overrides.
 	alwaysOrig := make(map[string]*ObjectDoc)
 	alwaysParent := make(map[string]string)
+	alwaysLayer := make(map[string]string)
 	origClone := alwaysDoc.Clone()
 	for li := range origClone.Layers {
+		layerName := origClone.Layers[li].Name
 		WalkObjects(origClone.Layers[li].Objects, func(o, parent *ObjectDoc) bool {
 			alwaysOrig[o.ID] = o
+			alwaysLayer[o.ID] = layerName
 			if parent != nil {
 				alwaysParent[o.ID] = parent.ID
 			}
@@ -411,6 +417,9 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 	effectiveAlways := ApplyPersistence(alwaysDoc, persist, scenePath)
 	if initialOrigin != (world3d.WorldPos64{}) {
 		for li := range effectiveAlways.Layers {
+			if effectiveAlways.Layers[li].EffectiveSpace() != SpaceWorld {
+				continue
+			}
 			for oi := range effectiveAlways.Layers[li].Objects {
 				rebaseObjectDocFromOrigin(&effectiveAlways.Layers[li].Objects[oi], initialOrigin)
 			}
@@ -492,6 +501,7 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 		failed:              make(map[CellKey]struct{}),
 		alwaysOrigByID:      alwaysOrig,
 		alwaysParentByID:    alwaysParent,
+		alwaysLayerByID:     alwaysLayer,
 		floatingOrigin:      cfg.FloatingOrigin,
 		originOffset:        initialOrigin,
 		alwaysAppliedOrigin: initialOrigin,
@@ -595,8 +605,14 @@ func (s *Streamer) Manifest() *PartitionManifest {
 
 // SetFloatingOrigin attaches or detaches a world3d.FloatingOrigin on s.
 // When origin is non-nil and its current Origin differs from s's cumulative
-// rebase offset, already-committed cell roots and always-loaded root objects
-// are shifted immediately so all live objects share origin's local frame.
+// rebase offset, already-committed world-space cell roots and always-loaded
+// root objects are shifted immediately so all live world-space objects share
+// origin's local frame.
+//
+// When a FloatingOrigin is attached, Update also automatically synchronizes
+// with origin.Origin before committing cells. Call ShiftOrigin(shift)
+// immediately after FloatingOrigin.Update (before Streamer.Update) rather than
+// after Streamer.Update, or let Streamer.Update perform the sync on its own.
 func (s *Streamer) SetFloatingOrigin(origin *world3d.FloatingOrigin) {
 	if s == nil {
 		return
@@ -615,30 +631,45 @@ func (s *Streamer) FloatingOrigin() *world3d.FloatingOrigin {
 	return s.floatingOrigin
 }
 
-// ShiftOrigin translates all currently committed partition cell root objects
-// and always-loaded root objects in s.Scene() by delta (additive shift:
-// newPos = oldPos + delta) and updates s's cumulative floating-origin offset
-// so subsequently committed or reloaded cells spawn in the same rebased frame
-// without double-shifting. Zero or non-finite deltas are ignored.
+// ShiftOrigin translates all currently committed world-space partition cell
+// root objects, always-loaded world-space root objects, always-loaded data
+// layer blueprints/overrides, and associated Lights2D lights/occluders in
+// s.Scene() by delta (additive shift: newPos = oldPos + delta), leaving
+// SpaceScreen (HUD/UI) layers untouched. It also updates s's cumulative
+// floating-origin offset so subsequently committed or reloaded cells spawn in
+// the same rebased frame without double-shifting.
+//
+// Call ShiftOrigin(shift) immediately after FloatingOrigin.Update (before
+// Streamer.Update) so Update does not auto-sync the same shift first. Zero or
+// non-finite deltas are ignored.
 func (s *Streamer) ShiftOrigin(delta math3d.Vec3) {
 	if s == nil || s.scene == nil || delta == (math3d.Vec3{}) || !delta.IsFinite() {
 		return
 	}
-	s.shiftCommittedObjects(delta)
 	step := world3d.WorldPos64{X: float64(delta.X), Y: float64(delta.Y), Z: float64(delta.Z)}
-	s.originOffset = s.originOffset.Sub(step)
-	s.alwaysAppliedOrigin = s.alwaysAppliedOrigin.Sub(step)
-	for _, cc := range s.committed {
-		if cc != nil {
-			cc.appliedOrigin = cc.appliedOrigin.Sub(step)
-		}
-	}
+	nextOrigin := s.originOffset.Sub(step)
+	nextAlways := s.alwaysAppliedOrigin.Sub(step)
+	s.shiftAllWorldObjects(s.alwaysAppliedOrigin, nextAlways, func(cc *committedCell) world3d.WorldPos64 {
+		return cc.appliedOrigin.Sub(step)
+	})
+	s.originOffset = nextOrigin
+	s.alwaysAppliedOrigin = nextAlways
 }
 
 func validWorldPos64(p world3d.WorldPos64) bool {
 	return !math.IsNaN(p.X) && !math.IsInf(p.X, 0) &&
 		!math.IsNaN(p.Y) && !math.IsInf(p.Y, 0) &&
 		!math.IsNaN(p.Z) && !math.IsInf(p.Z, 0)
+}
+
+func (s *Streamer) isWorldSpaceLayer(layerName string) bool {
+	if s == nil || s.scene == nil {
+		return true
+	}
+	if bl := s.scene.Layer(layerName); bl != nil {
+		return bl.Space == SpaceWorld
+	}
+	return true
 }
 
 func rebaseObjectDocFromOrigin(o *ObjectDoc, origin world3d.WorldPos64) {
@@ -650,13 +681,44 @@ func rebaseObjectDocFromOrigin(o *ObjectDoc, origin world3d.WorldPos64) {
 	o.PosZ = float32(float64(o.PosZ) - origin.Z)
 }
 
-func worldObjectDocFromOrigin(o *ObjectDoc, origin world3d.WorldPos64) {
-	if o == nil || origin == (world3d.WorldPos64{}) {
+func translateLights2DOccluders(occs []lights2d.Occluder, dx, dy float32) {
+	if dx == 0 && dy == 0 {
 		return
 	}
-	o.X = float32(float64(o.X) + origin.X)
-	o.Y = float32(float64(o.Y) + origin.Y)
-	o.PosZ = float32(float64(o.PosZ) + origin.Z)
+	pdx, pdy := core.Points(dx), core.Points(dy)
+	for i := range occs {
+		for vi := range occs[i].Vertices {
+			occs[i].Vertices[vi].X += pdx
+			occs[i].Vertices[vi].Y += pdy
+		}
+		for si := range occs[i].Segments {
+			occs[i].Segments[si].A.X += pdx
+			occs[i].Segments[si].A.Y += pdy
+			occs[i].Segments[si].B.X += pdx
+			occs[i].Segments[si].B.Y += pdy
+		}
+	}
+}
+
+func (s *Streamer) canonicalWorldPos(id string, orig *ObjectDoc) (x, y, z float64, ok bool) {
+	if orig == nil {
+		return 0, 0, 0, false
+	}
+	x, y, z = float64(orig.X), float64(orig.Y), float64(orig.PosZ)
+	if s.persist != nil {
+		if st, found := s.persist.Object(s.scenePath, id); found {
+			if st.X != nil {
+				x = float64(*st.X)
+			}
+			if st.Y != nil {
+				y = float64(*st.Y)
+			}
+			if st.PosZ != nil {
+				z = float64(*st.PosZ)
+			}
+		}
+	}
+	return x, y, z, true
 }
 
 func (s *Streamer) syncFloatingOrigin() {
@@ -667,62 +729,197 @@ func (s *Streamer) syncFloatingOrigin() {
 	if target == s.originOffset || !validWorldPos64(target) {
 		return
 	}
-	diff := s.originOffset.Sub(target)
-	delta := math3d.Vec3{X: float32(diff.X), Y: float32(diff.Y), Z: float32(diff.Z)}
-	if delta != (math3d.Vec3{}) && delta.IsFinite() {
-		s.shiftCommittedObjects(delta)
-	}
+	s.shiftAllWorldObjects(s.alwaysAppliedOrigin, target, func(*committedCell) world3d.WorldPos64 {
+		return target
+	})
 	s.originOffset = target
 	s.alwaysAppliedOrigin = target
-	for _, cc := range s.committed {
-		if cc != nil {
-			cc.appliedOrigin = target
-		}
-	}
 }
 
-func (s *Streamer) shiftCommittedObjects(delta math3d.Vec3) {
+func (s *Streamer) shiftAllWorldObjects(prevAlways, nextAlways world3d.WorldPos64, nextCellOrigin func(*committedCell) world3d.WorldPos64) {
 	if s == nil || s.scene == nil {
 		return
 	}
-	for id := range s.alwaysOrigByID {
-		if s.alwaysParentByID[id] != "" {
+	var occShiftByID map[string][2]float32
+	if s.scene.Lights2D != nil && len(s.scene.occluderOwner) > 0 {
+		occShiftByID = make(map[string][2]float32)
+	}
+
+	// 1. Shift live always-loaded top-level world-space objects.
+	for id, orig := range s.alwaysOrigByID {
+		if s.alwaysParentByID[id] != "" || !s.isWorldSpaceLayer(s.alwaysLayerByID[id]) {
 			continue
 		}
-		s.shiftLiveTopObject(id, delta)
+		s.shiftLiveTopObject(id, orig, prevAlways, nextAlways, occShiftByID)
 	}
+
+	// 2. Keep always-loaded BuiltScene dataLayerBlueprints and dataLayerOverrides
+	// synchronized with nextAlways so unloaded/reloaded always-loaded objects spawn
+	// at exact rebased coordinates without drift.
+	alwaysDiff := prevAlways.Sub(nextAlways)
+	for i := range s.scene.dataLayerBlueprints {
+		bp := &s.scene.dataLayerBlueprints[i]
+		if bp.parentID != "" || !s.isWorldSpaceLayer(bp.layer) {
+			continue
+		}
+		if orig := s.alwaysOrigByID[bp.doc.ID]; orig != nil {
+			canonX, canonY, canonZ, _ := s.canonicalWorldPos(bp.doc.ID, orig)
+			bp.doc.X = float32(canonX - nextAlways.X)
+			bp.doc.Y = float32(canonY - nextAlways.Y)
+			bp.doc.PosZ = float32(canonZ - nextAlways.Z)
+		} else {
+			bp.doc.X = float32(float64(bp.doc.X) + alwaysDiff.X)
+			bp.doc.Y = float32(float64(bp.doc.Y) + alwaysDiff.Y)
+			bp.doc.PosZ = float32(float64(bp.doc.PosZ) + alwaysDiff.Z)
+		}
+	}
+	if len(s.scene.dataLayerOverrides) > 0 && alwaysDiff != (world3d.WorldPos64{}) {
+		for id, st := range s.scene.dataLayerOverrides {
+			if _, isAlways := s.alwaysOrigByID[id]; !isAlways {
+				continue
+			}
+			if s.alwaysParentByID[id] != "" || !s.isWorldSpaceLayer(s.alwaysLayerByID[id]) {
+				continue
+			}
+			updated := false
+			if st.X != nil {
+				v := float32(float64(*st.X) + alwaysDiff.X)
+				st.X = &v
+				updated = true
+			}
+			if st.Y != nil {
+				v := float32(float64(*st.Y) + alwaysDiff.Y)
+				st.Y = &v
+				updated = true
+			}
+			if st.PosZ != nil {
+				v := float32(float64(*st.PosZ) + alwaysDiff.Z)
+				st.PosZ = &v
+				updated = true
+			}
+			if updated {
+				s.scene.dataLayerOverrides[id] = st
+			}
+		}
+	}
+
+	// 3. Shift committed partition cell top-level world-space objects.
 	for _, cc := range s.committed {
 		if cc == nil {
 			continue
 		}
+		prevCC := cc.appliedOrigin
+		nextCC := nextCellOrigin(cc)
 		for _, topID := range cc.topOrder {
-			s.shiftLiveTopObject(topID, delta)
+			if !s.isWorldSpaceLayer(cc.layerByTopID[topID]) {
+				continue
+			}
+			s.shiftLiveTopObject(topID, cc.origByID[topID], prevCC, nextCC, occShiftByID)
+		}
+		cc.appliedOrigin = nextCC
+	}
+
+	// 4. Translate registered Lights2D occluders owned by any shifted object subtree in one O(N) pass.
+	if len(occShiftByID) > 0 && s.scene.Lights2D != nil {
+		limit := min(len(s.scene.occluderOwner), len(s.scene.Lights2D.Occluders))
+		for i := range limit {
+			if d, ok := occShiftByID[s.scene.occluderOwner[i]]; ok {
+				translateLights2DOccluders(s.scene.Lights2D.Occluders[i:i+1], d[0], d[1])
+			}
 		}
 	}
 }
 
-func (s *Streamer) shiftLiveTopObject(id string, delta math3d.Vec3) {
+func (s *Streamer) shiftLiveTopObject(id string, orig *ObjectDoc, prevOrigin, nextOrigin world3d.WorldPos64, occShiftByID map[string][2]float32) {
 	bo := s.scene.Objects[id]
 	if bo.isDead() || bo.Doc == nil {
 		return
 	}
-	bo.Doc.X += delta.X
-	bo.Doc.Y += delta.Y
-	bo.Doc.PosZ += delta.Z
+	diff := prevOrigin.Sub(nextOrigin)
+	if diff == (world3d.WorldPos64{}) {
+		return
+	}
+	dxFallback := float32(diff.X)
+	dyFallback := float32(diff.Y)
+	dzFallback := float32(diff.Z)
+
+	oldX, oldY := bo.Doc.X, bo.Doc.Y
+	canonX, canonY, canonZ, hasCanon := s.canonicalWorldPos(id, orig)
+	if hasCanon {
+		expX := float32(canonX - prevOrigin.X)
+		expY := float32(canonY - prevOrigin.Y)
+		expZ := float32(canonZ - prevOrigin.Z)
+		if bo.Doc.X == expX {
+			bo.Doc.X = float32(canonX - nextOrigin.X)
+		} else {
+			bo.Doc.X += dxFallback
+		}
+		if bo.Doc.Y == expY {
+			bo.Doc.Y = float32(canonY - nextOrigin.Y)
+		} else {
+			bo.Doc.Y += dyFallback
+		}
+		if bo.Doc.PosZ == expZ {
+			bo.Doc.PosZ = float32(canonZ - nextOrigin.Z)
+		} else {
+			bo.Doc.PosZ += dzFallback
+		}
+	} else {
+		bo.Doc.X += dxFallback
+		bo.Doc.Y += dyFallback
+		bo.Doc.PosZ += dzFallback
+	}
 	bo.Sync()
+
+	appliedDX := bo.Doc.X - oldX
+	appliedDY := bo.Doc.Y - oldY
 	if s.world != nil && bo.entity != entities.Zero && s.world.Alive(bo.entity) {
 		if tr, ok := entities.Get[entities.Transform2D](s.world, bo.entity); ok && tr != nil {
 			next := *tr
-			next.X += delta.X
-			next.Y += delta.Y
+			if hasCanon {
+				expX := float32(canonX - prevOrigin.X)
+				expY := float32(canonY - prevOrigin.Y)
+				if next.X == expX {
+					next.X = float32(canonX - nextOrigin.X)
+				} else {
+					next.X += dxFallback
+				}
+				if next.Y == expY {
+					next.Y = float32(canonY - nextOrigin.Y)
+				} else {
+					next.Y += dyFallback
+				}
+			} else {
+				next.X += dxFallback
+				next.Y += dyFallback
+			}
 			s.world.Hierarchy2D().SetLocal(bo.entity, next)
 		}
+	}
+	if s.scene.Lights2D != nil && (appliedDX != 0 || appliedDY != 0) {
+		var shiftSubtreeLights func(cur *BuiltObject)
+		shiftSubtreeLights = func(cur *BuiltObject) {
+			if cur.isDead() {
+				return
+			}
+			if l := s.scene.lightByObj[cur.ID]; l != nil {
+				l.X += appliedDX
+				l.Y += appliedDY
+			}
+			if occShiftByID != nil {
+				occShiftByID[cur.ID] = [2]float32{appliedDX, appliedDY}
+			}
+			for _, child := range cur.Children {
+				shiftSubtreeLights(child)
+			}
+		}
+		shiftSubtreeLights(bo)
 	}
 }
 
 func (s *Streamer) appliedOriginForObject(id string) world3d.WorldPos64 {
 	if _, ok := s.alwaysOrigByID[id]; ok {
-		if s.alwaysParentByID[id] == "" {
+		if s.alwaysParentByID[id] == "" && s.isWorldSpaceLayer(s.alwaysLayerByID[id]) {
 			return s.alwaysAppliedOrigin
 		}
 		return world3d.WorldPos64{}
@@ -732,7 +929,7 @@ func (s *Streamer) appliedOriginForObject(id string) world3d.WorldPos64 {
 			continue
 		}
 		if _, ok := cc.origByID[id]; ok {
-			if cc.parentByID[id] == "" {
+			if cc.parentByID[id] == "" && s.isWorldSpaceLayer(cc.layerByID[id]) {
 				return cc.appliedOrigin
 			}
 			return world3d.WorldPos64{}
@@ -759,6 +956,11 @@ func (s *Streamer) SetDataLayer(name string, state DataLayerState) error {
 //     committing each cell atomically into BuiltScene once all of its eligible
 //     objects finish staging.
 //  3. Updates PendingWaitCells for any Wait: true source whose cell is still loading.
+//
+// When a world3d.FloatingOrigin is attached, Update automatically synchronizes
+// already-committed and newly committed world-space objects with its Origin.
+// If calling ShiftOrigin(shift) explicitly after FloatingOrigin.Update, call it
+// before Update rather than after Update.
 func (s *Streamer) Update(sources []StreamingSource) {
 	if s == nil {
 		return
@@ -928,7 +1130,7 @@ func (s *Streamer) CaptureState() {
 	for id, orig := range s.alwaysOrigByID {
 		eff := s.effectiveOrigObjectState(id, s.alwaysOrigByID, s.alwaysParentByID)
 		var origin world3d.WorldPos64
-		if s.alwaysParentByID[id] == "" {
+		if s.alwaysParentByID[id] == "" && s.isWorldSpaceLayer(s.alwaysLayerByID[id]) {
 			origin = s.alwaysAppliedOrigin
 		}
 		s.captureLiveObject(id, orig, true, eff, origin)
@@ -1243,13 +1445,27 @@ func (s *Streamer) commitCell(sc *stagingCell) {
 	commitOrigin := s.originOffset
 	if commitOrigin != (world3d.WorldPos64{}) {
 		for _, stObj := range sc.staged {
-			if stObj.parent == nil {
+			if stObj.parent == nil && stObj.layer != nil && stObj.layer.Space == SpaceWorld {
+				oldX, oldY := stObj.doc.X, stObj.doc.Y
 				rebaseObjectDocFromOrigin(&stObj.doc, commitOrigin)
 				if stObj.rootBO != nil {
 					if stObj.rootBO.Doc != nil && stObj.rootBO.Doc != &stObj.doc {
 						rebaseObjectDocFromOrigin(stObj.rootBO.Doc, commitOrigin)
 					}
 					stObj.rootBO.Sync()
+				}
+				dx := stObj.doc.X - oldX
+				dy := stObj.doc.Y - oldY
+				if dx != 0 || dy != 0 {
+					for i := range stObj.stagedLights {
+						if l := stObj.stagedLights[i].light; l != nil {
+							l.X += dx
+							l.Y += dy
+						}
+					}
+					for i := range stObj.stagedOccs {
+						translateLights2DOccluders(stObj.stagedOccs[i].occs, dx, dy)
+					}
 				}
 			}
 		}
@@ -1346,7 +1562,7 @@ func (s *Streamer) captureCellState(cc *committedCell) {
 		_, wasExpectedLive := cc.liveIDs[id]
 		eff := s.effectiveOrigObjectState(id, cc.origByID, cc.parentByID)
 		var origin world3d.WorldPos64
-		if cc.parentByID[id] == "" {
+		if cc.parentByID[id] == "" && s.isWorldSpaceLayer(cc.layerByID[id]) {
 			origin = cc.appliedOrigin
 		}
 		s.captureLiveObject(id, orig, wasExpectedLive, eff, origin)
@@ -1391,12 +1607,21 @@ func (s *Streamer) captureLiveObject(id string, orig *ObjectDoc, wasExpectedLive
 	}
 	existing, _ := s.persist.Object(s.scenePath, id)
 	liveDoc := bo.Doc.Clone()
-	// Sync moved Transform2D from ECS world if the entity's transform changed from orig.
+	canonX, canonY, canonZ, hasCanon := s.canonicalWorldPos(id, orig)
+	expX := float32(canonX - appliedOrigin.X)
+	expY := float32(canonY - appliedOrigin.Y)
+	expZ := float32(canonZ - appliedOrigin.Z)
+	// Sync moved Transform2D from ECS world if the entity's transform changed from its expected pose.
 	if s.world != nil && bo.entity != entities.Zero && s.world.Alive(bo.entity) {
 		if tr, ok := entities.Get[entities.Transform2D](s.world, bo.entity); ok && tr != nil {
-			worldX := float32(float64(tr.X) + appliedOrigin.X)
-			worldY := float32(float64(tr.Y) + appliedOrigin.Y)
-			if worldX != orig.X || worldY != orig.Y {
+			if appliedOrigin != (world3d.WorldPos64{}) && hasCanon {
+				if tr.X != expX {
+					liveDoc.X = tr.X
+				}
+				if tr.Y != expY {
+					liveDoc.Y = tr.Y
+				}
+			} else if tr.X != orig.X || tr.Y != orig.Y {
 				liveDoc.X = tr.X
 				liveDoc.Y = tr.Y
 			}
@@ -1405,7 +1630,23 @@ func (s *Streamer) captureLiveObject(id string, orig *ObjectDoc, wasExpectedLive
 			}
 		}
 	}
-	worldObjectDocFromOrigin(&liveDoc, appliedOrigin)
+	if appliedOrigin != (world3d.WorldPos64{}) {
+		if hasCanon && liveDoc.X == expX {
+			liveDoc.X = float32(canonX)
+		} else {
+			liveDoc.X = float32(float64(liveDoc.X) + appliedOrigin.X)
+		}
+		if hasCanon && liveDoc.Y == expY {
+			liveDoc.Y = float32(canonY)
+		} else {
+			liveDoc.Y = float32(float64(liveDoc.Y) + appliedOrigin.Y)
+		}
+		if hasCanon && liveDoc.PosZ == expZ {
+			liveDoc.PosZ = float32(canonZ)
+		} else {
+			liveDoc.PosZ = float32(float64(liveDoc.PosZ) + appliedOrigin.Z)
+		}
+	}
 	st, changed := diffObjectDocState(orig, &liveDoc, existing)
 	if changed {
 		s.persist.SetObject(s.scenePath, id, st)
@@ -1459,7 +1700,7 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 					if _, live := cc.liveIDs[o.ID]; live {
 						if curOrig := cc.origByID[o.ID]; curOrig != nil {
 							var origin world3d.WorldPos64
-							if cc.parentByID[o.ID] == "" {
+							if cc.parentByID[o.ID] == "" && s.isWorldSpaceLayer(cc.layerByID[o.ID]) {
 								origin = cc.appliedOrigin
 							}
 							s.captureLiveObject(o.ID, curOrig, true, DataLayerUnloaded, origin)
@@ -1506,7 +1747,7 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 				}
 				applyObjectStateToDoc(&objDoc, st)
 			}
-			if parentID == "" && cc.appliedOrigin != (world3d.WorldPos64{}) {
+			if parentID == "" && cc.appliedOrigin != (world3d.WorldPos64{}) && s.isWorldSpaceLayer(cc.layerByID[id]) {
 				rebaseObjectDocFromOrigin(&objDoc, cc.appliedOrigin)
 			}
 			objDoc.Children = s.scene.filterActiveChildrenWithOverrides(objDoc.Children, eff, persistLookup)
