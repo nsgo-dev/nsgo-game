@@ -1916,3 +1916,55 @@ stack.SetAnimeGBuffer(gbuf.ColorTexture(), gbuf.DepthTexture())
 ## Stereoscopic composite pass (`StereoCompositePass`, `StereoCompositeMode`)
 
 `StereoCompositePass` (`NewStereoCompositePass`, `StereoCompositeWGSL`) combines left-eye and right-eye single-sampled color textures into one target in four modes (`StereoSideBySide`, `StereoOverUnder`, `StereoAnaglyphRedCyan`, `StereoAnaglyphDubois`). Use `Draw(pass, left, right)` inside a caller-owned render pass or `Encode(enc, left, right, dst)` to open and close a single-attachment pass automatically, `SetMode` to switch layouts, and `Close()` to release GPU resources idempotently. Match the eye textures' color space (linear vs sRGB) to `StereoCompositePassDesc.TargetFormat` so colors are neither double-encoded nor decoded twice.
+
+## General-purpose GPGPU compute and ping-pong runner (`GPGPURunner`, `ComputePass`)
+
+`GPGPURunner` (`NewGPGPURunner`, `GPGPURunnerDesc`, `ComputePass`) orchestrates named ping-pong storage buffers (`GPGPUVarBuffer`), float/RGBA8 2D textures (`GPGPUVarTexture2D` in `FormatRGBA16Float`, `FormatRGBA32Float`, `FormatR32Float`, or `FormatRGBA8Unorm`), 3D volume grids (`GPGPUVarTexture3D`), typed 16-byte-aligned uniform blocks (`GPGPUUniformDesc`, `SetUniform`, `SetUniformBytes`), and dependency-ordered compute kernels inside a single `gpu.Encoder` (`Step`, `StepCount`, `RunPass`):
+
+```go
+runner, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+	Label: "sim.wave",
+	Variables: []render3d.GPGPUVariableDesc{
+		{Name: "vel", Kind: render3d.GPGPUVarTexture2D, Width: 128, Height: 128, Format: gpu.FormatRGBA16Float},
+		{Name: "height", Kind: render3d.GPGPUVarTexture2D, Width: 128, Height: 128, Format: gpu.FormatRGBA16Float},
+	},
+	Uniforms: []render3d.GPGPUUniformDesc{{Name: "params", Size: 16}},
+	Passes: []render3d.ComputePassDesc{
+		{
+			Name:          "vel",
+			WGSL:          "/* @compute fn cs_main ... */",
+			FragmentWGSL:  "/* @fragment fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> ... */",
+			WorkgroupSize: [3]uint32{8, 8, 1},
+			Bindings: []render3d.GPGPUBinding{
+				{Binding: 0, Name: "params", Access: render3d.GPGPUBindUniform},
+				{Binding: 1, Name: "vel", Access: render3d.GPGPUBindRead},
+				{Binding: 2, Name: "height", Access: render3d.GPGPUBindRead},
+				{Binding: 3, Name: "vel", Access: render3d.GPGPUBindWrite},
+			},
+		},
+		{
+			Name:          "height",
+			WGSL:          "/* @compute fn cs_main ... */",
+			FragmentWGSL:  "/* @fragment fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> ... */",
+			WorkgroupSize: [3]uint32{8, 8, 1},
+			Dependencies:  []string{"vel"},
+			Bindings: []render3d.GPGPUBinding{
+				{Binding: 0, Name: "params", Access: render3d.GPGPUBindUniform},
+				{Binding: 1, Name: "height", Access: render3d.GPGPUBindRead},
+				{Binding: 2, Name: "vel", Access: render3d.GPGPUBindRead},
+				{Binding: 3, Name: "height", Access: render3d.GPGPUBindWrite},
+			},
+		},
+	},
+})
+if err == nil {
+	defer func() { _ = runner.Close() }()
+	enc := dev.BeginEncoder()
+	_ = runner.Step(enc)
+	_ = runner.CurrentTexture("height")
+}
+```
+
+- **Dependency ordering and per-pass ping-pong swap**: Passes are validated and topologically sorted in deterministic declaration order (`PassOrder`), rejecting missing dependencies, cycles, and passes exceeding `MaxGPGPUStorageBuffers` (8) or `MaxGPGPUStorageTextures` (4). Written ping-pong variables flip immediately after each pass so downstream passes in the same `Step` read fresh outputs.
+- **2D fragment-shader fallback**: On compute-free targets (`!dev.SupportsCompute()`, such as WebGL 2 / GLES 3.0) or when `ForceFragmentFallback` is set, 2D texture passes automatically render fullscreen triangles via `FragmentWGSL` (auto-prepending `GPGPUFullscreenVertexWGSL` when no `@vertex` entry point is declared) into ping-pong `TextureRenderAttachment` targets behind the same `CurrentTexture` API.
+- **3D volume staging and direct material binding**: `GPGPUVarTexture3D` simulates in 256-byte-row-aligned ping-pong storage buffers (`VolumeLayout`) and copies written slices into a sampleable `gpu.Dim3D` `GPUTexture` via `Encoder.CopyBufferToTexture` with zero CPU readbacks. `CurrentTexture(name)` and `CurrentBuffer(name)` plug directly into `Material`, `CustomMaterial`, and vertex/instance bindings. All allocated buffers and textures are tracked in `Resources()` under owner `"gpgpu"`, updated transactionally on `Resize(width, height)`, and released idempotently on `Close()`.

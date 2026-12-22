@@ -1916,3 +1916,55 @@ stack.SetAnimeGBuffer(gbuf.ColorTexture(), gbuf.DepthTexture())
 ## 立体画面合成通道（`StereoCompositePass`、`StereoCompositeMode`）
 
 `StereoCompositePass`（`NewStereoCompositePass`、`StereoCompositeWGSL`）将左右眼单采样颜色纹理合成为单张输出图像，支持四种模式：`StereoSideBySide`（左右并排）、`StereoOverUnder`（上下堆叠）、`StereoAnaglyphRedCyan`（红青分色）与 `StereoAnaglyphDubois`（Dubois 最小二乘红青立体矩阵）。可在自建渲染通道中调用 `Draw(pass, left, right)`，或通过 `Encode(enc, left, right, dst)` 自动开启并结束单附件渲染通道；用 `SetMode` 切换合成模式，`Close()` 幂等释放 GPU 资源。请保持左右眼纹理与 `StereoCompositePassDesc.TargetFormat` 的色彩空间一致（线性或 sRGB），避免双重编码或双重解码。
+
+## 通用 GPGPU 计算与乒乓仿真运行器（`GPGPURunner`、`ComputePass`）
+
+`GPGPURunner`（`NewGPGPURunner`、`GPGPURunnerDesc`、`ComputePass`）在单个 `gpu.Encoder` 内统一编排命名乒乓存储缓冲（`GPGPUVarBuffer`）、浮点/RGBA8 二维纹理（`GPGPUVarTexture2D`，支持 `FormatRGBA16Float`、`FormatRGBA32Float`、`FormatR32Float` 与 `FormatRGBA8Unorm`）、三维体素网格（`GPGPUVarTexture3D`）、16 字节对齐的类型化 uniform 块（`GPGPUUniformDesc`、`SetUniform`、`SetUniformBytes`）以及按依赖排序的多阶段计算通道（`Step`、`StepCount`、`RunPass`）：
+
+```go
+runner, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+	Label: "sim.wave",
+	Variables: []render3d.GPGPUVariableDesc{
+		{Name: "vel", Kind: render3d.GPGPUVarTexture2D, Width: 128, Height: 128, Format: gpu.FormatRGBA16Float},
+		{Name: "height", Kind: render3d.GPGPUVarTexture2D, Width: 128, Height: 128, Format: gpu.FormatRGBA16Float},
+	},
+	Uniforms: []render3d.GPGPUUniformDesc{{Name: "params", Size: 16}},
+	Passes: []render3d.ComputePassDesc{
+		{
+			Name:          "vel",
+			WGSL:          "/* @compute fn cs_main ... */",
+			FragmentWGSL:  "/* @fragment fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> ... */",
+			WorkgroupSize: [3]uint32{8, 8, 1},
+			Bindings: []render3d.GPGPUBinding{
+				{Binding: 0, Name: "params", Access: render3d.GPGPUBindUniform},
+				{Binding: 1, Name: "vel", Access: render3d.GPGPUBindRead},
+				{Binding: 2, Name: "height", Access: render3d.GPGPUBindRead},
+				{Binding: 3, Name: "vel", Access: render3d.GPGPUBindWrite},
+			},
+		},
+		{
+			Name:          "height",
+			WGSL:          "/* @compute fn cs_main ... */",
+			FragmentWGSL:  "/* @fragment fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> ... */",
+			WorkgroupSize: [3]uint32{8, 8, 1},
+			Dependencies:  []string{"vel"},
+			Bindings: []render3d.GPGPUBinding{
+				{Binding: 0, Name: "params", Access: render3d.GPGPUBindUniform},
+				{Binding: 1, Name: "height", Access: render3d.GPGPUBindRead},
+				{Binding: 2, Name: "vel", Access: render3d.GPGPUBindRead},
+				{Binding: 3, Name: "height", Access: render3d.GPGPUBindWrite},
+			},
+		},
+	},
+})
+if err == nil {
+	defer func() { _ = runner.Close() }()
+	enc := dev.BeginEncoder()
+	_ = runner.Step(enc)
+	_ = runner.CurrentTexture("height")
+}
+```
+
+- **依赖拓扑排序与逐通道乒乓切换**：通道按确定性的声明顺序做拓扑排序（`PassOrder`），自动拒绝缺失依赖、循环依赖以及超过可移植单阶段上限 `MaxGPGPUStorageBuffers`（8）或 `MaxGPGPUStorageTextures`（4）的绑定配置。每个通道写入的乒乓变量在通道结束后立即翻转，确保同一步 `Step` 中的下游通道直接读取最新输出。
+- **二维片元着色器回退**：在不支持计算着色器的设备（`!dev.SupportsCompute()`，如 WebGL 2 / GLES 3.0）或启用 `ForceFragmentFallback` 时，二维纹理通道自动通过 `FragmentWGSL`（未声明 `@vertex` 时自动前置 `GPGPUFullscreenVertexWGSL`）向乒乓 `TextureRenderAttachment` 目标绘制全屏三角形，并保持完全一致的 `CurrentTexture` 接口。
+- **三维体素中转与零回读材质绑定**：`GPGPUVarTexture3D` 在 256 字节行对齐的乒乓存储缓冲（`VolumeLayout`）上执行计算，并通过 `Encoder.CopyBufferToTexture` 将结果零 CPU 回读地同步至可采样的 `gpu.Dim3D` `GPUTexture`。`CurrentTexture(name)` 与 `CurrentBuffer(name)` 可直接接入 `Material`、`CustomMaterial` 与顶点/实例化缓冲。所有分配的缓冲与纹理均以 `"gpgpu"` 归属登记在 `Resources()` 中，`Resize(width, height)` 以事务方式重建并更新计数，`Close()` 幂等释放全部资源。
