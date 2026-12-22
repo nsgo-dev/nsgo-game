@@ -332,6 +332,7 @@ func TestBrokenReferencesNameFileAndLine(t *testing.T) {
 		{"atlas image", "atlases/actors.png", "", "-", "atlases/actors.json", `"image": "actors.png"`, `meta.image "actors.png": not found`},
 		{"atlas image URI", "atlases/actors.json", `"image": "actors.png"`, `"image": "asset:actors.png"`, "atlases/actors.json", `"image": "asset:actors.png"`, "is a URI"},
 		{"frame outside image", "atlases/actors.json", `"x": 0, "y": 0, "w": 16`, `"x": 24, "y": 0, "w": 16`, "atlases/actors.json", `"x": 24`, `frame "hero" at (24, 0) size 16x16 lies outside its 32x16 image`},
+		{"rotated frame outside image", "atlases/actors.json", "\"frame\": {\"x\": 0, \"y\": 0, \"w\": 16, \"h\": 16},\n      \"sourceSize\": {\"w\": 16, \"h\": 16}", "\"frame\": {\"x\": 20, \"y\": 0, \"w\": 8, \"h\": 16}, \"rotated\": true,\n      \"sourceSize\": {\"w\": 8, \"h\": 16}", "atlases/actors.json", `"x": 20`, `rotated frame "hero" at (20, 0) stored 16x8 lies outside its 32x16 image`},
 		{"array frame outside image", "atlases/tiles.json", `"x": 16, "y": 0`, `"x": 16, "y": 8`, "atlases/tiles.json", `"x": 16, "y": 8`, `frame "2" at (16, 8)`},
 		{"image does not decode", "atlases/actors.png", "", "not a png", "atlases/actors.json", `"image": "actors.png"`, "does not decode"},
 		{"atlas does not load", "atlases/actors.json", `"scale": "1"`, `"scale": "0"`, "atlases/actors.json", "", "meta.scale"},
@@ -367,6 +368,21 @@ func TestBrokenReferencesNameFileAndLine(t *testing.T) {
 				t.Fatalf("scene problem %q has no line", p)
 			}
 		})
+	}
+}
+
+func TestRotatedAtlasFrameMeasuredTurned(t *testing.T) {
+	// A rotated frame 16 wide and 32 high is stored 32 wide and 16 high, which fits the 32x16 image.
+	fsys := project(t)
+	text := string(fsys["atlases/actors.json"].Data)
+	old := "\"frame\": {\"x\": 0, \"y\": 0, \"w\": 16, \"h\": 16},\n      \"sourceSize\": {\"w\": 16, \"h\": 16}"
+	if !strings.Contains(text, old) {
+		t.Fatalf("actors.json does not contain %q", old)
+	}
+	text = strings.Replace(text, old, "\"frame\": {\"x\": 0, \"y\": 0, \"w\": 16, \"h\": 32}, \"rotated\": true,\n      \"sourceSize\": {\"w\": 16, \"h\": 32}", 1)
+	fsys["atlases/actors.json"] = &fstest.MapFile{Data: []byte(text)}
+	if r := mustCheck(t, fsys); len(r.Problems) != 0 {
+		t.Fatalf("problems with a rotated frame inside its image:\n%s", problems(r))
 	}
 }
 

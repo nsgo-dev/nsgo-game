@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
 )
 
@@ -154,6 +155,9 @@ type Presenter struct {
 	analyzerSnap   sound.AnalyzerSnapshot
 	// cmdErr is the first error a stage command raised during the runner call in progress.
 	cmdErr error
+	// portraitBatch draws portraitSprite, a portrait whose frame is Rotated or has a Mesh, which DrawImageFrom cannot draw.
+	portraitBatch  sprite.Batch
+	portraitSprite sprite.Sprite
 }
 
 // New returns a presenter that plays script with cast. Call Start to begin a node.

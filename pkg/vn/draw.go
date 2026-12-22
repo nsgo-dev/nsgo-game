@@ -236,7 +236,16 @@ func (p *Presenter) drawPortraits(d *core.Drawing, size core.Size, st Style) {
 		if speaking && !pt.Speaking && st.InactiveAlpha > 0 {
 			d.SetAlpha(st.InactiveAlpha)
 		}
-		d.DrawImageFrom(st.Atlas.Image, f.X, f.Y, f.W, f.H, left+f.OffsetX*scale, top+f.OffsetY*scale, f.W*scale, f.H*scale)
+		if f.Rotated || f.Mesh != nil {
+			// The sprite package turns a rotated frame back and draws only a mesh frame's triangles; the frame's flips stay ignored, as they are below.
+			f.FlipX, f.FlipY = false, false
+			p.portraitBatch.Atlas = st.Atlas
+			p.portraitSprite = sprite.Sprite{Frame: f, X: left, Y: top, ScaleX: scale, ScaleY: scale, Alpha: 1}
+			p.portraitBatch.Sprites = append(p.portraitBatch.Sprites[:0], &p.portraitSprite)
+			p.portraitBatch.Draw(d)
+		} else {
+			d.DrawImageFrom(st.Atlas.Image, f.X, f.Y, f.W, f.H, left+f.OffsetX*scale, top+f.OffsetY*scale, f.W*scale, f.H*scale)
+		}
 		d.Restore()
 	}
 }

@@ -346,6 +346,23 @@ func TestFlipbook2DSequentialAndGridModes(t *testing.T) {
 			t.Fatalf("grid flipbook UVs = TL:%v BR:%v, want (8,8)-(16,16)", verts[0].TexCoord, verts[2].TexCoord)
 		}
 	})
+
+	t.Run("GridCellsOfRotatedFrame", func(t *testing.T) {
+		// A rotated 16x8 frame is stored 8 wide and 16 high; its right cell is the stored part's lower half.
+		e := &particles.Emitter{
+			Atlas:       atlas,
+			Frames:      []sprite.Frame{{X: 0, Y: 0, W: 16, H: 8, Width: 16, Height: 8, Rotated: true}},
+			LifetimeMin: 800 * time.Millisecond,
+			LifetimeMax: 800 * time.Millisecond,
+			Flipbook:    particles.Flipbook2D{Columns: 2, Rows: 1, FPS: 10},
+		}
+		e.Burst(1)
+		e.Update(100 * time.Millisecond)
+		f := e.Particles()[0].Frame
+		if !f.Rotated || f.X != 0 || f.Y != 8 || f.W != 8 || f.H != 8 {
+			t.Fatalf("rotated grid cell 1 = %+v, want a rotated 8x8 cell stored at (0, 8)", f)
+		}
+	})
 }
 
 func TestAlignToVelocityAndVelocityStretch(t *testing.T) {

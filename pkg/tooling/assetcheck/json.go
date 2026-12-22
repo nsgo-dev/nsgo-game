@@ -61,6 +61,11 @@ func (v *jsonValue) number() (float64, bool) {
 	return f, err == nil
 }
 
+// isTrue reports whether v is the JSON value true.
+func (v *jsonValue) isTrue() bool {
+	return v != nil && v.kind == jsonBool && v.text == "true"
+}
+
 // list returns the elements of v when it is an array, else nil.
 func (v *jsonValue) list() []*jsonValue {
 	if v == nil || v.kind != jsonArray {
@@ -145,7 +150,7 @@ func (p *jsonParser) value(depth int) (*jsonValue, error) {
 	case nil:
 		v.kind = jsonNull
 	case bool:
-		v.kind = jsonBool
+		v.kind, v.text = jsonBool, strconv.FormatBool(t)
 	case json.Number:
 		v.kind, v.text = jsonNumber, t.String()
 	case string:

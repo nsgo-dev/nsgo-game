@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -810,5 +811,51 @@ func TestParticleForceRangesPickOneValuePerParticle(t *testing.T) {
 	}
 	if !reflect.DeepEqual(a.Particles(), b.Particles()) {
 		t.Fatal("same seed and steps gave different particles")
+	}
+}
+
+func TestRotatedAndMeshFramesDraw(t *testing.T) {
+	draw := func(f sprite.Frame) []core.CanvasVertex {
+		t.Helper()
+		e := &particles.Emitter{
+			Atlas:       sheet,
+			Frames:      []sprite.Frame{f},
+			LifetimeMin: time.Second,
+			LifetimeMax: time.Second,
+			SizeCurve:   particles.FloatCurve{{T: 0, Value: 1}, {T: 1, Value: 1}},
+		}
+		e.Burst(1)
+		e.Update(time.Millisecond)
+		var d core.Drawing
+		e.Draw(&d)
+		if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices {
+			t.Fatalf("draw ops = %+v, want 1 DrawVertices", d.Ops)
+		}
+		return d.MeshVertices(&d.Ops[0])
+	}
+
+	// A rotated 8x4 frame is stored 4 wide and 8 high at 10, 20, the picture's top left at the part's top right.
+	verts := draw(sprite.Frame{X: 10, Y: 20, W: 8, H: 4, Width: 8, Height: 4, Rotated: true})
+	wantUV := [4][2]float32{{14, 20}, {14, 28}, {10, 28}, {10, 20}}
+	for vi, ci := range [6]int{0, 1, 2, 0, 2, 3} {
+		if uv := verts[vi].TexCoord; !near(float32(uv.X), wantUV[ci][0]) || !near(float32(uv.Y), wantUV[ci][1]) {
+			t.Fatalf("rotated vert[%d] uv = %v, want %v", vi, uv, wantUV[ci])
+		}
+	}
+
+	// A polygon-packed frame draws only its mesh's triangle, never its whole rectangle.
+	tri := []math2d.Vec2{{X: 0, Y: 0}, {X: 8, Y: 0}, {X: 0, Y: 8}}
+	uv := []math2d.Vec2{{X: 1, Y: 2}, {X: 9, Y: 2}, {X: 1, Y: 10}}
+	verts = draw(sprite.Frame{W: 8, H: 8, Width: 8, Height: 8, Mesh: &sprite.FrameMesh{Vertices: tri, UV: uv, Triangles: [][3]int{{0, 1, 2}}}})
+	if len(verts) != 3 {
+		t.Fatalf("mesh frame drew %d vertices, want its triangle's 3", len(verts))
+	}
+	p0 := verts[0].Position
+	for i, v := range verts {
+		// An unturned particle at size 1 keeps the mesh's shape.
+		wantX, wantY := float32(p0.X)+tri[i].X, float32(p0.Y)+tri[i].Y
+		if !near(float32(v.Position.X), wantX) || !near(float32(v.Position.Y), wantY) || !near(float32(v.TexCoord.X), uv[i].X) || !near(float32(v.TexCoord.Y), uv[i].Y) {
+			t.Fatalf("mesh vert[%d] = pos %v uv %v, want pos (%v, %v) uv %v", i, v.Position, v.TexCoord, wantX, wantY, uv[i])
+		}
 	}
 }

@@ -707,3 +707,22 @@ func TestAnimatedSprite3DFrameGolden(t *testing.T) {
 		})
 	}
 }
+
+func TestSprite3DRefusesRotatedAndMeshFrames(t *testing.T) {
+	tri := []math2d.Vec2{{X: 0, Y: 0}, {X: 8, Y: 0}, {X: 0, Y: 8}}
+	frames := map[string]sprite.Frame{
+		"upright": {W: 8, H: 4, Width: 8, Height: 4},
+		"rotated": {W: 8, H: 4, Width: 8, Height: 4, Rotated: true},
+		"mesh":    {W: 8, H: 8, Width: 8, Height: 8, Mesh: &sprite.FrameMesh{Vertices: tri, UV: tri, Triangles: [][3]int{{0, 1, 2}}}},
+	}
+	atlas := &sprite.Atlas{Frames: frames}
+	for name, f := range frames {
+		want := name == "upright"
+		if _, ok := (render3d.Sprite3D{TextureWidth: 16, TextureHeight: 16, Atlas: atlas, FrameName: name}).Instance(); ok != want {
+			t.Fatalf("FrameName %s: Instance ok = %v, want %v", name, ok, want)
+		}
+		if _, ok := (render3d.Sprite3D{TextureWidth: 16, TextureHeight: 16, Frame: f}).Instance(); ok != want {
+			t.Fatalf("Frame %s: Instance ok = %v, want %v", name, ok, want)
+		}
+	}
+}

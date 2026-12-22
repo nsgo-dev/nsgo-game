@@ -29,7 +29,7 @@ type Sprite3D struct {
 	// (useful for CPU batching or when Texture is nil).
 	TextureWidth, TextureHeight int
 
-	// Atlas optionally supplies named frames (including trimmed frame offsets and untrimmed boxes).
+	// Atlas optionally supplies named frames (including trimmed frame offsets and untrimmed boxes). A billboard samples one upright rectangle of its texture, so a frame that is Rotated or has a Mesh, whichever field selects it, makes Instance report false rather than draw the frame turned or with its neighbours' pixels.
 	Atlas *sprite.Atlas
 	// FrameName selects a named frame from Atlas. When non-empty and Atlas is non-nil, it takes precedence over Frame, Region, and HFrames/VFrames.
 	FrameName string
@@ -107,7 +107,7 @@ func (s *Sprite3D) textureDims() (float32, float32, bool) {
 func (s *Sprite3D) resolveRect(texW, texH float32) (rx, ry, rw, rh, fullW, fullH, trimX, trimY float32, ok bool) {
 	if s.FrameName != "" && s.Atlas != nil {
 		fr, found := s.Atlas.Frames[s.FrameName]
-		if !found || !(fr.W > 0) || !(fr.H > 0) {
+		if !found || !(fr.W > 0) || !(fr.H > 0) || fr.Rotated || fr.Mesh != nil {
 			return 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
 		fw, fh := fr.Width, fr.Height
@@ -121,6 +121,9 @@ func (s *Sprite3D) resolveRect(texW, texH float32) (rx, ry, rw, rh, fullW, fullH
 	}
 	if s.Frame.W > 0 && s.Frame.H > 0 {
 		fr := s.Frame
+		if fr.Rotated || fr.Mesh != nil {
+			return 0, 0, 0, 0, 0, 0, 0, 0, false
+		}
 		fw, fh := fr.Width, fr.Height
 		if !(fw > 0) {
 			fw = fr.W

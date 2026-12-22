@@ -1431,13 +1431,9 @@ func toRGBA(img image.Image) *image.RGBA {
 	return dst
 }
 
-// FrameAlphaAt reports whether the untrimmed local point local inside frame has
-// a pixel alpha >= alphaThreshold in atlas's image.
+// FrameAlphaAt reports whether the untrimmed local point local inside frame has a pixel alpha >= alphaThreshold in atlas's image.
 //
-// Points outside the frame's trimmed content rectangle ([OffsetX, OffsetX+W) x [OffsetY, OffsetY+H))
-// are transparent padding and always return false. An alphaThreshold of 0 defaults to 1
-// (matching any pixel with non-zero alpha). Returns false safely when atlas is nil,
-// has no in-memory Pixels or Data, has non-finite Image.Size, or local is non-finite or out of bounds.
+// Points outside the frame's trimmed content rectangle ([OffsetX, OffsetX+W) x [OffsetY, OffsetY+H)) are transparent padding and always return false, as are points of a frame with a Mesh outside every triangle of it. A Rotated frame is sampled where the image holds its picture turned. An alphaThreshold of 0 defaults to 1 (matching any pixel with non-zero alpha). Returns false safely when atlas is nil, has no in-memory Pixels or Data, has non-finite Image.Size, or local is non-finite or out of bounds.
 func FrameAlphaAt(atlas *sprite.Atlas, frame sprite.Frame, local core.Point, alphaThreshold uint8) bool {
 	if atlas == nil || !isFinitePoint(local) {
 		return false
@@ -1472,14 +1468,41 @@ func FrameAlphaAt(atlas *sprite.Atlas, frame sprite.Frame, local core.Point, alp
 		pxPerPtY = dy / sh
 	}
 
-	ax := (float64(frame.X) + (u - offX)) * pxPerPtX
-	ay := (float64(frame.Y) + (v - offY)) * pxPerPtY
-	if math.IsNaN(ax) || math.IsInf(ax, 0) || math.IsNaN(ay) || math.IsInf(ay, 0) ||
-		ax < 0 || ax >= dx || ay < 0 || ay >= dy {
+	var ax, ay float64
+	// turned says ax runs right to left over the picture, so that the pixel at a point is the one ending at ax rather than starting there.
+	turned := false
+	switch {
+	case frame.Mesh != nil:
+		// A polygon-packed frame draws only its mesh: a point outside every triangle is transparent, and one inside samples the image where the triangle's UV put it, which also turns a Rotated frame back.
+		mu, mv, ok := frameMeshImagePoint(frame.Mesh, u, v)
+		if !ok {
+			return false
+		}
+		ax, ay = mu*pxPerPtX, mv*pxPerPtY
+	case frame.Rotated:
+		// The image holds the picture turned a quarter turn clockwise, H wide and W high: upright column u is its row from the top, and upright row v its column from the right.
+		ax = (float64(frame.X) + (offY + fh - v)) * pxPerPtX
+		ay = (float64(frame.Y) + (u - offX)) * pxPerPtY
+		turned = true
+	default:
+		ax = (float64(frame.X) + (u - offX)) * pxPerPtX
+		ay = (float64(frame.Y) + (v - offY)) * pxPerPtY
+	}
+	if math.IsNaN(ax) || math.IsInf(ax, 0) || math.IsNaN(ay) || math.IsInf(ay, 0) || ay < 0 || ay >= dy {
 		return false
 	}
-
-	px := rgba.Rect.Min.X + int(math.Floor(ax))
+	var px int
+	if turned {
+		if ax <= 0 || ax > dx {
+			return false
+		}
+		px = rgba.Rect.Min.X + int(math.Ceil(ax)) - 1
+	} else {
+		if ax < 0 || ax >= dx {
+			return false
+		}
+		px = rgba.Rect.Min.X + int(math.Floor(ax))
+	}
 	py := rgba.Rect.Min.Y + int(math.Floor(ay))
 	if px < rgba.Rect.Min.X || px >= rgba.Rect.Max.X || py < rgba.Rect.Min.Y || py >= rgba.Rect.Max.Y {
 		return false
@@ -1494,6 +1517,35 @@ func FrameAlphaAt(atlas *sprite.Atlas, frame sprite.Frame, local core.Point, alp
 		return false
 	}
 	return rgba.Pix[idx] >= thresh
+}
+
+// frameMeshImagePoint returns where the point x, y of a frame, in untrimmed frame points, is in the atlas's image, in its points, by the first of mesh's triangles that covers it, and false when none does.
+func frameMeshImagePoint(mesh *sprite.FrameMesh, x, y float64) (float64, float64, bool) {
+	// eps keeps a point on the edge two triangles share inside one of them despite rounding.
+	const eps = 1e-9
+	n := min(len(mesh.Vertices), len(mesh.UV))
+	for _, t := range mesh.Triangles {
+		if uint(t[0]) >= uint(n) || uint(t[1]) >= uint(n) || uint(t[2]) >= uint(n) {
+			continue
+		}
+		a, b, c := mesh.Vertices[t[0]], mesh.Vertices[t[1]], mesh.Vertices[t[2]]
+		x0, y0 := float64(a.X), float64(a.Y)
+		x1, y1 := float64(b.X), float64(b.Y)
+		x2, y2 := float64(c.X), float64(c.Y)
+		den := (y1-y2)*(x0-x2) + (x2-x1)*(y0-y2)
+		if den == 0 || math.IsNaN(den) || math.IsInf(den, 0) {
+			continue
+		}
+		l0 := ((y1-y2)*(x-x2) + (x2-x1)*(y-y2)) / den
+		l1 := ((y2-y0)*(x-x2) + (x0-x2)*(y-y2)) / den
+		l2 := 1 - l0 - l1
+		if l0 < -eps || l1 < -eps || l2 < -eps {
+			continue
+		}
+		ua, ub, uc := mesh.UV[t[0]], mesh.UV[t[1]], mesh.UV[t[2]]
+		return l0*float64(ua.X) + l1*float64(ub.X) + l2*float64(uc.X), l0*float64(ua.Y) + l1*float64(ub.Y) + l2*float64(uc.Y), true
+	}
+	return 0, 0, false
 }
 
 // SpriteAlphaContains reports whether layer-space point p hits an opaque pixel

@@ -930,19 +930,34 @@ func (e *Emitter) Draw(d *core.Drawing) {
 				fh = f.H
 			}
 			ox, oy := fw*0.5, fh*0.5
+			if f.Mesh != nil {
+				// A polygon-packed frame draws only its mesh's triangles, never the neighbouring frames' slivers its rectangle holds.
+				if e.appendMeshParticle(f, ox, oy, scaleX, scaleY, sx, sy, srot, vColor) {
+					visibleCount++
+				}
+				continue
+			}
 			x0 := f.OffsetX - ox
 			x1 := x0 + f.W
 			y0 := f.OffsetY - oy
 			y1 := y0 + f.H
-			u0, u1 := f.X, f.X+f.W
-			v0, v1 := f.Y, f.Y+f.H
+			// Texture coordinates of the top left, top right, bottom right and bottom left corners.
+			tlU, tlV, trU, trV := f.X, f.Y, f.X+f.W, f.Y
+			brU, brV, blU, blV := f.X+f.W, f.Y+f.H, f.X, f.Y+f.H
+			if f.Rotated {
+				// The image holds the picture turned a quarter turn clockwise, H wide and W high, its top left at that part's top right.
+				tlU, tlV, trU, trV = f.X+f.H, f.Y, f.X+f.H, f.Y+f.W
+				brU, brV, blU, blV = f.X, f.Y+f.W, f.X, f.Y
+			}
 			if f.FlipX {
 				x0, x1 = -x1, -x0
-				u0, u1 = u1, u0
+				tlU, tlV, trU, trV = trU, trV, tlU, tlV
+				blU, blV, brU, brV = brU, brV, blU, blV
 			}
 			if f.FlipY {
 				y0, y1 = -y1, -y0
-				v0, v1 = v1, v0
+				tlU, tlV, blU, blV = blU, blV, tlU, tlV
+				trU, trV, brU, brV = brU, brV, trU, trV
 			}
 
 			lx0, lx1 := x0*scaleX, x1*scaleX
@@ -967,10 +982,10 @@ func (e *Emitter) Draw(d *core.Drawing) {
 				blX, blY = sx+c0-sy1, sy+s0+cy1
 			}
 
-			tl := core.CanvasVertex{Position: core.Point{X: core.Points(tlX), Y: core.Points(tlY)}, TexCoord: core.Point{X: core.Points(u0), Y: core.Points(v0)}, Color: vColor}
-			tr := core.CanvasVertex{Position: core.Point{X: core.Points(trX), Y: core.Points(trY)}, TexCoord: core.Point{X: core.Points(u1), Y: core.Points(v0)}, Color: vColor}
-			br := core.CanvasVertex{Position: core.Point{X: core.Points(brX), Y: core.Points(brY)}, TexCoord: core.Point{X: core.Points(u1), Y: core.Points(v1)}, Color: vColor}
-			bl := core.CanvasVertex{Position: core.Point{X: core.Points(blX), Y: core.Points(blY)}, TexCoord: core.Point{X: core.Points(u0), Y: core.Points(v1)}, Color: vColor}
+			tl := core.CanvasVertex{Position: core.Point{X: core.Points(tlX), Y: core.Points(tlY)}, TexCoord: core.Point{X: core.Points(tlU), Y: core.Points(tlV)}, Color: vColor}
+			tr := core.CanvasVertex{Position: core.Point{X: core.Points(trX), Y: core.Points(trY)}, TexCoord: core.Point{X: core.Points(trU), Y: core.Points(trV)}, Color: vColor}
+			br := core.CanvasVertex{Position: core.Point{X: core.Points(brX), Y: core.Points(brY)}, TexCoord: core.Point{X: core.Points(brU), Y: core.Points(brV)}, Color: vColor}
+			bl := core.CanvasVertex{Position: core.Point{X: core.Points(blX), Y: core.Points(blY)}, TexCoord: core.Point{X: core.Points(blU), Y: core.Points(blV)}, Color: vColor}
 			e.vertices = append(e.vertices, tl, tr, br, tl, br, bl)
 			visibleCount++
 		}
@@ -1003,6 +1018,40 @@ func (e *Emitter) Draw(d *core.Drawing) {
 			}
 		}
 	}
+}
+
+// appendMeshParticle appends the triangles of f's mesh to e.vertices for a particle at sx, sy turned by rot, each vertex taken from the frame's centre ox, oy, mirrored by the frame's flips and scaled by scaleX, scaleY, and reports whether it appended any. It skips triangles whose indices fall outside the mesh.
+func (e *Emitter) appendMeshParticle(f *sprite.Frame, ox, oy, scaleX, scaleY, sx, sy, rot float32, c core.Color) bool {
+	sn, cs := float32(0), float32(1)
+	if rot != 0 {
+		s64, c64 := math.Sincos(float64(rot))
+		sn, cs = float32(s64), float32(c64)
+	}
+	mesh := f.Mesh
+	n := min(len(mesh.Vertices), len(mesh.UV))
+	start := len(e.vertices)
+	for _, t := range mesh.Triangles {
+		if uint(t[0]) >= uint(n) || uint(t[1]) >= uint(n) || uint(t[2]) >= uint(n) {
+			continue
+		}
+		for _, i := range t {
+			lx, ly := mesh.Vertices[i].X-ox, mesh.Vertices[i].Y-oy
+			if f.FlipX {
+				lx = -lx
+			}
+			if f.FlipY {
+				ly = -ly
+			}
+			lx, ly = lx*scaleX, ly*scaleY
+			uv := mesh.UV[i]
+			e.vertices = append(e.vertices, core.CanvasVertex{
+				Position: core.Point{X: core.Points(sx + cs*lx - sn*ly), Y: core.Points(sy + sn*lx + cs*ly)},
+				TexCoord: core.Point{X: core.Points(uv.X), Y: core.Points(uv.Y)},
+				Color:    c,
+			})
+		}
+	}
+	return len(e.vertices) > start
 }
 
 func multiplyColorRGB(a, b core.Color) core.Color {

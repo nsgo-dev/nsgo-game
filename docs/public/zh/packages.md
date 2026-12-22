@@ -64,9 +64,9 @@ import "github.com/nsgo-dev/nsgo-game/pkg/sprite"
 
 - 矩形以图片的像素为单位，再除以导出数据中的 `meta.scale`，所以图片按 1x 图片的方式计算点数。
 - Aseprite 的帧标签会成为 `Animations`，每帧的时长取自导出数据，按标签的方向播放；标签没有设置重复次数时循环播放。
-- 被打包工具旋转过的帧会被拒绝：导出时请关闭旋转。
+- 被打包工具旋转过的帧加载后 `Rotated` 为真，TexturePacker 的多边形网格加载为 `Mesh`；哪些绘制方式支持它们见 [sprite](sprite.md#导出设置与缩放)。
 
-游戏也可以把这张表手写成 `Atlas` 字面量。`Frame` 是一张图片：它绘制的是图片中的哪一部分（`X`、`Y`、`W`、`H`），这部分在未裁剪的图片中的位置（`OffsetX`、`OffsetY`），以及未裁剪的尺寸（`Width`、`Height`）。
+游戏也可以把这张表手写成 `Atlas` 字面量。`Frame` 是一张图片：它绘制的是图片中的哪一部分（`X`、`Y`、`W`、`H`，`Rotated` 时存放为 `H` 宽 `W` 高），这部分在未裁剪的图片中的位置（`OffsetX`、`OffsetY`），以及未裁剪的尺寸（`Width`、`Height`）。
 
 ### Animation
 

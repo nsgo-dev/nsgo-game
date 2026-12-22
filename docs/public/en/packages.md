@@ -64,9 +64,9 @@ An `Atlas` is an image that packs many pictures (`Image`), the frames that say w
 
 - Rectangles are in the image's pixels, divided by the export's `meta.scale`, so the image measures its points as a 1x image does.
 - Aseprite's frame tags become `Animations`, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count.
-- Frames a packer rotated are refused: export with rotation off.
+- A frame the packer rotated loads with `Rotated` set, and TexturePacker's polygon mesh loads as `Mesh`; see [sprite](sprite.md#export-settings-and-scale) for what draws them.
 
-A game can also write the table by hand as an `Atlas` literal. A `Frame` is one picture: the part of the image it draws (`X`, `Y`, `W`, `H`), where that part sits in the untrimmed picture (`OffsetX`, `OffsetY`), and the untrimmed size (`Width`, `Height`).
+A game can also write the table by hand as an `Atlas` literal. A `Frame` is one picture: the part of the image it draws (`X`, `Y`, `W`, `H`, stored `H` wide and `W` high when `Rotated`), where that part sits in the untrimmed picture (`OffsetX`, `OffsetY`), and the untrimmed size (`Width`, `Height`).
 
 ### Animation
 

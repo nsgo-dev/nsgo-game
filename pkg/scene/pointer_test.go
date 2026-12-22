@@ -993,3 +993,37 @@ func TestDispatchPressAndTouchHandlerlessBackdropBlocksTargetsBelow(t *testing.T
 		t.Fatalf("SplitScreen.DispatchTouch did not pass through an EventPassive backdrop (touched=%d)", touched)
 	}
 }
+
+func TestFrameAlphaAtRotatedAndMeshFrames(t *testing.T) {
+	opaque := color.RGBA{A: 255}
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	at := &sprite.Atlas{Image: core.ImageSource{Pixels: img, Size: core.Size{Width: 4, Height: 4}}}
+
+	// A rotated frame 3 wide and 2 high is stored 2 wide and 3 high: the picture's top left pixel is the part's top right one.
+	img.SetRGBA(1, 0, opaque)
+	img.SetRGBA(2, 0, opaque) // a neighbouring frame's pixel, right of the stored part
+	rotated := sprite.Frame{W: 3, H: 2, Width: 3, Height: 2, Rotated: true}
+	if !scene.FrameAlphaAt(at, rotated, core.Point{X: 0.5, Y: 0.5}, 1) {
+		t.Fatal("rotated frame missed the picture's opaque top left pixel")
+	}
+	if scene.FrameAlphaAt(at, rotated, core.Point{X: 2.5, Y: 0.5}, 1) {
+		t.Fatal("rotated frame hit a neighbouring frame's pixel outside its stored part")
+	}
+	if scene.FrameAlphaAt(at, rotated, core.Point{X: 0, Y: 0}, 1) != scene.FrameAlphaAt(at, rotated, core.Point{X: 0.5, Y: 0.5}, 1) {
+		t.Fatal("rotated frame's top left corner sampled a different pixel than its top left pixel")
+	}
+
+	// A polygon-packed frame shows only its mesh's triangle; the rectangle's other corner holds a neighbour's pixels.
+	img2 := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img2.SetRGBA(0, 0, opaque)
+	img2.SetRGBA(3, 3, opaque)
+	at2 := &sprite.Atlas{Image: core.ImageSource{Pixels: img2, Size: core.Size{Width: 4, Height: 4}}}
+	tri := []math2d.Vec2{{X: 0, Y: 0}, {X: 4, Y: 0}, {X: 0, Y: 4}}
+	meshed := sprite.Frame{W: 4, H: 4, Width: 4, Height: 4, Mesh: &sprite.FrameMesh{Vertices: tri, UV: tri, Triangles: [][3]int{{0, 1, 2}}}}
+	if !scene.FrameAlphaAt(at2, meshed, core.Point{X: 0.5, Y: 0.5}, 1) {
+		t.Fatal("mesh frame missed an opaque pixel inside its triangle")
+	}
+	if scene.FrameAlphaAt(at2, meshed, core.Point{X: 3.5, Y: 3.5}, 1) {
+		t.Fatal("mesh frame hit a neighbour's pixel outside its triangle")
+	}
+}
