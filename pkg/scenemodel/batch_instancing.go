@@ -744,6 +744,8 @@ func (r *Renderer) drawOpaqueBatched(pass *gpu.RenderPass, overlays bool) {
 			pass.SetBindGroup(render3d.CameraGroup, r.cam.BindGroup())
 			boundCam = true
 		}
+		// A custom shader material drawn through emitSingle leaves its camera and frame group at render3d.CameraGroup; the instanced scene pipeline reads the camera group there.
+		st.unbindFrameGroup(pass, r.cam.BindGroup())
 		st.setLightGroup(pass, r.sceneGroup)
 		st.setPipeline(pass, pipe)
 		pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
@@ -753,6 +755,7 @@ func (r *Renderer) drawOpaqueBatched(pass *gpu.RenderPass, overlays bool) {
 		r.batchInst.stats.InstancedInstances += int(op.count)
 		r.batchInst.stats.DrawCalls++
 	}
+	st.unbindFrameGroup(pass, r.cam.BindGroup())
 }
 
 func (r *Renderer) drawOpaqueUnbatched(pass *gpu.RenderPass, draws []render3d.ResolvedDraw, overlays bool) {
@@ -774,4 +777,5 @@ func (r *Renderer) drawOpaqueUnbatched(pass *gpu.RenderPass, draws []render3d.Re
 		r.batchInst.stats.UnbatchedDraws++
 		r.batchInst.stats.DrawCalls++
 	}
+	st.unbindFrameGroup(pass, r.cam.BindGroup())
 }
