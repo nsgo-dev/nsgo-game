@@ -1,10 +1,13 @@
 package render3d
 
 import (
+	"cmp"
 	"encoding"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
+	"math/bits"
 	"slices"
 	"strings"
 
@@ -27,7 +30,14 @@ const (
 	// bind-group cache key).
 	MaxGPGPUBindingsPerPass = 64
 
-	gpgpuDefaultMaxWorkgroupDim = 65535
+	// DefaultGPGPUUniformSlots is the default number of dynamic-offset slots
+	// allocated per uniform block so multiple SetUniform + Step/RunPass calls
+	// recorded into a single gpu.Encoder each read their own uniform snapshot.
+	DefaultGPGPUUniformSlots uint32 = 16
+
+	gpgpuDefaultMaxWorkgroupDim   = 65535
+	gpgpuDefaultMinUniformAlign   = 256
+	gpgpuMaxUniformSlotsPerBuffer = 4096
 )
 
 // ErrInvalidGPGPU is wrapped by every validation or lifecycle error returned by
@@ -98,7 +108,9 @@ func (k GPGPUVariableKind) Valid() bool {
 type GPGPUBindingAccess uint8
 
 const (
-	// GPGPUBindUniform binds a declared [GPGPUUniformDesc] as gpu.BindingUniform.
+	// GPGPUBindUniform binds a declared [GPGPUUniformDesc] as gpu.BindingUniform
+	// with dynamic offsets so multiple uniform updates inside one gpu.Encoder
+	// never clobber earlier passes.
 	GPGPUBindUniform GPGPUBindingAccess = iota
 	// GPGPUBindRead reads the current ping-pong slot of a variable:
 	//   - GPGPUVarBuffer / GPGPUVarTexture3D: gpu.BindingStorageRead
@@ -119,8 +131,11 @@ const (
 	// GPGPUVarTexture3D (synced Dim3D texture) as gpu.BindingTexture.
 	GPGPUBindSampledTexture
 	// GPGPUBindSampler binds a gpu.BindingSampler. When Name refers to a texture
-	// variable, that variable's sampler is bound; when Name is empty, the
-	// runner's default linear-clamp sampler is bound.
+	// variable, that variable's sampler is bound (defaulting to
+	// SamplerNearestClamp for unfilterable float32 formats and
+	// SamplerLinearClamp for filterable formats). When Name is empty, the runner
+	// selects SamplerNearestClamp if the pass samples an unfilterable float32
+	// texture and SamplerLinearClamp otherwise.
 	GPGPUBindSampler
 )
 
@@ -179,8 +194,12 @@ type GPGPUVariableDesc struct {
 	Format gpu.TextureFormat
 
 	// Sampler configures an optional GPUSampler associated with a texture
-	// variable when referenced by GPGPUBindSampler. Nil uses the runner's
-	// default SamplerLinearClamp() sampler.
+	// variable when referenced by GPGPUBindSampler. Nil defaults to
+	// SamplerNearestClamp() for unfilterable float32 formats (FormatR32Float,
+	// FormatRGBA32Float) so WebGL 2 and WebGPU sampling never fails or returns
+	// incomplete black texels, and SamplerLinearClamp() for filterable formats
+	// (FormatRGBA16Float, FormatRGBA8Unorm). Providing FilterLinear for
+	// FormatR32Float or FormatRGBA32Float is rejected with ErrInvalidGPGPU.
 	Sampler *SamplerOptions
 
 	// SingleBuffered allocates one buffer or texture instead of a double-buffered
@@ -199,10 +218,14 @@ type GPGPUUniformDesc struct {
 	// Name uniquely identifies the uniform block within the runner.
 	Name string
 	// Size is the uniform block byte size. When zero and InitialData is
-	// non-empty, len(InitialData) is used. The allocated GPU buffer is rounded up
-	// to a 16-byte multiple for std140/WGSL compatibility.
+	// non-empty, len(InitialData) is used. The per-slot uniform block is rounded
+	// up to a 16-byte multiple for std140/WGSL compatibility.
 	Size uint64
-	// InitialData optionally initializes the uniform block bytes on creation.
+	// MaxUpdatesPerEncoder sets the number of dynamic-offset slots reserved for
+	// distinct uniform snapshots within one gpu.Encoder. Zero defaults to
+	// [DefaultGPGPUUniformSlots] (16, clamped to fit Limits.MaxBufferSize).
+	MaxUpdatesPerEncoder uint32
+	// InitialData optionally initializes slot 0 of the uniform block on creation.
 	InitialData []byte
 }
 
@@ -248,7 +271,8 @@ type ComputePassDesc struct {
 	// FragmentWGSL provides an optional 2D fragment-shader fallback (Three.js
 	// GPUComputationRenderer style) used when !dev.SupportsCompute() or when
 	// GPGPURunnerDesc.ForceFragmentFallback is true. If FragmentWGSL declares no
-	// @vertex function, [GPGPUFullscreenVertexWGSL] is prepended automatically.
+	// @vertex function (ignoring WGSL comments), [GPGPUFullscreenVertexWGSL] is
+	// prepended automatically.
 	FragmentWGSL string
 	// FragmentEntry names the @fragment entry point in FragmentWGSL (defaults to
 	// "fs_main").
@@ -287,12 +311,18 @@ type GPGPURunnerDesc struct {
 }
 
 type gpgpuUniform struct {
-	name    string
-	size    uint64 // 16-byte aligned buffer size
-	buf     *gpu.Buffer
-	trackID uint64
-	scratch []byte
-	dirty   bool
+	name          string
+	size          uint64 // 16-byte aligned binding size
+	stride        uint64 // MinUniformBufferAlignment-aligned slot stride
+	capacity      uint32 // number of dynamic-offset slots in buf
+	buf           *gpu.Buffer
+	trackID       uint64
+	scratch       []byte
+	dirty         bool
+	activeSlot    uint32
+	nextSlot      uint32
+	usedInEncoder uint32
+	boundInEnc    bool
 }
 
 type gpgpuVariable struct {
@@ -363,12 +393,23 @@ type ComputePass struct {
 
 	// Active bindings used for @group(0) bind group creation.
 	groupBindings []GPGPUBinding
+	// Uniforms bound by this pass sorted by ascending @binding index (matching
+	// WebGPU / NSGo dynamic offset ordering).
+	dynUniforms []*gpgpuUniform
+	// Pre-allocated dynamic offset slice reused on every dispatch (zero alloc).
+	dynOffsets []uint32
+	// Whether this pass samples any unfilterable float32 texture (selects nearest
+	// default sampler when a GPGPUBindSampler has an empty Name).
+	samplesFloat32 bool
+
 	// Variables written by this pass (in declaration order; also color attachment
 	// order in fragment fallback mode).
 	writeVars []*gpgpuVariable
 	// 3D volume variables written by this pass that require CopyBufferToTexture
 	// after dispatch.
 	writeVolumes []*gpgpuVariable
+	// Pre-allocated render-pass color attachment scratch slice (fragment mode).
+	colorAttachments []gpu.ColorAttachment
 
 	layout      *gpu.BindGroupLayout
 	computePipe *gpu.ComputePipeline
@@ -415,7 +456,7 @@ func (p *ComputePass) DispatchSize() [3]uint32 {
 // fallback path, or when any count is zero or exceeds
 // Limits.MaxComputeWorkgroupsPerDim.
 func (p *ComputePass) SetDispatchSize(x, y, z uint32) error {
-	if p == nil || p.runner == nil || p.runner.closed {
+	if p == nil || p.runner == nil || !p.runner.Valid() {
 		return fmt.Errorf("%w: compute pass is closed", ErrInvalidGPGPU)
 	}
 	if p.fragmentMode {
@@ -436,26 +477,32 @@ func (p *ComputePass) UsesFragmentFallback() bool {
 }
 
 // GPGPURunner orchestrates named ping-pong storage buffers, float 2D textures,
-// 3D volumes, typed uniform blocks, and dependency-ordered compute (or 2D
-// fragment-shader fallback) passes on an NSGo [gpu.Device].
+// 3D volumes, dynamic-offset uniform blocks, and dependency-ordered compute (or
+// 2D fragment-shader fallback) passes on an NSGo [gpu.Device].
 //
 // All allocated GPU buffers and textures are tracked in [Resources] under owner
-// "gpgpu", updated cleanly on [GPGPURunner.Resize], and released idempotently
-// on [GPGPURunner.Close] or scope disposal.
+// "gpgpu", updated cleanly in place on [GPGPURunner.Resize] without leaking
+// scope cleanups, and released idempotently on [GPGPURunner.Close] or scope
+// disposal.
 //
 // Use GPGPURunner from the engine goroutine, like the [gpu.Device] it came from.
 type GPGPURunner struct {
-	cx       *core.Scope
-	dev      *gpu.Device
-	label    string
-	retained bool
+	cx         *core.Scope
+	tex2DScope *core.Scope // child scope owning replaceable 2D textures
+	bgScope    *core.Scope // child scope owning replaceable bind groups
+	dev        *gpu.Device
+	label      string
+	retained   bool
 
 	fragmentMode        bool
 	maxWorkgroupsPerDim uint32
+	minUniformAlign     uint64
 	stepIndex           uint64
+	lastEnc             *gpu.Encoder
 	closed              bool
 
-	defaultSampler *GPUSampler
+	defaultSampler        *GPUSampler
+	defaultNearestSampler *GPUSampler
 
 	vars      []*gpgpuVariable
 	varByName map[string]*gpgpuVariable
@@ -468,9 +515,9 @@ type GPGPURunner struct {
 }
 
 // NewGPGPURunner validates desc, resolves pass dependencies in deterministic
-// topological order, allocates ping-pong buffers/textures and uniform buffers
-// tracked in [Resources], compiles compute (or 2D fragment-fallback) pipelines,
-// and returns a ready [GPGPURunner] scoped to cx.
+// topological order, allocates ping-pong buffers/textures and dynamic-offset
+// uniform buffers tracked in [Resources], compiles compute (or 2D
+// fragment-fallback) pipelines, and returns a ready [GPGPURunner] scoped to cx.
 //
 // When !dev.SupportsCompute() or desc.ForceFragmentFallback is true, every pass
 // must provide FragmentWGSL and every referenced variable must be a
@@ -478,6 +525,9 @@ type GPGPURunner struct {
 func NewGPGPURunner(cx *core.Scope, dev *gpu.Device, desc GPGPURunnerDesc) (*GPGPURunner, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidGPGPU)
 	}
 	if len(desc.Passes) == 0 {
 		return nil, fmt.Errorf("%w: at least one pass is required", ErrInvalidGPGPU)
@@ -496,18 +546,26 @@ func NewGPGPURunner(cx *core.Scope, dev *gpu.Device, desc GPGPURunnerDesc) (*GPG
 		}
 	}
 
-	maxWG := dev.Limits().MaxComputeWorkgroupsPerDim
+	limits := dev.Limits()
+	maxWG := limits.MaxComputeWorkgroupsPerDim
 	if maxWG == 0 {
 		maxWG = gpgpuDefaultMaxWorkgroupDim
+	}
+	minUniformAlign := uint64(limits.MinUniformBufferAlignment)
+	if minUniformAlign < gpgpuDefaultMinUniformAlign {
+		minUniformAlign = gpgpuDefaultMinUniformAlign
 	}
 
 	r := &GPGPURunner{
 		cx:                  cx,
+		tex2DScope:          childScope(cx),
+		bgScope:             childScope(cx),
 		dev:                 dev,
 		label:               label,
 		retained:            desc.Retained,
 		fragmentMode:        fragmentMode,
 		maxWorkgroupsPerDim: maxWG,
+		minUniformAlign:     minUniformAlign,
 		varByName:           make(map[string]*gpgpuVariable, len(desc.Variables)),
 		uniformByName:       make(map[string]*gpgpuUniform, len(desc.Uniforms)),
 		passByName:          make(map[string]*ComputePass, len(desc.Passes)),
@@ -541,6 +599,13 @@ func NewGPGPURunner(cx *core.Scope, dev *gpu.Device, desc GPGPURunnerDesc) (*GPG
 		r.passByName[p.name] = p
 	}
 
+	// Ensure scope disposal marks the runner closed and untracks all resources.
+	if cx != nil {
+		cx.Cleanup(func() {
+			_ = r.Close()
+		})
+	}
+
 	return r, nil
 }
 
@@ -549,28 +614,36 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 	limits := dev.Limits()
 	caps := dev.Capabilities()
 
-	// Create default linear-clamp sampler lazily only if needed, or eagerly when
-	// any pass/variable uses a sampler. Creating it upfront is cheap (zero memory
-	// bytes in Resources) and avoids error paths during pass construction.
-	needDefaultSampler := false
+	needLinearSampler := false
+	needNearestSampler := false
 	for _, p := range desc.Passes {
 		for _, b := range p.Bindings {
 			if b.Access == GPGPUBindSampler && b.Name == "" {
-				needDefaultSampler = true
+				needLinearSampler = true
+				needNearestSampler = true
 			}
 		}
 		for _, b := range p.FragmentBindings {
 			if b.Access == GPGPUBindSampler && b.Name == "" {
-				needDefaultSampler = true
+				needLinearSampler = true
+				needNearestSampler = true
 			}
 		}
 	}
 	for _, v := range desc.Variables {
 		if (v.Kind == GPGPUVarTexture2D || v.Kind == GPGPUVarTexture3D) && v.Sampler == nil {
-			needDefaultSampler = true
+			f := v.Format
+			if f == gpu.FormatUndefined {
+				f = gpu.FormatRGBA16Float
+			}
+			if isUnfilterableFloat32Format(f) {
+				needNearestSampler = true
+			} else {
+				needLinearSampler = true
+			}
 		}
 	}
-	if needDefaultSampler {
+	if needLinearSampler {
 		sOpts := SamplerLinearClamp()
 		sOpts.Label = r.label + ".default_sampler"
 		sOpts.Retained = r.retained
@@ -580,8 +653,18 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 		}
 		r.defaultSampler = samp
 	}
+	if needNearestSampler {
+		sOpts := SamplerNearestClamp()
+		sOpts.Label = r.label + ".default_nearest_sampler"
+		sOpts.Retained = r.retained
+		samp, err := NewGPUSampler(cx, dev, sOpts)
+		if err != nil {
+			return err
+		}
+		r.defaultNearestSampler = samp
+	}
 
-	// Validate & allocate uniforms.
+	// Validate & allocate dynamic-offset uniforms.
 	for _, ud := range desc.Uniforms {
 		if ud.Name == "" {
 			return fmt.Errorf("%w: uniform name must not be empty", ErrInvalidGPGPU)
@@ -596,22 +679,53 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 		if rawSize == 0 {
 			return fmt.Errorf("%w: uniform %q size must be positive", ErrInvalidGPGPU, ud.Name)
 		}
-		alignedSize := gpgpuAlignUpU64(rawSize, 16)
+		alignedSize, ok := gpgpuAlignUpU64Checked(rawSize, 16)
+		if !ok {
+			return fmt.Errorf("%w: uniform %q size %d overflows alignment", ErrInvalidGPGPU, ud.Name, rawSize)
+		}
 		if limits.MaxUniformBufferSize > 0 && alignedSize > limits.MaxUniformBufferSize {
 			return fmt.Errorf("%w: uniform %q aligned size %d exceeds MaxUniformBufferSize %d", ErrInvalidGPGPU, ud.Name, alignedSize, limits.MaxUniformBufferSize)
 		}
 		if uint64(len(ud.InitialData)) > alignedSize {
 			return fmt.Errorf("%w: uniform %q InitialData (%d bytes) exceeds aligned size %d", ErrInvalidGPGPU, ud.Name, len(ud.InitialData), alignedSize)
 		}
+		stride, ok := gpgpuAlignUpU64Checked(alignedSize, r.minUniformAlign)
+		if !ok {
+			return fmt.Errorf("%w: uniform %q stride overflows alignment %d", ErrInvalidGPGPU, ud.Name, r.minUniformAlign)
+		}
+		slots := ud.MaxUpdatesPerEncoder
+		if slots == 0 {
+			slots = DefaultGPGPUUniformSlots
+			if limits.MaxBufferSize > 0 && stride > 0 {
+				maxFit := limits.MaxBufferSize / stride
+				if maxFit < uint64(slots) {
+					slots = uint32(max(maxFit, 1))
+				}
+			}
+		} else if slots > gpgpuMaxUniformSlotsPerBuffer {
+			return fmt.Errorf("%w: uniform %q MaxUpdatesPerEncoder %d exceeds maximum %d", ErrInvalidGPGPU, ud.Name, slots, gpgpuMaxUniformSlotsPerBuffer)
+		}
+		hi, totalBytes := bits.Mul64(uint64(slots), stride)
+		if hi != 0 || totalBytes == 0 {
+			return fmt.Errorf("%w: uniform %q total buffer size overflows", ErrInvalidGPGPU, ud.Name)
+		}
+		if limits.MaxBufferSize > 0 && totalBytes > limits.MaxBufferSize {
+			return fmt.Errorf("%w: uniform %q total size %d (%d slots x %d B) exceeds MaxBufferSize %d", ErrInvalidGPGPU, ud.Name, totalBytes, slots, stride, limits.MaxBufferSize)
+		}
 
 		scratch := make([]byte, alignedSize)
 		copy(scratch, ud.InitialData)
+		var initBuf []byte
+		if len(ud.InitialData) > 0 {
+			initBuf = make([]byte, totalBytes)
+			copy(initBuf, scratch)
+		}
 		uLabel := fmt.Sprintf("%s.uniform.%s", r.label, ud.Name)
 		buf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
 			Label:    uLabel,
-			Size:     alignedSize,
+			Size:     totalBytes,
 			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Data:     scratch,
+			Data:     initBuf,
 			Retained: r.retained,
 		})
 		if err != nil {
@@ -624,11 +738,13 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 			Owner: "gpgpu",
 		})
 		u := &gpgpuUniform{
-			name:    ud.Name,
-			size:    alignedSize,
-			buf:     buf,
-			trackID: tid,
-			scratch: scratch,
+			name:     ud.Name,
+			size:     alignedSize,
+			stride:   stride,
+			capacity: slots,
+			buf:      buf,
+			trackID:  tid,
+			scratch:  scratch,
 		}
 		r.uniforms = append(r.uniforms, u)
 		r.uniformByName[ud.Name] = u
@@ -665,7 +781,10 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 			if rawSize == 0 {
 				return fmt.Errorf("%w: buffer variable %q size must be positive", ErrInvalidGPGPU, vd.Name)
 			}
-			allocSize := gpgpuAlignUpU64(rawSize, 4)
+			allocSize, ok := gpgpuAlignUpU64Checked(rawSize, 4)
+			if !ok {
+				return fmt.Errorf("%w: buffer variable %q size %d overflows 4-byte alignment", ErrInvalidGPGPU, vd.Name, rawSize)
+			}
 			if limits.MaxBufferSize > 0 && allocSize > limits.MaxBufferSize {
 				return fmt.Errorf("%w: buffer variable %q size %d exceeds MaxBufferSize %d", ErrInvalidGPGPU, vd.Name, allocSize, limits.MaxBufferSize)
 			}
@@ -726,7 +845,10 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 			if !r.fragmentMode && !caps.Features.StorageTextures {
 				return gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: 2D storage texture variable %q requires Features.StorageTextures", vd.Name)}
 			}
-			tightBytes := uint64(vd.Width) * uint64(vd.Height) * uint64(bpp)
+			tightBytes, ok := mulU64x3(uint64(vd.Width), uint64(vd.Height), uint64(bpp))
+			if !ok {
+				return fmt.Errorf("%w: 2D texture variable %q dimensions %dx%d overflow byte size", ErrInvalidGPGPU, vd.Name, vd.Width, vd.Height)
+			}
 			if len(vd.InitialData) > 0 && uint64(len(vd.InitialData)) != tightBytes {
 				return fmt.Errorf("%w: 2D texture variable %q InitialData has %d bytes, want %d (%dx%d x %d B/texel)", ErrInvalidGPGPU, vd.Name, len(vd.InitialData), tightBytes, vd.Width, vd.Height, bpp)
 			}
@@ -735,18 +857,8 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 			v.height = vd.Height
 			v.format = format
 			v.bpp = bpp
-			if vd.Sampler != nil {
-				sOpts := *vd.Sampler
-				if sOpts.Label == "" {
-					sOpts.Label = fmt.Sprintf("%s.sampler.%s", r.label, vd.Name)
-				}
-				sOpts.Retained = sOpts.Retained || r.retained
-				samp, err := NewGPUSampler(cx, dev, sOpts)
-				if err != nil {
-					return err
-				}
-				v.samplerOpts = &sOpts
-				v.sampler = samp
+			if err := r.initVariableSampler(v, vd.Sampler); err != nil {
+				return err
 			}
 
 			if err := r.allocateTexture2DSlots(v, vd.Width, vd.Height, vd.InitialData); err != nil {
@@ -768,9 +880,22 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 			if err != nil {
 				return err
 			}
-			bpr := gpgpuAlignUp256(vd.Width * bpp)
-			alignedBytes := uint64(bpr) * uint64(vd.Height) * uint64(vd.Depth)
-			tightBytes := uint64(vd.Width) * uint64(vd.Height) * uint64(vd.Depth) * uint64(bpp)
+			rowTight := uint64(vd.Width) * uint64(bpp)
+			if rowTight > math.MaxUint32 {
+				return fmt.Errorf("%w: 3D volume variable %q row width %d exceeds uint32 range", ErrInvalidGPGPU, vd.Name, rowTight)
+			}
+			bpr, ok := gpgpuAlignUp256U32Checked(uint32(rowTight))
+			if !ok {
+				return fmt.Errorf("%w: 3D volume variable %q row stride overflows 256-byte alignment", ErrInvalidGPGPU, vd.Name)
+			}
+			alignedBytes, ok := mulU64x3(uint64(bpr), uint64(vd.Height), uint64(vd.Depth))
+			if !ok {
+				return fmt.Errorf("%w: 3D volume variable %q staging buffer size overflows", ErrInvalidGPGPU, vd.Name)
+			}
+			tightSlice, ok := mulU64x3(rowTight, uint64(vd.Height), uint64(vd.Depth))
+			if !ok {
+				return fmt.Errorf("%w: 3D volume variable %q byte size overflows", ErrInvalidGPGPU, vd.Name)
+			}
 			if limits.MaxBufferSize > 0 && alignedBytes > limits.MaxBufferSize {
 				return fmt.Errorf("%w: 3D volume variable %q staging buffer size %d exceeds MaxBufferSize %d", ErrInvalidGPGPU, vd.Name, alignedBytes, limits.MaxBufferSize)
 			}
@@ -783,10 +908,10 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 				switch uint64(len(vd.InitialData)) {
 				case alignedBytes:
 					initAligned = vd.InitialData
-				case tightBytes:
+				case tightSlice:
 					initAligned = packVolumeRows256(vd.InitialData, vd.Width, vd.Height, vd.Depth, bpp, bpr)
 				default:
-					return fmt.Errorf("%w: 3D volume variable %q InitialData has %d bytes, want %d (tight) or %d (256-byte row aligned)", ErrInvalidGPGPU, vd.Name, len(vd.InitialData), tightBytes, alignedBytes)
+					return fmt.Errorf("%w: 3D volume variable %q InitialData has %d bytes, want %d (tight) or %d (256-byte row aligned)", ErrInvalidGPGPU, vd.Name, len(vd.InitialData), tightSlice, alignedBytes)
 				}
 			}
 
@@ -798,18 +923,8 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 			v.bytesPerRow = bpr
 			v.bufSize = alignedBytes
 
-			if vd.Sampler != nil {
-				sOpts := *vd.Sampler
-				if sOpts.Label == "" {
-					sOpts.Label = fmt.Sprintf("%s.sampler.%s", r.label, vd.Name)
-				}
-				sOpts.Retained = sOpts.Retained || r.retained
-				samp, err := NewGPUSampler(cx, dev, sOpts)
-				if err != nil {
-					return err
-				}
-				v.samplerOpts = &sOpts
-				v.sampler = samp
+			if err := r.initVariableSampler(v, vd.Sampler); err != nil {
+				return err
 			}
 
 			// NSGo v0.7.0 rejects TextureStorageBinding on Dim3D textures
@@ -897,6 +1012,29 @@ func (r *GPGPURunner) validateAndCreateResources(desc GPGPURunnerDesc) error {
 	return nil
 }
 
+func (r *GPGPURunner) initVariableSampler(v *gpgpuVariable, opts *SamplerOptions) error {
+	if opts == nil {
+		return nil
+	}
+	if isUnfilterableFloat32Format(v.format) {
+		if opts.MinFilter == gpu.FilterLinear || opts.MagFilter == gpu.FilterLinear || opts.MipmapFilter == gpu.FilterLinear {
+			return fmt.Errorf("%w: variable %q format %s is unfilterable float32 and requires FilterNearest sampling", ErrInvalidGPGPU, v.name, v.format)
+		}
+	}
+	sOpts := *opts
+	if sOpts.Label == "" {
+		sOpts.Label = fmt.Sprintf("%s.sampler.%s", r.label, v.name)
+	}
+	sOpts.Retained = sOpts.Retained || r.retained
+	samp, err := NewGPUSampler(r.cx, r.dev, sOpts)
+	if err != nil {
+		return err
+	}
+	v.samplerOpts = &sOpts
+	v.sampler = samp
+	return nil
+}
+
 func (r *GPGPURunner) texture2DUsage() gpu.TextureUsage {
 	if r.fragmentMode {
 		return gpu.TextureSampled | gpu.TextureRenderAttachment | gpu.TextureCopyDst | gpu.TextureCopySrc
@@ -912,7 +1050,7 @@ func (r *GPGPURunner) allocateTexture2DSlots(v *gpgpuVariable, width, height uin
 	usage := r.texture2DUsage()
 	for s := range slots {
 		tLabel := fmt.Sprintf("%s.tex2d.%s[%d]", r.label, v.name, s)
-		tex, err := r.dev.CreateTexture(r.cx, gpu.TextureDesc{
+		tex, err := r.dev.CreateTexture(r.tex2DScope, gpu.TextureDesc{
 			Label:     tLabel,
 			Dimension: gpu.Dim2D,
 			Width:     width,
@@ -1035,13 +1173,20 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 	}
 
 	seenSlot := make(map[uint32]struct{}, len(activeBindings))
-	writtenSet := make(map[*gpgpuVariable]struct{})
+	writeSet := make(map[*gpgpuVariable]struct{})
+	rwSet := make(map[*gpgpuVariable]struct{})
 	readSet := make(map[*gpgpuVariable]struct{})
+	sampledSet := make(map[*gpgpuVariable]struct{})
 
 	storageBufCount := 0
 	storageTexCount := 0
 	rwStorageBufCount := 0
 
+	type dynUniformRef struct {
+		binding uint32
+		u       *gpgpuUniform
+	}
+	var dynRefs []dynUniformRef
 	var layoutEntries []gpu.BindGroupLayoutEntry
 	var groupBindings []GPGPUBinding
 
@@ -1061,7 +1206,8 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 
 		switch b.Access {
 		case GPGPUBindUniform:
-			if _, ok := r.uniformByName[b.Name]; !ok {
+			u, ok := r.uniformByName[b.Name]
+			if !ok {
 				return nil, fmt.Errorf("%w: pass %q binding %d references unknown uniform %q", ErrInvalidGPGPU, pd.Name, b.Binding, b.Name)
 			}
 			vis := gpu.StageCompute
@@ -1069,10 +1215,12 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 				vis = gpu.StageVertex | gpu.StageFragment
 			}
 			layoutEntries = append(layoutEntries, gpu.BindGroupLayoutEntry{
-				Binding:    b.Binding,
-				Visibility: vis,
-				Type:       gpu.BindingUniform,
+				Binding:          b.Binding,
+				Visibility:       vis,
+				Type:             gpu.BindingUniform,
+				HasDynamicOffset: true,
 			})
+			dynRefs = append(dynRefs, dynUniformRef{binding: b.Binding, u: u})
 			groupBindings = append(groupBindings, b)
 
 		case GPGPUBindSampler:
@@ -1084,7 +1232,7 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 				if v.kind != GPGPUVarTexture2D && v.kind != GPGPUVarTexture3D {
 					return nil, fmt.Errorf("%w: pass %q binding %d sampler references non-texture variable %q", ErrInvalidGPGPU, pd.Name, b.Binding, b.Name)
 				}
-			} else if r.defaultSampler == nil {
+			} else if r.defaultSampler == nil && r.defaultNearestSampler == nil {
 				return nil, fmt.Errorf("%w: pass %q binding %d requires default sampler", ErrInvalidGPGPU, pd.Name, b.Binding)
 			}
 			vis := gpu.StageCompute
@@ -1113,6 +1261,9 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 					Type:       gpu.BindingStorageRead,
 				})
 			case GPGPUVarTexture2D:
+				if isUnfilterableFloat32Format(v.format) {
+					p.samplesFloat32 = true
+				}
 				vis := gpu.StageCompute
 				if r.fragmentMode {
 					vis = gpu.StageFragment
@@ -1133,7 +1284,10 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 			if v.kind != GPGPUVarTexture2D && v.kind != GPGPUVarTexture3D {
 				return nil, fmt.Errorf("%w: pass %q binding %d GPGPUBindSampledTexture requires a texture variable, got %s", ErrInvalidGPGPU, pd.Name, b.Binding, v.kind)
 			}
-			readSet[v] = struct{}{}
+			if isUnfilterableFloat32Format(v.format) {
+				p.samplesFloat32 = true
+			}
+			sampledSet[v] = struct{}{}
 			vis := gpu.StageCompute
 			if r.fragmentMode {
 				vis = gpu.StageFragment
@@ -1150,10 +1304,13 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w: pass %q binding %d references unknown variable %q", ErrInvalidGPGPU, pd.Name, b.Binding, b.Name)
 			}
-			if _, dup := writtenSet[v]; dup {
+			if _, dup := writeSet[v]; dup {
 				return nil, fmt.Errorf("%w: pass %q writes variable %q more than once", ErrInvalidGPGPU, pd.Name, b.Name)
 			}
-			writtenSet[v] = struct{}{}
+			if _, dup := rwSet[v]; dup {
+				return nil, fmt.Errorf("%w: pass %q binds variable %q for both read-write and write", ErrInvalidGPGPU, pd.Name, b.Name)
+			}
+			writeSet[v] = struct{}{}
 			p.writeVars = append(p.writeVars, v)
 
 			if r.fragmentMode {
@@ -1200,10 +1357,13 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 			if v.kind != GPGPUVarBuffer {
 				return nil, fmt.Errorf("%w: pass %q binding %d GPGPUBindReadWrite is only valid for GPGPUVarBuffer, got %s", ErrInvalidGPGPU, pd.Name, b.Binding, v.kind)
 			}
-			if _, dup := writtenSet[v]; dup {
-				return nil, fmt.Errorf("%w: pass %q binds variable %q for multiple write accesses", ErrInvalidGPGPU, pd.Name, b.Name)
+			if _, dup := rwSet[v]; dup {
+				return nil, fmt.Errorf("%w: pass %q binds variable %q for multiple read-write accesses", ErrInvalidGPGPU, pd.Name, b.Name)
 			}
-			writtenSet[v] = struct{}{}
+			if _, dup := writeSet[v]; dup {
+				return nil, fmt.Errorf("%w: pass %q binds variable %q for both write and read-write", ErrInvalidGPGPU, pd.Name, b.Name)
+			}
+			rwSet[v] = struct{}{}
 			storageBufCount++
 			rwStorageBufCount++
 			layoutEntries = append(layoutEntries, gpu.BindGroupLayoutEntry{
@@ -1215,11 +1375,23 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 		}
 	}
 
-	// Prevent reading and writing the exact same single-buffered texture in one pass.
-	for v := range writtenSet {
-		if v.singleBuffered && v.kind == GPGPUVarTexture2D {
-			if _, alsoRead := readSet[v]; alsoRead {
-				return nil, fmt.Errorf("%w: pass %q cannot both read and write single-buffered 2D texture %q in the same pass", ErrInvalidGPGPU, pd.Name, v.name)
+	// Reject same-pass resource aliasing hazards across WebGPU and Direct3D 11
+	// (SRV + UAV binding of the same underlying buffer or texture).
+	for v := range rwSet {
+		if _, alsoRead := readSet[v]; alsoRead {
+			return nil, fmt.Errorf("%w: pass %q cannot bind buffer %q as both GPGPUBindRead and GPGPUBindReadWrite in the same pass", ErrInvalidGPGPU, pd.Name, v.name)
+		}
+	}
+	for v := range writeSet {
+		if !v.singleBuffered {
+			continue
+		}
+		if _, alsoRead := readSet[v]; alsoRead {
+			return nil, fmt.Errorf("%w: pass %q cannot both read and write single-buffered %s variable %q in the same pass", ErrInvalidGPGPU, pd.Name, v.kind, v.name)
+		}
+		if v.kind == GPGPUVarTexture2D {
+			if _, alsoSampled := sampledSet[v]; alsoSampled {
+				return nil, fmt.Errorf("%w: pass %q cannot both sample and write single-buffered 2D texture %q in the same pass", ErrInvalidGPGPU, pd.Name, v.name)
 			}
 		}
 	}
@@ -1233,6 +1405,18 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 		}
 		if rwStorageBufCount+storageTexCount > MaxGPGPUStorageBuffers {
 			return nil, fmt.Errorf("%w: pass %q binds %d writable storage resources (UAVs), exceeding portable per-stage limit %d", ErrInvalidGPGPU, pd.Name, rwStorageBufCount+storageTexCount, MaxGPGPUStorageBuffers)
+		}
+	}
+
+	// Order dynamic offsets by ascending @binding index (WebGPU / NSGo spec).
+	slices.SortFunc(dynRefs, func(a, b dynUniformRef) int {
+		return cmp.Compare(a.binding, b.binding)
+	})
+	if len(dynRefs) > 0 {
+		p.dynUniforms = make([]*gpgpuUniform, len(dynRefs))
+		p.dynOffsets = make([]uint32, len(dynRefs))
+		for i, dr := range dynRefs {
+			p.dynUniforms[i] = dr.u
 		}
 	}
 
@@ -1372,7 +1556,7 @@ func (r *GPGPURunner) buildFragmentPass(p *ComputePass, pd ComputePassDesc) erro
 
 	src := pd.FragmentWGSL
 	vsEntry := pd.VertexEntry
-	if !strings.Contains(src, "@vertex") {
+	if !gpgpuHasVertexStage(src) {
 		src = GPGPUFullscreenVertexWGSL + "\n" + src
 		if vsEntry == "" {
 			vsEntry = "gpgpu_vs_main"
@@ -1406,6 +1590,7 @@ func (r *GPGPURunner) buildFragmentPass(p *ComputePass, pd ComputePassDesc) erro
 		return fmt.Errorf("%w: pass %q create fragment pipeline: %w", ErrInvalidGPGPU, pd.Name, err)
 	}
 	p.renderPipe = pipe
+	p.colorAttachments = make([]gpu.ColorAttachment, len(p.writeVars))
 	return nil
 }
 
@@ -1429,9 +1614,16 @@ func computeAutoDispatch(v *gpgpuVariable, wg [3]uint32) [3]uint32 {
 	return [3]uint32{max(dx, 1), max(dy, 1), max(dz, 1)}
 }
 
-// Valid reports whether r is non-nil and has not been closed.
+// Valid reports whether r is non-nil, has not been closed, and its owning
+// [*core.Scope] (if any) has not been disposed.
 func (r *GPGPURunner) Valid() bool {
-	return r != nil && !r.closed && r.dev != nil
+	if r == nil || r.closed || r.dev == nil {
+		return false
+	}
+	if r.cx != nil && r.cx.Disposed() {
+		return false
+	}
+	return true
 }
 
 // UsesCompute reports whether r executes WGSL compute pipelines (true) or falls
@@ -1452,6 +1644,21 @@ func (r *GPGPURunner) StepIndex() uint64 {
 		return 0
 	}
 	return r.stepIndex
+}
+
+// BeginFrame resets the per-encoder uniform slot counters while preserving each
+// uniform's latest uploaded snapshot. Calling BeginFrame is optional because
+// [GPGPURunner.Step] and [GPGPURunner.RunPass] automatically reset per-encoder
+// counters whenever a new [*gpu.Encoder] is passed.
+func (r *GPGPURunner) BeginFrame() {
+	if !r.Valid() {
+		return
+	}
+	r.lastEnc = nil
+	for _, u := range r.uniforms {
+		u.usedInEncoder = 0
+		u.boundInEnc = false
+	}
 }
 
 // Pass returns the compiled [ComputePass] named name, or nil if unknown or closed.
@@ -1484,10 +1691,11 @@ func (r *GPGPURunner) PassOrder() []string {
 	return out
 }
 
-// SetUniformBytes updates the named uniform block from raw bytes without
-// allocating. Trailing padding up to the 16-byte-aligned buffer size is zeroed
-// deterministically, and the updated bytes are uploaded before the next
-// dispatch.
+// SetUniformBytes updates the named uniform block from raw bytes with zero heap
+// allocations. Trailing padding up to the 16-byte-aligned block size is zeroed
+// deterministically, and the updated bytes are uploaded into a fresh
+// dynamic-offset slot before the next dispatch so multiple updates inside one
+// [*gpu.Encoder] never clobber earlier passes.
 func (r *GPGPURunner) SetUniformBytes(name string, data []byte) error {
 	if !r.Valid() {
 		return fmt.Errorf("%w: runner is closed", ErrInvalidGPGPU)
@@ -1510,8 +1718,9 @@ func (r *GPGPURunner) SetUniformBytes(name string, data []byte) error {
 
 // SetUniform encodes value (a []byte, encoding.BinaryMarshaler, or any
 // fixed-size Go value/struct/array/slice accepted by [binary.Encode]) into the
-// named uniform block in little-endian byte order with zero steady-state heap
-// allocations for fixed-size values.
+// named uniform block's reusable scratch buffer in little-endian byte order.
+// For strictly zero-allocation steady-state updates without interface boxing,
+// use [GPGPURunner.SetUniformBytes].
 func (r *GPGPURunner) SetUniform(name string, value any) error {
 	if !r.Valid() {
 		return fmt.Errorf("%w: runner is closed", ErrInvalidGPGPU)
@@ -1551,18 +1760,68 @@ func (r *GPGPURunner) SetUniform(name string, value any) error {
 	return nil
 }
 
-func (r *GPGPURunner) flushUniforms() {
+func (r *GPGPURunner) prepareUniformsForEncoder(enc *gpu.Encoder) error {
+	if enc != r.lastEnc {
+		r.lastEnc = enc
+		for _, u := range r.uniforms {
+			u.usedInEncoder = 0
+			u.boundInEnc = false
+		}
+	}
+
+	// Validate capacity across all dirty uniforms before writing any slot so an
+	// out-of-slots error leaves all uniform state unchanged.
 	for _, u := range r.uniforms {
-		if u.dirty {
-			r.dev.WriteBuffer(u.buf, 0, u.scratch)
-			u.dirty = false
+		if !u.dirty {
+			continue
+		}
+		if u.usedInEncoder+1 > u.capacity {
+			return fmt.Errorf("%w: uniform %q exceeded %d distinct updates in one encoder (increase GPGPUUniformDesc.MaxUpdatesPerEncoder or submit between updates)", ErrInvalidGPGPU, u.name, u.capacity)
+		}
+	}
+
+	for _, u := range r.uniforms {
+		if !u.dirty {
+			continue
+		}
+		slot := u.nextSlot
+		if u.boundInEnc && slot == u.activeSlot {
+			slot = (slot + 1) % u.capacity
+		}
+		r.dev.WriteBuffer(u.buf, uint64(slot)*u.stride, u.scratch)
+		u.activeSlot = slot
+		u.nextSlot = (slot + 1) % u.capacity
+		u.usedInEncoder++
+		u.boundInEnc = true
+		u.dirty = false
+	}
+	return nil
+}
+
+func (r *GPGPURunner) markPassUniformsBound(p *ComputePass) {
+	for _, u := range p.dynUniforms {
+		if !u.boundInEnc {
+			u.boundInEnc = true
+			if u.usedInEncoder == 0 {
+				u.usedInEncoder = 1
+			}
+			if u.nextSlot == u.activeSlot && u.capacity > 1 {
+				u.nextSlot = (u.activeSlot + 1) % u.capacity
+			}
 		}
 	}
 }
 
-// WriteBuffer writes data at byte offset into the current slot of a
-// [GPGPUVarBuffer] variable (or the staging buffer of a [GPGPUVarTexture3D]
-// variable).
+// WriteBuffer writes data at 4-byte-aligned byte offset into the current slot
+// of a [GPGPUVarBuffer] variable (or the staging buffer of a
+// [GPGPUVarTexture3D] variable).
+//
+// Like [gpu.Device.WriteBuffer], host writes are queued ahead of commands in
+// the next [gpu.Device.Submit]; submit any prior GPU work reading the buffer
+// before overwriting it. For [GPGPUVarTexture3D], WriteBuffer updates only the
+// staging storage buffer (the Dim3D texture updates on the next writing pass);
+// use [GPGPURunner.WriteTexture3D] to update both the staging buffer and the
+// sampleable Dim3D texture together.
 func (r *GPGPURunner) WriteBuffer(name string, offset uint64, data []byte) error {
 	if !r.Valid() {
 		return fmt.Errorf("%w: runner is closed", ErrInvalidGPGPU)
@@ -1574,8 +1833,11 @@ func (r *GPGPURunner) WriteBuffer(name string, offset uint64, data []byte) error
 	if v.kind != GPGPUVarBuffer && v.kind != GPGPUVarTexture3D {
 		return fmt.Errorf("%w: variable %q is %s, not a buffer", ErrInvalidGPGPU, name, v.kind)
 	}
+	if offset%4 != 0 {
+		return fmt.Errorf("%w: WriteBuffer on %q offset %d must be 4-byte aligned", ErrInvalidGPGPU, name, offset)
+	}
 	if offset > v.bufSize || uint64(len(data)) > v.bufSize-offset {
-		return fmt.Errorf("%w: WriteBuffer on %q range [%d, %d) exceeds size %d", ErrInvalidGPGPU, name, offset, offset+uint64(len(data)), v.bufSize)
+		return fmt.Errorf("%w: WriteBuffer on %q offset %d length %d exceeds buffer size %d", ErrInvalidGPGPU, name, offset, len(data), v.bufSize)
 	}
 	if len(data) == 0 {
 		return nil
@@ -1585,7 +1847,9 @@ func (r *GPGPURunner) WriteBuffer(name string, offset uint64, data []byte) error
 }
 
 // WriteTexture2D uploads tightly packed texel bytes (Width * Height * bpp) to
-// the current slot of a [GPGPUVarTexture2D] variable.
+// the current slot of a [GPGPUVarTexture2D] variable. Like
+// [gpu.Device.WriteTextureRegion], host uploads execute ahead of commands in
+// the next [gpu.Device.Submit].
 func (r *GPGPURunner) WriteTexture2D(name string, data []byte) error {
 	if !r.Valid() {
 		return fmt.Errorf("%w: runner is closed", ErrInvalidGPGPU)
@@ -1615,7 +1879,8 @@ func (r *GPGPURunner) WriteTexture2D(name string, data []byte) error {
 // WriteTexture3D uploads tightly packed (Width * Height * Depth * bpp) or
 // 256-byte-row-aligned (BytesPerRow * Height * Depth) volume data to both the
 // current staging storage buffer and the sampleable Dim3D texture of a
-// [GPGPUVarTexture3D] variable.
+// [GPGPUVarTexture3D] variable. Host uploads execute ahead of commands in the
+// next [gpu.Device.Submit].
 func (r *GPGPURunner) WriteTexture3D(name string, data []byte) error {
 	if !r.Valid() {
 		return fmt.Errorf("%w: runner is closed", ErrInvalidGPGPU)
@@ -1650,10 +1915,12 @@ func (r *GPGPURunner) WriteTexture3D(name string, data []byte) error {
 	return nil
 }
 
-// CurrentBuffer returns the active [*gpu.Buffer] for a [GPGPUVarBuffer] or
-// [GPGPUVarTexture3D] variable (plugging directly into vertex buffers,
-// instancing, or custom shaders with zero CPU readbacks), or nil if unknown,
-// closed, or a 2D texture variable.
+// CurrentBuffer returns a borrowed handle to the active [*gpu.Buffer] for a
+// [GPGPUVarBuffer] or [GPGPUVarTexture3D] variable (plugging directly into
+// vertex buffers, instancing, or custom shaders with zero CPU readbacks), or
+// nil if unknown, closed, or a 2D texture variable.
+//
+// The returned buffer is owned by r: callers must not call Close on it.
 func (r *GPGPURunner) CurrentBuffer(name string) *gpu.Buffer {
 	if !r.Valid() {
 		return nil
@@ -1665,9 +1932,11 @@ func (r *GPGPURunner) CurrentBuffer(name string) *gpu.Buffer {
 	return v.buf[v.readSlot()]
 }
 
-// PreviousBuffer returns the back-side ping-pong [*gpu.Buffer] (or the sole
-// buffer for SingleBuffered variables), or nil if unknown, closed, or a 2D
-// texture variable.
+// PreviousBuffer returns a borrowed handle to the back-side ping-pong
+// [*gpu.Buffer] (or the sole buffer for SingleBuffered variables), or nil if
+// unknown, closed, or a 2D texture variable.
+//
+// The returned buffer is owned by r: callers must not call Close on it.
 func (r *GPGPURunner) PreviousBuffer(name string) *gpu.Buffer {
 	if !r.Valid() {
 		return nil
@@ -1679,10 +1948,14 @@ func (r *GPGPURunner) PreviousBuffer(name string) *gpu.Buffer {
 	return v.buf[v.writeSlot()]
 }
 
-// CurrentTexture returns the live [*GPUTexture] for the current ping-pong slot
-// of a [GPGPUVarTexture2D] variable or the synced Dim3D [*GPUTexture] of a
-// [GPGPUVarTexture3D] variable. It performs zero allocations per swap and plugs
-// directly into [Material] and [CustomMaterial] texture slots.
+// CurrentTexture returns a borrowed [*GPUTexture] handle for the current
+// ping-pong slot of a [GPGPUVarTexture2D] variable or the synced Dim3D
+// [*GPUTexture] of a [GPGPUVarTexture3D] variable. It performs zero allocations
+// per swap and plugs directly into [Material] and [CustomMaterial] texture
+// slots.
+//
+// The returned handle is owned by r: callers must not call Close on it and must
+// re-fetch and re-bind after [GPGPURunner.Resize].
 func (r *GPGPURunner) CurrentTexture(name string) *GPUTexture {
 	if !r.Valid() {
 		return nil
@@ -1701,9 +1974,13 @@ func (r *GPGPURunner) CurrentTexture(name string) *GPUTexture {
 	}
 }
 
-// PreviousTexture returns the [*GPUTexture] for the previous ping-pong slot of
-// a [GPGPUVarTexture2D] variable (or slot 0 if SingleBuffered), or the synced
-// Dim3D [*GPUTexture] of a [GPGPUVarTexture3D] variable.
+// PreviousTexture returns a borrowed [*GPUTexture] handle for the previous
+// ping-pong slot of a [GPGPUVarTexture2D] variable (or slot 0 if
+// SingleBuffered), or the synced Dim3D [*GPUTexture] of a [GPGPUVarTexture3D]
+// variable.
+//
+// The returned handle is owned by r: callers must not call Close on it and must
+// re-fetch and re-bind after [GPGPURunner.Resize].
 func (r *GPGPURunner) PreviousTexture(name string) *GPUTexture {
 	if !r.Valid() {
 		return nil
@@ -1741,6 +2018,11 @@ func (r *GPGPURunner) VolumeLayout(name string) (bytesPerRow, rowsPerImage, dept
 // pass so downstream dependent passes in the same step read freshly written
 // outputs. Written 3D volume variables are copied into their Dim3D textures via
 // Encoder.CopyBufferToTexture.
+//
+// Preconditions (uniform slot capacity, live pipelines, and dispatch limits)
+// are validated before any pass executes; if a backend dispatch error still
+// occurs midway through a multi-pass step, passes that already completed have
+// flipped their written ping-pong slots.
 func (r *GPGPURunner) Step(enc *gpu.Encoder) error {
 	return r.StepCount(enc, 1)
 }
@@ -1761,7 +2043,14 @@ func (r *GPGPURunner) StepCount(enc *gpu.Encoder, n int) error {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil encoder"}
 	}
 
-	r.flushUniforms()
+	for _, p := range r.passes {
+		if err := r.validatePassReady(p); err != nil {
+			return err
+		}
+	}
+	if err := r.prepareUniformsForEncoder(enc); err != nil {
+		return err
+	}
 
 	if r.fragmentMode {
 		for range n {
@@ -1831,7 +2120,12 @@ func (r *GPGPURunner) RunPass(enc *gpu.Encoder, name string) error {
 	if !ok {
 		return fmt.Errorf("%w: unknown pass %q", ErrInvalidGPGPU, name)
 	}
-	r.flushUniforms()
+	if err := r.validatePassReady(p); err != nil {
+		return err
+	}
+	if err := r.prepareUniformsForEncoder(enc); err != nil {
+		return err
+	}
 
 	if r.fragmentMode {
 		return r.executeFragmentPass(enc, p)
@@ -1862,13 +2156,34 @@ func (r *GPGPURunner) RunPass(enc *gpu.Encoder, name string) error {
 	return nil
 }
 
+func (r *GPGPURunner) validatePassReady(p *ComputePass) error {
+	if p.fragmentMode {
+		if p.renderPipe == nil || !p.renderPipe.Valid() {
+			return fmt.Errorf("%w: pass %q fragment pipeline is not valid", ErrInvalidGPGPU, p.name)
+		}
+		return nil
+	}
+	if p.computePipe == nil || !p.computePipe.Valid() {
+		return fmt.Errorf("%w: pass %q compute pipeline is not valid", ErrInvalidGPGPU, p.name)
+	}
+	return r.validateDispatch(p.name, p.dispatch)
+}
+
+func (r *GPGPURunner) fillPassDynamicOffsets(p *ComputePass) {
+	r.markPassUniformsBound(p)
+	for i, u := range p.dynUniforms {
+		p.dynOffsets[i] = uint32(uint64(u.activeSlot) * u.stride)
+	}
+}
+
 func (r *GPGPURunner) dispatchComputePass(cp *gpu.ComputePass, p *ComputePass) error {
 	bg, err := p.bindGroupForCurrentState()
 	if err != nil {
 		return err
 	}
+	r.fillPassDynamicOffsets(p)
 	cp.SetPipeline(p.computePipe)
-	cp.SetBindGroup(0, bg)
+	cp.SetBindGroup(0, bg, p.dynOffsets...)
 	if err := cp.Dispatch(p.dispatch[0], p.dispatch[1], p.dispatch[2]); err != nil {
 		return fmt.Errorf("render3d: gpgpu pass %q dispatch failed: %w", p.name, err)
 	}
@@ -1880,9 +2195,9 @@ func (r *GPGPURunner) executeFragmentPass(enc *gpu.Encoder, p *ComputePass) erro
 	if err != nil {
 		return err
 	}
-	attachments := make([]gpu.ColorAttachment, len(p.writeVars))
+	r.fillPassDynamicOffsets(p)
 	for i, v := range p.writeVars {
-		attachments[i] = gpu.ColorAttachment{
+		p.colorAttachments[i] = gpu.ColorAttachment{
 			Texture: v.tex2D[v.writeSlot()],
 			LoadOp:  gpu.LoadClear,
 			StoreOp: gpu.StoreStore,
@@ -1892,11 +2207,11 @@ func (r *GPGPURunner) executeFragmentPass(enc *gpu.Encoder, p *ComputePass) erro
 	h := float32(p.writeVars[0].height)
 	rp := enc.BeginRenderPass(gpu.RenderPassDesc{
 		Label:            fmt.Sprintf("%s.pass.%s.frag", r.label, p.name),
-		ColorAttachments: attachments,
+		ColorAttachments: p.colorAttachments,
 	})
 	rp.SetViewport(0, 0, w, h, 0, 1)
 	rp.SetPipeline(p.renderPipe)
-	rp.SetBindGroup(0, bg)
+	rp.SetBindGroup(0, bg, p.dynOffsets...)
 	rp.Draw(3, 0)
 	rp.End()
 	for _, v := range p.writeVars {
@@ -1922,9 +2237,14 @@ func (p *ComputePass) bindGroupForCurrentState() (*gpu.BindGroup, error) {
 		key |= bit << uint(i)
 	}
 
-	for _, c := range p.bgCache {
-		if c.key == key && c.bg.Valid() {
-			return c.bg, nil
+	staleIdx := -1
+	for i, c := range p.bgCache {
+		if c.key == key {
+			if c.bg.Valid() {
+				return c.bg, nil
+			}
+			staleIdx = i
+			break
 		}
 	}
 
@@ -1937,13 +2257,7 @@ func (p *ComputePass) bindGroupForCurrentState() (*gpu.BindGroup, error) {
 			e.Buffer = u.buf
 			e.Size = u.size
 		case GPGPUBindSampler:
-			samp := p.runner.defaultSampler
-			if b.Name != "" {
-				if v := p.runner.varByName[b.Name]; v != nil && v.sampler != nil {
-					samp = v.sampler
-				}
-			}
-			e.Sampler = samp.Sampler()
+			e.Sampler = p.resolveSampler(b.Name)
 		case GPGPUBindRead:
 			v := p.runner.varByName[b.Name]
 			switch v.kind {
@@ -1975,7 +2289,7 @@ func (p *ComputePass) bindGroupForCurrentState() (*gpu.BindGroup, error) {
 		entries[i] = e
 	}
 
-	bg, err := p.runner.dev.CreateBindGroupDesc(p.runner.cx, gpu.BindGroupDesc{
+	bg, err := p.runner.dev.CreateBindGroupDesc(p.runner.bgScope, gpu.BindGroupDesc{
 		Label:   fmt.Sprintf("%s.pass.%s.bg.%x", p.runner.label, p.name, key),
 		Layout:  p.layout,
 		Entries: entries,
@@ -1983,15 +2297,41 @@ func (p *ComputePass) bindGroupForCurrentState() (*gpu.BindGroup, error) {
 	if err != nil {
 		return nil, err
 	}
+	if staleIdx >= 0 {
+		if p.bgCache[staleIdx].bg != nil {
+			_ = p.bgCache[staleIdx].bg.Close()
+		}
+		p.bgCache[staleIdx].bg = bg
+		return bg, nil
+	}
 	p.bgCache = append(p.bgCache, gpgpuCachedBG{key: key, bg: bg})
 	return bg, nil
 }
 
+func (p *ComputePass) resolveSampler(varName string) *gpu.Sampler {
+	if varName != "" {
+		if v := p.runner.varByName[varName]; v != nil {
+			if v.sampler != nil {
+				return v.sampler.Sampler()
+			}
+			if isUnfilterableFloat32Format(v.format) && p.runner.defaultNearestSampler != nil {
+				return p.runner.defaultNearestSampler.Sampler()
+			}
+		}
+	} else if p.samplesFloat32 && p.runner.defaultNearestSampler != nil {
+		return p.runner.defaultNearestSampler.Sampler()
+	}
+	if p.runner.defaultSampler != nil {
+		return p.runner.defaultSampler.Sampler()
+	}
+	return p.runner.defaultNearestSampler.Sampler()
+}
+
 // Resize recreates every [GPGPUVarTexture2D] ping-pong texture pair at
 // (width, height), clears cached bind groups, recomputes auto-derived compute
-// dispatch dimensions, releases old GPU textures, and updates [Resources]
-// accounting transactionally. If allocation fails, existing resources remain
-// intact with zero leaks.
+// dispatch dimensions, releases old GPU textures via child-scope swap, and
+// updates [Resources] accounting in place without accumulating scope cleanups.
+// If allocation fails, existing resources remain intact with zero leaks.
 func (r *GPGPURunner) Resize(width, height uint32) error {
 	if !r.Valid() {
 		return fmt.Errorf("%w: runner is closed", ErrInvalidGPGPU)
@@ -2001,28 +2341,6 @@ func (r *GPGPURunner) Resize(width, height uint32) error {
 	}
 	if maxDim := r.dev.Limits().MaxTextureDimension2D; maxDim > 0 && (width > maxDim || height > maxDim) {
 		return fmt.Errorf("%w: Resize dimensions %dx%d exceed MaxTextureDimension2D %d", ErrInvalidGPGPU, width, height, maxDim)
-	}
-
-	type pending2D struct {
-		v       *gpgpuVariable
-		tex     [2]*gpu.Texture
-		trackID [2]uint64
-		gpuTex  [2]*GPUTexture
-	}
-
-	var created []pending2D
-	rollback := func(err error) error {
-		for _, c := range created {
-			for s := range 2 {
-				if c.trackID[s] != 0 {
-					untrackGPUResource(c.trackID[s])
-				}
-				if c.tex[s] != nil {
-					_ = c.tex[s].Close()
-				}
-			}
-		}
-		return err
 	}
 
 	// Validate new auto-derived dispatch limits before creating any GPU objects.
@@ -2036,12 +2354,43 @@ func (r *GPGPURunner) Resize(width, height uint32) error {
 		}
 	}
 
+	needsResize := false
+	for _, v := range r.vars {
+		if v.kind == GPGPUVarTexture2D && (v.width != width || v.height != height) {
+			needsResize = true
+			break
+		}
+	}
+	if !needsResize {
+		return nil
+	}
+
+	nextTexScope := childScope(r.cx)
+	nextBGScope := childScope(r.cx)
+
+	type pending2D struct {
+		v      *gpgpuVariable
+		tex    [2]*gpu.Texture
+		gpuTex [2]*GPUTexture
+	}
+
+	var created []pending2D
+	rollback := func(err error) error {
+		for _, c := range created {
+			for s := range 2 {
+				if c.tex[s] != nil {
+					_ = c.tex[s].Close()
+				}
+			}
+		}
+		disposeScope(nextTexScope)
+		disposeScope(nextBGScope)
+		return err
+	}
+
 	usage := r.texture2DUsage()
 	for _, v := range r.vars {
 		if v.kind != GPGPUVarTexture2D {
-			continue
-		}
-		if v.width == width && v.height == height {
 			continue
 		}
 		slots := 2
@@ -2051,7 +2400,7 @@ func (r *GPGPURunner) Resize(width, height uint32) error {
 		entry := pending2D{v: v}
 		for s := range slots {
 			tLabel := fmt.Sprintf("%s.tex2d.%s[%d]", r.label, v.name, s)
-			tex, err := r.dev.CreateTexture(r.cx, gpu.TextureDesc{
+			tex, err := r.dev.CreateTexture(nextTexScope, gpu.TextureDesc{
 				Label:     tLabel,
 				Dimension: gpu.Dim2D,
 				Width:     width,
@@ -2066,13 +2415,6 @@ func (r *GPGPURunner) Resize(width, height uint32) error {
 				return rollback(err)
 			}
 			entry.tex[s] = tex
-			entry.trackID[s] = trackGPUResource(r.cx, GPUResource{
-				Label:  tLabel,
-				Kind:   GPUResourceTexture,
-				Bytes:  v.format.ByteSize(width, height),
-				Format: v.format.String(),
-				Owner:  "gpgpu",
-			})
 			entry.gpuTex[s] = &GPUTexture{
 				tex:       tex,
 				width:     width,
@@ -2084,32 +2426,45 @@ func (r *GPGPURunner) Resize(width, height uint32) error {
 		created = append(created, entry)
 	}
 
-	if len(created) == 0 {
-		return nil
-	}
-
-	// Commit swap: release cached bind groups first, then swap and release old
-	// textures.
+	// Commit swap: release old cached bind groups and their child scope first,
+	// then swap textures, update tracked Resources() in place, and dispose the
+	// old texture child scope so cx.Cleanup never grows across resizes.
 	for _, p := range r.passes {
 		p.clearBindGroupCache()
 	}
+	oldBGScope := r.bgScope
+	r.bgScope = nextBGScope
+	disposeScope(oldBGScope)
+
 	for _, c := range created {
 		v := c.v
-		for s := range 2 {
-			if v.tex2DTrackID[s] != 0 {
-				untrackGPUResource(v.tex2DTrackID[s])
-			}
+		slots := 2
+		if v.singleBuffered {
+			slots = 1
+		}
+		for s := range slots {
 			if v.tex2D[s] != nil {
 				_ = v.tex2D[s].Close()
 			}
+			tLabel := fmt.Sprintf("%s.tex2d.%s[%d]", r.label, v.name, s)
+			updateGPUResource(v.tex2DTrackID[s], GPUResource{
+				Label:  tLabel,
+				Kind:   GPUResourceTexture,
+				Bytes:  v.format.ByteSize(width, height),
+				Format: v.format.String(),
+				Owner:  "gpgpu",
+			})
 		}
 		v.tex2D = c.tex
-		v.tex2DTrackID = c.trackID
 		v.gpuTex2D = c.gpuTex
 		v.width = width
 		v.height = height
 		v.cur = 0
 	}
+	oldTexScope := r.tex2DScope
+	r.tex2DScope = nextTexScope
+	disposeScope(oldTexScope)
+
 	for _, p := range r.passes {
 		if !p.fragmentMode && p.autoDispatch && p.autoTargetVar != nil && p.autoTargetVar.kind == GPGPUVarTexture2D {
 			p.dispatch = computeAutoDispatch(p.autoTargetVar, p.workgroupSize)
@@ -2162,6 +2517,7 @@ func (r *GPGPURunner) Close() error {
 		return nil
 	}
 	r.closed = true
+	r.lastEnc = nil
 
 	var err error
 	for _, p := range r.passes {
@@ -2224,8 +2580,21 @@ func (r *GPGPURunner) Close() error {
 		err = errors.Join(err, r.defaultSampler.Close())
 		r.defaultSampler = nil
 	}
+	if r.defaultNearestSampler != nil {
+		err = errors.Join(err, r.defaultNearestSampler.Close())
+		r.defaultNearestSampler = nil
+	}
+
+	disposeScope(r.bgScope)
+	r.bgScope = nil
+	disposeScope(r.tex2DScope)
+	r.tex2DScope = nil
 
 	return err
+}
+
+func isUnfilterableFloat32Format(format gpu.TextureFormat) bool {
+	return format == gpu.FormatR32Float || format == gpu.FormatRGBA32Float
 }
 
 func resolveGPGPUTextureFormat(dev *gpu.Device, varName string, format gpu.TextureFormat) (gpu.TextureFormat, uint32, error) {
@@ -2254,6 +2623,48 @@ func resolveGPGPUTextureFormat(dev *gpu.Device, varName string, format gpu.Textu
 	return format, bpp, nil
 }
 
+// gpgpuHasVertexStage reports whether wgsl declares a @vertex attribute outside
+// WGSL line (//) and nested block (/* ... */) comments.
+func gpgpuHasVertexStage(wgsl string) bool {
+	const token = "@vertex"
+	n := len(wgsl)
+	blockDepth := 0
+	for i := 0; i < n; i++ {
+		if blockDepth > 0 {
+			if i+1 < n && wgsl[i] == '/' && wgsl[i+1] == '*' {
+				blockDepth++
+				i++
+			} else if i+1 < n && wgsl[i] == '*' && wgsl[i+1] == '/' {
+				blockDepth--
+				i++
+			}
+			continue
+		}
+		if i+1 < n && wgsl[i] == '/' && wgsl[i+1] == '/' {
+			for i < n && wgsl[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if i+1 < n && wgsl[i] == '/' && wgsl[i+1] == '*' {
+			blockDepth = 1
+			i++
+			continue
+		}
+		if wgsl[i] == '@' && i+len(token) <= n && wgsl[i:i+len(token)] == token {
+			end := i + len(token)
+			if end == n || !isWGSLIdentByte(wgsl[end]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isWGSLIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
 func packVolumeRows256(tight []byte, width, height, depth, bpp, bytesPerRow uint32) []byte {
 	rowBytes := int(width * bpp)
 	out := make([]byte, int(bytesPerRow)*int(height)*int(depth))
@@ -2267,20 +2678,39 @@ func packVolumeRows256(tight []byte, width, height, depth, bpp, bytesPerRow uint
 	return out
 }
 
-func gpgpuAlignUpU64(n, align uint64) uint64 {
-	if align == 0 {
-		return n
+func gpgpuAlignUpU64Checked(n, align uint64) (uint64, bool) {
+	if align <= 1 {
+		return n, true
 	}
 	rem := n % align
 	if rem == 0 {
-		return n
+		return n, true
 	}
-	return n + (align - rem)
+	add := align - rem
+	if n > math.MaxUint64-add {
+		return 0, false
+	}
+	return n + add, true
 }
 
-func gpgpuAlignUp256(n uint32) uint32 {
+func gpgpuAlignUp256U32Checked(n uint32) (uint32, bool) {
 	if n == 0 {
-		return 256
+		return 256, true
 	}
-	return (n + 255) &^ 255
+	if n > math.MaxUint32-255 {
+		return 0, false
+	}
+	return (n + 255) &^ 255, true
+}
+
+func mulU64x3(a, b, c uint64) (uint64, bool) {
+	hi, ab := bits.Mul64(a, b)
+	if hi != 0 {
+		return 0, false
+	}
+	hi, abc := bits.Mul64(ab, c)
+	if hi != 0 {
+		return 0, false
+	}
+	return abc, true
 }

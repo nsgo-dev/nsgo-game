@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func gpgpuReadBufferSync(t *testing.T, sr *gpu.SoftwareRenderer, buf *gpu.Buffer) []byte {
@@ -945,16 +946,16 @@ func TestGPGPURunnerResizeAndResourceTracking(t *testing.T) {
 	// - volume:   4*4*2*8     = 256
 	// Total textures = 768 B.
 	// Expected buffer bytes:
-	// - particles: 2 * 256         = 512
-	// - volume:    2 * (256*4*2)   = 4096
-	// - params:    32
-	// Total buffers = 4640 B.
+	// - particles: 2 * 256                        = 512
+	// - volume:    2 * (256*4*2)                  = 4096
+	// - params:    DefaultGPGPUUniformSlots * 256 = 4096
+	// Total buffers = 8704 B.
 	gotTex, gotBuf := render3d.ResourceTotals()
 	if gotTex-beforeTex != 768 {
 		t.Fatalf("tracked texture bytes delta = %d, want 768", gotTex-beforeTex)
 	}
-	if gotBuf-beforeBuf != 4640 {
-		t.Fatalf("tracked buffer bytes delta = %d, want 4640", gotBuf-beforeBuf)
+	if gotBuf-beforeBuf != 8704 {
+		t.Fatalf("tracked buffer bytes delta = %d, want 8704", gotBuf-beforeBuf)
 	}
 
 	oldTex := runner.CurrentTexture("velocity")
@@ -993,8 +994,8 @@ func TestGPGPURunnerResizeAndResourceTracking(t *testing.T) {
 	if gotTexAfterResize-beforeTex != 3328 {
 		t.Fatalf("tracked texture bytes delta after Resize = %d, want 3328", gotTexAfterResize-beforeTex)
 	}
-	if gotBufAfterResize-beforeBuf != 4640 {
-		t.Fatalf("tracked buffer bytes delta after Resize = %d, want 4640", gotBufAfterResize-beforeBuf)
+	if gotBufAfterResize-beforeBuf != 8704 {
+		t.Fatalf("tracked buffer bytes delta after Resize = %d, want 8704", gotBufAfterResize-beforeBuf)
 	}
 
 	// Verify stepping still works after Resize.
@@ -1166,7 +1167,43 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 		t.Fatalf("missing FragmentWGSL on compute-free device err = %v, want ErrInvalidGPGPU", err)
 	}
 
-	// 10. Single-buffered 2D texture read+write in same pass refused.
+	// 10. Same-pass aliasing hazards:
+	// - GPGPUBindRead + GPGPUBindReadWrite on the same buffer (ping-pong and single-buffered)
+	// - GPGPUBindRead + GPGPUBindWrite on single-buffered buffer, 2D texture, and 3D volume
+	for _, single := range []bool{false, true} {
+		if _, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+			Variables: []render3d.GPGPUVariableDesc{{Name: "b", Kind: render3d.GPGPUVarBuffer, Size: 16, SingleBuffered: single}},
+			Passes: []render3d.ComputePassDesc{
+				{
+					Name:     "alias_rw",
+					WGSL:     noopComputeWGSL,
+					Dispatch: [3]uint32{1, 1, 1},
+					Bindings: []render3d.GPGPUBinding{
+						{Binding: 0, Name: "b", Access: render3d.GPGPUBindRead},
+						{Binding: 1, Name: "b", Access: render3d.GPGPUBindReadWrite},
+					},
+				},
+			},
+		}); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+			t.Fatalf("read+readwrite aliasing (single=%v) err = %v, want ErrInvalidGPGPU", single, err)
+		}
+	}
+	if _, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+		Variables: []render3d.GPGPUVariableDesc{{Name: "b", Kind: render3d.GPGPUVarBuffer, Size: 16, SingleBuffered: true}},
+		Passes: []render3d.ComputePassDesc{
+			{
+				Name:     "alias_sb_buf",
+				WGSL:     noopComputeWGSL,
+				Dispatch: [3]uint32{1, 1, 1},
+				Bindings: []render3d.GPGPUBinding{
+					{Binding: 0, Name: "b", Access: render3d.GPGPUBindRead},
+					{Binding: 1, Name: "b", Access: render3d.GPGPUBindWrite},
+				},
+			},
+		},
+	}); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+		t.Fatalf("single-buffered buffer read+write err = %v, want ErrInvalidGPGPU", err)
+	}
 	if _, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
 		Variables: []render3d.GPGPUVariableDesc{{Name: "t", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4, SingleBuffered: true}},
 		Passes: []render3d.ComputePassDesc{
@@ -1181,6 +1218,44 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 		},
 	}); !errors.Is(err, render3d.ErrInvalidGPGPU) {
 		t.Fatalf("single-buffered 2D read+write err = %v, want ErrInvalidGPGPU", err)
+	}
+	if _, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+		Variables: []render3d.GPGPUVariableDesc{{Name: "v", Kind: render3d.GPGPUVarTexture3D, Width: 4, Height: 4, Depth: 2, SingleBuffered: true}},
+		Passes: []render3d.ComputePassDesc{
+			{
+				Name: "p",
+				WGSL: gpgpuVolume3DComputeWGSL,
+				Bindings: []render3d.GPGPUBinding{
+					{Binding: 0, Name: "v", Access: render3d.GPGPUBindRead},
+					{Binding: 1, Name: "v", Access: render3d.GPGPUBindWrite},
+				},
+			},
+		},
+	}); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+		t.Fatalf("single-buffered 3D read+write err = %v, want ErrInvalidGPGPU", err)
+	}
+
+	// 10b. Unsigned integer alignment overflow guards.
+	if _, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+		Variables: []render3d.GPGPUVariableDesc{{Name: "huge", Kind: render3d.GPGPUVarBuffer, Size: math.MaxUint64 - 1}},
+		Passes:    []render3d.ComputePassDesc{{Name: "p", WGSL: noopComputeWGSL, Dispatch: [3]uint32{1, 1, 1}}},
+	}); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+		t.Fatalf("overflow buffer size err = %v, want ErrInvalidGPGPU", err)
+	}
+	if _, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+		Uniforms: []render3d.GPGPUUniformDesc{{Name: "huge_u", Size: math.MaxUint64 - 1}},
+		Passes:   []render3d.ComputePassDesc{{Name: "p", WGSL: noopComputeWGSL, Dispatch: [3]uint32{1, 1, 1}}},
+	}); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+		t.Fatalf("overflow uniform size err = %v, want ErrInvalidGPGPU", err)
+	}
+
+	// 10c. FilterLinear on unfilterable float32 formats rejected.
+	linSamp := render3d.SamplerLinearClamp()
+	if _, err := render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+		Variables: []render3d.GPGPUVariableDesc{{Name: "r32", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4, Format: gpu.FormatR32Float, Sampler: &linSamp}},
+		Passes:    []render3d.ComputePassDesc{{Name: "p", WGSL: gpgpuWaveVelComputeWGSL, Bindings: []render3d.GPGPUBinding{{Binding: 0, Name: "r32", Access: render3d.GPGPUBindWrite}}}},
+	}); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+		t.Fatalf("FilterLinear on FormatR32Float err = %v, want ErrInvalidGPGPU", err)
 	}
 
 	// 11. Valid runner -> uniform validation, dispatch validation, and post-Close safety.
@@ -1217,6 +1292,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 	if err := runner.Pass("inc").SetDispatchSize(dev.Limits().MaxComputeWorkgroupsPerDim+1, 1, 1); !errors.Is(err, render3d.ErrInvalidGPGPU) {
 		t.Fatalf("oversized SetDispatchSize err = %v, want ErrInvalidGPGPU", err)
+	}
+	if err := runner.WriteBuffer("data", 2, make([]byte, 4)); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+		t.Fatalf("unaligned WriteBuffer offset=2 err = %v, want ErrInvalidGPGPU", err)
 	}
 	if err := runner.Step(nil); !errors.Is(err, gpu.ErrInvalidDescriptor) {
 		t.Fatalf("Step(nil) err = %v, want ErrInvalidDescriptor", err)
@@ -1375,5 +1453,579 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	})
 	if allocs != 0 {
 		t.Fatalf("SetUniformBytes + CurrentTexture allocs = %v, want 0", allocs)
+	}
+}
+
+func TestGPGPURunnerSameEncoderUniformUpdates(t *testing.T) {
+	// Non-commutative affine update x' = x * mul + add proves pass 1 sees u1
+	// and pass 2 sees u2 inside a single gpu.Encoder without clobbering.
+	computeWGSL := `
+struct Affine {
+	mul: f32,
+	add: f32,
+	pad0: f32,
+	pad1: f32,
+}
+@group(0) @binding(0) var<uniform> u: Affine;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(4, 4, 1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let dims = textureDimensions(src);
+	if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+	let c = vec2<i32>(i32(gid.x), i32(gid.y));
+	let v = textureLoad(src, c, 0);
+	textureStore(dst, c, vec4<f32>(v.x * u.mul + u.add, v.y, 0.0, 1.0));
+}
+`
+	fragWGSL := `
+struct Affine {
+	mul: f32,
+	add: f32,
+	pad0: f32,
+	pad1: f32,
+}
+@group(0) @binding(0) var<uniform> u: Affine;
+@group(0) @binding(1) var src: texture_2d<f32>;
+
+@fragment
+fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> {
+	let dims = textureDimensions(src);
+	let c = vec2<i32>(clamp(i32(floor(in.uv.x * f32(dims.x))), 0, i32(dims.x) - 1), clamp(i32(floor(in.uv.y * f32(dims.y))), 0, i32(dims.y) - 1));
+	let v = textureLoad(src, c, 0);
+	return vec4<f32>(v.x * u.mul + u.add, v.y, 0.0, 1.0);
+}
+`
+	type affine struct{ Mul, Add, Pad0, Pad1 float32 }
+
+	for _, forceFrag := range []bool{false, true} {
+		modeName := "Compute"
+		if forceFrag {
+			modeName = "FragmentFallback"
+		}
+		t.Run(modeName, func(t *testing.T) {
+			sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+			defer sr.Close()
+			dev := sr.Device()
+
+			initPx := make([][4]float32, 4*4)
+			for i := range initPx {
+				initPx[i] = [4]float32{1.0, 0.0, 0.0, 1.0}
+			}
+			// Initial uniform: mul=2, add=3 -> 1*2+3 = 5.
+			initU := gpgpuPackFloat32s(2.0, 3.0, 0, 0)
+			runner, err := render3d.NewGPGPURunner(nil, dev, render3d.GPGPURunnerDesc{
+				Label:                 "test.same_enc_u",
+				ForceFragmentFallback: forceFrag,
+				Variables: []render3d.GPGPUVariableDesc{
+					{Name: "state", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4, Format: gpu.FormatRGBA16Float, InitialData: gpgpuPackRGBA16F(initPx)},
+				},
+				Uniforms: []render3d.GPGPUUniformDesc{
+					{Name: "u", Size: 16, MaxUpdatesPerEncoder: 2, InitialData: initU},
+				},
+				Passes: []render3d.ComputePassDesc{
+					{
+						Name:          "affine",
+						WGSL:          computeWGSL,
+						FragmentWGSL:  fragWGSL,
+						WorkgroupSize: [3]uint32{4, 4, 1},
+						Bindings: []render3d.GPGPUBinding{
+							{Binding: 0, Name: "u", Access: render3d.GPGPUBindUniform},
+							{Binding: 1, Name: "state", Access: render3d.GPGPUBindRead},
+							{Binding: 2, Name: "state", Access: render3d.GPGPUBindWrite},
+						},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewGPGPURunner: %v", err)
+			}
+			defer runner.Close()
+
+			// Pass 1 uses InitialData (mul=2, add=3): 1 -> 5.
+			// Pass 2 updates uniform (mul=3, add=1):  5 -> 16.
+			// If u2 had clobbered u1, result would be (1*3+1)*3+1 = 13!
+			enc := dev.BeginEncoder()
+			if err := runner.RunPass(enc, "affine"); err != nil {
+				t.Fatalf("RunPass 1 (initial uniform): %v", err)
+			}
+			if err := runner.SetUniform("u", affine{Mul: 3, Add: 1}); err != nil {
+				t.Fatalf("SetUniform u2: %v", err)
+			}
+			if err := runner.RunPass(enc, "affine"); err != nil {
+				t.Fatalf("RunPass 2 (updated uniform): %v", err)
+			}
+			// Third distinct uniform snapshot in the same encoder exceeds MaxUpdatesPerEncoder=2.
+			if err := runner.SetUniform("u", affine{Mul: 1, Add: 1}); err != nil {
+				t.Fatalf("SetUniform u3: %v", err)
+			}
+			if err := runner.RunPass(enc, "affine"); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+				t.Fatalf("3rd uniform update in same encoder err = %v, want ErrInvalidGPGPU", err)
+			}
+			dev.Submit(enc.Finish())
+			dev.WaitIdle()
+
+			got := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("state").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
+			if math.Abs(float64(got[0][0]-16.0)) > 0.05 {
+				t.Fatalf("same-encoder affine result = %v, want 16.0 (clobbered would be 13.0)", got[0][0])
+			}
+
+			// Next encoder (or BeginFrame) succeeds with the pending u3 (mul=1, add=1): 16 -> 17.
+			runner.BeginFrame()
+			enc2 := dev.BeginEncoder()
+			if err := runner.RunPass(enc2, "affine"); err != nil {
+				t.Fatalf("RunPass after BeginFrame: %v", err)
+			}
+			dev.Submit(enc2.Finish())
+			dev.WaitIdle()
+			got2 := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("state").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
+			if math.Abs(float64(got2[0][0]-17.0)) > 0.05 {
+				t.Fatalf("after BeginFrame result = %v, want 17.0", got2[0][0])
+			}
+		})
+	}
+}
+
+func TestGPGPURunnerComputeVsFragmentSpatialParity(t *testing.T) {
+	// Spatially asymmetric stencil kernel on a non-square 5x4 grid verifies exact
+	// (x, y) orientation parity between compute gid.xy and fragment GPGPUVertexOut.uv.
+	const w, h = 5, 4
+	initPx := make([][4]float32, w*h)
+	for y := range h {
+		for x := range w {
+			initPx[y*w+x] = [4]float32{
+				float32(x+1) / float32(w),
+				float32(y+1) / float32(h),
+				float32(x*3+y*7) / 40.0,
+				1.0,
+			}
+		}
+	}
+	initBytes := gpgpuPackRGBA16F(initPx)
+
+	computeWGSL := `
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var dst: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(4, 4, 1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let dims = textureDimensions(src);
+	if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+	let c = vec2<i32>(i32(gid.x), i32(gid.y));
+	let right = vec2<i32>(min(i32(gid.x) + 1, i32(dims.x) - 1), i32(gid.y));
+	let down = vec2<i32>(i32(gid.x), min(i32(gid.y) + 1, i32(dims.y) - 1));
+	let s0 = textureLoad(src, c, 0);
+	let sr = textureLoad(src, right, 0);
+	let sd = textureLoad(src, down, 0);
+	textureStore(dst, c, vec4<f32>(s0.x * 0.5 + sr.x * 0.5, s0.y * 0.5 + sd.y * 0.5, sr.z - sd.z + 0.5, 1.0));
+}
+`
+	fragWGSL := `
+@group(0) @binding(0) var src: texture_2d<f32>;
+
+@fragment
+fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> {
+	let dims = textureDimensions(src);
+	let ix = clamp(i32(floor(in.uv.x * f32(dims.x))), 0, i32(dims.x) - 1);
+	let iy = clamp(i32(floor(in.uv.y * f32(dims.y))), 0, i32(dims.y) - 1);
+	let c = vec2<i32>(ix, iy);
+	let right = vec2<i32>(min(ix + 1, i32(dims.x) - 1), iy);
+	let down = vec2<i32>(ix, min(iy + 1, i32(dims.y) - 1));
+	let s0 = textureLoad(src, c, 0);
+	let sr = textureLoad(src, right, 0);
+	let sd = textureLoad(src, down, 0);
+	return vec4<f32>(s0.x * 0.5 + sr.x * 0.5, s0.y * 0.5 + sd.y * 0.5, sr.z - sd.z + 0.5, 1.0);
+}
+`
+	run := func(forceFrag bool) [][4]float32 {
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+		defer sr.Close()
+		dev := sr.Device()
+		runner, err := render3d.NewGPGPURunner(nil, dev, render3d.GPGPURunnerDesc{
+			Label:                 "test.spatial_parity",
+			ForceFragmentFallback: forceFrag,
+			Variables: []render3d.GPGPUVariableDesc{
+				{Name: "field", Kind: render3d.GPGPUVarTexture2D, Width: w, Height: h, Format: gpu.FormatRGBA16Float, InitialData: initBytes},
+			},
+			Passes: []render3d.ComputePassDesc{
+				{
+					Name:          "stencil",
+					WGSL:          computeWGSL,
+					FragmentWGSL:  fragWGSL,
+					WorkgroupSize: [3]uint32{4, 4, 1},
+					Bindings: []render3d.GPGPUBinding{
+						{Binding: 0, Name: "field", Access: render3d.GPGPUBindRead},
+						{Binding: 1, Name: "field", Access: render3d.GPGPUBindWrite},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewGPGPURunner(forceFrag=%v): %v", forceFrag, err)
+		}
+		defer runner.Close()
+		enc := dev.BeginEncoder()
+		if err := runner.StepCount(enc, 2); err != nil {
+			t.Fatalf("StepCount(forceFrag=%v): %v", forceFrag, err)
+		}
+		dev.Submit(enc.Finish())
+		dev.WaitIdle()
+		return gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("field").Texture(), gpu.TextureRegion{Width: w, Height: h}))
+	}
+
+	gotCompute := run(false)
+	gotFrag := run(true)
+	for y := range h {
+		for x := range w {
+			c := gotCompute[y*w+x]
+			f := gotFrag[y*w+x]
+			for ch := range 4 {
+				if math.Abs(float64(c[ch]-f[ch])) > 0.005 {
+					t.Fatalf("spatial parity mismatch at (%d,%d) ch=%d: compute=%v frag=%v", x, y, ch, c, f)
+				}
+			}
+		}
+	}
+}
+
+func TestGPGPURunnerScopeResizeAndDispose(t *testing.T) {
+	beforeTex, beforeBuf := render3d.ResourceTotals()
+	var (
+		runner *render3d.GPGPURunner
+		show   *core.Signal[bool]
+		device *gpu.Device
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		show = core.NewSignal(cx, true)
+		return core.Show{When: show.Get, Then: func(cx *core.Scope) core.Node {
+			return gpu.View(cx, gpu.ViewProps{
+				Style: core.Style{Width: core.Pt(8), Height: core.Pt(8)},
+				OnReady: func(dev *gpu.Device) {
+					device = dev
+					var err error
+					runner, err = render3d.NewGPGPURunner(cx, dev, render3d.GPGPURunnerDesc{
+						Label: "test.scope_lifecycle",
+						Variables: []render3d.GPGPUVariableDesc{
+							{Name: "vel", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4, Format: gpu.FormatRGBA16Float},
+							{Name: "height", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4, Format: gpu.FormatRGBA16Float},
+						},
+						Uniforms: []render3d.GPGPUUniformDesc{{Name: "params", Size: 16}},
+						Passes: []render3d.ComputePassDesc{
+							{
+								Name:          "vel",
+								WGSL:          gpgpuWaveVelComputeWGSL,
+								EntryPoint:    "cs_vel",
+								WorkgroupSize: [3]uint32{4, 4, 1},
+								Bindings: []render3d.GPGPUBinding{
+									{Binding: 0, Name: "params", Access: render3d.GPGPUBindUniform},
+									{Binding: 1, Name: "vel", Access: render3d.GPGPUBindRead},
+									{Binding: 2, Name: "height", Access: render3d.GPGPUBindRead},
+									{Binding: 3, Name: "vel", Access: render3d.GPGPUBindWrite},
+								},
+							},
+						},
+					})
+					if err != nil {
+						t.Fatalf("NewGPGPURunner: %v", err)
+					}
+				},
+			})
+		}}
+	}, nsgotest.Size(8, 8), nsgotest.ManualFrames())
+
+	if !runner.Valid() {
+		t.Fatal("GPGPURunner must be valid while scope is mounted")
+	}
+
+	// Repeatedly Resize on a real non-nil *core.Scope; each Resize disposes the
+	// old child scope and updates Resources() in place with zero leaks.
+	app.Post(func() {
+		for i := range 5 {
+			oldTex := runner.CurrentTexture("vel")
+			w := uint32(6 + i*2)
+			h := uint32(4 + i*2)
+			if err := runner.Resize(w, h); err != nil {
+				t.Errorf("Resize(%d,%d): %v", w, h, err)
+			}
+			if oldTex.Valid() {
+				t.Errorf("Resize %d left old texture valid", i)
+			}
+			enc := device.BeginEncoder()
+			if err := runner.Step(enc); err != nil {
+				t.Errorf("Step after Resize %d: %v", i, err)
+			}
+			device.Submit(enc.Finish())
+			device.WaitIdle()
+		}
+	})
+	app.Settle()
+
+	if !runner.Valid() || runner.CurrentTexture("vel").Width() != 14 {
+		t.Fatalf("after resizes: valid=%v width=%d, want valid width=14", runner.Valid(), runner.CurrentTexture("vel").Width())
+	}
+
+	// Disposing the owning scope must close the runner, untrack all resources,
+	// and refuse subsequent Resize / Step without installing closed textures.
+	app.Post(func() { show.Set(false) })
+	app.Settle()
+
+	if runner.Valid() {
+		t.Fatalf("runner must not be valid after scope disposal")
+	}
+	afterTex, afterBuf := render3d.ResourceTotals()
+	if afterTex != beforeTex || afterBuf != beforeBuf {
+		t.Fatalf("ResourceTotals after scope disposal = (%d, %d), want (%d, %d)", afterTex, afterBuf, beforeTex, beforeBuf)
+	}
+	app.Post(func() {
+		if err := runner.Resize(16, 16); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+			t.Errorf("Resize after scope disposal = %v, want ErrInvalidGPGPU", err)
+		}
+		enc := device.BeginEncoder()
+		if err := runner.Step(enc); !errors.Is(err, render3d.ErrInvalidGPGPU) {
+			t.Errorf("Step after scope disposal = %v, want ErrInvalidGPGPU", err)
+		}
+	})
+	app.Settle()
+}
+
+func TestGPGPURunnerFragmentFallbackMRTCustomVertexAndComment(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// Pass 1: MRT writing two targets (@location(0) and @location(1)) with comments
+	// mentioning @vertex (must still auto-prepend GPGPUFullscreenVertexWGSL!).
+	mrtFragWGSL := `
+// Note: no @vertex stage in this file; /* nested @vertex comment */
+@group(0) @binding(0) var a_in: texture_2d<f32>;
+@group(0) @binding(1) var b_in: texture_2d<f32>;
+
+struct MRTOut {
+	@location(0) out_a: vec4<f32>,
+	@location(1) out_b: vec4<f32>,
+}
+
+@fragment
+fn fs_main(in: GPGPUVertexOut) -> MRTOut {
+	let dims = textureDimensions(a_in);
+	let c = vec2<i32>(clamp(i32(floor(in.uv.x * f32(dims.x))), 0, i32(dims.x) - 1), clamp(i32(floor(in.uv.y * f32(dims.y))), 0, i32(dims.y) - 1));
+	let a = textureLoad(a_in, c, 0);
+	let b = textureLoad(b_in, c, 0);
+	var out: MRTOut;
+	out.out_a = vec4<f32>(a.x + 0.25, 0.0, 0.0, 1.0);
+	out.out_b = vec4<f32>(b.x + 0.5, a.x, 0.0, 1.0);
+	return out;
+}
+`
+	// Pass 2: Custom @vertex entry + FragmentBindings override + FormatR32Float
+	// with Sampler: nil (must automatically bind nearest sampler).
+	customVSFragWGSL := `
+@group(0) @binding(5) var r32_tex: texture_2d<f32>;
+@group(0) @binding(6) var r32_samp: sampler;
+
+struct CustomVSOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn custom_vs(@builtin(vertex_index) vid: u32) -> CustomVSOut {
+	var out: CustomVSOut;
+	let x = select(-1.0, 3.0, vid == 1u);
+	let y = select(-1.0, 3.0, vid == 2u);
+	out.clip = vec4<f32>(x, y, 0.0, 1.0);
+	out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+	return out;
+}
+
+@fragment
+fn custom_fs(in: CustomVSOut) -> @location(0) vec4<f32> {
+	let s = textureSampleLevel(r32_tex, r32_samp, in.uv, 0.0);
+	return vec4<f32>(s.x + 1.0, 0.0, 0.0, 1.0);
+}
+`
+	initR32 := make([]float32, 4*4)
+	for i := range initR32 {
+		initR32[i] = 2.0
+	}
+
+	runner, err := render3d.NewGPGPURunner(nil, dev, render3d.GPGPURunnerDesc{
+		Label:                 "test.mrt_custom_vs",
+		ForceFragmentFallback: true,
+		Variables: []render3d.GPGPUVariableDesc{
+			{Name: "a", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4, Format: gpu.FormatRGBA16Float},
+			{Name: "b", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4, Format: gpu.FormatRGBA16Float},
+			{Name: "scalar", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4, Format: gpu.FormatR32Float, InitialData: gpgpuPackFloat32s(initR32...)},
+		},
+		Passes: []render3d.ComputePassDesc{
+			{
+				Name:         "mrt",
+				FragmentWGSL: mrtFragWGSL,
+				Bindings: []render3d.GPGPUBinding{
+					{Binding: 0, Name: "a", Access: render3d.GPGPUBindRead},
+					{Binding: 1, Name: "b", Access: render3d.GPGPUBindRead},
+					{Binding: 2, Name: "a", Access: render3d.GPGPUBindWrite},
+					{Binding: 3, Name: "b", Access: render3d.GPGPUBindWrite},
+				},
+			},
+			{
+				Name:          "r32_step",
+				FragmentWGSL:  customVSFragWGSL,
+				VertexEntry:   "custom_vs",
+				FragmentEntry: "custom_fs",
+				Dependencies:  []string{"mrt"},
+				FragmentBindings: []render3d.GPGPUBinding{
+					{Binding: 5, Name: "scalar", Access: render3d.GPGPUBindSampledTexture},
+					{Binding: 6, Name: "scalar", Access: render3d.GPGPUBindSampler},
+					{Binding: 7, Name: "scalar", Access: render3d.GPGPUBindWrite},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewGPGPURunner MRT + custom VS: %v", err)
+	}
+	defer runner.Close()
+
+	enc := dev.BeginEncoder()
+	if err := runner.StepCount(enc, 2); err != nil {
+		t.Fatalf("StepCount(2): %v", err)
+	}
+	dev.Submit(enc.Finish())
+	dev.WaitIdle()
+
+	// After 2 steps: a.r = 0.5, b.r = 1.0, b.g = 0.25 (from step 1's a.r), scalar = 2 + 2 = 4.
+	gotA := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("a").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
+	gotB := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("b").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
+	gotR32 := gpgpuUnpackFloat32s(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("scalar").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
+	if math.Abs(float64(gotA[0][0]-0.5)) > 0.01 {
+		t.Fatalf("MRT a[0].r = %v, want 0.5", gotA[0][0])
+	}
+	if math.Abs(float64(gotB[0][0]-1.0)) > 0.01 || math.Abs(float64(gotB[0][1]-0.25)) > 0.01 {
+		t.Fatalf("MRT b[0] = %v, want (1.0, 0.25, 0, 1)", gotB[0])
+	}
+	if math.Abs(float64(gotR32[0]-4.0)) > 1e-4 {
+		t.Fatalf("R32Float default-nearest scalar[0] = %v, want 4.0", gotR32[0])
+	}
+}
+
+func TestGPGPURunner3DVolumeSampledDownstreamAndWriteTexture3D(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+
+	const nx, ny, nz = 4, 2, 2
+	sampleDownstreamWGSL := `
+@group(0) @binding(0) var vol_tex: texture_3d<f32>;
+@group(0) @binding(1) var vol_samp: sampler;
+@group(0) @binding(2) var out2d: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(4, 2, 1)
+fn cs_sample(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let dims = textureDimensions(out2d);
+	if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+	let u = (f32(gid.x) + 0.5) / f32(dims.x);
+	let v = (f32(gid.y) + 0.5) / f32(dims.y);
+	// Sample z-slice 1 center (w = 0.75) of the 2-deep Dim3D texture.
+	let s = textureSampleLevel(vol_tex, vol_samp, vec3<f32>(u, v, 0.75), 0.0);
+	textureStore(out2d, vec2<i32>(i32(gid.x), i32(gid.y)), s);
+}
+`
+	sampOpts := render3d.SamplerNearestClamp()
+	runner, err := render3d.NewGPGPURunner(nil, dev, render3d.GPGPURunnerDesc{
+		Label: "test.vol3d_downstream",
+		Variables: []render3d.GPGPUVariableDesc{
+			{Name: "vol", Kind: render3d.GPGPUVarTexture3D, Width: nx, Height: ny, Depth: nz, Format: gpu.FormatRGBA16Float, Sampler: &sampOpts},
+			{Name: "slice", Kind: render3d.GPGPUVarTexture2D, Width: nx, Height: ny, Format: gpu.FormatRGBA16Float},
+		},
+		Uniforms: []render3d.GPGPUUniformDesc{{Name: "params", Size: 16}},
+		Passes: []render3d.ComputePassDesc{
+			{
+				Name:          "write_vol",
+				WGSL:          gpgpuVolume3DComputeWGSL,
+				EntryPoint:    "cs_vol",
+				WorkgroupSize: [3]uint32{2, 2, 2},
+				Bindings: []render3d.GPGPUBinding{
+					{Binding: 0, Name: "params", Access: render3d.GPGPUBindUniform},
+					{Binding: 1, Name: "vol", Access: render3d.GPGPUBindRead},
+					{Binding: 2, Name: "vol", Access: render3d.GPGPUBindWrite},
+				},
+			},
+			{
+				Name:          "sample_vol",
+				WGSL:          sampleDownstreamWGSL,
+				EntryPoint:    "cs_sample",
+				WorkgroupSize: [3]uint32{4, 2, 1},
+				Dependencies:  []string{"write_vol"},
+				Bindings: []render3d.GPGPUBinding{
+					{Binding: 0, Name: "vol", Access: render3d.GPGPUBindSampledTexture},
+					{Binding: 1, Name: "vol", Access: render3d.GPGPUBindSampler},
+					{Binding: 2, Name: "slice", Access: render3d.GPGPUBindWrite},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewGPGPURunner 3D downstream: %v", err)
+	}
+	defer runner.Close()
+
+	bpr, _, _, ok := runner.VolumeLayout("vol")
+	if !ok || bpr != 256 {
+		t.Fatalf("VolumeLayout = (%d, %v), want (256, true)", bpr, ok)
+	}
+	type volUniform struct{ NX, NY, NZ, RowU32 uint32 }
+	if err := runner.SetUniform("params", volUniform{NX: nx, NY: ny, NZ: nz, RowU32: bpr / 4}); err != nil {
+		t.Fatalf("SetUniform: %v", err)
+	}
+
+	// Test WriteTexture3D with tightly packed data (r = 3.0).
+	tight := make([][4]float32, nx*ny*nz)
+	for i := range tight {
+		tight[i] = [4]float32{3.0, 0.0, 0.0, 1.0}
+	}
+	if err := runner.WriteTexture3D("vol", gpgpuPackRGBA16F(tight)); err != nil {
+		t.Fatalf("WriteTexture3D tight: %v", err)
+	}
+
+	// Step once: write_vol increments r -> 3.5, g -> z+1 = 2.0 on slice z=1, copies
+	// into Dim3D, then sample_vol samples z=1 into 2D slice in the SAME Step!
+	enc := dev.BeginEncoder()
+	if err := runner.Step(enc); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	dev.WaitIdle()
+
+	gotSlice := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("slice").Texture(), gpu.TextureRegion{Width: nx, Height: ny}))
+	if math.Abs(float64(gotSlice[0][0]-3.5)) > 0.02 || math.Abs(float64(gotSlice[0][1]-2.0)) > 0.02 {
+		t.Fatalf("downstream sampled 3D slice[0] = %v, want (3.5, 2.0, 0, 1)", gotSlice[0])
+	}
+
+	// Test WriteTexture3D with 256-byte-row-aligned data as well.
+	aligned := make([]byte, int(bpr)*ny*nz)
+	oneVox := gpgpuPackRGBA16F([][4]float32{{5.0, 1.0, 0.0, 1.0}})
+	for z := range nz {
+		for y := range ny {
+			for x := range nx {
+				off := (z*ny+y)*int(bpr) + x*8
+				copy(aligned[off:off+8], oneVox)
+			}
+		}
+	}
+	if err := runner.WriteTexture3D("vol", aligned); err != nil {
+		t.Fatalf("WriteTexture3D aligned: %v", err)
+	}
+	enc2 := dev.BeginEncoder()
+	if err := runner.Step(enc2); err != nil {
+		t.Fatalf("Step 2: %v", err)
+	}
+	dev.Submit(enc2.Finish())
+	dev.WaitIdle()
+
+	gotSlice2 := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("slice").Texture(), gpu.TextureRegion{Width: nx, Height: ny}))
+	if math.Abs(float64(gotSlice2[0][0]-5.5)) > 0.02 || math.Abs(float64(gotSlice2[0][1]-3.0)) > 0.02 {
+		t.Fatalf("downstream sampled 3D slice[0] after aligned WriteTexture3D = %v, want (5.5, 3.0, 0, 1)", gotSlice2[0])
 	}
 }
