@@ -1019,6 +1019,13 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			return
 		}
 		nextHit, ok := rt.bvh.intersectShadow(r, causticPhotonTMin, float32(math.Inf(1)))
+		if rt.vis != nil {
+			end := float32(math.Inf(1))
+			if ok {
+				end = nextHit.T
+			}
+			rt.depositUnshadowed(out, r, end, flux, pathDist, lRange)
+		}
 		if !ok {
 			return
 		}

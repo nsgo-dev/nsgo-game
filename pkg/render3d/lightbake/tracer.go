@@ -317,6 +317,8 @@ type StaticMesh struct {
 	instance int
 	// decals are the decals Renderer projects onto the mesh, in drawing order (RenderCamera only).
 	decals []*cameraDecal
+	// rays is how the object takes part in the image (RenderCamera only).
+	rays scenemodel.RayFlags
 }
 
 // Scene holds the static geometry, static lights, and sky baked by [Bake].
@@ -783,6 +785,10 @@ func buildEmissiveTable(tris []bvhTriangle, mats []Material, skipUnlit bool) ([]
 		if skipUnlit && mats[tris[i].matIdx].Unlit {
 			continue
 		}
+		if lit := scenemodel.RayDiffuse | scenemodel.RayGlossy; tris[i].hidden&lit == lit {
+			// No surface that samples it reflects its light.
+			continue
+		}
 		em := mats[tris[i].matIdx].Emissive
 		lum := luminance(em)
 		if !(lum > 1e-6) || math.IsInf(float64(lum), 0) || !(tris[i].area > 1e-8) || math.IsInf(float64(tris[i].area), 0) {
@@ -988,6 +994,8 @@ type rayTracer struct {
 	paths *lightPaths
 	// bevelGroups numbers the object each mesh belongs to for bevel probes, nil when no material has a bevel.
 	bevelGroups []int
+	// vis holds what RenderCamera's per-object ray flags change, nil when no object sets any.
+	vis *visibility
 }
 
 const (
