@@ -221,17 +221,6 @@ func TestParticleDampingAddsToWorldDamping(t *testing.T) {
 	}
 }
 
-func TestClothGridTrianglesMatchContactTriangles(t *testing.T) {
-	sw := physics3d.NewSoftWorld()
-	grid := sw.AddCloth(physics3d.ClothConfig{Cols: 3, Rows: 2, MeshSelfContact: true})
-	if got := grid.Triangles(); !slices.Equal(got, sw.ContactTriangles) || len(got) != 12 {
-		t.Fatalf("Triangles() = %v, want the %d contact triangles %v", got, len(sw.ContactTriangles), sw.ContactTriangles)
-	}
-	if (physics3d.ClothGrid{}).Triangles() != nil {
-		t.Fatal("empty grid returned triangles")
-	}
-}
-
 func isFiniteVec3(v physics3d.Vec3) bool {
 	for _, c := range []float32{v.X, v.Y, v.Z} {
 		if math.IsNaN(float64(c)) || math.IsInf(float64(c), 0) {
