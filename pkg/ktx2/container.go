@@ -368,7 +368,7 @@ func assembleContainer(spec containerSpec, raw [][]byte) ([]byte, error) {
 	binary.LittleEndian.PutUint32(out[16:20], spec.typeSize)
 	binary.LittleEndian.PutUint32(out[20:24], uint32(spec.width))
 	binary.LittleEndian.PutUint32(out[24:28], uint32(spec.height))
-	binary.LittleEndian.PutUint32(out[28:32], 0)                  // pixelDepth = 0 (2D or cubemap)
+	binary.LittleEndian.PutUint32(out[28:32], 0)                   // pixelDepth = 0 (2D or cubemap)
 	binary.LittleEndian.PutUint32(out[32:36], uint32(spec.layers)) // 0 for a texture that is not an array
 	binary.LittleEndian.PutUint32(out[36:40], uint32(spec.faces))
 	binary.LittleEndian.PutUint32(out[40:44], uint32(levelCount))
