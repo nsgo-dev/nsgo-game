@@ -748,6 +748,50 @@ func TestPlaySectionsSingleSectionAppliesBusDSPOnce(t *testing.T) {
 	}
 }
 
+func TestRealtimeMusicPlayLoopedRangeSkipsPaddingAfterLoopEnd(t *testing.T) {
+	const sr = 48000
+	// 30ms of a steady 0.5 followed by 10ms of silence, as an encoder pads the end of a track.
+	samples := make([]float64, 0, 1920*2)
+	for f := range 1920 {
+		v := 0.5
+		if f >= 1440 {
+			v = 0
+		}
+		samples = append(samples, v, v)
+	}
+	wav := mustEncodeWAV(t, sound.PCM{Samples: samples, SampleRate: sr, Channels: 2})
+
+	_, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: sr, Channels: 2})
+	music := mixer.Music("music")
+
+	// Without a loop end every pass plays the padding: its silence reaches the output.
+	music.PlayLooped(audio.Source{Data: wav}, 5*time.Millisecond, 0)
+	if silent := countSilentFrames(renderBlocks(out, 16, 256, 2)); silent == 0 {
+		t.Fatal("PlayLooped without a loop end rendered no silent frames, want the padding on every pass")
+	}
+
+	// With the loop end at 30ms each pass returns to 5ms before the padding, so nothing is silent across several passes.
+	music.PlayLoopedRange(audio.Source{Data: wav}, 5*time.Millisecond, 30*time.Millisecond, 0)
+	rendered := renderBlocks(out, 16, 256, 2)
+	if silent := countSilentFrames(rendered); silent != 0 {
+		t.Fatalf("PlayLoopedRange rendered %d silent frames, want 0 (padding after the loop end played)", silent)
+	}
+	if p := peakFloat32(rendered); math.Abs(p-0.5) > 0.02 {
+		t.Fatalf("PlayLoopedRange peak = %v, want ~0.5", p)
+	}
+}
+
+// countSilentFrames counts the interleaved stereo frames whose left channel is near zero.
+func countSilentFrames(s []float32) int {
+	n := 0
+	for i := 0; i+1 < len(s); i += 2 {
+		if math.Abs(float64(s[i])) < 0.05 {
+			n++
+		}
+	}
+	return n
+}
+
 func TestRealtimeMixerBusAndConcurrencyDuckingReleaseOnNaturalEnd(t *testing.T) {
 	const sr = 48000
 	app, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{

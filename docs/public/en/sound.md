@@ -281,6 +281,8 @@ When the loop is authored into the file, such as the `loop` of a sound's import 
 music.PlayAuthoredLoop(audio.Source{Data: bossWAV}, time.Second)
 ```
 
+An AAC or MP3 file ends in padding its encoder adds, so looping at the file's end leaves a short silence at every pass. `PlayLoopedRange(src, loopStart, loopEnd, fade)` returns to `loopStart` at `loopEnd`, the musical end, through `audio.PlayerOptions.LoopEnd`; a `loopEnd <= 0`, at or before the loop start, or at or past the track's end loops at the track's end as `PlayLooped` does.
+
 **Split files with `PlaySections` / `PlayWithIntro`**
 
 When intro and loop arrive as two separate files that cannot be combined into one asset, use `PlaySections(intro, loop, fade)` or `PlayWithIntro(sound.SectionedTrack{Intro, Loop}, fade)`:

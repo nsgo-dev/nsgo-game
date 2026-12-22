@@ -22,7 +22,7 @@ func TestRTPlaybackStaleHandleCannotOverwriteOrUnstopReusedSlot(t *testing.T) {
 		pcm2.samples[i] = 0.8
 	}
 
-	h1 := rt.startVoice(pcm1, "sfx", 0.5, -0.5, 1.0, 0, false, 0)
+	h1 := rt.startVoice(pcm1, "sfx", 0.5, -0.5, 1.0, 0, false, 0, 0)
 	if h1 == nil || h1.gen != 1 {
 		t.Fatalf("startVoice gen1 = %+v, want gen=1", h1)
 	}
@@ -35,7 +35,7 @@ func TestRTPlaybackStaleHandleCannotOverwriteOrUnstopReusedSlot(t *testing.T) {
 	}
 
 	// Reuse the exact same slot for gen=2 with distinct parameters.
-	h2 := rt.startVoice(pcm2, "sfx", 0.9, 0.75, 1.5, 1200, true, 0)
+	h2 := rt.startVoice(pcm2, "sfx", 0.9, 0.75, 1.5, 1200, true, 0, 0)
 	if h2 == nil || h2.gen != 2 || h2.slot != h1.slot {
 		t.Fatalf("startVoice gen2 = %+v, want reused slot with gen=2", h2)
 	}

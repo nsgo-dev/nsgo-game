@@ -29,13 +29,13 @@ func (mu *Music) PlayAuthoredLoop(src audio.Source, fade time.Duration) {
 	}
 	w, ok := scanWAVLoop(src.Data)
 	if !ok {
-		mu.playSingle(src, true, 0, fade)
+		mu.playSingle(src, true, 0, 0, fade)
 		return
 	}
 	if w.loop.End < w.frames {
 		src = audio.Source{Data: w.truncate(src.Data, w.loop.End)}
 	}
-	mu.playSingle(src, true, frameTime(w.loop.Start, w.rate), fade)
+	mu.playSingle(src, true, frameTime(w.loop.Start, w.rate), 0, fade)
 }
 
 // wavLoopInfo is what scanWAVLoop reads from an in-memory RIFF/WAVE file.

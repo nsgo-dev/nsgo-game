@@ -38,13 +38,14 @@ func (s *oggSource) open() (*oggvorbis.Reader, error) {
 	return oggvorbis.NewReader(bytes.NewReader(s.data))
 }
 
-// rtStream is one software voice's decoded audio: a goroutine decodes the source into a single-producer, single-consumer ring of mono or stereo frames that the audio thread reads without locks. It loops back to loopStart at the end of the source when loop is set.
+// rtStream is one software voice's decoded audio: a goroutine decodes the source into a single-producer, single-consumer ring of mono or stereo frames that the audio thread reads without locks. It loops back to loopStart at loopEnd, or at the end of the source when loopEnd is 0, when loop is set.
 type rtStream struct {
 	src        *oggSource
 	sampleRate int
 	channels   int // the ring's channels: the source's, folded to stereo above two
 	loop       bool
 	loopStart  int64
+	loopEnd    int64
 
 	ring []float32
 	mask uint64 // ring frames - 1
@@ -58,17 +59,19 @@ type rtStream struct {
 	closed atomic.Bool
 	done   chan struct{}
 
-	// Producer-only decoding state; pass counts the frames of the current pass through the source, so a loop over a source with none ends instead of spinning.
+	// Producer-only decoding state; pass counts the frames of the current pass through the source, so a loop over a source with none ends instead of spinning, and at is the source frame rd reads next.
 	rd      *oggvorbis.Reader
 	scratch []float32
 	folded  []float32
 	pass    uint64
+	at      int64
 
 	// frac is the audio thread's position between the ring's read frame and the next.
 	frac float64
 }
 
-func newRTStream(src *oggSource, loop bool, loopStart int) (*rtStream, error) {
+// newRTStream opens src for a streamed voice; a loopEnd not after loopStart loops at the source's end.
+func newRTStream(src *oggSource, loop bool, loopStart, loopEnd int) (*rtStream, error) {
 	rd, err := src.open()
 	if err != nil {
 		return nil, err
@@ -78,12 +81,17 @@ func newRTStream(src *oggSource, loop bool, loopStart int) (*rtStream, error) {
 		frames <<= 1
 	}
 	ch := min(src.channels, 2)
+	loopStart = max(loopStart, 0)
+	if loopEnd <= loopStart {
+		loopEnd = 0
+	}
 	s := &rtStream{
 		src:        src,
 		sampleRate: src.sampleRate,
 		channels:   ch,
 		loop:       loop,
-		loopStart:  int64(max(loopStart, 0)),
+		loopStart:  int64(loopStart),
+		loopEnd:    int64(loopEnd),
 		ring:       make([]float32, int(frames)*ch),
 		mask:       frames - 1,
 		done:       make(chan struct{}),
@@ -116,12 +124,19 @@ func (s *rtStream) fill(frames uint64) bool {
 			samples = s.folded[:oggvorbis.Stereo(s.folded, samples, s.src.channels)]
 		}
 		got := uint64(len(samples)) / ch
+		// A loop end ends the pass there, as the end of the source would.
+		if s.loop && s.loopEnd > 0 && s.at+int64(got) >= s.loopEnd {
+			got = uint64(max(s.loopEnd-s.at, 0))
+			samples = samples[:got*ch]
+			err = io.EOF
+		}
 		// The chunk fits the free space, so it wraps around the ring's end at most once.
 		at := (w & s.mask) * ch
 		k := copy(s.ring[at:], samples)
 		copy(s.ring, samples[k:])
 		s.write.Store(w + got)
 		s.pass += got
+		s.at += int64(got)
 		switch {
 		case err == io.EOF && s.loop && s.pass > 0:
 			if err := s.rewind(); err != nil {
@@ -159,7 +174,7 @@ func (s *rtStream) rewind() error {
 			return err
 		}
 	}
-	s.rd, s.pass = rd, 0
+	s.rd, s.pass, s.at = rd, 0, s.loopStart
 	return nil
 }
 

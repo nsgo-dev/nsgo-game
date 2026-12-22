@@ -875,6 +875,7 @@ type rtCommand struct {
 	busID          int
 	loop           bool
 	loopStartFrame int
+	loopEndFrame   int
 }
 
 // rtCommandRing is a wait-free single-producer / single-consumer ring buffer
@@ -964,6 +965,7 @@ type rtVoiceAudioState struct {
 	pos           float64
 	loop          bool
 	loopStart     float64
+	loopEnd       float64
 	streamPhase   float64
 	streamPrev    [2]float32
 	streamNext    [2]float32
@@ -1350,26 +1352,30 @@ func (rt *rtEngine) publishOrder() {
 	rt.pendingOrder.Store(&rtBusOrder{order: order})
 }
 
-func (rt *rtEngine) startVoice(pcm *rtPCM, bus string, gain, pan, rate, cutoffHz float32, loop bool, loopStartFrame int) *rtPlayback {
-	return rt.startVoiceSpatial(pcm, bus, gain, pan, rate, cutoffHz, SpatialModeStereo, 0, 0, loop, loopStartFrame)
+func (rt *rtEngine) startVoice(pcm *rtPCM, bus string, gain, pan, rate, cutoffHz float32, loop bool, loopStartFrame, loopEndFrame int) *rtPlayback {
+	return rt.startVoiceSpatial(pcm, bus, gain, pan, rate, cutoffHz, SpatialModeStereo, 0, 0, loop, loopStartFrame, loopEndFrame)
 }
 
-func (rt *rtEngine) startVoiceSpatial(pcm *rtPCM, bus string, gain, pan, rate, cutoffHz float32, mode SpatialMode, azimuthDeg, elevationDeg float32, loop bool, loopStartFrame int) *rtPlayback {
+// startVoiceSpatial starts pcm on bus; a looping voice returns to loopStartFrame at loopEndFrame, or at its end when loopEndFrame is not after loopStartFrame and before the end.
+func (rt *rtEngine) startVoiceSpatial(pcm *rtPCM, bus string, gain, pan, rate, cutoffHz float32, mode SpatialMode, azimuthDeg, elevationDeg float32, loop bool, loopStartFrame, loopEndFrame int) *rtPlayback {
 	if rt == nil || pcm == nil || pcm.frames <= 0 {
 		return nil
 	}
 	if loopStartFrame < 0 || loopStartFrame >= pcm.frames {
 		loopStartFrame = 0
 	}
-	return rt.startSlot(rtCommand{kind: rtCmdStartVoice, pcm: pcm, loop: loop, loopStartFrame: loopStartFrame}, bus, gain, pan, rate, cutoffHz, mode, azimuthDeg, elevationDeg)
+	if loopEndFrame <= loopStartFrame || loopEndFrame >= pcm.frames {
+		loopEndFrame = 0
+	}
+	return rt.startSlot(rtCommand{kind: rtCmdStartVoice, pcm: pcm, loop: loop, loopStartFrame: loopStartFrame, loopEndFrame: loopEndFrame}, bus, gain, pan, rate, cutoffHz, mode, azimuthDeg, elevationDeg)
 }
 
-// startStreamVoice starts a software voice that decodes src as it plays, looping back to loopStartFrame (in src's frames) when loop is set. It buffers the start of src before returning, so the voice plays from its first render, and leaves a goroutine decoding ahead of the audio thread until the voice ends or stops. onError receives, on that goroutine, an error that ended decoding early.
-func (rt *rtEngine) startStreamVoice(src *oggSource, bus string, gain, pan float32, loop bool, loopStartFrame int, onError func(error)) (*rtPlayback, error) {
+// startStreamVoice starts a software voice that decodes src as it plays, looping back to loopStartFrame (in src's frames) at loopEndFrame, or at its end when loopEndFrame is not after loopStartFrame, when loop is set. It buffers the start of src before returning, so the voice plays from its first render, and leaves a goroutine decoding ahead of the audio thread until the voice ends or stops. onError receives, on that goroutine, an error that ended decoding early.
+func (rt *rtEngine) startStreamVoice(src *oggSource, bus string, gain, pan float32, loop bool, loopStartFrame, loopEndFrame int, onError func(error)) (*rtPlayback, error) {
 	if rt == nil || src == nil {
 		return nil, nil
 	}
-	stream, err := newRTStream(src, loop, loopStartFrame)
+	stream, err := newRTStream(src, loop, loopStartFrame, loopEndFrame)
 	if err != nil {
 		return nil, err
 	}
@@ -1724,6 +1730,7 @@ func (rt *rtEngine) drainCommands() {
 			slot.audio.pos = 0
 			slot.audio.loop = cmd.loop
 			slot.audio.loopStart = float64(cmd.loopStartFrame)
+			slot.audio.loopEnd = float64(cmd.loopEndFrame)
 			slot.audio.streamPhase = 0
 			slot.audio.streamPrev = [2]float32{}
 			slot.audio.streamNext = [2]float32{}
@@ -1773,11 +1780,16 @@ func (rt *rtEngine) resampleVoice(v *rtVoiceAudioState, dst []float32, nFrames i
 	if loopStart < 0 || loopStart >= srcFramesF {
 		loopStart = 0
 	}
-	loopLen := srcFramesF - loopStart
+	// A loop end inside (loopStart, srcFrames) ends each pass there instead of at the track's end.
+	end, endFrames := srcFramesF, srcFrames
+	if loop && v.loopEnd > loopStart && v.loopEnd < srcFramesF {
+		end, endFrames = v.loopEnd, int(v.loopEnd)
+	}
+	loopLen := end - loopStart
 	pos := v.pos
 
 	for f := range nFrames {
-		if pos >= srcFramesF {
+		if pos >= end {
 			if !loop || loopLen <= 0 {
 				clear(dst[f*outCh:])
 				v.pos = srcFramesF
@@ -1792,7 +1804,7 @@ func (rt *rtEngine) resampleVoice(v *rtVoiceAudioState, dst []float32, nFrames i
 		}
 		frac := float32(pos - float64(idx0))
 		idx1 := idx0 + 1
-		if idx1 >= srcFrames {
+		if idx1 >= endFrames {
 			if loop {
 				idx1 = int(loopStart)
 				if idx1 >= srcFrames {

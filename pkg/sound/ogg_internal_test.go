@@ -39,7 +39,7 @@ func renderStreamBlock(t *testing.T, rt *rtEngine, s *rtStream, buf []float32) {
 }
 
 // compareStreamToPCM plays data streamed and fully decoded on two engines at the file's rate and reports the largest difference over frames output frames.
-func compareStreamToPCM(t *testing.T, data []byte, loop bool, loopStart, frames int) {
+func compareStreamToPCM(t *testing.T, data []byte, loop bool, loopStart, loopEnd, frames int) {
 	t.Helper()
 	src, err := newOggSource(data)
 	if err != nil {
@@ -52,12 +52,12 @@ func compareStreamToPCM(t *testing.T, data []byte, loop bool, loopStart, frames 
 	const block = 256
 	streamRT := newRTEngine(src.sampleRate, 2, block, 2, nil, nil)
 	pcmRT := newRTEngine(src.sampleRate, 2, block, 2, nil, nil)
-	sp, err := streamRT.startStreamVoice(src, "music", 1, 0, loop, loopStart, nil)
+	sp, err := streamRT.startStreamVoice(src, "music", 1, 0, loop, loopStart, loopEnd, nil)
 	if err != nil || sp == nil {
 		t.Fatalf("startStreamVoice = %v, %v", sp, err)
 	}
 	defer sp.Stop()
-	pp := pcmRT.startVoice(pcm, "music", 1, 0, 1, 0, loop, loopStart)
+	pp := pcmRT.startVoice(pcm, "music", 1, 0, 1, 0, loop, loopStart, loopEnd)
 	if pp == nil {
 		t.Fatal("startVoice returned nil")
 	}
@@ -87,7 +87,7 @@ func TestStreamedOggMatchesDecodedPCM(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Twelve seconds at 22050 Hz cycles the half-second ring about twenty-five times.
-	compareStreamToPCM(t, data, false, 0, 13*src.sampleRate)
+	compareStreamToPCM(t, data, false, 0, 0, 13*src.sampleRate)
 }
 
 func TestStreamedOggLoopsLikeDecodedPCM(t *testing.T) {
@@ -96,8 +96,11 @@ func TestStreamedOggLoopsLikeDecodedPCM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compareStreamToPCM(t, data, true, 1000, 4*pcm.frames)
-	compareStreamToPCM(t, data, true, 0, 3*pcm.frames)
+	compareStreamToPCM(t, data, true, 1000, 0, 4*pcm.frames)
+	compareStreamToPCM(t, data, true, 0, 0, 3*pcm.frames)
+	// A loop end before the file's end returns to the loop start there on both paths.
+	compareStreamToPCM(t, data, true, 1000, pcm.frames/2, 6*pcm.frames)
+	compareStreamToPCM(t, data, true, 0, pcm.frames-300, 3*pcm.frames)
 }
 
 func TestStreamedOggHoldsBoundedMemory(t *testing.T) {
@@ -107,7 +110,7 @@ func TestStreamedOggHoldsBoundedMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := newRTEngine(src.sampleRate, 2, 256, 2, nil, nil)
-	p, err := rt.startStreamVoice(src, "music", 1, 0, false, 0, nil)
+	p, err := rt.startStreamVoice(src, "music", 1, 0, false, 0, 0, nil)
 	if err != nil || p == nil {
 		t.Fatalf("startStreamVoice = %v, %v", p, err)
 	}
@@ -143,7 +146,7 @@ func TestStreamedOggGoroutineExitsWhenVoiceEndsOrSlotIsReused(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := newRTEngine(src.sampleRate, 2, 256, 1, nil, nil)
-	p, err := rt.startStreamVoice(src, "music", 1, 0, true, 0, nil)
+	p, err := rt.startStreamVoice(src, "music", 1, 0, true, 0, 0, nil)
 	if err != nil || p == nil {
 		t.Fatalf("startStreamVoice = %v, %v", p, err)
 	}
@@ -167,7 +170,7 @@ func TestStreamedOggReportsTruncation(t *testing.T) {
 	}
 	rt := newRTEngine(src.sampleRate, 2, 256, 1, nil, nil)
 	errs := make(chan error, 1)
-	p, err := rt.startStreamVoice(src, "music", 1, 0, false, 0, func(err error) { errs <- err })
+	p, err := rt.startStreamVoice(src, "music", 1, 0, false, 0, 0, func(err error) { errs <- err })
 	if err != nil || p == nil {
 		t.Fatalf("startStreamVoice = %v, %v", p, err)
 	}
