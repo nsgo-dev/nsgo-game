@@ -77,7 +77,7 @@ func parseRumblePattern(data []byte) ([]RumbleStep, error) {
 		}
 		return nil, err
 	}
-	if err := checkRumbleMs(data); err != nil {
+	if err := checkRumbleIntegers(data); err != nil {
 		return nil, err
 	}
 	if err := validateRumblePattern(doc); err != nil {
@@ -90,15 +90,26 @@ func parseRumblePattern(data []byte) ([]RumbleStep, error) {
 	return steps, nil
 }
 
-// checkRumbleMs refuses an ms that is not a YAML integer, such as 1.5, which go.yaml.in/yaml/v3 truncates when it decodes the value into RumbleStepDoc.Ms. It decodes the steps a second time with ms untyped, so aliases and merge keys resolve as they did for the document.
-func checkRumbleMs(data []byte) error {
+// checkRumbleIntegers refuses a version or ms that is not a YAML integer, such as 1.5, which go.yaml.in/yaml/v3 truncates when it decodes the value into an int field, so version: 1.5 would read as version 1. It decodes the document a second time with those fields untyped, so aliases and merge keys resolve as they did for the document.
+func checkRumbleIntegers(data []byte) error {
 	var shadow struct {
-		Steps []struct {
+		Version any `yaml:"version"`
+		Steps   []struct {
 			Ms any `yaml:"ms"`
 		} `yaml:"steps"`
 	}
 	if err := yaml.Unmarshal(data, &shadow); err != nil {
 		return err
+	}
+	switch shadow.Version.(type) {
+	case nil, int, int64, uint64:
+	default:
+		return &loaderr.Error{
+			Field:    "version",
+			Problem:  fmt.Sprintf("version %v is not a whole number", shadow.Version),
+			Expected: fmt.Sprint(RumblePatternVersion),
+			Fix:      fmt.Sprintf("write version: %d, the rumble pattern version this build reads", RumblePatternVersion),
+		}
 	}
 	for i, s := range shadow.Steps {
 		switch s.Ms.(type) {
