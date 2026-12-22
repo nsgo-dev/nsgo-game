@@ -109,7 +109,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/pathfind3d/navbake3d` | Experimental | Navigation mesh baking from glTF, scenes, terrain, GridMaps and static colliders, one mesh per agent type, versioned YAML output, debug draw |
 | `game/pkg/voxel` | Experimental | Chunked 3D voxel worlds, greedy meshing, cross-chunk AO, DDA raycasting, YAML saves |
 | `game/pkg/gltf` | Experimental | glTF 2.0 (`.gltf`/`.glb`) loader for meshes, materials, skins, animations, `VRMC_materials_mtoon`, and `VRMC_springBone` 1.0 |
-| `game/pkg/vehicle3d` | Experimental | Raycast cars on `physics3d`, suspension, tire friction, engine RPM and gears, checkpoints, laps and YAML lap ghosts |
+| `game/pkg/vehicle3d` | Experimental | Raycast cars on `physics3d`, suspension, tire friction, checkpoints, laps and YAML lap ghosts |
 
 ## Gameplay and genre kits
 

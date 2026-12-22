@@ -180,7 +180,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		tagsByRoot:      make(map[string]*projectTags),
 		schedulesByRoot: make(map[string]*projectSchedules),
 	}
-	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, effectFiles, soundFiles, musicFiles, labelStyleFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
+	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, effectFiles, soundFiles, musicFiles, labelStyleFiles, soundBlendFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == "." {
@@ -223,6 +223,8 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 			musicFiles = append(musicFiles, p)
 		case strings.HasSuffix(name, ".labelstyle.yaml"), strings.HasSuffix(name, ".labelstyle.yml"):
 			labelStyleFiles = append(labelStyleFiles, p)
+		case strings.HasSuffix(name, ".soundblend.yaml"), strings.HasSuffix(name, ".soundblend.yml"):
+			soundBlendFiles = append(soundBlendFiles, p)
 		case name == "vars.yaml", name == "vars.yml", strings.HasSuffix(name, ".vars.yaml"), strings.HasSuffix(name, ".vars.yml"):
 			varsFiles = append(varsFiles, p)
 		case strings.HasSuffix(name, ".event.yaml"), strings.HasSuffix(name, ".event.yml"):
@@ -320,6 +322,9 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 	}
 	for _, p := range labelStyleFiles {
 		c.checkLabelStyleFile(p)
+	}
+	for _, p := range soundBlendFiles {
+		c.checkSoundBlendFile(p)
 	}
 	for _, p := range varsFiles {
 		c.checkVars(p)
