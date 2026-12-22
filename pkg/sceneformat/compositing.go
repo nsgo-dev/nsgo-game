@@ -2503,9 +2503,7 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 			case dr.emitter != nil:
 				drawEmitterWithModulate(dr.emitter, dst, s.CullMask, lightFilter, tintRGB, alpha, modActive)
 			case dr.effect != nil:
-				if dr.effect.Effect != nil && dr.effect.WorldVisible && visibilityMatches(dr.effect.VisibilityLayers, s.CullMask) && objectMatchesLightFilter(dr.effect, lightFilter) {
-					dr.effect.Effect.DrawSlot(dr.effectSlot, dst)
-				}
+				drawEffectWithModulate(dr.effect, dr.effectSlot, dst, s.CullMask, lightFilter, tintRGB, alpha, modActive)
 			case dr.skel != nil:
 				drawSkeletonWithModulate(dr.skel, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.poly != nil:

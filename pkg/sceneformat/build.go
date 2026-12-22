@@ -524,7 +524,7 @@ type BuiltObject struct {
 	Material *resource.Material
 	// Emitter is the live 2D particle emitter built from Doc.Particles, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform.
 	Emitter *particles.Emitter
-	// Effect is the live effect player built from Doc.Particles.Effect, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform; BuiltObject.Sync and BuiltScene.SetParticleQuality keep its placement and quality current.
+	// Effect is the live effect player built from Doc.Particles.Effect, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform, tinted by the object's and layer's modulate and alpha; BuiltObject.Sync and BuiltScene.SetParticleQuality keep its placement, tint and quality current.
 	Effect *particles.EffectPlayer
 	// SoundEmitter is the live 2D sound emitter built from Doc.Sound or the built-in "sound" component, or nil when the object has none.
 	SoundEmitter *SoundEmitter2D
@@ -1377,6 +1377,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		}
 		bo.Effect = player
 		bo.emitterZ = z
+		bo.syncEffectAppearance()
 		bl.Effects = append(bl.Effects, bo)
 		for slotIdx := range player.SlotCount() {
 			*ownDrawables = append(*ownDrawables, layerDrawable{
@@ -2097,9 +2098,20 @@ func (bo *BuiltObject) syncEmitterAppearance() {
 	if bo.Emitter == nil {
 		return
 	}
-	if !bo.WorldVisible {
-		bo.Emitter.Tint = 0xff000000
+	bo.Emitter.Tint = bo.particleTint()
+}
+
+func (bo *BuiltObject) syncEffectAppearance() {
+	if bo.Effect == nil {
 		return
+	}
+	bo.Effect.Tint = bo.particleTint()
+}
+
+// particleTint returns the particle tint carrying the object's world modulate and alpha: 0 when they leave particles unchanged, and a transparent tint when the object is hidden.
+func (bo *BuiltObject) particleTint() core.Color {
+	if !bo.WorldVisible {
+		return 0xff000000
 	}
 	a := float32(bo.WorldModulate&0xff) * bo.WorldAlpha
 	if bo.Material != nil {
@@ -2107,15 +2119,13 @@ func (bo *BuiltObject) syncEmitterAppearance() {
 	}
 	ai := uint32(math.Round(float64(clamp01f32(a/255) * 255)))
 	if ai == 0 {
-		bo.Emitter.Tint = 0xff000000
-		return
+		return 0xff000000
 	}
 	c := core.Color(uint32(bo.WorldModulate&0xffffff00) | ai)
 	if c == opaqueWhite {
-		bo.Emitter.Tint = 0
-	} else {
-		bo.Emitter.Tint = c
+		return 0
 	}
+	return c
 }
 
 // syncSkeleton copies the object's composed world transform, flips, alpha, modulate, visibility and Z onto its live skeletal rig and updates its bone world transforms. When the composed world transform is sheared, the rig keeps an identity root transform and drawSkeletonWithModulate / HitTest apply bo.World directly.
@@ -2250,6 +2260,7 @@ func (bo *BuiltObject) syncNode(zChanged *bool) bool {
 			bo.Effect.SetTransform(wx, wy, wrot)
 		}
 		bo.emitterZ = newZ
+		bo.syncEffectAppearance()
 	}
 	bo.syncSkeleton()
 	bo.syncTilingSprite()
