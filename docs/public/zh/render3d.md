@@ -2160,3 +2160,14 @@ if err == nil {
   - `RTReflectionPass` 对 `TLAS` 执行 GGX 重要性采样光泽反射，完整捕获 `SSRPass` 无法看到的屏幕外与背面几何体，未命中时回退至天空/地平线/地面渐变环境色，并支持粗糙度截断与萤火虫亮度钳制。
   - `RTAOPass` 执行世界空间余弦半球光追环境光遮蔽，支持可配置的 `Radius`、`Bias`、`SamplesPerPixel`、`Intensity`、`Power` 与距离 `Falloff`。
 - **时空降噪器（`SVGFDenoiser`）与自动光栅回退（`RayTracingPipeline`）**：`SVGFDenoiser` 结合时间重投影（支持可选 2D `Velocity` 速度缓冲或结合 `PrevCameraPos` 深度校验的 `PrevViewProj * InvViewProj` 相机重投影、深度/法线去遮挡剔除与防溢出钳制的一/二阶亮度矩方差估计）与多轮方差引导 à-trous 小波空间滤波（`step = 1, 2, 4, ...`），在 `Output()` 中输出降噪结果与滤波后亮度方差（`.rgb` 与 `.a`；多视角/双目场景按视角各自持有实例）。当设备不支持 `RayQuery` 时，各光追构造器返回包装 `ErrRayQueryUnsupported` 的错误；`RayTracingPipeline` 与 `scenemodel.RayTracingBridge` 自动探测 `SupportsRayTracing(dev)` 并经 `RunOrFallback` 回退到光栅 CSM、`SSRPass` 与 `SSAOPass`。全部 GPU 资源在 `render3d.Resources()` 下登记于 `"raytrace"`，采用动态偏移 uniform 环并在 `BeginFrame()` / `Close()` 时延迟回收。
+
+## 3D 像素风渲染与风格化后处理通道（`PixelatedPass`、`HalftonePass`、`DotScreenPass`、`GlitchPass`）
+
+面向复古 3D 像素风管线及 `PostComposer` 或独立编码器中的印刷网点/故障风格化后处理，`render3d` 提供纹素对齐低分辨率边缘着色通道与三个 WGSL 风格化 `PostPass` 阶段（#4310）：
+
+- **3D 像素风管线（`PixelatedPass` / `RenderPixelatedPass`）**：按整数缩放因子分配低分辨率颜色（`RGBA8Unorm` 或 `RGBA16Float`）、深度（`Depth32Float`，同时支持正向深度与 `ReversedZ`）及可选视图空间法线渲染目标（`lowW = max(1, displayW / PixelSize)`、`lowH = max(1, displayH / PixelSize)`）。将 `BeginColorPass` / `BeginNormalPass` 与 `Composite`（或 `PostComposer` 内的 `Execute`）配合 `SnapOrthoCameraToTexels`、`SnapPerspectiveCameraToTexels`、`TexelSnappedCamera` 及 `TexelSnappedView` 使用，可彻底消除相机平移时的亚像素边缘抖动（“像素游动”），并可通过 `SetSubTexelOffset` 按返回的亚纹素小数偏移平滑滚动显示画面。`DepthEdgeStrength` 加深前景外轮廓（自动排除平滑倾斜平面），`NormalEdgeStrength` 提亮 1 像素凸法线折痕（抑制凹角，并在 `EnableNormalTarget` 为 false 时从深度自动重构视图法线），最终以锐利 `FilterNearest` 上采样并自动适配 sRGB 交换链单次伽马编码。
+- **风格化 `PostPass` 阶段（`HalftonePass`、`DotScreenPass`、`GlitchPass`）**：
+  - `HalftonePass`（`HalftoneConfig`）渲染分通道旋转的 RGB、四色减色 CMYK 玫瑰花网点或单色 `Greyscale` 半调网屏，支持 `HalftoneDot`、`HalftoneEllipse`、`HalftoneLine` 与 `HalftoneSquare` 图元、确定性逐格 `Scatter` 抖动以及 `Linear` / `Multiply` / `Add` / `Lighter` / `Darker` 混合模式。
+  - `DotScreenPass`（`DotScreenConfig`）渲染经典斜向单色网点滤镜（`Center`、`Angle`、`Scale`、`Intensity`）。
+  - `GlitchPass`（`GlitchConfig`）提供确定性种子驱动的水平条块位移、RGB 色差分离与扫描线/噪点调制，支持 `Trigger` 与 `Wild` 爆发模式（`UseContextFrame` 自动跟随 `PostContext.FrameIndex` 与 `Camera.Time`）。
+- **生命周期与稳态零分配**：四个通道均实现 `PostPass`（`PostColorSpaceInherit`，可在 `ToneMapPass` 前后自由编排，直出 `FormatRGBA8UnormSRGB` 无双重伽马），同时暴露独立 `Apply` 辅助方法；采用每帧 `BeginFrame()` 重置的动态偏移 uniform 环与事务性 `Resize` / `SetPixelSize` 延迟回收机制，全部 GPU 资源分别登记于 `render3d.Resources()` 的 `"post_pixelated"`、`"post_halftone"`、`"post_dot_screen"` 与 `"post_glitch"`，在 `Close()` 或所属 `*core.Scope` 销毁时零泄漏释放。
