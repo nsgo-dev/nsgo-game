@@ -620,6 +620,7 @@ func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
 		d.morphRawNames, d.morphWeights = slices.Clone(names), make([]float32, len(names))
 	}
 	d.morphGen++
+	d.syncMorphColliderAndBounds()
 	return nil
 }
 

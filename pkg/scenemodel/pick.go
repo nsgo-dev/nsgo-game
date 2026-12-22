@@ -82,21 +82,12 @@ func (d *Drawable) hasMorphTargets() bool {
 }
 
 // syncMorphColliderAndBounds refreshes Node.LocalBounds and any attached
-// *scene3d.MeshCollider for an unskinned morph-target drawable after
-// SetMorphWeights updates d.morphWeights (or when AttachMeshColliders attaches
-// a collider). Skinned drawables are synchronized via Built.UpdateSkinBounds.
+// *scene3d.MeshCollider for an unskinned drawable after SetMorphWeights or
+// SetMorphTargets updates morph targets/weights (including restoring base
+// p.Mesh.Positions when morph targets are cleared), or when AttachMeshColliders
+// attaches a collider. Skinned drawables are synchronized via Built.UpdateSkinBounds.
 func (d *Drawable) syncMorphColliderAndBounds() {
 	if d == nil || d.Node == nil || d.Skin != nil || len(d.Parts) == 0 {
-		return
-	}
-	hasMorph := false
-	for i := range d.Parts {
-		if d.Parts[i].morph != nil {
-			hasMorph = true
-			break
-		}
-	}
-	if !hasMorph {
 		return
 	}
 	mc, hasMeshCol := d.Node.Collider.(*scene3d.MeshCollider)
@@ -198,24 +189,40 @@ func drawableUVs(d *Drawable, uvSoups map[uint32][]math3d.Vec2) []math3d.Vec2 {
 	return uvs
 }
 
-// appendTriangles appends the triangles of m, three positions each, to dst.
+// appendTriangles appends the triangles of m, three positions each, to dst,
+// skipping any indexed triangle with an out-of-range vertex index.
 func appendTriangles(dst []math3d.Vec3, m render3d.Mesh) []math3d.Vec3 {
 	if len(m.Indices) == 0 {
 		return append(dst, m.Positions[:len(m.Positions)/3*3]...)
 	}
-	for _, i := range m.Indices[:len(m.Indices)/3*3] {
-		dst = append(dst, m.Positions[i])
+	limit := len(m.Indices) - len(m.Indices)%3
+	vCount := uint32(len(m.Positions))
+	for i := 0; i < limit; i += 3 {
+		i0, i1, i2 := m.Indices[i], m.Indices[i+1], m.Indices[i+2]
+		if i0 >= vCount || i1 >= vCount || i2 >= vCount {
+			continue
+		}
+		dst = append(dst, m.Positions[i0], m.Positions[i1], m.Positions[i2])
 	}
 	return dst
 }
 
-// appendUVs appends the UV0 coordinates of m's triangles, three UVs each, to dst.
+// appendUVs appends the UV0 coordinates of m's triangles, three UVs each, to
+// dst, skipping any indexed triangle with an out-of-range vertex or UV index
+// so UV entries stay aligned 1:1 with appendTriangles.
 func appendUVs(dst []math3d.Vec2, m render3d.Mesh) []math3d.Vec2 {
 	if len(m.Indices) == 0 {
-		return append(dst, m.UVs[:len(m.UVs)/3*3]...)
+		n := min(len(m.Positions), len(m.UVs))
+		return append(dst, m.UVs[:n/3*3]...)
 	}
-	for _, i := range m.Indices[:len(m.Indices)/3*3] {
-		dst = append(dst, m.UVs[i])
+	limit := len(m.Indices) - len(m.Indices)%3
+	vCount := uint32(min(len(m.Positions), len(m.UVs)))
+	for i := 0; i < limit; i += 3 {
+		i0, i1, i2 := m.Indices[i], m.Indices[i+1], m.Indices[i+2]
+		if i0 >= vCount || i1 >= vCount || i2 >= vCount {
+			continue
+		}
+		dst = append(dst, m.UVs[i0], m.UVs[i1], m.UVs[i2])
 	}
 	return dst
 }

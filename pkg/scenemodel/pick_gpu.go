@@ -79,9 +79,10 @@ type GPUPickVertexDisplacement struct {
 // GPUPickEntry describes one pickable item for [GPUPicker].
 //
 // Set Drawable to pick all parts of a [*Drawable] (applying live morph targets,
-// skinning, alpha-mask cutouts, and culling state), or leave Drawable nil and
-// supply Mesh / GPUMesh (with optional Instances / InstanceBuffer, AlphaMask,
-// and Displacement) for standalone or instanced geometry.
+// skinning, cloth geometry, alpha-mask cutouts, and culling state), or leave
+// Drawable nil and supply Mesh / GPUMesh (with optional Instances /
+// InstanceBuffer, AlphaMask, and Displacement) for standalone or instanced
+// geometry.
 type GPUPickEntry struct {
 	// Drawable is an optional scenemodel drawable. When set, all its parts are
 	// picked (or only PartIndex when SinglePart is true) using live posed geometry.
@@ -113,7 +114,9 @@ type GPUPickEntry struct {
 	// Alpha-mask cutout (for standalone geometry, or overriding Drawable part material when AlphaMask is true):
 	AlphaMask       bool
 	AlphaCutoff     float32
+	HasAlphaCutoff  bool // When true, overrides AlphaCutoff verbatim (allowing explicit 0).
 	AlphaFactor     float32
+	HasAlphaFactor  bool // When true, overrides AlphaFactor verbatim (allowing explicit 0).
 	AlphaTexture    *Texture
 	AlphaGPUTexture *render3d.GPUTexture
 	UVTransform     render3d.UVTransform
@@ -214,7 +217,7 @@ func (pl *GPUPickPlan) ResolveID(id uint32) (GPUPickHit, bool) {
 		if target < r.baseID {
 			return 1
 		}
-		if target >= r.baseID+r.count {
+		if target-r.baseID >= r.count {
 			return -1
 		}
 		return 0
@@ -297,8 +300,9 @@ type gpuPickPartKey struct {
 }
 
 type gpuPickTexEntry struct {
-	gpuTex *render3d.GPUTexture // owned when from *Texture; nil when external
-	bg     *gpu.BindGroup
+	gpuTex  *render3d.GPUTexture // owned when from *Texture
+	sampler render3d.SamplerOptions
+	bg      *gpu.BindGroup
 }
 
 type gpuPickDraw struct {
@@ -325,13 +329,25 @@ type gpuPickDraw struct {
 // rectangle.
 //
 // It supports static meshes, instanced meshes (assigning unique per-instance
-// IDs via @builtin(instance_index)), alpha-masked cutouts, live morphed and
-// skinned drawables, custom WGSL vertex displacement, and both forward-Z and
-// reversed-Z cameras.
+// IDs via @builtin(instance_index)), alpha-masked cutouts (respecting
+// Material.AlphaCutoff, Material.BaseColor.W, Material.UVTransform, and
+// Texture.Sampler), live morphed/skinned/cloth drawables, custom WGSL vertex
+// displacement, and both forward-Z and reversed-Z cameras.
 //
-// Call [GPUPicker.BeginFrame] once per frame to reset the internal dynamic
-// uniform ring and release retired GPU resources, and [GPUPicker.Close] (or
-// dispose the owning [*core.Scope]) when finished.
+// Notes and caveats:
+//   - Alpha-mask sampling uses UV0 + UVTransform; Material.Triplanar projection
+//     and per-vertex COLOR_0 alpha modulation are not evaluated in the ID pass.
+//   - Instanced draws share a single pipeline FrontFace derived from the entry
+//     Model matrix; if individual instance transforms mix positive and negative
+//     determinants, set DoubleSided: true on the entry to avoid culling flipped
+//     instances.
+//   - Call [GPUPicker.BeginFrame] once per frame when batching multiple
+//     [GPUPicker.EncodePickRect] passes to reset the dynamic uniform ring and
+//     release retired GPU objects. Standalone synchronous [GPUPicker.PickID] and
+//     [GPUPicker.PickRect] calls automatically reclaim transient resources once
+//     readback finishes when no unsubmitted [GPUPicker.EncodePickRect] pass is
+//     pending.
+//   - Call [GPUPicker.Close] (or dispose the owning [*core.Scope]) when done.
 type GPUPicker struct {
 	ownerScope *core.Scope
 	baseScope  *core.Scope
@@ -348,27 +364,33 @@ type GPUPicker struct {
 
 	drawLayout     *gpu.BindGroupLayout
 	texLayout      *gpu.BindGroupLayout
-	defaultSampler *gpu.Sampler
+	defaultSampler *render3d.GPUSampler
 	whiteTex       *render3d.GPUTexture
 	whiteTexBG     *gpu.BindGroup
 
 	rt *render3d.RenderTexture
 
-	pipelines     map[gpuPickPipelineKey]*gpu.Pipeline
-	partMeshes    map[gpuPickPartKey]*render3d.GPUMesh
-	meshCache     map[*render3d.Mesh]*render3d.GPUMesh
-	texCache      map[*Texture]gpuPickTexEntry
-	extTexBGs     map[*render3d.GPUTexture]*gpu.BindGroup
-	instBufs      []*render3d.InstanceBuffer
-	instCursor    int
-	vertScratch   []byte
-	lastPlan      *GPUPickPlan
+	pipelines         map[gpuPickPipelineKey]*gpu.Pipeline
+	partMeshes        map[gpuPickPartKey]*render3d.GPUMesh
+	partUsedFrame     map[gpuPickPartKey]uint64
+	samplers          map[render3d.SamplerOptions]*render3d.GPUSampler
+	texCache          map[*Texture]gpuPickTexEntry
+	extTexBGs         map[*render3d.GPUTexture]*gpu.BindGroup
+	instBufs          []*render3d.InstanceBuffer
+	instCursor        int
+	frameGen          uint64
+	hasPendingEncoded bool
+	vertScratch       []byte
+	lastPlan          *GPUPickPlan
 
 	retiredRTs      []*render3d.RenderTexture
 	retiredBufs     []*gpu.Buffer
 	retiredBGs      []*gpu.BindGroup
 	retiredMeshes   []*render3d.GPUMesh
+	retiredTextures []*render3d.GPUTexture
 	retiredInstBufs []*render3d.InstanceBuffer
+	retiredPipes    []*gpu.Pipeline
+	retiredSamplers []*render3d.GPUSampler
 }
 
 // NewGPUPicker allocates a collision-free GPU ID-buffer picker on dev, owned by
@@ -403,17 +425,19 @@ func NewGPUPicker(cx *core.Scope, dev *gpu.Device, opts GPUPickOptions) (*GPUPic
 	slotAlign := alignUpPick(gpuPickUniformSize, minAlign)
 
 	p := &GPUPicker{
-		ownerScope: cx,
-		baseScope:  baseScope,
-		dev:        dev,
-		label:      label,
-		retained:   opts.Retained,
-		slotAlign:  slotAlign,
-		pipelines:  make(map[gpuPickPipelineKey]*gpu.Pipeline),
-		partMeshes: make(map[gpuPickPartKey]*render3d.GPUMesh),
-		meshCache:  make(map[*render3d.Mesh]*render3d.GPUMesh),
-		texCache:   make(map[*Texture]gpuPickTexEntry),
-		extTexBGs:  make(map[*render3d.GPUTexture]*gpu.BindGroup),
+		ownerScope:    cx,
+		baseScope:     baseScope,
+		dev:           dev,
+		label:         label,
+		retained:      opts.Retained,
+		slotAlign:     slotAlign,
+		frameGen:      1,
+		pipelines:     make(map[gpuPickPipelineKey]*gpu.Pipeline),
+		partMeshes:    make(map[gpuPickPartKey]*render3d.GPUMesh),
+		partUsedFrame: make(map[gpuPickPartKey]uint64),
+		samplers:      make(map[render3d.SamplerOptions]*render3d.GPUSampler),
+		texCache:      make(map[*Texture]gpuPickTexEntry),
+		extTexBGs:     make(map[*render3d.GPUTexture]*gpu.BindGroup),
 	}
 
 	ok := false
@@ -455,12 +479,14 @@ func NewGPUPicker(cx *core.Scope, dev *gpu.Device, opts GPUPickOptions) (*GPUPic
 		if err != nil {
 			return
 		}
-		p.defaultSampler, err = dev.CreateSampler(baseScope, gpu.SamplerDesc{
+		p.defaultSampler, err = render3d.NewGPUSampler(baseScope, dev, render3d.SamplerOptions{
 			Label:     label + ".sampler",
 			MinFilter: gpu.FilterNearest,
 			MagFilter: gpu.FilterNearest,
 			AddressU:  gpu.AddressRepeat,
 			AddressV:  gpu.AddressRepeat,
+			AddressW:  gpu.AddressRepeat,
+			Retained:  opts.Retained,
 		})
 		if err != nil {
 			return
@@ -479,7 +505,7 @@ func NewGPUPicker(cx *core.Scope, dev *gpu.Device, opts GPUPickOptions) (*GPUPic
 			Layout: p.texLayout,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Texture: p.whiteTex.Texture()},
-				{Binding: 1, Sampler: p.defaultSampler},
+				{Binding: 1, Sampler: p.defaultSampler.Sampler()},
 			},
 		})
 	})
@@ -491,9 +517,11 @@ func NewGPUPicker(cx *core.Scope, dev *gpu.Device, opts GPUPickOptions) (*GPUPic
 		return nil, err
 	}
 
-	if cx != nil {
-		cx.Run(func() {
-			cx.Cleanup(func() {
+	// Register cleanup on baseScope (child of cx) so explicit Close() disposes
+	// baseScope and unlinks the closure immediately from long-lived parent scopes.
+	if p.baseScope != nil {
+		p.runBase(func() {
+			p.baseScope.Cleanup(func() {
 				_ = p.Close()
 			})
 		})
@@ -557,6 +585,90 @@ func (p *GPUPicker) allocUniformRing(capacity int) error {
 	return nil
 }
 
+func (p *GPUPicker) ensureWhiteBindGroup() (*gpu.BindGroup, error) {
+	if p.whiteTexBG != nil && p.whiteTexBG.Valid() && p.whiteTex != nil && p.whiteTex.Valid() && p.defaultSampler != nil && p.defaultSampler.Valid() {
+		return p.whiteTexBG, nil
+	}
+	var err error
+	p.runBase(func() {
+		if p.defaultSampler == nil || !p.defaultSampler.Valid() {
+			if p.defaultSampler != nil {
+				p.retiredSamplers = append(p.retiredSamplers, p.defaultSampler)
+			}
+			p.defaultSampler, err = render3d.NewGPUSampler(p.baseScope, p.dev, render3d.SamplerOptions{
+				Label:     p.label + ".sampler",
+				MinFilter: gpu.FilterNearest,
+				MagFilter: gpu.FilterNearest,
+				AddressU:  gpu.AddressRepeat,
+				AddressV:  gpu.AddressRepeat,
+				AddressW:  gpu.AddressRepeat,
+				Retained:  p.retained,
+			})
+			if err != nil {
+				return
+			}
+		}
+		if p.whiteTex == nil || !p.whiteTex.Valid() {
+			if p.whiteTex != nil {
+				p.retiredTextures = append(p.retiredTextures, p.whiteTex)
+			}
+			whiteImg := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+			whiteImg.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			p.whiteTex, err = render3d.UploadTexture(p.baseScope, p.dev, whiteImg, render3d.TextureUpload{
+				Label:    p.label + ".white",
+				Retained: p.retained,
+			})
+			if err != nil {
+				return
+			}
+		}
+		if p.whiteTexBG != nil {
+			p.retiredBGs = append(p.retiredBGs, p.whiteTexBG)
+		}
+		p.whiteTexBG, err = p.dev.CreateBindGroupDesc(p.baseScope, gpu.BindGroupDesc{
+			Label:  p.label + ".white_bg",
+			Layout: p.texLayout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Texture: p.whiteTex.Texture()},
+				{Binding: 1, Sampler: p.defaultSampler.Sampler()},
+			},
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return p.whiteTexBG, nil
+}
+
+func (p *GPUPicker) acquireSampler(opts render3d.SamplerOptions) (*render3d.GPUSampler, error) {
+	key := opts
+	key.Label = ""
+	key.Retained = p.retained
+	if cached, ok := p.samplers[key]; ok {
+		if cached != nil && cached.Valid() {
+			return cached, nil
+		}
+		if cached != nil {
+			p.retiredSamplers = append(p.retiredSamplers, cached)
+		}
+		delete(p.samplers, key)
+	}
+	createOpts := key
+	createOpts.Label = p.label + ".tex_sampler"
+	var (
+		gs  *render3d.GPUSampler
+		err error
+	)
+	p.runBase(func() {
+		gs, err = render3d.NewGPUSampler(p.baseScope, p.dev, createOpts)
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.samplers[key] = gs
+	return gs, nil
+}
+
 func (p *GPUPicker) ensureRenderTarget(w, h uint32) error {
 	if p.rt != nil && p.rt.Valid() && p.rt.Width() >= w && p.rt.Height() >= h {
 		return nil
@@ -602,15 +714,28 @@ func (p *GPUPicker) Valid() bool {
 	if p.ownerScope != nil && p.ownerScope.Disposed() {
 		return false
 	}
-	return p.uniformBuf != nil && p.uniformBuf.Valid()
+	return p.uniformBuf != nil && p.uniformBuf.Valid() && p.uniformBG != nil && p.uniformBG.Valid()
 }
 
 // BeginFrame resets the dynamic-offset uniform ring cursor and instance buffer
-// cursor, and closes any GPU resources retired during prior frames.
+// cursor, advances the internal frame generation, and closes any GPU resources
+// retired during prior frames.
 func (p *GPUPicker) BeginFrame() {
 	if p == nil || p.closed {
 		return
 	}
+	p.frameGen++
+	p.uniformCursor = 0
+	p.instCursor = 0
+	p.hasPendingEncoded = false
+	p.flushRetired()
+}
+
+func (p *GPUPicker) reclaimSyncFrameIfIdle() {
+	if p == nil || p.closed || p.hasPendingEncoded {
+		return
+	}
+	p.frameGen++
 	p.uniformCursor = 0
 	p.instCursor = 0
 	p.flushRetired()
@@ -649,6 +774,14 @@ func (p *GPUPicker) flushRetired() {
 	}
 	p.retiredMeshes = p.retiredMeshes[:0]
 
+	for i, gt := range p.retiredTextures {
+		if gt != nil {
+			_ = gt.Close()
+		}
+		p.retiredTextures[i] = nil
+	}
+	p.retiredTextures = p.retiredTextures[:0]
+
 	for i, ib := range p.retiredInstBufs {
 		if ib != nil {
 			_ = ib.Close()
@@ -656,6 +789,22 @@ func (p *GPUPicker) flushRetired() {
 		p.retiredInstBufs[i] = nil
 	}
 	p.retiredInstBufs = p.retiredInstBufs[:0]
+
+	for i, pipe := range p.retiredPipes {
+		if pipe != nil {
+			_ = pipe.Close()
+		}
+		p.retiredPipes[i] = nil
+	}
+	p.retiredPipes = p.retiredPipes[:0]
+
+	for i, s := range p.retiredSamplers {
+		if s != nil {
+			_ = s.Close()
+		}
+		p.retiredSamplers[i] = nil
+	}
+	p.retiredSamplers = p.retiredSamplers[:0]
 }
 
 // Close releases every GPU resource owned by p and disposes its internal child
@@ -683,12 +832,7 @@ func (p *GPUPicker) Close() error {
 		}
 		delete(p.partMeshes, k)
 	}
-	for k, gm := range p.meshCache {
-		if gm != nil {
-			_ = gm.Close()
-		}
-		delete(p.meshCache, k)
-	}
+	clear(p.partUsedFrame)
 	for k, te := range p.texCache {
 		if te.bg != nil {
 			_ = te.bg.Close()
@@ -703,6 +847,12 @@ func (p *GPUPicker) Close() error {
 			_ = bg.Close()
 		}
 		delete(p.extTexBGs, k)
+	}
+	for k, gs := range p.samplers {
+		if gs != nil {
+			_ = gs.Close()
+		}
+		delete(p.samplers, k)
 	}
 	for i, ib := range p.instBufs {
 		if ib != nil {
@@ -740,8 +890,9 @@ func (p *GPUPicker) Close() error {
 		p.texLayout = nil
 	}
 	if p.baseScope != nil {
-		p.baseScope.Dispose()
+		scope := p.baseScope
 		p.baseScope = nil
+		scope.Dispose()
 	}
 	p.lastPlan = nil
 	return nil
@@ -773,13 +924,19 @@ func (p *GPUPicker) EncodePickRect(enc *gpu.Encoder, cam *scene3d.Camera, rect G
 	}
 	clamped, ok := clampPickRect(rect, viewW, viewH)
 	if !ok {
+		p.lastPlan = nil
 		return &GPUPickPlan{}, nil
 	}
 	minX := float32(clamped.X) / viewW
 	maxX := float32(clamped.X+clamped.Width) / viewW
 	minY := float32(clamped.Y) / viewH
 	maxY := float32(clamped.Y+clamped.Height) / viewH
-	return p.encodePickSubFrustum(enc, cam, minX, minY, maxX, maxY, uint32(clamped.Width), uint32(clamped.Height), entries)
+	plan, err := p.encodePickSubFrustum(enc, cam, minX, minY, maxX, maxY, uint32(clamped.Width), uint32(clamped.Height), entries)
+	if err != nil {
+		return nil, err
+	}
+	p.hasPendingEncoded = true
+	return plan, nil
 }
 
 func (p *GPUPicker) encodePickSubFrustum(enc *gpu.Encoder, cam *scene3d.Camera, minX, minY, maxX, maxY float32, targetW, targetH uint32, entries []GPUPickEntry) (*GPUPickPlan, error) {
@@ -787,6 +944,10 @@ func (p *GPUPicker) encodePickSubFrustum(enc *gpu.Encoder, cam *scene3d.Camera, 
 		return nil, fmt.Errorf("scenemodel: pick rect %dx%d exceeds maximum %d pixels", targetW, targetH, gpuPickMaxRectPixels)
 	}
 	if err := p.ensureRenderTarget(targetW, targetH); err != nil {
+		return nil, err
+	}
+	whiteBG, err := p.ensureWhiteBindGroup()
+	if err != nil {
 		return nil, err
 	}
 
@@ -798,8 +959,30 @@ func (p *GPUPicker) encodePickSubFrustum(enc *gpu.Encoder, cam *scene3d.Camera, 
 		return nil, err
 	}
 
+	// Pre-resolve every pipeline before opening the render pass so invalid
+	// Displacement.WGSL fails cleanly without leaving a partial pass recorded.
+	drawPipes := make([]*gpu.Pipeline, len(draws))
+	for i := range draws {
+		d := &draws[i]
+		dispWGSL := ""
+		if d.displace != nil {
+			dispWGSL = d.displace.WGSL
+		}
+		pipe, err := p.pipelineFor(gpuPickPipelineKey{
+			instanced:    d.instanced,
+			reversedZ:    reversedZ,
+			cullMode:     d.cullMode,
+			frontFace:    d.frontFace,
+			displaceWGSL: dispWGSL,
+		})
+		if err != nil {
+			return nil, err
+		}
+		drawPipes[i] = pipe
+	}
+
 	if len(draws) > 0 {
-		if p.uniformCursor+len(draws) > p.uniformCap {
+		if p.uniformCursor+len(draws) > p.uniformCap || p.uniformBuf == nil || !p.uniformBuf.Valid() || p.uniformBG == nil || !p.uniformBG.Valid() {
 			newCap := max(p.uniformCap*2, len(draws))
 			if err := p.allocUniformRing(newCap); err != nil {
 				return nil, err
@@ -840,26 +1023,11 @@ func (p *GPUPicker) encodePickSubFrustum(enc *gpu.Encoder, cam *scene3d.Camera, 
 
 	for i := range draws {
 		d := &draws[i]
-		dispWGSL := ""
-		if d.displace != nil {
-			dispWGSL = d.displace.WGSL
-		}
-		pipe, err := p.pipelineFor(gpuPickPipelineKey{
-			instanced:    d.instanced,
-			reversedZ:    reversedZ,
-			cullMode:     d.cullMode,
-			frontFace:    d.frontFace,
-			displaceWGSL: dispWGSL,
-		})
-		if err != nil {
-			pass.End()
-			return nil, err
-		}
-		pass.SetPipeline(pipe)
+		pass.SetPipeline(drawPipes[i])
 		pass.SetBindGroup(0, p.uniformBG, uint32(d.uniformOff))
 		texBG := d.texBG
 		if texBG == nil {
-			texBG = p.whiteTexBG
+			texBG = whiteBG
 		}
 		pass.SetBindGroup(1, texBG)
 		if d.instanced {
@@ -902,6 +1070,7 @@ func (p *GPUPicker) PickID(cam *scene3d.Camera, screenX, screenY, viewW, viewH f
 		return GPUPickHit{}, false, fmt.Errorf("scenemodel: invalid viewport size (%g, %g)", viewW, viewH)
 	}
 	if !finite32PickModel(screenX) || !finite32PickModel(screenY) || screenX < 0 || screenY < 0 || screenX >= viewW || screenY >= viewH {
+		p.lastPlan = nil
 		return GPUPickHit{}, false, nil
 	}
 	// Center the 1x1 crop frustum directly on (screenX, screenY) so its single
@@ -922,6 +1091,7 @@ func (p *GPUPicker) PickID(cam *scene3d.Camera, screenX, screenY, viewW, viewH f
 	if err != nil {
 		return GPUPickHit{}, false, err
 	}
+	p.reclaimSyncFrameIfIdle()
 	if len(img.Pix) < 4 {
 		return GPUPickHit{}, false, nil
 	}
@@ -947,12 +1117,18 @@ func (p *GPUPicker) PickRect(cam *scene3d.Camera, rect GPUPickRect, viewW, viewH
 	if !isFinitePosPick(viewW) || !isFinitePosPick(viewH) {
 		return nil, fmt.Errorf("scenemodel: invalid viewport size (%g, %g)", viewW, viewH)
 	}
-	if _, ok := clampPickRect(rect, viewW, viewH); !ok {
+	clamped, ok := clampPickRect(rect, viewW, viewH)
+	if !ok {
+		p.lastPlan = nil
 		return nil, nil
 	}
+	minX := float32(clamped.X) / viewW
+	maxX := float32(clamped.X+clamped.Width) / viewW
+	minY := float32(clamped.Y) / viewH
+	maxY := float32(clamped.Y+clamped.Height) / viewH
 
 	enc := p.dev.BeginEncoder()
-	plan, err := p.EncodePickRect(enc, cam, rect, viewW, viewH, entries)
+	plan, err := p.encodePickSubFrustum(enc, cam, minX, minY, maxX, maxY, uint32(clamped.Width), uint32(clamped.Height), entries)
 	if err != nil {
 		return nil, err
 	}
@@ -965,6 +1141,7 @@ func (p *GPUPicker) PickRect(cam *scene3d.Camera, rect GPUPickRect, viewW, viewH
 	if err != nil {
 		return nil, err
 	}
+	p.reclaimSyncFrameIfIdle()
 	return plan.DecodeNRGBA(img), nil
 }
 
@@ -980,24 +1157,26 @@ func (p *GPUPicker) PickBuiltRect(cam *scene3d.Camera, rect GPUPickRect, viewW, 
 	return p.PickRect(cam, rect, viewW, viewH, GPUPickEntriesFromBuilt(b))
 }
 
+// allocPickIDRange allocates a contiguous non-zero 32-bit pick ID range in
+// [1, math.MaxUint32] without uint32 wraparound.
+func allocPickIDRange(nextID *uint64, count uint32) (uint32, error) {
+	if count == 0 {
+		return 0, nil
+	}
+	if *nextID > math.MaxUint32 || uint64(count) > uint64(math.MaxUint32)-*nextID+1 {
+		return 0, errors.New("scenemodel: GPU pick ID table overflowed 32-bit ID space")
+	}
+	base := uint32(*nextID)
+	*nextID += uint64(count)
+	return base, nil
+}
+
 func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw, []gpuPickRange, error) {
 	var (
 		draws  []gpuPickDraw
 		ranges []gpuPickRange
-		nextID uint32 = 1
+		nextID uint64 = 1
 	)
-
-	allocIDs := func(count uint32) (uint32, error) {
-		if count == 0 {
-			return 0, nil
-		}
-		if uint64(nextID)+uint64(count)-1 > math.MaxUint32 {
-			return 0, errors.New("scenemodel: GPU pick ID table overflowed 32-bit ID space")
-		}
-		base := nextID
-		nextID += count
-		return base, nil
-	}
 
 	for ei := range entries {
 		e := &entries[ei]
@@ -1031,7 +1210,8 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 				if len(posed.Positions) < 3 {
 					continue
 				}
-				gm, err := p.meshForPart(d, pi, posed, d.Skin != nil || part.morph != nil)
+				dynamic := d.Skin != nil || part.morph != nil || part.cloth != nil
+				gm, err := p.meshForPart(d, pi, posed, dynamic)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -1046,35 +1226,33 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 				if instanced {
 					idCount = instCount
 				}
-				baseID, err := allocIDs(idCount)
+				baseID, err := allocPickIDRange(&nextID, idCount)
 				if err != nil {
 					return nil, nil, err
 				}
 
 				alphaMask := part.Material.AlphaMode == render3d.AlphaMask || e.AlphaMask
 				alphaFac := part.Material.BaseColor.W
-				alphaCut := part.Material.AlphaCutoff
+				alphaCut := sanitizeAlphaCutoff(part.Material.AlphaCutoff)
 				uvTrans := part.Material.UVTransform
 				var texBG *gpu.BindGroup
 				if alphaMask {
-					if e.AlphaMask {
-						if e.AlphaFactor > 0 {
-							alphaFac = e.AlphaFactor
-						} else if alphaFac == 0 {
-							alphaFac = 1
-						}
-						if e.AlphaCutoff > 0 {
-							alphaCut = e.AlphaCutoff
-						}
-						if e.UVTransform != (render3d.UVTransform{}) {
-							uvTrans = e.UVTransform
-						}
+					if e.HasAlphaFactor {
+						alphaFac = e.AlphaFactor
+					} else if e.AlphaMask && e.AlphaFactor > 0 {
+						alphaFac = e.AlphaFactor
+					} else if e.AlphaMask && part.Material.AlphaMode != render3d.AlphaMask && part.Material.BaseColor == (math3d.Vec4{}) {
+						alphaFac = 1
 					}
-					if alphaCut <= 0 {
+					if e.HasAlphaCutoff {
+						alphaCut = sanitizeAlphaCutoff(e.AlphaCutoff)
+					} else if e.AlphaMask && e.AlphaCutoff > 0 {
+						alphaCut = sanitizeAlphaCutoff(e.AlphaCutoff)
+					} else if e.AlphaMask && part.Material.AlphaMode != render3d.AlphaMask {
 						alphaCut = 0.5
 					}
-					if alphaFac == 0 && !e.AlphaMask && part.Material.BaseColor == (math3d.Vec4{}) {
-						alphaFac = 1
+					if e.AlphaMask && e.UVTransform != (render3d.UVTransform{}) {
+						uvTrans = e.UVTransform
 					}
 					tex := e.AlphaTexture
 					if tex == nil {
@@ -1090,9 +1268,7 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 				cullFront := part.Material.CullFront || e.CullFront
 				cullMode := resolvePickCullMode(doubleSided, cullFront)
 				frontFace := gpu.FrontCCW
-				if d.PartMirrored(pi) && !e.HasModel {
-					frontFace = gpu.FrontCW
-				} else if e.HasModel && world.Mat3().Det() < 0 {
+				if drawablePartMirroredWithModel(d, pi, world, e.HasModel) {
 					frontFace = gpu.FrontCW
 				}
 
@@ -1145,7 +1321,7 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 		if instanced {
 			idCount = instCount
 		}
-		baseID, err := allocIDs(idCount)
+		baseID, err := allocPickIDRange(&nextID, idCount)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1158,11 +1334,15 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 		alphaCut := e.AlphaCutoff
 		var texBG *gpu.BindGroup
 		if e.AlphaMask {
-			if alphaFac <= 0 {
+			if !e.HasAlphaFactor && alphaFac <= 0 {
 				alphaFac = 1
 			}
-			if alphaCut <= 0 {
+			if e.HasAlphaCutoff {
+				alphaCut = sanitizeAlphaCutoff(e.AlphaCutoff)
+			} else if alphaCut <= 0 {
 				alphaCut = 0.5
+			} else {
+				alphaCut = sanitizeAlphaCutoff(alphaCut)
 			}
 			texBG, err = p.resolveAlphaBindGroup(e.AlphaTexture, e.AlphaGPUTexture)
 			if err != nil {
@@ -1205,6 +1385,22 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 	return draws, ranges, nil
 }
 
+func drawablePartMirroredWithModel(d *Drawable, pi int, world math3d.Mat4, hasModel bool) bool {
+	if !hasModel {
+		return d.PartMirrored(pi)
+	}
+	worldMirrored := world.Mat3().Det() < 0
+	if d == nil || d.Skin == nil || pi < 0 || pi >= len(d.Parts) {
+		return worldMirrored
+	}
+	part := &d.Parts[pi]
+	n := len(part.Mesh.Positions)
+	if part.Skin == nil || len(part.Skin.Joints) != n || len(part.Skin.Weights) != n {
+		return worldMirrored
+	}
+	return jointsMirror(skinWeightPerJoint(part.Skin), d.Skin.JointMatrices(nil, d.Node)) != worldMirrored
+}
+
 func resolvePickCullMode(doubleSided, cullFront bool) gpu.CullMode {
 	if cullFront {
 		return gpu.CullFront
@@ -1217,18 +1413,27 @@ func resolvePickCullMode(doubleSided, cullFront bool) gpu.CullMode {
 
 func (p *GPUPicker) meshForPart(d *Drawable, pi int, posed render3d.Mesh, dynamic bool) (*render3d.GPUMesh, error) {
 	key := gpuPickPartKey{drawable: d, partIndex: pi}
-	if cached, ok := p.partMeshes[key]; ok && cached.Valid() {
-		if !dynamic {
-			return cached, nil
-		}
-		if uint32(len(posed.Positions)) == cached.VertexCount() && uint32(len(posed.Indices)) == cached.IndexCount() {
-			var err error
-			p.vertScratch, err = cached.UpdateVertices(p.dev, posed, p.vertScratch)
-			if err == nil {
+	if cached, ok := p.partMeshes[key]; ok {
+		if cached != nil && cached.Valid() {
+			if !dynamic {
 				return cached, nil
 			}
+			// Never overwrite a dynamic vertex buffer in-place if it was already
+			// referenced earlier in this frame/encoder; retire and allocate fresh.
+			if p.partUsedFrame[key] != p.frameGen &&
+				uint32(len(posed.Positions)) == cached.VertexCount() &&
+				uint32(len(posed.Indices)) == cached.IndexCount() {
+				var err error
+				p.vertScratch, err = cached.UpdateVertices(p.dev, posed, p.vertScratch)
+				if err == nil {
+					p.partUsedFrame[key] = p.frameGen
+					return cached, nil
+				}
+			}
 		}
-		p.retiredMeshes = append(p.retiredMeshes, cached)
+		if cached != nil {
+			p.retiredMeshes = append(p.retiredMeshes, cached)
+		}
 		delete(p.partMeshes, key)
 	}
 	var (
@@ -1245,22 +1450,22 @@ func (p *GPUPicker) meshForPart(d *Drawable, pi int, posed render3d.Mesh, dynami
 		return nil, err
 	}
 	p.partMeshes[key] = gm
+	p.partUsedFrame[key] = p.frameGen
 	return gm, nil
 }
 
+// resolveStandaloneMesh returns e.GPUMesh directly when provided, or uploads a
+// transient GPU mesh from e.Mesh retired on the next BeginFrame / sync reclaim
+// so transient caller-owned *render3d.Mesh structs never alias or leak.
 func (p *GPUPicker) resolveStandaloneMesh(e *GPUPickEntry) (*render3d.GPUMesh, error) {
 	if e.GPUMesh != nil {
+		if !e.GPUMesh.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "scenemodel: invalid GPUMesh in GPUPickEntry"}
+		}
 		return e.GPUMesh, nil
 	}
 	if e.Mesh == nil || len(e.Mesh.Positions) < 3 {
 		return nil, nil
-	}
-	if cached, ok := p.meshCache[e.Mesh]; ok && cached.Valid() {
-		if uint32(len(e.Mesh.Positions)) == cached.VertexCount() && uint32(len(e.Mesh.Indices)) == cached.IndexCount() {
-			return cached, nil
-		}
-		p.retiredMeshes = append(p.retiredMeshes, cached)
-		delete(p.meshCache, e.Mesh)
 	}
 	var (
 		gm  *render3d.GPUMesh
@@ -1275,15 +1480,19 @@ func (p *GPUPicker) resolveStandaloneMesh(e *GPUPickEntry) (*render3d.GPUMesh, e
 	if err != nil {
 		return nil, err
 	}
-	p.meshCache[e.Mesh] = gm
+	p.retiredMeshes = append(p.retiredMeshes, gm)
 	return gm, nil
 }
 
 func (p *GPUPicker) resolveInstances(e *GPUPickEntry) (*render3d.InstanceBuffer, uint32, bool, error) {
 	if e.InstanceBuffer != nil {
+		if !e.InstanceBuffer.Valid() {
+			return nil, 0, true, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "scenemodel: invalid InstanceBuffer in GPUPickEntry"}
+		}
+		avail := e.InstanceBuffer.Count()
 		cnt := e.InstanceCount
-		if cnt == 0 {
-			cnt = e.InstanceBuffer.Count()
+		if cnt == 0 || cnt > avail {
+			cnt = avail
 		}
 		return e.InstanceBuffer, cnt, true, nil
 	}
@@ -1328,9 +1537,25 @@ func (p *GPUPicker) resolveInstances(e *GPUPickEntry) (*render3d.InstanceBuffer,
 }
 
 func (p *GPUPicker) resolveAlphaBindGroup(tex *Texture, ext *render3d.GPUTexture) (*gpu.BindGroup, error) {
-	if ext != nil && ext.Valid() {
-		if bg, ok := p.extTexBGs[ext]; ok && bg != nil {
+	if ext != nil {
+		if !ext.Valid() {
+			if prev, ok := p.extTexBGs[ext]; ok {
+				if prev != nil {
+					p.retiredBGs = append(p.retiredBGs, prev)
+				}
+				delete(p.extTexBGs, ext)
+			}
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "scenemodel: invalid AlphaGPUTexture in GPUPickEntry"}
+		}
+		if bg, ok := p.extTexBGs[ext]; ok && bg != nil && bg.Valid() && p.defaultSampler != nil && p.defaultSampler.Valid() {
 			return bg, nil
+		}
+		if prev, ok := p.extTexBGs[ext]; ok && prev != nil {
+			p.retiredBGs = append(p.retiredBGs, prev)
+			delete(p.extTexBGs, ext)
+		}
+		if _, err := p.ensureWhiteBindGroup(); err != nil {
+			return nil, err
 		}
 		var (
 			bg  *gpu.BindGroup
@@ -1342,7 +1567,7 @@ func (p *GPUPicker) resolveAlphaBindGroup(tex *Texture, ext *render3d.GPUTexture
 				Layout: p.texLayout,
 				Entries: []gpu.BindGroupEntry{
 					{Binding: 0, Texture: ext.Texture()},
-					{Binding: 1, Sampler: p.defaultSampler},
+					{Binding: 1, Sampler: p.defaultSampler.Sampler()},
 				},
 			})
 		})
@@ -1353,15 +1578,30 @@ func (p *GPUPicker) resolveAlphaBindGroup(tex *Texture, ext *render3d.GPUTexture
 		return bg, nil
 	}
 	if tex == nil {
-		return p.whiteTexBG, nil
+		return p.ensureWhiteBindGroup()
 	}
-	if cached, ok := p.texCache[tex]; ok && cached.gpuTex != nil && cached.gpuTex.Valid() && cached.bg != nil {
-		return cached.bg, nil
+	sampKey := tex.Sampler
+	sampKey.Label = ""
+	sampKey.Retained = p.retained
+	samp, err := p.acquireSampler(tex.Sampler)
+	if err != nil {
+		return nil, err
+	}
+	if cached, ok := p.texCache[tex]; ok {
+		if cached.gpuTex != nil && cached.gpuTex.Valid() && cached.bg != nil && cached.bg.Valid() && cached.sampler == sampKey {
+			return cached.bg, nil
+		}
+		if cached.bg != nil {
+			p.retiredBGs = append(p.retiredBGs, cached.bg)
+		}
+		if cached.gpuTex != nil {
+			p.retiredTextures = append(p.retiredTextures, cached.gpuTex)
+		}
+		delete(p.texCache, tex)
 	}
 	var (
-		gt  *render3d.GPUTexture
-		bg  *gpu.BindGroup
-		err error
+		gt *render3d.GPUTexture
+		bg *gpu.BindGroup
 	)
 	p.runBase(func() {
 		if tex.KTX2 != nil && len(tex.KTX2.Bytes) > 0 {
@@ -1385,7 +1625,7 @@ func (p *GPUPicker) resolveAlphaBindGroup(tex *Texture, ext *render3d.GPUTexture
 			Layout: p.texLayout,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Texture: gt.Texture()},
-				{Binding: 1, Sampler: p.defaultSampler},
+				{Binding: 1, Sampler: samp.Sampler()},
 			},
 		})
 		if err != nil {
@@ -1397,15 +1637,21 @@ func (p *GPUPicker) resolveAlphaBindGroup(tex *Texture, ext *render3d.GPUTexture
 		return nil, err
 	}
 	if gt == nil {
-		return p.whiteTexBG, nil
+		return p.ensureWhiteBindGroup()
 	}
-	p.texCache[tex] = gpuPickTexEntry{gpuTex: gt, bg: bg}
+	p.texCache[tex] = gpuPickTexEntry{gpuTex: gt, sampler: sampKey, bg: bg}
 	return bg, nil
 }
 
 func (p *GPUPicker) pipelineFor(key gpuPickPipelineKey) (*gpu.Pipeline, error) {
-	if cached, ok := p.pipelines[key]; ok && cached != nil {
-		return cached, nil
+	if cached, ok := p.pipelines[key]; ok {
+		if cached != nil && cached.Valid() {
+			return cached, nil
+		}
+		if cached != nil {
+			p.retiredPipes = append(p.retiredPipes, cached)
+		}
+		delete(p.pipelines, key)
 	}
 	src := buildGPUPickWGSL(key.instanced, key.displaceWGSL)
 	mod, err := gpu.CompileWGSL(src)
@@ -1414,9 +1660,11 @@ func (p *GPUPicker) pipelineFor(key gpuPickPipelineKey) (*gpu.Pipeline, error) {
 	}
 	vertexLayouts := []gpu.VertexBufferLayout{render3d.MeshVertexLayout()}
 	vsEntry := "vs_pick"
+	fsEntry := "fs_pick"
 	if key.instanced {
 		vertexLayouts = append(vertexLayouts, render3d.InstancedMeshLayout())
 		vsEntry = "vs_pick_instanced"
+		fsEntry = "fs_pick_instanced"
 	}
 	depthCmp := gpu.CompareLess
 	if key.reversedZ {
@@ -1428,7 +1676,7 @@ func (p *GPUPicker) pipelineFor(key gpuPickPipelineKey) (*gpu.Pipeline, error) {
 		pipe, err = p.dev.CreatePipeline(p.baseScope, gpu.PipelineDesc{
 			Label:         p.label + ".pipeline",
 			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: vsEntry},
-			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_pick"},
+			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: fsEntry},
 			VertexBuffers: vertexLayouts,
 			Layouts:       []*gpu.BindGroupLayout{p.drawLayout, p.texLayout},
 			Targets: []gpu.ColorTargetState{{
@@ -1476,12 +1724,6 @@ func buildGPUPickWGSL(instanced bool, displaceWGSL string) string {
 @group(1) @binding(0) var t_alpha: texture_2d<f32>;
 @group(1) @binding(1) var s_alpha: sampler;
 
-struct PickOut {
-	@builtin(position) clip: vec4<f32>,
-	@location(0) color_id: vec4<f32>,
-	@location(1) uv: vec2<f32>,
-}
-
 fn pack_pick_id(id: u32) -> vec4<f32> {
 	let r = f32(id & 255u) / 255.0;
 	let g = f32((id >> 8u) & 255u) / 255.0;
@@ -1493,22 +1735,14 @@ fn pack_pick_id(id: u32) -> vec4<f32> {
 ` + dispFn + `
 `
 
-	frag := `
-@fragment
-fn fs_pick(in: PickOut) -> @location(0) vec4<f32> {
-	if (u_pick.alpha_params.z > 0.5) {
-		let texel = textureSampleLevel(t_alpha, s_alpha, in.uv, 0.0);
-		let alpha = u_pick.alpha_params.x * texel.a;
-		if (alpha < u_pick.alpha_params.y) {
-			discard;
-		}
-	}
-	return in.color_id;
-}
-`
-
 	if instanced {
 		return common + `
+struct PickInstancedOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) @interpolate(flat) color_id: vec4<f32>,
+	@location(1) uv: vec2<f32>,
+}
+
 struct PickInstancedIn {
 	@location(0) pos: vec3<f32>,
 	@location(1) normal: vec3<f32>,
@@ -1522,20 +1756,37 @@ struct PickInstancedIn {
 }
 
 @vertex
-fn vs_pick_instanced(in: PickInstancedIn, @builtin(instance_index) inst_idx: u32) -> PickOut {
+fn vs_pick_instanced(in: PickInstancedIn, @builtin(instance_index) inst_idx: u32) -> PickInstancedOut {
 	let p = displace_vertex(in.pos, in.normal, in.uv, u_pick.displace_params);
 	let inst_mat = mat4x4<f32>(in.inst_c0, in.inst_c1, in.inst_c2, in.inst_c3);
 	let world = u_pick.model * (inst_mat * vec4<f32>(p, 1.0));
-	var out: PickOut;
+	var out: PickInstancedOut;
 	out.clip = u_pick.view_proj * world;
 	out.color_id = pack_pick_id(u_pick.id_info.x + inst_idx);
 	out.uv = in.uv * u_pick.uv_transform.xy + u_pick.uv_transform.zw;
 	return out;
 }
-` + frag
+
+@fragment
+fn fs_pick_instanced(in: PickInstancedOut) -> @location(0) vec4<f32> {
+	if (u_pick.alpha_params.z > 0.5) {
+		let texel = textureSampleLevel(t_alpha, s_alpha, in.uv, 0.0);
+		let alpha = u_pick.alpha_params.x * texel.a;
+		if (alpha < u_pick.alpha_params.y) {
+			discard;
+		}
+	}
+	return floor(in.color_id * 255.0 + vec4<f32>(0.5)) / 255.0;
+}
+`
 	}
 
 	return common + `
+struct PickOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+}
+
 struct PickVertexIn {
 	@location(0) pos: vec3<f32>,
 	@location(1) normal: vec3<f32>,
@@ -1548,11 +1799,22 @@ fn vs_pick(in: PickVertexIn) -> PickOut {
 	let world = u_pick.model * vec4<f32>(p, 1.0);
 	var out: PickOut;
 	out.clip = u_pick.view_proj * world;
-	out.color_id = pack_pick_id(u_pick.id_info.x);
 	out.uv = in.uv * u_pick.uv_transform.xy + u_pick.uv_transform.zw;
 	return out;
 }
-` + frag
+
+@fragment
+fn fs_pick(in: PickOut) -> @location(0) vec4<f32> {
+	if (u_pick.alpha_params.z > 0.5) {
+		let texel = textureSampleLevel(t_alpha, s_alpha, in.uv, 0.0);
+		let alpha = u_pick.alpha_params.x * texel.a;
+		if (alpha < u_pick.alpha_params.y) {
+			discard;
+		}
+	}
+	return pack_pick_id(u_pick.id_info.x);
+}
+`
 }
 
 func encodePickUniform(dst []byte, cropVP math3d.Mat4, d *gpuPickDraw) {
@@ -1567,10 +1829,7 @@ func encodePickUniform(dst []byte, cropVP math3d.Mat4, d *gpuPickDraw) {
 	if !finite32PickModel(alphaFac) {
 		alphaFac = 1
 	}
-	alphaCut := d.alphaCut
-	if !finite32PickModel(alphaCut) {
-		alphaCut = 0.5
-	}
+	alphaCut := sanitizeAlphaCutoff(d.alphaCut)
 	putVec4Pick(dst[128:144], math3d.Vec4{X: alphaFac, Y: alphaCut, Z: useMask, W: 0})
 
 	uvt := d.uvTrans.Normalized()
@@ -1623,16 +1882,25 @@ func clampPickRect(rect GPUPickRect, viewW, viewH float32) (GPUPickRect, bool) {
 	if rect.Width <= 0 || rect.Height <= 0 {
 		return GPUPickRect{}, false
 	}
-	maxW := int(math.Ceil(float64(viewW)))
-	maxH := int(math.Ceil(float64(viewH)))
-	x0 := max(rect.X, 0)
-	y0 := max(rect.Y, 0)
-	x1 := min(rect.X+rect.Width, maxW)
-	y1 := min(rect.Y+rect.Height, maxH)
+	const maxCoord = float64(math.MaxInt32)
+	maxWF := math.Ceil(float64(viewW))
+	if maxWF > maxCoord {
+		maxWF = maxCoord
+	}
+	maxHF := math.Ceil(float64(viewH))
+	if maxHF > maxCoord {
+		maxHF = maxCoord
+	}
+	maxW := int64(maxWF)
+	maxH := int64(maxHF)
+	x0 := max(int64(rect.X), int64(0))
+	y0 := max(int64(rect.Y), int64(0))
+	x1 := min(int64(rect.X)+int64(rect.Width), maxW)
+	y1 := min(int64(rect.Y)+int64(rect.Height), maxH)
 	if x1 <= x0 || y1 <= y0 {
 		return GPUPickRect{}, false
 	}
-	return GPUPickRect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, true
+	return GPUPickRect{X: int(x0), Y: int(y0), Width: int(x1 - x0), Height: int(y1 - y0)}, true
 }
 
 func alignUpPick(v, align uint64) uint64 {

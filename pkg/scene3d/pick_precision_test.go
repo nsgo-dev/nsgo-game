@@ -319,6 +319,160 @@ func TestMeshColliderLargeBVHParityAndInvalidation(t *testing.T) {
 	}
 }
 
+type nonComparableCollider struct {
+	box math3d.AABB
+	tag []byte // makes value type non-comparable
+}
+
+func (c nonComparableCollider) LocalBounds() math3d.AABB { return c.box }
+func (c nonComparableCollider) IntersectRay(worldRay math3d.Ray, worldMat math3d.Mat4) (float32, math3d.Vec3, int, bool) {
+	inv, ok := worldMat.Inverse()
+	if !ok {
+		return 0, math3d.Vec3{}, -1, false
+	}
+	lr := worldRay.Transform(inv)
+	t, _, hit := lr.IntersectAABB(c.box)
+	if !hit {
+		return 0, math3d.Vec3{}, -1, false
+	}
+	return t, math3d.Vec3{Z: 1}, -1, true
+}
+
+func TestLineAndPointBVHNonUniformScaleDiagonalAngularThreshold(t *testing.T) {
+	// Scale(1, 10, 1) with diagonal ray and AngularThreshold = 1.0 over >= 8 items
+	// previously computed tProj in local space instead of world space, causing BVH false misses.
+	scaleMat := math3d.Scale(math3d.Vec3{X: 1, Y: 10, Z: 1})
+	pts := make([]math3d.Vec3, 12)
+	for i := range pts {
+		pts[i] = math3d.Vec3{X: float32(i)*2 - 10, Y: 1.0, Z: 0}
+	}
+	// Target point 8 is at local (6, 1, 0) -> world (6, 10, 0).
+	// Diagonal ray starts at (0, 0, 5) toward (1, 1, -0.5).Norm(); at world point (6, 10, 0),
+	// world t > 10 so tol = 1.0 * t > 10 easily covers the point, whereas localRay.Dir
+	// has Y divided by 10.
+	ray := math3d.Ray{
+		Origin: math3d.Vec3{X: 0, Y: 0, Z: 5},
+		Dir:    math3d.Vec3{X: 0.4, Y: 0.9, Z: -0.2}.Norm(),
+	}
+
+	pc := &scene3d.PointCloudCollider{Points: pts, AngularThreshold: 1.0}
+	if _, ok := pc.IntersectRayDetail(ray, scaleMat); !ok {
+		t.Fatal("PointCloudCollider BVH missed under Scale(1,10,1) + diagonal ray + AngularThreshold=1.0")
+	}
+
+	lc := &scene3d.LineCollider{Points: pts, Topology: scene3d.LineStrip, AngularThreshold: 1.0}
+	if _, ok := lc.IntersectRayDetail(ray, scaleMat); !ok {
+		t.Fatal("LineCollider BVH missed under Scale(1,10,1) + diagonal ray + AngularThreshold=1.0")
+	}
+}
+
+func TestSceneBroadPhaseMatchesNarrowPhaseForScaledLineAndPointCloud(t *testing.T) {
+	// 1) LineCollider with Scale(0.1, 0.1, 0.1) and world Threshold = 0.5:
+	// world segment is [0,0,0]..[0.1,0,0], ray passes 0.35 away in Y (within 0.5 world threshold,
+	// well outside 0.1*0.5 = 0.05 if Threshold had been scaled down in LocalBounds!).
+	sc := scene3d.NewScene()
+	lineNode := scene3d.NewNode("scaled_line")
+	lineNode.SetScale(math3d.Vec3{X: 0.1, Y: 0.1, Z: 0.1})
+	lineNode.SetCollider(scene3d.NewLineCollider([]math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}}, scene3d.LineList, 0.5))
+	_ = sc.Add(lineNode)
+	sc.UpdateTransforms()
+
+	lineRay := math3d.Ray{Origin: math3d.Vec3{X: 0.05, Y: 0.35, Z: 5}, Dir: math3d.Vec3{Z: -1}}
+	hit, ok := sc.RaycastFirst(lineRay, scene3d.LayerAll)
+	if !ok || hit.Node != lineNode || hit.ElementIndex != 0 {
+		t.Fatalf("Scene.RaycastFirst on Scale(0.1) LineCollider = (%+v, %v), want hit on scaled_line", hit, ok)
+	}
+
+	// 2) PointCloudCollider with Scale(4, 1, 1) and per-point Radii = 0.35:
+	// Point at local (1, 0, 0) -> world (4, 0, 0) with isotropic world radius 0.35*4 = 1.4.
+	// Ray at (4, 1.1, 5) passes 1.1 away along Y (outside LocalBounds Y=0.35 if transformed directly!).
+	sc2 := scene3d.NewScene()
+	ptNode := scene3d.NewNode("scaled_points")
+	ptNode.SetScale(math3d.Vec3{X: 4, Y: 1, Z: 1})
+	ptNode.SetCollider(&scene3d.PointCloudCollider{
+		Points:    []math3d.Vec3{{X: 1, Y: 0, Z: 0}},
+		Radii:     []float32{0.35},
+		Threshold: 0.02,
+	})
+	_ = sc2.Add(ptNode)
+	sc2.UpdateTransforms()
+
+	ptRay := math3d.Ray{Origin: math3d.Vec3{X: 4, Y: 1.1, Z: 5}, Dir: math3d.Vec3{Z: -1}}
+	hit2, ok := sc2.RaycastFirst(ptRay, scene3d.LayerAll)
+	if !ok || hit2.Node != ptNode || hit2.ElementIndex != 0 {
+		t.Fatalf("Scene.RaycastFirst on Scale(4,1,1) PointCloudCollider = (%+v, %v), want hit on scaled_points", hit2, ok)
+	}
+}
+
+func TestAnisotropicScaleNormalsPixelThresholdAndEdgeCases(t *testing.T) {
+	// Strongly anisotropic invertible scale: Scale(1000, 0.001, 0.001) and mirrored variant.
+	tri := []math3d.Vec3{
+		{X: 0, Y: 0, Z: 0},
+		{X: 1, Y: 0, Z: 0},
+		{X: 0, Y: 1, Z: 0},
+	}
+	mc := &scene3d.MeshCollider{Triangles: tri, CullBackfaces: true}
+	for _, sx := range []float32{1000, -1000} {
+		m := math3d.Scale(math3d.Vec3{X: sx, Y: 0.001, Z: 0.001})
+		ray := math3d.Ray{Origin: math3d.Vec3{X: sx * 0.25, Y: 0.00025, Z: 5}, Dir: math3d.Vec3{Z: -1}}
+		ch, ok := mc.IntersectRayDetail(ray, m)
+		if !ok {
+			t.Fatalf("anisotropic scale sx=%v missed", sx)
+		}
+		if !vec3Approx(ch.Normal, math3d.Vec3{Z: 1}, 1e-4) {
+			t.Fatalf("anisotropic scale sx=%v Normal = %v, want (0,0,1)", sx, ch.Normal)
+		}
+	}
+
+	// PixelPickThreshold: Asymmetric perspective and FOVY >= pi guard.
+	asymCam := &scene3d.Camera{
+		Projection: scene3d.AsymmetricPerspectiveProjection(-0.5, 0.5, -0.2, 0.8, 0.1, 100),
+	}
+	wTh, aTh := scene3d.PixelPickThreshold(asymCam, 10, 200)
+	if wTh != 0 || math.Abs(float64(aTh-0.05)) > 1e-5 {
+		t.Fatalf("asymmetric PixelPickThreshold = (%v, %v), want (0, 0.05)", wTh, aTh)
+	}
+	badCam := scene3d.NewPerspectiveCamera(math3d.Vec3{}, math.Pi, 1, 0.1, 100)
+	if w, a := scene3d.PixelPickThreshold(badCam, 5, 100); w != 0 || a != 0 {
+		t.Fatalf("FOVY=pi PixelPickThreshold = (%v, %v), want (0, 0)", w, a)
+	}
+
+	// Non-comparable value-type Collider inside InstancedCollider must not panic.
+	nc := nonComparableCollider{
+		box: math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1}},
+		tag: []byte("ok"),
+	}
+	ic := scene3d.NewInstancedColliderFromTransforms(nc, []math3d.Mat4{math3d.Mat4Identity()})
+	_ = ic.LocalBounds()
+	hit, ok := ic.IntersectRayDetail(math3d.Ray{Origin: math3d.Vec3{Z: 5}, Dir: math3d.Vec3{Z: -1}}, math3d.Mat4Identity())
+	if !ok || hit.InstanceID != 0 {
+		t.Fatalf("non-comparable InstancedCollider hit = (%+v, %v), want InstanceID=0", hit, ok)
+	}
+
+	// Partial UVs slice shorter than Triangles must report HasUV == false consistently.
+	mcPartialUV := &scene3d.MeshCollider{
+		Triangles: append(tri, math3d.Vec3{X: 2, Y: 0, Z: 0}, math3d.Vec3{X: 3, Y: 0, Z: 0}, math3d.Vec3{X: 2, Y: 1, Z: 0}),
+		UVs:       []math3d.Vec2{{}, {X: 1}, {Y: 1}}, // only 1 triangle of UVs for 2 triangles
+	}
+	pHit, ok := mcPartialUV.IntersectRayDetail(math3d.Ray{Origin: math3d.Vec3{X: 0.25, Y: 0.25, Z: 5}, Dir: math3d.Vec3{Z: -1}}, math3d.Mat4Identity())
+	if !ok || pHit.HasUV {
+		t.Fatalf("partial UVs hit = (%+v, %v), want ok=true HasUV=false", pHit, ok)
+	}
+
+	// All-NaN mesh (>= 8 tris) caches empty BVH without error or panic.
+	nanTris := make([]math3d.Vec3, 30)
+	for i := range nanTris {
+		nanTris[i] = math3d.Vec3{X: float32(math.NaN())}
+	}
+	mcNaN := &scene3d.MeshCollider{Triangles: nanTris}
+	if mcNaN.TriangleBVHNodeCount() != 0 {
+		t.Fatal("expected 0 BVH nodes for all-NaN mesh")
+	}
+	if _, ok := mcNaN.IntersectRayDetail(math3d.Ray{Origin: math3d.Vec3{Z: 5}, Dir: math3d.Vec3{Z: -1}}, math3d.Mat4Identity()); ok {
+		t.Fatal("expected miss on all-NaN mesh")
+	}
+}
+
 func TestInstancedColliderExactInstanceIDAndFiltering(t *testing.T) {
 	// Unit front-facing quad centered at origin in XY plane.
 	base := &scene3d.MeshCollider{

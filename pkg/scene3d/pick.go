@@ -21,6 +21,9 @@ type Collider interface {
 
 // ColliderHit holds detailed narrow-phase ray intersection results returned by
 // colliders implementing [DetailedCollider].
+//
+// Custom [DetailedCollider] implementations must set InstanceID to -1 for
+// non-instanced hits, and TriangleIndex / ElementIndex to -1 when inapplicable.
 type ColliderHit struct {
 	T              float32
 	Normal         math3d.Vec3
@@ -39,6 +42,16 @@ type ColliderHit struct {
 type DetailedCollider interface {
 	Collider
 	IntersectRayDetail(worldRay math3d.Ray, worldMat math3d.Mat4) (ColliderHit, bool)
+}
+
+// WorldBoundsCollider is an optional extension of [Collider] for colliders
+// whose world-space picking volume depends directly on worldMat (for example,
+// world-space distance thresholds or isotropic world-scaled point radii).
+// [Node.WorldBounds] and [InstancedCollider] consult WorldBounds when present
+// so broad-phase culling always encloses narrow-phase hits.
+type WorldBoundsCollider interface {
+	Collider
+	WorldBounds(worldMat math3d.Mat4) math3d.AABB
 }
 
 // MeshCollider performs exact ray-triangle intersection against a triangle soup
@@ -68,11 +81,12 @@ type MeshCollider struct {
 	bounds     math3d.AABB
 	boundsOK   bool
 
-	bvh     *staticBVH
-	bvhData *math3d.Vec3
-	bvhLen  int
-	bvhGen  uint64
-	dirty   uint64
+	bvh      *staticBVH
+	bvhBuilt bool
+	bvhData  *math3d.Vec3
+	bvhLen   int
+	bvhGen   uint64
+	dirty    uint64
 }
 
 // LocalBounds returns the tight local-space AABB containing all complete
@@ -133,6 +147,7 @@ func (m *MeshCollider) MarkDirty() {
 	m.dirty++
 	m.boundsOK = false
 	m.bvh = nil
+	m.bvhBuilt = false
 	m.mu.Unlock()
 }
 
@@ -147,6 +162,7 @@ func (m *MeshCollider) SetTriangles(triangles []math3d.Vec3) {
 	m.dirty++
 	m.boundsOK = false
 	m.bvh = nil
+	m.bvhBuilt = false
 	m.mu.Unlock()
 }
 
@@ -162,6 +178,7 @@ func (m *MeshCollider) SetTrianglesWithUVs(triangles []math3d.Vec3, uvs []math3d
 	m.dirty++
 	m.boundsOK = false
 	m.bvh = nil
+	m.bvhBuilt = false
 	m.mu.Unlock()
 }
 
@@ -179,7 +196,7 @@ func (m *MeshCollider) snapshotForRay() (tris []math3d.Vec3, uvs []math3d.Vec2, 
 		m.mu.RUnlock()
 		return tris, uvs, cullBackfaces, nil
 	}
-	if m.bvh != nil && m.bvhGen == m.dirty && m.bvhLen == len(tris) && m.bvhData == &tris[0] {
+	if m.bvhBuilt && m.bvhGen == m.dirty && m.bvhLen == len(tris) && m.bvhData == &tris[0] {
 		bvh = m.bvh
 		m.mu.RUnlock()
 		return tris, uvs, cullBackfaces, bvh
@@ -195,9 +212,10 @@ func (m *MeshCollider) snapshotForRay() (tris []math3d.Vec3, uvs []math3d.Vec2, 
 	triCount = n / 3
 	if triCount < pickBVHBuildMin {
 		m.bvh = nil
+		m.bvhBuilt = false
 		return tris, uvs, cullBackfaces, nil
 	}
-	if m.bvh != nil && m.bvhGen == m.dirty && m.bvhLen == len(tris) && m.bvhData == &tris[0] {
+	if m.bvhBuilt && m.bvhGen == m.dirty && m.bvhLen == len(tris) && m.bvhData == &tris[0] {
 		return tris, uvs, cullBackfaces, m.bvh
 	}
 	prims := make([]staticBVHPrim, 0, triCount)
@@ -217,6 +235,7 @@ func (m *MeshCollider) snapshotForRay() (tris []math3d.Vec3, uvs []math3d.Vec2, 
 		})
 	}
 	m.bvh = buildStaticBVH(prims)
+	m.bvhBuilt = true
 	m.bvhData = &tris[0]
 	m.bvhLen = len(tris)
 	m.bvhGen = m.dirty
@@ -323,7 +342,7 @@ func (m *MeshCollider) intersectRayDetailStats(worldRay math3d.Ray, worldMat mat
 		if !okN {
 			worldN = worldMat.TransformDir(localNormal).Norm()
 		}
-		return buildTriangleHit(bestT, worldN, bestTri, bestU, bestV, uvs), visited, true
+		return buildTriangleHit(bestT, worldN, bestTri, bestU, bestV, uvs, n), visited, true
 	}
 
 	// Fallback for singular transforms (e.g., flat zero-scale plane): transform
@@ -351,10 +370,10 @@ func (m *MeshCollider) intersectRayDetailStats(worldRay math3d.Ray, worldMat mat
 	if bestTri < 0 {
 		return ColliderHit{}, 0, false
 	}
-	return buildTriangleHit(bestT, worldNormal, bestTri, bestU, bestV, uvs), 0, true
+	return buildTriangleHit(bestT, worldNormal, bestTri, bestU, bestV, uvs, n), 0, true
 }
 
-func buildTriangleHit(t float32, normal math3d.Vec3, triIdx int, u, v float32, uvs []math3d.Vec2) ColliderHit {
+func buildTriangleHit(t float32, normal math3d.Vec3, triIdx int, u, v float32, uvs []math3d.Vec2, vertCount int) ColliderHit {
 	ch := ColliderHit{
 		T:              t,
 		Normal:         normal,
@@ -365,7 +384,7 @@ func buildTriangleHit(t float32, normal math3d.Vec3, triIdx int, u, v float32, u
 		HasBarycentric: true,
 	}
 	base := triIdx * 3
-	if base+2 < len(uvs) {
+	if len(uvs) >= vertCount && base+2 < len(uvs) {
 		w0 := 1 - u - v
 		uv0, uv1, uv2 := uvs[base], uvs[base+1], uvs[base+2]
 		ch.UV = math3d.Vec2{

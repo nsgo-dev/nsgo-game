@@ -224,7 +224,7 @@ func rayAABBSlab(orig, dir, minV, maxV math3d.Vec3, maxT float32) (tNear float32
 	t1 := maxT
 
 	if dir.X == 0 {
-		if orig.X < minV.X || orig.X > maxV.X {
+		if !(orig.X >= minV.X && orig.X <= maxV.X) {
 			return 0, false
 		}
 	} else {
@@ -246,7 +246,7 @@ func rayAABBSlab(orig, dir, minV, maxV math3d.Vec3, maxT float32) (tNear float32
 	}
 
 	if dir.Y == 0 {
-		if orig.Y < minV.Y || orig.Y > maxV.Y {
+		if !(orig.Y >= minV.Y && orig.Y <= maxV.Y) {
 			return 0, false
 		}
 	} else {
@@ -268,7 +268,7 @@ func rayAABBSlab(orig, dir, minV, maxV math3d.Vec3, maxT float32) (tNear float32
 	}
 
 	if dir.Z == 0 {
-		if orig.Z < minV.Z || orig.Z > maxV.Z {
+		if !(orig.Z >= minV.Z && orig.Z <= maxV.Z) {
 			return 0, false
 		}
 	} else {
@@ -295,22 +295,51 @@ func rayAABBSlab(orig, dir, minV, maxV math3d.Vec3, maxT float32) (tNear float32
 	return t0, true
 }
 
+// worldRayProj holds precomputed linear projection terms from local space onto
+// a world-space ray under worldMat:
+//
+//	(worldMat * p_local - worldRay.Origin) · worldRay.Dir == p_local · projDir + projBase.
+//
+// This yields an exact upper bound on the world ray parameter t for any local
+// AABB even under arbitrary non-uniform scale or shear.
+type worldRayProj struct {
+	dir          math3d.Vec3 // M_3x3^T * worldRay.Dir
+	base         float32     // (M_trans - worldRay.Origin) · worldRay.Dir
+	invDirLenSq  float32     // 1 / worldRay.Dir.LenSq()
+}
+
+func makeWorldRayProj(worldMat math3d.Mat4, worldRay math3d.Ray, worldDirLenSq float32) worldRayProj {
+	c0 := math3d.Vec3{X: worldMat[0], Y: worldMat[1], Z: worldMat[2]}
+	c1 := math3d.Vec3{X: worldMat[4], Y: worldMat[5], Z: worldMat[6]}
+	c2 := math3d.Vec3{X: worldMat[8], Y: worldMat[9], Z: worldMat[10]}
+	trans := math3d.Vec3{X: worldMat[12], Y: worldMat[13], Z: worldMat[14]}
+	return worldRayProj{
+		dir: math3d.Vec3{
+			X: c0.Dot(worldRay.Dir),
+			Y: c1.Dot(worldRay.Dir),
+			Z: c2.Dot(worldRay.Dir),
+		},
+		base:        trans.Sub(worldRay.Origin).Dot(worldRay.Dir),
+		invDirLenSq: 1 / worldDirLenSq,
+	}
+}
+
 // rayAABBExpandedSlab tests ray against [minV, maxV] expanded by a ray-parameter
-// dependent radius r(t) = r0 + k * t (with r0 >= 0, k >= 0), clamped to [0, maxT].
-// Used by LineCollider and PointCloudCollider BVH traversal for zero-false-negative
-// conservative pruning with world and screen-space angular thresholds.
-func rayAABBExpandedSlab(orig, dir, minV, maxV math3d.Vec3, r0, k, dirLenSq, maxT float32) (float32, bool) {
+// dependent radius r(t) = r0 + k * t (with r0 >= 0, k >= 0), computing the
+// exact world-space projection upper bound tProj in [0, maxT] via proj so
+// non-uniform scale and shear never cause false-negative pruning.
+func rayAABBExpandedSlab(orig, dir, minV, maxV math3d.Vec3, r0, k float32, proj worldRayProj, maxT float32) (float32, bool) {
 	pad := r0
-	if k > 0 && dirLenSq > 0 {
-		// Upper bound on ray parameter t for any point in the box.
+	if k > 0 && proj.invDirLenSq > 0 {
 		cx := 0.5 * (minV.X + maxV.X)
 		cy := 0.5 * (minV.Y + maxV.Y)
 		cz := 0.5 * (minV.Z + maxV.Z)
 		ex := 0.5 * (maxV.X - minV.X)
 		ey := 0.5 * (maxV.Y - minV.Y)
 		ez := 0.5 * (maxV.Z - minV.Z)
-		tProj := ((cx-orig.X)*dir.X + (cy-orig.Y)*dir.Y + (cz-orig.Z)*dir.Z +
-			ex*abs32Pick(dir.X) + ey*abs32Pick(dir.Y) + ez*abs32Pick(dir.Z)) / dirLenSq
+		tProj := (cx*proj.dir.X + cy*proj.dir.Y + cz*proj.dir.Z +
+			ex*abs32Pick(proj.dir.X) + ey*abs32Pick(proj.dir.Y) + ez*abs32Pick(proj.dir.Z) +
+			proj.base) * proj.invDirLenSq
 		if tProj < 0 {
 			tProj = 0
 		}
@@ -380,14 +409,21 @@ func (b *staticBVH) traverseRay(orig, dir math3d.Vec3, maxT float32, visitLeaf f
 }
 
 // traverseRayExpanded visits leaves of b whose boxes expanded by r(t) = r0 + k*t
-// intersect ray (orig, dir) in near-to-far order with dynamic bestT pruning.
-func (b *staticBVH) traverseRayExpanded(orig, dir math3d.Vec3, r0, k, maxT float32, visitLeaf func(indices []int32, bestT float32) float32) int {
+// intersect ray (orig, dir) in near-to-far order with dynamic bestT + tieEps
+// pruning so near-tie leaves eligible for distance tie-breaking are never
+// pruned prematurely.
+func (b *staticBVH) traverseRayExpanded(orig, dir math3d.Vec3, r0, k float32, proj worldRayProj, maxT, tieEps float32, visitLeaf func(indices []int32, bestT float32) float32) int {
 	if b == nil || len(b.nodes) == 0 {
 		return 0
 	}
-	dirLenSq := dir.LenSq()
+	pruneLimit := func(bt float32) float32 {
+		if math.IsInf(float64(bt), 1) {
+			return bt
+		}
+		return bt + tieEps
+	}
 	root := &b.nodes[0]
-	tRoot, ok := rayAABBExpandedSlab(orig, dir, root.min, root.max, r0, k, dirLenSq, maxT)
+	tRoot, ok := rayAABBExpandedSlab(orig, dir, root.min, root.max, r0, k, proj, pruneLimit(maxT))
 	if !ok {
 		return 1
 	}
@@ -401,7 +437,8 @@ func (b *staticBVH) traverseRayExpanded(orig, dir math3d.Vec3, r0, k, maxT float
 	for len(stack) > 0 {
 		top := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if top.tNear > bestT {
+		limit := pruneLimit(bestT)
+		if top.tNear > limit {
 			continue
 		}
 		visited++
@@ -410,10 +447,11 @@ func (b *staticBVH) traverseRayExpanded(orig, dir math3d.Vec3, r0, k, maxT float
 			bestT = visitLeaf(b.indices[nd.first:nd.first+nd.count], bestT)
 			continue
 		}
+		limit = pruneLimit(bestT)
 		l := &b.nodes[nd.left]
 		r := &b.nodes[nd.right]
-		tL, hitL := rayAABBExpandedSlab(orig, dir, l.min, l.max, r0, k, dirLenSq, bestT)
-		tR, hitR := rayAABBExpandedSlab(orig, dir, r.min, r.max, r0, k, dirLenSq, bestT)
+		tL, hitL := rayAABBExpandedSlab(orig, dir, l.min, l.max, r0, k, proj, limit)
+		tR, hitR := rayAABBExpandedSlab(orig, dir, r.min, r.max, r0, k, proj, limit)
 		if hitL && hitR {
 			if tL <= tR {
 				stack = append(stack, pickBVHStackEntry{node: nd.right, tNear: tR})
@@ -495,15 +533,21 @@ func transformNormalMat4(m math3d.Mat4, localN math3d.Vec3) (math3d.Vec3, bool) 
 	c22 := a00*a11 - a01*a10
 
 	det := a00*c00 + a01*c01 + a02*c02
-	if math.Abs(det) <= 1e-12 || math.IsNaN(det) || math.IsInf(det, 0) {
+	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) {
 		return math3d.Vec3{}, false
 	}
 
-	invDet := 1.0 / det
+	// Since the output normal is normalized, dividing by |det| cancels out;
+	// multiplying only by sign(det) preserves det < 0 outward orientation while
+	// supporting strongly anisotropic invertible scales such as (1000, 0.001, 0.001).
+	sign := 1.0
+	if det < 0 {
+		sign = -1.0
+	}
 	nx, ny, nz := float64(localN.X), float64(localN.Y), float64(localN.Z)
-	wx := (c00*nx + c01*ny + c02*nz) * invDet
-	wy := (c10*nx + c11*ny + c12*nz) * invDet
-	wz := (c20*nx + c21*ny + c22*nz) * invDet
+	wx := (c00*nx + c01*ny + c02*nz) * sign
+	wy := (c10*nx + c11*ny + c12*nz) * sign
+	wz := (c20*nx + c21*ny + c22*nz) * sign
 
 	l := math.Sqrt(wx*wx + wy*wy + wz*wz)
 	if l == 0 || math.IsNaN(l) || math.IsInf(l, 0) {

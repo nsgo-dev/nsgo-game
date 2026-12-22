@@ -504,15 +504,29 @@ func (n *Node) WorldMatrix() math3d.Mat4 {
 }
 
 // WorldBounds returns the tight world-space AABB enclosing both n's LocalBounds
-// and its Collider's local bounds, recomputing lazily when dirty. A collider
-// that extends past the visual mesh must stay queryable by BVH and raycasts.
-// Returns AABBEmpty if n has no bounds.
+// and its Collider's bounds (using [WorldBoundsCollider.WorldBounds] when
+// implemented, otherwise transforming LocalBounds), recomputing lazily when
+// dirty. A collider that extends past the visual mesh must stay queryable by
+// BVH and raycasts. Returns AABBEmpty if n has no bounds.
 func (n *Node) WorldBounds() math3d.AABB {
 	if n == nil {
 		return math3d.AABBEmpty()
 	}
 	n.ensureWorld()
 	bounds := n.LocalBounds
+	if wc, ok := n.Collider.(WorldBoundsCollider); ok {
+		world := wc.WorldBounds(n.worldMat)
+		if !bounds.Empty() {
+			world = world.Union(bounds.Transform(n.worldMat))
+		}
+		if world.Empty() {
+			return math3d.AABBEmpty()
+		}
+		n.worldBounds = world
+		n.cachedLocalBounds = bounds
+		n.boundsDirty = false
+		return n.worldBounds
+	}
 	if n.Collider != nil {
 		if b := n.Collider.LocalBounds(); !b.Empty() {
 			bounds = bounds.Union(b)
