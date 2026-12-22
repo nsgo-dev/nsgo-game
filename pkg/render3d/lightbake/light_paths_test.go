@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -160,6 +161,47 @@ func TestTransparentBouncesLimitShadowRays(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestTransparentBouncesEmitterRays checks a scene whose shadow rays see other surfaces than the camera's do, where the emitters a path ray reaches are gathered along a second ray: the cards on that one segment count once, so a limit equal to them changes nothing.
+func TestTransparentBouncesEmitterRays(t *testing.T) {
+	leaf := cameraQuad(20)
+	leaf.Indices = leaf.Indices[:3]
+	scene := &Scene{Meshes: []StaticMesh{
+		{Object: "floor", Mesh: cameraQuad(4), Material: matteWhite},
+		{Object: "lamp", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{Z: 2}).Mul(math3d.RotateX(math.Pi)), Material: Material{Emissive: math3d.Vec3One()}},
+		{Object: "no shadow", Mesh: cameraQuad(0.1), World: math3d.Translate(math3d.Vec3{X: 50}), Material: Material{shadow: render3d.ShadowOff}},
+	}}
+	for i := range 3 {
+		scene.Meshes = append(scene.Meshes, StaticMesh{Object: "leaf", Mesh: leaf, World: math3d.Translate(math3d.Vec3{X: -10, Y: 10, Z: 1 + 0.1*float32(i)}),
+			Material: Material{BaseColor: math3d.Vec3One(), AlphaMode: render3d.AlphaMask, AlphaCutoff: 0.5, Alpha: 0.1, DoubleSided: true}})
+	}
+	o := CameraRenderOptions{Width: 8, Height: 8, Samples: 16, Bounces: 1}
+	want := renderPaths(t, scene, floorCamera(), o)
+	if !(meanLuminance(want) > 0.1) {
+		t.Fatalf("the lamp lights the floor by %v only", meanLuminance(want))
+	}
+	o.TransparentBounces = 3
+	assertImagesBitIdentical(t, want, renderPaths(t, scene, floorCamera(), o))
+	o.TransparentBounces = 2
+	if m := maxLuminance(renderPaths(t, scene, floorCamera(), o)); m != 0 {
+		t.Errorf("2 pass-throughs let luminance %v through 3 cards", m)
+	}
+}
+
+// TestClampUnlitEffect looks at a label in a mirror: it scatters once on its way to the camera, so ClampIndirect leaves it alone.
+func TestClampUnlitEffect(t *testing.T) {
+	scene := &Scene{Meshes: []StaticMesh{
+		{Object: "mirror", Mesh: cameraQuad(1), Material: Material{BaseColor: math3d.Vec3One(), Metallic: 1}},
+		{Object: "label", Mesh: cameraQuad(4), World: math3d.Translate(math3d.Vec3{Z: 1}).Mul(math3d.RotateX(math.Pi)), Material: Material{BaseColor: math3d.Vec3One(), Alpha: 1, Unlit: true, AlphaMode: render3d.AlphaBlend, Blend: scenemodel.MaterialBlendAdd}},
+	}}
+	o := CameraRenderOptions{Width: 4, Height: 4, Samples: 4}
+	want := renderPaths(t, scene, floorCamera(), o)
+	if !(meanLuminance(want) > 0.5) {
+		t.Fatalf("the mirror shows the label at %v only", meanLuminance(want))
+	}
+	o.ClampIndirect = 0.01
+	assertImagesBitIdentical(t, want, renderPaths(t, scene, floorCamera(), o))
 }
 
 // TestTransmissionBounces looks through ten closed panes of glass, 20 refractions, with one diffuse and one glossy bounce.

@@ -122,6 +122,8 @@ type pathState struct {
 	counts [bounceKinds]int
 	// minPdf is the smallest solid-angle density any direction of the path was sampled with, and alphaFloor the GGX alpha FilterGlossy widens later glossy lobes to.
 	minPdf, alphaFloor float32
+	// wide is the buffer widen returns, reused at each vertex.
+	wide Material
 }
 
 // available reports whether the path may continue with a bounce of kind k; diffused tells whether it has scattered diffusely.
@@ -173,7 +175,7 @@ func (ps *pathState) leaveSolid(n, v, l math3d.Vec3, alpha, ior float32, diffuse
 	return ps.advance(transmissionBounce, diffused, (1-fresnelDielectric(cosH, 1/ior))*pdf)
 }
 
-// widen returns m with its glossy lobes at least as rough as FilterGlossy asks for after the bounces so far.
+// widen returns m with its glossy lobes at least as rough as FilterGlossy asks for after the bounces so far. The result is valid until the next call.
 //
 //go:noinline
 func (ps *pathState) widen(m *Material) *Material {
@@ -181,10 +183,10 @@ func (ps *pathState) widen(m *Material) *Material {
 		return m
 	}
 	r := float32(math.Sqrt(float64(ps.alphaFloor)))
-	w := *m
-	w.Roughness = max(w.Roughness, r)
-	w.ClearcoatRoughness = max(w.ClearcoatRoughness, r)
-	return &w
+	ps.wide = *m
+	ps.wide.Roughness = max(m.Roughness, r)
+	ps.wide.ClearcoatRoughness = max(m.ClearcoatRoughness, r)
+	return &ps.wide
 }
 
 // scatterKind classifies a direction sampled at a front-face hit with face normal fn, given whether its lobe was a diffuse one.
@@ -331,8 +333,20 @@ type alphaBudget struct {
 	bvh         *BVH
 	limit, used int
 	// stopped marks that the last path or emitter ray ended at a surface it had no pass-through left for.
-	stopped   bool
+	stopped bool
+	// path is the last path ray and crossed what it was charged, which an emitter ray along the same segment does not pay again.
+	path      Ray
+	crossed   int
 	distances []float32
+}
+
+// left returns how many alpha surfaces ray r may still pass through.
+func (b *alphaBudget) left(r Ray, kind rayKind) int {
+	n := b.limit - b.used
+	if kind == emitterRay && r == b.path {
+		n += b.crossed
+	}
+	return n
 }
 
 // budgetQuery returns the ray query that enforces limit alpha pass-throughs over query, which traces the path's rays, and shadows, which traces its light visibility; either may be nil for the host's BVH.
@@ -356,12 +370,17 @@ func (rt *rayTracer) budgetQuery(query, shadows *rayQuery, limit int) *rayQuery 
 		if ok {
 			end = hit.T
 		}
-		n, t := b.cross(r, minT, end, kind != pathRay)
-		if b.stopped = n > b.limit-b.used; b.stopped {
-			return Hit{T: t}, true
+		left := b.left(r, kind)
+		n, t := b.cross(r, minT, end, left, kind != pathRay)
+		if b.stopped = n > left; kind == pathRay {
+			b.path, b.crossed = r, 0
+			if !b.stopped {
+				b.crossed = n
+				b.used += n
+			}
 		}
-		if kind == pathRay {
-			b.used += n
+		if b.stopped {
+			return Hit{T: t}, true
 		}
 		return hit, ok
 	}
@@ -386,15 +405,16 @@ func (q *rayQuery) overBudget(r Ray, tMin, tMax float32) bool {
 }
 
 func (b *alphaBudget) exceeded(r Ray, tMin, tMax float32) bool {
-	n, _ := b.cross(r, tMin, tMax, true)
-	return n > b.limit-b.used
+	left := b.left(r, visibilityRay)
+	n, _ := b.cross(r, tMin, tMax, left, true)
+	return n > left
 }
 
-// cross returns how many alpha surfaces r passes through within [tMin, tMax], and the distance of the first one the path has no pass-through left for, if any. With shadowView set it counts the surfaces shadow rays test, otherwise those camera rays do.
-func (b *alphaBudget) cross(r Ray, tMin, tMax float32, shadowView bool) (n int, t float32) {
+// cross returns how many alpha surfaces r passes through within [tMin, tMax], and the distance of the first one beyond the left it may, if any. With shadowView set it counts the surfaces shadow rays test, otherwise those camera rays do.
+func (b *alphaBudget) cross(r Ray, tMin, tMax float32, left int, shadowView bool) (n int, t float32) {
 	b.distances = b.bvh.alphaCrossings(r, tMin, tMax, shadowView, b.distances[:0])
 	n = len(b.distances)
-	if left := b.limit - b.used; n > left {
+	if n > left {
 		slices.Sort(b.distances)
 		t = b.distances[left]
 	}
