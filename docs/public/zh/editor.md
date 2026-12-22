@@ -1484,7 +1484,7 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
 在 3D 视图（`View3D`）中，视口会运行与游戏运行时一致的 `scenemodel.Build` + `render3d.OcclusionBuffer` + `render3d.Queue` 评估流程（打开项目时自动使用 `scenemodel.NewAssets`，也可注入 `Editor.ModelResolver`）：
 
 - **LOD 叠加层（`ShowLODOverlay` / `SetShowLODOverlay`）**：按当前选中的 LOD 级别为每个多级 LOD 对象着色，并在视口中绘制 `LOD<n>` 标签；3D 检查器同时显示选中对象当前的活动 LOD（`ObjectLOD3D`、`ObjectLODCount3D`）。在资源导入检查器中修改模型的 `lods` 或 `lodHysteresis` 会立即使 3D 构建缓存失效，切换效果即时可见。
-- **遮挡体可视化与编辑（`ShowOccluders` / `SetShowOccluders`、`SetObjectOccluder`）**：为每个可见遮挡体绘制品红色线框及 `OCC` / `OCC BOX` 标签（包括显式 `box` 遮挡体与 `model` 遮挡体），以弱化虚线标示被遮挡体剔除的对象（`ObjectOccluded3D`），并在 3D 检查器中提供可撤销的 Occluder 模式（`none` / `model` / `box`）、盒体尺寸和双面开关控件（必要时自动将版本 1 场景升级为版本 2）。
+- **遮挡体可视化与编辑（`ShowOccluders` / `SetShowOccluders`、`SetObjectOccluder`）**：为每个可见遮挡体绘制品红色线框及 `OCC` / `OCC BOX` 标签（包括显式 `box` 遮挡体与 `model` 遮挡体），以弱化虚线标示被遮挡体剔除的对象（`ObjectOccluded3D`），并在 3D 检查器中提供可撤销的 Occluder 模式（`none` / `model` / `box` / `mesh`）、盒体尺寸、代理节点与文件和双面开关控件（必要时自动将版本 1 场景升级为版本 2，`mesh` 升级为版本 4）。
 - **RenderStats 叠加层（`ShowRenderStats` / `SetShowRenderStats`、`RenderStats3D`）**：在 3D 视口右下角实时显示 `render3d.RenderStats`（`Draws`、`Visible`、`Occluded`、`Tris`、`Verts` 及各多级 LOD 对象当前选中的 `LOD` 级别），并可通过 3D 视口栏的 **Overlays** 弹出面板（`view3d-overlays`）、`View > Overlays` 或命令面板（`CmdToggleLODOverlay`、`CmdToggleOccluders`、`CmdToggleRenderStats`）与 LOD、Occluders 叠加层一同独立开关。
 
 ## 远程场景树与实时检查器（#911）

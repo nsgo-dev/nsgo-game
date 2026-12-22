@@ -313,6 +313,29 @@ func TestSetObjectMeshOccluder(t *testing.T) {
 	}
 }
 
+// TestSetInheritedObjectMeshOccluderRaisesVersion sets a mesh occluder on an object a version 3 scene inherits: the override raises the scene to version 4, which the mode needs, as setting it on a local object does, and Undo restores version 3.
+func TestSetInheritedObjectMeshOccluderRaisesVersion(t *testing.T) {
+	_, ed := setupOverrideProject(t, map[string]string{
+		"scenes/level.scene.yaml": "version: 3\ninherits: scenes/base.scene.yaml\nlayers:\n  - name: ground\n",
+	})
+	if ed.ObjectOrigin("hero") != editor.ObjectInherited || ed.Doc.Version != 3 {
+		t.Fatalf("hero origin %v in a version %d scene, want inherited in version 3", ed.ObjectOrigin("hero"), ed.Doc.Version)
+	}
+	occ := &sceneformat.OccluderDoc{Mode: sceneformat.OccluderMesh, Model: "models/proxy.glb"}
+	if err := ed.SetObjectOccluder("hero", occ); err != nil {
+		t.Fatalf("SetObjectOccluder(hero, mesh): %v", err)
+	}
+	if ov := ed.Doc.Overrides["hero"]; ed.Doc.Version != sceneformat.CurrentVersion || ov.Occluder == nil || ov.Occluder.Model != occ.Model {
+		t.Fatalf("version %d, Overrides[hero].Occluder = %+v, want version %d and the mesh occluder", ed.Doc.Version, ov.Occluder, sceneformat.CurrentVersion)
+	}
+	if !ed.History.Undo() {
+		t.Fatal("Undo of the mesh occluder override failed")
+	}
+	if ed.Doc.Version != 3 || ed.Doc.Overrides["hero"].Occluder != nil {
+		t.Fatalf("after Undo version %d, Overrides[hero].Occluder = %+v, want version 3 and none", ed.Doc.Version, ed.Doc.Overrides["hero"].Occluder)
+	}
+}
+
 func TestScene3DUnifiesLODsOccludersModelRemovalAndOrthoViewProj(t *testing.T) {
 	// 1. Nil *Editor guard on SetObjectOccluder.
 	var nilEd *editor.Editor
