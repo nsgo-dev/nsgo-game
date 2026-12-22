@@ -121,9 +121,10 @@ func (s *State) applyFetchedFlameLocked(pinnedFrame int, fetched *mcp.PerfFrameS
 	if fetched == nil {
 		return
 	}
-	if pinnedFrame > 0 && fetched.Frame == 0 && s.flameSpans != nil && s.flameSpans.Frame == pinnedFrame {
-		// Preserve the already-captured pinned spike frame after it rolls out of the game's
-		// live ring buffer, refreshing only the list of currently retained frames.
+	// Preserve the already-captured pinned frame after it rolls out of the game's live ring buffer, and hold the latest frame while the pointer rests on one of its spans; either way refresh only the list of currently retained frames.
+	keepPinned := pinnedFrame > 0 && fetched.Frame == 0 && s.flameSpans != nil && s.flameSpans.Frame == pinnedFrame
+	keepHovered := pinnedFrame == 0 && s.flameHovered != nil && s.flameSpans != nil && s.flameSpans.Frame > 0 && fetched.Frame != s.flameSpans.Frame
+	if keepPinned || keepHovered {
 		cp := cloneFrameSpansResult(s.flameSpans)
 		cp.AvailableFrames = slices.Clone(fetched.AvailableFrames)
 		s.flameSpans = &cp
@@ -391,7 +392,7 @@ func (s *State) dispatchFlameFetch(fn func(ctx context.Context) error) {
 	}()
 }
 
-// SetFlameSelected sets the clicked/pinned span in the Flamegraph view.
+// SetFlameSelected sets the clicked span in the Flamegraph view. Selecting a span while following the latest frame pins the displayed frame, so the next poll does not replace the frame and clear the selection.
 func (s *State) SetFlameSelected(sel *FlameSpanSelection) {
 	if s == nil {
 		return
@@ -406,6 +407,12 @@ func (s *State) SetFlameSelected(sel *FlameSpanSelection) {
 	} else {
 		cp := *sel
 		s.flameSelected = &cp
+		if s.flamePinnedFrame == 0 && s.flameSpans != nil && s.flameSpans.Frame > 0 {
+			s.flameMode = "frame"
+			s.flamePinnedFrame = s.flameSpans.Frame
+			// Drop any poll already fetching the latest frame.
+			s.flameReqGen++
+		}
 	}
 	s.seq++
 	s.mu.Unlock()

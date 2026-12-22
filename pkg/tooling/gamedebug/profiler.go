@@ -124,6 +124,7 @@ type Profiler struct {
 	recording         bool
 	recordTarget      int
 	recordedFrames    int
+	recordFrameBase   int
 	recordStartNs     int64
 	events            []recordedEvent
 	counterEvents     []recordedCounter
@@ -355,6 +356,8 @@ func (p *Profiler) StartRecording(frames int) {
 	}
 	p.recordTarget = frames
 	p.recordedFrames = 0
+	// Recorded frame k (events tagged recordedFrames+1) completes as frame recordFrameBase+k in completedFrames numbering, which FrameSpans and FrameSpanSummaries report.
+	p.recordFrameBase = p.completedFrames
 	p.recording = true
 	p.recordStartNs = p.nowNs()
 	wantCap := frames * 16
@@ -979,7 +982,7 @@ func (p *Profiler) recordedFrameSummariesLocked() []FrameSpanSummary {
 			dur = b.maxEnd - b.minStart
 		}
 		out = append(out, FrameSpanSummary{
-			Frame:        f,
+			Frame:        p.recordFrameBase + f,
 			DurationNs:   dur,
 			CPUSpanCount: b.cpuCount,
 			GPUPassCount: b.gpuCount,
@@ -1007,8 +1010,7 @@ func (p *Profiler) snapshotFrameLocked(frame int, spike bool) FrameSpanSnapshot 
 		targetFrame = summaries[len(summaries)-1].Frame
 	}
 
-	// Look in the recent ring buffer when global recent frame slots exist; only fall back
-	// to recording-relative buffers when no recent slots exist so frame numbers never collide.
+	// Look in the recent ring buffer when it holds frames; the StartRecording buffers answer only while it is empty (after Reset), translated to the same completed-frame numbers.
 	slots := p.recentSlotsChronologicalLocked()
 	if len(slots) > 0 {
 		for i := len(slots) - 1; i >= 0; i-- {
@@ -1097,17 +1099,23 @@ func (p *Profiler) extractSlotSnapshotLocked(slot recentFrameSlot, summaries []F
 	return snap
 }
 
+// extractRecordedSnapshotLocked takes frame in completedFrames numbering and translates it to the recording's own numbering before matching recorded events.
 func (p *Profiler) extractRecordedSnapshotLocked(frame int, summaries []FrameSpanSummary) FrameSpanSnapshot {
 	snap := FrameSpanSnapshot{
 		Frame:           frame,
 		AvailableFrames: summaries,
+	}
+	recFrame := frame - p.recordFrameBase
+	if recFrame <= 0 {
+		snap.Frame = 0
+		return snap
 	}
 	var originNs int64
 	hasOrigin := false
 	var maxEnd int64
 
 	for _, ev := range p.events {
-		if ev.frame != frame || ev.scopeID < 0 || ev.scopeID >= len(p.scopes) {
+		if ev.frame != recFrame || ev.scopeID < 0 || ev.scopeID >= len(p.scopes) {
 			continue
 		}
 		end := ev.startNs + ev.durNs
@@ -1125,7 +1133,7 @@ func (p *Profiler) extractRecordedSnapshotLocked(frame int, summaries []FrameSpa
 		}
 	}
 	for _, ev := range p.gpuEvents {
-		if ev.frame != frame || ev.passID < 0 || ev.passID >= len(p.gpuPasses) {
+		if ev.frame != recFrame || ev.passID < 0 || ev.passID >= len(p.gpuPasses) {
 			continue
 		}
 		end := ev.startNs + ev.durNs
@@ -1151,7 +1159,7 @@ func (p *Profiler) extractRecordedSnapshotLocked(frame int, summaries []FrameSpa
 	}
 
 	for _, ev := range p.events {
-		if ev.frame != frame || ev.scopeID < 0 || ev.scopeID >= len(p.scopes) {
+		if ev.frame != recFrame || ev.scopeID < 0 || ev.scopeID >= len(p.scopes) {
 			continue
 		}
 		startRel := max(int64(0), ev.startNs-originNs)
@@ -1166,7 +1174,7 @@ func (p *Profiler) extractRecordedSnapshotLocked(frame int, summaries []FrameSpa
 		})
 	}
 	for _, ev := range p.gpuEvents {
-		if ev.frame != frame || ev.passID < 0 || ev.passID >= len(p.gpuPasses) {
+		if ev.frame != recFrame || ev.passID < 0 || ev.passID >= len(p.gpuPasses) {
 			continue
 		}
 		startRel := max(int64(0), ev.startNs-originNs)
