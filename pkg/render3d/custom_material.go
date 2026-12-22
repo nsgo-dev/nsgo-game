@@ -337,6 +337,12 @@ type CustomShaderDesc struct {
 	// ManualBindings disables automatic generation of the @group(1) MaterialParams uniform struct and texture/sampler declarations for ShaderWGSL when the shader source declares them explicitly. It does not affect the [CameraWGSL] preamble.
 	ManualBindings bool
 
+	// VertexLayout optionally overrides the slot 0 per-vertex layout (nil defaults to [MeshVertexLayout]). Pass [ColoredVertexLayout] or a custom StepVertex layout when drawing colored or custom-vertex meshes.
+	VertexLayout *gpu.VertexBufferLayout
+
+	// InstanceLayouts optionally declares one or more [gpu.StepInstance] vertex buffer streams bound at slots 1..N alongside slot 0. Leave empty for standard non-instanced drawing.
+	InstanceLayouts []InstanceStreamLayout
+
 	// Pipeline render state.
 	Blend        *gpu.BlendState   // nil defaults to gpu.BlendOpaque()
 	Cull         gpu.CullMode      // zero value is gpu.CullNone
@@ -347,6 +353,12 @@ type CustomShaderDesc struct {
 	DepthFormat  gpu.TextureFormat // FormatUndefined disables depth testing
 	SampleCount  int               // 0 defaults to 1
 	Retained     bool              // opt in to automatic restoration across device loss
+}
+
+// Validate checks desc's language, source, parameter declarations, vertex layout, and optional instance stream layouts without compiling a GPU pipeline.
+func (d CustomShaderDesc) Validate() error {
+	_, err := prepareCustomShader(d)
+	return err
 }
 
 // CustomShaderWGSL validates desc and returns the portable WGSL source that [NewCustomMaterial] compiles (translating Kage surface shaders or prepending auto-generated @group(1) declarations for WGSL).
@@ -453,6 +465,9 @@ type CustomMaterial struct {
 	wgslSrc string
 
 	pipeline        *gpu.Pipeline
+	vertexLayout    gpu.VertexBufferLayout
+	meshLayoutKind  instancedMeshKind
+	instanceLayouts []InstanceStreamLayout
 	ownGroup0Layout *gpu.BindGroupLayout // non-nil only when CustomMaterial created group 0 itself
 	matLayout       *gpu.BindGroupLayout
 	bindGroup       *gpu.BindGroup
@@ -492,20 +507,40 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 	if err != nil {
 		return nil, err
 	}
+	if _, err := CombineVertexLayoutsWithLimits(dev.Limits(), prep.vertexBuffers[0], desc.InstanceLayouts...); err != nil {
+		return nil, &CustomMaterialError{
+			Material: desc.Label,
+			Message:  err.Error(),
+			Err:      err,
+		}
+	}
 	mod, err := compilePreparedModule(desc.Label, prep)
 	if err != nil {
 		return nil, err
 	}
 
+	var instLayouts []InstanceStreamLayout
+	if len(desc.InstanceLayouts) > 0 {
+		instLayouts = make([]InstanceStreamLayout, len(desc.InstanceLayouts))
+		for i, l := range desc.InstanceLayouts {
+			instLayouts[i] = l.Clone()
+		}
+	}
+	vLayout := cloneVertexBufferLayout(prep.vertexBuffers[0])
+	meshKind := classifyCustomMeshLayout(vLayout)
+
 	m := &CustomMaterial{
-		label:    desc.Label,
-		scope:    cx,
-		params:   slices.Clone(prep.params),
-		layout:   prep.layout,
-		byName:   make(map[string]int, len(prep.params)),
-		wgslSrc:  prep.wgsl,
-		texSlots: make(map[string]int, prep.layout.TextureNum),
-		retained: desc.Retained,
+		label:           desc.Label,
+		scope:           cx,
+		params:          slices.Clone(prep.params),
+		layout:          prep.layout,
+		byName:          make(map[string]int, len(prep.params)),
+		wgslSrc:         prep.wgsl,
+		vertexLayout:    vLayout,
+		meshLayoutKind:  meshKind,
+		instanceLayouts: instLayouts,
+		texSlots:        make(map[string]int, prep.layout.TextureNum),
+		retained:        desc.Retained,
 	}
 	for i, p := range m.params {
 		m.byName[p.Name] = i
@@ -1095,6 +1130,273 @@ func (m *CustomMaterial) Draw(pass *gpu.RenderPass, mesh *GPUMesh) {
 	mesh.Draw(pass)
 }
 
+// VertexLayout returns a copy of the slot 0 per-vertex layout compiled into m's pipeline.
+func (m *CustomMaterial) VertexLayout() gpu.VertexBufferLayout {
+	if m == nil {
+		return gpu.VertexBufferLayout{}
+	}
+	return cloneVertexBufferLayout(m.vertexLayout)
+}
+
+// InstanceLayouts returns cloned copies of the [InstanceStreamLayout] slots (1..N) compiled into m's pipeline, or nil when m is non-instanced.
+func (m *CustomMaterial) InstanceLayouts() []InstanceStreamLayout {
+	if m == nil || len(m.instanceLayouts) == 0 {
+		return nil
+	}
+	out := make([]InstanceStreamLayout, len(m.instanceLayouts))
+	for i, l := range m.instanceLayouts {
+		out[i] = l.Clone()
+	}
+	return out
+}
+
+func (m *CustomMaterial) validateInstanceBuffers(instanceBuffers []*InstancedAttributeBuffer) (uint32, error) {
+	if len(m.instanceLayouts) == 0 {
+		return 0, &CustomMaterialError{
+			Material: m.label,
+			Message:  "material declares no InstanceLayouts; set CustomShaderDesc.InstanceLayouts for instanced drawing",
+			Err:      ErrInvalidInstanceAttribute,
+		}
+	}
+	if len(instanceBuffers) != len(m.instanceLayouts) {
+		return 0, &CustomMaterialError{
+			Material: m.label,
+			Message:  fmt.Sprintf("got %d instance buffers, want %d", len(instanceBuffers), len(m.instanceLayouts)),
+			Err:      ErrInvalidInstanceAttribute,
+		}
+	}
+	var count uint32
+	for i, buf := range instanceBuffers {
+		if buf == nil || !buf.Valid() {
+			return 0, &CustomMaterialError{
+				Material: m.label,
+				Message:  fmt.Sprintf("instance buffer %d is nil or invalid", i),
+				Err:      ErrInvalidInstanceAttribute,
+			}
+		}
+		if !buf.layout.Equal(m.instanceLayouts[i]) {
+			return 0, &CustomMaterialError{
+				Material: m.label,
+				Message:  fmt.Sprintf("instance buffer %d layout does not match material InstanceLayouts[%d]", i, i),
+				Err:      ErrInvalidInstanceAttribute,
+			}
+		}
+		c := buf.Count()
+		if i == 0 {
+			count = c
+		} else if c != count {
+			return 0, &CustomMaterialError{
+				Material: m.label,
+				Message:  fmt.Sprintf("instance buffer %d count %d does not match buffer 0 count %d", i, c, count),
+				Err:      ErrInvalidInstanceAttribute,
+			}
+		}
+	}
+	return count, nil
+}
+
+// BindInstanced validates instanceBuffers against m's declared [CustomShaderDesc].InstanceLayouts, binds m and slots 1..N on pass, and returns the common instance count. Callers with a custom [CustomShaderDesc].VertexLayout can then bind slot 0 and record their own instanced draw.
+func (m *CustomMaterial) BindInstanced(pass *gpu.RenderPass, instanceBuffers ...*InstancedAttributeBuffer) (uint32, error) {
+	if pass == nil {
+		return 0, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if !m.Valid() {
+		return 0, &CustomMaterialError{Material: m.label, Message: "material is not valid"}
+	}
+	count, err := m.validateInstanceBuffers(instanceBuffers)
+	if err != nil {
+		return 0, err
+	}
+	m.Bind(pass)
+	for i, buf := range instanceBuffers {
+		pass.SetVertexBuffer(uint32(i+1), buf.buf, 0)
+		buf.boundInFrame = true
+	}
+	return count, nil
+}
+
+// DrawInstanced validates mesh and instanceBuffers against m's compiled vertex and instance stream layouts, binds m, slot 0 (mesh), and slots 1..N (instanceBuffers), and records one instanced draw call on pass. If the common instance count is 0 it returns nil without recording a draw.
+func (m *CustomMaterial) DrawInstanced(pass *gpu.RenderPass, mesh *GPUMesh, instanceBuffers ...*InstancedAttributeBuffer) error {
+	if pass == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if !m.Valid() {
+		return &CustomMaterialError{Material: m.label, Message: "material is not valid"}
+	}
+	if mesh == nil || !mesh.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid GPU mesh"}
+	}
+	if m.meshLayoutKind != instancedMeshStandard {
+		return &CustomMaterialError{
+			Material: m.label,
+			Message:  "material VertexLayout does not match GPUMesh (MeshVertexLayout)",
+			Err:      ErrInvalidInstanceAttribute,
+		}
+	}
+	count, err := m.validateInstanceBuffers(instanceBuffers)
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return nil
+	}
+	m.Bind(pass)
+	mesh.Bind(pass)
+	for i, buf := range instanceBuffers {
+		pass.SetVertexBuffer(uint32(i+1), buf.buf, 0)
+		buf.boundInFrame = true
+	}
+	if mesh.indices != nil {
+		pass.DrawIndexedInstanced(mesh.indexCount, count, 0, 0, 0)
+		return nil
+	}
+	pass.DrawInstanced(mesh.vertexCount, count, 0, 0)
+	return nil
+}
+
+// DrawColoredInstanced validates a [GPUColoredMesh] and instanceBuffers against a material compiled with [ColoredVertexLayout], binds slot 0 and slots 1..N, and records one instanced draw call on pass.
+func (m *CustomMaterial) DrawColoredInstanced(pass *gpu.RenderPass, mesh *GPUColoredMesh, instanceBuffers ...*InstancedAttributeBuffer) error {
+	if pass == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if !m.Valid() {
+		return &CustomMaterialError{Material: m.label, Message: "material is not valid"}
+	}
+	if mesh == nil || !mesh.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid GPU colored mesh"}
+	}
+	if m.meshLayoutKind != instancedMeshColored {
+		return &CustomMaterialError{
+			Material: m.label,
+			Message:  "material VertexLayout does not match GPUColoredMesh (ColoredVertexLayout)",
+			Err:      ErrInvalidInstanceAttribute,
+		}
+	}
+	count, err := m.validateInstanceBuffers(instanceBuffers)
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return nil
+	}
+	m.Bind(pass)
+	mesh.Bind(pass)
+	for i, buf := range instanceBuffers {
+		pass.SetVertexBuffer(uint32(i+1), buf.buf, 0)
+		buf.boundInFrame = true
+	}
+	if mesh.indices != nil {
+		pass.DrawIndexedInstanced(mesh.indexCount, count, 0, 0, 0)
+		return nil
+	}
+	pass.DrawInstanced(mesh.vertexCount, count, 0, 0)
+	return nil
+}
+
+// DrawInstancedGeometry validates geom against m's vertex and instance stream layouts, binds m, and draws geom on pass.
+func (m *CustomMaterial) DrawInstancedGeometry(pass *gpu.RenderPass, geom *InstancedBufferGeometry) error {
+	if pass == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if !m.Valid() {
+		return &CustomMaterialError{Material: m.label, Message: "material is not valid"}
+	}
+	if err := m.validateInstancedGeometry(geom); err != nil {
+		return err
+	}
+	count, err := geom.InstanceCount()
+	if err != nil {
+		return &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
+	}
+	if count == 0 {
+		return nil
+	}
+	m.Bind(pass)
+	geom.bindUnchecked(pass)
+	geom.drawUnchecked(pass, 0, count)
+	return nil
+}
+
+// DrawInstancedGeometryRange validates geom and [firstInstance, firstInstance+instanceCount) against m's vertex and instance stream layouts, binds m, and records one instanced draw call on pass.
+func (m *CustomMaterial) DrawInstancedGeometryRange(pass *gpu.RenderPass, geom *InstancedBufferGeometry, firstInstance, instanceCount uint32) error {
+	if pass == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if !m.Valid() {
+		return &CustomMaterialError{Material: m.label, Message: "material is not valid"}
+	}
+	if err := m.validateInstancedGeometry(geom); err != nil {
+		return err
+	}
+	if geom.strictCount {
+		first := geom.streams[0].Count()
+		for i := 1; i < len(geom.streams); i++ {
+			if c := geom.streams[i].Count(); c != first {
+				err := fmt.Errorf("%w: instance stream %d count %d does not match stream 0 count %d", ErrInvalidInstanceAttribute, i, c, first)
+				return &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
+			}
+		}
+	}
+	end := uint64(firstInstance) + uint64(instanceCount)
+	for i, s := range geom.streams {
+		if end > uint64(s.Count()) {
+			err := fmt.Errorf("%w: draw range [%d, %d) exceeds stream %d count %d", ErrInvalidInstanceAttribute, firstInstance, end, i, s.Count())
+			return &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
+		}
+	}
+	if instanceCount == 0 {
+		return nil
+	}
+	m.Bind(pass)
+	geom.bindUnchecked(pass)
+	geom.drawUnchecked(pass, firstInstance, instanceCount)
+	return nil
+}
+
+func (m *CustomMaterial) validateInstancedGeometry(geom *InstancedBufferGeometry) error {
+	if geom == nil || !geom.Valid() {
+		return &CustomMaterialError{
+			Material: m.label,
+			Message:  "instanced geometry is nil or invalid",
+			Err:      ErrInvalidInstanceAttribute,
+		}
+	}
+	if m.meshLayoutKind != geom.meshKind || !vertexBufferLayoutEqual(m.vertexLayout, geom.meshLayout) {
+		return &CustomMaterialError{
+			Material: m.label,
+			Message:  "instanced geometry mesh vertex layout does not match material VertexLayout",
+			Err:      ErrInvalidInstanceAttribute,
+		}
+	}
+	if len(m.instanceLayouts) != len(geom.streams) {
+		return &CustomMaterialError{
+			Material: m.label,
+			Message:  fmt.Sprintf("instanced geometry has %d streams, material expects %d", len(geom.streams), len(m.instanceLayouts)),
+			Err:      ErrInvalidInstanceAttribute,
+		}
+	}
+	for i, s := range geom.streams {
+		if !s.layout.Equal(m.instanceLayouts[i]) {
+			return &CustomMaterialError{
+				Material: m.label,
+				Message:  fmt.Sprintf("instanced geometry stream %d layout does not match material InstanceLayouts[%d]", i, i),
+				Err:      ErrInvalidInstanceAttribute,
+			}
+		}
+	}
+	return nil
+}
+
+func classifyCustomMeshLayout(vb gpu.VertexBufferLayout) instancedMeshKind {
+	if vertexBufferLayoutEqual(vb, MeshVertexLayout()) {
+		return instancedMeshStandard
+	}
+	if vertexBufferLayoutEqual(vb, ColoredVertexLayout()) {
+		return instancedMeshColored
+	}
+	return instancedMeshCustom
+}
+
 // ParamOffset returns the std140 byte offset of the uniform parameter named name, or (0, false) if absent or not a uniform parameter.
 func (m *CustomMaterial) ParamOffset(name string) (int, bool) {
 	if m == nil {
@@ -1387,6 +1689,7 @@ func (m *CustomMaterial) createBindGroup(dev *gpu.Device) (*gpu.BindGroup, error
 type preparedCustomShader struct {
 	params          []ShaderParamDesc
 	layout          CustomUniformLayout
+	vertexBuffers   []gpu.VertexBufferLayout
 	wgsl            string
 	vertexEntry     string
 	fragmentEntry   string
@@ -1425,17 +1728,36 @@ func prepareCustomShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 		}
 	}
 
+	baseLayout := MeshVertexLayout()
+	if desc.VertexLayout != nil {
+		baseLayout = *desc.VertexLayout
+	}
+	vertexBuffers, err := CombineVertexLayouts(baseLayout, desc.InstanceLayouts...)
+	if err != nil {
+		return preparedCustomShader{}, &CustomMaterialError{
+			Material: desc.Label,
+			Message:  err.Error(),
+			Err:      err,
+		}
+	}
+
+	var prep preparedCustomShader
 	switch desc.Language {
 	case ShaderWGSL:
-		return prepareWGSLShader(desc)
+		prep, err = prepareWGSLShader(desc)
 	case ShaderKage:
-		return prepareKageShader(desc)
+		prep, err = prepareKageShader(desc)
 	default:
 		return preparedCustomShader{}, &CustomMaterialError{
 			Material: desc.Label,
 			Message:  fmt.Sprintf("unsupported shader language %s", desc.Language),
 		}
 	}
+	if err != nil {
+		return preparedCustomShader{}, err
+	}
+	prep.vertexBuffers = vertexBuffers
+	return prep, nil
 }
 
 func prepareWGSLShader(desc CustomShaderDesc) (preparedCustomShader, error) {
@@ -1673,7 +1995,7 @@ func buildCustomPipelineDesc(dev *gpu.Device, desc CustomShaderDesc, prep prepar
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: prep.vertexEntry},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: prep.fragmentEntry},
 		Layouts:       layouts,
-		VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
+		VertexBuffers: prep.vertexBuffers,
 		Primitive: gpu.PrimitiveState{
 			Topology:  gpu.TopologyTriangleList,
 			FrontFace: desc.FrontFace,
