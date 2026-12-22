@@ -402,6 +402,8 @@ type handleEntry struct {
 	furs []gpuFur
 	// lines are the GPU line meshes setupHandleLines made for the handle's line drawables.
 	lines []gpuLineItem
+	// pointClouds are the GPU point clouds setupHandlePointClouds made for the handle's point cloud drawables.
+	pointClouds []gpuPointCloudItem
 	// labels3D and sprites3D are the GPU resources setupHandleBillboards made for the handle's label3d and sprite3d objects.
 	labels3D  []gpuLabel3D
 	sprites3D []gpuSprite3D
@@ -574,6 +576,7 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	r.releaseHandleBillboards(he)
 	r.releaseHandleFurs(he)
 	r.releaseHandleLines(he)
+	r.releaseHandlePointClouds(he)
 	clear(he.occluders)
 	he.occluders = he.occluders[:0]
 	he.drawableCount = 0
@@ -922,6 +925,11 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 	}
 	if len(b.Lines) > 0 {
 		if err := r.setupHandleLines(slot, b.Lines); err != nil {
+			return rollback(err)
+		}
+	}
+	if len(b.PointClouds) > 0 {
+		if err := r.setupHandlePointClouds(slot, b.PointClouds); err != nil {
 			return rollback(err)
 		}
 	}
