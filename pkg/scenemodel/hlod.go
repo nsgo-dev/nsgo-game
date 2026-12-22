@@ -248,8 +248,7 @@ func (r *SceneHLODResult) ApplyToSceneDoc(doc *sceneformat.SceneDoc, layerName s
 // exports each proxy as a deterministic `.glb`, and computes matching `VisibilityFadeDependencies`
 // wiring metadata.
 //
-// Hidden/disabled (unless IncludeHidden is set), skinned, morph-targeted, cloth, shadow-only,
-// alpha-blended, transmissive, custom-shader, and SkipObjectIDs drawables are excluded cleanly.
+// Hidden/disabled (unless IncludeHidden is set), skinned, morph-targeted, instanced (Drawable.Instances), cloth, shadow-only, alpha-blended, transmissive, custom-shader, and SkipObjectIDs drawables are excluded cleanly.
 func BakeSceneHLOD(b *Built, opts SceneHLODOptions) (*SceneHLODResult, error) {
 	if b == nil {
 		return nil, fmt.Errorf("%w: nil Built scene", render3d.ErrInvalidHLOD)
@@ -302,7 +301,8 @@ func BakeSceneHLOD(b *Built, opts SceneHLODOptions) (*SceneHLODResult, error) {
 			bk.ineligible = true
 			continue
 		}
-		if d.Skin != nil || len(d.morphRawNames) > 0 || d.Shadow == render3d.ShadowOnly {
+		// An instanced drawable draws its parts at every instance, but a proxy part holds one copy at the node, so its object stays out of HLOD rather than being replaced by a single copy at distance.
+		if d.Skin != nil || len(d.morphRawNames) > 0 || d.Shadow == render3d.ShadowOnly || d.Instances != nil {
 			bk.ineligible = true
 			continue
 		}

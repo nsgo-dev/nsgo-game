@@ -6,6 +6,7 @@ import (
 	"image"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -290,5 +291,47 @@ func TestExportGLBKeepsMeshGPUInstancing(t *testing.T) {
 		if got.Components != 4 || got.ComponentType != gltf.ComponentFloat || !slices.Equal(got.Data, want) {
 			t.Fatalf("Flatten %v: _COLOR %+v, want %v", flatten, got, want)
 		}
+	}
+}
+
+func TestExportUSDZWritesEveryInstance(t *testing.T) {
+	glb, _ := instancedBoxGLB(t, []math3d.Vec3{{X: -3}, {}, {X: 3}}, nil, []math3d.Vec4{{X: 1, W: 1}, {Y: 1, W: 1}, {Z: 1, W: 1}})
+	built := buildInstanced(t, glb, false)
+	for _, flatten := range []bool{false, true} {
+		var report scenemodel.ExportReport
+		var buf bytes.Buffer
+		if err := scenemodel.ExportUSDZ(built, &buf, scenemodel.USDZExportOptions{Flatten: flatten, Report: &report}); err != nil {
+			t.Fatalf("Flatten=%v: ExportUSDZ: %v", flatten, err)
+		}
+		_, usda := verifyUSDZZipContract(t, buf.Bytes())
+		if got := strings.Count(usda, "def Mesh "); got != 3 || report.Meshes != 3 {
+			t.Errorf("Flatten=%v: %d Mesh prims, report.Meshes = %d, want 3 and 3", flatten, got, report.Meshes)
+		}
+		for _, want := range []string{`def Xform "Rocks_Instance_0"`, `def Xform "Rocks_Instance_2"`, "xformOp:translate = (-3, 0, 0)", "xformOp:translate = (3, 0, 0)"} {
+			if !strings.Contains(usda, want) {
+				t.Errorf("Flatten=%v: stage lacks %q", flatten, want)
+			}
+		}
+		if !slices.ContainsFunc(report.Skipped, func(s scenemodel.ExportSkipped) bool {
+			return s.Kind == "custom_attribute" && s.Target == "rocks" && strings.Contains(s.Detail, scenemodel.InstanceColorAttribute)
+		}) {
+			t.Errorf("Flatten=%v: Skipped = %+v, want a custom_attribute entry for %s", flatten, report.Skipped, scenemodel.InstanceColorAttribute)
+		}
+	}
+}
+
+func TestBakeSceneHLODSkipsInstancedObject(t *testing.T) {
+	glb, _ := instancedBoxGLB(t, []math3d.Vec3{{X: -3}, {X: 3}}, nil, nil)
+	built := buildInstanced(t, glb, false)
+	res, err := scenemodel.BakeSceneHLOD(built, scenemodel.SceneHLODOptions{
+		Cluster: render3d.HLODClusterOptions{CellSize: 20, MinClusterObjects: 1},
+		Bake:    render3d.HLODBakeOptions{ReductionRatio: 1, AtlasSize: 64},
+		SkipGLB: true,
+	})
+	if err != nil {
+		t.Fatalf("BakeSceneHLOD: %v", err)
+	}
+	if len(res.Clusters) != 0 || !slices.Equal(res.SkippedObjectIDs, []string{"rocks"}) {
+		t.Fatalf("Clusters = %d, SkippedObjectIDs = %v, want no cluster and [rocks]", len(res.Clusters), res.SkippedObjectIDs)
 	}
 }

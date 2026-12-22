@@ -81,11 +81,7 @@ type USDZExportOptions struct {
 	JPEGQuality int
 }
 
-// ExportUSDZ writes the built scene b to w as a deterministic, uncompressed
-// (Store, method 0), 64-byte-aligned USDZ archive suitable for Apple AR Quick
-// Look, RealityKit, and OpenUSD tools. The first entry is the root OpenUSD
-// ASCII (.usda) layer followed by deduplicated embedded PNG/JPEG textures under
-// textures/.
+// ExportUSDZ writes the built scene b to w as a deterministic, uncompressed (Store, method 0), 64-byte-aligned USDZ archive suitable for Apple AR Quick Look, RealityKit, and OpenUSD tools. The first entry is the root OpenUSD ASCII (.usda) layer followed by deduplicated embedded PNG/JPEG textures under textures/. An instanced drawable (Drawable.Instances) is written as one copy of its parts per instance, each under an Xform holding the instance's transform.
 func ExportUSDZ(b *Built, w io.Writer, opts USDZExportOptions) error {
 	if b == nil {
 		return errors.New("scenemodel: nil Built")
@@ -546,7 +542,7 @@ func (e *usdzExporter) visitHierarchical(w *strings.Builder, n *scene3d.Node, in
 
 	// Single-part drawable: emit directly as def Mesh (UsdGeomMesh is Xformable
 	// and can host children), preserving 1-to-1 node count on round-trip.
-	if drawable != nil && len(drawable.Parts) == 1 {
+	if drawable != nil && len(drawable.Parts) == 1 && drawable.Instances == nil {
 		p := &drawable.Parts[0]
 		matPath, err := e.exportMaterial(p)
 		if err != nil {
@@ -576,7 +572,11 @@ func (e *usdzExporter) visitHierarchical(w *strings.Builder, n *scene3d.Node, in
 		return err
 	}
 	childNames := map[string]bool{}
-	if drawable != nil {
+	if drawable != nil && drawable.Instances != nil {
+		if err := e.writeInstanceParts(w, drawable, primName, indent+1, childNames); err != nil {
+			return err
+		}
+	} else if drawable != nil {
 		for pi := range drawable.Parts {
 			p := &drawable.Parts[pi]
 			matPath, err := e.exportMaterial(p)
@@ -615,7 +615,7 @@ func (e *usdzExporter) visitFlattened(w *strings.Builder, n *scene3d.Node, rootN
 		primName := uniqueUSDChildName(rawName, "Node", rootNames)
 		e.report.Nodes++
 		pad := "    "
-		if len(d.Parts) == 1 {
+		if len(d.Parts) == 1 && d.Instances == nil {
 			p := &d.Parts[0]
 			matPath, err := e.exportMaterial(p)
 			if err != nil {
@@ -636,8 +636,15 @@ func (e *usdzExporter) visitFlattened(w *strings.Builder, n *scene3d.Node, rootN
 				return err
 			}
 			childNames := map[string]bool{}
-			for pi := range d.Parts {
-				p := &d.Parts[pi]
+			parts := d.Parts
+			if d.Instances != nil {
+				if err := e.writeInstanceParts(w, d, primName, 2, childNames); err != nil {
+					return err
+				}
+				parts = nil
+			}
+			for pi := range parts {
+				p := &parts[pi]
 				matPath, err := e.exportMaterial(p)
 				if err != nil {
 					return fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
@@ -657,6 +664,39 @@ func (e *usdzExporter) visitFlattened(w *strings.Builder, n *scene3d.Node, rootN
 		if err := e.visitFlattened(w, c, rootNames); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// writeInstanceParts writes the parts of d, an instanced drawable (Drawable.Instances), once per instance, each copy under an Xform prim named <primName>_Instance_<i> that holds the instance's transform in the space of d's node, so the stage shows every copy Renderer draws. Instance attributes such as _COLOR have no USD counterpart here and are recorded in the report as skipped "custom_attribute" entries.
+func (e *usdzExporter) writeInstanceParts(w *strings.Builder, d *Drawable, primName string, indent int, names map[string]bool) error {
+	pad := strings.Repeat("    ", indent)
+	cpad := strings.Repeat("    ", indent+1)
+	for ii, t := range d.Instances.Transforms {
+		instName := uniqueUSDChildName(fmt.Sprintf("%s_Instance_%d", primName, ii), "Instance", names)
+		fmt.Fprintf(w, "%sdef Xform %q\n%s{\n", pad, instName, pad)
+		if err := e.writeTransformOps(w, t, nil, indent+1, instName); err != nil {
+			return err
+		}
+		partNames := map[string]bool{}
+		for pi := range d.Parts {
+			p := &d.Parts[pi]
+			matPath, err := e.exportMaterial(p)
+			if err != nil {
+				return fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
+			}
+			partName := uniqueUSDChildName(fmt.Sprintf("%s_Part_%d", instName, pi), "Part", partNames)
+			fmt.Fprintf(w, "%sdef Mesh %q (\n%s    prepend apiSchemas = [\"MaterialBindingAPI\"]\n%s)\n%s{\n", cpad, partName, cpad, cpad, cpad)
+			if err := e.writeMeshGeometry(w, p, matPath, indent+2); err != nil {
+				return fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
+			}
+			fmt.Fprintf(w, "%s}\n", cpad)
+			e.report.Meshes++
+		}
+		fmt.Fprintf(w, "%s}\n", pad)
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.Instances.Custom)) {
+		e.addSkip("custom_attribute", d.Object, "instance attribute "+name+" is not exported to USDZ")
 	}
 	return nil
 }
