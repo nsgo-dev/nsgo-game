@@ -389,6 +389,7 @@ func TestDecodeEventRefusesMalformedLines(t *testing.T) {
 		`{"v":1,"session":"s","type":"a","x":0,"y":0,"z":0}`,
 		`{"v":1,"t":-1,"session":"s","type":"a","x":0,"y":0,"z":0}`,
 		`{"v":1,"t":1e300,"session":"s","type":"a","x":0,"y":0,"z":0}`,
+		`{"v":1,"t":9223372036.854776,"session":"s","type":"a","x":0,"y":0,"z":0}`,
 		`{"v":1,"t":0,"type":"a","x":0,"y":0,"z":0}`,
 		`{"v":1,"t":0,"session":"a/b","type":"a","x":0,"y":0,"z":0}`,
 		`{"v":1,"t":0,"session":"s","x":0,"y":0,"z":0}`,
@@ -407,5 +408,34 @@ func TestDecodeEventRefusesMalformedLines(t *testing.T) {
 	}
 	if _, err := ReadEvents(nil); err == nil {
 		t.Error("ReadEvents accepted a nil reader")
+	}
+	ev, err := DecodeEvent([]byte(`{"v":1,"t":9223372035,"session":"s","type":"a","x":0,"y":0,"z":0}`))
+	// float64 seconds keep this time to within a microsecond; the check is that it does not wrap negative.
+	if err != nil || ev.Time < 9223372035*time.Second-time.Microsecond {
+		t.Errorf("DecodeEvent of a time near the largest Duration = %+v, %v", ev, err)
+	}
+}
+
+func TestRecordRefusesLinesReadEventsWouldRefuse(t *testing.T) {
+	var out bytes.Buffer
+	log, err := NewEventLog(&out, EventLogOptions{Session: "s", FlushBytes: 4 * maxEventLineBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := len(`{"v":1,"t":0,"session":"s","type":"a","x":0,"y":0,"z":0,"fields":{"p":""}}` + "\n")
+	if err := log.Record("a", math3d.Vec3{}, map[string]any{"p": strings.Repeat("x", maxEventLineBytes-base+1)}); err == nil {
+		t.Fatal("Record accepted a line longer than ReadEvents reads")
+	}
+	if err := log.Record("a", math3d.Vec3{}, map[string]any{"p": strings.Repeat("x", maxEventLineBytes-base)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != maxEventLineBytes {
+		t.Fatalf("log is %d bytes, want the one line of %d", out.Len(), maxEventLineBytes)
+	}
+	if events, err := ReadEvents(&out); err != nil || len(events) != 1 {
+		t.Fatalf("ReadEvents = %d events, %v", len(events), err)
 	}
 }
