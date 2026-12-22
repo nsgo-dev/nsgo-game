@@ -1670,9 +1670,17 @@ textBatch.Draw(pass)
 
 ## 实例化网格与 MultiMesh
 
-`InstanceBuffer` 保存可增长的实例步进顶点缓冲。每条 84 字节记录包含列主序模型矩阵、RGBA8 颜色和四个自定义浮点值。使用 `Write(transforms, colors, custom)` 填充，并通过 `GPUMesh.DrawInstanced(pass, instances, first, count)` 绘制一个前缀。在顶点槽位 1 使用 `InstancedMeshLayout`，槽位 0 仍使用 `MeshVertexLayout`。颜色和自定义数据切片为空时分别使用白色和零值，稳态上传会复用暂存空间。
+`InstanceBuffer` 保存可增长的实例步进顶点缓冲。每条 84 字节记录包含列主序模型矩阵、RGBA8 颜色和四个自定义浮点值。使用 `Write(transforms, colors, custom)` 填充，用 `UpdateRange(first, transforms, colors, custom)` 仅在字节偏移 `uint64(first)*InstanceStride` 处原地更新修改子区间，并通过 `GPUMesh.DrawInstanced(pass, instances, first, count)` 绘制一个前缀。在顶点槽位 1 使用 `InstancedMeshLayout`，槽位 0 仍使用 `MeshVertexLayout`。颜色和自定义数据切片为空时分别使用白色和零值，稳态上传会复用暂存空间，扩容淘汰的旧 GPU 缓冲延迟至 `BeginFrame()` 或 `Close()` 时释放。
 
-`MultiMesh` 将网格、变换、可选的每实例颜色与自定义值以及可见前缀放在一起。`WriteMultiMesh` 可将其转换到 `InstanceBuffer`，让植被、网格瓦片和重复道具共享一次网格绘制。`DefaultInstanceStreamLayout` 以 `InstanceStreamLayout` 形式暴露相同的 84 字节布局。
+`MultiMesh` 将网格、变换、可选的每实例颜色、自定义值、逐实例 `Visible` 可见性标志（省略或短于 `Transforms` 时默认可见）以及可见前缀放在一起。`Bounds(localBounds)` 计算所有可见有限实例的世界空间合并包围盒，`CullFrustum(frustum, localBounds, outIndices)` 执行稳态零分配逐实例视锥剔除，`WriteMultiMesh` 则将可见实例上传到 `InstanceBuffer`。`DefaultInstanceStreamLayout` 以 `InstanceStreamLayout` 形式暴露相同的 84 字节布局。
+
+### 动态多几何体合批（`BatchedMesh`）与 `scenemodel` 自动批次实例化
+
+当场景包含大量共享同一材质和顶点布局（`MeshVertexLayout` + `InstancedMeshLayout`）且可独立移动、变色或显隐的不同几何体时，`NewBatchedMesh` 可将异构几何体打包到共享可增长顶点/索引池并配合动态 `InstanceBuffer` 绘制（#4288）：
+
+- **动态几何体内存池**：`AddGeometry`、`SetGeometryAt`（新数据适配原区间时原地覆盖，否则无感重定位）与 `DeleteGeometry`（通过合并空闲链表回收区间并确定性失效关联实例）支持索引与非索引网格，支持 `gpu.IndexUint16`（按 4 字节对齐分配，当几何体顶点数超过 65,535 时自动升级为 `gpu.IndexUint32`）与 `gpu.IndexUint32` 索引池，增删改不会重建其他几何体。
+- **逐实例更新与零分配视锥剔除**：`AddInstance`、`DeleteInstance`、`SetMatrixAt`、`SetColorAt`、`SetCustomAt`、`SetVisibleAt` 与 `Bounds` 管理动态实例状态。`Prepare(frustum)` / `CullFrustum(frustum)` 使用变换后的几何体 AABB 对活跃可见实例做视锥剔除（跳过隐藏、已删与非有限变换），按几何体及绕序符号（正面 CCW 在前，负行列式镜像 CW 在后）稳态零分配压缩存活实例，并通过 `DrawPrepared` / `Draw`（或用于背面剔除镜像变换的 `DrawPreparedWithPipelines` / `DrawWithPipelines`）对每个可见几何体仅发出一次 `DrawIndexedInstanced`。每帧调用 `BeginFrame()` 回收扩容或索引升级淘汰的旧缓冲。
+- **`scenemodel.Renderer` 自动 `RenderPlan.Batches` 实例化**：`Renderer.DrawOpaque` 会自动把符合条件的多实例 `RenderPlan.Batches`（相同网格、材质纹理与 uniform 标量、绕序符号、混合/剔除/深度状态，且非蒙皮/非自定义着色器）通过复用 `InstanceBuffer` 与 `GPUMesh.DrawInstanced` 提交，覆盖 `ShadingLit`、`ShadingUnlit`、`ShadingDepth` 与 `ShadingNormal`，同时为 `ShadingObjectID` 保留逐对象 ID 绘制。可通过 `Renderer.OpaqueBatchStats()` 查看绘制调用统计、调用 `Renderer.BeginFrame()` 回收扩容旧缓冲，或通过 `Renderer.SetDisableBatchInstancing` 开关自动合批。
 
 ### 自定义逐实例顶点属性（`InstancedAttributeBuffer`、`InstancedBufferGeometry`）
 
