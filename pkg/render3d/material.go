@@ -190,6 +190,13 @@ func (m Material) UsesExtensions() bool {
 		(m.IOR != 0 && m.IOR != DefaultMaterialIOR)
 }
 
+// WithHooks compiles a built-in glTF 2.0 metallic-roughness PBR material extended with structured WGSL [PBRShaderHooks] (vertex hook, surface hook, typed custom parameters, and a matching hooked shadow caster pipeline) using m as its initial PBR parameters.
+func (m Material) WithHooks(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefaults, hooks PBRShaderHooks, opts HookedPBRMaterialOptions) (*HookedPBRMaterial, error) {
+	opts.Material = m
+	opts.Hooks = hooks
+	return NewHookedPBRMaterial(cx, dev, defaults, opts)
+}
+
 func dielectricF0FromIOR(ior float32) float32 {
 	if ior <= 0 {
 		return dielectricF0

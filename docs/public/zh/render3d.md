@@ -704,13 +704,54 @@ pass.SetBindGroup(render3d.PBRDrawGroup, draw.BindGroup())
 mat.Draw(pass, mesh) // 设置管线、绑定 @group(1) 并绘制网格
 ```
 
-- **声明式参数类型与 std140 布局**：支持 `ParamFloat`（`f32`）、`ParamVec2`（`vec2<f32>`）、`ParamVec3`（`vec3<f32>`）、`ParamVec4` / `ParamColor`（`vec4<f32>`）、`ParamInt`（`i32`）、`ParamBool`（`u32`，`0`/`1`，满足可移植 uniform 结构体约束）和 `ParamTexture`（`texture_2d<f32>` 与 `<name>_sampler`）。所有非纹理参数按声明顺序以 WGSL/std140 对齐规则打包至 `@group(1) @binding(0)`（`material`，可通过 `ComputeUniformLayout`、`ParamOffset`、`UniformSize` 查询），纹理与采样器紧随其后（`ParamBinding`）。float、int 或 bool 参数不能紧跟在 `ParamVec3` 之后：WGSL 会把下一个标量放进 vec3 的最后 4 字节，而 NSGo 的 Metal 后端把 `vec3` 结构体成员补齐到 16 字节；请把它声明在 vec3 之前或 vec2/vec4 之后，或改用 `ParamVec4`。未绑定的纹理槽位自动使用 1×1 占位纹理（默认不透明白色，可通过 `ShaderParamDesc.Default` 自定义）。
+- **声明式参数类型与 std140 布局**：支持 `ParamFloat`（`f32`）、`ParamVec2`（`vec2<f32>`）、`ParamVec3`（`vec3<f32>`）、`ParamVec4` / `ParamColor`（`vec4<f32>`）、`ParamInt`（`i32`）、`ParamBool`（`u32`，`0`/`1`，满足可移植 uniform 结构体约束）、`ParamMat3`（`mat3x3<f32>`，16 字节对齐、每列步长 16 字节、std140 总大小 48 字节）、`ParamMat4`（`mat4x4<f32>`，64 字节）、`ParamTexture`（`texture_2d<f32>` 与 `<name>_sampler`）以及 `ParamStorageBuffer`（只读 `var<storage, read>`，仅限 WGSL，每阶段最多 `MaxCustomStorageBuffers` = 8 个，受 `gpu.Features.StorageBuffers` 门控，默认元素类型 `array<vec4<f32>>`，可通过 `ShaderParamDesc.StorageType` 自定义）。所有非纹理、非存储缓冲参数按声明顺序以 WGSL/std140 对齐规则打包至 `@group(1) @binding(0)`（`material`，可通过 `ComputeUniformLayout`、`ParamOffset`、`UniformSize` 查询），随后依次为纹理/采样器对（`ParamBinding`）与只读存储缓冲（`ParamStorageBinding`）。float、int 或 bool 参数不能紧跟在 `ParamVec3` 之后：WGSL 会把下一个标量放进 vec3 的最后 4 字节，而 NSGo 的 Metal 后端把 `vec3` 结构体成员补齐到 16 字节；请把它声明在 vec3 之前或 vec2/vec4/矩阵之后，或改用 `ParamVec4`。未绑定的纹理槽位自动使用 1×1 占位纹理（默认不透明白色，可通过 `ShaderParamDesc.Default` 自定义），未绑定的存储缓冲槽位自动使用全零 64 字节只读占位缓冲。
 - **WGSL 与 Kage 着色器**：`ShaderWGSL` 在设置了 `CameraLayout` 且源码未在 `@group(0)` 中声明任何绑定时前置 `CameraWGSL`，并前置生成的 `MaterialParams` 与纹理绑定声明，除非设置 `ManualBindings: true`（此时由源码自行声明 `@group(1)`）。`ShaderKage` 解析 Kage 的 `var <Name> float|vec2|vec3|vec4|int|bool` 声明、辅助函数以及 `func Surface(uv vec2, normal vec3, worldPos vec3) vec4`（或 `func Fragment(dst vec4, pos vec2) vec4`），翻译为可移植 WGSL，支持 `sample(<tex>, uv)` 与 `image0At(uv)` 采样。`Prelude` 把调用方的 WGSL 放在生成的声明之后；Kage 内置函数 `sceneDecals(worldPos, normal, rgb)` 调用 `Prelude` 声明的 `scene_decals_draw` 并传入 `pbr_draw.visibility`，因此还需要 `DrawLayout`（`scenemodel` 为[场景贴花](scenemodel.md#自定义着色器材质)提供这两者）。与 2D Kage 不同，`Fragment` 的 `pos` 是网格的归一化 UV 而不是纹素坐标，`dst` 是片元的帧缓冲位置，`imageNAt` 使用纹理的采样器（默认线性重复）采样，因此超出图像范围时会环绕，而不是返回透明。
 - **位置与光照**：未设置 `DrawLayout` 时，Kage 顶点阶段原样传递位置与法线，`worldPos` 与 `normal` 处于物体空间，网格绘制在其顶点所在的位置。将 `DrawLayout` 设为 `PBRDrawBuffer` 的布局并在 `PBRDrawGroup`（group 2）绑定其绑定组后，Kage 着色器会用 `PBRDrawUniform` 的模型矩阵变换位置、用其法线矩阵变换法线，`worldPos` 与 `normal` 即处于世界空间；WGSL 着色器则像 `LitPBRWGSL` 一样自行声明该块。`ExtraLayout` 为着色器自行声明的绑定增加 group 3，例如用 `LightWGSLForGroup(3)` 声明的 `GPULightBuffer`（`LightWGSL` 使用的 group 1 已被材质占用），或用 `ShadowWGSL` 声明的 `DirectionalShadowMap`；它要求同时设置 `DrawLayout`。`Bind` 与 `Draw` 只绑定 group 1，group 0、2、3 由调用方绑定。
-- **纹理切换**：`Sync` 会保留最近绑定的 8 种纹理/采样器组合的绑定组，因此在少量纹理之间交替（序列帧动画、乒乓渲染目标）时会复用它们而不产生分配；循环使用的不同纹理多于这个数量时，每次切换都会创建一个绑定组。
-- **严格校验与全后端编译检查**：强类型设置方法（`SetFloat`、`SetVec2`、`SetVec3`、`SetVec4`、`SetColor`、`SetInt`、`SetBool`、`SetTexture`）及原子批量更新 `ApplyMap` 会拒绝未知参数名、类型不匹配、非有限数值（`NaN`/`Inf`）以及超出 `Min`/`Max` 范围的值，返回 `*CustomMaterialError`，它同时匹配 `ErrInvalidCustomMaterial` 与 `ErrInvalidMaterial`。其 `Line` 是源码行号，由 Kage 翻译出的代码中的 WGSL 错误也同样如此。`ApplyMap` 与采样器为 nil 的 `SetTexture` 一样，使用默认采样器绑定纹理。`CompileCheck` / `CompileCheckDesc` 无需打开 `gpu.View` 即可验证着色器在 MSL、HLSL、GLSL 3.30、GLSL ES 3.00（WebGL 2 / Android）与 WGSL 全部后端上的管线编译。`ByteSize` 为 `RenderStats` 与 `Budget` 报告 uniform 缓冲与占位纹理的大小。
+- **纹理与存储缓冲切换**：`Sync` 会保留最近绑定的 8 种纹理/采样器/存储缓冲组合的绑定组，因此在少量资源之间交替（序列帧动画、乒乓渲染目标或计算着色器输出）时会复用它们而不产生分配；被淘汰的绑定组会延迟退休，在 `BeginFrame` 或 `Close` 时释放，不在编码器中途关闭。
+- **严格校验与全后端编译检查**：强类型设置方法（`SetFloat`、`SetVec2`、`SetVec3`、`SetVec4`、`SetColor`、`SetInt`、`SetBool`、`SetMat3`、`SetMat4`、`SetTexture`、`SetStorageBuffer`）及原子批量更新 `ApplyMap` 会拒绝未知参数名、类型不匹配、非有限数值（`NaN`/`Inf`）、缺少 `gpu.UsageStorage` 标志的缓冲以及超出 `Min`/`Max` 范围的值，返回 `*CustomMaterialError`，它同时匹配 `ErrInvalidCustomMaterial` 与 `ErrInvalidMaterial`（在不支持 `StorageBuffers` 的设备上使用 `ParamStorageBuffer` 时同时匹配 `gpu.ErrUnsupported`）。其 `Line` 是源码行号，由 Kage 翻译出的代码中的 WGSL 错误也同样如此。`ApplyMap` 与采样器为 nil 的 `SetTexture` 一样，使用默认采样器绑定纹理。`CompileCheck` / `CompileCheckDesc` 无需打开 `gpu.View` 即可验证着色器在 MSL、HLSL、GLSL 3.30、GLSL ES 3.00（WebGL 2 / Android）与 WGSL 全部后端上的管线编译。`ByteSize` 为 `RenderStats` 与 `Budget` 报告 uniform 缓冲、占位纹理与占位存储缓冲的大小。
 - **自定义顶点布局与多流实例化**：设置 `CustomShaderDesc.VertexLayout` 可覆盖 0 号槽位布局（例如 `ColoredVertexLayout` 或自定义 `StepVertex` 布局），设置 `CustomShaderDesc.InstanceLayouts` 可在 `1..N` 号槽位声明一个或多个 `InstanceStreamLayout`。`CustomShaderDesc.Validate` 与 `NewCustomMaterial` 会拒绝 0 号槽位与所有实例流之间的重复 `@location` 冲突、未对齐偏移、非法步长及超限数量（`ErrInvalidCustomMaterial` / `ErrInvalidInstanceAttribute`）。绘制时调用 `DrawInstanced`、`DrawColoredInstanced`、`DrawInstancedGeometry`、`DrawInstancedGeometryRange` 或 `BindInstanced`。
 - **参考渲染验证**：`render3d` 的测试将 WGSL 与 Kage 自定义材质的渲染结果与参考图（`render3d/testdata/golden/custom_material_wgsl.png` 和 `custom_material_kage.png`）比对，检查五个后端的 `PipelineCache` 编译产物，并在无界面 `gpu.View` 上同时覆盖 `full` 与 `nsgotest.NoGPUCompute`（WebGL 2 / GLES 3.0）配置、`Retained` 设备丢失恢复及稳态零分配更新；设置 `UPDATE_GOLDEN=1` 可重写参考图。
+
+## 内置 PBR 着色器钩子（`PBRShaderHooks` / `HookedPBRMaterial`）
+
+`NewHookedPBRMaterial`（或 `Material.WithHooks`）通过结构化的 WGSL `VertexHook` 与 `SurfaceHook` 片段以及强类型自定义参数（`[]ShaderParamDesc`，含 `ParamMat3`、`ParamMat4`、`ParamTexture` 与 `ParamStorageBuffer`）扩展内置 glTF 2.0 金属度-粗糙度 PBR 着色器，无需重写光照、阴影、IBL、清漆、绒面、SSAO、雾效或色调映射：
+
+```go
+mat, err := baseMat.WithHooks(cx, dev, defaults, render3d.PBRShaderHooks{
+	VertexHook: `
+pos.y = pos.y + sin(pos.x * 2.0 + time) * params.wave_amp;
+`,
+	SurfaceHook: `
+if (uv.x < params.dissolve) { discard; }
+if (world_pos.y > params.snow_height) {
+	base_color = vec3<f32>(0.92, 0.95, 1.0);
+	roughness = 0.85;
+}
+`,
+	ShadowAlphaTest: true,
+	Params: []render3d.ShaderParamDesc{
+		{Name: "wave_amp", Kind: render3d.ParamFloat, Default: float32(0.1)},
+		{Name: "dissolve", Kind: render3d.ParamFloat, Default: float32(0.0)},
+		{Name: "snow_height", Kind: render3d.ParamFloat, Default: float32(2.0)},
+	},
+}, render3d.HookedPBRMaterialOptions{
+	Label:           "snow-dissolve",
+	CameraLayout:    camBuf.Layout(),
+	LightLayout:     clustered.Layout(),
+	ClusteredLights: true,
+	CSMLayout:       csm.Layout(),
+	InlineFog:       true,
+	EnableSSAO:      true,
+	InlineIBL:       true,
+	ToneMap:         render3d.ToneMapACES,
+	DepthFormat:     gpu.FormatDepth32Float,
+	Retained:        true,
+})
+```
+
+- **钩子契约与变形阴影投射**：`VertexHook` 在 MVP 投影与阴影贴图投影之前执行，提供可修改的 `pos`、`world_pos`、`normal`、`world_normal`、`tangent`、`uv`（以及只读 `time` 与 `params`）。`DrawShadowCaster`、`DrawDirectionalShadowCaster`、`DrawCSMCaster`、`DrawSpotShadowCaster` 与 `DrawPointShadowCaster` 会执行同一个 `VertexHook`（并在开启 `ShadowAlphaTest` 时执行 `SurfaceHook` 的 `discard`），使顶点变形或溶解镂空的网格自动投射一致的变形/镂空阴影。
+- **表面钩子与完整 PBR 光照栈**：`SurfaceHook` 在纹理采样与法线扰动之后执行，提供可修改的 `base_color`、`alpha`、`metallic`、`roughness`、`normal`、`emissive`、`ao`、`clearcoat`、`clearcoat_roughness`、`sheen_color`、`sheen_roughness`（并允许 `discard`），随后直接接入内置直接光/分簇光照、方向光/CSM/聚光/点光阴影、SSAO（`EnableSSAO` + `SetSSAOTexture`）、IBL（`InlineIBL` + `SetIBL`、`IBLLayout` 或 `ProbeIBLLayout`）、清漆/绒面（`SetSheen`）、雾效（`InlineFog` + `SetFog` 或 `FogLayout`）与色调映射（`ToneMapNone`、`ToneMapReinhard`、`ToneMapACES` 或 `LinearOutput`）。
+- **动态偏移环形缓冲与校验**：内置 PBR uniform、自定义参数与阴影投射器变换各自使用按 `max(256, dev.Limits().MinUniformBufferAlignment)` 对齐的动态偏移 uniform 环形缓冲，并在 `BeginFrame` / `Close` 时延迟释放退休资源，确保同一编码器内多次绘制互不覆盖。`CompileCheckPBRHooks` 与 `CompileCheckHookedPBRMaterial` 无需打开 `gpu.View` 即可验证前向与阴影投射器管线在五个后端上的编译，失败时返回带阶段与源码行号诊断的 `*PBRHookError`（同时匹配 `ErrInvalidPBRHook` 与 `ErrInvalidMaterial`）。
 
 ## 按预算跨帧异步 GPU 上传（`Uploader`）
 
