@@ -132,19 +132,25 @@ type Projection struct {
 	Aspect      float32          // Viewport width / height
 	Near        float32          // Near clip plane distance
 	Far         float32          // Far clip plane distance
+	Zoom        float32          // Optical zoom multiplier (> 0; 0, negative, or non-finite defaults to 1); values > 1 zoom in by dividing frustum half-extents by Zoom
 	ShiftX      float32          // Horizontal lens shift as a fraction of the larger frame dimension; positive moves the frame right (subjects left)
 	ShiftY      float32          // Vertical lens shift as a fraction of the larger frame dimension; positive moves the frame up (subjects down)
 	Region      ProjectionRegion // Rectangle of the full frame to render; the zero value renders the whole frame. Aspect stays the full frame's.
 	Jitter      math3d.Vec2      // Sub-pixel clip-space offset in full-frame NDC (+X right, +Y up) for accumulation or temporal antialiasing; applied in Matrix before Region and ignored by FullMatrix. Non-finite components are treated as 0.
 	ReversedZ   bool             // Maps near to 1.0 and far to 0.0 in [0, 1] NDC depth (for Depth32Float + CompareGreater) to eliminate medium/far-range Z-fighting.
-	// Asymmetric uses TanLeft, TanRight, TanBottom, and TanTop as perspective frustum tangents instead of symmetric FOVY and Aspect.
+	// Asymmetric uses TanLeft/TanRight/TanBottom/TanTop for perspective projections, or OrthoLeft/OrthoRight/OrthoBottom/OrthoTop for orthographic projections, instead of symmetric FOVY/OrthoHeight and Aspect.
 	Asymmetric bool
-	// TanLeft, TanRight, TanBottom, and TanTop are signed frustum edge tangents at unit distance (left = TanLeft*Near, etc., with TanLeft < TanRight and TanBottom < TanTop) when Asymmetric is true.
+	// TanLeft, TanRight, TanBottom, and TanTop are signed frustum edge tangents at unit distance (left = TanLeft*Near, etc., with TanLeft < TanRight and TanBottom < TanTop) when Kind is ProjectionPerspective and Asymmetric is true.
 	TanLeft   float32
 	TanRight  float32
 	TanBottom float32
 	TanTop    float32
-	// CustomMatrix, when HasCustomMatrix is true, is returned directly by FullMatrix instead of building a projection from FOVY, OrthoHeight, or asymmetric tangents (for external XR projection matrices). Non-finite or singular matrices fall back to standard projection parameters.
+	// OrthoLeft, OrthoRight, OrthoBottom, and OrthoTop are explicit view-space orthographic bounds (OrthoLeft < OrthoRight and OrthoBottom < OrthoTop) when Kind is ProjectionOrthographic and Asymmetric is true.
+	OrthoLeft   float32
+	OrthoRight  float32
+	OrthoBottom float32
+	OrthoTop    float32
+	// CustomMatrix, when HasCustomMatrix is true, is returned directly by FullMatrix instead of building a projection from FOVY, OrthoHeight, or asymmetric bounds (for external XR projection matrices). Non-finite or singular matrices fall back to standard projection parameters.
 	CustomMatrix    math3d.Mat4
 	HasCustomMatrix bool
 }
@@ -190,6 +196,33 @@ func OrthographicReversedProjection(orthoHeight, aspect, near, far float32) Proj
 // WithReversedZ returns a copy of p with ReversedZ set to reversedZ.
 func (p Projection) WithReversedZ(reversedZ bool) Projection {
 	p.ReversedZ = reversedZ
+	return p
+}
+
+// WithZoom returns a copy of p with Zoom set to zoom.
+func (p Projection) WithZoom(zoom float32) Projection {
+	p.Zoom = zoom
+	return p
+}
+
+// AsymmetricOrthographicProjection returns an orthographic Projection configured with explicit view-space bounds (left < right and bottom < top).
+func AsymmetricOrthographicProjection(left, right, bottom, top, near, far float32) Projection {
+	return Projection{
+		Kind:        ProjectionOrthographic,
+		Asymmetric:  true,
+		OrthoLeft:   left,
+		OrthoRight:  right,
+		OrthoBottom: bottom,
+		OrthoTop:    top,
+		Near:        near,
+		Far:         far,
+	}
+}
+
+// AsymmetricOrthographicReversedProjection returns an asymmetric orthographic Projection with ReversedZ enabled (near -> 1.0, far -> 0.0 in [0, 1] NDC depth).
+func AsymmetricOrthographicReversedProjection(left, right, bottom, top, near, far float32) Projection {
+	p := AsymmetricOrthographicProjection(left, right, bottom, top, near, far)
+	p.ReversedZ = true
 	return p
 }
 
@@ -281,18 +314,73 @@ func (p *Projection) SetAsymmetricAngles(left, right, bottom, top float32) error
 	)
 }
 
+// SetAsymmetricOrthoBounds validates and sets explicit orthographic view-space bounds (left < right, bottom < top, all finite) on p, setting Kind to ProjectionOrthographic, enabling Asymmetric, and clearing HasCustomMatrix. Returns an error and leaves p unchanged if any bound is invalid.
+func (p *Projection) SetAsymmetricOrthoBounds(left, right, bottom, top float32) error {
+	if p == nil {
+		return fmt.Errorf("scene3d: nil projection")
+	}
+	if !finite32(left) || !finite32(right) || !finite32(bottom) || !finite32(top) {
+		return fmt.Errorf("scene3d: asymmetric orthographic bounds (%g, %g, %g, %g) must be finite", left, right, bottom, top)
+	}
+	if left >= right || bottom >= top {
+		return fmt.Errorf("scene3d: asymmetric orthographic bounds (%g, %g, %g, %g) require left < right and bottom < top", left, right, bottom, top)
+	}
+	p.Kind = ProjectionOrthographic
+	p.Asymmetric = true
+	p.HasCustomMatrix = false
+	p.OrthoLeft = left
+	p.OrthoRight = right
+	p.OrthoBottom = bottom
+	p.OrthoTop = top
+	return nil
+}
+
+func (p Projection) effectiveZoom() float32 {
+	if !isFinitePos32(p.Zoom) {
+		return 1
+	}
+	return p.Zoom
+}
+
 func (p Projection) validAsymmetricTangents() bool {
 	return finite32(p.TanLeft) && finite32(p.TanRight) && finite32(p.TanBottom) && finite32(p.TanTop) &&
 		p.TanLeft < p.TanRight && p.TanBottom < p.TanTop
 }
 
-func (p Projection) effectiveTangents() (tanL, tanR, tanB, tanT float32) {
+func (p Projection) validAsymmetricOrthoBounds() bool {
+	return finite32(p.OrthoLeft) && finite32(p.OrthoRight) && finite32(p.OrthoBottom) && finite32(p.OrthoTop) &&
+		p.OrthoLeft < p.OrthoRight && p.OrthoBottom < p.OrthoTop
+}
+
+func (p Projection) effectiveRawTangents() (tanL, tanR, tanB, tanT float32) {
 	if p.Asymmetric && p.validAsymmetricTangents() {
 		return p.TanLeft, p.TanRight, p.TanBottom, p.TanTop
 	}
 	tanHalfY := float32(math.Tan(float64(p.FOVY) * 0.5))
 	tanHalfX := tanHalfY * p.Aspect
 	return -tanHalfX, tanHalfX, -tanHalfY, tanHalfY
+}
+
+func (p Projection) effectiveTangents() (tanL, tanR, tanB, tanT float32) {
+	tanL, tanR, tanB, tanT = p.effectiveRawTangents()
+	if z := p.effectiveZoom(); z != 1 {
+		cx := (tanL + tanR) * 0.5
+		dx := (tanR - tanL) * 0.5 / z
+		cy := (tanB + tanT) * 0.5
+		dy := (tanT - tanB) * 0.5 / z
+		tanL, tanR = cx-dx, cx+dx
+		tanB, tanT = cy-dy, cy+dy
+	}
+	return tanL, tanR, tanB, tanT
+}
+
+func (p Projection) effectiveRawOrthoBounds() (left, right, bottom, top float32) {
+	if p.Asymmetric && p.validAsymmetricOrthoBounds() {
+		return p.OrthoLeft, p.OrthoRight, p.OrthoBottom, p.OrthoTop
+	}
+	halfH := p.OrthoHeight * 0.5
+	halfW := halfH * p.Aspect
+	return -halfW, halfW, -halfH, halfH
 }
 
 func validCustomProjectionMatrix(m math3d.Mat4) bool {
@@ -327,6 +415,12 @@ func (p Projection) effective() Projection {
 		} else if !finite32(p.Far) || p.Far <= p.Near {
 			p.Far = p.Near + 1000
 		}
+		if p.Asymmetric && !p.validAsymmetricOrthoBounds() {
+			halfH := p.OrthoHeight * 0.5
+			halfW := halfH * p.Aspect
+			p.OrthoLeft, p.OrthoRight = -halfW, halfW
+			p.OrthoBottom, p.OrthoTop = -halfH, halfH
+		}
 	default:
 		if !isFinitePos32(p.FOVY) {
 			p.FOVY = math3d.DegToRad(60)
@@ -355,25 +449,54 @@ func (p Projection) FullMatrix() math3d.Mat4 {
 		return p.CustomMatrix
 	}
 	e := p.effective()
+	zoom := e.effectiveZoom()
 	switch e.Kind {
 	case ProjectionOrthographic:
-		halfH := e.OrthoHeight * 0.5
-		halfW := halfH * e.Aspect
-		var dx, dy float32
+		var left, right, bottom, top float32
+		if e.Asymmetric {
+			left, right, bottom, top = e.OrthoLeft, e.OrthoRight, e.OrthoBottom, e.OrthoTop
+			if zoom != 1 {
+				cx := (left + right) * 0.5
+				dx := (right - left) * 0.5 / zoom
+				cy := (bottom + top) * 0.5
+				dy := (top - bottom) * 0.5 / zoom
+				left, right = cx-dx, cx+dx
+				bottom, top = cy-dy, cy+dy
+			}
+		} else {
+			halfH := e.OrthoHeight * 0.5
+			halfW := halfH * e.Aspect
+			if zoom != 1 {
+				halfH /= zoom
+				halfW /= zoom
+			}
+			left, right = -halfW, halfW
+			bottom, top = -halfH, halfH
+		}
 		if e.ShiftX != 0 || e.ShiftY != 0 {
-			s := 2 * max(halfW, halfH)
-			dx, dy = e.ShiftX*s, e.ShiftY*s
+			s := max(right-left, top-bottom)
+			dx, dy := e.ShiftX*s, e.ShiftY*s
+			left += dx
+			right += dx
+			bottom += dy
+			top += dy
+		}
+		if !finite32(left) || !finite32(right) || !(left < right) || !finite32(bottom) || !finite32(top) || !(bottom < top) {
+			halfH := e.OrthoHeight * 0.5
+			halfW := halfH * e.Aspect
+			left, right, bottom, top = -halfW, halfW, -halfH, halfH
 		}
 		if e.ReversedZ {
-			return math3d.OrthoReversedZO(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
+			return math3d.OrthoReversedZO(left, right, bottom, top, e.Near, e.Far)
 		}
-		return math3d.Ortho(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
+		return math3d.Ortho(left, right, bottom, top, e.Near, e.Far)
 	default:
 		if e.Asymmetric {
-			left := e.TanLeft * e.Near
-			right := e.TanRight * e.Near
-			bottom := e.TanBottom * e.Near
-			top := e.TanTop * e.Near
+			tanL, tanR, tanB, tanT := e.effectiveTangents()
+			left := tanL * e.Near
+			right := tanR * e.Near
+			bottom := tanB * e.Near
+			top := tanT * e.Near
 			if e.ShiftX != 0 || e.ShiftY != 0 {
 				s := max(right-left, top-bottom)
 				dx, dy := e.ShiftX*s, e.ShiftY*s
@@ -393,20 +516,33 @@ func (p Projection) FullMatrix() math3d.Mat4 {
 			}
 			return math3d.PerspectiveOffCenter(left, right, bottom, top, e.Near, e.Far)
 		}
-		if e.ShiftX == 0 && e.ShiftY == 0 {
+		if e.ShiftX == 0 && e.ShiftY == 0 && zoom == 1 {
 			if e.ReversedZ {
 				return math3d.PerspectiveReversedZO(e.FOVY, e.Aspect, e.Near, e.Far)
 			}
 			return math3d.Perspective(e.FOVY, e.Aspect, e.Near, e.Far)
 		}
 		halfH := e.Near * float32(math.Tan(float64(e.FOVY)*0.5))
-		halfW := halfH * e.Aspect
-		s := 2 * max(halfW, halfH)
-		dx, dy := e.ShiftX*s, e.ShiftY*s
-		if e.ReversedZ {
-			return math3d.PerspectiveOffCenterReversedZO(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
+		if zoom != 1 {
+			halfH /= zoom
 		}
-		return math3d.PerspectiveOffCenter(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
+		halfW := halfH * e.Aspect
+		var dx, dy float32
+		if e.ShiftX != 0 || e.ShiftY != 0 {
+			s := 2 * max(halfW, halfH)
+			dx, dy = e.ShiftX*s, e.ShiftY*s
+		}
+		left, right, bottom, top := -halfW+dx, halfW+dx, -halfH+dy, halfH+dy
+		if !finite32(left) || !finite32(right) || !(left < right) || !finite32(bottom) || !finite32(top) || !(bottom < top) {
+			if e.ReversedZ {
+				return math3d.PerspectiveReversedZO(e.FOVY, e.Aspect, e.Near, e.Far)
+			}
+			return math3d.Perspective(e.FOVY, e.Aspect, e.Near, e.Far)
+		}
+		if e.ReversedZ {
+			return math3d.PerspectiveOffCenterReversedZO(left, right, bottom, top, e.Near, e.Far)
+		}
+		return math3d.PerspectiveOffCenter(left, right, bottom, top, e.Near, e.Far)
 	}
 }
 
@@ -460,6 +596,10 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 	if t >= 1 {
 		revZ = b.ReversedZ
 	}
+	var zoom float32
+	if p.Zoom != 0 || b.Zoom != 0 {
+		zoom = math3d.Lerp(p.effectiveZoom(), b.effectiveZoom(), t)
+	}
 	out := Projection{
 		Kind:        p.Kind,
 		FOVY:        math3d.Lerp(p.FOVY, b.FOVY, t),
@@ -467,6 +607,7 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 		Aspect:      math3d.Lerp(p.Aspect, b.Aspect, t),
 		Near:        math3d.Lerp(p.Near, b.Near, t),
 		Far:         math3d.Lerp(p.Far, b.Far, t),
+		Zoom:        zoom,
 		ShiftX:      math3d.Lerp(p.ShiftX, b.ShiftX, t),
 		ShiftY:      math3d.Lerp(p.ShiftY, b.ShiftY, t),
 		Region:      region,
@@ -474,13 +615,21 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 		ReversedZ:   revZ,
 	}
 	if p.Kind == ProjectionPerspective && (p.Asymmetric || b.Asymmetric) {
-		pL, pR, pB, pT := p.effectiveTangents()
-		bL, bR, bB, bT := b.effectiveTangents()
+		pL, pR, pB, pT := p.effectiveRawTangents()
+		bL, bR, bB, bT := b.effectiveRawTangents()
 		out.Asymmetric = true
 		out.TanLeft = math3d.Lerp(pL, bL, t)
 		out.TanRight = math3d.Lerp(pR, bR, t)
 		out.TanBottom = math3d.Lerp(pB, bB, t)
 		out.TanTop = math3d.Lerp(pT, bT, t)
+	} else if p.Kind == ProjectionOrthographic && (p.Asymmetric || b.Asymmetric) {
+		pL, pR, pB, pT := p.effectiveRawOrthoBounds()
+		bL, bR, bB, bT := b.effectiveRawOrthoBounds()
+		out.Asymmetric = true
+		out.OrthoLeft = math3d.Lerp(pL, bL, t)
+		out.OrthoRight = math3d.Lerp(pR, bR, t)
+		out.OrthoBottom = math3d.Lerp(pB, bB, t)
+		out.OrthoTop = math3d.Lerp(pT, bT, t)
 	}
 	return out
 }
@@ -493,8 +642,21 @@ type Camera struct {
 	Pos        math3d.Vec3
 	Rot        math3d.Quat
 	Projection Projection
+	// LayerMask selects which [Node.Layer] bits this camera sees. Zero defaults
+	// to [LayerAll] via [Camera.EffectiveLayerMask] so zero-valued Camera structs
+	// render and query every layer unless restricted.
+	LayerMask uint32
 	// MotionBlur records the player's camera preference (save.CameraSettings.MotionBlur) for renderers that implement a motion-blur pass. Lerp takes it from the camera it blends toward.
 	MotionBlur bool
+}
+
+// EffectiveLayerMask returns c.LayerMask, defaulting zero (or a nil receiver)
+// to [LayerAll].
+func (c *Camera) EffectiveLayerMask() uint32 {
+	if c == nil || c.LayerMask == 0 {
+		return LayerAll
+	}
+	return c.LayerMask
 }
 
 // ApplyCameraSettings applies the player's validated camera preferences to c: a perspective camera's FOVY takes FieldOfView, converted from degrees to radians, and MotionBlur is copied. An orthographic camera keeps its projection.
@@ -515,6 +677,7 @@ func NewPerspectiveCamera(pos math3d.Vec3, fovY, aspect, near, far float32) *Cam
 		Pos:        pos,
 		Rot:        math3d.QuatIdentity(),
 		Projection: PerspectiveProjection(fovY, aspect, near, far),
+		LayerMask:  LayerAll,
 	}
 }
 
@@ -524,6 +687,7 @@ func NewOrthographicCamera(pos math3d.Vec3, orthoHeight, aspect, near, far float
 		Pos:        pos,
 		Rot:        math3d.QuatIdentity(),
 		Projection: OrthographicProjection(orthoHeight, aspect, near, far),
+		LayerMask:  LayerAll,
 	}
 }
 
@@ -610,6 +774,7 @@ func (c *Camera) Lerp(b *Camera, t float32) Camera {
 		Pos:        c.Pos.Lerp(b.Pos, t),
 		Rot:        c.Rot.Slerp(b.Rot, t),
 		Projection: c.Projection.Lerp(b.Projection, t),
+		LayerMask:  b.LayerMask,
 		MotionBlur: b.MotionBlur,
 	}
 }

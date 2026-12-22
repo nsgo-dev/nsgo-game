@@ -59,10 +59,12 @@ func (s *StereoCamera) Update(center *Camera) {
 
 	s.Left.Pos = center.Pos.Sub(offset)
 	s.Left.Rot = rot
+	s.Left.LayerMask = center.LayerMask
 	s.Left.MotionBlur = center.MotionBlur
 
 	s.Right.Pos = center.Pos.Add(offset)
 	s.Right.Rot = rot
+	s.Right.LayerMask = center.LayerMask
 	s.Right.MotionBlur = center.MotionBlur
 
 	leftProj, rightProj := stereoEyeProjections(center.Projection, halfSep, focus)

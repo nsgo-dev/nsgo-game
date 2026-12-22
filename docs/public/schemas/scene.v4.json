@@ -793,10 +793,34 @@
           ]
         },
         "orthoHeight": {
-          "description": "OrthoHeight is an orthographic camera's full vertical world height; nil defaults to 10. Must be finite and positive; refused on perspective cameras.",
+          "description": "OrthoHeight is an orthographic camera's full vertical world height; nil defaults to 10. Must be finite and positive; mutually exclusive with orthoLeft/orthoRight/orthoBottom/orthoTop and refused on perspective cameras.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "orthoLeft": {
+          "description": "OrthoLeft is the left view-space bound of an asymmetric orthographic camera. All four of orthoLeft, orthoRight, orthoBottom and orthoTop must be set together with orthoLeft < orthoRight and orthoBottom < orthoTop; mutually exclusive with orthoHeight and refused on perspective cameras.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "orthoRight": {
+          "description": "OrthoRight is the right view-space bound of an asymmetric orthographic camera.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "orthoBottom": {
+          "description": "OrthoBottom is the bottom view-space bound of an asymmetric orthographic camera.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "orthoTop": {
+          "description": "OrthoTop is the top view-space bound of an asymmetric orthographic camera.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
         "near": {
@@ -811,6 +835,13 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "zoom": {
+          "description": "Zoom is the camera's optical zoom multiplier; nil defaults to 1. Values above 1 zoom in by dividing the projection frustum's half-extents by Zoom. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
         "shiftX": {
           "description": "ShiftX shifts the projection window horizontally as a fraction of the larger frame dimension (positive moves the frame right, moving subjects left); nil defaults to 0. Must be finite.",
           "type": "number",
@@ -822,6 +853,12 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "layerMask": {
+          "description": "LayerMask is the 32-bit bitmask of 3D render layers this camera sees; 0 sees all layers (scene3d.LayerAll).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
         },
         "current": {
           "description": "Current marks this camera as the scene's active 3D camera. At most one camera in a scene may be current; when none is marked, the first 3D camera in document order is used.",

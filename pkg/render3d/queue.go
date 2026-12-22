@@ -51,6 +51,7 @@ type DrawItem struct {
 	WorldBounds     math3d.AABB
 	ExtraCullMargin float32         // expands WorldBounds on all axes for frustum & occlusion culling (#1370)
 	SkipOcclusion   bool            // skips OcclusionBuffer.TestAABB when true (#1370)
+	SkipFrustumCull bool            // skips frustum culling in Queue.Build* and BuildShadowCasters when true (#4289)
 	Visibility      VisibilityRange // optional distance culling & screen-door fade (#1370)
 	Triangles       uint32
 	Vertices        uint32
@@ -222,7 +223,7 @@ func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32,
 			continue
 		}
 		bounds := expandedCullBounds(item.WorldBounds, item.ExtraCullMargin)
-		if !frustum.IntersectsAABB(bounds) {
+		if !item.SkipFrustumCull && !frustum.IntersectsAABB(bounds) {
 			continue
 		}
 		q.shadowCasters = append(q.shadowCasters, ResolvedDraw{
@@ -324,17 +325,25 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		}
 
 		cullBounds := expandedCullBounds(item.WorldBounds, item.ExtraCullMargin)
-		if !frustum.IntersectsAABB(cullBounds) {
+		if !item.SkipFrustumCull && !frustum.IntersectsAABB(cullBounds) {
 			stats.CulledItems++
 			continue
 		}
-		if occluder != nil && !item.SkipOcclusion && !occluder.TestAABB(cullBounds, viewProj) {
+		if occluder != nil && !item.SkipOcclusion && !cullBounds.Empty() && !occluder.TestAABB(cullBounds, viewProj) {
 			stats.CulledItems++
 			stats.Occluded++
 			continue
 		}
 
-		center := item.WorldBounds.Center()
+		var center math3d.Vec3
+		if item.WorldBounds.Empty() {
+			center = math3d.Vec3{X: item.Transform[12], Y: item.Transform[13], Z: item.Transform[14]}
+			if !center.IsFinite() {
+				center = math3d.Vec3Zero()
+			}
+		} else {
+			center = item.WorldBounds.Center()
+		}
 		distSq := center.DistSq(camPos)
 		dist := float32(-1)
 
@@ -375,7 +384,10 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			if dist < 0 {
 				dist = float32(math.Sqrt(float64(distSq)))
 			}
-			screenRatio := ProjectScreenRatio(item.WorldBounds, lodViewProj)
+			var screenRatio float32
+			if !item.WorldBounds.Empty() {
+				screenRatio = ProjectScreenRatio(item.WorldBounds, lodViewProj)
+			}
 			prev := -1
 			if q.LODHysteresis > 0 && item.ID != 0 && q.prevLOD != nil {
 				if p, ok := q.prevLOD[item.ID]; ok {

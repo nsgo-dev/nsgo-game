@@ -92,8 +92,21 @@ type Camera struct {
 	ModelCamera bool
 	// Doc is a copy of the source camera definition.
 	Doc sceneformat.Camera3DDoc
+	// LayerMask is the 32-bit bitmask of 3D render layers this camera sees; 0 defaults to Doc.EffectiveLayerMask() (which defaults zero to scene3d.LayerAll).
+	LayerMask uint32
 	// FocusNode is the node of Doc.DOF.FocusObject, whose world position sets the focus distance; nil when the camera names none.
 	FocusNode *scene3d.Node
+}
+
+// EffectiveLayerMask returns c.LayerMask when non-zero, otherwise c.Doc.EffectiveLayerMask() (which defaults zero to scene3d.LayerAll).
+func (c *Camera) EffectiveLayerMask() uint32 {
+	if c == nil {
+		return scene3d.LayerAll
+	}
+	if c.LayerMask != 0 {
+		return c.LayerMask
+	}
+	return c.Doc.EffectiveLayerMask()
 }
 
 // DepthOfField resolves the camera's authored dof for cam, the *scene3d.Camera built from c (SceneCamera), whose projection supplies the clip planes and projection kind. Omitted focusDistance and focusRange take render3d.DefaultDepthOfFieldConfig's values; maxBlur is an output-pixel radius, multiplied by pixelScale for a render at pixelScale times the output resolution (a value <= 0 means 1). A focusObject sets FocusDistance to the object's depth along cam's view direction, at least cam's near plane. An fStop sets LensBlur from the thin-lens formula, a fraction of the frame height that needs no pixelScale. It returns false when the camera has no dof, its maxBlur and fStop are 0, or an fStop camera focuses no farther than its focal length.
@@ -159,12 +172,24 @@ func (c *Camera) SceneCamera(aspect float32) *scene3d.Camera {
 	far := c.Doc.EffectiveFar()
 	var cam *scene3d.Camera
 	if c.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
-		cam = scene3d.NewOrthographicCamera(math3d.Vec3Zero(), c.Doc.EffectiveOrthoHeight(), aspect, near, far)
+		if c.Doc.HasAsymmetricOrtho() {
+			cam = scene3d.NewOrthographicCamera(math3d.Vec3Zero(), c.Doc.EffectiveOrthoHeight(), aspect, near, far)
+			cam.Projection = scene3d.AsymmetricOrthographicProjection(
+				*c.Doc.OrthoLeft, *c.Doc.OrthoRight, *c.Doc.OrthoBottom, *c.Doc.OrthoTop, near, far,
+			)
+			cam.Projection.Aspect = aspect
+		} else {
+			cam = scene3d.NewOrthographicCamera(math3d.Vec3Zero(), c.Doc.EffectiveOrthoHeight(), aspect, near, far)
+		}
 	} else {
 		cam = scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(c.Doc.FOVYDegrees(aspect)), aspect, near, far)
 	}
+	if c.Doc.Zoom != nil {
+		cam.Projection.Zoom = *c.Doc.Zoom
+	}
 	cam.Projection.ShiftX = c.Doc.EffectiveShiftX()
 	cam.Projection.ShiftY = c.Doc.EffectiveShiftY()
+	cam.LayerMask = c.EffectiveLayerMask()
 	if c.Node != nil {
 		cam.SyncFromNode(c.Node)
 	}

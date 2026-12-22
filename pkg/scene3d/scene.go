@@ -28,11 +28,44 @@ type Scene struct {
 	root             *Node
 	bvh              *BVH
 	dirtyBVH         []*Node
+	skipCull         []*Node
 	queryScratch     []BVHHandle
 	nextNodeID       uint64
 	lastDirtyUpdates int
 	visGen           uint64
 	visPath          []*Node
+}
+
+func (s *Scene) syncSkipCull(n *Node) {
+	if s == nil || n == nil || n.scene != s {
+		return
+	}
+	if n.SkipFrustumCull {
+		if n.skipCullSlot == 0 {
+			s.skipCull = append(s.skipCull, n)
+			n.skipCullSlot = len(s.skipCull)
+		}
+	} else if n.skipCullSlot != 0 {
+		s.removeSkipCull(n)
+	}
+}
+
+func (s *Scene) removeSkipCull(n *Node) {
+	if s == nil || n == nil || n.skipCullSlot == 0 {
+		return
+	}
+	idx := n.skipCullSlot - 1
+	lastIdx := len(s.skipCull) - 1
+	if idx >= 0 && idx <= lastIdx && s.skipCull[idx] == n {
+		if idx != lastIdx {
+			last := s.skipCull[lastIdx]
+			s.skipCull[idx] = last
+			last.skipCullSlot = idx + 1
+		}
+		s.skipCull[lastIdx] = nil
+		s.skipCull = s.skipCull[:lastIdx]
+	}
+	n.skipCullSlot = 0
 }
 
 // beginVisibilityQuery starts a new memoization generation for activeVisible.
@@ -104,6 +137,7 @@ func (s *Scene) queueBVH(n *Node) {
 }
 
 func (s *Scene) syncNodeBVH(n *Node) {
+	s.syncSkipCull(n)
 	bvh := s.ensureBVH()
 	bounds := n.WorldBounds()
 	if bounds.Empty() {
@@ -200,6 +234,9 @@ func (s *Scene) DirtyUpdates() int {
 }
 
 func updateNodeTransforms(n *Node, parentUpdated bool) int {
+	if n.scene != nil && n.SkipFrustumCull != (n.skipCullSlot != 0) {
+		n.scene.syncSkipCull(n)
+	}
 	updated := 0
 	need := parentUpdated || n.dirty || !n.initialized || n.Local != n.cachedLocal
 	if need {
@@ -247,19 +284,56 @@ func (s *Scene) FindByName(name string) *Node {
 
 // Walk traverses every node in the scene starting at Root in pre-order.
 func (s *Scene) Walk(fn func(*Node) bool) {
+	if s == nil {
+		return
+	}
 	s.Root().Walk(fn)
 }
 
+// WalkVisible traverses every visible, enabled node in the scene starting at
+// Root in pre-order, skipping any hidden or disabled subtree.
+func (s *Scene) WalkVisible(fn func(*Node) bool) {
+	if s == nil {
+		return
+	}
+	s.Root().WalkVisible(fn)
+}
+
 // CullFrustum returns all visible, enabled nodes whose world bounds intersect
-// frustum, accelerated by the scene's dynamic BVH.
+// frustum (plus visible, enabled nodes with [Node.SkipFrustumCull] set),
+// accelerated by the scene's dynamic BVH.
 func (s *Scene) CullFrustum(frustum math3d.Frustum) []*Node {
 	return s.CullFrustumInto(frustum, nil)
 }
 
 // CullFrustumInto appends all visible, enabled nodes whose world bounds
-// intersect frustum to out using the scene's dynamic BVH. Pass a reused slice
-// (e.g. buf[:0]) for zero-allocation per-frame culling.
+// intersect frustum (plus visible, enabled nodes with [Node.SkipFrustumCull]
+// set) to out using the scene's dynamic BVH. Pass a reused slice (e.g. buf[:0])
+// for zero-allocation per-frame culling.
 func (s *Scene) CullFrustumInto(frustum math3d.Frustum, out []*Node) []*Node {
+	return s.cullFrustumFiltered(frustum, false, 0, out)
+}
+
+// CullFrustumLayer returns all visible, enabled nodes matching layerMask whose
+// world bounds intersect frustum (plus visible, enabled matching-layer nodes
+// with [Node.SkipFrustumCull] set). A zero layerMask matches nothing (pass
+// [Camera.EffectiveLayerMask] or [LayerAll] to match every layer).
+func (s *Scene) CullFrustumLayer(frustum math3d.Frustum, layerMask uint32) []*Node {
+	return s.CullFrustumLayerInto(frustum, layerMask, nil)
+}
+
+// CullFrustumLayerInto appends all visible, enabled nodes matching layerMask
+// whose world bounds intersect frustum (plus visible, enabled matching-layer
+// nodes with [Node.SkipFrustumCull] set) to out. A zero layerMask matches
+// nothing. Pass a reused slice (e.g. buf[:0]) for zero-allocation culling.
+func (s *Scene) CullFrustumLayerInto(frustum math3d.Frustum, layerMask uint32, out []*Node) []*Node {
+	if layerMask == 0 {
+		return out
+	}
+	return s.cullFrustumFiltered(frustum, true, layerMask, out)
+}
+
+func (s *Scene) cullFrustumFiltered(frustum math3d.Frustum, filterLayer bool, layerMask uint32, out []*Node) []*Node {
 	if s == nil {
 		return out
 	}
@@ -274,7 +348,28 @@ func (s *Scene) CullFrustumInto(frustum math3d.Frustum, out []*Node) []*Node {
 	s.queryScratch = handles
 	for _, h := range handles {
 		n, ok := bvh.leaves[h.index-1].userData.(*Node)
-		if ok && s.activeVisible(n) {
+		if !ok {
+			continue
+		}
+		if n.SkipFrustumCull && n.skipCullSlot != 0 {
+			// Emitted once in the skipCull loop below to avoid duplicates.
+			continue
+		}
+		if filterLayer && n.Layer&layerMask == 0 {
+			continue
+		}
+		if s.activeVisible(n) {
+			out = append(out, n)
+		}
+	}
+	for _, n := range s.skipCull {
+		if n == nil || !n.SkipFrustumCull {
+			continue
+		}
+		if filterLayer && n.Layer&layerMask == 0 {
+			continue
+		}
+		if s.activeVisible(n) {
 			out = append(out, n)
 		}
 	}
@@ -291,12 +386,33 @@ func (s *Scene) QueryFrustum(vp math3d.Mat4) []*Node {
 // QueryAABB returns all visible, enabled nodes whose world bounds overlap or
 // touch box, accelerated by the scene's dynamic BVH.
 func (s *Scene) QueryAABB(box math3d.AABB) []*Node {
+	return s.queryAABBFiltered(box, false, 0, nil)
+}
+
+// QueryAABBLayer returns all visible, enabled nodes matching layerMask whose
+// world bounds overlap or touch box, accelerated by the scene's dynamic BVH.
+// A zero layerMask matches nothing.
+func (s *Scene) QueryAABBLayer(box math3d.AABB, layerMask uint32) []*Node {
+	return s.QueryAABBLayerInto(box, layerMask, nil)
+}
+
+// QueryAABBLayerInto appends all visible, enabled nodes matching layerMask
+// whose world bounds overlap or touch box to out. A zero layerMask matches
+// nothing. Pass a reused slice (e.g. buf[:0]) for zero-allocation queries.
+func (s *Scene) QueryAABBLayerInto(box math3d.AABB, layerMask uint32, out []*Node) []*Node {
+	if layerMask == 0 {
+		return out
+	}
+	return s.queryAABBFiltered(box, true, layerMask, out)
+}
+
+func (s *Scene) queryAABBFiltered(box math3d.AABB, filterLayer bool, layerMask uint32, out []*Node) []*Node {
 	if s == nil || box.Empty() {
-		return nil
+		return out
 	}
 	root := s.Root()
 	if !root.Visible || !root.Enabled {
-		return nil
+		return out
 	}
 	s.SyncBVH()
 	bvh := s.ensureBVH()
@@ -304,12 +420,20 @@ func (s *Scene) QueryAABB(box math3d.AABB) []*Node {
 	handles := bvh.QueryAABB(box, s.queryScratch[:0])
 	s.queryScratch = handles
 	if len(handles) == 0 {
-		return nil
+		return out
 	}
-	out := make([]*Node, 0, len(handles))
+	if out == nil {
+		out = make([]*Node, 0, len(handles))
+	}
 	for _, h := range handles {
 		n, ok := bvh.leaves[h.index-1].userData.(*Node)
-		if ok && s.activeVisible(n) {
+		if !ok {
+			continue
+		}
+		if filterLayer && n.Layer&layerMask == 0 {
+			continue
+		}
+		if s.activeVisible(n) {
 			out = append(out, n)
 		}
 	}
@@ -319,12 +443,33 @@ func (s *Scene) QueryAABB(box math3d.AABB) []*Node {
 // QuerySphere returns all visible, enabled nodes whose world bounds overlap or
 // touch sphere, accelerated by the scene's dynamic BVH.
 func (s *Scene) QuerySphere(sphere math3d.Sphere) []*Node {
+	return s.querySphereFiltered(sphere, false, 0, nil)
+}
+
+// QuerySphereLayer returns all visible, enabled nodes matching layerMask whose
+// world bounds overlap or touch sphere, accelerated by the scene's dynamic BVH.
+// A zero layerMask matches nothing.
+func (s *Scene) QuerySphereLayer(sphere math3d.Sphere, layerMask uint32) []*Node {
+	return s.QuerySphereLayerInto(sphere, layerMask, nil)
+}
+
+// QuerySphereLayerInto appends all visible, enabled nodes matching layerMask
+// whose world bounds overlap or touch sphere to out. A zero layerMask matches
+// nothing. Pass a reused slice (e.g. buf[:0]) for zero-allocation queries.
+func (s *Scene) QuerySphereLayerInto(sphere math3d.Sphere, layerMask uint32, out []*Node) []*Node {
+	if layerMask == 0 {
+		return out
+	}
+	return s.querySphereFiltered(sphere, true, layerMask, out)
+}
+
+func (s *Scene) querySphereFiltered(sphere math3d.Sphere, filterLayer bool, layerMask uint32, out []*Node) []*Node {
 	if s == nil || sphere.Radius < 0 {
-		return nil
+		return out
 	}
 	root := s.Root()
 	if !root.Visible || !root.Enabled {
-		return nil
+		return out
 	}
 	s.SyncBVH()
 	bvh := s.ensureBVH()
@@ -332,12 +477,20 @@ func (s *Scene) QuerySphere(sphere math3d.Sphere) []*Node {
 	handles := bvh.QuerySphere(sphere.Center, sphere.Radius, s.queryScratch[:0])
 	s.queryScratch = handles
 	if len(handles) == 0 {
-		return nil
+		return out
 	}
-	out := make([]*Node, 0, len(handles))
+	if out == nil {
+		out = make([]*Node, 0, len(handles))
+	}
 	for _, h := range handles {
 		n, ok := bvh.leaves[h.index-1].userData.(*Node)
-		if ok && s.activeVisible(n) {
+		if !ok {
+			continue
+		}
+		if filterLayer && n.Layer&layerMask == 0 {
+			continue
+		}
+		if s.activeVisible(n) {
 			out = append(out, n)
 		}
 	}
