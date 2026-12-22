@@ -38,7 +38,7 @@ for _, draw := range plan.Transparent {
 
 1. **视锥裁剪**：通过 `math3d.FrustumFromMat4NO` 提取六平面并剔除视锥外的 `WorldBounds`。`[-1, 1]` 形式对 OpenGL 风格的投影（`math3d.PerspectiveNO`、`math3d.OrthoNO`）是精确的，对 `[0, 1]` 投影是保守的，因此同一个队列两种都能用；`Queue.FrustumNO` 仅为源码兼容保留，不再生效。
 2. **遮挡剔除**（可选）：设置了 `Queue.Occluder` 时，通过视锥但 `WorldBounds` 未通过 `OcclusionBuffer.TestAABB` 的项会被跳过，并计入 `RenderStats.Occluded`。见[遮挡剔除](#遮挡剔除occlusionbuffer)。
-3. **带滞回与 Bayer 交叉淡入淡出的 LOD 选择**：结合相机距离与 `ProjectScreenRatio` 评估每个物体的 `LODs`（`[]LODLevel`，由精细到粗糙），按 `DrawItem.ID` 记忆上一帧级别（`SelectLOD`）；选中级别为 `Hidden` 的物体会被剔除，在第 0 级隐藏的物体不投射阴影。镜头硬切时调用 `queue.ResetLODHistory()`。将 `Queue.LODCrossFade` 或逐级 `LODLevel.CrossFade` 设为 `(0, 0.5]` 即可启用 `SelectLODCrossFade`，在过渡带内输出相邻两级 `ResolvedDraw`，分别携带互补权重 `(1 - t, InvertDither: false)` 与 `(t, InvertDither: true)`，使重叠不透明网格在每个 4x4 Bayer 单元中无孔洞互补切分。
+3. **带滞回与 Bayer 交叉淡入淡出的 LOD 选择**：结合相机距离与 `ProjectScreenRatio` 评估每个物体的 `LODs`（`[]LODLevel`，由精细到粗糙），按 `DrawItem.ID` 记忆上一帧级别（`SelectLOD`）；选中级别为 `Hidden` 的物体会被剔除（交叉淡入淡出时只绘制另一级的份额），在第 0 级隐藏的物体不投射阴影。镜头硬切时调用 `queue.ResetLODHistory()`。将 `Queue.LODCrossFade` 或逐级 `LODLevel.CrossFade` 设为 `(0, 0.5]` 即可启用 `SelectLODCrossFade`，在过渡带内输出相邻两级 `ResolvedDraw`，分别携带互补权重 `(1 - t, InvertDither: false)` 与 `(t, InvertDither: true)`，使重叠不透明网格在每个 4x4 Bayer 单元中无孔洞互补切分。
 4. **不透明排序与实例化**：将 `BlendOpaque` 与 `BlendAlphaMask` 按 `(PipelineID, MaterialID, MeshID, Blend, 由近及远的视空间深度)` 排序以减少状态切换与早期深度过绘，并将相邻同材质同网格项合并为 `InstanceBatch`（除非设置 `DisableInstancing`）。
 5. **半透明排序**：将 `BlendAlphaBlend` 项放入 `plan.Transparent`，按视空间深度严格由远及近排序。两种排序都是稳定排序，键相同的绘制每帧都保持提交顺序。
 

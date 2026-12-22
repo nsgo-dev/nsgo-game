@@ -22,7 +22,8 @@ type boundRotState struct {
 }
 
 type boundPartMatState struct {
-	part             *Part
+	// mat is a part's Material or the own material of one of its coarser LOD levels (PartLOD.Material).
+	mat              *Material
 	init             Material
 	baseRGB          math3d.Vec3
 	tintRGB          math3d.Vec3
@@ -104,26 +105,26 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 		if states, ok := matStates[id]; ok {
 			return states
 		}
-		parts := collectPartsForTarget(built, id, n)
-		if len(parts) == 0 {
+		mats := collectMaterialsForTarget(built, id, n)
+		if len(mats) == 0 {
 			return nil
 		}
-		states := make([]*boundPartMatState, len(parts))
-		for i, p := range parts {
-			uvt := p.Material.UVTransform.Normalized()
+		states := make([]*boundPartMatState, len(mats))
+		for i, m := range mats {
+			uvt := m.UVTransform.Normalized()
 			states[i] = &boundPartMatState{
-				part:             p,
-				init:             p.Material,
-				baseRGB:          p.Material.BaseColor.XYZ(),
+				mat:              m,
+				init:             *m,
+				baseRGB:          m.BaseColor.XYZ(),
 				tintRGB:          math3d.Vec3One(),
 				baseColorAlpha:   1,
 				opacity:          1,
 				alpha:            1,
-				emissiveRGB:      p.Material.Emissive,
+				emissiveRGB:      m.Emissive,
 				emissiveStrength: 1,
 				uvScale:          uvt.Scale,
 				uvOffset:         uvt.Offset,
-				uvRotation:       p.Material.UVRotation,
+				uvRotation:       m.UVRotation,
 			}
 		}
 		matStates[id] = states
@@ -861,9 +862,9 @@ func makeBoundMaterialReader(states []*boundPartMatState, p animclip.Property) f
 	case animclip.PropertyMaterialOpacity:
 		return func() (float64, bool) { return float64(st.opacity), true }
 	case animclip.PropertyMaterialMetallic:
-		return func() (float64, bool) { return float64(st.part.Material.Metallic), true }
+		return func() (float64, bool) { return float64(st.mat.Metallic), true }
 	case animclip.PropertyMaterialRoughness:
-		return func() (float64, bool) { return float64(st.part.Material.Roughness), true }
+		return func() (float64, bool) { return float64(st.mat.Roughness), true }
 	case animclip.PropertyMaterialEmissive:
 		return func() (float64, bool) {
 			return animclip.ColorValue(linearRGBAlphaToColor(st.emissiveRGB, 1)), true
@@ -917,21 +918,21 @@ func makeBoundMaterialSnapshot(states []*boundPartMatState, p animclip.Property)
 		case animclip.PropertyMaterialMetallic:
 			orig := make([]float32, len(states))
 			for i, st := range states {
-				orig[i] = st.part.Material.Metallic
+				orig[i] = st.mat.Metallic
 			}
 			return func() {
 				for i, st := range states {
-					st.part.Material.Metallic = orig[i]
+					st.mat.Metallic = orig[i]
 				}
 			}, true
 		case animclip.PropertyMaterialRoughness:
 			orig := make([]float32, len(states))
 			for i, st := range states {
-				orig[i] = st.part.Material.Roughness
+				orig[i] = st.mat.Roughness
 			}
 			return func() {
 				for i, st := range states {
-					st.part.Material.Roughness = orig[i]
+					st.mat.Roughness = orig[i]
 				}
 			}, true
 		case animclip.PropertyMaterialEmissive:
@@ -964,7 +965,7 @@ func makeBoundMaterialSnapshot(states []*boundPartMatState, p animclip.Property)
 			return func() {
 				for i, st := range states {
 					st.uvOffset[0] = orig[i]
-					st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+					st.mat.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
 				}
 			}, true
 		case animclip.PropertyMaterialUVOffsetY:
@@ -975,7 +976,7 @@ func makeBoundMaterialSnapshot(states []*boundPartMatState, p animclip.Property)
 			return func() {
 				for i, st := range states {
 					st.uvOffset[1] = orig[i]
-					st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+					st.mat.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
 				}
 			}, true
 		case animclip.PropertyMaterialUVScaleX:
@@ -986,7 +987,7 @@ func makeBoundMaterialSnapshot(states []*boundPartMatState, p animclip.Property)
 			return func() {
 				for i, st := range states {
 					st.uvScale[0] = orig[i]
-					st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+					st.mat.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
 				}
 			}, true
 		case animclip.PropertyMaterialUVScaleY:
@@ -997,7 +998,7 @@ func makeBoundMaterialSnapshot(states []*boundPartMatState, p animclip.Property)
 			return func() {
 				for i, st := range states {
 					st.uvScale[1] = orig[i]
-					st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+					st.mat.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
 				}
 			}, true
 		case animclip.PropertyMaterialUVRotation:
@@ -1008,7 +1009,7 @@ func makeBoundMaterialSnapshot(states []*boundPartMatState, p animclip.Property)
 			return func() {
 				for i, st := range states {
 					st.uvRotation = orig[i]
-					st.part.Material.UVRotation = orig[i]
+					st.mat.UVRotation = orig[i]
 				}
 			}, true
 		default:
@@ -1218,12 +1219,12 @@ func applyBoundMaterial(states []*boundPartMatState, p animclip.Property, v floa
 	case animclip.PropertyMaterialMetallic:
 		f := clampUnitF32(float32(v))
 		for _, st := range states {
-			st.part.Material.Metallic = f
+			st.mat.Metallic = f
 		}
 	case animclip.PropertyMaterialRoughness:
 		f := clampUnitF32(float32(v))
 		for _, st := range states {
-			st.part.Material.Roughness = f
+			st.mat.Roughness = f
 		}
 	case animclip.PropertyMaterialEmissive:
 		rgb, _ := colorToLinearRGBAlpha(p.Color(v))
@@ -1241,54 +1242,54 @@ func applyBoundMaterial(states []*boundPartMatState, p animclip.Property, v floa
 		f := float32(v)
 		for _, st := range states {
 			st.uvOffset[0] = f
-			st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+			st.mat.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
 		}
 	case animclip.PropertyMaterialUVOffsetY:
 		f := float32(v)
 		for _, st := range states {
 			st.uvOffset[1] = f
-			st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+			st.mat.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
 		}
 	case animclip.PropertyMaterialUVScaleX:
 		f := float32(v)
 		for _, st := range states {
 			st.uvScale[0] = f
-			st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+			st.mat.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
 		}
 	case animclip.PropertyMaterialUVScaleY:
 		f := float32(v)
 		for _, st := range states {
 			st.uvScale[1] = f
-			st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+			st.mat.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
 		}
 	case animclip.PropertyMaterialUVRotation:
 		f := float32(v)
 		for _, st := range states {
 			st.uvRotation = f
-			st.part.Material.UVRotation = f
+			st.mat.UVRotation = f
 		}
 	}
 }
 
 func flushBoundPartBaseColor(st *boundPartMatState) {
-	st.part.Material.BaseColor.X = clampUnitF32(st.baseRGB.X * st.tintRGB.X)
-	st.part.Material.BaseColor.Y = clampUnitF32(st.baseRGB.Y * st.tintRGB.Y)
-	st.part.Material.BaseColor.Z = clampUnitF32(st.baseRGB.Z * st.tintRGB.Z)
+	st.mat.BaseColor.X = clampUnitF32(st.baseRGB.X * st.tintRGB.X)
+	st.mat.BaseColor.Y = clampUnitF32(st.baseRGB.Y * st.tintRGB.Y)
+	st.mat.BaseColor.Z = clampUnitF32(st.baseRGB.Z * st.tintRGB.Z)
 }
 
 func flushBoundPartAlpha(st *boundPartMatState) {
 	w := clampUnitF32(st.init.BaseColor.W * clampUnitF32(st.baseColorAlpha) * clampUnitF32(st.opacity) * clampUnitF32(st.alpha))
-	st.part.Material.BaseColor.W = w
+	st.mat.BaseColor.W = w
 	if w < 1 {
-		st.part.Material.AlphaMode = render3d.AlphaBlend
+		st.mat.AlphaMode = render3d.AlphaBlend
 	} else {
-		st.part.Material.AlphaMode = st.init.AlphaMode
+		st.mat.AlphaMode = st.init.AlphaMode
 	}
 }
 
 func flushBoundPartEmissive(st *boundPartMatState) {
 	str := max(st.emissiveStrength, 0)
-	st.part.Material.Emissive = math3d.Vec3{
+	st.mat.Emissive = math3d.Vec3{
 		X: max(st.emissiveRGB.X, 0) * str,
 		Y: max(st.emissiveRGB.Y, 0) * str,
 		Z: max(st.emissiveRGB.Z, 0) * str,
@@ -1437,15 +1438,22 @@ func collectDrawablesForTarget(built *Built, id string, node *scene3d.Node) []*D
 	return out
 }
 
-func collectPartsForTarget(built *Built, id string, node *scene3d.Node) []*Part {
+// collectMaterialsForTarget returns the Material of each part of the drawables under the target and the own material of each of their coarser LOD levels (PartLOD.Material), which material and alpha tracks animate alike, as cutscene.TimelinePlayer's do.
+func collectMaterialsForTarget(built *Built, id string, node *scene3d.Node) []*Material {
 	drawables := collectDrawablesForTarget(built, id, node)
 	if len(drawables) == 0 {
 		return nil
 	}
-	var out []*Part
+	var out []*Material
 	for _, d := range drawables {
 		for pi := range d.Parts {
-			out = append(out, &d.Parts[pi])
+			p := &d.Parts[pi]
+			out = append(out, &p.Material)
+			for k := 1; k < len(p.LODs); k++ {
+				if m := p.LODs[k].Material; m != nil {
+					out = append(out, m)
+				}
+			}
 		}
 	}
 	return out
