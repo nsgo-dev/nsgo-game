@@ -1095,7 +1095,7 @@ func drawFCurveTrackStroke(d *core.Drawing, tr *resource.Track, vp FCurveViewpor
 	firstT := animclip.KeyValue(keys[0].Time)
 	if vp.TimeMin < firstT {
 		steps := 1
-		if tr.Extrapolate != "" && tr.Extrapolate != resource.ExtrapolateConstant && tr.Extrapolate != resource.ExtrapolateLinear || tr.Noise != nil {
+		if before, _ := tr.Extrapolation(); before != resource.ExtrapolateConstant && before != resource.ExtrapolateLinear || tr.Noise != nil {
 			steps = 24
 		}
 		for i := 0; i <= steps; i++ {
@@ -1143,7 +1143,7 @@ func drawFCurveTrackStroke(d *core.Drawing, tr *resource.Track, vp FCurveViewpor
 	lastT := animclip.KeyValue(keys[n-1].Time)
 	if vp.TimeMax > lastT {
 		steps := 1
-		if tr.Extrapolate != "" && tr.Extrapolate != resource.ExtrapolateConstant && tr.Extrapolate != resource.ExtrapolateLinear || tr.Noise != nil {
+		if _, after := tr.Extrapolation(); after != resource.ExtrapolateConstant && after != resource.ExtrapolateLinear || tr.Noise != nil {
 			steps = 24
 		}
 		for i := 1; i <= steps; i++ {
