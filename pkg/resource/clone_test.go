@@ -552,6 +552,28 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 		})
 	})
 
+	t.Run("soundBlend", func(t *testing.T) {
+		covered[resource.KindSoundBlend] = true
+		h := resource.NewHeader(resource.KindSoundBlend)
+		h.UID = testCloneUID
+		orig := &resource.SoundBlend{
+			Header:             h,
+			Name:               "v8",
+			Parameter:          "rpm",
+			CrossfadeParameter: "throttle",
+			Curve:              "linear",
+			Pitch:              true,
+			Sets: []resource.SoundBlendSet{
+				{Name: "off", Layers: []resource.SoundBlendLayer{{Source: "engine/off-1000.wav", Value: 1000, Range: []float32{800, 2000}, FadeOut: 500}}},
+				{Name: "on", Layers: []resource.SoundBlendLayer{{Source: "engine/on-1000.wav", Value: 1000, Range: []float32{800, 2000}, FadeOut: 500}}},
+			},
+		}
+		assertCloneEncodeAndIsolation(t, orig, func(c *resource.SoundBlend) {
+			c.Sets[0].Layers[0].Range[1] = 9000
+			c.Sets[1].Layers[0].Source = "engine/changed.wav"
+		})
+	})
+
 	t.Run("plugin_kind", func(t *testing.T) {
 		h := resource.NewHeader(kindClonePlugin)
 		h.UID = testCloneUID
@@ -589,7 +611,7 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 		resource.KindMaterial, resource.KindCurve, resource.KindGradient,
 		resource.KindAnimation, resource.KindTheme, resource.KindBusLayout,
 		resource.KindPhysicsMaterial, resource.KindAnimGraph, resource.KindSound,
-		resource.KindMusic, resource.KindLabelStyle,
+		resource.KindMusic, resource.KindLabelStyle, resource.KindSoundBlend,
 	} {
 		if !covered[k] {
 			t.Errorf("built-in kind %q not covered by TestCloneEveryBuiltinKindAndPluginKind", k)

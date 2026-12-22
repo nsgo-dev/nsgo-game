@@ -14,7 +14,7 @@
 //
 // The uid (Header.UID) is the file's stable ID, made once by NewUID, which stays the same when the file is renamed or moved so that package refs can find it again.
 //
-// The types are material (Material), curve (Curve), gradient (Gradient), animation (Animation), theme (Theme), busLayout (BusLayout), physicsMaterial (PhysicsMaterial), animgraph (AnimGraph), sound (Sound), music (Music) and labelStyle (LabelStyle). Parse reads any of them and returns the matching type; it refuses an unknown type, a version other than CurrentVersion, unknown fields, trailing documents and values out of range. Encode writes deterministic 2-space YAML with fields in a fixed order, so a file that Encode wrote reads back with Parse and encodes to the same bytes.
+// The types are material (Material), curve (Curve), gradient (Gradient), animation (Animation), theme (Theme), busLayout (BusLayout), physicsMaterial (PhysicsMaterial), animgraph (AnimGraph), sound (Sound), music (Music), labelStyle (LabelStyle) and soundBlend (SoundBlend). Parse reads any of them and returns the matching type; it refuses an unknown type, a version other than CurrentVersion, unknown fields, trailing documents and values out of range. Encode writes deterministic 2-space YAML with fields in a fixed order, so a file that Encode wrote reads back with Parse and encodes to the same bytes.
 //
 // # Sharing
 //

@@ -28,7 +28,7 @@ type Mixer struct {
 	pauseExempt map[string]bool
 	// suspends counts the Suspend calls not resumed yet; nothing plays while it is above 0.
 	suspends int
-	// sounds are the effects whose playbacks may still play; music what Music made; interactive what Interactive made.
+	// sounds are the effects whose playbacks may still play; music what Music made; interactive what Interactive and Blend made.
 	sounds      map[*Effect]struct{}
 	music       []*Music
 	interactive []interactiveEntry
@@ -508,7 +508,7 @@ func (m *Mixer) apply() {
 	m.syncBusDucking()
 }
 
-// interactiveEntry decouples Mixer from *InteractiveMusic so binaries that never call Mixer.Interactive or Mixer.InteractiveWith dead-code-eliminate the adaptive music runtime.
+// interactiveEntry decouples Mixer from *InteractiveMusic and *BlendContainer so binaries that never call Mixer.Interactive, Mixer.InteractiveWith or Mixer.Blend dead-code-eliminate the adaptive music and blend runtimes.
 type interactiveEntry struct {
 	owner            any
 	group            func() string

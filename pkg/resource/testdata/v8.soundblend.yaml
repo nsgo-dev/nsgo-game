@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
+type: soundBlend
+version: 1
+name: v8
+parameter: rpm
+crossfadeParameter: throttle
+curve: equalPower
+pitch: true
+sets:
+  - name: "off"
+    layers:
+      - source: sounds/engine/v8-off-01000.wav
+        value: 1000
+        range: [800, 1958]
+        fadeOut: 707
+      - source: sounds/engine/v8-off-02449.wav
+        value: 2449.49
+        range: [1251, 4796]
+        fadeIn: 707
+        fadeOut: 1731.6
+      - source: sounds/engine/v8-off-06000.wav
+        value: 6000
+        range: [3064.4, 6000]
+        fadeIn: 1731.6
+  - name: "on"
+    layers:
+      - source: sounds/engine/v8-on-01000.wav
+        value: 1000
+        range: [800, 1958]
+        fadeOut: 707
+      - source: sounds/engine/v8-on-02449.wav
+        value: 2449.49
+        range: [1251, 4796]
+        fadeIn: 707
+        fadeOut: 1731.6
+      - source: sounds/engine/v8-on-06000.wav
+        value: 6000
+        range: [3064.4, 6000]
+        fadeIn: 1731.6

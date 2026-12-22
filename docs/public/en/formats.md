@@ -1744,7 +1744,7 @@ tiles:
 
 | Files | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| `<name>.<type>.yaml`, such as `stone.material.yaml`; `type` is `material`, `curve`, `gradient`, `animation`, `theme`, `busLayout`, `physicsMaterial`, `animgraph`, `sound`, `music`, or a namespaced plugin kind `<plugin>.<name>` registered with `resource.RegisterKind` (`busLayout` effects also accept a `custom` arm backed by `sound.RegisterEffect`) | `version: 1` | `resource.Parse`, `resource.Encode` | [resource](resources.md); schema `https://nsgo.games/schemas/resource.v1.json` (built-in kinds) |
+| `<name>.<type>.yaml`, such as `stone.material.yaml`; `type` is `material`, `curve`, `gradient`, `animation`, `theme`, `busLayout`, `physicsMaterial`, `animgraph`, `sound`, `music`, `labelStyle`, `soundBlend`, or a namespaced plugin kind `<plugin>.<name>` registered with `resource.RegisterKind` (`busLayout` effects also accept a `custom` arm backed by `sound.RegisterEffect`) | `version: 1` | `resource.Parse`, `resource.Encode` | [resource](resources.md); schema `https://nsgo.games/schemas/resource.v1.json` (built-in kinds) |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json

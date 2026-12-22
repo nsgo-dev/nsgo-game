@@ -1744,7 +1744,7 @@ tiles:
 
 | 文件 | 版本 | 读写函数 | 字段 |
 | --- | --- | --- | --- |
-| `<名称>.<类型>.yaml`，如 `stone.material.yaml`；`type` 为 `material`、`curve`、`gradient`、`animation`、`theme`、`busLayout`、`physicsMaterial`、`animgraph`、`sound`、`music`，或通过 `resource.RegisterKind` 注册的 `<插件>.<名称>` 插件类型（`busLayout` 效果亦支持由 `sound.RegisterEffect` 提供的 `custom` 分支） | `version: 1` | `resource.Parse`、`resource.Encode` | [resource](resources.md)；Schema `https://nsgo.games/schemas/resource.v1.json`（内置类型） |
+| `<名称>.<类型>.yaml`，如 `stone.material.yaml`；`type` 为 `material`、`curve`、`gradient`、`animation`、`theme`、`busLayout`、`physicsMaterial`、`animgraph`、`sound`、`music`、`labelStyle`、`soundBlend`，或通过 `resource.RegisterKind` 注册的 `<插件>.<名称>` 插件类型（`busLayout` 效果亦支持由 `sound.RegisterEffect` 提供的 `custom` 分支） | `version: 1` | `resource.Parse`、`resource.Encode` | [resource](resources.md)；Schema `https://nsgo.games/schemas/resource.v1.json`（内置类型） |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
