@@ -51,7 +51,7 @@ type Assets struct {
 	Atlases []AtlasTarget `yaml:"atlases,omitempty"`
 	// Textures are the images to encode into KTX2 containers.
 	Textures []TextureTarget `yaml:"textures,omitempty"`
-	// Audio are the WAV files to normalize, resample and convert.
+	// Audio are the WAV and Ogg Vorbis files to normalize, resample and convert.
 	Audio []AudioTarget `yaml:"audio,omitempty"`
 	// Fonts are the TrueType and OpenType fonts, and the folders of PNG glyph images, to bake into bitmap fonts.
 	Fonts []FontTarget `yaml:"fonts,omitempty"`
@@ -126,9 +126,9 @@ type TextureTarget struct {
 	SRGB bool `yaml:"srgb,omitempty"`
 }
 
-// AudioTarget is one WAV file normalized, resampled and converted, as game audio converts it.
+// AudioTarget is one WAV or Ogg Vorbis file normalized, resampled and converted, as game audio converts it.
 type AudioTarget struct {
-	// In is the source WAV file.
+	// In is the source WAV or Ogg Vorbis file.
 	In string `yaml:"in"`
 	// Out is the file written.
 	Out string `yaml:"out"`
