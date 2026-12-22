@@ -123,7 +123,7 @@ squad := goblin.SpawnN(world, 5)
 
 ## 2D transform hierarchy
 
-`world.Hierarchy2D()` (or `entities.NewHierarchy2D(world)`) attaches a parent-child 2D transform hierarchy to a World. Local transforms live in the `Transform2D` component (`X`, `Y`, `Rotation`, `ScaleX`, `ScaleY`, `Hidden`; build one with `NewTransform2D` or `IdentityTransform2D`, since the zero value has zero scale), and `Sync()` composes them into cached `WorldTransform2D` components that `Each1`/`Each2`/`Each3` can iterate directly.
+`world.Hierarchy2D()` (or `entities.NewHierarchy2D(world)`) attaches a parent-child 2D transform hierarchy to a World. Local transforms live in the `Transform2D` component (`X`, `Y`, `Rotation`, `ScaleX`, `ScaleY`, `SkewX`, `SkewY`, `Hidden`; build one with `NewTransform2D` or `IdentityTransform2D`, since the zero value has zero scale), and `Sync()` composes them into cached `WorldTransform2D` components that `Each1`/`Each2`/`Each3` can iterate directly.
 
 ```go
 h := world.Hierarchy2D()
@@ -137,9 +137,9 @@ wt, _ := h.WorldTransform(turret)
 _ = wt
 ```
 
-- `SetLocal`, `SetPosition`, `SetRotation`, `SetScale`, `SetVisible` and `entities.Set` with a `Transform2D` mark the entity and its subtree dirty. After writing through a `*Transform2D` from `Get` or a store, call `h.MarkDirty(e)`.
+- `SetLocal`, `SetPosition`, `SetRotation`, `SetScale`, `SetSkew`, `SetVisible` and `entities.Set` with a `Transform2D` mark the entity and its subtree dirty. After writing through a `*Transform2D` from `Get` or a store, call `h.MarkDirty(e)`.
 - Visibility is inherited: `WorldTransform2D.WorldVisible` is false when the entity or any ancestor is hidden.
-- `SetParent(child, parent, keepWorld)` and `Detach(child, keepWorld)` keep the child's local transform, or with `keepWorld` recompute it so the child stays where it is on screen. A keep-world reparent whose exact relative transform needs shear (a rotated child under a non-uniformly scaled parent) returns `ErrNotDecomposable` and changes nothing; cycles return `ErrCycle` and dead entities `ErrDeadEntity`.
+- `SetParent(child, parent, keepWorld)` and `Detach(child, keepWorld)` keep the child's local transform, or with `keepWorld` recompute it (including `SkewX`/`SkewY`) so the child keeps its exact world matrix even under rotated, non-uniformly scaled parents. A keep-world reparent whose relative transform is non-finite or collinear non-zero returns `ErrNotDecomposable` and changes nothing; cycles return `ErrCycle` and dead entities `ErrDeadEntity`.
 - Destroying a parent applies the hierarchy's `RemovePolicy` (`SetRemovePolicy`): `RemoveDetach` (default) detaches the children keeping their local transforms, `RemoveDetachKeepWorld` detaches them keeping their world transforms, and `RemoveCascade` destroys the whole subtree. `DestroyWithPolicy(e, policy)` overrides it for one call.
 - Tree navigation and sibling ordering: `h.Index(e)` returns `e`'s 0-based position among its parent's direct children (`-1` for roots or dead entities), `h.MoveChild(child, index)` moves a child to another sibling index (`ErrNoParent` / `ErrIndexOutOfRange`), `h.EachDescendant(e, fn)` walks every strict descendant in deterministic pre-order with zero steady-state allocations (safe under re-entrancy and mutations), and `h.IsAncestor(a, e)` reports whether `a` is a strict ancestor of `e`.
 - Snapshots only include registered components: call `RegisterCodec[entities.Transform2D](w, "transform2d")` to save local transforms. `WorldTransform2D` is derived, so it does not need a codec; the hierarchy reseeds from the restored local transforms.

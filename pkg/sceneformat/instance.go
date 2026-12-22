@@ -2990,10 +2990,9 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 			s.registerLight2D(bo.ID, l)
 		}
 		if s.Physics != nil {
-			wx, wy, wrot, _, _, ok := decomposeTRS(bo.World)
-			if !ok {
-				wx, wy = od.X, od.Y
-				wrot = od.Rotation
+			wx, wy, wrot := bo.World.Tx, bo.World.Ty, od.Rotation
+			if pos, rot, _, _, ok := bo.World.Decompose(); ok {
+				wx, wy, wrot = pos.X, pos.Y, rot
 			}
 			if b2 := slot.physTrigs[i]; b2 != nil {
 				node := &p.nodes[i]
@@ -3068,6 +3067,8 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 				Rotation: o.Rotation,
 				ScaleX:   o.EffectiveScaleX(),
 				ScaleY:   o.EffectiveScaleY(),
+				SkewX:    o.SkewX,
+				SkewY:    o.SkewY,
 				Hidden:   hidden && i == 0 && pEnt == entities.Zero,
 			})
 			refs.Set(e, ObjectRef{ID: o.ID, Layer: bl.Name, Entity: e})

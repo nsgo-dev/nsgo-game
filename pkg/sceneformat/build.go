@@ -1245,8 +1245,8 @@ func emitterWorldTransform(parent *BuiltObject, od *ObjectDoc, world math2d.Affi
 		cx, cy, crot, _, _ := od.clampedTransform2D()
 		return cx, cy, crot
 	}
-	if tx, ty, r, _, _, ok := decomposeTRS(world); ok {
-		return tx, ty, r
+	if pos, r, _, _, ok := world.Decompose(); ok {
+		return pos.X, pos.Y, r
 	}
 	return world.Tx, world.Ty, float32(math.Atan2(float64(world.B), float64(world.A)))
 }

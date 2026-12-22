@@ -84,7 +84,7 @@ back, ok := math2d.FromCore(mat3d)
 _, _, _ = worldBox, back, ok
 ```
 
-Use `Identity()`, `Translate(x, y)`, `Scale(sx, sy)`, `Rotate(rad)`, `RotateAround(rad, cx, cy)`, `Skew(skewX, skewY)`, `TRS(pos, rot, scale)`, `TRSSkew(pos, rot, scale, skew)`, `m.Decompose()`, and `m.Mul(other)` (right-to-left composition: `other` applied first, then `m`). `Skew` tilts `+Y` toward `+X` by `skewX` and `+X` toward `+Y` by `skewY` in radians (matching PixiJS v8 basis-axis skew, with no singularity at ±π/2); `Decompose` splits any invertible `Affine` into translation, rotation, signed axis scale, and canonical skew so `TRSSkew` reconstructs `m` exactly. `TransformVector(v)` applies only the linear part without translation.
+Use `Identity()`, `Translate(x, y)`, `Scale(sx, sy)`, `Rotate(rad)`, `RotateAround(rad, cx, cy)`, `Skew(skewX, skewY)`, `TRS(pos, rot, scale)`, `TRSSkew(pos, rot, scale, skew)`, `m.Decompose()`, and `m.Mul(other)` (right-to-left composition: `other` applied first, then `m`). `Skew` tilts `+Y` toward `+X` by `skewX` and `+X` toward `+Y` by `skewY` in radians (matching PixiJS v8 basis-axis skew, staying finite for all angles without tangent divergence at `±π/2`, while `cos(skewX+skewY) == 0` is singular); `Decompose` splits any invertible `Affine` into translation, rotation, signed axis scale, and canonical skew so `TRSSkew` reconstructs `m` exactly. `TransformVector(v)` applies only the linear part without translation.
 
 ## Curves, paths, shapes, and triangulation
 

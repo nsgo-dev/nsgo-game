@@ -1807,8 +1807,8 @@ func objectWorldPose(bo *BuiltObject) (float32, float32, float32) {
 	if bo.Parent == nil {
 		return bo.Doc.X, bo.Doc.Y, bo.Doc.Rotation
 	}
-	if wx, wy, wrot, _, _, ok := decomposeTRS(bo.World); ok {
-		return wx, wy, wrot
+	if pos, wrot, _, _, ok := bo.World.Decompose(); ok {
+		return pos.X, pos.Y, wrot
 	}
 	return bo.World.Tx, bo.World.Ty, bo.Doc.Rotation
 }
@@ -1841,8 +1841,8 @@ func setObjectWorldRot2D(bo *BuiltObject, wrot float32) {
 		bo.Doc.Rotation = wrot
 		return
 	}
-	if _, _, prot, psx, psy, ok := decomposeTRS(bo.Parent.World); ok {
-		if psx*psy < 0 {
+	if _, prot, ps, _, ok := bo.Parent.World.Decompose(); ok {
+		if ps.X*ps.Y < 0 {
 			bo.Doc.Rotation = prot - wrot
 		} else {
 			bo.Doc.Rotation = wrot - prot

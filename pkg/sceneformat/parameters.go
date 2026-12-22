@@ -308,7 +308,7 @@ func validateObjectFieldBinding(paramName string, pt ParameterType, field string
 		if pt != ParameterString && pt != ParameterAsset {
 			return fieldErr(at(bindBase, "field"), "sceneformat: parameter %q of type %s cannot bind field %q (want string or asset)", paramName, pt, field)
 		}
-	case "x", "y", "posZ", "originX", "originY", "rotation", "rotX", "rotY", "rotZ", "scaleX", "scaleY", "scaleZ", "depth", "alpha":
+	case "x", "y", "posZ", "originX", "originY", "rotation", "skewX", "skewY", "rotX", "rotY", "rotZ", "scaleX", "scaleY", "scaleZ", "depth", "alpha":
 		if pt != ParameterFloat {
 			return fieldErr(at(bindBase, "field"), "sceneformat: parameter %q of type %s cannot bind field %q (want float)", paramName, pt, field)
 		}
@@ -557,6 +557,10 @@ func applyObjectFieldBinding(paramName string, pt ParameterType, field string, o
 		obj.OriginY = float32(value.(float64))
 	case "rotation":
 		obj.Rotation = float32(value.(float64))
+	case "skewX":
+		obj.SkewX = float32(value.(float64))
+	case "skewY":
+		obj.SkewY = float32(value.(float64))
 	case "rotX":
 		obj.RotX = float32(value.(float64))
 	case "rotY":

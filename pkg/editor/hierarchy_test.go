@@ -650,35 +650,29 @@ func center3D(corners [8][3]float32) [3]float32 {
 	return c
 }
 
-func TestEditsOfANestedChildAreRefusedWhenTheyWouldShearItsSprite(t *testing.T) {
+func TestEditsOfANestedChildAllowShearedSprites(t *testing.T) {
 	ed := newNestedEditor(t)
-	// Stretching the turret along x is fine while the barrel under it is not turned.
 	if err := ed.ScaleObject("turret", 2, 1); err != nil {
 		t.Fatalf("ScaleObject turret: %v", err)
 	}
-	saved := mustSave(t, ed)
-	undo := ed.History.UndoLabel()
-	// Turning the barrel's sprite under the stretched turret would shear it, though the barrel's own subtree is fine.
-	if err := ed.RotateObject("barrel", 0.5); err == nil || !strings.Contains(err.Error(), "sheared") {
+	// Turning the barrel's sprite under the stretched turret shears it, which sprites now render cleanly.
+	if err := ed.RotateObject("barrel", 0.5); err != nil {
 		t.Fatalf("RotateObject barrel under a stretched parent: err = %v", err)
 	}
 	if ed.BuildErr != nil {
-		t.Fatalf("a refused rotation broke the build: %v", ed.BuildErr)
+		t.Fatalf("sheared rotation broke the build: %v", ed.BuildErr)
 	}
-	if after := mustSave(t, ed); !bytes.Equal(after, saved) {
-		t.Fatal("a refused rotation changed the scene")
+	if !ed.Undo() {
+		t.Fatal("Undo barrel rotation returned false")
 	}
-	if ed.History.UndoLabel() != undo {
-		t.Fatalf("a refused rotation reached the history: %q", ed.History.UndoLabel())
-	}
-	// The same holds two levels up: turning the turret under a stretched ship shears the barrel.
+	// The same holds two levels up: turning the turret under a stretched ship shears the barrel cleanly.
 	if err := ed.ScaleObject("turret", 1, 1); err != nil {
 		t.Fatalf("ScaleObject turret back: %v", err)
 	}
 	if err := ed.ScaleObject("ship", 1, 3); err != nil {
 		t.Fatalf("ScaleObject ship: %v", err)
 	}
-	if err := ed.RotateObject("turret", 0.5); err == nil || !strings.Contains(err.Error(), "sheared") {
+	if err := ed.RotateObject("turret", 0.5); err != nil {
 		t.Fatalf("RotateObject turret under a stretched ship: err = %v", err)
 	}
 	if err := ed.ScaleObject3D("turret", 1, 1, 2); err != nil {

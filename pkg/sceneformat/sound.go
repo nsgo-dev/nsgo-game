@@ -153,7 +153,7 @@ func (l *AudioListener2D) Listener2D() sound.Listener2D {
 	var rot float32
 	if l.Object != nil {
 		pos = l.Object.World.TransformPoint(math2d.V2(0, 0))
-		if _, _, r, _, _, ok := decomposeTRS(l.Object.World); ok {
+		if _, r, _, _, ok := l.Object.World.Decompose(); ok {
 			rot = r
 		} else {
 			rot = float32(math.Atan2(float64(l.Object.World.B), float64(l.Object.World.A)))
@@ -1496,9 +1496,9 @@ func (s *SoundScene3D) StopAll() {
 func buildSoundZone2D(o *ObjectDoc, world math2d.Affine) sound.Zone {
 	z := o.SoundZone
 	pos := world.TransformPoint(math2d.V2(0, 0))
-	_, _, _, sx, sy, ok := decomposeTRS(world)
-	if !ok {
-		sx, sy = o.EffectiveScaleX(), o.EffectiveScaleY()
+	sx, sy := o.EffectiveScaleX(), o.EffectiveScaleY()
+	if _, _, sc, _, ok := world.Decompose(); ok {
+		sx, sy = sc.X, sc.Y
 	}
 	sx, sy = float32(math.Abs(float64(sx))), float32(math.Abs(float64(sy)))
 	if sx == 0 {

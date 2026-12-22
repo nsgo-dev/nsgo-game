@@ -881,6 +881,24 @@ func TestHierarchyKeepWorldPreservesShear(t *testing.T) {
 	if p, ok := h.Parent(child); ok {
 		t.Fatalf("child was reparented to %v despite NaN parent refusal", p)
 	}
+
+	// Non-zero collinear child (SkewX = pi/2) under an invertible parent returns ErrNotDecomposable.
+	collinearChild := w.Spawn()
+	h.SetLocal(collinearChild, entities.Transform2D{ScaleX: 1, ScaleY: 1, SkewX: float32(math.Pi / 2)})
+	h.Sync()
+	if err := h.SetParent(collinearChild, parent, true); !errors.Is(err, entities.ErrNotDecomposable) {
+		t.Fatalf("SetParent keepWorld with collinear SkewX=pi/2 child = %v, want ErrNotDecomposable", err)
+	}
+
+	// Singular parent whose scale division overflows float32 returns ErrNotDecomposable instead of Inf.
+	singularOverflowParent := w.Spawn()
+	h.SetLocal(singularOverflowParent, entities.Transform2D{ScaleX: 1e-20, ScaleY: 0})
+	hugeChild := w.Spawn()
+	h.SetLocal(hugeChild, entities.Transform2D{ScaleX: 1e30, ScaleY: 1})
+	h.Sync()
+	if err := h.SetParent(hugeChild, singularOverflowParent, true); !errors.Is(err, entities.ErrNotDecomposable) {
+		t.Fatalf("SetParent keepWorld with overflowing singular parent = %v, want ErrNotDecomposable", err)
+	}
 }
 
 func TestGenericSetOfTransform2DMarksSubtreeDirty(t *testing.T) {
