@@ -352,3 +352,59 @@ func TestDevPassesEditorPluginsDirEnvWhenPresent(t *testing.T) {
 		t.Fatalf("stderr = %q", stderr)
 	}
 }
+
+func TestDevPassesScriptsDirEnvWhenPresent(t *testing.T) {
+	runs := stubDev(t, nil)
+	dir := newProject(t, "native", "resources")
+	scriptsDir := filepath.Join(dir, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"dev", dir}, a); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, stderr)
+	}
+	if len(*runs) != 1 {
+		t.Fatalf("%d runs, want 1", len(*runs))
+	}
+	wantEnv := hotreload.ScriptsDirEnv + "=" + scriptsDir
+	if !slices.Contains((*runs)[0].env, wantEnv) {
+		t.Fatalf("env = %q, missing %q", (*runs)[0].env, wantEnv)
+	}
+	if !strings.Contains(stderr.String(), "reloading gameplay scripts from "+scriptsDir) {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+func TestDevCustomScriptsFlagAndMissingWarning(t *testing.T) {
+	runs := stubDev(t, nil)
+	dir := newProject(t, "native", "resources")
+	customDir := filepath.Join(dir, "gameplay")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"dev", "-scripts", "gameplay", dir}, a); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, stderr)
+	}
+	wantEnv := hotreload.ScriptsDirEnv + "=" + customDir
+	if !slices.Contains((*runs)[0].env, wantEnv) {
+		t.Fatalf("env = %q, missing %q", (*runs)[0].env, wantEnv)
+	}
+
+	// Explicit -scripts pointing to a missing directory logs a clear note and does not set ScriptsDirEnv.
+	a2, _, stderr2 := newTestApp(t)
+	if code := run([]string{"dev", "-scripts", "missing_scripts", dir}, a2); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, stderr2)
+	}
+	if !strings.Contains(stderr2.String(), "no scripts directory at "+filepath.Join(dir, "missing_scripts")) {
+		t.Fatalf("stderr = %q", stderr2)
+	}
+	for _, kv := range (*runs)[1].env {
+		if strings.HasPrefix(kv, hotreload.ScriptsDirEnv+"=") {
+			t.Fatalf("unexpected %s in env: %q", hotreload.ScriptsDirEnv, kv)
+		}
+	}
+}

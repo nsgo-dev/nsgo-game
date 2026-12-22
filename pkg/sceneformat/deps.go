@@ -26,6 +26,7 @@ const (
 	DependencyModel     = "model"
 	DependencySound     = "sound"
 	DependencySkeleton  = "skeleton"
+	DependencyScript    = "script"
 )
 
 // Dependency is one resource a scene depends on, directly or through scenes it instances or inherits.
@@ -336,6 +337,18 @@ func collectObjectDeps(
 	}
 	if o.Sound != nil && o.Sound.Sound != "" {
 		add(DependencySound, o.Sound.Sound)
+	}
+	if o.Script != nil && o.Script.Path != "" {
+		add(DependencyScript, o.Script.Path)
+	}
+	if raw, has := o.Components[ScriptComponentName]; has {
+		spec, err := resolveScriptComponent(o.ID, raw)
+		if err != nil {
+			return err
+		}
+		if spec.Path != "" {
+			add(DependencyScript, spec.Path)
+		}
 	}
 	if raw, has := o.Components[SoundComponentName]; has {
 		spec, err := resolveSoundComponent(o.ID, raw)

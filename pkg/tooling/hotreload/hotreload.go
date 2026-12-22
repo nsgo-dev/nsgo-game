@@ -214,6 +214,25 @@ func (w *Watcher) WatchMaterials(r *MaterialReloader) {
 	r.Watch(w)
 }
 
+// WatchScripts watches .ts, .tsx, and .js gameplay scripts under the watcher's directory (skipping .d.ts files, hidden directories, and node_modules) and passes changed files to r.ReloadScript on the engine goroutine. Untracked scripts are skipped; when a tracked script reloads or fails (keeping the previous working version active), onReload, if non-nil, receives its slash-separated path and any error (typically a *loaderr.Error).
+func (w *Watcher) WatchScripts(r ScriptReloader, onReload func(path string, err error)) {
+	if w == nil || r == nil || w.stopped.Load() {
+		return
+	}
+	reload := func(relPath string, data []byte) {
+		if isIgnoredScriptWatchPath(relPath) {
+			return
+		}
+		reloaded, err := r.ReloadScript(relPath, data)
+		if (reloaded || err != nil) && onReload != nil {
+			onReload(relPath, err)
+		}
+	}
+	for _, ext := range ScriptExtensions() {
+		w.WatchPattern(ext, reload)
+	}
+}
+
 // WatchPattern watches every file under the watcher's directory whose extension matches ext (for example ".json" or "json", or "" / "*" for all files) and calls onChange on the engine goroutine with the slash-separated relative path and file bytes when a matching file is created or modified.
 func (w *Watcher) WatchPattern(ext string, onChange func(relPath string, data []byte)) {
 	if w == nil || onChange == nil || w.stopped.Load() {

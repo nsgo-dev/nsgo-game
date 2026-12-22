@@ -149,6 +149,8 @@ func allFieldKindsComponent() sceneformat.ComponentType {
 			{Name: "unsetDashes", Kind: sceneformat.FieldFloatList, Doc: "An unset number list."},
 			{Name: "holes", Kind: sceneformat.FieldPointRings, Default: [][][2]float64{{{1, 1}, {2, 1}, {2, 2}}}, Doc: "A list of 2D point rings."},
 			{Name: "unsetHoles", Kind: sceneformat.FieldPointRings, Doc: "An unset ring list."},
+			{Name: "meta", Kind: sceneformat.FieldMap, Default: map[string]any{"speed": 10}, Doc: "A typed property mapping."},
+			{Name: "unsetMeta", Kind: sceneformat.FieldMap, Doc: "An unset property mapping."},
 		},
 	}
 }
@@ -192,6 +194,8 @@ func TestComponentTypeSchemaCoversEveryFieldKind(t *testing.T) {
 		"unsetDashes":    jsonschema.TypeArray,
 		"holes":          jsonschema.TypeArray,
 		"unsetHoles":     jsonschema.TypeArray,
+		"meta":           jsonschema.TypeObject,
+		"unsetMeta":      jsonschema.TypeObject,
 	}
 	for name, wantType := range wantTypes {
 		prop := s.Property(name)

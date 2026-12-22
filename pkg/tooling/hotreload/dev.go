@@ -35,6 +35,27 @@ func DevEditorPluginsDir() string {
 	return filepath.Clean(dir)
 }
 
+// DevScriptsDir returns the gameplay scripts directory `game dev` passes in ScriptsDirEnv, cleaned, or "" when unset.
+func DevScriptsDir() string {
+	dir := os.Getenv(ScriptsDirEnv)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Clean(dir)
+}
+
+// NewDevScriptWatcher starts a Watcher on DevScriptsDir under cx when the game runs under `game dev` with a gameplay scripts directory, and returns nil otherwise. Every Watcher method does nothing on nil, so a game can call it unconditionally:
+//
+//	w := hotreload.NewDevScriptWatcher(cx)
+//	w.WatchScripts(host, nil)
+func NewDevScriptWatcher(cx *core.Scope, opts ...Option) *Watcher {
+	dir := DevScriptsDir()
+	if dir == "" {
+		return nil
+	}
+	return NewWatcher(cx, dir, opts...)
+}
+
 // NewDevWatcher starts a Watcher on DevAssetsDir under cx when the game runs under `game dev`, and returns nil otherwise. Every Watcher method does nothing on nil, so a game can call it unconditionally and register what it reloads:
 //
 //	w := hotreload.NewDevWatcher(cx)

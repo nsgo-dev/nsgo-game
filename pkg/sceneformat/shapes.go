@@ -564,6 +564,8 @@ func cloneFieldDefault(v any) any {
 		return cloneEventPages(x)
 	case []JointAxisDoc:
 		return cloneJointAxisDocs(x)
+	case map[string]any:
+		return cloneAnyMap(x)
 	default:
 		return v
 	}

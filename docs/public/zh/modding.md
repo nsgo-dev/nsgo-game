@@ -366,3 +366,69 @@ func myGameSurface() modding.Surface {
 3. **无头测试（`pkg/modding/modtest`）**：`modtest.New` 与 `modtest.RunFile` 会根据 `modkit.yaml` 构建可记录的模拟 `GameBridge`，让作者用 `go tool game mod test` 运行声明式 `mod.test.yaml` 测试套件，也支持 Go 测试直接断言实体生成、事件发送、状态写入、音效、日志与挂载的 UI 面板。
 
 `examples/caverun` 展示了完整的桌面端集成（通过构建标签在 Web/移动端编译剔除，以保持 WebAssembly 与 Android 包体预算不受影响），CI 也会在每次 PR 中构建并验证其模组工具包产物。面向模组作者的命令行流程（`game mod new`、`check`、`test`、`run`、`pack`）详见[玩家模组制作指南](modding-for-players.md)。
+
+## 可热重载的玩法脚本（`ScriptHost`）
+
+在场景或预制体 YAML 中通过 `script:`（或 `components.script`）为对象挂载沙箱化的 `.ts`、`.tsx` 或 `.js` 玩法脚本，并附带在运行时按脚本导出 `props` 模式校验的类型化属性：
+
+```yaml
+- id: guard
+  script:
+    path: scripts/patrol.tsx
+    enabled: true
+    props:
+      speed: 120.0
+      label: guard
+```
+
+玩法脚本可导出可选的 `props` 属性模式、生命周期钩子（`onSpawn(ctx)`、`onStep(ctx, dt)`、`onEvent(ctx, name, payload)`、`onDestroy(ctx)`）以及热重载状态交接钩子（`onSaveState(ctx)` -> `onRestoreState(ctx, prev)`）：
+
+```ts
+export const props = {
+  speed: { type: "number", default: 120, min: 0 },
+  label: { type: "string", default: "guard" },
+};
+
+export function onSpawn(ctx) {
+  ctx.state.steps = 0;
+}
+
+export function onStep(ctx, dt) {
+  ctx.state.steps += 1;
+  const pos = ctx.getPosition();
+  ctx.setPosition(pos.x + ctx.props.speed * dt, pos.y);
+}
+
+export function onSaveState(ctx) {
+  return { steps: ctx.state.steps };
+}
+
+export function onRestoreState(ctx, prev) {
+  ctx.state.steps = prev ? prev.steps : 0;
+}
+```
+
+从场景生成实体时绑定脚本，并在 `go tool game dev`（通过 `-scripts` 指定，存在时默认使用 `scripts/`）下监听热重载：
+
+```go
+host := modding.NewScriptHost(cx, modding.ScriptHostOptions{
+	FS:          scriptFS,
+	WatchPrefix: "scripts",
+})
+_, err := sceneformat.SpawnEntitiesWith(doc, world, sceneformat.SpawnOptions{
+	Scripts: host,
+})
+if err != nil {
+	return err
+}
+if w := hotreload.NewDevScriptWatcher(cx); w != nil {
+	w.WatchScripts(host, func(path string, err error) {
+		if err != nil {
+			log.Printf("script reload %s: %v", path, err)
+		}
+	})
+}
+```
+
+- **状态交接与错误隔离**：保存 `.ts`/`.tsx`/`.js` 脚本（或其相对导入的辅助模块）时，宿主会在隔离沙箱中编译候选版本、按新模式校验活跃实体的 `props`、通过 `onSaveState` 采集可 JSON 序列化的状态快照、在保留全部 `entities.Entity` 句柄的前提下调用 `onRestoreState`，并在引擎 goroutine 上原子切换。编译、属性或恢复错误会返回 `*loaderr.Error`，同时保持上一个正常版本持续运行直到修复。
+- **发布构建（`-tags release`）**：`hotreload.NewDevScriptWatcher` 返回 `nil`，`Watcher.WatchScripts` 编译为零开销空操作且无任何后台轮询，而 `modding.ScriptHost` 仍可照常执行来自 `embed.FS` 或任意 `fs.FS` 的内置玩法脚本。

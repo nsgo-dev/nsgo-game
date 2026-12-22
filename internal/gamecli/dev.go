@@ -26,11 +26,12 @@ var devCommand = &command{
 	define:      defineDev,
 	prepareArgs: normalizeDevMovieArgs,
 	complete: map[string]completion{
-		"assets": filePaths,
-		"scene":  filePaths,
-		"movie":  filePaths,
-		"replay": filePaths,
-		"":       filePaths,
+		"assets":  filePaths,
+		"scripts": filePaths,
+		"scene":   filePaths,
+		"movie":   filePaths,
+		"replay":  filePaths,
+		"":        filePaths,
 	},
 }
 
@@ -52,6 +53,7 @@ var nativeTargets = map[string]bool{"native": true, "tui": true}
 
 func defineDev(a *app, fs *flag.FlagSet) func() error {
 	assetsDir := fs.String("assets", "resources", "the directory, relative to the project directory, that the running game watches and its assets.Manager reads \"asset:\" URIs from, given to the game as hotreload.DevAssetsDir")
+	scriptsDir := fs.String("scripts", "scripts", "the directory, relative to the project directory, that the running game watches for .ts, .tsx, and .js gameplay script hot-reloads, given to the game as hotreload.DevScriptsDir when present")
 	scenePath := fs.String("scene", "", "start the game at this scene path relative to the project root, given to the game as hotreload.DevScene")
 	target := fs.String("target", "", "the nsgo dev target, nsgo.yaml's dev.target when empty; assets reload on native and tui")
 	fps := fs.Bool("fps", false, "show NSGo's performance monitor in the running game; when paired with -movie and a numeric rate (such as -fps 60), sets -movie-fps")
@@ -79,6 +81,7 @@ func defineDev(a *app, fs *flag.FlagSet) func() error {
 		movieFPSSet := false
 		framesSet := false
 		replaySet := false
+		scriptsSet := false
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
 			case "movie-fps":
@@ -87,6 +90,8 @@ func defineDev(a *app, fs *flag.FlagSet) func() error {
 				framesSet = true
 			case "replay":
 				replaySet = true
+			case "scripts":
+				scriptsSet = true
 			}
 		})
 
@@ -190,6 +195,23 @@ func defineDev(a *app, fs *flag.FlagSet) func() error {
 				}
 			}
 		}
+		if sdir := strings.TrimSpace(*scriptsDir); sdir != "" {
+			if !filepath.IsAbs(sdir) {
+				sdir = filepath.Join(project, sdir)
+			}
+			if absScripts, err := filepath.Abs(sdir); err == nil {
+				if st, err := os.Stat(absScripts); err == nil && st.IsDir() {
+					env = append(env, hotreload.ScriptsDirEnv+"="+absScripts)
+					if nativeTargets[targetName] || targetName == "android" && androidHost {
+						fmt.Fprintf(a.stderr, "game dev: reloading gameplay scripts from %s\n", absScripts)
+					} else {
+						fmt.Fprintf(a.stderr, "game dev: gameplay scripts reload on the native and tui targets, not %s, whose app cannot read %s\n", targetName, absScripts)
+					}
+				} else if scriptsSet {
+					fmt.Fprintf(a.stderr, "game dev: no scripts directory at %s; gameplay scripts will not reload\n", absScripts)
+				}
+			}
+		}
 
 		stderr := io.Writer(a.stderr)
 		if *debug {
@@ -206,6 +228,7 @@ func defineDev(a *app, fs *flag.FlagSet) func() error {
 func normalizeDevMovieArgs(args []string) []string {
 	valueFlags := map[string]bool{
 		"assets":    true,
+		"scripts":   true,
 		"scene":     true,
 		"target":    true,
 		"movie":     true,

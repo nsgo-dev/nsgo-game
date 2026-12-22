@@ -82,6 +82,7 @@ func builtinParamComponents() *ComponentRegistry {
 		_ = RegisterSoundComponent(reg)
 		_ = RegisterAudioListener2DComponent(reg)
 		_ = RegisterMapEventComponent(reg)
+		_ = RegisterScriptComponent(reg)
 		builtinParamComponentsReg = reg
 	})
 	return builtinParamComponentsReg

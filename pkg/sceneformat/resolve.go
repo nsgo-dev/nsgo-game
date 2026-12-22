@@ -811,6 +811,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	if ov.Path3D != nil {
 		o.Path3D = cloneScene3D(ov.Path3D)
 	}
+	if ov.Script != nil {
+		o.Script = ov.Script.Clone()
+	}
 	o.Components = mergeAnyMap(o.Components, ov.Components)
 	o.Properties = mergeAnyMap(o.Properties, ov.Properties)
 	o.Parameters = mergeAnyMap(o.Parameters, ov.Parameters)
@@ -1074,6 +1077,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.Label3D = cloneScene3D(o.Label3D)
 	out.Sprite3D = cloneScene3D(o.Sprite3D)
 	out.Path3D = cloneScene3D(o.Path3D)
+	out.Script = o.Script.Clone()
 	out.Components = cloneAnyMap(o.Components)
 	out.Properties = cloneAnyMap(o.Properties)
 	out.Parameters = cloneAnyMap(o.Parameters)
@@ -1166,6 +1170,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Label3D = cloneScene3D(ov.Label3D)
 		c.Sprite3D = cloneScene3D(ov.Sprite3D)
 		c.Path3D = cloneScene3D(ov.Path3D)
+		c.Script = ov.Script.Clone()
 		c.Components = cloneAnyMap(ov.Components)
 		c.Properties = cloneAnyMap(ov.Properties)
 		c.Parameters = cloneAnyMap(ov.Parameters)

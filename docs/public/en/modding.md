@@ -366,3 +366,69 @@ Use the same `Surface` in three places:
 3. **Headless testing (`pkg/modding/modtest`)**: `modtest.New` and `modtest.RunFile` build a recording fake `GameBridge` seeded from `modkit.yaml` so mod authors can run declarative `mod.test.yaml` suites with `go tool game mod test`, and Go tests can assert spawns, emitted events, state writes, sounds, logs, and mounted panels headlessly.
 
 `examples/caverun` demonstrates the full desktop integration (compiled out on web/mobile via build tags to preserve WebAssembly and Android size budgets), and CI builds and verifies its mod kit artifact on every pull request. For the player-facing CLI walkthrough (`game mod new`, `check`, `test`, `run`, `pack`), see [Modding Guide for Players](modding-for-players.md).
+
+## Hot-reloadable gameplay scripts (`ScriptHost`)
+
+Attach sandboxed `.ts`, `.tsx`, or `.js` gameplay scripts directly to scene objects and prefabs via `script:` (or `components.script`) in scene YAML, with typed inspector `props` validated against the script's exported `props` schema at runtime:
+
+```yaml
+- id: guard
+  script:
+    path: scripts/patrol.tsx
+    enabled: true
+    props:
+      speed: 120.0
+      label: guard
+```
+
+A gameplay script exports optional `props` schema metadata, lifecycle hooks (`onSpawn(ctx)`, `onStep(ctx, dt)`, `onEvent(ctx, name, payload)`, `onDestroy(ctx)`), and hot-reload state handoff hooks (`onSaveState(ctx)` -> `onRestoreState(ctx, prev)`):
+
+```ts
+export const props = {
+  speed: { type: "number", default: 120, min: 0 },
+  label: { type: "string", default: "guard" },
+};
+
+export function onSpawn(ctx) {
+  ctx.state.steps = 0;
+}
+
+export function onStep(ctx, dt) {
+  ctx.state.steps += 1;
+  const pos = ctx.getPosition();
+  ctx.setPosition(pos.x + ctx.props.speed * dt, pos.y);
+}
+
+export function onSaveState(ctx) {
+  return { steps: ctx.state.steps };
+}
+
+export function onRestoreState(ctx, prev) {
+  ctx.state.steps = prev ? prev.steps : 0;
+}
+```
+
+Bind scripts when spawning entities from a scene and watch them under `go tool game dev` (`-scripts`, defaulting to `scripts/` when present):
+
+```go
+host := modding.NewScriptHost(cx, modding.ScriptHostOptions{
+	FS:          scriptFS,
+	WatchPrefix: "scripts",
+})
+_, err := sceneformat.SpawnEntitiesWith(doc, world, sceneformat.SpawnOptions{
+	Scripts: host,
+})
+if err != nil {
+	return err
+}
+if w := hotreload.NewDevScriptWatcher(cx); w != nil {
+	w.WatchScripts(host, func(path string, err error) {
+		if err != nil {
+			log.Printf("script reload %s: %v", path, err)
+		}
+	})
+}
+```
+
+- **State handoff and fault isolation**: saving a `.ts`/`.tsx`/`.js` script (or an imported relative helper) recompiles it in an isolated sandbox, validates active entity props against the new schema, captures JSON state via `onSaveState`, restores it via `onRestoreState` while preserving every `entities.Entity` handle, and swaps atomically on the engine goroutine. Compile, prop, or restore errors return a `*loaderr.Error` and keep the previous working script version active until fixed.
+- **Release builds (`-tags release`)**: `hotreload.NewDevScriptWatcher` returns `nil` and `Watcher.WatchScripts` compiles to a no-op with zero background polling, while `modding.ScriptHost` continues executing bundled scripts from `embed.FS` or any `fs.FS`.

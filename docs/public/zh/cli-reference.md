@@ -419,6 +419,7 @@ go tool game dev [flags] [dir] [nsgo dev flags]
 | `-movie-fps int` | `60` | output frame rate in frames per second for -movie, given to the game as gamedebug.MovieFPSEnv |
 | `-replay string` |  | replay YAML file to drive -movie, given to the game as gamedebug.MovieReplayEnv |
 | `-scene string` |  | start the game at this scene path relative to the project root, given to the game as hotreload.DevScene |
+| `-scripts string` | `scripts` | the directory, relative to the project directory, that the running game watches for .ts, .tsx, and .js gameplay script hot-reloads, given to the game as hotreload.DevScriptsDir when present |
 | `-target string` |  | the nsgo dev target, nsgo.yaml's dev.target when empty; assets reload on native and tui |
 
 ## game check

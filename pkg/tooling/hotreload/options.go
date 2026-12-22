@@ -65,3 +65,6 @@ const SceneEnv = "NSGO_GAME_SCENE"
 
 // EditorPluginsDirEnv is the environment variable `game dev` sets to the absolute path of a project's editor/plugins directory when it exists, for DevEditorPluginsDir and scriptplugin.Host.WatchDev to watch.
 const EditorPluginsDirEnv = "NSGO_GAME_EDITOR_PLUGINS"
+
+// ScriptsDirEnv is the environment variable `game dev` sets to the absolute path of a project's gameplay scripts directory (scripts/ by default, or -scripts) when it exists, for DevScriptsDir and NewDevScriptWatcher to watch.
+const ScriptsDirEnv = "NSGO_GAME_SCRIPTS"

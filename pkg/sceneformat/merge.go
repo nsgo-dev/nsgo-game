@@ -1675,6 +1675,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		Label3D:          mergeScene3DPtr(m, st, ctx, fn("label3d"), b.Label3D, o.Label3D, t.Label3D),
 		Sprite3D:         mergeScene3DPtr(m, st, ctx, fn("sprite3d"), b.Sprite3D, o.Sprite3D, t.Sprite3D),
 		Path3D:           mergeScene3DPtr(m, st, ctx, fn("path3d"), b.Path3D, o.Path3D, t.Path3D),
+		Script:           m.mergeScript(st, ctx, fn("script"), b.Script, o.Script, t.Script),
 		Components:       m.mergeAnyMap(st, ctx, fn("components"), b.Components, o.Components, t.Components),
 		Properties:       m.mergeAnyMap(st, ctx, fn("properties"), b.Properties, o.Properties, t.Properties),
 		Parameters:       m.mergeAnyMap(st, ctx, fn("parameters"), b.Parameters, o.Parameters, t.Parameters),
@@ -2046,6 +2047,52 @@ func (m *sceneMerger) mergeVisibilityRange(st *sideTracker, ctx conflictCtx, pre
 		BeginMargin: mergeScalar(m, st, ctx, prefix+".beginMargin", b.BeginMargin, ours.BeginMargin, theirs.BeginMargin),
 		EndMargin:   mergeScalar(m, st, ctx, prefix+".endMargin", b.EndMargin, ours.EndMargin, theirs.EndMargin),
 		Fade:        mergeScalar(m, st, ctx, prefix+".fade", b.Fade, ours.Fade, theirs.Fade),
+	}
+}
+
+func (m *sceneMerger) mergeScript(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *ScriptDoc) *ScriptDoc {
+	if scriptEqual(ours, theirs) {
+		if !scriptEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if scriptEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if scriptEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		st.mark(true, true)
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &ScriptDoc{}
+	}
+	return &ScriptDoc{
+		Path:    mergeScalar(m, st, ctx, prefix+".path", b.Path, ours.Path, theirs.Path),
+		Enabled: mergePtr(m, st, ctx, prefix+".enabled", b.Enabled, ours.Enabled, theirs.Enabled),
+		Props:   m.mergeAnyMap(st, ctx, prefix+".props", b.Props, ours.Props, theirs.Props),
 	}
 }
 
@@ -3574,6 +3621,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		Label3D:          mergeScene3DPtr(m, st, ctx, "label3d", b.Label3D, o.Label3D, t.Label3D),
 		Sprite3D:         mergeScene3DPtr(m, st, ctx, "sprite3d", b.Sprite3D, o.Sprite3D, t.Sprite3D),
 		Path3D:           mergeScene3DPtr(m, st, ctx, "path3d", b.Path3D, o.Path3D, t.Path3D),
+		Script:           m.mergeScript(st, ctx, "script", b.Script, o.Script, t.Script),
 		Components:       m.mergeAnyMap(st, ctx, "components", b.Components, o.Components, t.Components),
 		Properties:       m.mergeAnyMap(st, ctx, "properties", b.Properties, o.Properties, t.Properties),
 		Parameters:       m.mergeAnyMap(st, ctx, "parameters", b.Parameters, o.Parameters, t.Parameters),
@@ -4120,6 +4168,15 @@ func visibilityRangeEqual(a, b *VisibilityRangeDoc) bool {
 	return *a == *b
 }
 
+func scriptEqual(a, b *ScriptDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Path == b.Path &&
+		ptrEqual(a.Enabled, b.Enabled) &&
+		anyMapEqual(a.Props, b.Props)
+}
+
 func canvasGroupEqual(a, b *CanvasGroupDoc) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -4491,6 +4548,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		reflect.DeepEqual(a.Label3D, b.Label3D) &&
 		reflect.DeepEqual(a.Sprite3D, b.Sprite3D) &&
 		reflect.DeepEqual(a.Path3D, b.Path3D) &&
+		scriptEqual(a.Script, b.Script) &&
 		anyMapEqual(a.Components, b.Components) &&
 		anyMapEqual(a.Properties, b.Properties) &&
 		ptrEqual(a.AlwaysLoaded, b.AlwaysLoaded) &&
@@ -4578,6 +4636,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		reflect.DeepEqual(a.Label3D, b.Label3D) &&
 		reflect.DeepEqual(a.Sprite3D, b.Sprite3D) &&
 		reflect.DeepEqual(a.Path3D, b.Path3D) &&
+		scriptEqual(a.Script, b.Script) &&
 		anyMapEqual(a.Components, b.Components) &&
 		anyMapEqual(a.Properties, b.Properties) &&
 		a.AlwaysLoaded == b.AlwaysLoaded &&
@@ -4792,6 +4851,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		Label3D:          cloneScene3D(o.Label3D),
 		Sprite3D:         cloneScene3D(o.Sprite3D),
 		Path3D:           cloneScene3D(o.Path3D),
+		Script:           o.Script.Clone(),
 		Components:       cloneAnyMap(o.Components),
 		Properties:       cloneAnyMap(o.Properties),
 		AlwaysLoaded:     clonePtr(o.AlwaysLoaded),
@@ -4890,6 +4950,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.Label3D = cloneScene3D(o.Label3D)
 	cp.Sprite3D = cloneScene3D(o.Sprite3D)
 	cp.Path3D = cloneScene3D(o.Path3D)
+	cp.Script = o.Script.Clone()
 	cp.Components = cloneAnyMap(o.Components)
 	cp.Properties = cloneAnyMap(o.Properties)
 	cp.Parameters = cloneAnyMap(o.Parameters)
