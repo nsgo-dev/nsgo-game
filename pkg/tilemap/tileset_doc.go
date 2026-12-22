@@ -211,7 +211,7 @@ type TerrainDoc struct {
 	Name string `yaml:"name" schema:"required,minLength=1"`
 	// Mode is "cardinal", which matches the four edge neighbours (Autotile4, 16 tiles), "blob", which also matches a corner neighbour when both edges beside it match (Autotile8, 47 tiles), or "corner" (version 2), which matches the four corners of the cell as Tiled's corner Wang set and Godot's match-corners mode do (AutotileCorner, 16 tiles).
 	Mode string `yaml:"mode" schema:"required,enum=cardinal|blob|corner"`
-	// Edge is "empty" (the default), which treats cells beyond the map's edge as holding no terrain, or "extend" (version 2), which treats them as the same terrain, so terrain running to the edge keeps its interior tiles there (AutotileSet.Edge).
+	// Edge (version 2) is "empty" (the default), which treats cells beyond the map's edge as holding no terrain, or "extend", which treats them as the same terrain, so terrain running to the edge keeps its interior tiles there (AutotileSet.Edge).
 	Edge string `yaml:"edge,omitempty" schema:"enum=empty|extend"`
 	// Default is the optional local tile ID used when a cell's neighbour mask has no tile mapped to it. When omitted, the tile of the terrain that lists no neighbours (mask 0) is the default.
 	Default *int `yaml:"default,omitempty" schema:"minimum=0"`
@@ -1017,10 +1017,10 @@ func ValidateTileset(doc *TilesetDoc) error {
 			return loaderr.Errorf(loaderr.Path("terrains", i, "mode"), "set version: 2 to use corner terrains, or use cardinal or blob", "tilemap: tileset: terrain %q mode corner requires version 2", t.Name)
 		}
 		switch t.Edge {
-		case "", "empty":
-		case "extend":
+		case "":
+		case "empty", "extend":
 			if doc.Version == TilesetFormatVersion {
-				return loaderr.Errorf(loaderr.Path("terrains", i, "edge"), "set version: 2 to extend terrains past the map's edge, or remove edge", "tilemap: tileset: terrain %q edge extend requires version 2", t.Name)
+				return loaderr.Errorf(loaderr.Path("terrains", i, "edge"), "set version: 2 to choose how terrains treat the map's edge, or remove edge", "tilemap: tileset: terrain %q edge %s requires version 2", t.Name, t.Edge)
 			}
 		default:
 			return &loaderr.Error{Field: loaderr.Path("terrains", i, "edge"), Problem: fmt.Sprintf("tilemap: tileset: terrain %q has edge %q", t.Name, t.Edge), Expected: `"empty" or "extend"`, Fix: "set edge to extend to count cells beyond the map's edge as the terrain, or remove it"}
