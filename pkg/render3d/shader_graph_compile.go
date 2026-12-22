@@ -251,6 +251,12 @@ func buildCompileCheckLayouts(dev *gpu.Device, c *CompiledShaderGraph, opts Shad
 }
 
 func compileAnalyzedGraph(ag *analyzedGraph, opts ShaderGraphCompileOptions) (*CompiledShaderGraph, error) {
+	if ag.outputMode == ShaderOutputUnlit && (opts.UseLightRig || opts.ClusteredLights || opts.ClusteredFallback || opts.UseShadowMap || opts.UseCSM || opts.UseIBL || opts.UseProbeIBL) {
+		return nil, &ShaderGraphError{
+			Graph:  ag.graph.Name,
+			Reason: "PBR lighting, shadow, and IBL compile options require outputMode \"pbr\", not \"unlit\"",
+		}
+	}
 	if opts.ClusteredLights && opts.ClusteredFallback {
 		return nil, &ShaderGraphError{Graph: ag.graph.Name, Reason: "cannot enable both ClusteredLights and ClusteredFallback"}
 	}
@@ -458,9 +464,10 @@ func stageBitsToGPUFlags(bits uint8) gpu.ShaderStageFlags {
 
 func compiledMaterialLayoutEntries(c *CompiledShaderGraph) []gpu.BindGroupLayoutEntry {
 	entries := []gpu.BindGroupLayoutEntry{{
-		Binding:    0,
-		Visibility: gpu.StageVertex | gpu.StageFragment,
-		Type:       gpu.BindingUniform,
+		Binding:          0,
+		Visibility:       gpu.StageVertex | gpu.StageFragment,
+		Type:             gpu.BindingUniform,
+		HasDynamicOffset: true,
 	}}
 	if c.HasDefaultSampler {
 		entries = append(entries, gpu.BindGroupLayoutEntry{
@@ -498,13 +505,20 @@ type sgCodegen struct {
 	needNoise2DSimplex  bool
 	needNoise3DValue    bool
 	needNoise3DGradient bool
-	needFBM2D           bool
-	needFBM3D           bool
+	needFBM2DValue      bool
+	needFBM2DGradient   bool
+	needFBM2DSimplex    bool
+	needFBM3DValue      bool
+	needFBM3DGradient   bool
 	needFresnel         bool
 	needUVTransform     bool
 	needSafeNorm2       bool
 	needSafeNorm3       bool
 	needSafeNorm4       bool
+	needSafeDiv         [5]bool // widths 1..4
+	needSafeMod         [5]bool // widths 1..4
+	needSafePow         [5]bool // widths 1..4
+	needSafeSmoothstep  [5]bool // widths 1..4
 }
 
 func (g *sgCodegen) scanHelpers() {
@@ -512,7 +526,28 @@ func (g *sgCodegen) scanHelpers() {
 	visit := func(ids []string) {
 		for _, id := range ids {
 			n := g.ag.nodesByID[id]
+			w := g.ag.nodePrimaryType[id].ComponentCount()
 			switch n.Kind {
+			case NodeDiv, NodeRemap:
+				if w >= 1 && w <= 4 {
+					g.needSafeDiv[1] = true
+					g.needSafeDiv[w] = true
+				}
+			case NodeMod:
+				if w >= 1 && w <= 4 {
+					g.needSafeMod[1] = true
+					g.needSafeMod[w] = true
+				}
+			case NodePow:
+				if w >= 1 && w <= 4 {
+					g.needSafePow[1] = true
+					g.needSafePow[w] = true
+				}
+			case NodeSmoothstep:
+				if w >= 1 && w <= 4 {
+					g.needSafeSmoothstep[1] = true
+					g.needSafeSmoothstep[w] = true
+				}
 			case NodeNoise2D:
 				switch n.NoiseKind.Effective() {
 				case NoiseGradient:
@@ -531,18 +566,33 @@ func (g *sgCodegen) scanHelpers() {
 				}
 			case NodeFBM:
 				if g.ag.nodePrimaryType[id] == SocketVec3 {
-					g.needNoise3DValue = true
-					g.needFBM3D = true
+					switch n.NoiseKind.Effective() {
+					case NoiseGradient:
+						g.needNoise3DGradient = true
+						g.needFBM3DGradient = true
+					default:
+						g.needNoise3DValue = true
+						g.needFBM3DValue = true
+					}
 				} else {
-					g.needNoise2DValue = true
-					g.needFBM2D = true
+					switch n.NoiseKind.Effective() {
+					case NoiseGradient:
+						g.needNoise2DGradient = true
+						g.needFBM2DGradient = true
+					case NoiseSimplex:
+						g.needNoise2DSimplex = true
+						g.needFBM2DSimplex = true
+					default:
+						g.needNoise2DValue = true
+						g.needFBM2DValue = true
+					}
 				}
 			case NodeFresnel:
 				g.needFresnel = true
 			case NodeUVTransform:
 				g.needUVTransform = true
 			case NodeNormalize:
-				switch g.ag.nodePrimaryType[id].ComponentCount() {
+				switch w {
 				case 2:
 					g.needSafeNorm2 = true
 				case 3:
@@ -755,11 +805,12 @@ func (g *sgCodegen) emitGraphHelpers(b *strings.Builder) {
 	if g.needFresnel {
 		b.WriteString(`fn sg_fresnel(n: vec3<f32>, v: vec3<f32>, power: f32, bias: f32, scale: f32) -> f32 {
 	let ndv = clamp(dot(sg_safe_norm3(n), sg_safe_norm3(v)), 0.0, 1.0);
-	return clamp(bias + scale * pow(1.0 - ndv, max(power, 0.001)), 0.0, 1.0);
+	return clamp(bias + scale * pow(max(1.0 - ndv, 1e-5), max(power, 0.001)), 0.0, 1.0);
 }
 
 `)
 	}
+	g.emitSafeMathHelpers(b)
 	if g.needNoise2DValue {
 		b.WriteString(`fn sg_hash21(p: vec2<f32>) -> f32 {
 	let h = dot(p, vec2<f32>(127.1, 311.7));
@@ -885,42 +936,191 @@ fn sg_noise3d_gradient(p: vec3<f32>) -> f32 {
 
 `)
 	}
-	if g.needFBM2D {
-		b.WriteString(`fn sg_fbm2d(p: vec2<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
+	emitFBM2D := func(fnName, noiseFn string) {
+		fmt.Fprintf(b, `fn %s(p: vec2<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
 	var sum: f32 = 0.0;
 	var amp: f32 = 0.5;
 	var norm: f32 = 0.0;
 	var pos = p;
+	let g = max(gain, 0.0);
 	for (var i: i32 = 0; i < 8; i = i + 1) {
 		if (i >= octaves) {
 			break;
 		}
-		sum = sum + amp * sg_noise2d_value(pos);
-		norm = norm + amp;
+		sum = sum + amp * %s(pos);
+		norm = norm + abs(amp);
 		pos = pos * lacunarity;
-		amp = amp * gain;
+		amp = amp * g;
 	}
 	return sum / max(norm, 1e-5);
 }
 
-`)
+`, fnName, noiseFn)
 	}
-	if g.needFBM3D {
-		b.WriteString(`fn sg_fbm3d(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
+	emitFBM3D := func(fnName, noiseFn string) {
+		fmt.Fprintf(b, `fn %s(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
 	var sum: f32 = 0.0;
 	var amp: f32 = 0.5;
 	var norm: f32 = 0.0;
 	var pos = p;
+	let g = max(gain, 0.0);
 	for (var i: i32 = 0; i < 8; i = i + 1) {
 		if (i >= octaves) {
 			break;
 		}
-		sum = sum + amp * sg_noise3d_value(pos);
-		norm = norm + amp;
+		sum = sum + amp * %s(pos);
+		norm = norm + abs(amp);
 		pos = pos * lacunarity;
-		amp = amp * gain;
+		amp = amp * g;
 	}
 	return sum / max(norm, 1e-5);
+}
+
+`, fnName, noiseFn)
+	}
+	if g.needFBM2DValue {
+		emitFBM2D("sg_fbm2d_value", "sg_noise2d_value")
+	}
+	if g.needFBM2DGradient {
+		emitFBM2D("sg_fbm2d_gradient", "sg_noise2d_gradient")
+	}
+	if g.needFBM2DSimplex {
+		emitFBM2D("sg_fbm2d_simplex", "sg_noise2d_simplex")
+	}
+	if g.needFBM3DValue {
+		emitFBM3D("sg_fbm3d_value", "sg_noise3d_value")
+	}
+	if g.needFBM3DGradient {
+		emitFBM3D("sg_fbm3d_gradient", "sg_noise3d_gradient")
+	}
+}
+
+func (g *sgCodegen) emitSafeMathHelpers(b *strings.Builder) {
+	if g.needSafeDiv[1] {
+		b.WriteString(`fn sg_safe_div1(a: f32, b: f32) -> f32 {
+	if (abs(b) <= 1e-6) {
+		return 0.0;
+	}
+	return a / b;
+}
+
+`)
+	}
+	if g.needSafeDiv[2] {
+		b.WriteString(`fn sg_safe_div2(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+	return vec2<f32>(sg_safe_div1(a.x, b.x), sg_safe_div1(a.y, b.y));
+}
+
+`)
+	}
+	if g.needSafeDiv[3] {
+		b.WriteString(`fn sg_safe_div3(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(sg_safe_div1(a.x, b.x), sg_safe_div1(a.y, b.y), sg_safe_div1(a.z, b.z));
+}
+
+`)
+	}
+	if g.needSafeDiv[4] {
+		b.WriteString(`fn sg_safe_div4(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+	return vec4<f32>(sg_safe_div1(a.x, b.x), sg_safe_div1(a.y, b.y), sg_safe_div1(a.z, b.z), sg_safe_div1(a.w, b.w));
+}
+
+`)
+	}
+	if g.needSafeMod[1] {
+		b.WriteString(`fn sg_safe_mod1(a: f32, b: f32) -> f32 {
+	if (abs(b) <= 1e-6) {
+		return 0.0;
+	}
+	return a - b * floor(a / b);
+}
+
+`)
+	}
+	if g.needSafeMod[2] {
+		b.WriteString(`fn sg_safe_mod2(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+	return vec2<f32>(sg_safe_mod1(a.x, b.x), sg_safe_mod1(a.y, b.y));
+}
+
+`)
+	}
+	if g.needSafeMod[3] {
+		b.WriteString(`fn sg_safe_mod3(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(sg_safe_mod1(a.x, b.x), sg_safe_mod1(a.y, b.y), sg_safe_mod1(a.z, b.z));
+}
+
+`)
+	}
+	if g.needSafeMod[4] {
+		b.WriteString(`fn sg_safe_mod4(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+	return vec4<f32>(sg_safe_mod1(a.x, b.x), sg_safe_mod1(a.y, b.y), sg_safe_mod1(a.z, b.z), sg_safe_mod1(a.w, b.w));
+}
+
+`)
+	}
+	if g.needSafePow[1] {
+		b.WriteString(`fn sg_safe_pow1(a: f32, b: f32) -> f32 {
+	if (a <= 0.0) {
+		if (b == 0.0) {
+			return 1.0;
+		}
+		return 0.0;
+	}
+	return pow(a, b);
+}
+
+`)
+	}
+	if g.needSafePow[2] {
+		b.WriteString(`fn sg_safe_pow2(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+	return vec2<f32>(sg_safe_pow1(a.x, b.x), sg_safe_pow1(a.y, b.y));
+}
+
+`)
+	}
+	if g.needSafePow[3] {
+		b.WriteString(`fn sg_safe_pow3(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(sg_safe_pow1(a.x, b.x), sg_safe_pow1(a.y, b.y), sg_safe_pow1(a.z, b.z));
+}
+
+`)
+	}
+	if g.needSafePow[4] {
+		b.WriteString(`fn sg_safe_pow4(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+	return vec4<f32>(sg_safe_pow1(a.x, b.x), sg_safe_pow1(a.y, b.y), sg_safe_pow1(a.z, b.z), sg_safe_pow1(a.w, b.w));
+}
+
+`)
+	}
+	if g.needSafeSmoothstep[1] {
+		b.WriteString(`fn sg_safe_smoothstep1(e0: f32, e1: f32, x: f32) -> f32 {
+	let d = e1 - e0;
+	if (abs(d) <= 1e-6) {
+		return select(0.0, 1.0, x >= e0);
+	}
+	let t = clamp((x - e0) / d, 0.0, 1.0);
+	return t * t * (3.0 - 2.0 * t);
+}
+
+`)
+	}
+	if g.needSafeSmoothstep[2] {
+		b.WriteString(`fn sg_safe_smoothstep2(e0: vec2<f32>, e1: vec2<f32>, x: vec2<f32>) -> vec2<f32> {
+	return vec2<f32>(sg_safe_smoothstep1(e0.x, e1.x, x.x), sg_safe_smoothstep1(e0.y, e1.y, x.y));
+}
+
+`)
+	}
+	if g.needSafeSmoothstep[3] {
+		b.WriteString(`fn sg_safe_smoothstep3(e0: vec3<f32>, e1: vec3<f32>, x: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(sg_safe_smoothstep1(e0.x, e1.x, x.x), sg_safe_smoothstep1(e0.y, e1.y, x.y), sg_safe_smoothstep1(e0.z, e1.z, x.z));
+}
+
+`)
+	}
+	if g.needSafeSmoothstep[4] {
+		b.WriteString(`fn sg_safe_smoothstep4(e0: vec4<f32>, e1: vec4<f32>, x: vec4<f32>) -> vec4<f32> {
+	return vec4<f32>(sg_safe_smoothstep1(e0.x, e1.x, x.x), sg_safe_smoothstep1(e0.y, e1.y, x.y), sg_safe_smoothstep1(e0.z, e1.z, x.z), sg_safe_smoothstep1(e0.w, e1.w, x.w));
 }
 
 `)
@@ -1147,8 +1347,8 @@ func (g *sgCodegen) emitPBROutput(b *strings.Builder, varNames map[string]string
 			b.WriteString("\t}\n")
 		} else if g.opts.UseCSM {
 			b.WriteString("\tvar sg_key_l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n")
-			b.WriteString("\tif (dot(csm.to_light.xyz, csm.to_light.xyz) > 1e-12) {\n")
-			b.WriteString("\t\tsg_key_l = normalize(csm.to_light.xyz);\n")
+			b.WriteString("\tif (dot(csm.light_dir.xyz, csm.light_dir.xyz) > 1e-12) {\n")
+			b.WriteString("\t\tsg_key_l = normalize(-csm.light_dir.xyz);\n")
 			b.WriteString("\t}\n")
 		} else {
 			b.WriteString("\tlet sg_key_l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n")
@@ -1267,10 +1467,10 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		expr = fmt.Sprintf("(%s * %s)", a, bv)
 	case NodeDiv:
 		a, bv := g.binaryOperands(id, "a", "b", prim, varNames)
-		expr = fmt.Sprintf("(%s / %s)", a, bv)
+		expr = fmt.Sprintf("sg_safe_div%d(%s, %s)", prim.ComponentCount(), a, bv)
 	case NodeMod:
 		a, bv := g.binaryOperands(id, "a", "b", prim, varNames)
-		expr = fmt.Sprintf("(%s - %s * floor(%s / %s))", a, bv, a, bv)
+		expr = fmt.Sprintf("sg_safe_mod%d(%s, %s)", prim.ComponentCount(), a, bv)
 	case NodeMin:
 		a, bv := g.binaryOperands(id, "a", "b", prim, varNames)
 		expr = fmt.Sprintf("min(%s, %s)", a, bv)
@@ -1279,7 +1479,7 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		expr = fmt.Sprintf("max(%s, %s)", a, bv)
 	case NodePow:
 		a, bv := g.binaryOperands(id, "a", "b", prim, varNames)
-		expr = fmt.Sprintf("pow(%s, %s)", a, bv)
+		expr = fmt.Sprintf("sg_safe_pow%d(%s, %s)", prim.ComponentCount(), a, bv)
 	case NodeStep:
 		e, x := g.binaryOperands(id, "edge", "x", prim, varNames)
 		expr = fmt.Sprintf("step(%s, %s)", e, x)
@@ -1336,7 +1536,7 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		e0 := g.resolveNumericCoerced(id, "edge0", prim, varNames)
 		e1 := g.resolveNumericCoerced(id, "edge1", prim, varNames)
 		x := g.resolveNumericCoerced(id, "x", prim, varNames)
-		expr = fmt.Sprintf("smoothstep(%s, %s, %s)", e0, e1, x)
+		expr = fmt.Sprintf("sg_safe_smoothstep%d(%s, %s, %s)", prim.ComponentCount(), e0, e1, x)
 	case NodeMix:
 		a := g.resolveNumericCoerced(id, "a", prim, varNames)
 		bv := g.resolveNumericCoerced(id, "b", prim, varNames)
@@ -1348,7 +1548,7 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		inMax := g.resolveNumericCoerced(id, "inMax", prim, varNames)
 		outMin := g.resolveNumericCoerced(id, "outMin", prim, varNames)
 		outMax := g.resolveNumericCoerced(id, "outMax", prim, varNames)
-		tExpr := fmt.Sprintf("((%s - %s) / (%s - %s))", in, inMin, inMax, inMin)
+		tExpr := fmt.Sprintf("sg_safe_div%d((%s) - (%s), (%s) - (%s))", prim.ComponentCount(), in, inMin, inMax, inMin)
 		if n.Clamp {
 			tExpr = fmt.Sprintf("clamp(%s, %s, %s)", tExpr, wgslZero(prim), wgslOne(prim))
 		}
@@ -1369,11 +1569,11 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		w := g.resolveSocketExpr(id, "w", SocketFloat, wDef, varNames)
 		_, hasXY := g.ag.incoming[id]["xy"]
 		if !hasXY {
-			_, hasXY = n.Inputs["xy"]
+			_, hasXY = nodeInlineInput(n, "xy")
 		}
 		_, hasXYZ := g.ag.incoming[id]["xyz"]
 		if !hasXYZ {
-			_, hasXYZ = n.Inputs["xyz"]
+			_, hasXYZ = nodeInlineInput(n, "xyz")
 		}
 		switch prim {
 		case SocketVec2:
@@ -1491,11 +1691,22 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		lac := g.resolveSocketExpr(id, "lacunarity", SocketFloat, "2.0", varNames)
 		gain := g.resolveSocketExpr(id, "gain", SocketFloat, "0.5", varNames)
 		if prim == SocketVec3 {
+			fn := "sg_fbm3d_value"
+			if n.NoiseKind.Effective() == NoiseGradient {
+				fn = "sg_fbm3d_gradient"
+			}
 			pos := g.resolveSocketExpr(id, "pos", SocketVec3, "sg_base_world", varNames)
-			expr = fmt.Sprintf("sg_fbm3d((%s) * (%s), %d, %s, %s)", pos, sc, oct, lac, gain)
+			expr = fmt.Sprintf("%s((%s) * (%s), %d, %s, %s)", fn, pos, sc, oct, lac, gain)
 		} else {
+			fn := "sg_fbm2d_value"
+			switch n.NoiseKind.Effective() {
+			case NoiseGradient:
+				fn = "sg_fbm2d_gradient"
+			case NoiseSimplex:
+				fn = "sg_fbm2d_simplex"
+			}
 			pos := g.resolveSocketExpr(id, "pos", SocketVec2, "sg_stage_uv", varNames)
-			expr = fmt.Sprintf("sg_fbm2d((%s) * (%s), %d, %s, %s)", pos, sc, oct, lac, gain)
+			expr = fmt.Sprintf("%s((%s) * (%s), %d, %s, %s)", fn, pos, sc, oct, lac, gain)
 		}
 
 	case NodeSampleTexture2D:
@@ -1503,7 +1714,7 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		uv := g.resolveSocketExpr(id, "uv", SocketVec2, "sg_stage_uv", varNames)
 		_, hasLOD := g.ag.incoming[id]["lod"]
 		if !hasLOD {
-			_, hasLOD = n.Inputs["lod"]
+			_, hasLOD = nodeInlineInput(n, "lod")
 		}
 		if isVertex || hasLOD {
 			lod := g.resolveSocketExpr(id, "lod", SocketFloat, "0.0", varNames)
@@ -1519,7 +1730,7 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		sc := g.resolveSocketExpr(id, "scale", SocketFloat, "1.0", varNames)
 		sh := g.resolveSocketExpr(id, "sharpness", SocketFloat, "4.0", varNames)
 		fmt.Fprintf(b, "\tlet %s_p = (%s) * (%s);\n", vname, wp, sc)
-		fmt.Fprintf(b, "\tlet %s_w0 = pow(abs(sg_safe_norm3(%s)), vec3<f32>(max(%s, 0.001)));\n", vname, wn, sh)
+		fmt.Fprintf(b, "\tlet %s_w0 = pow(max(abs(sg_safe_norm3(%s)), vec3<f32>(1e-5, 1e-5, 1e-5)), vec3<f32>(max(%s, 0.001)));\n", vname, wn, sh)
 		fmt.Fprintf(b, "\tlet %s_w = %s_w0 / max(%s_w0.x + %s_w0.y + %s_w0.z, 1e-5);\n", vname, vname, vname, vname, vname)
 		if isVertex {
 			fmt.Fprintf(b, "\tlet %s_x = textureSampleLevel(%s, %s, %s_p.zy, 0.0);\n", vname, texName, sampName, vname)
@@ -1612,8 +1823,10 @@ func (g *sgCodegen) resolveSocketExpr(nodeID, sock string, want ShaderSocketType
 }
 
 func (g *sgCodegen) resolveRawEdgeExpr(nodeID, sock string, varNames map[string]string) string {
+	n := g.ag.nodesByID[nodeID]
+	canon := canonicalInputSocket(n.Kind, sock)
 	if inMap := g.ag.incoming[nodeID]; inMap != nil {
-		if e, ok := inMap[sock]; ok {
+		if e, ok := inMap[canon]; ok {
 			srcVar := varNames[e.FromNode]
 			switch e.FromSocket {
 			case SocketOut, "rgba", "color":
@@ -1623,8 +1836,7 @@ func (g *sgCodegen) resolveRawEdgeExpr(nodeID, sock string, varNames map[string]
 			}
 		}
 	}
-	n := g.ag.nodesByID[nodeID]
-	if vals, ok := n.Inputs[sock]; ok {
+	if vals, ok := nodeInlineInput(n, canon); ok {
 		return wgslFloatSliceLiteral(vals)
 	}
 	return "0.0"

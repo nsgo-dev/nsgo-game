@@ -75,11 +75,12 @@ func EncodeShaderGraph(g *ShaderGraph) ([]byte, error) {
 	if err := g.Validate(); err != nil {
 		return nil, err
 	}
+	normalized := normalizeShaderGraphForEncode(g)
 	var buf bytes.Buffer
 	buf.WriteString(ShaderGraphSchemaComment + "\n")
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(g); err != nil {
+	if err := enc.Encode(normalized); err != nil {
 		_ = enc.Close()
 		return nil, fmt.Errorf("%w: encode shader graph: %w", ErrInvalidShaderGraph, err)
 	}
@@ -87,6 +88,28 @@ func EncodeShaderGraph(g *ShaderGraph) ([]byte, error) {
 		return nil, fmt.Errorf("%w: encode shader graph: %w", ErrInvalidShaderGraph, err)
 	}
 	return buf.Bytes(), nil
+}
+
+func cleanPtrF32(p *float32) *float32 {
+	if p == nil {
+		return nil
+	}
+	v := cleanZero32(*p)
+	return &v
+}
+
+func normalizeShaderGraphForEncode(g *ShaderGraph) *ShaderGraph {
+	out := *g
+	out.AlphaCutoff = cleanPtrF32(g.AlphaCutoff)
+	if len(g.Params) > 0 {
+		out.Params = make([]ShaderParam, len(g.Params))
+		for i, p := range g.Params {
+			p.Min = cleanPtrF32(p.Min)
+			p.Max = cleanPtrF32(p.Max)
+			out.Params[i] = p
+		}
+	}
+	return &out
 }
 
 // LoadShaderGraphFS reads, strictly parses, and validates a `.shadergraph.yaml` file from fsys.
