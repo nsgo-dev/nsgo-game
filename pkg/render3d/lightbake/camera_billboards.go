@@ -17,8 +17,8 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// cameraBillboards appends to scene what Renderer draws of built's labels, sprites and fur as cam sees them: each visible label and sprite as an unlit overlay quad turned toward cam, and each visible fur as its strands' ribbons turned toward cam, shadow-only fur included. panorama is the mapping that replaces cam's projection, if any.
-func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, panorama CameraPanorama) error {
+// cameraBillboards appends to scene what Renderer draws of built's labels, sprites and fur as cam sees them: each visible label and sprite as an unlit overlay quad turned toward cam, and each visible fur as its strands' ribbons turned toward cam, shadow-only fur included. panorama is the mapping that replaces cam's projection, if any. With hair set it collects the furs in scene.furs instead, to be traced as curves.
+func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, panorama CameraPanorama, hair bool) error {
 	if cam == nil {
 		return nil
 	}
@@ -88,6 +88,10 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 	}
 	for _, f := range built.Furs {
 		if f == nil || f.Node == nil || !f.Node.EffectiveVisible() || !f.Node.EffectiveEnabled() || f.Strands.Count() == 0 {
+			continue
+		}
+		if hair {
+			scene.furs = append(scene.furs, furCurves(f))
 			continue
 		}
 		if sm, ok := furRibbons(f, cam); ok {

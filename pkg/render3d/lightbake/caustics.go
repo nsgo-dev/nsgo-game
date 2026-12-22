@@ -127,6 +127,9 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 		if !ok {
 			return trans
 		}
+		if hit.curve != 0 {
+			return math3d.Vec3{}
+		}
 		mat := &rt.materials[hit.MatIdx]
 		tri := &rt.tris[hit.TriIdx]
 		if mat.Unlit || !(mat.Transmission > 0) {
@@ -1076,7 +1079,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			}
 			rt.depositUnshadowed(out, r, end, flux, pathDist, lRange)
 		}
-		if !ok || rt.causticCarried(job.lightIdx, tgt.matIdx, &nextHit, straight, glass) {
+		if !ok || nextHit.curve != 0 || rt.causticCarried(job.lightIdx, tgt.matIdx, &nextHit, straight, glass) {
 			return
 		}
 		hit = nextHit

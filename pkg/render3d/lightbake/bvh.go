@@ -12,6 +12,9 @@ import (
 type Ray struct {
 	Origin math3d.Vec3
 	Dir    math3d.Vec3
+	// skipStrand is the strand, numbered from 1, that a ray leaving it passes through before distance skipDist (RenderCamera's hair mode only; see hairVertex.ray).
+	skipStrand int32
+	skipDist   float32
 }
 
 // Hit describes an intersection of a Ray with static geometry.
@@ -25,6 +28,8 @@ type Hit struct {
 	FaceNormal math3d.Vec3
 	UV0        math3d.Vec2
 	MatIdx     int
+	// curve is one more than the index in curveSet.pieces of the strand piece hit, 0 for a triangle. TriIdx and MatIdx are -1 on a curve and its normals are zero.
+	curve int32
 }
 
 // bvhTriangle holds precomputed world-space geometry for fast ray-triangle intersection.
@@ -87,6 +92,8 @@ type BVH struct {
 	// maps and triData are the per-material textures and per-triangle attributes the tracer reads beyond geometry (see surfaceMaps), kept here so a probe grid baked over this BVH reads them too; maps is nil when no material needs any.
 	maps    []*cameraMaps
 	triData cameraTriData
+	// curves are the strands Intersect, intersectShadow and Occluded see beside the triangles; nil without any (RenderCamera's hair mode only).
+	curves *curveSet
 }
 
 // NewBVH builds a deterministic binned-SAH BVH over plain double-sided triangles
@@ -410,12 +417,20 @@ func intersectTriangle(t *bvhTriangle, ray Ray, tMin, tMax float32) (dist, u, v 
 
 // Intersect finds the closest intersection of ray within [tMin, tMax], passing through shadow-only triangles.
 func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
-	return b.intersect(ray, tMin, tMax, false)
+	hit, ok := b.intersect(ray, tMin, tMax, false)
+	if b != nil && b.curves != nil {
+		return b.curves.nearest(ray, tMin, tMax, false, hit, ok)
+	}
+	return hit, ok
 }
 
 // intersectShadow finds the closest triangle within [tMin, tMax] that Occluded would see, so the emitters a sampled ray reaches are those light sampling finds unoccluded: it passes through effect and noShadow triangles and stops at shadowOnly ones.
 func (b *BVH) intersectShadow(ray Ray, tMin, tMax float32) (Hit, bool) {
-	return b.intersect(ray, tMin, tMax, true)
+	hit, ok := b.intersect(ray, tMin, tMax, true)
+	if b != nil && b.curves != nil {
+		return b.curves.nearest(ray, tMin, tMax, true, hit, ok)
+	}
+	return hit, ok
 }
 
 func (b *BVH) intersect(ray Ray, tMin, tMax float32, shadowView bool) (Hit, bool) {
@@ -647,6 +662,11 @@ func (t *bvhTriangle) surfaceHit(ray Ray, bestT, bestU, bestV float32) Hit {
 
 // Occluded reports whether any triangle blocks ray within [tMin, tMax], passing through effect triangles and those that cast no shadow.
 func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
+	if b != nil && b.curves != nil {
+		if i, _ := b.curves.trace(ray, tMin, tMax, true, true); i >= 0 {
+			return true
+		}
+	}
 	if b == nil || len(b.nodes) == 0 {
 		return false
 	}
