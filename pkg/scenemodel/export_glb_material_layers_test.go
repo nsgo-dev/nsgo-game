@@ -50,7 +50,7 @@ func addSolidGLTFTexture(t *testing.T, doc *gltf.Document, name string, c color.
 		t.Fatal(err)
 	}
 	doc.Images = append(doc.Images, gltf.Image{Name: name, URI: "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), MimeType: "image/png", BufferView: -1})
-	doc.Textures = append(doc.Textures, gltf.Texture{Sampler: -1, Source: len(doc.Images) - 1, BasisSource: -1})
+	doc.Textures = append(doc.Textures, gltf.Texture{Sampler: -1, Source: len(doc.Images) - 1, BasisSource: -1, WebPSource: -1})
 	return &gltf.TextureRef{TextureIndex: len(doc.Textures) - 1, Scale: 1, Strength: 1}
 }
 
@@ -181,6 +181,34 @@ func TestExportGLBMaterialLayersFromCode(t *testing.T) {
 		an := loaded.Materials[0].Anisotropy
 		if an == nil || an.Strength != 0.5 || an.Rotation != float32(0.25+math.Pi/2) || an.Texture != nil {
 			t.Fatalf("anisotropy = %+v, want strength 0.5 rotation 0.25+pi/2", an)
+		}
+	})
+	t.Run("anisotropy tangents", func(t *testing.T) {
+		// glTF requires a tangent space for KHR_materials_anisotropy, so a code-built part without tangents is written with MikkTSpace tangents from its UVs, or the fallback tangent of each normal without UVs.
+		for _, tc := range []struct {
+			name string
+			uvs  bool
+			want math3d.Vec4
+		}{{"uvs", true, math3d.Vec4{X: 1, W: -1}}, {"no uvs", false, math3d.Vec4{X: 1, W: 1}}} {
+			t.Run(tc.name, func(t *testing.T) {
+				built := singleTriangleScene(t, scenemodel.Material{Name: "brushed", BaseColor: white, Roughness: 0.4, Anisotropy: render3d.AnisotropyFeature{Strength: 0.5}})
+				if !tc.uvs {
+					built.Drawables[0].Parts[0].Mesh.UVs = nil
+				}
+				loaded, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{}), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tangents := loaded.Meshes[0].Primitives[0].Tangents
+				if len(tangents) != 3 {
+					t.Fatalf("TANGENT has %d values, want 3", len(tangents))
+				}
+				for i, tg := range tangents {
+					if math.Abs(float64(tg.X-tc.want.X)) > 1e-5 || math.Abs(float64(tg.Y)) > 1e-5 || math.Abs(float64(tg.Z)) > 1e-5 || tg.W != tc.want.W {
+						t.Errorf("tangent %d = %+v, want %+v", i, tg, tc.want)
+					}
+				}
+			})
 		}
 	})
 	t.Run("specular black", func(t *testing.T) {

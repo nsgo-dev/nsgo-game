@@ -434,6 +434,8 @@ type exportGeomKey struct {
 	// extraUVHash does the same for render3d.Mesh.ExtraUVs.
 	hasExtraUV  bool
 	extraUVHash [32]byte
+	// anisotropyTangents marks geometry written with the tangents exportAnisotropyTangents derives, so a mesh shared with a part whose material is not anisotropic keeps its own accessors.
+	anisotropyTangents bool
 }
 
 type pendingNodeSkin struct {
@@ -2289,6 +2291,22 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 	return meshIdx, nil
 }
 
+// exportAnisotropyTangents returns tangents for m, which has normals but no tangents, for a part whose material ExportGLB writes as KHR_materials_anisotropy: glTF requires a tangent space for it, and Build gives tangents only to parts with UVs, so a part without UVs or one built in code may have none. They are MikkTSpace tangents when m has UVs, as glTF specifies for a primitive without TANGENT, and otherwise render3d.FallbackTangent of each normal, the direction Renderer stretches the highlight along without UVs.
+func exportAnisotropyTangents(m render3d.Mesh) ([]math3d.Vec4, error) {
+	if len(m.UVs) == len(m.Positions) {
+		if err := m.GenerateMikkTSpaceTangents(); err != nil {
+			return nil, err
+		}
+		return m.Tangents, nil
+	}
+	tangents := make([]math3d.Vec4, len(m.Normals))
+	for i, n := range m.Normals {
+		t := render3d.FallbackTangent(normalizeExportVec3(n, math3d.Vec3{Y: 1}))
+		tangents[i] = math3d.Vec4{X: t.X, Y: t.Y, Z: t.Z, W: 1}
+	}
+	return tangents, nil
+}
+
 // exportPartGeometry writes p's vertex attributes and indices, shared by parts with the same key. With morph set, the morph base positions and normals (partMorph), and its tangents when targets morph them, replace the evaluated ones and each target's deltas are written beside them.
 func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (exportGeomKey, exportGeomAccessors, error) {
 	m := p.Mesh
@@ -2331,6 +2349,14 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 	if len(m.ExtraUVs) > 0 {
 		key.hasExtraUV = true
 		key.extraUVHash = hashExtraUVs(m.ExtraUVs)
+	}
+	if anisotropic(&p.Material) && len(m.Tangents) != len(m.Positions) && len(m.Normals) == len(m.Positions) {
+		tangents, err := exportAnisotropyTangents(m)
+		if err != nil {
+			return exportGeomKey{}, exportGeomAccessors{}, err
+		}
+		m.Tangents = tangents
+		key.anisotropyTangents = true
 	}
 	if skin != nil && p.Skin != nil {
 		skinJoints, skinWeights = preparePartSkinData(p.Skin)
@@ -3238,10 +3264,10 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 			SpecularColorFactor: [3]float32{cleanFloat32(sp.Color.X), cleanFloat32(sp.Color.Y), cleanFloat32(sp.Color.Z)},
 		}
 		var err error
-		if spec.SpecularTexture, err = lobeSlot(m.SpecularTexture, "specular texture", "specularTexture"); err != nil {
+		if spec.SpecularTexture, err = lobeSlot(m.SpecularTexture, "specular texture"); err != nil {
 			return -1, err
 		}
-		if spec.SpecularColorTexture, err = lobeSlot(m.SpecularColorTexture, "specular color texture", "specularColorTexture"); err != nil {
+		if spec.SpecularColorTexture, err = lobeSlot(m.SpecularColorTexture, "specular color texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_specular", spec)
@@ -3255,7 +3281,7 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 		}
 		aniso := exportGLTFAnisotropy{AnisotropyStrength: cleanFloat32(strength), AnisotropyRotation: cleanFloat32(rotation)}
 		var err error
-		if aniso.AnisotropyTexture, err = lobeSlot(m.AnisotropyTexture, "anisotropy texture", "anisotropyTexture"); err != nil {
+		if aniso.AnisotropyTexture, err = lobeSlot(m.AnisotropyTexture, "anisotropy texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_anisotropy", aniso)
@@ -3269,10 +3295,10 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 			IridescenceThicknessMaximum: cleanFloat32(ir.ThicknessMaximum),
 		}
 		var err error
-		if irid.IridescenceTexture, err = lobeSlot(m.IridescenceTexture, "iridescence texture", "iridescenceTexture"); err != nil {
+		if irid.IridescenceTexture, err = lobeSlot(m.IridescenceTexture, "iridescence texture"); err != nil {
 			return -1, err
 		}
-		if irid.IridescenceThicknessTexture, err = lobeSlot(m.IridescenceThicknessTexture, "iridescence thickness texture", "iridescenceThicknessTexture"); err != nil {
+		if irid.IridescenceThicknessTexture, err = lobeSlot(m.IridescenceThicknessTexture, "iridescence thickness texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_iridescence", irid)
