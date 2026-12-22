@@ -340,6 +340,12 @@ func TestLineAndPolygonBlendAndMask(t *testing.T) {
 			Blend:  core.CompositeLighter,
 			Mask:   &mask,
 		}
+		if !line.Contains(math2d.Vec2{X: 20, Y: 20}) {
+			t.Error("Line.Contains inside mask = false, want true")
+		}
+		if line.Contains(math2d.Vec2{X: 4, Y: 20}) {
+			t.Error("Line.Contains outside mask = true, want false")
+		}
 		var d core.Drawing
 		d.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 40, 40)
 		line.Draw(&d)
@@ -384,6 +390,173 @@ func TestLineAndPolygonBlendAndMask(t *testing.T) {
 		// Outside circle mask (2, 2): untouched background #ff8040
 		if out := img.RGBAAt(2, 2); out != (color.RGBA{R: 255, G: 128, B: 64, A: 255}) {
 			t.Errorf("polygon outside mask = %v, want background #ff8040", out)
+		}
+	})
+}
+
+func TestMaskReviewRegressions(t *testing.T) {
+	solidAlpha := func(w, h int) core.ImageSource {
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := range h {
+			for x := range w {
+				img.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+		return core.ImageSource{Pixels: img, Size: core.Size{Width: core.Points(w), Height: core.Points(h)}}
+	}
+
+	t.Run("nested InvertMask(AlphaMask) wrapping InvertMask(RectMask)", func(t *testing.T) {
+		outer := sprite.InvertMask(sprite.AlphaMask(solidAlpha(10, 10), core.Bounds{
+			Origin: core.Point{X: 5, Y: 5},
+			Size:   core.Size{Width: 10, Height: 10},
+		}))
+		inner := sprite.InvertMask(sprite.RectMask(core.Bounds{
+			Origin: core.Point{X: 25, Y: 25},
+			Size:   core.Size{Width: 10, Height: 10},
+		}))
+		var d core.Drawing
+		sprite.DrawMasked(&d, outer, func(d1 *core.Drawing) {
+			sprite.DrawMasked(d1, inner, func(d2 *core.Drawing) {
+				d2.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, 40, 40)
+			})
+		})
+		img := softraster.RenderOps(40, 40, &d, softraster.Options{})
+		// Inside outer hole (10, 10): punched transparent.
+		if got := img.RGBAAt(10, 10); got != (color.RGBA{}) {
+			t.Errorf("outer hole (10,10) = %v, want transparent", got)
+		}
+		// Inside inner hole (30, 30): punched transparent.
+		if got := img.RGBAAt(30, 30); got != (color.RGBA{}) {
+			t.Errorf("inner hole (30,30) = %v, want transparent", got)
+		}
+		// Outside both holes (20, 20) and (2, 35): green intact!
+		if got := img.RGBAAt(20, 20); got != (color.RGBA{G: 255, A: 255}) {
+			t.Errorf("outside both holes (20,20) = %v, want green", got)
+		}
+		if got := img.RGBAAt(2, 35); got != (color.RGBA{G: 255, A: 255}) {
+			t.Errorf("corner outside holes (2,35) = %v, want green", got)
+		}
+	})
+
+	t.Run("text-only draw under InvertMask(AlphaMask)", func(t *testing.T) {
+		inv := sprite.InvertMask(sprite.AlphaMask(solidAlpha(8, 12), core.Bounds{
+			Origin: core.Point{X: 10, Y: 4},
+			Size:   core.Size{Width: 8, Height: 12},
+		}))
+		var d core.Drawing
+		sprite.DrawMasked(&d, inv, func(dst *core.Drawing) {
+			dst.SetFillColor(core.RGB(0xffffff)).FillText("HI", 2, 12, core.Font{Size: 12})
+		})
+		img := softraster.RenderOps(30, 20, &d, softraster.Options{})
+		// Left letter 'H' around x=2..7 must have non-zero lit pixels!
+		litLeft := 0
+		for y := range 20 {
+			for x := 0; x < 9; x++ {
+				if img.RGBAAt(x, y).A > 0 {
+					litLeft++
+				}
+			}
+		}
+		if litLeft == 0 {
+			t.Fatal("expected text pixels outside inverse AlphaMask hole, got blank")
+		}
+		// Inside hole x=10..17, y=4..15 must be transparent.
+		for y := 5; y < 15; y++ {
+			for x := 11; x < 17; x++ {
+				if got := img.RGBAAt(x, y); got.A != 0 {
+					t.Fatalf("text pixel inside hole (%d,%d) = %v, want transparent", x, y, got)
+				}
+			}
+		}
+	})
+
+	t.Run("drawOffscreen isolates unbalanced transform and alpha in draw callback", func(t *testing.T) {
+		mask := sprite.AlphaMask(solidAlpha(20, 20), core.Bounds{
+			Origin: core.Point{X: 10, Y: 10},
+			Size:   core.Size{Width: 20, Height: 20},
+		})
+		var d core.Drawing
+		sprite.DrawMasked(&d, mask, func(dst *core.Drawing) {
+			// Intentionally leave transform and low alpha unbalanced on dst!
+			dst.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 40, 40)
+			dst.Translate(15, 15)
+			dst.SetAlpha(0.1)
+		})
+		img := softraster.RenderOps(40, 40, &d, softraster.Options{})
+		// (15, 15) is inside [10..30]x[10..30] and must be FULL red (alpha 255, not 0.1 and not shifted)!
+		if got := img.RGBAAt(15, 15); got != (color.RGBA{R: 255, A: 255}) {
+			t.Errorf("pixel (15,15) = %v, want full red {255 0 0 255}", got)
+		}
+		// (35, 35) is outside [10..30] and must be transparent!
+		if got := img.RGBAAt(35, 35); got != (color.RGBA{}) {
+			t.Errorf("pixel (35,35) = %v, want transparent", got)
+		}
+	})
+
+	t.Run("reused reset Drawing reuses slot 0 across frames", func(t *testing.T) {
+		mask := sprite.AlphaMask(solidAlpha(16, 16), core.Bounds{Size: core.Size{Width: 16, Height: 16}})
+		var d core.Drawing
+		var firstID uint64
+		for frame := range 5 {
+			d.Reset()
+			d.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 16, 16)
+			sprite.DrawMasked(&d, mask, func(dst *core.Drawing) {
+				dst.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 16, 16)
+			})
+			if len(d.Images) != 1 || d.Images[0].Offscreen == nil {
+				t.Fatalf("frame %d: expected 1 offscreen image, got %d", frame, len(d.Images))
+			}
+			id := d.Images[0].Offscreen.ID
+			if frame == 0 {
+				firstID = id
+			} else if id != firstID {
+				t.Fatalf("frame %d: offscreen ID = %d, want reused %d (slot leaked on reused Drawing)", frame, id, firstID)
+			}
+		}
+	})
+
+	t.Run("inverted self-intersecting PolygonMask matches NonZero Contains", func(t *testing.T) {
+		// 5-point self-intersecting star centered at (20, 20), outer radius 16.
+		star := make([]core.Point, 5)
+		for i := range 5 {
+			a := -math.Pi/2 + float64(i)*4*math.Pi/5
+			star[i] = core.Point{
+				X: core.Points(20 + 16*math.Cos(a)),
+				Y: core.Points(20 + 16*math.Sin(a)),
+			}
+		}
+		invStar := sprite.InvertMask(sprite.PolygonMask(star))
+		if invStar.Contains(math2d.Vec2{X: 20, Y: 20}) {
+			t.Fatal("invStar.Contains(center) = true, want false (NonZero center punched)")
+		}
+		var d core.Drawing
+		sprite.DrawMasked(&d, invStar, func(dst *core.Drawing) {
+			dst.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, 40, 40)
+		})
+		img := softraster.RenderOps(40, 40, &d, softraster.Options{})
+		if got := img.RGBAAt(20, 20); got != (color.RGBA{}) {
+			t.Errorf("inverted star center (20,20) = %v, want transparent (NonZero)", got)
+		}
+		if got := img.RGBAAt(2, 2); got != (color.RGBA{G: 255, A: 255}) {
+			t.Errorf("outside inverted star (2,2) = %v, want green", got)
+		}
+	})
+
+	t.Run("InvertMask(CircleMask) has no connecting edge artifact", func(t *testing.T) {
+		invCircle := sprite.InvertMask(sprite.CircleMask(20, 20, 8))
+		var d core.Drawing
+		sprite.DrawMasked(&d, invCircle, func(dst *core.Drawing) {
+			dst.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 40, 40)
+		})
+		img := softraster.RenderOps(40, 40, &d, softraster.Options{})
+		if got := img.RGBAAt(20, 20); got != (color.RGBA{}) {
+			t.Errorf("circle hole center (20,20) = %v, want transparent", got)
+		}
+		// Pixels along y=20 outside the circle (e.g. x=32..38) must stay solid red with no seam.
+		for x := 32; x < 39; x++ {
+			if got := img.RGBAAt(x, 20); got != (color.RGBA{R: 255, A: 255}) {
+				t.Errorf("pixel (%d,20) = %v, want solid red", x, got)
+			}
 		}
 	})
 }

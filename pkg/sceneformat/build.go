@@ -448,6 +448,7 @@ type BuiltObject struct {
 	// LightMask is the 32-bit 2D light mask bitmask resolved from Doc.LightMask (inheriting parent or layer LightMask when unset); 0 marks an unlit object drawn right after its layer's light pass, above the layer's lit content.
 	LightMask uint32
 	// ClipChildren selects whether this object's non-transparent pixels clip its child subtree ("" or "disabled", "only", or "andDraw"), initialized from Doc.ClipChildren.
+	// On an object built with clipChildren enabled ("only" or "andDraw"), setting ClipChildren to ClipChildrenDisabled (not "") disables runtime clipping and switches between "only" and "andDraw" immediately for both Draw and HitTest. Enabling clipping on an object built without it requires rebuilding the scene.
 	ClipChildren ClipChildrenMode
 	// CanvasGroup holds the offscreen subtree compositing settings cloned from Doc.CanvasGroup, or nil when not configured.
 	// Runtime mutations to CanvasGroup take effect immediately on subsequent draws (falling back to Doc.CanvasGroup only when CanvasGroup is nil).
@@ -512,6 +513,7 @@ type BuiltObject struct {
 	graphicsSheared    bool
 	lineBaseBlend      core.CompositeOp
 	polyBaseBlend      core.CompositeOp
+	clipActiveBuilt    bool
 	clipSelfDrawables  []layerDrawable
 	clipChildDrawables []layerDrawable
 	clipSelfItems      []layerDrawItem
@@ -1018,7 +1020,8 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	var clipChildDrawables []layerDrawable
 	ownDrawables := targetDrawables
 	childDrawables := targetDrawables
-	if bo.hasClipChildren() {
+	if m := od.EffectiveClipChildren(); m == ClipChildrenOnly || m == ClipChildrenAndDraw {
+		bo.clipActiveBuilt = true
 		ownDrawables = &clipSelfDrawables
 		childDrawables = &clipChildDrawables
 	}
@@ -1170,7 +1173,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.syncMaterial()
 	}
 	if bo.BackBufferCopy != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, backBuffer: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, backBuffer: bo})
 	}
 	built.Objects[od.ID] = bo
 	built.addObjectGroups(bo)
@@ -1184,7 +1187,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 			bo.Children[i] = child
 		}
 	}
-	if bo.hasClipChildren() {
+	if bo.clipActiveBuilt {
 		_, _, _, _, _, _, _, bo.clipSelfItems = groupLayerDrawables(clipSelfDrawables)
 		_, _, _, _, _, _, _, bo.clipChildItems = groupLayerDrawables(clipChildDrawables)
 		bo.clipSelfDrawables = clipSelfDrawables

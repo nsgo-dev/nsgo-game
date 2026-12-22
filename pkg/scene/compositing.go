@@ -1706,7 +1706,11 @@ func (l *Layer) drawCachedContent(d *core.Drawing, stats *sprite.DrawCounter, mo
 	cg.Bounds = l.CacheBounds
 	cg.Padding = l.CachePadding
 	cg.Scale = l.CacheScale
-	cg.Blend = l.Blend
+	if l.Mask != nil {
+		cg.Blend = core.CompositeSourceOver
+	} else {
+		cg.Blend = l.Blend
+	}
 	cg.ColorMatrix = l.ColorMatrix
 	cg.Shader = l.Shader
 	cg.Items = l.Items

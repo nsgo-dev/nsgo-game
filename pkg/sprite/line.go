@@ -250,6 +250,9 @@ func (l *Line) Contains(p math2d.Vec2) bool {
 	if l == nil || !finite(l.Width) || !(l.Width > 0) || len(l.Points) < 2 || !finite(p.X) || !finite(p.Y) {
 		return false
 	}
+	if l.Mask != nil && !l.Mask.Contains(p) {
+		return false
+	}
 	l.ensureMesh()
 	if l.cache.coreVerts < 3 {
 		return false

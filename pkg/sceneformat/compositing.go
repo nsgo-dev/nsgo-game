@@ -311,7 +311,7 @@ type retainedTextureCache struct {
 }
 
 func builtNextTargetSlot(d *core.Drawing, lastTarget **core.Drawing, lastOps *int, uses *int) int {
-	if *lastTarget == d && len(d.Ops) >= *lastOps {
+	if *lastTarget == d && len(d.Ops) > *lastOps {
 		slot := *uses
 		*uses = slot + 1
 		*lastOps = len(d.Ops)
@@ -681,7 +681,7 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 		}
 		return
 	}
-	if bo.hasClipChildren() {
+	if bo.clipActiveBuilt {
 		if fn != nil {
 			z := 0
 			if bo.Doc != nil {
@@ -769,7 +769,7 @@ func removeCustomDrawable(drs []layerDrawable, bo *BuiltObject) []layerDrawable 
 }
 
 func (bo *BuiltObject) effectiveClipChildren() ClipChildrenMode {
-	if bo == nil {
+	if bo == nil || !bo.clipActiveBuilt {
 		return ClipChildrenDisabled
 	}
 	if bo.ClipChildren != "" {
@@ -788,7 +788,7 @@ func (bo *BuiltObject) hasClipChildren() bool {
 
 func (bo *BuiltObject) enclosingClipChildren() *BuiltObject {
 	for p := bo; p != nil; p = p.Parent {
-		if p.hasClipChildren() {
+		if p.clipActiveBuilt {
 			return p
 		}
 	}
@@ -905,16 +905,25 @@ func builtDrawingTransformScale(d *core.Drawing) float32 {
 }
 
 // pushMaskSilhouetteAppearance temporarily factors out inherited WorldAlpha and
-// resets Blend to SourceOver on bo's own drawables so the ClipChildren silhouette
-// mask captures bo's true shape/texture alpha (including SelfModulate) without
-// double-multiplying inherited parent opacity onto descendants.
+// inheritedModulate alpha and resets Blend to SourceOver on bo's own drawables so
+// the ClipChildren silhouette mask captures bo's true shape/texture alpha (including
+// SelfModulate, Doc.Tint, and Material.Opacity) without double-multiplying inherited
+// parent opacity onto descendants.
 func (bo *BuiltObject) pushMaskSilhouetteAppearance() func() {
 	savedWorldAlpha := bo.WorldAlpha
+	inheritedAlpha := savedWorldAlpha * (float32(bo.inheritedModulate&0xff) / 255)
 	invAlpha := float32(1)
-	if savedWorldAlpha > 0 && savedWorldAlpha < 1 {
-		invAlpha = 1 / savedWorldAlpha
+	if inheritedAlpha > 0 && inheritedAlpha < 1 {
+		invAlpha = 1 / inheritedAlpha
 	}
 	bo.WorldAlpha = 1
+
+	savedMat := bo.Material
+	if savedMat != nil && savedMat.BlendOp() != core.CompositeSourceOver {
+		matCopy := *savedMat
+		matCopy.Blend = ""
+		bo.Material = &matCopy
+	}
 
 	var spAlpha float32
 	var spBlend core.CompositeOp
@@ -959,8 +968,23 @@ func (bo *BuiltObject) pushMaskSilhouetteAppearance() func() {
 		skAlpha = bo.Skeleton.Alpha
 		bo.Skeleton.Alpha = clamp01f32(skAlpha * invAlpha)
 	}
+	var emTint core.Color
+	if bo.Emitter != nil {
+		emTint = bo.Emitter.Tint
+		if emTint != 0 && invAlpha != 1 {
+			a := float32(emTint&0xff) / 255
+			ai := uint32(math.Round(float64(clamp01f32(a*invAlpha) * 255)))
+			c := core.Color(uint32(emTint&0xffffff00) | ai)
+			if c == opaqueWhite {
+				bo.Emitter.Tint = 0
+			} else {
+				bo.Emitter.Tint = c
+			}
+		}
+	}
 	return func() {
 		bo.WorldAlpha = savedWorldAlpha
+		bo.Material = savedMat
 		if bo.Sprite != nil {
 			bo.Sprite.Alpha, bo.Sprite.Blend = spAlpha, spBlend
 		}
@@ -982,6 +1006,9 @@ func (bo *BuiltObject) pushMaskSilhouetteAppearance() func() {
 		}
 		if bo.Skeleton != nil {
 			bo.Skeleton.Alpha = skAlpha
+		}
+		if bo.Emitter != nil {
+			bo.Emitter.Tint = emTint
 		}
 	}
 }
@@ -1231,7 +1258,7 @@ func (l *BuiltLayer) rebuildCanvasGroupDrawItems() {
 			if bo == nil {
 				continue
 			}
-			if bo.hasClipChildren() {
+			if bo.clipActiveBuilt {
 				_, _, _, _, _, _, _, bo.clipSelfItems = groupLayerDrawables(bo.clipSelfDrawables)
 				_, _, _, _, _, _, _, bo.clipChildItems = groupLayerDrawables(bo.clipChildDrawables)
 			}

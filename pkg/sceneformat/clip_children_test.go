@@ -519,3 +519,147 @@ layers:
 		t.Errorf("line_comp lighter pixel (30,20) = %v, want {255 128 255 255}", right)
 	}
 }
+
+func TestClipChildrenReviewRegressions(t *testing.T) {
+	res := &clipTestResolver{
+		atlases: map[string]*sprite.Atlas{
+			"parent_rect": makeSolidAtlas(20, 20, color.RGBA{R: 255, G: 0, B: 0, A: 255}),
+			"child_rect":  makeSolidAtlas(40, 40, color.RGBA{R: 0, G: 255, B: 0, A: 255}),
+		},
+	}
+
+	t.Run("parent translucent modulate does not square child alpha", func(t *testing.T) {
+		yamlSrc := `
+version: 4
+virtualWidth: 40
+virtualHeight: 40
+layers:
+  - name: main
+    space: screen
+    objects:
+      - id: parent
+        modulate: "#ffffff80"
+        clipChildren: only
+        sprite: {atlas: parent_rect, frame: main}
+        children:
+          - id: child
+            sprite: {atlas: child_rect, frame: main}
+`
+		doc, err := sceneformat.Parse([]byte(yamlSrc))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		built, err := sceneformat.Build(doc, res)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		var d core.Drawing
+		built.Draw(&d)
+		img := softraster.RenderOps(40, 40, &d, softraster.Options{})
+		// Inside parent [0..20]: child inherits modulate alpha ~128/255, NOT squared (~64/255)!
+		inside := img.RGBAAt(10, 10)
+		if absDiffU8(inside.G, 128) > 4 || absDiffU8(inside.A, 128) > 4 {
+			t.Errorf("parent modulate #ffffff80 child pixel (10,10) = %v, want ~{0 128 0 128}", inside)
+		}
+		if out := img.RGBAAt(30, 30); out != (color.RGBA{}) {
+			t.Errorf("outside parent (30,30) = %v, want transparent", out)
+		}
+	})
+
+	t.Run("runtime ClipChildrenDisabled toggles Draw and HitTest consistently", func(t *testing.T) {
+		yamlSrc := `
+version: 4
+virtualWidth: 40
+virtualHeight: 40
+layers:
+  - name: main
+    space: screen
+    objects:
+      - id: parent
+        clipChildren: only
+        sprite: {atlas: parent_rect, frame: main}
+        children:
+          - id: child
+            sprite: {atlas: child_rect, frame: main}
+      - id: unclipped_parent
+        sprite: {atlas: parent_rect, frame: main}
+        children:
+          - id: unclipped_child
+            sprite: {atlas: child_rect, frame: main}
+`
+		doc, err := sceneformat.Parse([]byte(yamlSrc))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		built, err := sceneformat.Build(doc, res)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		// Disable clipping on parent at runtime: child at (30,30) becomes visible and hittable.
+		built.Object("parent").ClipChildren = sceneformat.ClipChildrenDisabled
+		var d core.Drawing
+		built.Draw(&d)
+		img := softraster.RenderOps(40, 40, &d, softraster.Options{})
+		if got := img.RGBAAt(30, 30); got != (color.RGBA{G: 255, A: 255}) {
+			t.Errorf("after ClipChildrenDisabled (30,30) = %v, want green", got)
+		}
+		if hit := built.HitTest(30, 30); hit == nil {
+			t.Error("HitTest(30,30) = nil after ClipChildrenDisabled, want hit")
+		}
+
+		// Mutating ClipChildren on an object NOT built with clipChildren keeps HitTest aligned with Draw.
+		built.Object("unclipped_parent").ClipChildren = sceneformat.ClipChildrenOnly
+		hits := built.HitTestAll(30, 30)
+		foundUnclippedChild := false
+		for _, h := range hits {
+			if h.ID == "unclipped_child" {
+				foundUnclippedChild = true
+			}
+		}
+		if !foundUnclippedChild {
+			t.Error("unclipped_child should remain hittable because unclipped_parent was not built with clipChildren")
+		}
+	})
+
+	t.Run("BackBufferCopy on clipChildren object still captures", func(t *testing.T) {
+		yamlSrc := `
+version: 4
+virtualWidth: 40
+virtualHeight: 40
+layers:
+  - name: main
+    space: screen
+    objects:
+      - id: bg
+        z: 0
+        sprite: {atlas: child_rect, frame: main}
+      - id: clipper
+        z: 1
+        clipChildren: andDraw
+        backBufferCopy: {mode: viewport}
+        sprite: {atlas: parent_rect, frame: main}
+        children:
+          - id: sub
+            sprite: {atlas: child_rect, frame: main}
+`
+		doc, err := sceneformat.Parse([]byte(yamlSrc))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		built, err := sceneformat.Build(doc, res)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		captured := false
+		built.Object("clipper").OnBackBufferCapture = func(img core.ImageSource, _ core.Bounds) {
+			if !img.Empty() {
+				captured = true
+			}
+		}
+		var d core.Drawing
+		built.Draw(&d)
+		if !captured {
+			t.Error("expected BackBufferCopy on clipChildren object to capture")
+		}
+	})
+}

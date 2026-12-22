@@ -27,12 +27,25 @@ func scaleDashPattern(dash []float64, scale float64) []float64 {
 	return out
 }
 
+func clampIntRange(v float64, lo, hi int) int {
+	if math.IsNaN(v) || v <= float64(lo) {
+		return lo
+	}
+	if v >= float64(hi) {
+		return hi
+	}
+	return int(v)
+}
+
 func buildRoundRectSub(m affine, x, y, w, h, r float64) (pathSub, bool) {
 	x, y, w, h = normalizeRect(x, y, w, h)
 	if w <= 0 || h <= 0 {
 		return pathSub{}, false
 	}
-	r = min(max(r, 0), min(w/2, h/2))
+	if math.IsNaN(r) || r < 0 {
+		r = 0
+	}
+	r = min(r, min(w/2, h/2))
 	if r <= 0 {
 		p0x, p0y := m.apply(x, y)
 		p1x, p1y := m.apply(x+w, y)
@@ -40,7 +53,7 @@ func buildRoundRectSub(m affine, x, y, w, h, r float64) (pathSub, bool) {
 		p3x, p3y := m.apply(x, y+h)
 		return pathSub{pts: []pathPt{{p0x, p0y}, {p1x, p1y}, {p2x, p2y}, {p3x, p3y}}, closed: true}, true
 	}
-	const cornerSteps = 6
+	cornerSteps := max(6, min(32, int(math.Ceil(r*m.scale()/2))))
 	pts := make([]pathPt, 0, 4*(cornerSteps+1))
 	addCorner := func(cx, cy, a0, a1 float64) {
 		for i := 0; i <= cornerSteps; i++ {

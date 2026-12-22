@@ -131,4 +131,46 @@ func TestLayerMaskAndBlend(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Layer.CacheAsTexture + Layer.Blend + AlphaMask preserves outer blend", func(t *testing.T) {
+		maskImg := image.NewRGBA(image.Rect(0, 0, 20, 20))
+		for y := range 20 {
+			for x := range 20 {
+				maskImg.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+		alphaMask := sprite.AlphaMask(
+			core.ImageSource{Pixels: maskImg, Size: core.Size{Width: 20, Height: 20}},
+			core.Bounds{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: 20, Height: 20}},
+		)
+
+		s := scene.NewScene(nil)
+		bg := scene.NewLayer("bg", scene.SpaceScreen, 0)
+		bg.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
+			d.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 40, 40)
+		}))
+		s.AddLayer(bg)
+
+		fg := scene.NewLayer("fg", scene.SpaceScreen, 10)
+		fg.CacheAsTexture = true
+		fg.Blend = core.CompositeLighter
+		fg.Mask = &alphaMask
+		fg.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
+			d.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 40, 40)
+		}))
+		s.AddLayer(fg)
+
+		var d core.Drawing
+		s.Draw(&d)
+		img := softraster.RenderOps(40, 40, &d, softraster.Options{})
+
+		// Inside AlphaMask (20, 20): red Lighter over blue = magenta.
+		if got := img.RGBAAt(20, 20); got != (color.RGBA{R: 255, B: 255, A: 255}) {
+			t.Errorf("cached+blended+masked (20,20) = %v, want magenta", got)
+		}
+		// Outside AlphaMask (2, 2): untouched blue background.
+		if got := img.RGBAAt(2, 2); got != (color.RGBA{B: 255, A: 255}) {
+			t.Errorf("outside cached+blended+masked (2,2) = %v, want blue", got)
+		}
+	})
 }

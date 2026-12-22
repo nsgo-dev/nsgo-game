@@ -58,7 +58,7 @@ func (s *maskOffscreenState) acquireSlot(d *core.Drawing) (slotID uint64, ok boo
 		return 0, false
 	}
 	var targetSlot int
-	if s.lastTarget == d && len(d.Ops) >= s.lastTargetOps {
+	if s.lastTarget == d && len(d.Ops) > s.lastTargetOps {
 		targetSlot = s.targetUses
 		s.targetUses++
 		s.lastTargetOps = len(d.Ops)
@@ -146,7 +146,7 @@ func EllipseMask(cx, cy, rx, ry float32) Mask {
 
 // PolygonMask returns a mask that clips drawing to the closed polygon formed by points.
 func PolygonMask(points []core.Point) Mask {
-	return Mask{kind: maskPolygon, points: slices.Clone(points)}
+	return Mask{kind: maskPolygon, points: slices.Clone(points), offState: &maskOffscreenState{}}
 }
 
 // PathMask returns a mask that clips drawing to p using rule (core.NonZero or core.EvenOdd).
@@ -294,8 +294,12 @@ func (m Mask) needsOffscreen() bool {
 	if m.kind == maskAlpha {
 		return true
 	}
-	// Inverted NonZero paths may self-overlap (e.g. stars or overlapping subpaths)
-	// where EvenOdd outer-rect punch would misclassify winding >= 2 regions.
+	// Inverted PolygonMask and inverted NonZero PathMask may self-overlap (e.g. stars or
+	// overlapping subpaths) where EvenOdd outer-rect punch would misclassify winding >= 2
+	// regions relative to Mask.Contains (NonZero).
+	if m.Inverse && m.kind == maskPolygon {
+		return true
+	}
 	return m.kind == maskPath && m.Inverse && m.fillRule == core.NonZero
 }
 
@@ -373,7 +377,14 @@ func (m Mask) clip(d *core.Drawing) {
 	if m.kind == maskPath {
 		if m.Inverse {
 			ox, oy, ow, oh := m.inverseOuterRect()
-			inv := (&core.Path{}).Rect(ox, oy, ow, oh).AddPath(m.path)
+			inv := (&core.Path{}).Rect(ox, oy, ow, oh)
+			for seg := range m.path.Segments() {
+				if seg.Kind != core.PathMoveTo {
+					inv.MoveTo(seg.X, seg.Y)
+				}
+				break
+			}
+			inv.AddPath(m.path)
 			d.ClipPath(inv, core.EvenOdd)
 			return
 		}
@@ -398,6 +409,9 @@ func (m Mask) clip(d *core.Drawing) {
 		}
 		d.RoundRect(m.x, m.y, m.w, m.h, r)
 	case maskCircle:
+		if m.Inverse {
+			d.MoveTo(m.x+m.w, m.y)
+		}
 		d.Arc(m.x, m.y, m.w, 0, 2*math.Pi, false)
 	case maskEllipse:
 		d.Ellipse(m.x, m.y, m.w, m.h)
@@ -433,13 +447,9 @@ func (m Mask) drawOffscreen(d *core.Drawing, draw func(*core.Drawing)) {
 			return
 		}
 		// Fast path: if the cutout shape does not overlap the drawn content at all,
-		// skip the offscreen pass and draw directly.
+		// skip the offscreen pass and draw directly onto d so active drawing state is preserved.
 		if mb, mok := m.shapeBounds(); mok && !rectsOverlap(rawRect, mb) {
-			if maskCanReplayDrawing(probe) {
-				maskReplayDrawing(d, probe)
-			} else {
-				draw(d)
-			}
+			draw(d)
 			return
 		}
 	}
@@ -455,11 +465,7 @@ func (m Mask) drawOffscreen(d *core.Drawing, draw func(*core.Drawing)) {
 		slotID, acquired = m.offState.acquireSlot(d)
 		if !acquired {
 			// Max recursion depth reached: fall back to unmasked draw.
-			if probe != nil && maskCanReplayDrawing(probe) {
-				maskReplayDrawing(d, probe)
-			} else {
-				draw(d)
-			}
+			draw(d)
 			return
 		}
 		defer m.offState.releaseDepth()
@@ -472,18 +478,30 @@ func (m Mask) drawOffscreen(d *core.Drawing, draw func(*core.Drawing)) {
 	if x0 != 0 || y0 != 0 {
 		offDraw.Translate(-x0, -y0)
 	}
+	offDraw.Save()
 	if probe != nil && maskCanReplayDrawing(probe) {
 		maskReplayDrawing(offDraw, probe)
 	} else {
 		draw(offDraw)
 	}
+	offDraw.Restore()
 
 	offDraw.Save()
 	if m.Inverse {
 		offDraw.SetComposite(core.CompositeDestinationOut)
-		if m.kind == maskAlpha {
+		switch m.kind {
+		case maskAlpha:
 			offDraw.DrawImageIn(m.alphaSrc, m.x, m.y, m.w, m.h)
-		} else {
+		case maskPolygon:
+			offDraw.BeginPath()
+			offDraw.MoveTo(float32(m.points[0].X), float32(m.points[0].Y))
+			for _, pt := range m.points[1:] {
+				offDraw.LineTo(float32(pt.X), float32(pt.Y))
+			}
+			offDraw.ClosePath()
+			offDraw.SetFillColor(core.RGB(0xffffff))
+			offDraw.Fill().BeginPath()
+		default:
 			offDraw.SetFillColor(core.RGB(0xffffff))
 			offDraw.FillPath(m.path, m.fillRule)
 		}
@@ -607,7 +625,7 @@ func flattenCorePath(p *core.Path) []graphicsFlatSubpath {
 	}
 	var subs []graphicsFlatSubpath
 	var cur []math2d.Vec2
-	var curPt math2d.Vec2
+	var curPt, subStart math2d.Vec2
 	hasCur := false
 
 	flush := func(closed bool) {
@@ -625,6 +643,7 @@ func flattenCorePath(p *core.Path) []graphicsFlatSubpath {
 				return nil
 			}
 			curPt = math2d.Vec2{X: seg.X, Y: seg.Y}
+			subStart = curPt
 			cur = []math2d.Vec2{curPt}
 			hasCur = true
 		case core.PathLineTo:
@@ -632,6 +651,14 @@ func flattenCorePath(p *core.Path) []graphicsFlatSubpath {
 				return nil
 			}
 			pt := math2d.Vec2{X: seg.X, Y: seg.Y}
+			if len(cur) == 0 {
+				if hasCur {
+					cur = []math2d.Vec2{curPt}
+					subStart = curPt
+				} else {
+					subStart = pt
+				}
+			}
 			cur = append(cur, pt)
 			curPt = pt
 			hasCur = true
@@ -639,10 +666,13 @@ func flattenCorePath(p *core.Path) []graphicsFlatSubpath {
 			if !finite(seg.X1) || !finite(seg.Y1) || !finite(seg.X) || !finite(seg.Y) {
 				return nil
 			}
-			if !hasCur {
-				curPt = math2d.Vec2{X: seg.X1, Y: seg.Y1}
+			if len(cur) == 0 {
+				if !hasCur {
+					curPt = math2d.Vec2{X: seg.X1, Y: seg.Y1}
+					hasCur = true
+				}
+				subStart = curPt
 				cur = []math2d.Vec2{curPt}
-				hasCur = true
 			}
 			x0, y0 := float64(curPt.X), float64(curPt.Y)
 			cx, cy := float64(seg.X1), float64(seg.Y1)
@@ -661,10 +691,13 @@ func flattenCorePath(p *core.Path) []graphicsFlatSubpath {
 			if !finite(seg.X1) || !finite(seg.Y1) || !finite(seg.X2) || !finite(seg.Y2) || !finite(seg.X) || !finite(seg.Y) {
 				return nil
 			}
-			if !hasCur {
-				curPt = math2d.Vec2{X: seg.X1, Y: seg.Y1}
+			if len(cur) == 0 {
+				if !hasCur {
+					curPt = math2d.Vec2{X: seg.X1, Y: seg.Y1}
+					hasCur = true
+				}
+				subStart = curPt
 				cur = []math2d.Vec2{curPt}
-				hasCur = true
 			}
 			x0, y0 := float64(curPt.X), float64(curPt.Y)
 			c1x, c1y := float64(seg.X1), float64(seg.Y1)
@@ -682,7 +715,9 @@ func flattenCorePath(p *core.Path) []graphicsFlatSubpath {
 			curPt = math2d.Vec2{X: seg.X, Y: seg.Y}
 		case core.PathClose:
 			flush(true)
-			hasCur = false
+			if hasCur {
+				curPt = subStart
+			}
 		}
 	}
 	flush(true)
@@ -833,6 +868,27 @@ func maskDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 		}
 	}
 
+	addPathRect := func(x, y, w, h float32) {
+		if !finite(x) || !finite(y) || !finite(w) || !finite(h) {
+			return
+		}
+		if w < 0 {
+			x += w
+			w = -w
+		}
+		if h < 0 {
+			y += h
+			h = -h
+		}
+		if w <= 0 || h <= 0 {
+			return
+		}
+		addPathPt(x, y)
+		addPathPt(x+w, y)
+		addPathPt(x+w, y+h)
+		addPathPt(x, y+h)
+	}
+
 	for i := range d.Ops {
 		op := &d.Ops[i]
 		switch op.Kind {
@@ -868,6 +924,22 @@ func maskDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 			addPathPt(op.X1, op.Y1)
 			addPathPt(op.X2, op.Y2)
 			addPathPt(op.X, op.Y)
+		case core.DrawRect, core.DrawRoundRect:
+			addPathRect(op.X, op.Y, op.W, op.H)
+		case core.DrawArc:
+			r := float32(math.Abs(float64(op.R)))
+			if r > 0 {
+				addPathRect(op.X-r, op.Y-r, 2*r, 2*r)
+			}
+		case core.DrawEllipse:
+			rx := float32(math.Abs(float64(op.R)))
+			ry := float32(math.Abs(float64(op.RY)))
+			if ry == 0 {
+				ry = rx
+			}
+			if rx > 0 && ry > 0 {
+				addPathRect(op.X-rx, op.Y-ry, 2*rx, 2*ry)
+			}
 		case core.DrawFill:
 			if hasPath && pMaxX > pMinX && pMaxY > pMinY {
 				addTransformed(math2d.Rect{X: pMinX, Y: pMinY, W: pMaxX - pMinX, H: pMaxY - pMinY})
@@ -879,13 +951,38 @@ func maskDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 				pad := max(cur.lineWidth*0.5*max(sx, sy), 0.5)
 				addTransformed(math2d.Rect{X: pMinX - pad, Y: pMinY - pad, W: (pMaxX - pMinX) + 2*pad, H: (pMaxY - pMinY) + 2*pad})
 			}
-		case core.DrawRect, core.DrawRoundRect, core.DrawShader:
+		case core.DrawShader:
 			add(math2d.Rect{X: op.X, Y: op.Y, W: op.W, H: op.H})
+		case core.DrawFillText, core.DrawStrokeText:
+			if op.Text == "" {
+				continue
+			}
+			m := d.TextMetrics(op.Text, op.Font)
+			w := max(m.Width, float32(len([]rune(op.Text)))*6)
+			asc := max(m.Ascent, 7)
+			desc := max(m.Descent, 2)
+			if op.Font.Size > 0 {
+				asc = max(asc, float32(op.Font.Size))
+				desc = max(desc, float32(op.Font.Size)*0.35)
+			}
+			pad := float32(1)
+			if op.Kind == core.DrawStrokeText {
+				pad = max(cur.lineWidth*0.5, 1)
+			}
+			add(math2d.Rect{
+				X: op.X + op.X1 - pad,
+				Y: op.Y + op.Y1 - asc - pad,
+				W: w + 2*pad,
+				H: asc + desc + 2*pad,
+			})
 		case core.DrawImage:
 			w, h := op.W, op.H
 			if w == 0 && h == 0 {
 				if img := d.Image(op); img != nil {
 					w, h = float32(img.Size.Width), float32(img.Size.Height)
+					if (w <= 0 || h <= 0) && img.Offscreen != nil {
+						w, h = float32(img.Offscreen.Size.Width), float32(img.Offscreen.Size.Height)
+					}
 					if (w <= 0 || h <= 0) && img.Pixels != nil {
 						w, h = float32(img.Pixels.Rect.Dx()), float32(img.Pixels.Rect.Dy())
 					}
@@ -917,20 +1014,6 @@ func maskDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 				if vHas {
 					add(math2d.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY})
 				}
-			}
-		case core.DrawArc:
-			r := float32(math.Abs(float64(op.R)))
-			if r > 0 {
-				add(math2d.Rect{X: op.X - r, Y: op.Y - r, W: 2 * r, H: 2 * r})
-			}
-		case core.DrawEllipse:
-			rx := float32(math.Abs(float64(op.R)))
-			ry := float32(math.Abs(float64(op.RY)))
-			if ry == 0 {
-				ry = rx
-			}
-			if rx > 0 && ry > 0 {
-				add(math2d.Rect{X: op.X - rx, Y: op.Y - ry, W: 2 * rx, H: 2 * ry})
 			}
 		case core.DrawAtlas:
 			for _, sp := range d.AtlasSprites(op) {
