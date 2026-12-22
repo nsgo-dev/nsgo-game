@@ -26,7 +26,7 @@ Exporters that write interactive props into NSGo Game scenes (hinged doors, draw
 
 - Props anchored to walls and cabinets need no fake anchor body, and a door does not fight its frame mesh.
 - A contact that starts the step sliding faster than 0.02 units/s uses dynamic friction even when its static coefficient could stop it within the step, so a body that breaks loose keeps sliding until it slows below that speed; the slope tests in `surface_combine_test.go` bound the effect to under 5% of the slide distance.
-- 2D physics still has one friction coefficient; extending `physics.RigidBody` is separate work.
+- 2D physics still has one friction coefficient; extending `physics.RigidBody` is separate work. XPBD soft-body contacts also keep their own friction and restitution rule and ignore static friction and the combine modes.
 
 ## Verification
 
