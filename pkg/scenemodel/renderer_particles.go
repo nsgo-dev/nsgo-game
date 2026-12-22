@@ -53,12 +53,21 @@ type particleMeshPassGPU struct {
 	scratch  [][]byte
 }
 
+// particleNodeGPU is the quad instance buffer of one child sub-emitter, in the layout its Flipbook and HDR intensity need, and the name of its draw.
+type particleNodeGPU struct {
+	gpu      *particles.GPUParticles3D
+	flipbook bool
+	hdr      bool
+	name     string
+}
+
 type particleEmitterGPU struct {
 	emitter    *Emitter3D
 	effect     *Effect3D
 	gpu        *particles.GPUParticles3D
 	flipbook   bool
 	hdr        bool
+	subs       []particleNodeGPU
 	tex        *render3d.GPUTexture
 	sampler    *render3d.GPUSampler
 	texGroup   *gpu.BindGroup
@@ -70,6 +79,7 @@ type particleExtGPU struct {
 	gpu      *particles.GPUParticles3D
 	flipbook bool
 	hdr      bool
+	subs     []particleNodeGPU
 	trailGPU *particles.GPUParticleTrails3D
 }
 
@@ -88,6 +98,7 @@ type spawnedParticle struct {
 	gpu       *particles.GPUParticles3D
 	flipbook  bool
 	hdr       bool
+	subs      []particleNodeGPU
 	slot      int
 	liveIdx   int
 	gen       uint64
@@ -174,6 +185,7 @@ type particleDraw struct {
 	texGroup     *gpu.BindGroup
 	name         string
 	blend        particles.ParticleBlendMode
+	flipbook     bool
 	depthWrite   bool
 	opaque       bool
 	sortPriority int
@@ -425,6 +437,8 @@ func (r *Renderer) releaseParticleEmitterGPU(pe *particleEmitterGPU) {
 		_ = pe.gpu.Close()
 		pe.gpu = nil
 	}
+	_ = closeParticleNodes(pe.subs)
+	pe.subs = nil
 	for i := range pe.meshPasses {
 		mp := &pe.meshPasses[i]
 		if mp.texGroup != nil {
@@ -468,6 +482,7 @@ func (r *Renderer) closeParticles() error {
 			err = errors.Join(err, r.particleExtBuffers[i].gpu.Close())
 			r.particleExtBuffers[i].gpu = nil
 		}
+		err = errors.Join(err, closeParticleNodes(r.particleExtBuffers[i].subs))
 		if r.particleExtBuffers[i].trailGPU != nil {
 			err = errors.Join(err, r.particleExtBuffers[i].trailGPU.Close())
 			r.particleExtBuffers[i].trailGPU = nil
@@ -475,6 +490,8 @@ func (r *Renderer) closeParticles() error {
 	}
 	r.particleExtBuffers = nil
 	r.particleEmitters = nil
+	r.particleTree = nil
+	r.particleScratch = nil
 	if r.particleWhiteGroup != nil {
 		err = errors.Join(err, r.particleWhiteGroup.Close())
 		r.particleWhiteGroup = nil
@@ -520,6 +537,10 @@ func (r *Renderer) closeParticles() error {
 			err = errors.Join(err, sp.gpu.Close())
 			sp.gpu = nil
 		}
+		if sp != nil {
+			err = errors.Join(err, closeParticleNodes(sp.subs))
+			sp.subs = nil
+		}
 	}
 	r.spawnedLive = nil
 	r.spawnedSlots = nil
@@ -530,6 +551,10 @@ func (r *Renderer) closeParticles() error {
 				if sp != nil && sp.gpu != nil {
 					err = errors.Join(err, sp.gpu.Close())
 					sp.gpu = nil
+				}
+				if sp != nil {
+					err = errors.Join(err, closeParticleNodes(sp.subs))
+					sp.subs = nil
 				}
 			}
 			def.pool = nil
@@ -937,7 +962,7 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 								return err
 							}
 						}
-						if err := pe.gpu.Upload(em.Emitter, camRight, camUp); err != nil {
+						if err := r.uploadOwnParticles(pe.gpu, em.Emitter, flipbook, hdr, camRight, camUp); err != nil {
 							return fmt.Errorf("scenemodel: object %q particles3d upload: %w", em.Object, err)
 						}
 						if cnt := int(pe.gpu.Count()); cnt > 0 {
@@ -948,6 +973,7 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 								texGroup:     texGroup,
 								name:         em.Object,
 								blend:        em.Emitter.Blend,
+								flipbook:     flipbook,
 								depthWrite:   depthWrite,
 								opaque:       opaque,
 								sortPriority: em.Emitter.SortPriority,
@@ -957,15 +983,14 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 								depth:        depth,
 							})
 						}
+						if len(em.Emitter.Children()) > 0 {
+							r.particleSceneDraws, err = r.appendSubEmitterDraws(r.particleSceneDraws, &pe.subs, em.Emitter, pe.texGroup, fmt.Sprintf("%s.particles3d.%d.%d", r.label, hSlot, i), em.Object, depth, fmt.Sprintf("scenemodel: object %q particles3d", em.Object), camRight, camUp)
+							if err != nil {
+								return err
+							}
+						}
 					}
-					if opaque {
-						r.plan.Stats.OpaqueDraws++
-					} else {
-						r.plan.Stats.TransparentDraws++
-					}
-					r.plan.Stats.TotalDrawCalls++
-					r.plan.Stats.Triangles += 2 * uint64(n)
-					r.plan.Stats.Vertices += 4 * uint64(n)
+					addQuadDrawStats(&r.plan.Stats, em.Emitter)
 				}
 
 				for pi := range pe.meshPasses {
@@ -1181,21 +1206,22 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 					return err
 				}
 			}
-			if err := sp.gpu.Upload(sp.emitter, camRight, camUp); err != nil {
+			if err := r.uploadOwnParticles(sp.gpu, sp.emitter, flipbook, hdr, camRight, camUp); err != nil {
 				return fmt.Errorf("scenemodel: spawned particles3d upload: %w", err)
 			}
+			depth := sp.emitter.Position.Sub(camPos).Dot(camFwd)
+			name := "spawned_particles3d"
+			if sp.def != nil && sp.def.ref != "" {
+				name = sp.def.ref
+			}
 			if cnt := int(sp.gpu.Count()); cnt > 0 {
-				depth := sp.emitter.Position.Sub(camPos).Dot(camFwd)
-				name := "spawned_particles3d"
-				if sp.def != nil && sp.def.ref != "" {
-					name = sp.def.ref
-				}
 				r.particleSceneDraws = append(r.particleSceneDraws, particleDraw{
 					gpu:          sp.gpu,
 					pipe:         pipe,
 					texGroup:     texGroup,
 					name:         name,
 					blend:        sp.emitter.Blend,
+					flipbook:     flipbook,
 					depthWrite:   depthWrite,
 					opaque:       opaque,
 					sortPriority: sp.emitter.SortPriority,
@@ -1203,16 +1229,19 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 					depth:        depth,
 				})
 			}
+			if len(sp.emitter.Children()) > 0 {
+				var defTex *gpu.BindGroup
+				if sp.def != nil {
+					defTex = sp.def.texGroup
+				}
+				r.particleSceneDraws, err = r.appendSubEmitterDraws(r.particleSceneDraws, &sp.subs, sp.emitter, defTex, fmt.Sprintf("%s.particles3d.spawn.%d", r.label, sp.slot), name, depth, "scenemodel: spawned particles3d", camRight, camUp)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		r.plan.Stats.Particles += n
-		if opaque {
-			r.plan.Stats.OpaqueDraws++
-		} else {
-			r.plan.Stats.TransparentDraws++
-		}
-		r.plan.Stats.TotalDrawCalls++
-		r.plan.Stats.Triangles += 2 * uint64(n)
-		r.plan.Stats.Vertices += 4 * uint64(n)
+		addQuadDrawStats(&r.plan.Stats, sp.emitter)
 	}
 
 	extStats, err := r.prepareExternalParticles(camPos, camRight, camUp, writeGPU, frustum, true)
@@ -1251,14 +1280,7 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 			if n > 0 {
 				stats.Particles += n
 				if emitterDrawsQuadPass(e) {
-					if e.IsOpaqueStage() {
-						stats.OpaqueDraws++
-					} else {
-						stats.TransparentDraws++
-					}
-					stats.TotalDrawCalls++
-					stats.Triangles += 2 * uint64(n)
-					stats.Vertices += 4 * uint64(n)
+					addQuadDrawStats(&stats, e)
 				}
 			}
 			if e.Trail != nil {
@@ -1294,14 +1316,7 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 			stats.Particles += n
 			if emitterDrawsQuadPass(e) {
 				opaque := e.IsOpaqueStage()
-				if opaque {
-					stats.OpaqueDraws++
-				} else {
-					stats.TransparentDraws++
-				}
-				stats.TotalDrawCalls++
-				stats.Triangles += 2 * uint64(n)
-				stats.Vertices += 4 * uint64(n)
+				addQuadDrawStats(&stats, e)
 
 				e.SortParticles(r.particleCamPos, r.particleCamFwd)
 				flipbook := e.Flipbook.Active()
@@ -1322,7 +1337,7 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 				if err != nil {
 					return render3d.RenderStats{}, fmt.Errorf("scenemodel: particles3d buffer: %w", err)
 				}
-				if err := buf.Upload(e, r.particleCamRight, r.particleCamUp); err != nil {
+				if err := r.uploadOwnParticles(buf, e, flipbook, hdr, r.particleCamRight, r.particleCamUp); err != nil {
 					return render3d.RenderStats{}, fmt.Errorf("scenemodel: particles3d upload: %w", err)
 				}
 				if cnt := int(buf.Count()); cnt > 0 {
@@ -1333,6 +1348,7 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 						texGroup:     texGroup,
 						name:         fmt.Sprintf("particles3d[%d]", i),
 						blend:        e.Blend,
+						flipbook:     flipbook,
 						depthWrite:   depthWrite,
 						opaque:       opaque,
 						sortPriority: e.SortPriority,
@@ -1341,6 +1357,12 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 						vertices:     4 * uint64(cnt),
 						depth:        depth,
 					})
+				}
+				if len(e.Children()) > 0 {
+					r.particleDraws, err = r.appendSubEmitterDraws(r.particleDraws, &r.particleExtBuffers[i].subs, e, nil, fmt.Sprintf("%s.particles3d.ext.%d", r.label, i), fmt.Sprintf("particles3d[%d]", i), depth, "scenemodel: particles3d", r.particleCamRight, r.particleCamUp)
+					if err != nil {
+						return render3d.RenderStats{}, err
+					}
 				}
 			}
 		}
@@ -1487,7 +1509,7 @@ func (r *Renderer) drawParticlesStage(pass *gpu.RenderPass, opaque bool) {
 		if fc != nil {
 			meshName := "billboard_quad"
 			shaderName := "particles3d"
-			pipeKey := "particles3d." + d.blend.String()
+			pipeKey := particlePipelineKeyName(d.blend, d.flipbook)
 			switch d.kind {
 			case particleDrawMesh:
 				meshName = "particle_mesh"
@@ -1812,4 +1834,141 @@ func (r *Renderer) stepSpawnedParticles(dt time.Duration) {
 		}
 		i++
 	}
+}
+
+// uploadOwnParticles packs e's own live particles, without its child sub-emitters, in the layout buf was created for and uploads them to buf.
+func (r *Renderer) uploadOwnParticles(buf *particles.GPUParticles3D, e *particles.Emitter3D, flipbook, hdr bool, camRight, camUp math3d.Vec3) error {
+	switch {
+	case flipbook && hdr:
+		r.particleScratch = e.AppendOwnFlipbookHDRInstances(r.particleScratch[:0], camRight, camUp)
+	case flipbook:
+		r.particleScratch = e.AppendOwnFlipbookInstances(r.particleScratch[:0], camRight, camUp)
+	case hdr:
+		r.particleScratch = e.AppendOwnHDRInstances(r.particleScratch[:0], camRight, camUp)
+	default:
+		r.particleScratch = e.AppendOwnInstances(r.particleScratch[:0], camRight, camUp)
+	}
+	return buf.UploadBytes(r.particleScratch)
+}
+
+// appendParticleChildren appends e's child sub-emitters, depth first with each emitter before its own children, to dst.
+func appendParticleChildren(dst []*particles.Emitter3D, e *particles.Emitter3D) []*particles.Emitter3D {
+	for _, ch := range e.Children() {
+		if ch != nil {
+			dst = append(dst, ch)
+			dst = appendParticleChildren(dst, ch)
+		}
+	}
+	return dst
+}
+
+// appendSubEmitterDraws uploads each child sub-emitter of root that has live particles into its own instance buffer in subs and appends one quad draw for it to dst, with that child's blend, flipbook and HDR layout, depth state and alpha cutoff, so a child never draws with its parent's material. The draws take root's camera depth and sort priority and follow root's draw, so the stable back-to-front sort keeps a hierarchy together. label names the buffers, name the draws, and errPrefix starts the errors.
+func (r *Renderer) appendSubEmitterDraws(dst []particleDraw, subs *[]particleNodeGPU, root *particles.Emitter3D, texGroup *gpu.BindGroup, label, name string, depth float32, errPrefix string, camRight, camUp math3d.Vec3) ([]particleDraw, error) {
+	r.particleTree = appendParticleChildren(r.particleTree[:0], root)
+	defer clear(r.particleTree)
+	for k, ch := range r.particleTree {
+		n := ch.Count()
+		if n == 0 {
+			continue
+		}
+		for len(*subs) <= k {
+			*subs = append(*subs, particleNodeGPU{})
+		}
+		node := &(*subs)[k]
+		flipbook := ch.Flipbook.Active()
+		hdr := ch.HasHDRIntensity()
+		if !node.gpu.Valid() || node.flipbook != flipbook || node.hdr != hdr {
+			if node.gpu != nil {
+				_ = node.gpu.Close()
+				node.gpu = nil
+			}
+			buf, err := particles.NewGPUParticles3D(nil, r.dev, particles.GPUParticles3DOptions{
+				Label:    fmt.Sprintf("%s.sub%d", label, k+1),
+				Capacity: initialParticleBufferCap(ch.MaxParticles, n),
+				Flipbook: flipbook,
+				HDR:      hdr,
+				Retained: r.opts.Retained,
+			})
+			if err != nil {
+				return dst, fmt.Errorf("%s GPU buffer: %w", errPrefix, err)
+			}
+			node.gpu = buf
+			node.flipbook = flipbook
+			node.hdr = hdr
+			node.name = fmt.Sprintf("%s.sub%d", name, k+1)
+		}
+		depthWrite := ch.EffectiveDepthWrite()
+		textured := texGroup != nil || flipbook
+		pipe, err := r.ensureParticlePipeline(ch.Blend, textured, flipbook, hdr, depthWrite, ch.AlphaCutoff)
+		if err != nil {
+			return dst, err
+		}
+		group := texGroup
+		if textured && group == nil {
+			if group, err = r.ensureParticleWhiteGroup(); err != nil {
+				return dst, err
+			}
+		}
+		if err := r.uploadOwnParticles(node.gpu, ch, flipbook, hdr, camRight, camUp); err != nil {
+			return dst, fmt.Errorf("%s upload: %w", errPrefix, err)
+		}
+		if cnt := int(node.gpu.Count()); cnt > 0 {
+			dst = append(dst, particleDraw{
+				kind:         particleDrawQuad,
+				gpu:          node.gpu,
+				pipe:         pipe,
+				texGroup:     group,
+				name:         node.name,
+				blend:        ch.Blend,
+				flipbook:     flipbook,
+				depthWrite:   depthWrite,
+				opaque:       ch.IsOpaqueStage(),
+				sortPriority: root.SortPriority,
+				count:        cnt,
+				triangles:    2 * uint64(cnt),
+				vertices:     4 * uint64(cnt),
+				depth:        depth,
+			})
+		}
+	}
+	return dst, nil
+}
+
+// addQuadDrawStats adds one quad draw for e and for each of its child sub-emitters that has live particles, as the quad pass records them.
+func addQuadDrawStats(stats *render3d.RenderStats, e *particles.Emitter3D) {
+	if n := e.Count(); n > 0 {
+		if e.IsOpaqueStage() {
+			stats.OpaqueDraws++
+		} else {
+			stats.TransparentDraws++
+		}
+		stats.TotalDrawCalls++
+		stats.Triangles += 2 * uint64(n)
+		stats.Vertices += 4 * uint64(n)
+	}
+	for _, ch := range e.Children() {
+		if ch != nil {
+			addQuadDrawStats(stats, ch)
+		}
+	}
+}
+
+// closeParticleNodes closes the instance buffers of nodes, returning the joined errors.
+func closeParticleNodes(nodes []particleNodeGPU) error {
+	var err error
+	for i := range nodes {
+		if nodes[i].gpu != nil {
+			err = errors.Join(err, nodes[i].gpu.Close())
+			nodes[i].gpu = nil
+		}
+	}
+	return err
+}
+
+// particlePipelineKeyName names the pipeline of a quad particle draw in frame captures: particles3d.<blend>, with a .flipbook suffix for the flipbook instance layout.
+func particlePipelineKeyName(blend particles.ParticleBlendMode, flipbook bool) string {
+	if flipbook {
+		return "particles3d." + blend.String() + ".flipbook"
+	}
+	return "particles3d." + blend.String()
 }
