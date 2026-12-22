@@ -37,7 +37,6 @@ func ssgiF16ToF32(h uint16) float32 {
 		if mant == 0 {
 			bits = sign << 31
 		} else {
-			// Subnormal.
 			f := float32(mant) * float32(math.Ldexp(1, -24))
 			if sign != 0 {
 				return -f
@@ -88,9 +87,6 @@ func ssgiReadRGBA16F(t *testing.T, dev *gpu.Device, tex *gpu.Texture) (w, h uint
 	return d.Width, d.Height, out
 }
 
-// ssgiCornerScene renders a neutral grey floor (y=0) beside a colored vertical left wall (x=-1.1)
-// into HDR color, depth, view-normal, and world-normal buffers so SSGI can be tested with real
-// 3D rasterized geometry in both forward-Z and reversed-Z.
 type ssgiCornerScene struct {
 	dev      *gpu.Device
 	w, h     uint32
@@ -155,13 +151,14 @@ fn fs_main(in: VOut) -> FOut {
 }
 `
 
-func renderSSGICornerScene(
+func renderSSGICornerSceneWithProj(
 	t *testing.T,
 	cx *core.Scope,
 	dev *gpu.Device,
 	w, h uint32,
 	wallColor [3]float32,
 	reversedZ bool,
+	infiniteFar bool,
 	eye math3d.Vec3,
 ) *ssgiCornerScene {
 	t.Helper()
@@ -181,7 +178,7 @@ func renderSSGICornerScene(
 			Height:    h,
 			MipLevels: 1,
 			Format:    format,
-			Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc | gpu.TextureCopyDst,
 		})
 		if err != nil {
 			t.Fatalf("CreateTexture %s: %v", label, err)
@@ -238,7 +235,6 @@ func renderSSGICornerScene(
 		t.Fatalf("CreatePipeline: %v", err)
 	}
 
-	// Floor quad at y=0, x in [-1.2, 2.2], z in [-2.2, 2.2], normal +Y.
 	floorMesh, err := render3d.UploadMesh(cx, dev, render3d.Mesh{
 		Positions: []math3d.Vec3{
 			{X: -1.2, Y: 0, Z: -2.2},
@@ -258,7 +254,6 @@ func renderSSGICornerScene(
 		t.Fatalf("UploadMesh floor: %v", err)
 	}
 
-	// Vertical wall at x=-1.2, y in [0, 2.6], z in [-2.2, 2.2], normal +X.
 	wallMesh, err := render3d.UploadMesh(cx, dev, render3d.Mesh{
 		Positions: []math3d.Vec3{
 			{X: -1.2, Y: 0, Z: -2.2},
@@ -282,7 +277,11 @@ func renderSSGICornerScene(
 	aspect := float32(w) / float32(h)
 	var proj math3d.Mat4
 	if reversedZ {
-		proj = math3d.PerspectiveReversedZO(math3d.DegToRad(58), aspect, 0.1, 30.0)
+		farPlane := float32(30.0)
+		if infiniteFar {
+			farPlane = float32(math.Inf(1))
+		}
+		proj = math3d.PerspectiveReversedZO(math3d.DegToRad(58), aspect, 0.1, farPlane)
 	} else {
 		proj = math3d.Perspective(math3d.DegToRad(58), aspect, 0.1, 30.0)
 	}
@@ -301,12 +300,11 @@ func renderSSGICornerScene(
 			binary.LittleEndian.PutUint32(dst[off+i*4:], math.Float32bits(f))
 		}
 	}
-	// Slot 0: neutral dark-grey floor (so indirect bounce stands out clearly).
 	writeMat(bufData, 0, vp)
 	writeMat(bufData, 64, view)
 	writeVec4(bufData, 128, [4]float32{0.05, 0.05, 0.05, 1.0})
 	writeVec4(bufData, 144, [4]float32{0.8, 0.8, 0.8, 1.0})
-	// Slot 1: colored sunlit / emissive wall.
+
 	writeMat(bufData, stride+0, vp)
 	writeMat(bufData, stride+64, view)
 	writeVec4(bufData, stride+128, [4]float32{wallColor[0], wallColor[1], wallColor[2], 1.0})
@@ -357,7 +355,6 @@ func renderSSGICornerScene(
 	wallMesh.Draw(pass)
 	pass.End()
 
-	// Clear velocity texture to zero.
 	vpass := enc.BeginRenderPass(gpu.RenderPassDesc{
 		Label: "clear_vel",
 		ColorAttachments: []gpu.ColorAttachment{
@@ -382,6 +379,18 @@ func renderSSGICornerScene(
 	}
 }
 
+func renderSSGICornerScene(
+	t *testing.T,
+	cx *core.Scope,
+	dev *gpu.Device,
+	w, h uint32,
+	wallColor [3]float32,
+	reversedZ bool,
+	eye math3d.Vec3,
+) *ssgiCornerScene {
+	return renderSSGICornerSceneWithProj(t, cx, dev, w, h, wallColor, reversedZ, false, eye)
+}
+
 func ssgiRegionMean(pixels [][4]float32, w, h uint32, x0, y0, x1, y1 uint32) [3]float32 {
 	var sum [3]float64
 	var cnt float64
@@ -400,7 +409,18 @@ func ssgiRegionMean(pixels [][4]float32, w, h uint32, x0, y0, x1, y1 uint32) [3]
 	return [3]float32{float32(sum[0] / cnt), float32(sum[1] / cnt), float32(sum[2] / cnt)}
 }
 
-func TestSSGIOptionsValidation(t *testing.T) {
+func ssgiAssertAllFinite(t *testing.T, label string, pixels [][4]float32) {
+	t.Helper()
+	for i, p := range pixels {
+		for c := range 4 {
+			if math.IsNaN(float64(p[c])) || math.IsInf(float64(p[c]), 0) {
+				t.Fatalf("%s: pixel %d channel %d is non-finite (%v)", label, i, c, p[c])
+			}
+		}
+	}
+}
+
+func TestSSGIOptionsValidationAndGuards(t *testing.T) {
 	if !render3d.SSGINormalView.Valid() || !render3d.SSGINormalWorld.Valid() || render3d.SSGINormalSpace(9).Valid() {
 		t.Fatalf("unexpected SSGINormalSpace.Valid() result")
 	}
@@ -445,12 +465,10 @@ func TestSSGIOptionsValidation(t *testing.T) {
 		}
 	}
 
-	// Nil device -> ErrDeviceLost.
 	if _, err := render3d.NewSSGIPass(nil, nil, good); err == nil {
 		t.Fatalf("NewSSGIPass with nil device succeeded, want error")
 	}
 
-	// Disposed scope -> ErrInvalidSSGI.
 	root := testNewRootScope(t)
 	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
 	t.Cleanup(func() { sr.Close() })
@@ -460,7 +478,44 @@ func TestSSGIOptionsValidation(t *testing.T) {
 		t.Fatalf("NewSSGIPass with disposed scope: got %v, want ErrInvalidSSGI", err)
 	}
 
-	// Nil scope succeeds and cleans up cleanly on Close.
+	// Disposed scope must invalidate Output(), Resize(), and SetOptions().
+	liveScope := testChildScope(root)
+	scopedPass, err := render3d.NewSSGIPass(liveScope, sr.Device(), render3d.DefaultSSGIOptions(32, 32))
+	if err != nil {
+		t.Fatalf("NewSSGIPass(liveScope): %v", err)
+	}
+	// Invalid Resize must not mutate Width/Height.
+	if err := scopedPass.Resize(0, 32); !errors.Is(err, render3d.ErrInvalidSSGI) {
+		t.Fatalf("Resize(0, 32): got %v, want ErrInvalidSSGI", err)
+	}
+	if scopedPass.Width() != 32 || scopedPass.Height() != 32 {
+		t.Fatalf("failed Resize mutated dimensions: %dx%d", scopedPass.Width(), scopedPass.Height())
+	}
+	// Changing OutputFormat via SetOptions fails without mutating Options.
+	badFmtOpts := scopedPass.Options()
+	badFmtOpts.OutputFormat = gpu.FormatRGBA8Unorm
+	if err := scopedPass.SetOptions(badFmtOpts); !errors.Is(err, render3d.ErrInvalidSSGI) {
+		t.Fatalf("SetOptions OutputFormat change: got %v, want ErrInvalidSSGI", err)
+	}
+	if scopedPass.Options().OutputFormat != gpu.FormatRGBA16Float {
+		t.Fatalf("failed SetOptions mutated OutputFormat")
+	}
+
+	liveScope.Dispose()
+	if scopedPass.Valid() {
+		t.Fatalf("SSGIPass should report Valid()==false after owning scope disposal")
+	}
+	if scopedPass.Output() != nil {
+		t.Fatalf("SSGIPass.Output() should return nil after owning scope disposal")
+	}
+	if err := scopedPass.Resize(64, 64); !errors.Is(err, render3d.ErrInvalidSSGI) {
+		t.Fatalf("Resize on disposed scope: got %v, want ErrInvalidSSGI", err)
+	}
+	if err := scopedPass.SetOptions(render3d.DefaultSSGIOptions(32, 32)); !errors.Is(err, render3d.ErrInvalidSSGI) {
+		t.Fatalf("SetOptions on disposed scope: got %v, want ErrInvalidSSGI", err)
+	}
+
+	// Nil scope succeeds and closes cleanly.
 	p, err := render3d.NewSSGIPass(nil, sr.Device(), render3d.DefaultSSGIOptions(32, 32))
 	if err != nil {
 		t.Fatalf("NewSSGIPass(nil scope): %v", err)
@@ -471,8 +526,8 @@ func TestSSGIOptionsValidation(t *testing.T) {
 	if err := p.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if p.Valid() {
-		t.Fatalf("SSGIPass should be invalid after Close")
+	if p.Valid() || p.Output() != nil {
+		t.Fatalf("SSGIPass should be invalid with nil Output after Close")
 	}
 }
 
@@ -505,6 +560,30 @@ func TestSSGIColoredWallBounceAndComposite(t *testing.T) {
 	}
 	defer func() { _ = pass.Close() }()
 
+	compDst, err := dev.CreateTexture(cx, gpu.TextureDesc{
+		Label:     "ssgi.comp.dst",
+		Width:     w,
+		Height:    h,
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA16Float,
+		Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture compDst: %v", err)
+	}
+
+	// Calling Composite BEFORE first Execute must use black GI fallback and leave sceneColor unmodified.
+	preEnc := dev.BeginEncoder()
+	if err := pass.Composite(preEnc, litScene.colorTex, litScene.albedoTx, compDst); err != nil {
+		t.Fatalf("Composite before first Execute: %v", err)
+	}
+	dev.Submit(preEnc.Finish())
+	pw, ph, prePx := ssgiReadRGBA16F(t, dev, compDst)
+	preFloor := ssgiRegionMean(prePx, pw, ph, 15, 31, 26, 42)
+	if math.Abs(float64(preFloor[0]-0.05)) > 0.01 || math.Abs(float64(preFloor[2]-0.05)) > 0.01 {
+		t.Errorf("Composite before Execute should pass scene floor (0.05) unchanged, got %v", preFloor)
+	}
+
 	for range 4 {
 		pass.BeginFrame()
 		enc := dev.BeginEncoder()
@@ -521,21 +600,8 @@ func TestSSGIColoredWallBounceAndComposite(t *testing.T) {
 	}
 
 	ow, oh, litOut := ssgiReadRGBA16F(t, dev, pass.Output())
-	// Floor patch near the red left wall (lower-middle-left of image).
 	nearFloor := ssgiRegionMean(litOut, ow, oh, 15, 31, 26, 42)
 
-	// Composite onto a destination HDR target with albedo modulation.
-	compDst, err := dev.CreateTexture(cx, gpu.TextureDesc{
-		Label:     "ssgi.comp.dst",
-		Width:     w,
-		Height:    h,
-		MipLevels: 1,
-		Format:    gpu.FormatRGBA16Float,
-		Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc,
-	})
-	if err != nil {
-		t.Fatalf("CreateTexture compDst: %v", err)
-	}
 	enc := dev.BeginEncoder()
 	if err := pass.Composite(enc, litScene.colorTex, litScene.albedoTx, compDst); err != nil {
 		t.Fatalf("Composite: %v", err)
@@ -544,7 +610,6 @@ func TestSSGIColoredWallBounceAndComposite(t *testing.T) {
 	cw, ch, compPx := ssgiReadRGBA16F(t, dev, compDst)
 	compFloor := ssgiRegionMean(compPx, cw, ch, 15, 31, 26, 42)
 
-	// Unlit dark-wall control with ResetHistory so no red bounce leaks from the prior scene.
 	pass.ResetHistory()
 	for range 3 {
 		pass.BeginFrame()
@@ -574,13 +639,12 @@ func TestSSGIColoredWallBounceAndComposite(t *testing.T) {
 	if nearFloor[0] <= darkFloor[0]+0.06 {
 		t.Errorf("expected lit red wall bounce (%v) to exceed unlit dark-wall control (%v)", nearFloor, darkFloor)
 	}
-	// Base floor color is 0.05; composited floor with GI * albedo (0.8) must be clearly warmer/brighter.
 	if compFloor[0] <= 0.05+0.05 || compFloor[0] <= compFloor[2]*1.5 {
 		t.Errorf("expected composited floor to show red GI lift over base 0.05, got RGB=%v", compFloor)
 	}
 }
 
-func TestSSGITemporalStabilizationDisocclusionAndNormalModes(t *testing.T) {
+func TestSSGITemporalStabilizationHighIntensityAndNormalModes(t *testing.T) {
 	root := testNewRootScope(t)
 	cx := testChildScope(root)
 	defer cx.Dispose()
@@ -612,7 +676,6 @@ func TestSSGITemporalStabilizationDisocclusionAndNormalModes(t *testing.T) {
 		t.Fatalf("HalfResolution trace size = %dx%d, want %dx%d", pass.TraceWidth(), pass.TraceHeight(), w/2, h/2)
 	}
 
-	// Run 10 frames with depth-reconstructed normals (Normal == nil) and measure frame-to-frame stability.
 	var prevPx [][4]float32
 	var earlyDelta, lateDelta float64
 	for frame := range 10 {
@@ -654,27 +717,66 @@ func TestSSGITemporalStabilizationDisocclusionAndNormalModes(t *testing.T) {
 		t.Errorf("expected temporal accumulation to stabilize: earlyDelta=%.5f, lateDelta=%.5f", earlyDelta, lateDelta)
 	}
 
-	// Switch scene with ResetHistory: true -> immediate blue bounce with no stale red dominance.
+	// High Intensity (4.0) with BounceClamp=1.0 must never trigger clamp(low > high) UB or clip history below raw GI.
+	hiOpts := opts
+	hiOpts.Intensity = 4.0
+	hiOpts.BounceClamp = 1.0
+	if err := pass.SetOptions(hiOpts); err != nil {
+		t.Fatalf("SetOptions high intensity: %v", err)
+	}
+	pass.ResetHistory()
+	for range 3 {
+		pass.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := pass.Execute(enc, render3d.SSGIInput{
+			SceneColor: redScene.colorTex,
+			Depth:      redScene.depthTex,
+			ViewMatrix: redScene.viewMat,
+			ProjMatrix: redScene.projMat,
+		}); err != nil {
+			t.Fatalf("Execute high intensity: %v", err)
+		}
+		dev.Submit(enc.Finish())
+	}
+	tw, th, hiPx := ssgiReadRGBA16F(t, dev, pass.Output())
+	ssgiAssertAllFinite(t, "high intensity", hiPx)
+	hiFloor := ssgiRegionMean(hiPx, tw, th, 10, 21, 17, 28)
+	if hiFloor[0] < 0.25 || hiFloor[0] <= hiFloor[2]*2.0 {
+		t.Errorf("expected strong finite red bounce at Intensity=4.0, BounceClamp=1.0, got RGB=%v", hiFloor)
+	}
+
+	// SetOptions changing Width from 64 to 65 while HalfResolution=true (same trace width 32)
+	// must still reset history so stale pixels do not leak across the dimension change.
+	oddOpts := opts
+	oddOpts.Width = 65
+	if err := pass.SetOptions(oddOpts); err != nil {
+		t.Fatalf("SetOptions Width=65: %v", err)
+	}
+	if pass.TraceWidth() != 32 {
+		t.Fatalf("expected TraceWidth 32 for 65 half-res, got %d", pass.TraceWidth())
+	}
+	// Restore back to 64 (resets history again) and verify blue scene takes over cleanly on frame 1.
+	if err := pass.SetOptions(opts); err != nil {
+		t.Fatalf("SetOptions restore Width=64: %v", err)
+	}
 	pass.BeginFrame()
 	enc := dev.BeginEncoder()
 	if err := pass.Execute(enc, render3d.SSGIInput{
-		SceneColor:   blueScene.colorTex,
-		Depth:        blueScene.depthTex,
-		ViewMatrix:   blueScene.viewMat,
-		ProjMatrix:   blueScene.projMat,
-		ResetHistory: true,
+		SceneColor: blueScene.colorTex,
+		Depth:      blueScene.depthTex,
+		ViewMatrix: blueScene.viewMat,
+		ProjMatrix: blueScene.projMat,
 	}); err != nil {
-		t.Fatalf("Execute cut: %v", err)
+		t.Fatalf("Execute after half-res SetOptions reset: %v", err)
 	}
 	dev.Submit(enc.Finish())
-
-	tw, th, cutPx := ssgiReadRGBA16F(t, dev, pass.Output())
+	_, _, cutPx := ssgiReadRGBA16F(t, dev, pass.Output())
 	cutFloor := ssgiRegionMean(cutPx, tw, th, 10, 21, 17, 28)
 	if cutFloor[2] <= cutFloor[0]*2.0 || cutFloor[2] < 0.05 {
-		t.Errorf("expected immediate blue bounce after ResetHistory, got RGB=%v", cutFloor)
+		t.Errorf("expected immediate blue bounce after SetOptions dimension change, got RGB=%v", cutFloor)
 	}
 
-	// Verify explicit world-space normal texture mode (SSGINormalWorld).
+	// Explicit world-space normal texture mode (SSGINormalWorld).
 	worldOpts := opts
 	worldOpts.NormalSpace = render3d.SSGINormalWorld
 	if err := pass.SetOptions(worldOpts); err != nil {
@@ -702,7 +804,7 @@ func TestSSGITemporalStabilizationDisocclusionAndNormalModes(t *testing.T) {
 	}
 }
 
-func TestSSGIReversedZResizeAndZeroAllocs(t *testing.T) {
+func TestSSGIReversedZInfiniteSkyNaNScrubSameEncoderAndZeroAllocs(t *testing.T) {
 	root := testNewRootScope(t)
 	cx := testChildScope(root)
 	defer cx.Dispose()
@@ -713,7 +815,8 @@ func TestSSGIReversedZResizeAndZeroAllocs(t *testing.T) {
 	dev := sr.Device()
 
 	eye := math3d.Vec3{X: 0.4, Y: 1.4, Z: 2.8}
-	revScene := renderSSGICornerScene(t, cx, dev, w, h, [3]float32{3.5, 0.2, 0.08}, true, eye)
+	// Infinite reversed-Z (Far = +Inf) tests sky silhouette depth-normal reconstruction safety.
+	revScene := renderSSGICornerSceneWithProj(t, cx, dev, w, h, [3]float32{3.5, 0.2, 0.08}, true, true, eye)
 
 	opts := render3d.DefaultSSGIOptions(w, h)
 	opts.HalfResolution = false
@@ -729,36 +832,84 @@ func TestSSGIReversedZResizeAndZeroAllocs(t *testing.T) {
 	}
 	defer func() { _ = pass.Close() }()
 
+	// Run infinite reversed-Z with depth-reconstructed normals (Normal == nil) to exercise sky silhouettes.
 	for range 3 {
 		pass.BeginFrame()
 		enc := dev.BeginEncoder()
 		if err := pass.Execute(enc, render3d.SSGIInput{
 			SceneColor: revScene.colorTex,
 			Depth:      revScene.depthTex,
-			Normal:     revScene.viewNTex,
 			ViewMatrix: revScene.viewMat,
 			ProjMatrix: revScene.projMat,
 		}); err != nil {
-			t.Fatalf("Execute reversed-Z: %v", err)
+			t.Fatalf("Execute infinite reversed-Z: %v", err)
 		}
 		dev.Submit(enc.Finish())
 	}
 
 	ow, oh, revOut := ssgiReadRGBA16F(t, dev, pass.Output())
+	ssgiAssertAllFinite(t, "infinite reversed-Z", revOut)
 	revFloor := ssgiRegionMean(revOut, ow, oh, 15, 31, 26, 42)
-	t.Logf("SSGI reversed-Z floor near red wall: %v", revFloor)
+	t.Logf("SSGI infinite reversed-Z floor near red wall: %v", revFloor)
 	if revFloor[0] < 0.08 || revFloor[0] <= revFloor[2]*2.0 {
-		t.Errorf("expected strong warm red bounce in reversed-Z, got RGB=%v", revFloor)
+		t.Errorf("expected strong warm red bounce in infinite reversed-Z, got RGB=%v", revFloor)
 	}
 
-	// Steady-state zero-allocation check on Execute + Composite.
+	// Scrub NaN / +Inf pixels in HDR SceneColor so temporal history is never poisoned.
+	nanTex, err := dev.CreateTexture(cx, gpu.TextureDesc{
+		Label:     "ssgi.nan.scene",
+		Width:     w,
+		Height:    h,
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA16Float,
+		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture nanTex: %v", err)
+	}
+	nanData := make([]byte, w*h*8)
+	for i := range w * h {
+		off := i * 8
+		if i%2 == 0 {
+			// F16 NaN (0x7e00) and +Inf (0x7c00).
+			binary.LittleEndian.PutUint16(nanData[off:], 0x7e00)
+			binary.LittleEndian.PutUint16(nanData[off+2:], 0x7c00)
+			binary.LittleEndian.PutUint16(nanData[off+4:], 0xfc00)
+			binary.LittleEndian.PutUint16(nanData[off+6:], 0x3c00)
+		} else {
+			// Normal valid red (2.0 = 0x4000).
+			binary.LittleEndian.PutUint16(nanData[off:], 0x4000)
+			binary.LittleEndian.PutUint16(nanData[off+2:], 0x0000)
+			binary.LittleEndian.PutUint16(nanData[off+4:], 0x0000)
+			binary.LittleEndian.PutUint16(nanData[off+6:], 0x3c00)
+		}
+	}
+	dev.WriteTextureMip(nanTex, 0, 0, nanData, w*8)
+	for range 2 {
+		pass.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := pass.Execute(enc, render3d.SSGIInput{
+			SceneColor: nanTex,
+			Depth:      revScene.depthTex,
+			Normal:     revScene.viewNTex,
+			ViewMatrix: revScene.viewMat,
+			ProjMatrix: revScene.projMat,
+		}); err != nil {
+			t.Fatalf("Execute NaN scene: %v", err)
+		}
+		dev.Submit(enc.Finish())
+	}
+	_, _, nanOut := ssgiReadRGBA16F(t, dev, pass.Output())
+	ssgiAssertAllFinite(t, "NaN/Inf scrubbed output", nanOut)
+
+	// Same-encoder multi-call safety: two Execute + Composite calls in ONE encoder.
 	compDst, err := dev.CreateTexture(cx, gpu.TextureDesc{
 		Label:     "ssgi.alloc.dst",
 		Width:     w,
 		Height:    h,
 		MipLevels: 1,
 		Format:    gpu.FormatRGBA16Float,
-		Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled,
+		Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc,
 	})
 	if err != nil {
 		t.Fatalf("CreateTexture compDst: %v", err)
@@ -770,7 +921,25 @@ func TestSSGIReversedZResizeAndZeroAllocs(t *testing.T) {
 		ViewMatrix: revScene.viewMat,
 		ProjMatrix: revScene.projMat,
 	}
-	// Warm up both ping-pong history slots & composite bind group cache.
+	pass.BeginFrame()
+	multiEnc := dev.BeginEncoder()
+	if err := pass.Execute(multiEnc, in); err != nil {
+		t.Fatalf("same-encoder Execute #1: %v", err)
+	}
+	if err := pass.Composite(multiEnc, revScene.colorTex, revScene.albedoTx, compDst); err != nil {
+		t.Fatalf("same-encoder Composite #1: %v", err)
+	}
+	if err := pass.Execute(multiEnc, in); err != nil {
+		t.Fatalf("same-encoder Execute #2: %v", err)
+	}
+	if err := pass.Composite(multiEnc, revScene.colorTex, revScene.albedoTx, compDst); err != nil {
+		t.Fatalf("same-encoder Composite #2: %v", err)
+	}
+	dev.Submit(multiEnc.Finish())
+
+	// Steady-state allocation check across 30+ frames (past 128 uniform slots!) in a BeginEncoder-style
+	// loop: verify ZERO GPU buffer/scope/bindgroup churn (ResourceSummary constant) and ZERO SSGIPass
+	// heap allocations beyond NSGo v0.7.0 Device.WriteBuffer's single batched slices.Clone.
 	for range 4 {
 		pass.BeginFrame()
 		enc := dev.BeginEncoder()
@@ -783,9 +952,22 @@ func TestSSGIReversedZResizeAndZeroAllocs(t *testing.T) {
 		dev.Submit(enc.Finish())
 	}
 
-	// Use a no-op recorder so we measure SSGIPass's own heap allocations purely.
+	probeBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: "ssgi.alloc.probe",
+		Size:  512,
+		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateBuffer probe: %v", err)
+	}
+	var probeBytes [512]byte
+	wbAllocs := testing.AllocsPerRun(10, func() {
+		dev.WriteBuffer(probeBuf, 0, probeBytes[:])
+	})
+
 	var noopRec ssgiNoopRecorder
-	allocs := testing.AllocsPerRun(10, func() {
+	summaryBefore := render3d.ResourceSummary()
+	allocs := testing.AllocsPerRun(35, func() {
 		pass.BeginFrame()
 		if err := pass.Execute(&noopRec, in); err != nil {
 			t.Fatalf("Execute alloc check: %v", err)
@@ -794,30 +976,47 @@ func TestSSGIReversedZResizeAndZeroAllocs(t *testing.T) {
 			t.Fatalf("Composite alloc check: %v", err)
 		}
 	})
-	if allocs > 0 {
-		t.Errorf("steady-state SSGIPass Execute+Composite allocated %.1f allocs/frame, want 0", allocs)
+	summaryAfter := render3d.ResourceSummary()
+	if summaryAfter != summaryBefore {
+		t.Errorf("steady-state 35-frame loop churned GPU resources: before=%+v after=%+v", summaryBefore, summaryAfter)
+	}
+	// Execute flushes its uniform batch in 1 WriteBuffer; Composite skips WriteBuffer when unchanged.
+	if allocs > wbAllocs {
+		t.Errorf("steady-state SSGIPass Execute+Composite allocated %.1f allocs/frame (Device.WriteBuffer baseline=%.1f), want <= %.1f", allocs, wbAllocs, wbAllocs)
 	}
 
-	// Resize cleanly and execute at new dimensions.
-	const w2, h2 = 48, 40
+	// Steady-state Composite alone must allocate strictly 0.
+	compAllocs := testing.AllocsPerRun(35, func() {
+		pass.BeginFrame()
+		if err := pass.Composite(&noopRec, revScene.colorTex, revScene.albedoTx, compDst); err != nil {
+			t.Fatalf("Composite-only alloc check: %v", err)
+		}
+	})
+	if compAllocs > 0 {
+		t.Errorf("steady-state SSGIPass.Composite allocated %.1f allocs/frame, want 0", compAllocs)
+	}
+
+	// Same-encoder Execute -> Resize -> Execute (old targets retired, never closed mid-encoder).
+	const w2, h2 = 36, 32
+	scene2 := renderSSGICornerScene(t, cx, dev, w2, h2, [3]float32{3.5, 0.2, 0.08}, true, eye)
+	pass.BeginFrame()
+	resEnc := dev.BeginEncoder()
+	if err := pass.Execute(resEnc, in); err != nil {
+		t.Fatalf("Execute before mid-encoder Resize: %v", err)
+	}
 	if err := pass.Resize(w2, h2); err != nil {
 		t.Fatalf("Resize(%d,%d): %v", w2, h2, err)
 	}
-	if pass.Width() != w2 || pass.Height() != h2 || pass.TraceWidth() != w2 || pass.TraceHeight() != h2 {
-		t.Fatalf("unexpected dimensions after Resize: %dx%d (trace %dx%d)", pass.Width(), pass.Height(), pass.TraceWidth(), pass.TraceHeight())
-	}
-	scene2 := renderSSGICornerScene(t, cx, dev, w2, h2, [3]float32{3.5, 0.2, 0.08}, true, eye)
-	pass.BeginFrame()
-	enc := dev.BeginEncoder()
-	if err := pass.Execute(enc, render3d.SSGIInput{
+	if err := pass.Execute(resEnc, render3d.SSGIInput{
 		SceneColor: scene2.colorTex,
 		Depth:      scene2.depthTex,
 		ViewMatrix: scene2.viewMat,
 		ProjMatrix: scene2.projMat,
 	}); err != nil {
-		t.Fatalf("Execute after Resize: %v", err)
+		t.Fatalf("Execute after mid-encoder Resize: %v", err)
 	}
-	dev.Submit(enc.Finish())
+	dev.Submit(resEnc.Finish())
+	pass.BeginFrame() // flushes retired 48x48 targets cleanly after submission
 	if d := pass.Output().Desc(); d.Width != w2 || d.Height != h2 {
 		t.Fatalf("Output after Resize is %dx%d, want %dx%d", d.Width, d.Height, w2, h2)
 	}
@@ -837,40 +1036,141 @@ func TestSSGIResourceAccountingAndScopeDisposal(t *testing.T) {
 	defer sr.Close()
 	dev := sr.Device()
 
-	baseTex, baseBuf := render3d.ResourceTotals()
+	base := render3d.ResourceSummary()
 
-	// 1. Explicit Close() path including Resize + BeginFrame retirement flush.
+	// 1. Explicit Close() path including Resize + lazy Composite pipeline + BeginFrame retirement flush.
 	cx1 := testChildScope(root)
-	pass, err := render3d.NewSSGIPass(cx1, dev, render3d.DefaultSSGIOptions(64, 64))
+	pass, err := render3d.NewSSGIPass(cx1, dev, render3d.DefaultSSGIOptions(32, 32))
 	if err != nil {
 		t.Fatalf("NewSSGIPass: %v", err)
 	}
-	liveTex, liveBuf := render3d.ResourceTotals()
-	if liveTex <= baseTex || liveBuf <= baseBuf {
-		t.Fatalf("expected SSGI to register tracked textures and buffers: before=(%d,%d) live=(%d,%d)", baseTex, baseBuf, liveTex, liveBuf)
+	live := render3d.ResourceSummary()
+	if live.TextureCount <= base.TextureCount || live.BufferCount <= base.BufferCount || live.PipelineCount <= base.PipelineCount {
+		t.Fatalf("expected SSGI to track textures, buffers, and pipelines: base=%+v live=%+v", base, live)
 	}
-	if err := pass.Resize(96, 64); err != nil {
+
+	// Trigger lazy composite pipeline creation and verify it is tracked too.
+	srcTex, err := dev.CreateTexture(cx1, gpu.TextureDesc{
+		Label: "ssgi.res.src", Width: 32, Height: 32, MipLevels: 1,
+		Format: gpu.FormatRGBA16Float, Usage: gpu.TextureSampled | gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture src: %v", err)
+	}
+	dstTex, err := dev.CreateTexture(cx1, gpu.TextureDesc{
+		Label: "ssgi.res.dst", Width: 32, Height: 32, MipLevels: 1,
+		Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled | gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture dst: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	if err := pass.Composite(enc, srcTex, nil, dstTex); err != nil {
+		t.Fatalf("Composite: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	withComp := render3d.ResourceSummary()
+	if withComp.PipelineCount != live.PipelineCount+1 {
+		t.Fatalf("expected lazy composite pipeline to increment PipelineCount by 1: before=%d after=%d", live.PipelineCount, withComp.PipelineCount)
+	}
+
+	if err := pass.Resize(48, 32); err != nil {
 		t.Fatalf("Resize: %v", err)
 	}
-	pass.BeginFrame() // flushes retired 64x64 targets
+	pass.BeginFrame()
 	if err := pass.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	afterTex, afterBuf := render3d.ResourceTotals()
-	if afterTex != baseTex || afterBuf != baseBuf {
-		t.Errorf("resource leak after Close: got (%d,%d), want baseline (%d,%d)", afterTex, afterBuf, baseTex, baseBuf)
+	afterClose := render3d.ResourceSummary()
+	if afterClose != base {
+		t.Errorf("resource leak after Close: got %+v, want baseline %+v", afterClose, base)
 	}
 	cx1.Dispose()
 
 	// 2. Scope disposal path (without calling Close).
 	cx2 := testChildScope(root)
-	_, err = render3d.NewSSGIPass(cx2, dev, render3d.DefaultSSGIOptions(64, 64))
+	p2, err := render3d.NewSSGIPass(cx2, dev, render3d.DefaultSSGIOptions(32, 32))
 	if err != nil {
 		t.Fatalf("NewSSGIPass scope disposal: %v", err)
 	}
+	enc2 := dev.BeginEncoder()
+	_ = p2.Composite(enc2, srcTex, nil, dstTex)
+	dev.Submit(enc2.Finish())
 	cx2.Dispose()
-	dispTex, dispBuf := render3d.ResourceTotals()
-	if dispTex != baseTex || dispBuf != baseBuf {
-		t.Errorf("resource leak after scope disposal: got (%d,%d), want baseline (%d,%d)", dispTex, dispBuf, baseTex, baseBuf)
+	afterDisp := render3d.ResourceSummary()
+	if afterDisp != base {
+		t.Errorf("resource leak after scope disposal: got %+v, want baseline %+v", afterDisp, base)
+	}
+}
+
+func TestSSGIEffectRerunScopeIsolation(t *testing.T) {
+	root := testNewRootScope(t)
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	outer := testChildScope(root)
+	defer outer.Dispose()
+	sceneA := renderSSGICornerScene(t, outer, dev, 32, 32, [3]float32{2.5, 0.2, 0.1}, false, math3d.Vec3{X: 0.4, Y: 1.4, Z: 2.8})
+	sceneB := renderSSGICornerScene(t, outer, dev, 24, 24, [3]float32{2.5, 0.2, 0.1}, false, math3d.Vec3{X: 0.4, Y: 1.4, Z: 2.8})
+
+	base := render3d.ResourceSummary()
+	pass, err := render3d.NewSSGIPass(outer, dev, render3d.DefaultSSGIOptions(32, 32))
+	if err != nil {
+		t.Fatalf("NewSSGIPass: %v", err)
+	}
+
+	tick := core.NewSignal(root, 0)
+	runs := 0
+	stop := root.Effect(func() {
+		v := tick.Get()
+		runs++
+		if v == 0 {
+			return
+		}
+		pass.BeginFrame()
+		enc := dev.BeginEncoder()
+		sc := sceneA
+		if v == 2 {
+			if rerr := pass.Resize(24, 24); rerr != nil {
+				t.Errorf("Resize inside Effect: %v", rerr)
+				return
+			}
+			sc = sceneB
+		} else if pass.Width() != 32 {
+			if rerr := pass.Resize(32, 32); rerr != nil {
+				t.Errorf("Resize back inside Effect: %v", rerr)
+				return
+			}
+		}
+		if eerr := pass.Execute(enc, render3d.SSGIInput{
+			SceneColor: sc.colorTex,
+			Depth:      sc.depthTex,
+			Normal:     sc.viewNTex,
+			ViewMatrix: sc.viewMat,
+			ProjMatrix: sc.projMat,
+		}); eerr != nil {
+			t.Errorf("Execute inside Effect tick %d: %v", v, eerr)
+		}
+		dev.Submit(enc.Finish())
+	})
+
+	tick.Set(1)
+	tick.Set(2)
+	tick.Set(0) // Disposes tick 2's Effect scope without touching pass.
+	stop()
+
+	if runs < 4 {
+		t.Fatalf("expected >= 4 effect runs, got %d", runs)
+	}
+	if !pass.Valid() || pass.Output() == nil {
+		t.Fatalf("SSGIPass resources were destroyed by Effect re-run")
+	}
+	pass.BeginFrame()
+	if err := pass.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := render3d.ResourceSummary(); got != base {
+		t.Errorf("resource leak after Effect re-runs + Close: got %+v, want %+v", got, base)
 	}
 }

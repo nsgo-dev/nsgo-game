@@ -1,6 +1,7 @@
 package render3d
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -66,7 +67,7 @@ const (
 	ssgiCompositeUniformSize = 16          // 16 bytes
 	ssgiMaxUniformSize       = ssgiTraceUniformSize
 
-	ssgiInitialRingCap  = 128
+	ssgiInitialRingCap  = 64
 	ssgiMaxBGCache      = 8
 	ssgiResourceOwner   = "ssgi"
 	ssgiGoldenRatioStep = 0.6180339887498949
@@ -98,7 +99,7 @@ struct SSGITraceUniform {
 	params0: vec4<f32>, // x=ray_count, y=max_steps, z=binary_steps, w=max_distance
 	params1: vec4<f32>, // x=thickness, y=intensity, z=bounce_clamp, w=frame_jitter
 	params2: vec4<f32>, // x=1/full_w, y=1/full_h, z=has_normal_tex, w=normal_is_world
-	params3: vec4<f32>, // x=reversed_z (0 or 1), y=0, z=0, w=0
+	params3: vec4<f32>, // x=reversed_z (0 or 1), y=uv_snap_x, z=uv_snap_y, w=0
 }
 
 @group(0) @binding(0) var<uniform> u: SSGITraceUniform;
@@ -126,7 +127,7 @@ fn ssgi_view_pos(uv: vec2<f32>, d: f32) -> vec3<f32> {
 
 fn ssgi_safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 	let l2 = dot(v, v);
-	if (l2 > 1e-12) {
+	if (l2 > 1e-12 && l2 < 1e30) {
 		return v / sqrt(l2);
 	}
 	return fallback;
@@ -142,22 +143,23 @@ fn fs_ssgi_trace(in: SSGIFsOut) -> SSGITraceOut {
 	out.raw_gi = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 	out.geo_out = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 
+	let sample_uv = clamp(in.uv + u.params3.yz, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
 	let is_rev = u.params3.x > 0.5;
-	let dC = textureSampleLevel(depth_tex, nearest_samp, in.uv, 0);
+	let dC = textureSampleLevel(depth_tex, nearest_samp, sample_uv, 0);
 	if (select(dC >= 0.9999, dC <= 1e-7, is_rev)) {
 		return out;
 	}
 
-	let pC = ssgi_view_pos(in.uv, dC);
+	let pC = ssgi_view_pos(sample_uv, dC);
 	let v_len2 = dot(pC, pC);
-	if (!(v_len2 > 1e-12)) {
+	if (!(v_len2 > 1e-12 && v_len2 < 1e24)) {
 		return out;
 	}
 	let v_dir = pC / sqrt(v_len2);
 
 	var n = vec3<f32>(0.0, 0.0, 1.0);
 	if (u.params2.z > 0.5) {
-		let ns = textureSampleLevel(normal_tex, nearest_samp, in.uv, 0.0).rgb;
+		let ns = textureSampleLevel(normal_tex, nearest_samp, sample_uv, 0.0).rgb;
 		var raw_n = ns * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
 		if (u.params2.w > 0.5) {
 			raw_n = (u.view_mat * vec4<f32>(raw_n, 0.0)).xyz;
@@ -166,24 +168,49 @@ fn fs_ssgi_trace(in: SSGIFsOut) -> SSGITraceOut {
 	} else {
 		let tx = u.params2.x;
 		let ty = u.params2.y;
-		let uvR = vec2<f32>(min(in.uv.x + tx, 1.0), in.uv.y);
-		let uvL = vec2<f32>(max(in.uv.x - tx, 0.0), in.uv.y);
-		let uvU = vec2<f32>(in.uv.x, max(in.uv.y - ty, 0.0));
-		let uvD = vec2<f32>(in.uv.x, min(in.uv.y + ty, 1.0));
+		let uvR = vec2<f32>(min(sample_uv.x + tx, 1.0), sample_uv.y);
+		let uvL = vec2<f32>(max(sample_uv.x - tx, 0.0), sample_uv.y);
+		let uvU = vec2<f32>(sample_uv.x, max(sample_uv.y - ty, 0.0));
+		let uvD = vec2<f32>(sample_uv.x, min(sample_uv.y + ty, 1.0));
 
-		let pR = ssgi_view_pos(uvR, textureSampleLevel(depth_tex, nearest_samp, uvR, 0));
-		let pL = ssgi_view_pos(uvL, textureSampleLevel(depth_tex, nearest_samp, uvL, 0));
-		let pU = ssgi_view_pos(uvU, textureSampleLevel(depth_tex, nearest_samp, uvU, 0));
-		let pD = ssgi_view_pos(uvD, textureSampleLevel(depth_tex, nearest_samp, uvD, 0));
+		let dR = textureSampleLevel(depth_tex, nearest_samp, uvR, 0);
+		let dL = textureSampleLevel(depth_tex, nearest_samp, uvL, 0);
+		let dU = textureSampleLevel(depth_tex, nearest_samp, uvU, 0);
+		let dD = textureSampleLevel(depth_tex, nearest_samp, uvD, 0);
 
-		var dx = pR - pC;
-		if (abs(pC.z - pL.z) < abs(pR.z - pC.z)) {
-			dx = pC - pL;
+		let rSky = select(dR >= 0.9999, dR <= 1e-7, is_rev);
+		let lSky = select(dL >= 0.9999, dL <= 1e-7, is_rev);
+		let uSky = select(dU >= 0.9999, dU <= 1e-7, is_rev);
+		let dSky = select(dD >= 0.9999, dD <= 1e-7, is_rev);
+
+		var dx = vec3<f32>(1.0, 0.0, 0.0);
+		if (!rSky && !lSky) {
+			let pR = ssgi_view_pos(uvR, dR);
+			let pL = ssgi_view_pos(uvL, dL);
+			dx = pR - pC;
+			if (abs(pC.z - pL.z) < abs(pR.z - pC.z)) {
+				dx = pC - pL;
+			}
+		} else if (!rSky) {
+			dx = ssgi_view_pos(uvR, dR) - pC;
+		} else if (!lSky) {
+			dx = pC - ssgi_view_pos(uvL, dL);
 		}
-		var dy = pU - pC;
-		if (abs(pC.z - pD.z) < abs(pU.z - pC.z)) {
-			dy = pC - pD;
+
+		var dy = vec3<f32>(0.0, 1.0, 0.0);
+		if (!uSky && !dSky) {
+			let pU = ssgi_view_pos(uvU, dU);
+			let pD = ssgi_view_pos(uvD, dD);
+			dy = pU - pC;
+			if (abs(pC.z - pD.z) < abs(pU.z - pC.z)) {
+				dy = pC - pD;
+			}
+		} else if (!uSky) {
+			dy = ssgi_view_pos(uvU, dU) - pC;
+		} else if (!dSky) {
+			dy = pC - ssgi_view_pos(uvD, dD);
 		}
+
 		n = ssgi_safe_normalize(cross(dx, dy), vec3<f32>(0.0, 0.0, 1.0));
 	}
 
@@ -256,7 +283,7 @@ fn fs_ssgi_trace(in: SSGIFsOut) -> SSGITraceOut {
 			if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
 				break;
 			}
-			let uv_delta = suv - in.uv;
+			let uv_delta = suv - sample_uv;
 			if (dot(uv_delta, uv_delta) < min_uv_sep * min_uv_sep) {
 				prev_t = t;
 				continue;
@@ -312,10 +339,18 @@ fn fs_ssgi_trace(in: SSGIFsOut) -> SSGITraceOut {
 					}
 
 					if (best_diff >= 0.0 && best_diff <= max(thick_eff * 1.6, 0.05)) {
-						var hit_rgb = max(textureSampleLevel(scene_tex, linear_samp, best_uv, 0.0).rgb, vec3<f32>(0.0, 0.0, 0.0));
+						var hit_rgb = textureSampleLevel(scene_tex, linear_samp, best_uv, 0.0).rgb;
+						// Scrub NaN/Inf from HDR scene color before clamping so temporal history is never poisoned.
 						let max_c = max(hit_rgb.r, max(hit_rgb.g, hit_rgb.b));
-						if (max_c > bounce_clamp && max_c > 1e-6) {
-							hit_rgb = hit_rgb * (bounce_clamp / max_c);
+						let min_c = min(hit_rgb.r, min(hit_rgb.g, hit_rgb.b));
+						if (!(max_c >= 0.0 && max_c < 1e20 && min_c > -1e20)) {
+							hit_rgb = vec3<f32>(0.0, 0.0, 0.0);
+						} else {
+							hit_rgb = max(hit_rgb, vec3<f32>(0.0, 0.0, 0.0));
+							let pos_max = max(hit_rgb.r, max(hit_rgb.g, hit_rgb.b));
+							if (pos_max > bounce_clamp && pos_max > 1e-6) {
+								hit_rgb = hit_rgb * (bounce_clamp / pos_max);
+							}
 						}
 						let edge_x = smoothstep(0.0, 0.05, best_uv.x) * (1.0 - smoothstep(0.95, 1.0, best_uv.x));
 						let edge_y = smoothstep(0.0, 0.05, best_uv.y) * (1.0 - smoothstep(0.95, 1.0, best_uv.y));
@@ -345,7 +380,7 @@ struct SSGITemporalUniform {
 	prev_view: mat4x4<f32>,
 	prev_view_proj: mat4x4<f32>,
 	params0: vec4<f32>, // x=alpha, y=has_history, z=has_velocity, w=reversed_z
-	params1: vec4<f32>, // x=1/trace_w, y=1/trace_h, z=bounce_clamp, w=0
+	params1: vec4<f32>, // x=1/trace_w, y=1/trace_h, z=max_gi_bound (BounceClamp*max(Intensity,1)), w=uv_snap_packed
 }
 
 @group(0) @binding(0) var<uniform> u: SSGITemporalUniform;
@@ -378,19 +413,21 @@ fn fs_ssgi_temporal(in: SSGIFsOut) -> @location(0) vec4<f32> {
 	}
 
 	let is_rev = u.params0.w > 0.5;
-	let dC = textureSampleLevel(depth_tex, nearest_samp, in.uv, 0);
+	let half_snap = select(vec2<f32>(0.0, 0.0), vec2<f32>(-0.25 * u.params1.x, -0.25 * u.params1.y), u.params1.w > 0.5);
+	let full_uv = clamp(in.uv + half_snap, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+	let dC = textureSampleLevel(depth_tex, nearest_samp, full_uv, 0);
 	if (select(dC >= 0.9999, dC <= 1e-7, is_rev)) {
 		return cur_raw;
 	}
 
-	let pC = ssgi_t_view_pos(in.uv, dC);
+	let pC = ssgi_t_view_pos(full_uv, dC);
 	let world_pos = (u.inv_view * vec4<f32>(pC, 1.0)).xyz;
 	let prev_view_pos = (u.prev_view * vec4<f32>(world_pos, 1.0)).xyz;
 	let expected_prev_depth = max(-prev_view_pos.z, 1e-4);
 
 	var prev_uv = in.uv;
 	if (u.params0.z > 0.5) {
-		let vel = textureSampleLevel(velocity_tex, nearest_samp, in.uv, 0.0).xy;
+		let vel = textureSampleLevel(velocity_tex, nearest_samp, full_uv, 0.0).xy;
 		prev_uv = in.uv - vel;
 	} else {
 		let prev_clip = u.prev_view_proj * vec4<f32>(world_pos, 1.0);
@@ -398,7 +435,7 @@ fn fs_ssgi_temporal(in: SSGIFsOut) -> @location(0) vec4<f32> {
 			return cur_raw;
 		}
 		let prev_ndc = prev_clip.xyz / prev_clip.w;
-		prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+		prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5) - half_snap;
 	}
 
 	if (prev_uv.x < 0.0 || prev_uv.x > 1.0 || prev_uv.y < 0.0 || prev_uv.y > 1.0) {
@@ -433,8 +470,10 @@ fn fs_ssgi_temporal(in: SSGIFsOut) -> @location(0) vec4<f32> {
 	let mean = m1 * (1.0 / 9.0);
 	let variance = max(m2 * (1.0 / 9.0) - mean * mean, vec3<f32>(0.0, 0.0, 0.0));
 	let sigma = max(sqrt(variance) * 1.75, vec3<f32>(0.02, 0.02, 0.02));
-	let clamp_lo = max(vec3<f32>(0.0, 0.0, 0.0), mean - sigma);
-	let clamp_hi = min(vec3<f32>(u.params1.z * 2.0), mean + sigma);
+	let max_bound = max(u.params1.z * 2.0, 0.1);
+	let max_vec = vec3<f32>(max_bound, max_bound, max_bound);
+	let clamp_lo = clamp(mean - sigma, vec3<f32>(0.0, 0.0, 0.0), max_vec);
+	let clamp_hi = max(clamp_lo, min(max_vec, mean + sigma));
 
 	let hist = textureSampleLevel(history_tex, linear_samp, prev_uv, 0.0);
 	let clamped_hist = clamp(hist.rgb, clamp_lo, clamp_hi);
@@ -611,8 +650,8 @@ type SSGIOptions struct {
 	// MaxSteps is the number of linear screen-space march steps per ray in [4, 64].
 	// Zero defaults to 16.
 	MaxSteps int
-	// BinarySteps is the number of binary refinement steps after a depth crossing in [0, 8].
-	// Zero defaults to 4.
+	// BinarySteps is the number of binary refinement steps performed after a depth crossing
+	// in [1, 8]. Zero defaults to 4.
 	BinarySteps int
 	// MaxDistance is the maximum view-space ray length in world units (> 0).
 	// Zero defaults to 8.0.
@@ -740,6 +779,13 @@ func (o SSGIOptions) normalized() SSGIOptions {
 	return o
 }
 
+func ssgiTraceSizeFor(w, h uint32, half bool) (uint32, uint32) {
+	if half {
+		return max(w/2, 1), max(h/2, 1)
+	}
+	return w, h
+}
+
 // SSGIInput supplies per-frame scene buffers and camera matrices to [SSGIPass.Execute].
 type SSGIInput struct {
 	// SceneColor is the linear/HDR scene color texture (required; must match pass Width x Height).
@@ -812,7 +858,7 @@ func (t *ssgiTargets) closeAll() {
 
 type ssgiRetiredRing struct {
 	scope   *core.Scope
-	ring    *gpu.RingBuffer
+	buf     *gpu.Buffer
 	group   *gpu.BindGroup
 	trackID uint64
 }
@@ -872,6 +918,7 @@ type SSGIPass struct {
 	fallbackNormal   *gpu.Texture
 	fallbackVelocity *gpu.Texture
 	fallbackWhite    *gpu.Texture
+	fallbackBlack    *gpu.Texture
 	baseTracked      trackedResourceSet
 
 	uniLayout      *gpu.BindGroupLayout
@@ -886,13 +933,16 @@ type SSGIPass struct {
 	compMod      *gpu.ShaderModule
 	compPipes    []ssgiCompPipeEntry
 
-	ringScope      *core.Scope
-	ring           *gpu.RingBuffer
-	ringGroup      *gpu.BindGroup
-	ringTrackID    uint64
-	ringStride     uint64
-	ringCap        int
-	ringUsedInCall int
+	ringScope    *core.Scope
+	ringBuf      *gpu.Buffer
+	ringGroup    *gpu.BindGroup
+	ringTrackID  uint64
+	ringStride   uint64
+	ringCap      int
+	ringCursor   int
+	ringEpoch    uint32
+	ringShadow   []byte
+	ringUploaded []bool
 
 	targets *ssgiTargets
 
@@ -906,6 +956,7 @@ type SSGIPass struct {
 
 	historyIdx    int
 	historyValid  bool
+	hasOutput     bool
 	historyAge    uint64
 	frameCount    uint64
 	outputTex     *gpu.Texture
@@ -942,6 +993,10 @@ func ssgiChildScope(parent *core.Scope) *core.Scope {
 	return child
 }
 
+func ssgiScopeDisposed(s *core.Scope) bool {
+	return s != nil && s.Disposed()
+}
+
 // NewSSGIPass creates a scope-owned [SSGIPass] on dev.
 func NewSSGIPass(cx *core.Scope, dev *gpu.Device, opts SSGIOptions) (*SSGIPass, error) {
 	if err := opts.Validate(); err != nil {
@@ -950,7 +1005,7 @@ func NewSSGIPass(cx *core.Scope, dev *gpu.Device, opts SSGIOptions) (*SSGIPass, 
 	if dev == nil || dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
-	if cx != nil && cx.Disposed() {
+	if ssgiScopeDisposed(cx) {
 		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidSSGI)
 	}
 	traceMod, tempMod, denoiseMod, compMod, err := getSSGIShaders()
@@ -1033,6 +1088,9 @@ func NewSSGIPass(cx *core.Scope, dev *gpu.Device, opts SSGIOptions) (*SSGIPass, 
 			return
 		}
 		if p.fallbackWhite, initErr = makeFallback("fallback_white", [4]byte{255, 255, 255, 255}); initErr != nil {
+			return
+		}
+		if p.fallbackBlack, initErr = makeFallback("fallback_black", [4]byte{0, 0, 0, 0}); initErr != nil {
 			return
 		}
 
@@ -1118,6 +1176,7 @@ func NewSSGIPass(cx *core.Scope, dev *gpu.Device, opts SSGIOptions) (*SSGIPass, 
 		}); initErr != nil {
 			return
 		}
+		p.baseTracked.addPipeline(baseScope, opts.Label+".trace_pipe", ssgiResourceOwner)
 
 		if p.temporalPipe, initErr = dev.CreatePipeline(baseScope, gpu.PipelineDesc{
 			Label:    opts.Label + ".temporal_pipe",
@@ -1134,6 +1193,7 @@ func NewSSGIPass(cx *core.Scope, dev *gpu.Device, opts SSGIOptions) (*SSGIPass, 
 		}); initErr != nil {
 			return
 		}
+		p.baseTracked.addPipeline(baseScope, opts.Label+".temporal_pipe", ssgiResourceOwner)
 
 		if p.denoisePipe, initErr = dev.CreatePipeline(baseScope, gpu.PipelineDesc{
 			Label:    opts.Label + ".denoise_pipe",
@@ -1150,6 +1210,7 @@ func NewSSGIPass(cx *core.Scope, dev *gpu.Device, opts SSGIOptions) (*SSGIPass, 
 		}); initErr != nil {
 			return
 		}
+		p.baseTracked.addPipeline(baseScope, opts.Label+".denoise_pipe", ssgiResourceOwner)
 	})
 	if initErr != nil {
 		_ = p.Close()
@@ -1160,35 +1221,27 @@ func NewSSGIPass(cx *core.Scope, dev *gpu.Device, opts SSGIOptions) (*SSGIPass, 
 		_ = p.Close()
 		return nil, err
 	}
-	if err := p.allocateTargets(p.traceDimensions()); err != nil {
+	tw, th := ssgiTraceSizeFor(opts.Width, opts.Height, opts.HalfResolution)
+	if err := p.allocateTargets(tw, th); err != nil {
 		_ = p.Close()
 		return nil, err
 	}
-	p.outputTex = p.targets.history[0]
 	return p, nil
 }
 
-func (p *SSGIPass) traceDimensions() (uint32, uint32) {
-	if p.opts.HalfResolution {
-		return max(p.opts.Width/2, 1), max(p.opts.Height/2, 1)
-	}
-	return p.opts.Width, p.opts.Height
-}
-
 func (p *SSGIPass) allocateRing(capacity int) error {
-	slotSize := uint64(capacity) * p.ringStride
+	size := uint64(capacity) * p.ringStride
 	ringScope := ssgiChildScope(p.baseScope)
-	var ring *gpu.RingBuffer
+	var buf *gpu.Buffer
 	var grp *gpu.BindGroup
 	var trackID uint64
 	var err error
 	ssgiRunInScope(ringScope, func() {
-		ring, err = p.dev.CreateRingBuffer(ringScope, gpu.RingBufferDesc{
-			Label:     p.opts.Label + ".uniform_ring",
-			SlotSize:  slotSize,
-			Usage:     gpu.UsageUniform,
-			Alignment: p.ringStride,
-			Retained:  p.opts.Retained,
+		buf, err = p.dev.CreateBuffer(ringScope, gpu.BufferDesc{
+			Label:    p.opts.Label + ".uniform_ring",
+			Size:     size,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Retained: p.opts.Retained,
 		})
 		if err != nil {
 			return
@@ -1198,20 +1251,20 @@ func (p *SSGIPass) allocateRing(capacity int) error {
 			Layout: p.uniLayout,
 			Entries: []gpu.BindGroupEntry{{
 				Binding: 0,
-				Buffer:  ring.Buffer(),
+				Buffer:  buf,
 				Offset:  0,
 				Size:    ssgiMaxUniformSize,
 			}},
 		})
 		if err != nil {
-			_ = ring.Close()
-			ring = nil
+			_ = buf.Close()
+			buf = nil
 			return
 		}
 		trackID = trackGPUResource(ringScope, GPUResource{
 			Label: p.opts.Label + ".uniform_ring",
 			Kind:  GPUResourceBuffer,
-			Bytes: ring.TotalSize(),
+			Bytes: size,
 			Owner: ssgiResourceOwner,
 		})
 	})
@@ -1219,47 +1272,67 @@ func (p *SSGIPass) allocateRing(capacity int) error {
 		disposeScope(ringScope)
 		return err
 	}
-	if p.ring != nil {
+	if p.ringBuf != nil {
 		p.retiredRings = append(p.retiredRings, ssgiRetiredRing{
 			scope:   p.ringScope,
-			ring:    p.ring,
+			buf:     p.ringBuf,
 			group:   p.ringGroup,
 			trackID: p.ringTrackID,
 		})
 	}
 	p.ringScope = ringScope
-	p.ring = ring
+	p.ringBuf = buf
 	p.ringGroup = grp
 	p.ringTrackID = trackID
 	p.ringCap = capacity
+	p.ringCursor = 0
+	p.ringEpoch = p.dev.Epoch()
+	p.ringShadow = make([]byte, size)
+	p.ringUploaded = make([]bool, capacity)
 	return nil
 }
 
-func (p *SSGIPass) writeUniformSlot(data []byte) (uint32, error) {
-	if p.ring == nil || p.ring.Remaining() < p.ringStride {
-		nextCap := p.ringCap
-		if nextCap < ssgiInitialRingCap {
-			nextCap = ssgiInitialRingCap
-		} else if p.ringUsedInCall >= nextCap {
+// ensureRingSlots guarantees that `needed` contiguous dynamic uniform slots are available
+// in the active uniform buffer, growing and retiring the old buffer only when exceeded in-frame.
+func (p *SSGIPass) ensureRingSlots(needed int) (int, error) {
+	if p.ringBuf == nil || p.ringCursor+needed > p.ringCap {
+		nextCap := max(p.ringCap*2, ssgiInitialRingCap)
+		for nextCap < needed {
 			nextCap *= 2
 		}
 		if err := p.allocateRing(nextCap); err != nil {
 			return 0, err
 		}
 	}
-	_, off, err := p.ring.Write(data)
-	if err != nil {
-		nextCap := max(p.ringCap*2, ssgiInitialRingCap)
-		if gerr := p.allocateRing(nextCap); gerr != nil {
-			return 0, gerr
-		}
-		_, off, err = p.ring.Write(data)
-		if err != nil {
-			return 0, err
-		}
+	if epoch := p.dev.Epoch(); epoch != p.ringEpoch {
+		clear(p.ringUploaded)
+		p.ringEpoch = epoch
 	}
-	p.ringUsedInCall++
-	return off, nil
+	base := p.ringCursor
+	p.ringCursor += needed
+	return base, nil
+}
+
+// stageUniformSlot copies data into slot in the CPU shadow buffer and reports whether
+// its bytes changed relative to the last uploaded content of that slot.
+func (p *SSGIPass) stageUniformSlot(slot int, data []byte) bool {
+	off := uint64(slot) * p.ringStride
+	dst := p.ringShadow[off : off+uint64(len(data))]
+	if p.ringUploaded[slot] && bytes.Equal(dst, data) {
+		return false
+	}
+	copy(dst, data)
+	p.ringUploaded[slot] = true
+	return true
+}
+
+func (p *SSGIPass) flushUniformSlots(baseSlot, count int) {
+	if count <= 0 {
+		return
+	}
+	start := uint64(baseSlot) * p.ringStride
+	end := uint64(baseSlot+count) * p.ringStride
+	p.dev.WriteBuffer(p.ringBuf, start, p.ringShadow[start:end])
 }
 
 func (p *SSGIPass) allocateTargets(w, h uint32) error {
@@ -1341,6 +1414,7 @@ func (p *SSGIPass) allocateTargets(w, h uint32) error {
 	p.retireExternalCaches()
 	p.targets = t
 	p.historyValid = false
+	p.hasOutput = false
 	p.historyAge = 0
 	p.historyIdx = 0
 	p.hasPrevCamera = false
@@ -1381,28 +1455,37 @@ func (p *SSGIPass) Options() SSGIOptions {
 }
 
 // SetOptions validates and applies updated [SSGIOptions]. Changing Width, Height, or
-// HalfResolution reallocates internal render targets (retiring old ones safely) and resets
-// temporal history. Changing OutputFormat is not supported in place.
+// HalfResolution resets temporal history and reallocates internal render targets when
+// the trace dimensions change (committing p.opts only after allocation succeeds).
+// Changing OutputFormat is not supported in place.
 func (p *SSGIPass) SetOptions(opts SSGIOptions) error {
-	if p == nil || p.closed {
+	if p == nil || p.closed || ssgiScopeDisposed(p.baseScope) {
+		return fmt.Errorf("%w: ssgi pass is not valid", ErrInvalidSSGI)
+	}
+	if p.dev == nil || p.dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is lost"}
+	}
+	if !p.Valid() {
 		return fmt.Errorf("%w: ssgi pass is not valid", ErrInvalidSSGI)
 	}
 	if err := opts.Validate(); err != nil {
 		return err
 	}
-	if p.dev == nil || p.dev.IsLost() {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is lost"}
-	}
 	norm := opts.normalized()
 	if norm.OutputFormat != p.opts.OutputFormat {
 		return fmt.Errorf("%w: SetOptions cannot change OutputFormat (%s -> %s); create a new SSGIPass", ErrInvalidSSGI, p.opts.OutputFormat, norm.OutputFormat)
 	}
-	prevW, prevH := p.traceDimensions()
-	p.opts = norm
-	nextW, nextH := p.traceDimensions()
+	prevW, prevH := ssgiTraceSizeFor(p.opts.Width, p.opts.Height, p.opts.HalfResolution)
+	nextW, nextH := ssgiTraceSizeFor(norm.Width, norm.Height, norm.HalfResolution)
+	resChanged := norm.Width != p.opts.Width || norm.Height != p.opts.Height || norm.HalfResolution != p.opts.HalfResolution
 	if prevW != nextW || prevH != nextH {
-		return p.allocateTargets(nextW, nextH)
+		if err := p.allocateTargets(nextW, nextH); err != nil {
+			return err
+		}
+	} else if resChanged {
+		p.ResetHistory()
 	}
+	p.opts = norm
 	return nil
 }
 
@@ -1447,21 +1530,22 @@ func (p *SSGIPass) FrameCount() uint64 {
 }
 
 // Output returns the latest indirect GI irradiance texture produced by [SSGIPass.Execute],
-// or nil if the pass is nil or closed.
+// or nil if the pass is nil, closed, lost, or disposed.
 func (p *SSGIPass) Output() *gpu.Texture {
-	if p == nil || p.closed {
+	if !p.Valid() || p.outputTex == nil || !p.outputTex.Valid() {
 		return nil
 	}
 	return p.outputTex
 }
 
-// Valid reports whether p's GPU resources are open on a live device.
+// Valid reports whether p's GPU resources are open on a live device and its owning scope is live.
 func (p *SSGIPass) Valid() bool {
 	return p != nil && !p.closed &&
+		!ssgiScopeDisposed(p.baseScope) &&
 		p.dev != nil && !p.dev.IsLost() &&
 		p.linearSamp.Valid() && p.nearestSamp.Valid() &&
 		p.tracePipe.Valid() && p.temporalPipe.Valid() && p.denoisePipe.Valid() &&
-		p.ring != nil && p.ring.Buffer().Valid() && p.ringGroup.Valid() &&
+		p.ringBuf.Valid() && p.ringGroup.Valid() &&
 		p.targets != nil && p.targets.hasTargets && p.targets.rawGI.Valid()
 }
 
@@ -1483,7 +1567,7 @@ func (p *SSGIPass) BeginFrame() {
 	if p == nil || p.closed {
 		return
 	}
-	p.ringUsedInCall = 0
+	p.ringCursor = 0
 	p.flushRetired()
 }
 
@@ -1501,8 +1585,8 @@ func (p *SSGIPass) flushRetired() {
 		if r.group != nil {
 			_ = r.group.Close()
 		}
-		if r.ring != nil {
-			_ = r.ring.Close()
+		if r.buf != nil {
+			_ = r.buf.Close()
 		}
 		untrackGPUResource(r.trackID)
 		disposeScope(r.scope)
@@ -1518,34 +1602,58 @@ func (p *SSGIPass) flushRetired() {
 
 // Resize updates the full-resolution pass dimensions, retiring old offscreen targets safely
 // (without closing them mid-encoder) and resetting temporal history so no stale pixels leak
-// across the resize boundary.
+// across the resize boundary. Dimensions are committed only if target reallocation succeeds.
 func (p *SSGIPass) Resize(width, height uint32) error {
-	if p == nil || p.closed {
+	if p == nil || p.closed || ssgiScopeDisposed(p.baseScope) {
+		return fmt.Errorf("%w: ssgi pass is not valid", ErrInvalidSSGI)
+	}
+	if p.dev == nil || p.dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is lost"}
+	}
+	if !p.Valid() {
 		return fmt.Errorf("%w: ssgi pass is not valid", ErrInvalidSSGI)
 	}
 	if width == 0 || height == 0 {
 		return fmt.Errorf("%w: resize dimensions %dx%d must be positive", ErrInvalidSSGI, width, height)
 	}
-	if p.dev == nil || p.dev.IsLost() {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is lost"}
-	}
 	if p.opts.Width == width && p.opts.Height == height && p.targets != nil && p.targets.hasTargets {
 		return nil
 	}
+	tw, th := ssgiTraceSizeFor(width, height, p.opts.HalfResolution)
+	if err := p.allocateTargets(tw, th); err != nil {
+		return err
+	}
 	p.opts.Width = width
 	p.opts.Height = height
-	tw, th := p.traceDimensions()
-	return p.allocateTargets(tw, th)
+	return nil
 }
 
 func (p *SSGIPass) getTraceBG(scene, depth, normal *gpu.Texture) (*gpu.BindGroup, error) {
 	epoch := p.dev.Epoch()
+	hit := -1
+	w := 0
 	for i := range p.traceCache {
-		e := &p.traceCache[i]
-		if e.scene == scene && e.depth == depth && e.normal == normal && e.epoch == epoch && e.group.Valid() {
-			return e.group, nil
+		e := p.traceCache[i]
+		if e.epoch != epoch || !e.group.Valid() || !e.scene.Valid() || !e.depth.Valid() || !e.normal.Valid() {
+			p.retiredBGs = append(p.retiredBGs, ssgiRetiredBG{scope: e.scope, group: e.group})
+			continue
 		}
+		p.traceCache[w] = e
+		if e.scene == scene && e.depth == depth && e.normal == normal {
+			hit = w
+		}
+		w++
 	}
+	p.traceCache = p.traceCache[:w]
+	if hit >= 0 {
+		e := p.traceCache[hit]
+		if hit != len(p.traceCache)-1 {
+			copy(p.traceCache[hit:], p.traceCache[hit+1:])
+			p.traceCache[len(p.traceCache)-1] = e
+		}
+		return e.group, nil
+	}
+
 	bgScope := ssgiChildScope(p.baseScope)
 	var bg *gpu.BindGroup
 	var err error
@@ -1585,12 +1693,30 @@ func (p *SSGIPass) getTraceBG(scene, depth, normal *gpu.Texture) (*gpu.BindGroup
 
 func (p *SSGIPass) getTemporalBG(writeIdx int, depth, velocity *gpu.Texture) (*gpu.BindGroup, error) {
 	epoch := p.dev.Epoch()
+	hit := -1
+	w := 0
 	for i := range p.temporalCache {
-		e := &p.temporalCache[i]
-		if e.histIdx == writeIdx && e.depth == depth && e.velocity == velocity && e.epoch == epoch && e.group.Valid() {
-			return e.group, nil
+		e := p.temporalCache[i]
+		if e.epoch != epoch || !e.group.Valid() || !e.depth.Valid() || !e.velocity.Valid() {
+			p.retiredBGs = append(p.retiredBGs, ssgiRetiredBG{scope: e.scope, group: e.group})
+			continue
 		}
+		p.temporalCache[w] = e
+		if e.histIdx == writeIdx && e.depth == depth && e.velocity == velocity {
+			hit = w
+		}
+		w++
 	}
+	p.temporalCache = p.temporalCache[:w]
+	if hit >= 0 {
+		e := p.temporalCache[hit]
+		if hit != len(p.temporalCache)-1 {
+			copy(p.temporalCache[hit:], p.temporalCache[hit+1:])
+			p.temporalCache[len(p.temporalCache)-1] = e
+		}
+		return e.group, nil
+	}
+
 	readIdx := 1 - writeIdx
 	bgScope := ssgiChildScope(p.baseScope)
 	var bg *gpu.BindGroup
@@ -1640,9 +1766,10 @@ func (p *SSGIPass) getCompositePipeline(format gpu.TextureFormat) (*gpu.Pipeline
 	}
 	var pipe *gpu.Pipeline
 	var err error
+	label := p.opts.Label + ".comp_pipe." + format.String()
 	ssgiRunInScope(p.baseScope, func() {
 		pipe, err = p.dev.CreatePipeline(p.baseScope, gpu.PipelineDesc{
-			Label:    p.opts.Label + ".comp_pipe." + format.String(),
+			Label:    label,
 			Vertex:   gpu.ShaderStage{Module: p.compMod, EntryPoint: "vs_ssgi_fs"},
 			Fragment: gpu.ShaderStage{Module: p.compMod, EntryPoint: "fs_ssgi_composite"},
 			Layouts:  []*gpu.BindGroupLayout{p.uniLayout, p.compLayout},
@@ -1654,6 +1781,9 @@ func (p *SSGIPass) getCompositePipeline(format gpu.TextureFormat) (*gpu.Pipeline
 			Targets:  []gpu.ColorTargetState{{Format: format, WriteMask: gpu.ColorWriteAll}},
 			Retained: p.opts.Retained,
 		})
+		if err == nil {
+			p.baseTracked.addPipeline(p.baseScope, label, ssgiResourceOwner)
+		}
 	})
 	if err != nil {
 		return nil, err
@@ -1664,12 +1794,30 @@ func (p *SSGIPass) getCompositePipeline(format gpu.TextureFormat) (*gpu.Pipeline
 
 func (p *SSGIPass) getCompositeBG(scene, gi, albedo *gpu.Texture) (*gpu.BindGroup, error) {
 	epoch := p.dev.Epoch()
+	hit := -1
+	w := 0
 	for i := range p.compCache {
-		e := &p.compCache[i]
-		if e.scene == scene && e.gi == gi && e.albedo == albedo && e.epoch == epoch && e.group.Valid() {
-			return e.group, nil
+		e := p.compCache[i]
+		if e.epoch != epoch || !e.group.Valid() || !e.scene.Valid() || !e.gi.Valid() || !e.albedo.Valid() {
+			p.retiredBGs = append(p.retiredBGs, ssgiRetiredBG{scope: e.scope, group: e.group})
+			continue
 		}
+		p.compCache[w] = e
+		if e.scene == scene && e.gi == gi && e.albedo == albedo {
+			hit = w
+		}
+		w++
 	}
+	p.compCache = p.compCache[:w]
+	if hit >= 0 {
+		e := p.compCache[hit]
+		if hit != len(p.compCache)-1 {
+			copy(p.compCache[hit:], p.compCache[hit+1:])
+			p.compCache[len(p.compCache)-1] = e
+		}
+		return e.group, nil
+	}
+
 	bgScope := ssgiChildScope(p.baseScope)
 	var bg *gpu.BindGroup
 	var err error
@@ -1774,7 +1922,7 @@ func (p *SSGIPass) Render(enc RenderPassRecorder, input SSGIInput) error {
 // and edge-preserving à-trous spatial denoise passes onto enc without calling dev.Submit.
 // After submission, [SSGIPass.Output] holds the indirect bounce irradiance texture.
 func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
-	if p == nil || p.closed {
+	if p == nil || p.closed || ssgiScopeDisposed(p.baseScope) {
 		return fmt.Errorf("%w: ssgi pass is not valid", ErrInvalidSSGI)
 	}
 	if p.dev == nil || p.dev.IsLost() {
@@ -1855,13 +2003,36 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 		writeIdx = 0
 	}
 
-	// Pass 1: Hemisphere screen-space ray march + current geometry guide.
 	bindNormal := p.fallbackNormal
 	var hasNormal float32
 	if input.Normal != nil {
 		bindNormal = input.Normal
 		hasNormal = 1.0
 	}
+	bindVel := p.fallbackVelocity
+	var hasVel float32
+	if input.Velocity != nil {
+		bindVel = input.Velocity
+		hasVel = 1.0
+	}
+
+	traceBG, err := p.getTraceBG(input.SceneColor, input.Depth, bindNormal)
+	if err != nil {
+		return err
+	}
+	tempBG, err := p.getTemporalBG(writeIdx, input.Depth, bindVel)
+	if err != nil {
+		return err
+	}
+
+	// Reserve all contiguous dynamic uniform slots for trace + temporal + denoise passes
+	// and upload them in one single WriteBuffer call.
+	totalSlots := 2 + p.opts.DenoisePasses
+	baseSlot, err := p.ensureRingSlots(totalSlots)
+	if err != nil {
+		return err
+	}
+
 	var normalIsWorld float32
 	if p.opts.NormalSpace == SSGINormalWorld {
 		normalIsWorld = 1.0
@@ -1870,8 +2041,17 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 	if revZ {
 		revZFlag = 1.0
 	}
+	var uvSnapX, uvSnapY, halfSnapFlag float32
+	if p.opts.HalfResolution && p.opts.Width > p.targets.width && p.opts.Height > p.targets.height {
+		// Align half-resolution pixel centers onto exact full-resolution texel centers
+		// rather than ambiguous borders between adjacent full-resolution texels.
+		uvSnapX = -0.5 / float32(p.opts.Width)
+		uvSnapY = -0.5 / float32(p.opts.Height)
+		halfSnapFlag = 1.0
+	}
 	frameJitter := float32(math.Mod(float64(p.frameCount)*ssgiGoldenRatioStep, 1.0))
 
+	// Stage slot 0: trace uniform.
 	buf := p.uniScratch[:ssgiTraceUniformSize]
 	ssgiPutMat4(buf, 0, proj)
 	ssgiPutMat4(buf, 64, invProj)
@@ -1890,19 +2070,62 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 	ssgiPutFloat32(buf, 296, hasNormal)
 	ssgiPutFloat32(buf, 300, normalIsWorld)
 	ssgiPutFloat32(buf, 304, revZFlag)
-	ssgiPutFloat32(buf, 308, 0)
-	ssgiPutFloat32(buf, 312, 0)
+	ssgiPutFloat32(buf, 308, uvSnapX)
+	ssgiPutFloat32(buf, 312, uvSnapY)
 	ssgiPutFloat32(buf, 316, 0)
+	dirty := p.stageUniformSlot(baseSlot, buf)
 
-	traceOff, err := p.writeUniformSlot(buf)
-	if err != nil {
-		return err
+	// Stage slot 1: temporal uniform.
+	var hasHist float32
+	effectiveAlpha := float32(1.0)
+	if p.historyValid {
+		hasHist = 1.0
+		ageAlpha := float32(1.0 / float64(p.historyAge+1))
+		effectiveAlpha = max(p.opts.TemporalAlpha, ageAlpha)
 	}
-	traceBG, err := p.getTraceBG(input.SceneColor, input.Depth, bindNormal)
-	if err != nil {
-		return err
+	maxGIBound := p.opts.BounceClamp * max(p.opts.Intensity, 1.0)
+
+	tbuf := p.uniScratch[:ssgiTemporalUniformSize]
+	ssgiPutMat4(tbuf, 0, invProj)
+	ssgiPutMat4(tbuf, 64, invView)
+	ssgiPutMat4(tbuf, 128, prevView)
+	ssgiPutMat4(tbuf, 192, prevVP)
+	ssgiPutFloat32(tbuf, 256, effectiveAlpha)
+	ssgiPutFloat32(tbuf, 260, hasHist)
+	ssgiPutFloat32(tbuf, 264, hasVel)
+	ssgiPutFloat32(tbuf, 268, revZFlag)
+	ssgiPutFloat32(tbuf, 272, 1.0/float32(p.targets.width))
+	ssgiPutFloat32(tbuf, 276, 1.0/float32(p.targets.height))
+	ssgiPutFloat32(tbuf, 280, maxGIBound)
+	ssgiPutFloat32(tbuf, 284, halfSnapFlag)
+	if p.stageUniformSlot(baseSlot+1, tbuf) {
+		dirty = true
 	}
 
+	// Stage slots 2..2+DenoisePasses-1: denoise uniforms.
+	invW := 1.0 / float32(p.targets.width)
+	invH := 1.0 / float32(p.targets.height)
+	for i := range p.opts.DenoisePasses {
+		step := float32(int(1) << uint(i))
+		dbuf := p.uniScratch[:ssgiDenoiseUniformSize]
+		ssgiPutFloat32(dbuf, 0, step*invW)
+		ssgiPutFloat32(dbuf, 4, step*invH)
+		ssgiPutFloat32(dbuf, 8, 0.08) // relative depth sigma
+		ssgiPutFloat32(dbuf, 12, 0.6) // luma sigma
+		ssgiPutFloat32(dbuf, 16, 0)
+		ssgiPutFloat32(dbuf, 20, 0)
+		ssgiPutFloat32(dbuf, 24, 0)
+		ssgiPutFloat32(dbuf, 28, 0)
+		if p.stageUniformSlot(baseSlot+2+i, dbuf) {
+			dirty = true
+		}
+	}
+
+	if dirty {
+		p.flushUniformSlots(baseSlot, totalSlots)
+	}
+
+	// Pass 1: Hemisphere screen-space ray march + current geometry guide.
 	p.traceAtt[0] = gpu.ColorAttachment{
 		Texture: p.targets.rawGI,
 		LoadOp:  gpu.LoadClear,
@@ -1918,50 +2141,13 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 		ColorAttachments: p.traceAtt[:],
 	})
 	pass.SetPipeline(p.tracePipe)
-	p.dynOff[0] = traceOff
+	p.dynOff[0] = uint32(uint64(baseSlot) * p.ringStride)
 	pass.SetBindGroup(0, p.ringGroup, p.dynOff[:]...)
 	pass.SetBindGroup(1, traceBG)
 	pass.Draw(3, 0)
 	pass.End()
 
 	// Pass 2: Spatiotemporal reprojection & variance-clamped accumulation.
-	bindVel := p.fallbackVelocity
-	var hasVel float32
-	if input.Velocity != nil {
-		bindVel = input.Velocity
-		hasVel = 1.0
-	}
-	var hasHist float32
-	effectiveAlpha := float32(1.0)
-	if p.historyValid {
-		hasHist = 1.0
-		ageAlpha := float32(1.0 / float64(p.historyAge+1))
-		effectiveAlpha = max(p.opts.TemporalAlpha, ageAlpha)
-	}
-
-	tbuf := p.uniScratch[:ssgiTemporalUniformSize]
-	ssgiPutMat4(tbuf, 0, invProj)
-	ssgiPutMat4(tbuf, 64, invView)
-	ssgiPutMat4(tbuf, 128, prevView)
-	ssgiPutMat4(tbuf, 192, prevVP)
-	ssgiPutFloat32(tbuf, 256, effectiveAlpha)
-	ssgiPutFloat32(tbuf, 260, hasHist)
-	ssgiPutFloat32(tbuf, 264, hasVel)
-	ssgiPutFloat32(tbuf, 268, revZFlag)
-	ssgiPutFloat32(tbuf, 272, 1.0/float32(p.targets.width))
-	ssgiPutFloat32(tbuf, 276, 1.0/float32(p.targets.height))
-	ssgiPutFloat32(tbuf, 280, p.opts.BounceClamp)
-	ssgiPutFloat32(tbuf, 284, 0)
-
-	tempOff, err := p.writeUniformSlot(tbuf)
-	if err != nil {
-		return err
-	}
-	tempBG, err := p.getTemporalBG(writeIdx, input.Depth, bindVel)
-	if err != nil {
-		return err
-	}
-
 	p.singleAtt[0] = gpu.ColorAttachment{
 		Texture: p.targets.history[writeIdx],
 		LoadOp:  gpu.LoadClear,
@@ -1972,7 +2158,7 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 		ColorAttachments: p.singleAtt[:],
 	})
 	pass.SetPipeline(p.temporalPipe)
-	p.dynOff[0] = tempOff
+	p.dynOff[0] = uint32(uint64(baseSlot+1) * p.ringStride)
 	pass.SetBindGroup(0, p.ringGroup, p.dynOff[:]...)
 	pass.SetBindGroup(1, tempBG)
 	pass.Draw(3, 0)
@@ -1981,26 +2167,9 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 	// Pass 3: Edge-preserving à-trous spatial denoise iterations.
 	outTex := p.targets.history[writeIdx]
 	if p.opts.DenoisePasses > 0 {
-		invW := 1.0 / float32(p.targets.width)
-		invH := 1.0 / float32(p.targets.height)
 		srcSlot := 0 // 0 = history[writeIdx], 1 = denoise[0], 2 = denoise[1]
 		dstIdx := 0
 		for i := range p.opts.DenoisePasses {
-			step := float32(int(1) << uint(i))
-			dbuf := p.uniScratch[:ssgiDenoiseUniformSize]
-			ssgiPutFloat32(dbuf, 0, step*invW)
-			ssgiPutFloat32(dbuf, 4, step*invH)
-			ssgiPutFloat32(dbuf, 8, 0.08) // relative depth sigma
-			ssgiPutFloat32(dbuf, 12, 0.6) // luma sigma
-			ssgiPutFloat32(dbuf, 16, 0)
-			ssgiPutFloat32(dbuf, 20, 0)
-			ssgiPutFloat32(dbuf, 24, 0)
-			ssgiPutFloat32(dbuf, 28, 0)
-
-			denOff, err := p.writeUniformSlot(dbuf)
-			if err != nil {
-				return err
-			}
 			dstTex := p.targets.denoise[dstIdx]
 			p.singleAtt[0] = gpu.ColorAttachment{
 				Texture: dstTex,
@@ -2012,7 +2181,7 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 				ColorAttachments: p.singleAtt[:],
 			})
 			pass.SetPipeline(p.denoisePipe)
-			p.dynOff[0] = denOff
+			p.dynOff[0] = uint32(uint64(baseSlot+2+i) * p.ringStride)
 			pass.SetBindGroup(0, p.ringGroup, p.dynOff[:]...)
 			pass.SetBindGroup(1, p.targets.denoiseBG[writeIdx][srcSlot])
 			pass.Draw(3, 0)
@@ -2026,6 +2195,7 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 
 	p.historyIdx = writeIdx
 	p.historyValid = true
+	p.hasOutput = true
 	p.historyAge++
 	p.frameCount++
 	p.outputTex = outTex
@@ -2037,7 +2207,9 @@ func (p *SSGIPass) Execute(enc RenderPassRecorder, input SSGIInput) error {
 
 // Composite adds the latest SSGI bounce texture ([SSGIPass.Output]) onto sceneColor and
 // writes the result into dst (or the swapchain when dst is nil). When albedoOrNil is non-nil,
-// the indirect GI irradiance is modulated by albedoOrNil.rgb before addition.
+// the indirect GI irradiance is modulated by albedoOrNil.rgb before addition. If called before
+// the first [SSGIPass.Execute] (or right after [SSGIPass.Resize]), a zero GI fallback is bound
+// so sceneColor passes through cleanly without sampling uninitialized history.
 func (p *SSGIPass) Composite(enc RenderPassRecorder, sceneColor, albedoOrNil, dst *gpu.Texture) error {
 	return p.CompositeWithScale(enc, sceneColor, albedoOrNil, dst, 1.0)
 }
@@ -2045,7 +2217,7 @@ func (p *SSGIPass) Composite(enc RenderPassRecorder, sceneColor, albedoOrNil, ds
 // CompositeWithScale works like [SSGIPass.Composite] with an explicit scale multiplier (>= 0)
 // applied to the indirect bounce term.
 func (p *SSGIPass) CompositeWithScale(enc RenderPassRecorder, sceneColor, albedoOrNil, dst *gpu.Texture, scale float32) error {
-	if p == nil || p.closed {
+	if p == nil || p.closed || ssgiScopeDisposed(p.baseScope) {
 		return fmt.Errorf("%w: ssgi pass is not valid", ErrInvalidSSGI)
 	}
 	if p.dev == nil || p.dev.IsLost() {
@@ -2066,11 +2238,16 @@ func (p *SSGIPass) CompositeWithScale(enc RenderPassRecorder, sceneColor, albedo
 	if albedoOrNil != nil && !albedoOrNil.Valid() {
 		return fmt.Errorf("%w: invalid albedo texture", ErrInvalidSSGI)
 	}
+
+	giTex := p.outputTex
+	if !p.hasOutput {
+		giTex = p.fallbackBlack
+	}
 	if dst != nil {
 		if !dst.Valid() {
 			return fmt.Errorf("%w: invalid destination texture", ErrInvalidSSGI)
 		}
-		if dst == sceneColor || dst == albedoOrNil || dst == p.outputTex {
+		if dst == sceneColor || dst == albedoOrNil || dst == giTex || dst == p.outputTex {
 			return fmt.Errorf("%w: destination texture is also an input", ErrInvalidSSGI)
 		}
 	}
@@ -2100,19 +2277,22 @@ func (p *SSGIPass) CompositeWithScale(enc RenderPassRecorder, sceneColor, albedo
 		hasAlbedo = 1.0
 	}
 
+	bg, err := p.getCompositeBG(sceneColor, giTex, bindAlbedo)
+	if err != nil {
+		return err
+	}
+
+	slot, err := p.ensureRingSlots(1)
+	if err != nil {
+		return err
+	}
 	cbuf := p.uniScratch[:ssgiCompositeUniformSize]
 	ssgiPutFloat32(cbuf, 0, hasAlbedo)
 	ssgiPutFloat32(cbuf, 4, scale)
 	ssgiPutFloat32(cbuf, 8, 0)
 	ssgiPutFloat32(cbuf, 12, 0)
-
-	off, err := p.writeUniformSlot(cbuf)
-	if err != nil {
-		return err
-	}
-	bg, err := p.getCompositeBG(sceneColor, p.outputTex, bindAlbedo)
-	if err != nil {
-		return err
+	if p.stageUniformSlot(slot, cbuf) {
+		p.flushUniformSlots(slot, 1)
 	}
 
 	p.singleAtt[0] = gpu.ColorAttachment{
@@ -2125,7 +2305,7 @@ func (p *SSGIPass) CompositeWithScale(enc RenderPassRecorder, sceneColor, albedo
 		ColorAttachments: p.singleAtt[:],
 	})
 	pass.SetPipeline(pipe)
-	p.dynOff[0] = off
+	p.dynOff[0] = uint32(uint64(slot) * p.ringStride)
 	pass.SetBindGroup(0, p.ringGroup, p.dynOff[:]...)
 	pass.SetBindGroup(1, bg)
 	pass.Draw(3, 0)
@@ -2141,6 +2321,7 @@ func (p *SSGIPass) Close() error {
 	}
 	p.closed = true
 	p.outputTex = nil
+	p.hasOutput = false
 
 	p.retireExternalCaches()
 	p.flushRetired()
@@ -2153,12 +2334,14 @@ func (p *SSGIPass) Close() error {
 		_ = p.ringGroup.Close()
 		p.ringGroup = nil
 	}
-	if p.ring != nil {
-		_ = p.ring.Close()
-		p.ring = nil
+	if p.ringBuf != nil {
+		_ = p.ringBuf.Close()
+		p.ringBuf = nil
 	}
 	untrackGPUResource(p.ringTrackID)
 	p.ringTrackID = 0
+	p.ringShadow = nil
+	p.ringUploaded = nil
 	disposeScope(p.ringScope)
 	p.ringScope = nil
 
@@ -2173,7 +2356,7 @@ func (p *SSGIPass) Close() error {
 	err := postCloseAll(
 		p.tracePipe, p.temporalPipe, p.denoisePipe,
 		p.uniLayout, p.traceLayout, p.temporalLayout, p.denoiseLayout, p.compLayout,
-		p.fallbackNormal, p.fallbackVelocity, p.fallbackWhite,
+		p.fallbackNormal, p.fallbackVelocity, p.fallbackWhite, p.fallbackBlack,
 		p.linearSamp, p.nearestSamp,
 	)
 	p.tracePipe = nil
@@ -2187,6 +2370,7 @@ func (p *SSGIPass) Close() error {
 	p.fallbackNormal = nil
 	p.fallbackVelocity = nil
 	p.fallbackWhite = nil
+	p.fallbackBlack = nil
 	p.linearSamp = nil
 	p.nearestSamp = nil
 

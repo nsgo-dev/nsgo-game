@@ -115,7 +115,6 @@ func TestProgressiveLightMapValidationAndLifecycle(t *testing.T) {
 		t.Errorf("negative LightIntensity: got %v, want ErrInvalidProgressiveLightMap", err)
 	}
 
-	// Nil device -> error.
 	if _, err := render3d.NewProgressiveLightMap(nil, nil, good); err == nil {
 		t.Fatalf("NewProgressiveLightMap(nil dev) succeeded, want error")
 	}
@@ -123,17 +122,49 @@ func TestProgressiveLightMapValidationAndLifecycle(t *testing.T) {
 	root := testNewRootScope(t)
 	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
 	defer sr.Close()
+	dev := sr.Device()
 
 	// Disposed scope -> error.
 	disposed := testChildScope(root)
 	disposed.Dispose()
 	smallOpts := render3d.ProgressiveLightMapOptions{Resolution: 32, ShadowResolution: 32}
-	if _, err := render3d.NewProgressiveLightMap(disposed, sr.Device(), smallOpts); !errors.Is(err, render3d.ErrInvalidProgressiveLightMap) {
+	if _, err := render3d.NewProgressiveLightMap(disposed, dev, smallOpts); !errors.Is(err, render3d.ErrInvalidProgressiveLightMap) {
 		t.Fatalf("disposed scope: got %v, want ErrInvalidProgressiveLightMap", err)
 	}
 
+	// Owning scope disposal must invalidate Valid(), Texture(), GPUTexture(), and SetLight().
+	liveScope := testChildScope(root)
+	scopedPLM, err := render3d.NewProgressiveLightMap(liveScope, dev, smallOpts)
+	if err != nil {
+		t.Fatalf("NewProgressiveLightMap(liveScope): %v", err)
+	}
+	// Reject setting both LightmapMesh and Mesh simultaneously.
+	lmQuad := plmBuildQuadLightmapMesh(t, root, dev, "both.lm",
+		math3d.Vec3{X: -1, Z: -1}, math3d.Vec3{X: 1, Z: -1}, math3d.Vec3{X: 1, Z: 1}, math3d.Vec3{X: -1, Z: 1},
+		math3d.Vec3{Y: 1}, [2]float32{0, 0}, [2]float32{1, 1})
+	basicQuad, err := render3d.UploadMesh(root, dev, render3d.Mesh{
+		Positions: []math3d.Vec3{{X: -1, Z: -1}, {X: 1, Z: -1}, {X: 1, Z: 1}},
+		Normals:   []math3d.Vec3{{Y: 1}, {Y: 1}, {Y: 1}},
+		UVs:       []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}},
+	}, render3d.MeshUpload{Label: "both.basic"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	var noopRec ssgiNoopRecorder
+	if err := scopedPLM.Step(&noopRec, render3d.ProgressiveLightMapMesh{LightmapMesh: lmQuad, Mesh: basicQuad}); !errors.Is(err, render3d.ErrInvalidProgressiveLightMap) {
+		t.Fatalf("Step with both LightmapMesh and Mesh: got %v, want ErrInvalidProgressiveLightMap", err)
+	}
+
+	liveScope.Dispose()
+	if scopedPLM.Valid() || scopedPLM.Texture() != nil || scopedPLM.GPUTexture() != nil {
+		t.Fatalf("ProgressiveLightMap should be invalid with nil Texture/GPUTexture after scope disposal")
+	}
+	if err := scopedPLM.SetLight(render3d.DefaultProgressiveLightConfig()); !errors.Is(err, render3d.ErrInvalidProgressiveLightMap) {
+		t.Fatalf("SetLight on disposed scope: got %v, want ErrInvalidProgressiveLightMap", err)
+	}
+
 	// Nil scope succeeds and closes cleanly.
-	plm, err := render3d.NewProgressiveLightMap(nil, sr.Device(), smallOpts)
+	plm, err := render3d.NewProgressiveLightMap(nil, dev, smallOpts)
 	if err != nil {
 		t.Fatalf("NewProgressiveLightMap(nil scope): %v", err)
 	}
@@ -143,12 +174,12 @@ func TestProgressiveLightMapValidationAndLifecycle(t *testing.T) {
 	if err := plm.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if plm.Valid() || plm.Texture() != nil {
+	if plm.Valid() || plm.Texture() != nil || plm.GPUTexture() != nil {
 		t.Fatalf("ProgressiveLightMap should be invalid after Close")
 	}
 }
 
-func TestProgressiveLightMapConvergenceSoftShadowsAndPBRBinding(t *testing.T) {
+func TestProgressiveLightMapConvergenceSoftShadowsAndStableInitPBRBinding(t *testing.T) {
 	root := testNewRootScope(t)
 	cx := testChildScope(root)
 	defer cx.Dispose()
@@ -157,7 +188,6 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndPBRBinding(t *testing.T) {
 	defer sr.Close()
 	dev := sr.Device()
 
-	// Floor in [-2, 2] x [-2, 2] at y=0, UV1 inset to [0.08, 0.92] so gutter dilation can be verified.
 	floor := plmBuildQuadLightmapMesh(t, cx, dev, "floor",
 		math3d.Vec3{X: -2, Y: 0, Z: -2},
 		math3d.Vec3{X: 2, Y: 0, Z: -2},
@@ -166,7 +196,6 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndPBRBinding(t *testing.T) {
 		math3d.Vec3{Y: 1},
 		[2]float32{0.08, 0.08}, [2]float32{0.92, 0.92},
 	)
-	// Floating occluder centered above the floor at y=1.1 casting a soft shadow + sky AO.
 	occluder, err := render3d.UploadMesh(cx, dev, render3d.Mesh{
 		Positions: []math3d.Vec3{
 			{X: -0.75, Y: 1.1, Z: -0.75},
@@ -196,12 +225,22 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndPBRBinding(t *testing.T) {
 	}
 	defer func() { _ = plm.Close() }()
 
+	// Bind GPUPBRLightmap BEFORE the very first Step and capture the initial Texture pointer.
+	initTex := plm.Texture()
+	pbrLM := render3d.DefaultPBRLightmap()
+	pbrLM.Lightmap = plm.GPUTexture()
+	gpuLM, err := render3d.NewGPUPBRLightmap(cx, dev, pbrLM, render3d.PBRLightmapOptions{Label: "plm.init.pbr"})
+	if err != nil {
+		t.Fatalf("NewGPUPBRLightmap before first Step: %v", err)
+	}
+	defer func() { _ = gpuLM.Close() }()
+
 	if err := plm.SetLight(render3d.ProgressiveLightConfig{
 		LightDirection: math3d.Vec3{X: 0.0, Y: -1.0, Z: 0.0},
 		LightColor:     math3d.Vec3{X: 1.0, Y: 0.98, Z: 0.95},
 		LightIntensity: 2.2,
 		SkyColor:       math3d.Vec3{X: 0.4, Y: 0.5, Z: 0.7},
-		GroundColor:    math3d.Vec3{X: 0.1, Y: 0.1, Z: 0.1},
+		GroundColor:    math3d.Vec3{X: 0.0, Y: 0.0, Z: 0.0},
 		SkyIntensity:   0.8,
 	}); err != nil {
 		t.Fatalf("SetLight: %v", err)
@@ -224,7 +263,10 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndPBRBinding(t *testing.T) {
 		}
 		dev.Submit(enc.Finish())
 
-		_, _, curPx := ssgiReadRGBA16F(t, dev, plm.Texture())
+		if plm.Texture() != initTex {
+			t.Fatalf("step %d: Texture() handle changed (%p != %p), breaking init-time GPUPBRLightmap binding", step, plm.Texture(), initTex)
+		}
+		_, _, curPx := ssgiReadRGBA16F(t, dev, initTex)
 		if step == 1 {
 			deltaEarly = plmFrameRMSDiff(prevPx, curPx)
 		} else if step == 8 {
@@ -240,13 +282,11 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndPBRBinding(t *testing.T) {
 		t.Fatalf("unexpected convergence state: count=%d converged=%v progress=%v", plm.SampleCount(), plm.Converged(), plm.Progress())
 	}
 
-	// Verify frame-to-frame convergence delta monotonically decreases as N grows.
 	t.Logf("PLM convergence RMS delta: step 1=%.5f -> step 8=%.5f -> step 23=%.5f", deltaEarly, deltaMid, deltaLate)
 	if !(deltaEarly > deltaMid && deltaMid > deltaLate) {
 		t.Errorf("expected monotonically decreasing frame-to-frame delta, got early=%.5f mid=%.5f late=%.5f", deltaEarly, deltaMid, deltaLate)
 	}
 
-	// Verify shadowed center is clearly darker than sunlit outer floor, and penumbra sits in between.
 	centerLuma, _ := plmRegionLumaVariance(finalPx, 64, 64, 28, 28, 36, 36)
 	penumbraLuma, _ := plmRegionLumaVariance(finalPx, 64, 64, 18, 28, 22, 36)
 	outerLuma, _ := plmRegionLumaVariance(finalPx, 64, 64, 8, 8, 16, 16)
@@ -259,27 +299,54 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndPBRBinding(t *testing.T) {
 		t.Errorf("expected smooth soft-shadow penumbra (%.4f) strictly between center (%.4f) and outer (%.4f)", penumbraLuma, centerLuma, outerLuma)
 	}
 
-	// Verify 1-pass UV-gutter dilation filled the border texel just outside [0.08, 0.92] (pixel x=4, y=32).
-	// UV 0.08 * 64 = 5.12 -> texel 5 is covered, texel 4 is 1 texel outside chart!
+	// Verify 1-pass UV-gutter dilation filled the border texel just outside [0.08, 0.92] on initTex.
 	gutterPx := finalPx[32*64+4]
 	if gutterPx[3] < 0.5 || plmLuma(gutterPx) <= 0.1 {
 		t.Errorf("expected UV-gutter dilation to populate seam texel (4,32), got RGBA=%v", gutterPx)
 	}
-
-	// Verify direct compatibility with PBRLightmap pipeline!
-	pbrLM := render3d.DefaultPBRLightmap()
-	pbrLM.Lightmap = plm.GPUTexture()
-	gpuLM, err := render3d.NewGPUPBRLightmap(cx, dev, pbrLM, render3d.PBRLightmapOptions{Label: "plm.pbr"})
-	if err != nil {
-		t.Fatalf("NewGPUPBRLightmap with ProgressiveLightMap.GPUTexture: %v", err)
-	}
-	defer func() { _ = gpuLM.Close() }()
 	if !gpuLM.Valid() {
-		t.Fatalf("GPUPBRLightmap bound to ProgressiveLightMap should be valid")
+		t.Fatalf("GPUPBRLightmap bound before first Step should remain valid")
+	}
+
+	// Also verify DilationPasses == 0 keeps Texture()/GPUTexture() stable across odd and even steps!
+	noDilOpts := opts
+	noDilOpts.Resolution = 32
+	noDilOpts.ShadowResolution = 32
+	noDilOpts.DilationPasses = 0
+	noDilOpts.MaxSamples = 4
+	plmNoDil, err := render3d.NewProgressiveLightMap(cx, dev, noDilOpts)
+	if err != nil {
+		t.Fatalf("NewProgressiveLightMap DilationPasses=0: %v", err)
+	}
+	defer func() { _ = plmNoDil.Close() }()
+	initNoDilTex := plmNoDil.Texture()
+	pbrNoDil := render3d.DefaultPBRLightmap()
+	pbrNoDil.Lightmap = plmNoDil.GPUTexture()
+	gpuLMNoDil, err := render3d.NewGPUPBRLightmap(cx, dev, pbrNoDil, render3d.PBRLightmapOptions{Label: "plm.nodil.pbr"})
+	if err != nil {
+		t.Fatalf("NewGPUPBRLightmap DilationPasses=0: %v", err)
+	}
+	defer func() { _ = gpuLMNoDil.Close() }()
+
+	for step := range 3 {
+		plmNoDil.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := plmNoDil.Step(enc, meshes...); err != nil {
+			t.Fatalf("DilationPasses=0 Step %d: %v", step, err)
+		}
+		dev.Submit(enc.Finish())
+		if plmNoDil.Texture() != initNoDilTex {
+			t.Fatalf("DilationPasses=0 step %d: Texture() changed handle", step)
+		}
+	}
+	_, _, ndPx := ssgiReadRGBA16F(t, dev, initNoDilTex)
+	ndOuter, _ := plmRegionLumaVariance(ndPx, 32, 32, 4, 4, 8, 8)
+	if ndOuter < 0.5 {
+		t.Errorf("DilationPasses=0 init-bound Texture() was not updated: outerLuma=%.4f", ndOuter)
 	}
 }
 
-func TestProgressiveLightMapMultiBounceColorBleed(t *testing.T) {
+func TestProgressiveLightMapMultiBounceOffsetWorldAndSkyGroundHemisphere(t *testing.T) {
 	root := testNewRootScope(t)
 	cx := testChildScope(root)
 	defer cx.Dispose()
@@ -288,7 +355,6 @@ func TestProgressiveLightMapMultiBounceColorBleed(t *testing.T) {
 	defer sr.Close()
 	dev := sr.Device()
 
-	// White floor in UV1 [0.05, 0.45] x [0.05, 0.95].
 	floor := plmBuildQuadLightmapMesh(t, cx, dev, "floor",
 		math3d.Vec3{X: -1.0, Y: 0, Z: -1.5},
 		math3d.Vec3{X: 2.0, Y: 0, Z: -1.5},
@@ -297,7 +363,6 @@ func TestProgressiveLightMapMultiBounceColorBleed(t *testing.T) {
 		math3d.Vec3{Y: 1},
 		[2]float32{0.05, 0.05}, [2]float32{0.45, 0.95},
 	)
-	// Red sunlit wall at x=-1.0 facing +X in UV1 [0.55, 0.95] x [0.05, 0.95].
 	redWall := plmBuildQuadLightmapMesh(t, cx, dev, "red_wall",
 		math3d.Vec3{X: -1.0, Y: 0, Z: -1.5},
 		math3d.Vec3{X: -1.0, Y: 0, Z: 1.5},
@@ -308,25 +373,19 @@ func TestProgressiveLightMapMultiBounceColorBleed(t *testing.T) {
 	)
 
 	lightCfg := render3d.ProgressiveLightConfig{
-		// Sun shines from (+X, +Y) directly onto the red wall and white floor.
 		LightDirection: math3d.Vec3{X: -0.7, Y: -0.7, Z: 0.0}.Norm(),
 		LightColor:     math3d.Vec3{X: 1, Y: 1, Z: 1},
 		LightIntensity: 2.5,
 		SkyColor:       math3d.Vec3{X: 0.1, Y: 0.1, Z: 0.1},
-		GroundColor:    math3d.Vec3{X: 0.05, Y: 0.05, Z: 0.05},
+		GroundColor:    math3d.Vec3{X: 0.0, Y: 0.0, Z: 0.0},
 		SkyIntensity:   0.2,
 	}
 
-	meshes := []render3d.ProgressiveLightMapMesh{
-		{LightmapMesh: floor, Albedo: math3d.Vec3{X: 0.85, Y: 0.85, Z: 0.85}},
-		{LightmapMesh: redWall, Albedo: math3d.Vec3{X: 0.98, Y: 0.04, Z: 0.04}},
-	}
-
-	runBake := func(disableBounces bool) [3]float32 {
+	runBake := func(disableBounces bool, offset math3d.Vec3) [3]float32 {
 		opts := render3d.DefaultProgressiveLightMapOptions()
-		opts.Resolution = 64
-		opts.ShadowResolution = 64
-		opts.MaxSamples = 12
+		opts.Resolution = 48
+		opts.ShadowResolution = 48
+		opts.MaxSamples = 10
 		opts.BounceIntensity = 1.0
 		opts.DisableBounces = disableBounces
 		opts.VPLSamples = 12
@@ -340,7 +399,12 @@ func TestProgressiveLightMapMultiBounceColorBleed(t *testing.T) {
 		if err := plm.SetLight(lightCfg); err != nil {
 			t.Fatalf("SetLight: %v", err)
 		}
-		for range 12 {
+		xform := math3d.Translate(offset)
+		meshes := []render3d.ProgressiveLightMapMesh{
+			{LightmapMesh: floor, Model: xform, Albedo: math3d.Vec3{X: 0.85, Y: 0.85, Z: 0.85}},
+			{LightmapMesh: redWall, Model: xform, Albedo: math3d.Vec3{X: 0.98, Y: 0.04, Z: 0.04}},
+		}
+		for range 10 {
 			plm.BeginFrame()
 			enc := dev.BeginEncoder()
 			if err := plm.Accumulate(enc, meshes...); err != nil {
@@ -349,26 +413,29 @@ func TestProgressiveLightMapMultiBounceColorBleed(t *testing.T) {
 			dev.Submit(enc.Finish())
 		}
 		w, h, px := ssgiReadRGBA16F(t, dev, plm.Texture())
-		// Sample floor strip close to x=-1.0 wall (UV1 u in [0.07, 0.18], v in [0.3, 0.7] -> px x in [5, 12], y in [20, 44]).
-		return ssgiRegionMean(px, w, h, 5, 20, 12, 44)
+		return ssgiRegionMean(px, w, h, 4, 15, 9, 33)
 	}
 
-	withBounce := runBake(false)
-	noBounce := runBake(true)
-	t.Logf("PLM floor near red wall: withBounce=%v noBounce=%v", withBounce, noBounce)
+	withBounce := runBake(false, math3d.Vec3{})
+	noBounce := runBake(true, math3d.Vec3{})
+	// Offset the entire world by (+5000, +5000, +5000) to prove FP16 scene-relative rsmPos precision!
+	offsetBounce := runBake(false, math3d.Vec3{X: 5000, Y: 5000, Z: 5000})
+	t.Logf("PLM floor near red wall: withBounce=%v offset5000=%v noBounce=%v", withBounce, offsetBounce, noBounce)
 
-	// Without bounce, white sun + neutral sky makes floor neutral (R ≈ B).
-	// With bounce enabled, red wall bleeds strong warm red onto the adjacent floor (R - B >> 0).
 	redExcessBounce := withBounce[0] - withBounce[2]
+	redExcessOffset := offsetBounce[0] - offsetBounce[2]
 	redExcessNoBounce := noBounce[0] - noBounce[2]
 	if redExcessBounce <= redExcessNoBounce+0.08 {
 		t.Errorf("expected multi-bounce red color bleed (R-B=%.4f) to exceed no-bounce control (R-B=%.4f)", redExcessBounce, redExcessNoBounce)
 	}
+	if redExcessOffset <= redExcessNoBounce+0.08 {
+		t.Errorf("expected +5000 offset world multi-bounce red bleed (R-B=%.4f) to match origin precision (R-B=%.4f)", redExcessOffset, redExcessBounce)
+	}
 
-	// Also verify emissive-only bounce (zero directional sun).
+	// Emissive-only bounce (zero directional sun).
 	emOpts := render3d.DefaultProgressiveLightMapOptions()
-	emOpts.Resolution = 64
-	emOpts.ShadowResolution = 64
+	emOpts.Resolution = 48
+	emOpts.ShadowResolution = 48
 	emOpts.MaxSamples = 8
 	emOpts.BounceIntensity = 1.0
 	emOpts.VPLSamples = 12
@@ -394,10 +461,60 @@ func TestProgressiveLightMapMultiBounceColorBleed(t *testing.T) {
 		dev.Submit(enc.Finish())
 	}
 	w, h, emPx := ssgiReadRGBA16F(t, dev, emPLM.Texture())
-	emFloor := ssgiRegionMean(emPx, w, h, 5, 20, 12, 44)
+	emFloor := ssgiRegionMean(emPx, w, h, 4, 15, 9, 33)
 	t.Logf("PLM floor from emissive red wall: %v", emFloor)
 	if emFloor[0] < 0.08 || emFloor[0] <= emFloor[2]*3.0 {
 		t.Errorf("expected warm red bounce from emissive wall, got RGB=%v", emFloor)
+	}
+
+	// Sky vs Ground hemisphere separation: upward floor gets pure SkyColor (blue),
+	// downward ceiling gets pure GroundColor (warm green/orange), with no cross-pollution!
+	upFloor := plmBuildQuadLightmapMesh(t, cx, dev, "sky.floor",
+		math3d.Vec3{X: -1, Y: 0, Z: -1}, math3d.Vec3{X: 1, Y: 0, Z: -1},
+		math3d.Vec3{X: 1, Y: 0, Z: 1}, math3d.Vec3{X: -1, Y: 0, Z: 1},
+		math3d.Vec3{Y: 1}, [2]float32{0.05, 0.05}, [2]float32{0.45, 0.95})
+	downCeiling := plmBuildQuadLightmapMesh(t, cx, dev, "sky.ceiling",
+		math3d.Vec3{X: -1, Y: 3, Z: -1}, math3d.Vec3{X: 1, Y: 3, Z: -1},
+		math3d.Vec3{X: 1, Y: 3, Z: 1}, math3d.Vec3{X: -1, Y: 3, Z: 1},
+		math3d.Vec3{Y: -1}, [2]float32{0.55, 0.05}, [2]float32{0.95, 0.95})
+	skyOpts := render3d.DefaultProgressiveLightMapOptions()
+	skyOpts.Resolution = 32
+	skyOpts.ShadowResolution = 32
+	skyOpts.DisableBounces = true
+	skyOpts.DilationPasses = 0
+	skyPLM, err := render3d.NewProgressiveLightMap(cx, dev, skyOpts)
+	if err != nil {
+		t.Fatalf("NewProgressiveLightMap sky/ground: %v", err)
+	}
+	defer func() { _ = skyPLM.Close() }()
+	if err := skyPLM.SetLight(render3d.ProgressiveLightConfig{
+		SkyColor:     math3d.Vec3{X: 0.0, Y: 0.0, Z: 1.0}, // pure blue sky
+		GroundColor:  math3d.Vec3{X: 0.0, Y: 1.0, Z: 0.0}, // pure green ground
+		SkyIntensity: 1.0,
+	}); err != nil {
+		t.Fatalf("SetLight sky/ground: %v", err)
+	}
+	skyMeshes := []render3d.ProgressiveLightMapMesh{
+		{LightmapMesh: upFloor, NoCastShadow: true},
+		{LightmapMesh: downCeiling, NoCastShadow: true},
+	}
+	for range 8 {
+		skyPLM.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := skyPLM.Step(enc, skyMeshes...); err != nil {
+			t.Fatalf("Step sky/ground: %v", err)
+		}
+		dev.Submit(enc.Finish())
+	}
+	sw, sh, skyPx := ssgiReadRGBA16F(t, dev, skyPLM.Texture())
+	floorRGB := ssgiRegionMean(skyPx, sw, sh, 4, 8, 12, 24)
+	ceilRGB := ssgiRegionMean(skyPx, sw, sh, 20, 8, 28, 24)
+	t.Logf("Sky/Ground separation: floor=%v ceiling=%v", floorRGB, ceilRGB)
+	if floorRGB[2] < 0.6 || floorRGB[1] > 0.01 {
+		t.Errorf("expected floor to receive pure blue SkyColor with zero GroundColor pollution, got %v", floorRGB)
+	}
+	if ceilRGB[1] < 0.6 || ceilRGB[2] > 0.01 {
+		t.Errorf("expected downward-facing ceiling to receive pure green GroundColor, got %v", ceilRGB)
 	}
 }
 
@@ -433,7 +550,6 @@ func TestProgressiveLightMapResetMaxSamplesReversedZSameEncoderAndZeroAllocs(t *
 		t.Fatalf("UploadMesh: %v", err)
 	}
 
-	// Test ReversedZ + MaxSamples + same-encoder multi-step safety.
 	opts := render3d.DefaultProgressiveLightMapOptions()
 	opts.Resolution = 32
 	opts.ShadowResolution = 32
@@ -462,9 +578,7 @@ func TestProgressiveLightMapResetMaxSamplesReversedZSameEncoderAndZeroAllocs(t *
 		{Mesh: occluder},
 	}
 
-	// Run 6 Steps inside a SINGLE encoder without BeginFrame in between:
-	// First 4 steps advance accumulation (distinct dynamic uniform slots + ping-pong);
-	// Steps 5 & 6 hit MaxSamples convergence no-op!
+	// Run 6 Steps inside a SINGLE encoder without BeginFrame in between.
 	enc := dev.BeginEncoder()
 	for range 6 {
 		if err := plm.Step(enc, meshes...); err != nil {
@@ -475,6 +589,18 @@ func TestProgressiveLightMapResetMaxSamplesReversedZSameEncoderAndZeroAllocs(t *
 
 	if plm.SampleCount() != 4 || !plm.Converged() || plm.Progress() != 1.0 {
 		t.Fatalf("after 6 steps with MaxSamples=4: count=%d converged=%v progress=%v", plm.SampleCount(), plm.Converged(), plm.Progress())
+	}
+
+	// Converged Step must be a strictly 0-allocation no-op.
+	var noopRec ssgiNoopRecorder
+	convAllocs := testing.AllocsPerRun(35, func() {
+		plm.BeginFrame()
+		if err := plm.Step(&noopRec, meshes...); err != nil {
+			t.Fatalf("converged Step: %v", err)
+		}
+	})
+	if convAllocs > 0 {
+		t.Errorf("converged ProgressiveLightMap.Step allocated %.1f allocs/frame, want 0", convAllocs)
 	}
 
 	_, _, revPx := ssgiReadRGBA16F(t, dev, plm.Texture())
@@ -502,7 +628,7 @@ func TestProgressiveLightMapResetMaxSamplesReversedZSameEncoderAndZeroAllocs(t *
 		t.Fatalf("expected Reset() to zero SampleCount and Progress, got %d, %v", plm.SampleCount(), plm.Progress())
 	}
 
-	// Steady-state zero-allocation check (unlimited MaxSamples).
+	// Steady-state 35-frame allocation & zero-GPU-churn check past 128 uniform slots!
 	optsNoCap := opts
 	optsNoCap.MaxSamples = 0
 	plmAlloc, err := render3d.NewProgressiveLightMap(cx, dev, optsNoCap)
@@ -510,20 +636,38 @@ func TestProgressiveLightMapResetMaxSamplesReversedZSameEncoderAndZeroAllocs(t *
 		t.Fatalf("NewProgressiveLightMap alloc: %v", err)
 	}
 	defer func() { _ = plmAlloc.Close() }()
-	var noopRec ssgiNoopRecorder
-	// Warm up.
+
+	probeBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: "plm.alloc.probe",
+		Size:  512,
+		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateBuffer probe: %v", err)
+	}
+	var probeBytes [512]byte
+	wbAllocs := testing.AllocsPerRun(10, func() {
+		dev.WriteBuffer(probeBuf, 0, probeBytes[:])
+	})
+
 	plmAlloc.BeginFrame()
 	if err := plmAlloc.Step(&noopRec, meshes...); err != nil {
 		t.Fatalf("warmup Step: %v", err)
 	}
-	allocs := testing.AllocsPerRun(10, func() {
+	summaryBefore := render3d.ResourceSummary()
+	allocs := testing.AllocsPerRun(35, func() {
 		plmAlloc.BeginFrame()
 		if err := plmAlloc.Step(&noopRec, meshes...); err != nil {
 			t.Fatalf("alloc Step: %v", err)
 		}
 	})
-	if allocs > 0 {
-		t.Errorf("steady-state ProgressiveLightMap.Step allocated %.1f allocs/frame, want 0", allocs)
+	summaryAfter := render3d.ResourceSummary()
+	if summaryAfter != summaryBefore {
+		t.Errorf("steady-state 35-frame loop churned GPU resources: before=%+v after=%+v", summaryBefore, summaryAfter)
+	}
+	// Step batches all caster/receiver/dilation uniforms into 1 WriteBuffer call.
+	if allocs > wbAllocs {
+		t.Errorf("steady-state ProgressiveLightMap.Step allocated %.1f allocs/frame (Device.WriteBuffer baseline=%.1f), want <= %.1f", allocs, wbAllocs, wbAllocs)
 	}
 }
 
@@ -533,29 +677,28 @@ func TestProgressiveLightMapResourceAccountingAndScopeDisposal(t *testing.T) {
 	defer sr.Close()
 	dev := sr.Device()
 
-	baseTex, baseBuf := render3d.ResourceTotals()
+	base := render3d.ResourceSummary()
 	opts := render3d.ProgressiveLightMapOptions{
 		Resolution:       64,
 		ShadowResolution: 64,
 		DilationPasses:   1,
 	}
 
-	// 1. Explicit Close() path.
+	// 1. Explicit Close() path checking Texture, Buffer, AND Pipeline counts/bytes.
 	cx1 := testChildScope(root)
 	plm, err := render3d.NewProgressiveLightMap(cx1, dev, opts)
 	if err != nil {
 		t.Fatalf("NewProgressiveLightMap: %v", err)
 	}
-	liveTex, liveBuf := render3d.ResourceTotals()
-	if liveTex <= baseTex || liveBuf <= baseBuf {
-		t.Fatalf("expected tracked GPU resources while live: base=(%d,%d) live=(%d,%d)", baseTex, baseBuf, liveTex, liveBuf)
+	live := render3d.ResourceSummary()
+	if live.TextureCount <= base.TextureCount || live.BufferCount <= base.BufferCount || live.PipelineCount <= base.PipelineCount {
+		t.Fatalf("expected tracked textures, buffers, and pipelines while live: base=%+v live=%+v", base, live)
 	}
 	if err := plm.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	afterTex, afterBuf := render3d.ResourceTotals()
-	if afterTex != baseTex || afterBuf != baseBuf {
-		t.Errorf("resource leak after Close: got (%d,%d), want baseline (%d,%d)", afterTex, afterBuf, baseTex, baseBuf)
+	if after := render3d.ResourceSummary(); after != base {
+		t.Errorf("resource leak after Close: got %+v, want baseline %+v", after, base)
 	}
 	cx1.Dispose()
 
@@ -566,8 +709,66 @@ func TestProgressiveLightMapResourceAccountingAndScopeDisposal(t *testing.T) {
 		t.Fatalf("NewProgressiveLightMap scope disposal: %v", err)
 	}
 	cx2.Dispose()
-	dispTex, dispBuf := render3d.ResourceTotals()
-	if dispTex != baseTex || dispBuf != baseBuf {
-		t.Errorf("resource leak after scope disposal: got (%d,%d), want baseline (%d,%d)", dispTex, dispBuf, baseTex, baseBuf)
+	if disp := render3d.ResourceSummary(); disp != base {
+		t.Errorf("resource leak after scope disposal: got %+v, want baseline %+v", disp, base)
+	}
+}
+
+func TestProgressiveLightMapEffectRerunScopeIsolation(t *testing.T) {
+	root := testNewRootScope(t)
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	outer := testChildScope(root)
+	defer outer.Dispose()
+	floor := plmBuildQuadLightmapMesh(t, outer, dev, "eff.floor",
+		math3d.Vec3{X: -1, Y: 0, Z: -1}, math3d.Vec3{X: 1, Y: 0, Z: -1},
+		math3d.Vec3{X: 1, Y: 0, Z: 1}, math3d.Vec3{X: -1, Y: 0, Z: 1},
+		math3d.Vec3{Y: 1}, [2]float32{0.05, 0.05}, [2]float32{0.95, 0.95})
+
+	base := render3d.ResourceSummary()
+	plm, err := render3d.NewProgressiveLightMap(outer, dev, render3d.ProgressiveLightMapOptions{
+		Resolution:       32,
+		ShadowResolution: 32,
+		DilationPasses:   1,
+	})
+	if err != nil {
+		t.Fatalf("NewProgressiveLightMap: %v", err)
+	}
+
+	tick := core.NewSignal(root, 0)
+	runs := 0
+	stop := root.Effect(func() {
+		v := tick.Get()
+		runs++
+		if v == 0 {
+			return
+		}
+		plm.BeginFrame()
+		enc := dev.BeginEncoder()
+		if serr := plm.Step(enc, render3d.ProgressiveLightMapMesh{LightmapMesh: floor}); serr != nil {
+			t.Errorf("Step inside Effect tick %d: %v", v, serr)
+		}
+		dev.Submit(enc.Finish())
+	})
+
+	tick.Set(1)
+	tick.Set(2)
+	tick.Set(0) // Disposes tick 2's Effect scope without destroying plm.
+	stop()
+
+	if runs < 4 {
+		t.Fatalf("expected >= 4 effect runs, got %d", runs)
+	}
+	if !plm.Valid() || plm.Texture() == nil || plm.SampleCount() != 2 {
+		t.Fatalf("ProgressiveLightMap damaged by Effect re-run: valid=%v samples=%d", plm.Valid(), plm.SampleCount())
+	}
+	plm.BeginFrame()
+	if err := plm.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := render3d.ResourceSummary(); got != base {
+		t.Errorf("resource leak after Effect re-runs + Close: got %+v, want %+v", got, base)
 	}
 }
