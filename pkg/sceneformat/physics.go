@@ -1242,6 +1242,9 @@ func (ps *PhysicsScene) buildObject2D(
 			if bo.Sprite == nil {
 				return &ComponentError{Object: o.ID, Component: Trigger2DComponentName, Field: "shape", Msg: `shape "sprite" requires a sprite on the object`}
 			}
+			if err := checkSpriteShapes(o.ID, Trigger2DComponentName, bo); err != nil {
+				return err
+			}
 			baseOffX := float32(resolved["offsetX"].(float64))
 			baseOffY := float32(resolved["offsetY"].(float64))
 			grp := newSpriteTriggerGroup(ps, o.ID, Trigger2DComponentName, layerMask, maskBits)
@@ -1346,7 +1349,10 @@ func (ps *PhysicsScene) buildObject2D(
 		if bo.Sprite == nil {
 			return &ComponentError{Object: o.ID, Component: Collider2DComponentName, Field: "shape", Msg: `shape "sprite" requires a sprite on the object`}
 		}
-		spriteShapes, offX, offY = buildSpriteWorldShapes(bo, baseOffX, baseOffY)
+		if err := checkSpriteShapes(o.ID, Collider2DComponentName, bo); err != nil {
+			return err
+		}
+		spriteShapes, offX, offY, _ = buildSpriteWorldShapes(bo, baseOffX, baseOffY)
 		if len(spriteShapes) > 0 {
 			shape = spriteShapes[0]
 		}
@@ -1428,7 +1434,7 @@ func (ps *PhysicsScene) buildObject2D(
 	if isSpriteShape {
 		rigidShape := shape
 		if kind == "dynamic" {
-			rigidShape = dynamicHullShape(spriteShapes)
+			rigidShape = dynamicSpriteShape(spriteShapes)
 		}
 		rb = physics.NewRigidBody(rigidShape, mass)
 		if kind == "dynamic" && !rigidShape.Empty() {
@@ -2569,7 +2575,7 @@ func (ps *PhysicsScene) Step(dt time.Duration) {
 			if b2.spriteShape {
 				wx, wy := originFromCentroid(b2.rigid.X, b2.rigid.Y, b2.rigid.Angle, b2.centroidLocalX, b2.centroidLocalY)
 				syncBuiltObject2D(b2.bo, wx, wy, b2.rigid.Angle)
-				shapes, offX, offY := buildSpriteWorldShapes(b2.bo, b2.baseOffsetX, b2.baseOffsetY)
+				shapes, offX, offY, _ := buildSpriteWorldShapes(b2.bo, b2.baseOffsetX, b2.baseOffsetY)
 				if len(shapes) > 0 {
 					b2.body.Shape = shapes[0]
 					ps.syncExtraBodies(b2, shapes[1:])
