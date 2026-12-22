@@ -169,6 +169,7 @@ func (ms *microsurface) sample(pos, fn math3d.Vec3, ior, occlusion float32, rng 
 	if rng.float32() >= ms.lambdaP {
 		s, vi = &ms.st, ms.vt
 	}
+	rng.open(setGlossy, 3)
 	w := math3d.Vec3One().Scale(1 / (1 - ms.pDiffuse))
 	var walk surface
 	for bounce := 0; ; bounce++ {
