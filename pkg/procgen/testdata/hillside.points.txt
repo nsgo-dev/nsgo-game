@@ -7,50 +7,50 @@ road-posts@5 post x=41838ada y=41861920 h=40842e6c rot=00000000 scale=3f800000 n
 road-posts@6 post x=4196269b y=419f6178 h=40987552 rot=00000000 scale=3f800000 n=(00000000,3f800000,00000000) # 18.769 19.923 4.764 0.00 1.000
 road-posts@7 post x=41aab5d0 y=41b997b5 h=40ae6e49 rot=00000000 scale=3f800000 n=(00000000,3f800000,00000000) # 21.339 23.199 5.451 0.00 1.000
 road-posts@8 post x=41c55a59 y=41d08c74 h=412ecfa8 rot=00000000 scale=3f800000 n=(00000000,3f800000,00000000) # 24.669 26.069 10.926 0.00 1.000
-trees@1,0-20 mesh:models/pine.glb x=4192607b y=3ff9160a h=40635969 rot=43765986 scale=3f608c43 n=(bde3106f,3f7e3ee8,bd176041) # 18.297 1.946 3.552 246.35 0.877
-trees@0,0-20 mesh:models/pine.glb x=410e73ee y=4007f616 h=3fe6aca8 rot=43b126ee scale=3f674b53 n=(bde3106d,3f7e3ee8,bd17604d) # 8.903 2.124 1.802 354.30 0.903
-trees@1,0-37 mesh:models/pine.glb x=418c7363 y=4026572e h=405d1288 rot=438bd12c scale=3f89325a n=(bde3106d,3f7e3ee8,bd176059) # 17.556 2.599 3.454 279.63 1.072
-trees@0,0-22 mesh:models/pine.glb x=4102217b y=404fa53e h=3fdd26e1 rot=437e420e scale=3f9e6e68 n=(bde3106d,3f7e3ee8,bd17604d) # 8.133 3.244 1.728 254.26 1.238
-trees@0,0-10 mesh:models/oak.glb x=41735944 y=40733fcd h=4045b6f1 rot=437d1e29 scale=3f9e1337 n=(bde3106d,3f7e3ee8,bd176059) # 15.209 3.801 3.089 253.12 1.235
-trees@0,0-41 mesh:models/oak.glb x=40ffc3fe y=4080d9fc h=3fe0097e rot=438bce46 scale=3f6b9460 n=(bde3106f,3f7e3ee8,bd176041) # 7.993 4.027 1.750 279.61 0.920
-trees@0,0-12 mesh:models/pine.glb x=40e531f9 y=409cd19d h=3fd319e3 rot=431190d8 scale=3f89636f n=(bde3106f,3f7e3ee8,bd176041) # 7.162 4.901 1.649 145.57 1.073
-trees@1,0-61 mesh:models/oak.glb x=41aca994 y=40c79afd h=408df8df rot=4396eaee scale=3f8ab409 n=(bde3107a,3f7e3ee8,bd176059) # 21.583 6.238 4.437 301.84 1.084
-trees@1,0-2 mesh:models/oak.glb x=41a63287 y=4100a721 h=408cbaca rot=4397af33 scale=3f648112 n=(bde31079,3f7e3ee8,bd176041) # 20.775 8.041 4.398 303.37 0.893
-trees@0,0-6 mesh:models/pine.glb x=4094d9b4 y=412a46c2 h=3fc4c6a9 rot=42bfaf20 scale=3f530d7d n=(bde31073,3f7e3ee8,bd17604d) # 4.652 10.642 1.537 95.84 0.824
-trees@0,0-19 mesh:models/oak.glb x=40ff959e y=4135aefd h=400d43db rot=42989b4e scale=3f6eb4cd n=(bde31073,3f7e3ee8,bd17604d) # 7.987 11.355 2.207 76.30 0.932
-trees@1,0-30 mesh:models/pine.glb x=418d3625 y=415e10c6 h=4085aab4 rot=42f84a62 scale=3f8112bf n=(bde3106f,3f7e3ee8,bd176041) # 17.651 13.879 4.177 124.15 1.008
-trees@0,0-36 mesh:models/pine.glb x=4120e992 y=4165e52a h=40322878 rot=436e1e17 scale=3f7e58e6 n=(bde3106f,3f7e3ee8,bd176041) # 10.057 14.368 2.784 238.12 0.994
-trees@1,0-3 mesh:models/pine.glb x=41a2330e y=417367b4 h=40981341 rot=43830fef scale=3f8130ac n=(bde3106f,3f7e3ee8,bd176041) # 20.275 15.213 4.752 262.12 1.009
-trees@0,0-13 mesh:models/pine.glb x=410b50ca y=417fd64c h=4028722a rot=43834dd8 scale=3f624b5b n=(bde3106f,3f7e3ee8,bd176041) # 8.707 15.990 2.632 262.61 0.884
-trees@0,1-19 mesh:models/pine.glb x=4139a227 y=418d3388 h=4051d362 rot=43ade3e5 scale=3f95e564 n=(bde3106f,3f7e3ee8,bd176041) # 11.602 17.650 3.279 347.78 1.171
-trees@1,1-27 mesh:models/oak.glb x=41a2cf32 y=4190a1b3 h=409e43d2 rot=41ca51d2 scale=3f83b692 n=(bde31079,3f7e3ee8,bd176041) # 20.351 18.079 4.946 25.29 1.029
-trees@0,1-57 mesh:models/oak.glb x=41046498 y=4193d96d h=402d3829 rot=42deb9c9 scale=3f985872 n=(bde3106f,3f7e3ee8,bd176041) # 8.275 18.481 2.707 111.36 1.190
-trees@1,1-38 mesh:models/pine.glb x=41a3af57 y=4193ebf1 h=409fbe7e rot=43a5d615 scale=3f617185 n=(bde31079,3f7e3ee8,bd176041) # 20.461 18.490 4.992 331.67 0.881
-trees@0,1-27 mesh:models/pine.glb x=40bfc699 y=4195a195 h=4012bb44 rot=431ab80e scale=3f7da5a1 n=(bde31073,3f7e3ee8,bd17604d) # 5.993 18.704 2.293 154.72 0.991
-trees@0,1-50 mesh:models/pine.glb x=40f33e54 y=419b1c6a h=4028c595 rot=4390421d scale=3f5527a9 n=(bde3106f,3f7e3ee8,bd176041) # 7.601 19.389 2.637 288.52 0.833
-trees@0,1-61 mesh:models/pine.glb x=41426be1 y=419b28fe h=405f6568 rot=4202f12d scale=3fa4dfbd n=(bde3107a,3f7e3ee8,bd176059) # 12.151 19.395 3.491 32.74 1.288
-trees@0,1-56 mesh:models/pine.glb x=415e1a3e y=419babc3 h=40746991 rot=40cee2d9 scale=3f6eada6 n=(bde3106f,3f7e3ee8,bd176041) # 13.881 19.459 3.819 6.47 0.932
-trees@1,1-45 mesh:models/pine.glb x=41adf87c y=419efb10 h=40aa3921 rot=435193bb scale=3f54f37a n=(bde31079,3f7e3ee8,bd176041) # 21.746 19.873 5.319 209.58 0.832
-trees@0,1-4 mesh:models/oak.glb x=4091177e y=41b0b039 h=400ec0ec rot=4315c7a4 scale=3f81480e n=(bde3106d,3f7e3ee8,bd17604d) # 4.534 22.086 2.231 149.78 1.010
-trees@0,1-6 mesh:models/pine.glb x=4004fe24 y=41d236a4 h=40020afa rot=413e963c scale=3f9e7776 n=(bde3106f,3f7e3ee8,bd176041) # 2.078 26.277 2.032 11.91 1.238
-trees@0,1-49 mesh:models/oak.glb x=40ac57a9 y=41d75bb2 h=402c4eb8 rot=420871e7 scale=3f9312f0 n=(bde3106f,3f7e3ee8,bd176041) # 5.386 26.920 2.692 34.11 1.149
-trees@0,1-18 mesh:models/pine.glb x=3f89e8e5 y=41d906f0 h=3ff2e29b rot=435eb690 scale=3fa3c7d3 n=(bde31073,3f7e3ee8,bd176041) # 1.077 27.128 1.898 222.71 1.280
-trees@1,1-40 mesh:models/pine.glb x=41851895 y=41da538d h=409a6754 rot=430575b1 scale=3f709283 n=(bde31063,3f7e3ee9,bd176042) # 16.637 27.291 4.825 133.46 0.940
-trees@1,1-26 mesh:models/oak.glb x=4182928f y=41de7e68 h=40998d86 rot=43038911 scale=3f9aea2d n=(bde31063,3f7e3ee9,bd176042) # 16.322 27.812 4.799 131.54 1.210
-trees@0,1-40 mesh:models/oak.glb x=417c34d1 y=41dee0e0 h=40964c07 rot=41b634a3 scale=3f8f3d21 n=(bde31079,3f7e3ee8,bd176041) # 15.763 27.860 4.697 22.78 1.119
-trees@0,1-62 mesh:models/pine.glb x=402a1f33 y=41e35a08 h=401192dd rot=439687a3 scale=3f9d5ba1 n=(bde3106f,3f7e3ee8,bd176041) # 2.658 28.419 2.275 301.06 1.229
-trees@1,1-55 mesh:models/pine.glb x=4193418b y=41e64afa h=40a803e6 rot=42dfcc1d scale=3f5ea241 n=(bde31079,3f7e3ee8,bd176041) # 18.407 28.787 5.250 111.90 0.870
-trees@0,1-2 mesh:models/oak.glb x=40f2c077 y=41e67681 h=404e436d rot=42d6163c scale=3f74eb7e n=(bde3106d,3f7e3ee8,bd176059) # 7.586 28.808 3.223 107.04 0.957
-trees@0,1-30 mesh:models/pine.glb x=40e0c652 y=41e95697 h=4048f5aa rot=4389e1bc scale=3f8cf741 n=(bde3106d,3f7e3ee8,bd176059) # 7.024 29.167 3.140 275.76 1.101
-trees@1,1-53 mesh:models/pine.glb x=41874255 y=41eaebe4 h=40a02cb8 rot=43af6e83 scale=3f6e1b75 n=(bde31063,3f7e3ee9,bd176042) # 16.907 29.365 5.005 350.86 0.930
-trees@0,1-24 mesh:models/pine.glb x=40607b35 y=41ef4e66 h=4021be4c rot=43aecda0 scale=3f84161c n=(bde3106f,3f7e3ee8,bd176041) # 3.508 29.913 2.527 349.61 1.032
-trees@0,1-15 mesh:models/pine.glb x=4148ecb5 y=41f12bac h=4087a3af rot=432a3ca6 scale=3f5eea59 n=(bde3106f,3f7e3ee8,bd176041) # 12.558 30.146 4.239 170.24 0.871
-trees@0,1-53 mesh:models/pine.glb x=41261a52 y=41f3c428 h=407675d1 rot=437efabd scale=3fa602fb n=(bde31079,3f7e3ee8,bd176041) # 10.381 30.471 3.851 254.98 1.297
-trees@0,1-20 mesh:models/oak.glb x=4090d91e y=41f591e0 h=40311a5b rot=43621064 scale=3fa2ac76 n=(bde3107a,3f7e3ee8,bd176059) # 4.527 30.696 2.767 226.06 1.271
-trees@0,1-11 mesh:models/pine.glb x=416bbf98 y=41f856e3 h=40967d92 rot=4325346a scale=3f7681ac n=(bde3106d,3f7e3ee8,bd176059) # 14.734 31.042 4.703 165.20 0.963
-trees@0,1-37 mesh:models/pine.glb x=41418de6 y=41fc6ca0 h=4087b05e rot=4122b973 scale=3f876f92 n=(bde3106f,3f7e3ee8,bd176041) # 12.097 31.553 4.240 10.17 1.058
-trees@0,1-55 mesh:models/pine.glb x=4030dba3 y=41fcd753 h=401f94d8 rot=435d908b scale=3f855a56 n=(bde3106d,3f7e3ee8,bd176059) # 2.763 31.605 2.493 221.56 1.042
-trees@1,1-56 mesh:models/pine.glb x=4195b36f y=41ff6b7b h=40b02173 rot=43659a60 scale=3f94422f n=(bde31063,3f7e3ee9,bd176042) # 18.713 31.927 5.504 229.60 1.158
+trees@1,0-20 mesh:models/pine.glb x=4192607b y=3ff9160a h=40635969 rot=43765986 scale=3f608c43 n=(bde3106f,3f7e3ee8,bd176041) tilt=40ce18c7 axis=43133e8c dh=bdec90fb # 18.297 1.946 3.552 246.35 0.877
+trees@0,0-20 mesh:models/pine.glb x=410e73ee y=4007f616 h=3fe6aca8 rot=43b126ee scale=3f674b53 n=(bde3106d,3f7e3ee8,bd17604d) tilt=40c40ee1 axis=41e0d994 dh=bd93a0e8 # 8.903 2.124 1.802 354.30 0.903
+trees@1,0-37 mesh:models/pine.glb x=418c7363 y=4026572e h=405d1288 rot=438bd12c scale=3f89325a n=(bde3106d,3f7e3ee8,bd176059) tilt=400c857d axis=438616aa dh=ba7a845a # 17.556 2.599 3.454 279.63 1.072
+trees@0,0-22 mesh:models/pine.glb x=4102217b y=404fa53e h=3fdd26e1 rot=437e420e scale=3f9e6e68 n=(bde3106d,3f7e3ee8,bd17604d) tilt=3cac6a9e axis=4282ffd7 dh=bc2dff85 # 8.133 3.244 1.728 254.26 1.238
+trees@0,0-10 mesh:models/oak.glb x=41735944 y=40733fcd h=4045b6f1 rot=437d1e29 scale=3f9e1337 n=(bde3106d,3f7e3ee8,bd176059) tilt=405f9dd1 axis=43528f30 dh=bd8657ce # 15.209 3.801 3.089 253.12 1.235
+trees@0,0-41 mesh:models/oak.glb x=40ffc3fe y=4080d9fc h=3fe0097e rot=438bce46 scale=3f6b9460 n=(bde3106f,3f7e3ee8,bd176041) tilt=409566e8 axis=41beebc4 dh=bc89b529 # 7.993 4.027 1.750 279.61 0.920
+trees@0,0-12 mesh:models/pine.glb x=40e531f9 y=409cd19d h=3fd319e3 rot=431190d8 scale=3f89636f n=(bde3106f,3f7e3ee8,bd176041) tilt=3c36e543 axis=425efc1f dh=be05b100 # 7.162 4.901 1.649 145.57 1.073
+trees@1,0-61 mesh:models/oak.glb x=41aca994 y=40c79afd h=408df8df rot=4396eaee scale=3f8ab409 n=(bde3107a,3f7e3ee8,bd176059) tilt=405cdbbd axis=43aa6a24 dh=be31cefb # 21.583 6.238 4.437 301.84 1.084
+trees@1,0-2 mesh:models/oak.glb x=41a63287 y=4100a721 h=408cbaca rot=4397af33 scale=3f648112 n=(bde31079,3f7e3ee8,bd176041) tilt=4040fc90 axis=439873ea dh=be43afe2 # 20.775 8.041 4.398 303.37 0.893
+trees@0,0-6 mesh:models/pine.glb x=4094d9b4 y=412a46c2 h=3fc4c6a9 rot=42bfaf20 scale=3f530d7d n=(bde31073,3f7e3ee8,bd17604d) tilt=408c6230 axis=43045abe dh=bd1affac # 4.652 10.642 1.537 95.84 0.824
+trees@0,0-19 mesh:models/oak.glb x=40ff959e y=4135aefd h=400d43db rot=42989b4e scale=3f6eb4cd n=(bde31073,3f7e3ee8,bd17604d) tilt=403a7515 axis=435e6660 dh=be0fe987 # 7.987 11.355 2.207 76.30 0.932
+trees@1,0-30 mesh:models/pine.glb x=418d3625 y=415e10c6 h=4085aab4 rot=42f84a62 scale=3f8112bf n=(bde3106f,3f7e3ee8,bd176041) tilt=40bf7c08 axis=43afc589 dh=bd8f5f81 # 17.651 13.879 4.177 124.15 1.008
+trees@0,0-36 mesh:models/pine.glb x=4120e992 y=4165e52a h=40322878 rot=436e1e17 scale=3f7e58e6 n=(bde3106f,3f7e3ee8,bd176041) tilt=402b4fbb axis=43913624 dh=bcce6048 # 10.057 14.368 2.784 238.12 0.994
+trees@1,0-3 mesh:models/pine.glb x=41a2330e y=417367b4 h=40981341 rot=43830fef scale=3f8130ac n=(bde3106f,3f7e3ee8,bd176041) tilt=407461a0 axis=43b2d9da dh=bc28d593 # 20.275 15.213 4.752 262.12 1.009
+trees@0,0-13 mesh:models/pine.glb x=410b50ca y=417fd64c h=4028722a rot=43834dd8 scale=3f624b5b n=(bde3106f,3f7e3ee8,bd176041) tilt=40c0cd9a axis=438e057e dh=bd9729b9 # 8.707 15.990 2.632 262.61 0.884
+trees@0,1-19 mesh:models/pine.glb x=4139a227 y=418d3388 h=4051d362 rot=43ade3e5 scale=3f95e564 n=(bde3106f,3f7e3ee8,bd176041) tilt=3f34d8da axis=4262fb07 dh=bdcbdb45 # 11.602 17.650 3.279 347.78 1.171
+trees@1,1-27 mesh:models/oak.glb x=41a2cf32 y=4190a1b3 h=409e43d2 rot=41ca51d2 scale=3f83b692 n=(bde31079,3f7e3ee8,bd176041) tilt=40a18192 axis=4358dd82 dh=bdf03f33 # 20.351 18.079 4.946 25.29 1.029
+trees@0,1-57 mesh:models/oak.glb x=41046498 y=4193d96d h=402d3829 rot=42deb9c9 scale=3f985872 n=(bde3106f,3f7e3ee8,bd176041) tilt=40e6a02f axis=434fa694 dh=be0a17e2 # 8.275 18.481 2.707 111.36 1.190
+trees@1,1-38 mesh:models/pine.glb x=41a3af57 y=4193ebf1 h=409fbe7e rot=43a5d615 scale=3f617185 n=(bde31079,3f7e3ee8,bd176041) tilt=40a3cd11 axis=43629a97 dh=be3d14b2 # 20.461 18.490 4.992 331.67 0.881
+trees@0,1-27 mesh:models/pine.glb x=40bfc699 y=4195a195 h=4012bb44 rot=431ab80e scale=3f7da5a1 n=(bde31073,3f7e3ee8,bd17604d) tilt=40eb07c3 axis=4303e132 dh=be3bfd17 # 5.993 18.704 2.293 154.72 0.991
+trees@0,1-50 mesh:models/pine.glb x=40f33e54 y=419b1c6a h=4028c595 rot=4390421d scale=3f5527a9 n=(bde3106f,3f7e3ee8,bd176041) tilt=40ac3478 axis=43392db6 dh=bddfa3ae # 7.601 19.389 2.637 288.52 0.833
+trees@0,1-61 mesh:models/pine.glb x=41426be1 y=419b28fe h=405f6568 rot=4202f12d scale=3fa4dfbd n=(bde3107a,3f7e3ee8,bd176059) tilt=3d45ca2e axis=42bbc1ea dh=bca41364 # 12.151 19.395 3.491 32.74 1.288
+trees@0,1-56 mesh:models/pine.glb x=415e1a3e y=419babc3 h=40746991 rot=40cee2d9 scale=3f6eada6 n=(bde3106f,3f7e3ee8,bd176041) tilt=407bc97a axis=433bb174 dh=bd856172 # 13.881 19.459 3.819 6.47 0.932
+trees@1,1-45 mesh:models/pine.glb x=41adf87c y=419efb10 h=40aa3921 rot=435193bb scale=3f54f37a n=(bde31079,3f7e3ee8,bd176041) tilt=3e649823 axis=426289f9 dh=bb927529 # 21.746 19.873 5.319 209.58 0.832
+trees@0,1-4 mesh:models/oak.glb x=4091177e y=41b0b039 h=400ec0ec rot=4315c7a4 scale=3f81480e n=(bde3106d,3f7e3ee8,bd17604d) tilt=40ef4ed8 axis=4299dd92 dh=bd28d665 # 4.534 22.086 2.231 149.78 1.010
+trees@0,1-6 mesh:models/pine.glb x=4004fe24 y=41d236a4 h=40020afa rot=413e963c scale=3f9e7776 n=(bde3106f,3f7e3ee8,bd176041) tilt=40586ce9 axis=438bba9a dh=bbb7b8e7 # 2.078 26.277 2.032 11.91 1.238
+trees@0,1-49 mesh:models/oak.glb x=40ac57a9 y=41d75bb2 h=402c4eb8 rot=420871e7 scale=3f9312f0 n=(bde3106f,3f7e3ee8,bd176041) tilt=3fffc0fa axis=41552570 dh=bd1ef3d8 # 5.386 26.920 2.692 34.11 1.149
+trees@0,1-18 mesh:models/pine.glb x=3f89e8e5 y=41d906f0 h=3ff2e29b rot=435eb690 scale=3fa3c7d3 n=(bde31073,3f7e3ee8,bd176041) tilt=40d091bf axis=434890da dh=be116277 # 1.077 27.128 1.898 222.71 1.280
+trees@1,1-40 mesh:models/pine.glb x=41851895 y=41da538d h=409a6754 rot=430575b1 scale=3f709283 n=(bde31063,3f7e3ee9,bd176042) tilt=40bc06a4 axis=435b42b0 dh=be37ce4e # 16.637 27.291 4.825 133.46 0.940
+trees@1,1-26 mesh:models/oak.glb x=4182928f y=41de7e68 h=40998d86 rot=43038911 scale=3f9aea2d n=(bde31063,3f7e3ee9,bd176042) tilt=409d713a axis=43118477 dh=bd95c1bb # 16.322 27.812 4.799 131.54 1.210
+trees@0,1-40 mesh:models/oak.glb x=417c34d1 y=41dee0e0 h=40964c07 rot=41b634a3 scale=3f8f3d21 n=(bde31079,3f7e3ee8,bd176041) tilt=4048e1af axis=43396aa3 dh=be1c4755 # 15.763 27.860 4.697 22.78 1.119
+trees@0,1-62 mesh:models/pine.glb x=402a1f33 y=41e35a08 h=401192dd rot=439687a3 scale=3f9d5ba1 n=(bde3106f,3f7e3ee8,bd176041) tilt=40966203 axis=42bf611a dh=be068090 # 2.658 28.419 2.275 301.06 1.229
+trees@1,1-55 mesh:models/pine.glb x=4193418b y=41e64afa h=40a803e6 rot=42dfcc1d scale=3f5ea241 n=(bde31079,3f7e3ee8,bd176041) tilt=40ce48ba axis=43785d5e dh=bdc2aec2 # 18.407 28.787 5.250 111.90 0.870
+trees@0,1-2 mesh:models/oak.glb x=40f2c077 y=41e67681 h=404e436d rot=42d6163c scale=3f74eb7e n=(bde3106d,3f7e3ee8,bd176059) tilt=4063da43 axis=4305a9a6 dh=bd923fba # 7.586 28.808 3.223 107.04 0.957
+trees@0,1-30 mesh:models/pine.glb x=40e0c652 y=41e95697 h=4048f5aa rot=4389e1bc scale=3f8cf741 n=(bde3106d,3f7e3ee8,bd176059) tilt=402c8c66 axis=4378eee0 dh=bd860588 # 7.024 29.167 3.140 275.76 1.101
+trees@1,1-53 mesh:models/pine.glb x=41874255 y=41eaebe4 h=40a02cb8 rot=43af6e83 scale=3f6e1b75 n=(bde31063,3f7e3ee9,bd176042) tilt=40bdd37d axis=431ee5f7 dh=bc420891 # 16.907 29.365 5.005 350.86 0.930
+trees@0,1-24 mesh:models/pine.glb x=40607b35 y=41ef4e66 h=4021be4c rot=43aecda0 scale=3f84161c n=(bde3106f,3f7e3ee8,bd176041) tilt=40da4272 axis=43b0a280 dh=bdd993df # 3.508 29.913 2.527 349.61 1.032
+trees@0,1-15 mesh:models/pine.glb x=4148ecb5 y=41f12bac h=4087a3af rot=432a3ca6 scale=3f5eea59 n=(bde3106f,3f7e3ee8,bd176041) tilt=40f301d3 axis=4311c6eb dh=be3e6bae # 12.558 30.146 4.239 170.24 0.871
+trees@0,1-53 mesh:models/pine.glb x=41261a52 y=41f3c428 h=407675d1 rot=437efabd scale=3fa602fb n=(bde31079,3f7e3ee8,bd176041) tilt=40c4c404 axis=437b9507 dh=be018935 # 10.381 30.471 3.851 254.98 1.297
+trees@0,1-20 mesh:models/oak.glb x=4090d91e y=41f591e0 h=40311a5b rot=43621064 scale=3fa2ac76 n=(bde3107a,3f7e3ee8,bd176059) tilt=40dcd2d8 axis=4335b3e8 dh=be39ac2b # 4.527 30.696 2.767 226.06 1.271
+trees@0,1-11 mesh:models/pine.glb x=416bbf98 y=41f856e3 h=40967d92 rot=4325346a scale=3f7681ac n=(bde3106d,3f7e3ee8,bd176059) tilt=40444cd3 axis=42890f7e dh=be2b4962 # 14.734 31.042 4.703 165.20 0.963
+trees@0,1-37 mesh:models/pine.glb x=41418de6 y=41fc6ca0 h=4087b05e rot=4122b973 scale=3f876f92 n=(bde3106f,3f7e3ee8,bd176041) tilt=40a39769 axis=435bf1d5 dh=be224c40 # 12.097 31.553 4.240 10.17 1.058
+trees@0,1-55 mesh:models/pine.glb x=4030dba3 y=41fcd753 h=401f94d8 rot=435d908b scale=3f855a56 n=(bde3106d,3f7e3ee8,bd176059) tilt=40f2894a axis=43af29a6 dh=be15e0e6 # 2.763 31.605 2.493 221.56 1.042
+trees@1,1-56 mesh:models/pine.glb x=4195b36f y=41ff6b7b h=40b02173 rot=43659a60 scale=3f94422f n=(bde31063,3f7e3ee9,bd176042) tilt=4098d81e axis=43a741bb dh=bdc5d158 # 18.713 31.927 5.504 229.60 1.158
 flowers-0 tile:7 x=41800000 y=00000000 h=40400000 rot=00000000 scale=3f800000 n=(00000000,3f800000,00000000) # 16.000 0.000 3.000 0.00 1.000
 flowers-1 tile:7 x=00000000 y=41800000 h=3f800000 rot=00000000 scale=3f800000 n=(00000000,3f800000,00000000) # 0.000 16.000 1.000 0.00 1.000
 flowers-2 tile:7 x=41800000 y=41800000 h=40800000 rot=00000000 scale=3f800000 n=(00000000,3f800000,00000000) # 16.000 16.000 4.000 0.00 1.000

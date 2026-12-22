@@ -65,18 +65,22 @@ func formatFullPoints(points []procgen.PlacementPoint) string {
 		} else if pt.Tile != 0 {
 			target = fmt.Sprintf("tile:%d", pt.Tile)
 		}
-		fmt.Fprintf(&b, "%s %s x=%08x y=%08x h=%08x rot=%08x scale=%08x n=(%08x,%08x,%08x) # %.3f %.3f %.3f %.2f %.3f\n",
+		fmt.Fprintf(&b, "%s %s x=%08x y=%08x h=%08x rot=%08x scale=%08x n=(%08x,%08x,%08x)",
 			pt.ID, target,
 			math.Float32bits(pt.X), math.Float32bits(pt.Y), math.Float32bits(pt.Height),
 			math.Float32bits(pt.Rotation), math.Float32bits(pt.Scale),
 			math.Float32bits(pt.Normal.X), math.Float32bits(pt.Normal.Y), math.Float32bits(pt.Normal.Z),
-			pt.X, pt.Y, pt.Height, pt.Rotation, pt.Scale,
 		)
+		// Tilt and height offset are written only when set, so fixtures without them keep their lines.
+		if pt.Tilt != 0 || pt.TiltAxis != 0 || pt.HeightOffset != 0 {
+			fmt.Fprintf(&b, " tilt=%08x axis=%08x dh=%08x", math.Float32bits(pt.Tilt), math.Float32bits(pt.TiltAxis), math.Float32bits(pt.HeightOffset))
+		}
+		fmt.Fprintf(&b, " # %.3f %.3f %.3f %.2f %.3f\n", pt.X, pt.Y, pt.Height, pt.Rotation, pt.Scale)
 	}
 	return b.String()
 }
 
-// TestPlacementHillsideGolden pins every float32 bit of the hillside fixture (path, surface, height, slope, distanceTo, densityMap+noise, alignToNormal, mesh spawn, tile spawn).
+// TestPlacementHillsideGolden pins every float32 bit of the hillside fixture (path, surface, height, slope, distanceTo, densityMap+noise, alignToNormal, tilt, heightOffset, mesh spawn, tile spawn).
 func TestPlacementHillsideGolden(t *testing.T) {
 	data, err := os.ReadFile("testdata/canonical/hillside.placement.yaml")
 	if err != nil {
