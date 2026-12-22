@@ -13,15 +13,38 @@ import (
 const (
 	velocityResourceOwner   = "post_velocity"
 	velocityDrawUniformSize = 4*64 + 16 // 272 bytes (curr_vp, prev_vp, curr_model, prev_model, params)
-	velocityCamUniformSize  = 2*64 + 16 // 144 bytes (inv_vp, prev_vp, params)
+	velocityCamUniformSize  = 2*64 + 32 // 160 bytes (inv_vp, prev_vp, params, jitter_uv)
 	velocityRingDefaultCap  = 32
 	velocityMaxUnframedRet  = 32
 	velocityMaxCachedBGs    = 8
-
-	// velocityZeroEncodedByte is the exact byte representing 0.0 UV velocity in
-	// RGBA8Unorm-encoded velocity textures: enc = clamp(vel*(127/255) + 128/255, 0, 1).
-	velocityZeroEncodedByte = 128.0 / 255.0
 )
+
+// unjitteredCameraProjection returns cam's projection matrix with Jitter cleared
+// (preserving Projection.Region) together with the region-scaled clip-space NDC jitter
+// offset (+X right, +Y up) that cam.ProjMatrix() applies on top of it.
+func unjitteredCameraProjection(cam *scene3d.Camera) (unjitProj math3d.Mat4, jitterNDC math3d.Vec2) {
+	if cam == nil {
+		return math3d.Mat4Identity(), math3d.Vec2{}
+	}
+	unjit := cam.Projection
+	unjit.Jitter = math3d.Vec2{}
+	unjitProj = unjit.Matrix()
+
+	jx, jy := cam.Projection.Jitter.X, cam.Projection.Jitter.Y
+	if !finite(jx) {
+		jx = 0
+	}
+	if !finite(jy) {
+		jy = 0
+	}
+	sx, sy := float32(1), float32(1)
+	if r := cam.Projection.Region; !r.IsFull() && r.Validate() == nil {
+		sx = 1 / (r.MaxX - r.MinX)
+		sy = 1 / (r.MaxY - r.MinY)
+	}
+	jitterNDC = math3d.Vec2{X: jx * sx, Y: jy * sy}
+	return unjitProj, jitterNDC
+}
 
 // VelocityPassOptions configures [NewVelocityPass].
 type VelocityPassOptions struct {
@@ -64,7 +87,7 @@ struct VelocityDrawUniform {
 	prev_view_proj: mat4x4<f32>,
 	curr_model: mat4x4<f32>,
 	prev_model: mat4x4<f32>,
-	params: vec4<f32>, // x=encode_unorm8 (0/1), y=reversed_z (0/1), z=0, w=0
+	params: vec4<f32>, // x=encode_unorm8 (0/1), y=reversed_z (0/1), z=jitter_ndc.x, w=jitter_ndc.y
 }
 
 @group(0) @binding(0) var<uniform> u: VelocityDrawUniform;
@@ -88,7 +111,14 @@ fn vs_velocity_obj(in: VelVertexIn) -> VelVertexOut {
 	let prev_world = u.prev_model * vec4<f32>(in.pos, 1.0);
 	let curr_clip = u.curr_view_proj * curr_world;
 	let prev_clip = u.prev_view_proj * prev_world;
-	out.pos = curr_clip;
+	// Rasterize at the jittered clip position to match the jittered scene color/depth buffer,
+	// while interpolating unjittered curr_clip/prev_clip so screen-space velocity is jitter-free.
+	out.pos = vec4<f32>(
+		curr_clip.x + u.params.z * curr_clip.w,
+		curr_clip.y + u.params.w * curr_clip.w,
+		curr_clip.z,
+		curr_clip.w,
+	);
 	out.curr_clip = curr_clip;
 	out.prev_clip = prev_clip;
 	return out;
@@ -97,7 +127,7 @@ fn vs_velocity_obj(in: VelVertexIn) -> VelVertexOut {
 @fragment
 fn fs_velocity_obj(in: VelVertexOut) -> @location(0) vec4<f32> {
 	var vel = vec2<f32>(0.0, 0.0);
-	if (abs(in.curr_clip.w) > 1e-6 && abs(in.prev_clip.w) > 1e-6) {
+	if (in.curr_clip.w > 1e-5 && in.prev_clip.w > 1e-5) {
 		let curr_ndc = in.curr_clip.xy / in.curr_clip.w;
 		let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
 		let curr_uv = vec2<f32>(curr_ndc.x * 0.5 + 0.5, 0.5 - curr_ndc.y * 0.5);
@@ -124,7 +154,8 @@ const velocityCameraWGSL = postFullscreenVertexWGSL + `
 struct CameraVelocityUniform {
 	inv_view_proj: mat4x4<f32>,
 	prev_view_proj: mat4x4<f32>,
-	params: vec4<f32>, // x=encode_unorm8 (0/1), y=reversed_z (0/1), z=zero_sky (0/1), w=is_ortho (0/1)
+	params: vec4<f32>,    // x=encode_unorm8 (0/1), y=reversed_z (0/1), z=zero_sky (0/1), w=is_ortho (0/1)
+	jitter_uv: vec4<f32>, // xy=jitter_uv (dx/w, dy/h), zw=0
 }
 
 @group(0) @binding(0) var<uniform> u: CameraVelocityUniform;
@@ -143,7 +174,8 @@ fn fs_velocity_cam(in: PostVertexOut) -> @location(0) vec4<f32> {
 
 	var vel = vec2<f32>(0.0, 0.0);
 	if (!(is_sky && (zero_sky || is_ortho))) {
-		let ndc = vec4<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, d, 1.0);
+		let unjit_uv = clamp(in.uv - u.jitter_uv.xy, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+		let ndc = vec4<f32>(unjit_uv.x * 2.0 - 1.0, 1.0 - unjit_uv.y * 2.0, d, 1.0);
 		let world_h = u.inv_view_proj * ndc;
 
 		var reproj_h = world_h;
@@ -165,7 +197,7 @@ fn fs_velocity_cam(in: PostVertexOut) -> @location(0) vec4<f32> {
 			if (prev_clip.w > 1e-5) {
 				let prev_ndc = prev_clip.xy / prev_clip.w;
 				let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
-				vel = in.uv - prev_uv;
+				vel = unjit_uv - prev_uv;
 			}
 		}
 	}
@@ -246,6 +278,7 @@ type VelocityPass struct {
 	currViewProj math3d.Mat4
 	prevViewProj math3d.Mat4
 	invViewProj  math3d.Mat4
+	jitterNDC    math3d.Vec2
 	isOrtho      bool
 	hasCurr      bool
 
@@ -805,7 +838,9 @@ func (p *VelocityPass) SetZeroSkyVelocity(zero bool) {
 }
 
 // UpdateCamera advances previous/current unjittered view-projection matrices from cam
-// (using cam.FullViewProj() so sub-pixel TAA jitter is excluded from velocity vectors).
+// (preserving Projection.Region while excluding Jitter from velocity vectors, and retaining
+// the region-scaled jitter offset so geometry rasterization and camera depth reprojection
+// align cleanly with jittered scene buffers).
 func (p *VelocityPass) UpdateCamera(cam *scene3d.Camera) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: velocity pass is not valid", ErrInvalidPostProcess)
@@ -813,7 +848,7 @@ func (p *VelocityPass) UpdateCamera(cam *scene3d.Camera) error {
 	if cam == nil {
 		return fmt.Errorf("%w: nil camera", ErrInvalidPostProcess)
 	}
-	proj := cam.FullProjMatrix()
+	proj, jitterNDC := unjitteredCameraProjection(cam)
 	vp := proj.Mul(cam.ViewMatrix())
 	invVP, ok := vp.Inverse()
 	if !ok {
@@ -828,6 +863,7 @@ func (p *VelocityPass) UpdateCamera(cam *scene3d.Camera) error {
 	}
 	p.currViewProj = vp
 	p.invViewProj = invVP
+	p.jitterNDC = jitterNDC
 	p.isOrtho = ortho
 	p.reversedZ = revZ
 	return nil
@@ -849,6 +885,7 @@ func (p *VelocityPass) SetMatrices(currViewProj, prevViewProj math3d.Mat4, rever
 	p.currViewProj = currViewProj
 	p.prevViewProj = prevViewProj
 	p.invViewProj = invVP
+	p.jitterNDC = math3d.Vec2{}
 	p.reversedZ = reversedZ
 	p.isOrtho = currViewProj[3] == 0 && currViewProj[7] == 0 && currViewProj[11] == 0 && currViewProj[15] != 0
 	p.hasCurr = true
@@ -1002,8 +1039,8 @@ func (p *VelocityPass) RecordObjects(dev *gpu.Device, rec RenderPassRecorder, dr
 		postPutMat4(p.drawBuf[:], 192, prevModel)
 		postPutFloat32(p.drawBuf[:], 256, encodeU8)
 		postPutFloat32(p.drawBuf[:], 260, revFlag)
-		postPutFloat32(p.drawBuf[:], 264, 0)
-		postPutFloat32(p.drawBuf[:], 268, 0)
+		postPutFloat32(p.drawBuf[:], 264, p.jitterNDC.X)
+		postPutFloat32(p.drawBuf[:], 268, p.jitterNDC.Y)
 		dev.WriteBuffer(ringBuf, uint64(dynOff), p.drawBuf[:])
 
 		key := velocityBGKey{buf: ringBuf, bufEp: ringBuf.Epoch(), kind: 1}
@@ -1082,8 +1119,13 @@ func (p *VelocityPass) ComputeCameraVelocity(dev *gpu.Device, rec RenderPassReco
 	target := dstVel
 	if target == nil {
 		target = p.velRT.Color
-	} else if err := gtaoValidateColorTex("velocity destination", target, p.width, p.height, true); err != nil {
-		return err
+	} else {
+		if err := gtaoValidateColorTex("velocity destination", target, p.width, p.height, true); err != nil {
+			return err
+		}
+		if target.Desc().Format.IsSRGB() {
+			return fmt.Errorf("%w: velocity destination texture must not use sRGB format %s", ErrInvalidPostProcess, target.Desc().Format)
+		}
 	}
 
 	dstFmt := target.Desc().Format
@@ -1116,6 +1158,10 @@ func (p *VelocityPass) ComputeCameraVelocity(dev *gpu.Device, rec RenderPassReco
 	postPutFloat32(p.camBuf[:], 132, revFlag)
 	postPutFloat32(p.camBuf[:], 136, zeroSkyFlag)
 	postPutFloat32(p.camBuf[:], 140, orthoFlag)
+	postPutFloat32(p.camBuf[:], 144, p.jitterNDC.X*0.5)
+	postPutFloat32(p.camBuf[:], 148, -p.jitterNDC.Y*0.5)
+	postPutFloat32(p.camBuf[:], 152, 0)
+	postPutFloat32(p.camBuf[:], 156, 0)
 	dev.WriteBuffer(ringBuf, uint64(dynOff), p.camBuf[:])
 
 	key := velocityBGKey{

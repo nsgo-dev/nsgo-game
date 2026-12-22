@@ -134,6 +134,10 @@ type TAAPassOptions struct {
 	// TargetFormat selects the default output format when drawing to the swapchain (nil dstColor).
 	// FormatUndefined defaults to dev.SurfaceFormat() or FormatRGBA8Unorm.
 	TargetFormat gpu.TextureFormat
+	// ReversedZ enables reversed [1, 0] depth (near -> 1, far -> 0) for 3x3 closest-depth
+	// velocity dilation and disocclusion even when ApplyCamera is not called (e.g. standalone
+	// callers supplying an explicit VelocityPass texture).
+	ReversedZ bool
 	// Retained opts GPU resources into automatic recreation after device loss.
 	Retained bool
 	// Config sets initial TAA accumulation, clipping, and sharpening parameters.
@@ -181,20 +185,23 @@ fn taa_scrub(c: vec4<f32>) -> vec4<f32> {
 	return vec4<f32>(r, g, b, clamp(a, 0.0, 1.0));
 }
 
-fn taa_luma(c: vec3<f32>) -> f32 {
-	return max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+fn taa_max3(c: vec3<f32>) -> f32 {
+	return max(c.r, max(c.g, c.b));
 }
 
 fn taa_tonemap(c: vec4<f32>) -> vec4<f32> {
-	let l = taa_luma(c.rgb);
-	let inv = 1.0 / (1.0 + l);
+	// Max-channel Karis/Reinhard compression keeps every channel strictly in [0, m/(1+m)]
+	// so saturated HDR neighbors (e.g. bright blue beside bright green) can never exceed 1.0
+	// in inverse-tonemap space after YCoCg clipping.
+	let m = max(taa_max3(c.rgb), 0.0);
+	let inv = 1.0 / (1.0 + m);
 	return vec4<f32>(c.rgb * inv, c.a);
 }
 
 fn taa_inv_tonemap(c: vec4<f32>) -> vec4<f32> {
 	let rgb = max(c.rgb, vec3<f32>(0.0, 0.0, 0.0));
-	let l = taa_luma(rgb);
-	let inv = 1.0 / max(1.0 - l, 1e-4);
+	let m = min(taa_max3(rgb), 0.9999);
+	let inv = 1.0 / max(1.0 - m, 1e-4);
 	return vec4<f32>(rgb * inv, clamp(c.a, 0.0, 1.0));
 }
 
@@ -243,11 +250,11 @@ fn taa_world_from_h(wh: vec4<f32>) -> vec3<f32> {
 
 fn taa_encode_meta(view_depth: f32, age: f32, ndc_d: f32, sky_flag: f32, is_u8: bool) -> vec4<f32> {
 	if (is_u8) {
-		let d_enc = clamp(view_depth / (1.0 + view_depth), 0.0, 1.0);
+		let d_enc = clamp(max(view_depth, 0.0) / (1.0 + max(view_depth, 0.0)), 0.0, 1.0);
 		let a_enc = clamp(age / 64.0, 0.0, 1.0);
 		return vec4<f32>(d_enc, a_enc, clamp(ndc_d, 0.0, 1.0), sky_flag);
 	}
-	return vec4<f32>(clamp(view_depth, 0.0, 65000.0), age, ndc_d, sky_flag);
+	return vec4<f32>(clamp(view_depth, -65000.0, 65000.0), age, ndc_d, sky_flag);
 }
 
 fn taa_sample_catmull_rom(prev_uv: vec2<f32>) -> vec4<f32> {
@@ -325,6 +332,9 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 	var m2 = vec3<f32>(0.0, 0.0, 0.0);
 	var yc_min = vec3<f32>(1e9, 1e9, 1e9);
 	var yc_max = vec3<f32>(-1e9, -1e9, -1e9);
+	var rgb_min = vec3<f32>(1e9, 1e9, 1e9);
+	var rgb_max = vec3<f32>(0.0, 0.0, 0.0);
+	var max_tm_ch: f32 = 0.0;
 
 	var best_uv = uv;
 	var best_d = select(1.0, 0.0, is_rev);
@@ -332,6 +342,7 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 	var near_solid_d = best_d;
 	var near_solid_uv = uv;
 	var far_d = select(0.0, 1.0, is_rev);
+	var far_uv = uv;
 	var any_sky = false;
 	var any_solid = false;
 
@@ -354,6 +365,9 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 			m2 = m2 + yc * yc;
 			yc_min = min(yc_min, yc);
 			yc_max = max(yc_max, yc);
+			rgb_min = min(rgb_min, col_tm.rgb);
+			rgb_max = max(rgb_max, col_tm.rgb);
+			max_tm_ch = max(max_tm_ch, taa_max3(col_tm.rgb));
 
 			if (has_depth) {
 				let sd = textureSampleLevel(depth_tex, nearest_samp, tap_uv, 0);
@@ -365,6 +379,7 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 						near_solid_d = sd;
 						near_solid_uv = tap_uv;
 						far_d = sd;
+						far_uv = tap_uv;
 					} else {
 						let closer_solid = select(sd < near_solid_d, sd > near_solid_d, is_rev);
 						if (closer_solid) {
@@ -374,6 +389,7 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 						let farther = select(sd > far_d, sd < far_d, is_rev);
 						if (farther) {
 							far_d = sd;
+							far_uv = tap_uv;
 						}
 					}
 					any_solid = true;
@@ -399,12 +415,17 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 		if (!cur_is_sky) {
 			let cw = taa_world_from_h(taa_unproject_h(center_unjit_uv, center_d));
 			let cv = (u.curr_view * vec4<f32>(cw, 1.0)).xyz;
-			cur_view_depth = clamp(-cv.z, 1e-4, 65000.0);
+			if (is_ortho) {
+				cur_view_depth = clamp(-cv.z, -65000.0, 65000.0);
+			} else {
+				cur_view_depth = clamp(-cv.z, 1e-4, 65000.0);
+			}
 		}
 		if (any_solid) {
 			let near_unjit_uv = clamp(near_solid_uv - jitter_uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+			let far_unjit_uv = clamp(far_uv - jitter_uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
 			near_solid_world = taa_world_from_h(taa_unproject_h(near_unjit_uv, near_solid_d));
-			far_world = taa_world_from_h(taa_unproject_h(center_unjit_uv, far_d));
+			far_world = taa_world_from_h(taa_unproject_h(far_unjit_uv, far_d));
 		}
 	}
 
@@ -479,15 +500,23 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 		} else if (!any_sky && prev_is_sky) {
 			disoccluded = true;
 		} else if (any_solid && !prev_is_sky) {
-			if (has_reproj && has_prev_view && !meta_is_u8 && prev_depth > 1e-4) {
+			if (has_reproj && has_prev_view && !meta_is_u8 && (is_ortho || prev_depth > 1e-4)) {
 				let pv_near = (u.prev_view * vec4<f32>(near_solid_world, 1.0)).xyz;
 				let pv_far = (u.prev_view * vec4<f32>(far_world, 1.0)).xyz;
-				let z_near = clamp(-pv_near.z, 1e-4, 65000.0);
-				let z_far = clamp(-pv_far.z, 1e-4, 65000.0);
+				var z_near: f32;
+				var z_far: f32;
+				if (is_ortho) {
+					z_near = clamp(-pv_near.z, -65000.0, 65000.0);
+					z_far = clamp(-pv_far.z, -65000.0, 65000.0);
+				} else {
+					z_near = clamp(-pv_near.z, 1e-4, 65000.0);
+					z_far = clamp(-pv_far.z, 1e-4, 65000.0);
+				}
 				let lo_z = min(z_near, z_far);
 				let hi_z = max(z_near, z_far);
 				let dist_z = max(0.0, max(lo_z - prev_depth, prev_depth - hi_z));
-				let rel_dz = dist_z / max(lo_z, 0.1);
+				let scale_z = select(max(lo_z, 0.1), max(abs(lo_z), 1.0), is_ortho);
+				let rel_dz = dist_z / scale_z;
 				if (rel_dz > disocc_thresh) {
 					disoccluded = true;
 				}
@@ -504,7 +533,8 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 
 	var reactive: f32 = 0.0;
 	if (has_reactive) {
-		reactive = clamp(textureSampleLevel(reactive_tex, linear_samp, uv, 0.0).r, 0.0, 1.0);
+		let r_raw = textureSampleLevel(reactive_tex, linear_samp, uv, 0.0).r;
+		reactive = select(0.0, clamp(r_raw, 0.0, 1.0), r_raw >= 0.0 && r_raw < 1e20);
 	}
 
 	if (disoccluded || reactive >= 0.999) {
@@ -533,7 +563,8 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 
 	let hist_yc = taa_rgb_to_ycocg(hist_tm.rgb);
 	let clipped_yc = taa_clip_aabb(clip_lo, clip_hi, hist_yc);
-	let clipped_rgb = taa_ycocg_to_rgb(clipped_yc);
+	let safe_rgb_max = max(rgb_min, rgb_max);
+	let clipped_rgb = clamp(taa_ycocg_to_rgb(clipped_yc), rgb_min, safe_rgb_max);
 
 	let next_age = min(prev_age + 1.0, max_age);
 	var alpha = max(blend_factor, 1.0 / max(next_age, 1.0));
@@ -541,8 +572,14 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 	alpha = clamp(mix(alpha, 1.0, reactive), 0.01, 1.0);
 	let final_age = mix(next_age, 1.0, reactive);
 
+	var blended_rgb = mix(clipped_rgb, center_tm.rgb, alpha);
+	let max_cap = min(max_tm_ch, 0.9999);
+	let blend_max = taa_max3(blended_rgb);
+	if (blend_max > max_cap && blend_max > 1e-6) {
+		blended_rgb = blended_rgb * (max_cap / blend_max);
+	}
 	let blended_tm = vec4<f32>(
-		mix(clipped_rgb, center_tm.rgb, alpha),
+		blended_rgb,
 		mix(hist_tm.a, center_tm.a, alpha),
 	);
 	out.color = taa_inv_tonemap(blended_tm);
@@ -840,6 +877,7 @@ func NewTAAPass(cx *core.Scope, dev *gpu.Device, opts TAAPassOptions) (*TAAPass,
 		metaFormat:     metaFmt,
 		targetFormat:   targetFmt,
 		retained:       opts.Retained,
+		reversedZ:      opts.ReversedZ,
 		enabled:        true,
 		cfg:            opts.Config.normalized(),
 		outputMod:      outputMod,
@@ -1357,7 +1395,6 @@ func (p *TAAPass) BeginFrame() {
 	}
 	p.frameStarted = true
 	p.ringCursor = 0
-	p.camApplied = false
 	_ = p.drainRetired()
 }
 
@@ -1368,8 +1405,11 @@ func (p *TAAPass) ResetHistory() {
 		return
 	}
 	p.hasHistory = false
+	p.hasCamera = false
 	p.hasPrevCam = false
+	p.hasView = false
 	p.hasPrevView = false
+	p.camApplied = false
 }
 
 // SetDevice updates the active device pointer after a retained device-loss restoration.
@@ -1413,8 +1453,9 @@ func (p *TAAPass) ApplyJitter(cam *scene3d.Camera, frameIndex uint64) (dx, dy fl
 	return dx, dy
 }
 
-// ApplyCamera updates p's unjittered view-projection matrices, view matrix, reversed-Z mode,
-// and sub-pixel jitter from cam. Implements [PostComposer]'s optional camera hook.
+// ApplyCamera updates p's unjittered view-projection matrices (preserving Projection.Region),
+// view matrix, reversed-Z mode, and region-scaled sub-pixel jitter from cam. Implements
+// [PostComposer]'s optional camera hook.
 func (p *TAAPass) ApplyCamera(cam *scene3d.Camera) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: taa pass is not valid", ErrInvalidPostProcess)
@@ -1422,7 +1463,7 @@ func (p *TAAPass) ApplyCamera(cam *scene3d.Camera) error {
 	if cam == nil {
 		return nil
 	}
-	proj := cam.FullProjMatrix()
+	proj, jitterNDC := unjitteredCameraProjection(cam)
 	view := cam.ViewMatrix()
 	vp := proj.Mul(view)
 	invVP, ok := vp.Inverse()
@@ -1453,11 +1494,11 @@ func (p *TAAPass) ApplyCamera(cam *scene3d.Camera) error {
 	p.hasView = true
 	p.camApplied = true
 
-	// Recover pixel jitter from cam.Projection.Jitter (+X right, +Y up in NDC).
+	// Recover region-scaled pixel jitter from NDC offset (+X right, +Y up in NDC).
 	if p.width > 0 && p.height > 0 {
 		p.jitterPx = math3d.Vec2{
-			X: cam.Projection.Jitter.X * float32(p.width) * 0.5,
-			Y: -cam.Projection.Jitter.Y * float32(p.height) * 0.5,
+			X: jitterNDC.X * float32(p.width) * 0.5,
+			Y: -jitterNDC.Y * float32(p.height) * 0.5,
 		}
 	}
 	return nil
@@ -1628,6 +1669,9 @@ func (p *TAAPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, dep
 	if velocityTex != nil {
 		if err := gtaoValidateColorTex("velocity", velocityTex, p.width, p.height, false); err != nil {
 			return err
+		}
+		if velocityTex.Desc().Format.IsSRGB() {
+			return fmt.Errorf("%w: velocity texture must not use sRGB format %s", ErrInvalidPostProcess, velocityTex.Desc().Format)
 		}
 	}
 	if reactiveTex != nil {
@@ -1855,6 +1899,7 @@ func (p *TAAPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, dep
 	p.historyIdx = writeIdx
 	p.hasHistory = true
 	p.historyEpoch = histWrite.Epoch()
+	p.camApplied = false
 	return nil
 }
 
@@ -1871,29 +1916,41 @@ func (p *TAAPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 			return err
 		}
 	}
-	// If ApplyCamera was not called this frame, pull matrices from PostContext.Camera when present.
-	if !p.camApplied && ctx.Camera.Proj != (math3d.Mat4{}) && ctx.Camera.View != (math3d.Mat4{}) {
-		vp := ctx.Camera.Proj.Mul(ctx.Camera.View)
-		if invVP, ok := vp.Inverse(); ok {
-			if p.hasCamera {
-				p.prevViewProj = p.currViewProj
-			} else {
-				p.prevViewProj = vp
+	// If ApplyCamera was not called for this frame, pull unjittered projection and jitter from PostContext.Camera.
+	if !p.camApplied && ctx.Camera.View != (math3d.Mat4{}) {
+		proj := ctx.Camera.UnjitteredProj
+		if proj == (math3d.Mat4{}) {
+			proj = ctx.Camera.Proj
+		}
+		if proj != (math3d.Mat4{}) {
+			vp := proj.Mul(ctx.Camera.View)
+			if invVP, ok := vp.Inverse(); ok {
+				if p.hasCamera {
+					p.prevViewProj = p.currViewProj
+				} else {
+					p.prevViewProj = vp
+				}
+				if p.hasView {
+					p.prevView = p.currView
+				} else {
+					p.prevView = ctx.Camera.View
+				}
+				p.currViewProj = vp
+				p.invViewProj = invVP
+				p.currView = ctx.Camera.View
+				p.reversedZ = ctx.Camera.ReversedZ
+				p.isOrtho = ctx.Camera.Ortho
+				if p.width > 0 && p.height > 0 {
+					p.jitterPx = math3d.Vec2{
+						X: ctx.Camera.JitterNDC.X * float32(p.width) * 0.5,
+						Y: -ctx.Camera.JitterNDC.Y * float32(p.height) * 0.5,
+					}
+				}
+				p.hasCamera = true
+				p.hasPrevCam = true
+				p.hasView = true
+				p.hasPrevView = true
 			}
-			if p.hasView {
-				p.prevView = p.currView
-			} else {
-				p.prevView = ctx.Camera.View
-			}
-			p.currViewProj = vp
-			p.invViewProj = invVP
-			p.currView = ctx.Camera.View
-			p.reversedZ = ctx.Camera.ReversedZ
-			p.isOrtho = ctx.Camera.Ortho
-			p.hasCamera = true
-			p.hasPrevCam = true
-			p.hasView = true
-			p.hasPrevView = true
 		}
 	}
 	dstFmt := ctx.OutputFormat

@@ -108,6 +108,10 @@ type MotionBlurPassOptions struct {
 	// TargetFormat selects the default output format when drawing to the swapchain (nil dstColor).
 	// FormatUndefined defaults to dev.SurfaceFormat() or FormatRGBA8Unorm.
 	TargetFormat gpu.TextureFormat
+	// ReversedZ enables reversed [1, 0] depth (near -> 1, far -> 0) for bilateral soft-Z
+	// foreground protection even when ApplyCamera is not called (e.g. standalone callers
+	// supplying an explicit VelocityPass texture).
+	ReversedZ bool
 	// Retained opts GPU resources into automatic recreation after device loss.
 	Retained bool
 	// Config configures shutter intensity, sample count, velocity clamp, and depth softness.
@@ -203,7 +207,7 @@ fn mb_cam_vel_from_depth(uv: vec2<f32>, d: f32, is_rev: bool, is_ortho: bool) ->
 	);
 }
 
-fn mb_depth_metric(uv: vec2<f32>, d: f32, is_rev: bool, has_reproj: bool, has_view: bool) -> f32 {
+fn mb_depth_metric(uv: vec2<f32>, d: f32, is_rev: bool, is_ortho: bool, has_reproj: bool, has_view: bool) -> f32 {
 	let is_sky = select(d >= 0.999999, d <= 1e-7, is_rev);
 	if (has_reproj && has_view) {
 		if (is_sky) {
@@ -216,6 +220,9 @@ fn mb_depth_metric(uv: vec2<f32>, d: f32, is_rev: bool, has_reproj: bool, has_vi
 			w = select(-1e-12, 1e-12, w >= 0.0);
 		}
 		let vp = (u.curr_view * vec4<f32>(wh.xyz / w, 1.0)).xyz;
+		if (is_ortho) {
+			return clamp(-vp.z, -65000.0, 65000.0);
+		}
 		return clamp(-vp.z, 1e-4, 65000.0);
 	}
 	return select(d, 1.0 - d, is_rev);
@@ -284,7 +291,7 @@ fn fs_motion_blur(in: PostVertexOut) -> @location(0) vec4<f32> {
 	var z_c: f32 = 1.0;
 	if (has_depth) {
 		d_c = textureSampleLevel(depth_tex, nearest_samp, uv, 0);
-		z_c = mb_depth_metric(uv, d_c, is_rev, has_reproj, has_view);
+		z_c = mb_depth_metric(uv, d_c, is_rev, is_ortho, has_reproj, has_view);
 	}
 
 	var vel_c = vec2<f32>(0.0, 0.0);
@@ -329,7 +336,7 @@ fn fs_motion_blur(in: PostVertexOut) -> @location(0) vec4<f32> {
 
 	var soft_z = depth_soft;
 	if (has_reproj && has_view) {
-		soft_z = depth_soft * max(z_c, 0.25);
+		soft_z = depth_soft * max(abs(z_c), 0.25);
 	}
 
 	let center_w = select(1.0 / max(speed_c, 1.0), 1.0, speed_c < max(min_vel_px, 0.5));
@@ -354,7 +361,7 @@ fn fs_motion_blur(in: PostVertexOut) -> @location(0) vec4<f32> {
 		var d_s: f32 = d_c;
 		if (has_depth) {
 			d_s = textureSampleLevel(depth_tex, nearest_samp, tap_uv, 0);
-			let z_s = mb_depth_metric(tap_uv, d_s, is_rev, has_reproj, has_view);
+			let z_s = mb_depth_metric(tap_uv, d_s, is_rev, is_ortho, has_reproj, has_view);
 			f_w = mb_soft_depth(z_s, z_c, soft_z);
 			b_w = mb_soft_depth(z_c, z_s, soft_z);
 		}
@@ -535,6 +542,7 @@ func NewMotionBlurPass(cx *core.Scope, dev *gpu.Device, opts MotionBlurPassOptio
 		height:         opts.Height,
 		targetFormat:   targetFmt,
 		retained:       opts.Retained,
+		reversedZ:      opts.ReversedZ,
 		enabled:        true,
 		cfg:            cfg.normalized(),
 		mod:            mod,
@@ -926,7 +934,6 @@ func (p *MotionBlurPass) BeginFrame() {
 	}
 	p.frameStarted = true
 	p.ringCursor = 0
-	p.camApplied = false
 	_ = p.drainRetired()
 }
 
@@ -937,6 +944,8 @@ func (p *MotionBlurPass) ResetHistory() {
 	}
 	p.hasCamera = false
 	p.hasPrevCam = false
+	p.hasView = false
+	p.camApplied = false
 }
 
 // SetDevice updates the active device pointer after a retained device-loss restoration.
@@ -976,7 +985,7 @@ func (p *MotionBlurPass) ApplyCamera(cam *scene3d.Camera) error {
 	if cam == nil {
 		return nil
 	}
-	proj := cam.FullProjMatrix()
+	proj, _ := unjitteredCameraProjection(cam)
 	view := cam.ViewMatrix()
 	vp := proj.Mul(view)
 	invVP, ok := vp.Inverse()
@@ -1144,6 +1153,9 @@ func (p *MotionBlurPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcCol
 		if err := gtaoValidateColorTex("velocity", velocityTex, p.width, p.height, false); err != nil {
 			return err
 		}
+		if velocityTex.Desc().Format.IsSRGB() {
+			return fmt.Errorf("%w: velocity texture must not use sRGB format %s", ErrInvalidPostProcess, velocityTex.Desc().Format)
+		}
 	}
 	if dstColor != nil {
 		if err := gtaoValidateColorTex("destination", dstColor, p.width, p.height, true); err != nil {
@@ -1275,6 +1287,7 @@ func (p *MotionBlurPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcCol
 	pass.SetVertexBuffer(0, p.vb, 0)
 	pass.Draw(3, 0)
 	pass.End()
+	p.camApplied = false
 	return nil
 }
 
@@ -1291,22 +1304,28 @@ func (p *MotionBlurPass) Execute(rec RenderPassRecorder, ctx *PostContext) error
 			return err
 		}
 	}
-	if !p.camApplied && ctx.Camera.Proj != (math3d.Mat4{}) && ctx.Camera.View != (math3d.Mat4{}) {
-		vp := ctx.Camera.Proj.Mul(ctx.Camera.View)
-		if invVP, ok := vp.Inverse(); ok {
-			if p.hasCamera {
-				p.prevViewProj = p.currViewProj
-			} else {
-				p.prevViewProj = vp
+	if !p.camApplied && ctx.Camera.View != (math3d.Mat4{}) {
+		proj := ctx.Camera.UnjitteredProj
+		if proj == (math3d.Mat4{}) {
+			proj = ctx.Camera.Proj
+		}
+		if proj != (math3d.Mat4{}) {
+			vp := proj.Mul(ctx.Camera.View)
+			if invVP, ok := vp.Inverse(); ok {
+				if p.hasCamera {
+					p.prevViewProj = p.currViewProj
+				} else {
+					p.prevViewProj = vp
+				}
+				p.currViewProj = vp
+				p.invViewProj = invVP
+				p.currView = ctx.Camera.View
+				p.reversedZ = ctx.Camera.ReversedZ
+				p.isOrtho = ctx.Camera.Ortho
+				p.hasCamera = true
+				p.hasPrevCam = true
+				p.hasView = true
 			}
-			p.currViewProj = vp
-			p.invViewProj = invVP
-			p.currView = ctx.Camera.View
-			p.reversedZ = ctx.Camera.ReversedZ
-			p.isOrtho = ctx.Camera.Ortho
-			p.hasCamera = true
-			p.hasPrevCam = true
-			p.hasView = true
 		}
 	}
 	dstFmt := ctx.OutputFormat

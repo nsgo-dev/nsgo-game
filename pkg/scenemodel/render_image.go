@@ -989,7 +989,8 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, cam *scene3d.Camera, dof re
 		color = ir.hdrSSRRT.Color
 	}
 
-	// Lazily attach a persistent DepthOfFieldPostPass ahead of Bloom / AutoExposure / ToneMap.
+	// Lazily attach a persistent DepthOfFieldPostPass ahead of Bloom / AutoExposure / ToneMap
+	// and right after TAA (when enabled) so DoF and Bloom consume temporally antialiased HDR color.
 	if hasDOF {
 		if ir.hdrDoFPass == nil {
 			dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{
@@ -1004,7 +1005,11 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, cam *scene3d.Camera, dof re
 				return nil, err
 			}
 			ir.hdrDoFPass = render3d.NewDepthOfFieldPostPass(dofPass)
-			if err := post.Composer().InsertPass(0, ir.hdrDoFPass); err != nil {
+			insertIdx := 0
+			if taaIdx := composerPassIndex(post.Composer(), ir.hdrTAAPass); taaIdx >= 0 {
+				insertIdx = taaIdx + 1
+			}
+			if err := post.Composer().InsertPass(insertIdx, ir.hdrDoFPass); err != nil {
 				_ = dofPass.Close()
 				ir.hdrDoFPass = nil
 				return nil, err
@@ -1096,17 +1101,9 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, cam *scene3d.Camera, dof re
 			if err != nil {
 				return nil, err
 			}
-			insertIdx := composerPassIndex(post.Composer(), post.autoExpPass)
-			if insertIdx < 0 {
-				insertIdx = composerPassIndex(post.Composer(), post.tonemapPass)
-			}
-			if insertIdx < 0 {
-				insertIdx = composerPassIndex(post.Composer(), post.lens)
-			}
-			if insertIdx < 0 {
-				insertIdx = post.Composer().Len()
-			}
-			if err := post.Composer().InsertPass(insertIdx, taaPass); err != nil {
+			// Insert at index 0 (right after SSR, ahead of DoF, Bloom, AutoExposure, and ToneMap)
+			// so downstream HDR passes consume temporally antialiased radiance.
+			if err := post.Composer().InsertPass(0, taaPass); err != nil {
 				_ = taaPass.Close()
 				return nil, err
 			}

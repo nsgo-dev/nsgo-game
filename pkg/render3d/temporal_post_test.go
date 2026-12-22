@@ -1538,3 +1538,560 @@ func TestTemporalPassesPostComposerIntegration(t *testing.T) {
 		t.Errorf("PostComposer temporal chain leaked GPU resources: before=%+v after=%+v", before, after)
 	}
 }
+
+// ============================================================================
+// 7. Review Regression Tests (HDR Max-Channel, Negative-Near Ortho, PostComposer Order,
+//    Region/Jitter Alignment, sRGB Velocity Rejection, Standalone ReversedZ, Reactive NaN)
+// ============================================================================
+
+func TestTAAPassHDRSaturatedNeighborsNoBlowup(t *testing.T) {
+	const w, h = 32, 32
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// Adjacent saturated HDR blue (0, 0, 20) and bright green (0, 5, 0) plus a tiny shift between
+	// frames so YCoCg clipping actively clips history inside the 3x3 neighborhood.
+	makeHDRSplit := func(splitX int) *gpu.Texture {
+		tex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label: "taa.hdr.sat", Width: w, Height: h, MipLevels: 1,
+			Format: gpu.FormatRGBA16Float, Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture(hdr): %v", err)
+		}
+		buf := make([]byte, w*h*8)
+		for y := range h {
+			for x := range w {
+				var r, g, b float32
+				if x < splitX {
+					b = 20.0
+				} else {
+					g = 5.0
+				}
+				off := (y*w + x) * 8
+				binary.LittleEndian.PutUint16(buf[off+0:], float32ToHalf(r))
+				binary.LittleEndian.PutUint16(buf[off+2:], float32ToHalf(g))
+				binary.LittleEndian.PutUint16(buf[off+4:], float32ToHalf(b))
+				binary.LittleEndian.PutUint16(buf[off+6:], float32ToHalf(1.0))
+			}
+		}
+		dev.WriteTextureMip(tex, 0, 0, buf, w*8)
+		return tex
+	}
+
+	texA := makeHDRSplit(w / 2)
+	defer texA.Close()
+	texB := makeHDRSplit(w/2 + 1)
+	defer texB.Close()
+
+	dstRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "taa.hdr.sat.dst", Width: w, Height: h, ColorFormat: gpu.FormatRGBA16Float,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer dstRT.Close()
+
+	taa, err := render3d.NewTAAPass(nil, dev, render3d.TAAPassOptions{
+		Label: "taa.hdr.sat", Width: w, Height: h,
+		ColorFormat: gpu.FormatRGBA16Float, TargetFormat: gpu.FormatRGBA16Float,
+		Config: render3d.DefaultTAAConfig(),
+	})
+	if err != nil {
+		t.Fatalf("NewTAAPass: %v", err)
+	}
+	defer taa.Close()
+
+	for frame := range 6 {
+		src := texA
+		if frame%2 == 1 {
+			src = texB
+		}
+		taa.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := taa.Apply(dev, enc, src, nil, nil, dstRT.Color); err != nil {
+			t.Fatalf("TAAPass.Apply(%d): %v", frame, err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+	}
+
+	pixels := readTextureRGBA16F(t, dev, sr, dstRT.Color)
+	for i, px := range pixels {
+		for c := range 3 {
+			v := float64(px[c])
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < -1e-3 || v > 20.5 {
+				t.Fatalf("HDR saturated TAA pixel %d channel %d blew up: %v (full=%v)", i, c, v, px)
+			}
+		}
+	}
+	// Verify blue side stays bright blue (~20) and green side stays bright green (~5).
+	blueSide := pixels[(h/2)*w+4]
+	greenSide := pixels[(h/2)*w+(w-4)]
+	if blueSide[2] < 18.0 || greenSide[1] < 4.5 {
+		t.Errorf("HDR saturated interiors distorted: blue=%v green=%v", blueSide, greenSide)
+	}
+}
+
+func TestNegativeNearOrthoMotionBlurAndTAADisocclusion(t *testing.T) {
+	const w, h = 48, 48
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// Camera at Z=0 looking down -Z with Near=-10, Far=+10 so objects at worldZ=+5 (-vp.z=-5)
+	// and worldZ=+1 (-vp.z=-1) BOTH lie in the negative-depth [Near, 0] half-volume!
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 0}, 4, 1, -10, 10)
+	cam.MotionBlur = true
+
+	sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "negnear.scene", Width: w, Height: h, ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget(scene): %v", err)
+	}
+	defer sceneRT.Close()
+
+	outRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "negnear.out", Width: w, Height: h, ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget(out): %v", err)
+	}
+	defer outRT.Close()
+
+	drawHelper := newTemporalDrawHelper(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, false)
+	defer drawHelper.close()
+
+	// Foreground at worldZ=+5 (-vp.z = -5, closer to Near=-10); background at worldZ=+1 (-vp.z = -1).
+	fgMesh, err := render3d.UploadMesh(nil, dev, temporalQuadMesh(-0.15, -1.8, 0.15, 1.8, 5.0), render3d.MeshUpload{Label: "negnear.fg"})
+	if err != nil {
+		t.Fatalf("UploadMesh(fg): %v", err)
+	}
+	defer fgMesh.Close()
+	bgStripMesh, err := render3d.UploadMesh(nil, dev, temporalQuadMesh(-0.2, -1.8, 0.2, 1.8, 1.0), render3d.MeshUpload{Label: "negnear.bgstrip"})
+	if err != nil {
+		t.Fatalf("UploadMesh(bgstrip): %v", err)
+	}
+	defer bgStripMesh.Close()
+	bgFullMesh, err := render3d.UploadMesh(nil, dev, temporalQuadMesh(-2, -2, 2, 2, 1.0), render3d.MeshUpload{Label: "negnear.bgfull"})
+	if err != nil {
+		t.Fatalf("UploadMesh(bgfull): %v", err)
+	}
+	defer bgFullMesh.Close()
+
+	vp, err := render3d.NewVelocityPass(nil, dev, render3d.VelocityPassOptions{
+		Label: "negnear.vel", Width: w, Height: h,
+	})
+	if err != nil {
+		t.Fatalf("NewVelocityPass: %v", err)
+	}
+	defer vp.Close()
+
+	mb, err := render3d.NewMotionBlurPass(nil, dev, render3d.MotionBlurPassOptions{
+		Label: "negnear.mb", Width: w, Height: h, TargetFormat: gpu.FormatRGBA8Unorm,
+		Config: render3d.DefaultMotionBlurConfig(),
+	})
+	if err != nil {
+		t.Fatalf("NewMotionBlurPass: %v", err)
+	}
+	defer mb.Close()
+
+	// 1. MotionBlurPass: stationary green FG at worldZ=+5 in front of fast-moving red BG at worldZ=+1.
+	fgModel := math3d.Mat4Identity()
+	bgPrev := math3d.Translate(math3d.Vec3{X: -0.6})
+	bgCurr := math3d.Translate(math3d.Vec3{X: 0.15})
+
+	vp.BeginFrame()
+	if err := vp.UpdateCamera(cam); err != nil {
+		t.Fatalf("vp.UpdateCamera: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+		DepthStencil:     &gpu.DepthStencilAttachment{Texture: sceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+	})
+	drawHelper.draw(pass, bgStripMesh, cam.FullViewProj().Mul(bgCurr), [4]float32{1, 0, 0, 1})
+	drawHelper.draw(pass, fgMesh, cam.FullViewProj().Mul(fgModel), [4]float32{0, 1, 0, 1})
+	pass.End()
+	if err := vp.RecordObjects(dev, enc, []render3d.VelocityObjectDraw{
+		{Mesh: bgStripMesh, CurrModel: bgCurr, PrevModel: bgPrev},
+		{Mesh: fgMesh, CurrModel: fgModel, PrevModel: fgModel},
+	}); err != nil {
+		t.Fatalf("vp.RecordObjects: %v", err)
+	}
+	mb.BeginFrame()
+	if err := mb.ApplyCamera(cam); err != nil {
+		t.Fatalf("mb.ApplyCamera: %v", err)
+	}
+	if err := mb.Apply(dev, enc, sceneRT.Color, sceneRT.Depth, vp.Texture(), outRT.Color); err != nil {
+		t.Fatalf("mb.Apply: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+
+	mbCenter := readTextureRGBA8(t, dev, sr, outRT.Color).RGBAAt(w/2, h/2)
+	if mbCenter.G < 250 || mbCenter.R > 5 {
+		t.Errorf("negative-near ortho stationary FG bled moving BG: got %+v, want pure green (R<=5, G>=250)", mbCenter)
+	}
+
+	// 2. TAAPass: red FG box at worldZ=+5 jumps away uncovering dark BG at worldZ=+1 (both in [Near, 0]).
+	taa, err := render3d.NewTAAPass(nil, dev, render3d.TAAPassOptions{
+		Label: "negnear.taa", Width: w, Height: h, ColorFormat: gpu.FormatRGBA16Float, TargetFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewTAAPass: %v", err)
+	}
+	defer taa.Close()
+
+	prevFG := math3d.Mat4Identity()
+	for frame := range 4 {
+		currFG := math3d.Mat4Identity()
+		if frame == 3 {
+			currFG = math3d.Translate(math3d.Vec3{X: 1.2})
+		}
+		vp.BeginFrame()
+		taa.BeginFrame()
+		if err := vp.UpdateCamera(cam); err != nil {
+			t.Fatalf("vp.UpdateCamera: %v", err)
+		}
+		if err := taa.ApplyCamera(cam); err != nil {
+			t.Fatalf("taa.ApplyCamera: %v", err)
+		}
+		enc2 := dev.BeginEncoder()
+		drawHelper.reset()
+		p2 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+			DepthStencil:     &gpu.DepthStencilAttachment{Texture: sceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+		})
+		drawHelper.draw(p2, bgFullMesh, cam.FullViewProj(), [4]float32{0.05, 0.05, 0.08, 1})
+		drawHelper.draw(p2, fgMesh, cam.FullViewProj().Mul(currFG), [4]float32{1, 0, 0, 1})
+		p2.End()
+		if err := vp.RecordObjects(dev, enc2, []render3d.VelocityObjectDraw{
+			{Mesh: bgFullMesh, CurrModel: math3d.Mat4Identity(), PrevModel: math3d.Mat4Identity()},
+			{Mesh: fgMesh, CurrModel: currFG, PrevModel: prevFG},
+		}); err != nil {
+			t.Fatalf("vp.RecordObjects: %v", err)
+		}
+		if err := taa.Apply(dev, enc2, sceneRT.Color, sceneRT.Depth, vp.Texture(), outRT.Color); err != nil {
+			t.Fatalf("taa.Apply: %v", err)
+		}
+		dev.Submit(enc2.Finish())
+		sr.WaitIdle()
+		prevFG = currFG
+	}
+
+	uncovered := readTextureRGBA8(t, dev, sr, outRT.Color).RGBAAt(w/2, h/2)
+	if uncovered.R > 20 {
+		t.Errorf("negative-near ortho TAA disoccluded pixel has red ghosting: %+v (want R <= 20)", uncovered)
+	}
+}
+
+func TestPostComposerSetCameraBeforeBeginFrameAndJitteredStationary(t *testing.T) {
+	const w, h = 48, 48
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "order.scene", Width: w, Height: h, ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer sceneRT.Close()
+
+	outRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "order.out", Width: w, Height: h, ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer outRT.Close()
+
+	stripe, err := render3d.UploadMesh(nil, dev, temporalQuadMesh(-0.12, -1.8, 0.12, 1.8, 0), render3d.MeshUpload{Label: "order.stripe"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer stripe.Close()
+
+	drawHelper := newTemporalDrawHelper(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, false)
+	defer drawHelper.close()
+
+	// Part A: SetCamera BEFORE BeginFrame -> Execute must NOT double-advance prevViewProj!
+	compA, err := render3d.NewPostComposer(nil, dev, render3d.PostComposerOptions{
+		Label: "order.compA", Width: w, Height: h, HDRFormat: gpu.FormatRGBA8Unorm, LDRFormat: gpu.FormatRGBA8Unorm, OutputFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewPostComposer(A): %v", err)
+	}
+	defer compA.Close()
+	mbA, err := render3d.NewMotionBlurPass(nil, dev, render3d.MotionBlurPassOptions{
+		Width: w, Height: h, TargetFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewMotionBlurPass(A): %v", err)
+	}
+	if err := compA.AddPass(mbA); err != nil {
+		t.Fatalf("AddPass(mbA): %v", err)
+	}
+
+	cam0 := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Z: 5}, 4, 1, 0.1, 20)
+	cam0.MotionBlur = true
+	cam1 := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0.6, Z: 5}, 4, 1, 0.1, 20)
+	cam1.MotionBlur = true
+
+	for _, cam := range []*scene3d.Camera{cam0, cam1} {
+		// Deliberate order: SetCamera BEFORE BeginFrame!
+		if err := compA.SetCamera(cam); err != nil {
+			t.Fatalf("SetCamera: %v", err)
+		}
+		compA.BeginFrame()
+		enc := dev.BeginEncoder()
+		drawHelper.reset()
+		p := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+			DepthStencil:     &gpu.DepthStencilAttachment{Texture: sceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+		})
+		drawHelper.draw(p, stripe, cam.ViewProj(), [4]float32{1, 1, 1, 1})
+		p.End()
+		if err := compA.Execute(dev, enc, render3d.PostFrameInputs{
+			SceneColor: sceneRT.Color,
+			Depth:      sceneRT.Depth,
+			DstColor:   outRT.Color,
+			Camera:     render3d.PostCameraUniformsFromCamera(cam),
+		}); err != nil {
+			t.Fatalf("Execute(A): %v", err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+	}
+
+	imgA := readTextureRGBA8(t, dev, sr, outRT.Color)
+	blurred := 0
+	for x := 4; x < w-4; x++ {
+		if r := imgA.RGBAAt(x, h/2).R; r > 10 && r < 245 {
+			blurred++
+		}
+	}
+	if blurred < 2 {
+		t.Errorf("SetCamera->BeginFrame->Execute lost camera motion (double-advanced prevViewProj?): blurred=%d, want >= 2", blurred)
+	}
+
+	// Part B: Stationary camera with LARGE jitter through PostComposer WITHOUT SetCamera must produce ZERO spurious blur!
+	compB, err := render3d.NewPostComposer(nil, dev, render3d.PostComposerOptions{
+		Label: "order.compB", Width: w, Height: h, HDRFormat: gpu.FormatRGBA8Unorm, LDRFormat: gpu.FormatRGBA8Unorm, OutputFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewPostComposer(B): %v", err)
+	}
+	defer compB.Close()
+	mbB, err := render3d.NewMotionBlurPass(nil, dev, render3d.MotionBlurPassOptions{
+		Width: w, Height: h, TargetFormat: gpu.FormatRGBA8Unorm,
+		Config: render3d.MotionBlurConfig{Intensity: 4.0, MinVelocityPixels: 0.1, DisableMinVelocity: true, SampleCount: 9},
+	})
+	if err != nil {
+		t.Fatalf("NewMotionBlurPass(B): %v", err)
+	}
+	if err := compB.AddPass(mbB); err != nil {
+		t.Fatalf("AddPass(mbB): %v", err)
+	}
+
+	camStatic := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Z: 5}, 4, 1, 0.1, 20)
+	// Render unjittered stripe once into sceneRT, then run 3 frames with alternating huge jitter in PostCameraUniforms.
+	encSeed := dev.BeginEncoder()
+	drawHelper.reset()
+	pSeed := encSeed.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+		DepthStencil:     &gpu.DepthStencilAttachment{Texture: sceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+	})
+	drawHelper.draw(pSeed, stripe, camStatic.FullViewProj(), [4]float32{1, 1, 1, 1})
+	pSeed.End()
+	dev.Submit(encSeed.Finish())
+	sr.WaitIdle()
+	srcImg := readTextureRGBA8(t, dev, sr, sceneRT.Color)
+
+	for frame := range 3 {
+		jitCam := *camStatic
+		sign := float32(1)
+		if frame%2 == 1 {
+			sign = -1
+		}
+		jitCam.SetSubPixelJitter(sign*3.0, 0, w, h)
+		compB.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := compB.Execute(dev, enc, render3d.PostFrameInputs{
+			SceneColor: sceneRT.Color,
+			Depth:      sceneRT.Depth,
+			DstColor:   outRT.Color,
+			Camera:     render3d.PostCameraUniformsFromCamera(&jitCam),
+		}); err != nil {
+			t.Fatalf("Execute(B, %d): %v", frame, err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+	}
+
+	imgB := readTextureRGBA8(t, dev, sr, outRT.Color)
+	for i := range srcImg.Pix {
+		if srcImg.Pix[i] != imgB.Pix[i] {
+			t.Fatalf("stationary jittered PostComposer without SetCamera produced spurious blur at byte %d: got %d, want %d", i, imgB.Pix[i], srcImg.Pix[i])
+		}
+	}
+}
+
+func TestVelocityPassJitterAlignmentRegionSRGBRejectionAndReactiveNaN(t *testing.T) {
+	const w, h = 48, 48
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	wall, err := render3d.UploadMesh(nil, dev, temporalQuadMesh(-2, -2, 2, 2, 0), render3d.MeshUpload{Label: "align.wall"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer wall.Close()
+
+	// Cropped Region + large sub-pixel jitter on a STATIC camera must produce ZERO velocity
+	// in both RecordObjects and ComputeCameraVelocity!
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(60), 1, 0.1, 100)
+	cam.Projection.Region = scene3d.ProjectionRegion{MinX: 0.25, MinY: 0.25, MaxX: 0.75, MaxY: 0.75}
+	cam.SetSubPixelJitter(0.45, -0.35, float32(w*2), float32(h*2))
+
+	vp, err := render3d.NewVelocityPass(nil, dev, render3d.VelocityPassOptions{
+		Label: "align.vel", Width: w, Height: h, Format: gpu.FormatRGBA16Float,
+	})
+	if err != nil {
+		t.Fatalf("NewVelocityPass: %v", err)
+	}
+	defer vp.Close()
+
+	sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "align.scene", Width: w, Height: h, ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer sceneRT.Close()
+
+	drawHelper := newTemporalDrawHelper(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, false)
+	defer drawHelper.close()
+
+	for frame := range 2 {
+		c := *cam
+		if frame == 1 {
+			c.SetSubPixelJitter(-0.4, 0.3, float32(w*2), float32(h*2))
+		}
+		vp.BeginFrame()
+		if err := vp.UpdateCamera(&c); err != nil {
+			t.Fatalf("UpdateCamera(%d): %v", frame, err)
+		}
+		enc := dev.BeginEncoder()
+		drawHelper.reset()
+		p := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+			DepthStencil:     &gpu.DepthStencilAttachment{Texture: sceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+		})
+		drawHelper.draw(p, wall, c.ViewProj(), [4]float32{0.6, 0.6, 0.6, 1})
+		p.End()
+		if err := vp.RecordObjects(dev, enc, []render3d.VelocityObjectDraw{
+			{Mesh: wall, CurrModel: math3d.Mat4Identity(), PrevModel: math3d.Mat4Identity()},
+		}); err != nil {
+			t.Fatalf("RecordObjects(%d): %v", frame, err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+	}
+	objVel := readTextureRGBA16F(t, dev, sr, vp.Texture())[(h/2)*w+(w/2)]
+	if math.Abs(float64(objVel[0])) > 0.005 || math.Abs(float64(objVel[1])) > 0.005 {
+		t.Errorf("jittered Region static RecordObjects vel = %v, want (~0, ~0)", objVel)
+	}
+
+	encCam := dev.BeginEncoder()
+	if err := vp.ComputeCameraVelocity(dev, encCam, sceneRT.Depth, nil); err != nil {
+		t.Fatalf("ComputeCameraVelocity: %v", err)
+	}
+	dev.Submit(encCam.Finish())
+	sr.WaitIdle()
+	camVel := readTextureRGBA16F(t, dev, sr, vp.Texture())[(h/2)*w+(w/2)]
+	if math.Abs(float64(camVel[0])) > 0.005 || math.Abs(float64(camVel[1])) > 0.005 {
+		t.Errorf("jittered Region static ComputeCameraVelocity vel = %v, want (~0, ~0)", camVel)
+	}
+
+	// Reject sRGB velocity textures across VelocityPass, TAAPass, and MotionBlurPass.
+	srgbVelRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "align.srgbvel", Width: w, Height: h, ColorFormat: gpu.FormatRGBA8UnormSRGB,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget(srgbVel): %v", err)
+	}
+	defer srgbVelRT.Close()
+
+	taa, err := render3d.NewTAAPass(nil, dev, render3d.TAAPassOptions{
+		Label: "align.taa", Width: w, Height: h, ReversedZ: true, TargetFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewTAAPass: %v", err)
+	}
+	defer taa.Close()
+
+	mb, err := render3d.NewMotionBlurPass(nil, dev, render3d.MotionBlurPassOptions{
+		Label: "align.mb", Width: w, Height: h, ReversedZ: true, TargetFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewMotionBlurPass: %v", err)
+	}
+	defer mb.Close()
+
+	var noopRec temporalNoopRecorder
+	if err := vp.ComputeCameraVelocity(dev, &noopRec, sceneRT.Depth, srgbVelRT.Color); err == nil {
+		t.Error("VelocityPass.ComputeCameraVelocity accepted sRGB destination texture")
+	}
+	if err := taa.Apply(dev, &noopRec, sceneRT.Color, sceneRT.Depth, srgbVelRT.Color, nil); err == nil {
+		t.Error("TAAPass.Apply accepted sRGB velocity texture")
+	}
+	if err := mb.Apply(dev, &noopRec, sceneRT.Color, sceneRT.Depth, srgbVelRT.Color, nil); err == nil {
+		t.Error("MotionBlurPass.Apply accepted sRGB velocity texture")
+	}
+
+	// Reactive mask containing IEEE NaN must be scrubbed cleanly to finite output.
+	nanReact, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "align.nanreact", Width: w, Height: h, MipLevels: 1,
+		Format: gpu.FormatRGBA16Float, Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture(nanReact): %v", err)
+	}
+	defer nanReact.Close()
+	nanBytes := make([]byte, w*h*8)
+	for i := range w * h {
+		binary.LittleEndian.PutUint16(nanBytes[i*8+0:], 0x7e00) // float16 quiet NaN
+		binary.LittleEndian.PutUint16(nanBytes[i*8+6:], float32ToHalf(1.0))
+	}
+	dev.WriteTextureMip(nanReact, 0, 0, nanBytes, w*8)
+
+	outFloatRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "align.outf", Width: w, Height: h, ColorFormat: gpu.FormatRGBA16Float,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget(outFloat): %v", err)
+	}
+	defer outFloatRT.Close()
+
+	for range 2 {
+		taa.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := taa.ApplyWithReactive(dev, enc, sceneRT.Color, nil, nil, nanReact, outFloatRT.Color); err != nil {
+			t.Fatalf("ApplyWithReactive(NaN): %v", err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+	}
+	outPx := readTextureRGBA16F(t, dev, sr, outFloatRT.Color)[(h/2)*w+(w/2)]
+	for c := range 3 {
+		if math.IsNaN(float64(outPx[c])) || math.IsInf(float64(outPx[c]), 0) {
+			t.Fatalf("NaN reactive mask leaked non-finite channel %d: %v", c, outPx)
+		}
+	}
+}

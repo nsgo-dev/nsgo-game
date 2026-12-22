@@ -89,3 +89,56 @@ func TestEnvironmentAntialiasingTAARenderImage(t *testing.T) {
 		})
 	}
 }
+
+// TestImageRendererHDRTAAOrderBeforeBloomAndDoF verifies that on the HDR path with Glow (Bloom)
+// and camera Depth of Field enabled, TAAPass executes first (index 0) ahead of DoF, Bloom, and ToneMap.
+func TestImageRendererHDRTAAOrderBeforeBloomAndDoF(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Environment: &sceneformat.EnvironmentDoc{
+			Sky:          &sceneformat.SkyDoc{Kind: sceneformat.SkyColor, Color: "#080808"},
+			Antialiasing: "taa",
+			Glow:         &sceneformat.GlowDoc{Intensity: sceneformat.Float32(0.8)},
+		},
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "sun", RotX: -0.7, RotY: 0.4, Light: &sceneformat.LightDoc{Kind: sceneformat.LightDirectional, Intensity: sceneformat.Float32(3)}},
+				{ID: "box", Mesh: sceneformat.MeshBox, RotZ: 0.35},
+				{ID: "cam", PosZ: 3.2, Camera: &sceneformat.Camera3DDoc{Current: true, DOF: &sceneformat.DOFDoc{FocusDistance: 3.2, FocusRange: 1.5, MaxBlur: 3}}},
+			},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{
+		Width: 48, Height: 48, HDR: true,
+	})
+	if err != nil {
+		t.Fatalf("NewImageRenderer: %v", err)
+	}
+	defer ir.Close()
+
+	if _, err := ir.RenderSceneCamera(); err != nil {
+		t.Fatalf("RenderSceneCamera: %v", err)
+	}
+	passes := ir.PostTarget().Composer().Passes()
+	idxTAA, idxDoF, idxBloom, idxTonemap := -1, -1, -1, -1
+	for i, p := range passes {
+		switch p.Name() {
+		case "taa":
+			idxTAA = i
+		case "dof":
+			idxDoF = i
+		case "bloom":
+			idxBloom = i
+		case "tonemap":
+			idxTonemap = i
+		}
+	}
+	if idxTAA != 0 || idxDoF < 0 || idxBloom < 0 || idxTonemap < 0 || !(idxTAA < idxDoF && idxDoF < idxBloom && idxBloom < idxTonemap) {
+		t.Fatalf("unexpected HDR pass order: taa=%d dof=%d bloom=%d tonemap=%d", idxTAA, idxDoF, idxBloom, idxTonemap)
+	}
+}
