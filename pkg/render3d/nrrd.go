@@ -106,12 +106,17 @@ type NRRDVolume struct {
 	MaxValue float32
 }
 
-// VoxelCount returns Sizes[0] * Sizes[1] * Sizes[2], or 0 for a nil or invalid volume.
+// VoxelCount returns Sizes[0] * Sizes[1] * Sizes[2], or 0 for a nil, invalid,
+// or overflowing volume.
 func (v *NRRDVolume) VoxelCount() int {
-	if v == nil || v.Sizes[0] <= 0 || v.Sizes[1] <= 0 || v.Sizes[2] <= 0 {
+	if v == nil {
 		return 0
 	}
-	return v.Sizes[0] * v.Sizes[1] * v.Sizes[2]
+	c, ok := checkedNRRDVoxelCount(v.Sizes[0], v.Sizes[1], v.Sizes[2])
+	if !ok {
+		return 0
+	}
+	return int(c)
 }
 
 // Validate checks v's dimensions, voxel buffer length, and spacings.
@@ -152,12 +157,21 @@ func (v *NRRDVolume) At(x, y, z int) float32 {
 // SampleTrilinear samples v at normalized UVW coordinates in [0, 1]^3 using
 // the texel-center convention matching GPU 3D linear filtering (u*dim - 0.5).
 func (v *NRRDVolume) SampleTrilinear(u, wV, w float32) float32 {
-	if v == nil || v.Sizes[0] <= 0 || v.Sizes[1] <= 0 || v.Sizes[2] <= 0 {
+	if v == nil {
 		return 0
 	}
 	n := v.VoxelCount()
-	if len(v.Data) < n {
+	if n == 0 || len(v.Data) != n {
 		return 0
+	}
+	if !finite(u) {
+		u = 0
+	}
+	if !finite(wV) {
+		wV = 0
+	}
+	if !finite(w) {
+		w = 0
 	}
 	u = clamp01(u)
 	wV = clamp01(wV)
@@ -377,6 +391,9 @@ func UploadNRRDTexture3D(cx *core.Scope, dev *gpu.Device, vol *NRRDVolume, opts 
 		data, err = vol.ToR8(opts.MinValue, opts.MaxValue)
 		bpp = 1
 	case gpu.FormatRGBA16Float:
+		if !dev.SupportsFormat(gpu.FormatRGBA16Float) {
+			return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: FormatRGBA16Float is not supported on this device"}
+		}
 		data, err = vol.ToRGBA16F()
 		bpp = 8
 	case gpu.FormatR32Float:
@@ -677,7 +694,10 @@ func parseNRRDHeader(data []byte) (*nrrdHeader, error) {
 			hdr.spaceOrigin = v3
 			hdr.hasSpaceOrigin = true
 		case "space directions":
-			toks := strings.Fields(val)
+			toks, err := tokenizeNRRDSpaceDirections(val)
+			if err != nil {
+				return nil, fmt.Errorf("%w: line %d: %w", ErrInvalidNRRD, lineNum, err)
+			}
 			if len(toks) != 3 && len(toks) != 4 {
 				return nil, fmt.Errorf("%w: line %d: space directions expects 3 or 4 entries, got %d", ErrInvalidNRRD, lineNum, len(toks))
 			}
@@ -742,6 +762,45 @@ func parseNRRDHeader(data []byte) (*nrrdHeader, error) {
 		return nil, fmt.Errorf("%w: missing required endian field for multi-byte type %s", ErrInvalidNRRD, hdr.dataType)
 	}
 	return hdr, nil
+}
+
+func tokenizeNRRDSpaceDirections(val string) ([]string, error) {
+	var toks []string
+	n := len(val)
+	pos := 0
+	for pos < n {
+		for pos < n && isNRRDWhitespace(val[pos]) {
+			pos++
+		}
+		if pos >= n {
+			break
+		}
+		if val[pos] == '(' {
+			start := pos
+			pos++
+			for pos < n && val[pos] != ')' {
+				if val[pos] == '(' {
+					return nil, fmt.Errorf("nested '(' in space directions %q", val)
+				}
+				pos++
+			}
+			if pos >= n {
+				return nil, fmt.Errorf("unclosed '(' in space directions %q", val)
+			}
+			pos++ // include ')'
+			toks = append(toks, val[start:pos])
+		} else {
+			start := pos
+			for pos < n && !isNRRDWhitespace(val[pos]) && val[pos] != '(' {
+				pos++
+			}
+			toks = append(toks, val[start:pos])
+		}
+		if len(toks) > 4 {
+			return nil, fmt.Errorf("too many entries in space directions %q", val)
+		}
+	}
+	return toks, nil
 }
 
 func parseNRRDVec3Tuple(s string) ([3]float64, error) {
@@ -867,12 +926,13 @@ func decodeNRRD(data []byte, fsys fs.FS, path string) (*NRRDVolume, error) {
 		}
 	}
 
-	voxels := make([]float32, voxelCount)
+	var voxels []float32
 	switch hdr.encoding {
 	case nrrdEncRaw:
 		if uint64(len(payload)) < expectedRawBytes {
 			return nil, fmt.Errorf("%w: truncated raw payload: got %d bytes, need %d", ErrInvalidNRRD, len(payload), expectedRawBytes)
 		}
+		voxels = make([]float32, voxelCount)
 		decodeNRRDBinaryVoxels(payload[:expectedRawBytes], hdr.dataType, hdr.endian, voxels)
 
 	case nrrdEncGzip:
@@ -880,24 +940,23 @@ func decodeNRRD(data []byte, fsys fs.FS, path string) (*NRRDVolume, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid gzip stream: %w", ErrInvalidNRRD, err)
 		}
-		raw, readErr := io.ReadAll(io.LimitReader(gz, int64(expectedRawBytes)+1))
+		voxels, err = decodeNRRDGzipStreaming(gz, hdr.dataType, hdr.endian, voxelCount, expectedRawBytes)
 		closeErr := gz.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("%w: decompress gzip: %w", ErrInvalidNRRD, readErr)
-		}
-		if uint64(len(raw)) > expectedRawBytes {
-			return nil, fmt.Errorf("%w: gzip payload exceeds expected %d uncompressed bytes", ErrInvalidNRRD, expectedRawBytes)
-		}
-		if uint64(len(raw)) < expectedRawBytes {
-			return nil, fmt.Errorf("%w: truncated gzip payload: decoded %d bytes, need %d", ErrInvalidNRRD, len(raw), expectedRawBytes)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidNRRD, err)
 		}
 		if closeErr != nil {
 			return nil, fmt.Errorf("%w: gzip checksum/footer error: %w", ErrInvalidNRRD, closeErr)
 		}
-		decodeNRRDBinaryVoxels(raw, hdr.dataType, hdr.endian, voxels)
 
 	case nrrdEncASCII:
-		if err := decodeNRRDASCIIVoxels(payload, hdr.dataType, voxels); err != nil {
+		// Minimum valid ASCII encoding for N values is at least 2*N - 1 bytes
+		// (1 digit per value separated by 1 whitespace byte).
+		if uint64(len(payload)) < 2*voxelCount-1 {
+			return nil, fmt.Errorf("%w: truncated ASCII payload for %d voxels", ErrInvalidNRRD, voxelCount)
+		}
+		voxels, err = decodeNRRDASCIIVoxels(payload, hdr.dataType, voxelCount)
+		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidNRRD, err)
 		}
 	}
@@ -1012,7 +1071,56 @@ func decodeNRRDBinaryVoxels(raw []byte, dt NRRDType, endian string, dst []float3
 	}
 }
 
-func decodeNRRDASCIIVoxels(payload []byte, dt NRRDType, dst []float32) error {
+// decodeNRRDGzipStreaming decodes gzip-compressed NRRD voxels directly from gz
+// in 64 KiB chunks so truncated inputs never pre-allocate huge slices and large
+// volumes avoid holding both raw bytes and float32 voxels simultaneously.
+func decodeNRRDGzipStreaming(gz io.Reader, dt NRRDType, endian string, voxelCount, expectedRawBytes uint64) ([]float32, error) {
+	elemSize := dt.ByteSize()
+	const chunkBytes = 64 << 10 // divisible by 1, 2, 4, and 8
+	buf := make([]byte, chunkBytes)
+	scratch := make([]float32, chunkBytes/elemSize)
+	initCap := min(voxelCount, 4096)
+	voxels := make([]float32, 0, initCap)
+
+	lr := io.LimitReader(gz, int64(expectedRawBytes)+1)
+	var totalRaw uint64
+	rem := 0
+
+	for {
+		n, readErr := lr.Read(buf[rem:])
+		if n > 0 {
+			totalRaw += uint64(n)
+			if totalRaw > expectedRawBytes {
+				return nil, fmt.Errorf("gzip payload exceeds expected %d uncompressed bytes", expectedRawBytes)
+			}
+			avail := rem + n
+			complete := avail / elemSize
+			if complete > 0 {
+				rawLen := complete * elemSize
+				dst := scratch[:complete]
+				decodeNRRDBinaryVoxels(buf[:rawLen], dt, endian, dst)
+				voxels = append(voxels, dst...)
+				leftover := avail - rawLen
+				copy(buf[:leftover], buf[rawLen:avail])
+				rem = leftover
+			} else {
+				rem = avail
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("decompress gzip: %w", readErr)
+		}
+	}
+	if totalRaw < expectedRawBytes || rem != 0 || uint64(len(voxels)) != voxelCount {
+		return nil, fmt.Errorf("truncated gzip payload: decoded %d bytes, need %d", totalRaw, expectedRawBytes)
+	}
+	return voxels, nil
+}
+
+func decodeNRRDASCIIVoxels(payload []byte, dt NRRDType, voxelCount uint64) ([]float32, error) {
 	pos := 0
 	n := len(payload)
 	nextToken := func() (string, bool) {
@@ -1029,65 +1137,68 @@ func decodeNRRDASCIIVoxels(payload []byte, dt NRRDType, dst []float32) error {
 		return string(payload[start:pos]), true
 	}
 
-	for i := range dst {
+	initCap := min(voxelCount, 4096)
+	dst := make([]float32, 0, initCap)
+
+	for i := range voxelCount {
 		tok, ok := nextToken()
 		if !ok {
-			return fmt.Errorf("truncated ASCII data at voxel %d of %d", i, len(dst))
+			return nil, fmt.Errorf("truncated ASCII data at voxel %d of %d", i, voxelCount)
 		}
 		var v float32
 		switch dt {
 		case NRRDInt8:
 			iv, err := strconv.ParseInt(tok, 10, 8)
 			if err != nil {
-				return fmt.Errorf("voxel %d: invalid int8 %q", i, tok)
+				return nil, fmt.Errorf("voxel %d: invalid int8 %q", i, tok)
 			}
 			v = float32(iv)
 		case NRRDUint8:
 			uv, err := strconv.ParseUint(tok, 10, 8)
 			if err != nil {
-				return fmt.Errorf("voxel %d: invalid uint8 %q", i, tok)
+				return nil, fmt.Errorf("voxel %d: invalid uint8 %q", i, tok)
 			}
 			v = float32(uv)
 		case NRRDInt16:
 			iv, err := strconv.ParseInt(tok, 10, 16)
 			if err != nil {
-				return fmt.Errorf("voxel %d: invalid int16 %q", i, tok)
+				return nil, fmt.Errorf("voxel %d: invalid int16 %q", i, tok)
 			}
 			v = float32(iv)
 		case NRRDUint16:
 			uv, err := strconv.ParseUint(tok, 10, 16)
 			if err != nil {
-				return fmt.Errorf("voxel %d: invalid uint16 %q", i, tok)
+				return nil, fmt.Errorf("voxel %d: invalid uint16 %q", i, tok)
 			}
 			v = float32(uv)
 		case NRRDInt32:
 			iv, err := strconv.ParseInt(tok, 10, 32)
 			if err != nil {
-				return fmt.Errorf("voxel %d: invalid int32 %q", i, tok)
+				return nil, fmt.Errorf("voxel %d: invalid int32 %q", i, tok)
 			}
 			v = float32(iv)
 		case NRRDUint32:
 			uv, err := strconv.ParseUint(tok, 10, 32)
 			if err != nil {
-				return fmt.Errorf("voxel %d: invalid uint32 %q", i, tok)
+				return nil, fmt.Errorf("voxel %d: invalid uint32 %q", i, tok)
 			}
 			v = float32(uv)
 		case NRRDFloat32:
 			fv, err := strconv.ParseFloat(tok, 32)
 			if err != nil {
-				return fmt.Errorf("voxel %d: invalid float32 %q", i, tok)
+				return nil, fmt.Errorf("voxel %d: invalid float32 %q", i, tok)
 			}
 			v = float32(fv)
 		case NRRDFloat64:
 			fv, err := strconv.ParseFloat(tok, 64)
 			if err != nil {
-				return fmt.Errorf("voxel %d: invalid float64 %q", i, tok)
+				return nil, fmt.Errorf("voxel %d: invalid float64 %q", i, tok)
 			}
 			v = float32(fv)
 		}
-		dst[i] = v
+		dst = append(dst, v)
 	}
-	return nil
+	return dst, nil
 }
 
 func isNRRDWhitespace(b byte) bool {

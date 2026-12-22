@@ -84,11 +84,24 @@ DATA ascii
 		t.Errorf("transformed pos[0].X = %v, want 11", transformed.Positions[0].X)
 	}
 
-	// Error wrapping check.
+	// Error wrapping and finiteness checks.
 	if _, err := render3d.LoadPCDBytes([]byte("garbage")); !errors.Is(err, render3d.ErrInvalidPCD) {
 		t.Errorf("expected ErrInvalidPCD, got %v", err)
 	}
 	if _, err := render3d.PCDCloudFromGLTF(nil); !errors.Is(err, render3d.ErrInvalidPCD) {
 		t.Errorf("expected ErrInvalidPCD on nil doc, got %v", err)
+	}
+	nanCloud := &render3d.PCDCloud{Positions: []math3d.Vec3{{X: float32(math.NaN()), Y: 0, Z: 0}}}
+	if err := nanCloud.Validate(); !errors.Is(err, render3d.ErrInvalidPCD) {
+		t.Errorf("expected ErrInvalidPCD on NaN position, got %v", err)
+	}
+	// Non-finite point after node transform is skipped; if all points become non-finite, return ErrInvalidPCD.
+	docInf, err := gltf.LoadPCDBytes(asciiPCD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docInf.Nodes[0].Scale = math3d.Vec3{X: float32(math.Inf(1)), Y: 1, Z: 1}
+	if _, err := render3d.PCDCloudFromGLTF(docInf); !errors.Is(err, render3d.ErrInvalidPCD) {
+		t.Errorf("expected ErrInvalidPCD when transformed points are non-finite, got %v", err)
 	}
 }

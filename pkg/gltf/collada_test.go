@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
@@ -359,6 +360,126 @@ func TestLoadColladaRejectsMalformedAndAdversarial(t *testing.T) {
 			t.Fatal("expected error for out-of-range vertex index")
 		}
 	})
+
+	t.Run("overflow_offsets_tiny_unit_and_short_stride_rejected", func(t *testing.T) {
+		hugeInputOff := `<COLLADA><library_geometries><geometry id="g"><mesh>
+  <source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array><technique_common><accessor source="#pa" count="3" stride="3"/></technique_common></source>
+  <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+  <triangles count="1"><input semantic="VERTEX" source="#v" offset="999999999999999999"/><p>0 1 2</p></triangles>
+</mesh></geometry></library_geometries></COLLADA>`
+		if _, err := gltf.LoadColladaBytes([]byte(hugeInputOff)); err == nil {
+			t.Fatal("expected error for huge <input offset>")
+		}
+
+		hugeAccOff := `<COLLADA><library_geometries><geometry id="g"><mesh>
+  <source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array><technique_common><accessor source="#pa" count="3" offset="9223372036854775800" stride="3"/></technique_common></source>
+  <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+  <triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+</mesh></geometry></library_geometries></COLLADA>`
+		if _, err := gltf.LoadColladaBytes([]byte(hugeAccOff)); err == nil {
+			t.Fatal("expected error for huge <accessor offset>")
+		}
+
+		shortStride := `<COLLADA><library_geometries><geometry id="g"><mesh>
+  <source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array><technique_common><accessor source="#pa" count="3" stride="2"/></technique_common></source>
+  <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+  <triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+</mesh></geometry></library_geometries></COLLADA>`
+		if _, err := gltf.LoadColladaBytes([]byte(shortStride)); err == nil {
+			t.Fatal("expected error for POSITION source stride < 3")
+		}
+
+		tinyUnit := `<COLLADA><asset><unit meter="1e-320"/></asset></COLLADA>`
+		if _, err := gltf.LoadColladaBytes([]byte(tinyUnit)); err == nil {
+			t.Fatal("expected error for tiny <unit meter=1e-320>")
+		}
+	})
+}
+
+func TestLoadColladaConstantEmissionTexAndOpaqueModes(t *testing.T) {
+	dae := `<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.5.0">
+  <library_images>
+    <image id="img1"><init_from><ref>tex/emit.png</ref><extra>ignored-text</extra></init_from></image>
+  </library_images>
+  <library_effects>
+    <effect id="e-const">
+      <profile_COMMON>
+        <technique sid="c">
+          <constant>
+            <emission><texture texture="img1" texcoord="UV0"/></emission>
+          </constant>
+        </technique>
+      </profile_COMMON>
+    </effect>
+    <effect id="e-rgbzero">
+      <profile_COMMON><technique sid="c"><lambert>
+        <diffuse><color>1 1 1 1</color></diffuse>
+        <transparent opaque="RGB_ZERO"><color>0.5 0.5 0.5 1</color></transparent>
+        <transparency><float>0.5</float></transparency>
+      </lambert></technique></profile_COMMON>
+    </effect>
+    <effect id="e-rgbone">
+      <profile_COMMON><technique sid="c"><lambert>
+        <diffuse><color>1 1 1 1</color></diffuse>
+        <transparent opaque="RGB_ONE"><color>0.5 0.5 0.5 1</color></transparent>
+        <transparency><float>0.5</float></transparency>
+      </lambert></technique></profile_COMMON>
+    </effect>
+    <effect id="e-azero">
+      <profile_COMMON><technique sid="c"><lambert>
+        <diffuse><color>1 1 1 1</color></diffuse>
+        <transparent opaque="A_ZERO"><color>1 1 1 0.4</color></transparent>
+        <transparency><float>1.0</float></transparency>
+      </lambert></technique></profile_COMMON>
+    </effect>
+  </library_effects>
+  <library_materials>
+    <material id="m-const"><instance_effect url="#e-const"/></material>
+    <material id="m-rgbzero"><instance_effect url="#e-rgbzero"/></material>
+    <material id="m-rgbone"><instance_effect url="#e-rgbone"/></material>
+    <material id="m-azero"><instance_effect url="#e-azero"/></material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="g">
+      <mesh>
+        <source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array><technique_common><accessor source="#pa" count="3" stride="3"/></technique_common></source>
+        <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+        <triangles count="1" material="m-const"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+        <triangles count="1" material="m-rgbzero"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+        <triangles count="1" material="m-rgbone"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+        <triangles count="1" material="m-azero"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+</COLLADA>`
+	fsys := fstest.MapFS{
+		"m.dae":        {Data: []byte(dae)},
+		"tex/emit.png": {Data: makeTinyPNG(t)},
+	}
+	doc, err := gltf.LoadColladaFS(fsys, "m.dae")
+	if err != nil {
+		t.Fatalf("LoadColladaFS: %v", err)
+	}
+	if len(doc.Materials) != 4 {
+		t.Fatalf("len(Materials) = %d, want 4", len(doc.Materials))
+	}
+	mc := doc.Materials[0]
+	if !mc.Unlit || mc.BaseColorTexture == nil || mc.EmissiveTexture != nil || mc.EmissiveFactor != (math3d.Vec3{}) {
+		t.Errorf("<constant> emission texture material unexpected: %+v", mc)
+	}
+	// RGB_ZERO: alpha = 1 - 0.5*0.5 = 0.75
+	if math.Abs(float64(doc.Materials[1].BaseColorFactor.W-0.75)) > 1e-4 {
+		t.Errorf("RGB_ZERO alpha = %v, want 0.75", doc.Materials[1].BaseColorFactor.W)
+	}
+	// RGB_ONE: alpha = 0.5*0.5 = 0.25
+	if math.Abs(float64(doc.Materials[2].BaseColorFactor.W-0.25)) > 1e-4 {
+		t.Errorf("RGB_ONE alpha = %v, want 0.25", doc.Materials[2].BaseColorFactor.W)
+	}
+	// A_ZERO: alpha = 1 - 0.4*1.0 = 0.6
+	if math.Abs(float64(doc.Materials[3].BaseColorFactor.W-0.6)) > 1e-4 {
+		t.Errorf("A_ZERO alpha = %v, want 0.6", doc.Materials[3].BaseColorFactor.W)
+	}
 }
 
 func FuzzLoadCollada(f *testing.F) {
@@ -368,7 +489,13 @@ func FuzzLoadCollada(f *testing.F) {
 	f.Add([]byte(`<!DOCTYPE COLLADA><COLLADA/>`))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		doc, err := gltf.LoadColladaBytes(data)
+		var (
+			doc *gltf.Document
+			err error
+		)
+		fuzztest.CheckAlloc(t, "LoadColladaBytes", len(data), 1024, 16<<20, func() {
+			doc, err = gltf.LoadColladaBytes(data)
+		})
 		if err != nil || doc == nil {
 			return
 		}

@@ -4,12 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"fmt"
 	"io"
 	"math"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
@@ -324,6 +326,116 @@ func TestLoad3MFRejectsMalformedAndAdversarial(t *testing.T) {
 			t.Fatal("expected zip bomb rejection")
 		}
 	})
+
+	t.Run("uint32_truncation_vertex_index_rejected", func(t *testing.T) {
+		wrap := `<?xml version="1.0"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1"><mesh>
+      <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+      <triangles><triangle v1="4294967296" v2="1" v3="2"/></triangles>
+    </mesh></object>
+  </resources>
+  <build><item objectid="1"/></build>
+</model>`
+		data := buildTest3MFZip(t, map[string]string{"3D/3dmodel.model": wrap})
+		if _, err := gltf.Load3MFBytes(data); err == nil {
+			t.Fatal("expected error for v1=4294967296 (uint32 wrap)")
+		}
+	})
+
+	t.Run("duplicate_resource_id_and_pid_without_p1_rejected", func(t *testing.T) {
+		dupRes := `<?xml version="1.0"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <basematerials id="1"><base name="A" displaycolor="#FF0000"/></basematerials>
+    <basematerials id="1"><base name="B" displaycolor="#00FF00"/></basematerials>
+    <object id="2"><mesh>
+      <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+      <triangles><triangle v1="0" v2="1" v3="2"/></triangles>
+    </mesh></object>
+  </resources>
+  <build><item objectid="2"/></build>
+</model>`
+		if _, err := gltf.Load3MFBytes(buildTest3MFZip(t, map[string]string{"3D/3dmodel.model": dupRes})); err == nil {
+			t.Fatal("expected error for duplicate resource id")
+		}
+
+		pidNoP1 := `<?xml version="1.0"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <basematerials id="1"><base name="A" displaycolor="#FF0000"/></basematerials>
+    <basematerials id="2"><base name="B" displaycolor="#00FF00"/></basematerials>
+    <object id="3" pid="1" pindex="0"><mesh>
+      <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+      <triangles><triangle v1="0" v2="1" v3="2" pid="2"/></triangles>
+    </mesh></object>
+  </resources>
+  <build><item objectid="3"/></build>
+</model>`
+		if _, err := gltf.Load3MFBytes(buildTest3MFZip(t, map[string]string{"3D/3dmodel.model": pidNoP1})); err == nil {
+			t.Fatal("expected error for triangle pid without p1")
+		}
+	})
+
+	t.Run("diamond_dag_node_limit_rejected", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString(`<?xml version="1.0"?><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>`)
+		sb.WriteString(`<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>`)
+		// 20-level binary diamond DAG -> 2^20 = 1,048,576 nodes > max3MFNodes (250,000).
+		for id := 2; id <= 21; id++ {
+			fmt.Fprintf(&sb, `<object id="%d"><components><component objectid="%d"/><component objectid="%d"/></components></object>`, id, id-1, id-1)
+		}
+		sb.WriteString(`</resources><build><item objectid="21"/></build></model>`)
+		data := buildTest3MFZip(t, map[string]string{"3D/3dmodel.model": sb.String()})
+		if _, err := gltf.Load3MFBytes(data); err == nil || !strings.Contains(err.Error(), "node count") {
+			t.Fatalf("expected node count limit error on diamond DAG, got %v", err)
+		}
+	})
+}
+
+func TestLoad3MFColorGroupAlphaBlendAndReflection(t *testing.T) {
+	xmlStr := `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="meter"
+  xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+  xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02">
+  <resources>
+    <m:colorgroup id="5">
+      <m:color color="#FF000080"/>
+      <m:color color="#00FF00FF"/>
+      <m:color color="#0000FF40"/>
+    </m:colorgroup>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="1" y="0" z="0"/>
+          <vertex x="0" y="1" z="0"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="2" pid="5" p1="0" p2="1" p3="2"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" transform="-1 0 0 0 1 0 0 0 1 0 0 0"/>
+  </build>
+</model>`
+	doc, err := gltf.Load3MFBytes(buildTest3MFZip(t, map[string]string{"3D/3dmodel.model": xmlStr}))
+	if err != nil {
+		t.Fatalf("Load3MFBytes: %v", err)
+	}
+	if err := doc.ComputeWorldMatrices(); err != nil {
+		t.Fatalf("ComputeWorldMatrices: %v", err)
+	}
+	prim := doc.Meshes[0].Primitives[0]
+	if prim.Material < 0 || doc.Materials[prim.Material].AlphaMode != gltf.AlphaBlend {
+		t.Fatalf("expected BLEND material for translucent colorgroup primitive, got mat=%d", prim.Material)
+	}
+	if det := doc.Nodes[0].WorldMatrix.Det(); det >= 0 {
+		t.Errorf("expected negative determinant on mirrored build item, got %v", det)
+	}
 }
 
 func FuzzLoad3MF(f *testing.F) {
@@ -335,7 +447,13 @@ func FuzzLoad3MF(f *testing.F) {
 	}))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		doc, err := gltf.Load3MFBytes(data)
+		var (
+			doc *gltf.Document
+			err error
+		)
+		fuzztest.CheckAlloc(t, "Load3MFBytes", len(data), 1024, 16<<20, func() {
+			doc, err = gltf.Load3MFBytes(data)
+		})
 		if err != nil || doc == nil {
 			return
 		}

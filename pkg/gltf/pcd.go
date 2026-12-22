@@ -176,6 +176,9 @@ func parsePCDHeader(data []byte, path string) (*pcdHeader, error) {
 			if len(tokens) < 2 {
 				return nil, fmt.Errorf("%s: line %d: empty SIZE", prefix, lineNum)
 			}
+			if len(tokens)-1 > maxPCDFields {
+				return nil, fmt.Errorf("%s: line %d: SIZE count %d exceeds limit %d", prefix, lineNum, len(tokens)-1, maxPCDFields)
+			}
 			fieldSizes = make([]int, len(tokens)-1)
 			for i, tok := range tokens[1:] {
 				sz, err := strconv.Atoi(tok)
@@ -187,6 +190,9 @@ func parsePCDHeader(data []byte, path string) (*pcdHeader, error) {
 		case "TYPE":
 			if len(tokens) < 2 {
 				return nil, fmt.Errorf("%s: line %d: empty TYPE", prefix, lineNum)
+			}
+			if len(tokens)-1 > maxPCDFields {
+				return nil, fmt.Errorf("%s: line %d: TYPE count %d exceeds limit %d", prefix, lineNum, len(tokens)-1, maxPCDFields)
 			}
 			fieldTypes = make([]byte, len(tokens)-1)
 			for i, tok := range tokens[1:] {
@@ -202,6 +208,9 @@ func parsePCDHeader(data []byte, path string) (*pcdHeader, error) {
 		case "COUNT":
 			if len(tokens) < 2 {
 				return nil, fmt.Errorf("%s: line %d: empty COUNT", prefix, lineNum)
+			}
+			if len(tokens)-1 > maxPCDFields {
+				return nil, fmt.Errorf("%s: line %d: COUNT length %d exceeds limit %d", prefix, lineNum, len(tokens)-1, maxPCDFields)
 			}
 			fieldCnts = make([]int, len(tokens)-1)
 			for i, tok := range tokens[1:] {
@@ -406,6 +415,8 @@ func buildPCDLayout(hdr *pcdHeader, prefix string) (*pcdLayout, error) {
 	return l, nil
 }
 
+// unpackPCDColor unpacks a PCL packed 32-bit RGB/RGBA value into normalized
+// [0, 1] RGBA floats, intentionally matching ply.go's raw /255 COLOR_0 convention.
 func unpackPCDColor(packed uint32, hasAlpha bool) [4]float32 {
 	r := float32((packed>>16)&0xff) / 255.0
 	g := float32((packed>>8)&0xff) / 255.0
@@ -487,6 +498,10 @@ func parsePCDASCIIFloat(tok string, f pcdField) (float64, error) {
 func parsePCDASCIIRGB(tok string, f pcdField) (uint32, error) {
 	switch f.typ {
 	case 'F':
+		low := strings.ToLower(tok)
+		if low == "nan" || low == "-nan" || low == "+nan" || low == "inf" || low == "-inf" || low == "+inf" {
+			return 0, nil
+		}
 		v, err := strconv.ParseFloat(tok, 32)
 		if err != nil {
 			return 0, err
@@ -600,18 +615,23 @@ func importPCD(data []byte, path string) (*Document, error) {
 	}
 
 	body := data[hdr.bodyOffset:]
-	positions := make([][3]float32, 0, hdr.points)
-	var normals [][3]float32
-	if layout.hasNormals {
-		normals = make([][3]float32, 0, hdr.points)
-	}
-	var colors [][4]float32
-	if layout.hasRGB {
-		colors = make([][4]float32, 0, hdr.points)
-	}
-	var intensities []float32
-	if layout.hasIntensity {
-		intensities = make([]float32, 0, hdr.points)
+	var (
+		positions   [][3]float32
+		normals     [][3]float32
+		colors      [][4]float32
+		intensities []float32
+	)
+	initBuffers := func(capHint int) {
+		positions = make([][3]float32, 0, capHint)
+		if layout.hasNormals {
+			normals = make([][3]float32, 0, capHint)
+		}
+		if layout.hasRGB {
+			colors = make([][4]float32, 0, capHint)
+		}
+		if layout.hasIntensity {
+			intensities = make([]float32, 0, capHint)
+		}
 	}
 
 	appendPoint := func(x, y, z float64, nx, ny, nz float64, rgbPacked uint32, intensity float64) {
@@ -642,6 +662,12 @@ func importPCD(data []byte, path string) (*Document, error) {
 
 	switch hdr.encoding {
 	case pcdEncodingASCII:
+		// Cap initial capacity from available body bytes so a truncated header
+		// claiming millions of points cannot pre-allocate tens of megabytes.
+		initCap := min(hdr.points, max(1, len(body)/6))
+		initCap = min(initCap, 4096)
+		initBuffers(initCap)
+
 		scanner := newPLYLineScanner(body, hdr.headerLine)
 		fxF, fyF, fzF := hdr.fields[layout.x], hdr.fields[layout.y], hdr.fields[layout.z]
 		for pi := range hdr.points {
@@ -663,6 +689,11 @@ func importPCD(data []byte, path string) (*Document, error) {
 			z, err := parsePCDASCIIFloat(fields[fzF.tokenOff], fzF)
 			if err != nil {
 				return nil, fmt.Errorf("%s: line %d: point %d z: %w", prefix, lineNum, pi, err)
+			}
+			// Check XYZ finiteness before parsing optional attributes so organized
+			// scans with "nan nan nan -nan" rows skip invalid pixels cleanly.
+			if !finite32(float32(x)) || !finite32(float32(y)) || !finite32(float32(z)) {
+				continue
 			}
 			var nx, ny, nz, intens float64
 			var rgbPacked uint32
@@ -698,6 +729,7 @@ func importPCD(data []byte, path string) (*Document, error) {
 		if hdr.pointStride <= 0 || needBytes/uint64(hdr.pointStride) != uint64(hdr.points) || needBytes > uint64(len(body)) {
 			return nil, fmt.Errorf("%s: truncated binary body: need %d bytes, got %d", prefix, needBytes, len(body))
 		}
+		initBuffers(hdr.points)
 		fxF, fyF, fzF := hdr.fields[layout.x], hdr.fields[layout.y], hdr.fields[layout.z]
 		for pi := range hdr.points {
 			rec := body[pi*hdr.pointStride : (pi+1)*hdr.pointStride]
@@ -732,12 +764,37 @@ func importPCD(data []byte, path string) (*Document, error) {
 		if uint64(compSize) > uint64(len(body)-8) {
 			return nil, fmt.Errorf("%s: binary_compressed size %d exceeds remaining %d bytes", prefix, compSize, len(body)-8)
 		}
-		expectedUncomp := uint64(hdr.points) * uint64(hdr.pointStride)
-		if hdr.pointStride <= 0 || expectedUncomp/uint64(hdr.pointStride) != uint64(hdr.points) {
+		// Per PCL specification, binary_compressed omits "_" padding fields in
+		// its column-major (SoA) stream. Accept non-padding stride first, with
+		// a fallback to full pointStride if a writer kept "_" columns.
+		compStride := 0
+		for _, f := range hdr.fields {
+			if f.name != "_" {
+				compStride += f.byteWidth
+			}
+		}
+		if compStride <= 0 || hdr.pointStride <= 0 {
+			return nil, fmt.Errorf("%s: invalid binary_compressed stride", prefix)
+		}
+		expectedComp := uint64(hdr.points) * uint64(compStride)
+		if expectedComp/uint64(compStride) != uint64(hdr.points) {
 			return nil, fmt.Errorf("%s: binary_compressed size overflow", prefix)
 		}
-		if uint64(uncompSize) != expectedUncomp {
-			return nil, fmt.Errorf("%s: binary_compressed uncompressed size %d does not match expected %d", prefix, uncompSize, expectedUncomp)
+		expectedFull := uint64(hdr.points) * uint64(hdr.pointStride)
+		if expectedFull/uint64(hdr.pointStride) != uint64(hdr.points) {
+			return nil, fmt.Errorf("%s: binary_compressed size overflow", prefix)
+		}
+		skipPadding := true
+		var expectedUncomp uint64
+		switch {
+		case uint64(uncompSize) == expectedComp:
+			expectedUncomp = expectedComp
+			skipPadding = true
+		case compStride != hdr.pointStride && uint64(uncompSize) == expectedFull:
+			expectedUncomp = expectedFull
+			skipPadding = false
+		default:
+			return nil, fmt.Errorf("%s: binary_compressed uncompressed size %d does not match expected %d", prefix, uncompSize, expectedComp)
 		}
 		if expectedUncomp > maxPCDDecodedBytes {
 			return nil, fmt.Errorf("%s: binary_compressed uncompressed size %d exceeds %d byte limit", prefix, expectedUncomp, maxPCDDecodedBytes)
@@ -746,12 +803,17 @@ func importPCD(data []byte, path string) (*Document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", prefix, err)
 		}
+		initBuffers(hdr.points)
 
 		// PCL binary_compressed uses column-major (SoA) layout: all point
-		// values for field 0, followed by all point values for field 1, etc.
+		// values for each non-padding field in header order.
 		colOff := make([]int, len(hdr.fields))
 		cur := 0
 		for fi, f := range hdr.fields {
+			if skipPadding && f.name == "_" {
+				colOff[fi] = -1
+				continue
+			}
 			colOff[fi] = cur
 			cur += hdr.points * f.byteWidth
 		}

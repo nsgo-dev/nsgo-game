@@ -554,6 +554,9 @@ func parse3MFResources(xs *safeXMLState, part *threeMFModelPart, totalVerts, tot
 			if err != nil || !okID || id <= 0 {
 				return errors.New("<basematerials> requires positive integer id")
 			}
+			if _, dup := part.resources[id]; dup {
+				return fmt.Errorf("duplicate resource id=%d", id)
+			}
 			res := &threeMFResource{kind: threeMFResBaseMaterials}
 			d := xs.depth
 			for xs.depth >= d {
@@ -584,6 +587,9 @@ func parse3MFResources(xs *safeXMLState, part *threeMFModelPart, totalVerts, tot
 			id, okID, err := parse3MFAttrInt(se.Attr, "id")
 			if err != nil || !okID || id <= 0 {
 				return errors.New("<colorgroup> requires positive integer id")
+			}
+			if _, dup := part.resources[id]; dup {
+				return fmt.Errorf("duplicate resource id=%d", id)
 			}
 			res := &threeMFResource{kind: threeMFResColorGroup}
 			d := xs.depth
@@ -783,16 +789,16 @@ func parse3MFMesh(xs *safeXMLState, obj *threeMFObject, unitScale float64, total
 						return fmt.Errorf("triangle count exceeds limit %d", max3MFTriangles)
 					}
 					v1, ok1, err := parse3MFAttrInt(te.Attr, "v1")
-					if err != nil || !ok1 || v1 < 0 {
-						return errors.New("<triangle> requires non-negative integer v1")
+					if err != nil || !ok1 || v1 < 0 || v1 >= max3MFVertices || uint64(v1) > math.MaxUint32 {
+						return errors.New("<triangle> requires valid vertex index v1")
 					}
 					v2, ok2, err := parse3MFAttrInt(te.Attr, "v2")
-					if err != nil || !ok2 || v2 < 0 {
-						return errors.New("<triangle> requires non-negative integer v2")
+					if err != nil || !ok2 || v2 < 0 || v2 >= max3MFVertices || uint64(v2) > math.MaxUint32 {
+						return errors.New("<triangle> requires valid vertex index v2")
 					}
 					v3, ok3, err := parse3MFAttrInt(te.Attr, "v3")
-					if err != nil || !ok3 || v3 < 0 {
-						return errors.New("<triangle> requires non-negative integer v3")
+					if err != nil || !ok3 || v3 < 0 || v3 >= max3MFVertices || uint64(v3) > math.MaxUint32 {
+						return errors.New("<triangle> requires valid vertex index v3")
 					}
 					pid, hasPID, err := parse3MFAttrInt(te.Attr, "pid")
 					if err != nil {
@@ -949,14 +955,15 @@ type threeMFBuilder struct {
 	totalTris    int
 	decodedBytes uint64
 
-	bin       []byte
-	views     []map[string]any
-	accessors []map[string]any
-	materials []map[string]any
-	matCache  map[threeMFMatKey]int
-	meshes    []map[string]any
-	meshCache map[threeMFObjKey]int
-	nodes     []map[string]any
+	bin          []byte
+	views        []map[string]any
+	accessors    []map[string]any
+	materials    []map[string]any
+	matCache     map[threeMFMatKey]int
+	blendVColMat int
+	meshes       []map[string]any
+	meshCache    map[threeMFObjKey]int
+	nodes        []map[string]any
 }
 
 func (b *threeMFBuilder) chargeBytes(n uint64) error {
@@ -1043,6 +1050,24 @@ func (b *threeMFBuilder) getBaseMaterial(partPath string, resID, idx int, bm thr
 	return mi
 }
 
+func (b *threeMFBuilder) getBlendVertexColorMaterial() int {
+	if b.blendVColMat >= 0 {
+		return b.blendVColMat
+	}
+	mat := map[string]any{
+		"name": "vertex_color_blend",
+		"pbrMetallicRoughness": map[string]any{
+			"baseColorFactor": []float32{1, 1, 1, 1},
+			"metallicFactor":  float32(0),
+			"roughnessFactor": float32(1),
+		},
+		"alphaMode": "BLEND",
+	}
+	b.blendVColMat = len(b.materials)
+	b.materials = append(b.materials, mat)
+	return b.blendVColMat
+}
+
 func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (int, error) {
 	key := threeMFObjKey{partPath: part.partPath, objectID: obj.id}
 	if mi, ok := b.meshCache[key]; ok {
@@ -1055,6 +1080,7 @@ func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (
 	type primKey struct {
 		material  int
 		hasColors bool
+		hasAlpha  bool
 	}
 	type primAccum struct {
 		positions [][3]float32
@@ -1075,6 +1101,11 @@ func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (
 	}
 
 	for ti, tri := range obj.triangles {
+		// Per 3MF Core Spec §5.2, a triangle pid must be accompanied by p1;
+		// never pair a triangle pid with an object pindex from a different resource.
+		if tri.hasPID && !tri.hasP1 {
+			return -1, fmt.Errorf("<object id=%d> triangle %d specifies pid=%d without p1", obj.id, ti, tri.pid)
+		}
 		// Determine effective property group (pid) and property indices (p1, p2, p3).
 		var pid int
 		var hasPID bool
@@ -1087,6 +1118,9 @@ func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (
 		var p1, p2, p3 int
 		var hasProps bool
 		if tri.hasP1 {
+			if !hasPID {
+				return -1, fmt.Errorf("<object id=%d> triangle %d specifies p1 without pid", obj.id, ti)
+			}
 			p1, p2, p3, hasProps = tri.p1, tri.p2, tri.p3, true
 		} else if obj.hasPIndex && hasPID {
 			p1, p2, p3, hasProps = obj.pindex, obj.pindex, obj.pindex, true
@@ -1095,6 +1129,7 @@ func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (
 		matIdx := -1
 		var triColors [3][4]float32
 		hasColors := false
+		hasAlpha := false
 
 		if hasPID && hasProps {
 			res, ok := part.resources[pid]
@@ -1115,6 +1150,7 @@ func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (
 						res.materials[p2].color,
 						res.materials[p3].color,
 					}
+					hasAlpha = triColors[0][3] < 1 || triColors[1][3] < 1 || triColors[2][3] < 1
 				}
 			case threeMFResColorGroup:
 				if p1 >= len(res.colors) || p2 >= len(res.colors) || p3 >= len(res.colors) {
@@ -1126,6 +1162,7 @@ func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (
 					res.colors[p2],
 					res.colors[p3],
 				}
+				hasAlpha = triColors[0][3] < 1 || triColors[1][3] < 1 || triColors[2][3] < 1
 			}
 		}
 
@@ -1137,7 +1174,11 @@ func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (
 			return -1, err
 		}
 
-		g := getGroup(primKey{material: matIdx, hasColors: hasColors})
+		if hasColors && hasAlpha && matIdx < 0 {
+			matIdx = b.getBlendVertexColorMaterial()
+		}
+
+		g := getGroup(primKey{material: matIdx, hasColors: hasColors, hasAlpha: hasAlpha})
 		v0, v1, v2 := obj.vertices[tri.v1], obj.vertices[tri.v2], obj.vertices[tri.v3]
 		n := faceNormal(v0, v1, v2)
 		g.positions = append(g.positions, v0, v1, v2)
@@ -1151,7 +1192,10 @@ func (b *threeMFBuilder) buildMesh(part *threeMFModelPart, obj *threeMFObject) (
 		if order[i].material != order[j].material {
 			return order[i].material < order[j].material
 		}
-		return !order[i].hasColors && order[j].hasColors
+		if order[i].hasColors != order[j].hasColors {
+			return !order[i].hasColors && order[j].hasColors
+		}
+		return !order[i].hasAlpha && order[j].hasAlpha
 	})
 
 	const arrayBuffer, elementArrayBuffer, floatComp, uint32Comp = 34962, 34963, 5126, 5125
@@ -1311,10 +1355,11 @@ func import3MF(data []byte, path string) (*Document, error) {
 	}
 
 	b := &threeMFBuilder{
-		archive:   archive,
-		parts:     map[string]*threeMFModelPart{},
-		matCache:  map[threeMFMatKey]int{},
-		meshCache: map[threeMFObjKey]int{},
+		archive:      archive,
+		parts:        map[string]*threeMFModelPart{},
+		matCache:     map[threeMFMatKey]int{},
+		blendVColMat: -1,
+		meshCache:    map[threeMFObjKey]int{},
 	}
 	rootPart, err := b.loadPart(modelPath)
 	if err != nil {
