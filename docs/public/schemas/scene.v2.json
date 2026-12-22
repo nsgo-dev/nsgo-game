@@ -1230,7 +1230,7 @@
       "additionalProperties": false
     },
     "Collider2DComponent": {
-      "description": "2D collision shape (box, circle, sprite, capsule, or segment) with named collision layer and mask.",
+      "description": "2D collision shape (box, circle, sprite, capsule, segment, polygon, or chain) with named collision layer and mask.",
       "type": "object",
       "properties": {
         "version": {
@@ -1241,7 +1241,7 @@
           "maximum": 1
         },
         "shape": {
-          "description": "Collider shape: \"box\", \"circle\", \"sprite\" (follows the current sprite frame's baked collision polygons), \"capsule\", or \"segment\".",
+          "description": "Collider shape: \"box\", \"circle\", \"sprite\" (follows the current sprite frame's baked collision polygons), \"capsule\", \"segment\", \"polygon\" (a closed outline through points, split into convex pieces of at most 8 vertices when it is concave or longer), or \"chain\" (a static polyline through points that bodies slide along without catching on its vertices).",
           "type": "string",
           "default": "box",
           "enum": [
@@ -1249,7 +1249,9 @@
             "circle",
             "sprite",
             "capsule",
-            "segment"
+            "segment",
+            "polygon",
+            "chain"
           ]
         },
         "x1": {
@@ -1271,6 +1273,23 @@
           "description": "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
           "type": "number",
           "default": 0
+        },
+        "points": {
+          "description": "[x, y] vertices of a polygon (at least 3, in either winding, without crossing edges) or chain (at least 2, or 3 for a loop, consecutive points distinct), relative to the object's origin plus offsetX and offsetY.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "loop": {
+          "description": "Closes a chain back to its first point.",
+          "type": "boolean",
+          "default": false
         },
         "width": {
           "description": "Box width in points.",
@@ -5294,7 +5313,7 @@
               ]
             },
             "collider2d": {
-              "description": "2D collision shape (box, circle, sprite, capsule, or segment) with named collision layer and mask.",
+              "description": "2D collision shape (box, circle, sprite, capsule, segment, polygon, or chain) with named collision layer and mask.",
               "allOf": [
                 {
                   "$ref": "#/definitions/Collider2DComponent"
@@ -5302,7 +5321,7 @@
               ]
             },
             "trigger2d": {
-              "description": "2D non-solid trigger sensor (box, circle, sprite, capsule, or segment) that fires enter, stay, and exit events.",
+              "description": "2D non-solid trigger sensor (box, circle, sprite, capsule, segment, or polygon) that fires enter, stay, and exit events.",
               "allOf": [
                 {
                   "$ref": "#/definitions/Trigger2DComponent"
@@ -7980,7 +7999,7 @@
       "additionalProperties": false
     },
     "Trigger2DComponent": {
-      "description": "2D non-solid trigger sensor (box, circle, sprite, capsule, or segment) that fires enter, stay, and exit events.",
+      "description": "2D non-solid trigger sensor (box, circle, sprite, capsule, segment, or polygon) that fires enter, stay, and exit events.",
       "type": "object",
       "properties": {
         "version": {
@@ -7991,7 +8010,7 @@
           "maximum": 1
         },
         "shape": {
-          "description": "Trigger shape: \"box\", \"circle\", \"sprite\" (follows the current sprite frame's baked collision polygons), \"capsule\", or \"segment\".",
+          "description": "Trigger shape: \"box\", \"circle\", \"sprite\" (follows the current sprite frame's baked collision polygons), \"capsule\", \"segment\", or \"polygon\" (a closed outline through points, split into convex pieces of at most 8 vertices when it is concave or longer).",
           "type": "string",
           "default": "box",
           "enum": [
@@ -7999,7 +8018,8 @@
             "circle",
             "sprite",
             "capsule",
-            "segment"
+            "segment",
+            "polygon"
           ]
         },
         "x1": {
@@ -8021,6 +8041,18 @@
           "description": "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
           "type": "number",
           "default": 0
+        },
+        "points": {
+          "description": "[x, y] vertices of a polygon (at least 3, in either winding, without crossing edges), relative to the object's origin plus offsetX and offsetY.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number"
+            }
+          }
         },
         "width": {
           "description": "Box width in points.",
