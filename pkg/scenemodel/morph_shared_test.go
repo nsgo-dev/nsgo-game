@@ -190,3 +190,75 @@ func TestExportGLBSharesIdenticalMorphDeltas(t *testing.T) {
 		}
 	}
 }
+
+// TestExportGLBKeepsPositionDeltaBounds checks a POSITION delta whose bytes equal an earlier NORMAL delta's gets its own accessor with the min and max glTF requires of POSITION, instead of reusing the NORMAL accessor, which has none (#4111).
+func TestExportGLBKeepsPositionDeltaBounds(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(codeMorphSceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head *scenemodel.Drawable
+	for _, d := range built.Drawables {
+		if d.Object == "head" {
+			head = d
+		}
+	}
+	if head == nil || len(head.Parts) != 1 {
+		t.Fatal("missing head drawable")
+	}
+	m := head.Parts[0].Mesh
+	n := len(m.Positions)
+	shared := make([]math3d.Vec3, n)
+	for i, p := range m.Positions {
+		shared[i] = math3d.Vec3{X: p.X*0.5 + 0.0625, Z: 0.125}
+	}
+	if err := head.SetMorphTargets(0, []scenemodel.MorphTarget{
+		{Name: "lift", Positions: make([]math3d.Vec3, n), Normals: shared},
+		{Name: "wide", Positions: shared, Normals: shared},
+	}); err != nil {
+		t.Fatalf("SetMorphTargets: %v", err)
+	}
+	data := exportBytes(t, built, scenemodel.ExportOptions{})
+	validateGLBSpec(t, data)
+
+	jsonLen := binary.LittleEndian.Uint32(data[12:16])
+	var out struct {
+		Accessors []struct {
+			Min []float32 `json:"min"`
+			Max []float32 `json:"max"`
+		} `json:"accessors"`
+		Meshes []struct {
+			Name       string `json:"name"`
+			Primitives []struct {
+				Targets []map[string]int `json:"targets"`
+			} `json:"primitives"`
+		} `json:"meshes"`
+	}
+	if err := json.Unmarshal(data[20:20+jsonLen], &out); err != nil {
+		t.Fatal(err)
+	}
+	var targets []map[string]int
+	for _, mesh := range out.Meshes {
+		if mesh.Name == "head" {
+			targets = mesh.Primitives[0].Targets
+		}
+	}
+	if len(targets) != 2 {
+		t.Fatalf("head has %d targets, want 2", len(targets))
+	}
+	if targets[0]["NORMAL"] != targets[1]["NORMAL"] {
+		t.Errorf("lift and wide NORMAL use accessors %d and %d, want one", targets[0]["NORMAL"], targets[1]["NORMAL"])
+	}
+	if pos, nrm := targets[1]["POSITION"], targets[0]["NORMAL"]; pos == nrm {
+		t.Errorf("wide POSITION reuses the NORMAL accessor %d", nrm)
+	}
+	for ti, attrs := range targets {
+		if a := out.Accessors[attrs["POSITION"]]; len(a.Min) != 3 || len(a.Max) != 3 {
+			t.Errorf("target %d POSITION accessor has min %v and max %v, want 3 components each", ti, a.Min, a.Max)
+		}
+	}
+}
