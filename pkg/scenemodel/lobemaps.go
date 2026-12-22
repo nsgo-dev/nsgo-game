@@ -62,12 +62,14 @@ func drawsLobeMaps(m *Material) bool {
 }
 
 // lobeMapArray is the texture array of a lobe-mapped material: its layers, the sampler of its first source texture, and which layer each lobe reads.
+// On a transmissive material (which never runs the feature pipeline), sm.lobeMaps holds the material's linear 2D volume thickness texture and tracks which transmissive partDraw bind groups have bound it.
 type lobeMapArray struct {
 	tex     *gpu.Texture
 	sampler *sharedSampler
 	// layers is each lobe's layer plus one, 0 when the lobe has no map, as SceneMaterialFeatures.subsurface_radius.yzw carries them.
-	layers [lobeLayerCount]float32
-	bytes  uint64
+	layers          [lobeLayerCount]float32
+	bytes           uint64
+	boundTransDraws map[*partDraw]struct{}
 }
 
 // lobeLayerSources returns which layer each lobe texture of ts goes to, -1 for none, and how many layers the array has.

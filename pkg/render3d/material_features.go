@@ -1,6 +1,9 @@
 package render3d
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // RimFeature adds a view-edge tint to lit surfaces.
 type RimFeature struct{ Amount, Tint float32 }
@@ -117,6 +120,124 @@ type StencilFeature struct {
 	Thickness float32
 }
 
+// Default optical parameters matching the glTF 2.0 KHR_materials_iridescence specification.
+const (
+	DefaultIridescenceIOR          float32 = 1.3
+	DefaultIridescenceThicknessMin float32 = 100
+	DefaultIridescenceThicknessMax float32 = 400
+)
+
+// VolumeFeature describes KHR_materials_volume Beer-Lambert optical absorption and screen-space IOR refraction thickness.
+type VolumeFeature struct {
+	// ThicknessFactor is the mesh-space thickness of the volume beneath the surface (>= 0; 0 describes a thin surface with no absorption or refraction shift).
+	ThicknessFactor float32
+	// ThicknessTexture is an optional linear texture whose green channel multiplies ThicknessFactor.
+	ThicknessTexture *GPUTexture
+	// ThicknessSampler is the optional sampler for ThicknessTexture.
+	ThicknessSampler *GPUSampler
+	// AttenuationDistance is the distance in world units at which white light attenuates to AttenuationColor. Zero or +Inf disables Beer-Lambert distance absorption (infinite attenuation distance).
+	AttenuationDistance float32
+	// AttenuationColor is the linear RGB color reached after travelling AttenuationDistance, each channel in [0, 1] (glTF default [1, 1, 1]).
+	AttenuationColor [3]float32
+	// IOR is the optional dielectric index of refraction (>= 1.0); zero inherits the material's EffectiveIOR() (default 1.5).
+	IOR float32
+}
+
+// DefaultVolumeFeature returns a [VolumeFeature] with glTF 2.0 KHR_materials_volume defaults: zero thickness, infinite attenuation distance, white attenuation color, and default dielectric IOR (1.5).
+func DefaultVolumeFeature() VolumeFeature {
+	return VolumeFeature{
+		AttenuationDistance: float32(math.Inf(1)),
+		AttenuationColor:    [3]float32{1, 1, 1},
+		IOR:                 DefaultMaterialIOR,
+	}
+}
+
+// EffectiveIOR returns v.IOR when positive, falling back to fallbackIOR (or [DefaultMaterialIOR] when fallbackIOR <= 0).
+func (v VolumeFeature) EffectiveIOR(fallbackIOR float32) float32 {
+	if v.IOR > 0 {
+		return v.IOR
+	}
+	if fallbackIOR > 0 {
+		return fallbackIOR
+	}
+	return DefaultMaterialIOR
+}
+
+// SpecularFeature describes KHR_materials_specular dielectric F0/F90 modulation and tinting.
+type SpecularFeature struct {
+	// SpecularFactor modulates the dielectric specular reflectance in [0, 1] (glTF default 1.0; 0 disables dielectric specular).
+	SpecularFactor float32
+	// SpecularColorFactor tints the dielectric F0 reflectance in linear RGB, each channel >= 0 (glTF default [1, 1, 1]).
+	SpecularColorFactor [3]float32
+	// SpecularTexture is an optional linear texture whose alpha channel multiplies SpecularFactor.
+	SpecularTexture *GPUTexture
+	// SpecularSampler is the optional sampler for SpecularTexture.
+	SpecularSampler *GPUSampler
+	// SpecularColorTexture is an optional sRGB texture whose RGB channels multiply SpecularColorFactor.
+	SpecularColorTexture *GPUTexture
+	// SpecularColorSampler is the optional sampler for SpecularColorTexture.
+	SpecularColorSampler *GPUSampler
+}
+
+// DefaultSpecularFeature returns a [SpecularFeature] with glTF 2.0 KHR_materials_specular defaults: factor 1.0 and white color [1, 1, 1].
+func DefaultSpecularFeature() SpecularFeature {
+	return SpecularFeature{
+		SpecularFactor:      1,
+		SpecularColorFactor: [3]float32{1, 1, 1},
+	}
+}
+
+// IridescenceFeature describes KHR_materials_iridescence thin-film interference (Belcour & Barla 2017).
+type IridescenceFeature struct {
+	// IridescenceFactor is the thin-film interference blend factor in [0, 1] (default 0).
+	IridescenceFactor float32
+	// IridescenceIOR is the thin-film dielectric index of refraction (>= 1.0; zero defaults to [DefaultIridescenceIOR] = 1.3).
+	IridescenceIOR float32
+	// IridescenceThicknessMin is the minimum thin-film thickness in nanometers (>= 0; defaults to [DefaultIridescenceThicknessMin] = 100 when both Min and Max are zero).
+	IridescenceThicknessMin float32
+	// IridescenceThicknessMax is the maximum thin-film thickness in nanometers (>= Min; defaults to [DefaultIridescenceThicknessMax] = 400 when both Min and Max are zero).
+	IridescenceThicknessMax float32
+	// IridescenceTexture is an optional linear texture whose red channel multiplies IridescenceFactor.
+	IridescenceTexture *GPUTexture
+	// IridescenceSampler is the optional sampler for IridescenceTexture.
+	IridescenceSampler *GPUSampler
+	// IridescenceThicknessTexture is an optional linear texture whose green channel interpolates between Min and Max thickness.
+	IridescenceThicknessTexture *GPUTexture
+	// IridescenceThicknessSampler is the optional sampler for IridescenceThicknessTexture.
+	IridescenceThicknessSampler *GPUSampler
+}
+
+// DefaultIridescenceFeature returns an [IridescenceFeature] with glTF 2.0 KHR_materials_iridescence defaults: factor 0, IOR 1.3, thickness range 100–400 nm.
+func DefaultIridescenceFeature() IridescenceFeature {
+	return IridescenceFeature{
+		IridescenceIOR:          DefaultIridescenceIOR,
+		IridescenceThicknessMin: DefaultIridescenceThicknessMin,
+		IridescenceThicknessMax: DefaultIridescenceThicknessMax,
+	}
+}
+
+// EffectiveIOR returns ir.IridescenceIOR, defaulting to [DefaultIridescenceIOR] (1.3) when zero.
+func (ir IridescenceFeature) EffectiveIOR() float32 {
+	if ir.IridescenceIOR == 0 {
+		return DefaultIridescenceIOR
+	}
+	return ir.IridescenceIOR
+}
+
+// EffectiveThicknessRange returns ir's (min, max) thin-film thickness in nanometers, defaulting to (100, 400) when both fields are zero.
+func (ir IridescenceFeature) EffectiveThicknessRange() (minNM, maxNM float32) {
+	if ir.IridescenceThicknessMin == 0 && ir.IridescenceThicknessMax == 0 {
+		return DefaultIridescenceThicknessMin, DefaultIridescenceThicknessMax
+	}
+	return ir.IridescenceThicknessMin, ir.IridescenceThicknessMax
+}
+
+// DispersionFeature describes KHR_materials_dispersion chromatic dispersion (20 / Abbe number).
+type DispersionFeature struct {
+	// Dispersion is the glTF dispersion strength (20 / V_d, >= 0; 0 disables chromatic dispersion).
+	Dispersion float32
+}
+
 // MaterialFeatures groups optional advanced PBR effects. A zero value disables every feature.
 type MaterialFeatures struct {
 	Rim           *RimFeature
@@ -128,11 +249,20 @@ type MaterialFeatures struct {
 	ProximityFade *ProximityFadeFeature
 	AlphaHash     *AlphaHashFeature
 	Stencil       *StencilFeature
+	Volume        *VolumeFeature
+	Specular      *SpecularFeature
+	Iridescence   *IridescenceFeature
+	Dispersion    *DispersionFeature
 }
 
 // Enabled reports whether any optional material feature is set.
 func (f MaterialFeatures) Enabled() bool {
-	return f.Rim != nil || f.Backlight != nil || f.Anisotropy != nil || f.Detail != nil || f.Height != nil || f.DistanceFade != nil || f.ProximityFade != nil || f.AlphaHash != nil || f.Stencil != nil
+	return f.Rim != nil || f.Backlight != nil || f.Anisotropy != nil || f.Detail != nil || f.Height != nil || f.DistanceFade != nil || f.ProximityFade != nil || f.AlphaHash != nil || f.Stencil != nil || f.HasOpticalFeatures()
+}
+
+// HasOpticalFeatures reports whether any physical optical extension (Volume, Specular, Iridescence, or Dispersion) is set.
+func (f MaterialFeatures) HasOpticalFeatures() bool {
+	return f.Volume != nil || f.Specular != nil || f.Iridescence != nil || f.Dispersion != nil
 }
 
 // Validate reports an error, wrapping ErrInvalidMaterial, when a set feature has a value out of its range or not finite.
@@ -199,6 +329,65 @@ func (f MaterialFeatures) Validate() error {
 			if !finite(v) || v < 0 || v > 1 {
 				return fmt.Errorf("%w: stencil color must be in [0, 1]", ErrInvalidMaterial)
 			}
+		}
+	}
+	if f.Volume != nil {
+		if !finite(f.Volume.ThicknessFactor) || f.Volume.ThicknessFactor < 0 {
+			return fmt.Errorf("%w: volume thickness factor must be finite and >= 0", ErrInvalidMaterial)
+		}
+		d := float64(f.Volume.AttenuationDistance)
+		if math.IsNaN(d) || d < 0 {
+			return fmt.Errorf("%w: volume attenuation distance must be 0, +Inf, or positive finite", ErrInvalidMaterial)
+		}
+		for _, c := range f.Volume.AttenuationColor {
+			if !finite(c) || c < 0 || c > 1 {
+				return fmt.Errorf("%w: volume attenuation color must be finite in [0, 1]", ErrInvalidMaterial)
+			}
+		}
+		if !finite(f.Volume.IOR) || (f.Volume.IOR != 0 && f.Volume.IOR < 1) {
+			return fmt.Errorf("%w: volume IOR must be 0 or finite >= 1.0", ErrInvalidMaterial)
+		}
+		if err := validFeatureHandles(f.Volume.ThicknessTexture, f.Volume.ThicknessSampler, "volume thickness"); err != nil {
+			return err
+		}
+	}
+	if f.Specular != nil {
+		if !finite(f.Specular.SpecularFactor) || f.Specular.SpecularFactor < 0 || f.Specular.SpecularFactor > 1 {
+			return fmt.Errorf("%w: specular factor must be finite in [0, 1]", ErrInvalidMaterial)
+		}
+		for _, c := range f.Specular.SpecularColorFactor {
+			if !finite(c) || c < 0 {
+				return fmt.Errorf("%w: specular color factor must be finite and >= 0", ErrInvalidMaterial)
+			}
+		}
+		if err := validFeatureHandles(f.Specular.SpecularTexture, f.Specular.SpecularSampler, "specular"); err != nil {
+			return err
+		}
+		if err := validFeatureHandles(f.Specular.SpecularColorTexture, f.Specular.SpecularColorSampler, "specular color"); err != nil {
+			return err
+		}
+	}
+	if f.Iridescence != nil {
+		if !finite(f.Iridescence.IridescenceFactor) || f.Iridescence.IridescenceFactor < 0 || f.Iridescence.IridescenceFactor > 1 {
+			return fmt.Errorf("%w: iridescence factor must be finite in [0, 1]", ErrInvalidMaterial)
+		}
+		if !finite(f.Iridescence.IridescenceIOR) || (f.Iridescence.IridescenceIOR != 0 && f.Iridescence.IridescenceIOR < 1) {
+			return fmt.Errorf("%w: iridescence IOR must be 0 or finite >= 1.0", ErrInvalidMaterial)
+		}
+		if !finite(f.Iridescence.IridescenceThicknessMin) || f.Iridescence.IridescenceThicknessMin < 0 ||
+			!finite(f.Iridescence.IridescenceThicknessMax) || f.Iridescence.IridescenceThicknessMax < f.Iridescence.IridescenceThicknessMin {
+			return fmt.Errorf("%w: iridescence thickness range must be finite with 0 <= min <= max", ErrInvalidMaterial)
+		}
+		if err := validFeatureHandles(f.Iridescence.IridescenceTexture, f.Iridescence.IridescenceSampler, "iridescence"); err != nil {
+			return err
+		}
+		if err := validFeatureHandles(f.Iridescence.IridescenceThicknessTexture, f.Iridescence.IridescenceThicknessSampler, "iridescence thickness"); err != nil {
+			return err
+		}
+	}
+	if f.Dispersion != nil {
+		if !finite(f.Dispersion.Dispersion) || f.Dispersion.Dispersion < 0 {
+			return fmt.Errorf("%w: dispersion must be finite and >= 0", ErrInvalidMaterial)
 		}
 	}
 	return nil

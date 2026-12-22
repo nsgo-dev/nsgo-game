@@ -85,6 +85,153 @@ func (u MaterialFeatureUniform) Encode(dst []byte) []byte {
 	return dst
 }
 
+// MaterialOpticalUniformSize is the byte size of [MaterialOpticalUniform] (64 bytes, four 16-byte vec4 blocks).
+const MaterialOpticalUniformSize = 64
+
+// MaterialOpticalUniform holds the per-material parameters for KHR_materials_volume, KHR_materials_specular, KHR_materials_iridescence, and KHR_materials_dispersion bound only by opt-in optical pipeline variants so standard PBR incurs zero extra cost.
+type MaterialOpticalUniform struct {
+	// ThicknessFactor is the volume thickness factor (>= 0; 0 disables volume absorption and refraction offset).
+	ThicknessFactor float32
+	// AttenuationDistance is the Beer-Lambert attenuation distance in world units (0 or +Inf = infinite, no distance absorption).
+	AttenuationDistance float32
+	// AttenuationColor is the linear RGB Beer-Lambert color at AttenuationDistance, each channel in [0, 1].
+	AttenuationColor math3d.Vec3
+	// IOR is the dielectric index of refraction (>= 1.0; 0 defaults to DefaultMaterialIOR = 1.5).
+	IOR float32
+	// Dispersion is the KHR_materials_dispersion strength (20 / Abbe number, >= 0; 0 disables 3-tap RGB dispersion).
+	Dispersion float32
+	// SpecularFactor is the KHR_materials_specular dielectric modulation in [0, 1] (default 1.0).
+	SpecularFactor float32
+	// SpecularColorFactor is the KHR_materials_specular linear RGB tint (each channel >= 0; default 1, 1, 1).
+	SpecularColorFactor math3d.Vec3
+	// IridescenceFactor is the KHR_materials_iridescence blend weight in [0, 1].
+	IridescenceFactor float32
+	// IridescenceIOR is the thin-film IOR (>= 1.0; 0 defaults to DefaultIridescenceIOR = 1.3).
+	IridescenceIOR float32
+	// IridescenceThicknessMin is the minimum thin-film thickness in nanometers (>= 0).
+	IridescenceThicknessMin float32
+	// IridescenceThicknessMax is the maximum thin-film thickness in nanometers (>= Min).
+	IridescenceThicknessMax float32
+}
+
+// DefaultMaterialOpticalUniform returns a [MaterialOpticalUniform] with neutral glTF 2.0 defaults (no volume absorption, specular factor 1 with white tint, iridescence off, dispersion 0, IOR 1.5).
+func DefaultMaterialOpticalUniform() MaterialOpticalUniform {
+	return MaterialOpticalUniform{
+		AttenuationDistance:     float32(math.Inf(1)),
+		AttenuationColor:        math3d.Vec3{X: 1, Y: 1, Z: 1},
+		IOR:                     DefaultMaterialIOR,
+		SpecularFactor:          1,
+		SpecularColorFactor:     math3d.Vec3{X: 1, Y: 1, Z: 1},
+		IridescenceIOR:          DefaultIridescenceIOR,
+		IridescenceThicknessMin: DefaultIridescenceThicknessMin,
+		IridescenceThicknessMax: DefaultIridescenceThicknessMax,
+	}
+}
+
+// OpticalUniform builds a [MaterialOpticalUniform] from m's [MaterialFeatures] and m.EffectiveIOR().
+func (m Material) OpticalUniform() MaterialOpticalUniform {
+	u := DefaultMaterialOpticalUniform()
+	u.IOR = m.EffectiveIOR()
+	if v := m.Features.Volume; v != nil {
+		u.ThicknessFactor = v.ThicknessFactor
+		u.AttenuationDistance = v.AttenuationDistance
+		u.AttenuationColor = math3d.Vec3{X: v.AttenuationColor[0], Y: v.AttenuationColor[1], Z: v.AttenuationColor[2]}
+		u.IOR = v.EffectiveIOR(u.IOR)
+	}
+	if s := m.Features.Specular; s != nil {
+		u.SpecularFactor = s.SpecularFactor
+		u.SpecularColorFactor = math3d.Vec3{X: s.SpecularColorFactor[0], Y: s.SpecularColorFactor[1], Z: s.SpecularColorFactor[2]}
+	}
+	if ir := m.Features.Iridescence; ir != nil {
+		u.IridescenceFactor = ir.IridescenceFactor
+		u.IridescenceIOR = ir.EffectiveIOR()
+		u.IridescenceThicknessMin, u.IridescenceThicknessMax = ir.EffectiveThicknessRange()
+	}
+	if d := m.Features.Dispersion; d != nil {
+		u.Dispersion = d.Dispersion
+	}
+	return u
+}
+
+// Enabled reports whether u activates any non-default optical behavior (volume thickness, non-default dielectric specular, iridescence, or chromatic dispersion).
+func (u MaterialOpticalUniform) Enabled() bool {
+	if sanitizeNonNegativeFinite(u.ThicknessFactor) > 0 || sanitizeNonNegativeFinite(u.Dispersion) > 0 || sanitizeUnit(u.IridescenceFactor) > 0 {
+		return true
+	}
+	sf := sanitizeUnit(u.SpecularFactor)
+	if sf != 1 {
+		return true
+	}
+	return sanitizeNonNegativeFinite(u.SpecularColorFactor.X) != 1 ||
+		sanitizeNonNegativeFinite(u.SpecularColorFactor.Y) != 1 ||
+		sanitizeNonNegativeFinite(u.SpecularColorFactor.Z) != 1
+}
+
+// Encode writes u into dst as the 64-byte little-endian uniform block declared by [OpticalBRDFWGSL] and returns dst[:MaterialOpticalUniformSize] without allocating. Non-finite and out-of-range inputs are sanitized so IEEE NaN/Inf is never uploaded to the GPU. It panics if len(dst) < MaterialOpticalUniformSize.
+func (u MaterialOpticalUniform) Encode(dst []byte) []byte {
+	if len(dst) < MaterialOpticalUniformSize {
+		panic("render3d: MaterialOpticalUniform.Encode: dst shorter than MaterialOpticalUniformSize")
+	}
+	dst = dst[:MaterialOpticalUniformSize]
+
+	thickness := sanitizeNonNegativeFinite(u.ThicknessFactor)
+	var invAttenDist float32
+	if finite(u.AttenuationDistance) && u.AttenuationDistance > 0 {
+		inv := float32(1.0 / float64(u.AttenuationDistance))
+		if finite(inv) && inv > 0 {
+			invAttenDist = inv
+		}
+	}
+	ior := u.IOR
+	if !finite(ior) || ior <= 0 {
+		ior = DefaultMaterialIOR
+	} else if ior < 1 {
+		ior = 1
+	}
+	dispersion := sanitizeNonNegativeFinite(u.Dispersion)
+
+	attenColor := math3d.Vec3{
+		X: sanitizeUnit(u.AttenuationColor.X),
+		Y: sanitizeUnit(u.AttenuationColor.Y),
+		Z: sanitizeUnit(u.AttenuationColor.Z),
+	}
+	if invAttenDist == 0 {
+		attenColor = math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	specFactor := sanitizeUnit(u.SpecularFactor)
+	specColor := math3d.Vec3{
+		X: sanitizeNonNegativeFinite(u.SpecularColorFactor.X),
+		Y: sanitizeNonNegativeFinite(u.SpecularColorFactor.Y),
+		Z: sanitizeNonNegativeFinite(u.SpecularColorFactor.Z),
+	}
+	iridFactor := sanitizeUnit(u.IridescenceFactor)
+	iridIOR := u.IridescenceIOR
+	if !finite(iridIOR) || iridIOR <= 0 {
+		iridIOR = DefaultIridescenceIOR
+	} else if iridIOR < 1 {
+		iridIOR = 1
+	}
+	iridMin := sanitizeNonNegativeFinite(u.IridescenceThicknessMin)
+	iridMax := sanitizeNonNegativeFinite(u.IridescenceThicknessMax)
+	if iridMin == 0 && iridMax == 0 {
+		iridMin = DefaultIridescenceThicknessMin
+		iridMax = DefaultIridescenceThicknessMax
+	}
+	if iridMax < iridMin {
+		iridMax = iridMin
+	}
+
+	// vec4 volume_params: thickness_factor, inv_attenuation_distance, ior, dispersion
+	putVec4(dst[0:], math3d.Vec4{X: thickness, Y: invAttenDist, Z: ior, W: dispersion})
+	// vec4 attenuation_specular: attenuation_color.rgb, specular_factor
+	putVec4(dst[16:], math3d.Vec4{X: attenColor.X, Y: attenColor.Y, Z: attenColor.Z, W: specFactor})
+	// vec4 specular_iridescence: specular_color.rgb, iridescence_factor
+	putVec4(dst[32:], math3d.Vec4{X: specColor.X, Y: specColor.Y, Z: specColor.Z, W: iridFactor})
+	// vec4 iridescence_params: iridescence_ior, thickness_min_nm, thickness_max_nm, reserved
+	putVec4(dst[48:], math3d.Vec4{X: iridIOR, Y: iridMin, Z: iridMax, W: 0})
+	return dst
+}
+
 // FallbackTangent projects world +X onto the plane perpendicular to unit normal n, falling back to world +Z
 // when n is nearly parallel to +X. It matches material_fallback_tangent in [MaterialFeaturesWGSL].
 func FallbackTangent(n math3d.Vec3) math3d.Vec3 {
