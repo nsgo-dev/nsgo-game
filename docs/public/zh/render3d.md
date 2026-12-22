@@ -1658,9 +1658,15 @@ textBatch.Draw(pass)
 
 现已接入 NSGo 时间戳查询，详见 [渲染统计、GPU 计时与 GPU 预算](#渲染统计gpu-计时与-gpu-预算)。
 
-## 持久化管线缓存
+## 持久化管线缓存与按帧预热
 
-设备创建后调用一次 `render3d.AttachPipelineCache(cx, dev)`。原生目标把编译产物保存在 `cx.CacheDir()/pipelines`；浏览器没有应用缓存目录，因此 Web 目标使用内存缓存。GPU 缓存根据着色器和管线描述符版本化，任一描述符变化都会创建新条目并保留无关条目。排查首次使用着色器造成的卡顿时，可以查看 `cache.CacheStats()`。
+设备创建后调用一次 `render3d.AttachPipelineCache(cx, dev)`（或调用 `render3d.AttachPipelineCacheWithOptions(cx, dev, dir, opts)`，通过 `PipelineCacheOptions{MaxDiskBytes, VersionPrefix, PruneObsoleteVersions}` 按着色器/应用版本隔离子目录并执行最旧优先 LRU 磁盘容量裁剪且不触碰在途临时文件；`render3d.PrunePipelineCache(dir, opts)` 可按需执行同样的有界裁剪）。原生目标把编译产物保存在 `cx.CacheDir()/pipelines`；浏览器没有应用缓存目录，因此 Web 目标使用内存缓存。GPU 缓存根据着色器和管线描述符版本化，任一描述符变化都会创建新条目并保留无关条目。排查首次使用着色器造成的卡顿时，可以查看 `cache.CacheStats()`。
+
+为了消除动态生成的预制体、3D 粒子、公告板、描边或透射材质首次进入相机视锥体时的编译卡顿（#4438）：
+
+- **确定性 YAML 变体清单（`*.pipelines.yaml`）**：`render3d.PipelineManifest`（`version: 1`、`KnownFields(true)`，通过 `ParsePipelineManifest`、`LoadPipelineManifest`、`LoadPipelineManifestFS`、`EncodePipelineManifest`、`SavePipelineManifest` 提供结构化 `*loaderr.Error` 诊断）以规范化的 `PipelineVariant` 键记录管线状态（`Kind`、`Shading`、`VertexAttributes`、`MaterialFeatures`、`Blend`、`Cull`、`FrontFace`、`DepthWrite`、`DepthCompare`、`ReversedZ`、`SampleCount`、`ColorFormat`、`DepthFormat`、`LinearOutput`），并通过 `Add`、`Merge`、`Sort` 保证确定性排序与去重。
+- **录制与静态推导**：可在自动化试玩期间调用 `scenemodel.Renderer` 的 `r.RecordPipelineManifest()` / `r.PipelineManifest()` 采集所有实际编译的管线变体，或调用 `scenemodel.DerivePipelineManifest(scenes, prefabs, materials, opts)`（以及 `go tool game assets pipelines -in . -out scenes/game.pipelines.yaml`）直接从场景、预制体、`.material.yaml` 材质与 3D 粒子定义静态推导所需变体。`go tool game check` 会严格校验项目中的全部 `*.pipelines.yaml` 文件。
+- **按帧预算预热（`PipelinePrewarmer`）**：创建 `pw := r.NewPrewarmer(manifest)`，在加载界面逐帧调用 `compiled, total, done := pw.Step(8 * time.Millisecond)`（配合 `Progress()`、`Err()` 与 `CacheStats()` 显示进度）。每次 `Step` 在帧预算内将变体直接预编译进 `Renderer` 自身的管线缓存（每步至少推进一个变体），使后续游玩帧触发零次新增 `PipelineCacheStats.Compilations`，并在 `Renderer.Close()` 时完整释放。
 
 ## 实例化网格与 MultiMesh
 

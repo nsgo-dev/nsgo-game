@@ -41,6 +41,12 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 	resources := fs.Bool("resources", false, "write asset outputs into resources/ and emit \"asset:\" URIs in the manifest instead of //go:embed")
 
 	return func() error {
+		if fs.NArg() > 0 && fs.Arg(0) == "pipelines" {
+			if *force || *check || *resources || *presetName != "" || *platform != "" || *jobs != 0 || *inPath != project.FileName {
+				return usagef("cannot combine assets flags with pipelines; pass flags after `game assets pipelines`")
+			}
+			return runAssetsPipelines(a, fs.Args()[1:])
+		}
 		if *inPath == "" {
 			return usagef("-in is required")
 		}
