@@ -1791,6 +1791,20 @@ func TestSoftBody3DRoundTripValidationAndMerge(t *testing.T) {
 			wantSub:  "only valid for mode",
 		},
 		{
+			name:     "bendCompliance_on_shapeMatching",
+			version:  4,
+			yamlBody: "          mode: shapeMatching\n          bendCompliance: 0.02\n",
+			wantPath: "layers.0.objects.0.softBody3d.bendCompliance",
+			wantSub:  "only valid for modes",
+		},
+		{
+			name:     "disableBending_on_tetMesh",
+			version:  4,
+			yamlBody: "          mode: tetMesh\n          disableBending: true\n",
+			wantPath: "layers.0.objects.0.softBody3d.disableBending",
+			wantSub:  "only valid for modes",
+		},
+		{
 			name:     "pins_on_pressure",
 			version:  4,
 			yamlBody: "          mode: pressure\n          pins: [top]\n",

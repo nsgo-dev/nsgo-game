@@ -5,13 +5,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
-
-func detmathAtan2(y, x float64) float64 {
-	return detmath.Atan2(y, x)
-}
 
 // PressureConstraint enforces global enclosed volume conservation and internal gas pressure
 // on a closed triangle mesh: C(x) = V(x) - Pressure * RestVolume, where V(x) is the signed
@@ -32,10 +27,11 @@ type ShapeMatchingConstraint struct {
 	Particles   []int
 	RestOffsets []Vec3    // rest offsets relative to rest center of mass
 	RestMasses  []float32 // per-particle positive weights used for COM and covariance A
-	Stiffness   float32   // blend factor in (0, 1]; <= 0 defaults to 1.0 when Compliance == 0
+	Stiffness   float32   // per-step blend stiffness in (0, 1]; <= 0 defaults to 1.0 when Compliance == 0
 	Compliance  float32   // optional XPBD compliance (>= 0)
 
-	rot quatd
+	rot     quatd
+	lambdas []vec3d
 }
 
 // TetMeshOptions configures a volumetric tetrahedral soft body built by SoftWorld.AddTetMesh.
@@ -89,18 +85,24 @@ type PressureMesh struct {
 
 // ShapeMatchingOptions configures a polar shape-matching constraint added via SoftWorld.AddShapeMatching.
 type ShapeMatchingOptions struct {
-	Stiffness  float32 // blend factor in (0, 1]; <= 0 defaults to 1.0 when Compliance == 0
+	Stiffness  float32 // per-step blend stiffness in (0, 1]; <= 0 defaults to 1.0 when Compliance == 0
 	Compliance float32 // optional XPBD compliance (>= 0)
 }
 
 // AddPressure adds a global closed-mesh PressureConstraint to sw. If restVolume <= 0,
-// the current signed volume of triangles is computed from sw.Particles.
+// the current signed volume of triangles is computed from sw.Particles, flipping triangle
+// winding automatically when the mesh is inward-wound (negative signed volume).
 func (sw *SoftWorld) AddPressure(triangles [][3]int, restVolume, pressure, compliance float32) int {
 	tris := make([][3]int, len(triangles))
 	copy(tris, triangles)
 	if restVolume <= 0 {
 		v := sw.meshSignedVolume(tris)
-		if v > 0 {
+		if v < 0 {
+			for i := range tris {
+				tris[i][1], tris[i][2] = tris[i][2], tris[i][1]
+			}
+			restVolume = float32(-v)
+		} else if v > 0 {
 			restVolume = float32(v)
 		}
 	}
@@ -127,7 +129,7 @@ func (sw *SoftWorld) AddTetMesh(positions []math3d.Vec3, tets [][4]int, opts Tet
 	if sw == nil {
 		return TetMesh{}, errors.New("physics3d: AddTetMesh requires a non-nil SoftWorld")
 	}
-	if len(positions) == 0 {
+	if len(positions) < 4 {
 		return TetMesh{}, errors.New("physics3d: AddTetMesh requires at least 4 positions")
 	}
 	if len(tets) == 0 {
@@ -282,6 +284,8 @@ func (sw *SoftWorld) AddTetMesh(positions []math3d.Vec3, tets [][4]int, opts Tet
 // AddPressureMesh constructs an inflatable closed-surface soft body from vertex positions
 // and closed triangle mesh indices, creating particles, unique edge distance constraints,
 // optional dihedral bending constraints, and a global PressureConstraint.
+// Returns an error if the mesh is open (any undirected edge has an odd incident triangle count),
+// has degenerate zero volume, or contains invalid/non-finite data.
 func (sw *SoftWorld) AddPressureMesh(positions []math3d.Vec3, tris [][3]int, opts PressureMeshOptions) (PressureMesh, error) {
 	if sw == nil {
 		return PressureMesh{}, errors.New("physics3d: AddPressureMesh requires a non-nil SoftWorld")
@@ -310,6 +314,8 @@ func (sw *SoftWorld) AddPressureMesh(positions []math3d.Vec3, tris [][3]int, opt
 	vertArea := make([]float64, nVerts)
 	var totalArea float64
 	var signedVol6 float64
+	edgeOrder := make([][2]int, 0, len(tris)*2)
+	edgeCount := make(map[[2]int]int, len(tris)*2)
 
 	for ti, tri := range tris {
 		a, b, c := tri[0], tri[1], tri[2]
@@ -318,6 +324,13 @@ func (sw *SoftWorld) AddPressureMesh(positions []math3d.Vec3, tris [][3]int, opt
 		}
 		if a == b || a == c || b == c {
 			return PressureMesh{}, fmt.Errorf("physics3d: AddPressureMesh triangle %d has duplicate vertex indices: %v", ti, tri)
+		}
+		for _, e := range [3][2]int{{a, b}, {b, c}, {c, a}} {
+			key := [2]int{min(e[0], e[1]), max(e[0], e[1])}
+			if edgeCount[key] == 0 {
+				edgeOrder = append(edgeOrder, key)
+			}
+			edgeCount[key]++
 		}
 		pa := vec3d{float64(positions[a].X), float64(positions[a].Y), float64(positions[a].Z)}.sub(origin)
 		pb := vec3d{float64(positions[b].X), float64(positions[b].Y), float64(positions[b].Z)}.sub(origin)
@@ -330,6 +343,12 @@ func (sw *SoftWorld) AddPressureMesh(positions []math3d.Vec3, tris [][3]int, opt
 			vertArea[b] += share
 			vertArea[c] += share
 			totalArea += area
+		}
+	}
+
+	for _, ek := range edgeOrder {
+		if edgeCount[ek]%2 != 0 {
+			return PressureMesh{}, fmt.Errorf("physics3d: AddPressureMesh requires a closed surface (boundary edge %v has %d incident triangles)", ek, edgeCount[ek])
 		}
 	}
 
@@ -420,7 +439,6 @@ func (sw *SoftWorld) AddPressureMesh(positions []math3d.Vec3, tris [][3]int, opt
 				if adj, ok := edges[key]; !ok {
 					edges[key] = edgeAdj{oppA: opp, hasOpp: true}
 				} else if adj.hasOpp && adj.oppA != opp {
-					// Add one bending constraint across the shared edge (u, v).
 					sw.AddBending(u, v, opp, adj.oppA, bendComp)
 					edges[key] = edgeAdj{hasOpp: false}
 				}
@@ -521,6 +539,7 @@ func (sw *SoftWorld) AddShapeMatching(particles []int, opts ShapeMatchingOptions
 		Stiffness:   stiff,
 		Compliance:  comp,
 		rot:         quatd{w: 1},
+		lambdas:     make([]vec3d, len(ids)),
 	})
 	return cIdx, nil
 }
@@ -747,21 +766,72 @@ func quatColumns(q quatd) (r0, r1, r2 vec3d) {
 	return r0, r1, r2
 }
 
+// normalizedPerPassStiffness returns 1 - (1 - s)^(1/passes) computed via FMA-free
+// Newton iteration so stiffness mode is consistent across Substeps and Iterations
+// and bit-identical across architectures.
+func normalizedPerPassStiffness(s float64, passes int) float64 {
+	if s <= 0 {
+		return 0
+	}
+	if s >= 1 || passes <= 1 {
+		return min(s, 1.0)
+	}
+	y := 1.0 - s
+	nf := float64(passes)
+	nm1 := float64(passes - 1)
+	r := 1.0
+	for range 24 {
+		rp := powInt64(r, passes-1)
+		if rp <= 1e-30 {
+			break
+		}
+		next := (float64(nm1*r) + (y / rp)) / nf
+		if math.Abs(next-r) <= 1e-15 {
+			r = next
+			break
+		}
+		r = next
+	}
+	res := 1.0 - r
+	if res < 0 {
+		return 0
+	}
+	if res > 1 {
+		return 1
+	}
+	return res
+}
+
+func powInt64(base float64, exp int) float64 {
+	res := 1.0
+	b := base
+	for e := exp; e > 0; e >>= 1 {
+		if e&1 == 1 {
+			res = float64(res * b)
+		}
+		b = float64(b * b)
+	}
+	return res
+}
+
 func (sw *SoftWorld) solveShapeMatching3D(
 	c *ShapeMatchingConstraint,
 	pos []vec3d,
 	invHSq float64,
+	substeps, iters int,
 	rigidAttachForParticle []int,
-) {
+	deltaBuf []vec3d,
+) []vec3d {
 	n := len(c.Particles)
 	if n < 3 || len(c.RestOffsets) != n {
-		return
+		return deltaBuf
 	}
 	var com vec3d
 	var totalM float64
+	hasAnchored := false
 	for k, idx := range c.Particles {
 		if !sw.validParticle(idx) {
-			return
+			return deltaBuf
 		}
 		m := 1.0
 		if k < len(c.RestMasses) && c.RestMasses[k] > 0 && isFinite32(c.RestMasses[k]) {
@@ -769,9 +839,12 @@ func (sw *SoftWorld) solveShapeMatching3D(
 		}
 		com = com.add(pos[idx].scale(m))
 		totalM += m
+		if rigidAttachForParticle[idx] >= 0 || sw.Particles[idx].effectiveInvMass() <= 0 {
+			hasAnchored = true
+		}
 	}
 	if totalM <= 1e-12 {
-		return
+		return deltaBuf
 	}
 	com = com.scale(1.0 / totalM)
 
@@ -799,8 +872,32 @@ func (sw *SoftWorld) solveShapeMatching3D(
 		stiff = 1.0
 	}
 	alphaTilde := float64(comp * invHSq)
+	if alphaTilde > 0 && len(c.lambdas) != n {
+		c.lambdas = make([]vec3d, n)
+	}
 
+	if cap(deltaBuf) < n {
+		deltaBuf = make([]vec3d, n)
+	} else {
+		deltaBuf = deltaBuf[:n]
+	}
+
+	perPassStiff := 1.0
+	if alphaTilde == 0 {
+		substepStiff := stiff
+		if stiff > 0 && stiff < 1 && substeps > 1 {
+			// Match second-order XPBD spring dynamics across substep counts:
+			// c_sub = s / (s + (1 - s) * substeps^2) keeps natural frequency invariant.
+			sSq := float64(substeps * substeps)
+			substepStiff = stiff / (stiff + float64((1.0-stiff)*sSq))
+		}
+		perPassStiff = normalizedPerPassStiffness(substepStiff, max(1, iters))
+	}
+
+	var meanDisp vec3d
+	var freeMassSum float64
 	for k, idx := range c.Particles {
+		deltaBuf[k] = vec3d{}
 		if rigidAttachForParticle[idx] >= 0 {
 			continue
 		}
@@ -809,21 +906,57 @@ func (sw *SoftWorld) solveShapeMatching3D(
 			continue
 		}
 		goal := com.add(c.rot.rotate(toVec3d(c.RestOffsets[k])))
-		blend := stiff
+		var delta vec3d
 		if alphaTilde > 0 {
-			xpbdWeight := w / (w + alphaTilde)
-			if stiff > 0 && stiff < 1 {
-				blend = float64(xpbdWeight * stiff)
-			} else {
-				blend = xpbdWeight
+			// Per-substep XPBD vector constraint with Lagrange multiplier c.lambdas[k].
+			errVec := pos[idx].sub(goal)
+			denom := w + alphaTilde
+			if denom <= 1e-12 {
+				continue
 			}
+			dLam := errVec.scale(-1).sub(c.lambdas[k].scale(alphaTilde)).scale(1.0 / denom)
+			if !isFiniteVec3d(dLam) {
+				continue
+			}
+			c.lambdas[k] = c.lambdas[k].add(dLam)
+			delta = dLam.scale(w)
+		} else {
+			if perPassStiff <= 0 {
+				continue
+			}
+			delta = goal.sub(pos[idx]).scale(perPassStiff)
 		}
-		if blend <= 0 {
+		if !isFiniteVec3d(delta) {
 			continue
 		}
-		delta := goal.sub(pos[idx]).scale(blend)
-		if isFiniteVec3d(delta) {
-			pos[idx] = pos[idx].add(delta)
+		deltaBuf[k] = delta
+		if !hasAnchored {
+			m := 1.0 / w
+			meanDisp = meanDisp.add(delta.scale(m))
+			freeMassSum += m
 		}
 	}
+
+	// Subtract mass-weighted mean displacement for unanchored clusters so sum(m_k * dx_k) == 0
+	// holds exactly even when particle masses are non-uniform.
+	if !hasAnchored && freeMassSum > 1e-12 {
+		meanDisp = meanDisp.scale(1.0 / freeMassSum)
+		for k, idx := range c.Particles {
+			if rigidAttachForParticle[idx] >= 0 || sw.Particles[idx].effectiveInvMass() <= 0 {
+				continue
+			}
+			corr := deltaBuf[k].sub(meanDisp)
+			if isFiniteVec3d(corr) {
+				pos[idx] = pos[idx].add(corr)
+			}
+		}
+		return deltaBuf
+	}
+
+	for k, idx := range c.Particles {
+		if deltaBuf[k] != (vec3d{}) {
+			pos[idx] = pos[idx].add(deltaBuf[k])
+		}
+	}
+	return deltaBuf
 }
