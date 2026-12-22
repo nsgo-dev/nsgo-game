@@ -9,10 +9,10 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// A custom WGSL shader lights its surface with the scene by calling the scene include's functions: scene_light_pbr, scene_lighting and scene_fog light it as the built-in PBR material is lit, scene_output writes a linear color as the built-in parts write theirs to the target, and scene_output_linear and scene_srgb_to_linear help a shader that encodes itself. Only a shader whose source calls one of them is changed: it compiles with the scene bind group, the one the built-in lit parts bind at render3d.LightGroup, at customSceneGroup (the group render3d.CustomShaderDesc leaves to the caller as ExtraLayout), and with the include as its Prelude. Such a shader takes the scene's lit decals from that group too, so on a renderer with lit decals its scene_decals reads them there rather than at customDecalGroup.
+// A custom WGSL shader lights its surface with the scene by calling the scene include's functions: scene_light_pbr, scene_lighting and scene_fog light it as the built-in PBR material is lit, scene_output writes a linear color in the form the target needs (as the built-in parts write theirs, except that it leaves the encoding to an sRGB-format target, which the built-in lit shader encodes for again), and scene_output_linear and scene_srgb_to_linear help a shader that encodes itself. Only a shader whose source calls one of them is changed: it compiles with the scene bind group, the one the built-in lit parts bind at render3d.LightGroup, at customSceneGroup (the group render3d.CustomShaderDesc leaves to the caller as ExtraLayout), and with the include as its Prelude. Such a shader takes the scene's lit decals from that group too, so on a renderer with lit decals its scene_decals reads them there rather than at customDecalGroup.
 const customSceneGroup = 3
 
-// Bits of SceneEnvUniform.viewport.z, which tell the scene include how the built-in parts drawn into the current target write their color.
+// Bits of SceneEnvUniform.viewport.z, which tell the scene include how the current target wants its color written.
 const (
 	// sceneOutputToneMap applies exposure and the tone mapping operator.
 	sceneOutputToneMap = 1
