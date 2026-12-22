@@ -1544,3 +1544,486 @@ func TestViewportRendererSyncsCameraLayerMask(t *testing.T) {
 		t.Fatalf("View.Camera.LayerMask was mutated to %#x, want %#x", cam.LayerMask, layerA)
 	}
 }
+
+func viewportSolidPipelineWithState(
+	t *testing.T,
+	cx *core.Scope,
+	dev *gpu.Device,
+	camLayout, colorLayout *gpu.BindGroupLayout,
+	colorFmt, depthFmt gpu.TextureFormat,
+	ds *gpu.DepthStencilState,
+) *gpu.Pipeline {
+	t.Helper()
+	mod, err := gpu.CompileWGSL(viewportSolidWGSL)
+	if err != nil {
+		t.Fatalf("CompileWGSL viewportSolidWGSL: %v", err)
+	}
+	desc := gpu.PipelineDesc{
+		Label:         "viewport.solid.custom",
+		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Layouts:       []*gpu.BindGroupLayout{camLayout, colorLayout},
+		VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
+		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
+		Targets:       []gpu.ColorTargetState{{Format: colorFmt}},
+		DepthStencil:  ds,
+	}
+	if ds == nil && depthFmt != gpu.FormatUndefined {
+		desc.DepthStencil = &gpu.DepthStencilState{Format: depthFmt, DepthWrite: true, DepthCompare: gpu.CompareLess}
+	}
+	pipe, err := dev.CreatePipeline(cx, desc)
+	if err != nil {
+		t.Fatalf("CreatePipeline solid custom: %v", err)
+	}
+	return pipe
+}
+
+func TestViewportRendererDecoupledScissorAndClamping(t *testing.T) {
+	before := render3d.ResourceSummary()
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	dev := sr.Device()
+
+	r, err := render3d.NewViewportRenderer(nil, dev)
+	if err != nil {
+		sr.Close()
+		t.Fatalf("NewViewportRenderer: %v", err)
+	}
+	colorLayout := viewportColorLayout(t, nil, dev)
+	pipe := viewportSolidPipeline(t, nil, dev, r.CameraLayout(), colorLayout, dev.SurfaceFormat(), gpu.FormatDepth24Plus, 1)
+	redBG := viewportColorBindGroup(t, nil, dev, colorLayout, 1, 0, 0, 1, false)
+	greenBG := viewportColorBindGroup(t, nil, dev, colorLayout, 0, 1, 0, 1, false)
+
+	// Fullscreen quad covering [-10, 10] at z = -2 so viewport distortion vs scissor clipping is unmistakable.
+	quad, err := render3d.UploadMesh(nil, dev, viewportFacingQuadMesh(math3d.Vec3{Z: -2}, 10, 10), render3d.MeshUpload{Label: "fullquad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	// Smaller centered quad covering only the middle half of NDC.
+	centerQuad, err := render3d.UploadMesh(nil, dev, viewportFacingQuadMesh(math3d.Vec3{Z: -2}, 0.6, 0.6), render3d.MeshUpload{Label: "centerquad"})
+	if err != nil {
+		t.Fatalf("UploadMesh center: %v", err)
+	}
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 0}, math3d.DegToRad(60), 1, 0.1, 50)
+	clearBlue := core.RGB(0x0000ff)
+
+	// 1. Decoupled Scissor strictly clips without distorting Viewport projection:
+	// Viewport is full-screen [0..1, 0..1], Scissor is central [0.25..0.75, 0.25..0.75] (pixels [16..48, 16..48]).
+	subScissor := render3d.ViewportRect{X: 0.25, Y: 0.25, Width: 0.5, Height: 0.5}
+	var gotVP, gotSc render3d.PixelViewport
+	enc := dev.BeginEncoder()
+	err = r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
+		{Name: "clipped", Camera: cam, Viewport: render3d.FullViewport(), Scissor: &subScissor},
+	}, func(ctx render3d.ViewportContext) {
+		gotVP = ctx.Viewport
+		gotSc = ctx.Scissor
+		ctx.Pass.SetPipeline(pipe)
+		ctx.Pass.SetBindGroup(1, redBG)
+		quad.Draw(ctx.Pass)
+	})
+	if err != nil {
+		t.Fatalf("RenderEncoder decoupled scissor: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+	img := sr.Image()
+
+	if gotVP.X != 0 || gotVP.Y != 0 || gotVP.Width != 64 || gotVP.Height != 64 {
+		t.Fatalf("ctx.Viewport = %+v, want full 64x64", gotVP)
+	}
+	if gotSc.X != 16 || gotSc.Y != 16 || gotSc.Width != 32 || gotSc.Height != 32 {
+		t.Fatalf("ctx.Scissor = %+v, want 16,16 32x32", gotSc)
+	}
+	// Inside scissor is red; outside scissor stays clearBlue.
+	viewportAssertPixel(t, img, 32, 32, color.RGBA{255, 0, 0, 255})
+	viewportAssertPixel(t, img, 17, 17, color.RGBA{255, 0, 0, 255})
+	viewportAssertPixel(t, img, 46, 46, color.RGBA{255, 0, 0, 255})
+	viewportAssertPixel(t, img, 8, 32, color.RGBA{0, 0, 255, 255})
+	viewportAssertPixel(t, img, 56, 32, color.RGBA{0, 0, 255, 255})
+	viewportAssertPixel(t, img, 32, 8, color.RGBA{0, 0, 255, 255})
+	viewportAssertPixel(t, img, 32, 56, color.RGBA{0, 0, 255, 255})
+
+	// 2. Partially out-of-bounds Scissor clamps cleanly to [0, W] x [0, H] without GPU error:
+	// Scissor X=-0.25, Width=0.5 -> clamped to [0..16] on 64px wide target.
+	partialScissor := render3d.ViewportRect{X: -0.25, Y: 0, Width: 0.5, Height: 1}
+	enc = dev.BeginEncoder()
+	err = r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
+		{Name: "partial", Camera: cam, Viewport: render3d.FullViewport(), Scissor: &partialScissor},
+	}, func(ctx render3d.ViewportContext) {
+		if ctx.Scissor.X != 0 || ctx.Scissor.Width != 16 {
+			t.Errorf("clamped partial scissor = %+v, want X=0 Width=16", ctx.Scissor)
+		}
+		ctx.Pass.SetPipeline(pipe)
+		ctx.Pass.SetBindGroup(1, greenBG)
+		quad.Draw(ctx.Pass)
+	})
+	if err != nil {
+		t.Fatalf("RenderEncoder partial scissor: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+	img = sr.Image()
+	viewportAssertPixel(t, img, 8, 32, color.RGBA{0, 255, 0, 255})
+	viewportAssertPixel(t, img, 24, 32, color.RGBA{0, 0, 255, 255})
+
+	// 3. Completely outside or zero-area Scissor skips draw callback safely while still clearing.
+	for _, sc := range []render3d.ViewportRect{
+		{X: 1.5, Y: 0, Width: 0.5, Height: 0.5},
+		{X: -0.5, Y: 0, Width: 0.25, Height: 0.5},
+		{X: 0.25, Y: 0.25, Width: 0, Height: 0.5},
+		{},
+	} {
+		scCopy := sc
+		drawCalls := 0
+		enc = dev.BeginEncoder()
+		err = r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
+			{Name: "empty-scissor", Camera: cam, Viewport: render3d.FullViewport(), Scissor: &scCopy},
+		}, func(ctx render3d.ViewportContext) {
+			drawCalls++
+			ctx.Pass.SetPipeline(pipe)
+			ctx.Pass.SetBindGroup(1, redBG)
+			centerQuad.Draw(ctx.Pass)
+		})
+		if err != nil {
+			t.Fatalf("RenderEncoder empty scissor %+v: %v", sc, err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("softgpu error: %v", err)
+		}
+		if drawCalls != 0 {
+			t.Fatalf("empty scissor %+v invoked draw %d times, want 0", sc, drawCalls)
+		}
+		viewportAssertPixel(t, sr.Image(), 32, 32, color.RGBA{0, 0, 255, 255})
+	}
+
+	// 4. Invalid Scissor (negative size or NaN) fails validation cleanly with ErrInvalidViewport.
+	for _, bad := range []render3d.ViewportRect{
+		{X: 0, Y: 0, Width: -0.5, Height: 0.5},
+		{X: float32(math.NaN()), Y: 0, Width: 0.5, Height: 0.5},
+	} {
+		badCopy := bad
+		enc = dev.BeginEncoder()
+		err = r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, []render3d.CameraView{
+			{Name: "bad", Camera: cam, Scissor: &badCopy},
+		}, nil)
+		_ = enc.Finish()
+		if !errors.Is(err, render3d.ErrInvalidViewport) {
+			t.Fatalf("bad scissor %+v err = %v, want ErrInvalidViewport", bad, err)
+		}
+	}
+
+	_ = centerQuad.Close()
+	_ = quad.Close()
+	_ = r.Close()
+	sr.Close()
+	after := render3d.ResourceSummary()
+	if after.BufferCount != before.BufferCount || after.TextureCount != before.TextureCount || after.PipelineCount != before.PipelineCount {
+		t.Fatalf("resource leak: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestViewportRendererExplicitTransparentBlackClear(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	r, err := render3d.NewViewportRenderer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewViewportRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(60), 1, 0.1, 50)
+	surf := render3d.SurfaceDesc{Width: 32, Height: 32, HasDepth: true, ClearColor: core.RGB(0x2040ff)}
+
+	// Backward compatibility: HasClearColor == false + ClearColor == 0 falls back to SurfaceDesc.ClearColor.
+	enc := dev.BeginEncoder()
+	if err := r.RenderEncoder(dev, enc, surf, []render3d.CameraView{{Name: "fallback", Camera: cam}}, nil); err != nil {
+		t.Fatalf("RenderEncoder fallback: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+	viewportAssertPixel(t, sr.Image(), 16, 16, color.RGBA{0x20, 0x40, 0xff, 0xff})
+
+	// Explicit transparent black: HasClearColor == true + ClearColor == 0 writes (0, 0, 0, 0) despite blue SurfaceDesc.
+	enc = dev.BeginEncoder()
+	if err := r.RenderEncoder(dev, enc, surf, []render3d.CameraView{
+		{Name: "transparent-black", Camera: cam, ClearColor: 0, HasClearColor: true},
+	}, nil); err != nil {
+		t.Fatalf("RenderEncoder transparent black: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+	viewportAssertPixel(t, sr.Image(), 16, 16, color.RGBA{0, 0, 0, 0})
+}
+
+func TestViewportRendererReversedZClearDepthZero(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	r, err := render3d.NewViewportRenderer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewViewportRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	colorLayout := viewportColorLayout(t, nil, dev)
+	revPipe := viewportSolidPipelineWithState(t, nil, dev, r.CameraLayout(), colorLayout, dev.SurfaceFormat(), gpu.FormatDepth32Float, &gpu.DepthStencilState{
+		Format:       gpu.FormatDepth32Float,
+		DepthWrite:   true,
+		DepthCompare: gpu.CompareGreater,
+	})
+	redBG := viewportColorBindGroup(t, nil, dev, colorLayout, 1, 0, 0, 1, false)
+	greenBG := viewportColorBindGroup(t, nil, dev, colorLayout, 0, 1, 0, 1, false)
+
+	nearQuad, err := render3d.UploadMesh(nil, dev, viewportFacingQuadMesh(math3d.Vec3{Z: -2}, 4, 4), render3d.MeshUpload{Label: "near"})
+	if err != nil {
+		t.Fatalf("UploadMesh near: %v", err)
+	}
+	t.Cleanup(func() { _ = nearQuad.Close() })
+	farQuad, err := render3d.UploadMesh(nil, dev, viewportFacingQuadMesh(math3d.Vec3{Z: -8}, 4, 4), render3d.MeshUpload{Label: "far"})
+	if err != nil {
+		t.Fatalf("UploadMesh far: %v", err)
+	}
+	t.Cleanup(func() { _ = farQuad.Close() })
+
+	revCam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 0}, math3d.DegToRad(60), 1, 0.1, 50)
+	revCam.Projection.ReversedZ = true
+
+	// NewCameraView detects ReversedZ and initializes ClearDepth=0, HasClearDepth=true.
+	ncv := render3d.NewCameraView(revCam)
+	if ncv.ClearDepth != 0 || !ncv.HasClearDepth {
+		t.Fatalf("NewCameraView(revZ): ClearDepth=%v HasClearDepth=%v, want 0/true", ncv.ClearDepth, ncv.HasClearDepth)
+	}
+
+	// Test three ways of expressing reversed-Z ClearDepth == 0:
+	// (a) auto-default from Camera.Projection.ReversedZ,
+	// (b) NewCameraView(revCam),
+	// (c) explicit ClearDepth: 0, HasClearDepth: true overriding SurfaceDesc.ClearDepth == 1.
+	cases := []struct {
+		name string
+		surf render3d.SurfaceDesc
+		view render3d.CameraView
+	}{
+		{
+			name: "auto_default_reversed_z",
+			surf: render3d.SurfaceDesc{Width: 32, Height: 32, HasDepth: true},
+			view: render3d.CameraView{Name: "auto", Camera: revCam, ClearColor: core.RGB(0x0000ff), HasClearColor: true},
+		},
+		{
+			name: "new_camera_view_reversed_z",
+			surf: render3d.SurfaceDesc{Width: 32, Height: 32, HasDepth: true, ClearDepth: 1},
+			view: func() render3d.CameraView {
+				v := render3d.NewCameraView(revCam)
+				v.ClearColor = core.RGB(0x0000ff)
+				return v
+			}(),
+		},
+		{
+			name: "explicit_clear_depth_zero_overriding_surface",
+			surf: render3d.SurfaceDesc{Width: 32, Height: 32, HasDepth: true, ClearDepth: 1},
+			view: render3d.CameraView{Name: "explicit", Camera: revCam, ClearColor: core.RGB(0x0000ff), ClearDepth: 0, HasClearDepth: true},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			enc := dev.BeginEncoder()
+			err := r.RenderEncoder(dev, enc, tc.surf, []render3d.CameraView{tc.view}, func(ctx render3d.ViewportContext) {
+				ctx.Pass.SetPipeline(revPipe)
+				// Draw near (red) first, then far (green). Under reversed-Z (near > far > 0),
+				// near must pass against 0.0 and far must be rejected by CompareGreater.
+				ctx.Pass.SetBindGroup(1, redBG)
+				nearQuad.Draw(ctx.Pass)
+				ctx.Pass.SetBindGroup(1, greenBG)
+				farQuad.Draw(ctx.Pass)
+			})
+			if err != nil {
+				t.Fatalf("RenderEncoder: %v", err)
+			}
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("softgpu error: %v", err)
+			}
+			viewportAssertPixel(t, sr.Image(), 16, 16, color.RGBA{255, 0, 0, 255})
+		})
+	}
+}
+
+func TestViewportRendererLoadDepthAndStencilControls(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24PlusStencil8)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	r, err := render3d.NewViewportRenderer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewViewportRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "stencil-rt",
+		Width:       32,
+		Height:      32,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24PlusStencil8,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	colorLayout := viewportColorLayout(t, nil, dev)
+	// Pipeline 1: writes stencil = ref (1) and depth, draws red.
+	writeStencilPipe := viewportSolidPipelineWithState(t, nil, dev, r.CameraLayout(), colorLayout, gpu.FormatRGBA8Unorm, gpu.FormatDepth24PlusStencil8, &gpu.DepthStencilState{
+		Format:       gpu.FormatDepth24PlusStencil8,
+		DepthWrite:   true,
+		DepthCompare: gpu.CompareLess,
+		StencilFront: gpu.StencilFaceState{Compare: gpu.CompareAlways, FailOp: gpu.StencilKeep, DepthFailOp: gpu.StencilKeep, PassOp: gpu.StencilReplace},
+		StencilBack:  gpu.StencilFaceState{Compare: gpu.CompareAlways, FailOp: gpu.StencilKeep, DepthFailOp: gpu.StencilKeep, PassOp: gpu.StencilReplace},
+	})
+	// Pipeline 2: tests stencil == ref and depth < buffer, draws color without modifying stencil.
+	testStencilPipe := viewportSolidPipelineWithState(t, nil, dev, r.CameraLayout(), colorLayout, gpu.FormatRGBA8Unorm, gpu.FormatDepth24PlusStencil8, &gpu.DepthStencilState{
+		Format:       gpu.FormatDepth24PlusStencil8,
+		DepthWrite:   true,
+		DepthCompare: gpu.CompareLess,
+		StencilFront: gpu.StencilFaceState{Compare: gpu.CompareEqual, FailOp: gpu.StencilKeep, DepthFailOp: gpu.StencilKeep, PassOp: gpu.StencilKeep},
+		StencilBack:  gpu.StencilFaceState{Compare: gpu.CompareEqual, FailOp: gpu.StencilKeep, DepthFailOp: gpu.StencilKeep, PassOp: gpu.StencilKeep},
+	})
+
+	redBG := viewportColorBindGroup(t, nil, dev, colorLayout, 1, 0, 0, 1, false)
+	greenBG := viewportColorBindGroup(t, nil, dev, colorLayout, 0, 1, 0, 1, false)
+	blueBG := viewportColorBindGroup(t, nil, dev, colorLayout, 0, 0, 1, 1, false)
+	yellowBG := viewportColorBindGroup(t, nil, dev, colorLayout, 1, 1, 0, 1, false)
+
+	// Center quad at z = -2 (occupies center of screen), full quad at z = -5 (behind center quad).
+	centerNear, err := render3d.UploadMesh(nil, dev, viewportFacingQuadMesh(math3d.Vec3{Z: -2}, 0.5, 0.5), render3d.MeshUpload{Label: "center-near"})
+	if err != nil {
+		t.Fatalf("UploadMesh centerNear: %v", err)
+	}
+	t.Cleanup(func() { _ = centerNear.Close() })
+	fullFar, err := render3d.UploadMesh(nil, dev, viewportFacingQuadMesh(math3d.Vec3{Z: -5}, 10, 10), render3d.MeshUpload{Label: "full-far"})
+	if err != nil {
+		t.Fatalf("UploadMesh fullFar: %v", err)
+	}
+	t.Cleanup(func() { _ = fullFar.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 0}, math3d.DegToRad(60), 1, 0.1, 50)
+	surf := render3d.SurfaceDesc{Width: 32, Height: 32, HasDepth: true}
+
+	// Pass 1 (view 0): clear color=black, depth=1, stencil=0; draw centerNear writing stencil=1 + depth(z=-2) + red.
+	// Pass 2 (view 1, same target, ResetDepth=true, ResetStencil=false): preserves color AND stencil=1, clears depth=1,
+	// draws fullFar green where stencil == 1 -> center turns green (depth cleared so z=-5 passes!), border stays black (stencil == 0)!
+	enc := dev.BeginEncoder()
+	err = r.RenderEncoder(dev, enc, surf, []render3d.CameraView{
+		{Name: "mask", Camera: cam, Target: rt, ClearColor: core.RGB(0x000000), HasClearColor: true, ClearDepth: 1, ClearStencil: 0},
+		{Name: "inside-mask", Camera: cam, Target: rt, ResetDepth: true, ClearDepth: 1},
+	}, func(ctx render3d.ViewportContext) {
+		if ctx.View.Name == "mask" {
+			ctx.Pass.SetPipeline(writeStencilPipe)
+			ctx.Pass.SetStencilReference(1)
+			ctx.Pass.SetBindGroup(1, redBG)
+			centerNear.Draw(ctx.Pass)
+		} else {
+			ctx.Pass.SetPipeline(testStencilPipe)
+			ctx.Pass.SetStencilReference(1)
+			ctx.Pass.SetBindGroup(1, greenBG)
+			fullFar.Draw(ctx.Pass)
+		}
+	})
+	if err != nil {
+		t.Fatalf("RenderEncoder mask+resetDepth: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+
+	pix, err := rt.ReadPixels(dev)
+	if err != nil {
+		t.Fatalf("ReadPixels after mask+resetDepth: %v", err)
+	}
+	cCenter := pix.NRGBAAt(16, 16)
+	cCorner := pix.NRGBAAt(2, 2)
+	if cCenter.R > 3 || cCenter.G < 252 || cCenter.B > 3 {
+		t.Fatalf("center after ResetDepth (preserving stencil) = %v, want green", cCenter)
+	}
+	if cCorner.R > 3 || cCorner.G > 3 || cCorner.B > 3 {
+		t.Fatalf("corner after ResetDepth (preserving stencil) = %v, want black", cCorner)
+	}
+
+	// Separate RenderEncoder call testing LoadColor=LoadLoad, LoadDepth=LoadLoad, LoadStencil=LoadLoad,
+	// followed by a continuation view with ResetStencil=true, ClearStencil=2 (preserving depth!).
+	enc = dev.BeginEncoder()
+	err = r.RenderEncoder(dev, enc, surf, []render3d.CameraView{
+		{
+			Name:        "preserve-all",
+			Camera:      cam,
+			Target:      rt,
+			LoadColor:   gpu.LoadLoad,
+			LoadDepth:   gpu.LoadLoad,
+			LoadStencil: gpu.LoadLoad,
+		},
+		{
+			Name:         "reset-stencil-only",
+			Camera:       cam,
+			Target:       rt,
+			ResetStencil: true,
+			ClearStencil: 2,
+		},
+	}, func(ctx render3d.ViewportContext) {
+		ctx.Pass.SetPipeline(testStencilPipe)
+		if ctx.View.Name == "preserve-all" {
+			// fullFar is at z=-5, which equals the existing depth at center (so CompareLess rejects it!),
+			// proving LoadDepth=LoadLoad preserved depth from the earlier submission.
+			ctx.Pass.SetStencilReference(1)
+			ctx.Pass.SetBindGroup(1, yellowBG)
+			fullFar.Draw(ctx.Pass)
+		} else {
+			// ResetStencil cleared stencil to 2 while preserving depth (center=z:-5, corner=1.0).
+			// Drawing fullFar (z=-5) with stencil == 2 draws blue at the corner (depth 1.0 > z:-5)
+			// while center stays green (preserved depth z:-5 rejects z:-5 under CompareLess)!
+			ctx.Pass.SetStencilReference(2)
+			ctx.Pass.SetBindGroup(1, blueBG)
+			fullFar.Draw(ctx.Pass)
+		}
+	})
+	if err != nil {
+		t.Fatalf("RenderEncoder load+resetStencil: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+
+	pix, err = rt.ReadPixels(dev)
+	if err != nil {
+		t.Fatalf("ReadPixels after load+resetStencil: %v", err)
+	}
+	cCenter = pix.NRGBAAt(16, 16)
+	cCorner = pix.NRGBAAt(2, 2)
+	if cCenter.R > 3 || cCenter.G < 252 || cCenter.B > 3 {
+		t.Fatalf("center after LoadDepth+ResetStencil = %v, want green (depth preserved)", cCenter)
+	}
+	if cCorner.R > 3 || cCorner.G > 3 || cCorner.B < 252 {
+		t.Fatalf("corner after ResetStencil(ClearStencil=2) = %v, want blue", cCorner)
+	}
+}

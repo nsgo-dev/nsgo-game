@@ -617,7 +617,7 @@ func (rt *RenderTexture) PassDescFor(mip, layer uint32, label string, clearColor
 		}
 		if rt.depthFormat.HasStencil() {
 			ds.StencilLoadOp = gpu.LoadClear
-			ds.StencilStoreOp = gpu.StoreDiscard
+			ds.StencilStoreOp = gpu.StoreStore
 		}
 		desc.DepthStencil = ds
 	}
@@ -905,6 +905,44 @@ func (r ViewportRect) Resolve(targetWidth, targetHeight int) (PixelViewport, boo
 	}, true
 }
 
+func (r ViewportRect) validateScissor() error {
+	if !finite(r.X) || !finite(r.Y) || !finite(r.Width) || !finite(r.Height) {
+		return fmt.Errorf("%w: scissor contains non-finite values", ErrInvalidViewport)
+	}
+	if r.Width < 0 || r.Height < 0 {
+		return fmt.Errorf("%w: scissor size (%g, %g) must be >= 0", ErrInvalidViewport, r.Width, r.Height)
+	}
+	return nil
+}
+
+// ResolveScissor converts r into pixel coordinates clamped strictly to [0, targetWidth] x [0, targetHeight] for use with [gpu.RenderPass.SetScissor]. Unlike [ViewportRect.Resolve], r may lie partially or completely outside [0, 1] or have zero width/height; if the clamped pixel intersection is empty (or target dimensions are non-positive or r has non-finite or negative size), ResolveScissor returns (zero, false) so callers can safely skip drawing instead of passing an out-of-bounds or zero-area rect to the GPU.
+func (r ViewportRect) ResolveScissor(targetWidth, targetHeight int) (PixelViewport, bool) {
+	if targetWidth <= 0 || targetHeight <= 0 || r.validateScissor() != nil {
+		return PixelViewport{}, false
+	}
+	if r.Width == 0 || r.Height == 0 {
+		return PixelViewport{}, false
+	}
+	tw := float64(targetWidth)
+	th := float64(targetHeight)
+
+	x0 := clampInt32(int(math.Round(float64(r.X)*tw)), 0, targetWidth)
+	x1 := clampInt32(int(math.Round(float64(r.X+r.Width)*tw)), 0, targetWidth)
+	y0 := clampInt32(int(math.Round(float64(r.Y)*th)), 0, targetHeight)
+	y1 := clampInt32(int(math.Round(float64(r.Y+r.Height)*th)), 0, targetHeight)
+	w := x1 - x0
+	h := y1 - y0
+	if w <= 0 || h <= 0 {
+		return PixelViewport{}, false
+	}
+	return PixelViewport{
+		X:      x0,
+		Y:      y0,
+		Width:  w,
+		Height: h,
+	}, true
+}
+
 // Aspect returns the resolved pixel aspect ratio (width / height) of r inside a target of size targetWidth x targetHeight, or zero if resolution fails.
 func (r ViewportRect) Aspect(targetWidth, targetHeight int) float32 {
 	pv, ok := r.Resolve(targetWidth, targetHeight)
@@ -929,6 +967,31 @@ func (p PixelViewport) Apply(pass *gpu.RenderPass) {
 	}
 	pass.SetViewport(float32(p.X), float32(p.Y), float32(p.Width), float32(p.Height), p.MinDepth, p.MaxDepth)
 	pass.SetScissor(p.X, p.Y, p.Width, p.Height)
+}
+
+// ApplyViewport sets only the rasterizer viewport rectangle and depth range on pass without modifying the active scissor rect.
+func (p PixelViewport) ApplyViewport(pass *gpu.RenderPass) {
+	if pass == nil || p.Width <= 0 || p.Height <= 0 {
+		return
+	}
+	pass.SetViewport(float32(p.X), float32(p.Y), float32(p.Width), float32(p.Height), p.MinDepth, p.MaxDepth)
+}
+
+// ApplyScissor sets only the pixel scissor rectangle on pass without modifying the active viewport.
+func (p PixelViewport) ApplyScissor(pass *gpu.RenderPass) {
+	if pass == nil || p.Width <= 0 || p.Height <= 0 {
+		return
+	}
+	pass.SetScissor(p.X, p.Y, p.Width, p.Height)
+}
+
+// ApplyWithScissor sets the rasterizer viewport to p and the scissor rectangle independently to scissor on pass.
+func (p PixelViewport) ApplyWithScissor(pass *gpu.RenderPass, scissor PixelViewport) {
+	if pass == nil || p.Width <= 0 || p.Height <= 0 || scissor.Width <= 0 || scissor.Height <= 0 {
+		return
+	}
+	pass.SetViewport(float32(p.X), float32(p.Y), float32(p.Width), float32(p.Height), p.MinDepth, p.MaxDepth)
+	pass.SetScissor(scissor.X, scissor.Y, scissor.Width, scissor.Height)
 }
 
 // Bounds converts p from physical pixels to a [core.Bounds] in logical points for 2D overlay helpers such as [DebugDraw.Flush], [Gizmo.DrawGizmo], and [BillboardRenderer.Draw], which draw into a [*core.Drawing] measured in points. pixelsPerPoint is the surface's content scale: its width in pixels (frame.Size) divided by the view's width in points. A non-positive or non-finite pixelsPerPoint is treated as 1.
@@ -1000,35 +1063,56 @@ type CameraView struct {
 	Target *RenderTexture
 	// Viewport selects the normalized sub-rectangle of Target (or the main surface) to render into. The zero value covers the entire target.
 	Viewport ViewportRect
+	// Scissor optionally sets an independent normalized scissor rectangle in [0, 1] top-left coordinates, decoupled from Viewport. When nil, the scissor matches the resolved Viewport. Coordinates are clamped to target pixel bounds [0, W] x [0, H]; if the clamped pixel rect is empty (zero area or outside the target), the view's draw callback is skipped safely without passing an invalid scissor rect to the GPU.
+	Scissor *ViewportRect
 	// LayerMask selects which [scene3d.Node.Layer] bits this camera sees. Zero defaults to Camera.EffectiveLayerMask() (which itself defaults zero to [scene3d.LayerAll]) via [CameraView.EffectiveLayerMask] so struct literals inherit the camera's layer mask or render all layers unless restricted; to render nothing, set Disabled. This differs from [FilterLayeredItems], [FilterNodesByLayer] and [scene3d.Decal.LayerMask], where a zero mask matches nothing, so filter with [ViewportContext.LayerMask], which is already the effective mask.
 	LayerMask uint32
 	// Priority orders views ascending within the offscreen phase and within the main-surface phase; ties preserve input slice order.
 	Priority int
-	// ClearColor sets the clear color when this view opens a clearing pass. Only the view that opens a pass clears: a view that shares the pass of the view before it (consecutive viewports on one target, such as split-screen players) or continues it with ResetDepth keeps the color already there, so give such views distinct backgrounds by drawing a full-viewport quad first. On the main surface, zero falls back to [SurfaceDesc.ClearColor], so an explicit transparent black clear is not expressible there while SurfaceDesc.ClearColor is set.
+	// ClearColor sets the clear color when this view opens a clearing pass. Only the view that opens a pass clears: a view that shares the pass of the view before it (consecutive viewports on one target, such as split-screen players) or continues it with ResetDepth/ResetStencil keeps the color already there, so give such views distinct backgrounds by drawing a full-viewport quad first. On the main surface, zero falls back to [SurfaceDesc.ClearColor] unless HasClearColor is true.
 	ClearColor core.Color
-	// ClearDepth sets the depth clear value for a pass this view opens, or for the depth clear ResetDepth requests. Zero defaults to 1.0 (on the main surface, to [SurfaceDesc.ClearDepth] first), so a reversed-Z clear to 0 is not expressible.
+	// HasClearColor forces ClearColor to be used verbatim (including transparent black, core.Color(0)) instead of falling back to [SurfaceDesc.ClearColor] on the main surface.
+	HasClearColor bool
+	// ClearDepth sets the depth clear value for a pass this view opens, or for the depth clear ResetDepth requests. When zero and HasClearDepth is false, defaults to [SurfaceDesc.ClearDepth] (on the main surface when set), otherwise 0.0 when Camera.Projection.ReversedZ is true and 1.0 otherwise. Set HasClearDepth to true to clear to an explicit 0.0 regardless of SurfaceDesc or Camera.Projection.ReversedZ.
 	ClearDepth float32
-	// LoadColor controls whether the first pass targeting this view's target in a frame clears color ([gpu.LoadClear], the zero default) or preserves existing contents ([gpu.LoadLoad]). A later view that returns to an offscreen target after views on another target always loads color and depth, so what the earlier views drew is kept; set ResetDepth on it to clear depth instead.
+	// HasClearDepth forces ClearDepth to be used verbatim (including 0.0 for reversed-Z passes) without falling back to [SurfaceDesc.ClearDepth] or 1.0.
+	HasClearDepth bool
+	// ClearStencil sets the stencil clear value when this view clears stencil (initial pass with LoadStencil == gpu.LoadClear or continuation pass with ResetStencil == true).
+	ClearStencil uint32
+	// LoadColor controls whether the first pass targeting this view's target in a frame clears color ([gpu.LoadClear], the zero default) or preserves existing contents ([gpu.LoadLoad]). A later view that returns to an offscreen target after views on another target always loads color and depth, so what the earlier views drew is kept; set ResetDepth or ResetStencil on it to clear depth or stencil instead.
 	LoadColor gpu.LoadOp
-	// ResetDepth forces a continuation pass with preserved color ([gpu.LoadLoad]) and a fresh depth clear ([gpu.LoadClear]) when this view shares a target with a preceding view (for example, an overlapping picture-in-picture 3D minimap drawn over a full-screen 3D view). Leave false for non-overlapping split-screen viewports so they share a single GPU render pass.
+	// LoadDepth controls whether the first pass targeting this view's target in a frame clears depth ([gpu.LoadClear], the zero default) or preserves existing depth ([gpu.LoadLoad]).
+	LoadDepth gpu.LoadOp
+	// LoadStencil controls whether the first pass targeting this view's target in a frame clears stencil ([gpu.LoadClear], the zero default) or preserves existing stencil ([gpu.LoadLoad]).
+	LoadStencil gpu.LoadOp
+	// ResetDepth forces a continuation pass with preserved color ([gpu.LoadLoad]) and a fresh depth clear ([gpu.LoadClear]) when this view shares a target with a preceding view (for example, an overlapping picture-in-picture 3D minimap drawn over a full-screen 3D view). Stencil is preserved unless ResetStencil is also true. Leave false for non-overlapping split-screen viewports so they share a single GPU render pass.
 	ResetDepth bool
+	// ResetStencil forces a continuation pass with preserved color ([gpu.LoadLoad]) and a fresh stencil clear ([gpu.LoadClear] using ClearStencil) when this view shares a target with a preceding view. Depth is preserved unless ResetDepth is also true.
+	ResetStencil bool
 	// PreserveAspect keeps Camera.Projection.Aspect unchanged instead of adjusting a per-view copy of the camera to match the resolved viewport's pixel aspect ratio.
 	PreserveAspect bool
 	// Disabled skips this view when true.
 	Disabled bool
 }
 
-// NewCameraView returns a [CameraView] targeting the full main surface with ClearDepth 1 and LayerMask initialized from cam.EffectiveLayerMask() (or [scene3d.LayerAll] when cam is nil).
+// NewCameraView returns a [CameraView] targeting the full main surface with ClearDepth initialized for cam's depth convention (0 with HasClearDepth for reversed-Z cameras, 1 otherwise) and LayerMask initialized from cam.EffectiveLayerMask() (or [scene3d.LayerAll] when cam is nil).
 func NewCameraView(cam *scene3d.Camera) CameraView {
 	mask := scene3d.LayerAll
+	clearDepth := float32(1)
+	hasClearDepth := false
 	if cam != nil {
 		mask = cam.EffectiveLayerMask()
+		if cam.Projection.ReversedZ {
+			clearDepth = 0
+			hasClearDepth = true
+		}
 	}
 	return CameraView{
-		Camera:     cam,
-		Viewport:   FullViewport(),
-		LayerMask:  mask,
-		ClearDepth: 1,
+		Camera:        cam,
+		Viewport:      FullViewport(),
+		LayerMask:     mask,
+		ClearDepth:    clearDepth,
+		HasClearDepth: hasClearDepth,
 	}
 }
 
@@ -1043,11 +1127,35 @@ func (v CameraView) EffectiveLayerMask() uint32 {
 	return v.LayerMask
 }
 
-func effectiveClearDepth(d float32) float32 {
-	if d == 0 {
-		return 1
+func effectiveViewClearColor(v CameraView, surface SurfaceDesc) core.Color {
+	if v.HasClearColor {
+		return v.ClearColor
 	}
-	return d
+	if v.Target == nil && v.ClearColor == 0 {
+		return surface.ClearColor
+	}
+	return v.ClearColor
+}
+
+func effectiveViewClearDepth(v CameraView, surface SurfaceDesc) float32 {
+	if v.HasClearDepth {
+		return v.ClearDepth
+	}
+	if v.ClearDepth != 0 {
+		return v.ClearDepth
+	}
+	if v.Target == nil {
+		if surface.HasClearDepth {
+			return surface.ClearDepth
+		}
+		if surface.ClearDepth != 0 {
+			return surface.ClearDepth
+		}
+	}
+	if v.Camera != nil && v.Camera.Projection.ReversedZ {
+		return 0
+	}
+	return 1
 }
 
 // OrderCameraViews appends the indices of active (non-disabled) views from views to dst in deterministic execution order: offscreen views (Target != nil) first, then main-surface views (Target == nil), each ordered stably by ascending Priority. Passing dst[:0] with capacity len(views) allocates nothing.
@@ -1080,10 +1188,12 @@ type SurfaceDesc struct {
 	Height int
 	// HasDepth attaches the surface's depth buffer when true (set true when gpu.ViewProps.DepthFormat or gpu.NewSoftwareRenderer's depth format is set).
 	HasDepth bool
-	// ClearColor is the fallback clear color for the main surface when the first main-surface view has a zero ClearColor.
+	// ClearColor is the fallback clear color for the main surface when the first main-surface view has a zero ClearColor and HasClearColor is false.
 	ClearColor core.Color
-	// ClearDepth is the fallback depth clear value for the main surface (0 defaults to 1).
+	// ClearDepth is the fallback depth clear value for the main surface (0 defaults to 1 unless HasClearDepth is true or the view's camera uses ReversedZ).
 	ClearDepth float32
+	// HasClearDepth forces ClearDepth (including 0.0 for reversed-Z) to be used as the main surface's fallback depth clear value.
+	HasClearDepth bool
 }
 
 // ViewportContext carries the resolved camera, layer mask, pixel viewport, per-view camera bind group, and active [gpu.RenderPass] for one view rendered by [ViewportRenderer].
@@ -1098,8 +1208,10 @@ type ViewportContext struct {
 	Uniform CameraUniform
 	// LayerMask is View.EffectiveLayerMask().
 	LayerMask uint32
-	// Viewport is the resolved, clamped pixel rectangle already applied to Pass via SetViewport and SetScissor.
+	// Viewport is the resolved, clamped pixel rectangle already applied to Pass via SetViewport.
 	Viewport PixelViewport
+	// Scissor is the resolved, clamped pixel scissor rectangle already applied to Pass via SetScissor. When View.Scissor is nil, Scissor equals Viewport.
+	Scissor PixelViewport
 	// CameraBindGroup is the per-view uniform bind group already bound at [CameraGroup] on Pass.
 	CameraBindGroup *gpu.BindGroup
 	// Pass is the active [gpu.RenderPass]. Do not call Pass.End(); the renderer ends passes automatically when switching targets or finishing the frame.
@@ -1115,12 +1227,14 @@ type viewportCameraSlot struct {
 }
 
 type resolvedCameraView struct {
-	origIndex int
-	view      CameraView
-	cam       scene3d.Camera
-	uniform   CameraUniform
-	pixelVP   PixelViewport
-	layerMask uint32
+	origIndex    int
+	view         CameraView
+	cam          scene3d.Camera
+	uniform      CameraUniform
+	pixelVP      PixelViewport
+	pixelScissor PixelViewport
+	skipDraw     bool
+	layerMask    uint32
 }
 
 // ViewportRenderer orchestrates multi-camera frames combining offscreen render-to-texture passes ([RenderTexture]) and multiple viewports on the same target (such as side-by-side split screen or picture-in-picture overlays).
@@ -1344,6 +1458,11 @@ func (r *ViewportRenderer) renderWith(
 		if err := v.Viewport.Validate(); err != nil {
 			return fmt.Errorf("%w: view %d (%q): %v", ErrInvalidViewport, idx, v.Name, err)
 		}
+		if v.Scissor != nil {
+			if err := v.Scissor.validateScissor(); err != nil {
+				return fmt.Errorf("%w: view %d (%q): %v", ErrInvalidViewport, idx, v.Name, err)
+			}
+		}
 		var targetW, targetH int
 		if v.Target != nil {
 			if !v.Target.Valid() {
@@ -1362,6 +1481,15 @@ func (r *ViewportRenderer) renderWith(
 		if !ok {
 			return fmt.Errorf("%w: view %d (%q) resolves to empty pixel viewport on %dx%d target", ErrInvalidViewport, idx, v.Name, targetW, targetH)
 		}
+		pixelScissor := pv
+		skipDraw := false
+		if v.Scissor != nil {
+			var scOK bool
+			pixelScissor, scOK = v.Scissor.ResolveScissor(targetW, targetH)
+			if !scOK {
+				skipDraw = true
+			}
+		}
 		camCopy := *v.Camera
 		if !v.PreserveAspect {
 			camCopy.SetViewport(float32(pv.Width), float32(pv.Height))
@@ -1369,12 +1497,14 @@ func (r *ViewportRenderer) renderWith(
 		layerMask := v.EffectiveLayerMask()
 		camCopy.LayerMask = layerMask
 		r.resolved = append(r.resolved, resolvedCameraView{
-			origIndex: idx,
-			view:      v,
-			cam:       camCopy,
-			uniform:   NewCameraUniform(&camCopy),
-			pixelVP:   pv,
-			layerMask: layerMask,
+			origIndex:    idx,
+			view:         v,
+			cam:          camCopy,
+			uniform:      NewCameraUniform(&camCopy),
+			pixelVP:      pv,
+			pixelScissor: pixelScissor,
+			skipDraw:     skipDraw,
+			layerMask:    layerMask,
 		})
 	}
 
@@ -1469,14 +1599,17 @@ func (r *ViewportRenderer) renderWith(
 			activeTarget = v.Target
 			hasTarget = true
 			recordPassBegin(desc, v.Target)
-		} else if v.ResetDepth {
+		} else if v.ResetDepth || v.ResetStencil {
 			closePass()
-			desc := buildContinuationDepthClearPassDesc(v, surface)
+			desc := buildContinuationPassDesc(v, surface)
 			activePass = beginPass(desc)
 			recordPassBegin(desc, v.Target)
 		}
 
-		rv.pixelVP.Apply(activePass)
+		if rv.skipDraw {
+			continue
+		}
+		rv.pixelVP.ApplyWithScissor(activePass, rv.pixelScissor)
 		camBG := r.slots[i].group
 		activePass.SetBindGroup(CameraGroup, camBG)
 
@@ -1493,6 +1626,7 @@ func (r *ViewportRenderer) renderWith(
 				Uniform:         rv.uniform,
 				LayerMask:       rv.layerMask,
 				Viewport:        rv.pixelVP,
+				Scissor:         rv.pixelScissor,
 				CameraBindGroup: camBG,
 				Pass:            activePass,
 				FrameCapture:    capture,
@@ -1516,26 +1650,30 @@ func loadOpString(op gpu.LoadOp) string {
 
 func buildInitialPassDesc(v CameraView, surface SurfaceDesc) gpu.RenderPassDesc {
 	label := v.Name
+	clearColor := effectiveViewClearColor(v, surface)
+	clearDepth := effectiveViewClearDepth(v, surface)
 	if v.Target != nil {
 		if label == "" {
 			label = v.Target.label
 		}
-		desc := v.Target.PassDesc(label, v.ClearColor, effectiveClearDepth(v.ClearDepth))
+		desc := v.Target.PassDesc(label, clearColor, clearDepth)
 		if len(desc.ColorAttachments) > 0 {
 			desc.ColorAttachments[0].LoadOp = v.LoadColor
+		}
+		if desc.DepthStencil != nil {
+			desc.DepthStencil.DepthLoadOp = v.LoadDepth
+			desc.DepthStencil.DepthStoreOp = gpu.StoreStore
+			desc.DepthStencil.ClearDepth = clearDepth
+			if v.Target.depthFormat.HasStencil() {
+				desc.DepthStencil.StencilLoadOp = v.LoadStencil
+				desc.DepthStencil.StencilStoreOp = gpu.StoreStore
+				desc.DepthStencil.ClearStencil = v.ClearStencil
+			}
 		}
 		return desc
 	}
 	if label == "" {
 		label = "render3d.viewport.main"
-	}
-	clearColor := v.ClearColor
-	if clearColor == 0 {
-		clearColor = surface.ClearColor
-	}
-	clearDepth := v.ClearDepth
-	if clearDepth == 0 {
-		clearDepth = effectiveClearDepth(surface.ClearDepth)
 	}
 	desc := gpu.RenderPassDesc{
 		Label: label,
@@ -1547,35 +1685,58 @@ func buildInitialPassDesc(v CameraView, surface SurfaceDesc) gpu.RenderPassDesc 
 	}
 	if surface.HasDepth {
 		desc.DepthStencil = &gpu.DepthStencilAttachment{
-			DepthLoadOp:  gpu.LoadClear,
-			DepthStoreOp: gpu.StoreStore,
-			ClearDepth:   clearDepth,
+			DepthLoadOp:    v.LoadDepth,
+			DepthStoreOp:   gpu.StoreStore,
+			ClearDepth:     clearDepth,
+			StencilLoadOp:  v.LoadStencil,
+			StencilStoreOp: gpu.StoreStore,
+			ClearStencil:   v.ClearStencil,
 		}
 	}
 	return desc
 }
 
-// buildReopenPassDesc continues an offscreen target that an earlier, non-adjacent view already rendered into this frame: color and depth are loaded, and depth is cleared only when the view sets ResetDepth.
+// buildReopenPassDesc continues an offscreen target that an earlier, non-adjacent view already rendered into this frame: color, depth, and stencil are loaded, and depth/stencil are cleared only when the view sets ResetDepth or ResetStencil.
 func buildReopenPassDesc(v CameraView) gpu.RenderPassDesc {
 	label := v.Name
 	if label == "" {
 		label = v.Target.label
 	}
-	desc := v.Target.PassDesc(label, 0, effectiveClearDepth(v.ClearDepth))
+	clearDepth := effectiveViewClearDepth(v, SurfaceDesc{})
+	desc := v.Target.PassDesc(label, 0, clearDepth)
 	if len(desc.ColorAttachments) > 0 {
 		desc.ColorAttachments[0].LoadOp = gpu.LoadLoad
 	}
-	if desc.DepthStencil != nil && !v.ResetDepth {
-		desc.DepthStencil.DepthLoadOp = gpu.LoadLoad
+	if desc.DepthStencil != nil {
+		if v.ResetDepth {
+			desc.DepthStencil.DepthLoadOp = gpu.LoadClear
+		} else {
+			desc.DepthStencil.DepthLoadOp = gpu.LoadLoad
+		}
+		desc.DepthStencil.DepthStoreOp = gpu.StoreStore
+		if v.Target.depthFormat.HasStencil() {
+			if v.ResetStencil {
+				desc.DepthStencil.StencilLoadOp = gpu.LoadClear
+			} else {
+				desc.DepthStencil.StencilLoadOp = gpu.LoadLoad
+			}
+			desc.DepthStencil.StencilStoreOp = gpu.StoreStore
+			desc.DepthStencil.ClearStencil = v.ClearStencil
+		}
 	}
 	return desc
 }
 
-func buildContinuationDepthClearPassDesc(v CameraView, surface SurfaceDesc) gpu.RenderPassDesc {
+func buildContinuationPassDesc(v CameraView, surface SurfaceDesc) gpu.RenderPassDesc {
 	label := v.Name
-	clearDepth := v.ClearDepth
-	if clearDepth == 0 {
-		clearDepth = effectiveClearDepth(surface.ClearDepth)
+	clearDepth := effectiveViewClearDepth(v, surface)
+	depthLoad := gpu.LoadLoad
+	if v.ResetDepth {
+		depthLoad = gpu.LoadClear
+	}
+	stencilLoad := gpu.LoadLoad
+	if v.ResetStencil {
+		stencilLoad = gpu.LoadClear
 	}
 	if v.Target != nil {
 		if label == "" {
@@ -1584,6 +1745,16 @@ func buildContinuationDepthClearPassDesc(v CameraView, surface SurfaceDesc) gpu.
 		desc := v.Target.PassDesc(label, 0, clearDepth)
 		if len(desc.ColorAttachments) > 0 {
 			desc.ColorAttachments[0].LoadOp = gpu.LoadLoad
+		}
+		if desc.DepthStencil != nil {
+			desc.DepthStencil.DepthLoadOp = depthLoad
+			desc.DepthStencil.DepthStoreOp = gpu.StoreStore
+			desc.DepthStencil.ClearDepth = clearDepth
+			if v.Target.depthFormat.HasStencil() {
+				desc.DepthStencil.StencilLoadOp = stencilLoad
+				desc.DepthStencil.StencilStoreOp = gpu.StoreStore
+				desc.DepthStencil.ClearStencil = v.ClearStencil
+			}
 		}
 		return desc
 	}
@@ -1599,9 +1770,12 @@ func buildContinuationDepthClearPassDesc(v CameraView, surface SurfaceDesc) gpu.
 	}
 	if surface.HasDepth {
 		desc.DepthStencil = &gpu.DepthStencilAttachment{
-			DepthLoadOp:  gpu.LoadClear,
-			DepthStoreOp: gpu.StoreStore,
-			ClearDepth:   clearDepth,
+			DepthLoadOp:    depthLoad,
+			DepthStoreOp:   gpu.StoreStore,
+			ClearDepth:     clearDepth,
+			StencilLoadOp:  stencilLoad,
+			StencilStoreOp: gpu.StoreStore,
+			ClearStencil:   v.ClearStencil,
 		}
 	}
 	return desc

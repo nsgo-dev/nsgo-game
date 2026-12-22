@@ -59,6 +59,10 @@ type Node struct {
 	// scenemodel.Renderer) before rendering a visible node for cam, allowing
 	// camera-dependent updates such as billboards, mirrors, or portals.
 	OnBeforeRender func(cam *Camera)
+	// RenderOrder sets an explicit ascending draw-order tier (0 by default)
+	// propagated to render3d.DrawItem.RenderOrder. Lower values draw before
+	// higher values in both opaque and transparent queues.
+	RenderOrder int
 
 	parent       *Node
 	children     []*Node
@@ -389,6 +393,7 @@ func (n *Node) Clone(recursive bool) *Node {
 		Collider:        n.Collider,
 		SkipFrustumCull: n.SkipFrustumCull,
 		OnBeforeRender:  n.OnBeforeRender,
+		RenderOrder:     n.RenderOrder,
 		dirty:           true,
 		boundsDirty:     true,
 	}

@@ -22,6 +22,7 @@ func TestNodeClone(t *testing.T) {
 	root.Layer = 1 << 3
 	root.LocalBounds = unitBox()
 	root.SkipFrustumCull = true
+	root.RenderOrder = 42
 	root.AddTag("player")
 	root.UserData = "meta"
 	root.SetAttachment("hp", 100)
@@ -34,6 +35,7 @@ func TestNodeClone(t *testing.T) {
 		Scale: math3d.Vec3One(),
 	})
 	sword := scene3d.NewNode("sword")
+	sword.RenderOrder = -7
 	sword.SetPosition(math3d.Vec3{X: 0, Y: 0, Z: -1})
 	sword.SetLocalBounds(unitBox())
 	if err := root.Attach("hand_r", sword); err != nil {
@@ -57,7 +59,7 @@ func TestNodeClone(t *testing.T) {
 		t.Fatal("shallow clone must start dirty")
 	}
 	if shallow.Name != root.Name || shallow.Local != root.Local || shallow.Layer != root.Layer ||
-		!shallow.SkipFrustumCull || shallow.UserData != "meta" || shallow.OnBeforeRender == nil {
+		!shallow.SkipFrustumCull || shallow.RenderOrder != 42 || shallow.UserData != "meta" || shallow.OnBeforeRender == nil {
 		t.Fatalf("shallow clone missed fields: %+v", shallow)
 	}
 	shallow.AddTag("cloned_only")
@@ -85,6 +87,9 @@ func TestNodeClone(t *testing.T) {
 	clonedSword := deep.FindByName("sword")
 	if clonedSword == nil || clonedSword == sword || clonedSword.Parent() != clonedSock || clonedSword.ID() != 0 {
 		t.Fatalf("deep clone sword not independent: got=%p orig=%p id=%d", clonedSword, sword, clonedSword.ID())
+	}
+	if deep.RenderOrder != 42 || clonedSword.RenderOrder != -7 {
+		t.Fatalf("deep clone RenderOrder = root:%d sword:%d, want 42/-7", deep.RenderOrder, clonedSword.RenderOrder)
 	}
 
 	// Mutating deep clone must not affect source node transforms or source scene BVH.

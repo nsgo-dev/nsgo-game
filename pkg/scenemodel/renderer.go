@@ -1287,8 +1287,19 @@ type Renderer struct {
 	clusterLights    []render3d.ClusterLight
 	lightScratch     sceneLightScratch
 	probeScratchList []*render3d.ReflectionProbe
-	viewportW        float32
-	viewportH        float32
+	viewportW       float32
+	viewportH       float32
+	overrideMat     *render3d.CustomMaterial
+	hasViewportRect bool
+	vpRectX         float32
+	vpRectY         float32
+	vpRectW         float32
+	vpRectH         float32
+	hasScissorRect  bool
+	scRectX         int32
+	scRectY         int32
+	scRectW         int32
+	scRectH         int32
 
 	fogScratch []byte
 	// fogUploaded is the Built.Environment.Fog last written to fogBuf, so Prepare rewrites the buffer only after a game changes the fog.
@@ -4111,7 +4122,8 @@ func nodeEffectiveSkipFrustumCull(n *scene3d.Node) bool {
 }
 
 func canInstanceTogetherDraw(a, b render3d.ResolvedDraw) bool {
-	return a.PipelineID == b.PipelineID &&
+	return a.RenderOrder == b.RenderOrder &&
+		a.PipelineID == b.PipelineID &&
 		a.MaterialID == b.MaterialID &&
 		a.MeshID == b.MeshID &&
 		a.Blend == b.Blend &&
@@ -4222,13 +4234,14 @@ func (r *Renderer) invokeBeforeRender(cam *scene3d.Camera) {
 			}
 		}
 		r.beforeRenderBatches = append(r.beforeRenderBatches, render3d.InstanceBatch{
-			PipelineID: first.PipelineID,
-			MaterialID: first.MaterialID,
-			MeshID:     first.MeshID,
-			Blend:      first.Blend,
-			Transforms: r.beforeRenderTransforms[i:end:end],
-			Triangles:  first.Triangles,
-			Vertices:   first.Vertices,
+			RenderOrder: first.RenderOrder,
+			PipelineID:  first.PipelineID,
+			MaterialID:  first.MaterialID,
+			MeshID:      first.MeshID,
+			Blend:       first.Blend,
+			Transforms:  r.beforeRenderTransforms[i:end:end],
+			Triangles:   first.Triangles,
+			Vertices:    first.Vertices,
 		})
 		i = end
 	}
@@ -4583,7 +4596,14 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			}
 		}
 	}
-	r.poseSkinnedParts(c, writeGPU)
+	if r.overrideMat != nil {
+		savedDisableSkin := r.opts.DisableGPUSkinning
+		r.opts.DisableGPUSkinning = true
+		r.poseSkinnedParts(c, writeGPU)
+		r.opts.DisableGPUSkinning = savedDisableSkin
+	} else {
+		r.poseSkinnedParts(c, writeGPU)
+	}
 
 	var writeDev *gpu.Device
 	if writeGPU {
@@ -4868,6 +4888,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				Blend:           blend,
 				Shadow:          d.Shadow,
 				Layer:           d.Node.Layer,
+				RenderOrder:     nodeEffectiveRenderOrder(d.Node),
 				ExtraCullMargin: d.ExtraCullMargin,
 				SkipOcclusion:   d.SkipOcclusion,
 				SkipFrustumCull: nodeEffectiveSkipFrustumCull(d.Node),
@@ -5090,7 +5111,14 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			return render3d.RenderStats{}, err
 		}
 	}
-	r.poseSkinnedLODs(writeGPU)
+	if r.overrideMat != nil {
+		savedDisableSkin := r.opts.DisableGPUSkinning
+		r.opts.DisableGPUSkinning = true
+		r.poseSkinnedLODs(writeGPU)
+		r.opts.DisableGPUSkinning = savedDisableSkin
+	} else {
+		r.poseSkinnedLODs(writeGPU)
+	}
 	if r.frameEyeIndex == 0 {
 		r.plan.Stats.SkinnedParts, r.plan.Stats.SkinCulledParts = r.skinnedParts, r.skinCulledParts
 	} else {
@@ -5127,8 +5155,13 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		}
 		r.blended = append(r.blended, rd)
 	}
-	r.sortByRenderQueueOffset(r.plan.Opaque)
-	r.sortByRenderQueueOffset(r.blended)
+	r.sortByRenderQueueOffsetPreservingOrder(r.plan.Opaque, r.queue.OpaqueSort != nil)
+	r.sortByRenderQueueOffsetPreservingOrder(r.blended, r.queue.TransparentSort != nil)
+	if r.overrideMat != nil && writeGPU {
+		if err := r.prepareOverrideMaterial(); err != nil {
+			return render3d.RenderStats{}, err
+		}
+	}
 
 	uploadDraw := func(rd render3d.ResolvedDraw) error {
 		if rd.PipelineID == fogVolumePipelineID {
@@ -5712,7 +5745,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 
 // DrawSky draws the scene's gradient, procedural, HDR or physical skybox cubemap into pass using the scene's exposure and tone mapping operator, or under RendererOptions.LinearOutput as linear radiance, where it also draws a `sky: color` sky. Call it before Draw inside the render pass; it does nothing when HasSky is false or in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (r *Renderer) DrawSky(pass *gpu.RenderPass) {
-	if r == nil || pass == nil || r.skipSky || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
+	if r == nil || pass == nil || r.skipSky || r.overrideMat != nil || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
 		return
 	}
 	if fc := r.activeCapture(); fc != nil {
@@ -6026,17 +6059,29 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	pass.PushDebugGroup("render3d.opaque")
 	defer pass.PopDebugGroup()
 	r.resetOpaqueBatchStats()
-	r.drawOpaqueBatched(pass, false)
+	if r.overrideMat != nil {
+		r.drawOverrideList(pass, r.plan.Opaque, false)
+		r.drawOverrideList(pass, r.plan.Opaque, true)
+		return
+	}
+	r.drawOpaqueOrdered(pass, false)
 	r.drawOutlines(pass)
 	r.drawTerrainsOpaque(pass)
 	r.drawFursOpaque(pass)
 	r.drawDecals(pass)
-	r.drawOpaqueBatched(pass, true)
+	r.drawOpaqueOrdered(pass, true)
 }
 
-// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID. DrawTransmissive draws the transmissive parts, before it.
+// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID unless SetOverrideMaterial is active. DrawTransmissive draws the transmissive parts, before it.
 func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
+		return
+	}
+	if r.overrideMat != nil {
+		pass.PushDebugGroup("render3d.transparent")
+		defer pass.PopDebugGroup()
+		r.drawOverrideList(pass, r.blended, false)
+		r.drawOverrideList(pass, r.blended, true)
 		return
 	}
 	// The auxiliary passes write one exact value per pixel, which a blended surface would replace or mix without writing depth.
@@ -6059,13 +6104,18 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 		return
 	}
 	r.syncDirtyParticles()
-	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 || r.hasVisibleFur() {
+	if len(r.plan.Opaque) > 0 || (r.overrideMat == nil && (len(r.terrains) > 0 || r.hasVisibleFur())) {
 		r.DrawOpaque(pass)
 	}
 	if len(r.transmissive) > 0 {
-		_ = r.DrawTransmissive(pass, nil)
+		if r.overrideMat != nil {
+			r.drawOverrideList(pass, r.transmissive, false)
+			r.drawOverrideList(pass, r.transmissive, true)
+		} else {
+			_ = r.DrawTransmissive(pass, nil)
+		}
 	}
-	if len(r.blended) > 0 || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() {
+	if len(r.blended) > 0 || (r.overrideMat == nil && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards())) {
 		r.DrawTransparent(pass)
 	}
 	if r.recordingManifest {
@@ -6075,7 +6125,9 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 
 // RecordScene records the complete prepared scene into target (a *gpu.Frame or *gpu.Encoder): shadow passes followed by sky, opaque, transmissive and transparent draws targeting desc.
 //
-// When the scene enables environment.glow or environment.autoExposure and RendererOptions.LinearOutput is false (with lit shading), RecordScene renders into its internal linear HDR target (including local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved HDR color, meters auto exposure on the result (adapting over the time AdvanceAutoExposure accumulated since the last RecordScene, or converging when none was), and tone-maps with Environment.ToneMap through render3d.ToneMapPass into desc's color attachment (its ResolveTarget when multisampled).
+// When the scene enables environment.glow or environment.autoExposure and RendererOptions.LinearOutput is false (with lit shading and no active SetOverrideMaterial), RecordScene renders into its internal linear HDR target (including local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved HDR color, meters auto exposure on the result (adapting over the time AdvanceAutoExposure accumulated since the last RecordScene, or converging when none was), and tone-maps with Environment.ToneMap through render3d.ToneMapPass into desc's color attachment (its ResolveTarget when multisampled).
+//
+// When SetViewportRect or SetScissorRect is active, RecordScene clamps those rects to desc's target dimensions and applies them on every pass targeting desc (skipping draws safely if the clamped viewport or scissor is empty).
 //
 // When SetGPUTimer or an armed SetFrameCapture is set, RecordScene splits sky, opaque, and transmissive and transparent into separate passes labeled "sky", "opaque", and "transparent" (preserving color and depth across passes with gpu.LoadLoad after the first pass), in addition to shadow passes from RecordShadows. Otherwise sky, opaque, transmissive and transparent share a single render pass using desc as given.
 //
@@ -6088,7 +6140,7 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 	pushDebugGroup(target, "render3d.scene")
 	defer popDebugGroup(target)
 
-	if r.bloomPost != nil && r.shading == ShadingLit {
+	if r.bloomPost != nil && r.shading == ShadingLit && r.overrideMat == nil {
 		r.recordSceneWithBloom(target, desc)
 		if r.recordingManifest {
 			r.captureCompiledVariants()
@@ -6157,8 +6209,15 @@ func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc g
 		} else {
 			outColor.Texture = ca.Texture
 		}
+		if r.hasViewportRect || r.hasScissorRect {
+			outColor.LoadOp = ca.LoadOp
+			outColor.ClearColor = ca.ClearColor
+		} else {
+			outColor.LoadOp = gpu.LoadClear
+		}
+	} else {
+		outColor.LoadOp = gpu.LoadClear
 	}
-	outColor.LoadOp = gpu.LoadClear
 	outColor.StoreOp = gpu.StoreStore
 	outDesc := gpu.RenderPassDesc{
 		Label:            "scenemodel.post.tonemap",
@@ -6169,13 +6228,15 @@ func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc g
 		outDesc.TimestampQuery = r.gpuTimer.Pass("post.tonemap")
 	}
 	if pass := target.BeginRenderPass(outDesc); pass != nil {
-		_ = r.bloomPost.ResolveTexture(pass, src)
+		if r.applyPassViewportAndScissor(pass, desc) {
+			_ = r.bloomPost.ResolveTexture(pass, src)
+		}
 		pass.End()
 	}
 }
 
 func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.RenderPassDesc) {
-	if r.fogVols.activeCount() > 0 {
+	if r.fogVols.activeCount() > 0 && r.overrideMat == nil {
 		r.recordSceneWithFogVolumes(target, desc)
 		return
 	}
@@ -6185,9 +6246,11 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 		w, h := r.effectiveViewport()
 		r.frameCapture.BeginFrame(int(w), int(h))
 	}
-	r.RecordShadows(target)
+	if r.overrideMat == nil {
+		r.RecordShadows(target)
+	}
 	snapshot := false
-	if r.HasTransmission() && r.shading == ShadingLit {
+	if r.overrideMat == nil && r.HasTransmission() && r.shading == ShadingLit {
 		if snapshotSource(desc) != nil {
 			snapshot = true
 		} else {
@@ -6199,8 +6262,10 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 		if pass == nil {
 			return
 		}
-		r.DrawSky(pass)
-		r.Draw(pass)
+		if r.applyPassViewportAndScissor(pass, desc) {
+			r.DrawSky(pass)
+			r.Draw(pass)
+		}
 		pass.End()
 		return
 	}
@@ -6286,13 +6351,15 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()
-	if r.HasSky() {
+	hasTransparent := len(r.plan.Transparent) > 0 || (r.overrideMat == nil && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()))
+	if r.HasSky() && r.overrideMat == nil {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true)); pass != nil {
 			if capturing {
 				r.frameCapture.BeginPass("sky", "sky", passTargetMeta("sky", preserve), readTex, false)
 			}
-			r.DrawSky(pass)
+			if r.applyPassViewportAndScissor(pass, desc) {
+				r.DrawSky(pass)
+			}
 			pass.End()
 			if capturing {
 				r.frameCapture.EndPass()
@@ -6304,7 +6371,9 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 		if capturing {
 			r.frameCapture.BeginPass("opaque", "opaque", passTargetMeta("opaque", preserve), readTex, false)
 		}
-		r.DrawOpaque(pass)
+		if r.applyPassViewportAndScissor(pass, desc) {
+			r.DrawOpaque(pass)
+		}
 		pass.End()
 		if capturing {
 			r.frameCapture.EndPass()
@@ -6319,8 +6388,15 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 			if capturing {
 				r.frameCapture.BeginPass("transparent", "transparent", passTargetMeta("transparent", preserve), readTex, false)
 			}
-			_ = r.DrawTransmissive(pass, nil)
-			r.DrawTransparent(pass)
+			if r.applyPassViewportAndScissor(pass, desc) {
+				if r.overrideMat != nil {
+					r.drawOverrideList(pass, r.transmissive, false)
+					r.drawOverrideList(pass, r.transmissive, true)
+				} else {
+					_ = r.DrawTransmissive(pass, nil)
+				}
+				r.DrawTransparent(pass)
+			}
 			pass.End()
 			if capturing {
 				r.frameCapture.EndPass()
@@ -6495,6 +6571,9 @@ func (r *Renderer) Close() error {
 	}
 	r.closed = true
 	r.framePrepared = false
+	r.overrideMat = nil
+	r.hasViewportRect = false
+	r.hasScissorRect = false
 	var err error
 	err = errors.Join(err, r.closeTerrains())
 	for slot := range r.handles {
