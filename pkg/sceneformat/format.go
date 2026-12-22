@@ -527,7 +527,7 @@ type LayerDoc struct {
 	RepeatWidth float32 `yaml:"repeatWidth,omitempty" schema:"minimum=0"`
 	// RepeatHeight is the vertical repeat period in layer points when RepeatY is true; 0 uses the layer's tilemap pixel height or the scene's virtualHeight. Must be non-negative. Version 3.
 	RepeatHeight float32 `yaml:"repeatHeight,omitempty" schema:"minimum=0"`
-	// IgnoreCameraZoom keeps a world-space (or FollowViewport) layer at scale 1 instead of inheriting the camera's zoom.
+	// IgnoreCameraZoom keeps the camera zoom factor at 1 instead of inheriting the camera's zoom (on a FollowViewport layer, FollowViewportScale still applies).
 	IgnoreCameraZoom bool `yaml:"ignoreCameraZoom,omitempty"`
 	// IgnoreCameraRotation keeps a world-space (or FollowViewport) layer unrotated instead of inheriting the camera's rotation.
 	IgnoreCameraRotation bool `yaml:"ignoreCameraRotation,omitempty"`

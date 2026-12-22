@@ -1963,8 +1963,6 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 		defer restore()
 	}
 	modActive := tinted || alpha < 1
-	view := s.tileViewForLayer(layer, vw, vh)
-
 	var layerView *tilemap.Camera
 	var minCol, maxCol, minRow, maxRow int
 	var rx, ry bool
@@ -1986,17 +1984,19 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 			contentZoom = lc.zoom * float32(math.Abs(float64(scale)))
 			contentRot = lc.rot - layer.Rotation
 		}
-		if view != nil {
-			pview := *view
-			pview.X = contentX
-			pview.Y = contentY
-			pview.Zoom = contentZoom
-			pview.Rotation = contentRot
-			layerView = &pview
+		if !s.DrawAllTiles && vw > 0 && vh > 0 {
+			layerView = &tilemap.Camera{
+				X:        contentX,
+				Y:        contentY,
+				Zoom:     contentZoom,
+				Rotation: contentRot,
+				Width:    vw,
+				Height:   vh,
+			}
 		}
 		minCol, maxCol, minRow, maxRow, rx, ry = layer.RepeatTileRanges(contentX, contentY, vw, vh, contentZoom, contentRot)
 	} else {
-		layerView = view
+		layerView = s.screenTileView(vw, vh)
 	}
 
 	applyLayerXform := func(dst *core.Drawing, drawContent func(*core.Drawing, *tilemap.Camera)) {

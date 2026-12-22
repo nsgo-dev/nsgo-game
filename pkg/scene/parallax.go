@@ -123,6 +123,9 @@ func (l *Layer) parallaxCamera(cam *tilemap.Camera) tilemap.Camera {
 			baseZoom = pcam.Zoom
 		}
 		pcam.Zoom = baseZoom * l.EffectiveFollowViewportScale()
+		if !isFinite32(pcam.Zoom) || pcam.Zoom <= 0 {
+			pcam.Zoom = 1
+		}
 		if l.IgnoreCameraRotation {
 			pcam.Rotation = 0
 		}

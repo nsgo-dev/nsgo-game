@@ -312,7 +312,7 @@ type BuiltLayer struct {
 	// RepeatWidth and RepeatHeight are the horizontal and vertical repeat periods in layer points; when RepeatX or RepeatY is true and the document leaves a period 0, Build fills it from the layer's tilemap pixel size or the scene's virtual size.
 	RepeatWidth  float32
 	RepeatHeight float32
-	// IgnoreCameraZoom keeps a world-space (or FollowViewport) layer at scale 1 instead of inheriting the camera's zoom.
+	// IgnoreCameraZoom keeps the camera zoom factor at 1 instead of inheriting the camera's zoom (on a FollowViewport layer, FollowViewportScale still applies).
 	IgnoreCameraZoom bool
 	// IgnoreCameraRotation keeps a world-space (or FollowViewport) layer unrotated instead of inheriting the camera's rotation.
 	IgnoreCameraRotation bool
@@ -1884,11 +1884,11 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		if layer.Tilemap == nil && layer.Map == nil && len(layer.Batches) == 0 && len(layer.Emitters) == 0 && len(layer.Effects) == 0 && len(layer.Skeletons) == 0 && len(layer.Lines) == 0 && len(layer.Polygons) == 0 && len(layer.TilingSprites) == 0 && len(layer.NineSlices) == 0 && len(layer.drawItems) == 0 {
 			return
 		}
-		view := s.tileViewForLayer(layer, vw, vh)
 		if layer.usesCamera(s.Camera) {
-			s.drawWithCameraFilteredZ(dst, vw, vh, layer, view, scale, filter, hasZ, targetZ)
+			s.drawWithCameraFilteredZ(dst, vw, vh, layer, scale, filter, hasZ, targetZ)
 			return
 		}
+		view := s.screenTileView(vw, vh)
 		hasXform := layer.OffsetX != 0 || layer.OffsetY != 0 || layer.Rotation != 0 || scale != 1
 		if hasXform {
 			dst.Save()
@@ -2230,14 +2230,11 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 	}
 }
 
-// tileViewForLayer returns the tilemap culling camera for layer, honoring FollowViewport on SpaceScreen layers.
-func (s *BuiltScene) tileViewForLayer(layer *BuiltLayer, vw, vh float32) *tilemap.Camera {
+// screenTileView returns the tilemap culling camera for a fixed screen-space layer,
+// or nil to draw every tile when the scene has no virtual size or DrawAllTiles is set.
+func (s *BuiltScene) screenTileView(vw, vh float32) *tilemap.Camera {
 	if s.DrawAllTiles || vw <= 0 || vh <= 0 {
 		return nil
-	}
-	if layer != nil && layer.usesCamera(s.Camera) {
-		lc := s.layerCameraParams(layer, vw, vh)
-		return &tilemap.Camera{X: lc.pcamX, Y: lc.pcamY, Zoom: lc.zoom, Rotation: lc.rot, Width: vw, Height: vh}
 	}
 	return &tilemap.Camera{X: vw / 2, Y: vh / 2, Zoom: 1, Width: vw, Height: vh}
 }
@@ -2306,6 +2303,9 @@ func (s *BuiltScene) layerCameraParams(layer *BuiltLayer, vw, vh float32) builtL
 			baseZoom = 1
 		}
 		zoom = baseZoom * layer.effectiveFollowViewportScale()
+		if !isFinite(zoom) || zoom <= 0 {
+			zoom = 1
+		}
 	} else {
 		pcamX = camX*layer.ParallaxX - layer.OffsetX
 		pcamY = camY*layer.ParallaxY - layer.OffsetY
@@ -2328,11 +2328,7 @@ func (s *BuiltScene) layerCameraParams(layer *BuiltLayer, vw, vh float32) builtL
 	}
 }
 
-func (s *BuiltScene) drawWithCameraFiltered(d *core.Drawing, vw, vh float32, layer *BuiltLayer, view *tilemap.Camera, scale float32, lightFilter objectLightFilter) {
-	s.drawWithCameraFilteredZ(d, vw, vh, layer, view, scale, lightFilter, false, 0)
-}
-
-func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, layer *BuiltLayer, view *tilemap.Camera, scale float32, lightFilter objectLightFilter, hasZ bool, targetZ int) {
+func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, layer *BuiltLayer, scale float32, lightFilter objectLightFilter, hasZ bool, targetZ int) {
 	lc := s.layerCameraParams(layer, vw, vh)
 	zoom := lc.zoom
 	rot := lc.rot
@@ -2354,14 +2350,16 @@ func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, la
 		contentRot = rot - layer.Rotation
 	}
 
-	layerView := view
-	if layerView != nil {
-		pview := *layerView
-		pview.X = contentX
-		pview.Y = contentY
-		pview.Zoom = contentZoom
-		pview.Rotation = contentRot
-		layerView = &pview
+	var layerView *tilemap.Camera
+	if !s.DrawAllTiles && vw > 0 && vh > 0 {
+		layerView = &tilemap.Camera{
+			X:        contentX,
+			Y:        contentY,
+			Zoom:     contentZoom,
+			Rotation: contentRot,
+			Width:    vw,
+			Height:   vh,
+		}
 	}
 	minCol, maxCol, minRow, maxRow, rx, ry := layer.RepeatTileRanges(contentX, contentY, vw, vh, contentZoom, contentRot)
 

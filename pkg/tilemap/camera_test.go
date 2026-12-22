@@ -688,3 +688,91 @@ func TestCameraPixelSnapAndSubpixelOffset(t *testing.T) {
 		})
 	}
 }
+
+func TestCameraZoomAndPixelSnapEdgeRegressions(t *testing.T) {
+	// 1. ZoomBy when cam.Zoom == 0 treats effective zoom as 1 and keeps anchor invariant.
+	zeroZoom := &tilemap.Camera{X: 30, Y: -20, Zoom: 0, Rotation: math.Pi / 8, Width: 200, Height: 100}
+	vp := core.Point{X: 40, Y: 75}
+	before := zeroZoom.ViewToWorld(vp)
+	zeroZoom.ZoomBy(vp, 2)
+	if zeroZoom.Zoom != 2 {
+		t.Fatalf("ZoomBy on Zoom==0: Zoom = %g, want 2", zeroZoom.Zoom)
+	}
+	if after := zeroZoom.ViewToWorld(vp); !nearPt(before, after, 1e-3) {
+		t.Fatalf("ZoomBy on Zoom==0 shifted anchor from %+v to %+v", before, after)
+	}
+
+	// 2. ZoomAt / ZoomBy with PixelSnap: true keeps WorldToView(wp) + SubpixelOffset()
+	// invariant and accumulates zero drift across repeated zoom-in/zoom-out cycles.
+	snap := &tilemap.Camera{X: 120.3, Y: -45.7, Zoom: 1, Rotation: 0.35, Width: 320, Height: 180, PixelSnap: true}
+	origX, origY, origZ := snap.X, snap.Y, snap.Zoom
+	anchorVP := core.Point{X: 85, Y: 130}
+	// True un-snapped world point under anchorVP (obtained from matching unsnapped camera).
+	rawRef := *snap
+	rawRef.PixelSnap = false
+	wp := rawRef.ViewToWorld(anchorVP)
+
+	for range 10 {
+		snap.ZoomBy(anchorVP, 1.25)
+		gotV := snap.WorldToView(wp)
+		sub := snap.SubpixelOffset()
+		recovered := core.Point{X: gotV.X + sub.X, Y: gotV.Y + sub.Y}
+		if !nearPt(recovered, anchorVP, 1e-2) {
+			t.Fatalf("PixelSnap ZoomBy(1.25): WorldToView+SubpixelOffset = %+v, want %+v", recovered, anchorVP)
+		}
+	}
+	for range 10 {
+		snap.ZoomBy(anchorVP, 0.8)
+	}
+	if math.Abs(float64(snap.X-origX)) > 1e-2 || math.Abs(float64(snap.Y-origY)) > 1e-2 || math.Abs(float64(snap.Zoom-origZ)) > 1e-3 {
+		t.Fatalf("PixelSnap repeated ZoomBy drifted: got (%g, %g, %g), want (%g, %g, %g)",
+			snap.X, snap.Y, snap.Zoom, origX, origY, origZ)
+	}
+
+	// 3. SubpixelOffset exact .5 tie-break (math.Round rounds half away from zero) and -0.0 normalization.
+	// rawX = W/2 - X = 0 - (-2.5) = +2.5 -> snap = 3, rem = -0.5.
+	// rawY = H/2 - Y = 0 - (+2.5) = -2.5 -> snap = -3, rem = +0.5.
+	tieCam := &tilemap.Camera{X: -2.5, Y: 2.5, Zoom: 1, Width: 0, Height: 0, PixelSnap: true}
+	tieOff := tieCam.SubpixelOffset()
+	if tieOff.X != -0.5 || tieOff.Y != 0.5 {
+		t.Fatalf("SubpixelOffset tie-break (±2.5) = %+v, want (-0.5, 0.5)", tieOff)
+	}
+	// Exact integer raw origin produces +0.0 (never -0.0).
+	negZero := float32(math.Copysign(0, -1))
+	zeroOffCam := &tilemap.Camera{X: negZero, Y: 4, Zoom: 1, Width: 0, Height: 8, PixelSnap: true}
+	zOff := zeroOffCam.SubpixelOffset()
+	if zOff.X != 0 || zOff.Y != 0 || math.Signbit(float64(zOff.X)) || math.Signbit(float64(zOff.Y)) {
+		t.Fatalf("SubpixelOffset zero normalization = %+v (signbits %v, %v), want (+0, +0)",
+			zOff, math.Signbit(float64(zOff.X)), math.Signbit(float64(zOff.Y)))
+	}
+
+	// 4. ZoomAt partial-mutation guard: non-finite camera fields and float32 overflow (1e-37)
+	// must leave Zoom, X, and Y completely untouched.
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	for _, tc := range []struct {
+		name string
+		cam  tilemap.Camera
+		vp   core.Point
+		zoom float32
+	}{
+		{"nan X", tilemap.Camera{X: nan, Y: 10, Zoom: 2, Width: 100, Height: 100}, core.Point{X: 20, Y: 30}, 4},
+		{"inf Rotation", tilemap.Camera{X: 10, Y: 20, Zoom: 2, Rotation: inf, Width: 100, Height: 100}, core.Point{X: 20, Y: 30}, 4},
+		{"nan Width", tilemap.Camera{X: 10, Y: 20, Zoom: 2, Width: nan, Height: 100}, core.Point{X: 20, Y: 30}, 4},
+		{"float32 overflow 1e-37", tilemap.Camera{X: 10, Y: 20, Zoom: 2, Width: 200, Height: 100}, core.Point{X: 1000, Y: 1000}, 1e-37},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := tc.cam
+			tc.cam.ZoomAt(tc.vp, tc.zoom)
+			if tc.cam.Zoom != orig.Zoom {
+				t.Fatalf("ZoomAt mutated Zoom from %g to %g on invalid/overflow state", orig.Zoom, tc.cam.Zoom)
+			}
+			if !math.IsNaN(float64(orig.X)) && tc.cam.X != orig.X {
+				t.Fatalf("ZoomAt mutated X from %g to %g on invalid/overflow state", orig.X, tc.cam.X)
+			}
+			if !math.IsNaN(float64(orig.Y)) && tc.cam.Y != orig.Y {
+				t.Fatalf("ZoomAt mutated Y from %g to %g on invalid/overflow state", orig.Y, tc.cam.Y)
+			}
+		})
+	}
+}

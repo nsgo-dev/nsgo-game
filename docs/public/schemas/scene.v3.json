@@ -2182,7 +2182,7 @@
           "maximum": 3.4028234663852886e+38
         },
         "ignoreCameraZoom": {
-          "description": "IgnoreCameraZoom keeps a world-space (or FollowViewport) layer at scale 1 instead of inheriting the camera's zoom.",
+          "description": "IgnoreCameraZoom keeps the camera zoom factor at 1 instead of inheriting the camera's zoom (on a FollowViewport layer, FollowViewportScale still applies).",
           "type": "boolean"
         },
         "ignoreCameraRotation": {
