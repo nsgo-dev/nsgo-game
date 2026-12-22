@@ -6066,7 +6066,7 @@ These are read as the tools that make them write them, never converted into a fo
 
 | Files | Read by | Guide |
 | --- | --- | --- |
-| glTF 2.0 (`.gltf` with its buffers, or `.glb`), including Draco and meshopt compression; OBJ (`.obj`), STL (`.stl`), PLY (`.ply`), FBX (`.fbx`, binary v7100–v7700 and ASCII), 3MF (`.3mf`), Collada (`.dae`), and PCD (`.pcd`, ASCII, binary, and LZF `binary_compressed`) model/point-cloud files; NRRD (`.nrrd`/`.nhdr`, raw, gzip, and ASCII) 3D scalar volumes | `gltf.Load`, `gltf.LoadFS`, `gltf.LoadModelFS`, `gltf.LoadPLY`, `gltf.LoadFBX`, `gltf.Load3MF`, `gltf.LoadCollada`, `gltf.LoadPCD`, `render3d.LoadPCD`, `render3d.LoadNRRD` | [3D Models from Blender](3d-models-blender.md) |
+| glTF 2.0 (`.gltf` with its buffers, or `.glb`), including Draco and meshopt compression; OBJ (`.obj`), STL (`.stl`), PLY (`.ply`), FBX (`.fbx`, binary v7100–v7700 and ASCII), 3MF (`.3mf`), Collada (`.dae`), PCD (`.pcd`, ASCII, binary, and LZF `binary_compressed`), and OpenUSD / USDZ (`.usdz`, `.usda`, `.usdc`, `.usd`) model/point-cloud files; NRRD (`.nrrd`/`.nhdr`, raw, gzip, and ASCII) 3D scalar volumes | `gltf.Load`, `gltf.LoadFS`, `gltf.LoadModelFS`, `gltf.LoadPLY`, `gltf.LoadFBX`, `gltf.Load3MF`, `gltf.LoadCollada`, `gltf.LoadPCD`, `gltf.LoadUSD`, `gltf.LoadUSDZ`, `gltf.LoadUSDA`, `gltf.LoadUSDC`, `render3d.LoadPCD`, `render3d.LoadNRRD` | [3D Models from Blender](3d-models-blender.md) |
 
 <!-- format: world3d -->
 ### Grid map mesh library

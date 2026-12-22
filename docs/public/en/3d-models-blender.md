@@ -5,7 +5,7 @@ group: 3D & Real-Time
 order: 94
 ---
 
-Prepare static, skinned, and animated 3D models in Blender 4.x or convert FBX assets into glTF 2.0 (`.glb`/`.gltf`) matching NSGo's 3D conventions. Scene files and `gltf.LoadModelFS` can also load OBJ+MTL, STL, PLY, FBX, 3MF, Collada (`.dae`), and PCD point clouds directly, `pkg/gltf` provides pure-Go `ExportOBJ`, `ExportSTL`, and `ExportPLY` exporters, and `pkg/render3d` loads PCD point clouds (`render3d.LoadPCD`) and NRRD 3D scalar volumes (`render3d.LoadNRRD`); `.glb` remains the recommended shipping format.
+Prepare static, skinned, and animated 3D models in Blender 4.x or convert FBX assets into glTF 2.0 (`.glb`/`.gltf`) matching NSGo's 3D conventions. Scene files and `gltf.LoadModelFS` can also load OBJ+MTL, STL, PLY, FBX, 3MF, Collada (`.dae`), PCD point clouds, and OpenUSD / USDZ (`.usdz`/`.usda`/`.usdc`/`.usd`) directly, `pkg/gltf` provides pure-Go `ExportOBJ`, `ExportSTL`, and `ExportPLY` exporters, `pkg/scenemodel` exports 64-byte-aligned `.usdz` archives via `ExportUSDZ` / `EncodeUSDZ`, and `pkg/render3d` loads PCD point clouds (`render3d.LoadPCD`) and NRRD 3D scalar volumes (`render3d.LoadNRRD`); `.glb` remains the recommended shipping format.
 
 > NSGo's 3D rendering layer is Stage 2 of the [overview](index.md) ([nsgo#1059](https://github.com/nsgo-dev/nsgo/issues/1059)). The conventions and glTF 2.0 asset contract on this page let you author, convert, and validate 3D assets ahead of time so they load cleanly without re-exporting.
 

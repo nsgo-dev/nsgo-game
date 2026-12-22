@@ -615,6 +615,10 @@ err = scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{
 `ExportGLB` 会省略不绘制、不参与蒙皮、不携带导出的相机或光源、也不被动画驱动的节点。已弃用的 `scenemodel.EncodeGLB(built, opts)` 以相机、隐藏节点以及其 `GLBExportOptions` 的 `Animations`、`Meshopt` 与 `Generator` 运行 `ExportGLB`，但为从 `Built.Layers` 可达的每个 `scene3d.Node` 保留一个 glTF 节点：每个图层节点是以图层命名的场景根节点，对象节点以对象 ID 命名，对象内部的节点（例如模型子节点）命名为 `<objectID>/<nodeName>`。纹理、蒙皮、变形目标与 `weights` 通道按 `ExportGLB` 的方式写出。新代码请使用 `ExportGLB`。
 
 如需在命令行中导出场景（以及可选的时间轴过场动画），可运行 `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>`，它通过开启相机导出的 `ExportGLB` 写出并打印未导出项（见[命令行](cli.md#export)）。
+
+### 导出为 USDZ（`ExportUSDZ`、`EncodeUSDZ`）
+
+`scenemodel.ExportUSDZ(built, w, opts)` 与 `scenemodel.EncodeUSDZ(built, opts)` 将已构建的场景写为确定性、无压缩（ZIP `Store` 方法 0、无数据描述符）、每条数据载荷 64 字节对齐的 `.usdz` 归档，适用于 Apple AR Quick Look、RealityKit 与 OpenUSD 工具。首条 ZIP 记录为确定性的 `#usda 1.0` 根层，包含 `Xform`/`Mesh` 层级（`points`、`normals`、V 轴翻转的 `primvars:st` UV、`faceVertexCounts`/`faceVertexIndices`、`extent`、`subdivisionScheme = "none"`）、`UsdPreviewSurface` + `UsdUVTexture` + `UsdPrimvarReader_float2` PBR 材质网络（`diffuseColor`、`metallic`、`roughness`、`normal`、`occlusion`、`emissiveColor`、`opacity`、`opacityThreshold`、`clearcoat`、`clearcoatRoughness`、`ior`）、`textures/` 下的去重内嵌 PNG（或通过 `USDZTextureJPEG` 输出 JPEG）纹理，以及来自 `USDZExportOptions.Animations` 的可选 `timeSamples` 变换动画。
 ## 检查与移动
 
 - `game check` 会在指定模型、网格地图、3D 粒子、标签字体、精灵纹理或天空的场景文件和行号处，报告缺失或无法加载的模型、网格地图或 `particles3d.file`、缺失的 `label3d.font` 或 `sprite3d.texture`、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。

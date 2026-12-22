@@ -5,7 +5,7 @@ group: 3D 与实时渲染
 order: 94
 ---
 
-在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件与 `gltf.LoadModelFS` 也可以直接加载 OBJ+MTL、STL、PLY、FBX、3MF、Collada（`.dae`）与 PCD 点云，`pkg/gltf` 提供纯 Go 的 `ExportOBJ`、`ExportSTL` 与 `ExportPLY` 导出器，`pkg/render3d` 提供 PCD 点云加载器（`render3d.LoadPCD`）与 NRRD 3D 标量体数据加载器（`render3d.LoadNRRD`）；发布时仍推荐使用 `.glb`。
+在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件与 `gltf.LoadModelFS` 也可以直接加载 OBJ+MTL、STL、PLY、FBX、3MF、Collada（`.dae`）、PCD 点云和 OpenUSD / USDZ（`.usdz`/`.usda`/`.usdc`/`.usd`），`pkg/gltf` 提供纯 Go 的 `ExportOBJ`、`ExportSTL` 与 `ExportPLY` 导出器，`pkg/scenemodel` 通过 `ExportUSDZ` / `EncodeUSDZ` 导出 64 字节对齐的 `.usdz` 归档，`pkg/render3d` 提供 PCD 点云加载器（`render3d.LoadPCD`）与 NRRD 3D 标量体数据加载器（`render3d.LoadNRRD`）；发布时仍推荐使用 `.glb`。
 
 > NSGo 的 3D 渲染层位于[概览](index.md)中的阶段 2（[nsgo#1059](https://github.com/nsgo-dev/nsgo/issues/1059)）。本页给出统一的坐标、导出与 glTF 2.0 资产约定，便于提前制作、批量转换与校验 3D 模型，避免后续返工重导。
 

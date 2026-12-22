@@ -21,7 +21,7 @@ import (
 	"github.com/udhos/gwob"
 )
 
-// LoadModelFS loads a glTF, VRM, OBJ, STL, PLY, FBX, 3MF, Collada, or PCD model from fsys by the extension of path, in any case. A .gltf, .glb, or .vrm file loads with LoadFS. An OBJ, STL, PLY, FBX, 3MF, Collada, or PCD file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
+// LoadModelFS loads a glTF, VRM, OBJ, STL, PLY, FBX, 3MF, Collada, PCD, or USD/USDZ model from fsys by the extension of path, in any case. A .gltf, .glb, or .vrm file loads with LoadFS. An OBJ, STL, PLY, FBX, 3MF, Collada, PCD, or USD/USDZ file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
 //
 //   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
 //   - STL, ASCII or binary: one node and mesh named after the file, with flat normals derived from each facet's winding (the facet normals in the file are ignored).
@@ -30,12 +30,13 @@ import (
 //   - 3MF (.3mf): Open Packaging Conventions ZIP container with model units scaled to meters (default millimeter = 0.001 m; preserves 3MF's right-handed Z-up axes without rotation), multi-level component hierarchies and 3x4 affine transforms, external part references (p:path), base materials (sRGB-to-linear baseColorFactor), color groups (COLOR_0), and flat face normals.
 //   - Collada (.dae): XML scene graph with <asset> unit scaling and up-axis (Y_UP, Z_UP, X_UP) conversion to right-handed Y-up meters, triangulated <triangles>/<polylist>/<polygons> and <lines>, multi-input attributes (POSITION, NORMAL, V-flipped TEXCOORD_0/1, COLOR_0), Lambert/Phong/Blinn/Constant materials with safe fs.FS texture resolution, and nested <node>/<instance_node> hierarchies.
 //   - PCD (.pcd): Point Cloud Library ASCII, binary, and binary_compressed (LZF, SoA de-interleaved) point clouds as ModePoints primitives with POSITION, optional NORMAL, COLOR_0 (packed rgb/rgba), and _intensity custom attributes.
+//   - USD / USDZ (.usdz, .usda, .usdc, .usd): OpenUSD ASCII (.usda), binary Crate (.usdc), and ZIP-packaged USDZ (.usdz) stages normalized from upAxis (Y or Z) and metersPerUnit to glTF right-handed Y-up meters, with Xform hierarchies, triangulated polygon Mesh geometry (handling leftHanded winding, GeomSubset multi-material primitives, faceVarying/vertex/uniform/constant normals and V-flipped primvars:st UVs), UsdPreviewSurface + UsdUVTexture PBR materials and embedded/relative textures, and timeSamples transform animations.
 //
-// No unit or axis conversion is applied to OBJ, STL, PLY, or PCD; 3MF scales units to meters without rotating axes, while FBX and Collada normalize both units and axes to glTF right-handed Y-up meters. A malformed file, a missing .mtl or texture, and a face that mixes vertices with and without texture coordinates or normals are errors naming the file and the line or byte offset.
+// No unit or axis conversion is applied to OBJ, STL, PLY, or PCD; 3MF scales units to meters without rotating axes, while FBX, Collada, and USD normalize both units and axes to glTF right-handed Y-up meters. A malformed file, a missing .mtl or texture, and a face that mixes vertices with and without texture coordinates or normals are errors naming the file and the line or byte offset.
 func LoadModelFS(fsys fs.FS, path string) (*Document, error) {
 	ext := strings.ToLower(pathpkg.Ext(path))
 	switch ext {
-	case ".obj", ".stl", ".ply", ".fbx", ".3mf", ".dae", ".pcd":
+	case ".obj", ".stl", ".ply", ".fbx", ".3mf", ".dae", ".pcd", ".usdz", ".usda", ".usdc", ".usd":
 	default:
 		return LoadFS(fsys, path)
 	}
@@ -53,6 +54,14 @@ func LoadModelFS(fsys fs.FS, path string) (*Document, error) {
 		return LoadColladaFS(fsys, path)
 	case ".pcd":
 		return LoadPCDFS(fsys, path)
+	case ".usdz":
+		return LoadUSDZFS(fsys, path)
+	case ".usda":
+		return LoadUSDAFS(fsys, path)
+	case ".usdc":
+		return LoadUSDCFS(fsys, path)
+	case ".usd":
+		return LoadUSDFS(fsys, path)
 	}
 	data, err := fs.ReadFile(fsys, path)
 	if err != nil {
