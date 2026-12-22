@@ -13741,8 +13741,6 @@
 		"kageTranslator.lines": "generated WGSL line -> Kage source line",
 		"kageTranslator.prelude": "CustomShaderDesc.Prelude",
 		"localShadowResources": "localShadowResources holds the GPU objects a spot or point shadow map owns.",
-		"ltcGPULUT": "ltcGPULUT owns the pair of 64x64 FormatRGBA16Float textures holding LTC1 and LTC2 on a GPU device.",
-		"ltcLUTData.ltc1F32": "Float32 copies quantized through float16 so CPU evaluation matches GPU RGBA16F sampling.",
 		"mipDownsampler": "mipDownsampler generates mip levels 1..MipLevels-1 via pass-ordered 2x2 box-downsample passes routed through per-mip scratch textures so the target texture is never bound simultaneously as sampled input and render attachment.",
 		"mirroredCasterPipeline": "mirroredCasterPipeline is the clockwise-front-face copy of a shadow map's culling depth pipeline, which draws casters whose model matrix mirrors them. It is created on the first mirrored caster, so a shadow map that never draws one never has it. Shadow maps hold it by pointer so they stay comparable (gpu.PipelineDesc holds slices).",
 		"nrrdHeader.endian": "\"little\", \"big\", \"\"",

@@ -839,7 +839,11 @@ func areaLightAt(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity 
 	}
 	scaleX := float32(math.Abs(float64(wt.Scale.X)))
 	scaleY := float32(math.Abs(float64(wt.Scale.Y)))
-	if l.Doc.Size[0] > 0 && l.Doc.Size[1] > 0 && (scaleX == 0 || scaleY == 0) {
+	if l.Doc.Shape == sceneformat.AreaSphere {
+		if l.Doc.Size[0] > 0 && scaleX == 0 {
+			return render3d.AreaLight{}, false
+		}
+	} else if l.Doc.Size[0] > 0 && l.Doc.Size[1] > 0 && (scaleX == 0 || scaleY == 0) {
 		return render3d.AreaLight{}, false
 	}
 	al := render3d.AreaLight{

@@ -3,7 +3,8 @@ package render3d
 // ltcControlGridSize is the edge resolution of the compact pre-fitted GGX LTC control grid
 // (32x32 knots of 6 little-endian IEEE-754 float16 channels: Minv[0,0], Minv[0,2], Minv[2,0],
 // Minv[2,2] normalized by Minv[1,1]=1, followed by split-sum GGX Fresnel scale A and bias B).
-// Upsampled deterministically via Catmull-Rom bicubic interpolation to 64x64 LTC1 & LTC2 LUTs.
+// Upsampled/resampled deterministically via monotonicity-preserving Catmull-Rom bicubic interpolation
+// to the 16x16 LTC1 & LTC2 tables embedded in ClusterParams / FallbackLightUniform.
 const ltcControlGridSize = 32
 
 const ltcControlGridBase64 = "" +

@@ -1271,7 +1271,7 @@ const extDefaultLightingBodyWGSL = `
 `
 
 const extRigLightingBodyWGSL = `
-	var base_lit = lights.ambient.xyz * base_color.rgb * (1.0 - transmission) * occlusion + transmitted;
+	var base_lit = (lights.ambient.xyz + hemisphere_fill(n)) * base_color.rgb * (1.0 - transmission) * occlusion + transmitted;
 	var cc_lit = vec3<f32>(0.0, 0.0, 0.0);
 
 	let draw_layer = material.visibility.x;
@@ -1345,7 +1345,7 @@ const extRigLightingBodyWGSL = `
 	if (clearcoat > 0.0) {
 		let ncdv = max(dot(nc, v), 1e-4);
 		let f_cc_view = 0.04 + (1.0 - 0.04) * ext_pow5(1.0 - ncdv);
-		let cc_amb = lights.ambient.xyz * (f_cc_view * occlusion);
+		let cc_amb = (lights.ambient.xyz + hemisphere_fill(nc)) * (f_cc_view * occlusion);
 		linear_rgb = base_lit * (1.0 - clearcoat * f_cc_view) + (cc_lit + cc_amb) * clearcoat;
 	}
 	linear_rgb = linear_rgb + emissive;

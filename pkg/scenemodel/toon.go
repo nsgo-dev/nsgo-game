@@ -504,8 +504,12 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 	if (light.pos_range.w <= 0.0 || intensity <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
-	if (light.dir_kind.w > 1.5 && dot(world_pos - light.pos_range.xyz, light.dir_kind.xyz) <= 0.0) {
-		return vec3<f32>(0.0, 0.0, 0.0);
+	if (light.dir_kind.w > 1.5) {
+		let area_shape = light.mask_pad.w & 7u;
+		let area_two_sided = (light.mask_pad.w & 8u) != 0u;
+		if (area_shape <= 1u && !area_two_sided && dot(world_pos - light.pos_range.xyz, light.dir_kind.xyz) <= 0.0) {
+			return vec3<f32>(0.0, 0.0, 0.0);
+		}
 	}
 	let to_light = light.pos_range.xyz - world_pos;
 	let dist_sq = dot(to_light, to_light);
@@ -538,7 +542,7 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 
 fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	let n = normalize(normal);
-	var lo = lights.ambient.xyz * base_color * ao;
+	var lo = (lights.ambient.xyz + hemisphere_fill(n)) * base_color * ao;
 	let dir_count = lights.counts.x;
 	for (var di: u32 = 0u; di < 4u; di = di + 1u) {
 		if (di >= dir_count) {
@@ -1083,7 +1087,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (mtoon.shift_rimlift.z > 0.5) {
 		let rim_fresnel = pow(clamp(1.0 - clamp(dot(n, view_dir), 0.0, 1.0) + mtoon.shift_rimlift.y, 0.0, 1.0), max(mtoon.rim_params.w, 0.00001));
 		let rim_lin = select(vec3<f32>(1.0, 1.0, 1.0), sm_mtoon_srgb_to_linear(rim_raw.rgb), mtoon.layers.w > 0.5);
-		var rim_light = lights.ambient.xyz * ssao + sh_gi_contrib;
+		var rim_light = (lights.ambient.xyz + hemisphere_fill(n)) * ssao + sh_gi_contrib;
 		let dir_count = lights.counts.x;
 		for (var di: u32 = 0u; di < 4u; di = di + 1u) {
 			if (di >= dir_count) {

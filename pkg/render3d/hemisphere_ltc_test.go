@@ -980,37 +980,213 @@ func TestAreaLightProjectorTexturedGPU(t *testing.T) {
 	}
 }
 
-func TestClusteredLightSystemLTCResourceTracking(t *testing.T) {
+func TestClusteredLightSystemZeroExtraLTCBindings(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 
-	cfg := render3d.DefaultClusterConfig()
-	cfg.Retained = true
-	countLTC := func() int {
+	countLightingTextures := func() int {
 		var n int
 		for _, r := range render3d.Resources() {
-			if r.Owner == "lighting" && r.Kind == render3d.GPUResourceTexture && r.Bytes == 64*64*8 {
+			if r.Owner == "lighting" && r.Kind == render3d.GPUResourceTexture {
 				n++
 			}
 		}
 		return n
 	}
-	before := countLTC()
-	sys, err := render3d.NewClusteredLightSystem(nil, dev, cfg)
+
+	for _, tc := range []struct {
+		name           string
+		fallback       bool
+		wantLocalCount int
+	}{
+		{"clustered", false, 4},
+		{"fallback", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := countLightingTextures()
+			cfg := render3d.DefaultClusterConfig()
+			cfg.ForceFallback = tc.fallback
+			cfg.Retained = true
+			sys, err := render3d.NewClusteredLightSystem(nil, dev, cfg)
+			if err != nil {
+				t.Fatalf("NewClusteredLightSystem: %v", err)
+			}
+			// Only the 1x1 placeholder spot cookie atlas texture should be tracked (zero extra LTC textures).
+			if delta := countLightingTextures() - before; delta != 1 {
+				t.Errorf("expected exactly +1 lighting texture (cookie placeholder only), got +%d", delta)
+			}
+			entries := sys.AppendLocalLayoutEntries(nil, 16)
+			if len(entries) != tc.wantLocalCount {
+				t.Errorf("AppendLocalLayoutEntries len = %d, want %d", len(entries), tc.wantLocalCount)
+			}
+			for _, e := range entries {
+				if e.Type == gpu.BindingTexture {
+					t.Errorf("unexpected extra texture binding in AppendLocalLayoutEntries: %+v", e)
+				}
+			}
+			if err := sys.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if sys.Valid() {
+				t.Error("expected Valid() == false after Close()")
+			}
+		})
+	}
+}
+
+func TestAreaLightSphereProjectorInteriorAndPolesFinite(t *testing.T) {
+	const (
+		viewW = 64
+		viewH = 64
+		near  = float32(0.1)
+		far   = float32(40)
+	)
+	texImg := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	for y := range 16 {
+		for x := range 16 {
+			texImg.SetNRGBA(x, y, color.NRGBA{R: uint8(120 + x*8), G: uint8(80 + y*10), B: 200, A: 255})
+		}
+	}
+	sr := gpu.NewSoftwareRenderer(viewW, viewH, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	sys, err := render3d.NewClusteredLightSystem(nil, dev, render3d.DefaultClusterConfig())
 	if err != nil {
 		t.Fatalf("NewClusteredLightSystem: %v", err)
 	}
-	if after := countLTC(); after-before != 2 {
-		t.Errorf("expected +2 LTC 64x64 RGBA16F textures in render3d.Resources(), got +%d (before=%d after=%d)", after-before, before, after)
+	t.Cleanup(func() { _ = sys.Close() })
+	projTex, err := render3d.UploadTexture(nil, dev, texImg, render3d.TextureUpload{SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
 	}
-	if err := sys.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
+	t.Cleanup(func() { _ = projTex.Close() })
+
+	// Sphere centered at origin with radius 2.0, local axes right=(1,0,0), lightN=(0,0,-1), up=(0,1,0).
+	sph, err := render3d.ClusterLightFromArea(render3d.AreaLight{
+		Position:  math3d.Vec3Zero(),
+		Direction: math3d.Vec3{Z: -1},
+		Right:     math3d.Vec3{X: 1},
+		Width:     4.0,
+		Height:    4.0,
+		Shape:     render3d.AreaShapeSphere,
+		Color:     math3d.Vec3One(),
+		Intensity: 16,
+		Range:     20,
+		Projector: projTex,
+	})
+	if err != nil {
+		t.Fatalf("ClusterLightFromArea: %v", err)
 	}
-	if sys.Valid() {
-		t.Error("expected Valid() == false after Close()")
+	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Metallic: 0.5, Roughness: 0.25}
+	rig := render3d.LightRig{}
+	lights := []render3d.ClusterLight{sph}
+	g := newClusterTestGPU(t, nil, dev, sys)
+
+	// Cases trigger: (1) interior point with dot(to_center, r_dir) == 0 -> to_rep == 0,
+	// (2) exact north pole (+Y) where lx == 0 && lz == 0 -> atan2(0, 0),
+	// (3) exact south pole (-Y) where lx == 0 && lz == 0 -> atan2(0, 0).
+	cases := []struct {
+		name string
+		pos  math3d.Vec3
+		n    math3d.Vec3
+		eye  math3d.Vec3
+	}{
+		// toCenter = (0, -0.5, 0), n = (0, 1, 0), eye = (0, 1.5, 0) -> v = (0, 1, 0), rDir = (0, 1, 0);
+		// inside sphere (dist=0.5 < radius=2), c2r = -toCenter - toCenter = 0 -> toRep == 0!
+		{"interior_zero_rep", math3d.Vec3{Y: 0.5}, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1.5}},
+		// Interior point with dot(toCenter, rDir) == 0: pos = (0.5, 0, 0), n = (0, 1, 0), v = (0, 1, 0) -> rDir = (0, 1, 0), toCenter = (-0.5, 0, 0), dot = 0, c2r = -toCenter, |c2r| = 0.5 < radius=2 -> clamp=1 -> toRep = toCenter + (-toCenter) = 0!
+		{"interior_perp_zero_rep", math3d.Vec3{X: 0.5}, math3d.Vec3{Y: 1}, math3d.Vec3{X: 0.5, Y: 1.5}},
+		// Exact poles (+Y and -Y outside sphere) where lx == 0 and lz == 0 in atan2(lx, lz).
+		{"north_pole", math3d.Vec3{Y: 3.0}, math3d.Vec3{Y: -1}, math3d.Vec3{X: 0.2, Y: 1.8, Z: 0.2}},
+		{"south_pole", math3d.Vec3{Y: -3.0}, math3d.Vec3{Y: 1}, math3d.Vec3{X: 0.2, Y: -1.8, Z: 0.2}},
 	}
-	if afterClose := countLTC(); afterClose != before {
-		t.Errorf("expected LTC textures untracked after Close(), got %d vs before=%d", afterClose, before)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cpu := render3d.ShadeClusteredPoint(tc.pos, tc.n, tc.eye.Sub(tc.pos), mat, rig, lights)
+			for _, ch := range []float32{cpu.X, cpu.Y, cpu.Z} {
+				if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 {
+					t.Fatalf("CPU produced non-finite/negative radiance: %v", cpu)
+				}
+			}
+			n := tc.n.Norm()
+			camUp := math3d.Vec3{Z: 1}
+			if math.Abs(float64(tc.eye.Sub(tc.pos).Norm().Z)) > 0.9 {
+				camUp = math3d.Vec3{X: 1}
+			}
+			cam := scene3d.NewPerspectiveCamera(tc.eye, math3d.DegToRad(40), 1, near, far)
+			cam.LookAt(tc.pos, camUp)
+			mesh, err := render3d.UploadMesh(nil, dev, areaTestQuadMesh(tc.pos, n, 0.3), render3d.MeshUpload{})
+			if err != nil {
+				t.Fatalf("UploadMesh: %v", err)
+			}
+			clusterTestUpdate(t, sys, dev, cam, viewW, viewH, rig, lights)
+			g.cam.WriteCamera(cam)
+			g.draw.Write(dev, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat))
+			img := clusterTestRenderSoftware(t, sr, g, sys, mesh)
+			_ = mesh.Close()
+			// Verify GPU pixel is finite (non-black/non-NaN) and matches CPU at the exact center-pixel world position.
+			ndcX := (float32(viewW/2)+0.5)/float32(viewW)*2 - 1
+			ndcY := 1 - (float32(viewH/2)+0.5)/float32(viewH)*2
+			samplePos := tc.pos
+			if invVP, okInv := cam.ViewProj().Inverse(); okInv {
+				unproj := func(z float32) math3d.Vec3 {
+					h := invVP.MulVec4(math3d.Vec4{X: ndcX, Y: ndcY, Z: z, W: 1})
+					return math3d.Vec3{X: h.X / h.W, Y: h.Y / h.W, Z: h.Z / h.W}
+				}
+				pNear, pFar := unproj(0), unproj(1)
+				rayDir := pFar.Sub(pNear)
+				if denom := rayDir.Dot(n); math.Abs(float64(denom)) > 1e-6 {
+					tHit := tc.pos.Sub(pNear).Dot(n) / denom
+					samplePos = pNear.Add(rayDir.Scale(tHit))
+				}
+			}
+			want := clusterTestSRGB(render3d.ShadeClusteredPoint(samplePos, n, tc.eye.Sub(samplePos), mat, rig, lights))
+			clusterTestAssertPixelNear(t, img, viewW/2, viewH/2, want, 6, tc.name)
+		})
+	}
+}
+
+func TestAreaLightGrazingAwaySpecularCookieNoCornerBias(t *testing.T) {
+	// Projector with pure red 2-pixel rim (~23% area) and pure green interior (~77% area).
+	// When a grazing reflection ray points away from the emitter plane (-dot(rDir, lightN) <= 0),
+	// specular cookie sampling falls back to (du, dv) at max mip blur (green-dominated average)
+	// rather than clamping a huge tPlane to the red corner texel.
+	texImg := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := range 32 {
+		for x := range 32 {
+			if x < 2 || x >= 30 || y < 2 || y >= 30 {
+				texImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 0, B: 0, A: 255})
+			} else {
+				texImg.SetNRGBA(x, y, color.NRGBA{R: 0, G: 255, B: 0, A: 255})
+			}
+		}
+	}
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	projTex, err := render3d.UploadTexture(nil, dev, texImg, render3d.TextureUpload{SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	t.Cleanup(func() { _ = projTex.Close() })
+
+	area, err := render3d.ClusterLightFromArea(render3d.AreaLight{
+		Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1},
+		Width: 4, Height: 4, Shape: render3d.AreaShapeRect,
+		Color: math3d.Vec3One(), Intensity: 20, Range: 20, Projector: projTex,
+	})
+	if err != nil {
+		t.Fatalf("ClusterLightFromArea: %v", err)
+	}
+	// Vertical quad beneath center of light facing +X, viewed from above (+Y, +X):
+	// reflection rDir points DOWN (-Y, +X), so -dot(rDir, lightN) = dot(rDir, +Y) < 0 (points away from emitter plane!).
+	pos := math3d.Vec3{X: 0, Y: 0.5, Z: 0}
+	n := math3d.Vec3{X: 1}
+	v := math3d.Vec3{X: 0.4, Y: 0.9, Z: 0}.Norm()
+	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Metallic: 1.0, Roughness: 0.7}
+	got := render3d.ShadeClusteredPoint(pos, n, v, mat, render3d.LightRig{}, []render3d.ClusterLight{area})
+	if got.Y <= got.X*2.0 {
+		t.Errorf("expected green-dominated blurred fallback (G > 2*R) when reflection points away from emitter plane, got %v (corner red bias)", got)
 	}
 }

@@ -1222,7 +1222,7 @@ func (a *spotCookieAtlas) allocateFull(dev *gpu.Device, withCube bool) error {
 	a.tracked.add(newScope, GPUResource{
 		Label:  a.label + ".atlas",
 		Kind:   GPUResourceTexture,
-		Bytes:  uint64(atlasW) * uint64(atlasH) * 4,
+		Bytes:  cookieAtlasTotalBytes(atlasW, atlasH, a.mipLevels),
 		Format: gpu.FormatRGBA8UnormSRGB.String(),
 		Owner:  "lighting",
 	})
@@ -1814,6 +1814,17 @@ func (a *spotCookieAtlas) valid() bool {
 	return a != nil && a.tex.Valid() && a.sampler.Valid()
 }
 
+func cookieAtlasTotalBytes(w, h, mipLevels uint32) uint64 {
+	levels := max(mipLevels, 1)
+	var total uint64
+	for m := range levels {
+		mw := max(w>>m, 1)
+		mh := max(h>>m, 1)
+		total += uint64(mw) * uint64(mh) * 4
+	}
+	return total
+}
+
 func (a *spotCookieAtlas) byteSize() uint64 {
 	if a == nil || a.tex == nil {
 		return 0
@@ -1821,7 +1832,7 @@ func (a *spotCookieAtlas) byteSize() uint64 {
 	if !a.fullAllocated {
 		return 4
 	}
-	return uint64(a.atlasW) * uint64(a.atlasH) * 4
+	return cookieAtlasTotalBytes(a.atlasW, a.atlasH, a.mipLevels)
 }
 
 func (a *spotCookieAtlas) close() error {

@@ -242,7 +242,7 @@ fn sm_shade_pbr_rig_trans(
 	let n = normalize(normal);
 	let v = normalize(view_dir);
 	let tr = clamp(transmission, 0.0, 1.0);
-	var lo = lights.ambient.xyz * base_color * (1.0 - tr);
+	var lo = (lights.ambient.xyz + hemisphere_fill(n)) * base_color * (1.0 - tr);
 	let dir_count = lights.counts.x;
 	for (var di: u32 = 0u; di < 4u; di = di + 1u) {
 		if (di >= dir_count) {
@@ -669,7 +669,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let trans_weight = sm_transmission_term(n, view_dir, base.rgb, metallic, f0_dielectric, transmission, vec3<f32>(1.0, 1.0, 1.0)) * vol_atten;
 	let transmitted = trans_weight * bg_linear;
 	// Occlusion darkens the ambient term sm_shade_pbr_clustered_trans adds and the image-based light, never direct light or the transmitted background.
-	var lit = sm_shade_pbr_clustered_trans(in.world_pos, n, view_dir, base.rgb, metallic, roughness, f0_dielectric, transmission, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + lights.ambient.xyz * base.rgb * ((1.0 - transmission) * (ao - 1.0)) + emissive;
+	var lit = sm_shade_pbr_clustered_trans(in.world_pos, n, view_dir, base.rgb, metallic, roughness, f0_dielectric, transmission, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + (lights.ambient.xyz + hemisphere_fill(n)) * base.rgb * ((1.0 - transmission) * (ao - 1.0)) + emissive;
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + sm_evaluate_probe_ibl_trans(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao, f0_dielectric, transmission);
 	}

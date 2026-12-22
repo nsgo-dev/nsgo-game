@@ -1893,6 +1893,70 @@ layers:
 	}
 }
 
+func TestLightmapSceneHashHemisphereAndAreaUpgrades(t *testing.T) {
+	baseYAML := `version: 4
+environment:
+  ambientIntensity: 0.2
+layers:
+  - name: world
+    objects:
+      - id: panel
+        light:
+          kind: area
+          size: [2, 1]
+          shape: rect
+`
+	baseDoc, err := sceneformat.Parse([]byte(baseYAML))
+	if err != nil {
+		t.Fatalf("Parse base: %v", err)
+	}
+	hBase := sceneformat.LightmapSceneHash(baseDoc)
+
+	// Unset shape vs explicit "rect" must produce the exact same digest.
+	unsetDoc := baseDoc.Clone()
+	unsetDoc.Layers[0].Objects[0].Light.Shape = ""
+	if got := sceneformat.LightmapSceneHash(unsetDoc); got != hBase {
+		t.Errorf("empty shape digest %q != explicit rect %q", got, hBase)
+	}
+
+	// Each new lighting property must invalidate the digest.
+	withHemi := baseDoc.Clone()
+	withHemi.Environment.Hemisphere = &sceneformat.HemisphereDoc{SkyColor: "#88bbff", GroundColor: "#221100"}
+	if got := sceneformat.LightmapSceneHash(withHemi); got == hBase {
+		t.Error("adding environment.hemisphere did not change LightmapSceneHash")
+	}
+
+	withTwoSided := baseDoc.Clone()
+	withTwoSided.Layers[0].Objects[0].Light.TwoSided = true
+	if got := sceneformat.LightmapSceneHash(withTwoSided); got == hBase {
+		t.Error("setting area light twoSided did not change LightmapSceneHash")
+	}
+
+	withTube := baseDoc.Clone()
+	withTube.Layers[0].Objects[0].Light.Shape = sceneformat.AreaTube
+	if got := sceneformat.LightmapSceneHash(withTube); got == hBase {
+		t.Error("changing area light shape to tube did not change LightmapSceneHash")
+	}
+
+	withSphere := baseDoc.Clone()
+	withSphere.Layers[0].Objects[0].Light.Shape = sceneformat.AreaSphere
+	if got := sceneformat.LightmapSceneHash(withSphere); got == hBase || got == sceneformat.LightmapSceneHash(withTube) {
+		t.Error("changing area light shape to sphere did not produce distinct LightmapSceneHash")
+	}
+
+	hemiObj := baseDoc.Clone()
+	hemiObj.Layers[0].Objects = append(hemiObj.Layers[0].Objects, sceneformat.ObjectDoc{
+		ID:    "hemi",
+		Light: &sceneformat.LightDoc{Kind: sceneformat.LightHemisphere, Color: "#aaccff", GroundColor: "#221100"},
+	})
+	hHemi1 := sceneformat.LightmapSceneHash(hemiObj)
+	hemiObj2 := hemiObj.Clone()
+	hemiObj2.Layers[0].Objects[1].Light.GroundColor = "#443322"
+	if hHemi2 := sceneformat.LightmapSceneHash(hemiObj2); hHemi2 == hHemi1 {
+		t.Error("changing hemisphere light groundColor did not change LightmapSceneHash")
+	}
+}
+
 func TestSoftBody3DRoundTripValidationAndMerge(t *testing.T) {
 	doc := &sceneformat.SceneDoc{
 		Version: sceneformat.CurrentVersion,
