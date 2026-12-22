@@ -175,6 +175,10 @@ type StaticLight struct {
 	Angle float32
 	// object is the ID of the scene object the light belongs to (RenderCamera only).
 	object string
+	// Radius makes a point or spot light a glowing sphere of this radius in world units (point and spot only; 0 is infinitesimal). Its radiance is Intensity / (pi * Radius^2), so an unoccluded surface receives what it would without a radius, while the tracer aims each shadow ray at a random part of the sphere, so shadows sharpen at contact and soften with distance from the occluder. Range, the spot cone and Projector are evaluated from the center. Reflected and refracted rays see the sphere, camera rays do not. Probes' direct term keeps the center.
+	Radius float32
+	// Spread is the full angle in radians, in [0, pi], of the cone around Direction that each point of an area light emits into (area only); 0 means pi, the whole half-space in front of the light. Radiance inside the cone does not change, so a narrower spread shrinks the lit area and lowers the total power.
+	Spread float32
 }
 
 // Sky evaluates directional background sky radiance for rays that escape static scene geometry.
@@ -395,6 +399,9 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 	}
 	opts, err := opts.normalized()
 	if err != nil {
+		return nil, err
+	}
+	if err := validateLights(scene.Lights); err != nil {
 		return nil, err
 	}
 	if len(scene.Meshes) == 0 {
@@ -1217,9 +1224,9 @@ func (rt *rayTracer) evalDirectLights(pos, n, fn math3d.Vec3) (rad math3d.Vec3, 
 	return rad, dirSum, lumSum
 }
 
-// punctualLight returns the unit direction from pos toward a directional, point or spot light, its distance and cone attenuation, and the shadow ray length; it reports false for an area light, a directional light with an Angle (see sampleSunLight), a light with no intensity, or a pos the light does not reach.
+// punctualLight returns the unit direction from pos toward a directional, point or spot light, its distance and cone attenuation, and the shadow ray length; it reports false for an area light, a point or spot light with a Radius (see sampleExtentLight), a directional light with an Angle (see sampleSunLight), a light with no intensity, or a pos the light does not reach.
 func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten, maxT float32, ok bool) {
-	if !(l.Intensity > 0) || !isFinite32(l.Intensity) || !isFiniteVec3(l.Color) {
+	if l.isSphere() || !(l.Intensity > 0) || !isFinite32(l.Intensity) || !isFiniteVec3(l.Color) {
 		return toLight, 0, 0, false
 	}
 	atten = 1
@@ -1306,7 +1313,7 @@ func spotConeAttenuation(l *StaticLight, spotDir, toLight math3d.Vec3) float32 {
 	return render3d.SpotConeAttenuation(spotDir, toLight, scale, offset)
 }
 
-// sampleAreaLights estimates the irradiance / pi that every LightArea light gives pos with normal n, from one uniformly chosen point on each light's shape and a shadow ray to it, and that every directional light with an Angle gives it from one direction inside its cone, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per area light and per directional light with an Angle, and none when the scene has neither, so renders without one keep their random sequence.
+// sampleAreaLights estimates the irradiance / pi that every LightArea light and every point and spot light with a Radius gives pos with normal n, from one randomly chosen point on each light's shape and a shadow ray to it, and that every directional light with an Angle gives it from one direction inside its cone, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per such light, and none when the scene has none, so renders without one keep their random sequence.
 //
 // With the point chosen at density 1 / area and the shape's radiance Intensity / area, the estimate is Color * Intensity * cos(surface) * cos(emitter) / d^2 / pi, the inverse-square law of a point light of the same intensity at that point, times the emitter's cosine; like the rasterizer's area light, the smooth Range window is evaluated at the shape's closest point.
 func (rt *rayTracer) sampleAreaLights(pos, n, fn math3d.Vec3, rng *texelRNG) (rad, dirSum math3d.Vec3, lumSum float32) {
@@ -1331,6 +1338,15 @@ func (rt *rayTracer) sampleAreaLights(pos, n, fn math3d.Vec3, rng *texelRNG) (ra
 				dirSum = dirSum.Add(toLight.Scale(cl))
 				lumSum += cl
 			}
+			continue
+		}
+		if l.isSphere() || l.narrowed() {
+			// Kept out of this loop's body: compilers fuse its arithmetic, and more of it here changes the bits of every bake.
+			c, toLight := rt.sampleShapedLight(i, pos, n, fn, rng)
+			rad = rad.Add(c)
+			cl := luminance(c)
+			dirSum = dirSum.Add(toLight.Scale(cl))
+			lumSum += cl
 			continue
 		}
 		if l.Kind != LightArea {
@@ -1379,12 +1395,15 @@ func sampleSunLight(l *StaticLight, rng *texelRNG) (math3d.Vec3, bool) {
 	return axis, true
 }
 
-// areaSample is a point sampleAreaLight chose on an area light, seen from a shaded position.
+// areaSample is a point sampleExtentLight chose on a light of finite size, seen from a shaded position.
 type areaSample struct {
 	toLight      math3d.Vec3 // unit direction to the point
 	dist, distSq float32
-	cosEmit      float32 // cosine between the light's emitting direction and the direction from the point
-	window       float32 // the light's Range window at its closest point
+	cosEmit      float32     // cosine between the light's emitting direction and the direction from the point
+	window       float32     // the light's Range window at its closest point, times the share of the light the point stands for
+	area         float32     // the area the point was drawn from uniformly
+	tint         math3d.Vec3 // a spot light's cookie at the shaded position, when tinted is set
+	tinted       bool
 }
 
 // sampleAreaLight draws two random numbers and picks a uniform point on area light l as seen from pos; it reports false when l emits nothing toward pos or the point is behind its emitting face.

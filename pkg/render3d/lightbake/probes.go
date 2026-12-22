@@ -23,6 +23,9 @@ func BakeLightProbeGrid(bvh *BVH, scene *Scene, bounds math3d.AABB, counts [3]in
 	if err := validateProbeCounts(counts); err != nil {
 		return nil, err
 	}
+	if err := validateLights(scene.Lights); err != nil {
+		return nil, err
+	}
 	grid, err := render3d.NewLightProbeGrid(bounds, counts[0], counts[1], counts[2])
 	if err != nil {
 		return nil, fmt.Errorf("lightbake: probe grid: %w", err)

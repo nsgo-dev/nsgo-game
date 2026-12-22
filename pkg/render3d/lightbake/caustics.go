@@ -374,7 +374,8 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 	var totalWeight float64
 	for li := range rt.lights {
 		l := &rt.lights[li]
-		if !(l.Intensity > 0) || !isFinite32(l.Intensity) {
+		// Sampled rays reach a sphere light, so the traced paths carry its caustics and photons would count them twice.
+		if l.isSphere() || !(l.Intensity > 0) || !isFinite32(l.Intensity) {
 			continue
 		}
 		lColor := sanitizeColor(l.Color)
