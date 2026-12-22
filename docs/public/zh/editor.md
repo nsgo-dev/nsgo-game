@@ -2104,3 +2104,12 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
 “帮助 → 导出诊断”（`help.exportDiagnostics`）会打开系统保存对话框，保存 `nsgo-game-editor-diagnostics-<UTC 日期与时间>.zip`，其中包含脱敏后的日志文件与版本化的 `manifest.yaml`（[格式](formats.md#编辑器诊断清单)）。不会上传任何内容。`Editor.WriteDiagnostics` 把同样的 zip 写入任意 `io.Writer`。
 
 智能体用量记录本地每周状态中的输入、缓存输入、输出令牌和预估费用计数。模型专属价格表仍由配置的提供商路由决定。
+
+## 可视化节点图编辑器（#4406）
+
+共享的可平移缩放节点图画布（`NodeGraphCanvas`、`NodeGraphModel`）为编辑器工作区中的三套可视化图编辑器提供支持（`PanelAnimGraph`、`PanelBehaviorTree`、`PanelYarn`）：
+
+- **可复用画布与布局持久化**：支持限幅光标居中缩放、平移、`FitAll`、单选/多选/框选、合并单步撤销且零位移提前退出的多节点拖拽、带端口类型/基数/成环实时校验的贝塞尔连线（按 `Escape` 取消当前拖拽）、点击平移小地图、确定性分层自动布局（`AutoLayoutGraph`），以及使用动态 Spec 主题令牌直接绘制在出错节点上的错误/警告徽章。节点 `(x, y)` 坐标持久化在 `.nsgo/graph-layouts.json`（`GraphLayoutsFile`）中，不修改严格的运行时格式。
+- **3D 动画图（`*.animgraph.yaml`）**：可从文件浏览器、命令面板或 `OpenAnimGraph*` API 打开；支持编辑图层（`Machine`、`OneShot`、`Clip`、`Blend1D`、`Blend2D`、`Blend`、`Add`、`TimeScale`、`TimeSeek`、`Mask`）、状态迁移、参数、后处理 IK/弹簧骨修改器以及带可拖拽采样点的 1D/2D 混合空间散点图；通过 `resource.Encode` 输出规范 YAML 并由 `pkg/anim3d` 校验。
+- **行为树（`*.bt.yaml`）**：可从文件浏览器、命令面板或 `OpenBehaviorTree*` API 打开；自顶向下展示全部 21 种组合、装饰器与叶节点类型及分类/装饰器徽章，在创建节点与 `WireBTNode` 重新挂载时强制校验无环性与装饰器单子节点上限，支持子节点排序与删除时可选重连子节点，内置类型化黑板面板，并通过 `ai.EncodeBehaviorTree` 无损保存。
+- **Yarn 对话（`*.yarn`）**：可从文件浏览器、命令面板或 `OpenYarn*` API 打开；支持编辑段落节点、头部/标签、对话正文与选项/跳转边，在 `RenameYarnPassage` 时自动更新所有入向 `<<jump>>` 目标，基于起始节点 BFS 高亮不可达段落、死胡同与断裂跳转目标，并输出经 `dialogue.ParseYarn` 校验的确定性 `.yarn` 脚本。

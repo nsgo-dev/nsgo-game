@@ -463,6 +463,14 @@ type Editor struct {
 	OnSaveClip func(data []byte) error
 	// OnSaveStates is invoked by the state machine panel's Save button with the encoded *.states.yaml bytes; when nil the button writes to StatesPath.
 	OnSaveStates func(data []byte) error
+	// OnSaveAnimGraph is invoked by the 3D AnimGraph panel's Save button with the encoded *.animgraph.yaml bytes; when nil SaveAnimGraph writes to AnimGraphPath.
+	OnSaveAnimGraph func(data []byte) error
+	// OnSaveBehaviorTree is invoked by the Behavior Tree panel's Save button with the encoded *.bt.yaml bytes; when nil SaveBehaviorTree writes to BehaviorTreePath.
+	OnSaveBehaviorTree func(data []byte) error
+	// OnSaveYarn is invoked by the Yarn Dialogue panel's Save button with the serialized *.yarn bytes; when nil SaveYarn writes to YarnPath.
+	OnSaveYarn func(data []byte) error
+	// GraphLayoutsPath optionally overrides where node-graph visual layout positions are persisted (defaults to <project>/.nsgo/graph-layouts.json when a project is open).
+	GraphLayoutsPath string
 	// OnSaveCutscene is invoked by the cutscene timeline panel's Save button with the encoded *.cutscene.yaml bytes; when nil the button writes to CutscenePath.
 	OnSaveCutscene func(data []byte) error
 	// CutsceneCatalog optionally provides localized strings for cutscene dialogue previews when no localization files are loaded from the project.
@@ -793,6 +801,11 @@ type Editor struct {
 
 	// The sprite state machine editor: open *.states.yaml graph, live preview player and Drive with keys state.
 	states statesEditorState
+
+	// Visual node-graph editors for 3D AnimGraph (*.animgraph.yaml), Behavior Tree (*.bt.yaml), and Yarn Dialogue (*.yarn).
+	animGraph animGraphEditorState
+	bt        btEditorState
+	yarn      yarnEditorState
 
 	// The cutscene timeline editor: open *.cutscene.yaml timeline, live preview player, thumbnails and agent review state.
 	cutscene cutsceneEditorState
@@ -2190,6 +2203,7 @@ func (e *Editor) Undo() bool {
 	e.CancelRigDrag()
 	e.CancelRigWeightStroke()
 	e.CancelFCurveDrag()
+	e.CancelNodeGraphInteractions()
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
@@ -2244,6 +2258,7 @@ func (e *Editor) Redo() bool {
 	e.CancelRigDrag()
 	e.CancelRigWeightStroke()
 	e.CancelFCurveDrag()
+	e.CancelNodeGraphInteractions()
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()

@@ -52,6 +52,9 @@ const (
 	PanelAnimation    = "animation"
 	PanelSearch       = "search"
 	PanelStates       = "states"
+	PanelAnimGraph    = "animgraph"
+	PanelBehaviorTree = "behaviortree"
+	PanelYarn         = "yarn"
 	PanelTileset      = "tileset"
 	PanelTerrain      = "terrain"
 	PanelRig          = "rig"
@@ -77,7 +80,7 @@ const (
 
 func preferredBottomHeight(key string) core.Points {
 	switch key {
-	case PanelStates:
+	case PanelStates, PanelAnimGraph, PanelBehaviorTree, PanelYarn:
 		return 404
 	case PanelProfiler, PanelVisualLog, PanelNavMesh, PanelRig:
 		return 324
@@ -174,6 +177,9 @@ var builtinPanelSpecs = []builtinPanelSpec{
 	{key: PanelSearch, title: "Search", titleKey: "panel.search", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelAnimation, title: "Animation", titleKey: "panel.animation", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelStates, title: "States", titleKey: "panel.states", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelAnimGraph, title: "3D AnimGraph", titleKey: "panel.animGraph", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelBehaviorTree, title: "Behavior Tree", titleKey: "panel.behaviorTree", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelYarn, title: "Yarn Dialogue", titleKey: "panel.yarn", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelTileset, title: "Tileset", titleKey: "panel.tileset", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelTerrain, title: "Terrain", titleKey: "panel.terrain", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelRig, title: "2D Rig", titleKey: "panel.rig", defaultDock: DockBottom, persistent: false, closable: true},
@@ -1676,6 +1682,18 @@ func (e *Editor) setToggleablePanelOpen(key string, open bool) {
 		if !open {
 			e.report(e.CloseStates())
 		}
+	case PanelAnimGraph:
+		if !open {
+			e.report(e.CloseAnimGraph())
+		}
+	case PanelBehaviorTree:
+		if !open {
+			e.report(e.CloseBehaviorTree())
+		}
+	case PanelYarn:
+		if !open {
+			e.report(e.CloseYarn())
+		}
 	case PanelTileset:
 		if !open {
 			e.report(e.CloseTileset())
@@ -1698,6 +1716,12 @@ func (e *Editor) canTogglePanel(key string) bool {
 		return e.clip != nil
 	case PanelStates:
 		return e.States() != nil
+	case PanelAnimGraph:
+		return e.AnimGraphOpen()
+	case PanelBehaviorTree:
+		return e.BehaviorTreeOpen()
+	case PanelYarn:
+		return e.YarnOpen()
 	case PanelTileset:
 		return e.TilesetOpen()
 	case PanelTerrain:
@@ -1839,6 +1863,15 @@ func (e *Editor) dockSyncKey() string {
 	if e.BakeExport3DOpen() && e.Doc != nil {
 		mask |= 1 << 21
 	}
+	if e.AnimGraphOpen() {
+		mask |= 1 << 22
+	}
+	if e.BehaviorTreeOpen() {
+		mask |= 1 << 23
+	}
+	if e.YarnOpen() {
+		mask |= 1 << 24
+	}
 	fmt.Fprintf(&b, "%d:%x:%d:%s", e.dock.rev, mask, int(e.preferredInspectorWidth()), e.ResolvedLanguage())
 	for _, p := range e.activePlugins() {
 		for _, pn := range p.Panels {
@@ -1890,6 +1923,15 @@ func (e *Editor) availablePanels() map[string]bool {
 	}
 	if e.States() != nil {
 		avail[PanelStates] = true
+	}
+	if e.AnimGraphOpen() {
+		avail[PanelAnimGraph] = true
+	}
+	if e.BehaviorTreeOpen() {
+		avail[PanelBehaviorTree] = true
+	}
+	if e.YarnOpen() {
+		avail[PanelYarn] = true
 	}
 	if e.TilesetOpen() {
 		avail[PanelTileset] = true

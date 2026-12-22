@@ -1,0 +1,29 @@
+# Agent Note: Reusable Node-Graph Canvas and Visual Editors for AnimGraph, Behavior Tree, and Yarn Dialogue
+
+Status: implemented
+
+## Problem
+
+`pkg/editor` previously had a visual graph editor only for 2D sprite state machines (`*.states.yaml`). Three declarative graph formats already shipped by `nsgo-game`—3D AnimGraph (`*.animgraph.yaml`), Behavior Trees (`*.bt.yaml`), and Yarn Dialogue (`*.yarn`)—had no visual node-graph editing, forcing authors to hand-edit nested YAML/Yarn files for state transitions, 1D/2D blend spaces, 21-type behavior trees with typed blackboards, and branching dialogue passages.
+
+## Decision
+
+Introduce a shared, data-driven `NodeGraphCanvas` widget and renderer (`pkg/editor/nodegraph_canvas.go`, `pkg/editor/nodegraph_ui.go`) and build three dockable visual editors on top of it (`pkg/editor/animgraph_editor.go`, `pkg/editor/bt_editor.go`, `pkg/editor/yarn_editor.go`), all wired into `Editor` tabs, file/command-palette routing, undo/redo history, dynamic Spec theme tokens, and bilingual locales:
+
+- **Reusable canvas & model**: `NodeGraphModel` (`GraphNode`, `GraphPort`, `GraphEdge`, `GraphDiagnostic`) drives a pan/zoom/fit/box-select/multi-node-drag/port-wiring/minimap canvas (`NodeGraphCanvas`). Multi-node drags coalesce into a single undoable command with zero-delta early-out; port wiring validates port kind compatibility, arity (`Multi`), duplicates, self-loops, and acyclicity (`AllowCycles`) live; `CancelNodeGraphInteractions()` aborts any active drag on `Escape`, `Undo`/`Redo`, `Save*`, `Play`, `SelectTab`, `OpenProject`, and `OpenDemo`.
+- **Sidecar layout persistence**: Visual `(x, y)` node coordinates persist in `.nsgo/graph-layouts.json` (versioned deterministic JSON, refusing unknown fields and symlinks) instead of adding layout fields to runtime schemas. This keeps `*.animgraph.yaml`, `*.bt.yaml`, and `*.yarn` 100% compatible with their strict runtime parsers (`KnownFields(true)` in `pkg/resource` and `pkg/ai`, and `dialogue.ParseYarn` in `pkg/dialogue`). When no saved layout exists, `AutoLayoutGraph` computes deterministic left-to-right or top-down hierarchical layouts.
+- **3D AnimGraph (`PanelAnimGraph`)**: Projects layers (`Machine`, `OneShot`, `Clip`, `Blend1D`, `Blend2D`, `Blend`, `Add`, `TimeScale`, `TimeSeek`, `Mask`), state machines/transitions, and post-animation modifiers (`LookAt`, `TwoBoneIK`, `ChainIK`, `FootPlacement`, `SpringBones`) into `NodeGraphModel`, adds an interactive 1D/2D blend-space scatter plot with draggable sample points, attaches live validation error badges per offending node, and round-trips cleanly through `resource.Encode` / `anim3d.ParseGraph`.
+- **Behavior Tree (`PanelBehaviorTree`)**: Projects all 21 composite/decorator/leaf node types in top-down tree layout with category/decorator badges, enforces tree acyclicity and single-child decorator limits during creation and `WireBTNode` reparenting, supports child reordering and deletion with optional child re-linking, includes a typed Blackboard panel, and round-trips through `ai.EncodeBehaviorTree` / `ai.ParseBehaviorTree`.
+- **Yarn Dialogue (`PanelYarn`)**: Preserves ordered headers, tags, comments, lines, choices, and `<<jump>>` statements through a structured `YarnDocument` serializer validated by `dialogue.ParseYarn` on save, supports passage creation, deletion, rename (rewriting all incoming `<<jump>>` targets), choice/jump edge wiring, BFS unreachable-passage dimming, dead-end warnings, and broken-jump error badges.
+
+## Alternatives considered
+
+- **Add `x`/`y` layout fields directly to `*.animgraph.yaml`, `*.bt.yaml`, and `*.yarn` headers**: Keeps layout beside each node in the asset file, but breaks strict `KnownFields(true)` runtime schemas, requires modifying `pkg/resource`, `pkg/ai`, and `pkg/dialogue`, and pollutes runtime asset diffs whenever an author rearranges nodes. Rejected in favor of `.nsgo/graph-layouts.json` sidecar metadata under `.nsgo/`.
+- **Build three independent bespoke graph canvases modeled directly on `states_ui.go`**: Faster for a single format, but duplicates pan/zoom, Bézier port wiring, box-select, minimap, auto-layout, and drag-cancellation logic three times and leaves future `StateTree` and `ShaderGraph` (#4305) editors with nothing to reuse. Rejected in favor of a shared `NodeGraphCanvas` widget.
+- **Reuse `dialogue.Script` AST directly for Yarn serialization**: Avoids a separate Yarn document serializer, but `dialogue.ParseYarn` rejects files containing broken `<<jump>>` targets (preventing visual inspection and repair of broken links) and strips comments and formatting. Rejected in favor of a lossless `YarnDocument` representation cross-validated against `dialogue.ParseYarn`.
+
+## Consequences
+
+- **Benefits**: Authors can visually inspect, wire, validate, undo/redo, and round-trip save 3D animation graphs, behavior trees, and Yarn dialogue scripts directly in the editor while keeping runtime schemas strict and clean; future graph editors (`StateTree`, `ShaderGraph`) can reuse `NodeGraphCanvas` and `nodeGraphCanvasView` directly.
+- **Costs**: Visual node positions live in `.nsgo/graph-layouts.json`, so renaming a graph file outside the editor resets that file's layout back to deterministic auto-layout until moved again; BT node IDs are structural paths (`root/0/c`), so rearranging tree topology recomputes paths for moved subtrees.
+- **Verification**: Covered by `pkg/editor/nodegraph_editors_test.go` (`TestNodeGraphCanvasPanZoomSelectDragWireMinimapLayout`, `TestAnimGraphEditorWorkflowAndRoundTrip`, `TestBehaviorTreeEditorWorkflowAndRoundTrip`, `TestYarnDialogueEditorWorkflowAndRoundTrip`, `TestNodeGraphDragCancellationOnLifecycle`), `TestLocaleCatalogsComplete`, `TestSpecNoHardcodedColorLiteralsInEditor`, `TestSpecNoDarkOnlyPackageColorVarsInEditor`, `go tool nsgo check ./pkg/editor/...`, `GOOS=js GOARCH=wasm go build ./pkg/editor/...`, and `staticcheck`.

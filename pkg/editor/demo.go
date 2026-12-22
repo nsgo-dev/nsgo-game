@@ -258,6 +258,10 @@ func (e *Editor) OpenDemo() error {
 	e.projectSavedOnce = false
 	e.resetAgentThreadsForDemo()
 	e.CancelFCurveDrag()
+	e.CancelNodeGraphInteractions()
+	e.animGraph = animGraphEditorState{}
+	e.bt = btEditorState{}
+	e.yarn = yarnEditorState{}
 	e.fcurve = fcurveEditorState{}
 	e.clip = nil
 	e.clipMeta = clipMeta{}

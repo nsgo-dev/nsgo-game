@@ -208,6 +208,10 @@ func resourceKindExtensions(kind string) string {
 		return ".physicsmaterial.yaml,.physicsmaterial.yml"
 	case "animgraph":
 		return ".animgraph.yaml,.animgraph.yml"
+	case "bt", "behaviorTree":
+		return ".bt.yaml,.bt.yml"
+	case "dialogue", "yarn":
+		return ".yarn"
 	case "sound":
 		return ".sound.yaml,.sound.yml"
 	case "music":
