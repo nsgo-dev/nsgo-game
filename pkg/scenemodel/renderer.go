@@ -1037,8 +1037,9 @@ type partDraw struct {
 }
 
 type crossFadeDraw struct {
-	pd    partDraw
-	trans bool
+	pd     partDraw
+	trans  bool
+	tinted bool
 }
 
 // Renderer draws a Built scene's drawables, lights, shadows, reflection probes, light probe grids and environment on a gpu.Device, culled and ordered by a render3d.Queue (frustum culling, software occlusion culling when Built has occluders, LOD selection with hysteresis, opaque surfaces front to back by pipeline, material and mesh, blended ones back to front). Each frame, call PrepareScene (or Prepare with custom lights), call RecordShadows before the main render pass when any light casts shadows, and call DrawSky and Draw inside the render pass. Its GPU resources belong to the scope given to NewRenderer, or are released by Close. Use it from the engine goroutine, like the device.
@@ -2932,7 +2933,7 @@ func (r *Renderer) uploadProjectorTexture(label string, t *Texture, retained boo
 
 func (r *Renderer) ensureCrossFadeDraw(pr *partRecord, id uint64) (*partDraw, error) {
 	if cf := pr.crossFade; cf != nil {
-		if cf.trans == pr.trans && cf.pd.drawBuf != nil && cf.pd.drawBuf.Valid() && cf.pd.probeBuf != nil && cf.pd.probeBuf.Valid() {
+		if cf.trans == pr.trans && cf.tinted == pr.tinted && cf.pd.drawBuf != nil && cf.pd.drawBuf.Valid() && cf.pd.probeBuf != nil && cf.pd.probeBuf.Valid() {
 			return &cf.pd, nil
 		}
 		_ = r.closeCrossFadeEntry(cf)
@@ -2940,7 +2941,7 @@ func (r *Renderer) ensureCrossFadeDraw(pr *partRecord, id uint64) (*partDraw, er
 	}
 	drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 		Label:    fmt.Sprintf("%s.xfade.draw.%d", r.label, id),
-		Size:     drawUniformSize(pr.trans),
+		Size:     drawUniformSize(pr.trans, pr.tinted),
 		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 		Retained: r.opts.Retained,
 	})
@@ -2958,11 +2959,12 @@ func (r *Renderer) ensureCrossFadeDraw(pr *partRecord, id uint64) (*partDraw, er
 		return nil, fmt.Errorf("scenemodel: cross-fade probe buffer: %w", err)
 	}
 	cf := &crossFadeDraw{
-		pd:    partDraw{drawBuf: drawBuf, probeBuf: probeBuf},
-		trans: pr.trans,
+		pd:     partDraw{drawBuf: drawBuf, probeBuf: probeBuf},
+		trans:  pr.trans,
+		tinted: pr.tinted,
 	}
 	pr.crossFade = cf
-	r.residentBufferBytes += drawUniformSize(pr.trans) + render3d.ProbeIBLUniformSize
+	r.residentBufferBytes += drawUniformSize(pr.trans, pr.tinted) + render3d.ProbeIBLUniformSize
 	return &cf.pd, nil
 }
 
@@ -2987,7 +2989,7 @@ func (r *Renderer) closeCrossFadeEntry(cf *crossFadeDraw) error {
 	if cf.pd.drawBuf != nil {
 		err = errors.Join(err, cf.pd.drawBuf.Close())
 		cf.pd.drawBuf = nil
-		if size := drawUniformSize(cf.trans); r.residentBufferBytes >= size {
+		if size := drawUniformSize(cf.trans, cf.tinted); r.residentBufferBytes >= size {
 			r.residentBufferBytes -= size
 		} else {
 			r.residentBufferBytes = 0
