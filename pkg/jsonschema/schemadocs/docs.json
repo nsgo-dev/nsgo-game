@@ -13295,7 +13295,7 @@
 		"Sprite3D": "Sprite3D places a 2D texture, sprite-sheet cell, sub-region, or [sprite.Atlas] frame in 3D space and emits a [BillboardInstance] for depth-tested instanced GPU drawing.\n\nIts zero value is centered, depth-tested, view-plane camera-facing, opaque-white modulated, at 1× scale and [DefaultSprite3DPixelSize] world units per pixel.",
 		"Sprite3D.AlphaCutoff": "AlphaCutoff sets the discard threshold for [BillboardCutout] or [OpaquePrePass]. Zero defaults to 0.5 for [BillboardCutout] (or 0.95 when OpaquePrePass is true).",
 		"Sprite3D.AlphaMode": "AlphaMode selects [BillboardBlend], [BillboardCutout], or [BillboardHash].",
-		"Sprite3D.Atlas": "Atlas optionally supplies named frames (including trimmed frame offsets and untrimmed boxes).",
+		"Sprite3D.Atlas": "Atlas optionally supplies named frames (including trimmed frame offsets and untrimmed boxes). A billboard samples one upright rectangle of its texture, so a frame that is Rotated or has a Mesh, whichever field selects it, makes Instance report false rather than draw the frame turned or with its neighbours' pixels.",
 		"Sprite3D.Axis": "Axis is the world-space axis for [BillboardAxial]; zero means +Y.",
 		"Sprite3D.Billboard": "Billboard selects how the sprite faces the camera; zero is [BillboardViewPlane].",
 		"Sprite3D.Color": "Color modulates the sprite; zero means opaque white.",
