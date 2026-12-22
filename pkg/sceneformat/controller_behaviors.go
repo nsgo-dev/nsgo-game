@@ -1409,7 +1409,7 @@ func (s *BuiltScene) slideMove2D(bo *BuiltObject, wx, wy, dx, dy float64) (float
 		return wx + dx, wy + dy
 	}
 	w2 := s.Physics.World2D
-	selfBody := s.Physics.Bodies2D[bo.ID]
+	selfBody, extraBodies := s.Physics.bodyParts2D(bo.ID)
 	if selfBody == nil || selfBody.Shape.Empty() {
 		return wx + dx, wy + dy
 	}
@@ -1421,30 +1421,40 @@ func (s *BuiltScene) slideMove2D(bo *BuiltObject, wx, wy, dx, dy float64) (float
 	shapeOffX := float64(b.X+b.W*0.5) - wx
 	shapeOffY := float64(b.Y+b.H*0.5) - wy
 	opts := physics.ShapeCastOptions{
-		QueryMask:  physics.QueryBodies | physics.QueryTiles,
-		IgnoreBody: selfBody,
+		QueryMask:     physics.QueryBodies | physics.QueryTiles,
+		IgnoreBody:    selfBody,
+		ExcludeBodies: extraBodies,
 	}
 	castAt := func(px, py, cdx, cdy float64) (float64, bool) {
-		cur := selfBody.Shape
-		cb := cur.Bounds()
+		cb := selfBody.Shape.Bounds()
 		cx := float64(cb.X + cb.W*0.5)
 		cy := float64(cb.Y + cb.H*0.5)
-		cur = cur.Translated(float32((px+shapeOffX)-cx), float32((py+shapeOffY)-cy))
+		tx, ty := float32((px+shapeOffX)-cx), float32((py+shapeOffY)-cy)
 		best := 1.0
 		hit := false
-		if h, ok := w2.ShapeCastWith(cur, float32(cdx), float32(cdy), opts); ok {
-			if f := float64(h.Fraction); !hit || f < best {
-				best = f
-				hit = true
-			}
-		}
-		for _, tv := range tileViews {
-			tw := physics.World{Tiles: tv}
-			if h, ok := tw.ShapeCast(cur, float32(cdx), float32(cdy), physics.QueryTiles); ok {
+		sweep := func(shape physics.Shape) {
+			cur := shape.Translated(tx, ty)
+			if h, ok := w2.ShapeCastWith(cur, float32(cdx), float32(cdy), opts); ok {
 				if f := float64(h.Fraction); !hit || f < best {
 					best = f
 					hit = true
 				}
+			}
+			for _, tv := range tileViews {
+				tw := physics.World{Tiles: tv}
+				if h, ok := tw.ShapeCast(cur, float32(cdx), float32(cdy), physics.QueryTiles); ok {
+					if f := float64(h.Fraction); !hit || f < best {
+						best = f
+						hit = true
+					}
+				}
+			}
+		}
+		// The other pieces of a split collider move with the first, so the object stops where its first piece to touch a wall does.
+		sweep(selfBody.Shape)
+		for _, eb := range extraBodies {
+			if !eb.Shape.Empty() {
+				sweep(eb.Shape)
 			}
 		}
 		return best, hit
@@ -1638,11 +1648,11 @@ func (s *BuiltScene) isTileBlocked(bo *BuiltObject, layerFilter string, tileSize
 				return true
 			}
 		}
-		selfBody := s.Physics.Bodies2D[bo.ID]
+		selfBody, selfExtra := s.Physics.bodyParts2D(bo.ID)
 		// Check static/solid bodies overlapping the center of the target cell.
 		probe := physics.BoxShape(physics.Box{X: float32(worldX - tileSize*0.25), Y: float32(worldY - tileSize*0.25), W: float32(tileSize * 0.5), H: float32(tileSize * 0.5)})
 		for _, other := range w2.Bodies {
-			if other == nil || other == selfBody || other.Shape.Empty() {
+			if other == nil || other == selfBody || other.Shape.Empty() || slices.Contains(selfExtra, other) {
 				continue
 			}
 			if c := physics.TestShapes(probe, other.Shape); c.Hit {
@@ -2190,12 +2200,12 @@ func (s *BuiltScene) hasClearLineOfSight(observer, target *BuiltObject, obstacle
 
 	if s.Physics != nil && s.Physics.World2D != nil {
 		w2 := s.Physics.World2D
-		selfBody := s.Physics.Bodies2D[observer.ID]
-		targetBody := s.Physics.Bodies2D[target.ID]
+		selfBody, selfExtra := s.Physics.bodyParts2D(observer.ID)
+		targetBody, targetExtra := s.Physics.bodyParts2D(target.ID)
 		if (query&physics.QueryBodies) != 0 && (selfBody != nil || targetBody != nil) {
 			s.losBodyScratch = s.losBodyScratch[:0]
 			for _, b := range w2.Bodies {
-				if b == nil || b == selfBody || b == targetBody {
+				if b == nil || b == selfBody || b == targetBody || slices.Contains(selfExtra, b) || slices.Contains(targetExtra, b) {
 					continue
 				}
 				s.losBodyScratch = append(s.losBodyScratch, b)

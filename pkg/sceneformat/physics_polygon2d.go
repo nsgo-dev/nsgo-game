@@ -421,3 +421,20 @@ func localPolygonParts(shapes []physics.Shape, cx, cy float32) []physics.Polygon
 	}
 	return out
 }
+
+// bodyParts2D returns objectID's World2D query body and, when its collider splits into several pieces (a concave or long polygon, or a sprite frame with several collision polygons), the other pieces. Movers sweep every piece and exclude all of them, so a piece neither blocks its own object nor passes through walls.
+func (ps *PhysicsScene) bodyParts2D(objectID string) (*physics.Body, []*physics.Body) {
+	if ps == nil {
+		return nil, nil
+	}
+	body := ps.Bodies2D[objectID]
+	if body == nil {
+		return nil, nil
+	}
+	for _, b2 := range ps.bindings2D {
+		if b2.body == body {
+			return body, b2.extraBodies
+		}
+	}
+	return body, nil
+}

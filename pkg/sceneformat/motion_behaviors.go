@@ -1088,11 +1088,20 @@ func (s *BuiltScene) objectExtents(bo *BuiltObject) (left, top, right, bottom fl
 		return max(0, ox), max(0, oy), max(0, w-ox), max(0, h-oy)
 	}
 	if s.Physics != nil {
-		if body := s.Physics.Bodies2D[bo.ID]; body != nil && !body.Shape.Empty() {
+		if body, extra := s.Physics.bodyParts2D(bo.ID); body != nil && !body.Shape.Empty() {
 			b := body.Bounds()
+			minX, minY, maxX, maxY := b.X, b.Y, b.X+b.W, b.Y+b.H
+			for _, eb := range extra {
+				if eb.Shape.Empty() {
+					continue
+				}
+				e := eb.Bounds()
+				minX, minY = min(minX, e.X), min(minY, e.Y)
+				maxX, maxY = max(maxX, e.X+e.W), max(maxY, e.Y+e.H)
+			}
 			ox, oy := float64(bo.Doc.X), float64(bo.Doc.Y)
-			return max(0, ox-float64(b.X)), max(0, oy-float64(b.Y)),
-				max(0, float64(b.X+b.W)-ox), max(0, float64(b.Y+b.H)-oy)
+			return max(0, ox-float64(minX)), max(0, oy-float64(minY)),
+				max(0, float64(maxX)-ox), max(0, float64(maxY)-oy)
 		}
 	}
 	return 0, 0, 0, 0
@@ -1120,17 +1129,23 @@ func (s *BuiltScene) solidCastFor(bo *BuiltObject) motion.SolidCastFunc {
 		return nil
 	}
 	w2 := s.Physics.World2D
-	selfBody := s.Physics.Bodies2D[bo.ID]
+	selfBody, extraBodies := s.Physics.bodyParts2D(bo.ID)
 	var tileViews []*tileshape.View
 	if w2.Tiles == nil {
 		tileViews = s.ensureTileSolidViews()
 	}
 
 	var selfShape physics.Shape
+	var extraShapes []physics.Shape
 	var shapeOffX, shapeOffY float64
 	hasShape := false
 	if selfBody != nil && !selfBody.Shape.Empty() {
 		selfShape = selfBody.Shape
+		for _, eb := range extraBodies {
+			if !eb.Shape.Empty() {
+				extraShapes = append(extraShapes, eb.Shape)
+			}
+		}
 		b := selfShape.Bounds()
 		shapeOffX = float64(b.X+b.W*0.5) - float64(bo.Doc.X)
 		shapeOffY = float64(b.Y+b.H*0.5) - float64(bo.Doc.Y)
@@ -1149,25 +1164,32 @@ func (s *BuiltScene) solidCastFor(bo *BuiltObject) motion.SolidCastFunc {
 		}
 
 		if hasShape {
-			// Position shape centered at (x + shapeOffX, y + shapeOffY).
-			cur := selfShape
-			cb := cur.Bounds()
+			// Position shape centered at (x + shapeOffX, y + shapeOffY); the other pieces of a split collider move with it.
+			cb := selfShape.Bounds()
 			cx := float64(cb.X + cb.W*0.5)
 			cy := float64(cb.Y + cb.H*0.5)
-			cur = cur.Translated(float32((x+shapeOffX)-cx), float32((y+shapeOffY)-cy))
+			tx, ty := float32((x+shapeOffX)-cx), float32((y+shapeOffY)-cy)
 
 			opts := physics.ShapeCastOptions{
-				QueryMask:  physics.QueryBodies | physics.QueryTiles,
-				IgnoreBody: selfBody,
+				QueryMask:     physics.QueryBodies | physics.QueryTiles,
+				IgnoreBody:    selfBody,
+				ExcludeBodies: extraBodies,
 			}
-			if h, ok := w2.ShapeCastWith(cur, float32(dx), float32(dy), opts); ok {
-				consider(float64(h.Fraction), float64(h.NormalX), float64(h.NormalY))
-			}
-			for _, tv := range tileViews {
-				tw := physics.World{Tiles: tv}
-				if h, ok := tw.ShapeCast(cur, float32(dx), float32(dy), physics.QueryTiles); ok {
+			sweep := func(shape physics.Shape) {
+				cur := shape.Translated(tx, ty)
+				if h, ok := w2.ShapeCastWith(cur, float32(dx), float32(dy), opts); ok {
 					consider(float64(h.Fraction), float64(h.NormalX), float64(h.NormalY))
 				}
+				for _, tv := range tileViews {
+					tw := physics.World{Tiles: tv}
+					if h, ok := tw.ShapeCast(cur, float32(dx), float32(dy), physics.QueryTiles); ok {
+						consider(float64(h.Fraction), float64(h.NormalX), float64(h.NormalY))
+					}
+				}
+			}
+			sweep(selfShape)
+			for _, sh := range extraShapes {
+				sweep(sh)
 			}
 			return best, hasBest
 		}
