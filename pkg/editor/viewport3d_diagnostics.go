@@ -56,7 +56,7 @@ struct DiagCameraUniform {
 	light_dir: vec4<f32>,   // xyz = unit light travel dir, w = target texels per meter
 	csm_splits: vec4<f32>,  // cascade far depths [0..3]
 	csm_near: vec4<f32>,    // cascade near depths [0..3]
-	csm_params: vec4<f32>,  // x = cascade_count, y = blend_range, z = max_shadow_dist, w = unused
+	csm_params: vec4<f32>,  // x = cascade_count, y = blend_range, z = max_shadow_dist, w = linear_out (1 for sRGB target)
 }
 
 struct DiagModelUniform {
@@ -90,6 +90,26 @@ fn diag_safe_norm(v: vec3<f32>) -> vec3<f32> {
 		return v / sqrt(l2);
 	}
 	return vec3<f32>(0.0, 1.0, 0.0);
+}
+
+fn diag_srgb_to_linear_ch(c: f32) -> f32 {
+	let x = clamp(c, 0.0, 1.0);
+	if (x <= 0.04045) {
+		return x / 12.92;
+	}
+	return pow((x + 0.055) / 1.055, 2.4);
+}
+
+fn diag_encode_out(col: vec3<f32>, to_linear: bool) -> vec3<f32> {
+	let c = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+	if (!to_linear) {
+		return c;
+	}
+	return vec3<f32>(
+		diag_srgb_to_linear_ch(c.x),
+		diag_srgb_to_linear_ch(c.y),
+		diag_srgb_to_linear_ch(c.z),
+	);
 }
 
 @vertex
@@ -152,7 +172,7 @@ fn fs_uv_checker(in: DiagVertexOut) -> @location(0) vec4<f32> {
 	if (edge_u < 0.018 || edge_v < 0.018) {
 		col = vec3<f32>(0.98, 0.92, 0.28);
 	}
-	return vec4<f32>(clamp(col * shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+	return vec4<f32>(diag_encode_out(col * shade, diag_cam.csm_params.w > 0.5), 1.0);
 }
 
 fn diag_density_palette(ratio: f32) -> vec3<f32> {
@@ -197,7 +217,7 @@ fn fs_texel_density(in: DiagVertexOut) -> @location(0) vec4<f32> {
 	let texel_cell = floor(in.uv2 * min(in.aux.y, 128.0));
 	let parity = abs(texel_cell.x + texel_cell.y) - 2.0 * floor(abs(texel_cell.x + texel_cell.y) * 0.5);
 	let checker = select(0.90, 1.06, parity < 0.5);
-	col = clamp(col * checker * shade, vec3<f32>(0.0), vec3<f32>(1.0));
+	col = diag_encode_out(col * checker * shade, diag_cam.csm_params.w > 0.5);
 	return vec4<f32>(col, 1.0);
 }
 
@@ -262,7 +282,7 @@ fn fs_csm_cascades(in: DiagVertexOut) -> @location(0) vec4<f32> {
 			}
 		}
 	}
-	return vec4<f32>(clamp(tint * shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+	return vec4<f32>(diag_encode_out(tint * shade, diag_cam.csm_params.w > 0.5), 1.0);
 }
 `
 
@@ -289,12 +309,19 @@ fn vs_overdraw_resolve(@builtin(vertex_index) vid: u32) -> ResolveOut {
 	return out;
 }
 
-@fragment
-fn fs_overdraw_resolve(in: ResolveOut) -> @location(0) vec4<f32> {
-	let accum = textureSampleLevel(overdraw_tex, overdraw_samp, in.uv, 0.0).r;
+fn overdraw_srgb_to_linear_ch(c: f32) -> f32 {
+	let x = clamp(c, 0.0, 1.0);
+	if (x <= 0.04045) {
+		return x / 12.92;
+	}
+	return pow((x + 0.055) / 1.055, 2.4);
+}
+
+fn overdraw_heatmap_srgb(uv: vec2<f32>) -> vec3<f32> {
+	let accum = textureSampleLevel(overdraw_tex, overdraw_samp, uv, 0.0).r;
 	let layers = accum * 8.0;
 	if (layers <= 0.01) {
-		return vec4<f32>(0.03, 0.04, 0.07, 1.0);
+		return vec3<f32>(0.03, 0.04, 0.07);
 	}
 	// Cold-to-hot heatmap: 1=blue, 2=cyan, 3=green-yellow, 4=orange, 5+=hot red/white.
 	let c1 = vec3<f32>(0.10, 0.36, 0.88);
@@ -318,7 +345,23 @@ fn fs_overdraw_resolve(in: ResolveOut) -> @location(0) vec4<f32> {
 	} else {
 		col = mix(c5, c6, clamp((layers - 6.0) * 0.5, 0.0, 1.0));
 	}
-	return vec4<f32>(col, 1.0);
+	return col;
+}
+
+@fragment
+fn fs_overdraw_resolve(in: ResolveOut) -> @location(0) vec4<f32> {
+	return vec4<f32>(overdraw_heatmap_srgb(in.uv), 1.0);
+}
+
+@fragment
+fn fs_overdraw_resolve_linear(in: ResolveOut) -> @location(0) vec4<f32> {
+	let col = overdraw_heatmap_srgb(in.uv);
+	return vec4<f32>(
+		overdraw_srgb_to_linear_ch(col.x),
+		overdraw_srgb_to_linear_ch(col.y),
+		overdraw_srgb_to_linear_ch(col.z),
+		1.0,
+	);
 }
 `
 
@@ -348,13 +391,18 @@ type viewport3DDiagRenderer struct {
 	modelStride uint32
 
 	overdrawAccumBack   *gpu.Pipeline
+	overdrawAccumFront  *gpu.Pipeline
 	overdrawAccumDouble *gpu.Pipeline
 	uvCheckerBack       *gpu.Pipeline
+	uvCheckerFront      *gpu.Pipeline
 	uvCheckerDouble     *gpu.Pipeline
 	texelDensityBack    *gpu.Pipeline
+	texelDensityFront   *gpu.Pipeline
 	texelDensityDouble  *gpu.Pipeline
 	csmCascadesBack     *gpu.Pipeline
+	csmCascadesFront    *gpu.Pipeline
 	csmCascadesDouble   *gpu.Pipeline
+	isSRGB              bool
 
 	resolveLayout   *gpu.BindGroupLayout
 	resolveSampler  *gpu.Sampler
@@ -364,9 +412,11 @@ type viewport3DDiagRenderer struct {
 	overdrawRTH     int
 	resolveGroup    *gpu.BindGroup
 
-	sceneGen   uint64
-	terrainRev uint64
-	meshes     []diagGPUMesh
+	sceneSynced    bool
+	sceneGen       uint64
+	terrainRev     uint64
+	drawableMeshes []diagGPUMesh
+	terrainMeshes  []diagGPUMesh
 
 	// Two-stage retirement avoids calling .Close() on replaced GPU resources mid-encoder.
 	pendingRetire []io.Closer
@@ -374,6 +424,10 @@ type viewport3DDiagRenderer struct {
 }
 
 func newViewport3DDiagRenderer(dev *gpu.Device) (*viewport3DDiagRenderer, error) {
+	return newViewport3DDiagRendererWithFormat(dev, gpu.FormatUndefined)
+}
+
+func newViewport3DDiagRendererWithFormat(dev *gpu.Device, colorFmt gpu.TextureFormat) (*viewport3DDiagRenderer, error) {
 	if dev == nil {
 		return nil, errors.New("editor: nil gpu device")
 	}
@@ -385,7 +439,7 @@ func newViewport3DDiagRenderer(dev *gpu.Device) (*viewport3DDiagRenderer, error)
 		dev:         dev,
 		modelStride: stride,
 	}
-	if err := d.initPipelines(); err != nil {
+	if err := d.initPipelines(colorFmt); err != nil {
 		_ = d.close()
 		return nil, err
 	}
@@ -407,7 +461,7 @@ func (d *viewport3DDiagRenderer) advanceRetirement() {
 	d.readyToClose, d.pendingRetire = d.pendingRetire, d.readyToClose
 }
 
-func (d *viewport3DDiagRenderer) initPipelines() error {
+func (d *viewport3DDiagRenderer) initPipelines(colorFmt gpu.TextureFormat) error {
 	mainMod, err := compileDiagMainModule()
 	if err != nil {
 		return fmt.Errorf("compile diagnostic shader: %w", err)
@@ -454,10 +508,13 @@ func (d *viewport3DDiagRenderer) initPipelines() error {
 		return err
 	}
 
-	colorFmt := d.dev.SurfaceFormat()
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = d.dev.SurfaceFormat()
+	}
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = gpu.FormatRGBA8Unorm
 	}
+	d.isSRGB = colorFmt.IsSRGB()
 
 	vbufLayout := gpu.VertexBufferLayout{
 		Stride:   diagVertexStride,
@@ -512,10 +569,16 @@ func (d *viewport3DDiagRenderer) initPipelines() error {
 	if d.overdrawAccumBack, err = makeOverdrawPipe("editor.diag.overdraw.back", gpu.CullBack); err != nil {
 		return err
 	}
+	if d.overdrawAccumFront, err = makeOverdrawPipe("editor.diag.overdraw.front", gpu.CullFront); err != nil {
+		return err
+	}
 	if d.overdrawAccumDouble, err = makeOverdrawPipe("editor.diag.overdraw.double", gpu.CullNone); err != nil {
 		return err
 	}
 	if d.uvCheckerBack, err = makeOpaquePipe("editor.diag.uvchecker.back", "fs_uv_checker", gpu.CullBack); err != nil {
+		return err
+	}
+	if d.uvCheckerFront, err = makeOpaquePipe("editor.diag.uvchecker.front", "fs_uv_checker", gpu.CullFront); err != nil {
 		return err
 	}
 	if d.uvCheckerDouble, err = makeOpaquePipe("editor.diag.uvchecker.double", "fs_uv_checker", gpu.CullNone); err != nil {
@@ -524,10 +587,16 @@ func (d *viewport3DDiagRenderer) initPipelines() error {
 	if d.texelDensityBack, err = makeOpaquePipe("editor.diag.texeldensity.back", "fs_texel_density", gpu.CullBack); err != nil {
 		return err
 	}
+	if d.texelDensityFront, err = makeOpaquePipe("editor.diag.texeldensity.front", "fs_texel_density", gpu.CullFront); err != nil {
+		return err
+	}
 	if d.texelDensityDouble, err = makeOpaquePipe("editor.diag.texeldensity.double", "fs_texel_density", gpu.CullNone); err != nil {
 		return err
 	}
 	if d.csmCascadesBack, err = makeOpaquePipe("editor.diag.csm.back", "fs_csm_cascades", gpu.CullBack); err != nil {
+		return err
+	}
+	if d.csmCascadesFront, err = makeOpaquePipe("editor.diag.csm.front", "fs_csm_cascades", gpu.CullFront); err != nil {
 		return err
 	}
 	if d.csmCascadesDouble, err = makeOpaquePipe("editor.diag.csm.double", "fs_csm_cascades", gpu.CullNone); err != nil {
@@ -552,10 +621,14 @@ func (d *viewport3DDiagRenderer) initPipelines() error {
 	if err != nil {
 		return err
 	}
+	resolveFS := "fs_overdraw_resolve"
+	if d.isSRGB {
+		resolveFS = "fs_overdraw_resolve_linear"
+	}
 	d.resolvePipeline, err = d.dev.CreatePipeline(nil, gpu.PipelineDesc{
 		Label:     "editor.diag.overdraw.resolve.pipeline",
 		Vertex:    gpu.ShaderStage{Module: resolveMod, EntryPoint: "vs_overdraw_resolve"},
-		Fragment:  gpu.ShaderStage{Module: resolveMod, EntryPoint: "fs_overdraw_resolve"},
+		Fragment:  gpu.ShaderStage{Module: resolveMod, EntryPoint: resolveFS},
 		Layouts:   []*gpu.BindGroupLayout{d.resolveLayout},
 		Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
 		DepthStencil: &gpu.DepthStencilState{
@@ -639,86 +712,113 @@ func (d *viewport3DDiagRenderer) ensureOverdrawTarget(w, h int) error {
 	return nil
 }
 
-func (d *viewport3DDiagRenderer) retireMeshes() {
-	for i := range d.meshes {
-		d.retire(d.meshes[i].vb)
-		d.retire(d.meshes[i].ib)
+func (d *viewport3DDiagRenderer) retireDrawableMeshes() {
+	for i := range d.drawableMeshes {
+		d.retire(d.drawableMeshes[i].vb)
+		d.retire(d.drawableMeshes[i].ib)
 	}
-	d.meshes = d.meshes[:0]
+	d.drawableMeshes = d.drawableMeshes[:0]
+}
+
+func (d *viewport3DDiagRenderer) retireTerrainMeshes() {
+	for i := range d.terrainMeshes {
+		d.retire(d.terrainMeshes[i].vb)
+		d.retire(d.terrainMeshes[i].ib)
+	}
+	d.terrainMeshes = d.terrainMeshes[:0]
 }
 
 func (d *viewport3DDiagRenderer) syncScene(built *scenemodel.Built, gen uint64, terrainRev uint64) error {
 	if built == nil {
-		d.retireMeshes()
+		d.retireDrawableMeshes()
+		d.retireTerrainMeshes()
+		d.sceneSynced = false
 		d.sceneGen = gen
 		d.terrainRev = terrainRev
 		return nil
 	}
-	if d.sceneGen == gen && d.terrainRev == terrainRev && len(d.meshes) > 0 {
+	rebuildDrawables := !d.sceneSynced || d.sceneGen != gen
+	rebuildTerrains := rebuildDrawables || d.terrainRev != terrainRev
+	if !rebuildDrawables && !rebuildTerrains {
 		return nil
 	}
-	d.retireMeshes()
 
-	for _, dr := range built.Drawables {
-		if dr == nil || dr.Node == nil {
-			continue
-		}
-		for i := range dr.Parts {
-			p := &dr.Parts[i]
-			if len(p.Mesh.Positions) == 0 {
+	if rebuildDrawables {
+		d.retireDrawableMeshes()
+		for _, dr := range built.Drawables {
+			if dr == nil || dr.Node == nil {
 				continue
 			}
-			texSize := float32(512)
-			var lmUV render3d.UVTransform
-			hasLMUV := false
-			if p.Lightmap != nil {
-				lmUV = p.Lightmap.UVTransform
-				hasLMUV = true
-				if p.Lightmap.Texture != nil {
-					if p.Lightmap.Texture.HDR != nil && p.Lightmap.Texture.HDR.Width > 0 {
-						texSize = float32(p.Lightmap.Texture.HDR.Width)
-					} else if p.Lightmap.Texture.Image != nil {
-						if b := p.Lightmap.Texture.Image.Bounds(); b.Dx() > 0 {
-							texSize = float32(b.Dx())
+			for i := range dr.Parts {
+				p := &dr.Parts[i]
+				if len(p.Mesh.Positions) == 0 {
+					continue
+				}
+				texSize := float32(512)
+				var lmUV render3d.UVTransform
+				hasLMUV := false
+				if p.Lightmap != nil {
+					lmUV = p.Lightmap.UVTransform
+					hasLMUV = true
+					if p.Lightmap.Texture != nil {
+						if p.Lightmap.Texture.HDR != nil && p.Lightmap.Texture.HDR.Width > 0 {
+							w, h := p.Lightmap.Texture.HDR.Width, p.Lightmap.Texture.HDR.Height
+							if h > 0 {
+								texSize = float32(math.Sqrt(float64(w) * float64(h)))
+							} else {
+								texSize = float32(w)
+							}
+						} else if p.Lightmap.Texture.Image != nil {
+							if b := p.Lightmap.Texture.Image.Bounds(); b.Dx() > 0 {
+								w, h := b.Dx(), b.Dy()
+								if h > 0 {
+									texSize = float32(math.Sqrt(float64(w) * float64(h)))
+								} else {
+									texSize = float32(w)
+								}
+							}
 						}
 					}
 				}
+				gm, err := d.uploadDiagMesh(p.Mesh, lmUV, hasLMUV, texSize, p.Material.DoubleSided, dr.Node, dr.Object, false)
+				if err != nil {
+					return err
+				}
+				if gm.vb != nil {
+					d.drawableMeshes = append(d.drawableMeshes, gm)
+				}
 			}
-			gm, err := d.uploadDiagMesh(p.Mesh, lmUV, hasLMUV, texSize, p.Material.DoubleSided, dr.Node, dr.Object, false)
+		}
+		d.sceneGen = gen
+		d.sceneSynced = true
+	}
+
+	if rebuildTerrains {
+		d.retireTerrainMeshes()
+		for _, tr := range built.TerrainList {
+			if tr == nil || tr.Heightmap == nil || tr.Node == nil {
+				continue
+			}
+			tm := tr.Heightmap.BuildMesh(0, 0, 0, 0)
+			if len(tm.Positions) == 0 || len(tm.Indices) == 0 {
+				continue
+			}
+			m := render3d.Mesh{
+				Positions: tm.Positions,
+				Normals:   tm.Normals,
+				UVs:       tm.UVs,
+				Indices:   tm.Indices,
+			}
+			gm, err := d.uploadDiagMesh(m, render3d.UVTransform{}, false, 512, false, tr.Node, tr.Object, true)
 			if err != nil {
 				return err
 			}
 			if gm.vb != nil {
-				d.meshes = append(d.meshes, gm)
+				d.terrainMeshes = append(d.terrainMeshes, gm)
 			}
 		}
+		d.terrainRev = terrainRev
 	}
-
-	for _, tr := range built.TerrainList {
-		if tr == nil || tr.Heightmap == nil || tr.Node == nil {
-			continue
-		}
-		tm := tr.Heightmap.BuildMesh(0, 0, 0, 0)
-		if len(tm.Positions) == 0 || len(tm.Indices) == 0 {
-			continue
-		}
-		m := render3d.Mesh{
-			Positions: tm.Positions,
-			Normals:   tm.Normals,
-			UVs:       tm.UVs,
-			Indices:   tm.Indices,
-		}
-		gm, err := d.uploadDiagMesh(m, render3d.UVTransform{}, false, 512, false, tr.Node, tr.Object, true)
-		if err != nil {
-			return err
-		}
-		if gm.vb != nil {
-			d.meshes = append(d.meshes, gm)
-		}
-	}
-
-	d.sceneGen = gen
-	d.terrainRev = terrainRev
 	return nil
 }
 
@@ -951,23 +1051,41 @@ func (d *viewport3DDiagRenderer) render(
 	w, h int,
 	mode Shading3D,
 ) error {
+	return d.renderToTarget(ed, enc, built, gen, cam, w, h, mode, nil, nil)
+}
+
+func (d *viewport3DDiagRenderer) renderToTarget(
+	ed *Editor,
+	enc renderPassEncoder,
+	built *scenemodel.Built,
+	gen uint64,
+	cam *scene3d.Camera,
+	w, h int,
+	mode Shading3D,
+	colorTex *gpu.Texture,
+	depthTex *gpu.Texture,
+) error {
 	d.advanceRetirement()
 	if err := d.syncScene(built, gen, ed.terrainDiagRev); err != nil {
 		return err
 	}
 
-	// Collect visible meshes and upload per-draw model uniforms.
-	visible := make([]int, 0, len(d.meshes))
-	for i := range d.meshes {
-		gm := &d.meshes[i]
-		if gm.node != nil && (!gm.node.EffectiveVisible() || !gm.node.EffectiveEnabled()) {
-			continue
+	// Collect visible meshes across drawables and terrains, then upload per-draw model uniforms.
+	visible := make([]*diagGPUMesh, 0, len(d.drawableMeshes)+len(d.terrainMeshes))
+	collectVisible := func(list []diagGPUMesh) {
+		for i := range list {
+			gm := &list[i]
+			if gm.node != nil && (!gm.node.EffectiveVisible() || !gm.node.EffectiveEnabled()) {
+				continue
+			}
+			if gm.objectID != "" && ed.hidden[gm.objectID] {
+				continue
+			}
+			visible = append(visible, gm)
 		}
-		if gm.objectID != "" && ed.hidden[gm.objectID] {
-			continue
-		}
-		visible = append(visible, i)
 	}
+	collectVisible(d.drawableMeshes)
+	collectVisible(d.terrainMeshes)
 
 	if err := d.ensureModelBuffer(len(visible)); err != nil {
 		return err
@@ -1008,17 +1126,22 @@ func (d *viewport3DDiagRenderer) render(
 	putF32(camData[176:180], float32(count))
 	putF32(camData[180:184], csm.Config.CascadeBlendRange)
 	putF32(camData[184:188], csm.MaxShadowDistance)
-	putF32(camData[188:192], 0)
+	linearOut := float32(0)
+	if d.isSRGB {
+		linearOut = 1
+	}
+	putF32(camData[188:192], linearOut)
 	d.dev.WriteBuffer(d.camBuf, 0, camData[:])
 
+	mirrored := make([]bool, len(visible))
 	if len(visible) > 0 {
 		modelBytes := make([]byte, len(visible)*int(d.modelStride))
-		for slot, mi := range visible {
-			gm := &d.meshes[mi]
+		for slot, gm := range visible {
 			world := math3d.Mat4Identity()
 			if gm.node != nil {
 				world = gm.node.WorldMatrix()
 			}
+			mirrored[slot] = mat4Det3x3(world) < 0
 			nmat := world
 			if inv, ok := world.Inverse(); ok {
 				nmat = inv.Transpose()
@@ -1030,14 +1153,15 @@ func (d *viewport3DDiagRenderer) render(
 		d.dev.WriteBuffer(d.modelBuf, 0, modelBytes)
 	}
 
-	drawList := func(pass *gpu.RenderPass, backPipe, doublePipe *gpu.Pipeline) {
+	drawList := func(pass *gpu.RenderPass, backPipe, frontPipe, doublePipe *gpu.Pipeline) {
 		var curPipe *gpu.Pipeline
 		pass.SetBindGroup(0, d.camGroup)
-		for slot, mi := range visible {
-			gm := &d.meshes[mi]
+		for slot, gm := range visible {
 			pipe := backPipe
 			if gm.doubleSided {
 				pipe = doublePipe
+			} else if mirrored[slot] {
+				pipe = frontPipe
 			}
 			if pipe != curPipe {
 				pass.SetPipeline(pipe)
@@ -1067,14 +1191,14 @@ func (d *viewport3DDiagRenderer) render(
 			ColorAttachments: []gpu.ColorAttachment{{Texture: d.overdrawRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.Transparent}},
 			DepthStencil:     &gpu.DepthStencilAttachment{Texture: d.overdrawRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
 		})
-		drawList(accPass, d.overdrawAccumBack, d.overdrawAccumDouble)
+		drawList(accPass, d.overdrawAccumBack, d.overdrawAccumFront, d.overdrawAccumDouble)
 		accPass.End()
 
-		// Pass 2: fullscreen heatmap palette resolve onto the viewport surface.
+		// Pass 2: fullscreen heatmap palette resolve onto the target surface.
 		resPass := enc.BeginRenderPass(gpu.RenderPassDesc{
 			Label:            "editor.viewport3d.diag.overdraw.resolve",
-			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: ed.background3D()}},
-			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			ColorAttachments: []gpu.ColorAttachment{{Texture: colorTex, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: ed.background3D()}},
+			DepthStencil:     &gpu.DepthStencilAttachment{Texture: depthTex, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
 		})
 		resPass.SetPipeline(d.resolvePipeline)
 		resPass.SetBindGroup(0, d.resolveGroup)
@@ -1083,17 +1207,17 @@ func (d *viewport3DDiagRenderer) render(
 		return nil
 	}
 
-	var backPipe, doublePipe *gpu.Pipeline
+	var backPipe, frontPipe, doublePipe *gpu.Pipeline
 	var passLabel string
 	switch mode {
 	case Shading3DUVChecker:
-		backPipe, doublePipe = d.uvCheckerBack, d.uvCheckerDouble
+		backPipe, frontPipe, doublePipe = d.uvCheckerBack, d.uvCheckerFront, d.uvCheckerDouble
 		passLabel = "editor.viewport3d.diag.uvchecker"
 	case Shading3DLightmapTexelDensity:
-		backPipe, doublePipe = d.texelDensityBack, d.texelDensityDouble
+		backPipe, frontPipe, doublePipe = d.texelDensityBack, d.texelDensityFront, d.texelDensityDouble
 		passLabel = "editor.viewport3d.diag.texeldensity"
 	case Shading3DCSMCascades:
-		backPipe, doublePipe = d.csmCascadesBack, d.csmCascadesDouble
+		backPipe, frontPipe, doublePipe = d.csmCascadesBack, d.csmCascadesFront, d.csmCascadesDouble
 		passLabel = "editor.viewport3d.diag.csm"
 	default:
 		return nil
@@ -1102,12 +1226,18 @@ func (d *viewport3DDiagRenderer) render(
 	bg := ed.background3D()
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 		Label:            passLabel,
-		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: bg}},
-		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		ColorAttachments: []gpu.ColorAttachment{{Texture: colorTex, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: bg}},
+		DepthStencil:     &gpu.DepthStencilAttachment{Texture: depthTex, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
 	})
-	drawList(pass, backPipe, doublePipe)
+	drawList(pass, backPipe, frontPipe, doublePipe)
 	pass.End()
 	return nil
+}
+
+func mat4Det3x3(m math3d.Mat4) float32 {
+	return m[0]*(m[5]*m[10]-m[6]*m[9]) -
+		m[4]*(m[1]*m[10]-m[2]*m[9]) +
+		m[8]*(m[1]*m[6]-m[2]*m[5])
 }
 
 func (d *viewport3DDiagRenderer) close() error {
@@ -1128,11 +1258,17 @@ func (d *viewport3DDiagRenderer) close() error {
 		closeOne(c)
 	}
 	d.pendingRetire = nil
-	for i := range d.meshes {
-		closeOne(d.meshes[i].vb)
-		closeOne(d.meshes[i].ib)
+	for i := range d.drawableMeshes {
+		closeOne(d.drawableMeshes[i].vb)
+		closeOne(d.drawableMeshes[i].ib)
 	}
-	d.meshes = nil
+	d.drawableMeshes = nil
+	for i := range d.terrainMeshes {
+		closeOne(d.terrainMeshes[i].vb)
+		closeOne(d.terrainMeshes[i].ib)
+	}
+	d.terrainMeshes = nil
+	d.sceneSynced = false
 	closeOne(d.resolveGroup)
 	d.resolveGroup = nil
 	closeOne(d.overdrawRT)
@@ -1145,18 +1281,26 @@ func (d *viewport3DDiagRenderer) close() error {
 	d.resolveLayout = nil
 	closeOne(d.overdrawAccumBack)
 	d.overdrawAccumBack = nil
+	closeOne(d.overdrawAccumFront)
+	d.overdrawAccumFront = nil
 	closeOne(d.overdrawAccumDouble)
 	d.overdrawAccumDouble = nil
 	closeOne(d.uvCheckerBack)
 	d.uvCheckerBack = nil
+	closeOne(d.uvCheckerFront)
+	d.uvCheckerFront = nil
 	closeOne(d.uvCheckerDouble)
 	d.uvCheckerDouble = nil
 	closeOne(d.texelDensityBack)
 	d.texelDensityBack = nil
+	closeOne(d.texelDensityFront)
+	d.texelDensityFront = nil
 	closeOne(d.texelDensityDouble)
 	d.texelDensityDouble = nil
 	closeOne(d.csmCascadesBack)
 	d.csmCascadesBack = nil
+	closeOne(d.csmCascadesFront)
+	d.csmCascadesFront = nil
 	closeOne(d.csmCascadesDouble)
 	d.csmCascadesDouble = nil
 	closeOne(d.modelGroup)

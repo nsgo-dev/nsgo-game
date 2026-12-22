@@ -84,11 +84,11 @@ type ScatterBrush3D struct {
 	Radius float32
 	// Density is the target candidate instances per square meter (> 0; defaults to 0.5 when <= 0).
 	Density float32
-	// MinSpacing is the minimum Euclidean distance between instances in meters (>= 0; defaults to 1.0 when < 0).
+	// MinSpacing is the minimum Euclidean distance between instances in meters (>= 0; clamped to 0 when < 0; DefaultScatterBrush3D sets 1.0).
 	MinSpacing float32
 	// MinSlope is the minimum allowed surface slope angle from +Y in degrees [0, 90].
 	MinSlope float32
-	// MaxSlope is the maximum allowed surface slope angle from +Y in degrees [0, 90] (defaults to 45 when both MinSlope and MaxSlope are <= 0).
+	// MaxSlope is the maximum allowed surface slope angle from +Y in degrees [0, 90] (defaults to 45 when < 0 or non-finite, or 90 when both MinSlope and MaxSlope are 0; DefaultScatterBrush3D sets 45).
 	MaxSlope float32
 	// AlignToNormal blends instance up-axis alignment from upright +Y (0) to hit surface normal (1).
 	AlignToNormal float32
@@ -98,13 +98,13 @@ type ScatterBrush3D struct {
 	ScaleMax float32
 	// YawMin is the minimum random yaw rotation about the aligned up axis in radians.
 	YawMin float32
-	// YawMax is the maximum random yaw rotation about the aligned up axis in radians (defaults to 2*pi when both YawMin and YawMax are 0).
+	// YawMax is the maximum random yaw rotation about the aligned up axis in radians (>= YawMin; defaults to 2*pi when non-finite; DefaultScatterBrush3D sets 2*pi).
 	YawMax float32
 	// Seed seeds deterministic candidate positions, scales, and yaw rotations.
 	Seed uint64
 	// FoliageIndex selects the foliage layer in TerrainDoc.Foliage when targeting terrain foliage.
 	FoliageIndex int
-	// PropMesh selects a built-in primitive mesh name (e.g. "cone", "box", "sphere") for placed scene props.
+	// PropMesh selects a built-in primitive mesh name (e.g. "cylinder", "box", "sphere") for placed scene props.
 	PropMesh string
 	// PropModel selects a project-relative 3D model path (e.g. "models/rock.glb") for placed scene props.
 	PropModel string
@@ -219,11 +219,16 @@ type scatterPropRecord struct {
 	doc      sceneformat.ObjectDoc
 }
 
+const maxScatterInstancesPerStroke = 1024
+
 type scatter3DStroke struct {
 	brush         ScatterBrush3D
 	target        ScatterTarget3D // resolved to ScatterTargetFoliage or ScatterTargetProp
 	lastPos       math3d.Vec3
 	dabIndex      uint64
+	placedCount   int
+	usedIDs       map[string]struct{}
+	nextIDSeq     int
 	terrainState  *terrainState
 	foliageIndex  int
 	foliageBefore []world3d.FoliageInstanceDoc
@@ -250,6 +255,9 @@ func (e *Editor) SetScatterBrush3D(b ScatterBrush3D) {
 	if b.Mode != ScatterBrushOff {
 		e.endTerrainStrokeForChange()
 		e.terrainBrush.Mode = TerrainBrushNone
+		if e.Tool == ToolPlace {
+			e.Tool = ToolSelect
+		}
 		e.cancelActive3DInteractions()
 		e.CancelComponentGizmoDrag3D()
 		e.CancelPluginDrag3D()
@@ -374,6 +382,9 @@ func (e *Editor) raycastScatterSurfaceRay(ray math3d.Ray, maxDist float32) (Scat
 					n = math3d.Vec3Up()
 				} else {
 					n = n.Norm()
+					if n.Dot(unitRay.Dir) > 0 {
+						n = n.Neg()
+					}
 				}
 				bestT = hit.T
 				best = ScatterHit3D{
@@ -391,28 +402,41 @@ func (e *Editor) raycastScatterSurfaceRay(ray math3d.Ray, maxDist float32) (Scat
 	// 2. Also check standalone open terrain not attached to the 3D scene build.
 	if e.TerrainOpen() && !e.isOpenTerrainInScene3D() {
 		localRay := unitRay
+		localMaxDist := maxDist
 		worldMat := e.activeTerrainWorldMatrix()
 		hasWorld := worldMat != math3d.Mat4Identity()
+		var normalMat math3d.Mat4
+		hasNormalMat := false
 		if hasWorld {
 			if inv, ok := worldMat.Inverse(); ok {
 				lo := inv.TransformPoint(unitRay.Origin)
 				ld := inv.TransformDir(unitRay.Dir)
 				if l := ld.Len(); l > 1e-12 {
 					localRay = math3d.Ray{Origin: lo, Dir: ld.Scale(1 / l)}
+					localMaxDist = maxDist * l
 				}
+				normalMat = inv.Transpose()
+				hasNormalMat = true
 			}
 		}
-		if hit, ok := e.terrain.hm.Raycast(localRay, maxDist); ok {
+		if hit, ok := e.terrain.hm.Raycast(localRay, localMaxDist); ok {
 			pt := hit.Point
 			n := hit.Normal
 			if hasWorld {
 				pt = worldMat.TransformPoint(pt)
-				n = worldMat.TransformDir(n)
+				if hasNormalMat {
+					n = normalMat.TransformDir(n)
+				} else {
+					n = worldMat.TransformDir(n)
+				}
 			}
 			if n.LenSq() < 1e-12 {
 				n = math3d.Vec3Up()
 			} else {
 				n = n.Norm()
+				if n.Dot(unitRay.Dir) > 0 {
+					n = n.Neg()
+				}
 			}
 			t := pt.Sub(unitRay.Origin).Len()
 			if t <= maxDist && (!found || t < bestT) {
@@ -533,9 +557,12 @@ func (e *Editor) BeginScatter3DStroke(pos, normal math3d.Vec3, onTerrain bool) b
 		if e.Doc == nil {
 			return false
 		}
+		stroke.usedIDs = e.collectUsedObjectIDs()
 	}
 	e.scatter3D.stroke = stroke
-	e.applyScatter3DDab(pos, normal, onTerrain)
+	if e.applyScatter3DDab(pos, normal, onTerrain) {
+		e.flushScatter3DStrokeVisuals(stroke)
+	}
 	e.notify()
 	return true
 }
@@ -555,17 +582,23 @@ func (e *Editor) ContinueScatter3DStroke(pos, normal math3d.Vec3, onTerrain bool
 	delta := pos.Sub(s.lastPos)
 	dist := delta.Len()
 	step := max(s.brush.Radius*0.5, float32(0.25))
+	changed := false
 	if dist <= step {
-		e.applyScatter3DDab(pos, normal, onTerrain)
+		changed = e.applyScatter3DDab(pos, normal, onTerrain)
 	} else {
 		n := clampInt(int(math.Ceil(float64(dist/step))), 1, 32)
 		for i := 1; i <= n; i++ {
 			frac := float32(i) / float32(n)
 			p := s.lastPos.Add(delta.Scale(frac))
-			e.applyScatter3DDab(p, normal, onTerrain)
+			if e.applyScatter3DDab(p, normal, onTerrain) {
+				changed = true
+			}
 		}
 	}
 	s.lastPos = pos
+	if changed {
+		e.flushScatter3DStrokeVisuals(s)
+	}
 	e.notify()
 }
 
@@ -661,37 +694,62 @@ func (e *Editor) endScatter3DStrokeForChange() {
 	}
 }
 
-func (e *Editor) applyScatter3DDab(pos, normal math3d.Vec3, onTerrain bool) {
+func (e *Editor) flushScatter3DStrokeVisuals(s *scatter3DStroke) {
+	if e == nil || s == nil {
+		return
+	}
+	if s.target == ScatterTargetFoliage {
+		e.syncTerrainFoliageInstances(s.terrainState)
+		return
+	}
+	e.Rebuild()
+}
+
+func (e *Editor) applyScatter3DDab(pos, normal math3d.Vec3, onTerrain bool) bool {
 	s := e.scatter3D.stroke
 	if s == nil {
-		return
+		return false
 	}
 	dabIdx := s.dabIndex
 	s.dabIndex++
 
 	if s.target == ScatterTargetFoliage {
-		e.applyScatterFoliageDab(s, pos, dabIdx)
-		return
+		return e.applyScatterFoliageDab(s, pos, normal, dabIdx)
 	}
-	e.applyScatterPropDab(s, pos, normal, onTerrain, dabIdx)
+	return e.applyScatterPropDab(s, pos, normal, onTerrain, dabIdx)
 }
 
-func (e *Editor) applyScatterFoliageDab(s *scatter3DStroke, pos math3d.Vec3, dabIdx uint64) {
+func (e *Editor) applyScatterFoliageDab(s *scatter3DStroke, pos, normal math3d.Vec3, dabIdx uint64) bool {
 	t := s.terrainState
 	if t == nil || t.hm == nil || t.doc == nil || s.foliageIndex < 0 || s.foliageIndex >= len(t.doc.Foliage) {
-		return
+		return false
 	}
 	fl := &t.doc.Foliage[s.foliageIndex]
 	hm := t.hm
 	b := s.brush
 
-	// Transform world pos into terrain local space if the terrain object is transformed.
-	localPos := pos
 	worldMat := e.activeTerrainWorldMatrix()
-	if worldMat != math3d.Mat4Identity() {
+	hasWorld := worldMat != math3d.Mat4Identity()
+	var invMat, normalMat math3d.Mat4
+	hasInv := false
+	if hasWorld {
 		if inv, ok := worldMat.Inverse(); ok {
-			localPos = inv.TransformPoint(pos)
+			invMat = inv
+			normalMat = inv.Transpose()
+			hasInv = true
 		}
+	}
+
+	toWorldPos := func(px, pz float32) (math3d.Vec3, bool) {
+		hy, ok := hm.HeightAt(px, pz)
+		if !ok {
+			hy = hm.Origin.Y
+		}
+		lp := math3d.Vec3{X: px, Y: hy, Z: pz}
+		if hasWorld {
+			return worldMat.TransformPoint(lp), ok
+		}
+		return lp, ok
 	}
 
 	rSq := b.Radius * b.Radius
@@ -699,9 +757,8 @@ func (e *Editor) applyScatterFoliageDab(s *scatter3DStroke, pos math3d.Vec3, dab
 		changed := false
 		kept := fl.Instances[:0]
 		for _, inst := range fl.Instances {
-			dx := inst.Position[0] - localPos.X
-			dz := inst.Position[1] - localPos.Z
-			if dx*dx+dz*dz <= rSq {
+			wp, _ := toWorldPos(inst.Position[0], inst.Position[1])
+			if wp.Sub(pos).LenSq() <= rSq {
 				changed = true
 				continue
 			}
@@ -709,17 +766,33 @@ func (e *Editor) applyScatterFoliageDab(s *scatter3DStroke, pos math3d.Vec3, dab
 		}
 		if changed {
 			fl.Instances = slices.Clone(kept)
-			e.syncTerrainFoliageInstances(t)
 		}
-		return
+		return changed
 	}
 
-	candidates := scatterCandidateCount(b.Radius, b.Density)
-	rng := newScatterRNG(b.Seed, localPos, dabIdx)
+	if s.placedCount >= maxScatterInstancesPerStroke {
+		return false
+	}
+
+	var existingWorld []math3d.Vec3
 	spacingSq := b.MinSpacing * b.MinSpacing
+	if spacingSq > 0 && len(fl.Instances) > 0 {
+		existingWorld = make([]math3d.Vec3, len(fl.Instances))
+		for i, ex := range fl.Instances {
+			existingWorld[i], _ = toWorldPos(ex.Position[0], ex.Position[1])
+		}
+	}
+
+	tangent, bitangent := scatterTangentBasis(normal)
+	maxReachSq := (b.Radius * 1.35) * (b.Radius * 1.35)
+	candidates := scatterCandidateCount(b.Radius, b.Density)
+	rng := newScatterRNG(b.Seed, pos, dabIdx)
 	changed := false
 
 	for range candidates {
+		if s.placedCount >= maxScatterInstancesPerStroke {
+			break
+		}
 		u1 := rng.float32()
 		u2 := rng.float32()
 		yawRand := rng.float32()
@@ -727,22 +800,43 @@ func (e *Editor) applyScatterFoliageDab(s *scatter3DStroke, pos math3d.Vec3, dab
 
 		dist := b.Radius * float32(math.Sqrt(float64(u1)))
 		theta := u2 * (2 * math.Pi)
-		px := localPos.X + dist*float32(math.Cos(float64(theta)))
-		pz := localPos.Z + dist*float32(math.Sin(float64(theta)))
+		ox := dist * float32(math.Cos(float64(theta)))
+		oz := dist * float32(math.Sin(float64(theta)))
 
-		if _, ok := hm.HeightAt(px, pz); !ok {
+		sampleWorld := pos.Add(tangent.Scale(ox)).Add(bitangent.Scale(oz))
+		sampleLocal := sampleWorld
+		if hasWorld && hasInv {
+			sampleLocal = invMat.TransformPoint(sampleWorld)
+		}
+		px, pz := sampleLocal.X, sampleLocal.Z
+
+		wp, ok := toWorldPos(px, pz)
+		if !ok {
+			continue
+		}
+		if wp.Sub(pos).LenSq() > maxReachSq {
 			continue
 		}
 		n := hm.NormalAt(px, pz)
+		if hasWorld {
+			if hasInv {
+				n = normalMat.TransformDir(n)
+			} else {
+				n = worldMat.TransformDir(n)
+			}
+		}
+		if n.LenSq() < 1e-12 {
+			n = math3d.Vec3Up()
+		} else {
+			n = n.Norm()
+		}
 		if !scatterSlopeAllowed(n, b.MinSlope, b.MaxSlope) {
 			continue
 		}
 		if spacingSq > 0 {
 			tooClose := false
-			for _, ex := range fl.Instances {
-				dx := ex.Position[0] - px
-				dz := ex.Position[1] - pz
-				if dx*dx+dz*dz < spacingSq {
+			for _, ex := range existingWorld {
+				if ex.Sub(wp).LenSq() < spacingSq {
 					tooClose = true
 					break
 				}
@@ -758,16 +852,18 @@ func (e *Editor) applyScatterFoliageDab(s *scatter3DStroke, pos math3d.Vec3, dab
 			Yaw:      yaw,
 			Scale:    scale,
 		})
+		if spacingSq > 0 {
+			existingWorld = append(existingWorld, wp)
+		}
+		s.placedCount++
 		changed = true
 	}
-	if changed {
-		e.syncTerrainFoliageInstances(t)
-	}
+	return changed
 }
 
-func (e *Editor) applyScatterPropDab(s *scatter3DStroke, pos, normal math3d.Vec3, onTerrain bool, dabIdx uint64) {
+func (e *Editor) applyScatterPropDab(s *scatter3DStroke, pos, normal math3d.Vec3, onTerrain bool, dabIdx uint64) bool {
 	if e.Doc == nil || len(e.Doc.Layers) == 0 {
-		return
+		return false
 	}
 	b := s.brush
 	rSq := b.Radius * b.Radius
@@ -789,7 +885,7 @@ func (e *Editor) applyScatterPropDab(s *scatter3DStroke, pos, normal math3d.Vec3
 					s.removedProps = append(s.removedProps, scatterPropRecord{
 						layerIdx: li,
 						objIdx:   oi,
-						doc:      cloneObjectDocShallow(*o),
+						doc:      cloneObjectDoc(*o),
 					})
 					objs = append(objs[:oi], objs[oi+1:]...)
 					changed = true
@@ -797,15 +893,16 @@ func (e *Editor) applyScatterPropDab(s *scatter3DStroke, pos, normal math3d.Vec3
 			}
 			e.Doc.Layers[li].Objects = objs
 		}
-		if changed {
-			e.Rebuild()
-		}
-		return
+		return changed
+	}
+
+	if s.placedCount >= maxScatterInstancesPerStroke {
+		return false
 	}
 
 	layerIdx := e.scatterTargetLayerIndex(b.LayerName)
 	if layerIdx < 0 {
-		return
+		return false
 	}
 
 	// Collect existing scattered prop positions for MinSpacing checks.
@@ -833,6 +930,9 @@ func (e *Editor) applyScatterPropDab(s *scatter3DStroke, pos, normal math3d.Vec3
 	meshName, modelPath, matPath, scenePath := e.resolveScatterPropAsset(b)
 
 	for range candidates {
+		if s.placedCount >= maxScatterInstancesPerStroke {
+			break
+		}
 		u1 := rng.float32()
 		u2 := rng.float32()
 		yawRand := rng.float32()
@@ -875,7 +975,7 @@ func (e *Editor) applyScatterPropDab(s *scatter3DStroke, pos, normal math3d.Vec3
 		scale := b.ScaleMin + (b.ScaleMax-b.ScaleMin)*scaleRand
 		rx, ry, rz := scatterAlignedEuler(hit.Normal, b.AlignToNormal, yaw)
 
-		id := e.nextScatterPropID()
+		id := e.nextScatterPropID(s)
 		obj := sceneformat.ObjectDoc{
 			ID:       id,
 			X:        hit.Point.X,
@@ -898,17 +998,16 @@ func (e *Editor) applyScatterPropDab(s *scatter3DStroke, pos, normal math3d.Vec3
 		s.addedProps = append(s.addedProps, scatterPropRecord{
 			layerIdx: layerIdx,
 			objIdx:   objIdx,
-			doc:      cloneObjectDocShallow(obj),
+			doc:      cloneObjectDoc(obj),
 		})
 		if spacingSq > 0 {
 			existing = append(existing, hit.Point)
 		}
+		s.placedCount++
 		changed = true
 	}
 
-	if changed {
-		e.Rebuild()
-	}
+	return changed
 }
 
 func (e *Editor) resolveScatterPropAsset(b ScatterBrush3D) (meshName, modelPath, matPath, scenePath string) {
@@ -960,13 +1059,38 @@ func (e *Editor) scatterTargetLayerIndex(layerName string) int {
 	return 0
 }
 
-func (e *Editor) nextScatterPropID() string {
-	for i := 1; ; i++ {
-		id := fmt.Sprintf("scatter_%d", i)
-		if obj, _ := e.FindResolvedObject(id); obj == nil {
-			if raw, _, _ := e.FindObject(id); raw == nil {
-				return id
-			}
+func (e *Editor) collectUsedObjectIDs() map[string]struct{} {
+	used := make(map[string]struct{})
+	addDoc := func(doc *sceneformat.SceneDoc) {
+		if doc == nil {
+			return
+		}
+		for li := range doc.Layers {
+			sceneformat.WalkObjects(doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+				if o.ID != "" {
+					used[o.ID] = struct{}{}
+				}
+				return true
+			})
+		}
+	}
+	addDoc(e.Doc)
+	if e.Built != nil && e.Built.Doc != nil && e.Built.Doc != e.Doc {
+		addDoc(e.Built.Doc)
+	}
+	return used
+}
+
+func (e *Editor) nextScatterPropID(s *scatter3DStroke) string {
+	if s.usedIDs == nil {
+		s.usedIDs = e.collectUsedObjectIDs()
+	}
+	for {
+		s.nextIDSeq++
+		id := fmt.Sprintf("scatter_%d", s.nextIDSeq)
+		if _, exists := s.usedIDs[id]; !exists {
+			s.usedIDs[id] = struct{}{}
+			return id
 		}
 	}
 }
@@ -1027,32 +1151,12 @@ func (e *Editor) restoreScatterProps(recs []scatterPropRecord) {
 		}
 		objs := e.Doc.Layers[r.layerIdx].Objects
 		idx := clampInt(r.objIdx, 0, len(objs))
-		cp := cloneObjectDocShallow(r.doc)
+		cp := cloneObjectDoc(r.doc)
 		objs = append(objs, sceneformat.ObjectDoc{})
 		copy(objs[idx+1:], objs[idx:])
 		objs[idx] = cp
 		e.Doc.Layers[r.layerIdx].Objects = objs
 	}
-}
-
-func cloneObjectDocShallow(o sceneformat.ObjectDoc) sceneformat.ObjectDoc {
-	cp := o
-	if o.Groups != nil {
-		cp.Groups = slices.Clone(o.Groups)
-	}
-	if o.ScaleX != nil {
-		v := *o.ScaleX
-		cp.ScaleX = &v
-	}
-	if o.ScaleY != nil {
-		v := *o.ScaleY
-		cp.ScaleY = &v
-	}
-	if o.ScaleZ != nil {
-		v := *o.ScaleZ
-		cp.ScaleZ = &v
-	}
-	return cp
 }
 
 // --- Undo/Redo Commands ---
@@ -1117,7 +1221,7 @@ func (c *scatter3DPropCmd) Do() {
 		if r.layerIdx < 0 || r.layerIdx >= len(c.ed.Doc.Layers) {
 			continue
 		}
-		c.ed.Doc.Layers[r.layerIdx].Objects = append(c.ed.Doc.Layers[r.layerIdx].Objects, cloneObjectDocShallow(r.doc))
+		c.ed.Doc.Layers[r.layerIdx].Objects = append(c.ed.Doc.Layers[r.layerIdx].Objects, cloneObjectDoc(r.doc))
 	}
 	c.ed.Rebuild()
 }
@@ -1166,14 +1270,14 @@ func (r *scatterRNG) float32() float32 {
 
 func scatterCandidateCount(radius, density float32) int {
 	area := math.Pi * float64(radius) * float64(radius)
-	n := int(math.Round(area * float64(density)))
-	if n < 1 {
-		n = 1
+	raw := math.Round(area * float64(density))
+	if math.IsNaN(raw) || raw < 1 {
+		return 1
 	}
-	if n > 256 {
-		n = 256
+	if math.IsInf(raw, 0) || raw >= 256 {
+		return 256
 	}
-	return n
+	return int(raw)
 }
 
 func scatterSlopeAllowed(normal math3d.Vec3, minSlopeDeg, maxSlopeDeg float32) bool {
