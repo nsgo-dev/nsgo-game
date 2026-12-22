@@ -1,0 +1,5 @@
+### Added
+
+- `game/pkg/fluid3d`: static and per-step dynamic moving solid obstacles (`MovingObstacle`, `RigidObstacle`, `ObstacleCapsule`, `SetDynamicObstacles`) with zero interior leakage for both `Domain` and `LiquidDomain`, plus per-face `BoundaryOpen` liquid drainage, surface tension, vorticity confinement, spatially varying `ViscosityField`, and secondary foam/spray/bubble whitewater (`WhitewaterConfig`, `WhitewaterParticle`) (#4381).
+- `game/pkg/physics3d`: deterministic two-way rigid-body fluid coupling bridge (`FluidBodyCoupler`, `FluidCouplingConfig`) rasterizing rigid bodies into moving `fluid3d` obstacles and applying integrated Archimedes buoyancy, linear/angular hydrodynamic drag, and current impulses back to dynamic bodies (#4381).
+- `game/pkg/sceneformat`, `game/pkg/scenemodel`: version 4 declarative `liquidDomain` scene component (`LiquidDomainDoc`, `BuildLiquidDomains`, `LiquidDomain.CouplePhysics`, `SmokeDomain.CouplePhysics`) with full validation, override resolution, three-way merge, and JSON schema support (#4381).

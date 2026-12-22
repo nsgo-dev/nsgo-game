@@ -7,9 +7,93 @@ import (
 	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
-// Obstacle is a static solid inside a LiquidDomain, given as a signed distance in domain-local meters (the domain spans [-Size/2, Size/2] on each axis): negative inside the solid, positive outside. NewLiquidDomain samples it once on the grid nodes, so the solver resolves obstacles at grid resolution and SignedDistance must be deterministic.
+// Obstacle is a solid inside a Domain or LiquidDomain, given as a signed distance in domain-local meters (the domain spans [-Size/2, Size/2] on each axis): negative inside the solid, positive outside. Static obstacles are sampled once on domain creation; dynamic obstacles can be updated per step via SetDynamicObstacles. SignedDistance must be deterministic.
 type Obstacle interface {
 	SignedDistance(p [3]float32) float32
+}
+
+// MovingObstacle is an optional extension of Obstacle for solids that move relative to the domain.
+// VelocityAt returns the solid's velocity at point p (domain-local meters) in meters per second,
+// such as LinearVel + AngularVel x (p - Pivot). VelocityAt must be deterministic and return finite values.
+type MovingObstacle interface {
+	Obstacle
+	VelocityAt(p [3]float32) [3]float32
+}
+
+// RigidObstacle wraps any Obstacle with rigid-body linear and angular velocity in domain-local
+// coordinates so moving solids transfer (LinearVel + AngularVel x (p - Pivot)) onto MAC faces.
+type RigidObstacle struct {
+	Shape      Obstacle
+	Pivot      [3]float32
+	LinearVel  [3]float32
+	AngularVel [3]float32
+}
+
+// SignedDistance delegates to r.Shape, returning +MaxFloat32 when Shape is nil.
+func (r RigidObstacle) SignedDistance(p [3]float32) float32 {
+	if r.Shape == nil {
+		return math.MaxFloat32
+	}
+	return r.Shape.SignedDistance(p)
+}
+
+// VelocityAt returns LinearVel + AngularVel x (p - Pivot) in domain-local meters per second.
+func (r RigidObstacle) VelocityAt(p [3]float32) [3]float32 {
+	rx := p[0] - r.Pivot[0]
+	ry := p[1] - r.Pivot[1]
+	rz := p[2] - r.Pivot[2]
+	wx, wy, wz := r.AngularVel[0], r.AngularVel[1], r.AngularVel[2]
+	cx := float32(wy*rz) - float32(wz*ry)
+	cy := float32(wz*rx) - float32(wx*rz)
+	cz := float32(wx*ry) - float32(wy*rx)
+	return [3]float32{
+		r.LinearVel[0] + cx,
+		r.LinearVel[1] + cy,
+		r.LinearVel[2] + cz,
+	}
+}
+
+// ObstacleCapsule is a solid capsule (line segment A to B swept by Radius) in domain-local meters.
+type ObstacleCapsule struct {
+	A      [3]float32
+	B      [3]float32
+	Radius float32
+}
+
+// SignedDistance returns the exact signed distance from p to the capsule.
+func (c ObstacleCapsule) SignedDistance(p [3]float32) float32 {
+	abx := c.B[0] - c.A[0]
+	aby := c.B[1] - c.A[1]
+	abz := c.B[2] - c.A[2]
+	apx := p[0] - c.A[0]
+	apy := p[1] - c.A[1]
+	apz := p[2] - c.A[2]
+	abLenSq := float32(float32(abx*abx)+float32(aby*aby)) + float32(abz*abz)
+	var t float32
+	if abLenSq > 1e-12 {
+		dot := float32(float32(apx*abx)+float32(apy*aby)) + float32(apz*abz)
+		t = clamp32(dot/abLenSq, 0, 1)
+	}
+	dx := p[0] - (c.A[0] + float32(t*abx))
+	dy := p[1] - (c.A[1] + float32(t*aby))
+	dz := p[2] - (c.A[2] + float32(t*abz))
+	return sqrt32(float32(float32(dx*dx)+float32(dy*dy))+float32(dz*dz)) - c.Radius
+}
+
+func sanitizeObstacleVel(v [3]float32) [3]float32 {
+	for a := range 3 {
+		if !isFinite32(v[a]) {
+			v[a] = 0
+		}
+	}
+	return v
+}
+
+func obstacleVelocityAt(o Obstacle, p [3]float32) [3]float32 {
+	if mo, ok := o.(MovingObstacle); ok {
+		return sanitizeObstacleVel(mo.VelocityAt(p))
+	}
+	return [3]float32{}
 }
 
 // ObstacleFunc adapts a signed distance function (domain-local meters, negative inside) to an Obstacle.

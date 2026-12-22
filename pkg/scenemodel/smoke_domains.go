@@ -7,6 +7,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -48,6 +49,7 @@ type SmokeDomain struct {
 	hasLight     bool
 
 	sourceBuf []fluid3d.Source
+	coupler   *physics3d.FluidBodyCoupler
 }
 
 func newSmokeDomain(o *sceneformat.ObjectDoc, n *scene3d.Node, objects map[string]*scene3d.Node) (*SmokeDomain, error) {
@@ -144,6 +146,42 @@ func (d *SmokeDomain) Revision() uint64 {
 	return d.revision
 }
 
+// SetDynamicObstacles updates moving or static solid obstacles (in domain-local meters)
+// on the underlying smoke/fire simulation domain.
+func (d *SmokeDomain) SetDynamicObstacles(obstacles []fluid3d.Obstacle) error {
+	if d == nil || d.sim == nil {
+		return nil
+	}
+	return d.sim.SetDynamicObstacles(obstacles)
+}
+
+// CouplePhysics attaches a deterministic two-way physics3d.FluidBodyCoupler aligned to d's node
+// world transform so rigid bodies act as moving obstacles in smoke/fire and receive aerodynamic drag.
+func (d *SmokeDomain) CouplePhysics(world *physics3d.World, cfg ...physics3d.FluidCouplingConfig) *physics3d.FluidBodyCoupler {
+	if d == nil || world == nil {
+		return nil
+	}
+	var c physics3d.FluidCouplingConfig
+	if len(cfg) > 0 {
+		c = cfg[0]
+	}
+	if d.Node != nil {
+		wt := d.Node.WorldTransform()
+		c.DomainOrigin = physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z}
+		c.DomainRot = normPhysicsQuat(wt.Rot)
+	}
+	d.coupler = physics3d.NewFluidBodyCoupler(world, c)
+	return d.coupler
+}
+
+// Coupler returns the attached FluidBodyCoupler, or nil if CouplePhysics has not been called.
+func (d *SmokeDomain) Coupler() *physics3d.FluidBodyCoupler {
+	if d == nil {
+		return nil
+	}
+	return d.coupler
+}
+
 // Reset clears the simulation back to time zero and discards cached checkpoints.
 func (d *SmokeDomain) Reset() {
 	if d == nil || d.sim == nil {
@@ -198,8 +236,21 @@ func (d *SmokeDomain) SeekTime(t time.Duration) {
 
 	for d.sim.StepCount() < targetStep {
 		stepTime := float32(d.sim.StepCount()) / stepRate
+		if d.coupler != nil {
+			if d.Node != nil {
+				wt := d.Node.WorldTransform()
+				cfg := d.coupler.Config()
+				cfg.DomainOrigin = physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z}
+				cfg.DomainRot = normPhysicsQuat(wt.Rot)
+				d.coupler.SetConfig(cfg)
+			}
+			_ = d.coupler.SyncSmoke(d.sim)
+		}
 		active := d.collectActiveSources(stepTime)
 		d.sim.Step(active...)
+		if d.coupler != nil {
+			d.coupler.ApplySmokeForces(d.sim, float32(1.0/float64(stepRate)))
+		}
 		d.revision++
 		step := d.sim.StepCount()
 		if step%smokeCheckpointInterval == 0 {

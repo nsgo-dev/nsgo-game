@@ -130,7 +130,11 @@ func (d *LiquidDomain) project(dt float32) {
 		if e < float64(micSafety*diag[c]) {
 			e = diag[c]
 		}
-		d.precon[c] = 1 / math.Sqrt(e)
+		if e > 0 {
+			d.precon[c] = 1 / math.Sqrt(e)
+		} else {
+			d.precon[c] = 0
+		}
 	}
 
 	// Preconditioned conjugate gradient with zero initial pressure.
@@ -145,14 +149,20 @@ func (d *LiquidDomain) project(dt float32) {
 		s[c32] = z[c32]
 	}
 	sigma := d.dotCells(z, r)
+	if !(sigma > 0) || math.IsNaN(sigma) || math.IsInf(sigma, 0) {
+		return
+	}
 	tol := liquidPressureTolerance * maxRHS
 	for range d.cfg.PressureIterations {
 		d.applyA(s, z, coef, strides)
 		denom := d.dotCells(z, s)
-		if denom == 0 {
+		if !(denom > 0) || math.IsNaN(denom) || math.IsInf(denom, 0) {
 			break
 		}
 		alpha := sigma / denom
+		if math.IsNaN(alpha) || math.IsInf(alpha, 0) {
+			break
+		}
 		numTiles := (len(d.cells) + liquidDotTileSize - 1) / liquidDotTileSize
 		if cap(d.tileScratch) < numTiles {
 			d.tileScratch = make([]float64, numTiles)
@@ -179,6 +189,9 @@ func (d *LiquidDomain) project(dt float32) {
 		}
 		d.applyPrecon(r, z, coef, strides)
 		sigmaNew := d.dotCells(z, r)
+		if !(sigmaNew > 0) || math.IsNaN(sigmaNew) || math.IsInf(sigmaNew, 0) {
+			break
+		}
 		beta := sigmaNew / sigma
 		sigma = sigmaNew
 		d.runParallelRange(len(d.cells), func(lo, hi int) {
@@ -355,10 +368,34 @@ func (d *LiquidDomain) sampleVelocity(p [3]float32) [3]float32 {
 	return v
 }
 
-// advectParticles moves particles through the grid velocity with midpoint RK2, then keeps them inside the walls and outside obstacles.
+// advectParticles moves particles through the grid velocity with midpoint RK2, keeps them inside closed walls and outside obstacles, and drains particles exiting open boundary faces.
 func (d *LiquidDomain) advectParticles(dt float32) {
 	halfDt := float32(dt * 0.5)
-	d.runParallelRange(len(d.pos), func(lo, hi int) {
+	if !d.hasOpenBoundary {
+		d.runParallelRange(len(d.pos), func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				p0 := d.pos[i]
+				v1 := d.sampleVelocity(p0)
+				var mid, p [3]float32
+				for a := range 3 {
+					mid[a] = p0[a] + float32(halfDt*v1[a])
+				}
+				v2 := d.sampleVelocity(mid)
+				for a := range 3 {
+					p[a] = p0[a] + float32(dt*v2[a])
+				}
+				d.pos[i] = d.constrain(p0, p, &d.vel[i])
+			}
+		})
+		return
+	}
+
+	nPos := len(d.pos)
+	if cap(d.exited) < nPos {
+		d.exited = make([]bool, nPos)
+	}
+	exited := d.exited[:nPos]
+	d.runParallelRange(nPos, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
 			p0 := d.pos[i]
 			v1 := d.sampleVelocity(p0)
@@ -370,12 +407,35 @@ func (d *LiquidDomain) advectParticles(dt float32) {
 			for a := range 3 {
 				p[a] = p0[a] + float32(dt*v2[a])
 			}
-			d.pos[i] = d.constrain(p0, p, &d.vel[i])
+			if d.exitedOpenWall(p) {
+				exited[i] = true
+				continue
+			}
+			exited[i] = false
+			p = d.constrain(p0, p, &d.vel[i])
+			if d.exitedOpenWall(p) {
+				exited[i] = true
+				continue
+			}
+			d.pos[i] = p
 		}
 	})
+	w := 0
+	for i := range nPos {
+		if exited[i] {
+			continue
+		}
+		if w != i {
+			d.pos[w] = d.pos[i]
+			d.vel[w] = d.vel[i]
+		}
+		w++
+	}
+	d.pos = d.pos[:w]
+	d.vel = d.vel[:w]
 }
 
-// constrain clamps p inside the domain walls and pushes it out of obstacles, removing the velocity component into the surface it hit. A particle it cannot free keeps its previous position prev, which was valid.
+// constrain clamps p inside closed domain walls and pushes it out of obstacles, removing the relative velocity component into the surface it hit (and imparting moving obstacle normal velocity). A particle it cannot free keeps its previous position prev, which was valid.
 func (d *LiquidDomain) constrain(prev, p [3]float32, v *[3]float32) [3]float32 {
 	d.clampToWalls(&p, v)
 	margin := float32(liquidPushMargin * d.minH)
@@ -396,16 +456,20 @@ func (d *LiquidDomain) constrain(prev, p [3]float32, v *[3]float32) [3]float32 {
 		if l == 0 {
 			break
 		}
+		var obsVel [3]float32
+		if d.hasDynamicSolids {
+			obsVel = d.dynamicObstacleVelocityAt(p)
+		}
 		push := margin - phi
-		var vn float32
+		var vRelN float32
 		for a := range 3 {
 			n[a] /= l
 			p[a] += float32(push * n[a])
-			vn += float32(v[a] * n[a])
+			vRelN += float32((v[a] - obsVel[a]) * n[a])
 		}
-		if vn < 0 {
+		if vRelN < 0 {
 			for a := range 3 {
-				v[a] -= float32(vn * n[a])
+				v[a] -= float32(vRelN * n[a])
 			}
 		}
 		d.clampToWalls(&p, v)
@@ -417,15 +481,27 @@ func (d *LiquidDomain) constrain(prev, p [3]float32, v *[3]float32) [3]float32 {
 	return prev
 }
 
+func (d *LiquidDomain) exitedOpenWall(p [3]float32) bool {
+	for a := range 3 {
+		if d.cfg.Boundaries[2*a] == BoundaryOpen && p[a] < -d.half[a] {
+			return true
+		}
+		if d.cfg.Boundaries[2*a+1] == BoundaryOpen && p[a] > d.half[a] {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *LiquidDomain) clampToWalls(p, v *[3]float32) {
 	for a := range 3 {
 		eps := float32(d.h[a] * 1e-3)
 		lo := -d.half[a] + eps
 		hi := d.half[a] - eps
-		if p[a] < lo {
+		if d.cfg.Boundaries[2*a] == BoundaryClosed && p[a] < lo {
 			p[a] = lo
 			v[a] = max(v[a], 0)
-		} else if p[a] > hi {
+		} else if d.cfg.Boundaries[2*a+1] == BoundaryClosed && p[a] > hi {
 			p[a] = hi
 			v[a] = min(v[a], 0)
 		}

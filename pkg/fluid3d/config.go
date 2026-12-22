@@ -35,7 +35,23 @@ const (
 // ErrInvalidConfig is returned when a fluid3d configuration or source parameter is invalid.
 var ErrInvalidConfig = errors.New("fluid3d: invalid config")
 
-// Boundary selects how the domain's six outer walls behave.
+// Face indices for per-face boundary configuration (LiquidConfig.Boundaries).
+const (
+	// FaceMinX is the -X outer boundary wall.
+	FaceMinX = 0
+	// FaceMaxX is the +X outer boundary wall.
+	FaceMaxX = 1
+	// FaceMinY is the -Y outer boundary wall (floor).
+	FaceMinY = 2
+	// FaceMaxY is the +Y outer boundary wall (ceiling).
+	FaceMaxY = 3
+	// FaceMinZ is the -Z outer boundary wall.
+	FaceMinZ = 4
+	// FaceMaxZ is the +Z outer boundary wall.
+	FaceMaxZ = 5
+)
+
+// Boundary selects how a domain's outer walls behave.
 type Boundary uint8
 
 const (
@@ -141,6 +157,8 @@ type Config struct {
 	FlameHeat float32
 	// Ignition is the temperature at or above which fuel burns.
 	Ignition float32
+	// Obstacles are static solids voxelized onto the grid by NewDomain (negative SignedDistance marks solid cells and no-penetration faces). Additional moving solids can be updated per step via SetDynamicObstacles.
+	Obstacles []Obstacle
 	// Workers controls deterministic Z-slab CPU parallelism. Values <= 0 (the default)
 	// use GOMAXPROCS automatically on grids with at least 16,384 cells; 1 forces
 	// single-threaded execution; values > 1 run up to min(Workers, max(64, 2*GOMAXPROCS), NZ)
@@ -313,6 +331,12 @@ func (cfg Config) Validate() (Config, error) {
 	if out.PressureIterations < 1 || out.PressureIterations > MaxPressureIterations {
 		return Config{}, fmt.Errorf("%w: pressureIterations %d must be in [1, %d]", ErrInvalidConfig, out.PressureIterations, MaxPressureIterations)
 	}
+	for i, o := range out.Obstacles {
+		if o == nil {
+			return Config{}, fmt.Errorf("%w: obstacle %d is nil", ErrInvalidConfig, i)
+		}
+	}
+	out.Obstacles = append([]Obstacle(nil), out.Obstacles...)
 	return out, nil
 }
 

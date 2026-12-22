@@ -114,6 +114,18 @@ type Domain struct {
 	vortMag  []float32
 	lightTau []float32
 
+	// Solid obstacle masks and moving solid MAC face velocities (allocated lazily when obstacles exist).
+	hasSolid        bool
+	staticCellSolid []bool
+	cellSolid       []bool
+	uSolid          []bool
+	vSolid          []bool
+	wSolid          []bool
+	uSolidVel       []float32
+	vSolidVel       []float32
+	wSolidVel       []float32
+	dynObstacles    []Obstacle
+
 	pool fluidStepPool
 }
 
@@ -184,6 +196,11 @@ func NewDomain(cfg Config) (*Domain, error) {
 		d.fuel = make([]float32, n)
 		d.fuel2 = make([]float32, n)
 		d.flame = make([]float32, n)
+	}
+	if len(norm.Obstacles) > 0 {
+		if err := d.initStaticObstacles(norm.Obstacles); err != nil {
+			return nil, err
+		}
 	}
 	return d, nil
 }
@@ -643,6 +660,9 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64, ho
 				rowOff := d.nx * (j + d.ny*k)
 				for i := i0; i < i1; i++ {
 					idx := rowOff + i
+					if d.hasSolid && d.cellSolid[idx] {
+						continue
+					}
 					var falloff float32
 					if mask != nil {
 						falloff = maskWeight(mask[idx])
@@ -691,22 +711,34 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64, ho
 						u0 := d.uIdx(i, j, k)
 						delta := float32(va*src.Velocity[0]) + jx
 						half := float32(delta * 0.5)
-						d.velX[u0] = d.velX[u0] + half
-						d.velX[u0+1] = d.velX[u0+1] + half
+						if !d.hasSolid || !d.uSolid[u0] {
+							d.velX[u0] = d.velX[u0] + half
+						}
+						if !d.hasSolid || !d.uSolid[u0+1] {
+							d.velX[u0+1] = d.velX[u0+1] + half
+						}
 					}
 					if src.Velocity[1] != 0 || jy != 0 {
 						v0 := d.vIdx(i, j, k)
 						delta := float32(va*src.Velocity[1]) + jy
 						half := float32(delta * 0.5)
-						d.velY[v0] = d.velY[v0] + half
-						d.velY[v0+d.nx] = d.velY[v0+d.nx] + half
+						if !d.hasSolid || !d.vSolid[v0] {
+							d.velY[v0] = d.velY[v0] + half
+						}
+						if !d.hasSolid || !d.vSolid[v0+d.nx] {
+							d.velY[v0+d.nx] = d.velY[v0+d.nx] + half
+						}
 					}
 					if src.Velocity[2] != 0 || jz != 0 {
 						w0 := d.wIdx(i, j, k)
 						delta := float32(va*src.Velocity[2]) + jz
 						half := float32(delta * 0.5)
-						d.velZ[w0] = d.velZ[w0] + half
-						d.velZ[w0+d.nx*d.ny] = d.velZ[w0+d.nx*d.ny] + half
+						if !d.hasSolid || !d.wSolid[w0] {
+							d.velZ[w0] = d.velZ[w0] + half
+						}
+						if !d.hasSolid || !d.wSolid[w0+d.nx*d.ny] {
+							d.velZ[w0+d.nx*d.ny] = d.velZ[w0+d.nx*d.ny] + half
+						}
 					}
 				}
 			}
@@ -812,6 +844,9 @@ func (d *Domain) execBuoyancy(k0, k1 int, dt float32) {
 			t1 := temp[cRow1 : cRow1+nx]
 			vy := velY[vRow : vRow+nx]
 			for i := 0; i < nx; i++ {
+				if d.hasSolid && d.vSolid[vRow+i] {
+					continue
+				}
 				densSum := d0[i] + d1[i]
 				tempSum := t0[i] + t1[i]
 				acc := float32(bDens*densSum) + float32(bTemp*tempSum)
@@ -882,6 +917,11 @@ func (d *Domain) execVortPass1(k0, k1 int) {
 			wRowJp := row + nx
 
 			for i := 1; i < nx-1; i++ {
+				idx := row + i
+				if d.hasSolid && d.cellSolid[idx] {
+					vortX[idx], vortY[idx], vortZ[idx], vortMag[idx] = 0, 0, 0, 0
+					continue
+				}
 				wJp := float32((velZ[wRowJp+i] + velZ[wRowJp+i+plane]) * 0.5)
 				wJm := float32((velZ[wRowJm+i] + velZ[wRowJm+i+plane]) * 0.5)
 				dwDy := float32((wJp - wJm) * inv2Dy)
@@ -909,7 +949,6 @@ func (d *Domain) execVortPass1(k0, k1 int) {
 				wx := dwDy - dvDz
 				wy := duDz - dwDx
 				wz := dvDx - duDy
-				idx := row + i
 				vortX[idx] = wx
 				vortY[idx] = wy
 				vortZ[idx] = wz
@@ -956,6 +995,12 @@ func (d *Domain) execVortPass2(k0, k1 int, dt float32) {
 			div[row+nx-1], pressure[row+nx-1], lightTau[row+nx-1] = 0, 0, 0
 			for i := 1; i < nx-1; i++ {
 				idx := row + i
+				if d.hasSolid && d.cellSolid[idx] {
+					div[idx] = 0
+					pressure[idx] = 0
+					lightTau[idx] = 0
+					continue
+				}
 				gx := float32((vortMag[idx+1] - vortMag[idx-1]) * inv2Dx)
 				gy := float32((vortMag[idx+nx] - vortMag[idx-nx]) * inv2Dy)
 				gz := float32((vortMag[idx+plane] - vortMag[idx-plane]) * inv2Dz)
@@ -992,20 +1037,26 @@ func (d *Domain) execVortApply(k0, k1 int) {
 			cRow := nx * (j + ny*k)
 			uRow := (nx + 1) * (j + ny*k)
 			for i := 1; i < nx; i++ {
-				velX[uRow+i] = velX[uRow+i] + float32((div[cRow+i-1]+div[cRow+i])*0.5)
+				if !d.hasSolid || !d.uSolid[uRow+i] {
+					velX[uRow+i] = velX[uRow+i] + float32((div[cRow+i-1]+div[cRow+i])*0.5)
+				}
 			}
 			if j > 0 {
 				cRowPrev := cRow - nx
 				vRow := nx * (j + (ny+1)*k)
 				for i := 0; i < nx; i++ {
-					velY[vRow+i] = velY[vRow+i] + float32((pressure[cRowPrev+i]+pressure[cRow+i])*0.5)
+					if !d.hasSolid || !d.vSolid[vRow+i] {
+						velY[vRow+i] = velY[vRow+i] + float32((pressure[cRowPrev+i]+pressure[cRow+i])*0.5)
+					}
 				}
 			}
 			if k > 0 {
 				cRowPrev := nx * (j + ny*(k-1))
 				wRow := cRow
 				for i := 0; i < nx; i++ {
-					velZ[wRow+i] = velZ[wRow+i] + float32((lightTau[cRowPrev+i]+lightTau[cRow+i])*0.5)
+					if !d.hasSolid || !d.wSolid[wRow+i] {
+						velZ[wRow+i] = velZ[wRow+i] + float32((lightTau[cRowPrev+i]+lightTau[cRow+i])*0.5)
+					}
 				}
 			}
 		}
@@ -1013,33 +1064,49 @@ func (d *Domain) execVortApply(k0, k1 int) {
 }
 
 func (d *Domain) enforceVelocityBoundaries() {
-	if d.cfg.Boundary != BoundaryClosed {
-		return
-	}
 	nx, ny, nz := d.nx, d.ny, d.nz
-	// Zero normal velocity on X walls.
-	for k := 0; k < nz; k++ {
-		for j := 0; j < ny; j++ {
-			uRow := (nx + 1) * (j + ny*k)
-			d.velX[uRow] = 0
-			d.velX[uRow+nx] = 0
+	if d.cfg.Boundary == BoundaryClosed {
+		// Zero normal velocity on X walls.
+		for k := 0; k < nz; k++ {
+			for j := 0; j < ny; j++ {
+				uRow := (nx + 1) * (j + ny*k)
+				d.velX[uRow] = 0
+				d.velX[uRow+nx] = 0
+			}
+		}
+		// Zero normal velocity on Y walls.
+		for k := 0; k < nz; k++ {
+			vBottom := nx * (0 + (ny+1)*k)
+			vTop := nx * (ny + (ny+1)*k)
+			for i := 0; i < nx; i++ {
+				d.velY[vBottom+i] = 0
+				d.velY[vTop+i] = 0
+			}
+		}
+		// Zero normal velocity on Z walls.
+		plane := nx * ny
+		wBack := plane * nz
+		for idx := 0; idx < plane; idx++ {
+			d.velZ[idx] = 0
+			d.velZ[wBack+idx] = 0
 		}
 	}
-	// Zero normal velocity on Y walls.
-	for k := 0; k < nz; k++ {
-		vBottom := nx * (0 + (ny+1)*k)
-		vTop := nx * (ny + (ny+1)*k)
-		for i := 0; i < nx; i++ {
-			d.velY[vBottom+i] = 0
-			d.velY[vTop+i] = 0
+	if d.hasSolid {
+		for idx, s := range d.uSolid {
+			if s {
+				d.velX[idx] = d.uSolidVel[idx]
+			}
 		}
-	}
-	// Zero normal velocity on Z walls.
-	plane := nx * ny
-	wBack := plane * nz
-	for idx := 0; idx < plane; idx++ {
-		d.velZ[idx] = 0
-		d.velZ[wBack+idx] = 0
+		for idx, s := range d.vSolid {
+			if s {
+				d.velY[idx] = d.vSolidVel[idx]
+			}
+		}
+		for idx, s := range d.wSolid {
+			if s {
+				d.velZ[idx] = d.wSolidVel[idx]
+			}
+		}
 	}
 }
 
@@ -1068,10 +1135,15 @@ func (d *Domain) execDivInit(k0, k1 int) {
 			wRow0 := cRow
 			wRow1 := wRow0 + plane
 			for i := 0; i < nx; i++ {
+				idx := cRow + i
+				if d.hasSolid && d.cellSolid[idx] {
+					div[idx] = 0
+					pressure[idx] = 0
+					continue
+				}
 				du := float32((velX[uRow+i+1] - velX[uRow+i]) * invDx)
 				dv := float32((velY[vRow1+i] - velY[vRow0+i]) * invDy)
 				dw := float32((velZ[wRow1+i] - velZ[wRow0+i]) * invDz)
-				idx := cRow + i
 				div[idx] = (du + dv) + dw
 				pressure[idx] = 0
 			}
@@ -1133,6 +1205,25 @@ func (d *Domain) execPressureRBGS(k0, k1, active, id int) {
 	p := d.pressure
 	div := d.div
 	iters := d.cfg.PressureIterations
+
+	if d.hasSolid {
+		solid := d.cellSolid
+		for iter := 0; iter < iters; iter++ {
+			for color := 0; color < 2; color++ {
+				for k := k0; k < k1; k++ {
+					for j := 0; j < ny; j++ {
+						row := nx * (j + ny*k)
+						startI := (j + k + color) & 1
+						for i := startI; i < nx; i += 2 {
+							rbgsSolidCell(p, div, solid, row+i, i, j, k, nx, ny, nz, plane, ax, ay, az, omega, open)
+						}
+					}
+				}
+				d.rbBarrier(active, id)
+			}
+		}
+		return
+	}
 
 	// Precompute interior diagonal using the exact left-to-right float32 addition order
 	// of the boundary loop so results are bit-identical.
@@ -1242,17 +1333,25 @@ func (d *Domain) execGradXY(k0, k1 int) {
 			cRow := nx * (j + ny*k)
 			uRow := (nx + 1) * (j + ny*k)
 			for i := 1; i < nx; i++ {
-				velX[uRow+i] = velX[uRow+i] - float32((p[cRow+i]-p[cRow+i-1])*invDx)
+				if !d.hasSolid || !d.uSolid[uRow+i] {
+					velX[uRow+i] = velX[uRow+i] - float32((p[cRow+i]-p[cRow+i-1])*invDx)
+				}
 			}
 			if open {
-				velX[uRow] = velX[uRow] - float32(p[cRow]*invDx)
-				velX[uRow+nx] = velX[uRow+nx] - float32(-p[cRow+nx-1]*invDx)
+				if !d.hasSolid || !d.uSolid[uRow] {
+					velX[uRow] = velX[uRow] - float32(p[cRow]*invDx)
+				}
+				if !d.hasSolid || !d.uSolid[uRow+nx] {
+					velX[uRow+nx] = velX[uRow+nx] - float32(-p[cRow+nx-1]*invDx)
+				}
 			}
 			if j > 0 {
 				cRowPrev := cRow - nx
 				vRow := nx * (j + (ny+1)*k)
 				for i := 0; i < nx; i++ {
-					velY[vRow+i] = velY[vRow+i] - float32((p[cRow+i]-p[cRowPrev+i])*invDy)
+					if !d.hasSolid || !d.vSolid[vRow+i] {
+						velY[vRow+i] = velY[vRow+i] - float32((p[cRow+i]-p[cRowPrev+i])*invDy)
+					}
 				}
 			}
 		}
@@ -1262,8 +1361,12 @@ func (d *Domain) execGradXY(k0, k1 int) {
 			cTop := nx * ((ny - 1) + ny*k)
 			vTop := nx * (ny + (ny+1)*k)
 			for i := 0; i < nx; i++ {
-				velY[vBottom+i] = velY[vBottom+i] - float32(p[cBottom+i]*invDy)
-				velY[vTop+i] = velY[vTop+i] - float32(-p[cTop+i]*invDy)
+				if !d.hasSolid || !d.vSolid[vBottom+i] {
+					velY[vBottom+i] = velY[vBottom+i] - float32(p[cBottom+i]*invDy)
+				}
+				if !d.hasSolid || !d.vSolid[vTop+i] {
+					velY[vTop+i] = velY[vTop+i] - float32(-p[cTop+i]*invDy)
+				}
 			}
 		}
 	}
@@ -1282,17 +1385,23 @@ func (d *Domain) execGradZ(k0, k1 int) {
 			cCur := k * plane
 			cPrev := (k - 1) * plane
 			for idx := 0; idx < plane; idx++ {
-				velZ[wPlane+idx] = velZ[wPlane+idx] - float32((p[cCur+idx]-p[cPrev+idx])*invDz)
+				if !d.hasSolid || !d.wSolid[wPlane+idx] {
+					velZ[wPlane+idx] = velZ[wPlane+idx] - float32((p[cCur+idx]-p[cPrev+idx])*invDz)
+				}
 			}
 		} else if open {
 			if k == 0 {
 				for idx := 0; idx < plane; idx++ {
-					velZ[idx] = velZ[idx] - float32(p[idx]*invDz)
+					if !d.hasSolid || !d.wSolid[idx] {
+						velZ[idx] = velZ[idx] - float32(p[idx]*invDz)
+					}
 				}
 			} else {
 				cLast := (nz - 1) * plane
 				for idx := 0; idx < plane; idx++ {
-					velZ[wPlane+idx] = velZ[wPlane+idx] - float32(-p[cLast+idx]*invDz)
+					if !d.hasSolid || !d.wSolid[wPlane+idx] {
+						velZ[wPlane+idx] = velZ[wPlane+idx] - float32(-p[cLast+idx]*invDz)
+					}
 				}
 			}
 		}
@@ -1329,7 +1438,9 @@ func (d *Domain) execAdvectVelX(k0, k1 int, dt float32) {
 			wRow1 := wRow0 + plane
 
 			// i == 0 boundary
-			{
+			if d.hasSolid && d.uSolid[uRow] {
+				velX2[uRow] = d.uSolidVel[uRow]
+			} else {
 				vx := velX[uRow]
 				vy := float32(((velY[vRow0] + velY[vRow0]) + (velY[vRow1] + velY[vRow1])) * 0.25)
 				vz := float32(((velZ[wRow0] + velZ[wRow0]) + (velZ[wRow1] + velZ[wRow1])) * 0.25)
@@ -1340,6 +1451,10 @@ func (d *Domain) execAdvectVelX(k0, k1 int, dt float32) {
 			}
 			// Interior 1 <= i < nx
 			for i := 1; i < nx; i++ {
+				if d.hasSolid && d.uSolid[uRow+i] {
+					velX2[uRow+i] = d.uSolidVel[uRow+i]
+					continue
+				}
 				vx := velX[uRow+i]
 				vy := float32(((velY[vRow0+i-1] + velY[vRow0+i]) + (velY[vRow1+i-1] + velY[vRow1+i])) * 0.25)
 				vz := float32(((velZ[wRow0+i-1] + velZ[wRow0+i]) + (velZ[wRow1+i-1] + velZ[wRow1+i])) * 0.25)
@@ -1353,7 +1468,9 @@ func (d *Domain) execAdvectVelX(k0, k1 int, dt float32) {
 				velX2[uRow+i] = sampleGrid3D(velX, nx1, ny, nz, sx, sy, sz, open)
 			}
 			// i == nx boundary
-			{
+			if d.hasSolid && d.uSolid[uRow+nx] {
+				velX2[uRow+nx] = d.uSolidVel[uRow+nx]
+			} else {
 				last := nx - 1
 				vx := velX[uRow+nx]
 				vy := float32(((velY[vRow0+last] + velY[vRow0+last]) + (velY[vRow1+last] + velY[vRow1+last])) * 0.25)
@@ -1394,6 +1511,10 @@ func (d *Domain) execAdvectVelY(k0, k1 int, dt float32) {
 			wRowL := nx * (jl + ny*k)
 			wRowR := nx * (jr + ny*k)
 			for i := 0; i < nx; i++ {
+				if d.hasSolid && d.vSolid[vRow+i] {
+					velY2[vRow+i] = d.vSolidVel[vRow+i]
+					continue
+				}
 				vy := velY[vRow+i]
 				vx := float32(((velX[uRowL+i] + velX[uRowL+i+1]) + (velX[uRowR+i] + velX[uRowR+i+1])) * 0.25)
 				vz := float32(((velZ[wRowL+i] + velZ[wRowR+i]) + (velZ[wRowL+i+plane] + velZ[wRowR+i+plane])) * 0.25)
@@ -1433,6 +1554,10 @@ func (d *Domain) execAdvectVelZ(k0, k1 int, dt float32) {
 			vRowL := nx * (j + ny1*kl)
 			vRowR := nx * (j + ny1*kr)
 			for i := 0; i < nx; i++ {
+				if d.hasSolid && d.wSolid[wRow+i] {
+					velZ2[wRow+i] = d.wSolidVel[wRow+i]
+					continue
+				}
 				vz := velZ[wRow+i]
 				vx := float32(((velX[uRowL+i] + velX[uRowL+i+1]) + (velX[uRowR+i] + velX[uRowR+i+1])) * 0.25)
 				vy := float32(((velY[vRowL+i] + velY[vRowL+i+nx]) + (velY[vRowR+i] + velY[vRowR+i+nx])) * 0.25)
@@ -1479,11 +1604,19 @@ func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
 			wRow0 := cRow
 			wRow1 := wRow0 + plane
 			for i := 0; i < nx; i++ {
+				idx := cRow + i
+				if d.hasSolid && d.cellSolid[idx] {
+					dens2[idx] = 0
+					temp2[idx] = 0
+					if hasFuel {
+						fuel2[idx] = 0
+					}
+					continue
+				}
 				vx := float32((velX[uRow+i] + velX[uRow+i+1]) * 0.5)
 				vy := float32((velY[vRow0+i] + velY[vRow1+i]) * 0.5)
 				vz := float32((velZ[wRow0+i] + velZ[wRow1+i]) * 0.5)
 
-				idx := cRow + i
 				if vx == 0 && vy == 0 && vz == 0 {
 					dv := dens[idx]
 					if dv == 0 {
@@ -1507,6 +1640,9 @@ func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
 				sx := float32(i) - float32(vx*dtInvDx)
 				sy := float32(j) - float32(vy*dtInvDy)
 				sz := float32(k) - float32(vz*dtInvDz)
+				if d.hasSolid {
+					sx, sy, sz = d.clipScalarTraceAgainstSolids(i, j, k, sx, sy, sz)
+				}
 				if open && !(sx >= -0.5 && sx <= maxX+0.5 && sy >= -0.5 && sy <= maxY+0.5 && sz >= -0.5 && sz <= maxZ+0.5) {
 					dens2[idx] = 0
 					temp2[idx] = 0
@@ -1518,6 +1654,16 @@ func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
 				x := clamp32(sx, 0, maxX)
 				y := clamp32(sy, 0, maxY)
 				z := clamp32(sz, 0, maxZ)
+
+				if d.hasSolid {
+					dv, tv, fv := d.sampleScalarsSolidMasked(dens, temp, fuel, hasFuel, x, y, z, idx)
+					dens2[idx] = dv
+					temp2[idx] = tv
+					if hasFuel {
+						fuel2[idx] = fv
+					}
+					continue
+				}
 
 				i0 := int(x)
 				j0 := int(y)
@@ -1753,6 +1899,9 @@ func (d *Domain) MaxDivergence() float32 {
 			wRow0 := cRow
 			wRow1 := wRow0 + plane
 			for i := 0; i < nx; i++ {
+				if d.hasSolid && d.cellSolid[cRow+i] {
+					continue
+				}
 				du := float32((d.velX[uRow+i+1] - d.velX[uRow+i]) * d.invDx)
 				dv := float32((d.velY[vRow1+i] - d.velY[vRow0+i]) * d.invDy)
 				dw := float32((d.velZ[wRow1+i] - d.velZ[wRow0+i]) * d.invDz)

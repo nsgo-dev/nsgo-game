@@ -2,7 +2,7 @@ package fluid3d
 
 import "math"
 
-// advance runs one FLIP step of dt seconds: particles to grid, forces, pressure projection with a free surface, grid to particles, and particle advection.
+// advance runs one FLIP step of dt seconds: particles to grid, forces, pressure projection with a free surface, grid to particles, particle advection, and optional secondary whitewater.
 func (d *LiquidDomain) advance(dt float32) {
 	d.bucketParticlesZ()
 	d.markLiquid()
@@ -10,11 +10,20 @@ func (d *LiquidDomain) advance(dt float32) {
 	for a := range 3 {
 		f := &d.face[a]
 		d.extrapolate(f)
-		zeroSolidFaces(f)
+		applySolidFaces(f)
 		copy(f.saved, f.vel)
 	}
 	d.applyGravity(dt)
-	if d.cfg.Viscosity > 0 {
+	if d.cfg.SurfaceTension > 0 {
+		d.applySurfaceTension(dt)
+	}
+	if d.cfg.Vorticity > 0 || d.cfg.Whitewater.Enabled {
+		d.computeLiquidVorticity()
+		if d.cfg.Vorticity > 0 {
+			d.applyLiquidVorticityConfinement(dt)
+		}
+	}
+	if d.cfg.Viscosity > 0 || d.cfg.ViscosityField != nil {
 		d.applyViscosity(dt)
 	}
 	d.project(dt)
@@ -22,10 +31,13 @@ func (d *LiquidDomain) advance(dt float32) {
 		f := &d.face[a]
 		d.markFluidFaces(a)
 		d.extrapolate(f)
-		zeroSolidFaces(f)
+		applySolidFaces(f)
 	}
 	d.gridToParticles()
 	d.advectParticles(dt)
+	if d.cfg.Whitewater.Enabled {
+		d.stepWhitewater(dt)
+	}
 }
 
 // markLiquid flags non-solid cells holding at least one particle and splats the particle density used for volume correction.
@@ -159,10 +171,10 @@ func (d *LiquidDomain) particlesToGrid() {
 	}
 }
 
-func zeroSolidFaces(f *faceGrid) {
+func applySolidFaces(f *faceGrid) {
 	for idx, s := range f.solid {
 		if s {
-			f.vel[idx] = 0
+			f.vel[idx] = f.solidVel[idx]
 		}
 	}
 }
@@ -282,19 +294,59 @@ func (d *LiquidDomain) markFluidFaces(a int) {
 	})
 }
 
-// applyViscosity solves (I - nu*dt*Laplacian) u = u* on fluid faces with fixed Jacobi iterations; solid faces are no-slip and air faces keep their extrapolated velocity.
+// applyViscosity solves (I - nu*dt*Laplacian) u = u* on fluid faces with fixed Jacobi iterations; solid faces hold their no-slip velocity and air faces keep their extrapolated velocity.
 func (d *LiquidDomain) applyViscosity(dt float32) {
+	viscFn := d.cfg.ViscosityField
 	for a := range 3 {
 		d.markFluidFaces(a)
 		f := &d.face[a]
 		nx, ny, nz := f.dims[0], f.dims[1], f.dims[2]
-		var coef [3]float32
-		var diag float32 = 1
-		for b := range 3 {
-			coef[b] = float32(float32(d.cfg.Viscosity*dt) * float32(d.invH[b]*d.invH[b]))
-			diag += float32(2 * coef[b])
+		if viscFn == nil {
+			var coef [3]float32
+			var diag float32 = 1
+			for b := range 3 {
+				coef[b] = float32(float32(d.cfg.Viscosity*dt) * float32(d.invH[b]*d.invH[b]))
+				diag += float32(2 * coef[b])
+			}
+			// The splat weights are no longer needed after particlesToGrid, so they hold the right-hand side.
+			copy(f.w, f.vel)
+			for range liquidViscosityIterations {
+				copy(f.tmp, f.vel)
+				d.runParallelRange(nz, func(k0, k1 int) {
+					for k := k0; k < k1; k++ {
+						for j := range ny {
+							for i := range nx {
+								idx := f.idx(i, j, k)
+								if !f.valid[idx] {
+									continue
+								}
+								sum := f.w[idx]
+								nb := func(b, off int) float32 {
+									c := [3]int{i, j, k}
+									c[b] += off
+									if c[b] < 0 || c[b] >= f.dims[b] {
+										return 0
+									}
+									return f.tmp[f.idx(c[0], c[1], c[2])]
+								}
+								for b := range 3 {
+									sum += float32(coef[b] * (nb(b, -1) + nb(b, 1)))
+								}
+								f.vel[idx] = sum / diag
+							}
+						}
+					}
+				})
+			}
+			applySolidFaces(f)
+			continue
 		}
-		// The splat weights are no longer needed after particlesToGrid, so they hold the right-hand side.
+
+		// Spatially varying viscosity: evaluate local kinematic viscosity at each fluid face.
+		var invH2 [3]float32
+		for b := range 3 {
+			invH2[b] = float32(d.invH[b] * d.invH[b])
+		}
 		copy(f.w, f.vel)
 		for range liquidViscosityIterations {
 			copy(f.tmp, f.vel)
@@ -305,6 +357,18 @@ func (d *LiquidDomain) applyViscosity(dt float32) {
 							idx := f.idx(i, j, k)
 							if !f.valid[idx] {
 								continue
+							}
+							nu := viscFn(d.faceWorldPos(a, i, j, k))
+							if !isFinite32(nu) || nu <= 0 {
+								f.vel[idx] = f.w[idx]
+								continue
+							}
+							nuDt := float32(nu * dt)
+							var coef [3]float32
+							var diag float32 = 1
+							for b := range 3 {
+								coef[b] = float32(nuDt * invH2[b])
+								diag += float32(2 * coef[b])
 							}
 							sum := f.w[idx]
 							nb := func(b, off int) float32 {
@@ -324,6 +388,6 @@ func (d *LiquidDomain) applyViscosity(dt float32) {
 				}
 			})
 		}
-		zeroSolidFaces(f)
+		applySolidFaces(f)
 	}
 }
