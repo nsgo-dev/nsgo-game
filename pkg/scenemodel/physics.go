@@ -92,7 +92,7 @@ type physicsCheckpoint struct {
 	jointOrder []string
 }
 
-// BuildPhysics builds the body3d/collider3d/trigger3d/joint3d components of the scene b was built from, plus b.CSGColliders and terrain heightfields, into a physics3d world whose dynamic and kinematic bodies drive b.Objects nodes.
+// BuildPhysics builds the body3d/collider3d/trigger3d/joint3d/collisionIgnore3d components of the scene b was built from, plus b.CSGColliders and terrain heightfields, into a physics3d world whose dynamic and kinematic bodies drive b.Objects nodes.
 //
 // CSG colliders enter the world as static triangle meshes at their nodes' pose when BuildPhysics runs (it calls b.RefreshCSGColliders first). They do not follow their nodes afterwards, so a CSG object that moves while the world runs, such as one under a kinematic body or an animated parent, collides where it was when the world was built; build the world again, or give the moving part a collider3d with a kinematic body3d, to collide with it where it is.
 //
