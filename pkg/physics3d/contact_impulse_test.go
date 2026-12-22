@@ -79,15 +79,22 @@ func TestContactImpulseOnDrop(t *testing.T) {
 		substeps     int
 		restitution  float32
 		dynamicFirst bool
+		preSolve     bool
 	}{
-		{"inelastic", 0, 0, false},
-		{"inelastic/dynamic-first", 0, 0, true},
-		{"inelastic/one-substep", 1, 0, false},
-		{"bouncy", 0, 0.5, false},
-		{"bouncy/dynamic-first/one-substep", 1, 0.5, true},
+		{"inelastic", 0, 0, false, false},
+		{"inelastic/dynamic-first", 0, 0, true, false},
+		{"inelastic/one-substep", 1, 0, false, false},
+		{"bouncy", 0, 0.5, false, false},
+		{"bouncy/dynamic-first/one-substep", 1, 0.5, true, false},
+		// With PreSolve set, runPreSolve records the pair instead of recordContact, so it must also carry earlier substeps' impulses forward.
+		{"inelastic/presolve", 0, 0, false, true},
+		{"bouncy/dynamic-first/presolve", 0, 0.5, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, ground, box := newDropWorld(tc.substeps, tc.restitution, tc.dynamicFirst)
+			if tc.preSolve {
+				w.PreSolve = func(*physics3d.PreSolveContact) {}
+			}
 			want := box.Mass * float32(math.Sqrt(2*9.81*5)) * (1 + tc.restitution)
 
 			var enter physics3d.ContactEvent
@@ -125,6 +132,48 @@ func TestContactImpulseOnDrop(t *testing.T) {
 				t.Fatal("bouncing box never left the ground")
 			}
 		})
+	}
+}
+
+// TestContactImpulseBetweenDynamicBodies collides two dynamic boxes head-on without gravity and checks that each body's momentum change matches the impulse the event reports on it, so BodyB really receives the negation.
+func TestContactImpulseBetweenDynamicBodies(t *testing.T) {
+	for _, lightFirst := range []bool{false, true} {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		shape := physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}})
+		lightBody := physics3d.NewDynamicBody(shape, physics3d.Vec3{}, 1)
+		heavyBody := physics3d.NewDynamicBody(shape, physics3d.Vec3{X: 2, Y: 0.1}, 2)
+		for _, b := range []*physics3d.Body{&lightBody, &heavyBody} {
+			b.LinearDamping, b.AngularDamping = 0, 0
+			b.Friction = 0.5
+		}
+		lightBody.Vel = physics3d.Vec3{X: 3, Z: 0.5}
+		heavyBody.Vel = physics3d.Vec3{X: -1}
+		var light, heavy *physics3d.Body
+		if lightFirst {
+			light, heavy = w.AddBody(lightBody), w.AddBody(heavyBody)
+		} else {
+			heavy, light = w.AddBody(heavyBody), w.AddBody(lightBody)
+		}
+
+		hit := false
+		for step := 0; step < 60 && !hit; step++ {
+			beforeLight, beforeHeavy := light.Vel, heavy.Vel
+			w.Step(impulseTestDt)
+			ev, ok := pairEvent(t, w, light, heavy)
+			if !ok || ev.Kind != physics3d.ContactEnter {
+				continue
+			}
+			hit = true
+			if ev.NormalImpulse <= 0 {
+				t.Fatalf("lightFirst=%v: ContactEnter NormalImpulse = %g, want > 0", lightFirst, ev.NormalImpulse)
+			}
+			checkMomentum(t, w, ev, light, beforeLight)
+			checkMomentum(t, w, ev, heavy, beforeHeavy)
+		}
+		if !hit {
+			t.Fatalf("lightFirst=%v: the boxes never collided", lightFirst)
+		}
 	}
 }
 
