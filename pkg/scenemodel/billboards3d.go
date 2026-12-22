@@ -44,6 +44,8 @@ type Label3D struct {
 	Object string
 	// Node is the object's node: the label follows its world transform, visibility and layer.
 	Node *scene3d.Node
+	// Rays is how the label takes part in a path-traced image.
+	Rays RayFlags
 	// Doc is the label3d record the label was built from. Text and Font are read when Build runs: build again to see them edited.
 	Doc sceneformat.Label3DDoc
 	// Font is the distance-field font laid out for Doc.Text: generated from the .ttf or .otf file Doc.Font names (Go Regular when empty) for the text's characters, or loaded from a .json or .fnt SDF font.
@@ -56,6 +58,8 @@ type Sprite3D struct {
 	Object string
 	// Node is the object's node: the sprite follows its world transform, visibility and layer.
 	Node *scene3d.Node
+	// Rays is how the sprite takes part in a path-traced image.
+	Rays RayFlags
 	// Doc is the sprite3d record the sprite was built from.
 	Doc sceneformat.Sprite3DDoc
 	// Texture is the sprite sheet Doc.Texture names.
@@ -313,7 +317,7 @@ func (b *builder) label3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	if err != nil {
 		return &objectFieldError{field: "label3d", path: []string{"font"}, err: err}
 	}
-	b.built.Labels3D = append(b.built.Labels3D, &Label3D{Object: o.ID, Node: n, Doc: doc, Font: f})
+	b.built.Labels3D = append(b.built.Labels3D, &Label3D{Object: o.ID, Node: n, Rays: rayFlagsFromDoc(o), Doc: doc, Font: f})
 	return nil
 }
 
@@ -324,7 +328,7 @@ func (b *builder) sprite3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	if err != nil {
 		return &objectFieldError{field: "sprite3d", path: []string{"texture"}, err: fmt.Errorf("sprite3d texture %q: %w", doc.Texture, err)}
 	}
-	b.built.Sprites3D = append(b.built.Sprites3D, &Sprite3D{Object: o.ID, Node: n, Doc: doc, Texture: tex})
+	b.built.Sprites3D = append(b.built.Sprites3D, &Sprite3D{Object: o.ID, Node: n, Rays: rayFlagsFromDoc(o), Doc: doc, Texture: tex})
 	return nil
 }
 

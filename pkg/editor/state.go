@@ -3356,6 +3356,9 @@ func usesScene3DFeatures(o *sceneformat.ObjectDoc) bool {
 			c.ModelLightIntensity != nil ||
 			len(c.Deform) > 0 ||
 			c.CastShadow != "" ||
+			c.RayVisibility != nil ||
+			c.Holdout ||
+			c.ShadowCatcher ||
 			c.Layers != 0 ||
 			c.LightMask != nil ||
 			c.VisibilityRange != nil ||

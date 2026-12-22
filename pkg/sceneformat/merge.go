@@ -1686,6 +1686,9 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		Terrain:          mergePtr(m, st, ctx, fn("terrain"), b.Terrain, o.Terrain, t.Terrain),
 		Occluder:         m.mergeOccluder(st, ctx, fn("occluder"), b.Occluder, o.Occluder, t.Occluder),
 		CastShadow:       mergePtr(m, st, ctx, fn("castShadow"), b.CastShadow, o.CastShadow, t.CastShadow),
+		RayVisibility:    m.mergeRayVisibility(st, ctx, fn("rayVisibility"), b.RayVisibility, o.RayVisibility, t.RayVisibility),
+		Holdout:          mergePtr(m, st, ctx, fn("holdout"), b.Holdout, o.Holdout, t.Holdout),
+		ShadowCatcher:    mergePtr(m, st, ctx, fn("shadowCatcher"), b.ShadowCatcher, o.ShadowCatcher, t.ShadowCatcher),
 		Layers:           mergePtr(m, st, ctx, fn("layers"), b.Layers, o.Layers, t.Layers),
 		VisibilityRange:  m.mergeVisibilityRange(st, ctx, fn("visibilityRange"), b.VisibilityRange, o.VisibilityRange, t.VisibilityRange),
 		SkipOcclusion:    mergePtr(m, st, ctx, fn("skipOcclusion"), b.SkipOcclusion, o.SkipOcclusion, t.SkipOcclusion),
@@ -3646,6 +3649,9 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		Terrain:          mergeScalar(m, st, ctx, "terrain", b.Terrain, o.Terrain, t.Terrain),
 		Occluder:         m.mergeOccluder(st, ctx, "occluder", b.Occluder, o.Occluder, t.Occluder),
 		CastShadow:       mergeScalar(m, st, ctx, "castShadow", b.CastShadow, o.CastShadow, t.CastShadow),
+		RayVisibility:    m.mergeRayVisibility(st, ctx, "rayVisibility", b.RayVisibility, o.RayVisibility, t.RayVisibility),
+		Holdout:          mergeScalar(m, st, ctx, "holdout", b.Holdout, o.Holdout, t.Holdout),
+		ShadowCatcher:    mergeScalar(m, st, ctx, "shadowCatcher", b.ShadowCatcher, o.ShadowCatcher, t.ShadowCatcher),
 		Layers:           mergeScalar(m, st, ctx, "layers", b.Layers, o.Layers, t.Layers),
 		VisibilityRange:  m.mergeVisibilityRange(st, ctx, "visibilityRange", b.VisibilityRange, o.VisibilityRange, t.VisibilityRange),
 		SkipOcclusion:    mergeScalar(m, st, ctx, "skipOcclusion", b.SkipOcclusion, o.SkipOcclusion, t.SkipOcclusion),
@@ -4601,6 +4607,9 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.Terrain, b.Terrain) &&
 		occluderEqual(a.Occluder, b.Occluder) &&
 		ptrEqual(a.CastShadow, b.CastShadow) &&
+		rayVisibilityEqual(a.RayVisibility, b.RayVisibility) &&
+		ptrEqual(a.Holdout, b.Holdout) &&
+		ptrEqual(a.ShadowCatcher, b.ShadowCatcher) &&
 		ptrEqual(a.Layers, b.Layers) &&
 		visibilityRangeEqual(a.VisibilityRange, b.VisibilityRange) &&
 		ptrEqual(a.SkipOcclusion, b.SkipOcclusion) &&
@@ -4696,6 +4705,9 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		a.Terrain == b.Terrain &&
 		occluderEqual(a.Occluder, b.Occluder) &&
 		a.CastShadow == b.CastShadow &&
+		rayVisibilityEqual(a.RayVisibility, b.RayVisibility) &&
+		a.Holdout == b.Holdout &&
+		a.ShadowCatcher == b.ShadowCatcher &&
 		a.Layers == b.Layers &&
 		visibilityRangeEqual(a.VisibilityRange, b.VisibilityRange) &&
 		a.SkipOcclusion == b.SkipOcclusion &&
@@ -4925,6 +4937,9 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		Terrain:          clonePtr(o.Terrain),
 		Occluder:         cloneOccluder(o.Occluder),
 		CastShadow:       clonePtr(o.CastShadow),
+		RayVisibility:    o.RayVisibility.Clone(),
+		Holdout:          clonePtr(o.Holdout),
+		ShadowCatcher:    clonePtr(o.ShadowCatcher),
 		Layers:           clonePtr(o.Layers),
 		VisibilityRange:  o.VisibilityRange.Clone(),
 		SkipOcclusion:    clonePtr(o.SkipOcclusion),
@@ -5055,6 +5070,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.Sprite = cloneSprite(o.Sprite)
 	cp.Occluder = cloneOccluder(o.Occluder)
 	cp.VisibilityRange = o.VisibilityRange.Clone()
+	cp.RayVisibility = o.RayVisibility.Clone()
 	cp.Particles = cloneParticles(o.Particles)
 	cp.Light = o.Light.Clone()
 	cp.Camera = o.Camera.Clone()

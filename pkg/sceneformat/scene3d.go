@@ -2010,6 +2010,9 @@ func validateObjectVisibility(version int, p []string, where string, o *ObjectDo
 			return fieldErr(at(p, "castShadow"), "sceneformat: %s castShadow %q is invalid (want on, off, doubleSided or only)", where, o.CastShadow)
 		}
 	}
+	if err := validateObjectRays(version, p, where, o); err != nil {
+		return err
+	}
 	if o.Layers != 0 && version < 4 {
 		return fieldErr(at(p, "layers"), "sceneformat: %s: layers needs version 4, not %d", where, version)
 	}

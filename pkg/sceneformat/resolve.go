@@ -626,6 +626,12 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 			switch {
 			case ov.CastShadow != nil:
 				return fieldErr(at(op, "castShadow"), "sceneformat: %s: castShadow needs version 4, not %d", owhere, version)
+			case ov.RayVisibility != nil:
+				return fieldErr(at(op, "rayVisibility"), "sceneformat: %s: rayVisibility needs version 4, not %d", owhere, version)
+			case ov.Holdout != nil:
+				return fieldErr(at(op, "holdout"), "sceneformat: %s: holdout needs version 4, not %d", owhere, version)
+			case ov.ShadowCatcher != nil:
+				return fieldErr(at(op, "shadowCatcher"), "sceneformat: %s: shadowCatcher needs version 4, not %d", owhere, version)
 			case ov.LightMask != nil:
 				return fieldErr(at(op, "lightMask"), "sceneformat: %s: lightMask needs version 4, not %d", owhere, version)
 			case ov.Layers != nil:
@@ -722,6 +728,11 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 		o.Occluder = cloneOccluder(ov.Occluder)
 	}
 	setValue(&o.CastShadow, ov.CastShadow)
+	if ov.RayVisibility != nil {
+		o.RayVisibility = ov.RayVisibility.Clone()
+	}
+	setValue(&o.Holdout, ov.Holdout)
+	setValue(&o.ShadowCatcher, ov.ShadowCatcher)
 	setValue(&o.Layers, ov.Layers)
 	if ov.VisibilityRange != nil {
 		o.VisibilityRange = ov.VisibilityRange.Clone()
@@ -1079,6 +1090,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.Sprite = clonePtr(o.Sprite)
 	out.Occluder = cloneOccluder(o.Occluder)
 	out.VisibilityRange = o.VisibilityRange.Clone()
+	out.RayVisibility = o.RayVisibility.Clone()
 	out.Particles = clonePtr(o.Particles)
 	out.Light = o.Light.Clone()
 	out.Camera = o.Camera.Clone()
@@ -1151,6 +1163,9 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Terrain = clonePtr(ov.Terrain)
 		c.Occluder = cloneOccluder(ov.Occluder)
 		c.CastShadow = clonePtr(ov.CastShadow)
+		c.RayVisibility = ov.RayVisibility.Clone()
+		c.Holdout = clonePtr(ov.Holdout)
+		c.ShadowCatcher = clonePtr(ov.ShadowCatcher)
 		c.Layers = clonePtr(ov.Layers)
 		c.VisibilityRange = ov.VisibilityRange.Clone()
 		c.SkipOcclusion = clonePtr(ov.SkipOcclusion)

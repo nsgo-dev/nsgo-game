@@ -2343,6 +2343,9 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.Terrain == nil &&
 		ov.Occluder == nil &&
 		ov.CastShadow == nil &&
+		ov.RayVisibility == nil &&
+		ov.Holdout == nil &&
+		ov.ShadowCatcher == nil &&
 		ov.Layers == nil &&
 		ov.VisibilityRange == nil &&
 		ov.SkipOcclusion == nil &&

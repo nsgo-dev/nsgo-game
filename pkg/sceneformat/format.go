@@ -1482,6 +1482,12 @@ type ObjectDoc struct {
 	Occluder *OccluderDoc `yaml:"occluder,omitempty"`
 	// CastShadow selects how this 3D object participates in shadow and main passes: "on" (default), "off", "doubleSided" or "only". Version 4.
 	CastShadow CastShadowMode `yaml:"castShadow,omitempty" schema:"enum=on|off|doubleSided|only"`
+	// RayVisibility hides this 3D object from some kinds of rays of the path tracer (lightbake.RenderCamera); omitted, every kind sees it. The rasterizer and the lightmap and probe bakes ignore it, and children do not inherit it. Version 4.
+	RayVisibility *RayVisibilityDoc `yaml:"rayVisibility,omitempty"`
+	// Holdout makes this 3D object cut a hole in a path-traced image: where the camera sees it the image is black with zero alpha, while it still lights, shadows and reflects in the rest of the scene. It cannot be combined with ShadowCatcher. Version 4.
+	Holdout bool `yaml:"holdout,omitempty"`
+	// ShadowCatcher makes this 3D object invisible in a path-traced image except for the shadows the other objects cast on it, which the image keeps as alpha over black, so a render can be composited over a photographed ground. It cannot be combined with Holdout. Version 4.
+	ShadowCatcher bool `yaml:"shadowCatcher,omitempty"`
 	// Layers is the 32-bit bitmask of 3D render layers this object belongs to (matching scene3d.Node.Layer); 0 defaults to layer 1 (scene3d.LayerDefault). Version 4.
 	Layers uint32 `yaml:"layers,omitempty"`
 	// VisibilityRange optionally configures camera-distance culling and screen-door dither fading for this 3D object. Version 4.
@@ -1670,6 +1676,12 @@ type ObjectOverride struct {
 	Occluder *OccluderDoc `yaml:"occluder,omitempty"`
 	// CastShadow replaces the object's 3D shadow casting mode; "" restores the default ("on"). Version 4.
 	CastShadow *CastShadowMode `yaml:"castShadow,omitempty" schema:"enum=|on|off|doubleSided|only"`
+	// RayVisibility replaces the object's path-tracer ray visibility as a whole; an empty mapping makes every kind of ray see it. Version 4.
+	RayVisibility *RayVisibilityDoc `yaml:"rayVisibility,omitempty"`
+	// Holdout replaces whether the object cuts a hole in a path-traced image. Version 4.
+	Holdout *bool `yaml:"holdout,omitempty"`
+	// ShadowCatcher replaces whether the object only catches shadows in a path-traced image. Version 4.
+	ShadowCatcher *bool `yaml:"shadowCatcher,omitempty"`
 	// Layers replaces the object's 32-bit 3D render layer bitmask. Version 4.
 	Layers *uint32 `yaml:"layers,omitempty"`
 	// VisibilityRange replaces the object's 3D visibility range configuration. Version 4.
@@ -2585,6 +2597,9 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.Subdivide != nil ||
 		o.Occluder != nil ||
 		o.CastShadow != "" ||
+		o.RayVisibility != nil ||
+		o.Holdout ||
+		o.ShadowCatcher ||
 		o.Layers != 0 ||
 		o.VisibilityRange != nil ||
 		o.SkipOcclusion ||
