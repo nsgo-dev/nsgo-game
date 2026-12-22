@@ -1252,27 +1252,31 @@ target, err := render3d.NewDynamicResolutionTarget(cx, dev, render3d.DynamicReso
 		TargetFrameTime: time.Second / 60,
 		MinScale:        0.5,
 		MaxScale:        1.0,
-		Filter:          render3d.DynamicResolutionBilinear, // 或 DynamicResolutionNearest / DynamicResolutionSharpen
+		Filter:          render3d.DynamicResolutionTAAU, // 或 Bilinear / Nearest / Sharpen / EASU
+		RCASSharpness:   0.25,                           // EASU/TAAU 可选 5 点 RCAS 锐化
 	},
 })
 
 // 在 gpu.ViewProps.OnFrame 中（配合挂载在 gpu.View 上的 scene.Overlay3D 绘制原生分辨率 HUD）：
 w, h := frame.Size()
+target.BeginFrame()
+target.ApplyJitterForSize(cam, frameIndex, w, h) // 按当前缩放比例生成 TAAU Halton 亚像素抖动
+camBuf.WriteCamera(cam)
 pass3d, err := target.Begin3D(frame, w, h, core.RGB(0x10141c))
 pass3d.SetPipeline(scenePipe)
 pass3d.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
 mesh.Draw(pass3d)
 pass3d.End()
 
-_ = target.Upscale(frame, nil, w, h) // 将缩放后的 3D 子视口上采样到原生表面
+_ = target.UpscaleTemporal(frame, nil, w, h, render3d.TemporalUpscaleInput{Camera: cam})
 frame.Submit()
 target.RecordPassTimings(frame.PassTimings()) // 或 target.RecordFrameTime(gpuDuration)
 ```
 
 - **带滞回的比例填充率控制器**：片元开销与 `scale²` 成正比，因此 `DynamicResolutionScaler.RecordFrameTime` 用指数移动平均（`SmoothingAlpha`）平滑 GPU 耗时，丢弃超过 `HitchLimit` 的加载/切后台卡顿尖峰，在 `±Deadband` 死区内保持稳定，过载时快速下调（`CooldownDown`、`StepDown`），连续富余时平滑回升（`CooldownUp`、`StepUp`）。可通过 `SetFixedScale`、`ClearFixedScale`、`SetEnabled` 与 `SetScaleBounds`（例如将 `MaxScale` 上限绑定到 `quality.Preset.ResolutionScale`）覆盖或约束缩放范围。
-- **零重分配子视口缩放**：`DynamicResolutionTarget` 按原生尺寸分配离屏颜色+深度 `gpu.RenderTarget`，每次 `Begin3D` 仅将 `SetViewport` 与 `SetScissor` 设为 `[0, 0, scaledW, scaledH]`，缩放比例逐帧变化时不会反复重建 GPU 纹理；`Upscale` 将采样 UV 钳制在有效子视口向内半纹素范围内，防止未使用区域的边缘纹素渗色。
-- **原生分辨率 HUD**：在 `gpu.View` 上挂载 [`scene.Overlay3D`](scene.md#3d-视图上的-2d-图层overlay3d) 以在 1:1 原生 `core.Canvas` 上绘制 2D HUD，或在 `Upscale` 后追加一个 `gpu.LoadLoad` 的原生 GPU HUD 通道，或在单个原生颜色通道内调用 `UpscaleIntoPass` 后紧接着绘制原生 GPU HUD 元素。
-- **上采样滤波模式**：可在运行时通过 `SetFilter` 与 `SetSharpness` 在 `DynamicResolutionBilinear`、`DynamicResolutionNearest` 和 `DynamicResolutionSharpen`（受局部邻域最值钳制的 5 点对比度自适应锐化，避免振铃光晕）之间零重分配切换。
+- **零重分配子视口缩放**：`DynamicResolutionTarget` 按原生尺寸分配离屏颜色+深度 `gpu.RenderTarget`，每次 `Begin3D` 仅将 `SetViewport` 与 `SetScissor` 设为 `[0, 0, scaledW, scaledH]`，缩放比例逐帧变化时不会反复重建 GPU 纹理；`Upscale` 与 `UpscaleTemporal` 将所有采样严格钳制在有效子视口范围内，防止未使用区域的边缘纹素渗色。设置 `KeepDepth: true`（`DynamicResolutionTAAU` 下自动启用）可保留子分辨率深度供 `DepthTexture()` 与时域重投影读取，设置 `ReversedZ: true` 可启用反向深度 `[1, 0]`。
+- **原生分辨率 HUD**：在 `gpu.View` 上挂载 [`scene.Overlay3D`](scene.md#3d-视图上的-2d-图层overlay3d) 以在 1:1 原生 `core.Canvas` 上绘制 2D HUD，或在 `Upscale`/`UpscaleTemporal` 后追加一个 `gpu.LoadLoad` 的原生 GPU HUD 通道，或在单个原生颜色通道内对单通道滤镜（`Bilinear`、`Nearest`、`Sharpen`、`EASU`）调用 `UpscaleIntoPass` 后紧接着绘制原生 GPU HUD 元素。
+- **上采样滤波、EASU 与 TAAU**：可通过 `SetFilter`、`SetSharpness` 与 `SetRCASSharpness` 在 `DynamicResolutionBilinear`、`DynamicResolutionNearest`、`DynamicResolutionSharpen`、`DynamicResolutionEASU`（带邻域最值去振铃的 12 点定向椭圆 Lanczos-2 边缘导向空间上采样）与 `DynamicResolutionTAAU`（FSR2 风格时域超分辨率：支持来自可选 `Velocity` 纹理或 `PrevViewProj` 回退的 3×3 前景膨胀速度、5 点 Catmull-Rom 历史重采样、3×3 YCoCg 方差裁剪、深度遮挡与可选 `Reactive` 遮罩剔除、12 点 EASU 冷启动回退以及可选 5 点 RCAS 锐化）之间切换。配合 `HaltonJitter2D`、`JitterPhaseCount`、`JitterOffset` / `ApplyJitter`、`MipLODBias()`（低于原生分辨率时返回 `log2(scale)`，原生时为 `0`）、`ResetHistory()` 与 `BeginFrame()`，可在物体运动与动态缩放切换下稳定收敛至接近原生清晰度且无拖影。
 
 ## 烘焙光照贴图（`LightmapMesh`、`LightmapRenderer`）
 
