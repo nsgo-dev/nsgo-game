@@ -327,14 +327,20 @@ func (s *Scene) walkHits(p core.Point, yield func(HitResult) bool) {
 			}
 			if rx {
 				c := int(math.Floor(float64(pt.X) / float64(l.RepeatWidth)))
-				if c < minCol || c > maxCol {
-					minCol, maxCol = c, c
+				if c-1 < minCol {
+					minCol = c - 1
+				}
+				if c+1 > maxCol {
+					maxCol = c + 1
 				}
 			}
 			if ry {
 				r := int(math.Floor(float64(pt.Y) / float64(l.RepeatHeight)))
-				if r < minRow || r > maxRow {
-					minRow, maxRow = r, r
+				if r-1 < minRow {
+					minRow = r - 1
+				}
+				if r+1 > maxRow {
+					maxRow = r + 1
 				}
 			}
 			for row := maxRow; row >= minRow; row-- {
@@ -390,7 +396,7 @@ func (s *Scene) walkLayerEntries(l *Layer, entries []drawEntry, viewP, localP co
 		e := entries[ei]
 		switch e.kind {
 		case entryDrawable:
-			if e.drawable != nil && e.drawable.Visible && e.drawable.EventMode != EventNone && e.drawable.Hit != nil {
+			if e.drawable != nil && e.drawable.Visible && e.drawable.EventMode == EventAuto && e.drawable.Hit != nil {
 				if e.drawable.Hit(localP) {
 					r := HitResult{
 						Layer:     l,
@@ -465,7 +471,7 @@ func (s *Scene) testSpriteHit(l *Layer, batch *sprite.Batch, sp *sprite.Sprite, 
 	if s.spriteHits != nil {
 		opts = s.spriteHits[sp]
 	}
-	if opts.Ignore || opts.EventMode == EventNone {
+	if opts.Ignore || opts.EventMode != EventAuto {
 		return true
 	}
 	var matched bool

@@ -325,7 +325,7 @@ func (o *Overlay3D) HitTestAll(window core.Size, p core.Point) []HitResult {
 }
 
 func (o *Overlay3D) walkHits(window core.Size, p core.Point, yield func(HitResult) bool) {
-	if o == nil || o.Hidden {
+	if o == nil || o.Hidden || !isFinitePoint(p) {
 		return
 	}
 	overlayP, ok := o.toOverlayPoint(window, p)
@@ -364,7 +364,7 @@ func (o *Overlay3D) walkHits(window core.Size, p core.Point, yield func(HitResul
 	layers := o.mergedLayers(nil)
 	for li := len(layers) - 1; li >= 0; li-- {
 		l := layers[li]
-		if l == nil || !l.Visible || len(l.Items) == 0 {
+		if l == nil || !l.Visible || l.EventMode == EventNone || len(l.Items) == 0 {
 			continue
 		}
 		entries := l.buildDrawEntries(nil, nil, false)
@@ -389,7 +389,7 @@ func testOverlayBatchSprite(spriteHits map[*sprite.Sprite]HitOptions, batch *spr
 	if spriteHits != nil {
 		opts = spriteHits[sp]
 	}
-	if opts.Ignore {
+	if opts.Ignore || opts.EventMode != EventAuto {
 		return true
 	}
 	var matched bool
@@ -411,32 +411,57 @@ func testOverlayBatchSprite(spriteHits map[*sprite.Sprite]HitOptions, batch *spr
 }
 
 // DispatchPress hit-tests ev.Position in o for a view of size window and
-// invokes the topmost hit target's OnPress callback when set, returning whether
-// a callback ran.
+// invokes the topmost interactive hit target's OnPress callback when set,
+// letting decorative non-interactive and EventNone/EventPassive targets pass
+// clicks through. It returns whether a callback ran.
 func (o *Overlay3D) DispatchPress(window core.Size, ev core.PressEvent) bool {
-	hit, ok := o.HitTest(window, ev.Position)
-	if !ok {
+	if o == nil || o.Hidden || !isFinitePoint(ev.Position) {
 		return false
 	}
-	if hit.Drawable != nil {
-		if hit.Drawable.OnPress != nil {
-			hit.Drawable.OnPress(*hit, ev)
+	handled := false
+	o.walkHits(window, ev.Position, func(hit HitResult) bool {
+		if hit.Drawable != nil {
+			if hit.Drawable.EventMode != EventAuto {
+				return true
+			}
+			if hit.Drawable.OnPress != nil {
+				hit.Drawable.OnPress(hit, ev)
+				handled = true
+				return false
+			}
+			if drawableInteractive(hit.Drawable) {
+				return false
+			}
 			return true
 		}
-		return false
-	}
-	if hit.Sprite != nil && o.Scene != nil && o.Scene.spriteHits != nil {
-		if cb := o.Scene.spriteHits[hit.Sprite].OnPress; cb != nil {
-			cb(*hit, ev)
+		if hit.Sprite != nil {
+			var opts HitOptions
+			if o.Scene != nil && o.Scene.spriteHits != nil {
+				opts = o.Scene.spriteHits[hit.Sprite]
+			}
+			if opts.Ignore || opts.EventMode != EventAuto {
+				return true
+			}
+			if opts.OnPress != nil {
+				opts.OnPress(hit, ev)
+				handled = true
+				return false
+			}
+			if hitOptionsInteractive(&opts) {
+				return false
+			}
 			return true
 		}
-	}
-	return false
+		return true
+	})
+	return handled
 }
 
 // DispatchTouch hit-tests each changed finger of ev (or all fingers when none
-// are marked Changed) against o for a view of size window, invoking OnTouch or
-// falling back to OnPress on TouchStart when OnTouch is nil.
+// are marked Changed) against o for a view of size window, invoking the topmost
+// interactive target's OnTouch or falling back to OnPress on TouchStart when
+// OnTouch is nil. Decorative non-interactive and EventNone/EventPassive targets
+// pass touches through.
 func (o *Overlay3D) DispatchTouch(window core.Size, ev core.TouchEvent) bool {
 	if o == nil || o.Hidden || len(ev.Touches) == 0 {
 		return false
@@ -453,38 +478,62 @@ func (o *Overlay3D) DispatchTouch(window core.Size, ev core.TouchEvent) bool {
 		if hasChanged && !t.Changed {
 			continue
 		}
-		hit, ok := o.HitTest(window, t.Position)
-		if !ok {
+		if !isFinitePoint(t.Position) {
 			continue
 		}
-		if hit.Drawable != nil {
-			if hit.Drawable.OnTouch != nil {
-				hit.Drawable.OnTouch(*hit, ev)
-				handled = true
-			} else if ev.Phase == core.TouchStart && hit.Drawable.OnPress != nil {
-				hit.Drawable.OnPress(*hit, core.PressEvent{
-					Position:     t.Position,
-					PagePosition: t.PagePosition,
-					Clicks:       1,
-				})
-				handled = true
+		o.walkHits(window, t.Position, func(hit HitResult) bool {
+			if hit.Drawable != nil {
+				if hit.Drawable.EventMode != EventAuto {
+					return true
+				}
+				if hit.Drawable.OnTouch != nil {
+					hit.Drawable.OnTouch(hit, ev)
+					handled = true
+					return false
+				}
+				if ev.Phase == core.TouchStart && hit.Drawable.OnPress != nil {
+					hit.Drawable.OnPress(hit, core.PressEvent{
+						Position:     t.Position,
+						PagePosition: t.PagePosition,
+						Clicks:       1,
+					})
+					handled = true
+					return false
+				}
+				if drawableInteractive(hit.Drawable) {
+					return false
+				}
+				return true
 			}
-			continue
-		}
-		if hit.Sprite != nil && o.Scene != nil && o.Scene.spriteHits != nil {
-			opts := o.Scene.spriteHits[hit.Sprite]
-			if opts.OnTouch != nil {
-				opts.OnTouch(*hit, ev)
-				handled = true
-			} else if ev.Phase == core.TouchStart && opts.OnPress != nil {
-				opts.OnPress(*hit, core.PressEvent{
-					Position:     t.Position,
-					PagePosition: t.PagePosition,
-					Clicks:       1,
-				})
-				handled = true
+			if hit.Sprite != nil {
+				var opts HitOptions
+				if o.Scene != nil && o.Scene.spriteHits != nil {
+					opts = o.Scene.spriteHits[hit.Sprite]
+				}
+				if opts.Ignore || opts.EventMode != EventAuto {
+					return true
+				}
+				if opts.OnTouch != nil {
+					opts.OnTouch(hit, ev)
+					handled = true
+					return false
+				}
+				if ev.Phase == core.TouchStart && opts.OnPress != nil {
+					opts.OnPress(hit, core.PressEvent{
+						Position:     t.Position,
+						PagePosition: t.PagePosition,
+						Clicks:       1,
+					})
+					handled = true
+					return false
+				}
+				if hitOptionsInteractive(&opts) {
+					return false
+				}
+				return true
 			}
-		}
+			return true
+		})
 	}
 	return handled
 }

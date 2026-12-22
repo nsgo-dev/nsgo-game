@@ -654,3 +654,415 @@ func TestBuiltScenePointerDispatcherHierarchyCaptureBubbleHoverCursorAndDrag(t *
 		t.Fatalf("after LeaveAll Cursor() = %v, want CursorDefault", got)
 	}
 }
+
+func TestBuiltSceneLineJointsCurvesAndPolygonEdgeCases(t *testing.T) {
+	atlas := makePointerTestAtlas()
+	res := sceneformat.AtlasMap{"main": atlas}
+	doc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  400,
+		VirtualHeight: 300,
+		Layers: []sceneformat.LayerDoc{{
+			Name:  "world",
+			Space: sceneformat.SpaceScreen,
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "sharp_bend",
+					X:  0,
+					Y:  20,
+					Components: map[string]any{
+						sceneformat.Line2DComponentName: map[string]any{
+							"version": 1,
+							"points":  [][]float32{{0, 0}, {50, 0}, {50, 40}},
+							"width":   float32(10),
+							"joint":   "sharp",
+						},
+					},
+				},
+				{
+					ID: "bevel_bend",
+					X:  100,
+					Y:  20,
+					Components: map[string]any{
+						sceneformat.Line2DComponentName: map[string]any{
+							"version": 1,
+							"points":  [][]float32{{0, 0}, {50, 0}, {50, 40}},
+							"width":   float32(10),
+							"joint":   "bevel",
+						},
+					},
+				},
+				{
+					ID: "foldback",
+					X:  200,
+					Y:  20,
+					Components: map[string]any{
+						sceneformat.Line2DComponentName: map[string]any{
+							"version": 1,
+							"points":  [][]float32{{0, 0}, {50, 0}, {0, 0}},
+							"width":   float32(10),
+							"joint":   "sharp",
+						},
+					},
+				},
+				{
+					ID: "tapered",
+					X:  0,
+					Y:  120,
+					Components: map[string]any{
+						sceneformat.Line2DComponentName: map[string]any{
+							"version":    1,
+							"points":     [][]float32{{0, 0}, {100, 0}},
+							"width":      float32(10),
+							"widthCurve": [][]float32{{0, 2}, {1, 0.2}},
+						},
+					},
+				},
+				{
+					ID: "zero_poly",
+					X:  0,
+					Y:  200,
+					Components: map[string]any{
+						sceneformat.Polygon2DComponentName: map[string]any{
+							"version": 1,
+							"points":  [][]float32{{0, 0}, {10, 0}, {20, 0}},
+						},
+					},
+				},
+				{
+					ID: "alpha_inherit",
+					X:  200,
+					Y:  120,
+					Sprite: &sceneformat.SpriteRef{
+						Atlas: "main",
+						Frame: "alpha_gem",
+					},
+				},
+				{
+					ID: "zero_alpha_sprite",
+					X:  250,
+					Y:  120,
+					Sprite: &sceneformat.SpriteRef{
+						Atlas: "main",
+						Frame: "box",
+					},
+				},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, res)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// 1. Sharp miter outer corner (54, -4) relative to (0, 20) -> (54, 16) MUST HIT!
+	if hit := built.HitTest(54, 16); hit == nil || hit.ID != "sharp_bend" {
+		t.Fatalf("sharp miter outer corner hit = %v, want sharp_bend", hit)
+	}
+	if hit := built.HitTest(56, 14); hit != nil {
+		t.Fatalf("outside sharp miter corner hit = %v, want nil", hit.ID)
+	}
+
+	// 2. Bevel joint cuts off outer corner (154, 16) -> MUST MISS, while beveled interior (152, 18) HITS!
+	if hit := built.HitTest(154, 16); hit != nil {
+		t.Fatalf("outside bevel corner hit = %v, want nil", hit.ID)
+	}
+	if hit := built.HitTest(152, 18); hit == nil || hit.ID != "bevel_bend" {
+		t.Fatalf("inside bevel corner hit = %v, want bevel_bend", hit)
+	}
+
+	// 3. 180-degree foldback with sharp joint has no semicircle beyond x=250 -> (253, 20) MUST MISS!
+	if hit := built.HitTest(253, 20); hit != nil {
+		t.Fatalf("past 180-degree foldback hit = %v, want nil", hit.ID)
+	}
+
+	// 4. WidthCurve tapers from halfW=10 at x=0 to halfW=1 at x=100:
+	if hit := built.HitTest(5, 128); hit == nil || hit.ID != "tapered" {
+		t.Fatalf("tapered wide end hit = %v, want tapered", hit)
+	}
+	if hit := built.HitTest(95, 124); hit != nil {
+		t.Fatalf("tapered narrow end hit = %v, want nil", hit.ID)
+	}
+
+	// 5. Collinear zero-area polygon must miss; trailing NaN vertex must miss even on earlier edges.
+	if hit := built.HitTest(5, 200); hit != nil {
+		t.Fatalf("zero-area collinear polygon hit = %v, want nil", hit.ID)
+	}
+	zp := built.Object("zero_poly").Polygon
+	zp.Points = []math2d.Vec2{{X: 0, Y: 0}, {X: 20, Y: 0}, {X: 20, Y: 20}, {X: float32(math.NaN()), Y: 10}}
+	if hit := built.HitTest(10, 200); hit != nil {
+		t.Fatalf("polygon with trailing NaN vertex hit on earlier edge = %v, want nil", hit.ID)
+	}
+
+	// 6. Alpha==0 sprite must miss.
+	built.Object("zero_alpha_sprite").Sprite.Alpha = 0
+	if hit := built.HitTest(260, 130); hit != nil {
+		t.Fatalf("Alpha==0 sprite hit = %v, want nil", hit.ID)
+	}
+
+	// 7. HitAlpha inherits BuiltScene.AlphaHitThreshold when object AlphaHitThreshold is 0.
+	built.AlphaHitThreshold = 128
+	ai := built.Object("alpha_inherit")
+	ai.HitMode = sceneformat.HitAlpha
+	ai.AlphaHitThreshold = 0
+	if hit := built.HitTest(205.5, 124.5); hit == nil || hit.ID != "alpha_inherit" {
+		t.Fatalf("HitAlpha opaque hit = %v, want alpha_inherit", hit)
+	}
+	if hit := built.HitTest(208.5, 124.5); hit != nil {
+		t.Fatalf("HitAlpha semi-transparent pixel should miss under inherited threshold 128, got %v", hit.ID)
+	}
+}
+
+func TestBuiltSceneRepeatNonCameraBoundaryStraddleAndCapturedDrag(t *testing.T) {
+	atlas := makePointerTestAtlas()
+	res := sceneformat.AtlasMap{"main": atlas}
+
+	// 1. Non-camera layer with RepeatX must NOT hit phantom repeated tiles (matching BuiltScene.Draw).
+	noCamDoc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  300,
+		VirtualHeight: 100,
+		Layers: []sceneformat.LayerDoc{{
+			Name:        "world",
+			Space:       sceneformat.SpaceWorld,
+			RepeatX:     true,
+			RepeatWidth: 100,
+			Objects: []sceneformat.ObjectDoc{{
+				ID:     "box",
+				X:      10,
+				Y:      10,
+				Sprite: &sceneformat.SpriteRef{Atlas: "main", Frame: "box"},
+			}},
+		}},
+	}
+	noCamBuilt, err := sceneformat.Build(noCamDoc, res)
+	if err != nil {
+		t.Fatalf("Build noCam: %v", err)
+	}
+	if hit := noCamBuilt.HitTest(20, 20); hit == nil || hit.ID != "box" {
+		t.Fatalf("non-camera original copy hit = %v, want box", hit)
+	}
+	if hit := noCamBuilt.HitTest(120, 20); hit != nil {
+		t.Fatalf("non-camera layer hit phantom repeated tile: %v", hit.ID)
+	}
+
+	// 2. Boundary-straddling sprite on repeating camera layer + smooth captured drag!
+	zoom := float32(1)
+	repDoc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  300,
+		VirtualHeight: 100,
+		Camera:        &sceneformat.CameraDoc{X: 150, Y: 50, Zoom: &zoom},
+		Layers: []sceneformat.LayerDoc{{
+			Name:        "tiles",
+			Space:       sceneformat.SpaceWorld,
+			RepeatX:     true,
+			RepeatWidth: 100,
+			Objects: []sceneformat.ObjectDoc{{
+				ID:     "straddle",
+				X:      95, // 20px wide -> spans [95..115], straddling tile 0 -> tile 1 boundary!
+				Y:      20,
+				Sprite: &sceneformat.SpriteRef{Atlas: "main", Frame: "box"},
+			}},
+		}},
+	}
+	repBuilt, err := sceneformat.Build(repDoc, res)
+	if err != nil {
+		t.Fatalf("Build rep: %v", err)
+	}
+	// Click at x=105 (inside tile 1, covered by tile 0's straddling sprite) and x=205 (tile 1 straddling into tile 2).
+	if hit := repBuilt.HitTest(105, 30); hit == nil || hit.ID != "straddle" {
+		t.Fatalf("boundary-straddling hit at x=105 = %v, want straddle", hit)
+	}
+	if hit := repBuilt.HitTest(205, 30); hit == nil || hit.ID != "straddle" {
+		t.Fatalf("boundary-straddling hit at x=205 = %v, want straddle", hit)
+	}
+
+	// Captured drag starting on copy 1 at viewX=205 (tile 1 -> WorldPos.X = 105), dragging to viewX=220 -> WorldPos.X = 120!
+	obj := repBuilt.Object("straddle")
+	var lastWorldX core.Points
+	obj.OnPointerMove = func(ev *sceneformat.BuiltPointerEvent) { lastWorldX = ev.WorldPos.X }
+	d := repBuilt.PointerDispatcher()
+	d.DispatchDown(1, core.Point{X: 205, Y: 30}, core.MouseButtonLeft, core.Modifiers{})
+	if !d.Capture(1, obj) {
+		t.Fatal("Capture on repeated copy failed")
+	}
+	d.DispatchMove(1, core.Point{X: 220, Y: 30}, core.Modifiers{})
+	if math.Abs(float64(lastWorldX)-120) > 1e-3 {
+		t.Fatalf("captured drag on repeated layer WorldPos.X = %v, want 120", lastWorldX)
+	}
+}
+
+func TestBuiltScenePointerDispatcherStaleCaptureReentrancyTouchAndHoverBalance(t *testing.T) {
+	atlas := makePointerTestAtlas()
+	res := sceneformat.AtlasMap{"main": atlas}
+	doc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  200,
+		VirtualHeight: 100,
+		Layers: []sceneformat.LayerDoc{{
+			Name:  "ui",
+			Space: sceneformat.SpaceScreen,
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "root",
+					X:  0,
+					Y:  0,
+					Children: []sceneformat.ObjectDoc{
+						{
+							ID:     "a",
+							X:      10,
+							Y:      10,
+							Sprite: &sceneformat.SpriteRef{Atlas: "main", Frame: "box"},
+						},
+						{
+							ID:     "b",
+							X:      50,
+							Y:      10,
+							Sprite: &sceneformat.SpriteRef{Atlas: "main", Frame: "box"},
+						},
+					},
+				},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, res)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	root := built.Object("root")
+	a := built.Object("a")
+	b := built.Object("b")
+	a.Cursor = core.CursorGrabbing
+	b.Cursor = core.CursorPointer
+
+	d := built.PointerDispatcher()
+	var log []string
+	var mode string
+	var enterEv, leaveEv sceneformat.BuiltPointerEvent
+	var aMoves, bEnters, rootEnters, rootLeaves int
+	var lastButtons uint32
+
+	root.OnPointerEnter = func(*sceneformat.BuiltPointerEvent) { rootEnters++ }
+	root.OnPointerLeave = func(*sceneformat.BuiltPointerEvent) { rootLeaves++ }
+	a.OnPointerEnter = func(ev *sceneformat.BuiltPointerEvent) {
+		enterEv = *ev
+		log = append(log, "a:enter")
+	}
+	a.OnPointerLeave = func(ev *sceneformat.BuiltPointerEvent) {
+		leaveEv = *ev
+		log = append(log, "a:leave")
+		if mode == "leave" {
+			d.Leave(ev.PointerID)
+		} else if mode == "cancel" {
+			d.DispatchCancel(ev.PointerID)
+		}
+	}
+	a.OnPointerMove = func(ev *sceneformat.BuiltPointerEvent) {
+		aMoves++
+		lastButtons = ev.Buttons
+	}
+	a.OnWheel = func(*sceneformat.BuiltPointerEvent) { log = append(log, "a:wheel") }
+	b.OnPointerEnter = func(*sceneformat.BuiltPointerEvent) {
+		bEnters++
+		log = append(log, "b:enter")
+	}
+	b.OnPointerLeave = func(*sceneformat.BuiltPointerEvent) { log = append(log, "b:leave") }
+
+	// 1. Clean hover fields + re-entrant Leave inside OnPointerLeave.
+	d.DispatchDown(1, core.Point{X: 15, Y: 15}, core.MouseButtonLeft, core.Modifiers{})
+	if enterEv.Button != core.MouseButtonNone || enterEv.Clicks != 0 || enterEv.WheelDeltaX != 0 || enterEv.WheelDeltaY != 0 {
+		t.Fatalf("synthetic BuiltPointerEvent enter leaked fields: %+v", enterEv)
+	}
+	mode = "leave"
+	log = log[:0]
+	d.DispatchWheel(1, core.Point{X: 55, Y: 15}, 2, -6, core.Modifiers{})
+	if leaveEv.Button != core.MouseButtonNone || leaveEv.Clicks != 0 || leaveEv.WheelDeltaX != 0 || leaveEv.WheelDeltaY != 0 {
+		t.Fatalf("synthetic BuiltPointerEvent leave leaked fields: %+v", leaveEv)
+	}
+	if !slices.Equal(log, []string{"a:leave"}) {
+		t.Fatalf("re-entrant Leave log = %v, want [a:leave]", log)
+	}
+	if d.Hovered(1) != nil {
+		t.Fatal("pointer 1 still hovered after re-entrant Leave")
+	}
+	mode = ""
+
+	// 2. TouchStart -> TouchEnd cleans up hover & cursor and fires leave.
+	d.HandleTouch(core.TouchEvent{
+		Phase:   core.TouchStart,
+		Touches: []core.Touch{{ID: 7, Position: core.Point{X: 15, Y: 15}, Changed: true}},
+	})
+	if d.Hovered(7) != a || d.CursorFor(7) != core.CursorGrabbing {
+		t.Fatalf("touch 7 hover/cursor = %v / %v", d.Hovered(7), d.CursorFor(7))
+	}
+	d.HandleTouch(core.TouchEvent{
+		Phase:   core.TouchEnd,
+		Touches: []core.Touch{{ID: 7, Position: core.Point{X: 15, Y: 15}, Changed: true}},
+	})
+	if d.Hovered(7) != nil || d.Cursor() != core.CursorDefault {
+		t.Fatalf("after TouchEnd: hovered=%v cursor=%v", d.Hovered(7), d.Cursor())
+	}
+
+	// 3. Wheel & secondary down while captured must not corrupt hover; MouseButtonNone clears stale buttons.
+	bEnters = 0
+	d.HandleMouseDown(core.MouseButtonEvent{Position: core.Point{X: 15, Y: 15}, Button: core.MouseButtonLeft, Clicks: 1})
+	if !d.Capture(0, a) {
+		t.Fatal("Capture(0, a) failed")
+	}
+	log = log[:0]
+	d.DispatchWheel(0, core.Point{X: 55, Y: 15}, 0, -4, core.Modifiers{})
+	d.HandleMouseDown(core.MouseButtonEvent{Position: core.Point{X: 55, Y: 15}, Button: core.MouseButtonRight, Clicks: 1})
+	if bEnters != 0 || !slices.Contains(log, "a:wheel") {
+		t.Fatalf("wheel/secondary down during capture corrupted hover: bEnters=%d log=%v", bEnters, log)
+	}
+	d.HandleMouseMove(core.MouseEvent{Position: core.Point{X: 55, Y: 15}, PressedButton: core.MouseButtonNone})
+	if lastButtons != 0 {
+		t.Fatalf("MouseButtonNone did not clear stale Buttons: %#x", lastButtons)
+	}
+
+	// 4. Stale capture when ancestor becomes EventNone, layer hides, or object hides.
+	root.EventMode = scene.EventNone
+	if d.Cursor() != core.CursorDefault || d.CursorFor(0) != core.CursorDefault {
+		t.Fatalf("ancestor EventNone leaked descendant cursor: %v / %v", d.Cursor(), d.CursorFor(0))
+	}
+	aMoves = 0
+	d.DispatchMove(0, core.Point{X: 15, Y: 15}, core.Modifiers{})
+	if aMoves != 0 || d.Captured(0) != nil {
+		t.Fatalf("stale capture under EventNone ancestor still delivered move=%d cap=%v", aMoves, d.Captured(0))
+	}
+	root.EventMode = scene.EventAuto
+
+	// Hide layer while captured -> capture and cursor must clear.
+	if !d.Capture(0, a) {
+		t.Fatal("re-capture a failed")
+	}
+	built.Layer("ui").Visible = false
+	if d.Cursor() != core.CursorDefault || d.Captured(0) != nil {
+		t.Fatalf("hidden layer leaked capture/cursor: cap=%v cur=%v", d.Captured(0), d.Cursor())
+	}
+	built.Layer("ui").Visible = true
+
+	// 5. Ancestor switching between EventAuto and EventPassive maintains strict 1-to-1 enter/leave balance.
+	d.LeaveAll()
+	rootEnters, rootLeaves = 0, 0
+	root.EventMode = scene.EventPassive
+	d.DispatchMove(10, core.Point{X: 15, Y: 15}, core.Modifiers{})
+	if rootEnters != 0 {
+		t.Fatalf("EventPassive root fired %d enters, want 0", rootEnters)
+	}
+	root.EventMode = scene.EventAuto
+	d.DispatchMove(10, core.Point{X: 15, Y: 15}, core.Modifiers{})
+	if rootEnters != 1 {
+		t.Fatalf("root after switching to EventAuto fired %d enters, want 1", rootEnters)
+	}
+	root.EventMode = scene.EventPassive
+	d.DispatchMove(10, core.Point{X: 15, Y: 15}, core.Modifiers{})
+	if rootLeaves != 1 {
+		t.Fatalf("root after switching back to EventPassive fired %d leaves, want 1", rootLeaves)
+	}
+	d.Leave(10)
+	if rootEnters != rootLeaves {
+		t.Fatalf("unbalanced enter/leave on root: enters=%d leaves=%d", rootEnters, rootLeaves)
+	}
+}
