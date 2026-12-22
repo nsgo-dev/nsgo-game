@@ -222,8 +222,8 @@ func hitTestBuiltObject(bo *sceneformat.BuiltObject, lx, ly float32) bool {
 	dx, dy := p.X, p.Y
 
 	if bo.Sprite != nil && bo.Sprite.Frame.Width > 0 && bo.Sprite.Frame.Height > 0 {
-		u := dx + o.OriginX
-		v := dy + o.OriginY
+		u := dx + bo.Sprite.OriginX
+		v := dy + bo.Sprite.OriginY
 		return u >= 0 && u <= bo.Sprite.Frame.Width && v >= 0 && v <= bo.Sprite.Frame.Height
 	}
 

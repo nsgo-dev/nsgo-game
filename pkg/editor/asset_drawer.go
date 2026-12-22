@@ -2315,8 +2315,11 @@ func (e *Editor) dropAssetDragAt(drag AssetDrawerDrag, canvasX, canvasY float32)
 		return "", false, err
 	}
 
-	// If dropped on an existing object, swap its sprite in ONE undo step (SetObjectSprite).
+	// If dropped on an existing object, swap its sprite in ONE undo step (SetObjectSprite), keeping whether it ignores the frame's pivot.
 	if hitID := e.HitTest(canvasX, canvasY); hitID != "" {
+		if obj, _ := e.FindResolvedObject(hitID); obj != nil && obj.Sprite != nil {
+			ref.IgnorePivot = obj.Sprite.IgnorePivot
+		}
 		if err := e.SetObjectSprite(hitID, ref); err != nil {
 			return "", false, err
 		}
@@ -2703,11 +2706,10 @@ func builtObjectCanvasBounds(e *Editor, bo *sceneformat.BuiltObject, layer *scen
 	if bo == nil || bo.Doc == nil {
 		return 0, 0, 24, 24
 	}
-	o := bo.Doc
 	var lx0, ly0, lx1, ly1 float32
 	if bo.Sprite != nil && bo.Sprite.Frame.Width > 0 && bo.Sprite.Frame.Height > 0 {
-		lx0 = -o.OriginX
-		ly0 = -o.OriginY
+		lx0 = -bo.Sprite.OriginX
+		ly0 = -bo.Sprite.OriginY
 		lx1 = lx0 + bo.Sprite.Frame.Width
 		ly1 = ly0 + bo.Sprite.Frame.Height
 	} else {
