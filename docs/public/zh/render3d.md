@@ -860,6 +860,7 @@ gpu.View(cx, gpu.ViewProps{
 | `AAFXAA` | 单采样渲染到离屏目标，随后执行 `FXAAPass`。 |
 | `AAMSAA2x` | 请求 `2x` MSAA；由于 WebGPU 与 NSGo 仅暴露 `1x` 与 `4x` 采样数，`ClampSampleCount` 在 `Features.MSAA4x` 为真时提升为 `4x`，否则回退为 `1x`。 |
 | `AAMSAA4x` | 请求 `4x` MSAA；`Features.MSAA4x` 为真时使用 `4x`，否则回退为 `1x`。 |
+| `AASMAA` | 单采样渲染到离屏目标，随后执行三通道 `SMAAPass`（`sceneformat` 中对应 `"smaa"`）。 |
 
 `MSAATarget` 封装了离屏颜色（及可选深度）`gpu.RenderTarget`，并通过 `ClampSampleCount` 自动裁剪采样数。视口尺寸变化时调用 `Resize`（尺寸未变时为零分配空操作），将 `ColorAttachment` / `DepthStencilAttachment`（或 `RenderPassDesc`）传给 `BeginRenderPass`，最后通过 `OutputTexture` 获取可供后续通道采样或回读的单采样结果（多重采样时返回解析纹理，单采样时返回颜色纹理）：
 
@@ -907,6 +908,7 @@ err = fxaa.Draw(swapchainPass, target.OutputTexture())
 - `ApplyFXAA(src, opts)` 在 CPU 上对 `*image.RGBA` 运行与 GPU 一致的纯 Go FXAA 3.11 参考实现，低于对比度阈值的平坦内部区域保持原样，斜边得到平滑抗锯齿。
 - 开启 `Retained` 的 `MSAATarget` 或 `FXAAPass` 在设备丢失恢复后，需在 `OnReady` / `OnDeviceRestored` 中调用 `SetDevice(dev)`，以便后续 `Resize` 或 uniform/绑定组更新指向恢复后的设备。
 - **色彩空间**：FXAA 的阈值针对感知上的、经过 gamma 编码的亮度调校，`ApplyFXAA` 也直接处理存储的字节。请给该 pass 输入保存 gamma 编码颜色（例如色调映射后的 LDR 颜色）的非 sRGB 源纹理，并绘制到同类目标上。sRGB 源纹理会以线性值被采样，边缘检测因此与 `ApplyFXAA` 不再一致；gamma 编码的源绘制到 sRGB 目标上则会被编码两次。`TargetFormat` 默认取 `dev.SurfaceFormat()`，在某些平台上是 sRGB 格式，因此请显式设置。
+- **SMAA（`SMAAPass`、`SMAAConfig`、`AASMAA`）**（#4284）：执行三通道亚像素形态学抗锯齿（带局部对比度自适应的亮度或色彩边缘检测、基于纯 Go 确定性预计算 Area `160x560` RG8 与 Search `66x33` R8 查找表纹理的混合权重计算，以及邻域混合）。支持 `SMAAQualityLow`/`Medium`/`High`/`Ultra`、`SMAAEdgeLuma`/`SMAAEdgeColor`、Alpha 通道保留、硬件 sRGB 目标单次伽马编码，以及直接作为 `PostPass` 接入 `PostComposer`，在平滑斜边锯齿的同时比 `FXAAPass` 更好地保留高频纹理锐度。
 - **参考渲染**：软件渲染器测试将场景与 `render3d/testdata/golden/` 中的 `aa_baseline.png`、`aa_msaa4x.png`、`aa_fxaa.png` 比对（设置 `UPDATE_GOLDEN=1` 可重写参考图），并校验 `FXAAPass` 与 `ApplyFXAA` 的一致性。在完整与 `NoGPUCompute` 两种档位下，测试将 MSAA 输出与软件渲染器的参考渲染比对，并将 `FXAAPass` 输出与 `ApplyFXAA` 比对。
 
 ## 方向光阴影（`DirectionalShadowMap`、`DirectionalShadowConfig`）
@@ -1523,9 +1525,10 @@ _ = stack.SetCamera(cam)
 - **可组合管线与独立通道**：`PostStack3D` 按固定顺序执行已启用的阶段——**SSAO → SSR → 景深 → Bloom → Anime**——中间结果在乒乓离屏渲染目标之间流转，最后一个阶段直接以 `OutputFormat` 输出（全部关闭时执行干净直通复制）。`SetSSAO`、`SetSSR`、`SetDepthOfField`、`SetBloom` 与 `SetAnime`（`SetAnimeGBuffer`）用于开关单个阶段；传入零值配置时保留当前设置，因此 `stack.SetSSAO(false, render3d.SSAOConfig{})` 只会关闭 SSAO。每个通道（`SSAOPass`、`SSRPass`、`DepthOfFieldPass`、`BloomPass`、`AnimePostPass`）也可独立创建，并通过 `RenderPassRecorder`（`*gpu.Frame` 与 `*gpu.Encoder` 均已实现）作用于调用方自建的 `gpu.Texture` 颜色与深度附件。
 - **格式与输出目标**：`ColorFormat`（场景与中间渲染目标）可取 `FormatRGBA16Float`（默认）、`FormatRGBA8Unorm`、`FormatRGBA8UnormSRGB`、`FormatBGRA8Unorm` 或 `FormatBGRA8UnormSRGB`，即可过滤采样的四通道格式，因为景深把弥散圆存放在 alpha 通道中。目标为 nil 时以 `OutputFormat` 写入交换链；目标纹理必须是 `ColorFormat` 或 `OutputFormat`，最后一个阶段使用为该格式构建的管线绘制。所有输入与目标纹理的尺寸都必须与通道或后处理栈一致，且目标不能同时是输入，否则 `Apply` 返回 `ErrInvalidPostProcess`。
 - **相机投影**：`SSAOConfigFromCamera` 记录 `cam.ProjMatrix()`，`DepthOfFieldConfigFromCamera` 从该矩阵读取近、远裁剪面与投影类型，因此 `scene3d.Projection` 为零值字段填入的默认值（以及位于相机处或其后方的正交近裁剪面）都与深度缓冲一致。两者只在创建配置时记录一次；投影变化时请调用 `PostStack3D.SetCamera`（独立通道则调用 `SetConfig`）。`ProjMatrix` 为零时，SSAO 回退为按通道宽高比、使用配置中 `Near` 与 `Far` 的 60° 透视投影。
-- **SSAO（`SSAOConfig`、`SSAOPass`）**：从 3D 深度缓冲重建视空间位置与保边法线，使用带 4×4 分层切线旋转的确定性 4–16 采样半球核计算遮蔽，支持可选的深度感知双边模糊（`BlurRadius`、`DepthThreshold`），并将环境光遮蔽乘入场景颜色（可通过 `AOTexture` 获取 AO 纹理）。设置 `HalfRes: true` 可在半分辨率下计算原始 AO 与双边模糊（在高 DPI 目标上降低 4× 像素开销），并在合成阶段双线性上采样；通过 `SetConfig` 修改 `HalfRes` 会在下一次 `Resize`、`ComputeAO` 或 `Apply` 时生效。
+- **SSAO（`SSAOConfig`、`SSAOPass`）**：从 3D 深度缓冲重建视空间位置与保边法线，使用带 4×4 分层切线旋转的确定性 4–16 采样半球核计算遮蔽，支持可选的深度感知双边模糊（`BlurRadius`、`DepthThreshold`），并将环境光遮蔽乘入场景颜色（可通过 `AOTexture` 获取 AO 纹理）。设置 `HalfRes: true` 可在半分辨率下计算原始 AO 与双边模糊（在高 DPI 目标上降低 4× 像素开销），并在合成阶段通过 2×2 深度感知双边上采样消除深度跳变处的暗晕渗色；通过 `SetConfig` 修改 `HalfRes` 会在下一次 `Resize`、`ComputeAO` 或 `Apply` 时生效。
+- **GTAO（`GTAOConfig`、`GTAOPass`）**（#4284）：实现法线感知的地面真值环境光遮蔽（按可配置 `SliceCount` 与 `StepsPerSlice` 执行余弦加权地平线角积分，支持可选视空间法线纹理以消除深度差分分面伪影，并在缺省时自动从深度重建法线）。支持正向深度及有限/无限远 `ReversedZ`（`Far = +Inf`）、Jimenez `MultiBounce` 彩色多次反弹近似、深度/法线联合双边降噪与半分辨率上采样（`HalfRes: true`），并可直接作为 `PostPass` 接入 `PostComposer`。
 - **景深（`DepthOfFieldConfig`、`DepthOfFieldPass`）**：支持透视与正交 `[0, 1]` 深度线性化，围绕 `FocusDistance` ± `FocusRange` 计算带符号弥散圆（CoC），并通过 18 采样双环圆盘散景模糊平滑虚化近景与远景，同时阻止背景模糊色溢入清晰的焦内轮廓。`LensBlur` 为正时改用薄透镜取代线性过渡：模糊半径为目标高度的 `LensBlur * |d - FocusDistance| / d`，在焦点之后趋近 `LensBlur`，在焦点之前近于 `FocusDistance` 一半处封顶为 `LensBlur`；此时 `FocusRange` 与 `MaxBlurRadius` 不再使用，`lightbake` 也把采样光圈校准到无穷远处的同一半径。
-- **泛光（`BloomConfig`、`BloomPass`）**：用二次软拐点阈值曲线（`Threshold`、`SoftKnee`）提取 LDR 或 HDR（`> 1.0`）高亮像素，执行 `BlurPasses` 轮可分离 9 采样高斯横纵模糊（可通过 `HalfRes` 启用半分辨率以获得更宽柔和光晕），再以 `Intensity` 加法混合回场景。
+- **泛光（`BloomConfig`、`BloomPass`）**：用二次软拐点阈值曲线（`Threshold`、`SoftKnee`）提取 LDR 或 HDR（`> 1.0`）高亮像素，支持 `BloomModeGaussian`（`BlurPasses` 轮可分离 9 采样高斯横纵模糊，可配合 `HalfRes` 启用半分辨率）或 `BloomModePyramid`（`DefaultPyramidBloomConfig`：跨 `MipLevels` 层 1/2..1/32+ 的 13 采样 Jimenez 渐进下采样，首层可选 `KarisAverage` 抑制 HDR 闪烁亮点，随后经 `FilterRadius` 3×3 帐篷滤波上采样），支持通过 `MaskTexture` / `SetMaskTexture` / `ApplyWithMask` 接入可选选择性泛光遮罩，再以 `Intensity` 加法混合回场景。
 - **跨后端兼容性、生命周期与参考渲染**：所有通道均使用纯片元可移植 WGSL、显式 `textureSampleLevel` 以及代数/预计算权重（不依赖计算着色器，也不使用 `exp`/`log2` 指令），同时兼容完整能力与 `nsgotest.NoGPUCompute`（WebGL 2 / OpenGL ES 3.0）配置，并支持 `Resize(dev, w, h)` 与 `Retained` 设备丢失恢复。黄金参考图（`render3d/testdata/golden/post3d_bloom.png`、`post3d_ssao.png`、`post3d_dof.png` 与 `post3d_combined.png`）用于验证各个独立通道与组合栈；设置 `UPDATE_GOLDEN=1` 可重写参考图。
 
 ## 集群前向光照（`ClusteredLightSystem`、`ClusterGrid`）

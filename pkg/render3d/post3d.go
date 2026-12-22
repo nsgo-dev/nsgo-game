@@ -28,6 +28,7 @@ const (
 	postBloomCompositeUniformSize = 16
 	postSSAOUniformSize           = 64 + 64 + 16 + 16 + postMaxSSAOSamples*16 // 416 bytes
 	postSSAOBlurUniformSize       = 64 + 16                                   // 80 bytes
+	postSSAOCompUniformSize       = 64 + 16 + 16                              // 96 bytes
 	postDoFCoCUniformSize         = 32
 	postDoFBokehUniformSize       = 16 + postDoFTapCount*16 // 304 bytes
 )
@@ -68,12 +69,13 @@ fn fs_blit(in: PostVertexOut) -> @location(0) vec4<f32> {
 
 const postBloomExtractWGSL = postFullscreenVertexWGSL + `
 struct BloomExtractUniform {
-	params: vec4<f32>, // x=threshold, y=soft_knee, z=0, w=0
+	params: vec4<f32>, // x=threshold, y=soft_knee, z=use_mask (0 or 1), w=0
 }
 
 @group(0) @binding(0) var<uniform> u: BloomExtractUniform;
 @group(0) @binding(1) var src_tex: texture_2d<f32>;
-@group(0) @binding(2) var src_samp: sampler;
+@group(0) @binding(2) var mask_tex: texture_2d<f32>;
+@group(0) @binding(3) var src_samp: sampler;
 
 @fragment
 fn fs_bloom_extract(in: PostVertexOut) -> @location(0) vec4<f32> {
@@ -90,7 +92,12 @@ fn fs_bloom_extract(in: PostVertexOut) -> @location(0) vec4<f32> {
 	} else if (br > threshold) {
 		contrib = (br - threshold) / max(br, 0.0001);
 	}
-	let bright = c.rgb * max(contrib, 0.0);
+	var bright = c.rgb * max(contrib, 0.0);
+	if (u.params.z > 0.5) {
+		let m = textureSampleLevel(mask_tex, src_samp, in.uv, 0.0).rgb;
+		let mw = clamp(max(m.r, max(m.g, m.b)), 0.0, 1.0);
+		bright = bright * mw;
+	}
 	return vec4<f32>(bright, 1.0);
 }
 `
@@ -327,14 +334,137 @@ fn fs_ssao_blur(in: PostVertexOut) -> @location(0) vec4<f32> {
 `
 
 const postSSAOCompositeWGSL = postFullscreenVertexWGSL + `
-@group(0) @binding(0) var scene_tex: texture_2d<f32>;
-@group(0) @binding(1) var ao_tex: texture_2d<f32>;
-@group(0) @binding(2) var samp: sampler;
+struct SSAOCompUniform {
+	inv_proj: mat4x4<f32>,
+	params: vec4<f32>, // x=ao_w, y=ao_h, z=depth_threshold, w=half_res (0 or 1)
+	flags: vec4<f32>,  // x=reversed_z (0 or 1), y=0, z=0, w=0
+}
+
+@group(0) @binding(0) var<uniform> u: SSAOCompUniform;
+@group(0) @binding(1) var scene_tex: texture_2d<f32>;
+@group(0) @binding(2) var ao_tex: texture_2d<f32>;
+@group(0) @binding(3) var depth_tex: texture_depth_2d;
+@group(0) @binding(4) var color_samp: sampler;
+@group(0) @binding(5) var depth_samp: sampler;
+
+fn ssao_comp_view_z(uv: vec2<f32>, d: f32) -> f32 {
+	let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+	let vh = u.inv_proj * ndc;
+	var w = vh.w;
+	if (abs(w) < 1e-6) {
+		w = 1.0;
+	}
+	return vh.z / w;
+}
 
 @fragment
 fn fs_ssao_composite(in: PostVertexOut) -> @location(0) vec4<f32> {
-	let scene = textureSampleLevel(scene_tex, samp, in.uv, 0.0);
-	let ao = textureSampleLevel(ao_tex, samp, in.uv, 0.0).r;
+	let scene = textureSampleLevel(scene_tex, color_samp, in.uv, 0.0);
+	if (u.params.w < 0.5) {
+		let ao = textureSampleLevel(ao_tex, color_samp, in.uv, 0.0).r;
+		return vec4<f32>(scene.rgb * ao, scene.a);
+	}
+
+	let is_rev = u.flags.x > 0.5;
+	let dC = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
+	if (select(dC >= 0.999999, dC <= 1e-6, is_rev)) {
+		return scene;
+	}
+	let zC = ssao_comp_view_z(in.uv, dC);
+	let ao_size = max(u.params.xy, vec2<f32>(1.0, 1.0));
+	let inv_ao = vec2<f32>(1.0 / ao_size.x, 1.0 / ao_size.y);
+	let uv_min = inv_ao * 0.5;
+	let uv_max = vec2<f32>(1.0, 1.0) - uv_min;
+	let thresh = max(u.params.z, 0.001);
+
+	let f = in.uv * ao_size - vec2<f32>(0.5, 0.5);
+	let base = floor(f);
+	let frac = clamp(f - base, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+
+	let uv00 = clamp((base + vec2<f32>(0.5, 0.5)) * inv_ao, uv_min, uv_max);
+	let uv10 = clamp((base + vec2<f32>(1.5, 0.5)) * inv_ao, uv_min, uv_max);
+	let uv01 = clamp((base + vec2<f32>(0.5, 1.5)) * inv_ao, uv_min, uv_max);
+	let uv11 = clamp((base + vec2<f32>(1.5, 1.5)) * inv_ao, uv_min, uv_max);
+
+	let bw00 = (1.0 - frac.x) * (1.0 - frac.y);
+	let bw10 = frac.x * (1.0 - frac.y);
+	let bw01 = (1.0 - frac.x) * frac.y;
+	let bw11 = frac.x * frac.y;
+
+	var acc: f32 = 0.0;
+	var wsum: f32 = 0.0;
+	var best_dz: f32 = 1e20;
+	var best_ao: f32 = 1.0;
+
+	// Tap 00
+	let d00 = textureSampleLevel(depth_tex, depth_samp, uv00, 0);
+	if (!select(d00 >= 0.999999, d00 <= 1e-6, is_rev)) {
+		let ao00 = textureSampleLevel(ao_tex, depth_samp, uv00, 0.0).r;
+		let dz00 = abs(zC - ssao_comp_view_z(uv00, d00));
+		if (dz00 < best_dz) {
+			best_dz = dz00;
+			best_ao = ao00;
+		}
+		let ndz = dz00 / thresh;
+		if (ndz <= 2.5) {
+			let w = bw00 / (1.0 + 16.0 * ndz * ndz);
+			acc = acc + ao00 * w;
+			wsum = wsum + w;
+		}
+	}
+	// Tap 10
+	let d10 = textureSampleLevel(depth_tex, depth_samp, uv10, 0);
+	if (!select(d10 >= 0.999999, d10 <= 1e-6, is_rev)) {
+		let ao10 = textureSampleLevel(ao_tex, depth_samp, uv10, 0.0).r;
+		let dz10 = abs(zC - ssao_comp_view_z(uv10, d10));
+		if (dz10 < best_dz) {
+			best_dz = dz10;
+			best_ao = ao10;
+		}
+		let ndz = dz10 / thresh;
+		if (ndz <= 2.5) {
+			let w = bw10 / (1.0 + 16.0 * ndz * ndz);
+			acc = acc + ao10 * w;
+			wsum = wsum + w;
+		}
+	}
+	// Tap 01
+	let d01 = textureSampleLevel(depth_tex, depth_samp, uv01, 0);
+	if (!select(d01 >= 0.999999, d01 <= 1e-6, is_rev)) {
+		let ao01 = textureSampleLevel(ao_tex, depth_samp, uv01, 0.0).r;
+		let dz01 = abs(zC - ssao_comp_view_z(uv01, d01));
+		if (dz01 < best_dz) {
+			best_dz = dz01;
+			best_ao = ao01;
+		}
+		let ndz = dz01 / thresh;
+		if (ndz <= 2.5) {
+			let w = bw01 / (1.0 + 16.0 * ndz * ndz);
+			acc = acc + ao01 * w;
+			wsum = wsum + w;
+		}
+	}
+	// Tap 11
+	let d11 = textureSampleLevel(depth_tex, depth_samp, uv11, 0);
+	if (!select(d11 >= 0.999999, d11 <= 1e-6, is_rev)) {
+		let ao11 = textureSampleLevel(ao_tex, depth_samp, uv11, 0.0).r;
+		let dz11 = abs(zC - ssao_comp_view_z(uv11, d11));
+		if (dz11 < best_dz) {
+			best_dz = dz11;
+			best_ao = ao11;
+		}
+		let ndz = dz11 / thresh;
+		if (ndz <= 2.5) {
+			let w = bw11 / (1.0 + 16.0 * ndz * ndz);
+			acc = acc + ao11 * w;
+			wsum = wsum + w;
+		}
+	}
+
+	var ao = best_ao;
+	if (wsum > 1e-4) {
+		ao = acc / wsum;
+	}
 	return vec4<f32>(scene.rgb * ao, scene.a);
 }
 `
@@ -753,12 +883,20 @@ type BloomConfig struct {
 	SoftKnee float32
 	// Intensity scales the blurred glow added onto the scene color (>= 0). 0 leaves the scene unchanged.
 	Intensity float32
-	// Radius scales the separable Gaussian blur tap stride in texels (>= 0).
+	// Radius scales the separable Gaussian blur tap stride in texels (>= 0) when Mode is BloomModeGaussian.
 	Radius float32
-	// BlurPasses is the number of horizontal+vertical separable Gaussian iterations in [1, 8]. 0 defaults to 2.
+	// BlurPasses is the number of horizontal+vertical separable Gaussian iterations in [1, 8] when Mode is BloomModeGaussian. 0 defaults to 2.
 	BlurPasses int
-	// HalfRes runs bright extraction and Gaussian blur at half resolution (max(1, w/2) x max(1, h/2)) for wider soft halos at a quarter of the pixel cost.
+	// HalfRes runs bright extraction and Gaussian blur at half resolution (max(1, w/2) x max(1, h/2)) when Mode is BloomModeGaussian.
 	HalfRes bool
+	// Mode selects BloomModeGaussian (the zero-value default) or BloomModePyramid (progressive mip-chain 13-tap downsample + 3x3 tent upsample).
+	Mode BloomMode
+	// MipLevels is the number of pyramid downsample levels in [1, 8] when Mode is BloomModePyramid (0 defaults to 5, covering 1/2 .. 1/32, clamped at runtime to usable viewport mips).
+	MipLevels int
+	// FilterRadius scales the 3x3 tent upsample filter footprint in texels in [0, 8] when Mode is BloomModePyramid (0 defaults to 1.0).
+	FilterRadius float32
+	// KarisAverage enables Karis luminance-weighted 5-group averaging on the first 13-tap downsample pass in BloomModePyramid to eliminate HDR specular firefly flickering.
+	KarisAverage bool
 }
 
 // DefaultBloomConfig returns balanced defaults for 3D bloom.
@@ -790,12 +928,29 @@ func (c BloomConfig) Validate() error {
 	if c.BlurPasses < 0 || c.BlurPasses > postMaxBloomBlurPasses {
 		return fmt.Errorf("%w: bloom BlurPasses %d must be in [0, %d]", ErrInvalidPostProcess, c.BlurPasses, postMaxBloomBlurPasses)
 	}
+	if c.Mode != BloomModeGaussian && c.Mode != BloomModePyramid {
+		return fmt.Errorf("%w: bloom Mode %d is invalid", ErrInvalidPostProcess, c.Mode)
+	}
+	if c.MipLevels < 0 || c.MipLevels > postMaxBloomMipLevels {
+		return fmt.Errorf("%w: bloom MipLevels %d must be in [0, %d]", ErrInvalidPostProcess, c.MipLevels, postMaxBloomMipLevels)
+	}
+	if !finite(c.FilterRadius) || c.FilterRadius < 0 || c.FilterRadius > postMaxBloomFilterRadius {
+		return fmt.Errorf("%w: bloom FilterRadius %v must be finite and in [0, %v]", ErrInvalidPostProcess, c.FilterRadius, postMaxBloomFilterRadius)
+	}
 	return nil
 }
 
 func (c BloomConfig) normalized() BloomConfig {
 	if c.BlurPasses == 0 {
 		c.BlurPasses = 2
+	}
+	if c.Mode == BloomModePyramid {
+		if c.MipLevels == 0 {
+			c.MipLevels = postDefaultBloomMipLevels
+		}
+		if c.FilterRadius == 0 {
+			c.FilterRadius = postDefaultBloomFilterRadius
+		}
 	}
 	return c
 }
@@ -809,11 +964,14 @@ type BloomPassOptions struct {
 	OutputFormat gpu.TextureFormat // destination format; defaults to dev.SurfaceFormat() or FormatRGBA8Unorm
 	Retained     bool
 	Config       BloomConfig
+	// MaskTexture optionally provides a selective bloom mask texture; regions with max(R,G,B) == 0 are excluded from bloom extraction.
+	MaskTexture *gpu.Texture
 }
 
-// BloomPass executes bright-pixel extraction, separable 9-tap Gaussian blur across offscreen ping-pong render targets, and additive composition onto a destination target or swapchain.
+// BloomPass executes bright-pixel extraction, separable 9-tap Gaussian blur or progressive mip-chain pyramid blur (with optional Karis firefly suppression and selective bloom mask), and additive composition onto a destination target or swapchain.
 type BloomPass struct {
 	cx           *core.Scope
+	baseScope    *core.Scope
 	label        string
 	width        uint32
 	height       uint32
@@ -826,6 +984,8 @@ type BloomPass struct {
 
 	vb           *gpu.Buffer
 	linearSamp   *gpu.Sampler
+	whiteMaskTex *gpu.Texture // 1x1 white fallback for unmasked extraction
+	maskTex      *gpu.Texture // caller-provided optional selective bloom mask
 	extractBuf   *gpu.Buffer
 	horizBlurBuf *gpu.Buffer
 	vertBlurBuf  *gpu.Buffer
@@ -845,10 +1005,14 @@ type BloomPass struct {
 	horizBlurBG *gpu.BindGroup // reads pingRT
 	vertBlurBG  *gpu.BindGroup // reads pongRT
 
-	cachedExtractTex *gpu.Texture
-	cachedExtractBG  *gpu.BindGroup
-	cachedCompTex    *gpu.Texture
-	cachedCompBG     *gpu.BindGroup
+	cachedExtractTex  *gpu.Texture
+	cachedExtractMask *gpu.Texture
+	cachedExtractBG   *gpu.BindGroup
+	cachedCompTex     *gpu.Texture
+	cachedCompGlow    *gpu.Texture
+	cachedCompBG      *gpu.BindGroup
+
+	pyr bloomPyrState
 
 	extractLbl   string
 	blurHLbl     string
@@ -883,6 +1047,9 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 	if err := opts.Config.Validate(); err != nil {
 		return nil, err
 	}
+	if err := bloomValidateMaskTexture(opts.MaskTexture); err != nil {
+		return nil, err
+	}
 	colorFmt, err := postResolveColorFormat(opts.ColorFormat)
 	if err != nil {
 		return nil, err
@@ -891,8 +1058,11 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 	if err != nil {
 		return nil, err
 	}
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidPostProcess)
 	}
 	shaders, err := getPostBloomShaders()
 	if err != nil {
@@ -904,8 +1074,10 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 		label = "render3d.bloom"
 	}
 
+	baseScope := ownedChildScope(cx)
 	p := &BloomPass{
 		cx:           cx,
+		baseScope:    baseScope,
 		label:        label,
 		extractLbl:   label + ".extract",
 		blurHLbl:     label + ".blur.h",
@@ -917,51 +1089,75 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 		outputFormat: outFmt,
 		retained:     opts.Retained,
 		cfg:          opts.Config.normalized(),
+		maskTex:      opts.MaskTexture,
 	}
 
-	if p.vb, err = createPostFullscreenVB(cx, dev, opts.Retained); err != nil {
-		_ = p.Close()
-		return nil, err
-	}
-	p.trackedBuffers.add(cx, GPUResource{Label: label + ".vb", Kind: GPUResourceBuffer, Bytes: p.vb.Size(), Owner: "post_process"})
-	if p.linearSamp, err = dev.CreateSampler(cx, gpu.SamplerDesc{
-		Label:        label + ".linear",
-		MinFilter:    gpu.FilterLinear,
-		MagFilter:    gpu.FilterLinear,
-		MipmapFilter: gpu.FilterLinear,
-		AddressU:     gpu.AddressClampToEdge,
-		AddressV:     gpu.AddressClampToEdge,
-		AddressW:     gpu.AddressClampToEdge,
-		Retained:     opts.Retained,
-	}); err != nil {
-		_ = p.Close()
-		return nil, err
-	}
-	mkUniform := func(name string, size uint64) (*gpu.Buffer, error) {
-		buf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
-			Label:    label + "." + name,
-			Size:     size,
-			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Retained: opts.Retained,
-		})
-		if err == nil {
-			p.trackedBuffers.add(cx, GPUResource{Label: label + "." + name, Kind: GPUResourceBuffer, Bytes: buf.Size(), Owner: "post_process"})
+	runInScope(baseScope, func() {
+		p.vb, err = createPostFullscreenVB(baseScope, dev, opts.Retained)
+		if err != nil {
+			return
 		}
-		return buf, err
-	}
-	if p.extractBuf, err = mkUniform("extract.u", postBloomExtractUniformSize); err != nil {
-		_ = p.Close()
-		return nil, err
-	}
-	if p.horizBlurBuf, err = mkUniform("blur.h.u", postBloomBlurUniformSize); err != nil {
-		_ = p.Close()
-		return nil, err
-	}
-	if p.vertBlurBuf, err = mkUniform("blur.v.u", postBloomBlurUniformSize); err != nil {
-		_ = p.Close()
-		return nil, err
-	}
-	if p.compBuf, err = mkUniform("comp.u", postBloomCompositeUniformSize); err != nil {
+		p.trackedBuffers.add(baseScope, GPUResource{Label: label + ".vb", Kind: GPUResourceBuffer, Bytes: p.vb.Size(), Owner: "post_process"})
+		p.linearSamp, err = dev.CreateSampler(baseScope, gpu.SamplerDesc{
+			Label:        label + ".linear",
+			MinFilter:    gpu.FilterLinear,
+			MagFilter:    gpu.FilterLinear,
+			MipmapFilter: gpu.FilterLinear,
+			AddressU:     gpu.AddressClampToEdge,
+			AddressV:     gpu.AddressClampToEdge,
+			AddressW:     gpu.AddressClampToEdge,
+			Retained:     opts.Retained,
+		})
+		if err != nil {
+			return
+		}
+		p.whiteMaskTex, err = dev.CreateTexture(baseScope, gpu.TextureDesc{
+			Label:     label + ".mask.fallback",
+			Dimension: gpu.Dim2D,
+			Width:     1,
+			Height:    1,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+			Retained:  opts.Retained,
+		})
+		if err != nil {
+			return
+		}
+		p.trackedBuffers.add(baseScope, GPUResource{
+			Label:  label + ".mask.fallback",
+			Kind:   GPUResourceTexture,
+			Bytes:  gpu.FormatRGBA8Unorm.ByteSize(1, 1),
+			Format: gpu.FormatRGBA8Unorm.String(),
+			Owner:  "post_process",
+		})
+		whitePx := [4]byte{255, 255, 255, 255}
+		dev.WriteTextureMip(p.whiteMaskTex, 0, 0, whitePx[:], 4)
+
+		mkUniform := func(name string, size uint64) (*gpu.Buffer, error) {
+			buf, uErr := dev.CreateBuffer(baseScope, gpu.BufferDesc{
+				Label:    label + "." + name,
+				Size:     size,
+				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+				Retained: opts.Retained,
+			})
+			if uErr == nil {
+				p.trackedBuffers.add(baseScope, GPUResource{Label: label + "." + name, Kind: GPUResourceBuffer, Bytes: buf.Size(), Owner: "post_process"})
+			}
+			return buf, uErr
+		}
+		if p.extractBuf, err = mkUniform("extract.u", postBloomExtractUniformSize); err != nil {
+			return
+		}
+		if p.horizBlurBuf, err = mkUniform("blur.h.u", postBloomBlurUniformSize); err != nil {
+			return
+		}
+		if p.vertBlurBuf, err = mkUniform("blur.v.u", postBloomBlurUniformSize); err != nil {
+			return
+		}
+		p.compBuf, err = mkUniform("comp.u", postBloomCompositeUniformSize)
+	})
+	if err != nil {
 		_ = p.Close()
 		return nil, err
 	}
@@ -974,63 +1170,77 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 		_ = p.Close()
 		return nil, err
 	}
+	if p.cfg.Mode == BloomModePyramid {
+		if err := p.ensurePyrMips(dev, false); err != nil {
+			_ = p.Close()
+			return nil, err
+		}
+	}
+	if baseScope != nil {
+		runInScope(baseScope, func() {
+			baseScope.Cleanup(func() {
+				_ = p.Close()
+			})
+		})
+	}
 	return p, nil
 }
 
 func (p *BloomPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) error {
-	nextScope := childScope(p.cx)
-	singleLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
-		Label: p.label + ".single",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
-		},
-	})
-	if err != nil {
-		disposeScope(nextScope)
-		return err
-	}
-	compLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
-		Label: p.label + ".comp",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
-		},
-	})
-	if err != nil {
-		_ = singleLayout.Close()
-		disposeScope(nextScope)
-		return err
-	}
-	extractPipe, err := createPostPipeline(nextScope, dev, p.label+".extract", shaders.bloomExtract, "fs_bloom_extract", singleLayout, p.colorFormat)
-	if err != nil {
-		_ = postCloseAll(singleLayout, compLayout)
-		disposeScope(nextScope)
-		return err
-	}
-	blurPipe, err := createPostPipeline(nextScope, dev, p.label+".blur", shaders.bloomBlur, "fs_bloom_blur", singleLayout, p.colorFormat)
-	if err != nil {
-		_ = postCloseAll(extractPipe, singleLayout, compLayout)
-		disposeScope(nextScope)
-		return err
-	}
-	compPipe, err := createPostPipeline(nextScope, dev, p.label+".comp", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.colorFormat)
-	if err != nil {
-		_ = postCloseAll(extractPipe, blurPipe, singleLayout, compLayout)
-		disposeScope(nextScope)
-		return err
-	}
-	var compOutPipe *gpu.Pipeline
-	if p.outputFormat != p.colorFormat {
-		compOutPipe, err = createPostPipeline(nextScope, dev, p.label+".comp.out", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.outputFormat)
+	nextScope := ownedChildScope(p.baseScope)
+	var (
+		singleLayout *gpu.BindGroupLayout
+		compLayout   *gpu.BindGroupLayout
+		extractPipe  *gpu.Pipeline
+		blurPipe     *gpu.Pipeline
+		compPipe     *gpu.Pipeline
+		compOutPipe  *gpu.Pipeline
+		err          error
+	)
+	runInScope(nextScope, func() {
+		singleLayout, err = dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
+			Label: p.label + ".single",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			},
+		})
 		if err != nil {
-			_ = postCloseAll(extractPipe, blurPipe, compPipe, singleLayout, compLayout)
-			disposeScope(nextScope)
-			return err
+			return
 		}
+		compLayout, err = dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
+			Label: p.label + ".comp",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			},
+		})
+		if err != nil {
+			return
+		}
+		extractPipe, err = createPostPipeline(nextScope, dev, p.label+".extract", shaders.bloomExtract, "fs_bloom_extract", compLayout, p.colorFormat)
+		if err != nil {
+			return
+		}
+		blurPipe, err = createPostPipeline(nextScope, dev, p.label+".blur", shaders.bloomBlur, "fs_bloom_blur", singleLayout, p.colorFormat)
+		if err != nil {
+			return
+		}
+		compPipe, err = createPostPipeline(nextScope, dev, p.label+".comp", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.colorFormat)
+		if err != nil {
+			return
+		}
+		if p.outputFormat != p.colorFormat {
+			compOutPipe, err = createPostPipeline(nextScope, dev, p.label+".comp.out", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.outputFormat)
+		}
+	})
+	if err != nil {
+		_ = postCloseAll(compOutPipe, compPipe, blurPipe, extractPipe, compLayout, singleLayout)
+		disposeScope(nextScope)
+		return err
 	}
 	p.trackedPipelines.release()
 	_ = postCloseAll(p.cachedExtractBG, p.cachedCompBG, p.horizBlurBG, p.vertBlurBG,
@@ -1043,48 +1253,63 @@ func (p *BloomPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) er
 	p.blurPipe = blurPipe
 	p.compPipe = compPipe
 	p.compOutPipe = compOutPipe
-	p.trackedPipelines.addPipeline(nextScope, p.label+".extract", "post_process")
-	p.trackedPipelines.addPipeline(nextScope, p.label+".blur", "post_process")
-	p.trackedPipelines.addPipeline(nextScope, p.label+".comp", "post_process")
-	if compOutPipe != nil {
-		p.trackedPipelines.addPipeline(nextScope, p.label+".comp.out", "post_process")
-	}
+	runInScope(nextScope, func() {
+		p.trackedPipelines.addPipeline(nextScope, p.label+".extract", "post_process")
+		p.trackedPipelines.addPipeline(nextScope, p.label+".blur", "post_process")
+		p.trackedPipelines.addPipeline(nextScope, p.label+".comp", "post_process")
+		if compOutPipe != nil {
+			p.trackedPipelines.addPipeline(nextScope, p.label+".comp.out", "post_process")
+		}
+	})
 	p.horizBlurBG = nil
 	p.vertBlurBG = nil
 	p.cachedExtractTex = nil
+	p.cachedExtractMask = nil
 	p.cachedExtractBG = nil
 	p.cachedCompTex = nil
+	p.cachedCompGlow = nil
 	p.cachedCompBG = nil
 	return nil
 }
 
 func (p *BloomPass) rebuildBlurBindGroups(dev *gpu.Device) error {
-	hBG, err := dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
-		Label:  p.label + ".blur.h",
-		Layout: p.singleLayout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: p.horizBlurBuf, Size: postBloomBlurUniformSize},
-			{Binding: 1, Texture: p.pingRT.Color},
-			{Binding: 2, Sampler: p.linearSamp},
-		},
+	var (
+		hBG, vBG *gpu.BindGroup
+		err      error
+	)
+	runInScope(p.baseScope, func() {
+		hBG, err = dev.CreateBindGroupDesc(p.baseScope, gpu.BindGroupDesc{
+			Label:  p.label + ".blur.h",
+			Layout: p.singleLayout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: p.horizBlurBuf, Size: postBloomBlurUniformSize},
+				{Binding: 1, Texture: p.pingRT.Color},
+				{Binding: 2, Sampler: p.linearSamp},
+			},
+		})
+		if err != nil {
+			return
+		}
+		vBG, err = dev.CreateBindGroupDesc(p.baseScope, gpu.BindGroupDesc{
+			Label:  p.label + ".blur.v",
+			Layout: p.singleLayout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: p.vertBlurBuf, Size: postBloomBlurUniformSize},
+				{Binding: 1, Texture: p.pongRT.Color},
+				{Binding: 2, Sampler: p.linearSamp},
+			},
+		})
 	})
 	if err != nil {
+		_ = postCloseAll(hBG, vBG)
 		return err
 	}
-	vBG, err := dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
-		Label:  p.label + ".blur.v",
-		Layout: p.singleLayout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: p.vertBlurBuf, Size: postBloomBlurUniformSize},
-			{Binding: 1, Texture: p.pongRT.Color},
-			{Binding: 2, Sampler: p.linearSamp},
-		},
-	})
-	if err != nil {
-		_ = hBG.Close()
-		return err
+	if p.horizBlurBG != nil {
+		p.retirePyr(bloomPyrRetired{bg: p.horizBlurBG})
 	}
-	_ = postCloseAll(p.horizBlurBG, p.vertBlurBG)
+	if p.vertBlurBG != nil {
+		p.retirePyr(bloomPyrRetired{bg: p.vertBlurBG})
+	}
 	p.horizBlurBG = hBG
 	p.vertBlurBG = vBG
 	return nil
@@ -1096,38 +1321,60 @@ func (p *BloomPass) allocTargets(dev *gpu.Device) error {
 		bw = max(1, bw/2)
 		bh = max(1, bh/2)
 	}
-	p.blurW, p.blurH = bw, bh
-
-	ping, err := dev.CreateRenderTarget(p.cx, gpu.RenderTargetDesc{
-		Label:       p.label + ".ping",
-		Width:       bw,
-		Height:      bh,
-		ColorFormat: p.colorFormat,
-		Retained:    p.retained,
+	var (
+		ping, pong *gpu.RenderTarget
+		err        error
+	)
+	runInScope(p.baseScope, func() {
+		ping, err = dev.CreateRenderTarget(p.baseScope, gpu.RenderTargetDesc{
+			Label:       p.label + ".ping",
+			Width:       bw,
+			Height:      bh,
+			ColorFormat: p.colorFormat,
+			Retained:    p.retained,
+		})
+		if err != nil {
+			return
+		}
+		pong, err = dev.CreateRenderTarget(p.baseScope, gpu.RenderTargetDesc{
+			Label:       p.label + ".pong",
+			Width:       bw,
+			Height:      bh,
+			ColorFormat: p.colorFormat,
+			Retained:    p.retained,
+		})
 	})
 	if err != nil {
+		_ = postCloseAll(ping, pong)
 		return err
 	}
-	pong, err := dev.CreateRenderTarget(p.cx, gpu.RenderTargetDesc{
-		Label:       p.label + ".pong",
-		Width:       bw,
-		Height:      bh,
-		ColorFormat: p.colorFormat,
-		Retained:    p.retained,
-	})
-	if err != nil {
-		_ = ping.Close()
-		return err
+	if p.horizBlurBG != nil {
+		p.retirePyr(bloomPyrRetired{bg: p.horizBlurBG})
 	}
-	_ = postCloseAll(p.horizBlurBG, p.vertBlurBG, p.cachedCompBG, p.pingRT, p.pongRT)
+	if p.vertBlurBG != nil {
+		p.retirePyr(bloomPyrRetired{bg: p.vertBlurBG})
+	}
+	if p.cachedCompBG != nil {
+		p.retirePyr(bloomPyrRetired{bg: p.cachedCompBG})
+	}
+	if p.pingRT != nil {
+		p.retirePyr(bloomPyrRetired{rt: p.pingRT})
+	}
+	if p.pongRT != nil {
+		p.retirePyr(bloomPyrRetired{rt: p.pongRT})
+	}
 	p.trackedTargets.release()
-	p.trackedTargets.addRenderTarget(p.cx, p.label+".ping", "post_target", bw, bh, p.colorFormat, gpu.FormatUndefined, 1)
-	p.trackedTargets.addRenderTarget(p.cx, p.label+".pong", "post_target", bw, bh, p.colorFormat, gpu.FormatUndefined, 1)
+	runInScope(p.baseScope, func() {
+		p.trackedTargets.addRenderTarget(p.baseScope, p.label+".ping", "post_target", bw, bh, p.colorFormat, gpu.FormatUndefined, 1)
+		p.trackedTargets.addRenderTarget(p.baseScope, p.label+".pong", "post_target", bw, bh, p.colorFormat, gpu.FormatUndefined, 1)
+	})
+	p.blurW, p.blurH = bw, bh
 	p.pingRT = ping
 	p.pongRT = pong
 	p.horizBlurBG = nil
 	p.vertBlurBG = nil
 	p.cachedCompTex = nil
+	p.cachedCompGlow = nil
 	p.cachedCompBG = nil
 	return p.rebuildBlurBindGroups(dev)
 }
@@ -1140,7 +1387,7 @@ func (p *BloomPass) Config() BloomConfig {
 	return p.cfg
 }
 
-// SetConfig validates and updates the bloom parameters. Changing [BloomConfig.HalfRes] takes effect on the next [BloomPass.Resize] or [BloomPass.Apply].
+// SetConfig validates and updates the bloom parameters. Changing [BloomConfig.HalfRes], [BloomConfig.Mode], or [BloomConfig.MipLevels] takes effect on the next [BloomPass.Resize] or [BloomPass.Apply].
 func (p *BloomPass) SetConfig(cfg BloomConfig) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: bloom pass is not valid", ErrInvalidPostProcess)
@@ -1150,6 +1397,47 @@ func (p *BloomPass) SetConfig(cfg BloomConfig) error {
 	}
 	p.cfg = cfg.normalized()
 	return nil
+}
+
+// SetMaskTexture sets (or clears when mask is nil) the optional selective bloom
+// mask texture used by [BloomPass.Apply]. Pixels where max(R, G, B) == 0 are
+// excluded from bloom extraction.
+func (p *BloomPass) SetMaskTexture(mask *gpu.Texture) error {
+	if p == nil || p.closed {
+		return fmt.Errorf("%w: bloom pass is not valid", ErrInvalidPostProcess)
+	}
+	if err := bloomValidateMaskTexture(mask); err != nil {
+		return err
+	}
+	p.maskTex = mask
+	return nil
+}
+
+// MaskTexture returns the currently configured selective bloom mask texture, or nil.
+func (p *BloomPass) MaskTexture() *gpu.Texture {
+	if p == nil || p.closed {
+		return nil
+	}
+	return p.maskTex
+}
+
+// MipLevelCount returns the active pyramid mip level count (0 when Mode is BloomModeGaussian or no pyramid targets have been allocated yet).
+func (p *BloomPass) MipLevelCount() int {
+	if p == nil || p.closed || p.cfg.Mode != BloomModePyramid {
+		return 0
+	}
+	return len(p.pyr.downRT)
+}
+
+// BeginFrame resets the pyramid dynamic uniform ring cursor and releases any
+// GPU targets, buffers, or bind groups retired during previous frames.
+func (p *BloomPass) BeginFrame() {
+	if p == nil || p.closed {
+		return
+	}
+	p.pyr.frameReset = true
+	p.pyr.ring.cursor = 0
+	_ = p.drainPyrRetired()
 }
 
 // Width returns the configured scene width in pixels.
@@ -1196,7 +1484,7 @@ func (p *BloomPass) ensureLive(dev *gpu.Device) error {
 	return p.rebuildBlurBindGroups(dev)
 }
 
-// Resize recreates the pass's offscreen blur render targets for a new scene size.
+// Resize recreates the pass's offscreen blur render targets (and pyramid mips when in BloomModePyramid) for a new scene size.
 func (p *BloomPass) Resize(dev *gpu.Device, width, height uint32) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: bloom pass is not valid", ErrInvalidPostProcess)
@@ -1204,15 +1492,16 @@ func (p *BloomPass) Resize(dev *gpu.Device, width, height uint32) error {
 	if err := postValidateSize(width, height); err != nil {
 		return err
 	}
-	if dev == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
 	wantBW, wantBH := width, height
 	if p.cfg.HalfRes {
 		wantBW = max(1, width/2)
 		wantBH = max(1, height/2)
 	}
-	if p.width == width && p.height == height && p.blurW == wantBW && p.blurH == wantBH && p.Valid() {
+	sameGaussian := p.width == width && p.height == height && p.blurW == wantBW && p.blurH == wantBH && p.Valid()
+	if sameGaussian && p.cfg.Mode != BloomModePyramid {
 		return nil
 	}
 	if !p.singleLayout.Valid() && p.retained {
@@ -1224,11 +1513,24 @@ func (p *BloomPass) Resize(dev *gpu.Device, width, height uint32) error {
 			return err
 		}
 	}
+	oldW, oldH := p.width, p.height
 	p.width, p.height = width, height
-	return p.allocTargets(dev)
+	if !sameGaussian {
+		if err := p.allocTargets(dev); err != nil {
+			p.width, p.height = oldW, oldH
+			return err
+		}
+	}
+	if p.cfg.Mode == BloomModePyramid {
+		if err := p.ensurePyrMips(dev, true); err != nil {
+			p.width, p.height = oldW, oldH
+			return err
+		}
+	}
+	return nil
 }
 
-// Apply runs bright extraction, separable blur, and additive composite from srcColor into dstColor. A nil dstColor writes to the swapchain in OutputFormat, and a texture dstColor must be in ColorFormat or OutputFormat. Every texture must have the pass size and dstColor cannot also be an input; otherwise Apply returns an error wrapping [ErrInvalidPostProcess].
+// Apply runs bright extraction, Gaussian or mip-pyramid blur (using any selective mask configured via [BloomPass.SetMaskTexture]), and additive composite from srcColor into dstColor. A nil dstColor writes to the swapchain in OutputFormat, and a texture dstColor must be in ColorFormat or OutputFormat. Every texture must have the pass size and dstColor cannot also be an input; otherwise Apply returns an error wrapping [ErrInvalidPostProcess].
 func (p *BloomPass) Apply(dev *gpu.Device, rec RenderPassRecorder, srcColor, dstColor *gpu.Texture) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: bloom pass is not valid", ErrInvalidPostProcess)
@@ -1237,14 +1539,32 @@ func (p *BloomPass) Apply(dev *gpu.Device, rec RenderPassRecorder, srcColor, dst
 	if err != nil {
 		return err
 	}
-	return p.applyTo(dev, rec, srcColor, dstColor, dstFmt)
+	return p.applyToWithMask(dev, rec, srcColor, p.maskTex, dstColor, dstFmt)
+}
+
+// ApplyWithMask runs bloom from srcColor into dstColor using an explicit selective
+// bloom mask texture (nil disables masking for this call). Regions where the mask's
+// max(R, G, B) is 0 do not contribute to bloom glow.
+func (p *BloomPass) ApplyWithMask(dev *gpu.Device, rec RenderPassRecorder, srcColor, maskTex, dstColor *gpu.Texture) error {
+	if p == nil || p.closed {
+		return fmt.Errorf("%w: bloom pass is not valid", ErrInvalidPostProcess)
+	}
+	dstFmt, err := postDestFormat(dstColor, p.colorFormat, p.outputFormat)
+	if err != nil {
+		return err
+	}
+	return p.applyToWithMask(dev, rec, srcColor, maskTex, dstColor, dstFmt)
 }
 
 func (p *BloomPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, dstColor *gpu.Texture, dstFmt gpu.TextureFormat) error {
+	return p.applyToWithMask(dev, rec, srcColor, p.maskTex, dstColor, dstFmt)
+}
+
+func (p *BloomPass) applyToWithMask(dev *gpu.Device, rec RenderPassRecorder, srcColor, maskTex, dstColor *gpu.Texture, dstFmt gpu.TextureFormat) error {
 	pushDebugGroup(rec, "render3d.post.bloom")
 	defer popDebugGroup(rec)
-	if dev == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
 	if err := p.ensureLive(dev); err != nil {
 		return err
@@ -1258,9 +1578,20 @@ func (p *BloomPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 	if dstColor != nil && !dstColor.Valid() {
 		return fmt.Errorf("%w: invalid destination texture", ErrInvalidPostProcess)
 	}
+	if err := bloomValidateMaskTexture(maskTex); err != nil {
+		return err
+	}
+	if maskTex != nil && dstColor != nil && maskTex == dstColor {
+		return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
+	}
 	if err := postCheckInputs(p.width, p.height, srcColor, nil, dstColor); err != nil {
 		return err
 	}
+
+	if p.cfg.Mode == BloomModePyramid {
+		return p.applyPyramid(dev, rec, srcColor, maskTex, dstColor, dstFmt)
+	}
+
 	// Ensure half-res/full-res internal targets match current config.
 	wantBW, wantBH := p.width, p.height
 	if p.cfg.HalfRes {
@@ -1276,6 +1607,11 @@ func (p *BloomPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 	// Upload uniforms (each pass reads its own dedicated uniform buffer, skipping unchanged writes in steady state).
 	postPutFloat32(p.extractBufS[:], 0, p.cfg.Threshold)
 	postPutFloat32(p.extractBufS[:], 4, p.cfg.SoftKnee)
+	var maskFlag float32
+	if maskTex != nil {
+		maskFlag = 1
+	}
+	postPutFloat32(p.extractBufS[:], 8, maskFlag)
 
 	stepX := p.cfg.Radius / float32(p.blurW)
 	stepY := p.cfg.Radius / float32(p.blurH)
@@ -1307,39 +1643,62 @@ func (p *BloomPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 	p.lastEpoch = epoch
 	p.uniUploaded = true
 
-	if p.cachedExtractTex != srcColor || !p.cachedExtractBG.Valid() {
-		bg, err := dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
-			Label:  p.label + ".extract.bg",
-			Layout: p.singleLayout,
-			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Buffer: p.extractBuf, Size: postBloomExtractUniformSize},
-				{Binding: 1, Texture: srcColor},
-				{Binding: 2, Sampler: p.linearSamp},
-			},
+	boundMask := maskTex
+	if boundMask == nil {
+		boundMask = p.whiteMaskTex
+	}
+	if p.cachedExtractTex != srcColor || p.cachedExtractMask != boundMask || !p.cachedExtractBG.Valid() {
+		var (
+			bg  *gpu.BindGroup
+			err error
+		)
+		runInScope(p.baseScope, func() {
+			bg, err = dev.CreateBindGroupDesc(p.baseScope, gpu.BindGroupDesc{
+				Label:  p.label + ".extract.bg",
+				Layout: p.compLayout,
+				Entries: []gpu.BindGroupEntry{
+					{Binding: 0, Buffer: p.extractBuf, Size: postBloomExtractUniformSize},
+					{Binding: 1, Texture: srcColor},
+					{Binding: 2, Texture: boundMask},
+					{Binding: 3, Sampler: p.linearSamp},
+				},
+			})
 		})
 		if err != nil {
 			return err
 		}
-		_ = postCloseAll(p.cachedExtractBG)
+		if p.cachedExtractBG != nil {
+			p.retirePyr(bloomPyrRetired{bg: p.cachedExtractBG})
+		}
 		p.cachedExtractTex = srcColor
+		p.cachedExtractMask = boundMask
 		p.cachedExtractBG = bg
 	}
-	if p.cachedCompTex != srcColor || !p.cachedCompBG.Valid() {
-		bg, err := dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
-			Label:  p.label + ".comp.bg",
-			Layout: p.compLayout,
-			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Buffer: p.compBuf, Size: postBloomCompositeUniformSize},
-				{Binding: 1, Texture: srcColor},
-				{Binding: 2, Texture: p.pingRT.Color},
-				{Binding: 3, Sampler: p.linearSamp},
-			},
+	if p.cachedCompTex != srcColor || p.cachedCompGlow != p.pingRT.Color || !p.cachedCompBG.Valid() {
+		var (
+			bg  *gpu.BindGroup
+			err error
+		)
+		runInScope(p.baseScope, func() {
+			bg, err = dev.CreateBindGroupDesc(p.baseScope, gpu.BindGroupDesc{
+				Label:  p.label + ".comp.bg",
+				Layout: p.compLayout,
+				Entries: []gpu.BindGroupEntry{
+					{Binding: 0, Buffer: p.compBuf, Size: postBloomCompositeUniformSize},
+					{Binding: 1, Texture: srcColor},
+					{Binding: 2, Texture: p.pingRT.Color},
+					{Binding: 3, Sampler: p.linearSamp},
+				},
+			})
 		})
 		if err != nil {
 			return err
 		}
-		_ = postCloseAll(p.cachedCompBG)
+		if p.cachedCompBG != nil {
+			p.retirePyr(bloomPyrRetired{bg: p.cachedCompBG})
+		}
 		p.cachedCompTex = srcColor
+		p.cachedCompGlow = p.pingRT.Color
 		p.cachedCompBG = bg
 	}
 
@@ -1357,6 +1716,7 @@ func (p *BloomPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 	// 3. Additive composite -> dstColor (or swapchain).
 	pipe := postPickPipeline(dstFmt, p.colorFormat, p.compPipe, p.compOutPipe)
 	drawPostFullscreenScratch(rec, p.compLbl, dstColor, pipe, p.cachedCompBG, p.vb, &p.colorAtt)
+	p.pyr.frameReset = false
 	return nil
 }
 
@@ -1366,14 +1726,18 @@ func (p *BloomPass) Close() error {
 		return nil
 	}
 	p.closed = true
+	pyrErr := p.closePyramid()
 	p.trackedPipelines.release()
 	p.trackedTargets.release()
 	p.trackedBuffers.release()
 	p.cachedExtractTex = nil
+	p.cachedExtractMask = nil
 	p.cachedCompTex = nil
+	p.cachedCompGlow = nil
+	p.maskTex = nil
 	err := postCloseAll(
 		p.cachedExtractBG, p.cachedCompBG, p.horizBlurBG, p.vertBlurBG,
-		p.pingRT, p.pongRT,
+		p.pingRT, p.pongRT, p.whiteMaskTex,
 		p.extractPipe, p.blurPipe, p.compPipe, p.compOutPipe,
 		p.singleLayout, p.compLayout,
 		p.extractBuf, p.horizBlurBuf, p.vertBlurBuf, p.compBuf,
@@ -1381,7 +1745,9 @@ func (p *BloomPass) Close() error {
 	)
 	disposeScope(p.pipeScope)
 	p.pipeScope = nil
-	return err
+	disposeScope(p.baseScope)
+	p.baseScope = nil
+	return errors.Join(pyrErr, err)
 }
 
 // ============================================================================
@@ -1600,6 +1966,7 @@ type SSAOPass struct {
 	linearSamp  *gpu.Sampler
 	ssaoBuf     *gpu.Buffer
 	blurBuf     *gpu.Buffer
+	compBuf     *gpu.Buffer
 
 	ssaoLayout *gpu.BindGroupLayout
 	blurLayout *gpu.BindGroupLayout
@@ -1621,6 +1988,7 @@ type SSAOPass struct {
 	cachedBlurBG    *gpu.BindGroup
 	cachedCompSrc   *gpu.Texture
 	cachedCompAO    *gpu.Texture
+	cachedCompDepth *gpu.Texture
 	cachedCompBG    *gpu.BindGroup
 
 	lastAO         *gpu.Texture
@@ -1722,6 +2090,16 @@ func NewSSAOPass(cx *core.Scope, dev *gpu.Device, opts SSAOPassOptions) (*SSAOPa
 		return nil, err
 	}
 	p.trackedBuffers.add(cx, GPUResource{Label: label + ".blur.u", Kind: GPUResourceBuffer, Bytes: p.blurBuf.Size(), Owner: "post_process"})
+	if p.compBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label:    label + ".comp.u",
+		Size:     postSSAOCompUniformSize,
+		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+		Retained: opts.Retained,
+	}); err != nil {
+		_ = p.Close()
+		return nil, err
+	}
+	p.trackedBuffers.add(cx, GPUResource{Label: label + ".comp.u", Kind: GPUResourceBuffer, Bytes: p.compBuf.Size(), Owner: "post_process"})
 
 	if err := p.buildPipelines(dev, shaders); err != nil {
 		_ = p.Close()
@@ -1765,9 +2143,12 @@ func (p *SSAOPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) err
 	compLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".comp.layout",
 		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 		},
 	})
 	if err != nil {
@@ -1827,6 +2208,7 @@ func (p *SSAOPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) err
 	p.cachedBlurBG = nil
 	p.cachedCompSrc = nil
 	p.cachedCompAO = nil
+	p.cachedCompDepth = nil
 	p.cachedCompBG = nil
 	return nil
 }
@@ -1881,6 +2263,7 @@ func (p *SSAOPass) allocTargets(dev *gpu.Device) error {
 	p.cachedBlurBG = nil
 	p.cachedCompSrc = nil
 	p.cachedCompAO = nil
+	p.cachedCompDepth = nil
 	p.cachedCompBG = nil
 	p.lastAO = rawRT.Color
 	return nil
@@ -2115,14 +2498,34 @@ func (p *SSAOPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, de
 	if err != nil {
 		return err
 	}
-	if p.cachedCompSrc != srcColor || p.cachedCompAO != aoTex || !p.cachedCompBG.Valid() {
+	proj, invProj := p.cfg.resolveMatrices(p.width, p.height)
+	var halfResFlag, revZFlag float32
+	if p.cfg.HalfRes {
+		halfResFlag = 1
+	}
+	if _, _, _, revZ := postClipPlanes(proj); revZ {
+		revZFlag = 1
+	}
+	var cData [postSSAOCompUniformSize]byte
+	postPutMat4(cData[:], 0, invProj)
+	postPutFloat32(cData[:], 64, float32(p.aoW))
+	postPutFloat32(cData[:], 68, float32(p.aoH))
+	postPutFloat32(cData[:], 72, p.cfg.DepthThreshold)
+	postPutFloat32(cData[:], 76, halfResFlag)
+	postPutFloat32(cData[:], 80, revZFlag)
+	dev.WriteBuffer(p.compBuf, 0, cData[:])
+
+	if p.cachedCompSrc != srcColor || p.cachedCompAO != aoTex || p.cachedCompDepth != depthTex || !p.cachedCompBG.Valid() {
 		bg, err := dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
 			Label:  p.label + ".comp.bg",
 			Layout: p.compLayout,
 			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Texture: srcColor},
-				{Binding: 1, Texture: aoTex},
-				{Binding: 2, Sampler: p.linearSamp},
+				{Binding: 0, Buffer: p.compBuf, Size: postSSAOCompUniformSize},
+				{Binding: 1, Texture: srcColor},
+				{Binding: 2, Texture: aoTex},
+				{Binding: 3, Texture: depthTex},
+				{Binding: 4, Sampler: p.linearSamp},
+				{Binding: 5, Sampler: p.nearestSamp},
 			},
 		})
 		if err != nil {
@@ -2131,6 +2534,7 @@ func (p *SSAOPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, de
 		_ = postCloseAll(p.cachedCompBG)
 		p.cachedCompSrc = srcColor
 		p.cachedCompAO = aoTex
+		p.cachedCompDepth = depthTex
 		p.cachedCompBG = bg
 	}
 	pipe := postPickPipeline(dstFmt, p.colorFormat, p.compPipe, p.compOutPipe)
@@ -2151,13 +2555,14 @@ func (p *SSAOPass) Close() error {
 	p.cachedBlurDepth = nil
 	p.cachedCompSrc = nil
 	p.cachedCompAO = nil
+	p.cachedCompDepth = nil
 	p.lastAO = nil
 	err := postCloseAll(
 		p.cachedSSAOBG, p.cachedBlurBG, p.cachedCompBG,
 		p.aoRawRT, p.aoBlurRT,
 		p.ssaoPipe, p.blurPipe, p.compPipe, p.compOutPipe,
 		p.ssaoLayout, p.blurLayout, p.compLayout,
-		p.ssaoBuf, p.blurBuf,
+		p.ssaoBuf, p.blurBuf, p.compBuf,
 		p.nearestSamp, p.linearSamp, p.vb,
 	)
 	disposeScope(p.pipeScope)
