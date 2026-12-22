@@ -28,6 +28,19 @@ const FormatVersion = 1
 // SchemaURL is where the JSON Schema of version 1 2D particle emitter definitions is published.
 const SchemaURL = "https://nsgo.games/schemas/particles.v1.json"
 
+// Load-time ceilings enforced by the 2D, 3D, and effect file loaders, JSON schemas, and editor.
+const (
+	// MaxParticlesLimit is the maximum live-particle cap accepted in a 2D or CPU 3D emitter definition,
+	// for fallbackMaxParticles and maxTotalParticles on 3D emitters, and for burst and sub-emitter counts.
+	MaxParticlesLimit = 100_000
+	// MaxGPUParticlesLimit is the maximum live-particle cap accepted in a 3D emitter definition with simulation: gpu.
+	MaxGPUParticlesLimit = 1_000_000
+	// MaxRateLimit is the maximum continuous emission rate (particles per second) accepted in a 2D or 3D emitter definition.
+	MaxRateLimit = 100_000
+	// MaxTrailPointsLimit is the maximum per-particle trail polyline vertex count accepted in a 2D or 3D emitter definition.
+	MaxTrailPointsLimit = 512
+)
+
 // Fixes the definition's errors give.
 const (
 	fixConfig   = "correct the emitter definition as https://nsgo.games/docs/particles/ describes it"
@@ -828,6 +841,9 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	if depth > 0 && doc.Version != 0 {
 		return Config{}, loaderr.Errorf(loaderr.Join(at, "version"), "remove version from the sub-emitter's config; only the top level has one", "particles: version is only allowed at the top level, not in a sub-emitter's config")
 	}
+	if err := validateConfigLimits2D(int(doc.MaxParticles), doc.Rate, time.Duration(doc.LifetimeMin), time.Duration(doc.LifetimeMax), at); err != nil {
+		return Config{}, err
+	}
 	space, err := parseSimulationSpace(doc.Space)
 	if err != nil {
 		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "space"), Problem: err.Error(), Expected: `"world" or "local"`, Fix: "set space to world or local, or remove it for world", Err: err}
@@ -1049,9 +1065,52 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	return cfg, nil
 }
 
+func validateConfigLimits2D(maxParticles int, rate float32, lifetimeMin, lifetimeMax time.Duration, at string) error {
+	if maxParticles < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "maxParticles"), fmt.Sprintf("set maxParticles to a whole number from 0 to %d (0 defaults to %d)", MaxParticlesLimit, defaultMaxParticles), "particles: maxParticles %d must not be negative", maxParticles)
+	}
+	if maxParticles > MaxParticlesLimit {
+		return loaderr.Errorf(loaderr.Join(at, "maxParticles"), fmt.Sprintf("set maxParticles to at most %d", MaxParticlesLimit), "particles: maxParticles %d exceeds limit %d", maxParticles, MaxParticlesLimit)
+	}
+	if !isBadFloat(rate) {
+		if rate < 0 {
+			return loaderr.Errorf(loaderr.Join(at, "rate"), fmt.Sprintf("set rate to a number from 0 to %d", MaxRateLimit), "particles: rate %g must not be negative", rate)
+		}
+		if rate > MaxRateLimit {
+			return loaderr.Errorf(loaderr.Join(at, "rate"), fmt.Sprintf("set rate to at most %d", MaxRateLimit), "particles: rate %g exceeds limit %d", rate, MaxRateLimit)
+		}
+	}
+	if lifetimeMin < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "lifetimeMin"), "set lifetimeMin to a non-negative duration such as \"300ms\" (0 defaults to 1s)", "particles: lifetimeMin %v must not be negative", lifetimeMin)
+	}
+	if lifetimeMax < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "lifetimeMax"), "set lifetimeMax to a non-negative duration such as \"700ms\" (0 defaults to lifetimeMin)", "particles: lifetimeMax %v must not be negative", lifetimeMax)
+	}
+	return nil
+}
+
 func validateConfigFeatures2D(cfg Config, at string) error {
+	if err := validateConfigLimits2D(cfg.MaxParticles, cfg.Rate, cfg.LifetimeMin, cfg.LifetimeMax, at); err != nil {
+		return err
+	}
 	if cfg.RateCurveDuration < 0 {
 		return loaderr.Errorf(loaderr.Join(at, "rateCurveDuration"), "set rateCurveDuration to a non-negative duration such as \"1s\"", "particles: rateCurveDuration %v must not be negative", cfg.RateCurveDuration)
+	}
+	if cfg.Trail != nil {
+		if cfg.Trail.MaxPoints < 0 {
+			return loaderr.Errorf(loaderr.Join(at, "trail", "maxPoints"), fmt.Sprintf("set maxPoints to a whole number from 0 to %d (0 defaults to %d)", MaxTrailPointsLimit, defaultTrailMaxPoints), "particles: trail maxPoints %d must not be negative", cfg.Trail.MaxPoints)
+		}
+		if cfg.Trail.MaxPoints > MaxTrailPointsLimit {
+			return loaderr.Errorf(loaderr.Join(at, "trail", "maxPoints"), fmt.Sprintf("set maxPoints to at most %d", MaxTrailPointsLimit), "particles: trail maxPoints %d exceeds limit %d", cfg.Trail.MaxPoints, MaxTrailPointsLimit)
+		}
+	}
+	for i, sub := range cfg.SubEmitters {
+		if sub.BurstCount < 0 {
+			return loaderr.Errorf(loaderr.Join(at, "subEmitters", i, "burstCount"), fmt.Sprintf("set burstCount to a whole number from 0 to %d", MaxParticlesLimit), "particles: sub-emitter burstCount %d must not be negative", sub.BurstCount)
+		}
+		if sub.BurstCount > MaxParticlesLimit {
+			return loaderr.Errorf(loaderr.Join(at, "subEmitters", i, "burstCount"), fmt.Sprintf("set burstCount to at most %d", MaxParticlesLimit), "particles: sub-emitter burstCount %d exceeds limit %d", sub.BurstCount, MaxParticlesLimit)
+		}
 	}
 	if cfg.ScaleMin < 0 {
 		return loaderr.Errorf(loaderr.Join(at, "scaleMin"), "set scaleMin to 0 or greater", "particles: scaleMin must not be negative")
@@ -1629,8 +1688,14 @@ func burstsToDoc(bursts []Burst, at string) ([]burstDoc, error) {
 		if b.Count < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", b.Count)
 		}
+		if b.Count > MaxParticlesLimit {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), fmt.Sprintf("set count to at most %d", MaxParticlesLimit), "particles: burst count %d exceeds limit %d", b.Count, MaxParticlesLimit)
+		}
 		if b.CountMax < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "use a non-negative whole number >= count", "particles: burst countMax %d must be non-negative", b.CountMax)
+		}
+		if b.CountMax > MaxParticlesLimit {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), fmt.Sprintf("set countMax to at most %d", MaxParticlesLimit), "particles: burst countMax %d exceeds limit %d", b.CountMax, MaxParticlesLimit)
 		}
 		if b.CountMax > 0 && b.CountMax < b.Count {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "set countMax >= count or 0 for a fixed count", "particles: burst countMax %d must not be less than count %d", b.CountMax, b.Count)
@@ -1665,8 +1730,14 @@ func burstsFromDoc(docs []burstDoc, at string) ([]Burst, error) {
 		if int(b.Count) < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", int(b.Count))
 		}
+		if int(b.Count) > MaxParticlesLimit {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), fmt.Sprintf("set count to at most %d", MaxParticlesLimit), "particles: burst count %d exceeds limit %d", int(b.Count), MaxParticlesLimit)
+		}
 		if int(b.CountMax) < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "use a non-negative whole number >= count", "particles: burst countMax %d must be non-negative", int(b.CountMax))
+		}
+		if int(b.CountMax) > MaxParticlesLimit {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), fmt.Sprintf("set countMax to at most %d", MaxParticlesLimit), "particles: burst countMax %d exceeds limit %d", int(b.CountMax), MaxParticlesLimit)
 		}
 		if int(b.CountMax) > 0 && int(b.CountMax) < int(b.Count) {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "set countMax >= count or 0 for a fixed count", "particles: burst countMax %d must not be less than count %d", int(b.CountMax), int(b.Count))
@@ -2214,7 +2285,10 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 			return nil, false, fmt.Errorf("particles: burst[%d] time %v must be non-negative", i, b.Time)
 		}
 		if b.Count < 0 {
-			return nil, false, fmt.Errorf("particles: burst[%d] count %d must be non-negative", i, b.Count)
+			return nil, false, loaderr.Errorf(loaderr.Join("", "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", b.Count)
+		}
+		if b.Count > MaxParticlesLimit {
+			return nil, false, loaderr.Errorf(loaderr.Join("", "bursts", i, "count"), fmt.Sprintf("set count to at most %d", MaxParticlesLimit), "particles: burst count %d exceeds limit %d", b.Count, MaxParticlesLimit)
 		}
 		if b.Interval < 0 {
 			return nil, false, fmt.Errorf("particles: burst[%d] interval %v must be non-negative", i, b.Interval)
@@ -3099,7 +3173,7 @@ func (s *particleYAMLScanner) parseBursts(parentIndent int) ([]Burst, bool) {
 					return false
 				}
 				n, ok := parseFastInt(v)
-				if !ok || n < 0 {
+				if !ok || n < 0 || n > MaxParticlesLimit {
 					return false
 				}
 				b.Count = n
@@ -3929,6 +4003,9 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 		return Config{}, false
 	}
 	if requireVersion && !seenVersion {
+		return Config{}, false
+	}
+	if validateConfigFeatures2D(cfg, "") != nil {
 		return Config{}, false
 	}
 	return cfg, true

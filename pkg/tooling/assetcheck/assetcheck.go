@@ -180,7 +180,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		tagsByRoot:      make(map[string]*projectTags),
 		schedulesByRoot: make(map[string]*projectSchedules),
 	}
-	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, soundFiles, musicFiles, labelStyleFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
+	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, soundFiles, musicFiles, labelStyleFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == "." {
@@ -211,6 +211,10 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 			animGraphFiles = append(animGraphFiles, p)
 		case strings.HasSuffix(name, ".animation.yaml"), strings.HasSuffix(name, ".animation.yml"):
 			animFiles = append(animFiles, p)
+		case strings.HasSuffix(name, ".particles.yaml"), strings.HasSuffix(name, ".particles.yml"):
+			particleFiles = append(particleFiles, p)
+		case strings.HasSuffix(name, ".particles3d.yaml"), strings.HasSuffix(name, ".particles3d.yml"):
+			particle3DFiles = append(particle3DFiles, p)
 		case strings.HasSuffix(name, ".sound.yaml"), strings.HasSuffix(name, ".sound.yml"):
 			soundFiles = append(soundFiles, p)
 		case strings.HasSuffix(name, ".music.yaml"), strings.HasSuffix(name, ".music.yml"):
@@ -366,6 +370,16 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 	}
 	for _, p := range yarnFiles {
 		c.checkYarn(p)
+	}
+	for _, p := range particleFiles {
+		if _, ok := c.particles[p]; !ok && !c.checked[p] {
+			c.loadParticles(p)
+		}
+	}
+	for _, p := range particle3DFiles {
+		if _, ok := c.particles3D[p]; !ok && !c.checked[p] {
+			c.checkParticles3DFile(p)
+		}
 	}
 	c.checkRefs()
 	return c.finish(), nil

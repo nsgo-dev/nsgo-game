@@ -45,10 +45,10 @@
       ]
     },
     "rate": {
-      "description": "Rate is how many particles emit per second during Update; 0 disables continuous emission.",
+      "description": "Rate is how many particles emit per second during Update (0 disables continuous emission; at most 100000).",
       "type": "number",
-      "minimum": -3.4028234663852886e+38,
-      "maximum": 3.4028234663852886e+38
+      "minimum": 0,
+      "maximum": 100000
     },
     "rateCurve": {
       "description": "RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.",
@@ -69,10 +69,10 @@
       }
     },
     "maxParticles": {
-      "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).",
+      "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000).",
       "type": "integer",
-      "minimum": -9223372036854776000,
-      "maximum": 9223372036854776000
+      "minimum": 0,
+      "maximum": 100000
     },
     "overflow": {
       "description": "Overflow controls what happens when emission reaches maxParticles: \"drop\" (default) or \"killOldest\".",
@@ -471,16 +471,16 @@
           "type": "string"
         },
         "count": {
-          "description": "Count is the minimum number of particles emitted on each firing.",
+          "description": "Count is the minimum number of particles emitted on each firing (at most 100000).",
           "type": "integer",
           "minimum": 0,
-          "maximum": 9223372036854776000
+          "maximum": 100000
         },
         "countMax": {
-          "description": "CountMax, when greater than count, picks a uniform random integer count in [count, countMax] inclusive on each firing.",
+          "description": "CountMax, when greater than count, picks a uniform random integer count in [count, countMax] inclusive on each firing (at most 100000).",
           "type": "integer",
           "minimum": 0,
-          "maximum": 9223372036854776000
+          "maximum": 100000
         },
         "cycles": {
           "description": "Cycles is how many times the burst fires (0 or 1 means once; negative repeats indefinitely every interval).",
@@ -607,10 +607,10 @@
           ]
         },
         "rate": {
-          "description": "Rate is how many particles emit per second during Update; 0 disables continuous emission.",
+          "description": "Rate is how many particles emit per second during Update (0 disables continuous emission; at most 100000).",
           "type": "number",
-          "minimum": -3.4028234663852886e+38,
-          "maximum": 3.4028234663852886e+38
+          "minimum": 0,
+          "maximum": 100000
         },
         "rateCurve": {
           "description": "RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.",
@@ -631,10 +631,10 @@
           }
         },
         "maxParticles": {
-          "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).",
+          "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000).",
           "type": "integer",
-          "minimum": -9223372036854776000,
-          "maximum": 9223372036854776000
+          "minimum": 0,
+          "maximum": 100000
         },
         "overflow": {
           "description": "Overflow controls what happens when emission reaches maxParticles: \"drop\" (default) or \"killOldest\".",
@@ -1133,10 +1133,10 @@
           ]
         },
         "burstCount": {
-          "description": "BurstCount is how many child particles to emit on each trigger event.",
+          "description": "BurstCount is how many child particles to emit on each trigger event (at most 100000).",
           "type": "integer",
-          "minimum": -9223372036854776000,
-          "maximum": 9223372036854776000
+          "minimum": 0,
+          "maximum": 100000
         },
         "inheritVelocity": {
           "description": "InheritVelocity multiplies parent velocity added to each spawned child particle.",
@@ -1160,10 +1160,10 @@
       "type": "object",
       "properties": {
         "maxPoints": {
-          "description": "MaxPoints caps the recorded polyline vertices per trail (defaults to 64 when 0).",
+          "description": "MaxPoints caps the recorded polyline vertices per trail (defaults to 64 when 0; at most 512).",
           "type": "integer",
-          "minimum": -9223372036854776000,
-          "maximum": 9223372036854776000
+          "minimum": 0,
+          "maximum": 512
         },
         "lifetime": {
           "description": "Lifetime is how long each trail vertex lives in seconds (defaults to 0.5 when 0).",

@@ -200,11 +200,12 @@ func TestConfigYAMLRoundTrip(t *testing.T) {
 
 func TestConfigYAMLExtremeValuesRoundTrip(t *testing.T) {
 	cfg := particles.Config{
-		LifetimeMin: time.Duration(math.MinInt64),
+		LifetimeMin: 0,
 		LifetimeMax: time.Duration(math.MaxInt64),
 		Seed:        math.MaxUint64,
-		Rate:        math.MaxFloat32,
+		Rate:        particles.MaxRateLimit,
 		SpeedMin:    math.SmallestNonzeroFloat32,
+		SpeedMax:    math.MaxFloat32,
 		FrameNames:  []string{"null", "~", "#hash", "true", "123", "", "a: b", "- dash", "multi\nline"},
 		Trail:       &particles.TrailConfig{Color: core.Color(0x000000ff), Texture: core.ImageSource{URI: "asset:x y.png"}},
 	}

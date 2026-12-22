@@ -525,11 +525,11 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 					},
 				},
 			},
-			numField("particles-rate", ed.T("particles.rate"), 0, 100000, 5,
+			numField("particles-rate", ed.T("particles.rate"), 0, float64(particles.MaxRateLimit), 5,
 				func() float64 { return float64(activeCfg().Rate) },
 				func(v float64) { ed.report(ed.SetParticleRate(float32(v))) },
 			),
-			numField("particles-max-particles", ed.T("particles.maxParticles"), 0, 100000, 16,
+			numField("particles-max-particles", ed.T("particles.maxParticles"), 0, float64(particles.MaxParticlesLimit), 16,
 				func() float64 { return float64(activeCfg().MaxParticles) },
 				func(v float64) { ed.report(ed.SetParticleMaxParticles(int(math.Round(v)))) },
 			),
@@ -586,7 +586,7 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 						ed.report(ed.SetParticleBurst(idx, b))
 					},
 				),
-				numField(fmt.Sprintf("particles-burst-count-%d", idx), ed.T("particles.burstCount"), 0, 10000, 1,
+				numField(fmt.Sprintf("particles-burst-count-%d", idx), ed.T("particles.burstCount"), 0, float64(particles.MaxParticlesLimit), 1,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.Bursts) {
@@ -848,7 +848,7 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 	}
 	if cfg.Trail != nil {
 		trailChildren = append(trailChildren,
-			numField("particles-trail-max-points", ed.T("particles.trailMaxPoints"), 0, 512, 4,
+			numField("particles-trail-max-points", ed.T("particles.trailMaxPoints"), 0, float64(particles.MaxTrailPointsLimit), 4,
 				func() float64 {
 					if tr := activeCfg().Trail; tr != nil {
 						return float64(tr.MaxPoints)
@@ -1010,7 +1010,7 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 						},
 					},
 				},
-				numField(fmt.Sprintf("particles-sub-burst-%d", idx), ed.T("particles.subBurstCount"), 0, 1000, 1,
+				numField(fmt.Sprintf("particles-sub-burst-%d", idx), ed.T("particles.subBurstCount"), 0, float64(particles.MaxParticlesLimit), 1,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.SubEmitters) {

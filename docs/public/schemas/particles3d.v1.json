@@ -19,10 +19,10 @@
       ]
     },
     "fallbackMaxParticles": {
-      "description": "FallbackMaxParticles caps a CPU fallback when simulation is \"gpu\".",
+      "description": "FallbackMaxParticles caps a CPU fallback when simulation is \"gpu\" (at most 100000).",
       "type": "integer",
       "minimum": 0,
-      "maximum": 9223372036854776000
+      "maximum": 100000
     },
     "position": {
       "description": "Position is the emitter's world-space origin.",
@@ -125,10 +125,10 @@
       ]
     },
     "rate": {
-      "description": "Rate is how many particles emit per second during Step; 0 disables continuous emission.",
+      "description": "Rate is how many particles emit per second during Step (0 disables continuous emission; at most 100000).",
       "type": "number",
-      "minimum": -3.4028234663852886e+38,
-      "maximum": 3.4028234663852886e+38
+      "minimum": 0,
+      "maximum": 100000
     },
     "rateCurve": {
       "description": "RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.",
@@ -142,10 +142,10 @@
       "type": "string"
     },
     "maxParticles": {
-      "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).",
+      "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000 for CPU and 1000000 for simulation: gpu).",
       "type": "integer",
       "minimum": 0,
-      "maximum": 9223372036854776000
+      "maximum": 1000000
     },
     "overflow": {
       "description": "Overflow controls what happens when emission reaches maxParticles: \"drop\" (default) or \"killOldest\".",
@@ -156,10 +156,10 @@
       ]
     },
     "maxTotalParticles": {
-      "description": "MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters.",
+      "description": "MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (at most 100000).",
       "type": "integer",
       "minimum": 0,
-      "maximum": 9223372036854776000
+      "maximum": 100000
     },
     "lifetimeMin": {
       "description": "LifetimeMin is the minimum particle lifetime as a Go duration string such as \"300ms\".",
@@ -665,10 +665,10 @@
           ]
         },
         "fallbackMaxParticles": {
-          "description": "FallbackMaxParticles caps a CPU fallback when simulation is \"gpu\".",
+          "description": "FallbackMaxParticles caps a CPU fallback when simulation is \"gpu\" (at most 100000).",
           "type": "integer",
           "minimum": 0,
-          "maximum": 9223372036854776000
+          "maximum": 100000
         },
         "position": {
           "description": "Position is the emitter's world-space origin.",
@@ -771,10 +771,10 @@
           ]
         },
         "rate": {
-          "description": "Rate is how many particles emit per second during Step; 0 disables continuous emission.",
+          "description": "Rate is how many particles emit per second during Step (0 disables continuous emission; at most 100000).",
           "type": "number",
-          "minimum": -3.4028234663852886e+38,
-          "maximum": 3.4028234663852886e+38
+          "minimum": 0,
+          "maximum": 100000
         },
         "rateCurve": {
           "description": "RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.",
@@ -788,10 +788,10 @@
           "type": "string"
         },
         "maxParticles": {
-          "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).",
+          "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000 for CPU and 1000000 for simulation: gpu).",
           "type": "integer",
           "minimum": 0,
-          "maximum": 9223372036854776000
+          "maximum": 1000000
         },
         "overflow": {
           "description": "Overflow controls what happens when emission reaches maxParticles: \"drop\" (default) or \"killOldest\".",
@@ -802,10 +802,10 @@
           ]
         },
         "maxTotalParticles": {
-          "description": "MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters.",
+          "description": "MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (at most 100000).",
           "type": "integer",
           "minimum": 0,
-          "maximum": 9223372036854776000
+          "maximum": 100000
         },
         "lifetimeMin": {
           "description": "LifetimeMin is the minimum particle lifetime as a Go duration string such as \"300ms\".",
@@ -1410,16 +1410,16 @@
           ]
         },
         "amount": {
-          "description": "Amount is how many child particles emit per trigger or constant tick (defaults to 1).",
+          "description": "Amount is how many child particles emit per trigger or constant tick (defaults to 1; at most 100000).",
           "type": "integer",
           "minimum": 0,
-          "maximum": 9223372036854776000
+          "maximum": 100000
         },
         "frequency": {
-          "description": "Frequency is the emission rate in Hz per live parent particle when mode is \"constant\".",
+          "description": "Frequency is the emission rate in Hz per live parent particle when mode is \"constant\" (at most 100000).",
           "type": "number",
           "minimum": 0,
-          "maximum": 3.4028234663852886e+38
+          "maximum": 100000
         },
         "inheritVelocity": {
           "description": "InheritVelocity multiplies parent world velocity added to each spawned child particle.",
@@ -1451,10 +1451,10 @@
           ]
         },
         "maxPoints": {
-          "description": "MaxPoints caps the recorded polyline vertices per particle trail (defaults to 32).",
+          "description": "MaxPoints caps the recorded polyline vertices per particle trail (defaults to 32; at most 512).",
           "type": "integer",
           "minimum": 0,
-          "maximum": 9223372036854776000
+          "maximum": 512
         },
         "lifetime": {
           "description": "Lifetime is how long each trail vertex lives as a Go duration string such as \"500ms\".",

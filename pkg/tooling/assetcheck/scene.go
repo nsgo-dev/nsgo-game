@@ -2191,8 +2191,27 @@ func (c *checker) loadParticles3D(p string) error {
 		return nil
 	}
 	_, err := particles.UnmarshalConfig3DYAML(data)
+	if err != nil {
+		err = loaderr.WithFile(err, p)
+	}
 	c.particles3D[p] = particles3DCacheEntry{err: err}
 	return err
+}
+
+func (c *checker) checkParticles3DFile(p string) {
+	if _, ok := c.particles3D[p]; ok {
+		return
+	}
+	data, ok := c.readFile(p)
+	if !ok {
+		c.particles3D[p] = particles3DCacheEntry{}
+		return
+	}
+	_, err := particles.UnmarshalConfig3DYAML(data)
+	c.particles3D[p] = particles3DCacheEntry{err: err}
+	if err != nil {
+		c.yamlError(p, data, err)
+	}
 }
 
 // particlesRef checks that an object's particle emitter or effect file exists and parses, that an atlas named for it exists and contains every frame its emitter definitions name, and that an effect's per-object params name declared parameters of the right type.
@@ -2347,6 +2366,7 @@ func (c *checker) loadEffect(p string) *particles.Effect {
 		}
 		q, ok := c.fileRef(p, yamlLine(&rootNode, []string{"emitters3d", strconv.Itoa(i), "file"}), root, em.File, "effect 3D emitter")
 		if ok {
+			c.checked[q] = true
 			if data3D, ok := c.readFile(q); ok {
 				if _, err := particles.UnmarshalConfig3DYAML(data3D); err != nil {
 					c.yamlError(q, data3D, err)

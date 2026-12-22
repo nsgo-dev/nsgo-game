@@ -14,8 +14,8 @@ type Emitter3DDoc struct {
 type Emitter3DFieldsDoc struct {
 	// Simulation selects the intended simulator metadata: "cpu" (default) or "gpu".
 	Simulation string `yaml:"simulation,omitempty" schema:"enum=cpu|gpu"`
-	// FallbackMaxParticles caps a CPU fallback when simulation is "gpu".
-	FallbackMaxParticles int `yaml:"fallbackMaxParticles,omitempty" schema:"minimum=0"`
+	// FallbackMaxParticles caps a CPU fallback when simulation is "gpu" (at most 100000).
+	FallbackMaxParticles int `yaml:"fallbackMaxParticles,omitempty" schema:"minimum=0,maximum=100000"`
 	// Position is the emitter's world-space origin.
 	Position *Vec3Doc `yaml:"position,omitempty"`
 	// Direction is the primary emission axis; defaults to +Y (0, 1, 0) when omitted.
@@ -42,18 +42,18 @@ type Emitter3DFieldsDoc struct {
 	StretchFactor float32 `yaml:"stretchFactor,omitempty"`
 	// Axis is the locked world up axis for "cylindrical" billboards.
 	Axis *Vec3Doc `yaml:"axis,omitempty"`
-	// Rate is how many particles emit per second during Step; 0 disables continuous emission.
-	Rate float32 `yaml:"rate,omitempty"`
+	// Rate is how many particles emit per second during Step (0 disables continuous emission; at most 100000).
+	Rate float32 `yaml:"rate,omitempty" schema:"minimum=0,maximum=100000"`
 	// RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.
 	RateCurve []FloatStopDoc `yaml:"rateCurve,omitempty"`
 	// RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as "1s".
 	RateCurveDuration time.Duration `yaml:"rateCurveDuration,omitempty"`
-	// MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).
-	MaxParticles int `yaml:"maxParticles,omitempty" schema:"minimum=0"`
+	// MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000 for CPU and 1000000 for simulation: gpu).
+	MaxParticles int `yaml:"maxParticles,omitempty" schema:"minimum=0,maximum=1000000"`
 	// Overflow controls what happens when emission reaches maxParticles: "drop" (default) or "killOldest".
 	Overflow string `yaml:"overflow,omitempty" schema:"enum=drop|killOldest"`
-	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters.
-	MaxTotalParticles int `yaml:"maxTotalParticles,omitempty" schema:"minimum=0"`
+	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (at most 100000).
+	MaxTotalParticles int `yaml:"maxTotalParticles,omitempty" schema:"minimum=0,maximum=100000"`
 	// LifetimeMin is the minimum particle lifetime as a Go duration string such as "300ms".
 	LifetimeMin time.Duration `yaml:"lifetimeMin,omitempty"`
 	// LifetimeMax is the maximum particle lifetime as a Go duration string such as "900ms".
@@ -324,8 +324,8 @@ type Turbulence3DDoc struct {
 type Trail3DDoc struct {
 	// Mode selects the trail geometry: "ribbon" (camera-facing strip) or "tube" (cylindrical mesh).
 	Mode string `yaml:"mode,omitempty" schema:"enum=ribbon|tube"`
-	// MaxPoints caps the recorded polyline vertices per particle trail (defaults to 32).
-	MaxPoints int `yaml:"maxPoints,omitempty" schema:"minimum=0"`
+	// MaxPoints caps the recorded polyline vertices per particle trail (defaults to 32; at most 512).
+	MaxPoints int `yaml:"maxPoints,omitempty" schema:"minimum=0,maximum=512"`
 	// Lifetime is how long each trail vertex lives as a Go duration string such as "500ms".
 	Lifetime time.Duration `yaml:"lifetime,omitempty"`
 	// MinDistance is the minimum world distance between consecutive trail points.
@@ -346,10 +346,10 @@ type Trail3DDoc struct {
 type SubEmitter3DDoc struct {
 	// Mode selects when child particles emit: "atStart", "atEnd", "atCollision" or "constant".
 	Mode string `yaml:"mode,omitempty" schema:"enum=atStart|atEnd|atCollision|constant"`
-	// Amount is how many child particles emit per trigger or constant tick (defaults to 1).
-	Amount int `yaml:"amount,omitempty" schema:"minimum=0"`
-	// Frequency is the emission rate in Hz per live parent particle when mode is "constant".
-	Frequency float32 `yaml:"frequency,omitempty" schema:"minimum=0"`
+	// Amount is how many child particles emit per trigger or constant tick (defaults to 1; at most 100000).
+	Amount int `yaml:"amount,omitempty" schema:"minimum=0,maximum=100000"`
+	// Frequency is the emission rate in Hz per live parent particle when mode is "constant" (at most 100000).
+	Frequency float32 `yaml:"frequency,omitempty" schema:"minimum=0,maximum=100000"`
 	// InheritVelocity multiplies parent world velocity added to each spawned child particle.
 	InheritVelocity float32 `yaml:"inheritVelocity,omitempty"`
 	// Config configures the child 3D emitter (without a version key).

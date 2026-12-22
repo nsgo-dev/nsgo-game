@@ -505,7 +505,7 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 				}
 				if n > 0 {
 					e.initRNG()
-					e.ensureCap()
+					e.ensureCap(len(e.particles) + n)
 					interpolate := !isLocal && e.hasPrevPos && n > 1 && (e.prevX != e.X || e.prevY != e.Y)
 					if interpolate {
 						dx := e.X - e.prevX
@@ -702,7 +702,7 @@ func (e *Emitter) burstWithParams(count int, ivx, ivy float32, checkLimit bool, 
 		}
 	}
 	e.initRNG()
-	e.ensureCap()
+	e.ensureCap(len(e.particles) + count)
 	ox, oy := e.X, e.Y
 	if p.HasPosition && !isBadFloat(p.X) && !isBadFloat(p.Y) {
 		ox, oy = p.X, p.Y
@@ -859,8 +859,8 @@ func (e *Emitter) Draw(d *core.Drawing) {
 	if e.Atlas != nil && !e.Atlas.Image.Empty() && len(e.particles) > 0 {
 		n := len(e.particles)
 		needVerts := n * 6
-		capWant := max(needVerts, e.maxParticles()*6)
 		if cap(e.vertices) < needVerts {
+			capWant := grownParticleCap(cap(e.vertices)/6, n, e.maxParticles()) * 6
 			e.vertices = make([]core.CanvasVertex, 0, capWant)
 		} else {
 			e.vertices = e.vertices[:0]
@@ -1080,13 +1080,41 @@ func (e *Emitter) initRNG() {
 	}
 }
 
-func (e *Emitter) ensureCap() {
-	capWant := e.maxParticles()
-	if cap(e.particles) < capWant {
-		next := make([]Particle, len(e.particles), capWant)
-		copy(next, e.particles)
-		e.particles = next
+const initialParticleCap = 64
+
+// grownParticleCap returns the next geometrically grown capacity for a particle slice that needs want elements up to limit.
+func grownParticleCap(curCap, want, limit int) int {
+	if want <= curCap {
+		return curCap
 	}
+	next := max(curCap, initialParticleCap)
+	for next < want {
+		if limit > 0 && next >= limit {
+			break
+		}
+		if limit > 0 && next > limit/2 {
+			next = limit
+			break
+		}
+		next *= 2
+	}
+	if limit > 0 && next > limit {
+		next = limit
+	}
+	if next < want {
+		next = want
+	}
+	return next
+}
+
+func (e *Emitter) ensureCap(want int) {
+	if cap(e.particles) >= want {
+		return
+	}
+	capWant := grownParticleCap(cap(e.particles), want, e.maxParticles())
+	next := make([]Particle, len(e.particles), capWant)
+	copy(next, e.particles)
+	e.particles = next
 }
 
 func (e *Emitter) flipbookFrames() []sprite.Frame {
