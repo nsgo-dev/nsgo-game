@@ -80,7 +80,10 @@ func ExtractCoverPoints(doc *SceneDoc) ([]ai.CoverPoint, error) {
 		for i := range objs {
 			o := &objs[i]
 			local := objectLocalAffine(o)
-			world := parentAffine.Mul(local)
+			world := local
+			if !o.TopLevel {
+				world = parentAffine.Mul(local)
+			}
 			worldZ := parentZ + o.PosZ
 
 			if raw, ok := o.Components[CoverPointComponentName]; ok {

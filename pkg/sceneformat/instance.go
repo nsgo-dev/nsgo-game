@@ -898,7 +898,7 @@ func (s *BuiltScene) teardownSubtree(bo *BuiltObject, layer *BuiltLayer, keepChi
 
 	s.materialed = removeBuiltObjectCompact(s.materialed, bo)
 
-	delete(s.onScreenPhysics, bo)
+	s.clearOnScreenPhysicsForObject(bo)
 	if n := s.notifierByObject[bo]; n != nil {
 		delete(s.notifierByObject, bo)
 		s.Notifiers = removeNotifierCompact(s.Notifiers, n)
@@ -1554,10 +1554,11 @@ func buildPrefixedInstanceDoc(doc *SceneDoc, prefix string, x, y float32, origID
 		}
 	}
 	root := ObjectDoc{
-		ID:       prefix,
-		X:        x,
-		Y:        y,
-		Children: kids,
+		ID:          prefix,
+		X:           x,
+		Y:           y,
+		ZAsRelative: true,
+		Children:    kids,
 	}
 	return root, conns
 }
@@ -2971,6 +2972,7 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 	slot.docs[0].ID = slot.ids[0]
 	slot.docs[0].X = x
 	slot.docs[0].Y = y
+	slot.docs[0].ZAsRelative = true
 	slot.docs[0].Children = slot.childBufs[0]
 
 	childPos := [64]int{}

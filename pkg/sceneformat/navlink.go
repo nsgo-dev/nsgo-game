@@ -230,7 +230,11 @@ func ExtractNavLinks2D(doc *SceneDoc) ([]pathfind.NavOffMeshLink, error) {
 	visit = func(objs []ObjectDoc, parentAffine math2d.Affine) error {
 		for i := range objs {
 			o := &objs[i]
-			world := parentAffine.Mul(objectLocalAffine(o))
+			local := objectLocalAffine(o)
+			world := local
+			if !o.TopLevel {
+				world = parentAffine.Mul(local)
+			}
 			if raw, ok := o.Components[NavLinkComponentName]; ok {
 				d, err := decodeNavLink(o.ID, raw)
 				if err != nil {

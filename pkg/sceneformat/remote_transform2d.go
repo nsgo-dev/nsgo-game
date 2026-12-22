@@ -112,27 +112,36 @@ func checkRemoteTransform2DCrossFields(objectID string, raw any) error {
 	return err
 }
 
-func validateRemoteTransform2DMap(objectID string, raw any, compPath []string, where string) error {
-	_, err := decodeRemoteTransform2D(objectID, raw)
-	if err == nil {
-		return nil
+func validateRemoteTransform2DMap(objectID string, raw any, compPath []string, where string, objectIDs map[string]struct{}) error {
+	spec, err := decodeRemoteTransform2D(objectID, raw)
+	if err != nil {
+		var ce *ComponentError
+		if errors.As(err, &ce) && ce.Field != "" {
+			return fieldErr(at(compPath, ce.Field), "sceneformat: %s component %q field %q: %s", where, RemoteTransform2DComponentName, ce.Field, ce.Msg)
+		}
+		return fieldErr(compPath, "sceneformat: %s component %q: %s", where, RemoteTransform2DComponentName, err.Error())
 	}
-	var ce *ComponentError
-	if errors.As(err, &ce) && ce.Field != "" {
-		return fieldErr(at(compPath, ce.Field), "sceneformat: %s component %q field %q: %s", where, RemoteTransform2DComponentName, ce.Field, ce.Msg)
+	if objectIDs != nil && spec.RemotePath != "" {
+		if _, exists := objectIDs[spec.RemotePath]; !exists {
+			return fieldErr(at(compPath, "remotePath"), "sceneformat: %s component %q field %q: unknown object %q in scene", where, RemoteTransform2DComponentName, "remotePath", spec.RemotePath)
+		}
 	}
-	return fieldErr(compPath, "sceneformat: %s component %q: %s", where, RemoteTransform2DComponentName, err.Error())
+	return nil
 }
 
-func validateRemoteTransform2DComponents(doc *SceneDoc, skipObjectComponents bool) error {
+func validateRemoteTransform2DComponents(doc *SceneDoc, objectIDs map[string]struct{}, skipObjectComponents bool) error {
 	if doc == nil {
 		return nil
+	}
+	var checkIDs map[string]struct{}
+	if !doc.RefersToScenes() {
+		checkIDs = objectIDs
 	}
 	if len(doc.Overrides) > 0 {
 		for _, id := range slices.Sorted(maps.Keys(doc.Overrides)) {
 			comps := doc.Overrides[id].Components
 			if raw, has := comps[RemoteTransform2DComponentName]; has {
-				if err := validateRemoteTransform2DMap(id, raw, []string{"overrides", id, "components", RemoteTransform2DComponentName}, fmt.Sprintf("override %q", id)); err != nil {
+				if err := validateRemoteTransform2DMap(id, raw, []string{"overrides", id, "components", RemoteTransform2DComponentName}, fmt.Sprintf("override %q", id), checkIDs); err != nil {
 					return err
 				}
 			}
@@ -146,7 +155,7 @@ func validateRemoteTransform2DComponents(doc *SceneDoc, skipObjectComponents boo
 			if !skipObjectComponents && o.Components != nil {
 				if raw, has := o.Components[RemoteTransform2DComponentName]; has {
 					where := fmt.Sprintf("layer %q object %q", layerName, o.ID)
-					if err := validateRemoteTransform2DMap(o.ID, raw, at(op, "components", RemoteTransform2DComponentName), where); err != nil {
+					if err := validateRemoteTransform2DMap(o.ID, raw, at(op, "components", RemoteTransform2DComponentName), where, checkIDs); err != nil {
 						return err
 					}
 				}
@@ -155,7 +164,7 @@ func validateRemoteTransform2DComponents(doc *SceneDoc, skipObjectComponents boo
 				for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
 					comps := o.Overrides[id].Components
 					if raw, has := comps[RemoteTransform2DComponentName]; has {
-						if err := validateRemoteTransform2DMap(id, raw, at(op, "overrides", id, "components", RemoteTransform2DComponentName), fmt.Sprintf("layer %q object %q override %q", layerName, o.ID, id)); err != nil {
+						if err := validateRemoteTransform2DMap(id, raw, at(op, "overrides", id, "components", RemoteTransform2DComponentName), fmt.Sprintf("layer %q object %q override %q", layerName, o.ID, id), nil); err != nil {
 							return err
 						}
 					}
@@ -346,22 +355,36 @@ func (s *BuiltScene) pushRemoteTransform2D(rt *BuiltRemoteTransform2D) {
 		} else {
 			pw := dst.Parent.World
 			if inv, ok := pw.Invert(); ok {
-				lp := inv.TransformPoint(math2d.V2(wx, wy))
-				wantX, wantY = lp.X, lp.Y
+				dwx, dwy, dwrot, dwsx, dwsy, dwSkewX, dwSkewY := decomposeSpriteTransform(dst.World)
+				tx, ty := dwx, dwy
+				if rt.UpdatePosition {
+					tx, ty = wx, wy
+				}
+				trot := dwrot
+				if rt.UpdateRotation {
+					trot = wrot
+				}
+				tsx, tsy := dwsx, dwsy
+				if rt.UpdateScale {
+					tsx, tsy = wsx, wsy
+				}
+				targetWorld := math2d.TRSSkew(math2d.V2(tx, ty), trot, math2d.V2(tsx, tsy), math2d.V2(dwSkewX, dwSkewY))
+				rel := inv.Mul(targetWorld)
+				wantX, wantY, wantRot, wantSX, wantSY, _, _ = decomposeSpriteTransform(rel)
 			} else {
 				wantX, wantY = wx-pw.Tx, wy-pw.Ty
-			}
-			_, _, prot, psx, psy, _, _ := decomposeSpriteTransform(pw)
-			if float64(pw.A)*float64(pw.D)-float64(pw.B)*float64(pw.C) < 0 {
-				wantRot = prot - wrot
-			} else {
-				wantRot = wrot - prot
-			}
-			if psx != 0 {
-				wantSX = wsx / psx
-			}
-			if psy != 0 {
-				wantSY = wsy / psy
+				_, _, prot, psx, psy, _, _ := decomposeSpriteTransform(pw)
+				if float64(pw.A)*float64(pw.D)-float64(pw.B)*float64(pw.C) < 0 {
+					wantRot = prot - wrot
+				} else {
+					wantRot = wrot - prot
+				}
+				if psx != 0 {
+					wantSX = wsx / psx
+				}
+				if psy != 0 {
+					wantSY = wsy / psy
+				}
 			}
 		}
 	}
@@ -383,8 +406,16 @@ func (s *BuiltScene) pushRemoteTransform2D(rt *BuiltRemoteTransform2D) {
 	}
 	if rt.UpdateScale && isFinite(wantSX) && isFinite(wantSY) {
 		if dod.EffectiveScaleX() != wantSX || dod.EffectiveScaleY() != wantSY {
-			dod.ScaleX = Float32(wantSX)
-			dod.ScaleY = Float32(wantSY)
+			if dod.ScaleX != nil {
+				*dod.ScaleX = wantSX
+			} else {
+				dod.ScaleX = Float32(wantSX)
+			}
+			if dod.ScaleY != nil {
+				*dod.ScaleY = wantSY
+			} else {
+				dod.ScaleY = Float32(wantSY)
+			}
 			changed = true
 		}
 	}
@@ -392,4 +423,19 @@ func (s *BuiltScene) pushRemoteTransform2D(rt *BuiltRemoteTransform2D) {
 		return
 	}
 	dst.Sync()
+	if s.Physics != nil {
+		syncPhysicsSubtree2D(s.Physics, dst)
+	}
+}
+
+func syncPhysicsSubtree2D(ps *PhysicsScene, bo *BuiltObject) {
+	if ps == nil || bo == nil || !bo.Active() {
+		return
+	}
+	ps.syncMovedObject2D(bo)
+	for _, c := range bo.Children {
+		if c != nil && (c.Doc == nil || !c.Doc.TopLevel) {
+			syncPhysicsSubtree2D(ps, c)
+		}
+	}
 }

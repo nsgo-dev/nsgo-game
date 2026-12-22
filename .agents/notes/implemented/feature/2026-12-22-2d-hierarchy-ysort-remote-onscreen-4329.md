@@ -32,7 +32,7 @@ Related: [2026-11-28-scene-onscreen-notifiers.md](2026-11-28-scene-onscreen-noti
 - Sorting uses a lexicographical `ysortKey` (`z`, segment list of `(group, hasY, y, anchor)`, `docOrder`):
   - Effective `WorldZ` always takes precedence over Y.
   - Under layer `YSort: true` or an ancestor `ObjectDoc.YSort: true`, nested `YSort: true` containers flatten into the same Y-sort group (matching Godot 4 `y_sort_enabled`), while `YSort: false` children anchor their descendants at the child's own baseline.
-  - `BuiltLayer.drawYSorted` interleaves all drawable kinds with `BuiltLayer.Map` Y-sort tile rows (`AppendYSortTiles` + `YSortDrawer`), keeping pre/post non-YSort tile layers ordered naturally and batching consecutive sprites sharing an atlas.
+  - `BuiltLayer.drawYSorted` and `BuiltLayer.drawYSortedWithBackBufferCopies` interleave all drawable kinds (splitting at active `BackBufferCopy` sorted positions) with `BuiltLayer.Map` Y-sort tile rows (`AppendYSortTiles` + `YSortDrawer`) and multi-YSort / `AltZ` bands. `CanvasGroup` and `ClipChildren` act as isolation boundaries in `objectYSortKeyFromRoot` and Y-sort their inner drawables via `drawSubtreeDrawables`. `TopLevel` detaches from ancestor Y-sort scopes under the layer.
   - `hitTestDetailed` evaluates the identical `ysortKey` and sorts by `-compareYSortKey`, keeping `HitTest` / `HitTestAll` in exact reverse draw order.
   - `needsYSort()` and `rebuildZOrder()` guard against manually corrupted cyclic `BuiltObject.Children` slices.
 
@@ -40,13 +40,13 @@ Related: [2026-11-28-scene-onscreen-notifiers.md](2026-11-28-scene-onscreen-noti
 
 - Registered built-in component with `version` (1), `remotePath` (`FieldObject`, so prefab/instance prefix rewriting via `prefixObjectFieldRefs` applies automatically even when `ComponentRegistry == nil`), `updatePosition`, `updateRotation`, `updateScale`, `useGlobalCoordinates`, and `enabled` (all defaulting to `true`).
 - Strict validation refuses unknown fields and self-targeting (`remotePath == object.ID`) with `*FieldError`.
-- `BuiltScene.SyncRemoteTransforms2D()` runs on `Build`, `Update`, `Step`, `Instantiate`, and `BuiltObject.Sync()` (via `syncSubtreeRemoteTransforms2D`), syncing enabled channels across layers with a per-scene `remoteSyncVisiting` cycle guard, handling mirrored parents on global-to-local decomposition, skipping redundant `dst.Sync()` when unchanged, and cleaning up cleanly on `Free`.
+- `BuiltScene.SyncRemoteTransforms2D()` runs on `Build`, `Update`, `Step`, `Instantiate`, and `BuiltObject.Sync()` (via `syncSubtreeRemoteTransforms2D`), syncing enabled channels across layers (decomposing `inv(parentWorld) * targetWorld` under non-uniformly scaled parents and syncing target 2D physics subtrees) with a per-scene `remoteSyncVisiting` cycle guard, skipping redundant `dst.Sync()` when unchanged, and cleaning up cleanly on `Free`.
 
-### Subtree `on_screen` enabler (`pkg/sceneformat/{onscreen,onscreen_physics,build,motion_behaviors,controller_behaviors,path_agent_crowd,sound,instance,datalayer}.go`)
+### Subtree `on_screen` enabler (`pkg/sceneformat/{onscreen,onscreen_physics,physics,build,motion_behaviors,controller_behaviors,path_agent_crowd,sound,instance,datalayer}.go`)
 
 - `on_screen` adds `subtree: bool` and extends `pause` (strictly enum-validated with `*FieldError`) to `"particles"`, `"skeleton"`, `"behaviors"`, `"controllers"`, `"path_follow"`, `"sound"`, and `"physics"`.
 - Instead of manual reference counts, `BuiltScene.onScreenPaused(bo, kind)` walks `bo -> Parent -> ...` checking `s.notifierByObject[cur]` (`cur == bo || n.Subtree`). This is allocation-free, immune to double-pausing under overlapping/nested notifiers, handles lazy evaluation before the first `Update`, and releases pauses immediately when a notifier is freed.
-- Physics pausing lives in a dedicated `pkg/sceneformat/onscreen_physics.go` file (`syncOnScreenPhysics`), saving/restoring dynamic `RigidBody` velocities (`RemoveBody`/`AddBody`/`Wake`), kinematic `Body` velocities, and trigger membership without modifying `physics.go`.
+- Physics pausing (`pkg/sceneformat/onscreen_physics.go` + `physics.go`) tracks paused state per `*physicsBinding2D`, removing/restoring `World2D` bodies, `Rigid2D` bodies (preserving velocities and waking on resume), kinematic velocities, and `World2D`/`Rigid2D` triggers via `RemoveTrigger`/`AddTrigger`, skipping paused bindings in `PhysicsScene.Step`, and pruning stale bindings across `Free` and `DataLayer` transitions.
 
 ## Alternatives considered
 

@@ -418,7 +418,7 @@ func (s *BuiltScene) syncPathAgentCrowdMembership(bo *BuiltObject, pa *pathAgent
 	if s == nil || pa == nil {
 		return
 	}
-	if !pa.isCrowdEligible(bo) {
+	if !pa.isCrowdEligible(bo) || s.onScreenPaused(bo, onScreenPauseControllers) {
 		s.detachPathAgentFromCrowd(pa)
 		return
 	}

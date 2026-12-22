@@ -2411,10 +2411,10 @@ func (ps *PhysicsScene) Step(dt time.Duration) {
 	}
 	ps.SyncSpriteColliders()
 
-	// 1. Step 2D kinematic bodies against solid 2D bodies (skipping bodies driven by platform controllers).
+	// 1. Step 2D kinematic bodies against solid 2D bodies (skipping bodies driven by platform controllers or paused by on_screen).
 	dtSec := float32(dt.Seconds())
 	for _, b2 := range ps.bindings2D {
-		if b2.bo.isDead() || b2.isTrigger || b2.characterDriven || b2.kind != "kinematic" || b2.body == nil {
+		if b2.bo.isDead() || b2.isTrigger || b2.characterDriven || b2.kind != "kinematic" || b2.body == nil || ps.isOnScreenPaused2D(b2) {
 			continue
 		}
 		ps.stepKinematic2D(b2, dtSec)
@@ -2424,7 +2424,7 @@ func (ps *PhysicsScene) Step(dt time.Duration) {
 	if len(ps.Rigid2D.Bodies) > 0 {
 		ps.Rigid2D.Step(dt)
 		for _, b2 := range ps.bindings2D {
-			if b2.bo.isDead() || b2.isTrigger || b2.kind != "dynamic" || b2.rigid == nil {
+			if b2.bo.isDead() || b2.isTrigger || b2.kind != "dynamic" || b2.rigid == nil || ps.isOnScreenPaused2D(b2) {
 				continue
 			}
 			b2.body.VX = b2.rigid.VX
@@ -2715,6 +2715,9 @@ func (ps *PhysicsScene) removeObject2D(objectID string) {
 		if b2.bo == nil || b2.bo.ID != objectID {
 			kept = append(kept, b2)
 			continue
+		}
+		if ps.Scene != nil {
+			ps.Scene.clearOnScreenPhysicsBinding(b2)
 		}
 		if b2.body != nil && ps.World2D != nil {
 			ps.World2D.Remove(b2.body)
@@ -3155,7 +3158,7 @@ func syncBuiltObject2D(bo *BuiltObject, wx, wy, wrot float32) {
 	if bo == nil || bo.Doc == nil {
 		return
 	}
-	if bo.Parent == nil {
+	if bo.Parent == nil || bo.Doc.TopLevel {
 		bo.Doc.X = wx
 		bo.Doc.Y = wy
 		bo.Doc.Rotation = wrot
@@ -3187,7 +3190,7 @@ func builtObjectWorldTransform3D(bo *BuiltObject) math3d.Transform {
 		return math3d.TransformIdentity()
 	}
 	local := ObjectLocalTransform3D(bo.Doc)
-	if bo.Parent == nil {
+	if bo.Parent == nil || bo.Doc.TopLevel {
 		return local
 	}
 	return composeTransform3D(builtObjectWorldTransform3D(bo.Parent), local)

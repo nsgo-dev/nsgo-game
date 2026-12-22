@@ -1692,7 +1692,11 @@ func ExtractSoundZones2D(doc *SceneDoc) []sound.Zone {
 	visit = func(objs []ObjectDoc, parent math2d.Affine) {
 		for i := range objs {
 			o := &objs[i]
-			world := parent.Mul(objectLocalAffine(o))
+			local := objectLocalAffine(o)
+			world := local
+			if !o.TopLevel {
+				world = parent.Mul(local)
+			}
 			if o.SoundZone != nil {
 				out = append(out, buildSoundZone2D(o, world))
 			}

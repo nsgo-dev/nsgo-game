@@ -683,11 +683,7 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 	}
 	if bo.clipActiveBuilt {
 		if fn != nil {
-			z := 0
-			if bo.Doc != nil {
-				z = bo.Doc.Z
-			}
-			bo.insertClipSelfDrawable(layerDrawable{z: z, customDraw: bo})
+			bo.insertClipSelfDrawable(layerDrawable{z: bo.WorldZ, customDraw: bo})
 		} else {
 			bo.clipSelfDrawables = removeCustomDrawable(bo.clipSelfDrawables, bo)
 			_, _, _, _, _, _, _, bo.clipSelfItems = groupLayerDrawables(bo.clipSelfDrawables)
@@ -702,11 +698,7 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 	}
 	if clipOwner := bo.Parent.enclosingClipChildren(); clipOwner != nil {
 		if fn != nil {
-			z := 0
-			if bo.Doc != nil {
-				z = bo.Doc.Z
-			}
-			clipOwner.insertClipChildDrawable(layerDrawable{z: z, customDraw: bo})
+			clipOwner.insertClipChildDrawable(layerDrawable{z: bo.WorldZ, customDraw: bo})
 		} else {
 			clipOwner.clipChildDrawables = removeCustomDrawable(clipOwner.clipChildDrawables, bo)
 			_, _, _, _, _, _, _, clipOwner.clipChildItems = groupLayerDrawables(clipOwner.clipChildDrawables)
@@ -722,11 +714,7 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 	// Find enclosing CanvasGroup ancestor if any, otherwise the containing BuiltLayer.
 	if cgOwner := bo.enclosingCanvasGroup(); cgOwner != nil {
 		if fn != nil {
-			z := 0
-			if bo.Doc != nil {
-				z = bo.Doc.Z
-			}
-			cgOwner.insertCanvasGroupDrawable(layerDrawable{z: z, customDraw: bo})
+			cgOwner.insertCanvasGroupDrawable(layerDrawable{z: bo.WorldZ, customDraw: bo})
 		} else {
 			cgOwner.cgDrawables = removeCustomDrawable(cgOwner.cgDrawables, bo)
 			_, _, _, _, _, _, _, cgOwner.cgDrawItems = groupLayerDrawables(cgOwner.cgDrawables)
@@ -742,11 +730,7 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 		return
 	}
 	if fn != nil {
-		z := 0
-		if bo.Doc != nil {
-			z = bo.Doc.Z
-		}
-		layer.insertDrawable(layerDrawable{z: z, customDraw: bo})
+		layer.insertDrawable(layerDrawable{z: bo.WorldZ, customDraw: bo})
 	} else {
 		layer.drawables = removeCustomDrawable(layer.drawables, bo)
 		layer.rebuildDrawablesFromSlice()
@@ -1028,7 +1012,7 @@ func (bo *BuiltObject) drawClipChildren(
 	mode := bo.effectiveClipChildren()
 	if mode != ClipChildrenOnly && mode != ClipChildrenAndDraw {
 		drawBuiltItems(d, bo.clipSelfItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
-		drawBuiltItems(d, bo.clipChildItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
+		bo.drawSubtreeDrawables(d, bo.clipChildDrawables, bo.clipChildItems, true, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
 		return
 	}
 
@@ -1048,7 +1032,7 @@ func (bo *BuiltObject) drawClipChildren(
 
 	depth := bo.clipDepth
 	if depth >= maxCompositingNestDepth {
-		drawBuiltItems(d, bo.clipChildItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
+		bo.drawSubtreeDrawables(d, bo.clipChildDrawables, bo.clipChildItems, true, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
 		return
 	}
 	bo.clipDepth = depth + 1
@@ -1100,7 +1084,7 @@ func (bo *BuiltObject) drawClipChildren(
 	if x0 != 0 || y0 != 0 {
 		childDraw.Translate(-x0, -y0)
 	}
-	drawBuiltItems(childDraw, bo.clipChildItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
+	bo.drawSubtreeDrawables(childDraw, bo.clipChildDrawables, bo.clipChildItems, true, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
 	childDraw.Save()
 	childDraw.SetComposite(core.CompositeDestinationIn)
 	childDraw.DrawImageIn(maskSrc, x0, y0, w, h)
@@ -1338,7 +1322,7 @@ func (bo *BuiltObject) drawCanvasGroup(
 
 	depth := bo.cgDepth
 	if depth >= maxCompositingNestDepth {
-		drawBuiltItems(d, bo.cgDrawItems, sceneScope, cullMask, lightFilter, 0, 1, false)
+		bo.drawSubtreeDrawables(d, bo.cgDrawables, bo.cgDrawItems, false, sceneScope, cullMask, lightFilter, 0, 1, false)
 		return
 	}
 	bo.cgDepth = depth + 1
@@ -1376,7 +1360,7 @@ func (bo *BuiltObject) drawCanvasGroup(
 			hasRect = rawRect.W > 0 && rawRect.H > 0
 		} else {
 			probe = core.NewDrawing(nil)
-			drawBuiltItems(probe, bo.cgDrawItems, sceneScope, cullMask, lightFilter, 0, 1, false)
+			bo.drawSubtreeDrawables(probe, bo.cgDrawables, bo.cgDrawItems, false, sceneScope, cullMask, lightFilter, 0, 1, false)
 			rawRect, hasRect = builtDrawingOpBounds(probe)
 		}
 		if !hasRect {
@@ -1393,14 +1377,14 @@ func (bo *BuiltObject) drawCanvasGroup(
 		if restore := suppressCulledSprites([]*BuiltObject{bo}, cullMask, lightFilter); restore != nil {
 			defer restore()
 		}
-		drawBuiltItems(offDraw, bo.cgDrawItems, sceneScope, cullMask, lightFilter, 0, 1, false)
+		bo.drawSubtreeDrawables(offDraw, bo.cgDrawables, bo.cgDrawItems, false, sceneScope, cullMask, lightFilter, 0, 1, false)
 	}
 	recordSubtree := func(offDraw *core.Drawing) {
 		if probe != nil && builtCanReplayDrawing(probe) {
 			builtReplayDrawing(offDraw, probe)
 			return
 		}
-		drawBuiltItems(offDraw, bo.cgDrawItems, sceneScope, cullMask, lightFilter, 0, 1, false)
+		bo.drawSubtreeDrawables(offDraw, bo.cgDrawables, bo.cgDrawItems, false, sceneScope, cullMask, lightFilter, 0, 1, false)
 	}
 
 	var src core.ImageSource
@@ -2482,6 +2466,13 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 	}
 
 	drawTilemaps := lightFilter != lightFilterUnlitOnly
+	if layer.needsYSort() {
+		return layer.drawYSortedWithBackBufferCopies(
+			curBuf, finalTarget, vw, vh, s.CacheScope, s.CullMask, lightFilter,
+			tintRGB, alpha, tinted, modActive, drawTilemaps, layerView,
+			applyLayerXform, emitSegment, bbcUses, remaining,
+		)
+	}
 	if drawTilemaps && layer.Map != nil && layer.Map.HasAltZ() {
 		// Interleave tilemap Z slices with object drawables around BackBufferCopy points.
 		if layer.Tilemap != nil {
