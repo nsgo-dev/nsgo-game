@@ -35,7 +35,7 @@ func TestCustomScenePreludeFitsWGSLLimit(t *testing.T) {
 	}
 }
 
-// TestSceneOutputFlags checks what the scene include tells a custom shader about the target, matching the built-in parts drawn into it: lit parts tone-map and encode on an RGBA8 target, tone-map only on an sRGB target, which encodes, and write linear color under LinearOutput; unlit parts encode without tone mapping unless the target encodes.
+// TestSceneOutputFlags checks what the scene include tells a custom shader about the target: lit parts tone-map and encode on an RGBA8 target, tone-map only on an sRGB target, which encodes, and write linear color under LinearOutput; unlit parts encode without tone mapping unless the target encodes.
 func TestSceneOutputFlags(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
