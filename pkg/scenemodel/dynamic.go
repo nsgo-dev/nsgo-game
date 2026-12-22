@@ -341,7 +341,8 @@ type partRecord struct {
 	morphExtraDirty bool
 	// morph is an unskinned part's morph targets over the base its Mesh held when the part was registered (partMorph), which its GPU morph mesh was built from and its morph aux buffers keep using, so the colored and outline passes draw the shape the shadow and depth passes do. It is nil for a part without targets or with a skin, which is posed from partMorph each time.
 	morph *render3d.MorphMesh
-	draw  partDraw
+	draw      partDraw
+	crossFade *crossFadeDraw
 	// lmMesh and lmMat are the handle's lightmap mesh and material the part draws with when draw.lm is set. lmMatOwn is true once this part has forked its own GPUMaterial so per-part edits do not leak to siblings sharing MaterialID.
 	lmMesh   *render3d.GPULightmapMesh
 	lmMat    *render3d.GPUMaterial
@@ -880,6 +881,10 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 func (r *Renderer) releasePart(pr *partRecord) {
 	r.releaseMToonPart(pr.part)
+	if pr.crossFade != nil {
+		_ = r.closeCrossFadeEntry(pr.crossFade)
+		pr.crossFade = nil
+	}
 	if pr.draw.lmDecals != nil {
 		_ = pr.draw.lmDecals.Close()
 		pr.draw.lmDecals = nil

@@ -234,11 +234,8 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	let spot_vis = sample_spot_shadow_atlas(in.world_pos, in.world_normal);

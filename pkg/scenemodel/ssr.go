@@ -69,6 +69,18 @@ fn ssr_visibility_dither_threshold(frag_xy: vec2<f32>) -> f32 {
 	return (b + 0.5) / 16.0;
 }
 
+fn ssr_visibility_dither_discard(vis_dissolve: u32, vis_y: u32, frag_xy: vec2<f32>) -> bool {
+	if (vis_dissolve == 0u) {
+		return false;
+	}
+	let threshold = ssr_visibility_dither_threshold(frag_xy);
+	if ((vis_y & 0x80000000u) != 0u) {
+		return threshold < 1.0 - f32(65535u - vis_dissolve) / 65535.0;
+	}
+	let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
+	return vis_fade <= threshold;
+}
+
 fn ssr_alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
 	let p = floor(frag_xy);
 	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
@@ -113,11 +125,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= ssr_visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && ssr_visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	var n = in.world_normal;
 	if (dot(n, n) > 1e-10) {
@@ -640,7 +649,11 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 			continue
 		}
 		pr := r.partRecordFor(rd.ID)
-		if pr == nil || pr.draw.group == nil {
+		if pr == nil {
+			continue
+		}
+		pd := r.partDrawFor(pr, rd)
+		if pd.group == nil {
 			continue
 		}
 		if int(rd.MaterialID) >= len(r.materials) || int(rd.MeshID) >= len(r.meshes) {
@@ -661,7 +674,7 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 			pass.SetPipeline(pipe)
 			lastPipe = pipe
 		}
-		pass.SetBindGroup(1, pr.draw.group)
+		pass.SetBindGroup(1, pd.group)
 		pass.SetBindGroup(2, mat.group)
 		pass.SetBindGroup(3, roughGroup)
 		mesh.gpu.Draw(pass)

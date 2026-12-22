@@ -332,29 +332,32 @@ func encodeDissolveU16(fade float32) uint32 {
 }
 
 // encodeDissolveU16Inverted encodes a fade factor for inverted Bayer dithering
-// as the exact 16-bit complement of encodeDissolveU16(1 - fade) so that for any
-// t in (0, 1), dissolve(1-t, false) + dissolve(t, true) == 65535 identically and
-// both shaders evaluate bit-identical cutoffs with zero holes or overlap (#4290).
+// directly from encodeDissolveU16(1 - fade) so that for any float32 t in (0, 1)
+// with primary fade 1-t and secondary fade t, dissolve(1-t, false) +
+// dissolve(t, true) == 65535 identically across every single float32 value
+// (zero rounding gaps, zero background holes, zero overlap) (#4290).
 func encodeDissolveU16Inverted(fade float32) uint32 {
 	if !finite(fade) || fade <= 0 || fade >= 1 {
 		return 0
 	}
-	kept := math.Round(float64(fade) * 65535.0)
-	if kept >= 65535 {
-		return 0
-	}
-	if kept <= 0 {
+	comp := float32(1) - fade
+	if comp >= 1 {
 		return 65535
 	}
-	return uint32(65535 - kept)
+	return 65535 - encodeDissolveU16(comp)
 }
 
 // encodeVisibilityDither packs the low 16-bit dissolve value and bit 31 invert
-// flag for visibility.y in [PBRDrawUniform] and [MaterialUniforms]. When invert
-// is false, the output is bit-identical to encodeDissolveU16(fade).
+// flag for visibility.y in [PBRDrawUniform] and [MaterialUniforms]. Bit 31 is
+// only set when the dissolve value is non-zero; when invert is false, the
+// output is bit-identical to encodeDissolveU16(fade).
 func encodeVisibilityDither(fade float32, invert bool) uint32 {
 	if invert {
-		return encodeDissolveU16Inverted(fade) | visibilityDitherInvertBit
+		d := encodeDissolveU16Inverted(fade)
+		if d == 0 {
+			return 0
+		}
+		return d | visibilityDitherInvertBit
 	}
 	return encodeDissolveU16(fade)
 }

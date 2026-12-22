@@ -552,11 +552,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u) {
-		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
-			discard;
-		}
+	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
+		discard;
 	}
 	var n = normalize(in.world_normal);
 	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
@@ -844,7 +841,11 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				continue
 			}
 			pr := r.partRecordFor(rd.ID)
-			if pr == nil || pr.draw.transGroup == nil || int(rd.MeshID) >= len(r.meshes) {
+			if pr == nil || int(rd.MeshID) >= len(r.meshes) {
+				continue
+			}
+			pd := r.partDrawFor(pr, rd)
+			if pd.transGroup == nil {
 				continue
 			}
 			mesh := r.meshes[rd.MeshID]
@@ -859,7 +860,7 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				curPipe = pipe
 				pass.SetPipeline(pipe)
 			}
-			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.transGroup)
+			pass.SetBindGroup(render3d.PBRDrawGroup, pd.transGroup)
 			mesh.gpu.Draw(pass)
 		}
 	}

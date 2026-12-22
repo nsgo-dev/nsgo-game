@@ -92,9 +92,14 @@ fn fs_main(in: MaterialVertexOut, @builtin(front_facing) front_facing: bool) -> 
 	if (material.visibility.z > 0u && base_color.a <= mat_alpha_hash(in.clip_pos.xy)) {
 		discard;
 	}
-	if (material.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(material.visibility.y, 65535u)) / 65535.0;
-		if (vis_fade <= mat_visibility_dither(in.clip_pos.xy)) {
+	let vis_dissolve = material.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_thresh = mat_visibility_dither(in.clip_pos.xy);
+		if ((material.visibility.y & 0x80000000u) != 0u) {
+			if (vis_thresh < 1.0 - f32(65535u - vis_dissolve) / 65535.0) {
+				discard;
+			}
+		} else if (1.0 - f32(vis_dissolve) / 65535.0 <= vis_thresh) {
 			discard;
 		}
 	}
