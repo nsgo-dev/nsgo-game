@@ -253,6 +253,30 @@ layers:
 	assertFloat32Near(t, "turned inverse inertia XY", tr.XY, 0, 1e-4)
 }
 
+// TestBody3DMassPropertyEditorDefaults builds a body3d whose mass fields hold the [0, 0, 0] defaults the editor's Add Component writes: it must build and keep the centre of mass and inertia derived from its colliders.
+func TestBody3DMassPropertyEditorDefaults(t *testing.T) {
+	_, ps := buildPhysicsFromYAML(t, `version: 2
+name: Editor defaults
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: derived
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 2 }
+          collider3d: { version: 1, shape: box, offsetY: 0.5 }
+      - id: defaults
+        x: 5
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 2, centerOfMass: [0, 0, 0], inertia: [0, 0, 0], inertiaRotation: [0, 0, 0] }
+          collider3d: { version: 1, shape: box, offsetY: 0.5 }
+`, nil)
+	want, got := ps.Bodies3D["derived"], ps.Bodies3D["defaults"]
+	if got.CenterOfMass != want.CenterOfMass || got.InvInertiaTensor != want.InvInertiaTensor || got.InvInertia != want.InvInertia {
+		t.Fatalf("body with zero mass fields: centre %v inverse inertia %v/%v, want the derived %v %v/%v", got.CenterOfMass, got.InvInertiaTensor, got.InvInertia, want.CenterOfMass, want.InvInertiaTensor, want.InvInertia)
+	}
+}
+
 func TestBody3DMassPropertyValidation(t *testing.T) {
 	for _, tc := range []struct{ body, field, substr string }{
 		{"{ version: 1, kind: dynamic, inertia: [1, 0, 1] }", "inertia", "must be > 0"},
@@ -341,5 +365,44 @@ layers:
 	slid := puck.Pos.X + 15
 	if want := float32(16 / (2 * 0.1 * 9.81)); math.Abs(float64(slid-want)) > 0.15*float64(want) {
 		t.Fatalf("ice puck slid %v m on rubber, want about %v m", slid, want)
+	}
+}
+
+// TestModelColliderNodesKeepMaterialCombineModes covers model collider nodes that only name a surface: collider extras cannot set static friction or combine modes, so each node's material takes them from the body's physics material.
+func TestModelColliderNodesKeepMaterialCombineModes(t *testing.T) {
+	for _, suffix := range []string{"boxcolonly", "colonly"} {
+		t.Run(suffix, func(t *testing.T) {
+			fsys := fstest.MapFS{
+				"models/road.gltf":           &fstest.MapFile{Data: roadGLTF(suffix, `{"collider": {"surface": %[2]q}}`)},
+				"materials/ice.physics.yaml": &fstest.MapFile{Data: []byte("type: physicsMaterial\nversion: 1\nfriction: 0.1\nstaticFriction: 0.4\nfrictionCombine: min\nrestitutionCombine: max\n")},
+			}
+			resolver := physics3DTestResolver{FSAssets: sceneformat.FSAssets{FS: fsys}, lib: resource.NewLibrary(fsys)}
+			ps := buildModelCollidersScene(t, resolver, sceneformat.ObjectDoc{
+				ID: "road", Model: "models/road.gltf",
+				Components: map[string]any{"body3d": map[string]any{"version": 1, "kind": "static", "material": "materials/ice.physics.yaml"}},
+			})
+			var mats []*physics3d.PhysicsMaterial
+			if tm := ps.TriMeshes3D["road"]; tm != nil {
+				mats = append(mats, tm.Materials...)
+			}
+			if b := ps.Bodies3D["road"]; b != nil {
+				for i := range b.Shape.Children {
+					mats = append(mats, b.ChildMaterial(i))
+				}
+			}
+			named := 0
+			for _, m := range mats {
+				if m == nil {
+					continue
+				}
+				named++
+				if m.Friction != 0.1 || m.StaticFriction != 0.4 || m.FrictionCombine != physics3d.CombineMin || m.RestitutionCombine != physics3d.CombineMax {
+					t.Fatalf("node material %q = %+v, want the body material's friction 0.1, static friction 0.4 and min/max combine modes", m.Name, *m)
+				}
+			}
+			if named != 2 {
+				t.Fatalf("found %d node materials, want the ice and gravel nodes'", named)
+			}
+		})
 	}
 }

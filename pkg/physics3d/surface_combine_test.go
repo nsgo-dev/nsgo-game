@@ -252,3 +252,47 @@ func TestParseCombineMode(t *testing.T) {
 		t.Fatal("ParseCombineMode accepted an unknown mode")
 	}
 }
+
+func TestPreSolveFrictionOverrideReplacesStaticFriction(t *testing.T) {
+	// Static friction 0.6 holds the box on the 25 degree slope until a PreSolve hook lowers the contact's friction to 0.2, which must then bound static friction too.
+	w := physics3d.NewWorld()
+	angle := 25 * math.Pi / 180
+	w.Gravity = physics3d.Vec3{X: float32(9.81 * math.Sin(angle)), Y: float32(-9.81 * math.Cos(angle))}
+	floor := physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 100, Y: 0.5, Z: 10}}), physics3d.Vec3{Y: -0.5})
+	floor.Friction, floor.StaticFriction = 0.3, 0.6
+	w.AddBody(floor)
+	box := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}), physics3d.Vec3{Y: 0.5}, 1)
+	box.LockRotation = true
+	box.LinearDamping = 0
+	box.Friction, box.StaticFriction = 0.3, 0.6
+	b := w.AddBody(box)
+	w.PreSolve = func(c *physics3d.PreSolveContact) { c.Friction = 0.2 }
+	for range 120 {
+		w.Step(surfaceStep)
+	}
+	if b.Pos.X < 1 {
+		t.Fatalf("box whose PreSolve hook set friction 0.2 slid %v m on a 25 degree slope, want it to slide", b.Pos.X)
+	}
+}
+
+func TestTriangleMaterialCombineMode(t *testing.T) {
+	// The floor's per-triangle material asks for frictionCombine min, so a box with friction 0.1 slides with 0.1 rather than the geometric mean sqrt(0.1).
+	type v3 = physics3d.Vec3
+	w := physics3d.NewWorld()
+	ice := &physics3d.PhysicsMaterial{Friction: 1, FrictionCombine: physics3d.CombineMin}
+	tm := physics3d.NewTriMeshColliderWithMaterials([]v3{{X: -100, Z: -10}, {X: -100, Z: 10}, {X: 100, Z: 10}, {X: 100, Z: -10}}, []uint32{0, 1, 2, 0, 2, 3}, []*physics3d.PhysicsMaterial{ice}, []uint16{0, 0})
+	tm.Friction = 1
+	w.AddTriMesh(tm)
+	box := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: v3{X: 0.5, Y: 0.5, Z: 0.5}}), v3{Y: 0.5}, 1)
+	box.LockRotation = true
+	box.LinearDamping = 0
+	box.Friction = 0.1
+	box.Vel = v3{X: 4}
+	b := w.AddBody(box)
+	for range 600 {
+		w.Step(surfaceStep)
+	}
+	if want := float32(16 / (2 * 0.1 * 9.81)); math.Abs(float64(b.Pos.X-want)) > 0.15*float64(want) {
+		t.Fatalf("box on a min-combine triangle material slid %v m, want about %v m", b.Pos.X, want)
+	}
+}

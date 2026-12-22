@@ -44,10 +44,18 @@ type Physics3DWorld struct {
 	Joints map[string]physics3d.Joint3D
 	// JointOrder lists the joint object IDs in the deterministic document order their joints were added to World.
 	JointOrder []string
+	// JointStaticIgnores maps a joint object ID to the static colliders its bodyA stopped colliding with because its bodyB names their object and collideConnected is false. When the joint breaks or is removed, re-enable each pair with World.AllowStaticCollision unless another joint still holds it, as scenemodel.Physics does.
+	JointStaticIgnores map[string]JointStaticIgnore3D
 	// Bindings lists every body and trigger binding in build order.
 	Bindings []Physics3DBinding
 	// Hitboxes lists, in build order, a body for each skin joint of an object's model with glTF collider nodes under it, for objects whose body3d keeps modelColliders on.
 	Hitboxes []Physics3DHitbox
+}
+
+// JointStaticIgnore3D is a joint's bodyA and the IDs of the static trimesh and heightfield colliders it does not collide with while the joint holds.
+type JointStaticIgnore3D struct {
+	Body        *physics3d.Body
+	ColliderIDs []int
 }
 
 // Physics3DHitbox is a body BuildPhysics3D made from the glTF collider nodes under one skin joint of an object's model, such as a capsule per limb named "<bone>-capsulecolonly". Those nodes leave the object's own body, which takes its shape from the model's other collider nodes or, with none, from collider3d's default. The body is a kinematic trigger: ray casts and overlap queries report it, but it never pushes the object's body or anything else. BuildPhysics3D places it where the joint rests; the caller moves it to the joint's animated world transform, as scenemodel.Physics does every step. Its shape is the nodes in the joint's frame, scaled as the joint and the object are when the world is built.
@@ -161,8 +169,14 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 			return nil, err
 		}
 		if j != nil {
-			for _, id := range ignored.ids {
-				w3.IgnoreStaticCollision(ignored.body, id)
+			if len(ignored.ids) > 0 {
+				for _, id := range ignored.ids {
+					w3.IgnoreStaticCollision(ignored.body, id)
+				}
+				if out.JointStaticIgnores == nil {
+					out.JointStaticIgnores = make(map[string]JointStaticIgnore3D)
+				}
+				out.JointStaticIgnores[pj.doc.ID] = JointStaticIgnore3D{Body: ignored.body, ColliderIDs: ignored.ids}
 			}
 			w3.AddJoint(j)
 			out.Joints[pj.doc.ID] = j

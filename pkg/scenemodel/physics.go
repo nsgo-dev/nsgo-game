@@ -51,6 +51,9 @@ type Physics struct {
 	onFixedGrid bool
 	checkpoints []physicsCheckpoint
 	hitboxes    []physicsHitbox
+
+	// jointIgnores holds the static collisions each joint disabled, so pruneBrokenJoints can re-enable them.
+	jointIgnores map[string]sceneformat.JointStaticIgnore3D
 }
 
 // physicsHitbox binds a hitbox body to the scene3d node of its joint.
@@ -197,6 +200,7 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 		fixedStep:    fixedStep,
 		bindings:     bindings,
 		jointOrder:   slices.Clone(built3D.JointOrder),
+		jointIgnores: built3D.JointStaticIgnores,
 		onFixedGrid:  true,
 	}
 	p.SyncHitboxes()
@@ -335,10 +339,12 @@ func (p *Physics) pruneBrokenJoints() {
 		}
 	}
 	kept := p.jointOrder[:0]
+	var released []string
 	for _, id := range p.jointOrder {
 		if j, ok := p.Joints[id]; ok {
 			if _, isBroken := broken[j]; isBroken {
 				delete(p.Joints, id)
+				released = append(released, id)
 				continue
 			}
 		}
@@ -346,6 +352,29 @@ func (p *Physics) pruneBrokenJoints() {
 	}
 	clear(p.jointOrder[len(kept):])
 	p.jointOrder = kept
+	p.releaseJointStaticIgnores(released)
+}
+
+// releaseJointStaticIgnores re-enables the static collisions the broken joints ids disabled, except pairs a joint still in jointOrder holds.
+func (p *Physics) releaseJointStaticIgnores(ids []string) {
+	for _, id := range ids {
+		ig, ok := p.jointIgnores[id]
+		if !ok {
+			continue
+		}
+		for _, colliderID := range ig.ColliderIDs {
+			held := false
+			for _, other := range p.jointOrder {
+				if o, ok := p.jointIgnores[other]; ok && o.Body == ig.Body && slices.Contains(o.ColliderIDs, colliderID) {
+					held = true
+					break
+				}
+			}
+			if !held {
+				p.World.AllowStaticCollision(ig.Body, colliderID)
+			}
+		}
+	}
 }
 
 func (p *Physics) syncBodiesToNodes() {
