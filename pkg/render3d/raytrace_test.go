@@ -50,6 +50,9 @@ func rtFloat16ToFloat32(h uint16) float32 {
 }
 
 func rtFloat32ToFloat16(f float32) uint16 {
+	if math.IsNaN(float64(f)) {
+		return 0x7E00
+	}
 	bits := math.Float32bits(f)
 	sign := uint16((bits >> 16) & 0x8000)
 	exp := int((bits>>23)&0xFF) - 127 + 15
@@ -1349,5 +1352,825 @@ func TestRayTracingUnsupportedFallbackSameEncoderAndScopeLifecycle(t *testing.T)
 	app.Settle()
 	if got := rtCountResources(); got != before {
 		t.Fatalf("leaked raytrace resources after outer scope disposal: got %d, want %d", got, before)
+	}
+}
+
+func TestRTDepthDerivedNormalsBorderSilhouetteAndDistantForwardZ(t *testing.T) {
+	before := rtCountResources()
+	const w, h uint32 = 16, 16
+	sr := gpu.NewSoftwareRenderer(int(w), int(h), gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// 1. Viewport border normal reconstruction (Normal == nil) on a vertical +Z wall:
+	//    Light points along -Z (toLight = +Z). If border pixels erroneously fell back to
+	//    (0, 1, 0), dot(normal, toLight) would be 0.0 (shadowed/dark). With valid in-bounds
+	//    neighbors, every perimeter pixel reconstructs +Z and reports lit (~1.0)!
+	camPos := math3d.Vec3{X: 0, Y: 0, Z: 4}
+	view := math3d.LookAt(camPos, math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{X: 0, Y: 1, Z: 0})
+	proj := math3d.Perspective(math.Pi/3, 1.0, 0.1, 100.0)
+	vp := proj.Mul(view)
+	invVP, _ := vp.Inverse()
+	invView, _ := view.Inverse()
+
+	wallMesh := rtQuadMeshXY(8, 8, 0, 1) // fills entire viewport
+	depthTex, normTex := rtRenderGBuffer(t, dev, w, h, vp, false, []rtDepthDraw{
+		{mesh: wallMesh, model: math3d.Mat4Identity()},
+	})
+	defer func() {
+		_ = depthTex.Close()
+		_ = normTex.Close()
+	}()
+
+	scene, err := render3d.NewRayTracingScene(nil, dev, render3d.RayTracingSceneOptions{Label: "border_rt"})
+	if err != nil {
+		t.Fatalf("NewRayTracingScene: %v", err)
+	}
+	defer func() { _ = scene.Close() }()
+	hWall, err := scene.RegisterMesh(wallMesh, render3d.RTBLASOptions{Label: "wall"})
+	if err != nil {
+		t.Fatalf("RegisterMesh: %v", err)
+	}
+	if _, err := scene.AddInstance(render3d.RTInstanceDesc{BLAS: hWall}); err != nil {
+		t.Fatalf("AddInstance: %v", err)
+	}
+
+	shadowPass, err := render3d.NewRTShadowPass(nil, dev, scene, render3d.RTShadowPassOptions{
+		Label: "border_shadow", Width: w, Height: h,
+	})
+	if err != nil {
+		t.Fatalf("NewRTShadowPass: %v", err)
+	}
+	defer func() { _ = shadowPass.Close() }()
+
+	enc := dev.BeginEncoder()
+	if err := scene.Build(enc); err != nil {
+		t.Fatalf("scene.Build: %v", err)
+	}
+	outTex, err := shadowPass.Execute(enc, render3d.RTShadowInput{
+		Scene:       scene,
+		Depth:       depthTex,
+		Normal:      nil, // force depth-derived normal reconstruction!
+		InvViewProj: invVP,
+		InvView:     invView,
+		CameraPos:   camPos,
+		Lights: []render3d.RTShadowLight{{
+			Kind:      render3d.RTShadowLightDirectional,
+			Direction: math3d.Vec3{X: 0, Y: 0, Z: -1}, // toLight = +Z
+		}},
+		SamplesPerPixel: 1,
+		Bias:            0.02,
+	})
+	if err != nil {
+		t.Fatalf("RTShadowPass border Execute: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	pix := rtReadRGBA16F(t, sr, outTex)
+	borderCoords := [][2]int{
+		{0, int(h / 2)},
+		{int(w - 1), int(h / 2)},
+		{int(w / 2), 0},
+		{int(w / 2), int(h - 1)},
+		{0, 0},
+		{int(w - 1), int(h - 1)},
+	}
+	for _, c := range borderCoords {
+		v := pix[c[1]*int(w)+c[0]][0]
+		if v < 0.9 {
+			t.Fatalf("border pixel (%d,%d) depth-derived normal failed: visibility=%.3f, want >= 0.9", c[0], c[1], v)
+		}
+	}
+
+	// 2. Infinite reversed-Z with a 1-pixel silhouette surrounded by sky (0.0):
+	//    Neighbors are sky (0.0); must not produce bogus world pos or NaN and must fall back to view-facing (+Z).
+	infProj := math3d.PerspectiveReversedZO(math.Pi/3, 1.0, 0.5, float32(math.Inf(1)))
+	infVP := infProj.Mul(view)
+	infInvVP, ok := infVP.Inverse()
+	if !ok {
+		t.Fatal("failed to invert infinite reversed-Z VP")
+	}
+	silDepth, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Width: w, Height: h, Format: gpu.FormatDepth32Float,
+		Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture silDepth: %v", err)
+	}
+	defer func() { _ = silDepth.Close() }()
+	// Clear to 0.0 (infinite reversed-Z sky), put a single finite depth pixel at center (8, 8).
+	silRaw := make([]byte, int(w*h)*4)
+	clipCenter := infVP.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: 0, W: 1})
+	centerD := clipCenter.Z / clipCenter.W
+	binary.LittleEndian.PutUint32(silRaw[(8*int(w)+8)*4:], math.Float32bits(centerD))
+	dev.WriteTextureMip(silDepth, 0, 0, silRaw, w*4)
+
+	shadowPass.BeginFrame()
+	enc = dev.BeginEncoder()
+	outSil, err := shadowPass.Execute(enc, render3d.RTShadowInput{
+		Scene:       scene,
+		Depth:       silDepth,
+		Normal:      nil,
+		InvViewProj: infInvVP,
+		InvView:     invView,
+		CameraPos:   camPos,
+		ReversedZ:   true,
+		Lights: []render3d.RTShadowLight{{
+			Kind:      render3d.RTShadowLightDirectional,
+			Direction: math3d.Vec3{X: 0, Y: 0, Z: -1},
+		}},
+		SamplesPerPixel: 1,
+		Bias:            0.02,
+	})
+	if err != nil {
+		t.Fatalf("RTShadowPass infinite reversed-Z silhouette Execute: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	silPix := rtReadRGBA16F(t, sr, outSil)
+	silVal := silPix[8*int(w)+8][0]
+	if math.IsNaN(float64(silVal)) || math.IsInf(float64(silVal), 0) || silVal < 0.9 {
+		t.Fatalf("1px infinite reversed-Z silhouette pixel = %.3f, want finite >= 0.9", silVal)
+	}
+
+	// 3. Distant 600 m geometry under Perspective(fov, 1, 0.1, 1000) where forward-Z depth
+	//    is ~0.999933 (> 0.9999): must NOT be classified as sky! Place a blocker at z=-595
+	//    and verify the 600 m wall is shadowed (< 0.1).
+	farProj := math3d.Perspective(math.Pi/3, 1.0, 0.1, 1000.0)
+	farCam := math3d.Vec3{X: 0, Y: 0, Z: 0}
+	farView := math3d.LookAt(farCam, math3d.Vec3{X: 0, Y: 0, Z: -1}, math3d.Vec3{X: 0, Y: 1, Z: 0})
+	farVP := farProj.Mul(farView)
+	farInvVP, _ := farVP.Inverse()
+	farInvView, _ := farView.Inverse()
+
+	farWall := rtQuadMeshXY(500, 500, -600, 1)
+	farDepth, farNorm := rtRenderGBuffer(t, dev, w, h, farVP, false, []rtDepthDraw{
+		{mesh: farWall, model: math3d.Mat4Identity()},
+	})
+	defer func() {
+		_ = farDepth.Close()
+		_ = farNorm.Close()
+	}()
+
+	farScene, err := render3d.NewRayTracingScene(nil, dev, render3d.RayTracingSceneOptions{Label: "far_rt"})
+	if err != nil {
+		t.Fatalf("NewRayTracingScene far: %v", err)
+	}
+	defer func() { _ = farScene.Close() }()
+	hFarBlocker, err := farScene.RegisterMesh(rtQuadMeshXY(200, 200, -590, 1), render3d.RTBLASOptions{Label: "far_blk"})
+	if err != nil {
+		t.Fatalf("RegisterMesh far blocker: %v", err)
+	}
+	if _, err := farScene.AddInstance(render3d.RTInstanceDesc{
+		BLAS:     hFarBlocker,
+		Material: render3d.RTMaterialMeta{DoubleSided: true},
+	}); err != nil {
+		t.Fatalf("AddInstance far blocker: %v", err)
+	}
+	farPass, err := render3d.NewRTShadowPass(nil, dev, farScene, render3d.RTShadowPassOptions{
+		Label: "far_shadow", Width: w, Height: h,
+	})
+	if err != nil {
+		t.Fatalf("NewRTShadowPass far: %v", err)
+	}
+	defer func() { _ = farPass.Close() }()
+
+	enc = dev.BeginEncoder()
+	if err := farScene.Build(enc); err != nil {
+		t.Fatalf("farScene.Build: %v", err)
+	}
+	outFar, err := farPass.Execute(enc, render3d.RTShadowInput{
+		Scene:               farScene,
+		Depth:               farDepth,
+		Normal:              farNorm,
+		NormalsInWorldSpace: true,
+		InvViewProj:         farInvVP,
+		InvView:             farInvView,
+		CameraPos:           farCam,
+		Lights: []render3d.RTShadowLight{{
+			Kind:      render3d.RTShadowLightDirectional,
+			Direction: math3d.Vec3{X: 0, Y: 0, Z: -1},
+		}},
+		SamplesPerPixel: 1,
+		Bias:            0.01,
+	})
+	if err != nil {
+		t.Fatalf("RTShadowPass far Execute: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	farPix := rtReadRGBA16F(t, sr, outFar)
+	if farPix[8*int(w)+8][0] > 0.1 {
+		t.Fatalf("600m forward-Z geometry was misclassified as sky: visibility=%.3f, want < 0.1", farPix[8*int(w)+8][0])
+	}
+
+	_ = farPass.Close()
+	_ = farScene.Close()
+	_ = shadowPass.Close()
+	_ = scene.Close()
+	if got := rtCountResources(); got != before {
+		t.Fatalf("leaked raytrace resources: got %d, want %d", got, before)
+	}
+}
+
+func TestSVGFForwardBackwardTranslationHDRNaNAndFailedResize(t *testing.T) {
+	before := rtCountResources()
+	const w, h uint32 = 16, 16
+	sr := gpu.NewSoftwareRenderer(int(w), int(h), gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	svgf, err := render3d.NewSVGFDenoiser(nil, dev, render3d.SVGFDenoiserOptions{
+		Label: "svgf_reg", Width: w, Height: h,
+	})
+	if err != nil {
+		t.Fatalf("NewSVGFDenoiser: %v", err)
+	}
+	defer func() { _ = svgf.Close() }()
+
+	noisyTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Width: w, Height: h, Format: gpu.FormatRGBA16Float,
+		Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture noisy: %v", err)
+	}
+	defer func() { _ = noisyTex.Close() }()
+
+	// 1. Forward camera translation along Z (from z=6 -> z=4.5 -> z=3.5 -> z=2.5)
+	//    with DisableSpatial=true so ONLY temporal accumulation can average the alternating
+	//    signal 0.5 / 1.1 toward 0.8!
+	wall := rtQuadMeshXY(8, 8, 0, 1)
+	proj := math3d.Perspective(math.Pi/3, 1.0, 0.2, 50.0)
+	camZs := []float32{6.0, 4.5, 3.5, 2.5}
+	vals := []float32{0.5, 1.1, 0.5, 1.1}
+
+	var prevVP math3d.Mat4
+	var lastOut *gpu.Texture
+	var lastDepth, lastNorm *gpu.Texture
+	for i, cz := range camZs {
+		camPos := math3d.Vec3{X: 0, Y: 0, Z: cz}
+		view := math3d.LookAt(camPos, math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{X: 0, Y: 1, Z: 0})
+		vp := proj.Mul(view)
+		invVP, _ := vp.Inverse()
+		invView, _ := view.Inverse()
+		if i == 0 {
+			prevVP = vp
+		}
+		dTex, nTex := rtRenderGBuffer(t, dev, w, h, vp, false, []rtDepthDraw{
+			{mesh: wall, model: math3d.Mat4Identity()},
+		})
+		if lastDepth != nil {
+			_ = lastDepth.Close()
+			_ = lastNorm.Close()
+		}
+		lastDepth, lastNorm = dTex, nTex
+
+		framePix := make([][4]float32, int(w*h))
+		for k := range framePix {
+			framePix[k] = [4]float32{vals[i], vals[i], vals[i], 1}
+		}
+		rtWriteRGBA16F(dev, noisyTex, framePix)
+
+		svgf.BeginFrame()
+		enc := dev.BeginEncoder()
+		lastOut, err = svgf.Denoise(enc, render3d.SVGFInput{
+			Noisy:               noisyTex,
+			Depth:               dTex,
+			Normal:              nTex,
+			NormalsInWorldSpace: true,
+			InvViewProj:         invVP,
+			PrevViewProj:        prevVP,
+			InvView:             invView,
+			CameraPos:           camPos,
+			AlphaColor:          0.25,
+			DisableSpatial:      true,
+		})
+		if err != nil {
+			t.Fatalf("Denoise translation frame %d: %v", i, err)
+		}
+		dev.Submit(enc.Finish())
+		prevVP = vp
+	}
+	defer func() {
+		if lastDepth != nil {
+			_ = lastDepth.Close()
+			_ = lastNorm.Close()
+		}
+	}()
+
+	transPix := rtReadRGBA16F(t, sr, lastOut)
+	centerVal := transPix[8*int(w)+8][0]
+	// Without temporal history preservation under forward Z translation, frame 3 output would equal 1.1.
+	// With temporal accumulation preserved (4 frames alternating 0.5, 1.1, 0.5, 1.1), center must be well below 0.98.
+	if centerVal > 0.98 || centerVal < 0.62 {
+		t.Fatalf("SVGF dropped history during forward camera translation: center=%.3f (raw=1.1, expected blended near ~0.8)", centerVal)
+	}
+
+	// 2. HDR input (luma > 300) + NaN / +Inf / negative scrubbing without +Inf/NaN poisoning.
+	svgf.ResetHistory()
+	hdrPix := make([][4]float32, int(w*h))
+	for i := range hdrPix {
+		hdrPix[i] = [4]float32{400, 400, 400, 1}
+	}
+	hdrPix[4*int(w)+4] = [4]float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 1}
+	hdrPix[5*int(w)+5] = [4]float32{-10, float32(math.NaN()), 400, 1}
+
+	camPos := math3d.Vec3{X: 0, Y: 0, Z: camZs[len(camZs)-1]}
+	view := math3d.LookAt(camPos, math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{X: 0, Y: 1, Z: 0})
+	vp := proj.Mul(view)
+	invVP, _ := vp.Inverse()
+	invView, _ := view.Inverse()
+
+	for f := range 2 {
+		svgf.BeginFrame()
+		rtWriteRGBA16F(dev, noisyTex, hdrPix)
+		enc := dev.BeginEncoder()
+		lastOut, err = svgf.Denoise(enc, render3d.SVGFInput{
+			Noisy:               noisyTex,
+			Depth:               lastDepth,
+			Normal:              lastNorm,
+			NormalsInWorldSpace: true,
+			InvViewProj:         invVP,
+			PrevViewProj:        vp,
+			InvView:             invView,
+			CameraPos:           camPos,
+			Iterations:          3,
+		})
+		if err != nil {
+			t.Fatalf("Denoise HDR/NaN frame %d: %v", f, err)
+		}
+		dev.Submit(enc.Finish())
+	}
+	hdrOut := rtReadRGBA16F(t, sr, lastOut)
+	for i, p := range hdrOut {
+		for c := range 4 {
+			if math.IsNaN(float64(p[c])) || math.IsInf(float64(p[c]), 0) || p[c] < 0 {
+				t.Fatalf("SVGF HDR/NaN output pixel %d channel %d = %v, want finite >= 0", i, c, p[c])
+			}
+		}
+	}
+	if hdrOut[8*int(w)+8][0] < 300 {
+		t.Fatalf("SVGF HDR center = %.1f, want >= 300 preserved", hdrOut[8*int(w)+8][0])
+	}
+
+	// 3. Transactional Resize failure (exceeds MaxTextureDimension2D): must leave denoiser valid & usable!
+	if err := svgf.Resize(99999, 99999); err == nil {
+		t.Fatal("expected Resize(99999, 99999) to fail")
+	}
+	if !svgf.Valid() || svgf.Width() != w || svgf.Height() != h {
+		t.Fatalf("failed Resize bricked SVGF: valid=%v dims=%dx%d, want true %dx%d", svgf.Valid(), svgf.Width(), svgf.Height(), w, h)
+	}
+	svgf.BeginFrame()
+	enc := dev.BeginEncoder()
+	if _, err := svgf.Denoise(enc, render3d.SVGFInput{
+		Noisy:               noisyTex,
+		Depth:               lastDepth,
+		Normal:              lastNorm,
+		NormalsInWorldSpace: true,
+		InvViewProj:         invVP,
+		PrevViewProj:        vp,
+		InvView:             invView,
+		CameraPos:           camPos,
+		Iterations:          1,
+	}); err != nil {
+		t.Fatalf("SVGF Denoise after failed Resize: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	// Also verify dimension mismatch and internal target aliasing are rejected.
+	smallTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Width: 8, Height: 8, Format: gpu.FormatRGBA16Float, Usage: gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture small: %v", err)
+	}
+	defer func() { _ = smallTex.Close() }()
+	enc = dev.BeginEncoder()
+	if _, err := svgf.Denoise(enc, render3d.SVGFInput{
+		Noisy: smallTex, Depth: lastDepth, InvViewProj: invVP, CameraPos: camPos,
+	}); !errors.Is(err, render3d.ErrInvalidRayTracing) {
+		t.Fatalf("expected ErrInvalidRayTracing for SVGF dimension mismatch, got %v", err)
+	}
+	if _, err := svgf.Denoise(enc, render3d.SVGFInput{
+		Noisy: svgf.Output(), Depth: lastDepth, InvViewProj: invVP, CameraPos: camPos,
+	}); !errors.Is(err, render3d.ErrInvalidRayTracing) {
+		t.Fatalf("expected ErrInvalidRayTracing for SVGF internal target aliasing, got %v", err)
+	}
+	if _, err := svgf.Denoise(enc, render3d.SVGFInput{
+		Noisy: noisyTex, Depth: lastDepth, InvViewProj: invVP, CameraPos: math3d.Vec3{X: float32(math.NaN())},
+	}); !errors.Is(err, render3d.ErrInvalidRayTracing) {
+		t.Fatalf("expected ErrInvalidRayTracing for non-finite CameraPos, got %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	_ = svgf.Close()
+	if got := rtCountResources(); got != before {
+		t.Fatalf("leaked raytrace resources: got %d, want %d", got, before)
+	}
+}
+
+func TestRTAlphaAtlasGutterSameEncoderUpdateBLASAndValidation(t *testing.T) {
+	before := rtCountResources()
+	const w, h uint32 = 24, 24
+	sr := gpu.NewSoftwareRenderer(int(w), int(h), gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camPos := math3d.Vec3{X: 0, Y: 8, Z: 0.01}
+	view := math3d.LookAt(camPos, math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{X: 0, Y: 0, Z: -1})
+	proj := math3d.Perspective(math.Pi/2.2, 1.0, 0.2, 50.0)
+	vp := proj.Mul(view)
+	invVP, _ := vp.Inverse()
+	invView, _ := view.Inverse()
+
+	floorMesh := rtQuadMeshXZ(6, 6, 0)
+	depthTex, normTex := rtRenderGBuffer(t, dev, w, h, vp, false, []rtDepthDraw{
+		{mesh: floorMesh, model: math3d.Mat4Identity()},
+	})
+	defer func() {
+		_ = depthTex.Close()
+		_ = normTex.Close()
+	}()
+
+	scene, err := render3d.NewRayTracingScene(nil, dev, render3d.RayTracingSceneOptions{Label: "reg_scene"})
+	if err != nil {
+		t.Fatalf("NewRayTracingScene: %v", err)
+	}
+	defer func() { _ = scene.Close() }()
+
+	// 1. Packed adjacent alpha masks (all-255 opaque vs all-0 transparent) must have zero bilinear bleed!
+	hQuad, err := scene.RegisterMesh(rtQuadMeshXZ(1, 1, 0), render3d.RTBLASOptions{Label: "quad"})
+	if err != nil {
+		t.Fatalf("RegisterMesh quad: %v", err)
+	}
+	opaqueMask := &render3d.RTAlphaMask{Width: 4, Height: 4, Alpha: make([]uint8, 16)}
+	for i := range opaqueMask.Alpha {
+		opaqueMask.Alpha[i] = 255
+	}
+	clearMask := &render3d.RTAlphaMask{Width: 4, Height: 4, Alpha: make([]uint8, 16)}
+
+	// Helper returning exact world X on floor y=0 for pixel center (px+0.5, h/2+0.5).
+	pixCenterWorldX := func(px int) float32 {
+		ndcX := (float32(px)+0.5)/float32(w)*2.0 - 1.0
+		ndcY := 1.0 - (float32(h/2)+0.5)/float32(h)*2.0
+		pNear := invVP.MulVec4(math3d.Vec4{X: ndcX, Y: ndcY, Z: 0, W: 1})
+		pFar := invVP.MulVec4(math3d.Vec4{X: ndcX, Y: ndcY, Z: 1, W: 1})
+		n := math3d.Vec3{X: pNear.X / pNear.W, Y: pNear.Y / pNear.W, Z: pNear.Z / pNear.W}
+		f := math3d.Vec3{X: pFar.X / pFar.W, Y: pFar.Y / pFar.W, Z: pFar.Z / pFar.W}
+		tRay := -n.Y / (f.Y - n.Y)
+		return n.X + (f.X-n.X)*tRay
+	}
+
+	// Place opaque mask so pixel px=9 hits right at u=0.99 (1% from right tile edge)
+	// and clear mask so pixel px=14 hits right at u=0.01 (1% from left tile edge).
+	const opaquePx, clearPx = 9, 14
+	opaqueCenterX := pixCenterWorldX(opaquePx) - 0.98
+	clearCenterX := pixCenterWorldX(clearPx) + 0.98
+
+	idOpaque, err := scene.AddInstance(render3d.RTInstanceDesc{
+		BLAS:      hQuad,
+		Transform: math3d.Translate(math3d.Vec3{X: opaqueCenterX, Y: 2, Z: 0}),
+		Material: render3d.RTMaterialMeta{
+			AlphaMode:   render3d.AlphaMask,
+			AlphaCutoff: 0.5,
+			AlphaMask:   opaqueMask,
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddInstance opaque mask: %v", err)
+	}
+	if _, err := scene.AddInstance(render3d.RTInstanceDesc{
+		BLAS:      hQuad,
+		Transform: math3d.Translate(math3d.Vec3{X: clearCenterX, Y: 2, Z: 0}),
+		Material: render3d.RTMaterialMeta{
+			AlphaMode:   render3d.AlphaMask,
+			AlphaCutoff: 0.5,
+			AlphaMask:   clearMask,
+		},
+	}); err != nil {
+		t.Fatalf("AddInstance clear mask: %v", err)
+	}
+
+	shadowPass, err := render3d.NewRTShadowPass(nil, dev, scene, render3d.RTShadowPassOptions{
+		Label: "reg_shadow", Width: w, Height: h,
+	})
+	if err != nil {
+		t.Fatalf("NewRTShadowPass: %v", err)
+	}
+	defer func() { _ = shadowPass.Close() }()
+
+	worldToPix := func(x, z float32) (int, int) {
+		clip := vp.MulVec4(math3d.Vec4{X: x, Y: 0, Z: z, W: 1})
+		px := int(math.Floor(float64((clip.X/clip.W*0.5 + 0.5) * float32(w))))
+		py := int(math.Floor(float64((0.5 - clip.Y/clip.W*0.5) * float32(h))))
+		return px, py
+	}
+
+	enc := dev.BeginEncoder()
+	if err := scene.Build(enc); err != nil {
+		t.Fatalf("Build alpha gutter: %v", err)
+	}
+	outTex, err := shadowPass.Execute(enc, render3d.RTShadowInput{
+		Scene:               scene,
+		Depth:               depthTex,
+		Normal:              normTex,
+		NormalsInWorldSpace: true,
+		InvViewProj:         invVP,
+		InvView:             invView,
+		CameraPos:           camPos,
+		Lights:              []render3d.RTShadowLight{{Kind: render3d.RTShadowLightDirectional, Direction: math3d.Vec3{X: 0, Y: -1, Z: 0}}},
+		SamplesPerPixel:     1,
+		Bias:                0.02,
+	})
+	if err != nil {
+		t.Fatalf("Execute alpha gutter: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	pix := rtReadRGBA16F(t, sr, outTex)
+	// Edge of opaque mask (u=0.99) must stay shadowed (<0.1),
+	// and edge of clear mask (u=0.01) must stay lit (>0.9) with zero cross-tile bleed!
+	row := int(h / 2)
+	if pix[row*int(w)+opaquePx][0] > 0.1 {
+		t.Fatalf("opaque mask edge (u=0.99) bled transparent: vis=%.3f, want < 0.1", pix[row*int(w)+opaquePx][0])
+	}
+	if pix[row*int(w)+clearPx][0] < 0.9 {
+		t.Fatalf("transparent mask edge (u=0.01) bled opaque: vis=%.3f, want > 0.9", pix[row*int(w)+clearPx][0])
+	}
+
+	// Verify SetInstanceMaterial with identical material triggers 0 alpha-atlas rebuilds!
+	rebuildsBefore := scene.AlphaAtlasRebuildCount()
+	if err := scene.SetInstanceMaterial(idOpaque, render3d.RTMaterialMeta{
+		AlphaMode:   render3d.AlphaMask,
+		AlphaCutoff: 0.5,
+		AlphaMask:   opaqueMask,
+	}); err != nil {
+		t.Fatalf("SetInstanceMaterial no-op: %v", err)
+	}
+	scene.BeginFrame()
+	enc = dev.BeginEncoder()
+	if err := scene.Build(enc); err != nil {
+		t.Fatalf("Build after identical material: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if scene.AlphaAtlasRebuildCount() != rebuildsBefore {
+		t.Fatalf("identical SetInstanceMaterial rebuilt alpha atlas: %d -> %d", rebuildsBefore, scene.AlphaAtlasRebuildCount())
+	}
+
+	// Verify oversized alpha mask fails cleanly without clearing alphaDirty, and recovery works.
+	maxDim := dev.Limits().MaxTextureDimension2D
+	oversizedMask := &render3d.RTAlphaMask{Width: maxDim + 4, Height: 1, Alpha: make([]uint8, maxDim+4)}
+	idBadMask, err := scene.AddInstance(render3d.RTInstanceDesc{
+		BLAS: hQuad,
+		Material: render3d.RTMaterialMeta{
+			AlphaMode: render3d.AlphaMask,
+			AlphaMask: oversizedMask,
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddInstance oversized mask: %v", err)
+	}
+	scene.BeginFrame()
+	enc = dev.BeginEncoder()
+	if err := scene.Build(enc); err == nil {
+		t.Fatal("expected Build to fail for alpha mask wider than MaxTextureDimension2D")
+	}
+	// A second Build without removing the bad mask must STILL fail (alphaDirty not erroneously cleared!).
+	if err := scene.Build(enc); err == nil {
+		t.Fatal("expected second Build with oversized alpha mask to still fail (alphaDirty stuck)")
+	}
+	dev.Submit(enc.Finish())
+	scene.RemoveInstance(idBadMask)
+	scene.BeginFrame()
+	enc = dev.BeginEncoder()
+	if err := scene.Build(enc); err != nil {
+		t.Fatalf("Build recovery after removing oversized mask: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	// 2. Mask 0 <-> non-zero transition must force TLAS rebuild (Vulkan refit hazard fix).
+	scene.BeginFrame()
+	if err := scene.SetInstanceMask(idOpaque, 0); err != nil {
+		t.Fatalf("SetInstanceMask(0): %v", err)
+	}
+	enc = dev.BeginEncoder()
+	if err := scene.Build(enc); err != nil {
+		t.Fatalf("Build mask->0: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if !scene.LastTLASBuilt() || scene.LastTLASRefitted() {
+		t.Fatalf("mask non-zero->0 must rebuild TLAS, got built=%v refit=%v", scene.LastTLASBuilt(), scene.LastTLASRefitted())
+	}
+	scene.BeginFrame()
+	if err := scene.SetInstanceMask(idOpaque, 0xFF); err != nil {
+		t.Fatalf("SetInstanceMask(0xFF): %v", err)
+	}
+	enc = dev.BeginEncoder()
+	if err := scene.Build(enc); err != nil {
+		t.Fatalf("Build 0->mask: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if !scene.LastTLASBuilt() || scene.LastTLASRefitted() {
+		t.Fatalf("mask 0->non-zero must rebuild TLAS, got built=%v refit=%v", scene.LastTLASBuilt(), scene.LastTLASRefitted())
+	}
+
+	// 3. Same-encoder Build -> Execute(outA) -> UpdateBLASMesh -> Build -> Execute(outB):
+	//    UpdateBLASMesh mid-encoder must NOT clobber the earlier dispatch's vertex buffer!
+	dynScene, err := render3d.NewRayTracingScene(nil, dev, render3d.RayTracingSceneOptions{Label: "same_enc_dyn"})
+	if err != nil {
+		t.Fatalf("NewRayTracingScene dyn: %v", err)
+	}
+	defer func() { _ = dynScene.Close() }()
+	hDyn, err := dynScene.RegisterMesh(rtQuadMeshXZ(2, 2, 2), render3d.RTBLASOptions{Label: "dyn_blk", Dynamic: true})
+	if err != nil {
+		t.Fatalf("RegisterMesh dyn: %v", err)
+	}
+	if _, err := dynScene.AddInstance(render3d.RTInstanceDesc{
+		BLAS:     hDyn,
+		Material: render3d.RTMaterialMeta{DoubleSided: true},
+	}); err != nil {
+		t.Fatalf("AddInstance dyn: %v", err)
+	}
+	dynPass, err := render3d.NewRTShadowPass(nil, dev, dynScene, render3d.RTShadowPassOptions{
+		Label: "dyn_shadow", Width: w, Height: h,
+	})
+	if err != nil {
+		t.Fatalf("NewRTShadowPass dyn: %v", err)
+	}
+	defer func() { _ = dynPass.Close() }()
+
+	outA, _ := dev.CreateTexture(nil, gpu.TextureDesc{
+		Width: w, Height: h, Format: gpu.FormatRGBA16Float, Usage: gpu.TextureStorageBinding | gpu.TextureCopySrc,
+	})
+	defer func() { _ = outA.Close() }()
+	outB, _ := dev.CreateTexture(nil, gpu.TextureDesc{
+		Width: w, Height: h, Format: gpu.FormatRGBA16Float, Usage: gpu.TextureStorageBinding | gpu.TextureCopySrc,
+	})
+	defer func() { _ = outB.Close() }()
+
+	movedAway := rtQuadMeshXZ(2, 2, 2)
+	for i := range movedAway.Positions {
+		movedAway.Positions[i].X += 20
+	}
+
+	enc = dev.BeginEncoder()
+	if err := dynScene.Build(enc); err != nil {
+		t.Fatalf("same-encoder Build #1: %v", err)
+	}
+	if _, err := dynPass.Execute(enc, render3d.RTShadowInput{
+		Scene: dynScene, Depth: depthTex, Normal: normTex, NormalsInWorldSpace: true,
+		InvViewProj: invVP, InvView: invView, CameraPos: camPos,
+		Lights: []render3d.RTShadowLight{{Kind: render3d.RTShadowLightDirectional, Direction: math3d.Vec3{X: 0, Y: -1, Z: 0}}},
+		Output: outA,
+	}); err != nil {
+		t.Fatalf("same-encoder Execute #1: %v", err)
+	}
+	if err := dynScene.UpdateBLASMesh(hDyn, movedAway); err != nil {
+		t.Fatalf("same-encoder UpdateBLASMesh: %v", err)
+	}
+	if err := dynScene.Build(enc); err != nil {
+		t.Fatalf("same-encoder Build #2: %v", err)
+	}
+	if _, err := dynPass.Execute(enc, render3d.RTShadowInput{
+		Scene: dynScene, Depth: depthTex, Normal: normTex, NormalsInWorldSpace: true,
+		InvViewProj: invVP, InvView: invView, CameraPos: camPos,
+		Lights: []render3d.RTShadowLight{{Kind: render3d.RTShadowLightDirectional, Direction: math3d.Vec3{X: 0, Y: -1, Z: 0}}},
+		Output: outB,
+	}); err != nil {
+		t.Fatalf("same-encoder Execute #2: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	pixA := rtReadRGBA16F(t, sr, outA)
+	pixB := rtReadRGBA16F(t, sr, outB)
+	midX, midY := worldToPix(0, 0)
+	if pixA[midY*int(w)+midX][0] > 0.1 || pixB[midY*int(w)+midX][0] < 0.9 {
+		t.Fatalf("same-encoder UpdateBLASMesh clobbered earlier dispatch: outA=%.3f (want 0), outB=%.3f (want 1)",
+			pixA[midY*int(w)+midX][0], pixB[midY*int(w)+midX][0])
+	}
+
+	// 4. CullBackFaces honors DoubleSided / single-sided winding!
+	//    rtQuadMeshXZ has upward +Y front-face normal (indices 0,2,1,0,3,2), so a ray
+	//    shooting UP (+Y) from floor y=0 hits the BACK face of the quad at y=2!
+	cullScene, err := render3d.NewRayTracingScene(nil, dev, render3d.RayTracingSceneOptions{Label: "cull_rt"})
+	if err != nil {
+		t.Fatalf("NewRayTracingScene cull: %v", err)
+	}
+	defer func() { _ = cullScene.Close() }()
+	hCQuad, err := cullScene.RegisterMesh(rtQuadMeshXZ(1, 1, 0), render3d.RTBLASOptions{Label: "cquad"})
+	if err != nil {
+		t.Fatalf("RegisterMesh cquad: %v", err)
+	}
+	// Left (-2, 2, 0): single-sided (back-face culled when CullBackFaces=true).
+	if _, err := cullScene.AddInstance(render3d.RTInstanceDesc{
+		BLAS:      hCQuad,
+		Transform: math3d.Translate(math3d.Vec3{X: -2, Y: 2, Z: 0}),
+		Material:  render3d.RTMaterialMeta{DoubleSided: false},
+	}); err != nil {
+		t.Fatalf("AddInstance single-sided: %v", err)
+	}
+	// Right (+2, 2, 0): double-sided (hits even when CullBackFaces=true).
+	if _, err := cullScene.AddInstance(render3d.RTInstanceDesc{
+		BLAS:      hCQuad,
+		Transform: math3d.Translate(math3d.Vec3{X: 2, Y: 2, Z: 0}),
+		Material:  render3d.RTMaterialMeta{DoubleSided: true},
+	}); err != nil {
+		t.Fatalf("AddInstance double-sided: %v", err)
+	}
+	cullPass, err := render3d.NewRTShadowPass(nil, dev, cullScene, render3d.RTShadowPassOptions{
+		Label: "cull_shadow", Width: w, Height: h,
+	})
+	if err != nil {
+		t.Fatalf("NewRTShadowPass cull: %v", err)
+	}
+	defer func() { _ = cullPass.Close() }()
+	enc = dev.BeginEncoder()
+	if err := cullScene.Build(enc); err != nil {
+		t.Fatalf("cullScene.Build: %v", err)
+	}
+	outCull, err := cullPass.Execute(enc, render3d.RTShadowInput{
+		Scene: cullScene, Depth: depthTex, Normal: normTex, NormalsInWorldSpace: true,
+		InvViewProj: invVP, InvView: invView, CameraPos: camPos,
+		CullBackFaces: true,
+		Lights:        []render3d.RTShadowLight{{Kind: render3d.RTShadowLightDirectional, Direction: math3d.Vec3{X: 0, Y: -1, Z: 0}}},
+	})
+	if err != nil {
+		t.Fatalf("cullPass.Execute: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	cullPix := rtReadRGBA16F(t, sr, outCull)
+	lx, ly := worldToPix(-2, 0)
+	rx, ry := worldToPix(2, 0)
+	if cullPix[ly*int(w)+lx][0] < 0.9 || cullPix[ry*int(w)+rx][0] > 0.1 {
+		t.Fatalf("CullBackFaces/DoubleSided mismatch: singleSided=%.3f (want >0.9), doubleSided=%.3f (want <0.1)",
+			cullPix[ly*int(w)+lx][0], cullPix[ry*int(w)+rx][0])
+	}
+
+	// 5. Validation & contract checks:
+	//    a) Index topology mismatch in RegisterGPUMesh and UpdateBLASMesh.
+	gmIndexed, err := render3d.UploadMesh(nil, dev, floorMesh, render3d.MeshUpload{Label: "gm_idx"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer func() { _ = gmIndexed.Close() }()
+	badCPUMesh := floorMesh
+	badCPUMesh.Indices = []uint32{0, 2, 1} // valid mesh, wrong index count (3 != 6)
+	if _, err := dynScene.RegisterGPUMesh(gmIndexed, &badCPUMesh, render3d.RTBLASOptions{}); !errors.Is(err, render3d.ErrInvalidRayTracing) {
+		t.Fatalf("RegisterGPUMesh index mismatch = %v, want ErrInvalidRayTracing", err)
+	}
+	if err := dynScene.UpdateBLASMesh(hDyn, badCPUMesh); !errors.Is(err, render3d.ErrInvalidRayTracing) {
+		t.Fatalf("UpdateBLASMesh index mismatch = %v, want ErrInvalidRayTracing", err)
+	}
+
+	//    b) RTMaterialFromPBR preserves explicit AlphaCutoff == 0.
+	pbrZeroCutoff := render3d.Material{AlphaMode: render3d.AlphaMask, AlphaCutoff: 0}
+	rtMeta := render3d.RTMaterialFromPBR(pbrZeroCutoff)
+	if !rtMeta.HasAlphaCutoff || rtMeta.AlphaCutoff != 0 {
+		t.Fatalf("RTMaterialFromPBR did not preserve explicit AlphaCutoff=0: has=%v cutoff=%v", rtMeta.HasAlphaCutoff, rtMeta.AlphaCutoff)
+	}
+
+	//    c) Dimension mismatch, aliasing, non-finite inputs, and t_min >= t_max guard.
+	wrongTex, _ := dev.CreateTexture(nil, gpu.TextureDesc{
+		Width: 8, Height: 8, Format: gpu.FormatDepth32Float, Usage: gpu.TextureSampled,
+	})
+	defer func() { _ = wrongTex.Close() }()
+	enc = dev.BeginEncoder()
+	if _, err := dynPass.Execute(enc, render3d.RTShadowInput{
+		Scene: dynScene, Depth: wrongTex, InvViewProj: invVP, CameraPos: camPos,
+		Lights: []render3d.RTShadowLight{{Kind: render3d.RTShadowLightDirectional, Direction: math3d.Vec3{X: 0, Y: -1, Z: 0}}},
+	}); !errors.Is(err, render3d.ErrInvalidRayTracing) {
+		t.Fatalf("RTShadowPass dim mismatch = %v, want ErrInvalidRayTracing", err)
+	}
+	if _, err := dynPass.Execute(enc, render3d.RTShadowInput{
+		Scene: dynScene, Depth: depthTex, Normal: outA, Output: outA, InvViewProj: invVP, CameraPos: camPos,
+		Lights: []render3d.RTShadowLight{{Kind: render3d.RTShadowLightDirectional, Direction: math3d.Vec3{X: 0, Y: -1, Z: 0}}},
+	}); !errors.Is(err, render3d.ErrInvalidRayTracing) {
+		t.Fatalf("RTShadowPass aliasing = %v, want ErrInvalidRayTracing", err)
+	}
+	if _, err := dynPass.Execute(enc, render3d.RTShadowInput{
+		Scene: dynScene, Depth: depthTex, InvViewProj: invVP, CameraPos: math3d.Vec3{X: float32(math.Inf(1))},
+		Lights: []render3d.RTShadowLight{{Kind: render3d.RTShadowLightDirectional, Direction: math3d.Vec3{X: 0, Y: -1, Z: 0}}},
+	}); !errors.Is(err, render3d.ErrInvalidRayTracing) {
+		t.Fatalf("RTShadowPass non-finite CameraPos = %v, want ErrInvalidRayTracing", err)
+	}
+	// Tiny Range smaller than Bias must NOT trigger t_min >= t_max panic/error!
+	if _, err := dynPass.Execute(enc, render3d.RTShadowInput{
+		Scene: dynScene, Depth: depthTex, Normal: normTex, NormalsInWorldSpace: true,
+		InvViewProj: invVP, InvView: invView, CameraPos: camPos, Bias: 0.5,
+		Lights: []render3d.RTShadowLight{{Kind: render3d.RTShadowLightDirectional, Direction: math3d.Vec3{X: 0, Y: -1, Z: 0}, Range: 0.01}},
+	}); err != nil {
+		t.Fatalf("RTShadowPass tiny Range < Bias failed: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	_ = cullPass.Close()
+	_ = cullScene.Close()
+	_ = dynPass.Close()
+	_ = dynScene.Close()
+	_ = shadowPass.Close()
+	_ = scene.Close()
+	if got := rtCountResources(); got != before {
+		t.Fatalf("leaked raytrace resources: got %d, want %d", got, before)
 	}
 }

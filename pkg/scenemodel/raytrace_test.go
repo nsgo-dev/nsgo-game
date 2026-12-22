@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -195,5 +196,169 @@ func TestRayTracingBridgeSyncRefitAndFallback(t *testing.T) {
 	app.Settle()
 	if got := countRTResources(); got != before {
 		t.Fatalf("leaked raytrace resources after scope disposal: got %d, want %d", got, before)
+	}
+}
+
+func TestRayTracingBridgeSteadyStateEnabledSkinningAndPruning(t *testing.T) {
+	before := countRTResources()
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	bridge, err := scenemodel.NewRayTracingBridge(nil, dev, scenemodel.RayTracingBridgeOptions{Label: "sm_reg"})
+	if err != nil {
+		t.Fatalf("NewRayTracingBridge: %v", err)
+	}
+	defer func() { _ = bridge.Close() }()
+
+	alphaImg := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			alphaImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	alphaTex := &scenemodel.Texture{Name: "leaf", Image: alphaImg}
+
+	nStatic := scene3d.NewNode("static_alpha")
+	nSkin := scene3d.NewNode("skinned_mesh")
+	joint := scene3d.NewNode("joint0")
+	joint.SetScale(math3d.Vec3{X: 2, Y: 0.5, Z: 1}) // non-uniform bone scale
+
+	quad := makeQuadMesh(1)
+	skinPart := &scenemodel.PartSkin{
+		Joints:  make([][4]uint16, len(quad.Positions)),
+		Weights: make([]math3d.Vec4, len(quad.Positions)),
+	}
+	for i := range quad.Positions {
+		skinPart.Weights[i] = math3d.Vec4{X: 1}
+	}
+
+	dStatic := &scenemodel.Drawable{
+		Node:   nStatic,
+		Object: "static_alpha",
+		Parts: []scenemodel.Part{{
+			Mesh: quad,
+			Material: scenemodel.Material{
+				BaseColor:        math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+				AlphaMode:        render3d.AlphaMask,
+				AlphaCutoff:      0.5,
+				BaseColorTexture: alphaTex,
+			},
+		}},
+	}
+	dSkin := &scenemodel.Drawable{
+		Node:   nSkin,
+		Object: "skinned",
+		Skin: &scenemodel.Skin{
+			Name:        "rig",
+			Joints:      []*scene3d.Node{joint},
+			InverseBind: []math3d.Mat4{math3d.Mat4Identity()},
+		},
+		Parts: []scenemodel.Part{{
+			Mesh: quad,
+			Skin: skinPart,
+			Material: scenemodel.Material{
+				BaseColor: math3d.Vec4{X: 0.8, Y: 0.8, Z: 0.8, W: 1},
+			},
+		}},
+	}
+	drawables := []*scenemodel.Drawable{dStatic, dSkin}
+
+	// Frame 1: initial build.
+	enc := dev.BeginEncoder()
+	if err := bridge.SyncDrawables(enc, drawables); err != nil {
+		t.Fatalf("Sync #1: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	if bridge.Scene().InstanceCount() != 2 || bridge.Scene().BLASCount() != 2 {
+		t.Fatalf("Sync #1 counts = (inst=%d, blas=%d), want (2, 2)", bridge.Scene().InstanceCount(), bridge.Scene().BLASCount())
+	}
+	atlasRebuildsAfter1 := bridge.Scene().AlphaAtlasRebuildCount()
+
+	// Frame 2 (steady state, nothing moved): 0 alpha-atlas rebuilds AND 0 BLAS refits for stationary skinned part!
+	bridge.BeginFrame()
+	enc = dev.BeginEncoder()
+	if err := bridge.SyncDrawables(enc, drawables); err != nil {
+		t.Fatalf("Sync #2 steady: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	if got := bridge.Scene().AlphaAtlasRebuildCount(); got != atlasRebuildsAfter1 {
+		t.Fatalf("steady-state Sync rebuilt alpha atlas: %d -> %d", atlasRebuildsAfter1, got)
+	}
+	if bridge.Scene().LastBLASRefitCount() != 0 || bridge.Scene().LastBLASBuildCount() != 0 {
+		t.Fatalf("stationary skinned part triggered BLAS work: build=%d refit=%d, want (0, 0)",
+			bridge.Scene().LastBLASBuildCount(), bridge.Scene().LastBLASRefitCount())
+	}
+
+	// Frame 3: move joint -> triggers exactly 1 BLAS refit!
+	bridge.BeginFrame()
+	joint.SetPosition(math3d.Vec3{X: 0, Y: 1.5, Z: 0})
+	enc = dev.BeginEncoder()
+	if err := bridge.SyncDrawables(enc, drawables); err != nil {
+		t.Fatalf("Sync #3 posed: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	if bridge.Scene().LastBLASRefitCount() != 1 {
+		t.Fatalf("moved joint expected 1 BLAS refit, got %d", bridge.Scene().LastBLASRefitCount())
+	}
+
+	// Frame 4: disable nSkin via SetEnabled(false) -> excluded from TLAS while keeping cached dynamic BLAS.
+	bridge.BeginFrame()
+	nSkin.SetEnabled(false)
+	enc = dev.BeginEncoder()
+	if err := bridge.SyncDrawables(enc, drawables); err != nil {
+		t.Fatalf("Sync #4 disabled: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if bridge.Scene().InstanceCount() != 1 || bridge.Scene().BLASCount() != 2 {
+		t.Fatalf("disabled node state: inst=%d blas=%d, want (1, 2)", bridge.Scene().InstanceCount(), bridge.Scene().BLASCount())
+	}
+
+	// Frame 5: re-enable nSkin -> reuses cached dynamic BLAS without building a new BLAS!
+	bridge.BeginFrame()
+	nSkin.SetEnabled(true)
+	enc = dev.BeginEncoder()
+	if err := bridge.SyncDrawables(enc, drawables); err != nil {
+		t.Fatalf("Sync #5 re-enabled: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if bridge.Scene().InstanceCount() != 2 || bridge.Scene().BLASCount() != 2 || bridge.Scene().LastBLASBuildCount() != 0 {
+		t.Fatalf("re-enabled node rebuilt BLAS: inst=%d blas=%d built=%d, want (2, 2, 0)",
+			bridge.Scene().InstanceCount(), bridge.Scene().BLASCount(), bridge.Scene().LastBLASBuildCount())
+	}
+
+	// Frame 6: remove all drawables -> prunes both dynamic & static BLASes cleanly!
+	bridge.BeginFrame()
+	enc = dev.BeginEncoder()
+	if err := bridge.SyncDrawables(enc, nil); err != nil {
+		t.Fatalf("Sync #6 empty: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if bridge.Scene().InstanceCount() != 0 || bridge.Scene().BLASCount() != 0 {
+		t.Fatalf("empty Sync did not prune BLASes: inst=%d blas=%d, want (0, 0)",
+			bridge.Scene().InstanceCount(), bridge.Scene().BLASCount())
+	}
+
+	// RayTracingLights must exclude disabled area lights (EffectiveEnabled() == false).
+	lEnabled := scene3d.NewNode("area_on")
+	lDisabled := scene3d.NewNode("area_off")
+	lDisabled.SetEnabled(false)
+	built := &scenemodel.Built{
+		Lights: []*scenemodel.Light{
+			{Node: lEnabled, Doc: sceneformat.LightDoc{Kind: sceneformat.LightArea, Size: [2]float32{2, 2}}},
+			{Node: lDisabled, Doc: sceneformat.LightDoc{Kind: sceneformat.LightArea, Size: [2]float32{2, 2}}},
+		},
+	}
+	rtLights := scenemodel.RayTracingLights(built)
+	if len(rtLights) != 1 {
+		t.Fatalf("RayTracingLights returned %d lights, want 1 (disabled area light must be excluded)", len(rtLights))
+	}
+
+	_ = bridge.Close()
+	if got := countRTResources(); got != before {
+		t.Fatalf("leaked raytrace resources: got %d, want %d", got, before)
 	}
 }
