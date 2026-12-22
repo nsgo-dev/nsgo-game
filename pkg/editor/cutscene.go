@@ -455,6 +455,7 @@ func (e *Editor) openCutscene(data []byte, filePath string) error {
 	if e.playing {
 		return ErrPlaying
 	}
+	e.CancelFCurveDrag()
 	doc, err := cutscene.Parse(data)
 	if err != nil {
 		if filePath != "" {
@@ -495,6 +496,7 @@ func (e *Editor) CloseCutscene() error {
 	if e.cutscene.doc == nil {
 		return nil
 	}
+	e.CancelFCurveDrag()
 	beforeMeta := e.cutscene.meta
 	e.History.Execute(&cutsceneCmd{
 		ed:          e,
@@ -2189,7 +2191,7 @@ func (e *Editor) selectClipByKey(doc *cutscene.Cutscene, tk, ck string) {
 
 func (e *Editor) resetCutsceneState() {
 	e.stopCutsceneLoop()
-	e.cutscene = cutsceneEditorState{selTrack: -1, selClip: -1, selMarker: -1}
+	e.cutscene = cutsceneEditorState{selTrack: -1, selClip: -1, selMarker: -1, fcurveTrackIdx: -1, fcurveClipIdx: -1}
 }
 
 // isCutsceneFile reports whether relPath is a cutscene file (*.cutscene.yaml or *.cutscene.yml).
@@ -3245,6 +3247,7 @@ func (c *cutsceneCmd) apply(doc *cutscene.Cutscene, meta *cutsceneMeta, saved []
 			e.cutscene.saved = slices.Clone(saved)
 			e.keepCutsceneSelectionValid(e.cutscene.doc)
 		}
+		e.reconcileCutsceneFCurveBinding()
 	}
 	e.cutscene.structRev++
 	e.updateCutsceneDirty()
@@ -3285,6 +3288,7 @@ func (c *cutsceneCommitCmd) do() error {
 	e.cutscene.review = nil
 	e.cutscene.structRev++
 	e.keepCutsceneSelectionValid(e.cutscene.doc)
+	e.reconcileCutsceneFCurveBinding()
 	e.updateCutsceneDirty()
 	e.Status = c.label
 	if c.path != "" {
@@ -3317,6 +3321,7 @@ func (c *cutsceneCommitCmd) undo() error {
 	e.cutscene.review = nil
 	e.cutscene.structRev++
 	e.keepCutsceneSelectionValid(e.cutscene.doc)
+	e.reconcileCutsceneFCurveBinding()
 	e.updateCutsceneDirty()
 	if c.path != "" {
 		e.filesRev++
@@ -3570,6 +3575,7 @@ func (e *Editor) applyCutsceneDocMutation(label string, before, after *cutscene.
 	if err := cutscene.Validate(*after); err != nil {
 		return err
 	}
+	e.CancelFCurveDrag()
 	e.History.Execute(&cutsceneDocEditCmd{ed: e, label: label, before: before, after: after})
 	return nil
 }
@@ -3587,6 +3593,7 @@ func (c *cutsceneDocEditCmd) Do() {
 	c.ed.cutscene.doc = cloneCutscene(c.after)
 	c.ed.cutscene.structRev++
 	c.ed.keepCutsceneSelectionValid(c.ed.cutscene.doc)
+	c.ed.reconcileCutsceneFCurveBinding()
 	c.ed.updateCutsceneDirty()
 	c.ed.refreshCutscenePreview()
 	c.ed.Status = c.label
@@ -3596,6 +3603,7 @@ func (c *cutsceneDocEditCmd) Undo() {
 	c.ed.cutscene.doc = cloneCutscene(c.before)
 	c.ed.cutscene.structRev++
 	c.ed.keepCutsceneSelectionValid(c.ed.cutscene.doc)
+	c.ed.reconcileCutsceneFCurveBinding()
 	c.ed.updateCutsceneDirty()
 	c.ed.refreshCutscenePreview()
 	c.ed.Status = "Undo " + c.label

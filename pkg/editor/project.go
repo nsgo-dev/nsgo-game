@@ -170,6 +170,8 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	e.shortcutCaptureActive = false
 	_ = e.DisconnectRemote()
 	_ = e.StopGame()
+	e.CancelFCurveDrag()
+	e.fcurve = fcurveEditorState{}
 	e.clip = nil
 	e.clipMeta = clipMeta{}
 	e.clipScene = nil

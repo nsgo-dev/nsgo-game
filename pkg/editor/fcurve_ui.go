@@ -62,11 +62,11 @@ func fcurvePlotRect(size core.Size) (x, y, w, h float32) {
 func fcurveTrackColor(p theme.Palette, ti int, property string) core.Color {
 	lower := strings.ToLower(property)
 	switch {
-	case lower == "x" || strings.HasSuffix(lower, "x") && (strings.HasSuffix(lower, ".x") || strings.HasSuffix(lower, "posx") || strings.HasSuffix(lower, "rotx") || strings.HasSuffix(lower, "scalex")):
+	case lower == "x" || strings.HasSuffix(lower, ".x") || strings.HasSuffix(lower, "posx") || strings.HasSuffix(lower, "rotx") || strings.HasSuffix(lower, "scalex"):
 		return p.AxisX
-	case lower == "y" || strings.HasSuffix(lower, "y") && (strings.HasSuffix(lower, ".y") || strings.HasSuffix(lower, "posy") || strings.HasSuffix(lower, "roty") || strings.HasSuffix(lower, "scaley")):
+	case lower == "y" || strings.HasSuffix(lower, ".y") || strings.HasSuffix(lower, "posy") || strings.HasSuffix(lower, "roty") || strings.HasSuffix(lower, "scaley"):
 		return p.AxisY
-	case lower == "z" || strings.HasSuffix(lower, "z") && (strings.HasSuffix(lower, ".z") || strings.HasSuffix(lower, "posz") || strings.HasSuffix(lower, "rotz") || strings.HasSuffix(lower, "scalez")):
+	case lower == "z" || strings.HasSuffix(lower, ".z") || strings.HasSuffix(lower, "posz") || strings.HasSuffix(lower, "rotz") || strings.HasSuffix(lower, "scalez"):
 		return p.AxisZ
 	}
 	palette := [...]core.Color{
@@ -120,10 +120,25 @@ func formatAxisTick(v float64, step float64) string {
 func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsceneMode bool) core.Node {
 	marqueeRev := core.NewSignal(cx, uint64(0))
 	inter := &fcurveCanvasInteraction{}
+	canvasRef := &core.Ref{}
 
 	disabled := func() bool {
 		_ = rev.Get()
 		return ed.Playing()
+	}
+
+	selectedBezierKeys := func() []FCurveKeyRef {
+		sel := ed.SelectedFCurveKeys()
+		if ed.clip == nil || len(sel) == 0 {
+			return nil
+		}
+		var out []FCurveKeyRef
+		for _, ref := range sel {
+			if ref.Track >= 0 && ref.Track < len(ed.clip.Tracks) && isBezierKey(ed.clip.Tracks[ref.Track].Keys, ref.Key) {
+				out = append(out, ref)
+			}
+		}
+		return out
 	}
 
 	trackListSig := core.NewMemo(cx, func() string {
@@ -153,28 +168,64 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 				Tooltip: ed.T("anim.fcurveHandleModeTooltip", l10n.Param("mode", text)),
 				Disabled: func() bool {
 					_ = rev.Get()
-					return ed.Playing() || len(ed.SelectedFCurveKeys()) == 0
+					return ed.Playing() || len(selectedBezierKeys()) == 0
 				},
 				On: func() bool {
 					_ = rev.Get()
-					sel := ed.SelectedFCurveKeys()
-					if len(sel) == 0 {
+					bz := selectedBezierKeys()
+					if len(bz) == 0 {
 						return false
 					}
-					return ed.KeyHandleMode(sel[0].Track, sel[0].Key) == mode
+					for _, ref := range bz {
+						if ed.KeyHandleMode(ref.Track, ref.Key) != mode {
+							return false
+						}
+					}
+					return true
 				},
 				OnChange: func(on bool) {
 					if !on {
 						return
 					}
-					for _, ref := range ed.SelectedFCurveKeys() {
-						ed.report(ed.SetKeyHandleMode(ref.Track, ref.Key, mode))
-					}
+					ed.report(ed.SetKeysHandleMode(ed.SelectedFCurveKeys(), mode))
 				},
 			})
 		}
 
 		toolbarChildren := []core.Node{
+			core.View{
+				Style: core.Style{Width: core.Pt(118), FlexShrink: core.NoShrink},
+				Children: []core.Node{ui.Select[resource.Interp]{
+					TestID:     "fcurve-interp",
+					Label:      ed.T("anim.fcurveInterpLabel"),
+					Searchable: true,
+					Style:      specSelectStyle(p),
+					Disabled: func() bool {
+						_ = rev.Get()
+						return ed.Playing() || len(ed.SelectedFCurveKeys()) == 0
+					},
+					Options: interpOptions(ed),
+					Value: func() resource.Interp {
+						_ = rev.Get()
+						sel := ed.SelectedFCurveKeys()
+						if len(sel) == 0 || ed.clip == nil {
+							return resource.InterpLinear
+						}
+						ref := sel[0]
+						if ref.Track < 0 || ref.Track >= len(ed.clip.Tracks) || ref.Key < 0 || ref.Key >= len(ed.clip.Tracks[ref.Track].Keys) {
+							return resource.InterpLinear
+						}
+						interp := ed.clip.Tracks[ref.Track].Keys[ref.Key].Interp
+						if interp == "" {
+							return resource.InterpLinear
+						}
+						return interp
+					},
+					OnChange: func(interp resource.Interp) {
+						ed.report(ed.SetKeysInterp(ed.SelectedFCurveKeys(), interp))
+					},
+				}},
+			},
 			specPanelToggleGroup(p,
 				ed.T("anim.fcurveHandles"),
 				handleModeBtn("fcurve-handle-auto", ed.T("anim.fcurveModeAuto"), FCurveHandleAuto),
@@ -196,24 +247,22 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 					return ed.Playing() || ed.clip == nil || len(ed.clip.Tracks) == 0
 				},
 				OnPress: func() {
-					sel := ed.SelectedFCurveKeys()
-					if len(sel) > 0 {
-						byTrack := make(map[int][]int)
-						for _, ref := range sel {
-							byTrack[ref.Track] = append(byTrack[ref.Track], ref.Key)
-						}
-						for ti, ks := range byTrack {
-							ed.report(ed.ApplyAutoTangents(ti, ks...))
-						}
-						return
-					}
-					if ed.clip != nil {
-						for ti, tr := range ed.clip.Tracks {
-							if !tr.IsFrameTrack() && !tr.IsColorTrack() {
-								ed.report(ed.ApplyAutoTangents(ti))
-							}
-						}
-					}
+					ed.report(ed.ApplyAutoTangentsForKeys(ed.SelectedFCurveKeys()))
+				},
+			}),
+			specPanelButton(p, specPanelButtonSpec{
+				TestID:  "fcurve-delete-keys",
+				Icon:    lucide.Trash,
+				Label:   ed.T("anim.fcurveDeleteKeys"),
+				Tooltip: ed.T("anim.fcurveDeleteKeysTooltip"),
+				Variant: specBtnQuiet,
+				Compact: true,
+				Disabled: func() bool {
+					_ = rev.Get()
+					return ed.Playing() || len(ed.SelectedFCurveKeys()) == 0
+				},
+				OnPress: func() {
+					ed.report(ed.DeleteFCurveKeys(ed.SelectedFCurveKeys()))
 				},
 			}),
 			core.View{Style: core.Style{FlexGrow: 1}},
@@ -416,7 +465,9 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 		}
 
 		canvasWrap := core.View{
-			TestID: "fcurve-canvas-wrap",
+			TestID:    "fcurve-canvas-wrap",
+			Ref:       canvasRef,
+			Focusable: func() bool { return true },
 			Style: core.Style{
 				FlexGrow:   1,
 				FlexBasis:  core.Pt(0),
@@ -425,7 +476,8 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 				Overflow:   core.Hidden,
 			},
 			OnKeyDown: func(ev core.KeyEvent) bool {
-				switch ev.Key {
+				hasMod := ev.Modifiers.Platform || ev.Modifiers.Control || ev.Modifiers.Alt
+				switch strings.ToLower(ev.Key) {
 				case "escape":
 					if ed.CancelFCurveDrag() {
 						inter.action = fcurveActionNone
@@ -436,15 +488,24 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 						marqueeRev.Set(marqueeRev.Get() + 1)
 						return true
 					}
-				default:
-					if strings.EqualFold(ev.Key, "f") {
-						if len(ed.SelectedFCurveKeys()) > 0 {
-							ed.FitFCurveSelected()
-						} else {
-							ed.FitFCurveAll()
-						}
+				case "delete", "backspace":
+					if hasMod || ed.Playing() {
+						return false
+					}
+					if sel := ed.SelectedFCurveKeys(); len(sel) > 0 {
+						ed.report(ed.DeleteFCurveKeys(sel))
 						return true
 					}
+				case "f":
+					if hasMod {
+						return false
+					}
+					if len(ed.SelectedFCurveKeys()) > 0 {
+						ed.FitFCurveSelected()
+					} else {
+						ed.FitFCurveAll()
+					}
+					return true
 				}
 				return false
 			},
@@ -472,6 +533,7 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 				ed.ZoomFCurve(fx, fy, anchorT, anchorV)
 			},
 			OnMouseDown: func(ev core.MouseButtonEvent) {
+				canvasRef.Focus()
 				if ed.Playing() {
 					return
 				}
@@ -540,6 +602,21 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 					return
 				}
 				if ev.PressedButton == core.MouseButtonNone {
+					switch inter.action {
+					case fcurveActionDragHandle:
+						ed.report(ed.EndFCurveHandleDrag())
+					case fcurveActionDragKeys:
+						ed.report(ed.EndFCurveKeyDrag())
+					case fcurveActionMarquee:
+						inter.action = fcurveActionNone
+						marqueeRev.Set(marqueeRev.Get() + 1)
+						return
+					}
+					inter.action = fcurveActionNone
+					return
+				}
+				if (inter.action == fcurveActionDragHandle || inter.action == fcurveActionDragKeys) && !ed.FCurveDragging() {
+					inter.action = fcurveActionNone
 					return
 				}
 				px, py, pw, ph := fcurvePlotRect(inter.size)
@@ -628,6 +705,28 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 				Overflow:  core.Hidden,
 			},
 			Children: []core.Node{
+				core.Show{
+					When: func() bool {
+						_ = rev.Get()
+						_ = marqueeRev.Get()
+						return ed.FCurveDragging() || inter.action == fcurveActionMarquee
+					},
+					Then: func(cx *core.Scope) core.Node {
+						cx.OnKey("escape", func() {
+							if ed.CancelFCurveDrag() {
+								inter.action = fcurveActionNone
+								return
+							}
+							if inter.action == fcurveActionMarquee {
+								inter.action = fcurveActionNone
+								marqueeRev.Set(marqueeRev.Get() + 1)
+							}
+						})
+						return core.View{
+							PointerEvents: core.PointerEventsNone,
+						}
+					},
+				},
 				toolbar,
 				core.View{
 					Style: core.Style{
@@ -661,12 +760,12 @@ func hitTestFCurveHandle(ed *Editor, vp FCurveViewport, px, py, pw, ph, mx, my f
 			continue
 		}
 		k := tr.Keys[ref.Key]
-		if !isBezierKey(tr.Keys, ref.Key) && !keyHasHandles(k) {
+		if !isBezierKey(tr.Keys, ref.Key) {
 			continue
 		}
 		kt := animclip.KeyValue(k.Time)
 		kv := animclip.KeyValue(k.Value)
-		if k.In != nil {
+		if k.In != nil && keyHasActiveInHandle(tr.Keys, ref.Key) {
 			hx := px + vp.TimeToX(kt+animclip.KeyValue(k.In[0]), pw)
 			hy := py + vp.ValueToY(kv+animclip.KeyValue(k.In[1]), ph)
 			dist := float32(math.Hypot(float64(mx-hx), float64(my-hy)))
@@ -675,7 +774,7 @@ func hitTestFCurveHandle(ed *Editor, vp FCurveViewport, px, py, pw, ph, mx, my f
 				track, key, handle, ok = ref.Track, ref.Key, FCurveHandleIn, true
 			}
 		}
-		if k.Out != nil {
+		if k.Out != nil && keyHasActiveOutHandle(tr.Keys, ref.Key) {
 			hx := px + vp.TimeToX(kt+animclip.KeyValue(k.Out[0]), pw)
 			hy := py + vp.ValueToY(kv+animclip.KeyValue(k.Out[1]), ph)
 			dist := float32(math.Hypot(float64(mx-hx), float64(my-hy)))
@@ -740,34 +839,53 @@ func drawFCurveGraph(d *core.Drawing, size core.Size, p theme.Palette, ed *Edito
 		d.SetFillColor(outsideShade).FillRect(startX, py, px+pw-startX, ph)
 	}
 
-	// Grid lines on Time (X) and Value (Y) axes.
+	// Grid lines on Time (X) and Value (Y) axes using bounded integer steps so extreme pan coordinates never loop infinitely.
+	const maxFCurveGridLines = 512
 	stepT := niceGridStep(vp.TimeMax-vp.TimeMin, max(int(pw/84), 3))
 	stepV := niceGridStep(vp.ValueMax-vp.ValueMin, max(int(ph/44), 3))
 
 	firstT := math.Floor(vp.TimeMin/stepT) * stepT
-	for t := firstT; t <= vp.TimeMax+stepT*0.5; t += stepT {
-		gx := px + vp.TimeToX(t, pw)
-		if gx < px-1 || gx > px+pw+1 {
-			continue
+	if isFinite64(stepT) && stepT > 0 && isFinite64(firstT) {
+		limitT := vp.TimeMax + stepT*0.5
+		prevT := math.Inf(-1)
+		for i := 0; i <= maxFCurveGridLines; i++ {
+			t := firstT + float64(i)*stepT
+			if !isFinite64(t) || t > limitT || t <= prevT {
+				break
+			}
+			prevT = t
+			gx := px + vp.TimeToX(t, pw)
+			if gx < px-1 || gx > px+pw+1 {
+				continue
+			}
+			col := p.Line
+			if math.Abs(t) < stepT*1e-4 {
+				col = p.LineRaised
+			}
+			d.SetStrokeColor(col).SetLineWidth(1).BeginPath().MoveTo(gx, py).LineTo(gx, py+ph).Stroke()
 		}
-		col := p.Line
-		if math.Abs(t) < stepT*1e-4 {
-			col = p.LineRaised
-		}
-		d.SetStrokeColor(col).SetLineWidth(1).BeginPath().MoveTo(gx, py).LineTo(gx, py+ph).Stroke()
 	}
 
 	firstV := math.Floor(vp.ValueMin/stepV) * stepV
-	for v := firstV; v <= vp.ValueMax+stepV*0.5; v += stepV {
-		gy := py + vp.ValueToY(v, ph)
-		if gy < py-1 || gy > py+ph+1 {
-			continue
+	if isFinite64(stepV) && stepV > 0 && isFinite64(firstV) {
+		limitV := vp.ValueMax + stepV*0.5
+		prevV := math.Inf(-1)
+		for i := 0; i <= maxFCurveGridLines; i++ {
+			v := firstV + float64(i)*stepV
+			if !isFinite64(v) || v > limitV || v <= prevV {
+				break
+			}
+			prevV = v
+			gy := py + vp.ValueToY(v, ph)
+			if gy < py-1 || gy > py+ph+1 {
+				continue
+			}
+			col := p.Line
+			if math.Abs(v) < stepV*1e-4 {
+				col = p.LineRaised
+			}
+			d.SetStrokeColor(col).SetLineWidth(1).BeginPath().MoveTo(px, gy).LineTo(px+pw, gy).Stroke()
 		}
-		col := p.Line
-		if math.Abs(v) < stepV*1e-4 {
-			col = p.LineRaised
-		}
-		d.SetStrokeColor(col).SetLineWidth(1).BeginPath().MoveTo(px, gy).LineTo(px+pw, gy).Stroke()
 	}
 
 	// Draw curves, tangent handles, and keyframe diamonds for all visible numeric tracks.
@@ -807,7 +925,7 @@ func drawFCurveGraph(d *core.Drawing, size core.Size, p theme.Palette, ed *Edito
 				continue
 			}
 			k := tr.Keys[ref.Key]
-			if !isBezierKey(tr.Keys, ref.Key) && !keyHasHandles(k) {
+			if !isBezierKey(tr.Keys, ref.Key) {
 				continue
 			}
 			kt := animclip.KeyValue(k.Time)
@@ -846,8 +964,12 @@ func drawFCurveGraph(d *core.Drawing, size core.Size, p theme.Palette, ed *Edito
 				d.SetFillColor(handleFill).BeginPath().Arc(hx, hy, r, 0, float32(2*math.Pi), false).Fill()
 				d.SetStrokeColor(handleStroke).SetLineWidth(1.5).BeginPath().Arc(hx, hy, r, 0, float32(2*math.Pi), false).Stroke()
 			}
-			drawHandle(k.In, FCurveHandleIn)
-			drawHandle(k.Out, FCurveHandleOut)
+			if keyHasActiveInHandle(tr.Keys, ref.Key) {
+				drawHandle(k.In, FCurveHandleIn)
+			}
+			if keyHasActiveOutHandle(tr.Keys, ref.Key) {
+				drawHandle(k.Out, FCurveHandleOut)
+			}
 		}
 
 		// 3. Keyframe diamonds.
@@ -908,20 +1030,38 @@ func drawFCurveGraph(d *core.Drawing, size core.Size, p theme.Palette, ed *Edito
 	d.SetStrokeColor(p.Line).SetLineWidth(1).BeginPath().MoveTo(px, py).LineTo(px, py+ph).Stroke()
 
 	tickFont := core.Font{Family: core.FontMonospace, Size: 10}
-	for t := firstT; t <= vp.TimeMax+stepT*0.5; t += stepT {
-		gx := px + vp.TimeToX(t, pw)
-		if gx < px+2 || gx > px+pw-24 {
-			continue
+	if isFinite64(stepT) && stepT > 0 && isFinite64(firstT) {
+		limitT := vp.TimeMax + stepT*0.5
+		prevT := math.Inf(-1)
+		for i := 0; i <= maxFCurveGridLines; i++ {
+			t := firstT + float64(i)*stepT
+			if !isFinite64(t) || t > limitT || t <= prevT {
+				break
+			}
+			prevT = t
+			gx := px + vp.TimeToX(t, pw)
+			if gx < px+2 || gx > px+pw-24 {
+				continue
+			}
+			d.SetStrokeColor(p.LineRaised).SetLineWidth(1).BeginPath().MoveTo(gx, py-4).LineTo(gx, py).Stroke()
+			d.SetFillColor(p.TextFaint).FillText(formatAxisTick(t, stepT)+"s", gx+3, py-6, tickFont)
 		}
-		d.SetStrokeColor(p.LineRaised).SetLineWidth(1).BeginPath().MoveTo(gx, py-4).LineTo(gx, py).Stroke()
-		d.SetFillColor(p.TextFaint).FillText(formatAxisTick(t, stepT)+"s", gx+3, py-6, tickFont)
 	}
-	for v := firstV; v <= vp.ValueMax+stepV*0.5; v += stepV {
-		gy := py + vp.ValueToY(v, ph)
-		if gy < py+10 || gy > py+ph-4 {
-			continue
+	if isFinite64(stepV) && stepV > 0 && isFinite64(firstV) {
+		limitV := vp.ValueMax + stepV*0.5
+		prevV := math.Inf(-1)
+		for i := 0; i <= maxFCurveGridLines; i++ {
+			v := firstV + float64(i)*stepV
+			if !isFinite64(v) || v > limitV || v <= prevV {
+				break
+			}
+			prevV = v
+			gy := py + vp.ValueToY(v, ph)
+			if gy < py+10 || gy > py+ph-4 {
+				continue
+			}
+			d.SetFillColor(p.TextFaint).FillText(formatAxisTick(v, stepV), 4, gy+3.5, tickFont)
 		}
-		d.SetFillColor(p.TextFaint).FillText(formatAxisTick(v, stepV), 4, gy+3.5, tickFont)
 	}
 
 	// Playhead cap triangle in the time ruler.

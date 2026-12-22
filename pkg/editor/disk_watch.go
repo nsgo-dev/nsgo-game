@@ -2386,9 +2386,16 @@ func ensureLayerFromDisk(merged, disk *sceneformat.SceneDoc, layerName string) *
 
 // discardClip restores the open clip to its saved state (or closes an unsaved new clip) when the author chooses Discard.
 func (e *Editor) discardClip() {
-	if e == nil || !e.ClipDirty() {
+	if e == nil {
 		return
 	}
+	e.CancelFCurveDrag()
+	if !e.ClipDirty() {
+		return
+	}
+	e.fcurve.modes = nil
+	e.fcurve.selKeys = nil
+	e.selKey = clipKeyRef{-1, -1}
 	if len(e.clipSaved) == 0 {
 		e.stopClipLoop()
 		e.clip = nil
@@ -2397,11 +2404,18 @@ func (e *Editor) discardClip() {
 		e.closeClipPlayer()
 		e.clipErr = nil
 		e.clearClipDiskSnapshot()
+		e.cutscene.viewMode = AnimationViewDopeSheet
+		e.cutscene.fcurveTrackIdx = -1
+		e.cutscene.fcurveClipIdx = -1
+		e.cutscene.fcurveAnimPath = ""
 		return
 	}
 	if clip, err := resource.ParseAs[*resource.Animation](e.clipSaved); err == nil {
 		e.clip = clip
 		e.refreshClipPreview()
+		if e.CutsceneOpen() && e.cutscene.fcurveAnimPath != "" {
+			e.refreshCutscenePreview()
+		}
 	}
 }
 

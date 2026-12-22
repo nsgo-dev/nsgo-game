@@ -599,6 +599,7 @@ func (e *Editor) keyTarget() string {
 }
 
 func (e *Editor) saveClipFromPanel() error {
+	e.CancelFCurveDrag()
 	if e.OnSaveClip != nil {
 		data, err := e.SaveClipYAML()
 		if err != nil {

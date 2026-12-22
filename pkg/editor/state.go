@@ -1260,7 +1260,7 @@ func New(doc *sceneformat.SceneDoc, resolver sceneformat.AssetResolver) (*Editor
 		ScaleSnapStep:       defaultScaleStep,
 		terrainBrush:        DefaultTerrainBrush(),
 		selKey:              clipKeyRef{-1, -1},
-		cutscene:            cutsceneEditorState{selTrack: -1, selClip: -1},
+		cutscene:            cutsceneEditorState{selTrack: -1, selClip: -1, selMarker: -1, fcurveTrackIdx: -1, fcurveClipIdx: -1},
 		listeners:           make(map[uint64]func()),
 		output: outputPanelState{
 			open:       false,
