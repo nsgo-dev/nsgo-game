@@ -141,7 +141,23 @@ func (h PBRShaderHooks) Validate() error {
 	return validatePBRShaderHooks("", h, 11)
 }
 
+func validatePBRHookParamNames(label string, params []ShaderParamDesc) error {
+	for _, p := range params {
+		if p.Name == "params" || p.Name == "HookParams" {
+			return &PBRHookError{
+				Label:   label,
+				Param:   p.Name,
+				Message: fmt.Sprintf("parameter name %q is reserved by PBRShaderHooks", p.Name),
+			}
+		}
+	}
+	return nil
+}
+
 func validatePBRShaderHooks(label string, h PBRShaderHooks, baseBinding uint32) error {
+	if err := validatePBRHookParamNames(label, h.Params); err != nil {
+		return err
+	}
 	if _, err := computeCustomLayoutAt(label, h.Params, baseBinding); err != nil {
 		return wrapHookParamErr(label, err)
 	}
@@ -208,6 +224,8 @@ type HookedPBRCompileOptions struct {
 	ToneMap ToneMapOperator
 	// LinearOutput skips tone mapping and sRGB encoding to emit linear HDR radiance for [HDRTarget] + [ToneMapPass].
 	LinearOutput bool
+	// SkipSRGBEncode skips the final linear-to-sRGB transfer curve when LinearOutput is false (set automatically when rendering to an sRGB ColorFormat so hardware sRGB encoding is not applied twice).
+	SkipSRGBEncode bool
 }
 
 // HookedPBRCompiledShaders holds the deterministic forward PBR WGSL shader, hooked shadow caster WGSL shader, and computed bind-group layout metadata produced by [CompileHookedPBRShaders].
@@ -403,6 +421,9 @@ func CompileHookedPBRShaders(hooks PBRShaderHooks, opts HookedPBRCompileOptions)
 		nextBinding += 2
 	}
 
+	if err := validatePBRHookParamNames(opts.Label, hooks.Params); err != nil {
+		return HookedPBRCompiledShaders{}, err
+	}
 	paramsLayout, err := computeCustomLayoutAt(opts.Label, hooks.Params, nextBinding)
 	if err != nil {
 		return HookedPBRCompiledShaders{}, wrapHookParamErr(opts.Label, err)
@@ -760,34 +781,6 @@ fn _r3d_hook_apply_depth_layer(clip: vec4<f32>, proj: mat4x4<f32>, layer: f32) -
 	return out;
 }
 
-fn _r3d_hook_visibility_dither(frag_xy: vec2<f32>) -> f32 {
-	let p = vec2<u32>(u32(max(floor(frag_xy.x), 0.0)), u32(max(floor(frag_xy.y), 0.0)));
-	let x = p.x & 3u;
-	let y = p.y & 3u;
-	var row = vec4<f32>(0.0, 8.0, 2.0, 10.0);
-	if (y == 1u) {
-		row = vec4<f32>(12.0, 4.0, 14.0, 6.0);
-	} else if (y == 2u) {
-		row = vec4<f32>(3.0, 11.0, 1.0, 9.0);
-	} else if (y == 3u) {
-		row = vec4<f32>(15.0, 7.0, 13.0, 5.0);
-	}
-	var b: f32 = row.x;
-	if (x == 1u) {
-		b = row.y;
-	} else if (x == 2u) {
-		b = row.z;
-	} else if (x == 3u) {
-		b = row.w;
-	}
-	return (b + 0.5) / 16.0;
-}
-
-fn _r3d_hook_alpha_hash(frag_xy: vec2<f32>) -> f32 {
-	let p = floor(frag_xy);
-	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-}
-
 fn _r3d_hook_perturb_normal(
 	geom_n: vec3<f32>,
 	dp1: vec3<f32>,
@@ -848,17 +841,60 @@ fn _r3d_hook_sheen_charlie(ndoth: f32, ndotv: f32, ndotl: f32, roughness: f32) -
 	let vis = 1.0 / max(4.0 * (ndotl + ndotv - ndotl * ndotv), 1e-4);
 	return d * vis;
 }
+`
 
-fn _r3d_hook_tonemap_reinhard_srgb(linear_rgb: vec3<f32>) -> vec3<f32> {
-	let c = max(linear_rgb, vec3<f32>(0.0, 0.0, 0.0));
-	let mapped = c / (c + vec3<f32>(1.0, 1.0, 1.0));
-	return pow(clamp(mapped, vec3<f32>(1e-5, 1e-5, 1e-5), vec3<f32>(1.0, 1.0, 1.0)), vec3<f32>(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
+const hookedPBRVisibilityHelpersWGSL = `
+fn _r3d_hook_visibility_dither(frag_xy: vec2<f32>) -> f32 {
+	let p = vec2<u32>(u32(max(floor(frag_xy.x), 0.0)), u32(max(floor(frag_xy.y), 0.0)));
+	let x = p.x & 3u;
+	let y = p.y & 3u;
+	var row = vec4<f32>(0.0, 8.0, 2.0, 10.0);
+	if (y == 1u) {
+		row = vec4<f32>(12.0, 4.0, 14.0, 6.0);
+	} else if (y == 2u) {
+		row = vec4<f32>(3.0, 11.0, 1.0, 9.0);
+	} else if (y == 3u) {
+		row = vec4<f32>(15.0, 7.0, 13.0, 5.0);
+	}
+	var b: f32 = row.x;
+	if (x == 1u) {
+		b = row.y;
+	} else if (x == 2u) {
+		b = row.z;
+	} else if (x == 3u) {
+		b = row.w;
+	}
+	return (b + 0.5) / 16.0;
 }
 
-fn _r3d_hook_tonemap_aces_srgb(linear_rgb: vec3<f32>) -> vec3<f32> {
+fn _r3d_hook_visibility_dither_discard(vis_dissolve: u32, vis_y: u32, frag_xy: vec2<f32>) -> bool {
+	if (vis_dissolve == 0u) {
+		return false;
+	}
+	let threshold = _r3d_hook_visibility_dither(frag_xy);
+	if ((vis_y & 0x80000000u) != 0u) {
+		return threshold < 1.0 - f32(65535u - vis_dissolve) / 65535.0;
+	}
+	return 1.0 - f32(vis_dissolve) / 65535.0 <= threshold;
+}
+
+fn _r3d_hook_alpha_hash(frag_xy: vec2<f32>) -> f32 {
+	let p = floor(frag_xy);
+	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+`
+
+const hookedPBRToneMapReinhardWGSL = `
+fn _r3d_hook_tonemap_reinhard(linear_rgb: vec3<f32>) -> vec3<f32> {
 	let c = max(linear_rgb, vec3<f32>(0.0, 0.0, 0.0));
-	let mapped = clamp((c * (2.51 * c + vec3<f32>(0.03, 0.03, 0.03))) / (c * (2.43 * c + vec3<f32>(0.59, 0.59, 0.59)) + vec3<f32>(0.14, 0.14, 0.14)), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
-	return linear_to_srgb(mapped);
+	return clamp(c / (c + vec3<f32>(1.0, 1.0, 1.0)), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+}
+`
+
+const hookedPBRToneMapACESWGSL = `
+fn _r3d_hook_tonemap_aces(linear_rgb: vec3<f32>) -> vec3<f32> {
+	let c = max(linear_rgb, vec3<f32>(0.0, 0.0, 0.0));
+	return clamp((c * (2.51 * c + vec3<f32>(0.03, 0.03, 0.03))) / (c * (2.43 * c + vec3<f32>(0.59, 0.59, 0.59)) + vec3<f32>(0.14, 0.14, 0.14)), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 }
 `
 
@@ -950,78 +986,256 @@ fn _r3d_hook_hemisphere_ambient(n: vec3<f32>, v: vec3<f32>, sky_color: vec3<f32>
 }
 `
 
-func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions, c HookedPBRCompiledShaders) (string, hookLineRanges) {
+func stripWGSLCommentsLine(line string, inBlock *bool) string {
 	var b strings.Builder
-	var ranges hookLineRanges
+	b.Grow(len(line))
+	for i := 0; i < len(line); {
+		if *inBlock {
+			if i+1 < len(line) && line[i] == '*' && line[i+1] == '/' {
+				*inBlock = false
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		if i+1 < len(line) && line[i] == '/' && line[i+1] == '/' {
+			break
+		}
+		if i+1 < len(line) && line[i] == '/' && line[i+1] == '*' {
+			*inBlock = true
+			i += 2
+			continue
+		}
+		b.WriteByte(line[i])
+		i++
+	}
+	return strings.TrimSpace(b.String())
+}
 
-	b.WriteString("// Generated by render3d.HookedPBRMaterial (forward pass)\n")
-	b.WriteString(CameraWGSL)
-	b.WriteByte('\n')
+func addWGSLIdents(dst map[string]struct{}, s string) {
+	for i := 0; i < len(s); {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+			j := i + 1
+			for j < len(s) {
+				d := s[j]
+				if (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || (d >= '0' && d <= '9') || d == '_' {
+					j++
+				} else {
+					break
+				}
+			}
+			dst[s[i:j]] = struct{}{}
+			i = j
+			continue
+		}
+		i++
+	}
+}
+
+// compactHookedLibraryWGSL strips comments, blank lines, leading indentation, and unreachable library helper functions from the generated library preamble (leaving user hook snippets completely untouched so line attribution stays exact).
+func compactHookedLibraryWGSL(lib, roots string) string {
+	type wgslItem struct {
+		isFn bool
+		name string
+		text string
+	}
+	var items []wgslItem
+	var cur strings.Builder
+	inFn := false
+	fnName := ""
+	fnSeenBrace := false
+	braceDepth := 0
+	inBlockComment := false
+	prevAttr := ""
+
+	flushCur := func(isFn bool, name string) {
+		if cur.Len() > 0 {
+			items = append(items, wgslItem{isFn: isFn, name: name, text: cur.String()})
+			cur.Reset()
+		}
+	}
+
+	for raw := range strings.SplitSeq(lib, "\n") {
+		line := stripWGSLCommentsLine(raw, &inBlockComment)
+		if line == "" {
+			continue
+		}
+		if !inFn && braceDepth == 0 {
+			if strings.HasPrefix(line, "@") && !strings.HasPrefix(line, "@group(") {
+				if prevAttr != "" {
+					prevAttr += "\n" + line
+				} else {
+					prevAttr = line
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "fn ") {
+				entryAttr := strings.Contains(prevAttr, "@vertex") || strings.Contains(prevAttr, "@fragment") || strings.Contains(prevAttr, "@compute")
+				rest := strings.TrimSpace(line[3:])
+				if paren := strings.IndexByte(rest, '('); paren > 0 && !entryAttr {
+					flushCur(false, "")
+					inFn = true
+					fnName = strings.TrimSpace(rest[:paren])
+					fnSeenBrace = false
+					if prevAttr != "" {
+						cur.WriteString(prevAttr)
+						cur.WriteByte('\n')
+						prevAttr = ""
+					}
+				} else if prevAttr != "" {
+					cur.WriteString(prevAttr)
+					cur.WriteByte('\n')
+					prevAttr = ""
+				}
+			} else if prevAttr != "" {
+				cur.WriteString(prevAttr)
+				cur.WriteByte('\n')
+				prevAttr = ""
+			}
+		}
+
+		cur.WriteString(line)
+		cur.WriteByte('\n')
+
+		for i := 0; i < len(line); i++ {
+			switch line[i] {
+			case '{':
+				braceDepth++
+				if inFn {
+					fnSeenBrace = true
+				}
+			case '}':
+				if braceDepth > 0 {
+					braceDepth--
+				}
+			}
+		}
+
+		if inFn && fnSeenBrace && braceDepth == 0 {
+			flushCur(true, fnName)
+			inFn = false
+			fnName = ""
+			fnSeenBrace = false
+		}
+	}
+	if prevAttr != "" {
+		cur.WriteString(prevAttr)
+		cur.WriteByte('\n')
+	}
+	flushCur(false, "")
+
+	used := make(map[string]struct{}, 128)
+	addWGSLIdents(used, roots)
+	for _, it := range items {
+		if !it.isFn {
+			addWGSLIdents(used, it.text)
+		}
+	}
+
+	keep := make([]bool, len(items))
+	for i, it := range items {
+		if !it.isFn {
+			keep[i] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for i, it := range items {
+			if keep[i] || !it.isFn {
+				continue
+			}
+			if _, ok := used[it.name]; ok {
+				keep[i] = true
+				addWGSLIdents(used, it.text)
+				changed = true
+			}
+		}
+	}
+
+	var out strings.Builder
+	out.Grow(len(lib) / 2)
+	for i, it := range items {
+		if keep[i] {
+			out.WriteString(it.text)
+		}
+	}
+	return out.String()
+}
+
+func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions, c HookedPBRCompiledShaders) (string, hookLineRanges) {
+	var lib strings.Builder
+
+	lib.WriteString(CameraWGSL)
+	lib.WriteByte('\n')
 
 	if opts.InlineFog || opts.UseFogBuffer {
-		b.WriteString(FogWGSL)
-		b.WriteByte('\n')
-		b.WriteString(FogCameraWGSL)
-		b.WriteByte('\n')
+		lib.WriteString(FogWGSL)
+		lib.WriteByte('\n')
+		lib.WriteString(FogCameraWGSL)
+		lib.WriteByte('\n')
 	}
 	if opts.InlineIBL {
-		b.WriteString(iblWGSLStruct)
+		lib.WriteString(iblWGSLStruct)
 	}
 
-	writeHookedGroup1WGSL(&b, opts, c)
+	writeHookedGroup1WGSL(&lib, opts, c)
 
 	if c.LightGroup >= 0 {
-		b.WriteString(LightWGSLForGroup(uint32(c.LightGroup)))
-		b.WriteByte('\n')
+		lib.WriteString(LightWGSLForGroup(uint32(c.LightGroup)))
+		lib.WriteByte('\n')
 		if opts.ClusteredLights {
-			b.WriteString(ClusteredLocalBindingsWGSL(uint32(c.LightGroup), 3))
-			b.WriteByte('\n')
+			lib.WriteString(ClusteredLocalBindingsWGSL(uint32(c.LightGroup), 3))
+			lib.WriteByte('\n')
 		} else if opts.ClusteredFallback {
-			b.WriteString(ClusteredFallbackLocalBindingsWGSL(uint32(c.LightGroup), 3))
-			b.WriteByte('\n')
+			lib.WriteString(ClusteredFallbackLocalBindingsWGSL(uint32(c.LightGroup), 3))
+			lib.WriteByte('\n')
 		}
 	} else {
-		b.WriteString(PBRReflectWGSL)
-		b.WriteByte('\n')
-		b.WriteString(linearToSRGBWGSL)
-		b.WriteByte('\n')
-		b.WriteString(hookedPBRStandaloneAmbientWGSL)
-		b.WriteByte('\n')
+		lib.WriteString(PBRReflectWGSL)
+		lib.WriteByte('\n')
+		lib.WriteString(linearToSRGBWGSL)
+		lib.WriteByte('\n')
+		lib.WriteString(hookedPBRStandaloneAmbientWGSL)
+		lib.WriteByte('\n')
+		lib.WriteString(hookedPBRVisibilityHelpersWGSL)
+		lib.WriteByte('\n')
 	}
 
 	if c.ShadowGroup >= 0 {
-		b.WriteString(ShadowWGSLForGroup(uint32(c.ShadowGroup)))
-		b.WriteByte('\n')
+		lib.WriteString(ShadowWGSLForGroup(uint32(c.ShadowGroup)))
+		lib.WriteByte('\n')
 	}
 	if c.CSMGroup >= 0 {
-		b.WriteString(CSMWGSLForGroup(uint32(c.CSMGroup)))
-		b.WriteByte('\n')
+		lib.WriteString(CSMWGSLForGroup(uint32(c.CSMGroup)))
+		lib.WriteByte('\n')
 	}
 	if c.SpotShadowGroup >= 0 {
-		b.WriteString(SpotShadowWGSLForGroup(uint32(c.SpotShadowGroup)))
-		b.WriteByte('\n')
+		lib.WriteString(SpotShadowWGSLForGroup(uint32(c.SpotShadowGroup)))
+		lib.WriteByte('\n')
 	}
 	if c.SpotShadowAtlasGroup >= 0 {
-		b.WriteString(SpotShadowAtlasWGSLForGroup(uint32(c.SpotShadowAtlasGroup)))
-		b.WriteByte('\n')
+		lib.WriteString(SpotShadowAtlasWGSLForGroup(uint32(c.SpotShadowAtlasGroup)))
+		lib.WriteByte('\n')
 	}
 	if c.PointShadowGroup >= 0 {
-		b.WriteString(PointShadowWGSLForGroup(uint32(c.PointShadowGroup)))
-		b.WriteByte('\n')
+		lib.WriteString(PointShadowWGSLForGroup(uint32(c.PointShadowGroup)))
+		lib.WriteByte('\n')
 	}
 	if c.IBLGroup >= 0 {
-		b.WriteString(IBLWGSLForGroup(uint32(c.IBLGroup)))
-		b.WriteByte('\n')
+		lib.WriteString(IBLWGSLForGroup(uint32(c.IBLGroup)))
+		lib.WriteByte('\n')
 	}
 	if c.ProbeIBLGroup >= 0 {
-		b.WriteString(ProbeIBLWGSLForGroup(uint32(c.ProbeIBLGroup)))
-		b.WriteByte('\n')
+		lib.WriteString(ProbeIBLWGSLForGroup(uint32(c.ProbeIBLGroup)))
+		lib.WriteByte('\n')
 	}
 	if c.FogGroup >= 0 {
-		fmt.Fprintf(&b, "@group(%d) @binding(0) var<uniform> fog: Fog;\n\n", c.FogGroup)
+		fmt.Fprintf(&lib, "@group(%d) @binding(0) var<uniform> fog: Fog;\n\n", c.FogGroup)
 	}
 	if c.DrawGroup >= 0 {
-		fmt.Fprintf(&b, `struct _R3DHookDrawUniform {
+		fmt.Fprintf(&lib, `struct _R3DHookDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
 	base_color: vec4<f32>,
@@ -1037,219 +1251,230 @@ func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions
 `, c.DrawGroup)
 	}
 
-	b.WriteString(hookedPBRCommonHelpersWGSL)
+	lib.WriteString(hookedPBRCommonHelpersWGSL)
+	if !opts.LinearOutput {
+		switch opts.ToneMap {
+		case ToneMapACES:
+			lib.WriteString(hookedPBRToneMapACESWGSL)
+		case ToneMapReinhard:
+			lib.WriteString(hookedPBRToneMapReinhardWGSL)
+		}
+	}
 	if opts.InlineIBL {
-		b.WriteString(hookedPBRInlineIBLHelpersWGSL)
+		lib.WriteString(hookedPBRInlineIBLHelpersWGSL)
 	}
 
+	// Build user prelude + entry stages separately so dead library wrappers can be pruned safely while preserving exact user hook line numbers.
+	var tail strings.Builder
+	var relRanges hookLineRanges
+
 	if strings.TrimSpace(hooks.Prelude) != "" {
-		b.WriteByte('\n')
-		ranges.preludeStart = strings.Count(b.String(), "\n") + 1
-		b.WriteString(hooks.Prelude)
+		relRanges.preludeStart = strings.Count(tail.String(), "\n") + 1
+		tail.WriteString(hooks.Prelude)
 		if !strings.HasSuffix(hooks.Prelude, "\n") {
-			b.WriteByte('\n')
+			tail.WriteByte('\n')
 		}
-		ranges.preludeEnd = strings.Count(b.String(), "\n")
+		relRanges.preludeEnd = strings.Count(tail.String(), "\n")
 	}
 
 	// Vertex input/output structs and vs_main.
-	b.WriteString("\nstruct _R3DHookVertexIn {\n")
-	b.WriteString("\t@location(0) pos: vec3<f32>,\n")
-	b.WriteString("\t@location(1) normal: vec3<f32>,\n")
-	b.WriteString("\t@location(2) uv: vec2<f32>,\n")
+	tail.WriteString("struct _R3DHookVertexIn {\n")
+	tail.WriteString("@location(0) pos: vec3<f32>,\n")
+	tail.WriteString("@location(1) normal: vec3<f32>,\n")
+	tail.WriteString("@location(2) uv: vec2<f32>,\n")
 	if opts.VertexColors {
-		b.WriteString("\t@location(3) color: vec4<f32>,\n")
+		tail.WriteString("@location(3) color: vec4<f32>,\n")
 	}
-	b.WriteString("}\n\n")
+	tail.WriteString("}\n")
 
-	b.WriteString("struct _R3DHookVertexOut {\n")
-	b.WriteString("\t@builtin(position) clip_pos: vec4<f32>,\n")
-	b.WriteString("\t@location(0) world_pos: vec3<f32>,\n")
-	b.WriteString("\t@location(1) world_normal: vec3<f32>,\n")
-	b.WriteString("\t@location(2) uv: vec2<f32>,\n")
-	b.WriteString("\t@location(3) world_tangent: vec4<f32>,\n")
+	tail.WriteString("struct _R3DHookVertexOut {\n")
+	tail.WriteString("@builtin(position) clip_pos: vec4<f32>,\n")
+	tail.WriteString("@location(0) world_pos: vec3<f32>,\n")
+	tail.WriteString("@location(1) world_normal: vec3<f32>,\n")
+	tail.WriteString("@location(2) uv: vec2<f32>,\n")
+	tail.WriteString("@location(3) world_tangent: vec4<f32>,\n")
 	if opts.VertexColors {
-		b.WriteString("\t@location(4) color: vec4<f32>,\n")
+		tail.WriteString("@location(4) color: vec4<f32>,\n")
 	}
-	b.WriteString("}\n\n")
+	tail.WriteString("}\n")
 
 	modelExpr := "_r3d_pbr.model"
 	normMatExpr := "_r3d_pbr.normal_matrix"
+	depthLayerExpr := "bitcast<f32>(_r3d_pbr.visibility.w)"
 	if c.DrawGroup >= 0 {
 		modelExpr = "_r3d_draw.model"
 		normMatExpr = "_r3d_draw.normal_matrix"
+		depthLayerExpr = "bitcast<f32>(_r3d_draw.visibility.w)"
 	}
 
-	b.WriteString("@vertex\nfn vs_main(in: _R3DHookVertexIn, @builtin(vertex_index) vertex_index: u32) -> _R3DHookVertexOut {\n")
-	fmt.Fprintf(&b, "\tlet model = %s;\n", modelExpr)
-	fmt.Fprintf(&b, "\tlet normal_matrix = %s;\n", normMatExpr)
-	b.WriteString("\tlet time = _r3d_pbr.hook_builtin.x;\n")
-	b.WriteString("\tvar pos = in.pos;\n")
-	b.WriteString("\tvar normal = in.normal;\n")
-	b.WriteString("\tvar tangent = vec4<f32>(_r3d_hook_fallback_tangent(_r3d_hook_safe_norm3(in.normal)), 1.0);\n")
-	b.WriteString("\tvar uv = in.uv;\n")
-	b.WriteString("\tlet _r3d_orig_pos = pos;\n")
-	b.WriteString("\tlet _r3d_orig_normal = normal;\n")
-	b.WriteString("\tvar world_pos = (model * vec4<f32>(pos, 1.0)).xyz;\n")
-	b.WriteString("\tvar world_normal = (normal_matrix * vec4<f32>(normal, 0.0)).xyz;\n")
-	b.WriteString("\tlet _r3d_orig_world_pos = world_pos;\n")
-	b.WriteString("\tlet _r3d_orig_world_normal = world_normal;\n")
-	b.WriteString("\tlet _r3d_unused_vi = vertex_index;\n")
+	tail.WriteString("@vertex\nfn vs_main(in: _R3DHookVertexIn, @builtin(vertex_index) vertex_index: u32) -> _R3DHookVertexOut {\n")
+	fmt.Fprintf(&tail, "let model = %s;\n", modelExpr)
+	fmt.Fprintf(&tail, "let normal_matrix = %s;\n", normMatExpr)
+	tail.WriteString("let time = _r3d_pbr.hook_builtin.x;\n")
+	tail.WriteString("var pos = in.pos;\n")
+	tail.WriteString("var normal = in.normal;\n")
+	tail.WriteString("var tangent = vec4<f32>(_r3d_hook_fallback_tangent(_r3d_hook_safe_norm3(in.normal)), 1.0);\n")
+	tail.WriteString("var uv = in.uv;\n")
+	tail.WriteString("let _r3d_orig_pos = pos;\n")
+	tail.WriteString("let _r3d_orig_normal = normal;\n")
+	tail.WriteString("var world_pos = (model * vec4<f32>(pos, 1.0)).xyz;\n")
+	tail.WriteString("var world_normal = (normal_matrix * vec4<f32>(normal, 0.0)).xyz;\n")
+	tail.WriteString("let _r3d_orig_world_pos = world_pos;\n")
+	tail.WriteString("let _r3d_orig_world_normal = world_normal;\n")
+	tail.WriteString("let _r3d_unused_vi = vertex_index;\n")
 
 	if strings.TrimSpace(hooks.VertexHook) != "" {
-		ranges.vertexStart = strings.Count(b.String(), "\n") + 1
-		b.WriteString(hooks.VertexHook)
+		relRanges.vertexStart = strings.Count(tail.String(), "\n") + 1
+		tail.WriteString(hooks.VertexHook)
 		if !strings.HasSuffix(hooks.VertexHook, "\n") {
-			b.WriteByte('\n')
+			tail.WriteByte('\n')
 		}
-		ranges.vertexEnd = strings.Count(b.String(), "\n")
+		relRanges.vertexEnd = strings.Count(tail.String(), "\n")
 	}
 
-	b.WriteString("\tlet _r3d_pos_d = pos - _r3d_orig_pos;\n")
-	b.WriteString("\tlet _r3d_wpos_d = world_pos - _r3d_orig_world_pos;\n")
-	b.WriteString("\tif (dot(_r3d_pos_d, _r3d_pos_d) > 0.0 && dot(_r3d_wpos_d, _r3d_wpos_d) == 0.0) {\n")
-	b.WriteString("\t\tworld_pos = (model * vec4<f32>(pos, 1.0)).xyz;\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tlet _r3d_norm_d = normal - _r3d_orig_normal;\n")
-	b.WriteString("\tlet _r3d_wnorm_d = world_normal - _r3d_orig_world_normal;\n")
-	b.WriteString("\tif (dot(_r3d_norm_d, _r3d_norm_d) > 0.0 && dot(_r3d_wnorm_d, _r3d_wnorm_d) == 0.0) {\n")
-	b.WriteString("\t\tworld_normal = (normal_matrix * vec4<f32>(normal, 0.0)).xyz;\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tvar out: _R3DHookVertexOut;\n")
-	b.WriteString("\tout.clip_pos = _r3d_hook_apply_depth_layer(camera.view_proj * vec4<f32>(world_pos, 1.0), camera.proj, bitcast<f32>(_r3d_pbr.visibility.w));\n")
-	b.WriteString("\tout.world_pos = world_pos;\n")
-	b.WriteString("\tout.world_normal = world_normal;\n")
-	b.WriteString("\tout.uv = uv;\n")
-	b.WriteString("\tout.world_tangent = vec4<f32>((model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w);\n")
+	tail.WriteString("let _r3d_pos_d = pos - _r3d_orig_pos;\n")
+	tail.WriteString("let _r3d_wpos_d = world_pos - _r3d_orig_world_pos;\n")
+	tail.WriteString("if (dot(_r3d_pos_d, _r3d_pos_d) > 0.0 && dot(_r3d_wpos_d, _r3d_wpos_d) == 0.0) {\n")
+	tail.WriteString("world_pos = (model * vec4<f32>(pos, 1.0)).xyz;\n")
+	tail.WriteString("}\n")
+	tail.WriteString("let _r3d_norm_d = normal - _r3d_orig_normal;\n")
+	tail.WriteString("let _r3d_wnorm_d = world_normal - _r3d_orig_world_normal;\n")
+	tail.WriteString("if (dot(_r3d_norm_d, _r3d_norm_d) > 0.0 && dot(_r3d_wnorm_d, _r3d_wnorm_d) == 0.0) {\n")
+	tail.WriteString("world_normal = (normal_matrix * vec4<f32>(normal, 0.0)).xyz;\n")
+	tail.WriteString("}\n")
+	tail.WriteString("var out: _R3DHookVertexOut;\n")
+	fmt.Fprintf(&tail, "out.clip_pos = _r3d_hook_apply_depth_layer(camera.view_proj * vec4<f32>(world_pos, 1.0), camera.proj, %s);\n", depthLayerExpr)
+	tail.WriteString("out.world_pos = world_pos;\n")
+	tail.WriteString("out.world_normal = world_normal;\n")
+	tail.WriteString("out.uv = uv;\n")
+	tail.WriteString("out.world_tangent = vec4<f32>((model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w);\n")
 	if opts.VertexColors {
-		b.WriteString("\tout.color = in.color;\n")
+		tail.WriteString("out.color = in.color;\n")
 	}
-	b.WriteString("\treturn out;\n}\n\n")
+	tail.WriteString("return out;\n}\n")
 
 	// Fragment stage (fs_main).
-	b.WriteString("@fragment\nfn fs_main(in: _R3DHookVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {\n")
-	// Sample built-in glTF 2.0 maps and derivatives in uniform control flow before any discard.
-	b.WriteString("\tlet _r3d_base_sample = textureSample(_r3d_base_color_tex, _r3d_base_color_samp, in.uv);\n")
-	b.WriteString("\tlet _r3d_mr_sample = textureSample(_r3d_mr_tex, _r3d_mr_samp, in.uv);\n")
-	b.WriteString("\tlet _r3d_norm_sample = textureSample(_r3d_normal_tex, _r3d_normal_samp, in.uv);\n")
-	b.WriteString("\tlet _r3d_occ_sample = textureSample(_r3d_occlusion_tex, _r3d_occlusion_samp, in.uv);\n")
-	b.WriteString("\tlet _r3d_emis_sample = textureSample(_r3d_emissive_tex, _r3d_emissive_samp, in.uv);\n")
-	b.WriteString("\tlet _r3d_dp1 = dpdx(in.world_pos);\n")
-	b.WriteString("\tlet _r3d_dp2 = dpdy(in.world_pos);\n")
-	b.WriteString("\tlet _r3d_duv1 = dpdx(in.uv);\n")
-	b.WriteString("\tlet _r3d_duv2 = dpdy(in.uv);\n")
+	tail.WriteString("@fragment\nfn fs_main(in: _R3DHookVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {\n")
+	tail.WriteString("let _r3d_base_sample = textureSample(_r3d_base_color_tex, _r3d_base_color_samp, in.uv);\n")
+	tail.WriteString("let _r3d_mr_sample = textureSample(_r3d_mr_tex, _r3d_mr_samp, in.uv);\n")
+	tail.WriteString("let _r3d_norm_sample = textureSample(_r3d_normal_tex, _r3d_normal_samp, in.uv);\n")
+	tail.WriteString("let _r3d_occ_sample = textureSample(_r3d_occlusion_tex, _r3d_occlusion_samp, in.uv);\n")
+	tail.WriteString("let _r3d_emis_sample = textureSample(_r3d_emissive_tex, _r3d_emissive_samp, in.uv);\n")
+	tail.WriteString("let _r3d_dp1 = dpdx(in.world_pos);\n")
+	tail.WriteString("let _r3d_dp2 = dpdy(in.world_pos);\n")
+	tail.WriteString("let _r3d_duv1 = dpdx(in.uv);\n")
+	tail.WriteString("let _r3d_duv2 = dpdy(in.uv);\n")
+	tail.WriteString("let world_pos = in.world_pos;\n")
 
 	if opts.EnableSSAO {
-		b.WriteString("\tvar _r3d_ssao: f32 = 1.0;\n")
-		b.WriteString("\tif (_r3d_pbr.hook_builtin.y > 0.5) {\n")
-		b.WriteString("\t\tlet _r3d_ssao_dims = max(vec2<f32>(textureDimensions(_r3d_ssao_tex, 0)), vec2<f32>(1.0, 1.0));\n")
-		b.WriteString("\t\tlet _r3d_ssao_uv = clamp(in.clip_pos.xy / _r3d_ssao_dims, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));\n")
-		b.WriteString("\t\tlet _r3d_ssao_raw = textureSampleLevel(_r3d_ssao_tex, _r3d_ssao_samp, _r3d_ssao_uv, 0.0).r;\n")
-		b.WriteString("\t\t_r3d_ssao = clamp(mix(1.0, _r3d_ssao_raw, clamp(_r3d_pbr.hook_builtin.z, 0.0, 1.0)), 0.0, 1.0);\n")
-		b.WriteString("\t}\n")
-		b.WriteString("\tlet ssao = _r3d_ssao;\n")
+		tail.WriteString("var _r3d_ssao: f32 = 1.0;\n")
+		tail.WriteString("if (_r3d_pbr.hook_builtin.y > 0.5) {\n")
+		tail.WriteString("let _r3d_ssao_clip = camera.view_proj * vec4<f32>(world_pos, 1.0);\n")
+		tail.WriteString("let _r3d_ssao_w = select(_r3d_ssao_clip.w, 1.0, abs(_r3d_ssao_clip.w) <= 1e-6);\n")
+		tail.WriteString("let _r3d_ssao_ndc = _r3d_ssao_clip.xy / _r3d_ssao_w;\n")
+		tail.WriteString("let _r3d_ssao_uv = clamp(vec2<f32>(_r3d_ssao_ndc.x * 0.5 + 0.5, 0.5 - _r3d_ssao_ndc.y * 0.5), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));\n")
+		tail.WriteString("let _r3d_ssao_raw = textureSampleLevel(_r3d_ssao_tex, _r3d_ssao_samp, _r3d_ssao_uv, 0.0).r;\n")
+		tail.WriteString("_r3d_ssao = clamp(mix(1.0, _r3d_ssao_raw, clamp(_r3d_pbr.hook_builtin.z, 0.0, 1.0)), 0.0, 1.0);\n")
+		tail.WriteString("}\n")
+		tail.WriteString("let ssao = _r3d_ssao;\n")
 	} else {
-		b.WriteString("\tlet ssao: f32 = 1.0;\n")
+		tail.WriteString("let ssao: f32 = 1.0;\n")
 	}
 
-	b.WriteString("\tlet world_pos = in.world_pos;\n")
-	b.WriteString("\tlet uv = in.uv;\n")
-	b.WriteString("\tlet tangent = in.world_tangent;\n")
-	b.WriteString("\tlet frag_coord = in.clip_pos;\n")
-	b.WriteString("\tlet time = _r3d_pbr.hook_builtin.x;\n")
-	b.WriteString("\tlet view_dir = _r3d_hook_safe_norm3(camera.eye.xyz - world_pos * camera.eye.w);\n")
+	tail.WriteString("let uv = in.uv;\n")
+	tail.WriteString("let tangent = in.world_tangent;\n")
+	tail.WriteString("let frag_coord = in.clip_pos;\n")
+	tail.WriteString("let time = _r3d_pbr.hook_builtin.x;\n")
+	tail.WriteString("let view_dir = _r3d_hook_safe_norm3(camera.eye.xyz - world_pos * camera.eye.w);\n")
 	if opts.VertexColors {
-		b.WriteString("\tlet vertex_color = in.color;\n")
+		tail.WriteString("let vertex_color = in.color;\n")
 	} else {
-		b.WriteString("\tlet vertex_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);\n")
+		tail.WriteString("let vertex_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);\n")
 	}
 
-	b.WriteString("\tvar _r3d_geom_n = _r3d_hook_safe_norm3(in.world_normal);\n")
-	b.WriteString("\tif (_r3d_pbr.flags.y > 0.5 && !front_facing) {\n")
-	b.WriteString("\t\t_r3d_geom_n = -_r3d_geom_n;\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tlet geom_normal = _r3d_geom_n;\n")
-	b.WriteString("\tvar normal = geom_normal;\n")
-	b.WriteString("\tif (_r3d_pbr.flags.z > 0.5) {\n")
-	b.WriteString("\t\tnormal = _r3d_hook_perturb_normal(geom_normal, _r3d_dp1, _r3d_dp2, _r3d_duv1, _r3d_duv2, _r3d_norm_sample.xyz, _r3d_pbr.emissive_factor.w);\n")
-	b.WriteString("\t}\n")
+	tail.WriteString("var _r3d_geom_n = _r3d_hook_safe_norm3(in.world_normal);\n")
+	tail.WriteString("if (_r3d_pbr.flags.y > 0.5 && !front_facing) {\n")
+	tail.WriteString("_r3d_geom_n = -_r3d_geom_n;\n")
+	tail.WriteString("}\n")
+	tail.WriteString("let geom_normal = _r3d_geom_n;\n")
+	tail.WriteString("var normal = geom_normal;\n")
+	tail.WriteString("if (_r3d_pbr.flags.z > 0.5) {\n")
+	tail.WriteString("normal = _r3d_hook_perturb_normal(geom_normal, _r3d_dp1, _r3d_dp2, _r3d_duv1, _r3d_duv2, _r3d_norm_sample.xyz, _r3d_pbr.emissive_factor.w);\n")
+	tail.WriteString("}\n")
 
-	b.WriteString("\tlet _r3d_base4 = _r3d_pbr.base_color_factor * _r3d_base_sample * vertex_color;\n")
-	b.WriteString("\tvar base_color = _r3d_base4.rgb;\n")
-	b.WriteString("\tvar alpha = _r3d_base4.a;\n")
-	b.WriteString("\tvar metallic = clamp(_r3d_pbr.pbr_params.x * _r3d_mr_sample.b, 0.0, 1.0);\n")
-	b.WriteString("\tvar roughness = clamp(_r3d_pbr.pbr_params.y * _r3d_mr_sample.g, 0.045, 1.0);\n")
-	b.WriteString("\tvar ao = clamp(mix(1.0, _r3d_occ_sample.r, _r3d_pbr.pbr_params.z) * ssao, 0.0, 1.0);\n")
-	b.WriteString("\tvar emissive = _r3d_pbr.emissive_factor.rgb;\n")
-	b.WriteString("\tif (_r3d_pbr.flags.w > 0.5) {\n")
-	b.WriteString("\t\temissive = emissive * _r3d_emis_sample.rgb;\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tvar clearcoat = clamp(_r3d_pbr.ext_params.x, 0.0, 1.0);\n")
-	b.WriteString("\tvar clearcoat_roughness = clamp(_r3d_pbr.ext_params.y, 0.045, 1.0);\n")
-	b.WriteString("\tvar sheen_color = max(_r3d_pbr.sheen_params.xyz, vec3<f32>(0.0, 0.0, 0.0));\n")
-	b.WriteString("\tvar sheen_roughness = clamp(_r3d_pbr.sheen_params.w, 0.07, 1.0);\n")
+	tail.WriteString("let _r3d_base4 = _r3d_pbr.base_color_factor * _r3d_base_sample * vertex_color;\n")
+	tail.WriteString("var base_color = _r3d_base4.rgb;\n")
+	tail.WriteString("var alpha = _r3d_base4.a;\n")
+	tail.WriteString("var metallic = clamp(_r3d_pbr.pbr_params.x * _r3d_mr_sample.b, 0.0, 1.0);\n")
+	tail.WriteString("var roughness = clamp(_r3d_pbr.pbr_params.y * _r3d_mr_sample.g, 0.045, 1.0);\n")
+	tail.WriteString("var ao = clamp(mix(1.0, _r3d_occ_sample.r, _r3d_pbr.pbr_params.z) * ssao, 0.0, 1.0);\n")
+	tail.WriteString("var emissive = _r3d_pbr.emissive_factor.rgb;\n")
+	tail.WriteString("if (_r3d_pbr.flags.w > 0.5) {\n")
+	tail.WriteString("emissive = emissive * _r3d_emis_sample.rgb;\n")
+	tail.WriteString("}\n")
+	tail.WriteString("var clearcoat = clamp(_r3d_pbr.ext_params.x, 0.0, 1.0);\n")
+	tail.WriteString("var clearcoat_roughness = clamp(_r3d_pbr.ext_params.y, 0.045, 1.0);\n")
+	tail.WriteString("var sheen_color = max(_r3d_pbr.sheen_params.xyz, vec3<f32>(0.0, 0.0, 0.0));\n")
+	tail.WriteString("var sheen_roughness = clamp(_r3d_pbr.sheen_params.w, 0.07, 1.0);\n")
 
 	if strings.TrimSpace(hooks.SurfaceHook) != "" {
-		ranges.surfaceStart = strings.Count(b.String(), "\n") + 1
-		b.WriteString(hooks.SurfaceHook)
+		relRanges.surfaceStart = strings.Count(tail.String(), "\n") + 1
+		tail.WriteString(hooks.SurfaceHook)
 		if !strings.HasSuffix(hooks.SurfaceHook, "\n") {
-			b.WriteByte('\n')
+			tail.WriteByte('\n')
 		}
-		ranges.surfaceEnd = strings.Count(b.String(), "\n")
+		relRanges.surfaceEnd = strings.Count(tail.String(), "\n")
 	}
 
-	// Sanitize hook outputs and run built-in alpha/visibility discards.
-	b.WriteString("\tlet _r3d_albedo = max(base_color, vec3<f32>(0.0, 0.0, 0.0));\n")
-	b.WriteString("\tlet _r3d_alpha = clamp(alpha, 0.0, 1.0);\n")
-	b.WriteString("\tlet _r3d_metallic = clamp(metallic, 0.0, 1.0);\n")
-	b.WriteString("\tlet _r3d_roughness = clamp(roughness, 0.045, 1.0);\n")
-	b.WriteString("\tlet _r3d_n = _r3d_hook_safe_norm3(normal);\n")
-	b.WriteString("\tlet _r3d_emissive = max(emissive, vec3<f32>(0.0, 0.0, 0.0));\n")
-	b.WriteString("\tlet _r3d_ao = clamp(ao, 0.0, 1.0);\n")
-	b.WriteString("\tlet _r3d_cc = clamp(clearcoat, 0.0, 1.0);\n")
-	b.WriteString("\tlet _r3d_cc_r = clamp(clearcoat_roughness, 0.045, 1.0);\n")
-	b.WriteString("\tlet _r3d_sheen_c = max(sheen_color, vec3<f32>(0.0, 0.0, 0.0));\n")
-	b.WriteString("\tlet _r3d_sheen_r = clamp(sheen_roughness, 0.07, 1.0);\n")
+	tail.WriteString("let _r3d_albedo = max(base_color, vec3<f32>(0.0, 0.0, 0.0));\n")
+	tail.WriteString("let _r3d_alpha = clamp(alpha, 0.0, 1.0);\n")
+	tail.WriteString("let _r3d_metallic = clamp(metallic, 0.0, 1.0);\n")
+	tail.WriteString("let _r3d_roughness = clamp(roughness, 0.045, 1.0);\n")
+	tail.WriteString("let _r3d_n = _r3d_hook_safe_norm3(normal);\n")
+	tail.WriteString("let _r3d_emissive = max(emissive, vec3<f32>(0.0, 0.0, 0.0));\n")
+	tail.WriteString("let _r3d_ao = clamp(ao, 0.0, 1.0);\n")
+	tail.WriteString("let _r3d_cc = clamp(clearcoat, 0.0, 1.0);\n")
+	tail.WriteString("let _r3d_cc_r = clamp(clearcoat_roughness, 0.045, 1.0);\n")
+	tail.WriteString("let _r3d_sheen_c = max(sheen_color, vec3<f32>(0.0, 0.0, 0.0));\n")
+	tail.WriteString("let _r3d_sheen_r = clamp(sheen_roughness, 0.07, 1.0);\n")
 
-	b.WriteString("\tif (_r3d_pbr.flags.x > 0.5 && _r3d_pbr.flags.x < 1.5 && _r3d_alpha < _r3d_pbr.pbr_params.w) {\n")
-	b.WriteString("\t\tdiscard;\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tif (_r3d_pbr.visibility.z > 0u && _r3d_alpha <= _r3d_hook_alpha_hash(frag_coord.xy)) {\n")
-	b.WriteString("\t\tdiscard;\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tlet _r3d_vis_dissolve = _r3d_pbr.visibility.y & 65535u;\n")
-	b.WriteString("\tif (_r3d_vis_dissolve > 0u) {\n")
-	b.WriteString("\t\tlet _r3d_vis_thresh = _r3d_hook_visibility_dither(frag_coord.xy);\n")
-	b.WriteString("\t\tif ((_r3d_pbr.visibility.y & 0x80000000u) != 0u) {\n")
-	b.WriteString("\t\t\tif (_r3d_vis_thresh < 1.0 - f32(65535u - _r3d_vis_dissolve) / 65535.0) {\n")
-	b.WriteString("\t\t\t\tdiscard;\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t} else if (1.0 - f32(_r3d_vis_dissolve) / 65535.0 <= _r3d_vis_thresh) {\n")
-	b.WriteString("\t\t\tdiscard;\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t}\n")
+	tail.WriteString("if (_r3d_pbr.flags.x > 0.5 && _r3d_pbr.flags.x < 1.5 && _r3d_alpha < _r3d_pbr.pbr_params.w) {\ndiscard;\n}\n")
+	alphaHashFn := "_r3d_hook_alpha_hash"
+	ditherDiscardFn := "_r3d_hook_visibility_dither_discard"
+	if c.LightGroup >= 0 {
+		alphaHashFn = "alpha_hash_threshold"
+		ditherDiscardFn = "visibility_dither_discard"
+	}
+	if c.DrawGroup >= 0 {
+		fmt.Fprintf(&tail, "if (((_r3d_draw.visibility.y & 65536u) != 0u || _r3d_pbr.visibility.z > 0u) && _r3d_alpha <= %s(frag_coord.xy)) {\ndiscard;\n}\n", alphaHashFn)
+		tail.WriteString("let _r3d_vis_y = select(_r3d_pbr.visibility.y, _r3d_draw.visibility.y, (_r3d_draw.visibility.y & 65535u) > 0u);\n")
+	} else {
+		fmt.Fprintf(&tail, "if (_r3d_pbr.visibility.z > 0u && _r3d_alpha <= %s(frag_coord.xy)) {\ndiscard;\n}\n", alphaHashFn)
+		tail.WriteString("let _r3d_vis_y = _r3d_pbr.visibility.y;\n")
+	}
+	tail.WriteString("let _r3d_vis_dissolve = _r3d_vis_y & 65535u;\n")
+	fmt.Fprintf(&tail, "if (_r3d_vis_dissolve > 0u && %s(_r3d_vis_dissolve, _r3d_vis_y, frag_coord.xy)) {\ndiscard;\n}\n", ditherDiscardFn)
 
-	// Shadow visibility evaluation.
 	switch {
 	case c.ShadowGroup >= 0:
-		b.WriteString("\tlet _r3d_dir_vis = sample_directional_shadow(world_pos, geom_normal);\n")
+		tail.WriteString("let _r3d_dir_vis = sample_directional_shadow(world_pos, geom_normal);\n")
 	case c.CSMGroup >= 0:
-		b.WriteString("\tlet _r3d_dir_vis = sample_csm_shadow(world_pos, geom_normal);\n")
+		tail.WriteString("let _r3d_dir_vis = sample_csm_shadow(world_pos, geom_normal);\n")
 	default:
-		b.WriteString("\tlet _r3d_dir_vis: f32 = 1.0;\n")
+		tail.WriteString("let _r3d_dir_vis: f32 = 1.0;\n")
 	}
 	if c.PointShadowGroup >= 0 {
-		b.WriteString("\tlet _r3d_pt_vis = sample_point_shadow(world_pos, geom_normal);\n")
+		tail.WriteString("let _r3d_pt_vis = sample_point_shadow(world_pos, geom_normal);\n")
 	} else {
-		b.WriteString("\tlet _r3d_pt_vis: f32 = 1.0;\n")
+		tail.WriteString("let _r3d_pt_vis: f32 = 1.0;\n")
 	}
 	switch {
 	case c.SpotShadowGroup >= 0:
-		b.WriteString("\tlet _r3d_spot_vis = vec4<f32>(sample_spot_shadow(world_pos, geom_normal), 1.0, 1.0, 1.0);\n")
+		tail.WriteString("let _r3d_spot_vis = vec4<f32>(sample_spot_shadow(world_pos, geom_normal), 1.0, 1.0, 1.0);\n")
 	case c.SpotShadowAtlasGroup >= 0:
-		b.WriteString("\tlet _r3d_spot_vis = sample_spot_shadow_atlas(world_pos, geom_normal);\n")
+		tail.WriteString("let _r3d_spot_vis = sample_spot_shadow_atlas(world_pos, geom_normal);\n")
 	default:
-		b.WriteString("\tlet _r3d_spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);\n")
+		tail.WriteString("let _r3d_spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);\n")
 	}
 
 	drawLayerExpr := "_r3d_pbr.visibility.x"
@@ -1257,106 +1482,120 @@ func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions
 		drawLayerExpr = "_r3d_draw.visibility.x"
 	}
 
-	// Direct + clustered + ambient PBR shading.
 	if c.LightGroup >= 0 {
 		if opts.ClusteredLights || opts.ClusteredFallback {
-			fmt.Fprintf(&b, "\tvar _r3d_lit = shade_pbr_clustered_clearcoat_layered_spots(world_pos, _r3d_n, geom_normal, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_cc, _r3d_cc_r, _r3d_dir_vis, _r3d_pt_vis, _r3d_spot_vis, frag_coord, %s, _r3d_ao);\n", drawLayerExpr)
+			fmt.Fprintf(&tail, "var _r3d_lit = shade_pbr_clustered_clearcoat_layered_spots(world_pos, _r3d_n, geom_normal, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_cc, _r3d_cc_r, _r3d_dir_vis, _r3d_pt_vis, _r3d_spot_vis, frag_coord, %s, _r3d_ao);\n", drawLayerExpr)
 		} else {
-			fmt.Fprintf(&b, "\tvar _r3d_lit = shade_pbr_clearcoat_layered_spots(world_pos, _r3d_n, geom_normal, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_cc, _r3d_cc_r, _r3d_dir_vis, _r3d_pt_vis, _r3d_spot_vis, %s, _r3d_ao);\n", drawLayerExpr)
+			fmt.Fprintf(&tail, "var _r3d_lit = shade_pbr_clearcoat_layered_spots(world_pos, _r3d_n, geom_normal, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_cc, _r3d_cc_r, _r3d_dir_vis, _r3d_pt_vis, _r3d_spot_vis, %s, _r3d_ao);\n", drawLayerExpr)
 		}
 	} else {
 		if c.ShadowGroup >= 0 {
-			b.WriteString("\tvar _r3d_key_l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n")
-			b.WriteString("\tif (dot(shadow.to_light.xyz, shadow.to_light.xyz) > 1e-12) {\n")
-			b.WriteString("\t\t_r3d_key_l = normalize(shadow.to_light.xyz);\n")
-			b.WriteString("\t}\n")
+			tail.WriteString("var _r3d_key_l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n")
+			tail.WriteString("if (dot(shadow.to_light.xyz, shadow.to_light.xyz) > 1e-12) {\n_r3d_key_l = normalize(shadow.to_light.xyz);\n}\n")
 		} else if c.CSMGroup >= 0 {
-			b.WriteString("\tvar _r3d_key_l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n")
-			b.WriteString("\tif (dot(csm.light_dir.xyz, csm.light_dir.xyz) > 1e-12) {\n")
-			b.WriteString("\t\t_r3d_key_l = normalize(-csm.light_dir.xyz);\n")
-			b.WriteString("\t}\n")
+			tail.WriteString("var _r3d_key_l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n")
+			tail.WriteString("if (dot(csm.light_dir.xyz, csm.light_dir.xyz) > 1e-12) {\n_r3d_key_l = normalize(-csm.light_dir.xyz);\n}\n")
 		} else {
-			b.WriteString("\tlet _r3d_key_l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n")
+			tail.WriteString("let _r3d_key_l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n")
 		}
-		b.WriteString("\tlet _r3d_key_color = vec3<f32>(2.6, 2.5, 2.35);\n")
-		b.WriteString("\tlet _r3d_ndl = max(dot(_r3d_n, _r3d_key_l), 0.0);\n")
-		b.WriteString("\tlet _r3d_direct = pbr_brdf_clearcoat(_r3d_n, geom_normal, view_dir, _r3d_key_l, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_cc, _r3d_cc_r) * _r3d_key_color * (_r3d_ndl * _r3d_dir_vis);\n")
+		tail.WriteString("let _r3d_key_color = vec3<f32>(2.6, 2.5, 2.35);\n")
+		tail.WriteString("let _r3d_ndl = max(dot(_r3d_n, _r3d_key_l), 0.0);\n")
+		tail.WriteString("let _r3d_direct = pbr_brdf_clearcoat(_r3d_n, geom_normal, view_dir, _r3d_key_l, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_cc, _r3d_cc_r) * _r3d_key_color * (_r3d_ndl * _r3d_dir_vis);\n")
 		if opts.UseIBL || opts.UseProbeIBL || opts.InlineIBL {
-			b.WriteString("\tvar _r3d_lit = _r3d_direct;\n")
+			tail.WriteString("var _r3d_lit = _r3d_direct;\n")
 		} else {
-			b.WriteString("\tlet _r3d_amb = _r3d_hook_hemisphere_ambient(_r3d_n, view_dir, vec3<f32>(0.34, 0.42, 0.54), vec3<f32>(0.14, 0.12, 0.10), _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_ao, _r3d_cc, _r3d_cc_r);\n")
-			b.WriteString("\tvar _r3d_lit = _r3d_direct + _r3d_amb;\n")
+			tail.WriteString("let _r3d_amb = _r3d_hook_hemisphere_ambient(_r3d_n, view_dir, vec3<f32>(0.34, 0.42, 0.54), vec3<f32>(0.14, 0.12, 0.10), _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_ao, _r3d_cc, _r3d_cc_r);\n")
+			tail.WriteString("var _r3d_lit = _r3d_direct + _r3d_amb;\n")
 		}
 	}
 
-	// IBL contribution.
 	switch {
 	case c.IBLGroup >= 0:
-		b.WriteString("\t_r3d_lit = _r3d_lit + evaluate_ibl_clearcoat(_r3d_n, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_ao, _r3d_cc, _r3d_cc_r);\n")
+		tail.WriteString("_r3d_lit = _r3d_lit + evaluate_ibl_clearcoat(_r3d_n, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_ao, _r3d_cc, _r3d_cc_r);\n")
 	case c.ProbeIBLGroup >= 0:
-		b.WriteString("\t_r3d_lit = _r3d_lit + evaluate_probe_ibl_clearcoat(world_pos, _r3d_n, geom_normal, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_ao, _r3d_cc, _r3d_cc_r);\n")
+		tail.WriteString("_r3d_lit = _r3d_lit + evaluate_probe_ibl_clearcoat(world_pos, _r3d_n, geom_normal, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_ao, _r3d_cc, _r3d_cc_r);\n")
 	case opts.InlineIBL:
-		b.WriteString("\t_r3d_lit = _r3d_lit + _r3d_hook_inline_ibl_clearcoat(_r3d_n, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_ao, _r3d_cc, _r3d_cc_r);\n")
+		tail.WriteString("_r3d_lit = _r3d_lit + _r3d_hook_inline_ibl_clearcoat(_r3d_n, view_dir, _r3d_albedo, _r3d_metallic, _r3d_roughness, _r3d_ao, _r3d_cc, _r3d_cc_r);\n")
 	}
 
-	// Charlie sheen grazing layer (energy-conserving attenuation + grazing glow).
-	b.WriteString("\tif (_r3d_sheen_c.x > 0.0 || _r3d_sheen_c.y > 0.0 || _r3d_sheen_c.z > 0.0) {\n")
-	b.WriteString("\t\tlet _r3d_ndv = max(dot(_r3d_n, view_dir), 1e-4);\n")
-	b.WriteString("\t\tlet _r3d_sheen_e = _r3d_hook_sheen_albedo(_r3d_ndv, _r3d_sheen_r);\n")
-	b.WriteString("\t\tlet _r3d_sheen_max = max(_r3d_sheen_c.x, max(_r3d_sheen_c.y, _r3d_sheen_c.z));\n")
-	b.WriteString("\t\t_r3d_lit = _r3d_lit * (1.0 - _r3d_sheen_max * _r3d_sheen_e) + _r3d_sheen_c * (_r3d_sheen_e * _r3d_ao);\n")
+	tail.WriteString("if (_r3d_sheen_c.x > 0.0 || _r3d_sheen_c.y > 0.0 || _r3d_sheen_c.z > 0.0) {\n")
+	tail.WriteString("let _r3d_ndv = max(dot(_r3d_n, view_dir), 1e-4);\n")
+	tail.WriteString("let _r3d_sheen_e = _r3d_hook_sheen_albedo(_r3d_ndv, _r3d_sheen_r);\n")
+	tail.WriteString("let _r3d_sheen_max = max(_r3d_sheen_c.x, max(_r3d_sheen_c.y, _r3d_sheen_c.z));\n")
+	tail.WriteString("_r3d_lit = _r3d_lit * (1.0 - _r3d_sheen_max * _r3d_sheen_e) + _r3d_sheen_c * (_r3d_sheen_e * _r3d_ao);\n")
 	if c.LightGroup >= 0 {
-		b.WriteString("\t\tif (lights.counts.x > 0u) {\n")
-		b.WriteString("\t\t\tlet _r3d_sl = lights.directional[0].to_light.xyz;\n")
-		b.WriteString("\t\t\tlet _r3d_sndl = dot(_r3d_n, _r3d_sl);\n")
-		b.WriteString("\t\t\tif (_r3d_sndl > 0.0) {\n")
-		b.WriteString("\t\t\t\tlet _r3d_sh = _r3d_hook_safe_norm3(view_dir + _r3d_sl);\n")
-		b.WriteString("\t\t\t\tlet _r3d_sndh = max(dot(_r3d_n, _r3d_sh), 0.0);\n")
-		b.WriteString("\t\t\t\t_r3d_lit = _r3d_lit + _r3d_sheen_c * lights.directional[0].color.xyz * (_r3d_hook_sheen_charlie(_r3d_sndh, _r3d_ndv, _r3d_sndl, _r3d_sheen_r) * _r3d_sndl * _r3d_dir_vis);\n")
-		b.WriteString("\t\t\t}\n")
-		b.WriteString("\t\t}\n")
+		tail.WriteString("if (lights.counts.x > 0u) {\n")
+		tail.WriteString("let _r3d_sl = lights.directional[0].to_light.xyz;\n")
+		tail.WriteString("let _r3d_sndl = dot(_r3d_n, _r3d_sl);\n")
+		tail.WriteString("if (_r3d_sndl > 0.0) {\n")
+		tail.WriteString("let _r3d_sh = _r3d_hook_safe_norm3(view_dir + _r3d_sl);\n")
+		tail.WriteString("let _r3d_sndh = max(dot(_r3d_n, _r3d_sh), 0.0);\n")
+		tail.WriteString("_r3d_lit = _r3d_lit + _r3d_sheen_c * lights.directional[0].color.xyz * (_r3d_hook_sheen_charlie(_r3d_sndh, _r3d_ndv, _r3d_sndl, _r3d_sheen_r) * _r3d_sndl * _r3d_dir_vis);\n")
+		tail.WriteString("}\n}\n")
 	} else {
-		b.WriteString("\t\tif (_r3d_ndl > 0.0) {\n")
-		b.WriteString("\t\t\tlet _r3d_sh = _r3d_hook_safe_norm3(view_dir + _r3d_key_l);\n")
-		b.WriteString("\t\t\tlet _r3d_sndh = max(dot(_r3d_n, _r3d_sh), 0.0);\n")
-		b.WriteString("\t\t\t_r3d_lit = _r3d_lit + _r3d_sheen_c * _r3d_key_color * (_r3d_hook_sheen_charlie(_r3d_sndh, _r3d_ndv, _r3d_ndl, _r3d_sheen_r) * _r3d_ndl * _r3d_dir_vis);\n")
-		b.WriteString("\t\t}\n")
+		tail.WriteString("if (_r3d_ndl > 0.0) {\n")
+		tail.WriteString("let _r3d_sh = _r3d_hook_safe_norm3(view_dir + _r3d_key_l);\n")
+		tail.WriteString("let _r3d_sndh = max(dot(_r3d_n, _r3d_sh), 0.0);\n")
+		tail.WriteString("_r3d_lit = _r3d_lit + _r3d_sheen_c * _r3d_key_color * (_r3d_hook_sheen_charlie(_r3d_sndh, _r3d_ndv, _r3d_ndl, _r3d_sheen_r) * _r3d_ndl * _r3d_dir_vis);\n")
+		tail.WriteString("}\n")
 	}
-	b.WriteString("\t}\n")
+	tail.WriteString("}\n")
 
 	if c.CSMGroup >= 0 {
-		b.WriteString("\t_r3d_lit = _r3d_lit * csm_debug_tint(world_pos);\n")
+		tail.WriteString("_r3d_lit = _r3d_lit * csm_debug_tint(world_pos);\n")
 	}
 
-	// Emissive + Fog.
-	b.WriteString("\t_r3d_lit = _r3d_lit + _r3d_emissive;\n")
+	tail.WriteString("_r3d_lit = _r3d_lit + _r3d_emissive;\n")
 	if c.FogGroup >= 0 {
-		b.WriteString("\t_r3d_lit = apply_fog(_r3d_lit, fog_camera_pos(world_pos), world_pos, fog);\n")
+		tail.WriteString("_r3d_lit = apply_fog(_r3d_lit, fog_camera_pos(world_pos), world_pos, fog);\n")
 	} else if opts.InlineFog {
-		b.WriteString("\t_r3d_lit = apply_fog(_r3d_lit, fog_camera_pos(world_pos), world_pos, _r3d_pbr.inline_fog);\n")
+		tail.WriteString("_r3d_lit = apply_fog(_r3d_lit, fog_camera_pos(world_pos), world_pos, _r3d_pbr.inline_fog);\n")
 	}
 
-	// Tone mapping + display encoding.
 	switch {
 	case opts.LinearOutput:
-		b.WriteString("\tlet _r3d_final_rgb = _r3d_lit;\n")
+		tail.WriteString("let _r3d_final_rgb = _r3d_lit;\n")
+	case opts.ToneMap == ToneMapACES && opts.SkipSRGBEncode:
+		tail.WriteString("let _r3d_final_rgb = _r3d_hook_tonemap_aces(_r3d_lit);\n")
 	case opts.ToneMap == ToneMapACES:
-		b.WriteString("\tlet _r3d_final_rgb = _r3d_hook_tonemap_aces_srgb(_r3d_lit);\n")
+		tail.WriteString("let _r3d_final_rgb = linear_to_srgb(_r3d_hook_tonemap_aces(_r3d_lit));\n")
+	case opts.ToneMap == ToneMapReinhard && opts.SkipSRGBEncode:
+		tail.WriteString("let _r3d_final_rgb = _r3d_hook_tonemap_reinhard(_r3d_lit);\n")
 	case opts.ToneMap == ToneMapReinhard:
-		b.WriteString("\tlet _r3d_final_rgb = _r3d_hook_tonemap_reinhard_srgb(_r3d_lit);\n")
-	case c.LightGroup >= 0 || opts.UseIBL || opts.UseProbeIBL || opts.InlineIBL:
-		b.WriteString("\tlet _r3d_final_rgb = linear_to_srgb(_r3d_lit);\n")
+		tail.WriteString("let _r3d_final_rgb = linear_to_srgb(_r3d_hook_tonemap_reinhard(_r3d_lit));\n")
+	case opts.SkipSRGBEncode:
+		tail.WriteString("let _r3d_final_rgb = clamp(_r3d_lit, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));\n")
 	default:
-		b.WriteString("\tlet _r3d_final_rgb = _r3d_hook_tonemap_reinhard_srgb(_r3d_lit);\n")
+		tail.WriteString("let _r3d_final_rgb = linear_to_srgb(_r3d_lit);\n")
 	}
 
-	b.WriteString("\tvar _r3d_out_a: f32 = 1.0;\n")
-	b.WriteString("\tif (_r3d_pbr.flags.x > 1.5) {\n")
-	b.WriteString("\t\t_r3d_out_a = _r3d_alpha;\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\treturn vec4<f32>(_r3d_final_rgb, _r3d_out_a);\n}\n")
+	tail.WriteString("var _r3d_out_a: f32 = 1.0;\n")
+	tail.WriteString("if (_r3d_pbr.flags.x > 1.5) {\n_r3d_out_a = _r3d_alpha;\n}\n")
+	tail.WriteString("return vec4<f32>(_r3d_final_rgb, _r3d_out_a);\n}\n")
 
-	return b.String(), ranges
+	tailStr := tail.String()
+	compactedLib := compactHookedLibraryWGSL(lib.String(), tailStr)
+	prefixLines := strings.Count(compactedLib, "\n")
+
+	ranges := relRanges
+	if ranges.preludeStart > 0 {
+		ranges.preludeStart += prefixLines
+		ranges.preludeEnd += prefixLines
+	}
+	if ranges.vertexStart > 0 {
+		ranges.vertexStart += prefixLines
+		ranges.vertexEnd += prefixLines
+	}
+	if ranges.surfaceStart > 0 {
+		ranges.surfaceStart += prefixLines
+		ranges.surfaceEnd += prefixLines
+	}
+
+	var out strings.Builder
+	out.Grow(len(compactedLib) + len(tailStr))
+	out.WriteString(compactedLib)
+	out.WriteString(tailStr)
+	return out.String(), ranges
 }
 
 func emitHookedPBRShadowWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions, c HookedPBRCompiledShaders) (string, hookLineRanges) {
@@ -1407,12 +1646,7 @@ fn _r3d_hook_fallback_tangent(n: vec3<f32>) -> vec3<f32> {
 `)
 
 	if hooks.ShadowAlphaTest {
-		b.WriteString(`
-fn _r3d_hook_alpha_hash(frag_xy: vec2<f32>) -> f32 {
-	let p = floor(frag_xy);
-	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-}
-`)
+		b.WriteString(hookedPBRVisibilityHelpersWGSL)
 	}
 
 	if strings.TrimSpace(hooks.Prelude) != "" {
@@ -1545,6 +1779,10 @@ fn _r3d_hook_alpha_hash(frag_xy: vec2<f32>) -> f32 {
 		b.WriteString("\tif (_r3d_pbr.visibility.z > 0u && _r3d_alpha <= _r3d_hook_alpha_hash(frag_coord.xy)) {\n")
 		b.WriteString("\t\tdiscard;\n")
 		b.WriteString("\t}\n")
+		b.WriteString("\tlet _r3d_vis_dissolve = _r3d_pbr.visibility.y & 65535u;\n")
+		b.WriteString("\tif (_r3d_vis_dissolve > 0u && _r3d_hook_visibility_dither_discard(_r3d_vis_dissolve, _r3d_pbr.visibility.y, frag_coord.xy)) {\n")
+		b.WriteString("\t\tdiscard;\n")
+		b.WriteString("\t}\n")
 		b.WriteString("}\n")
 	} else {
 		b.WriteString("\treturn _r3d_shadow_caster.light_view_proj * vec4<f32>(world_pos, 1.0);\n}\n")
@@ -1628,6 +1866,7 @@ func (o HookedPBRMaterialOptions) compileOptions() HookedPBRCompileOptions {
 		DoubleSided:        o.Material.DoubleSided,
 		ToneMap:            o.ToneMap,
 		LinearOutput:       o.LinearOutput,
+		SkipSRGBEncode:     o.ColorFormat != gpu.FormatUndefined && o.ColorFormat.IsSRGB(),
 	}
 }
 
@@ -1647,15 +1886,16 @@ type hookedPBRRetiredBuf struct {
 }
 
 type hookedPBRUniformRing struct {
-	label     string
-	stride    uint32
-	cap       uint32
-	slot      uint32
-	written   bool
-	resetNext bool
-	buf       *gpu.Buffer
-	scope     *core.Scope
-	trackID   uint64
+	label      string
+	stride     uint32
+	cap        uint32
+	slot       uint32
+	pinnedSlot int
+	written    bool
+	resetNext  bool
+	buf        *gpu.Buffer
+	scope      *core.Scope
+	trackID    uint64
 }
 
 // HookedPBRMaterial is a compiled, scope-owned built-in glTF 2.0 metallic-roughness PBR material extended with structured WGSL [PBRShaderHooks] (vertex hook, surface hook, and typed uniform/matrix/texture/storage-buffer parameters) plus a matching hooked shadow caster pipeline.
@@ -1731,9 +1971,11 @@ type HookedPBRMaterial struct {
 	bindGroups     []hookedPBRBindGroup
 	retiredBGs     []hookedPBRBindGroup
 	retiredBufs    []hookedPBRRetiredBuf
+	dynOffsets     [2]uint32
 	pbrDirty       bool
 	customDirty    bool
 	bindGroupDirty bool
+	shadowBGDirty  bool
 }
 
 // NewHookedPBRMaterial validates opts, compiles both the forward hooked PBR shader and the hooked shadow caster shader, allocates dynamic-offset uniform rings, fallback resources, bind groups, and pipelines on dev owned by cx.
@@ -1756,7 +1998,12 @@ func NewHookedPBRMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDef
 		return nil, &PBRHookError{Label: opts.Label, Message: "ClusteredLights / ClusteredFallback requires LightLayout"}
 	}
 
+	colorFmt := opts.ColorFormat
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = dev.SurfaceFormat()
+	}
 	cOpts := opts.compileOptions()
+	cOpts.SkipSRGBEncode = colorFmt.IsSRGB()
 	compiled, err := CompileHookedPBRShaders(opts.Hooks, cOpts)
 	if err != nil {
 		return nil, err
@@ -1804,14 +2051,16 @@ func NewHookedPBRMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDef
 		texSlots:     make(map[string]int, compiled.ParamsLayout.TextureNum),
 		storageSlots: make(map[string]int, compiled.ParamsLayout.StorageBufferNum),
 		pbrRing: hookedPBRUniformRing{
-			label:  hookedPBRLabel(label, "pbr-uniforms"),
-			stride: uint32(alignUp(compiled.PBRUniformSize, int(minAlign))),
-			cap:    hookedPBRInitialRingSlots,
+			label:      hookedPBRLabel(label, "pbr-uniforms"),
+			stride:     uint32(alignUp(compiled.PBRUniformSize, int(minAlign))),
+			cap:        hookedPBRInitialRingSlots,
+			pinnedSlot: -1,
 		},
 		shadowRing: hookedPBRUniformRing{
-			label:  hookedPBRLabel(label, "shadow-casters"),
-			stride: uint32(alignUp(hookedPBRShadowCasterSize, int(minAlign))),
-			cap:    hookedPBRInitialRingSlots,
+			label:      hookedPBRLabel(label, "shadow-casters"),
+			stride:     uint32(alignUp(hookedPBRShadowCasterSize, int(minAlign))),
+			cap:        hookedPBRInitialRingSlots,
+			pinnedSlot: -1,
 		},
 	}
 	for i, p := range m.params {
@@ -1820,9 +2069,10 @@ func NewHookedPBRMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDef
 	if compiled.ParamsLayout.HasUniforms {
 		m.customData = make([]byte, compiled.ParamsLayout.UniformSize)
 		m.customRing = hookedPBRUniformRing{
-			label:  hookedPBRLabel(label, "params"),
-			stride: uint32(alignUp(compiled.ParamsLayout.UniformSize, int(minAlign))),
-			cap:    hookedPBRInitialRingSlots,
+			label:      hookedPBRLabel(label, "params"),
+			stride:     uint32(alignUp(compiled.ParamsLayout.UniformSize, int(minAlign))),
+			cap:        hookedPBRInitialRingSlots,
+			pinnedSlot: -1,
 		}
 	}
 
@@ -2040,14 +2290,16 @@ func NewHookedPBRMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDef
 		if initErr != nil {
 			return
 		}
-		m.shadowCasterBG, initErr = dev.CreateBindGroupDesc(m.shadowRing.scope, gpu.BindGroupDesc{
-			Label:  hookedPBRLabel(label, "shadow-caster-bg"),
-			Layout: m.shadowCasterLayout,
-			Entries: []gpu.BindGroupEntry{{
-				Binding: 0,
-				Buffer:  m.shadowRing.buf,
-				Size:    hookedPBRShadowCasterSize,
-			}},
+		runInScope(m.shadowRing.scope, func() {
+			m.shadowCasterBG, initErr = dev.CreateBindGroupDesc(m.shadowRing.scope, gpu.BindGroupDesc{
+				Label:  hookedPBRLabel(label, "shadow-caster-bg"),
+				Layout: m.shadowCasterLayout,
+				Entries: []gpu.BindGroupEntry{{
+					Binding: 0,
+					Buffer:  m.shadowRing.buf,
+					Size:    hookedPBRShadowCasterSize,
+				}},
+			})
 		})
 		if initErr != nil {
 			return
@@ -2103,10 +2355,6 @@ func NewHookedPBRMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDef
 		vLayout := MeshVertexLayout()
 		if opts.VertexColors {
 			vLayout = ColoredVertexLayout()
-		}
-		colorFmt := opts.ColorFormat
-		if colorFmt == gpu.FormatUndefined {
-			colorFmt = dev.SurfaceFormat()
 		}
 		target := gpu.ColorTargetState{Format: colorFmt, WriteMask: gpu.ColorWriteAll}
 		if opts.Material.AlphaMode == AlphaBlend {
@@ -2215,10 +2463,15 @@ func (m *HookedPBRMaterial) SetMaterial(mat Material) error {
 	return nil
 }
 
-// SetModelMatrix sets the inline object-to-world model matrix and derives the normal matrix automatically via [math3d.NormalMatrix]. Call [HookedPBRMaterial.Sync] before drawing.
+// SetModelMatrix sets the inline object-to-world model matrix and derives the normal matrix automatically via [math3d.NormalMatrix]. Non-finite matrices are ignored. Call [HookedPBRMaterial.Sync] before drawing.
 func (m *HookedPBRMaterial) SetModelMatrix(model math3d.Mat4) {
 	if m == nil || m.closed {
 		return
+	}
+	for _, v := range model {
+		if !finite(v) {
+			return
+		}
 	}
 	nm4 := math3d.Mat4Identity()
 	if nm, ok := math3d.NormalMatrix(model); ok {
@@ -2782,8 +3035,17 @@ func (m *HookedPBRMaterial) BeginFrame() {
 	m.flushRetired()
 	m.frameStarted = true
 	m.pbrRing.resetNext = true
+	m.pbrRing.pinnedSlot = -1
 	m.customRing.resetNext = true
+	m.customRing.pinnedSlot = -1
 	m.shadowRing.resetNext = true
+	m.shadowRing.pinnedSlot = -1
+}
+
+func pinRingSlot(r *hookedPBRUniformRing) {
+	if r.resetNext && r.pinnedSlot < 0 {
+		r.pinnedSlot = int(r.slot)
+	}
 }
 
 // Sync uploads any dirty built-in PBR or custom parameter uniform bytes into the next dynamic-offset ring slot and switches the @group(1) bind group if texture or storage-buffer bindings changed.
@@ -2807,6 +3069,7 @@ func (m *HookedPBRMaterial) Sync(dev *gpu.Device) error {
 			return err
 		}
 		if grew {
+			m.retireAllCachedBindGroups()
 			m.bindGroupDirty = true
 		}
 		m.pbrDirty = false
@@ -2817,6 +3080,7 @@ func (m *HookedPBRMaterial) Sync(dev *gpu.Device) error {
 			return err
 		}
 		if grew {
+			m.retireAllCachedBindGroups()
 			m.bindGroupDirty = true
 		}
 		m.customDirty = false
@@ -2836,16 +3100,22 @@ func (m *HookedPBRMaterial) Update(dev *gpu.Device) error {
 }
 
 func (m *HookedPBRMaterial) group1DynamicOffsets() []uint32 {
+	m.dynOffsets[0] = m.pbrRing.slot * m.pbrRing.stride
 	if m.compiled.ParamsLayout.HasUniforms {
-		return []uint32{m.pbrRing.slot * m.pbrRing.stride, m.customRing.slot * m.customRing.stride}
+		m.dynOffsets[1] = m.customRing.slot * m.customRing.stride
+		return m.dynOffsets[:2]
 	}
-	return []uint32{m.pbrRing.slot * m.pbrRing.stride}
+	return m.dynOffsets[:1]
 }
 
 // Bind sets the forward hooked PBR pipeline and binds @group(1) with its active dynamic uniform offset(s) on pass. The caller binds @group(0) (camera) and any configured external groups at [HookedPBRMaterial.LightGroup], [HookedPBRMaterial.ShadowGroup], etc.
 func (m *HookedPBRMaterial) Bind(pass *gpu.RenderPass) {
 	if pass == nil || !m.Valid() {
 		return
+	}
+	pinRingSlot(&m.pbrRing)
+	if m.compiled.ParamsLayout.HasUniforms {
+		pinRingSlot(&m.customRing)
 	}
 	pass.SetPipeline(m.pipeline)
 	pass.SetBindGroup(MaterialGroup, m.bindGroup, m.group1DynamicOffsets()...)
@@ -2929,6 +3199,18 @@ func (m *HookedPBRMaterial) DrawDirectionalShadowCaster(dev *gpu.Device, pass *g
 	return nil
 }
 
+// DrawColoredDirectionalShadowCaster is [HookedPBRMaterial.DrawDirectionalShadowCaster] for a vertex-colored [GPUColoredMesh] when compiled with [HookedPBRMaterialOptions].VertexColors.
+func (m *HookedPBRMaterial) DrawColoredDirectionalShadowCaster(dev *gpu.Device, pass *gpu.RenderPass, sm *DirectionalShadowMap, mesh *GPUColoredMesh, model math3d.Mat4) error {
+	if sm == nil || !sm.Valid() {
+		return fmt.Errorf("%w: directional shadow map is not valid", ErrInvalidShadow)
+	}
+	if err := m.DrawColoredShadowCaster(dev, pass, mesh, sm.Uniforms().LightViewProj, model); err != nil {
+		return err
+	}
+	sm.curPipe = nil
+	return nil
+}
+
 // DrawCSMCaster records mesh into an active [CascadedShadowMap.BeginCascadePass] render pass for cascade index cascade and invalidates csm's cached pipeline pointer so mixed hooked and unhooked casters work in any order.
 func (m *HookedPBRMaterial) DrawCSMCaster(dev *gpu.Device, pass *gpu.RenderPass, csm *CascadedShadowMap, cascade int, mesh *GPUMesh, model math3d.Mat4) error {
 	if csm == nil || !csm.Valid() {
@@ -2938,6 +3220,21 @@ func (m *HookedPBRMaterial) DrawCSMCaster(dev *gpu.Device, pass *gpu.RenderPass,
 		return fmt.Errorf("%w: cascade index %d out of range [0, %d)", ErrInvalidCSM, cascade, csm.CascadeCount())
 	}
 	if err := m.DrawShadowCaster(dev, pass, mesh, csm.Frame().Cascades[cascade].LightViewProj, model); err != nil {
+		return err
+	}
+	csm.curPipe = nil
+	return nil
+}
+
+// DrawColoredCSMCaster is [HookedPBRMaterial.DrawCSMCaster] for a vertex-colored [GPUColoredMesh] when compiled with [HookedPBRMaterialOptions].VertexColors.
+func (m *HookedPBRMaterial) DrawColoredCSMCaster(dev *gpu.Device, pass *gpu.RenderPass, csm *CascadedShadowMap, cascade int, mesh *GPUColoredMesh, model math3d.Mat4) error {
+	if csm == nil || !csm.Valid() {
+		return fmt.Errorf("%w: cascaded shadow map is not valid", ErrInvalidCSM)
+	}
+	if cascade < 0 || cascade >= csm.CascadeCount() {
+		return fmt.Errorf("%w: cascade index %d out of range [0, %d)", ErrInvalidCSM, cascade, csm.CascadeCount())
+	}
+	if err := m.DrawColoredShadowCaster(dev, pass, mesh, csm.Frame().Cascades[cascade].LightViewProj, model); err != nil {
 		return err
 	}
 	csm.curPipe = nil
@@ -2956,6 +3253,48 @@ func (m *HookedPBRMaterial) DrawSpotShadowCaster(dev *gpu.Device, pass *gpu.Rend
 	return nil
 }
 
+// DrawColoredSpotShadowCaster is [HookedPBRMaterial.DrawSpotShadowCaster] for a vertex-colored [GPUColoredMesh] when compiled with [HookedPBRMaterialOptions].VertexColors.
+func (m *HookedPBRMaterial) DrawColoredSpotShadowCaster(dev *gpu.Device, pass *gpu.RenderPass, spot *SpotShadowMap, mesh *GPUColoredMesh, model math3d.Mat4) error {
+	if spot == nil || !spot.Valid() {
+		return fmt.Errorf("%w: spot shadow map is not valid", ErrInvalidLocalShadow)
+	}
+	if err := m.DrawColoredShadowCaster(dev, pass, mesh, spot.Uniforms().ViewProj, model); err != nil {
+		return err
+	}
+	spot.res.curPipe = nil
+	return nil
+}
+
+// DrawSpotShadowAtlasCaster records mesh into an active [SpotShadowAtlas.BeginTilePass] render pass for tile index tile and invalidates atlas's cached pipeline pointer so mixed hooked and unhooked casters work in any order.
+func (m *HookedPBRMaterial) DrawSpotShadowAtlasCaster(dev *gpu.Device, pass *gpu.RenderPass, atlas *SpotShadowAtlas, tile uint32, mesh *GPUMesh, model math3d.Mat4) error {
+	if atlas == nil || !atlas.Valid() {
+		return fmt.Errorf("%w: spot shadow atlas is not valid", ErrInvalidLocalShadow)
+	}
+	if tile >= atlas.TileCount() || tile >= MaxShadowedSpotLights {
+		return fmt.Errorf("%w: spot shadow atlas tile %d out of range [0, %d)", ErrInvalidLocalShadow, tile, atlas.TileCount())
+	}
+	if err := m.DrawShadowCaster(dev, pass, mesh, atlas.TileViewProj(tile), model); err != nil {
+		return err
+	}
+	atlas.res.curPipe = nil
+	return nil
+}
+
+// DrawColoredSpotShadowAtlasCaster is [HookedPBRMaterial.DrawSpotShadowAtlasCaster] for a vertex-colored [GPUColoredMesh] when compiled with [HookedPBRMaterialOptions].VertexColors.
+func (m *HookedPBRMaterial) DrawColoredSpotShadowAtlasCaster(dev *gpu.Device, pass *gpu.RenderPass, atlas *SpotShadowAtlas, tile uint32, mesh *GPUColoredMesh, model math3d.Mat4) error {
+	if atlas == nil || !atlas.Valid() {
+		return fmt.Errorf("%w: spot shadow atlas is not valid", ErrInvalidLocalShadow)
+	}
+	if tile >= atlas.TileCount() || tile >= MaxShadowedSpotLights {
+		return fmt.Errorf("%w: spot shadow atlas tile %d out of range [0, %d)", ErrInvalidLocalShadow, tile, atlas.TileCount())
+	}
+	if err := m.DrawColoredShadowCaster(dev, pass, mesh, atlas.TileViewProj(tile), model); err != nil {
+		return err
+	}
+	atlas.res.curPipe = nil
+	return nil
+}
+
 // DrawPointShadowCaster records mesh into an active [PointShadowMap.BeginFacePass] render pass for cube face face and invalidates pt's cached pipeline pointer.
 func (m *HookedPBRMaterial) DrawPointShadowCaster(dev *gpu.Device, pass *gpu.RenderPass, pt *PointShadowMap, face gpu.CubeFace, mesh *GPUMesh, model math3d.Mat4) error {
 	if pt == nil || !pt.Valid() {
@@ -2965,6 +3304,21 @@ func (m *HookedPBRMaterial) DrawPointShadowCaster(dev *gpu.Device, pass *gpu.Ren
 		return fmt.Errorf("%w: invalid cube face %d", ErrInvalidLocalShadow, face)
 	}
 	if err := m.DrawShadowCaster(dev, pass, mesh, pt.Uniforms().FaceViewProj(face), model); err != nil {
+		return err
+	}
+	pt.res.curPipe = nil
+	return nil
+}
+
+// DrawColoredPointShadowCaster is [HookedPBRMaterial.DrawPointShadowCaster] for a vertex-colored [GPUColoredMesh] when compiled with [HookedPBRMaterialOptions].VertexColors.
+func (m *HookedPBRMaterial) DrawColoredPointShadowCaster(dev *gpu.Device, pass *gpu.RenderPass, pt *PointShadowMap, face gpu.CubeFace, mesh *GPUColoredMesh, model math3d.Mat4) error {
+	if pt == nil || !pt.Valid() {
+		return fmt.Errorf("%w: point shadow map is not valid", ErrInvalidLocalShadow)
+	}
+	if face >= PointShadowFaceCount {
+		return fmt.Errorf("%w: invalid cube face %d", ErrInvalidLocalShadow, face)
+	}
+	if err := m.DrawColoredShadowCaster(dev, pass, mesh, pt.Uniforms().FaceViewProj(face), model); err != nil {
 		return err
 	}
 	pt.res.curPipe = nil
@@ -2998,6 +3352,9 @@ func (m *HookedPBRMaterial) prepareShadowCasterDraw(dev *gpu.Device, pass *gpu.R
 		return err
 	}
 	if grew {
+		m.shadowBGDirty = true
+	}
+	if m.shadowBGDirty {
 		oldBG := m.shadowCasterBG
 		var newBG *gpu.BindGroup
 		runInScope(m.shadowRing.scope, func() {
@@ -3018,8 +3375,13 @@ func (m *HookedPBRMaterial) prepareShadowCasterDraw(dev *gpu.Device, pass *gpu.R
 			m.retireBindGroup(hookedPBRBindGroup{bg: oldBG})
 		}
 		m.shadowCasterBG = newBG
+		m.shadowBGDirty = false
 	}
 
+	pinRingSlot(&m.pbrRing)
+	if m.compiled.ParamsLayout.HasUniforms {
+		pinRingSlot(&m.customRing)
+	}
 	pass.SetPipeline(m.shadowPipeline)
 	pass.SetBindGroup(0, m.shadowCasterBG, m.shadowRing.slot*m.shadowRing.stride)
 	pass.SetBindGroup(MaterialGroup, m.bindGroup, m.group1DynamicOffsets()...)
@@ -3522,17 +3884,47 @@ func (m *HookedPBRMaterial) allocRing(dev *gpu.Device, ring *hookedPBRUniformRin
 	ring.scope = ringScope
 	ring.trackID = trackID
 	ring.slot = 0
+	ring.pinnedSlot = -1
 	ring.written = len(initial) > 0
 	ring.resetNext = false
 	return nil
 }
 
-func (m *HookedPBRMaterial) writeRingSlot(dev *gpu.Device, ring *hookedPBRUniformRing, data []byte) (grew bool, err error) {
-	if ring.resetNext {
+func (m *HookedPBRMaterial) growRing(dev *gpu.Device, ring *hookedPBRUniformRing, data []byte) (bool, error) {
+	if !m.frameStarted && ring.cap >= hookedPBRUnframedMaxSlots {
+		// Caller is not invoking BeginFrame: wrap around safely rather than growing unbounded.
 		ring.slot = 0
-		ring.resetNext = false
 		ring.written = true
 		dev.WriteBuffer(ring.buf, 0, data)
+		return false, nil
+	}
+	newCap := ring.cap * 2
+	if !m.frameStarted && newCap > hookedPBRUnframedMaxSlots {
+		newCap = hookedPBRUnframedMaxSlots
+	}
+	oldBuf, oldScope, oldTrack, oldCap := ring.buf, ring.scope, ring.trackID, ring.cap
+	ring.cap = newCap
+	if err := m.allocRing(dev, ring, data); err != nil {
+		ring.buf, ring.scope, ring.trackID, ring.cap = oldBuf, oldScope, oldTrack, oldCap
+		return false, err
+	}
+	m.retireBuf(hookedPBRRetiredBuf{buf: oldBuf, scope: oldScope, trackID: oldTrack})
+	return true, nil
+}
+
+func (m *HookedPBRMaterial) writeRingSlot(dev *gpu.Device, ring *hookedPBRUniformRing, data []byte) (grew bool, err error) {
+	if ring.resetNext {
+		targetSlot := uint32(0)
+		if ring.pinnedSlot == 0 {
+			targetSlot = 1
+		}
+		if targetSlot >= ring.cap {
+			return m.growRing(dev, ring, data)
+		}
+		ring.resetNext = false
+		ring.slot = targetSlot
+		ring.written = true
+		dev.WriteBuffer(ring.buf, uint64(ring.slot)*uint64(ring.stride), data)
 		return false, nil
 	}
 	if !ring.written {
@@ -3542,29 +3934,22 @@ func (m *HookedPBRMaterial) writeRingSlot(dev *gpu.Device, ring *hookedPBRUnifor
 		return false, nil
 	}
 	nextSlot := ring.slot + 1
+	if int(nextSlot) == ring.pinnedSlot {
+		nextSlot++
+	}
 	if nextSlot >= ring.cap {
-		if !m.frameStarted && ring.cap >= hookedPBRUnframedMaxSlots {
-			// Caller is not invoking BeginFrame: wrap around safely rather than growing unbounded.
-			ring.slot = 0
-			dev.WriteBuffer(ring.buf, 0, data)
-			return false, nil
-		}
-		newCap := ring.cap * 2
-		if !m.frameStarted && newCap > hookedPBRUnframedMaxSlots {
-			newCap = hookedPBRUnframedMaxSlots
-		}
-		oldBuf, oldScope, oldTrack := ring.buf, ring.scope, ring.trackID
-		ring.cap = newCap
-		if err := m.allocRing(dev, ring, data); err != nil {
-			ring.buf, ring.scope, ring.trackID = oldBuf, oldScope, oldTrack
-			return false, err
-		}
-		m.retireBuf(hookedPBRRetiredBuf{buf: oldBuf, scope: oldScope, trackID: oldTrack})
-		return true, nil
+		return m.growRing(dev, ring, data)
 	}
 	ring.slot = nextSlot
 	dev.WriteBuffer(ring.buf, uint64(ring.slot)*uint64(ring.stride), data)
 	return false, nil
+}
+
+func (m *HookedPBRMaterial) retireAllCachedBindGroups() {
+	for _, e := range m.bindGroups {
+		m.retireBindGroup(e)
+	}
+	m.bindGroups = m.bindGroups[:0]
 }
 
 func (m *HookedPBRMaterial) retireBuf(b hookedPBRRetiredBuf) {
@@ -3572,7 +3957,7 @@ func (m *HookedPBRMaterial) retireBuf(b hookedPBRRetiredBuf) {
 		return
 	}
 	m.retiredBufs = append(m.retiredBufs, b)
-	if len(m.retiredBufs) > hookedPBRUnframedRetiredCap {
+	if !m.frameStarted && len(m.retiredBufs) > hookedPBRUnframedRetiredCap {
 		old := m.retiredBufs[0]
 		m.retiredBufs = slices.Delete(m.retiredBufs, 0, 1)
 		untrackGPUResource(old.trackID)
@@ -3586,7 +3971,7 @@ func (m *HookedPBRMaterial) retireBindGroup(bg hookedPBRBindGroup) {
 		return
 	}
 	m.retiredBGs = append(m.retiredBGs, bg)
-	if len(m.retiredBGs) > hookedPBRUnframedRetiredCap {
+	if !m.frameStarted && len(m.retiredBGs) > hookedPBRUnframedRetiredCap {
 		old := m.retiredBGs[0]
 		m.retiredBGs = slices.Delete(m.retiredBGs, 0, 1)
 		_ = old.bg.Close()

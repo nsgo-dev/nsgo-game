@@ -596,6 +596,7 @@ type CustomMaterial struct {
 	retiredBGs     []*gpu.BindGroup  // evicted bind groups closed in BeginFrame or Close (never mid-encoder)
 	uniformDirty   bool
 	bindGroupDirty bool
+	frameStarted   bool
 	retained       bool
 	closed         bool
 }
@@ -1319,6 +1320,7 @@ func (m *CustomMaterial) BeginFrame() {
 		return
 	}
 	m.flushRetiredBGs()
+	m.frameStarted = true
 }
 
 func (m *CustomMaterial) flushRetiredBGs() {
@@ -1335,7 +1337,7 @@ func (m *CustomMaterial) retireBindGroup(bg *gpu.BindGroup) {
 		return
 	}
 	m.retiredBGs = append(m.retiredBGs, bg)
-	if len(m.retiredBGs) > customRetiredBindGroupCap {
+	if !m.frameStarted && len(m.retiredBGs) > customRetiredBindGroupCap {
 		if old := m.retiredBGs[0]; old != nil {
 			_ = old.Close()
 		}
@@ -2538,7 +2540,7 @@ func prepareKageShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 							Material: desc.Label,
 							Line:     max(pos.Line-lineOffset, 1),
 							Column:   pos.Column,
-							Message:  "unsupported Kage uniform type (expected float, vec2, vec3, vec4, int, or bool)",
+							Message:  "unsupported Kage uniform type (expected float, vec2, vec3, vec4, mat3, mat4, int, or bool)",
 						}
 					}
 					for _, id := range vs.Names {

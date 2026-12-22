@@ -2206,3 +2206,208 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 		t.Fatalf("after nil reset pixel = %v, want (0,0,0)", c3)
 	}
 }
+
+func TestCustomMaterialStorageBufferRetainedSurvivesDeviceLoss(t *testing.T) {
+	const size = 64
+	const wgslSrc = `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = vec4<f32>(in.pos, 1.0);
+	return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return vec4<f32>(palette[0].rgb * material.scale, 1.0);
+}
+`
+	var (
+		mesh   *render3d.GPUMesh
+		palBuf *gpu.Buffer
+		mat    *render3d.CustomMaterial
+		curDev *gpu.Device
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID:      "custom-sb-viewport",
+			Style:       core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+			DepthFormat: gpu.FormatDepth24Plus,
+			OnReady: func(dev *gpu.Device) {
+				curDev = dev
+				if mesh == nil {
+					var err error
+					mesh, err = render3d.UploadMesh(cx, dev, customMatClipQuad(), render3d.MeshUpload{Label: "quad", Retained: true})
+					if err != nil {
+						t.Fatalf("UploadMesh: %v", err)
+					}
+				}
+				if palBuf == nil {
+					raw := make([]byte, 16)
+					binary.LittleEndian.PutUint32(raw[0:], math.Float32bits(0.25))
+					binary.LittleEndian.PutUint32(raw[4:], math.Float32bits(0.75))
+					binary.LittleEndian.PutUint32(raw[8:], math.Float32bits(1.0))
+					binary.LittleEndian.PutUint32(raw[12:], math.Float32bits(1.0))
+					var err error
+					palBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+						Label:    "sb-retained",
+						Size:     16,
+						Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
+						Data:     raw,
+						Retained: true,
+					})
+					if err != nil {
+						t.Fatalf("CreateBuffer: %v", err)
+					}
+				}
+				if mat == nil {
+					var err error
+					mat, err = render3d.NewCustomMaterial(cx, dev, render3d.CustomShaderDesc{
+						Label:       "retained-sb",
+						Language:    render3d.ShaderWGSL,
+						Source:      wgslSrc,
+						DepthFormat: gpu.FormatDepth24Plus,
+						Retained:    true,
+						Params: []render3d.ShaderParamDesc{
+							{Name: "scale", Kind: render3d.ParamFloat, Default: float32(1.0)},
+							{Name: "palette", Kind: render3d.ParamStorageBuffer},
+						},
+					})
+					if err != nil {
+						t.Fatalf("NewCustomMaterial: %v", err)
+					}
+					if err := mat.SetStorageBuffer("palette", palBuf); err != nil {
+						t.Fatalf("SetStorageBuffer: %v", err)
+					}
+					if err := mat.Sync(dev); err != nil {
+						t.Fatalf("Sync: %v", err)
+					}
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				mat.BeginFrame()
+				pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
+				pass.ClearColor(core.RGB(0x000000))
+				pass.ClearDepth(1)
+				mat.Draw(pass, mesh)
+				pass.End()
+				frame.Submit()
+			},
+		})
+	}, nsgotest.Size(size, size), nsgotest.ManualFrames())
+
+	app.Advance(16 * time.Millisecond)
+	img, err := app.GPUReadPixels("id:custom-sb-viewport")
+	if err != nil {
+		t.Fatalf("GPUReadPixels before loss: %v", err)
+	}
+	wantPixel(t, img, size/2, size/2, color.RGBA{R: 64, G: 191, B: 255, A: 255})
+
+	app.TriggerGPUDeviceLost("id:custom-sb-viewport", nsgotest.GPULostContextLost, "context lost")
+	if mat.Valid() {
+		t.Fatal("CustomMaterial with storage buffer still valid while device is lost")
+	}
+
+	app.RestoreGPUDevice("id:custom-sb-viewport")
+	if !mat.Valid() {
+		t.Fatal("retained CustomMaterial with storage buffer not valid after device restore")
+	}
+	app.Advance(16 * time.Millisecond)
+	img, err = app.GPUReadPixels("id:custom-sb-viewport")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after restore: %v", err)
+	}
+	wantPixel(t, img, size/2, size/2, color.RGBA{R: 64, G: 191, B: 255, A: 255})
+
+	app.Post(func() {
+		if err := mat.SetFloat("scale", 0.5); err != nil {
+			t.Fatalf("SetFloat after restore: %v", err)
+		}
+		if err := mat.Sync(curDev); err != nil {
+			t.Fatalf("Sync after restore: %v", err)
+		}
+	})
+	app.Settle()
+	app.Advance(16 * time.Millisecond)
+	img, err = app.GPUReadPixels("id:custom-sb-viewport")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after update: %v", err)
+	}
+	wantPixel(t, img, size/2, size/2, color.RGBA{R: 32, G: 96, B: 128, A: 255})
+}
+
+func TestCustomMaterialFramedRetirementAndKageMatErrorMessage(t *testing.T) {
+	// NIT #12: unsupported Kage type diagnostic lists mat3 and mat4.
+	err := render3d.CompileCheckDesc(render3d.CustomShaderDesc{
+		Label:    "kage-bad-type",
+		Language: render3d.ShaderKage,
+		Source: `
+var Bad string
+func Surface(uv vec2, normal vec3, worldPos vec3) vec4 {
+	return vec4(1, 1, 1, 1)
+}
+`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "mat3, mat4") {
+		t.Fatalf("Kage unsupported type error = %v, want message mentioning mat3, mat4", err)
+	}
+
+	// MUST FIX #3: framed CustomMaterial does not close retired bind groups mid-frame even past 32 evictions.
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	mat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:    "framed-custom-retire",
+		Language: render3d.ShaderWGSL,
+		Source:   customMatWGSLClip,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "intensity", Kind: render3d.ParamFloat, Default: float32(1)},
+			{Name: "light_dir", Kind: render3d.ParamVec3, Default: math3d.Vec3{Z: 1}},
+			{Name: "tint", Kind: render3d.ParamColor, Default: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}},
+			{Name: "albedo", Kind: render3d.ParamTexture},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	mat.BeginFrame()
+	var seen []*gpu.BindGroup
+	for i := range 50 {
+		tex, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+			Width: 1, Height: 1, Format: gpu.FormatRGBA8Unorm, Pixels: []byte{byte(i), 64, 128, 255},
+		}, render3d.TextureUpload{Label: "custom-swap"})
+		if err != nil {
+			t.Fatalf("UploadTexturePixels(%d): %v", i, err)
+		}
+		t.Cleanup(func() { _ = tex.Close() })
+		if err := mat.SetTexture("albedo", tex, nil); err != nil {
+			t.Fatalf("SetTexture(%d): %v", i, err)
+		}
+		if err := mat.Sync(dev); err != nil {
+			t.Fatalf("Sync(%d): %v", i, err)
+		}
+		seen = append(seen, mat.BindGroup())
+	}
+	for i, bg := range seen {
+		if !bg.Valid() {
+			t.Fatalf("framed CustomMaterial retired BindGroup[%d] closed prematurely mid-frame", i)
+		}
+	}
+	mat.BeginFrame()
+	if seen[0].Valid() {
+		t.Fatalf("evicted CustomMaterial BindGroup[0] still valid after BeginFrame flush")
+	}
+}

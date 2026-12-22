@@ -8,11 +8,13 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func hookPlaneMesh(halfW, halfD, y float32) render3d.Mesh {
@@ -1519,7 +1521,7 @@ emissive = params.tint.rgb;
 	}
 	t.Cleanup(func() { _ = quad.Close() })
 
-	// Record 20 draws in one encoder (exceeding initial ring cap of 16 to trigger ring growth and retirement).
+	// Record 20 draws in one encoder (exceeding initial ring cap of 8 to trigger ring growth and retirement).
 	mat.BeginFrame()
 	enc := dev.BeginEncoder()
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
@@ -1581,4 +1583,925 @@ func countHookedResources() int {
 		}
 	}
 	return n
+}
+
+func TestHookedPBRBeginFramePinnedCleanRingIsolation(t *testing.T) {
+	hooks := render3d.PBRShaderHooks{
+		SurfaceHook: `
+base_color = vec3<f32>(0.0, 0.0, 0.0);
+emissive = params.tint.rgb;
+`,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "tint", Kind: render3d.ParamColor, Default: math3d.Vec4{X: 1, W: 1}},
+		},
+	}
+
+	const w, h = 96, 32
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	eye := math3d.Vec3{Z: 4}
+	camBuf.Write(hookCamUniform(math3d.LookAt(eye, math3d.Vec3{}, math3d.Vec3{Y: 1}), math3d.Ortho(-3, 3, -1, 1, 0.5, 10), eye))
+
+	mat, err := render3d.DefaultMaterial().WithHooks(nil, dev, nil, hooks, render3d.HookedPBRMaterialOptions{
+		Label:        "pinned-ring",
+		CameraLayout: camBuf.Layout(),
+		LinearOutput: true,
+		DepthFormat:  gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("WithHooks: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	quad, err := render3d.UploadMesh(nil, dev, render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -0.6, Y: -0.6, Z: 0},
+			{X: 0.6, Y: -0.6, Z: 0},
+			{X: 0.6, Y: 0.6, Z: 0},
+			{X: -0.6, Y: 0.6, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}, render3d.MeshUpload{Label: "pinned-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	// Test both pinnedSlot == 0 (Frame 1 ends on slot 0) and pinnedSlot == 1 (Frame 1 ends on slot 1).
+	for _, endSlot := range []int{0, 1} {
+		// Frame 1: leave customRing resting at endSlot with RED.
+		mat.BeginFrame()
+		enc1 := dev.BeginEncoder()
+		p1 := enc1.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+		})
+		p1.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		if endSlot == 1 {
+			_ = mat.SetColor("tint", core.RGB(0x808080))
+			if err := mat.Sync(dev); err != nil {
+				t.Fatalf("frame1 pre-Sync: %v", err)
+			}
+			mat.Draw(p1, quad)
+		}
+		_ = mat.SetColor("tint", core.RGB(0xFF0000))
+		if err := mat.Sync(dev); err != nil {
+			t.Fatalf("frame1 Sync: %v", err)
+		}
+		mat.Draw(p1, quad)
+		p1.End()
+		dev.Submit(enc1.Finish())
+		sr.WaitIdle()
+
+		// Frame 2: ONE encoder where Draw 1 leaves customRing CLEAN (RED), Draw 2 dirties customRing (GREEN), Draw 3 dirties customRing (BLUE).
+		mat.BeginFrame()
+		enc2 := dev.BeginEncoder()
+		p2 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+		})
+		p2.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+
+		// Draw 1: left quad, customRing intentionally NOT dirtied.
+		mat.SetModelMatrix(math3d.Translate(math3d.Vec3{X: -2.0}))
+		if err := mat.Sync(dev); err != nil {
+			t.Fatalf("frame2 Sync(1): %v", err)
+		}
+		mat.Draw(p2, quad)
+
+		// Draw 2: center quad, customRing dirtied to GREEN.
+		mat.SetModelMatrix(math3d.Translate(math3d.Vec3{X: 0.0}))
+		_ = mat.SetColor("tint", core.RGB(0x00FF00))
+		if err := mat.Sync(dev); err != nil {
+			t.Fatalf("frame2 Sync(2): %v", err)
+		}
+		mat.Draw(p2, quad)
+
+		// Draw 3: right quad, customRing dirtied to BLUE.
+		mat.SetModelMatrix(math3d.Translate(math3d.Vec3{X: 2.0}))
+		_ = mat.SetColor("tint", core.RGB(0x0000FF))
+		if err := mat.Sync(dev); err != nil {
+			t.Fatalf("frame2 Sync(3): %v", err)
+		}
+		mat.Draw(p2, quad)
+
+		p2.End()
+		dev.Submit(enc2.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software device (endSlot=%d): %v", endSlot, err)
+		}
+
+		img := sr.Image()
+		c1 := img.RGBAAt(16, 16)
+		c2 := img.RGBAAt(48, 16)
+		c3 := img.RGBAAt(80, 16)
+		if !(c1.R > 240 && c1.G < 10 && c1.B < 10) {
+			t.Fatalf("endSlot=%d Draw 1 (pinned clean ring) = %v, want pure red", endSlot, c1)
+		}
+		if !(c2.G > 240 && c2.R < 10 && c2.B < 10) {
+			t.Fatalf("endSlot=%d Draw 2 = %v, want pure green", endSlot, c2)
+		}
+		if !(c3.B > 240 && c3.R < 10 && c3.G < 10) {
+			t.Fatalf("endSlot=%d Draw 3 = %v, want pure blue", endSlot, c3)
+		}
+	}
+}
+
+func TestHookedPBRSRGBTargetAvoidsDoubleGammaAndStandaloneToneMapNone(t *testing.T) {
+	hooks := render3d.PBRShaderHooks{
+		SurfaceHook: `
+base_color = vec3<f32>(0.0, 0.0, 0.0);
+emissive = params.radiance.rgb;
+`,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "radiance", Kind: render3d.ParamVec4, Default: math3d.Vec4{X: 0.25, Y: 0.5, Z: 0.0, W: 1}},
+		},
+	}
+
+	const w, h = 16, 16
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	eye := math3d.Vec3{Z: 3}
+	camBuf.Write(hookCamUniform(math3d.LookAt(eye, math3d.Vec3{}, math3d.Vec3{Y: 1}), math3d.Ortho(-1, 1, -1, 1, 0.5, 10), eye))
+
+	quad, err := render3d.UploadMesh(nil, dev, render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0},
+			{X: 1, Y: -1, Z: 0},
+			{X: 1, Y: 1, Z: 0},
+			{X: -1, Y: 1, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}, render3d.MeshUpload{Label: "srgb-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	renderFmt := func(t *testing.T, fmtTex gpu.TextureFormat, tm render3d.ToneMapOperator, rad math3d.Vec4) color.RGBA {
+		t.Helper()
+		dst, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "rt",
+			Width:     w,
+			Height:    h,
+			MipLevels: 1,
+			Format:    fmtTex,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture(%v): %v", fmtTex, err)
+		}
+		defer func() { _ = dst.Close() }()
+
+		mat, err := render3d.DefaultMaterial().WithHooks(nil, dev, nil, hooks, render3d.HookedPBRMaterialOptions{
+			Label:        "srgb-check",
+			CameraLayout: camBuf.Layout(),
+			ColorFormat:  fmtTex,
+			ToneMap:      tm,
+		})
+		if err != nil {
+			t.Fatalf("WithHooks(%v, %v): %v", fmtTex, tm, err)
+		}
+		defer func() { _ = mat.Close() }()
+		if err := mat.SetVec4("radiance", rad); err != nil {
+			t.Fatalf("SetVec4: %v", err)
+		}
+		if err := mat.Sync(dev); err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
+
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{Texture: dst, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+		})
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		mat.Draw(pass, quad)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software device: %v", err)
+		}
+
+		var raw []byte
+		dev.ReadTexture(dst, gpu.TextureRegion{Width: w, Height: h}, func(px []byte, err error) {
+			if err != nil {
+				t.Fatalf("ReadTexture(%v): %v", fmtTex, err)
+			}
+			raw = append([]byte(nil), px...)
+		})
+		sr.WaitIdle()
+		off := ((h/2)*w + w/2) * 4
+		return color.RGBA{R: raw[off], G: raw[off+1], B: raw[off+2], A: raw[off+3]}
+	}
+
+	rad := math3d.Vec4{X: 0.25, Y: 0.5, Z: 0.0, W: 1}
+	for _, tm := range []render3d.ToneMapOperator{render3d.ToneMapNone, render3d.ToneMapReinhard, render3d.ToneMapACES} {
+		unorm := renderFmt(t, gpu.FormatRGBA8Unorm, tm, rad)
+		srgb := renderFmt(t, gpu.FormatRGBA8UnormSRGB, tm, rad)
+		diff := func(a, b uint8) int {
+			d := int(a) - int(b)
+			if d < 0 {
+				return -d
+			}
+			return d
+		}
+		if diff(unorm.R, srgb.R) > 3 || diff(unorm.G, srgb.G) > 3 || diff(unorm.B, srgb.B) > 3 {
+			t.Fatalf("ToneMap=%v: RGBA8Unorm %v vs RGBA8UnormSRGB %v differ (double gamma!)", tm, unorm, srgb)
+		}
+		// Pure black channel (Z=0.0) must stay exactly 0 (no 1e-5 lift).
+		if unorm.B != 0 || srgb.B != 0 {
+			t.Fatalf("ToneMap=%v: pure black channel lifted: unorm=%v srgb=%v", tm, unorm, srgb)
+		}
+	}
+
+	// Standalone ToneMapNone must apply direct linear-to-sRGB (0.5 -> ~188), NOT Reinhard (0.5/1.5 -> ~155).
+	nonePx := renderFmt(t, gpu.FormatRGBA8Unorm, render3d.ToneMapNone, rad)
+	if nonePx.G < 182 || nonePx.G > 194 {
+		t.Fatalf("standalone ToneMapNone linear 0.5 encoded G=%d, want ~188 (direct linear_to_srgb, not Reinhard)", nonePx.G)
+	}
+}
+
+func TestPBRHooksFullFeatureStackFitsWGSLLimit(t *testing.T) {
+	richHooks := render3d.PBRShaderHooks{
+		Prelude: `
+fn hook_wave(p: vec3<f32>, t: f32, amp: f32) -> f32 {
+	return sin(p.x * 2.5 + t) * cos(p.z * 1.7 - t * 0.5) * amp;
+}
+fn hook_noise(uv: vec2<f32>) -> f32 {
+	return fract(sin(dot(uv, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+`,
+		VertexHook: `
+let w = hook_wave(pos, time, params.wave_amp);
+pos.y = pos.y + w;
+let transformed = (params.warp * vec4<f32>(pos, 1.0)).xyz;
+pos = mix(pos, transformed, 0.1);
+`,
+		SurfaceHook: `
+let n = hook_noise(uv * 4.0) * textureSample(mask_tex, mask_tex_sampler, uv).r;
+if (n < params.dissolve) {
+	discard;
+}
+let edge = smoothstep(params.dissolve, params.dissolve + 0.08, n);
+let pal = palette[0].rgb;
+base_color = mix(base_color, pal, clamp(world_pos.y * 0.2, 0.0, 1.0));
+emissive = emissive + params.edge_tint.rgb * (1.0 - edge) * 2.0;
+clearcoat = 0.6;
+sheen_color = vec3<f32>(0.2, 0.25, 0.3);
+`,
+		ShadowAlphaTest: true,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "wave_amp", Kind: render3d.ParamFloat, Default: float32(0.15)},
+			{Name: "dissolve", Kind: render3d.ParamFloat, Default: float32(0.2)},
+			{Name: "edge_tint", Kind: render3d.ParamColor, Default: math3d.Vec4{X: 1, Y: 0.4, Z: 0.1, W: 1}},
+			{Name: "warp", Kind: render3d.ParamMat4},
+			{Name: "mask_tex", Kind: render3d.ParamTexture},
+			{Name: "palette", Kind: render3d.ParamStorageBuffer},
+		},
+	}
+	opts := render3d.HookedPBRCompileOptions{
+		Label:              "full-stack-budget",
+		UseLightRig:        true,
+		ClusteredLights:    true,
+		UseSpotShadowAtlas: true,
+		InlineFog:          true,
+		EnableSSAO:         true,
+		InlineIBL:          true,
+		ToneMap:            render3d.ToneMapACES,
+	}
+	compiled, err := render3d.CompileHookedPBRShaders(richHooks, opts)
+	if err != nil {
+		t.Fatalf("CompileHookedPBRShaders: %v", err)
+	}
+	if len(compiled.WGSL) >= 60000 {
+		t.Fatalf("full feature stack forward WGSL length = %d bytes, want < 60000", len(compiled.WGSL))
+	}
+	if err := render3d.CompileCheckPBRHooks(richHooks, opts); err != nil {
+		t.Fatalf("CompileCheckPBRHooks(full stack): %v", err)
+	}
+}
+
+func TestHookedPBRHalfResSSAOScreenUV(t *testing.T) {
+	hooks := render3d.PBRShaderHooks{
+		SurfaceHook: `
+base_color = vec3<f32>(0.0, 0.0, 0.0);
+emissive = vec3<f32>(ssao, ssao, ssao);
+`,
+	}
+
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	eye := math3d.Vec3{Z: 3}
+	camBuf.Write(hookCamUniform(math3d.LookAt(eye, math3d.Vec3{}, math3d.Vec3{Y: 1}), math3d.Ortho(-1, 1, -1, 1, 0.5, 10), eye))
+
+	// Half-res (32x32) SSAO texture: left half = 0 (occluded), right half = 255 (unoccluded).
+	const aoW, aoH = 32, 32
+	aoPx := make([]byte, aoW*aoH*4)
+	for y := range aoH {
+		for x := range aoW {
+			off := (y*aoW + x) * 4
+			var v byte
+			if x >= aoW/2 {
+				v = 255
+			}
+			aoPx[off+0] = v
+			aoPx[off+1] = v
+			aoPx[off+2] = v
+			aoPx[off+3] = 255
+		}
+	}
+	ssaoTex, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+		Width: aoW, Height: aoH, Format: gpu.FormatRGBA8Unorm, Pixels: aoPx,
+	}, render3d.TextureUpload{Label: "half-res-ssao"})
+	if err != nil {
+		t.Fatalf("UploadTexturePixels: %v", err)
+	}
+	t.Cleanup(func() { _ = ssaoTex.Close() })
+
+	mat, err := render3d.DefaultMaterial().WithHooks(nil, dev, nil, hooks, render3d.HookedPBRMaterialOptions{
+		Label:        "half-res-ssao",
+		CameraLayout: camBuf.Layout(),
+		EnableSSAO:   true,
+		LinearOutput: true,
+		DepthFormat:  gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("WithHooks: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+	if err := mat.SetSSAOTexture(ssaoTex, 1.0); err != nil {
+		t.Fatalf("SetSSAOTexture: %v", err)
+	}
+	if err := mat.Sync(dev); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	quad, err := render3d.UploadMesh(nil, dev, render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0},
+			{X: 1, Y: -1, Z: 0},
+			{X: 1, Y: 1, Z: 0},
+			{X: -1, Y: 1, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}, render3d.MeshUpload{Label: "fs-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x008000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	mat.Draw(pass, quad)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software device: %v", err)
+	}
+
+	img := sr.Image()
+	cLeft := img.RGBAAt(16, 32)
+	cRight := img.RGBAAt(48, 32)
+	if cLeft.R > 10 {
+		t.Fatalf("half-res SSAO left quarter = %v, want dark (<10)", cLeft)
+	}
+	if cRight.R < 245 {
+		t.Fatalf("half-res SSAO right quarter = %v, want bright (>245)", cRight)
+	}
+}
+
+func TestHookedPBRSpotShadowAtlasAndColoredShadowCasters(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	eye := math3d.Vec3{X: 0, Y: 6, Z: 0.01}
+	camBuf.Write(hookCamUniform(math3d.LookAt(eye, math3d.Vec3{}, math3d.Vec3{Z: -1}), math3d.Ortho(-3, 3, -3, 3, 0.5, 20), eye))
+
+	spot := render3d.SpotLight{
+		Position:       math3d.Vec3{X: 0, Y: 5, Z: 0.001},
+		Direction:      math3d.Vec3{Y: -1},
+		Color:          math3d.Vec3{X: 1, Y: 1, Z: 1},
+		Intensity:      30,
+		Range:          15,
+		InnerConeAngle: 0.6,
+		OuterConeAngle: 1.0,
+	}
+	rig := render3d.LightRig{
+		Spot:    []render3d.SpotLight{spot},
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 0.02},
+	}
+	lightBuf, err := render3d.NewLightBuffer(nil, dev, rig, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = lightBuf.Close() })
+
+	atlasCfg := render3d.DefaultSpotShadowConfig()
+	atlasCfg.Resolution = 128
+	atlasCfg.MaxCasters = 8
+	atlasCfg.Filter = render3d.LocalShadowFilterHard
+	atlas, err := render3d.NewSpotShadowAtlas(nil, dev, atlasCfg)
+	if err != nil {
+		t.Fatalf("NewSpotShadowAtlas: %v", err)
+	}
+	t.Cleanup(func() { _ = atlas.Close() })
+	if err := atlas.Update(dev, []render3d.SpotLight{spot}); err != nil {
+		t.Fatalf("atlas.Update: %v", err)
+	}
+
+	hooks := render3d.PBRShaderHooks{
+		VertexHook: `pos.x = pos.x + params.shift_x;`,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "shift_x", Kind: render3d.ParamFloat, Default: float32(1.2)},
+		},
+	}
+	casterMat, err := render3d.DefaultMaterial().WithHooks(nil, dev, nil, hooks, render3d.HookedPBRMaterialOptions{
+		Label:                 "atlas-caster",
+		CameraLayout:          camBuf.Layout(),
+		LightLayout:           lightBuf.Layout(),
+		SpotShadowAtlasLayout: atlas.Layout(),
+		DepthFormat:           gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("WithHooks(atlas): %v", err)
+	}
+	t.Cleanup(func() { _ = casterMat.Close() })
+
+	floorMesh, err := render3d.UploadMesh(nil, dev, hookPlaneMesh(3, 3, 0), render3d.MeshUpload{Label: "floor"})
+	if err != nil {
+		t.Fatalf("UploadMesh(floor): %v", err)
+	}
+	t.Cleanup(func() { _ = floorMesh.Close() })
+	boxMesh, err := render3d.UploadMesh(nil, dev, hookBoxMesh(0.6, 0.3, 0.6), render3d.MeshUpload{Label: "box"})
+	if err != nil {
+		t.Fatalf("UploadMesh(box): %v", err)
+	}
+	t.Cleanup(func() { _ = boxMesh.Close() })
+
+	// Render atlas tile mixing hooked DrawSpotShadowAtlasCaster and unhooked atlas.DrawCaster.
+	enc := dev.BeginEncoder()
+	sp := atlas.BeginTilePass(dev, enc, 0)
+	if err := casterMat.DrawSpotShadowAtlasCaster(dev, sp, atlas, 0, boxMesh, math3d.Translate(math3d.Vec3{Y: 1.5})); err != nil {
+		t.Fatalf("DrawSpotShadowAtlasCaster: %v", err)
+	}
+	// Invalid tile must fail cleanly.
+	if err := casterMat.DrawSpotShadowAtlasCaster(dev, sp, atlas, 3, boxMesh, math3d.Mat4Identity()); !errors.Is(err, render3d.ErrInvalidLocalShadow) {
+		t.Fatalf("DrawSpotShadowAtlasCaster(invalid tile) err = %v, want ErrInvalidLocalShadow", err)
+	}
+	// Unhooked caster after hooked caster confirms curPipe was invalidated.
+	atlas.DrawCaster(sp, boxMesh, math3d.Translate(math3d.Vec3{X: 10, Y: 1.5}))
+	sp.End()
+
+	fp := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0},
+	})
+	fp.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	fp.SetBindGroup(uint32(casterMat.LightGroup()), lightBuf.BindGroup())
+	fp.SetBindGroup(uint32(casterMat.SpotShadowAtlasGroup()), atlas.BindGroup())
+	_ = casterMat.SetFloat("shift_x", 0)
+	_ = casterMat.Sync(dev)
+	casterMat.Draw(fp, floorMesh)
+	fp.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software device: %v", err)
+	}
+
+	img := sr.Image()
+	// Deformed shadow sits at +X (right side), while -X (left side) stays lit.
+	litPx := img.RGBAAt(18, 32)
+	shadowPx := img.RGBAAt(46, 32)
+	if int(litPx.R) <= int(shadowPx.R)+20 {
+		t.Fatalf("spot shadow atlas deformed shadow not visible: lit=%v shadow=%v", litPx, shadowPx)
+	}
+
+	// Verify VertexColors: true colored shadow caster helpers work across all shadow map types.
+	coloredMeshData := render3d.ColoredMesh{
+		Positions: []math3d.Vec3{{X: -0.5, Y: 1, Z: -0.5}, {X: 0.5, Y: 1, Z: -0.5}, {X: 0, Y: 1, Z: 0.5}},
+		Normals:   []math3d.Vec3{{Y: 1}, {Y: 1}, {Y: 1}},
+		UVs:       []math3d.Vec2{{}, {X: 1}, {X: 0.5, Y: 1}},
+		Colors:    []math3d.Vec4{{X: 1, W: 1}, {Y: 1, W: 1}, {Z: 1, W: 1}},
+		Indices:   []uint32{0, 2, 1},
+	}
+	coloredMesh, err := render3d.UploadColoredMesh(nil, dev, coloredMeshData, render3d.MeshUpload{Label: "colored-tri"})
+	if err != nil {
+		t.Fatalf("UploadColoredMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = coloredMesh.Close() })
+
+	coloredMat, err := render3d.DefaultMaterial().WithHooks(nil, dev, nil, hooks, render3d.HookedPBRMaterialOptions{
+		Label:        "colored-caster",
+		CameraLayout: camBuf.Layout(),
+		VertexColors: true,
+		DepthFormat:  gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("WithHooks(colored): %v", err)
+	}
+	t.Cleanup(func() { _ = coloredMat.Close() })
+
+	dirOpts := render3d.DefaultShadowMapOptions()
+	dirOpts.Resolution = 64
+	dirSM, err := render3d.NewDirectionalShadowMap(nil, dev, dirOpts)
+	if err != nil {
+		t.Fatalf("NewDirectionalShadowMap: %v", err)
+	}
+	t.Cleanup(func() { _ = dirSM.Close() })
+	dirCfg := render3d.DefaultDirectionalShadowConfig()
+	dirCfg.Direction = math3d.Vec3{Y: -1}
+	dirCfg.Resolution = 64
+	if _, err := dirSM.Update(dev, dirCfg); err != nil {
+		t.Fatalf("dirSM.Update: %v", err)
+	}
+
+	csmCfg := render3d.DefaultCSMConfig()
+	csmCfg.Resolution = 64
+	csmCfg.CascadeCount = 2
+	csm, err := render3d.NewCascadedShadowMap(nil, dev, csmCfg)
+	if err != nil {
+		t.Fatalf("NewCascadedShadowMap: %v", err)
+	}
+	t.Cleanup(func() { _ = csm.Close() })
+	viewMat := math3d.LookAt(eye, math3d.Vec3{}, math3d.Vec3{Z: -1})
+	projMat := math3d.Perspective(0.9, 1, 0.5, 20)
+	csmFrame := render3d.FitCascades(viewMat, projMat, 0.5, 20, math3d.Vec3{Y: -1}, csmCfg)
+	if err := csm.Update(dev, csmFrame); err != nil {
+		t.Fatalf("csm.Update: %v", err)
+	}
+
+	spotCfg := render3d.DefaultSpotShadowConfig()
+	spotCfg.Resolution = 64
+	spotSM, err := render3d.NewSpotShadowMap(nil, dev, spotCfg)
+	if err != nil {
+		t.Fatalf("NewSpotShadowMap: %v", err)
+	}
+	t.Cleanup(func() { _ = spotSM.Close() })
+	if err := spotSM.Update(dev, spot); err != nil {
+		t.Fatalf("spotSM.Update: %v", err)
+	}
+
+	ptCfg := render3d.DefaultPointShadowConfig()
+	ptCfg.FaceResolution = 32
+	ptSM, err := render3d.NewPointShadowMap(nil, dev, ptCfg)
+	if err != nil {
+		t.Fatalf("NewPointShadowMap: %v", err)
+	}
+	t.Cleanup(func() { _ = ptSM.Close() })
+	if err := ptSM.Update(dev, render3d.PointLight{Position: math3d.Vec3{Y: 3}, Range: 10, Intensity: 10}); err != nil {
+		t.Fatalf("ptSM.Update: %v", err)
+	}
+
+	enc2 := dev.BeginEncoder()
+	pDir := dirSM.BeginShadowPass(dev, enc2)
+	if err := coloredMat.DrawColoredDirectionalShadowCaster(dev, pDir, dirSM, coloredMesh, math3d.Mat4Identity()); err != nil {
+		t.Fatalf("DrawColoredDirectionalShadowCaster: %v", err)
+	}
+	pDir.End()
+
+	pCSM := csm.BeginCascadePass(enc2, 0)
+	if err := coloredMat.DrawColoredCSMCaster(dev, pCSM, csm, 0, coloredMesh, math3d.Mat4Identity()); err != nil {
+		t.Fatalf("DrawColoredCSMCaster: %v", err)
+	}
+	pCSM.End()
+
+	pSpot := spotSM.BeginShadowPass(dev, enc2)
+	if err := coloredMat.DrawColoredSpotShadowCaster(dev, pSpot, spotSM, coloredMesh, math3d.Mat4Identity()); err != nil {
+		t.Fatalf("DrawColoredSpotShadowCaster: %v", err)
+	}
+	pSpot.End()
+
+	pAtlas := atlas.BeginTilePass(dev, enc2, 0)
+	if err := coloredMat.DrawColoredSpotShadowAtlasCaster(dev, pAtlas, atlas, 0, coloredMesh, math3d.Mat4Identity()); err != nil {
+		t.Fatalf("DrawColoredSpotShadowAtlasCaster: %v", err)
+	}
+	pAtlas.End()
+
+	pPt := ptSM.BeginFacePass(dev, enc2, gpu.CubeFaceNegY)
+	if err := coloredMat.DrawColoredPointShadowCaster(dev, pPt, ptSM, gpu.CubeFaceNegY, coloredMesh, math3d.Mat4Identity()); err != nil {
+		t.Fatalf("DrawColoredPointShadowCaster: %v", err)
+	}
+	pPt.End()
+
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("colored shadow casters software device: %v", err)
+	}
+}
+
+func TestHookedPBRRetainedSurvivesDeviceLoss(t *testing.T) {
+	const size = 64
+	var (
+		camBuf    *gpu.Buffer
+		camLayout *gpu.BindGroupLayout
+		camBG     *gpu.BindGroup
+		quad      *render3d.GPUMesh
+		palBuf    *gpu.Buffer
+		mat       *render3d.HookedPBRMaterial
+		curDev    *gpu.Device
+	)
+	hooks := render3d.PBRShaderHooks{
+		SurfaceHook: `
+base_color = vec3<f32>(0.0, 0.0, 0.0);
+emissive = palette[0].rgb * params.tint.rgb * ssao;
+`,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "tint", Kind: render3d.ParamColor, Default: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}},
+			{Name: "palette", Kind: render3d.ParamStorageBuffer},
+		},
+	}
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID:      "hooked-viewport",
+			Style:       core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+			DepthFormat: gpu.FormatDepth24Plus,
+			OnReady: func(dev *gpu.Device) {
+				curDev = dev
+				if camBuf == nil {
+					eye := math3d.Vec3{Z: 3}
+					u := hookCamUniform(math3d.LookAt(eye, math3d.Vec3{}, math3d.Vec3{Y: 1}), math3d.Ortho(-1, 1, -1, 1, 0.5, 10), eye)
+					var camBytes [render3d.CameraUniformSize]byte
+					u.Encode(camBytes[:])
+					var err error
+					camBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+						Label:    "retained-cam",
+						Size:     render3d.CameraUniformSize,
+						Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+						Data:     camBytes[:],
+						Retained: true,
+					})
+					if err != nil {
+						t.Fatalf("CreateBuffer(cam): %v", err)
+					}
+					camLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+						Label: "retained-cam-layout",
+						Entries: []gpu.BindGroupLayoutEntry{{
+							Binding:    0,
+							Visibility: gpu.StageVertex | gpu.StageFragment,
+							Type:       gpu.BindingUniform,
+						}},
+						Retained: true,
+					})
+					if err != nil {
+						t.Fatalf("CreateBindGroupLayoutDesc(cam): %v", err)
+					}
+					camBG, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+						Label:   "retained-cam-bg",
+						Layout:  camLayout,
+						Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: camBuf, Size: render3d.CameraUniformSize}},
+					})
+					if err != nil {
+						t.Fatalf("CreateBindGroupDesc(cam): %v", err)
+					}
+				}
+				if quad == nil {
+					var err error
+					quad, err = render3d.UploadMesh(cx, dev, render3d.Mesh{
+						Positions: []math3d.Vec3{
+							{X: -1, Y: -1, Z: 0},
+							{X: 1, Y: -1, Z: 0},
+							{X: 1, Y: 1, Z: 0},
+							{X: -1, Y: 1, Z: 0},
+						},
+						Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+						UVs:     []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+						Indices: []uint32{0, 1, 2, 0, 2, 3},
+					}, render3d.MeshUpload{Label: "retained-quad", Retained: true})
+					if err != nil {
+						t.Fatalf("UploadMesh: %v", err)
+					}
+				}
+				if palBuf == nil {
+					raw := make([]byte, 16)
+					binary.LittleEndian.PutUint32(raw[0:], math.Float32bits(1.0))
+					binary.LittleEndian.PutUint32(raw[4:], math.Float32bits(1.0))
+					binary.LittleEndian.PutUint32(raw[8:], math.Float32bits(1.0))
+					binary.LittleEndian.PutUint32(raw[12:], math.Float32bits(1.0))
+					var err error
+					palBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+						Label:    "retained-palette",
+						Size:     16,
+						Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
+						Data:     raw,
+						Retained: true,
+					})
+					if err != nil {
+						t.Fatalf("CreateBuffer: %v", err)
+					}
+				}
+				if mat == nil {
+					var err error
+					mat, err = render3d.DefaultMaterial().WithHooks(cx, dev, nil, hooks, render3d.HookedPBRMaterialOptions{
+						Label:        "retained-hooked",
+						CameraLayout: camLayout,
+						EnableSSAO:   true,
+						InlineIBL:    true,
+						LinearOutput: true,
+						DepthFormat:  gpu.FormatDepth24Plus,
+						Retained:     true,
+					})
+					if err != nil {
+						t.Fatalf("WithHooks: %v", err)
+					}
+					if err := mat.SetStorageBuffer("palette", palBuf); err != nil {
+						t.Fatalf("SetStorageBuffer: %v", err)
+					}
+					if err := mat.SetColor("tint", core.RGB(0x20A0FF)); err != nil {
+						t.Fatalf("SetColor: %v", err)
+					}
+					if err := mat.Sync(dev); err != nil {
+						t.Fatalf("Sync: %v", err)
+					}
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				mat.BeginFrame()
+				pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
+				pass.ClearColor(core.RGB(0x000000))
+				pass.ClearDepth(1)
+				pass.SetBindGroup(render3d.CameraGroup, camBG)
+				mat.Draw(pass, quad)
+				pass.End()
+				frame.Submit()
+			},
+		})
+	}, nsgotest.Size(size, size), nsgotest.ManualFrames())
+
+	app.Advance(16 * time.Millisecond)
+	img, err := app.GPUReadPixels("id:hooked-viewport")
+	if err != nil {
+		t.Fatalf("GPUReadPixels before loss: %v", err)
+	}
+	c0 := img.RGBAAt(size/2, size/2)
+	if c0.B < 240 || c0.G < 145 || c0.G > 175 || c0.R > 45 {
+		t.Fatalf("before device loss pixel = %v, want ~(32,160,255)", c0)
+	}
+
+	app.TriggerGPUDeviceLost("id:hooked-viewport", nsgotest.GPULostContextLost, "context lost")
+	if mat.Valid() {
+		t.Fatal("HookedPBRMaterial still valid while device is lost")
+	}
+
+	app.RestoreGPUDevice("id:hooked-viewport")
+	if !mat.Valid() {
+		t.Fatal("retained HookedPBRMaterial not valid after device restore")
+	}
+	app.Advance(16 * time.Millisecond)
+	img, err = app.GPUReadPixels("id:hooked-viewport")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after restore: %v", err)
+	}
+	c1 := img.RGBAAt(size/2, size/2)
+	if c1.B < 240 || c1.G < 145 || c1.G > 175 || c1.R > 45 {
+		t.Fatalf("after device restore pixel = %v, want ~(32,160,255)", c1)
+	}
+
+	// Updating custom params on the restored device must also take effect cleanly.
+	app.Post(func() {
+		if err := mat.SetColor("tint", core.RGB(0xFF4080)); err != nil {
+			t.Fatalf("SetColor after restore: %v", err)
+		}
+		if err := mat.Sync(curDev); err != nil {
+			t.Fatalf("Sync after restore: %v", err)
+		}
+	})
+	app.Settle()
+	app.Advance(16 * time.Millisecond)
+	img, err = app.GPUReadPixels("id:hooked-viewport")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after post-restore update: %v", err)
+	}
+	c2 := img.RGBAAt(size/2, size/2)
+	if c2.R < 240 || c2.G < 50 || c2.G > 80 || c2.B < 115 || c2.B > 145 {
+		t.Fatalf("after post-restore update pixel = %v, want ~(255,64,128)", c2)
+	}
+}
+
+func TestHookedPBRValidationDrawVisibilityAndFramedRetirement(t *testing.T) {
+	// NIT #13: reserved "params" and "HookParams" names rejected in both Validate and CompileHookedPBRShaders.
+	for _, reserved := range []string{"params", "HookParams"} {
+		h := render3d.PBRShaderHooks{
+			Params: []render3d.ShaderParamDesc{{Name: reserved, Kind: render3d.ParamFloat}},
+		}
+		if err := h.Validate(); !errors.Is(err, render3d.ErrInvalidPBRHook) {
+			t.Fatalf("Validate(%q) err = %v, want ErrInvalidPBRHook", reserved, err)
+		}
+		if _, err := render3d.CompileHookedPBRShaders(h, render3d.HookedPBRCompileOptions{}); !errors.Is(err, render3d.ErrInvalidPBRHook) {
+			t.Fatalf("CompileHookedPBRShaders(%q) err = %v, want ErrInvalidPBRHook", reserved, err)
+		}
+	}
+
+	// SHOULD FIX #10: UseDrawBuffer reads _r3d_draw.visibility.w (depth layer) and _r3d_draw.visibility.y (alpha hash + dissolve).
+	compiledDraw, err := render3d.CompileHookedPBRShaders(render3d.PBRShaderHooks{ShadowAlphaTest: true}, render3d.HookedPBRCompileOptions{
+		UseDrawBuffer: true,
+	})
+	if err != nil {
+		t.Fatalf("CompileHookedPBRShaders(UseDrawBuffer): %v", err)
+	}
+	if !strings.Contains(compiledDraw.WGSL, "bitcast<f32>(_r3d_draw.visibility.w)") {
+		t.Fatalf("UseDrawBuffer forward WGSL missing _r3d_draw.visibility.w depth layer read")
+	}
+	if !strings.Contains(compiledDraw.WGSL, "_r3d_draw.visibility.y & 65536u") {
+		t.Fatalf("UseDrawBuffer forward WGSL missing _r3d_draw.visibility.y alpha-hash check")
+	}
+	// NIT #14: ShadowAlphaTest shadow fragment shader must also include visibility dither discard.
+	if !strings.Contains(compiledDraw.ShadowWGSL, "_r3d_hook_visibility_dither_discard") {
+		t.Fatalf("ShadowAlphaTest ShadowWGSL missing visibility dither discard")
+	}
+
+	// MUST FIX #3 + NIT #16: framed retirement does not prematurely close in-flight bind groups past 32 swaps; SetModelMatrix ignores NaN/Inf.
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	mat, err := render3d.DefaultMaterial().WithHooks(nil, dev, nil, render3d.PBRShaderHooks{
+		Params: []render3d.ShaderParamDesc{
+			{Name: "tex", Kind: render3d.ParamTexture},
+		},
+	}, render3d.HookedPBRMaterialOptions{Label: "framed-retire"})
+	if err != nil {
+		t.Fatalf("WithHooks: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	// SetModelMatrix ignores NaN without error or corrupting state.
+	nanMat := math3d.Mat4Identity()
+	nanMat[0] = float32(math.NaN())
+	mat.SetModelMatrix(nanMat)
+
+	// Framed caller: swap 50 distinct textures within one frame (exceeding 8 cache + 32 unframed cap).
+	mat.BeginFrame()
+	var seenBGs []*gpu.BindGroup
+	for i := range 50 {
+		tex, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+			Width: 1, Height: 1, Format: gpu.FormatRGBA8Unorm, Pixels: []byte{byte(i), 128, 255, 255},
+		}, render3d.TextureUpload{Label: "swap-tex"})
+		if err != nil {
+			t.Fatalf("UploadTexturePixels(%d): %v", i, err)
+		}
+		t.Cleanup(func() { _ = tex.Close() })
+		if err := mat.SetTexture("tex", tex, nil); err != nil {
+			t.Fatalf("SetTexture(%d): %v", i, err)
+		}
+		if err := mat.Sync(dev); err != nil {
+			t.Fatalf("Sync(%d): %v", i, err)
+		}
+		seenBGs = append(seenBGs, mat.BindGroup())
+	}
+	// Every bind group created in this frame must still be valid until next BeginFrame!
+	for i, bg := range seenBGs {
+		if !bg.Valid() {
+			t.Fatalf("framed retired BindGroup[%d] closed prematurely mid-frame before BeginFrame", i)
+		}
+	}
+	mat.BeginFrame()
+	// After BeginFrame, evicted bind groups (earliest ones) are released.
+	if seenBGs[0].Valid() {
+		t.Fatalf("evicted BindGroup[0] still valid after BeginFrame flush")
+	}
 }
