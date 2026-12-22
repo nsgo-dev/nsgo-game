@@ -771,6 +771,24 @@ func TestRigMeshUIPanelControlsAndEscapeCancelsStroke(t *testing.T) {
 		t.Fatal("pressing rig-mesh-convert did not create mesh attachment")
 	}
 
+	// Pressing rig-mesh-insert-vertex twice consecutively on the default 2x2 mesh must succeed both times!
+	app.Press("id:rig-mesh-insert-vertex")
+	app.Settle()
+	if m, ok := ed.RigMeshAttachment("default", "cape"); !ok || len(m.Vertices)/2 != 10 {
+		t.Fatalf("after 1st UI insert vertex: ok=%v verts=%d, want 10", ok, len(m.Vertices)/2)
+	}
+	if err := ed.RigError(); err != nil {
+		t.Fatalf("RigError after 1st UI insert vertex: %v", err)
+	}
+	app.Press("id:rig-mesh-insert-vertex")
+	app.Settle()
+	if m, ok := ed.RigMeshAttachment("default", "cape"); !ok || len(m.Vertices)/2 != 11 {
+		t.Fatalf("after 2nd UI insert vertex: ok=%v verts=%d, want 11", ok, len(m.Vertices)/2)
+	}
+	if err := ed.RigError(); err != nil {
+		t.Fatalf("RigError after 2nd UI insert vertex: %v", err)
+	}
+
 	// Trigger Auto Weights and switch to Weight Paint tool via UI buttons.
 	app.Press("id:rig-weight-auto")
 	app.Settle()
@@ -778,6 +796,15 @@ func TestRigMeshUIPanelControlsAndEscapeCancelsStroke(t *testing.T) {
 	app.Settle()
 	if ed.RigTool() != editor.RigToolWeightPaint {
 		t.Fatalf("RigTool = %v, want RigToolWeightPaint", ed.RigTool())
+	}
+	if !ed.RigWeightHeatmap() {
+		t.Fatal("entering Weight Paint tool should turn on heatmap by default")
+	}
+	// Heatmap toggle can still be manually toggled off even while in Weight Paint mode.
+	app.Press("id:rig-weight-heatmap")
+	app.Settle()
+	if ed.RigWeightHeatmap() {
+		t.Fatal("rig-weight-heatmap toggle did not turn off heatmap")
 	}
 
 	// Start a weight paint stroke and verify Escape cancels it cleanly!
@@ -792,5 +819,390 @@ func TestRigMeshUIPanelControlsAndEscapeCancelsStroke(t *testing.T) {
 	app.Settle()
 	if ed.RigWeightStrokeActive() {
 		t.Fatal("Escape did not cancel active weight paint stroke")
+	}
+}
+
+func TestRigFFDZeroDeltaAndSingularJacobianCommitZeroHistory(t *testing.T) {
+	ed := newCapeRigidEditor(t)
+	if err := ed.ConvertRigAttachmentToMesh("default", "cape", editor.RigMeshConvertOptions{
+		SubdivX: 1,
+		SubdivY: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddRigAnimation("wave", time.Second, true); err != nil {
+		t.Fatal(err)
+	}
+	ed.SeekRig(250 * time.Millisecond)
+	ed.SetRigTool(editor.RigToolMeshEdit)
+
+	// 1. Zero-delta drag (e.g. GestureBegan calling UpdateRigDrag at the exact start point, or dragging away and back).
+	v0Canvas, ok := ed.RigMeshVertexCanvasPos("cape", 0)
+	if !ok {
+		t.Fatal("RigMeshVertexCanvasPos(0) = false")
+	}
+	histBefore := ed.History.Index()
+	if h := ed.BeginRigDrag(v0Canvas.X, v0Canvas.Y); h != editor.RigHandleMeshDeform {
+		t.Fatalf("BeginRigDrag = %v, want RigHandleMeshDeform", h)
+	}
+	ed.UpdateRigDrag(v0Canvas.X, v0Canvas.Y)
+	if ed.EndRigDrag() {
+		t.Fatal("zero-delta FFD EndRigDrag returned true, want false")
+	}
+	if ed.History.Index() != histBefore {
+		t.Fatalf("zero-delta FFD drag pushed undo entry: %d -> %d", histBefore, ed.History.Index())
+	}
+	if len(ed.RigData().Animations["wave"].Slots) != 0 {
+		t.Fatalf("zero-delta FFD drag created spurious slot timeline: %+v", ed.RigData().Animations["wave"].Slots)
+	}
+
+	// Drag away then return to exact start point -> also zero deform keyframes & zero undo entries.
+	if h := ed.BeginRigDrag(v0Canvas.X, v0Canvas.Y); h != editor.RigHandleMeshDeform {
+		t.Fatalf("BeginRigDrag = %v, want RigHandleMeshDeform", h)
+	}
+	ed.UpdateRigDrag(v0Canvas.X+20, v0Canvas.Y-12)
+	ed.UpdateRigDrag(v0Canvas.X, v0Canvas.Y)
+	if ed.EndRigDrag() {
+		t.Fatal("round-trip zero-delta FFD EndRigDrag returned true, want false")
+	}
+	if ed.History.Index() != histBefore {
+		t.Fatalf("round-trip zero-delta FFD drag pushed undo entry: %d -> %d", histBefore, ed.History.Index())
+	}
+	if len(ed.RigData().Animations["wave"].Slots) != 0 {
+		t.Fatalf("round-trip zero-delta FFD drag left spurious slot timeline: %+v", ed.RigData().Animations["wave"].Slots)
+	}
+
+	// 2. Singular Jacobian (root bone scaled to ScaleX=0 at current animation time) -> 0 keyframes & 0 undo entries.
+	if err := ed.KeyRigBoneScale("wave", "root", 250*time.Millisecond, 0, 1, skeletal.CurveLinear, [4]float32{}); err != nil {
+		t.Fatal(err)
+	}
+	ed.SeekRig(250 * time.Millisecond)
+	v0Canvas, ok = ed.RigMeshVertexCanvasPos("cape", 0)
+	if !ok {
+		t.Fatal("RigMeshVertexCanvasPos(0) with zero-scale bone = false")
+	}
+	histSingular := ed.History.Index()
+	if h := ed.BeginRigDrag(v0Canvas.X, v0Canvas.Y); h != editor.RigHandleMeshDeform {
+		t.Fatalf("singular BeginRigDrag = %v, want RigHandleMeshDeform", h)
+	}
+	ed.UpdateRigDrag(v0Canvas.X+30, v0Canvas.Y+20)
+	if ed.EndRigDrag() {
+		t.Fatal("singular-Jacobian FFD EndRigDrag returned true, want false")
+	}
+	if ed.History.Index() != histSingular {
+		t.Fatalf("singular-Jacobian FFD drag pushed undo entry: %d -> %d", histSingular, ed.History.Index())
+	}
+	if len(ed.RigData().Animations["wave"].Slots) != 0 {
+		t.Fatalf("singular-Jacobian FFD drag created spurious deform keyframe: %+v", ed.RigData().Animations["wave"].Slots)
+	}
+}
+
+func TestRigMeshWeightsEdgeCasesAutoBindAndBrushCancel(t *testing.T) {
+	ed := newCapeRigidEditor(t)
+	// Add a zero-length leaf bone and a distant bone to test IDW edge cases.
+	if err := ed.AddRigBone("leaf0", "cape2", 0, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.ConvertRigAttachmentToMesh("default", "cape", editor.RigMeshConvertOptions{
+		SubdivX: 1,
+		SubdivY: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Move vertex 0 directly onto bone root (0, 0) (dist == 0) and vertex 1 far away (2000, 0) (d >= 1000).
+	if err := ed.MoveRigMeshVertex("default", "cape", 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.MoveRigMeshVertex("default", "cape", 1, 2000, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Auto-bind across cape1, cape2, leaf0 (intentionally excluding root to verify far vertex does NOT collapse to slotBone root!).
+	if err := ed.AutoBindMeshWeights("default", "cape", []string{"cape1", "cape2", "leaf0"}); err != nil {
+		t.Fatalf("AutoBindMeshWeights: %v", err)
+	}
+	m, _ := ed.RigMeshAttachment("default", "cape")
+	assertWeightsNormalized(t, m)
+	for _, w := range m.Weights[1] {
+		if w.Bone == "root" {
+			t.Fatalf("distant vertex (d>=1000) collapsed to fallback root bone: %+v", m.Weights[1])
+		}
+	}
+	// Auto-bind including root with vertex 0 at exact bone origin (dist == 0).
+	if err := ed.AutoBindMeshWeights("default", "cape", []string{"root", "cape1", "leaf0"}); err != nil {
+		t.Fatalf("AutoBindMeshWeights with dist==0 and zero-length bone: %v", err)
+	}
+	m, _ = ed.RigMeshAttachment("default", "cape")
+	assertWeightsNormalized(t, m)
+
+	// SetRigMeshVertexWeights: small positive weight (1e-7) normalizes to 1.0 on that bone (not fallback!).
+	if err := ed.SetRigMeshVertexWeights("default", "cape", 0, []skeletal.MeshWeight{{Bone: "cape2", Weight: 1e-7}}); err != nil {
+		t.Fatalf("SetRigMeshVertexWeights small: %v", err)
+	}
+	m, _ = ed.RigMeshAttachment("default", "cape")
+	if len(m.Weights[0]) != 1 || m.Weights[0][0].Bone != "cape2" || m.Weights[0][0].Weight != 1 {
+		t.Fatalf("small positive weight normalized to %+v, want [{cape2 1}]", m.Weights[0])
+	}
+
+	// SetRigMeshVertexWeights: extreme ratio (1e20 + 1e-5) must prune the negligible bone and emit NO Weight: 0 ghost!
+	if err := ed.SetRigMeshVertexWeights("default", "cape", 0, []skeletal.MeshWeight{
+		{Bone: "cape1", Weight: 1e20},
+		{Bone: "cape2", Weight: 1e-5},
+	}); err != nil {
+		t.Fatalf("SetRigMeshVertexWeights extreme ratio: %v", err)
+	}
+	m, _ = ed.RigMeshAttachment("default", "cape")
+	assertWeightsNormalized(t, m)
+	if len(m.Weights[0]) != 1 || m.Weights[0][0].Bone != "cape1" {
+		t.Fatalf("extreme ratio weights = %+v, want single [{cape1 1}] with no ghost zero entry", m.Weights[0])
+	}
+
+	// SetRigMeshVertexWeights: duplicate bone names are merged cleanly.
+	if err := ed.SetRigMeshVertexWeights("default", "cape", 0, []skeletal.MeshWeight{
+		{Bone: "cape1", Weight: 0.25},
+		{Bone: "cape1", Weight: 0.25},
+		{Bone: "cape2", Weight: 0.5},
+	}); err != nil {
+		t.Fatalf("SetRigMeshVertexWeights duplicates: %v", err)
+	}
+	m, _ = ed.RigMeshAttachment("default", "cape")
+	assertWeightsNormalized(t, m)
+	if len(m.Weights[0]) != 2 || math.Abs(float64(m.Weights[0][0].Weight-0.5)) > 1e-4 {
+		t.Fatalf("duplicate bone weights = %+v, want two 0.5 weights", m.Weights[0])
+	}
+
+	// UnbindRigMeshBone refuses to unbind the last remaining bone on a mesh.
+	for _, bn := range ed.RigMeshBoundBones("default", "cape") {
+		if bn == "root" {
+			continue
+		}
+		if err := ed.UnbindRigMeshBone("default", "cape", bn); err != nil {
+			t.Fatalf("UnbindRigMeshBone(%s): %v", bn, err)
+		}
+	}
+	if err := ed.UnbindRigMeshBone("default", "cape", "root"); err == nil {
+		t.Fatal("UnbindRigMeshBone allowed unbinding the last remaining bone")
+	}
+
+	// SetRigWeightBrush cancels an active smooth stroke (even with empty bone) cleanly so PaintRigWeightAt cannot paint empty bone.
+	if err := ed.SetRigWeightBrush(editor.RigWeightBrushConfig{
+		Mode:     editor.RigBrushSmoothWeight,
+		Radius:   20,
+		Strength: 0.5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetRigWeightBone(""); err != nil {
+		t.Fatal(err)
+	}
+	ed.SelectRigBone("")
+	if err := ed.BeginRigWeightStroke("default", "cape", ""); err != nil {
+		t.Fatalf("BeginRigWeightStroke smooth empty bone: %v", err)
+	}
+	if !ed.RigWeightStrokeActive() {
+		t.Fatal("expected active smooth stroke")
+	}
+	if err := ed.SetRigWeightBrush(editor.RigWeightBrushConfig{
+		Mode:     editor.RigBrushPaintWeight,
+		Radius:   20,
+		Strength: 0.5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ed.RigWeightStrokeActive() {
+		t.Fatal("SetRigWeightBrush did not cancel active weight stroke")
+	}
+	v0Canvas, _ := ed.RigMeshVertexCanvasPos("cape", 0)
+	if ed.PaintRigWeightAt(v0Canvas.X, v0Canvas.Y) {
+		t.Fatal("PaintRigWeightAt painted after stroke was cancelled")
+	}
+}
+
+func TestRigMeshDeleteUndoDeformCollinearAndDisjointFan(t *testing.T) {
+	ed := newCapeRigidEditor(t)
+	if err := ed.ConvertRigAttachmentToMesh("default", "cape", editor.RigMeshConvertOptions{
+		SubdivX: 1,
+		SubdivY: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddRigAnimation("flutter", time.Second, true); err != nil {
+		t.Fatal(err)
+	}
+	origOffs := []float32{1, 2, 3, 4, 5, 6, 7, 8}
+	if err := ed.KeyRigSlotDeform("flutter", "cape", 500*time.Millisecond, origOffs, skeletal.CurveLinear, [4]float32{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete vertex 1 -> shrinks deform offsets; Undo atomically restores BOTH geometry and exact deform offsets!
+	if err := ed.DeleteRigMeshVertex("default", "cape", 1); err != nil {
+		t.Fatalf("DeleteRigMeshVertex(1): %v", err)
+	}
+	if got := ed.RigData().Animations["flutter"].Slots["cape"].Deform[0].Offsets; len(got) != 6 {
+		t.Fatalf("after delete, deform len = %d, want 6", len(got))
+	}
+	if !ed.Undo() {
+		t.Fatal("Undo DeleteRigMeshVertex returned false")
+	}
+	m, _ := ed.RigMeshAttachment("default", "cape")
+	if len(m.Vertices)/2 != 4 {
+		t.Fatalf("after Undo, verts = %d, want 4", len(m.Vertices)/2)
+	}
+	restoredOffs := ed.RigData().Animations["flutter"].Slots["cape"].Deform[0].Offsets
+	if len(restoredOffs) != len(origOffs) {
+		t.Fatalf("after Undo, deform len = %d, want %d", len(restoredOffs), len(origOffs))
+	}
+	for i := range origOffs {
+		if restoredOffs[i] != origOffs[i] {
+			t.Fatalf("after Undo, deform[%d] = %v, want %v", i, restoredOffs[i], origOffs[i])
+		}
+	}
+
+	// Deleting a vertex when the remaining 3 vertices are collinear must be refused (never leave 0 triangles).
+	// Move vertices 0, 1, 2 onto y=0 so deleting vertex 3 leaves 3 collinear vertices.
+	if err := ed.MoveRigMeshVertex("default", "cape", 0, -20, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.MoveRigMeshVertex("default", "cape", 1, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.MoveRigMeshVertex("default", "cape", 2, 20, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.DeleteRigMeshVertex("default", "cape", 3); err == nil {
+		t.Fatal("DeleteRigMeshVertex allowed deleting vertex leaving 3 collinear vertices with 0 triangles")
+	}
+
+	// Non-manifold disjoint-cycle star around a shared pinch vertex (two triangles sharing only vertex 0)
+	// must NOT produce corrupt duplicate-vertex hole rings when deleting vertex 0.
+	nonManifoldYAML := `version: 1
+name: pinch
+bones:
+  - {name: root}
+slots:
+  - {name: s, bone: root}
+skins:
+  default:
+    s:
+      mesh:
+        frame: cape
+        uvs: [0.5, 0.5, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0.5, 1, 0.5]
+        vertices: [0, 0, -10, -10, 10, -10, -10, 10, 10, 10, -10, 0, 10, 0]
+        triangles: [0, 1, 2, 0, 2, 6, 0, 6, 1, 0, 3, 4, 0, 4, 5, 0, 5, 3]
+        weights:
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+`
+	if err := ed.OpenRigYAML("pinch.skel.yaml", []byte(nonManifoldYAML), "hero"); err != nil {
+		t.Fatalf("OpenRigYAML non-manifold: %v", err)
+	}
+	if err := ed.DeleteRigMeshVertex("default", "s", 0); err != nil {
+		t.Fatalf("DeleteRigMeshVertex on disjoint-cycle pinch: %v", err)
+	}
+	pm, _ := ed.RigMeshAttachment("default", "s")
+	if len(pm.Triangles) < 3 {
+		t.Fatalf("disjoint-cycle delete produced %d triangle indices", len(pm.Triangles))
+	}
+	for i := 0; i+2 < len(pm.Triangles); i += 3 {
+		a, b, c := pm.Triangles[i], pm.Triangles[i+1], pm.Triangles[i+2]
+		if a == b || b == c || c == a {
+			t.Fatalf("disjoint-cycle delete emitted degenerate triangle (%d,%d,%d)", a, b, c)
+		}
+	}
+}
+
+func TestRigThinAspectRatioTriangulationAndInheritedSkinFallback(t *testing.T) {
+	thinAtlas := &sprite.Atlas{
+		Image: core.ImageSource{
+			Pixels: image.NewRGBA(image.Rect(0, 0, 64, 512)),
+			Size:   core.Size{Width: 64, Height: 512},
+		},
+		Frames: map[string]sprite.Frame{
+			"ribbon": {Name: "ribbon", X: 0, Y: 0, W: 2, H: 400, Width: 2, Height: 400},
+		},
+	}
+	ed, err := editor.New(nil, sceneformat.AtlasMap{"thin": thinAtlas})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.NewRig("ribbon_rig", "thin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddRigBone("tip", "root", 0, 200, 0, 200); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddRigSlot("ribbon", "root", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddRigSkin("default"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AttachRigFrame("default", "ribbon", "ribbon", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	ed.SetRigCanvasSize(400, 300)
+	ed.SelectRigSlot("ribbon")
+
+	// Convert a 2x400 high-aspect-ratio sprite with an interior Steiner point via Delaunay triangulation.
+	if err := ed.ConvertRigAttachmentToMesh("default", "ribbon", editor.RigMeshConvertOptions{
+		SubdivX:        1,
+		SubdivY:        1,
+		InteriorPoints: []math2d.Vec2{{X: 0.5, Y: 0.5}},
+	}); err != nil {
+		t.Fatalf("ConvertRigAttachmentToMesh 2x400: %v", err)
+	}
+	m, ok := ed.RigMeshAttachment("default", "ribbon")
+	if !ok || len(m.Triangles)/3 != 4 {
+		t.Fatalf("2x400 mesh triangles = %d, want 4", len(m.Triangles)/3)
+	}
+	// Verify total triangulated area equals exact 2 * 400 = 800 (no boundary triangles dropped!).
+	var totalArea float64
+	for i := 0; i+2 < len(m.Triangles); i += 3 {
+		i0, i1, i2 := int(m.Triangles[i]), int(m.Triangles[i+1]), int(m.Triangles[i+2])
+		ax, ay := float64(m.Vertices[2*i0]), float64(m.Vertices[2*i0+1])
+		bx, by := float64(m.Vertices[2*i1]), float64(m.Vertices[2*i1+1])
+		cx, cy := float64(m.Vertices[2*i2]), float64(m.Vertices[2*i2+1])
+		totalArea += math.Abs((bx-ax)*(cy-ay)-(by-ay)*(cx-ax)) * 0.5
+	}
+	if math.Abs(totalArea-800) > 1e-2 {
+		t.Fatalf("2x400 mesh total area = %v, want 800", totalArea)
+	}
+	if err := ed.RetriangulateMesh("default", "ribbon"); err != nil {
+		t.Fatalf("RetriangulateMesh 2x400: %v", err)
+	}
+
+	// Inherited "default" skin mesh works seamlessly when active skin is "alt" (no override for "ribbon").
+	if err := ed.AddRigSkin("alt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SelectRigSkin("alt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ed.RigMeshAttachment("", "ribbon"); !ok {
+		t.Fatal("RigMeshAttachment(\"\", \"ribbon\") failed under alt skin without override")
+	}
+	if err := ed.AutoBindMeshWeights("", "ribbon", []string{"root", "tip"}); err != nil {
+		t.Fatalf("AutoBindMeshWeights under alt skin: %v", err)
+	}
+	if err := ed.BeginRigWeightStroke("", "ribbon", "tip"); err != nil {
+		t.Fatalf("BeginRigWeightStroke under alt skin: %v", err)
+	}
+	vPos, ok := ed.RigMeshVertexCanvasPos("ribbon", 0)
+	if !ok {
+		t.Fatal("RigMeshVertexCanvasPos under alt skin = false")
+	}
+	ed.PaintRigWeightAt(vPos.X, vPos.Y)
+	ed.EndRigWeightStroke()
+
+	if err := ed.AddRigAnimation("sway", time.Second, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.ResetRigDeformVertices("sway", "ribbon", 0, nil); err != nil {
+		t.Fatalf("ResetRigDeformVertices under alt skin: %v", err)
 	}
 }

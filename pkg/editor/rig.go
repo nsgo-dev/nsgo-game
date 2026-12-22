@@ -102,7 +102,7 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 		Name:        sd.Name,
 		Bones:       slices.Clone(sd.Bones),
 		Slots:       slices.Clone(sd.Slots),
-		Constraints: slices.Clone(sd.Constraints),
+		Constraints: cloneRigConstraints(sd.Constraints),
 	}
 	if sd.Skins != nil {
 		out.Skins = make(map[string]skeletal.Skin, len(sd.Skins))
@@ -194,6 +194,45 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 		}
 	}
 	_ = out.Compile()
+	return out
+}
+
+func cloneRigConstraints(src []skeletal.ConstraintData) []skeletal.ConstraintData {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]skeletal.ConstraintData, len(src))
+	for i, c := range src {
+		var cp skeletal.ConstraintData
+		if c.TwoBoneIK != nil {
+			v := *c.TwoBoneIK
+			cp.TwoBoneIK = &v
+		}
+		if c.ChainIK != nil {
+			v := *c.ChainIK
+			v.Limits = slices.Clone(v.Limits)
+			cp.ChainIK = &v
+		}
+		if c.Aim != nil {
+			v := *c.Aim
+			cp.Aim = &v
+		}
+		if c.Transform != nil {
+			v := *c.Transform
+			cp.Transform = &v
+		}
+		if c.Path != nil {
+			v := *c.Path
+			v.Bones = slices.Clone(v.Bones)
+			v.Points = slices.Clone(v.Points)
+			cp.Path = &v
+		}
+		if c.Spring != nil {
+			v := *c.Spring
+			cp.Spring = &v
+		}
+		out[i] = cp
+	}
 	return out
 }
 
@@ -1293,6 +1332,11 @@ func (e *Editor) DeleteRigSlot(name string) error {
 		if st.selectedSlot == name {
 			st.selectedSlot = ""
 		}
+		for k := range st.meshBoundBones {
+			if strings.HasSuffix(k, "\x00"+name) {
+				delete(st.meshBoundBones, k)
+			}
+		}
 		return nil
 	})
 }
@@ -1377,6 +1421,11 @@ func (e *Editor) DeleteRigSkin(name string) error {
 		}
 		if st.skin == name {
 			st.skin = ""
+		}
+		for k := range st.meshBoundBones {
+			if strings.HasPrefix(k, name+"\x00") {
+				delete(st.meshBoundBones, k)
+			}
 		}
 		return nil
 	})
@@ -1532,7 +1581,7 @@ func (e *Editor) SetRigAttachmentTransform(skin, slot string, x, y, rotation, sc
 
 // RemoveRigAttachment removes slot's attachment entry from skin as an undoable command.
 func (e *Editor) RemoveRigAttachment(skin, slot string) error {
-	return e.editRig("Remove attachment "+skin+"/"+slot, func(sd *skeletal.SkeletonData, _ *rigState) error {
+	return e.editRig("Remove attachment "+skin+"/"+slot, func(sd *skeletal.SkeletonData, st *rigState) error {
 		sk, ok := sd.Skins[skin]
 		if !ok {
 			return fmt.Errorf("editor: unknown skin %q", skin)
@@ -1541,6 +1590,7 @@ func (e *Editor) RemoveRigAttachment(skin, slot string) error {
 			return fmt.Errorf("editor: skin %q has no attachment for slot %q", skin, slot)
 		}
 		delete(sk, slot)
+		delete(st.meshBoundBones, rigMeshKey(skin, slot))
 		return nil
 	})
 }

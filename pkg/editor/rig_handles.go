@@ -768,6 +768,7 @@ func (e *Editor) UpdateRigDrag(x, y float32) {
 		dwx := float64(wx - st.grabWorld.X)
 		dwy := float64(wy - st.grabWorld.Y)
 		offs := slices.Clone(st.startDeformOffsets)
+		moved := false
 		for k, vi := range st.meshVertices {
 			if !st.meshInvJacOK[k] || 2*vi+1 >= len(offs) {
 				continue
@@ -778,22 +779,59 @@ func (e *Editor) UpdateRigDrag(x, y float32) {
 			if !isFiniteFloat32(dlx) || !isFiniteFloat32(dly) {
 				continue
 			}
-			offs[2*vi] = cleanZero32(offs[2*vi] + dlx)
-			offs[2*vi+1] = cleanZero32(offs[2*vi+1] + dly)
+			nx := cleanZero32(st.startDeformOffsets[2*vi] + dlx)
+			ny := cleanZero32(st.startDeformOffsets[2*vi+1] + dly)
+			if nx != st.startDeformOffsets[2*vi] || ny != st.startDeformOffsets[2*vi+1] {
+				offs[2*vi] = nx
+				offs[2*vi+1] = ny
+				moved = true
+			}
 		}
-		if a.Slots == nil {
-			a.Slots = make(map[string]skeletal.SlotTimeline)
-		}
-		tl := a.Slots[st.slotName]
-		tl.Deform = upsertDeformKey(tl.Deform, skeletal.DeformKeyframe{
-			Time:    st.animTime,
-			Offsets: offs,
-			Curve:   st.startDeformCurve,
-			Bezier:  st.startDeformBezier,
-		})
-		a.Slots[st.slotName] = tl
-		if st.animTime > a.Duration {
-			a.Duration = st.animTime
+		if !moved {
+			if st.startSnap != nil && st.startSnap.data != nil {
+				if origAnim := st.startSnap.data.Animations[st.animName]; origAnim != nil {
+					a.Duration = origAnim.Duration
+					if origTL, hadSlot := origAnim.Slots[st.slotName]; hadSlot {
+						if a.Slots == nil {
+							a.Slots = make(map[string]skeletal.SlotTimeline)
+						}
+						var cpDeform []skeletal.DeformKeyframe
+						if origTL.Deform != nil {
+							cpDeform = make([]skeletal.DeformKeyframe, len(origTL.Deform))
+							for i, dk := range origTL.Deform {
+								dk.Offsets = slices.Clone(dk.Offsets)
+								cpDeform[i] = dk
+							}
+						}
+						a.Slots[st.slotName] = skeletal.SlotTimeline{
+							Attachment: slices.Clone(origTL.Attachment),
+							Alpha:      slices.Clone(origTL.Alpha),
+							Color:      slices.Clone(origTL.Color),
+							Deform:     cpDeform,
+						}
+					} else if a.Slots != nil {
+						delete(a.Slots, st.slotName)
+						if len(a.Slots) == 0 {
+							a.Slots = nil
+						}
+					}
+				}
+			}
+		} else {
+			if a.Slots == nil {
+				a.Slots = make(map[string]skeletal.SlotTimeline)
+			}
+			tl := a.Slots[st.slotName]
+			tl.Deform = upsertDeformKey(tl.Deform, skeletal.DeformKeyframe{
+				Time:    st.animTime,
+				Offsets: offs,
+				Curve:   st.startDeformCurve,
+				Bezier:  st.startDeformBezier,
+			})
+			a.Slots[st.slotName] = tl
+			if st.animTime > a.Duration {
+				a.Duration = st.animTime
+			}
 		}
 	}
 

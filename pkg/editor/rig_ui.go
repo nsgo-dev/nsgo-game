@@ -3,6 +3,7 @@ package editor
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,7 +77,14 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 		att = skeletal.Attachment{ScaleX: 1, ScaleY: 1}
 		if sk, hasSkin := ed.rig.data.Skins[skin]; hasSkin {
 			if a, hasAtt := sk[slot]; hasAtt {
-				att = a
+				return skin, slot, a, true
+			}
+		}
+		if skin != "default" {
+			if sk, hasSkin := ed.rig.data.Skins["default"]; hasSkin {
+				if a, hasAtt := sk[slot]; hasAtt {
+					return "default", slot, a, true
+				}
 			}
 		}
 		return skin, slot, att, true
@@ -359,7 +367,10 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					if ed.BeginRigWeightStroke("", "", "") == nil {
 						panningView = false
 						ed.PaintRigWeightAt(sx, sy)
-						ed.PaintRigWeightAt(float32(ev.Position.X), float32(ev.Position.Y))
+						px, py := float32(ev.Position.X), float32(ev.Position.Y)
+						if px != sx || py != sy {
+							ed.PaintRigWeightAt(px, py)
+						}
 					} else {
 						panningView = true
 					}
@@ -372,7 +383,10 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					panLast = ev.Translation
 				case core.GestureEnded:
 					if ed.RigWeightStrokeActive() {
-						ed.PaintRigWeightAt(float32(ev.Position.X), float32(ev.Position.Y))
+						px, py := float32(ev.Position.X), float32(ev.Position.Y)
+						if !ed.rig.weightStroke.hasCursor || ed.rig.weightStroke.cursor.X != px || ed.rig.weightStroke.cursor.Y != py {
+							ed.PaintRigWeightAt(px, py)
+						}
 						ed.EndRigWeightStroke()
 					}
 					panningView = false
@@ -1069,8 +1083,9 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 
 	toolBtn := func(id, title string, mode RigToolMode) core.Node {
 		return ui.ToggleButton{
-			TestID: id,
-			Text:   title,
+			TestID:   id,
+			Text:     title,
+			Disabled: disabled,
 			On: func() bool {
 				_ = rev.Get()
 				return ed.RigTool() == mode
@@ -1094,8 +1109,9 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					toolBtn("rig-tool-mesh", ed.T("rig.toolMesh"), RigToolMeshEdit),
 					toolBtn("rig-tool-weights", ed.T("rig.toolWeights"), RigToolWeightPaint),
 					ui.ToggleButton{
-						TestID: "rig-weight-heatmap",
-						Text:   ed.T("rig.heatmap"),
+						TestID:   "rig-weight-heatmap",
+						Text:     ed.T("rig.heatmap"),
+						Disabled: disabled,
 						On: func() bool {
 							_ = rev.Get()
 							return ed.RigWeightHeatmap()
@@ -1187,16 +1203,37 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 										Disabled: disabled,
 										OnPress: func() {
 											if skin, slot, att, ok := selectedSlotAttach(); ok && att.Mesh != nil {
-												n := len(att.Mesh.Vertices) / 2
-												if n > 0 {
-													var cxPos, cyPos float32
-													for i := range n {
-														cxPos += att.Mesh.Vertices[2*i]
-														cyPos += att.Mesh.Vertices[2*i+1]
+												m := att.Mesh
+												var insX, insY float32
+												foundTri := false
+												bestArea := float64(0)
+												for i := 0; i+2 < len(m.Triangles); i += 3 {
+													i0, i1, i2 := int(m.Triangles[i]), int(m.Triangles[i+1]), int(m.Triangles[i+2])
+													ax, ay := float64(m.Vertices[2*i0]), float64(m.Vertices[2*i0+1])
+													bx, by := float64(m.Vertices[2*i1]), float64(m.Vertices[2*i1+1])
+													cx, cy := float64(m.Vertices[2*i2]), float64(m.Vertices[2*i2+1])
+													area := math.Abs(triSignedArea2(ax, ay, bx, by, cx, cy))
+													if area > bestArea {
+														bestArea = area
+														insX = float32((ax + bx + cx) / 3.0)
+														insY = float32((ay + by + cy) / 3.0)
+														foundTri = true
 													}
-													_, err := ed.InsertRigMeshVertex(skin, slot, cxPos/float32(n), cyPos/float32(n))
-													ed.report(err)
 												}
+												if !foundTri {
+													n := len(m.Vertices) / 2
+													if n == 0 {
+														return
+													}
+													for i := range n {
+														insX += m.Vertices[2*i]
+														insY += m.Vertices[2*i+1]
+													}
+													insX /= float32(n)
+													insY /= float32(n)
+												}
+												_, err := ed.InsertRigMeshVertex(skin, slot, insX, insY)
+												ed.report(err)
 											}
 										},
 									},
@@ -1352,8 +1389,9 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 								Gap: 6,
 								Children: []core.Node{
 									ui.ToggleButton{
-										TestID: "rig-brush-paint",
-										Text:   ed.T("rig.brushPaint"),
+										TestID:   "rig-brush-paint",
+										Text:     ed.T("rig.brushPaint"),
+										Disabled: disabled,
 										On: func() bool {
 											_ = rev.Get()
 											b := ed.RigWeightBrush()
@@ -1369,8 +1407,9 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 										},
 									},
 									ui.ToggleButton{
-										TestID: "rig-brush-subtract",
-										Text:   ed.T("rig.brushSubtract"),
+										TestID:   "rig-brush-subtract",
+										Text:     ed.T("rig.brushSubtract"),
+										Disabled: disabled,
 										On: func() bool {
 											_ = rev.Get()
 											b := ed.RigWeightBrush()
@@ -1386,8 +1425,9 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 										},
 									},
 									ui.ToggleButton{
-										TestID: "rig-brush-smooth",
-										Text:   ed.T("rig.brushSmooth"),
+										TestID:   "rig-brush-smooth",
+										Text:     ed.T("rig.brushSmooth"),
+										Disabled: disabled,
 										On: func() bool {
 											_ = rev.Get()
 											return ed.RigWeightBrush().Mode == RigBrushSmoothWeight
