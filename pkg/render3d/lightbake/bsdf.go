@@ -24,6 +24,8 @@ type surface struct {
 	randomWalkSub bool
 	// lambertExit marks a unit-albedo Lambertian exit vertex for random-walk subsurface scattering (f = 1/pi, no Fresnel or specular).
 	lambertExit bool
+	// matte marks a surface dropGlossy left without specular and clearcoat reflections.
+	matte bool
 	// Lobe sampling probabilities; they sum to 1, or are all 0 for a surface that reflects and transmits nothing.
 	pDiffuse, pSpec, pCoat, pTrans, pSub float32
 }
@@ -193,6 +195,9 @@ func (s *surface) evalReflect(n, v, l math3d.Vec3) math3d.Vec3 {
 		}
 		return math3d.Vec3{X: invPi, Y: invPi, Z: invPi}
 	}
+	if s.matte {
+		return s.evalMatte(n, v, l)
+	}
 	return render3d.EvaluatePBR(n, v, l, s.pbr)
 }
 
@@ -359,6 +364,18 @@ func smithG1(ndotx, alpha float32) float32 {
 	ndotx = max(ndotx, 1e-6)
 	a2 := alpha * alpha
 	return 2 * ndotx / (ndotx + float32(math.Sqrt(float64(a2+(1-a2)*ndotx*ndotx))))
+}
+
+// smithG1Rounded and dotRounded are smithG1 and math3d.Vec3.Dot with the first product of the sum rounded explicitly. On processors that fuse multiplications with additions the compiler otherwise picks which product to round, and an unrelated edit to cameraRadiance changes its pick and so the last bits of its renders.
+func smithG1Rounded(ndotx, alpha float32) float32 {
+	ndotx = max(ndotx, 1e-6)
+	a2 := alpha * alpha
+	return 2 * ndotx / (ndotx + float32(math.Sqrt(float64(float32(a2)+(1-a2)*ndotx*ndotx))))
+}
+
+// dotRounded returns the dot product of a and b; see smithG1Rounded.
+func dotRounded(a, b math3d.Vec3) float32 {
+	return float32(a.X*b.X) + a.Y*b.Y + a.Z*b.Z
 }
 
 // ggxReflectPdf is the solid-angle density of a reflected direction whose half vector makes cosine ndoth with the normal, when the half vector is drawn from the GGX visible normals seen from a direction at cosine ndotv.
