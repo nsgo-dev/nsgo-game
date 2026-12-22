@@ -1053,6 +1053,7 @@ type toneMapBGEntry struct {
 
 type toneMapFormatPipeline struct {
 	format  gpu.TextureFormat
+	noDepth bool
 	pipe    *gpu.Pipeline
 	trackID uint64
 }
@@ -1311,12 +1312,15 @@ func (p *ToneMapPass) effectiveOptionsForFormat(opts ToneMapOptions, dstFmt gpu.
 	return n
 }
 
-func (p *ToneMapPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat) (*gpu.Pipeline, error) {
-	if dstFmt == gpu.FormatUndefined || dstFmt == p.targetFormat {
+func (p *ToneMapPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat, noDepth bool) (*gpu.Pipeline, error) {
+	if dstFmt == gpu.FormatUndefined {
+		dstFmt = p.targetFormat
+	}
+	if dstFmt == p.targetFormat && (!noDepth || p.depthFormat == gpu.FormatUndefined) {
 		return p.pipeline, nil
 	}
 	for i := range p.extraPipes {
-		if p.extraPipes[i].format == dstFmt && p.extraPipes[i].pipe.Valid() {
+		if p.extraPipes[i].format == dstFmt && p.extraPipes[i].noDepth == noDepth && p.extraPipes[i].pipe.Valid() {
 			return p.extraPipes[i].pipe, nil
 		}
 	}
@@ -1331,6 +1335,9 @@ func (p *ToneMapPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureForma
 		return nil, fmt.Errorf("render3d: compile tonemap shader: %w", err)
 	}
 	pipeLabel := p.label + " pipeline." + dstFmt.String()
+	if noDepth {
+		pipeLabel += ".nodepth"
+	}
 	pipeDesc := gpu.PipelineDesc{
 		Label:    pipeLabel,
 		Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
@@ -1344,7 +1351,7 @@ func (p *ToneMapPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureForma
 		Targets:  []gpu.ColorTargetState{{Format: dstFmt, WriteMask: gpu.ColorWriteAll}},
 		Retained: p.retained,
 	}
-	if p.depthFormat != gpu.FormatUndefined {
+	if !noDepth && p.depthFormat != gpu.FormatUndefined {
 		pipeDesc.DepthStencil = &gpu.DepthStencilState{
 			Format:       p.depthFormat,
 			DepthWrite:   false,
@@ -1368,13 +1375,13 @@ func (p *ToneMapPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureForma
 		return nil, err
 	}
 	for i := range p.extraPipes {
-		if p.extraPipes[i].format == dstFmt {
+		if p.extraPipes[i].format == dstFmt && p.extraPipes[i].noDepth == noDepth {
 			untrackGPUResource(p.extraPipes[i].trackID)
-			p.extraPipes[i] = toneMapFormatPipeline{format: dstFmt, pipe: pipe, trackID: trackID}
+			p.extraPipes[i] = toneMapFormatPipeline{format: dstFmt, noDepth: noDepth, pipe: pipe, trackID: trackID}
 			return pipe, nil
 		}
 	}
-	p.extraPipes = append(p.extraPipes, toneMapFormatPipeline{format: dstFmt, pipe: pipe, trackID: trackID})
+	p.extraPipes = append(p.extraPipes, toneMapFormatPipeline{format: dstFmt, noDepth: noDepth, pipe: pipe, trackID: trackID})
 	return pipe, nil
 }
 
@@ -1469,10 +1476,10 @@ func (p *ToneMapPass) Draw(pass *gpu.RenderPass, dev *gpu.Device, src *gpu.Textu
 }
 
 func (p *ToneMapPass) drawRegion(pass *gpu.RenderPass, dev *gpu.Device, src *gpu.Texture, opts ToneMapOptions, region toneMapRegion) error {
-	return p.drawRegionToFormat(pass, dev, src, opts, region, p.targetFormat)
+	return p.drawRegionToFormat(pass, dev, src, opts, region, p.targetFormat, false)
 }
 
-func (p *ToneMapPass) drawRegionToFormat(pass *gpu.RenderPass, dev *gpu.Device, src *gpu.Texture, opts ToneMapOptions, region toneMapRegion, dstFmt gpu.TextureFormat) error {
+func (p *ToneMapPass) drawRegionToFormat(pass *gpu.RenderPass, dev *gpu.Device, src *gpu.Texture, opts ToneMapOptions, region toneMapRegion, dstFmt gpu.TextureFormat, noDepth bool) error {
 	if pass == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
 	}
@@ -1491,7 +1498,7 @@ func (p *ToneMapPass) drawRegionToFormat(pass *gpu.RenderPass, dev *gpu.Device, 
 	if err != nil {
 		return err
 	}
-	pipe, err := p.pipelineForFormat(dev, dstFmt)
+	pipe, err := p.pipelineForFormat(dev, dstFmt, noDepth)
 	if err != nil {
 		return err
 	}

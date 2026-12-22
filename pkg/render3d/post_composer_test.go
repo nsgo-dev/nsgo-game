@@ -1201,3 +1201,585 @@ func TestPostComposerValidationAndErrors(t *testing.T) {
 		t.Errorf("NaN LensConfig = %v, want ErrInvalidPostProcess", err)
 	}
 }
+
+func TestPostComposerSRGBTargetNoDoubleGamma(t *testing.T) {
+	const w, h = 24, 16
+
+	runChain := func(t *testing.T, dstFmt gpu.TextureFormat, withHistory bool) *image.RGBA {
+		t.Helper()
+		sr := gpu.NewSoftwareRendererWithConfig(w, h, dstFmt, gpu.FormatUndefined, 1)
+		defer sr.Close()
+		dev := sr.Device()
+
+		// Fill an HDR source with a mid-tone linear value (~0.214 -> ~0.5 sRGB ~128/255)
+		// plus a bright edge so FXAA exercises non-trivial pixels.
+		hdrRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+			Label:       "srgb.hdr",
+			Width:       w,
+			Height:      h,
+			ColorFormat: gpu.FormatRGBA16Float,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hdrRT.Close()
+
+		fillPass, err := render3d.NewShaderPass(nil, dev, render3d.ShaderPassDesc{
+			Name: "fill_hdr",
+			FragmentBody: `
+				var v = 0.214;
+				if (in.uv.x > 0.5) {
+					v = 0.35;
+				}
+				return vec4<f32>(v, v * 0.6, v * 0.3, 1.0);
+			`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fillPass.Close()
+
+		dummySrc, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "srgb.dummy",
+			Width:     1,
+			Height:    1,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dummySrc.Close()
+
+		composer, err := render3d.NewPostComposer(nil, dev, render3d.PostComposerOptions{
+			Label:        "srgb.composer",
+			Width:        w,
+			Height:       h,
+			HDRFormat:    gpu.FormatRGBA16Float,
+			LDRFormat:    gpu.FormatRGBA8Unorm,
+			OutputFormat: dstFmt,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer composer.Close()
+
+		tmOpts := render3d.DefaultToneMapOptions()
+		tmOpts.Operator = render3d.ToneMapNone
+		tm, err := render3d.NewToneMapPass(nil, dev, render3d.ToneMapPassDesc{TargetFormat: dstFmt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fxaa, err := render3d.NewFXAAPass(nil, dev, render3d.FXAAPassDesc{TargetFormat: dstFmt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := composer.AddPass(render3d.NewToneMapPostPass(tm, tmOpts)); err != nil {
+			t.Fatal(err)
+		}
+		if err := composer.AddPass(render3d.NewFXAAPostPass(fxaa)); err != nil {
+			t.Fatal(err)
+		}
+		if withHistory {
+			histPass, err := render3d.NewShaderPass(nil, dev, render3d.ShaderPassDesc{
+				Name:           "hist_mix",
+				RequiredInputs: render3d.PostInputPrevColor,
+				FragmentBody: `
+					let cur = textureSampleLevel(src_color, src_sampler, in.uv, 0.0);
+					let prev = textureSampleLevel(prev_color, src_sampler, in.uv, 0.0);
+					return vec4<f32>(cur.rgb * 0.5 + prev.rgb * 0.5, 1.0);
+				`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := composer.AddPass(histPass); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		frames := 1
+		if withHistory {
+			frames = 2
+		}
+		for f := range frames {
+			enc := dev.BeginEncoder()
+			fillPass.BeginFrame()
+			if err := fillPass.Apply(dev, enc, dummySrc, hdrRT.Color); err != nil {
+				t.Fatalf("fill frame %d: %v", f, err)
+			}
+			composer.BeginFrame()
+			if err := composer.Execute(dev, enc, render3d.PostFrameInputs{
+				SceneColor: hdrRT.Color,
+				FrameIndex: uint32(f),
+			}); err != nil {
+				t.Fatalf("Execute frame %d (%s): %v", f, dstFmt, err)
+			}
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("software renderer (%s): %v", dstFmt, err)
+			}
+		}
+		img := sr.Image()
+		out := image.NewRGBA(img.Bounds())
+		copy(out.Pix, img.Pix)
+		return out
+	}
+
+	t.Run("ToneMapAndFXAA", func(t *testing.T) {
+		unorm := runChain(t, gpu.FormatRGBA8Unorm, false)
+		srgb := runChain(t, gpu.FormatRGBA8UnormSRGB, false)
+		for y := range h {
+			for x := range w {
+				a, b := unorm.RGBAAt(x, y), srgb.RGBAAt(x, y)
+				if absInt(int(a.R)-int(b.R)) > 2 || absInt(int(a.G)-int(b.G)) > 2 || absInt(int(a.B)-int(b.B)) > 2 {
+					t.Fatalf("double-gamma mismatch at (%d,%d): unorm=%v srgb=%v", x, y, a, b)
+				}
+			}
+		}
+	})
+
+	t.Run("PrevColorBlit", func(t *testing.T) {
+		unorm := runChain(t, gpu.FormatRGBA8Unorm, true)
+		srgb := runChain(t, gpu.FormatRGBA8UnormSRGB, true)
+		for y := range h {
+			for x := range w {
+				a, b := unorm.RGBAAt(x, y), srgb.RGBAAt(x, y)
+				if absInt(int(a.R)-int(b.R)) > 2 || absInt(int(a.G)-int(b.G)) > 2 || absInt(int(a.B)-int(b.B)) > 2 {
+					t.Fatalf("history blit sRGB mismatch at (%d,%d): unorm=%v srgb=%v", x, y, a, b)
+				}
+			}
+		}
+	})
+}
+
+func TestShaderPassFallbackDepthClearedToOne(t *testing.T) {
+	const w, h = 8, 8
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	srcTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "fbdep.src",
+		Width:     w,
+		Height:    h,
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA8Unorm,
+		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srcTex.Close()
+
+	sp, err := render3d.NewShaderPass(nil, dev, render3d.ShaderPassDesc{
+		Name: "read_fallback_depth",
+		FragmentBody: `
+			let d = textureSampleLevel(depth_tex, depth_sampler, in.uv, 0);
+			return vec4<f32>(d, d, d, 1.0);
+		`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+
+	enc := dev.BeginEncoder()
+	sp.BeginFrame()
+	if err := sp.Apply(dev, enc, srcTex, nil); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+
+	got := sr.Image().RGBAAt(w/2, h/2)
+	if got.R < 253 || got.G < 253 || got.B < 253 {
+		t.Fatalf("fallback depth read = %v, want ~(255,255,255,255) (1.0)", got)
+	}
+}
+
+func TestSetShaderPassParamsMismatchNonCorruption(t *testing.T) {
+	const w, h = 8, 8
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	srcTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "params.src",
+		Width:     w,
+		Height:    h,
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA8Unorm,
+		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srcTex.Close()
+
+	sp, err := render3d.NewShaderPass(nil, dev, render3d.ShaderPassDesc{
+		Name:         "const_color",
+		UniformSize:  16,
+		FragmentBody: `return params.data[0];`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+
+	type goodParams struct{ R, G, B, A float32 }
+	type shortParams struct{ R, G float32 }
+
+	if err := render3d.SetShaderPassParams(sp, goodParams{R: 0.2, G: 0.8, B: 0.4, A: 1.0}); err != nil {
+		t.Fatalf("SetShaderPassParams(good): %v", err)
+	}
+	if err := render3d.SetShaderPassParams(sp, shortParams{R: 1.0, G: 0.0}); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("SetShaderPassParams(short) = %v, want ErrInvalidPostProcess", err)
+	}
+
+	enc := dev.BeginEncoder()
+	sp.BeginFrame()
+	if err := sp.Apply(dev, enc, srcTex, nil); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+
+	got := sr.Image().RGBAAt(w/2, h/2)
+	if absInt(int(got.R)-51) > 2 || absInt(int(got.G)-204) > 2 || absInt(int(got.B)-102) > 2 {
+		t.Fatalf("params corrupted after mismatched SetShaderPassParams: got=%v, want ~(51,204,102,255)", got)
+	}
+}
+
+type mockResizePass struct {
+	name     string
+	enabled  bool
+	w, h     uint32
+	failOnW  uint32
+	failErr  error
+	delegate render3d.PostPass
+}
+
+func (m *mockResizePass) Name() string                      { return m.name }
+func (m *mockResizePass) Enabled() bool                     { return m.enabled }
+func (m *mockResizePass) SetEnabled(enabled bool)           { m.enabled = enabled }
+func (m *mockResizePass) RequiredInputs() render3d.PostInputMask { return render3d.PostInputNone }
+func (m *mockResizePass) Resize(dev *gpu.Device, w, h uint32) error {
+	if m.failOnW > 0 && w == m.failOnW {
+		return m.failErr
+	}
+	if m.delegate != nil {
+		if err := m.delegate.Resize(dev, w, h); err != nil {
+			return err
+		}
+	}
+	m.w, m.h = w, h
+	return nil
+}
+func (m *mockResizePass) Execute(rec render3d.RenderPassRecorder, ctx *render3d.PostContext) error {
+	if m.delegate != nil {
+		return m.delegate.Execute(rec, ctx)
+	}
+	return nil
+}
+func (m *mockResizePass) Close() error {
+	if m.delegate != nil {
+		return m.delegate.Close()
+	}
+	return nil
+}
+
+func TestPostComposerResizeTransactionalRollback(t *testing.T) {
+	const w, h = 16, 12
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "tx.scene",
+		Width:       w,
+		Height:      h,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sceneRT.Close()
+
+	composer, err := render3d.NewPostComposer(nil, dev, render3d.PostComposerOptions{
+		Label:        "tx.composer",
+		Width:        w,
+		Height:       h,
+		HDRFormat:    gpu.FormatRGBA8Unorm,
+		LDRFormat:    gpu.FormatRGBA8Unorm,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer composer.Close()
+
+	sp1, err := render3d.NewShaderPass(nil, dev, render3d.ShaderPassDesc{
+		Name:         "p1",
+		FragmentBody: `return textureSampleLevel(src_color, src_sampler, in.uv, 0.0);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp2, err := render3d.NewShaderPass(nil, dev, render3d.ShaderPassDesc{
+		Name:         "p2",
+		FragmentBody: `return textureSampleLevel(src_color, src_sampler, in.uv, 0.0);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1 := &mockResizePass{name: "m1", enabled: true, w: w, h: h, delegate: sp1}
+	boomErr := errors.New("resize boom")
+	m2 := &mockResizePass{name: "m2", enabled: true, w: w, h: h, failOnW: 32, failErr: boomErr, delegate: sp2}
+
+	_ = composer.AddPass(m1)
+	_ = composer.AddPass(m2)
+
+	// Warm up ping targets at 16x12.
+	enc := dev.BeginEncoder()
+	composer.BeginFrame()
+	if err := composer.Execute(dev, enc, render3d.PostFrameInputs{SceneColor: sceneRT.Color}); err != nil {
+		t.Fatalf("warmup Execute: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+
+	// Attempt a resize that fails on pass 2; pass 1 and composer dimensions must roll back cleanly.
+	if err := composer.Resize(dev, 32, 24); !errors.Is(err, boomErr) {
+		t.Fatalf("Resize = %v, want boomErr", err)
+	}
+	if composer.Width() != w || composer.Height() != h {
+		t.Fatalf("composer size mutated on failed Resize: got %dx%d, want %dx%d", composer.Width(), composer.Height(), w, h)
+	}
+	if m1.w != w || m1.h != h {
+		t.Fatalf("pass 1 was not rolled back on failed Resize: got %dx%d, want %dx%d", m1.w, m1.h, w, h)
+	}
+
+	// Executing at the original 16x12 size must still succeed cleanly.
+	enc2 := dev.BeginEncoder()
+	composer.BeginFrame()
+	if err := composer.Execute(dev, enc2, render3d.PostFrameInputs{SceneColor: sceneRT.Color}); err != nil {
+		t.Fatalf("post-rollback Execute: %v", err)
+	}
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer after rollback: %v", err)
+	}
+}
+
+func TestLensPassAdditiveBloomAlphaZeroSRGB(t *testing.T) {
+	const w, h = 16, 16
+
+	run := func(t *testing.T, dstFmt gpu.TextureFormat) color.RGBA {
+		t.Helper()
+		sr := gpu.NewSoftwareRendererWithConfig(w, h, dstFmt, gpu.FormatUndefined, 1)
+		defer sr.Close()
+		dev := sr.Device()
+
+		srcTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "bloom_a0.src",
+			Width:     w,
+			Height:    h,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srcTex.Close()
+
+		// Additive bloom halo pixel: non-zero display RGB with alpha == 0.
+		pix := make([]byte, w*h*4)
+		for i := 0; i < len(pix); i += 4 {
+			pix[i+0] = 200
+			pix[i+1] = 120
+			pix[i+2] = 40
+			pix[i+3] = 0
+		}
+		dev.WriteTextureMip(srcTex, 0, 0, pix, w*4)
+
+		lp, err := render3d.NewLensPass(nil, dev, render3d.LensPassOptions{
+			Label:        "bloom_a0.lens",
+			TargetFormat: dstFmt,
+			Config: render3d.LensConfig{
+				VignetteStrength: 0,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lp.Close()
+
+		enc := dev.BeginEncoder()
+		lp.BeginFrame()
+		if err := lp.Apply(dev, enc, srcTex, nil); err != nil {
+			t.Fatalf("LensPass.Apply(%s): %v", dstFmt, err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer(%s): %v", dstFmt, err)
+		}
+		return sr.Image().RGBAAt(w/2, h/2)
+	}
+
+	unorm := run(t, gpu.FormatRGBA8Unorm)
+	srgb := run(t, gpu.FormatRGBA8UnormSRGB)
+	if absInt(int(unorm.R)-200) > 1 || absInt(int(unorm.G)-120) > 1 || absInt(int(unorm.B)-40) > 1 || unorm.A != 0 {
+		t.Fatalf("unorm additive bloom pixel = %v, want ~(200,120,40,0)", unorm)
+	}
+	if absInt(int(srgb.R)-int(unorm.R)) > 2 || absInt(int(srgb.G)-int(unorm.G)) > 2 || absInt(int(srgb.B)-int(unorm.B)) > 2 || srgb.A != 0 {
+		t.Fatalf("sRGB additive bloom pixel double-gamma mismatch: unorm=%v srgb=%v", unorm, srgb)
+	}
+}
+
+func TestPostComposerDepthGuardTrailingReadOnlyAndToneMapDepth(t *testing.T) {
+	const w, h = 16, 16
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// 1. MSAA 4x depth texture: ShaderPass without PostInputDepth falls back cleanly to 1.0,
+	// while ShaderPass requiring PostInputDepth rejects it with ErrInvalidPostProcess.
+	msaaRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "guard.msaa",
+		Width:       w,
+		Height:      h,
+		ColorFormat: gpu.FormatRGBA16Float,
+		DepthFormat: gpu.FormatDepth24Plus,
+		SampleCount: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer msaaRT.Close()
+
+	colorSrc := msaaRT.Color
+	if msaaRT.Resolve != nil {
+		colorSrc = msaaRT.Resolve
+	}
+
+	noDepPass, err := render3d.NewShaderPass(nil, dev, render3d.ShaderPassDesc{
+		Name:         "no_dep",
+		FragmentBody: `return vec4<f32>(textureSampleLevel(depth_tex, depth_sampler, in.uv, 0), 0.0, 0.0, 1.0);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer noDepPass.Close()
+
+	reqDepPass, err := render3d.NewShaderPass(nil, dev, render3d.ShaderPassDesc{
+		Name:           "req_dep",
+		RequiredInputs: render3d.PostInputDepth,
+		FragmentBody:   `return vec4<f32>(textureSampleLevel(depth_tex, depth_sampler, in.uv, 0), 0.0, 0.0, 1.0);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reqDepPass.Close()
+
+	enc := dev.BeginEncoder()
+	noDepPass.BeginFrame()
+	if err := noDepPass.Execute(enc, &render3d.PostContext{
+		Device:       dev,
+		SrcColor:     colorSrc,
+		Depth:        msaaRT.Depth,
+		Width:        w,
+		Height:       h,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+	}); err != nil {
+		t.Fatalf("ShaderPass(no PostInputDepth) with MSAA depth failed: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer after MSAA depth fallback: %v", err)
+	}
+	if got := sr.Image().RGBAAt(w/2, h/2); got.R < 253 {
+		t.Fatalf("MSAA depth fallback read = %v, want R~255", got)
+	}
+
+	encErr := dev.BeginEncoder()
+	reqDepPass.BeginFrame()
+	if err := reqDepPass.Execute(encErr, &render3d.PostContext{
+		Device:       dev,
+		SrcColor:     colorSrc,
+		Depth:        msaaRT.Depth,
+		Width:        w,
+		Height:       h,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+	}); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("ShaderPass(PostInputDepth) with MSAA depth = %v, want ErrInvalidPostProcess", err)
+	}
+	_ = encErr.Finish()
+
+	// 2. ToneMapPass created with DepthFormat != FormatUndefined works inside ToneMapPostPass,
+	// AND a trailing ReadsOnly pass (AutoExposurePostPass) after lastColorIdx targeting
+	// swapchain (DstColor == nil) executes cleanly via a sampleable ping target.
+	composer, err := render3d.NewPostComposer(nil, dev, render3d.PostComposerOptions{
+		Label:        "trailing.composer",
+		Width:        w,
+		Height:       h,
+		HDRFormat:    gpu.FormatRGBA16Float,
+		LDRFormat:    gpu.FormatRGBA8Unorm,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer composer.Close()
+
+	tmWithDepth, err := render3d.NewToneMapPass(nil, dev, render3d.ToneMapPassDesc{
+		TargetFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat:  gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ae, err := render3d.NewAutoExposurePass(nil, dev, render3d.AutoExposurePassOptions{Config: render3d.DefaultAutoExposure()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmStage := render3d.NewToneMapPostPass(tmWithDepth, render3d.DefaultToneMapOptions())
+	aeStage := render3d.NewAutoExposurePostPass(ae)
+	aeStage.SetConverge(true)
+	_ = composer.AddPass(tmStage)
+	_ = composer.AddPass(aeStage) // trailing ReadsOnly pass after lastColorIdx!
+
+	enc3 := dev.BeginEncoder()
+	composer.BeginFrame()
+	if err := composer.Execute(dev, enc3, render3d.PostFrameInputs{
+		SceneColor: colorSrc,
+		DstColor:   nil, // swapchain target
+	}); err != nil {
+		t.Fatalf("Execute(ToneMap(DepthFormat)+trailing AutoExposure -> swapchain): %v", err)
+	}
+	dev.Submit(enc3.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer (ToneMapDepth+trailing ReadsOnly): %v", err)
+	}
+
+	// 3. Nil ctx/rec guards on built-in adapters.
+	if err := tmStage.Execute(nil, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("ToneMapPostPass.Execute(nil, nil) = %v, want ErrInvalidPostProcess", err)
+	}
+	if err := aeStage.Execute(nil, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("AutoExposurePostPass.Execute(nil, nil) = %v, want ErrInvalidPostProcess", err)
+	}
+}

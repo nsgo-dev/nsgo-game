@@ -532,8 +532,15 @@ fn fxaa_step(i: i32) -> f32 {
 	return 8.0;
 }
 
-@fragment
-fn fs_main(in: FXAAVertexOut) -> @location(0) vec4<f32> {
+fn fxaa_srgb_to_linear(x: f32) -> f32 {
+	let c = clamp(x, 0.0, 1.0);
+	if (c <= 0.04045) {
+		return c / 12.92;
+	}
+	return pow((c + 0.055) / 1.055, 2.4);
+}
+
+fn fxaa_filter(in: FXAAVertexOut) -> vec4<f32> {
 	let dims = textureDimensions(fxaa_tex);
 	let inv = vec2<f32>(1.0 / f32(dims.x), 1.0 / f32(dims.y));
 	let subpixQuality = fxaa_params.params.x;
@@ -654,6 +661,32 @@ fn fs_main(in: FXAAVertexOut) -> @location(0) vec4<f32> {
 	let finalRgb = textureSampleLevel(fxaa_tex, fxaa_sampler, finalUv, 0.0).rgb;
 	return vec4<f32>(finalRgb, center.a);
 }
+
+@fragment
+fn fs_main(in: FXAAVertexOut) -> @location(0) vec4<f32> {
+	return fxaa_filter(in);
+}
+
+@fragment
+fn fs_main_srgb_to_linear(in: FXAAVertexOut) -> @location(0) vec4<f32> {
+	let c = fxaa_filter(in);
+	if (c.a > 0.0) {
+		let a = clamp(c.a, 0.0, 1.0);
+		let rgb = clamp(c.rgb / max(c.a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0));
+		let lin = vec3<f32>(
+			fxaa_srgb_to_linear(rgb.r),
+			fxaa_srgb_to_linear(rgb.g),
+			fxaa_srgb_to_linear(rgb.b),
+		);
+		return vec4<f32>(lin * a, a);
+	}
+	let lin = vec3<f32>(
+		fxaa_srgb_to_linear(c.r),
+		fxaa_srgb_to_linear(c.g),
+		fxaa_srgb_to_linear(c.b),
+	);
+	return vec4<f32>(lin, 0.0);
+}
 `
 
 // FXAAPassDesc configures [NewFXAAPass].
@@ -699,9 +732,10 @@ type FXAAPass struct {
 }
 
 type fxaaFormatPipeline struct {
-	format  gpu.TextureFormat
-	pipe    *gpu.Pipeline
-	trackID uint64
+	format       gpu.TextureFormat
+	srgbToLinear bool
+	pipe         *gpu.Pipeline
+	trackID      uint64
 }
 
 // fxaaBinding is one cached bind group of an [FXAAPass], keyed by its source texture. The pass keeps one per source instead of a single slot because closing a bind group queues its destruction ahead of the frame's passes, so replacing it while an earlier draw of the same frame still uses it would destroy that draw's bindings.
@@ -961,12 +995,15 @@ func (p *FXAAPass) prepare(src *gpu.Texture) (*gpu.BindGroup, error) {
 	return bg, nil
 }
 
-func (p *FXAAPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat) (*gpu.Pipeline, error) {
-	if dstFmt == gpu.FormatUndefined || dstFmt == p.targetFormat {
+func (p *FXAAPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat, srgbToLinear bool) (*gpu.Pipeline, error) {
+	if dstFmt == gpu.FormatUndefined {
+		dstFmt = p.targetFormat
+	}
+	if dstFmt == p.targetFormat && !srgbToLinear {
 		return p.pipeline, nil
 	}
 	for i := range p.extraPipes {
-		if p.extraPipes[i].format == dstFmt && p.extraPipes[i].pipe.Valid() {
+		if p.extraPipes[i].format == dstFmt && p.extraPipes[i].srgbToLinear == srgbToLinear && p.extraPipes[i].pipe.Valid() {
 			return p.extraPipes[i].pipe, nil
 		}
 	}
@@ -980,14 +1017,19 @@ func (p *FXAAPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat) 
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile FXAA shader: %w", err)
 	}
+	fragEntry := "fs_main"
 	pipeLabel := p.label + ".pipeline." + dstFmt.String()
+	if srgbToLinear {
+		fragEntry = "fs_main_srgb_to_linear"
+		pipeLabel += ".srgb2lin"
+	}
 	var pipe *gpu.Pipeline
 	var trackID uint64
 	create := func() {
 		pipe, err = dev.CreatePipeline(p.cx, gpu.PipelineDesc{
 			Label:       pipeLabel,
 			Vertex:      gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
-			Fragment:    gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+			Fragment:    gpu.ShaderStage{Module: mod, EntryPoint: fragEntry},
 			Layouts:     []*gpu.BindGroupLayout{p.layout},
 			Primitive:   gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
 			Targets:     []gpu.ColorTargetState{{Format: dstFmt, WriteMask: gpu.ColorWriteAll}},
@@ -1007,13 +1049,13 @@ func (p *FXAAPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat) 
 		return nil, err
 	}
 	for i := range p.extraPipes {
-		if p.extraPipes[i].format == dstFmt {
+		if p.extraPipes[i].format == dstFmt && p.extraPipes[i].srgbToLinear == srgbToLinear {
 			untrackGPUResource(p.extraPipes[i].trackID)
-			p.extraPipes[i] = fxaaFormatPipeline{format: dstFmt, pipe: pipe, trackID: trackID}
+			p.extraPipes[i] = fxaaFormatPipeline{format: dstFmt, srgbToLinear: srgbToLinear, pipe: pipe, trackID: trackID}
 			return pipe, nil
 		}
 	}
-	p.extraPipes = append(p.extraPipes, fxaaFormatPipeline{format: dstFmt, pipe: pipe, trackID: trackID})
+	p.extraPipes = append(p.extraPipes, fxaaFormatPipeline{format: dstFmt, srgbToLinear: srgbToLinear, pipe: pipe, trackID: trackID})
 	return pipe, nil
 }
 
@@ -1030,7 +1072,12 @@ func (p *FXAAPass) drawToFormat(pass *gpu.RenderPass, src *gpu.Texture, dstFmt g
 	if err != nil {
 		return err
 	}
-	pipe, err := p.pipelineForFormat(p.dev, dstFmt)
+	if dstFmt == gpu.FormatUndefined {
+		dstFmt = p.targetFormat
+	}
+	srcFmt := src.Desc().Format
+	srgbToLinear := !srcFmt.IsSRGB() && !srcFmt.IsFloat() && dstFmt.IsSRGB()
+	pipe, err := p.pipelineForFormat(p.dev, dstFmt, srgbToLinear)
 	if err != nil {
 		return err
 	}

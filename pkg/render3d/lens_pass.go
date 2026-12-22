@@ -26,8 +26,8 @@ const (
 
 // LensConfig configures the native 3D GPU [LensPass] (radial Brown-Conrady distortion,
 // radial chromatic aberration, smooth vignette, and deterministic zero-mean film grain).
-// Its math and parameter semantics match pkg/postfx and scenemodel.Lens so GPU output
-// matches CPU reference rendering within tight tolerance.
+// It operates on display-referred (post-tonemap) LDR premultiplied color, matching pkg/postfx
+// and scenemodel.Lens so GPU output matches CPU reference rendering within tight tolerance.
 type LensConfig struct {
 	// DistortionK1 is the quadratic radial distortion coefficient (positive = barrel, negative = pincushion).
 	// Clamped to [-16, 16]; non-finite values fail Validate and normalize to 0.
@@ -137,7 +137,9 @@ func (c LensConfig) normalized() LensConfig {
 	if !finite(c.ChromaticAberration) {
 		c.ChromaticAberration = 0
 	}
-	if !finite(c.ChromaticCenter.X) || !finite(c.ChromaticCenter.Y) || (c.ChromaticCenter.X == 0 && c.ChromaticCenter.Y == 0) {
+	if !finite(c.ChromaticCenter.X) || !finite(c.ChromaticCenter.Y) ||
+		math.Abs(float64(c.ChromaticCenter.X)) >= 1e6 || math.Abs(float64(c.ChromaticCenter.Y)) >= 1e6 ||
+		(c.ChromaticCenter.X == 0 && c.ChromaticCenter.Y == 0) {
 		c.ChromaticCenter = math3d.Vec2{X: 0.5, Y: 0.5}
 	}
 	c.VignetteStrength = clamp01(c.VignetteStrength)
@@ -307,15 +309,23 @@ fn fs_main(in: LensVertexOut) -> @location(0) vec4<f32> {
 		c = vec4<f32>(out_rgb * a, a);
 	}
 
-	if (u.vignette.w > 0.5 && c.a > 0.0) {
-		let a = clamp(c.a, 0.0, 1.0);
-		let rgb = clamp(c.rgb / max(c.a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0));
+	if (u.vignette.w > 0.5) {
+		if (c.a > 0.0) {
+			let a = clamp(c.a, 0.0, 1.0);
+			let rgb = clamp(c.rgb / max(c.a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0));
+			let lin = vec3<f32>(
+				lens_srgb_to_linear(rgb.r),
+				lens_srgb_to_linear(rgb.g),
+				lens_srgb_to_linear(rgb.b),
+			);
+			return vec4<f32>(lin * a, a);
+		}
 		let lin = vec3<f32>(
-			lens_srgb_to_linear(rgb.r),
-			lens_srgb_to_linear(rgb.g),
-			lens_srgb_to_linear(rgb.b),
+			lens_srgb_to_linear(c.r),
+			lens_srgb_to_linear(c.g),
+			lens_srgb_to_linear(c.b),
 		);
-		return vec4<f32>(lin * a, a);
+		return vec4<f32>(lin, 0.0);
 	}
 	return c;
 }
@@ -359,9 +369,10 @@ type lensRetiredResource struct {
 }
 
 // LensPass executes radial lens distortion, chromatic aberration, vignette, and film grain
-// natively on the GPU in a single WGSL fullscreen pass. It implements [PostPass] and uses
-// a dynamic-offset uniform ring buffer so multiple draws within the same command encoder
-// never overwrite each other and steady-state execution performs zero heap allocations.
+// natively on the GPU in a single WGSL fullscreen pass on display-referred LDR (post-tonemap)
+// color. It implements [PostPass] and uses a dynamic-offset uniform ring buffer so multiple
+// draws within the same command encoder never overwrite each other and steady-state execution
+// performs zero heap allocations.
 type LensPass struct {
 	cx            *core.Scope
 	baseScope     *core.Scope
@@ -922,7 +933,7 @@ func (p *LensPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 
 	frame := p.cfg.GrainFrame
 	if p.cfg.UseContextFrame {
-		frame = int(ctx.FrameIndex)
+		frame = int(ctx.FrameIndex % lensGrainFrameWrap)
 	}
 	// When reading display-encoded non-sRGB LDR color and writing to a hardware sRGB target,
 	// convert the final display RGB back to linear so hardware sRGB encodes once without double gamma.
