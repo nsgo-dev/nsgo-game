@@ -554,157 +554,160 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 	}
 
 	// Populate initial uniform defaults and prepare fallback 1x1 textures.
-	texSlot := 0
-	if m.layout.TextureNum > 0 {
-		m.fallbackTex = make([]*GPUTexture, m.layout.TextureNum)
-		m.boundTex = make([]*GPUTexture, m.layout.TextureNum)
-		m.boundSamp = make([]*GPUSampler, m.layout.TextureNum)
-		sampOpts := SamplerLinearRepeat()
-		sampOpts.Label = customMatLabel(desc.Label, "default-sampler")
-		sampOpts.Retained = desc.Retained
-		m.defaultSamp, err = NewGPUSampler(cx, dev, sampOpts)
-		if err != nil {
-			cleanupOnErr()
-			return nil, err
+	// Execute GPU resource creation inside runInScope(cx, ...) so calling
+	// NewCustomMaterial from a transient reactive core.Effect binds ownership
+	// and cleanups to cx rather than the enclosing Effect scope.
+	var initErr error
+	runInScope(cx, func() {
+		texSlot := 0
+		if m.layout.TextureNum > 0 {
+			m.fallbackTex = make([]*GPUTexture, m.layout.TextureNum)
+			m.boundTex = make([]*GPUTexture, m.layout.TextureNum)
+			m.boundSamp = make([]*GPUSampler, m.layout.TextureNum)
+			sampOpts := SamplerLinearRepeat()
+			sampOpts.Label = customMatLabel(desc.Label, "default-sampler")
+			sampOpts.Retained = desc.Retained
+			m.defaultSamp, initErr = NewGPUSampler(cx, dev, sampOpts)
+			if initErr != nil {
+				return
+			}
 		}
-	}
 
-	for i, p := range m.params {
-		if p.Kind.IsUniform() {
-			if err := m.applyDefaultUniform(i, p); err != nil {
-				cleanupOnErr()
-				return nil, err
+		for i, p := range m.params {
+			if p.Kind.IsUniform() {
+				if initErr = m.applyDefaultUniform(i, p); initErr != nil {
+					return
+				}
+				continue
 			}
-			continue
+			if p.Kind == ParamTexture {
+				var fbColor [4]byte
+				fbColor, initErr = parseFallbackTexel(desc.Label, p)
+				if initErr != nil {
+					return
+				}
+				var fb *GPUTexture
+				fb, initErr = UploadTexturePixels(cx, dev, PixelBuffer{
+					Width:  1,
+					Height: 1,
+					Format: gpu.FormatRGBA8Unorm,
+					Pixels: fbColor[:],
+				}, TextureUpload{
+					Label:    customMatLabel(desc.Label, "fallback-"+p.Name),
+					Retained: desc.Retained,
+				})
+				if initErr != nil {
+					return
+				}
+				m.texSlots[p.Name] = texSlot
+				m.fallbackTex[texSlot] = fb
+				m.boundTex[texSlot] = fb
+				m.boundSamp[texSlot] = m.defaultSamp
+				texSlot++
+			}
 		}
-		if p.Kind == ParamTexture {
-			fbColor, err := parseFallbackTexel(desc.Label, p)
-			if err != nil {
-				cleanupOnErr()
-				return nil, err
-			}
-			fb, err := UploadTexturePixels(cx, dev, PixelBuffer{
-				Width:  1,
-				Height: 1,
-				Format: gpu.FormatRGBA8Unorm,
-				Pixels: fbColor[:],
-			}, TextureUpload{
-				Label:    customMatLabel(desc.Label, "fallback-"+p.Name),
+
+		if m.layout.UniformSize > 0 {
+			m.uniformBuf, initErr = dev.CreateBuffer(cx, gpu.BufferDesc{
+				Label:    customMatLabel(desc.Label, "uniforms"),
+				Size:     uint64(m.layout.UniformSize),
+				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+				Data:     slices.Clone(m.uniformData),
 				Retained: desc.Retained,
 			})
-			if err != nil {
-				cleanupOnErr()
-				return nil, err
+			if initErr != nil {
+				return
 			}
-			m.texSlots[p.Name] = texSlot
-			m.fallbackTex[texSlot] = fb
-			m.boundTex[texSlot] = fb
-			m.boundSamp[texSlot] = m.defaultSamp
-			texSlot++
-		}
-	}
-
-	if m.layout.UniformSize > 0 {
-		m.uniformBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
-			Label:    customMatLabel(desc.Label, "uniforms"),
-			Size:     uint64(m.layout.UniformSize),
-			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Data:     slices.Clone(m.uniformData),
-			Retained: desc.Retained,
-		})
-		if err != nil {
-			cleanupOnErr()
-			return nil, err
-		}
-		m.uniformTrackID = trackGPUResource(cx, GPUResource{
-			Label: customMatLabel(desc.Label, "uniforms"),
-			Kind:  GPUResourceBuffer,
-			Bytes: m.uniformBuf.Size(),
-			Owner: "custom_material",
-		})
-	}
-
-	var group0Layout *gpu.BindGroupLayout
-	if desc.CameraLayout != nil {
-		if !desc.CameraLayout.Valid() {
-			cleanupOnErr()
-			return nil, &CustomMaterialError{
-				Material: desc.Label,
-				Message:  "CameraLayout is not valid",
-			}
-		}
-		group0Layout = desc.CameraLayout
-	} else if prep.usesCameraGroup {
-		m.ownGroup0Layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-			Label: customMatLabel(desc.Label, "camera-layout"),
-			Entries: []gpu.BindGroupLayoutEntry{{
-				Binding:    0,
-				Visibility: gpu.StageVertex | gpu.StageFragment,
-				Type:       gpu.BindingUniform,
-			}},
-		})
-		if err != nil {
-			cleanupOnErr()
-			return nil, err
-		}
-		group0Layout = m.ownGroup0Layout
-	}
-
-	for _, l := range []*gpu.BindGroupLayout{desc.DrawLayout, desc.ExtraLayout} {
-		if l != nil && !l.Valid() {
-			cleanupOnErr()
-			return nil, &CustomMaterialError{Material: desc.Label, Message: "DrawLayout or ExtraLayout is not valid"}
-		}
-	}
-
-	matEntries := materialLayoutEntries(m.layout)
-	var layouts []*gpu.BindGroupLayout
-	// Group 1 needs a layout (empty when the material declares no parameters) whenever a later group is used.
-	if len(matEntries) > 0 || desc.DrawLayout != nil {
-		if group0Layout == nil {
-			m.ownGroup0Layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-				Label: customMatLabel(desc.Label, "empty-group0"),
+			m.uniformTrackID = trackGPUResource(cx, GPUResource{
+				Label: customMatLabel(desc.Label, "uniforms"),
+				Kind:  GPUResourceBuffer,
+				Bytes: m.uniformBuf.Size(),
+				Owner: "custom_material",
 			})
-			if err != nil {
-				cleanupOnErr()
-				return nil, err
+		}
+
+		var group0Layout *gpu.BindGroupLayout
+		if desc.CameraLayout != nil {
+			if !desc.CameraLayout.Valid() {
+				initErr = &CustomMaterialError{
+					Material: desc.Label,
+					Message:  "CameraLayout is not valid",
+				}
+				return
+			}
+			group0Layout = desc.CameraLayout
+		} else if prep.usesCameraGroup {
+			m.ownGroup0Layout, initErr = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+				Label: customMatLabel(desc.Label, "camera-layout"),
+				Entries: []gpu.BindGroupLayoutEntry{{
+					Binding:    0,
+					Visibility: gpu.StageVertex | gpu.StageFragment,
+					Type:       gpu.BindingUniform,
+				}},
+			})
+			if initErr != nil {
+				return
 			}
 			group0Layout = m.ownGroup0Layout
 		}
-		m.matLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-			Label:   customMatLabel(desc.Label, "params-layout"),
-			Entries: matEntries,
-		})
-		if err != nil {
-			cleanupOnErr()
-			return nil, err
-		}
-		if err = m.selectBindGroup(dev); err != nil {
-			cleanupOnErr()
-			return nil, err
-		}
-		layouts = []*gpu.BindGroupLayout{group0Layout, m.matLayout}
-		if desc.DrawLayout != nil {
-			layouts = append(layouts, desc.DrawLayout)
-		}
-		if desc.ExtraLayout != nil {
-			layouts = append(layouts, desc.ExtraLayout)
-		}
-	} else if group0Layout != nil {
-		layouts = []*gpu.BindGroupLayout{group0Layout}
-	}
 
-	pdesc := buildCustomPipelineDesc(dev, desc, prep, mod, layouts)
-	m.pipeline, err = dev.CreatePipeline(cx, pdesc)
-	if err != nil {
-		cleanupOnErr()
-		return nil, &CustomMaterialError{
-			Material: desc.Label,
-			Message:  "create pipeline failed",
-			Err:      err,
+		for _, l := range []*gpu.BindGroupLayout{desc.DrawLayout, desc.ExtraLayout} {
+			if l != nil && !l.Valid() {
+				initErr = &CustomMaterialError{Material: desc.Label, Message: "DrawLayout or ExtraLayout is not valid"}
+				return
+			}
 		}
+
+		matEntries := materialLayoutEntries(m.layout)
+		var layouts []*gpu.BindGroupLayout
+		// Group 1 needs a layout (empty when the material declares no parameters) whenever a later group is used.
+		if len(matEntries) > 0 || desc.DrawLayout != nil {
+			if group0Layout == nil {
+				m.ownGroup0Layout, initErr = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+					Label: customMatLabel(desc.Label, "empty-group0"),
+				})
+				if initErr != nil {
+					return
+				}
+				group0Layout = m.ownGroup0Layout
+			}
+			m.matLayout, initErr = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+				Label:   customMatLabel(desc.Label, "params-layout"),
+				Entries: matEntries,
+			})
+			if initErr != nil {
+				return
+			}
+			if initErr = m.selectBindGroup(dev); initErr != nil {
+				return
+			}
+			layouts = []*gpu.BindGroupLayout{group0Layout, m.matLayout}
+			if desc.DrawLayout != nil {
+				layouts = append(layouts, desc.DrawLayout)
+			}
+			if desc.ExtraLayout != nil {
+				layouts = append(layouts, desc.ExtraLayout)
+			}
+		} else if group0Layout != nil {
+			layouts = []*gpu.BindGroupLayout{group0Layout}
+		}
+
+		pdesc := buildCustomPipelineDesc(dev, desc, prep, mod, layouts)
+		m.pipeline, initErr = dev.CreatePipeline(cx, pdesc)
+		if initErr != nil {
+			initErr = &CustomMaterialError{
+				Material: desc.Label,
+				Message:  "create pipeline failed",
+				Err:      initErr,
+			}
+			return
+		}
+		m.pipelineTrackID = trackGPUPipeline(cx, pdesc.Label, "custom_material")
+	})
+	if initErr != nil {
+		cleanupOnErr()
+		return nil, initErr
 	}
-	m.pipelineTrackID = trackGPUPipeline(cx, pdesc.Label, "custom_material")
 
 	m.uniformDirty = false
 	m.bindGroupDirty = false
@@ -1121,9 +1124,9 @@ func (m *CustomMaterial) Bind(pass *gpu.RenderPass) {
 	}
 }
 
-// Draw binds the material on pass and draws mesh. It records nothing if either the material or mesh is invalid.
+// Draw binds the material on pass and draws mesh. It records nothing if the material or mesh is invalid, or if the material was compiled with [CustomShaderDesc].InstanceLayouts or a non-[MeshVertexLayout] [CustomShaderDesc].VertexLayout (use [CustomMaterial.DrawInstanced], [CustomMaterial.DrawColoredInstanced], [CustomMaterial.DrawInstancedGeometry], or [CustomMaterial.BindInstanced] instead).
 func (m *CustomMaterial) Draw(pass *gpu.RenderPass, mesh *GPUMesh) {
-	if pass == nil || !m.Valid() || !mesh.Valid() {
+	if pass == nil || !m.Valid() || !mesh.Valid() || len(m.instanceLayouts) > 0 || m.meshLayoutKind != instancedMeshStandard {
 		return
 	}
 	m.Bind(pass)
@@ -1165,7 +1168,6 @@ func (m *CustomMaterial) validateInstanceBuffers(instanceBuffers []*InstancedAtt
 			Err:      ErrInvalidInstanceAttribute,
 		}
 	}
-	var count uint32
 	for i, buf := range instanceBuffers {
 		if buf == nil || !buf.Valid() {
 			return 0, &CustomMaterialError{
@@ -1181,16 +1183,13 @@ func (m *CustomMaterial) validateInstanceBuffers(instanceBuffers []*InstancedAtt
 				Err:      ErrInvalidInstanceAttribute,
 			}
 		}
-		c := buf.Count()
-		if i == 0 {
-			count = c
-		} else if c != count {
-			return 0, &CustomMaterialError{
-				Material: m.label,
-				Message:  fmt.Sprintf("instance buffer %d count %d does not match buffer 0 count %d", i, c, count),
-				Err:      ErrInvalidInstanceAttribute,
-			}
-		}
+	}
+	count, err := resolveStreamsInstanceCount(instanceBuffers, false)
+	if err != nil {
+		return 0, &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
+	}
+	if err := validateStreamsRangeAndCapacity(instanceBuffers, 0, count); err != nil {
+		return 0, &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
 	}
 	return count, nil
 }
@@ -1311,6 +1310,9 @@ func (m *CustomMaterial) DrawInstancedGeometry(pass *gpu.RenderPass, geom *Insta
 	if count == 0 {
 		return nil
 	}
+	if err := validateStreamsRangeAndCapacity(geom.streams, 0, count); err != nil {
+		return &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
+	}
 	m.Bind(pass)
 	geom.bindUnchecked(pass)
 	geom.drawUnchecked(pass, 0, count)
@@ -1329,20 +1331,12 @@ func (m *CustomMaterial) DrawInstancedGeometryRange(pass *gpu.RenderPass, geom *
 		return err
 	}
 	if geom.strictCount {
-		first := geom.streams[0].Count()
-		for i := 1; i < len(geom.streams); i++ {
-			if c := geom.streams[i].Count(); c != first {
-				err := fmt.Errorf("%w: instance stream %d count %d does not match stream 0 count %d", ErrInvalidInstanceAttribute, i, c, first)
-				return &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
-			}
-		}
-	}
-	end := uint64(firstInstance) + uint64(instanceCount)
-	for i, s := range geom.streams {
-		if end > uint64(s.Count()) {
-			err := fmt.Errorf("%w: draw range [%d, %d) exceeds stream %d count %d", ErrInvalidInstanceAttribute, firstInstance, end, i, s.Count())
+		if _, err := resolveStreamsInstanceCount(geom.streams, true); err != nil {
 			return &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
 		}
+	}
+	if err := validateStreamsRangeAndCapacity(geom.streams, firstInstance, instanceCount); err != nil {
+		return &CustomMaterialError{Material: m.label, Message: err.Error(), Err: err}
 	}
 	if instanceCount == 0 {
 		return nil
@@ -1679,11 +1673,18 @@ func (m *CustomMaterial) createBindGroup(dev *gpu.Device) (*gpu.BindGroup, error
 			gpu.BindGroupEntry{Binding: pl.SamplerBinding, Sampler: samp.Sampler()},
 		)
 	}
-	return dev.CreateBindGroupDesc(m.scope, gpu.BindGroupDesc{
-		Label:   customMatLabel(m.label, "params"),
-		Layout:  m.matLayout,
-		Entries: entries,
+	var (
+		bg  *gpu.BindGroup
+		err error
+	)
+	runInScope(m.scope, func() {
+		bg, err = dev.CreateBindGroupDesc(m.scope, gpu.BindGroupDesc{
+			Label:   customMatLabel(m.label, "params"),
+			Layout:  m.matLayout,
+			Entries: entries,
+		})
 	})
+	return bg, err
 }
 
 type preparedCustomShader struct {
@@ -1725,6 +1726,23 @@ func prepareCustomShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 		return preparedCustomShader{}, &CustomMaterialError{
 			Material: desc.Label,
 			Message:  "ExtraLayout (group 3) requires DrawLayout (group 2)",
+		}
+	}
+
+	if desc.Language == ShaderKage {
+		if len(desc.InstanceLayouts) > 0 {
+			return preparedCustomShader{}, &CustomMaterialError{
+				Material: desc.Label,
+				Message:  "ShaderKage does not support InstanceLayouts (use ShaderWGSL for instanced custom materials)",
+				Err:      ErrInvalidInstanceAttribute,
+			}
+		}
+		if desc.VertexLayout != nil && !vertexBufferLayoutEqual(*desc.VertexLayout, MeshVertexLayout()) {
+			return preparedCustomShader{}, &CustomMaterialError{
+				Material: desc.Label,
+				Message:  "ShaderKage only supports MeshVertexLayout (use ShaderWGSL for custom VertexLayout)",
+				Err:      ErrInvalidInstanceAttribute,
+			}
 		}
 	}
 
