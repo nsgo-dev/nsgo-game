@@ -982,7 +982,7 @@ type AssetDelivery struct {
 	Caps *AssetCaps `yaml:"caps,omitempty"`
 }
 
-// AssetCaps are the package size limits of one export preset, in bytes; 0 leaves a limit unset. In YAML each field accepts either an integer byte count or a byte-size string such as 4MiB, 30MiB, 512KiB, 4MB or 1024B, as ParseByteSize parses it.
+// AssetCaps are the package size limits of one export preset, in bytes; 0 leaves a limit unset. In YAML each field accepts either an integer byte count or a byte-size string such as 4MiB, 30MiB, 512KiB, 4MB or 1024B.
 type AssetCaps struct {
 	// Main is the largest size of the main package in bytes.
 	Main int64 `yaml:"main,omitempty" schema:"minimum=0"`
