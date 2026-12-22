@@ -512,9 +512,26 @@ type TriMeshCollider struct {
 // NewTriMeshCollider builds a TriMeshCollider and its AABB BVH from indexed
 // triangle soup (directly compatible with glTF mesh positions and indices).
 func NewTriMeshCollider(vertices []Vec3, indices []uint32) *TriMeshCollider {
+	return newTriMeshCollider(vertices, indices, nil)
+}
+
+// NewTriMeshColliderWithMaterials builds a TriMeshCollider like NewTriMeshCollider with Materials set to materials and TriangleMaterials taken from triangleMaterials, which holds one entry per input triangle (len(indices)/3) rather than per kept triangle. The entries of the triangles NewTriMeshCollider drops (out-of-range indices or no area) are dropped with them, so TriangleMaterials stays aligned with Triangles; kept triangles past the end of triangleMaterials get no entry and use the scalar Friction and Restitution.
+func NewTriMeshColliderWithMaterials(vertices []Vec3, indices []uint32, materials []*PhysicsMaterial, triangleMaterials []uint16) *TriMeshCollider {
+	tm := newTriMeshCollider(vertices, indices, triangleMaterials)
+	if len(materials) > 0 {
+		tm.Materials = slices.Clone(materials)
+	}
+	return tm
+}
+
+func newTriMeshCollider(vertices []Vec3, indices []uint32, inputMaterials []uint16) *TriMeshCollider {
 	triCount := len(indices) / 3
 	tris := make([]Triangle, 0, triCount)
 	triIdx := make([][3]uint32, 0, triCount)
+	var triMats []uint16
+	if len(inputMaterials) > 0 {
+		triMats = make([]uint16, 0, min(triCount, len(inputMaterials)))
+	}
 	for i := 0; i+2 < len(indices); i += 3 {
 		ia, ib, ic := int(indices[i]), int(indices[i+1]), int(indices[i+2])
 		if ia < 0 || ia >= len(vertices) || ib < 0 || ib >= len(vertices) || ic < 0 || ic >= len(vertices) {
@@ -526,6 +543,9 @@ func NewTriMeshCollider(vertices []Vec3, indices []uint32) *TriMeshCollider {
 		}
 		tris = append(tris, tri)
 		triIdx = append(triIdx, [3]uint32{uint32(ia), uint32(ib), uint32(ic)})
+		if in := i / 3; in < len(inputMaterials) {
+			triMats = append(triMats, inputMaterials[in])
+		}
 	}
 
 	tm := &TriMeshCollider{
@@ -533,6 +553,9 @@ func NewTriMeshCollider(vertices []Vec3, indices []uint32) *TriMeshCollider {
 		Triangles:   tris,
 		vertexCount: len(vertices),
 		triIndices:  triIdx,
+	}
+	if len(triMats) > 0 {
+		tm.TriangleMaterials = triMats
 	}
 	tm.rebuildBVH()
 	return tm

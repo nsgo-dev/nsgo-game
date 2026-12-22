@@ -24,7 +24,7 @@ Status: implemented
 ## Consequences
 
 - **Benefits**: a model's convex decomposition is a dynamic compound body with no hand-written colliders; collision-only nodes no longer render; explicit `collider3d` components behave exactly as before.
-- **Costs and known limits**: a `body3d` object without `collider3d` whose model has collider nodes changes from the default box to the model's shape (opt out with `modelColliders: false`); `BuildPhysics` now loads such objects' models, and a model that fails to load is an error. Per-node friction and restitution overrides are dropped inside a body. A model rendered at a skinned pose collides at its rest pose. Explicit `collider3d` `convex`/`trimesh` shapes still use the whole model, collision-only nodes included.
+- **Costs and known limits**: a `body3d` object without `collider3d` whose model has collider nodes changes from the default box to the model's shape (opt out with `modelColliders: false`); `BuildPhysics` now loads such objects' models, and a model that fails to load is an error. Per-node friction and restitution overrides apply to each part of the body ([per-collider-node surfaces](2026-12-21-per-collider-node-surfaces-4092.md)). A model rendered at a skinned pose collides at its rest pose. Explicit `collider3d` `convex`/`trimesh` shapes still use the whole model, collision-only nodes included.
 
 ## Verification
 

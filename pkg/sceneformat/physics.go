@@ -1666,7 +1666,8 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 	var shape physics3d.Shape
 	fromModel := false
 	if !hasCol && hasBody && bodyResolved["modelColliders"].(bool) {
-		ms, ok, err := modelBodyShape3D(o, kind, sx, sy, sz, col.assetCache, col.onHitbox != nil)
+		friction, restitution := staticSurface()
+		ms, ok, err := modelBodyShape3D(o, kind, sx, sy, sz, friction, restitution, col.assetCache, col.onHitbox != nil)
 		if err != nil {
 			return err
 		}
@@ -1681,12 +1682,12 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 					}
 					verts[i] = v.Add(pos)
 				}
-				tm := physics3d.NewTriMeshCollider(verts, ms.ConcaveIndices)
+				tm := physics3d.NewTriMeshColliderWithMaterials(verts, ms.ConcaveIndices, ms.ConcaveMaterials, ms.ConcaveTriangleMaterials)
 				if len(tm.Triangles) > 0 {
 					tm.Tag = o.ID
 					tm.Layer = layerMask
 					tm.Mask = maskBits
-					tm.Friction, tm.Restitution = staticSurface()
+					tm.Friction, tm.Restitution = friction, restitution
 					tm.SurfaceVel, tm.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
 					col.triMeshes[o.ID] = col.world.AddTriMesh(tm)
 				}
@@ -3136,7 +3137,7 @@ func ExtractPhysicsDebug3DAtWithResolver(o *ObjectDoc, world math3d.Transform, r
 	cache := newPhysics3DAssetCache(resolver)
 	var out []PhysicsDebugShape3D
 	if _, hasCol := o.Components[Collider3DComponentName]; !hasCol && modelColliders {
-		if ms, ok, err := modelBodyShape3D(o, bodyKind, sx, sy, sz, cache, false); err == nil && ok {
+		if ms, ok, err := modelBodyShape3D(o, bodyKind, sx, sy, sz, 0, 0, cache, false); err == nil && ok {
 			if len(ms.ConcaveIndices) > 0 {
 				verts := make([]physics3d.Vec3, len(ms.ConcaveVertices))
 				for i, v := range ms.ConcaveVertices {

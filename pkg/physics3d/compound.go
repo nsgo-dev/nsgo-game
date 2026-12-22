@@ -28,6 +28,8 @@ type CompoundChild struct {
 	// Mask is an optional collision mask bitmask for this child.
 	// Zero inherits the parent Body.Mask (which defaults to LayerAll when zero).
 	Mask LayerMask `json:"mask,omitempty"`
+	// Material optionally gives contacts on this child their own Friction and Restitution, so one body can carry an ice patch beside concrete; its Name labels the surface for RaycastHit.Material. Nil uses the parent Body's material. Damping stays the body's, and only top-level children are consulted.
+	Material *PhysicsMaterial `json:"material,omitempty"`
 }
 
 // CompoundShape wraps children in a tagged Shape of kind ShapeCompound,

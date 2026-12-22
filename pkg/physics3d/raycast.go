@@ -39,6 +39,26 @@ type RaycastHit struct {
 	Normal Vec3
 }
 
+// Material returns the physics material of the part h struck, for gameplay lookups such as footstep or impact sounds by PhysicsMaterial.Name: the struck compound child's CompoundChild.Material, else Body.Material, for a body hit, and the TriMeshCollider's or HeightfieldCollider's Materials entry at MaterialIndex for a static mesh or terrain hit. It is nil when that part has none and uses scalar Friction and Restitution, and when h carries no Body, TriMesh or Heightfield, as from a standalone RaycastShape or TriMeshCollider.Raycast.
+func (h RaycastHit) Material() *PhysicsMaterial {
+	switch {
+	case h.Body != nil:
+		if m := h.Body.ChildMaterial(h.ChildIndex); m != nil {
+			return m
+		}
+		return h.Body.Material
+	case h.TriMesh != nil:
+		if h.MaterialIndex >= 0 && h.MaterialIndex < len(h.TriMesh.Materials) {
+			return h.TriMesh.Materials[h.MaterialIndex]
+		}
+	case h.Heightfield != nil:
+		if h.MaterialIndex >= 0 && h.MaterialIndex < len(h.Heightfield.Materials) {
+			return h.Heightfield.Materials[h.MaterialIndex]
+		}
+	}
+	return nil
+}
+
 // RaycastOptions configures filtering and ray intersection rules for
 // World.RaycastWith and World.RaycastFirstWith.
 type RaycastOptions struct {

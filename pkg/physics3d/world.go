@@ -1189,8 +1189,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 		}
 
 		w.manifoldBuf = buildShapeManifold(shapeA, shapeB, c, w.manifoldBuf[:0])
-		restitution := max(a.effectiveRestitution(), b.effectiveRestitution())
-		friction := sqrt32(a.effectiveFriction() * b.effectiveFriction())
+		frictionA, restitutionA := a.childSurface(ci)
+		frictionB, restitutionB := b.childSurface(cj)
+		restitution := max(restitutionA, restitutionB)
+		friction := sqrt32(frictionA * frictionB)
 		cacheKey := contactKey{a: a.ID, b: b.ID, childA: ci, childB: cj}
 		cached, warm := w.cache[cacheKey]
 		warm = warm && cached.count > 0 && cached.normal.Dot(c.Normal) > 0.95
@@ -1441,6 +1443,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 				tms, hfs = w.bp.queryStaticMeshesAndHeightfields(p.worldBounds)
 			}
 			testStaticForChild := func(ci int, childShape Shape, childBounds Box, layerA, maskA LayerMask) {
+				childFriction, childRestitution := a.childSurface(ci)
 				for _, tm := range tms {
 					if !canCollideMasks(layerA, maskA, tm.Layer, tm.Mask) {
 						continue
@@ -1459,8 +1462,8 @@ func (w *World) stepSubstep(dt time.Duration) {
 						invRotA := normalizedQuat(a.Rot).Conjugate()
 						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, false, w.manifoldBuf[:0])
 						triFriction, triRestitution := tm.triangleSurface(triIdx)
-						restitution := max(a.effectiveRestitution(), triRestitution)
-						friction := sqrt32(a.effectiveFriction() * triFriction)
+						restitution := max(childRestitution, triRestitution)
+						friction := sqrt32(childFriction * triFriction)
 						for _, mp := range w.manifoldBuf {
 							rA := mp.point.Sub(comA)
 							vn := pointVel(a, rA).Dot(c.Normal)
@@ -1519,8 +1522,8 @@ func (w *World) stepSubstep(dt time.Duration) {
 						invRotA := normalizedQuat(a.Rot).Conjugate()
 						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, flipped, w.manifoldBuf[:0])
 						cellFriction, cellRestitution := hf.cellSurface(cx, cz)
-						restitution := max(a.effectiveRestitution(), cellRestitution)
-						friction := sqrt32(a.effectiveFriction() * cellFriction)
+						restitution := max(childRestitution, cellRestitution)
+						friction := sqrt32(childFriction * cellFriction)
 						for _, mp := range w.manifoldBuf {
 							rA := mp.point.Sub(comA)
 							vn := pointVel(a, rA).Dot(c.Normal)
@@ -1567,7 +1570,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 						a.restingOnVoxel = true
 						rA := c.Point.Sub(comA)
 						vn := pointVel(a, rA).Dot(c.Normal)
-						restitution := max(a.effectiveRestitution(), vc.Restitution)
+						restitution := max(childRestitution, vc.Restitution)
 						var bias float32
 						if vn < -restitutionVelThreshold {
 							bias = -restitution * vn
@@ -1582,7 +1585,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 							point:       c.Point,
 							rA:          rA,
 							restitution: restitution,
-							friction:    sqrt32(a.effectiveFriction() * vc.Friction),
+							friction:    sqrt32(childFriction * vc.Friction),
 							bias:        bias,
 							isVoxel:     true,
 							voxel:       vc,

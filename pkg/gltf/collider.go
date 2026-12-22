@@ -78,6 +78,9 @@ type NodeCollider struct {
 	Layer          uint32
 	HasMask        bool
 	Mask           uint32
+
+	// Surface is the optional surface name from extras.collider.surface (for example "ice" or "metal") for gameplay lookups such as footstep or impact sounds; "" when unset.
+	Surface string
 }
 
 type colliderSuffixSpec struct {
@@ -147,6 +150,7 @@ type rawColliderSpec struct {
 	Trigger      *bool     `json:"trigger"`
 	IsTrigger    *bool     `json:"isTrigger"`
 	Tag          string    `json:"tag"`
+	Surface      string    `json:"surface"`
 	Center       []float32 `json:"center"`
 	HalfExtents  []float32 `json:"halfExtents"`
 	HalfExtents2 []float32 `json:"half_extents"`
@@ -233,7 +237,7 @@ func nodeEffectiveWorldMatrix(n Node) math3d.Mat4 {
 //   - {"collider": {"shape"|"type": ..., "draw": bool, "only": bool, "trigger": bool,
 //     "tag": string, "center": [x,y,z], "halfExtents"|"size": [x,y,z],
 //     "radius": r, "height": h, "friction": f, "restitution": r,
-//     "layer": u32, "mask": u32}}
+//     "surface": string, "layer": u32, "mask": u32}}
 //   - optional top-level {"draw": false} paired with a shorthand collider.
 //
 // When extras.collider is present it takes precedence over name-suffix defaults.
@@ -329,6 +333,7 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 				if spec.IsTrigger != nil {
 					info.IsTrigger = *spec.IsTrigger
 				}
+				info.Surface = spec.Surface
 				if spec.Tag != "" {
 					info.Tag = spec.Tag
 				}

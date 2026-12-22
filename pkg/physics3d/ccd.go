@@ -837,24 +837,26 @@ func (w *World) sweepFastBody(
 		}
 
 		var defFric, defRest float32
+		selfFric, selfRest := b.childSurface(best.childA)
 		switch {
 		case best.body != nil:
-			defFric = sqrt32(b.effectiveFriction() * best.body.effectiveFriction())
-			defRest = max(b.effectiveRestitution(), best.body.effectiveRestitution())
+			otherFric, otherRest := best.body.childSurface(best.childB)
+			defFric = sqrt32(selfFric * otherFric)
+			defRest = max(selfRest, otherRest)
 		case best.triMesh != nil:
 			f, r := best.triMesh.triangleSurface(best.subIdx)
-			defFric = sqrt32(b.effectiveFriction() * f)
-			defRest = max(b.effectiveRestitution(), r)
+			defFric = sqrt32(selfFric * f)
+			defRest = max(selfRest, r)
 		case best.heightfield != nil:
 			f, r := best.heightfield.cellSurface(best.cellX, best.cellZ)
-			defFric = sqrt32(b.effectiveFriction() * f)
-			defRest = max(b.effectiveRestitution(), r)
+			defFric = sqrt32(selfFric * f)
+			defRest = max(selfRest, r)
 		case best.voxel != nil:
-			defFric = sqrt32(b.effectiveFriction() * best.voxel.Friction)
-			defRest = max(b.effectiveRestitution(), best.voxel.Restitution)
+			defFric = sqrt32(selfFric * best.voxel.Friction)
+			defRest = max(selfRest, best.voxel.Restitution)
 		default:
-			defFric = b.effectiveFriction()
-			defRest = b.effectiveRestitution()
+			defFric = selfFric
+			defRest = selfRest
 		}
 		bodyA, bodyB := b, best.body
 		childA, childB := best.childA, best.childB
@@ -1544,19 +1546,21 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overr
 	if hasOverrideRest {
 		e = overrideRest
 	} else {
+		_, selfRest := b.childSurface(hit.childA)
 		switch {
 		case o != nil:
-			e = max(b.effectiveRestitution(), o.effectiveRestitution())
+			_, otherRest := o.childSurface(hit.childB)
+			e = max(selfRest, otherRest)
 		case hit.triMesh != nil:
 			_, r := hit.triMesh.triangleSurface(hit.subIdx)
-			e = max(b.effectiveRestitution(), r)
+			e = max(selfRest, r)
 		case hit.heightfield != nil:
 			_, r := hit.heightfield.cellSurface(hit.cellX, hit.cellZ)
-			e = max(b.effectiveRestitution(), r)
+			e = max(selfRest, r)
 		case hit.voxel != nil:
-			e = max(b.effectiveRestitution(), hit.voxel.Restitution)
+			e = max(selfRest, hit.voxel.Restitution)
 		default:
-			e = b.effectiveRestitution()
+			e = selfRest
 		}
 	}
 

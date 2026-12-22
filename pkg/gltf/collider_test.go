@@ -78,6 +78,7 @@ func TestParseNodeColliderExtras(t *testing.T) {
 					"size": [4, 2, 6],
 					"friction": 0.8,
 					"restitution": 0.25,
+					"surface": "metal",
 					"layer": 4,
 					"mask": 7
 				}
@@ -104,6 +105,16 @@ func TestParseNodeColliderExtras(t *testing.T) {
 		}
 		if !info.HasLayer || info.Layer != 4 || !info.HasMask || info.Mask != 7 {
 			t.Fatalf("Layer/Mask = (%v:%d, %v:%d)", info.HasLayer, info.Layer, info.HasMask, info.Mask)
+		}
+		if info.Surface != "metal" {
+			t.Fatalf("Surface = %q, want metal", info.Surface)
+		}
+	})
+
+	t.Run("surface must be a string", func(t *testing.T) {
+		node := gltf.Node{Name: "Floor-boxcolonly", Mesh: 0, Extras: json.RawMessage(`{"collider": {"surface": 3}}`)}
+		if _, _, err := gltf.ParseNodeCollider(node); err == nil {
+			t.Fatal("a numeric extras.collider.surface parsed without an error")
 		}
 	})
 
