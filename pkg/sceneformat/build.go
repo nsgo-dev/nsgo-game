@@ -180,6 +180,14 @@ type BuiltScene struct {
 	materialed []*BuiltObject
 	// notifierByObject indexes Notifiers by their object, for the paused lookups of Update.
 	notifierByObject map[*BuiltObject]*ScreenNotifier
+	// RemoteTransforms2D holds the live built-in "remote_transform2d" components in document order.
+	RemoteTransforms2D []*BuiltRemoteTransform2D
+	// remoteTransformByObject indexes RemoteTransforms2D by their source object.
+	remoteTransformByObject map[*BuiltObject]*BuiltRemoteTransform2D
+	// remoteSyncVisiting guards against recursive cycles during remote_transform2d sync.
+	remoteSyncVisiting map[*BuiltObject]bool
+	// onScreenPhysics tracks 2D physics bindings currently paused by an off-screen on_screen notifier.
+	onScreenPhysics map[*BuiltObject]*onScreenPausedPhysics
 	// pathFollowerByID indexes PathFollowers by their object ID.
 	pathFollowerByID map[string]*BuiltPathFollower
 	// animators indexes runtime AnimatorControllers attached to objects in this built scene.
@@ -347,6 +355,10 @@ type BuiltLayer struct {
 	Isolate bool
 	// CacheAsTexture bakes the layer's local content once into a retained offscreen texture across frames until InvalidateCache is called.
 	CacheAsTexture bool
+	// YSort sorts this layer's drawables (and any Y-sort tile layers in Map) by effective Z, then world Y plus YSortOrigin.
+	YSort bool
+	// YSortOrigin shifts the Y-sort baseline for every object drawn in this layer when YSort is true.
+	YSortOrigin float32
 	// CacheScope optionally owns the retained *core.OffscreenImage when CacheAsTexture is true (falling back to BuiltScene.CacheScope when nil).
 	CacheScope *core.Scope
 	// Tilemap is the sprite batch for the layer's tilemap when it is a single grid of atlas frames (TilemapDoc.Tileset and Data), or nil.
@@ -385,6 +397,10 @@ type BuiltLayer struct {
 	isolateLastOps    int
 	isolateTargetUses int
 	texCache          *retainedTextureCache
+	ysortTiles        []tilemap.YSortTile
+	ysortDrawer       tilemap.YSortDrawer
+	ysortEntries      []layerYSortEntry
+	ysortSprites      []*sprite.Sprite
 }
 
 type layerDrawItem struct {
@@ -444,8 +460,10 @@ type BuiltObject struct {
 	Parent *BuiltObject
 	// Children are the object's built children in document order.
 	Children []*BuiltObject
-	// World is the object's transform composed with its ancestors', mapping its local space to its layer's space (World = Parent.World * local).
+	// World is the object's transform composed with its ancestors', mapping its local space to its layer's space (World = Parent.World * local, or local directly when Doc.TopLevel is true).
 	World math2d.Affine
+	// WorldZ is the object's effective draw and hit-test Z order (Parent.WorldZ + Doc.Z when Doc.ZAsRelative is true and Parent != nil, else Doc.Z).
+	WorldZ int
 	// WorldAlpha is the object's alpha multiplied by every ancestor's.
 	WorldAlpha float32
 	// WorldModulate is the object's composed RGBA modulate color for its own drawables (parent inherited modulate * Doc.Modulate * Doc.SelfModulate); opaque white when untinted.
@@ -829,6 +847,8 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 			FollowViewportScale:  ld.EffectiveFollowViewportScale(),
 			Isolate:              ld.Isolate,
 			CacheAsTexture:       ld.CacheAsTexture,
+			YSort:                ld.YSort,
+			YSortOrigin:          ld.YSortOrigin,
 			Objects:              make([]*BuiltObject, 0, len(ld.Objects)),
 		}
 
@@ -953,6 +973,14 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 	}
 	built.mapEvents = mapEvents
 	built.mapEventByID = mapEventByID
+
+	remoteTransforms, remoteByObj, err := extractRemoteTransforms2D(built)
+	if err != nil {
+		return nil, err
+	}
+	built.RemoteTransforms2D = remoteTransforms
+	built.remoteTransformByObject = remoteByObj
+	built.SyncRemoteTransforms2D()
 	return built, nil
 }
 
@@ -1009,6 +1037,18 @@ func (s *buildSlab) allocChildren(n int) []*BuiltObject {
 	return make([]*BuiltObject, n)
 }
 
+func (bo *BuiltObject) computeWorldZ() int {
+	if bo == nil || bo.Doc == nil {
+		return 0
+	}
+	z := bo.Doc.Z
+	if bo.Doc.ZAsRelative && bo.Parent != nil {
+		z += bo.Parent.WorldZ
+	}
+	bo.WorldZ = z
+	return z
+}
+
 // buildObject builds od under parent (nil for a top-level object), composing its world transform, then builds its children. It records every built object in built.Objects and appends the ones with a sprite, particle emitter, or skeletal rig to drawables in depth-first order, each parent before its children.
 func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *ObjectDoc, slab *buildSlab, resolver AssetResolver, getAtlas func(string) (*sprite.Atlas, error), getMaterial func(string) (*resource.Material, error), getParticles func(string) (particles.Config, error), getParticles3D func(string) (particles.Emitter3DConfig, error), getEffect func(string) (*particles.Effect, error), getSkeleton func(string) (*skeletal.SkeletonData, error), drawables *[]layerDrawable) (*BuiltObject, error) {
 	bo := slab.newObject()
@@ -1024,9 +1064,10 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		CanvasGroup:    od.CanvasGroup.Clone(),
 		BackBufferCopy: od.BackBufferCopy.Clone(),
 	}
-	if parent != nil {
+	if parent != nil && !od.TopLevel {
 		bo.World = parent.World.Mul(bo.World)
 	}
+	z := bo.computeWorldZ()
 	if err := bo.computeAppearance(parent, od, built.visTable); err != nil {
 		return nil, objectErr(bl.Name, od.ID, err)
 	}
@@ -1072,7 +1113,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		}
 		sp := slab.allocSprite()
 		*sp = sprite.NewSprite(frame)
-		if parent == nil {
+		if parent == nil || od.TopLevel {
 			// A top-level object draws with its own fields (clamped to limits) without a round trip through a matrix.
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
 			sp.SkewX, sp.SkewY = od.SkewX, od.SkewY
@@ -1083,11 +1124,11 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		sp.OriginY = od.OriginY
 		sp.FlipX = od.FlipX
 		sp.FlipY = od.FlipY
-		sp.Z = od.Z
+		sp.Z = z
 		bo.Atlas = atlas
 		bo.Sprite = sp
 		bo.syncSpriteAppearance()
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: sp.Z, sprite: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, sprite: bo})
 	}
 	if od.Particles != nil && od.Particles.Effect != "" {
 		eff, err := getEffect(od.Particles.Effect)
@@ -1115,14 +1156,14 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
 			}
 		}
-		if od.Z != 0 {
-			player.SetZ(od.Z)
+		if z != 0 {
+			player.SetZ(z)
 		}
 		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
 		player.Play(wx, wy)
 		player.SetTransform(wx, wy, wrot)
 		bo.Effect = player
-		bo.emitterZ = od.Z
+		bo.emitterZ = z
 		bl.Effects = append(bl.Effects, bo)
 		*ownDrawables = append(*ownDrawables, layerDrawable{z: bo.emitterZ, effect: bo})
 	} else if od.Particles != nil {
@@ -1145,8 +1186,8 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
 		em.X, em.Y = wx, wy
 		em.Rotation = wrot + cfg.Rotation
-		if od.Z != 0 {
-			em.Z = od.Z
+		if z != 0 {
+			em.Z = z
 		}
 		bo.Emitter = em
 		bo.emitterBaseRot = cfg.Rotation
@@ -1159,37 +1200,37 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		return nil, err
 	}
 	if bo.Skeleton != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, skel: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, skel: bo})
 	}
 	if err := buildObjectMesh2D(bl, bo, resolver); err != nil {
 		return nil, err
 	}
 	if bo.Polygon != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, poly: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, poly: bo})
 	}
 	if bo.Line != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, line: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, line: bo})
 	}
 	if err := buildObjectTilingAndNineSlice(bl, bo, resolver, getAtlas); err != nil {
 		return nil, err
 	}
 	if bo.TilingSprite != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, tiling: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, tiling: bo})
 	}
 	if bo.NineSlice != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, nineSlice: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, nineSlice: bo})
 	}
 	if err := buildObjectGraphics2D(bl, bo); err != nil {
 		return nil, err
 	}
 	if bo.Graphics != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, graphics: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, graphics: bo})
 	}
 	if bo.Material != nil {
 		bo.syncMaterial()
 	}
 	if bo.BackBufferCopy != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, backBuffer: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: z, backBuffer: bo})
 	}
 	built.Objects[od.ID] = bo
 	built.addObjectGroups(bo)
@@ -1213,7 +1254,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 				owner.clipOwner = bo
 			}
 		}
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, clipChildren: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: z, clipChildren: bo})
 	}
 	if bo.CanvasGroup != nil {
 		_, _, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
@@ -1223,7 +1264,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 				owner.cgOwner = bo
 			}
 		}
-		*drawables = append(*drawables, layerDrawable{z: od.Z, canvasGroup: bo})
+		*drawables = append(*drawables, layerDrawable{z: z, canvasGroup: bo})
 	}
 	return bo, nil
 }
@@ -1248,7 +1289,7 @@ func checkParticleFrames(atlas *sprite.Atlas, atlasName string, cfg particles.Co
 }
 
 func emitterWorldTransform(parent *BuiltObject, od *ObjectDoc, world math2d.Affine) (x, y, rot float32) {
-	if parent == nil {
+	if parent == nil || (od != nil && od.TopLevel) {
 		cx, cy, crot, _, _ := od.clampedTransform2D()
 		return cx, cy, crot
 	}
@@ -1848,7 +1889,7 @@ func (bo *BuiltObject) syncSkeleton() {
 	}
 	od := bo.Doc
 	sk := bo.Skeleton
-	if bo.Parent == nil && od.SkewX == 0 && od.SkewY == 0 {
+	if (bo.Parent == nil || od.TopLevel) && od.SkewX == 0 && od.SkewY == 0 {
 		sk.X, sk.Y, sk.Rotation, sk.ScaleX, sk.ScaleY = od.clampedTransform2D()
 		bo.skeletonSheared = false
 	} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {
@@ -1876,7 +1917,7 @@ func (bo *BuiltObject) syncSkeleton() {
 			sk.Tint = rgb
 		}
 	}
-	sk.Z = od.Z
+	sk.Z = bo.WorldZ
 	sk.UpdateWorldTransforms()
 }
 
@@ -1897,30 +1938,47 @@ func (bo *BuiltObject) syncMaterial() {
 	bo.syncEmitterAppearance()
 }
 
-// Sync recomputes the object's World, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform (including skew/shear), sprite frame (when found in Atlas), origin, flip, alpha, modulate and visibility onto its sprite, emitter, skeleton, tiling sprite, nine-slice and graphics, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw.
+// Sync recomputes the object's World, WorldZ, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform (including skew/shear), sprite frame (when found in Atlas), origin, flip, alpha, modulate, Z and visibility onto its sprite, emitter, skeleton, tiling sprite, nine-slice and graphics, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, pushes any attached remote_transform2d components in the subtree, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw.
 func (bo *BuiltObject) Sync() bool {
+	var ok bool
+	var zChanged bool
 	if bo.scene != nil && (bo.scene.TiledNavMesh2D != nil || bo.scene.NavBake2D != nil) && bo.scene.hasTrackedOrAuthoredNavObstacle2D(bo) {
 		if tm := bo.scene.ensureTiledNavMesh2D(); tm != nil {
-			var ok bool
 			tm.Batch(func() {
-				ok = bo.syncNode()
+				ok = bo.syncNode(&zChanged)
 			})
-			return ok
+		} else {
+			ok = bo.syncNode(&zChanged)
+		}
+	} else {
+		ok = bo.syncNode(&zChanged)
+	}
+	if zChanged && bo.scene != nil {
+		if l := bo.scene.Layer(bo.Layer); l != nil {
+			l.rebuildZOrder()
 		}
 	}
-	return bo.syncNode()
+	if bo.scene != nil {
+		bo.scene.syncSubtreeRemoteTransforms2D(bo)
+	}
+	return ok
 }
 
-func (bo *BuiltObject) syncNode() bool {
+func (bo *BuiltObject) syncNode(zChanged *bool) bool {
 	od := bo.Doc
 	bo.World = od.LocalTransform()
-	if bo.Parent != nil {
+	if bo.Parent != nil && !od.TopLevel {
 		bo.World = bo.Parent.World.Mul(bo.World)
+	}
+	oldZ := bo.WorldZ
+	newZ := bo.computeWorldZ()
+	if newZ != oldZ && zChanged != nil {
+		*zChanged = true
 	}
 	_ = bo.computeAppearance(bo.Parent, od, nil)
 	ok := true
 	if sp := bo.Sprite; sp != nil {
-		if bo.Parent == nil {
+		if bo.Parent == nil || od.TopLevel {
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
 			sp.SkewX, sp.SkewY = od.SkewX, od.SkewY
 		} else {
@@ -1933,17 +1991,22 @@ func (bo *BuiltObject) syncNode() bool {
 		}
 		sp.OriginX, sp.OriginY = od.OriginX, od.OriginY
 		sp.FlipX, sp.FlipY = od.FlipX, od.FlipY
+		sp.Z = newZ
 		bo.syncSpriteAppearance()
 	}
 	if bo.Emitter != nil {
 		wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
 		bo.Emitter.Follow(wx, wy)
 		bo.Emitter.Rotation = wrot + bo.emitterBaseRot
+		bo.Emitter.Z = newZ
+		bo.emitterZ = newZ
 		bo.syncEmitterAppearance()
 	}
 	if bo.Effect != nil {
 		wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
 		bo.Effect.SetTransform(wx, wy, wrot)
+		bo.Effect.SetZ(newZ)
+		bo.emitterZ = newZ
 	}
 	bo.syncSkeleton()
 	bo.syncTilingSprite()
@@ -1954,7 +2017,7 @@ func (bo *BuiltObject) syncNode() bool {
 		bo.scene.syncNavObstacle2DObject(bo)
 	}
 	for _, c := range bo.Children {
-		if !c.syncNode() {
+		if !c.syncNode(zChanged) {
 			ok = false
 		}
 	}
@@ -2339,9 +2402,26 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 	}
 	s.beginStep()
 	defer s.endStep()
+	if len(s.Notifiers) > 0 {
+		vs := s.notifierViews(views)
+		for _, n := range s.Notifiers {
+			if !n.Object.Active() {
+				continue
+			}
+			n.syncRect()
+			n.Step(vs...)
+			n.stepped = true
+		}
+		s.syncOnScreenPhysics()
+	} else if len(s.onScreenPhysics) > 0 {
+		s.syncOnScreenPhysics()
+	}
 	if dt > 0 {
 		for _, pf := range s.PathFollowers {
 			if pf == nil || !pf.Object.Active() || pf.Follower == nil || pf.Follower.Done() {
+				continue
+			}
+			if s.onScreenPaused(pf.Object, onScreenPausePathFollow) {
 				continue
 			}
 			pf.syncedInComplete = false
@@ -2351,15 +2431,8 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 			}
 		}
 	}
-	if len(s.Notifiers) > 0 {
-		vs := s.notifierViews(views)
-		for _, n := range s.Notifiers {
-			if !n.Object.Active() {
-				continue
-			}
-			n.syncRect()
-			n.Step(vs...)
-		}
+	if len(s.RemoteTransforms2D) > 0 {
+		s.SyncRemoteTransforms2D()
 	}
 	for _, l := range s.Layers {
 		l.Step(dt)
@@ -2370,7 +2443,7 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 			if !bo.Active() {
 				continue
 			}
-			if bo.Emitter != nil && !s.paused(s.notifierByObject, bo, onScreenPauseParticles) {
+			if bo.Emitter != nil && !s.onScreenPaused(bo, onScreenPauseParticles) {
 				bo.Emitter.Update(dt)
 			}
 		}
@@ -2378,7 +2451,7 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 			if !bo.Active() {
 				continue
 			}
-			if bo.Effect != nil && !s.paused(s.notifierByObject, bo, onScreenPauseParticles) {
+			if bo.Effect != nil && !s.onScreenPaused(bo, onScreenPauseParticles) {
 				bo.Effect.Update(dt)
 			}
 		}
@@ -2386,7 +2459,7 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 			if !bo.Active() {
 				continue
 			}
-			if bo.Skeleton != nil && !s.paused(s.notifierByObject, bo, onScreenPauseSkeleton) {
+			if bo.Skeleton != nil && !s.onScreenPaused(bo, onScreenPauseSkeleton) {
 				bo.Skeleton.Update(dt)
 			}
 		}

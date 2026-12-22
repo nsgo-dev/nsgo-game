@@ -917,3 +917,119 @@ func TestGenericSetOfTransform2DMarksSubtreeDirty(t *testing.T) {
 		t.Fatalf("child world X after entities.Set on the parent = %v (ok %v), want 11", wt.X, ok)
 	}
 }
+
+func TestHierarchyTopLevelTransformVisibilityLifetimeAndReparent(t *testing.T) {
+	w := entities.NewWorld()
+	h := w.Hierarchy2D()
+
+	parent := w.Spawn()
+	topChild := w.Spawn()
+	grand := w.Spawn()
+
+	h.SetLocal(parent, entities.Transform2D{
+		X:        100,
+		Y:        200,
+		Rotation: float32(math.Pi / 2),
+		ScaleX:   2,
+		ScaleY:   3,
+	})
+	h.SetLocal(topChild, entities.Transform2D{
+		X:        15,
+		Y:        25,
+		Rotation: 0.4,
+		ScaleX:   1.5,
+		ScaleY:   0.5,
+		TopLevel: true,
+	})
+	h.SetLocal(grand, entities.NewTransform2D(10, 0))
+
+	if err := h.SetParent(topChild, parent, false); err != nil {
+		t.Fatalf("SetParent(topChild, parent): %v", err)
+	}
+	if err := h.SetParent(grand, topChild, false); err != nil {
+		t.Fatalf("SetParent(grand, topChild): %v", err)
+	}
+	h.Sync()
+
+	// TopLevel child ignores parent transform; grandchild composes under topChild.
+	tcWT, ok := h.WorldTransform(topChild)
+	if !ok {
+		t.Fatal("WorldTransform(topChild) missing")
+	}
+	assertNear(t, "topChild.X", tcWT.X, 15, 1e-4)
+	assertNear(t, "topChild.Y", tcWT.Y, 25, 1e-4)
+	assertAngleNear(t, "topChild.Rotation", tcWT.Rotation, 0.4, 1e-4)
+	assertNear(t, "topChild.ScaleX", tcWT.ScaleX, 1.5, 1e-4)
+	assertNear(t, "topChild.ScaleY", tcWT.ScaleY, 0.5, 1e-4)
+	if !tcWT.WorldVisible {
+		t.Fatal("topChild.WorldVisible = false, want true")
+	}
+
+	wantGX, wantGY := tcWT.TransformPoint(10, 0)
+	gWT, ok := h.WorldTransform(grand)
+	if !ok {
+		t.Fatal("WorldTransform(grand) missing")
+	}
+	assertNear(t, "grand.X", gWT.X, wantGX, 1e-4)
+	assertNear(t, "grand.Y", gWT.Y, wantGY, 1e-4)
+
+	// Moving parent leaves TopLevel child and grandchild world transforms untouched.
+	h.SetPosition(parent, -400, 900)
+	h.SetRotation(parent, -1.2)
+	h.Sync()
+	tcWT2, _ := h.WorldTransform(topChild)
+	assertNear(t, "topChild.X after parent move", tcWT2.X, 15, 1e-4)
+	assertNear(t, "topChild.Y after parent move", tcWT2.Y, 25, 1e-4)
+	assertAngleNear(t, "topChild.Rotation after parent move", tcWT2.Rotation, 0.4, 1e-4)
+
+	// Visibility still inherits from parent to TopLevel child and grandchild.
+	h.SetVisible(parent, false)
+	h.Sync()
+	if wt, _ := h.WorldTransform(topChild); wt.WorldVisible {
+		t.Fatal("topChild.WorldVisible = true while parent is hidden")
+	}
+	if wt, _ := h.WorldTransform(grand); wt.WorldVisible {
+		t.Fatal("grand.WorldVisible = true while parent is hidden")
+	}
+	h.SetVisible(parent, true)
+	h.Sync()
+	if wt, _ := h.WorldTransform(topChild); !wt.WorldVisible {
+		t.Fatal("topChild.WorldVisible = false after unhiding parent")
+	}
+
+	// Keep-world reparenting of a TopLevel child onto a transformed or singular parent keeps its exact local/world transform and TopLevel flag.
+	singularParent := w.Spawn()
+	h.SetLocal(singularParent, entities.Transform2D{X: 500, Y: 500, ScaleX: 0, ScaleY: 0})
+	if err := h.SetParent(topChild, singularParent, true); err != nil {
+		t.Fatalf("SetParent keepWorld on TopLevel child onto singular parent: %v", err)
+	}
+	if loc, _ := h.Local(topChild); !loc.TopLevel || loc.X != 15 || loc.Y != 25 || loc.ScaleX != 1.5 {
+		t.Fatalf("TopLevel local changed on keepWorld reparent: %+v", loc)
+	}
+	h.Sync()
+	if wt, _ := h.WorldTransform(topChild); !approxEq(wt.X, 15, 1e-4) || !approxEq(wt.Y, 25, 1e-4) {
+		t.Fatalf("TopLevel world changed after keepWorld reparent: %+v", wt)
+	}
+
+	// Detach(keepWorld=true) preserves TopLevel and transform.
+	h.Detach(topChild, true)
+	if loc, _ := h.Local(topChild); !loc.TopLevel || loc.X != 15 || loc.Y != 25 {
+		t.Fatalf("Detach keepWorld lost TopLevel or transform: %+v", loc)
+	}
+
+	// SetTopLevel(false) re-engages parent composition; RemoveCascade destroys TopLevel children with parent.
+	if err := h.SetParent(topChild, parent, false); err != nil {
+		t.Fatalf("re-parent topChild: %v", err)
+	}
+	h.SetTopLevel(topChild, false)
+	h.Sync()
+	if wt, _ := h.WorldTransform(topChild); approxEq(wt.X, 15, 1e-2) && approxEq(wt.Y, 25, 1e-2) {
+		t.Fatalf("expected topChild to compose under parent after SetTopLevel(false), got (%v, %v)", wt.X, wt.Y)
+	}
+	h.SetTopLevel(topChild, true)
+	h.Sync()
+	h.DestroyWithPolicy(parent, entities.RemoveCascade)
+	if w.Alive(parent) || w.Alive(topChild) || w.Alive(grand) {
+		t.Fatal("RemoveCascade did not destroy TopLevel child and grandchild with parent")
+	}
+}

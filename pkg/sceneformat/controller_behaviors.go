@@ -1065,7 +1065,7 @@ func (s *BuiltScene) stepControllers(dt time.Duration) {
 	// Phase 1: input-driven locomotion controllers (platform, eight_direction, tile_movement, car).
 	for _, oc := range s.controllers {
 		bo := oc.bo
-		if bo.isDead() || bo.Doc == nil {
+		if bo.isDead() || bo.Doc == nil || s.onScreenPaused(bo, onScreenPauseControllers) {
 			continue
 		}
 		changed := false
@@ -1141,7 +1141,7 @@ func (s *BuiltScene) stepControllers(dt time.Duration) {
 	// Phase 3: sensing and targeting controllers (turret, line_of_sight).
 	for _, oc := range s.controllers {
 		bo := oc.bo
-		if bo.isDead() || bo.Doc == nil {
+		if bo.isDead() || bo.Doc == nil || s.onScreenPaused(bo, onScreenPauseControllers) {
 			continue
 		}
 		changed := false
@@ -1753,7 +1753,7 @@ func (s *BuiltScene) stepDragDrops() {
 			continue
 		}
 		if oc.dragDrop.dragging {
-			if !oc.dragDrop.enabled {
+			if !oc.dragDrop.enabled || s.onScreenPaused(oc.bo, onScreenPauseControllers) {
 				s.finishDragDrop(oc)
 				continue
 			}
@@ -1766,7 +1766,7 @@ func (s *BuiltScene) stepDragDrops() {
 	if active == nil && justDown && ptrFinite {
 		for i := len(s.controllers) - 1; i >= 0; i-- {
 			oc := s.controllers[i]
-			if oc == nil || !oc.hasDragDrop || !oc.dragDrop.enabled || oc.bo.isDead() || oc.bo.Doc == nil {
+			if oc == nil || !oc.hasDragDrop || !oc.dragDrop.enabled || oc.bo.isDead() || oc.bo.Doc == nil || s.onScreenPaused(oc.bo, onScreenPauseControllers) {
 				continue
 			}
 			if s.pointerHitsObject(oc.bo, ptr.X, ptr.Y) {
@@ -1855,7 +1855,7 @@ func objectWorldPos(bo *BuiltObject) (float32, float32) {
 	if bo == nil || bo.Doc == nil {
 		return 0, 0
 	}
-	if bo.Parent != nil {
+	if bo.Parent != nil && !bo.Doc.TopLevel {
 		return bo.World.Tx, bo.World.Ty
 	}
 	return bo.Doc.X, bo.Doc.Y
@@ -1865,7 +1865,7 @@ func objectWorldPose(bo *BuiltObject) (float32, float32, float32) {
 	if bo == nil || bo.Doc == nil {
 		return 0, 0, 0
 	}
-	if bo.Parent == nil {
+	if bo.Parent == nil || bo.Doc.TopLevel {
 		return bo.Doc.X, bo.Doc.Y, bo.Doc.Rotation
 	}
 	if pos, wrot, _, _, ok := bo.World.Decompose(); ok {
@@ -1878,7 +1878,7 @@ func setObjectWorldPos2D(bo *BuiltObject, wx, wy float32) {
 	if bo == nil || bo.Doc == nil {
 		return
 	}
-	if bo.Parent == nil {
+	if bo.Parent == nil || bo.Doc.TopLevel {
 		bo.Doc.X = wx
 		bo.Doc.Y = wy
 		return
@@ -1898,7 +1898,7 @@ func setObjectWorldRot2D(bo *BuiltObject, wrot float32) {
 	if bo == nil || bo.Doc == nil {
 		return
 	}
-	if bo.Parent == nil {
+	if bo.Parent == nil || bo.Doc.TopLevel {
 		bo.Doc.Rotation = wrot
 		return
 	}

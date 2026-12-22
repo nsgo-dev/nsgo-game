@@ -746,7 +746,7 @@ func (s *BuiltScene) Step(dt time.Duration) {
 // StepWithViews is Step with extra camera views used by behaviors whose mode is "view"
 // (wrap and destroy_outside), matching BuiltScene.UpdateWithViews.
 func (s *BuiltScene) StepWithViews(dt time.Duration, views ...*tilemap.Camera) {
-	if s == nil || dt <= 0 || (len(s.behaviors) == 0 && len(s.controllers) == 0 && len(s.mapEvents) == 0) {
+	if s == nil || dt <= 0 || (len(s.behaviors) == 0 && len(s.controllers) == 0 && len(s.mapEvents) == 0 && len(s.RemoteTransforms2D) == 0) {
 		return
 	}
 	s.beginStep()
@@ -759,6 +759,7 @@ func (s *BuiltScene) StepWithViews(dt time.Duration, views ...*tilemap.Camera) {
 		s.stepControllers(dt)
 	}
 	if len(s.behaviors) == 0 {
+		s.SyncRemoteTransforms2D()
 		return
 	}
 
@@ -780,7 +781,7 @@ func (s *BuiltScene) StepWithViews(dt time.Duration, views ...*tilemap.Camera) {
 
 	for _, ob := range s.behaviors {
 		bo := ob.bo
-		if !bo.Active() || bo.Doc == nil {
+		if !bo.Active() || bo.Doc == nil || s.onScreenPaused(bo, onScreenPauseBehaviors) {
 			continue
 		}
 		od := bo.Doc
@@ -998,6 +999,7 @@ func (s *BuiltScene) StepWithViews(dt time.Duration, views ...*tilemap.Camera) {
 			}
 		}
 	}
+	s.SyncRemoteTransforms2D()
 }
 
 func (s *BuiltScene) emitBehaviorEvent(objID, event string, payload any) {

@@ -773,8 +773,9 @@ type stagedObject struct {
 	stagedOccs   []stagedOccEntry
 	stagedNavObs []stagedNavObstacle2D
 	hasNav       bool
-	notifiers    []*ScreenNotifier
-	behaviors    []*objectBehaviors
+	notifiers        []*ScreenNotifier
+	remoteTransforms []*BuiltRemoteTransform2D
+	behaviors        []*objectBehaviors
 	compPlan     map[string][]resolvedSpawn
 	active       bool
 }
@@ -917,25 +918,7 @@ func (s *BuiltScene) stageUnprefixedObject(
 			if err != nil {
 				return err
 			}
-			id := bo.ID
-			n := &ScreenNotifier{
-				Object:         bo,
-				PauseParticles: d.pauseParticles,
-				PauseSkeleton:  d.pauseSkeleton,
-				local:          d.local,
-			}
-			n.Margin = d.margin
-			n.OnEnter = func() {
-				if sig := s.ScreenSignals; sig != nil {
-					_ = sig.Emit(id, "on_screen.entered", nil)
-				}
-			}
-			n.OnExit = func() {
-				if sig := s.ScreenSignals; sig != nil {
-					_ = sig.Emit(id, "on_screen.exited", nil)
-				}
-			}
-			notifiers = append(notifiers, n)
+			notifiers = append(notifiers, newScreenNotifier(s, bo, d))
 		}
 		for _, c := range bo.Children {
 			if err := buildNotifiers(c); err != nil {
@@ -945,6 +928,11 @@ func (s *BuiltScene) stageUnprefixedObject(
 		return nil
 	}
 	if err := buildNotifiers(rootBO); err != nil {
+		return nil, err
+	}
+
+	remoteTransforms, err := extractSubtreeRemoteTransforms2D(rootBO)
+	if err != nil {
 		return nil, err
 	}
 
@@ -991,8 +979,9 @@ func (s *BuiltScene) stageUnprefixedObject(
 		stagedOccs:   stagedOccs,
 		stagedNavObs: stagedNavObs,
 		hasNav:       hasNav,
-		notifiers:    notifiers,
-		behaviors:    behaviors,
+		notifiers:        notifiers,
+		remoteTransforms: remoteTransforms,
+		behaviors:        behaviors,
 		compPlan:     compPlan,
 		active:       active,
 	}, nil
@@ -1231,6 +1220,18 @@ func (s *BuiltScene) commitStagedObjects(
 			for _, n := range st.notifiers {
 				s.Notifiers = append(s.Notifiers, n)
 				s.notifierByObject[n.Object] = n
+			}
+		}
+		if len(st.remoteTransforms) > 0 {
+			if s.remoteTransformByObject == nil {
+				s.remoteTransformByObject = make(map[*BuiltObject]*BuiltRemoteTransform2D, len(st.remoteTransforms))
+			}
+			for _, rt := range st.remoteTransforms {
+				s.RemoteTransforms2D = append(s.RemoteTransforms2D, rt)
+				s.remoteTransformByObject[rt.Object] = rt
+			}
+			if st.active {
+				s.syncSubtreeRemoteTransforms2D(st.rootBO)
 			}
 		}
 		if len(st.behaviors) > 0 {

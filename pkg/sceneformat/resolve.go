@@ -321,7 +321,7 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 			out.Layers = append(out.Layers, *l)
 			continue
 		}
-		if l.Space != "" || l.Order != 0 || l.Visible != nil || l.Tint != "" || l.Opacity != nil || l.ParallaxX != nil || l.ParallaxY != nil || l.AutoscrollX != 0 || l.AutoscrollY != 0 || l.Scale != nil || l.Rotation != 0 || len(l.VisibilityLayers) > 0 || l.LightMask != nil || l.RepeatX || l.RepeatY || l.RepeatWidth != 0 || l.RepeatHeight != 0 || l.IgnoreCameraZoom || l.IgnoreCameraRotation || l.LimitBeginX != nil || l.LimitBeginY != nil || l.LimitEndX != nil || l.LimitEndY != nil || l.FollowViewport || l.FollowViewportScale != 0 || l.Isolate || l.CacheAsTexture || l.Tilemap != nil {
+		if l.Space != "" || l.Order != 0 || l.Visible != nil || l.Tint != "" || l.Opacity != nil || l.ParallaxX != nil || l.ParallaxY != nil || l.AutoscrollX != 0 || l.AutoscrollY != 0 || l.Scale != nil || l.Rotation != 0 || len(l.VisibilityLayers) > 0 || l.LightMask != nil || l.RepeatX || l.RepeatY || l.RepeatWidth != 0 || l.RepeatHeight != 0 || l.IgnoreCameraZoom || l.IgnoreCameraRotation || l.LimitBeginX != nil || l.LimitBeginY != nil || l.LimitEndX != nil || l.LimitEndY != nil || l.FollowViewport || l.FollowViewportScale != 0 || l.Isolate || l.CacheAsTexture || l.YSort || l.YSortOrigin != 0 || l.Tilemap != nil {
 			return nil, fmt.Errorf("sceneformat: layer %q extends the layer of base scene %q and may only add objects; change the layer under layerOverrides", l.Name, doc.Inherits)
 		}
 		out.Layers[li].Objects = append(out.Layers[li].Objects, l.Objects...)
@@ -562,6 +562,9 @@ func validateSceneRefs(doc *SceneDoc) error {
 		if err := validateLayerAppearance(lp, fmt.Sprintf("layerOverrides %q", name), loTint, lo.Opacity, loAutoX, loAutoY, lo.Scale, loRot, loVis); err != nil {
 			return err
 		}
+		if lo.YSortOrigin != nil && !isFinite(*lo.YSortOrigin) {
+			return fieldErr(at(lp, "ySortOrigin"), "sceneformat: layerOverrides %q has non-finite ySortOrigin", name)
+		}
 		if lo.Tilemap != nil {
 			if err := validateTilemap(doc.Version, at(lp, "tilemap"), fmt.Sprintf("layerOverrides %q tilemap", name), lo.Tilemap, true, doc.Tilemaps, false); err != nil {
 				return err
@@ -684,6 +687,7 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	setPointer(&o.ScaleZ, ov.ScaleZ)
 	setValue(&o.SkewX, ov.SkewX)
 	setValue(&o.SkewY, ov.SkewY)
+	setValue(&o.TopLevel, ov.TopLevel)
 	o.Limits = mergeTransformLimitsOverride(o.Limits, ov.Limits)
 	setValue(&o.Depth, ov.Depth)
 	setValue(&o.Mesh, ov.Mesh)
@@ -751,6 +755,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	}
 
 	setValue(&o.Z, ov.Z)
+	setValue(&o.ZAsRelative, ov.ZAsRelative)
+	setValue(&o.YSort, ov.YSort)
+	setValue(&o.YSortOrigin, ov.YSortOrigin)
 	setPointer(&o.Sprite, ov.Sprite)
 	setValue(&o.Material, ov.Material)
 	setValue(&o.LocalMaterial, ov.LocalMaterial)
@@ -896,6 +903,8 @@ func (lo *LayerOverride) applyTo(l *LayerDoc) {
 	setValue(&l.FollowViewportScale, lo.FollowViewportScale)
 	setValue(&l.Isolate, lo.Isolate)
 	setValue(&l.CacheAsTexture, lo.CacheAsTexture)
+	setValue(&l.YSort, lo.YSort)
+	setValue(&l.YSortOrigin, lo.YSortOrigin)
 	if lo.Tilemap != nil {
 		l.Tilemap = cloneTilemap(lo.Tilemap)
 	}
@@ -999,6 +1008,8 @@ func (doc *SceneDoc) Clone() *SceneDoc {
 			c.FollowViewportScale = clonePtr(lo.FollowViewportScale)
 			c.Isolate = clonePtr(lo.Isolate)
 			c.CacheAsTexture = clonePtr(lo.CacheAsTexture)
+			c.YSort = clonePtr(lo.YSort)
+			c.YSortOrigin = clonePtr(lo.YSortOrigin)
 			c.Tilemap = cloneTilemap(lo.Tilemap)
 			out.LayerOverrides[k] = c
 		}
@@ -1113,6 +1124,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.ScaleZ = clonePtr(ov.ScaleZ)
 		c.SkewX = clonePtr(ov.SkewX)
 		c.SkewY = clonePtr(ov.SkewY)
+		c.TopLevel = clonePtr(ov.TopLevel)
 		c.Limits = cloneTransformLimits(ov.Limits)
 		c.Depth = clonePtr(ov.Depth)
 		c.Mesh = clonePtr(ov.Mesh)
@@ -1148,6 +1160,9 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Graphics2D = ov.Graphics2D.Clone()
 
 		c.Z = clonePtr(ov.Z)
+		c.ZAsRelative = clonePtr(ov.ZAsRelative)
+		c.YSort = clonePtr(ov.YSort)
+		c.YSortOrigin = clonePtr(ov.YSortOrigin)
 		c.Sprite = clonePtr(ov.Sprite)
 		c.Material = clonePtr(ov.Material)
 		c.LocalMaterial = clonePtr(ov.LocalMaterial)
@@ -1217,6 +1232,8 @@ func cloneLayerFields(l *LayerDoc) LayerDoc {
 		FollowViewportScale:  l.FollowViewportScale,
 		Isolate:              l.Isolate,
 		CacheAsTexture:       l.CacheAsTexture,
+		YSort:                l.YSort,
+		YSortOrigin:          l.YSortOrigin,
 		Tilemap:              cloneTilemap(l.Tilemap),
 	}
 }

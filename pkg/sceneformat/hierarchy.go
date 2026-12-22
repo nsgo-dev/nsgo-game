@@ -120,6 +120,7 @@ func SpawnEntitiesWith(doc *SceneDoc, w *entities.World, opts SpawnOptions) (map
 				SkewX:    o.SkewX,
 				SkewY:    o.SkewY,
 				Hidden:   (hidden && parent == nil) || !o.IsVisible(),
+				TopLevel: o.TopLevel,
 			})
 			refs.Set(e, ObjectRef{ID: o.ID, Layer: l.Name, Entity: e})
 			if len(o.Groups) > 0 {

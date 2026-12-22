@@ -572,7 +572,7 @@ func setObjectWorldPosLocal2D(bo *BuiltObject, wx, wy float32) {
 	if bo == nil || bo.Doc == nil {
 		return
 	}
-	if bo.Parent == nil {
+	if bo.Parent == nil || bo.Doc.TopLevel {
 		bo.Doc.X = wx
 		bo.Doc.Y = wy
 		return
@@ -591,7 +591,7 @@ func setObjectWorldRotLocal2D(bo *BuiltObject, wrot float32) {
 	if bo == nil || bo.Doc == nil {
 		return
 	}
-	if bo.Parent == nil {
+	if bo.Parent == nil || bo.Doc.TopLevel {
 		bo.Doc.Rotation = wrot
 		return
 	}
@@ -618,7 +618,7 @@ func (s *BuiltScene) stepPathAgents(dt time.Duration) {
 		}
 		bo := oc.bo
 		pa := &oc.pathAgent
-		if bo.isDead() || bo.Doc == nil || !bo.Active() || !pa.enabled {
+		if bo.isDead() || bo.Doc == nil || !bo.Active() || !pa.enabled || s.onScreenPaused(bo, onScreenPauseControllers) {
 			s.detachPathAgentFromCrowd(pa)
 			continue
 		}

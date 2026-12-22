@@ -131,6 +131,8 @@ func builtinComponentsSchema() *jsonschema.Schema {
 	_ = RegisterVCamComponents(reg)
 	_ = RegisterMapEventComponent(reg)
 	_ = RegisterScriptComponent(reg)
+	_ = RegisterOnScreen(reg)
+	_ = RegisterRemoteTransform2DComponent(reg)
 	s := reg.JSONSchema()
 	s.AdditionalProperties = &jsonschema.Schema{}
 	return s

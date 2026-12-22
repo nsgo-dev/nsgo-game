@@ -137,7 +137,8 @@ wt, _ := h.WorldTransform(turret)
 _ = wt
 ```
 
-- `SetLocal`、`SetPosition`、`SetRotation`、`SetScale`、`SetSkew`、`SetVisible` 以及用 `entities.Set` 写入 `Transform2D`，都会把该实体及其子树标记为脏。通过 `Get` 或存储拿到 `*Transform2D` 并直接修改后，需调用 `h.MarkDirty(e)`。
+- `SetLocal`、`SetPosition`、`SetRotation`、`SetScale`、`SetSkew`、`SetVisible`、`SetTopLevel` 以及用 `entities.Set` 写入 `Transform2D`，都会把该实体及其子树标记为脏。通过 `Get` 或存储拿到 `*Transform2D` 并直接修改后，需调用 `h.MarkDirty(e)`。
+- `Transform2D.TopLevel`（可直接设置或调用 `h.SetTopLevel(e, true)`）会跳过父级矩阵相乘，使实体的世界变换等于自身局部变换，同时保留父子生命周期（`RemoveCascade`）、`WorldVisible` 继承以及保持世界变换的重新挂载/分离语义。
 - 可见性会继承：实体本身或任一祖先隐藏时，`WorldTransform2D.WorldVisible` 为 false。
 - `SetParent(child, parent, keepWorld)` 与 `Detach(child, keepWorld)` 默认保留子节点的局部变换；传入 `keepWorld` 时会重新计算局部变换（含 `SkewX`/`SkewY`），即使在旋转且非均匀缩放的父节点下也能保持精确世界矩阵。若相对变换含非有限值或非零共线轴，会返回 `ErrNotDecomposable` 且不做任何修改；形成环时返回 `ErrCycle`，实体已销毁时返回 `ErrDeadEntity`。
 - 销毁父节点时按层级的 `RemovePolicy`（`SetRemovePolicy`）处理子节点：`RemoveDetach`（默认）分离子节点并保留其局部变换，`RemoveDetachKeepWorld` 分离子节点并保留其世界变换，`RemoveCascade` 销毁整棵子树。`DestroyWithPolicy(e, policy)` 可为单次调用指定策略。

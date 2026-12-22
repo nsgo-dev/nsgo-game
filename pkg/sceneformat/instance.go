@@ -343,25 +343,7 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 			if err != nil {
 				return err
 			}
-			id := bo.ID
-			n := &ScreenNotifier{
-				Object:         bo,
-				PauseParticles: d.pauseParticles,
-				PauseSkeleton:  d.pauseSkeleton,
-				local:          d.local,
-			}
-			n.Margin = d.margin
-			n.OnEnter = func() {
-				if sig := s.ScreenSignals; sig != nil {
-					_ = sig.Emit(id, "on_screen.entered", nil)
-				}
-			}
-			n.OnExit = func() {
-				if sig := s.ScreenSignals; sig != nil {
-					_ = sig.Emit(id, "on_screen.exited", nil)
-				}
-			}
-			notifiers = append(notifiers, n)
+			notifiers = append(notifiers, newScreenNotifier(s, bo, d))
 		}
 		for _, c := range bo.Children {
 			if err := buildNotifiers(c); err != nil {
@@ -371,6 +353,12 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 		return nil
 	}
 	if err := buildNotifiers(rootBO); err != nil {
+		return nil, err
+	}
+
+	// Validate and pre-build remote_transform2d components.
+	remoteTransforms, err := extractSubtreeRemoteTransforms2D(rootBO)
+	if err != nil {
 		return nil, err
 	}
 
@@ -620,6 +608,16 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 			s.Notifiers = append(s.Notifiers, n)
 			s.notifierByObject[n.Object] = n
 		}
+	}
+	if len(remoteTransforms) > 0 {
+		if s.remoteTransformByObject == nil {
+			s.remoteTransformByObject = make(map[*BuiltObject]*BuiltRemoteTransform2D, len(remoteTransforms))
+		}
+		for _, rt := range remoteTransforms {
+			s.RemoteTransforms2D = append(s.RemoteTransforms2D, rt)
+			s.remoteTransformByObject[rt.Object] = rt
+		}
+		s.syncSubtreeRemoteTransforms2D(rootBO)
 	}
 
 	if len(behaviors) > 0 {
@@ -900,9 +898,17 @@ func (s *BuiltScene) teardownSubtree(bo *BuiltObject, layer *BuiltLayer, keepChi
 
 	s.materialed = removeBuiltObjectCompact(s.materialed, bo)
 
+	delete(s.onScreenPhysics, bo)
 	if n := s.notifierByObject[bo]; n != nil {
 		delete(s.notifierByObject, bo)
 		s.Notifiers = removeNotifierCompact(s.Notifiers, n)
+		if n.PausePhysics {
+			s.syncOnScreenPhysics()
+		}
+	}
+	if rt := s.remoteTransformByObject[bo]; rt != nil {
+		delete(s.remoteTransformByObject, bo)
+		s.RemoteTransforms2D = removeRemoteTransformCompact(s.RemoteTransforms2D, rt)
 	}
 
 	if ob := s.behaviorByID[id]; ob != nil {
@@ -1665,9 +1671,10 @@ func buildSubtreeObject(
 		CanvasGroup:    od.CanvasGroup.Clone(),
 		BackBufferCopy: od.BackBufferCopy.Clone(),
 	}
-	if parent != nil {
+	if parent != nil && !od.TopLevel {
 		bo.World = parent.World.Mul(bo.World)
 	}
+	z := bo.computeWorldZ()
 	if err := bo.computeAppearance(parent, od, visTable); err != nil {
 		return nil, objectErr(bl.Name, od.ID, err)
 	}
@@ -1703,7 +1710,7 @@ func buildSubtreeObject(
 			return nil, objectFieldErr(bl.Name, od.ID, &missingFrameError{atlas: od.Sprite.Atlas, frame: od.Sprite.Frame}, "sprite", "frame")
 		}
 		sp := sprite.NewSprite(frame)
-		if parent == nil {
+		if parent == nil || od.TopLevel {
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
 			sp.SkewX, sp.SkewY = od.SkewX, od.SkewY
 		} else {
@@ -1713,11 +1720,11 @@ func buildSubtreeObject(
 		sp.OriginY = od.OriginY
 		sp.FlipX = od.FlipX
 		sp.FlipY = od.FlipY
-		sp.Z = od.Z
+		sp.Z = z
 		bo.Atlas = atlas
 		bo.Sprite = &sp
 		bo.syncSpriteAppearance()
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: sp.Z, sprite: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, sprite: bo})
 	}
 	if od.Particles != nil {
 		cfg, err := g.getParticles(od.Particles.File)
@@ -1739,8 +1746,8 @@ func buildSubtreeObject(
 		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
 		em.X, em.Y = wx, wy
 		em.Rotation = wrot + cfg.Rotation
-		if od.Z != 0 {
-			em.Z = od.Z
+		if z != 0 {
+			em.Z = z
 		}
 		bo.Emitter = em
 		bo.emitterBaseRot = cfg.Rotation
@@ -1753,37 +1760,37 @@ func buildSubtreeObject(
 		return nil, err
 	}
 	if bo.Skeleton != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, skel: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, skel: bo})
 	}
 	if err := buildObjectMesh2D(bl, bo, resolver); err != nil {
 		return nil, err
 	}
 	if bo.Polygon != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, poly: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, poly: bo})
 	}
 	if bo.Line != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, line: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, line: bo})
 	}
 	if err := buildObjectTilingAndNineSlice(bl, bo, resolver, g.getAtlas); err != nil {
 		return nil, err
 	}
 	if bo.TilingSprite != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, tiling: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, tiling: bo})
 	}
 	if bo.NineSlice != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, nineSlice: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, nineSlice: bo})
 	}
 	if err := buildObjectGraphics2D(bl, bo); err != nil {
 		return nil, err
 	}
 	if bo.Graphics != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, graphics: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, graphics: bo})
 	}
 	if bo.Material != nil {
 		bo.syncMaterial()
 	}
 	if bo.BackBufferCopy != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, backBuffer: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: z, backBuffer: bo})
 	}
 	localObjs[od.ID] = bo
 	for i := range od.Children {
@@ -1803,7 +1810,7 @@ func buildSubtreeObject(
 				owner.clipOwner = bo
 			}
 		}
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, clipChildren: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: z, clipChildren: bo})
 	}
 	if bo.CanvasGroup != nil {
 		_, _, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
@@ -1813,7 +1820,7 @@ func buildSubtreeObject(
 				owner.cgOwner = bo
 			}
 		}
-		*drawables = append(*drawables, layerDrawable{z: od.Z, canvasGroup: bo})
+		*drawables = append(*drawables, layerDrawable{z: z, canvasGroup: bo})
 	}
 	return bo, nil
 }
@@ -1912,6 +1919,7 @@ func createSubtreeEntities(
 			SkewX:    o.SkewX,
 			SkewY:    o.SkewY,
 			Hidden:   (hidden && bo == root && pEnt == entities.Zero) || !o.IsVisible(),
+			TopLevel: o.TopLevel,
 		})
 		refs.Set(e, ObjectRef{ID: o.ID, Layer: bl.Name, Entity: e})
 		if len(o.Groups) > 0 {
@@ -2986,6 +2994,10 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 		d.FlipX, d.FlipY = tpl.FlipX, tpl.FlipY
 		d.Alpha = tpl.Alpha
 		d.Z = tpl.Z
+		d.TopLevel = tpl.TopLevel
+		d.ZAsRelative = tpl.ZAsRelative
+		d.YSort = tpl.YSort
+		d.YSortOrigin = tpl.YSortOrigin
 		d.Children = slot.childBufs[i]
 		pIdx := p.nodes[i].parentIdx
 		slot.bos[i].Parent = slot.bos[pIdx]
@@ -3025,15 +3037,16 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 		od := bo.Doc
 		slot.allDocs[i] = od
 		bo.World = od.LocalTransform()
-		if bo.Parent != nil {
+		if bo.Parent != nil && !od.TopLevel {
 			bo.World = bo.Parent.World.Mul(bo.World)
 		}
+		z := bo.computeWorldZ()
 		_ = bo.computeAppearance(bo.Parent, od, s.visTable)
 		if bo.Sprite != nil {
 			sp := bo.Sprite
 			node := &p.nodes[i]
 			sp.Frame = node.frame
-			if bo.Parent == nil {
+			if bo.Parent == nil || od.TopLevel {
 				sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
 				sp.SkewX, sp.SkewY = od.SkewX, od.SkewY
 			} else {
@@ -3041,12 +3054,12 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 			}
 			sp.OriginX, sp.OriginY = od.OriginX, od.OriginY
 			sp.FlipX, sp.FlipY = od.FlipX, od.FlipY
-			sp.Z = od.Z
+			sp.Z = z
 			bo.syncSpriteAppearance()
 			if bo.Material != nil {
 				s.materialed = append(s.materialed, bo)
 			}
-			bl.insertDrawable(layerDrawable{z: sp.Z, sprite: bo})
+			bl.insertDrawable(layerDrawable{z: z, sprite: bo})
 		}
 		if l := slot.lights[i]; l != nil {
 			node := &p.nodes[i]
@@ -3164,6 +3177,7 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 				SkewX:    o.SkewX,
 				SkewY:    o.SkewY,
 				Hidden:   hidden && i == 0 && pEnt == entities.Zero,
+				TopLevel: o.TopLevel,
 			})
 			refs.Set(e, ObjectRef{ID: o.ID, Layer: bl.Name, Entity: e})
 			if len(o.Groups) > 0 {

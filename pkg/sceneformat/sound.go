@@ -1836,6 +1836,15 @@ func (s *BuiltScene) UpdateSounds(listener sound.Listener2D, dt time.Duration) {
 			}
 			continue
 		}
+		if s.onScreenPaused(em.Object, onScreenPauseSound) {
+			em.hasPrevPos = false
+			em.vel = math2d.Vec2{}
+			if em.pb != nil {
+				em.pb.Stop()
+				em.pb = nil
+			}
+			continue
+		}
 		em.updateWithOcclusion(listener, dt, s.SoundOcclusion2D, true)
 	}
 	if s.SoundZones != nil {

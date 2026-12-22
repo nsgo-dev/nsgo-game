@@ -673,6 +673,11 @@ func (l *BuiltLayer) drawWithModulateScopeFilteredZ(d *core.Drawing, view *tilem
 	}
 	modActive := tinted || alpha < 1
 
+	if l.needsYSort() {
+		l.drawYSorted(d, view, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted, modActive, lightFilter != lightFilterUnlitOnly, hasZ, targetZ)
+		return
+	}
+
 	if hasZ {
 		drawTilemaps := lightFilter != lightFilterUnlitOnly
 		if drawTilemaps {
@@ -830,6 +835,10 @@ func suppressCulledSprites(objs []*BuiltObject, cullMask uint32, lightFilter obj
 }
 
 func (l *BuiltLayer) drawUnmodulatedContent(d *core.Drawing, view *tilemap.Camera, sceneScope *core.Scope, cullMask uint32, lightFilter objectLightFilter) {
+	if l.needsYSort() {
+		l.drawYSorted(d, view, sceneScope, cullMask, lightFilter, 0, 1, false, false, lightFilter != lightFilterUnlitOnly, false, 0)
+		return
+	}
 	if restore := suppressCulledSprites(l.Objects, cullMask, lightFilter); restore != nil {
 		defer restore()
 	}
@@ -1045,6 +1054,10 @@ func (l *BuiltLayer) drawObjectsWithCullFiltered(d *core.Drawing, cullMask uint3
 }
 
 func (l *BuiltLayer) drawObjectsWithCullScopeFiltered(d *core.Drawing, sceneScope *core.Scope, cullMask uint32, lightFilter objectLightFilter, tintRGB core.Color, alpha float32, tinted bool) {
+	if l.needsYSort() {
+		l.drawYSorted(d, nil, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted, tinted || alpha < 1, false, false, 0)
+		return
+	}
 	if len(l.drawItems) > 0 {
 		drawBuiltItems(d, l.drawItems, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 		return
@@ -1305,6 +1318,12 @@ func (s *BuiltScene) hitTestDetailed(x, y float32) []builtHit {
 			type indexed struct {
 				bo  *BuiltObject
 				idx int
+				key ysortKey
+			}
+			useYSort := layer.needsYSort()
+			var orderByObj map[*BuiltObject]int
+			if useYSort {
+				orderByObj = layer.indexTreeOrder()
 			}
 			var layerHits []indexed
 			var visitedBuf [32]*BuiltObject
@@ -1352,7 +1371,11 @@ func (s *BuiltScene) hitTestDetailed(x, y float32) []builtHit {
 						parentHit := visibilityMatches(bo.VisibilityLayers, s.CullMask) &&
 							builtObjectContainsWithScene(s, bo, tileLX, tileLY)
 						if clipMode == ClipChildrenAndDraw && bo.EventMode != scene.EventPassive && (seenInLayer == nil || !seenInLayer[bo]) && parentHit {
-							layerHits = append(layerHits, indexed{bo: bo, idx: idx})
+							var k ysortKey
+							if useYSort {
+								k = layer.objectYSortKey(bo, idx, orderByObj)
+							}
+							layerHits = append(layerHits, indexed{bo: bo, idx: idx, key: k})
 						}
 						if parentHit {
 							walk(bo.Children)
@@ -1362,33 +1385,37 @@ func (s *BuiltScene) hitTestDetailed(x, y float32) []builtHit {
 					if bo.EventMode != scene.EventPassive && (seenInLayer == nil || !seenInLayer[bo]) &&
 						visibilityMatches(bo.VisibilityLayers, s.CullMask) &&
 						builtObjectContainsWithScene(s, bo, tileLX, tileLY) {
-						layerHits = append(layerHits, indexed{bo: bo, idx: idx})
+						var k ysortKey
+						if useYSort {
+							k = layer.objectYSortKey(bo, idx, orderByObj)
+						}
+						layerHits = append(layerHits, indexed{bo: bo, idx: idx, key: k})
 					}
 					walk(bo.Children)
 				}
 			}
 			walk(layer.Objects)
 			if len(layerHits) > 1 {
-				// Sort topmost first: highest Z, ties broken by later in depth-first document order.
-				slices.SortFunc(layerHits, func(a, b indexed) int {
-					var az, bz int
-					if a.bo.Doc != nil {
-						az = a.bo.Doc.Z
-					}
-					if b.bo.Doc != nil {
-						bz = b.bo.Doc.Z
-					}
-					if az != bz {
-						if az > bz {
+				// Sort topmost first: exact reverse of the layer's draw order.
+				if useYSort {
+					slices.SortFunc(layerHits, func(a, b indexed) int {
+						return -compareYSortKey(a.key, b.key)
+					})
+				} else {
+					slices.SortFunc(layerHits, func(a, b indexed) int {
+						az, bz := a.bo.WorldZ, b.bo.WorldZ
+						if az != bz {
+							if az > bz {
+								return -1
+							}
+							return 1
+						}
+						if a.idx > b.idx {
 							return -1
 						}
 						return 1
-					}
-					if a.idx > b.idx {
-						return -1
-					}
-					return 1
-				})
+					})
+				}
 			}
 			for _, it := range layerHits {
 				if seenInLayer != nil {

@@ -35,6 +35,10 @@ type Transform2D struct {
 	SkewX    float32 `json:"skewX,omitempty"`
 	SkewY    float32 `json:"skewY,omitempty"`
 	Hidden   bool    `json:"hidden,omitempty"`
+	// TopLevel detaches this entity's world transform from its parent's transform matrix so
+	// WorldTransform2D equals the local Transform2D while keeping parent-child tree lifetime
+	// and WorldVisible inheritance intact.
+	TopLevel bool `json:"topLevel,omitempty"`
 }
 
 // IdentityTransform2D returns a visible Transform2D at (0, 0) with zero rotation and unit scale (1, 1).
@@ -281,16 +285,34 @@ func (h *Hierarchy2D) SetParent(child, parent Entity, keepWorld bool) error {
 
 	if keepWorld {
 		cw, _ := h.resolveWorld(child)
-		pw, _ := h.resolveWorld(parent)
-		var hidden bool
+		var hidden, topLevel bool
 		if lp, ok := h.localStore.Get(child); ok {
 			hidden = lp.Hidden
+			topLevel = lp.TopLevel
 		}
-		rel, ok := relativeTransform(pw, cw, hidden)
-		if !ok {
-			return ErrNotDecomposable
+		if topLevel {
+			if !isFiniteMatrix(cw.Matrix) {
+				return ErrNotDecomposable
+			}
+			h.localStore.Set(child, Transform2D{
+				X:        cw.X,
+				Y:        cw.Y,
+				Rotation: cw.Rotation,
+				ScaleX:   cw.ScaleX,
+				ScaleY:   cw.ScaleY,
+				SkewX:    cw.SkewX,
+				SkewY:    cw.SkewY,
+				Hidden:   hidden,
+				TopLevel: true,
+			})
+		} else {
+			pw, _ := h.resolveWorld(parent)
+			rel, ok := relativeTransform(pw, cw, hidden)
+			if !ok {
+				return ErrNotDecomposable
+			}
+			h.localStore.Set(child, rel)
 		}
-		h.localStore.Set(child, rel)
 	}
 
 	h.unlinkFromParent(child)
@@ -312,9 +334,10 @@ func (h *Hierarchy2D) Detach(child Entity, keepWorld bool) {
 	}
 	if keepWorld {
 		if cw, ok := h.resolveWorld(child); ok {
-			var hidden bool
+			var hidden, topLevel bool
 			if lp, has := h.localStore.Get(child); has {
 				hidden = lp.Hidden
+				topLevel = lp.TopLevel
 			}
 			h.localStore.Set(child, Transform2D{
 				X:        cw.X,
@@ -325,6 +348,7 @@ func (h *Hierarchy2D) Detach(child Entity, keepWorld bool) {
 				SkewX:    cw.SkewX,
 				SkewY:    cw.SkewY,
 				Hidden:   hidden,
+				TopLevel: topLevel,
 			})
 		}
 	}
@@ -681,6 +705,25 @@ func (h *Hierarchy2D) SetVisible(e Entity, visible bool) {
 	h.markDirty(e)
 }
 
+// SetTopLevel updates e's local TopLevel flag and marks e and its descendants dirty.
+// When topLevel is true, e's WorldTransform2D equals its local Transform2D without multiplying
+// by its parent's matrix, while still keeping parent-child lifetime and WorldVisible inheritance.
+// If e does not yet have a Transform2D, IdentityTransform2D with the given TopLevel is attached.
+func (h *Hierarchy2D) SetTopLevel(e Entity, topLevel bool) {
+	if h == nil || h.world == nil || h.world.forbidParallelMutation("Hierarchy2D.SetTopLevel") || h.world.disposed || !h.world.Alive(e) {
+		return
+	}
+	h.ensureNode(e)
+	if lp, ok := h.localStore.Get(e); ok {
+		lp.TopLevel = topLevel
+	} else {
+		t := IdentityTransform2D()
+		t.TopLevel = topLevel
+		h.localStore.Set(e, t)
+	}
+	h.markDirty(e)
+}
+
 // MarkDirty marks e and all of its descendants as needing world-transform recomputation.
 // Call MarkDirty after mutating a *Transform2D pointer obtained directly from Store[Transform2D].
 func (h *Hierarchy2D) MarkDirty(e Entity) {
@@ -911,6 +954,7 @@ func (h *Hierarchy2D) prepareRemove(e Entity, policy RemovePolicy) {
 				SkewX:    cw.SkewX,
 				SkewY:    cw.SkewY,
 				Hidden:   chLocal.Hidden,
+				TopLevel: chLocal.TopLevel,
 			})
 		}
 
@@ -1135,7 +1179,11 @@ func (h *Hierarchy2D) resolveWorld(e Entity) (WorldTransform2D, bool) {
 }
 
 func (h *Hierarchy2D) computeWorldValue(local Transform2D, parentWT WorldTransform2D, hasParent bool) WorldTransform2D {
-	if !hasParent {
+	if !hasParent || local.TopLevel {
+		vis := !local.Hidden
+		if hasParent {
+			vis = parentWT.WorldVisible && !local.Hidden
+		}
 		return WorldTransform2D{
 			X:            local.X,
 			Y:            local.Y,
@@ -1145,7 +1193,7 @@ func (h *Hierarchy2D) computeWorldValue(local Transform2D, parentWT WorldTransfo
 			SkewX:        local.SkewX,
 			SkewY:        local.SkewY,
 			Matrix:       local.Matrix(),
-			WorldVisible: !local.Hidden,
+			WorldVisible: vis,
 		}
 	}
 	wm := mulAffine(parentWT.Matrix, local.Matrix())

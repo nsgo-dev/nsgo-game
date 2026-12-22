@@ -62,13 +62,12 @@ func TestOnScreenComponentParseAndDefaults(t *testing.T) {
 	}
 
 	// A bad pause value and an unknown field are refused.
-	bad := strings.Replace(onScreenSceneYAML, "pause: [particles]", "pause: [physics]", 1)
-	doc, err = sceneformat.ParseWith([]byte(bad), sceneformat.ParseOptions{File: "test.scene.yaml", Components: reg})
-	if err != nil {
+	bad := strings.Replace(onScreenSceneYAML, "pause: [particles]", "pause: [bogus]", 1)
+	if _, err := sceneformat.ParseWith([]byte(bad), sceneformat.ParseOptions{File: "test.scene.yaml", Components: reg}); err == nil || !strings.Contains(err.Error(), `"bogus"`) {
 		t.Fatalf("ParseWith bad pause: %v", err)
 	}
-	if _, err := sceneformat.Build(doc, nil); err == nil || !strings.Contains(err.Error(), `"physics"`) {
-		t.Fatalf("Build with pause [physics]: %v", err)
+	if _, err := sceneformat.Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), `"bogus"`) {
+		t.Fatalf("Parse bad pause: %v", err)
 	}
 	unknown := strings.Replace(onScreenSceneYAML, "margin: 32", "margn: 32", 1)
 	if _, err := sceneformat.ParseWith([]byte(unknown), sceneformat.ParseOptions{File: "test.scene.yaml", Components: reg}); err == nil || !strings.Contains(err.Error(), "unknown field") {
