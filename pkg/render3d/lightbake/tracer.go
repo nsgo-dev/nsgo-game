@@ -188,7 +188,7 @@ type StaticLight struct {
 	Radius float32
 	// Spread is the full angle in radians, in [0, pi], of the cone around Direction that each point of an area light emits into (area only); 0 means pi, the whole half-space in front of the light. Radiance inside the cone does not change, so a narrower spread shrinks the lit area and lowers the total power.
 	Spread float32
-	// LightMask is the bitmask of render layers (StaticMesh.Layer) the light illuminates, and ShadowMask that of the layers that cast shadows from it; 0 means all layers. A surface outside LightMask gets no light from it directly, by reflection of the light's own shape or as a caustic, but still gets what other surfaces bounce; a mesh outside ShadowMask is still lit and still bounces and refracts light. RenderCamera only: bakes light and shadow every layer.
+	// LightMask is the bitmask of render layers (StaticMesh.Layer) the light illuminates, and ShadowMask that of the layers that cast shadows from it; 0 means all layers. A surface outside LightMask gets no light from it directly, does not show the light's own shape and focuses no caustic from it, but still gets what other surfaces bounce, reflect or refract; a mesh outside ShadowMask is still lit and still bounces and refracts light. RenderCamera only: bakes light and shadow every layer.
 	LightMask, ShadowMask uint32
 }
 

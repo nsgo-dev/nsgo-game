@@ -812,7 +812,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	}
 	pathDist := hit.T
 	specularBounces := 0
-	// straight and glass follow a photon that has only refracted, and the layers it refracted through, to drop it where shadow rays that ignore that glass already carry its light.
+	// straight and glass follow a photon that has only refracted, and the layers it refracted through, to drop it where shadow rays or photons that ignore that glass already carry its light.
 	straight, glass := true, uint32(0)
 
 	for {
@@ -1073,7 +1073,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			}
 			rt.depositUnshadowed(out, r, end, flux, pathDist, lRange)
 		}
-		if !ok {
+		if !ok || rt.causticCarried(job.lightIdx, tgt.matIdx, &nextHit, straight, glass) {
 			return
 		}
 		hit = nextHit
