@@ -126,10 +126,12 @@ type cameraMaps struct {
 	base, mr, normal, emissive, occl, transmit *cameraTex
 	// sheenColor, sheenRough, ssAmount, ssColor and thickness scale the sheen and subsurface lobes (see Material.SheenColorTexture and the textures after it).
 	sheenColor, sheenRough, ssAmount, ssColor, thickness *cameraTex
-	normalScale, occlusionStrength                       float32
-	alphaMode                                            render3d.AlphaMode
-	alpha, alphaCutoff                                   float32
-	hasTextures, hasAlpha, flipsU, flipsV                bool
+	// specular and specularColor scale the specular inputs (see Material.SpecularTexture).
+	specular, specularColor               *cameraTex
+	normalScale, occlusionStrength        float32
+	alphaMode                             render3d.AlphaMode
+	alpha, alphaCutoff                    float32
+	hasTextures, hasAlpha, flipsU, flipsV bool
 	// effect is set for a lighter, multiply or screen blend (see Material.Blend).
 	effect bool
 	// vertexColors multiplies the base color and alpha by the mesh's interpolated LinearColors.
@@ -191,7 +193,11 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 			cm.thickness = decode(m.ThicknessTexture, false, m.Samplers.Thickness)
 		}
 	}
-	lobeMaps := cm.sheenColor != nil || cm.sheenRough != nil || cm.ssAmount != nil || cm.ssColor != nil || cm.thickness != nil
+	if m.Specular.Enabled && !m.Unlit {
+		cm.specular = decode(m.SpecularTexture, false, m.Samplers.Specular)
+		cm.specularColor = decode(m.SpecularColorTexture, true, m.Samplers.SpecularColor)
+	}
+	lobeMaps := cm.specular != nil || cm.specularColor != nil || cm.sheenColor != nil || cm.sheenRough != nil || cm.ssAmount != nil || cm.ssColor != nil || cm.thickness != nil
 	cm.vertexColors = vertexColors
 	cm.triplanar = m.Triplanar
 	if cm.triplanar {
@@ -589,6 +595,7 @@ type shadingPoint struct {
 	metallic, roughness float32
 	transmission        float32
 	occlusion           float32
+	specular            MaterialSpecular
 	sheen               render3d.SheenFeature
 	subsurface          render3d.SubsurfaceFeature
 	thicknessScale      float32 // ThicknessTexture sample multiplier (1 when untextured)
@@ -599,7 +606,7 @@ type shadingPoint struct {
 // shade returns the textured shading inputs of hit, whose interpolated normal facing the viewer is n, on the triangle tri the ray r reached.
 func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) shadingPoint {
 	mat := &rt.materials[hit.MatIdx]
-	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1, sheen: mat.Sheen, subsurface: mat.Subsurface, thicknessScale: 1}
+	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1, specular: mat.Specular, sheen: mat.Sheen, subsurface: mat.Subsurface, thicknessScale: 1}
 	cm := rt.mapsFor(hit.MatIdx)
 	if cm == nil || !cm.hasTextures {
 		sp.base = rt.texturedBase(hit, tri, &sp.tc)
@@ -625,6 +632,7 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 	if cm.transmit != nil {
 		sp.transmission *= tc.sample(cm.transmit).X
 	}
+	sp.specular = cm.scaleSpecular(sp.specular, tc)
 	if cm.sheenColor != nil {
 		c := tc.sample(cm.sheenColor)
 		sp.sheen.Color = [3]float32{sp.sheen.Color[0] * c.X, sp.sheen.Color[1] * c.Y, sp.sheen.Color[2] * c.Z}

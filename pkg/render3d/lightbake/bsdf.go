@@ -16,7 +16,8 @@ type surface struct {
 	alpha   float32 // base GGX alpha, roughness squared as in render3d.EvaluatePBR
 	ccAlpha float32 // clearcoat GGX alpha
 	f0      math3d.Vec3
-	ccAtten float32 // 1 - clearcoat * F_coat(n.v): the share of light the coat lets through to the base
+	spec    specularFresnel // set when Material.Specular changes the Fresnel term f0 and f90 = 1 describe
+	ccAtten float32         // 1 - clearcoat * F_coat(n.v): the share of light the coat lets through to the base
 	// ss is the subsurface lobe's albedo, Subsurface.Amount of the base color the rasterizer leaves to diffuse light, tinted by Subsurface.Color; ssWrap is its wrap width, or -1 for a thin surface, as render3d.SubsurfaceWrap returns it for the curvature at the hit. When randomWalkSub is true, ss holds the clamped target diffuse albedo and ssEntry is the entry transmission share (1 - F) * ccAtten * amount * (1 - metal) * (1 - tr).
 	ss            math3d.Vec3
 	ssWrap        float32
@@ -60,19 +61,23 @@ func newSurfaceWithSubsurface(m *Material, base math3d.Vec3, ndotv float32, rand
 	s.f0 = math3d.Vec3{X: f0d + (base.X-f0d)*metal, Y: f0d + (base.Y-f0d)*metal, Z: f0d + (base.Z-f0d)*metal}
 	ndotv = math3d.Clamp(ndotv, 1e-4, 1)
 	fv := luminance(schlick(s.f0, ndotv))
+	taken := fv // what the specular lobe keeps from the base
+	if m.Specular.active() {
+		fv, taken = s.tintSpecular(m.Specular, m.IOR, ndotv)
+	}
 	ccF := cc * schlickScalar(0.04, ndotv)
 	s.ccAtten = 1 - ccF
 	baseLum := max(luminance(base), 0)
 	wSpec := fv * s.ccAtten
-	wDiff := (1 - metal) * (1 - tr) * baseLum * (1 - fv) * s.ccAtten
-	wTrans := (1 - metal) * tr * baseLum * (1 - fv) * s.ccAtten
+	wDiff := (1 - metal) * (1 - tr) * baseLum * (1 - taken) * s.ccAtten
+	wTrans := (1 - metal) * tr * baseLum * (1 - taken) * s.ccAtten
 	wCoat := ccF
 	var wSub float32
 	if a := unitOrZero(m.Subsurface.Amount); a > 0 {
 		if randomWalkSub {
 			s.randomWalkSub = true
 			s.ss = math3d.Vec3{X: unitOrZero(base.X), Y: unitOrZero(base.Y), Z: unitOrZero(base.Z)}
-			s.ssEntry = a * (1 - metal) * (1 - tr) * (1 - fv) * s.ccAtten
+			s.ssEntry = a * (1 - metal) * (1 - tr) * (1 - taken) * s.ccAtten
 			wDiff *= 1 - a
 			wSub = s.ssEntry * max(luminance(s.ss), 0)
 		} else {
@@ -199,7 +204,13 @@ func (s *surface) evalReflect(n, v, l math3d.Vec3) math3d.Vec3 {
 		return math3d.Vec3{}
 	}
 	if s.matte {
+		if s.spec.on {
+			return s.evalSpecular(n, v, l, false)
+		}
 		return s.evalMatte(n, v, l)
+	}
+	if s.spec.on {
+		return s.evalSpecular(n, v, l, true)
 	}
 	return render3d.EvaluatePBR(n, v, l, s.pbr)
 }
@@ -257,6 +268,9 @@ func (s *surface) sampleReflect(n, v math3d.Vec3, u0, u1, u2 float32) (l math3d.
 func (s *surface) transmissionWeight(v, h math3d.Vec3) math3d.Vec3 {
 	k := (1 - s.pbr.Metallic) * s.pbr.Transmission * s.ccAtten
 	f := schlick(s.f0, math3d.Clamp(v.Dot(h), 0, 1))
+	if s.spec.on {
+		f = s.takenFresnel(math3d.Clamp(v.Dot(h), 0, 1))
+	}
 	b := s.pbr.BaseColor
 	return math3d.Vec3{X: (1 - f.X) * k * b.X, Y: (1 - f.Y) * k * b.Y, Z: (1 - f.Z) * k * b.Z}
 }

@@ -132,12 +132,12 @@ func (ms *microsurface) diffuseCos(l math3d.Vec3) float32 {
 func (ms *microsurface) evalCos(l math3d.Vec3) math3d.Vec3 {
 	var out math3d.Vec3
 	if c := ms.diffuseCos(l); c > 0 {
-		d, _ := pbrLobes(ms.nd, ms.v, l, &ms.sp.pbr)
+		d, _ := ms.sp.lobes(ms.nd, ms.v, l)
 		out = d.Scale(c)
 	}
 	ms.paths(l, func(s *surface, vi, lo math3d.Vec3, p float32) {
 		if c := ms.wp.Dot(lo); c > 0 {
-			_, g := pbrLobes(ms.wp, vi, lo, &s.pbr)
+			_, g := s.lobes(ms.wp, vi, lo)
 			out = out.Add(g.Scale(c * p))
 		}
 	})
@@ -162,7 +162,7 @@ func (ms *microsurface) sample(pos, fn math3d.Vec3, ior, occlusion float32, rng 
 		if ms.diffuseCos(l) <= 0 {
 			return fail()
 		}
-		d, _ := pbrLobes(ms.nd, ms.v, l, &ms.sp.pbr)
+		d, _ := ms.sp.lobes(ms.nd, ms.v, l)
 		return Ray{Origin: pos.Add(fn.Scale(rayNormalBias)), Dir: l}, d.Scale(math.Pi / ms.pDiffuse * occlusion), ms.pdf(l), true, true
 	}
 	s, vi := &ms.sp, ms.v
@@ -197,7 +197,7 @@ func (ms *microsurface) sample(pos, fn math3d.Vec3, ior, occlusion float32, rng 
 		if !(pdf > 0) {
 			return fail()
 		}
-		_, gl := pbrLobes(ms.wp, vi, l, &s.pbr)
+		_, gl := s.lobes(ms.wp, vi, l)
 		w = mulVec3(w, gl.Scale(c/pdf))
 		// Leaving wp, l heads into the tangent facet when l.wt < 0, and always does when it heads down.
 		if l.Dot(ms.ng) > 0 {
@@ -265,7 +265,7 @@ func (ms *microsurface) walk(rng *texelRNG, buf *[maxMicrosurfaceBounces]walkVer
 		if !(pdf > 0) {
 			break
 		}
-		_, gl := pbrLobes(ms.wp, vi, l, &s.pbr)
+		_, gl := s.lobes(ms.wp, vi, l)
 		w = mulVec3(w, gl.Scale(c/pdf))
 		if w.X < 1e-4 && w.Y < 1e-4 && w.Z < 1e-4 {
 			break
@@ -293,11 +293,11 @@ func (ms *microsurface) walkEvalCos(verts []walkVertex, l math3d.Vec3) math3d.Ve
 	for i := range verts {
 		wv := &verts[i]
 		if c := ms.wp.Dot(l); esc > 0 && c > 0 {
-			_, g := pbrLobes(ms.wp, wv.vi, l, &ms.sp.pbr)
+			_, g := ms.sp.lobes(ms.wp, wv.vi, l)
 			out = out.Add(mulVec3(wv.w, g.Scale(c*esc)))
 		}
 		if c := ms.wp.Dot(lt); trapped > 0 && c > 0 {
-			_, g := pbrLobes(ms.wp, wv.vi, lt, &ms.sp.pbr)
+			_, g := ms.sp.lobes(ms.wp, wv.vi, lt)
 			out = out.Add(mulVec3(wv.w, g.Scale(c*trapped)))
 		}
 	}

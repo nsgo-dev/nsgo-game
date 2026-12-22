@@ -25,6 +25,9 @@ type Material struct {
 	Transmission float32
 	// IOR is the dielectric index of refraction; 0 uses render3d.DefaultMaterialIOR (1.5).
 	IOR float32
+	// Specular scales and tints the dielectric reflection IOR gives, as KHR_materials_specular does, and the diffuse and transmitted light keeps what the reflection no longer takes; the zero value leaves both as they are. SpecularTexture is an optional linear image whose alpha multiplies Specular.Factor, and SpecularColorTexture an optional sRGB image whose RGB multiplies Specular.Color, as glTF's specularTexture and specularColorTexture; they need Specular.Enabled. Metals ignore all three. RenderCamera only.
+	Specular                              MaterialSpecular
+	SpecularTexture, SpecularColorTexture image.Image
 	// AttenuationDistance is the world-space distance over which light traveling inside a transmissive solid attenuates to AttenuationColor by Beer-Lambert absorption; 0 disables volume absorption. RenderCamera only.
 	AttenuationDistance float32
 	// AttenuationColor is the linear RGB transmittance reached at AttenuationDistance (channels in (0, 1]); a zero vector disables volume absorption. RenderCamera only.
@@ -102,6 +105,7 @@ type Material struct {
 type TextureSamplers struct {
 	BaseColor, MetallicRoughness, Normal, Emissive, Occlusion, Transmission *render3d.SamplerOptions
 	SheenColor, SheenRoughness, Subsurface, SubsurfaceColor, Thickness      *render3d.SamplerOptions
+	Specular, SpecularColor                                                 *render3d.SamplerOptions
 }
 
 var (

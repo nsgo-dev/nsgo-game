@@ -145,7 +145,8 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 		}
 		cosI := math3d.Clamp(float32(math.Abs(float64(n.Dot(r.Dir)))), 0, 1)
 		ior := effectiveIOR(mat.IOR)
-		oneMinusF := max(1-fresnelDielectric(cosI, ior), 0)
+		reflects, _ := rt.specularAt(&hit, tri).boundary(cosI, ior, ior)
+		oneMinusF := max(1-reflects, 0)
 		cc := unitOrZero(mat.Clearcoat)
 		ccAtten := 1 - cc*schlickScalar(0.04, cosI)
 
@@ -840,11 +841,13 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			ior := effectiveIOR(mat.IOR)
 			invIOR := float32(1.0 / float64(ior))
 			var nextDir math3d.Vec3
-			if rng.float32() < fresnelDielectric(wi.Dot(h), invIOR) {
+			spec := rt.specularAt(&hit, tri)
+			if reflects, tint := spec.boundary(wi.Dot(h), invIOR, ior); rng.float32() < reflects {
 				nextDir = reflectDir(wi, h)
 				if nextDir.Dot(fn) <= 0 {
 					return
 				}
+				flux = mulVec3(flux, tint)
 				r = Ray{Origin: hit.Pos.Add(fn.Scale(causticPhotonBias)), Dir: nextDir}
 			} else {
 				tDir, ok := refractDir(wi, h, ior)
@@ -862,6 +865,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			// Front face (or double-sided surface).
 			var base math3d.Vec3
 			var metal, rough, tr float32
+			spec := mat.Specular
 			if rt.mapsFor(hit.MatIdx) != nil {
 				sp := rt.shade(&hit, tri, r, geomN)
 				sp.applyBevel(r, geomN, n)
@@ -873,6 +877,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				metal = unitOrZero(sp.metallic)
 				rough = unitOrZero(sp.roughness)
 				tr = unitOrZero(sp.transmission)
+				spec = sp.specular
 				if sp.n.Dot(wi) > 0 {
 					n = sp.n
 				}
@@ -962,6 +967,16 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 					}
 					pSpec = max(wSpec.X, max(wSpec.Y, wSpec.Z))
 				}
+				if spec.active() {
+					reflects, tint := spec.boundary(cosIH, ior, ior)
+					if canRefract {
+						pTrans = (1 - metal) * tr * ccAtten * max(1-reflects, 0)
+					}
+					if canReflect {
+						wSpec = tint.Scale((1 - metal) * reflects * ccAtten).Add(fMetal.Scale(metal * ccAtten))
+						pSpec = maxChannel(wSpec)
+					}
+				}
 			}
 			if canCoat {
 				pCoat = ccF
@@ -989,7 +1004,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				}
 				w := base.Scale(1 / scaleP)
 				if alphaBase > 0 {
-					w = w.Scale(smithG1(float32(math.Abs(float64(n.Dot(tDir)))), alphaBase))
+					w = w.Scale(smithG1(float32(math.Abs(float64(photonCos(n, tDir)))), alphaBase))
 				}
 				flux = mulVec3(flux, w)
 				r = Ray{Origin: hit.Pos.Sub(fn.Scale(causticPhotonBias)), Dir: tDir}
@@ -1001,7 +1016,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				}
 				w := wSpec.Scale(1 / pSpec)
 				if alphaBase > 0 {
-					w = w.Scale(smithG1(n.Dot(nextDir), alphaBase))
+					w = w.Scale(smithG1(photonCos(n, nextDir), alphaBase))
 				}
 				flux = mulVec3(flux, w)
 				r = Ray{Origin: hit.Pos.Add(fn.Scale(causticPhotonBias)), Dir: nextDir}
@@ -1013,7 +1028,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				}
 				w := float32(1) / scaleP
 				if alphaCoat > 0 {
-					w *= smithG1(n.Dot(nextDir), alphaCoat)
+					w *= smithG1(photonCos(n, nextDir), alphaCoat)
 				}
 				flux = flux.Scale(w)
 				r = Ray{Origin: hit.Pos.Add(fn.Scale(causticPhotonBias)), Dir: nextDir}
@@ -1040,6 +1055,11 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 		hit = nextHit
 		pathDist += hit.T
 	}
+}
+
+// photonCos is a.Dot(b) with the order it rounds in spelled out. Where the compiler may fuse a product into the sum (arm64), it picks the product by details of the surrounding function, so the weights of every caustic photon would shift in the last bit whenever traceCausticPhoton changes; the conversion keeps the y product, which it picked when the photon map was written, out of the choice.
+func photonCos(a, b math3d.Vec3) float32 {
+	return float32(a.Y*b.Y) + a.X*b.X + a.Z*b.Z
 }
 
 func causticCellHash(ix, iy, iz int64, mask uint32) uint32 {
