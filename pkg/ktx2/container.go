@@ -560,6 +560,15 @@ func buildDFD(format Format, srgb, hasAlpha bool) []byte {
 		}
 	}
 
+	// The sRGB transfer function covers colour only, so for an sRGB vkFormat KTX-Software's createDFD qualifies the alpha sample (channel 15 in the RGBSDA, BC3 and ETC2 models) as linear, and ktx validate requires it.
+	if srgb {
+		for i := range samples {
+			if samples[i].ChannelType == DFDChannelRGBSDAAlpha {
+				samples[i].ChannelType |= DFDQualifierLinear
+			}
+		}
+	}
+
 	return writeDFD(colorModel, primaries, transfer, blockDim, bytesPlane, samples)
 }
 

@@ -158,7 +158,7 @@ func TestDFDColorSpaceFollowsSRGB(t *testing.T) {
 // dfdSampleChannel is the byte offset of sample i's channelType inside a KTX2 DFD: totalSize word, 24-byte basic block header, then 16-byte samples whose fourth byte is the channel.
 func dfdSampleChannel(i int) int { return 4 + 24 + i*16 + 3 }
 
-// TestDFDSamplesMatchKhronosChannels holds each block format's DFD samples to the ones KTX-Software's createDFDCompressed writes for the same vkFormat (#4096), with channel ids from khr_df.h: ETC2_COLOR is 2 (0 is EAC R11 red), and BC1_RGBA is BC1A_ALPHAPRESENT (1).
+// TestDFDSamplesMatchKhronosChannels holds each format's DFD samples to the ones KTX-Software's createDFD writes for the same vkFormat (#4096), with channel ids from khr_df.h: ETC2_COLOR is 2 (0 is EAC R11 red), BC1_RGBA is BC1A_ALPHAPRESENT (1), and the alpha sample (15) of an sRGB vkFormat carries the linear qualifier.
 func TestDFDSamplesMatchKhronosChannels(t *testing.T) {
 	type sample struct {
 		offset  uint16
@@ -177,6 +177,7 @@ func TestDFDSamplesMatchKhronosChannels(t *testing.T) {
 		{ktx2.FormatETC2, ktx2.DFDModelETC2, []sample{{0, 63, 2}}},
 		{ktx2.FormatETC2RGBA, ktx2.DFDModelETC2, []sample{{0, 63, 15}, {64, 63, 2}}},
 		{ktx2.FormatASTC4x4, ktx2.DFDModelASTC, []sample{{0, 127, 0}}},
+		{ktx2.FormatRGBA8, ktx2.DFDModelRGBSDA, []sample{{0, 7, 0}, {8, 7, 1}, {16, 7, 2}, {24, 7, 15}}},
 	} {
 		for _, srgb := range []bool{false, true} {
 			raw, err := ktx2.Encode(src, ktx2.Options{Format: tc.format, SRGB: srgb})
@@ -195,6 +196,9 @@ func TestDFDSamplesMatchKhronosChannels(t *testing.T) {
 				t.Fatalf("%s srgb=%v: model %d with %d samples, want model %d with %d", tc.format, srgb, dfd.ColorModel, len(dfd.Samples), tc.model, len(tc.want))
 			}
 			for i, w := range tc.want {
+				if srgb && w.channel == 15 {
+					w.channel |= ktx2.DFDQualifierLinear
+				}
 				s := dfd.Samples[i]
 				if s.BitOffset != w.offset || s.BitLength != w.length || s.ChannelType != w.channel {
 					t.Fatalf("%s srgb=%v sample %d: offset=%d length=%d channel=%d, want offset=%d length=%d channel=%d", tc.format, srgb, i, s.BitOffset, s.BitLength, s.ChannelType, w.offset, w.length, w.channel)
@@ -204,16 +208,18 @@ func TestDFDSamplesMatchKhronosChannels(t *testing.T) {
 	}
 }
 
-// TestDecodeAcceptsPreFixBlockChannels keeps files written before #4096, whose ETC2 colour and BC1 samples carry channel 0, loading to the same pixels: the decoder picks the block format from vkFormat, not from DFD channel ids.
+// TestDecodeAcceptsPreFixBlockChannels keeps files written before #4096, whose ETC2 colour and BC1 samples carry channel 0 and whose sRGB alpha samples lack the linear qualifier, loading to the same pixels: the decoder picks the format from vkFormat, not from DFD channel ids.
 func TestDecodeAcceptsPreFixBlockChannels(t *testing.T) {
 	src := makeGradientImage(16, 16, true)
 	for _, tc := range []struct {
-		format  ktx2.Format
-		samples []int
+		format ktx2.Format
+		legacy map[int]uint8 // sample index -> channel byte written before the fix
 	}{
-		{ktx2.FormatBC1, []int{0}},
-		{ktx2.FormatETC2, []int{0}},
-		{ktx2.FormatETC2RGBA, []int{1}},
+		{ktx2.FormatBC1, map[int]uint8{0: 0}},
+		{ktx2.FormatBC3, map[int]uint8{0: 15}},
+		{ktx2.FormatETC2, map[int]uint8{0: 0}},
+		{ktx2.FormatETC2RGBA, map[int]uint8{0: 15, 1: 0}},
+		{ktx2.FormatRGBA8, map[int]uint8{3: 15}},
 	} {
 		raw, err := ktx2.Encode(src, ktx2.Options{Format: tc.format, SRGB: true, Mipmaps: true})
 		if err != nil {
@@ -228,8 +234,8 @@ func TestDecodeAcceptsPreFixBlockChannels(t *testing.T) {
 			t.Fatalf("DecodeHeader(%s): %v", tc.format, err)
 		}
 		legacy := bytes.Clone(raw)
-		for _, i := range tc.samples {
-			legacy[int(h.DFDByteOffset)+dfdSampleChannel(i)] = 0
+		for i, ch := range tc.legacy {
+			legacy[int(h.DFDByteOffset)+dfdSampleChannel(i)] = ch
 		}
 		if bytes.Equal(legacy, raw) {
 			t.Fatalf("%s: patching the DFD to the pre-fix channel changed nothing", tc.format)
