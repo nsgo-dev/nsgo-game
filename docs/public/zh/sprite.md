@@ -182,7 +182,7 @@ hero.X, hero.Y = 120, 200
 | `ScaleX`、`ScaleY` | 绕原点的缩放比例；负值表示绕原点镜像；`0` 不绘制。 |
 | `SkewX`、`SkewY` | 绕原点的弧度倾斜角（`SkewX` 将 `+Y` 轴向 `+X` 倾斜，`SkewY` 将 `+X` 轴向 `+Y` 倾斜，与 `math2d.TRSSkew` 一致）。 |
 | `FlipX`、`FlipY` | 在摆放前将画面在未裁剪画框内左右/上下翻转，原点位置保持不变，叠加在帧自身的翻转之上。 |
-| `Alpha` | 不透明度，范围 `[0, 1]`；`<= 0` 不绘制。绘制该精灵时会替换当前绘图的透明度。 |
+| `Alpha` | 不透明度，范围 `[0, 1]`；`<= 0` 不绘制。绘制该精灵时会替换当前绘图的透明度；要让一组精灵一起淡出，请设置 `Batch.Alpha`。 |
 | `Tint` | 一个 `core.Color`，在合成前与帧的红、绿、蓝和透明度通道相乘；零值和不透明白色按原样绘制，其他透明度为 `0` 的着色不绘制任何内容。要让精灵淡出，请降低 `Alpha`：着色渐变到透明黑色时就等于零值，会按原样绘制帧。 |
 | `Effect` | 可选的 `*Effect`，只对当前精灵自身的像素应用纯色闪白/剪影、透明度描边、溶解、调色板替换或自定义像素钩子。着色器可用且 `Custom == nil`、`len(PaletteSwap.Entries) <= MaxShaderPaletteEntries` 时经 `Drawing.SetShader` 在 GPU 上运行，否则自动降级到 CPU 缓冲区。 |
 | `Shader` | 可选的 `core.ShaderPaint`，经 `Drawing.SetShader` 对该精灵着色（`image0` 为图集，`image1..image3` 为画笔附带的辅助纹理）。优先级高于 `Effect`、`ColorMatrix` 与 `Batch.Shader`。相邻且共享同一画笔的精灵合并进同一次 `DrawAtlas`。 |
@@ -308,6 +308,7 @@ batch.Draw(d)
 - **绘制调用**：按 Z 顺序相邻、只做了平移、旋转和等比缩放（`ScaleX == ScaleY`，或同时设置两个翻转）、无倾斜、使用默认 `Blend` 且没有自己的 `Mask` 的精灵，合并为一次 NSGo `DrawAtlas`。带倾斜、镜像、非等比缩放、设置了混合方式或遮罩的精灵，以及只有一个精灵的连续段，各自调用一次 `DrawImageFrom`；倾斜、旋转、镜像、半透明、混合或遮罩时包在 `Save`/`Restore` 中。
 - **网格帧**：按 Z 顺序相邻、帧带 `Mesh`、使用默认 `Blend` 且没有自己的 `Mask` 和生效 `Effect` 的精灵，不论平移、旋转、缩放、镜像还是着色，都合并为一次 NSGo `DrawVertices`；透明度对连续段的切分与 `DrawAtlas` 相同。
 - **连续段中的透明度**：完全不透明的连续段沿用当前绘图的透明度，与单个精灵相同。半透明的连续段在 `Save` 与 `Restore` 之间先把透明度设为 `1`，再使用每个精灵自己的 `Alpha`，因此 `Alpha` 仍然替换绘图的透明度。从不透明精灵切换到半透明精灵时开始新的连续段。
+- **整批淡出**：在 `Draw` 外调用 `Drawing.SetAlpha` 只会让完全不透明的精灵变淡，因为半透明精灵的 `Alpha` 会替换它。请改为设置 `Batch.Alpha`：`Draw` 会把它乘进每个精灵的 `Alpha`，与 `game/scene` 层的 `Opacity` 相同，且不修改 `Sprites`。`0` 与 `1` 及以上的值保留各精灵自己的 `Alpha`；负数或 NaN 的 `Batch.Alpha` 不绘制任何内容。
 - **按深度排序的场景层**：`game/scene` 中按 Y（`SortY`）或自定义键排序的层逐个绘制精灵，每个精灵都是只有一个精灵的连续段，仍然各自调用 `DrawImageFrom`。只有不按精灵排序的层和直接绘制的批次才使用 `DrawAtlas`。
 - **跳过的精灵**：位置、原点、旋转、缩放或透明度为 NaN 或无穷大的精灵不绘制任何内容，没有 `Atlas` 的批次同样不绘制。
 
