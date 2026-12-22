@@ -1558,7 +1558,8 @@ func resolveEnvironmentLUT(lutPath string, resolver ModelResolver) (*image.NRGBA
 		}
 		return strip, nil
 	}
-	if !strings.EqualFold(pathpkg.Ext(lutPath), ".cube") {
+	ext := pathpkg.Ext(lutPath)
+	if !strings.EqualFold(ext, ".cube") && !strings.EqualFold(ext, ".3dl") {
 		if ir, ok := resolver.(ImageResolver); ok {
 			img, err := ir.Image(lutPath)
 			if err != nil {

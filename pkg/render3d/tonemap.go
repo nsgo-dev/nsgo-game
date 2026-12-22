@@ -201,23 +201,11 @@ func ApplyToneMapWithLUT(rgb math3d.Vec3, opts ToneMapOptions, lut *CubeLUT, lut
 	case ToneMapReinhard:
 		mapped = toneMapReinhardHDRCPU(exposed, peakRatio, allowSigned)
 	case ToneMapACES:
-		if peakRatio > 1.0 {
-			invPeak := 1.0 / peakRatio
-			m := toneMapACESCPU(math3d.Vec3{X: exposed.X * invPeak, Y: exposed.Y * invPeak, Z: exposed.Z * invPeak})
-			mapped = math3d.Vec3{X: m.X * peakRatio, Y: m.Y * peakRatio, Z: m.Z * peakRatio}
-		} else {
-			mapped = toneMapACESCPU(exposed)
-		}
+		mapped = toneMapACESHDRCPU(exposed, peakRatio)
 	case ToneMapNeutral:
 		mapped = toneMapNeutralHDRCPU(exposed, peakRatio)
 	case ToneMapAgX:
-		if peakRatio > 1.0 {
-			invPeak := 1.0 / peakRatio
-			m := toneMapAgXCPU(math3d.Vec3{X: exposed.X * invPeak, Y: exposed.Y * invPeak, Z: exposed.Z * invPeak})
-			mapped = math3d.Vec3{X: m.X * peakRatio, Y: m.Y * peakRatio, Z: m.Z * peakRatio}
-		} else {
-			mapped = toneMapAgXCPU(exposed)
-		}
+		mapped = toneMapAgXHDRCPU(exposed, peakRatio)
 	default:
 		if allowSigned {
 			mapped = math3d.Vec3{
@@ -325,7 +313,7 @@ func ApplyToneMapWithLUT(rgb math3d.Vec3, opts ToneMapOptions, lut *CubeLUT, lut
 	case ColorSpaceHDR10HLG:
 		clamped := math3d.Vec3{X: max(mapped.X, 0), Y: max(mapped.Y, 0), Z: max(mapped.Z, 0)}
 		r2020 := LinearSRGBToRec2020(clamped)
-		scale := n.PaperWhiteNits / n.MaxLuminanceNits
+		scale := 1.0 / peakRatio
 		return LinearToHLG(math3d.Vec3{
 			X: clamp01(r2020.X * scale),
 			Y: clamp01(r2020.Y * scale),
@@ -388,6 +376,52 @@ func toneMapReinhardHDRCPU(c math3d.Vec3, peakRatio float32, allowSigned bool) m
 		X: reinhard(c.X),
 		Y: reinhard(c.Y),
 		Z: reinhard(c.Z),
+	}
+}
+
+// hdrShoulderExtraCPU computes a C1-smooth additive highlight extension above linear 0.5
+// that leaves shadows and midtones (<= 0.5) identical to SDR across all MaxLuminanceNits
+// values and asymptotes monotonically to (peakRatio - 1.0), matching hdr_shoulder_extra in [ToneMapWGSL].
+func hdrShoulderExtraCPU(x, peakRatio float32) float32 {
+	if !(peakRatio > 1.0) || !(x > 0.5) {
+		return 0
+	}
+	dx := float64(x) - 0.5
+	h := float64(peakRatio) - 1.0
+	return float32(h * (dx * dx) / ((dx + 0.5) * (dx + h + 1.0)))
+}
+
+func toneMapACESHDRCPU(c math3d.Vec3, peakRatio float32) math3d.Vec3 {
+	sdr := toneMapACESCPU(c)
+	if !(peakRatio > 1.0) {
+		return sdr
+	}
+	return math3d.Vec3{
+		X: sdr.X + hdrShoulderExtraCPU(c.X, peakRatio),
+		Y: sdr.Y + hdrShoulderExtraCPU(c.Y, peakRatio),
+		Z: sdr.Z + hdrShoulderExtraCPU(c.Z, peakRatio),
+	}
+}
+
+func toneMapAgXHDRCPU(c math3d.Vec3, peakRatio float32) math3d.Vec3 {
+	sdr := toneMapAgXCPU(c)
+	if !(peakRatio > 1.0) {
+		return sdr
+	}
+	peak := max(c.X, max(c.Y, c.Z))
+	if !(peak > 0.5) {
+		return sdr
+	}
+	sdrPeak := max(sdr.X, max(sdr.Y, sdr.Z))
+	if !(sdrPeak > 1e-6) {
+		return sdr
+	}
+	extra := hdrShoulderExtraCPU(peak, peakRatio)
+	scale := (sdrPeak + extra) / sdrPeak
+	return math3d.Vec3{
+		X: sdr.X * scale,
+		Y: sdr.Y * scale,
+		Z: sdr.Z * scale,
 	}
 }
 
@@ -840,6 +874,27 @@ fn tonemap_reinhard_hdr(c: vec3<f32>, peak_ratio: f32) -> vec3<f32> {
 	return c / (vec3<f32>(1.0, 1.0, 1.0) + abs(c) * inv_p);
 }
 
+fn hdr_shoulder_extra(x: f32, peak_ratio: f32) -> f32 {
+	if (peak_ratio <= 1.0 || x <= 0.5) {
+		return 0.0;
+	}
+	let dx = x - 0.5;
+	let h = peak_ratio - 1.0;
+	return h * (dx * dx) / ((dx + 0.5) * (dx + h + 1.0));
+}
+
+fn tonemap_aces_hdr(c: vec3<f32>, peak_ratio: f32) -> vec3<f32> {
+	let sdr = tonemap_aces(c);
+	if (peak_ratio <= 1.0) {
+		return sdr;
+	}
+	return vec3<f32>(
+		sdr.x + hdr_shoulder_extra(c.x, peak_ratio),
+		sdr.y + hdr_shoulder_extra(c.y, peak_ratio),
+		sdr.z + hdr_shoulder_extra(c.z, peak_ratio),
+	);
+}
+
 fn tonemap_aces(c: vec3<f32>) -> vec3<f32> {
 	let num = c * (2.51 * c + vec3<f32>(0.03, 0.03, 0.03));
 	let den = c * (2.43 * c + vec3<f32>(0.59, 0.59, 0.59)) + vec3<f32>(0.14, 0.14, 0.14);
@@ -951,6 +1006,23 @@ fn tonemap_agx(c: vec3<f32>) -> vec3<f32> {
 	);
 }
 
+fn tonemap_agx_hdr(c: vec3<f32>, peak_ratio: f32) -> vec3<f32> {
+	let sdr = tonemap_agx(c);
+	if (peak_ratio <= 1.0) {
+		return sdr;
+	}
+	let peak = max(c.x, max(c.y, c.z));
+	if (peak <= 0.5) {
+		return sdr;
+	}
+	let sdr_peak = max(sdr.x, max(sdr.y, sdr.z));
+	if (sdr_peak <= 0.000001) {
+		return sdr;
+	}
+	let extra = hdr_shoulder_extra(peak, peak_ratio);
+	return sdr * ((sdr_peak + extra) / sdr_peak);
+}
+
 // sanitize_hdr maps NaN and non-positive values to 0 and clamps the rest to the largest finite half float, so overflowed RGBA16Float highlights (+Inf) and extreme exposures never reach the operators as Inf or NaN. It tests NaN with a strict comparison, which is false for NaN under IEEE 754, instead of relying on how max and min treat NaN; NSGo v0.3.0's software VM also treats NaN as equal to every value, so >= and <= would let it through there (nsgo-dev/nsgo#2335).
 fn sanitize_hdr(x: f32) -> f32 {
 	if (x > 0.0) {
@@ -1011,19 +1083,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	} else if (params.operator_id < 1.5) {
 		mapped = tonemap_reinhard_hdr(exposed, peak_ratio);
 	} else if (params.operator_id < 2.5) {
-		if (peak_ratio > 1.0) {
-			mapped = tonemap_aces(exposed * (1.0 / peak_ratio)) * peak_ratio;
-		} else {
-			mapped = tonemap_aces(exposed);
-		}
+		mapped = tonemap_aces_hdr(exposed, peak_ratio);
 	} else if (params.operator_id < 3.5) {
 		mapped = tonemap_neutral_hdr(exposed, peak_ratio);
 	} else {
-		if (peak_ratio > 1.0) {
-			mapped = tonemap_agx(exposed * (1.0 / peak_ratio)) * peak_ratio;
-		} else {
-			mapped = tonemap_agx(exposed);
-		}
+		mapped = tonemap_agx_hdr(exposed, peak_ratio);
 	}
 
 	let has_bcs = params.adjust.w > 0.5;
@@ -1105,7 +1169,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	}
 	// ColorSpaceHDR10HLG (id == 7)
 	let r2020 = linear_srgb_to_rec2020(max(mapped, vec3<f32>(0.0, 0.0, 0.0)));
-	let hlg_in = clamp(r2020 * (paper_white / max(max_lum, 1.0)), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+	let hlg_in = clamp(r2020 * (1.0 / peak_ratio), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 	return vec4<f32>(
 		linear_to_hlg_scalar(hlg_in.x),
 		linear_to_hlg_scalar(hlg_in.y),
@@ -1448,7 +1512,9 @@ type toneMapFormatPipeline struct {
 	trackID uint64
 }
 
-// ToneMapPass draws a full-screen triangle that samples a linear HDR texture, applies fixed or automatic exposure and a configurable [ToneMapOperator], optionally grades colors with [ColorAdjust] (brightness, contrast, saturation and a 2D strip LUT), and encodes to sRGB or power-law gamma for display (#250, #1389).
+// ToneMapPass draws a full-screen triangle that samples a linear HDR texture, applies fixed or automatic exposure, linear white balance, and a configurable [ToneMapOperator] (with HDR highlight roll-off when targeting wide-dynamic-range spaces), optionally grades colors with [ColorAdjust] (display-space brightness, contrast, 3-way lift/gamma/gain, hue shift, saturation, and a 2D strip LUT), and encodes to the resolved [ColorSpace] (sRGB, Display-P3, scRGB, HDR10 PQ, or HDR10 HLG) (#250, #1389, #4282).
+//
+// Linear Temperature/Tint white balance runs before tone mapping and preserves signed wide-gamut scRGB values under [ToneMapNone] and [ToneMapReinhard], whereas display-space grading (Brightness, Contrast, Lift/Gamma/Gain, HueShift, Saturation) and 3D LUTs operate in [0, 1] working sRGB (preserving HDR peak headroom > 1.0 while clamping negative wide-gamut channels).
 //
 // A pass holds one uniform block, and NSGo applies [gpu.Device.WriteBuffer] ahead of the commands of the submission it belongs to, so every draw one ToneMapPass records into a submission uses the options of its last [ToneMapPass.Draw]. To tone-map several views with different options in one frame (split screen, a picture-in-picture camera, a photo-mode preview), create one ToneMapPass per view.
 //

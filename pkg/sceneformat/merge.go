@@ -861,6 +861,12 @@ func (m *sceneMerger) mergeColorAdjust(st *sideTracker, base, ours, theirs *Colo
 		Brightness:  mergeScalar(m, st, ctx, "environment.adjustments.brightness", b.Brightness, ours.Brightness, theirs.Brightness),
 		Contrast:    mergeScalar(m, st, ctx, "environment.adjustments.contrast", b.Contrast, ours.Contrast, theirs.Contrast),
 		Saturation:  mergeScalar(m, st, ctx, "environment.adjustments.saturation", b.Saturation, ours.Saturation, theirs.Saturation),
+		Temperature: mergeScalar(m, st, ctx, "environment.adjustments.temperature", b.Temperature, ours.Temperature, theirs.Temperature),
+		Tint:        mergeScalar(m, st, ctx, "environment.adjustments.tint", b.Tint, ours.Tint, theirs.Tint),
+		Lift:        mergeScalar(m, st, ctx, "environment.adjustments.lift", b.Lift, ours.Lift, theirs.Lift),
+		Gamma:       mergeScalar(m, st, ctx, "environment.adjustments.gamma", b.Gamma, ours.Gamma, theirs.Gamma),
+		Gain:        mergeScalar(m, st, ctx, "environment.adjustments.gain", b.Gain, ours.Gain, theirs.Gain),
+		HueShift:    mergeScalar(m, st, ctx, "environment.adjustments.hueShift", b.HueShift, ours.HueShift, theirs.HueShift),
 		LUT:         mergeScalar(m, st, ctx, "environment.adjustments.lut", b.LUT, ours.LUT, theirs.LUT),
 		LUTStrength: mergePtr(m, st, ctx, "environment.adjustments.lutStrength", b.LUTStrength, ours.LUTStrength, theirs.LUTStrength),
 	}
@@ -4060,6 +4066,12 @@ func colorAdjustEqual(a, b *ColorAdjustDoc) bool {
 	return a.Brightness == b.Brightness &&
 		a.Contrast == b.Contrast &&
 		a.Saturation == b.Saturation &&
+		a.Temperature == b.Temperature &&
+		a.Tint == b.Tint &&
+		a.Lift == b.Lift &&
+		a.Gamma == b.Gamma &&
+		a.Gain == b.Gain &&
+		a.HueShift == b.HueShift &&
 		a.LUT == b.LUT &&
 		ptrEqual(a.LUTStrength, b.LUTStrength)
 }

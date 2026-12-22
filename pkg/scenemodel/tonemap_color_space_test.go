@@ -1,9 +1,12 @@
 package scenemodel_test
 
 import (
+	"image"
+	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
@@ -72,5 +75,34 @@ func TestBuildEnvironmentForwardsExtendedColorAdjustAnd3DLLUT(t *testing.T) {
 			adj.got.gain != ([3]float32{0.2, 0.0, -0.1}) {
 			t.Errorf("%s did not forward extended grading fields: %+v", adj.name, adj.got)
 		}
+	}
+}
+
+type imageOnlyResolver struct {
+	called bool
+}
+
+func (r *imageOnlyResolver) Model(string) (*gltf.Document, error) { return nil, nil }
+func (r *imageOnlyResolver) Image(string) (image.Image, error) {
+	r.called = true
+	return image.NewNRGBA(image.Rect(0, 0, 4, 2)), nil
+}
+
+func TestResolveEnvironment3DLLUTRequiresLUTResolver(t *testing.T) {
+	res := &imageOnlyResolver{}
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Environment: &sceneformat.EnvironmentDoc{
+			Adjustments: &sceneformat.ColorAdjustDoc{
+				LUT: "luts/look.3dl",
+			},
+		},
+	}
+	_, err := scenemodel.Build(doc, scene3d.NewNode("root"), res)
+	if err == nil || !strings.Contains(err.Error(), "LUTResolver") {
+		t.Fatalf("Build(.3dl without LUTResolver) err = %v, want missing LUTResolver error", err)
+	}
+	if res.called {
+		t.Fatal("resolveEnvironmentLUT fell back to ImageResolver for a .3dl LUT")
 	}
 }

@@ -2016,10 +2016,11 @@ func (s *sceneCheck) skyHDR(ref string, steps ...string) {
 	}
 }
 
-// colorLUT checks that an environment color lookup table exists in the project and either parses as an Adobe .cube 3D LUT or decodes as an N*N × N 2D horizontal strip image.
+// colorLUT checks that an environment color lookup table exists in the project and either parses as an Adobe .cube or Autodesk .3dl 3D LUT or decodes as an N*N × N 2D horizontal strip image.
 func (s *sceneCheck) colorLUT(ref string, steps ...string) {
 	line := s.line(steps...)
-	if strings.EqualFold(path.Ext(ref), ".cube") {
+	ext := path.Ext(ref)
+	if strings.EqualFold(ext, ".cube") || strings.EqualFold(ext, ".3dl") {
 		p, ok := s.fileRef(s.path, line, s.project, ref, "color lut")
 		if !ok || s.luts[p] {
 			return
@@ -2029,7 +2030,13 @@ func (s *sceneCheck) colorLUT(ref string, steps ...string) {
 		if !ok {
 			return
 		}
-		if _, err := render3d.ParseCubeLUT(data); err != nil {
+		var err error
+		if strings.EqualFold(ext, ".3dl") {
+			_, err = render3d.Parse3DLLUT(data)
+		} else {
+			_, err = render3d.ParseCubeLUT(data)
+		}
+		if err != nil {
 			s.problem(p, 0, "%v", err)
 		}
 		return

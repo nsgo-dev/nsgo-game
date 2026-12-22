@@ -13,9 +13,9 @@ We extend `render3d` color management, `ToneMapPass`, `ColorAdjust`, `sceneforma
 ### Color space resolution and no-double-gamma invariant
 
 - `render3d.ColorSpace` adds `ColorSpaceAuto` (zero value), `ColorSpaceLinearSRGB`, `ColorSpaceSRGB`, `ColorSpaceLinearDisplayP3`, `ColorSpaceDisplayP3`, `ColorSpaceExtendedLinearSRGB` (scRGB where `1.0 == 80 nits`, scaled by `PaperWhiteNits / 80`), `ColorSpaceHDR10PQ` (BT.2020 + SMPTE ST 2084 PQ normalized to `10000 nits`), and `ColorSpaceHDR10HLG` (BT.2020 + ARIB STD-B67 HLG).
-- `ToneMapPass` resolves `ColorSpaceAuto` from `dev.SurfaceColorSpace()` (`ColorSpaceFromGPU`) and target format (`ResolveColorSpace`), falling back to sRGB if a scRGB swapchain renders to a non-float intermediate or PQ/HLG targets an sRGB format.
+- `ToneMapPass` resolves `ColorSpaceAuto` from `dev.SurfaceColorSpace()` (`ColorSpaceFromGPU`) and target format (`ResolveColorSpace`), falling back to `ColorSpaceSRGB` if a scRGB swapchain renders to a non-float intermediate or PQ/HLG targets a format narrower than 10-bit (`dstFmt != FormatRGB10A2Unorm && !dstFmt.IsFloat()`), while honoring explicit `OutputColorSpace` overrides.
 - Whenever `targetFormat.IsSRGB()` is true, `ColorSpaceSRGB` resolves to `ColorSpaceLinearSRGB` and `ColorSpaceDisplayP3` resolves to `ColorSpaceLinearDisplayP3`, so the shader performs gamut conversion in linear light and hardware applies the sRGB OETF exactly once without double gamma.
-- For HDR targets, tone-mapping operators roll off highlights up to `peakRatio = MaxLuminanceNits / PaperWhiteNits` (`DefaultPaperWhiteNits = 203`, `DefaultMaxLuminanceNits = 1000`) instead of clipping at `1.0`. `ColorSpaceExtendedLinearSRGB` preserves signed wide-gamut values (`< 0.0`) under `ToneMapNone` and `ToneMapReinhard` while clamping to `[-peakRatio, peakRatio]`.
+- For HDR targets, tone-mapping operators anchor shadows and midtones to `PaperWhiteNits` (`DefaultPaperWhiteNits = 203`) across all `MaxLuminanceNits` (`DefaultMaxLuminanceNits = 1000`) values and smoothly extend highlights up to `peakRatio = MaxLuminanceNits / PaperWhiteNits` (`hdr_shoulder_extra` C1 rational shoulder above linear `0.5` for ACES and AgX, extended rational shoulder for Neutral and Reinhard) instead of clipping at `1.0`. `ColorSpaceExtendedLinearSRGB` preserves signed wide-gamut values (`< 0.0`) under `ToneMapNone` and `ToneMapReinhard` while clamping to `[-peakRatio, peakRatio]`.
 
 ### Extended grading and uniform layout
 
@@ -23,7 +23,7 @@ We extend `render3d` color management, `ToneMapPass`, `ColorAdjust`, `sceneforma
 - White balance runs in linear Rec.709 before tone mapping using CAT02 LMS gain multipliers precomputed on the CPU (`WhiteBalanceLMSCoeffs`), eliminating divisions and trig from WGSL.
 - 3-way `Lift`/`Gamma`/`Gain` (`c = pow(clamp(c*(1+gain)+lift, 0, 1), 1/max(1+gamma, 0.01))`) and Rodrigues `HueShift` around `(1,1,1)/sqrt(3)` (precomputed `cos`/`sin`) run in display-space `apply_color_adjust` alongside `Brightness`, `Contrast`, `Saturation`, and LUT blending; on HDR outputs with active display grading or LUT, grading normalizes by `max(maxChannel, 1.0)` and restores HDR headroom afterward.
 - `ToneMapUniformSize` grows from 80 to 160 bytes using 16-byte-aligned `vec4<f32>` fields while preserving bytes `[0..79]` and zero-allocation `AppendToneMapUniforms`.
-- `sceneformat.ColorAdjustDoc` adds YAML fields with strict finite/range validation and a custom `MarshalYAML` that omits zero `[3]float32` triples so existing YAML output remains byte-identical; `scenemodel.Build` forwards all fields and `scenemodel.Assets.LUT` loads `.3dl` alongside `.cube` and strip images.
+- `sceneformat.ColorAdjustDoc` adds YAML fields with strict finite/range validation, full 3-way merge support in `mergeColorAdjust`/`colorAdjustEqual`, and a custom `MarshalYAML` that omits zero `[3]float32` triples so existing YAML output remains byte-identical; `scenemodel.Build` forwards all fields, `scenemodel.Assets.LUT` loads `.3dl` alongside `.cube` and strip images (refusing `ImageResolver` fallback for `.3dl`), and `refs.IsAssetPath` and `assetcheck` recognize and validate `.3dl` LUT assets.
 
 ### Autodesk `.3dl` LUT loader
 
@@ -38,5 +38,5 @@ We extend `render3d` color management, `ToneMapPass`, `ColorAdjust`, `sceneforma
 
 ## Consequences
 
-- **Benefits**: Wide-gamut Display-P3, scRGB, and HDR10 PQ/HLG displays render accurately with verified CPU/GPU parity across `RGBA8Unorm`, `RGBA8UnormSRGB`, `RGB10A2Unorm`, and `RGBA16Float` targets; artists gain linear white balance, 3-way color wheels, hue shift, and `.3dl` LUTs directly in scene YAML.
-- **Costs**: `ToneMapUniformSize` increased from 80 to 160 bytes (documented under `Changed` in the changelog). `pkg/sceneformat/merge.go` was intentionally left untouched for PR file isolation; field-level 3-way merge of the new `ColorAdjustDoc` fields can be added in a follow-up if concurrent scene merges edit those fields independently.
+- **Benefits**: Wide-gamut Display-P3, scRGB, and HDR10 PQ/HLG displays render accurately with verified CPU/GPU parity across `RGBA8Unorm`, `RGBA8UnormSRGB`, `RGB10A2Unorm`, and `RGBA16Float` targets (including headless `nsgotest.Start` swapchain negotiation); artists gain linear white balance, 3-way color wheels, hue shift, and `.3dl` LUTs directly in scene YAML with 3-way merge, `refs`, and `assetcheck` support.
+- **Costs**: `ToneMapUniformSize` increased from 80 to 160 bytes (documented under `Changed` in the changelog). Display-space grading (`Brightness`, `Contrast`, `Lift`/`Gamma`/`Gain`, `HueShift`, `Saturation`) and 3D LUTs still operate in `[0, 1]` working sRGB, clamping negative wide-gamut channels while preserving HDR peak headroom above `1.0`.

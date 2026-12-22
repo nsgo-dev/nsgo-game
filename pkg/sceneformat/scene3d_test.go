@@ -805,6 +805,62 @@ func TestColorAdjustExtendedGradingYAML(t *testing.T) {
 			}
 		})
 	}
+
+	// 3-way merge: single-sided edit preserves all 6 new grading fields.
+	t.Run("merge_single_sided_and_concurrent", func(t *testing.T) {
+		base := doc.Clone()
+		ours := doc.Clone()
+		theirs := doc.Clone()
+		ours.Environment.Adjustments.Temperature = -0.25
+		ours.Environment.Adjustments.Lift = [3]float32{0.05, 0.02, -0.03}
+		ours.Environment.Adjustments.HueShift = 45
+		theirs.Environment.Adjustments.Tint = 0.3
+		theirs.Environment.Adjustments.Gamma = [3]float32{-0.1, 0.05, 0.15}
+		theirs.Environment.Adjustments.Gain = [3]float32{0.4, 0.1, -0.2}
+
+		res, err := sceneformat.Merge(base, ours, theirs)
+		if err != nil {
+			t.Fatalf("Merge concurrent extended grading: %v", err)
+		}
+		if len(res.Conflicts) != 0 {
+			t.Fatalf("unexpected conflicts: %+v", res.Conflicts)
+		}
+		got := res.Doc.Environment.Adjustments
+		if got.Temperature != -0.25 || got.Tint != 0.3 || got.HueShift != 45 ||
+			got.Lift != ([3]float32{0.05, 0.02, -0.03}) ||
+			got.Gamma != ([3]float32{-0.1, 0.05, 0.15}) ||
+			got.Gain != ([3]float32{0.4, 0.1, -0.2}) {
+			t.Fatalf("concurrent merge lost extended grading fields: %+v", got)
+		}
+
+		// Single-sided edit on brightness must preserve unchanged extended fields.
+		ours2 := doc.Clone()
+		theirs2 := doc.Clone()
+		ours2.Environment.Adjustments.Brightness = 1.3
+		res2, err := sceneformat.Merge(base, ours2, theirs2)
+		if err != nil || len(res2.Conflicts) != 0 {
+			t.Fatalf("Merge single-sided brightness: err=%v conflicts=%+v", err, res2.Conflicts)
+		}
+		got2 := res2.Doc.Environment.Adjustments
+		if got2.Brightness != 1.3 || got2.Temperature != 0.35 || got2.Tint != -0.2 || got2.HueShift != -30 ||
+			got2.Lift != ([3]float32{0.02, -0.01, 0.04}) ||
+			got2.Gamma != ([3]float32{0.1, 0, -0.15}) ||
+			got2.Gain != ([3]float32{0.25, 0.05, -0.1}) {
+			t.Fatalf("single-sided merge dropped unchanged extended fields: %+v", got2)
+		}
+
+		// Single-sided edit on Temperature only (changing a new field alone must not be ignored by colorAdjustEqual).
+		ours3 := doc.Clone()
+		theirs3 := doc.Clone()
+		theirs3.Environment.Adjustments.Temperature = 0.8
+		res3, err := sceneformat.Merge(base, ours3, theirs3)
+		if err != nil || len(res3.Conflicts) != 0 {
+			t.Fatalf("Merge single-sided temperature: err=%v conflicts=%+v", err, res3.Conflicts)
+		}
+		if res3.Doc.Environment.Adjustments.Temperature != 0.8 {
+			t.Fatalf("single-sided temperature edit lost: got %v, want 0.8", res3.Doc.Environment.Adjustments.Temperature)
+		}
+	})
 }
 
 func TestPostProcessSceneSettings(t *testing.T) {
