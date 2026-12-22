@@ -142,6 +142,38 @@ type ToonShading struct {
 	SpecularStrands bool
 	// FaceShadow, when its Map is set, shades a face from an authored threshold map instead of its normals (#3946).
 	FaceShadow ToonFaceShadow
+	// ShadeColor is MToon's linear RGB shadeColorFactor, multiplied by ShadeMultiplyTexture when set.
+	ShadeColor math3d.Vec3
+	// ShadeMultiplyTexture is MToon's sRGB shadeMultiplyTexture modulating the shaded color.
+	ShadeMultiplyTexture *Texture
+	// ShadingShiftTexture is MToon's linear shadingShiftTexture whose red channel scaled by ShadingShiftTextureScale offsets the shading threshold.
+	ShadingShiftTexture *Texture
+	// ShadingShiftTextureScale scales ShadingShiftTexture.r before shifting the toon threshold (MToon default 1).
+	ShadingShiftTextureScale float32
+	// MatcapFactor is MToon's linear RGB matcapFactor multiplying MatcapTexture.
+	MatcapFactor math3d.Vec3
+	// MatcapTexture is MToon's sRGB matcapTexture sampled by view-space spherical normal.
+	MatcapTexture *Texture
+	// RimMultiplyTexture is MToon's sRGB rimMultiplyTexture modulating rim lighting.
+	RimMultiplyTexture *Texture
+	// RimColor is MToon's linear RGB parametricRimColorFactor.
+	RimColor math3d.Vec3
+	// RimFresnelPower is MToon's parametricRimFresnelPowerFactor (default 5 when RimColor is active).
+	RimFresnelPower float32
+	// RimLift is MToon's parametricRimLiftFactor offsetting the Fresnel term.
+	RimLift float32
+	// GIEqualization is MToon's giEqualizationFactor in [0, 1], interpolating directional GI toward uniform GI.
+	GIEqualization float32
+	// UVAnimationMaskTexture is MToon's linear uvAnimationMaskTexture whose blue channel modulates UV animation speed.
+	UVAnimationMaskTexture *Texture
+	// UVAnimationScrollX is MToon's uvAnimationScrollXSpeedFactor in UV units per second.
+	UVAnimationScrollX float32
+	// UVAnimationScrollY is MToon's uvAnimationScrollYSpeedFactor in UV units per second.
+	UVAnimationScrollY float32
+	// UVAnimationRotation is MToon's uvAnimationRotationSpeedFactor in radians per second around (0.5, 0.5).
+	UVAnimationRotation float32
+	// UVAnimationTime is the elapsed UV animation time in seconds (updated by VRMController.Update or callers).
+	UVAnimationTime float32
 }
 
 // ToonFaceShadow draws a toon face's diffuse shadow from a threshold map, as anime faces are, instead of from N·L, so a nose, lips and cheeks do not break the shadow into fragments as the light moves. Each light lights a texel when the light's angle around the head's up axis, 0 straight ahead (Forward) to 1 straight behind, is below the texel's threshold; a lit texel takes the brightest band and an unlit one the darkest, cast shadows still capping it. The specular and rim keep using the normal.
@@ -216,6 +248,8 @@ type Material struct {
 	CullFront bool
 	// DepthWrite says whether the part writes depth; the zero value, DepthWriteAuto, writes it unless AlphaMode is render3d.AlphaBlend.
 	DepthWrite DepthWriteMode
+	// RenderQueueOffset adjusts relative draw order within opaque or transparent passes (lower offsets draw first, matching MToon renderQueueOffsetNumber in [-9, 9]).
+	RenderQueueOffset int
 	// VertexColors draws a CSG part's vertex colors, which it carries where a csg.mesh operand's glTF COLOR_0 reaches its surface (opaque white elsewhere), multiplied into the base color and alpha as a glTF model's COLOR_0 is. A material file's vertexColors sets it. Build keeps a glTF model's COLOR_0 on Part.VertexColors whether it is set or not, and primitive shapes carry no vertex colors.
 	VertexColors bool
 	// Blend selects how a blended part mixes with what is beneath it; Renderer applies it only when AlphaMode is render3d.AlphaBlend, drawing the part in the transparent pass, back to front with the other blended parts. Transmissive parts and baked-lightmap parts draw with MaterialBlendNormal whatever it says.
@@ -2912,11 +2946,20 @@ func mtoonToToonShading(mt *gltf.MToon, baseColor math3d.Vec4) ToonShading {
 	}
 
 	return ToonShading{
-		Bands:       2,
-		Rim:         rim,
-		Smoothness:  smoothness,
-		Threshold:   &threshold,
-		ShadowColor: shadow,
+		Bands:               2,
+		Rim:                 rim,
+		Smoothness:          smoothness,
+		Threshold:           &threshold,
+		ShadowColor:         shadow,
+		ShadeColor:          mt.ShadeColorFactor,
+		MatcapFactor:        math3d.Vec3{X: mt.MatcapFactor[0], Y: mt.MatcapFactor[1], Z: mt.MatcapFactor[2]},
+		RimColor:            mt.ParametricRimColorFactor,
+		RimFresnelPower:     mt.ParametricRimFresnelPowerFactor,
+		RimLift:             mt.ParametricRimLiftFactor,
+		GIEqualization:      toonUnit(mt.GIEqualizationFactor),
+		UVAnimationScrollX:  mt.UVAnimationScrollXSpeedFactor,
+		UVAnimationScrollY:  mt.UVAnimationScrollYSpeedFactor,
+		UVAnimationRotation: mt.UVAnimationRotationSpeedFactor,
 	}
 }
 
@@ -2959,6 +3002,43 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		if mt := gm.MToon; mt != nil {
 			m.Shading = MaterialToon
 			m.Toon = mtoonToToonShading(mt, m.BaseColor)
+			m.RenderQueueOffset = mt.RenderQueueOffsetNumber
+			if mt.ShadeMultiplyTexture != nil {
+				tex, err := g.gltfTexture(mt.ShadeMultiplyTexture.TextureIndex)
+				if err != nil {
+					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon shade multiply texture: %w", mi, gm.Name, err)
+				}
+				m.Toon.ShadeMultiplyTexture = tex
+			}
+			if mt.ShadingShiftTexture != nil {
+				tex, err := g.gltfTexture(mt.ShadingShiftTexture.TextureIndex)
+				if err != nil {
+					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon shading shift texture: %w", mi, gm.Name, err)
+				}
+				m.Toon.ShadingShiftTexture = tex
+				m.Toon.ShadingShiftTextureScale = mt.ShadingShiftTexture.Scale
+			}
+			if mt.MatcapTexture != nil {
+				tex, err := g.gltfTexture(mt.MatcapTexture.TextureIndex)
+				if err != nil {
+					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon matcap texture: %w", mi, gm.Name, err)
+				}
+				m.Toon.MatcapTexture = tex
+			}
+			if mt.RimMultiplyTexture != nil {
+				tex, err := g.gltfTexture(mt.RimMultiplyTexture.TextureIndex)
+				if err != nil {
+					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon rim multiply texture: %w", mi, gm.Name, err)
+				}
+				m.Toon.RimMultiplyTexture = tex
+			}
+			if mt.UVAnimationMaskTexture != nil {
+				tex, err := g.gltfTexture(mt.UVAnimationMaskTexture.TextureIndex)
+				if err != nil {
+					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon uv animation mask texture: %w", mi, gm.Name, err)
+				}
+				m.Toon.UVAnimationMaskTexture = tex
+			}
 			if mt.TransparentWithZWrite && m.AlphaMode == render3d.AlphaBlend {
 				m.DepthWrite = DepthWriteOn
 			}

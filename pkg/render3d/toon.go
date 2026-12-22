@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -20,8 +21,8 @@ const (
 	// ToonSkinGroup is the bind group index of the joint palette ([GPUSkinPalette.BindGroup]) in [ToonSkinnedWGSL] and [ToonSkinnedOutlineWGSL] ([ToonPipelineOptions.SkinLayout]), after [CameraGroup], [ToonMaterialGroup] and [ToonSceneGroup]: the last of the four bind groups WebGPU and WebGL 2 guarantee (#3636).
 	ToonSkinGroup = 3
 
-	// ToonUniformSize is the little-endian byte size of the material uniform block [ToonMaterial.AppendUniformData] writes and [ToonWGSL] declares (7 vec4<f32> = 112 bytes).
-	ToonUniformSize = 7 * 16
+	// ToonUniformSize is the little-endian byte size of the material uniform block [ToonMaterial.AppendUniformData] writes and [ToonWGSL] declares (11 vec4<f32> = 176 bytes).
+	ToonUniformSize = 11 * 16
 	// ToonSceneUniformSize is the little-endian byte size of the per-draw scene uniform block [ToonSceneUniform.AppendUniformData] writes and [ToonWGSL] declares (2 mat4x4<f32> + 3 vec4<f32> = 176 bytes).
 	ToonSceneUniformSize = 2*64 + 3*16
 
@@ -55,6 +56,10 @@ struct ToonMaterialUniform {
 	rim_outline: vec4<f32>,
 	outline_color: vec4<f32>,
 	flags: vec4<f32>,
+	matcap_gi: vec4<f32>,
+	shift_params: vec4<f32>,
+	uv_anim: vec4<f32>,
+	uniform_gi: vec4<f32>,
 }
 
 struct ToonSceneUniform {
@@ -70,6 +75,16 @@ struct ToonSceneUniform {
 @group(1) @binding(2) var base_samp: sampler;
 @group(1) @binding(3) var ramp_tex: texture_2d<f32>;
 @group(1) @binding(4) var ramp_samp: sampler;
+@group(1) @binding(5) var shade_tex: texture_2d<f32>;
+@group(1) @binding(6) var shade_samp: sampler;
+@group(1) @binding(7) var shift_tex: texture_2d<f32>;
+@group(1) @binding(8) var shift_samp: sampler;
+@group(1) @binding(9) var matcap_tex: texture_2d<f32>;
+@group(1) @binding(10) var matcap_samp: sampler;
+@group(1) @binding(11) var rim_tex: texture_2d<f32>;
+@group(1) @binding(12) var rim_samp: sampler;
+@group(1) @binding(13) var uv_mask_tex: texture_2d<f32>;
+@group(1) @binding(14) var uv_mask_samp: sampler;
 
 @group(2) @binding(0) var<uniform> scene: ToonSceneUniform;
 
@@ -142,7 +157,25 @@ fn vs_main(in: SkinnedVertexIn) -> ToonVertexOut {
 // toonFragmentWGSL is the cel-shading fragment stage [ToonWGSL] and [ToonSkinnedWGSL] share.
 const toonFragmentWGSL = `@fragment
 fn fs_main(in: ToonVertexOut) -> @location(0) vec4<f32> {
-	let texel = textureSample(base_tex, base_samp, in.uv);
+	let uv_mask = textureSample(uv_mask_tex, uv_mask_samp, in.uv).b;
+	var uv = in.uv;
+	let uv_time = material.uv_anim.w;
+	if (uv_time != 0.0 && (material.uv_anim.x != 0.0 || material.uv_anim.y != 0.0 || material.uv_anim.z != 0.0)) {
+		let t = uv_time * uv_mask;
+		let angle = material.uv_anim.z * t;
+		if (angle != 0.0) {
+			let p = uv - vec2<f32>(0.5, 0.5);
+			let ca = cos(angle);
+			let sa = sin(angle);
+			uv = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca) + vec2<f32>(0.5, 0.5);
+		}
+		uv = uv + vec2<f32>(material.uv_anim.x * t, material.uv_anim.y * t);
+	}
+
+	let texel = textureSample(base_tex, base_samp, uv);
+	let shade_sample = textureSample(shade_tex, shade_samp, uv);
+	let shift_sample = textureSample(shift_tex, shift_samp, uv);
+	let rim_sample = textureSample(rim_tex, rim_samp, uv);
 	let albedo = material.base_color * texel;
 
 	let n_len = length(in.world_normal);
@@ -164,17 +197,33 @@ fn fs_main(in: ToonVertexOut) -> @location(0) vec4<f32> {
 		v = to_eye / v_len;
 	}
 
-	let ndl = clamp(dot(n, l), 0.0, 1.0);
+	let mtoon_flags = u32(material.flags.w + 0.5);
+	var raw_ndl = dot(n, l) + material.shift_params.x;
+	if ((mtoon_flags & 1u) != 0u) {
+		raw_ndl = raw_ndl + shift_sample.r * material.shift_params.y;
+	}
+	let ndl = clamp(raw_ndl, 0.0, 1.0);
 	let ramp_sample = textureSample(ramp_tex, ramp_samp, vec2<f32>(ndl, 0.5));
 	var diffuse_tint: vec3<f32>;
 	if (material.flags.x > 0.5) {
 		diffuse_tint = ramp_sample.rgb;
 	} else {
 		let band = toon_quantize_band(ndl, material.shadow_bands.w, material.thresholds.x);
-		diffuse_tint = mix(material.shadow_bands.xyz, vec3<f32>(1.0, 1.0, 1.0), band);
+		diffuse_tint = mix(material.shadow_bands.xyz * shade_sample.rgb, vec3<f32>(1.0, 1.0, 1.0), band);
 	}
 
-	let lit_diffuse = albedo.rgb * (diffuse_tint * scene.light_color.xyz + scene.ambient_color.xyz);
+	var amb = scene.ambient_color.xyz;
+	let gi_eq = material.matcap_gi.w;
+	if (gi_eq > 0.0) {
+		var uni_gi = material.uniform_gi.xyz;
+		if (material.uniform_gi.w < 0.5) {
+			let avg_amb = (amb.x + amb.y + amb.z) * 0.33333334;
+			uni_gi = vec3<f32>(avg_amb, avg_amb, avg_amb);
+		}
+		amb = mix(amb, uni_gi, gi_eq);
+	}
+
+	let lit_diffuse = albedo.rgb * (diffuse_tint * scene.light_color.xyz + amb);
 
 	var spec_factor: f32 = 0.0;
 	if (ndl > 0.0) {
@@ -211,9 +260,22 @@ fn fs_main(in: ToonVertexOut) -> @location(0) vec4<f32> {
 	} else {
 		rim_factor = toon_smoothstep(rim_thresh - rim_smooth, rim_thresh + rim_smooth, fresnel);
 	}
-	let lit_rim = material.rim_outline.xyz * rim_factor;
+	let lit_rim = material.rim_outline.xyz * rim_sample.rgb * rim_factor;
 
-	let rgb = clamp(lit_diffuse + lit_spec + lit_rim, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+	let view_n_raw = (camera.view * vec4<f32>(n, 0.0)).xyz;
+	let view_n_len = length(view_n_raw);
+	var view_n = vec3<f32>(0.0, 0.0, 1.0);
+	if (view_n_len > 0.00001) {
+		view_n = view_n_raw / view_n_len;
+	}
+	let matcap_uv = clamp(vec2<f32>(view_n.x * 0.5 + 0.5, 0.5 - view_n.y * 0.5), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+	let matcap_sample = textureSample(matcap_tex, matcap_samp, matcap_uv);
+	var lit_matcap = vec3<f32>(0.0, 0.0, 0.0);
+	if ((mtoon_flags & 2u) != 0u) {
+		lit_matcap = material.matcap_gi.xyz * matcap_sample.rgb;
+	}
+
+	let rgb = clamp(lit_diffuse + lit_spec + lit_rim + lit_matcap, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 	return vec4<f32>(rgb, albedo.a);
 }
 `
@@ -237,6 +299,10 @@ struct ToonMaterialUniform {
 	rim_outline: vec4<f32>,
 	outline_color: vec4<f32>,
 	flags: vec4<f32>,
+	matcap_gi: vec4<f32>,
+	shift_params: vec4<f32>,
+	uv_anim: vec4<f32>,
+	uniform_gi: vec4<f32>,
 }
 
 struct ToonSceneUniform {
@@ -373,6 +439,53 @@ type ToonMaterial struct {
 	OutlineWidth float32
 	// OutlineClipSpace extrudes outline vertices along their projected normal on screen instead of in world space, giving the same thickness in pixels at every distance and in every direction. It reads the aspect ratio from the camera's projection, which must match the viewport's.
 	OutlineClipSpace bool
+
+	// ShadeMultiplyTexture is an optional sRGB texture modulating ShadowColor in the darkest band (MToon shadeMultiplyTexture). Nil binds white.
+	ShadeMultiplyTexture *GPUTexture
+	// ShadeMultiplySampler is the sampler for ShadeMultiplyTexture. Nil binds [MaterialDefaults.Sampler].
+	ShadeMultiplySampler *GPUSampler
+
+	// ShadingShift offsets N·L before cel quantization or ramp sampling (MToon shadingShiftFactor).
+	ShadingShift float32
+	// ShadingShiftTexture is an optional linear texture whose red channel scaled by ShadingShiftTextureScale adds to ShadingShift (MToon shadingShiftTexture).
+	ShadingShiftTexture *GPUTexture
+	// ShadingShiftSampler is the sampler for ShadingShiftTexture. Nil binds [MaterialDefaults.Sampler].
+	ShadingShiftSampler *GPUSampler
+	// ShadingShiftTextureScale scales ShadingShiftTexture.r when ShadingShiftTexture is non-nil.
+	ShadingShiftTextureScale float32
+
+	// MatcapFactor is the linear RGB multiplier for MatcapTexture (MToon matcapFactor).
+	MatcapFactor [3]float32
+	// MatcapTexture is an optional sRGB spherical environment texture sampled by view-space normal (MToon matcapTexture).
+	MatcapTexture *GPUTexture
+	// MatcapSampler is the sampler for MatcapTexture. Nil binds [MaterialDefaults.Sampler].
+	MatcapSampler *GPUSampler
+
+	// RimMultiplyTexture is an optional sRGB texture modulating RimColor (MToon rimMultiplyTexture). Nil binds white.
+	RimMultiplyTexture *GPUTexture
+	// RimMultiplySampler is the sampler for RimMultiplyTexture. Nil binds [MaterialDefaults.Sampler].
+	RimMultiplySampler *GPUSampler
+
+	// GIEqualizationFactor in [0, 1] interpolates directional ambient toward UniformGI (or scalar average ambient when UniformGI is zero). Zero keeps directional ambient unchanged.
+	GIEqualizationFactor float32
+	// UniformGI is an optional linear RGB uniform GI color mixed with ambient by GIEqualizationFactor.
+	UniformGI [3]float32
+
+	// RenderQueueOffset adjusts draw order in [ToonRenderer] batches (lower offsets draw first, matching MToon renderQueueOffsetNumber in [-9, 9]).
+	RenderQueueOffset int
+
+	// UVAnimationMaskTexture is an optional linear texture whose blue channel modulates UV animation speed (MToon uvAnimationMaskTexture). Nil binds white (mask = 1).
+	UVAnimationMaskTexture *GPUTexture
+	// UVAnimationMaskSampler is the sampler for UVAnimationMaskTexture. Nil binds [MaterialDefaults.Sampler].
+	UVAnimationMaskSampler *GPUSampler
+	// UVAnimationScrollX is UV scroll speed along U in UV units per second.
+	UVAnimationScrollX float32
+	// UVAnimationScrollY is UV scroll speed along V in UV units per second.
+	UVAnimationScrollY float32
+	// UVAnimationRotation is UV rotation speed around (0.5, 0.5) in radians per second.
+	UVAnimationRotation float32
+	// UVAnimationTime is the elapsed UV animation time in seconds.
+	UVAnimationTime float32
 }
 
 // DefaultToonMaterial returns a ready-to-use cel-shaded material with 3 crisp bands, a cool shadow tint, subtle specular and rim highlights, and a dark silhouette outline.
@@ -484,6 +597,58 @@ func (m ToonMaterial) Validate() error {
 	if m.RampSampler != nil && !m.RampSampler.Valid() {
 		return fmt.Errorf("%w: RampSampler is not valid", ErrInvalidToonMaterial)
 	}
+	if m.ShadeMultiplyTexture != nil && !m.ShadeMultiplyTexture.Valid() {
+		return fmt.Errorf("%w: ShadeMultiplyTexture is not valid", ErrInvalidToonMaterial)
+	}
+	if m.ShadeMultiplySampler != nil && !m.ShadeMultiplySampler.Valid() {
+		return fmt.Errorf("%w: ShadeMultiplySampler is not valid", ErrInvalidToonMaterial)
+	}
+	if !finite(m.ShadingShift) {
+		return fmt.Errorf("%w: ShadingShift %v must be finite", ErrInvalidToonMaterial, m.ShadingShift)
+	}
+	if !finite(m.ShadingShiftTextureScale) {
+		return fmt.Errorf("%w: ShadingShiftTextureScale %v must be finite", ErrInvalidToonMaterial, m.ShadingShiftTextureScale)
+	}
+	if m.ShadingShiftTexture != nil && !m.ShadingShiftTexture.Valid() {
+		return fmt.Errorf("%w: ShadingShiftTexture is not valid", ErrInvalidToonMaterial)
+	}
+	if m.ShadingShiftSampler != nil && !m.ShadingShiftSampler.Valid() {
+		return fmt.Errorf("%w: ShadingShiftSampler is not valid", ErrInvalidToonMaterial)
+	}
+	for i, c := range m.MatcapFactor {
+		if !finite(c) || c < 0 {
+			return fmt.Errorf("%w: MatcapFactor[%d] = %v must be finite and >= 0", ErrInvalidToonMaterial, i, c)
+		}
+	}
+	if m.MatcapTexture != nil && !m.MatcapTexture.Valid() {
+		return fmt.Errorf("%w: MatcapTexture is not valid", ErrInvalidToonMaterial)
+	}
+	if m.MatcapSampler != nil && !m.MatcapSampler.Valid() {
+		return fmt.Errorf("%w: MatcapSampler is not valid", ErrInvalidToonMaterial)
+	}
+	if m.RimMultiplyTexture != nil && !m.RimMultiplyTexture.Valid() {
+		return fmt.Errorf("%w: RimMultiplyTexture is not valid", ErrInvalidToonMaterial)
+	}
+	if m.RimMultiplySampler != nil && !m.RimMultiplySampler.Valid() {
+		return fmt.Errorf("%w: RimMultiplySampler is not valid", ErrInvalidToonMaterial)
+	}
+	if !finite(m.GIEqualizationFactor) || m.GIEqualizationFactor < 0 || m.GIEqualizationFactor > 1 {
+		return fmt.Errorf("%w: GIEqualizationFactor %v must be in [0, 1]", ErrInvalidToonMaterial, m.GIEqualizationFactor)
+	}
+	for i, c := range m.UniformGI {
+		if !finite(c) || c < 0 {
+			return fmt.Errorf("%w: UniformGI[%d] = %v must be finite and >= 0", ErrInvalidToonMaterial, i, c)
+		}
+	}
+	if m.UVAnimationMaskTexture != nil && !m.UVAnimationMaskTexture.Valid() {
+		return fmt.Errorf("%w: UVAnimationMaskTexture is not valid", ErrInvalidToonMaterial)
+	}
+	if m.UVAnimationMaskSampler != nil && !m.UVAnimationMaskSampler.Valid() {
+		return fmt.Errorf("%w: UVAnimationMaskSampler is not valid", ErrInvalidToonMaterial)
+	}
+	if !finite(m.UVAnimationScrollX) || !finite(m.UVAnimationScrollY) || !finite(m.UVAnimationRotation) || !finite(m.UVAnimationTime) {
+		return fmt.Errorf("%w: UV animation parameters must be finite", ErrInvalidToonMaterial)
+	}
 	return nil
 }
 
@@ -502,7 +667,19 @@ func (m ToonMaterial) AppendUniformData(dst []byte) []byte {
 		clipSpace = 1
 	}
 
-	vals := [28]float32{
+	mtoonFlags := uint32(0)
+	if m.ShadingShiftTexture != nil {
+		mtoonFlags |= 1
+	}
+	if m.MatcapTexture != nil {
+		mtoonFlags |= 2
+	}
+	hasUniformGI := float32(0)
+	if m.UniformGI[0] > 0 || m.UniformGI[1] > 0 || m.UniformGI[2] > 0 {
+		hasUniformGI = 1
+	}
+
+	vals := [44]float32{
 		// base_color
 		m.BaseColorFactor[0], m.BaseColorFactor[1], m.BaseColorFactor[2], m.BaseColorFactor[3],
 		// shadow_bands
@@ -516,7 +693,15 @@ func (m ToonMaterial) AppendUniformData(dst []byte) []byte {
 		// outline_color
 		m.OutlineColor[0], m.OutlineColor[1], m.OutlineColor[2], m.OutlineColor[3],
 		// flags
-		useRamp, clipSpace, m.RimSmoothness, 0,
+		useRamp, clipSpace, m.RimSmoothness, float32(mtoonFlags),
+		// matcap_gi
+		m.MatcapFactor[0], m.MatcapFactor[1], m.MatcapFactor[2], m.GIEqualizationFactor,
+		// shift_params
+		m.ShadingShift, m.ShadingShiftTextureScale, 0, 0,
+		// uv_anim
+		m.UVAnimationScrollX, m.UVAnimationScrollY, m.UVAnimationRotation, m.UVAnimationTime,
+		// uniform_gi
+		m.UniformGI[0], m.UniformGI[1], m.UniformGI[2], hasUniformGI,
 	}
 	for i, v := range vals {
 		binary.LittleEndian.PutUint32(out[i*4:], math.Float32bits(v))
@@ -669,6 +854,14 @@ type ToonEvalInput struct {
 	BaseSample *[4]float32
 	// RampSample is an optional linear RGB sample from RampTexture. When non-nil, it replaces analytical band quantization.
 	RampSample *[3]float32
+	// ShadeSample is an optional linear RGB sample from ShadeMultiplyTexture. Nil means white {1, 1, 1}.
+	ShadeSample *[3]float32
+	// ShadingShiftSample is an optional linear R channel sample from ShadingShiftTexture.
+	ShadingShiftSample *float32
+	// MatcapSample is an optional linear RGB sample from MatcapTexture.
+	MatcapSample *[3]float32
+	// RimSample is an optional linear RGB sample from RimMultiplyTexture. Nil means white {1, 1, 1}.
+	RimSample *[3]float32
 }
 
 // EvaluateToon is the pure-Go CPU reference implementation of [ToonWGSL] for deterministic unit testing and golden-render parity checks. It returns linear RGBA with RGB clamped to [0, 1].
@@ -697,16 +890,24 @@ func EvaluateToon(mat ToonMaterial, in ToonEvalInput) [4]float32 {
 		v = math3d.Vec3{Z: 1}
 	}
 
-	ndl := clamp01(n.Dot(l))
+	rawNDL := n.Dot(l) + mat.ShadingShift
+	if in.ShadingShiftSample != nil {
+		rawNDL += *in.ShadingShiftSample * mat.ShadingShiftTextureScale
+	}
+	ndl := clamp01(rawNDL)
+	shadeTex := [3]float32{1, 1, 1}
+	if in.ShadeSample != nil {
+		shadeTex = *in.ShadeSample
+	}
 	var diffuseTint [3]float32
 	if in.RampSample != nil {
 		diffuseTint = *in.RampSample
 	} else {
 		band := ToonQuantizeBand(ndl, mat.EffectiveBands(), mat.BandSmoothness)
 		diffuseTint = [3]float32{
-			mat.ShadowColor[0] + (1-mat.ShadowColor[0])*band,
-			mat.ShadowColor[1] + (1-mat.ShadowColor[1])*band,
-			mat.ShadowColor[2] + (1-mat.ShadowColor[2])*band,
+			mat.ShadowColor[0]*shadeTex[0] + (1-mat.ShadowColor[0]*shadeTex[0])*band,
+			mat.ShadowColor[1]*shadeTex[1] + (1-mat.ShadowColor[1]*shadeTex[1])*band,
+			mat.ShadowColor[2]*shadeTex[2] + (1-mat.ShadowColor[2]*shadeTex[2])*band,
 		}
 	}
 
@@ -740,12 +941,32 @@ func EvaluateToon(mat ToonMaterial, in ToonEvalInput) [4]float32 {
 
 	lightColor := [3]float32{in.LightColor.X, in.LightColor.Y, in.LightColor.Z}
 	ambient := [3]float32{in.AmbientColor.X, in.AmbientColor.Y, in.AmbientColor.Z}
+	if mat.GIEqualizationFactor > 0 {
+		uni := mat.UniformGI
+		if uni[0] == 0 && uni[1] == 0 && uni[2] == 0 {
+			avg := (ambient[0] + ambient[1] + ambient[2]) / 3
+			uni = [3]float32{avg, avg, avg}
+		}
+		for c := range 3 {
+			ambient[c] = ambient[c]*(1-mat.GIEqualizationFactor) + uni[c]*mat.GIEqualizationFactor
+		}
+	}
+	rimTex := [3]float32{1, 1, 1}
+	if in.RimSample != nil {
+		rimTex = *in.RimSample
+	}
+	var matcap [3]float32
+	if in.MatcapSample != nil {
+		for c := range 3 {
+			matcap[c] = mat.MatcapFactor[c] * in.MatcapSample[c]
+		}
+	}
 	var out [4]float32
 	for c := range 3 {
 		diff := albedo[c] * (diffuseTint[c]*lightColor[c] + ambient[c])
 		spec := mat.SpecularColor[c] * lightColor[c] * specFactor
-		rim := mat.RimColor[c] * rimFactor
-		out[c] = clamp01(diff + spec + rim)
+		rim := mat.RimColor[c] * rimTex[c] * rimFactor
+		out[c] = clamp01(diff + spec + rim + matcap[c])
 	}
 	out[3] = albedo[3]
 	return out
@@ -843,7 +1064,7 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 	return out, nil
 }
 
-// ToonMaterialBindingLayout creates the @group(1) bind group layout for [GPUToonMaterial]: binding 0 uniform buffer (vertex + fragment), binding 1 base color texture, binding 2 base sampler, binding 3 cel ramp texture, binding 4 ramp sampler (bindings 1..4 fragment-visible).
+// ToonMaterialBindingLayout creates the @group(1) bind group layout for [GPUToonMaterial]: binding 0 uniform buffer (vertex + fragment), followed by base, ramp, shade-multiply, shading-shift, matcap, rim-multiply, and UV-animation-mask textures and samplers (bindings 1..14, fragment-visible).
 func ToonMaterialBindingLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -856,6 +1077,16 @@ func ToonMaterialBindingLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupL
 			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 			{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 			{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 6, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 7, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 8, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 9, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 10, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 11, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 12, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 13, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 14, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 		},
 	})
 }
@@ -987,6 +1218,47 @@ func NewGPUToonMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefau
 		rampSamp = mat.RampSampler.Sampler()
 	}
 
+	shadeTex := defaults.WhiteSRGB().Texture()
+	if mat.ShadeMultiplyTexture != nil {
+		shadeTex = mat.ShadeMultiplyTexture.Texture()
+	}
+	shadeSamp := defaults.Sampler().Sampler()
+	if mat.ShadeMultiplySampler != nil {
+		shadeSamp = mat.ShadeMultiplySampler.Sampler()
+	}
+	shiftTex := defaults.WhiteLinear().Texture()
+	if mat.ShadingShiftTexture != nil {
+		shiftTex = mat.ShadingShiftTexture.Texture()
+	}
+	shiftSamp := defaults.Sampler().Sampler()
+	if mat.ShadingShiftSampler != nil {
+		shiftSamp = mat.ShadingShiftSampler.Sampler()
+	}
+	matcapTex := defaults.WhiteSRGB().Texture()
+	if mat.MatcapTexture != nil {
+		matcapTex = mat.MatcapTexture.Texture()
+	}
+	matcapSamp := defaults.Sampler().Sampler()
+	if mat.MatcapSampler != nil {
+		matcapSamp = mat.MatcapSampler.Sampler()
+	}
+	rimTex := defaults.WhiteSRGB().Texture()
+	if mat.RimMultiplyTexture != nil {
+		rimTex = mat.RimMultiplyTexture.Texture()
+	}
+	rimSamp := defaults.Sampler().Sampler()
+	if mat.RimMultiplySampler != nil {
+		rimSamp = mat.RimMultiplySampler.Sampler()
+	}
+	uvMaskTex := defaults.WhiteLinear().Texture()
+	if mat.UVAnimationMaskTexture != nil {
+		uvMaskTex = mat.UVAnimationMaskTexture.Texture()
+	}
+	uvMaskSamp := defaults.Sampler().Sampler()
+	if mat.UVAnimationMaskSampler != nil {
+		uvMaskSamp = mat.UVAnimationMaskSampler.Sampler()
+	}
+
 	gm.group, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 		Label:  label,
 		Layout: gm.layout,
@@ -996,6 +1268,16 @@ func NewGPUToonMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefau
 			{Binding: 2, Sampler: baseSamp},
 			{Binding: 3, Texture: rampTex},
 			{Binding: 4, Sampler: rampSamp},
+			{Binding: 5, Texture: shadeTex},
+			{Binding: 6, Sampler: shadeSamp},
+			{Binding: 7, Texture: shiftTex},
+			{Binding: 8, Sampler: shiftSamp},
+			{Binding: 9, Texture: matcapTex},
+			{Binding: 10, Sampler: matcapSamp},
+			{Binding: 11, Texture: rimTex},
+			{Binding: 12, Sampler: rimSamp},
+			{Binding: 13, Texture: uvMaskTex},
+			{Binding: 14, Sampler: uvMaskSamp},
 		},
 	})
 	if err != nil {
@@ -1017,7 +1299,17 @@ func (m *GPUToonMaterial) Update(dev *gpu.Device, mat ToonMaterial) error {
 	if mat.BaseColorTexture != m.mat.BaseColorTexture ||
 		mat.BaseColorSampler != m.mat.BaseColorSampler ||
 		mat.RampTexture != m.mat.RampTexture ||
-		mat.RampSampler != m.mat.RampSampler {
+		mat.RampSampler != m.mat.RampSampler ||
+		mat.ShadeMultiplyTexture != m.mat.ShadeMultiplyTexture ||
+		mat.ShadeMultiplySampler != m.mat.ShadeMultiplySampler ||
+		mat.ShadingShiftTexture != m.mat.ShadingShiftTexture ||
+		mat.ShadingShiftSampler != m.mat.ShadingShiftSampler ||
+		mat.MatcapTexture != m.mat.MatcapTexture ||
+		mat.MatcapSampler != m.mat.MatcapSampler ||
+		mat.RimMultiplyTexture != m.mat.RimMultiplyTexture ||
+		mat.RimMultiplySampler != m.mat.RimMultiplySampler ||
+		mat.UVAnimationMaskTexture != m.mat.UVAnimationMaskTexture ||
+		mat.UVAnimationMaskSampler != m.mat.UVAnimationMaskSampler {
 		return fmt.Errorf("%w: cannot swap bound textures or samplers in Update; create a new GPUToonMaterial", ErrInvalidToonMaterial)
 	}
 	if dev == nil {
@@ -1315,6 +1607,7 @@ type ToonRenderer struct {
 	sceneBuf    *gpu.Buffer
 	sceneGroup  *gpu.BindGroup
 	staging     []byte
+	order       []int
 
 	// cursor is the first scene slot of sceneBuf no Draw has used since the last Begin. Every Draw writes its slots after the previous one's, because buffer writes are applied before the submission's commands and a later write to the same slots would replace the transforms an earlier Draw recorded.
 	cursor int
@@ -1600,13 +1893,18 @@ func (r *ToonRenderer) record(dev *gpu.Device, pass *gpu.RenderPass, camGroup *g
 
 	anyValid := false
 	anyOutline := false
+	anyQueueOffset := false
 	for i := range b.n {
 		if !b.valid(i) {
 			continue
 		}
 		anyValid = true
-		if b.material(i).HasOutline() {
+		mat := b.material(i)
+		if mat.HasOutline() {
 			anyOutline = true
+		}
+		if mat.mat.RenderQueueOffset != 0 {
+			anyQueueOffset = true
 		}
 		off := i * stride
 		u := NewToonSceneUniform(b.transform(i), light)
@@ -1619,10 +1917,33 @@ func (r *ToonRenderer) record(dev *gpu.Device, pass *gpu.RenderPass, camGroup *g
 	dev.WriteBuffer(r.sceneBuf, uint64(base)*uint64(r.sceneStride), r.staging)
 	r.cursor = base + b.n
 
+	r.order = r.order[:0]
+	for i := range b.n {
+		r.order = append(r.order, i)
+	}
+	if anyQueueOffset {
+		slices.SortStableFunc(r.order, func(i, j int) int {
+			var qi, qj int
+			if b.valid(i) {
+				qi = b.material(i).mat.RenderQueueOffset
+			}
+			if b.valid(j) {
+				qj = b.material(j).mat.RenderQueueOffset
+			}
+			if qi < qj {
+				return -1
+			}
+			if qi > qj {
+				return 1
+			}
+			return 0
+		})
+	}
+
 	if anyOutline {
 		pass.SetPipeline(outlinePipe)
 		pass.SetBindGroup(CameraGroup, camGroup)
-		for i := range b.n {
+		for _, i := range r.order {
 			if !b.valid(i) || !b.material(i).HasOutline() {
 				continue
 			}
@@ -1634,7 +1955,7 @@ func (r *ToonRenderer) record(dev *gpu.Device, pass *gpu.RenderPass, camGroup *g
 
 	pass.SetPipeline(mainPipe)
 	pass.SetBindGroup(CameraGroup, camGroup)
-	for i := range b.n {
+	for _, i := range r.order {
 		if !b.valid(i) {
 			continue
 		}

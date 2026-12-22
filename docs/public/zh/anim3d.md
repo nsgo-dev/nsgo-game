@@ -209,6 +209,14 @@ springs.Reset() // 传送时清除累积速度
 
 对于在过场动画中编写的场景对象链，请使用 [“弹簧轨道（3D）”](cutscene.md#弹簧轨道3d) 中记录的 `kind: spring` 轨道。它复用刚度、阻尼、重力、风力与碰撞体概念；glTF 皮肤修改器仍是独立路径。
 
+### VRM 1.0 人形映射、表情与视线追踪
+
+对于携带 `VRMC_vrm`（`specVersion: "1.0"`）的 `.vrm` / glTF 文档，`anim3d` 提供无 GPU 依赖的无头虚拟形象辅助能力：
+
+- **人形重定向（`BoneMapFromVRM`、`VRMHumanBoneNode`）**：直接从 `doc.VRM.Humanoid.HumanBones` 构建 `ProfileHumanoid` 类型的 `BoneMap`（省略 `chest` 时自动用 `upperChest` 回退映射到 `Chest`），使任意 BVH 或 glTF 动画片段都能直接接入 `anim3d.Retarget` 与 `anim3d.Library`。
+- **表情求值（`NewVRMExpressionState`）**：维护预设与自定义表情权重（`SetWeight`、`Weight`、`Reset`），按 VRM 1.0 规范执行 `IsBinary` 二值阈值（`>= 0.5 -> 1`）、`overrideBlink` / `overrideLookAt` / `overrideMouth` 的 `block` 与 `blend` 抑制规则，以及累加变形目标权重、材质颜色绑定与纹理变换绑定，输出 `VRMExpressionEval`。
+- **视线追踪（`NewVRMLookAtEvaluator`）**：将世界空间目标相对头部骨骼 `OffsetFromHeadBone` 转换到头部局部偏航/俯仰角，经 VRM 1.0 非对称水平内/外侧与垂直上/下范围曲线映射后，按 `type: "bone"` 输出左右眼骨骼增量四元数，或按 `type: "expression"` 输出 `lookLeft`/`lookRight`/`lookUp`/`lookDown` 表情权重，并遵循 `VRMExpressionEval.LookAtOverrideScale` 缩放。
+
 ### 修改器栈
 
 从已加载的 `*gltf.Document`（`anim3d.NewRig(doc, skinIndex)`，或用 `anim3d.NewRigAllSkins(doc)` 覆盖所有蒙皮的关节）或显式骨骼层级（`anim3d.NewRigFromBones(bones)`）构建 `Rig`，再通过 `anim3d.NewModifierStack(rig, modifiers...)` 按骨骼名称编排动画后姿态修正：

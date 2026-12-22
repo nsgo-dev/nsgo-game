@@ -1156,9 +1156,13 @@ type Renderer struct {
 	normalPipeGroups        uint16
 	normalColoredPipeGroups uint16
 	// toonPipes holds the ShadingLit cel-shading pipelines of each lit PipelineID (indexed by litPipeIndex) for MaterialToon parts, uncolored at index 0 and vertex-colored at 1 (toonPipeIndex), made per pipeline group on the first toon part prepared with it; toonPipeGroups has bit g set once such a part in group g was prepared, so SetShading(ShadingLit) makes them too.
-	toonPipes      [2][litPipelineIDs]*gpu.Pipeline
-	toonPipeGroups [2]uint16
-	shading        Shading
+	toonPipes       [2][litPipelineIDs]*gpu.Pipeline
+	toonPipeGroups  [2]uint16
+	mtoonTexLayout  *gpu.BindGroupLayout
+	mtoonPipes      [2][litPipelineIDs]*gpu.Pipeline
+	mtoonPipeGroups [2]uint16
+	mtoonParts      map[*Part]*mtoonPartGPU
+	shading         Shading
 	// depthNear and depthFar are the ShadingDepth range SetDepthRange set; a zero depthFar means the camera's planes (depthRange).
 	depthNear float32
 	depthFar  float32
@@ -3701,6 +3705,9 @@ func (r *Renderer) SetShading(s Shading) error {
 		if err := r.ensureToonPipelines(); err != nil {
 			return err
 		}
+		if err := r.ensureMToonPipelines(); err != nil {
+			return err
+		}
 	}
 	r.shading = s
 	return nil
@@ -4530,6 +4537,9 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			}
 			if pipeline&toonPipelineBit != 0 {
 				r.toonPipeGroups[toonPipeIndex(pipeline&coloredPipelineBit != 0)] |= gBit
+				if drawsMToonExtended(&p.Material) {
+					r.mtoonPipeGroups[toonPipeIndex(pipeline&coloredPipelineBit != 0)] |= gBit
+				}
 			}
 			blend := drawBlendMode(p.Material)
 			// A transmissive part goes through the queue's back-to-front transparent list, so it stays out of the opaque background it samples; prepare then moves it to r.transmissive.
@@ -4608,6 +4618,9 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		}
 		if err := r.ensureToonPipelines(); err != nil {
 			return fmt.Errorf("scenemodel: toon pipeline groups: %w", err)
+		}
+		if err := r.ensureMToonPipelines(); err != nil {
+			return fmt.Errorf("scenemodel: mtoon pipeline groups: %w", err)
 		}
 	}
 	r.unlitPipeGroups |= unlitGroups
@@ -4803,6 +4816,8 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		}
 		r.blended = append(r.blended, rd)
 	}
+	r.sortByRenderQueueOffset(r.plan.Opaque)
+	r.sortByRenderQueueOffset(r.blended)
 
 	uploadDraw := func(rd render3d.ResolvedDraw) error {
 		if rd.PipelineID == fogVolumePipelineID {
@@ -4835,6 +4850,11 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 				if err := r.syncLightmapMaterial(rd.ID, pr); err != nil {
 					return fmt.Errorf("scenemodel: lightmap material for %q: %w", d.Object, err)
 				}
+			}
+		}
+		if r.shading == ShadingLit && drawsMToonExtended(&p.Material) {
+			if err := r.syncMToonPart(pr, rd.MaterialID, writeGPU); err != nil {
+				return fmt.Errorf("scenemodel: mtoon material for %q: %w", d.Object, err)
 			}
 		}
 
@@ -5496,12 +5516,20 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			}
 		}
 		pipe := r.coloredPipes[r.shading][id]
-		if toon := r.toonPipes[toonPipeIndex(true)][litPipeIndex(id)]; isToon && toon != nil {
-			pipe = toon
+		matGroup := mat.group
+		if isToon {
+			if mp := r.mtoonPartFor(pr.part); mp != nil && drawsMToonExtended(&pr.part.Material) {
+				if mpPipe := r.mtoonPipes[toonPipeIndex(true)][litPipeIndex(id)]; mpPipe != nil {
+					pipe = mpPipe
+					matGroup = mp.group
+				}
+			} else if toon := r.toonPipes[toonPipeIndex(true)][litPipeIndex(id)]; toon != nil {
+				pipe = toon
+			}
 		}
 		st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 		pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
-		pass.SetBindGroup(BaseColorGroup, mat.group)
+		pass.SetBindGroup(BaseColorGroup, matGroup)
 		mesh.colored.Draw(pass)
 		return
 	}
@@ -5562,12 +5590,20 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		}
 	}
 	pipe := r.pipes[r.shading][id]
-	if toon := r.toonPipes[toonPipeIndex(false)][litPipeIndex(id)]; isToon && toon != nil {
-		pipe = toon
+	matGroup := mat.group
+	if isToon {
+		if mp := r.mtoonPartFor(pr.part); mp != nil && drawsMToonExtended(&pr.part.Material) {
+			if mpPipe := r.mtoonPipes[toonPipeIndex(false)][litPipeIndex(id)]; mpPipe != nil {
+				pipe = mpPipe
+				matGroup = mp.group
+			}
+		} else if toon := r.toonPipes[toonPipeIndex(false)][litPipeIndex(id)]; toon != nil {
+			pipe = toon
+		}
 	}
 	st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 	pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
-	pass.SetBindGroup(BaseColorGroup, mat.group)
+	pass.SetBindGroup(BaseColorGroup, matGroup)
 	mesh.gpu.Draw(pass)
 }
 
@@ -6260,6 +6296,7 @@ func (r *Renderer) Close() error {
 			}
 		}
 	}
+	err = errors.Join(err, r.closeMToonResources())
 	for _, set := range [12]*[litPipelineIDs]*gpu.Pipeline{&r.featurePipes, &r.featureColoredPipes, &r.featureNormalPipes, &r.featureNormalColoredPipes, &r.featureLobePipes[0], &r.featureLobePipes[1], &r.featureLobePipes[2], &r.featureLobePipes[3], &r.clearcoatPipes[0], &r.clearcoatPipes[1], &r.clearcoatPipes[2], &r.clearcoatPipes[3]} {
 		for _, p := range set {
 			if p != nil {
