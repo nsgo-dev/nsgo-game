@@ -2701,6 +2701,12 @@ func (m partitionModels) Model(ref string) (*gltf.Document, error) {
 func (s *sceneCheck) checkPartition(doc *sceneformat.SceneDoc, ownConnOffset int) {
 	report, err := sceneformat.CheckPartition(doc, sceneformat.PartitionOptions{Source: s.path, Resolver: partitionModels{s}})
 	if err != nil {
+		// A model object whose modelNode or modelMesh its model lacks (or whose model did not load, leaving an empty document) cannot be measured. Its own model check, in this file or in the instanced scene's, already reports that, so the budgets and connections are still checked with every model object placed by its pivot instead of failing the whole partition a second time.
+		if pivots, perr := sceneformat.CheckPartition(doc, sceneformat.PartitionOptions{Source: s.path}); perr == nil {
+			report, err = pivots, nil
+		}
+	}
+	if err != nil {
 		line, col := s.pos("partition")
 		s.problemAt(s.path, line, col, "%v", err)
 		return
