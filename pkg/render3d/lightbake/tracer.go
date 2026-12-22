@@ -931,6 +931,8 @@ func closestPointOnTriangle2D(p, a, b, c math3d.Vec2) math3d.Vec2 {
 
 type texelRNG struct {
 	state uint64
+	// sobol replaces the numbers RenderCamera draws from a Sobol sequence instead; bakes leave it zero.
+	sobol sobolState
 }
 
 func splitMix64(x uint64) uint64 {
@@ -957,8 +959,11 @@ func (r *texelRNG) nextUint64() uint64 {
 }
 
 func (r *texelRNG) float32() float32 {
+	// An open Sobol set replaces the top bits (see texelRNG.open). A branch or a call here would change how the compiler fuses the callers' arithmetic, and so the bits of every render and bake.
+	z := r.nextUint64() ^ r.sobol.masks
+	r.sobol.masks <<= sobolBits
 	// 24 bits of mantissa in [0, 1).
-	return float32(r.nextUint64()>>40) * (1.0 / (1 << 24))
+	return float32(z>>40) * (1.0 / (1 << 24))
 }
 
 // --- Path Tracer ---
