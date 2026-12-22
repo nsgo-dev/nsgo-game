@@ -510,7 +510,19 @@ func (p *usdaParser) parseMetaBlock(meta map[string]usdValue) error {
 		if err := p.advance(); err != nil {
 			return err
 		}
-		// Handle dotted/namespaced metadata like "dictionary customData = {...}" or "string doc = ..."
+		// Handle typed array metadata like "string[] foo = [...]"
+		if p.cur.kind == usdaTokLBracket {
+			if err := p.advance(); err != nil {
+				return err
+			}
+			if p.cur.kind != usdaTokRBracket {
+				return fmt.Errorf("line %d: expected ']' in metadata array type", p.cur.line)
+			}
+			if err := p.advance(); err != nil {
+				return err
+			}
+		}
+		// Handle typed metadata like "dictionary customData = {...}" or "string doc = ..."
 		if p.cur.kind == usdaTokIdent {
 			key = p.cur.text
 			if err := p.advance(); err != nil {
@@ -524,6 +536,12 @@ func (p *usdaParser) parseMetaBlock(meta map[string]usdValue) error {
 			val, err := p.parseValue("")
 			if err != nil {
 				return err
+			}
+			// Optional trailing target prim path on asset references/payloads: @a.usd@</Prim>
+			if val.kind == usdValAsset && p.cur.kind == usdaTokPath {
+				if err := p.advance(); err != nil {
+					return err
+				}
 			}
 			meta[key] = val
 		}
@@ -713,9 +731,16 @@ func (p *usdaParser) skipStatement() error {
 func (p *usdaParser) parseProperty(prim *usdPrim) error {
 	// Optional qualifiers: custom, uniform, varying, prepend/append/add/delete/explicit
 	isRel := false
+	isDelete := false
 	for p.cur.kind == usdaTokIdent {
 		switch p.cur.text {
-		case "custom", "uniform", "varying", "prepend", "append", "add", "delete", "explicit":
+		case "delete":
+			isDelete = true
+			if err := p.advance(); err != nil {
+				return err
+			}
+			continue
+		case "custom", "uniform", "varying", "prepend", "append", "add", "explicit":
 			if err := p.advance(); err != nil {
 				return err
 			}
@@ -804,25 +829,31 @@ func (p *usdaParser) parseProperty(prim *usdPrim) error {
 			if err != nil {
 				return err
 			}
-			prop.timeSamples = samples
+			if !isDelete {
+				prop.timeSamples = samples
+			}
 		case suffix == "connect":
 			val, err := p.parseValue("path")
 			if err != nil {
 				return err
 			}
-			prop.connections = append(prop.connections, val.asStrings()...)
+			if !isDelete {
+				prop.connections = append(prop.connections, val.asStrings()...)
+			}
 		case isRel:
 			val, err := p.parseValue("path")
 			if err != nil {
 				return err
 			}
-			prop.targets = append(prop.targets, val.asStrings()...)
+			if !isDelete {
+				prop.targets = append(prop.targets, val.asStrings()...)
+			}
 		default:
 			val, err := p.parseValue(typeName)
 			if err != nil {
 				return err
 			}
-			if val.kind != usdValNone {
+			if !isDelete && val.kind != usdValNone {
 				prop.hasValue = true
 				prop.value = val
 			}
@@ -993,6 +1024,11 @@ func (p *usdaParser) parseValue(typeHint string) (usdValue, error) {
 }
 
 func (p *usdaParser) parseTuple(typeHint string) (usdValue, error) {
+	if err := p.enterDepth(); err != nil {
+		return usdValue{}, err
+	}
+	defer p.leaveDepth()
+
 	// '(' a, b [, c [, d]] ')' OR matrix4d '( (r0), (r1), (r2), (r3) )'
 	if err := p.advance(); err != nil {
 		return usdValue{}, err
@@ -1164,6 +1200,19 @@ func (p *usdaParser) parseArray(typeHint string) (usdValue, error) {
 		case usdValAsset:
 			outKind = usdValAssets
 			strs = append(strs, elem.s)
+			// Optional trailing target prim path on references/payloads: @asset.usd@</Prim>
+			if p.cur.kind == usdaTokPath {
+				if err := p.advance(); err != nil {
+					return usdValue{}, err
+				}
+			}
+			// Optional trailing layer-offset/metadata block on subLayers/references: @layer.usda@ (offset = 10)
+			if p.cur.kind == usdaTokLParen {
+				tmp := map[string]usdValue{}
+				if err := p.parseMetaBlock(tmp); err != nil {
+					return usdValue{}, err
+				}
+			}
 		}
 		if p.cur.kind == usdaTokComma {
 			if err := p.advance(); err != nil {
@@ -1237,7 +1286,7 @@ func (p *usdaParser) parseDict() (usdValue, error) {
 			} else {
 				key = first
 			}
-		} else if p.cur.kind == usdaTokString {
+		} else if p.cur.kind == usdaTokString || p.cur.kind == usdaTokPath {
 			key = p.cur.text
 			if err := p.advance(); err != nil {
 				return usdValue{}, err

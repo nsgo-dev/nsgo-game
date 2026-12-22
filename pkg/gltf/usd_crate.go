@@ -268,7 +268,8 @@ func decodeCrateInts32(compressed []byte, numInts uint64) ([]int32, error) {
 	}
 	numCodesBytes := (numInts*2 + 7) / 8
 	maxEnc := 4 + numCodesBytes + numInts*4
-	raw, err := decompressFastLZ4(compressed, maxEnc)
+	maxOut := min(maxEnc, uint64(maxUSDEntryBytes))
+	raw, err := decompressFastLZ4(compressed, maxOut)
 	if err != nil {
 		return nil, fmt.Errorf("decompress int32 stream: %w", err)
 	}
@@ -323,7 +324,8 @@ func decodeCrateInts64(compressed []byte, numInts uint64) ([]int64, error) {
 	}
 	numCodesBytes := (numInts*2 + 7) / 8
 	maxEnc := 8 + numCodesBytes + numInts*8
-	raw, err := decompressFastLZ4(compressed, maxEnc)
+	maxOut := min(maxEnc, uint64(maxUSDEntryBytes))
+	raw, err := decompressFastLZ4(compressed, maxOut)
 	if err != nil {
 		return nil, fmt.Errorf("decompress int64 stream: %w", err)
 	}
@@ -649,6 +651,9 @@ func (cr *crateReader) readTokens() error {
 			return fmt.Errorf("USDC TOKENS decompressed to %d bytes, expected %d", len(raw), uncompSz)
 		}
 	}
+	if numTokens > uint64(len(raw)) {
+		return errors.New("truncated USDC TOKENS string buffer")
+	}
 	tokens := make([]string, 0, numTokens)
 	pos := 0
 	for range numTokens {
@@ -678,13 +683,16 @@ func (cr *crateReader) readStrings() error {
 	if numStrings > crateMaxTokens {
 		return fmt.Errorf("USDC STRINGS count %d exceeds limit", numStrings)
 	}
+	if numStrings > cur.remaining()/4 {
+		return errors.New("truncated USDC STRINGS section")
+	}
 	out := make([]uint32, numStrings)
 	for i := range numStrings {
 		ti, err := cur.readU32()
 		if err != nil {
 			return err
 		}
-		if int(ti) >= len(cr.tokens) {
+		if uint64(ti) >= uint64(len(cr.tokens)) {
 			return fmt.Errorf("USDC STRINGS[%d] token index %d out of range", i, ti)
 		}
 		out[i] = ti
@@ -705,8 +713,12 @@ func (cr *crateReader) readFields() error {
 	if numFields > crateMaxFields {
 		return fmt.Errorf("USDC FIELDS count %d exceeds limit", numFields)
 	}
-	fields := make([]crateField, numFields)
+	var fields []crateField
 	if cr.ver.lessThan(0, 4, 0) {
+		if numFields > cur.remaining()/16 {
+			return errors.New("truncated USDC FIELDS section")
+		}
+		fields = make([]crateField, numFields)
 		for i := range numFields {
 			if _, err := cur.readU32(); err != nil { // padding
 				return err
@@ -719,7 +731,7 @@ func (cr *crateReader) readFields() error {
 			if err != nil {
 				return err
 			}
-			if int(ti) >= len(cr.tokens) {
+			if uint64(ti) >= uint64(len(cr.tokens)) {
 				return fmt.Errorf("USDC field %d token index %d out of range", i, ti)
 			}
 			fields[i] = crateField{tokenIdx: ti, rep: rep}
@@ -747,8 +759,9 @@ func (cr *crateReader) readFields() error {
 		if uint64(len(repsBytes)) != numFields*8 {
 			return fmt.Errorf("USDC FIELDS reps length mismatch (%d != %d)", len(repsBytes), numFields*8)
 		}
+		fields = make([]crateField, numFields)
 		for i := range numFields {
-			if int(tokenIdxs[i]) >= len(cr.tokens) {
+			if uint64(tokenIdxs[i]) >= uint64(len(cr.tokens)) {
 				return fmt.Errorf("USDC field %d token index %d out of range", i, tokenIdxs[i])
 			}
 			fields[i] = crateField{
@@ -774,6 +787,9 @@ func (cr *crateReader) readFieldSets() error {
 		return fmt.Errorf("USDC FIELDSETS count %d exceeds limit", numFS)
 	}
 	if cr.ver.lessThan(0, 4, 0) {
+		if numFS > cur.remaining()/4 {
+			return errors.New("truncated USDC FIELDSETS section")
+		}
 		fs := make([]uint32, numFS)
 		for i := range numFS {
 			v, err := cur.readU32()
@@ -815,7 +831,7 @@ func (cr *crateReader) readPaths() error {
 	if err != nil {
 		return fmt.Errorf("read USDC PATHS encoded count: %w", err)
 	}
-	if numEncoded > crateMaxPaths || numEncoded > totalPaths {
+	if numEncoded == 0 || numEncoded > crateMaxPaths || numEncoded != totalPaths {
 		return fmt.Errorf("USDC PATHS encoded count %d invalid (total %d)", numEncoded, totalPaths)
 	}
 	pathIdxs, err := cur.readCompressedUints32(numEncoded)
@@ -875,7 +891,7 @@ func (cr *crateReader) readPaths() error {
 				} else {
 					tokIdx = uint32(et)
 				}
-				if int(tokIdx) >= len(cr.tokens) {
+				if uint64(tokIdx) >= uint64(len(cr.tokens)) {
 					return fmt.Errorf("USDC path element token index %d out of range", tokIdx)
 				}
 				tok := cr.tokens[tokIdx]
@@ -950,7 +966,7 @@ func (cr *crateReader) readSpecs() error {
 	}
 	specs := make([]crateSpec, numSpecs)
 	for i := range numSpecs {
-		if int(pathIdxs[i]) >= len(cr.paths) {
+		if uint64(pathIdxs[i]) >= uint64(len(cr.paths)) {
 			return fmt.Errorf("USDC spec %d path index %d out of range", i, pathIdxs[i])
 		}
 		specs[i] = crateSpec{
@@ -966,21 +982,21 @@ func (cr *crateReader) readSpecs() error {
 // --- Crate ValueRep Unpacking ---
 
 func (cr *crateReader) getToken(idx uint32) (string, error) {
-	if int(idx) >= len(cr.tokens) {
+	if uint64(idx) >= uint64(len(cr.tokens)) {
 		return "", fmt.Errorf("USDC token index %d out of range", idx)
 	}
 	return cr.tokens[idx], nil
 }
 
 func (cr *crateReader) getString(idx uint32) (string, error) {
-	if int(idx) >= len(cr.strings) {
+	if uint64(idx) >= uint64(len(cr.strings)) {
 		return "", fmt.Errorf("USDC string index %d out of range", idx)
 	}
 	return cr.getToken(cr.strings[idx])
 }
 
 func (cr *crateReader) getPath(idx uint32) (string, error) {
-	if int(idx) >= len(cr.paths) {
+	if uint64(idx) >= uint64(len(cr.paths)) {
 		return "", fmt.Errorf("USDC path index %d out of range", idx)
 	}
 	return cr.paths[idx], nil
@@ -1192,6 +1208,9 @@ func (cr *crateReader) unpackValue(rep uint64, depth int) (usdValue, error) {
 		if err != nil {
 			return usdValue{}, err
 		}
+		if sz > cur.remaining()/4 {
+			return usdValue{}, errors.New("truncated USDC TokenVector")
+		}
 		if err := cr.chargeElems(sz); err != nil {
 			return usdValue{}, err
 		}
@@ -1216,6 +1235,9 @@ func (cr *crateReader) unpackValue(rep uint64, depth int) (usdValue, error) {
 		sz, err := cur.readU64()
 		if err != nil {
 			return usdValue{}, err
+		}
+		if sz > cur.remaining()/4 {
+			return usdValue{}, errors.New("truncated USDC PathVector")
 		}
 		if err := cr.chargeElems(sz); err != nil {
 			return usdValue{}, err
@@ -1242,6 +1264,9 @@ func (cr *crateReader) unpackValue(rep uint64, depth int) (usdValue, error) {
 		if err != nil {
 			return usdValue{}, err
 		}
+		if sz > cur.remaining()/4 {
+			return usdValue{}, errors.New("truncated USDC StringVector")
+		}
 		if err := cr.chargeElems(sz); err != nil {
 			return usdValue{}, err
 		}
@@ -1267,6 +1292,9 @@ func (cr *crateReader) unpackValue(rep uint64, depth int) (usdValue, error) {
 		if err != nil {
 			return usdValue{}, err
 		}
+		if sz > cur.remaining()/8 {
+			return usdValue{}, errors.New("truncated USDC DoubleVector")
+		}
 		if err := cr.chargeElems(sz); err != nil {
 			return usdValue{}, err
 		}
@@ -1284,6 +1312,9 @@ func (cr *crateReader) unpackValue(rep uint64, depth int) (usdValue, error) {
 		return cr.unpackListOp(payload, typ)
 
 	case crateTypeDictionary:
+		if isInlined {
+			return usdValue{kind: usdValDict, dict: map[string]usdValue{}}, nil
+		}
 		cur, err := cr.cursorAt(payload)
 		if err != nil {
 			return usdValue{}, err
@@ -1294,6 +1325,12 @@ func (cr *crateReader) unpackValue(rep uint64, depth int) (usdValue, error) {
 		}
 		if sz > 100_000 {
 			return usdValue{}, fmt.Errorf("USDC dictionary size %d exceeds limit", sz)
+		}
+		if sz > cur.remaining()/20 {
+			return usdValue{}, errors.New("truncated USDC dictionary")
+		}
+		if err := cr.chargeElems(sz); err != nil {
+			return usdValue{}, err
 		}
 		dict := make(map[string]usdValue, sz)
 		for range sz {
@@ -1310,15 +1347,20 @@ func (cr *crateReader) unpackValue(rep uint64, depth int) (usdValue, error) {
 			if err != nil {
 				return usdValue{}, err
 			}
-			targetPos := int64(valStart) + relOff
-			if targetPos < 0 || uint64(targetPos) > uint64(len(cr.data)) {
+			if relOff < 8 {
+				return usdValue{}, errors.New("USDC dictionary value offset must advance past header")
+			}
+			targetPos, ok := addRelOffset(valStart, relOff, uint64(len(cr.data)))
+			if !ok {
 				return usdValue{}, errors.New("USDC dictionary value offset out of range")
 			}
-			subCur := byteCursor{data: cr.data, pos: uint64(targetPos)}
+			subCur := byteCursor{data: cr.data, pos: targetPos}
 			subRep, err := subCur.readU64()
 			if err != nil {
 				return usdValue{}, err
 			}
+			// Next dictionary entry starts immediately after the nested VtValue's ValueRep.
+			cur.pos = subCur.pos
 			val, err := cr.unpackValue(subRep, depth+1)
 			if err != nil {
 				return usdValue{}, err
@@ -1328,11 +1370,24 @@ func (cr *crateReader) unpackValue(rep uint64, depth int) (usdValue, error) {
 		return usdValue{kind: usdValDict, dict: dict}, nil
 
 	case crateTypeValue:
+		if isInlined && payload == 0 {
+			return usdValue{kind: usdValNone}, nil
+		}
 		cur, err := cr.cursorAt(payload)
 		if err != nil {
 			return usdValue{}, err
 		}
-		subRep, err := cur.readU64()
+		relStart := cur.pos
+		relOff, err := cur.readI64()
+		if err != nil {
+			return usdValue{}, err
+		}
+		targetPos, ok := addRelOffset(relStart, relOff, uint64(len(cr.data)))
+		if !ok {
+			return usdValue{}, errors.New("USDC VtValue offset out of range")
+		}
+		subCur := byteCursor{data: cr.data, pos: targetPos}
+		subRep, err := subCur.readU64()
 		if err != nil {
 			return usdValue{}, err
 		}
@@ -1353,17 +1408,19 @@ func (cr *crateReader) unpackTimeSamples(rep uint64, depth int) ([]usdTimeSample
 	if err != nil {
 		return nil, err
 	}
-	// Relative offset to times ValueRep
+	// OpenUSD _Read(TimeSamples): first _RecursiveRead seeks to tBase + tRel,
+	// reads timesRep (advancing cursor to tTarget + 8), and then the second
+	// _RecursiveRead reads vRel immediately following timesRep at tTarget + 8.
 	tBase := cur.pos
 	tRel, err := cur.readI64()
 	if err != nil {
 		return nil, err
 	}
-	tTarget := int64(tBase) + tRel
-	if tTarget < 0 || uint64(tTarget) >= uint64(len(cr.data)) {
+	tTarget, ok := addRelOffset(tBase, tRel, uint64(len(cr.data)))
+	if !ok {
 		return nil, errors.New("USDC timeSamples times offset out of bounds")
 	}
-	tCur := byteCursor{data: cr.data, pos: uint64(tTarget)}
+	tCur := byteCursor{data: cr.data, pos: tTarget}
 	timesRep, err := tCur.readU64()
 	if err != nil {
 		return nil, err
@@ -1377,23 +1434,26 @@ func (cr *crateReader) unpackTimeSamples(rep uint64, depth int) ([]usdTimeSample
 		return nil, fmt.Errorf("USDC timeSamples count %d exceeds limit", len(times))
 	}
 
-	// Relative offset to value reps array
-	vBase := cur.pos
-	vRel, err := cur.readI64()
+	// Relative offset to value reps array begins immediately after timesRep.
+	vBase := tCur.pos
+	vRel, err := tCur.readI64()
 	if err != nil {
 		return nil, err
 	}
-	vTarget := int64(vBase) + vRel
-	if vTarget < 0 || uint64(vTarget) >= uint64(len(cr.data)) {
+	vTarget, ok := addRelOffset(vBase, vRel, uint64(len(cr.data)))
+	if !ok {
 		return nil, errors.New("USDC timeSamples values offset out of bounds")
 	}
-	vCur := byteCursor{data: cr.data, pos: uint64(vTarget)}
+	vCur := byteCursor{data: cr.data, pos: vTarget}
 	numVals, err := vCur.readU64()
 	if err != nil {
 		return nil, err
 	}
-	if int(numVals) != len(times) {
+	if numVals != uint64(len(times)) {
 		return nil, fmt.Errorf("USDC timeSamples count mismatch (%d times vs %d values)", len(times), numVals)
+	}
+	if numVals > vCur.remaining()/8 {
+		return nil, errors.New("truncated USDC timeSamples values array")
 	}
 	samples := make([]usdTimeSample, len(times))
 	for i := range len(times) {
@@ -1432,6 +1492,9 @@ func (cr *crateReader) unpackListOp(payload uint64, typ uint8) (usdValue, error)
 		sz, err := cur.readU64()
 		if err != nil {
 			return nil, err
+		}
+		if sz > cur.remaining()/4 {
+			return nil, errors.New("truncated USDC ListOp vector")
 		}
 		if err := cr.chargeElems(sz); err != nil {
 			return nil, err
@@ -1533,6 +1596,36 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 	}
 
 	switch typ {
+	case crateTypeBool:
+		if count > cur.remaining() {
+			return usdValue{}, errors.New("truncated USDC bool array")
+		}
+		raw, err := cur.readBytes(count)
+		if err != nil {
+			return usdValue{}, err
+		}
+		out := make([]int64, count)
+		for i, b := range raw {
+			if b != 0 {
+				out[i] = 1
+			}
+		}
+		return usdValue{kind: usdValInts, ints: out}, nil
+
+	case crateTypeUChar:
+		if count > cur.remaining() {
+			return usdValue{}, errors.New("truncated USDC uchar array")
+		}
+		raw, err := cur.readBytes(count)
+		if err != nil {
+			return usdValue{}, err
+		}
+		out := make([]int64, count)
+		for i, b := range raw {
+			out[i] = int64(b)
+		}
+		return usdValue{kind: usdValInts, ints: out}, nil
+
 	case crateTypeInt, crateTypeUInt:
 		if isCompressed && !cr.ver.lessThan(0, 5, 0) && count >= crateMinCompArray {
 			ints32, err := cur.readCompressedInts32(count)
@@ -1548,6 +1641,9 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 				}
 			}
 			return usdValue{kind: usdValInts, ints: out}, nil
+		}
+		if count > cur.remaining()/4 {
+			return usdValue{}, errors.New("truncated USDC int32 array")
 		}
 		out := make([]int64, count)
 		for i := range count {
@@ -1568,6 +1664,9 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 			out, err := cur.readCompressedInts64(count)
 			return usdValue{kind: usdValInts, ints: out}, err
 		}
+		if count > cur.remaining()/8 {
+			return usdValue{}, errors.New("truncated USDC int64 array")
+		}
 		out := make([]int64, count)
 		for i := range count {
 			v, err := cur.readI64()
@@ -1578,11 +1677,21 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 		}
 		return usdValue{kind: usdValInts, ints: out}, nil
 
-	case crateTypeHalf, crateTypeFloat, crateTypeDouble:
+	case crateTypeHalf, crateTypeFloat, crateTypeDouble, crateTypeTimeCode:
 		out, err := cr.readFloatArray(&cur, typ, count, isCompressed)
 		return usdValue{kind: usdValFloats, floats: out}, err
 
 	case crateTypeVec2f, crateTypeVec2d, crateTypeVec2h, crateTypeVec2i:
+		elemSz := uint64(8)
+		switch typ {
+		case crateTypeVec2h:
+			elemSz = 4
+		case crateTypeVec2d:
+			elemSz = 16
+		}
+		if count > cur.remaining()/elemSz {
+			return usdValue{}, errors.New("truncated USDC vec2 array")
+		}
 		out := make([][2]float64, count)
 		for i := range count {
 			v, err := readCrateVec2(&cur, typ)
@@ -1594,6 +1703,16 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 		return usdValue{kind: usdValVec2s, vec2s: out}, nil
 
 	case crateTypeVec3f, crateTypeVec3d, crateTypeVec3h, crateTypeVec3i:
+		elemSz := uint64(12)
+		switch typ {
+		case crateTypeVec3h:
+			elemSz = 6
+		case crateTypeVec3d:
+			elemSz = 24
+		}
+		if count > cur.remaining()/elemSz {
+			return usdValue{}, errors.New("truncated USDC vec3 array")
+		}
 		out := make([][3]float64, count)
 		for i := range count {
 			v, err := readCrateVec3(&cur, typ)
@@ -1605,6 +1724,16 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 		return usdValue{kind: usdValVec3s, vec3s: out}, nil
 
 	case crateTypeVec4f, crateTypeVec4d, crateTypeVec4h, crateTypeVec4i:
+		elemSz := uint64(16)
+		switch typ {
+		case crateTypeVec4h:
+			elemSz = 8
+		case crateTypeVec4d:
+			elemSz = 32
+		}
+		if count > cur.remaining()/elemSz {
+			return usdValue{}, errors.New("truncated USDC vec4 array")
+		}
 		out := make([][4]float64, count)
 		for i := range count {
 			v, err := readCrateVec4(&cur, typ)
@@ -1615,7 +1744,40 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 		}
 		return usdValue{kind: usdValVec4s, vec4s: out}, nil
 
+	case crateTypeQuatf, crateTypeQuatd, crateTypeQuath:
+		elemSz := uint64(16)
+		switch typ {
+		case crateTypeQuath:
+			elemSz = 8
+		case crateTypeQuatd:
+			elemSz = 32
+		}
+		if count > cur.remaining()/elemSz {
+			return usdValue{}, errors.New("truncated USDC quat array")
+		}
+		out := make([][4]float64, count)
+		for i := range count {
+			q, err := readCrateQuat(&cur, typ)
+			if err != nil {
+				return usdValue{}, err
+			}
+			out[i] = q
+		}
+		return usdValue{kind: usdValQuats, vec4s: out}, nil
+
+	case crateTypeMatrix4d:
+		if count > cur.remaining()/128 {
+			return usdValue{}, errors.New("truncated USDC matrix4d array")
+		}
+		if _, err := cur.readBytes(count * 128); err != nil {
+			return usdValue{}, err
+		}
+		return usdValue{kind: usdValNone}, nil
+
 	case crateTypeToken:
+		if count > cur.remaining()/4 {
+			return usdValue{}, errors.New("truncated USDC token array")
+		}
 		out := make([]string, count)
 		for i := range count {
 			ti, err := cur.readU32()
@@ -1630,6 +1792,9 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 		return usdValue{kind: usdValStrings, strings: out}, nil
 
 	case crateTypeString:
+		if count > cur.remaining()/4 {
+			return usdValue{}, errors.New("truncated USDC string array")
+		}
 		out := make([]string, count)
 		for i := range count {
 			si, err := cur.readU32()
@@ -1644,13 +1809,17 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 		return usdValue{kind: usdValStrings, strings: out}, nil
 
 	case crateTypeAssetPath:
+		if count > cur.remaining()/4 {
+			return usdValue{}, errors.New("truncated USDC assetPath array")
+		}
 		out := make([]string, count)
 		for i := range count {
-			ti, err := cur.readU32()
+			si, err := cur.readU32()
 			if err != nil {
 				return usdValue{}, err
 			}
-			out[i], err = cr.getToken(ti)
+			// Out-of-line SdfAssetPath arrays store StringIndex (unlike inlined scalar TokenIndex).
+			out[i], err = cr.getString(si)
 			if err != nil {
 				return usdValue{}, err
 			}
@@ -1663,6 +1832,13 @@ func (cr *crateReader) unpackArray(typ uint8, payload uint64, isCompressed bool)
 }
 
 func (cr *crateReader) readFloatArray(cur *byteCursor, typ uint8, count uint64, isCompressed bool) ([]float64, error) {
+	elemSz := uint64(8)
+	switch typ {
+	case crateTypeHalf:
+		elemSz = 2
+	case crateTypeFloat:
+		elemSz = 4
+	}
 	if isCompressed && !cr.ver.lessThan(0, 6, 0) && count >= crateMinCompArray {
 		code, err := cur.readU8()
 		if err != nil {
@@ -1687,6 +1863,12 @@ func (cr *crateReader) readFloatArray(cur *byteCursor, typ uint8, count uint64, 
 			if uint64(lutSz) > maxUSDArrayElems || lutSz == 0 {
 				return nil, fmt.Errorf("invalid USDC compressed float LUT size %d", lutSz)
 			}
+			if uint64(lutSz) > cur.remaining()/elemSz {
+				return nil, errors.New("truncated USDC compressed float LUT")
+			}
+			if err := cr.chargeElems(uint64(lutSz)); err != nil {
+				return nil, err
+			}
 			lut := make([]float64, lutSz)
 			for i := range lutSz {
 				lut[i], err = readCrateScalarFloat(cur, typ)
@@ -1710,6 +1892,9 @@ func (cr *crateReader) readFloatArray(cur *byteCursor, typ uint8, count uint64, 
 			return nil, fmt.Errorf("unknown USDC compressed float array code %q", code)
 		}
 	}
+	if count > cur.remaining()/elemSz {
+		return nil, errors.New("truncated USDC float array")
+	}
 	out := make([]float64, count)
 	for i := range count {
 		v, err := readCrateScalarFloat(cur, typ)
@@ -1719,6 +1904,31 @@ func (cr *crateReader) readFloatArray(cur *byteCursor, typ uint8, count uint64, 
 		out[i] = v
 	}
 	return out, nil
+}
+
+func readCrateQuat(cur *byteCursor, typ uint8) ([4]float64, error) {
+	// OpenUSD GfQuat binary layout is (imaginary x, y, z, real w).
+	// Convert to USD semantic order (w, x, y, z).
+	switch typ {
+	case crateTypeQuatf:
+		fx, e1 := cur.readF32()
+		fy, e2 := cur.readF32()
+		fz, e3 := cur.readF32()
+		fw, e4 := cur.readF32()
+		return [4]float64{float64(fw), float64(fx), float64(fy), float64(fz)}, firstErr(e1, e2, e3, e4)
+	case crateTypeQuath:
+		hx, e1 := cur.readU16()
+		hy, e2 := cur.readU16()
+		hz, e3 := cur.readU16()
+		hw, e4 := cur.readU16()
+		return [4]float64{halfToFloat64(hw), halfToFloat64(hx), halfToFloat64(hy), halfToFloat64(hz)}, firstErr(e1, e2, e3, e4)
+	default:
+		x, e1 := cur.readF64()
+		y, e2 := cur.readF64()
+		z, e3 := cur.readF64()
+		w, e4 := cur.readF64()
+		return [4]float64{w, x, y, z}, firstErr(e1, e2, e3, e4)
+	}
 }
 
 func readCrateScalarFloat(cur *byteCursor, typ uint8) (float64, error) {
@@ -1818,6 +2028,24 @@ func firstErr(errs ...error) error {
 	return nil
 }
 
+func addRelOffset(base uint64, rel int64, limit uint64) (uint64, bool) {
+	if rel >= 0 {
+		u := uint64(rel)
+		if u > limit || base > limit-u {
+			return 0, false
+		}
+		pos := base + u
+		return pos, pos < limit
+	}
+	// Avoid overflow on math.MinInt64.
+	neg := uint64(-(rel + 1)) + 1
+	if neg > base {
+		return 0, false
+	}
+	pos := base - neg
+	return pos, pos < limit
+}
+
 func (cr *crateReader) cursorAt(offset uint64) (byteCursor, error) {
 	if offset >= uint64(len(cr.data)) {
 		return byteCursor{}, fmt.Errorf("USDC payload offset %d out of bounds (file size %d)", offset, len(cr.data))
@@ -1834,16 +2062,16 @@ func (cr *crateReader) chargeElems(n uint64) error {
 }
 
 func (cr *crateReader) fieldSetFields(fsIdx uint32) ([]crateField, error) {
-	if int(fsIdx) >= len(cr.fieldSets) {
+	if uint64(fsIdx) >= uint64(len(cr.fieldSets)) {
 		return nil, fmt.Errorf("USDC fieldSetIndex %d out of range", fsIdx)
 	}
 	var out []crateField
-	for i := int(fsIdx); i < len(cr.fieldSets); i++ {
+	for i := uint64(fsIdx); i < uint64(len(cr.fieldSets)); i++ {
 		fi := cr.fieldSets[i]
 		if fi == ^uint32(0) {
 			break
 		}
-		if int(fi) >= len(cr.fields) {
+		if uint64(fi) >= uint64(len(cr.fields)) {
 			return nil, fmt.Errorf("USDC fieldIndex %d out of range", fi)
 		}
 		out = append(out, cr.fields[fi])
