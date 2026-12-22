@@ -968,8 +968,8 @@ type EnvironmentDoc struct {
 	Glow *GlowDoc `yaml:"glow,omitempty"`
 	// SSAO optionally enables screen-space ambient occlusion; nil leaves it disabled.
 	SSAO *SSAODoc `yaml:"ssao,omitempty"`
-	// Antialiasing selects "none", "fxaa", "msaa2x", "msaa4x" or "smaa"; empty leaves the renderer default.
-	Antialiasing string `yaml:"antialiasing,omitempty" schema:"enum=none|fxaa|msaa2x|msaa4x|smaa"`
+	// Antialiasing selects "none", "fxaa", "msaa2x", "msaa4x", "smaa" or "taa"; empty leaves the renderer default.
+	Antialiasing string `yaml:"antialiasing,omitempty" schema:"enum=none|fxaa|msaa2x|msaa4x|smaa|taa"`
 	// Lens optionally configures radial lens distortion, chromatic aberration, vignette and seeded film grain; nil leaves them disabled.
 	Lens *LensDoc `yaml:"lens,omitempty"`
 	// ScreenEffects applies ordered post-tone-map effects to rendered frames.
@@ -1368,8 +1368,8 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 			return fieldErr(at(ep, "ssao", "samples"), "sceneformat: ssao samples %d must be 0 or in [4, 16]", env.SSAO.Samples)
 		}
 	}
-	if env.Antialiasing != "" && !slices.Contains([]string{"none", "fxaa", "msaa2x", "msaa4x", "smaa"}, env.Antialiasing) {
-		return fieldErr(at(ep, "antialiasing"), "sceneformat: unknown antialiasing mode %q (want none, fxaa, msaa2x, msaa4x or smaa)", env.Antialiasing)
+	if env.Antialiasing != "" && !slices.Contains([]string{"none", "fxaa", "msaa2x", "msaa4x", "smaa", "taa"}, env.Antialiasing) {
+		return fieldErr(at(ep, "antialiasing"), "sceneformat: unknown antialiasing mode %q (want none, fxaa, msaa2x, msaa4x, smaa or taa)", env.Antialiasing)
 	}
 	if env.Lens != nil {
 		if err := validateLens(at(ep, "lens"), env.Lens); err != nil {

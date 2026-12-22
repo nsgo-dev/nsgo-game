@@ -918,7 +918,10 @@ func TestPostProcessSceneSettings(t *testing.T) {
 	if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {antialiasing: smaa}\n")); err != nil {
 		t.Fatalf("parse smaa antialiasing: %v", err)
 	}
-	if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {antialiasing: taa}\n")); err == nil {
+	if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {antialiasing: taa}\n")); err != nil {
+		t.Fatalf("parse taa antialiasing: %v", err)
+	}
+	if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {antialiasing: unknown_aa}\n")); err == nil {
 		t.Fatal("expected invalid AA mode")
 	}
 	for name, data := range map[string]string{
@@ -1064,7 +1067,7 @@ func TestScene3DSettingsRefuseNonFiniteValuesAtTheirField(t *testing.T) {
 		"sky top color":    {"version: 4\nenvironment: {sky: {kind: procedural, top: notacolor}}\n", "environment.sky.top"},
 		"sky top kind":     {"version: 4\nenvironment: {sky: {kind: color, top: \"#ffffff\"}}\n", "environment.sky.top"},
 		"sky update":       {"version: 4\nenvironment: {sky: {kind: procedural, update: never}}\n", "environment.sky.update"},
-		"antialiasing":     {"version: 4\nenvironment: {antialiasing: taa}\n", "environment.antialiasing"},
+		"antialiasing":     {"version: 4\nenvironment: {antialiasing: unknown_aa}\n", "environment.antialiasing"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := sceneformat.Parse([]byte(tc.data))

@@ -867,6 +867,7 @@ gpu.View(cx, gpu.ViewProps{
 | `AAMSAA2x` | 请求 `2x` MSAA；由于 WebGPU 与 NSGo 仅暴露 `1x` 与 `4x` 采样数，`ClampSampleCount` 在 `Features.MSAA4x` 为真时提升为 `4x`，否则回退为 `1x`。 |
 | `AAMSAA4x` | 请求 `4x` MSAA；`Features.MSAA4x` 为真时使用 `4x`，否则回退为 `1x`。 |
 | `AASMAA` | 单采样渲染到离屏目标，随后执行三通道 `SMAAPass`（`sceneformat` 中对应 `"smaa"`）。 |
+| `AATAA` | 单采样 Halton 抖动渲染，随后执行带速度重投影与 YCoCg 方差裁剪的 `TAAPass`（`sceneformat` 中对应 `"taa"`）。 |
 
 `MSAATarget` 封装了离屏颜色（及可选深度）`gpu.RenderTarget`，并通过 `ClampSampleCount` 自动裁剪采样数。视口尺寸变化时调用 `Resize`（尺寸未变时为零分配空操作），将 `ColorAttachment` / `DepthStencilAttachment`（或 `RenderPassDesc`）传给 `BeginRenderPass`，最后通过 `OutputTexture` 获取可供后续通道采样或回读的单采样结果（多重采样时返回解析纹理，单采样时返回颜色纹理）：
 
@@ -915,6 +916,7 @@ err = fxaa.Draw(swapchainPass, target.OutputTexture())
 - 开启 `Retained` 的 `MSAATarget` 或 `FXAAPass` 在设备丢失恢复后，需在 `OnReady` / `OnDeviceRestored` 中调用 `SetDevice(dev)`，以便后续 `Resize` 或 uniform/绑定组更新指向恢复后的设备。
 - **色彩空间**：FXAA 的阈值针对感知上的、经过 gamma 编码的亮度调校，`ApplyFXAA` 也直接处理存储的字节。请给该 pass 输入保存 gamma 编码颜色（例如色调映射后的 LDR 颜色）的非 sRGB 源纹理，并绘制到同类目标上。sRGB 源纹理会以线性值被采样，边缘检测因此与 `ApplyFXAA` 不再一致；gamma 编码的源绘制到 sRGB 目标上则会被编码两次。`TargetFormat` 默认取 `dev.SurfaceFormat()`，在某些平台上是 sRGB 格式，因此请显式设置。
 - **SMAA（`SMAAPass`、`SMAAConfig`、`AASMAA`）**（#4284）：执行三通道亚像素形态学抗锯齿（带局部对比度自适应的亮度或色彩边缘检测、基于纯 Go 确定性预计算 Area `160x560` RG8 与 Search `66x33` R8 查找表纹理的混合权重计算，以及邻域混合）。支持 `SMAAQualityLow`/`Medium`/`High`/`Ultra`、`SMAAEdgeLuma`/`SMAAEdgeColor`、Alpha 通道保留、硬件 sRGB 目标单次伽马编码，以及直接作为 `PostPass` 接入 `PostComposer`，在平滑斜边锯齿的同时比 `FXAAPass` 更好地保留高频纹理锐度。
+- **屏幕空间速度、TAA、运动模糊与残影（`VelocityPass`、`HaltonJitter`、`TAAPass`、`MotionBlurPass`、`AfterimagePass`）**（#4280）：`VelocityPass` 通过逐物体几何绘制（`RecordObjects`）或全屏齐次深度重投影（`ComputeCameraVelocity`，支持正向深度、有限/无限远 `ReversedZ`（`Far = +Inf`）与正交投影）生成 `FormatRGBA16Float`（或可由 `DecodeVelocityRGBA8` 解码的偏移缩放 `FormatRGBA8Unorm` 回退）的 `(currUV - prevUV)` 运动矢量。`TAAPass`（`AATAA` / `"taa"`）将 `HaltonJitter` 与乒乓历史缓冲、3×3 最近深度速度膨胀、色调压缩 HDR 空间的 YCoCg 方差裁剪、5 点 Catmull-Rom 或双线性历史重采样、深度范围遮挡与响应遮罩剔除，以及仅作用于输出的 CAS 锐化结合起来。`MotionBlurPass` 沿逐像素速度执行对称方向采样，并采用 McGuire soft-Z 双边前景/背景权重防止运动背景渗色到静止前景轮廓（经 `ApplyCamera` 遵循 `scene3d.Camera.MotionBlur`，缺省速度纹理时自动回退至相机深度重投影）。`AfterimagePass` 通过 `max(src, damp * prev)` 或 `mix` 维持指数衰减拖尾，支持 `Reset()`、`Resize()` 与零稳态堆分配；三个后处理通道均实现 `PostPass` 可直接接入 `PostComposer`。
 - **参考渲染**：软件渲染器测试将场景与 `render3d/testdata/golden/` 中的 `aa_baseline.png`、`aa_msaa4x.png`、`aa_fxaa.png` 比对（设置 `UPDATE_GOLDEN=1` 可重写参考图），并校验 `FXAAPass` 与 `ApplyFXAA` 的一致性。在完整与 `NoGPUCompute` 两种档位下，测试将 MSAA 输出与软件渲染器的参考渲染比对，并将 `FXAAPass` 输出与 `ApplyFXAA` 比对。
 
 ## 方向光阴影（`DirectionalShadowMap`、`DirectionalShadowConfig`）

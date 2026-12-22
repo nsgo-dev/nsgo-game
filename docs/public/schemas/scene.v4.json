@@ -1850,14 +1850,15 @@
           ]
         },
         "antialiasing": {
-          "description": "Antialiasing selects \"none\", \"fxaa\", \"msaa2x\", \"msaa4x\" or \"smaa\"; empty leaves the renderer default.",
+          "description": "Antialiasing selects \"none\", \"fxaa\", \"msaa2x\", \"msaa4x\", \"smaa\" or \"taa\"; empty leaves the renderer default.",
           "type": "string",
           "enum": [
             "none",
             "fxaa",
             "msaa2x",
             "msaa4x",
-            "smaa"
+            "smaa",
+            "taa"
           ]
         },
         "lens": {
