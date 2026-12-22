@@ -102,6 +102,11 @@ func (rt *rayTracer) causticFirstHit(i, target int, r Ray, tMin, tMax float32) (
 	return rt.bvh.intersectShadow(r, tMin, tMax)
 }
 
+// causticCarried reports whether a photon of light i sent toward the mesh with material index target needs no following past hit, the next surface it reaches: a photon that has gone straight, only refracting through glass (see carries), brings another mesh light that shadow rays or that mesh's own photons, which pass this glass as if it were not there, already bring it.
+func (rt *rayTracer) causticCarried(i, target int, hit *Hit, straight bool, glass uint32) bool {
+	return straight && hit.MatIdx != target && rt.links.carries(i, glass, rt.links.layer(hit.MatIdx))
+}
+
 // intersectLayers is intersectShadow restricted to the meshes whose entry in layers, indexed by material, shares a bit with mask, and to the mesh with material index also (-1 for none). With first set it returns the first triangle it finds instead of the closest.
 func (b *BVH) intersectLayers(ray Ray, tMin, tMax float32, layers []uint32, mask uint32, also int, first bool) (Hit, bool) {
 	if b == nil || len(b.nodes) == 0 {

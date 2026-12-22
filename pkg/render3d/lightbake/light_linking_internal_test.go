@@ -423,3 +423,25 @@ func TestSceneLightMasks(t *testing.T) {
 		t.Errorf("scene has %d meshes, %d of them fur, want 3 and 1", len(scene.Meshes), strands)
 	}
 }
+
+// TestShadowMaskCausticThroughGlassCountsOnce checks light that passes a pane outside the light's shadow mask on its way to another specular mesh: the photons aimed at that mesh pass the pane as if it were not there, so those that refract through the pane onto the mesh must not deposit the same light again.
+func TestShadowMaskCausticThroughGlassCountsOnce(t *testing.T) {
+	floor := matteWhite
+	floor.BaseColor = floor.BaseColor.Scale(0.1)
+	cam := stripCamera(0, 0.25, 0.2, 0.2)
+	light := pointAt(math3d.Vec3{Z: 2}, 0)
+	light.ShadowMask = 1
+	opts := CameraRenderOptions{Width: 8, Height: 8, Samples: 16, DirectOnly: true, Caustics: &CausticsOptions{Photons: 200000}}
+	pane := func(z float32, layer uint32) StaticMesh {
+		p := glassPane(t)
+		p.World, p.Layer = math3d.Translate(math3d.Vec3{Z: z}).Mul(math3d.Scale(math3d.Vec3{X: 2, Y: 2, Z: 0.1})), layer
+		return p
+	}
+	scene := shapeFloor(floor, light)
+	scene.Meshes = append(scene.Meshes, pane(0.55, 1))
+	want := meanY(renderShape(t, scene, cam, opts))
+	scene.Meshes = append(scene.Meshes, pane(1.2, 2))
+	if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || math.Abs(got/want-1) > 0.05 {
+		t.Errorf("caustic radiance %.5f with a second pane that casts no shadow above the first, want %.5f", got, want)
+	}
+}
