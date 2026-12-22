@@ -14,7 +14,12 @@ import (
 	"time"
 )
 
-const defaultMaxRecordedFrames = 300
+const (
+	defaultMaxRecordedFrames = 300
+	recentSpanFrameCap       = FrameHistory
+	recentCPUSpanCap         = FrameHistory * 32
+	recentGPUSpanCap         = FrameHistory * 16
+)
 
 // ScopeToken is returned by Profiler.Begin or Profiler.Scope and passed to End to close a timing scope without heap allocations.
 type ScopeToken struct {
@@ -67,10 +72,23 @@ type recordedCounter struct {
 }
 
 type recordedGPUPass struct {
-	passID  int
-	startNs int64
-	durNs   int64
-	frame   int
+	passID    int
+	startNs   int64
+	durNs     int64
+	drawCalls int
+	frame     int
+}
+
+type recentFrameSlot struct {
+	frame       int
+	recFrame    int
+	startNs     int64
+	endNs       int64
+	cpuSeqStart uint64
+	cpuSeqEnd   uint64
+	gpuSeqStart uint64
+	gpuSeqEnd   uint64
+	valid       bool
 }
 
 // Profiler records named timing scopes per frame with zero steady-state allocations, produces top-scope summaries for Overlay, emits optional runtime/trace regions, and exports Chrome/Perfetto Trace Event Format JSON.
@@ -91,6 +109,16 @@ type Profiler struct {
 	inFrame         bool
 	completedFrames int
 	depth           int
+	curFrameStartNs int64
+	curCPUSeqStart  uint64
+	curGPUSeqStart  uint64
+
+	recentFrames     []recentFrameSlot
+	recentFrameWrite uint64
+	recentCPUEvents  []recordedEvent
+	recentCPUSeq     uint64
+	recentGPUEvents  []recordedGPUPass
+	recentGPUSeq     uint64
 
 	maxRecordedFrames int
 	recording         bool
@@ -116,6 +144,9 @@ func NewProfiler(maxRecordedFrames int) *Profiler {
 		counters:          make([]counterRecord, 0, 16),
 		gpuPassIndex:      make(map[string]int, 16),
 		gpuPasses:         make([]string, 0, 16),
+		recentFrames:      make([]recentFrameSlot, recentSpanFrameCap),
+		recentCPUEvents:   make([]recordedEvent, recentCPUSpanCap),
+		recentGPUEvents:   make([]recordedGPUPass, recentGPUSpanCap),
 		maxRecordedFrames: maxRecordedFrames,
 	}
 }
@@ -168,6 +199,9 @@ func (p *Profiler) BeginFrame() {
 	}
 	p.inFrame = true
 	p.depth = 0
+	p.curFrameStartNs = p.nowNs()
+	p.curCPUSeqStart = p.recentCPUSeq
+	p.curGPUSeqStart = p.recentGPUSeq
 	p.mu.Unlock()
 }
 
@@ -190,6 +224,25 @@ func (p *Profiler) EndFrame() {
 	}
 	p.inFrame = false
 	p.completedFrames++
+	recFrame := 0
+	if p.recording {
+		recFrame = p.recordedFrames + 1
+	}
+	if len(p.recentFrames) > 0 {
+		slotIdx := p.recentFrameWrite % uint64(len(p.recentFrames))
+		p.recentFrames[slotIdx] = recentFrameSlot{
+			frame:       p.completedFrames,
+			recFrame:    recFrame,
+			startNs:     p.curFrameStartNs,
+			endNs:       p.nowNs(),
+			cpuSeqStart: p.curCPUSeqStart,
+			cpuSeqEnd:   p.recentCPUSeq,
+			gpuSeqStart: p.curGPUSeqStart,
+			gpuSeqEnd:   p.recentGPUSeq,
+			valid:       true,
+		}
+		p.recentFrameWrite++
+	}
 	if p.recording {
 		p.recordedFrames++
 		if p.recordedFrames >= p.recordTarget {
@@ -264,6 +317,17 @@ func (p *Profiler) End(tok ScopeToken) {
 		if durNs > sc.curMax {
 			sc.curMax = durNs
 		}
+		if len(p.recentCPUEvents) > 0 {
+			ev := recordedEvent{
+				scopeID: tok.scopeID,
+				startNs: tok.startNs,
+				durNs:   durNs,
+				depth:   tok.depth,
+				frame:   p.completedFrames + 1,
+			}
+			p.recentCPUEvents[p.recentCPUSeq%uint64(len(p.recentCPUEvents))] = ev
+			p.recentCPUSeq++
+		}
 		if p.recording {
 			p.events = append(p.events, recordedEvent{
 				scopeID: tok.scopeID,
@@ -314,20 +378,25 @@ func (p *Profiler) StartRecording(frames int) {
 	p.mu.Unlock()
 }
 
-// RecordGPUPass appends one GPU render pass timing span for the dedicated "GPU" track in Chrome/Perfetto trace export while recording is active.
+// RecordGPUPass appends one GPU render pass timing span for the dedicated "GPU" track in live frame spans and Chrome/Perfetto trace export.
 // Once a pass label has been seen and the recording buffer is sized, RecordGPUPass allocates nothing.
 func (p *Profiler) RecordGPUPass(label string, dur time.Duration) {
+	p.RecordGPUPassWithDraws(label, dur, 0)
+}
+
+// RecordGPUPassWithDraws appends one GPU render pass timing span with its draw call count for live frame spans and Chrome/Perfetto trace export.
+// Once a pass label has been seen and the recording buffer is sized, RecordGPUPassWithDraws allocates nothing.
+func (p *Profiler) RecordGPUPassWithDraws(label string, dur time.Duration, drawCalls int) {
 	if p == nil || label == "" {
 		return
 	}
 	if dur < 0 {
 		dur = 0
 	}
-	p.mu.Lock()
-	if !p.recording {
-		p.mu.Unlock()
-		return
+	if drawCalls < 0 {
+		drawCalls = 0
 	}
+	p.mu.Lock()
 	if p.gpuPassIndex == nil {
 		p.gpuPassIndex = make(map[string]int, 16)
 	}
@@ -337,12 +406,27 @@ func (p *Profiler) RecordGPUPass(label string, dur time.Duration) {
 		p.gpuPassIndex[label] = id
 		p.gpuPasses = append(p.gpuPasses, label)
 	}
-	p.gpuEvents = append(p.gpuEvents, recordedGPUPass{
-		passID:  id,
-		startNs: p.nowNs(),
-		durNs:   dur.Nanoseconds(),
-		frame:   p.recordedFrames + 1,
-	})
+	startNs := p.nowNs()
+	durNs := dur.Nanoseconds()
+	if len(p.recentGPUEvents) > 0 {
+		p.recentGPUEvents[p.recentGPUSeq%uint64(len(p.recentGPUEvents))] = recordedGPUPass{
+			passID:    id,
+			startNs:   startNs,
+			durNs:     durNs,
+			drawCalls: drawCalls,
+			frame:     p.completedFrames + 1,
+		}
+		p.recentGPUSeq++
+	}
+	if p.recording {
+		p.gpuEvents = append(p.gpuEvents, recordedGPUPass{
+			passID:    id,
+			startNs:   startNs,
+			durNs:     durNs,
+			drawCalls: drawCalls,
+			frame:     p.recordedFrames + 1,
+		})
+	}
 	p.mu.Unlock()
 }
 
@@ -414,6 +498,12 @@ func (p *Profiler) Reset() {
 	for i := range p.scopes {
 		p.scopes[i] = scopeRecord{name: p.scopes[i].name}
 	}
+	for i := range p.recentFrames {
+		p.recentFrames[i] = recentFrameSlot{}
+	}
+	p.recentFrameWrite = 0
+	p.curCPUSeqStart = p.recentCPUSeq
+	p.curGPUSeqStart = p.recentGPUSeq
 	p.mu.Unlock()
 }
 
@@ -664,4 +754,456 @@ func (p *Profiler) WriteChromeTrace(w io.Writer) error {
 
 	enc := json.NewEncoder(w)
 	return enc.Encode(chromeTraceDocument{TraceEvents: traceEvents})
+}
+
+// FrameSpanSummaries returns chronological summaries of all profiled frames currently retained for flamegraph inspection.
+func (p *Profiler) FrameSpanSummaries() []FrameSpanSummary {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	summaries := p.frameSummariesLocked()
+	p.mu.Unlock()
+	return summaries
+}
+
+// FrameSpans returns a thread-safe snapshot of nested CPU scopes and aligned GPU pass spans for the requested 1-based frame.
+// Passing frame <= 0 selects the most recently completed frame.
+func (p *Profiler) FrameSpans(frame int) FrameSpanSnapshot {
+	if p == nil {
+		return FrameSpanSnapshot{}
+	}
+	p.mu.Lock()
+	snap := p.snapshotFrameLocked(frame, false)
+	p.mu.Unlock()
+	finalizeFrameSpanSnapshot(&snap)
+	return snap
+}
+
+// SpikeFrameSpans returns a thread-safe snapshot of the slowest retained frame (largest total duration, tie-breaking by most recent frame).
+func (p *Profiler) SpikeFrameSpans() FrameSpanSnapshot {
+	if p == nil {
+		return FrameSpanSnapshot{}
+	}
+	p.mu.Lock()
+	snap := p.snapshotFrameLocked(0, true)
+	p.mu.Unlock()
+	finalizeFrameSpanSnapshot(&snap)
+	return snap
+}
+
+func (p *Profiler) recentSlotsChronologicalLocked() []recentFrameSlot {
+	n := len(p.recentFrames)
+	if n == 0 || p.recentFrameWrite == 0 {
+		return nil
+	}
+	count := int(min(p.recentFrameWrite, uint64(n)))
+	start := p.recentFrameWrite - uint64(count)
+	out := make([]recentFrameSlot, 0, count)
+	for seq := start; seq < p.recentFrameWrite; seq++ {
+		slot := p.recentFrames[seq%uint64(n)]
+		if !slot.valid {
+			continue
+		}
+		out = append(out, slot)
+	}
+	return out
+}
+
+func (p *Profiler) slotDurationLocked(slot recentFrameSlot) (originNs, totalNs int64, cpuCount, gpuCount int) {
+	hasOrigin := false
+	originNs = slot.startNs
+	if slot.endNs > slot.startNs {
+		hasOrigin = true
+	}
+	var maxEnd int64
+	if slot.endNs > originNs {
+		maxEnd = slot.endNs
+	}
+
+	cpuCap := uint64(len(p.recentCPUEvents))
+	if cpuCap > 0 && slot.cpuSeqEnd > slot.cpuSeqStart {
+		minValid := uint64(0)
+		if p.recentCPUSeq > cpuCap {
+			minValid = p.recentCPUSeq - cpuCap
+		}
+		s := max(slot.cpuSeqStart, minValid)
+		for seq := s; seq < slot.cpuSeqEnd && seq < p.recentCPUSeq; seq++ {
+			ev := p.recentCPUEvents[seq%cpuCap]
+			cpuCount++
+			if !hasOrigin || ev.startNs < originNs {
+				originNs = ev.startNs
+				hasOrigin = true
+			}
+			if end := ev.startNs + ev.durNs; end > maxEnd {
+				maxEnd = end
+			}
+		}
+	}
+
+	gpuCap := uint64(len(p.recentGPUEvents))
+	if gpuCap > 0 && slot.gpuSeqEnd > slot.gpuSeqStart {
+		minValid := uint64(0)
+		if p.recentGPUSeq > gpuCap {
+			minValid = p.recentGPUSeq - gpuCap
+		}
+		s := max(slot.gpuSeqStart, minValid)
+		for seq := s; seq < slot.gpuSeqEnd && seq < p.recentGPUSeq; seq++ {
+			ev := p.recentGPUEvents[seq%gpuCap]
+			gpuCount++
+			if !hasOrigin || ev.startNs < originNs {
+				originNs = ev.startNs
+				hasOrigin = true
+			}
+			if end := ev.startNs + ev.durNs; end > maxEnd {
+				maxEnd = end
+			}
+		}
+	}
+
+	if hasOrigin && maxEnd > originNs {
+		totalNs = maxEnd - originNs
+	}
+	return originNs, totalNs, cpuCount, gpuCount
+}
+
+func (p *Profiler) frameSummariesLocked() []FrameSpanSummary {
+	slots := p.recentSlotsChronologicalLocked()
+	if len(slots) > 0 {
+		out := make([]FrameSpanSummary, 0, len(slots))
+		for _, slot := range slots {
+			_, durNs, cpuCount, gpuCount := p.slotDurationLocked(slot)
+			out = append(out, FrameSpanSummary{
+				Frame:        slot.frame,
+				DurationNs:   durNs,
+				CPUSpanCount: cpuCount,
+				GPUPassCount: gpuCount,
+			})
+		}
+		return out
+	}
+	return p.recordedFrameSummariesLocked()
+}
+
+func (p *Profiler) recordedFrameSummariesLocked() []FrameSpanSummary {
+	if len(p.events) == 0 && len(p.gpuEvents) == 0 {
+		return nil
+	}
+	type bounds struct {
+		minStart int64
+		maxEnd   int64
+		hasTime  bool
+		cpuCount int
+		gpuCount int
+	}
+	byFrame := make(map[int]*bounds)
+	frames := make([]int, 0, p.recordedFrames)
+	touch := func(f int) *bounds {
+		b, ok := byFrame[f]
+		if !ok {
+			b = &bounds{}
+			byFrame[f] = b
+			frames = append(frames, f)
+		}
+		return b
+	}
+	for _, ev := range p.events {
+		b := touch(ev.frame)
+		b.cpuCount++
+		if !b.hasTime || ev.startNs < b.minStart {
+			b.minStart = ev.startNs
+			b.hasTime = true
+		}
+		if end := ev.startNs + ev.durNs; end > b.maxEnd {
+			b.maxEnd = end
+		}
+	}
+	for _, ev := range p.gpuEvents {
+		b := touch(ev.frame)
+		b.gpuCount++
+		if !b.hasTime || ev.startNs < b.minStart {
+			b.minStart = ev.startNs
+			b.hasTime = true
+		}
+		if end := ev.startNs + ev.durNs; end > b.maxEnd {
+			b.maxEnd = end
+		}
+	}
+	sort.Ints(frames)
+	out := make([]FrameSpanSummary, 0, len(frames))
+	for _, f := range frames {
+		b := byFrame[f]
+		dur := int64(0)
+		if b.hasTime && b.maxEnd > b.minStart {
+			dur = b.maxEnd - b.minStart
+		}
+		out = append(out, FrameSpanSummary{
+			Frame:        f,
+			DurationNs:   dur,
+			CPUSpanCount: b.cpuCount,
+			GPUPassCount: b.gpuCount,
+		})
+	}
+	return out
+}
+
+func (p *Profiler) snapshotFrameLocked(frame int, spike bool) FrameSpanSnapshot {
+	summaries := p.frameSummariesLocked()
+	if len(summaries) == 0 {
+		return FrameSpanSnapshot{}
+	}
+
+	targetFrame := frame
+	if spike {
+		best := summaries[0]
+		for _, s := range summaries[1:] {
+			if s.DurationNs > best.DurationNs || (s.DurationNs == best.DurationNs && s.Frame > best.Frame) {
+				best = s
+			}
+		}
+		targetFrame = best.Frame
+	} else if targetFrame <= 0 {
+		targetFrame = summaries[len(summaries)-1].Frame
+	}
+
+	// First look in the recent ring buffer.
+	slots := p.recentSlotsChronologicalLocked()
+	for i := len(slots) - 1; i >= 0; i-- {
+		slot := slots[i]
+		if slot.frame == targetFrame {
+			return p.extractSlotSnapshotLocked(slot, summaries)
+		}
+	}
+
+	// Fallback to explicit StartRecording buffers (for frames older than recentSpanFrameCap).
+	return p.extractRecordedSnapshotLocked(targetFrame, summaries)
+}
+
+func (p *Profiler) extractSlotSnapshotLocked(slot recentFrameSlot, summaries []FrameSpanSummary) FrameSpanSnapshot {
+	originNs, totalNs, cpuCount, gpuCount := p.slotDurationLocked(slot)
+	snap := FrameSpanSnapshot{
+		Frame:           slot.frame,
+		TotalDurationNs: totalNs,
+		CPUSpans:        make([]FrameCPUSpan, 0, cpuCount),
+		GPUPasses:       make([]FrameGPUPassSpan, 0, gpuCount),
+		AvailableFrames: summaries,
+	}
+
+	cpuCap := uint64(len(p.recentCPUEvents))
+	if cpuCap > 0 && slot.cpuSeqEnd > slot.cpuSeqStart {
+		minValid := uint64(0)
+		if p.recentCPUSeq > cpuCap {
+			minValid = p.recentCPUSeq - cpuCap
+		}
+		s := max(slot.cpuSeqStart, minValid)
+		for seq := s; seq < slot.cpuSeqEnd && seq < p.recentCPUSeq; seq++ {
+			ev := p.recentCPUEvents[seq%cpuCap]
+			if ev.scopeID < 0 || ev.scopeID >= len(p.scopes) {
+				continue
+			}
+			startRel := ev.startNs - originNs
+			if startRel < 0 {
+				startRel = 0
+			}
+			dur := ev.durNs
+			if dur < 0 {
+				dur = 0
+			}
+			snap.CPUSpans = append(snap.CPUSpans, FrameCPUSpan{
+				Name:       p.scopes[ev.scopeID].name,
+				Depth:      ev.depth,
+				StartNs:    startRel,
+				DurationNs: dur,
+				SelfNs:     dur,
+				Frame:      slot.frame,
+			})
+		}
+	}
+
+	gpuCap := uint64(len(p.recentGPUEvents))
+	if gpuCap > 0 && slot.gpuSeqEnd > slot.gpuSeqStart {
+		minValid := uint64(0)
+		if p.recentGPUSeq > gpuCap {
+			minValid = p.recentGPUSeq - gpuCap
+		}
+		s := max(slot.gpuSeqStart, minValid)
+		for seq := s; seq < slot.gpuSeqEnd && seq < p.recentGPUSeq; seq++ {
+			ev := p.recentGPUEvents[seq%gpuCap]
+			if ev.passID < 0 || ev.passID >= len(p.gpuPasses) {
+				continue
+			}
+			startRel := ev.startNs - originNs
+			if startRel < 0 {
+				startRel = 0
+			}
+			dur := ev.durNs
+			if dur < 0 {
+				dur = 0
+			}
+			snap.GPUPasses = append(snap.GPUPasses, FrameGPUPassSpan{
+				Name:       p.gpuPasses[ev.passID],
+				StartNs:    startRel,
+				DurationNs: dur,
+				DrawCalls:  ev.drawCalls,
+				Frame:      slot.frame,
+			})
+		}
+	}
+
+	return snap
+}
+
+func (p *Profiler) extractRecordedSnapshotLocked(frame int, summaries []FrameSpanSummary) FrameSpanSnapshot {
+	snap := FrameSpanSnapshot{
+		Frame:           frame,
+		AvailableFrames: summaries,
+	}
+	var originNs int64
+	hasOrigin := false
+	var maxEnd int64
+
+	for _, ev := range p.events {
+		if ev.frame != frame || ev.scopeID < 0 || ev.scopeID >= len(p.scopes) {
+			continue
+		}
+		if !hasOrigin || ev.startNs < originNs {
+			originNs = ev.startNs
+			hasOrigin = true
+		}
+		if end := ev.startNs + ev.durNs; end > maxEnd {
+			maxEnd = end
+		}
+	}
+	for _, ev := range p.gpuEvents {
+		if ev.frame != frame || ev.passID < 0 || ev.passID >= len(p.gpuPasses) {
+			continue
+		}
+		if !hasOrigin || ev.startNs < originNs {
+			originNs = ev.startNs
+			hasOrigin = true
+		}
+		if end := ev.startNs + ev.durNs; end > maxEnd {
+			maxEnd = end
+		}
+	}
+	if !hasOrigin {
+		snap.Frame = 0
+		return snap
+	}
+	if maxEnd > originNs {
+		snap.TotalDurationNs = maxEnd - originNs
+	}
+
+	for _, ev := range p.events {
+		if ev.frame != frame || ev.scopeID < 0 || ev.scopeID >= len(p.scopes) {
+			continue
+		}
+		startRel := max(int64(0), ev.startNs-originNs)
+		dur := max(int64(0), ev.durNs)
+		snap.CPUSpans = append(snap.CPUSpans, FrameCPUSpan{
+			Name:       p.scopes[ev.scopeID].name,
+			Depth:      ev.depth,
+			StartNs:    startRel,
+			DurationNs: dur,
+			SelfNs:     dur,
+			Frame:      frame,
+		})
+	}
+	for _, ev := range p.gpuEvents {
+		if ev.frame != frame || ev.passID < 0 || ev.passID >= len(p.gpuPasses) {
+			continue
+		}
+		startRel := max(int64(0), ev.startNs-originNs)
+		dur := max(int64(0), ev.durNs)
+		snap.GPUPasses = append(snap.GPUPasses, FrameGPUPassSpan{
+			Name:       p.gpuPasses[ev.passID],
+			StartNs:    startRel,
+			DurationNs: dur,
+			DrawCalls:  ev.drawCalls,
+			Frame:      frame,
+		})
+	}
+	return snap
+}
+
+// finalizeFrameSpanSnapshot sorts CPU and GPU spans deterministically and computes exclusive SelfNs for each CPU span.
+func finalizeFrameSpanSnapshot(snap *FrameSpanSnapshot) {
+	if snap == nil {
+		return
+	}
+	sort.Slice(snap.CPUSpans, func(i, j int) bool {
+		a, b := snap.CPUSpans[i], snap.CPUSpans[j]
+		if a.StartNs != b.StartNs {
+			return a.StartNs < b.StartNs
+		}
+		if a.Depth != b.Depth {
+			return a.Depth < b.Depth
+		}
+		if a.DurationNs != b.DurationNs {
+			return a.DurationNs > b.DurationNs
+		}
+		return a.Name < b.Name
+	})
+	sort.SliceStable(snap.GPUPasses, func(i, j int) bool {
+		return snap.GPUPasses[i].StartNs < snap.GPUPasses[j].StartNs
+	})
+
+	// Compute exclusive self time by subtracting merged direct-child intervals inside each parent span.
+	for i := range snap.CPUSpans {
+		parent := &snap.CPUSpans[i]
+		pStart := parent.StartNs
+		pEnd := pStart + parent.DurationNs
+		if pEnd <= pStart {
+			parent.SelfNs = 0
+			continue
+		}
+		childDepth := parent.Depth + 1
+		var childTotal int64
+		hasCur := false
+		var curStart, curEnd int64
+		for j := i + 1; j < len(snap.CPUSpans); j++ {
+			ch := snap.CPUSpans[j]
+			if ch.StartNs >= pEnd {
+				break
+			}
+			if ch.Depth != childDepth {
+				continue
+			}
+			cStart := max(pStart, ch.StartNs)
+			cEnd := min(pEnd, ch.StartNs+ch.DurationNs)
+			if cEnd <= cStart {
+				continue
+			}
+			if !hasCur {
+				curStart, curEnd, hasCur = cStart, cEnd, true
+			} else if cStart <= curEnd {
+				if cEnd > curEnd {
+					curEnd = cEnd
+				}
+			} else {
+				childTotal += curEnd - curStart
+				curStart, curEnd = cStart, cEnd
+			}
+		}
+		if hasCur {
+			childTotal += curEnd - curStart
+		}
+		selfNs := parent.DurationNs - childTotal
+		if selfNs < 0 {
+			selfNs = 0
+		}
+		parent.SelfNs = selfNs
+	}
+
+	// Ensure TotalDurationNs covers all spans.
+	for _, s := range snap.CPUSpans {
+		if end := s.StartNs + s.DurationNs; end > snap.TotalDurationNs {
+			snap.TotalDurationNs = end
+		}
+	}
+	for _, g := range snap.GPUPasses {
+		if end := g.StartNs + g.DurationNs; end > snap.TotalDurationNs {
+			snap.TotalDurationNs = end
+		}
+	}
 }

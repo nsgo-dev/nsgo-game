@@ -13,16 +13,26 @@ import (
 // maxOverlayNetRecent is the most recent message events the network inspector panel lists.
 const maxOverlayNetRecent = 8
 
+// CloneNetSnapshot returns a deep copy of src safe for concurrent readers.
+func CloneNetSnapshot(src NetSnapshot) NetSnapshot {
+	var dst NetSnapshot
+	copyNetSnapshot(&dst, src)
+	return dst
+}
+
 // SetNet updates the network inspector panel's pushed snapshot and immediately refreshes the panel. It is used when Options.Net is nil.
 func (o *Overlay) SetNet(snap NetSnapshot) {
 	if o == nil {
 		return
 	}
+	o.netMu.Lock()
 	copyNetSnapshot(&o.netSnap, snap)
 	o.hasNet = true
 	o.netTick++
+	tick := o.netTick
+	o.netMu.Unlock()
 	if o.netSig != nil {
-		o.netSig.Set(o.netTick)
+		o.netSig.Set(tick)
 	}
 }
 
@@ -31,14 +41,18 @@ func (o *Overlay) ClearNet() {
 	if o == nil {
 		return
 	}
+	o.netMu.Lock()
 	o.netSnap.Inbox = NetInboxStats{}
 	o.netSnap.Channels = o.netSnap.Channels[:0]
 	o.netSnap.Peers = o.netSnap.Peers[:0]
 	o.netSnap.Recent = o.netSnap.Recent[:0]
+	o.netSnap.Replication = nil
 	o.hasNet = false
 	o.netTick++
+	tick := o.netTick
+	o.netMu.Unlock()
 	if o.netSig != nil {
-		o.netSig.Set(o.netTick)
+		o.netSig.Set(tick)
 	}
 }
 
@@ -47,24 +61,49 @@ func (o *Overlay) RefreshNet() {
 	if o == nil {
 		return
 	}
-	if o.opts.Net != nil {
-		copyNetSnapshot(&o.lastNet, o.opts.Net())
+	var next NetSnapshot
+	hasOpt := o.opts.Net != nil
+	if hasOpt {
+		next = o.opts.Net()
+	}
+	o.netMu.Lock()
+	if hasOpt {
+		copyNetSnapshot(&o.lastNet, next)
 	}
 	o.netTick++
+	tick := o.netTick
+	o.netMu.Unlock()
 	if o.netSig != nil {
-		o.netSig.Set(o.netTick)
+		o.netSig.Set(tick)
 	}
 }
 
-// NetSnapshot returns the currently displayed network snapshot from Options.Net if configured, or the most recent SetNet value.
+// HasNet reports whether a network snapshot source (Options.Net or SetNet) is active on o.
+func (o *Overlay) HasNet() bool {
+	if o == nil {
+		return false
+	}
+	if o.opts.Net != nil {
+		return true
+	}
+	o.netMu.RLock()
+	has := o.hasNet
+	o.netMu.RUnlock()
+	return has
+}
+
+// NetSnapshot returns a deep copy of the currently displayed network snapshot from Options.Net if configured, or the most recent SetNet value.
 func (o *Overlay) NetSnapshot() NetSnapshot {
 	if o == nil {
 		return NetSnapshot{}
 	}
 	if o.opts.Net != nil {
-		return o.opts.Net()
+		return CloneNetSnapshot(o.opts.Net())
 	}
-	return o.netSnap
+	o.netMu.RLock()
+	snap := CloneNetSnapshot(o.netSnap)
+	o.netMu.RUnlock()
+	return snap
 }
 
 func (o *Overlay) currentNet() (NetSnapshot, bool) {
@@ -72,10 +111,14 @@ func (o *Overlay) currentNet() (NetSnapshot, bool) {
 		_ = o.netSig.Get()
 	}
 	if o.opts.Net != nil {
-		return o.opts.Net(), true
+		return CloneNetSnapshot(o.opts.Net()), true
 	}
-	if o.hasNet {
-		return o.netSnap, true
+	o.netMu.RLock()
+	has := o.hasNet
+	snap := CloneNetSnapshot(o.netSnap)
+	o.netMu.RUnlock()
+	if has {
+		return snap, true
 	}
 	return NetSnapshot{}, false
 }
@@ -185,9 +228,21 @@ func copyNetSnapshot(dst *NetSnapshot, src NetSnapshot) {
 	dst.Channels = append(dst.Channels[:0], src.Channels...)
 	dst.Peers = append(dst.Peers[:0], src.Peers...)
 	dst.Recent = append(dst.Recent[:0], src.Recent...)
+	if src.Replication != nil {
+		rep := *src.Replication
+		dst.Replication = &rep
+	} else {
+		dst.Replication = nil
+	}
 }
 
 func netSnapshotsEqual(a, b NetSnapshot) bool {
+	if (a.Replication == nil) != (b.Replication == nil) {
+		return false
+	}
+	if a.Replication != nil && *a.Replication != *b.Replication {
+		return false
+	}
 	return a.Inbox == b.Inbox &&
 		slices.Equal(a.Channels, b.Channels) &&
 		slices.Equal(a.Peers, b.Peers) &&

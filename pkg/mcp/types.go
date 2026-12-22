@@ -157,6 +157,15 @@ type Config struct {
 	// Monitors is a registry of named runtime monitors exposed via game_perf_readout and game_perf_monitor. When nil, performance tools fall back to Overlay.Monitors().
 	Monitors *gamedebug.Monitors
 
+	// AIFunc dynamically supplies a single agent's live AI snapshot (Behavior Tree, State Machine, Blackboard) for game_ai_snapshot. When nil, game_ai_snapshot falls back to AIsFunc or Overlay.AISnapshots().
+	AIFunc func() gamedebug.AISnapshot
+
+	// AIsFunc dynamically supplies live snapshots for multiple AI agents for game_ai_snapshot. When non-nil, it takes precedence over AIFunc and Overlay.
+	AIsFunc func() []gamedebug.AISnapshot
+
+	// NetFunc dynamically supplies a live network snapshot (peers, channels, inbox, recent messages, replication) for game_net_snapshot. When nil, game_net_snapshot falls back to Overlay.NetSnapshot().
+	NetFunc func() gamedebug.NetSnapshot
+
 	// Sound is the game's sound.Mixer for live voice, concurrency group, and bus ducking readouts. When nil, game_sound_readout falls back to SoundFunc or Overlay.Sound().
 	Sound *sound.Mixer
 
@@ -934,6 +943,18 @@ const (
 	ToolPerfMonitor = "game_perf_monitor"
 	// ToolPerfReset resets accumulated overlay frame stats, profiler zones, GC monitor history, and named monitor samples.
 	ToolPerfReset = "game_perf_reset"
+	// ToolPerfFrameSpans returns nested CPU timing scopes and aligned GPU render passes for a single recorded frame (latest, slowest spike, or explicit frame index).
+	ToolPerfFrameSpans = "game_perf_frame_spans"
+	// ToolPerfMemoryAssets returns a sortable, filterable per-asset memory breakdown from gamedebug.MemoryTracker.
+	ToolPerfMemoryAssets = "game_perf_memory_assets"
+)
+
+// AI and network live inspection tool names registered by Bridge with github.com/nsgo-dev/nsgo/automation.
+const (
+	// ToolAISnapshot returns live registered Behavior Trees (active node path, statuses, blackboard entries) and State Machines (current state and transition history).
+	ToolAISnapshot = "game_ai_snapshot"
+	// ToolNetSnapshot returns live peer RTT/jitter/loss/bandwidth, channel throughput, inbox stats, recent packets, and replication metrics.
+	ToolNetSnapshot = "game_net_snapshot"
 )
 
 // PerfSources reports which telemetry providers contributed to a performance readout.
@@ -1110,6 +1131,212 @@ type PerfResetResult struct {
 	ResetGC         bool `json:"reset_gc"`
 	ResetDrawStats  bool `json:"reset_draw_stats"`
 	ResetMonitors   bool `json:"reset_monitors"`
+}
+
+// PerfFrameCPUSpan describes one nested CPU timing scope in game_perf_frame_spans.
+type PerfFrameCPUSpan struct {
+	Name       string  `json:"name"`
+	Depth      int     `json:"depth"`
+	StartMs    float64 `json:"start_ms"`
+	DurationMs float64 `json:"duration_ms"`
+	SelfMs     float64 `json:"self_ms"`
+	StartNs    int64   `json:"start_ns"`
+	DurationNs int64   `json:"duration_ns"`
+	SelfNs     int64   `json:"self_ns"`
+	Frame      int     `json:"frame"`
+}
+
+// PerfFrameGPUPassSpan describes one GPU render pass timing span in game_perf_frame_spans.
+type PerfFrameGPUPassSpan struct {
+	Name       string  `json:"name"`
+	StartMs    float64 `json:"start_ms"`
+	DurationMs float64 `json:"duration_ms"`
+	StartNs    int64   `json:"start_ns"`
+	DurationNs int64   `json:"duration_ns"`
+	DrawCalls  int     `json:"draw_calls,omitempty"`
+	Frame      int     `json:"frame"`
+}
+
+// PerfFrameSpanSummary identifies one profiled frame retained by gamedebug.Profiler.
+type PerfFrameSpanSummary struct {
+	Frame        int     `json:"frame"`
+	DurationMs   float64 `json:"duration_ms"`
+	DurationNs   int64   `json:"duration_ns"`
+	CPUSpanCount int     `json:"cpu_span_count"`
+	GPUPassCount int     `json:"gpu_pass_count"`
+}
+
+// PerfFrameSpansResult is the JSON result of game_perf_frame_spans.
+type PerfFrameSpansResult struct {
+	Configured      bool                   `json:"configured"`
+	Mode            string                 `json:"mode"`
+	Frame           int                    `json:"frame"`
+	TotalDurationMs float64                `json:"total_duration_ms"`
+	TotalDurationNs int64                  `json:"total_duration_ns"`
+	CPUSpans        []PerfFrameCPUSpan     `json:"cpu_spans"`
+	GPUPasses       []PerfFrameGPUPassSpan `json:"gpu_passes"`
+	AvailableFrames []PerfFrameSpanSummary `json:"available_frames"`
+}
+
+// PerfMemoryAsset describes one named asset returned by game_perf_memory_assets.
+type PerfMemoryAsset struct {
+	Group  string  `json:"group"`
+	Name   string  `json:"name"`
+	Kind   string  `json:"kind"`
+	Domain string  `json:"domain"`
+	Bytes  int64   `json:"bytes"`
+	Share  float64 `json:"share_pct"`
+}
+
+// PerfMemoryAssetsResult is the JSON result of game_perf_memory_assets.
+type PerfMemoryAssetsResult struct {
+	Configured    bool              `json:"configured"`
+	TotalBytes    int64             `json:"total_bytes"`
+	TotalBudget   int64             `json:"total_budget,omitempty"`
+	OverBudget    bool              `json:"over_budget,omitempty"`
+	VRAMBytes     int64             `json:"vram_bytes"`
+	RAMBytes      int64             `json:"ram_bytes"`
+	MatchedBytes  int64             `json:"matched_bytes"`
+	TotalAssets   int               `json:"total_assets"`
+	MatchedAssets int               `json:"matched_assets"`
+	Sort          string            `json:"sort"`
+	Desc          bool              `json:"desc"`
+	Assets        []PerfMemoryAsset `json:"assets"`
+}
+
+// AIBTNodeInfo describes one behavior tree node in game_ai_snapshot.
+type AIBTNodeInfo struct {
+	Path   string `json:"path"`
+	Depth  int    `json:"depth"`
+	Name   string `json:"name,omitempty"`
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+	Ticked bool   `json:"ticked"`
+	Active bool   `json:"active"`
+}
+
+// AIBlackboardEntryInfo describes one blackboard key/value pair in game_ai_snapshot.
+type AIBlackboardEntryInfo struct {
+	Key   string `json:"key"`
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+// AITransitionInfo describes one recorded state machine transition in game_ai_snapshot.
+type AITransitionInfo struct {
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Step       uint64 `json:"step"`
+	Transition string `json:"transition,omitempty"`
+}
+
+// AIMachineInfo describes one state machine's current state and transition history in game_ai_snapshot.
+type AIMachineInfo struct {
+	Current       string             `json:"current"`
+	Previous      string             `json:"previous,omitempty"`
+	HasPrevious   bool               `json:"has_previous,omitempty"`
+	Step          uint64             `json:"step"`
+	TimeInStateMs float64            `json:"time_in_state_ms"`
+	History       []AITransitionInfo `json:"history"`
+}
+
+// AIAgentSnapshot describes one agent's behavior tree, state machine, and blackboard state in game_ai_snapshot.
+type AIAgentSnapshot struct {
+	Agent      string                  `json:"agent"`
+	ActivePath []string                `json:"active_path"`
+	Tree       []AIBTNodeInfo          `json:"tree,omitempty"`
+	Machine    *AIMachineInfo          `json:"machine,omitempty"`
+	Blackboard []AIBlackboardEntryInfo `json:"blackboard,omitempty"`
+}
+
+// AISnapshotResult is the JSON result of game_ai_snapshot.
+type AISnapshotResult struct {
+	Configured bool              `json:"configured"`
+	Agents     []AIAgentSnapshot `json:"agents"`
+}
+
+// NetInboxInfo describes transport inbox queue counts and drop/refusal counters in game_net_snapshot.
+type NetInboxInfo struct {
+	Unreliable           int    `json:"unreliable"`
+	Reliable             int    `json:"reliable"`
+	UnreliableDropped    uint64 `json:"unreliable_dropped"`
+	ReliableRefused      uint64 `json:"reliable_refused"`
+	ReliableWarnings     uint64 `json:"reliable_warnings"`
+	ReliableBacklog      bool   `json:"reliable_backlog"`
+	DecompressionRefused uint64 `json:"decompression_refused"`
+}
+
+// NetChannelInfo describes throughput rates on one transport channel in game_net_snapshot.
+type NetChannelInfo struct {
+	Channel           string  `json:"channel"`
+	BytesPerSec       float64 `json:"bytes_per_sec"`
+	PacketsPerSec     float64 `json:"packets_per_sec"`
+	SendBytesPerSec   float64 `json:"send_bytes_per_sec"`
+	RecvBytesPerSec   float64 `json:"recv_bytes_per_sec"`
+	SendPacketsPerSec float64 `json:"send_packets_per_sec"`
+	RecvPacketsPerSec float64 `json:"recv_packets_per_sec"`
+}
+
+// NetPeerInfo describes one peer's live link and throughput metrics in game_net_snapshot.
+type NetPeerInfo struct {
+	ID              uint32  `json:"id"`
+	Label           string  `json:"label"`
+	State           string  `json:"state"`
+	BytesPerSec     float64 `json:"bytes_per_sec"`
+	PacketsPerSec   float64 `json:"packets_per_sec"`
+	TxBytesPerSec   float64 `json:"tx_bytes_per_sec"`
+	RxBytesPerSec   float64 `json:"rx_bytes_per_sec"`
+	TxPacketsPerSec float64 `json:"tx_packets_per_sec"`
+	RxPacketsPerSec float64 `json:"rx_packets_per_sec"`
+	HasLink         bool    `json:"has_link"`
+	RTTMs           float64 `json:"rtt_ms"`
+	JitterMs        float64 `json:"jitter_ms"`
+	LossPct         float64 `json:"loss_pct"`
+	BytesSent       uint64  `json:"bytes_sent,omitempty"`
+	BytesRecv       uint64  `json:"bytes_recv,omitempty"`
+	PacketsSent     uint64  `json:"packets_sent,omitempty"`
+	PacketsRecv     uint64  `json:"packets_recv,omitempty"`
+	SendRate        int64   `json:"send_rate,omitempty"`
+	QueuedBytes     int64   `json:"queued_bytes,omitempty"`
+	DrainTimeMs     float64 `json:"drain_time_ms,omitempty"`
+}
+
+// NetRecentMessageInfo describes one recently sent or received decoded packet in game_net_snapshot.
+type NetRecentMessageInfo struct {
+	Dir     string `json:"dir"`
+	Peer    uint32 `json:"peer"`
+	Channel string `json:"channel"`
+	Type    string `json:"type"`
+	Bytes   int    `json:"bytes"`
+}
+
+// NetReplicationInfo describes replication counters and bandwidth in game_net_snapshot.
+type NetReplicationInfo struct {
+	Entities          int     `json:"entities,omitempty"`
+	SnapshotsSent     uint64  `json:"snapshots_sent"`
+	SnapshotsRecv     uint64  `json:"snapshots_recv,omitempty"`
+	SnapshotsDeferred uint64  `json:"snapshots_deferred"`
+	DeltasSent        uint64  `json:"deltas_sent,omitempty"`
+	DeltasRecv        uint64  `json:"deltas_recv,omitempty"`
+	BytesSent         uint64  `json:"bytes_sent"`
+	BytesPerTick      float64 `json:"bytes_per_tick"`
+	PacketsSent       uint64  `json:"packets_sent"`
+	Rollbacks         uint64  `json:"rollbacks,omitempty"`
+	RollbackDepth     uint64  `json:"rollback_depth,omitempty"`
+	Mispredictions    uint64  `json:"mispredictions,omitempty"`
+	Desyncs           uint64  `json:"desyncs,omitempty"`
+}
+
+// NetSnapshotResult is the JSON result of game_net_snapshot.
+type NetSnapshotResult struct {
+	Configured  bool                   `json:"configured"`
+	TotalTxBps  float64                `json:"total_tx_bytes_per_sec"`
+	TotalRxBps  float64                `json:"total_rx_bytes_per_sec"`
+	Inbox       NetInboxInfo           `json:"inbox"`
+	Channels    []NetChannelInfo       `json:"channels"`
+	Peers       []NetPeerInfo          `json:"peers"`
+	Recent      []NetRecentMessageInfo `json:"recent"`
+	Replication NetReplicationInfo     `json:"replication"`
 }
 
 // Sampling profiler tool names registered by Bridge with github.com/nsgo-dev/nsgo/automation.

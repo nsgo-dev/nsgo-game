@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,6 +77,62 @@ var (
 		"additionalProperties": false,
 		"properties": {}
 	}`)
+
+	schemaPerfFrameSpans = json.RawMessage(`{
+		"type": "object",
+		"additionalProperties": false,
+		"properties": {
+			"frame": {
+				"type": "integer",
+				"minimum": 0,
+				"description": "Optional 1-based profiled frame number to inspect (0 or omitted uses mode)."
+			},
+			"mode": {
+				"type": "string",
+				"enum": ["latest", "spike"],
+				"description": "Frame selection when frame is omitted: \"latest\" (default) or \"spike\" (slowest retained frame)."
+			}
+		}
+	}`)
+
+	schemaPerfMemoryAssets = json.RawMessage(`{
+		"type": "object",
+		"additionalProperties": false,
+		"properties": {
+			"group": {
+				"type": "string",
+				"description": "Optional exact asset group filter (for example \"level1\" or \"audio\")."
+			},
+			"kind": {
+				"type": "string",
+				"enum": ["image", "atlas", "audio", "other"],
+				"description": "Optional asset kind filter."
+			},
+			"domain": {
+				"type": "string",
+				"enum": ["vram", "ram"],
+				"description": "Optional memory domain filter (\"vram\" or \"ram\")."
+			},
+			"query": {
+				"type": "string",
+				"description": "Optional case-insensitive substring filter matching asset name, group, or kind."
+			},
+			"sort": {
+				"type": "string",
+				"enum": ["bytes", "name", "group", "kind"],
+				"description": "Column to sort by (default \"bytes\")."
+			},
+			"desc": {
+				"type": "boolean",
+				"description": "Sort descending when true, ascending when false (defaults to true for bytes and false for text columns)."
+			},
+			"limit": {
+				"type": "integer",
+				"minimum": 0,
+				"description": "Maximum number of assets to return (omit or 0 for all matching assets)."
+			}
+		}
+	}`)
 )
 
 func (b *Bridge) perfTools() []automation.Tool {
@@ -103,6 +160,18 @@ func (b *Bridge) perfTools() []automation.Tool {
 			Description: "Reset accumulated debug overlay frame timings, pushed draw statistics, profiler zone timings, GC monitor history, and named monitor samples. An active profiler trace recording keeps running.",
 			InputSchema: schemaPerfReset,
 			Handler:     b.handlePerfReset,
+		},
+		{
+			Name:        ToolPerfFrameSpans,
+			Description: "Inspect one profiled frame's nested CPU timing scopes (depth, start, inclusive duration, exclusive self duration) aligned with GPU render pass spans on the same frame timeline.",
+			InputSchema: schemaPerfFrameSpans,
+			Handler:     b.handlePerfFrameSpans,
+		},
+		{
+			Name:        ToolPerfMemoryAssets,
+			Description: "List individual tracked named assets from gamedebug.MemoryTracker with group, kind, VRAM/RAM domain, byte size, and share of total memory, with optional filtering and sorting.",
+			InputSchema: schemaPerfMemoryAssets,
+			Handler:     b.handlePerfMemoryAssets,
 		},
 	}
 }
@@ -558,6 +627,274 @@ func (b *Bridge) handlePerfReset(_ context.Context, raw json.RawMessage) (any, e
 		b.activeMonitors().Reset()
 		res.ResetMonitors = true
 	}
+	return res, nil
+}
+
+type perfFrameSpansArgs struct {
+	Frame int    `json:"frame"`
+	Mode  string `json:"mode"`
+}
+
+func (b *Bridge) handlePerfFrameSpans(_ context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs[perfFrameSpansArgs](raw)
+	if err != nil {
+		return nil, err
+	}
+	if args.Frame < 0 {
+		return nil, fmt.Errorf("mcp: frame must be >= 0 (got %d)", args.Frame)
+	}
+	mode := strings.ToLower(strings.TrimSpace(args.Mode))
+	switch mode {
+	case "", "latest":
+		mode = "latest"
+	case "spike":
+	default:
+		return nil, fmt.Errorf("mcp: invalid frame spans mode %q (want \"latest\" or \"spike\")", args.Mode)
+	}
+	if args.Frame > 0 {
+		mode = "frame"
+	}
+
+	res := PerfFrameSpansResult{
+		Mode:            mode,
+		CPUSpans:        []PerfFrameCPUSpan{},
+		GPUPasses:       []PerfFrameGPUPassSpan{},
+		AvailableFrames: []PerfFrameSpanSummary{},
+	}
+	p := b.activeProfiler()
+	if p == nil {
+		return res, nil
+	}
+	res.Configured = true
+
+	var snap gamedebug.FrameSpanSnapshot
+	if args.Frame > 0 {
+		snap = p.FrameSpans(args.Frame)
+	} else if mode == "spike" {
+		snap = p.SpikeFrameSpans()
+	} else {
+		snap = p.FrameSpans(0)
+	}
+
+	res.Frame = snap.Frame
+	res.TotalDurationNs = snap.TotalDurationNs
+	res.TotalDurationMs = sanitizeJSONFloat(float64(snap.TotalDurationNs) / float64(time.Millisecond))
+
+	if len(snap.CPUSpans) > 0 {
+		res.CPUSpans = make([]PerfFrameCPUSpan, len(snap.CPUSpans))
+		for i, sp := range snap.CPUSpans {
+			res.CPUSpans[i] = PerfFrameCPUSpan{
+				Name:       sp.Name,
+				Depth:      sp.Depth,
+				StartMs:    sanitizeJSONFloat(float64(sp.StartNs) / float64(time.Millisecond)),
+				DurationMs: sanitizeJSONFloat(float64(sp.DurationNs) / float64(time.Millisecond)),
+				SelfMs:     sanitizeJSONFloat(float64(sp.SelfNs) / float64(time.Millisecond)),
+				StartNs:    sp.StartNs,
+				DurationNs: sp.DurationNs,
+				SelfNs:     sp.SelfNs,
+				Frame:      sp.Frame,
+			}
+		}
+	}
+
+	if len(snap.GPUPasses) > 0 {
+		res.GPUPasses = make([]PerfFrameGPUPassSpan, len(snap.GPUPasses))
+		for i, gp := range snap.GPUPasses {
+			res.GPUPasses[i] = PerfFrameGPUPassSpan{
+				Name:       gp.Name,
+				StartMs:    sanitizeJSONFloat(float64(gp.StartNs) / float64(time.Millisecond)),
+				DurationMs: sanitizeJSONFloat(float64(gp.DurationNs) / float64(time.Millisecond)),
+				StartNs:    gp.StartNs,
+				DurationNs: gp.DurationNs,
+				DrawCalls:  gp.DrawCalls,
+				Frame:      gp.Frame,
+			}
+		}
+	} else if mode == "latest" && b.cfg.RenderStatsFunc != nil {
+		// Fall back to latest 3D render pass durations when no profiler GPU passes were recorded.
+		rs := b.cfg.RenderStatsFunc()
+		if len(rs.Passes) > 0 {
+			res.GPUPasses = make([]PerfFrameGPUPassSpan, 0, len(rs.Passes))
+			var cursorNs int64
+			for _, pt := range rs.Passes {
+				dMs := sanitizeJSONFloat(pt.DurationMs)
+				if dMs < 0 {
+					dMs = 0
+				}
+				durNs := int64(math.Round(dMs * float64(time.Millisecond)))
+				res.GPUPasses = append(res.GPUPasses, PerfFrameGPUPassSpan{
+					Name:       pt.Label,
+					StartMs:    sanitizeJSONFloat(float64(cursorNs) / float64(time.Millisecond)),
+					DurationMs: dMs,
+					StartNs:    cursorNs,
+					DurationNs: durNs,
+					Frame:      snap.Frame,
+				})
+				cursorNs += durNs
+			}
+			if cursorNs > res.TotalDurationNs {
+				res.TotalDurationNs = cursorNs
+				res.TotalDurationMs = sanitizeJSONFloat(float64(cursorNs) / float64(time.Millisecond))
+			}
+		}
+	}
+
+	if len(snap.AvailableFrames) > 0 {
+		res.AvailableFrames = make([]PerfFrameSpanSummary, len(snap.AvailableFrames))
+		for i, af := range snap.AvailableFrames {
+			res.AvailableFrames[i] = PerfFrameSpanSummary{
+				Frame:        af.Frame,
+				DurationMs:   sanitizeJSONFloat(float64(af.DurationNs) / float64(time.Millisecond)),
+				DurationNs:   af.DurationNs,
+				CPUSpanCount: af.CPUSpanCount,
+				GPUPassCount: af.GPUPassCount,
+			}
+		}
+	}
+
+	return res, nil
+}
+
+type perfMemoryAssetsArgs struct {
+	Group  string `json:"group"`
+	Kind   string `json:"kind"`
+	Domain string `json:"domain"`
+	Query  string `json:"query"`
+	Sort   string `json:"sort"`
+	Desc   *bool  `json:"desc"`
+	Limit  int    `json:"limit"`
+}
+
+func (b *Bridge) handlePerfMemoryAssets(_ context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs[perfMemoryAssetsArgs](raw)
+	if err != nil {
+		return nil, err
+	}
+	if args.Limit < 0 {
+		return nil, fmt.Errorf("mcp: limit must be >= 0 (got %d)", args.Limit)
+	}
+	kindFilter := strings.ToLower(strings.TrimSpace(args.Kind))
+	switch kindFilter {
+	case "", "image", "atlas", "audio", "other":
+	default:
+		return nil, fmt.Errorf("mcp: invalid memory asset kind %q", args.Kind)
+	}
+	domainFilter := strings.ToLower(strings.TrimSpace(args.Domain))
+	switch domainFilter {
+	case "", "vram", "ram":
+	default:
+		return nil, fmt.Errorf("mcp: invalid memory domain %q (want \"vram\" or \"ram\")", args.Domain)
+	}
+	sortBy := strings.ToLower(strings.TrimSpace(args.Sort))
+	switch sortBy {
+	case "", "bytes":
+		sortBy = "bytes"
+	case "name", "group", "kind":
+	default:
+		return nil, fmt.Errorf("mcp: invalid sort column %q (want \"bytes\", \"name\", \"group\", or \"kind\")", args.Sort)
+	}
+	desc := sortBy == "bytes"
+	if args.Desc != nil {
+		desc = *args.Desc
+	}
+
+	res := PerfMemoryAssetsResult{
+		Sort:   sortBy,
+		Desc:   desc,
+		Assets: []PerfMemoryAsset{},
+	}
+	mem := b.activeMemory()
+	if mem == nil {
+		return res, nil
+	}
+	res.Configured = true
+	res.TotalBytes = mem.TotalBytes()
+	res.TotalBudget = mem.TotalBudget()
+	res.OverBudget = res.TotalBudget > 0 && res.TotalBytes > res.TotalBudget
+
+	all := mem.Assets()
+	res.TotalAssets = len(all)
+
+	groupFilter := strings.TrimSpace(args.Group)
+	query := strings.ToLower(strings.TrimSpace(args.Query))
+	filtered := make([]PerfMemoryAsset, 0, len(all))
+	for _, entry := range all {
+		domain := string(entry.Domain)
+		if domain == string(gamedebug.MemoryDomainVRAM) {
+			res.VRAMBytes += entry.Bytes
+		} else {
+			res.RAMBytes += entry.Bytes
+		}
+		kindStr := entry.Kind.String()
+		if groupFilter != "" && entry.Group != groupFilter {
+			continue
+		}
+		if kindFilter != "" && kindStr != kindFilter {
+			continue
+		}
+		if domainFilter != "" && domain != domainFilter {
+			continue
+		}
+		if query != "" &&
+			!strings.Contains(strings.ToLower(entry.Name), query) &&
+			!strings.Contains(strings.ToLower(entry.Group), query) &&
+			!strings.Contains(kindStr, query) &&
+			!strings.Contains(domain, query) {
+			continue
+		}
+		share := 0.0
+		if res.TotalBytes > 0 {
+			share = sanitizeJSONFloat((float64(entry.Bytes) / float64(res.TotalBytes)) * 100.0)
+		}
+		res.MatchedBytes += entry.Bytes
+		filtered = append(filtered, PerfMemoryAsset{
+			Group:  entry.Group,
+			Name:   entry.Name,
+			Kind:   kindStr,
+			Domain: domain,
+			Bytes:  entry.Bytes,
+			Share:  share,
+		})
+	}
+	res.MatchedAssets = len(filtered)
+
+	slices.SortFunc(filtered, func(a, b PerfMemoryAsset) int {
+		var c int
+		switch sortBy {
+		case "name":
+			c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			if c == 0 {
+				c = strings.Compare(a.Name, b.Name)
+			}
+		case "group":
+			c = strings.Compare(strings.ToLower(a.Group), strings.ToLower(b.Group))
+			if c == 0 {
+				c = strings.Compare(a.Group, b.Group)
+			}
+		case "kind":
+			c = strings.Compare(a.Kind, b.Kind)
+		default: // "bytes"
+			c = cmp.Compare(a.Bytes, b.Bytes)
+		}
+		if desc {
+			c = -c
+		}
+		if c != 0 {
+			return c
+		}
+		if c = cmp.Compare(b.Bytes, a.Bytes); c != 0 {
+			return c
+		}
+		if c = strings.Compare(a.Group, b.Group); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+
+	if args.Limit > 0 && len(filtered) > args.Limit {
+		filtered = filtered[:args.Limit]
+	}
+	res.Assets = filtered
 	return res, nil
 }
 

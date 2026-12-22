@@ -325,6 +325,7 @@ func (b *Bridge) builtinTools() []automation.Tool {
 	out = append(out, b.editTools()...)
 	out = append(out, b.replayTools()...)
 	out = append(out, b.perfTools()...)
+	out = append(out, b.aiNetTools()...)
 	out = append(out, b.profileTools()...)
 	out = append(out, b.soundTools()...)
 	out = append(out, b.assetTools()...)

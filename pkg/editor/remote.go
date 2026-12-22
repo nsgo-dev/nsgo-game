@@ -53,6 +53,30 @@ func (t SceneTreeTab) String() string {
 	}
 }
 
+// RemoteInspectorTab selects which sub-view is shown in the Remote Inspector panel.
+type RemoteInspectorTab int
+
+const (
+	// RemoteTabEntity inspects the selected live entity, live changes, tunables, variables, and console.
+	RemoteTabEntity RemoteInspectorTab = iota
+	// RemoteTabAI streams live Behavior Tree nodes, State Machine state/history, and Blackboard entries from game_ai_snapshot.
+	RemoteTabAI
+	// RemoteTabNetwork streams live peer RTT/jitter/loss, channels, inbox counters, and replication metrics from game_net_snapshot.
+	RemoteTabNetwork
+)
+
+// String returns "Entity", "AI", or "Network".
+func (t RemoteInspectorTab) String() string {
+	switch t {
+	case RemoteTabAI:
+		return "AI"
+	case RemoteTabNetwork:
+		return "Network"
+	default:
+		return "Entity"
+	}
+}
+
 // RemoteLiveChange records one live component field edit made through game_component_set during a remote session.
 // Stopping or disconnecting keeps the list until the author keeps the changes in the scene or discards them.
 type RemoteLiveChange struct {
@@ -103,6 +127,8 @@ type RemoteSnapshot struct {
 	SelfVars       map[string]map[string]any
 	HasVars        bool
 	Taken          []RemoteTakenEntity
+	AI             *gamemcp.AISnapshotResult
+	Net            *gamemcp.NetSnapshotResult
 	MovieRecording bool
 	MovieDir       string
 	RefreshCount   uint64
@@ -209,6 +235,8 @@ type remoteState struct {
 	refreshMu       sync.Mutex
 	scope           *core.Scope
 	tab             SceneTreeTab
+	inspectorTab    RemoteInspectorTab
+	selectedAIAgent string
 	session         *sdkmcp.ClientSession
 	sessionCtx      context.Context
 	cancelTransport context.CancelFunc
@@ -389,6 +417,63 @@ func (e *Editor) SetSceneTreeTab(tab SceneTreeTab) {
 	}
 }
 
+// RemoteInspectorTab returns which sub-tab (Entity, AI, or Network) is active in the Remote Inspector.
+func (e *Editor) RemoteInspectorTab() RemoteInspectorTab {
+	if e == nil {
+		return RemoteTabEntity
+	}
+	e.remote.mu.Lock()
+	defer e.remote.mu.Unlock()
+	return e.remote.inspectorTab
+}
+
+// SetRemoteInspectorTab switches the Remote Inspector between RemoteTabEntity, RemoteTabAI, and RemoteTabNetwork.
+func (e *Editor) SetRemoteInspectorTab(tab RemoteInspectorTab) {
+	if e == nil {
+		return
+	}
+	if tab < RemoteTabEntity || tab > RemoteTabNetwork {
+		tab = RemoteTabEntity
+	}
+	e.remote.mu.Lock()
+	changed := e.remote.inspectorTab != tab
+	e.remote.inspectorTab = tab
+	if changed {
+		e.remote.seq++
+	}
+	e.remote.mu.Unlock()
+	if changed {
+		e.notify()
+	}
+}
+
+// SelectedRemoteAIAgent returns the agent name selected in the Remote AI tab, or "".
+func (e *Editor) SelectedRemoteAIAgent() string {
+	if e == nil {
+		return ""
+	}
+	e.remote.mu.Lock()
+	defer e.remote.mu.Unlock()
+	return e.remote.selectedAIAgent
+}
+
+// SetSelectedRemoteAIAgent selects agent in the Remote AI tab.
+func (e *Editor) SetSelectedRemoteAIAgent(agent string) {
+	if e == nil {
+		return
+	}
+	e.remote.mu.Lock()
+	changed := e.remote.selectedAIAgent != agent
+	e.remote.selectedAIAgent = agent
+	if changed {
+		e.remote.seq++
+	}
+	e.remote.mu.Unlock()
+	if changed {
+		e.notify()
+	}
+}
+
 // RemoteConnected reports whether the editor currently has an active MCP client session to a running game.
 func (e *Editor) RemoteConnected() bool {
 	if e == nil {
@@ -481,6 +566,32 @@ func cloneRemoteSnapshot(s RemoteSnapshot) RemoteSnapshot {
 	}
 	if len(s.Taken) > 0 {
 		out.Taken = slices.Clone(s.Taken)
+	}
+	if s.AI != nil {
+		cp := *s.AI
+		if len(s.AI.Agents) > 0 {
+			cp.Agents = make([]gamemcp.AIAgentSnapshot, len(s.AI.Agents))
+			for i, a := range s.AI.Agents {
+				ac := a
+				ac.ActivePath = slices.Clone(a.ActivePath)
+				ac.Tree = slices.Clone(a.Tree)
+				ac.Blackboard = slices.Clone(a.Blackboard)
+				if a.Machine != nil {
+					mc := *a.Machine
+					mc.History = slices.Clone(a.Machine.History)
+					ac.Machine = &mc
+				}
+				cp.Agents[i] = ac
+			}
+		}
+		out.AI = &cp
+	}
+	if s.Net != nil {
+		cp := *s.Net
+		cp.Channels = slices.Clone(s.Net.Channels)
+		cp.Peers = slices.Clone(s.Net.Peers)
+		cp.Recent = slices.Clone(s.Net.Recent)
+		out.Net = &cp
 	}
 	return out
 }
@@ -766,6 +877,9 @@ func (e *Editor) disconnectRemote(fromBG bool) error {
 	e.remote.snap.SelfVars = nil
 	e.remote.snap.HasVars = false
 	e.remote.snap.Taken = nil
+	e.remote.snap.AI = nil
+	e.remote.snap.Net = nil
+	e.remote.selectedAIAgent = ""
 	e.remote.seenObjects = nil
 	e.remote.takenByID = nil
 	e.publishSnapLocked()
@@ -1255,6 +1369,18 @@ func (e *Editor) refreshRemoteForSession(ctx context.Context, cs *sdkmcp.ClientS
 		hasFPS = true
 	}
 
+	var aiPtr *gamemcp.AISnapshotResult
+	var aiRes gamemcp.AISnapshotResult
+	if err := callRemoteToolJSON(ctx, cs, gamemcp.ToolAISnapshot, nil, &aiRes); err == nil {
+		aiPtr = &aiRes
+	}
+
+	var netPtr *gamemcp.NetSnapshotResult
+	var netRes gamemcp.NetSnapshotResult
+	if err := callRemoteToolJSON(ctx, cs, gamemcp.ToolNetSnapshot, nil, &netRes); err == nil {
+		netPtr = &netRes
+	}
+
 	// Track scene objects that were alive and later disappeared ("taken" entities).
 	liveNames := make(map[string]bool, len(entitiesRes.Entities))
 	for _, ent := range entitiesRes.Entities {
@@ -1333,6 +1459,8 @@ func (e *Editor) refreshRemoteForSession(ctx context.Context, cs *sdkmcp.ClientS
 		SelfVars:     varsRes.Self,
 		HasVars:      hasVars,
 		Taken:        taken,
+		AI:           aiPtr,
+		Net:          netPtr,
 		RefreshCount: e.remote.snap.RefreshCount + 1,
 	}
 	if firstErr != nil {
@@ -1415,6 +1543,12 @@ func remoteSnapshotsEqual(a, b RemoteSnapshot) bool {
 		return false
 	}
 	if len(a.SelfVars) > 0 && !reflect.DeepEqual(a.SelfVars, b.SelfVars) {
+		return false
+	}
+	if !reflect.DeepEqual(a.AI, b.AI) {
+		return false
+	}
+	if !reflect.DeepEqual(a.Net, b.Net) {
 		return false
 	}
 	return true

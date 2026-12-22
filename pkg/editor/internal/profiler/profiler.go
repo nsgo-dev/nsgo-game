@@ -27,6 +27,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/automation"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 const (
@@ -65,6 +66,28 @@ const (
 	ProfileSortFunction
 )
 
+// MemorySortColumn selects which column orders the per-asset memory table.
+type MemorySortColumn int
+
+const (
+	// MemorySortBytes orders assets by tracked byte size.
+	MemorySortBytes MemorySortColumn = iota
+	// MemorySortName orders assets alphabetically by asset name.
+	MemorySortName
+	// MemorySortGroup orders assets alphabetically by owning group.
+	MemorySortGroup
+	// MemorySortKind orders assets by asset kind (image, atlas, audio, other).
+	MemorySortKind
+)
+
+// FlameSpanSelection identifies one CPU scope or GPU pass span in the Flamegraph view.
+type FlameSpanSelection struct {
+	// Track is "cpu" or "gpu".
+	Track string
+	// Index is the 0-based index into FlameSpans.CPUSpans or FlameSpans.GPUPasses.
+	Index int
+}
+
 // Metric selects which time-series chart is shown in the full Profiler panel.
 type Metric int
 
@@ -85,6 +108,8 @@ const (
 	MetricGPU
 	// MetricFrameDebug displays the 3D frame debugger: pass/draw tree, pass target thumbnail, draw-up-to-here scrubber, and GPU resources.
 	MetricFrameDebug
+	// MetricFlamegraph displays the interactive CPU/GPU frame flamegraph aligned on a single time axis.
+	MetricFlamegraph
 )
 
 // String returns the human-readable label for m.
@@ -106,6 +131,8 @@ func (m Metric) String() string {
 		return "GPU"
 	case MetricFrameDebug:
 		return "Frame Debug"
+	case MetricFlamegraph:
+		return "Flamegraph"
 	default:
 		return "Unknown"
 	}
@@ -209,6 +236,18 @@ type Snapshot struct {
 	FrameSelectedPass  int
 	FrameSelectedDraw  int
 	FrameMaxDraws      int
+	FlameSpans         *mcp.PerfFrameSpansResult
+	FlameMode          string
+	FlamePinnedFrame   int
+	FlameSelected      *FlameSpanSelection
+	FlameHovered       *FlameSpanSelection
+	FlameViewStart     float64
+	FlameViewEnd       float64
+	MemoryAssets       *mcp.PerfMemoryAssetsResult
+	MemorySortColumn   MemorySortColumn
+	MemorySortDesc     bool
+	MemoryKindFilter   string
+	MemorySearch       string
 }
 
 type scopeBoundClient interface {
@@ -436,6 +475,8 @@ type Host struct {
 	PollInterval func() time.Duration
 	// CaptureFrame captures one 3D frame (stopping after maxDraws draws when > 0) for the Frame Debug tab and game_frame_capture MCP tool.
 	CaptureFrame func(ctx context.Context, maxDraws int) (*render3d.CapturedFrame, error)
+	// InputField wraps a ui.Input with the editor's spec focus ring and text-focus tracking (Editor.IsTyping). Optional in bare unit tests.
+	InputField func(cx *core.Scope, in ui.Input) ui.Input
 }
 
 type monitorTrack struct {
@@ -493,14 +534,36 @@ type State struct {
 	frameSelectedDraw int
 	frameMaxDraws     int
 	framePassRGBA     []*image.RGBA
+
+	flameSpans       *mcp.PerfFrameSpansResult
+	flameMode        string
+	flamePinnedFrame int
+	flameSelected    *FlameSpanSelection
+	flameHovered     *FlameSpanSelection
+	flameViewStart   float64
+	flameViewEnd     float64
+
+	memoryAssets     *mcp.PerfMemoryAssetsResult
+	memorySortCol    MemorySortColumn
+	memorySortDesc   bool
+	memoryKindFilter string
+	memorySearch     string
 }
 
 // New returns a disconnected profiler that calls back into host.
 func New(host Host) *State {
+	if host.T == nil {
+		host.T = func(key string, _ ...l10n.Arg) string { return key }
+	}
 	return &State{
 		host:            host,
 		profileSortCol:  ProfileSortFlat,
 		profileSortDesc: true,
+		flameMode:       "latest",
+		flameViewStart:  0,
+		flameViewEnd:    1,
+		memorySortCol:   MemorySortBytes,
+		memorySortDesc:  true,
 	}
 }
 
@@ -586,7 +649,7 @@ func (s *State) SetMetric(metric Metric) {
 	if s == nil {
 		return
 	}
-	if metric < MetricFrame || metric > MetricFrameDebug {
+	if metric < MetricFrame || metric > MetricFlamegraph {
 		metric = MetricFrame
 	}
 	s.mu.Lock()
@@ -735,6 +798,18 @@ func (s *State) Attach(client Client, inEditorPlay bool, label string) {
 	s.profileErr = ""
 	s.profileSortCol = ProfileSortFlat
 	s.profileSortDesc = true
+	s.flameSpans = nil
+	s.flameMode = "latest"
+	s.flamePinnedFrame = 0
+	s.flameSelected = nil
+	s.flameHovered = nil
+	s.flameViewStart = 0
+	s.flameViewEnd = 1
+	s.memoryAssets = nil
+	s.memorySortCol = MemorySortBytes
+	s.memorySortDesc = true
+	s.memoryKindFilter = ""
+	s.memorySearch = ""
 	hasScope := s.scope != nil
 	s.mu.Unlock()
 
@@ -955,6 +1030,12 @@ func (s *State) Poll(ctx context.Context) error {
 	zones := readout.Zones
 	var recording bool
 	var recordedFrames int
+	var fetchedFlame *mcp.PerfFrameSpansResult
+	s.mu.Lock()
+	flameMode := s.flameMode
+	flamePinned := s.flamePinnedFrame
+	s.mu.Unlock()
+
 	if readout.Sources.Profiler {
 		if zonesRaw, zErr := client.CallTool(ctx, mcp.ToolPerfZones, json.RawMessage(`{}`)); zErr == nil {
 			var zonesRes mcp.PerfZonesResult
@@ -962,6 +1043,20 @@ func (s *State) Poll(ctx context.Context) error {
 				zones = zonesRes.Zones
 				recording = zonesRes.Recording
 				recordedFrames = zonesRes.RecordedFrames
+			}
+		}
+		if fs, fsErr := fetchFrameSpans(ctx, client, flamePinned, flameMode); fsErr == nil && fs != nil {
+			fetchedFlame = fs
+		}
+	}
+
+	var fetchedMemory *mcp.PerfMemoryAssetsResult
+	if readout.Sources.Memory {
+		if memRaw, mErr := client.CallTool(ctx, mcp.ToolPerfMemoryAssets, json.RawMessage(`{}`)); mErr == nil {
+			var memRes mcp.PerfMemoryAssetsResult
+			if json.Unmarshal(memRaw, &memRes) == nil {
+				sanitizeMemoryAssetsResult(&memRes)
+				fetchedMemory = &memRes
 			}
 		}
 	}
@@ -1005,6 +1100,20 @@ func (s *State) Poll(ctx context.Context) error {
 	s.zones = sortZones(zones)
 	s.recording = recording
 	s.recordedFrames = recordedFrames
+	if fetchedFlame != nil {
+		prevFrame := 0
+		if s.flameSpans != nil {
+			prevFrame = s.flameSpans.Frame
+		}
+		s.flameSpans = fetchedFlame
+		if prevFrame != fetchedFlame.Frame {
+			s.flameSelected = nil
+			s.flameHovered = nil
+		}
+	}
+	if fetchedMemory != nil {
+		s.memoryAssets = fetchedMemory
+	}
 	s.lastErr = ""
 	s.mergeHistoryLocked(now, readout, s.zones)
 	for _, fm := range fetchedMonitors {
@@ -1378,6 +1487,13 @@ func (s *State) Reset(ctx context.Context) error {
 	s.recordedFrames = 0
 	s.profile = nil
 	s.profileErr = ""
+	s.flameSpans = nil
+	s.flamePinnedFrame = 0
+	s.flameSelected = nil
+	s.flameHovered = nil
+	s.flameViewStart = 0
+	s.flameViewEnd = 1
+	s.memoryAssets = nil
 	if resetErr != nil {
 		s.lastErr = resetErr.Error()
 	} else {
@@ -1514,6 +1630,26 @@ func (s *State) Snapshot() Snapshot {
 		profCopy = &cp
 	}
 
+	var flameCopy *mcp.PerfFrameSpansResult
+	if s.flameSpans != nil {
+		cp := cloneFrameSpansResult(s.flameSpans)
+		flameCopy = &cp
+	}
+	var flameSelCopy, flameHoverCopy *FlameSpanSelection
+	if s.flameSelected != nil {
+		cp := *s.flameSelected
+		flameSelCopy = &cp
+	}
+	if s.flameHovered != nil {
+		cp := *s.flameHovered
+		flameHoverCopy = &cp
+	}
+	var memAssetsCopy *mcp.PerfMemoryAssetsResult
+	if s.memoryAssets != nil {
+		cp := filterAndSortMemoryAssets(*s.memoryAssets, s.memoryKindFilter, s.memorySearch, s.memorySortCol, s.memorySortDesc)
+		memAssetsCopy = &cp
+	}
+
 	return Snapshot{
 		Connected:          s.client != nil,
 		InEditorPlay:       s.inEditorPlay,
@@ -1543,6 +1679,18 @@ func (s *State) Snapshot() Snapshot {
 		FrameSelectedPass:  s.frameSelectedPass,
 		FrameSelectedDraw:  s.frameSelectedDraw,
 		FrameMaxDraws:      s.frameMaxDraws,
+		FlameSpans:         flameCopy,
+		FlameMode:          s.flameMode,
+		FlamePinnedFrame:   s.flamePinnedFrame,
+		FlameSelected:      flameSelCopy,
+		FlameHovered:       flameHoverCopy,
+		FlameViewStart:     s.flameViewStart,
+		FlameViewEnd:       s.flameViewEnd,
+		MemoryAssets:       memAssetsCopy,
+		MemorySortColumn:   s.memorySortCol,
+		MemorySortDesc:     s.memorySortDesc,
+		MemoryKindFilter:   s.memoryKindFilter,
+		MemorySearch:       s.memorySearch,
 	}
 }
 

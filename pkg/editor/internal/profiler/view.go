@@ -194,8 +194,9 @@ func StripView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 									// Anchor the pill near the spike's horizontal slot, clamped inside the strip width so it never clips.
 									leftPct := float32(math.Max(12, math.Min(54, s.Spike.PositionFrac*100-6)))
 									return core.View{
-										TestID:        "profiler-strip-spike",
-										PointerEvents: core.PointerEventsNone,
+										TestID: "profiler-strip-spike",
+										Role:   core.RoleButton,
+										Label:  st.host.T("profiler.flame.spikeLabel"),
 										Style: core.Style{
 											Position:     core.Absolute,
 											Left:         core.Pct(leftPct),
@@ -208,6 +209,10 @@ func StripView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 											Background:   ui.Alpha(p.Bg, 0.92),
 											BorderWidth:  1,
 											BorderColor:  ui.Alpha(p.Removed.Fg, 0.50),
+											Cursor:       core.CursorPointer,
+										},
+										OnPress: func(core.PressEvent) {
+											st.SelectSpikeFlameFrameFromUI()
 										},
 										Children: []core.Node{
 											core.Text{
@@ -385,6 +390,12 @@ func PanelView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 	})
 	isFrameDebugTab := core.NewMemo(cx, func() bool {
 		return snap.Get().Metric == MetricFrameDebug
+	})
+	isFlamegraphTab := core.NewMemo(cx, func() bool {
+		return snap.Get().Metric == MetricFlamegraph
+	})
+	isMemoryTab := core.NewMemo(cx, func() bool {
+		return snap.Get().Metric == MetricMemory
 	})
 
 	return core.Show{
@@ -730,6 +741,7 @@ func PanelView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 							},
 							Children: []core.Node{
 								metricTab("profiler-tab-frame", MetricFrame),
+								metricTab("profiler-tab-flamegraph", MetricFlamegraph),
 								metricTab("profiler-tab-gpu", MetricGPU),
 								metricTab("profiler-tab-frame-debug", MetricFrameDebug),
 								metricTab("profiler-tab-fps", MetricFPS),
@@ -755,12 +767,16 @@ func PanelView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 							EdgeColor: func() core.Color { return p.Panel },
 							Children: []core.Node{
 								core.Dynamic(func(cx *core.Scope) core.Node {
+									if isFlamegraphTab.Get() {
+										return flamegraphMainView(cx, st, p, snap)
+									}
 									if isProfilesTab.Get() {
 										return profilesMainView(cx, st, p, snap)
 									}
 									if isFrameDebugTab.Get() {
 										return frameDebugMainView(cx, st, p, snap)
 									}
+									var mainChartW float32
 									return core.View{
 										Style: core.Style{
 											Direction: core.Row,
@@ -901,6 +917,7 @@ func PanelView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 														},
 													},
 													core.View{
+														TestID: "profiler-chart-hit",
 														Style: core.Style{
 															FlexGrow:     1,
 															MinHeight:    core.Pt(130),
@@ -911,6 +928,25 @@ func PanelView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 															Padding:      core.All(8),
 															Overflow:     core.Hidden,
 														},
+														OnMouseDown: func(ev core.MouseButtonEvent) {
+															s := st.Snapshot()
+															if s.Metric != MetricFrame || len(s.Frames) == 0 || mainChartW <= 4 {
+																return
+															}
+															visCount := min(len(s.Frames), stripBars)
+															slotW := (mainChartW - 4) / float32(stripBars)
+															if slotW <= 0 {
+																return
+															}
+															localX := float32(ev.Position.X) - 8
+															slot := int(math.Floor(float64(localX / slotW)))
+															startSlot := stripBars - visCount
+															barIdx := slot - startSlot
+															if barIdx < 0 || barIdx >= visCount {
+																return
+															}
+															st.SelectTimelineBarFromUI(barIdx, visCount)
+														},
 														Children: []core.Node{
 															core.Canvas{
 																TestID: "profiler-chart",
@@ -920,6 +956,7 @@ func PanelView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 																	Height: core.Pct(100),
 																},
 																Draw: func(d *core.Drawing, size core.Size) {
+																	mainChartW = float32(size.Width)
 																	drawMainChart(st, d, size, p, snap.Get())
 																},
 															},
@@ -927,10 +964,13 @@ func PanelView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 													},
 												},
 											},
-											// Right column: GPU passes table (for GPU tab), searchable grouped Monitors list (for Monitors tab), or Profiler zones table.
+											// Right column: GPU passes table (for GPU tab), per-asset memory table (for Memory tab), searchable grouped Monitors list (for Monitors tab), or Profiler zones table.
 											core.Dynamic(func(cx *core.Scope) core.Node {
 												if isGPUTab.Get() {
 													return gpuPassesRightPanel(st, p, snap)
+												}
+												if isMemoryTab.Get() {
+													return memoryAssetsRightPanel(cx, st, p, snap)
 												}
 												if isMonitorsTab.Get() {
 													return monitorsRightPanel(st, p, snap)
@@ -1118,6 +1158,8 @@ func metricLabel(st *State, m Metric) string {
 		return st.host.T("profiler.metric.gpu")
 	case MetricFrameDebug:
 		return st.host.T("profiler.metric.frameDebug")
+	case MetricFlamegraph:
+		return st.host.T("profiler.metric.flamegraph")
 	default:
 		return m.String()
 	}
@@ -2691,6 +2733,18 @@ func snapshotsEqual(a, b Snapshot) bool {
 		a.FrameSelectedPass != b.FrameSelectedPass ||
 		a.FrameSelectedDraw != b.FrameSelectedDraw ||
 		a.FrameMaxDraws != b.FrameMaxDraws ||
+		a.FlameMode != b.FlameMode ||
+		a.FlamePinnedFrame != b.FlamePinnedFrame ||
+		a.FlameViewStart != b.FlameViewStart ||
+		a.FlameViewEnd != b.FlameViewEnd ||
+		a.MemorySortColumn != b.MemorySortColumn ||
+		a.MemorySortDesc != b.MemorySortDesc ||
+		a.MemoryKindFilter != b.MemoryKindFilter ||
+		a.MemorySearch != b.MemorySearch ||
+		!flameSelectionsEqual(a.FlameSelected, b.FlameSelected) ||
+		!flameSelectionsEqual(a.FlameHovered, b.FlameHovered) ||
+		!flameSpansEqual(a.FlameSpans, b.FlameSpans) ||
+		!memoryAssetsEqual(a.MemoryAssets, b.MemoryAssets) ||
 		len(a.Frames) != len(b.Frames) ||
 		len(a.Monitors) != len(b.Monitors) ||
 		!slices.Equal(a.Zones, b.Zones) ||

@@ -53,6 +53,9 @@ func (*MemoryTracker) TotalBytes() int64 { return 0 }
 // Groups always returns nil in release builds.
 func (*MemoryTracker) Groups() []GroupMemory { return nil }
 
+// Assets always returns nil in release builds.
+func (*MemoryTracker) Assets() []MemoryAssetEntry { return nil }
+
 // CheckBudget always returns nil in release builds.
 func (*MemoryTracker) CheckBudget(string) error { return nil }
 

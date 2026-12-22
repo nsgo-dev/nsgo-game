@@ -1069,6 +1069,10 @@ func remoteInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 		return remoteLiveChangesKey(ed)
 	})
 	consoleDraft := core.NewSignal(cx, "")
+	activeTab := core.NewMemo(cx, func() RemoteInspectorTab {
+		_ = remoteTick.Get()
+		return ed.RemoteInspectorTab()
+	})
 
 	runConsole := func() {
 		cmd := strings.TrimSpace(consoleDraft.GetUntracked())
@@ -1082,117 +1086,163 @@ func remoteInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 		})
 	}
 
+	tabBtn := func(testID string, tab RemoteInspectorTab, labelKey string) core.Node {
+		return ui.ToggleButton{
+			TestID: testID,
+			Text:   ed.T(labelKey),
+			On: func() bool {
+				return activeTab.Get() == tab
+			},
+			OnChange: func(on bool) {
+				if on {
+					ed.SetRemoteInspectorTab(tab)
+				}
+			},
+		}
+	}
+
 	return core.View{
 		TestID: "remote-inspector",
 		Style:  core.Style{Gap: 10},
 		Children: []core.Node{
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				_ = schema.Get()
-				return remoteInspectorDynamicBody(cx, ed, snapMemo, dataMemo, liveChangesKey)
-			}),
-			// Console section stays outside the dynamic schema block so typing never loses focus on refresh.
-			core.Show{
-				When: func() bool {
-					snap := snapMemo.Get()
-					return snap.Connected && snap.HasConsole
+			ui.ToggleGroup{
+				TestID: "remote-inspector-tabs",
+				Label:  ed.T("remote.tabsLabel"),
+				Children: []core.Node{
+					tabBtn("remote-inspector-tab-entity", RemoteTabEntity, "remote.tab.entity"),
+					tabBtn("remote-inspector-tab-ai", RemoteTabAI, "remote.tab.ai"),
+					tabBtn("remote-inspector-tab-network", RemoteTabNetwork, "remote.tab.network"),
 				},
+			},
+			core.Show{
+				When: func() bool { return activeTab.Get() == RemoteTabEntity },
 				Then: func(cx *core.Scope) core.Node {
 					return core.View{
-						TestID: "remote-console-section",
-						Style: core.Style{
-							Gap:         6,
-							Padding:     core.Edges{Top: 8},
-							Borders:     core.Edges{Top: 1},
-							BorderColor: colors.Line(),
-						},
+						Style: core.Style{Gap: 10},
 						Children: []core.Node{
-							core.View{
-								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween},
-								Children: []core.Node{
-									core.Text{
-										Content: ed.T("remote.consoleTitle"),
-										Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
-									},
-									ui.Button{
-										TestID:  "remote-console-clear",
-										Text:    ed.T("remote.consoleClear"),
-										Size:    ui.SizeSmall,
-										Variant: ui.ButtonGhost,
-										OnPress: func() { ed.ClearRemoteConsole() },
-									},
+							core.Dynamic(func(cx *core.Scope) core.Node {
+								_ = schema.Get()
+								return remoteInspectorDynamicBody(cx, ed, snapMemo, dataMemo, liveChangesKey)
+							}),
+							// Console section stays outside the dynamic schema block so typing never loses focus on refresh.
+							core.Show{
+								When: func() bool {
+									snap := snapMemo.Get()
+									return snap.Connected && snap.HasConsole
 								},
-							},
-							core.View{
-								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
-								Children: []core.Node{
-									ui.Input{
-										TestID:      "remote-console-input",
-										Label:       ed.T("remote.consoleInputLabel"),
-										Placeholder: ed.T("remote.consolePlaceholder"),
-										Value:       consoleDraft.Get,
-										OnChange:    func(s string) { consoleDraft.Set(s) },
-										OnSubmit:    func(s string) { consoleDraft.Set(s); runConsole() },
-										Style:       core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
-									},
-									ui.Button{
-										TestID:  "remote-console-run",
-										Text:    ed.T("remote.consoleRun"),
-										Size:    ui.SizeSmall,
-										Variant: ui.ButtonSecondary,
-										OnPress: runConsole,
-									},
-								},
-							},
-							core.View{
-								TestID: "remote-console-output",
-								Style: core.Style{
-									Gap:          3,
-									Padding:      core.All(6),
-									Background:   colors.Surface(),
-									CornerRadius: 6,
-									Borders:      core.Edges{Top: 1, Right: 1, Bottom: 1, Left: 1},
-									BorderColor:  colors.Line(),
-								},
-								Children: []core.Node{
-									core.Dynamic(func(cx *core.Scope) core.Node {
-										_ = remoteTick.Get()
-										hist := ed.RemoteConsoleHistory()
-										if len(hist) == 0 {
-											return core.Text{
-												Content: ed.T("remote.consoleEmpty"),
-												Style:   core.Style{FontSize: 11, Color: colors.Muted()},
-											}
-										}
-										start := 0
-										if len(hist) > 12 {
-											start = len(hist) - 12
-										}
-										var rows []core.Node
-										for i := start; i < len(hist); i++ {
-											entry := hist[i]
-											rows = append(rows, core.Text{
-												Content: "> " + entry.Command,
-												Style:   core.Style{FontSize: 11, FontWeight: 600, Color: colors.Text()},
-											})
-											if entry.Output != "" {
-												rows = append(rows, core.Text{
-													Content: entry.Output,
-													Style:   core.Style{FontSize: 11, Color: colors.Muted()},
-												})
-											}
-											if !entry.OK && entry.Error != "" {
-												rows = append(rows, core.Text{
-													Content: entry.Error,
-													Style:   core.Style{FontSize: 11, Color: colors.Danger()},
-												})
-											}
-										}
-										return core.View{Style: core.Style{Gap: 2}, Children: rows}
-									}),
+								Then: func(cx *core.Scope) core.Node {
+									return core.View{
+										TestID: "remote-console-section",
+										Style: core.Style{
+											Gap:         6,
+											Padding:     core.Edges{Top: 8},
+											Borders:     core.Edges{Top: 1},
+											BorderColor: colors.Line(),
+										},
+										Children: []core.Node{
+											core.View{
+												Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween},
+												Children: []core.Node{
+													core.Text{
+														Content: ed.T("remote.consoleTitle"),
+														Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+													},
+													ui.Button{
+														TestID:  "remote-console-clear",
+														Text:    ed.T("remote.consoleClear"),
+														Size:    ui.SizeSmall,
+														Variant: ui.ButtonGhost,
+														OnPress: func() { ed.ClearRemoteConsole() },
+													},
+												},
+											},
+											core.View{
+												Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
+												Children: []core.Node{
+													specInputField(cx, ed, ui.Input{
+														TestID:      "remote-console-input",
+														Label:       ed.T("remote.consoleInputLabel"),
+														Placeholder: ed.T("remote.consolePlaceholder"),
+														Value:       consoleDraft.Get,
+														OnChange:    func(s string) { consoleDraft.Set(s) },
+														OnSubmit:    func(s string) { consoleDraft.Set(s); runConsole() },
+														Style:       core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+													}),
+													ui.Button{
+														TestID:  "remote-console-run",
+														Text:    ed.T("remote.consoleRun"),
+														Size:    ui.SizeSmall,
+														Variant: ui.ButtonSecondary,
+														OnPress: runConsole,
+													},
+												},
+											},
+											core.View{
+												TestID: "remote-console-output",
+												Style: core.Style{
+													Gap:          3,
+													Padding:      core.All(6),
+													Background:   colors.Surface(),
+													CornerRadius: 6,
+													Borders:      core.Edges{Top: 1, Right: 1, Bottom: 1, Left: 1},
+													BorderColor:  colors.Line(),
+												},
+												Children: []core.Node{
+													core.Dynamic(func(cx *core.Scope) core.Node {
+														_ = remoteTick.Get()
+														hist := ed.RemoteConsoleHistory()
+														if len(hist) == 0 {
+															return core.Text{
+																Content: ed.T("remote.consoleEmpty"),
+																Style:   core.Style{FontSize: 11, Color: colors.Muted()},
+															}
+														}
+														start := 0
+														if len(hist) > 12 {
+															start = len(hist) - 12
+														}
+														var rows []core.Node
+														for i := start; i < len(hist); i++ {
+															entry := hist[i]
+															rows = append(rows, core.Text{
+																Content: "> " + entry.Command,
+																Style:   core.Style{FontSize: 11, FontWeight: 600, Color: colors.Text()},
+															})
+															if entry.Output != "" {
+																rows = append(rows, core.Text{
+																	Content: entry.Output,
+																	Style:   core.Style{FontSize: 11, Color: colors.Muted()},
+																})
+															}
+															if !entry.OK && entry.Error != "" {
+																rows = append(rows, core.Text{
+																	Content: entry.Error,
+																	Style:   core.Style{FontSize: 11, Color: colors.Danger()},
+																})
+															}
+														}
+														return core.View{Style: core.Style{Gap: 2}, Children: rows}
+													}),
+												},
+											},
+										},
+									}
 								},
 							},
 						},
 					}
+				},
+			},
+			core.Show{
+				When: func() bool { return activeTab.Get() == RemoteTabAI },
+				Then: func(cx *core.Scope) core.Node {
+					return remoteAIInspectorView(cx, ed, remoteTick, snapMemo)
+				},
+			},
+			core.Show{
+				When: func() bool { return activeTab.Get() == RemoteTabNetwork },
+				Then: func(cx *core.Scope) core.Node {
+					return remoteNetInspectorView(cx, ed, snapMemo)
 				},
 			},
 		},
@@ -2029,5 +2079,518 @@ func remoteStatusView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 				Style: core.Style{FontSize: 11, Color: colors.Muted()},
 			}
 		},
+	}
+}
+
+func remoteAIInspectorView(cx *core.Scope, ed *Editor, remoteTick *core.Memo[uint64], snapMemo *core.Memo[*RemoteSnapshot]) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{
+		TestID: "remote-ai-panel",
+		Style:  core.Style{Gap: 8},
+		Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				_ = remoteTick.Get()
+				snap := snapMemo.Get()
+				if !snap.Connected {
+					return core.Text{
+						TestID:  "remote-ai-disconnected",
+						Content: ed.T("remote.ai.disconnected"),
+						Style:   core.Style{FontSize: 12, Color: colors.Muted()},
+					}
+				}
+				if snap.AI == nil || !snap.AI.Configured || len(snap.AI.Agents) == 0 {
+					return core.Text{
+						TestID:  "remote-ai-empty",
+						Content: ed.T("remote.ai.empty"),
+						Style:   core.Style{FontSize: 12, Color: colors.Muted()},
+					}
+				}
+
+				selectedName := ed.SelectedRemoteAIAgent()
+				agent := snap.AI.Agents[0]
+				for _, a := range snap.AI.Agents {
+					if a.Agent == selectedName {
+						agent = a
+						break
+					}
+				}
+
+				var nodes []core.Node
+				if len(snap.AI.Agents) > 1 {
+					btns := make([]core.Node, 0, len(snap.AI.Agents))
+					for _, a := range snap.AI.Agents {
+						name := a.Agent
+						label := name
+						if label == "" {
+							label = ed.T("remote.ai.unnamedAgent")
+						}
+						btns = append(btns, ui.ToggleButton{
+							TestID: "remote-ai-agent-" + name,
+							Text:   label,
+							On: func() bool {
+								return agent.Agent == name
+							},
+							OnChange: func(on bool) {
+								if on {
+									ed.SetSelectedRemoteAIAgent(name)
+								}
+							},
+						})
+					}
+					nodes = append(nodes, ui.HStack{Gap: 4, Children: btns})
+				}
+
+				headerTitle := ed.T("remote.ai.agentHeader", l10n.Param("agent", agent.Agent))
+				if agent.Agent == "" {
+					headerTitle = ed.T("remote.ai.unnamedAgent")
+				}
+				nodes = append(nodes, core.Text{
+					TestID:  "remote-ai-agent-title",
+					Content: headerTitle,
+					Style:   core.Style{FontSize: 12.5, FontWeight: 700, Color: colors.Text()},
+				})
+
+				if len(agent.ActivePath) > 0 {
+					nodes = append(nodes, core.View{
+						TestID: "remote-ai-active-path",
+						Style: core.Style{
+							Padding:      core.Symmetric(4, 8),
+							CornerRadius: 6,
+							Background:   ui.Alpha(colors.Up(), 0.12),
+							Borders:      core.Edges{Top: 1, Right: 1, Bottom: 1, Left: 1},
+							BorderColor:  ui.Alpha(colors.Up(), 0.35),
+						},
+						Children: []core.Node{
+							core.Text{
+								Content: strings.Join(agent.ActivePath, " → "),
+								Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, Color: colors.Up()},
+							},
+						},
+					})
+				}
+
+				if len(agent.Tree) > 0 {
+					treeRows := make([]core.Node, 0, len(agent.Tree)+1)
+					treeRows = append(treeRows, core.Text{
+						Content: ed.T("remote.ai.treeTitle", l10n.Param("count", len(agent.Tree))),
+						Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+					})
+					for i, n := range agent.Tree {
+						label := n.Kind
+						if n.Name != "" {
+							label += " " + strconv.Quote(n.Name)
+						}
+						indent := core.Points(max(0, n.Depth)*12 + 4)
+						rowBg := core.Color(0)
+						labelColor := colors.Text()
+						statusColor := colors.Muted()
+						switch n.Status {
+						case "Running":
+							statusColor = colors.Up()
+						case "Success":
+							statusColor = colors.Accent()
+						case "Failure":
+							statusColor = colors.Danger()
+						}
+						if n.Active {
+							rowBg = ui.Alpha(colors.Up(), 0.14)
+							labelColor = colors.Up()
+						}
+						treeRows = append(treeRows, core.View{
+							TestID: fmt.Sprintf("remote-ai-node-%d", i),
+							Style: core.Style{
+								Direction:      core.Row,
+								AlignItems:     core.AlignCenter,
+								JustifyContent: core.JustifySpaceBetween,
+								Gap:            6,
+								Padding:        core.Edges{Top: 2, Bottom: 2, Left: indent, Right: 6},
+								CornerRadius:   4,
+								Background:     rowBg,
+							},
+							Children: []core.Node{
+								core.Text{
+									Content: label,
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, Color: labelColor, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+								},
+								core.Text{
+									Content: n.Status,
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, FontWeight: 600, Color: statusColor, FlexShrink: core.NoShrink},
+								},
+							},
+						})
+					}
+					nodes = append(nodes, core.View{
+						TestID:   "remote-ai-tree",
+						Style:    core.Style{Gap: 2, Padding: core.Edges{Top: 6}, Borders: core.Edges{Top: 1}, BorderColor: colors.Line()},
+						Children: treeRows,
+					})
+				}
+
+				if agent.Machine != nil {
+					m := agent.Machine
+					mRows := []core.Node{
+						core.Text{
+							Content: ed.T("remote.ai.machineTitle"),
+							Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+						},
+						core.View{
+							Style: core.Style{
+								Direction:      core.Row,
+								AlignItems:     core.AlignCenter,
+								JustifyContent: core.JustifySpaceBetween,
+								Gap:            6,
+								Padding:        core.Symmetric(4, 8),
+								CornerRadius:   6,
+								Background:     ui.Alpha(colors.Up(), 0.12),
+								Borders:        core.Edges{Top: 1, Right: 1, Bottom: 1, Left: 1},
+								BorderColor:    ui.Alpha(colors.Up(), 0.35),
+							},
+							Children: []core.Node{
+								core.Text{
+									TestID:  "remote-ai-machine-current",
+									Content: m.Current,
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11.5, FontWeight: 700, Color: colors.Up()},
+								},
+								core.Text{
+									Content: ed.T("remote.ai.machineMeta",
+										l10n.Param("step", m.Step),
+										l10n.Param("ms", fmt.Sprintf("%.1f", m.TimeInStateMs)),
+									),
+									Style: core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Muted()},
+								},
+							},
+						},
+					}
+					if m.HasPrevious {
+						mRows = append(mRows, core.Text{
+							Content: ed.T("remote.ai.machinePrev", l10n.Param("state", m.Previous)),
+							Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, Color: colors.Muted()},
+						})
+					}
+					if len(m.History) > 0 {
+						mRows = append(mRows, core.Text{
+							Content: ed.T("remote.ai.machineHistoryTitle", l10n.Param("count", len(m.History))),
+							Style:   core.Style{FontSize: 10.5, FontWeight: 700, Color: colors.Muted()},
+						})
+						start := 0
+						if len(m.History) > 10 {
+							start = len(m.History) - 10
+						}
+						for i := len(m.History) - 1; i >= start; i-- {
+							tr := m.History[i]
+							line := fmt.Sprintf("#%d  %s → %s", tr.Step, tr.From, tr.To)
+							if tr.Transition != "" {
+								line += " (" + tr.Transition + ")"
+							}
+							mRows = append(mRows, core.Text{
+								Content: line,
+								Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Text()},
+							})
+						}
+					}
+					nodes = append(nodes, core.View{
+						TestID:   "remote-ai-machine",
+						Style:    core.Style{Gap: 4, Padding: core.Edges{Top: 6}, Borders: core.Edges{Top: 1}, BorderColor: colors.Line()},
+						Children: mRows,
+					})
+				}
+
+				if len(agent.Blackboard) > 0 {
+					bbRows := make([]core.Node, 0, len(agent.Blackboard)+1)
+					bbRows = append(bbRows, core.Text{
+						Content: ed.T("remote.ai.blackboardTitle", l10n.Param("count", len(agent.Blackboard))),
+						Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+					})
+					for i, entry := range agent.Blackboard {
+						bbRows = append(bbRows, core.View{
+							TestID: fmt.Sprintf("remote-ai-bb-%d", i),
+							Style: core.Style{
+								Direction:      core.Row,
+								AlignItems:     core.AlignCenter,
+								JustifyContent: core.JustifySpaceBetween,
+								Gap:            6,
+								Padding:        core.Symmetric(2, 6),
+								CornerRadius:   4,
+								Background:     colors.Surface(),
+							},
+							Children: []core.Node{
+								core.Text{
+									Content: entry.Key,
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, Color: colors.Text(), FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+								},
+								core.Text{
+									Content: entry.Kind,
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10, Color: colors.Muted(), FlexShrink: core.NoShrink},
+								},
+								core.Text{
+									Content: entry.Value,
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, FontWeight: 600, Color: colors.Accent(), FlexShrink: core.NoShrink},
+								},
+							},
+						})
+					}
+					nodes = append(nodes, core.View{
+						TestID:   "remote-ai-blackboard",
+						Style:    core.Style{Gap: 3, Padding: core.Edges{Top: 6}, Borders: core.Edges{Top: 1}, BorderColor: colors.Line()},
+						Children: bbRows,
+					})
+				}
+
+				return core.View{Style: core.Style{Gap: 8}, Children: nodes}
+			}),
+		},
+	}
+}
+
+func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*RemoteSnapshot]) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{
+		TestID: "remote-net-panel",
+		Style:  core.Style{Gap: 8},
+		Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				snap := snapMemo.Get()
+				if !snap.Connected {
+					return core.Text{
+						TestID:  "remote-net-disconnected",
+						Content: ed.T("remote.net.disconnected"),
+						Style:   core.Style{FontSize: 12, Color: colors.Muted()},
+					}
+				}
+				if snap.Net == nil || !snap.Net.Configured {
+					return core.Text{
+						TestID:  "remote-net-empty",
+						Content: ed.T("remote.net.empty"),
+						Style:   core.Style{FontSize: 12, Color: colors.Muted()},
+					}
+				}
+				net := snap.Net
+				var nodes []core.Node
+
+				// Bandwidth & Inbox summary.
+				inboxColor := colors.Text()
+				if net.Inbox.UnreliableDropped > 0 || net.Inbox.ReliableRefused > 0 || net.Inbox.ReliableBacklog {
+					inboxColor = colors.Warn()
+				}
+				nodes = append(nodes, core.View{
+					TestID: "remote-net-summary",
+					Style: core.Style{
+						Gap:          4,
+						Padding:      core.All(8),
+						CornerRadius: 6,
+						Background:   colors.Surface(),
+						Borders:      core.Edges{Top: 1, Right: 1, Bottom: 1, Left: 1},
+						BorderColor:  colors.Line(),
+					},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 6},
+							Children: []core.Node{
+								core.Text{
+									Content: ed.T("remote.net.bandwidthTitle"),
+									Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+								},
+								core.Text{
+									Content: ed.T("remote.net.bandwidthLine",
+										l10n.Param("tx", formatRemoteBytesPerSec(net.TotalTxBps)),
+										l10n.Param("rx", formatRemoteBytesPerSec(net.TotalRxBps)),
+									),
+									Style: core.Style{FontFamily: core.FontMonospace, FontSize: 11, FontWeight: 600, Color: colors.Text()},
+								},
+							},
+						},
+						core.Text{
+							Content: ed.T("remote.net.inboxLine",
+								l10n.Param("rel", net.Inbox.Reliable),
+								l10n.Param("unrel", net.Inbox.Unreliable),
+								l10n.Param("drop", net.Inbox.UnreliableDropped),
+								l10n.Param("refused", net.Inbox.ReliableRefused),
+							),
+							Style: core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: inboxColor},
+						},
+					},
+				})
+
+				// Peers section.
+				peerRows := []core.Node{
+					core.Text{
+						Content: ed.T("remote.net.peersTitle", l10n.Param("count", len(net.Peers))),
+						Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+					},
+				}
+				if len(net.Peers) == 0 {
+					peerRows = append(peerRows, core.Text{
+						Content: ed.T("remote.net.peersEmpty"),
+						Style:   core.Style{FontSize: 11, Color: colors.Muted()},
+					})
+				} else {
+					for i, peer := range net.Peers {
+						lossColor := colors.Muted()
+						if peer.LossPct >= 5 {
+							lossColor = colors.Danger()
+						} else if peer.LossPct > 0 {
+							lossColor = colors.Warn()
+						}
+						metricsLine := ed.T("remote.net.peerBandwidth",
+							l10n.Param("tx", formatRemoteBytesPerSec(peer.TxBytesPerSec)),
+							l10n.Param("rx", formatRemoteBytesPerSec(peer.RxBytesPerSec)),
+						)
+						if peer.HasLink {
+							metricsLine = ed.T("remote.net.peerLink",
+								l10n.Param("rtt", fmt.Sprintf("%.1f", peer.RTTMs)),
+								l10n.Param("jitter", fmt.Sprintf("%.1f", peer.JitterMs)),
+								l10n.Param("loss", fmt.Sprintf("%.1f", peer.LossPct)),
+							) + " · " + metricsLine
+						}
+						peerRows = append(peerRows, core.View{
+							TestID: fmt.Sprintf("remote-net-peer-%d", i),
+							Style: core.Style{
+								Gap:          2,
+								Padding:      core.Symmetric(4, 6),
+								CornerRadius: 6,
+								Background:   colors.Surface(),
+								Borders:      core.Edges{Top: 1, Right: 1, Bottom: 1, Left: 1},
+								BorderColor:  colors.Line(),
+							},
+							Children: []core.Node{
+								core.View{
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 6},
+									Children: []core.Node{
+										core.Text{
+											Content: peer.Label,
+											Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, FontWeight: 600, Color: colors.Text()},
+										},
+										core.Text{
+											Content: peer.State,
+											Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10, Color: colors.Up()},
+										},
+									},
+								},
+								core.Text{
+									Content: metricsLine,
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: lossColor},
+								},
+							},
+						})
+					}
+				}
+				nodes = append(nodes, core.View{
+					TestID:   "remote-net-peers",
+					Style:    core.Style{Gap: 4, Padding: core.Edges{Top: 6}, Borders: core.Edges{Top: 1}, BorderColor: colors.Line()},
+					Children: peerRows,
+				})
+
+				// Channels section.
+				if len(net.Channels) > 0 {
+					chRows := []core.Node{
+						core.Text{
+							Content: ed.T("remote.net.channelsTitle", l10n.Param("count", len(net.Channels))),
+							Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+						},
+					}
+					for i, ch := range net.Channels {
+						chRows = append(chRows, core.View{
+							TestID: fmt.Sprintf("remote-net-channel-%d", i),
+							Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 6},
+							Children: []core.Node{
+								core.Text{
+									Content: ch.Channel,
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, Color: colors.Text()},
+								},
+								core.Text{
+									Content: fmt.Sprintf("%s · %.1f pkt/s", formatRemoteBytesPerSec(ch.BytesPerSec), ch.PacketsPerSec),
+									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Muted()},
+								},
+							},
+						})
+					}
+					nodes = append(nodes, core.View{
+						TestID:   "remote-net-channels",
+						Style:    core.Style{Gap: 3, Padding: core.Edges{Top: 6}, Borders: core.Edges{Top: 1}, BorderColor: colors.Line()},
+						Children: chRows,
+					})
+				}
+
+				// Replication section.
+				rep := net.Replication
+				repRows := []core.Node{
+					core.Text{
+						Content: ed.T("remote.net.replicationTitle"),
+						Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+					},
+					core.Text{
+						Content: ed.T("remote.net.replicationCounts",
+							l10n.Param("entities", rep.Entities),
+							l10n.Param("snaps", rep.SnapshotsSent),
+							l10n.Param("deltas", rep.DeltasSent),
+							l10n.Param("deferred", rep.SnapshotsDeferred),
+						),
+						Style: core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Text()},
+					},
+				}
+				if rep.Rollbacks > 0 || rep.Mispredictions > 0 || rep.Desyncs > 0 {
+					rbCol := colors.Warn()
+					if rep.Desyncs > 0 {
+						rbCol = colors.Danger()
+					}
+					repRows = append(repRows, core.Text{
+						Content: ed.T("remote.net.rollbackLine",
+							l10n.Param("rollbacks", rep.Rollbacks),
+							l10n.Param("depth", rep.RollbackDepth),
+							l10n.Param("mispred", rep.Mispredictions),
+							l10n.Param("desyncs", rep.Desyncs),
+						),
+						Style: core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: rbCol},
+					})
+				}
+				nodes = append(nodes, core.View{
+					TestID:   "remote-net-replication",
+					Style:    core.Style{Gap: 3, Padding: core.Edges{Top: 6}, Borders: core.Edges{Top: 1}, BorderColor: colors.Line()},
+					Children: repRows,
+				})
+
+				// Recent decoded messages.
+				if len(net.Recent) > 0 {
+					recRows := []core.Node{
+						core.Text{
+							Content: ed.T("remote.net.recentTitle", l10n.Param("count", len(net.Recent))),
+							Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
+						},
+					}
+					start := 0
+					if len(net.Recent) > 8 {
+						start = len(net.Recent) - 8
+					}
+					for i := len(net.Recent) - 1; i >= start; i-- {
+						ev := net.Recent[i]
+						recRows = append(recRows, core.Text{
+							Content: fmt.Sprintf("%s #%d %s (%d B)", ev.Dir, ev.Peer, ev.Type, ev.Bytes),
+							Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Muted()},
+						})
+					}
+					nodes = append(nodes, core.View{
+						TestID:   "remote-net-recent",
+						Style:    core.Style{Gap: 2, Padding: core.Edges{Top: 6}, Borders: core.Edges{Top: 1}, BorderColor: colors.Line()},
+						Children: recRows,
+					})
+				}
+
+				return core.View{Style: core.Style{Gap: 8}, Children: nodes}
+			}),
+		},
+	}
+}
+
+func formatRemoteBytesPerSec(bps float64) string {
+	if math.IsNaN(bps) || math.IsInf(bps, 0) || bps < 0 {
+		bps = 0
+	}
+	switch {
+	case bps >= 1<<20:
+		return fmt.Sprintf("%.2f MiB/s", bps/float64(1<<20))
+	case bps >= 1<<10:
+		return fmt.Sprintf("%.1f KiB/s", bps/float64(1<<10))
+	default:
+		return fmt.Sprintf("%.0f B/s", bps)
 	}
 }

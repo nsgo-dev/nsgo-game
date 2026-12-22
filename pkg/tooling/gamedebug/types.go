@@ -56,6 +56,8 @@ type Options struct {
 	// AI, when set, supplies the chosen agent's behavior tree or state machine snapshot shown in the AI inspector panel.
 	// If it reads NSGo signals, the panel updates reactively; otherwise it refreshes on recorded frames and RefreshAI.
 	AI func() AISnapshot
+	// AIs, when set, supplies live snapshots for multiple AI agents (Behavior Trees, State Machines, and Blackboards) queried by remote inspectors and MCP tools.
+	AIs func() []AISnapshot
 	// Net, when set, supplies live network traffic rates, InboxStats counters, and recent decoded message types shown in the network inspector panel.
 	// Callers can build NetSnapshot without per-frame allocations using NetMonitor.
 	Net func() NetSnapshot
@@ -180,6 +182,62 @@ type ScopeSummary struct {
 	Calls int
 }
 
+// FrameCPUSpan is one nested CPU timing scope recorded within a single profiled frame.
+type FrameCPUSpan struct {
+	// Name is the scope identifier passed to Profiler.Begin or Profiler.Scope.
+	Name string
+	// Depth is the nesting depth of the scope (0 for top-level scopes).
+	Depth int
+	// StartNs is the span start offset in nanoseconds relative to the frame start.
+	StartNs int64
+	// DurationNs is the inclusive span duration in nanoseconds.
+	DurationNs int64
+	// SelfNs is the exclusive duration in nanoseconds (DurationNs minus direct children).
+	SelfNs int64
+	// Frame is the 1-based frame index this span belongs to.
+	Frame int
+}
+
+// FrameGPUPassSpan is one GPU render pass timing span recorded within a single profiled frame.
+type FrameGPUPassSpan struct {
+	// Name is the render pass label passed to Profiler.RecordGPUPass or Profiler.RecordGPUPassWithDraws.
+	Name string
+	// StartNs is the pass start offset in nanoseconds relative to the frame start.
+	StartNs int64
+	// DurationNs is the GPU execution duration of the pass in nanoseconds.
+	DurationNs int64
+	// DrawCalls is the optional draw call count submitted by this pass (0 when unrecorded).
+	DrawCalls int
+	// Frame is the 1-based frame index this pass belongs to.
+	Frame int
+}
+
+// FrameSpanSummary identifies one profiled frame retained by Profiler for selection.
+type FrameSpanSummary struct {
+	// Frame is the 1-based frame index.
+	Frame int
+	// DurationNs is the total frame duration in nanoseconds.
+	DurationNs int64
+	// CPUSpanCount is the number of CPU timing spans captured in this frame.
+	CPUSpanCount int
+	// GPUPassCount is the number of GPU pass spans captured in this frame.
+	GPUPassCount int
+}
+
+// FrameSpanSnapshot is a read-only snapshot of one profiled frame's nested CPU scopes and aligned GPU pass spans.
+type FrameSpanSnapshot struct {
+	// Frame is the 1-based frame index (0 when no profiled frame is available).
+	Frame int
+	// TotalDurationNs is the total frame duration in nanoseconds.
+	TotalDurationNs int64
+	// CPUSpans holds the frame's nested CPU spans ordered by start time then depth.
+	CPUSpans []FrameCPUSpan
+	// GPUPasses holds the frame's GPU pass spans aligned to the same frame start time.
+	GPUPasses []FrameGPUPassSpan
+	// AvailableFrames lists retained profiled frames in chronological order.
+	AvailableFrames []FrameSpanSummary
+}
+
 // AssetKind classifies tracked asset memory in a MemoryTracker.
 type AssetKind uint8
 
@@ -206,6 +264,40 @@ func (k AssetKind) String() string {
 	default:
 		return "other"
 	}
+}
+
+// MemoryDomain classifies whether a tracked asset primarily occupies GPU VRAM or host RAM.
+type MemoryDomain string
+
+const (
+	// MemoryDomainRAM identifies host system memory (audio, fonts, data, scripts).
+	MemoryDomainRAM MemoryDomain = "ram"
+	// MemoryDomainVRAM identifies GPU memory (images, textures, atlases, meshes).
+	MemoryDomainVRAM MemoryDomain = "vram"
+)
+
+// MemoryDomain returns the default memory domain (VRAM or RAM) for AssetKind k.
+func (k AssetKind) MemoryDomain() MemoryDomain {
+	switch k {
+	case AssetImage, AssetAtlas:
+		return MemoryDomainVRAM
+	default:
+		return MemoryDomainRAM
+	}
+}
+
+// MemoryAssetEntry describes one named asset tracked by MemoryTracker.
+type MemoryAssetEntry struct {
+	// Group is the owning asset group name (such as "level1" or "ui").
+	Group string
+	// Name is the asset identifier within Group (such as "tiles.png" or "bgm.pcm").
+	Name string
+	// Kind classifies the asset (image, atlas, audio, or other).
+	Kind AssetKind
+	// Domain classifies whether the asset primarily occupies VRAM or RAM.
+	Domain MemoryDomain
+	// Bytes is the tracked memory footprint of the asset in bytes.
+	Bytes int64
 }
 
 // GroupMemory reports the tracked memory for one asset group.
@@ -258,8 +350,18 @@ type GCFrameSample struct {
 	Hitched bool
 }
 
+// AIBlackboardEntry describes one key-value pair captured from an ai.Blackboard.
+type AIBlackboardEntry struct {
+	// Key is the blackboard key name.
+	Key string
+	// Kind is the canonical value type ("bool", "int", "float", "string", "vec2", "vec3", "entity").
+	Kind string
+	// Value is the human-readable formatted value.
+	Value string
+}
+
 // AISnapshot describes a chosen agent's live AI state for the debug overlay panel.
-// Set Tree to inspect a behavior tree, Machine to inspect a flow.Machine, or both.
+// Set Tree to inspect a behavior tree, Machine to inspect a flow.Machine, Blackboard for live blackboard keys, or any combination.
 type AISnapshot struct {
 	// Agent identifies the inspected agent (for example, "guard-1" or "boss").
 	Agent string
@@ -267,6 +369,8 @@ type AISnapshot struct {
 	Tree []ai.BTNodeTrace
 	// Machine holds a flow.Machine's current state and bounded transition history (for example, from m.Inspect()).
 	Machine *flow.MachineInspection
+	// Blackboard holds a sorted snapshot of the agent's live blackboard entries when captured.
+	Blackboard []AIBlackboardEntry
 }
 
 // SteeringColors customizes the colors used by DrawSteering. Zero fields take high-contrast defaults.
@@ -428,6 +532,30 @@ type NetPeerStats struct {
 	Link NetLinkStats
 	// HasLink reports whether the wrapped transport reported link stats for this peer.
 	HasLink bool
+	// State optionally reports the peer's connection state (such as "connected", "connecting", or "broadcast").
+	State string
+}
+
+// NetReplicationStats reports live entity/state replication counters and bandwidth when populated.
+type NetReplicationStats struct {
+	// Entities is the number of currently replicated entities.
+	Entities int
+	// SnapshotsSent is the cumulative number of replication snapshots sent.
+	SnapshotsSent uint64
+	// SnapshotsRecv is the cumulative number of replication snapshots received.
+	SnapshotsRecv uint64
+	// SnapshotsDeferred is the cumulative number of snapshots deferred by bandwidth budgets.
+	SnapshotsDeferred uint64
+	// DeltasSent is the cumulative number of delta updates sent.
+	DeltasSent uint64
+	// DeltasRecv is the cumulative number of delta updates received.
+	DeltasRecv uint64
+	// BytesSent is the cumulative replicated bytes sent.
+	BytesSent uint64
+	// BytesPerTick is the rolling average replicated bytes sent per tick.
+	BytesPerTick float64
+	// PacketsSent is the cumulative replicated packets sent.
+	PacketsSent uint64
 }
 
 // NetMessageEvent records one recently sent or received packet's decoded wire message type.
@@ -454,6 +582,8 @@ type NetSnapshot struct {
 	Peers []NetPeerStats
 	// Recent holds the most recent N decoded message events, oldest to newest.
 	Recent []NetMessageEvent
+	// Replication optionally reports live entity/state replication metrics.
+	Replication *NetReplicationStats
 }
 
 // PanicRecord holds a recovered panic recorded by gamedebug.RecordPanic, gamedebug.Recover or gamedebug.RecoverFunc.
