@@ -407,6 +407,113 @@ func TestFloatTextureFallsBackAndMipmapsInFloat(t *testing.T) {
 	}
 }
 
+// TestFloatTextureRegionAndMipWritesAfterFallback checks that GPU mipmaps, region, sub-image and single-mip updates, and caller-supplied mip chains store R32Float data in the RGBA16Float texture a device without R32Float falls back to, as UploadTexturePixels does.
+func TestFloatTextureRegionAndMipWritesAfterFallback(t *testing.T) {
+	sr := gpu.NewSoftwareRendererWithFeatures(4, 4, gpu.FormatUndefined, gpu.Features{MipmapGeneration: true})
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	r32 := func(w int, vals ...float32) render3d.PixelBuffer {
+		pix := make([]byte, len(vals)*4)
+		for i, v := range vals {
+			binary.LittleEndian.PutUint32(pix[i*4:], math.Float32bits(v))
+		}
+		return render3d.PixelBuffer{Width: w, Height: len(vals) / w, Format: gpu.FormatR32Float, Pixels: pix}
+	}
+	level := func(tex *render3d.GPUTexture, mip uint32) []float32 {
+		raw := readTextureSync(t, dev, sr, tex.Texture(), mip)
+		out := make([]float32, len(raw)/2)
+		for i := range out {
+			out[i] = render3d.HalfToFloat32(binary.LittleEndian.Uint16(raw[i*2:]))
+		}
+		return out
+	}
+	// red returns RGBA texels holding vals in red, as the GPU samples R32Float.
+	red := func(vals ...float32) []float32 {
+		out := make([]float32, 0, len(vals)*4)
+		for _, v := range vals {
+			out = append(out, v, 0, 0, 1)
+		}
+		return out
+	}
+	expect := func(what string, tex *render3d.GPUTexture, mip uint32, want []float32) {
+		t.Helper()
+		if got := level(tex, mip); !floatsEqual(got, want) {
+			t.Errorf("%s: level %d = %v, want %v", what, mip, got, want)
+		}
+	}
+
+	tex, err := render3d.UploadTexturePixels(nil, dev, r32(2, -4, 2, 6, 0.5), render3d.TextureUpload{GPUMipmaps: true})
+	if err != nil {
+		t.Fatalf("UploadTexturePixels(GPUMipmaps): %v", err)
+	}
+	if tex.Format() != gpu.FormatRGBA16Float || tex.RequestedFormat() != gpu.FormatR32Float || tex.MipLevels() != 2 {
+		t.Fatalf("texture = %s (requested %s) with %d levels, want RGBA16Float (requested R32Float) with 2", tex.Format(), tex.RequestedFormat(), tex.MipLevels())
+	}
+	expect("GPU mipmaps", tex, 0, red(-4, 2, 6, 0.5))
+	expect("GPU mipmaps", tex, 1, red(1.125))
+
+	if err := tex.UpdateRegion(dev, 1, 0, r32(1, 3)); err != nil {
+		t.Fatalf("UpdateRegion(R32Float): %v", err)
+	}
+	expect("UpdateRegion", tex, 0, red(-4, 3, 6, 0.5))
+	expect("UpdateRegion", tex, 1, red(1.375))
+
+	one := image.NewGray16(image.Rect(0, 0, 1, 1))
+	one.SetGray16(0, 0, color.Gray16{Y: 0xffff})
+	if err := tex.UpdateSubImage(dev, 0, 1, one); err != nil {
+		t.Fatalf("UpdateSubImage(Gray16): %v", err)
+	}
+	expect("UpdateSubImage", tex, 0, red(-4, 3, 1, 0.5))
+
+	if err := tex.UpdateMip(dev, 1, r32(1, -7)); err != nil {
+		t.Fatalf("UpdateMip(R32Float): %v", err)
+	}
+	expect("UpdateMip", tex, 1, red(-7))
+
+	rgba32 := render3d.PixelBuffer{Width: 1, Height: 1, Format: gpu.FormatRGBA32Float, Pixels: make([]byte, 16)}
+	if err := tex.UpdateRegion(dev, 0, 0, rgba32); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Errorf("UpdateRegion(RGBA32Float) on an R32Float texture = %v, want ErrInvalidTexture", err)
+	}
+
+	chain, err := render3d.UploadTextureMips(nil, dev, []render3d.PixelBuffer{r32(2, 1, 2, 3, 4), r32(1, 10)}, render3d.TextureUpload{})
+	if err != nil {
+		t.Fatalf("UploadTextureMips(R32Float): %v", err)
+	}
+	if chain.Format() != gpu.FormatRGBA16Float || chain.RequestedFormat() != gpu.FormatR32Float {
+		t.Fatalf("UploadTextureMips = %s (requested %s), want RGBA16Float (requested R32Float)", chain.Format(), chain.RequestedFormat())
+	}
+	expect("UploadTextureMips", chain, 0, red(1, 2, 3, 4))
+	expect("UploadTextureMips", chain, 1, red(10))
+	if _, err := render3d.UploadTextureMips(nil, dev, []render3d.PixelBuffer{r32(2, 1, 2, 3, 4)}, render3d.TextureUpload{Projector: true}); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Errorf("UploadTextureMips float projector = %v, want ErrInvalidTexture", err)
+	}
+}
+
+// TestVirtualTileProviderConvertsSixteenBitImagesToRGBA8 checks that a virtual texture built from a 16-bit image holds the texels of that image at 8 bits, since its tiles are RGBA8.
+func TestVirtualTileProviderConvertsSixteenBitImagesToRGBA8(t *testing.T) {
+	wide := image.NewNRGBA64(image.Rect(0, 0, 8, 8))
+	for i := range wide.Pix {
+		wide.Pix[i] = byte(i * 37)
+	}
+	narrow := image.NewNRGBA(wide.Bounds())
+	draw.Draw(narrow, narrow.Rect, wide, image.Point{}, draw.Src)
+	tile := func(img image.Image) []byte {
+		t.Helper()
+		p, err := render3d.NewImageVirtualTileProvider(img, 8, false)
+		if err != nil {
+			t.Fatalf("NewImageVirtualTileProvider(%T): %v", img, err)
+		}
+		dst := make([]byte, 8*8*4)
+		if err := p.ReadTile(0, 0, 0, 8, 0, dst); err != nil {
+			t.Fatalf("ReadTile(%T): %v", img, err)
+		}
+		return dst
+	}
+	if !bytes.Equal(tile(wide), tile(narrow)) {
+		t.Error("tile of a 16-bit image differs from the tile of the same image at 8 bits")
+	}
+}
+
 func floatsEqual(a, b []float32) bool {
 	if len(a) != len(b) {
 		return false
