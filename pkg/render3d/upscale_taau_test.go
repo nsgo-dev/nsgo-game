@@ -725,8 +725,8 @@ func TestDynamicResolutionSubViewportSentinelClamping(t *testing.T) {
 				p3d.End()
 				dev.Submit(enc.Finish())
 
-				// Overwrite backing color texture directly with green inside [0..32,0..32]
-				// and magenta sentinel in all padding pixels outside [0..32,0..32].
+				// Overwrite backing color texture directly with green inside [0..16,0..16]
+				// and magenta sentinel in all padding pixels outside [0..16,0..16].
 				dev.WriteTextureMip(tgt.ColorTexture(), 0, 0, pxData, uint32(nativeW*4))
 
 				enc2 := dev.BeginEncoder()
@@ -859,7 +859,7 @@ func TestDynamicResolutionTAAUConvergenceStandardAndReversedZ(t *testing.T) {
 			sharpImg := image.NewRGBA(sr.Image().Bounds())
 			copy(sharpImg.Pix, sr.Image().Pix)
 
-			// 3. DynamicResolutionTAAU over 24 Halton-jittered frames at tc.scale.
+			// 3. DynamicResolutionTAAU over Halton-jittered frames at tc.scale.
 			taauTgt, err := render3d.NewDynamicResolutionTarget(nil, dev, render3d.DynamicResolutionTargetOptions{
 				ColorFormat:  gpu.FormatRGBA16Float,
 				DepthFormat:  tc.depthFmt,
@@ -1202,9 +1202,8 @@ func TestDynamicResolutionTAAUMotionDisocclusionReactiveAndScaleChange(t *testin
 			dev.Submit(enc.Finish())
 		}
 
-		// Flash a bright green particle at the exact same depth (z=-0.5) on a full reactive mask (255).
-		// Wait: paint left half reactive=255 and right half reactive=0, flash green across center:
-		// reactive side MUST snap to full bright green immediately on frame 8!
+		// Flash a bright green box over the converged gray background with full reactive mask (255):
+		// the reactive region must snap immediately to pure green with zero temporal lag.
 		flashMesh, err := render3d.UploadMesh(nil, dev, upscaleMovingBoxMesh(0, 0, 0.35,
 			math3d.Vec3{X: 0, Y: 1, Z: 0},
 			math3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25},
@@ -1239,7 +1238,7 @@ func TestDynamicResolutionTAAUMotionDisocclusionReactiveAndScaleChange(t *testin
 
 		center := sr.Image().RGBAAt(nativeW/2, nativeH/2)
 		if center.G < 250 || center.R > 4 {
-			t.Errorf("reactive pixel (32,32) = %+v, want immediate pure green (0,255,0) with zero temporal lag", center)
+			t.Errorf("reactive pixel (%d,%d) = %+v, want immediate pure green (0,255,0) with zero temporal lag", nativeW/2, nativeH/2, center)
 		}
 	})
 
@@ -1566,26 +1565,67 @@ func TestDynamicResolutionTAAULifecycleIsolationAllocsAndLeaks(t *testing.T) {
 			t.Errorf("35-frame steady state allocated %.1f heap allocs/frame, want 0", allocs)
 		}
 
-		// Verify mid-encoder native resize retires old targets cleanly and Close() leaks zero resources.
+		// Verify mid-encoder native resize (32x32 -> 64x48) genuinely reallocates and retires
+		// old targets cleanly without closing in-flight resources mid-encoder, and Close() leaks zero resources.
+		dst32, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "resize-dst-32",
+			Width:     nativeW,
+			Height:    nativeH,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc | gpu.TextureSampled,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture dst32: %v", err)
+		}
+		defer func() { _ = dst32.Close() }()
+
+		dst64x48, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "resize-dst-64x48",
+			Width:     64,
+			Height:    48,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc | gpu.TextureSampled,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture dst64x48: %v", err)
+		}
+		defer func() { _ = dst64x48.Close() }()
+
 		tgt.BeginFrame()
 		resEnc := dev.BeginEncoder()
-		p3dA, err := tgt.Begin3D(resEnc, nativeW, nativeH, core.RGB(0x102030))
+		p3dA, err := tgt.Begin3D(resEnc, nativeW, nativeH, core.RGB(0x104080))
 		if err != nil {
 			t.Fatalf("Begin3D pre-resize: %v", err)
 		}
 		p3dA.End()
-		if err := tgt.UpscaleTemporal(resEnc, nil, nativeW, nativeH, in); err != nil {
+		if err := tgt.UpscaleTemporal(resEnc, dst32, nativeW, nativeH, in); err != nil {
 			t.Fatalf("UpscaleTemporal pre-resize: %v", err)
 		}
-		p3dB, err := tgt.Begin3D(resEnc, 32, 32, core.RGB(0x102030))
+		p3dB, err := tgt.Begin3D(resEnc, 64, 48, core.RGB(0x802010))
 		if err != nil {
-			t.Fatalf("Begin3D mid-encoder resize: %v", err)
+			t.Fatalf("Begin3D mid-encoder resize 64x48: %v", err)
 		}
 		p3dB.End()
-		if err := tgt.UpscaleTemporal(resEnc, nil, 32, 32, in); err != nil {
-			t.Fatalf("UpscaleTemporal mid-encoder resize: %v", err)
+		if err := tgt.UpscaleTemporal(resEnc, dst64x48, 64, 48, in); err != nil {
+			t.Fatalf("UpscaleTemporal mid-encoder resize 64x48: %v", err)
 		}
 		dev.Submit(resEnc.Finish())
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error after mid-encoder resize: %v", err)
+		}
+		if aw, ah := tgt.AllocatedSize(); aw != 64 || ah != 48 {
+			t.Fatalf("AllocatedSize after mid-encoder grow = (%d,%d), want (64,48)", aw, ah)
+		}
+		img32 := upscaleReadRGBA8Tex(t, dev, dst32)
+		img64 := upscaleReadRGBA8Tex(t, dev, dst64x48)
+		if px := img32.RGBAAt(16, 16); px.B < 100 || px.R > 40 {
+			t.Errorf("pre-resize dst32 pixel = %+v, want blue-ish clear (0x104080)", px)
+		}
+		if px := img64.RGBAAt(32, 24); px.R < 100 || px.B > 40 {
+			t.Errorf("post-resize dst64x48 pixel = %+v, want red-ish clear (0x802010)", px)
+		}
 		tgt.BeginFrame()
 
 		if err := tgt.Close(); err != nil {
@@ -1746,6 +1786,804 @@ func TestDynamicResolutionTAAULifecycleIsolationAllocsAndLeaks(t *testing.T) {
 		app.Advance(34 * time.Millisecond)
 		if framesDrawn <= beforeRestore {
 			t.Errorf("expected TAAU to resume rendering after RestoreGPUDevice (frames %d -> %d)", beforeRestore, framesDrawn)
+		}
+	})
+}
+
+func TestDynamicResolutionTAAUReviewRegressions(t *testing.T) {
+	// 1. Uniform ring growth strictly between Pass 1 (EASU/TAAU) and Pass 2 (RCAS) in the same encoder.
+	t.Run("RingGrowthBetweenPass1AndPass2", func(t *testing.T) {
+		const w, h = 16, 16
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+
+		dstEASU, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "ring-dst-easu",
+			Width:     w,
+			Height:    h,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc | gpu.TextureSampled,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture dstEASU: %v", err)
+		}
+		defer func() { _ = dstEASU.Close() }()
+
+		dstTAAU, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "ring-dst-taau",
+			Width:     w,
+			Height:    h,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc | gpu.TextureSampled,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture dstTAAU: %v", err)
+		}
+		defer func() { _ = dstTAAU.Close() }()
+
+		tgt, err := render3d.NewDynamicResolutionTarget(nil, dev, render3d.DynamicResolutionTargetOptions{
+			ColorFormat:  gpu.FormatRGBA8Unorm,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			OutputFormat: gpu.FormatRGBA8Unorm,
+			Config: render3d.DynamicResolutionConfig{
+				MinScale:     0.5,
+				MaxScale:     1.0,
+				InitialScale: 0.5,
+				Filter:       render3d.DynamicResolutionEASU,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDynamicResolutionTarget: %v", err)
+		}
+		defer func() { _ = tgt.Close() }()
+
+		// Initial ring capacity is 32 slots. Issue 31 single-slot pure-EASU calls so ringCursor == 31
+		// (ringCap - 1), then issue EASU+RCAS (Pass 1 writes slot 31 of old ring, Pass 2 grows ring to 64
+		// and writes slot 0 of new ring), then fill to 63 and issue TAAU (crossing 63 -> 64 between Pass 1 & 2).
+		tgt.BeginFrame()
+		enc := dev.BeginEncoder()
+		p3d, err := tgt.Begin3D(enc, w, h, core.RGB(0x20c060))
+		if err != nil {
+			t.Fatalf("Begin3D: %v", err)
+		}
+		p3d.End()
+		for i := range 31 {
+			if err := tgt.UpscaleTemporal(enc, dstEASU, w, h, render3d.TemporalUpscaleInput{}); err != nil {
+				t.Fatalf("pure EASU #%d: %v", i, err)
+			}
+		}
+		// Crossing 31 -> 32 right between Pass 1 (EASU) and Pass 2 (RCAS):
+		if err := tgt.UpscaleTemporal(enc, dstEASU, w, h, render3d.TemporalUpscaleInput{Sharpness: 0.4}); err != nil {
+			t.Fatalf("EASU+RCAS across ring growth: %v", err)
+		}
+		// Advance cursor from 1 to 63 (62 pure EASU calls), then run TAAU crossing 63 -> 64 between Pass 1 & Pass 2.
+		for i := range 62 {
+			if err := tgt.UpscaleTemporal(enc, dstTAAU, w, h, render3d.TemporalUpscaleInput{}); err != nil {
+				t.Fatalf("pad EASU #%d: %v", i, err)
+			}
+		}
+		tgt.SetFilter(render3d.DynamicResolutionTAAU)
+		if err := tgt.UpscaleTemporal(enc, dstTAAU, w, h, render3d.TemporalUpscaleInput{Sharpness: 0.3}); err != nil {
+			t.Fatalf("TAAU across ring growth: %v", err)
+		}
+		dev.Submit(enc.Finish())
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error: %v", err)
+		}
+		tgt.BeginFrame()
+
+		imgE := upscaleReadRGBA8Tex(t, dev, dstEASU)
+		imgT := upscaleReadRGBA8Tex(t, dev, dstTAAU)
+		for _, tc := range []struct {
+			name string
+			img  *image.RGBA
+		}{
+			{"EASU+RCAS", imgE},
+			{"TAAU+RCAS", imgT},
+		} {
+			px := tc.img.RGBAAt(w/2, h/2)
+			if px.R < 24 || px.R > 42 || px.G < 180 || px.G > 204 || px.B < 86 || px.B > 106 {
+				t.Errorf("%s after pass-boundary ring growth = %+v, want ~(32,192,96)", tc.name, px)
+			}
+		}
+	})
+
+	// 2. VelocitySubViewport & ReactiveSubViewport with smaller texture than t.alloc under capacity hysteresis.
+	t.Run("SubViewportVelocityReactiveUnderHysteresis", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatalf("NewCameraBuffer: %v", err)
+		}
+		defer func() { _ = camBuf.Close() }()
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 2}, 2, 1, 0.1, 10)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		camBuf.WriteCamera(cam)
+
+		scenePipe := upscaleMakeScenePipeline(t, dev, camBuf.Layout(), gpu.FormatRGBA16Float, gpu.FormatDepth24Plus, false)
+		grayMesh, err := render3d.UploadMesh(nil, dev, upscaleMovingBoxMesh(0, 0, 1.0,
+			math3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25},
+			math3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25},
+		), render3d.MeshUpload{Label: "hyst-gray"})
+		if err != nil {
+			t.Fatalf("UploadMesh gray: %v", err)
+		}
+		defer func() { _ = grayMesh.Close() }()
+
+		greenMesh, err := render3d.UploadMesh(nil, dev, upscaleMovingBoxMesh(0, 0, 1.0,
+			math3d.Vec3{X: 0, Y: 1, Z: 0},
+			math3d.Vec3{X: 0, Y: 1, Z: 0},
+		), render3d.MeshUpload{Label: "hyst-green"})
+		if err != nil {
+			t.Fatalf("UploadMesh green: %v", err)
+		}
+		defer func() { _ = greenMesh.Close() }()
+
+		tgt, err := render3d.NewDynamicResolutionTarget(nil, dev, render3d.DynamicResolutionTargetOptions{
+			ColorFormat:  gpu.FormatRGBA16Float,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			OutputFormat: gpu.FormatRGBA8Unorm,
+			Config: render3d.DynamicResolutionConfig{
+				MinScale:     0.5,
+				MaxScale:     1.0,
+				InitialScale: 0.5,
+				Filter:       render3d.DynamicResolutionTAAU,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDynamicResolutionTarget: %v", err)
+		}
+		defer func() { _ = tgt.Close() }()
+
+		// Allocate at 64x64, then render at 40x40 (within 2x hysteresis -> alloc remains 64x64, scaled=20x20).
+		if err := tgt.EnsureCapacity(64, 64); err != nil {
+			t.Fatalf("EnsureCapacity(64,64): %v", err)
+		}
+		const nativeW, nativeH = 40, 40
+		const scaledW, scaledH = 20, 20
+
+		dst40, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "hyst-dst-40",
+			Width:     nativeW,
+			Height:    nativeH,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc | gpu.TextureSampled,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture dst40: %v", err)
+		}
+		defer func() { _ = dst40.Close() }()
+
+		// Reactive and Velocity textures are sized to native 40x40 (smaller than alloc 64x64!),
+		// with active sub-viewport data in [0..20, 0..20].
+		reactTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "hyst-react-40",
+			Width:     nativeW,
+			Height:    nativeH,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture reactTex: %v", err)
+		}
+		defer func() { _ = reactTex.Close() }()
+
+		velTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "hyst-vel-40",
+			Width:     nativeW,
+			Height:    nativeH,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA16Float,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture velTex: %v", err)
+		}
+		defer func() { _ = velTex.Close() }()
+
+		// Converge 3 frames on gray with zero reactive & zero velocity.
+		zeroR := make([]byte, nativeW*nativeH*4)
+		zeroV := make([]byte, nativeW*nativeH*8)
+		dev.WriteTextureMip(reactTex, 0, 0, zeroR, nativeW*4)
+		dev.WriteTextureMip(velTex, 0, 0, zeroV, nativeW*8)
+		for range 3 {
+			tgt.BeginFrame()
+			enc := dev.BeginEncoder()
+			p, err := tgt.Begin3D(enc, nativeW, nativeH, core.RGB(0x000000))
+			if err != nil {
+				t.Fatalf("Begin3D: %v", err)
+			}
+			p.SetPipeline(scenePipe)
+			p.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			grayMesh.Draw(p)
+			p.End()
+			if err := tgt.UpscaleTemporal(enc, dst40, nativeW, nativeH, render3d.TemporalUpscaleInput{
+				Camera:              cam,
+				Velocity:            velTex,
+				VelocitySubViewport: true,
+				Reactive:            reactTex,
+				ReactiveSubViewport: true,
+			}); err != nil {
+				t.Fatalf("UpscaleTemporal warmup: %v", err)
+			}
+			dev.Submit(enc.Finish())
+		}
+		if aw, ah := tgt.AllocatedSize(); aw != 64 || ah != 64 {
+			t.Fatalf("expected hysteresis alloc (64,64), got (%d,%d)", aw, ah)
+		}
+
+		// Mark ONLY texels [16..19, 16..19] of the 40x40 reactive texture as reactive=255.
+		// If WGSL mistakenly scaled by inv_alloc (1/64 instead of 1/40), native pixel (36, 36)
+		// (sub_px=18) would sample at 18/64 = texel 11.25 of reactTex (where reactive == 0)!
+		// With the fix (1/40), sub_px=18 samples at 18/40 = texel 18 (reactive == 255).
+		edgeReact := make([]byte, nativeW*nativeH*4)
+		for y := 16; y < scaledH; y++ {
+			for x := 16; x < scaledW; x++ {
+				off := (y*nativeW + x) * 4
+				edgeReact[off+0] = 255
+				edgeReact[off+3] = 255
+			}
+		}
+		dev.WriteTextureMip(reactTex, 0, 0, edgeReact, nativeW*4)
+
+		// Also put a large out-of-bounds velocity (+2.0, 0) in texels [16..19, 0..4] of velTex
+		// so native pixel (36, 4) (sub_px=(18, 2)) rejects history immediately only if velTex is
+		// sampled with 1/40 instead of 1/64.
+		edgeVel := make([]byte, nativeW*nativeH*8)
+		hTwo := upscaleEncodeFloat16(2.0)
+		for y := 0; y < 4; y++ {
+			for x := 16; x < scaledW; x++ {
+				off := (y*nativeW + x) * 8
+				binary.LittleEndian.PutUint16(edgeVel[off:], hTwo)
+			}
+		}
+		dev.WriteTextureMip(velTex, 0, 0, edgeVel, nativeW*8)
+
+		tgt.BeginFrame()
+		enc := dev.BeginEncoder()
+		p, err := tgt.Begin3D(enc, nativeW, nativeH, core.RGB(0x000000))
+		if err != nil {
+			t.Fatalf("Begin3D flash: %v", err)
+		}
+		p.SetPipeline(scenePipe)
+		p.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		greenMesh.Draw(p)
+		p.End()
+		if err := tgt.UpscaleTemporal(enc, dst40, nativeW, nativeH, render3d.TemporalUpscaleInput{
+			Camera:              cam,
+			Velocity:            velTex,
+			VelocitySubViewport: true,
+			Reactive:            reactTex,
+			ReactiveSubViewport: true,
+		}); err != nil {
+			t.Fatalf("UpscaleTemporal flash: %v", err)
+		}
+		dev.Submit(enc.Finish())
+
+		img := upscaleReadRGBA8Tex(t, dev, dst40)
+		if px := img.RGBAAt(36, 36); px.G < 245 || px.R > 8 {
+			t.Errorf("sub-viewport Reactive under hysteresis at (36,36) = %+v, want immediate green", px)
+		}
+		if px := img.RGBAAt(36, 4); px.G < 245 || px.R > 8 {
+			t.Errorf("sub-viewport Velocity under hysteresis at (36,4) = %+v, want immediate green via OOB reprojection", px)
+		}
+	})
+
+	// 3. Texture descriptor validation & explicit scaledW x scaledH input.Depth support.
+	t.Run("TextureValidationAndExplicitScaledDepth", func(t *testing.T) {
+		const w, h = 32, 32
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+
+		tgt, err := render3d.NewDynamicResolutionTarget(nil, dev, render3d.DynamicResolutionTargetOptions{
+			DisableDepth: true,
+			ColorFormat:  gpu.FormatRGBA16Float,
+			OutputFormat: gpu.FormatRGBA8Unorm,
+			Config: render3d.DynamicResolutionConfig{
+				MinScale:     0.5,
+				MaxScale:     1.0,
+				InitialScale: 0.5,
+				Filter:       render3d.DynamicResolutionTAAU,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDynamicResolutionTarget: %v", err)
+		}
+		defer func() { _ = tgt.Close() }()
+
+		enc := dev.BeginEncoder()
+		p3d, err := tgt.Begin3D(enc, w, h, core.RGB(0x204060))
+		if err != nil {
+			t.Fatalf("Begin3D: %v", err)
+		}
+		p3d.End()
+
+		cubeTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "bad-cube",
+			Dimension: gpu.DimCube,
+			Width:     16,
+			Height:    16,
+			Layers:    6,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture cube: %v", err)
+		}
+		defer func() { _ = cubeTex.Close() }()
+
+		unsampledColor, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "bad-unsampled",
+			Width:     16,
+			Height:    16,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureRenderAttachment,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture unsampled: %v", err)
+		}
+		defer func() { _ = unsampledColor.Close() }()
+
+		sampledOnlyColor, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "bad-dst-no-attach",
+			Width:     w,
+			Height:    h,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureSampled,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture sampledOnly: %v", err)
+		}
+		defer func() { _ = sampledOnlyColor.Close() }()
+
+		stencilTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "bad-stencil",
+			Width:     16,
+			Height:    16,
+			MipLevels: 1,
+			Format:    gpu.FormatStencil8,
+			Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture stencil: %v", err)
+		}
+		defer func() { _ = stencilTex.Close() }()
+
+		smallDepth, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "bad-small-depth",
+			Width:     8,
+			Height:    8,
+			MipLevels: 1,
+			Format:    gpu.FormatDepth24Plus,
+			Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture smallDepth: %v", err)
+		}
+		defer func() { _ = smallDepth.Close() }()
+
+		goodScaledDepth, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "good-scaled-depth",
+			Width:     16,
+			Height:    16,
+			MipLevels: 1,
+			Format:    gpu.FormatDepth24Plus,
+			Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture goodScaledDepth: %v", err)
+		}
+		defer func() { _ = goodScaledDepth.Close() }()
+
+		// Clear goodScaledDepth to 0.5 so it's initialized for sampling.
+		dp := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label: "clear-scaled-depth",
+			DepthStencil: &gpu.DepthStencilAttachment{
+				Texture:      goodScaledDepth,
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreStore,
+				ClearDepth:   0.5,
+			},
+		})
+		dp.End()
+
+		cases := []struct {
+			name string
+			dst  *gpu.Texture
+			in   render3d.TemporalUpscaleInput
+		}{
+			{"dst cube", cubeTex, render3d.TemporalUpscaleInput{}},
+			{"dst missing RenderAttachment", sampledOnlyColor, render3d.TemporalUpscaleInput{}},
+			{"dst depth format", goodScaledDepth, render3d.TemporalUpscaleInput{}},
+			{"velocity cube", nil, render3d.TemporalUpscaleInput{Velocity: cubeTex}},
+			{"velocity missing Sampled", nil, render3d.TemporalUpscaleInput{Velocity: unsampledColor}},
+			{"velocity depth format", nil, render3d.TemporalUpscaleInput{Velocity: goodScaledDepth}},
+			{"reactive missing Sampled", nil, render3d.TemporalUpscaleInput{Reactive: unsampledColor}},
+			{"reactive depth format", nil, render3d.TemporalUpscaleInput{Reactive: goodScaledDepth}},
+			{"depth color format", nil, render3d.TemporalUpscaleInput{Depth: sampledOnlyColor}},
+			{"depth stencil8 only", nil, render3d.TemporalUpscaleInput{Depth: stencilTex}},
+			{"depth smaller than scaled", nil, render3d.TemporalUpscaleInput{Depth: smallDepth}},
+		}
+		for _, tc := range cases {
+			if err := tgt.UpscaleTemporal(enc, tc.dst, w, h, tc.in); !errors.Is(err, render3d.ErrInvalidDynamicResolution) {
+				t.Errorf("%s: got %v, want ErrInvalidDynamicResolution", tc.name, err)
+			}
+		}
+
+		// Valid explicit scaledW x scaledH (16x16) depth texture succeeds cleanly.
+		if err := tgt.UpscaleTemporal(enc, nil, w, h, render3d.TemporalUpscaleInput{
+			Depth: goodScaledDepth,
+		}); err != nil {
+			t.Fatalf("explicit scaledW x scaledH Depth failed: %v", err)
+		}
+		dev.Submit(enc.Finish())
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error with explicit scaled depth: %v", err)
+		}
+	})
+
+	// 4. Single-channel NaN scrubbing in EASU+RCAS and TAAU.
+	t.Run("SingleChannelNaNScrubbing", func(t *testing.T) {
+		const w, h = 16, 16
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+
+		hdrDst, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "nan-hdr-dst",
+			Width:     w,
+			Height:    h,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA16Float,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc | gpu.TextureSampled,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture hdrDst: %v", err)
+		}
+		defer func() { _ = hdrDst.Close() }()
+
+		// Fill active 8x8 sub-viewport with (NaN, 0.5, 0.25, 1.0) in float16.
+		nanBits := uint16(0x7e00) // quiet NaN in IEEE 754 binary16
+		hHalf := upscaleEncodeFloat16(0.5)
+		hQuarter := upscaleEncodeFloat16(0.25)
+		hOne := upscaleEncodeFloat16(1.0)
+		texData := make([]byte, w*h*8)
+		for y := range h {
+			for x := range w {
+				off := (y*w + x) * 8
+				binary.LittleEndian.PutUint16(texData[off+0:], nanBits)
+				binary.LittleEndian.PutUint16(texData[off+2:], hHalf)
+				binary.LittleEndian.PutUint16(texData[off+4:], hQuarter)
+				binary.LittleEndian.PutUint16(texData[off+6:], hOne)
+			}
+		}
+
+		for _, tc := range []struct {
+			name   string
+			filter render3d.DynamicResolutionFilter
+		}{
+			{"EASU+RCAS", render3d.DynamicResolutionEASU},
+			{"TAAU+RCAS", render3d.DynamicResolutionTAAU},
+		} {
+			tgt, err := render3d.NewDynamicResolutionTarget(nil, dev, render3d.DynamicResolutionTargetOptions{
+				ColorFormat:  gpu.FormatRGBA16Float,
+				DepthFormat:  gpu.FormatDepth24Plus,
+				OutputFormat: gpu.FormatRGBA16Float,
+				Config: render3d.DynamicResolutionConfig{
+					MinScale:      0.5,
+					MaxScale:      1.0,
+					InitialScale:  0.5,
+					Filter:        tc.filter,
+					RCASSharpness: 0.5,
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewDynamicResolutionTarget(%s): %v", tc.name, err)
+			}
+			enc0 := dev.BeginEncoder()
+			p, _ := tgt.Begin3D(enc0, w, h, core.RGB(0))
+			p.End()
+			dev.Submit(enc0.Finish())
+
+			dev.WriteTextureMip(tgt.ColorTexture(), 0, 0, texData, w*8)
+			enc := dev.BeginEncoder()
+			if err := tgt.UpscaleTemporal(enc, hdrDst, w, h, render3d.TemporalUpscaleInput{}); err != nil {
+				t.Fatalf("UpscaleTemporal(%s): %v", tc.name, err)
+			}
+			dev.Submit(enc.Finish())
+
+			raw := upscaleReadRawTex(t, dev, hdrDst)
+			idx := ((h/2)*w + (w / 2)) * 8
+			r := upscaleDecodeFloat16(binary.LittleEndian.Uint16(raw[idx+0:]))
+			g := upscaleDecodeFloat16(binary.LittleEndian.Uint16(raw[idx+2:]))
+			b := upscaleDecodeFloat16(binary.LittleEndian.Uint16(raw[idx+4:]))
+			if math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) || r != 0 {
+				t.Errorf("%s R channel = %v, want 0 (scrubbed NaN)", tc.name, r)
+			}
+			if math.Abs(float64(g-0.5)) > 0.03 || math.Abs(float64(b-0.25)) > 0.03 {
+				t.Errorf("%s finite G,B channels = (%v, %v), want ~(0.5, 0.25)", tc.name, g, b)
+			}
+			_ = tgt.Close()
+		}
+	})
+
+	// 5. Infinite reversed-Z sky reprojection with Near = 20.0, Far = +Inf under pure translation.
+	t.Run("InfiniteReversedZSkyNear20", func(t *testing.T) {
+		const w, h = 24, 24
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+
+		tgt, err := render3d.NewDynamicResolutionTarget(nil, dev, render3d.DynamicResolutionTargetOptions{
+			ColorFormat:  gpu.FormatRGBA16Float,
+			DepthFormat:  gpu.FormatDepth32Float,
+			OutputFormat: gpu.FormatRGBA8Unorm,
+			ReversedZ:    true,
+			Config: render3d.DynamicResolutionConfig{
+				MinScale:     0.5,
+				MaxScale:     1.0,
+				InitialScale: 0.5,
+				Filter:       render3d.DynamicResolutionTAAU,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDynamicResolutionTarget: %v", err)
+		}
+		defer func() { _ = tgt.Close() }()
+
+		// Perspective reversed-Z with Near=20, Far=+Inf. Pure camera translation should produce
+		// ZERO parallax on sky (depth == 0.0) so prev_uv == in.uv and no horizontal shift occurs.
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.DegToRad(60), 1, 20.0, float32(math.Inf(1)))
+		cam.Projection.ReversedZ = true
+		cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: -100}, math3d.Vec3Up())
+
+		// Write a sky texture: left half bright red, right half bright blue (depth remains 0.0 sky!).
+		skyData := make([]byte, w*h*8)
+		hOne := upscaleEncodeFloat16(1.0)
+		for y := range h {
+			for x := range w {
+				off := (y*w + x) * 8
+				if x < 6 { // left half of 12x12 active sub-viewport
+					binary.LittleEndian.PutUint16(skyData[off+0:], hOne)
+				} else {
+					binary.LittleEndian.PutUint16(skyData[off+4:], hOne)
+				}
+				binary.LittleEndian.PutUint16(skyData[off+6:], hOne)
+			}
+		}
+
+		for f := range 3 {
+			// Large pure translation (+50 per frame, NO rotation): infinite sky must NOT shift!
+			tx := float32(f) * 50.0
+			cam.Pos = math3d.Vec3{X: tx, Y: 0, Z: 0}
+			cam.LookAt(math3d.Vec3{X: tx, Y: 0, Z: -100}, math3d.Vec3Up())
+
+			tgt.BeginFrame()
+			enc0 := dev.BeginEncoder()
+			p, err := tgt.Begin3D(enc0, w, h, core.RGB(0))
+			if err != nil {
+				t.Fatalf("Begin3D: %v", err)
+			}
+			p.End()
+			dev.Submit(enc0.Finish())
+
+			dev.WriteTextureMip(tgt.ColorTexture(), 0, 0, skyData, w*8)
+			enc := dev.BeginEncoder()
+			if err := tgt.UpscaleTemporal(enc, nil, w, h, render3d.TemporalUpscaleInput{
+				Camera:    cam,
+				HasJitter: true,
+			}); err != nil {
+				t.Fatalf("UpscaleTemporal sky frame %d: %v", f, err)
+			}
+			dev.Submit(enc.Finish())
+		}
+
+		img := sr.Image()
+		// Left interior (x=4) stays pure red, right interior (x=20) stays pure blue (no parallax shift!).
+		left := img.RGBAAt(4, h/2)
+		right := img.RGBAAt(20, h/2)
+		if left.R < 245 || left.B > 8 {
+			t.Errorf("infinite reversed-Z sky left pixel = %+v, want pure red (no false parallax)", left)
+		}
+		if right.B < 245 || right.R > 8 {
+			t.Errorf("infinite reversed-Z sky right pixel = %+v, want pure blue (no false parallax)", right)
+		}
+	})
+
+	// 6. SetFilter resets history on TAAU round-trip, and BeginFrame clears stale ApplyJitter state.
+	t.Run("SetFilterResetHistoryAndBeginFrameClearsJitter", func(t *testing.T) {
+		const w, h = 24, 24
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+
+		tgt, err := render3d.NewDynamicResolutionTarget(nil, dev, render3d.DynamicResolutionTargetOptions{
+			ColorFormat:  gpu.FormatRGBA16Float,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			OutputFormat: gpu.FormatRGBA8Unorm,
+			Config: render3d.DynamicResolutionConfig{
+				MinScale:     0.5,
+				MaxScale:     1.0,
+				InitialScale: 0.5,
+				Filter:       render3d.DynamicResolutionTAAU,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDynamicResolutionTarget: %v", err)
+		}
+		defer func() { _ = tgt.Close() }()
+
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 2}, 2, 1, 0.1, 10)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+		// Converge TAAU on bright red, applying non-zero jitter.
+		for f := range uint64(3) {
+			tgt.BeginFrame()
+			tgt.ApplyJitterForSize(cam, f+1, w, h)
+			enc := dev.BeginEncoder()
+			p, _ := tgt.Begin3D(enc, w, h, core.RGB(0xff0000))
+			p.End()
+			if err := tgt.UpscaleTemporal(enc, nil, w, h, render3d.TemporalUpscaleInput{Camera: cam}); err != nil {
+				t.Fatalf("UpscaleTemporal red #%d: %v", f, err)
+			}
+			dev.Submit(enc.Finish())
+		}
+
+		// Round-trip filter TAAU -> Bilinear -> TAAU must reset temporal history.
+		tgt.SetFilter(render3d.DynamicResolutionBilinear)
+		tgt.SetFilter(render3d.DynamicResolutionTAAU)
+
+		// BeginFrame must clear stale appliedJitterPx; switching to direct cam.SetSubPixelJitter(0,0,0,0)
+		// must render unjittered pure blue with zero red carryover.
+		tgt.BeginFrame()
+		cam.SetSubPixelJitter(0, 0, 0, 0)
+		enc := dev.BeginEncoder()
+		p, _ := tgt.Begin3D(enc, w, h, core.RGB(0x0000ff))
+		p.End()
+		if err := tgt.UpscaleTemporal(enc, nil, w, h, render3d.TemporalUpscaleInput{Camera: cam}); err != nil {
+			t.Fatalf("UpscaleTemporal blue after filter round-trip: %v", err)
+		}
+		dev.Submit(enc.Finish())
+
+		px := sr.Image().RGBAAt(w/2, h/2)
+		if px.B < 245 || px.R > 4 {
+			t.Errorf("after SetFilter TAAU round-trip got %+v, want pure blue (history must be reset)", px)
+		}
+
+		// Verify BeginFrame clears stale ApplyJitter by checking an edge with ApplyJitter on frame N
+		// vs direct zero jitter on frame N+1 (matching an unjittered baseline exactly).
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatalf("NewCameraBuffer: %v", err)
+		}
+		defer func() { _ = camBuf.Close() }()
+		scenePipe := upscaleMakeScenePipeline(t, dev, camBuf.Layout(), gpu.FormatRGBA16Float, gpu.FormatDepth24Plus, false)
+		edgeMesh, err := render3d.UploadMesh(nil, dev, upscaleRotatedEdgeMesh(
+			0,
+			math3d.Vec3{X: 1, Y: 1, Z: 1},
+			math3d.Vec3{X: 0, Y: 0, Z: 0},
+		), render3d.MeshUpload{Label: "jitter-clear-edge"})
+		if err != nil {
+			t.Fatalf("UploadMesh edge: %v", err)
+		}
+		defer func() { _ = edgeMesh.Close() }()
+
+		// Frame A: apply big jitter (+0.5, 0) via ApplyJitterForSize.
+		tgt.BeginFrame()
+		tgt.ApplyJitterForSize(cam, 2, w, h) // non-zero Halton jitter
+		cam.SetSubPixelJitter(0, 0, 0, 0)
+
+		// Frame B: BeginFrame clears appliedJitterPx; render unjittered with ResetHistory.
+		tgt.BeginFrame()
+		tgt.ResetHistory()
+		camBuf.WriteCamera(cam)
+		encB := dev.BeginEncoder()
+		pB, _ := tgt.Begin3D(encB, w, h, core.RGB(0))
+		pB.SetPipeline(scenePipe)
+		pB.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		edgeMesh.Draw(pB)
+		pB.End()
+		if err := tgt.UpscaleTemporal(encB, nil, w, h, render3d.TemporalUpscaleInput{Camera: cam}); err != nil {
+			t.Fatalf("UpscaleTemporal after BeginFrame jitter clear: %v", err)
+		}
+		dev.Submit(encB.Finish())
+		gotImg := image.NewRGBA(sr.Image().Bounds())
+		copy(gotImg.Pix, sr.Image().Pix)
+
+		// Compare against explicit HasJitter: true, JitterPixels: (0,0) reference.
+		tgt.BeginFrame()
+		tgt.ResetHistory()
+		encC := dev.BeginEncoder()
+		pC, _ := tgt.Begin3D(encC, w, h, core.RGB(0))
+		pC.SetPipeline(scenePipe)
+		pC.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		edgeMesh.Draw(pC)
+		pC.End()
+		if err := tgt.UpscaleTemporal(encC, nil, w, h, render3d.TemporalUpscaleInput{
+			Camera:    cam,
+			HasJitter: true,
+		}); err != nil {
+			t.Fatalf("UpscaleTemporal explicit zero jitter: %v", err)
+		}
+		dev.Submit(encC.Finish())
+		if rmse := upscaleRMSE(gotImg, sr.Image(), 0); rmse > 0.01 {
+			t.Errorf("BeginFrame did not clear stale ApplyJitter state: RMSE vs unjittered = %.4f", rmse)
+		}
+	})
+
+	// 7. Mid-encoder resize BEFORE lazy upscaler init retires in-flight RT cleanly.
+	t.Run("MidEncoderResizeBeforeUpscalerInit", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+
+		base := render3d.ResourceSummary()
+		tgt, err := render3d.NewDynamicResolutionTarget(nil, dev, render3d.DynamicResolutionTargetOptions{
+			ColorFormat:  gpu.FormatRGBA8Unorm,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			OutputFormat: gpu.FormatRGBA8Unorm,
+			Config: render3d.DynamicResolutionConfig{
+				MinScale:     0.5,
+				MaxScale:     1.0,
+				InitialScale: 0.5,
+				Filter:       render3d.DynamicResolutionBilinear,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDynamicResolutionTarget: %v", err)
+		}
+
+		dst48, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     "pre-init-dst48",
+			Width:     48,
+			Height:    48,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture dst48: %v", err)
+		}
+		defer func() { _ = dst48.Close() }()
+
+		// Two Begin3D calls with a grow (24x24 -> 48x48) in ONE encoder before upscaler is ever created:
+		// old 24x24 RT must be retired (not closed mid-encoder!) until BeginFrame()/Close().
+		enc := dev.BeginEncoder()
+		p1, err := tgt.Begin3D(enc, 24, 24, core.RGB(0x102030))
+		if err != nil {
+			t.Fatalf("Begin3D 24x24: %v", err)
+		}
+		p1.End()
+		p2, err := tgt.Begin3D(enc, 48, 48, core.RGB(0x4080c0))
+		if err != nil {
+			t.Fatalf("Begin3D 48x48: %v", err)
+		}
+		p2.End()
+		if err := tgt.Upscale(enc, dst48, 48, 48); err != nil {
+			t.Fatalf("Upscale 48x48: %v", err)
+		}
+		dev.Submit(enc.Finish())
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error: %v", err)
+		}
+		tgt.BeginFrame()
+		if err := tgt.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if after := render3d.ResourceSummary(); after != base {
+			t.Fatalf("ResourceSummary leak after pre-init mid-encoder resize: got %+v, want %+v", after, base)
 		}
 	})
 }

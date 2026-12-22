@@ -692,9 +692,6 @@ type DynamicResolutionTargetOptions struct {
 	// ReversedZ configures reversed-Z depth conventions ([1, 0], clearing depth to
 	// 0.0 in Begin3D and using max-depth foreground dilation in TAAU).
 	ReversedZ bool
-	// LinearOutput marks the native output target as linear color space (for HDR
-	// targets or hardware sRGB targets where gamma encoding is performed by hardware).
-	LinearOutput bool
 	// OutputFormat is the color format of the native target passed to Upscale.
 	// Defaults to dev.SurfaceFormat() (or gpu.FormatRGBA8Unorm when undefined).
 	OutputFormat gpu.TextureFormat
@@ -838,7 +835,7 @@ type DynamicResolutionTarget struct {
 	rcasSharpness float32
 	keepDepth     bool
 	reversedZ     bool
-	linearOutput  bool
+	rtInUse       bool
 
 	quadVB      *gpu.Buffer
 	paramBuf    *gpu.Buffer
@@ -1086,7 +1083,6 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 		rcasSharpness: rcasSharpness,
 		keepDepth:     opts.KeepDepth,
 		reversedZ:     opts.ReversedZ,
-		linearOutput:  opts.LinearOutput,
 		quadVB:        quadVB,
 		paramBuf:      paramBuf,
 		layout:        layout,
@@ -1161,11 +1157,18 @@ func (t *DynamicResolutionTarget) Filter() DynamicResolutionFilter {
 }
 
 // SetFilter changes the upscale sampling mode without reallocating GPU resources.
+// Switching into or out of [DynamicResolutionTAAU] resets temporal history so the
+// next TAAU frame seeds cleanly from 12-tap EASU.
 func (t *DynamicResolutionTarget) SetFilter(f DynamicResolutionFilter) {
 	if t == nil || !f.Valid() {
 		return
 	}
-	t.filter = f
+	if t.filter != f {
+		if t.filter == DynamicResolutionTAAU || f == DynamicResolutionTAAU {
+			t.ResetHistory()
+		}
+		t.filter = f
+	}
 }
 
 // Sharpness returns the contrast-adaptive sharpening strength used when Filter
@@ -1451,9 +1454,11 @@ func (t *DynamicResolutionTarget) reallocateTarget(w, h int) error {
 		return err
 	}
 
-	if t.upscaler != nil {
+	if t.rtInUse || t.upscaler != nil {
 		t.retireOffscreen()
-		t.upscaler.resetHistory()
+		if t.upscaler != nil {
+			t.upscaler.resetHistory()
+		}
 	} else {
 		_ = t.closeOffscreen()
 	}
@@ -1568,6 +1573,7 @@ func (t *DynamicResolutionTarget) Begin3D(rec RenderPassRecorder, nativeW, nativ
 	t.lastNativeH = nativeH
 	t.lastScaledW = scaledW
 	t.lastScaledH = scaledH
+	t.rtInUse = true
 	return pass, nil
 }
 
@@ -1614,6 +1620,9 @@ func (t *DynamicResolutionTarget) Upscale(rec RenderPassRecorder, dst *gpu.Textu
 // caller draw native-resolution GPU HUD elements in the same render pass right
 // after the upscaled 3D scene.
 //
+// [DynamicResolutionEASU] runs single-pass 12-tap spatial upscaling directly
+// into pass (without any chained RCAS sharpening pass; use [Upscale] or
+// [UpscaleTemporal] when [DynamicResolutionConfig.RCASSharpness] > 0).
 // [DynamicResolutionTAAU] requires internal native-resolution history passes
 // and returns an error wrapping [ErrInvalidDynamicResolution]; use [Upscale] or
 // [UpscaleTemporal] instead.
