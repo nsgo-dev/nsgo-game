@@ -10,8 +10,21 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
+
+// runInScope executes fn with sc as the active NSGo scope owner when sc is
+// non-nil, ensuring any GPU pipelines, layouts, or passes created during
+// pre-warming bind to the Renderer's owning scope rather than any transient
+// enclosing reactive Effect or Dynamic computation scope.
+func runInScope(sc *core.Scope, fn func()) {
+	if sc == nil {
+		fn()
+		return
+	}
+	sc.Run(fn)
+}
 
 // PipelineDeriveOptions configures static pipeline variant derivation in DerivePipelineManifest.
 type PipelineDeriveOptions struct {
@@ -22,6 +35,9 @@ type PipelineDeriveOptions struct {
 	Built []*Built
 	// Emitters optionally includes external 3D particle emitters passed to Renderer.SetParticles3D.
 	Emitters []*particles.Emitter3D
+	// ParticleConfigs optionally includes standalone *.particles3d.yaml configurations
+	// so non-flipbook textured quad draw passes warm the textured particle pipeline.
+	ParticleConfigs []particles.Emitter3DConfig
 	// Assets optionally resolves material and particles3d paths referenced from SceneDoc objects.
 	Assets ModelResolver
 	// Shadings lists the renderer Shading modes to emit variants for; empty defaults to [ShadingLit].
@@ -71,6 +87,22 @@ func (r *Renderer) PipelineManifest() *render3d.PipelineManifest {
 	return out
 }
 
+func (r *Renderer) addRecordedVariant(v render3d.PipelineVariant) {
+	if r.recordedManifest == nil {
+		r.recordedManifest = render3d.NewPipelineManifest()
+	}
+	if r.recordedKeys == nil {
+		r.recordedKeys = make(map[string]struct{})
+	}
+	c := v.Canonical()
+	key := c.Key()
+	if _, exists := r.recordedKeys[key]; exists {
+		return
+	}
+	r.recordedKeys[key] = struct{}{}
+	r.recordedManifest.Variants = append(r.recordedManifest.Variants, c)
+}
+
 // captureCompiledVariants inspects r's compiled pipeline tables and adds their
 // canonical PipelineVariant descriptions into r.recordedManifest.
 func (r *Renderer) captureCompiledVariants() {
@@ -80,7 +112,6 @@ func (r *Renderer) captureCompiledVariants() {
 	if r.recordedManifest == nil {
 		r.recordedManifest = render3d.NewPipelineManifest()
 	}
-	m := r.recordedManifest
 	depthFmt := render3d.PipelineDepthFormatName(r.effectiveDepthFormat())
 
 	// Map base pipeline pointers so Material.Blend variants in r.blendPipes resolve accurately.
@@ -93,7 +124,7 @@ func (r *Renderer) captureCompiledVariants() {
 		if p == nil {
 			return
 		}
-		m.Add(v)
+		r.addRecordedVariant(v)
 		baseByPtr[p] = baseInfo{variant: v}
 	}
 
@@ -160,7 +191,7 @@ func (r *Renderer) captureCompiledVariants() {
 						ff = "cw"
 					}
 					dw := true
-					m.Add(render3d.PipelineVariant{
+					r.addRecordedVariant(render3d.PipelineVariant{
 						Kind:         render3d.PipelineKindOutline,
 						Shading:      shadingManifestName(s),
 						Blend:        "opaque",
@@ -265,7 +296,7 @@ func (r *Renderer) captureCompiledVariants() {
 				ff = "cw"
 			}
 			dw := true
-			m.Add(render3d.PipelineVariant{
+			r.addRecordedVariant(render3d.PipelineVariant{
 				Kind:             render3d.PipelineKindShadow,
 				VertexAttributes: []string{"skinned"},
 				Cull:             cull,
@@ -278,7 +309,7 @@ func (r *Renderer) captureCompiledVariants() {
 	}
 	if r.gpuSkin.csmShadowPipe != nil {
 		dw := true
-		m.Add(render3d.PipelineVariant{
+		r.addRecordedVariant(render3d.PipelineVariant{
 			Kind:             render3d.PipelineKindShadow,
 			VertexAttributes: []string{"skinned"},
 			MaterialFeatures: []string{"csm"},
@@ -298,7 +329,7 @@ func (r *Renderer) captureCompiledVariants() {
 		if info, ok := baseByPtr[key.base]; ok {
 			v := info.variant.Clone()
 			v.Blend = materialBlendManifestName(key.blend)
-			m.Add(v)
+			r.addRecordedVariant(v)
 		}
 	}
 
@@ -310,10 +341,16 @@ func (r *Renderer) captureCompiledVariants() {
 		v := makePartVariant(render3d.PipelineKindTransmission, ShadingLit, uint32(id), false, false, "transmission")
 		v.ColorFormat = render3d.PipelineColorFormatName(r.effectiveColorFormat())
 		v.SampleCount = r.opts.SampleCount
-		m.Add(v)
+		r.addRecordedVariant(v)
 	}
 
-	// Particle pipelines.
+	// Particle pipelines (record Shading so bloom-enabled renderers distinguish lit HDR vs unlit targets).
+	inferTargetShading := func(colorFmt gpu.TextureFormat, sampleCount int) string {
+		if r.bloomPost != nil && (colorFmt != r.colorFormatFor(ShadingLit) || sampleCount != r.sampleCountFor(ShadingLit)) {
+			return "unlit"
+		}
+		return "lit"
+	}
 	for key, p := range r.particlePipes {
 		if p == nil {
 			continue
@@ -326,8 +363,9 @@ func (r *Renderer) captureCompiledVariants() {
 		if key.flipbook {
 			feats = append(feats, "flipbook")
 		}
-		m.Add(render3d.PipelineVariant{
+		r.addRecordedVariant(render3d.PipelineVariant{
 			Kind:             render3d.PipelineKindParticle,
+			Shading:          inferTargetShading(key.colorFormat, key.sampleCount),
 			MaterialFeatures: feats,
 			Blend:            particleBlendManifestName(key.blend),
 			Cull:             "none",
@@ -350,8 +388,13 @@ func (r *Renderer) captureCompiledVariants() {
 		if key.text {
 			feat = "text"
 		}
-		m.Add(render3d.PipelineVariant{
+		shading := inferTargetShading(key.colorFormat, key.sampleCount)
+		if r.opts.LinearOutput && !key.linear {
+			shading = "unlit"
+		}
+		r.addRecordedVariant(render3d.PipelineVariant{
 			Kind:             render3d.PipelineKindBillboard,
+			Shading:          shading,
 			MaterialFeatures: []string{feat, "double_sided", "alpha_blend"},
 			Blend:            "alpha",
 			Cull:             "none",
@@ -365,7 +408,7 @@ func (r *Renderer) captureCompiledVariants() {
 		})
 	}
 
-	// SSAO / depth prepass pipelines.
+	// SSAO / depth prepass pipelines (mesh, foliage instanced, terrain).
 	cullNames := [3]string{"back", "none", "front"}
 	recordDepthSet := func(pipes *[6]*gpu.Pipeline, colored, masked bool) {
 		for id, p := range pipes {
@@ -392,16 +435,40 @@ func (r *Renderer) captureCompiledVariants() {
 			if masked {
 				v.MaterialFeatures = []string{"alpha_mask"}
 			}
-			m.Add(v)
+			r.addRecordedVariant(v)
 		}
 	}
 	recordDepthSet(&r.depthPipes, false, false)
 	recordDepthSet(&r.depthMaskPipes, false, true)
 	recordDepthSet(&r.depthColoredPipes, true, false)
 	recordDepthSet(&r.depthColoredMaskPipes, true, true)
-	if r.ssaoPass != nil {
+	recordFoliageDepthSet := func(pipes *[3]*gpu.Pipeline, masked bool) {
+		for id, p := range pipes {
+			if p == nil {
+				continue
+			}
+			dw := true
+			v := render3d.PipelineVariant{
+				Kind:             render3d.PipelineKindSSAO,
+				VertexAttributes: []string{"instanced"},
+				Cull:             cullNames[id],
+				FrontFace:        "ccw",
+				DepthWrite:       &dw,
+				DepthCompare:     "less",
+				SampleCount:      1,
+				DepthFormat:      "Depth32Float",
+			}
+			if masked {
+				v.MaterialFeatures = []string{"alpha_mask"}
+			}
+			r.addRecordedVariant(v)
+		}
+	}
+	recordFoliageDepthSet(&r.foliageDepthPipes, false)
+	recordFoliageDepthSet(&r.foliageDepthMaskPipes, true)
+	if r.ssaoPass != nil || r.terrainDepthPipe != nil {
 		dw := true
-		m.Add(render3d.PipelineVariant{
+		r.addRecordedVariant(render3d.PipelineVariant{
 			Kind:         render3d.PipelineKindSSAO,
 			Cull:         "back",
 			FrontFace:    "ccw",
@@ -413,7 +480,7 @@ func (r *Renderer) captureCompiledVariants() {
 	}
 
 	if r.bloomPost != nil {
-		m.Add(render3d.PipelineVariant{
+		r.addRecordedVariant(render3d.PipelineVariant{
 			Kind:         render3d.PipelineKindPost,
 			SampleCount:  r.opts.SampleCount,
 			ColorFormat:  render3d.PipelineColorFormatName(r.effectiveColorFormat()),
@@ -612,10 +679,14 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 		}
 		if skinned {
 			sdw := true
+			shadowCull := "back"
+			if mat.DoubleSided {
+				shadowCull = "none"
+			}
 			m.Add(render3d.PipelineVariant{
 				Kind:             render3d.PipelineKindShadow,
 				VertexAttributes: []string{"skinned"},
-				Cull:             "back",
+				Cull:             shadowCull,
 				FrontFace:        ff,
 				DepthWrite:       &sdw,
 				DepthCompare:     "less",
@@ -645,18 +716,38 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 		if flipbook {
 			feats = append(feats, "flipbook")
 		}
-		m.Add(render3d.PipelineVariant{
-			Kind:             render3d.PipelineKindParticle,
-			MaterialFeatures: feats,
-			Blend:            particleBlendManifestName(blend),
-			Cull:             "none",
-			FrontFace:        "ccw",
-			DepthWrite:       &dw,
-			DepthCompare:     "less_equal",
-			SampleCount:      sampleCount,
-			ColorFormat:      colorFmt,
-			DepthFormat:      depthFmt,
-		})
+		for _, s := range shadings {
+			if s.auxiliary() {
+				continue
+			}
+			m.Add(render3d.PipelineVariant{
+				Kind:             render3d.PipelineKindParticle,
+				Shading:          shadingManifestName(s),
+				MaterialFeatures: feats,
+				Blend:            particleBlendManifestName(blend),
+				Cull:             "none",
+				FrontFace:        "ccw",
+				DepthWrite:       &dw,
+				DepthCompare:     "less_equal",
+				SampleCount:      sampleCount,
+				ColorFormat:      colorFmt,
+				DepthFormat:      depthFmt,
+			})
+		}
+	}
+
+	deriveParticleConfig := func(cfg particles.Emitter3DConfig, objectMaterial string, hasGeom bool) {
+		flipbook := cfg.Flipbook.Active()
+		textured := flipbook || (objectMaterial != "" && !hasGeom)
+		if !textured {
+			for _, dp := range cfg.DrawPasses {
+				if dp.Kind == particles.DrawPass3DQuad && dp.Material != "" {
+					textured = true
+					break
+				}
+			}
+		}
+		deriveParticleVariant(cfg.Blend, textured, flipbook)
 	}
 
 	deriveBillboardVariant := func(text bool) {
@@ -665,19 +756,133 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 		if text {
 			feat = "text"
 		}
-		m.Add(render3d.PipelineVariant{
-			Kind:             render3d.PipelineKindBillboard,
-			MaterialFeatures: []string{feat, "double_sided", "alpha_blend"},
-			Blend:            "alpha",
-			Cull:             "none",
-			FrontFace:        "ccw",
-			DepthWrite:       &dw,
-			DepthCompare:     "less",
-			SampleCount:      sampleCount,
-			ColorFormat:      colorFmt,
-			DepthFormat:      depthFmt,
-			LinearOutput:     linearOutput,
-		})
+		for _, s := range shadings {
+			if s.auxiliary() {
+				continue
+			}
+			m.Add(render3d.PipelineVariant{
+				Kind:             render3d.PipelineKindBillboard,
+				Shading:          shadingManifestName(s),
+				MaterialFeatures: []string{feat, "double_sided", "alpha_blend"},
+				Blend:            "alpha",
+				Cull:             "none",
+				FrontFace:        "ccw",
+				DepthWrite:       &dw,
+				DepthCompare:     "less",
+				SampleCount:      sampleCount,
+				ColorFormat:      colorFmt,
+				DepthFormat:      depthFmt,
+				LinearOutput:     linearOutput && s == ShadingLit,
+			})
+		}
+	}
+
+	inspectOverride := func(ov sceneformat.ObjectOverride, parentMirrored bool) {
+		sx, sy, sz := float32(1), float32(1), float32(1)
+		if ov.ScaleX != nil {
+			sx = *ov.ScaleX
+		}
+		if ov.ScaleY != nil {
+			sy = *ov.ScaleY
+		}
+		if ov.ScaleZ != nil {
+			sz = *ov.ScaleZ
+		}
+		mirrored := parentMirrored != (sx*sy*sz < 0)
+		if mirrored {
+			hasMirrored = true
+		}
+		skinned := ov.Skin != nil
+		hasGeom := (ov.Mesh != nil && *ov.Mesh != "") ||
+			(ov.Model != nil && *ov.Model != "") ||
+			ov.CSG != nil ||
+			(ov.GridMap != nil && *ov.GridMap != "") ||
+			(ov.Terrain != nil && *ov.Terrain != "")
+		if ov.Material != nil && *ov.Material != "" && matResolver != nil {
+			if rm, err := matResolver.Material(*ov.Material); err == nil && rm != nil {
+				deriveResourceMaterial(rm, mirrored, skinned)
+			}
+		} else if hasGeom || (mirrored && !parentMirrored) || skinned {
+			addMaterialVariants(Material{AlphaMode: render3d.AlphaOpaque}, false, false, false, skinned, mirrored)
+		}
+		if ov.Particles3D != nil {
+			derived := false
+			if partResolver != nil && ov.Particles3D.File != "" {
+				if cfg, err := partResolver.Particles3D(ov.Particles3D.File); err == nil {
+					matPath := ""
+					if ov.Material != nil {
+						matPath = *ov.Material
+					}
+					deriveParticleConfig(cfg, matPath, hasGeom)
+					derived = true
+				}
+			}
+			if !derived {
+				deriveParticleVariant(particles.BlendAlpha, false, false)
+				deriveParticleVariant(particles.BlendAdditive, false, false)
+			}
+		}
+		if ov.Label3D != nil {
+			deriveBillboardVariant(true)
+		}
+		if ov.Sprite3D != nil {
+			deriveBillboardVariant(false)
+		}
+	}
+
+	var walkObjects func(objs []sceneformat.ObjectDoc, parentMirrored bool)
+	walkObjects = func(objs []sceneformat.ObjectDoc, parentMirrored bool) {
+		for i := range objs {
+			o := &objs[i]
+			sx, sy, sz := float32(1), float32(1), float32(1)
+			if o.ScaleX != nil {
+				sx = *o.ScaleX
+			}
+			if o.ScaleY != nil {
+				sy = *o.ScaleY
+			}
+			if o.ScaleZ != nil {
+				sz = *o.ScaleZ
+			}
+			mirrored := parentMirrored != (sx*sy*sz < 0)
+			if mirrored {
+				hasMirrored = true
+			}
+			skinned := o.Skin != nil
+			hasGeom := o.Mesh != "" || o.Model != "" || o.CSG != nil || o.GridMap != "" || o.Terrain != ""
+			if o.Material != "" && matResolver != nil {
+				if rm, err := matResolver.Material(o.Material); err == nil && rm != nil {
+					deriveResourceMaterial(rm, mirrored, skinned)
+				}
+			} else if hasGeom {
+				addMaterialVariants(Material{AlphaMode: render3d.AlphaOpaque}, false, false, false, skinned, mirrored)
+			}
+			if o.Particles3D != nil {
+				derived := false
+				if partResolver != nil && o.Particles3D.File != "" {
+					if cfg, err := partResolver.Particles3D(o.Particles3D.File); err == nil {
+						deriveParticleConfig(cfg, o.Material, hasGeom)
+						derived = true
+					}
+				}
+				if !derived {
+					deriveParticleVariant(particles.BlendAlpha, false, false)
+					deriveParticleVariant(particles.BlendAdditive, false, false)
+				}
+			}
+			if o.Label3D != nil {
+				deriveBillboardVariant(true)
+			}
+			if o.Sprite3D != nil {
+				deriveBillboardVariant(false)
+			}
+			for _, ov := range o.Overrides {
+				inspectOverride(ov, mirrored)
+			}
+			if len(o.Children) > 0 {
+				walkObjects(o.Children, mirrored)
+			}
+		}
 	}
 
 	allDocs := make([]*sceneformat.SceneDoc, 0, len(scenes)+len(prefabs))
@@ -702,61 +907,10 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 			}
 		}
 		for li := range doc.Layers {
-			sceneformat.WalkObjects(doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
-				sx, sy, sz := float32(1), float32(1), float32(1)
-				if o.ScaleX != nil {
-					sx = *o.ScaleX
-				}
-				if o.ScaleY != nil {
-					sy = *o.ScaleY
-				}
-				if o.ScaleZ != nil {
-					sz = *o.ScaleZ
-				}
-				mirrored := sx*sy*sz < 0
-				if mirrored {
-					hasMirrored = true
-				}
-				skinned := o.Skin != nil
-				hasGeom := o.Mesh != "" || o.Model != "" || o.CSG != nil || o.GridMap != "" || o.Terrain != ""
-				if o.Material != "" && matResolver != nil {
-					if rm, err := matResolver.Material(o.Material); err == nil && rm != nil {
-						deriveResourceMaterial(rm, mirrored, skinned)
-					}
-				} else if hasGeom {
-					addMaterialVariants(Material{AlphaMode: render3d.AlphaOpaque}, false, false, false, skinned, mirrored)
-				}
-				if o.Particles3D != nil {
-					derived := false
-					if partResolver != nil && o.Particles3D.File != "" {
-						if cfg, err := partResolver.Particles3D(o.Particles3D.File); err == nil {
-							flipbook := cfg.Flipbook.Active()
-							textured := flipbook || (o.Material != "" && !hasGeom)
-							if !textured {
-								for _, dp := range cfg.DrawPasses {
-									if dp.Kind == particles.DrawPass3DQuad && dp.Material != "" {
-										textured = true
-										break
-									}
-								}
-							}
-							deriveParticleVariant(cfg.Blend, textured, flipbook)
-							derived = true
-						}
-					}
-					if !derived {
-						deriveParticleVariant(particles.BlendAlpha, false, false)
-						deriveParticleVariant(particles.BlendAdditive, false, false)
-					}
-				}
-				if o.Label3D != nil {
-					deriveBillboardVariant(true)
-				}
-				if o.Sprite3D != nil {
-					deriveBillboardVariant(false)
-				}
-				return true
-			})
+			walkObjects(doc.Layers[li].Objects, false)
+		}
+		for _, ov := range doc.Overrides {
+			inspectOverride(ov, false)
 		}
 	}
 
@@ -817,6 +971,10 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 				deriveBillboardVariant(false)
 			}
 		}
+	}
+
+	for _, cfg := range opts.ParticleConfigs {
+		deriveParticleConfig(cfg, "", false)
 	}
 
 	for _, em := range opts.Emitters {
@@ -884,25 +1042,31 @@ type PipelinePrewarmer struct {
 }
 
 // NewPrewarmer returns a time-sliced PipelinePrewarmer that warms every unique
-// variant in manifest into r's own pipeline caches (released cleanly by r.Close).
+// variant in manifest into r's own pipeline caches (owned by r's scope and
+// released cleanly by r.Close). Each variant is compiled against r's configured
+// color/depth target formats, MSAA sample count, and LinearOutput mode so one
+// manifest works cleanly across platforms whose swapchain formats differ.
 func (r *Renderer) NewPrewarmer(manifest *render3d.PipelineManifest) *PipelinePrewarmer {
 	pw := &PipelinePrewarmer{
 		r:     r,
 		nowFn: time.Now,
 	}
-	if r == nil || r.closed || r.cam == nil {
-		pw.err = errors.New("scenemodel: NewPrewarmer on a closed or nil renderer")
+	if r == nil || r.closed || r.cam == nil || (r.cx != nil && r.cx.Disposed()) {
+		pw.err = errors.New("scenemodel: NewPrewarmer on a closed or disposed renderer")
 		return pw
 	}
-	if manifest == nil || len(manifest.Variants) == 0 {
+	if manifest == nil {
+		return pw
+	}
+	if err := manifest.Validate(); err != nil {
+		pw.err = err
+		return pw
+	}
+	if len(manifest.Variants) == 0 {
 		return pw
 	}
 	cp := manifest.Clone()
 	cp.Sort()
-	if err := cp.Validate(); err != nil {
-		pw.err = err
-		return pw
-	}
 	pw.variants = cp.Variants
 	return pw
 }
@@ -910,7 +1074,9 @@ func (r *Renderer) NewPrewarmer(manifest *render3d.PipelineManifest) *PipelinePr
 // Step compiles queued pipeline variants until either all variants are warm or
 // elapsed wall-clock time reaches budget. When remaining variants exist, Step
 // always advances by at least one variant so progress is guaranteed monotonic
-// even with a tiny or zero budget.
+// even with a tiny or zero budget. GPU objects created during Step are bound
+// under r's owning core.Scope so calling Step inside a reactive Effect or
+// Dynamic computation never attaches prewarmed pipelines to a transient scope.
 func (p *PipelinePrewarmer) Step(budget time.Duration) (compiled, total int, done bool) {
 	if p == nil {
 		return 0, 0, true
@@ -919,15 +1085,19 @@ func (p *PipelinePrewarmer) Step(budget time.Duration) (compiled, total int, don
 	if p.err != nil || p.cursor >= total {
 		return p.compiled, total, true
 	}
-	if p.r == nil || p.r.closed || p.r.cam == nil {
-		p.err = errors.New("scenemodel: Prewarmer.Step on a closed renderer")
+	if p.r == nil || p.r.closed || p.r.cam == nil || (p.r.cx != nil && p.r.cx.Disposed()) {
+		p.err = errors.New("scenemodel: Prewarmer.Step on a closed or disposed renderer")
 		return p.compiled, total, true
 	}
 	start := p.nowFn()
 	for p.cursor < total {
 		v := p.variants[p.cursor]
-		if err := p.r.prewarmVariant(v); err != nil {
-			p.err = fmt.Errorf("scenemodel: prewarm variant %d (%s): %w", p.cursor, v.Kind, err)
+		var stepErr error
+		runInScope(p.r.cx, func() {
+			stepErr = p.r.prewarmVariant(v)
+		})
+		if stepErr != nil {
+			p.err = fmt.Errorf("scenemodel: prewarm variant %d (%s): %w", p.cursor, v.Kind, stepErr)
 			return p.compiled, total, true
 		}
 		p.cursor++
@@ -942,9 +1112,16 @@ func (p *PipelinePrewarmer) Step(budget time.Duration) (compiled, total int, don
 	return p.compiled, total, p.cursor >= total
 }
 
-// Progress returns completion progress in [0, 1]. An empty manifest reports 1.
+// Progress returns completion progress in [0, 1]. A valid empty manifest reports 1;
+// a prewarmer that failed initialization with 0 queued variants reports 0.
 func (p *PipelinePrewarmer) Progress() float32 {
-	if p == nil || len(p.variants) == 0 {
+	if p == nil {
+		return 1
+	}
+	if len(p.variants) == 0 {
+		if p.err != nil {
+			return 0
+		}
 		return 1
 	}
 	return float32(p.cursor) / float32(len(p.variants))
@@ -994,9 +1171,13 @@ func (p *PipelinePrewarmer) CacheStats() gpu.PipelineCacheStats {
 // own pipeline caches so subsequent Prepare/Draw/RecordScene frames hit them
 // with zero shader compilations.
 func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
+	if v.Shading == "wireframe" {
+		return errors.New("scenemodel: wireframe shading is not supported by Renderer")
+	}
 	s := shadingFromManifestName(v.Shading)
 	colored := slices.Contains(v.VertexAttributes, "colored")
 	normalMapped := slices.Contains(v.VertexAttributes, "tangents")
+	instanced := slices.Contains(v.VertexAttributes, "instanced")
 	lightmap := slices.Contains(v.MaterialFeatures, "lightmap")
 	unlitMat := slices.Contains(v.MaterialFeatures, "unlit_material")
 	lobeMapped := slices.Contains(v.MaterialFeatures, "lobe_maps")
@@ -1014,10 +1195,8 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 
 	switch v.Kind {
 	case render3d.PipelineKindMesh:
-		if r.pipes[s][0] == nil {
-			if err := r.createPipelines(s, 0); err != nil {
-				return err
-			}
+		if err := r.ensureBaseShadingPipelines(s); err != nil {
+			return err
 		}
 		if colored {
 			if err := r.ensureColoredPipelineGroups(s, gBit); err != nil {
@@ -1102,10 +1281,8 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 		return nil
 
 	case render3d.PipelineKindSkinned:
-		if r.pipes[s][0] == nil {
-			if err := r.createPipelines(s, 0); err != nil {
-				return err
-			}
+		if err := r.ensureBaseShadingPipelines(s); err != nil {
+			return err
 		}
 		pipe, err := r.ensureGPUSkinPipeline(s, id, colored, normalMapped)
 		if err != nil {
@@ -1117,10 +1294,8 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 		return nil
 
 	case render3d.PipelineKindToon:
-		if r.pipes[ShadingLit][0] == nil {
-			if err := r.createPipelines(ShadingLit, 0); err != nil {
-				return err
-			}
+		if err := r.ensureBaseShadingPipelines(ShadingLit); err != nil {
+			return err
 		}
 		if colored {
 			if err := r.ensureColoredPipelineGroups(ShadingLit, gBit); err != nil {
@@ -1169,9 +1344,7 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 		flipbook := slices.Contains(v.MaterialFeatures, "flipbook")
 		textured := slices.Contains(v.MaterialFeatures, "textured") || flipbook
 		prev := r.shading
-		if v.Shading != "" {
-			r.shading = s
-		}
+		r.shading = s
 		_, err := r.ensureParticlePipeline(blend, textured, flipbook)
 		r.shading = prev
 		return err
@@ -1180,9 +1353,7 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 		isText := slices.Contains(v.MaterialFeatures, "text")
 		isSprite := slices.Contains(v.MaterialFeatures, "sprite")
 		prev := r.shading
-		if v.Shading != "" {
-			r.shading = s
-		}
+		r.shading = s
 		var err error
 		if isText {
 			_, err = r.ensureBillboardPipeline(true)
@@ -1201,29 +1372,60 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 		case "front":
 			cullIdx = 2
 		}
-		if v.FrontFace == "cw" {
-			cullIdx += 3
-		}
-		bit := uint8(1) << cullIdx
 		masked := slices.Contains(v.MaterialFeatures, "alpha_mask") || slices.Contains(v.MaterialFeatures, "alpha_hash")
-		var solidMask, maskMask, coloredSolidMask, coloredMaskMask uint8
-		switch {
-		case colored && masked:
-			coloredMaskMask = bit
-		case colored:
-			coloredSolidMask = bit
-		case masked:
-			maskMask = bit
-		default:
-			solidMask = bit
+		var solidMask, maskMask, coloredSolidMask, coloredMaskMask, foliageSolidMask, foliageMaskMask uint8
+		if instanced {
+			if r.foliageDrawLayout == nil {
+				layout, err := r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+					Label: r.label + ".foliage.draw",
+					Entries: []gpu.BindGroupLayoutEntry{
+						{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
+						{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+						{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+						{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+						{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+						{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+						{Binding: 6, Visibility: gpu.StageVertex, Type: gpu.BindingUniform},
+					},
+				})
+				if err != nil {
+					return fmt.Errorf("scenemodel: foliage draw layout: %w", err)
+				}
+				r.foliageDrawLayout = layout
+			}
+			fBit := uint8(1) << cullIdx
+			if masked {
+				foliageMaskMask = fBit
+			} else {
+				foliageSolidMask = fBit
+			}
+		} else {
+			if v.FrontFace == "cw" {
+				cullIdx += 3
+			}
+			bit := uint8(1) << cullIdx
+			switch {
+			case colored && masked:
+				coloredMaskMask = bit
+			case colored:
+				coloredSolidMask = bit
+			case masked:
+				maskMask = bit
+			default:
+				solidMask = bit
+			}
 		}
-		if err := r.ensureDepthPrepassPipelines(solidMask, maskMask, coloredSolidMask, coloredMaskMask, 0, 0); err != nil {
+		if err := r.ensureDepthPrepassPipelines(solidMask, maskMask, coloredSolidMask, coloredMaskMask, foliageSolidMask, foliageMaskMask); err != nil {
 			return err
 		}
-		if r.built != nil && r.built.Environment.HasSSAO && r.ssaoPass == nil {
+		if r.ssaoPass == nil {
 			vw, vh := r.effectiveViewport()
 			w, h := uint32(max(vw, 1)), uint32(max(vh, 1))
-			if err := r.ensureSSAOPass(w, h, r.built.Environment.SSAO); err != nil {
+			cfg := render3d.DefaultSSAOConfig()
+			if r.built != nil && r.built.Environment.HasSSAO {
+				cfg = r.built.Environment.SSAO
+			}
+			if err := r.ensureSSAOPass(w, h, cfg); err != nil {
 				return err
 			}
 		}

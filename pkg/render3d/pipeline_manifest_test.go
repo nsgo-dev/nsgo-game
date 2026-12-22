@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
 	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -18,9 +19,19 @@ import (
 
 func boolPtr(v bool) *bool { return &v }
 
+func TestPipelineManifestFormatConformance(t *testing.T) {
+	formattest.Run(t, formattest.Format[*render3d.PipelineManifest]{
+		Decode:     render3d.ParsePipelineManifest,
+		Encode:     render3d.EncodePipelineManifest,
+		Files:      []string{"testdata/level.pipelines.yaml"},
+		Doc:        "render3d#pipelines",
+		MaxVersion: render3d.PipelineManifestVersion,
+	})
+}
+
 func TestPipelineManifestRoundTripAndDeterminism(t *testing.T) {
 	m := render3d.NewPipelineManifest()
-	m.AppKey = "demo-v1.0"
+	m.AppKey = "demo-1.0.0+abc123"
 	v1 := render3d.PipelineVariant{
 		Kind:             render3d.PipelineKindMesh,
 		Shading:          "lit",
@@ -51,6 +62,7 @@ func TestPipelineManifestRoundTripAndDeterminism(t *testing.T) {
 	}
 	v3 := render3d.PipelineVariant{
 		Kind:             render3d.PipelineKindParticle,
+		Shading:          "lit",
 		MaterialFeatures: []string{"flipbook", "textured"},
 		Blend:            "additive",
 		Cull:             "none",
@@ -95,9 +107,18 @@ func TestPipelineManifestRoundTripAndDeterminism(t *testing.T) {
 		t.Fatalf("round-trip mismatch:\n--- enc1 ---\n%s\n--- enc2 ---\n%s", enc1, enc2)
 	}
 
+	// MarshalYAML rejects Version: 0 consistently with EncodePipelineManifest.
+	zeroManifest := render3d.PipelineManifest{}
+	if _, err := yaml.Marshal(zeroManifest); !errors.Is(err, render3d.ErrInvalidPipelineManifest) {
+		t.Fatalf("yaml.Marshal(zero version) err = %v, want ErrInvalidPipelineManifest", err)
+	}
+	if _, err := render3d.EncodePipelineManifest(&zeroManifest); !errors.Is(err, render3d.ErrInvalidPipelineManifest) {
+		t.Fatalf("EncodePipelineManifest(zero version) err = %v, want ErrInvalidPipelineManifest", err)
+	}
+
 	// MarshalYAML directly produces identical bytes regardless of insertion order.
 	mRev := render3d.NewPipelineManifest()
-	mRev.AppKey = "demo-v1.0"
+	mRev.AppKey = "demo-1.0.0+abc123"
 	mRev.Add(v2)
 	mRev.Add(v1)
 	mRev.Add(v3)
@@ -113,10 +134,15 @@ func TestPipelineManifestRoundTripAndDeterminism(t *testing.T) {
 		t.Fatalf("MarshalYAML not deterministic across insertion orders:\n%s\nvs\n%s", rawA, rawB)
 	}
 
-	// Disk SavePipelineManifest / LoadPipelineManifest lossless round-trip.
+	// Disk SavePipelineManifest / LoadPipelineManifest lossless round-trip with 0644 mode.
 	outPath := filepath.Join(t.TempDir(), "sub", "scene"+render3d.PipelineManifestExt)
 	if err := render3d.SavePipelineManifest(outPath, m); err != nil {
 		t.Fatalf("SavePipelineManifest: %v", err)
+	}
+	if info, err := os.Stat(outPath); err != nil {
+		t.Fatalf("Stat saved manifest: %v", err)
+	} else if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Fatalf("saved manifest mode = %#o, want 0644", perm)
 	}
 	loaded, err := render3d.LoadPipelineManifest(outPath)
 	if err != nil {
@@ -125,6 +151,15 @@ func TestPipelineManifestRoundTripAndDeterminism(t *testing.T) {
 	m.Sort()
 	if !reflect.DeepEqual(loaded, m) {
 		t.Fatalf("loaded manifest != original:\ngot:  %+v\nwant: %+v", loaded, m)
+	}
+
+	// Any valid AppKey must also be accepted as PipelineCacheOptions.VersionPrefix.
+	sr := gpu.NewSoftwareRenderer(4, 4, gpu.FormatUndefined)
+	defer sr.Close()
+	if _, err := render3d.AttachPipelineCacheWithOptions(nil, sr.Device(), t.TempDir(), render3d.PipelineCacheOptions{
+		VersionPrefix: loaded.AppKey,
+	}); err != nil {
+		t.Fatalf("AttachPipelineCacheWithOptions(AppKey=%q): %v", loaded.AppKey, err)
 	}
 }
 
@@ -145,6 +180,12 @@ func TestPipelineManifestLoadErrors(t *testing.T) {
 		if !errors.Is(err, render3d.ErrInvalidPipelineManifest) {
 			t.Fatalf("errors.Is(ErrInvalidPipelineManifest) = false, err = %v", err)
 		}
+	})
+
+	t.Run("invalid appKey reports appKey field", func(t *testing.T) {
+		data := []byte("version: 1\nappKey: v1.\nvariants: []\n")
+		_, err := render3d.ParsePipelineManifest(data)
+		loaderrtest.ExpectField(t, err, "", data, "appKey")
 	})
 
 	t.Run("invalid kind reports variants[0].kind", func(t *testing.T) {
@@ -198,10 +239,14 @@ func TestAttachPipelineCacheWithOptionsValidation(t *testing.T) {
 	if _, err := render3d.AttachPipelineCacheWithOptions(nil, sr.Device(), t.TempDir(), render3d.PipelineCacheOptions{MaxDiskBytes: -1}); !errors.Is(err, render3d.ErrInvalidPipelineCache) {
 		t.Fatalf("negative MaxDiskBytes err = %v, want ErrInvalidPipelineCache", err)
 	}
-	for _, bad := range []string{"../escape", "a/b", `a\b`, ".hidden", "v1 bad"} {
+	for _, bad := range []string{"../escape", "a/b", `a\b`, ".hidden", "v1.", "v1 bad", "CON", "nul", "com1.v2", "LPT9"} {
 		if _, err := render3d.AttachPipelineCacheWithOptions(nil, sr.Device(), t.TempDir(), render3d.PipelineCacheOptions{VersionPrefix: bad}); !errors.Is(err, render3d.ErrInvalidPipelineCache) {
 			t.Fatalf("VersionPrefix %q err = %v, want ErrInvalidPipelineCache", bad, err)
 		}
+	}
+	// Semver with build metadata '+' is valid.
+	if _, err := render3d.AttachPipelineCacheWithOptions(nil, sr.Device(), t.TempDir(), render3d.PipelineCacheOptions{VersionPrefix: "1.2.0+sha9f3a"}); err != nil {
+		t.Fatalf("valid VersionPrefix with '+' failed: %v", err)
 	}
 }
 
@@ -223,13 +268,22 @@ func TestPipelineCacheVersionPrefixIsolationAndObsoletePruning(t *testing.T) {
 	if err := c1.PutBackendBlob("entryA", "metal", bytes.Repeat([]byte("a"), 256)); err != nil {
 		t.Fatalf("PutBackendBlob v1: %v", err)
 	}
-	// Create an unrelated user directory to ensure PruneObsoleteVersions never touches it.
-	userDir := filepath.Join(root, "keep-me")
-	if err := os.MkdirAll(userDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(userDir, "notes.txt"), []byte("user"), 0o644); err != nil {
-		t.Fatal(err)
+
+	// Create unrelated sibling directories containing only JSON/BIN files (saves/, config/, locales/)
+	// without the cache version marker: PruneObsoleteVersions MUST NEVER delete them.
+	for rel, content := range map[string]string{
+		"keep-me/notes.txt":   "user",
+		"saves/slot1.json":    `{"slot":1}`,
+		"config/settings.json": `{"volume":0.8}`,
+		"locales/en.json":     `{"hello":"world"}`,
+	} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Open v2 without pruning: isolated from v1, v1 stays intact.
@@ -251,7 +305,7 @@ func TestPipelineCacheVersionPrefixIsolationAndObsoletePruning(t *testing.T) {
 		t.Fatalf("v1 entry missing without PruneObsoleteVersions: %v", err)
 	}
 
-	// Now prune obsolete versions for v2: v1.0.0 is removed, keep-me is untouched.
+	// Now prune obsolete versions for v2: ONLY marker-managed v1.0.0 is removed; saves/config/locales/keep-me stay untouched.
 	stats, err := render3d.PrunePipelineCache(root, render3d.PipelineCacheOptions{
 		VersionPrefix:         "v2.0.0",
 		PruneObsoleteVersions: true,
@@ -265,8 +319,10 @@ func TestPipelineCacheVersionPrefixIsolationAndObsoletePruning(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "v1.0.0")); !os.IsNotExist(err) {
 		t.Fatalf("v1.0.0 still exists after PruneObsoleteVersions: err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(userDir, "notes.txt")); err != nil {
-		t.Fatalf("unrelated directory was harmed: %v", err)
+	for _, kept := range []string{"keep-me/notes.txt", "saves/slot1.json", "config/settings.json", "locales/en.json"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(kept))); err != nil {
+			t.Fatalf("unrelated file %s was deleted: %v", kept, err)
+		}
 	}
 }
 

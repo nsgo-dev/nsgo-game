@@ -939,10 +939,6 @@ func (r *Renderer) ensureTransSnapshot(w, h uint32, format gpu.TextureFormat) (*
 	if err != nil {
 		return nil, err
 	}
-	if r.transSnapFmt != format && r.transCopyPipe != nil {
-		_ = r.transCopyPipe.Close()
-		r.transCopyPipe = nil
-	}
 	if r.transSnapshot != nil {
 		_ = r.transSnapshot.Close()
 	}
@@ -978,6 +974,11 @@ func (r *Renderer) ensureTransCopyPipeline(format gpu.TextureFormat) error {
 			return err
 		}
 	}
+	if r.transCopyPipe != nil && r.transCopyFmt != format {
+		_ = r.transCopyPipe.Close()
+		r.transCopyPipe = nil
+		r.transCopyFmt = gpu.FormatUndefined
+	}
 	if r.transCopyPipe == nil {
 		mod, err := gpu.CompileWGSL(transSnapshotCopyWGSL)
 		if err != nil {
@@ -994,6 +995,7 @@ func (r *Renderer) ensureTransCopyPipeline(format gpu.TextureFormat) error {
 		}); err != nil {
 			return err
 		}
+		r.transCopyFmt = format
 	}
 	return nil
 }

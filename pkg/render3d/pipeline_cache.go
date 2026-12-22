@@ -28,13 +28,13 @@ type PipelineCacheOptions struct {
 	// directory. Zero disables size-based eviction; negative values are rejected.
 	MaxDiskBytes int64
 	// VersionPrefix optionally namespaces cache entries in a subdirectory under the
-	// cache root (for example "v1.2.0" or "shader-rev-7") so upgrading engine or
-	// application shaders isolates new entries cleanly. Path separators and ".." are
-	// rejected.
+	// cache root (for example "v1.2.0" or "1.2.0+abc123") so upgrading engine or
+	// application shaders isolates new entries cleanly. Path separators, "..",
+	// leading/trailing dots, and Windows reserved device names are rejected.
 	VersionPrefix string
 	// PruneObsoleteVersions removes sibling version-prefixed cache subdirectories
-	// managed by render3d when VersionPrefix is set, reclaiming disk space after
-	// shader or application version upgrades.
+	// managed by render3d (marked with .nsgo-pipeline-cache-version) when
+	// VersionPrefix is set, reclaiming disk space after shader or application upgrades.
 	PruneObsoleteVersions bool
 }
 
@@ -117,10 +117,10 @@ func AttachPipelineCacheWithOptions(cx *core.Scope, dev *gpu.Device, dir string,
 }
 
 // PrunePipelineCache enforces opts.MaxDiskBytes (LRU oldest-first eviction by
-// file mtime) and opts.PruneObsoleteVersions (removing sibling version
-// subdirectories when opts.VersionPrefix is set) on the persistent pipeline
-// cache directory rooted at dir. In-flight temporary files (".tmp" or dot-prefixed
-// temp files) are never deleted or corrupted.
+// file mtime) and opts.PruneObsoleteVersions (removing cache-managed sibling
+// version subdirectories when opts.VersionPrefix is set) on the persistent
+// pipeline cache directory rooted at dir. In-flight temporary files (".tmp" or
+// dot-prefixed temp files) are never deleted or corrupted.
 func PrunePipelineCache(dir string, opts PipelineCacheOptions) (PipelineCachePruneStats, error) {
 	prefix, err := validatePipelineCacheOptions(opts)
 	if err != nil {
@@ -144,7 +144,7 @@ func PrunePipelineCache(dir string, opts PipelineCacheOptions) (PipelineCachePru
 	}
 	dirStats, err := prunePipelineCacheDir(targetDir, opts.MaxDiskBytes)
 	if err != nil {
-		return PipelineCachePruneStats{}, err
+		return dirStats, err
 	}
 	dirStats.RemovedVersions = stats.RemovedVersions
 	return dirStats, nil
@@ -157,26 +157,49 @@ func validatePipelineCacheOptions(opts PipelineCacheOptions) (string, error) {
 	if opts.VersionPrefix == "" {
 		return "", nil
 	}
-	raw := opts.VersionPrefix
+	if err := validatePipelineVersionToken(opts.VersionPrefix); err != nil {
+		return "", fmt.Errorf("%w: VersionPrefix %q %s", ErrInvalidPipelineCache, opts.VersionPrefix, err)
+	}
+	return opts.VersionPrefix, nil
+}
+
+// validatePipelineVersionToken enforces a safe, cross-platform version identifier
+// shared by PipelineManifest.AppKey and PipelineCacheOptions.VersionPrefix.
+func validatePipelineVersionToken(raw string) error {
+	if len(raw) > 128 {
+		return errors.New("exceeds 128 characters")
+	}
 	if strings.Contains(raw, "..") || strings.ContainsAny(raw, `/\`) || strings.ContainsRune(raw, 0) {
-		return "", fmt.Errorf("%w: VersionPrefix %q must not contain path separators or traversal", ErrInvalidPipelineCache, raw)
+		return errors.New("must not contain path separators or traversal")
 	}
-	if strings.HasPrefix(raw, ".") {
-		return "", fmt.Errorf("%w: VersionPrefix %q must not start with '.'", ErrInvalidPipelineCache, raw)
+	if strings.HasPrefix(raw, ".") || strings.HasSuffix(raw, ".") {
+		return errors.New("must not start or end with '.'")
 	}
-	var b strings.Builder
 	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
-			b.WriteRune(r)
-		} else {
-			return "", fmt.Errorf("%w: VersionPrefix %q contains unsupported character %q (allowed: A-Z, a-z, 0-9, '.', '_', '-')", ErrInvalidPipelineCache, raw, r)
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' || r == '+' {
+			continue
 		}
+		return fmt.Errorf("contains unsupported character %q (allowed: A-Z, a-z, 0-9, '.', '_', '-', '+')", r)
 	}
-	sanitized := b.String()
-	if sanitized == "" || sanitized == "." || sanitized == ".." || len(sanitized) > 128 {
-		return "", fmt.Errorf("%w: VersionPrefix %q is invalid", ErrInvalidPipelineCache, raw)
+	if isWindowsReservedName(raw) {
+		return errors.New("uses a reserved Windows device name")
 	}
-	return sanitized, nil
+	return nil
+}
+
+func isWindowsReservedName(name string) bool {
+	base := name
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
 }
 
 type cacheEntryFile struct {
@@ -284,7 +307,14 @@ func prunePipelineCacheDir(dir string, maxDiskBytes int64) (PipelineCachePruneSt
 			break
 		}
 		for _, f := range g.files {
-			if err := os.Remove(filepath.Join(dir, f.name)); err != nil && !os.IsNotExist(err) {
+			err := os.Remove(filepath.Join(dir, f.name))
+			if err != nil {
+				if os.IsNotExist(err) {
+					remaining -= f.size
+					stats.KeptFiles--
+					continue
+				}
+				stats.TotalBytesAfter = max(remaining, 0)
 				return stats, fmt.Errorf("render3d: evict pipeline cache entry %q: %w", f.name, err)
 			}
 			remaining -= f.size
@@ -326,30 +356,12 @@ func pruneObsoleteVersionDirs(baseDir, activePrefix string) (int, error) {
 	return removed, nil
 }
 
+// isManagedPipelineVersionDir strictly requires the cache-version marker file
+// written by AttachPipelineCacheWithOptions so unrelated directories holding
+// JSON or binary files (for example saves/ or config/) are never removed.
 func isManagedPipelineVersionDir(dir string) bool {
-	if _, err := os.Stat(filepath.Join(dir, pipelineCacheVersionMarker)); err == nil {
-		return true
-	}
-	des, err := os.ReadDir(dir)
-	if err != nil || len(des) == 0 {
-		return false
-	}
-	hasCacheFile := false
-	for _, de := range des {
-		if de.IsDir() {
-			return false
-		}
-		name := de.Name()
-		if isPipelineCacheTempName(name) {
-			return false
-		}
-		if _, ok := cacheEntryKey(name); ok {
-			hasCacheFile = true
-			continue
-		}
-		return false
-	}
-	return hasCacheFile
+	info, err := os.Stat(filepath.Join(dir, pipelineCacheVersionMarker))
+	return err == nil && !info.IsDir()
 }
 
 func writePipelineCacheMarker(dir, prefix string) error {
@@ -360,6 +372,16 @@ func writePipelineCacheMarker(dir, prefix string) error {
 	}
 	tmpPath := tmp.Name()
 	if _, err := tmp.WriteString(prefix + "\n"); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		return err

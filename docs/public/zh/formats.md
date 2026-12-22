@@ -1579,6 +1579,44 @@ edges:
     toSocket: albedo
 ```
 
+<!-- format: render3d#pipelines -->
+### 管线变体清单
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| `*.pipelines.yaml`，如 `scenes/level.pipelines.yaml` | `version: 1` | `render3d.ParsePipelineManifest`、`render3d.EncodePipelineManifest`、`render3d.LoadPipelineManifest`、`render3d.LoadPipelineManifestFS`、`render3d.SavePipelineManifest`；由 `scenemodel.DerivePipelineManifest` / `game assets pipelines` 推导，由 `scenemodel.Renderer.NewPrewarmer` 预热 | [render3d](render3d.md#持久化管线缓存与按帧预热)；Schema 为 `https://nsgo.games/schemas/pipelines.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/pipelines.v1.json
+version: 1
+appKey: 1.0.0+build42
+variants:
+  - kind: mesh
+    shading: lit
+    vertexAttributes:
+      - tangents
+    blend: opaque
+    cull: back
+    frontFace: ccw
+    depthWrite: true
+    depthCompare: less
+    sampleCount: 1
+    colorFormat: RGBA8Unorm
+    depthFormat: Depth24Plus
+  - kind: transmission
+    shading: lit
+    materialFeatures:
+      - transmission
+    blend: opaque
+    cull: back
+    frontFace: ccw
+    depthWrite: true
+    depthCompare: less
+    sampleCount: 1
+    colorFormat: RGBA8Unorm
+    depthFormat: Depth24Plus
+```
+
 <!-- format: tilemap#tileset -->
 ### 图块集
 

@@ -6,6 +6,8 @@ import (
 	"image/color"
 	"image/png"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 	"golang.org/x/image/font/gofont/goregular"
 )
 
@@ -541,5 +544,301 @@ func TestDerivePipelineManifestCoversStandaloneMaterialsAndEmptyPrewarmer(t *tes
 	closedPW := r.NewPrewarmer(m)
 	if !closedPW.Done() || closedPW.Err() == nil {
 		t.Fatalf("closed renderer prewarmer should fail immediately: Done=%v Err=%v", closedPW.Done(), closedPW.Err())
+	}
+	if closedPW.Progress() != 0 {
+		t.Fatalf("errored prewarmer Progress() = %v, want 0", closedPW.Progress())
+	}
+}
+
+func TestPipelinePrewarmerScopeIsolationInsideReactiveEffect(t *testing.T) {
+	beforeRes := len(render3d.Resources())
+
+	fsys := prewarmTestAssetsFS(t)
+	assets := scenemodel.NewAssets(fsys)
+	baseDoc := prewarmBaseSceneDoc(t)
+	prefabDoc := prewarmDynamicPrefabDoc(t)
+	emitters := makePrewarmTestEmitters()
+
+	manifest := scenemodel.DerivePipelineManifest(
+		[]*sceneformat.SceneDoc{baseDoc},
+		[]*sceneformat.SceneDoc{prefabDoc},
+		nil,
+		scenemodel.PipelineDeriveOptions{
+			AppKey:      "effect-v1",
+			Assets:      assets,
+			Emitters:    emitters,
+			IncludeSSAO: true,
+		},
+	)
+
+	const width, height = 64, 48
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	cache := gpu.NewMemoryPipelineCache()
+	dev.SetPipelineCache(cache)
+
+	baseBuilt, err := scenemodel.Build(baseDoc, scene3d.NewNode("root"), assets)
+	if err != nil {
+		t.Fatalf("Build base: %v", err)
+	}
+
+	var (
+		outerScope *core.Scope
+		tick       *core.Signal[int]
+		r          *scenemodel.Renderer
+		pw         *scenemodel.PipelinePrewarmer
+		effectErr  error
+	)
+
+	_ = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		outerScope = cx.Child()
+		var err error
+		r, err = scenemodel.NewRenderer(outerScope, dev, baseBuilt, scenemodel.RendererOptions{
+			DepthFormat: gpu.FormatDepth24Plus,
+		})
+		if err != nil {
+			effectErr = err
+			return core.View{}
+		}
+		r.SetViewport(width, height)
+		pw = r.NewPrewarmer(manifest)
+		tick = core.NewSignal(cx, 0)
+		cx.Effect(func() {
+			_ = tick.Get()
+			if effectErr != nil || pw.Done() {
+				return
+			}
+			// Step one variant per reactive Effect run so each subsequent tick
+			// disposes the previous Effect computation scope.
+			pw.Step(time.Nanosecond)
+			if err := pw.Err(); err != nil {
+				effectErr = err
+			}
+		})
+		return core.View{}
+	})
+
+	if effectErr != nil {
+		t.Fatalf("initial effect setup failed: %v", effectErr)
+	}
+	step := 1
+	for !pw.Done() {
+		tick.Set(step)
+		step++
+		if effectErr != nil {
+			t.Fatalf("effect step %d failed: %v", step, effectErr)
+		}
+	}
+	// Trigger two more Effect re-runs after warmup completes to dispose the
+	// last warming Effect computation scope.
+	tick.Set(step)
+	tick.Set(step + 1)
+
+	statsAfterWarmup := cache.CacheStats()
+	prefabBuilt, err := scenemodel.Build(prefabDoc, scene3d.NewNode("wave"), assets)
+	if err != nil {
+		t.Fatalf("Build prefab: %v", err)
+	}
+	if _, err := r.Add(prefabBuilt); err != nil {
+		t.Fatalf("Renderer.Add: %v", err)
+	}
+	r.SetParticles3D(emitters...)
+	cam, _ := baseBuilt.ActiveCamera(float32(width) / float32(height))
+	renderOneFrame(t, dev, r, cam, width, height)
+
+	if afterDraw := cache.CacheStats(); afterDraw.Compilations != statsAfterWarmup.Compilations {
+		t.Fatalf("pipelines prewarmed inside Effect were invalidated across re-runs: compiled %d new pipelines (after warmup=%+v, after draw=%+v)",
+			afterDraw.Compilations-statsAfterWarmup.Compilations, statsAfterWarmup, afterDraw)
+	}
+
+	// Disposing outerScope must close Renderer cleanly and reject subsequent prewarming.
+	outerScope.Dispose()
+	disposedPW := r.NewPrewarmer(manifest)
+	if !disposedPW.Done() || disposedPW.Err() == nil || disposedPW.Progress() != 0 {
+		t.Fatalf("disposed scope NewPrewarmer = Done:%v Err:%v Progress:%v, want Done:true Err!=nil Progress:0",
+			disposedPW.Done(), disposedPW.Err(), disposedPW.Progress())
+	}
+	if after := render3d.Resources(); len(after) != beforeRes {
+		var labels []string
+		for _, res := range after {
+			labels = append(labels, string(res.Kind)+":"+res.Label)
+		}
+		t.Fatalf("render3d.Resources() count = %d after outerScope.Dispose(), want %d (remaining=%v)", len(after), beforeRes, labels)
+	}
+}
+
+func TestNewPrewarmerValidatesEmptyInvalidManifests(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	_, built := buildLevel(t)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	cases := []struct {
+		name     string
+		manifest *render3d.PipelineManifest
+	}{
+		{
+			name:     "version zero empty",
+			manifest: &render3d.PipelineManifest{Version: 0},
+		},
+		{
+			name:     "unsupported version empty",
+			manifest: &render3d.PipelineManifest{Version: 99},
+		},
+		{
+			name:     "invalid appKey empty",
+			manifest: &render3d.PipelineManifest{Version: render3d.PipelineManifestVersion, AppKey: "../escape"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pw := r.NewPrewarmer(tc.manifest)
+			if !pw.Done() || pw.Err() == nil || pw.Progress() != 0 {
+				t.Fatalf("NewPrewarmer(%s) = Done:%v Err:%v Progress:%v, want Done:true Err!=nil Progress:0",
+					tc.name, pw.Done(), pw.Err(), pw.Progress())
+			}
+		})
+	}
+}
+
+func TestPipelinePrewarmerRejectsWireframeAndRecordsParticleBillboardShading(t *testing.T) {
+	fsys := prewarmTestAssetsFS(t)
+	assets := scenemodel.NewAssets(fsys)
+	baseDoc := prewarmBaseSceneDoc(t)
+	prefabDoc := prewarmDynamicPrefabDoc(t)
+	emitters := makePrewarmTestEmitters()
+
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	baseBuilt, err := scenemodel.Build(baseDoc, scene3d.NewNode("root"), assets)
+	if err != nil {
+		t.Fatalf("Build base: %v", err)
+	}
+	r, err := scenemodel.NewRenderer(nil, dev, baseBuilt, scenemodel.RendererOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(32, 32)
+
+	// Wireframe shading is not supported by scenemodel.Renderer and must fail explicitly.
+	wf := render3d.NewPipelineManifest()
+	wf.Add(render3d.PipelineVariant{Kind: render3d.PipelineKindMesh, Shading: "wireframe"})
+	pw := r.NewPrewarmer(wf)
+	pw.Step(10 * time.Millisecond)
+	if pw.Err() == nil || !strings.Contains(pw.Err().Error(), "wireframe") {
+		t.Fatalf("wireframe Prewarmer.Err() = %v, want explicit wireframe error", pw.Err())
+	}
+
+	// Recorded particle and billboard variants must include Shading ("lit").
+	_ = r.RecordPipelineManifest()
+	prefabBuilt, err := scenemodel.Build(prefabDoc, scene3d.NewNode("wave"), assets)
+	if err != nil {
+		t.Fatalf("Build prefab: %v", err)
+	}
+	if _, err := r.Add(prefabBuilt); err != nil {
+		t.Fatalf("Renderer.Add: %v", err)
+	}
+	r.SetParticles3D(emitters...)
+	cam, _ := baseBuilt.ActiveCamera(1)
+	renderOneFrame(t, dev, r, cam, 32, 32)
+
+	recorded := r.PipelineManifest()
+	var sawParticle, sawBillboard bool
+	for _, v := range recorded.Variants {
+		if v.Kind == render3d.PipelineKindParticle {
+			sawParticle = true
+			if v.Shading == "" {
+				t.Fatalf("recorded particle variant missing Shading: %+v", v)
+			}
+		}
+		if v.Kind == render3d.PipelineKindBillboard {
+			sawBillboard = true
+			if v.Shading == "" {
+				t.Fatalf("recorded billboard variant missing Shading: %+v", v)
+			}
+		}
+	}
+	if !sawParticle || !sawBillboard {
+		t.Fatalf("expected recorded particle and billboard variants: particle=%v billboard=%v", sawParticle, sawBillboard)
+	}
+}
+
+func TestDerivePipelineManifestHierarchyMirroredOverridesAndParticles(t *testing.T) {
+	assets := scenemodel.NewAssets(prewarmTestAssetsFS(t))
+	doc, err := sceneformat.Parse([]byte(`version: 4
+name: HierarchyScene
+layers:
+  - name: world
+    objects:
+      - id: hip
+        y: 1
+      - id: knee
+        y: 0.5
+      - id: mirrored-parent
+        scaleX: -1
+        children:
+          - id: child-box
+            mesh: box
+            material: materials/opaque.material.yaml
+      - id: skinned-banner
+        mesh: capsule
+        material: materials/unlit.material.yaml
+        skin:
+          joints: [hip, knee]
+      - id: prop-instance
+        scene: prefabs/prop.prefab.yaml
+        overrides:
+          glass_part:
+            material: materials/glass.material.yaml
+            scaleX: -1
+`))
+	if err != nil {
+		t.Fatalf("parse hierarchy scene: %v", err)
+	}
+
+	m := scenemodel.DerivePipelineManifest([]*sceneformat.SceneDoc{doc}, nil, nil, scenemodel.PipelineDeriveOptions{
+		Assets: assets,
+		ParticleConfigs: []particles.Emitter3DConfig{{
+			Blend: particles.BlendAdditive,
+			DrawPasses: []particles.DrawPass3D{{
+				Kind:     particles.DrawPass3DQuad,
+				Material: "textures/spark.png",
+			}},
+		}},
+	})
+
+	var (
+		hasChildMirroredMesh     bool
+		hasDoubleSidedSkinShadow bool
+		hasOverrideTransmission  bool
+		hasTexturedQuadParticle  bool
+	)
+	for _, v := range m.Variants {
+		if v.Kind == render3d.PipelineKindMesh && v.FrontFace == "cw" {
+			hasChildMirroredMesh = true
+		}
+		if v.Kind == render3d.PipelineKindShadow && v.Cull == "none" && slices.Contains(v.VertexAttributes, "skinned") {
+			hasDoubleSidedSkinShadow = true
+		}
+		if v.Kind == render3d.PipelineKindTransmission && v.FrontFace == "cw" {
+			hasOverrideTransmission = true
+		}
+		if v.Kind == render3d.PipelineKindParticle && v.Blend == "additive" && slices.Contains(v.MaterialFeatures, "textured") {
+			hasTexturedQuadParticle = true
+		}
+	}
+	if !hasChildMirroredMesh || !hasDoubleSidedSkinShadow || !hasOverrideTransmission || !hasTexturedQuadParticle {
+		t.Fatalf("missing expected derived variants: childMirrored=%v doubleSidedSkinShadow=%v overrideTrans=%v texturedQuadParticle=%v (variants=%+v)",
+			hasChildMirroredMesh, hasDoubleSidedSkinShadow, hasOverrideTransmission, hasTexturedQuadParticle, m.Variants)
 	}
 }

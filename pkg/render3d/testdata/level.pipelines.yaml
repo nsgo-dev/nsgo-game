@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/pipelines.v1.json
+version: 1
+appKey: 1.0.0+build42
+variants:
+  - kind: billboard
+    shading: lit
+    materialFeatures:
+      - alpha_blend
+      - double_sided
+      - text
+    blend: alpha
+    cull: none
+    frontFace: ccw
+    depthWrite: false
+    depthCompare: less
+    sampleCount: 1
+    colorFormat: RGBA8Unorm
+    depthFormat: Depth24Plus
+  - kind: mesh
+    shading: lit
+    vertexAttributes:
+      - tangents
+    blend: opaque
+    cull: back
+    frontFace: ccw
+    depthWrite: true
+    depthCompare: less
+    sampleCount: 1
+    colorFormat: RGBA8Unorm
+    depthFormat: Depth24Plus
+  - kind: particle
+    shading: lit
+    materialFeatures:
+      - flipbook
+      - textured
+    blend: additive
+    cull: none
+    frontFace: ccw
+    depthWrite: false
+    depthCompare: less_equal
+    sampleCount: 1
+    colorFormat: RGBA8Unorm
+    depthFormat: Depth24Plus
+  - kind: transmission
+    shading: lit
+    materialFeatures:
+      - transmission
+    blend: opaque
+    cull: back
+    frontFace: ccw
+    depthWrite: true
+    depthCompare: less
+    sampleCount: 1
+    colorFormat: RGBA8Unorm
+    depthFormat: Depth24Plus

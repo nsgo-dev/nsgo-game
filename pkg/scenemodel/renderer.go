@@ -1197,6 +1197,7 @@ type Renderer struct {
 	transCopyLayout *gpu.BindGroupLayout
 	transCopySamp   *gpu.Sampler
 	transCopyPipe   *gpu.Pipeline
+	transCopyFmt    gpu.TextureFormat
 	transCopyGroup  *gpu.BindGroup
 	transCopySrc    *gpu.Texture
 	// transPrepass is RecordTransmissionBackground's target and transFrameBG the background Draw samples this frame, nil until RecordScene, CaptureFrame or RecordTransmissionBackground records one.
@@ -1367,6 +1368,7 @@ type Renderer struct {
 
 	recordingManifest bool
 	recordedManifest  *render3d.PipelineManifest
+	recordedKeys      map[string]struct{}
 }
 
 type gpuDebugGroupTarget interface {
@@ -1452,59 +1454,69 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 		opts.SampleCount = 1
 	}
 	r := &Renderer{built: b, dev: dev, cx: cx, opts: opts, callerColorFormat: opts.ColorFormat, callerSampleCount: opts.SampleCount, uploader: opts.Uploader}
-	// Keep a cache the game attached (render3d.AttachPipelineCache or its own), so several renderers share one cache instead of each reloading the directory and replacing the last.
-	cache := dev.PipelineCache()
-	if cache == nil {
-		var err error
-		if cache, err = render3d.AttachPipelineCache(cx, dev); err != nil {
-			return nil, fmt.Errorf("scenemodel: pipeline cache: %w", err)
+	var initErr error
+	runInScope(cx, func() {
+		// Keep a cache the game attached (render3d.AttachPipelineCache or its own), so several renderers share one cache instead of each reloading the directory and replacing the last.
+		cache := dev.PipelineCache()
+		if cache == nil {
+			var err error
+			if cache, err = render3d.AttachPipelineCache(cx, dev); err != nil {
+				initErr = fmt.Errorf("scenemodel: pipeline cache: %w", err)
+				return
+			}
 		}
-	}
-	r.pipelineCache = cache
-	if (b.Environment.HasBloom || b.Environment.HasAutoExposure) && !opts.LinearOutput {
-		label := opts.Label
-		if label == "" {
-			label = "scenemodel"
+		r.pipelineCache = cache
+		if (b.Environment.HasBloom || b.Environment.HasAutoExposure) && !opts.LinearOutput {
+			label := opts.Label
+			if label == "" {
+				label = "scenemodel"
+			}
+			w, h := dev.SurfaceSize()
+			if w <= 0 || h <= 0 {
+				w, h = 1280, 720
+			}
+			post, err := NewPostTarget(nil, dev, b, PostTargetOptions{
+				Label:        label + ".post",
+				Width:        w,
+				Height:       h,
+				SampleCount:  opts.SampleCount,
+				TargetFormat: opts.ColorFormat,
+				DepthFormat:  opts.DepthFormat,
+				Retained:     opts.Retained,
+			})
+			if err != nil {
+				_ = r.Close()
+				initErr = err
+				return
+			}
+			r.bloomPost = post
+			r.opts.ColorFormat = post.ColorFormat()
+			r.opts.DepthFormat = post.DepthFormat()
+			r.opts.SampleCount = post.SampleCount()
+			r.opts.LinearOutput = true
+			opts = r.opts
 		}
-		w, h := dev.SurfaceSize()
-		if w <= 0 || h <= 0 {
-			w, h = 1280, 720
-		}
-		post, err := NewPostTarget(nil, dev, b, PostTargetOptions{
-			Label:        label + ".post",
-			Width:        w,
-			Height:       h,
-			SampleCount:  opts.SampleCount,
-			TargetFormat: opts.ColorFormat,
-			DepthFormat:  opts.DepthFormat,
-			Retained:     opts.Retained,
-		})
-		if err != nil {
+		if err := r.setup(opts); err != nil {
 			_ = r.Close()
-			return nil, err
+			initErr = err
+			return
 		}
-		r.bloomPost = post
-		r.opts.ColorFormat = post.ColorFormat()
-		r.opts.DepthFormat = post.DepthFormat()
-		r.opts.SampleCount = post.SampleCount()
-		r.opts.LinearOutput = true
-		opts = r.opts
-	}
-	if err := r.setup(opts); err != nil {
-		_ = r.Close()
-		return nil, err
-	}
-	if opts.PrecompileUnlit {
-		if err := r.createPipelines(ShadingUnlit, 0); err != nil {
-			_ = r.Close()
-			return nil, fmt.Errorf("scenemodel: precompile unlit pipelines: %w", err)
+		if opts.PrecompileUnlit {
+			if err := r.createPipelines(ShadingUnlit, 0); err != nil {
+				_ = r.Close()
+				initErr = fmt.Errorf("scenemodel: precompile unlit pipelines: %w", err)
+				return
+			}
 		}
-	}
-	// Register a single scope cleanup for the entire renderer so dynamic Add/Remove cycles never accumulate dead closures on cx.
-	if cx != nil {
-		cx.Cleanup(func() {
-			_ = r.Close()
-		})
+		// Register a single scope cleanup for the entire renderer inside cx.Run so dynamic Add/Remove cycles never accumulate dead closures and cleanup always attaches to cx rather than an enclosing transient scope.
+		if cx != nil {
+			cx.Cleanup(func() {
+				_ = r.Close()
+			})
+		}
+	})
+	if initErr != nil {
+		return nil, initErr
 	}
 	return r, nil
 }
@@ -3714,6 +3726,34 @@ func (r *Renderer) ensureColoredPipelineGroups(s Shading, groups uint16) error {
 	return nil
 }
 
+// ensureBaseShadingPipelines ensures group 0's base pipelines (and terrain/foliage
+// pipelines) for shading s exist, rolling back any partial allocations on failure.
+func (r *Renderer) ensureBaseShadingPipelines(s Shading) error {
+	if r.pipes[s][0] != nil {
+		return nil
+	}
+	if err := r.createPipelines(s, 0); err != nil {
+		for id, p := range r.pipes[s] {
+			if p != nil {
+				_ = p.Close()
+				r.pipes[s][id] = nil
+			}
+		}
+		if r.terrainPipes[s] != nil {
+			_ = r.terrainPipes[s].Close()
+			r.terrainPipes[s] = nil
+		}
+		for id, p := range r.foliagePipes[s] {
+			if p != nil {
+				_ = p.Close()
+				r.foliagePipes[s][id] = nil
+			}
+		}
+		return err
+	}
+	return nil
+}
+
 // SetShading makes Draw shade the parts with s from the next frame on. The first change to a shading other than ShadingLit creates its pipelines, under the scope given to NewRenderer, and returns an error when they cannot be created, leaving the shading as it was; so does an unknown Shading or a closed renderer.
 func (r *Renderer) SetShading(s Shading) error {
 	if r == nil || r.cam == nil {
@@ -3722,26 +3762,8 @@ func (r *Renderer) SetShading(s Shading) error {
 	if s >= shadingCount {
 		return fmt.Errorf("scenemodel: unknown shading %d", uint8(s))
 	}
-	if r.pipes[s][0] == nil {
-		if err := r.createPipelines(s, 0); err != nil {
-			for id, p := range r.pipes[s] {
-				if p != nil {
-					_ = p.Close()
-					r.pipes[s][id] = nil
-				}
-			}
-			if r.terrainPipes[s] != nil {
-				_ = r.terrainPipes[s].Close()
-				r.terrainPipes[s] = nil
-			}
-			for id, p := range r.foliagePipes[s] {
-				if p != nil {
-					_ = p.Close()
-					r.foliagePipes[s][id] = nil
-				}
-			}
-			return err
-		}
+	if err := r.ensureBaseShadingPipelines(s); err != nil {
+		return err
 	}
 	// The last plan may hold parts of other pipeline groups, which Draw records with s before the next Prepare.
 	if err := r.ensurePipelineGroups(s, r.pipeGroups); err != nil {

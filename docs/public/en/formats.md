@@ -1579,6 +1579,44 @@ edges:
     toSocket: albedo
 ```
 
+<!-- format: render3d#pipelines -->
+### Pipeline variant manifests
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `*.pipelines.yaml`, such as `scenes/level.pipelines.yaml` | `version: 1` | `render3d.ParsePipelineManifest`, `render3d.EncodePipelineManifest`, `render3d.LoadPipelineManifest`, `render3d.LoadPipelineManifestFS`, `render3d.SavePipelineManifest`; derived by `scenemodel.DerivePipelineManifest` / `game assets pipelines` and pre-warmed by `scenemodel.Renderer.NewPrewarmer` | [render3d](render3d.md#persistent-pipeline-cache-and-pre-warming); schema `https://nsgo.games/schemas/pipelines.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/pipelines.v1.json
+version: 1
+appKey: 1.0.0+build42
+variants:
+  - kind: mesh
+    shading: lit
+    vertexAttributes:
+      - tangents
+    blend: opaque
+    cull: back
+    frontFace: ccw
+    depthWrite: true
+    depthCompare: less
+    sampleCount: 1
+    colorFormat: RGBA8Unorm
+    depthFormat: Depth24Plus
+  - kind: transmission
+    shading: lit
+    materialFeatures:
+      - transmission
+    blend: opaque
+    cull: back
+    frontFace: ccw
+    depthWrite: true
+    depthCompare: less
+    sampleCount: 1
+    colorFormat: RGBA8Unorm
+    depthFormat: Depth24Plus
+```
+
 <!-- format: tilemap#tileset -->
 ### Tileset
 
