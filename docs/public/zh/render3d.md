@@ -2009,3 +2009,41 @@ if err == nil {
 - **纯 Go 八面体烘焙器（`BakeImpostor`、`BakeImpostorMesh`）**：支持半球八面体（`ImpostorHemiOctahedral`，上半球 `y >= 0`）与全球八面体（`ImpostorFullOctahedral`，整球）的 `GridSize x GridSize` 视角网格，紧贴模型局部包围球输出 sRGB `Albedo`（每个视角单元内部执行 RGB 边缘膨胀以避免双线性采样暗边）、线性 `NormalDepth`（RGB 存储对象空间单位法线，A 存储线性正交深度）以及线性 `Material`（粗糙度、金属度、环境光遮蔽）。`OctahedralEncode`、`OctahedralDecode`、`OctahedralBarycentric` 与 `OctahedralViewBasis` 与运行时 WGSL 数学完全一致。
 - **实例化 WGSL 渲染器（`GPUImpostorAtlas`、`ImpostorRenderer`、`ImpostorWGSL`）**：每个图集批次仅通过 1 次 `DrawIndexedInstanced` 即可绘制上万个实例。片元着色器将实例局部视线方向映射到最近的 3 个八面体网格视角，按每个视角存储的深度执行视差 UV 偏移，融合 3 个视角的反照率、覆盖度、法线与 PBR 材质参数，叠加最多 4 盏平行光、环境/半球/IBL 光照与场景 `Fog`，并支持互补 4x4 Bayer 抖动过渡（`Fade` + `DitherInvert`）实现无孔洞 LOD 交叉淡入淡出。动态偏移帧 uniform 环形缓冲与延迟回收机制确保同一编码器内的多相机绘制与实例缓冲动态扩容互不干扰，且在 `Close()` 或 `*core.Scope` 销毁时零 `Resources()` 泄漏。
 - **LOD 层级选择（`LODGroup`、`ImpostorLODTier`）**：将有序 `LODLevel` 列表与可选的远景 `ImpostorLODTier`（`StartDistance`、`CrossFadeWidth`、`MaxDistance`、`FadeOutWidth`、`MaxScreenRatio`）组合，`LODGroup.Select` 统一解析近景三维网格、互补 Bayer 交叉淡入淡出权重与纯替身距离区间。
+
+## 声明式着色器节点图（`ShaderGraph`、`NodeMaterial`）
+
+`ShaderGraph`（`NewShaderGraph`、`ParseShaderGraph`、`EncodeShaderGraph`、`LoadShaderGraphFS`）支持以纯 Go 或带版本的 `*.shadergraph.yaml`（`ShaderGraphVersion = 1`，Schema `https://nsgo.games/schemas/shadergraph.v1.json`）构建强类型 PBR（`ShaderOutputPBR`）与无光照（`ShaderOutputUnlit`）材质图，并确定性地编译为可移植 WGSL 供 `NodeMaterial` 渲染：
+
+```go
+g := render3d.NewShaderGraph("snow-sway", render3d.ShaderOutputPBR)
+g.AddParam(render3d.ShaderParam{Name: "rockColor", Type: render3d.SocketVec3, Default: render3d.ShaderFloatList{0.18, 0.14, 0.1}})
+g.AddParam(render3d.ShaderParam{Name: "snowColor", Type: render3d.SocketVec3, Default: render3d.ShaderFloatList{0.92, 0.95, 1}})
+g.AddNode(render3d.ShaderNode{ID: "wpos", Kind: render3d.NodeWorldPosition})
+g.AddNode(render3d.ShaderNode{ID: "split", Kind: render3d.NodeSplit})
+g.AddNode(render3d.ShaderNode{ID: "mask", Kind: render3d.NodeSmoothstep, Inputs: map[string]render3d.ShaderFloatList{"edge0": {0}, "edge1": {0.4}}})
+g.AddNode(render3d.ShaderNode{ID: "rock", Kind: render3d.NodeParam, Param: "rockColor"})
+g.AddNode(render3d.ShaderNode{ID: "snow", Kind: render3d.NodeParam, Param: "snowColor"})
+g.AddNode(render3d.ShaderNode{ID: "mix", Kind: render3d.NodeMix})
+g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputPBR})
+g.Connect("wpos", "out", "split", "in").
+	Connect("split", "y", "mask", "x").
+	Connect("rock", "out", "mix", "a").
+	Connect("snow", "out", "mix", "b").
+	Connect("mask", "out", "mix", "t").
+	Connect("mix", "out", "out", "albedo")
+
+nodeMat, err := render3d.NewNodeMaterial(cx, dev, g, render3d.NodeMaterialOptions{
+	CameraLayout: camBuf.Layout(),
+	DepthFormat:  gpu.FormatDepth24Plus,
+})
+if err == nil {
+	defer func() { _ = nodeMat.Close() }()
+	_ = nodeMat.SetTime(0.5)
+	_ = nodeMat.SetParam("snowColor", math3d.Vec3{X: 0.95, Y: 0.97, Z: 1})
+	_ = nodeMat.UpdateUniforms(dev)
+}
+```
+
+- **强类型端口与节点原语**：支持 9 种端口类型（`SocketFloat`、`SocketVec2`、`SocketVec3`、`SocketVec4`、`SocketColor`、`SocketBool`、`SocketTexture2D`、`SocketSampler`、`SocketMat4`）、运行时参数（`NodeParam`）、场景/几何内置输入（`NodeTime`、`NodeWorldPosition`、`NodeViewPosition`、`NodeWorldNormal`、`NodeViewNormal`、`NodeUV`、`NodeVertexColor`、`NodeCameraPosition`、`NodeViewDirection`、`NodeFrontFacing`）、数学与三角函数（`NodeAdd`..`NodeAtan2`、`NodeMix`/`NodeLerp`、`NodeRemap`）、向量与矩阵运算（`NodeSplit`、`NodeCombine`、`NodeSwizzle`、`NodeDot`、`NodeCross`、`NodeLength`、`NodeDistance`、`NodeNormalize`、`NodeReflect`、`NodeTransformPoint`、`NodeTransformDir`）、过程着色与纹理采样（`NodeFresnel`、`NodeNoise2D` 值/梯度/Simplex、`NodeNoise3D` 值/梯度、`NodeFBM`、`NodeSampleTexture2D`、`NodeTriplanarSample`、`NodeUVTransform`、`NodeSelect`/`NodeBranch`、`NodeCompare`），以及 PBR（`albedo`/`baseColor`、`metallic`、`roughness`、`normal`、`emissive`、`opacity`、`clearcoat`、`clearcoatRoughness`、`ao`、`vertexOffset`）或无光照（`color`、`opacity`、`vertexOffset`）输出。
+- **静态校验与确定性 WGSL 编译**：`Validate` 与 `CompileWithOptions` 在触碰 GPU 管线前先以结构化 `*ShaderGraphError` 拒绝端口类型不匹配、有向环、未知节点类型、缺失或重复节点 ID、悬空或重复输入连线、非有限常量/参数，以及将片元专属节点（`NodeFrontFacing`）接入 `vertexOffset` 的非法阶段用法。Uniform 按对齐降序与名称升序做确定性 std140 排布（`Vec3` 按 `vec4<f32>` 存储以规避 Metal `float3` 对齐差异），顶点阶段纹理采样自动生成 `textureSampleLevel`，`CompileCheckShaderGraph` 可在无窗口软件设备上验证跨后端管线下沉。
+- **完整 PBR 场景集成与零泄漏生命周期**：`NodeMaterial` 复用 `@group(0)` 的 `CameraBuffer`，在 `@group(1)` 管理自身的 uniform 缓冲、1×1 回退纹理与基于子 `*core.Scope` 的 LRU 绑定组缓存，并在 `@group(2)` 与 `@group(3)` 按需接入最多两个外部场景布局（`LightLayout` / `ClusteredLightSystem`、`ShadowLayout`、`CSMLayout`、`IBLLayout`、`ProbeIBLLayout`、`FogLayout` 或 `DrawLayout`）；同时内置 `SetModelMatrix` 与 `InlineFog`（`SetFog`），让光源、阴影/IBL、雾效与变换可在 4 组绑定限制内共存。通过 `SetParam`、`SetTime` 与 `UpdateUniforms` 更新参数无需重编 WGSL，`Close()` 或所属 `*core.Scope` 销毁时幂等释放全部 `"node_material"` 资源登记。

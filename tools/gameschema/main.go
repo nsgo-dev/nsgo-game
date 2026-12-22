@@ -426,6 +426,13 @@ var formats = []format{
 		version: render3d.LightmapSidecarVersion,
 	},
 	{
+		url:     render3d.ShaderGraphSchemaURL,
+		title:   "NSGo game declarative shader graph (version 1)",
+		typ:     reflect.TypeFor[render3d.ShaderGraph](),
+		pkg:     "render3d",
+		version: render3d.ShaderGraphVersion,
+	},
+	{
 		url:       project.SchemaURLV1,
 		title:     "NSGo game project (version 1)",
 		typ:       reflect.TypeFor[project.FileVersion1](),

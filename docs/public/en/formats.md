@@ -1511,6 +1511,74 @@ objects:
       source: texcoord1
 ```
 
+<!-- format: render3d#shadergraph -->
+### Declarative shader graphs
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `*.shadergraph.yaml`, such as `materials/snow_sway.shadergraph.yaml` | `version: 1` | `render3d.ParseShaderGraph`, `render3d.EncodeShaderGraph`, `render3d.LoadShaderGraphFS`; compiled by `ShaderGraph.Compile` and `render3d.NewNodeMaterial` | [render3d](render3d.md#declarative-shader-graph-shadergraph-nodematerial); schema `https://nsgo.games/schemas/shadergraph.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/shadergraph.v1.json
+version: 1
+name: snow-blend
+outputMode: pbr
+alphaMode: opaque
+vertexOffsetSpace: object
+params:
+  - name: rockColor
+    type: vec3
+    default: [0.18, 0.14, 0.1]
+  - name: snowColor
+    type: vec3
+    default: [0.92, 0.95, 1]
+nodes:
+  - id: wpos
+    kind: worldPosition
+  - id: split_pos
+    kind: split
+  - id: p_rock
+    kind: param
+    param: rockColor
+  - id: p_snow
+    kind: param
+    param: snowColor
+  - id: snow_mask
+    kind: smoothstep
+    inputs:
+      edge0: [0]
+      edge1: [0.4]
+  - id: albedo_mix
+    kind: mix
+  - id: out
+    kind: outputPBR
+edges:
+  - fromNode: wpos
+    fromSocket: out
+    toNode: split_pos
+    toSocket: in
+  - fromNode: split_pos
+    fromSocket: "y"
+    toNode: snow_mask
+    toSocket: x
+  - fromNode: p_rock
+    fromSocket: out
+    toNode: albedo_mix
+    toSocket: a
+  - fromNode: p_snow
+    fromSocket: out
+    toNode: albedo_mix
+    toSocket: b
+  - fromNode: snow_mask
+    fromSocket: out
+    toNode: albedo_mix
+    toSocket: t
+  - fromNode: albedo_mix
+    fromSocket: out
+    toNode: out
+    toSocket: albedo
+```
+
 <!-- format: tilemap#tileset -->
 ### Tileset
 

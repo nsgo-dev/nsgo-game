@@ -1,0 +1,166 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/shadergraph.v1.json
+version: 1
+name: snow-sway
+outputMode: pbr
+alphaMode: opaque
+vertexOffsetSpace: object
+params:
+  - name: rockColor
+    type: vec3
+    default: [0.18, 0.14, 0.1]
+  - name: snowColor
+    type: vec3
+    default: [0.92, 0.95, 1]
+  - name: snowStart
+    type: float
+    default: [0]
+  - name: snowEnd
+    type: float
+    default: [0.4]
+  - name: rimColor
+    type: vec3
+    default: [0.3, 0.6, 1]
+  - name: rimStrength
+    type: float
+    default: [0.4]
+    min: 0
+    max: 4
+  - name: swayAmp
+    type: float
+    default: [0.35]
+    min: 0
+    max: 2
+  - name: roughness
+    type: float
+    default: [0.45]
+    min: 0
+    max: 1
+nodes:
+  - id: wpos
+    kind: worldPosition
+  - id: split_pos
+    kind: split
+  - id: p_rock
+    kind: param
+    param: rockColor
+  - id: p_snow
+    kind: param
+    param: snowColor
+  - id: p_start
+    kind: param
+    param: snowStart
+  - id: p_end
+    kind: param
+    param: snowEnd
+  - id: snow_mask
+    kind: smoothstep
+  - id: albedo_mix
+    kind: mix
+  - id: fresnel
+    kind: fresnel
+    inputs:
+      power: [3]
+  - id: p_rim_color
+    kind: param
+    param: rimColor
+  - id: p_rim_str
+    kind: param
+    param: rimStrength
+  - id: rim_scaled
+    kind: mul
+  - id: rim_emissive
+    kind: mul
+  - id: p_rough
+    kind: param
+    param: roughness
+  - id: time
+    kind: time
+  - id: sway_sin
+    kind: sin
+  - id: p_sway_amp
+    kind: param
+    param: swayAmp
+  - id: sway_x
+    kind: mul
+  - id: sway_vec
+    kind: combine
+    outputType: vec3
+  - id: out
+    kind: outputPBR
+edges:
+  - fromNode: wpos
+    fromSocket: out
+    toNode: split_pos
+    toSocket: in
+  - fromNode: p_start
+    fromSocket: out
+    toNode: snow_mask
+    toSocket: edge0
+  - fromNode: p_end
+    fromSocket: out
+    toNode: snow_mask
+    toSocket: edge1
+  - fromNode: split_pos
+    fromSocket: "y"
+    toNode: snow_mask
+    toSocket: x
+  - fromNode: p_rock
+    fromSocket: out
+    toNode: albedo_mix
+    toSocket: a
+  - fromNode: p_snow
+    fromSocket: out
+    toNode: albedo_mix
+    toSocket: b
+  - fromNode: snow_mask
+    fromSocket: out
+    toNode: albedo_mix
+    toSocket: t
+  - fromNode: fresnel
+    fromSocket: out
+    toNode: rim_scaled
+    toSocket: a
+  - fromNode: p_rim_str
+    fromSocket: out
+    toNode: rim_scaled
+    toSocket: b
+  - fromNode: p_rim_color
+    fromSocket: out
+    toNode: rim_emissive
+    toSocket: a
+  - fromNode: rim_scaled
+    fromSocket: out
+    toNode: rim_emissive
+    toSocket: b
+  - fromNode: time
+    fromSocket: out
+    toNode: sway_sin
+    toSocket: in
+  - fromNode: sway_sin
+    fromSocket: out
+    toNode: sway_x
+    toSocket: a
+  - fromNode: p_sway_amp
+    fromSocket: out
+    toNode: sway_x
+    toSocket: b
+  - fromNode: sway_x
+    fromSocket: out
+    toNode: sway_vec
+    toSocket: x
+  - fromNode: albedo_mix
+    fromSocket: out
+    toNode: out
+    toSocket: albedo
+  - fromNode: rim_emissive
+    fromSocket: out
+    toNode: out
+    toSocket: emissive
+  - fromNode: p_rough
+    fromSocket: out
+    toNode: out
+    toSocket: roughness
+  - fromNode: sway_vec
+    fromSocket: out
+    toNode: out
+    toSocket: vertexOffset
