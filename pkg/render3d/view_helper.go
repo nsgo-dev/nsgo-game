@@ -186,8 +186,21 @@ func (vh *ViewHelper) labelFor(axis ViewAxis) string {
 	}
 }
 
+func validViewHelperViewport(vp core.Bounds) bool {
+	return finite(float32(vp.Origin.X)) &&
+		finite(float32(vp.Origin.Y)) &&
+		finite(float32(vp.Size.Width)) &&
+		finite(float32(vp.Size.Height)) &&
+		vp.Size.Width > 0 &&
+		vp.Size.Height > 0
+}
+
 // Bounds returns the helper's corner rectangle in logical points within viewport.
+// Returns a zero [core.Bounds] when vh is nil or viewport is empty or non-finite.
 func (vh *ViewHelper) Bounds(viewport core.Bounds) core.Bounds {
+	if vh == nil || !validViewHelperViewport(viewport) {
+		return core.Bounds{}
+	}
 	size := vh.effectiveSize()
 	margin := vh.effectiveMargin()
 	vx := float32(viewport.Origin.X)
@@ -219,7 +232,7 @@ func (vh *ViewHelper) Bounds(viewport core.Bounds) core.Bounds {
 // SetCameraRotation projects all six axis handles for camRot inside viewport
 // and sorts them back-to-front by view-space depth.
 func (vh *ViewHelper) SetCameraRotation(camRot math3d.Quat, viewport core.Bounds) {
-	if vh == nil || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
+	if vh == nil || !validViewHelperViewport(viewport) {
 		if vh != nil {
 			vh.valid = false
 		}
@@ -238,7 +251,7 @@ func (vh *ViewHelper) SetCameraRotation(camRot math3d.Quat, viewport core.Bounds
 // SetViewMatrix projects all six axis handles using the upper-3x3 rotation of
 // viewMat inside viewport and sorts them back-to-front by view-space depth.
 func (vh *ViewHelper) SetViewMatrix(viewMat math3d.Mat4, viewport core.Bounds) {
-	if vh == nil || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
+	if vh == nil || !validViewHelperViewport(viewport) {
 		if vh != nil {
 			vh.valid = false
 		}
@@ -347,7 +360,10 @@ func (vh *ViewHelper) HitTest(x, y float32) ViewAxis {
 // Draw projects the orientation triad for camRot inside viewport and draws it
 // into d. It updates the cached handle layout for subsequent [ViewHelper.HitTest] calls.
 func (vh *ViewHelper) Draw(d *core.Drawing, camRot math3d.Quat, viewport core.Bounds) {
-	if vh == nil || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
+	if vh == nil || !validViewHelperViewport(viewport) {
+		if vh != nil {
+			vh.valid = false
+		}
 		return
 	}
 	vh.SetCameraRotation(camRot, viewport)
@@ -358,7 +374,10 @@ func (vh *ViewHelper) Draw(d *core.Drawing, camRot math3d.Quat, viewport core.Bo
 // and draws it into d. It updates the cached handle layout for subsequent
 // [ViewHelper.HitTest] calls.
 func (vh *ViewHelper) DrawWithViewMatrix(d *core.Drawing, viewMat math3d.Mat4, viewport core.Bounds) {
-	if vh == nil || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
+	if vh == nil || !validViewHelperViewport(viewport) {
+		if vh != nil {
+			vh.valid = false
+		}
 		return
 	}
 	vh.SetViewMatrix(viewMat, viewport)
@@ -488,11 +507,11 @@ func (vh *ViewHelper) TargetRotation(axis ViewAxis) math3d.Quat {
 }
 
 // StartSnap begins a smooth shortest-path slerp transition from currentQuat to
-// [TargetRotation](axis) over duration seconds. Passing [ViewAxisNone] is a
-// no-op; a non-positive or non-finite duration snaps immediately on the next
-// [ViewHelper.Update] call.
+// [TargetRotation](axis) over duration seconds. Passing [ViewAxisNone] or an
+// out-of-range axis is a no-op; a non-positive or non-finite duration snaps
+// immediately on the next [ViewHelper.Update] call.
 func (vh *ViewHelper) StartSnap(currentQuat math3d.Quat, axis ViewAxis, duration float32) {
-	if vh == nil || axis == ViewAxisNone {
+	if vh == nil || axis <= ViewAxisNone || axis > ViewAxisNegZ {
 		return
 	}
 	start := math3d.QuatIdentity()
@@ -524,7 +543,18 @@ func (vh *ViewHelper) CancelSnap() {
 
 // Update advances an active camera snap transition by dt seconds and returns
 // the interpolated unit camera rotation and whether the animation is still
-// running. When no snap is active, it returns (snapTarget or identity, false).
+// running.
+//
+// On the completion frame (when elapsed time reaches duration, or immediately
+// when duration <= 0), Update returns (snapTarget, false) and clears Animating.
+// Gate camera updates on [ViewHelper.Animating] before calling Update so the
+// final exact target rotation is applied:
+//
+//	if vh.Animating() {
+//		cam.Rot, _ = vh.Update(dt)
+//	}
+//
+// When no snap is active, it returns (snapTarget or identity, false).
 func (vh *ViewHelper) Update(dt float32) (math3d.Quat, bool) {
 	if vh == nil || !vh.animating {
 		if vh != nil && finiteQuat(vh.snapTarget) && vh.snapTarget.LenSq() > 1e-12 {

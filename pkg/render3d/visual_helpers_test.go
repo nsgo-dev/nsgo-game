@@ -1029,3 +1029,528 @@ func TestViewHelperProjectionHitTestTargetOrientationsAndSnap(t *testing.T) {
 		t.Fatalf("ViewHelper SetCameraRotation+HitTest allocs = %.2f, want 0", allocs)
 	}
 }
+
+func TestDebugDrawHelpersAdversarialRegressions(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	col := core.RGB(0x38bdf8)
+
+	t.Run("CameraFrustumOrthoForwardAndReversedZAndSingularAffine", func(t *testing.T) {
+		for _, revZ := range []bool{false, true} {
+			cam := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Y: 0, Z: 10}, 4, 1.5, 1.0, 21.0)
+			cam.Projection.ReversedZ = revZ
+			invVP, ok := cam.ViewProj().Inverse()
+			if !ok {
+				t.Fatalf("revZ=%v: ortho ViewProj not invertible", revZ)
+			}
+			var dd render3d.DebugDraw
+			dd.CameraFrustum(invVP, col)
+			if len(dd.Lines()) != 15 {
+				t.Fatalf("revZ=%v: ortho CameraFrustum line count = %d, want 15", revZ, len(dd.Lines()))
+			}
+			assertAllLinesFinite(t, dd.Lines())
+			// Camera is at Z=10 looking down -Z with near=1, far=21 -> near plane is at Z=9, far plane is at Z=-11.
+			nearZ := dd.Lines()[0].A.Z
+			farZ := dd.Lines()[4].A.Z
+			apexZ := dd.Lines()[14].A.Z
+			if !math3d.ApproxEqual(nearZ, 9, 1e-3) {
+				t.Fatalf("revZ=%v: ortho near plane Z = %v, want 9 (placed on far plane?)", revZ, nearZ)
+			}
+			if !math3d.ApproxEqual(farZ, -11, 1e-3) {
+				t.Fatalf("revZ=%v: ortho far plane Z = %v, want -11", revZ, farZ)
+			}
+			if !math3d.ApproxEqual(apexZ, 9, 1e-3) {
+				t.Fatalf("revZ=%v: ortho up-triangle apex Z = %v, want 9", revZ, apexZ)
+			}
+		}
+
+		// Singular affine matrix (W=1, Det() == 0) must emit 0 lines.
+		var dd render3d.DebugDraw
+		singularAffine := math3d.Mat4{15: 1}
+		dd.CameraFrustum(singularAffine, col)
+		if len(dd.Lines()) != 0 {
+			t.Fatalf("singular affine CameraFrustum emitted %d lines, want 0", len(dd.Lines()))
+		}
+	})
+
+	t.Run("RectAreaLightScaleInvariantCollinearAndExtremeMagnitudes", func(t *testing.T) {
+		var dd render3d.DebugDraw
+		// Nearly collinear huge vector: angle ~ 1e-9 rad must be rejected regardless of magnitude.
+		dd.RectAreaLight(math3d.Vec3Zero(), math3d.Vec3UnitX(), math3d.Vec3{X: 1e6, Y: 1e-3, Z: 0}, 2, 1, col)
+		if len(dd.Lines()) != 0 {
+			t.Fatalf("scale-invariant collinear RectAreaLight emitted %d lines, want 0", len(dd.Lines()))
+		}
+
+		// Extreme-magnitude direction vectors (~1e25 where float32 LenSq() overflows to +Inf) must normalize cleanly.
+		dd.Clear()
+		dd.Arrow(math3d.Vec3Zero(), math3d.Vec3{X: 1e25}, 2, 0.4, 0.15, col)
+		dd.Plane(math3d.Vec3Zero(), math3d.Vec3{Y: 1e25}, 4, col)
+		dd.RectAreaLight(math3d.Vec3Zero(), math3d.Vec3{X: 1e25}, math3d.Vec3{Y: 1e25}, 2, 1, col)
+		if len(dd.Lines()) != 9+15+15 {
+			t.Fatalf("extreme-magnitude helpers line count = %d, want %d", len(dd.Lines()), 9+15+15)
+		}
+		assertAllLinesFinite(t, dd.Lines())
+	})
+
+	t.Run("VertexNormalsNegativeDetScaleAndDegenerateTangents", func(t *testing.T) {
+		p0 := math3d.Vec3{X: 0, Y: 0, Z: 0}
+		p1 := math3d.Vec3{X: 1, Y: 0, Z: 0}
+		p2 := math3d.Vec3{X: 0, Y: 1, Z: 1}
+		e1 := p1.Sub(p0)
+		e2 := p2.Sub(p0)
+		nrm := e1.Cross(e2).Norm()
+
+		mesh := render3d.Mesh{
+			Positions: []math3d.Vec3{p0, p1, p2},
+			Normals:   []math3d.Vec3{nrm, nrm, nrm},
+			Tangents: []math3d.Vec4{
+				{X: 1, Y: 0, Z: 0, W: 1},     // valid
+				{X: 0, Y: 0, Z: 0, W: 1},     // zero tangent -> skip
+				{X: nan, Y: inf, Z: 0, W: 1}, // non-finite -> skip
+			},
+		}
+		negScale := math3d.Scale(math3d.Vec3{X: -2, Y: 0.5, Z: 3})
+		var dd render3d.DebugDraw
+		dd.VertexNormals(mesh, negScale, 0.5, col)
+		if len(dd.Lines()) != 3 {
+			t.Fatalf("negative-det VertexNormals count = %d, want 3", len(dd.Lines()))
+		}
+		assertAllLinesFinite(t, dd.Lines())
+		wp0 := negScale.TransformPoint(p0)
+		we1 := negScale.TransformPoint(p1).Sub(wp0).Norm()
+		we2 := negScale.TransformPoint(p2).Sub(wp0).Norm()
+		for i, ln := range dd.Lines() {
+			uDir := ln.B.Sub(ln.A).Norm()
+			if math.Abs(float64(uDir.Dot(we1))) > 1e-4 || math.Abs(float64(uDir.Dot(we2))) > 1e-4 {
+				t.Fatalf("negative-det normal %d not perpendicular (dots: %v, %v)", i, uDir.Dot(we1), uDir.Dot(we2))
+			}
+		}
+
+		dd.Clear()
+		dd.VertexTangents(mesh, negScale, 0.5, col)
+		if len(dd.Lines()) != 1 {
+			t.Fatalf("VertexTangents with zero/non-finite entries emitted %d lines, want 1", len(dd.Lines()))
+		}
+		assertAllLinesFinite(t, dd.Lines())
+	})
+}
+
+func TestDebugLineRendererMultiDrawSameEncoderAndResourceAccounting(t *testing.T) {
+	const (
+		width  = 160
+		height = 120
+	)
+
+	// Full-screen opaque dark gray wall at z = -5 so lines at z = -7 are occluded everywhere.
+	wallMesh := render3d.ColoredMesh{
+		Positions: []math3d.Vec3{
+			{X: -6, Y: -4, Z: -5},
+			{X: 6, Y: -4, Z: -5},
+			{X: 6, Y: 4, Z: -5},
+			{X: -6, Y: 4, Z: -5},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 0}, math3d.DegToRad(60), float32(width)/float32(height), 0.5, 50)
+
+	// Two separate debug batches uploaded and drawn in the SAME unsubmitted encoder:
+	// - Batch 1 (top half, y=+1): occluded green line drawn with XRayAlpha = 0.20 (dim)
+	// - Batch 2 (bottom half, y=-1): larger batch forcing vertex buffer growth mid-encoder,
+	//   occluded green line drawn with XRayAlpha = 0.85 (much brighter!)
+	var ddDim, ddBright render3d.DebugDraw
+	ddDim.LineWidth(math3d.Vec3{X: -3, Y: 1.0, Z: -7}, math3d.Vec3{X: 3, Y: 1.0, Z: -7}, core.RGB(0x00ff00), 8)
+	ddBright.LineWidth(math3d.Vec3{X: -3, Y: -1.0, Z: -7}, math3d.Vec3{X: 3, Y: -1.0, Z: -7}, core.RGB(0x00ff00), 8)
+	// Extra lines in ddBright to force vbuf growth mid-encoder after ddDim was drawn.
+	for i := range 6 {
+		ddBright.LineWidth(math3d.Vec3{X: -3, Y: -2.2 - float32(i)*0.05, Z: -7}, math3d.Vec3{X: 3, Y: -2.2 - float32(i)*0.05, Z: -7}, core.RGB(0x0000ff), 2)
+	}
+
+	var (
+		camBuf   *render3d.CameraBuffer
+		defaults *render3d.MaterialDefaults
+		wallGPU  *render3d.GPUColoredMesh
+		wallMat  *render3d.GPUUnlitMaterial
+		wallPipe *gpu.Pipeline
+		dbgGPU   *render3d.DebugLineRenderer
+	)
+	img := renderGPUView(t, width, height, nil, func(cx *core.Scope, dev *gpu.Device) error {
+		var err error
+		if camBuf, err = render3d.NewCameraBuffer(cx, dev); err != nil {
+			return err
+		}
+		if defaults, err = render3d.NewMaterialDefaults(cx, dev, render3d.MaterialDefaultsOptions{}); err != nil {
+			return err
+		}
+		if wallGPU, err = render3d.UploadColoredMesh(cx, dev, wallMesh, render3d.MeshUpload{Label: "wall"}); err != nil {
+			return err
+		}
+		wm := render3d.DefaultUnlitMaterial()
+		wm.BaseColorFactor = [4]float32{0.1, 0.1, 0.12, 1.0}
+		if wallMat, err = render3d.NewGPUUnlitMaterial(cx, dev, defaults, wm, render3d.MaterialUpload{Label: "wall"}); err != nil {
+			return err
+		}
+		if wallPipe, err = render3d.NewUnlitPipeline(cx, dev, camBuf.Layout(), defaults.UnlitLayout(), render3d.UnlitPipelineOptions{
+			ColorFormat: dev.SurfaceFormat(),
+			DepthFormat: gpu.FormatDepth24Plus,
+			AlphaMode:   render3d.AlphaOpaque,
+		}); err != nil {
+			return err
+		}
+		dbgGPU, err = render3d.NewDebugLineRenderer(cx, dev, camBuf.Layout(), render3d.DebugLineRendererOptions{
+			ColorFormat:    dev.SurfaceFormat(),
+			DepthFormat:    gpu.FormatDepth24Plus,
+			DepthMode:      render3d.DebugDepthXRay,
+			ViewportWidth:  width,
+			ViewportHeight: height,
+			Capacity:       2, // forces growth when ddBright is uploaded after ddDim draw
+		})
+		return err
+	}, func(pass *gpu.RenderPass) error {
+		pass.ClearColor(core.RGB(0x080a10))
+		pass.ClearDepth(1.0)
+		camBuf.WriteCamera(cam)
+
+		pass.SetPipeline(wallPipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		wallMat.Bind(pass)
+		wallGPU.Draw(pass)
+
+		dbgGPU.BeginFrame()
+		if err := dbgGPU.Upload(&ddDim); err != nil {
+			return err
+		}
+		if err := dbgGPU.DrawWithOptions(pass, camBuf.BindGroup(), render3d.DebugLineDrawOptions{
+			HasDepthMode:   true,
+			DepthMode:      render3d.DebugDepthXRay,
+			XRayAlpha:      0.20,
+			ViewportWidth:  width,
+			ViewportHeight: height,
+		}); err != nil {
+			return err
+		}
+		if err := dbgGPU.Upload(&ddBright); err != nil {
+			return err
+		}
+		return dbgGPU.DrawWithOptions(pass, camBuf.BindGroup(), render3d.DebugLineDrawOptions{
+			HasDepthMode:   true,
+			DepthMode:      render3d.DebugDepthXRay,
+			XRayAlpha:      0.85,
+			ViewportWidth:  width,
+			ViewportHeight: height,
+		})
+	})
+
+	// Find peak green in upper half (ddDim, XRayAlpha=0.20) vs lower half (ddBright, XRayAlpha=0.85) along center X.
+	var topMaxG, botMaxG uint8
+	cx := width / 2
+	for y := 10; y < height/2; y++ {
+		if g := img.RGBAAt(cx, y).G; g > topMaxG {
+			topMaxG = g
+		}
+	}
+	for y := height / 2; y < height-10; y++ {
+		if g := img.RGBAAt(cx, y).G; g > botMaxG {
+			botMaxG = g
+		}
+	}
+	// Wall green alone is ~89 (sRGB of 0.1). Dim X-ray (0.20) must be visibly green (>110) yet far dimmer than bright X-ray (0.85, >210).
+	if topMaxG < 110 || topMaxG > 175 {
+		t.Fatalf("same-encoder dim X-ray draw topMaxG = %d, want in [110, 175] (uniform clobbered or old vbuf destroyed?)", topMaxG)
+	}
+	if botMaxG < 200 {
+		t.Fatalf("same-encoder bright X-ray draw botMaxG = %d, want >= 200", botMaxG)
+	}
+	if botMaxG <= topMaxG+45 {
+		t.Fatalf("same-encoder draws not distinct: topMaxG=%d botMaxG=%d", topMaxG, botMaxG)
+	}
+
+	// ResourceTotals leak check & post-Close safety for DebugLineRenderer.
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	cb, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cb.Close() })
+
+	_, baseBuf := render3d.ResourceTotals()
+	r, err := render3d.NewDebugLineRenderer(nil, dev, cb.Layout(), render3d.DebugLineRendererOptions{
+		ColorFormat: dev.SurfaceFormat(),
+		DepthFormat: gpu.FormatDepth24Plus,
+		Capacity:    2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, afterCreate := render3d.ResourceTotals()
+	if afterCreate <= baseBuf {
+		t.Fatalf("DebugLineRenderer create did not track GPU buffer bytes: base=%d after=%d", baseBuf, afterCreate)
+	}
+	r.BeginFrame()
+	if err := r.Upload(&ddBright); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, afterClose := render3d.ResourceTotals()
+	if afterClose != baseBuf {
+		t.Fatalf("DebugLineRenderer leaked tracked buffer bytes: base=%d afterClose=%d", baseBuf, afterClose)
+	}
+	// Post-Close Upload returns ErrDeviceLost; post-Close Draw is a safe no-op.
+	if err := r.Upload(&ddDim); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Fatalf("post-Close Upload = %v, want ErrDeviceLost", err)
+	}
+	if err := r.Draw(nil, cb.BindGroup()); err != nil {
+		t.Fatalf("post-Close Draw = %v, want nil", err)
+	}
+}
+
+func TestInfiniteGridBelowPlaneLargeCoordsOptionsAndResources(t *testing.T) {
+	const (
+		width  = 160
+		height = 120
+	)
+
+	// 1. Viewed from below y = YOffset (cam Y = -2.2 looking up toward y = 0).
+	t.Run("viewed-from-below", func(t *testing.T) {
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0.5, Y: -2.2, Z: 5.5}, math3d.DegToRad(55), float32(width)/float32(height), 0.1, 150)
+		cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: -4}, math3d.Vec3Up())
+		var (
+			camBuf *render3d.CameraBuffer
+			grid   *render3d.InfiniteGrid
+		)
+		img := renderGPUView(t, width, height, nil, func(cx *core.Scope, dev *gpu.Device) error {
+			var err error
+			if camBuf, err = render3d.NewCameraBuffer(cx, dev); err != nil {
+				return err
+			}
+			grid, err = render3d.NewInfiniteGrid(cx, dev, camBuf.Layout(), render3d.InfiniteGridOptions{
+				ColorFormat: dev.SurfaceFormat(),
+				DepthFormat: gpu.FormatDepth24Plus,
+			})
+			return err
+		}, func(pass *gpu.RenderPass) error {
+			pass.ClearColor(core.RGB(0x0b1020))
+			pass.ClearDepth(1.0)
+			camBuf.WriteCamera(cam)
+			grid.Draw(pass, camBuf.BindGroup())
+			return nil
+		})
+		lit := 0
+		for y := range height {
+			for x := range width {
+				c := img.RGBAAt(x, y)
+				if c.R > 30 || c.G > 35 || c.B > 55 {
+					lit++
+				}
+			}
+		}
+		if lit < 30 {
+			t.Fatalf("InfiniteGrid from below rendered %d non-bg pixels, want >= 30", lit)
+		}
+	})
+
+	// 2. Large world coordinates (100000, 5, 100000): snapped local_xz preserves crisp grid lines.
+	t.Run("large-world-coords", func(t *testing.T) {
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 100000, Y: 5, Z: 100000}, math3d.DegToRad(55), float32(width)/float32(height), 0.1, 200)
+		cam.LookAt(math3d.Vec3{X: 100000, Y: 0, Z: 99990}, math3d.Vec3Up())
+		var (
+			camBuf *render3d.CameraBuffer
+			grid   *render3d.InfiniteGrid
+		)
+		img := renderGPUView(t, width, height, nil, func(cx *core.Scope, dev *gpu.Device) error {
+			var err error
+			if camBuf, err = render3d.NewCameraBuffer(cx, dev); err != nil {
+				return err
+			}
+			grid, err = render3d.NewInfiniteGrid(cx, dev, camBuf.Layout(), render3d.InfiniteGridOptions{
+				MinorStep:   1,
+				MajorEvery:  10,
+				MinorColor:  core.RGBA(0x94a3b8, 0.7),
+				MajorColor:  core.RGBA(0xe2e8f0, 0.9),
+				FadeStart:   20,
+				FadeEnd:     80,
+				ColorFormat: dev.SurfaceFormat(),
+				DepthFormat: gpu.FormatDepth24Plus,
+			})
+			return err
+		}, func(pass *gpu.RenderPass) error {
+			pass.ClearColor(core.RGB(0x0b1020))
+			pass.ClearDepth(1.0)
+			camBuf.WriteCamera(cam)
+			grid.Draw(pass, camBuf.BindGroup())
+			return nil
+		})
+		lit := 0
+		bg := 0
+		for y := height / 2; y < height; y++ {
+			for x := range width {
+				c := img.RGBAAt(x, y)
+				if c.R > 35 || c.G > 40 || c.B > 60 {
+					lit++
+				} else {
+					bg++
+				}
+			}
+		}
+		if lit < 30 || bg < 30 {
+			t.Fatalf("large-coord InfiniteGrid lower half lit=%d bg=%d, want distinct crisp lines and cell interiors", lit, bg)
+		}
+	})
+
+	// 3. Normalization, overflow guard, Label preservation, and ResourceTotals leak check.
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	cb, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cb.Close() })
+
+	if _, err := render3d.NewInfiniteGrid(nil, dev, cb.Layout(), render3d.InfiniteGridOptions{
+		MinorStep:  math.MaxFloat32,
+		MajorEvery: 10,
+	}); !errors.Is(err, render3d.ErrInvalidInfiniteGrid) {
+		t.Fatalf("overflow majorStep = %v, want ErrInvalidInfiniteGrid", err)
+	}
+
+	_, baseBuf := render3d.ResourceTotals()
+	g, err := render3d.NewInfiniteGrid(nil, dev, cb.Layout(), render3d.InfiniteGridOptions{
+		Label:       "editor.grid",
+		FadeStart:   40,
+		FadeEnd:     20, // FadeEnd <= FadeStart -> normalized to FadeStart + 50
+		ColorFormat: dev.SurfaceFormat(),
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts := g.Options(); opts.FadeEnd != 90 || opts.Label != "editor.grid" {
+		t.Fatalf("normalized options = %+v, want FadeEnd=90 Label=editor.grid", opts)
+	}
+	_, afterCreate := render3d.ResourceTotals()
+	if afterCreate <= baseBuf {
+		t.Fatalf("InfiniteGrid did not track uniform buffer bytes: base=%d after=%d", baseBuf, afterCreate)
+	}
+	// Update with empty Label preserves original Label.
+	if err := g.Update(render3d.InfiniteGridOptions{MinorStep: 2, MajorEvery: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Options().Label; got != "editor.grid" {
+		t.Fatalf("Update cleared Label: got %q, want editor.grid", got)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, afterClose := render3d.ResourceTotals()
+	if afterClose != baseBuf {
+		t.Fatalf("InfiniteGrid leaked tracked buffer bytes: base=%d afterClose=%d", baseBuf, afterClose)
+	}
+}
+
+func TestViewHelperEdgeCasesAndAntipodalSlerp(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	vp := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 640, Height: 480}}
+
+	// Nil receiver Bounds returns zero core.Bounds without panicking.
+	var nilVH *render3d.ViewHelper
+	if b := nilVH.Bounds(vp); b != (core.Bounds{}) {
+		t.Fatalf("nil ViewHelper.Bounds = %+v, want zero", b)
+	}
+
+	vh := render3d.NewViewHelper(render3d.ViewHelperConfig{Size: 96, Margin: 12})
+
+	// Non-finite viewport is rejected cleanly.
+	for _, badVP := range []core.Bounds{
+		{Origin: core.Point{X: core.Points(nan), Y: 0}, Size: core.Size{Width: 100, Height: 100}},
+		{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: core.Points(inf), Height: 100}},
+		{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 100, Height: core.Points(nan)}},
+	} {
+		if b := vh.Bounds(badVP); b != (core.Bounds{}) {
+			t.Fatalf("non-finite viewport Bounds = %+v, want zero", b)
+		}
+		vh.SetCameraRotation(math3d.QuatIdentity(), badVP)
+		if hit := vh.HitTest(50, 50); hit != render3d.ViewAxisNone {
+			t.Fatalf("HitTest after non-finite viewport = %s, want none", hit)
+		}
+	}
+
+	// Zero and non-normalized camera quaternions produce valid finite handles.
+	vh.SetCameraRotation(math3d.Quat{}, vp)
+	if h := vh.Handles(); h[5].Axis != render3d.ViewAxisPosZ {
+		t.Fatalf("zero quat front handle = %s, want +Z", h[5].Axis)
+	}
+	vh.SetCameraRotation(math3d.Quat{X: 0, Y: 0, Z: 0, W: 5}, vp)
+	if h := vh.Handles(); h[5].Axis != render3d.ViewAxisPosZ {
+		t.Fatalf("non-unit quat front handle = %s, want +Z", h[5].Axis)
+	}
+
+	// HitTest with NaN coordinates returns ViewAxisNone.
+	if hit := vh.HitTest(nan, 100); hit != render3d.ViewAxisNone {
+		t.Fatalf("HitTest(NaN) = %s, want none", hit)
+	}
+
+	// Invalid axis and ViewAxisNone do not start animation.
+	vh.StartSnap(math3d.QuatIdentity(), render3d.ViewAxisNone, 0.3)
+	vh.StartSnap(math3d.QuatIdentity(), render3d.ViewAxis(99), 0.3)
+	if vh.Animating() {
+		t.Fatal("invalid/none axis should not start animation")
+	}
+
+	// Zero/negative/NaN duration snaps immediately on next Update and returns (target, false).
+	for _, dur := range []float32{0, -1, nan} {
+		vh.StartSnap(math3d.QuatIdentity(), render3d.ViewAxisNegX, dur)
+		if !vh.Animating() {
+			t.Fatalf("dur=%v: expected Animating() before first Update", dur)
+		}
+		got, active := vh.Update(0.016)
+		if active || vh.Animating() {
+			t.Fatalf("dur=%v: expected immediate completion", dur)
+		}
+		wantFwd, _ := render3d.TargetForwardUp(render3d.ViewAxisNegX)
+		if !got.RotateVec3(math3d.Vec3Forward()).ApproxEqual(wantFwd, 1e-4) {
+			t.Fatalf("dur=%v: immediate snap forward = %v, want %v", dur, got.RotateVec3(math3d.Vec3Forward()), wantFwd)
+		}
+	}
+
+	// Antipodal shortest-arc slerp (dot(qStart, qTarget) < 0) takes the short arc without flipping.
+	target := render3d.TargetRotation(render3d.ViewAxisPosX)
+	// Start slightly rotated from target, then negate quaternion so dot < 0.
+	nearTarget := target.Mul(math3d.QuatFromAxisAngle(math3d.Vec3UnitY(), 0.2))
+	antipodalStart := math3d.Quat{X: -nearTarget.X, Y: -nearTarget.Y, Z: -nearTarget.Z, W: -nearTarget.W}
+	if antipodalStart.Dot(target) >= 0 {
+		t.Fatal("expected negative dot product for antipodal test")
+	}
+	vh.StartSnap(antipodalStart, render3d.ViewAxisPosX, 1.0)
+	// Non-positive and NaN dt do not advance or produce NaN.
+	qZeroDt, active := vh.Update(0)
+	if !active || !qZeroDt.RotateVec3(math3d.Vec3Forward()).ApproxEqual(nearTarget.RotateVec3(math3d.Vec3Forward()), 1e-4) {
+		t.Fatalf("Update(0) = (%v, %v), expected unchanged start", qZeroDt, active)
+	}
+	qNaNDt, active := vh.Update(nan)
+	if !active || math.IsNaN(float64(qNaNDt.W)) {
+		t.Fatalf("Update(NaN) = (%v, %v), expected finite active quat", qNaNDt, active)
+	}
+	// Mid-way must stay within 0.2 rad of target (short arc), NOT swing ~2*pi around!
+	qMid, active := vh.Update(0.5)
+	if !active {
+		t.Fatal("expected mid antipodal slerp to remain active")
+	}
+	midDot := qMid.RotateVec3(math3d.Vec3Forward()).Dot(target.RotateVec3(math3d.Vec3Forward()))
+	if midDot < 0.98 {
+		t.Fatalf("antipodal slerp mid forward dot target = %v, want >= 0.98 (took long arc?)", midDot)
+	}
+
+	// CancelSnap stops animation immediately.
+	vh.CancelSnap()
+	if vh.Animating() {
+		t.Fatal("CancelSnap should clear Animating()")
+	}
+}

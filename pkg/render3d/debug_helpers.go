@@ -34,6 +34,35 @@ func finiteMat3(m math3d.Mat3) bool {
 	return true
 }
 
+// safeNorm normalizes v using float64 max-component scaling so extreme finite
+// magnitudes (e.g. 1e25) never overflow LenSq() to +Inf and near-zero vectors
+// return false cleanly.
+func safeNorm(v math3d.Vec3) (math3d.Vec3, bool) {
+	if !finite3(v) {
+		return math3d.Vec3{}, false
+	}
+	ax := math.Abs(float64(v.X))
+	ay := math.Abs(float64(v.Y))
+	az := math.Abs(float64(v.Z))
+	m := max(ax, max(ay, az))
+	if m < 1e-6 || math.IsInf(m, 0) || math.IsNaN(m) {
+		return math3d.Vec3{}, false
+	}
+	sx := float64(v.X) / m
+	sy := float64(v.Y) / m
+	sz := float64(v.Z) / m
+	inv := 1.0 / math.Sqrt(sx*sx+sy*sy+sz*sz)
+	out := math3d.Vec3{
+		X: float32(sx * inv),
+		Y: float32(sy * inv),
+		Z: float32(sz * inv),
+	}
+	if !finite3(out) {
+		return math3d.Vec3{}, false
+	}
+	return out, true
+}
+
 // orthonormalBasisFromDir returns two unit vectors (u, v) mutually orthogonal
 // to unit vector dir.
 func orthonormalBasisFromDir(dir math3d.Vec3) (u, v math3d.Vec3) {
@@ -102,13 +131,13 @@ func (dd *DebugDraw) addOctahedron(center math3d.Vec3, radius float32, color cor
 // headRadius defaults to 35% of headLength. Degenerate or non-finite inputs
 // emit no segments.
 func (dd *DebugDraw) Arrow(origin, dir math3d.Vec3, length, headLength, headRadius float32, color core.Color) {
-	if !finite3(origin) || !finite3(dir) || !finite(length) || length <= 0 {
+	if !finite3(origin) || !finite(length) || length <= 0 {
 		return
 	}
-	if dir.LenSq() < 1e-12 {
+	d, ok := safeNorm(dir)
+	if !ok {
 		return
 	}
-	d := dir.Norm()
 	if !finite(headLength) || headLength <= 0 {
 		headLength = length * 0.2
 	}
@@ -121,12 +150,18 @@ func (dd *DebugDraw) Arrow(origin, dir math3d.Vec3, length, headLength, headRadi
 
 	tip := origin.Add(d.Scale(length))
 	base := origin.Add(d.Scale(length - headLength))
+	if !finite3(tip) || !finite3(base) {
+		return
+	}
 	u, v := orthonormalBasisFromDir(d)
 
 	p0 := base.Add(u.Scale(headRadius))
 	p1 := base.Add(v.Scale(headRadius))
 	p2 := base.Sub(u.Scale(headRadius))
 	p3 := base.Sub(v.Scale(headRadius))
+	if !finite3(p0) || !finite3(p1) || !finite3(p2) || !finite3(p3) {
+		return
+	}
 
 	dd.Line(origin, tip, color)
 	dd.Line(tip, p0, color)
@@ -168,6 +203,11 @@ func (dd *DebugDraw) OBB(center, halfExtents math3d.Vec3, rotation math3d.Quat, 
 		center.Add(ax).Add(ay).Add(az),
 		center.Sub(ax).Add(ay).Add(az),
 	}
+	for _, pt := range c {
+		if !finite3(pt) {
+			return
+		}
+	}
 	edges := [12][2]int{
 		{0, 1}, {1, 2}, {2, 3}, {3, 0},
 		{4, 5}, {5, 6}, {6, 7}, {7, 4},
@@ -182,13 +222,13 @@ func (dd *DebugDraw) OBB(center, halfExtents math3d.Vec3, rotation math3d.Quat, 
 // origin perpendicular to normal, together with a normal indicator arrow.
 // Degenerate or non-finite inputs emit no segments.
 func (dd *DebugDraw) Plane(origin, normal math3d.Vec3, size float32, color core.Color) {
-	if !finite3(origin) || !finite3(normal) || !finite(size) || size <= 0 {
+	if !finite3(origin) || !finite(size) || size <= 0 {
 		return
 	}
-	if normal.LenSq() < 1e-12 {
+	n, ok := safeNorm(normal)
+	if !ok {
 		return
 	}
-	n := normal.Norm()
 	u, v := orthonormalBasisFromDir(n)
 	half := size * 0.5
 	uh := u.Scale(half)
@@ -198,6 +238,9 @@ func (dd *DebugDraw) Plane(origin, normal math3d.Vec3, size float32, color core.
 	c1 := origin.Add(uh).Sub(vh)
 	c2 := origin.Add(uh).Add(vh)
 	c3 := origin.Sub(uh).Add(vh)
+	if !finite3(c0) || !finite3(c1) || !finite3(c2) || !finite3(c3) {
+		return
+	}
 
 	// Border and centered cross.
 	dd.Line(c0, c1, color)
@@ -217,6 +260,9 @@ func (dd *DebugDraw) Plane(origin, normal math3d.Vec3, size float32, color core.
 // radius emits no segments.
 func (dd *DebugDraw) PolarGrid(center math3d.Vec3, radius float32, radials, circles int, color core.Color) {
 	if !finite3(center) || !finite(radius) || radius <= 0 {
+		return
+	}
+	if !finite(center.X+radius) || !finite(center.X-radius) || !finite(center.Z+radius) || !finite(center.Z-radius) {
 		return
 	}
 	if radials < 0 {
@@ -261,13 +307,16 @@ func (dd *DebugDraw) PolarGrid(center math3d.Vec3, radius float32, radials, circ
 // to dir, four parallel corner rays, and a central direction arrow. Non-positive
 // size defaults to 1. Degenerate or non-finite inputs emit no segments.
 func (dd *DebugDraw) DirectionalLight(origin, dir math3d.Vec3, size float32, color core.Color) {
-	if !finite3(origin) || !finite3(dir) || dir.LenSq() < 1e-12 {
+	if !finite3(origin) {
+		return
+	}
+	d, ok := safeNorm(dir)
+	if !ok {
 		return
 	}
 	if !finite(size) || size <= 0 {
 		size = 1
 	}
-	d := dir.Norm()
 	u, v := orthonormalBasisFromDir(d)
 	half := size * 0.5
 	uh := u.Scale(half)
@@ -281,6 +330,11 @@ func (dd *DebugDraw) DirectionalLight(origin, dir math3d.Vec3, size float32, col
 		origin.Add(uh).Add(vh),
 		origin.Sub(uh).Add(vh),
 	}
+	for _, pt := range c {
+		if !finite3(pt) || !finite3(pt.Add(rayVec)) {
+			return
+		}
+	}
 	for i := range 4 {
 		dd.Line(c[i], c[(i+1)%4], color)
 		dd.Line(c[i], c[i].Add(rayVec), color)
@@ -293,7 +347,11 @@ func (dd *DebugDraw) DirectionalLight(origin, dir math3d.Vec3, size float32, col
 // clamped to (0, pi/2); non-positive rangeDist defaults to 5. Degenerate or
 // non-finite origin/dir emits no segments.
 func (dd *DebugDraw) SpotLight(origin, dir math3d.Vec3, innerAngle, outerAngle, rangeDist float32, color core.Color) {
-	if !finite3(origin) || !finite3(dir) || dir.LenSq() < 1e-12 {
+	if !finite3(origin) {
+		return
+	}
+	d, ok := safeNorm(dir)
+	if !ok {
 		return
 	}
 	if !finite(rangeDist) || rangeDist <= 0 {
@@ -311,13 +369,12 @@ func (dd *DebugDraw) SpotLight(origin, dir math3d.Vec3, innerAngle, outerAngle, 
 		innerAngle = outerAngle
 	}
 
-	d := dir.Norm()
 	u, v := orthonormalBasisFromDir(d)
 	endCenter := origin.Add(d.Scale(rangeDist))
 	midCenter := origin.Add(d.Scale(rangeDist * 0.5))
 
 	outerR := rangeDist * float32(math.Tan(float64(outerAngle)))
-	if !finite(outerR) || outerR <= 0 {
+	if !finite(outerR) || outerR <= 0 || !finite3(endCenter) || !finite3(endCenter.Add(u.Scale(outerR))) {
 		return
 	}
 
@@ -352,6 +409,9 @@ func (dd *DebugDraw) PointLight(origin math3d.Vec3, radius float32, color core.C
 	if !finite3(origin) || !finite(radius) || radius <= 0 {
 		return
 	}
+	if !finite(origin.X+radius) || !finite(origin.Y+radius) || !finite(origin.Z+radius) {
+		return
+	}
 	coreR := radius * 0.12
 	if coreR > 0.25 {
 		coreR = 0.25
@@ -366,19 +426,27 @@ func (dd *DebugDraw) PointLight(origin math3d.Vec3, radius float32, color core.C
 // emission convention). Degenerate, collinear, or non-finite inputs emit no
 // segments.
 func (dd *DebugDraw) RectAreaLight(origin, right, up math3d.Vec3, width, height float32, color core.Color) {
-	if !finite3(origin) || !finite3(right) || !finite3(up) || !finite(width) || !finite(height) || width <= 0 || height <= 0 {
+	if !finite3(origin) || !finite(width) || !finite(height) || width <= 0 || height <= 0 {
 		return
 	}
-	if right.LenSq() < 1e-12 || up.LenSq() < 1e-12 {
+	r, okR := safeNorm(right)
+	upN, okU := safeNorm(up)
+	if !okR || !okU {
 		return
 	}
-	r := right.Norm()
-	uOrtho := up.Sub(r.Scale(up.Dot(r)))
-	if uOrtho.LenSq() < 1e-12 {
+	// Scale-invariant Gram-Schmidt orthogonalization against unit r.
+	uOrtho := upN.Sub(r.Scale(upN.Dot(r)))
+	if uOrtho.LenSq() < 1e-10 {
 		return
 	}
-	u := uOrtho.Norm()
-	emitDir := u.Cross(r).Norm()
+	u, ok := safeNorm(uOrtho)
+	if !ok {
+		return
+	}
+	emitDir, ok := safeNorm(u.Cross(r))
+	if !ok {
+		return
+	}
 
 	rh := r.Scale(width * 0.5)
 	uh := u.Scale(height * 0.5)
@@ -386,6 +454,9 @@ func (dd *DebugDraw) RectAreaLight(origin, right, up math3d.Vec3, width, height 
 	c1 := origin.Add(rh).Sub(uh)
 	c2 := origin.Add(rh).Add(uh)
 	c3 := origin.Sub(rh).Add(uh)
+	if !finite3(c0) || !finite3(c1) || !finite3(c2) || !finite3(c3) {
+		return
+	}
 
 	dd.Line(c0, c1, color)
 	dd.Line(c1, c2, color)
@@ -430,10 +501,15 @@ func (dd *DebugDraw) ReflectionProbe(center, boxMin, boxMax math3d.Vec3, color c
 
 // CameraFrustum appends the wireframe frustum derived from invViewProj with
 // distinct near-plane emphasis and a camera-up triangle indicator above the
-// near plane. It handles both standard [0, 1] and reversed [1, 0] depth
-// projections automatically; singular or non-finite matrices emit no segments.
+// near plane. It handles both perspective and orthographic projections in both
+// standard [0, 1] and reversed [1, 0] depth conventions automatically; singular
+// or non-finite matrices emit no segments.
 func (dd *DebugDraw) CameraFrustum(invViewProj math3d.Mat4, color core.Color) {
 	if !finiteMat4(invViewProj) {
+		return
+	}
+	det := invViewProj.Det()
+	if !finite(det) || math.Abs(float64(det)) < 1e-12 {
 		return
 	}
 	ndc := [8]math3d.Vec3{
@@ -454,9 +530,20 @@ func (dd *DebugDraw) CameraFrustum(invViewProj math3d.Mat4, color core.Color) {
 		c[i] = pt
 	}
 
-	// Detect whether z=0 or z=1 is the near plane (handles reversed-Z automatically).
+	// Detect near vs far plane from right-handed frustum orientation:
+	// right x up points along camera +Z (backward), so z0 -> z1 has negative
+	// dot with right x up for forward-Z (z=0 near) and positive dot for
+	// reversed-Z (z=1 near), exact for both perspective and orthographic cameras.
+	right := c[1].Sub(c[0])
+	up := c[3].Sub(c[0])
+	z0Center := c[0].Add(c[2]).Scale(0.5)
+	z1Center := c[4].Add(c[6]).Scale(0.5)
+	depthVec := z1Center.Sub(z0Center)
+	if right.LenSq() < 1e-12 || up.LenSq() < 1e-12 || depthVec.LenSq() < 1e-12 {
+		return
+	}
 	nearStart, farStart := 0, 4
-	if c[4].DistSq(c[6]) < c[0].DistSq(c[2]) {
+	if right.Cross(up).Dot(depthVec) > 0 {
 		nearStart, farStart = 4, 0
 	}
 	n0, n1, n2, n3 := c[nearStart], c[nearStart+1], c[nearStart+2], c[nearStart+3]
@@ -540,22 +627,16 @@ func (dd *DebugDraw) Skeleton(worldJointMatrices []math3d.Mat4, parents []int, c
 		pos := math3d.Vec3{X: m[12], Y: m[13], Z: m[14]}
 
 		// Joint cross tick along the joint's local axes (falling back to world axes if degenerate).
-		ax := math3d.Vec3{X: m[0], Y: m[1], Z: m[2]}
-		ay := math3d.Vec3{X: m[4], Y: m[5], Z: m[6]}
-		az := math3d.Vec3{X: m[8], Y: m[9], Z: m[10]}
-		if ax.LenSq() > 1e-12 {
-			ax = ax.Norm()
-		} else {
+		ax, okX := safeNorm(math3d.Vec3{X: m[0], Y: m[1], Z: m[2]})
+		if !okX {
 			ax = math3d.Vec3UnitX()
 		}
-		if ay.LenSq() > 1e-12 {
-			ay = ay.Norm()
-		} else {
+		ay, okY := safeNorm(math3d.Vec3{X: m[4], Y: m[5], Z: m[6]})
+		if !okY {
 			ay = math3d.Vec3UnitY()
 		}
-		if az.LenSq() > 1e-12 {
-			az = az.Norm()
-		} else {
+		az, okZ := safeNorm(math3d.Vec3{X: m[8], Y: m[9], Z: m[10]})
+		if !okZ {
 			az = math3d.Vec3UnitZ()
 		}
 		dd.Line(pos.Sub(ax.Scale(tickScale)), pos.Add(ax.Scale(tickScale)), color)
@@ -575,13 +656,13 @@ func (dd *DebugDraw) Skeleton(worldJointMatrices []math3d.Mat4, parents []int, c
 		}
 		parentPos := math3d.Vec3{X: pm[12], Y: pm[13], Z: pm[14]}
 		boneVec := pos.Sub(parentPos)
+		dir, ok := safeNorm(boneVec)
 		boneLen := boneVec.Len()
-		if !finite(boneLen) || boneLen <= 1e-5 {
+		if !ok || !finite(boneLen) || boneLen <= 1e-5 {
 			continue
 		}
 
 		// Tapered bone octahedron: wider shoulder near parent, tapering to child.
-		dir := boneVec.Scale(1 / boneLen)
 		u, v := orthonormalBasisFromDir(dir)
 		shoulder := parentPos.Add(dir.Scale(boneLen * 0.2))
 		halfW := boneLen * 0.08
@@ -636,12 +717,15 @@ func (dd *DebugDraw) VertexNormals(mesh Mesh, worldMat math3d.Mat4, length float
 			continue
 		}
 		wp := worldMat.TransformPoint(p)
-		wn := normalMat.MulVec3(nrm)
-		if !finite3(wp) || !finite3(wn) || wn.LenSq() < 1e-12 {
+		wn, ok := safeNorm(normalMat.MulVec3(nrm))
+		if !finite3(wp) || !ok {
 			continue
 		}
-		wn = wn.Norm()
-		dd.Line(wp, wp.Add(wn.Scale(length)), color)
+		end := wp.Add(wn.Scale(length))
+		if !finite3(end) {
+			continue
+		}
+		dd.Line(wp, end, color)
 	}
 }
 
@@ -662,11 +746,14 @@ func (dd *DebugDraw) VertexTangents(mesh Mesh, worldMat math3d.Mat4, length floa
 			continue
 		}
 		wp := worldMat.TransformPoint(p)
-		wt := upper.MulVec3(math3d.Vec3{X: t.X, Y: t.Y, Z: t.Z})
-		if !finite3(wp) || !finite3(wt) || wt.LenSq() < 1e-12 {
+		wt, ok := safeNorm(upper.MulVec3(math3d.Vec3{X: t.X, Y: t.Y, Z: t.Z}))
+		if !finite3(wp) || !ok {
 			continue
 		}
-		wt = wt.Norm()
-		dd.Line(wp, wp.Add(wt.Scale(length)), color)
+		end := wp.Add(wt.Scale(length))
+		if !finite3(end) {
+			continue
+		}
+		dd.Line(wp, end, color)
 	}
 }
