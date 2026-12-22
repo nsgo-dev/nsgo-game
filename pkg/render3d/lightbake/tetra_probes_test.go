@@ -162,10 +162,15 @@ func TestBakeTetrahedralProbesThinWallVirtualOffsetAndRayQuery(t *testing.T) {
 				t.Fatalf("deeply embedded probe must be Invalid with Validity=0: invalid=%v validity=%v bf=%v", pBuried.Invalid, pBuried.Validity, pBuried.BackfaceFraction)
 			}
 
-			// Dark room close to the thin wall must NOT receive light leaking from the bright lit room!
+			// Dark room close to the thin wall must NOT receive light leaking from the bright lit room,
+			// whether the receiver normal faces away from the wall (-X) or TOWARD the wall (+X)!
 			darkIrr := vol.SampleIrradiance(math3d.Vec3{X: -0.25, Y: 1.5, Z: 0}, math3d.Vec3{X: -1})
 			if darkIrr[0] > 0.02 || darkIrr[1] > 0.02 || darkIrr[2] > 0.02 {
-				t.Fatalf("light leaked across thin separating wall into dark room: got %v, want < 0.02", darkIrr)
+				t.Fatalf("light leaked across thin separating wall into dark room (normal -X): got %v, want < 0.02", darkIrr)
+			}
+			darkTowardWall := vol.SampleIrradiance(math3d.Vec3{X: -0.25, Y: 1.5, Z: 0}, math3d.Vec3{X: 1})
+			if darkTowardWall[0] > 0.02 || darkTowardWall[1] > 0.02 || darkTowardWall[2] > 0.02 {
+				t.Fatalf("light leaked across thin separating wall onto dark-room face pointing toward wall (+X): got %v, want < 0.02", darkTowardWall)
 			}
 
 			// Lit room close to the thin wall must be brightly lit!
@@ -216,5 +221,57 @@ func TestBakeTetrahedralProbesThinWallVirtualOffsetAndRayQuery(t *testing.T) {
 	afterRes := render3d.ResourceSummary()
 	if afterRes != beforeRes {
 		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
+	}
+}
+
+func TestBakeTetrahedralProbesVirtualOffsetNoFrontFaceWallCrossing(t *testing.T) {
+	// Place a probe at x = -0.15 in front of a double-sided thin separating wall at x = 0,
+	// with a single-sided backface baffle placed behind the wall at x = +0.18 so rays from (-0.15, 1.5, 0)
+	// cannot relocate through the front-facing wall at x = 0 into the bright room (+X).
+	wallMat := Material{BaseColor: math3d.Vec3{X: 0.7, Y: 0.7, Z: 0.7}, Roughness: 1, DoubleSided: true}
+	backfaceMat := Material{BaseColor: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, Roughness: 1}
+	scene := &Scene{
+		Meshes: []StaticMesh{
+			// Double-sided thin separating wall at x = 0.
+			{
+				Object:   "thin_wall",
+				Mesh:     makeQuadMesh(2.0, 2.0),
+				World:    math3d.Translate(math3d.Vec3{X: 0, Y: 1.5, Z: 0}).Mul(math3d.RotateZ(-math.Pi / 2)),
+				Material: wallMat,
+			},
+			// Small single-sided baffle behind the probe in the dark room whose backface is seen from (-0.15, 1.5, 0).
+			{
+				Object:   "dark_baffle",
+				Mesh:     makeQuadMesh(1.5, 1.5),
+				World:    math3d.Translate(math3d.Vec3{X: -0.25, Y: 1.5, Z: 0}).Mul(math3d.RotateZ(math.Pi / 2)),
+				Material: backfaceMat,
+			},
+		},
+		Lights: []StaticLight{{
+			Kind:      LightPoint,
+			Position:  math3d.Vec3{X: 1.5, Y: 1.5, Z: 0},
+			Color:     math3d.Vec3One(),
+			Intensity: 20,
+		}},
+	}
+	positions := []math3d.Vec3{
+		{X: -0.15, Y: 1.5, Z: 0},
+		{X: -2.0, Y: 0.5, Z: -1.5},
+		{X: -2.0, Y: 0.5, Z: 1.5},
+		{X: -2.0, Y: 2.5, Z: 0},
+	}
+	vol, err := BakeTetrahedralProbes(nil, scene, positions, TetraProbeBakeOptions{
+		Options:          Options{ProbeSamples: 16, Bounces: 1, Seed: 7, Workers: 2},
+		MaxVirtualOffset: 0.5,
+		ValidityRays:     64,
+		WallNormalRadius: 0.8,
+	})
+	if err != nil {
+		t.Fatalf("BakeTetrahedralProbes: %v", err)
+	}
+	relocated := vol.Probes[0].Position.Add(vol.Probes[0].VirtualOffset)
+	if relocated.X >= 0 {
+		t.Fatalf("virtual offset crossed front-facing thin wall at x=0 into bright room: start=%v offset=%v relocated=%v",
+			vol.Probes[0].Position, vol.Probes[0].VirtualOffset, relocated)
 	}
 }

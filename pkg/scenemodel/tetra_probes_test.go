@@ -1,6 +1,7 @@
 package scenemodel_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -57,5 +58,16 @@ func TestTetrahedralProbeSetAndDynamicSamplingBridge(t *testing.T) {
 	wantOut := outdoorSH.Evaluate(math3d.Vec3{Y: 1})
 	if gotOut[2] < wantOut[2]*0.95 || gotOut[2] > wantOut[2]*1.05 {
 		t.Fatalf("outdoor sample = %v, want %v", gotOut, wantOut)
+	}
+
+	// Non-finite worldPos must be rejected cleanly with ok=false.
+	for _, badPos := range []math3d.Vec3{
+		{X: float32(math.NaN()), Y: 0, Z: 0},
+		{X: 0, Y: float32(math.Inf(1)), Z: 0},
+		{X: 0, Y: 0, Z: float32(math.Inf(-1))},
+	} {
+		if shBad, ok := set.SampleSH(badPos, math3d.Vec3{Y: 1}); ok || shBad != (render3d.IrradianceSH{}) {
+			t.Fatalf("SampleSH(%v) = (%v, %v), want (zero, false)", badPos, shBad, ok)
+		}
 	}
 }

@@ -24,8 +24,9 @@ const (
 	rqEmissiveStride  = 1 * 16  // 1 vec4<f32> (16 bytes)
 	rqTexelWorkStride = 3 * 16  // 3 vec4<f32>s (48 bytes)
 	rqProbeWorkStride = 1 * 16  // 1 vec4<f32> (16 bytes)
-	rqCamRayStride    = 3 * 16  // 3 vec4s (48 bytes)
-	rqCamHitStride    = 2 * 16  // 2 vec4<f32>s (32 bytes)
+	rqCamRayStride       = 3 * 16 // 3 vec4s (48 bytes)
+	rqCamHitStride       = 2 * 16 // 2 vec4<f32>s (32 bytes)
+	rqMaxAlphaMaskPixels = 1 << 22
 
 	rqFlagDirectional   uint32 = 1 << 0
 	rqFlagSkyEnabled    uint32 = 1 << 1
@@ -38,13 +39,18 @@ func (o Options) rayQueryDevice() (dev *gpu.Device, wait func(), lastErr func() 
 	dev = o.GPUDevice
 	if o.GPUWaiter != nil {
 		wait = o.GPUWaiter.WaitIdle
+		if er, ok := o.GPUWaiter.(interface{ LastError() error }); ok {
+			lastErr = er.LastError
+		}
 	}
 	if dev == nil && o.Hardware != nil {
 		dev = o.Hardware.Device()
 		if wait == nil {
 			wait = o.Hardware.WaitIdle
 		}
-		lastErr = o.Hardware.LastError
+		if lastErr == nil {
+			lastErr = o.Hardware.LastError
+		}
 	}
 	if dev == nil || !dev.SupportsRayQuery() || !dev.SupportsCompute() {
 		return nil, nil, nil, false
@@ -59,13 +65,18 @@ func (o CameraRenderOptions) rayQueryDevice() (dev *gpu.Device, wait func(), las
 	dev = o.GPUDevice
 	if o.GPUWaiter != nil {
 		wait = o.GPUWaiter.WaitIdle
+		if er, ok := o.GPUWaiter.(interface{ LastError() error }); ok {
+			lastErr = er.LastError
+		}
 	}
 	if dev == nil && o.Hardware != nil && o.HardwareRayQuery {
 		dev = o.Hardware.Device()
 		if wait == nil {
 			wait = o.Hardware.WaitIdle
 		}
-		lastErr = o.Hardware.LastError
+		if lastErr == nil {
+			lastErr = o.Hardware.LastError
+		}
 	}
 	if dev == nil || !dev.SupportsRayQuery() || !dev.SupportsCompute() {
 		return nil, nil, nil, false
@@ -99,60 +110,72 @@ func (rt *rayTracer) canUseFullRayQueryBake() bool {
 		}
 		if m.BaseColorTexture != nil {
 			// AlphaMask cutout blockers with uniform or zero albedo run on GPU RayQuery;
-			// textured diffuse albedo falls back to CPU for exact color sampling.
+			// textured diffuse albedo or oversized alpha masks fall back to CPU for exact sampling.
 			if m.AlphaMode != render3d.AlphaMask {
 				return false
 			}
-			if m.BaseColor != (math3d.Vec3{}) && !imageHasConstantRGB(m.BaseColorTexture) {
+			b := m.BaseColorTexture.Bounds()
+			w, h := b.Dx(), b.Dy()
+			if w <= 0 || h <= 0 || w*h > rqMaxAlphaMaskPixels {
 				return false
+			}
+			if m.BaseColor != (math3d.Vec3{}) {
+				if _, ok := constantStraightLinearRGB(m.BaseColorTexture); !ok {
+					return false
+				}
 			}
 		}
 	}
 	return true
 }
 
-func imageHasConstantRGB(img image.Image) bool {
+// constantStraightLinearRGB reports whether img has a uniform straight-alpha linear sRGB color across
+// all non-transparent pixels (within 1e-4) and returns that linear RGB multiplier. Huge textures (>65536 px)
+// return false so callers fall back to CPU without scanning megapixel images.
+func constantStraightLinearRGB(img image.Image) (math3d.Vec3, bool) {
 	if img == nil {
-		return true
+		return math3d.Vec3One(), true
 	}
 	b := img.Bounds()
 	if b.Empty() {
-		return true
+		return math3d.Vec3One(), true
 	}
-	// Avoid scanning huge images.
 	if b.Dx()*b.Dy() > 65536 {
-		return false
+		return math3d.Vec3{}, false
 	}
-	var refR, refG, refB uint32
+	tex := decodeRGBATexture(img, true)
+	var ref math3d.Vec3
 	hasRef := false
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			r, g, bl, a := img.At(x, y).RGBA()
-			if a == 0 {
-				continue
-			}
-			if !hasRef {
-				refR, refG, refB = r, g, bl
-				hasRef = true
-				continue
-			}
-			if r != refR || g != refG || bl != refB {
-				return false
-			}
+	for _, p := range tex.pix {
+		if p.W <= 0 {
+			continue
+		}
+		if !hasRef {
+			ref = math3d.Vec3{X: p.X, Y: p.Y, Z: p.Z}
+			hasRef = true
+			continue
+		}
+		if math.Abs(float64(p.X-ref.X)) > 1e-4 ||
+			math.Abs(float64(p.Y-ref.Y)) > 1e-4 ||
+			math.Abs(float64(p.Z-ref.Z)) > 1e-4 {
+			return math3d.Vec3{}, false
 		}
 	}
-	return true
+	if !hasRef {
+		return math3d.Vec3One(), true
+	}
+	return ref, true
 }
 
 // --- Shared BLAS/TLAS + Scene Buffer Builder ---
 
 type rqAlphaMaskTable struct {
-	headers []uint32 // 8 uint32s per mask: dataOffsetWords, width, height, cutoffU8, addrU, addrV, nearest, pad
+	headers []uint32 // 8 uint32s per mask: dataOffsetWords, width, height, alphaBits, addrU, addrV, nearest, cutoffBits
 	pixels  []uint32 // packed alpha bytes (4 bytes per uint32)
 	byMat   []int32  // material index -> mask index (-1 if none)
 }
 
-func buildRQAlphaMaskTable(mats []Material) rqAlphaMaskTable {
+func buildRQAlphaMaskTable(mats []Material, cameraMode bool) rqAlphaMaskTable {
 	t := rqAlphaMaskTable{byMat: make([]int32, len(mats))}
 	for i := range t.byMat {
 		t.byMat[i] = -1
@@ -162,28 +185,19 @@ func buildRQAlphaMaskTable(mats []Material) rqAlphaMaskTable {
 		if m.AlphaMode != render3d.AlphaMask || m.BaseColorTexture == nil {
 			continue
 		}
-		b := m.BaseColorTexture.Bounds()
-		w, h := b.Dx(), b.Dy()
-		if w <= 0 || h <= 0 || w*h > 1<<22 {
+		// In cameraMode, Triplanar and VertexColors alpha masks are resolved by the host retry path.
+		if cameraMode && (m.Triplanar || m.VertexColors) {
 			continue
 		}
-		baseAlpha := m.Alpha
-		if baseAlpha == 0 {
-			baseAlpha = 1
+		// Match camera_maps.go: passes = (alpha * va * texAlpha) < alphaCutoff.
+		// Cutoff <= 0 (with non-negative alpha) is always opaque; alpha <= 0 with cutoff > 0 is always cut out.
+		if m.AlphaCutoff <= 0 || m.Alpha <= 0 {
+			continue
 		}
-		cutoff := m.AlphaCutoff
-		if cutoff <= 0 {
-			cutoff = 0.5
-		}
-		// Compute minimum 8-bit texture alpha required for baseAlpha * (texAlpha/255) >= cutoff.
-		reqF := math.Ceil(float64(cutoff/max(baseAlpha, 1e-6)) * 255.0)
-		var reqU8 uint32
-		if reqF <= 0 {
-			reqU8 = 0
-		} else if reqF > 255 {
-			reqU8 = 256 // always rejected
-		} else {
-			reqU8 = uint32(reqF)
+		b := m.BaseColorTexture.Bounds()
+		w, h := b.Dx(), b.Dy()
+		if w <= 0 || h <= 0 || w*h > rqMaxAlphaMaskPixels {
+			continue
 		}
 		var addrU, addrV, nearest uint32
 		if s := m.Samplers.BaseColor; s != nil {
@@ -195,7 +209,17 @@ func buildRQAlphaMaskTable(mats []Material) rqAlphaMaskTable {
 		}
 		maskIdx := int32(len(t.headers) / 8)
 		dataWordOff := uint32(len(t.pixels))
-		t.headers = append(t.headers, dataWordOff, uint32(w), uint32(h), reqU8, addrU, addrV, nearest, 0)
+		t.headers = append(
+			t.headers,
+			dataWordOff,
+			uint32(w),
+			uint32(h),
+			math.Float32bits(m.Alpha),
+			addrU,
+			addrV,
+			nearest,
+			math.Float32bits(m.AlphaCutoff),
+		)
 
 		totalPx := w * h
 		words := (totalPx + 3) / 4
@@ -330,7 +354,17 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 		sc.origToGPU[i] = -1
 	}
 
-	alphaTable := buildRQAlphaMaskTable(rt.materials)
+	alphaTable := buildRQAlphaMaskTable(rt.materials, cameraMode)
+	matTexRGB := make([]math3d.Vec3, len(rt.materials))
+	for mi := range rt.materials {
+		matTexRGB[mi] = math3d.Vec3One()
+		m := &rt.materials[mi]
+		if !cameraMode && m.AlphaMode == render3d.AlphaMask && m.BaseColorTexture != nil {
+			if rgb, ok := constantStraightLinearRGB(m.BaseColorTexture); ok {
+				matTexRGB[mi] = rgb
+			}
+		}
+	}
 
 	// Partition triangles into deterministic BLAS buckets by (doubleSided, opaque, visibilityMask).
 	buckets := make(map[rqBucketKey][]int)
@@ -358,25 +392,22 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 			continue
 		}
 
-		// Handle scalar AlphaMask rejection/acceptance before building BLAS.
+		// Handle AlphaMask rejection/acceptance matching camera_maps.go (opacity = alpha * va * texAlpha < alphaCutoff).
 		opaque := true
 		if t.matIdx >= 0 && t.matIdx < len(rt.materials) {
 			m := &rt.materials[t.matIdx]
 			if m.AlphaMode == render3d.AlphaMask {
-				if alphaTable.byMat[t.matIdx] >= 0 {
+				if m.AlphaCutoff <= 0 && m.Alpha >= 0 {
+					opaque = true
+				} else if !m.VertexColors && m.Alpha <= 0 && m.AlphaCutoff > 0 {
+					continue // completely cut out
+				} else if cameraMode && (m.Triplanar || m.VertexColors || (m.BaseColorTexture != nil && alphaTable.byMat[t.matIdx] < 0)) {
+					// Mark opaque in BLAS so GPU reports the hit and host retry resolves it accurately via rt.bvh.alpha.passes.
+					opaque = true
+				} else if alphaTable.byMat[t.matIdx] >= 0 {
 					opaque = false
-				} else if !m.VertexColors {
-					baseAlpha := m.Alpha
-					if baseAlpha == 0 {
-						baseAlpha = 1
-					}
-					cutoff := m.AlphaCutoff
-					if cutoff <= 0 {
-						cutoff = 0.5
-					}
-					if baseAlpha < cutoff {
-						continue // completely cut out
-					}
+				} else if m.Alpha < m.AlphaCutoff {
+					continue // scalar cutout
 				}
 			}
 		}
@@ -393,8 +424,9 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 	}
 
 	if len(bucketOrder) == 0 {
+		// All geometry was culled/cut out: return (nil, nil) so callers fall through to sky-only shading.
 		sc.Close()
-		return nil, fmt.Errorf("lightbake: rayquery scene has no visible triangles")
+		return nil, nil
 	}
 
 	// Build vertex buffers, BLASes, TLAS instances, and contiguous GPU triangle metadata.
@@ -434,10 +466,11 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 			if t.matIdx >= 0 && t.matIdx < len(rt.materials) {
 				m := &rt.materials[t.matIdx]
 				kd := 1 - math3d.Clamp(m.Metallic, 0, 1)
+				texRGB := matTexRGB[t.matIdx]
 				albedo = math3d.Vec3{
-					X: max(m.BaseColor.X*kd, 0),
-					Y: max(m.BaseColor.Y*kd, 0),
-					Z: max(m.BaseColor.Z*kd, 0),
+					X: max(m.BaseColor.X*texRGB.X*kd, 0),
+					Y: max(m.BaseColor.Y*texRGB.Y*kd, 0),
+					Z: max(m.BaseColor.Z*texRGB.Z*kd, 0),
 				}
 				emissive = m.Emissive
 				maskIdx = alphaTable.byMat[t.matIdx]
@@ -575,8 +608,8 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 		return nil, err
 	}
 
-	// Upload emissive triangle CDF table (remapped to GPU triangle indices).
-	emBytes, emCount := packRQEmissives(rt.emissives, sc.origToGPU)
+	// Upload emissive triangle CDF table (remapped and renormalized over retained GPU triangles).
+	emBytes, emCount := packRQEmissives(rt.emissives, rt.tris, rt.materials, sc.origToGPU)
 	sc.numEmissives = emCount
 	if len(emBytes) == 0 {
 		emBytes = make([]byte, rqEmissiveStride)
@@ -642,14 +675,25 @@ func packRQLights(lights []StaticLight) []byte {
 	for i := range lights {
 		l := &lights[i]
 		intensity := l.Intensity
-		if !(intensity > 0) || !isFinite32(intensity) || !isFiniteVec3(l.Color) {
+		color := l.Color
+		if !(intensity > 0) || !isFinite32(intensity) || !isFiniteVec3(color) {
 			intensity = 0
+			if !isFiniteVec3(color) {
+				color = math3d.Vec3{}
+			}
 		}
-		dir := l.Direction
-		if dl := dir.Len(); dl > 1e-8 && isFinite32(dl) {
-			dir = dir.Scale(1 / dl)
-		} else {
-			dir = math3d.Vec3{Y: -1}
+		pos := l.Position
+		posFinite := isFiniteVec3(pos)
+		if !posFinite {
+			pos = math3d.Vec3{}
+		}
+		var dir math3d.Vec3
+		dirValid := false
+		if isFiniteVec3(l.Direction) {
+			if dl := l.Direction.Len(); dl > 1e-8 && isFinite32(dl) {
+				dir = l.Direction.Scale(1 / dl)
+				dirValid = true
+			}
 		}
 		rng := l.Range
 		if !isFinite32(rng) || rng < 0 {
@@ -660,6 +704,9 @@ func packRQLights(lights []StaticLight) []byte {
 		var shape float32
 		switch l.Kind {
 		case LightDirectional:
+			if !dirValid {
+				intensity = 0
+			}
 			angleOrW = l.Angle
 			if !isFinite32(angleOrW) || angleOrW < 0 {
 				angleOrW = 0
@@ -667,9 +714,13 @@ func packRQLights(lights []StaticLight) []byte {
 			if angleOrW > math.Pi {
 				angleOrW = math.Pi
 			}
+		case LightPoint:
+			if !posFinite {
+				intensity = 0
+			}
 		case LightSpot:
 			outer := l.OuterConeAngle
-			if !isFinite32(outer) || !(outer > 0) {
+			if !posFinite || !dirValid || !isFinite32(outer) || !(outer > 0) {
 				intensity = 0
 			} else {
 				outer = min(outer, float32(math.Pi/2))
@@ -683,17 +734,36 @@ func packRQLights(lights []StaticLight) []byte {
 				coneScale, coneOffset = render3d.SpotLight{InnerConeAngle: inner, OuterConeAngle: outer}.ConeScaleOffset()
 			}
 		case LightArea:
-			dir, right = areaLightAxes(l.Direction, l.Right)
-			angleOrW = l.Width
-			height = l.Height
+			if !posFinite || !isFinite32(l.Width) || !isFinite32(l.Height) || !(l.Width > 0) || !(l.Height > 0) {
+				intensity = 0
+			} else {
+				rawDir := l.Direction
+				if !isFiniteVec3(rawDir) {
+					rawDir = math3d.Vec3{}
+				}
+				rawRight := l.Right
+				if !isFiniteVec3(rawRight) {
+					rawRight = math3d.Vec3{}
+				}
+				dir, right = areaLightAxes(rawDir, rawRight)
+				if !isFiniteVec3(dir) || !isFiniteVec3(right) {
+					intensity = 0
+					dir, right = math3d.Vec3{}, math3d.Vec3{}
+				} else {
+					angleOrW = l.Width
+					height = l.Height
+				}
+			}
 			if l.Shape == render3d.AreaShapeDisk {
 				shape = 1
 			}
+		default:
+			intensity = 0
 		}
 		appendF32(
-			l.Position.X, l.Position.Y, l.Position.Z, float32(l.Kind),
+			pos.X, pos.Y, pos.Z, float32(l.Kind),
 			dir.X, dir.Y, dir.Z, intensity,
-			l.Color.X, l.Color.Y, l.Color.Z, rng,
+			color.X, color.Y, color.Z, rng,
 			coneScale, coneOffset, angleOrW, height,
 			right.X, right.Y, right.Z, shape,
 		)
@@ -701,22 +771,48 @@ func packRQLights(lights []StaticLight) []byte {
 	return out
 }
 
-func packRQEmissives(emissives []emissiveTri, origToGPU []int32) ([]byte, uint32) {
+func packRQEmissives(emissives []emissiveTri, tris []bvhTriangle, mats []Material, origToGPU []int32) ([]byte, uint32) {
 	if len(emissives) == 0 {
 		return nil, 0
 	}
-	out := make([]byte, 0, len(emissives)*rqEmissiveStride)
-	var count uint32
+	type retained struct {
+		gpuIdx int32
+		lum    float32
+		cum    float64
+	}
+	kept := make([]retained, 0, len(emissives))
+	var totalFlux float64
 	for _, e := range emissives {
 		if e.triIdx < 0 || e.triIdx >= len(origToGPU) || origToGPU[e.triIdx] < 0 {
 			continue
 		}
-		for _, v := range [...]float32{float32(origToGPU[e.triIdx]), e.cdf, e.pdfA, 0} {
+		t := &tris[e.triIdx]
+		if t.matIdx < 0 || t.matIdx >= len(mats) {
+			continue
+		}
+		lum := luminance(mats[t.matIdx].Emissive)
+		if !(lum > 1e-6) || math.IsInf(float64(lum), 0) || !(t.area > 1e-8) || math.IsInf(float64(t.area), 0) {
+			continue
+		}
+		totalFlux += float64(lum) * float64(t.area)
+		kept = append(kept, retained{gpuIdx: origToGPU[e.triIdx], lum: lum, cum: totalFlux})
+	}
+	if len(kept) == 0 || totalFlux <= 0 {
+		return nil, 0
+	}
+	invFlux := 1.0 / totalFlux
+	out := make([]byte, 0, len(kept)*rqEmissiveStride)
+	for i, k := range kept {
+		cdf := float32(k.cum * invFlux)
+		if i == len(kept)-1 {
+			cdf = 1
+		}
+		pdfA := float32(float64(k.lum) * invFlux)
+		for _, v := range [...]float32{float32(k.gpuIdx), cdf, pdfA, 0} {
 			out = binary.LittleEndian.AppendUint32(out, math.Float32bits(v))
 		}
-		count++
 	}
-	return out, count
+	return out, uint32(len(kept))
 }
 
 func packRQSkyCubemap(sky *Sky) ([]byte, uint32) {
@@ -930,15 +1026,37 @@ fn rng_f32(state: ptr<function, u32>) -> f32 {
 	return f32(rng_next(state) >> 8u) * (1.0 / 16777216.0);
 }
 
-fn wrap_coord(u: f32, mode: u32) -> f32 {
+fn wrap_texel_idx(idx_f: f32, n_u: u32, mode: u32) -> u32 {
+	let n_f = f32(n_u);
 	if (mode == 1u) {
-		return clamp(u, 0.0, 0.999999);
+		return u32(clamp(idx_f, 0.0, n_f - 1.0));
 	}
+	let n_i = i32(n_u);
 	if (mode == 2u) {
-		let t = u - floor(u * 0.5) * 2.0;
-		return select(2.0 - t, t, t < 1.0);
+		let p = 2.0 * n_f;
+		let m = idx_f - floor(idx_f / p) * p;
+		var mi = i32(m);
+		if (mi < 0) {
+			mi = mi + 2 * n_i;
+		}
+		if (mi >= n_i) {
+			mi = 2 * n_i - 1 - mi;
+		}
+		return u32(clamp(mi, 0, n_i - 1));
 	}
-	return u - floor(u);
+	let m = idx_f - floor(idx_f / n_f) * n_f;
+	var mi = i32(m);
+	if (mi < 0) {
+		mi = mi + n_i;
+	}
+	return u32(clamp(mi, 0, n_i - 1));
+}
+
+fn alpha_mask_texel(data_off: u32, w: u32, px: u32, py: u32) -> f32 {
+	let lin = py * w + px;
+	let word = alpha_masks[data_off + (lin >> 2u)];
+	let a8 = (word >> ((lin & 3u) * 8u)) & 255u;
+	return f32(a8) * (1.0 / 255.0);
 }
 
 fn alpha_mask_passes(tri_idx: u32, bary: vec2<f32>) -> bool {
@@ -956,13 +1074,15 @@ fn alpha_mask_passes(tri_idx: u32, bary: vec2<f32>) -> bool {
 	let data_off = alpha_masks[hb + 0u];
 	let w = alpha_masks[hb + 1u];
 	let h = alpha_masks[hb + 2u];
-	let req_u8 = alpha_masks[hb + 3u];
+	let base_alpha = bitcast<f32>(alpha_masks[hb + 3u]);
 	let addr_u = alpha_masks[hb + 4u];
 	let addr_v = alpha_masks[hb + 5u];
-	if (req_u8 == 0u) {
+	let nearest = alpha_masks[hb + 6u];
+	let cutoff = bitcast<f32>(alpha_masks[hb + 7u]);
+	if (cutoff <= 0.0 && base_alpha >= 0.0) {
 		return true;
 	}
-	if (req_u8 > 255u || w == 0u || h == 0u) {
+	if (base_alpha <= 0.0 || w == 0u || h == 0u) {
 		return false;
 	}
 	let bw = max(1.0 - bary.x - bary.y, 0.0);
@@ -970,14 +1090,39 @@ fn alpha_mask_passes(tri_idx: u32, bary: vec2<f32>) -> bool {
 	let uv1 = vec2<f32>(tri.n2_u1.w, tri.fn_v1.w);
 	let uv2 = vec2<f32>(tri.albedo_u2.w, tri.emissive_v2.w);
 	let uv = uv0 * bw + uv1 * bary.x + uv2 * bary.y;
-	let wu = wrap_coord(uv.x, addr_u);
-	let wv = wrap_coord(uv.y, addr_v);
-	let px = min(u32(wu * f32(w)), w - 1u);
-	let py = min(u32(wv * f32(h)), h - 1u);
-	let lin = py * w + px;
-	let word = alpha_masks[data_off + (lin >> 2u)];
-	let a8 = (word >> ((lin & 3u) * 8u)) & 255u;
-	return a8 >= req_u8;
+	var tex_alpha: f32 = 0.0;
+	if (nearest != 0u) {
+		let fx = floor(uv.x * f32(w));
+		let fy = floor(uv.y * f32(h));
+		if (!(fx == fx) || !(fy == fy)) {
+			tex_alpha = alpha_mask_texel(data_off, w, 0u, 0u);
+		} else {
+			let px = wrap_texel_idx(fx, w, addr_u);
+			let py = wrap_texel_idx(fy, h, addr_v);
+			tex_alpha = alpha_mask_texel(data_off, w, px, py);
+		}
+	} else {
+		let fx = uv.x * f32(w) - 0.5;
+		let fy = uv.y * f32(h) - 0.5;
+		if (!(fx == fx) || !(fy == fy)) {
+			tex_alpha = alpha_mask_texel(data_off, w, 0u, 0u);
+		} else {
+			let x0f = floor(fx);
+			let y0f = floor(fy);
+			let tx = fx - x0f;
+			let ty = fy - y0f;
+			let x0 = wrap_texel_idx(x0f, w, addr_u);
+			let y0 = wrap_texel_idx(y0f, h, addr_v);
+			let x1 = wrap_texel_idx(x0f + 1.0, w, addr_u);
+			let y1 = wrap_texel_idx(y0f + 1.0, h, addr_v);
+			let a00 = alpha_mask_texel(data_off, w, x0, y0);
+			let a10 = alpha_mask_texel(data_off, w, x1, y0);
+			let a01 = alpha_mask_texel(data_off, w, x0, y1);
+			let a11 = alpha_mask_texel(data_off, w, x1, y1);
+			tex_alpha = mix(mix(a00, a10, tx), mix(a01, a11, tx), ty);
+		}
+	}
+	return base_alpha * tex_alpha >= cutoff;
 }
 
 fn trace_closest(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, cull_mask: u32) -> RayIntersection {
@@ -1550,11 +1695,13 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 	if (idx >= params.counts.x) {
 		return;
 	}
-	let pos = work[idx].xyz;
+	let pos_id = work[idx];
+	let pos = pos_id.xyz;
+	let probe_id = u32(pos_id.w + 0.5);
 	let n_rays = params.counts.y;
 	let bounces = params.counts.z;
 	let n_lights = params.counts.w;
-	var rng = rng_init(params.extra.z ^ 0x517cc1b7u, idx, 0u);
+	var rng = rng_init(params.extra.z ^ 0x517cc1b7u, probe_id, 0u);
 
 	var sh = array<vec3<f32>, 9>(
 		vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0),
@@ -1734,6 +1881,8 @@ fn probe_validity(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var wn = vec3<f32>(0.0);
 	if (dot(wall_n_sum, wall_n_sum) > 1e-8) {
 		wn = safe_norm(wall_n_sum, min_front_n);
+	} else if (wall_rad > 0.0 && min_front_t <= wall_rad && dot(min_front_n, min_front_n) > 1e-8) {
+		wn = safe_norm(min_front_n, vec3<f32>(0.0));
 	}
 	output[base + 2u] = vec4<f32>(wn, 0.0);
 }
@@ -1885,6 +2034,31 @@ func (sc *rqScene) runCompute(spec rqDispatchSpec) ([]byte, error) {
 	return rqReadBuffer(dev, sc.wait, sc.lastErr, outBuf, outSize)
 }
 
+// rqMaxWorkItems computes the maximum number of work items that fit within dev's
+// MaxStorageBufferBindingSize (and MaxBufferSize) for input and output storage buffers.
+func rqMaxWorkItems(dev *gpu.Device, inStride, outStride uint64) int {
+	lim := dev.Limits()
+	maxBind := lim.MaxStorageBufferBindingSize
+	if maxBind == 0 {
+		maxBind = 128 << 20 // 128 MiB WebGPU baseline
+	}
+	if lim.MaxBufferSize > 0 && lim.MaxBufferSize < maxBind {
+		maxBind = lim.MaxBufferSize
+	}
+	stride := max(inStride, outStride)
+	if stride == 0 {
+		return 1
+	}
+	n := maxBind / stride
+	if n == 0 {
+		return 1
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int(n)
+}
+
 // --- 1. Lightmap Atlas GPU RayQuery Baking ---
 
 func (rt *rayTracer) bakeAtlasRayQuery(
@@ -1906,22 +2080,6 @@ func (rt *rayTracer) bakeAtlasRayQuery(
 	if len(covered) == 0 {
 		return nil
 	}
-	workBytes := make([]byte, 0, len(covered)*rqTexelWorkStride)
-	putF := func(vals ...float32) {
-		for _, v := range vals {
-			workBytes = binary.LittleEndian.AppendUint32(workBytes, math.Float32bits(v))
-		}
-	}
-	for _, idx := range covered {
-		ts := &gb[idx]
-		putF(
-			ts.worldPos.X, ts.worldPos.Y, ts.worldPos.Z, float32(idx),
-			ts.normal.X, ts.normal.Y, ts.normal.Z, 0,
-			ts.faceNormal.X, ts.faceNormal.Y, ts.faceNormal.Z, 0,
-		)
-	}
-	workCount := uint32(len(covered))
-	_, _, strideX := rqDispatchDims(sc.dev, workCount)
 	var flags uint32
 	if rt.opts.Directional {
 		flags |= rqFlagDirectional
@@ -1930,40 +2088,61 @@ func (rt *rayTracer) bakeAtlasRayQuery(
 		flags |= rqFlagHasAlphaMasks
 	}
 	seed32 := uint32(rt.opts.Seed^uint64(atlasIdx)*0x9e3779b9) ^ uint32(rt.opts.Seed>>32)
-	paramsData := packRQParams(
-		workCount,
-		uint32(rt.opts.Samples),
-		uint32(rt.opts.Bounces),
-		sc.numLights,
-		sc.numEmissives,
-		flags,
-		seed32,
-		strideX,
-		rt.opts,
-		rt.sky,
-		sc.skyCubeSize,
-	)
-	raw, err := sc.runCompute(rqDispatchSpec{
-		label:      "lightmap",
-		wgsl:       rqLightmapWGSL,
-		entryPoint: "bake_lightmap",
-		workBytes:  workBytes,
-		workCount:  workCount,
-		outVec4s:   2,
-		paramsData: paramsData,
-	})
-	if err != nil {
-		return err
-	}
-	readF := func(off int) float32 {
-		return math.Float32frombits(binary.LittleEndian.Uint32(raw[off:]))
-	}
-	for wi, idx := range covered {
-		base := wi * 32
-		irr[idx] = math3d.Vec3{X: readF(base + 0), Y: readF(base + 4), Z: readF(base + 8)}
-		if rt.opts.Directional {
-			dirWeight[idx] = readF(base + 12)
-			dirBuf[idx] = math3d.Vec3{X: readF(base + 16), Y: readF(base + 20), Z: readF(base + 24)}
+	maxChunk := rqMaxWorkItems(sc.dev, rqTexelWorkStride, 2*16)
+
+	for start := 0; start < len(covered); start += maxChunk {
+		chunk := covered[start:min(start+maxChunk, len(covered))]
+		workBytes := make([]byte, 0, len(chunk)*rqTexelWorkStride)
+		putF := func(vals ...float32) {
+			for _, v := range vals {
+				workBytes = binary.LittleEndian.AppendUint32(workBytes, math.Float32bits(v))
+			}
+		}
+		for _, idx := range chunk {
+			ts := &gb[idx]
+			putF(
+				ts.worldPos.X, ts.worldPos.Y, ts.worldPos.Z, float32(idx),
+				ts.normal.X, ts.normal.Y, ts.normal.Z, 0,
+				ts.faceNormal.X, ts.faceNormal.Y, ts.faceNormal.Z, 0,
+			)
+		}
+		workCount := uint32(len(chunk))
+		_, _, strideX := rqDispatchDims(sc.dev, workCount)
+		paramsData := packRQParams(
+			workCount,
+			uint32(rt.opts.Samples),
+			uint32(rt.opts.Bounces),
+			sc.numLights,
+			sc.numEmissives,
+			flags,
+			seed32,
+			strideX,
+			rt.opts,
+			rt.sky,
+			sc.skyCubeSize,
+		)
+		raw, err := sc.runCompute(rqDispatchSpec{
+			label:      "lightmap",
+			wgsl:       rqLightmapWGSL,
+			entryPoint: "bake_lightmap",
+			workBytes:  workBytes,
+			workCount:  workCount,
+			outVec4s:   2,
+			paramsData: paramsData,
+		})
+		if err != nil {
+			return err
+		}
+		readF := func(off int) float32 {
+			return math.Float32frombits(binary.LittleEndian.Uint32(raw[off:]))
+		}
+		for wi, idx := range chunk {
+			base := wi * 32
+			irr[idx] = math3d.Vec3{X: readF(base + 0), Y: readF(base + 4), Z: readF(base + 8)}
+			if rt.opts.Directional {
+				dirWeight[idx] = readF(base + 12)
+				dirBuf[idx] = math3d.Vec3{X: readF(base + 16), Y: readF(base + 20), Z: readF(base + 24)}
+			}
 		}
 	}
 	return nil
@@ -1975,56 +2154,62 @@ func (rt *rayTracer) bakeProbesRayQuery(sc *rqScene, positions []math3d.Vec3) ([
 	if len(positions) == 0 {
 		return nil, nil
 	}
-	workBytes := make([]byte, 0, len(positions)*rqProbeWorkStride)
-	for _, pos := range positions {
-		for _, v := range [...]float32{pos.X, pos.Y, pos.Z, 0} {
-			workBytes = binary.LittleEndian.AppendUint32(workBytes, math.Float32bits(v))
-		}
-	}
-	workCount := uint32(len(positions))
-	_, _, strideX := rqDispatchDims(sc.dev, workCount)
 	var flags uint32
 	if sc.hasAlphaMasks {
 		flags |= rqFlagHasAlphaMasks
 	}
 	seed32 := uint32(rt.opts.Seed) ^ uint32(rt.opts.Seed>>32)
-	paramsData := packRQParams(
-		workCount,
-		uint32(rt.opts.ProbeSamples),
-		uint32(rt.opts.Bounces),
-		sc.numLights,
-		sc.numEmissives,
-		flags,
-		seed32,
-		strideX,
-		rt.opts,
-		rt.sky,
-		sc.skyCubeSize,
-	)
-	raw, err := sc.runCompute(rqDispatchSpec{
-		label:      "probes",
-		wgsl:       rqProbeSHWGSL,
-		entryPoint: "bake_probes",
-		workBytes:  workBytes,
-		workCount:  workCount,
-		outVec4s:   9,
-		paramsData: paramsData,
-	})
-	if err != nil {
-		return nil, err
-	}
-	readF := func(off int) float32 {
-		return math.Float32frombits(binary.LittleEndian.Uint32(raw[off:]))
-	}
+	maxChunk := rqMaxWorkItems(sc.dev, rqProbeWorkStride, 9*16)
 	out := make([]render3d.IrradianceSH, len(positions))
-	for i := range positions {
-		base := i * 9 * 16
-		var sh render3d.IrradianceSH
-		for k := range 9 {
-			kOff := base + k*16
-			sh.Coeff[k] = [3]float32{readF(kOff + 0), readF(kOff + 4), readF(kOff + 8)}
+
+	for start := 0; start < len(positions); start += maxChunk {
+		end := min(start+maxChunk, len(positions))
+		chunk := positions[start:end]
+		workBytes := make([]byte, 0, len(chunk)*rqProbeWorkStride)
+		for ci, pos := range chunk {
+			for _, v := range [...]float32{pos.X, pos.Y, pos.Z, float32(start + ci)} {
+				workBytes = binary.LittleEndian.AppendUint32(workBytes, math.Float32bits(v))
+			}
 		}
-		out[i] = sh
+		workCount := uint32(len(chunk))
+		_, _, strideX := rqDispatchDims(sc.dev, workCount)
+		paramsData := packRQParams(
+			workCount,
+			uint32(rt.opts.ProbeSamples),
+			uint32(rt.opts.Bounces),
+			sc.numLights,
+			sc.numEmissives,
+			flags,
+			seed32,
+			strideX,
+			rt.opts,
+			rt.sky,
+			sc.skyCubeSize,
+		)
+		raw, err := sc.runCompute(rqDispatchSpec{
+			label:      "probes",
+			wgsl:       rqProbeSHWGSL,
+			entryPoint: "bake_probes",
+			workBytes:  workBytes,
+			workCount:  workCount,
+			outVec4s:   9,
+			paramsData: paramsData,
+		})
+		if err != nil {
+			return nil, err
+		}
+		readF := func(off int) float32 {
+			return math.Float32frombits(binary.LittleEndian.Uint32(raw[off:]))
+		}
+		for ci := range chunk {
+			base := ci * 9 * 16
+			var sh render3d.IrradianceSH
+			for k := range 9 {
+				kOff := base + k*16
+				sh.Coeff[k] = [3]float32{readF(kOff + 0), readF(kOff + 4), readF(kOff + 8)}
+			}
+			out[start+ci] = sh
+		}
 	}
 	return out, nil
 }
@@ -2043,56 +2228,62 @@ func probeValidityRayQuery(sc *rqScene, positions []math3d.Vec3, nRays int, wall
 	if len(positions) == 0 {
 		return nil, nil
 	}
-	workBytes := make([]byte, 0, len(positions)*rqProbeWorkStride)
-	for _, pos := range positions {
-		for _, v := range [...]float32{pos.X, pos.Y, pos.Z, 0} {
-			workBytes = binary.LittleEndian.AppendUint32(workBytes, math.Float32bits(v))
-		}
-	}
-	workCount := uint32(len(positions))
-	_, _, strideX := rqDispatchDims(sc.dev, workCount)
 	var flags uint32
 	if sc.hasAlphaMasks {
 		flags |= rqFlagHasAlphaMasks
 	}
 	opts := Options{AORadius: wallNormalRadius}
-	paramsData := packRQParams(
-		workCount,
-		uint32(max(nRays, 1)),
-		0,
-		0,
-		0,
-		flags,
-		1,
-		strideX,
-		opts,
-		nil,
-		0,
-	)
-	raw, err := sc.runCompute(rqDispatchSpec{
-		label:      "probe_validity",
-		wgsl:       rqProbeValidityWGSL,
-		entryPoint: "probe_validity",
-		workBytes:  workBytes,
-		workCount:  workCount,
-		outVec4s:   3,
-		paramsData: paramsData,
-	})
-	if err != nil {
-		return nil, err
-	}
-	readF := func(off int) float32 {
-		return math.Float32frombits(binary.LittleEndian.Uint32(raw[off:]))
-	}
+	maxChunk := rqMaxWorkItems(sc.dev, rqProbeWorkStride, 3*16)
 	out := make([]probeValidityResult, len(positions))
-	for i := range positions {
-		base := i * 3 * 16
-		out[i] = probeValidityResult{
-			backfaceFraction: readF(base + 0),
-			minBackT:         readF(base + 4),
-			minFrontT:        readF(base + 8),
-			escapeDir:        math3d.Vec3{X: readF(base + 16), Y: readF(base + 20), Z: readF(base + 24)},
-			wallNormal:       math3d.Vec3{X: readF(base + 32), Y: readF(base + 36), Z: readF(base + 40)},
+
+	for start := 0; start < len(positions); start += maxChunk {
+		end := min(start+maxChunk, len(positions))
+		chunk := positions[start:end]
+		workBytes := make([]byte, 0, len(chunk)*rqProbeWorkStride)
+		for _, pos := range chunk {
+			for _, v := range [...]float32{pos.X, pos.Y, pos.Z, 0} {
+				workBytes = binary.LittleEndian.AppendUint32(workBytes, math.Float32bits(v))
+			}
+		}
+		workCount := uint32(len(chunk))
+		_, _, strideX := rqDispatchDims(sc.dev, workCount)
+		paramsData := packRQParams(
+			workCount,
+			uint32(max(nRays, 1)),
+			0,
+			0,
+			0,
+			flags,
+			1,
+			strideX,
+			opts,
+			nil,
+			0,
+		)
+		raw, err := sc.runCompute(rqDispatchSpec{
+			label:      "probe_validity",
+			wgsl:       rqProbeValidityWGSL,
+			entryPoint: "probe_validity",
+			workBytes:  workBytes,
+			workCount:  workCount,
+			outVec4s:   3,
+			paramsData: paramsData,
+		})
+		if err != nil {
+			return nil, err
+		}
+		readF := func(off int) float32 {
+			return math.Float32frombits(binary.LittleEndian.Uint32(raw[off:]))
+		}
+		for ci := range chunk {
+			base := ci * 3 * 16
+			out[start+ci] = probeValidityResult{
+				backfaceFraction: readF(base + 0),
+				minBackT:         readF(base + 4),
+				minFrontT:        readF(base + 8),
+				escapeDir:        math3d.Vec3{X: readF(base + 16), Y: readF(base + 20), Z: readF(base + 24)},
+				wallNormal:       math3d.Vec3{X: readF(base + 32), Y: readF(base + 36), Z: readF(base + 40)},
+			}
 		}
 	}
 	return out, nil
@@ -2121,6 +2312,15 @@ func (rt *rayTracer) renderCameraRayQuery(
 	sc, err := buildRayQueryScene(dev, wait, lastErr, rt, true)
 	if err != nil {
 		return err
+	}
+	if sc == nil {
+		// All triangles were culled/cut out: shade sky directly on CPU without an empty BLAS.
+		for y := range out.Height {
+			for x := range out.Width {
+				out.Pix[y*out.Width+x] = rt.renderPixel(inv, x, y, opts, lens, nil)
+			}
+		}
+		return nil
 	}
 	defer sc.Close()
 

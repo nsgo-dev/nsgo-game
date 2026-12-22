@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -427,7 +428,33 @@ func TestTetrahedralProbeVolumeThinWallAntiLeak(t *testing.T) {
 	darkPos := math3d.Vec3{X: -0.15, Y: 1.0, Z: 0.0}
 	darkIrr := vol.SampleIrradiance(darkPos, math3d.Vec3{X: -1})
 	if darkIrr[0] > 1e-4 || darkIrr[1] > 1e-4 || darkIrr[2] > 1e-4 {
-		t.Fatalf("light leaked across thin wall into dark room: got %v, want ~0", darkIrr)
+		t.Fatalf("light leaked across thin wall into dark room (facing -X): got %v, want ~0", darkIrr)
+	}
+
+	// Regression: receiver surface inside the dark room whose normal points TOWARD the thin wall (+X)
+	// must STILL not receive light from the bright room across the wall!
+	darkFacingWallIrr := vol.SampleIrradiance(darkPos, math3d.Vec3{X: 1})
+	if darkFacingWallIrr[0] > 1e-4 || darkFacingWallIrr[1] > 1e-4 || darkFacingWallIrr[2] > 1e-4 {
+		t.Fatalf("light leaked across thin wall onto dark-room surface facing wall (+X): got %v, want ~0", darkFacingWallIrr)
+	}
+
+	// Also test with explicit WallDistance recorded (as BakeTetrahedralProbes populates).
+	withDist := append([]render3d.TetraProbe(nil), probes...)
+	for i := range 3 {
+		withDist[i].WallDistance = 0.4
+	}
+	for i := 4; i < 7; i++ {
+		withDist[i].WallDistance = 0.4
+	}
+	volDist, err := render3d.NewTetrahedralProbeVolume(withDist)
+	if err != nil {
+		t.Fatalf("NewTetrahedralProbeVolume(withDist): %v", err)
+	}
+	if irr := volDist.SampleIrradiance(darkPos, math3d.Vec3{X: 1}); irr[0] > 1e-4 || irr[1] > 1e-4 || irr[2] > 1e-4 {
+		t.Fatalf("with WallDistance: light leaked onto dark-room surface facing wall (+X): got %v, want ~0", irr)
+	}
+	if irr := volDist.SampleIrradiance(math3d.Vec3{X: 0.15, Y: 1.0, Z: 0}, math3d.Vec3{X: -1}); irr[0] < bright.Evaluate(math3d.Vec3{X: -1})[0]*0.8 {
+		t.Fatalf("with WallDistance: lit-room surface facing wall (-X) too dark: got %v", irr)
 	}
 
 	// Query inside the lit room very close to the thin wall with normal facing into the lit room (+X).
@@ -535,4 +562,179 @@ func TestTetrahedralProbeVolumeYAMLRoundTripAndValidation(t *testing.T) {
 	if _, err := render3d.LoadTetrahedralProbeVolumeYAML([]byte(verYAML)); !errors.Is(err, render3d.ErrInvalidProbe) {
 		t.Fatalf("expected ErrInvalidProbe for unsupported version, got %v", err)
 	}
+
+	// Empty volume must round-trip cleanly through SaveYAML and LoadTetrahedralProbeVolumeYAML.
+	emptyVol, err := render3d.BuildTetrahedralProbeVolume(nil, fb)
+	if err != nil {
+		t.Fatalf("empty BuildTetrahedralProbeVolume: %v", err)
+	}
+	emptyRaw, err := emptyVol.SaveYAML()
+	if err != nil {
+		t.Fatalf("empty SaveYAML: %v", err)
+	}
+	emptyLoaded, err := render3d.LoadTetrahedralProbeVolumeYAML(emptyRaw)
+	if err != nil {
+		t.Fatalf("empty LoadTetrahedralProbeVolumeYAML: %v", err)
+	}
+	if len(emptyLoaded.Probes) != 0 || maxSHDiff(emptyLoaded.FallbackSH, fb) > 1e-6 {
+		t.Fatalf("empty round-trip mismatch: probes=%d fallback=%v", len(emptyLoaded.Probes), emptyLoaded.FallbackSH)
+	}
+	qEmpty := emptyLoaded.Query(math3d.Vec3{X: 1, Y: 2, Z: 3})
+	if !qEmpty.Exterior || qEmpty.Indices[0] >= 0 {
+		t.Fatalf("empty volume Query = %+v, want Exterior=true and Indices[0]<0", qEmpty)
+	}
+	qNaN := vol.Query(math3d.Vec3{X: float32(math.NaN())})
+	if !qNaN.Exterior || qNaN.Indices[0] >= 0 {
+		t.Fatalf("NaN Query = %+v, want Exterior=true and Indices[0]<0", qNaN)
+	}
+}
+
+func TestTetrahedralProbeVolumeDocRebuildNormalizeAndNeighborValidation(t *testing.T) {
+	docSH := func(p math3d.Vec3) [9]render3d.ProbeVec3 {
+		sh := linearFieldSH(p)
+		var out [9]render3d.ProbeVec3
+		for k := range 9 {
+			out[k] = render3d.ProbeVec3(sh.Coeff[k])
+		}
+		return out
+	}
+	// 1. ToVolume with empty Tetrahedra on a 3D cloud must rebuild Delaunay tetrahedra,
+	// normalize non-unit Normal vectors, and zero Validity when Invalid is true.
+	doc := &render3d.TetrahedralProbeVolumeDoc{
+		Version: 1,
+		Probes: []render3d.TetraProbeDoc{
+			{Position: [3]float32{0, 0, 0}, SH: docSH(math3d.Vec3{X: 0, Y: 0, Z: 0}), Validity: 1, Normal: &render3d.ProbeVec3{3, 4, 0}},
+			{Position: [3]float32{2, 0, 0}, SH: docSH(math3d.Vec3{X: 2, Y: 0, Z: 0}), Validity: 1},
+			{Position: [3]float32{0, 2, 0}, SH: docSH(math3d.Vec3{X: 0, Y: 2, Z: 0}), Validity: 1},
+			{Position: [3]float32{0, 0, 2}, SH: docSH(math3d.Vec3{X: 0, Y: 0, Z: 2}), Validity: 1},
+			{Position: [3]float32{2, 2, 2}, SH: docSH(math3d.Vec3{X: 2, Y: 2, Z: 2}), Validity: 0.7, Invalid: true},
+		},
+	}
+	vol, err := doc.ToVolume()
+	if err != nil {
+		t.Fatalf("doc.ToVolume(): %v", err)
+	}
+	if len(vol.Tetrahedra) == 0 {
+		t.Fatal("expected ToVolume() with empty Tetrahedra to rebuild Delaunay tetrahedra")
+	}
+	assertValidDelaunayTopology(t, vol)
+	if math.Abs(float64(vol.Probes[0].Normal.Len()-1)) > 1e-5 {
+		t.Fatalf("expected ToVolume() to normalize Normal, got %v (len=%v)", vol.Probes[0].Normal, vol.Probes[0].Normal.Len())
+	}
+	if vol.Probes[4].Validity != 0 {
+		t.Fatalf("expected ToVolume() to zero Validity when Invalid=true, got %v", vol.Probes[4].Validity)
+	}
+
+	// 2. Neighbor symmetry and shared-face checks in Validate() and ValidateTetrahedralProbeVolumeDoc().
+	baseDoc, err := render3d.TetrahedralProbeVolumeToDoc(vol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Find an internal neighbor link and break symmetry on one side.
+	brokenSym := false
+	for ti := range baseDoc.Tetrahedra {
+		for f := range 4 {
+			if baseDoc.Tetrahedra[ti].Neighbors[f] >= 0 {
+				baseDoc.Tetrahedra[ti].Neighbors[f] = -1
+				brokenSym = true
+				break
+			}
+		}
+		if brokenSym {
+			break
+		}
+	}
+	if !brokenSym {
+		t.Fatal("expected at least one shared interior face in 5-probe tetrahedralization")
+	}
+	if err := render3d.ValidateTetrahedralProbeVolumeDoc(baseDoc); !errors.Is(err, render3d.ErrInvalidProbe) {
+		t.Fatalf("expected ErrInvalidProbe for asymmetric neighbor link in doc, got %v", err)
+	}
+	badRaw, err := yaml.Marshal(baseDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := render3d.LoadTetrahedralProbeVolumeYAML(badRaw); !errors.Is(err, render3d.ErrInvalidProbe) {
+		t.Fatalf("expected LoadTetrahedralProbeVolumeYAML to reject asymmetric neighbors, got %v", err)
+	}
+
+	// Also verify mismatched shared-face neighbor link (symmetric indices but wrong face slots).
+	badFaceVol := &render3d.TetrahedralProbeVolume{
+		Bounds:     vol.Bounds,
+		Probes:     vol.Probes,
+		Tetrahedra: append([]render3d.Tetrahedron(nil), vol.Tetrahedra...),
+		FallbackSH: vol.FallbackSH,
+	}
+	for ti := range badFaceVol.Tetrahedra {
+		for f := range 4 {
+			nb := badFaceVol.Tetrahedra[ti].Neighbors[f]
+			if nb >= 0 {
+				// Swap face f with another face slot on ti so the 3 shared vertices no longer match.
+				other := (f + 1) % 4
+				badFaceVol.Tetrahedra[ti].Neighbors[f], badFaceVol.Tetrahedra[ti].Neighbors[other] =
+					badFaceVol.Tetrahedra[ti].Neighbors[other], badFaceVol.Tetrahedra[ti].Neighbors[f]
+				if err := badFaceVol.Validate(); !errors.Is(err, render3d.ErrInvalidProbe) {
+					t.Fatalf("expected Validate() to reject mismatched shared-face neighbor, got %v", err)
+				}
+				return
+			}
+		}
+	}
+}
+
+func TestTetrahedralProbeVolumeConcurrentQueriesRaceFree(t *testing.T) {
+	probes := make([]render3d.TetraProbe, 0, 27)
+	for ix := range 3 {
+		for iy := range 3 {
+			for iz := range 3 {
+				p := math3d.Vec3{
+					X: float32(ix)*2 + float32((iy+iz)%2)*0.15,
+					Y: float32(iy)*2 + float32((ix+iz)%2)*0.11,
+					Z: float32(iz)*2 + float32((ix+iy)%2)*0.13,
+				}
+				probes = append(probes, render3d.TetraProbe{Position: p, SH: linearFieldSH(p)})
+			}
+		}
+	}
+	vol, err := render3d.NewTetrahedralProbeVolume(probes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := vol.SaveYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Freshly decoded volume has nil atomic accel pointer so concurrent queries race to initialize it.
+	fresh, err := render3d.LoadTetrahedralProbeVolumeYAML(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	const workers = 8
+	wg.Add(workers)
+	for w := range workers {
+		go func(id int) {
+			defer wg.Done()
+			for i := range 64 {
+				p := math3d.Vec3{
+					X: 0.4 + float32((id*17+i)%30)*0.11,
+					Y: 0.4 + float32((id*11+i*3)%30)*0.11,
+					Z: 0.4 + float32((id*7+i*5)%30)*0.11,
+				}
+				q := fresh.Query(p)
+				if q.Exterior {
+					t.Errorf("interior point %v reported Exterior=true", p)
+					return
+				}
+				sh := fresh.SampleSH(p)
+				if diff := maxSHDiff(sh, linearFieldSH(p)); diff > 2e-3 {
+					t.Errorf("concurrent SampleSH(%v) diff=%v", p, diff)
+					return
+				}
+				_ = fresh.SampleSHWithNormal(p, math3d.Vec3{Y: 1})
+			}
+		}(w)
+	}
+	wg.Wait()
 }

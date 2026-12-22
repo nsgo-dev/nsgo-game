@@ -566,10 +566,12 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		opts:              opts,
 	}
 
+	// Use GPU RayQuery compute baking when available and supported by the scene's materials;
+	// if BLAS/TLAS scene setup fails or the scene has no visible GPU triangles, fall back cleanly to CPU.
 	var rqSc *rqScene
 	if dev, wait, lastErr, ok := opts.rayQueryDevice(); ok && rt.canUseFullRayQueryBake() {
 		sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false)
-		if rqErr == nil {
+		if rqErr == nil && sc != nil {
 			rqSc = sc
 			defer rqSc.Close()
 		}

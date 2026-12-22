@@ -19,7 +19,7 @@ const (
 // TetraProbeBakeOptions configures wall-backface validity detection, virtual-offset relocation,
 // and L2 SH path tracing for [BakeTetrahedralProbes].
 type TetraProbeBakeOptions struct {
-	// Options holds shared baking settings (ProbeSamples, Bounces, Seed, Workers, GPUDevice, GPUWait, Hardware).
+	// Options holds shared baking settings (ProbeSamples, Bounces, Seed, Workers, GPUDevice, GPUWaiter, Hardware).
 	Options Options
 	// MaxVirtualOffset caps the world-space relocation distance applied to nudge probes away from
 	// enclosing or nearby walls during baking (default 0.35; set DisableVirtualOffset to disable).
@@ -171,9 +171,13 @@ func BakeTetrahedralProbes(bvh *BVH, scene *Scene, positions []math3d.Vec3, opts
 		opts:              opts.Options,
 	}
 
+	// When opts.Options.GPUDevice (or opts.Options.Hardware) supports RayQuery and compute shaders, both
+	// backface validity / virtual-offset probing and SH9 path tracing run via BLAS/TLAS RayQuery compute
+	// shaders; if the device lacks RayQuery/compute, the scene has no visible GPU triangles, or BLAS/TLAS
+	// scene setup fails, the matching CPU BVH path runs transparently.
 	var rqSc *rqScene
 	if dev, wait, lastErr, ok := opts.Options.rayQueryDevice(); ok && bvh != nil && rt.canUseFullRayQueryBake() {
-		if sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false); rqErr == nil {
+		if sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false); rqErr == nil && sc != nil {
 			rqSc = sc
 			defer rqSc.Close()
 		}
@@ -216,32 +220,38 @@ func BakeTetrahedralProbes(bvh *BVH, scene *Scene, positions []math3d.Vec3, opts
 		probes[i].BackfaceFraction = math3d.Clamp(v.backfaceFraction, 0, 1)
 		if v.wallNormal.LenSq() > 1e-8 {
 			probes[i].Normal = v.wallNormal.Norm()
+			if v.minFrontT <= opts.WallNormalRadius {
+				probes[i].WallDistance = max(v.minFrontT, 0)
+			}
 		}
 		bakePos[i] = pos
 
 		if opts.MaxVirtualOffset <= 0 {
 			continue
 		}
-		// Generate virtual-offset relocation candidates for embedded or grazing probes.
+		// Generate virtual-offset relocation candidates for embedded or grazing probes,
+		// rejecting any displacement that crosses a front-facing wall into an adjacent room.
+		addCandidate := func(off math3d.Vec3) {
+			candPos := pos.Add(off)
+			if bvh != nil && bvh.crossedFrontFace(pos, candPos) {
+				return
+			}
+			candidates = append(candidates, offsetCandidate{probeIdx: i, offset: off, pos: candPos})
+		}
 		if v.backfaceFraction > 0 {
-			if v.escapeDir.LenSq() > 1e-8 {
+			if v.escapeDir.LenSq() > 1e-8 && v.minBackT <= opts.MaxVirtualOffset {
 				dir := v.escapeDir.Norm()
 				clearance := min(0.05, opts.MaxVirtualOffset*0.25)
-				if v.minBackT < opts.MaxVirtualOffset {
-					step := min(v.minBackT+clearance, opts.MaxVirtualOffset)
-					off := dir.Scale(step)
-					candidates = append(candidates, offsetCandidate{probeIdx: i, offset: off, pos: pos.Add(off)})
-				}
+				step := min(v.minBackT+clearance, opts.MaxVirtualOffset)
+				addCandidate(dir.Scale(step))
 				for _, frac := range [...]float32{0.5, 1.0} {
-					off := dir.Scale(opts.MaxVirtualOffset * frac)
-					candidates = append(candidates, offsetCandidate{probeIdx: i, offset: off, pos: pos.Add(off)})
+					addCandidate(dir.Scale(opts.MaxVirtualOffset * frac))
 				}
 			}
 			if v.wallNormal.LenSq() > 1e-8 {
 				wn := v.wallNormal.Norm()
 				for _, frac := range [...]float32{0.5, 1.0} {
-					off := wn.Scale(opts.MaxVirtualOffset * frac)
-					candidates = append(candidates, offsetCandidate{probeIdx: i, offset: off, pos: pos.Add(off)})
+					addCandidate(wn.Scale(opts.MaxVirtualOffset * frac))
 				}
 			}
 		} else if v.minFrontT < min(0.05, opts.MaxVirtualOffset*0.25) && v.wallNormal.LenSq() > 1e-8 {
@@ -249,8 +259,7 @@ func BakeTetrahedralProbes(bvh *BVH, scene *Scene, positions []math3d.Vec3, opts
 			wn := v.wallNormal.Norm()
 			step := min(0.05-v.minFrontT+0.01, opts.MaxVirtualOffset)
 			if step > 0 {
-				off := wn.Scale(step)
-				candidates = append(candidates, offsetCandidate{probeIdx: i, offset: off, pos: pos.Add(off)})
+				addCandidate(wn.Scale(step))
 			}
 		}
 	}
@@ -281,7 +290,13 @@ func BakeTetrahedralProbes(bvh *BVH, scene *Scene, positions []math3d.Vec3, opts
 					probes[pi].VirtualOffset = c.offset
 					bakePos[pi] = c.pos
 					if cv.wallNormal.LenSq() > 1e-8 {
-						probes[pi].Normal = cv.wallNormal.Norm()
+						wn := cv.wallNormal.Norm()
+						probes[pi].Normal = wn
+						if cv.minFrontT <= opts.WallNormalRadius {
+							probes[pi].WallDistance = max(cv.minFrontT-c.offset.Dot(wn), 0)
+						} else {
+							probes[pi].WallDistance = 0
+						}
 					}
 				}
 				continue
@@ -296,9 +311,16 @@ func BakeTetrahedralProbes(bvh *BVH, scene *Scene, positions []math3d.Vec3, opts
 				probes[pi].VirtualOffset = c.offset
 				bakePos[pi] = c.pos
 				if cv.wallNormal.LenSq() > 1e-8 {
-					probes[pi].Normal = cv.wallNormal.Norm()
+					wn := cv.wallNormal.Norm()
+					probes[pi].Normal = wn
+					if cv.minFrontT <= opts.WallNormalRadius {
+						probes[pi].WallDistance = max(cv.minFrontT-c.offset.Dot(wn), 0)
+					} else {
+						probes[pi].WallDistance = 0
+					}
 				} else if c.offset.LenSq() > 1e-8 {
 					probes[pi].Normal = c.offset.Norm()
+					probes[pi].WallDistance = 0
 				}
 			}
 		}
@@ -520,4 +542,22 @@ func (b *BVH) intersectDoubleSidedClosest(ray Ray, tMin, tMax float32) (bestT fl
 	}
 	lt := &b.leafTris[bestTri]
 	return bestT, lt.faceNormal, lt.doubleSided, bestBack, true
+}
+
+// crossedFrontFace reports whether the segment from -> to intersects a front-facing (or double-sided)
+// non-effect, non-shadowOnly triangle strictly between from and to. Single-sided backfaces are ignored
+// so probes embedded inside a solid mesh can still escape outward, while open-space or thin-wall probes
+// cannot relocate across a front-facing wall into an adjacent room.
+func (b *BVH) crossedFrontFace(from, to math3d.Vec3) bool {
+	if b == nil || len(b.nodes) == 0 {
+		return false
+	}
+	delta := to.Sub(from)
+	dist := delta.Len()
+	if !(dist > shadowTMin+1e-4) || !isFinite32(dist) {
+		return false
+	}
+	dir := delta.Scale(1 / dist)
+	_, hit := b.Intersect(Ray{Origin: from, Dir: dir}, shadowTMin, dist-1e-4)
+	return hit
 }

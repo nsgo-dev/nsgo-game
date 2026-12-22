@@ -55,8 +55,10 @@ func BakeLightProbeGrid(bvh *BVH, scene *Scene, bounds math3d.AABB, counts [3]in
 	nx, ny, nz := counts[0], counts[1], counts[2]
 	total := nx * ny * nz
 
+	// Use GPU RayQuery compute baking when available and supported by the scene's materials;
+	// if BLAS/TLAS scene setup fails or the scene has no visible GPU triangles, fall back cleanly to CPU.
 	if dev, wait, lastErr, ok := opts.rayQueryDevice(); ok && bvh != nil && rt.canUseFullRayQueryBake() {
-		if sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false); rqErr == nil {
+		if sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false); rqErr == nil && sc != nil {
 			defer sc.Close()
 			positions := make([]math3d.Vec3, total)
 			for idx := range total {

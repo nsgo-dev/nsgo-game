@@ -45,19 +45,28 @@ func (s *TetrahedralProbeSet) Add(entries ...TetrahedralProbeEntry) {
 	s.Volumes = append(s.Volumes, entries...)
 }
 
+func tetraFiniteVec3(v math3d.Vec3) bool {
+	return !math.IsNaN(float64(v.X)) && !math.IsInf(float64(v.X), 0) &&
+		!math.IsNaN(float64(v.Y)) && !math.IsInf(float64(v.Y), 0) &&
+		!math.IsNaN(float64(v.Z)) && !math.IsInf(float64(v.Z), 0)
+}
+
 // SampleSH selects the best active tetrahedral probe volume at worldPos (preferring interior matches
 // with highest Priority, then smallest bounding volume; otherwise the closest volume's exterior
 // projection) and returns its normal-biased L2 [render3d.IrradianceSH] scaled by Intensity.
+// Returns (zero, false) when s is empty, has no active volumes, or worldPos is non-finite.
 func (s *TetrahedralProbeSet) SampleSH(worldPos, normal math3d.Vec3) (render3d.IrradianceSH, bool) {
-	if s == nil || len(s.Volumes) == 0 {
+	if s == nil || len(s.Volumes) == 0 || !tetraFiniteVec3(worldPos) {
 		return render3d.IrradianceSH{}, false
 	}
 	var (
 		bestInside  *TetrahedralProbeEntry
+		bestInQ     render3d.TetraQueryResult
 		bestPrio    int
-		bestVol     = float32(math.Inf(1))
+		bestVol     = float64(math.Inf(1))
 		bestOutside *TetrahedralProbeEntry
-		bestDistSq  = float32(math.Inf(1))
+		bestOutQ    render3d.TetraQueryResult
+		bestDistSq  = float64(math.Inf(1))
 	)
 	for i := range s.Volumes {
 		e := &s.Volumes[i]
@@ -65,11 +74,15 @@ func (s *TetrahedralProbeSet) SampleSH(worldPos, normal math3d.Vec3) (render3d.I
 			continue
 		}
 		q := e.Volume.Query(worldPos)
+		if q.Indices[0] < 0 {
+			continue
+		}
 		if !q.Exterior {
 			sz := e.Volume.Bounds.Size()
-			vol := sz.X * sz.Y * sz.Z
+			vol := float64(sz.X) * float64(sz.Y) * float64(sz.Z)
 			if bestInside == nil || e.Priority > bestPrio || (e.Priority == bestPrio && vol < bestVol) {
 				bestInside = e
+				bestInQ = q
 				bestPrio = e.Priority
 				bestVol = vol
 			}
@@ -79,26 +92,25 @@ func (s *TetrahedralProbeSet) SampleSH(worldPos, normal math3d.Vec3) (render3d.I
 			continue
 		}
 		b := e.Volume.Bounds
-		clamped := math3d.Vec3{
-			X: math3d.Clamp(worldPos.X, b.Min.X, b.Max.X),
-			Y: math3d.Clamp(worldPos.Y, b.Min.Y, b.Max.Y),
-			Z: math3d.Clamp(worldPos.Z, b.Min.Z, b.Max.Z),
-		}
-		d2 := worldPos.DistSq(clamped)
+		dx := float64(worldPos.X) - float64(math3d.Clamp(worldPos.X, b.Min.X, b.Max.X))
+		dy := float64(worldPos.Y) - float64(math3d.Clamp(worldPos.Y, b.Min.Y, b.Max.Y))
+		dz := float64(worldPos.Z) - float64(math3d.Clamp(worldPos.Z, b.Min.Z, b.Max.Z))
+		d2 := dx*dx + dy*dy + dz*dz
 		if bestOutside == nil || d2 < bestDistSq {
 			bestOutside = e
+			bestOutQ = q
 			bestDistSq = d2
 		}
 	}
-	chosen := bestInside
-	if chosen == nil {
-		chosen = bestOutside
+	if bestInside != nil {
+		sh := bestInside.Volume.SampleSHFromQuery(bestInQ, worldPos, normal).Scale(bestInside.EffectiveIntensity())
+		return sh, true
 	}
-	if chosen == nil {
-		return render3d.IrradianceSH{}, false
+	if bestOutside != nil {
+		sh := bestOutside.Volume.SampleSHFromQuery(bestOutQ, worldPos, normal).Scale(bestOutside.EffectiveIntensity())
+		return sh, true
 	}
-	sh := chosen.Volume.SampleSHWithNormal(worldPos, normal).Scale(chosen.EffectiveIntensity())
-	return sh, true
+	return render3d.IrradianceSH{}, false
 }
 
 // SampleDynamicObjectLightProbes samples diffuse L2 SH irradiance for a dynamic object at (worldPos, normal),
