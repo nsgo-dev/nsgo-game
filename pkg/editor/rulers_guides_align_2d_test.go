@@ -1430,24 +1430,14 @@ func TestScaleDrag2DSmartSnapRotatedNegativeKeepAspectAndRefused(t *testing.T) {
 		ed.EndDrag2D()
 	})
 
-	// 5. Refused scale (shear on rotated child sprite OR zero scale) clears ActiveSnapLines2D in both single and multi drag.
+	// 5. Refused scale (zero scale) clears ActiveSnapLines2D in both single and multi drag.
 	t.Run("refused-scale-clears-snap-lines", func(t *testing.T) {
 		ed := newTestEditor(t)
 		if err := ed.MoveObject("hero", 100, 100); err != nil {
 			t.Fatal(err)
 		}
-		// Give hero a 45°-rotated sprite child so non-uniform scaling of hero is refused by checkTransformEdit (shear).
-		if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
-			ID: "rotSpriteChild", X: 0, Y: 0, Rotation: float32(math.Pi / 4),
-			OriginX: 8, OriginY: 8,
-			Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := ed.ReparentObject("rotSpriteChild", "hero", 0); err != nil {
-			t.Fatal(err)
-		}
 		ed.AddGuide2D(editor.GuideVertical, 120)
+		ed.AddGuide2D(editor.GuideVertical, 100)
 		ed.SelectObject("hero")
 		ed.SetView2D(editor.View2D{X: 110, Y: 100, Zoom: 4})
 		ed.SetCanvasSize(640, 360)
@@ -1456,14 +1446,24 @@ func TestScaleDrag2DSmartSnapRotatedNegativeKeepAspectAndRefused(t *testing.T) {
 		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleE {
 			t.Fatalf("BeginDrag2D(ScaleE) = %v, want Scale E", h)
 		}
+		// First snap to guide@120 so ActiveSnapLines2D is populated.
 		tx, ty := ed.WorldToCanvas(119.5, 100)
 		ed.UpdateDrag2D(tx, ty, false)
+		if len(ed.ActiveSnapLines2D()) == 0 {
+			t.Fatal("expected ActiveSnapLines2D before zero-scale refusal")
+		}
+		// Drag onto hero's origin X=100 so scaleX collapses to 0 (refused) and clears ActiveSnapLines2D.
+		tx, ty = ed.WorldToCanvas(100, 100)
+		ed.UpdateDrag2D(tx, ty, false)
+		if !strings.HasPrefix(ed.Status, "Scale refused") {
+			t.Fatalf("single zero-scale drag Status = %q, want Scale refused", ed.Status)
+		}
 		if got := ed.ActiveSnapLines2D(); len(got) != 0 {
 			t.Fatalf("refused single scale leaked ActiveSnapLines2D: %+v", got)
 		}
 		ed.CancelDrag2D()
 
-		// Multi-object scale refusal also clears ActiveSnapLines2D.
+		// Multi-object zero-scale refusal also clears ActiveSnapLines2D.
 		if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
 			ID: "mate", X: 130, Y: 100, OriginX: 8, OriginY: 8,
 			Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"},
@@ -1471,14 +1471,23 @@ func TestScaleDrag2DSmartSnapRotatedNegativeKeepAspectAndRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		ed.AddGuide2D(editor.GuideVertical, 160)
+		ed.AddGuide2D(editor.GuideVertical, 115)
 		ed.SelectObjects([]string{"hero", "mate"})
-		// Combined outline X in [92, 138], Y in [92, 108]. ScaleE handle is at (138, 100).
+		// Combined outline X in [92, 138], pivot at X=115, ScaleE at (138, 100).
 		ex, ey = ed.WorldToCanvas(138, 100)
 		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleE {
 			t.Fatalf("BeginDrag2D(multi ScaleE) = %v, want Scale E", h)
 		}
 		tx, ty = ed.WorldToCanvas(159.5, 100)
 		ed.UpdateDrag2D(tx, ty, false)
+		if len(ed.ActiveSnapLines2D()) == 0 {
+			t.Fatal("expected multi ActiveSnapLines2D before zero-scale refusal")
+		}
+		tx, ty = ed.WorldToCanvas(115, 100)
+		ed.UpdateDrag2D(tx, ty, false)
+		if !strings.HasPrefix(ed.Status, "Scale refused") {
+			t.Fatalf("multi zero-scale drag Status = %q, want Scale refused", ed.Status)
+		}
 		if got := ed.ActiveSnapLines2D(); len(got) != 0 {
 			t.Fatalf("refused multi scale leaked ActiveSnapLines2D: %+v", got)
 		}
