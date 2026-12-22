@@ -71,9 +71,16 @@ sc.SetSpriteHit(&coinSprite, scene.HitOptions{
 })
 ```
 
-内置的 `HitFunc` 辅助函数包括 `RectHit(bounds)`、`CircleHit(center, radius)`、`PolygonHit(vertices...)` 和 `SpriteLocalHit(sp, local)`。将 `HitOptions{Ignore: true}` 设为 `true` 可让装饰性精灵忽略点击和触摸。
+内置的 `HitFunc` 辅助函数包括 `RectHit(bounds)`、`CircleHit(center, radius)`、`PolygonHit(vertices...)`、`SpriteLocalHit(sp, local)`、`AlphaHit(atlas, sp, alphaThreshold)` 与 `AlphaHitAffine(atlas, frame, world, alphaThreshold)`。`AlphaHit` 在精灵局部空间内采样图集像素 Alpha，完整遵循裁剪偏移、原点、旋转、缩放以及精灵/帧翻转（`alphaThreshold == 0` 默认为 `1`）。设置 `HitOptions{Ignore: true}` 或 `EventMode: scene.EventNone` 可将装饰性对象排除在命中测试之外；`EventPassive` 会跳过自身命中而保留 `BuiltScene` 子树接收事件的能力。
 
-调用 `sc.DispatchPress(ev)` 和 `sc.DispatchTouch(ev)` 可直接把视图事件派发给最顶层的命中目标（若目标只设置了 `OnPress` 而未设置 `OnTouch`，`DispatchTouch` 会在 `TouchStart` 时回退调用 `OnPress`）。
+调用 `sc.DispatchPress(ev)` 和 `sc.DispatchTouch(ev)` 可直接把视图事件派发给最顶层的可交互命中目标（装饰性无处理器项及 `EventNone`/`EventPassive` 项会自动穿透；若目标只设置了 `OnPress` 而未设置 `OnTouch`，`DispatchTouch` 会在 `TouchStart` 时回退调用 `OnPress`）。
+
+### 有状态指针生命周期、捕获与光标提示
+
+使用 `d := sc.NewPointerDispatcher()`（或在 `*sceneformat.BuiltScene` 上调用 `built.PointerDispatcher()`）可获得多指针的 `PointerDown`、`PointerUp`、`PointerMove`、`PointerEnter`、`PointerLeave`、`PointerCancel` 与 `PointerWheel` 派发，支持 `EventMode`（`EventAuto`、`EventPassive`、`EventNone`）、指针捕获（`Capture(pointerID, target)`、`ReleaseCapture(pointerID)`）、`StopPropagation()` / `StopImmediatePropagation()` 以及悬停/拖拽光标解析 `Cursor() core.Cursor`：
+
+- **悬停与拖拽捕获**：在重叠目标间移动时会触发精确的 `PointerEnter`/`PointerLeave` 转换（含悬停目标隐藏或切换为 `EventNone` 的情况）。调用 `Capture(pointerID, target)` 后，即使拖离目标范围，后续移动、抬起与取消事件仍直接路由至 `target`，并在 `PointerUp`/`PointerCancel` 时自动释放捕获并同步释放位置处的悬停状态。
+- **`sceneformat.BuiltScene` 层级传播与精确拾取**：`BuiltScene.HitTest` / `HitTestAll` 支持凹多边形与反转 `polygon2d`、开放/闭合 `line2d` 折线描边（含宽度曲线与端点帽）、`Sprite.Frame.Shapes`、可选 Alpha 阈值像素拾取（`HitMode` / `AlphaHitThreshold`）、非居中原点下的翻转精灵以及 `RepeatX`/`RepeatY` 平铺层。`BuiltScene.PointerDispatcher()` 沿 `BuiltObject.Parent` 链按 `capture -> target -> bubble` 顺序传播事件，提供祖先感知的 `PointerEnter`/`PointerLeave` 与可继承的 `Cursor` 提示。
 
 ## Manager、场景栈与过渡动画
 

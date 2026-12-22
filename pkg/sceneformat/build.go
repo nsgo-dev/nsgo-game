@@ -25,6 +25,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene"
 	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -166,6 +167,11 @@ type BuiltScene struct {
 	DrawAllTiles bool
 	// CacheScope optionally owns retained *core.OffscreenImage surfaces created by CacheAsTexture layers and CanvasGroup objects that do not set their own CacheScope. When nil, an internal retained *core.OffscreenCanvas cache is used.
 	CacheScope *core.Scope
+	// AlphaHitThreshold optionally enables scene-wide alpha-threshold pixel picking [1..255] for sprites
+	// whose BuiltObject.HitMode is HitAuto and BuiltObject.AlphaHitThreshold is 0.
+	AlphaHitThreshold uint8
+
+	pointerDispatcher *BuiltPointerDispatcher
 
 	// materialed are the sprite objects with a material, in build order, which SyncMaterials updates.
 	materialed []*BuiltObject
@@ -448,6 +454,37 @@ type BuiltObject struct {
 	BackBufferCopy *BackBufferCopyDoc
 	// OnBackBufferCapture is optionally invoked during BuiltScene.Draw immediately after BackBufferCopy snapshots prior drawing.
 	OnBackBufferCapture func(img core.ImageSource, bounds core.Bounds)
+	// EventMode controls how this object participates in BuiltScene pointer hit-testing and BuiltPointerDispatcher routing.
+	// Zero (scene.EventAuto) is interactive when this object or an ancestor defines pointer handlers or a non-auto Cursor.
+	// scene.EventPassive skips this object as a direct target while still allowing Children to receive events.
+	// scene.EventNone excludes this object and its entire subtree so pointer events pass through.
+	EventMode scene.EventMode
+	// HitMode selects how BuiltScene.HitTest tests this object's Sprite (HitAuto, HitBounds, HitShapes, or HitAlpha).
+	HitMode HitMode
+	// AlphaHitThreshold optionally sets the per-object pixel alpha threshold [1..255] for sprite alpha picking.
+	// When > 0 and HitMode is HitAuto, alpha picking is enabled automatically for this object's Sprite.
+	AlphaHitThreshold uint8
+	// Cursor is the hover or drag cursor hint reported by BuiltPointerDispatcher.Cursor when this object is active.
+	// Zero (core.CursorAuto) inherits from Parent or falls back to core.CursorDefault.
+	Cursor core.Cursor
+	// OnPointerCapture runs during scene.PhaseCapture as a pointer event descends toward this object or a descendant.
+	OnPointerCapture func(ev *BuiltPointerEvent)
+	// OnPointer runs during scene.PhaseTarget and scene.PhaseBubble for pointer events on this object or bubbling from descendants.
+	OnPointer func(ev *BuiltPointerEvent)
+	// OnPointerDown runs during target/bubble for PointerDown events.
+	OnPointerDown func(ev *BuiltPointerEvent)
+	// OnPointerUp runs during target/bubble for PointerUp events.
+	OnPointerUp func(ev *BuiltPointerEvent)
+	// OnPointerMove runs during target/bubble for PointerMove events.
+	OnPointerMove func(ev *BuiltPointerEvent)
+	// OnPointerEnter runs when a pointer enters this object or its subtree (does not bubble).
+	OnPointerEnter func(ev *BuiltPointerEvent)
+	// OnPointerLeave runs when a pointer leaves this object and its subtree (does not bubble).
+	OnPointerLeave func(ev *BuiltPointerEvent)
+	// OnPointerCancel runs during target/bubble for PointerCancel events.
+	OnPointerCancel func(ev *BuiltPointerEvent)
+	// OnWheel runs during target/bubble for PointerWheel events.
+	OnWheel func(ev *BuiltPointerEvent)
 
 	syncLocalMat       func()
 	inheritedModulate  core.Color

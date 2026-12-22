@@ -540,30 +540,49 @@ func (ss *SplitScreen) HitTestAll(s *Scene, p core.Point) (viewportIndex int, hi
 	return idx, hits
 }
 
-// DispatchPress hit-tests ev.Position in the matching viewport and invokes the topmost target's OnPress callback when set.
+// DispatchPress hit-tests ev.Position in the matching viewport and invokes the topmost interactive target's OnPress callback when set, letting decorative non-interactive and EventNone/EventPassive targets pass clicks through.
 func (ss *SplitScreen) DispatchPress(s *Scene, ev core.PressEvent) (viewportIndex int, handled bool) {
-	idx, hit, ok := ss.HitTest(s, ev.Position)
-	if !ok {
-		return idx, false
-	}
-	if hit.Drawable != nil {
-		if hit.Drawable.OnPress != nil {
-			hit.Drawable.OnPress(*hit, ev)
-			return idx, true
-		}
+	idx, hits := ss.HitTestAll(s, ev.Position)
+	if idx < 0 || len(hits) == 0 {
 		return idx, false
 	}
 	target := ss.viewportScene(s, idx)
-	if hit.Sprite != nil && target != nil && target.spriteHits != nil {
-		if cb := target.spriteHits[hit.Sprite].OnPress; cb != nil {
-			cb(*hit, ev)
-			return idx, true
+	for i := range hits {
+		hit := hits[i]
+		if hit.Drawable != nil {
+			if hit.Drawable.EventMode == EventPassive || hit.Drawable.EventMode == EventNone {
+				continue
+			}
+			if hit.Drawable.OnPress != nil {
+				hit.Drawable.OnPress(hit, ev)
+				return idx, true
+			}
+			if drawableInteractive(hit.Drawable) {
+				return idx, false
+			}
+			continue
+		}
+		if hit.Sprite != nil && target != nil {
+			var opts HitOptions
+			if target.spriteHits != nil {
+				opts = target.spriteHits[hit.Sprite]
+			}
+			if opts.EventMode == EventPassive || opts.EventMode == EventNone {
+				continue
+			}
+			if opts.OnPress != nil {
+				opts.OnPress(hit, ev)
+				return idx, true
+			}
+			if hitOptionsInteractive(&opts) {
+				return idx, false
+			}
 		}
 	}
 	return idx, false
 }
 
-// DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) against its containing viewport and routes it to OnTouch (or OnPress on TouchStart when OnTouch is nil).
+// DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) against its containing viewport and routes it to the topmost interactive target's OnTouch (or OnPress on TouchStart when OnTouch is nil).
 func (ss *SplitScreen) DispatchTouch(s *Scene, ev core.TouchEvent) bool {
 	if ss == nil || len(ev.Touches) == 0 {
 		return false
@@ -580,37 +599,61 @@ func (ss *SplitScreen) DispatchTouch(s *Scene, ev core.TouchEvent) bool {
 		if hasChanged && !t.Changed {
 			continue
 		}
-		idx, hit, ok := ss.HitTest(s, t.Position)
-		if !ok {
-			continue
-		}
-		if hit.Drawable != nil {
-			if hit.Drawable.OnTouch != nil {
-				hit.Drawable.OnTouch(*hit, ev)
-				handled = true
-			} else if ev.Phase == core.TouchStart && hit.Drawable.OnPress != nil {
-				hit.Drawable.OnPress(*hit, core.PressEvent{
-					Position:     t.Position,
-					PagePosition: t.PagePosition,
-					Clicks:       1,
-				})
-				handled = true
-			}
+		idx, hits := ss.HitTestAll(s, t.Position)
+		if idx < 0 || len(hits) == 0 {
 			continue
 		}
 		target := ss.viewportScene(s, idx)
-		if hit.Sprite != nil && target != nil && target.spriteHits != nil {
-			opts := target.spriteHits[hit.Sprite]
-			if opts.OnTouch != nil {
-				opts.OnTouch(*hit, ev)
-				handled = true
-			} else if ev.Phase == core.TouchStart && opts.OnPress != nil {
-				opts.OnPress(*hit, core.PressEvent{
-					Position:     t.Position,
-					PagePosition: t.PagePosition,
-					Clicks:       1,
-				})
-				handled = true
+		for i := range hits {
+			hit := hits[i]
+			if hit.Drawable != nil {
+				if hit.Drawable.EventMode == EventPassive || hit.Drawable.EventMode == EventNone {
+					continue
+				}
+				if hit.Drawable.OnTouch != nil {
+					hit.Drawable.OnTouch(hit, ev)
+					handled = true
+					break
+				}
+				if ev.Phase == core.TouchStart && hit.Drawable.OnPress != nil {
+					hit.Drawable.OnPress(hit, core.PressEvent{
+						Position:     t.Position,
+						PagePosition: t.PagePosition,
+						Clicks:       1,
+					})
+					handled = true
+					break
+				}
+				if drawableInteractive(hit.Drawable) {
+					break
+				}
+				continue
+			}
+			if hit.Sprite != nil && target != nil {
+				var opts HitOptions
+				if target.spriteHits != nil {
+					opts = target.spriteHits[hit.Sprite]
+				}
+				if opts.EventMode == EventPassive || opts.EventMode == EventNone {
+					continue
+				}
+				if opts.OnTouch != nil {
+					opts.OnTouch(hit, ev)
+					handled = true
+					break
+				}
+				if ev.Phase == core.TouchStart && opts.OnPress != nil {
+					opts.OnPress(hit, core.PressEvent{
+						Position:     t.Position,
+						PagePosition: t.PagePosition,
+						Clicks:       1,
+					})
+					handled = true
+					break
+				}
+				if hitOptionsInteractive(&opts) {
+					break
+				}
 			}
 		}
 	}
