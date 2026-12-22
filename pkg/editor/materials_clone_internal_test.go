@@ -26,3 +26,17 @@ func TestCloneMaterialCopiesToonThreshold(t *testing.T) {
 		t.Fatalf("original face shadow = %+v forward %v after editing the clone, want it unchanged", face, forward)
 	}
 }
+
+// TestCloneMaterialCopiesDisplacement checks that cloneMaterial gives the copy its own displacement map, so editing the copy leaves the original material alone.
+func TestCloneMaterialCopiesDisplacement(t *testing.T) {
+	scale, mid := float32(0.1), float32(0.5)
+	orig := resource.Material{Displacement: &resource.DisplacementMap{Texture: "textures/a.png", Scale: &scale, Midlevel: &mid, Vector: true}}
+	cp := cloneMaterial(orig)
+	if d := cp.Displacement; d == nil || d.Texture != "textures/a.png" || *d.Scale != 0.1 || *d.Midlevel != 0.5 || !d.Vector {
+		t.Fatalf("clone displacement = %+v, want the original's values", d)
+	}
+	cp.Displacement.Texture, *cp.Displacement.Scale, *cp.Displacement.Midlevel = "textures/b.png", 1, 0
+	if orig.Displacement.Texture != "textures/a.png" || scale != 0.1 || mid != 0.5 {
+		t.Fatalf("original displacement = %+v after editing the clone, want it unchanged", orig.Displacement)
+	}
+}

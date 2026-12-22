@@ -18,6 +18,7 @@ const (
 	extMaterialsAnisotropy          = "KHR_materials_anisotropy"
 	extMaterialsIridescence         = "KHR_materials_iridescence"
 	extMaterialsDispersion          = "KHR_materials_dispersion"
+	extMaterialsDisplacement        = "KHR_materials_displacement"
 )
 
 // Sheen represents the Khronos KHR_materials_sheen material extension, a sheen layer over the base material for cloth-like surfaces.
@@ -96,6 +97,16 @@ type Iridescence struct {
 type Dispersion struct {
 	// Dispersion is dispersion, 20 divided by the Abbe number, 0 or more (default 0, no dispersion).
 	Dispersion float32
+}
+
+// Displacement represents the draft KHR_materials_displacement material extension: a height map that moves the surface along its normal by the map's red channel times Factor plus Offset.
+type Displacement struct {
+	// Factor is displacementGeometryFactor in mesh units (default 1).
+	Factor float32
+	// Offset is displacementGeometryOffset in mesh units (default 0).
+	Offset float32
+	// Texture is displacementGeometryTexture (optional, linear; red is the height).
+	Texture *TextureRef
 }
 
 // Clearcoat represents the Khronos KHR_materials_clearcoat material extension,
@@ -206,6 +217,12 @@ type rawDispersionExt struct {
 	Dispersion json.RawMessage `json:"dispersion"`
 }
 
+type rawDisplacementExt struct {
+	DisplacementGeometryFactor  json.RawMessage `json:"displacementGeometryFactor"`
+	DisplacementGeometryOffset  json.RawMessage `json:"displacementGeometryOffset"`
+	DisplacementGeometryTexture json.RawMessage `json:"displacementGeometryTexture"`
+}
+
 type rawTransmissionExt struct {
 	TransmissionFactor  json.RawMessage `json:"transmissionFactor"`
 	TransmissionTexture json.RawMessage `json:"transmissionTexture"`
@@ -277,6 +294,13 @@ func (d *Document) parseMaterialExtensions(mat *Material, matIdx int, exts map[s
 			return fmt.Errorf("gltf: material %d %w", matIdx, err)
 		}
 		mat.Dispersion = dp
+	}
+	if raw, ok := exts[extMaterialsDisplacement]; ok {
+		disp, err := d.parseDisplacementExt(raw)
+		if err != nil {
+			return fmt.Errorf("gltf: material %d %w", matIdx, err)
+		}
+		mat.Displacement = disp
 	}
 	if raw, ok := exts[ExtVRMCMaterialsMToon]; ok {
 		mt, err := d.parseMToonExt(raw)
@@ -532,6 +556,33 @@ func (d *Document) parseVolumeExt(extData json.RawMessage) (*Volume, error) {
 		return nil, err
 	}
 	return &v, nil
+}
+
+func (d *Document) parseDisplacementExt(extData json.RawMessage) (*Displacement, error) {
+	const name = extMaterialsDisplacement
+	if !isJSONObject(extData) {
+		return nil, fmt.Errorf("%s must be a JSON object", name)
+	}
+	var raw rawDisplacementExt
+	if err := json.Unmarshal(extData, &raw); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	disp := Displacement{Factor: 1}
+	var err error
+	if len(raw.DisplacementGeometryFactor) > 0 {
+		if disp.Factor, err = parseExtScalar(name, "displacementGeometryFactor", raw.DisplacementGeometryFactor); err != nil {
+			return nil, err
+		}
+	}
+	if len(raw.DisplacementGeometryOffset) > 0 {
+		if disp.Offset, err = parseExtScalar(name, "displacementGeometryOffset", raw.DisplacementGeometryOffset); err != nil {
+			return nil, err
+		}
+	}
+	if disp.Texture, err = d.parseExtTextureRef(name, "displacementGeometryTexture", raw.DisplacementGeometryTexture, false); err != nil {
+		return nil, err
+	}
+	return &disp, nil
 }
 
 func parseExtScalar(extName, field string, raw json.RawMessage) (float32, error) {

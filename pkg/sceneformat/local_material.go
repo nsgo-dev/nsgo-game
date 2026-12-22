@@ -45,6 +45,7 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalTextureMap(&local.EmissiveMap, b.EmissiveMap, src.EmissiveMap)
 	mergeLocalHeightMap(&local.HeightMap, b.HeightMap, src.HeightMap)
 	mergeLocalTintMask(&local.TintMask, b.TintMask, src.TintMask)
+	mergeLocalDisplacement(&local.Displacement, b.Displacement, src.Displacement)
 	mergeLocalScalar(&local.Alpha.Mode, b.Alpha.Mode, src.Alpha.Mode)
 	mergeLocalPtr(&local.Alpha.Cutoff, b.Alpha.Cutoff, src.Alpha.Cutoff)
 	mergeLocalScalar(&local.Cull, b.Cull, src.Cull)
@@ -103,6 +104,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.EmissiveMap = cloneTextureMapCopy(m.EmissiveMap)
 	out.HeightMap = cloneHeightMapCopy(m.HeightMap)
 	out.TintMask = cloneTintMaskCopy(m.TintMask)
+	out.Displacement = cloneDisplacementCopy(m.Displacement)
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
@@ -197,6 +199,22 @@ func heightMapsEqual(a, b *resource.HeightMap) bool {
 		return a == nil && b == nil
 	}
 	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && a.MinLayers == b.MinLayers && a.MaxLayers == b.MaxLayers
+}
+
+func cloneDisplacementCopy(d *resource.DisplacementMap) *resource.DisplacementMap {
+	if d == nil {
+		return nil
+	}
+	out := *d
+	out.Scale, out.Midlevel = clonePtr(d.Scale), clonePtr(d.Midlevel)
+	return &out
+}
+
+func displacementsEqual(a, b *resource.DisplacementMap) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && ptrEqual(a.Midlevel, b.Midlevel) && a.Vector == b.Vector
 }
 
 func cloneBacklightCopy(b *resource.BacklightSettings) *resource.BacklightSettings {
@@ -400,6 +418,21 @@ func tintMasksEqual(a, b *resource.TintMask) bool {
 	return a.Texture == b.Texture && slices.Equal(a.Colors, b.Colors)
 }
 
+func mergeLocalDisplacement(local **resource.DisplacementMap, base, src *resource.DisplacementMap) {
+	if displacementsEqual(*local, base) {
+		if !displacementsEqual(src, base) {
+			*local = cloneDisplacementCopy(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Texture, base.Texture, src.Texture)
+		mergeLocalPtr(&(*local).Scale, base.Scale, src.Scale)
+		mergeLocalPtr(&(*local).Midlevel, base.Midlevel, src.Midlevel)
+		mergeLocalScalar(&(*local).Vector, base.Vector, src.Vector)
+	}
+}
+
 func mergeLocalOutline(local **resource.OutlineSettings, base, src *resource.OutlineSettings) {
 	if ptrEqual(*local, base) {
 		if !ptrEqual(src, base) {
@@ -497,6 +530,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		textureMapsEqual(a.EmissiveMap, b.EmissiveMap) &&
 		heightMapsEqual(a.HeightMap, b.HeightMap) &&
 		tintMasksEqual(a.TintMask, b.TintMask) &&
+		displacementsEqual(a.Displacement, b.Displacement) &&
 		a.Alpha.Mode == b.Alpha.Mode &&
 		ptrEqual(a.Alpha.Cutoff, b.Alpha.Cutoff) &&
 		a.Cull == b.Cull &&

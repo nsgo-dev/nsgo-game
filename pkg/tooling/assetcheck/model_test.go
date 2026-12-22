@@ -293,6 +293,20 @@ func TestCheckKTX2MaterialAndGLTFBasisU(t *testing.T) {
 		}
 	})
 
+	t.Run("missing displacement map is reported", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"scenes/level.scene.yaml":        {Data: []byte("version: 2\nlayers:\n  - name: world\n    objects:\n      - id: a\n        mesh: box\n        material: materials/relief.material.yaml\n")},
+			"materials/relief.material.yaml": {Data: []byte("type: material\nversion: 1\ndisplacement:\n  texture: textures/gone.png\n")},
+		}
+		r, err := assetcheck.Check(fsys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := problems(r); !strings.Contains(got, "gone.png") || !strings.Contains(got, "displacement texture") {
+			t.Fatalf("expected a problem for the displacement texture, got:\n%s", got)
+		}
+	})
+
 	t.Run("corrupt ktx2 and bad game.filter are reported", func(t *testing.T) {
 		fsys := fstest.MapFS{
 			"scenes/level.scene.yaml":           {Data: []byte("version: 2\nlayers:\n  - name: world\n    objects:\n      - id: a\n        mesh: box\n        material: materials/corrupt.material.yaml\n      - id: b\n        mesh: box\n        material: materials/badfilter.material.yaml\n")},

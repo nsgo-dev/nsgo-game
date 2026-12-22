@@ -253,6 +253,11 @@ func cloneMaterial(m resource.Material) resource.Material {
 		cp.Colors = slices.Clone(m.TintMask.Colors)
 		out.TintMask = &cp
 	}
+	if m.Displacement != nil {
+		cp := *m.Displacement
+		cp.Scale, cp.Midlevel = cloneFloat32Ptr(cp.Scale), cloneFloat32Ptr(cp.Midlevel)
+		out.Displacement = &cp
+	}
 	out.Alpha.Cutoff = cloneFloat32Ptr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)

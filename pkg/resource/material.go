@@ -123,6 +123,40 @@ func (t *TintMask) ParsedColors() [MaxTintColors]core.Color {
 	return out
 }
 
+// DefaultDisplacementScale is the object-space height a DisplacementMap without a scale moves the surface between black and white.
+const DefaultDisplacementScale float32 = 0.1
+
+// DefaultDisplacementMidlevel is the map value at which a DisplacementMap without a midlevel leaves the surface where it is.
+const DefaultDisplacementMidlevel float32 = 0.5
+
+// DisplacementMap names a map that moves the surface itself, silhouette and shadows included, where a HeightMap only shifts its textures. The path tracer (pkg/render3d/lightbake) dices the mesh finely and displaces it; real-time rendering draws the surface undisplaced.
+type DisplacementMap struct {
+	// Texture is the slash-separated path to the map's image, relative to the project root; a 16-bit PNG avoids the terraces of an 8-bit one. Its red channel is the height along the smooth normal, unless Vector is set.
+	Texture string `yaml:"texture"`
+	// Scale is how far, in object-space units, the surface moves from map value 0 to 1; negative turns the relief inside out, and nil is DefaultDisplacementScale.
+	Scale *float32 `yaml:"scale,omitempty"`
+	// Midlevel is the map value that leaves the surface where it is; nil is DefaultDisplacementMidlevel.
+	Midlevel *float32 `yaml:"midlevel,omitempty"`
+	// Vector reads red, green and blue as movement along the tangent, bitangent and normal, the axes of a normal map, instead of a height. It cannot be combined with uv.triplanar.
+	Vector bool `yaml:"vector,omitempty"`
+}
+
+// EffectiveScale returns Scale, DefaultDisplacementScale when it is nil.
+func (d *DisplacementMap) EffectiveScale() float32 {
+	if d == nil || d.Scale == nil {
+		return DefaultDisplacementScale
+	}
+	return *d.Scale
+}
+
+// EffectiveMidlevel returns Midlevel, DefaultDisplacementMidlevel when it is nil.
+func (d *DisplacementMap) EffectiveMidlevel() float32 {
+	if d == nil || d.Midlevel == nil {
+		return DefaultDisplacementMidlevel
+	}
+	return *d.Midlevel
+}
+
 // AlphaSettings controls alpha interpretation for a 3D material.
 type AlphaSettings struct {
 	// Mode is opaque, cutout, hash or blend. When omitted, 3D materials stay opaque unless baseColor alpha times opacity is below 1, in which case they blend.
@@ -535,7 +569,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -553,6 +587,8 @@ type Material struct {
 	HeightMap *HeightMap `yaml:"heightMap,omitempty"`
 	// TintMask optionally recolours regions of a lit 3D surface's base color by a channel-packed mask and up to four colors.
 	TintMask *TintMask `yaml:"tintMask,omitempty"`
+	// Displacement is an optional map that moves the surface itself in path-traced renders.
+	Displacement *DisplacementMap `yaml:"displacement,omitempty"`
 	// Alpha selects opaque, cutout, hash or blend alpha handling.
 	Alpha AlphaSettings `yaml:"alpha,omitempty"`
 	// Cull selects back, front or no face culling.
@@ -664,7 +700,7 @@ func (m *Material) Validate() error {
 			set  bool
 		}{
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
-			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil}, {"tintMask", m.TintMask != nil},
+			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil}, {"displacement", m.Displacement != nil}, {"tintMask", m.TintMask != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
 			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
 			{"bevel", m.Bevel != nil}, {"ambientOcclusion", m.AmbientOcclusion != nil},
@@ -751,6 +787,11 @@ func (m *Material) Validate() error {
 	}
 	if m.TintMask != nil {
 		if err := validateTintMask(m.TintMask); err != nil {
+			return err
+		}
+	}
+	if m.Displacement != nil {
+		if err := validateDisplacementMap(m.Displacement, m.UV.Triplanar); err != nil {
 			return err
 		}
 	}
@@ -1115,6 +1156,22 @@ func validateHeightMap(h *HeightMap) error {
 	}
 	if minLayers, maxLayers := h.EffectiveLayers(); h.MaxLayers < 0 || maxLayers > MaxHeightLayers || maxLayers < minLayers {
 		return loaderr.Errorf("heightMap.maxLayers", fmt.Sprintf("set heightMap.maxLayers from minLayers through %d, or 0 for %d", MaxHeightLayers, DefaultHeightMaxLayers), "resource: material heightMap maxLayers %d is not from minLayers (%d) through %d", h.MaxLayers, minLayers, MaxHeightLayers)
+	}
+	return nil
+}
+
+func validateDisplacementMap(d *DisplacementMap, triplanar bool) error {
+	if d.Texture == "" || !fs.ValidPath(d.Texture) || d.Texture == "." {
+		return loaderr.Errorf("displacement.texture", "set a slash-separated texture path relative to the project root", "resource: material displacement texture %q is invalid", d.Texture)
+	}
+	if d.Scale != nil && !isFinite(*d.Scale) {
+		return loaderr.Errorf("displacement.scale", "set displacement.scale to a finite number", "resource: material displacement scale %v must be finite", *d.Scale)
+	}
+	if d.Midlevel != nil && !isFinite(*d.Midlevel) {
+		return loaderr.Errorf("displacement.midlevel", "set displacement.midlevel to a finite number", "resource: material displacement midlevel %v must be finite", *d.Midlevel)
+	}
+	if d.Vector && triplanar {
+		return loaderr.Errorf("displacement.vector", "remove displacement.vector or uv.triplanar: vector displacement needs the tangent space of mesh UVs", "resource: material vector displacement cannot be combined with uv.triplanar")
 	}
 	return nil
 }

@@ -44,6 +44,12 @@ type HeightFeature struct {
 	MinLayers, MaxLayers uint32
 }
 
+// DisplacementFeature describes true displacement: a linear map moves the surface itself, silhouette and shadows included, by (value - Midlevel) * Scale object-space units. A height map holds the height in red and moves the surface along its smooth normal; with Vector set the map holds movement along the tangent, bitangent and normal, the axes of a normal map, in red, green and blue. The path tracer (render3d/lightbake's RenderCamera) dices the mesh finely and displaces it; the rasterizer draws it undisplaced. A zero Scale disables it.
+type DisplacementFeature struct {
+	Scale, Midlevel float32
+	Vector          bool
+}
+
 // Parallax layer counts for a [HeightFeature] that has no reason to choose its own.
 const (
 	DefaultHeightMinLayers uint32 = 8

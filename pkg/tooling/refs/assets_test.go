@@ -267,6 +267,8 @@ emissiveMap:
 heightMap:
   texture: textures/height.ktx2
   scale: 0.08
+displacement:
+  texture: textures/relief.ktx2
 outline:
   width: 2
   widthMap:
@@ -283,6 +285,7 @@ toon:
 		"textures/metallic.ktx2":      {Data: []byte("ktx2")},
 		"textures/roughness.ktx2":     {Data: []byte("ktx2")},
 		"textures/height.ktx2":        {Data: []byte("ktx2")},
+		"textures/relief.ktx2":        {Data: []byte("ktx2")},
 		"textures/outline_width.ktx2": {Data: []byte("ktx2")},
 		"textures/face_sdf.ktx2":      {Data: []byte("ktx2")},
 		// textures/emissive.ktx2 intentionally absent to verify MissingAssets.
@@ -302,6 +305,7 @@ toon:
 		"textures/roughness.ktx2",
 		"textures/emissive.ktx2",
 		"textures/height.ktx2",
+		"textures/relief.ktx2",
 		"textures/outline_width.ktx2",
 		"textures/face_sdf.ktx2",
 	} {
@@ -336,6 +340,19 @@ toon:
 	}
 	if !strings.Contains(updated, "heightMap:\n  texture: textures/pbr/height.ktx2\n") {
 		t.Fatalf("PlanMove did not rewrite heightMap.texture:\n%s", updated)
+	}
+	plan, err = refs.PlanMove(fsys, "textures/relief.ktx2", "textures/pbr/relief.ktx2")
+	if err != nil {
+		t.Fatalf("PlanMove relief: %v", err)
+	}
+	updated = ""
+	for _, w := range plan.Writes {
+		if w.Path == "materials/pbr.material.yaml" {
+			updated = string(w.Data)
+		}
+	}
+	if !strings.Contains(updated, "displacement:\n  texture: textures/pbr/relief.ktx2\n") {
+		t.Fatalf("PlanMove did not rewrite displacement.texture:\n%s", updated)
 	}
 	plan, err = refs.PlanMove(fsys, "textures/outline_width.ktx2", "textures/pbr/outline_width.ktx2")
 	if err != nil {

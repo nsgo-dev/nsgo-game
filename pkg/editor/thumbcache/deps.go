@@ -142,6 +142,9 @@ func collectMaterialDeps(data []byte, add func(string)) {
 	if mat.HeightMap != nil && mat.HeightMap.Texture != "" {
 		add(mat.HeightMap.Texture)
 	}
+	if mat.Displacement != nil && mat.Displacement.Texture != "" {
+		add(mat.Displacement.Texture)
+	}
 	if mat.Toon.FaceShadow != nil && mat.Toon.FaceShadow.Texture != "" {
 		add(mat.Toon.FaceShadow.Texture)
 	}

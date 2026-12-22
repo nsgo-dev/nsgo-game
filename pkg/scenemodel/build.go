@@ -266,6 +266,10 @@ type Material struct {
 	TintMaskTexture *Texture
 	// TintMask holds the linear RGB colors of TintMaskTexture's four regions, each channel in [0, 1]; the zero value is black, so set every region (render3d.WhiteTintColors leaves them untinted). Renderer reads them on every draw, so changing them recolors a registered part without registering it again. Texture and Sampler are not used by Renderer.
 	TintMask render3d.TintMaskFeature
+	// DisplacementTexture is the linear map Displacement moves the surface by, or nil for none. Only the path tracer (render3d/lightbake's RenderCamera) displaces geometry; Renderer draws the part undisplaced.
+	DisplacementTexture *Texture
+	// Displacement is how far and which way DisplacementTexture moves the surface; a zero Scale disables it.
+	Displacement render3d.DisplacementFeature
 	// OcclusionStrength blends the occlusion map in from 0 (none) to 1 (full), as glTF's occlusionTexture.strength; it is 0 when OcclusionTexture is nil.
 	OcclusionStrength float32
 	// AlphaMode says how the base color's alpha is used: ignored, a cutout at AlphaCutoff, or blended over what is behind.
@@ -3576,6 +3580,13 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			activeSlotUVs = append(activeSlotUVs, s)
 			return s
 		}
+		// Without a map or with a factor of 0 the extension only shifts the whole surface by a constant, which is not relief and is left out.
+		if d := gm.Displacement; d != nil && d.Texture != nil && d.Factor != 0 {
+			m.Displacement = render3d.DisplacementFeature{Scale: d.Factor, Midlevel: -d.Offset / d.Factor}
+			if err := lobeTexture(d.Texture, &m.DisplacementTexture, "displacement texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+		}
 		if gm.BaseColorTexture != nil {
 			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex)
 			if err != nil {
@@ -4038,6 +4049,14 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 			return Material{}, fmt.Errorf("tintMask %q: %w", rm.TintMask.Texture, err)
 		}
 		m.TintMaskTexture = tex
+	}
+	if d := rm.Displacement; d != nil {
+		tex, err := b.fileTexture(d.Texture, opts, mips, explicitFilter)
+		if err != nil {
+			return Material{}, fmt.Errorf("displacement %q: %w", d.Texture, err)
+		}
+		m.DisplacementTexture = tex
+		m.Displacement = render3d.DisplacementFeature{Scale: d.EffectiveScale(), Midlevel: d.EffectiveMidlevel(), Vector: d.Vector}
 	}
 	if rm.ORMMap != "" {
 		tex, err := b.fileTexture(rm.ORMMap, opts, mips, explicitFilter)
