@@ -17,8 +17,8 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// cameraBillboards appends to scene what Renderer draws of built's labels, sprites and fur as cam sees them: each visible label and sprite as an unlit overlay quad turned toward cam, and each visible fur as its strands' ribbons turned toward cam, shadow-only fur included.
-func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera) error {
+// cameraBillboards appends to scene what Renderer draws of built's labels, sprites and fur as cam sees them: each visible label and sprite as an unlit overlay quad turned toward cam, and each visible fur as its strands' ribbons turned toward cam, shadow-only fur included. panorama is the mapping that replaces cam's projection, if any.
+func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, panorama CameraPanorama) error {
 	if cam == nil {
 		return nil
 	}
@@ -30,7 +30,7 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 		if !ok {
 			continue
 		}
-		if sm, ok := labelOverlay(lab, cam); ok {
+		if sm, ok := labelOverlay(lab, panorama.facing(cam, lab.Position)); ok {
 			sm.Object, sm.rays = l.Object, l.Rays
 			scene.Meshes = append(scene.Meshes, sm)
 		}
@@ -78,7 +78,7 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 		if inst.FlipV {
 			v0, v1 = v1, v0
 		}
-		right, up, normal := billboardAxes(inst.Mode, inst.Center, inst.Rotation, inst.Axis, inst.Orientation, cam)
+		right, up, normal := billboardAxes(inst.Mode, inst.Center, inst.Rotation, inst.Axis, inst.Orientation, panorama.facing(cam, inst.Center))
 		center := inst.Center.Sub(right.Scale(inst.Size.X * inst.Pivot.X)).Sub(up.Scale(inst.Size.Y * inst.Pivot.Y))
 		mesh, ok := quadMesh(center, right.Scale(inst.Size.X), up.Scale(inst.Size.Y), normal, [4]float32{u0, v0, u1, v1})
 		if !ok {
