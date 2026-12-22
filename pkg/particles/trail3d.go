@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -142,6 +143,11 @@ func (c Trail3DConfig) clone() Trail3DConfig {
 	return out
 }
 
+// equal reports whether c and o describe the same trail, comparing the curves stop by stop.
+func (c Trail3DConfig) equal(o Trail3DConfig) bool {
+	return c.Mode == o.Mode && c.MaxPoints == o.MaxPoints && c.Lifetime == o.Lifetime && c.MinDistance == o.MinDistance && c.Width == o.Width && c.RadialSegments == o.RadialSegments && c.Color == o.Color && c.Intensity == o.Intensity && slices.Equal(c.WidthCurve, o.WidthCurve) && slices.Equal(c.ColorCurve, o.ColorCurve) && slices.Equal(c.IntensityCurve, o.IntensityCurve)
+}
+
 func (c Trail3DConfig) evaluateAt(u float32) (width float32, color core.Color) {
 	u = clamp01(u)
 	w := c.baseWidth()
@@ -179,6 +185,19 @@ type trail3DPoint struct {
 type particleTrail3D struct {
 	points []trail3DPoint
 	bounds math3d.AABB
+	// style is the immutable style a fading trail keeps after it leaves its particle or its emitter's Trail is removed; live trails leave it nil and use the emitter's Trail.
+	style *Trail3DConfig
+}
+
+// zeroTrail3DConfig is the default style for a trail whose emitter never had a Trail to snapshot.
+var zeroTrail3DConfig Trail3DConfig
+
+// fadeStyle returns the style a fading trail draws and ages with.
+func (t *particleTrail3D) fadeStyle() *Trail3DConfig {
+	if t.style != nil {
+		return t.style
+	}
+	return &zeroTrail3DConfig
 }
 
 func (t *particleTrail3D) reset(capHint int) {

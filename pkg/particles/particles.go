@@ -158,7 +158,7 @@ type Emitter struct {
 	AngleMin, AngleMax float32
 	// AngleMode selects whether initial velocity angles use [AngleMin, AngleMax] directly (AngleModeFixed, default) or add them to the outward radial direction at the spawn position (AngleModeRadial).
 	AngleMode AngleMode
-	// GravityX and GravityY are constant acceleration applied to live particles, in points per second squared.
+	// GravityX and GravityY are constant world-space acceleration applied to live particles, in points per second squared; a SpaceLocal emitter's Rotation does not turn it.
 	GravityX, GravityY float32
 	// GravityScale multiplies WorldGravityX and WorldGravityY and adds the result to GravityX and GravityY; 0 leaves world gravity unused.
 	GravityScale float32
@@ -352,7 +352,7 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 	hasTurbulence := e.Turbulence.active()
 	simTimeSec := float32(e.elapsed.Seconds()) + dtSec
 	isLocal := e.Space == SpaceLocal
-
+	// Gravity is a world-space acceleration; SpaceLocal velocities live in the emitter's rotated frame, so turn it into that frame like attractor and turbulence acceleration.
 	effGX, effGY := e.GravityX, e.GravityY
 	if e.GravityScale != 0 && !isBadFloat(e.GravityScale) {
 		var wgx, wgy float32
@@ -362,12 +362,10 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 		if !isBadFloat(e.WorldGravityY) {
 			wgy = e.WorldGravityY
 		}
-		if isLocal && e.Rotation != 0 && (wgx != 0 || wgy != 0) {
-			wgx, wgy = e.worldDirToLocal(wgx, wgy)
-		}
 		effGX += wgx * e.GravityScale
 		effGY += wgy * e.GravityScale
 	}
+	effGX, effGY = e.worldDirToLocal(effGX, effGY)
 	hasDampingCurve := len(e.DampingCurve) > 0
 	hasRadialCurve := len(e.RadialAccelCurve) > 0
 	hasTangentialCurve := len(e.TangentialAccelCurve) > 0
