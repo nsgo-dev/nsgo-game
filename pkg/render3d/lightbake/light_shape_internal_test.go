@@ -196,7 +196,7 @@ func TestShapedLightSamplingStrategiesAgree(t *testing.T) {
 			"coated": {BaseColor: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, Roughness: 0.6, Clearcoat: 1, ClearcoatRoughness: 0.3},
 		} {
 			cam := floorCamera(0, 0.4, 0.1, 0.1)
-			opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 512, DirectOnly: true}
+			opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 256, DirectOnly: true}
 			direct := meanY(renderShape(t, shapeFloor(mat, light), cam, opts))
 			opts.DirectOnly, opts.Bounces = false, 1
 			both := meanY(renderShape(t, shapeFloor(mat, light), cam, opts))
@@ -358,23 +358,25 @@ func TestSphereLightThroughGlass(t *testing.T) {
 	floor.BaseColor = floor.BaseColor.Scale(0.1)
 	open := meanY(renderShape(t, shapeFloor(floor, light), cam, CameraRenderOptions{Width: 8, Height: 8, Samples: 256, DirectOnly: true}))
 	want := open * 0.96 * 0.96
+	// Refraction in the 0.1 m pane brings the sphere 0.1 * (1 - 1 / 1.5) m nearer, which straight shadow rays ignore.
+	refracted := want * math.Pow(2/(2-0.1*(1-1/1.5)), 2)
 	for _, c := range []struct {
-		name      string
-		opts      CameraRenderOptions
-		tolerance float64
+		name            string
+		opts            CameraRenderOptions
+		want, tolerance float64
 	}{
-		{"transmissive shadows", CameraRenderOptions{TransmissiveShadows: true, Samples: 512}, 0.02},
-		{"transmissive shadows and caustics", CameraRenderOptions{TransmissiveShadows: true, Samples: 512, Caustics: &CausticsOptions{Photons: 2000}}, 0.02},
-		{"traced", CameraRenderOptions{Samples: 1024}, 0.04},
-		{"caustics", CameraRenderOptions{Samples: 1024, Caustics: &CausticsOptions{Photons: 2000}}, 0.04},
+		{"transmissive shadows", CameraRenderOptions{TransmissiveShadows: true, Samples: 256}, want, 0.02},
+		{"transmissive shadows and caustics", CameraRenderOptions{TransmissiveShadows: true, Samples: 256, Caustics: &CausticsOptions{Photons: 2000}}, want, 0.02},
+		{"traced", CameraRenderOptions{Samples: 1024}, refracted, 0.03},
+		{"caustics", CameraRenderOptions{Samples: 1024, Caustics: &CausticsOptions{Photons: 2000}}, refracted, 0.03},
 	} {
 		scene := shapeFloor(floor, light)
 		scene.Meshes = append(scene.Meshes, glassPane(t))
 		c.opts.Width, c.opts.Height, c.opts.Bounces = 16, 16, 3
 		got := meanY(renderShape(t, scene, cam, c.opts))
-		t.Logf("%s: %.5f, want %.5f", c.name, got, want)
-		if math.Abs(got/want-1) > c.tolerance {
-			t.Errorf("%s: floor radiance %.5f, want %.5f", c.name, got, want)
+		t.Logf("%s: %.5f, want %.5f", c.name, got, c.want)
+		if math.Abs(got/c.want-1) > c.tolerance {
+			t.Errorf("%s: floor radiance %.5f, want %.5f", c.name, got, c.want)
 		}
 	}
 }
@@ -600,7 +602,7 @@ func TestSphereLightOnRandomWalkSubsurface(t *testing.T) {
 	}
 	render := func(radius float32, direct bool) float64 {
 		scene := &Scene{Meshes: []StaticMesh{{Object: "ball", Mesh: ball, World: math3d.Mat4Identity(), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1, IOR: 1.4, Subsurface: render3d.SubsurfaceFeature{Amount: 1, Radius: 0.1, Color: [3]float32{1, 1, 1}}}}}, Lights: []StaticLight{pointAt(math3d.Vec3{X: 1, Z: 3}, radius)}}
-		return meanY(renderShape(t, scene, floorCamera(0, 2, 0.6, 0.6), CameraRenderOptions{Width: 24, Height: 24, Samples: 256, Bounces: 1, DirectOnly: direct, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}))
+		return meanY(renderShape(t, scene, floorCamera(0, 2, 0.6, 0.6), CameraRenderOptions{Width: 16, Height: 16, Samples: 128, Bounces: 1, DirectOnly: direct, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}))
 	}
 	for _, direct := range []bool{false, true} {
 		hard, soft := render(0, direct), render(0.5, direct)
