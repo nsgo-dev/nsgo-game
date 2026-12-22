@@ -83,8 +83,57 @@ func TestParseNodeSocketNamingAndExtras(t *testing.T) {
 			wantScale: math3d.Vec3{X: 2, Y: 2, Z: 2},
 		},
 		{
+			name: "extras.socket comma-separated tags (Blender IDProperty format)",
+			node: Node{
+				Name:   "Socket_CSV",
+				Mesh:   -1,
+				Parent: -1,
+				Extras: json.RawMessage(`{"socket":{"name":"HandCSV","tags":"weapon, right_hand, weapon, "}}`),
+			},
+			wantOK:    true,
+			wantName:  "HandCSV",
+			wantTags:  []string{"right_hand", "weapon"},
+			wantScale: math3d.Vec3One(),
+		},
+		{
+			name: "partial extras.socket offset preserves node rotation and scale",
+			node: Node{
+				Name:        "Socket_Partial",
+				Mesh:        -1,
+				Parent:      -1,
+				Translation: math3d.Vec3{X: 1, Y: 0, Z: 0},
+				Rotation:    math3d.QuatIdentity(),
+				Scale:       math3d.Vec3{X: 2, Y: 3, Z: 4},
+				Extras:      json.RawMessage(`{"socket":{"offset":[0,0.5,0]}}`),
+			},
+			wantOK:    true,
+			wantName:  "Partial",
+			wantOff:   math3d.Vec3{X: 0, Y: 0.5, Z: 0},
+			wantScale: math3d.Vec3{X: 2, Y: 3, Z: 4},
+		},
+		{
 			name:    "malformed extras.socket number",
 			node:    Node{Name: "Bad", Mesh: -1, Parent: -1, Extras: json.RawMessage(`{"socket": 123}`)},
+			wantErr: true,
+		},
+		{
+			name:    "malformed extras.socket empty offset array",
+			node:    Node{Name: "BadEmptyOff", Mesh: -1, Parent: -1, Extras: json.RawMessage(`{"socket": {"offset": []}}`)},
+			wantErr: true,
+		},
+		{
+			name:    "malformed extras.socket empty rotation array",
+			node:    Node{Name: "BadEmptyRot", Mesh: -1, Parent: -1, Extras: json.RawMessage(`{"socket": {"rotation": []}}`)},
+			wantErr: true,
+		},
+		{
+			name:    "malformed extras.socket empty scale array",
+			node:    Node{Name: "BadEmptyScale", Mesh: -1, Parent: -1, Extras: json.RawMessage(`{"socket": {"scale": []}}`)},
+			wantErr: true,
+		},
+		{
+			name:    "malformed extras.socket tags number",
+			node:    Node{Name: "BadTags", Mesh: -1, Parent: -1, Extras: json.RawMessage(`{"socket": {"tags": 42}}`)},
 			wantErr: true,
 		},
 		{
@@ -256,6 +305,34 @@ func TestDocumentSocketNodesHierarchySkinAndCycles(t *testing.T) {
 
 	if sockets[2].NodeIndex != 4 || sockets[2].Name != "ArmMount" || sockets[2].BoneIndex != 1 || sockets[2].BoneName != "UpperArm" || sockets[2].SkinIndex != 0 {
 		t.Fatalf("socket[2] = %+v", sockets[2])
+	}
+	// Unparented extras.socket.bone socket WorldMatrix must match boneWorld * socketLocal:
+	// UpperArm world pos is (1, 1, 0), ExternalSocket local translation is (0, 0.1, 0) -> (1, 1.1, 0).
+	if pos := sockets[2].WorldMatrix.TransformPoint(math3d.Vec3{}); math.Abs(float64(pos.X-1)) > 1e-4 || math.Abs(float64(pos.Y-1.1)) > 1e-4 || math.Abs(float64(pos.Z)) > 1e-4 {
+		t.Fatalf("socket[2] world pos = %v, want (1, 1.1, 0)", pos)
+	}
+
+	// Verify joint-as-socket binds directly to itself, and child helper meshes under sockets are excluded from DrawableNodes.
+	jointDoc := &Document{
+		Scene:  0,
+		Scenes: []Scene{{Roots: []int{0}}},
+		Nodes: []Node{
+			{Name: "Hips", Parent: -1, Children: []int{1}, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Mesh: -1, Skin: -1, Camera: -1, Light: -1},
+			{Name: "HandJoint", Parent: 0, Children: []int{2}, Translation: math3d.Vec3{Y: 2}, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Mesh: -1, Skin: -1, Camera: -1, Light: -1, Extras: json.RawMessage(`{"socket": true}`)},
+			{Name: "HelperGizmo", Parent: 1, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Mesh: 0, Skin: -1, Camera: -1, Light: -1},
+		},
+		Meshes: []Mesh{{Name: "Gizmo"}},
+		Skins:  []Skin{{Name: "Rig", Joints: []int{0, 1}}},
+	}
+	if err := jointDoc.ComputeWorldMatrices(); err != nil {
+		t.Fatalf("jointDoc.ComputeWorldMatrices: %v", err)
+	}
+	jSocks := jointDoc.SocketNodes()
+	if len(jSocks) != 1 || jSocks[0].BoneIndex != 1 || jSocks[0].BoneName != "HandJoint" || jSocks[0].SkinIndex != 0 {
+		t.Fatalf("joint-as-socket = %+v, want BoneIndex=1 HandJoint", jSocks)
+	}
+	if got := jointDoc.DrawableNodes(); len(got) != 0 {
+		t.Fatalf("DrawableNodes() = %v, want empty (child helper mesh under socket excluded)", got)
 	}
 
 	// Verify cyclic parent chains do not infinite-loop.

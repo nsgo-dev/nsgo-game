@@ -65,25 +65,35 @@ class TestExporter(unittest.TestCase):
             data = tomllib.load(fh)
         self.assertEqual(data["id"], "nsgo_bridge")
         self.assertEqual(data["type"], "add-on")
-        self.assertEqual(data["blender_version_min"], "4.0.0")
+        self.assertEqual(data["blender_version_min"], "4.2.0")
+        self.assertNotIn("Pipeline", data["tags"])
+        self.assertIn("3D View", data["tags"])
 
     def test_build_addon_zip_deterministic_and_installable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             z1 = os.path.join(tmp, "a.zip")
             z2 = os.path.join(tmp, "b.zip")
+            z_legacy = os.path.join(tmp, "legacy.zip")
             build_addon_zip(z1)
             build_addon_zip(z2)
+            build_addon_zip(z_legacy, legacy=True)
             with open(z1, "rb") as f1, open(z2, "rb") as f2:
                 self.assertEqual(f1.read(), f2.read())
+            # Default Blender 4.2+ Extension archive puts manifest and modules at ZIP root.
             with zipfile.ZipFile(z1, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("__init__.py", names)
+                self.assertIn("blender_manifest.toml", names)
+                self.assertIn("preflight.py", names)
+                self.assertIn("material_yaml.py", names)
+                self.assertIn("exporter.py", names)
+                self.assertIn("panels.py", names)
+                self.assertFalse(any("tests/" in n for n in names))
+            # Legacy Blender 4.0-4.1 archive nests under nsgo_bridge/.
+            with zipfile.ZipFile(z_legacy, "r") as zf:
                 names = set(zf.namelist())
                 self.assertIn("nsgo_bridge/__init__.py", names)
                 self.assertIn("nsgo_bridge/blender_manifest.toml", names)
-                self.assertIn("nsgo_bridge/preflight.py", names)
-                self.assertIn("nsgo_bridge/material_yaml.py", names)
-                self.assertIn("nsgo_bridge/exporter.py", names)
-                self.assertIn("nsgo_bridge/panels.py", names)
-                self.assertFalse(any("tests/" in n for n in names))
 
     def test_run_game_check_injectable_runner(self) -> None:
         calls: list[tuple[list[str], str]] = []
@@ -170,6 +180,89 @@ class TestExporter(unittest.TestCase):
             self.assertTrue(os.path.isfile(res.import_file))
             self.assertEqual(res.game_check_returncode, 0)
             self.assertEqual(check_calls, [["game", "check"]])
+
+    def test_selected_only_emits_only_selected_materials_and_rejects_bad_scale(self) -> None:
+        class _Units:
+            system = "METRIC"
+            scale_length = 1.0
+
+        class _Render:
+            fps = 30
+            fps_base = 1.0
+
+        class _Scene:
+            unit_settings = _Units()
+            render = _Render()
+
+        class _Mat:
+            def __init__(self, name: str) -> None:
+                self.name = name
+                self.users = 1
+                self.use_nodes = False
+                self.use_backface_culling = True
+                self.blend_method = "OPAQUE"
+                self.diffuse_color = (0.5, 0.5, 0.5, 1.0)
+                self.metallic = 0.0
+                self.roughness = 0.5
+
+        mat_sel = _Mat("SelectedMat")
+        mat_other = _Mat("UnselectedMat")
+
+        class _Slot:
+            def __init__(self, mat) -> None:
+                self.material = mat
+
+        class _Obj:
+            def __init__(self, name: str, mat) -> None:
+                self.name = name
+                self.type = "MESH"
+                self.scale = (1.0, 1.0, 1.0)
+                self.data = None
+                self.vertex_groups = None
+                self.material_slots = [_Slot(mat)]
+
+        obj_sel = _Obj("SelMesh", mat_sel)
+        obj_other = _Obj("OtherMesh", mat_other)
+
+        class _ExportSceneOps:
+            @staticmethod
+            def gltf(**kwargs):
+                with open(kwargs["filepath"], "wb") as fh:
+                    fh.write(b"glTF")
+
+        class _Ops:
+            export_scene = _ExportSceneOps()
+
+        class _Data:
+            objects = [obj_sel, obj_other]
+            actions = []
+            materials = [mat_sel, mat_other]
+
+        class _Context:
+            scene = _Scene()
+            selected_objects = [obj_sel]
+
+        class _MockBpy:
+            context = _Context()
+            data = _Data()
+            ops = _Ops()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_glb = os.path.join(tmp, "resources", "models", "sel.glb")
+            cfg = ExportConfig(
+                output=out_glb,
+                material_yaml=True,
+                selected_only=True,
+                auto_fix=False,
+                resource_root=os.path.join(tmp, "resources"),
+            )
+            res = export_scene(cfg, bpy_module=_MockBpy())
+            self.assertEqual(list(res.material_files.keys()), ["SelectedMat"])
+
+            with self.assertRaises(ValueError):
+                export_scene(ExportConfig(output=out_glb, scale=0.0), bpy_module=_MockBpy())
+            with self.assertRaises(ValueError):
+                export_scene(ExportConfig(output=out_glb, scale=-1.0), bpy_module=_MockBpy())
 
 
 if __name__ == "__main__":

@@ -130,10 +130,14 @@ Blender 合成器中由 Ellipse Mask、Blur 和 Mix 组成的暗角，可以映�
 使用系统 Python 3.11+ 即可打包确定性的可安装 `.zip`（打包本身不依赖 Blender）：
 
 ```sh
+# Blender 4.2+ Extension 归档（ZIP 根目录包含 blender_manifest.toml）
 python3 tools/blender/export_glb.py --package-addon dist/nsgo_bridge.zip
+
+# Blender 4.0–4.1 传统插件归档（顶层目录为 nsgo_bridge/）
+python3 tools/blender/export_glb.py --package-addon dist/nsgo_bridge_legacy.zip --legacy-zip
 ```
 
-在 Blender 中通过 *Edit → Preferences → Get Extensions → Install from Disk*（或 *Add-ons → Install*）安装 `dist/nsgo_bridge.zip`，然后在 3D 视口右侧 *N* 面板打开 **NSGo Bridge** 标签页：
+在 Blender 4.2+ 中通过 *Edit → Preferences → Get Extensions → Install from Disk* 安装 `dist/nsgo_bridge.zip`（Blender 4.0–4.1 通过 *Add-ons → Install* 安装 `dist/nsgo_bridge_legacy.zip`），然后在 3D 视口右侧 *N* 面板打开 **NSGo Bridge** 标签页：
 
 - **NSGo Export & Pre-Flight**：导出前自动检查并按需修复公制 `1.0` 单位、`-Y` 向前 / `+Z` 向上约定、负缩放与未应用缩放、反转面朝向、4 骨骼权重上限（`Limit Total (4)` + `Normalize All`）以及 Pose Markers → `action["events"]` 同步，随后将确定性 `.glb` 导出到 `resources/`，按需生成 `.material.yaml` / `.import.yaml` 旁注文件，并可一键执行 `game check`。
 - **Colliders**：无需手写 JSON，一键为选中对象添加 `-colonly`、`-boxcolonly`、`-spherecolonly`、`-capsulecolonly` 或 `-convcolonly` 后缀及结构化的 `extras.collider` 自定义属性（形状、是否绘制、触发器、标签、摩擦与弹性）。

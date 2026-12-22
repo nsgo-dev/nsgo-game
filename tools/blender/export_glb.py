@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     ns = parse_cli_args(sys.argv[1:] if argv is None else argv)
 
     if ns.package_addon:
-        out_zip = build_addon_zip(ns.package_addon)
+        out_zip = build_addon_zip(ns.package_addon, legacy=ns.legacy_zip)
         print(f"Packaged NSGo Bridge add-on: {out_zip}")
         return 0
 

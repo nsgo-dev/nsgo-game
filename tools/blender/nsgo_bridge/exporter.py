@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+import math
 import os
 import subprocess
 from typing import Any, Callable, Sequence
@@ -95,6 +96,8 @@ def run_game_check(
 
 def _import_external_source(bpy_module: Any, input_file: str, scale: float) -> None:
     """Import an external FBX or OBJ file into an empty Blender scene for batch conversion."""
+    if not math.isfinite(float(scale)) or float(scale) <= 0.0:
+        raise ValueError(f"--scale must be finite and > 0, got {scale!r}")
     bpy_module.ops.wm.read_factory_settings(use_empty=True)
     ext = os.path.splitext(input_file)[1].lower()
     if ext == ".fbx":
@@ -135,6 +138,35 @@ def _infer_resource_root(output_path: str, explicit_root: str) -> str:
     return os.path.abspath(os.path.dirname(output_path))
 
 
+def _collect_export_materials(
+    bpy_module: Any,
+    objects: Sequence[Any],
+    *,
+    selected_only: bool,
+) -> list[Any]:
+    """Return materials used by exported objects (or all used scene materials when not selected_only)."""
+    if not selected_only:
+        return [
+            mat
+            for mat in getattr(bpy_module.data, "materials", ())
+            if mat is not None and getattr(mat, "users", 1) > 0
+        ]
+    seen: set[int] = set()
+    mats: list[Any] = []
+    for obj in objects:
+        for slot in getattr(obj, "material_slots", ()) or ():
+            mat = getattr(slot, "material", None)
+            if mat is not None and id(mat) not in seen:
+                seen.add(id(mat))
+                mats.append(mat)
+        data = getattr(obj, "data", None)
+        for mat in getattr(data, "materials", ()) or ():
+            if mat is not None and id(mat) not in seen:
+                seen.add(id(mat))
+                mats.append(mat)
+    return mats
+
+
 def export_scene(
     config: ExportConfig,
     *,
@@ -142,6 +174,9 @@ def export_scene(
     check_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
 ) -> ExportResult:
     """Execute the full NSGo Bridge export pipeline inside Blender (or with a mock bpy)."""
+    if not math.isfinite(float(config.scale)) or float(config.scale) <= 0.0:
+        raise ValueError(f"--scale must be finite and > 0, got {config.scale!r}")
+
     if bpy_module is None:
         import bpy as bpy_module  # type: ignore[import-not-found]
 
@@ -156,8 +191,10 @@ def export_scene(
     )
     actions = list(bpy_module.data.actions)
 
-    # Always sync pose markers to action["events"] before exporting.
-    sync_blender_pose_markers(scene, actions)
+    # Sync pose markers to action["events"] even when auto_fix is disabled;
+    # when auto_fix=True, run_blender_preflight performs the sync once and logs it.
+    if not config.auto_fix:
+        sync_blender_pose_markers(scene, actions)
 
     report = run_blender_preflight(
         scene,
@@ -185,10 +222,14 @@ def export_scene(
 
     if config.material_yaml:
         mat_dir = config.material_dir or os.path.join(os.path.dirname(out_glb), "materials")
+        export_mats = _collect_export_materials(
+            bpy_module,
+            objects,
+            selected_only=config.selected_only,
+        )
         specs = [
             extract_principled_material(mat, resource_root=resource_root, bpy_module=bpy_module)
-            for mat in bpy_module.data.materials
-            if getattr(mat, "users", 1) > 0
+            for mat in export_mats
         ]
         if specs:
             result.material_files = write_material_sidecars(
@@ -223,8 +264,19 @@ def export_scene(
     return result
 
 
-def build_addon_zip(output_zip_path: str, *, package_dir: str | None = None) -> str:
-    """Package ``tools/blender/nsgo_bridge/`` into a deterministic Blender 4.x installable zip."""
+def build_addon_zip(
+    output_zip_path: str,
+    *,
+    package_dir: str | None = None,
+    legacy: bool = False,
+) -> str:
+    """Package ``tools/blender/nsgo_bridge/`` into a deterministic installable zip.
+
+    By default (``legacy=False``), places ``blender_manifest.toml`` and module
+    files at the ZIP root as required by Blender 4.2+ Extensions (*Get Extensions
+    -> Install from Disk*). Pass ``legacy=True`` for Blender 4.0-4.1 legacy
+    add-on zip layout (nested under ``nsgo_bridge/``).
+    """
     src_dir = os.path.abspath(package_dir or os.path.dirname(__file__))
     out_zip = os.path.abspath(output_zip_path)
     os.makedirs(os.path.dirname(out_zip) or ".", exist_ok=True)
@@ -240,7 +292,7 @@ def build_addon_zip(output_zip_path: str, *, package_dir: str | None = None) -> 
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for full_path in include_files:
             rel = os.path.relpath(full_path, src_dir).replace(os.sep, "/")
-            arcname = f"nsgo_bridge/{rel}"
+            arcname = f"nsgo_bridge/{rel}" if legacy else rel
             with open(full_path, "rb") as fh:
                 payload = fh.read()
             info = zipfile.ZipInfo(filename=arcname, date_time=_DETERMINISTIC_ZIP_DATE)
@@ -274,4 +326,5 @@ def parse_cli_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--game-check", default="", help="Project directory in which to run `game check` after export.")
     parser.add_argument("--game-bin", default="game", help="Path or command name of the NSGo `game` CLI.")
     parser.add_argument("--package-addon", default="", help="Build an installable nsgo_bridge.zip at this path and exit.")
+    parser.add_argument("--legacy-zip", action="store_true", help="Package nsgo_bridge/ subfolder layout for Blender 4.0-4.1 legacy Add-ons install.")
     return parser.parse_args(args)

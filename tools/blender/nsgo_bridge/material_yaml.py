@@ -36,6 +36,12 @@ _YAML_KEYWORDS = frozenset(
         "on",
         "off",
         "~",
+        ".inf",
+        "+.inf",
+        "-.inf",
+        ".nan",
+        "+.nan",
+        "-.nan",
     }
 )
 
@@ -61,6 +67,7 @@ class MaterialSpec:
     extra_vec2: dict[str, tuple[float, float]] = field(default_factory=dict)
     extra_vec3: dict[str, tuple[float, float, float]] = field(default_factory=dict)
     extra_vec4: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -114,27 +121,81 @@ def _fmt_float(v: float) -> str:
     return text if text != "-0" else "0"
 
 
+def _looks_like_yaml_number(value: str) -> bool:
+    """Return True when YAML 1.1/1.2 parsers may interpret value as an int or float."""
+    stripped = value.replace("_", "")
+    if not stripped:
+        return False
+    try:
+        float(stripped)
+        return True
+    except ValueError:
+        pass
+    low = stripped.lower()
+    if low.startswith(("+", "-")):
+        low = low[1:]
+    for prefix, base in (("0x", 16), ("0o", 8), ("0b", 2)):
+        if low.startswith(prefix) and len(low) > 2:
+            try:
+                int(low[2:], base)
+                return True
+            except ValueError:
+                return False
+    return False
+
+
+def _yaml_escape_double_quoted(value: str) -> str:
+    """Escape a string safely for YAML 1.2 double-quoted scalars."""
+    out: list[str] = []
+    for ch in value:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\x85":
+            out.append("\\N")
+        elif ch == "\u2028":
+            out.append("\\L")
+        elif ch == "\u2029":
+            out.append("\\P")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
 def _yaml_scalar_str(value: str) -> str:
     """Format a YAML scalar string safely and deterministically."""
     if value == "":
         return '""'
     lower = value.lower()
+    has_special_char = (
+        ":" in value
+        or "#" in value
+        or any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F or ch in ("\x85", "\u2028", "\u2029", '"', "'", "\\")
+            for ch in value
+        )
+    )
     needs_quote = (
         lower in _YAML_KEYWORDS
+        or value in ("...", "---")
+        or has_special_char
         or value[0] in ("#", "-", "?", ":", ",", "[", "]", "{", "}", "&", "*", "!", "|", ">", "'", '"', "%", "@", "`", " ")
         or value[-1] == " "
-        or any(ch in value for ch in (": ", " #", "\n", "\r", "\t", '"', "'"))
+        or _looks_like_yaml_number(value)
     )
     if not needs_quote:
-        try:
-            float(value)
-            needs_quote = True
-        except ValueError:
-            pass
-    if not needs_quote:
         return value
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
-    return f'"{escaped}"'
+    return _yaml_escape_double_quoted(value)
 
 
 def _linear_to_srgb_byte(c: float) -> int:
@@ -332,8 +393,7 @@ def render_material_yaml(spec: MaterialSpec, resource_root: str | None = None) -
     if colors:
         lines.append("colors:")
         for key in sorted(colors):
-            escaped = colors[key].replace("\\", "\\\\").replace('"', '\\"')
-            lines.append(f'  {_yaml_scalar_str(key)}: "{escaped}"')
+            lines.append(f"  {_yaml_scalar_str(key)}: {_yaml_escape_double_quoted(colors[key])}")
     if textures:
         lines.append("textures:")
         for key in sorted(textures):
@@ -450,8 +510,18 @@ def extract_principled_material(
         double_sided=not bool(getattr(bpy_material, "use_backface_culling", True)),
     )
 
+    surface_method = getattr(bpy_material, "surface_render_method", None)
     blend_method = str(getattr(bpy_material, "blend_method", "OPAQUE")).upper()
-    if blend_method == "BLEND":
+    if surface_method is not None:
+        sm = str(surface_method).upper()
+        if sm == "BLENDED":
+            spec.alpha_mode = "BLEND"
+        elif blend_method == "CLIP":
+            spec.alpha_mode = "MASK"
+            spec.alpha_cutoff = float(getattr(bpy_material, "alpha_threshold", 0.5))
+        else:
+            spec.alpha_mode = "OPAQUE"
+    elif blend_method == "BLEND":
         spec.alpha_mode = "BLEND"
     elif blend_method == "CLIP":
         spec.alpha_mode = "MASK"
@@ -498,13 +568,15 @@ def extract_principled_material(
             except ValueError:
                 pass
 
+    met_tex = ""
     met_in = _get_input(("Metallic",))
     if met_in is not None:
         spec.metallic = float(met_in.default_value)
         tex = _find_linked_image_path(met_in, bpy_module=bpy_module)
         if tex:
             try:
-                spec.textures["metallicRoughness"] = sanitize_relative_path(tex, resource_root=resource_root)
+                met_tex = sanitize_relative_path(tex, resource_root=resource_root)
+                spec.textures["metallicRoughness"] = met_tex
             except ValueError:
                 pass
 
@@ -512,9 +584,16 @@ def extract_principled_material(
     if rough_in is not None:
         spec.roughness = float(rough_in.default_value)
         tex = _find_linked_image_path(rough_in, bpy_module=bpy_module)
-        if tex and "metallicRoughness" not in spec.textures:
+        if tex:
             try:
-                spec.textures["metallicRoughness"] = sanitize_relative_path(tex, resource_root=resource_root)
+                rough_tex = sanitize_relative_path(tex, resource_root=resource_root)
+                if "metallicRoughness" not in spec.textures:
+                    spec.textures["metallicRoughness"] = rough_tex
+                elif rough_tex != met_tex:
+                    spec.warnings.append(
+                        f"Material {name!r} wires separate Metallic ({met_tex}) and Roughness "
+                        f"({rough_tex}) textures; pack into one ORM texture (G=roughness, B=metallic) for glTF."
+                    )
             except ValueError:
                 pass
 

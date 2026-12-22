@@ -504,4 +504,101 @@ func TestKilnBlenderSyncWorkflowAndErrorHandling(t *testing.T) {
 			t.Fatalf("expected missing .blend error in toast, got %q", l.Toast())
 		}
 	})
+
+	t.Run("expands tilde paths and discovers export script via RepoDir", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+
+		projAbs := filepath.Join(fakeHome, "mygame")
+		if err := os.MkdirAll(filepath.Join(projAbs, "art"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projAbs, "art", "prop.blend"), []byte("BLENDER"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		repoAbs := filepath.Join(fakeHome, "nsgo-repo")
+		scriptAbs := filepath.Join(repoAbs, "tools", "blender", "export_glb.py")
+		if err := os.MkdirAll(filepath.Dir(scriptAbs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(scriptAbs, []byte("# stub\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var gotDir, gotBin string
+		var gotArgs []string
+		l := launcher.New(launcher.Options{
+			ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+			RepoDir:      "~/nsgo-repo",
+			SeedDefaults: false,
+			Hooks: launcher.Hooks{
+				RunCommand: func(dir, name string, args []string, logf func(launcher.LogLevel, string)) error {
+					gotDir, gotBin, gotArgs = dir, name, slices.Clone(args)
+					return nil
+				},
+				RunGameTool: func(dir string, args []string, logf func(launcher.LogLevel, string)) error {
+					return nil
+				},
+			},
+		})
+		if _, err := l.InstallCatalogPlugin("kiln-blender-sync"); err != nil {
+			t.Fatalf("InstallCatalogPlugin: %v", err)
+		}
+		if err := l.SetPluginSetting("kiln-blender-sync", "blenderBin", "~/bin/blender"); err != nil {
+			t.Fatal(err)
+		}
+
+		runExportCmd(t, l, launcher.Project{ID: "tilde", Name: "Tilde", Path: "~/mygame"})
+
+		if gotDir != projAbs {
+			t.Fatalf("run dir = %q, want expanded %q", gotDir, projAbs)
+		}
+		if gotBin != filepath.Join(fakeHome, "bin", "blender") {
+			t.Fatalf("blender bin = %q, want expanded %q", gotBin, filepath.Join(fakeHome, "bin", "blender"))
+		}
+		if !slices.Contains(gotArgs, scriptAbs) {
+			t.Fatalf("expected script path %q from RepoDir in args %v", scriptAbs, gotArgs)
+		}
+	})
+
+	t.Run("rejects sourceDir and outputDir escaping project directory", func(t *testing.T) {
+		projDir, _ := setupProject(t, true, []string{"art/crate.blend"})
+		for _, tc := range []struct {
+			key string
+			val string
+		}{
+			{"sourceDir", "../outside"},
+			{"outputDir", "../../escape"},
+		} {
+			blenderCalled := false
+			l := launcher.New(launcher.Options{
+				ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+				SeedDefaults: false,
+				Hooks: launcher.Hooks{
+					RunCommand: func(dir, name string, args []string, logf func(launcher.LogLevel, string)) error {
+						blenderCalled = true
+						return nil
+					},
+					RunGameTool: func(dir string, args []string, logf func(launcher.LogLevel, string)) error {
+						return nil
+					},
+				},
+			})
+			if _, err := l.InstallCatalogPlugin("kiln-blender-sync"); err != nil {
+				t.Fatalf("InstallCatalogPlugin: %v", err)
+			}
+			if err := l.SetPluginSetting("kiln-blender-sync", tc.key, tc.val); err != nil {
+				t.Fatal(err)
+			}
+			runExportCmd(t, l, launcher.Project{ID: "demo", Name: "Demo", Path: projDir})
+			if blenderCalled {
+				t.Fatalf("expected %s=%q traversal to be rejected before running blender", tc.key, tc.val)
+			}
+			if !strings.Contains(l.Toast(), "escapes") {
+				t.Fatalf("expected traversal error in toast for %s=%q, got %q", tc.key, tc.val, l.Toast())
+			}
+		}
+	})
 }

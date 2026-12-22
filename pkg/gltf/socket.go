@@ -115,12 +115,12 @@ type rawSocketExtras struct {
 }
 
 type rawSocketSpec struct {
-	Name     string    `json:"name"`
-	Bone     string    `json:"bone"`
-	Tags     []string  `json:"tags"`
-	Offset   []float32 `json:"offset"`
-	Rotation []float32 `json:"rotation"`
-	Scale    []float32 `json:"scale"`
+	Name     string          `json:"name"`
+	Bone     string          `json:"bone"`
+	Tags     json.RawMessage `json:"tags"`
+	Offset   []float32       `json:"offset"`
+	Rotation []float32       `json:"rotation"`
+	Scale    []float32       `json:"scale"`
 }
 
 func isFiniteVec3(v math3d.Vec3) bool {
@@ -184,10 +184,30 @@ func normalizeSocketTags(raw []string) []string {
 	return slices.Compact(out)
 }
 
-func nodeEffectiveLocalMatrix(n Node) math3d.Mat4 {
-	if n.HasMatrix && !isZeroMat4(n.LocalMatrix) {
-		return n.LocalMatrix
+func parseSocketTags(raw json.RawMessage) ([]string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
 	}
+	switch trimmed[0] {
+	case '[':
+		var list []string
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, fmt.Errorf("gltf: extras.socket.tags must be an array of strings or comma-separated string: %w", err)
+		}
+		return normalizeSocketTags(list), nil
+	case '"':
+		var csv string
+		if err := json.Unmarshal(trimmed, &csv); err != nil {
+			return nil, fmt.Errorf("gltf: extras.socket.tags must be an array of strings or comma-separated string: %w", err)
+		}
+		return normalizeSocketTags(strings.Split(csv, ",")), nil
+	default:
+		return nil, fmt.Errorf("gltf: extras.socket.tags must be an array of strings or comma-separated string")
+	}
+}
+
+func nodeEffectiveLocalMatrix(n Node) math3d.Mat4 {
 	if !isZeroMat4(n.LocalMatrix) {
 		return n.LocalMatrix
 	}
@@ -238,6 +258,9 @@ func parseNodeSocketWithExtra(node Node) (info NodeSocket, extraMat math3d.Mat4,
 	extraOffset := math3d.Vec3{}
 	extraRot := math3d.QuatIdentity()
 	extraScale := math3d.Vec3One()
+	hasExtraOffset := false
+	hasExtraRot := false
+	hasExtraScale := false
 
 	trimmedExtras := bytes.TrimSpace(node.Extras)
 	if len(trimmedExtras) > 0 && trimmedExtras[0] == '{' {
@@ -280,29 +303,36 @@ func parseNodeSocketWithExtra(node Node) (info NodeSocket, extraMat math3d.Mat4,
 				if trimmedBone := strings.TrimSpace(spec.Bone); trimmedBone != "" {
 					info.BoneName = trimmedBone
 				}
-				info.Tags = normalizeSocketTags(spec.Tags)
-				if len(spec.Offset) > 0 {
+				tags, err := parseSocketTags(spec.Tags)
+				if err != nil {
+					return NodeSocket{}, math3d.Mat4{}, false, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
+				}
+				info.Tags = tags
+				if spec.Offset != nil {
 					v, err := parseSocketVec3(spec.Offset, "offset")
 					if err != nil {
 						return NodeSocket{}, math3d.Mat4{}, false, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
 					}
 					extraOffset = v
+					hasExtraOffset = true
 					hasExtraMat = true
 				}
-				if len(spec.Rotation) > 0 {
+				if spec.Rotation != nil {
 					q, err := parseSocketQuat(spec.Rotation)
 					if err != nil {
 						return NodeSocket{}, math3d.Mat4{}, false, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
 					}
 					extraRot = q
+					hasExtraRot = true
 					hasExtraMat = true
 				}
-				if len(spec.Scale) > 0 {
+				if spec.Scale != nil {
 					s, err := parseSocketVec3(spec.Scale, "scale")
 					if err != nil {
 						return NodeSocket{}, math3d.Mat4{}, false, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
 					}
 					extraScale = s
+					hasExtraScale = true
 					hasExtraMat = true
 				}
 			default:
@@ -322,31 +352,42 @@ func parseNodeSocketWithExtra(node Node) (info NodeSocket, extraMat math3d.Mat4,
 		info.Name = strings.TrimSpace(stripBlenderDuplicateSuffix(strings.TrimSpace(node.Name)))
 	}
 
+	nodeRot := math3d.QuatIdentity()
+	if node.Rotation != (math3d.Quat{}) && node.Rotation.LenSq() > 1e-12 {
+		nodeRot = node.Rotation.Norm()
+	}
+	nodeScale := math3d.Vec3One()
+	if node.Scale != (math3d.Vec3{}) {
+		nodeScale = node.Scale
+	}
+
 	localMat := nodeEffectiveLocalMatrix(node)
 	worldMat := nodeEffectiveWorldMatrix(node)
 	if hasExtraMat {
 		extraMat = math3d.TRS(extraOffset, extraRot, extraScale)
 		info.LocalMatrix = localMat.Mul(extraMat)
 		info.WorldMatrix = worldMat.Mul(extraMat)
-		info.Offset = extraOffset
-		info.Rotation = extraRot
-		info.Scale = extraScale
 		info.extraLocal = extraMat
 		info.hasExtraLocal = true
 	} else {
 		info.LocalMatrix = localMat
 		info.WorldMatrix = worldMat
+	}
+
+	if hasExtraOffset {
+		info.Offset = extraOffset
+	} else {
 		info.Offset = node.Translation
-		if node.Rotation == (math3d.Quat{}) || node.Rotation.LenSq() <= 1e-12 {
-			info.Rotation = math3d.QuatIdentity()
-		} else {
-			info.Rotation = node.Rotation.Norm()
-		}
-		if node.Scale == (math3d.Vec3{}) {
-			info.Scale = math3d.Vec3One()
-		} else {
-			info.Scale = node.Scale
-		}
+	}
+	if hasExtraRot {
+		info.Rotation = extraRot
+	} else {
+		info.Rotation = nodeRot
+	}
+	if hasExtraScale {
+		info.Scale = extraScale
+	} else {
+		info.Scale = nodeScale
 	}
 	return info, extraMat, hasExtraMat, true, nil
 }
@@ -494,13 +535,19 @@ func (d *Document) SocketNodes() []NodeSocket {
 			info.WorldMatrix = worldMat
 		}
 
-		if info.BoneName != "" {
+		explicitBone := info.BoneName != ""
+		if explicitBone {
 			if jr, found := jointByName[info.BoneName]; found {
 				info.BoneIndex = jr.nodeIndex
 				info.SkinIndex = jr.skinIndex
 			} else if bn, found := nodeByName[info.BoneName]; found {
 				info.BoneIndex = bn
 			}
+		} else if si, isJoint := jointSkin[ni]; isJoint {
+			// A joint node carrying extras.socket binds directly to itself.
+			info.BoneIndex = ni
+			info.SkinIndex = si
+			info.BoneName = d.Nodes[ni].Name
 		} else {
 			// Walk ancestors with cycle protection to find the nearest skin joint.
 			visited := make([]bool, n)
@@ -512,6 +559,26 @@ func (d *Document) SocketNodes() []NodeSocket {
 					info.SkinIndex = si
 					info.BoneName = d.Nodes[anc].Name
 					break
+				}
+			}
+		}
+
+		// Align bind-pose WorldMatrix for unparented extras.socket.bone sockets with
+		// scenemodel's boneWorld * socketLocal semantics.
+		if explicitBone && info.BoneIndex >= 0 && info.BoneIndex != ni {
+			isAncestor := false
+			visited := make([]bool, n)
+			visited[ni] = true
+			for anc := parents[ni]; anc >= 0 && anc < n && !visited[anc]; anc = parents[anc] {
+				if anc == info.BoneIndex {
+					isAncestor = true
+					break
+				}
+				visited[anc] = true
+			}
+			if !isAncestor {
+				if boneWorld, okBone := safeWorldMatrix(info.BoneIndex); okBone {
+					info.WorldMatrix = boneWorld.Mul(info.LocalMatrix)
 				}
 			}
 		}
