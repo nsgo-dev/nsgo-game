@@ -1086,6 +1086,12 @@ func (s *BuiltScene) commitStagedObjects(
 					return nil, err
 				}
 			}
+			if _, hasIgnore := item.bo.Doc.Components[CollisionIgnore3DComponentName]; hasIgnore {
+				if err := s.Physics.registerSingleCollisionIgnore3D(item.bo); err != nil {
+					rollbackPhysics()
+					return nil, err
+				}
+			}
 		}
 		for _, item := range activeBatch {
 			if s.Physics.RigidBodies2D[item.bo.ID] != nil {
@@ -1099,6 +1105,7 @@ func (s *BuiltScene) commitStagedObjects(
 					rollbackPhysics()
 					return nil, err
 				}
+				s.Physics.reapplyCollisionIgnores3D(item.bo.ID)
 			}
 		}
 	}
