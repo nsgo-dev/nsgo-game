@@ -30,6 +30,12 @@ type Heightmap struct {
 	HeightScale float32
 	Origin      math3d.Vec3
 	Heights     []float32
+	// Holes is an optional packed per-cell bitset of length ((Cols-1)*(Rows-1)+7)/8
+	// where bit (idx&7) of Holes[idx>>3] marks cell idx = row*(Cols-1)+col as a
+	// carved hole (cave entrance, tunnel, or basement cutout) omitted from
+	// HeightAt, Raycast, BuildMesh, TerrainLOD, and Collider. Prefer IsHole,
+	// SetHole, SetHoleMask, HoleMask, and ClearHoles over indexing Holes directly.
+	Holes []byte
 	// Splat optionally attaches splat-map material layers for gameplay queries via [Heightmap.LayerAt].
 	Splat *TerrainSplatMap
 	// FoliageDensity optionally attaches per-layer foliage scatter density maps keyed by foliage layer name, queried via [Heightmap.FoliageDensityAt].
@@ -201,6 +207,268 @@ func (h *Heightmap) valid() bool {
 	return h != nil && h.Cols >= 2 && h.Rows >= 2 && h.CellSize > 0 && len(h.Heights) >= h.Cols*h.Rows
 }
 
+// IsHole reports whether terrain cell (col, row) is marked as a carved hole.
+// Out-of-bounds indices or an invalid heightmap return false.
+func (h *Heightmap) IsHole(col, row int) bool {
+	if !h.valid() || len(h.Holes) == 0 || col < 0 || col >= h.Cols-1 || row < 0 || row >= h.Rows-1 {
+		return false
+	}
+	idx := row*(h.Cols-1) + col
+	byteIdx := idx >> 3
+	if byteIdx >= len(h.Holes) {
+		return false
+	}
+	return h.Holes[byteIdx]&(1<<uint(idx&7)) != 0
+}
+
+// SetHole marks or clears terrain cell (col, row) as a carved hole.
+// Out-of-bounds indices or an invalid heightmap are ignored.
+func (h *Heightmap) SetHole(col, row int, hole bool) {
+	if !h.valid() || col < 0 || col >= h.Cols-1 || row < 0 || row >= h.Rows-1 {
+		return
+	}
+	cellCount := (h.Cols - 1) * (h.Rows - 1)
+	idx := row*(h.Cols-1) + col
+	byteIdx := idx >> 3
+	mask := byte(1 << uint(idx&7))
+	if !hole {
+		if byteIdx < len(h.Holes) {
+			h.Holes[byteIdx] &^= mask
+		}
+		return
+	}
+	need := (cellCount + 7) >> 3
+	if len(h.Holes) < need {
+		next := make([]byte, need)
+		copy(next, h.Holes)
+		h.Holes = next
+	}
+	h.Holes[byteIdx] |= mask
+}
+
+// HasHoles reports whether any terrain cell in h is marked as a carved hole.
+func (h *Heightmap) HasHoles() bool {
+	if !h.valid() || len(h.Holes) == 0 {
+		return false
+	}
+	cellCount := (h.Cols - 1) * (h.Rows - 1)
+	fullBytes := cellCount >> 3
+	n := min(len(h.Holes), fullBytes)
+	for i := range n {
+		if h.Holes[i] != 0 {
+			return true
+		}
+	}
+	rem := cellCount & 7
+	if rem > 0 && fullBytes < len(h.Holes) {
+		if h.Holes[fullBytes]&((1<<uint(rem))-1) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ClearHoles removes all carved holes from h.
+func (h *Heightmap) ClearHoles() {
+	if h == nil {
+		return
+	}
+	h.Holes = nil
+}
+
+// SetHoleMask replaces h's hole bitset from a row-major (Cols-1)*(Rows-1)
+// boolean slice. Passing nil or an all-false slice clears all holes.
+func (h *Heightmap) SetHoleMask(mask []bool) {
+	if !h.valid() {
+		return
+	}
+	cellCount := (h.Cols - 1) * (h.Rows - 1)
+	if len(mask) == 0 {
+		h.Holes = nil
+		return
+	}
+	n := min(len(mask), cellCount)
+	var bits []byte
+	for idx := range n {
+		if !mask[idx] {
+			continue
+		}
+		if bits == nil {
+			bits = make([]byte, (cellCount+7)>>3)
+		}
+		bits[idx>>3] |= 1 << uint(idx&7)
+	}
+	h.Holes = bits
+}
+
+// HoleMask returns a newly allocated row-major (Cols-1)*(Rows-1) boolean slice
+// indicating which cells are carved holes, or nil if h is invalid.
+func (h *Heightmap) HoleMask() []bool {
+	if !h.valid() {
+		return nil
+	}
+	cellCount := (h.Cols - 1) * (h.Rows - 1)
+	out := make([]bool, cellCount)
+	if len(h.Holes) == 0 {
+		return out
+	}
+	for idx := range cellCount {
+		byteIdx := idx >> 3
+		if byteIdx >= len(h.Holes) {
+			break
+		}
+		out[idx] = h.Holes[byteIdx]&(1<<uint(idx&7)) != 0
+	}
+	return out
+}
+
+// hasHoleInRect reports whether any cell in the half-open cell rectangle
+// [c0, c1) x [r0, r1) is marked as a hole.
+func (h *Heightmap) hasHoleInRect(c0, r0, c1, r1 int) bool {
+	if !h.valid() || len(h.Holes) == 0 {
+		return false
+	}
+	if c0 < 0 {
+		c0 = 0
+	}
+	if r0 < 0 {
+		r0 = 0
+	}
+	if c1 > h.Cols-1 {
+		c1 = h.Cols - 1
+	}
+	if r1 > h.Rows-1 {
+		r1 = h.Rows - 1
+	}
+	if c0 >= c1 || r0 >= r1 {
+		return false
+	}
+	cellCols := h.Cols - 1
+	for r := r0; r < r1; r++ {
+		rowBase := r * cellCols
+		for c := c0; c < c1; c++ {
+			idx := rowBase + c
+			byteIdx := idx >> 3
+			if byteIdx >= len(h.Holes) {
+				return false
+			}
+			if h.Holes[byteIdx]&(1<<uint(idx&7)) != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ApplyHoleMaskImage populates h's hole bitset from a grayscale or color image.
+// Pixels whose 16-bit luminance exceeds 32767 (equivalent to > 127 in 8-bit
+// grayscale) mark the corresponding cell as a carved hole. The image dimensions
+// must be either (Cols-1)x(Rows-1) (exact per-cell mask) or Cols x Rows
+// (heightmap sample size, using the top-left (Cols-1)x(Rows-1) pixels).
+func (h *Heightmap) ApplyHoleMaskImage(img image.Image) error {
+	if !h.valid() {
+		return errors.New("world3d: cannot apply hole mask to invalid heightmap")
+	}
+	if img == nil {
+		h.Holes = nil
+		return nil
+	}
+	b := img.Bounds()
+	w, ht := b.Dx(), b.Dy()
+	cellCols, cellRows := h.Cols-1, h.Rows-1
+	if !((w == cellCols && ht == cellRows) || (w == h.Cols && ht == h.Rows)) {
+		return fmt.Errorf("world3d: hole map image is %dx%d, expected %dx%d or %dx%d", w, ht, cellCols, cellRows, h.Cols, h.Rows)
+	}
+	cellCount := cellCols * cellRows
+	var bits []byte
+	setBit := func(idx int) {
+		if bits == nil {
+			bits = make([]byte, (cellCount+7)>>3)
+		}
+		bits[idx>>3] |= 1 << uint(idx&7)
+	}
+	switch src := img.(type) {
+	case *image.Gray:
+		for r := range cellRows {
+			off := src.PixOffset(b.Min.X, b.Min.Y+r)
+			rowBase := r * cellCols
+			for c := range cellCols {
+				if src.Pix[off+c] > 127 {
+					setBit(rowBase + c)
+				}
+			}
+		}
+	case *image.Gray16:
+		for r := range cellRows {
+			off := src.PixOffset(b.Min.X, b.Min.Y+r)
+			rowBase := r * cellCols
+			for c := range cellCols {
+				p := off + c*2
+				y := uint16(src.Pix[p])<<8 | uint16(src.Pix[p+1])
+				if y > 32767 {
+					setBit(rowBase + c)
+				}
+			}
+		}
+	default:
+		for r := range cellRows {
+			rowBase := r * cellCols
+			for c := range cellCols {
+				g := color.Gray16Model.Convert(img.At(b.Min.X+c, b.Min.Y+r)).(color.Gray16)
+				if g.Y > 32767 {
+					setBit(rowBase + c)
+				}
+			}
+		}
+	}
+	h.Holes = bits
+	return nil
+}
+
+// HolesToGray converts h's per-cell hole mask into an 8-bit grayscale image of
+// size (Cols-1)x(Rows-1) where carved holes are white (255) and solid cells are
+// black (0). Returns nil if h is invalid.
+func (h *Heightmap) HolesToGray() *image.Gray {
+	if !h.valid() {
+		return nil
+	}
+	cellCols, cellRows := h.Cols-1, h.Rows-1
+	img := image.NewGray(image.Rect(0, 0, cellCols, cellRows))
+	if !h.HasHoles() {
+		return img
+	}
+	for r := range cellRows {
+		off := img.PixOffset(0, r)
+		for c := range cellCols {
+			if h.IsHole(c, r) {
+				img.Pix[off+c] = 255
+			}
+		}
+	}
+	return img
+}
+
+// EncodeHolesPNG encodes h's per-cell hole mask as an 8-bit grayscale PNG into w.
+func (h *Heightmap) EncodeHolesPNG(w io.Writer) error {
+	if w == nil {
+		return errors.New("world3d: nil writer")
+	}
+	img := h.HolesToGray()
+	if img == nil {
+		return errors.New("world3d: invalid heightmap for hole mask PNG encoding")
+	}
+	return png.Encode(w, img)
+}
+
+// EncodeHeightmapHolesPNG encodes h's per-cell hole mask as an 8-bit grayscale PNG byte slice.
+func EncodeHeightmapHolesPNG(h *Heightmap) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := h.EncodeHolesPNG(&buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 // SampleHeight returns the world-space Y height at grid sample (col, row),
 // clamping col and row to valid sample indices.
 func (h *Heightmap) SampleHeight(col, row int) float32 {
@@ -252,13 +520,14 @@ func (h *Heightmap) Bounds() math3d.AABB {
 }
 
 // HeightAt returns the exact barycentric triangle-interpolated world Y height
-// at world coordinates (x, z), or (0, false) if (x, z) lies outside the terrain.
+// at world coordinates (x, z), or (0, false) if (x, z) lies outside the terrain
+// or inside a carved hole cell.
 func (h *Heightmap) HeightAt(x, z float32) (float32, bool) {
 	if !h.valid() {
 		return 0, false
 	}
 	cx, cz, fx, fz, ok := h.cellCoords(x, z)
-	if !ok {
+	if !ok || h.IsHole(cx, cz) {
 		return 0, false
 	}
 	h00 := h.SampleHeight(cx, cz)
@@ -273,13 +542,14 @@ func (h *Heightmap) HeightAt(x, z float32) (float32, bool) {
 }
 
 // NormalAt returns the unit upward (+Y) surface normal of the terrain triangle
-// containing (x, z). If (x, z) lies outside the terrain, Vec3Up is returned.
+// containing (x, z). If (x, z) lies outside the terrain or inside a carved hole
+// cell, Vec3Up is returned.
 func (h *Heightmap) NormalAt(x, z float32) math3d.Vec3 {
 	if !h.valid() {
 		return math3d.Vec3Up()
 	}
 	cx, cz, fx, fz, ok := h.cellCoords(x, z)
-	if !ok {
+	if !ok || h.IsHole(cx, cz) {
 		return math3d.Vec3Up()
 	}
 	h00 := h.SampleHeight(cx, cz)
@@ -372,6 +642,9 @@ func (h *Heightmap) Raycast(ray math3d.Ray, maxDist float32) (TerrainHit, bool) 
 	found := false
 
 	testCell := func(cx, cz int) {
+		if h.IsHole(cx, cz) {
+			return
+		}
 		v00, v10, v01, v11 := h.cellVertices(cx, cz)
 		// Triangle 0: (v00, v01, v10)
 		if t, _, _, ok := unitRay.IntersectTriangle(v00, v01, v10); ok && t >= 0 && t <= maxDist && t < bestT {
@@ -517,6 +790,60 @@ func (h *Heightmap) BuildMesh(chunkCol, chunkRow, chunkCols, chunkRows int) Terr
 
 	vertCols := nx + 1
 	vertRows := nz + 1
+	invMaxC := float32(1) / float32(h.Cols-1)
+	invMaxR := float32(1) / float32(h.Rows-1)
+
+	if h.hasHoleInRect(chunkCol, chunkRow, endCol, endRow) {
+		vertMap := make([]uint32, vertCols*vertRows)
+		mesh := TerrainMesh{
+			Positions: make([]math3d.Vec3, 0, vertCols*vertRows),
+			Normals:   make([]math3d.Vec3, 0, vertCols*vertRows),
+			UVs:       make([]math3d.Vec2, 0, vertCols*vertRows),
+			Indices:   make([]uint32, 0, nx*nz*6),
+		}
+		getVert := func(lc, lr int) uint32 {
+			slot := lr*vertCols + lc
+			if v := vertMap[slot]; v != 0 {
+				return v - 1
+			}
+			gc := chunkCol + lc
+			gr := chunkRow + lr
+			idx := uint32(len(mesh.Positions))
+			mesh.Positions = append(mesh.Positions, math3d.Vec3{
+				X: h.Origin.X + float32(gc)*h.CellSize,
+				Y: h.SampleHeight(gc, gr),
+				Z: h.Origin.Z + float32(gr)*h.CellSize,
+			})
+			mesh.Normals = append(mesh.Normals, h.vertexNormal(gc, gr))
+			mesh.UVs = append(mesh.UVs, math3d.Vec2{
+				X: float32(gc) * invMaxC,
+				Y: float32(gr) * invMaxR,
+			})
+			vertMap[slot] = idx + 1
+			return idx
+		}
+		for lr := range nz {
+			gr := chunkRow + lr
+			for lc := range nx {
+				if h.IsHole(chunkCol+lc, gr) {
+					continue
+				}
+				i00 := getVert(lc, lr)
+				i10 := getVert(lc+1, lr)
+				i01 := getVert(lc, lr+1)
+				i11 := getVert(lc+1, lr+1)
+				mesh.Indices = append(mesh.Indices,
+					i00, i01, i10,
+					i10, i01, i11,
+				)
+			}
+		}
+		if len(mesh.Indices) == 0 {
+			return TerrainMesh{}
+		}
+		return mesh
+	}
+
 	vertCount := vertCols * vertRows
 	mesh := TerrainMesh{
 		Positions: make([]math3d.Vec3, vertCount),
@@ -524,9 +851,6 @@ func (h *Heightmap) BuildMesh(chunkCol, chunkRow, chunkCols, chunkRows int) Terr
 		UVs:       make([]math3d.Vec2, vertCount),
 		Indices:   make([]uint32, 0, nx*nz*6),
 	}
-
-	invMaxC := float32(1) / float32(h.Cols-1)
-	invMaxR := float32(1) / float32(h.Rows-1)
 
 	for lr := range vertRows {
 		gr := chunkRow + lr

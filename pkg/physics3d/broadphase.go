@@ -1400,6 +1400,47 @@ func (bp *broadphase3D) removeHeightfield(w *World, idx int) {
 	}
 }
 
+func (bp *broadphase3D) updateHeightfield(w *World, hf *HeightfieldCollider) {
+	if !bp.initialized || hf == nil {
+		return
+	}
+	if len(bp.hfProxies) != len(w.heightfields) {
+		bp.rebuild(w)
+		return
+	}
+	if bp.staticDirty {
+		return
+	}
+	valid := hf.valid() && boxIsFinite(hf.Bounds)
+	var tight aabbBounds
+	if valid {
+		tight = aabbBoundsFromBox(hf.Bounds, 0)
+	}
+	for i, existing := range w.heightfields {
+		if existing != hf {
+			continue
+		}
+		pid := bp.hfProxies[i]
+		p := &bp.proxies[pid]
+		if !valid {
+			if p.nodeID != aabbNullNode {
+				bp.staticTree.destroyProxy(p.nodeID)
+				p.nodeID = aabbNullNode
+			}
+			continue
+		}
+		if p.nodeID == aabbNullNode {
+			p.nodeID = bp.staticTree.createProxy(tight, pid)
+			bp.staticEdits++
+		} else if bp.staticTree.nodes[p.nodeID].bounds != tight {
+			bp.staticTree.removeLeaf(p.nodeID)
+			bp.staticTree.nodes[p.nodeID].bounds = tight
+			bp.staticTree.insertLeaf(p.nodeID)
+			bp.staticEdits++
+		}
+	}
+}
+
 func (bp *broadphase3D) updateBodyProxy(pid int32, disp Vec3) {
 	p := &bp.proxies[pid]
 	b := p.body

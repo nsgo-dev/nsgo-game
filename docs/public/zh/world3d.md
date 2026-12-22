@@ -13,7 +13,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/world3d"
 
 ## 高度图地形（`Heightmap`）
 
-通过 `LoadHeightmapGray` 或 `DecodeHeightmapPNG` 加载 16 位（或 8 位）灰度 PNG 高度图（或用 `NewHeightmap` 创建平地），即可双线性采样高度与法线、对地形三角形做射线检测、分块生成 `TerrainMesh` 网格，并通过 `ToGray16` / `EncodePNG` / `EncodeHeightmapPNG` 无损写回 16 位灰度 PNG（避免 8 位斜坡阶梯带状伪影）：
+通过 `LoadHeightmapGray` 或 `DecodeHeightmapPNG` 加载 16 位（或 8 位）灰度 PNG 高度图（或用 `NewHeightmap` 创建平地），即可双线性采样高度与法线、按格挖空洞穴/隧道开口（`SetHole`、`IsHole`、`HasHoles`、`SetHoleMask`、`HoleMask`、`ClearHoles`、`ApplyHoleMaskImage`、`EncodeHeightmapHolesPNG`）、对地形三角形做射线检测、分块生成 `TerrainMesh` 网格，并通过 `ToGray16` / `EncodePNG` / `EncodeHeightmapPNG` 无损写回 16 位灰度 PNG（避免 8 位斜坡阶梯带状伪影）。`hm.Collider()` 可直接桥接出对角线与空洞掩码完全一致的 `physics3d.HeightfieldCollider`，`hm.SyncColliderRegion(hf, c0, r0, c1, r1)` 则可原地同步局部高度、空洞、包围盒并唤醒休眠刚体：
 
 ```go
 hm := world3d.LoadHeightmapGray(grayImg, 2.0, 40.0)
@@ -51,11 +51,11 @@ for _, ch := range visibleChunks {
 }
 ```
 
-- **无缝接缝**：当区块的北、南、西、东任一相邻区块处于更粗糙的 LOD 时，`BuildMeshLOD` 会重新三角化该边界条带并直接连接到邻块的粗顶点，在任意 LOD 组合下（包括高度图边缘的非满尺寸区块）同时消除高度裂缝与 T 型接缝。
+- **无缝接缝与地形空洞**：当区块的北、南、西、东任一相邻区块处于更粗糙的 LOD 时，`BuildMeshLOD` 会重新三角化该边界条带并直接连接到邻块的粗顶点，在任意 LOD 组合下（包括高度图边缘的非满尺寸区块以及包含或紧邻空洞格的区块）同时消除高度裂缝与 T 型接缝。
 - **画质预设偏移**：玩家切换画质档位时可调用 `terrain.SetQualityLevel(level)`（或 `terrain.SetLODBias(bias)`）。`TerrainLODBiasFor` 为 `quality.Low` 返回 `+1.0`、`quality.Medium` 返回 `+0.5`、`quality.High` 返回 `0.0`，并按 `2^(-bias)` 缩放各层距离阈值。
 - **浮点原点与流式加载**：设置 `WorldOrigin` 并调用 `UpdateWithOrigin(camLocal, &frustumLocal, origin)` 后，LOD 距离始终在 `float64` 世界空间计算，浮点原点重置不会触发 LOD 抖动或网格重建，而返回的 `Bounds` 与 `Transform` 会自动跟踪局部渲染空间。开启 `StreamManaged: true` 并将 `SetChunkActive` 接入 `ChunkStreamerConfig.OnLoad` / `OnUnload`（配合 `ChunkSize: terrain.ChunkWorldSize()`）即可按需流式启用区块。
 - **直接构建网格**：`hm.BuildMeshLOD(col, row, cols, rows, lod, neighbors)` 与 `hm.ChunkBounds(col, row, cols, rows)` 均为只读操作，可在后台流式工作协程中并发调用。
-- **通过场景文件渲染**：若不想手写区块绘制循环，可在 `version: 4` 场景对象上设置 `terrain: worlds/island.terrain.yaml` 并交由 [`scenemodel.Build` 与 `scenemodel.Renderer`](scene3d.md#地形对象) 构建与绘制；渲染器会自动驱动 `TerrainLOD`、`render3d.GPUTerrainMaterial` 与 `FoliageField` 实例化，并支持编辑期局部区块与权重图实时失效刷新（`Terrain.InvalidateWorldRect`、`Terrain.SetSplatMaps`）。
+- **通过场景文件渲染**：若不想手写区块绘制循环，可在 `version: 4` 场景对象上设置 `terrain: worlds/island.terrain.yaml` 并交由 [`scenemodel.Build` 与 `scenemodel.Renderer`](scene3d.md#地形对象) 构建与绘制；渲染器会自动驱动 `TerrainLOD`、`render3d.GPUTerrainMaterial` 与 `FoliageField` 实例化，并支持编辑期局部区块、权重图、空洞及关联物理碰撞体的原地实时刷新（`Terrain.SetHole`、`Terrain.InvalidateWorldRect`、`Terrain.SetSplatMaps`）。
 
 ## 地形材质层与混合权重图（`TerrainSplatMap`、`TerrainDoc`）
 
@@ -82,7 +82,7 @@ _ = inBounds
 
 - **双线性采样与边界钳制**：`TerrainSplatMap.SampleUV` 与 `Heightmap.LayerAt` 采用与 GPU 线性边缘钳制采样一致的纹素中心双线性插值；坐标超出高度图范围时，`Heightmap.LayerAt` 返回 `ok = false` 以及钳制到边缘的采样结果。
 - **基于高度图的锐利混合**：为各层附加灰度高度图（`LoadTerrainHeightLayer`）并将 `HeightBlendContrast` 设为 `(0, 1]` 后，可通过与 `render3d` 地形着色器完全一致的代数公式 `BlendTerrainWeights` 锐化层间过渡（如岩石从泥土中突出）。
-- **纯文本定义**：`ParseTerrain` / `EncodeTerrain` 读写第 1 版 YAML（`https://nsgo.games/schemas/terrain.v1.json`），声明 `size`（`[cols, rows]`）、`heightmap`（16 位灰度 PNG）、`cellSize`、`heightScale`、`origin`、`chunkSize`（每个 LOD 区块边长的格数，默认 `64`）、打包 RGBA `splatMaps` 或逐层灰度 `weightMap` PNG（`PackLayerWeightMaps`、`LoadTerrainSplatMapFromWeights`）、`heightBlendContrast`、`triplanar`、`macro`（远距宏观 UV 混合与可选宏观反照率/法线变化贴图）、1–8 个 `layers`（支持可选 `material` 材质资源路径、`weightMap`、`uvScale`、`stochastic`、`stochasticScale`、`macroUVScale`、PBR 贴图与参数和 `heightBias`），以及可选内嵌的 `foliage` 植被散布层与灰度 `densityMap` PNG（`DensityMap.EncodePNG`、`Heightmap.FoliageDensityAt`、`TerrainDoc.ScatterFoliage`）。未知字段、重名层、混用 `splatMaps` 与逐层 `weightMap`、尺寸不匹配及权重图数量不足均会返回 `*loaderr.Error`。调用 `doc.BuildHeightmap(imgs)` / `doc.BuildLOD(hm)`（或 `world3d.LoadTerrainFS(fsys, path)`）可直接从 YAML 构建运行时 `*Heightmap`、关联的 `*TerrainSplatMap`、植被密度图与 `*TerrainLOD`。`game check` 会检查所有 `*.terrain.yaml` 文件及其引用的高度图、权重图、材质资源、各层贴图以及植被网格和密度图。
+- **纯文本定义**：`ParseTerrain` / `EncodeTerrain` 读写第 1 版 YAML（`https://nsgo.games/schemas/terrain.v1.json`），声明 `size`（`[cols, rows]`）、`heightmap`（16 位灰度 PNG）、可选 `holeMap`（灰度 PNG 空洞掩码，像素亮度 > 127 标记空洞格，尺寸须为 `(cols-1)x(rows-1)` 或 `cols x rows`）、`cellSize`、`heightScale`、`origin`、`chunkSize`（每个 LOD 区块边长的格数，默认 `64`）、打包 RGBA `splatMaps` 或逐层灰度 `weightMap` PNG（`PackLayerWeightMaps`、`LoadTerrainSplatMapFromWeights`）、`heightBlendContrast`、`triplanar`、`macro`（远距宏观 UV 混合与可选宏观反照率/法线变化贴图）、1–8 个 `layers`（支持可选 `material` 材质资源路径、`weightMap`、`uvScale`、`stochastic`、`stochasticScale`、`macroUVScale`、PBR 贴图与参数和 `heightBias`），以及可选内嵌的 `foliage` 植被散布层与灰度 `densityMap` PNG（`DensityMap.EncodePNG`、`Heightmap.FoliageDensityAt`、`TerrainDoc.ScatterFoliage`）。未知字段、重名层、不安全的 `holeMap` 路径或超限尺寸图像、混用 `splatMaps` 与逐层 `weightMap`、尺寸不匹配及权重图数量不足均会返回 `*loaderr.Error`。调用 `doc.BuildHeightmap(imgs)` / `doc.BuildLOD(hm)`（或 `world3d.LoadTerrainFS(fsys, path)`）可直接从 YAML 构建运行时 `*Heightmap`、关联的 `*TerrainSplatMap`、植被密度图与 `*TerrainLOD`。`game check` 会检查所有 `*.terrain.yaml` 文件及其引用的高度图、权重图、材质资源、各层贴图以及植被网格和密度图。
 - **程序化自动权重图（`GenerateAutoSplatMap`）**：根据世界海拔、坡度角、罗盘坡向、离散拉普拉斯曲率（正值为凸脊、负值为凹谷）以及带种子的 2D 分形值噪声组合 `[]AutoSplatRule`，直接从 `*Heightmap` 确定性生成每纹素权重和严格为 `1.0` 的 1–8 层 `*TerrainSplatMap`。
 - **样条道路/河流/小径压印（`StampSpline`）**：沿任意 `math3d.Curve3D` 按平滑 C1 路肩衰减平整或切削 `Heightmap.Heights`（支持 `SplineHeightConform`、`SplineHeightCutOnly`、`SplineHeightFillOnly` 与 `SplineHeightNone`），在 `*TerrainSplatMap` 上绘制目标材质层并保持权重归一化，沿通道清除关联的 `Heightmap.FoliageDensity` 植被密度图，并返回可直接传给 `Terrain.InvalidateWorldRect` 的紧凑脏区域 `TerrainWorldRect`。
 

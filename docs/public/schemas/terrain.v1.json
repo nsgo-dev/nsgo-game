@@ -27,6 +27,10 @@
       "description": "Heightmap is the asset path to the 16-bit (or 8-bit) grayscale PNG heightmap image.",
       "type": "string"
     },
+    "holeMap": {
+      "description": "HoleMap is an optional asset path to a grayscale PNG mask marking carved terrain holes (pixel brightness > 127 marks a hole cell). Dimensions must match (Cols-1)x(Rows-1) or Cols x Rows.",
+      "type": "string"
+    },
     "cellSize": {
       "description": "CellSize is the world-space XZ spacing between adjacent heightmap samples; omitted or 0 defaults to 1.",
       "type": "number",

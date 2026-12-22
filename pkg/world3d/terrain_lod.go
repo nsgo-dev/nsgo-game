@@ -204,6 +204,13 @@ func (h *Heightmap) buildMeshLOD(chunkCol, chunkRow, chunkCols, chunkRows int, l
 	invMaxC := float32(1) / float32(h.Cols-1)
 	invMaxR := float32(1) / float32(h.Rows-1)
 
+	// When any hole exists inside this chunk or immediately adjacent to one of
+	// its four borders, use the hole-aware mesh builder so carved cells are
+	// omitted cleanly while non-hole borders stitch crack-free to neighbor LODs.
+	if len(h.Holes) > 0 && h.hasHoleInRect(max(0, c0-1), max(0, r0-1), min(h.Cols-1, c0+nx+1), min(h.Rows-1, r0+nz+1)) {
+		return h.buildHoleAwareLODMesh(c0, r0, nx, nz, xs, zs, rN, rS, rW, rE, invMaxC, invMaxR, arena)
+	}
+
 	// Fast path: no coarser neighbor or single-quad chunk.
 	if (rN == 1 && rS == 1 && rW == 1 && rE == 1) || (w == 2 && ht == 2) {
 		return h.buildRegularLODMesh(c0, r0, xs, zs, invMaxC, invMaxR, arena, regIdxCache)
@@ -624,6 +631,324 @@ func (h *Heightmap) buildStitchedLODMesh(c0, r0 int, xs, zs []int, rN, rS, rW, r
 	}
 
 	return mesh
+}
+
+// buildHoleAwareLODMesh generates a crack-free, CCW +Y mesh for a chunk that
+// contains carved holes or shares a border with a carved hole. Outer border
+// anchor spans whose two adjacent cell rows/columns contain no holes stitch
+// directly to the coarser neighbor's edge vertices; spans touching a hole use
+// unit-cell resolution on both sides of the shared border so neighboring chunks
+// at any LOD pair match edge-for-edge without T-junctions or cracks.
+func (h *Heightmap) buildHoleAwareLODMesh(c0, r0, nx, nz int, xs, zs []int, rN, rS, rW, rE int, invMaxC, invMaxR float32, arena *terrainMeshArena) TerrainMesh {
+	w := len(xs)
+	ht := len(zs)
+
+	var nIdxStack, sIdxStack, wIdxStack, eIdxStack [65]int
+	nIdx := makeEdgeAnchorsInto(nIdxStack[:0], w, rN)
+	sIdx := makeEdgeAnchorsInto(sIdxStack[:0], w, rS)
+	wIdx := makeEdgeAnchorsInto(wIdxStack[:0], ht, rW)
+	eIdx := makeEdgeAnchorsInto(eIdxStack[:0], ht, rE)
+
+	nAnchors := make([]int, len(nIdx))
+	for i, idx := range nIdx {
+		nAnchors[i] = xs[idx]
+	}
+	sAnchors := make([]int, len(sIdx))
+	for i, idx := range sIdx {
+		sAnchors[i] = xs[idx]
+	}
+	wAnchors := make([]int, len(wIdx))
+	for i, idx := range wIdx {
+		wAnchors[i] = zs[idx]
+	}
+	eAnchors := make([]int, len(eIdx))
+	for i, idx := range eIdx {
+		eAnchors[i] = zs[idx]
+	}
+
+	vertCols := nx + 1
+	vertRows := nz + 1
+	vertMap := make([]uint32, vertCols*vertRows)
+	vertCap := vertCols * vertRows
+	pos, nrm, uv := arena.allocVerts(vertCap)
+	mesh := TerrainMesh{
+		Positions: pos[:0:vertCap],
+		Normals:   nrm[:0:vertCap],
+		UVs:       uv[:0:vertCap],
+		Indices:   arena.allocIndices(nx * nz * 6),
+	}
+
+	getVert := func(lx, lz int) uint32 {
+		slot := lz*vertCols + lx
+		if v := vertMap[slot]; v != 0 {
+			return v - 1
+		}
+		idx := h.appendVertex(&mesh, c0+lx, r0+lz, invMaxC, invMaxR)
+		vertMap[slot] = idx + 1
+		return idx
+	}
+
+	emitQuad := func(lx, lz int) {
+		if h.IsHole(c0+lx, r0+lz) {
+			return
+		}
+		i00 := getVert(lx, lz)
+		i10 := getVert(lx+1, lz)
+		i01 := getVert(lx, lz+1)
+		i11 := getVert(lx+1, lz+1)
+		mesh.Indices = append(mesh.Indices,
+			i00, i01, i10,
+			i10, i01, i11,
+		)
+	}
+
+	// Single-column or single-row thin chunks stitch via a 2-pointer ribbon
+	// whose anchor lists expand to unit steps wherever a hole touches either side.
+	if nx == 1 {
+		wEff := expandHoleEdgeAnchors(wAnchors, func(a, b int) bool {
+			return h.hasHoleInRect(max(0, c0-1), r0+a, min(h.Cols-1, c0+1), r0+b)
+		})
+		eEff := expandHoleEdgeAnchors(eAnchors, func(a, b int) bool {
+			return h.hasHoleInRect(c0, r0+a, min(h.Cols-1, c0+2), r0+b)
+		})
+		i, j := 0, 0
+		p, q := len(wEff)-1, len(eEff)-1
+		for i < p || j < q {
+			if i < p && j < q && wEff[i] == eEff[j] && wEff[i+1] == wEff[i]+1 && eEff[j+1] == eEff[j]+1 && h.IsHole(c0, r0+wEff[i]) {
+				i++
+				j++
+				continue
+			}
+			if j == q || (i < p && wEff[i+1] <= eEff[j+1]) {
+				mesh.Indices = append(mesh.Indices, getVert(0, wEff[i]), getVert(0, wEff[i+1]), getVert(1, eEff[j]))
+				i++
+			} else {
+				mesh.Indices = append(mesh.Indices, getVert(0, wEff[i]), getVert(1, eEff[j+1]), getVert(1, eEff[j]))
+				j++
+			}
+		}
+		if len(mesh.Indices) == 0 {
+			return TerrainMesh{}
+		}
+		return mesh
+	}
+	if nz == 1 {
+		nEff := expandHoleEdgeAnchors(nAnchors, func(a, b int) bool {
+			return h.hasHoleInRect(c0+a, max(0, r0-1), c0+b, min(h.Rows-1, r0+1))
+		})
+		sEff := expandHoleEdgeAnchors(sAnchors, func(a, b int) bool {
+			return h.hasHoleInRect(c0+a, r0, c0+b, min(h.Rows-1, r0+2))
+		})
+		i, j := 0, 0
+		p, q := len(nEff)-1, len(sEff)-1
+		for i < p || j < q {
+			if i < p && j < q && nEff[i] == sEff[j] && nEff[i+1] == nEff[i]+1 && sEff[j+1] == sEff[j]+1 && h.IsHole(c0+nEff[i], r0) {
+				i++
+				j++
+				continue
+			}
+			if j == q || (i < p && nEff[i+1] <= sEff[j+1]) {
+				mesh.Indices = append(mesh.Indices, getVert(nEff[i], 0), getVert(sEff[j], 1), getVert(nEff[i+1], 0))
+				i++
+			} else {
+				mesh.Indices = append(mesh.Indices, getVert(nEff[i], 0), getVert(sEff[j], 1), getVert(sEff[j+1], 1))
+				j++
+			}
+		}
+		if len(mesh.Indices) == 0 {
+			return TerrainMesh{}
+		}
+		return mesh
+	}
+
+	// Standard chunk (nx >= 2 && nz >= 2): classify each outer border span as
+	// coarse (no hole in the two rows/cols straddling that border span) or fine.
+	nCoarse := make([]bool, len(nAnchors)-1)
+	for j := range nCoarse {
+		a, b := nAnchors[j], nAnchors[j+1]
+		nCoarse[j] = (b-a > 1) && !h.hasHoleInRect(c0+a, max(0, r0-1), c0+b, min(h.Rows-1, r0+1))
+	}
+	sCoarse := make([]bool, len(sAnchors)-1)
+	for j := range sCoarse {
+		a, b := sAnchors[j], sAnchors[j+1]
+		sCoarse[j] = (b-a > 1) && !h.hasHoleInRect(c0+a, max(0, r0+nz-1), c0+b, min(h.Rows-1, r0+nz+1))
+	}
+	wCoarse := make([]bool, len(wAnchors)-1)
+	for j := range wCoarse {
+		a, b := wAnchors[j], wAnchors[j+1]
+		wCoarse[j] = (b-a > 1) && !h.hasHoleInRect(max(0, c0-1), r0+a, min(h.Cols-1, c0+1), r0+b)
+	}
+	eCoarse := make([]bool, len(eAnchors)-1)
+	for j := range eCoarse {
+		a, b := eAnchors[j], eAnchors[j+1]
+		eCoarse[j] = (b-a > 1) && !h.hasHoleInRect(max(0, c0+nx-1), r0+a, min(h.Cols-1, c0+nx+1), r0+b)
+	}
+
+	// 1. Interior solid unit quads [1..nx-2] x [1..nz-2].
+	for lz := 1; lz < nz-1; lz++ {
+		for lx := 1; lx < nx-1; lx++ {
+			emitQuad(lx, lz)
+		}
+	}
+
+	// 2. North border strip (row 0).
+	for j, coarse := range nCoarse {
+		a, b := nAnchors[j], nAnchors[j+1]
+		inStart := max(a, 1)
+		inEnd := min(b, nx-1)
+		if coarse {
+			vA, vB := getVert(a, 0), getVert(b, 0)
+			mid := (inStart + inEnd) / 2
+			for k := inStart; k < mid; k++ {
+				mesh.Indices = append(mesh.Indices, vA, getVert(k, 1), getVert(k+1, 1))
+			}
+			mesh.Indices = append(mesh.Indices, vA, getVert(mid, 1), vB)
+			for k := mid; k < inEnd; k++ {
+				mesh.Indices = append(mesh.Indices, vB, getVert(k, 1), getVert(k+1, 1))
+			}
+		} else {
+			for lx := inStart; lx < inEnd; lx++ {
+				emitQuad(lx, 0)
+			}
+		}
+	}
+
+	// 3. South border strip (row nz-1).
+	for j, coarse := range sCoarse {
+		a, b := sAnchors[j], sAnchors[j+1]
+		inStart := max(a, 1)
+		inEnd := min(b, nx-1)
+		if coarse {
+			vA, vB := getVert(a, nz), getVert(b, nz)
+			mid := (inStart + inEnd) / 2
+			for k := inStart; k < mid; k++ {
+				mesh.Indices = append(mesh.Indices, vA, getVert(k+1, nz-1), getVert(k, nz-1))
+			}
+			mesh.Indices = append(mesh.Indices, vA, vB, getVert(mid, nz-1))
+			for k := mid; k < inEnd; k++ {
+				mesh.Indices = append(mesh.Indices, vB, getVert(k+1, nz-1), getVert(k, nz-1))
+			}
+		} else {
+			for lx := inStart; lx < inEnd; lx++ {
+				emitQuad(lx, nz-1)
+			}
+		}
+	}
+
+	// 4. West border strip (col 0).
+	for j, coarse := range wCoarse {
+		a, b := wAnchors[j], wAnchors[j+1]
+		inStart := max(a, 1)
+		inEnd := min(b, nz-1)
+		if coarse {
+			vA, vB := getVert(0, a), getVert(0, b)
+			mid := (inStart + inEnd) / 2
+			for k := inStart; k < mid; k++ {
+				mesh.Indices = append(mesh.Indices, vA, getVert(1, k+1), getVert(1, k))
+			}
+			mesh.Indices = append(mesh.Indices, vA, vB, getVert(1, mid))
+			for k := mid; k < inEnd; k++ {
+				mesh.Indices = append(mesh.Indices, vB, getVert(1, k+1), getVert(1, k))
+			}
+		} else {
+			for lz := inStart; lz < inEnd; lz++ {
+				emitQuad(0, lz)
+			}
+		}
+	}
+
+	// 5. East border strip (col nx-1).
+	for j, coarse := range eCoarse {
+		a, b := eAnchors[j], eAnchors[j+1]
+		inStart := max(a, 1)
+		inEnd := min(b, nz-1)
+		if coarse {
+			vA, vB := getVert(nx, a), getVert(nx, b)
+			mid := (inStart + inEnd) / 2
+			for k := inStart; k < mid; k++ {
+				mesh.Indices = append(mesh.Indices, vA, getVert(nx-1, k), getVert(nx-1, k+1))
+			}
+			mesh.Indices = append(mesh.Indices, vA, getVert(nx-1, mid), vB)
+			for k := mid; k < inEnd; k++ {
+				mesh.Indices = append(mesh.Indices, vB, getVert(nx-1, k), getVert(nx-1, k+1))
+			}
+		} else {
+			for lz := inStart; lz < inEnd; lz++ {
+				emitQuad(nx-1, lz)
+			}
+		}
+	}
+
+	// 6. Four corner unit cells: each coarse adjacent edge already covers its
+	// half of the corner cell up to the corner diagonal; emit the remaining
+	// half (or full solid quad when both edges are fine).
+	cnNW, cwNW := nCoarse[0], wCoarse[0]
+	switch {
+	case cnNW && cwNW:
+	case cnNW:
+		mesh.Indices = append(mesh.Indices, getVert(0, 0), getVert(0, 1), getVert(1, 1))
+	case cwNW:
+		mesh.Indices = append(mesh.Indices, getVert(0, 0), getVert(1, 1), getVert(1, 0))
+	default:
+		emitQuad(0, 0)
+	}
+
+	cnNE, ceNE := nCoarse[len(nCoarse)-1], eCoarse[0]
+	switch {
+	case cnNE && ceNE:
+	case cnNE:
+		mesh.Indices = append(mesh.Indices, getVert(nx, 0), getVert(nx-1, 1), getVert(nx, 1))
+	case ceNE:
+		mesh.Indices = append(mesh.Indices, getVert(nx-1, 0), getVert(nx-1, 1), getVert(nx, 0))
+	default:
+		emitQuad(nx-1, 0)
+	}
+
+	csSW, cwSW := sCoarse[0], wCoarse[len(wCoarse)-1]
+	switch {
+	case csSW && cwSW:
+	case csSW:
+		mesh.Indices = append(mesh.Indices, getVert(0, nz-1), getVert(0, nz), getVert(1, nz-1))
+	case cwSW:
+		mesh.Indices = append(mesh.Indices, getVert(1, nz-1), getVert(0, nz), getVert(1, nz))
+	default:
+		emitQuad(0, nz-1)
+	}
+
+	csSE, ceSE := sCoarse[len(sCoarse)-1], eCoarse[len(eCoarse)-1]
+	switch {
+	case csSE && ceSE:
+	case csSE:
+		mesh.Indices = append(mesh.Indices, getVert(nx-1, nz-1), getVert(nx, nz), getVert(nx, nz-1))
+	case ceSE:
+		mesh.Indices = append(mesh.Indices, getVert(nx-1, nz-1), getVert(nx-1, nz), getVert(nx, nz))
+	default:
+		emitQuad(nx-1, nz-1)
+	}
+
+	if len(mesh.Indices) == 0 {
+		return TerrainMesh{}
+	}
+	return mesh
+}
+
+func expandHoleEdgeAnchors(anchors []int, hasHole func(a, b int) bool) []int {
+	out := make([]int, 0, len(anchors))
+	if len(anchors) == 0 {
+		return out
+	}
+	out = append(out, anchors[0])
+	for j := range len(anchors) - 1 {
+		a, b := anchors[j], anchors[j+1]
+		if b-a > 1 && hasHole(a, b) {
+			for k := a + 1; k <= b; k++ {
+				out = append(out, k)
+			}
+		} else {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // TerrainLODConfig configures a TerrainLOD chunk manager.

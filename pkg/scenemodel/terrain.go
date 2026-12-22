@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -107,6 +108,10 @@ type Terrain struct {
 	Material render3d.TerrainMaterial
 	// Foliage holds the scattered foliage layers declared in Doc.Foliage.
 	Foliage []*TerrainFoliage
+	// Collider optionally references the runtime physics heightfield collider for
+	// this terrain so SetHole, InvalidateWorldRect, and InvalidateAll keep visual
+	// LOD chunks and physics collision synchronized in place.
+	Collider *physics3d.HeightfieldCollider
 
 	// Revision counters observed by Renderer to upload modified splats or uniforms in place.
 	splatRev   uint64
@@ -115,7 +120,8 @@ type Terrain struct {
 
 // InvalidateAll recomputes every terrain chunk's bounds and marks all cached
 // chunk meshes for rebuild on the next Renderer.Prepare / PrepareScene call,
-// refreshing Node.LocalBounds from Heightmap.
+// refreshing Node.LocalBounds from Heightmap and syncing any attached Collider
+// in place.
 func (t *Terrain) InvalidateAll() {
 	if t == nil {
 		return
@@ -126,13 +132,62 @@ func (t *Terrain) InvalidateAll() {
 	if t.Node != nil && t.Heightmap != nil {
 		t.Node.SetLocalBounds(t.Heightmap.Bounds())
 	}
+	if t.Collider != nil && t.Heightmap != nil && t.Heightmap.Cols >= 2 && t.Heightmap.Rows >= 2 {
+		t.Heightmap.SyncColliderRegion(t.Collider, 0, 0, t.Heightmap.Cols-1, t.Heightmap.Rows-1)
+	}
+}
+
+// SetHole marks or clears carved terrain hole cell (col, row) on Heightmap and
+// invalidates the affected visual LOD chunks (including adjacent border chunks)
+// and any attached Collider in place.
+func (t *Terrain) SetHole(col, row int, hole bool) {
+	if t == nil || t.Heightmap == nil {
+		return
+	}
+	hm := t.Heightmap
+	if hm.Cols < 2 || hm.Rows < 2 || hm.CellSize <= 0 || col < 0 || col >= hm.Cols-1 || row < 0 || row >= hm.Rows-1 {
+		return
+	}
+	hm.SetHole(col, row, hole)
+	minX := hm.Origin.X + float32(col)*hm.CellSize
+	maxX := hm.Origin.X + float32(col+1)*hm.CellSize
+	minZ := hm.Origin.Z + float32(row)*hm.CellSize
+	maxZ := hm.Origin.Z + float32(row+1)*hm.CellSize
+	t.InvalidateWorldRect(minX, minZ, maxX, maxZ)
 }
 
 // InvalidateWorldRect recomputes bounds and marks cached chunk meshes for rebuild
 // for every chunk whose grid footprint (including a 1-cell border for shared vertex
-// normals) overlaps the heightmap-local XZ rectangle [minX, maxX] x [minZ, maxZ].
+// normals and border-hole stitching) overlaps the heightmap-local XZ rectangle
+// [minX, maxX] x [minZ, maxZ], and syncs any attached Collider region in place.
 func (t *Terrain) InvalidateWorldRect(minX, minZ, maxX, maxZ float32) {
-	if t == nil || t.Heightmap == nil || t.LOD == nil {
+	if t == nil || t.Heightmap == nil {
+		return
+	}
+	if t.LOD == nil {
+		if t.Node != nil {
+			t.Node.SetLocalBounds(t.Heightmap.Bounds())
+		}
+		if t.Collider != nil && t.Heightmap.Cols >= 2 && t.Heightmap.Rows >= 2 {
+			hm := t.Heightmap
+			if !isFinite32(minX) || !isFinite32(minZ) || !isFinite32(maxX) || !isFinite32(maxZ) || hm.CellSize <= 0 {
+				hm.SyncColliderRegion(t.Collider, 0, 0, hm.Cols-1, hm.Rows-1)
+				return
+			}
+			if minX > maxX {
+				minX, maxX = maxX, minX
+			}
+			if minZ > maxZ {
+				minZ, maxZ = maxZ, minZ
+			}
+			c0 := max(0, int(math.Floor(float64((minX-hm.Origin.X)/hm.CellSize)))-1)
+			c1 := min(hm.Cols-1, int(math.Ceil(float64((maxX-hm.Origin.X)/hm.CellSize)))+1)
+			r0 := max(0, int(math.Floor(float64((minZ-hm.Origin.Z)/hm.CellSize)))-1)
+			r1 := min(hm.Rows-1, int(math.Ceil(float64((maxZ-hm.Origin.Z)/hm.CellSize)))+1)
+			if c0 <= c1 && r0 <= r1 {
+				hm.SyncColliderRegion(t.Collider, c0, r0, c1, r1)
+			}
+		}
 		return
 	}
 	hm := t.Heightmap
@@ -183,6 +238,9 @@ func (t *Terrain) InvalidateWorldRect(minX, minZ, maxX, maxZ float32) {
 					Z: baseZ + int32(cz),
 				})
 			}
+		}
+		if t.Collider != nil {
+			hm.SyncColliderRegion(t.Collider, c0, r0, c1, r1)
 		}
 	}
 	if t.Node != nil {
