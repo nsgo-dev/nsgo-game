@@ -15,7 +15,7 @@ Issue #4227. `pathfind3d` already supports per-polygon areas, flags and `NavFilt
 
 ## Scene path agents
 
-The issue's acceptance mentions a scene `path_agent`. That controller drives `BuiltScene.NavMesh2D` (2D `pathfind.NavAgent` built from `navregion2d` components); no scene runtime loads the 3D `navMesh` file. The 3D equivalent here is `File.NavMeshSet().NewAgent`, which the tests drive round a road loop at cost 0.25 instead of a shorter grass shortcut. A 3D scene path agent is a separate feature.
+The issue's acceptance mentions a scene `path_agent`. That controller drives `BuiltScene.NavMesh2D` (2D `pathfind.NavAgent` built from `navregion2d` components); no scene runtime loads the 3D `navMesh` file. The 3D equivalent here is `File.NavMeshSet().NewAgent`, which the tests drive round a road loop at cost 0.25 instead of a shorter grass shortcut. A 3D scene path agent is a separate feature, tracked in #4216; it should create its agents through `File.NavMeshSet` so they get the file's filter.
 
 ## Alternatives considered
 
