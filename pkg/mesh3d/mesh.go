@@ -32,6 +32,16 @@ const maxUint16Vertices = math.MaxUint16
 // ErrInvalidMesh is wrapped by every error [Mesh.Validate] and the geometry operations return for malformed geometry.
 var ErrInvalidMesh = errors.New("mesh3d: invalid mesh")
 
+// MeshGroup describes a contiguous triangle-list draw range within a [Mesh]'s index list (when indexed) or position list (when non-indexed) assigned to a single material slot.
+type MeshGroup struct {
+	// Start is the first index (for indexed meshes) or first vertex (for non-indexed meshes) of the group; it must be a multiple of three.
+	Start uint32
+	// Count is the number of indices (for indexed meshes) or vertices (for non-indexed meshes) drawn for the group; it must be a multiple of three.
+	Count uint32
+	// MaterialIndex identifies the caller-defined material slot for the group; it must be non-negative.
+	MaterialIndex int
+}
+
 // Mesh is indexed or non-indexed triangle-list geometry kept on the CPU, which [github.com/nsgo-dev/nsgo-game/pkg/render3d.UploadMesh] uploads to a GPU view's buffers.
 //
 // Positions is required. Normals and UVs are optional: each is either empty or holds one entry per position. Indices is optional: when empty, every three consecutive positions form a triangle; otherwise every three indices do, and each index must be less than len(Positions). Triangles are counter-clockwise when front-facing, matching glTF and [math3d]. A glTF triangle primitive maps directly: Positions, Normals, TexCoords0 and Indices of [github.com/nsgo-dev/nsgo-game/pkg/gltf.Primitive] have these types.
@@ -50,6 +60,8 @@ type Mesh struct {
 	ExtraUVs [][]math3d.Vec2
 	// Custom holds application-specific per-vertex attributes by name, such as a baked dirt or wind mask, which glTF writes as accessors named with a leading underscore (_DIRT, _WIND). Each name must start with an underscore. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, while [Mesh.Subdivide], render3d.SimplifyMesh and the other operations that build new vertices drop them.
 	Custom map[string]VertexAttribute
+	// Groups optionally partitions the mesh's draw range into per-material sub-ranges for multi-material rendering without splitting GPU vertex/index buffers.
+	Groups []MeshGroup
 }
 
 // Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents, UV2s and extra UV sets that are each empty or match the position count, finite attribute values, custom attributes that [VertexAttribute.Validate] accepts for the position count under names starting with an underscore, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
@@ -130,21 +142,35 @@ func (m Mesh) Validate() error {
 			return fmt.Errorf("custom attribute %q: %w", name, err)
 		}
 	}
+	var elemCount uint64
 	if len(m.Indices) == 0 {
 		if n%3 != 0 {
 			return fmt.Errorf("%w: %d non-indexed vertices are not whole triangles", ErrInvalidMesh, n)
 		}
-		return nil
+		elemCount = uint64(n)
+	} else {
+		if len(m.Indices)%3 != 0 {
+			return fmt.Errorf("%w: %d indices are not whole triangles", ErrInvalidMesh, len(m.Indices))
+		}
+		if uint64(len(m.Indices)) > math.MaxUint32 {
+			return fmt.Errorf("%w: %d indices exceed the uint32 draw range", ErrInvalidMesh, len(m.Indices))
+		}
+		for i, idx := range m.Indices {
+			if uint64(idx) >= uint64(n) {
+				return fmt.Errorf("%w: index %d is %d, out of range for %d positions", ErrInvalidMesh, i, idx, n)
+			}
+		}
+		elemCount = uint64(len(m.Indices))
 	}
-	if len(m.Indices)%3 != 0 {
-		return fmt.Errorf("%w: %d indices are not whole triangles", ErrInvalidMesh, len(m.Indices))
-	}
-	if uint64(len(m.Indices)) > math.MaxUint32 {
-		return fmt.Errorf("%w: %d indices exceed the uint32 draw range", ErrInvalidMesh, len(m.Indices))
-	}
-	for i, idx := range m.Indices {
-		if uint64(idx) >= uint64(n) {
-			return fmt.Errorf("%w: index %d is %d, out of range for %d positions", ErrInvalidMesh, i, idx, n)
+	for i, g := range m.Groups {
+		if g.MaterialIndex < 0 {
+			return fmt.Errorf("%w: group %d has negative material index %d", ErrInvalidMesh, i, g.MaterialIndex)
+		}
+		if g.Start%3 != 0 || g.Count%3 != 0 {
+			return fmt.Errorf("%w: group %d range [%d, %d) is not aligned to whole triangles", ErrInvalidMesh, i, g.Start, uint64(g.Start)+uint64(g.Count))
+		}
+		if uint64(g.Start)+uint64(g.Count) > elemCount {
+			return fmt.Errorf("%w: group %d range [%d, %d) exceeds %d elements", ErrInvalidMesh, i, g.Start, uint64(g.Start)+uint64(g.Count), elemCount)
 		}
 	}
 	return nil

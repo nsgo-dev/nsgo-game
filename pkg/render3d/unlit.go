@@ -55,15 +55,18 @@ type ColoredMesh struct {
 	UVs       []math3d.Vec2
 	Colors    []math3d.Vec4
 	Indices   []uint32
+	// Groups optionally partitions the draw range into per-material sub-ranges, matching [Mesh.Groups].
+	Groups []MeshGroup
 }
 
-// Mesh returns the base [Mesh] geometry (positions, normals, UVs, and indices) without vertex colors.
+// Mesh returns the base [Mesh] geometry (positions, normals, UVs, indices, and groups) without vertex colors.
 func (m ColoredMesh) Mesh() Mesh {
 	return Mesh{
 		Positions: m.Positions,
 		Normals:   m.Normals,
 		UVs:       m.UVs,
 		Indices:   m.Indices,
+		Groups:    m.Groups,
 	}
 }
 
@@ -217,6 +220,7 @@ type GPUColoredMesh struct {
 	vertexCount     uint32
 	indexCount      uint32
 	bounds          math3d.AABB
+	groups          []MeshGroup
 	hasVertexColors bool
 	vbTrackID       uint64
 	ibTrackID       uint64
@@ -257,6 +261,7 @@ func UploadColoredMesh(cx *core.Scope, dev *gpu.Device, m ColoredMesh, opts Mesh
 		indexCount:      uint32(len(m.Indices)),
 		indexFormat:     m.IndexFormat(),
 		bounds:          m.Bounds(),
+		groups:          slices.Clone(m.Groups),
 		hasVertexColors: m.HasVertexColors(),
 	}
 	var err error
@@ -347,6 +352,14 @@ func (g *GPUColoredMesh) Bounds() math3d.AABB {
 	return g.bounds
 }
 
+// Groups returns a defensive copy of the draw groups uploaded with the mesh, or nil when none were defined or g is nil.
+func (g *GPUColoredMesh) Groups() []MeshGroup {
+	if g == nil || len(g.groups) == 0 {
+		return nil
+	}
+	return slices.Clone(g.groups)
+}
+
 // HasVertexColors reports whether the uploaded [ColoredMesh] provided explicit vertex colors (as opposed to default white).
 func (g *GPUColoredMesh) HasVertexColors() bool {
 	return g != nil && g.hasVertexColors
@@ -394,6 +407,79 @@ func (g *GPUColoredMesh) Draw(pass *gpu.RenderPass) {
 		return
 	}
 	pass.Draw(g.vertexCount, 0)
+}
+
+// DrawRange binds the mesh to pass and draws a contiguous sub-range of indices (when indexed)
+// or vertices (when non-indexed) starting at first for up to count elements. If count exceeds
+// the remaining elements from first, it is clamped to the mesh end. Nil pass, invalid mesh,
+// zero count, or first at or past the mesh end records nothing.
+func (g *GPUColoredMesh) DrawRange(pass *gpu.RenderPass, first, count uint32) {
+	if pass == nil || !g.Valid() || count == 0 {
+		return
+	}
+	total := g.vertexCount
+	if g.indices != nil {
+		total = g.indexCount
+	}
+	if first >= total {
+		return
+	}
+	if count > total-first {
+		count = total - first
+	}
+	g.Bind(pass)
+	if g.indices != nil {
+		pass.DrawIndexed(count, first, 0)
+		return
+	}
+	pass.Draw(count, first)
+}
+
+// DrawGroup binds the mesh to pass and draws the [MeshGroup] at groupIdx via [GPUColoredMesh.DrawRange].
+// Nil pass, invalid mesh, or an out-of-range groupIdx records nothing.
+func (g *GPUColoredMesh) DrawGroup(pass *gpu.RenderPass, groupIdx int) {
+	if pass == nil || !g.Valid() || groupIdx < 0 || groupIdx >= len(g.groups) {
+		return
+	}
+	grp := g.groups[groupIdx]
+	g.DrawRange(pass, grp.Start, grp.Count)
+}
+
+// DrawRangeInstanced binds the mesh at slot 0 (and its index buffer when indexed) without
+// modifying instance vertex slots, then draws instanceCount instances of the sub-range
+// [first, first+count). Count is clamped to the remaining mesh elements. Nil pass, invalid
+// mesh, zero count, zero instanceCount, or first at or past the mesh end records nothing.
+func (g *GPUColoredMesh) DrawRangeInstanced(pass *gpu.RenderPass, first, count, instanceCount uint32) {
+	if pass == nil || !g.Valid() || count == 0 || instanceCount == 0 {
+		return
+	}
+	total := g.vertexCount
+	if g.indices != nil {
+		total = g.indexCount
+	}
+	if first >= total {
+		return
+	}
+	if count > total-first {
+		count = total - first
+	}
+	g.Bind(pass)
+	if g.indices != nil {
+		pass.DrawIndexedInstanced(count, instanceCount, first, 0, 0)
+		return
+	}
+	pass.DrawInstanced(count, instanceCount, first, 0)
+}
+
+// DrawGroupInstanced binds the mesh at slot 0 (and its index buffer when indexed) and draws
+// instanceCount instances of the [MeshGroup] at groupIdx via [GPUColoredMesh.DrawRangeInstanced].
+// Nil pass, invalid mesh, zero instanceCount, or an out-of-range groupIdx records nothing.
+func (g *GPUColoredMesh) DrawGroupInstanced(pass *gpu.RenderPass, groupIdx int, instanceCount uint32) {
+	if pass == nil || !g.Valid() || groupIdx < 0 || groupIdx >= len(g.groups) || instanceCount == 0 {
+		return
+	}
+	grp := g.groups[groupIdx]
+	g.DrawRangeInstanced(pass, grp.Start, grp.Count, instanceCount)
 }
 
 // Close releases the mesh's buffers now rather than when their scope is disposed. It is safe to call on a nil receiver or more than once.
