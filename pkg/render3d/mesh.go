@@ -309,6 +309,101 @@ func (g *GPUMesh) DrawInstanced(pass *gpu.RenderPass, instances *InstanceBuffer,
 	pass.DrawInstanced(g.vertexCount, count, 0, first)
 }
 
+// DrawIndirect binds a non-indexed mesh at slot 0 and records a
+// [gpu.RenderPass.DrawIndirect] reading four little-endian uint32 arguments
+// (vertexCount, instanceCount, firstVertex, firstInstance; 16 bytes) from
+// indirectBuf at byte offset. It validates that pass and indirectBuf are live,
+// g is valid and non-indexed, and offset is 4-byte aligned with at least 16
+// bytes remaining.
+func (g *GPUMesh) DrawIndirect(pass *gpu.RenderPass, indirectBuf *gpu.Buffer, offset uint64) error {
+	if pass == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if !g.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid GPU mesh"}
+	}
+	if g.Indexed() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: DrawIndirect requires a non-indexed GPUMesh; use DrawIndexedIndirect"}
+	}
+	if indirectBuf == nil || !indirectBuf.Valid() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: DrawIndirect requires a valid indirect buffer"}
+	}
+	if offset%4 != 0 || offset > indirectBuf.Size() || indirectBuf.Size()-offset < 16 {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: DrawIndirect offset must be 4-byte aligned with at least 16 bytes remaining"}
+	}
+	g.Bind(pass)
+	return pass.DrawIndirect(indirectBuf, offset)
+}
+
+// DrawIndexedIndirect binds an indexed mesh (vertex buffer at slot 0 and index
+// buffer) and records a [gpu.RenderPass.DrawIndexedIndirect] reading five
+// little-endian 32-bit arguments (indexCount, instanceCount, firstIndex,
+// baseVertex, firstInstance; 20 bytes) from indirectBuf at byte offset. It
+// validates that pass and indirectBuf are live, g is valid and indexed, and
+// offset is 4-byte aligned with at least 20 bytes remaining.
+func (g *GPUMesh) DrawIndexedIndirect(pass *gpu.RenderPass, indirectBuf *gpu.Buffer, offset uint64) error {
+	if pass == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if !g.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid GPU mesh"}
+	}
+	if !g.Indexed() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: DrawIndexedIndirect requires an indexed GPUMesh; use DrawIndirect"}
+	}
+	if indirectBuf == nil || !indirectBuf.Valid() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: DrawIndexedIndirect requires a valid indirect buffer"}
+	}
+	if offset%4 != 0 || offset > indirectBuf.Size() || indirectBuf.Size()-offset < 20 {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: DrawIndexedIndirect offset must be 4-byte aligned with at least 20 bytes remaining"}
+	}
+	g.Bind(pass)
+	return pass.DrawIndexedIndirect(indirectBuf, offset)
+}
+
+// DrawInstancedIndirect binds g at vertex slot 0 (and its index buffer when
+// indexed), binds instances at vertex slot 1 starting at instanceOffset bytes,
+// and submits either [GPUMesh.DrawIndexedIndirect] or [GPUMesh.DrawIndirect]
+// from indirectBuf at indirectOffset.
+func (g *GPUMesh) DrawInstancedIndirect(pass *gpu.RenderPass, instances *gpu.Buffer, instanceOffset uint64, indirectBuf *gpu.Buffer, indirectOffset uint64) error {
+	if pass == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
+	}
+	if !g.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid GPU mesh"}
+	}
+	if instances == nil || !instances.Valid() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: DrawInstancedIndirect requires a valid instance buffer"}
+	}
+	if instanceOffset%4 != 0 || instanceOffset > instances.Size() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: DrawInstancedIndirect instance offset must be 4-byte aligned and within buffer bounds"}
+	}
+	if g.Indexed() {
+		if err := g.validateIndirectArg(indirectBuf, indirectOffset, 20, "DrawIndexedIndirect"); err != nil {
+			return err
+		}
+		g.Bind(pass)
+		pass.SetVertexBuffer(1, instances, instanceOffset)
+		return pass.DrawIndexedIndirect(indirectBuf, indirectOffset)
+	}
+	if err := g.validateIndirectArg(indirectBuf, indirectOffset, 16, "DrawIndirect"); err != nil {
+		return err
+	}
+	g.Bind(pass)
+	pass.SetVertexBuffer(1, instances, instanceOffset)
+	return pass.DrawIndirect(indirectBuf, indirectOffset)
+}
+
+func (g *GPUMesh) validateIndirectArg(indirectBuf *gpu.Buffer, offset, argSize uint64, name string) error {
+	if indirectBuf == nil || !indirectBuf.Valid() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: fmt.Sprintf("render3d: %s requires a valid indirect buffer", name)}
+	}
+	if offset%4 != 0 || offset > indirectBuf.Size() || indirectBuf.Size()-offset < argSize {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: fmt.Sprintf("render3d: %s offset must be 4-byte aligned with at least %d bytes remaining", name, argSize)}
+	}
+	return nil
+}
+
 // Close releases the mesh's buffers now instead of when their scope is disposed. It is safe to call more than once.
 func (g *GPUMesh) Close() error {
 	if g == nil {

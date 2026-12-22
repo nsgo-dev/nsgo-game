@@ -1,0 +1,38 @@
+# Agent Note: GPU Hi-Z depth pyramid, compute frustum/occlusion culler, and indirect draw submission
+
+Status: implemented
+
+## Problem
+
+`pkg/render3d` previously offered only CPU-side frustum culling (`Queue`) and a low-resolution CPU software depth rasterizer (`OcclusionBuffer`, default 128x72) that required manually authored static `Occluder` geometry, while `GPUMesh` and `MultiMesh` submitted draws exclusively via CPU-counted `Draw` / `DrawInstanced` (#4307). Large instanced scenes hit CPU culling and draw-submission limits, could not reuse the GPU scene depth buffer for occlusion culling, and had no public `GPUMesh.DrawIndirect` / `DrawIndexedIndirect` wrappers despite NSGo v0.7.0 supporting `RenderPass.DrawIndirect`, `RenderPass.DrawIndexedIndirect`, and WGSL compute atomics.
+
+## Decision
+
+Add three composable primitives in `pkg/render3d` that work across every NSGo backend (including WebGL 2 / GLES 3.0 `nsgotest.NoGPUCompute`) with zero CPU readbacks on the compute path and full NSGo `frame.Ops`-before-`frame.Passes` lifecycle safety:
+
+- **Conservative GPU Hi-Z depth pyramid (`pkg/render3d/hiz_pyramid.go`, `HiZPyramid`)**:
+  - Builds a full `gpu.FormatR32Float` mip chain (`gpu.MaxMipLevels(w, h)`) from a single-sampled `sceneDepth` (`texture_depth_2d`) via `Build(target RenderPassTarget, sceneDepth *gpu.Texture)` without calling `dev.Submit`.
+  - Uses conservative `max` reduction for forward-Z `[0, 1]` and conservative `min` reduction for reversed-Z `[1, 0]`. Whenever a parent mip dimension is odd and `> 1`, every destination texel reduces across the extra 3rd column and/or 3rd row (`2*x+2`, `2*y+2` clamped to `srcSize - 1`) so every normalized UV in `[0, 1]` maps conservatively onto its parent texels across arbitrary odd resolutions (such as `17x13`) with zero dropped border texels.
+  - Writes each mip level `l` into a dedicated single-mip texture `mipTex[l]` (exposed via `MipTexture(l)`) and copies all levels via pass-ordered `CopyTextureToTexture` (with a fragment blit fallback for bare `RenderPassTarget`s) into a single mipmapped `pyramidTex` (exposed via `Texture()`). This respects NSGo's whole-texture `gpu.BindGroupEntry` contract (no subresource mip view slicing), avoids simultaneous read-write hazards, and allows `GPUCuller` to sample any mip with `textureLoad(hiz_tex, coord, mip)` in one texture binding (never using `FilterLinear` on float32).
+  - Pre-populates a single dynamic-offset uniform buffer with both forward-Z and reversed-Z parameter slots so `Build` requires zero per-frame `WriteBuffer` uploads and `SetReversedZ` never clobbers earlier passes in the same encoder.
+  - Runs on WGSL compute passes when `dev.SupportsCompute() && dev.Capabilities().Features.StorageTextures`, and falls back automatically to fullscreen fragment render passes otherwise (or when `ForceFragmentFallback` is true).
+- **Compute frustum and Hi-Z occlusion culler (`pkg/render3d/gpu_culler.go`, `GPUCuller`)**:
+  - Stays within NSGo portable compute caps: 1 dynamic-offset uniform buffer, 5 storage buffers (`<= 8`), 0 storage textures (`<= 4`), and 1 sampled `texture_2d<f32>`. Dispatches in 2D (`gx <= maxWorkgroupsPerDim`, `gy > 1`) automatically when `count > maxWorkgroupsPerDim * 64`.
+  - Extracts 6 normalized inward-pointing `[0, 1]` clip-space frustum planes handling forward-Z, finite reversed-Z, and infinite reversed-Z (`Far = +Inf`, where `r2 = (0, 0, 0, near)` has zero normal length and maps to a trivially satisfied plane).
+  - Tests optional `HiZPyramid` occlusion by projecting all 8 AABB corners into NDC (`u = ndc.x*0.5 + 0.5`, `v = 0.5 - ndc.y*0.5` matching WebGPU/NSGo top-left screen Y), marking any box with a corner at `w <= 1e-5` or crossing the near plane conservatively visible, refining the exact integer mip level so `(tx1 - tx0) <= 1 && (ty1 - ty0) <= 1` even on odd pyramid dimensions, and comparing nearest corner depth against the reduced 2x2 Hi-Z texels with configurable `DepthBias`.
+  - Runs a 1-invocation GPU `reset_indirect` compute pass before `cull_instances` so `instanceCount` resets in pass order, compacts visible indices and 84-byte [InstanceStride](../architecture/2026-11-29-render3d-instancing-1383.md) records (copied as 21 `u32` words to preserve the packed layout without WGSL `mat4x4` struct padding) via `atomicAdd` into per-frame arenas, and writes 20-byte `DrawIndexedIndirect` or 16-byte `DrawIndirect` arguments with zero CPU readbacks (building on NSGo v0.7.0 compute atomics that landed after [GPU particle indirect draw](2026-12-08-gpu-particle-indirect-draw-1639.md)).
+  - On `!dev.SupportsCompute()` or `ForceCPUFallback`, transparently executes frustum culling (and optional `CPUSoftwareOccluder`) on the CPU and writes identical compacted buffers and indirect arguments so callers submit draws identically.
+  - Isolates multiple batches and cameras within a single encoder via bumped per-frame arenas and dynamic-offset uniform slots; any mid-frame buffer or bind-group growth retires old handles until `BeginFrame()` (or `Close()`), never closing resources referenced by recorded passes.
+- **Indirect draw helpers (`pkg/render3d/mesh.go`, `pkg/render3d/instancing.go`)**:
+  - Expose `GPUMesh.DrawIndirect`, `GPUMesh.DrawIndexedIndirect`, `GPUMesh.DrawInstancedIndirect`, `MultiMesh.WorldBounds`, `MultiMesh.DrawCulled`, and `GPUCullResult.Draw` / `DrawMesh` with strict validation of live meshes, indexed vs. non-indexed matching, and 4-byte-aligned indirect offsets.
+
+## Alternatives considered
+
+- **Write directly to mip `l` of `pyramidTex` via `texture_storage_2d` while reading mip `l-1` from `pyramidTex`**: Rejected because NSGo's `gpu.BindGroupEntry` binds whole `*gpu.Texture` handles without subresource mip view slicing (`textureStore` always writes mip 0), and binding the same texture as both sampled input and storage/attachment output violates WebGPU/D3D11/WebGL 2 hazard rules. Per-mip `mipTex[l]` plus pass-ordered `CopyTextureToTexture` into `pyramidTex` is hazard-free on every backend.
+- **Only fold the odd border column/row into the last texel (`x == dstW - 1`) during odd-dimension Hi-Z reduction**: Rejected because normalized UV lookup `floor(u * dstW)` maps interior texels across odd-parent boundaries (for example, `src[2]` of a 5-wide mip overlaps UV `[0.4, 0.5]` in `dst[0]`), which would cause false occlusion culls on interior pixels. Including `2*x+2` / `2*y+2` for every destination texel when the parent dimension is odd guarantees conservative coverage for all UVs.
+- **Reset `instanceCount = 0` from the CPU via `dev.WriteBuffer` on a single shared indirect slot**: Rejected because `dev.WriteBuffer` executes in `frame.Ops` before `frame.Passes`, which would clobber multi-batch or multi-camera culls recorded into one encoder. Allocating distinct 32-byte slots per batch and initializing them on the GPU via `reset_indirect` guarantees strict pass-order isolation.
+
+## Consequences
+
+- **Benefits**: Large `MultiMesh` and custom instanced scenes can perform frustum and dynamic scene Hi-Z occlusion culling entirely on the GPU with zero CPU readbacks, exact odd-dimension conservatism, full forward/reversed/infinite-reversed-Z support, seamless WebGL 2 / GLES 3.0 fallback, and zero `render3d.Resources()` leaks on `Close()` or `*core.Scope` disposal.
+- **Costs**: `HiZPyramid` stores both the mipmapped `pyramidTex` and per-mip `mipTex[l]` (~2.67x mip-0 `R32Float` memory) until NSGo exposes subresource texture views in `BindGroupEntry`, and the CPU fallback path cannot read back GPU `HiZPyramid` texels mid-frame (conservatively keeping frustum-visible items unless a CPU `OcclusionBuffer` is provided).
