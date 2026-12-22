@@ -9,12 +9,13 @@ Material files could not express several things the renderer or the import pipel
 ## Decision
 
 - `resource.ToonSettings` gains `Ramp` (a texture path), `RimColor` (a CSS colour), `RimThreshold` (0 to 1, default `DefaultToonRimThreshold` 0.65), and `RimSmoothness` (0 to 0.5, default `DefaultToonRimSmoothness` 0.04). The defaults reproduce the old fixed `smoothstep(0.61, 0.69)` rim edge, so existing files draw unchanged.
-- The toon shader's parameters had filled every free slot of the 224-byte `PBRDrawUniform`, so toon parts get a 256-byte draw uniform (`sceneToonDrawUniformSize`) with two extra vec4s, `toon_rim` (colour and threshold) and `toon_ext` (smoothness and ramp flag). This follows the transmission precedent, which also gives its parts a larger draw buffer. `partDrawBindingSize` binds the buffer at its real size, and the toon WGSL extends its copy of the struct by string replacement.
+- The material-file rim colour lands in `scenemodel.ToonShading.CelRimColor`, not `RimColor`. `RimColor` is VRM MToon's parametric rim colour, and setting it switches a part to the extended MToon pipeline and its Fresnel-power rim. The cel rim keeps its smoothstep shape and only changes colour and edge.
+- The toon shader's parameters had filled every free slot of the 224-byte `PBRDrawUniform`, so every non-transmissive part gets a 256-byte draw buffer (`sceneToonDrawUniformSize`) with two extra vec4s, `toon_rim` (colour and threshold) and `toon_ext` (smoothness and ramp flag). The pipeline is chosen each frame from the live material, so a part whose material turns toon after it was registered must still bind the extension the toon shader reads. Transmissive parts were already 256 bytes. `partDrawBindingSize` binds 256 bytes of any buffer that large and 224 bytes of the fur and foliage buffers. The toon and extended MToon shaders both extend their copy of the struct by string replacement (`toonShaderPreludeWGSL`) and share the cel rim (`sm_toon_rim`) and ramp flag.
 - The ramp goes in the material's metallic-roughness slot, which toon shading does not read. It is uploaded as sRGB with a clamp sampler and no mips. U is `clamp(N·L, 0, 1)` times the light's filtered shadow step, matching `render3d.ToonMaterial`. A face-shadow map still chooses the column on a face, and smoothness still softens the shadow edge. Bands, threshold, and shadow colour are ignored while a ramp is set.
 - `Material` gains `clearcoatMap`, `clearcoatRoughnessMap`, and `transmissionMap`, and `sheen` gains `colorMap` and `roughnessMap`. They map onto the existing `scenemodel.Material` textures, with the glTF channel meanings. `validateLayerMap` refuses `scale` and `strength` on them, because no layer has a meaning for either.
 - `TextureMap.repeat` replaces the material's `repeat` for that map. `mapSampler` applies it through the sampler's address modes. Clearcoat maps are packed into one texture array that shares the first map's sampler, and so are the sheen maps, so the first map present in each group decides its group. The resource docs say so.
 - `gltfObject.sidecarMaterial` loads the model's import settings. When the glTF material's name is in `model.materials`, `gltfMaterial` returns the mapped material file. A mapped name that matches no material of the model fails the build, so a typo surfaces instead of silently doing nothing. Terrain foliage passes its mesh path through `sidecarModel`, so foliage models get the same remaps. An object's own `material` still replaces everything, as before.
-- The editor's material clone, the thumbnail cache's dependency list, and `assetcheck`'s missing-texture check cover the new texture references.
+- The editor's material clone, the thumbnail cache's dependency list, `sceneformat`'s scene dependencies, `sceneformat`'s local material hot-reload merge, and `assetcheck`'s missing-texture check cover the new fields.
 
 ## Alternatives considered
 
@@ -27,9 +28,9 @@ Material files could not express several things the renderer or the import pipel
 
 - A material file can now give a toon surface an authored light ramp and a coloured, shaped rim, vary clearcoat, transmission, and sheen across the surface, and tile one map differently from the others.
 - A model's import sidecar now changes how the model draws. A misspelt `model.materials` name that was accepted before now fails `Build`.
-- Toon parts use 32 more bytes of draw-uniform memory each. Other parts are unchanged.
+- Every non-transmissive part uses 32 more bytes of draw-uniform memory.
 - Per-map repeat collapses inside the packed clearcoat and sheen groups.
-- Sidecar materials are not yet tracked as dependencies for packaging or thumbnails, and the editor has no controls for the new fields.
+- Import settings and the material files they map are not yet tracked as scene dependencies or thumbnail dependencies, and the editor has no controls for the new fields.
 
 ## Verification
 
@@ -39,5 +40,6 @@ Material files could not express several things the renderer or the import pipel
   - `TestClearcoatMapFromMaterialFile`: a white `clearcoatMap` keeps the coat highlight, and a black one halves it.
   - `TestImportSettingsMaterialsReplaceNamedGLTFMaterials`: mapped Skin and Cloth are replaced, unmapped Metal is kept, and a misspelt name fails the build.
   - `TestToonRimDefaultsKeepTheFixedEdge`: the unset rim keeps the old edge, and the existing toon goldens are unchanged.
-- `go tool nsgo test ./pkg/resource/ ./pkg/importsettings/ ./pkg/editor/ ./pkg/editor/thumbcache/ ./pkg/tooling/assetcheck/ ./pkg/sceneformat/ ./pkg/jsonschema/...` covers three things: the round trip and refusals of the new fields, clone deep copies, `TestCheckToonRampAndLayerMaps`, and the published schemas regenerated with `go run ./tools/gameschema`.
+- `TestToonShaderDeclaresDrawExtension` compiles every toon and extended MToon variant with the extension, and `TestToonDrawExtEncoding` checks that every non-transmissive draw buffer carries it.
+- `go tool nsgo test ./pkg/resource/ ./pkg/importsettings/ ./pkg/editor/ ./pkg/editor/thumbcache/ ./pkg/tooling/assetcheck/ ./pkg/sceneformat/ ./pkg/jsonschema/...` covers the round trip and refusals of the new fields, clone deep copies, `TestCheckToonRampAndLayerMaps`, `TestDependenciesTilemapBackedScenes` (ramp and layer maps as image dependencies), `TestLocalMaterialHotReloadMergesToonRimRampAndLayerMaps`, and the published schemas regenerated with `go run ./tools/gameschema`.
 - `go tool nsgo check` passes.

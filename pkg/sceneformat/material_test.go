@@ -734,6 +734,70 @@ func TestLocalMaterialHotReloadMergesToonEdge(t *testing.T) {
 	}
 }
 
+// TestLocalMaterialHotReloadMergesToonRimRampAndLayerMaps checks that a reload that only changes toon.rimColor, toon.rimThreshold, toon.rimSmoothness, toon.ramp, a layer map or a map's repeat reaches local copies, that copies do not share those maps with each other, and that an object's own edit to one of them survives the reload (#4233).
+func TestLocalMaterialHotReloadMergesToonRimRampAndLayerMaps(t *testing.T) {
+	v1 := "type: material\nversion: 1\nclearcoat: 1\nclearcoatMap:\n  texture: textures/cc_a.png\ntransmission: 0.5\ntransmissionMap:\n  texture: textures/tr_a.png\nsheen:\n  colorMap:\n    texture: textures/sheen_a.png\nshading: toon\ntoon:\n  rim: 1\n  rimColor: '#ff0000'\n  rimThreshold: 0.5\n  ramp: textures/ramp_a.png\n"
+	v2 := "type: material\nversion: 1\nclearcoat: 1\nclearcoatMap:\n  texture: textures/cc_b.png\n  repeat: false\nclearcoatRoughnessMap:\n  texture: textures/ccr_b.png\ntransmission: 0.5\ntransmissionMap:\n  texture: textures/tr_b.png\nsheen:\n  colorMap:\n    texture: textures/sheen_b.png\n  roughnessMap:\n    texture: textures/sheen_r_b.png\nshading: toon\ntoon:\n  rim: 1\n  rimColor: '#00ff00'\n  rimThreshold: 0.3\n  rimSmoothness: 0\n  ramp: textures/ramp_b.png\n"
+
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/layers.material.yaml": &fstest.MapFile{Data: []byte(v1)},
+	})
+	resolver := materialResolver{AtlasMap: caveResolver, Library: lib}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "LayerScene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "edited", Material: "materials/layers.material.yaml", LocalMaterial: true},
+				{ID: "untouched", Material: "materials/layers.material.yaml", LocalMaterial: true},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	edited := built.Object("edited").Material
+	untouched := built.Object("untouched").Material
+	if edited.ClearcoatMap == untouched.ClearcoatMap || edited.TransmissionMap == untouched.TransmissionMap || edited.Sheen.ColorMap == untouched.Sheen.ColorMap || edited.Toon.RimThreshold == untouched.Toon.RimThreshold {
+		t.Fatal("local copies share a layer map or the rim threshold")
+	}
+	edited.Toon.Ramp = "textures/ramp_local.png"
+	*edited.Toon.RimThreshold = 0.9
+	edited.TransmissionMap.Texture = "textures/tr_local.png"
+
+	if loaded, err := lib.Reload("materials/layers.material.yaml", []byte(v2)); !loaded || err != nil {
+		t.Fatalf("Reload: %v, %v", loaded, err)
+	}
+	built.SyncMaterials()
+
+	if got := untouched.Toon; got.RimColor != "#00ff00" || got.RimThreshold == nil || !near(*got.RimThreshold, 0.3) || got.RimSmoothness == nil || *got.RimSmoothness != 0 || got.Ramp != "textures/ramp_b.png" {
+		t.Errorf("untouched toon after reload = %+v, want the file's rim and ramp", got)
+	}
+	if m := untouched.ClearcoatMap; m == nil || m.Texture != "textures/cc_b.png" || m.Repeat == nil || *m.Repeat {
+		t.Errorf("untouched clearcoatMap after reload = %+v, want textures/cc_b.png without repeat", m)
+	}
+	if m := untouched.ClearcoatRoughnessMap; m == nil || m.Texture != "textures/ccr_b.png" {
+		t.Errorf("untouched clearcoatRoughnessMap after reload = %+v, want textures/ccr_b.png", m)
+	}
+	if m := untouched.TransmissionMap; m == nil || m.Texture != "textures/tr_b.png" {
+		t.Errorf("untouched transmissionMap after reload = %+v, want textures/tr_b.png", m)
+	}
+	if s := untouched.Sheen; s == nil || s.ColorMap == nil || s.ColorMap.Texture != "textures/sheen_b.png" || s.RoughnessMap == nil || s.RoughnessMap.Texture != "textures/sheen_r_b.png" {
+		t.Errorf("untouched sheen after reload = %+v, want the file's maps", s)
+	}
+	if got := edited.Toon; got.Ramp != "textures/ramp_local.png" || got.RimThreshold == nil || !near(*got.RimThreshold, 0.9) || got.RimColor != "#00ff00" {
+		t.Errorf("edited toon after reload = %+v, want its own ramp and rim threshold with the file's rim color", got)
+	}
+	if m := edited.TransmissionMap; m == nil || m.Texture != "textures/tr_local.png" {
+		t.Errorf("edited transmissionMap after reload = %+v, want its own texture", m)
+	}
+	if m := edited.ClearcoatMap; m == nil || m.Texture != "textures/cc_b.png" {
+		t.Errorf("edited clearcoatMap after reload = %+v, want the file's", m)
+	}
+}
+
 func TestLocalMaterialHotReloadSyncsSheenAndSubsurface(t *testing.T) {
 	matV1 := "type: material\nversion: 1\nsheen:\n  color: '#ffffff'\n  strength: 0.3\n  roughness: 0.4\nsubsurface:\n  amount: 0.1\n  color: '#ff8866'\n  radius: 0.02\n"
 	matV2 := "type: material\nversion: 1\nsheen:\n  color: '#e0e0ff'\n  strength: 0.6\n  roughness: 0.7\nsubsurface:\n  amount: 0.3\n  color: '#ffaa88'\n  radius: 0.05\n"

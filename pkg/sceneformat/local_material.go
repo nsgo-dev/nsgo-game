@@ -30,8 +30,11 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Metallic, b.Metallic, src.Metallic)
 	mergeLocalScalar(&local.Clearcoat, b.Clearcoat, src.Clearcoat)
 	mergeLocalScalar(&local.ClearcoatRoughness, b.ClearcoatRoughness, src.ClearcoatRoughness)
+	mergeLocalTextureMap(&local.ClearcoatMap, b.ClearcoatMap, src.ClearcoatMap)
+	mergeLocalTextureMap(&local.ClearcoatRoughnessMap, b.ClearcoatRoughnessMap, src.ClearcoatRoughnessMap)
 	mergeLocalPtr(&local.Roughness, b.Roughness, src.Roughness)
 	mergeLocalScalar(&local.Transmission, b.Transmission, src.Transmission)
+	mergeLocalTextureMap(&local.TransmissionMap, b.TransmissionMap, src.TransmissionMap)
 	mergeLocalScalar(&local.IOR, b.IOR, src.IOR)
 	mergeLocalScalar(&local.Emissive, b.Emissive, src.Emissive)
 	mergeLocalPtr(&local.EmissiveStrength, b.EmissiveStrength, src.EmissiveStrength)
@@ -61,6 +64,10 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Shading, b.Shading, src.Shading)
 	mergeLocalScalar(&local.Toon.Bands, b.Toon.Bands, src.Toon.Bands)
 	mergeLocalScalar(&local.Toon.Rim, b.Toon.Rim, src.Toon.Rim)
+	mergeLocalScalar(&local.Toon.RimColor, b.Toon.RimColor, src.Toon.RimColor)
+	mergeLocalPtr(&local.Toon.RimThreshold, b.Toon.RimThreshold, src.Toon.RimThreshold)
+	mergeLocalPtr(&local.Toon.RimSmoothness, b.Toon.RimSmoothness, src.Toon.RimSmoothness)
+	mergeLocalScalar(&local.Toon.Ramp, b.Toon.Ramp, src.Toon.Ramp)
 	mergeLocalScalar(&local.Toon.Smoothness, b.Toon.Smoothness, src.Toon.Smoothness)
 	mergeLocalPtr(&local.Toon.Threshold, b.Toon.Threshold, src.Toon.Threshold)
 	mergeLocalScalar(&local.Toon.ShadowColor, b.Toon.ShadowColor, src.Toon.ShadowColor)
@@ -104,6 +111,9 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Procedural = cloneProcedural(m.Procedural)
 	out.NormalMap = cloneTextureMapCopy(m.NormalMap)
 	out.EmissiveMap = cloneTextureMapCopy(m.EmissiveMap)
+	out.ClearcoatMap = cloneTextureMapCopy(m.ClearcoatMap)
+	out.ClearcoatRoughnessMap = cloneTextureMapCopy(m.ClearcoatRoughnessMap)
+	out.TransmissionMap = cloneTextureMapCopy(m.TransmissionMap)
 	out.HeightMap = cloneHeightMapCopy(m.HeightMap)
 	out.TintMask = cloneTintMaskCopy(m.TintMask)
 	out.Displacement = cloneDisplacementCopy(m.Displacement)
@@ -111,6 +121,8 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
 	out.Toon.Threshold = clonePtr(m.Toon.Threshold)
+	out.Toon.RimThreshold = clonePtr(m.Toon.RimThreshold)
+	out.Toon.RimSmoothness = clonePtr(m.Toon.RimSmoothness)
 	out.Toon.FaceShadow = cloneFaceShadow(m.Toon.FaceShadow)
 	out.Outline = clonePtr(m.Outline)
 	out.Rim = clonePtr(m.Rim)
@@ -160,6 +172,7 @@ func cloneTextureMapCopy(m *resource.TextureMap) *resource.TextureMap {
 		Texture:  m.Texture,
 		Scale:    clonePtr(m.Scale),
 		Strength: clonePtr(m.Strength),
+		Repeat:   clonePtr(m.Repeat),
 	}
 }
 
@@ -184,7 +197,7 @@ func textureMapsEqual(a, b *resource.TextureMap) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && ptrEqual(a.Strength, b.Strength)
+	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && ptrEqual(a.Strength, b.Strength) && ptrEqual(a.Repeat, b.Repeat)
 }
 
 func cloneHeightMapCopy(m *resource.HeightMap) *resource.HeightMap {
@@ -279,14 +292,14 @@ func cloneSheenCopy(s *resource.SheenSettings) *resource.SheenSettings {
 	if s == nil {
 		return nil
 	}
-	return &resource.SheenSettings{Color: s.Color, Strength: clonePtr(s.Strength), Roughness: clonePtr(s.Roughness)}
+	return &resource.SheenSettings{Color: s.Color, Strength: clonePtr(s.Strength), Roughness: clonePtr(s.Roughness), ColorMap: cloneTextureMapCopy(s.ColorMap), RoughnessMap: cloneTextureMapCopy(s.RoughnessMap)}
 }
 
 func sheenEqual(a, b *resource.SheenSettings) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.Color == b.Color && ptrEqual(a.Strength, b.Strength) && ptrEqual(a.Roughness, b.Roughness)
+	return a.Color == b.Color && ptrEqual(a.Strength, b.Strength) && ptrEqual(a.Roughness, b.Roughness) && textureMapsEqual(a.ColorMap, b.ColorMap) && textureMapsEqual(a.RoughnessMap, b.RoughnessMap)
 }
 
 func mergeLocalSheen(local **resource.SheenSettings, base, src *resource.SheenSettings) {
@@ -300,6 +313,8 @@ func mergeLocalSheen(local **resource.SheenSettings, base, src *resource.SheenSe
 		mergeLocalScalar(&(*local).Color, base.Color, src.Color)
 		mergeLocalPtr(&(*local).Strength, base.Strength, src.Strength)
 		mergeLocalPtr(&(*local).Roughness, base.Roughness, src.Roughness)
+		mergeLocalTextureMap(&(*local).ColorMap, base.ColorMap, src.ColorMap)
+		mergeLocalTextureMap(&(*local).RoughnessMap, base.RoughnessMap, src.RoughnessMap)
 	}
 }
 
@@ -372,6 +387,7 @@ func mergeLocalTextureMap(local **resource.TextureMap, base, src *resource.Textu
 		mergeLocalScalar(&(*local).Texture, base.Texture, src.Texture)
 		mergeLocalPtr(&(*local).Scale, base.Scale, src.Scale)
 		mergeLocalPtr(&(*local).Strength, base.Strength, src.Strength)
+		mergeLocalPtr(&(*local).Repeat, base.Repeat, src.Repeat)
 	}
 }
 
@@ -511,8 +527,11 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.Metallic == b.Metallic &&
 		a.Clearcoat == b.Clearcoat &&
 		a.ClearcoatRoughness == b.ClearcoatRoughness &&
+		textureMapsEqual(a.ClearcoatMap, b.ClearcoatMap) &&
+		textureMapsEqual(a.ClearcoatRoughnessMap, b.ClearcoatRoughnessMap) &&
 		ptrEqual(a.Roughness, b.Roughness) &&
 		a.Transmission == b.Transmission &&
+		textureMapsEqual(a.TransmissionMap, b.TransmissionMap) &&
 		a.IOR == b.IOR &&
 		a.Emissive == b.Emissive &&
 		ptrEqual(a.EmissiveStrength, b.EmissiveStrength) &&
@@ -546,6 +565,10 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.Shading == b.Shading &&
 		a.Toon.Bands == b.Toon.Bands &&
 		a.Toon.Rim == b.Toon.Rim &&
+		a.Toon.RimColor == b.Toon.RimColor &&
+		ptrEqual(a.Toon.RimThreshold, b.Toon.RimThreshold) &&
+		ptrEqual(a.Toon.RimSmoothness, b.Toon.RimSmoothness) &&
+		a.Toon.Ramp == b.Toon.Ramp &&
 		a.Toon.Smoothness == b.Toon.Smoothness &&
 		ptrEqual(a.Toon.Threshold, b.Toon.Threshold) &&
 		a.Toon.ShadowColor == b.Toon.ShadowColor &&
