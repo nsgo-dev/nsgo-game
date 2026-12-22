@@ -598,6 +598,8 @@ func drawableObject(dr layerDrawable) *BuiltObject {
 		return dr.nineSlice
 	case dr.graphics != nil:
 		return dr.graphics
+	case dr.clipChildren != nil:
+		return dr.clipChildren
 	case dr.canvasGroup != nil:
 		return dr.canvasGroup
 	case dr.backBuffer != nil:
@@ -725,11 +727,11 @@ func (l *BuiltLayer) drawWithModulateScopeFilteredZ(d *core.Drawing, view *tilem
 				drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.poly != nil:
 				if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
-					drawMesh2DObject(d, dr.poly, dr.poly.Polygon.Draw)
+					drawMesh2DObjectWithAlpha(d, dr.poly, alpha, dr.poly.Polygon.Draw)
 				}
 			case dr.line != nil:
 				if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
-					drawMesh2DObject(d, dr.line, dr.line.Line.Draw)
+					drawMesh2DObjectWithAlpha(d, dr.line, alpha, dr.line.Line.Draw)
 				}
 			case dr.tiling != nil:
 				drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -737,6 +739,8 @@ func (l *BuiltLayer) drawWithModulateScopeFilteredZ(d *core.Drawing, view *tilem
 				drawNineSliceWithModulate(dr.nineSlice, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.graphics != nil:
 				drawGraphicsWithModulate(dr.graphics, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.clipChildren != nil:
+				dr.clipChildren.drawClipChildren(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 			case dr.canvasGroup != nil:
 				dr.canvasGroup.drawCanvasGroup(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 			case dr.customDraw != nil:
@@ -881,11 +885,11 @@ func (l *BuiltLayer) drawInterleavedMapAndObjectsScope(d *core.Drawing, view *ti
 			drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case dr.poly != nil:
 			if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
-				drawMesh2DObject(d, dr.poly, dr.poly.Polygon.Draw)
+				drawMesh2DObjectWithAlpha(d, dr.poly, alpha, dr.poly.Polygon.Draw)
 			}
 		case dr.line != nil:
 			if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
-				drawMesh2DObject(d, dr.line, dr.line.Line.Draw)
+				drawMesh2DObjectWithAlpha(d, dr.line, alpha, dr.line.Line.Draw)
 			}
 		case dr.tiling != nil:
 			drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -893,6 +897,8 @@ func (l *BuiltLayer) drawInterleavedMapAndObjectsScope(d *core.Drawing, view *ti
 			drawNineSliceWithModulate(dr.nineSlice, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case dr.graphics != nil:
 			drawGraphicsWithModulate(dr.graphics, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+		case dr.clipChildren != nil:
+			dr.clipChildren.drawClipChildren(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 		case dr.canvasGroup != nil:
 			dr.canvasGroup.drawCanvasGroup(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 		case dr.customDraw != nil:
@@ -924,8 +930,22 @@ func drawEmitterWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uint32, 
 	if bo == nil || bo.Emitter == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
 		return
 	}
+	blend := core.CompositeSourceOver
+	if bo.Material != nil {
+		blend = bo.Material.BlendOp()
+	}
+	drawEm := func(dst *core.Drawing) {
+		if blend != core.CompositeSourceOver {
+			dst.Save()
+			dst.SetComposite(blend)
+			bo.Emitter.Draw(dst)
+			dst.Restore()
+			return
+		}
+		bo.Emitter.Draw(dst)
+	}
 	if !modActive {
-		bo.Emitter.Draw(d)
+		drawEm(d)
 		return
 	}
 	prev := bo.Emitter.Tint
@@ -940,7 +960,7 @@ func drawEmitterWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uint32, 
 		return
 	}
 	bo.Emitter.Tint = combined
-	bo.Emitter.Draw(d)
+	drawEm(d)
 	bo.Emitter.Tint = prev
 }
 
@@ -948,8 +968,22 @@ func drawSkeletonWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uint32,
 	if bo == nil || bo.Skeleton == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
 		return
 	}
+	blend := core.CompositeSourceOver
+	if bo.Material != nil {
+		blend = bo.Material.BlendOp()
+	}
+	drawSk := func(dst *core.Drawing) {
+		if blend != core.CompositeSourceOver {
+			dst.Save()
+			dst.SetComposite(blend)
+			bo.Skeleton.Draw(dst)
+			dst.Restore()
+			return
+		}
+		bo.Skeleton.Draw(dst)
+	}
 	if !modActive {
-		bo.Skeleton.Draw(d)
+		drawSk(d)
 		return
 	}
 	prevAlpha, prevTint := bo.Skeleton.Alpha, bo.Skeleton.Tint
@@ -963,7 +997,7 @@ func drawSkeletonWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uint32,
 			bo.Skeleton.Tint = multiplyColor(bo.Skeleton.Tint, tintRGB)
 		}
 	}
-	bo.Skeleton.Draw(d)
+	drawSk(d)
 	bo.Skeleton.Alpha = prevAlpha
 	bo.Skeleton.Tint = prevTint
 }
@@ -1017,12 +1051,12 @@ func (l *BuiltLayer) drawObjectsWithCullScopeFiltered(d *core.Drawing, sceneScop
 	}
 	for _, bo := range l.Polygons {
 		if bo != nil && bo.Polygon != nil && bo.WorldVisible && visibilityMatches(bo.VisibilityLayers, cullMask) && objectMatchesLightFilter(bo, lightFilter) {
-			drawMesh2DObject(d, bo, bo.Polygon.Draw)
+			drawMesh2DObjectWithAlpha(d, bo, alpha, bo.Polygon.Draw)
 		}
 	}
 	for _, bo := range l.Lines {
 		if bo != nil && bo.Line != nil && bo.WorldVisible && visibilityMatches(bo.VisibilityLayers, cullMask) && objectMatchesLightFilter(bo, lightFilter) {
-			drawMesh2DObject(d, bo, bo.Line.Draw)
+			drawMesh2DObjectWithAlpha(d, bo, alpha, bo.Line.Draw)
 		}
 	}
 	for _, bo := range l.TilingSprites {
@@ -1056,11 +1090,11 @@ func drawBuiltItems(d *core.Drawing, items []layerDrawItem, sceneScope *core.Sco
 			drawSkeletonWithModulate(item.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case item.poly != nil:
 			if item.poly.Polygon != nil && item.poly.WorldVisible && visibilityMatches(item.poly.VisibilityLayers, cullMask) && objectMatchesLightFilter(item.poly, lightFilter) {
-				drawMesh2DObject(d, item.poly, item.poly.Polygon.Draw)
+				drawMesh2DObjectWithAlpha(d, item.poly, alpha, item.poly.Polygon.Draw)
 			}
 		case item.line != nil:
 			if item.line.Line != nil && item.line.WorldVisible && visibilityMatches(item.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(item.line, lightFilter) {
-				drawMesh2DObject(d, item.line, item.line.Line.Draw)
+				drawMesh2DObjectWithAlpha(d, item.line, alpha, item.line.Line.Draw)
 			}
 		case item.tiling != nil:
 			drawTilingSpriteWithModulate(item.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -1068,6 +1102,8 @@ func drawBuiltItems(d *core.Drawing, items []layerDrawItem, sceneScope *core.Sco
 			drawNineSliceWithModulate(item.nineSlice, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case item.graphics != nil:
 			drawGraphicsWithModulate(item.graphics, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+		case item.clipChildren != nil:
+			item.clipChildren.drawClipChildren(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 		case item.canvasGroup != nil:
 			item.canvasGroup.drawCanvasGroup(d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
 		case item.customDraw != nil:
@@ -1293,6 +1329,18 @@ func (s *BuiltScene) hitTestDetailed(x, y float32) []builtHit {
 					}
 					idx := orderIdx
 					orderIdx++
+					clipMode := bo.effectiveClipChildren()
+					if clipMode == ClipChildrenOnly || clipMode == ClipChildrenAndDraw {
+						parentHit := visibilityMatches(bo.VisibilityLayers, s.CullMask) &&
+							builtObjectContainsWithScene(s, bo, tileLX, tileLY)
+						if clipMode == ClipChildrenAndDraw && bo.EventMode != scene.EventPassive && (seenInLayer == nil || !seenInLayer[bo]) && parentHit {
+							layerHits = append(layerHits, indexed{bo: bo, idx: idx})
+						}
+						if parentHit {
+							walk(bo.Children)
+						}
+						continue
+					}
 					if bo.EventMode != scene.EventPassive && (seenInLayer == nil || !seenInLayer[bo]) &&
 						visibilityMatches(bo.VisibilityLayers, s.CullMask) &&
 						builtObjectContainsWithScene(s, bo, tileLX, tileLY) {

@@ -660,6 +660,35 @@ func (s *Sprite) drawEffectCPU(d *core.Drawing, atlas *Atlas, slot *effectSlot, 
 	m := s.Transform()
 	plain := m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0
 	blended := s.Blend != core.CompositeSourceOver
+	lx, ly, lw, lh := f.OffsetX-padPtX, f.OffsetY-padPtY, outPtW, outPtH
+
+	if masked && s.Mask.needsOffscreen() {
+		outerSaved := blended || s.Alpha < 1
+		if outerSaved {
+			d.Save()
+			if blended {
+				d.SetComposite(s.Blend)
+			}
+			if s.Alpha < 1 {
+				d.SetAlpha(s.Alpha)
+			}
+		}
+		s.Mask.drawOffscreen(d, func(md *core.Drawing) {
+			if plain {
+				md.DrawImageIn(outSrc, m.Tx+m.A*lx, m.Ty+m.D*ly, m.A*lw, m.D*lh)
+			} else {
+				md.Save()
+				md.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
+				md.DrawImageIn(outSrc, lx, ly, lw, lh)
+				md.Restore()
+			}
+		})
+		if outerSaved {
+			d.Restore()
+		}
+		return
+	}
+
 	saved := !plain || s.Alpha < 1 || blended || masked
 
 	if saved {
@@ -674,7 +703,6 @@ func (s *Sprite) drawEffectCPU(d *core.Drawing, atlas *Atlas, slot *effectSlot, 
 	if s.Alpha < 1 {
 		d.SetAlpha(s.Alpha)
 	}
-	lx, ly, lw, lh := f.OffsetX-padPtX, f.OffsetY-padPtY, outPtW, outPtH
 	if plain {
 		d.DrawImageIn(outSrc, m.Tx+m.A*lx, m.Ty+m.D*ly, m.A*lw, m.D*lh)
 	} else {

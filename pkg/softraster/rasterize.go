@@ -431,7 +431,7 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 			ptsW := float64(b.Dx()) / ri.ppx
 			ptsH := float64(b.Dy()) / ri.ppy
 			m := affine{a: cur.m.a, b: cur.m.b, c: cur.m.c, d: cur.m.d, e: cur.m.e, f: cur.m.f}
-			drawVerticesMesh(dst, cur.clip, m, ri.img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, core.CompositeSourceOver)
+			drawVerticesMesh(dst, cur.clip, nil, m, ri.img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, core.CompositeSourceOver)
 		}
 	}
 

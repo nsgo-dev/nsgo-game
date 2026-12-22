@@ -613,6 +613,8 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 							v = "#ff8040"
 						case "castShadow":
 							v = string(sceneformat.CastShadowOff)
+						case "clipChildren":
+							v = string(sceneformat.ClipChildrenOnly)
 						default:
 							v = "v"
 						}

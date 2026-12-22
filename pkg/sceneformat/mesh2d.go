@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -75,6 +76,7 @@ func Line2DComponent() ComponentType {
 			{Name: "dashOffset", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Shifts where the dash pattern starts along the line's arc length in local points."},
 			{Name: "textureOffset", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Shifts texture U coordinates along the line's arc length in local points."},
 			{Name: "antialiased", Kind: FieldBool, Default: false, Doc: "Appends a 1-point alpha-0 outer feather strip around stroke edges, joints, and caps when true."},
+			{Name: "blend", Kind: FieldString, Default: "sourceOver", Enum: resource.BlendModes(), Doc: `Canvas composite blend mode (default "sourceOver").`},
 		},
 	}
 }
@@ -98,6 +100,7 @@ func Polygon2DComponent() ComponentType {
 			{Name: "textureScale", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.1, Doc: "Texture scale multiplier when deriving UVs (0 defaults to 1)."},
 			{Name: "invert", Kind: FieldBool, Default: false, Doc: "Fills the area outside the polygon up to invertBorder instead of inside when true."},
 			{Name: "invertBorder", Kind: FieldFloat, Default: 100.0, Min: Float64(0), Step: 4, Doc: "Border padding around the polygon bounds when invert is true (0 defaults to 100)."},
+			{Name: "blend", Kind: FieldString, Default: "sourceOver", Enum: resource.BlendModes(), Doc: `Canvas composite blend mode (default "sourceOver").`},
 		},
 	}
 }
@@ -427,6 +430,7 @@ func ExtractLine2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Line, bool, er
 		DashOffset:     dashOffset,
 		TextureOffset:  textureOffset,
 		Antialiased:    res["antialiased"].(bool),
+		Blend:          parseBlendOp(res["blend"].(string)),
 	}, true, nil
 }
 
@@ -513,6 +517,7 @@ func ExtractPolygon2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Polygon, bo
 		TextureScale:    scale,
 		Invert:          res["invert"].(bool),
 		InvertBorder:    invBorder,
+		Blend:           parseBlendOp(res["blend"].(string)),
 	}, true, nil
 }
 
@@ -528,6 +533,7 @@ func buildObjectMesh2D(bl *BuiltLayer, bo *BuiltObject, resolver AssetResolver) 
 		}
 		if ok {
 			bo.Line = l
+			bo.lineBaseBlend = l.Blend
 		}
 	}
 	if _, hasPoly := bo.Doc.Components[Polygon2DComponentName]; hasPoly {
@@ -537,18 +543,51 @@ func buildObjectMesh2D(bl *BuiltLayer, bo *BuiltObject, resolver AssetResolver) 
 		}
 		if ok {
 			bo.Polygon = p
+			bo.polyBaseBlend = p.Blend
 		}
 	}
+	bo.syncMesh2DMaterial()
 	return nil
 }
 
+func (bo *BuiltObject) syncMesh2DMaterial() {
+	if bo == nil {
+		return
+	}
+	if bo.Line != nil {
+		if bo.Material != nil && bo.Material.Blend != "" {
+			bo.Line.Blend = bo.Material.BlendOp()
+		} else {
+			bo.Line.Blend = bo.lineBaseBlend
+		}
+	}
+	if bo.Polygon != nil {
+		if bo.Material != nil && bo.Material.Blend != "" {
+			bo.Polygon.Blend = bo.Material.BlendOp()
+		} else {
+			bo.Polygon.Blend = bo.polyBaseBlend
+		}
+	}
+}
+
 func drawMesh2DObject(d *core.Drawing, bo *BuiltObject, drawFn func(*core.Drawing)) {
-	if d == nil || bo == nil || drawFn == nil || bo.WorldAlpha <= 0 {
+	drawMesh2DObjectWithAlpha(d, bo, 1, drawFn)
+}
+
+func drawMesh2DObjectWithAlpha(d *core.Drawing, bo *BuiltObject, outerAlpha float32, drawFn func(*core.Drawing)) {
+	if d == nil || bo == nil || drawFn == nil {
+		return
+	}
+	effAlpha := bo.WorldAlpha * outerAlpha
+	if bo.Material != nil {
+		effAlpha *= bo.Material.EffectiveOpacity()
+	}
+	if effAlpha <= 0 {
 		return
 	}
 	m := bo.World
 	identity := m.A == 1 && m.B == 0 && m.C == 0 && m.D == 1 && m.Tx == 0 && m.Ty == 0
-	if identity && bo.WorldAlpha >= 1 {
+	if identity && effAlpha >= 1 {
 		drawFn(d)
 		return
 	}
@@ -556,8 +595,8 @@ func drawMesh2DObject(d *core.Drawing, bo *BuiltObject, drawFn func(*core.Drawin
 	if !identity {
 		d.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
 	}
-	if bo.WorldAlpha < 1 {
-		d.SetAlpha(bo.WorldAlpha)
+	if effAlpha < 1 {
+		d.SetAlpha(effAlpha)
 	}
 	drawFn(d)
 	d.Restore()

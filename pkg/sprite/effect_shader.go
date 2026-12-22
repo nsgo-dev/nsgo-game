@@ -444,6 +444,35 @@ func (s *Sprite) drawEffectGPU(d *core.Drawing, atlas *Atlas, img core.ImageSour
 	plain := m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0
 	blended := s.Blend != core.CompositeSourceOver
 
+	if masked && s.Mask.needsOffscreen() {
+		outerSaved := blended || s.Alpha < 1
+		if outerSaved {
+			d.Save()
+			if blended {
+				d.SetComposite(s.Blend)
+			}
+			if s.Alpha < 1 {
+				d.SetAlpha(s.Alpha)
+			}
+		}
+		s.Mask.drawOffscreen(d, func(md *core.Drawing) {
+			md.Save()
+			md.SetShader(paint)
+			if plain {
+				md.DrawImageFrom(img, sx, sy, sw, sh, m.Tx+m.A*lx, m.Ty+m.D*ly, m.A*sw, m.D*sh)
+			} else {
+				md.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
+				md.DrawImageFrom(img, sx, sy, sw, sh, lx, ly, sw, sh)
+			}
+			md.ClearShader()
+			md.Restore()
+		})
+		if outerSaved {
+			d.Restore()
+		}
+		return
+	}
+
 	d.Save()
 	if masked {
 		s.Mask.clip(d)

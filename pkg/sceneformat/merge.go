@@ -1644,6 +1644,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		VisibilityLayers: mergeStringSlicePtr(m, st, ctx, fn("visibilityLayers"), b.VisibilityLayers, o.VisibilityLayers, t.VisibilityLayers),
 		Tint:             mergePtr(m, st, ctx, fn("tint"), b.Tint, o.Tint, t.Tint),
 		LightMask:        mergePtr(m, st, ctx, fn("lightMask"), b.LightMask, o.LightMask, t.LightMask),
+		ClipChildren:     mergePtr(m, st, ctx, fn("clipChildren"), b.ClipChildren, o.ClipChildren, t.ClipChildren),
 		CanvasGroup:      m.mergeCanvasGroup(st, ctx, fn("canvasGroup"), b.CanvasGroup, o.CanvasGroup, t.CanvasGroup),
 		BackBufferCopy:   m.mergeBackBufferCopy(st, ctx, fn("backBufferCopy"), b.BackBufferCopy, o.BackBufferCopy, t.BackBufferCopy),
 		Graphics2D:       m.mergeGraphics2D(st, ctx, fn("graphics2d"), b.Graphics2D, o.Graphics2D, t.Graphics2D),
@@ -3471,6 +3472,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		VisibilityLayers: mergeStringSlice(m, st, ctx, "visibilityLayers", b.VisibilityLayers, o.VisibilityLayers, t.VisibilityLayers),
 		Tint:             mergeScalar(m, st, ctx, "tint", b.Tint, o.Tint, t.Tint),
 		LightMask:        mergePtr(m, st, ctx, "lightMask", b.LightMask, o.LightMask, t.LightMask),
+		ClipChildren:     mergeScalar(m, st, ctx, "clipChildren", b.ClipChildren, o.ClipChildren, t.ClipChildren),
 		CanvasGroup:      m.mergeCanvasGroup(st, ctx, "canvasGroup", b.CanvasGroup, o.CanvasGroup, t.CanvasGroup),
 		BackBufferCopy:   m.mergeBackBufferCopy(st, ctx, "backBufferCopy", b.BackBufferCopy, o.BackBufferCopy, t.BackBufferCopy),
 		Graphics2D:       m.mergeGraphics2D(st, ctx, "graphics2d", b.Graphics2D, o.Graphics2D, t.Graphics2D),
@@ -4351,6 +4353,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		stringSlicePtrEqual(a.VisibilityLayers, b.VisibilityLayers) &&
 		ptrEqual(a.Tint, b.Tint) &&
 		ptrEqual(a.LightMask, b.LightMask) &&
+		ptrEqual(a.ClipChildren, b.ClipChildren) &&
 		canvasGroupEqual(a.CanvasGroup, b.CanvasGroup) &&
 		backBufferCopyEqual(a.BackBufferCopy, b.BackBufferCopy) &&
 		graphics2DEqual(a.Graphics2D, b.Graphics2D) &&
@@ -4436,6 +4439,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		slices.Equal(a.VisibilityLayers, b.VisibilityLayers) &&
 		a.Tint == b.Tint &&
 		ptrEqual(a.LightMask, b.LightMask) &&
+		a.ClipChildren == b.ClipChildren &&
 		canvasGroupEqual(a.CanvasGroup, b.CanvasGroup) &&
 		backBufferCopyEqual(a.BackBufferCopy, b.BackBufferCopy) &&
 		graphics2DEqual(a.Graphics2D, b.Graphics2D) &&
@@ -4649,6 +4653,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		VisibilityLayers: cloneStringSlicePtr(o.VisibilityLayers),
 		Tint:             clonePtr(o.Tint),
 		LightMask:        clonePtr(o.LightMask),
+		ClipChildren:     clonePtr(o.ClipChildren),
 		CanvasGroup:      o.CanvasGroup.Clone(),
 		BackBufferCopy:   o.BackBufferCopy.Clone(),
 		Graphics2D:       o.Graphics2D.Clone(),

@@ -177,8 +177,11 @@ type Layer struct {
 	Filters *sprite.FilterStack
 	// Isolate composites the entire layer at full internal opacity into a bounded per-frame core.OffscreenCanvas before applying Layer.Opacity, Layer.Tint, Scene.Tint, Blend, ColorMatrix, or Shader once, preventing double-blended overlaps between overlapping children.
 	Isolate bool
-	// Blend selects how an isolated or cached layer composites onto the parent drawing (zero is CompositeSourceOver).
+	// Blend selects how the layer composites onto the parent drawing (zero is CompositeSourceOver).
+	// When Isolate or CacheAsTexture is enabled, Blend applies once to the composited layer; otherwise it sets the drawing's composite mode for the layer's items.
 	Blend core.CompositeOp
+	// Mask, if set, clips or alpha-masks the layer's drawing and hit-testing in the layer's coordinate space.
+	Mask *sprite.Mask
 	// ColorMatrix optionally applies a 4x5 straight-alpha color transform when Isolate or CacheAsTexture is enabled.
 	ColorMatrix *sprite.ColorMatrix
 	// Shader optionally shades an isolated or cached layer via Drawing.SetShader (receiving the captured layer as image0).
@@ -361,6 +364,12 @@ func (l *Layer) drawWithStatsAndTint(d *core.Drawing, cam *tilemap.Camera, stats
 	if l.Isolate && !l.CacheAsTexture {
 		l.drawIsolated(d, cam, stats, sceneTint)
 		return
+	}
+	blended := !l.CacheAsTexture && l.Blend != core.CompositeSourceOver
+	if blended {
+		d.Save()
+		d.SetComposite(l.Blend)
+		defer d.Restore()
 	}
 	if l.Filters != nil && l.Filters.Active() {
 		scale := l.EffectiveScale()

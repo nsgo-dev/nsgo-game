@@ -299,6 +299,9 @@ func (dr layerDrawable) owner() *BuiltObject {
 	if dr.graphics != nil {
 		return dr.graphics
 	}
+	if dr.clipChildren != nil {
+		return dr.clipChildren
+	}
 	if dr.canvasGroup != nil {
 		return dr.canvasGroup
 	}
@@ -1124,7 +1127,15 @@ func (s *BuiltScene) commitStagedObjects(
 		if len(st.materialed) > 0 {
 			s.materialed = append(s.materialed, st.materialed...)
 		}
-		if cgOwner := st.parent.enclosingCanvasGroup(); cgOwner != nil {
+		if clipOwner := st.parent.enclosingClipChildren(); clipOwner != nil {
+			for _, dr := range st.drawables {
+				clipOwner.insertClipChildDrawable(dr)
+			}
+			if cgOwner := st.parent.enclosingCanvasGroup(); cgOwner != nil {
+				cgOwner.InvalidateCache()
+			}
+			bl.InvalidateCache()
+		} else if cgOwner := st.parent.enclosingCanvasGroup(); cgOwner != nil {
 			for _, dr := range st.drawables {
 				cgOwner.insertCanvasGroupDrawable(dr)
 			}

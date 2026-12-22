@@ -4180,6 +4180,39 @@
           "description": "Appends a 1-point alpha-0 outer feather strip around stroke edges, joints, and caps when true.",
           "type": "boolean",
           "default": false
+        },
+        "blend": {
+          "description": "Canvas composite blend mode (default \"sourceOver\").",
+          "type": "string",
+          "default": "sourceOver",
+          "enum": [
+            "color",
+            "colorBurn",
+            "colorDodge",
+            "copy",
+            "darken",
+            "destinationAtop",
+            "destinationIn",
+            "destinationOut",
+            "destinationOver",
+            "difference",
+            "exclusion",
+            "hardLight",
+            "hue",
+            "lighten",
+            "lighter",
+            "luminosity",
+            "multiply",
+            "overlay",
+            "saturation",
+            "screen",
+            "softLight",
+            "sourceAtop",
+            "sourceIn",
+            "sourceOut",
+            "sourceOver",
+            "xor"
+          ]
         }
       },
       "additionalProperties": false
@@ -5469,6 +5502,15 @@
           "minimum": 0,
           "maximum": 4294967295
         },
+        "clipChildren": {
+          "description": "ClipChildren clips this object's child subtree to this object's non-transparent alpha: \"\" or \"disabled\" (default), \"only\" (clip children without drawing the parent itself), or \"andDraw\" (draw the parent behind its clipped children).",
+          "type": "string",
+          "enum": [
+            "disabled",
+            "only",
+            "andDraw"
+          ]
+        },
         "canvasGroup": {
           "description": "CanvasGroup optionally isolates this object and its entire descendant subtree into a bounded offscreen canvas (or retained CacheAsTexture surface) before compositing once with Alpha, Tint, and Blend.",
           "allOf": [
@@ -6382,6 +6424,16 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295
+        },
+        "clipChildren": {
+          "description": "ClipChildren replaces the object's child-clipping mode: \"\" or \"disabled\", \"only\", or \"andDraw\".",
+          "type": "string",
+          "enum": [
+            "",
+            "disabled",
+            "only",
+            "andDraw"
+          ]
         },
         "canvasGroup": {
           "description": "CanvasGroup replaces the object's offscreen subtree compositing settings.",
@@ -7329,6 +7381,39 @@
           "type": "number",
           "default": 100,
           "minimum": 0
+        },
+        "blend": {
+          "description": "Canvas composite blend mode (default \"sourceOver\").",
+          "type": "string",
+          "default": "sourceOver",
+          "enum": [
+            "color",
+            "colorBurn",
+            "colorDodge",
+            "copy",
+            "darken",
+            "destinationAtop",
+            "destinationIn",
+            "destinationOut",
+            "destinationOver",
+            "difference",
+            "exclusion",
+            "hardLight",
+            "hue",
+            "lighten",
+            "lighter",
+            "luminosity",
+            "multiply",
+            "overlay",
+            "saturation",
+            "screen",
+            "softLight",
+            "sourceAtop",
+            "sourceIn",
+            "sourceOut",
+            "sourceOver",
+            "xor"
+          ]
         }
       },
       "additionalProperties": false

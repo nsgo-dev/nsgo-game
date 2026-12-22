@@ -681,6 +681,44 @@ func (s *BuiltScene) SetObjectDraw(objectID string, fn func(d *core.Drawing)) {
 		}
 		return
 	}
+	if bo.hasClipChildren() {
+		if fn != nil {
+			z := 0
+			if bo.Doc != nil {
+				z = bo.Doc.Z
+			}
+			bo.insertClipSelfDrawable(layerDrawable{z: z, customDraw: bo})
+		} else {
+			bo.clipSelfDrawables = removeCustomDrawable(bo.clipSelfDrawables, bo)
+			_, _, _, _, _, _, _, bo.clipSelfItems = groupLayerDrawables(bo.clipSelfDrawables)
+		}
+		if cgOwner := bo.enclosingCanvasGroup(); cgOwner != nil {
+			cgOwner.InvalidateCache()
+		}
+		if layer := s.Layer(bo.Layer); layer != nil {
+			layer.InvalidateCache()
+		}
+		return
+	}
+	if clipOwner := bo.Parent.enclosingClipChildren(); clipOwner != nil {
+		if fn != nil {
+			z := 0
+			if bo.Doc != nil {
+				z = bo.Doc.Z
+			}
+			clipOwner.insertClipChildDrawable(layerDrawable{z: z, customDraw: bo})
+		} else {
+			clipOwner.clipChildDrawables = removeCustomDrawable(clipOwner.clipChildDrawables, bo)
+			_, _, _, _, _, _, _, clipOwner.clipChildItems = groupLayerDrawables(clipOwner.clipChildDrawables)
+		}
+		if cgOwner := bo.enclosingCanvasGroup(); cgOwner != nil {
+			cgOwner.InvalidateCache()
+		}
+		if layer := s.Layer(bo.Layer); layer != nil {
+			layer.InvalidateCache()
+		}
+		return
+	}
 	// Find enclosing CanvasGroup ancestor if any, otherwise the containing BuiltLayer.
 	if cgOwner := bo.enclosingCanvasGroup(); cgOwner != nil {
 		if fn != nil {
@@ -728,6 +766,328 @@ func removeCustomDrawable(drs []layerDrawable, bo *BuiltObject) []layerDrawable 
 		clear(drs[len(kept):])
 	}
 	return kept
+}
+
+func (bo *BuiltObject) effectiveClipChildren() ClipChildrenMode {
+	if bo == nil {
+		return ClipChildrenDisabled
+	}
+	if bo.ClipChildren != "" {
+		return bo.ClipChildren
+	}
+	if bo.Doc != nil && bo.Doc.ClipChildren != "" {
+		return bo.Doc.ClipChildren
+	}
+	return ClipChildrenDisabled
+}
+
+func (bo *BuiltObject) hasClipChildren() bool {
+	m := bo.effectiveClipChildren()
+	return m == ClipChildrenOnly || m == ClipChildrenAndDraw
+}
+
+func (bo *BuiltObject) enclosingClipChildren() *BuiltObject {
+	for p := bo; p != nil; p = p.Parent {
+		if p.hasClipChildren() {
+			return p
+		}
+	}
+	return nil
+}
+
+func (bo *BuiltObject) insertClipSelfDrawable(dr layerDrawable) {
+	if bo == nil {
+		return
+	}
+	bo.clipSelfDrawables = insertSortedDrawable(bo.clipSelfDrawables, dr)
+	_, _, _, _, _, _, _, bo.clipSelfItems = groupLayerDrawables(bo.clipSelfDrawables)
+}
+
+func (bo *BuiltObject) insertClipChildDrawable(dr layerDrawable) {
+	if bo == nil {
+		return
+	}
+	if owner := dr.owner(); owner != nil && owner != bo {
+		owner.clipOwner = bo
+	}
+	bo.clipChildDrawables = insertSortedDrawable(bo.clipChildDrawables, dr)
+	_, _, _, _, _, _, _, bo.clipChildItems = groupLayerDrawables(bo.clipChildDrawables)
+}
+
+func (bo *BuiltObject) removeClipChildDrawable(target *BuiltObject) {
+	if bo == nil || target == nil || len(bo.clipChildDrawables) == 0 {
+		return
+	}
+	kept := bo.clipChildDrawables[:0]
+	for _, dr := range bo.clipChildDrawables {
+		if dr.owner() == target {
+			continue
+		}
+		kept = append(kept, dr)
+	}
+	if len(kept) < len(bo.clipChildDrawables) {
+		clear(bo.clipChildDrawables[len(kept):])
+		bo.clipChildDrawables = kept
+		_, _, _, _, _, _, _, bo.clipChildItems = groupLayerDrawables(bo.clipChildDrawables)
+	}
+}
+
+func insertSortedDrawable(list []layerDrawable, dr layerDrawable) []layerDrawable {
+	n := len(list)
+	if n == 0 || dr.z >= list[n-1].z {
+		return append(list, dr)
+	}
+	idx := n
+	for i := 0; i < n; i++ {
+		if list[i].z > dr.z {
+			idx = i
+			break
+		}
+	}
+	list = append(list, layerDrawable{})
+	copy(list[idx+1:], list[idx:])
+	list[idx] = dr
+	return list
+}
+
+func (bo *BuiltObject) ensureClipMaskSlot(idx int) uint64 {
+	for len(bo.clipMaskSlots) <= idx {
+		bo.clipMaskSlots = append(bo.clipMaskSlots, allocBuiltOffscreenID(builtSceneCanvasGroupOffscreenBase, &nextBuiltCanvasGroupOffID))
+	}
+	return bo.clipMaskSlots[idx]
+}
+
+func (bo *BuiltObject) ensureClipChildSlot(idx int) uint64 {
+	for len(bo.clipChildSlots) <= idx {
+		bo.clipChildSlots = append(bo.clipChildSlots, allocBuiltOffscreenID(builtSceneCanvasGroupOffscreenBase, &nextBuiltCanvasGroupOffID))
+	}
+	return bo.clipChildSlots[idx]
+}
+
+func builtDrawingTransformScale(d *core.Drawing) float32 {
+	if d == nil || len(d.Ops) == 0 {
+		return 1
+	}
+	cur := math2d.Identity()
+	var stack []math2d.Affine
+	for i := range d.Ops {
+		op := &d.Ops[i]
+		switch op.Kind {
+		case core.DrawSave:
+			stack = append(stack, cur)
+		case core.DrawRestore:
+			if n := len(stack); n > 0 {
+				cur = stack[n-1]
+				stack = stack[:n-1]
+			}
+		case core.DrawTranslate:
+			cur = cur.Mul(math2d.Translate(op.X, op.Y))
+		case core.DrawScale:
+			cur = cur.Mul(math2d.Scale(op.X, op.Y))
+		case core.DrawRotate:
+			cur = cur.Mul(math2d.Rotate(op.A))
+		case core.DrawTransform:
+			cur = cur.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
+		case core.DrawSetTransform:
+			cur = math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y}
+		}
+	}
+	sx := math.Hypot(float64(cur.A), float64(cur.B))
+	sy := math.Hypot(float64(cur.C), float64(cur.D))
+	s := max(sx, sy)
+	if !isFinite64(s) || s <= 1 {
+		return 1
+	}
+	if s > maxCompositingScale {
+		return maxCompositingScale
+	}
+	return float32(s)
+}
+
+// pushMaskSilhouetteAppearance temporarily factors out inherited WorldAlpha and
+// resets Blend to SourceOver on bo's own drawables so the ClipChildren silhouette
+// mask captures bo's true shape/texture alpha (including SelfModulate) without
+// double-multiplying inherited parent opacity onto descendants.
+func (bo *BuiltObject) pushMaskSilhouetteAppearance() func() {
+	savedWorldAlpha := bo.WorldAlpha
+	invAlpha := float32(1)
+	if savedWorldAlpha > 0 && savedWorldAlpha < 1 {
+		invAlpha = 1 / savedWorldAlpha
+	}
+	bo.WorldAlpha = 1
+
+	var spAlpha float32
+	var spBlend core.CompositeOp
+	if bo.Sprite != nil {
+		spAlpha, spBlend = bo.Sprite.Alpha, bo.Sprite.Blend
+		bo.Sprite.Alpha = clamp01f32(spAlpha * invAlpha)
+		bo.Sprite.Blend = core.CompositeSourceOver
+	}
+	var lineBlend core.CompositeOp
+	if bo.Line != nil {
+		lineBlend = bo.Line.Blend
+		bo.Line.Blend = core.CompositeSourceOver
+	}
+	var polyBlend core.CompositeOp
+	if bo.Polygon != nil {
+		polyBlend = bo.Polygon.Blend
+		bo.Polygon.Blend = core.CompositeSourceOver
+	}
+	var tsAlpha float32
+	var tsBlend core.CompositeOp
+	if bo.TilingSprite != nil {
+		tsAlpha, tsBlend = bo.TilingSprite.Alpha, bo.TilingSprite.Blend
+		bo.TilingSprite.Alpha = clamp01f32(tsAlpha * invAlpha)
+		bo.TilingSprite.Blend = core.CompositeSourceOver
+	}
+	var nsAlpha float32
+	var nsBlend core.CompositeOp
+	if bo.NineSlice != nil {
+		nsAlpha, nsBlend = bo.NineSlice.EffectiveAlpha(), bo.NineSlice.Blend
+		bo.NineSlice.SetAlpha(clamp01f32(nsAlpha * invAlpha))
+		bo.NineSlice.Blend = core.CompositeSourceOver
+	}
+	var gAlpha float32
+	var gBlend core.CompositeOp
+	if bo.Graphics != nil {
+		gAlpha, gBlend = bo.Graphics.Alpha, bo.Graphics.Blend
+		bo.Graphics.Alpha = clamp01f32(gAlpha * invAlpha)
+		bo.Graphics.Blend = core.CompositeSourceOver
+	}
+	var skAlpha float32
+	if bo.Skeleton != nil {
+		skAlpha = bo.Skeleton.Alpha
+		bo.Skeleton.Alpha = clamp01f32(skAlpha * invAlpha)
+	}
+	return func() {
+		bo.WorldAlpha = savedWorldAlpha
+		if bo.Sprite != nil {
+			bo.Sprite.Alpha, bo.Sprite.Blend = spAlpha, spBlend
+		}
+		if bo.Line != nil {
+			bo.Line.Blend = lineBlend
+		}
+		if bo.Polygon != nil {
+			bo.Polygon.Blend = polyBlend
+		}
+		if bo.TilingSprite != nil {
+			bo.TilingSprite.Alpha, bo.TilingSprite.Blend = tsAlpha, tsBlend
+		}
+		if bo.NineSlice != nil {
+			bo.NineSlice.SetAlpha(nsAlpha)
+			bo.NineSlice.Blend = nsBlend
+		}
+		if bo.Graphics != nil {
+			bo.Graphics.Alpha, bo.Graphics.Blend = gAlpha, gBlend
+		}
+		if bo.Skeleton != nil {
+			bo.Skeleton.Alpha = skAlpha
+		}
+	}
+}
+
+func (bo *BuiltObject) drawClipChildren(
+	d *core.Drawing,
+	sceneScope *core.Scope,
+	cullMask uint32,
+	lightFilter objectLightFilter,
+	outerTintRGB core.Color,
+	outerAlpha float32,
+	outerTinted bool,
+) {
+	if bo == nil || d == nil || !bo.Active() || !bo.WorldVisible || bo.WorldAlpha <= 0 || !visibilityMatches(bo.VisibilityLayers, cullMask) {
+		return
+	}
+	mode := bo.effectiveClipChildren()
+	if mode != ClipChildrenOnly && mode != ClipChildrenAndDraw {
+		drawBuiltItems(d, bo.clipSelfItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
+		drawBuiltItems(d, bo.clipChildItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
+		return
+	}
+
+	if restore := suppressCulledSprites([]*BuiltObject{bo}, cullMask, lightFilter); restore != nil {
+		defer restore()
+	}
+
+	// Step 1: In "andDraw" mode, draw the parent itself behind its clipped children.
+	if mode == ClipChildrenAndDraw && len(bo.clipSelfItems) > 0 {
+		drawBuiltItems(d, bo.clipSelfItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
+	}
+
+	// Step 2: Clip child subtree to the parent's non-transparent alpha via OffscreenCanvas + CompositeDestinationIn.
+	if len(bo.clipChildItems) == 0 || len(bo.clipSelfItems) == 0 {
+		return
+	}
+
+	depth := bo.clipDepth
+	if depth >= maxCompositingNestDepth {
+		drawBuiltItems(d, bo.clipChildItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
+		return
+	}
+	bo.clipDepth = depth + 1
+	defer func() { bo.clipDepth = depth }()
+
+	maskProbe := core.NewDrawing(nil)
+	restoreMaskApp := bo.pushMaskSilhouetteAppearance()
+	drawBuiltItems(maskProbe, bo.clipSelfItems, sceneScope, cullMask, lightFilter, 0, 1, false)
+	restoreMaskApp()
+
+	parentRect, hasRect := builtDrawingOpBounds(maskProbe)
+	if !hasRect {
+		return
+	}
+	scale := builtDrawingTransformScale(d)
+	x0, y0, w, h, effScale, ok := sanitizeBuiltCompositingRect(parentRect, 0, scale)
+	if !ok {
+		return
+	}
+
+	targetSlot := builtNextTargetSlot(d, &bo.clipLastTarget, &bo.clipLastTargetOps, &bo.clipTargetUses)
+	slotIdx := targetSlot*maxCompositingNestDepth + depth
+	maskID := bo.ensureClipMaskSlot(slotIdx)
+	childID := bo.ensureClipChildSlot(slotIdx)
+	ver := nextBuiltCanvasGroupOffVer.Add(1)
+	capSize := core.Size{Width: core.Points(w), Height: core.Points(h)}
+
+	maskDraw := core.NewDrawing(nil)
+	if x0 != 0 || y0 != 0 {
+		maskDraw.Translate(-x0, -y0)
+	}
+	if builtCanReplayDrawing(maskProbe) {
+		builtReplayDrawing(maskDraw, maskProbe)
+	} else {
+		restore := bo.pushMaskSilhouetteAppearance()
+		drawBuiltItems(maskDraw, bo.clipSelfItems, sceneScope, cullMask, lightFilter, 0, 1, false)
+		restore()
+	}
+	maskOff := &core.OffscreenCanvas{
+		ID:      maskID,
+		Version: ver,
+		Size:    capSize,
+		Scale:   effScale,
+		Drawing: maskDraw,
+	}
+	maskSrc := core.ImageSource{Offscreen: maskOff, Size: capSize, Version: ver}
+
+	childDraw := core.NewDrawing(nil)
+	if x0 != 0 || y0 != 0 {
+		childDraw.Translate(-x0, -y0)
+	}
+	drawBuiltItems(childDraw, bo.clipChildItems, sceneScope, cullMask, lightFilter, outerTintRGB, outerAlpha, outerTinted)
+	childDraw.Save()
+	childDraw.SetComposite(core.CompositeDestinationIn)
+	childDraw.DrawImageIn(maskSrc, x0, y0, w, h)
+	childDraw.Restore()
+
+	childOff := &core.OffscreenCanvas{
+		ID:      childID,
+		Version: ver,
+		Size:    capSize,
+		Scale:   effScale,
+		Drawing: childDraw,
+	}
+	childSrc := core.ImageSource{Offscreen: childOff, Size: capSize, Version: ver}
+	d.DrawImageIn(childSrc, x0, y0, w, h)
 }
 
 func (bo *BuiltObject) enclosingCanvasGroup() *BuiltObject {
@@ -870,6 +1230,10 @@ func (l *BuiltLayer) rebuildCanvasGroupDrawItems() {
 		for _, bo := range objs {
 			if bo == nil {
 				continue
+			}
+			if bo.hasClipChildren() {
+				_, _, _, _, _, _, _, bo.clipSelfItems = groupLayerDrawables(bo.clipSelfDrawables)
+				_, _, _, _, _, _, _, bo.clipChildItems = groupLayerDrawables(bo.clipChildDrawables)
 			}
 			if bo.hasCanvasGroup() {
 				_, _, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(bo.cgDrawables)
@@ -2128,11 +2492,11 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 				drawSkeletonWithModulate(dr.skel, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.poly != nil:
 				if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, s.CullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
-					drawMesh2DObject(dst, dr.poly, dr.poly.Polygon.Draw)
+					drawMesh2DObjectWithAlpha(dst, dr.poly, alpha, dr.poly.Polygon.Draw)
 				}
 			case dr.line != nil:
 				if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, s.CullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
-					drawMesh2DObject(dst, dr.line, dr.line.Line.Draw)
+					drawMesh2DObjectWithAlpha(dst, dr.line, alpha, dr.line.Line.Draw)
 				}
 			case dr.tiling != nil:
 				drawTilingSpriteWithModulate(dr.tiling, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -2140,6 +2504,8 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 				drawNineSliceWithModulate(dr.nineSlice, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.graphics != nil:
 				drawGraphicsWithModulate(dr.graphics, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.clipChildren != nil:
+				dr.clipChildren.drawClipChildren(dst, s.CacheScope, s.CullMask, lightFilter, tintRGB, alpha, tinted)
 			case dr.canvasGroup != nil:
 				dr.canvasGroup.drawCanvasGroup(dst, s.CacheScope, s.CullMask, lightFilter, tintRGB, alpha, tinted)
 			case dr.customDraw != nil:

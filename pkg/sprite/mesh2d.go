@@ -259,6 +259,34 @@ func submitMeshVertices(d *core.Drawing, img core.ImageSource, verts []core.Canv
 	blended := blend != core.CompositeSourceOver
 	faded := alpha < 1
 	identity := mat.A == 1 && mat.B == 0 && mat.C == 0 && mat.D == 1 && mat.Tx == 0 && mat.Ty == 0
+
+	if masked && mask.needsOffscreen() {
+		outerSaved := blended || faded
+		if outerSaved {
+			d.Save()
+			if blended {
+				d.SetComposite(blend)
+			}
+			if faded {
+				d.SetAlpha(alpha)
+			}
+		}
+		mask.drawOffscreen(d, func(md *core.Drawing) {
+			if !identity {
+				md.Save()
+				md.Transform(mat.A, mat.B, mat.C, mat.D, mat.Tx, mat.Ty)
+			}
+			md.DrawVertices(img, verts)
+			if !identity {
+				md.Restore()
+			}
+		})
+		if outerSaved {
+			d.Restore()
+		}
+		return
+	}
+
 	saved := masked || blended || faded || !identity
 	if saved {
 		d.Save()
