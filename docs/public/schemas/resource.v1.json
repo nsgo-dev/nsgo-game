@@ -131,7 +131,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion, vertexColors and depthLayer).",
           "type": "string"
         },
         "shaderGraph": {
@@ -217,6 +217,12 @@
               "$ref": "#/definitions/DepthSettings"
             }
           ]
+        },
+        "depthLayer": {
+          "description": "DepthLayer draws a 3D surface that lies on another one, such as a decal, road marking or rug, above it without z-fighting at any camera distance: a positive layer pulls the surface's depth toward the camera by a step that stays a few depth-buffer units at every distance, a negative one pushes it away, and 0 leaves it unchanged. It is a finite number in [-16, 16]; a glTF material's extras.depthLayer sets the same layer on a model.",
+          "type": "number",
+          "minimum": -16,
+          "maximum": 16
         },
         "uv": {
           "description": "UV controls scale, offset and triplanar projection.",

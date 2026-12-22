@@ -22,6 +22,7 @@ func TestClearBuiltinShadingAllowsShader(t *testing.T) {
 		HeightMap:    &resource.HeightMap{Texture: "textures/bricks_height.png", Scale: &scale},
 		Bevel:        &resource.BevelSettings{Radius: 0.05},
 		VertexColors: true,
+		DepthLayer:   1,
 
 		AmbientOcclusion: &resource.AmbientOcclusionSettings{Radius: 0.5},
 	}
@@ -35,5 +36,8 @@ func TestClearBuiltinShadingAllowsShader(t *testing.T) {
 	}
 	if m.HeightMap != nil {
 		t.Fatalf("HeightMap = %+v, want nil", m.HeightMap)
+	}
+	if m.DepthLayer != 0 {
+		t.Fatalf("DepthLayer = %v, want 0", m.DepthLayer)
 	}
 }

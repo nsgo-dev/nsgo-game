@@ -270,7 +270,7 @@ struct VertexOut {
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
 	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
-	out.clip = camera.view_proj * world;
+	out.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
@@ -302,7 +302,7 @@ struct VertexOut {
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
 	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
-	out.clip = camera.view_proj * world;
+	out.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
@@ -315,6 +315,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	}
 
 	return stripWGSLFunctions(render3d.CameraWGSL+
+		render3d.DepthLayerWGSL+"\n"+
 		render3d.LightWGSL+"\n"+
 		localLightsWGSL+"\n"+
 		render3d.FogWGSL+"\n"+
@@ -334,6 +335,7 @@ struct PBRDrawUniform {
 	visibility: vec4<u32>,
 	uv_transform: vec4<f32>,
 	ext_params: vec4<f32>,
+	draw_ext: vec4<f32>,
 }
 
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
@@ -2324,6 +2326,7 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 			rm.AlphaMode = m.AlphaMode
 			rm.AlphaCutoff = sanitizeAlphaCutoff(m.AlphaCutoff)
 			rm.DoubleSided = m.DoubleSided
+			rm.DepthLayer = render3d.ClampDepthLayer(m.DepthLayer)
 			if m.AlphaHash && m.AlphaMode != render3d.AlphaBlend {
 				rm.Features.AlphaHash = &render3d.AlphaHashFeature{}
 			}
@@ -2466,7 +2469,7 @@ func clampNonNegF32(v float32) float32 {
 	return v
 }
 
-// syncLightmapMaterial keeps a lightmapped part's GPU material in sync with pr.part.Material so animated surface properties (base color, opacity, metallic, roughness, emissive, alpha mode) draw the same on lightmapped parts as on unbaked ones. On the first divergence from the handle's shared GPUMaterial, the part forks a private GPUMaterial owned by its handle so siblings sharing MaterialID stay untouched.
+// syncLightmapMaterial keeps a lightmapped part's GPU material in sync with pr.part.Material so animated surface properties (base color, opacity, metallic, roughness, emissive, alpha mode, depth layer) draw the same on lightmapped parts as on unbaked ones. On the first divergence from the handle's shared GPUMaterial, the part forks a private GPUMaterial owned by its handle so siblings sharing MaterialID stay untouched.
 func (r *Renderer) syncLightmapMaterial(id uint64, pr *partRecord) error {
 	if pr.lmMat == nil {
 		return nil
@@ -2487,13 +2490,15 @@ func (r *Renderer) syncLightmapMaterial(id uint64, pr *partRecord) error {
 		clampNonNegF32(m.Emissive.Z),
 	}
 	alphaCutoff := clampUnitF32(m.AlphaCutoff)
+	depthLayer := render3d.ClampDepthLayer(m.DepthLayer)
 	if cur.BaseColorFactor == baseColor &&
 		cur.MetallicFactor == metallic &&
 		cur.RoughnessFactor == roughness &&
 		cur.EmissiveFactor == emissive &&
 		cur.AlphaMode == m.AlphaMode &&
 		cur.AlphaCutoff == alphaCutoff &&
-		cur.DoubleSided == m.DoubleSided {
+		cur.DoubleSided == m.DoubleSided &&
+		cur.DepthLayer == depthLayer {
 		return nil
 	}
 	next := cur
@@ -2504,6 +2509,7 @@ func (r *Renderer) syncLightmapMaterial(id uint64, pr *partRecord) error {
 	next.AlphaMode = m.AlphaMode
 	next.AlphaCutoff = alphaCutoff
 	next.DoubleSided = m.DoubleSided
+	next.DepthLayer = depthLayer
 	if pr.lmMatOwn {
 		return pr.lmMat.Update(r.dev, next)
 	}
@@ -4368,16 +4374,33 @@ func ObjectIDColor(id string) core.Color {
 // drawOcclusionStrengthOffset is the byte offset of visibility.w in the PBRDrawUniform block, which render3d leaves zero and the scenemodel shaders read as the f32 bits of the occlusion strength.
 const drawOcclusionStrengthOffset = 188
 
-// encodeDrawUniform encodes u into dst as PBRDrawUniform.Encode does, with m's occlusion strength in visibility.w: 0 when m has no OcclusionTexture, so the shader's occlusion factor is exactly 1.
+// drawExtOffset is the byte offset of draw_ext, the vec4 Renderer appends to render3d's PBRDrawUniform block in every part's draw buffer: x holds the part's clamped Material.DepthLayer, which the vertex stages pass to render3d's apply_depth_layer, and y, z and w are 0. A transmissive part's trans_params and volume_attenuation follow it (sceneTransDrawUniformSize), so every pipeline that binds a part's draw buffer finds the layer at the same offset.
+const drawExtOffset = render3d.PBRDrawUniformSize
+
+// sceneDrawUniformSize is the size of a part's draw buffer and of the scenemodel shaders' PBRDrawUniform: render3d's PBRDrawUniform block followed by draw_ext.
+const sceneDrawUniformSize = drawExtOffset + 16
+
+// encodeDrawUniform encodes u into dst[:sceneDrawUniformSize] as PBRDrawUniform.Encode does, with m's occlusion strength in visibility.w (0 when m has no OcclusionTexture, so the shader's occlusion factor is exactly 1) and draw_ext holding m's depth layer.
 func encodeDrawUniform(u *render3d.PBRDrawUniform, m *Material, dst []byte) []byte {
-	out := u.Encode(dst)
+	out := dst[:sceneDrawUniformSize]
+	u.Encode(out)
 	var strength float32
 	if m.OcclusionTexture != nil && !math.IsNaN(float64(m.OcclusionStrength)) {
 		strength = min(max(m.OcclusionStrength, 0), 1)
 	}
 	binary.LittleEndian.PutUint32(out[drawOcclusionStrengthOffset:], math.Float32bits(strength))
+	putDrawExt(out, render3d.ClampDepthLayer(m.DepthLayer))
 	return out
 }
+
+// putDrawExt writes draw_ext into the encoded draw uniform dst: the depth layer in x and zeros in y, z and w.
+func putDrawExt(dst []byte, depthLayer float32) {
+	binary.LittleEndian.PutUint32(dst[drawExtOffset:], math.Float32bits(depthLayer))
+	binary.LittleEndian.PutUint32(dst[drawExtOffset+4:], 0)
+	binary.LittleEndian.PutUint32(dst[drawExtOffset+8:], 0)
+	binary.LittleEndian.PutUint32(dst[drawExtOffset+12:], 0)
+}
+
 func (r *Renderer) internObjectName(name string) uint64 {
 	if r.objByName == nil {
 		r.objByName = make(map[string]uint64)

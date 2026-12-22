@@ -228,7 +228,7 @@ func TestRedChannelMatchesNRGBAModel(t *testing.T) {
 func TestEncodeDrawUniformClampsOcclusionStrength(t *testing.T) {
 	tex := &Texture{Name: "occ"}
 	u := render3d.PBRDrawUniform{ObjectID: 0x123456}
-	var dst [render3d.PBRDrawUniformSize]byte
+	var dst [sceneDrawUniformSize]byte
 	for _, tc := range []struct {
 		name string
 		mat  Material

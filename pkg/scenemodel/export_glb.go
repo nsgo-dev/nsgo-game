@@ -339,6 +339,12 @@ type exportGLTFMaterial struct {
 	AlphaCutoff          *float32                        `json:"alphaCutoff,omitempty"`
 	DoubleSided          bool                            `json:"doubleSided,omitempty"`
 	Extensions           map[string]any                  `json:"extensions,omitempty"`
+	Extras               *exportGLTFMaterialExtras       `json:"extras,omitempty"`
+}
+
+// exportGLTFMaterialExtras is a material's extras object: depthLayer is the Material.DepthLayer that gltf.Material.DepthLayer and render3d read back.
+type exportGLTFMaterialExtras struct {
+	DepthLayer float32 `json:"depthLayer"`
 }
 
 type exportGLTFPrimitive struct {
@@ -3320,6 +3326,9 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			RoughnessFactor: cleanFloat32(m.Roughness),
 		},
 		DoubleSided: m.DoubleSided,
+	}
+	if layer := render3d.ClampDepthLayer(m.DepthLayer); layer != 0 {
+		gm.Extras = &exportGLTFMaterialExtras{DepthLayer: layer}
 	}
 
 	em := [3]float32{cleanFloat32(m.Emissive.X), cleanFloat32(m.Emissive.Y), cleanFloat32(m.Emissive.Z)}

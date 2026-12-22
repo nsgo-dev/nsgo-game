@@ -133,9 +133,9 @@ func (r *Renderer) setupHandleFurs(slot uint32, furs []*Fur) error {
 		}
 		drawBuf, err := dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.fur.draw.%d.%d", r.label, slot, fi),
-			Size:     render3d.PBRDrawUniformSize,
+			Size:     sceneDrawUniformSize,
 			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Data:     r.drawScratch[:render3d.PBRDrawUniformSize],
+			Data:     r.drawScratch[:sceneDrawUniformSize],
 			Retained: retained,
 		})
 		if err != nil {
@@ -170,7 +170,7 @@ func (r *Renderer) setupHandleFurs(slot uint32, furs []*Fur) error {
 			_ = gm.Close()
 			return rollback(fmt.Errorf("scenemodel: object %q fur draw bind group: %w", f.Object, err))
 		}
-		r.residentBufferBytes += gm.ByteSize() + render3d.PBRDrawUniformSize + render3d.ProbeIBLUniformSize
+		r.residentBufferBytes += gm.ByteSize() + sceneDrawUniformSize + render3d.ProbeIBLUniformSize
 		r.residentTextureBytes += gradTex.ByteSize()
 
 		he.furs = append(he.furs, gpuFur{
@@ -193,8 +193,8 @@ func (r *Renderer) releaseHandleFurs(he *handleEntry) {
 			gf.draw.group = nil
 		}
 		if gf.draw.drawBuf != nil {
-			if r.residentBufferBytes >= render3d.PBRDrawUniformSize {
-				r.residentBufferBytes -= render3d.PBRDrawUniformSize
+			if r.residentBufferBytes >= sceneDrawUniformSize {
+				r.residentBufferBytes -= sceneDrawUniformSize
 			}
 			_ = gf.draw.drawBuf.Close()
 			gf.draw.drawBuf = nil
@@ -365,7 +365,9 @@ func (r *Renderer) prepareFurs(cam *scene3d.Camera, layerMask uint32, probeSet r
 			u.Fade = fade
 			u.InvertDither = fadeInverted
 			u.ObjectID = objectIDHash(f.Object)
-			drawEncoded := u.Encode(r.drawScratch[:])
+			drawEncoded := r.drawScratch[:sceneDrawUniformSize]
+			u.Encode(drawEncoded)
+			putDrawExt(drawEncoded, 0)
 			r.tagDecalOwner(drawEncoded, f.Object, he.isBase)
 			if writeGPU {
 				r.dev.WriteBuffer(gf.draw.drawBuf, 0, drawEncoded)
