@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -162,6 +163,9 @@ type PostContext struct {
 	Timer *GPUTimer
 	// Capture is the optional frame capture attached to the composer.
 	Capture *FrameCapture
+
+	// intermediate reports that DstColor is a composer ping-pong or history target rather than the frame's destination.
+	intermediate bool
 }
 
 // PostPass is one composable stage executed by [PostComposer].
@@ -2119,6 +2123,10 @@ func (a *ToneMapPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) erro
 	if ctx.LinearOutput {
 		opts.LinearOutput = true
 	}
+	if ctx.intermediate && opts.Normalized().OutputColorSpace == ColorSpaceAuto && ResolveOutputColorSpace(opts, ctx.Device, ctx.OutputFormat).IsHDR() {
+		// Display-referred passes read this intermediate, so tone-map to SDR sRGB; PostComposer encodes the final write for the HDR destination.
+		opts.OutputColorSpace = ColorSpaceSRGB
+	}
 	err := a.pass.drawRegionToFormat(pass, ctx.Device, ctx.SrcColor, opts, fullToneMapRegion, ctx.OutputFormat, true)
 	pass.End()
 	return err
@@ -2222,6 +2230,7 @@ type PostFrameInputs struct {
 type composerBlitPipe struct {
 	format       gpu.TextureFormat
 	srgbToLinear bool
+	encode       bool
 	pipe         *gpu.Pipeline
 	trackID      uint64
 }
@@ -2243,6 +2252,8 @@ type composerRetired struct {
 const composerBlitWGSL = `
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
 @group(0) @binding(1) var src_samp: sampler;
+// x = HDR encode mode (0 scRGB, 1 HDR10 PQ, 2 HDR10 HLG), y = Rec.2020 scale before the PQ/HLG OETF, z = power-law display gamma (0 selects the sRGB EOTF), w = 1 when the source holds display-encoded values to linearize.
+@group(0) @binding(2) var<uniform> encode_params: vec4<f32>;
 
 struct BlitOut {
 	@builtin(position) pos: vec4<f32>,
@@ -2296,6 +2307,69 @@ fn fs_blit_srgb_to_linear(in: BlitOut) -> @location(0) vec4<f32> {
 		blit_srgb_to_linear(c.b),
 	);
 	return vec4<f32>(lin, 0.0);
+}
+
+fn blit_decode_display(x: f32) -> f32 {
+	let c = clamp(x, 0.0, 1.0);
+	if (encode_params.w < 0.5) {
+		return c;
+	}
+	if (encode_params.z > 0.0) {
+		if (c <= 0.0) {
+			return 0.0;
+		}
+		return pow(c, encode_params.z);
+	}
+	return blit_srgb_to_linear(c);
+}
+
+fn blit_linear_srgb_to_rec2020(rgb: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		0.62740390 * rgb.x + 0.32928304 * rgb.y + 0.04331307 * rgb.z,
+		0.06909729 * rgb.x + 0.91954040 * rgb.y + 0.01136232 * rgb.z,
+		0.01639144 * rgb.x + 0.08801331 * rgb.y + 0.89559525 * rgb.z,
+	);
+}
+
+fn blit_linear_to_pq(x: f32) -> f32 {
+	let c = clamp(x, 0.0, 1.0);
+	if (c <= 0.0) {
+		return 0.0;
+	}
+	let ym1 = pow(c, 0.1593017578125);
+	let num = 0.8359375 + 18.8515625 * ym1;
+	let den = 1.0 + 18.6875 * ym1;
+	return clamp(pow(num / den, 78.84375), 0.0, 1.0);
+}
+
+fn blit_linear_to_hlg(x: f32) -> f32 {
+	let c = clamp(x, 0.0, 1.0);
+	if (c <= 0.0) {
+		return 0.0;
+	}
+	if (c <= 0.083333336) {
+		return clamp(sqrt(3.0 * c), 0.0, 1.0);
+	}
+	return clamp(0.17883277 * log(max(12.0 * c - 0.28466892, 0.000001)) + 0.55991073, 0.0, 1.0);
+}
+
+// fs_blit_encode re-encodes display-referred SDR post output for an HDR destination, matching the scRGB, PQ and HLG branches of [ToneMapWGSL] for tone-mapped values in [0, 1].
+@fragment
+fn fs_blit_encode(in: BlitOut) -> @location(0) vec4<f32> {
+	let c = textureSampleLevel(src_tex, src_samp, in.uv, 0.0);
+	let lin = vec3<f32>(
+		blit_decode_display(c.r),
+		blit_decode_display(c.g),
+		blit_decode_display(c.b),
+	);
+	if (encode_params.x < 0.5) {
+		return vec4<f32>(lin, c.a);
+	}
+	let r2020 = clamp(blit_linear_srgb_to_rec2020(lin) * encode_params.y, vec3<f32>(0.0), vec3<f32>(1.0));
+	if (encode_params.x < 1.5) {
+		return vec4<f32>(blit_linear_to_pq(r2020.x), blit_linear_to_pq(r2020.y), blit_linear_to_pq(r2020.z), c.a);
+	}
+	return vec4<f32>(blit_linear_to_hlg(r2020.x), blit_linear_to_hlg(r2020.y), blit_linear_to_hlg(r2020.z), c.a);
 }
 `
 
@@ -2352,6 +2426,14 @@ type PostComposer struct {
 	blitLayout *gpu.BindGroupLayout
 	blitPipes  []composerBlitPipe
 	blitBGs    []composerBlitBG
+	// blitParams holds the fs_blit_encode parameters; every blit bind group binds it so encode and plain blits share one layout.
+	blitParams      *gpu.Buffer
+	blitParamsTrack uint64
+
+	// encodeCS is the HDR space this frame's SDR post output must be encoded to on its way into the destination ([ColorSpaceAuto] when none), and encodeOpts are the normalized tone-map options that chose it.
+	encodeCS   ColorSpace
+	encodeOpts ToneMapOptions
+	encodeBuf  [16]byte
 
 	retired      []composerRetired
 	frameStarted bool
@@ -2892,7 +2974,7 @@ func (c *PostComposer) ensureHistoryTargets(dev *gpu.Device, format gpu.TextureF
 	return nil
 }
 
-func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFormat, srgbToLinear bool) (*gpu.Pipeline, error) {
+func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFormat, srgbToLinear, encode bool) (*gpu.Pipeline, error) {
 	var err error
 	if c.blitMod == nil {
 		if c.blitMod, err = compileCachedWGSL(composerBlitWGSL); err != nil {
@@ -2914,6 +2996,26 @@ func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFo
 			return nil, err
 		}
 	}
+	if !c.blitParams.Valid() {
+		postRunInScope(c.baseScope, func() {
+			c.blitParams, err = dev.CreateBuffer(c.baseScope, gpu.BufferDesc{
+				Label:    c.label + ".blit.params",
+				Size:     uint64(len(c.encodeBuf)),
+				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+				Retained: c.retained,
+			})
+			if err == nil {
+				c.blitParamsTrack = trackGPUResource(c.baseScope, GPUResource{
+					Label: c.label + ".blit.params",
+					Kind:  GPUResourceBuffer,
+					Bytes: uint64(len(c.encodeBuf)),
+				})
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	if !c.blitLayout.Valid() {
 		postRunInScope(c.baseScope, func() {
 			c.blitLayout, err = dev.CreateBindGroupLayoutDesc(c.baseScope, gpu.BindGroupLayoutDesc{
@@ -2921,6 +3023,7 @@ func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFo
 				Entries: []gpu.BindGroupLayoutEntry{
 					{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 					{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+					{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 				},
 			})
 		})
@@ -2932,13 +3035,17 @@ func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFo
 		dstFmt = c.outputFormat
 	}
 	for i := range c.blitPipes {
-		if c.blitPipes[i].format == dstFmt && c.blitPipes[i].srgbToLinear == srgbToLinear && c.blitPipes[i].pipe.Valid() {
+		if c.blitPipes[i].format == dstFmt && c.blitPipes[i].srgbToLinear == srgbToLinear && c.blitPipes[i].encode == encode && c.blitPipes[i].pipe.Valid() {
 			return c.blitPipes[i].pipe, nil
 		}
 	}
 	fragEntry := "fs_blit"
 	pipeLabel := c.label + ".blit." + dstFmt.String()
-	if srgbToLinear {
+	switch {
+	case encode:
+		fragEntry = "fs_blit_encode"
+		pipeLabel += ".hdrencode"
+	case srgbToLinear:
 		fragEntry = "fs_blit_srgb_to_linear"
 		pipeLabel += ".srgb2lin"
 	}
@@ -2965,13 +3072,13 @@ func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFo
 		return nil, err
 	}
 	for i := range c.blitPipes {
-		if c.blitPipes[i].format == dstFmt && c.blitPipes[i].srgbToLinear == srgbToLinear {
+		if c.blitPipes[i].format == dstFmt && c.blitPipes[i].srgbToLinear == srgbToLinear && c.blitPipes[i].encode == encode {
 			untrackGPUResource(c.blitPipes[i].trackID)
-			c.blitPipes[i] = composerBlitPipe{format: dstFmt, srgbToLinear: srgbToLinear, pipe: pipe, trackID: trackID}
+			c.blitPipes[i] = composerBlitPipe{format: dstFmt, srgbToLinear: srgbToLinear, encode: encode, pipe: pipe, trackID: trackID}
 			return pipe, nil
 		}
 	}
-	c.blitPipes = append(c.blitPipes, composerBlitPipe{format: dstFmt, srgbToLinear: srgbToLinear, pipe: pipe, trackID: trackID})
+	c.blitPipes = append(c.blitPipes, composerBlitPipe{format: dstFmt, srgbToLinear: srgbToLinear, encode: encode, pipe: pipe, trackID: trackID})
 	return pipe, nil
 }
 
@@ -2994,6 +3101,7 @@ func (c *PostComposer) blitBindGroupFor(dev *gpu.Device, src *gpu.Texture) (*gpu
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Texture: src},
 				{Binding: 1, Sampler: c.blitSamp},
+				{Binding: 2, Buffer: c.blitParams},
 			},
 		})
 	})
@@ -3013,14 +3121,26 @@ func (c *PostComposer) blitBindGroupFor(dev *gpu.Device, src *gpu.Texture) (*gpu
 }
 
 func (c *PostComposer) blit(dev *gpu.Device, rec RenderPassRecorder, label string, src, dst *gpu.Texture, dstFmt gpu.TextureFormat) error {
+	return c.blitWith(dev, rec, label, src, dst, dstFmt, false)
+}
+
+// blitToDst copies the frame's final post output into the destination, encoding it for [PostComposer.encodeCS] when display-referred passes followed the tone map on an HDR destination.
+func (c *PostComposer) blitToDst(dev *gpu.Device, rec RenderPassRecorder, label string, src, dst *gpu.Texture, dstFmt gpu.TextureFormat) error {
+	return c.blitWith(dev, rec, label, src, dst, dstFmt, c.encodeCS.IsHDR())
+}
+
+func (c *PostComposer) blitWith(dev *gpu.Device, rec RenderPassRecorder, label string, src, dst *gpu.Texture, dstFmt gpu.TextureFormat, encode bool) error {
 	if dstFmt == gpu.FormatUndefined {
 		dstFmt = c.outputFormat
 	}
 	srcFmt := src.Desc().Format
 	srgbToLinear := !srcFmt.IsSRGB() && !srcFmt.IsFloat() && dstFmt.IsSRGB()
-	pipe, err := c.ensureBlitResources(dev, dstFmt, srgbToLinear)
+	pipe, err := c.ensureBlitResources(dev, dstFmt, srgbToLinear, encode)
 	if err != nil {
 		return err
+	}
+	if encode {
+		c.writeEncodeParams(dev, srcFmt)
 	}
 	bg, err := c.blitBindGroupFor(dev, src)
 	if err != nil {
@@ -3043,6 +3163,60 @@ func (c *PostComposer) blit(dev *gpu.Device, rec RenderPassRecorder, label strin
 	pass.Draw(3, 0)
 	pass.End()
 	return nil
+}
+
+func (c *PostComposer) writeEncodeParams(dev *gpu.Device, srcFmt gpu.TextureFormat) {
+	n := c.encodeOpts
+	var mode, scale float32
+	switch c.encodeCS {
+	case ColorSpaceHDR10PQ:
+		mode, scale = 1, n.PaperWhiteNits/pqMaxLuminanceNits
+	case ColorSpaceHDR10HLG:
+		peakRatio := n.MaxLuminanceNits / n.PaperWhiteNits
+		if !(peakRatio >= 1.0) || isInf32(peakRatio) {
+			peakRatio = 1.0
+		}
+		mode, scale = 2, 1.0/peakRatio
+	}
+	var decode float32
+	if !srcFmt.IsSRGB() {
+		decode = 1
+	}
+	binary.LittleEndian.PutUint32(c.encodeBuf[0:], math.Float32bits(mode))
+	binary.LittleEndian.PutUint32(c.encodeBuf[4:], math.Float32bits(scale))
+	binary.LittleEndian.PutUint32(c.encodeBuf[8:], math.Float32bits(n.Gamma))
+	binary.LittleEndian.PutUint32(c.encodeBuf[12:], math.Float32bits(decode))
+	dev.WriteBuffer(c.blitParams, 0, c.encodeBuf[:])
+}
+
+// resolveFrameEncode decides whether this frame's SDR post output needs HDR encoding on its way into the destination: an enabled [ToneMapPostPass] resolves [ColorSpaceAuto] to an HDR space for finalFmt, and the chain ends display-referred. [ToneMapPostPass] then tone-maps intermediates to SDR sRGB so FXAA, lens and custom passes see display-encoded values, and only the final write carries the HDR encoding (#4282).
+func (c *PostComposer) resolveFrameEncode(dev *gpu.Device, inputs PostFrameInputs, finalFmt gpu.TextureFormat, finalSpace PostColorSpace) {
+	c.encodeCS = ColorSpaceAuto
+	c.encodeOpts = ToneMapOptions{}
+	if finalSpace != PostColorSpaceLDR {
+		return
+	}
+	var tm *ToneMapPostPass
+	for i := range c.active {
+		if p, ok := c.active[i].pass.(*ToneMapPostPass); ok {
+			tm = p
+		}
+	}
+	if tm == nil {
+		return
+	}
+	opts := tm.opts
+	if inputs.LinearOutput {
+		opts.LinearOutput = true
+	}
+	n := opts.Normalized()
+	if n.OutputColorSpace != ColorSpaceAuto {
+		return
+	}
+	if cs := resolveColorSpaceForTarget(n, dev.SurfaceColorSpace(), finalFmt); cs.IsHDR() {
+		c.encodeCS = cs
+		c.encodeOpts = n
+	}
 }
 
 // Apply is a convenience wrapper around [PostComposer.Execute] for callers supplying
@@ -3179,6 +3353,8 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 		}
 	}
 
+	c.resolveFrameEncode(dev, inputs, finalFmt, finalSpace)
+
 	// Lazily allocate previous-frame history ONLY if an enabled pass requests PostInputPrevColor.
 	needHistory := reqMask&PostInputPrevColor != 0
 	var prevTex *gpu.Texture
@@ -3250,6 +3426,8 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 	// blit to inputs.DstColor after trailing read-only passes finish.
 	needsTrailingSampleable := hasTrailingReadOnly && !redirectFinalToHistory && !dstSampleable
 	var deferFinalBlit bool
+	// preEncode is the display-referred texture blitToDst encoded into the destination, which history must copy instead of the HDR-encoded destination.
+	var preEncode *gpu.Texture
 
 	for i := range c.active {
 		entry := c.active[i]
@@ -3275,10 +3453,22 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 			needsBlit bool
 		)
 		if isLast && !needsTrailingSampleable {
-			if redirectFinalToHistory {
+			_, isToneMap := p.(*ToneMapPostPass)
+			switch {
+			case redirectFinalToHistory:
 				target = c.historyRT[nextHistIdx].Color
 				targetFmt = c.historyFormat
-			} else {
+			case c.encodeCS.IsHDR() && !isToneMap:
+				// Display-referred output bound for an HDR destination: render into an LDR ping target so blitToDst can encode it.
+				slot := c.pickPingSlot(false, cur)
+				rt, err := c.ensurePingTarget(dev, false, slot)
+				if err != nil {
+					return err
+				}
+				target = rt.Color
+				targetFmt = rt.Color.Desc().Format
+				needsBlit = true
+			default:
 				target = inputs.DstColor
 				targetFmt = finalFmt
 			}
@@ -3330,16 +3520,18 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 			return err
 		}
 		if needsBlit {
-			blitDst := inputs.DstColor
-			blitFmt := finalFmt
 			if redirectFinalToHistory {
-				blitDst = c.historyRT[nextHistIdx].Color
-				blitFmt = c.historyFormat
+				if err := c.blit(dev, rec, c.finalBlitLbl, target, c.historyRT[nextHistIdx].Color, c.historyFormat); err != nil {
+					return err
+				}
+				cur = c.historyRT[nextHistIdx].Color
+			} else {
+				if err := c.blitToDst(dev, rec, c.finalBlitLbl, target, inputs.DstColor, finalFmt); err != nil {
+					return err
+				}
+				preEncode = target
+				cur = inputs.DstColor
 			}
-			if err := c.blit(dev, rec, c.finalBlitLbl, target, blitDst, blitFmt); err != nil {
-				return err
-			}
-			cur = blitDst
 		} else {
 			cur = target
 		}
@@ -3347,19 +3539,23 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 	}
 
 	if deferFinalBlit {
-		if err := c.blit(dev, rec, c.finalBlitLbl, cur, inputs.DstColor, finalFmt); err != nil {
+		if err := c.blitToDst(dev, rec, c.finalBlitLbl, cur, inputs.DstColor, finalFmt); err != nil {
 			return err
 		}
 	}
 
 	if needHistory {
 		if redirectFinalToHistory {
-			if err := c.blit(dev, rec, c.histPresLbl, c.historyRT[nextHistIdx].Color, inputs.DstColor, finalFmt); err != nil {
+			if err := c.blitToDst(dev, rec, c.histPresLbl, c.historyRT[nextHistIdx].Color, inputs.DstColor, finalFmt); err != nil {
 				return err
 			}
 		} else {
 			// Copy final output into historyRT[nextHistIdx] for the next frame.
-			if err := c.blit(dev, rec, c.histCopyLbl, inputs.DstColor, c.historyRT[nextHistIdx].Color, c.historyFormat); err != nil {
+			histSrc := inputs.DstColor
+			if preEncode != nil && c.encodeCS.IsHDR() {
+				histSrc = preEncode
+			}
+			if err := c.blit(dev, rec, c.histCopyLbl, histSrc, c.historyRT[nextHistIdx].Color, c.historyFormat); err != nil {
 				return err
 			}
 		}
@@ -3439,6 +3635,7 @@ func (c *PostComposer) runPass(
 		FrameIndex:   frameIdx,
 		Timer:        c.gpuTimer,
 		Capture:      c.capture,
+		intermediate: dst != inputs.DstColor,
 	}
 	c.ctx.Camera.DeltaTime = dt
 	c.ctx.Camera.FrameIndex = frameIdx
@@ -3546,6 +3743,12 @@ func (c *PostComposer) Close() error {
 		}
 	}
 	c.blitPipes = nil
+	untrackGPUResource(c.blitParamsTrack)
+	c.blitParamsTrack = 0
+	if c.blitParams != nil {
+		err = errors.Join(err, c.blitParams.Close())
+		c.blitParams = nil
+	}
 	if c.blitLayout != nil {
 		err = errors.Join(err, c.blitLayout.Close())
 		c.blitLayout = nil
