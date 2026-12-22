@@ -106,6 +106,32 @@ func (m MultiMesh) Count() int {
 	return len(m.Transforms)
 }
 
+// WorldBounds appends the world-space [math3d.AABB] for each visible instance in
+// m (transformed from m.Mesh.Bounds() by m.Transforms[:m.Count()]) to dst and
+// returns the extended slice. Returns dst unchanged when m.Mesh is nil or
+// m.Count() == 0.
+func (m MultiMesh) WorldBounds(dst []math3d.AABB) []math3d.AABB {
+	n := m.Count()
+	if m.Mesh == nil || n == 0 {
+		return dst
+	}
+	local := m.Mesh.Bounds()
+	for i := range n {
+		dst = append(dst, local.Transform(m.Transforms[i]))
+	}
+	return dst
+}
+
+// DrawCulled binds m.Mesh and the GPU-compacted instance buffer and indirect
+// arguments produced by [GPUCuller.CullMultiMesh] (or [GPUCuller.CullInstances])
+// and submits an indirect instanced draw on pass.
+func (m MultiMesh) DrawCulled(pass *gpu.RenderPass, culled GPUCullResult) error {
+	if m.Mesh == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: MultiMesh has nil Mesh"}
+	}
+	return culled.DrawMesh(pass, m.Mesh)
+}
+
 // AppendInstanceData appends deterministic little-endian instance records to dst.
 func AppendInstanceData(dst []byte, transforms []math3d.Mat4, colors []core.Color, custom []math3d.Vec4) []byte {
 	start := len(dst)
