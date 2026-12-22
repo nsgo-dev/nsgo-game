@@ -281,8 +281,21 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 		lo := doc.LayerOverrides[name]
 		lo.applyTo(&out.Layers[li])
 		resolved := &out.Layers[li]
-		if err := validateLayerCameraControls([]string{"layerOverrides", name}, fmt.Sprintf("layerOverrides %q", name), resolved.LimitBeginX, resolved.LimitBeginY, resolved.LimitEndX, resolved.LimitEndY, resolved.FollowViewportScale); err != nil {
-			return nil, err
+		lp := []string{"layerOverrides", name}
+		where := fmt.Sprintf("layerOverrides %q", name)
+		if resolved.LimitBeginX != nil && resolved.LimitEndX != nil && *resolved.LimitBeginX > *resolved.LimitEndX {
+			field := "limitEndX"
+			if lo.LimitBeginX != nil && lo.LimitEndX == nil {
+				field = "limitBeginX"
+			}
+			return nil, fieldErr(at(lp, field), "sceneformat: %s limitBeginX (%v) must be <= limitEndX (%v)", where, *resolved.LimitBeginX, *resolved.LimitEndX)
+		}
+		if resolved.LimitBeginY != nil && resolved.LimitEndY != nil && *resolved.LimitBeginY > *resolved.LimitEndY {
+			field := "limitEndY"
+			if lo.LimitBeginY != nil && lo.LimitEndY == nil {
+				field = "limitBeginY"
+			}
+			return nil, fieldErr(at(lp, field), "sceneformat: %s limitBeginY (%v) must be <= limitEndY (%v)", where, *resolved.LimitBeginY, *resolved.LimitEndY)
 		}
 	}
 	if len(doc.Overrides) > 0 {

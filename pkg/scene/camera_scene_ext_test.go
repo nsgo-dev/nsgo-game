@@ -1219,3 +1219,169 @@ func TestFollowViewportSpaceScreenDrawAndHitTest(t *testing.T) {
 		t.Fatalf("BackBufferCopy FollowViewport pixel (70,70) = %+v, want red", px)
 	}
 }
+
+func TestLayerCompositingFiltersUnsizedCamPixelSnapAndLitRangeRegressions(t *testing.T) {
+	red := core.RGB(0xff0000)
+	green := core.RGB(0x00ff00)
+	bg := core.RGB(0x000000)
+
+	// 1. Layer.Filters, Layer.Isolate, and Layer.CacheAsTexture with FollowViewport /
+	// IgnoreCameraZoom / IgnoreCameraRotation / LimitBegin-End, including an unsized camera
+	// exercising cameraAffine(&pcam) in filter.go.
+	t.Run("filters_isolate_cache_and_unsized_cam", func(t *testing.T) {
+		box := scene.NewDrawable(func(d *core.Drawing) {
+			d.SetFillColor(red).FillRect(44, 24, 12, 12)
+		})
+		box.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 44, Y: 24}, Size: core.Size{Width: 12, Height: 12}})
+
+		// Sized camera: cam=(40, 20), Zoom=2, FollowViewportScale=0.5 -> effZoom=1, box centered at (50,30) -> view (60,60).
+		cam := &tilemap.Camera{X: 40, Y: 20, Zoom: 2, Width: 100, Height: 100}
+		for _, mode := range []string{"filters", "isolate", "cache"} {
+			l := scene.NewLayer("fv-"+mode, scene.SpaceScreen, 0)
+			l.FollowViewport = true
+			l.FollowViewportScale = 0.5
+			l.LimitBeginX = f32Ptr(0)
+			l.LimitEndX = f32Ptr(40)
+			l.AddDrawable(box)
+			switch mode {
+			case "filters":
+				cm := sprite.IdentityColorMatrix()
+				cm[6] = 0.5 // non-identity green scale so ColorMatrixFilter is genuinely active while keeping red intact
+				l.Filters = sprite.NewFilterStack(&sprite.ColorMatrixFilter{Matrix: cm})
+			case "isolate":
+				l.Isolate = true
+			case "cache":
+				l.CacheAsTexture = true
+			}
+			sc := scene.NewScene(cam)
+			sc.AddLayer(l)
+
+			d := core.NewDrawing(nil)
+			sc.Draw(d)
+			img := renderTransitionDrawing(t, d, 100, 100)
+			if px := img.RGBAAt(60, 60); px.R < 200 {
+				t.Fatalf("%s FollowViewport pixel (60,60) = %+v, want red", mode, px)
+			}
+			if hit, ok := sc.HitTest(core.Point{X: 60, Y: 60}); !ok || hit.Drawable != box {
+				t.Fatalf("%s FollowViewport HitTest(60,60) = %+v, %v; want hit", mode, hit, ok)
+			}
+			l.DisposeFilters()
+			l.ReleaseCache()
+		}
+
+		// Unsized camera (Width=0, Height=0) exercises cameraAffine(&pcam) in filterCaptureBoundsWithProbe.
+		// cam=(0, 0), Zoom=2, IgnoreCameraZoom=true, IgnoreCameraRotation=true, Rotation=pi/4, FollowViewport=true, Scale=1.
+		// With unsized cam, world (50, 30) maps directly to view (50, 30).
+		unsizedCam := &tilemap.Camera{X: 0, Y: 0, Zoom: 2, Rotation: math.Pi / 4, Width: 0, Height: 0}
+		lUnsized := scene.NewLayer("unsized-fv", scene.SpaceScreen, 0)
+		lUnsized.FollowViewport = true
+		lUnsized.IgnoreCameraZoom = true
+		lUnsized.IgnoreCameraRotation = true
+		lUnsized.Isolate = true
+		lUnsized.AddDrawable(box)
+		scU := scene.NewScene(unsizedCam)
+		scU.AddLayer(lUnsized)
+
+		dU := core.NewDrawing(nil)
+		scU.Draw(dU)
+		imgU := renderTransitionDrawing(t, dU, 100, 100)
+		if px := imgU.RGBAAt(50, 30); px.R < 200 {
+			t.Fatalf("unsized FollowViewport Isolate pixel (50,30) = %+v, want red", px)
+		}
+		if hit, ok := scU.HitTest(core.Point{X: 50, Y: 30}); !ok || hit.Drawable != box {
+			t.Fatalf("unsized FollowViewport HitTest(50,30) = %+v, %v; want hit", hit, ok)
+		}
+	})
+
+	// 2. FollowViewport: true on a SpaceWorld layer is ignored and keeps ParallaxX/Y.
+	t.Run("follow_viewport_ignored_on_space_world", func(t *testing.T) {
+		cam := &tilemap.Camera{X: 40, Y: 20, Zoom: 1, Width: 100, Height: 100}
+		box := scene.NewDrawable(func(d *core.Drawing) {
+			d.SetFillColor(red).FillRect(14, 4, 12, 12) // centered at (20, 10)
+		})
+		box.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 14, Y: 4}, Size: core.Size{Width: 12, Height: 12}})
+
+		// ParallaxX=0.5, ParallaxY=0.5 -> pcam=(20, 10) -> box at (20,10) draws at view center (50, 50).
+		// If FollowViewport had taken over, pcam would be (40, 20) and zoom would be 0.25!
+		wLayer := scene.NewParallaxLayer("world", 0, 0.5, 0.5)
+		wLayer.FollowViewport = true
+		wLayer.FollowViewportScale = 0.25
+		wLayer.AddDrawable(box)
+
+		sc := scene.NewScene(cam)
+		sc.AddLayer(wLayer)
+
+		var d core.Drawing
+		sc.Draw(&d)
+		img, err := softraster.RenderRGBA(&d, 100, 100, bg)
+		if err != nil {
+			t.Fatalf("RenderRGBA: %v", err)
+		}
+		if px := img.RGBAAt(50, 50); px.R < 200 {
+			t.Fatalf("SpaceWorld with FollowViewport=true pixel (50,50) = %+v, want red", px)
+		}
+		if hit, ok := sc.HitTest(core.Point{X: 50, Y: 50}); !ok || hit.Drawable != box {
+			t.Fatalf("SpaceWorld with FollowViewport=true HitTest(50,50) = %+v, %v; want hit", hit, ok)
+		}
+	})
+
+	// 3. PixelSnap combined with IgnoreCameraZoom / IgnoreCameraRotation / FollowViewport across Draw and HitTest,
+	// plus Scene.DrawLitRange keeping FollowViewport SpaceScreen layer unlit.
+	t.Run("pixel_snap_and_draw_lit_range", func(t *testing.T) {
+		cam := &tilemap.Camera{X: 20.4, Y: 10.6, Zoom: 2, Rotation: math.Pi / 4, Width: 100, Height: 100, PixelSnap: true}
+
+		worldItem := scene.NewDrawable(func(d *core.Drawing) {
+			d.SetFillColor(green).FillRect(16, 6, 8, 8) // centered at (20, 10)
+		})
+		worldItem.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 16, Y: 6}, Size: core.Size{Width: 8, Height: 8}})
+		worldLayer := scene.NewParallaxLayer("world", 0, 1, 1)
+		worldLayer.IgnoreCameraZoom = true
+		worldLayer.IgnoreCameraRotation = true
+		worldLayer.AddDrawable(worldItem)
+
+		fvItem := scene.NewDrawable(func(d *core.Drawing) {
+			d.SetFillColor(red).FillRect(46, 36, 8, 8) // centered at (50, 40)
+		})
+		fvItem.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 46, Y: 36}, Size: core.Size{Width: 8, Height: 8}})
+		fvLayer := scene.NewLayer("hud-fv", scene.SpaceScreen, 10)
+		fvLayer.FollowViewport = true
+		fvLayer.FollowViewportScale = 0.5
+		fvLayer.IgnoreCameraRotation = true
+		fvLayer.AddDrawable(fvItem)
+
+		sc := scene.NewScene(cam)
+		sc.AddLayer(worldLayer)
+		sc.AddLayer(fvLayer)
+
+		// Verify DrawLitRange lights only the SpaceWorld layer (order 0), never the FollowViewport SpaceScreen layer (order 10).
+		var litOrders []int
+		var d core.Drawing
+		sc.DrawLitRange(&d, true, func(_ *core.Drawing, r scene.LitRange) {
+			litOrders = append(litOrders, r.Layer)
+		})
+		if !reflect.DeepEqual(litOrders, []int{0}) {
+			t.Fatalf("DrawLitRange lit orders = %v, want [0] only", litOrders)
+		}
+
+		img, err := softraster.RenderRGBA(&d, 100, 100, bg)
+		if err != nil {
+			t.Fatalf("RenderRGBA PixelSnap+DrawLitRange: %v", err)
+		}
+		// worldLayer: pcam=(20.4, 10.6), Zoom=1, Rot=0, PixelSnap=true -> T_raw=(29.6, 39.4) -> T_snap=(30, 39).
+		// worldItem centered at (20,10) -> view (50, 49).
+		if px := img.RGBAAt(50, 49); px.G < 200 {
+			t.Fatalf("PixelSnap world pixel (50,49) = %+v, want green", px)
+		}
+		if hit, ok := sc.HitTest(core.Point{X: 50, Y: 49}); !ok || hit.Drawable != worldItem {
+			t.Fatalf("PixelSnap world HitTest(50,49) = %+v, %v; want worldItem", hit, ok)
+		}
+		// fvLayer: pcam=(20.4, 10.6), effZoom=2*0.5=1, Rot=0, PixelSnap=true -> T_snap=(30, 39).
+		// fvItem centered at (50,40) -> view (80, 79).
+		if px := img.RGBAAt(80, 79); px.R < 200 {
+			t.Fatalf("PixelSnap FollowViewport pixel (80,79) = %+v, want red", px)
+		}
+		if hit, ok := sc.HitTest(core.Point{X: 80, Y: 79}); !ok || hit.Drawable != fvItem {
+			t.Fatalf("PixelSnap FollowViewport HitTest(80,79) = %+v, %v; want fvItem", hit, ok)
+		}
+	})
+}

@@ -114,7 +114,7 @@ type Layer struct {
 	RepeatX, RepeatY bool
 	// RepeatWidth and RepeatHeight are the horizontal and vertical repeat periods in layer points when RepeatX / RepeatY are enabled.
 	RepeatWidth, RepeatHeight float32
-	// IgnoreCameraZoom keeps a SpaceWorld (or FollowViewport) layer at scale 1 instead of inheriting Scene.Camera.Zoom.
+	// IgnoreCameraZoom keeps the camera zoom factor at 1 instead of inheriting Scene.Camera.Zoom (on a FollowViewport layer, FollowViewportScale still applies).
 	IgnoreCameraZoom bool
 	// IgnoreCameraRotation keeps a SpaceWorld (or FollowViewport) layer unrotated instead of inheriting Scene.Camera.Rotation and trauma shake roll.
 	IgnoreCameraRotation bool

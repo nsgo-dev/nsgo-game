@@ -56,11 +56,12 @@ func (l *Layer) filterCaptureBounds(cam *tilemap.Camera) (math2d.Rect, bool) {
 // replayable probed drawings for custom Drawables so Layer.drawWithStatsAndTint
 // does not invoke Drawable.Draw twice per frame.
 //
-// For SpaceWorld layers with a sized camera, the viewport [0, cam.Width] x [0, cam.Height]
-// is used so camera pan, zoom, rotation, parallax, repeat, and custom drawables are
-// captured consistently. For SpaceWorld layers with an unsized camera, bounds are
+// For camera-driven layers (SpaceWorld, or SpaceScreen with FollowViewport enabled)
+// with a sized camera, the viewport [0, cam.Width] x [0, cam.Height] is used so
+// camera pan, zoom, rotation, parallax, repeat, and custom drawables are captured
+// consistently. For camera-driven layers with an unsized camera, bounds are
 // transformed by the exact parallax camera + layer rotation/scale transform. For
-// SpaceScreen layers or layers without a camera, bounds use the layer's TRS transform.
+// fixed SpaceScreen layers or layers without a camera, bounds use the layer's TRS transform.
 func (l *Layer) filterCaptureBoundsWithProbe(cam *tilemap.Camera) (math2d.Rect, []probedDrawable, bool) {
 	if l == nil {
 		return math2d.Rect{}, nil, false

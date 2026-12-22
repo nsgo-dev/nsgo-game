@@ -245,15 +245,15 @@ func (c *Camera) ZoomAt(viewPoint core.Point, newZoom float32) {
 		return
 	}
 	anchorX, anchorY := c.anchorPoint(viewPoint)
-	c.Zoom = newZoom
 	dx, dy := c.viewOffset(viewPoint, float64(newZoom))
-	nx := anchorX - dx
-	ny := anchorY - dy
-	if !isFinite64(nx) || !isFinite64(ny) {
+	nx32 := float32(anchorX - dx)
+	ny32 := float32(anchorY - dy)
+	if !isFinite32(nx32) || !isFinite32(ny32) {
 		return
 	}
-	c.X = float32(nx)
-	c.Y = float32(ny)
+	c.Zoom = newZoom
+	c.X = nx32
+	c.Y = ny32
 	if c.Bounds != nil {
 		c.Clamp()
 	}

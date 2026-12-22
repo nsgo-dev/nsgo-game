@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -726,13 +727,20 @@ layerOverrides:
 		t.Fatalf("resolved hud = %+v", resolved.Layers[1])
 	}
 
-	// Override producing inverted limits (base limitEndX=100, override limitBeginX=150) is refused by Resolve.
+	// Override producing inverted limits (base limitEndX=100, override limitBeginX=150) is refused by Resolve
+	// with the FieldError pointing at the child override's field (limitBeginX, not limitEndX).
 	badOv, err := sceneformat.Parse([]byte("version: 4\ninherits: base.yaml\nlayerOverrides:\n  sky:\n    limitBeginX: 150\n"))
 	if err != nil {
 		t.Fatalf("Parse badOv: %v", err)
 	}
 	if _, err := sceneformat.Resolve(badOv, scenes); err == nil {
 		t.Fatal("Resolve with inverted limit override succeeded, want error")
+	} else {
+		var fe *sceneformat.FieldError
+		wantPath := []string{"layerOverrides", "sky", "limitBeginX"}
+		if !errors.As(err, &fe) || !slices.Equal(fe.Path, wantPath) {
+			t.Fatalf("Resolve inverted limitBeginX FieldError = %v (path=%v), want path %v", err, fe, wantPath)
+		}
 	}
 
 	// Direct edit on extended base layer is refused.
@@ -968,4 +976,279 @@ func TestBuiltSceneIgnoreZoomRotationLimitsAndFollowViewportDrawAndHitTest(t *te
 	if hit := builtFV.HitTest(50, 30); hit != nil {
 		t.Fatalf("BuiltScene FollowViewport HitTest(50,30) = %v, want nil", hit)
 	}
+}
+
+func TestBuiltSceneFollowViewportLitMergeOneSidedAndOverflowRegressions(t *testing.T) {
+	atlas := &sprite.Atlas{
+		Image: solidImageSource(64, 64, color.RGBA{R: 255, A: 255}),
+		Frames: map[string]sprite.Frame{
+			"box": {Name: "box", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+		},
+	}
+	res := sceneformat.AtlasMap{"fx": atlas}
+
+	// 1. DrawLayersLit & DrawLayersLitRange keep FollowViewport SpaceScreen layer unlit while tracking camera.
+	t.Run("draw_layers_lit_and_range", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version:         4,
+			VirtualWidth:    100,
+			VirtualHeight:   100,
+			BackgroundColor: "#000000",
+			Camera:          &sceneformat.CameraDoc{X: 40, Y: 20, Zoom: sceneformat.Float32(2)},
+			Layers: []sceneformat.LayerDoc{
+				{
+					Name:  "world",
+					Space: sceneformat.SpaceWorld,
+					Order: 0,
+					Objects: []sceneformat.ObjectDoc{{
+						ID: "wbox", X: 40, Y: 20, OriginX: 8, OriginY: 8,
+						Sprite: &sceneformat.SpriteRef{Atlas: "fx", Frame: "box"},
+					}},
+				},
+				{
+					Name:                "hud_follow",
+					Space:               sceneformat.SpaceScreen,
+					Order:               10,
+					FollowViewport:      true,
+					FollowViewportScale: 0.5,
+					Objects: []sceneformat.ObjectDoc{{
+						ID: "fvbox", X: 50, Y: 30, OriginX: 8, OriginY: 8,
+						Sprite: &sceneformat.SpriteRef{Atlas: "fx", Frame: "box"},
+					}},
+				},
+			},
+		}
+		built, err := sceneformat.Build(doc, res)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+
+		var litMasks []uint32
+		var dLit core.Drawing
+		built.DrawLayersLit(&dLit, built.Layers, 100, 100,
+			func(dst *core.Drawing, layer *sceneformat.BuiltLayer, part sceneformat.LightPart) {
+				built.DrawLayerPart(dst, layer, nil, part)
+			},
+			func(_ *core.Drawing, mask uint32) {
+				litMasks = append(litMasks, mask)
+			},
+		)
+		if len(litMasks) != 1 || litMasks[0] != 1 {
+			t.Fatalf("DrawLayersLit masks = %v, want [1] (world layer only, not FollowViewport SpaceScreen)", litMasks)
+		}
+
+		var litLayers []int
+		var dRange core.Drawing
+		built.DrawLayersLitRange(&dRange, built.Layers, 100, 100, true, false,
+			func(dst *core.Drawing, layer *sceneformat.BuiltLayer, part sceneformat.LightPart, _ bool, _ int) {
+				built.DrawLayerPart(dst, layer, nil, part)
+			},
+			func(_ *core.Drawing, _ uint32, rf lights2d.RangeFilter) {
+				litLayers = append(litLayers, rf.Layer)
+			},
+		)
+		if !slices.Equal(litLayers, []int{0}) {
+			t.Fatalf("DrawLayersLitRange lit layers = %v, want [0] only", litLayers)
+		}
+
+		// With an active Lights2D scene (ambient black, no lights), BuiltScene.Draw darkens world
+		// while keeping FollowViewport SpaceScreen layer bright red at tracked position (60, 60).
+		built.Lights2D = &lights2d.Scene{Ambient: core.RGB(0x000000)}
+		img, err := sceneformat.RenderBuilt(built, 100, 100)
+		if err != nil {
+			t.Fatalf("RenderBuilt lit FollowViewport: %v", err)
+		}
+		if px := img.RGBAAt(60, 60); px.R < 200 {
+			t.Fatalf("lit BuiltScene FollowViewport pixel (60,60) = %+v, want unlit bright red", px)
+		}
+	})
+
+	// 2. Merge ConflictDeleteModify on LayerDoc/LayerOverride new fields and ConflictField on LayerOverride new fields.
+	t.Run("merge_delete_modify_and_override_conflicts", func(t *testing.T) {
+		base := &sceneformat.SceneDoc{
+			Version:  4,
+			Inherits: "base.yaml",
+			LayerOverrides: map[string]sceneformat.LayerOverride{
+				"sky": {IgnoreCameraZoom: sceneformat.Bool(false)},
+			},
+			Layers: []sceneformat.LayerDoc{
+				{Name: "fg", Space: sceneformat.SpaceWorld, LimitBeginX: sceneformat.Float32(0)},
+			},
+		}
+
+		// Delete-modify on LayerDoc (ours deletes layer fg, theirs edits IgnoreCameraRotation).
+		oursDelLayer := base.Clone()
+		oursDelLayer.Layers = nil
+		theirsModLayer := base.Clone()
+		theirsModLayer.Layers[0].IgnoreCameraRotation = true
+		resDelLayer, err := sceneformat.Merge(base, oursDelLayer, theirsModLayer)
+		if err != nil {
+			t.Fatalf("Merge delete-modify layer: %v", err)
+		}
+		if len(resDelLayer.Conflicts) != 1 || resDelLayer.Conflicts[0].Kind != sceneformat.ConflictDeleteModify || resDelLayer.Conflicts[0].Scope != "layer" {
+			t.Fatalf("delete-modify layer conflicts = %+v, want 1 ConflictDeleteModify on layer", resDelLayer.Conflicts)
+		}
+
+		// Delete-modify on LayerOverride (ours deletes sky override, theirs edits FollowViewportScale).
+		oursDelOv := base.Clone()
+		oursDelOv.LayerOverrides = nil
+		theirsModOv := base.Clone()
+		ov := theirsModOv.LayerOverrides["sky"]
+		ov.FollowViewportScale = sceneformat.Float32(0.5)
+		theirsModOv.LayerOverrides["sky"] = ov
+		resDelOv, err := sceneformat.Merge(base, oursDelOv, theirsModOv)
+		if err != nil {
+			t.Fatalf("Merge delete-modify layerOverride: %v", err)
+		}
+		if len(resDelOv.Conflicts) != 1 || resDelOv.Conflicts[0].Kind != sceneformat.ConflictDeleteModify || resDelOv.Conflicts[0].Scope != "layerOverride" {
+			t.Fatalf("delete-modify layerOverride conflicts = %+v, want 1 ConflictDeleteModify on layerOverride", resDelOv.Conflicts)
+		}
+
+		// ConflictField on LayerOverride new field (both sides set different LimitEndX).
+		oursOv := base.Clone()
+		o1 := oursOv.LayerOverrides["sky"]
+		o1.LimitEndX = sceneformat.Float32(100)
+		oursOv.LayerOverrides["sky"] = o1
+		theirsOv := base.Clone()
+		o2 := theirsOv.LayerOverrides["sky"]
+		o2.LimitEndX = sceneformat.Float32(200)
+		theirsOv.LayerOverrides["sky"] = o2
+		resOvField, err := sceneformat.Merge(base, oursOv, theirsOv)
+		if err != nil {
+			t.Fatalf("Merge layerOverride field conflict: %v", err)
+		}
+		if len(resOvField.Conflicts) != 1 || resOvField.Conflicts[0].Kind != sceneformat.ConflictField ||
+			resOvField.Conflicts[0].Scope != "layerOverride" || resOvField.Conflicts[0].Field != "limitEndX" {
+			t.Fatalf("layerOverride field conflict = %+v, want ConflictField layerOverride.limitEndX", resOvField.Conflicts)
+		}
+	})
+
+	// 3. One-sided limits (LimitBeginX without LimitEndX and LimitEndX without LimitBeginX)
+	// through YAML round-trip + Build + RenderBuilt + HitTest.
+	t.Run("one_sided_limits_roundtrip_draw_hittest", func(t *testing.T) {
+		raw := `# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
+name: One Sided Limits
+virtualWidth: 100
+virtualHeight: 100
+backgroundColor: '#000000'
+camera:
+  x: -200
+layers:
+  - name: begin_only
+    space: world
+    limitBeginX: 0
+    objects:
+      - id: b
+        x: 10
+        originX: 8
+        originY: 8
+        sprite:
+          atlas: fx
+          frame: box
+  - name: end_only
+    space: world
+    limitEndX: 20
+    objects:
+      - id: e
+        x: 20
+        "y": 20
+        originX: 8
+        originY: 8
+        sprite:
+          atlas: fx
+          frame: box
+`
+		doc, err := sceneformat.Parse([]byte(raw))
+		if err != nil {
+			t.Fatalf("Parse one-sided: %v", err)
+		}
+		enc, err := sceneformat.Encode(doc)
+		if err != nil || string(enc) != raw {
+			t.Fatalf("Encode one-sided mismatch (err=%v):\n%s\nwant:\n%s", err, enc, raw)
+		}
+		built, err := sceneformat.Build(doc, res)
+		if err != nil {
+			t.Fatalf("Build one-sided: %v", err)
+		}
+		// At cam.X=-200: begin_only clamps to 0 -> object b at (10,0) draws at view (60, 50).
+		imgLo, err := sceneformat.RenderBuilt(built, 100, 100)
+		if err != nil {
+			t.Fatalf("RenderBuilt low: %v", err)
+		}
+		if px := imgLo.RGBAAt(60, 50); px.R < 200 {
+			t.Fatalf("begin_only clamped pixel (60,50) = %+v, want red", px)
+		}
+		if hit := built.HitTest(60, 50); hit == nil || hit.ID != "b" {
+			t.Fatalf("begin_only HitTest(60,50) = %v, want b", hit)
+		}
+
+		// Move cam.X=+300: begin_only is unbounded above (moves off-screen),
+		// end_only clamps to 20 -> object e at (20,20) draws at view (50, 70).
+		built.Camera.X = 300
+		imgHi, err := sceneformat.RenderBuilt(built, 100, 100)
+		if err != nil {
+			t.Fatalf("RenderBuilt high: %v", err)
+		}
+		if px := imgHi.RGBAAt(50, 70); px.R < 200 {
+			t.Fatalf("end_only clamped pixel (50,70) = %+v, want red", px)
+		}
+		if hit := built.HitTest(50, 70); hit == nil || hit.ID != "e" {
+			t.Fatalf("end_only HitTest(50,70) = %v, want e", hit)
+		}
+		if hit := built.HitTest(60, 50); hit != nil {
+			t.Fatalf("begin_only unbounded positive unexpectedly hit %v", hit)
+		}
+	})
+
+	// 4. layerCameraParams float32 overflow/underflow guard on Camera.Zoom * FollowViewportScale.
+	t.Run("follow_viewport_zoom_overflow_underflow", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			camZoom float32
+			fvScale float32
+		}{
+			{"overflow", 1e25, 1e20},
+			{"underflow", 1e-25, 1e-25},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				doc := &sceneformat.SceneDoc{
+					Version:         4,
+					VirtualWidth:    100,
+					VirtualHeight:   100,
+					BackgroundColor: "#000000",
+					Camera:          &sceneformat.CameraDoc{X: 0, Y: 0, Zoom: sceneformat.Float32(tc.camZoom)},
+					Layers: []sceneformat.LayerDoc{{
+						Name:                "hud_fv",
+						Space:               sceneformat.SpaceScreen,
+						FollowViewport:      true,
+						FollowViewportScale: tc.fvScale,
+						Objects: []sceneformat.ObjectDoc{{
+							ID: "box", X: 0, Y: 0, OriginX: 8, OriginY: 8,
+							Sprite: &sceneformat.SpriteRef{Atlas: "fx", Frame: "box"},
+						}},
+					}},
+				}
+				built, err := sceneformat.Build(doc, res)
+				if err != nil {
+					t.Fatalf("Build %s: %v", tc.name, err)
+				}
+				// Overflow/underflow falls back to zoom=1 so 16x16 box at (0,0) renders centered at (50,50)
+				// and HitTest works cleanly without Inf/NaN.
+				img, err := sceneformat.RenderBuilt(built, 100, 100)
+				if err != nil {
+					t.Fatalf("RenderBuilt %s: %v", tc.name, err)
+				}
+				if px := img.RGBAAt(50, 50); px.R < 200 {
+					t.Fatalf("%s fallback pixel (50,50) = %+v, want red", tc.name, px)
+				}
+				if hit := built.HitTest(50, 50); hit == nil || hit.ID != "box" {
+					t.Fatalf("%s fallback HitTest(50,50) = %v, want box", tc.name, hit)
+				}
+				if hit := built.HitTest(30, 50); hit != nil {
+					t.Fatalf("%s fallback outside HitTest(30,50) = %v, want nil", tc.name, hit)
+				}
+			})
+		}
+	})
 }
