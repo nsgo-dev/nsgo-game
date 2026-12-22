@@ -20,7 +20,7 @@ const (
 	rtShadowUniformSize     = 512 // 2*64 + 4*16 + 4*80 = 512 bytes (16-byte aligned)
 	rtReflectionUniformSize = 288 // 2*64 + 10*16 = 288 bytes (16-byte aligned)
 	rtAOUniformSize         = 192 // 2*64 + 4*16 = 192 bytes (16-byte aligned)
-	svgfTemporalUniformSize = 256 // 3*64 + 4*16 = 256 bytes (16-byte aligned)
+	svgfTemporalUniformSize = 272 // 3*64 + 5*16 = 272 bytes (16-byte aligned)
 	svgfAtrousUniformSize   = 48  // 3*16 = 48 bytes (16-byte aligned)
 )
 
@@ -88,18 +88,6 @@ func newRTUniformRing(parent *core.Scope, dev *gpu.Device, label string, elemSiz
 }
 
 func (r *rtUniformRing) grow(slots uint64) error {
-	if r.buf != nil || r.bg != nil {
-		r.retired = append(r.retired, rtRetiredScope{
-			scope:    r.scope,
-			buffers:  []*gpu.Buffer{r.buf},
-			bgs:      []*gpu.BindGroup{r.bg},
-			trackIDs: []uint64{r.trackID},
-		})
-		r.buf = nil
-		r.bg = nil
-		r.trackID = 0
-		r.scope = nil
-	}
 	size := slots * r.stride
 	scope := rtOwnedChildScope(r.parent)
 	var (
@@ -149,6 +137,14 @@ func (r *rtUniformRing) grow(slots uint64) error {
 			scope.Dispose()
 		}
 		return err
+	}
+	if r.buf != nil || r.bg != nil {
+		r.retired = append(r.retired, rtRetiredScope{
+			scope:    r.scope,
+			buffers:  []*gpu.Buffer{r.buf},
+			bgs:      []*gpu.BindGroup{r.bg},
+			trackIDs: []uint64{r.trackID},
+		})
 	}
 	r.scope = scope
 	r.buf = buf
@@ -471,7 +467,7 @@ fn rt_confirm_candidate(cand: RayIntersection, is_shadow_ray: bool) -> bool {
 		if (uv.y < 0.0 || uv.y > 1.0) {
 			uv.y = fract(uv.y);
 		}
-		uv = clamp(uv, vec2<f32>(0.001, 0.001), vec2<f32>(0.999, 0.999));
+		uv = clamp(uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
 		let atlas_uv = meta.alpha_rect.xy + uv * meta.alpha_rect.zw;
 		alpha = alpha * textureSampleLevel(rt_alpha_atlas, rt_alpha_samp, atlas_uv, 0.0).a;
 	}
@@ -482,7 +478,7 @@ fn rt_is_sky_depth(d: f32, is_rev: bool) -> bool {
 	if (is_rev) {
 		return !(d > 1e-6);
 	}
-	return !(d < 0.9999);
+	return !(d < 0.999999);
 }
 
 fn rt_world_pos_from_depth(uv: vec2<f32>, d: f32, inv_vp: mat4x4<f32>) -> vec3<f32> {
@@ -542,7 +538,8 @@ type RTShadowLight struct {
 	AreaShape AreaShape
 	// Range is the maximum light reach (0 = unbounded for Directional/Point/Spot/Area).
 	Range float32
-	// InnerConeAngle and OuterConeAngle are spot light cone half-angles in radians.
+	// InnerConeAngle is carried for light-rig parity with [SpotLight];
+	// [RTShadowPass] culls shadow rays outside OuterConeAngle (clamped to pi).
 	InnerConeAngle float32
 	OuterConeAngle float32
 	// ShadowMask is the 8-bit TLAS ray cull mask (0 defaults to 0xFF).
@@ -639,6 +636,11 @@ type RTShadowInput struct {
 	Bias float32
 	// FrameIndex seeds deterministic temporal jitter for SVGF denoising.
 	FrameIndex uint32
+	// CullBackFaces enables RAY_FLAG_CULL_BACK_FACING on traced shadow rays
+	// (instances with DoubleSided or ShadowDoubleSided bypass culling via
+	// AccelInstanceTriangleCullDisable). Default false treats thin single-sided
+	// occluders as two-sided shadow casters.
+	CullBackFaces bool
 	// Output optionally redirects output to a caller-owned FormatRGBA16Float
 	// texture with TextureStorageBinding; when nil, writes to pass.Output().
 	Output *gpu.Texture
@@ -658,7 +660,7 @@ struct RTShadowUniform {
 	inv_view: mat4x4<f32>,
 	cam_pos_bias: vec4<f32>,      // xyz=cam_pos, w=bias
 	viewport_params: vec4<f32>,   // x=width, y=height, z=1/w, w=1/h
-	flags_u: vec4<u32>,           // x=light_count, y=spp, z=frame_idx, w=flags (bit0=revZ, bit1=hasNormal, bit2=worldNorm)
+	flags_u: vec4<u32>,           // x=light_count, y=spp, z=frame_idx, w=flags (bit0=revZ, bit1=hasNormal, bit2=worldNorm, bit3=cullBack)
 	pad_u: vec4<u32>,
 	lights: array<RTShadowLightGPU, 4>,
 }
@@ -682,40 +684,87 @@ fn shadow_reconstruct_normal(pix: vec2<i32>, dims: vec2<i32>, pC: vec3<f32>, is_
 		}
 	}
 	let inv_sz = u_shadow.viewport_params.zw;
-	let pixL = vec2<i32>(max(pix.x - 1, 0), pix.y);
-	let pixR = vec2<i32>(min(pix.x + 1, dims.x - 1), pix.y);
-	let pixU = vec2<i32>(pix.x, max(pix.y - 1, 0));
-	let pixD = vec2<i32>(pix.x, min(pix.y + 1, dims.y - 1));
+	let to_cam = u_shadow.cam_pos_bias.xyz - pC;
+	let fallback_n = rt_safe_normalize(to_cam, vec3<f32>(0.0, 1.0, 0.0));
 
-	let dL = textureLoad(depth_tex, pixL, 0);
-	let dR = textureLoad(depth_tex, pixR, 0);
-	let dU = textureLoad(depth_tex, pixU, 0);
-	let dD = textureLoad(depth_tex, pixD, 0);
+	var hasL = false;
+	var hasR = false;
+	var hasU = false;
+	var hasD = false;
+	var pL = pC;
+	var pR = pC;
+	var pU = pC;
+	var pD = pC;
 
-	let pL = rt_world_pos_from_depth((vec2<f32>(pixL) + vec2<f32>(0.5)) * inv_sz, dL, u_shadow.inv_view_proj);
-	let pR = rt_world_pos_from_depth((vec2<f32>(pixR) + vec2<f32>(0.5)) * inv_sz, dR, u_shadow.inv_view_proj);
-	let pU = rt_world_pos_from_depth((vec2<f32>(pixU) + vec2<f32>(0.5)) * inv_sz, dU, u_shadow.inv_view_proj);
-	let pD = rt_world_pos_from_depth((vec2<f32>(pixD) + vec2<f32>(0.5)) * inv_sz, dD, u_shadow.inv_view_proj);
+	if (pix.x > 0) {
+		let pixL = vec2<i32>(pix.x - 1, pix.y);
+		let dL = textureLoad(depth_tex, pixL, 0);
+		if (!rt_is_sky_depth(dL, is_rev)) {
+			hasL = true;
+			pL = rt_world_pos_from_depth((vec2<f32>(pixL) + vec2<f32>(0.5)) * inv_sz, dL, u_shadow.inv_view_proj);
+		}
+	}
+	if (pix.x + 1 < dims.x) {
+		let pixR = vec2<i32>(pix.x + 1, pix.y);
+		let dR = textureLoad(depth_tex, pixR, 0);
+		if (!rt_is_sky_depth(dR, is_rev)) {
+			hasR = true;
+			pR = rt_world_pos_from_depth((vec2<f32>(pixR) + vec2<f32>(0.5)) * inv_sz, dR, u_shadow.inv_view_proj);
+		}
+	}
+	if (pix.y > 0) {
+		let pixU = vec2<i32>(pix.x, pix.y - 1);
+		let dU = textureLoad(depth_tex, pixU, 0);
+		if (!rt_is_sky_depth(dU, is_rev)) {
+			hasU = true;
+			pU = rt_world_pos_from_depth((vec2<f32>(pixU) + vec2<f32>(0.5)) * inv_sz, dU, u_shadow.inv_view_proj);
+		}
+	}
+	if (pix.y + 1 < dims.y) {
+		let pixD = vec2<i32>(pix.x, pix.y + 1);
+		let dD = textureLoad(depth_tex, pixD, 0);
+		if (!rt_is_sky_depth(dD, is_rev)) {
+			hasD = true;
+			pD = rt_world_pos_from_depth((vec2<f32>(pixD) + vec2<f32>(0.5)) * inv_sz, dD, u_shadow.inv_view_proj);
+		}
+	}
 
-	var dx = pR - pC;
-	if (rt_is_sky_depth(dR, is_rev) || (!rt_is_sky_depth(dL, is_rev) && dot(pC - pL, pC - pL) < dot(dx, dx))) {
+	if ((!hasL && !hasR) || (!hasU && !hasD)) {
+		return fallback_n;
+	}
+	var dx: vec3<f32>;
+	if (hasL && hasR) {
+		let d_r = pR - pC;
+		let d_l = pC - pL;
+		dx = select(d_r, d_l, dot(d_l, d_l) < dot(d_r, d_r));
+	} else if (hasR) {
+		dx = pR - pC;
+	} else {
 		dx = pC - pL;
 	}
-	var dy = pU - pC;
-	if (rt_is_sky_depth(dU, is_rev) || (!rt_is_sky_depth(dD, is_rev) && dot(pC - pD, pC - pD) < dot(dy, dy))) {
+	var dy: vec3<f32>;
+	if (hasU && hasD) {
+		let d_u = pU - pC;
+		let d_d = pC - pD;
+		dy = select(d_u, d_d, dot(d_d, d_d) < dot(d_u, d_u));
+	} else if (hasU) {
+		dy = pU - pC;
+	} else {
 		dy = pC - pD;
 	}
-	var n = rt_safe_normalize(cross(dx, dy), vec3<f32>(0.0, 1.0, 0.0));
-	let to_cam = u_shadow.cam_pos_bias.xyz - pC;
+	var n = rt_safe_normalize(cross(dx, dy), fallback_n);
 	if (dot(n, to_cam) < 0.0) {
 		n = -n;
 	}
 	return n;
 }
 
-fn trace_shadow_ray(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32) -> f32 {
+fn trace_shadow_ray(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32, ray_flags: u32) -> f32 {
+	if (!(t_max > t_min)) {
+		return 1.0;
+	}
 	var q: ray_query;
-	rayQueryInitialize(&q, rt_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, t_min, t_max, origin, dir));
+	rayQueryInitialize(&q, rt_tlas, RayDesc(ray_flags, mask, t_min, t_max, origin, dir));
 	while (rayQueryProceed(&q)) {
 		let cand = rayQueryGetCandidateIntersection(&q);
 		if (rt_confirm_candidate(cand, true)) {
@@ -729,7 +778,7 @@ fn trace_shadow_ray(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, m
 	return 1.0;
 }
 
-fn eval_shadow_light(light: RTShadowLightGPU, world_pos: vec3<f32>, normal: vec3<f32>, pix: vec2<f32>, base_t_min: f32, spp: u32, frame_idx: u32, light_idx: u32) -> f32 {
+fn eval_shadow_light(light: RTShadowLightGPU, world_pos: vec3<f32>, normal: vec3<f32>, pix: vec2<f32>, base_t_min: f32, spp: u32, frame_idx: u32, light_idx: u32, ray_flags: u32) -> f32 {
 	let kind = light.meta.x;
 	let mask = light.meta.y;
 	let origin = world_pos + normal * base_t_min;
@@ -759,7 +808,7 @@ fn eval_shadow_light(light: RTShadowLightGPU, world_pos: vec3<f32>, normal: vec3
 				continue;
 			}
 			let t_max = select(10000.0, light.pos_range.w, light.pos_range.w > 0.0);
-			vis_sum = vis_sum + trace_shadow_ray(origin, ray_dir, base_t_min, t_max, mask);
+			vis_sum = vis_sum + trace_shadow_ray(origin, ray_dir, base_t_min, t_max, mask, ray_flags);
 			valid_samples = valid_samples + 1.0;
 		} else if (kind == 1u || kind == 2u) {
 			// Point (1) or Spot (2)
@@ -792,7 +841,7 @@ fn eval_shadow_light(light: RTShadowLightGPU, world_pos: vec3<f32>, normal: vec3
 			}
 			let to_target = target - origin;
 			let dist = length(to_target);
-			if (dist <= base_t_min) {
+			if (dist <= base_t_min * 2.0) {
 				vis_sum = vis_sum + 1.0;
 				valid_samples = valid_samples + 1.0;
 				continue;
@@ -802,7 +851,7 @@ fn eval_shadow_light(light: RTShadowLightGPU, world_pos: vec3<f32>, normal: vec3
 				valid_samples = valid_samples + 1.0;
 				continue;
 			}
-			vis_sum = vis_sum + trace_shadow_ray(origin, ray_dir, base_t_min, max(dist - base_t_min, base_t_min), mask);
+			vis_sum = vis_sum + trace_shadow_ray(origin, ray_dir, base_t_min, dist - base_t_min, mask, ray_flags);
 			valid_samples = valid_samples + 1.0;
 		} else {
 			// Area light (3): rect (shape=0) or disk (shape=1)
@@ -819,7 +868,7 @@ fn eval_shadow_light(light: RTShadowLightGPU, world_pos: vec3<f32>, normal: vec3
 			let target = light.pos_range.xyz + light.right_width.xyz * lx + light.up_height.xyz * ly;
 			let to_target = target - origin;
 			let dist = length(to_target);
-			if (dist <= base_t_min) {
+			if (dist <= base_t_min * 2.0) {
 				vis_sum = vis_sum + 1.0;
 				valid_samples = valid_samples + 1.0;
 				continue;
@@ -834,7 +883,7 @@ fn eval_shadow_light(light: RTShadowLightGPU, world_pos: vec3<f32>, normal: vec3
 				valid_samples = valid_samples + 1.0;
 				continue;
 			}
-			vis_sum = vis_sum + trace_shadow_ray(origin, ray_dir, base_t_min, max(dist - base_t_min, base_t_min), mask);
+			vis_sum = vis_sum + trace_shadow_ray(origin, ray_dir, base_t_min, dist - base_t_min, mask, ray_flags);
 			valid_samples = valid_samples + 1.0;
 		}
 	}
@@ -869,12 +918,16 @@ fn cs_rt_shadow(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let spp = max(u_shadow.flags_u.y, 1u);
 	let frame_idx = u_shadow.flags_u.z;
 	let pix_f = vec2<f32>(gid.xy);
+	var ray_flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT;
+	if ((u_shadow.flags_u.w & 8u) != 0u) {
+		ray_flags = ray_flags | RAY_FLAG_CULL_BACK_FACING;
+	}
 
 	if (light_count == 0u) {
 		textureStore(out_shadow, pix, vec4<f32>(1.0, 1.0, 1.0, 1.0));
 		return;
 	}
-	let v0 = eval_shadow_light(u_shadow.lights[0], world_pos, normal, pix_f, bias, spp, frame_idx, 0u);
+	let v0 = eval_shadow_light(u_shadow.lights[0], world_pos, normal, pix_f, bias, spp, frame_idx, 0u, ray_flags);
 	if (light_count == 1u) {
 		textureStore(out_shadow, pix, vec4<f32>(v0, v0, v0, 1.0));
 		return;
@@ -883,13 +936,13 @@ fn cs_rt_shadow(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var v2: f32 = 1.0;
 	var v3: f32 = 1.0;
 	if (light_count > 1u) {
-		v1 = eval_shadow_light(u_shadow.lights[1], world_pos, normal, pix_f, bias, spp, frame_idx, 1u);
+		v1 = eval_shadow_light(u_shadow.lights[1], world_pos, normal, pix_f, bias, spp, frame_idx, 1u, ray_flags);
 	}
 	if (light_count > 2u) {
-		v2 = eval_shadow_light(u_shadow.lights[2], world_pos, normal, pix_f, bias, spp, frame_idx, 2u);
+		v2 = eval_shadow_light(u_shadow.lights[2], world_pos, normal, pix_f, bias, spp, frame_idx, 2u, ray_flags);
 	}
 	if (light_count > 3u) {
-		v3 = eval_shadow_light(u_shadow.lights[3], world_pos, normal, pix_f, bias, spp, frame_idx, 3u);
+		v3 = eval_shadow_light(u_shadow.lights[3], world_pos, normal, pix_f, bias, spp, frame_idx, 3u, ray_flags);
 	}
 	textureStore(out_shadow, pix, vec4<f32>(v0, v1, v2, v3));
 }
@@ -1017,28 +1070,29 @@ func NewRTShadowPass(cx *core.Scope, dev *gpu.Device, scene *RayTracingScene, op
 }
 
 func (p *RTShadowPass) allocOutput(w, h uint32) error {
+	scope := rtOwnedChildScope(p.baseScope)
+	tex, track, err := rtCreateStorageRGBA16F(scope, p.dev, p.label+".out", w, h, p.retained)
+	if err != nil {
+		untrackGPUResource(track)
+		if tex != nil {
+			_ = tex.Close()
+		}
+		if scope != nil {
+			scope.Dispose()
+		}
+		return err
+	}
 	if p.outTex != nil {
 		p.retired = append(p.retired, rtRetiredScope{
 			scope:    p.outScope,
 			textures: []*gpu.Texture{p.outTex},
 			trackIDs: []uint64{p.outTrack},
 		})
-		p.outTex = nil
-		p.outScope = nil
-		p.outTrack = 0
 	}
 	if p.ioBG != nil {
 		p.retired = append(p.retired, rtRetiredScope{scope: p.ioScope, bgs: []*gpu.BindGroup{p.ioBG}})
 		p.ioBG = nil
 		p.ioScope = nil
-	}
-	scope := rtOwnedChildScope(p.baseScope)
-	tex, track, err := rtCreateStorageRGBA16F(scope, p.dev, p.label+".out", w, h, p.retained)
-	if err != nil {
-		if scope != nil {
-			scope.Dispose()
-		}
-		return err
 	}
 	p.outScope = scope
 	p.outTex = tex
@@ -1153,6 +1207,9 @@ func (p *RTShadowPass) Execute(target any, in RTShadowInput) (*gpu.Texture, erro
 	if !finiteMat4(in.InvViewProj) {
 		return nil, fmt.Errorf("%w: InvViewProj contains non-finite values", ErrInvalidRayTracing)
 	}
+	if !finite3(in.CameraPos) {
+		return nil, fmt.Errorf("%w: CameraPos contains non-finite values", ErrInvalidRayTracing)
+	}
 	invView := in.InvView
 	if rtIsZeroMat4(invView) {
 		invView = math3d.Mat4Identity()
@@ -1171,6 +1228,25 @@ func (p *RTShadowPass) Execute(target any, in RTShadowInput) (*gpu.Texture, erro
 		}
 		desc := outTex.Desc()
 		w, h = desc.Width, desc.Height
+	}
+	dDesc := in.Depth.Desc()
+	if dDesc.Width != w || dDesc.Height != h {
+		return nil, fmt.Errorf("%w: Depth dimensions %dx%d do not match output %dx%d", ErrInvalidRayTracing, dDesc.Width, dDesc.Height, w, h)
+	}
+	if in.Depth == outTex {
+		return nil, fmt.Errorf("%w: Output texture must not alias Depth", ErrInvalidRayTracing)
+	}
+	if in.Normal != nil {
+		if !in.Normal.Valid() {
+			return nil, fmt.Errorf("%w: invalid Normal texture", ErrInvalidRayTracing)
+		}
+		if in.Normal == outTex {
+			return nil, fmt.Errorf("%w: Output texture must not alias Normal", ErrInvalidRayTracing)
+		}
+		nDesc := in.Normal.Desc()
+		if nDesc.Width != w || nDesc.Height != h {
+			return nil, fmt.Errorf("%w: Normal dimensions %dx%d do not match output %dx%d", ErrInvalidRayTracing, nDesc.Width, nDesc.Height, w, h)
+		}
 	}
 
 	spp := in.SamplesPerPixel
@@ -1198,6 +1274,9 @@ func (p *RTShadowPass) Execute(target any, in RTShadowInput) (*gpu.Texture, erro
 	if in.NormalsInWorldSpace {
 		flags |= 1 << 2
 	}
+	if in.CullBackFaces {
+		flags |= 1 << 3
+	}
 
 	buf := p.scratchUB[:]
 	clear(buf)
@@ -1209,9 +1288,12 @@ func (p *RTShadowPass) Execute(target any, in RTShadowInput) (*gpu.Texture, erro
 
 	for i := range lightCount {
 		l := in.Lights[i]
+		if l.Kind != RTShadowLightDirectional && !finite3(l.Position) {
+			return nil, fmt.Errorf("%w: light %d Position contains non-finite values", ErrInvalidRayTracing, i)
+		}
 		off := 192 + i*80
 		dir := l.Direction
-		if dir.LenSq() <= 1e-12 {
+		if !finite3(dir) || dir.LenSq() <= 1e-12 {
 			dir = math3d.Vec3{X: 0, Y: -1, Z: 0}
 		} else {
 			dir = dir.Norm()
@@ -1249,6 +1331,8 @@ func (p *RTShadowPass) Execute(target any, in RTShadowInput) (*gpu.Texture, erro
 			outer := l.OuterConeAngle
 			if !finite(outer) || outer <= 0 {
 				outer = math.Pi / 4
+			} else if outer > math.Pi {
+				outer = math.Pi
 			}
 			cosOuter = float32(math.Cos(float64(outer)))
 		}
@@ -1419,6 +1503,7 @@ type RTReflectionInput struct {
 	KeyLightDir   math3d.Vec3 // light travel direction; default (0, -1, 0)
 	KeyLightColor math3d.Vec3 // linear RGB * intensity; default (1, 1, 1)
 	AmbientColor  math3d.Vec3 // linear RGB fill; default (0.25, 0.25, 0.28)
+	CullBackFaces bool
 
 	Output *gpu.Texture
 }
@@ -1436,7 +1521,7 @@ struct RTReflectionUniform {
 	key_dir: vec4<f32>,          // xyz=to_light_unit, w=0
 	key_color: vec4<f32>,        // xyz=key_rgb, w=0
 	ambient_flags: vec4<f32>,    // xyz=ambient_rgb, w=0
-	flags_u: vec4<u32>,          // x=spp, y=frame_idx, z=ray_mask, w=flags (bit0=revZ, bit1=hasNormal, bit2=worldNorm)
+	flags_u: vec4<u32>,          // x=spp, y=frame_idx, z=ray_mask, w=flags (bit0=revZ, bit1=hasNormal, bit2=worldNorm, bit3=cullBack)
 }
 
 @group(1) @binding(0) var<uniform> u_refl: RTReflectionUniform;
@@ -1459,31 +1544,75 @@ fn refl_reconstruct_normal_roughness(pix: vec2<i32>, dims: vec2<i32>, pC: vec3<f
 		}
 	}
 	let inv_sz = u_refl.viewport_params.zw;
-	let pixL = vec2<i32>(max(pix.x - 1, 0), pix.y);
-	let pixR = vec2<i32>(min(pix.x + 1, dims.x - 1), pix.y);
-	let pixU = vec2<i32>(pix.x, max(pix.y - 1, 0));
-	let pixD = vec2<i32>(pix.x, min(pix.y + 1, dims.y - 1));
+	let to_cam = u_refl.cam_pos_bias.xyz - pC;
+	let fallback_n = rt_safe_normalize(to_cam, vec3<f32>(0.0, 1.0, 0.0));
 
-	let dL = textureLoad(depth_tex, pixL, 0);
-	let dR = textureLoad(depth_tex, pixR, 0);
-	let dU = textureLoad(depth_tex, pixU, 0);
-	let dD = textureLoad(depth_tex, pixD, 0);
+	var hasL = false;
+	var hasR = false;
+	var hasU = false;
+	var hasD = false;
+	var pL = pC;
+	var pR = pC;
+	var pU = pC;
+	var pD = pC;
 
-	let pL = rt_world_pos_from_depth((vec2<f32>(pixL) + vec2<f32>(0.5)) * inv_sz, dL, u_refl.inv_view_proj);
-	let pR = rt_world_pos_from_depth((vec2<f32>(pixR) + vec2<f32>(0.5)) * inv_sz, dR, u_refl.inv_view_proj);
-	let pU = rt_world_pos_from_depth((vec2<f32>(pixU) + vec2<f32>(0.5)) * inv_sz, dU, u_refl.inv_view_proj);
-	let pD = rt_world_pos_from_depth((vec2<f32>(pixD) + vec2<f32>(0.5)) * inv_sz, dD, u_refl.inv_view_proj);
+	if (pix.x > 0) {
+		let pixL = vec2<i32>(pix.x - 1, pix.y);
+		let dL = textureLoad(depth_tex, pixL, 0);
+		if (!rt_is_sky_depth(dL, is_rev)) {
+			hasL = true;
+			pL = rt_world_pos_from_depth((vec2<f32>(pixL) + vec2<f32>(0.5)) * inv_sz, dL, u_refl.inv_view_proj);
+		}
+	}
+	if (pix.x + 1 < dims.x) {
+		let pixR = vec2<i32>(pix.x + 1, pix.y);
+		let dR = textureLoad(depth_tex, pixR, 0);
+		if (!rt_is_sky_depth(dR, is_rev)) {
+			hasR = true;
+			pR = rt_world_pos_from_depth((vec2<f32>(pixR) + vec2<f32>(0.5)) * inv_sz, dR, u_refl.inv_view_proj);
+		}
+	}
+	if (pix.y > 0) {
+		let pixU = vec2<i32>(pix.x, pix.y - 1);
+		let dU = textureLoad(depth_tex, pixU, 0);
+		if (!rt_is_sky_depth(dU, is_rev)) {
+			hasU = true;
+			pU = rt_world_pos_from_depth((vec2<f32>(pixU) + vec2<f32>(0.5)) * inv_sz, dU, u_refl.inv_view_proj);
+		}
+	}
+	if (pix.y + 1 < dims.y) {
+		let pixD = vec2<i32>(pix.x, pix.y + 1);
+		let dD = textureLoad(depth_tex, pixD, 0);
+		if (!rt_is_sky_depth(dD, is_rev)) {
+			hasD = true;
+			pD = rt_world_pos_from_depth((vec2<f32>(pixD) + vec2<f32>(0.5)) * inv_sz, dD, u_refl.inv_view_proj);
+		}
+	}
 
-	var dx = pR - pC;
-	if (rt_is_sky_depth(dR, is_rev) || (!rt_is_sky_depth(dL, is_rev) && dot(pC - pL, pC - pL) < dot(dx, dx))) {
+	if ((!hasL && !hasR) || (!hasU && !hasD)) {
+		return vec4<f32>(fallback_n, u_refl.sky_horizon.w);
+	}
+	var dx: vec3<f32>;
+	if (hasL && hasR) {
+		let d_r = pR - pC;
+		let d_l = pC - pL;
+		dx = select(d_r, d_l, dot(d_l, d_l) < dot(d_r, d_r));
+	} else if (hasR) {
+		dx = pR - pC;
+	} else {
 		dx = pC - pL;
 	}
-	var dy = pU - pC;
-	if (rt_is_sky_depth(dU, is_rev) || (!rt_is_sky_depth(dD, is_rev) && dot(pC - pD, pC - pD) < dot(dy, dy))) {
+	var dy: vec3<f32>;
+	if (hasU && hasD) {
+		let d_u = pU - pC;
+		let d_d = pC - pD;
+		dy = select(d_u, d_d, dot(d_d, d_d) < dot(d_u, d_u));
+	} else if (hasU) {
+		dy = pU - pC;
+	} else {
 		dy = pC - pD;
 	}
-	var n = rt_safe_normalize(cross(dx, dy), vec3<f32>(0.0, 1.0, 0.0));
-	let to_cam = u_refl.cam_pos_bias.xyz - pC;
+	var n = rt_safe_normalize(cross(dx, dy), fallback_n);
 	if (dot(n, to_cam) < 0.0) {
 		n = -n;
 	}
@@ -1565,6 +1694,11 @@ fn cs_rt_reflection(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let pix_f = vec2<f32>(gid.xy);
 	let inst_len = arrayLength(&rt_instances);
 
+	var ray_flags = RAY_FLAG_NONE;
+	if ((u_refl.flags_u.w & 8u) != 0u) {
+		ray_flags = ray_flags | RAY_FLAG_CULL_BACK_FACING;
+	}
+
 	var acc = vec3<f32>(0.0, 0.0, 0.0);
 	for (var s: u32 = 0u; s < 8u; s = s + 1u) {
 		if (s >= spp) {
@@ -1581,30 +1715,39 @@ fn cs_rt_reflection(@builtin(global_invocation_id) gid: vec3<u32>) {
 				r_dir = rt_safe_normalize(reflect(-v_dir, normal), normal);
 			}
 		}
-
-		var q: ray_query;
-		rayQueryInitialize(&q, rt_tlas, RayDesc(RAY_FLAG_NONE, mask, bias, max_dist, origin, r_dir));
-		while (rayQueryProceed(&q)) {
-			let cand = rayQueryGetCandidateIntersection(&q);
-			if (rt_confirm_candidate(cand, false)) {
-				rayQueryConfirmIntersection(&q);
-			}
+		// Keep grazing normal-mapped reflections strictly above the surface hemisphere.
+		let ndotr = dot(r_dir, normal);
+		if (ndotr <= 0.001) {
+			r_dir = rt_safe_normalize(r_dir + normal * (0.002 - ndotr), normal);
 		}
-		let hit = rayQueryGetCommittedIntersection(&q);
+
 		var sample_rgb: vec3<f32>;
-		if (hit.kind == RAY_QUERY_INTERSECTION_NONE) {
+		if (!(max_dist > bias)) {
 			sample_rgb = eval_sky_miss(r_dir);
-		} else if (hit.instance_custom_data < inst_len) {
-			let meta = rt_instances[hit.instance_custom_data];
-			let hit_n = rt_hit_world_normal(meta, hit, r_dir);
-			let ndotl = max(dot(hit_n, u_refl.key_dir.xyz), 0.0);
-			let albedo = meta.base_color.rgb;
-			let emissive = meta.emissive_cutoff.rgb;
-			let metallic = clamp(meta.pbr_params.x, 0.0, 1.0);
-			let diffuse_scale = 1.0 - metallic * 0.85;
-			sample_rgb = emissive + albedo * diffuse_scale * (u_refl.ambient_flags.xyz + u_refl.key_color.xyz * ndotl);
 		} else {
-			sample_rgb = u_refl.ambient_flags.xyz;
+			var q: ray_query;
+			rayQueryInitialize(&q, rt_tlas, RayDesc(ray_flags, mask, bias, max_dist, origin, r_dir));
+			while (rayQueryProceed(&q)) {
+				let cand = rayQueryGetCandidateIntersection(&q);
+				if (rt_confirm_candidate(cand, false)) {
+					rayQueryConfirmIntersection(&q);
+				}
+			}
+			let hit = rayQueryGetCommittedIntersection(&q);
+			if (hit.kind == RAY_QUERY_INTERSECTION_NONE) {
+				sample_rgb = eval_sky_miss(r_dir);
+			} else if (hit.instance_custom_data < inst_len) {
+				let meta = rt_instances[hit.instance_custom_data];
+				let hit_n = rt_hit_world_normal(meta, hit, r_dir);
+				let ndotl = max(dot(hit_n, u_refl.key_dir.xyz), 0.0);
+				let albedo = meta.base_color.rgb;
+				let emissive = meta.emissive_cutoff.rgb;
+				let metallic = clamp(meta.pbr_params.x, 0.0, 1.0);
+				let diffuse_scale = 1.0 - metallic * 0.85;
+				sample_rgb = emissive + albedo * diffuse_scale * (u_refl.ambient_flags.xyz + u_refl.key_color.xyz * ndotl);
+			} else {
+				sample_rgb = u_refl.ambient_flags.xyz;
+			}
 		}
 		acc = acc + clamp_firefly(max(sample_rgb, vec3<f32>(0.0)), firefly);
 	}
@@ -1739,28 +1882,29 @@ func NewRTReflectionPass(cx *core.Scope, dev *gpu.Device, scene *RayTracingScene
 }
 
 func (p *RTReflectionPass) allocOutput(w, h uint32) error {
+	scope := rtOwnedChildScope(p.baseScope)
+	tex, track, err := rtCreateStorageRGBA16F(scope, p.dev, p.label+".out", w, h, p.retained)
+	if err != nil {
+		untrackGPUResource(track)
+		if tex != nil {
+			_ = tex.Close()
+		}
+		if scope != nil {
+			scope.Dispose()
+		}
+		return err
+	}
 	if p.outTex != nil {
 		p.retired = append(p.retired, rtRetiredScope{
 			scope:    p.outScope,
 			textures: []*gpu.Texture{p.outTex},
 			trackIDs: []uint64{p.outTrack},
 		})
-		p.outTex = nil
-		p.outScope = nil
-		p.outTrack = 0
 	}
 	if p.ioBG != nil {
 		p.retired = append(p.retired, rtRetiredScope{scope: p.ioScope, bgs: []*gpu.BindGroup{p.ioBG}})
 		p.ioBG = nil
 		p.ioScope = nil
-	}
-	scope := rtOwnedChildScope(p.baseScope)
-	tex, track, err := rtCreateStorageRGBA16F(scope, p.dev, p.label+".out", w, h, p.retained)
-	if err != nil {
-		if scope != nil {
-			scope.Dispose()
-		}
-		return err
 	}
 	p.outScope = scope
 	p.outTex = tex
@@ -1875,6 +2019,9 @@ func (p *RTReflectionPass) Execute(target any, in RTReflectionInput) (*gpu.Textu
 	if !finiteMat4(in.InvViewProj) {
 		return nil, fmt.Errorf("%w: InvViewProj contains non-finite values", ErrInvalidRayTracing)
 	}
+	if !finite3(in.CameraPos) {
+		return nil, fmt.Errorf("%w: CameraPos contains non-finite values", ErrInvalidRayTracing)
+	}
 	invView := in.InvView
 	if rtIsZeroMat4(invView) {
 		invView = math3d.Mat4Identity()
@@ -1893,6 +2040,25 @@ func (p *RTReflectionPass) Execute(target any, in RTReflectionInput) (*gpu.Textu
 		}
 		desc := outTex.Desc()
 		w, h = desc.Width, desc.Height
+	}
+	dDesc := in.Depth.Desc()
+	if dDesc.Width != w || dDesc.Height != h {
+		return nil, fmt.Errorf("%w: Depth dimensions %dx%d do not match output %dx%d", ErrInvalidRayTracing, dDesc.Width, dDesc.Height, w, h)
+	}
+	if in.Depth == outTex {
+		return nil, fmt.Errorf("%w: Output texture must not alias Depth", ErrInvalidRayTracing)
+	}
+	if in.NormalRoughness != nil {
+		if !in.NormalRoughness.Valid() {
+			return nil, fmt.Errorf("%w: invalid NormalRoughness texture", ErrInvalidRayTracing)
+		}
+		if in.NormalRoughness == outTex {
+			return nil, fmt.Errorf("%w: Output texture must not alias NormalRoughness", ErrInvalidRayTracing)
+		}
+		nDesc := in.NormalRoughness.Desc()
+		if nDesc.Width != w || nDesc.Height != h {
+			return nil, fmt.Errorf("%w: NormalRoughness dimensions %dx%d do not match output %dx%d", ErrInvalidRayTracing, nDesc.Width, nDesc.Height, w, h)
+		}
 	}
 
 	maxDist := in.MaxDistance
@@ -1970,6 +2136,9 @@ func (p *RTReflectionPass) Execute(target any, in RTReflectionInput) (*gpu.Textu
 	}
 	if in.NormalsInWorldSpace {
 		flags |= 1 << 2
+	}
+	if in.CullBackFaces {
+		flags |= 1 << 3
 	}
 
 	buf := p.scratchUB[:]
@@ -2111,8 +2280,9 @@ type RTAOInput struct {
 	SamplesPerPixel uint32  // cosine-hemisphere rays per pixel; default 4, max 32
 	Intensity       float32 // occlusion strength; default 1.0
 	Power           float32 // contrast exponent; default 1.0
-	Falloff         float32 // distance attenuation [0, 1]; default 0.5
+	Falloff         float32 // distance attenuation [0, 1]; 0 = binary occlusion, < 0 defaults to 0.5
 	RayMask         uint8   // 8-bit TLAS mask; default 0xFF
+	CullBackFaces   bool    // when true, traces with RAY_FLAG_CULL_BACK_FACING (instances with DoubleSided disable culling)
 	FrameIndex      uint32
 	Output          *gpu.Texture
 }
@@ -2124,7 +2294,7 @@ struct RTAOUniform {
 	cam_pos_bias: vec4<f32>,     // xyz=cam_pos, w=bias
 	viewport_params: vec4<f32>,  // x=w, y=h, z=1/w, w=1/h
 	ao_params: vec4<f32>,        // x=radius, y=intensity, z=power, w=falloff
-	flags_u: vec4<u32>,          // x=spp, y=frame_idx, z=ray_mask, w=flags (bit0=revZ, bit1=hasNormal, bit2=worldNorm)
+	flags_u: vec4<u32>,          // x=spp, y=frame_idx, z=ray_mask, w=flags (bit0=revZ, bit1=hasNormal, bit2=worldNorm, bit3=cullBack)
 }
 
 @group(1) @binding(0) var<uniform> u_ao: RTAOUniform;
@@ -2146,30 +2316,83 @@ fn ao_reconstruct_normal(pix: vec2<i32>, dims: vec2<i32>, pC: vec3<f32>, is_rev:
 		}
 	}
 	let inv_sz = u_ao.viewport_params.zw;
-	let pixL = vec2<i32>(max(pix.x - 1, 0), pix.y);
-	let pixR = vec2<i32>(min(pix.x + 1, dims.x - 1), pix.y);
-	let pixU = vec2<i32>(pix.x, max(pix.y - 1, 0));
-	let pixD = vec2<i32>(pix.x, min(pix.y + 1, dims.y - 1));
+	let fallback_n = rt_safe_normalize(u_ao.cam_pos_bias.xyz - pC, vec3<f32>(0.0, 1.0, 0.0));
 
-	let dL = textureLoad(depth_tex, pixL, 0);
-	let dR = textureLoad(depth_tex, pixR, 0);
-	let dU = textureLoad(depth_tex, pixU, 0);
-	let dD = textureLoad(depth_tex, pixD, 0);
+	var okL = false;
+	var pL = pC;
+	if (pix.x > 0) {
+		let pixL = vec2<i32>(pix.x - 1, pix.y);
+		let dL = textureLoad(depth_tex, pixL, 0);
+		if (!rt_is_sky_depth(dL, is_rev)) {
+			okL = true;
+			pL = rt_world_pos_from_depth((vec2<f32>(pixL) + vec2<f32>(0.5)) * inv_sz, dL, u_ao.inv_view_proj);
+		}
+	}
+	var okR = false;
+	var pR = pC;
+	if (pix.x + 1 < dims.x) {
+		let pixR = vec2<i32>(pix.x + 1, pix.y);
+		let dR = textureLoad(depth_tex, pixR, 0);
+		if (!rt_is_sky_depth(dR, is_rev)) {
+			okR = true;
+			pR = rt_world_pos_from_depth((vec2<f32>(pixR) + vec2<f32>(0.5)) * inv_sz, dR, u_ao.inv_view_proj);
+		}
+	}
+	var okU = false;
+	var pU = pC;
+	if (pix.y > 0) {
+		let pixU = vec2<i32>(pix.x, pix.y - 1);
+		let dU = textureLoad(depth_tex, pixU, 0);
+		if (!rt_is_sky_depth(dU, is_rev)) {
+			okU = true;
+			pU = rt_world_pos_from_depth((vec2<f32>(pixU) + vec2<f32>(0.5)) * inv_sz, dU, u_ao.inv_view_proj);
+		}
+	}
+	var okD = false;
+	var pD = pC;
+	if (pix.y + 1 < dims.y) {
+		let pixD = vec2<i32>(pix.x, pix.y + 1);
+		let dD = textureLoad(depth_tex, pixD, 0);
+		if (!rt_is_sky_depth(dD, is_rev)) {
+			okD = true;
+			pD = rt_world_pos_from_depth((vec2<f32>(pixD) + vec2<f32>(0.5)) * inv_sz, dD, u_ao.inv_view_proj);
+		}
+	}
 
-	let pL = rt_world_pos_from_depth((vec2<f32>(pixL) + vec2<f32>(0.5)) * inv_sz, dL, u_ao.inv_view_proj);
-	let pR = rt_world_pos_from_depth((vec2<f32>(pixR) + vec2<f32>(0.5)) * inv_sz, dR, u_ao.inv_view_proj);
-	let pU = rt_world_pos_from_depth((vec2<f32>(pixU) + vec2<f32>(0.5)) * inv_sz, dU, u_ao.inv_view_proj);
-	let pD = rt_world_pos_from_depth((vec2<f32>(pixD) + vec2<f32>(0.5)) * inv_sz, dD, u_ao.inv_view_proj);
-
-	var dx = pR - pC;
-	if (rt_is_sky_depth(dR, is_rev) || (!rt_is_sky_depth(dL, is_rev) && dot(pC - pL, pC - pL) < dot(dx, dx))) {
+	var dx = vec3<f32>(0.0);
+	var hasDX = false;
+	if (okL && okR) {
+		let dLv = pC - pL;
+		let dRv = pR - pC;
+		dx = select(dRv, dLv, dot(dLv, dLv) < dot(dRv, dRv));
+		hasDX = true;
+	} else if (okR) {
+		dx = pR - pC;
+		hasDX = true;
+	} else if (okL) {
 		dx = pC - pL;
+		hasDX = true;
 	}
-	var dy = pU - pC;
-	if (rt_is_sky_depth(dU, is_rev) || (!rt_is_sky_depth(dD, is_rev) && dot(pC - pD, pC - pD) < dot(dy, dy))) {
+
+	var dy = vec3<f32>(0.0);
+	var hasDY = false;
+	if (okU && okD) {
+		let dUv = pU - pC;
+		let dDv = pC - pD;
+		dy = select(dUv, dDv, dot(dDv, dDv) < dot(dUv, dUv));
+		hasDY = true;
+	} else if (okU) {
+		dy = pU - pC;
+		hasDY = true;
+	} else if (okD) {
 		dy = pC - pD;
+		hasDY = true;
 	}
-	var n = rt_safe_normalize(cross(dx, dy), vec3<f32>(0.0, 1.0, 0.0));
+
+	if (!hasDX || !hasDY) {
+		return fallback_n;
+	}
+	var n = rt_safe_normalize(cross(dx, dy), fallback_n);
 	let to_cam = u_ao.cam_pos_bias.xyz - pC;
 	if (dot(n, to_cam) < 0.0) {
 		n = -n;
@@ -2199,13 +2422,19 @@ fn cs_rtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let bias = max(u_ao.cam_pos_bias.w, u_ao.cam_pos_bias.w * (1.0 + cam_dist * 0.05));
 	let origin = world_pos + normal * bias;
 
-	let radius = max(u_ao.ao_params.x, bias * 2.0);
+	let radius = u_ao.ao_params.x;
+	if (!(radius > bias)) {
+		textureStore(out_ao, pix, vec4<f32>(1.0, 1.0, 1.0, 1.0));
+		return;
+	}
 	let intensity = u_ao.ao_params.y;
 	let power = u_ao.ao_params.z;
 	let falloff = u_ao.ao_params.w;
 	let spp = max(u_ao.flags_u.x, 1u);
 	let frame_idx = u_ao.flags_u.y;
 	let mask = u_ao.flags_u.z;
+	let cull_back = (u_ao.flags_u.w & 8u) != 0u;
+	let ray_flags = select(RAY_FLAG_NONE, RAY_FLAG_CULL_BACK_FACING, cull_back);
 	let pix_f = vec2<f32>(gid.xy);
 	let onb = rt_build_onb(normal);
 
@@ -2222,7 +2451,7 @@ fn cs_rtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let ray_dir = rt_safe_normalize(onb[0] * local_dir.x + onb[1] * local_dir.y + onb[2] * local_dir.z, normal);
 
 		var q: ray_query;
-		rayQueryInitialize(&q, rt_tlas, RayDesc(RAY_FLAG_NONE, mask, bias, radius, origin, ray_dir));
+		rayQueryInitialize(&q, rt_tlas, RayDesc(ray_flags, mask, bias, radius, origin, ray_dir));
 		while (rayQueryProceed(&q)) {
 			let cand = rayQueryGetCandidateIntersection(&q);
 			if (rt_confirm_candidate(cand, false)) {
@@ -2366,21 +2595,6 @@ func NewRTAOPass(cx *core.Scope, dev *gpu.Device, scene *RayTracingScene, opts R
 }
 
 func (p *RTAOPass) allocOutput(w, h uint32) error {
-	if p.outTex != nil {
-		p.retired = append(p.retired, rtRetiredScope{
-			scope:    p.outScope,
-			textures: []*gpu.Texture{p.outTex},
-			trackIDs: []uint64{p.outTrack},
-		})
-		p.outTex = nil
-		p.outScope = nil
-		p.outTrack = 0
-	}
-	if p.ioBG != nil {
-		p.retired = append(p.retired, rtRetiredScope{scope: p.ioScope, bgs: []*gpu.BindGroup{p.ioBG}})
-		p.ioBG = nil
-		p.ioScope = nil
-	}
 	scope := rtOwnedChildScope(p.baseScope)
 	tex, track, err := rtCreateStorageRGBA16F(scope, p.dev, p.label+".out", w, h, p.retained)
 	if err != nil {
@@ -2388,6 +2602,18 @@ func (p *RTAOPass) allocOutput(w, h uint32) error {
 			scope.Dispose()
 		}
 		return err
+	}
+	if p.outTex != nil {
+		p.retired = append(p.retired, rtRetiredScope{
+			scope:    p.outScope,
+			textures: []*gpu.Texture{p.outTex},
+			trackIDs: []uint64{p.outTrack},
+		})
+	}
+	if p.ioBG != nil {
+		p.retired = append(p.retired, rtRetiredScope{scope: p.ioScope, bgs: []*gpu.BindGroup{p.ioBG}})
+		p.ioBG = nil
+		p.ioScope = nil
 	}
 	p.outScope = scope
 	p.outTex = tex
@@ -2448,11 +2674,6 @@ func (p *RTAOPass) ensureIOBindGroup(depth, normal, out *gpu.Texture) (*gpu.Bind
 	if p.ioBG != nil && p.ioBG.Valid() && p.ioDepth == depth && p.ioNormal == normal && p.ioOutput == out {
 		return p.ioBG, nil
 	}
-	if p.ioBG != nil {
-		p.retired = append(p.retired, rtRetiredScope{scope: p.ioScope, bgs: []*gpu.BindGroup{p.ioBG}})
-		p.ioBG = nil
-		p.ioScope = nil
-	}
 	scope := rtOwnedChildScope(p.baseScope)
 	var (
 		bg  *gpu.BindGroup
@@ -2474,6 +2695,9 @@ func (p *RTAOPass) ensureIOBindGroup(depth, normal, out *gpu.Texture) (*gpu.Bind
 			scope.Dispose()
 		}
 		return nil, err
+	}
+	if p.ioBG != nil {
+		p.retired = append(p.retired, rtRetiredScope{scope: p.ioScope, bgs: []*gpu.BindGroup{p.ioBG}})
 	}
 	p.ioScope = scope
 	p.ioBG = bg
@@ -2502,6 +2726,9 @@ func (p *RTAOPass) Execute(target any, in RTAOInput) (*gpu.Texture, error) {
 	if !finiteMat4(in.InvViewProj) {
 		return nil, fmt.Errorf("%w: InvViewProj contains non-finite values", ErrInvalidRayTracing)
 	}
+	if !finite3(in.CameraPos) {
+		return nil, fmt.Errorf("%w: CameraPos contains non-finite values", ErrInvalidRayTracing)
+	}
 	invView := in.InvView
 	if rtIsZeroMat4(invView) {
 		invView = math3d.Mat4Identity()
@@ -2519,7 +2746,29 @@ func (p *RTAOPass) Execute(target any, in RTAOInput) (*gpu.Texture, error) {
 			return nil, fmt.Errorf("%w: invalid Output texture", ErrInvalidRayTracing)
 		}
 		desc := outTex.Desc()
+		if desc.Width == 0 || desc.Height == 0 {
+			return nil, fmt.Errorf("%w: Output texture has zero dimensions", ErrInvalidRayTracing)
+		}
 		w, h = desc.Width, desc.Height
+	}
+	dDesc := in.Depth.Desc()
+	if dDesc.Width != w || dDesc.Height != h {
+		return nil, fmt.Errorf("%w: Depth dimensions %dx%d do not match output %dx%d", ErrInvalidRayTracing, dDesc.Width, dDesc.Height, w, h)
+	}
+	if in.Depth == outTex {
+		return nil, fmt.Errorf("%w: Depth and Output textures must not alias", ErrInvalidRayTracing)
+	}
+	if in.Normal != nil {
+		if !in.Normal.Valid() {
+			return nil, fmt.Errorf("%w: invalid Normal texture", ErrInvalidRayTracing)
+		}
+		nDesc := in.Normal.Desc()
+		if nDesc.Width != w || nDesc.Height != h {
+			return nil, fmt.Errorf("%w: Normal dimensions %dx%d do not match output %dx%d", ErrInvalidRayTracing, nDesc.Width, nDesc.Height, w, h)
+		}
+		if in.Normal == outTex {
+			return nil, fmt.Errorf("%w: Normal and Output textures must not alias", ErrInvalidRayTracing)
+		}
 	}
 
 	radius := in.Radius
@@ -2565,6 +2814,9 @@ func (p *RTAOPass) Execute(target any, in RTAOInput) (*gpu.Texture, error) {
 	}
 	if in.NormalsInWorldSpace {
 		flags |= 1 << 2
+	}
+	if in.CullBackFaces {
+		flags |= 1 << 3
 	}
 
 	buf := p.scratchUB[:]
@@ -2706,7 +2958,12 @@ type SVGFInput struct {
 	PrevViewProj math3d.Mat4
 	InvView      math3d.Mat4
 	CameraPos    math3d.Vec3
-	ReversedZ    bool
+	// PrevCameraPos optionally supplies the previous frame's world-space camera
+	// position for temporal depth disocclusion checks during camera translation.
+	// When zero, the denoiser reuses the previous [SVGFDenoiser.Denoise] call's
+	// CameraPos automatically.
+	PrevCameraPos math3d.Vec3
+	ReversedZ     bool
 
 	// Temporal accumulation parameters.
 	AlphaColor       float32 // minimum temporal blend weight; default 0.1
@@ -2731,6 +2988,7 @@ struct SVGFTemporalUniform {
 	prev_view_proj: mat4x4<f32>,
 	inv_view: mat4x4<f32>,
 	cam_pos_vel: vec4<f32>,      // xyz=cam_pos, w=velocity_scale
+	prev_cam_pos: vec4<f32>,     // xyz=prev_cam_pos, w=0
 	viewport_params: vec4<f32>,  // x=w, y=h, z=1/w, w=1/h
 	reproj_params: vec4<f32>,    // x=alpha_color, y=alpha_moments, z=depth_sigma, w=normal_threshold
 	flags_u: vec4<u32>,          // x=frame_idx, y=max_history, z=flags, w=0
@@ -2751,9 +3009,31 @@ struct SVGFTemporalUniform {
 @group(2) @binding(2) var out_gbuf: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(3) var out_atrous: texture_storage_2d<rgba16float, write>;
 
+const SVGF_MAX_HALF: f32 = 65000.0;
+const SVGF_MAX_LUMA: f32 = 250.0;
+const SVGF_MAX_MOMENT2: f32 = 62500.0;
+
+fn svgf_scrub_pos(v: f32, max_val: f32) -> f32 {
+	if (v >= 0.0 && v <= max_val) {
+		return v;
+	}
+	if (v > max_val && v < 1e38) {
+		return max_val;
+	}
+	return 0.0;
+}
+
+fn svgf_scrub_rgb(c: vec3<f32>, max_val: f32) -> vec3<f32> {
+	return vec3<f32>(
+		svgf_scrub_pos(c.x, max_val),
+		svgf_scrub_pos(c.y, max_val),
+		svgf_scrub_pos(c.z, max_val),
+	);
+}
+
 fn svgf_safe_norm(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 	let l2 = dot(v, v);
-	if (l2 > 1e-12) {
+	if (l2 > 1e-12 && l2 < 1e38) {
 		return v * inverseSqrt(l2);
 	}
 	return fallback;
@@ -2763,7 +3043,7 @@ fn svgf_is_sky(d: f32, is_rev: bool) -> bool {
 	if (is_rev) {
 		return !(d > 1e-6);
 	}
-	return !(d < 0.9999);
+	return !(d < 0.999999);
 }
 
 fn svgf_world_pos(uv: vec2<f32>, d: f32) -> vec3<f32> {
@@ -2794,30 +3074,83 @@ fn svgf_reconstruct_normal(pix: vec2<i32>, dims: vec2<i32>, pC: vec3<f32>, is_re
 		}
 	}
 	let inv_sz = u_t.viewport_params.zw;
-	let pixL = vec2<i32>(max(pix.x - 1, 0), pix.y);
-	let pixR = vec2<i32>(min(pix.x + 1, dims.x - 1), pix.y);
-	let pixU = vec2<i32>(pix.x, max(pix.y - 1, 0));
-	let pixD = vec2<i32>(pix.x, min(pix.y + 1, dims.y - 1));
+	let fallback_n = svgf_safe_norm(u_t.cam_pos_vel.xyz - pC, vec3<f32>(0.0, 1.0, 0.0));
 
-	let dL = textureLoad(depth_tex, pixL, 0);
-	let dR = textureLoad(depth_tex, pixR, 0);
-	let dU = textureLoad(depth_tex, pixU, 0);
-	let dD = textureLoad(depth_tex, pixD, 0);
+	var okL = false;
+	var pL = pC;
+	if (pix.x > 0) {
+		let pixL = vec2<i32>(pix.x - 1, pix.y);
+		let dL = textureLoad(depth_tex, pixL, 0);
+		if (!svgf_is_sky(dL, is_rev)) {
+			okL = true;
+			pL = svgf_world_pos((vec2<f32>(pixL) + vec2<f32>(0.5)) * inv_sz, dL);
+		}
+	}
+	var okR = false;
+	var pR = pC;
+	if (pix.x + 1 < dims.x) {
+		let pixR = vec2<i32>(pix.x + 1, pix.y);
+		let dR = textureLoad(depth_tex, pixR, 0);
+		if (!svgf_is_sky(dR, is_rev)) {
+			okR = true;
+			pR = svgf_world_pos((vec2<f32>(pixR) + vec2<f32>(0.5)) * inv_sz, dR);
+		}
+	}
+	var okU = false;
+	var pU = pC;
+	if (pix.y > 0) {
+		let pixU = vec2<i32>(pix.x, pix.y - 1);
+		let dU = textureLoad(depth_tex, pixU, 0);
+		if (!svgf_is_sky(dU, is_rev)) {
+			okU = true;
+			pU = svgf_world_pos((vec2<f32>(pixU) + vec2<f32>(0.5)) * inv_sz, dU);
+		}
+	}
+	var okD = false;
+	var pD = pC;
+	if (pix.y + 1 < dims.y) {
+		let pixD = vec2<i32>(pix.x, pix.y + 1);
+		let dD = textureLoad(depth_tex, pixD, 0);
+		if (!svgf_is_sky(dD, is_rev)) {
+			okD = true;
+			pD = svgf_world_pos((vec2<f32>(pixD) + vec2<f32>(0.5)) * inv_sz, dD);
+		}
+	}
 
-	let pL = svgf_world_pos((vec2<f32>(pixL) + vec2<f32>(0.5)) * inv_sz, dL);
-	let pR = svgf_world_pos((vec2<f32>(pixR) + vec2<f32>(0.5)) * inv_sz, dR);
-	let pU = svgf_world_pos((vec2<f32>(pixU) + vec2<f32>(0.5)) * inv_sz, dU);
-	let pD = svgf_world_pos((vec2<f32>(pixD) + vec2<f32>(0.5)) * inv_sz, dD);
-
-	var dx = pR - pC;
-	if (svgf_is_sky(dR, is_rev) || (!svgf_is_sky(dL, is_rev) && dot(pC - pL, pC - pL) < dot(dx, dx))) {
+	var dx = vec3<f32>(0.0);
+	var hasDX = false;
+	if (okL && okR) {
+		let dLv = pC - pL;
+		let dRv = pR - pC;
+		dx = select(dRv, dLv, dot(dLv, dLv) < dot(dRv, dRv));
+		hasDX = true;
+	} else if (okR) {
+		dx = pR - pC;
+		hasDX = true;
+	} else if (okL) {
 		dx = pC - pL;
+		hasDX = true;
 	}
-	var dy = pU - pC;
-	if (svgf_is_sky(dU, is_rev) || (!svgf_is_sky(dD, is_rev) && dot(pC - pD, pC - pD) < dot(dy, dy))) {
+
+	var dy = vec3<f32>(0.0);
+	var hasDY = false;
+	if (okU && okD) {
+		let dUv = pU - pC;
+		let dDv = pC - pD;
+		dy = select(dUv, dDv, dot(dDv, dDv) < dot(dUv, dUv));
+		hasDY = true;
+	} else if (okU) {
+		dy = pU - pC;
+		hasDY = true;
+	} else if (okD) {
 		dy = pC - pD;
+		hasDY = true;
 	}
-	var n = svgf_safe_norm(cross(dx, dy), vec3<f32>(0.0, 1.0, 0.0));
+
+	if (!hasDX || !hasDY) {
+		return fallback_n;
+	}
+	var n = svgf_safe_norm(cross(dx, dy), fallback_n);
 	let to_cam = u_t.cam_pos_vel.xyz - pC;
 	if (dot(n, to_cam) < 0.0) {
 		n = -n;
@@ -2839,7 +3172,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let reset_hist = (u_t.flags_u.z & 16u) != 0u;
 
 	let curr_sample = textureLoad(noisy_tex, pix, 0);
-	let curr_rgb = max(curr_sample.rgb, vec3<f32>(0.0));
+	let curr_rgb = svgf_scrub_rgb(curr_sample.rgb, SVGF_MAX_HALF);
 	let d = textureLoad(depth_tex, pix, 0);
 	if (svgf_is_sky(d, is_rev)) {
 		textureStore(out_color, pix, vec4<f32>(curr_rgb, 0.0));
@@ -2852,7 +3185,8 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * u_t.viewport_params.zw;
 	let world_pos = svgf_world_pos(uv, d);
 	let normal = svgf_reconstruct_normal(pix, dims, world_pos, is_rev);
-	let lin_depth = max(length(world_pos - u_t.cam_pos_vel.xyz), 1e-4);
+	let lin_depth = min(max(length(world_pos - u_t.cam_pos_vel.xyz), 1e-4), SVGF_MAX_HALF);
+	let expected_prev_depth = min(max(length(world_pos - u_t.prev_cam_pos.xyz), 1e-4), SVGF_MAX_HALF);
 
 	var prev_uv = uv;
 	var reproj_ok = !reset_hist;
@@ -2870,7 +3204,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 			}
 		}
 	}
-	if (prev_uv.x < 0.0 || prev_uv.x >= 1.0 || prev_uv.y < 0.0 || prev_uv.y >= 1.0) {
+	if (!(prev_uv.x >= 0.0 && prev_uv.x < 1.0 && prev_uv.y >= 0.0 && prev_uv.y < 1.0)) {
 		reproj_ok = false;
 	}
 
@@ -2897,10 +3231,11 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 					continue;
 				}
 				let pg = textureLoad(prev_gbuf_tex, q, 0);
-				if (pg.w <= 0.0) {
+				let pg_w = svgf_scrub_pos(pg.w, SVGF_MAX_HALF);
+				if (pg_w <= 0.0) {
 					continue;
 				}
-				let rel_z = abs(lin_depth - pg.w) / max(lin_depth, 0.01);
+				let rel_z = abs(expected_prev_depth - pg_w) / max(expected_prev_depth, 0.01);
 				let ndot = dot(normal, pg.xyz);
 				if (rel_z <= depth_sigma && ndot >= norm_thresh) {
 					let wx = select(1.0 - frac.x, frac.x, ox == 1);
@@ -2908,9 +3243,12 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 					let wt = max(wx * wy, 1e-4);
 					let pc = textureLoad(prev_color_tex, q, 0);
 					let pm = textureLoad(prev_moments_tex, q, 0);
-					acc_c = acc_c + pc.rgb * wt;
-					acc_m = acc_m + pm.xy * wt;
-					acc_l = acc_l + pc.a * wt;
+					acc_c = acc_c + svgf_scrub_rgb(pc.rgb, SVGF_MAX_HALF) * wt;
+					acc_m = acc_m + vec2<f32>(
+						svgf_scrub_pos(pm.x, SVGF_MAX_LUMA),
+						svgf_scrub_pos(pm.y, SVGF_MAX_MOMENT2),
+					) * wt;
+					acc_l = acc_l + svgf_scrub_pos(pc.a, SVGF_MAX_HALF) * wt;
 					wsum = wsum + wt;
 				}
 			}
@@ -2925,7 +3263,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 
 	let max_hist = f32(max(u_t.flags_u.y, 1u));
-	let luma = svgf_luma(curr_rgb);
+	let luma = min(svgf_scrub_pos(svgf_luma(curr_rgb), SVGF_MAX_HALF), SVGF_MAX_LUMA);
 	var hist_len: f32 = 1.0;
 	var accum_rgb = curr_rgb;
 	var m1 = luma;
@@ -2953,7 +3291,8 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 				if (svgf_is_sky(nd, is_rev)) {
 					continue;
 				}
-				let nl = svgf_luma(max(textureLoad(noisy_tex, np, 0).rgb, vec3<f32>(0.0)));
+				let nrgb = svgf_scrub_rgb(textureLoad(noisy_tex, np, 0).rgb, SVGF_MAX_HALF);
+				let nl = min(svgf_scrub_pos(svgf_luma(nrgb), SVGF_MAX_HALF), SVGF_MAX_LUMA);
 				s_m1 = s_m1 + nl;
 				s_m2 = s_m2 + nl * nl;
 				s_w = s_w + 1.0;
@@ -2965,6 +3304,12 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 			variance = max(variance, spatial_var);
 		}
 	}
+
+	accum_rgb = svgf_scrub_rgb(accum_rgb, SVGF_MAX_HALF);
+	m1 = svgf_scrub_pos(m1, SVGF_MAX_LUMA);
+	m2 = svgf_scrub_pos(m2, SVGF_MAX_MOMENT2);
+	variance = svgf_scrub_pos(variance, SVGF_MAX_MOMENT2);
+	hist_len = min(hist_len, SVGF_MAX_HALF);
 
 	textureStore(out_color, pix, vec4<f32>(accum_rgb, hist_len));
 	textureStore(out_moments, pix, vec4<f32>(m1, m2, variance, hist_len));
@@ -2986,6 +3331,27 @@ struct SVGFAtrousUniform {
 @group(1) @binding(1) var gbuf_tex: texture_2d<f32>;
 @group(1) @binding(2) var dst_tex: texture_storage_2d<rgba16float, write>;
 
+const ATROUS_MAX_HALF: f32 = 65000.0;
+const ATROUS_MAX_VAR: f32 = 62500.0;
+
+fn atrous_scrub_pos(v: f32, max_val: f32) -> f32 {
+	if (v >= 0.0 && v <= max_val) {
+		return v;
+	}
+	if (v > max_val && v < 1e38) {
+		return max_val;
+	}
+	return 0.0;
+}
+
+fn atrous_scrub_rgb(c: vec3<f32>, max_val: f32) -> vec3<f32> {
+	return vec3<f32>(
+		atrous_scrub_pos(c.x, max_val),
+		atrous_scrub_pos(c.y, max_val),
+		atrous_scrub_pos(c.z, max_val),
+	);
+}
+
 fn atrous_luma(c: vec3<f32>) -> f32 {
 	return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
@@ -2999,10 +3365,13 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 	let pix = vec2<i32>(i32(gid.x), i32(gid.y));
 	let dims = vec2<i32>(i32(w), i32(h));
-	let center = textureLoad(src_tex, pix, 0);
+	let center_raw = textureLoad(src_tex, pix, 0);
+	let center_rgb = atrous_scrub_rgb(center_raw.rgb, ATROUS_MAX_HALF);
+	let center_var = atrous_scrub_pos(center_raw.a, ATROUS_MAX_VAR);
 	let c_gbuf = textureLoad(gbuf_tex, pix, 0);
-	if (c_gbuf.w <= 0.0) {
-		textureStore(dst_tex, pix, center);
+	let c_depth = atrous_scrub_pos(c_gbuf.w, ATROUS_MAX_HALF);
+	if (c_depth <= 0.0) {
+		textureStore(dst_tex, pix, vec4<f32>(center_rgb, center_var));
 		return;
 	}
 
@@ -3013,18 +3382,18 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 		for (var vx: i32 = -1; vx <= 1; vx = vx + 1) {
 			let qp = clamp(pix + vec2<i32>(vx, vy), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
 			let kw = select(0.125, 0.25, vx == 0 && vy == 0) * select(0.5, 1.0, vx == 0 || vy == 0);
-			g_var = g_var + max(textureLoad(src_tex, qp, 0).a, 0.0) * kw;
+			g_var = g_var + atrous_scrub_pos(textureLoad(src_tex, qp, 0).a, ATROUS_MAX_VAR) * kw;
 			g_w = g_w + kw;
 		}
 	}
 	let sigma_l = max(u_a.filter_params.y * sqrt(max(g_var / max(g_w, 1e-4), 0.0)) + 1e-4, 1e-4);
 	let phi_n = u_a.filter_params.z;
 	let step_i = max(i32(u_a.filter_params.x + 0.5), 1);
-	let sigma_z = max(u_a.filter_params.w * max(c_gbuf.w, 0.01) * f32(step_i) + 1e-4, 1e-4);
+	let sigma_z = max(u_a.filter_params.w * max(c_depth, 0.01) * f32(step_i) + 1e-4, 1e-4);
 
-	let c_luma = atrous_luma(center.rgb);
-	var sum_c = center.rgb;
-	var sum_v = max(center.a, 0.0);
+	let c_luma = atrous_luma(center_rgb);
+	var sum_c = center_rgb;
+	var sum_v = center_var;
 	var sum_w: f32 = 1.0;
 
 	for (var ky: i32 = -1; ky <= 1; ky = ky + 1) {
@@ -3037,30 +3406,33 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 				continue;
 			}
 			let q_gbuf = textureLoad(gbuf_tex, q, 0);
-			if (q_gbuf.w <= 0.0) {
+			let q_depth = atrous_scrub_pos(q_gbuf.w, ATROUS_MAX_HALF);
+			if (q_depth <= 0.0) {
 				continue;
 			}
-			let q_val = textureLoad(src_tex, q, 0);
+			let q_raw = textureLoad(src_tex, q, 0);
+			let q_rgb = atrous_scrub_rgb(q_raw.rgb, ATROUS_MAX_HALF);
+			let q_var = atrous_scrub_pos(q_raw.a, ATROUS_MAX_VAR);
 			let k_w = select(0.25, 0.5, kx == 0 || ky == 0);
 
-			let ndot = dot(c_gbuf.xyz, q_gbuf.xyz);
+			let ndot = clamp(dot(c_gbuf.xyz, q_gbuf.xyz), 0.0, 1.0);
 			var w_n: f32 = 0.0;
 			if (ndot > 0.0) {
 				w_n = pow(ndot, phi_n);
 			}
-			let w_z = exp(clamp(-abs(c_gbuf.w - q_gbuf.w) / sigma_z, -40.0, 0.0));
-			let w_l = exp(clamp(-abs(c_luma - atrous_luma(q_val.rgb)) / sigma_l, -40.0, 0.0));
+			let w_z = exp(clamp(-abs(c_depth - q_depth) / sigma_z, -40.0, 0.0));
+			let w_l = exp(clamp(-abs(c_luma - atrous_luma(q_rgb)) / sigma_l, -40.0, 0.0));
 			let wt = k_w * w_n * w_z * w_l;
 
-			sum_c = sum_c + q_val.rgb * wt;
-			sum_v = sum_v + max(q_val.a, 0.0) * wt * wt;
+			sum_c = sum_c + q_rgb * wt;
+			sum_v = sum_v + q_var * wt * wt;
 			sum_w = sum_w + wt;
 		}
 	}
 
 	let inv_w = 1.0 / max(sum_w, 1e-5);
-	let out_rgb = sum_c * inv_w;
-	let out_var = sum_v * inv_w * inv_w;
+	let out_rgb = atrous_scrub_rgb(sum_c * inv_w, ATROUS_MAX_HALF);
+	let out_var = atrous_scrub_pos(sum_v * inv_w * inv_w, ATROUS_MAX_VAR);
 	textureStore(dst_tex, pix, vec4<f32>(out_rgb, out_var));
 }
 `
@@ -3069,6 +3441,10 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 // reprojection with depth/normal disocclusion rejection and running luminance
 // moments + multi-iteration variance-guided à-trous wavelet spatial filter)
 // for denoising 1-2 spp ray-traced shadows, reflections, and ambient occlusion.
+//
+// Temporal history is maintained for a single camera view. Callers rendering
+// stereo or multi-view passes should allocate one SVGFDenoiser per view/eye
+// (or call [SVGFDenoiser.ResetHistory] on camera cuts).
 type SVGFDenoiser struct {
 	cx        *core.Scope
 	baseScope *core.Scope
@@ -3104,19 +3480,20 @@ type SVGFDenoiser struct {
 	resTrack    []uint64
 
 	// Cached temporal input bind group per ping-pong slot.
-	inScope   [2]*core.Scope
-	inBG      [2]*gpu.BindGroup
-	inNoisy   [2]*gpu.Texture
-	inDepth   [2]*gpu.Texture
-	inNormal  [2]*gpu.Texture
-	inVel     [2]*gpu.Texture
-	histIdx   int
-	hasHist   bool
-	frameSeq  uint32
-	lastOut   *gpu.Texture
-	retired   []rtRetiredScope
-	scratchTB [svgfTemporalUniformSize]byte
-	scratchAB [svgfAtrousUniformSize]byte
+	inScope    [2]*core.Scope
+	inBG       [2]*gpu.BindGroup
+	inNoisy    [2]*gpu.Texture
+	inDepth    [2]*gpu.Texture
+	inNormal   [2]*gpu.Texture
+	inVel      [2]*gpu.Texture
+	histIdx    int
+	hasHist    bool
+	prevCamPos math3d.Vec3
+	frameSeq   uint32
+	lastOut    *gpu.Texture
+	retired    []rtRetiredScope
+	scratchTB  [svgfTemporalUniformSize]byte
+	scratchAB  [svgfAtrousUniformSize]byte
 }
 
 // NewSVGFDenoiser creates an [SVGFDenoiser] on dev scoped to cx.
@@ -3312,8 +3689,6 @@ func (d *SVGFDenoiser) retireTargets() {
 }
 
 func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
-	d.retireTargets()
-
 	scope := rtOwnedChildScope(d.baseScope)
 	var (
 		hc, hm, hg, ap [2]*gpu.Texture
@@ -3408,6 +3783,7 @@ func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
 		}
 		return err
 	}
+	d.retireTargets()
 	d.resScope = scope
 	d.histColor = hc
 	d.histMoments = hm
@@ -3424,7 +3800,8 @@ func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
 }
 
 // Output returns the most recently written denoised [gpu.FormatRGBA16Float]
-// texture.
+// texture. RGB stores the denoised signal and A stores the filtered luminance
+// variance (0 for sky texels).
 func (d *SVGFDenoiser) Output() *gpu.Texture {
 	if d == nil {
 		return nil
@@ -3448,9 +3825,33 @@ func (d *SVGFDenoiser) Height() uint32 {
 	return d.height
 }
 
-// Valid reports whether d is open and ready to execute.
+// Valid reports whether d is open and all pipelines and ping-pong targets are
+// valid and ready to execute.
 func (d *SVGFDenoiser) Valid() bool {
-	return d != nil && !d.closed && d.tempPipe != nil && d.tempPipe.Valid() && d.atrousPipe != nil && d.atrousPipe.Valid()
+	if d == nil || d.closed || d.tempPipe == nil || !d.tempPipe.Valid() || d.atrousPipe == nil || !d.atrousPipe.Valid() {
+		return false
+	}
+	for i := range 2 {
+		if d.histColor[i] == nil || !d.histColor[i].Valid() ||
+			d.histMoments[i] == nil || !d.histMoments[i].Valid() ||
+			d.histGBuf[i] == nil || !d.histGBuf[i].Valid() ||
+			d.atrousPing[i] == nil || !d.atrousPing[i].Valid() {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *SVGFDenoiser) aliasesInternalTarget(tex *gpu.Texture) bool {
+	if tex == nil {
+		return false
+	}
+	for i := range 2 {
+		if tex == d.histColor[i] || tex == d.histMoments[i] || tex == d.histGBuf[i] || tex == d.atrousPing[i] {
+			return true
+		}
+	}
+	return false
 }
 
 // ResetHistory invalidates accumulated temporal history so the next
@@ -3490,11 +3891,6 @@ func (d *SVGFDenoiser) ensureTempInBindGroup(curr int, noisy, depth, normal, vel
 		d.inNormal[curr] == normal && d.inVel[curr] == vel {
 		return d.inBG[curr], nil
 	}
-	if d.inBG[curr] != nil {
-		d.retired = append(d.retired, rtRetiredScope{scope: d.inScope[curr], bgs: []*gpu.BindGroup{d.inBG[curr]}})
-		d.inBG[curr] = nil
-		d.inScope[curr] = nil
-	}
 	prev := 1 - curr
 	scope := rtOwnedChildScope(d.baseScope)
 	var (
@@ -3522,6 +3918,9 @@ func (d *SVGFDenoiser) ensureTempInBindGroup(curr int, noisy, depth, normal, vel
 		}
 		return nil, err
 	}
+	if d.inBG[curr] != nil {
+		d.retired = append(d.retired, rtRetiredScope{scope: d.inScope[curr], bgs: []*gpu.BindGroup{d.inBG[curr]}})
+	}
 	d.inScope[curr] = scope
 	d.inBG[curr] = bg
 	d.inNoisy[curr] = noisy
@@ -3533,7 +3932,8 @@ func (d *SVGFDenoiser) ensureTempInBindGroup(curr int, noisy, depth, normal, vel
 
 // Denoise records the temporal reprojection + variance-guided à-trous spatial
 // passes onto target (*gpu.Encoder or *gpu.Frame) without calling dev.Submit,
-// returning the denoised [gpu.FormatRGBA16Float] output texture.
+// returning the denoised [gpu.FormatRGBA16Float] output texture (RGB = denoised
+// signal, A = filtered luminance variance).
 func (d *SVGFDenoiser) Denoise(target any, in SVGFInput) (*gpu.Texture, error) {
 	if !d.Valid() {
 		return nil, fmt.Errorf("%w: SVGFDenoiser is closed", ErrInvalidRayTracing)
@@ -3548,8 +3948,45 @@ func (d *SVGFDenoiser) Denoise(target any, in SVGFInput) (*gpu.Texture, error) {
 	if in.Depth == nil || !in.Depth.Valid() {
 		return nil, fmt.Errorf("%w: valid Depth texture is required", ErrInvalidRayTracing)
 	}
+	if nDesc := in.Noisy.Desc(); nDesc.Width != d.width || nDesc.Height != d.height {
+		return nil, fmt.Errorf("%w: Noisy dimensions %dx%d do not match SVGF %dx%d", ErrInvalidRayTracing, nDesc.Width, nDesc.Height, d.width, d.height)
+	}
+	if dDesc := in.Depth.Desc(); dDesc.Width != d.width || dDesc.Height != d.height {
+		return nil, fmt.Errorf("%w: Depth dimensions %dx%d do not match SVGF %dx%d", ErrInvalidRayTracing, dDesc.Width, dDesc.Height, d.width, d.height)
+	}
+	if d.aliasesInternalTarget(in.Noisy) || d.aliasesInternalTarget(in.Depth) {
+		return nil, fmt.Errorf("%w: SVGF input textures must not alias denoiser internal targets", ErrInvalidRayTracing)
+	}
+	if in.Normal != nil {
+		if !in.Normal.Valid() {
+			return nil, fmt.Errorf("%w: invalid Normal texture", ErrInvalidRayTracing)
+		}
+		if nmDesc := in.Normal.Desc(); nmDesc.Width != d.width || nmDesc.Height != d.height {
+			return nil, fmt.Errorf("%w: Normal dimensions %dx%d do not match SVGF %dx%d", ErrInvalidRayTracing, nmDesc.Width, nmDesc.Height, d.width, d.height)
+		}
+		if d.aliasesInternalTarget(in.Normal) {
+			return nil, fmt.Errorf("%w: Normal texture must not alias denoiser internal targets", ErrInvalidRayTracing)
+		}
+	}
+	if in.Velocity != nil {
+		if !in.Velocity.Valid() {
+			return nil, fmt.Errorf("%w: invalid Velocity texture", ErrInvalidRayTracing)
+		}
+		if vDesc := in.Velocity.Desc(); vDesc.Width != d.width || vDesc.Height != d.height {
+			return nil, fmt.Errorf("%w: Velocity dimensions %dx%d do not match SVGF %dx%d", ErrInvalidRayTracing, vDesc.Width, vDesc.Height, d.width, d.height)
+		}
+		if d.aliasesInternalTarget(in.Velocity) {
+			return nil, fmt.Errorf("%w: Velocity texture must not alias denoiser internal targets", ErrInvalidRayTracing)
+		}
+	}
 	if !finiteMat4(in.InvViewProj) {
 		return nil, fmt.Errorf("%w: InvViewProj contains non-finite values", ErrInvalidRayTracing)
+	}
+	if !finite3(in.CameraPos) {
+		return nil, fmt.Errorf("%w: CameraPos contains non-finite values", ErrInvalidRayTracing)
+	}
+	if !finite3(in.PrevCameraPos) {
+		return nil, fmt.Errorf("%w: PrevCameraPos contains non-finite values", ErrInvalidRayTracing)
 	}
 	prevVP := in.PrevViewProj
 	if rtIsZeroMat4(prevVP) {
@@ -3568,6 +4005,15 @@ func (d *SVGFDenoiser) Denoise(target any, in SVGFInput) (*gpu.Texture, error) {
 	}
 	if !finiteMat4(invView) {
 		return nil, fmt.Errorf("%w: InvView contains non-finite values", ErrInvalidRayTracing)
+	}
+
+	prevCam := in.PrevCameraPos
+	if prevCam == (math3d.Vec3{}) {
+		if d.hasHist {
+			prevCam = d.prevCamPos
+		} else {
+			prevCam = in.CameraPos
+		}
 	}
 
 	alphaCol := in.AlphaColor
@@ -3642,9 +4088,10 @@ func (d *SVGFDenoiser) Denoise(target any, in SVGFInput) (*gpu.Texture, error) {
 	rtPutMat4(tBuf[64:], prevVP)
 	rtPutMat4(tBuf[128:], invView)
 	rtPutVec4(tBuf[192:], in.CameraPos.X, in.CameraPos.Y, in.CameraPos.Z, velScale)
-	rtPutVec4(tBuf[208:], float32(d.width), float32(d.height), 1.0/float32(d.width), 1.0/float32(d.height))
-	rtPutVec4(tBuf[224:], alphaCol, alphaMom, depthSigma, normThresh)
-	rtPutUvec4(tBuf[240:], d.frameSeq, maxHist, flags, 0)
+	rtPutVec4(tBuf[208:], prevCam.X, prevCam.Y, prevCam.Z, 0)
+	rtPutVec4(tBuf[224:], float32(d.width), float32(d.height), 1.0/float32(d.width), 1.0/float32(d.height))
+	rtPutVec4(tBuf[240:], alphaCol, alphaMom, depthSigma, normThresh)
+	rtPutUvec4(tBuf[256:], d.frameSeq, maxHist, flags, 0)
 
 	tUBG, tUOff, err := d.tempRing.writeSlot(tBuf)
 	if err != nil {
@@ -3696,6 +4143,7 @@ func (d *SVGFDenoiser) Denoise(target any, in SVGFInput) (*gpu.Texture, error) {
 	d.lastOut = d.atrousPing[srcIdx]
 	d.histIdx = 1 - curr
 	d.hasHist = true
+	d.prevCamPos = in.CameraPos
 	d.frameSeq++
 	return d.lastOut, nil
 }

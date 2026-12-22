@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -33,13 +34,14 @@ type RayTracingBridgeOptions struct {
 // a 2D alpha mask from BaseColorTexture.Image when AlphaMode is [render3d.AlphaMask].
 func MaterialToRT(m Material) render3d.RTMaterialMeta {
 	meta := render3d.RTMaterialMeta{
-		BaseColor:   [4]float32{m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z, m.BaseColor.W},
-		Emissive:    [3]float32{m.Emissive.X, m.Emissive.Y, m.Emissive.Z},
-		Metallic:    m.Metallic,
-		Roughness:   m.Roughness,
-		AlphaMode:   m.AlphaMode,
-		AlphaCutoff: m.AlphaCutoff,
-		DoubleSided: m.DoubleSided,
+		BaseColor:      [4]float32{m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z, m.BaseColor.W},
+		Emissive:       [3]float32{m.Emissive.X, m.Emissive.Y, m.Emissive.Z},
+		Metallic:       m.Metallic,
+		Roughness:      m.Roughness,
+		AlphaMode:      m.AlphaMode,
+		AlphaCutoff:    m.AlphaCutoff,
+		HasAlphaCutoff: true,
+		DoubleSided:    m.DoubleSided,
 	}
 	if m.AlphaMode == render3d.AlphaMask && m.BaseColorTexture != nil && m.BaseColorTexture.Image != nil {
 		meta.AlphaMask = render3d.RTAlphaMaskFromImage(m.BaseColorTexture.Image)
@@ -77,7 +79,7 @@ func RayTracingLights(built *Built) []render3d.RTShadowLight {
 		if len(out) >= render3d.MaxRTShadowLights {
 			return out
 		}
-		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || l.Doc.Kind != sceneformat.LightArea {
+		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() || l.Doc.Kind != sceneformat.LightArea {
 			continue
 		}
 		wt := l.Node.WorldTransform()
@@ -105,14 +107,13 @@ type rtStaticMeshKey struct {
 }
 
 type rtBridgeEntry struct {
-	blas       render3d.RTBLASHandle
-	inst       render3d.RTInstanceID
-	dynamic    bool
-	morphGen   uint64
-	clothRev   uint64
-	lastPose   []math3d.Mat4
-	alphaCache *render3d.RTAlphaMask
-	alphaSrc   *Texture
+	blas      render3d.RTBLASHandle
+	staticKey rtStaticMeshKey
+	inst      render3d.RTInstanceID
+	dynamic   bool
+	morphGen  uint64
+	clothRev  uint64
+	lastPose  []math3d.Mat4
 }
 
 func rtBridgeRunInScope(sc *core.Scope, fn func()) {
@@ -152,7 +153,10 @@ type RayTracingBridge struct {
 	staticBLAS  map[rtStaticMeshKey]render3d.RTBLASHandle
 	entries     map[rtPartKey]*rtBridgeEntry
 	seenThisRun map[rtPartKey]struct{}
+	usedStatic  map[rtStaticMeshKey]struct{}
+	usedAlpha   map[*Texture]struct{}
 	alphaCache  map[*Texture]*render3d.RTAlphaMask
+	poseScratch []math3d.Mat4
 }
 
 // NewRayTracingBridge creates a [RayTracingBridge] on dev scoped to cx.
@@ -179,6 +183,8 @@ func NewRayTracingBridge(cx *core.Scope, dev *gpu.Device, opts RayTracingBridgeO
 		staticBLAS:        make(map[rtStaticMeshKey]render3d.RTBLASHandle, 16),
 		entries:           make(map[rtPartKey]*rtBridgeEntry, 32),
 		seenThisRun:       make(map[rtPartKey]struct{}, 32),
+		usedStatic:        make(map[rtStaticMeshKey]struct{}, 16),
+		usedAlpha:         make(map[*Texture]struct{}, 8),
 		alphaCache:        make(map[*Texture]*render3d.RTAlphaMask, 8),
 	}
 	var err error
@@ -257,12 +263,18 @@ func (b *RayTracingBridge) SyncDrawables(target any, drawables []*Drawable) erro
 		return nil
 	}
 	clear(b.seenThisRun)
+	clear(b.usedStatic)
+	clear(b.usedAlpha)
 
 	for _, d := range drawables {
-		if d == nil || d.Node == nil || !d.Node.EffectiveVisible() {
+		if d == nil || d.Node == nil {
 			continue
 		}
-		worldMat := d.Node.WorldMatrix()
+		visible := d.Node.EffectiveVisible() && d.Node.EffectiveEnabled()
+		var worldMat math3d.Mat4
+		if visible {
+			worldMat = d.Node.WorldMatrix()
+		}
 		layer := d.Node.Layer
 
 		for pi := range d.Parts {
@@ -273,47 +285,66 @@ func (b *RayTracingBridge) SyncDrawables(target any, drawables []*Drawable) erro
 			if p.Material.AlphaMode == render3d.AlphaBlend && !b.includeAlphaBlend {
 				continue
 			}
+			if p.Material.AlphaMode == render3d.AlphaMask && p.Material.BaseColorTexture != nil && p.Material.BaseColorTexture.Image != nil {
+				b.usedAlpha[p.Material.BaseColorTexture] = struct{}{}
+			}
 
 			key := rtPartKey{drawable: d, partIdx: pi}
 			b.seenThisRun[key] = struct{}{}
 
+			entry, exists := b.entries[key]
+			if !visible {
+				// Keep any cached dynamic/static BLAS while hiding the TLAS
+				// instance so visibility/enable toggles avoid BLAS churn.
+				if exists && entry.inst != 0 {
+					b.scene.RemoveInstance(entry.inst)
+					entry.inst = 0
+				}
+				continue
+			}
+
 			isDynamic := p.morph != nil || p.Skin != nil || p.cloth != nil
 			rtMat := b.materialMeta(p.Material)
 			instTransform := worldMat
-
-			var posedMesh render3d.Mesh
-			hasPosed := false
-			if isDynamic {
-				posedMesh, instTransform = b.evalDynamicPart(d, p, worldMat)
-				hasPosed = true
+			if isDynamic && p.Skin != nil && d.Skin != nil && d.Skin.WorldSpace {
+				instTransform = math3d.Mat4Identity()
 			}
 
-			entry, exists := b.entries[key]
 			if !exists {
-				var blasHandle render3d.RTBLASHandle
-				var err error
+				var (
+					blasHandle render3d.RTBLASHandle
+					staticKey  rtStaticMeshKey
+					poseCopy   []math3d.Mat4
+					err        error
+				)
 				if isDynamic {
-					m := p.Mesh
-					if hasPosed {
-						m = posedMesh
+					var skinMats []math3d.Mat4
+					if p.Skin != nil && d.Skin != nil {
+						skinMats, _ = computeSkinMatrices(d, p, b.poseScratch[:0])
+						b.poseScratch = skinMats
+						if len(skinMats) > 0 {
+							poseCopy = make([]math3d.Mat4, len(skinMats))
+							copy(poseCopy, skinMats)
+						}
 					}
-					blasHandle, err = b.scene.RegisterMesh(m, render3d.RTBLASOptions{
+					posedMesh := b.evalDynamicMesh(d, p, skinMats)
+					blasHandle, err = b.scene.RegisterMesh(posedMesh, render3d.RTBLASOptions{
 						Label:   fmt.Sprintf("%s.part%d.dyn", d.Object, pi),
 						Dynamic: true,
 					})
 				} else {
-					mk := rtStaticMeshKey{meshKey: p.meshKey}
+					staticKey = rtStaticMeshKey{meshKey: p.meshKey}
 					if p.meshKey == (meshKey{}) {
-						mk.partPtr = p
+						staticKey.partPtr = p
 					}
-					if cached, ok := b.staticBLAS[mk]; ok {
+					if cached, ok := b.staticBLAS[staticKey]; ok {
 						blasHandle = cached
 					} else {
 						blasHandle, err = b.scene.RegisterMesh(p.Mesh, render3d.RTBLASOptions{
 							Label: fmt.Sprintf("%s.part%d", d.Object, pi),
 						})
 						if err == nil {
-							b.staticBLAS[mk] = blasHandle
+							b.staticBLAS[staticKey] = blasHandle
 						}
 					}
 				}
@@ -335,36 +366,75 @@ func (b *RayTracingBridge) SyncDrawables(target any, drawables []*Drawable) erro
 					clothRev = p.cloth.Revision()
 				}
 				b.entries[key] = &rtBridgeEntry{
-					blas:     blasHandle,
-					inst:     instID,
-					dynamic:  isDynamic,
-					morphGen: d.morphGen,
-					clothRev: clothRev,
+					blas:      blasHandle,
+					staticKey: staticKey,
+					inst:      instID,
+					dynamic:   isDynamic,
+					morphGen:  d.morphGen,
+					clothRev:  clothRev,
+					lastPose:  poseCopy,
 				}
 				continue
 			}
 
-			// Existing instance: update dynamic mesh vertices if changed, and
-			// update transform/material/mask/shadow mode for fast TLAS refit.
-			if entry.dynamic && hasPosed {
+			// Existing entry: evaluate dynamic mesh lazily only when morph,
+			// cloth, or skinning joint matrices actually changed.
+			if entry.dynamic {
 				changed := false
 				if p.morph != nil && entry.morphGen != d.morphGen {
-					entry.morphGen = d.morphGen
 					changed = true
 				}
-				if p.cloth != nil && entry.clothRev != p.cloth.Revision() {
-					entry.clothRev = p.cloth.Revision()
-					changed = true
+				var curClothRev uint64
+				if p.cloth != nil {
+					curClothRev = p.cloth.Revision()
+					if entry.clothRev != curClothRev {
+						changed = true
+					}
 				}
-				if p.Skin != nil {
-					changed = true
+				var skinMats []math3d.Mat4
+				if p.Skin != nil && d.Skin != nil {
+					skinMats, _ = computeSkinMatrices(d, p, b.poseScratch[:0])
+					b.poseScratch = skinMats
+					if !slices.Equal(entry.lastPose, skinMats) {
+						changed = true
+					}
 				}
 				if changed {
+					posedMesh := b.evalDynamicMesh(d, p, skinMats)
 					if err := b.scene.UpdateBLASMesh(entry.blas, posedMesh); err != nil {
 						return err
 					}
+					entry.morphGen = d.morphGen
+					entry.clothRev = curClothRev
+					if len(skinMats) > 0 {
+						if cap(entry.lastPose) < len(skinMats) {
+							entry.lastPose = make([]math3d.Mat4, len(skinMats))
+						} else {
+							entry.lastPose = entry.lastPose[:len(skinMats)]
+						}
+						copy(entry.lastPose, skinMats)
+					} else {
+						entry.lastPose = entry.lastPose[:0]
+					}
 				}
 			}
+
+			if entry.inst == 0 {
+				// Re-shown after being hidden/disabled: re-add instance reusing cached BLAS.
+				instID, err := b.scene.AddInstance(render3d.RTInstanceDesc{
+					BLAS:       entry.blas,
+					Transform:  instTransform,
+					Material:   rtMat,
+					Layer:      layer,
+					ShadowMode: d.Shadow,
+				})
+				if err != nil {
+					return err
+				}
+				entry.inst = instID
+				continue
+			}
+
 			if err := b.scene.SetInstanceTransform(entry.inst, instTransform); err != nil {
 				return err
 			}
@@ -380,14 +450,31 @@ func (b *RayTracingBridge) SyncDrawables(target any, drawables []*Drawable) erro
 		}
 	}
 
-	// Remove instances for drawables that were removed or hidden.
+	// Remove entries for drawables removed from the drawables list.
 	for key, entry := range b.entries {
 		if _, alive := b.seenThisRun[key]; !alive {
-			b.scene.RemoveInstance(entry.inst)
+			if entry.inst != 0 {
+				b.scene.RemoveInstance(entry.inst)
+			}
 			if entry.dynamic {
 				b.scene.RemoveBLAS(entry.blas)
 			}
 			delete(b.entries, key)
+		} else if !entry.dynamic {
+			b.usedStatic[entry.staticKey] = struct{}{}
+		}
+	}
+
+	// Prune unreferenced static BLASes and alpha masks to bound cache growth.
+	for mk, handle := range b.staticBLAS {
+		if _, alive := b.usedStatic[mk]; !alive {
+			b.scene.RemoveBLAS(handle)
+			delete(b.staticBLAS, mk)
+		}
+	}
+	for tex := range b.alphaCache {
+		if _, alive := b.usedAlpha[tex]; !alive {
+			delete(b.alphaCache, tex)
 		}
 	}
 
@@ -396,13 +483,14 @@ func (b *RayTracingBridge) SyncDrawables(target any, drawables []*Drawable) erro
 
 func (b *RayTracingBridge) materialMeta(m Material) render3d.RTMaterialMeta {
 	meta := render3d.RTMaterialMeta{
-		BaseColor:   [4]float32{m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z, m.BaseColor.W},
-		Emissive:    [3]float32{m.Emissive.X, m.Emissive.Y, m.Emissive.Z},
-		Metallic:    m.Metallic,
-		Roughness:   m.Roughness,
-		AlphaMode:   m.AlphaMode,
-		AlphaCutoff: m.AlphaCutoff,
-		DoubleSided: m.DoubleSided,
+		BaseColor:      [4]float32{m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z, m.BaseColor.W},
+		Emissive:       [3]float32{m.Emissive.X, m.Emissive.Y, m.Emissive.Z},
+		Metallic:       m.Metallic,
+		Roughness:      m.Roughness,
+		AlphaMode:      m.AlphaMode,
+		AlphaCutoff:    m.AlphaCutoff,
+		HasAlphaCutoff: true,
+		DoubleSided:    m.DoubleSided,
 	}
 	if m.AlphaMode == render3d.AlphaMask && m.BaseColorTexture != nil && m.BaseColorTexture.Image != nil {
 		if cached, ok := b.alphaCache[m.BaseColorTexture]; ok {
@@ -416,21 +504,17 @@ func (b *RayTracingBridge) materialMeta(m Material) render3d.RTMaterialMeta {
 	return meta
 }
 
-func (b *RayTracingBridge) evalDynamicPart(d *Drawable, p *Part, worldMat math3d.Mat4) (render3d.Mesh, math3d.Mat4) {
+func (b *RayTracingBridge) evalDynamicMesh(d *Drawable, p *Part, skinMats []math3d.Mat4) render3d.Mesh {
 	mesh := p.Mesh
-	tf := worldMat
 	if p.morph != nil {
 		mesh = blendMorphCPU(p.morph, d.morphWeights)
 	}
-	if p.Skin != nil && d.Skin != nil {
-		if posed, ok := poseSkinCPU(d, p, mesh); ok {
+	if len(skinMats) > 0 && p.Skin != nil && d.Skin != nil {
+		if posed, ok := poseSkinCPUWithMatrices(p, mesh, skinMats); ok {
 			mesh = posed
-			if d.Skin.WorldSpace {
-				tf = math3d.Mat4Identity()
-			}
 		}
 	}
-	return mesh, tf
+	return mesh
 }
 
 func blendMorphCPU(m *render3d.MorphMesh, weights []float32) render3d.Mesh {
@@ -474,14 +558,44 @@ func blendMorphCPU(m *render3d.MorphMesh, weights []float32) render3d.Mesh {
 	return out
 }
 
-func poseSkinCPU(d *Drawable, p *Part, src render3d.Mesh) (render3d.Mesh, bool) {
+type mat3f64 [9]float64 // row-major 3x3
+
+func normalMatrix3f64(m math3d.Mat4) mat3f64 {
+	// Upper-left 3x3 of column-major m: a[row][col] = m[col*4 + row].
+	a00, a01, a02 := float64(m[0]), float64(m[4]), float64(m[8])
+	a10, a11, a12 := float64(m[1]), float64(m[5]), float64(m[9])
+	a20, a21, a22 := float64(m[2]), float64(m[6]), float64(m[10])
+
+	c00 := a11*a22 - a12*a21
+	c01 := a12*a20 - a10*a22
+	c02 := a10*a21 - a11*a20
+	c10 := a02*a21 - a01*a22
+	c11 := a00*a22 - a02*a20
+	c12 := a01*a20 - a00*a21
+	c20 := a01*a12 - a02*a11
+	c21 := a02*a10 - a00*a12
+	c22 := a00*a11 - a01*a10
+
+	det := a00*c00 + a01*c01 + a02*c02
+	if math.Abs(det) > 1e-12 && !math.IsNaN(det) && !math.IsInf(det, 0) {
+		invDet := 1.0 / det
+		return mat3f64{
+			c00 * invDet, c01 * invDet, c02 * invDet,
+			c10 * invDet, c11 * invDet, c12 * invDet,
+			c20 * invDet, c21 * invDet, c22 * invDet,
+		}
+	}
+	return mat3f64{a00, a01, a02, a10, a11, a12, a20, a21, a22}
+}
+
+func computeSkinMatrices(d *Drawable, p *Part, dst []math3d.Mat4) ([]math3d.Mat4, bool) {
 	if d == nil || d.Skin == nil || p == nil || p.Skin == nil {
-		return src, false
+		return nil, false
 	}
 	skin := d.Skin
 	nJoints := len(skin.Joints)
 	if nJoints == 0 || len(skin.InverseBind) < nJoints {
-		return src, false
+		return nil, false
 	}
 	var invMesh math3d.Mat4
 	if skin.WorldSpace {
@@ -493,21 +607,41 @@ func poseSkinCPU(d *Drawable, p *Part, src render3d.Mesh) (render3d.Mesh, bool) 
 			invMesh = math3d.Mat4Identity()
 		}
 	}
-	mats := make([]math3d.Mat4, nJoints)
+	if cap(dst) < nJoints {
+		dst = make([]math3d.Mat4, nJoints)
+	} else {
+		dst = dst[:nJoints]
+	}
 	for i := range nJoints {
 		if skin.Joints[i] == nil {
-			mats[i] = math3d.Mat4Identity()
+			dst[i] = math3d.Mat4Identity()
 			continue
 		}
-		mats[i] = invMesh.Mul(skin.Joints[i].WorldMatrix().Mul(skin.InverseBind[i]))
+		dst[i] = invMesh.Mul(skin.Joints[i].WorldMatrix().Mul(skin.InverseBind[i]))
 	}
+	return dst, true
+}
+
+func poseSkinCPUWithMatrices(p *Part, src render3d.Mesh, mats []math3d.Mat4) (render3d.Mesh, bool) {
+	if p == nil || p.Skin == nil || len(mats) == 0 {
+		return src, false
+	}
+	nJoints := len(mats)
 	nVerts := len(src.Positions)
 	if len(p.Skin.Joints) < nVerts || len(p.Skin.Weights) < nVerts {
 		return src, false
 	}
+	hasNormals := len(src.Normals) == nVerts
+	var normMats []mat3f64
+	if hasNormals {
+		normMats = make([]mat3f64, nJoints)
+		for i := range nJoints {
+			normMats[i] = normalMatrix3f64(mats[i])
+		}
+	}
 	out := src
 	out.Positions = make([]math3d.Vec3, nVerts)
-	if len(src.Normals) == nVerts {
+	if hasNormals {
 		out.Normals = make([]math3d.Vec3, nVerts)
 	}
 	for vi := range nVerts {
@@ -516,7 +650,7 @@ func poseSkinCPU(d *Drawable, p *Part, src render3d.Mesh) (render3d.Mesh, bool) 
 		weights := [4]float32{wVec.X, wVec.Y, wVec.Z, wVec.W}
 		pos := src.Positions[vi]
 		var accP math3d.Vec3
-		var accN math3d.Vec3
+		var accNX, accNY, accNZ float64
 		var wSum float32
 		for k := range 4 {
 			w := weights[k]
@@ -526,29 +660,35 @@ func poseSkinCPU(d *Drawable, p *Part, src render3d.Mesh) (render3d.Mesh, bool) 
 			}
 			m := mats[ji]
 			accP = accP.Add(m.TransformPoint(pos).Scale(w))
-			if len(out.Normals) == nVerts {
+			if hasNormals {
 				n := src.Normals[vi]
-				rn := math3d.Vec3{
-					X: m[0]*n.X + m[4]*n.Y + m[8]*n.Z,
-					Y: m[1]*n.X + m[5]*n.Y + m[9]*n.Z,
-					Z: m[2]*n.X + m[6]*n.Y + m[10]*n.Z,
-				}
-				accN = accN.Add(rn.Scale(w))
+				nm := normMats[ji]
+				nx, ny, nz := float64(n.X), float64(n.Y), float64(n.Z)
+				wf := float64(w)
+				accNX += (nm[0]*nx + nm[1]*ny + nm[2]*nz) * wf
+				accNY += (nm[3]*nx + nm[4]*ny + nm[5]*nz) * wf
+				accNZ += (nm[6]*nx + nm[7]*ny + nm[8]*nz) * wf
 			}
 			wSum += w
 		}
 		if wSum > 0 {
 			out.Positions[vi] = accP
-			if len(out.Normals) == nVerts {
-				if accN.LenSq() > 1e-12 {
-					out.Normals[vi] = accN.Norm()
+			if hasNormals {
+				lenSq := accNX*accNX + accNY*accNY + accNZ*accNZ
+				if lenSq > 1e-24 && !math.IsNaN(lenSq) && !math.IsInf(lenSq, 0) {
+					invLen := 1.0 / math.Sqrt(lenSq)
+					out.Normals[vi] = math3d.Vec3{
+						X: float32(accNX * invLen),
+						Y: float32(accNY * invLen),
+						Z: float32(accNZ * invLen),
+					}
 				} else {
 					out.Normals[vi] = src.Normals[vi]
 				}
 			}
 		} else {
 			out.Positions[vi] = pos
-			if len(out.Normals) == nVerts {
+			if hasNormals {
 				out.Normals[vi] = src.Normals[vi]
 			}
 		}
@@ -585,7 +725,10 @@ func (b *RayTracingBridge) closeInternal(fromCleanup bool) {
 	clear(b.staticBLAS)
 	clear(b.entries)
 	clear(b.seenThisRun)
+	clear(b.usedStatic)
+	clear(b.usedAlpha)
 	clear(b.alphaCache)
+	b.poseScratch = nil
 	if b.baseScope != nil && !fromCleanup {
 		b.baseScope.Dispose()
 		b.baseScope = nil

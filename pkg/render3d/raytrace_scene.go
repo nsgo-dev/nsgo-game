@@ -290,8 +290,11 @@ type RTMaterialMeta struct {
 	// rayQueryGetCandidateIntersection), or AlphaBlend.
 	AlphaMode AlphaMode
 	// AlphaCutoff is the cutout threshold for AlphaMask (defaults to 0.5 when
-	// <= 0).
+	// <= 0 unless HasAlphaCutoff is true, preserving explicit 0 cutoffs).
 	AlphaCutoff float32
+	// HasAlphaCutoff indicates AlphaCutoff was explicitly provided (including
+	// explicit 0.0) and should not be replaced with the 0.5 default.
+	HasAlphaCutoff bool
 	// DoubleSided disables back-face culling for the instance.
 	DoubleSided bool
 	// AlphaMask optionally supplies a 2D cutout alpha mask sampled at the hit
@@ -302,13 +305,14 @@ type RTMaterialMeta struct {
 // RTMaterialFromPBR builds an [RTMaterialMeta] from a [Material].
 func RTMaterialFromPBR(m Material) RTMaterialMeta {
 	return RTMaterialMeta{
-		BaseColor:   m.BaseColorFactor,
-		Emissive:    m.EmissiveFactor,
-		Metallic:    m.MetallicFactor,
-		Roughness:   m.RoughnessFactor,
-		AlphaMode:   m.AlphaMode,
-		AlphaCutoff: m.AlphaCutoff,
-		DoubleSided: m.DoubleSided,
+		BaseColor:      m.BaseColorFactor,
+		Emissive:       m.EmissiveFactor,
+		Metallic:       m.MetallicFactor,
+		Roughness:      m.RoughnessFactor,
+		AlphaMode:      m.AlphaMode,
+		AlphaCutoff:    m.AlphaCutoff,
+		HasAlphaCutoff: true,
+		DoubleSided:    m.DoubleSided,
 	}
 }
 
@@ -341,15 +345,28 @@ func normalizeRTMaterial(m RTMaterialMeta) RTMaterialMeta {
 		m.AlphaMode = AlphaOpaque
 	}
 	if m.AlphaMode == AlphaMask {
-		if !finite(m.AlphaCutoff) || m.AlphaCutoff <= 0 {
+		if !finite(m.AlphaCutoff) || m.AlphaCutoff < 0 || (!m.HasAlphaCutoff && m.AlphaCutoff == 0) {
 			m.AlphaCutoff = 0.5
 		} else if m.AlphaCutoff > 1 {
 			m.AlphaCutoff = 1
 		}
+		m.HasAlphaCutoff = true
 	} else {
 		m.AlphaCutoff = 0
+		m.HasAlphaCutoff = false
 	}
 	return m
+}
+
+func rtMaterialEqual(a, b RTMaterialMeta) bool {
+	return a.BaseColor == b.BaseColor &&
+		a.Emissive == b.Emissive &&
+		a.Metallic == b.Metallic &&
+		a.Roughness == b.Roughness &&
+		a.AlphaMode == b.AlphaMode &&
+		a.AlphaCutoff == b.AlphaCutoff &&
+		a.DoubleSided == b.DoubleSided &&
+		a.AlphaMask == b.AlphaMask
 }
 
 // RTBLASOptions configures [RayTracingScene.RegisterMesh] and
@@ -416,13 +433,18 @@ type RayTracingSceneOptions struct {
 type rtBLASRecord struct {
 	handle      RTBLASHandle
 	label       string
-	scope       *core.Scope
+	scope       *core.Scope // owns blas + ownedVB + trackIDs
+	ibScope     *core.Scope // owns immutable ownedIB + ibTrackID
 	blas        *gpu.BLAS
 	dynamic     bool
+	nonOpaque   bool
 	built       bool
 	dirty       bool
+	usedInFrame bool
 	ownedVB     *gpu.Buffer
 	ownedIB     *gpu.Buffer
+	ibTrackID   uint64
+	indexFormat gpu.IndexFormat
 	gpuMesh     *GPUMesh
 	vertexCount uint32
 	indexCount  uint32
@@ -531,9 +553,11 @@ type RayTracingScene struct {
 	instances     map[RTInstanceID]*rtInstanceRecord
 
 	// Packed CPU staging for shared geometry tables (normals + UVs).
-	cpuVertices []byte // rtVertexStride bytes per vertex
-	cpuIndices  []byte // 4 bytes per uint32 index
-	geoDirty    bool
+	cpuVertices     []byte // rtVertexStride bytes per vertex
+	cpuIndices      []byte // 4 bytes per uint32 index
+	deadVertexBytes int
+	deadIndexBytes  int
+	geoDirty        bool
 
 	// Active GPU resources for TLAS + metadata + geometry + alpha atlas.
 	tlasScope       *core.Scope
@@ -557,13 +581,14 @@ type RayTracingScene struct {
 	ibBuf       *gpu.Buffer
 	ibBufTrack  uint64
 
-	alphaScope    *core.Scope
-	alphaAtlas    *gpu.Texture
-	alphaTrack    uint64
-	alphaDirty    bool
-	alphaAtlasW   uint32
-	alphaAtlasH   uint32
-	alphaAtlasRaw []byte
+	alphaScope        *core.Scope
+	alphaAtlas        *gpu.Texture
+	alphaTrack        uint64
+	alphaDirty        bool
+	alphaAtlasW       uint32
+	alphaAtlasH       uint32
+	alphaAtlasRaw     []byte
+	alphaRebuildCount uint64
 
 	bgScope *core.Scope
 	sceneBG *gpu.BindGroup
@@ -649,9 +674,9 @@ func NewRayTracingScene(cx *core.Scope, dev *gpu.Device, opts RayTracingSceneOpt
 		}
 		s.alphaSamp, initErr = dev.CreateSampler(s.baseScope, gpu.SamplerDesc{
 			Label:     label + ".alpha_sampler",
-			AddressU:  gpu.AddressRepeat,
-			AddressV:  gpu.AddressRepeat,
-			AddressW:  gpu.AddressRepeat,
+			AddressU:  gpu.AddressClampToEdge,
+			AddressV:  gpu.AddressClampToEdge,
+			AddressW:  gpu.AddressClampToEdge,
 			MinFilter: gpu.FilterLinear,
 			MagFilter: gpu.FilterLinear,
 		})
@@ -794,22 +819,21 @@ func (s *RayTracingScene) LastTLASRefitted() bool {
 	return s != nil && s.lastTLASRefit
 }
 
+// AlphaAtlasRebuildCount returns the cumulative number of times the alpha-mask
+// cutout atlas was rebuilt and uploaded.
+func (s *RayTracingScene) AlphaAtlasRebuildCount() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.alphaRebuildCount
+}
+
 func (s *RayTracingScene) allocTLAS(capacity uint32) error {
 	if capacity == 0 {
 		capacity = 1
 	}
 	if lim := s.dev.Limits().MaxTLASInstances; lim > 0 && capacity > lim {
 		return fmt.Errorf("%w: TLAS instance count %d exceeds device limit %d", ErrInvalidRayTracing, capacity, lim)
-	}
-	if s.tlas != nil {
-		s.retired = append(s.retired, rtRetiredScope{
-			scope:    s.tlasScope,
-			tlases:   []*gpu.TLAS{s.tlas},
-			trackIDs: []uint64{s.tlasTrackID},
-		})
-		s.tlas = nil
-		s.tlasScope = nil
-		s.tlasTrackID = 0
 	}
 	scope := rtOwnedChildScope(s.baseScope)
 	var (
@@ -835,10 +859,21 @@ func (s *RayTracingScene) allocTLAS(capacity uint32) error {
 		})
 	})
 	if err != nil {
+		untrackGPUResource(trackID)
+		if tlas != nil {
+			_ = tlas.Close()
+		}
 		if scope != nil {
 			scope.Dispose()
 		}
 		return err
+	}
+	if s.tlas != nil {
+		s.retired = append(s.retired, rtRetiredScope{
+			scope:    s.tlasScope,
+			tlases:   []*gpu.TLAS{s.tlas},
+			trackIDs: []uint64{s.tlasTrackID},
+		})
 	}
 	s.tlasScope = scope
 	s.tlas = tlas
@@ -953,39 +988,20 @@ func (s *RayTracingScene) RegisterMesh(m Mesh, opts RTBLASOptions) (RTBLASHandle
 	}
 
 	scope := rtOwnedChildScope(s.baseScope)
+	var ibScope *core.Scope
+	if len(idxData) > 0 {
+		ibScope = rtOwnedChildScope(s.baseScope)
+	}
 	var (
 		vb, ib   *gpu.Buffer
+		ibTrack  uint64
 		blas     *gpu.BLAS
 		trackIDs []uint64
 		err      error
 	)
-	rtRunInScope(scope, func() {
-		vb, err = s.dev.CreateBuffer(scope, gpu.BufferDesc{
-			Label:    label + ".vertices",
-			Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
-			Data:     vertData,
-			Retained: s.retained,
-		})
-		if err != nil {
-			return
-		}
-		trackIDs = append(trackIDs, trackGPUResource(scope, GPUResource{
-			Label: label + ".vertices",
-			Kind:  GPUResourceBuffer,
-			Bytes: vb.Size(),
-			Owner: rayTraceResourceOwner,
-		}))
-
-		geom := gpu.BLASTriangleGeometry{
-			VertexBuffer: vb,
-			VertexOffset: MeshPositionOffset,
-			VertexStride: MeshVertexStride,
-			VertexCount:  uint32(len(m.Positions)),
-			VertexFormat: gpu.VertexFloat32x3,
-			Flags:        geomFlags,
-		}
-		if len(idxData) > 0 {
-			ib, err = s.dev.CreateBuffer(scope, gpu.BufferDesc{
+	if len(idxData) > 0 {
+		rtRunInScope(ibScope, func() {
+			ib, err = s.dev.CreateBuffer(ibScope, gpu.BufferDesc{
 				Label:    label + ".indices",
 				Usage:    gpu.UsageIndex | gpu.UsageCopyDst,
 				Data:     idxData,
@@ -994,40 +1010,71 @@ func (s *RayTracingScene) RegisterMesh(m Mesh, opts RTBLASOptions) (RTBLASHandle
 			if err != nil {
 				return
 			}
-			trackIDs = append(trackIDs, trackGPUResource(scope, GPUResource{
+			ibTrack = trackGPUResource(ibScope, GPUResource{
 				Label: label + ".indices",
 				Kind:  GPUResourceBuffer,
 				Bytes: ib.Size(),
 				Owner: rayTraceResourceOwner,
-			}))
-			geom.IndexBuffer = ib
-			geom.IndexCount = uint32(len(m.Indices))
-			geom.IndexFormat = idxFmt
-		}
-
-		blas, err = s.dev.CreateBLAS(scope, gpu.BLASDesc{
-			Label:      label,
-			Flags:      buildFlags,
-			Geometries: []gpu.BLASTriangleGeometry{geom},
+			})
 		})
-		if err != nil {
-			return
-		}
-		triCount := uint64(len(m.Positions) / 3)
-		if len(m.Indices) > 0 {
-			triCount = uint64(len(m.Indices) / 3)
-		}
-		trackIDs = append(trackIDs, trackGPUResource(scope, GPUResource{
-			Label: label,
-			Kind:  GPUResourceBuffer,
-			Bytes: rtEstimatedBytesPerBLASOverhead + triCount*rtEstimatedBytesPerBLASTriangle,
-			Owner: rayTraceResourceOwner,
-		}))
-	})
+	}
+	if err == nil {
+		rtRunInScope(scope, func() {
+			vb, err = s.dev.CreateBuffer(scope, gpu.BufferDesc{
+				Label:    label + ".vertices",
+				Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
+				Data:     vertData,
+				Retained: s.retained,
+			})
+			if err != nil {
+				return
+			}
+			trackIDs = append(trackIDs, trackGPUResource(scope, GPUResource{
+				Label: label + ".vertices",
+				Kind:  GPUResourceBuffer,
+				Bytes: vb.Size(),
+				Owner: rayTraceResourceOwner,
+			}))
+
+			geom := gpu.BLASTriangleGeometry{
+				VertexBuffer: vb,
+				VertexOffset: MeshPositionOffset,
+				VertexStride: MeshVertexStride,
+				VertexCount:  uint32(len(m.Positions)),
+				VertexFormat: gpu.VertexFloat32x3,
+				Flags:        geomFlags,
+			}
+			if ib != nil {
+				geom.IndexBuffer = ib
+				geom.IndexCount = uint32(len(m.Indices))
+				geom.IndexFormat = idxFmt
+			}
+
+			blas, err = s.dev.CreateBLAS(scope, gpu.BLASDesc{
+				Label:      label,
+				Flags:      buildFlags,
+				Geometries: []gpu.BLASTriangleGeometry{geom},
+			})
+			if err != nil {
+				return
+			}
+			triCount := uint64(len(m.Positions) / 3)
+			if len(m.Indices) > 0 {
+				triCount = uint64(len(m.Indices) / 3)
+			}
+			trackIDs = append(trackIDs, trackGPUResource(scope, GPUResource{
+				Label: label,
+				Kind:  GPUResourceBuffer,
+				Bytes: rtEstimatedBytesPerBLASOverhead + triCount*rtEstimatedBytesPerBLASTriangle,
+				Owner: rayTraceResourceOwner,
+			}))
+		})
+	}
 	if err != nil {
 		for _, id := range trackIDs {
 			untrackGPUResource(id)
 		}
+		untrackGPUResource(ibTrack)
 		if blas != nil {
 			_ = blas.Close()
 		}
@@ -1039,6 +1086,9 @@ func (s *RayTracingScene) RegisterMesh(m Mesh, opts RTBLASOptions) (RTBLASHandle
 		}
 		if scope != nil {
 			scope.Dispose()
+		}
+		if ibScope != nil {
+			ibScope.Dispose()
 		}
 		return 0, err
 	}
@@ -1055,12 +1105,16 @@ func (s *RayTracingScene) RegisterMesh(m Mesh, opts RTBLASOptions) (RTBLASHandle
 		handle:       h,
 		label:        label,
 		scope:        scope,
+		ibScope:      ibScope,
 		blas:         blas,
 		dynamic:      opts.Dynamic,
+		nonOpaque:    opts.NonOpaque,
 		built:        false,
 		dirty:        true,
 		ownedVB:      vb,
 		ownedIB:      ib,
+		ibTrackID:    ibTrack,
+		indexFormat:  idxFmt,
 		vertexCount:  uint32(len(m.Positions)),
 		indexCount:   uint32(len(m.Indices)),
 		triCount:     triCount,
@@ -1090,6 +1144,10 @@ func (s *RayTracingScene) RegisterGPUMesh(mesh *GPUMesh, cpuMesh *Mesh, opts RTB
 		}
 		if uint32(len(cpuMesh.Positions)) != mesh.VertexCount() {
 			return 0, fmt.Errorf("%w: cpuMesh vertex count %d does not match GPUMesh %d", ErrInvalidRayTracing, len(cpuMesh.Positions), mesh.VertexCount())
+		}
+		if cpuMesh.Indexed() != mesh.Indexed() || uint32(len(cpuMesh.Indices)) != mesh.IndexCount() {
+			return 0, fmt.Errorf("%w: cpuMesh index topology (indexed=%v count=%d) does not match GPUMesh (indexed=%v count=%d)",
+				ErrInvalidRayTracing, cpuMesh.Indexed(), len(cpuMesh.Indices), mesh.Indexed(), mesh.IndexCount())
 		}
 	}
 	label := opts.Label
@@ -1175,8 +1233,10 @@ func (s *RayTracingScene) RegisterGPUMesh(mesh *GPUMesh, cpuMesh *Mesh, opts RTB
 		scope:        scope,
 		blas:         blas,
 		dynamic:      opts.Dynamic,
+		nonOpaque:    opts.NonOpaque,
 		built:        false,
 		dirty:        true,
+		indexFormat:  mesh.IndexFormat(),
 		gpuMesh:      mesh,
 		vertexCount:  mesh.VertexCount(),
 		indexCount:   mesh.IndexCount(),
@@ -1192,7 +1252,10 @@ func (s *RayTracingScene) RegisterGPUMesh(mesh *GPUMesh, cpuMesh *Mesh, opts RTB
 
 // UpdateBLASMesh writes updated skinned or morphed vertex data into a dynamic
 // BLAS registered with [RTBLASOptions.Dynamic] and schedules an in-place
-// [gpu.Encoder.RefitBLAS] on the next [RayTracingScene.Build].
+// [gpu.Encoder.RefitBLAS] on the next [RayTracingScene.Build]. If called again
+// within the same frame after [RayTracingScene.Build], a fresh vertex buffer
+// and BLAS are allocated and the previous ones are retired until [BeginFrame]
+// so earlier passes in the same encoder never read overwritten vertex data.
 func (s *RayTracingScene) UpdateBLASMesh(handle RTBLASHandle, m Mesh) error {
 	if !s.Valid() {
 		return fmt.Errorf("%w: scene is closed or device lost", ErrInvalidRayTracing)
@@ -1210,20 +1273,124 @@ func (s *RayTracingScene) UpdateBLASMesh(handle RTBLASHandle, m Mesh) error {
 	if uint32(len(m.Positions)) != rec.vertexCount {
 		return fmt.Errorf("%w: updated mesh vertex count %d does not match BLAS count %d", ErrInvalidRayTracing, len(m.Positions), rec.vertexCount)
 	}
+	if m.Indexed() != rec.indexed || uint32(len(m.Indices)) != rec.indexCount {
+		return fmt.Errorf("%w: updated mesh index topology (indexed=%v count=%d) does not match BLAS (indexed=%v count=%d)",
+			ErrInvalidRayTracing, m.Indexed(), len(m.Indices), rec.indexed, rec.indexCount)
+	}
 
-	if rec.ownedVB != nil {
-		data := m.AppendVertexData(nil)
-		s.dev.WriteBuffer(rec.ownedVB, 0, data)
-	} else if rec.gpuMesh != nil {
-		if _, err := rec.gpuMesh.UpdateVertices(s.dev, m, nil); err != nil {
+	if s.usedInFrame || rec.usedInFrame {
+		// Same-encoder update: allocate a fresh VB and BLAS (retiring the old
+		// ones until BeginFrame) so frame.Ops writes cannot clobber vertices
+		// needed by an earlier Build/Execute in the same encoder.
+		vertData := m.AppendVertexData(nil)
+		var geomFlags gpu.AccelGeometryFlags
+		if !rec.nonOpaque {
+			geomFlags = gpu.AccelGeometryOpaque
+		}
+		newScope := rtOwnedChildScope(s.baseScope)
+		var (
+			newVB    *gpu.Buffer
+			newBLAS  *gpu.BLAS
+			newTrack []uint64
+			err      error
+		)
+		rtRunInScope(newScope, func() {
+			newVB, err = s.dev.CreateBuffer(newScope, gpu.BufferDesc{
+				Label:    rec.label + ".vertices",
+				Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
+				Data:     vertData,
+				Retained: s.retained,
+			})
+			if err != nil {
+				return
+			}
+			newTrack = append(newTrack, trackGPUResource(newScope, GPUResource{
+				Label: rec.label + ".vertices",
+				Kind:  GPUResourceBuffer,
+				Bytes: newVB.Size(),
+				Owner: rayTraceResourceOwner,
+			}))
+			geom := gpu.BLASTriangleGeometry{
+				VertexBuffer: newVB,
+				VertexOffset: MeshPositionOffset,
+				VertexStride: MeshVertexStride,
+				VertexCount:  rec.vertexCount,
+				VertexFormat: gpu.VertexFloat32x3,
+				Flags:        geomFlags,
+			}
+			if rec.indexed {
+				if rec.ownedIB != nil {
+					geom.IndexBuffer = rec.ownedIB
+				} else if rec.gpuMesh != nil {
+					geom.IndexBuffer = rec.gpuMesh.IndexBuffer()
+				}
+				geom.IndexCount = rec.indexCount
+				geom.IndexFormat = rec.indexFormat
+			}
+			newBLAS, err = s.dev.CreateBLAS(newScope, gpu.BLASDesc{
+				Label:      rec.label,
+				Flags:      gpu.AccelBuildAllowUpdate | gpu.AccelBuildPreferFastBuild,
+				Geometries: []gpu.BLASTriangleGeometry{geom},
+			})
+			if err != nil {
+				return
+			}
+			newTrack = append(newTrack, trackGPUResource(newScope, GPUResource{
+				Label: rec.label,
+				Kind:  GPUResourceBuffer,
+				Bytes: rtEstimatedBytesPerBLASOverhead + uint64(rec.triCount)*rtEstimatedBytesPerBLASTriangle,
+				Owner: rayTraceResourceOwner,
+			}))
+		})
+		if err != nil {
+			for _, id := range newTrack {
+				untrackGPUResource(id)
+			}
+			if newBLAS != nil {
+				_ = newBLAS.Close()
+			}
+			if newVB != nil {
+				_ = newVB.Close()
+			}
+			if newScope != nil {
+				newScope.Dispose()
+			}
 			return err
 		}
+		var oldBufs []*gpu.Buffer
+		if rec.ownedVB != nil {
+			oldBufs = append(oldBufs, rec.ownedVB)
+		}
+		s.retired = append(s.retired, rtRetiredScope{
+			scope:    rec.scope,
+			blases:   []*gpu.BLAS{rec.blas},
+			buffers:  oldBufs,
+			trackIDs: rec.trackIDs,
+		})
+		rec.scope = newScope
+		rec.ownedVB = newVB
+		rec.blas = newBLAS
+		rec.trackIDs = newTrack
+		rec.built = false
+		rec.dirty = true
+		rec.usedInFrame = false
+		s.tlasNeedRebuild = true
+		s.tlasDirty = true
+	} else {
+		if rec.ownedVB != nil {
+			data := m.AppendVertexData(nil)
+			s.dev.WriteBuffer(rec.ownedVB, 0, data)
+		} else if rec.gpuMesh != nil {
+			if _, err := rec.gpuMesh.UpdateVertices(s.dev, m, nil); err != nil {
+				return err
+			}
+		}
+		rec.dirty = true
+		s.tlasDirty = true
 	}
 	if rec.hasGeoData {
 		s.overwriteCPUGeoVertices(rec.vertexOffset, m)
 	}
-	rec.dirty = true
-	s.tlasDirty = true
 	return nil
 }
 
@@ -1269,17 +1436,84 @@ func (s *RayTracingScene) RemoveBLAS(handle RTBLASHandle) {
 	if rec.ownedVB != nil {
 		bufs = append(bufs, rec.ownedVB)
 	}
-	if rec.ownedIB != nil {
-		bufs = append(bufs, rec.ownedIB)
-	}
 	s.retired = append(s.retired, rtRetiredScope{
 		scope:    rec.scope,
 		blases:   []*gpu.BLAS{rec.blas},
 		buffers:  bufs,
 		trackIDs: rec.trackIDs,
 	})
+	if rec.ownedIB != nil || rec.ibScope != nil || rec.ibTrackID != 0 {
+		var ibs []*gpu.Buffer
+		if rec.ownedIB != nil {
+			ibs = append(ibs, rec.ownedIB)
+		}
+		s.retired = append(s.retired, rtRetiredScope{
+			scope:    rec.ibScope,
+			buffers:  ibs,
+			trackIDs: []uint64{rec.ibTrackID},
+		})
+	}
+	if rec.hasGeoData {
+		s.deadVertexBytes += int(rec.vertexCount) * rtVertexStride
+		s.deadIndexBytes += int(rec.indexCount) * rtIndexStride
+		s.compactCPUGeoIfNeeded()
+	}
 	s.tlasNeedRebuild = true
 	s.tlasDirty = true
+}
+
+func (s *RayTracingScene) compactCPUGeoIfNeeded() {
+	if len(s.blases) == 0 {
+		if len(s.cpuVertices) > 0 || len(s.cpuIndices) > 0 {
+			s.cpuVertices = s.cpuVertices[:0]
+			s.cpuIndices = s.cpuIndices[:0]
+			s.deadVertexBytes = 0
+			s.deadIndexBytes = 0
+			s.geoDirty = true
+		}
+		return
+	}
+	needV := len(s.cpuVertices) > 4096 && s.deadVertexBytes*2 >= len(s.cpuVertices)
+	needI := len(s.cpuIndices) > 4096 && s.deadIndexBytes*2 >= len(s.cpuIndices)
+	if !needV && !needI {
+		return
+	}
+	handles := make([]RTBLASHandle, 0, len(s.blases))
+	for h := range s.blases {
+		handles = append(handles, h)
+	}
+	slices.Sort(handles)
+
+	newVerts := make([]byte, 0, max(len(s.cpuVertices)-s.deadVertexBytes, 0))
+	newIdxs := make([]byte, 0, max(len(s.cpuIndices)-s.deadIndexBytes, 0))
+	for _, h := range handles {
+		rec := s.blases[h]
+		if !rec.hasGeoData {
+			continue
+		}
+		vStart := int(rec.vertexOffset) * rtVertexStride
+		vEnd := vStart + int(rec.vertexCount)*rtVertexStride
+		if vEnd <= len(s.cpuVertices) {
+			rec.vertexOffset = uint32(len(newVerts) / rtVertexStride)
+			newVerts = append(newVerts, s.cpuVertices[vStart:vEnd]...)
+		}
+		if rec.indexed && rec.indexCount > 0 {
+			iStart := int(rec.indexOffset) * rtIndexStride
+			iEnd := iStart + int(rec.indexCount)*rtIndexStride
+			if iEnd <= len(s.cpuIndices) {
+				rec.indexOffset = uint32(len(newIdxs) / rtIndexStride)
+				newIdxs = append(newIdxs, s.cpuIndices[iStart:iEnd]...)
+			}
+		} else {
+			rec.indexOffset = uint32(len(newIdxs) / rtIndexStride)
+		}
+	}
+	s.cpuVertices = newVerts
+	s.cpuIndices = newIdxs
+	s.deadVertexBytes = 0
+	s.deadIndexBytes = 0
+	s.geoDirty = true
+	s.instBufDirty = true
 }
 
 // AddInstance adds a new TLAS instance referencing a registered BLAS.
@@ -1359,9 +1593,12 @@ func (s *RayTracingScene) SetInstanceMaterial(id RTInstanceID, mat RTMaterialMet
 		return fmt.Errorf("%w: unknown instance ID %d", ErrInvalidRayTracing, id)
 	}
 	norm := normalizeRTMaterial(mat)
+	if rtMaterialEqual(rec.material, norm) {
+		return nil
+	}
 	hadAlpha := rec.material.AlphaMode == AlphaMask && rec.material.AlphaMask.Valid()
 	hasAlpha := norm.AlphaMode == AlphaMask && norm.AlphaMask.Valid()
-	if hadAlpha || hasAlpha {
+	if hadAlpha != hasAlpha || (hasAlpha && rec.material.AlphaMask != norm.AlphaMask) {
 		s.alphaDirty = true
 	}
 	if rec.material.AlphaMode != norm.AlphaMode || rec.material.DoubleSided != norm.DoubleSided {
@@ -1382,6 +1619,11 @@ func (s *RayTracingScene) SetInstanceMask(id RTInstanceID, mask uint8) error {
 		return fmt.Errorf("%w: unknown instance ID %d", ErrInvalidRayTracing, id)
 	}
 	if rec.mask != mask {
+		// Vulkan forbids transitioning TLAS instance masks between 0 (inactive)
+		// and non-zero (active) during in-place RefitTLAS.
+		if (rec.mask == 0) != (mask == 0) {
+			s.tlasNeedRebuild = true
+		}
 		rec.mask = mask
 		s.tlasDirty = true
 		s.instBufDirty = true
@@ -1465,19 +1707,6 @@ func (s *RayTracingScene) ensureGeoBuffers() error {
 		return nil
 	}
 
-	if s.vbBuf != nil || s.ibBuf != nil {
-		s.retired = append(s.retired, rtRetiredScope{
-			scope:    s.geoBufScope,
-			buffers:  []*gpu.Buffer{s.vbBuf, s.ibBuf},
-			trackIDs: []uint64{s.vbBufTrack, s.ibBufTrack},
-		})
-		s.vbBuf = nil
-		s.ibBuf = nil
-		s.vbBufTrack = 0
-		s.ibBufTrack = 0
-		s.geoBufScope = nil
-	}
-
 	vbCap := uint64(len(vBytes))
 	if vbCap < 256 {
 		vbCap = 256
@@ -1542,6 +1771,13 @@ func (s *RayTracingScene) ensureGeoBuffers() error {
 		}
 		return allocErr
 	}
+	if s.vbBuf != nil || s.ibBuf != nil {
+		s.retired = append(s.retired, rtRetiredScope{
+			scope:    s.geoBufScope,
+			buffers:  []*gpu.Buffer{s.vbBuf, s.ibBuf},
+			trackIDs: []uint64{s.vbBufTrack, s.ibBufTrack},
+		})
+	}
 	s.geoBufScope = scope
 	s.vbBuf = vb
 	s.vbBufTrack = vt
@@ -1560,16 +1796,6 @@ func (s *RayTracingScene) ensureInstanceBuffer(count int) error {
 	needAlloc := s.instBuf == nil || needBytes > s.instBuf.Size() || (s.usedInFrame && s.instBufDirty)
 	if !needAlloc {
 		return nil
-	}
-	if s.instBuf != nil {
-		s.retired = append(s.retired, rtRetiredScope{
-			scope:    s.instBufScope,
-			buffers:  []*gpu.Buffer{s.instBuf},
-			trackIDs: []uint64{s.instBufTrack},
-		})
-		s.instBuf = nil
-		s.instBufTrack = 0
-		s.instBufScope = nil
 	}
 	capCount := rtNextPow2(uint32(count))
 	if capCount < 16 {
@@ -1609,6 +1835,13 @@ func (s *RayTracingScene) ensureInstanceBuffer(count int) error {
 		}
 		return err
 	}
+	if s.instBuf != nil {
+		s.retired = append(s.retired, rtRetiredScope{
+			scope:    s.instBufScope,
+			buffers:  []*gpu.Buffer{s.instBuf},
+			trackIDs: []uint64{s.instBufTrack},
+		})
+	}
 	s.instBufScope = scope
 	s.instBuf = buf
 	s.instBufTrack = track
@@ -1621,9 +1854,15 @@ func (s *RayTracingScene) rebuildAlphaAtlasIfNeeded() error {
 	if !s.alphaDirty {
 		return nil
 	}
-	s.alphaDirty = false
+
+	maxDim := s.dev.Limits().MaxTextureDimension2D
+	if maxDim == 0 {
+		maxDim = 4096
+	}
 
 	// Collect unique alpha masks referenced by active AlphaMask instances.
+	// Each tile receives a 1-texel clamped border gutter on all 4 sides so
+	// bilinear filtering never bleeds across neighboring tiles.
 	type entry struct {
 		mask *RTAlphaMask
 		x, y uint32
@@ -1634,22 +1873,31 @@ func (s *RayTracingScene) rebuildAlphaAtlasIfNeeded() error {
 	for _, id := range s.instanceOrder {
 		inst := s.instances[id]
 		if inst.material.AlphaMode != AlphaMask || !inst.material.AlphaMask.Valid() {
-			inst.hasAlphaMap = false
-			inst.alphaRect = [4]float32{}
 			continue
 		}
 		m := inst.material.AlphaMask
 		if _, ok := maskToIdx[m]; !ok {
+			paddedW := uint64(m.Width) + 2
+			paddedH := uint64(m.Height) + 2
+			if paddedW > uint64(maxDim) || paddedH > uint64(maxDim) {
+				return fmt.Errorf("%w: alpha mask %dx%d (padded %dx%d) exceeds max texture dimension %d",
+					ErrInvalidRayTracing, m.Width, m.Height, paddedW, paddedH, maxDim)
+			}
 			maskToIdx[m] = len(unique)
 			unique = append(unique, entry{mask: m, x: totalW, y: 0})
-			totalW += m.Width
-			if m.Height > maxH {
-				maxH = m.Height
+			totalW += uint32(paddedW)
+			if uint32(paddedH) > maxH {
+				maxH = uint32(paddedH)
 			}
 		}
 	}
 
 	if len(unique) == 0 {
+		for _, id := range s.instanceOrder {
+			inst := s.instances[id]
+			inst.hasAlphaMap = false
+			inst.alphaRect = [4]float32{}
+		}
 		if s.alphaAtlas != nil {
 			s.retired = append(s.retired, rtRetiredScope{
 				scope:    s.alphaScope,
@@ -1663,40 +1911,38 @@ func (s *RayTracingScene) rebuildAlphaAtlasIfNeeded() error {
 			s.alphaAtlasH = 0
 			s.bgDirty = true
 		}
+		s.alphaDirty = false
 		return nil
 	}
 
-	maxDim := s.dev.Limits().MaxTextureDimension2D
-	if maxDim == 0 {
-		maxDim = 4096
-	}
-	// Shelf-pack if horizontal strip exceeds maxDim.
+	// Shelf-pack when the horizontal strip exceeds maxDim.
 	atlasW := totalW
 	atlasH := maxH
 	if atlasW > maxDim {
-		atlasW = maxDim
-		var curX, curY, rowH uint32
+		var curX, curY, rowH, usedW uint32
 		for i := range unique {
-			mw, mh := unique[i].mask.Width, unique[i].mask.Height
-			if mw > maxDim {
-				mw = maxDim
-			}
-			if curX+mw > maxDim {
+			pw := unique[i].mask.Width + 2
+			ph := unique[i].mask.Height + 2
+			if curX+pw > maxDim {
 				curX = 0
 				curY += rowH
 				rowH = 0
 			}
 			unique[i].x = curX
 			unique[i].y = curY
-			curX += mw
-			if mh > rowH {
-				rowH = mh
+			curX += pw
+			if curX > usedW {
+				usedW = curX
+			}
+			if ph > rowH {
+				rowH = ph
 			}
 		}
+		atlasW = usedW
 		atlasH = curY + rowH
-		if atlasH > maxDim {
-			return fmt.Errorf("%w: alpha mask atlas height %d exceeds max texture dimension %d", ErrInvalidRayTracing, atlasH, maxDim)
-		}
+	}
+	if atlasW > maxDim || atlasH > maxDim {
+		return fmt.Errorf("%w: alpha mask atlas %dx%d exceeds max texture dimension %d", ErrInvalidRayTracing, atlasW, atlasH, maxDim)
 	}
 
 	rawSize := int(atlasW) * int(atlasH) * 4
@@ -1706,20 +1952,16 @@ func (s *RayTracingScene) rebuildAlphaAtlasIfNeeded() error {
 	raw := s.alphaAtlasRaw[:rawSize]
 	clear(raw)
 	for _, e := range unique {
-		mw := e.mask.Width
-		mh := e.mask.Height
-		if e.x+mw > atlasW {
-			mw = atlasW - e.x
-		}
-		if e.y+mh > atlasH {
-			mh = atlasH - e.y
-		}
-		for y := range mh {
-			dstRow := int(e.y+y) * int(atlasW) * 4
-			srcRow := int(y) * int(e.mask.Width)
-			for x := range mw {
-				a := e.mask.Alpha[srcRow+int(x)]
-				di := dstRow + int(e.x+x)*4
+		mw := int(e.mask.Width)
+		mh := int(e.mask.Height)
+		for py := -1; py <= mh; py++ {
+			sy := max(0, min(py, mh-1))
+			dstRow := int(e.y+uint32(py+1)) * int(atlasW) * 4
+			srcRow := sy * mw
+			for px := -1; px <= mw; px++ {
+				sx := max(0, min(px, mw-1))
+				a := e.mask.Alpha[srcRow+sx]
+				di := dstRow + int(e.x+uint32(px+1))*4
 				raw[di+0] = 255
 				raw[di+1] = 255
 				raw[di+2] = 255
@@ -1728,36 +1970,8 @@ func (s *RayTracingScene) rebuildAlphaAtlasIfNeeded() error {
 		}
 	}
 
-	invW := 1.0 / float32(atlasW)
-	invH := 1.0 / float32(atlasH)
-	for _, id := range s.instanceOrder {
-		inst := s.instances[id]
-		if inst.material.AlphaMode != AlphaMask || !inst.material.AlphaMask.Valid() {
-			continue
-		}
-		idx := maskToIdx[inst.material.AlphaMask]
-		e := unique[idx]
-		inst.hasAlphaMap = true
-		inst.alphaRect = [4]float32{
-			float32(e.x) * invW,
-			float32(e.y) * invH,
-			float32(e.mask.Width) * invW,
-			float32(e.mask.Height) * invH,
-		}
-	}
-
 	needAlloc := s.alphaAtlas == nil || s.alphaAtlasW != atlasW || s.alphaAtlasH != atlasH || s.usedInFrame
 	if needAlloc {
-		if s.alphaAtlas != nil {
-			s.retired = append(s.retired, rtRetiredScope{
-				scope:    s.alphaScope,
-				textures: []*gpu.Texture{s.alphaAtlas},
-				trackIDs: []uint64{s.alphaTrack},
-			})
-			s.alphaAtlas = nil
-			s.alphaScope = nil
-			s.alphaTrack = 0
-		}
 		scope := rtOwnedChildScope(s.baseScope)
 		var (
 			tex   *gpu.Texture
@@ -1794,6 +2008,13 @@ func (s *RayTracingScene) rebuildAlphaAtlasIfNeeded() error {
 			}
 			return err
 		}
+		if s.alphaAtlas != nil {
+			s.retired = append(s.retired, rtRetiredScope{
+				scope:    s.alphaScope,
+				textures: []*gpu.Texture{s.alphaAtlas},
+				trackIDs: []uint64{s.alphaTrack},
+			})
+		}
 		s.alphaScope = scope
 		s.alphaAtlas = tex
 		s.alphaTrack = track
@@ -1801,7 +2022,31 @@ func (s *RayTracingScene) rebuildAlphaAtlasIfNeeded() error {
 		s.alphaAtlasH = atlasH
 		s.bgDirty = true
 	}
+
+	invW := 1.0 / float32(atlasW)
+	invH := 1.0 / float32(atlasH)
+	for _, id := range s.instanceOrder {
+		inst := s.instances[id]
+		if inst.material.AlphaMode != AlphaMask || !inst.material.AlphaMask.Valid() {
+			inst.hasAlphaMap = false
+			inst.alphaRect = [4]float32{}
+			continue
+		}
+		idx := maskToIdx[inst.material.AlphaMask]
+		e := unique[idx]
+		inst.hasAlphaMap = true
+		// Inner rect inset by the 1-texel border gutter on every side.
+		inst.alphaRect = [4]float32{
+			float32(e.x+1) * invW,
+			float32(e.y+1) * invH,
+			float32(e.mask.Width) * invW,
+			float32(e.mask.Height) * invH,
+		}
+	}
+
 	s.dev.WriteTextureMip(s.alphaAtlas, 0, 0, raw, atlasW*4)
+	s.alphaDirty = false
+	s.alphaRebuildCount++
 	s.instBufDirty = true
 	return nil
 }
@@ -1809,14 +2054,6 @@ func (s *RayTracingScene) rebuildAlphaAtlasIfNeeded() error {
 func (s *RayTracingScene) rebuildSceneBindGroupIfNeeded() error {
 	if !s.bgDirty && s.sceneBG != nil && s.sceneBG.Valid() {
 		return nil
-	}
-	if s.sceneBG != nil {
-		s.retired = append(s.retired, rtRetiredScope{
-			scope: s.bgScope,
-			bgs:   []*gpu.BindGroup{s.sceneBG},
-		})
-		s.sceneBG = nil
-		s.bgScope = nil
 	}
 	alphaTex := s.fallbackTex
 	if s.alphaAtlas != nil && s.alphaAtlas.Valid() {
@@ -1846,6 +2083,12 @@ func (s *RayTracingScene) rebuildSceneBindGroupIfNeeded() error {
 			scope.Dispose()
 		}
 		return err
+	}
+	if s.sceneBG != nil {
+		s.retired = append(s.retired, rtRetiredScope{
+			scope: s.bgScope,
+			bgs:   []*gpu.BindGroup{s.sceneBG},
+		})
 	}
 	s.bgScope = scope
 	s.sceneBG = bg
@@ -1885,6 +2128,7 @@ func (s *RayTracingScene) Build(target any) error {
 				}
 				rec.built = true
 				rec.dirty = false
+				rec.usedInFrame = true
 				s.lastBLASBuilds++
 				blasRebuilt = true
 			} else if rec.dirty {
@@ -1901,6 +2145,7 @@ func (s *RayTracingScene) Build(target any) error {
 					blasRebuilt = true
 				}
 				rec.dirty = false
+				rec.usedInFrame = true
 				s.tlasDirty = true
 			}
 		}
@@ -1959,9 +2204,10 @@ func (s *RayTracingScene) Build(target any) error {
 			inst.shadowMode == ShadowOnly
 		if needsCandidateCheck {
 			instFlags |= gpu.AccelInstanceForceNonOpaque
-		} else {
+		} else if !blasRec.nonOpaque {
 			instFlags |= gpu.AccelInstanceForceOpaque
 		}
+		blasRec.usedInFrame = true
 
 		s.scratchTLASInsts = append(s.scratchTLASInsts, gpu.TLASInstance{
 			BLAS:        blasRec.blas,
@@ -2022,7 +2268,7 @@ func (s *RayTracingScene) Build(target any) error {
 		binary.LittleEndian.PutUint32(instBytes[off+76:], inst.customTag)
 	}
 
-	if s.instBufDirty || s.tlasDirty || !s.tlasBuilt {
+	if s.instBufDirty || !s.tlasBuilt {
 		s.dev.WriteBuffer(s.instBuf, 0, instBytes)
 		s.instBufDirty = false
 	}
@@ -2073,6 +2319,9 @@ func (s *RayTracingScene) BeginFrame() {
 		return
 	}
 	s.usedInFrame = false
+	for _, rec := range s.blases {
+		rec.usedInFrame = false
+	}
 	for i := range s.retired {
 		s.retired[i].closeAll()
 	}
@@ -2132,8 +2381,12 @@ func (s *RayTracingScene) closeInternal(fromCleanup bool) {
 		for _, id := range rec.trackIDs {
 			untrackGPUResource(id)
 		}
+		untrackGPUResource(rec.ibTrackID)
 		if rec.scope != nil && !fromCleanup {
 			rec.scope.Dispose()
+		}
+		if rec.ibScope != nil && !fromCleanup {
+			rec.ibScope.Dispose()
 		}
 	}
 	clear(s.blases)
