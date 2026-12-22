@@ -75,7 +75,7 @@ type ToneMapOptions struct {
 	LinearOutput bool
 	// OutputColorSpace selects the destination color primaries and transfer function. [ColorSpaceAuto] (zero value) adapts automatically from [gpu.Device.SurfaceColorSpace] and the target texture format in [ToneMapPass], or defaults to [ColorSpaceSRGB] (or [ColorSpaceLinearSRGB] when LinearOutput is true) in [ApplyToneMap].
 	OutputColorSpace ColorSpace
-	// PaperWhiteNits is the SDR diffuse white reference luminance in cd/m² (nits) used when encoding HDR outputs ([ColorSpaceExtendedLinearSRGB], [ColorSpaceHDR10PQ], [ColorSpaceHDR10HLG]). Non-positive or non-finite values default to [DefaultPaperWhiteNits] (203 nits).
+	// PaperWhiteNits is the SDR diffuse white reference luminance in cd/m² (nits) used when encoding HDR outputs: it places diffuse white on the [ColorSpaceHDR10PQ] absolute scale and, with MaxLuminanceNits, sets the highlight headroom of [ColorSpaceExtendedLinearSRGB] and [ColorSpaceHDR10HLG], whose 1.0 is already the display's SDR reference white. Non-positive or non-finite values default to [DefaultPaperWhiteNits] (203 nits).
 	PaperWhiteNits float32
 	// MaxLuminanceNits is the peak display luminance in cd/m² (nits) used for HDR highlight roll-off. Non-positive or non-finite values default to [DefaultMaxLuminanceNits] (1000 nits); values below PaperWhiteNits are raised to PaperWhiteNits.
 	MaxLuminanceNits float32
@@ -299,8 +299,8 @@ func ApplyToneMapWithLUT(rgb math3d.Vec3, opts ToneMapOptions, lut *CubeLUT, lut
 		}
 		return LinearToSRGB(p3)
 	case ColorSpaceExtendedLinearSRGB:
-		scale := n.PaperWhiteNits / scRGBReferenceWhiteNits
-		return math3d.Vec3{X: mapped.X * scale, Y: mapped.Y * scale, Z: mapped.Z * scale}
+		// gpu.ColorSpaceExtendedLinearSRGB defines 1.0 as the SDR reference white, so paper white is emitted as 1.0.
+		return mapped
 	case ColorSpaceHDR10PQ:
 		clamped := math3d.Vec3{X: max(mapped.X, 0), Y: max(mapped.Y, 0), Z: max(mapped.Z, 0)}
 		r2020 := LinearSRGBToRec2020(clamped)
@@ -1154,7 +1154,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	}
 	// ColorSpaceExtendedLinearSRGB (scRGB, id == 5)
 	if (cs_id < 5.5) {
-		return vec4<f32>(mapped * (paper_white * 0.0125), src.w);
+		return vec4<f32>(mapped, src.w);
 	}
 	// ColorSpaceHDR10PQ (id == 6)
 	if (cs_id < 6.5) {

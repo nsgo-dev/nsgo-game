@@ -19,9 +19,6 @@ const (
 	// HDR highlight roll-off in [ToneMapPass] and [ApplyToneMap].
 	DefaultMaxLuminanceNits float32 = 1000.0
 
-	// scRGBReferenceWhiteNits is the luminance of 1.0 in scRGB ([ColorSpaceExtendedLinearSRGB]).
-	scRGBReferenceWhiteNits float32 = 80.0
-
 	// pqMaxLuminanceNits is the peak luminance (10000 nits) represented by 1.0 in SMPTE ST 2084 PQ.
 	pqMaxLuminanceNits float32 = 10000.0
 )
@@ -46,9 +43,7 @@ const (
 	// ColorSpaceDisplayP3 emits Display-P3 primaries encoded with the sRGB OETF (or linear
 	// Display-P3 when drawing into a hardware sRGB target so hardware encodes once).
 	ColorSpaceDisplayP3
-	// ColorSpaceExtendedLinearSRGB emits extended-range linear Rec.709 / scRGB where
-	// 1.0 equals 80 nits (scaled by PaperWhiteNits / 80.0), preserving values > 1.0 for
-	// HDR highlights and < 0.0 for wide-gamut colors.
+	// ColorSpaceExtendedLinearSRGB emits extended-range linear Rec.709 / scRGB where 1.0 is the SDR reference white (paper white), matching [gpu.ColorSpaceExtendedLinearSRGB], and preserves values > 1.0 (up to MaxLuminanceNits / PaperWhiteNits) for HDR highlights and < 0.0 for wide-gamut colors.
 	ColorSpaceExtendedLinearSRGB
 	// ColorSpaceHDR10PQ emits ITU-R BT.2020 primaries encoded with the SMPTE ST 2084 PQ
 	// OETF normalized to 10000 nits using PaperWhiteNits and MaxLuminanceNits.

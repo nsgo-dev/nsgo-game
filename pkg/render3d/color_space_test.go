@@ -516,8 +516,8 @@ func TestToneMapWideGamutHDRAndExtendedGradingCPUGPUParity(t *testing.T) {
 		want := render3d.ApplyToneMap(hdrColor, opts)
 		got := renderToFormat(t, gpu.FormatRGBA16Float, hdrColor, opts)
 		assertClose(t, "scRGB "+op.String(), got, want, 0.02)
-		if !(got[0] > 2.5) {
-			t.Errorf("scRGB %s highlight %.3f was clipped instead of exceeding paper white (2.5)", op, got[0])
+		if !(got[0] > 1.0) {
+			t.Errorf("scRGB %s highlight %.3f was clipped instead of exceeding paper white (1.0)", op, got[0])
 		}
 	}
 	// Wide-gamut negative scRGB components preserved under ToneMapNone and ToneMapReinhard.
@@ -536,6 +536,22 @@ func TestToneMapWideGamutHDRAndExtendedGradingCPUGPUParity(t *testing.T) {
 		if !(got[1] < -0.02 && got[2] < -0.01) {
 			t.Errorf("scRGB %s lost negative wide-gamut channels: %v", op, got)
 		}
+	}
+
+	// gpu.ColorSpaceExtendedLinearSRGB defines 1.0 as the SDR reference white, so diffuse white stays 1.0 whatever PaperWhiteNits is.
+	for _, paperWhite := range []float32{80, 203, 400} {
+		opts := render3d.ToneMapOptions{
+			Operator:         render3d.ToneMapNone,
+			Exposure:         1.0,
+			OutputColorSpace: render3d.ColorSpaceExtendedLinearSRGB,
+			PaperWhiteNits:   paperWhite,
+			MaxLuminanceNits: 1000,
+		}
+		white := math3d.Vec3{X: 1, Y: 1, Z: 1}
+		label := fmt.Sprintf("scRGB paper white %.0f nits", paperWhite)
+		cpu := render3d.ApplyToneMap(white, opts)
+		assertClose(t, label+" CPU", [4]float32{cpu.X, cpu.Y, cpu.Z, 1}, white, 1e-5)
+		assertClose(t, label+" GPU", renderToFormat(t, gpu.FormatRGBA16Float, white, opts), white, 0.005)
 	}
 
 	// 4. HDR10 PQ on RGB10A2Unorm and RGBA16Float.
@@ -861,7 +877,8 @@ func TestHDRMidtoneAnchorAcrossMaxLuminance(t *testing.T) {
 	midGray := math3d.Vec3{X: 0.18, Y: 0.18, Z: 0.18}
 	white := math3d.Vec3{X: 1.0, Y: 1.0, Z: 1.0}
 	const paperWhite float32 = 203.0
-	scRGBScale := paperWhite / 80.0
+	// gpu.ColorSpaceExtendedLinearSRGB defines 1.0 as the SDR reference white, so paper white is 1.0 in scRGB.
+	const scRGBScale float32 = 1.0
 
 	for _, op := range []render3d.ToneMapOperator{render3d.ToneMapACES, render3d.ToneMapAgX, render3d.ToneMapNeutral} {
 		t.Run(op.String(), func(t *testing.T) {
