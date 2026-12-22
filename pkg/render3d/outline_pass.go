@@ -37,14 +37,15 @@ const (
 	outlineJFAStepUniformSize   = 32
 	outlineCompositeUniformSize = 64
 
-	outlineJFAStepSlotCount    = 7 // step sizes: 1, 2, 4, 8, 16, 32, 64
-	outlineMaskSceneRingCap    = 32
-	outlineMaskDrawInitialCap  = 256
-	outlineSeedRingCap         = 32
-	outlineIDSeedRingCap       = 16
-	outlineCompositeRingCap    = 64
-	outlineMaxGlowTotalReachPx = 48.0
-	outlineResourceOwner       = "selection_outline"
+	outlineJFAStepSlotCount     = 7 // step sizes: 1, 2, 4, 8, 16, 32, 64
+	outlineMaskSceneRingCap     = 32
+	outlineMaskDrawInitialCap   = 256
+	outlineSeedRingCap          = 32
+	outlineIDSeedRingCap        = 16
+	outlineCompositeRingCap     = 64
+	outlineUnframedRetiredBGCap = 16
+	outlineMaxGlowTotalReachPx  = 48.0
+	outlineResourceOwner        = "selection_outline"
 )
 
 const outlineFullscreenVertexWGSL = `
@@ -219,7 +220,7 @@ fn fs_outline_seed(in: OutlineFSOut) -> @location(0) vec4<f32> {
 
 const outlineIDSeedWGSL = outlineFullscreenVertexWGSL + `
 struct OutlineIDSeedParams {
-	meta: vec4<f32>, // x=count
+	meta: vec4<f32>, // x=count, y=is_srgb (0 or 1)
 	ids: array<vec4<f32>, 64>,
 }
 
@@ -227,16 +228,32 @@ struct OutlineIDSeedParams {
 @group(0) @binding(1) var id_tex: texture_2d<f32>;
 @group(0) @binding(2) var nearest_samp: sampler;
 
+fn outline_lin_to_srgb_ch(c: f32) -> f32 {
+	let v = clamp(c, 0.0, 1.0);
+	if (v <= 0.0031308) {
+		return v * 12.92;
+	}
+	return 1.055 * pow(v, 0.41666666) - 0.055;
+}
+
 @fragment
 fn fs_outline_id_seed(in: OutlineFSOut) -> @location(0) vec4<f32> {
 	let s = textureSampleLevel(id_tex, nearest_samp, in.uv, 0.0);
+	var rgb = s.rgb;
+	if (u.meta.y > 0.5) {
+		rgb = vec3<f32>(
+			outline_lin_to_srgb_ch(rgb.x),
+			outline_lin_to_srgb_ch(rgb.y),
+			outline_lin_to_srgb_ch(rgb.z),
+		);
+	}
 	let count = i32(u.meta.x + 0.5);
 	for (var i: i32 = 0; i < 64; i = i + 1) {
 		if (i >= count) {
 			break;
 		}
-		let diff = abs(s.rgb - u.ids[i].rgb);
-		if (diff.x < 0.002 && diff.y < 0.002 && diff.z < 0.002) {
+		let diff = abs(rgb - u.ids[i].rgb);
+		if (diff.x < 0.003 && diff.y < 0.003 && diff.z < 0.003) {
 			return vec4<f32>(0.0, 0.0, 1.0, 1.0);
 		}
 	}
@@ -427,7 +444,7 @@ fn fs_outline_composite(in: OutlineFSOut) -> @location(0) vec4<f32> {
 		return scene;
 	}
 	let out_rgb = mix(scene.rgb, ol.rgb, ol.a);
-	let out_a = max(scene.a, ol.a);
+	let out_a = ol.a + scene.a * (1.0 - ol.a);
 	return vec4<f32>(out_rgb, out_a);
 }
 `
@@ -512,7 +529,11 @@ type SelectionOutlineOptions struct {
 	// VisibleEdgeColor is the RGBA color of unoccluded silhouette edges.
 	VisibleEdgeColor [4]float32
 	// HiddenEdgeColor is the RGBA color of depth-occluded (X-ray) silhouette edges.
-	// Setting HiddenEdgeColor[3] == 0 suppresses occluded outlines completely.
+	// Setting HiddenEdgeColor[3] == 0 suppresses occluded outlines. Note that because
+	// visible and occluded seeds share one Euclidean Jump Flood distance field, an
+	// occluded selected object immediately adjacent to a visible selected object
+	// (within EdgeThickness pixels) owns exterior pixels closer to the occluded seed
+	// and suppresses them when HiddenEdgeColor[3] == 0.
 	HiddenEdgeColor [4]float32
 	// EdgeThickness sets the silhouette outline width in pixels. Zero defaults to 2.0; positive values are clamped to [0.5, 32].
 	EdgeThickness float32
@@ -597,9 +618,15 @@ func (o SelectionOutlineOptions) validateStyle() error {
 	return nil
 }
 
-func (o SelectionOutlineOptions) normalizeStyle() SelectionOutlineOptions {
+// normalizeStyle fills unset scalar defaults and, when defaultZeroColors is true
+// (used by NewSelectionOutlinePass when all style fields are left zero), fills
+// default visible/hidden edge colors. Explicit all-zero edge colors passed to
+// SetOptions or per-call overrides are preserved verbatim so callers can mute
+// both edges cleanly.
+func (o SelectionOutlineOptions) normalizeStyle(defaultZeroColors bool) SelectionOutlineOptions {
 	defs := DefaultSelectionOutlineOptions()
-	if o.VisibleEdgeColor == ([4]float32{}) && o.HiddenEdgeColor == ([4]float32{}) {
+	if defaultZeroColors && o.VisibleEdgeColor == ([4]float32{}) && o.HiddenEdgeColor == ([4]float32{}) &&
+		o.EdgeThickness == 0 && o.EdgeStrength == 0 && o.EdgeGlow == 0 {
 		o.VisibleEdgeColor = defs.VisibleEdgeColor
 		o.HiddenEdgeColor = defs.HiddenEdgeColor
 	}
@@ -653,6 +680,7 @@ type SelectionOutlineMaskItem struct {
 	Model math3d.Mat4
 	// Instances optionally draws Mesh instanced via [*InstanceBuffer] (InstanceFirst..InstanceFirst+InstanceCount).
 	// When Instances is non-nil, Model is ignored because each instance supplies its own transform.
+	// Combining SkinnedMesh with Instances is not supported and returns ErrInvalidPostProcess.
 	Instances     *InstanceBuffer
 	InstanceFirst uint32
 	InstanceCount uint32
@@ -660,9 +688,9 @@ type SelectionOutlineMaskItem struct {
 	AlphaTexture *GPUTexture
 	// AlphaSampler optionally samples AlphaTexture (nil uses the pass's linear-repeat sampler).
 	AlphaSampler *GPUSampler
-	// AlphaCutoff discards fragments whose effective alpha is below AlphaCutoff when > 0.
+	// AlphaCutoff discards fragments whose effective alpha is below AlphaCutoff when > 0 (negative values are rejected).
 	AlphaCutoff float32
-	// AlphaFactor scales sampled alpha before comparing against AlphaCutoff (<= 0 defaults to 1.0).
+	// AlphaFactor scales sampled alpha before comparing against AlphaCutoff (negative values are rejected; 0 defaults to 1.0).
 	AlphaFactor float32
 }
 
@@ -684,39 +712,15 @@ func (c *outlineCachedBG) close() error {
 	return err
 }
 
+type outlineRetiredBuf struct {
+	buf   *gpu.Buffer
+	scope *core.Scope
+	bytes uint64
+}
+
 type outlineAlphaBGKey struct {
 	tex  *gpu.Texture
 	samp *gpu.Sampler
-}
-
-type outlineMaskPipeSet struct {
-	owner     *core.Scope
-	camLayout *gpu.BindGroupLayout
-	skinLay   *gpu.BindGroupLayout
-	static    *gpu.Pipeline
-	instanced *gpu.Pipeline
-	skinned   *gpu.Pipeline
-}
-
-func (s *outlineMaskPipeSet) close() error {
-	var first error
-	for _, p := range []*gpu.Pipeline{s.static, s.instanced, s.skinned} {
-		if p != nil {
-			if err := p.Close(); err != nil && first == nil {
-				first = err
-			}
-		}
-	}
-	s.static = nil
-	s.instanced = nil
-	s.skinned = nil
-	s.camLayout = nil
-	s.skinLay = nil
-	if s.owner != nil {
-		disposeScope(s.owner)
-		s.owner = nil
-	}
-	return first
 }
 
 // SelectionOutlinePass renders screen-space selective object silhouettes with distinct
@@ -729,22 +733,24 @@ func (s *outlineMaskPipeSet) close() error {
 //
 // Once initialized for a given viewport size, steady-state frames perform zero GPU
 // pipeline or render-target allocations. Call [SelectionOutlinePass.BeginFrame] once
-// per frame when issuing many draw calls per command encoder, [SelectionOutlinePass.Resize]
-// when the viewport changes, and [SelectionOutlinePass.Close] to release GPU resources.
+// per frame when issuing multiple mask/apply passes in a single command encoder,
+// [SelectionOutlinePass.Resize] when the viewport changes, and [SelectionOutlinePass.Close]
+// to release GPU resources early (or dispose the owning [*core.Scope]).
 type SelectionOutlinePass struct {
-	cx           *core.Scope
-	baseScope    *core.Scope
-	targetScope  *core.Scope
-	dev          *gpu.Device
-	devEpoch     uint32
-	label        string
-	width        uint32
-	height       uint32
-	colorFormat  gpu.TextureFormat
-	outputFormat gpu.TextureFormat
-	sampleCount  uint32
-	retained     bool
-	opts         SelectionOutlineOptions
+	cx            *core.Scope
+	baseScope     *core.Scope
+	targetScope   *core.Scope
+	maskDrawScope *core.Scope
+	dev           *gpu.Device
+	devEpoch      uint32
+	label         string
+	width         uint32
+	height        uint32
+	colorFormat   gpu.TextureFormat
+	outputFormat  gpu.TextureFormat
+	sampleCount   uint32
+	retained      bool
+	opts          SelectionOutlineOptions
 
 	nearestSamp *gpu.Sampler
 	linearSamp  *gpu.Sampler
@@ -752,6 +758,11 @@ type SelectionOutlinePass struct {
 	fallbackWhiteTex *gpu.Texture
 	fallbackDepthTex *gpu.Texture
 
+	// Canonical camera and skin bind group layouts matching CameraBuffer and GPUSkinPalette,
+	// allowing one compiled set of mask pipelines to serve arbitrary CameraBuffer and
+	// GPUSkinPalette instances in the same pass or encoder without pipeline churn.
+	maskCamLayout   *gpu.BindGroupLayout
+	maskSkinLayout  *gpu.BindGroupLayout
 	maskSceneLayout *gpu.BindGroupLayout
 	maskDrawLayout  *gpu.BindGroupLayout
 	seedLayout      *gpu.BindGroupLayout
@@ -761,6 +772,9 @@ type SelectionOutlinePass struct {
 	overlayLayout   *gpu.BindGroupLayout
 	blitLayout      *gpu.BindGroupLayout
 
+	maskStaticPipe     *gpu.Pipeline
+	maskInstancedPipe  *gpu.Pipeline
+	maskSkinnedPipe    *gpu.Pipeline
 	seedPipe           *gpu.Pipeline
 	idSeedPipe         *gpu.Pipeline
 	jfaPipe            *gpu.Pipeline
@@ -770,8 +784,6 @@ type SelectionOutlinePass struct {
 	overlayOutPipe     *gpu.Pipeline // nil when outputFormat == colorFormat
 	blitColorPipe      *gpu.Pipeline
 	blitOutPipe        *gpu.Pipeline // nil when outputFormat == colorFormat
-
-	maskPipes outlineMaskPipeSet
 
 	// Dynamic-offset uniform ring buffers (same-encoder multi-draw safe).
 	align             uint64
@@ -791,11 +803,11 @@ type SelectionOutlinePass struct {
 	maskDrawDefaultBG outlineCachedBG
 	alphaDrawBGs      map[outlineAlphaBGKey]outlineCachedBG
 
-	retiredBufs    []*gpu.Buffer
-	retiredBGs     []outlineCachedBG
-	retiredBytes   uint64
-	retiredTrackID uint64
-	maskDrawTrack  uint64
+	retiredMaskBufs []outlineRetiredBuf
+	retiredBGs      []outlineCachedBG
+	retiredBytes    uint64
+	retiredTrackID  uint64
+	maskDrawTrack   uint64
 
 	// Size-dependent targets and static JFA bind groups (owned by targetScope).
 	maskRT       *gpu.RenderTarget
@@ -809,7 +821,8 @@ type SelectionOutlinePass struct {
 	preparedOK   bool
 	frameStarted bool
 
-	// Cached bind groups for external textures (each isolated in its own child scope).
+	// Cached bind groups for external textures (each isolated in its own child scope;
+	// replaced entries are retired rather than closed mid-encoder).
 	cachedMaskSceneDepth *gpu.Texture
 	cachedMaskSceneBG    outlineCachedBG
 
@@ -821,9 +834,8 @@ type SelectionOutlinePass struct {
 	cachedIDSeedTex *gpu.Texture
 	cachedIDSeedBG  outlineCachedBG
 
-	cachedCompScene *gpu.Texture
-	cachedCompJFA   *gpu.Texture
-	cachedCompBG    outlineCachedBG
+	cachedCompScene [2]*gpu.Texture
+	cachedCompBG    [2]outlineCachedBG
 
 	cachedBlitScene *gpu.Texture
 	cachedBlitBG    outlineCachedBG
@@ -865,6 +877,9 @@ func NewSelectionOutlinePass(cx *core.Scope, dev *gpu.Device, opts SelectionOutl
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidPostProcess)
+	}
 	if dev == nil || dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
@@ -893,7 +908,7 @@ func NewSelectionOutlinePass(cx *core.Scope, dev *gpu.Device, opts SelectionOutl
 		label = "render3d.selection_outline"
 	}
 
-	normOpts := opts.normalizeStyle()
+	normOpts := opts.normalizeStyle(true)
 	normOpts.Label = label
 	normOpts.ColorFormat = colorFmt
 	normOpts.OutputFormat = outFmt
@@ -933,6 +948,11 @@ func NewSelectionOutlinePass(cx *core.Scope, dev *gpu.Device, opts SelectionOutl
 	if err := p.allocTargets(dev); err != nil {
 		_ = p.Close()
 		return nil, err
+	}
+	if cx != nil {
+		cx.Cleanup(func() {
+			_ = p.Close()
+		})
 	}
 	return p, nil
 }
@@ -981,7 +1001,7 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 	}
 	white := [4]byte{255, 255, 255, 255}
 	dev.WriteTextureMip(p.fallbackWhiteTex, 0, 0, white[:], 4)
-	p.trackedBuffers.add(p.baseScope, GPUResource{
+	p.trackedBuffers.add(nil, GPUResource{
 		Label:  p.label + ".fallback.white",
 		Kind:   GPUResourceTexture,
 		Bytes:  4,
@@ -1002,7 +1022,7 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 	if err != nil {
 		return err
 	}
-	p.trackedBuffers.add(p.baseScope, GPUResource{
+	p.trackedBuffers.add(nil, GPUResource{
 		Label:  p.label + ".fallback.depth",
 		Kind:   GPUResourceTexture,
 		Bytes:  4,
@@ -1021,15 +1041,17 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 	if err != nil {
 		return err
 	}
-	p.trackedBuffers.add(p.baseScope, GPUResource{
+	p.trackedBuffers.add(nil, GPUResource{
 		Label: p.label + ".mask_scene.u",
 		Kind:  GPUResourceBuffer,
 		Bytes: maskSceneBytes,
 		Owner: outlineResourceOwner,
 	})
 
+	// Isolate maskDrawBuf in its own replaceable child scope so dynamic growth never leaks cleanups.
+	p.maskDrawScope = childScope(p.cx)
 	maskDrawBytes := uint64(p.maskDrawCap) * p.maskDrawStride
-	p.maskDrawBuf, err = dev.CreateBuffer(p.baseScope, gpu.BufferDesc{
+	p.maskDrawBuf, err = dev.CreateBuffer(p.maskDrawScope, gpu.BufferDesc{
 		Label:    p.label + ".mask_draw.u",
 		Size:     maskDrawBytes,
 		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
@@ -1038,7 +1060,7 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 	if err != nil {
 		return err
 	}
-	p.maskDrawTrack = trackGPUResource(p.baseScope, GPUResource{
+	p.maskDrawTrack = trackGPUResource(nil, GPUResource{
 		Label: p.label + ".mask_draw.u",
 		Kind:  GPUResourceBuffer,
 		Bytes: maskDrawBytes,
@@ -1055,7 +1077,7 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 	if err != nil {
 		return err
 	}
-	p.trackedBuffers.add(p.baseScope, GPUResource{
+	p.trackedBuffers.add(nil, GPUResource{
 		Label: p.label + ".seed.u",
 		Kind:  GPUResourceBuffer,
 		Bytes: seedBytes,
@@ -1072,7 +1094,7 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 	if err != nil {
 		return err
 	}
-	p.trackedBuffers.add(p.baseScope, GPUResource{
+	p.trackedBuffers.add(nil, GPUResource{
 		Label: p.label + ".id_seed.u",
 		Kind:  GPUResourceBuffer,
 		Bytes: idSeedBytes,
@@ -1089,14 +1111,38 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 	if err != nil {
 		return err
 	}
-	p.trackedBuffers.add(p.baseScope, GPUResource{
+	p.trackedBuffers.add(nil, GPUResource{
 		Label: p.label + ".composite.u",
 		Kind:  GPUResourceBuffer,
 		Bytes: compBytes,
 		Owner: outlineResourceOwner,
 	})
 
-	// Bind group layouts.
+	// Bind group layouts (including canonical CameraBuffer and GPUSkinPalette layouts).
+	p.maskCamLayout, err = dev.CreateBindGroupLayoutDesc(p.baseScope, gpu.BindGroupLayoutDesc{
+		Label: p.label + ".mask_cam.layout",
+		Entries: []gpu.BindGroupLayoutEntry{{
+			Binding:    0,
+			Visibility: gpu.StageVertex | gpu.StageFragment,
+			Type:       gpu.BindingUniform,
+		}},
+		Retained: p.retained,
+	})
+	if err != nil {
+		return err
+	}
+	p.maskSkinLayout, err = dev.CreateBindGroupLayoutDesc(p.baseScope, gpu.BindGroupLayoutDesc{
+		Label: p.label + ".mask_skin.layout",
+		Entries: []gpu.BindGroupLayoutEntry{{
+			Binding:    0,
+			Visibility: gpu.StageVertex,
+			Type:       gpu.BindingUniform,
+		}},
+		Retained: p.retained,
+	})
+	if err != nil {
+		return err
+	}
 	p.maskSceneLayout, err = dev.CreateBindGroupLayoutDesc(p.baseScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".mask_scene.layout",
 		Entries: []gpu.BindGroupLayoutEntry{
@@ -1196,10 +1242,12 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 		return err
 	}
 
-	// Default draw bind group for opaque mask items.
-	if err := p.rebuildDefaultDrawBG(dev); err != nil {
+	// Default draw bind group for opaque mask items (owned in its own child scope).
+	defaultBG, err := p.createDefaultDrawBG(dev, p.maskDrawBuf)
+	if err != nil {
 		return err
 	}
+	p.maskDrawDefaultBG = defaultBG
 
 	// Compile shaders and build fullscreen pipelines.
 	seedMod, err := compileCachedWGSL(outlineSeedWGSL)
@@ -1272,28 +1320,22 @@ func (p *SelectionOutlinePass) initBaseResources(dev *gpu.Device) error {
 	return nil
 }
 
-func (p *SelectionOutlinePass) rebuildDefaultDrawBG(dev *gpu.Device) error {
+func (p *SelectionOutlinePass) createDefaultDrawBG(dev *gpu.Device, buf *gpu.Buffer) (outlineCachedBG, error) {
 	owner := childScope(p.cx)
 	bg, err := dev.CreateBindGroupDesc(owner, gpu.BindGroupDesc{
 		Label:  p.label + ".mask_draw.default.bg",
 		Layout: p.maskDrawLayout,
 		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: p.maskDrawBuf, Size: outlineMaskDrawUniformSize},
+			{Binding: 0, Buffer: buf, Size: outlineMaskDrawUniformSize},
 			{Binding: 1, Texture: p.fallbackWhiteTex},
 			{Binding: 2, Sampler: p.linearSamp},
 		},
 	})
 	if err != nil {
 		disposeScope(owner)
-		return err
+		return outlineCachedBG{}, err
 	}
-	if p.frameStarted && p.maskDrawDefaultBG.bg != nil {
-		p.retiredBGs = append(p.retiredBGs, p.maskDrawDefaultBG)
-	} else {
-		_ = p.maskDrawDefaultBG.close()
-	}
-	p.maskDrawDefaultBG = outlineCachedBG{bg: bg, owner: owner}
-	return nil
+	return outlineCachedBG{bg: bg, owner: owner}, nil
 }
 
 func (p *SelectionOutlinePass) allocTargets(dev *gpu.Device) error {
@@ -1419,10 +1461,10 @@ func (p *SelectionOutlinePass) allocTargets(dev *gpu.Device) error {
 	p.maskCleared = false
 	p.preparedOK = false
 
-	p.trackedTargets.addRenderTarget(nextScope, p.label+".mask", outlineResourceOwner, p.width, p.height, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
-	p.trackedTargets.addRenderTarget(nextScope, p.label+".jfa.0", outlineResourceOwner, p.width, p.height, gpu.FormatRGBA16Float, gpu.FormatUndefined, 1)
-	p.trackedTargets.addRenderTarget(nextScope, p.label+".jfa.1", outlineResourceOwner, p.width, p.height, gpu.FormatRGBA16Float, gpu.FormatUndefined, 1)
-	p.trackedTargets.add(nextScope, GPUResource{
+	p.trackedTargets.addRenderTarget(nil, p.label+".mask", outlineResourceOwner, p.width, p.height, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	p.trackedTargets.addRenderTarget(nil, p.label+".jfa.0", outlineResourceOwner, p.width, p.height, gpu.FormatRGBA16Float, gpu.FormatUndefined, 1)
+	p.trackedTargets.addRenderTarget(nil, p.label+".jfa.1", outlineResourceOwner, p.width, p.height, gpu.FormatRGBA16Float, gpu.FormatUndefined, 1)
+	p.trackedTargets.add(nil, GPUResource{
 		Label: p.label + ".jfa_steps.u",
 		Kind:  GPUResourceBuffer,
 		Bytes: stepBytes,
@@ -1447,11 +1489,42 @@ func (p *SelectionOutlinePass) clearExternalBGCaches() {
 	p.cachedSeedSceneDepth = nil
 	_ = p.cachedIDSeedBG.close()
 	p.cachedIDSeedTex = nil
-	_ = p.cachedCompBG.close()
-	p.cachedCompScene = nil
-	p.cachedCompJFA = nil
+	for i := range 2 {
+		_ = p.cachedCompBG[i].close()
+		p.cachedCompScene[i] = nil
+	}
 	_ = p.cachedBlitBG.close()
 	p.cachedBlitScene = nil
+}
+
+// retireBG defers closing a replaced bind group so earlier draws in the same
+// unsubmitted command encoder never suffer use-after-close. When BeginFrame() is
+// not used, retired bind groups are bounded to outlineUnframedRetiredBGCap.
+func (p *SelectionOutlinePass) retireBG(c outlineCachedBG) {
+	if c.bg == nil && c.owner == nil {
+		return
+	}
+	p.retiredBGs = append(p.retiredBGs, c)
+	if !p.frameStarted && len(p.retiredBGs) > outlineUnframedRetiredBGCap {
+		drop := len(p.retiredBGs) - outlineUnframedRetiredBGCap
+		for i := range drop {
+			_ = p.retiredBGs[i].close()
+		}
+		copy(p.retiredBGs, p.retiredBGs[drop:])
+		for i := len(p.retiredBGs) - drop; i < len(p.retiredBGs); i++ {
+			p.retiredBGs[i] = outlineCachedBG{}
+		}
+		p.retiredBGs = p.retiredBGs[:outlineUnframedRetiredBGCap]
+	}
+}
+
+func (p *SelectionOutlinePass) pruneInvalidAlphaBGs() {
+	for k, entry := range p.alphaDrawBGs {
+		if !k.tex.Valid() || !k.samp.Valid() || !entry.bg.Valid() {
+			p.retireBG(entry)
+			delete(p.alphaDrawBGs, k)
+		}
+	}
 }
 
 func (p *SelectionOutlinePass) flushRetired() error {
@@ -1460,12 +1533,15 @@ func (p *SelectionOutlinePass) flushRetired() error {
 		err = errors.Join(err, p.retiredBGs[i].close())
 	}
 	p.retiredBGs = p.retiredBGs[:0]
-	for _, b := range p.retiredBufs {
-		if b != nil {
-			err = errors.Join(err, b.Close())
+	for i := range p.retiredMaskBufs {
+		rb := p.retiredMaskBufs[i]
+		if rb.buf != nil {
+			err = errors.Join(err, rb.buf.Close())
 		}
+		disposeScope(rb.scope)
+		p.retiredMaskBufs[i] = outlineRetiredBuf{}
 	}
-	p.retiredBufs = p.retiredBufs[:0]
+	p.retiredMaskBufs = p.retiredMaskBufs[:0]
 	if p.retiredTrackID != 0 {
 		untrackGPUResource(p.retiredTrackID)
 		p.retiredTrackID = 0
@@ -1474,14 +1550,14 @@ func (p *SelectionOutlinePass) flushRetired() error {
 	return err
 }
 
-func (p *SelectionOutlinePass) retireBuffer(buf *gpu.Buffer, bytes uint64) {
-	if buf == nil {
+func (p *SelectionOutlinePass) retireMaskBuffer(buf *gpu.Buffer, scope *core.Scope, bytes uint64) {
+	if buf == nil && scope == nil {
 		return
 	}
-	p.retiredBufs = append(p.retiredBufs, buf)
+	p.retiredMaskBufs = append(p.retiredMaskBufs, outlineRetiredBuf{buf: buf, scope: scope, bytes: bytes})
 	p.retiredBytes += bytes
 	if p.retiredTrackID == 0 {
-		p.retiredTrackID = trackGPUResource(p.cx, GPUResource{
+		p.retiredTrackID = trackGPUResource(nil, GPUResource{
 			Label: p.label + ".retired",
 			Kind:  GPUResourceBuffer,
 			Bytes: p.retiredBytes,
@@ -1498,11 +1574,13 @@ func (p *SelectionOutlinePass) retireBuffer(buf *gpu.Buffer, bytes uint64) {
 }
 
 // BeginFrame marks the start of a submitted frame: it resets dynamic uniform ring
-// cursors and releases any buffers retired by dynamic growth on the previous frame.
+// cursors, prunes stale alpha bind groups, and releases GPU resources retired by
+// dynamic growth or texture switches on the previous frame.
 func (p *SelectionOutlinePass) BeginFrame() {
 	if !p.Valid() {
 		return
 	}
+	p.pruneInvalidAlphaBGs()
 	_ = p.flushRetired()
 	p.maskSceneNext = 0
 	p.maskDrawNext = 0
@@ -1515,7 +1593,7 @@ func (p *SelectionOutlinePass) BeginFrame() {
 // ClearMask resets the internal selection mask to empty so subsequent [SelectionOutlinePass.Apply]
 // calls pass through unchanged and [SelectionOutlinePass.Composite] becomes a no-op.
 func (p *SelectionOutlinePass) ClearMask() {
-	if p == nil || p.closed {
+	if !p.Valid() {
 		return
 	}
 	p.maskEmpty = true
@@ -1531,16 +1609,17 @@ func (p *SelectionOutlinePass) Options() SelectionOutlineOptions {
 }
 
 // SetOptions validates and updates the runtime style parameters (colors, thickness,
-// strength, glow, depth bias, pulse timing, and reversed-Z mode). Use [SelectionOutlinePass.Resize]
+// strength, glow, depth bias, pulse timing, and reversed-Z mode). Explicit all-zero
+// colors are preserved so callers can mute both edges. Use [SelectionOutlinePass.Resize]
 // to change viewport dimensions.
 func (p *SelectionOutlinePass) SetOptions(opts SelectionOutlineOptions) error {
-	if p == nil || p.closed {
+	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
 	}
 	if err := opts.validateStyle(); err != nil {
 		return err
 	}
-	norm := opts.normalizeStyle()
+	norm := opts.normalizeStyle(false)
 	p.opts.VisibleEdgeColor = norm.VisibleEdgeColor
 	p.opts.HiddenEdgeColor = norm.HiddenEdgeColor
 	p.opts.EdgeThickness = norm.EdgeThickness
@@ -1555,7 +1634,7 @@ func (p *SelectionOutlinePass) SetOptions(opts SelectionOutlineOptions) error {
 
 // SetReversedZ updates whether depth occlusion comparisons expect reversed-Z [1, 0] depth.
 func (p *SelectionOutlinePass) SetReversedZ(reversedZ bool) {
-	if p == nil || p.closed {
+	if !p.Valid() {
 		return
 	}
 	p.opts.ReversedZ = reversedZ
@@ -1612,18 +1691,24 @@ func (p *SelectionOutlinePass) ReversedZ() bool {
 // MaskTexture returns the internal RGBA8Unorm silhouette mask texture populated by
 // [SelectionOutlinePass.RenderMask] (R=selected, G=visible, B=occluded, A=selected).
 func (p *SelectionOutlinePass) MaskTexture() *gpu.Texture {
-	if p == nil || p.closed || p.maskRT == nil {
+	if !p.Valid() || p.maskRT == nil {
 		return nil
 	}
 	return p.maskRT.Color
 }
 
-// Valid reports whether p is open and its GPU resources belong to a live device.
+// Valid reports whether p is open, its owning scope is live, and its GPU resources belong to a live device.
 func (p *SelectionOutlinePass) Valid() bool {
 	if p == nil || p.closed || p.dev == nil || p.dev.IsLost() {
 		return false
 	}
+	if p.cx != nil && p.cx.Disposed() {
+		return false
+	}
 	if !p.nearestSamp.Valid() || !p.linearSamp.Valid() || !p.fallbackWhiteTex.Valid() || !p.fallbackDepthTex.Valid() {
+		return false
+	}
+	if !p.maskCamLayout.Valid() || !p.maskSkinLayout.Valid() {
 		return false
 	}
 	if !p.maskSceneBuf.Valid() || !p.maskDrawBuf.Valid() || !p.seedBuf.Valid() || !p.idSeedBuf.Valid() || !p.compositeBuf.Valid() {
@@ -1633,7 +1718,15 @@ func (p *SelectionOutlinePass) Valid() bool {
 		!p.compositeColorPipe.Valid() || !p.overlayColorPipe.Valid() || !p.blitColorPipe.Valid() {
 		return false
 	}
+	if p.outputFormat != p.colorFormat {
+		if !p.compositeOutPipe.Valid() || !p.overlayOutPipe.Valid() || !p.blitOutPipe.Valid() {
+			return false
+		}
+	}
 	if !p.maskRT.Valid() || !p.jfaRT[0].Valid() || !p.jfaRT[1].Valid() || !p.jfaStepBuf.Valid() {
+		return false
+	}
+	if !p.jfaStepBG[0].Valid() || !p.jfaStepBG[1].Valid() || !p.overlayBG[0].Valid() || !p.overlayBG[1].Valid() {
 		return false
 	}
 	return true
@@ -1645,10 +1738,19 @@ func (p *SelectionOutlinePass) checkEpoch() {
 	}
 	if ep := p.dev.Epoch(); ep != p.devEpoch {
 		p.devEpoch = ep
+		p.maskEmpty = true
+		p.maskCleared = false
+		p.preparedOK = false
+		p.maskSceneNext = 0
+		p.maskDrawNext = 0
+		p.seedNext = 0
+		p.idSeedNext = 0
+		p.compositeNext = 0
 		white := [4]byte{255, 255, 255, 255}
 		if p.fallbackWhiteTex.Valid() {
 			p.dev.WriteTextureMip(p.fallbackWhiteTex, 0, 0, white[:], 4)
 		}
+		_ = p.flushRetired()
 		p.clearExternalBGCaches()
 		for k, entry := range p.alphaDrawBGs {
 			_ = entry.close()
@@ -1660,7 +1762,7 @@ func (p *SelectionOutlinePass) checkEpoch() {
 // Resize recreates p's size-dependent offscreen mask and JFA distance-field targets
 // inside an isolated child scope so resizing never accumulates stale scope cleanups.
 func (p *SelectionOutlinePass) Resize(dev *gpu.Device, width, height uint32) error {
-	if p == nil || p.closed {
+	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
 	}
 	if err := postValidateSize(width, height); err != nil {
@@ -1669,7 +1771,10 @@ func (p *SelectionOutlinePass) Resize(dev *gpu.Device, width, height uint32) err
 	if dev == nil || dev.IsLost() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
-	if p.dev == dev && p.width == width && p.height == height && p.Valid() {
+	if dev != p.dev {
+		return fmt.Errorf("%w: resize device does not match pass device", ErrInvalidPostProcess)
+	}
+	if p.width == width && p.height == height {
 		return nil
 	}
 	prevW, prevH := p.width, p.height
@@ -1694,7 +1799,7 @@ func (p *SelectionOutlinePass) resolveCallOpts(override []SelectionOutlineOption
 	if err := o.validateStyle(); err != nil {
 		return SelectionOutlineOptions{}, err
 	}
-	norm := o.normalizeStyle()
+	norm := o.normalizeStyle(false)
 	norm.Width = p.width
 	norm.Height = p.height
 	norm.ColorFormat = p.colorFormat
@@ -1716,9 +1821,11 @@ func maskBlendState() *gpu.BlendState {
 	}
 }
 
-// PrepareMaskPipelines pre-compiles the static and instanced silhouette mask pipelines
-// for camLayout (and optionally the skinned pipeline when skinLayout is non-nil) so the
-// first [SelectionOutlinePass.RenderMask] call incurs zero pipeline compilation.
+// PrepareMaskPipelines pre-compiles the static, instanced, and optionally skinned
+// silhouette mask pipelines so the first [SelectionOutlinePass.RenderMask] call
+// incurs zero pipeline compilation. Pipelines use p's canonical camera and skin
+// layouts (matching [CameraBuffer] and [GPUSkinPalette]) and are shared across all
+// camera buffers and skin palettes without per-draw pipeline replacement.
 func (p *SelectionOutlinePass) PrepareMaskPipelines(camLayout, skinLayout *gpu.BindGroupLayout) error {
 	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
@@ -1729,30 +1836,21 @@ func (p *SelectionOutlinePass) PrepareMaskPipelines(camLayout, skinLayout *gpu.B
 	if skinLayout != nil && !skinLayout.Valid() {
 		return fmt.Errorf("%w: invalid skin bind group layout", ErrInvalidPostProcess)
 	}
-	return p.ensureMaskPipelines(camLayout, skinLayout)
+	return p.ensureMaskPipelines(skinLayout != nil)
 }
 
-func (p *SelectionOutlinePass) ensureMaskPipelines(camLayout, skinLayout *gpu.BindGroupLayout) error {
-	needBase := p.maskPipes.camLayout != camLayout || !p.maskPipes.static.Valid() || !p.maskPipes.instanced.Valid()
-	needSkin := skinLayout != nil && (needBase || p.maskPipes.skinLay != skinLayout || !p.maskPipes.skinned.Valid())
-	if !needBase && !needSkin {
-		return nil
-	}
-
-	if needBase {
-		owner := childScope(p.cx)
+func (p *SelectionOutlinePass) ensureMaskPipelines(needSkinned bool) error {
+	if !p.maskStaticPipe.Valid() || !p.maskInstancedPipe.Valid() {
 		staticMod, err := compileCachedWGSL(outlineMaskStaticWGSL)
 		if err != nil {
-			disposeScope(owner)
 			return fmt.Errorf("render3d: compile selection outline static mask shader: %w", err)
 		}
 		instMod, err := compileCachedWGSL(outlineMaskInstancedWGSL)
 		if err != nil {
-			disposeScope(owner)
 			return fmt.Errorf("render3d: compile selection outline instanced mask shader: %w", err)
 		}
-		layouts := []*gpu.BindGroupLayout{camLayout, p.maskSceneLayout, p.maskDrawLayout}
-		staticPipe, err := p.dev.CreatePipeline(owner, gpu.PipelineDesc{
+		layouts := []*gpu.BindGroupLayout{p.maskCamLayout, p.maskSceneLayout, p.maskDrawLayout}
+		staticPipe, err := p.dev.CreatePipeline(p.baseScope, gpu.PipelineDesc{
 			Label:         p.label + ".mask.static",
 			Vertex:        gpu.ShaderStage{Module: staticMod, EntryPoint: "vs_outline_mask"},
 			Fragment:      gpu.ShaderStage{Module: staticMod, EntryPoint: "fs_outline_mask"},
@@ -1764,10 +1862,9 @@ func (p *SelectionOutlinePass) ensureMaskPipelines(camLayout, skinLayout *gpu.Bi
 			Retained:      p.retained,
 		})
 		if err != nil {
-			disposeScope(owner)
 			return err
 		}
-		instPipe, err := p.dev.CreatePipeline(owner, gpu.PipelineDesc{
+		instPipe, err := p.dev.CreatePipeline(p.baseScope, gpu.PipelineDesc{
 			Label:         p.label + ".mask.instanced",
 			Vertex:        gpu.ShaderStage{Module: instMod, EntryPoint: "vs_outline_mask_inst"},
 			Fragment:      gpu.ShaderStage{Module: instMod, EntryPoint: "fs_outline_mask"},
@@ -1780,25 +1877,19 @@ func (p *SelectionOutlinePass) ensureMaskPipelines(camLayout, skinLayout *gpu.Bi
 		})
 		if err != nil {
 			_ = staticPipe.Close()
-			disposeScope(owner)
 			return err
 		}
-		_ = p.maskPipes.close()
-		p.maskPipes = outlineMaskPipeSet{
-			owner:     owner,
-			camLayout: camLayout,
-			static:    staticPipe,
-			instanced: instPipe,
-		}
+		p.maskStaticPipe = staticPipe
+		p.maskInstancedPipe = instPipe
 	}
 
-	if skinLayout != nil && (p.maskPipes.skinLay != skinLayout || !p.maskPipes.skinned.Valid()) {
+	if needSkinned && !p.maskSkinnedPipe.Valid() {
 		skinMod, err := compileCachedWGSL(outlineMaskSkinnedWGSL)
 		if err != nil {
 			return fmt.Errorf("render3d: compile selection outline skinned mask shader: %w", err)
 		}
-		layouts := []*gpu.BindGroupLayout{camLayout, p.maskSceneLayout, p.maskDrawLayout, skinLayout}
-		skinPipe, err := p.dev.CreatePipeline(p.maskPipes.owner, gpu.PipelineDesc{
+		layouts := []*gpu.BindGroupLayout{p.maskCamLayout, p.maskSceneLayout, p.maskDrawLayout, p.maskSkinLayout}
+		skinPipe, err := p.dev.CreatePipeline(p.baseScope, gpu.PipelineDesc{
 			Label:         p.label + ".mask.skinned",
 			Vertex:        gpu.ShaderStage{Module: skinMod, EntryPoint: "vs_outline_mask_skinned"},
 			Fragment:      gpu.ShaderStage{Module: skinMod, EntryPoint: "fs_outline_mask"},
@@ -1812,11 +1903,7 @@ func (p *SelectionOutlinePass) ensureMaskPipelines(camLayout, skinLayout *gpu.Bi
 		if err != nil {
 			return err
 		}
-		if p.maskPipes.skinned != nil {
-			_ = p.maskPipes.skinned.Close()
-		}
-		p.maskPipes.skinned = skinPipe
-		p.maskPipes.skinLay = skinLayout
+		p.maskSkinnedPipe = skinPipe
 	}
 	return nil
 }
@@ -1843,7 +1930,7 @@ func (p *SelectionOutlinePass) ensureMaskSceneBG(depthTex *gpu.Texture) (*gpu.Bi
 		disposeScope(owner)
 		return nil, err
 	}
-	_ = p.cachedMaskSceneBG.close()
+	p.retireBG(p.cachedMaskSceneBG)
 	p.cachedMaskSceneDepth = bindDepth
 	p.cachedMaskSceneBG = outlineCachedBG{bg: bg, owner: owner}
 	return bg, nil
@@ -1852,9 +1939,12 @@ func (p *SelectionOutlinePass) ensureMaskSceneBG(depthTex *gpu.Texture) (*gpu.Bi
 func (p *SelectionOutlinePass) ensureMaskDrawBG(tex *gpu.Texture, samp *gpu.Sampler) (*gpu.BindGroup, error) {
 	if tex == nil {
 		if !p.maskDrawDefaultBG.bg.Valid() {
-			if err := p.rebuildDefaultDrawBG(p.dev); err != nil {
+			nextBG, err := p.createDefaultDrawBG(p.dev, p.maskDrawBuf)
+			if err != nil {
 				return nil, err
 			}
+			p.retireBG(p.maskDrawDefaultBG)
+			p.maskDrawDefaultBG = nextBG
 		}
 		return p.maskDrawDefaultBG.bg, nil
 	}
@@ -1865,6 +1955,7 @@ func (p *SelectionOutlinePass) ensureMaskDrawBG(tex *gpu.Texture, samp *gpu.Samp
 	if entry, ok := p.alphaDrawBGs[key]; ok && entry.bg.Valid() {
 		return entry.bg, nil
 	}
+	p.pruneInvalidAlphaBGs()
 	owner := childScope(p.cx)
 	bg, err := p.dev.CreateBindGroupDesc(owner, gpu.BindGroupDesc{
 		Label:  p.label + ".mask_draw.alpha.bg",
@@ -1880,7 +1971,7 @@ func (p *SelectionOutlinePass) ensureMaskDrawBG(tex *gpu.Texture, samp *gpu.Samp
 		return nil, err
 	}
 	if prev, ok := p.alphaDrawBGs[key]; ok {
-		_ = prev.close()
+		p.retireBG(prev)
 	}
 	p.alphaDrawBGs[key] = outlineCachedBG{bg: bg, owner: owner}
 	return bg, nil
@@ -1921,19 +2012,34 @@ func (p *SelectionOutlinePass) growMaskDrawBuffer() error {
 		newCap = outlineMaskDrawInitialCap
 	}
 	newBytes := uint64(newCap) * p.maskDrawStride
-	newBuf, err := p.dev.CreateBuffer(p.baseScope, gpu.BufferDesc{
+
+	// Allocate replacement buffer and default bind group atomically before mutating state.
+	nextScope := childScope(p.cx)
+	newBuf, err := p.dev.CreateBuffer(nextScope, gpu.BufferDesc{
 		Label:    p.label + ".mask_draw.u",
 		Size:     newBytes,
 		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 		Retained: p.retained,
 	})
 	if err != nil {
+		disposeScope(nextScope)
 		return err
 	}
+	newDefaultBG, err := p.createDefaultDrawBG(p.dev, newBuf)
+	if err != nil {
+		_ = newBuf.Close()
+		disposeScope(nextScope)
+		return err
+	}
+
 	oldBuf := p.maskDrawBuf
+	oldScope := p.maskDrawScope
 	oldBytes := uint64(p.maskDrawCap) * p.maskDrawStride
+	oldDefaultBG := p.maskDrawDefaultBG
 
 	p.maskDrawBuf = newBuf
+	p.maskDrawScope = nextScope
+	p.maskDrawDefaultBG = newDefaultBG
 	p.maskDrawCap = newCap
 	p.maskDrawNext = 0
 	updateGPUResource(p.maskDrawTrack, GPUResource{
@@ -1943,22 +2049,26 @@ func (p *SelectionOutlinePass) growMaskDrawBuffer() error {
 		Owner: outlineResourceOwner,
 	})
 
-	// Retire old alpha bind groups and default bind group so earlier draws in the same encoder stay live.
+	// Retire old bind groups and buffer so earlier draws in the same encoder remain valid.
+	p.retireBG(oldDefaultBG)
 	for k, entry := range p.alphaDrawBGs {
-		p.retiredBGs = append(p.retiredBGs, entry)
+		p.retireBG(entry)
 		delete(p.alphaDrawBGs, k)
 	}
-	if err := p.rebuildDefaultDrawBG(p.dev); err != nil {
-		return err
-	}
-	p.retireBuffer(oldBuf, oldBytes)
+	p.retireMaskBuffer(oldBuf, oldScope, oldBytes)
 	return nil
 }
 
-func (p *SelectionOutlinePass) writeMaskDrawSlot(model math3d.Mat4, cutoff, factor float32, hasAlphaTex bool) (uint32, error) {
+func (p *SelectionOutlinePass) writeMaskDrawSlot(inPassCount int, model math3d.Mat4, cutoff, factor float32, hasAlphaTex bool) (uint32, error) {
 	if p.maskDrawNext >= p.maskDrawCap {
-		if err := p.growMaskDrawBuffer(); err != nil {
-			return 0, err
+		if !p.frameStarted && inPassCount < p.maskDrawCap {
+			// Caller omitted BeginFrame(): ring-wrap slots across frames without unbounded growth,
+			// while still growing whenever a single mask pass exceeds maskDrawCap items.
+			p.maskDrawNext = 0
+		} else {
+			if err := p.growMaskDrawBuffer(); err != nil {
+				return 0, err
+			}
 		}
 	}
 	slot := p.maskDrawNext
@@ -1997,9 +2107,9 @@ type SelectionOutlineMaskPass struct {
 }
 
 // BeginMaskPass opens the internal silhouette mask render pass on rec, clearing the
-// mask to transparent black and binding cam and optional sceneDepth (for visible vs
-// depth-occluded classification). Pass sceneDepth == nil to treat all selected pixels
-// as visible.
+// mask to transparent black and binding cam and optional single-sampled sceneDepth
+// (for visible vs depth-occluded classification). Pass sceneDepth == nil to treat
+// all selected pixels as visible.
 func (p *SelectionOutlinePass) BeginMaskPass(rec RenderPassRecorder, cam *CameraBuffer, sceneDepth *gpu.Texture) (*SelectionOutlineMaskPass, error) {
 	if !p.Valid() {
 		return nil, fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
@@ -2010,16 +2120,11 @@ func (p *SelectionOutlinePass) BeginMaskPass(rec RenderPassRecorder, cam *Camera
 	if cam == nil || cam.Layout() == nil || !cam.Layout().Valid() || cam.BindGroup() == nil || !cam.BindGroup().Valid() {
 		return nil, fmt.Errorf("%w: invalid camera buffer", ErrInvalidPostProcess)
 	}
-	if sceneDepth != nil {
-		if !sceneDepth.Valid() {
-			return nil, fmt.Errorf("%w: invalid scene depth texture", ErrInvalidPostProcess)
-		}
-		if d := sceneDepth.Desc(); d.Width != p.width || d.Height != p.height {
-			return nil, fmt.Errorf("%w: scene depth texture is %dx%d, pass is %dx%d", ErrInvalidPostProcess, d.Width, d.Height, p.width, p.height)
-		}
+	if err := p.checkDepthTex("scene depth", sceneDepth); err != nil {
+		return nil, err
 	}
 	p.checkEpoch()
-	if err := p.ensureMaskPipelines(cam.Layout(), nil); err != nil {
+	if err := p.ensureMaskPipelines(false); err != nil {
 		return nil, err
 	}
 	sceneBG, err := p.ensureMaskSceneBG(sceneDepth)
@@ -2055,7 +2160,7 @@ func (p *SelectionOutlinePass) BeginMaskPass(rec RenderPassRecorder, cam *Camera
 
 // DrawItem records one selected static, alpha-masked, skinned, or instanced mesh into mp.
 func (mp *SelectionOutlineMaskPass) DrawItem(item SelectionOutlineMaskItem) error {
-	if mp == nil || mp.ended || mp.owner == nil || mp.pass == nil {
+	if mp == nil || mp.ended || mp.owner == nil || mp.pass == nil || !mp.owner.Valid() {
 		return fmt.Errorf("%w: selection outline mask pass is not active", ErrInvalidPostProcess)
 	}
 	p := mp.owner
@@ -2063,6 +2168,9 @@ func (mp *SelectionOutlineMaskPass) DrawItem(item SelectionOutlineMaskItem) erro
 	isSkinned := item.SkinnedMesh != nil
 	if isSkinned && item.Mesh != nil {
 		return fmt.Errorf("%w: SelectionOutlineMaskItem cannot set both Mesh and SkinnedMesh", ErrInvalidPostProcess)
+	}
+	if isSkinned && item.Instances != nil {
+		return fmt.Errorf("%w: SelectionOutlineMaskItem cannot combine SkinnedMesh with Instances", ErrInvalidPostProcess)
 	}
 	if !isSkinned && item.Mesh == nil {
 		return nil
@@ -2074,7 +2182,7 @@ func (mp *SelectionOutlineMaskPass) DrawItem(item SelectionOutlineMaskItem) erro
 		if item.SkinPalette == nil || !item.SkinPalette.Valid() {
 			return fmt.Errorf("%w: skinned mask item requires a valid SkinPalette", ErrInvalidPostProcess)
 		}
-		if err := p.ensureMaskPipelines(mp.cam.Layout(), item.SkinPalette.Layout()); err != nil {
+		if err := p.ensureMaskPipelines(true); err != nil {
 			return err
 		}
 	} else {
@@ -2083,6 +2191,10 @@ func (mp *SelectionOutlineMaskPass) DrawItem(item SelectionOutlineMaskItem) erro
 		}
 		if item.Instances != nil {
 			if !item.Instances.Valid() || item.InstanceCount == 0 {
+				return nil
+			}
+			instCount := item.Instances.Count()
+			if item.InstanceFirst >= instCount || item.InstanceCount > instCount-item.InstanceFirst {
 				return nil
 			}
 		}
@@ -2115,7 +2227,7 @@ func (mp *SelectionOutlineMaskPass) DrawItem(item SelectionOutlineMaskItem) erro
 		}
 	}
 
-	drawOff, err := p.writeMaskDrawSlot(item.Model, cutoff, factor, alphaRawTex != nil)
+	drawOff, err := p.writeMaskDrawSlot(mp.drawnCount, item.Model, cutoff, factor, alphaRawTex != nil)
 	if err != nil {
 		return err
 	}
@@ -2127,11 +2239,11 @@ func (mp *SelectionOutlineMaskPass) DrawItem(item SelectionOutlineMaskItem) erro
 	var pipe *gpu.Pipeline
 	switch {
 	case isSkinned:
-		pipe = p.maskPipes.skinned
+		pipe = p.maskSkinnedPipe
 	case item.Instances != nil:
-		pipe = p.maskPipes.instanced
+		pipe = p.maskInstancedPipe
 	default:
-		pipe = p.maskPipes.static
+		pipe = p.maskStaticPipe
 	}
 
 	if mp.activePipe != pipe {
@@ -2171,9 +2283,10 @@ func (mp *SelectionOutlineMaskPass) End() {
 }
 
 // RenderMask renders items into p's internal silhouette mask texture in a single
-// pass, sampling optional sceneDepth to classify visible vs depth-occluded pixels.
-// When items is empty, p marks the mask empty (clearing the mask texture once if
-// previously drawn) so subsequent [SelectionOutlinePass.Apply] passes through cleanly.
+// pass, sampling optional single-sampled sceneDepth to classify visible vs
+// depth-occluded pixels. When items is empty, p marks the mask empty (clearing
+// the mask texture once if previously drawn) so subsequent [SelectionOutlinePass.Apply]
+// passes through cleanly.
 func (p *SelectionOutlinePass) RenderMask(rec RenderPassRecorder, cam *CameraBuffer, sceneDepth *gpu.Texture, items []SelectionOutlineMaskItem) error {
 	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
@@ -2251,11 +2364,9 @@ func (p *SelectionOutlinePass) writeSeedSlot(opts SelectionOutlineOptions, compa
 
 func (p *SelectionOutlinePass) ensureSeedBG(maskTex, maskDepth, sceneDepth *gpu.Texture) (*gpu.BindGroup, error) {
 	bindMD := p.fallbackDepthTex
-	if maskDepth != nil {
-		bindMD = maskDepth
-	}
 	bindSD := p.fallbackDepthTex
-	if sceneDepth != nil {
+	if maskDepth != nil && sceneDepth != nil {
+		bindMD = maskDepth
 		bindSD = sceneDepth
 	}
 	if p.cachedSeedMask == maskTex && p.cachedSeedMaskDepth == bindMD && p.cachedSeedSceneDepth == bindSD && p.cachedSeedBG.bg.Valid() {
@@ -2277,7 +2388,7 @@ func (p *SelectionOutlinePass) ensureSeedBG(maskTex, maskDepth, sceneDepth *gpu.
 		disposeScope(owner)
 		return nil, err
 	}
-	_ = p.cachedSeedBG.close()
+	p.retireBG(p.cachedSeedBG)
 	p.cachedSeedMask = maskTex
 	p.cachedSeedMaskDepth = bindMD
 	p.cachedSeedSceneDepth = bindSD
@@ -2285,7 +2396,7 @@ func (p *SelectionOutlinePass) ensureSeedBG(maskTex, maskDepth, sceneDepth *gpu.
 	return bg, nil
 }
 
-func (p *SelectionOutlinePass) writeIDSeedSlot(ids []core.Color) uint32 {
+func (p *SelectionOutlinePass) writeIDSeedSlot(ids []core.Color, isSRGB bool) uint32 {
 	if p.idSeedNext >= outlineIDSeedRingCap {
 		p.idSeedNext = 0
 	}
@@ -2297,6 +2408,9 @@ func (p *SelectionOutlinePass) writeIDSeedSlot(ids []core.Color) uint32 {
 	clear(buf)
 	n := min(len(ids), MaxSelectionOutlineIDs)
 	postPutFloat32(buf, 0, float32(n))
+	if isSRGB {
+		postPutFloat32(buf, 4, 1.0)
+	}
 	for i := range n {
 		c := uint32(ids[i])
 		r := float32((c>>24)&0xff) / 255.0
@@ -2330,7 +2444,7 @@ func (p *SelectionOutlinePass) ensureIDSeedBG(idTex *gpu.Texture) (*gpu.BindGrou
 		disposeScope(owner)
 		return nil, err
 	}
-	_ = p.cachedIDSeedBG.close()
+	p.retireBG(p.cachedIDSeedBG)
 	p.cachedIDSeedTex = idTex
 	p.cachedIDSeedBG = outlineCachedBG{bg: bg, owner: owner}
 	return bg, nil
@@ -2361,13 +2475,14 @@ func (p *SelectionOutlinePass) writeCompositeSlot(opts SelectionOutlineOptions) 
 	return uint32(off)
 }
 
-func (p *SelectionOutlinePass) ensureCompositeBG(sceneColor, jfaTex *gpu.Texture) (*gpu.BindGroup, error) {
-	if p.cachedCompScene == sceneColor && p.cachedCompJFA == jfaTex && p.cachedCompBG.bg.Valid() {
-		return p.cachedCompBG.bg, nil
+func (p *SelectionOutlinePass) ensureCompositeBG(sceneColor *gpu.Texture, jfaIdx int) (*gpu.BindGroup, error) {
+	if p.cachedCompScene[jfaIdx] == sceneColor && p.cachedCompBG[jfaIdx].bg.Valid() {
+		return p.cachedCompBG[jfaIdx].bg, nil
 	}
+	jfaTex := p.jfaRT[jfaIdx].Color
 	owner := childScope(p.cx)
 	bg, err := p.dev.CreateBindGroupDesc(owner, gpu.BindGroupDesc{
-		Label:  p.label + ".composite.bg",
+		Label:  fmt.Sprintf("%s.composite.%d.bg", p.label, jfaIdx),
 		Layout: p.compositeLayout,
 		Entries: []gpu.BindGroupEntry{
 			{Binding: 0, Buffer: p.compositeBuf, Size: outlineCompositeUniformSize},
@@ -2380,10 +2495,9 @@ func (p *SelectionOutlinePass) ensureCompositeBG(sceneColor, jfaTex *gpu.Texture
 		disposeScope(owner)
 		return nil, err
 	}
-	_ = p.cachedCompBG.close()
-	p.cachedCompScene = sceneColor
-	p.cachedCompJFA = jfaTex
-	p.cachedCompBG = outlineCachedBG{bg: bg, owner: owner}
+	p.retireBG(p.cachedCompBG[jfaIdx])
+	p.cachedCompScene[jfaIdx] = sceneColor
+	p.cachedCompBG[jfaIdx] = outlineCachedBG{bg: bg, owner: owner}
 	return bg, nil
 }
 
@@ -2404,7 +2518,7 @@ func (p *SelectionOutlinePass) ensureBlitBG(sceneColor *gpu.Texture) (*gpu.BindG
 		disposeScope(owner)
 		return nil, err
 	}
-	_ = p.cachedBlitBG.close()
+	p.retireBG(p.cachedBlitBG)
 	p.cachedBlitScene = sceneColor
 	p.cachedBlitBG = outlineCachedBG{bg: bg, owner: owner}
 	return bg, nil
@@ -2482,7 +2596,7 @@ func (p *SelectionOutlinePass) prepareFromObjectID(rec RenderPassRecorder, idTex
 	if err != nil {
 		return err
 	}
-	idOff := p.writeIDSeedSlot(ids)
+	idOff := p.writeIDSeedSlot(ids, idTex.Desc().Format.IsSRGB())
 	p.drawFullscreen(rec, p.label+".id_seed", p.jfaRT[0].Color, p.idSeedPipe, idBG, idOff)
 	p.preparedJFA = p.runJFA(rec, opts)
 	p.preparedOK = true
@@ -2491,7 +2605,8 @@ func (p *SelectionOutlinePass) prepareFromObjectID(rec RenderPassRecorder, idTex
 
 // Prepare computes the Jump Flood Euclidean distance field from the internal mask
 // rendered by [SelectionOutlinePass.RenderMask], preparing for [SelectionOutlinePass.Composite].
-// When the internal mask is empty, Prepare is a clean no-op.
+// Pass any wider EdgeThickness / EdgeGlow overrides here as well as to Composite so
+// Jump Flood propagates far enough. When the internal mask is empty, Prepare is a no-op.
 func (p *SelectionOutlinePass) Prepare(rec RenderPassRecorder, opts ...SelectionOutlineOptions) error {
 	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
@@ -2514,16 +2629,18 @@ func (p *SelectionOutlinePass) Prepare(rec RenderPassRecorder, opts ...Selection
 }
 
 // PrepareWithMask computes the Jump Flood Euclidean distance field from an external
-// mask texture (R=selected, G=visible, B=occluded; binary masks with R>0.5 and G=B=0
-// are treated as visible), preparing for [SelectionOutlinePass.Composite].
+// single-sampled color mask texture (R=selected, G=visible, B=occluded; binary masks
+// with R>0.5 and G=B=0 are treated as visible), preparing for [SelectionOutlinePass.Composite].
+// Optional sceneDepth is validated when non-nil; to classify visible vs occluded pixels
+// by depth comparison, use [SelectionOutlinePass.PrepareWithMaskDepth].
 func (p *SelectionOutlinePass) PrepareWithMask(rec RenderPassRecorder, maskTex, sceneDepth *gpu.Texture, opts ...SelectionOutlineOptions) error {
 	return p.PrepareWithMaskDepth(rec, maskTex, nil, sceneDepth, opts...)
 }
 
 // PrepareWithMaskDepth computes the Jump Flood Euclidean distance field from an
-// external mask texture and optional mask/scene depth textures, preparing for
-// [SelectionOutlinePass.Composite]. When both maskDepth and sceneDepth are non-nil,
-// visible vs occluded classification compares maskDepth against sceneDepth.
+// external single-sampled color mask texture and optional mask/scene depth textures,
+// preparing for [SelectionOutlinePass.Composite]. When both maskDepth and sceneDepth
+// are non-nil, visible vs occluded classification compares maskDepth against sceneDepth.
 func (p *SelectionOutlinePass) PrepareWithMaskDepth(rec RenderPassRecorder, maskTex, maskDepth, sceneDepth *gpu.Texture, opts ...SelectionOutlineOptions) error {
 	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
@@ -2535,27 +2652,14 @@ func (p *SelectionOutlinePass) PrepareWithMaskDepth(rec RenderPassRecorder, mask
 	if err != nil {
 		return err
 	}
-	if maskTex == nil || !maskTex.Valid() {
-		return fmt.Errorf("%w: invalid mask texture", ErrInvalidPostProcess)
-	}
-	if err := p.checkAuxTex("mask", maskTex); err != nil {
+	if err := p.checkColorTex("mask", maskTex); err != nil {
 		return err
 	}
-	if maskDepth != nil {
-		if !maskDepth.Valid() {
-			return fmt.Errorf("%w: invalid mask depth texture", ErrInvalidPostProcess)
-		}
-		if err := p.checkAuxTex("mask depth", maskDepth); err != nil {
-			return err
-		}
+	if err := p.checkDepthTex("mask depth", maskDepth); err != nil {
+		return err
 	}
-	if sceneDepth != nil {
-		if !sceneDepth.Valid() {
-			return fmt.Errorf("%w: invalid scene depth texture", ErrInvalidPostProcess)
-		}
-		if err := p.checkAuxTex("scene depth", sceneDepth); err != nil {
-			return err
-		}
+	if err := p.checkDepthTex("scene depth", sceneDepth); err != nil {
+		return err
 	}
 	p.checkEpoch()
 	if !effOpts.hasVisibleOutput() {
@@ -2567,9 +2671,12 @@ func (p *SelectionOutlinePass) PrepareWithMaskDepth(rec RenderPassRecorder, mask
 	return p.prepareFromMask(rec, maskTex, maskDepth, sceneDepth, effOpts)
 }
 
-// PrepareWithObjectID extracts a selection mask from an RGBA8 object-ID texture
-// (such as scenemodel's ShadingObjectID output) matching any color in selectedIDs
-// and computes the Jump Flood Euclidean distance field for [SelectionOutlinePass.Composite].
+// PrepareWithObjectID extracts a selection mask from an 8-bit RGB object-ID texture
+// (linear UNORM or sRGB, such as scenemodel's ShadingObjectID output) matching any
+// color in selectedIDs and computes the Jump Flood Euclidean distance field for
+// [SelectionOutlinePass.Composite]. Matched object-ID pixels are treated as visible
+// (optional sceneDepth is validated when non-nil; use [SelectionOutlinePass.RenderMask]
+// for depth-occluded X-ray edges).
 func (p *SelectionOutlinePass) PrepareWithObjectID(rec RenderPassRecorder, objectIDTex, sceneDepth *gpu.Texture, selectedIDs []core.Color, opts ...SelectionOutlineOptions) error {
 	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
@@ -2584,19 +2691,11 @@ func (p *SelectionOutlinePass) PrepareWithObjectID(rec RenderPassRecorder, objec
 	if len(selectedIDs) > MaxSelectionOutlineIDs {
 		return fmt.Errorf("%w: %d selected object IDs exceed MaxSelectionOutlineIDs (%d)", ErrInvalidPostProcess, len(selectedIDs), MaxSelectionOutlineIDs)
 	}
-	if objectIDTex == nil || !objectIDTex.Valid() {
-		return fmt.Errorf("%w: invalid object-ID texture", ErrInvalidPostProcess)
-	}
-	if err := p.checkAuxTex("object-ID", objectIDTex); err != nil {
+	if err := p.checkColorTex("object-ID", objectIDTex); err != nil {
 		return err
 	}
-	if sceneDepth != nil {
-		if !sceneDepth.Valid() {
-			return fmt.Errorf("%w: invalid scene depth texture", ErrInvalidPostProcess)
-		}
-		if err := p.checkAuxTex("scene depth", sceneDepth); err != nil {
-			return err
-		}
+	if err := p.checkDepthTex("scene depth", sceneDepth); err != nil {
+		return err
 	}
 	p.checkEpoch()
 	if len(selectedIDs) == 0 || !effOpts.hasVisibleOutput() {
@@ -2609,16 +2708,18 @@ func (p *SelectionOutlinePass) PrepareWithObjectID(rec RenderPassRecorder, objec
 }
 
 // Composite alpha-blends the prepared outline and optional glow directly into an
-// active render pass targeting ColorFormat (with SampleCount samples), avoiding an
-// extra full-screen scene color copy. Call [SelectionOutlinePass.Prepare] (or one of
-// the PrepareWith* methods) before opening pass. If no outline is prepared (e.g.
-// empty selection), Composite is a clean no-op.
+// active color-only render pass (with no DepthStencil attachment) targeting
+// ColorFormat with SampleCount samples, avoiding an extra full-screen scene color
+// copy. Call [SelectionOutlinePass.Prepare] (or one of the PrepareWith* methods,
+// passing any larger EdgeThickness/EdgeGlow overrides) before opening pass. If no
+// outline is prepared (e.g. empty selection), Composite is a clean no-op.
 func (p *SelectionOutlinePass) Composite(pass *gpu.RenderPass, opts ...SelectionOutlineOptions) error {
 	return p.compositeWithPipe(pass, p.overlayColorPipe, opts...)
 }
 
 // CompositeToOutput is like [SelectionOutlinePass.Composite] but draws into an
-// active render pass targeting OutputFormat.
+// active color-only render pass (with no DepthStencil attachment) targeting
+// OutputFormat with SampleCount samples.
 func (p *SelectionOutlinePass) CompositeToOutput(pass *gpu.RenderPass, opts ...SelectionOutlineOptions) error {
 	pipe := p.overlayOutPipe
 	if pipe == nil {
@@ -2651,22 +2752,54 @@ func (p *SelectionOutlinePass) compositeWithPipe(pass *gpu.RenderPass, pipe *gpu
 	return nil
 }
 
-func (p *SelectionOutlinePass) checkAuxTex(name string, tex *gpu.Texture) error {
-	if d := tex.Desc(); d.Width != p.width || d.Height != p.height {
+func (p *SelectionOutlinePass) checkColorTex(name string, tex *gpu.Texture) error {
+	if tex == nil || !tex.Valid() {
+		return fmt.Errorf("%w: invalid %s texture", ErrInvalidPostProcess, name)
+	}
+	d := tex.Desc()
+	if d.Width != p.width || d.Height != p.height {
 		return fmt.Errorf("%w: %s texture is %dx%d, pass is %dx%d", ErrInvalidPostProcess, name, d.Width, d.Height, p.width, p.height)
+	}
+	if d.Format.IsDepthStencil() {
+		return fmt.Errorf("%w: %s texture format %s must be a color format", ErrInvalidPostProcess, name, d.Format)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: %s texture must be single-sampled (got %d samples)", ErrInvalidPostProcess, name, d.SampleCount)
+	}
+	return nil
+}
+
+func (p *SelectionOutlinePass) checkDepthTex(name string, tex *gpu.Texture) error {
+	if tex == nil {
+		return nil
+	}
+	if !tex.Valid() {
+		return fmt.Errorf("%w: invalid %s texture", ErrInvalidPostProcess, name)
+	}
+	d := tex.Desc()
+	if d.Width != p.width || d.Height != p.height {
+		return fmt.Errorf("%w: %s texture is %dx%d, pass is %dx%d", ErrInvalidPostProcess, name, d.Width, d.Height, p.width, p.height)
+	}
+	if !d.Format.IsDepth() {
+		return fmt.Errorf("%w: %s texture format %s has no depth aspect", ErrInvalidPostProcess, name, d.Format)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: %s texture must be single-sampled (got %d samples)", ErrInvalidPostProcess, name, d.SampleCount)
 	}
 	return nil
 }
 
 func (p *SelectionOutlinePass) checkApplyTextures(sceneColor, dst *gpu.Texture) (gpu.TextureFormat, error) {
-	if sceneColor == nil || !sceneColor.Valid() {
-		return gpu.FormatUndefined, fmt.Errorf("%w: invalid source color texture", ErrInvalidPostProcess)
-	}
-	if dst != nil && !dst.Valid() {
-		return gpu.FormatUndefined, fmt.Errorf("%w: invalid destination texture", ErrInvalidPostProcess)
-	}
-	if err := postCheckInputs(p.width, p.height, sceneColor, nil, dst); err != nil {
+	if err := p.checkColorTex("source color", sceneColor); err != nil {
 		return gpu.FormatUndefined, err
+	}
+	if dst != nil {
+		if err := p.checkColorTex("destination", dst); err != nil {
+			return gpu.FormatUndefined, err
+		}
+		if dst == sceneColor {
+			return gpu.FormatUndefined, fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
+		}
 	}
 	return postDestFormat(dst, p.colorFormat, p.outputFormat)
 }
@@ -2682,8 +2815,7 @@ func (p *SelectionOutlinePass) blitPassThrough(rec RenderPassRecorder, sceneColo
 }
 
 func (p *SelectionOutlinePass) finishApply(rec RenderPassRecorder, sceneColor, dst *gpu.Texture, dstFmt gpu.TextureFormat, opts SelectionOutlineOptions) error {
-	jfaTex := p.jfaRT[p.preparedJFA].Color
-	compBG, err := p.ensureCompositeBG(sceneColor, jfaTex)
+	compBG, err := p.ensureCompositeBG(sceneColor, p.preparedJFA)
 	if err != nil {
 		return err
 	}
@@ -2695,8 +2827,8 @@ func (p *SelectionOutlinePass) finishApply(rec RenderPassRecorder, sceneColor, d
 
 // Apply runs the Jump Flood distance field on the internal silhouette mask rendered
 // by [SelectionOutlinePass.RenderMask] and composites visible and occluded outlines
-// over sceneColor into dst (or the swapchain when dst is nil). When no items were
-// rendered into the mask, Apply copies sceneColor cleanly into dst.
+// over single-sampled sceneColor into single-sampled dst (or the swapchain when dst
+// is nil). When no items were rendered into the mask, Apply copies sceneColor cleanly into dst.
 func (p *SelectionOutlinePass) Apply(rec RenderPassRecorder, sceneColor, dst *gpu.Texture, opts ...SelectionOutlineOptions) error {
 	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
@@ -2727,16 +2859,18 @@ func (p *SelectionOutlinePass) Apply(rec RenderPassRecorder, sceneColor, dst *gp
 	return p.finishApply(rec, sceneColor, dst, dstFmt, effOpts)
 }
 
-// ApplyWithMask consumes an external selection mask texture (R=selected, G=visible,
-// B=occluded; binary single-channel or white masks are treated as visible) and
-// composites the outline over sceneColor into dst (or the swapchain when dst is nil).
+// ApplyWithMask consumes an external single-sampled color mask texture (R=selected,
+// G=visible, B=occluded; binary single-channel or white masks are treated as visible)
+// and composites the outline over sceneColor into dst (or the swapchain when dst is nil).
+// Optional sceneDepth is validated when non-nil; to classify visible vs occluded pixels
+// by depth comparison, use [SelectionOutlinePass.ApplyWithMaskDepth].
 func (p *SelectionOutlinePass) ApplyWithMask(rec RenderPassRecorder, sceneColor, maskTex, sceneDepth, dst *gpu.Texture, opts ...SelectionOutlineOptions) error {
 	return p.ApplyWithMaskDepth(rec, sceneColor, maskTex, nil, sceneDepth, dst, opts...)
 }
 
-// ApplyWithMaskDepth consumes an external selection mask texture and optional
-// maskDepth/sceneDepth pair (when both depth textures are non-nil, visible vs
-// occluded pixels are classified by comparing maskDepth against sceneDepth) and
+// ApplyWithMaskDepth consumes an external single-sampled color mask texture and
+// optional maskDepth/sceneDepth pair (when both depth textures are non-nil, visible
+// vs occluded pixels are classified by comparing maskDepth against sceneDepth) and
 // composites the outline over sceneColor into dst.
 func (p *SelectionOutlinePass) ApplyWithMaskDepth(rec RenderPassRecorder, sceneColor, maskTex, maskDepth, sceneDepth, dst *gpu.Texture, opts ...SelectionOutlineOptions) error {
 	if !p.Valid() {
@@ -2753,36 +2887,17 @@ func (p *SelectionOutlinePass) ApplyWithMaskDepth(rec RenderPassRecorder, sceneC
 	if err != nil {
 		return err
 	}
-	if maskTex == nil || !maskTex.Valid() {
-		return fmt.Errorf("%w: invalid mask texture", ErrInvalidPostProcess)
-	}
-	if err := p.checkAuxTex("mask", maskTex); err != nil {
+	if err := p.checkColorTex("mask", maskTex); err != nil {
 		return err
 	}
 	if dst != nil && dst == maskTex {
 		return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
 	}
-	if maskDepth != nil {
-		if !maskDepth.Valid() {
-			return fmt.Errorf("%w: invalid mask depth texture", ErrInvalidPostProcess)
-		}
-		if err := p.checkAuxTex("mask depth", maskDepth); err != nil {
-			return err
-		}
-		if dst != nil && dst == maskDepth {
-			return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
-		}
+	if err := p.checkDepthTex("mask depth", maskDepth); err != nil {
+		return err
 	}
-	if sceneDepth != nil {
-		if !sceneDepth.Valid() {
-			return fmt.Errorf("%w: invalid scene depth texture", ErrInvalidPostProcess)
-		}
-		if err := p.checkAuxTex("scene depth", sceneDepth); err != nil {
-			return err
-		}
-		if dst != nil && dst == sceneDepth {
-			return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
-		}
+	if err := p.checkDepthTex("scene depth", sceneDepth); err != nil {
+		return err
 	}
 	p.checkEpoch()
 
@@ -2799,10 +2914,12 @@ func (p *SelectionOutlinePass) ApplyWithMaskDepth(rec RenderPassRecorder, sceneC
 	return p.finishApply(rec, sceneColor, dst, dstFmt, effOpts)
 }
 
-// ApplyWithObjectID extracts a selection silhouette from an RGBA8 object-ID texture
-// (such as scenemodel's ShadingObjectID output) matching any color in selectedIDs
-// and composites the outline over sceneColor into dst. When selectedIDs is empty,
-// sceneColor is copied cleanly to dst.
+// ApplyWithObjectID extracts a selection silhouette from an 8-bit RGB object-ID
+// texture (linear UNORM or sRGB, such as scenemodel's ShadingObjectID output)
+// matching any color in selectedIDs and composites the outline over sceneColor into
+// dst. Matched object-ID pixels are treated as visible (optional sceneDepth is
+// validated when non-nil; use [SelectionOutlinePass.RenderMask] for depth-occluded
+// X-ray edges). When selectedIDs is empty, sceneColor is copied cleanly to dst.
 func (p *SelectionOutlinePass) ApplyWithObjectID(rec RenderPassRecorder, sceneColor, objectIDTex, sceneDepth, dst *gpu.Texture, selectedIDs []core.Color, opts ...SelectionOutlineOptions) error {
 	if !p.Valid() {
 		return fmt.Errorf("%w: selection outline pass is not valid", ErrInvalidPostProcess)
@@ -2821,25 +2938,14 @@ func (p *SelectionOutlinePass) ApplyWithObjectID(rec RenderPassRecorder, sceneCo
 	if err != nil {
 		return err
 	}
-	if objectIDTex == nil || !objectIDTex.Valid() {
-		return fmt.Errorf("%w: invalid object-ID texture", ErrInvalidPostProcess)
-	}
-	if err := p.checkAuxTex("object-ID", objectIDTex); err != nil {
+	if err := p.checkColorTex("object-ID", objectIDTex); err != nil {
 		return err
 	}
 	if dst != nil && dst == objectIDTex {
 		return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
 	}
-	if sceneDepth != nil {
-		if !sceneDepth.Valid() {
-			return fmt.Errorf("%w: invalid scene depth texture", ErrInvalidPostProcess)
-		}
-		if err := p.checkAuxTex("scene depth", sceneDepth); err != nil {
-			return err
-		}
-		if dst != nil && dst == sceneDepth {
-			return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
-		}
+	if err := p.checkDepthTex("scene depth", sceneDepth); err != nil {
+		return err
 	}
 	p.checkEpoch()
 
@@ -2881,17 +2987,18 @@ func (p *SelectionOutlinePass) Close() error {
 		err = errors.Join(err, entry.close())
 		delete(p.alphaDrawBGs, k)
 	}
-	err = errors.Join(err, p.maskPipes.close())
 
 	err = errors.Join(err, postCloseAll(
 		p.jfaStepBG[0], p.jfaStepBG[1],
 		p.overlayBG[0], p.overlayBG[1],
 		p.jfaStepBuf,
 		p.maskRT, p.jfaRT[0], p.jfaRT[1],
+		p.maskStaticPipe, p.maskInstancedPipe, p.maskSkinnedPipe,
 		p.seedPipe, p.idSeedPipe, p.jfaPipe,
 		p.compositeColorPipe, p.compositeOutPipe,
 		p.overlayColorPipe, p.overlayOutPipe,
 		p.blitColorPipe, p.blitOutPipe,
+		p.maskCamLayout, p.maskSkinLayout,
 		p.maskSceneLayout, p.maskDrawLayout, p.seedLayout, p.idSeedLayout,
 		p.jfaLayout, p.compositeLayout, p.overlayLayout, p.blitLayout,
 		p.maskSceneBuf, p.maskDrawBuf, p.seedBuf, p.idSeedBuf, p.compositeBuf,
@@ -2899,6 +3006,8 @@ func (p *SelectionOutlinePass) Close() error {
 		p.nearestSamp, p.linearSamp,
 	))
 
+	disposeScope(p.maskDrawScope)
+	p.maskDrawScope = nil
 	disposeScope(p.targetScope)
 	p.targetScope = nil
 	disposeScope(p.baseScope)

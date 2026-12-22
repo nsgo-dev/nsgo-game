@@ -1734,3 +1734,789 @@ func TestSelectionOutlineMaskDepthAndNoGPUCompute(t *testing.T) {
 		}
 	})
 }
+
+func TestSelectionOutlineMultiSkinnedAndMultiCamera(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(outlineTestW, outlineTestH, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "multiskin.scene",
+		Width:       outlineTestW,
+		Height:      outlineTestH,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer func() { _ = sceneRT.Close() }()
+
+	dstA, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "multicam.dstA",
+		Width:       outlineTestW,
+		Height:      outlineTestH,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget dstA: %v", err)
+	}
+	defer func() { _ = dstA.Close() }()
+
+	dstB, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "multicam.dstB",
+		Width:       outlineTestW,
+		Height:      outlineTestH,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget dstB: %v", err)
+	}
+	defer func() { _ = dstB.Close() }()
+
+	camA, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer A: %v", err)
+	}
+	defer func() { _ = camA.Close() }()
+	camB, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer B: %v", err)
+	}
+	defer func() { _ = camB.Close() }()
+
+	proj := math3d.PerspectiveZO(math3d.DegToRad(45), 1, 0.1, 50)
+	viewA := math3d.LookAt(math3d.Vec3{Z: 5}, math3d.Vec3Zero(), math3d.Vec3Up())
+	viewB := math3d.LookAt(math3d.Vec3{X: 0.8, Z: 5}, math3d.Vec3{X: 0.8}, math3d.Vec3Up())
+	camA.Write(render3d.CameraUniform{View: viewA, Proj: proj, ViewProj: proj.Mul(viewA), Eye: math3d.Vec4{Z: 5, W: 1}})
+	camB.Write(render3d.CameraUniform{View: viewB, Proj: proj, ViewProj: proj.Mul(viewB), Eye: math3d.Vec4{X: 0.8, Z: 5, W: 1}})
+
+	mkSkinnedQuad := func() *render3d.GPUSkinnedMesh {
+		sm, err := render3d.UploadSkinnedMesh(nil, dev, render3d.SkinnedMesh{
+			Positions: []math3d.Vec3{
+				{X: -0.35, Y: -0.35, Z: 0},
+				{X: 0.35, Y: -0.35, Z: 0},
+				{X: 0.35, Y: 0.35, Z: 0},
+				{X: -0.35, Y: 0.35, Z: 0},
+			},
+			Normals:    []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+			UVs:        []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0}},
+			Joints:     [][4]uint16{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
+			Weights:    []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}, {X: 1}},
+			Indices:    []uint32{0, 1, 2, 0, 2, 3},
+			JointCount: 1,
+		}, render3d.MeshUpload{Label: "multiskin.quad"})
+		if err != nil {
+			t.Fatalf("UploadSkinnedMesh: %v", err)
+		}
+		return sm
+	}
+	skinMeshA := mkSkinnedQuad()
+	defer func() { _ = skinMeshA.Close() }()
+	skinMeshB := mkSkinnedQuad()
+	defer func() { _ = skinMeshB.Close() }()
+
+	palA, err := render3d.NewGPUSkinPalette(nil, dev, render3d.SkinPaletteOptions{Label: "palA"})
+	if err != nil {
+		t.Fatalf("NewGPUSkinPalette A: %v", err)
+	}
+	defer func() { _ = palA.Close() }()
+	palB, err := render3d.NewGPUSkinPalette(nil, dev, render3d.SkinPaletteOptions{Label: "palB"})
+	if err != nil {
+		t.Fatalf("NewGPUSkinPalette B: %v", err)
+	}
+	defer func() { _ = palB.Close() }()
+	_ = palA.Update(dev, []math3d.Mat4{math3d.Translate(math3d.Vec3{X: -1.0})})
+	_ = palB.Update(dev, []math3d.Mat4{math3d.Translate(math3d.Vec3{X: 1.0})})
+
+	opts := render3d.DefaultSelectionOutlineOptions()
+	opts.Width = outlineTestW
+	opts.Height = outlineTestH
+	opts.ColorFormat = gpu.FormatRGBA8Unorm
+	opts.OutputFormat = gpu.FormatRGBA8Unorm
+	opts.VisibleEdgeColor = [4]float32{0, 1, 0, 1}
+	opts.EdgeThickness = 2.0
+
+	outline, err := render3d.NewSelectionOutlinePass(nil, dev, opts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass: %v", err)
+	}
+	defer func() { _ = outline.Close() }()
+
+	// 1. Draw TWO skinned meshes with TWO distinct GPUSkinPalettes in ONE RenderMask pass,
+	// AND switch between TWO distinct CameraBuffers in the SAME encoder.
+	outline.BeginFrame()
+	enc := dev.BeginEncoder()
+	clr := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			Texture:    sceneRT.Color,
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x080808),
+		}},
+	})
+	clr.End()
+
+	if err := outline.RenderMask(enc, camA, nil, []render3d.SelectionOutlineMaskItem{
+		{SkinnedMesh: skinMeshA, SkinPalette: palA, Model: math3d.Mat4Identity()},
+		{SkinnedMesh: skinMeshB, SkinPalette: palB, Model: math3d.Mat4Identity()},
+	}); err != nil {
+		t.Fatalf("RenderMask 2 skinned: %v", err)
+	}
+	if err := outline.Apply(enc, sceneRT.Color, dstA.Color); err != nil {
+		t.Fatalf("Apply camA: %v", err)
+	}
+
+	// Second pass in same encoder with camB and only skinMeshB (shifted to center under camB).
+	if err := outline.RenderMask(enc, camB, nil, []render3d.SelectionOutlineMaskItem{
+		{SkinnedMesh: skinMeshB, SkinPalette: palB, Model: math3d.Mat4Identity()},
+	}); err != nil {
+		t.Fatalf("RenderMask camB: %v", err)
+	}
+	if err := outline.Apply(enc, sceneRT.Color, dstB.Color); err != nil {
+		t.Fatalf("Apply camB: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+
+	imgA := readOutlineRGBA(t, dev, dstA.Color)
+	leftA, rightA := 0, 0
+	for y := 0; y < outlineTestH; y++ {
+		for x := 0; x < outlineTestW; x++ {
+			if approxRGBA(imgA.RGBAAt(x, y), 0, 255, 0, 12) {
+				if x < outlineTestW/2 {
+					leftA++
+				} else {
+					rightA++
+				}
+			}
+		}
+	}
+	if leftA < 18 || rightA < 18 {
+		t.Fatalf("2 distinct GPUSkinPalettes in one RenderMask failed: left=%d right=%d", leftA, rightA)
+	}
+
+	imgB := readOutlineRGBA(t, dev, dstB.Color)
+	totalB := 0
+	for y := 0; y < outlineTestH; y++ {
+		for x := 0; x < outlineTestW; x++ {
+			if approxRGBA(imgB.RGBAAt(x, y), 0, 255, 0, 12) {
+				totalB++
+			}
+		}
+	}
+	if totalB < 18 {
+		t.Fatalf("second CameraBuffer in same encoder failed: green pixels=%d", totalB)
+	}
+}
+
+func TestSelectionOutlineSameEncoderParityAndTextureSwitch(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(outlineTestW, outlineTestH, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	mkTex := func(label string, r, g, b byte) *gpu.Texture {
+		tex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     label,
+			Width:     outlineTestW,
+			Height:    outlineTestH,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture %s: %v", label, err)
+		}
+		buf := make([]byte, outlineTestW*outlineTestH*4)
+		for i := 0; i < len(buf); i += 4 {
+			buf[i+0], buf[i+1], buf[i+2], buf[i+3] = r, g, b, 255
+		}
+		dev.WriteTextureMip(tex, 0, 0, buf, outlineTestW*4)
+		return tex
+	}
+
+	sceneA := mkTex("par.sceneA", 15, 15, 15)
+	defer func() { _ = sceneA.Close() }()
+	sceneB := mkTex("par.sceneB", 30, 30, 30)
+	defer func() { _ = sceneB.Close() }()
+
+	mkMask := func(label string, x0, x1 int) *gpu.Texture {
+		tex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label:     label,
+			Width:     outlineTestW,
+			Height:    outlineTestH,
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA8Unorm,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture %s: %v", label, err)
+		}
+		buf := make([]byte, outlineTestW*outlineTestH*4)
+		for y := 24; y < 40; y++ {
+			for x := x0; x < x1; x++ {
+				off := (y*outlineTestW + x) * 4
+				buf[off+0], buf[off+1], buf[off+3] = 255, 255, 255
+			}
+		}
+		dev.WriteTextureMip(tex, 0, 0, buf, outlineTestW*4)
+		return tex
+	}
+	maskA := mkMask("par.maskA", 14, 28)
+	defer func() { _ = maskA.Close() }()
+	maskB := mkMask("par.maskB", 36, 50)
+	defer func() { _ = maskB.Close() }()
+
+	dstA, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "par.dstA", Width: outlineTestW, Height: outlineTestH, ColorFormat: gpu.FormatRGBA8Unorm})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget dstA: %v", err)
+	}
+	defer func() { _ = dstA.Close() }()
+	dstB, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "par.dstB", Width: outlineTestW, Height: outlineTestH, ColorFormat: gpu.FormatRGBA8Unorm})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget dstB: %v", err)
+	}
+	defer func() { _ = dstB.Close() }()
+
+	opts := render3d.DefaultSelectionOutlineOptions()
+	opts.Width = outlineTestW
+	opts.Height = outlineTestH
+	opts.ColorFormat = gpu.FormatRGBA8Unorm
+	opts.OutputFormat = gpu.FormatRGBA8Unorm
+
+	outline, err := render3d.NewSelectionOutlinePass(nil, dev, opts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass: %v", err)
+	}
+	defer func() { _ = outline.Close() }()
+
+	// Record TWO ApplyWithMask calls in ONE encoder with different JFA parities (EdgeThickness 2 vs 6),
+	// distinct sceneColor textures, and distinct maskTex textures (without calling BeginFrame).
+	optsA := opts
+	optsA.VisibleEdgeColor = [4]float32{1, 0, 0, 1}
+	optsA.EdgeThickness = 2.0
+	optsB := opts
+	optsB.VisibleEdgeColor = [4]float32{0, 0, 1, 1}
+	optsB.EdgeThickness = 6.0
+
+	enc := dev.BeginEncoder()
+	if err := outline.ApplyWithMask(enc, sceneA, maskA, nil, dstA.Color, optsA); err != nil {
+		t.Fatalf("ApplyWithMask A: %v", err)
+	}
+	if err := outline.ApplyWithMask(enc, sceneB, maskB, nil, dstB.Color, optsB); err != nil {
+		t.Fatalf("ApplyWithMask B: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+
+	imgA := readOutlineRGBA(t, dev, dstA.Color)
+	imgB := readOutlineRGBA(t, dev, dstB.Color)
+	if c := imgA.RGBAAt(12, 32); !approxRGBA(c, 255, 0, 0, 10) {
+		t.Fatalf("dstA (parity 0, sceneA, maskA) edge = %v, want red ~(255,0,0)", c)
+	}
+	if c := imgA.RGBAAt(4, 4); !approxRGBA(c, 15, 15, 15, 2) {
+		t.Fatalf("dstA background = %v, want ~(15,15,15)", c)
+	}
+	if c := imgB.RGBAAt(31, 32); !approxRGBA(c, 0, 0, 255, 10) {
+		t.Fatalf("dstB (parity 1, thickness=6, sceneB, maskB) edge at -5px = %v, want blue ~(0,0,255)", c)
+	}
+	if c := imgB.RGBAAt(4, 4); !approxRGBA(c, 30, 30, 30, 2) {
+		t.Fatalf("dstB background = %v, want ~(30,30,30)", c)
+	}
+}
+
+func TestSelectionOutlineManyItemsAndNoBeginFrameZeroLeak(t *testing.T) {
+	const w, h = 16, 16
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	cam, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer func() { _ = cam.Close() }()
+	proj := math3d.PerspectiveZO(math3d.DegToRad(45), 1, 0.1, 50)
+	view := math3d.LookAt(math3d.Vec3{Z: 5}, math3d.Vec3Zero(), math3d.Vec3Up())
+	cam.Write(render3d.CameraUniform{View: view, Proj: proj, ViewProj: proj.Mul(view), Eye: math3d.Vec4{Z: 5, W: 1}})
+
+	quad := makeOutlineQuadMesh(t, dev, 0.3, 0.3, false)
+	defer func() { _ = quad.Close() }()
+
+	opts := render3d.DefaultSelectionOutlineOptions()
+	opts.Width = w
+	opts.Height = h
+	opts.ColorFormat = gpu.FormatRGBA8Unorm
+	opts.OutputFormat = gpu.FormatRGBA8Unorm
+
+	outline, err := render3d.NewSelectionOutlinePass(nil, dev, opts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass: %v", err)
+	}
+	defer func() { _ = outline.Close() }()
+
+	// 1. 300 frames of 10 items WITHOUT BeginFrame() must NOT grow maskDrawBuf or leak ResourceTotals.
+	smallItems := make([]render3d.SelectionOutlineMaskItem, 10)
+	for i := range smallItems {
+		smallItems[i] = render3d.SelectionOutlineMaskItem{Mesh: quad, Model: math3d.Mat4Identity()}
+	}
+	// Warm frame 1 (compiles mask pipeline).
+	enc0 := dev.BeginEncoder()
+	if err := outline.RenderMask(enc0, cam, nil, smallItems); err != nil {
+		t.Fatalf("warm RenderMask: %v", err)
+	}
+	dev.Submit(enc0.Finish())
+	warmTexB, warmBufB := render3d.ResourceTotals()
+
+	for frame := 0; frame < 300; frame++ {
+		enc := dev.BeginEncoder()
+		if err := outline.RenderMask(enc, cam, nil, smallItems); err != nil {
+			t.Fatalf("frame %d RenderMask: %v", frame, err)
+		}
+		dev.Submit(enc.Finish())
+	}
+	afterTexB, afterBufB := render3d.ResourceTotals()
+	if afterTexB != warmTexB || afterBufB != warmBufB {
+		t.Fatalf("300 frames without BeginFrame leaked GPU memory: before=(%d,%d) after=(%d,%d)",
+			warmTexB, warmBufB, afterTexB, afterBufB)
+	}
+
+	// 2. >256 items (270 items) in ONE RenderMask pass grows maskDrawBuf cleanly (both without and with BeginFrame).
+	bigItems := make([]render3d.SelectionOutlineMaskItem, 270)
+	for i := range bigItems {
+		bigItems[i] = render3d.SelectionOutlineMaskItem{Mesh: quad, Model: math3d.Mat4Identity()}
+	}
+	encBig1 := dev.BeginEncoder()
+	if err := outline.RenderMask(encBig1, cam, nil, bigItems); err != nil {
+		t.Fatalf("270-item RenderMask without BeginFrame: %v", err)
+	}
+	dev.Submit(encBig1.Finish())
+
+	outline.BeginFrame()
+	encBig2 := dev.BeginEncoder()
+	if err := outline.RenderMask(encBig2, cam, nil, bigItems); err != nil {
+		t.Fatalf("270-item RenderMask with BeginFrame: %v", err)
+	}
+	dev.Submit(encBig2.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+}
+
+func TestSelectionOutlineScopeDisposeCloseGuardAndValidation(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	srOther := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer srOther.Close()
+	otherDev := srOther.Device()
+
+	sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "val.scene",
+		Width:       32,
+		Height:      32,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer func() { _ = sceneRT.Close() }()
+
+	msaaRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "val.msaa",
+		Width:       32,
+		Height:      32,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+		SampleCount: 4,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget MSAA: %v", err)
+	}
+	defer func() { _ = msaaRT.Close() }()
+
+	cam, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer func() { _ = cam.Close() }()
+	quad := makeOutlineQuadMesh(t, dev, 0.5, 0.5, false)
+	defer func() { _ = quad.Close() }()
+
+	opts := render3d.DefaultSelectionOutlineOptions()
+	opts.Width = 32
+	opts.Height = 32
+	opts.ColorFormat = gpu.FormatRGBA8Unorm
+	opts.OutputFormat = gpu.FormatRGBA8Unorm
+
+	outline, err := render3d.NewSelectionOutlinePass(nil, dev, opts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass: %v", err)
+	}
+
+	// 1. Resize with mismatched device must return ErrInvalidPostProcess.
+	if err := outline.Resize(otherDev, 32, 32); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("Resize(otherDev) got %v, want ErrInvalidPostProcess", err)
+	}
+
+	// 2. Texture format and MSAA validation.
+	enc := dev.BeginEncoder()
+	if err := outline.Apply(enc, sceneRT.Depth, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("Apply(depth as sceneColor) got %v, want ErrInvalidPostProcess", err)
+	}
+	if err := outline.Apply(enc, sceneRT.Color, sceneRT.Depth); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("Apply(depth as dst) got %v, want ErrInvalidPostProcess", err)
+	}
+	if err := outline.Apply(enc, msaaRT.Color, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("Apply(MSAA sceneColor) got %v, want ErrInvalidPostProcess", err)
+	}
+	if err := outline.ApplyWithMask(enc, sceneRT.Color, sceneRT.Depth, nil, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("ApplyWithMask(depth as mask) got %v, want ErrInvalidPostProcess", err)
+	}
+	if _, err := outline.BeginMaskPass(enc, cam, sceneRT.Color); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("BeginMaskPass(color as sceneDepth) got %v, want ErrInvalidPostProcess", err)
+	}
+	if _, err := outline.BeginMaskPass(enc, cam, msaaRT.Depth); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("BeginMaskPass(MSAA sceneDepth) got %v, want ErrInvalidPostProcess", err)
+	}
+
+	// 3. Out-of-range instanced draw must skip cleanly without marking mask non-empty;
+	// SkinnedMesh + Instances must be rejected.
+	instBuf, err := render3d.NewInstanceBuffer(nil, dev, render3d.InstanceBufferOptions{Capacity: 2})
+	if err != nil {
+		t.Fatalf("NewInstanceBuffer: %v", err)
+	}
+	defer func() { _ = instBuf.Close() }()
+	_ = instBuf.Write([]math3d.Mat4{math3d.Mat4Identity()}, nil, nil)
+
+	skinned, err := render3d.UploadSkinnedMesh(nil, dev, render3d.SkinnedMesh{
+		Positions:  []math3d.Vec3{{X: -0.2, Y: -0.2}, {X: 0.2, Y: -0.2}, {X: 0, Y: 0.2}},
+		Joints:     [][4]uint16{{0}, {0}, {0}},
+		Weights:    []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}},
+		JointCount: 1,
+	}, render3d.MeshUpload{Label: "val.skin"})
+	if err != nil {
+		t.Fatalf("UploadSkinnedMesh: %v", err)
+	}
+	defer func() { _ = skinned.Close() }()
+
+	mp, err := outline.BeginMaskPass(enc, cam, nil)
+	if err != nil {
+		t.Fatalf("BeginMaskPass: %v", err)
+	}
+	if err := mp.DrawItem(render3d.SelectionOutlineMaskItem{Mesh: quad, Instances: instBuf, InstanceFirst: 5, InstanceCount: 1}); err != nil {
+		t.Fatalf("out-of-range DrawItem should skip without error, got %v", err)
+	}
+	if err := mp.DrawItem(render3d.SelectionOutlineMaskItem{SkinnedMesh: skinned, Instances: instBuf, InstanceCount: 1}); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("SkinnedMesh+Instances got %v, want ErrInvalidPostProcess", err)
+	}
+	// 4. Close owning SelectionOutlinePass while mask pass is open -> DrawItem must return error, NOT panic!
+	if err := outline.Close(); err != nil {
+		t.Fatalf("Close while mask pass open: %v", err)
+	}
+	if err := mp.DrawItem(render3d.SelectionOutlineMaskItem{Mesh: quad}); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("DrawItem after Close got %v, want ErrInvalidPostProcess", err)
+	}
+	mp.End()
+
+	// 5. Explicit all-zero edge colors override mutes outlines cleanly (does not reset to amber/blue).
+	outline2, err := render3d.NewSelectionOutlinePass(nil, dev, opts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass 2: %v", err)
+	}
+	defer func() { _ = outline2.Close() }()
+	muted := render3d.SelectionOutlineOptions{
+		VisibleEdgeColor: [4]float32{0, 0, 0, 0},
+		HiddenEdgeColor:  [4]float32{0, 0, 0, 0},
+	}
+	if err := outline2.SetOptions(muted); err != nil {
+		t.Fatalf("SetOptions muted: %v", err)
+	}
+	if got := outline2.Options(); got.VisibleEdgeColor != ([4]float32{}) || got.HiddenEdgeColor != ([4]float32{}) {
+		t.Fatalf("explicit all-zero colors were unexpectedly overwritten: vis=%v hid=%v", got.VisibleEdgeColor, got.HiddenEdgeColor)
+	}
+
+	// 6. Real *core.Scope disposal lifecycle: cx.Dispose() automatically closes SelectionOutlinePass and frees ResourceTotals.
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+	childScope := root.Child()
+	baseScopedTB, baseScopedBB := render3d.ResourceTotals()
+	scopedOpts := render3d.DefaultSelectionOutlineOptions()
+	scopedOpts.Width = 32
+	scopedOpts.Height = 32
+	scopedOpts.ColorFormat = gpu.FormatRGBA8Unorm
+	scopedOpts.OutputFormat = gpu.FormatRGBA8Unorm
+	scopedPass, err := render3d.NewSelectionOutlinePass(childScope, dev, scopedOpts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass in child scope: %v", err)
+	}
+	if !scopedPass.Valid() {
+		t.Fatalf("expected valid scopedPass before childScope.Dispose()")
+	}
+	if tb, bb := render3d.ResourceTotals(); tb <= baseScopedTB || bb <= baseScopedBB {
+		t.Fatalf("expected scopedPass to track GPU resources: got (%d,%d) vs base (%d,%d)", tb, bb, baseScopedTB, baseScopedBB)
+	}
+	childScope.Dispose()
+	if scopedPass.Valid() {
+		t.Fatalf("Valid() must be false after owning scope is disposed")
+	}
+	if scopedPass.MaskTexture() != nil {
+		t.Fatalf("MaskTexture() must be nil after owning scope is disposed")
+	}
+	if err := scopedPass.Resize(dev, 16, 16); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("Resize after scope dispose got %v, want ErrInvalidPostProcess", err)
+	}
+	if err := scopedPass.SetOptions(opts); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("SetOptions after scope dispose got %v, want ErrInvalidPostProcess", err)
+	}
+	gotTB, gotBB := render3d.ResourceTotals()
+	if gotTB != baseScopedTB || gotBB != baseScopedBB {
+		t.Fatalf("ResourceTotals leaked after scope dispose: got (%d,%d), want (%d,%d)", gotTB, gotBB, baseScopedTB, baseScopedBB)
+	}
+	if _, err := render3d.NewSelectionOutlinePass(childScope, dev, opts); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Fatalf("NewSelectionOutlinePass on disposed scope got %v, want ErrInvalidPostProcess", err)
+	}
+}
+
+func TestSelectionOutlineSRGBObjectID(t *testing.T) {
+	const w, h = 48, 48
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	sceneTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "srgbid.scene",
+		Width:     w,
+		Height:    h,
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA8Unorm,
+		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture scene: %v", err)
+	}
+	defer func() { _ = sceneTex.Close() }()
+	sceneBuf := make([]byte, w*h*4)
+	for i := 0; i < len(sceneBuf); i += 4 {
+		sceneBuf[i+0], sceneBuf[i+1], sceneBuf[i+2], sceneBuf[i+3] = 16, 16, 16, 255
+	}
+	dev.WriteTextureMip(sceneTex, 0, 0, sceneBuf, w*4)
+
+	srgbIDTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "srgbid.id",
+		Width:     w,
+		Height:    h,
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA8UnormSRGB,
+		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture sRGB ID: %v", err)
+	}
+	defer func() { _ = srgbIDTex.Close() }()
+
+	// Mid-tone sRGB colors where sRGB->linear decoding differs dramatically from raw bytes.
+	objA := core.RGB(0x3a86ff)
+	objB := core.RGB(0x805040)
+	idBuf := make([]byte, w*h*4)
+	fill := func(x0, y0, x1, y1 int, c core.Color) {
+		u := uint32(c)
+		r, g, b := byte(u>>24), byte(u>>16), byte(u>>8)
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				off := (y*w + x) * 4
+				idBuf[off+0], idBuf[off+1], idBuf[off+2], idBuf[off+3] = r, g, b, 255
+			}
+		}
+	}
+	fill(8, 16, 20, 32, objA)
+	fill(28, 16, 40, 32, objB)
+	dev.WriteTextureMip(srgbIDTex, 0, 0, idBuf, w*4)
+
+	opts := render3d.DefaultSelectionOutlineOptions()
+	opts.Width = w
+	opts.Height = h
+	opts.ColorFormat = gpu.FormatRGBA8Unorm
+	opts.OutputFormat = gpu.FormatRGBA8Unorm
+	opts.VisibleEdgeColor = [4]float32{0, 1, 0, 1}
+	opts.EdgeThickness = 2.0
+
+	outline, err := render3d.NewSelectionOutlinePass(nil, dev, opts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass: %v", err)
+	}
+	defer func() { _ = outline.Close() }()
+
+	enc := dev.BeginEncoder()
+	if err := outline.ApplyWithObjectID(enc, sceneTex, srgbIDTex, nil, nil, []core.Color{objA}); err != nil {
+		t.Fatalf("ApplyWithObjectID sRGB: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	img := sr.Image()
+
+	if c := img.RGBAAt(6, 24); !approxRGBA(c, 0, 255, 0, 10) {
+		t.Fatalf("sRGB ObjectID selected objA edge = %v, want green ~(0,255,0)", c)
+	}
+	if c := img.RGBAAt(26, 24); !approxRGBA(c, 16, 16, 16, 2) {
+		t.Fatalf("sRGB ObjectID unselected objB edge = %v, want untouched ~(16,16,16)", c)
+	}
+}
+
+func TestSelectionOutlineMaxReachBordersAndMSAAOutput(t *testing.T) {
+	// 1. Max reach (EdgeThickness = 32, EdgeGlow = 2) and silhouette touching viewport borders.
+	const w, h = 48, 48
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	sceneTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "maxr.scene", Width: w, Height: h, MipLevels: 1,
+		Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture scene: %v", err)
+	}
+	defer func() { _ = sceneTex.Close() }()
+	sceneBuf := make([]byte, w*h*4)
+	for i := 0; i < len(sceneBuf); i += 4 {
+		sceneBuf[i+3] = 255
+	}
+	dev.WriteTextureMip(sceneTex, 0, 0, sceneBuf, w*4)
+
+	// Corner seed touching (0, 0) border.
+	maskTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "maxr.mask", Width: w, Height: h, MipLevels: 1,
+		Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture mask: %v", err)
+	}
+	defer func() { _ = maskTex.Close() }()
+	maskBuf := make([]byte, w*h*4)
+	for y := 0; y < 6; y++ {
+		for x := 0; x < 6; x++ {
+			off := (y*w + x) * 4
+			maskBuf[off+0], maskBuf[off+1], maskBuf[off+3] = 255, 255, 255
+		}
+	}
+	dev.WriteTextureMip(maskTex, 0, 0, maskBuf, w*4)
+
+	opts := render3d.DefaultSelectionOutlineOptions()
+	opts.Width = w
+	opts.Height = h
+	opts.ColorFormat = gpu.FormatRGBA8Unorm
+	opts.OutputFormat = gpu.FormatRGBA8Unorm
+	opts.VisibleEdgeColor = [4]float32{1, 0.5, 0, 1}
+	opts.EdgeThickness = 32.0
+	opts.EdgeGlow = 2.0
+
+	outline, err := render3d.NewSelectionOutlinePass(nil, dev, opts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass max reach: %v", err)
+	}
+	defer func() { _ = outline.Close() }()
+
+	enc := dev.BeginEncoder()
+	if err := outline.ApplyWithMask(enc, sceneTex, maskTex, nil, nil); err != nil {
+		t.Fatalf("ApplyWithMask max reach: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	img := sr.Image()
+	// Interior corner (2, 2) must stay black; pixel 25px away from seed (x=30, y=2 -> d=25 <= 32) must be solid orange!
+	if c := img.RGBAAt(2, 2); !approxRGBA(c, 0, 0, 0, 2) {
+		t.Fatalf("border-touching interior (2,2) = %v, want black", c)
+	}
+	if c := img.RGBAAt(30, 2); !approxRGBA(c, 255, 128, 0, 10) {
+		t.Fatalf("EdgeThickness=32 pixel at d=25 (30,2) = %v, want orange ~(255,128,0)", c)
+	}
+
+	// 2. SampleCount: 4 and OutputFormat != ColorFormat (HDR RGBA16Float + LDR RGBA8Unorm Composite / CompositeToOutput).
+	msaaHDR, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "msaa.hdr", Width: w, Height: h,
+		ColorFormat: gpu.FormatRGBA16Float, SampleCount: 4,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget msaaHDR: %v", err)
+	}
+	defer func() { _ = msaaHDR.Close() }()
+
+	msaaLDR, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label: "msaa.ldr", Width: w, Height: h,
+		ColorFormat: gpu.FormatRGBA8Unorm, SampleCount: 4,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget msaaLDR: %v", err)
+	}
+	defer func() { _ = msaaLDR.Close() }()
+
+	msaaOpts := render3d.DefaultSelectionOutlineOptions()
+	msaaOpts.Width = w
+	msaaOpts.Height = h
+	msaaOpts.ColorFormat = gpu.FormatRGBA16Float
+	msaaOpts.OutputFormat = gpu.FormatRGBA8Unorm
+	msaaOpts.SampleCount = 4
+	msaaOpts.VisibleEdgeColor = [4]float32{0, 1, 0, 1}
+	msaaOpts.EdgeThickness = 2.0
+
+	msaaOutline, err := render3d.NewSelectionOutlinePass(nil, dev, msaaOpts)
+	if err != nil {
+		t.Fatalf("NewSelectionOutlinePass MSAA: %v", err)
+	}
+	defer func() { _ = msaaOutline.Close() }()
+	if msaaOutline.SampleCount() != 4 || msaaOutline.ColorFormat() != gpu.FormatRGBA16Float || msaaOutline.OutputFormat() != gpu.FormatRGBA8Unorm {
+		t.Fatalf("unexpected MSAA pass descriptors: samples=%d color=%s out=%s",
+			msaaOutline.SampleCount(), msaaOutline.ColorFormat(), msaaOutline.OutputFormat())
+	}
+
+	encM := dev.BeginEncoder()
+	if err := msaaOutline.PrepareWithMask(encM, maskTex, nil); err != nil {
+		t.Fatalf("MSAA PrepareWithMask: %v", err)
+	}
+	// Composite into 4x MSAA RGBA16Float target (color-only pass).
+	pHDR := encM.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			Texture:       msaaHDR.Color,
+			ResolveTarget: msaaHDR.Resolve,
+			LoadOp:        gpu.LoadClear,
+			StoreOp:       gpu.StoreStore,
+			ClearColor:    core.RGB(0x000000),
+		}},
+	})
+	if err := msaaOutline.Composite(pHDR); err != nil {
+		t.Fatalf("MSAA Composite: %v", err)
+	}
+	pHDR.End()
+
+	// CompositeToOutput into 4x MSAA RGBA8Unorm target (color-only pass).
+	pLDR := encM.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			Texture:       msaaLDR.Color,
+			ResolveTarget: msaaLDR.Resolve,
+			LoadOp:        gpu.LoadClear,
+			StoreOp:       gpu.StoreStore,
+			ClearColor:    core.RGB(0x101010),
+		}},
+	})
+	if err := msaaOutline.CompositeToOutput(pLDR); err != nil {
+		t.Fatalf("MSAA CompositeToOutput: %v", err)
+	}
+	pLDR.End()
+	dev.Submit(encM.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer MSAA: %v", err)
+	}
+
+	ldrImg := readOutlineRGBA(t, dev, msaaLDR.Resolve)
+	if c := ldrImg.RGBAAt(7, 2); !approxRGBA(c, 0, 255, 0, 12) {
+		t.Fatalf("MSAA CompositeToOutput edge (7,2) = %v, want green ~(0,255,0)", c)
+	}
+	if c := ldrImg.RGBAAt(2, 2); !approxRGBA(c, 16, 16, 16, 3) {
+		t.Fatalf("MSAA CompositeToOutput interior (2,2) = %v, want ~(16,16,16)", c)
+	}
+}
