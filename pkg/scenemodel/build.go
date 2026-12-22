@@ -568,6 +568,7 @@ func (d *Drawable) SetMorphWeights(weights []float32) error {
 		}
 	}
 	d.morphGen++
+	d.syncMorphColliderAndBounds()
 	return nil
 }
 

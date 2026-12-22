@@ -9,11 +9,17 @@ import (
 
 // RayHit describes an intersection between a ray and a scene node.
 type RayHit struct {
-	Node          *Node
-	T             float32     // Parameter along the ray such that Point == ray.At(T)
-	Point         math3d.Vec3 // Intersection point in world space
-	Normal        math3d.Vec3 // Outward unit surface normal in world space
-	TriangleIndex int         // Hit triangle index for MeshCollider, or -1 otherwise
+	Node           *Node
+	T              float32     // Parameter along the ray such that Point == ray.At(T)
+	Point          math3d.Vec3 // Intersection point in world space
+	Normal         math3d.Vec3 // Outward unit surface normal in world space
+	TriangleIndex  int         // Hit triangle index for MeshCollider (or segment index for LineCollider), or -1 otherwise
+	Barycentric    math3d.Vec2 // Triangle barycentric (u, v) with w0 = 1-u-v, w1 = u, w2 = v (or segment t in X for LineCollider)
+	HasBarycentric bool        // Reports whether Barycentric was populated by the collider
+	UV             math3d.Vec2 // Barycentrically interpolated UV0 when the collider provides UVs
+	HasUV          bool        // Reports whether UV was populated by the collider
+	InstanceID     int         // Hit instance index for InstancedCollider (>= 0), or -1 for non-instanced hits
+	ElementIndex   int         // Hit element index (triangle, line segment, or point index), or -1 if not applicable
 }
 
 // Scene owns a root Node and a dynamic [BVH] spatial index for O(log N)
@@ -422,6 +428,25 @@ func intersectNode(n *Node, ray math3d.Ray) (RayHit, bool) {
 		return RayHit{}, false
 	}
 	if n.Collider != nil {
+		if dc, ok := n.Collider.(DetailedCollider); ok {
+			ch, hit := dc.IntersectRayDetail(ray, n.WorldMatrix())
+			if !hit {
+				return RayHit{}, false
+			}
+			return RayHit{
+				Node:           n,
+				T:              ch.T,
+				Point:          ray.At(ch.T),
+				Normal:         ch.Normal,
+				TriangleIndex:  ch.TriangleIndex,
+				Barycentric:    ch.Barycentric,
+				HasBarycentric: ch.HasBarycentric,
+				UV:             ch.UV,
+				HasUV:          ch.HasUV,
+				InstanceID:     ch.InstanceID,
+				ElementIndex:   ch.ElementIndex,
+			}, true
+		}
 		t, normal, triIdx, hit := n.Collider.IntersectRay(ray, n.WorldMatrix())
 		if !hit {
 			return RayHit{}, false
@@ -432,6 +457,8 @@ func intersectNode(n *Node, ray math3d.Ray) (RayHit, bool) {
 			Point:         ray.At(t),
 			Normal:        normal,
 			TriangleIndex: triIdx,
+			InstanceID:    -1,
+			ElementIndex:  triIdx,
 		}, true
 	}
 	pt := ray.At(tMin)
@@ -441,6 +468,8 @@ func intersectNode(n *Node, ray math3d.Ray) (RayHit, bool) {
 		Point:         pt,
 		Normal:        aabbHitNormal(bounds, pt, ray, tMin),
 		TriangleIndex: -1,
+		InstanceID:    -1,
+		ElementIndex:  -1,
 	}, true
 }
 
