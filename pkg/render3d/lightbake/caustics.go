@@ -278,6 +278,9 @@ type causticMap struct {
 	kernelNorm      float32
 	normalThickness float32
 	refractiveMats  []bool
+	// chunkLights and lights name the light of each chunk's photons and of each of photons, when RenderCamera records light passes; rec then records what gather finds.
+	chunkLights, lights []int32
+	rec                 *passPixel
 }
 
 func (cm *causticMap) handlesTransmissive(matIdx int) bool {
@@ -608,6 +611,11 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 	}
 	cm := &causticMap{
 		refractiveMats: refractiveMats,
+	}
+	if rt.passes != nil && rt.passes.light {
+		for _, ct := range chunks {
+			cm.chunkLights = append(cm.chunkLights, int32(jobs[ct.jobIdx].lightIdx))
+		}
 	}
 	if totalPhotons == 0 {
 		return cm
@@ -1104,6 +1112,9 @@ func (cm *causticMap) buildGrid(chunks [][]causticPhoton, totalPhotons int, radi
 	cursor := make([]uint32, numBuckets)
 	copy(cursor, cm.bucketStart)
 	cm.photons = make([]causticPhoton, kept)
+	if cm.chunkLights != nil {
+		cm.lights = make([]int32, kept)
+	}
 	// Preserve deterministic chunk and photon order inside every bucket without an intermediate flat copy.
 	for ci, chunk := range chunks {
 		for i := range chunk {
@@ -1116,6 +1127,9 @@ func (cm *causticMap) buildGrid(chunks [][]causticPhoton, totalPhotons int, radi
 			}
 			b := causticCellHash(ix, iy, iz, cm.bucketMask)
 			cm.photons[cursor[b]] = *p
+			if cm.lights != nil {
+				cm.lights[cursor[b]] = cm.chunkLights[ci]
+			}
 			cursor[b]++
 		}
 		chunks[ci] = nil
@@ -1197,6 +1211,7 @@ func (cm *causticMap) gather(pos, geomN, n, fn, v math3d.Vec3, s *surface, ms *m
 					contrib := mulVec3(f, p.flux.Scale(kWeight))
 					if isFiniteVec3(contrib) {
 						out = out.Add(contrib)
+						cm.rec.photon(cm, idx, f, kWeight, n, fn, v, s, ms)
 					}
 				}
 			}
