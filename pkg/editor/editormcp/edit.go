@@ -897,6 +897,9 @@ func setObjectFields(ed *editor.Editor, id string, fields map[string]json.RawMes
 					return refuse("sprite", "must be {\"atlas\": ..., \"frame\": ...} or null", "give sprite an atlas and a frame")
 				}
 				ref = &sceneformat.SpriteRef{Atlas: v.Atlas, Frame: v.Frame}
+				if obj != nil && obj.Sprite != nil {
+					ref.IgnorePivot = obj.Sprite.IgnorePivot
+				}
 			}
 			return wrapField("sprite", ed.SetObjectSprite(id, ref))
 		},
