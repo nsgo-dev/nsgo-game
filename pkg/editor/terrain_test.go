@@ -779,3 +779,66 @@ func TestTilesetEditorCornerTerrain(t *testing.T) {
 		t.Fatal("SetTilesetTerrainMode accepted an unknown mode")
 	}
 }
+
+// fullCornerTilesetDoc builds a valid version 2 TilesetDoc with a corner terrain ("cliff") mapping all 16 corner masks to local tile IDs 0..15, with edge set to edge.
+func fullCornerTilesetDoc(edge string) *tilemap.TilesetDoc {
+	doc := &tilemap.TilesetDoc{
+		Version:    tilemap.TilesetCurrentVersion,
+		Name:       "cliff_corner",
+		TileWidth:  16,
+		TileHeight: 16,
+		Image:      "tiles/cliff.png",
+		Columns:    4,
+		TileCount:  16,
+		Terrains: []tilemap.TerrainDoc{
+			{Name: "cliff", Mode: "corner", Edge: edge},
+		},
+	}
+	id := 0
+	for m := range 256 {
+		mask := uint8(m)
+		if !tilemap.ValidTerrainMask(tilemap.AutotileCorner, mask) {
+			continue
+		}
+		doc.Tiles = append(doc.Tiles, tilemap.TileDoc{ID: id, Terrain: "cliff", Neighbors: tilemap.TerrainMaskNeighbors(mask)})
+		id++
+	}
+	return doc
+}
+
+// The editor's terrain brush, ghost and agent autotile see beyond the map's edge as the runtime does, so edge: extend gives interior tiles along the border there too.
+func TestTerrainBrushHonorsEdgeExtend(t *testing.T) {
+	all := [][2]int{{0, 0}, {1, 0}, {2, 0}, {0, 1}, {1, 1}, {2, 1}}
+	for _, edge := range []string{"empty", "extend"} {
+		t.Run(edge, func(t *testing.T) {
+			ed, tsDoc := terrainTestEditor(t, fullCornerTilesetDoc(edge), 3, 2)
+			for _, p := range all {
+				if err := ed.PaintTerrain("ground", p[0], p[1], "cliff"); err != nil {
+					t.Fatalf("PaintTerrain(%d,%d): %v", p[0], p[1], err)
+				}
+			}
+			want := applyRuntimeAutotile(t, tsDoc, "cliff", 3, 2, all)
+			if got := readEditorCells(t, ed); !slices.Equal(got, want) {
+				t.Fatalf("PaintTerrain cells = %v, want ApplyAutotile %v", got, want)
+			}
+			// The tile with all four corners inside the terrain is the last of the 16, GID 16.
+			if interior := slices.Equal(want, slices.Repeat([]uint32{16}, 6)); interior != (edge == "extend") {
+				t.Fatalf("edge %s: ApplyAutotile = %v, interior tiles everywhere = %v", edge, want, interior)
+			}
+
+			ed2, _ := terrainTestEditor(t, fullCornerTilesetDoc(edge), 3, 2)
+			place := true
+			if _, err := ed2.AgentAutotile(editor.AgentTileAutotileRequest{
+				Layer:   "ground",
+				Terrain: "cliff",
+				Rects:   []editor.TileRect{{Col0: 0, Row0: 0, Col1: 2, Row1: 1}},
+				Place:   &place,
+			}); err != nil {
+				t.Fatalf("AgentAutotile: %v", err)
+			}
+			if got := readEditorCells(t, ed2); !slices.Equal(got, want) {
+				t.Fatalf("AgentAutotile cells = %v, want ApplyAutotile %v", got, want)
+			}
+		})
+	}
+}

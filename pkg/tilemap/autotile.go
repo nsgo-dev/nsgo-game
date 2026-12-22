@@ -356,6 +356,8 @@ func (m *Tilemap) ApplyAutotile(layerIndex int, set AutotileSet, terrainID func(
 // using set's bitmask-to-GID mapping while reading neighbor cells up to 1 tile outside the rectangle across
 // loaded chunk boundaries (on chunked layers) or clamped to layer bounds (on dense layers).
 //
+// On a dense layer, cells beyond the layer's edge count as the terrain when set.Edge is AutotileEdgeExtend, and as empty otherwise, as in ApplyAutotile.
+//
 // Unrelated chunks outside the 1-tile padded rectangle are never scanned or modified.
 // terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).
 func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set AutotileSet, terrainID func(gid uint32) bool) {
@@ -476,7 +478,11 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 			}
 		}
 	}
+	extend := set.Edge == AutotileEdgeExtend
 	match := func(c, r int) bool {
+		if c < 0 || r < 0 || c >= lw || r >= lh {
+			return extend
+		}
 		if c < px0 || c >= px1 || r < py0 || r >= py1 {
 			return false
 		}
@@ -499,7 +505,7 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 // It updates only:
 //   - the 1-tile perimeter of coord (when coord is loaded),
 //   - the adjacent 1-tile border strips of its 4 orthogonal loaded neighbors, and
-//   - for Autotile8 (47-tile blob), the single touching corner cell of each of its 4 diagonal loaded neighbors.
+//   - for Autotile8 (47-tile blob) and AutotileCorner (16-tile corner), the single touching corner cell of each of its 4 diagonal loaded neighbors.
 //
 // Interior tiles of coord and unrelated chunks are never scanned or modified.
 // terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).
@@ -573,8 +579,8 @@ func (m *Tilemap) ReconcileChunkAutotile(layerIndex int, coord ChunkCoord, set A
 		}
 	}
 
-	// 3. Touching corner cells of the 4 diagonal loaded neighbors (Autotile8 only).
-	if set.Mode == Autotile8 {
+	// 3. Touching corner cells of the 4 diagonal loaded neighbors (Autotile8 and AutotileCorner, whose masks read diagonal cells).
+	if set.Mode == Autotile8 || set.Mode == AutotileCorner {
 		if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
 			addChunkCell(ch, sz-1, sz-1, baseCol-1, baseRow-1)
 		}

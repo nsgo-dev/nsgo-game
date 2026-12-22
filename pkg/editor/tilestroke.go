@@ -961,7 +961,7 @@ func (e *Editor) drawGhostTerrainTile(d *core.Drawing, layer string, col, row in
 			return true
 		}
 		if c < 0 || r < 0 || c >= w || r >= h {
-			return false
+			return t.Autotile.Edge == tilemap.AutotileEdgeExtend
 		}
 		return t.Contains(cellGID(values[r*w+c]))
 	}
