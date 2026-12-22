@@ -305,6 +305,22 @@ func TestSpecularGlassFurnace(t *testing.T) {
 	}
 }
 
+// TestSpecularGlassExit looks out of a clear glass box from inside, head-on in a white sky. Each face reflects the share p of the light, tinted, and lets the rest out untinted, so one bounce sees 1 - p and two add what the opposite face lets out of the reflection.
+func TestSpecularGlassExit(t *testing.T) {
+	spec := specular(1, 10, 1, 0)
+	const p = 0.4
+	for bounces, want := range map[int]math3d.Vec3{1: {X: 1 - p, Y: 1 - p, Z: 1 - p}, 2: {X: (1 - p) * (1 + p), Y: (1 - p) * (1 + 0.1*p), Z: 1 - p}} {
+		img := renderProbes(t, &Scene{
+			Meshes: []StaticMesh{{Object: "box", Mesh: closedBoxMesh(1, 1, 1), World: math3d.Mat4Identity(), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5, Specular: spec}}},
+			Sky:    Sky{Enabled: true, SolidColor: math3d.Vec3One()},
+		}, scene3d.NewOrthographicCamera(math3d.Vec3{}, 0.01, 1, 0.1, 10), CameraRenderOptions{Width: 1, Height: 1, Samples: 1 << 14, Bounces: bounces, Seed: 5})
+		// The share is a coin toss per sample, with a standard error of 0.004.
+		if got := img.Pix[0]; got.Sub(want).Len() > 0.025 {
+			t.Errorf("%d bounces see %v, want %v", bounces, got, want)
+		}
+	}
+}
+
 // TestSpecularLightSamplingMatchesBSDFSampling lights a glossy tinted plane by an emissive panel. With no bounce light sampling carries the whole estimate, with one the two strategies share it by the power heuristic, and both must agree, with and without a normal map.
 func TestSpecularLightSamplingMatchesBSDFSampling(t *testing.T) {
 	tilt := constantImage(color.NRGBA{R: 170, G: 128, B: 240, A: 255})
