@@ -3684,6 +3684,284 @@
       },
       "additionalProperties": false
     },
+    "LiquidBoundariesDoc": {
+      "description": "LiquidBoundariesDoc configures per-face closed/open boundary modes on all six outer walls of a LiquidDomainDoc. Version 4.",
+      "type": "object",
+      "properties": {
+        "minX": {
+          "description": "MinX selects LiquidBoundaryClosed (\"closed\", default) or LiquidBoundaryOpen (\"open\") for the -X wall.",
+          "type": "string",
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "maxX": {
+          "description": "MaxX selects LiquidBoundaryClosed (\"closed\", default) or LiquidBoundaryOpen (\"open\") for the +X wall.",
+          "type": "string",
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "minY": {
+          "description": "MinY selects LiquidBoundaryClosed (\"closed\", default) or LiquidBoundaryOpen (\"open\") for the -Y floor.",
+          "type": "string",
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "maxY": {
+          "description": "MaxY selects LiquidBoundaryClosed (\"closed\", default) or LiquidBoundaryOpen (\"open\") for the +Y ceiling.",
+          "type": "string",
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "minZ": {
+          "description": "MinZ selects LiquidBoundaryClosed (\"closed\", default) or LiquidBoundaryOpen (\"open\") for the -Z wall.",
+          "type": "string",
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "maxZ": {
+          "description": "MaxZ selects LiquidBoundaryClosed (\"closed\", default) or LiquidBoundaryOpen (\"open\") for the +Z wall.",
+          "type": "string",
+          "enum": [
+            "closed",
+            "open"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "LiquidDomainDoc": {
+      "description": "LiquidDomainDoc configures a deterministic fixed-step 3D FLIP/PIC liquid simulation domain attached to an object (ObjectDoc.LiquidDomain). Its world-space position, orientation, and extents come from the object's 3D transform and scale. Version 4.",
+      "type": "object",
+      "properties": {
+        "resolution": {
+          "description": "Resolution is the number of grid cells along the domain's longest axis (remaining axes follow scale aspect); 0 defaults to 32. Must be in [4, 128] and total cells must not exceed 1,048,576.",
+          "type": "integer",
+          "minimum": 4,
+          "maximum": 128
+        },
+        "stepRate": {
+          "description": "StepRate is the fixed simulation step rate in steps per second; 0 defaults to 24. Must be finite and in (0, 240].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 240
+        },
+        "substeps": {
+          "description": "Substeps splits each fixed step into sub-steps; 0 defaults to 2. Must be in [1, 16].",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "seed": {
+          "description": "Seed initializes deterministic jitter of seeded liquid and whitewater particles.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "gravity": {
+          "description": "Gravity is the domain-local acceleration [x, y, z] in m/s^2; nil defaults to [0, -9.81, 0]. Each component must be finite.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "viscosity": {
+          "description": "Viscosity is the uniform kinematic viscosity in m^2/s; 0 disables it. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "surfaceTension": {
+          "description": "SurfaceTension is the continuum surface tension coefficient (gamma/rho in m^3/s^2); 0 disables it. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "vorticity": {
+          "description": "Vorticity is the vorticity confinement strength on fluid faces; 0 disables it. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "picBlend": {
+          "description": "PICBlend mixes grid velocity into particles in [0, 1] (0 pure FLIP, 1 pure PIC); nil defaults to 0.05.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "particlesPerAxis": {
+          "description": "ParticlesPerAxis is the number of particles seeded per cell per axis; 0 defaults to 2. Must be in [1, 4].",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "pressureIterations": {
+          "description": "PressureIterations caps the PCG pressure solver iterations; 0 defaults to 200. Must be in [1, 2000].",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000
+        },
+        "maxParticles": {
+          "description": "MaxParticles caps active liquid particles; 0 derives from grid cells * ParticlesPerAxis^3. Must be in [0, 4,194,304].",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        },
+        "fluidDensity": {
+          "description": "FluidDensity is the liquid mass density in kg/m^3 used for two-way rigid-body buoyancy coupling; nil defaults to 1000. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "boundaries": {
+          "description": "Boundaries optionally sets per-face closed/open modes on the six outer domain walls; omitted faces default to closed.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LiquidBoundariesDoc"
+            }
+          ]
+        },
+        "whitewater": {
+          "description": "Whitewater optionally configures secondary foam, spray, and bubble particles.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LiquidWhitewaterDoc"
+            }
+          ]
+        },
+        "color": {
+          "description": "Color is the optional CSS liquid tint color; empty defaults to \"#2a7ab0\".",
+          "type": "string"
+        },
+        "sources": {
+          "description": "Sources lists scene objects that fill or continuously inject liquid particles into the domain.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LiquidSourceDoc"
+          }
+        },
+        "obstacles": {
+          "description": "Obstacles lists optional scene object IDs whose world transforms act as solid box obstacles inside the domain.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LiquidSourceDoc": {
+      "description": "LiquidSourceDoc links another scene object as an initial fill volume or continuous liquid inflow inside a LiquidDomainDoc. Version 4.",
+      "type": "object",
+      "properties": {
+        "object": {
+          "description": "Object is the ID of the scene object whose world transform and scale place and size the emitter.",
+          "type": "string"
+        },
+        "shape": {
+          "description": "Shape selects LiquidSourceSphere (\"sphere\", default) or LiquidSourceBox (\"box\").",
+          "type": "string",
+          "enum": [
+            "sphere",
+            "box"
+          ]
+        },
+        "mode": {
+          "description": "Mode selects LiquidSourceInflow (\"inflow\", default) or LiquidSourceFill (\"fill\").",
+          "type": "string",
+          "enum": [
+            "inflow",
+            "fill"
+          ]
+        },
+        "velocity": {
+          "description": "Velocity is the initial (fill) or driven (inflow) particle velocity [x, y, z] in meters per second along domain axes; each component must be finite.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "start": {
+          "description": "Start is the optional simulation time in seconds when an inflow begins emitting; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "end": {
+          "description": "End is the optional simulation time in seconds when an inflow stops emitting (0 means no end); when positive, must be >= Start.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "LiquidWhitewaterDoc": {
+      "description": "LiquidWhitewaterDoc configures secondary foam, spray, and bubble emission on a LiquidDomainDoc. Version 4.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Enabled activates secondary whitewater emission and advection.",
+          "type": "boolean"
+        },
+        "maxParticles": {
+          "description": "MaxParticles caps active whitewater particles; 0 defaults to 16,384 when Enabled. Must be in [0, 1,048,576].",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "emitRate": {
+          "description": "EmitRate scales emitted whitewater particles per turbulent/cresting liquid particle per second; 0 uses solver default (8). Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "minSpeed": {
+          "description": "MinSpeed is the minimum liquid particle speed in m/s contributing to emission; 0 uses solver default (1.5). Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "minVorticity": {
+          "description": "MinVorticity is the minimum curl magnitude (1/s) contributing to emission; 0 uses solver default (4.0). Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "lifetime": {
+          "description": "Lifetime is the base whitewater particle lifetime in seconds; 0 uses solver default (1.5). Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "foamDrag": {
+          "description": "FoamDrag is the surface foam velocity blending rate (1/s); 0 uses solver default (6.0). Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "bubbleBuoyancy": {
+          "description": "BubbleBuoyancy scales upward bubble buoyancy against gravity; 0 uses solver default (0.5). Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
     "MapEventComponent": {
       "description": "Page-based map event with conditions, triggers (action, touch, autorun, parallel), and resumable command lists.",
       "type": "object",
@@ -4745,6 +5023,14 @@
             }
           ]
         },
+        "liquidDomain": {
+          "description": "LiquidDomain optionally attaches a deterministic fixed-step 3D FLIP/PIC liquid simulation domain sized by this object's 3D transform and scale. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LiquidDomainDoc"
+            }
+          ]
+        },
         "csg": {
           "description": "CSG optionally makes this object a constructive-solid-geometry primitive, or a combiner of its CSG children.",
           "allOf": [
@@ -5640,6 +5926,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/SmokeDomainDoc"
+            }
+          ]
+        },
+        "liquidDomain": {
+          "description": "LiquidDomain replaces the 3D FLIP/PIC liquid simulation domain attached to the object. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LiquidDomainDoc"
             }
           ]
         },

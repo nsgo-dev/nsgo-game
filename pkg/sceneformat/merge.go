@@ -1658,6 +1658,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		LightProbeGrid:   m.mergeLightProbeGrid(st, ctx, fn("lightProbeGrid"), b.LightProbeGrid, o.LightProbeGrid, t.LightProbeGrid),
 		FogVolume:        m.mergeFogVolume(st, ctx, fn("fogVolume"), b.FogVolume, o.FogVolume, t.FogVolume),
 		SmokeDomain:      m.mergeSmokeDomain(st, ctx, fn("smokeDomain"), b.SmokeDomain, o.SmokeDomain, t.SmokeDomain),
+		LiquidDomain:     m.mergeLiquidDomain(st, ctx, fn("liquidDomain"), b.LiquidDomain, o.LiquidDomain, t.LiquidDomain),
 		CSG:              mergeScene3DPtr(m, st, ctx, fn("csg"), b.CSG, o.CSG, t.CSG),
 		Skin:             mergeScene3DPtr(m, st, ctx, fn("skin"), b.Skin, o.Skin, t.Skin),
 		Sound:            mergeScene3DPtr(m, st, ctx, fn("sound"), b.Sound, o.Sound, t.Sound),
@@ -2490,6 +2491,194 @@ func (m *sceneMerger) mergeSmokeSources(st *sideTracker, ctx conflictCtx, field 
 	return slices.Clone(ours)
 }
 
+func (m *sceneMerger) mergeLiquidDomain(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *LiquidDomainDoc) *LiquidDomainDoc {
+	if liquidDomainEqual(ours, theirs) {
+		if !liquidDomainEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if liquidDomainEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if liquidDomainEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &LiquidDomainDoc{}
+	}
+	return &LiquidDomainDoc{
+		Resolution:         mergeScalar(m, st, ctx, prefix+".resolution", b.Resolution, ours.Resolution, theirs.Resolution),
+		StepRate:           mergeScalar(m, st, ctx, prefix+".stepRate", b.StepRate, ours.StepRate, theirs.StepRate),
+		Substeps:           mergeScalar(m, st, ctx, prefix+".substeps", b.Substeps, ours.Substeps, theirs.Substeps),
+		Seed:               mergeScalar(m, st, ctx, prefix+".seed", b.Seed, ours.Seed, theirs.Seed),
+		Gravity:            mergePtr(m, st, ctx, prefix+".gravity", b.Gravity, ours.Gravity, theirs.Gravity),
+		Viscosity:          mergeScalar(m, st, ctx, prefix+".viscosity", b.Viscosity, ours.Viscosity, theirs.Viscosity),
+		SurfaceTension:     mergeScalar(m, st, ctx, prefix+".surfaceTension", b.SurfaceTension, ours.SurfaceTension, theirs.SurfaceTension),
+		Vorticity:          mergeScalar(m, st, ctx, prefix+".vorticity", b.Vorticity, ours.Vorticity, theirs.Vorticity),
+		PICBlend:           mergePtr(m, st, ctx, prefix+".picBlend", b.PICBlend, ours.PICBlend, theirs.PICBlend),
+		ParticlesPerAxis:   mergeScalar(m, st, ctx, prefix+".particlesPerAxis", b.ParticlesPerAxis, ours.ParticlesPerAxis, theirs.ParticlesPerAxis),
+		PressureIterations: mergeScalar(m, st, ctx, prefix+".pressureIterations", b.PressureIterations, ours.PressureIterations, theirs.PressureIterations),
+		MaxParticles:       mergeScalar(m, st, ctx, prefix+".maxParticles", b.MaxParticles, ours.MaxParticles, theirs.MaxParticles),
+		FluidDensity:       mergePtr(m, st, ctx, prefix+".fluidDensity", b.FluidDensity, ours.FluidDensity, theirs.FluidDensity),
+		Boundaries:         m.mergeLiquidBoundaries(st, ctx, prefix+".boundaries", b.Boundaries, ours.Boundaries, theirs.Boundaries),
+		Whitewater:         m.mergeLiquidWhitewater(st, ctx, prefix+".whitewater", b.Whitewater, ours.Whitewater, theirs.Whitewater),
+		Color:              mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
+		Sources:            m.mergeLiquidSources(st, ctx, prefix+".sources", b.Sources, ours.Sources, theirs.Sources),
+		Obstacles:          m.mergeStringSlice(st, ctx, prefix+".obstacles", b.Obstacles, ours.Obstacles, theirs.Obstacles),
+	}
+}
+
+func (m *sceneMerger) mergeLiquidBoundaries(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *LiquidBoundariesDoc) *LiquidBoundariesDoc {
+	if liquidBoundariesEqual(ours, theirs) {
+		if !liquidBoundariesEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if liquidBoundariesEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if liquidBoundariesEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &LiquidBoundariesDoc{}
+	}
+	return &LiquidBoundariesDoc{
+		MinX: mergeScalar(m, st, ctx, prefix+".minX", b.MinX, ours.MinX, theirs.MinX),
+		MaxX: mergeScalar(m, st, ctx, prefix+".maxX", b.MaxX, ours.MaxX, theirs.MaxX),
+		MinY: mergeScalar(m, st, ctx, prefix+".minY", b.MinY, ours.MinY, theirs.MinY),
+		MaxY: mergeScalar(m, st, ctx, prefix+".maxY", b.MaxY, ours.MaxY, theirs.MaxY),
+		MinZ: mergeScalar(m, st, ctx, prefix+".minZ", b.MinZ, ours.MinZ, theirs.MinZ),
+		MaxZ: mergeScalar(m, st, ctx, prefix+".maxZ", b.MaxZ, ours.MaxZ, theirs.MaxZ),
+	}
+}
+
+func (m *sceneMerger) mergeLiquidWhitewater(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *LiquidWhitewaterDoc) *LiquidWhitewaterDoc {
+	if liquidWhitewaterEqual(ours, theirs) {
+		if !liquidWhitewaterEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if liquidWhitewaterEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if liquidWhitewaterEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &LiquidWhitewaterDoc{}
+	}
+	return &LiquidWhitewaterDoc{
+		Enabled:        mergeScalar(m, st, ctx, prefix+".enabled", b.Enabled, ours.Enabled, theirs.Enabled),
+		MaxParticles:   mergeScalar(m, st, ctx, prefix+".maxParticles", b.MaxParticles, ours.MaxParticles, theirs.MaxParticles),
+		EmitRate:       mergeScalar(m, st, ctx, prefix+".emitRate", b.EmitRate, ours.EmitRate, theirs.EmitRate),
+		MinSpeed:       mergeScalar(m, st, ctx, prefix+".minSpeed", b.MinSpeed, ours.MinSpeed, theirs.MinSpeed),
+		MinVorticity:   mergeScalar(m, st, ctx, prefix+".minVorticity", b.MinVorticity, ours.MinVorticity, theirs.MinVorticity),
+		Lifetime:       mergeScalar(m, st, ctx, prefix+".lifetime", b.Lifetime, ours.Lifetime, theirs.Lifetime),
+		FoamDrag:       mergeScalar(m, st, ctx, prefix+".foamDrag", b.FoamDrag, ours.FoamDrag, theirs.FoamDrag),
+		BubbleBuoyancy: mergeScalar(m, st, ctx, prefix+".bubbleBuoyancy", b.BubbleBuoyancy, ours.BubbleBuoyancy, theirs.BubbleBuoyancy),
+	}
+}
+
+func (m *sceneMerger) mergeLiquidSources(st *sideTracker, ctx conflictCtx, field string, base, ours, theirs []LiquidSourceDoc) []LiquidSourceDoc {
+	if liquidSourcesEqual(ours, theirs) {
+		if !liquidSourcesEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return slices.Clone(ours)
+	}
+	if liquidSourcesEqual(ours, base) {
+		st.mark(false, true)
+		return slices.Clone(theirs)
+	}
+	if liquidSourcesEqual(theirs, base) {
+		st.mark(true, false)
+		return slices.Clone(ours)
+	}
+	m.addConflict(MergeConflict{
+		Kind:    ConflictField,
+		Scope:   ctx.scope,
+		Layer:   ctx.layer,
+		Object:  ctx.object,
+		Target:  ctx.target,
+		Field:   field,
+		Message: "both sides modified liquidDomain sources differently",
+		Base:    toYAMLValue(base),
+		Ours:    toYAMLValue(ours),
+		Theirs:  toYAMLValue(theirs),
+	})
+	return slices.Clone(ours)
+}
+
 func (m *sceneMerger) mergeTransformLimits(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs map[string]TransformLimit) map[string]TransformLimit {
 	keys := unionKeys(base, ours, theirs)
 	if len(keys) == 0 {
@@ -3212,6 +3401,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		LightProbeGrid:   m.mergeLightProbeGrid(st, ctx, "lightProbeGrid", b.LightProbeGrid, o.LightProbeGrid, t.LightProbeGrid),
 		FogVolume:        m.mergeFogVolume(st, ctx, "fogVolume", b.FogVolume, o.FogVolume, t.FogVolume),
 		SmokeDomain:      m.mergeSmokeDomain(st, ctx, "smokeDomain", b.SmokeDomain, o.SmokeDomain, t.SmokeDomain),
+		LiquidDomain:     m.mergeLiquidDomain(st, ctx, "liquidDomain", b.LiquidDomain, o.LiquidDomain, t.LiquidDomain),
 		CSG:              mergeScene3DPtr(m, st, ctx, "csg", b.CSG, o.CSG, t.CSG),
 		Skin:             mergeScene3DPtr(m, st, ctx, "skin", b.Skin, o.Skin, t.Skin),
 		Sound:            mergeScene3DPtr(m, st, ctx, "sound", b.Sound, o.Sound, t.Sound),
@@ -3885,6 +4075,48 @@ func smokeDomainEqual(a, b *SmokeDomainDoc) bool {
 		smokeSourcesEqual(a.Sources, b.Sources)
 }
 
+func liquidBoundariesEqual(a, b *LiquidBoundariesDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func liquidWhitewaterEqual(a, b *LiquidWhitewaterDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func liquidSourcesEqual(a, b []LiquidSourceDoc) bool {
+	return slices.Equal(a, b)
+}
+
+func liquidDomainEqual(a, b *LiquidDomainDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Resolution == b.Resolution &&
+		a.StepRate == b.StepRate &&
+		a.Substeps == b.Substeps &&
+		a.Seed == b.Seed &&
+		ptrEqual(a.Gravity, b.Gravity) &&
+		a.Viscosity == b.Viscosity &&
+		a.SurfaceTension == b.SurfaceTension &&
+		a.Vorticity == b.Vorticity &&
+		ptrEqual(a.PICBlend, b.PICBlend) &&
+		a.ParticlesPerAxis == b.ParticlesPerAxis &&
+		a.PressureIterations == b.PressureIterations &&
+		a.MaxParticles == b.MaxParticles &&
+		ptrEqual(a.FluidDensity, b.FluidDensity) &&
+		liquidBoundariesEqual(a.Boundaries, b.Boundaries) &&
+		liquidWhitewaterEqual(a.Whitewater, b.Whitewater) &&
+		a.Color == b.Color &&
+		liquidSourcesEqual(a.Sources, b.Sources) &&
+		slices.Equal(a.Obstacles, b.Obstacles)
+}
+
 func tilemapEqual(a, b *TilemapDoc) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -4042,6 +4274,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		lightProbeGridEqual(a.LightProbeGrid, b.LightProbeGrid) &&
 		fogVolumeEqual(a.FogVolume, b.FogVolume) &&
 		smokeDomainEqual(a.SmokeDomain, b.SmokeDomain) &&
+		liquidDomainEqual(a.LiquidDomain, b.LiquidDomain) &&
 		reflect.DeepEqual(a.CSG, b.CSG) &&
 		reflect.DeepEqual(a.Skin, b.Skin) &&
 		reflect.DeepEqual(a.Sound, b.Sound) &&
@@ -4125,6 +4358,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		lightProbeGridEqual(a.LightProbeGrid, b.LightProbeGrid) &&
 		fogVolumeEqual(a.FogVolume, b.FogVolume) &&
 		smokeDomainEqual(a.SmokeDomain, b.SmokeDomain) &&
+		liquidDomainEqual(a.LiquidDomain, b.LiquidDomain) &&
 		reflect.DeepEqual(a.CSG, b.CSG) &&
 		reflect.DeepEqual(a.Skin, b.Skin) &&
 		reflect.DeepEqual(a.Sound, b.Sound) &&
@@ -4335,6 +4569,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		LightProbeGrid:   o.LightProbeGrid.Clone(),
 		FogVolume:        o.FogVolume.Clone(),
 		SmokeDomain:      o.SmokeDomain.Clone(),
+		LiquidDomain:     o.LiquidDomain.Clone(),
 		CSG:              cloneScene3D(o.CSG),
 		Skin:             o.Skin.Clone(),
 		Sound:            o.Sound.Clone(),
@@ -4430,6 +4665,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.LightProbeGrid = o.LightProbeGrid.Clone()
 	cp.FogVolume = o.FogVolume.Clone()
 	cp.SmokeDomain = o.SmokeDomain.Clone()
+	cp.LiquidDomain = o.LiquidDomain.Clone()
 	cp.CSG = cloneScene3D(o.CSG)
 	cp.Skin = o.Skin.Clone()
 	cp.Sound = o.Sound.Clone()

@@ -364,7 +364,7 @@ built.Draw(d)
 
 ### Schema
 
-场景格式的 JSON Schema 发布在 `https://nsgo.games/schemas/scene.v1.json`（`sceneformat.SchemaURL`）、`https://nsgo.games/schemas/scene.v2.json`（`sceneformat.SchemaURLV2`，用于实例化或继承其他场景文件、引用 glTF 模型、含分层网格或 LDtk 关卡的场景）、`https://nsgo.games/schemas/scene.v3.json`（`sceneformat.SchemaURLV3`，用于支持视差和重复图层的版本 3 场景），以及支持 3D 光源、场景环境、3D 相机、局部雾体积与 `smokeDomain` 气体域的版本 4 Schema `https://nsgo.games/schemas/scene.v4.json`（`sceneformat.SchemaURLV4`）。`Encode` 在每个文件开头写入与其版本对应的 `# yaml-language-server: $schema=…` 这一行（`sceneformat.SchemaCommentFor`），VS Code 的 YAML 扩展以及其他带 YAML 语言服务器的编辑器可借此在编写场景时校验和补全。参见 [YAML 文件的 Schema](schemas.md)。
+场景格式的 JSON Schema 发布在 `https://nsgo.games/schemas/scene.v1.json`（`sceneformat.SchemaURL`）、`https://nsgo.games/schemas/scene.v2.json`（`sceneformat.SchemaURLV2`，用于实例化或继承其他场景文件、引用 glTF 模型、含分层网格或 LDtk 关卡的场景）、`https://nsgo.games/schemas/scene.v3.json`（`sceneformat.SchemaURLV3`，用于支持视差和重复图层的版本 3 场景），以及支持 3D 光源、场景环境、3D 相机、局部雾体积、`smokeDomain` 气体域与 `liquidDomain` 液体域的版本 4 Schema `https://nsgo.games/schemas/scene.v4.json`（`sceneformat.SchemaURLV4`）。`Encode` 在每个文件开头写入与其版本对应的 `# yaml-language-server: $schema=…` 这一行（`sceneformat.SchemaCommentFor`），VS Code 的 YAML 扩展以及其他带 YAML 语言服务器的编辑器可借此在编写场景时校验和补全。参见 [YAML 文件的 Schema](schemas.md)。
 
 ### 烟雾与火焰域（`smokeDomain`，版本 4）
 
@@ -375,6 +375,13 @@ built.Draw(d)
 - **着色与火焰**：`density`（单位模拟密度的消光系数，默认 `1.0`）、`color`（CSS 散射反照率颜色，默认 `#cccccc`）、`anisotropy`（`[-1, 1]`），以及可选的 `fire: {ignition, intensity, emissionRamp}`，其中 `emissionRamp` 为 2–8 个 CSS 颜色，将高于 `ignition` 的温度映射为线性发光。
 - **发射源**：`sources: [{object, shape, rate, temperature, velocity, start, end}]`，`object` 引用场景中已有对象 ID（实例化场景在 `Resolve` 时自动加前缀，独立场景在 `Validate` 时拒绝未知对象 ID），`shape` 为 `sphere`（默认）或 `box`，`velocity` 为 `[x, y, z]` m/s，可选的 `start`/`end` 按秒控制发射窗口。
 - **确定性与跳转**：`scenemodel.Build` 构建 `Built.SmokeDomains`；调用 `Built.SeekTime(t)` 或 `SmokeDomain.SeekTime(t)` 按固定 `stepRate` 步进并每 12 步保存检查点，因此回退跳转与直接从零播放到 `t` 逐字节一致，步间移动发射源对象会立即改变注入位置。渲染管线与效果截图见[烟雾与火焰域](render3d.md#烟雾与火焰域)。
+
+### 液体域（`liquidDomain`，版本 4）
+
+版本 4 的场景对象（及 `overrides.<id>`）支持 `liquidDomain`（`sceneformat.LiquidDomainDoc`），声明一个由对象 3D 变换与 `scaleX`/`scaleY`/`scaleZ` 确定尺寸的确定性固定步长 3D FLIP/PIC 液体模拟域：
+
+- **网格、物理与边界**：`resolution`（`[4, 128]`，默认 `32`；总格数 `<= 1,048,576`）、`stepRate`（`(0, 240]` Hz，默认 `24`）、`substeps`（`1..16`，默认 `2`）、`seed`、`gravity`（默认 `[0, -9.81, 0]`）、`viscosity`、`surfaceTension`、`vorticity`、`picBlend`（`[0, 1]`，默认 `0.05`）、`particlesPerAxis`（`1..4`，默认 `2`）、`pressureIterations`（`1..2000`，默认 `200`）、`maxParticles`（`<= 4,194,304`）、`fluidDensity`（kg/m³，默认 `1000`）、`color`，以及六面独立边界 `boundaries: {minX, maxX, minY, maxY, minZ, maxZ}`（默认 `closed`，设为 `open` 可自由排出）。
+- **白水、发射源与障碍物**：可选 `whitewater: {enabled, maxParticles, emitRate, minSpeed, minVorticity, lifetime, foamDrag, bubbleBuoyancy}` 启用次级泡沫/飞沫/气泡；`sources: [{object, shape, mode, velocity, start, end}]`（`mode: fill` 初始填充或 `inflow` 持续入流）；`obstacles: [objectId, ...]` 引用场景障碍物对象（`Resolve` 在实例化场景时自动加前缀，`Validate` 拒绝未知 ID）。通过 `scenemodel.BuildLiquidDomains(built)` 创建运行时实例，并可用 `LiquidDomain.CouplePhysics` 接入 `physics3d.World` 双向耦合。详见[液体域](render3d.md#液体域)。
 
 ### 在 Git 中合并场景文件（#1058）
 

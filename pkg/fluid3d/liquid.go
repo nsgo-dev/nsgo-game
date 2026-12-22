@@ -21,6 +21,10 @@ const (
 	MaxLiquidPressureIterations = 2000
 	// MaxLiquidParticles is the upper cap on LiquidConfig.MaxParticles.
 	MaxLiquidParticles = 1 << 22
+	// DefaultMaxWhitewater is the default cap on active secondary whitewater particles when Whitewater.Enabled is true.
+	DefaultMaxWhitewater = 16384
+	// MaxWhitewaterParticles is the upper cap on WhitewaterConfig.MaxParticles.
+	MaxWhitewaterParticles = 1 << 20
 )
 
 const (
@@ -54,8 +58,14 @@ type LiquidConfig struct {
 	Seed uint64
 	// Gravity is the acceleration in m/s^2 in domain-local axes, such as {0, -9.81, 0}.
 	Gravity [3]float32
-	// Viscosity is the kinematic viscosity in m^2/s, solved implicitly; zero disables it.
+	// Viscosity is the kinematic viscosity in m^2/s, solved implicitly; zero disables it unless ViscosityField is set.
 	Viscosity float32
+	// ViscosityField optionally provides spatially varying kinematic viscosity in m^2/s at domain-local point p (negative or non-finite values fall back to 0). When nil, uniform Viscosity is used.
+	ViscosityField func(p [3]float32) float32
+	// SurfaceTension is the continuum surface tension coefficient (gamma/rho in m^3/s^2); zero disables surface tension.
+	SurfaceTension float32
+	// Vorticity is the vorticity confinement strength on fluid faces; zero disables vorticity confinement.
+	Vorticity float32
 	// PICBlend in [0, 1] mixes the grid velocity into particle velocities each step: 0 is pure FLIP (lively, noisier), 1 is pure PIC (damped).
 	PICBlend float32
 	// ParticlesPerAxis is the number of particles seeded per cell along each axis; zero defaults to DefaultParticlesPerAxis.
@@ -64,7 +74,11 @@ type LiquidConfig struct {
 	PressureIterations int
 	// MaxParticles caps the particle count; sources stop emitting at the cap. Zero defaults to the grid's cell count times ParticlesPerAxis^3, within MaxLiquidParticles.
 	MaxParticles int
-	// Obstacles are static solids, sampled once on the grid nodes by NewLiquidDomain, which rejects an obstacle that passes through a cell without covering any of its nodes. The six domain walls are always solid.
+	// Boundaries selects BoundaryClosed (the zero value, default) or BoundaryOpen independently for each of the six outer faces indexed by FaceMinX..FaceMaxZ. Open faces enforce atmospheric (zero-Dirichlet) pressure and drain particles that exit them.
+	Boundaries [6]Boundary
+	// Whitewater optionally configures secondary foam, spray, and bubble emission and advection.
+	Whitewater WhitewaterConfig
+	// Obstacles are static solids, sampled once on the grid nodes by NewLiquidDomain, which rejects an obstacle that passes through a cell without covering any of its nodes. Additional moving solids can be updated per step via SetDynamicObstacles.
 	Obstacles []Obstacle
 	// Workers controls deterministic parallel CPU execution (3-color Z-slice P2G bucketed scatter,
 	// parallel grid forces/pressure/extrapolation, parallel G2P/advection, and parallel SurfaceSDF).
@@ -96,6 +110,22 @@ func (cfg LiquidConfig) Validate() (LiquidConfig, error) {
 	if !isFinite32(out.Viscosity) || out.Viscosity < 0 {
 		return LiquidConfig{}, fmt.Errorf("%w: viscosity %v must be finite and non-negative", ErrInvalidConfig, out.Viscosity)
 	}
+	if !isFinite32(out.SurfaceTension) || out.SurfaceTension < 0 {
+		return LiquidConfig{}, fmt.Errorf("%w: surfaceTension %v must be finite and non-negative", ErrInvalidConfig, out.SurfaceTension)
+	}
+	if !isFinite32(out.Vorticity) || out.Vorticity < 0 {
+		return LiquidConfig{}, fmt.Errorf("%w: vorticity %v must be finite and non-negative", ErrInvalidConfig, out.Vorticity)
+	}
+	for f, b := range out.Boundaries {
+		if b > BoundaryOpen {
+			return LiquidConfig{}, fmt.Errorf("%w: boundaries[%d] %d is invalid", ErrInvalidConfig, f, b)
+		}
+	}
+	ww, err := out.Whitewater.validate()
+	if err != nil {
+		return LiquidConfig{}, err
+	}
+	out.Whitewater = ww
 	if !(out.PICBlend >= 0 && out.PICBlend <= 1) {
 		return LiquidConfig{}, fmt.Errorf("%w: picBlend %v must be in [0, 1]", ErrInvalidConfig, out.PICBlend)
 	}
@@ -166,11 +196,12 @@ func (s LiquidSource) contains(p [3]float32) bool {
 	return float32(float32(q[0]*q[0])+float32(q[1]*q[1]))+float32(q[2]*q[2]) <= 1
 }
 
-// LiquidSnapshot is a deep copy of a LiquidDomain's particles at a specific step.
+// LiquidSnapshot is a deep copy of a LiquidDomain's particles and secondary whitewater at a specific step.
 type LiquidSnapshot struct {
 	Step       int
 	Positions  [][3]float32
 	Velocities [][3]float32
+	Whitewater []WhitewaterParticle
 }
 
 // LiquidDomain is a deterministic fixed-step FLIP liquid: particles carry the liquid and its velocity, and a MAC grid with a free surface, static obstacles, and closed walls enforces incompressibility. Setting Workers > 1 runs deterministic parallel Z-slice bucketed P2G, grid, G2P, advection, and SurfaceSDF passes with bit-identical results regardless of Workers or GOMAXPROCS.
@@ -192,15 +223,30 @@ type LiquidDomain struct {
 	pos [][3]float32
 	vel [][3]float32
 
-	// solidPhi holds the obstacle signed distance at the (nx+1)*(ny+1)*(nz+1) grid nodes.
-	solidPhi  []float32
-	cellSolid []bool
-	liquid    []bool
-	count     []int32
-	weight    []float32
+	// solidPhi holds the combined (static + dynamic) obstacle signed distance at the (nx+1)*(ny+1)*(nz+1) grid nodes.
+	staticSolidPhi   []float32
+	solidPhi         []float32
+	dynObstacles     []Obstacle
+	hasDynamicSolids bool
+	hasOpenBoundary  bool
+	cellSolid        []bool
+	liquid           []bool
+	count            []int32
+	weight           []float32
 
 	// face holds the three MAC face grids: X faces (nx+1)*ny*nz, Y faces nx*(ny+1)*nz, Z faces nx*ny*(nz+1).
 	face [3]faceGrid
+
+	// Optional buffers for vorticity confinement, surface tension, and secondary whitewater.
+	vortX, vortY, vortZ, vortMag []float32
+	vortFX, vortFY, vortFZ       []float32
+	surfPhi                      []float32
+	surfNX, surfNY, surfNZ       []float32
+	surfCurv                     []float32
+	whitewater                   []WhitewaterParticle
+	exited                       []bool
+	wwExited                     []bool
+	wwSubStep                    uint64
 
 	pressure []float64
 	rhs      []float64
@@ -223,27 +269,29 @@ type LiquidDomain struct {
 }
 
 type faceGrid struct {
-	dims  [3]int
-	vel   []float32
-	saved []float32
-	w     []float32
-	tmp   []float32
-	valid []bool
-	next  []bool
-	solid []bool
+	dims     [3]int
+	vel      []float32
+	saved    []float32
+	w        []float32
+	tmp      []float32
+	valid    []bool
+	next     []bool
+	solid    []bool
+	solidVel []float32
 }
 
 func newFaceGrid(nx, ny, nz int) faceGrid {
 	n := nx * ny * nz
 	return faceGrid{
-		dims:  [3]int{nx, ny, nz},
-		vel:   make([]float32, n),
-		saved: make([]float32, n),
-		w:     make([]float32, n),
-		tmp:   make([]float32, n),
-		valid: make([]bool, n),
-		next:  make([]bool, n),
-		solid: make([]bool, n),
+		dims:     [3]int{nx, ny, nz},
+		vel:      make([]float32, n),
+		saved:    make([]float32, n),
+		w:        make([]float32, n),
+		tmp:      make([]float32, n),
+		valid:    make([]bool, n),
+		next:     make([]bool, n),
+		solid:    make([]bool, n),
+		solidVel: make([]float32, n),
 	}
 }
 
@@ -266,6 +314,14 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 	d.minH = min(d.h[0], d.h[1], d.h[2])
 	d.subDt = 1 / float32(norm.StepRate*float32(norm.Substeps))
 
+	for _, b := range norm.Boundaries {
+		if b == BoundaryOpen {
+			d.hasOpenBoundary = true
+			break
+		}
+	}
+
+	d.staticSolidPhi = make([]float32, (nx+1)*(ny+1)*(nz+1))
 	d.solidPhi = make([]float32, (nx+1)*(ny+1)*(nz+1))
 	for k := 0; k <= nz; k++ {
 		for j := 0; j <= ny; j++ {
@@ -279,7 +335,9 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 				if err != nil {
 					return nil, err
 				}
-				d.solidPhi[i+(nx+1)*(j+(ny+1)*k)] = phi
+				idx := i + (nx+1)*(j+(ny+1)*k)
+				d.staticSolidPhi[idx] = phi
+				d.solidPhi[idx] = phi
 			}
 		}
 	}
@@ -301,24 +359,24 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 	d.face[0] = newFaceGrid(nx+1, ny, nz)
 	d.face[1] = newFaceGrid(nx, ny+1, nz)
 	d.face[2] = newFaceGrid(nx, ny, nz+1)
-	for a := range 3 {
-		f := &d.face[a]
-		for k := range f.dims[2] {
-			for j := range f.dims[1] {
-				for i := range f.dims[0] {
-					c := [3]int{i, j, k}
-					hi := c[a]
-					// A face is solid on a domain wall or next to a solid cell.
-					solid := hi == 0 || hi == dims[a]
-					if !solid {
-						lo := c
-						lo[a]--
-						solid = d.cellSolid[d.cellIdx(lo[0], lo[1], lo[2])] || d.cellSolid[d.cellIdx(c[0], c[1], c[2])]
-					}
-					f.solid[f.idx(i, j, k)] = solid
-				}
-			}
-		}
+	d.rebuildFaceSolids(nil)
+	if norm.Vorticity > 0 || norm.Whitewater.Enabled {
+		d.vortX = make([]float32, d.n)
+		d.vortY = make([]float32, d.n)
+		d.vortZ = make([]float32, d.n)
+		d.vortMag = make([]float32, d.n)
+	}
+	if norm.Vorticity > 0 {
+		d.vortFX = make([]float32, d.n)
+		d.vortFY = make([]float32, d.n)
+		d.vortFZ = make([]float32, d.n)
+	}
+	if norm.SurfaceTension > 0 {
+		d.surfPhi = make([]float32, d.n)
+		d.surfNX = make([]float32, d.n)
+		d.surfNY = make([]float32, d.n)
+		d.surfNZ = make([]float32, d.n)
+		d.surfCurv = make([]float32, d.n)
 	}
 	d.pressure = make([]float64, d.n)
 	d.rhs = make([]float64, d.n)
@@ -401,19 +459,26 @@ func (d *LiquidDomain) ObstacleDistance(p [3]float32) float32 {
 	return d.nodePhi(g[0], g[1], g[2])
 }
 
-// Reset removes every particle and resets StepCount to zero.
+// Reset removes every particle and secondary whitewater particle and resets StepCount to zero.
 func (d *LiquidDomain) Reset() {
 	d.pos = d.pos[:0]
 	d.vel = d.vel[:0]
+	d.whitewater = d.whitewater[:0]
+	d.wwSubStep = 0
 	d.stepCount = 0
 }
 
-// Snapshot returns a deep copy of d's particles and step count.
+// Snapshot returns a deep copy of d's particles, secondary whitewater, and step count.
 func (d *LiquidDomain) Snapshot() LiquidSnapshot {
+	var ww []WhitewaterParticle
+	if len(d.whitewater) > 0 {
+		ww = append([]WhitewaterParticle(nil), d.whitewater...)
+	}
 	return LiquidSnapshot{
 		Step:       d.stepCount,
 		Positions:  append([][3]float32(nil), d.pos...),
 		Velocities: append([][3]float32(nil), d.vel...),
+		Whitewater: ww,
 	}
 }
 
@@ -422,13 +487,17 @@ func (d *LiquidDomain) Restore(s LiquidSnapshot) bool {
 	if s.Step < 0 || len(s.Positions) != len(s.Velocities) || len(s.Positions) > d.cfg.MaxParticles {
 		return false
 	}
+	if d.cfg.Whitewater.Enabled && len(s.Whitewater) > d.cfg.Whitewater.MaxParticles {
+		return false
+	}
 	d.pos = append(d.pos[:0], s.Positions...)
 	d.vel = append(d.vel[:0], s.Velocities...)
+	d.whitewater = append(d.whitewater[:0], s.Whitewater...)
 	d.stepCount = s.Step
 	return true
 }
 
-// Hash computes a deterministic 64-bit FNV-1a digest of the grid dimensions, step count, and particle positions and velocities.
+// Hash computes a deterministic 64-bit FNV-1a digest of the grid dimensions, step count, and particle positions and velocities (plus secondary whitewater when enabled).
 func (d *LiquidDomain) Hash() uint64 {
 	h := detmath.NewHasher()
 	h.WriteString("fluid3d.LiquidDomain.v1")
@@ -441,6 +510,19 @@ func (d *LiquidDomain) Hash() uint64 {
 		for a := range 3 {
 			h.WriteFloat32(d.pos[i][a])
 			h.WriteFloat32(d.vel[i][a])
+		}
+	}
+	if d.cfg.Whitewater.Enabled {
+		h.WriteInt(len(d.whitewater))
+		for i := range d.whitewater {
+			w := d.whitewater[i]
+			for a := range 3 {
+				h.WriteFloat32(w.Pos[a])
+				h.WriteFloat32(w.Vel[a])
+			}
+			h.WriteFloat32(w.Age)
+			h.WriteFloat32(w.MaxAge)
+			h.WriteInt(int(w.Kind))
 		}
 	}
 	return h.Sum64()

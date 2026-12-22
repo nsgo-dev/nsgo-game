@@ -431,6 +431,7 @@ func (r *sceneResolver) expandObject(o *ObjectDoc, objPath []string, conns *[]Co
 			return true
 		})
 		prefixSmokeDomainRefs(kids, o.ID, instIDs)
+		prefixLiquidDomainRefs(kids, o.ID, instIDs)
 		prefixCameraFocusRefs(kids, o.ID, instIDs)
 		WalkObjects(kids, func(c, _ *ObjectDoc) bool {
 			if c.Skin != nil {
@@ -767,6 +768,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	if ov.SmokeDomain != nil {
 		o.SmokeDomain = ov.SmokeDomain.Clone()
 	}
+	if ov.LiquidDomain != nil {
+		o.LiquidDomain = ov.LiquidDomain.Clone()
+	}
 	if ov.CSG != nil {
 		o.CSG = cloneScene3D(ov.CSG)
 	}
@@ -1047,6 +1051,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.LightProbeGrid = o.LightProbeGrid.Clone()
 	out.FogVolume = o.FogVolume.Clone()
 	out.SmokeDomain = o.SmokeDomain.Clone()
+	out.LiquidDomain = o.LiquidDomain.Clone()
 	out.CSG = cloneScene3D(o.CSG)
 	out.Skin = o.Skin.Clone()
 	out.Sound = o.Sound.Clone()
@@ -1135,6 +1140,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.LightProbeGrid = ov.LightProbeGrid.Clone()
 		c.FogVolume = ov.FogVolume.Clone()
 		c.SmokeDomain = ov.SmokeDomain.Clone()
+		c.LiquidDomain = ov.LiquidDomain.Clone()
 		c.CSG = cloneScene3D(ov.CSG)
 		c.Skin = ov.Skin.Clone()
 		c.Sound = ov.Sound.Clone()
