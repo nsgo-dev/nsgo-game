@@ -29,8 +29,10 @@ type RenderTextureDesc struct {
 	ColorFormat gpu.TextureFormat
 	// ColorAttachments optionally configures one or more color attachments for Multiple Render Targets (MRT), each with its own format, label, and optional sampler. Leave empty to allocate a single color attachment configured by ColorFormat. Cannot be combined with a non-zero ColorFormat.
 	ColorAttachments []RenderAttachmentDesc
-	// DepthFormat optionally allocates a matching depth (or depth/stencil) attachment for 3D depth testing, such as [gpu.FormatDepth24Plus]. Leave zero ([gpu.FormatUndefined]) for a color-only render texture.
+	// DepthFormat optionally allocates a matching depth (or depth/stencil) attachment for 3D depth testing, such as [gpu.FormatDepth24Plus] or [gpu.FormatDepth32Float]. Leave zero ([gpu.FormatUndefined]) for a color-only render texture (or to default to [gpu.FormatDepth32Float] when DepthOnly is true).
 	DepthFormat gpu.TextureFormat
+	// DepthOnly allocates only the depth attachment (no color attachments) with sampleable usage ([gpu.TextureRenderAttachment] | [gpu.TextureSampled] | [gpu.TextureCopySrc]) for shadow maps, depth prepasses, or custom depth-sampling shaders. When true, ColorFormat must be [gpu.FormatUndefined], ColorAttachments must be empty, SampleCount must be 0 or 1, MipLevels must be 0 or 1 (with GenerateMipmaps false), and Layers must be 0 or 1; if DepthFormat is [gpu.FormatUndefined], it defaults to [gpu.FormatDepth32Float].
+	DepthOnly bool
 	// SampleCount sets MSAA sample count: 0 or 1 for single-sampled, or 4 for 4x MSAA with an automatic single-sampled resolve texture exposed via [RenderTexture.Texture] and [RenderTexture.GPUTexture].
 	SampleCount int
 	// MipLevels sets the number of mipmap levels allocated for the sampleable color texture. Zero defaults to 1 (or the full chain [gpu.MaxMipLevels](Width, Height) when GenerateMipmaps is true). Values exceeding [gpu.MaxMipLevels](Width, Height) are rejected.
@@ -45,10 +47,40 @@ type RenderTextureDesc struct {
 	Retained bool
 }
 
-// Validate checks that d specifies positive dimensions, valid color attachment format(s), an optional depth/stencil format, a supported MSAA sample count (0, 1, or 4), valid mipmap level count, valid array layer configuration, and optional sampler options. Every error wraps [ErrInvalidRenderTexture].
+// Validate checks that d specifies positive dimensions, valid color attachment format(s) (or a valid depth-only configuration when DepthOnly is true), an optional depth/stencil format, a supported MSAA sample count (0, 1, or 4), valid mipmap level count, valid array layer configuration, and optional sampler options. Every error wraps [ErrInvalidRenderTexture].
 func (d RenderTextureDesc) Validate() error {
 	if d.Width == 0 || d.Height == 0 {
 		return fmt.Errorf("%w: dimensions %dx%d must be positive", ErrInvalidRenderTexture, d.Width, d.Height)
+	}
+	if d.DepthOnly {
+		if d.ColorFormat != gpu.FormatUndefined {
+			return fmt.Errorf("%w: DepthOnly cannot be combined with ColorFormat %s", ErrInvalidRenderTexture, d.ColorFormat)
+		}
+		if len(d.ColorAttachments) > 0 {
+			return fmt.Errorf("%w: DepthOnly cannot be combined with ColorAttachments", ErrInvalidRenderTexture)
+		}
+		depthFmt := d.effectiveDepthFormat()
+		if !depthFmt.IsDepth() {
+			return fmt.Errorf("%w: DepthOnly depth format %s must carry a depth aspect", ErrInvalidRenderTexture, depthFmt)
+		}
+		if d.SampleCount < 0 || (d.SampleCount > 1 && d.SampleCount != 4) {
+			return fmt.Errorf("%w: sample count %d must be 0, 1, or 4", ErrInvalidRenderTexture, d.SampleCount)
+		}
+		if d.effectiveSampleCount() > 1 {
+			return fmt.Errorf("%w: DepthOnly render texture requires SampleCount 1 (multisampled depth cannot resolve for sampling)", ErrInvalidRenderTexture)
+		}
+		if d.MipLevels > 1 || d.GenerateMipmaps {
+			return fmt.Errorf("%w: DepthOnly render texture does not support mipmaps", ErrInvalidRenderTexture)
+		}
+		if d.Layers > 1 {
+			return fmt.Errorf("%w: DepthOnly render texture does not support multiple array layers (%d)", ErrInvalidRenderTexture, d.Layers)
+		}
+		if d.Sampler != nil {
+			if err := d.Sampler.Validate(); err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidRenderTexture, err)
+			}
+		}
+		return nil
 	}
 	if len(d.ColorAttachments) > 0 {
 		if d.ColorFormat != gpu.FormatUndefined {
@@ -96,10 +128,20 @@ func (d RenderTextureDesc) Validate() error {
 }
 
 func (d RenderTextureDesc) effectiveColorFormat() gpu.TextureFormat {
+	if d.DepthOnly {
+		return gpu.FormatUndefined
+	}
 	if d.ColorFormat == gpu.FormatUndefined {
 		return gpu.FormatRGBA8Unorm
 	}
 	return d.ColorFormat
+}
+
+func (d RenderTextureDesc) effectiveDepthFormat() gpu.TextureFormat {
+	if d.DepthOnly && d.DepthFormat == gpu.FormatUndefined {
+		return gpu.FormatDepth32Float
+	}
+	return d.DepthFormat
 }
 
 func (d RenderTextureDesc) effectiveSampleCount() int {
@@ -142,6 +184,8 @@ type RenderTexture struct {
 	specs          []renderTextureAttachmentSpec
 	attachments    []renderTextureAttachment
 	depth          *gpu.Texture
+	depthGPUTex    *GPUTexture
+	depthOnly      bool
 	label          string
 	width          uint32
 	height         uint32
@@ -156,6 +200,7 @@ type RenderTexture struct {
 	hasSamplerOpts bool
 	samplerOpts    SamplerOptions
 	sampler        *GPUSampler
+	depthSampler   *GPUSampler
 	attSamplers    []*GPUSampler
 	generation     uint64
 	depthTrackID   uint64
@@ -307,15 +352,23 @@ func NewRenderTexture(cx *core.Scope, dev *gpu.Device, desc RenderTextureDesc) (
 			return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: color attachment %d format %s is not supported on this device", i, spec.format)}
 		}
 	}
-	if desc.DepthFormat != gpu.FormatUndefined && !dev.SupportsFormat(desc.DepthFormat) {
-		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: depth format %s is not supported on this device", desc.DepthFormat)}
+	depthFmt := desc.effectiveDepthFormat()
+	if depthFmt != gpu.FormatUndefined && !dev.SupportsFormat(depthFmt) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: depth format %s is not supported on this device", depthFmt)}
 	}
 	mipLevels := desc.effectiveMipLevels()
+	if desc.DepthOnly {
+		mipLevels = 1
+	}
 	owner := ownedChildScope(cx)
-	target, attachments, depthTex, depthID, err := allocateRenderTextureSet(owner, dev, label, desc.Width, desc.Height, mipLevels, layers, specs, desc.DepthFormat, samples, desc.Retained)
+	target, attachments, depthTex, depthID, err := allocateRenderTextureSet(owner, dev, label, desc.Width, desc.Height, mipLevels, layers, specs, depthFmt, samples, desc.Retained)
 	if err != nil {
 		disposeScope(owner)
 		return nil, err
+	}
+	var colorFmt gpu.TextureFormat
+	if len(specs) > 0 {
+		colorFmt = specs[0].format
 	}
 	rt := &RenderTexture{
 		cx:            cx,
@@ -324,11 +377,12 @@ func NewRenderTexture(cx *core.Scope, dev *gpu.Device, desc RenderTextureDesc) (
 		specs:         specs,
 		attachments:   attachments,
 		depth:         depthTex,
+		depthOnly:     desc.DepthOnly,
 		label:         label,
 		width:         desc.Width,
 		height:        desc.Height,
-		colorFormat:   specs[0].format,
-		depthFormat:   desc.DepthFormat,
+		colorFormat:   colorFmt,
+		depthFormat:   depthFmt,
 		sampleCount:   samples,
 		mipLevels:     mipLevels,
 		requestedMips: desc.MipLevels,
@@ -415,12 +469,96 @@ func (rt *RenderTexture) ColorTexture() *gpu.Texture {
 	return rt.target.Color
 }
 
+// DepthOnly reports whether rt was allocated as a depth-only render target without color attachments.
+func (rt *RenderTexture) DepthOnly() bool {
+	return rt != nil && rt.depthOnly
+}
+
 // DepthTexture returns the optional depth/stencil attachment [*gpu.Texture], or nil when created without a depth format or for a nil receiver.
 func (rt *RenderTexture) DepthTexture() *gpu.Texture {
-	if rt == nil || rt.target == nil {
+	if rt == nil || rt.closed {
+		return nil
+	}
+	if rt.depth != nil {
+		return rt.depth
+	}
+	if rt.target == nil {
 		return nil
 	}
 	return rt.target.Depth
+}
+
+// DepthGPUTexture returns a non-owning [*GPUTexture] view of rt's single-sampled depth attachment so it can be passed directly to [CustomMaterial.SetDepthTexture] or [BindDepthTexture].
+//
+// Returns nil when rt is nil/closed, has no depth attachment, or is multisampled (SampleCount > 1). The returned handle is borrowed from rt; calling [GPUTexture.Close] detaches the shared wrapper without closing the underlying GPU depth texture, and a subsequent call to DepthGPUTexture re-wraps the live texture. After a [RenderTexture.Resize] that returns resized == true, re-fetch DepthGPUTexture and rebind any material or bind group referencing the previous handle.
+func (rt *RenderTexture) DepthGPUTexture() *GPUTexture {
+	if rt == nil || rt.closed || rt.depth == nil || rt.sampleCount > 1 {
+		return nil
+	}
+	if !rt.depthFormat.IsDepth() || rt.depth.Desc().Usage&gpu.TextureSampled == 0 {
+		return nil
+	}
+	if rt.depthGPUTex == nil || rt.depthGPUTex.tex == nil {
+		lbl := rt.depth.Desc().Label
+		if lbl == "" {
+			lbl = rt.label + ".depth"
+		}
+		rt.depthGPUTex = wrapSampleGPUTexture(rt.depth, lbl, rt.width, rt.height, 1, 1, rt.depthFormat)
+	}
+	return rt.depthGPUTex
+}
+
+// DepthSamplerOptions returns the default non-filtering [SamplerOptions] ([SamplerNearestClamp]) for sampling rt's depth attachment as a regular texture_depth_2d without hardware comparison (WebGPU and Metal require non-filtering samplers for non-comparison depth texture reads).
+func (rt *RenderTexture) DepthSamplerOptions() SamplerOptions {
+	opts := SamplerNearestClamp()
+	if rt == nil {
+		return opts
+	}
+	if rt.depthOnly && rt.hasSamplerOpts {
+		opts = rt.samplerOpts
+		if opts.Label == "" {
+			opts.Label = rt.label + ".depth.sampler"
+		}
+		if rt.retained {
+			opts.Retained = true
+		}
+		return opts
+	}
+	opts.Label = rt.label + ".depth.sampler"
+	opts.Retained = rt.retained
+	return opts
+}
+
+// DepthSampler returns a lazily created [*GPUSampler] configured with [RenderTexture.DepthSamplerOptions] (nearest clamp-to-edge by default) for sampling rt's depth attachment. The sampler is owned by rt and released by [RenderTexture.Close].
+func (rt *RenderTexture) DepthSampler(dev *gpu.Device) (*GPUSampler, error) {
+	if rt == nil || !rt.Valid() {
+		return nil, fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
+	}
+	if rt.depth == nil {
+		return nil, fmt.Errorf("%w: render texture has no depth attachment", ErrInvalidRenderTexture)
+	}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if rt.depthSampler != nil && rt.depthSampler.Valid() {
+		return rt.depthSampler, nil
+	}
+	if rt.depthSampler != nil {
+		_ = rt.depthSampler.Close()
+		rt.depthSampler = nil
+	}
+	var (
+		samp *GPUSampler
+		err  error
+	)
+	runInScope(rt.cx, func() {
+		samp, err = NewGPUSampler(rt.cx, dev, rt.DepthSamplerOptions())
+	})
+	if err != nil {
+		return nil, err
+	}
+	rt.depthSampler = samp
+	return samp, nil
 }
 
 // GPUTexture returns a [*GPUTexture] view of rt's sampleable color output so it can be passed directly to [BindTexture] or any material texture slot.
@@ -517,6 +655,9 @@ func (rt *RenderTexture) SamplerOptions() SamplerOptions {
 		}
 		return opts
 	}
+	if rt.depthOnly {
+		return rt.DepthSamplerOptions()
+	}
 	opts := defaultSamplerForFormat(rt.colorFormat)
 	opts.Label = rt.label + ".sampler"
 	opts.Retained = rt.retained
@@ -575,10 +716,16 @@ func (rt *RenderTexture) ByteSize() uint64 {
 
 // Valid reports whether rt is open and all of its underlying GPU attachments belong to a live device.
 func (rt *RenderTexture) Valid() bool {
-	if rt == nil || rt.closed || len(rt.attachments) == 0 {
+	if rt == nil || rt.closed {
 		return false
 	}
 	if rt.cx != nil && rt.cx.Disposed() {
+		return false
+	}
+	if rt.depthOnly {
+		return rt.depth != nil && rt.depth.Valid()
+	}
+	if len(rt.attachments) == 0 {
 		return false
 	}
 	for _, att := range rt.attachments {
@@ -615,6 +762,9 @@ func (rt *RenderTexture) Resize(dev *gpu.Device, width, height uint32) (bool, er
 		return false, nil
 	}
 	nextMips := effectiveRenderTextureMipLevels(width, height, rt.requestedMips, rt.autoMips)
+	if rt.depthOnly {
+		nextMips = 1
+	}
 	nextOwner := ownedChildScope(rt.cx)
 	nextTarget, nextAttachments, nextDepth, nextDepthID, err := allocateRenderTextureSet(nextOwner, dev, rt.label, width, height, nextMips, rt.layers, rt.specs, rt.depthFormat, rt.sampleCount, rt.retained)
 	if err != nil {
@@ -632,6 +782,7 @@ func (rt *RenderTexture) Resize(dev *gpu.Device, width, height uint32) (bool, er
 	rt.target = nextTarget
 	rt.attachments = nextAttachments
 	rt.depth = nextDepth
+	rt.depthGPUTex = nil
 	rt.depthTrackID = nextDepthID
 	rt.width = width
 	rt.height = height
@@ -785,6 +936,10 @@ func (rt *RenderTexture) Close() error {
 		record(rt.sampler.Close())
 		rt.sampler = nil
 	}
+	if rt.depthSampler != nil {
+		record(rt.depthSampler.Close())
+		rt.depthSampler = nil
+	}
 	for i, s := range rt.attSamplers {
 		if s != nil {
 			record(s.Close())
@@ -803,6 +958,7 @@ func (rt *RenderTexture) Close() error {
 	rt.target = nil
 	rt.attachments = nil
 	rt.depth = nil
+	rt.depthGPUTex = nil
 	rt.depthTrackID = 0
 	record(closeRenderTextureSet(&active))
 	return first

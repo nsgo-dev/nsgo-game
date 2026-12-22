@@ -1,0 +1,5 @@
+### Added
+
+- `pkg/render3d`: add first-class `GPUTexture3D` (`UploadTexture3D`, `UpdateBox`, 3D mip chain support, `WrapGPUTexture3D`), `GPUTexture2DArray` (`UploadTexture2DArray`, `UpdateLayer`, `UpdateLayerRect`, `WrapGPUTexture2DArray`), and `Uploader.QueueRawTexture` streaming for `gpu.Dim3D` slices (`OriginZ`/`Depth`/`RowsPerImage`) and `gpu.Dim2DArray` layers with accurate `Resources()` tracking (#4274).
+- `pkg/render3d`: add depth-only `RenderTexture` support (`RenderTextureDesc.DepthOnly`), borrowed sampleable depth handles (`RenderTexture.DepthGPUTexture`, `RenderTexture.DepthSampler`, `BindDepthTexture`, `DepthTextureBindingLayout`), and comparison sampler support in `SamplerOptions.Compare` / `SamplerDepthCompare` (#4274).
+- `pkg/render3d`: extend `CustomMaterial` with `ParamTexture3D`, `ParamTexture2DArray`, `ParamTextureCube`, and `ParamDepthTexture` (regular nearest and `sampler_comparison` modes), typed setters, `ApplyMap` support, and automatic 1x1(x1/x6) fallback textures (#4274).

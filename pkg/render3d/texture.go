@@ -923,9 +923,9 @@ func (t *GPUTexture) Close() error {
 	return first
 }
 
-// SamplerOptions configures texture filtering and coordinate wrapping for [NewGPUSampler].
+// SamplerOptions configures texture filtering, coordinate wrapping, and optional depth comparison for [NewGPUSampler].
 //
-// Its zero value uses nearest filtering and clamp-to-edge wrapping (matching [gpu.SamplerDesc]). Use [SamplerLinearRepeat], [SamplerLinearClamp], [SamplerLinearMirror], [SamplerNearestRepeat] or [SamplerNearestClamp] for common presets.
+// Its zero value uses nearest filtering and clamp-to-edge wrapping (matching [gpu.SamplerDesc]). Use [SamplerLinearRepeat], [SamplerLinearClamp], [SamplerLinearMirror], [SamplerNearestRepeat], [SamplerNearestClamp], or [SamplerDepthCompare] for common presets.
 type SamplerOptions struct {
 	Label         string
 	MinFilter     gpu.FilterMode
@@ -935,8 +935,9 @@ type SamplerOptions struct {
 	AddressV      gpu.AddressMode
 	AddressW      gpu.AddressMode
 	MinLOD        float32
-	MaxLOD        float32 // 0 defaults to 32 (unbounded)
-	MaxAnisotropy uint16  // 0 or 1 disables anisotropic filtering; >1 requires linear min, mag and mipmap filters (WebGPU rule)
+	MaxLOD        float32         // 0 defaults to 32 (unbounded)
+	Compare       gpu.CompareFunc // optional comparison function for sampler_comparison; CompareUndefined (0) creates a regular sampler
+	MaxAnisotropy uint16          // 0 or 1 disables anisotropic filtering; >1 requires linear min, mag and mipmap filters (WebGPU rule)
 	Retained      bool
 }
 
@@ -988,7 +989,7 @@ func SamplerNearestRepeat() SamplerOptions {
 	}
 }
 
-// SamplerNearestClamp returns nearest-neighbor filtering with clamp-to-edge wrapping, suited to crisp pixel-art sprites and lookup tables.
+// SamplerNearestClamp returns nearest-neighbor filtering with clamp-to-edge wrapping, suited to crisp pixel-art sprites, lookup tables, and non-comparison depth texture reads.
 func SamplerNearestClamp() SamplerOptions {
 	return SamplerOptions{
 		MinFilter:    gpu.FilterNearest,
@@ -997,6 +998,22 @@ func SamplerNearestClamp() SamplerOptions {
 		AddressU:     gpu.AddressClampToEdge,
 		AddressV:     gpu.AddressClampToEdge,
 		AddressW:     gpu.AddressClampToEdge,
+	}
+}
+
+// SamplerDepthCompare returns a clamp-to-edge comparison sampler suited to hardware PCF sampling of [gpu.FormatDepth32Float] / [gpu.FormatDepth24Plus] shadow maps via textureSampleCompare / textureSampleCompareLevel. Zero compare defaults to [gpu.CompareLessEqual].
+func SamplerDepthCompare(compare gpu.CompareFunc) SamplerOptions {
+	if compare == gpu.CompareUndefined {
+		compare = gpu.CompareLessEqual
+	}
+	return SamplerOptions{
+		MinFilter:    gpu.FilterLinear,
+		MagFilter:    gpu.FilterLinear,
+		MipmapFilter: gpu.FilterNearest,
+		AddressU:     gpu.AddressClampToEdge,
+		AddressV:     gpu.AddressClampToEdge,
+		AddressW:     gpu.AddressClampToEdge,
+		Compare:      compare,
 	}
 }
 
@@ -1033,6 +1050,9 @@ func (o SamplerOptions) Validate() error {
 	if maxLOD < o.MinLOD {
 		return fmt.Errorf("%w: MaxLOD (%g) must be >= MinLOD (%g)", ErrInvalidSampler, maxLOD, o.MinLOD)
 	}
+	if !validCompareFunc(o.Compare) {
+		return fmt.Errorf("%w: invalid compare function %d", ErrInvalidSampler, o.Compare)
+	}
 	if o.MaxAnisotropy > 1 {
 		if o.MinFilter != gpu.FilterLinear || o.MagFilter != gpu.FilterLinear || o.MipmapFilter != gpu.FilterLinear {
 			return fmt.Errorf("%w: MaxAnisotropy %d requires linear min, mag and mipmap filters", ErrInvalidSampler, o.MaxAnisotropy)
@@ -1061,6 +1081,7 @@ func (o SamplerOptions) Desc() gpu.SamplerDesc {
 		AddressW:      o.AddressW,
 		MinLOD:        o.MinLOD,
 		MaxLOD:        maxLOD,
+		Compare:       o.Compare,
 		MaxAnisotropy: maxAniso,
 		Retained:      o.Retained,
 	}
@@ -1204,6 +1225,10 @@ func validFilterMode(m gpu.FilterMode) bool {
 
 func validAddressMode(m gpu.AddressMode) bool {
 	return m == gpu.AddressClampToEdge || m == gpu.AddressRepeat || m == gpu.AddressMirrorRepeat
+}
+
+func validCompareFunc(c gpu.CompareFunc) bool {
+	return c >= gpu.CompareUndefined && c <= gpu.CompareAlways
 }
 
 func validateWritable2DTexture(t *GPUTexture) error {
