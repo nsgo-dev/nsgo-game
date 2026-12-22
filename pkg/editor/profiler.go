@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 var (
@@ -33,6 +34,10 @@ type (
 	ProfilerMetric = profiler.Metric
 	// ProfilerProfileSortColumn selects which column orders the sampled CPU/heap function table.
 	ProfilerProfileSortColumn = profiler.ProfileSortColumn
+	// ProfilerMemorySortColumn selects which column orders the per-asset memory table.
+	ProfilerMemorySortColumn = profiler.MemorySortColumn
+	// ProfilerFlameSpanSelection identifies the selected or hovered CPU/GPU span in the Flamegraph tab.
+	ProfilerFlameSpanSelection = profiler.FlameSpanSelection
 	// ProfilerClient invokes a running game's MCP performance tools (game_perf_readout, game_perf_zones, game_perf_reset, game_profile_cpu, game_profile_heap). Implementations must be safe to Close more than once.
 	ProfilerClient = profiler.Client
 	// ProfilerFrame is one chronological sample recorded by the editor's profiler from game_perf_readout and game_perf_zones.
@@ -64,6 +69,8 @@ const (
 	ProfilerMetricGPU = profiler.MetricGPU
 	// ProfilerMetricFrameDebug displays the 3D frame debugger: pass/draw tree, pass target thumbnail, draw-up-to-here scrubber, and GPU resources.
 	ProfilerMetricFrameDebug = profiler.MetricFrameDebug
+	// ProfilerMetricFlamegraph displays the interactive spike-frame CPU/GPU flamegraph.
+	ProfilerMetricFlamegraph = profiler.MetricFlamegraph
 
 	// ProfilerSortFlat orders sampled functions by self/flat time or bytes.
 	ProfilerSortFlat = profiler.ProfileSortFlat
@@ -71,6 +78,15 @@ const (
 	ProfilerSortCum = profiler.ProfileSortCum
 	// ProfilerSortFunction orders sampled functions alphabetically by function name.
 	ProfilerSortFunction = profiler.ProfileSortFunction
+
+	// ProfilerMemorySortBytes orders tracked assets by byte size.
+	ProfilerMemorySortBytes = profiler.MemorySortBytes
+	// ProfilerMemorySortName orders tracked assets alphabetically by name.
+	ProfilerMemorySortName = profiler.MemorySortName
+	// ProfilerMemorySortGroup orders tracked assets alphabetically by group.
+	ProfilerMemorySortGroup = profiler.MemorySortGroup
+	// ProfilerMemorySortKind orders tracked assets by kind.
+	ProfilerMemorySortKind = profiler.MemorySortKind
 )
 
 // ConnectProfilerMCP connects to a running game's MCP server over transport using the official MCP Go SDK.
@@ -139,6 +155,7 @@ func (e *Editor) newProfilerHost() profiler.Host {
 		CPUProfileSeconds: func() float64 { return e.ProfilerCPUSeconds },
 		PollInterval:      func() time.Duration { return e.ProfilerPollInterval },
 		CaptureFrame:      e.captureEditorFrame3D,
+		InputField:        func(cx *core.Scope, in ui.Input) ui.Input { return specInputField(cx, e, in) },
 	}
 }
 
@@ -359,4 +376,44 @@ func (e *Editor) captureEditorFrame3D(ctx context.Context, maxDraws int) (*rende
 // OpenProfilerInPprof launches `go tool pprof -http` on the latest saved profile file on desktop (or calls OnOpenProfilerPprof when set).
 func (e *Editor) OpenProfilerInPprof() error {
 	return e.prof().OpenProfileInPprof()
+}
+
+// SelectProfilerFlameFrame fetches and selects a specific 1-based profiled frame (or latest when frame <= 0) for the Flamegraph tab.
+func (e *Editor) SelectProfilerFlameFrame(ctx context.Context, frame int) (*mcp.PerfFrameSpansResult, error) {
+	return e.prof().SelectFlameFrame(ctx, frame)
+}
+
+// SelectProfilerSpikeFrame selects the slowest recorded frame for the Flamegraph tab.
+func (e *Editor) SelectProfilerSpikeFrame(ctx context.Context) (*mcp.PerfFrameSpansResult, error) {
+	return e.prof().SelectSpikeFlameFrame(ctx)
+}
+
+// SetProfilerFlameSelected selects a specific CPU or GPU span in the Flamegraph tab.
+func (e *Editor) SetProfilerFlameSelected(sel *ProfilerFlameSpanSelection) {
+	e.prof().SetFlameSelected(sel)
+}
+
+// SetProfilerFlameZoomWindow sets the normalized horizontal view window [start, end] within [0, 1] for the Flamegraph tab.
+func (e *Editor) SetProfilerFlameZoomWindow(start, end float64) {
+	e.prof().SetFlameZoomWindow(start, end)
+}
+
+// SetProfilerMemorySort sets the sort column and direction of the per-asset memory table.
+func (e *Editor) SetProfilerMemorySort(col ProfilerMemorySortColumn, desc bool) {
+	e.prof().SetMemorySort(col, desc)
+}
+
+// ToggleProfilerMemorySort toggles the active sort column of the per-asset memory table.
+func (e *Editor) ToggleProfilerMemorySort(col ProfilerMemorySortColumn) {
+	e.prof().ToggleMemorySort(col)
+}
+
+// SetProfilerMemoryKindFilter filters the per-asset memory table by kind ("" for all, "image", "atlas", "audio", "other").
+func (e *Editor) SetProfilerMemoryKindFilter(kind string) {
+	e.prof().SetMemoryKindFilter(kind)
+}
+
+// SetProfilerMemorySearch sets the search query filtering the per-asset memory table.
+func (e *Editor) SetProfilerMemorySearch(query string) {
+	e.prof().SetMemorySearch(query)
 }

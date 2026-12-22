@@ -178,11 +178,18 @@ func TestReleaseBuildIsDisabledZeroCostStub(t *testing.T) {
 	dbg.SetScenes([]gamedebug.SceneSnapshot{{Name: "world"}})
 	dbg.RefreshScenes()
 	dbg.SetAI(gamedebug.BehaviorTreeSnapshot("guard", btIns))
+	dbg.SetAI(gamedebug.BehaviorTreeBlackboardSnapshot("guard", btIns, ai.NewBlackboard()))
 	dbg.SetAI(gamedebug.StateMachineSnapshot("guard", fsm))
+	dbg.SetAIs([]gamedebug.AISnapshot{gamedebug.BehaviorTreeSnapshot("guard", btIns)})
 	dbg.RefreshAI()
-	if got := dbg.AISnapshot(); got.Agent != "" || len(got.Tree) != 0 || got.Machine != nil {
+	if dbg.HasAI() || dbg.HasNet() || len(dbg.AISnapshots()) != 0 || len(gamedebug.BlackboardSnapshot(ai.NewBlackboard())) != 0 {
+		t.Fatal("AI/Net release stubs returned non-empty state")
+	}
+	if got := dbg.AISnapshot(); got.Agent != "" || len(got.Tree) != 0 || got.Machine != nil || len(got.Blackboard) != 0 {
 		t.Fatalf("AISnapshot() in release = %+v, want zero", got)
 	}
+	_ = gamedebug.CloneAISnapshot(gamedebug.AISnapshot{Agent: "x"})
+	_ = gamedebug.CloneNetSnapshot(gamedebug.NetSnapshot{})
 	dbg.ClearAI()
 
 	stats := dbg.Stats()
@@ -258,9 +265,11 @@ func TestReleaseBuildIsDisabledZeroCostStub(t *testing.T) {
 	p.End(tok)
 	p.Scope("render").End()
 	p.RecordCounter("game/enemies", "count", 12)
+	p.RecordGPUPass("shadows", time.Millisecond)
+	p.RecordGPUPassWithDraws("opaque", time.Millisecond, 10)
 	p.EndFrame()
 	p.StopRecording()
-	if p.Recording() || p.RecordedFrames() != 0 || len(p.TopScopes(5)) != 0 {
+	if p.Recording() || p.RecordedFrames() != 0 || len(p.TopScopes(5)) != 0 || len(p.FrameSpanSummaries()) != 0 || p.FrameSpans(0).Frame != 0 || p.SpikeFrameSpans().Frame != 0 {
 		t.Fatal("Profiler recorded data in release build")
 	}
 	p.Reset()
@@ -275,7 +284,7 @@ func TestReleaseBuildIsDisabledZeroCostStub(t *testing.T) {
 	mem.SetBudget("lvl", 10)
 	mem.SetTotalBudget(10)
 	mem.Track("lvl", "a.png", gamedebug.AssetImage, 1000)
-	if mem.GroupBytes("lvl") != 0 || mem.TotalBytes() != 0 || mem.TotalBudget() != 0 || len(mem.Groups()) != 0 {
+	if mem.GroupBytes("lvl") != 0 || mem.TotalBytes() != 0 || mem.TotalBudget() != 0 || len(mem.Groups()) != 0 || len(mem.Assets()) != 0 {
 		t.Fatal("MemoryTracker recorded bytes in release build")
 	}
 	if err := mem.CheckBudget("lvl"); err != nil {

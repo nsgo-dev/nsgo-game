@@ -4134,6 +4134,29 @@ strings:
   profiler.errorPrefix: 错误：{error}
   profiler.exportTrace: 导出追踪
   profiler.exportTraceLabel: 将已记录帧导出为 Chrome/Perfetto 追踪 JSON
+  profiler.flame.canvasLabel: CPU 与 GPU 帧火焰图
+  profiler.flame.cpuTrack: CPU 区间
+  profiler.flame.disconnected: 连接正在运行的游戏或点击运行以查看帧区间火焰图
+  profiler.flame.empty: 尚未记录任何帧区间
+  profiler.flame.gpuTrack: GPU 通道
+  profiler.flame.inspectorCPU: CPU · {name} · {dur} ms（{pct}%）· 自身 {self} ms · 深度 {depth} · @{start} ms
+  profiler.flame.inspectorGPU: GPU · {name} · {dur} ms（{pct}%）· {draws} 次绘制 · @{start} ms
+  profiler.flame.inspectorHint: 悬停或点击任意 CPU 区间或 GPU 通道以查看精确耗时
+  profiler.flame.latestBtn: 最新
+  profiler.flame.latestLabel: 跟随最新采样帧
+  profiler.flame.nextLabel: 下一帧
+  profiler.flame.noGPUPasses: 该帧未记录 GPU 通道区间
+  profiler.flame.prevLabel: 上一帧
+  profiler.flame.spikeBtn: 尖峰帧
+  profiler.flame.spikeLabel: 在火焰图中检查最慢尖峰帧
+  profiler.flame.timelineLabel: 已记录帧时间线选择器
+  profiler.flame.titleEmpty: 火焰图 · 未选择帧
+  profiler.flame.titleFrame: '火焰图 · 第 #{frame} 帧 · {ms} ms · {cpu} CPU / {gpu} GPU'
+  profiler.flame.zeroDuration: 该帧记录耗时为零
+  profiler.flame.zoomInLabel: 放大火焰图
+  profiler.flame.zoomOutLabel: 缩小火焰图
+  profiler.flame.zoomReset: 重置
+  profiler.flame.zoomResetLabel: 重置火焰图缩放
   profiler.frame.capture: 捕获帧
   profiler.frame.captureLabel: 逐通道与逐绘制调用捕获一帧 3D 渲染
   profiler.frame.col.format: 格式
@@ -4191,7 +4214,25 @@ strings:
   profiler.legendMissed: 超时 16.7 ms
   profiler.legendOver: 超过 8.3 ms
   profiler.mainChartLabel: 性能分析器时间序列图表
+  profiler.memory.assetsTitle: 资源 · {count}
+  profiler.memory.col.group: 分组
+  profiler.memory.col.kind: 类型
+  profiler.memory.col.name: 资源
+  profiler.memory.col.size: 大小
+  profiler.memory.disconnected: 连接正在运行的游戏或点击运行以查看资源内存
+  profiler.memory.domainSummary: 显存 {vram} · 内存 {ram}
+  profiler.memory.empty: 尚未追踪任何命名资源
+  profiler.memory.filter.all: 全部
+  profiler.memory.filter.atlas: 图集
+  profiler.memory.filter.audio: 音频
+  profiler.memory.filter.image: 图像
+  profiler.memory.filter.other: 其他
+  profiler.memory.noMatch: 没有匹配的资源
+  profiler.memory.searchLabel: 筛选资源
+  profiler.memory.searchPlaceholder: 筛选资源…
+  profiler.memory.sortLabel: 按{column}排序资源
   profiler.metric.allocsGC: 分配与 GC
+  profiler.metric.flamegraph: 火焰图
   profiler.metric.fps: FPS
   profiler.metric.frame: 帧耗时
   profiler.metric.frameDebug: 帧调试
@@ -4413,6 +4454,16 @@ strings:
   region.statusBar: 状态栏
   region.toast: 通知
   region.viewport: 视口
+  remote.ai.agentHeader: 智能体 · {agent}
+  remote.ai.blackboardTitle: 黑板（{count}）
+  remote.ai.disconnected: 连接到运行中的游戏以查看实时 AI 状态。
+  remote.ai.empty: 运行中的游戏未上报行为树或状态机数据。
+  remote.ai.machineHistoryTitle: 状态转换（{count}）
+  remote.ai.machineMeta: 步数 {step} · {ms} ms
+  remote.ai.machinePrev: 上一状态：{state}
+  remote.ai.machineTitle: 状态机
+  remote.ai.treeTitle: 行为树（{count}）
+  remote.ai.unnamedAgent: AI 智能体
   remote.appliedWithoutRestart: 无需重启即生效
   remote.askButton: 画面看起来不对
   remote.askButtonLabel: 暂停并向智能体询问当前帧（{key}）
@@ -4457,6 +4508,20 @@ strings:
   remote.movieRecordLabel: 以固定帧率从运行中的游戏录制确定性视频帧序列
   remote.movieStop: 停止录制
   remote.movieStopLabel: 停止远程视频录制并写入 movie.yaml
+  remote.net.bandwidthLine: 发送 {tx} · 接收 {rx}
+  remote.net.bandwidthTitle: 网络
+  remote.net.channelsTitle: 通道（{count}）
+  remote.net.disconnected: 连接到运行中的游戏以查看实时网络流量。
+  remote.net.empty: 运行中的游戏未上报网络遥测数据。
+  remote.net.inboxLine: 收件箱：可靠 {rel} / 不可靠 {unrel} · 丢弃 {drop} · 拒绝 {refused}
+  remote.net.peerBandwidth: 发送 {tx} · 接收 {rx}
+  remote.net.peerLink: 延迟 {rtt} ms（±{jitter}）· 丢包 {loss}%
+  remote.net.peersEmpty: 暂无已连接对端
+  remote.net.peersTitle: 对端（{count}）
+  remote.net.recentTitle: 最近消息（{count}）
+  remote.net.replicationCounts: 实体 {entities} · 快照 {snaps} · 增量 {deltas} · 延迟 {deferred}
+  remote.net.replicationTitle: 复制同步
+  remote.net.rollbackLine: 回滚 {rollbacks}（深度 {depth}）· 误预测 {mispred} · 不同步 {desyncs}
   remote.pause: 暂停
   remote.pauseLabel: 暂停运行中的游戏（{key}）
   remote.readOnlyTag: 实时 · 只读
@@ -4485,6 +4550,10 @@ strings:
   remote.stepLabel: 单步执行一次固定更新（.）
   remote.stepN: 单步 N 帧
   remote.stepNLabel: 单步执行 N 次固定更新
+  remote.tab.ai: AI
+  remote.tab.entity: 实体
+  remote.tab.network: 网络
+  remote.tabsLabel: 远程检查器标签页
   remote.taken: 已移除
   remote.takenAt: 已移除 @{step}
   remote.timeScaleLabel: 时间缩放

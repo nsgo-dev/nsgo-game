@@ -48,10 +48,14 @@ type Overlay struct {
 	scenesTick    uint64
 	scenes        []SceneSnapshot
 	lastScenes    []SceneSnapshot
+	aiMu          sync.RWMutex
 	aiTick        uint64
 	aiSnap        AISnapshot
 	hasAI         bool
+	aiSnaps       []AISnapshot
+	hasAIs        bool
 	lastAI        AISnapshot
+	netMu         sync.RWMutex
 	netTick       uint64
 	netSnap       NetSnapshot
 	hasNet        bool
@@ -161,10 +165,14 @@ func (o *Overlay) SetVisible(v bool) {
 		o.lastScenes = cloneScenes(o.opts.Scenes())
 	}
 	if v && o.opts.AI != nil && o.aiSig != nil {
+		o.aiMu.Lock()
 		o.lastAI = cloneAISnapshot(o.opts.AI())
+		o.aiMu.Unlock()
 	}
 	if v && o.opts.Net != nil && o.netSig != nil {
+		o.netMu.Lock()
 		copyNetSnapshot(&o.lastNet, o.opts.Net())
+		o.netMu.Unlock()
 	}
 	if v && o.catSig != nil && (o.hasCategories() || o.opts.PickedEntity != nil) {
 		entity := o.currentPickedEntity()
@@ -325,20 +333,32 @@ func (o *Overlay) RecordFrame(total, update, draw time.Duration) {
 	}
 	if o.opts.AI != nil && o.aiSig != nil {
 		snap := o.opts.AI()
-		if !aiSnapshotsEqual(o.lastAI, snap) {
+		o.aiMu.Lock()
+		changed := !aiSnapshotsEqual(o.lastAI, snap)
+		var tick uint64
+		if changed {
 			o.lastAI = cloneAISnapshot(snap)
 			o.aiTick++
-			o.aiSig.Set(o.aiTick)
+			tick = o.aiTick
+		}
+		o.aiMu.Unlock()
+		if changed {
+			o.aiSig.Set(tick)
 		}
 	}
 	if o.opts.Net != nil {
 		snap := o.opts.Net()
-		if !netSnapshotsEqual(o.lastNet, snap) {
+		o.netMu.Lock()
+		changed := !netSnapshotsEqual(o.lastNet, snap)
+		var tick uint64
+		if changed {
 			copyNetSnapshot(&o.lastNet, snap)
 			o.netTick++
-			if o.netSig != nil {
-				o.netSig.Set(o.netTick)
-			}
+			tick = o.netTick
+		}
+		o.netMu.Unlock()
+		if changed && o.netSig != nil {
+			o.netSig.Set(tick)
 		}
 	}
 	if o.catSig != nil && (o.hasCategories() || o.opts.PickedEntity != nil) {

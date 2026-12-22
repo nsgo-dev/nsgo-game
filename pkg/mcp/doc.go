@@ -40,6 +40,10 @@
 //   - game_replay_list: list stored recordings with frame counts, seeds, step rates and metadata.
 //   - game_perf_readout: read live frame timing (FPS, frame/update/draw costs and percentiles), draw statistics, allocations per frame, heap/GC counters, asset memory, and optional frame history or profiler zones matching the debug overlay.
 //   - game_perf_zones: list named profiler timing zones sorted by recent per-frame cost.
+//   - game_perf_frame_spans: inspect one profiled frame's nested CPU timing scopes aligned with GPU render pass spans.
+//   - game_perf_memory_assets: list individual tracked named assets sorted and filtered by group, kind, domain, or byte size.
+//   - game_ai_snapshot: inspect live registered AI Behavior Trees (active path, node statuses, blackboard entries) and State Machines (current state and transition history).
+//   - game_net_snapshot: inspect live network peers (RTT, jitter, packet loss, TX/RX throughput), channels, inbox stats, recent messages, and replication counters.
 //   - game_perf_reset: reset accumulated debug overlay frame timings, pushed draw statistics, profiler zones and GC monitor history.
 //   - game_profile_cpu: record a sampled Go CPU pprof profile for a capped number of seconds, write the raw profile under Config.ProfileDir through os.Root, and return a JSON function summary with flat/cumulative shares and file:line locations.
 //   - game_profile_heap: trigger a GC and capture a Go heap pprof profile (in-use and allocation samples), write the raw profile under Config.ProfileDir through os.Root, and return a JSON function summary with flat/cumulative bytes and file:line locations.

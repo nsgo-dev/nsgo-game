@@ -11,11 +11,25 @@ import (
 // BehaviorTreeSnapshot is a no-op returning the zero AISnapshot in release builds.
 func BehaviorTreeSnapshot(string, *ai.BTInspector) AISnapshot { return AISnapshot{} }
 
+// BlackboardSnapshot is a no-op returning nil in release builds.
+func BlackboardSnapshot(*ai.Blackboard) []AIBlackboardEntry { return nil }
+
+// BehaviorTreeBlackboardSnapshot is a no-op returning the zero AISnapshot in release builds.
+func BehaviorTreeBlackboardSnapshot(string, *ai.BTInspector, *ai.Blackboard) AISnapshot {
+	return AISnapshot{}
+}
+
 // StateMachineSnapshot is a no-op returning the zero AISnapshot in release builds.
 func StateMachineSnapshot(string, flow.MachineInspector) AISnapshot { return AISnapshot{} }
 
+// CloneAISnapshot returns a zero AISnapshot in release builds.
+func CloneAISnapshot(AISnapshot) AISnapshot { return AISnapshot{} }
+
 // SetAI is a no-op in release builds.
 func (*Overlay) SetAI(AISnapshot) {}
+
+// SetAIs is a no-op in release builds.
+func (*Overlay) SetAIs([]AISnapshot) {}
 
 // ClearAI is a no-op in release builds.
 func (*Overlay) ClearAI() {}
@@ -23,8 +37,14 @@ func (*Overlay) ClearAI() {}
 // RefreshAI is a no-op in release builds.
 func (*Overlay) RefreshAI() {}
 
+// HasAI always returns false in release builds.
+func (*Overlay) HasAI() bool { return false }
+
 // AISnapshot always returns the zero AISnapshot in release builds.
 func (*Overlay) AISnapshot() AISnapshot { return AISnapshot{} }
+
+// AISnapshots always returns nil in release builds.
+func (*Overlay) AISnapshots() []AISnapshot { return nil }
 
 // DrawVector is a no-op in release builds.
 func (*Overlay) DrawVector(*core.Drawing, core.Point, core.Point, core.Color) {}

@@ -5,7 +5,9 @@ package gamedebug
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -285,6 +287,60 @@ func (m *MemoryTracker) Groups() []GroupMemory {
 		})
 	}
 	return out
+}
+
+// Assets returns a thread-safe snapshot of every tracked named asset across all groups,
+// sorted deterministically by descending Bytes, then ascending Group and Name.
+func (m *MemoryTracker) Assets() []MemoryAssetEntry {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	var totalCount int
+	for _, assets := range m.groups {
+		totalCount += len(assets)
+	}
+	if totalCount == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	out := make([]MemoryAssetEntry, 0, totalCount)
+	for group, assets := range m.groups {
+		for name, a := range assets {
+			out = append(out, MemoryAssetEntry{
+				Group:  group,
+				Name:   name,
+				Kind:   a.kind,
+				Domain: inferAssetMemoryDomain(a.kind, name),
+				Bytes:  a.bytes,
+			})
+		}
+	}
+	m.mu.Unlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Bytes != out[j].Bytes {
+			return out[i].Bytes > out[j].Bytes
+		}
+		if out[i].Group != out[j].Group {
+			return out[i].Group < out[j].Group
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+func inferAssetMemoryDomain(kind AssetKind, name string) MemoryDomain {
+	if kind == AssetImage || kind == AssetAtlas {
+		return MemoryDomainVRAM
+	}
+	if kind == AssetOther {
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".glb", ".gltf", ".mesh", ".obj", ".ktx2", ".dds", ".png", ".jpg", ".jpeg", ".webp", ".hdr", ".exr":
+			return MemoryDomainVRAM
+		}
+	}
+	return kind.MemoryDomain()
 }
 
 // CheckBudget returns an error if group has a configured budget and its tracked bytes exceed that budget.

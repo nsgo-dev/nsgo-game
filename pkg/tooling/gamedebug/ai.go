@@ -54,6 +54,69 @@ func BehaviorTreeSnapshot(agent string, ins *ai.BTInspector) AISnapshot {
 	}
 }
 
+// BlackboardSnapshot captures a deterministic sorted snapshot of all visible keys on bb.
+// Under -tags release, BlackboardSnapshot returns nil without inspecting bb.
+func BlackboardSnapshot(bb *ai.Blackboard) []AIBlackboardEntry {
+	if bb == nil {
+		return nil
+	}
+	keys := bb.Keys(nil)
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make([]AIBlackboardEntry, 0, len(keys))
+	for _, k := range keys {
+		v, ok := bb.Get(k)
+		if !ok || v.Kind == ai.BlackboardNone {
+			continue
+		}
+		out = append(out, AIBlackboardEntry{
+			Key:   k,
+			Kind:  v.Kind.String(),
+			Value: formatBlackboardValue(v),
+		})
+	}
+	return out
+}
+
+// BehaviorTreeBlackboardSnapshot builds an AISnapshot containing both a behavior tree walk and its live blackboard entries.
+// Under -tags release, BehaviorTreeBlackboardSnapshot returns a zero AISnapshot.
+func BehaviorTreeBlackboardSnapshot(agent string, ins *ai.BTInspector, bb *ai.Blackboard) AISnapshot {
+	snap := BehaviorTreeSnapshot(agent, ins)
+	snap.Blackboard = BlackboardSnapshot(bb)
+	return snap
+}
+
+func formatBlackboardValue(v ai.BlackboardValue) string {
+	switch v.Kind {
+	case ai.BlackboardBool:
+		return strconv.FormatBool(v.Bool)
+	case ai.BlackboardInt:
+		return strconv.Itoa(v.Int)
+	case ai.BlackboardFloat:
+		if math.IsNaN(v.Float) {
+			return "NaN"
+		}
+		if math.IsInf(v.Float, 1) {
+			return "+Inf"
+		}
+		if math.IsInf(v.Float, -1) {
+			return "-Inf"
+		}
+		return strconv.FormatFloat(v.Float, 'g', -1, 64)
+	case ai.BlackboardString:
+		return v.String
+	case ai.BlackboardVec2:
+		return fmt.Sprintf("(%g, %g)", v.Vec2.X, v.Vec2.Y)
+	case ai.BlackboardVec3:
+		return fmt.Sprintf("(%g, %g, %g)", v.Vec3.X, v.Vec3.Y, v.Vec3.Z)
+	case ai.BlackboardEntity:
+		return strconv.FormatUint(v.Entity, 10)
+	default:
+		return ""
+	}
+}
+
 // StateMachineSnapshot builds an AISnapshot for agent from m's current state and transition history.
 // Under -tags release, StateMachineSnapshot returns a zero AISnapshot without snapshotting m.
 func StateMachineSnapshot(agent string, m flow.MachineInspector) AISnapshot {
@@ -67,30 +130,67 @@ func StateMachineSnapshot(agent string, m flow.MachineInspector) AISnapshot {
 	}
 }
 
+// CloneAISnapshot returns a deep copy of src safe for concurrent readers.
+func CloneAISnapshot(src AISnapshot) AISnapshot {
+	return cloneAISnapshot(src)
+}
+
 // SetAI updates the AI inspector panel's pushed snapshot and immediately refreshes the panel.
 // It is used when Options.AI is nil.
 func (o *Overlay) SetAI(snap AISnapshot) {
 	if o == nil {
 		return
 	}
+	o.aiMu.Lock()
 	o.aiSnap = cloneAISnapshot(snap)
 	o.hasAI = true
 	o.aiTick++
+	tick := o.aiTick
+	o.aiMu.Unlock()
 	if o.aiSig != nil {
-		o.aiSig.Set(o.aiTick)
+		o.aiSig.Set(tick)
 	}
 }
 
-// ClearAI clears the pushed AI snapshot and hides the AI inspector panel when Options.AI is nil.
+// SetAIs updates the pushed multi-agent AI snapshots queried by AISnapshots and MCP tools.
+func (o *Overlay) SetAIs(snaps []AISnapshot) {
+	if o == nil {
+		return
+	}
+	cloned := make([]AISnapshot, len(snaps))
+	for i, s := range snaps {
+		cloned[i] = cloneAISnapshot(s)
+	}
+	o.aiMu.Lock()
+	o.aiSnaps = cloned
+	o.hasAIs = len(cloned) > 0
+	if len(cloned) > 0 && !o.hasAI && o.opts.AI == nil {
+		o.aiSnap = cloneAISnapshot(cloned[0])
+		o.hasAI = true
+	}
+	o.aiTick++
+	tick := o.aiTick
+	o.aiMu.Unlock()
+	if o.aiSig != nil {
+		o.aiSig.Set(tick)
+	}
+}
+
+// ClearAI clears pushed AI snapshots and hides the AI inspector panel when Options.AI is nil.
 func (o *Overlay) ClearAI() {
 	if o == nil {
 		return
 	}
+	o.aiMu.Lock()
 	o.aiSnap = AISnapshot{}
 	o.hasAI = false
+	o.aiSnaps = nil
+	o.hasAIs = false
 	o.aiTick++
+	tick := o.aiTick
+	o.aiMu.Unlock()
 	if o.aiSig != nil {
-		o.aiSig.Set(o.aiTick)
+		o.aiSig.Set(tick)
 	}
 }
 
@@ -99,25 +199,87 @@ func (o *Overlay) RefreshAI() {
 	if o == nil {
 		return
 	}
-	if o.opts.AI != nil {
-		o.lastAI = cloneAISnapshot(o.opts.AI())
+	var next AISnapshot
+	hasOpt := o.opts.AI != nil
+	if hasOpt {
+		next = cloneAISnapshot(o.opts.AI())
+	}
+	o.aiMu.Lock()
+	if hasOpt {
+		o.lastAI = next
 	}
 	o.aiTick++
+	tick := o.aiTick
+	o.aiMu.Unlock()
 	if o.aiSig != nil {
-		o.aiSig.Set(o.aiTick)
+		o.aiSig.Set(tick)
 	}
 }
 
-// AISnapshot returns the currently displayed AI snapshot from Options.AI if configured,
+// HasAI reports whether any AI snapshot source (Options.AI, Options.AIs, SetAI, or SetAIs) is active on o.
+func (o *Overlay) HasAI() bool {
+	if o == nil {
+		return false
+	}
+	if o.opts.AI != nil || o.opts.AIs != nil {
+		return true
+	}
+	o.aiMu.RLock()
+	has := o.hasAI || o.hasAIs
+	o.aiMu.RUnlock()
+	return has
+}
+
+// AISnapshot returns a deep copy of the currently displayed AI snapshot from Options.AI if configured,
 // or the most recent SetAI value.
 func (o *Overlay) AISnapshot() AISnapshot {
 	if o == nil {
 		return AISnapshot{}
 	}
 	if o.opts.AI != nil {
-		return o.opts.AI()
+		return cloneAISnapshot(o.opts.AI())
 	}
-	return cloneAISnapshot(o.aiSnap)
+	o.aiMu.RLock()
+	snap := cloneAISnapshot(o.aiSnap)
+	o.aiMu.RUnlock()
+	return snap
+}
+
+// AISnapshots returns deep copies of all active AI agent snapshots from Options.AIs, SetAIs, Options.AI, or SetAI.
+func (o *Overlay) AISnapshots() []AISnapshot {
+	if o == nil {
+		return nil
+	}
+	if o.opts.AIs != nil {
+		src := o.opts.AIs()
+		if len(src) == 0 {
+			return nil
+		}
+		out := make([]AISnapshot, len(src))
+		for i, s := range src {
+			out[i] = cloneAISnapshot(s)
+		}
+		return out
+	}
+	o.aiMu.RLock()
+	if o.hasAIs && len(o.aiSnaps) > 0 {
+		out := make([]AISnapshot, len(o.aiSnaps))
+		for i, s := range o.aiSnaps {
+			out[i] = cloneAISnapshot(s)
+		}
+		o.aiMu.RUnlock()
+		return out
+	}
+	hasSingle := o.hasAI
+	single := cloneAISnapshot(o.aiSnap)
+	o.aiMu.RUnlock()
+	if o.opts.AI != nil {
+		return []AISnapshot{cloneAISnapshot(o.opts.AI())}
+	}
+	if hasSingle {
+		return []AISnapshot{single}
+	}
+	return nil
 }
 
 func (o *Overlay) currentAI() (AISnapshot, bool) {
@@ -125,10 +287,14 @@ func (o *Overlay) currentAI() (AISnapshot, bool) {
 		_ = o.aiSig.Get()
 	}
 	if o.opts.AI != nil {
-		return o.opts.AI(), true
+		return cloneAISnapshot(o.opts.AI()), true
 	}
-	if o.hasAI {
-		return o.aiSnap, true
+	o.aiMu.RLock()
+	has := o.hasAI
+	snap := cloneAISnapshot(o.aiSnap)
+	o.aiMu.RUnlock()
+	if has {
+		return snap, true
 	}
 	return AISnapshot{}, false
 }
@@ -284,8 +450,9 @@ func buildAIMachineView(m flow.MachineInspection) core.Node {
 
 func cloneAISnapshot(src AISnapshot) AISnapshot {
 	dst := AISnapshot{
-		Agent: src.Agent,
-		Tree:  slices.Clone(src.Tree),
+		Agent:      src.Agent,
+		Tree:       slices.Clone(src.Tree),
+		Blackboard: slices.Clone(src.Blackboard),
 	}
 	if src.Machine != nil {
 		m := *src.Machine
@@ -296,7 +463,7 @@ func cloneAISnapshot(src AISnapshot) AISnapshot {
 }
 
 func aiSnapshotsEqual(a, b AISnapshot) bool {
-	if a.Agent != b.Agent || !slices.Equal(a.Tree, b.Tree) {
+	if a.Agent != b.Agent || !slices.Equal(a.Tree, b.Tree) || !slices.Equal(a.Blackboard, b.Blackboard) {
 		return false
 	}
 	if (a.Machine == nil) != (b.Machine == nil) {

@@ -4134,6 +4134,29 @@ strings:
   profiler.errorPrefix: 'err: {error}'
   profiler.exportTrace: Export Trace
   profiler.exportTraceLabel: Export recorded frames as Chrome/Perfetto trace JSON
+  profiler.flame.canvasLabel: CPU and GPU frame flamegraph
+  profiler.flame.cpuTrack: CPU SCOPES
+  profiler.flame.disconnected: Connect a running game or press Play to inspect frame spans
+  profiler.flame.empty: No recorded frame spans yet
+  profiler.flame.gpuTrack: GPU PASSES
+  profiler.flame.inspectorCPU: CPU · {name} · {dur} ms ({pct}%) · self {self} ms · depth {depth} · @{start} ms
+  profiler.flame.inspectorGPU: GPU · {name} · {dur} ms ({pct}%) · {draws} draws · @{start} ms
+  profiler.flame.inspectorHint: Hover or click any CPU scope or GPU pass span to inspect exact timing
+  profiler.flame.latestBtn: Latest
+  profiler.flame.latestLabel: Follow latest profiled frame
+  profiler.flame.nextLabel: Next profiled frame
+  profiler.flame.noGPUPasses: No GPU pass spans recorded for this frame
+  profiler.flame.prevLabel: Previous profiled frame
+  profiler.flame.spikeBtn: Spike
+  profiler.flame.spikeLabel: Inspect slowest spike frame in flamegraph
+  profiler.flame.timelineLabel: Recorded frame timeline selector
+  profiler.flame.titleEmpty: FLAMEGRAPH · no frame selected
+  profiler.flame.titleFrame: 'FLAMEGRAPH · frame #{frame} · {ms} ms · {cpu} CPU / {gpu} GPU'
+  profiler.flame.zeroDuration: Frame recorded with zero duration
+  profiler.flame.zoomInLabel: Zoom in flamegraph
+  profiler.flame.zoomOutLabel: Zoom out flamegraph
+  profiler.flame.zoomReset: Reset
+  profiler.flame.zoomResetLabel: Reset flamegraph zoom
   profiler.frame.capture: Capture Frame
   profiler.frame.captureLabel: Capture one 3D frame pass by pass and draw by draw
   profiler.frame.col.format: FORMAT
@@ -4191,7 +4214,25 @@ strings:
   profiler.legendMissed: missed 16.7 ms
   profiler.legendOver: over 8.3 ms
   profiler.mainChartLabel: Profiler time-series chart
+  profiler.memory.assetsTitle: ASSETS · {count}
+  profiler.memory.col.group: GROUP
+  profiler.memory.col.kind: KIND
+  profiler.memory.col.name: ASSET
+  profiler.memory.col.size: SIZE
+  profiler.memory.disconnected: Connect a running game or press Play to inspect asset memory
+  profiler.memory.domainSummary: VRAM {vram} · RAM {ram}
+  profiler.memory.empty: No tracked named assets yet
+  profiler.memory.filter.all: All
+  profiler.memory.filter.atlas: Atlas
+  profiler.memory.filter.audio: Audio
+  profiler.memory.filter.image: Image
+  profiler.memory.filter.other: Other
+  profiler.memory.noMatch: No assets match the filter
+  profiler.memory.searchLabel: Filter assets
+  profiler.memory.searchPlaceholder: Filter assets…
+  profiler.memory.sortLabel: Sort assets by {column}
   profiler.metric.allocsGC: Allocs & GC
+  profiler.metric.flamegraph: Flamegraph
   profiler.metric.fps: FPS
   profiler.metric.frame: Frame
   profiler.metric.frameDebug: Frame Debug
@@ -4413,6 +4454,16 @@ strings:
   region.statusBar: Status bar
   region.toast: Notification
   region.viewport: Viewport
+  remote.ai.agentHeader: AGENT · {agent}
+  remote.ai.blackboardTitle: BLACKBOARD ({count})
+  remote.ai.disconnected: Connect to a running game to inspect live AI state.
+  remote.ai.empty: No AI behavior trees or state machines reported by the running game.
+  remote.ai.machineHistoryTitle: TRANSITIONS ({count})
+  remote.ai.machineMeta: step {step} · {ms} ms
+  remote.ai.machinePrev: 'prev: {state}'
+  remote.ai.machineTitle: STATE MACHINE
+  remote.ai.treeTitle: BEHAVIOR TREE ({count})
+  remote.ai.unnamedAgent: AI Agent
   remote.appliedWithoutRestart: applied without restart
   remote.askButton: Something looks wrong
   remote.askButtonLabel: Pause and ask the agent about this frame ({key})
@@ -4457,6 +4508,20 @@ strings:
   remote.movieRecordLabel: Record deterministic fixed-rate movie frames from the running game
   remote.movieStop: Stop movie
   remote.movieStopLabel: Stop remote movie recording and write movie.yaml
+  remote.net.bandwidthLine: TX {tx} · RX {rx}
+  remote.net.bandwidthTitle: NETWORK
+  remote.net.channelsTitle: CHANNELS ({count})
+  remote.net.disconnected: Connect to a running game to inspect live network traffic.
+  remote.net.empty: No network telemetry reported by the running game.
+  remote.net.inboxLine: 'inbox: rel {rel} / unrel {unrel} · drop {drop} · ref {refused}'
+  remote.net.peerBandwidth: TX {tx} · RX {rx}
+  remote.net.peerLink: RTT {rtt} ms (±{jitter}) · {loss}% loss
+  remote.net.peersEmpty: No connected peers
+  remote.net.peersTitle: PEERS ({count})
+  remote.net.recentTitle: RECENT ({count})
+  remote.net.replicationCounts: entities {entities} · snaps {snaps} · deltas {deltas} · def {deferred}
+  remote.net.replicationTitle: REPLICATION
+  remote.net.rollbackLine: rollbacks {rollbacks} (depth {depth}) · mispred {mispred} · desync {desyncs}
   remote.pause: Pause
   remote.pauseLabel: Pause running game ({key})
   remote.readOnlyTag: live · read only
@@ -4485,6 +4550,10 @@ strings:
   remote.stepLabel: Step one fixed update (.)
   remote.stepN: Step N
   remote.stepNLabel: Step N fixed updates
+  remote.tab.ai: AI
+  remote.tab.entity: Entity
+  remote.tab.network: Network
+  remote.tabsLabel: Remote inspector tabs
   remote.taken: taken
   remote.takenAt: taken @{step}
   remote.timeScaleLabel: Time Scale

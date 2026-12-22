@@ -52,6 +52,9 @@ func (*Profiler) RecordCounter(string, string, float64) {}
 // RecordGPUPass is a no-op in release builds.
 func (*Profiler) RecordGPUPass(string, time.Duration) {}
 
+// RecordGPUPassWithDraws is a no-op in release builds.
+func (*Profiler) RecordGPUPassWithDraws(string, time.Duration, int) {}
+
 // StopRecording is a no-op in release builds.
 func (*Profiler) StopRecording() {}
 
@@ -69,3 +72,12 @@ func (*Profiler) TopScopes(int) []ScopeSummary { return nil }
 
 // WriteChromeTrace is a no-op in release builds.
 func (*Profiler) WriteChromeTrace(io.Writer) error { return nil }
+
+// FrameSpanSummaries always returns nil in release builds.
+func (*Profiler) FrameSpanSummaries() []FrameSpanSummary { return nil }
+
+// FrameSpans always returns an empty snapshot in release builds.
+func (*Profiler) FrameSpans(int) FrameSpanSnapshot { return FrameSpanSnapshot{} }
+
+// SpikeFrameSpans always returns an empty snapshot in release builds.
+func (*Profiler) SpikeFrameSpans() FrameSpanSnapshot { return FrameSpanSnapshot{} }
