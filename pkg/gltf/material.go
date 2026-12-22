@@ -209,6 +209,7 @@ type Material struct {
 	Anisotropy               *Anisotropy          // KHR_materials_anisotropy
 	Iridescence              *Iridescence         // KHR_materials_iridescence
 	Dispersion               *Dispersion          // KHR_materials_dispersion
+	Displacement             *Displacement        // KHR_materials_displacement
 	MToon                    *MToon               // VRMC_materials_mtoon
 	// ConvertedFrom names the material model Load converted the metallic-roughness fields from, such as [ExtMaterialsPBRSpecularGlossiness] for a material that had no pbrMetallicRoughness, and is empty when the file supplied them directly.
 	ConvertedFrom string

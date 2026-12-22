@@ -3419,7 +3419,7 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 	return idx, nil
 }
 
-// droppedMaterialProperties lists the Material settings Renderer draws that ExportGLB has no glTF 2.0 property or extension to write, each named after its material file key; a material that sets one is recorded as a "material_property" skip. A setting of the built-in lit shading counts only where Renderer would draw it (see the Material field docs). A setting the exporter learns to write leaves this list.
+// droppedMaterialProperties lists the Material settings Renderer or the path tracer draws that ExportGLB has no glTF 2.0 property or ratified extension to write, each named after its material file key; a material that sets one is recorded as a "material_property" skip. A setting of the built-in lit shading counts only where Renderer would draw it (see the Material field docs). A setting the exporter learns to write leaves this list.
 var droppedMaterialProperties = []struct {
 	key string
 	set func(m Material) bool
@@ -3432,6 +3432,9 @@ var droppedMaterialProperties = []struct {
 		return pbrFeatureMaterial(m) && !m.Triplanar && m.HeightTexture != nil && m.Height.Scale != 0
 	}},
 	{"tintMask", func(m Material) bool { return pbrFeatureMaterial(m) && m.TintMaskTexture != nil }},
+	{"displacement", func(m Material) bool {
+		return m.Shader == nil && m.DisplacementTexture != nil && m.Displacement.Scale != 0
+	}},
 	{"uv.triplanar", func(m Material) bool { return m.Triplanar }},
 	{"alpha.hash", func(m Material) bool { return m.AlphaHash }},
 	{"blend", func(m Material) bool { return m.AlphaMode == render3d.AlphaBlend && m.Blend != MaterialBlendNormal }},

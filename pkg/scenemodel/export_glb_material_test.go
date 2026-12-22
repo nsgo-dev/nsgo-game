@@ -149,6 +149,11 @@ func TestExportGLBReportsDroppedMaterialProperties(t *testing.T) {
 			m.HeightTexture = &scenemodel.Texture{Name: "height"}
 			m.Height.Scale = 0.05
 		}), "heightMap"},
+		{"displacement", with(func(m *scenemodel.Material) {
+			m.DisplacementTexture = &scenemodel.Texture{Name: "relief"}
+			m.Displacement.Scale = 0.1
+		}), "displacement"},
+		{"displacement_off", with(func(m *scenemodel.Material) { m.DisplacementTexture = &scenemodel.Texture{Name: "relief"} }), ""},
 		{"triplanar", with(func(m *scenemodel.Material) { m.Triplanar = true }), "uv.triplanar"},
 		{"hash", with(func(m *scenemodel.Material) { m.AlphaHash = true }), "alpha.hash"},
 		{"blend", with(func(m *scenemodel.Material) { m.AlphaMode, m.Blend = render3d.AlphaBlend, scenemodel.MaterialBlendAdd }), "blend"},

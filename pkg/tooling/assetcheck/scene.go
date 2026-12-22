@@ -2273,7 +2273,7 @@ func (s *sceneCheck) materialFile(p string) {
 		s.yamlError(p, data, err)
 		return
 	}
-	if mat.Texture != "" || mat.NormalMap != nil || mat.ORMMap != "" || mat.MetallicMap != "" || mat.RoughnessMap != "" || mat.EmissiveMap != nil || mat.HeightMap != nil || mat.TintMask != nil || mat.Outline != nil && mat.Outline.WidthMap.Texture != "" || mat.Toon.FaceShadow != nil {
+	if mat.Texture != "" || mat.NormalMap != nil || mat.ORMMap != "" || mat.MetallicMap != "" || mat.RoughnessMap != "" || mat.EmissiveMap != nil || mat.HeightMap != nil || mat.TintMask != nil || mat.Displacement != nil || mat.Outline != nil && mat.Outline.WidthMap.Texture != "" || mat.Toon.FaceShadow != nil {
 		var root yaml.Node
 		if err := yaml.Unmarshal(data, &root); err != nil {
 			s.yamlError(p, data, err) // ParseAs read it, so this does not happen.
@@ -2297,6 +2297,9 @@ func (s *sceneCheck) materialFile(p string) {
 		}
 		if mat.TintMask != nil {
 			s.imageRef(p, yamlLine(&root, []string{"tintMask", "texture"}), s.project, mat.TintMask.Texture, "tintMask texture")
+		}
+		if mat.Displacement != nil {
+			s.imageRef(p, yamlLine(&root, []string{"displacement", "texture"}), s.project, mat.Displacement.Texture, "displacement texture")
 		}
 		if mat.Outline != nil && mat.Outline.WidthMap.Texture != "" {
 			s.imageRef(p, yamlLine(&root, []string{"outline", "widthMap", "texture"}), s.project, mat.Outline.WidthMap.Texture, "outline widthMap texture")
