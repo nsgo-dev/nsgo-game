@@ -829,7 +829,7 @@
           "type": "string"
         },
         "extrapolate": {
-          "description": "Extrapolate controls values outside the first and last key. Empty means constant.",
+          "description": "Extrapolate controls values on both sides of the keyed range, unless ExtrapolateBefore or ExtrapolateAfter sets that side. Empty means constant.",
           "type": "string",
           "enum": [
             "constant",
@@ -839,12 +839,54 @@
             "pingPong"
           ]
         },
+        "extrapolateBefore": {
+          "description": "ExtrapolateBefore controls values before the first key, in place of Extrapolate. Empty uses Extrapolate.",
+          "type": "string",
+          "enum": [
+            "constant",
+            "linear",
+            "cycle",
+            "cycleOffset",
+            "pingPong"
+          ]
+        },
+        "extrapolateAfter": {
+          "description": "ExtrapolateAfter controls values after the last key, in place of Extrapolate. Empty uses Extrapolate.",
+          "type": "string",
+          "enum": [
+            "constant",
+            "linear",
+            "cycle",
+            "cycleOffset",
+            "pingPong"
+          ]
+        },
+        "cyclesBefore": {
+          "description": "CyclesBefore limits a cycling extrapolation before the first key to this many repetitions of the keyed range, before which the value holds at the start of the earliest repetition. 0 repeats forever.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "cyclesAfter": {
+          "description": "CyclesAfter limits a cycling extrapolation after the last key to this many repetitions of the keyed range, after which the value holds at the end of the last repetition. 0 repeats forever.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
         "keys": {
           "description": "Keys are the curve's keys in strictly increasing Time order; there must be at least one.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/Key"
           }
+        },
+        "noise": {
+          "description": "Noise adds deterministic seeded fractal noise, sampled at the evaluated time, to the keyed value.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TrackNoise"
+            }
+          ]
         }
       },
       "required": [
@@ -890,6 +932,33 @@
                 "minimum": -3.4028234663852886e+38,
                 "maximum": 3.4028234663852886e+38
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        "TrackNoise": {
+          "description": "TrackNoise configures deterministic fractal noise added to a numeric track or a Curve.",
+          "type": "object",
+          "properties": {
+            "amplitude": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "frequency": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "seed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709552000
+            },
+            "octaves": {
+              "type": "integer",
+              "minimum": -9223372036854776000,
+              "maximum": 9223372036854776000
             }
           },
           "additionalProperties": false
@@ -1185,7 +1254,7 @@
               "type": "string"
             },
             "extrapolate": {
-              "description": "Extrapolate controls values outside the first and last numeric key. Empty means constant.",
+              "description": "Extrapolate controls values on both sides of the numeric keys, unless ExtrapolateBefore or ExtrapolateAfter sets that side. Empty means constant.",
               "type": "string",
               "enum": [
                 "constant",
@@ -1194,6 +1263,40 @@
                 "cycleOffset",
                 "pingPong"
               ]
+            },
+            "extrapolateBefore": {
+              "description": "ExtrapolateBefore controls values before the first numeric key, in place of Extrapolate. Empty uses Extrapolate.",
+              "type": "string",
+              "enum": [
+                "constant",
+                "linear",
+                "cycle",
+                "cycleOffset",
+                "pingPong"
+              ]
+            },
+            "extrapolateAfter": {
+              "description": "ExtrapolateAfter controls values after the last numeric key, in place of Extrapolate. Empty uses Extrapolate.",
+              "type": "string",
+              "enum": [
+                "constant",
+                "linear",
+                "cycle",
+                "cycleOffset",
+                "pingPong"
+              ]
+            },
+            "cyclesBefore": {
+              "description": "CyclesBefore limits a cycling extrapolation before the first key to this many repetitions of the keyed range, before which the value holds at the start of the earliest repetition. 0 repeats forever.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854776000
+            },
+            "cyclesAfter": {
+              "description": "CyclesAfter limits a cycling extrapolation after the last key to this many repetitions of the keyed range, after which the value holds at the end of the last repetition. 0 repeats forever.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854776000
             },
             "capture": {
               "description": "Capture, when true, reads the target's live runtime property value at play start (when the player has a getter) and interpolates from that value at time 0 into the first key.",
@@ -1236,7 +1339,7 @@
           "additionalProperties": false
         },
         "TrackNoise": {
-          "description": "TrackNoise configures deterministic fractal noise added to a numeric track.",
+          "description": "TrackNoise configures deterministic fractal noise added to a numeric track or a Curve.",
           "type": "object",
           "properties": {
             "amplitude": {
@@ -3718,6 +3821,18 @@
         "weight": {
           "description": "Weight is \"light\", \"normal\", \"medium\", \"semibold\" or \"bold\".",
           "type": "string"
+        },
+        "lineHeight": {
+          "description": "LineHeight is the distance between lines as a multiple of the font's own line height, such as 1.5; 0 keeps the font's.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "letterSpacing": {
+          "description": "LetterSpacing is extra space in pixels between adjacent characters at Size, scaled with the text when it is drawn smaller or larger; negative values tighten and 0 adds none.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         },
         "italic": {
           "description": "Italic enables italic rendering when true.",
@@ -6618,7 +6733,7 @@
           "type": "string"
         },
         "extrapolate": {
-          "description": "Extrapolate controls values outside the first and last numeric key. Empty means constant.",
+          "description": "Extrapolate controls values on both sides of the numeric keys, unless ExtrapolateBefore or ExtrapolateAfter sets that side. Empty means constant.",
           "type": "string",
           "enum": [
             "constant",
@@ -6627,6 +6742,40 @@
             "cycleOffset",
             "pingPong"
           ]
+        },
+        "extrapolateBefore": {
+          "description": "ExtrapolateBefore controls values before the first numeric key, in place of Extrapolate. Empty uses Extrapolate.",
+          "type": "string",
+          "enum": [
+            "constant",
+            "linear",
+            "cycle",
+            "cycleOffset",
+            "pingPong"
+          ]
+        },
+        "extrapolateAfter": {
+          "description": "ExtrapolateAfter controls values after the last numeric key, in place of Extrapolate. Empty uses Extrapolate.",
+          "type": "string",
+          "enum": [
+            "constant",
+            "linear",
+            "cycle",
+            "cycleOffset",
+            "pingPong"
+          ]
+        },
+        "cyclesBefore": {
+          "description": "CyclesBefore limits a cycling extrapolation before the first key to this many repetitions of the keyed range, before which the value holds at the start of the earliest repetition. 0 repeats forever.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "cyclesAfter": {
+          "description": "CyclesAfter limits a cycling extrapolation after the last key to this many repetitions of the keyed range, after which the value holds at the end of the last repetition. 0 repeats forever.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
         },
         "capture": {
           "description": "Capture, when true, reads the target's live runtime property value at play start (when the player has a getter) and interpolates from that value at time 0 into the first key.",
@@ -6669,7 +6818,7 @@
       "additionalProperties": false
     },
     "TrackNoise": {
-      "description": "TrackNoise configures deterministic fractal noise added to a numeric track.",
+      "description": "TrackNoise configures deterministic fractal noise added to a numeric track or a Curve.",
       "type": "object",
       "properties": {
         "amplitude": {
