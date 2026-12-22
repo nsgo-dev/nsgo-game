@@ -3,6 +3,7 @@ package render3d_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -924,5 +925,739 @@ func TestNodeMaterialTriplanarNoiseUnlitAndRuntimeUpdates(t *testing.T) {
 	}
 	if got := countNodeMatResources(); got != beforeRes {
 		t.Fatalf("Resources() leaked node_material entries: got %d, want %d", got, beforeRes)
+	}
+}
+
+func TestShaderGraphStandaloneCSMAndClusteredCompileCheck(t *testing.T) {
+	g := render3d.NewShaderGraph("csm-clustered-check", render3d.ShaderOutputPBR)
+	g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputPBR, Inputs: map[string]render3d.ShaderFloatList{
+		"baseColor": {0.8, 0.7, 0.6},
+		"roughness": {0.5},
+	}})
+
+	variants := []struct {
+		name string
+		opts render3d.ShaderGraphCompileOptions
+	}{
+		{"standalone-csm", render3d.ShaderGraphCompileOptions{UseCSM: true}},
+		{"clustered-lights", render3d.ShaderGraphCompileOptions{UseLightRig: true, ClusteredLights: true}},
+		{"clustered-lights-csm", render3d.ShaderGraphCompileOptions{UseLightRig: true, ClusteredLights: true, UseCSM: true}},
+	}
+	for _, tc := range variants {
+		t.Run(tc.name, func(t *testing.T) {
+			compiled, err := g.CompileWithOptions(tc.opts)
+			if err != nil {
+				t.Fatalf("CompileWithOptions(%s): %v", tc.name, err)
+			}
+			if tc.opts.UseCSM && strings.Contains(compiled.WGSL, "csm.to_light") {
+				t.Fatalf("emitted invalid csm.to_light reference")
+			}
+			if tc.opts.UseCSM && !tc.opts.UseLightRig && !strings.Contains(compiled.WGSL, "-csm.light_dir.xyz") {
+				t.Fatalf("standalone CSM should compute to-light from -csm.light_dir.xyz")
+			}
+			if err := render3d.CompileCheckShaderGraph(g, tc.opts); err != nil {
+				t.Fatalf("CompileCheckShaderGraph(%s): %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestShaderGraphValidationAndReviewRegressions(t *testing.T) {
+	t.Run("unlit rejects PBR-only compile options", func(t *testing.T) {
+		g := render3d.NewShaderGraph("unlit-opts", render3d.ShaderOutputUnlit)
+		g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit, Inputs: map[string]render3d.ShaderFloatList{"color": {1, 0, 0}}})
+		badOpts := []render3d.ShaderGraphCompileOptions{
+			{UseLightRig: true},
+			{UseLightRig: true, ClusteredLights: true},
+			{UseLightRig: true, ClusteredFallback: true},
+			{UseShadowMap: true},
+			{UseCSM: true},
+			{UseIBL: true},
+			{UseProbeIBL: true},
+		}
+		for i, opt := range badOpts {
+			if _, err := g.CompileWithOptions(opt); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+				t.Fatalf("case %d: err = %v, want ErrInvalidShaderGraph", i, err)
+			}
+		}
+		// Fog and DrawBuffer remain valid for Unlit.
+		if _, err := g.CompileWithOptions(render3d.ShaderGraphCompileOptions{InlineFog: true, UseDrawBuffer: true}); err != nil {
+			t.Fatalf("unlit with InlineFog + DrawBuffer failed: %v", err)
+		}
+	})
+
+	t.Run("inline inputs canonicalization and non-numeric rejection", func(t *testing.T) {
+		g := render3d.NewShaderGraph("inline-alias", render3d.ShaderOutputPBR)
+		g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputPBR, Inputs: map[string]render3d.ShaderFloatList{
+			"baseColor": {0.9, 0.2, 0.1},
+		}})
+		if err := render3d.CompileCheckShaderGraph(g, render3d.ShaderGraphCompileOptions{}); err != nil {
+			t.Fatalf("inline baseColor should compile: %v", err)
+		}
+
+		dup := render3d.NewShaderGraph("inline-dup", render3d.ShaderOutputPBR)
+		dup.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputPBR, Inputs: map[string]render3d.ShaderFloatList{
+			"albedo":    {1, 0, 0},
+			"baseColor": {0, 1, 0},
+		}})
+		if err := dup.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("inline albedo+baseColor collision: err = %v, want ErrInvalidShaderGraph", err)
+		}
+
+		// Non-numeric inline sockets must be rejected.
+		nonNumericCases := []render3d.ShaderNode{
+			{ID: "n", Kind: render3d.NodeSampleTexture2D, Inputs: map[string]render3d.ShaderFloatList{"texture": {0}}},
+			{ID: "n", Kind: render3d.NodeSampleTexture2D, Inputs: map[string]render3d.ShaderFloatList{"sampler": {0}}},
+			{ID: "n", Kind: render3d.NodeSelect, Inputs: map[string]render3d.ShaderFloatList{"cond": {1}, "true": {1}, "false": {0}}},
+			{ID: "n", Kind: render3d.NodeTransformPoint, Inputs: map[string]render3d.ShaderFloatList{"matrix": {1}}},
+		}
+		for i, node := range nonNumericCases {
+			ng := render3d.NewShaderGraph("non-num", render3d.ShaderOutputUnlit)
+			ng.AddNode(node)
+			ng.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+			if err := ng.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+				t.Fatalf("non-numeric inline case %d: err = %v, want ErrInvalidShaderGraph", i, err)
+			}
+		}
+	})
+
+	t.Run("color-returning math and mix nodes expose rgb/r/g/b/a sockets", func(t *testing.T) {
+		g := render3d.NewShaderGraph("color-sockets", render3d.ShaderOutputUnlit)
+		g.AddNode(render3d.ShaderNode{ID: "c1", Kind: render3d.NodeConstColor, Value: render3d.ShaderFloatList{0.2, 0.4, 0.6, 0.8}})
+		g.AddNode(render3d.ShaderNode{ID: "c2", Kind: render3d.NodeConstColor, Value: render3d.ShaderFloatList{0.8, 0.6, 0.4, 0.5}})
+		g.AddNode(render3d.ShaderNode{ID: "mx", Kind: render3d.NodeMix, Inputs: map[string]render3d.ShaderFloatList{"t": {0.5}}})
+		g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		g.Connect("c1", "out", "mx", "a").Connect("c2", "out", "mx", "b")
+		g.Connect("mx", "rgb", "out", "color").Connect("mx", "a", "out", "opacity")
+		if err := render3d.CompileCheckShaderGraph(g, render3d.ShaderGraphCompileOptions{}); err != nil {
+			t.Fatalf("color-returning mix with .rgb/.a outputs failed: %v", err)
+		}
+	})
+
+	t.Run("omitted parameter defaults validated against Min/Max", func(t *testing.T) {
+		g1 := render3d.NewShaderGraph("min-float", render3d.ShaderOutputUnlit)
+		g1.AddParam(render3d.ShaderParam{Name: "x", Type: render3d.SocketFloat, Min: sgPtrF32(0.5)})
+		g1.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		if err := g1.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("omitted float default 0 < Min 0.5: err = %v, want error", err)
+		}
+
+		g2 := render3d.NewShaderGraph("max-color", render3d.ShaderOutputUnlit)
+		g2.AddParam(render3d.ShaderParam{Name: "c", Type: render3d.SocketColor, Max: sgPtrF32(0.5)})
+		g2.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		if err := g2.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("omitted color default 1 > Max 0.5: err = %v, want error", err)
+		}
+
+		g3 := render3d.NewShaderGraph("valid-color-bounds", render3d.ShaderOutputUnlit)
+		g3.AddParam(render3d.ShaderParam{Name: "c", Type: render3d.SocketColor, Min: sgPtrF32(0), Max: sgPtrF32(1)})
+		g3.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		if err := g3.Validate(); err != nil {
+			t.Fatalf("omitted color default within [0,1] should pass: %v", err)
+		}
+	})
+
+	t.Run("NodeFBM validates NoiseKind and handles negative gain safely", func(t *testing.T) {
+		badKind := render3d.NewShaderGraph("fbm-bad-kind", render3d.ShaderOutputUnlit)
+		badKind.AddNode(render3d.ShaderNode{ID: "f", Kind: render3d.NodeFBM, NoiseKind: "worley"})
+		badKind.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		if err := badKind.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("unknown FBM NoiseKind: err = %v, want error", err)
+		}
+
+		bad3DSimplex := render3d.NewShaderGraph("fbm-3d-simplex", render3d.ShaderOutputUnlit)
+		bad3DSimplex.AddNode(render3d.ShaderNode{ID: "wp", Kind: render3d.NodeWorldPosition})
+		bad3DSimplex.AddNode(render3d.ShaderNode{ID: "f", Kind: render3d.NodeFBM, NoiseKind: render3d.NoiseSimplex})
+		bad3DSimplex.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		bad3DSimplex.Connect("wp", "out", "f", "pos")
+		if err := bad3DSimplex.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("3D simplex FBM should be rejected: err = %v", err)
+		}
+
+		good2DSimplex := render3d.NewShaderGraph("fbm-2d-simplex", render3d.ShaderOutputUnlit)
+		good2DSimplex.AddNode(render3d.ShaderNode{ID: "uv", Kind: render3d.NodeUV})
+		good2DSimplex.AddNode(render3d.ShaderNode{ID: "f", Kind: render3d.NodeFBM, NoiseKind: render3d.NoiseSimplex, Octaves: 3, Inputs: map[string]render3d.ShaderFloatList{"gain": {-0.5}}})
+		good2DSimplex.AddNode(render3d.ShaderNode{ID: "c", Kind: render3d.NodeCombine, OutputType: render3d.SocketVec3})
+		good2DSimplex.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		good2DSimplex.Connect("uv", "out", "f", "pos")
+		good2DSimplex.Connect("f", "out", "c", "x").Connect("f", "out", "c", "y").Connect("f", "out", "c", "z")
+		good2DSimplex.Connect("c", "out", "out", "color")
+		if err := render3d.CompileCheckShaderGraph(good2DSimplex, render3d.ShaderGraphCompileOptions{}); err != nil {
+			t.Fatalf("2D simplex FBM with negative gain failed CompileCheck: %v", err)
+		}
+	})
+
+	t.Run("NodeCombine infers vec2 and rejects conflicting or extra inputs", func(t *testing.T) {
+		inferred := render3d.NewShaderGraph("combine-vec2", render3d.ShaderOutputUnlit)
+		inferred.AddNode(render3d.ShaderNode{ID: "c", Kind: render3d.NodeCombine, Inputs: map[string]render3d.ShaderFloatList{"x": {0.25}, "y": {0.75}}})
+		inferred.AddNode(render3d.ShaderNode{ID: "n", Kind: render3d.NodeNoise2D})
+		inferred.AddNode(render3d.ShaderNode{ID: "rgb", Kind: render3d.NodeCombine, OutputType: render3d.SocketVec3})
+		inferred.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		inferred.Connect("c", "out", "n", "uv")
+		inferred.Connect("n", "out", "rgb", "x").Connect("rgb", "out", "out", "color")
+		if err := render3d.CompileCheckShaderGraph(inferred, render3d.ShaderGraphCompileOptions{}); err != nil {
+			t.Fatalf("NodeCombine with x+y should infer vec2: %v", err)
+		}
+
+		badCombines := []render3d.ShaderNode{
+			{ID: "c", Kind: render3d.NodeCombine, Inputs: map[string]render3d.ShaderFloatList{"xy": {1, 2}, "x": {3}}},
+			{ID: "c", Kind: render3d.NodeCombine, Inputs: map[string]render3d.ShaderFloatList{"xyz": {1, 2, 3}, "z": {4}}},
+			{ID: "c", Kind: render3d.NodeCombine, OutputType: render3d.SocketVec2, Inputs: map[string]render3d.ShaderFloatList{"x": {1}, "y": {2}, "z": {3}}},
+			{ID: "c", Kind: render3d.NodeCombine, OutputType: render3d.SocketVec3, Inputs: map[string]render3d.ShaderFloatList{"x": {1}, "w": {1}}},
+		}
+		for i, node := range badCombines {
+			bg := render3d.NewShaderGraph("bad-combine", render3d.ShaderOutputUnlit)
+			bg.AddNode(node)
+			bg.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+			if err := bg.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+				t.Fatalf("bad NodeCombine case %d: err = %v, want ErrInvalidShaderGraph", i, err)
+			}
+		}
+	})
+
+	t.Run("static resource and graph size limits", func(t *testing.T) {
+		gNodes := render3d.NewShaderGraph("too-many-nodes", render3d.ShaderOutputUnlit)
+		gNodes.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		for i := range render3d.MaxShaderGraphNodes {
+			gNodes.AddNode(render3d.ShaderNode{ID: fmt.Sprintf("n%d", i), Kind: render3d.NodeConstFloat, Value: render3d.ShaderFloatList{1}})
+		}
+		if err := gNodes.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("node count > MaxShaderGraphNodes: err = %v, want error", err)
+		}
+
+		gTex := render3d.NewShaderGraph("too-many-tex", render3d.ShaderOutputUnlit)
+		for i := range render3d.MaxShaderGraphTextures + 1 {
+			gTex.AddParam(render3d.ShaderParam{Name: fmt.Sprintf("t%d", i), Type: render3d.SocketTexture2D})
+		}
+		gTex.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		if err := gTex.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("texture count > MaxShaderGraphTextures: err = %v, want error", err)
+		}
+
+		// 16 explicit samplers + 1 texture sampled without explicit sampler => 17 total samplers > 16.
+		gSamp := render3d.NewShaderGraph("too-many-samp", render3d.ShaderOutputUnlit)
+		gSamp.AddParam(render3d.ShaderParam{Name: "tex0", Type: render3d.SocketTexture2D})
+		for i := range render3d.MaxShaderGraphSamplers {
+			gSamp.AddParam(render3d.ShaderParam{Name: fmt.Sprintf("s%d", i), Type: render3d.SocketSampler})
+		}
+		gSamp.AddNode(render3d.ShaderNode{ID: "pt", Kind: render3d.NodeParam, Param: "tex0"})
+		gSamp.AddNode(render3d.ShaderNode{ID: "st", Kind: render3d.NodeSampleTexture2D})
+		gSamp.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+		gSamp.Connect("pt", "out", "st", "texture").Connect("st", "rgb", "out", "color")
+		if err := gSamp.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("implicit default sampler pushing count over MaxShaderGraphSamplers: err = %v, want error", err)
+		}
+	})
+
+	t.Run("WGSL identifier restrictions", func(t *testing.T) {
+		for _, badName := range []string{"_", "__internal", "continuing", "diagnostic", "enable", "requires", "const_assert"} {
+			g := render3d.NewShaderGraph("bad-ident", render3d.ShaderOutputUnlit)
+			g.AddParam(render3d.ShaderParam{Name: badName, Type: render3d.SocketFloat})
+			g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+			if err := g.Validate(); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+				t.Fatalf("param name %q should be rejected, got err = %v", badName, err)
+			}
+		}
+	})
+
+	t.Run("EncodeShaderGraph normalizes negative zero on pointer float fields", func(t *testing.T) {
+		negZero := float32(math.Copysign(0, -1))
+		g := render3d.NewShaderGraph("negzero", render3d.ShaderOutputPBR)
+		g.AlphaMode = "mask"
+		g.AlphaCutoff = &negZero
+		g.AddParam(render3d.ShaderParam{
+			Name:    "val",
+			Type:    render3d.SocketFloat,
+			Default: render3d.ShaderFloatList{negZero},
+			Min:     &negZero,
+			Max:     &negZero,
+		})
+		g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputPBR})
+		data, err := render3d.EncodeShaderGraph(g)
+		if err != nil {
+			t.Fatalf("EncodeShaderGraph: %v", err)
+		}
+		if strings.Contains(string(data), "-0") {
+			t.Fatalf("encoded YAML still contains -0:\n%s", string(data))
+		}
+	})
+}
+
+func TestNodeMaterialSetColorLinearRangeAndFloatListSetParam(t *testing.T) {
+	const size = 32
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 2.5}, math3d.DegToRad(50), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+
+	quadMesh, err := render3d.UploadMesh(nil, dev, sgTallQuadMesh(1.0, 1.0), render3d.MeshUpload{Label: "color-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quadMesh.Close() })
+
+	g := render3d.NewShaderGraph("color-linear-test", render3d.ShaderOutputUnlit)
+	g.AddParam(render3d.ShaderParam{Name: "tint", Type: render3d.SocketColor, Default: render3d.ShaderFloatList{0.5, 0.5, 0.5, 0.5}, Min: sgPtrF32(0.1), Max: sgPtrF32(0.9)})
+	g.AddParam(render3d.ShaderParam{Name: "f1", Type: render3d.SocketFloat})
+	g.AddParam(render3d.ShaderParam{Name: "v2", Type: render3d.SocketVec2})
+	g.AddParam(render3d.ShaderParam{Name: "v3", Type: render3d.SocketVec3})
+	g.AddParam(render3d.ShaderParam{Name: "v4", Type: render3d.SocketVec4})
+	g.AddParam(render3d.ShaderParam{Name: "m4", Type: render3d.SocketMat4})
+	g.AddNode(render3d.ShaderNode{ID: "pTint", Kind: render3d.NodeParam, Param: "tint"})
+	g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+	g.Connect("pTint", "rgb", "out", "color")
+
+	mat, err := render3d.NewNodeMaterial(nil, dev, g, render3d.NodeMaterialOptions{
+		CameraLayout: camBuf.Layout(),
+		DepthFormat:  gpu.FormatDepth24Plus,
+		LinearOutput: true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	// SetColor enforces Min/Max bounds on linear RGBA values.
+	if err := mat.SetColor("tint", core.RGBA(0x808080, 1.0)); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+		t.Fatalf("alpha=1.0 > Max=0.9 should fail SetColor, got err = %v", err)
+	}
+	if err := mat.SetColor("tint", core.RGBA(0x0a0a0a, 0.8)); !errors.Is(err, render3d.ErrInvalidShaderGraph) {
+		t.Fatalf("sRGB 10 -> linear ~0.003 < Min=0.1 should fail SetColor, got err = %v", err)
+	}
+	// sRGB 128 (~0.502) decodes to linear ~0.2158 (within [0.1, 0.9]); alpha 0.8 (within [0.1, 0.9]).
+	if err := mat.SetColor("tint", core.RGBA(0x808080, 0.8)); err != nil {
+		t.Fatalf("SetColor mid-gray: %v", err)
+	}
+
+	// SetParam accepts ShaderFloatList across float/vec/color/mat4.
+	if err := mat.SetParam("f1", render3d.ShaderFloatList{0.25}); err != nil {
+		t.Fatalf("SetParam float ShaderFloatList: %v", err)
+	}
+	if err := mat.SetParam("v2", render3d.ShaderFloatList{1, 2}); err != nil {
+		t.Fatalf("SetParam vec2 ShaderFloatList: %v", err)
+	}
+	if err := mat.SetParam("v3", render3d.ShaderFloatList{1, 2, 3}); err != nil {
+		t.Fatalf("SetParam vec3 ShaderFloatList: %v", err)
+	}
+	if err := mat.SetParam("v4", render3d.ShaderFloatList{1, 2, 3, 4}); err != nil {
+		t.Fatalf("SetParam vec4 ShaderFloatList: %v", err)
+	}
+	id := math3d.Mat4Identity()
+	if err := mat.SetParam("m4", render3d.ShaderFloatList(id[:])); err != nil {
+		t.Fatalf("SetParam mat4 ShaderFloatList: %v", err)
+	}
+
+	if err := mat.UpdateUniforms(dev); err != nil {
+		t.Fatalf("UpdateUniforms: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label:            "sg-color-linear",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	mat.Draw(pass, quadMesh)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	px := sr.Image().RGBAAt(size/2, size/2)
+	// Linear 0.2158 * 255 ≈ 55 (if sRGB were NOT decoded it would be ~128).
+	if px.R < 40 || px.R > 75 || px.G < 40 || px.G > 75 || px.B < 40 || px.B > 75 {
+		t.Fatalf("center pixel = %v, want decoded linear gray (~55), not raw sRGB (~128)", px)
+	}
+}
+
+func TestNodeMaterialSameEncoderMultiDrawUniformIsolation(t *testing.T) {
+	const width, height = 64, 32
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Y: 0, Z: 5}, 2.0, float32(width)/float32(height), 0.1, 10)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+
+	quadMesh, err := render3d.UploadMesh(nil, dev, sgTallQuadMesh(0.45, 0.8), render3d.MeshUpload{Label: "multi-draw-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quadMesh.Close() })
+
+	g := render3d.NewShaderGraph("multi-draw-unlit", render3d.ShaderOutputUnlit)
+	g.AddParam(render3d.ShaderParam{Name: "tint", Type: render3d.SocketVec3, Default: render3d.ShaderFloatList{1, 1, 1}})
+	g.AddNode(render3d.ShaderNode{ID: "pTint", Kind: render3d.NodeParam, Param: "tint"})
+	g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+	g.Connect("pTint", "out", "out", "color")
+
+	countRes := func() int {
+		n := 0
+		for _, r := range render3d.Resources() {
+			if r.Owner == "node_material" {
+				n++
+			}
+		}
+		return n
+	}
+	before := countRes()
+
+	mat, err := render3d.NewNodeMaterial(nil, dev, g, render3d.NodeMaterialOptions{
+		CameraLayout: camBuf.Layout(),
+		DepthFormat:  gpu.FormatDepth24Plus,
+		LinearOutput: true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeMaterial: %v", err)
+	}
+
+	// Record two distinct draws (left=red, right=blue) in ONE encoder without submitting between them.
+	mat.BeginFrame()
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label:            "sg-multi-draw",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+
+	_ = mat.SetModelMatrix(math3d.Translate(math3d.Vec3{X: -1.0}))
+	_ = mat.SetParam("tint", math3d.Vec3{X: 1, Y: 0, Z: 0})
+	if err := mat.UpdateUniforms(dev); err != nil {
+		t.Fatalf("UpdateUniforms draw 1: %v", err)
+	}
+	mat.Draw(pass, quadMesh)
+
+	_ = mat.SetModelMatrix(math3d.Translate(math3d.Vec3{X: 1.0}))
+	_ = mat.SetParam("tint", math3d.Vec3{X: 0, Y: 0, Z: 1})
+	if err := mat.UpdateUniforms(dev); err != nil {
+		t.Fatalf("UpdateUniforms draw 2: %v", err)
+	}
+	mat.Draw(pass, quadMesh)
+
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer multi-draw: %v", err)
+	}
+
+	left := sr.Image().RGBAAt(width/4, height/2)
+	right := sr.Image().RGBAAt(3*width/4, height/2)
+	if left.R < 220 || left.B > 20 {
+		t.Fatalf("left quad clobbered: got %v, want bright red", left)
+	}
+	if right.B < 220 || right.R > 20 {
+		t.Fatalf("right quad wrong: got %v, want bright blue", right)
+	}
+
+	// Trigger dynamic uniform ring growth (>8 updates in one unsubmitted encoder) and verify no mid-encoder error or leak.
+	mat.BeginFrame()
+	enc2 := dev.BeginEncoder()
+	pass2 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+		Label:            "sg-ring-grow",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass2.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	for i := range 10 {
+		x := -1.8 + float32(i)*0.4
+		_ = mat.SetModelMatrix(math3d.Translate(math3d.Vec3{X: x}))
+		_ = mat.SetParam("tint", math3d.Vec3{X: float32(i+1) / 10.0, Y: 0.5, Z: 1.0 - float32(i)/10.0})
+		if err := mat.UpdateUniforms(dev); err != nil {
+			t.Fatalf("UpdateUniforms grow %d: %v", i, err)
+		}
+		mat.Draw(pass2, quadMesh)
+	}
+	pass2.End()
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer ring growth: %v", err)
+	}
+
+	mat.BeginFrame()
+	if err := mat.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := countRes(); got != before {
+		t.Fatalf("Resources() leaked after ring growth + Close: got %d, want %d", got, before)
+	}
+}
+
+func TestNodeMaterialBindGroupCacheChurnNoMidEncoderClose(t *testing.T) {
+	const width, height = 80, 16
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Y: 0, Z: 5}, 2.0, float32(width)/float32(height), 0.1, 10)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+
+	quadMesh, err := render3d.UploadMesh(nil, dev, sgTallQuadMesh(0.45, 0.9), render3d.MeshUpload{Label: "churn-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quadMesh.Close() })
+
+	g := render3d.NewShaderGraph("bg-churn", render3d.ShaderOutputUnlit)
+	g.AddParam(render3d.ShaderParam{Name: "tex", Type: render3d.SocketTexture2D})
+	g.AddNode(render3d.ShaderNode{ID: "pt", Kind: render3d.NodeParam, Param: "tex"})
+	g.AddNode(render3d.ShaderNode{ID: "st", Kind: render3d.NodeSampleTexture2D})
+	g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+	g.Connect("pt", "out", "st", "texture").Connect("st", "rgb", "out", "color")
+
+	mat, err := render3d.NewNodeMaterial(nil, dev, g, render3d.NodeMaterialOptions{
+		CameraLayout: camBuf.Layout(),
+		DepthFormat:  gpu.FormatDepth24Plus,
+		LinearOutput: true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	// Create 10 distinct textures (> 8-entry LRU cache) so bind groups evict mid-encoder.
+	const count = 10
+	textures := make([]*render3d.GPUTexture, count)
+	for i := range count {
+		r := uint8(25 + i*25)
+		b := uint8(255 - i*25)
+		tex, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+			Width: 1, Height: 1, Format: gpu.FormatRGBA8Unorm, Pixels: []byte{r, 40, b, 255},
+		}, render3d.TextureUpload{Label: fmt.Sprintf("churn-tex-%d", i)})
+		if err != nil {
+			t.Fatalf("UploadTexturePixels %d: %v", i, err)
+		}
+		t.Cleanup(func() { _ = tex.Close() })
+		textures[i] = tex
+	}
+
+	mat.BeginFrame()
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label:            "sg-bg-churn",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	for i := range count {
+		x := -4.5 + float32(i)
+		_ = mat.SetModelMatrix(math3d.Translate(math3d.Vec3{X: x}))
+		if err := mat.SetTexture("tex", textures[i]); err != nil {
+			t.Fatalf("SetTexture %d: %v", i, err)
+		}
+		if err := mat.UpdateUniforms(dev); err != nil {
+			t.Fatalf("UpdateUniforms %d: %v", i, err)
+		}
+		mat.Draw(pass, quadMesh)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("bind-group churn in single encoder failed: %v", err)
+	}
+
+	// Verify the FIRST quad (whose bind group was evicted mid-encoder) still rendered its color!
+	firstPx := sr.Image().RGBAAt(4, height/2)
+	lastPx := sr.Image().RGBAAt(width-4, height/2)
+	if firstPx.B < 200 || firstPx.R > 60 {
+		t.Fatalf("first evicted quad wrong pixel = %v, want bluish (25, 40, 255)", firstPx)
+	}
+	if lastPx.R < 200 || lastPx.B > 60 {
+		t.Fatalf("last quad wrong pixel = %v, want reddish (250, 40, 30)", lastPx)
+	}
+
+	// Closing a bound external texture makes Valid() false; resetting to nil restores Valid().
+	if !mat.Valid() {
+		t.Fatalf("expected Valid() before closing external texture")
+	}
+	if err := textures[count-1].Close(); err != nil {
+		t.Fatalf("close external texture: %v", err)
+	}
+	if mat.Valid() {
+		t.Fatalf("expected Valid() == false after closing currently bound external texture")
+	}
+	if err := mat.SetTexture("tex", nil); err != nil {
+		t.Fatalf("reset texture to fallback: %v", err)
+	}
+	if err := mat.UpdateUniforms(dev); err != nil {
+		t.Fatalf("UpdateUniforms after fallback reset: %v", err)
+	}
+	if !mat.Valid() {
+		t.Fatalf("expected Valid() == true after resetting texture to fallback")
+	}
+	mat.BeginFrame()
+}
+
+func TestNodeMaterialDegenerateMathSafetyOnSoftwareGPU(t *testing.T) {
+	const size = 32
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 2.5}, math3d.DegToRad(50), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+
+	quadMesh, err := render3d.UploadMesh(nil, dev, sgTallQuadMesh(1.0, 1.0), render3d.MeshUpload{Label: "safe-math-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quadMesh.Close() })
+
+	// Exercise all guarded degenerate operations in one graph:
+	// pow(0, 2), pow(-1, 2.5), smoothstep(0.5, 0.5, 0.5), smoothstep(0.8, 0.2, 0.5),
+	// remap(0.5, 0.5, 0.5 -> 0, 1), div(1, 0), mod(1, 0), axis-aligned TriplanarSample, head-on Fresnel.
+	g := render3d.NewShaderGraph("safe-math", render3d.ShaderOutputUnlit)
+	g.AddParam(render3d.ShaderParam{Name: "tex", Type: render3d.SocketTexture2D})
+	g.AddNode(render3d.ShaderNode{ID: "pt", Kind: render3d.NodeParam, Param: "tex"})
+	g.AddNode(render3d.ShaderNode{ID: "tri", Kind: render3d.NodeTriplanarSample, Inputs: map[string]render3d.ShaderFloatList{"scale": {1}, "sharpness": {4}}})
+	g.AddNode(render3d.ShaderNode{ID: "fr", Kind: render3d.NodeFresnel, Inputs: map[string]render3d.ShaderFloatList{"power": {5}}})
+	g.AddNode(render3d.ShaderNode{ID: "p0", Kind: render3d.NodePow, Inputs: map[string]render3d.ShaderFloatList{"a": {0}, "b": {2}}})
+	g.AddNode(render3d.ShaderNode{ID: "pneg", Kind: render3d.NodePow, Inputs: map[string]render3d.ShaderFloatList{"a": {-1}, "b": {2.5}}})
+	g.AddNode(render3d.ShaderNode{ID: "ssEq", Kind: render3d.NodeSmoothstep, Inputs: map[string]render3d.ShaderFloatList{"edge0": {0.5}, "edge1": {0.5}, "x": {0.5}}})
+	g.AddNode(render3d.ShaderNode{ID: "ssRev", Kind: render3d.NodeSmoothstep, Inputs: map[string]render3d.ShaderFloatList{"edge0": {0.8}, "edge1": {0.2}, "x": {0.5}}})
+	g.AddNode(render3d.ShaderNode{ID: "rm", Kind: render3d.NodeRemap, Inputs: map[string]render3d.ShaderFloatList{"in": {0.5}, "inMin": {0.5}, "inMax": {0.5}, "outMin": {0}, "outMax": {1}}})
+	g.AddNode(render3d.ShaderNode{ID: "dv", Kind: render3d.NodeDiv, Inputs: map[string]render3d.ShaderFloatList{"a": {1}, "b": {0}}})
+	g.AddNode(render3d.ShaderNode{ID: "md", Kind: render3d.NodeMod, Inputs: map[string]render3d.ShaderFloatList{"a": {1}, "b": {0}}})
+	g.AddNode(render3d.ShaderNode{ID: "s1", Kind: render3d.NodeAdd})
+	g.AddNode(render3d.ShaderNode{ID: "s2", Kind: render3d.NodeAdd})
+	g.AddNode(render3d.ShaderNode{ID: "s3", Kind: render3d.NodeAdd})
+	g.AddNode(render3d.ShaderNode{ID: "s4", Kind: render3d.NodeAdd})
+	g.AddNode(render3d.ShaderNode{ID: "s5", Kind: render3d.NodeAdd})
+	g.AddNode(render3d.ShaderNode{ID: "s6", Kind: render3d.NodeAdd})
+	g.AddNode(render3d.ShaderNode{ID: "s7", Kind: render3d.NodeAdd})
+	g.AddNode(render3d.ShaderNode{ID: "zeroScale", Kind: render3d.NodeMul, Inputs: map[string]render3d.ShaderFloatList{"b": {0}}})
+	g.AddNode(render3d.ShaderNode{ID: "addGreen", Kind: render3d.NodeAdd, Inputs: map[string]render3d.ShaderFloatList{"b": {0.5}}})
+	g.AddNode(render3d.ShaderNode{ID: "rgb", Kind: render3d.NodeCombine, OutputType: render3d.SocketVec3})
+	g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+
+	g.Connect("pt", "out", "tri", "texture")
+	g.Connect("p0", "out", "s1", "a").Connect("pneg", "out", "s1", "b")
+	g.Connect("s1", "out", "s2", "a").Connect("ssEq", "out", "s2", "b")
+	g.Connect("s2", "out", "s3", "a").Connect("ssRev", "out", "s3", "b")
+	g.Connect("s3", "out", "s4", "a").Connect("rm", "out", "s4", "b")
+	g.Connect("s4", "out", "s5", "a").Connect("dv", "out", "s5", "b")
+	g.Connect("s5", "out", "s6", "a").Connect("md", "out", "s6", "b")
+	g.Connect("s6", "out", "s7", "a").Connect("fr", "out", "s7", "b")
+	// Multiplying a NaN by 0 still produces NaN, so adding 0.5 would stay NaN if any op produced NaN.
+	g.Connect("s7", "out", "zeroScale", "a")
+	g.Connect("zeroScale", "out", "addGreen", "a")
+	g.Connect("tri", "r", "rgb", "x").Connect("addGreen", "out", "rgb", "y").Connect("tri", "b", "rgb", "z")
+	g.Connect("rgb", "out", "out", "color")
+
+	mat, err := render3d.NewNodeMaterial(nil, dev, g, render3d.NodeMaterialOptions{
+		CameraLayout: camBuf.Layout(),
+		DepthFormat:  gpu.FormatDepth24Plus,
+		LinearOutput: true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeMaterial safe-math: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label:            "sg-safe-math",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	mat.Draw(pass, quadMesh)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer safe-math: %v", err)
+	}
+	px := sr.Image().RGBAAt(size/2, size/2)
+	// Fallback texture is white (r=1, b=1) and addGreen is 0.5 -> ~(255, 128, 255).
+	if px.R < 220 || px.G < 100 || px.G > 160 || px.B < 220 {
+		t.Fatalf("safe-math pixel = %v, want finite ~(255, 128, 255)", px)
+	}
+}
+
+func TestNodeMaterialSettersRejectDisposedScope(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	g := render3d.NewShaderGraph("scope-setters", render3d.ShaderOutputUnlit)
+	g.AddParam(render3d.ShaderParam{Name: "f", Type: render3d.SocketFloat})
+	g.AddParam(render3d.ShaderParam{Name: "v2", Type: render3d.SocketVec2})
+	g.AddParam(render3d.ShaderParam{Name: "v3", Type: render3d.SocketVec3})
+	g.AddParam(render3d.ShaderParam{Name: "v4", Type: render3d.SocketVec4})
+	g.AddParam(render3d.ShaderParam{Name: "c", Type: render3d.SocketColor})
+	g.AddParam(render3d.ShaderParam{Name: "b", Type: render3d.SocketBool})
+	g.AddParam(render3d.ShaderParam{Name: "m", Type: render3d.SocketMat4})
+	g.AddParam(render3d.ShaderParam{Name: "t", Type: render3d.SocketTexture2D})
+	g.AddParam(render3d.ShaderParam{Name: "s", Type: render3d.SocketSampler})
+	g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+
+	var childCX *core.Scope
+	_ = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		childCX = cx.Child()
+		return core.View{}
+	})
+	mat, err := render3d.NewNodeMaterial(childCX, dev, g, render3d.NodeMaterialOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+		InlineFog:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeMaterial: %v", err)
+	}
+	childCX.Dispose()
+
+	checks := []struct {
+		name string
+		err  error
+	}{
+		{"SetTime", mat.SetTime(1)},
+		{"SetModelMatrix", mat.SetModelMatrix(math3d.Mat4Identity())},
+		{"SetFog", mat.SetFog(render3d.Fog{})},
+		{"SetParam", mat.SetParam("f", float32(1))},
+		{"SetFloat", mat.SetFloat("f", 1)},
+		{"SetVec2", mat.SetVec2("v2", math3d.Vec2{})},
+		{"SetVec3", mat.SetVec3("v3", math3d.Vec3{})},
+		{"SetVec4", mat.SetVec4("v4", math3d.Vec4{})},
+		{"SetColor", mat.SetColor("c", core.RGB(0xffffff))},
+		{"SetBool", mat.SetBool("b", true)},
+		{"SetMat4", mat.SetMat4("m", math3d.Mat4Identity())},
+		{"SetTexture", mat.SetTexture("t", nil)},
+		{"SetSampler", mat.SetSampler("s", nil)},
+		{"UpdateUniforms", mat.UpdateUniforms(dev)},
+	}
+	for _, tc := range checks {
+		if !errors.Is(tc.err, render3d.ErrInvalidShaderGraph) {
+			t.Fatalf("%s on disposed scope: err = %v, want ErrInvalidShaderGraph", tc.name, tc.err)
+		}
 	}
 }

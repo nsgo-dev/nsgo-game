@@ -361,7 +361,18 @@ func (k ShaderNodeKind) Valid() bool {
 	}
 }
 
+// Static graph and resource ceilings enforced by [ShaderGraph.Validate] and [ParseShaderGraph] before WGSL codegen or GPU allocation.
+const (
+	MaxShaderGraphNodes    = 512
+	MaxShaderGraphEdges    = 2048
+	MaxShaderGraphParams   = 128
+	MaxShaderGraphTextures = 16
+	MaxShaderGraphSamplers = 16
+)
+
 // Canonical socket names on output nodes and common primitives.
+//
+// On [NodeOutputPBR], [SocketNormal] expects a world-space normal vector (which the compiler normalizes automatically); omit it to use the mesh's geometric world-space normal.
 const (
 	SocketOut                = "out"
 	SocketAlbedo             = "albedo"
@@ -384,9 +395,9 @@ type ShaderFloatList []float32
 // ShaderParam declares one typed runtime-updatable parameter on a [ShaderGraph].
 type ShaderParam struct {
 	// Name is the unique parameter identifier used by [NodeParam] and [NodeMaterial.SetParam].
-	Name string `yaml:"name" schema:"required"`
+	Name string `yaml:"name" schema:"required,minLength=1"`
 	// Type is the parameter's socket type (float, vec2, vec3, vec4, color, bool, texture2d, sampler, or mat4).
-	Type ShaderSocketType `yaml:"type" schema:"required"`
+	Type ShaderSocketType `yaml:"type" schema:"required,enum=float|vec2|vec3|vec4|color|bool|texture2d|sampler|mat4"`
 	// Default holds the initial numeric components for float (1), vec2 (2), vec3 (3), vec4/color (4), or mat4 (16, column-major). Omit to use zero (opaque white for color, identity for mat4).
 	Default ShaderFloatList `yaml:"default,omitempty"`
 	// Bool holds the initial boolean value for bool parameters (defaults to false when omitted).
@@ -400,25 +411,25 @@ type ShaderParam struct {
 // ShaderNode declares one typed computation, input, parameter reference, or output node in a [ShaderGraph].
 type ShaderNode struct {
 	// ID uniquely identifies the node within its [ShaderGraph].
-	ID string `yaml:"id" schema:"required"`
+	ID string `yaml:"id" schema:"required,minLength=1"`
 	// Kind selects the node's operation.
-	Kind ShaderNodeKind `yaml:"kind" schema:"required"`
+	Kind ShaderNodeKind `yaml:"kind" schema:"required,enum=constFloat|constVec2|constVec3|constVec4|constColor|constBool|constMat4|param|time|worldPosition|viewPosition|worldNormal|viewNormal|uv|vertexColor|cameraPosition|viewDirection|frontFacing|add|sub|mul|div|mod|abs|negate|min|max|clamp|saturate|floor|ceil|fract|pow|sqrt|exp|log|sign|step|smoothstep|mix|remap|sin|cos|tan|atan2|split|combine|swizzle|dot|cross|length|distance|normalize|reflect|transformPoint|transformDir|fresnel|noise2d|noise3d|fbm|sampleTexture2d|triplanarSample|uvTransform|select|compare|outputPBR|outputUnlit"`
 	// Param names the [ShaderParam] referenced by a param node.
-	Param string `yaml:"param,omitempty"`
+	Param string `yaml:"param,omitempty" schema:"minLength=1"`
 	// Value holds the constant components for constFloat (1), constVec2 (2), constVec3 (3), constVec4/constColor (4), or constMat4 (16).
 	Value ShaderFloatList `yaml:"value,omitempty"`
 	// BoolValue holds the constant value for a constBool node.
 	BoolValue *bool `yaml:"boolValue,omitempty"`
 	// CompareOp selects the operator (<, <=, >, >=, ==, !=) for a compare node.
-	CompareOp ShaderCompareOp `yaml:"compareOp,omitempty"`
-	// NoiseKind selects value, gradient, or simplex for noise2d and value or gradient for noise3d.
-	NoiseKind ShaderNoiseKind `yaml:"noiseKind,omitempty"`
+	CompareOp ShaderCompareOp `yaml:"compareOp,omitempty" schema:"enum=<|<=|>|>=|==|!="`
+	// NoiseKind selects value, gradient, or simplex for noise2d/2D fbm and value or gradient for noise3d/3D fbm.
+	NoiseKind ShaderNoiseKind `yaml:"noiseKind,omitempty" schema:"enum=value|gradient|simplex"`
 	// Octaves sets the octave count (1..8, default 4) for an fbm node.
-	Octaves int `yaml:"octaves,omitempty"`
+	Octaves int `yaml:"octaves,omitempty" schema:"minimum=1,maximum=8"`
 	// Swizzle selects the 1..4 component mask (xyzw or rgba) for a swizzle node.
-	Swizzle string `yaml:"swizzle,omitempty"`
+	Swizzle string `yaml:"swizzle,omitempty" schema:"minLength=1"`
 	// OutputType selects the vector type (vec2, vec3, vec4, or color) for a combine node.
-	OutputType ShaderSocketType `yaml:"outputType,omitempty"`
+	OutputType ShaderSocketType `yaml:"outputType,omitempty" schema:"enum=vec2|vec3|vec4|color"`
 	// Clamp clamps the output of a remap node to [outMin, outMax] when true.
 	Clamp bool `yaml:"clamp,omitempty"`
 	// Inputs provides optional inline numeric defaults for unconnected input sockets on this node.
@@ -428,37 +439,39 @@ type ShaderNode struct {
 // ShaderEdge connects one node's output socket to a downstream node's input socket.
 type ShaderEdge struct {
 	// FromNode is the ID of the upstream node.
-	FromNode string `yaml:"fromNode" schema:"required"`
+	FromNode string `yaml:"fromNode" schema:"required,minLength=1"`
 	// FromSocket is the output socket name on FromNode (such as "out", "rgb", "x", "a").
-	FromSocket string `yaml:"fromSocket" schema:"required"`
+	FromSocket string `yaml:"fromSocket" schema:"required,minLength=1"`
 	// ToNode is the ID of the downstream node.
-	ToNode string `yaml:"toNode" schema:"required"`
+	ToNode string `yaml:"toNode" schema:"required,minLength=1"`
 	// ToSocket is the input socket name on ToNode.
-	ToSocket string `yaml:"toSocket" schema:"required"`
+	ToSocket string `yaml:"toSocket" schema:"required,minLength=1"`
 }
 
 // ShaderGraph is a declarative, strongly-typed node-based material and shader graph that validates statically and compiles deterministically to portable WGSL for [NodeMaterial].
+//
+// In [ShaderOutputPBR] mode, the output node's [SocketNormal] input expects a world-space normal vector (normalized automatically).
 type ShaderGraph struct {
 	// Version is the schema version; it must be [ShaderGraphVersion] (1).
 	Version int `yaml:"version" schema:"required"`
 	// Name labels the graph in diagnostics and GPU pipeline labels.
 	Name string `yaml:"name,omitempty"`
 	// OutputMode selects "pbr" (default) or "unlit" shading.
-	OutputMode ShaderOutputMode `yaml:"outputMode,omitempty"`
+	OutputMode ShaderOutputMode `yaml:"outputMode,omitempty" schema:"enum=pbr|unlit"`
 	// AlphaMode selects "opaque" (default), "mask", or "blend".
-	AlphaMode string `yaml:"alphaMode,omitempty"`
+	AlphaMode string `yaml:"alphaMode,omitempty" schema:"enum=opaque|mask|blend"`
 	// AlphaCutoff sets the discard threshold in [0, 1] when AlphaMode is "mask" (default 0.5).
-	AlphaCutoff *float32 `yaml:"alphaCutoff,omitempty"`
+	AlphaCutoff *float32 `yaml:"alphaCutoff,omitempty" schema:"minimum=0,maximum=1"`
 	// DoubleSided disables back-face culling and flips geometric normals on back faces.
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// VertexOffsetSpace selects "object" (default) or "world" space for the vertexOffset output socket.
-	VertexOffsetSpace ShaderSpace `yaml:"vertexOffsetSpace,omitempty"`
+	VertexOffsetSpace ShaderSpace `yaml:"vertexOffsetSpace,omitempty" schema:"enum=object|world"`
 	// Params declares typed runtime-updatable shader parameters.
-	Params []ShaderParam `yaml:"params,omitempty"`
+	Params []ShaderParam `yaml:"params,omitempty" schema:"maxItems=128"`
 	// Nodes holds all computation, input, parameter, and output nodes.
-	Nodes []ShaderNode `yaml:"nodes" schema:"required"`
+	Nodes []ShaderNode `yaml:"nodes" schema:"required,minItems=1,maxItems=512"`
 	// Edges wires node output sockets into downstream node input sockets.
-	Edges []ShaderEdge `yaml:"edges,omitempty"`
+	Edges []ShaderEdge `yaml:"edges,omitempty" schema:"maxItems=2048"`
 }
 
 // NewShaderGraph constructs a new version 1 [ShaderGraph] with the given name and [ShaderOutputMode] (defaulting empty to [ShaderOutputPBR]).
@@ -604,6 +617,24 @@ func analyzeShaderGraph(g *ShaderGraph) (*analyzedGraph, error) {
 			Reason: fmt.Sprintf("unknown vertexOffsetSpace %q (want object or world)", g.VertexOffsetSpace),
 		}
 	}
+	if len(g.Params) > MaxShaderGraphParams {
+		return nil, &ShaderGraphError{
+			Graph:  g.Name,
+			Reason: fmt.Sprintf("graph declares %d params, exceeding limit %d", len(g.Params), MaxShaderGraphParams),
+		}
+	}
+	if len(g.Nodes) > MaxShaderGraphNodes {
+		return nil, &ShaderGraphError{
+			Graph:  g.Name,
+			Reason: fmt.Sprintf("graph declares %d nodes, exceeding limit %d", len(g.Nodes), MaxShaderGraphNodes),
+		}
+	}
+	if len(g.Edges) > MaxShaderGraphEdges {
+		return nil, &ShaderGraphError{
+			Graph:  g.Name,
+			Reason: fmt.Sprintf("graph declares %d edges, exceeding limit %d", len(g.Edges), MaxShaderGraphEdges),
+		}
+	}
 
 	ag := &analyzedGraph{
 		graph:           g,
@@ -619,7 +650,9 @@ func analyzeShaderGraph(g *ShaderGraph) (*analyzedGraph, error) {
 		sampStage:       make(map[string]uint8),
 	}
 
-	// 1. Validate parameters.
+	// 1. Validate parameters and enforce portable texture/sampler binding ceilings.
+	texCount := 0
+	sampCount := 0
 	for _, p := range g.Params {
 		if err := validateShaderParam(g.Name, p); err != nil {
 			return nil, err
@@ -629,6 +662,25 @@ func analyzeShaderGraph(g *ShaderGraph) (*analyzedGraph, error) {
 				Graph:  g.Name,
 				Param:  p.Name,
 				Reason: "duplicate parameter name",
+			}
+		}
+		if p.Type == SocketTexture2D {
+			texCount++
+			if texCount > MaxShaderGraphTextures {
+				return nil, &ShaderGraphError{
+					Graph:  g.Name,
+					Param:  p.Name,
+					Reason: fmt.Sprintf("graph declares more than %d texture2d parameters (portable per-stage limit)", MaxShaderGraphTextures),
+				}
+			}
+		} else if p.Type == SocketSampler {
+			sampCount++
+			if sampCount > MaxShaderGraphSamplers {
+				return nil, &ShaderGraphError{
+					Graph:  g.Name,
+					Param:  p.Name,
+					Reason: fmt.Sprintf("graph declares more than %d sampler parameters (portable per-stage limit)", MaxShaderGraphSamplers),
+				}
 			}
 		}
 		ag.paramsByName[p.Name] = p
@@ -848,6 +900,26 @@ func validateShaderParam(graphName string, p ShaderParam) error {
 				Reason: fmt.Sprintf("%s default expects %d components, got %d", p.Type, want, len(p.Default)),
 			}
 		}
+		if len(p.Default) == 0 && (p.Min != nil || p.Max != nil) {
+			eff := float32(0)
+			if p.Type == SocketColor {
+				eff = 1
+			}
+			if p.Min != nil && eff < *p.Min {
+				return &ShaderGraphError{
+					Graph:  graphName,
+					Param:  p.Name,
+					Reason: fmt.Sprintf("omitted %s default (%v) is below min (%v)", p.Type, eff, *p.Min),
+				}
+			}
+			if p.Max != nil && eff > *p.Max {
+				return &ShaderGraphError{
+					Graph:  graphName,
+					Param:  p.Name,
+					Reason: fmt.Sprintf("omitted %s default (%v) exceeds max (%v)", p.Type, eff, *p.Max),
+				}
+			}
+		}
 		for i, v := range p.Default {
 			if !finite(v) {
 				return &ShaderGraphError{
@@ -945,6 +1017,9 @@ func validateShaderNodeStatic(graphName string, n ShaderNode, params map[string]
 			return &ShaderGraphError{Graph: graphName, NodeID: n.ID, Reason: fmt.Sprintf("invalid noise3d noiseKind %q (want value or gradient)", n.NoiseKind)}
 		}
 	case NodeFBM:
+		if !n.NoiseKind.Valid() {
+			return &ShaderGraphError{Graph: graphName, NodeID: n.ID, Reason: fmt.Sprintf("invalid fbm noiseKind %q (want value, gradient, or simplex for 2D / value or gradient for 3D)", n.NoiseKind)}
+		}
 		if n.Octaves < 0 || n.Octaves > 8 {
 			return &ShaderGraphError{Graph: graphName, NodeID: n.ID, Reason: fmt.Sprintf("fbm octaves %d must be in [1, 8] (or 0 for default 4)", n.Octaves)}
 		}
@@ -961,13 +1036,14 @@ func validateShaderNodeStatic(graphName string, n ShaderNode, params map[string]
 		}
 	}
 
-	// Validate inline numeric defaults on n.Inputs.
+	// Validate inline numeric defaults on n.Inputs (canonicalizing aliases and rejecting non-numeric sockets).
 	if len(n.Inputs) > 0 {
 		keys := make([]string, 0, len(n.Inputs))
 		for k := range n.Inputs {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
+		seenCanon := make(map[string]string, len(keys))
 		for _, sock := range keys {
 			if !isKnownInputSocket(n.Kind, sock) {
 				return &ShaderGraphError{
@@ -975,6 +1051,24 @@ func validateShaderNodeStatic(graphName string, n ShaderNode, params map[string]
 					NodeID: n.ID,
 					Socket: sock,
 					Reason: fmt.Sprintf("unknown inline input socket %q on %s node", sock, n.Kind),
+				}
+			}
+			canon := canonicalInputSocket(n.Kind, sock)
+			if prev, dup := seenCanon[canon]; dup {
+				return &ShaderGraphError{
+					Graph:  graphName,
+					NodeID: n.ID,
+					Socket: sock,
+					Reason: fmt.Sprintf("duplicate inline input socket %q (aliases %q)", sock, prev),
+				}
+			}
+			seenCanon[canon] = sock
+			if !isNumericInputSocket(n.Kind, canon) {
+				return &ShaderGraphError{
+					Graph:  graphName,
+					NodeID: n.ID,
+					Socket: sock,
+					Reason: fmt.Sprintf("inline numeric default is not allowed on non-numeric socket %q", sock),
 				}
 			}
 			vals := n.Inputs[sock]
@@ -1076,10 +1170,40 @@ func isKnownInputSocket(kind ShaderNodeKind, sock string) bool {
 	}
 }
 
+func isNumericInputSocket(kind ShaderNodeKind, canonicalSock string) bool {
+	switch kind {
+	case NodeSampleTexture2D, NodeTriplanarSample:
+		return canonicalSock != "texture" && canonicalSock != "sampler"
+	case NodeTransformPoint, NodeTransformDir:
+		return canonicalSock != "matrix"
+	case NodeSelect:
+		return canonicalSock != "cond"
+	default:
+		return true
+	}
+}
+
+func nodeInlineInput(n ShaderNode, canonicalSock string) (ShaderFloatList, bool) {
+	if len(n.Inputs) == 0 {
+		return nil, false
+	}
+	if vals, ok := n.Inputs[canonicalSock]; ok {
+		return vals, true
+	}
+	if n.Kind == NodeOutputPBR && canonicalSock == SocketAlbedo {
+		if vals, ok := n.Inputs[SocketBaseColor]; ok {
+			return vals, true
+		}
+	}
+	return nil, false
+}
+
 func (ag *analyzedGraph) inputEdgeType(nodeID, socket string) (ShaderSocketType, bool, error) {
+	n := ag.nodesByID[nodeID]
+	canon := canonicalInputSocket(n.Kind, socket)
 	inMap := ag.incoming[nodeID]
 	if inMap != nil {
-		if e, ok := inMap[socket]; ok {
+		if e, ok := inMap[canon]; ok {
 			outMap := ag.nodeOutTypes[e.FromNode]
 			t, exists := outMap[e.FromSocket]
 			if !exists {
@@ -1094,9 +1218,8 @@ func (ag *analyzedGraph) inputEdgeType(nodeID, socket string) (ShaderSocketType,
 			return t, true, nil
 		}
 	}
-	// Check inline default numeric value on the node.
-	n := ag.nodesByID[nodeID]
-	if vals, ok := n.Inputs[socket]; ok {
+	// Check inline default numeric value on the node (honoring canonicalized aliases).
+	if vals, ok := nodeInlineInput(n, canon); ok {
 		return socketTypeForWidth(len(vals)), true, nil
 	}
 	return "", false, nil
@@ -1160,10 +1283,6 @@ func (ag *analyzedGraph) expectColorOrVec3(nodeID, socket string, got ShaderSock
 
 func (ag *analyzedGraph) resolveNodeTypes(n ShaderNode) error {
 	outs := make(map[string]ShaderSocketType)
-	setSingle := func(t ShaderSocketType) {
-		outs[SocketOut] = t
-		ag.nodePrimaryType[n.ID] = t
-	}
 	setColor := func() {
 		outs[SocketOut] = SocketColor
 		outs["rgb"] = SocketVec3
@@ -1172,6 +1291,14 @@ func (ag *analyzedGraph) resolveNodeTypes(n ShaderNode) error {
 		outs["b"] = SocketFloat
 		outs["a"] = SocketFloat
 		ag.nodePrimaryType[n.ID] = SocketColor
+	}
+	setSingle := func(t ShaderSocketType) {
+		if t == SocketColor {
+			setColor()
+			return
+		}
+		outs[SocketOut] = t
+		ag.nodePrimaryType[n.ID] = t
 	}
 	setSampledTex := func() {
 		outs[SocketOut] = SocketVec4
@@ -1442,15 +1569,16 @@ func (ag *analyzedGraph) resolveNodeTypes(n ShaderNode) error {
 		ag.nodePrimaryType[n.ID] = ti
 
 	case NodeCombine:
-		hasXY := false
-		hasXYZ := false
-		hasZ := false
-		hasW := false
-		if _, _, err := optInput("x", SocketFloat); err != nil {
+		hasX, hasY, hasZ, hasW, hasXY, hasXYZ := false, false, false, false, false, false
+		if _, ok, err := optInput("x", SocketFloat); err != nil {
 			return err
+		} else {
+			hasX = ok
 		}
-		if _, _, err := optInput("y", SocketFloat); err != nil {
+		if _, ok, err := optInput("y", SocketFloat); err != nil {
 			return err
+		} else {
+			hasY = ok
 		}
 		if _, ok, err := optInput("z", SocketFloat); err != nil {
 			return err
@@ -1472,6 +1600,12 @@ func (ag *analyzedGraph) resolveNodeTypes(n ShaderNode) error {
 		} else {
 			hasXYZ = ok
 		}
+		if hasXY && (hasX || hasY) {
+			return &ShaderGraphError{Graph: ag.graph.Name, NodeID: n.ID, Socket: "xy", Reason: "combine cannot set xy alongside x or y"}
+		}
+		if hasXYZ && (hasX || hasY || hasZ || hasXY) {
+			return &ShaderGraphError{Graph: ag.graph.Name, NodeID: n.ID, Socket: "xyz", Reason: "combine cannot set xyz alongside x, y, z, or xy"}
+		}
 		outType := n.OutputType
 		if outType == "" {
 			switch {
@@ -1479,15 +1613,19 @@ func (ag *analyzedGraph) resolveNodeTypes(n ShaderNode) error {
 				outType = SocketVec4
 			case hasZ || hasXY:
 				outType = SocketVec3
+			case hasX || hasY:
+				outType = SocketVec2
 			default:
 				outType = SocketVec3
 			}
 		}
-		if outType == SocketColor {
-			setColor()
-		} else {
-			setSingle(outType)
+		if outType == SocketVec2 && (hasZ || hasW || hasXYZ) {
+			return &ShaderGraphError{Graph: ag.graph.Name, NodeID: n.ID, Reason: "combine with outputType vec2 cannot accept z, w, or xyz inputs"}
 		}
+		if outType == SocketVec3 && hasW {
+			return &ShaderGraphError{Graph: ag.graph.Name, NodeID: n.ID, Socket: "w", Reason: "combine with outputType vec3 cannot accept w input"}
+		}
+		setSingle(outType)
 
 	case NodeSwizzle:
 		ti, err := reqInput("in")
@@ -1669,6 +1807,9 @@ func (ag *analyzedGraph) resolveNodeTypes(n ShaderNode) error {
 		}
 		if tp != SocketVec2 && tp != SocketVec3 {
 			return &ShaderGraphError{Graph: ag.graph.Name, NodeID: n.ID, Socket: "pos", Reason: fmt.Sprintf("fbm pos requires vec2 or vec3, got %s", tp)}
+		}
+		if tp == SocketVec3 && n.NoiseKind == NoiseSimplex {
+			return &ShaderGraphError{Graph: ag.graph.Name, NodeID: n.ID, Reason: "3D fbm supports noiseKind value or gradient, not simplex"}
 		}
 		if _, _, err := optInput("scale", SocketFloat); err != nil {
 			return err
@@ -1920,6 +2061,19 @@ func (ag *analyzedGraph) analyzeStages() error {
 			ag.recordTextureStageUsage(n, sgStageFragment)
 		}
 	}
+	// Also ensure total samplers (declared + implicit default sampler) fit within MaxShaderGraphSamplers.
+	sampCount := 0
+	for _, p := range ag.graph.Params {
+		if p.Type == SocketSampler {
+			sampCount++
+		}
+	}
+	if ag.usesDefSmp != 0 && sampCount+1 > MaxShaderGraphSamplers {
+		return &ShaderGraphError{
+			Graph:  ag.graph.Name,
+			Reason: fmt.Sprintf("graph uses %d samplers plus the implicit default sampler, exceeding limit %d", sampCount, MaxShaderGraphSamplers),
+		}
+	}
 	return nil
 }
 
@@ -1984,7 +2138,7 @@ func parseSwizzle(s string) ([]int, error) {
 }
 
 func isValidWGSLIdentifier(name string) bool {
-	if name == "" {
+	if name == "" || name == "_" || strings.HasPrefix(name, "__") {
 		return false
 	}
 	for i := range len(name) {
@@ -2003,11 +2157,11 @@ func isValidWGSLIdentifier(name string) bool {
 
 func wgslReservedWord(s string) bool {
 	switch s {
-	case "alias", "bool", "break", "case", "const", "continue", "default", "discard", "else",
-		"f16", "f32", "false", "fn", "for", "i32", "if", "let", "loop", "mat2x2", "mat2x3",
-		"mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2", "mat4x3", "mat4x4", "override",
-		"return", "sampler", "sampler_comparison", "struct", "switch", "texture_2d",
-		"texture_cube", "true", "u32", "var", "vec2", "vec3", "vec4", "while":
+	case "alias", "bool", "break", "case", "const", "const_assert", "continue", "continuing", "default",
+		"diagnostic", "discard", "else", "enable", "f16", "f32", "false", "fn", "for", "i32", "if",
+		"let", "loop", "mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2", "mat4x3",
+		"mat4x4", "override", "requires", "return", "sampler", "sampler_comparison", "struct", "switch",
+		"texture_2d", "texture_cube", "true", "u32", "var", "vec2", "vec3", "vec4", "while":
 		return true
 	default:
 		return false

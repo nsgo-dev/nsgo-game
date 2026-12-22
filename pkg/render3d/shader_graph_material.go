@@ -13,13 +13,25 @@ import (
 )
 
 // nodeMaterialBindGroupCacheSize caps how many texture/sampler combinations a [NodeMaterial] retains bind groups for so ping-pong textures or alternating samplers allocate zero new GPU objects in steady state.
-const nodeMaterialBindGroupCacheSize = 8
+const (
+	nodeMaterialBindGroupCacheSize    = 8
+	nodeMaterialInitialUniformSlots   = 8
+	nodeMaterialUnframedMaxSlots      = 64
+	nodeMaterialUnframedRetiredBGCap  = 32
+	nodeMaterialUnframedRetiredBufCap = 4
+)
 
 type nodeMatBindGroup struct {
 	tex   []*GPUTexture
 	samp  []*GPUSampler
 	bg    *gpu.BindGroup
 	scope *core.Scope
+}
+
+type nodeMatRetiredBuf struct {
+	buf     *gpu.Buffer
+	scope   *core.Scope
+	trackID uint64
 }
 
 // NodeMaterialOptions configures [NewNodeMaterial].
@@ -62,7 +74,7 @@ type NodeMaterialOptions struct {
 
 // NodeMaterial is a compiled, scope-owned GPU material built from a [ShaderGraph].
 //
-// Its pipeline, uniform buffer, fallback 1x1 textures, default sampler, and cached @group(1) bind groups belong to the [*core.Scope] passed to [NewNodeMaterial] and are released automatically on scope disposal or earlier via [NodeMaterial.Close]. Update parameters at runtime with [NodeMaterial.SetParam] (or the typed Set* setters), [NodeMaterial.SetTime], [NodeMaterial.SetModelMatrix], and [NodeMaterial.SetFog], upload dirty data with [NodeMaterial.UpdateUniforms] (or [NodeMaterial.Sync]) before drawing, then bind with [NodeMaterial.Bind] or draw with [NodeMaterial.Draw].
+// Its pipeline, dynamic-offset uniform ring buffer, fallback 1x1 textures, default sampler, and cached @group(1) bind groups belong to the [*core.Scope] passed to [NewNodeMaterial] and are released automatically on scope disposal or earlier via [NodeMaterial.Close]. Call [NodeMaterial.BeginFrame] once per frame to reset the dynamic uniform ring cursor and dispose retired GPU objects from previous frames. Update parameters at runtime with [NodeMaterial.SetParam] (or the typed Set* setters), [NodeMaterial.SetTime], [NodeMaterial.SetModelMatrix], and [NodeMaterial.SetFog], upload dirty data with [NodeMaterial.UpdateUniforms] (or [NodeMaterial.Sync]) before each draw, then bind with [NodeMaterial.Bind] or draw with [NodeMaterial.Draw].
 type NodeMaterial struct {
 	label     string
 	scope     *core.Scope
@@ -73,8 +85,15 @@ type NodeMaterial struct {
 	pipeline        *gpu.Pipeline
 	ownGroup0Layout *gpu.BindGroupLayout
 	matLayout       *gpu.BindGroupLayout
+	uniformScope    *core.Scope
 	uniformBuf      *gpu.Buffer
 	uniformTrackID  uint64
+	uniformStride   uint32
+	uniformCap      uint32
+	uniformSlot     uint32
+	slotWritten     bool
+	frameStarted    bool
+	frameResetNext  bool
 	defaultSamp     *GPUSampler
 
 	texOrder    []string // sorted Texture2D param names
@@ -88,6 +107,8 @@ type NodeMaterial struct {
 
 	bindGroup      *gpu.BindGroup
 	bindGroups     []nodeMatBindGroup
+	retiredBGs     []nodeMatBindGroup
+	retiredBufs    []nodeMatRetiredBuf
 	uniformData    []byte
 	uniformDirty   bool
 	bindGroupDirty bool
@@ -235,24 +256,17 @@ func NewNodeMaterial(cx *core.Scope, dev *gpu.Device, graph *ShaderGraph, opts N
 		}
 	}
 
-	// Create GPU uniform buffer and track it in Resources().
-	m.uniformBuf, err = dev.CreateBuffer(resScope, gpu.BufferDesc{
-		Label:    shaderGraphLabel(label, "uniforms"),
-		Size:     uint64(compiled.UniformSize),
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Data:     slices.Clone(m.uniformData),
-		Retained: opts.Retained,
-	})
+	// Create dynamic-offset GPU uniform ring buffer and track it in Resources().
+	minAlign := max(uint32(256), dev.Limits().MinUniformBufferAlignment)
+	m.uniformStride = uint32(alignUp(compiled.UniformSize, int(minAlign)))
+	m.uniformCap = nodeMaterialInitialUniformSlots
+	m.uniformBuf, m.uniformScope, m.uniformTrackID, err = m.allocUniformRing(dev, m.uniformCap, m.uniformData)
 	if err != nil {
 		cleanupOnErr()
 		return nil, err
 	}
-	m.uniformTrackID = trackGPUResource(resScope, GPUResource{
-		Label: shaderGraphLabel(label, "uniforms"),
-		Kind:  GPUResourceBuffer,
-		Bytes: m.uniformBuf.Size(),
-		Owner: "node_material",
-	})
+	m.uniformSlot = 0
+	m.slotWritten = true
 
 	// Validate and assemble pipeline bind group layouts.
 	var group0Layout *gpu.BindGroupLayout
@@ -424,10 +438,58 @@ func (m *NodeMaterial) applyDefaultUniformParam(pl ShaderGraphParamLayout, p Sha
 	}
 }
 
-// SetTime updates the built-in [NodeTime] uniform (in seconds). Call [NodeMaterial.UpdateUniforms] before drawing.
-func (m *NodeMaterial) SetTime(seconds float32) error {
+func (m *NodeMaterial) allocUniformRing(dev *gpu.Device, slots uint32, initial []byte) (*gpu.Buffer, *core.Scope, uint64, error) {
+	ringScope := childScope(m.baseScope)
+	bufSize := uint64(m.uniformStride) * uint64(slots)
+	var data []byte
+	if len(initial) > 0 {
+		data = make([]byte, bufSize)
+		copy(data, initial)
+	}
+	buf, err := dev.CreateBuffer(ringScope, gpu.BufferDesc{
+		Label:    shaderGraphLabel(m.label, "uniforms"),
+		Size:     bufSize,
+		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+		Data:     data,
+		Retained: m.retained,
+	})
+	if err != nil {
+		disposeScope(ringScope)
+		return nil, nil, 0, err
+	}
+	trackID := trackGPUResource(ringScope, GPUResource{
+		Label: shaderGraphLabel(m.label, "uniforms"),
+		Kind:  GPUResourceBuffer,
+		Bytes: buf.Size(),
+		Owner: "node_material",
+	})
+	return buf, ringScope, trackID, nil
+}
+
+// BeginFrame resets the dynamic uniform ring cursor for a new frame and releases any bind groups or uniform ring buffers retired during earlier frames. Call once per frame before recording draws when updating parameters across multiple draws per frame.
+func (m *NodeMaterial) BeginFrame() {
+	if m == nil || m.closed {
+		return
+	}
+	_ = m.flushRetired()
+	m.frameStarted = true
+	m.frameResetNext = true
+}
+
+func (m *NodeMaterial) checkOpen() error {
 	if m == nil || m.closed {
 		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	}
+	if m.scope != nil && m.scope.Disposed() {
+		return &ShaderGraphError{Graph: m.label, Reason: "owning scope is disposed"}
+	}
+	return nil
+}
+
+// SetTime updates the built-in [NodeTime] uniform (in seconds). Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetTime(seconds float32) error {
+	if err := m.checkOpen(); err != nil {
+		return err
 	}
 	if !finite(seconds) {
 		return &ShaderGraphError{Graph: m.label, Reason: fmt.Sprintf("time %v must be finite", seconds)}
@@ -438,8 +500,8 @@ func (m *NodeMaterial) SetTime(seconds float32) error {
 
 // SetModelMatrix updates the built-in per-material model and inverse-transpose normal matrices when the material was created without [NodeMaterialOptions.DrawLayout]. Call [NodeMaterial.UpdateUniforms] before drawing.
 func (m *NodeMaterial) SetModelMatrix(model math3d.Mat4) error {
-	if m == nil || m.closed {
-		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	if err := m.checkOpen(); err != nil {
+		return err
 	}
 	if m.compiled.ModelOffset < 0 {
 		return &ShaderGraphError{Graph: m.label, Reason: "material uses external DrawLayout; update PBRDrawBuffer instead"}
@@ -465,8 +527,8 @@ func (m *NodeMaterial) SetModelMatrix(model math3d.Mat4) error {
 
 // SetFog updates the inline fog parameters when the material was created with [NodeMaterialOptions.InlineFog]. Call [NodeMaterial.UpdateUniforms] before drawing.
 func (m *NodeMaterial) SetFog(f Fog) error {
-	if m == nil || m.closed {
-		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	if err := m.checkOpen(); err != nil {
+		return err
 	}
 	if m.compiled.InlineFogOffset < 0 {
 		return &ShaderGraphError{Graph: m.label, Reason: "material was not created with InlineFog"}
@@ -486,8 +548,8 @@ func (m *NodeMaterial) SetFog(f Fog) error {
 
 // SetParam updates any declared parameter by name, validating value type, finiteness, and declared [ShaderParam.Min]/[ShaderParam.Max] bounds without recompiling WGSL. Call [NodeMaterial.UpdateUniforms] before drawing.
 func (m *NodeMaterial) SetParam(name string, value any) error {
-	if m == nil || m.closed {
-		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	if err := m.checkOpen(); err != nil {
+		return err
 	}
 	pl, ok := m.compiled.ParamByName[name]
 	if !ok {
@@ -536,11 +598,25 @@ func (m *NodeMaterial) SetParam(name string, value any) error {
 		}
 		return m.SetBool(name, b)
 	case SocketMat4:
-		mat, ok := value.(math3d.Mat4)
-		if !ok {
-			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("expected math3d.Mat4, got %T", value)}
+		switch x := value.(type) {
+		case math3d.Mat4:
+			return m.SetMat4(name, x)
+		case [16]float32:
+			return m.SetMat4(name, math3d.Mat4(x))
+		case []float32:
+			if len(x) == 16 {
+				var mat math3d.Mat4
+				copy(mat[:], x)
+				return m.SetMat4(name, mat)
+			}
+		case ShaderFloatList:
+			if len(x) == 16 {
+				var mat math3d.Mat4
+				copy(mat[:], x)
+				return m.SetMat4(name, mat)
+			}
 		}
-		return m.SetMat4(name, mat)
+		return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("expected math3d.Mat4 or 16-element float slice, got %T", value)}
 	case SocketTexture2D:
 		if value == nil {
 			return m.SetTexture(name, nil)
@@ -609,8 +685,8 @@ func (m *NodeMaterial) SetVec3(name string, v math3d.Vec3) error {
 
 // SetVec4 sets a declared [SocketVec4] or [SocketColor] parameter.
 func (m *NodeMaterial) SetVec4(name string, v math3d.Vec4) error {
-	if m == nil || m.closed {
-		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	if err := m.checkOpen(); err != nil {
+		return err
 	}
 	pl, ok := m.compiled.ParamByName[name]
 	if !ok {
@@ -630,13 +706,22 @@ func (m *NodeMaterial) SetVec4(name string, v math3d.Vec4) error {
 	return nil
 }
 
-// SetColor sets a declared [SocketColor] parameter from a [core.Color] converted to linear RGBA components in [0, 1].
+// SetColor sets a declared [SocketColor] parameter from a [core.Color], decoding sRGB RGB channels to linear light while preserving linear alpha, and enforcing declared [ShaderParam.Min]/[ShaderParam.Max] bounds.
 func (m *NodeMaterial) SetColor(name string, c core.Color) error {
-	_, pl, err := m.lookupParam(name, SocketColor)
+	p, pl, err := m.lookupParam(name, SocketColor)
 	if err != nil {
 		return err
 	}
-	v := colorToVec4(c)
+	rgba := colorToVec4(c)
+	v := math3d.Vec4{
+		X: SRGBToLinearChannel(rgba.X),
+		Y: SRGBToLinearChannel(rgba.Y),
+		Z: SRGBToLinearChannel(rgba.Z),
+		W: rgba.W,
+	}
+	if err := checkSGParamRange(m.label, p, v.X, v.Y, v.Z, v.W); err != nil {
+		return err
+	}
 	m.putFloat32At(pl.Offset, v.X)
 	m.putFloat32At(pl.Offset+4, v.Y)
 	m.putFloat32At(pl.Offset+8, v.Z)
@@ -673,13 +758,31 @@ func (m *NodeMaterial) SetMat4(name string, mat math3d.Mat4) error {
 	return nil
 }
 
-// SetTexture binds tex to a declared [SocketTexture2D] parameter (nil resets to the 1x1 white fallback texture). Call [NodeMaterial.UpdateUniforms] before drawing.
+// SetTexture binds tex to a declared [SocketTexture2D] parameter (nil resets to the 1x1 white fallback texture). Rejects non-2D, array/cubemap, MSAA, non-sampled, and depth/stencil textures. Call [NodeMaterial.UpdateUniforms] before drawing.
 func (m *NodeMaterial) SetTexture(name string, tex *GPUTexture) error {
 	if _, _, err := m.lookupParam(name, SocketTexture2D); err != nil {
 		return err
 	}
-	if tex != nil && !tex.Valid() {
-		return &ShaderGraphError{Graph: m.label, Param: name, Reason: "texture is not valid", Err: ErrInvalidTexture}
+	if tex != nil {
+		if !tex.Valid() || tex.Texture() == nil {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: "texture is not valid", Err: ErrInvalidTexture}
+		}
+		desc := tex.Texture().Desc()
+		if desc.Dimension != 0 && desc.Dimension != gpu.Dim2D {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("texture dimension %v is not 2D", desc.Dimension), Err: ErrInvalidTexture}
+		}
+		if desc.Layers > 1 {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("texture has %d array layers, expected single 2D layer", desc.Layers), Err: ErrInvalidTexture}
+		}
+		if desc.SampleCount > 1 {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("texture has sample count %d, expected non-MSAA texture", desc.SampleCount), Err: ErrInvalidTexture}
+		}
+		if desc.Usage&gpu.TextureSampled == 0 {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: "texture does not have TextureSampled usage", Err: ErrInvalidTexture}
+		}
+		if desc.Format.IsDepth() || desc.Format.HasStencil() || desc.Format.IsDepthStencil() {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("depth/stencil texture format %v cannot bind to texture_2d<f32>", desc.Format), Err: ErrInvalidTexture}
+		}
 	}
 	slot := m.texSlot[name]
 	target := tex
@@ -713,13 +816,10 @@ func (m *NodeMaterial) SetSampler(name string, samp *GPUSampler) error {
 	return nil
 }
 
-// UpdateUniforms uploads any dirty uniform bytes to the GPU uniform buffer and updates the @group(1) bind group when texture or sampler bindings changed, reusing cached bind groups so alternating textures allocate zero new GPU objects in steady state. Does not call dev.Submit.
+// UpdateUniforms uploads any dirty uniform bytes into the next dynamic-offset ring slot so multiple draws in the same command encoder never clobber each other, and updates the @group(1) bind group when texture or sampler bindings changed (retiring replaced GPU objects until [NodeMaterial.BeginFrame] or [NodeMaterial.Close]). Does not call dev.Submit.
 func (m *NodeMaterial) UpdateUniforms(dev *gpu.Device) error {
-	if m == nil || m.closed {
-		return &ShaderGraphError{Reason: "node material is nil or closed"}
-	}
-	if m.scope != nil && m.scope.Disposed() {
-		return &ShaderGraphError{Graph: m.label, Reason: "owning scope is disposed"}
+	if err := m.checkOpen(); err != nil {
+		return err
 	}
 	if !m.uniformDirty && !m.bindGroupDirty {
 		return nil
@@ -727,11 +827,13 @@ func (m *NodeMaterial) UpdateUniforms(dev *gpu.Device) error {
 	if dev == nil {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	if !m.Valid() {
+	if !m.resourcesLive(!m.bindGroupDirty) {
 		return &ShaderGraphError{Graph: m.label, Reason: "node material resources are not valid"}
 	}
 	if m.uniformDirty && m.uniformBuf != nil {
-		dev.WriteBuffer(m.uniformBuf, 0, m.uniformData)
+		if err := m.uploadUniformSlot(dev); err != nil {
+			return err
+		}
 		m.uniformDirty = false
 	}
 	if m.bindGroupDirty {
@@ -740,6 +842,54 @@ func (m *NodeMaterial) UpdateUniforms(dev *gpu.Device) error {
 		}
 		m.bindGroupDirty = false
 	}
+	return nil
+}
+
+func (m *NodeMaterial) uploadUniformSlot(dev *gpu.Device) error {
+	switch {
+	case m.frameResetNext:
+		m.uniformSlot = 0
+		m.frameResetNext = false
+	case m.slotWritten:
+		nextSlot := m.uniformSlot + 1
+		if nextSlot >= m.uniformCap {
+			if !m.frameStarted && m.uniformCap >= nodeMaterialUnframedMaxSlots {
+				m.uniformSlot = 0
+			} else {
+				newCap := m.uniformCap * 2
+				if !m.frameStarted && newCap > nodeMaterialUnframedMaxSlots {
+					newCap = nodeMaterialUnframedMaxSlots
+				}
+				newBuf, newScope, newTrackID, err := m.allocUniformRing(dev, newCap, m.uniformData)
+				if err != nil {
+					return err
+				}
+				m.retireUniformBuf(nodeMatRetiredBuf{
+					buf:     m.uniformBuf,
+					scope:   m.uniformScope,
+					trackID: m.uniformTrackID,
+				})
+				for i := range m.bindGroups {
+					m.retireBindGroup(m.bindGroups[i])
+				}
+				m.bindGroups = m.bindGroups[:0]
+				m.bindGroup = nil
+				m.bindGroupDirty = true
+
+				m.uniformBuf = newBuf
+				m.uniformScope = newScope
+				m.uniformTrackID = newTrackID
+				m.uniformCap = newCap
+				m.uniformSlot = 0
+				m.slotWritten = true
+				return nil
+			}
+		} else {
+			m.uniformSlot = nextSlot
+		}
+	}
+	dev.WriteBuffer(m.uniformBuf, uint64(m.uniformSlot)*uint64(m.uniformStride), m.uniformData)
+	m.slotWritten = true
 	return nil
 }
 
@@ -753,7 +903,7 @@ func (m *NodeMaterial) selectBindGroup(dev *gpu.Device) error {
 	for i := 0; i < len(m.bindGroups); i++ {
 		e := m.bindGroups[i]
 		if !e.live() {
-			e.dispose()
+			m.retireBindGroup(e)
 			m.bindGroups = slices.Delete(m.bindGroups, i, i+1)
 			i--
 			continue
@@ -770,10 +920,7 @@ func (m *NodeMaterial) selectBindGroup(dev *gpu.Device) error {
 		return nil
 	}
 
-	var bgScope *core.Scope
-	if m.scope != nil {
-		bgScope = m.scope.Child()
-	}
+	bgScope := childScope(m.baseScope)
 	entries := make([]gpu.BindGroupEntry, 0, 2+len(m.texOrder)+len(m.sampOrder))
 	entries = append(entries, gpu.BindGroupEntry{
 		Binding: 0,
@@ -807,13 +954,11 @@ func (m *NodeMaterial) selectBindGroup(dev *gpu.Device) error {
 		Entries: entries,
 	})
 	if err != nil {
-		if bgScope != nil {
-			bgScope.Dispose()
-		}
+		disposeScope(bgScope)
 		return err
 	}
 	if len(m.bindGroups) >= nodeMaterialBindGroupCacheSize {
-		m.bindGroups[0].dispose()
+		m.retireBindGroup(m.bindGroups[0])
 		m.bindGroups = slices.Delete(m.bindGroups, 0, 1)
 	}
 	m.bindGroups = append(m.bindGroups, nodeMatBindGroup{
@@ -824,6 +969,57 @@ func (m *NodeMaterial) selectBindGroup(dev *gpu.Device) error {
 	})
 	m.bindGroup = bg
 	return nil
+}
+
+func (m *NodeMaterial) retireBindGroup(e nodeMatBindGroup) {
+	if e.bg == nil && e.scope == nil {
+		return
+	}
+	m.retiredBGs = append(m.retiredBGs, e)
+	if !m.frameStarted && len(m.retiredBGs) > nodeMaterialUnframedRetiredBGCap {
+		drop := len(m.retiredBGs) - nodeMaterialUnframedRetiredBGCap
+		for i := range drop {
+			_ = m.retiredBGs[i].dispose()
+		}
+		copy(m.retiredBGs, m.retiredBGs[drop:])
+		for i := len(m.retiredBGs) - drop; i < len(m.retiredBGs); i++ {
+			m.retiredBGs[i] = nodeMatBindGroup{}
+		}
+		m.retiredBGs = m.retiredBGs[:nodeMaterialUnframedRetiredBGCap]
+	}
+}
+
+func (m *NodeMaterial) retireUniformBuf(rb nodeMatRetiredBuf) {
+	if rb.buf == nil && rb.scope == nil {
+		return
+	}
+	m.retiredBufs = append(m.retiredBufs, rb)
+	if !m.frameStarted && len(m.retiredBufs) > nodeMaterialUnframedRetiredBufCap {
+		drop := len(m.retiredBufs) - nodeMaterialUnframedRetiredBufCap
+		for i := range drop {
+			_ = m.retiredBufs[i].dispose()
+		}
+		copy(m.retiredBufs, m.retiredBufs[drop:])
+		for i := len(m.retiredBufs) - drop; i < len(m.retiredBufs); i++ {
+			m.retiredBufs[i] = nodeMatRetiredBuf{}
+		}
+		m.retiredBufs = m.retiredBufs[:nodeMaterialUnframedRetiredBufCap]
+	}
+}
+
+func (m *NodeMaterial) flushRetired() error {
+	var err error
+	for i := range m.retiredBGs {
+		err = errors.Join(err, m.retiredBGs[i].dispose())
+		m.retiredBGs[i] = nodeMatBindGroup{}
+	}
+	m.retiredBGs = m.retiredBGs[:0]
+	for i := range m.retiredBufs {
+		err = errors.Join(err, m.retiredBufs[i].dispose())
+		m.retiredBufs[i] = nodeMatRetiredBuf{}
+	}
+	m.retiredBufs = m.retiredBufs[:0]
+	return err
 }
 
 func (e nodeMatBindGroup) live() bool {
@@ -843,23 +1039,42 @@ func (e nodeMatBindGroup) live() bool {
 	return true
 }
 
-func (e nodeMatBindGroup) dispose() {
+func (e nodeMatBindGroup) dispose() error {
 	if e.scope != nil {
 		e.scope.Dispose()
-		return
+		return nil
 	}
 	if e.bg != nil {
-		_ = e.bg.Close()
+		return e.bg.Close()
 	}
+	return nil
 }
 
-// Bind sets the material's pipeline and binds its @group(1) bind group on pass. Callers bind group 0 (camera) and any active scene/draw groups at groups 2..3.
+func (rb nodeMatRetiredBuf) dispose() error {
+	untrackGPUResource(rb.trackID)
+	var err error
+	if rb.buf != nil {
+		err = rb.buf.Close()
+	}
+	disposeScope(rb.scope)
+	return err
+}
+
+// DynamicOffset returns the active byte offset into the material's @group(1) dynamic uniform ring buffer for manual pass.SetBindGroup calls.
+func (m *NodeMaterial) DynamicOffset() uint32 {
+	if m == nil {
+		return 0
+	}
+	return m.uniformSlot * m.uniformStride
+}
+
+// Bind sets the material's pipeline and binds its @group(1) bind group with the active dynamic uniform offset on pass. Callers bind group 0 (camera) and any active scene/draw groups at groups 2..3.
 func (m *NodeMaterial) Bind(pass *gpu.RenderPass) {
 	if pass == nil || !m.Valid() {
 		return
 	}
 	pass.SetPipeline(m.pipeline)
-	pass.SetBindGroup(MaterialGroup, m.bindGroup)
+	pass.SetBindGroup(MaterialGroup, m.bindGroup, m.DynamicOffset())
 }
 
 // Draw binds the material on pass and draws mesh.
@@ -984,8 +1199,12 @@ func (m *NodeMaterial) Dirty() bool {
 	return m.uniformDirty || m.bindGroupDirty
 }
 
-// Valid reports whether the material's GPU pipeline, uniform buffer, bind group, and owning scope are open and live.
+// Valid reports whether the material's GPU pipeline, uniform buffer, bind group, bound textures/samplers, and owning scope are open and live.
 func (m *NodeMaterial) Valid() bool {
+	return m.resourcesLive(true)
+}
+
+func (m *NodeMaterial) resourcesLive(requireBindGroup bool) bool {
 	if m == nil || m.closed {
 		return false
 	}
@@ -998,13 +1217,26 @@ func (m *NodeMaterial) Valid() bool {
 	if m.uniformBuf == nil || !m.uniformBuf.Valid() {
 		return false
 	}
-	if m.bindGroup == nil || !m.bindGroup.Valid() {
+	if requireBindGroup && (m.bindGroup == nil || !m.bindGroup.Valid()) {
 		return false
+	}
+	if m.defaultSamp != nil && !m.defaultSamp.Valid() {
+		return false
+	}
+	for _, t := range m.boundTex {
+		if t == nil || !t.Valid() {
+			return false
+		}
+	}
+	for _, s := range m.boundSamp {
+		if s == nil || !s.Valid() {
+			return false
+		}
 	}
 	return true
 }
 
-// ByteSize returns the GPU memory owned by m (its uniform buffer plus 1x1 fallback textures).
+// ByteSize returns the GPU memory owned by m (its active and retired uniform ring buffers plus 1x1 fallback textures).
 func (m *NodeMaterial) ByteSize() uint64 {
 	if m == nil || m.closed {
 		return 0
@@ -1012,6 +1244,11 @@ func (m *NodeMaterial) ByteSize() uint64 {
 	var total uint64
 	if m.uniformBuf != nil {
 		total += m.uniformBuf.Size()
+	}
+	for _, rb := range m.retiredBufs {
+		if rb.buf != nil {
+			total += rb.buf.Size()
+		}
 	}
 	for _, fb := range m.fallbackTex {
 		total += fb.ByteSize()
@@ -1029,12 +1266,9 @@ func (m *NodeMaterial) Close() error {
 	m.uniformTrackID = 0
 
 	var err error
+	err = errors.Join(err, m.flushRetired())
 	for _, e := range m.bindGroups {
-		if e.scope != nil {
-			e.scope.Dispose()
-		} else if e.bg != nil {
-			err = errors.Join(err, e.bg.Close())
-		}
+		err = errors.Join(err, e.dispose())
 	}
 	m.bindGroups = nil
 	m.bindGroup = nil
@@ -1047,6 +1281,8 @@ func (m *NodeMaterial) Close() error {
 		err = errors.Join(err, m.uniformBuf.Close())
 		m.uniformBuf = nil
 	}
+	disposeScope(m.uniformScope)
+	m.uniformScope = nil
 	for i, fb := range m.fallbackTex {
 		if fb != nil {
 			err = errors.Join(err, fb.Close())
@@ -1072,8 +1308,8 @@ func (m *NodeMaterial) Close() error {
 }
 
 func (m *NodeMaterial) lookupParam(name string, want ShaderSocketType) (ShaderParam, ShaderGraphParamLayout, error) {
-	if m == nil || m.closed {
-		return ShaderParam{}, ShaderGraphParamLayout{}, &ShaderGraphError{Reason: "node material is nil or closed"}
+	if err := m.checkOpen(); err != nil {
+		return ShaderParam{}, ShaderGraphParamLayout{}, err
 	}
 	pl, ok := m.compiled.ParamByName[name]
 	if !ok {
@@ -1133,9 +1369,13 @@ func sgAsFloat32(label, param string, v any) (float32, error) {
 		return float32(x), nil
 	case int:
 		return float32(x), nil
+	case ShaderFloatList:
+		if len(x) == 1 {
+			return x[0], nil
+		}
 	default:
-		return 0, &ShaderGraphError{Graph: label, Param: param, Reason: fmt.Sprintf("expected float32, got %T", v)}
 	}
+	return 0, &ShaderGraphError{Graph: label, Param: param, Reason: fmt.Sprintf("expected float32, got %T", v)}
 }
 
 func sgAsVec2(label, param string, v any) (math3d.Vec2, error) {
@@ -1145,6 +1385,10 @@ func sgAsVec2(label, param string, v any) (math3d.Vec2, error) {
 	case [2]float32:
 		return math3d.Vec2{X: x[0], Y: x[1]}, nil
 	case []float32:
+		if len(x) == 2 {
+			return math3d.Vec2{X: x[0], Y: x[1]}, nil
+		}
+	case ShaderFloatList:
 		if len(x) == 2 {
 			return math3d.Vec2{X: x[0], Y: x[1]}, nil
 		}
@@ -1162,6 +1406,10 @@ func sgAsVec3(label, param string, v any) (math3d.Vec3, error) {
 		if len(x) == 3 {
 			return math3d.Vec3{X: x[0], Y: x[1], Z: x[2]}, nil
 		}
+	case ShaderFloatList:
+		if len(x) == 3 {
+			return math3d.Vec3{X: x[0], Y: x[1], Z: x[2]}, nil
+		}
 	}
 	return math3d.Vec3{}, &ShaderGraphError{Graph: label, Param: param, Reason: fmt.Sprintf("expected math3d.Vec3 or [3]float32, got %T", v)}
 }
@@ -1173,6 +1421,10 @@ func sgAsVec4(label, param string, v any) (math3d.Vec4, error) {
 	case [4]float32:
 		return math3d.Vec4{X: x[0], Y: x[1], Z: x[2], W: x[3]}, nil
 	case []float32:
+		if len(x) == 4 {
+			return math3d.Vec4{X: x[0], Y: x[1], Z: x[2], W: x[3]}, nil
+		}
+	case ShaderFloatList:
 		if len(x) == 4 {
 			return math3d.Vec4{X: x[0], Y: x[1], Z: x[2], W: x[3]}, nil
 		}
