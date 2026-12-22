@@ -132,6 +132,9 @@ type retiredRenderTextureSet struct {
 }
 
 func (d RenderTextureDesc) resolveAttachmentSpecs(baseLabel string) []renderTextureAttachmentSpec {
+	if d.DepthOnly {
+		return nil
+	}
 	if len(d.ColorAttachments) == 0 {
 		return []renderTextureAttachmentSpec{{
 			label:  baseLabel,
@@ -197,6 +200,33 @@ func allocateRenderTextureSet(
 	samples int,
 	retained bool,
 ) (*gpu.RenderTarget, []renderTextureAttachment, *gpu.Texture, uint64, error) {
+	if len(specs) == 0 {
+		var (
+			target  *gpu.RenderTarget
+			depthID uint64
+			err     error
+		)
+		runInScope(owner, func() {
+			target, err = dev.CreateRenderTarget(owner, gpu.RenderTargetDesc{
+				Label:       label,
+				Width:       w,
+				Height:      h,
+				ColorFormat: gpu.FormatUndefined,
+				DepthFormat: depthFmt,
+				SampleCount: samples,
+				Retained:    retained,
+			})
+			if err != nil {
+				return
+			}
+			_, depthID = trackRenderTextureAttachments(owner, label, "render_target", w, h, 1, 1, gpu.FormatUndefined, depthFmt, samples)
+		})
+		if err != nil {
+			return nil, nil, nil, 0, err
+		}
+		return target, nil, target.Depth, depthID, nil
+	}
+
 	if len(specs) == 1 && specs[0].label == label {
 		var (
 			target  *gpu.RenderTarget
@@ -613,32 +643,35 @@ func (rt *RenderTexture) buildPassDesc(mip, layer uint32, label string, loadOp g
 		label = rt.label
 	}
 	rt.usedInFrame = true
-	cas := make([]gpu.ColorAttachment, len(rt.attachments))
-	for i, att := range rt.attachments {
-		colorTex := att.color
-		resolveTex := att.resolve
-		if mip > 0 {
-			colorTex = att.sampleTexture()
-			resolveTex = nil
-		}
-		var clearColor core.Color
-		if loadOp == gpu.LoadClear {
-			if clearUniform != nil {
-				clearColor = *clearUniform
-			} else if i < len(clears) {
-				clearColor = clears[i]
-			} else {
-				clearColor = core.Transparent
+	var cas []gpu.ColorAttachment
+	if len(rt.attachments) > 0 {
+		cas = make([]gpu.ColorAttachment, len(rt.attachments))
+		for i, att := range rt.attachments {
+			colorTex := att.color
+			resolveTex := att.resolve
+			if mip > 0 {
+				colorTex = att.sampleTexture()
+				resolveTex = nil
 			}
-		}
-		cas[i] = gpu.ColorAttachment{
-			Texture:       colorTex,
-			ResolveTarget: resolveTex,
-			MipLevel:      mip,
-			ArrayLayer:    layer,
-			LoadOp:        loadOp,
-			StoreOp:       gpu.StoreStore,
-			ClearColor:    clearColor,
+			var clearColor core.Color
+			if loadOp == gpu.LoadClear {
+				if clearUniform != nil {
+					clearColor = *clearUniform
+				} else if i < len(clears) {
+					clearColor = clears[i]
+				} else {
+					clearColor = core.Transparent
+				}
+			}
+			cas[i] = gpu.ColorAttachment{
+				Texture:       colorTex,
+				ResolveTarget: resolveTex,
+				MipLevel:      mip,
+				ArrayLayer:    layer,
+				LoadOp:        loadOp,
+				StoreOp:       gpu.StoreStore,
+				ClearColor:    clearColor,
+			}
 		}
 	}
 	desc := gpu.RenderPassDesc{

@@ -109,12 +109,15 @@ type RawBufferUpload struct {
 	Retained bool
 }
 
-// TextureMipData is one mip level (and optional array layer / cubemap face) of texel or compressed block bytes for [RawTextureUpload].
+// TextureMipData is one mip level (and optional array layer, cubemap face, or 3D depth slice range) of texel or compressed block bytes for [RawTextureUpload].
 type TextureMipData struct {
-	MipLevel    uint32
-	ArrayLayer  uint32
-	Data        []byte
-	BytesPerRow uint32 // 0 means tightly packed for the mip width and format
+	MipLevel     uint32
+	ArrayLayer   uint32
+	OriginZ      uint32 // optional starting depth slice for gpu.Dim3D textures
+	Depth        uint32 // optional depth slice count for gpu.Dim3D textures (0 defaults to mipDepth - OriginZ)
+	Data         []byte
+	BytesPerRow  uint32 // 0 means tightly packed for the mip width and format
+	RowsPerImage uint32 // 0 means tightly packed for the mip height (slice row stride for gpu.Dim3D)
 }
 
 // RawTextureUpload describes a GPU texture and pre-encoded mip payloads returned by the decode callback of [Uploader.QueueRawTexture].
@@ -253,6 +256,8 @@ const (
 type packedMip struct {
 	mipLevel     uint32
 	arrayLayer   uint32
+	originZ      uint32
+	is3D         bool
 	width        uint32
 	height       uint32
 	bytesPerRow  uint32 // tightly packed row (or block-row) byte stride
@@ -1353,7 +1358,16 @@ func (u *Uploader) allocateGPU(job *uploadJob) error {
 		return nil
 
 	case kindRawTexture:
-		tex, err := u.dev.CreateTexture(u.scope, job.texDesc)
+		if job.texDesc.Dimension == gpu.Dim3D && !u.dev.SupportsTexture3D() {
+			return gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: 3D textures are not supported on this device"}
+		}
+		var (
+			tex *gpu.Texture
+			err error
+		)
+		runInScope(u.scope, func() {
+			tex, err = u.dev.CreateTexture(u.scope, job.texDesc)
+		})
 		if err != nil {
 			return err
 		}
@@ -1514,7 +1528,7 @@ func writeTextureChunk(
 		rows := min(int(m.height-*curRow), maxWrite/rowBytes)
 		n := rows * rowBytes
 		start := int(*curRow) * rowBytes
-		dev.WriteTextureRegion(gpu.TextureWrite{
+		writeDst := gpu.TextureWrite{
 			Texture:    tex,
 			MipLevel:   m.mipLevel,
 			ArrayLayer: m.arrayLayer,
@@ -1522,7 +1536,12 @@ func writeTextureChunk(
 			OriginY:    *curRow,
 			Width:      m.width,
 			Height:     uint32(rows),
-		}, m.data[start:start+n], gpu.DataLayout{
+		}
+		if m.is3D {
+			writeDst.OriginZ = m.originZ
+			writeDst.Depth = 1
+		}
+		dev.WriteTextureRegion(writeDst, m.data[start:start+n], gpu.DataLayout{
 			BytesPerRow:  m.bytesPerRow,
 			RowsPerImage: uint32(rows),
 		})
@@ -1544,7 +1563,7 @@ func writeTextureChunk(
 	}
 	n := cols * bpp
 	start := int(*curRow)*rowBytes + int(*curX)*bpp
-	dev.WriteTextureRegion(gpu.TextureWrite{
+	writeDst := gpu.TextureWrite{
 		Texture:    tex,
 		MipLevel:   m.mipLevel,
 		ArrayLayer: m.arrayLayer,
@@ -1552,7 +1571,12 @@ func writeTextureChunk(
 		OriginY:    *curRow,
 		Width:      uint32(cols),
 		Height:     1,
-	}, m.data[start:start+n], gpu.DataLayout{
+	}
+	if m.is3D {
+		writeDst.OriginZ = m.originZ
+		writeDst.Depth = 1
+	}
+	dev.WriteTextureRegion(writeDst, m.data[start:start+n], gpu.DataLayout{
 		BytesPerRow:  uint32(n),
 		RowsPerImage: 1,
 	})
@@ -1699,13 +1723,44 @@ func packRawTexture(ctx context.Context, raw RawTextureUpload) (gpu.TextureDesc,
 	} else {
 		desc.Usage |= gpu.TextureCopyDst
 	}
-	if desc.Layers == 0 {
-		if desc.Dimension == gpu.DimCube {
-			desc.Layers = 6
-		} else {
-			desc.Layers = 1
+
+	is3D := desc.Dimension == gpu.Dim3D
+	if is3D {
+		if desc.Depth == 0 {
+			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: 3D raw texture depth must be positive", ErrInvalidTexture)
+		}
+		if desc.Layers > 1 {
+			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: 3D raw texture cannot have multiple array layers, got %d", ErrInvalidTexture, desc.Layers)
+		}
+		if desc.Format.IsCompressed() {
+			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: 3D raw textures do not support compressed format %s", ErrInvalidTexture, desc.Format)
+		}
+		desc.Layers = 1
+	} else {
+		if desc.Depth > 1 {
+			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: Depth %d is only valid for Dim3D raw textures", ErrInvalidTexture, desc.Depth)
+		}
+		if desc.Layers == 0 {
+			switch desc.Dimension {
+			case gpu.DimCube:
+				desc.Layers = 6
+			case gpu.Dim2DArray:
+				maxLayer := uint32(1)
+				for _, m := range raw.Mips {
+					if m.ArrayLayer+1 > maxLayer {
+						maxLayer = m.ArrayLayer + 1
+					}
+				}
+				desc.Layers = maxLayer
+			default:
+				desc.Layers = 1
+			}
+		}
+		if desc.Dimension == gpu.Dim2D && desc.Layers > 1 {
+			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: 2D raw texture must have 1 layer, got %d (use Dim2DArray)", ErrInvalidTexture, desc.Layers)
 		}
 	}
+
 	if desc.MipLevels == 0 {
 		maxSeen := uint32(1)
 		for _, m := range raw.Mips {
@@ -1715,7 +1770,11 @@ func packRawTexture(ctx context.Context, raw RawTextureUpload) (gpu.TextureDesc,
 		}
 		desc.MipLevels = maxSeen
 	}
-	if maxMips := gpu.MaxMipLevels(desc.Width, desc.Height); desc.MipLevels > maxMips {
+	if is3D {
+		if maxMips := gpu.MaxMipLevels3D(desc.Width, desc.Height, desc.Depth); desc.MipLevels > maxMips {
+			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: 3D mip levels %d exceed maximum %d", ErrInvalidTexture, desc.MipLevels, maxMips)
+		}
+	} else if maxMips := gpu.MaxMipLevels(desc.Width, desc.Height); desc.MipLevels > maxMips {
 		return gpu.TextureDesc{}, nil, fmt.Errorf("%w: mip levels %d exceed maximum %d", ErrInvalidTexture, desc.MipLevels, maxMips)
 	}
 
@@ -1736,6 +1795,59 @@ func packRawTexture(ctx context.Context, raw RawTextureUpload) (gpu.TextureDesc,
 		}
 		if m.ArrayLayer >= desc.Layers {
 			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: mip entry %d has array layer %d >= %d", ErrInvalidTexture, i, m.ArrayLayer, desc.Layers)
+		}
+		if is3D {
+			mw, mh, md := gpu.MipSize3D(desc.Width, desc.Height, desc.Depth, m.MipLevel)
+			if m.OriginZ >= md {
+				return gpu.TextureDesc{}, nil, fmt.Errorf("%w: 3D mip entry %d OriginZ %d >= mip depth %d", ErrInvalidTexture, i, m.OriginZ, md)
+			}
+			sliceCount := m.Depth
+			if sliceCount == 0 {
+				sliceCount = md - m.OriginZ
+			}
+			if uint64(m.OriginZ)+uint64(sliceCount) > uint64(md) {
+				return gpu.TextureDesc{}, nil, fmt.Errorf("%w: 3D mip entry %d range [%d, %d) exceeds mip depth %d", ErrInvalidTexture, i, m.OriginZ, uint64(m.OriginZ)+uint64(sliceCount), md)
+			}
+			srcRow, srcRows, err := validate3DBoxLayout(mw, mh, sliceCount, bpb, m.BytesPerRow, m.RowsPerImage, len(m.Data))
+			if err != nil {
+				return gpu.TextureDesc{}, nil, fmt.Errorf("mip %d: %w", m.MipLevel, err)
+			}
+			tightRow := mw * bpb
+			sliceStride := uint64(srcRow) * uint64(srcRows)
+			for z := uint32(0); z < sliceCount; z++ {
+				if err := ctx.Err(); err != nil {
+					return gpu.TextureDesc{}, nil, err
+				}
+				zOff := uint64(z) * sliceStride
+				packed := make([]byte, uint64(mh)*uint64(tightRow))
+				if srcRow == tightRow {
+					copy(packed, m.Data[zOff:zOff+uint64(len(packed))])
+				} else {
+					for y := uint32(0); y < mh; y++ {
+						si := zOff + uint64(y)*uint64(srcRow)
+						di := uint64(y) * uint64(tightRow)
+						copy(packed[di:di+uint64(tightRow)], m.Data[si:si+uint64(tightRow)])
+					}
+				}
+				mips = append(mips, packedMip{
+					mipLevel:     m.MipLevel,
+					arrayLayer:   0,
+					originZ:      m.OriginZ + z,
+					is3D:         true,
+					width:        mw,
+					height:       mh,
+					bytesPerRow:  tightRow,
+					blockHeight:  1,
+					bytesPerUnit: bpb,
+					compressed:   false,
+					data:         packed,
+				})
+			}
+			continue
+		}
+
+		if m.OriginZ > 0 || m.Depth > 1 {
+			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: mip entry %d OriginZ/Depth are only valid for Dim3D textures", ErrInvalidTexture, i)
 		}
 		mw, mh := gpu.MipSize(desc.Width, desc.Height, m.MipLevel)
 		unitsX := (mw + bw - 1) / bw

@@ -127,6 +127,10 @@ const (
 	ParamMat3
 	ParamMat4
 	ParamStorageBuffer
+	ParamTexture3D
+	ParamTexture2DArray
+	ParamTextureCube
+	ParamDepthTexture
 )
 
 // String returns the canonical name of k.
@@ -154,6 +158,14 @@ func (k ShaderParamKind) String() string {
 		return "mat4"
 	case ParamStorageBuffer:
 		return "storage_buffer"
+	case ParamTexture3D:
+		return "texture_3d"
+	case ParamTexture2DArray:
+		return "texture_2d_array"
+	case ParamTextureCube:
+		return "texture_cube"
+	case ParamDepthTexture:
+		return "depth_texture"
 	default:
 		return fmt.Sprintf("ShaderParamKind(%d)", k)
 	}
@@ -161,12 +173,21 @@ func (k ShaderParamKind) String() string {
 
 // Valid reports whether k is a supported parameter kind.
 func (k ShaderParamKind) Valid() bool {
-	return k >= ParamFloat && k <= ParamStorageBuffer
+	return k >= ParamFloat && k <= ParamDepthTexture
 }
 
 // IsUniform reports whether k is stored in the std140 uniform buffer rather than bound as a separate texture/sampler pair or storage buffer.
 func (k ShaderParamKind) IsUniform() bool {
 	return (k >= ParamFloat && k <= ParamBool) || k == ParamMat3 || k == ParamMat4
+}
+
+// IsTexture reports whether k is a texture/sampler parameter kind ([ParamTexture], [ParamTexture3D], [ParamTexture2DArray], [ParamTextureCube], or [ParamDepthTexture]).
+func (k ShaderParamKind) IsTexture() bool {
+	return k == ParamTexture ||
+		k == ParamTexture3D ||
+		k == ParamTexture2DArray ||
+		k == ParamTextureCube ||
+		k == ParamDepthTexture
 }
 
 // WGSLType returns the portable WGSL type emitted for k in MaterialParams, texture bindings, or storage buffer declarations. ParamBool uses u32 (0 or 1) because WGSL uniform buffers forbid host-unshareable bool fields; ParamStorageBuffer defaults to array<vec4<f32>> unless overridden by [ShaderParamDesc.StorageType].
@@ -192,6 +213,14 @@ func (k ShaderParamKind) WGSLType() string {
 		return "mat4x4<f32>"
 	case ParamStorageBuffer:
 		return "array<vec4<f32>>"
+	case ParamTexture3D:
+		return "texture_3d<f32>"
+	case ParamTexture2DArray:
+		return "texture_2d_array<f32>"
+	case ParamTextureCube:
+		return "texture_cube<f32>"
+	case ParamDepthTexture:
+		return "texture_depth_2d"
 	default:
 		return ""
 	}
@@ -219,14 +248,19 @@ func (k ShaderParamKind) UniformLayout() (align, size int) {
 
 // ShaderParamDesc declares one typed parameter of a [CustomMaterial] or [PBRShaderHooks].
 //
-// Uniform parameters (including [ParamMat3] and [ParamMat4]) are packed in declared order into a std140 uniform struct at @binding(0). Each [ParamTexture] parameter allocates a consecutive (texture_2d<f32>, sampler) pair named <Name> and <Name>_sampler. Each [ParamStorageBuffer] parameter allocates one read-only storage buffer binding (@binding(N) var<storage, read> <Name>: <StorageType>), gated on [gpu.Features].StorageBuffers.
+// Uniform parameters (including [ParamMat3] and [ParamMat4]) are packed in declared order into a std140 uniform struct at @binding(0). Each texture parameter ([ParamTexture], [ParamTexture3D], [ParamTexture2DArray], [ParamTextureCube], [ParamDepthTexture]) allocates a consecutive (texture, sampler) pair named <Name> and <Name>_sampler. For [ParamDepthTexture], setting Compare to a comparison function other than [gpu.CompareUndefined] or [gpu.CompareNever] (such as [gpu.CompareLessEqual]) generates a sampler_comparison binding; leaving Compare unset uses a non-filtering nearest sampler. Each [ParamStorageBuffer] parameter allocates one read-only storage buffer binding (@binding(N) var<storage, read> <Name>: <StorageType>), gated on [gpu.Features].StorageBuffers.
 type ShaderParamDesc struct {
 	Name        string
 	Kind        ShaderParamKind
-	Default     any      // optional; nil uses zero (opaque white for ParamColor, identity for ParamMat3/ParamMat4, 1x1 white fallback for ParamTexture, 64B zero fallback for ParamStorageBuffer)
-	Min         *float64 // optional lower bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
-	Max         *float64 // optional upper bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
-	StorageType string   // optional WGSL type for ParamStorageBuffer (defaults to "array<vec4<f32>>")
+	Default     any             // optional; nil uses zero (opaque white for ParamColor, identity for ParamMat3/ParamMat4, 1x1(x1/x6) white fallback for color textures, 1x1 depth fallback for ParamDepthTexture, 64B zero fallback for ParamStorageBuffer)
+	Min         *float64        // optional lower bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
+	Max         *float64        // optional upper bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
+	StorageType string          // optional WGSL type for ParamStorageBuffer (defaults to "array<vec4<f32>>")
+	Compare     gpu.CompareFunc // optional comparison mode for ParamDepthTexture; non-zero and != gpu.CompareNever emits sampler_comparison
+}
+
+func usesComparisonSampler(c gpu.CompareFunc) bool {
+	return c != gpu.CompareUndefined && c != gpu.CompareNever
 }
 
 // Clone returns a deep copy of p with independent Min/Max pointers.
@@ -254,13 +288,14 @@ func (p ShaderParamDesc) effectiveStorageType() string {
 type CustomParamLayout struct {
 	Name           string
 	Kind           ShaderParamKind
-	Offset         int    // byte offset in uniform buffer (0 for ParamTexture / ParamStorageBuffer)
-	Align          int    // std140 alignment in bytes (0 for ParamTexture / ParamStorageBuffer)
-	Size           int    // byte size in uniform buffer (0 for ParamTexture / ParamStorageBuffer)
-	TextureBinding uint32 // @binding index in group (ParamTexture only)
-	SamplerBinding uint32 // @binding index in group (ParamTexture only)
-	StorageBinding uint32 // @binding index in group (ParamStorageBuffer only)
-	StorageType    string // resolved WGSL storage type (ParamStorageBuffer only)
+	Offset         int             // byte offset in uniform buffer (0 for texture / ParamStorageBuffer)
+	Align          int             // std140 alignment in bytes (0 for texture / ParamStorageBuffer)
+	Size           int             // byte size in uniform buffer (0 for texture / ParamStorageBuffer)
+	TextureBinding uint32          // @binding index in group (texture kinds only)
+	SamplerBinding uint32          // @binding index in group (texture kinds only)
+	Compare        gpu.CompareFunc // comparison function for ParamDepthTexture when using sampler_comparison
+	StorageBinding uint32          // @binding index in group (ParamStorageBuffer only)
+	StorageType    string          // resolved WGSL storage type (ParamStorageBuffer only)
 }
 
 // CustomUniformLayout holds the deterministic std140 uniform layout and texture/sampler/storage-buffer binding indices computed for a list of [ShaderParamDesc].
@@ -302,7 +337,7 @@ func computeCustomLayoutAt(label string, params []ShaderParamDesc, baseBinding u
 		seen[p.Name] = struct{}{}
 		if p.Kind.IsUniform() {
 			hasUniforms = true
-		} else if p.Kind == ParamTexture {
+		} else if p.Kind.IsTexture() {
 			texNames[p.Name] = struct{}{}
 		}
 	}
@@ -354,12 +389,17 @@ func computeCustomLayoutAt(label string, params []ShaderParamDesc, baseBinding u
 			}
 			out.Offsets[p.Name] = offset
 			offset += size
-		} else if p.Kind == ParamTexture {
+		} else if p.Kind.IsTexture() {
+			var cmp gpu.CompareFunc
+			if p.Kind == ParamDepthTexture && usesComparisonSampler(p.Compare) {
+				cmp = p.Compare
+			}
 			out.Params[i] = CustomParamLayout{
 				Name:           p.Name,
 				Kind:           p.Kind,
 				TextureBinding: nextBinding,
 				SamplerBinding: nextBinding + 1,
+				Compare:        cmp,
 			}
 			nextBinding += 2
 			out.TextureNum++
@@ -598,21 +638,32 @@ type CustomMaterial struct {
 	vertexLayout    gpu.VertexBufferLayout
 	meshLayoutKind  instancedMeshKind
 	instanceLayouts []InstanceStreamLayout
-	ownGroup0Layout *gpu.BindGroupLayout // non-nil only when CustomMaterial created group 0 itself
-	matLayout       *gpu.BindGroupLayout
-	bindGroup       *gpu.BindGroup
-	uniformBuf      *gpu.Buffer
-	defaultSamp     *GPUSampler
-	fallbackTex     []*GPUTexture // parallel to texture slot index
-	fallbackStorage *gpu.Buffer   // minimal read-only fallback storage buffer for unset ParamStorageBuffer slots
-	uniformTrackID  uint64
-	storageTrackID  uint64
-	pipelineTrackID uint64
+	ownGroup0Layout       *gpu.BindGroupLayout // non-nil only when CustomMaterial created group 0 itself
+	matLayout             *gpu.BindGroupLayout
+	bindGroup             *gpu.BindGroup
+	uniformBuf            *gpu.Buffer
+	defaultSamp           *GPUSampler
+	defaultClampSamp      *GPUSampler
+	defaultDepthSamp      *GPUSampler
+	compareSamps          map[gpu.CompareFunc]*GPUSampler
+	fallbackTex2D         []*GPUTexture
+	fallbackTex3D         []*GPUTexture3D
+	fallbackTex2DArray    []*GPUTexture2DArray
+	fallbackTexCube       []*gpu.Texture
+	fallbackCubeTrackIDs  []uint64
+	fallbackDepthTex      []*gpu.Texture
+	fallbackDepthTrackIDs []uint64
+	defaultTex            []*gpu.Texture // parallel to texture slot index
+	defaultSlotSamp       []*gpu.Sampler // parallel to texture slot index
+	fallbackStorage       *gpu.Buffer    // minimal read-only fallback storage buffer for unset ParamStorageBuffer slots
+	uniformTrackID        uint64
+	storageTrackID        uint64
+	pipelineTrackID       uint64
 
 	uniformData    []byte
 	texSlots       map[string]int // texture param name -> slot index
-	boundTex       []*GPUTexture
-	boundSamp      []*GPUSampler
+	boundTex       []*gpu.Texture
+	boundSamp      []*gpu.Sampler
 	storageSlots   map[string]int // storage buffer param name -> slot index
 	boundStorage   []*gpu.Buffer
 	bindGroups     []customBindGroup // recently used texture/sampler/storage combinations, most recent last; holds bindGroup
@@ -629,8 +680,8 @@ const customBindGroupCacheSize = 8
 
 // customBindGroup is the bind group a [CustomMaterial] built for one combination of bound textures, samplers, and storage buffers.
 type customBindGroup struct {
-	tex     []*GPUTexture
-	samp    []*GPUSampler
+	tex     []*gpu.Texture
+	samp    []*gpu.Sampler
 	storage []*gpu.Buffer
 	bg      *gpu.BindGroup
 }
@@ -652,6 +703,16 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			Material: desc.Label,
 			Message:  "ParamStorageBuffer requires gpu.Features.StorageBuffers, which this device does not support",
 			Err:      gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: StorageBuffers feature unsupported"},
+		}
+	}
+	for _, p := range prep.params {
+		if p.Kind == ParamTexture3D && !dev.SupportsTexture3D() {
+			return nil, &CustomMaterialError{
+				Material: desc.Label,
+				Param:    p.Name,
+				Message:  "ParamTexture3D requires 3D texture support (Device.SupportsTexture3D is false)",
+				Err:      gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: 3D textures unsupported"},
+			}
 		}
 	}
 	if err := validateCustomShaderTargetsForDevice(dev, desc); err != nil {
@@ -712,17 +773,71 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 	runInScope(cx, func() {
 		texSlot := 0
 		if m.layout.TextureNum > 0 {
-			m.fallbackTex = make([]*GPUTexture, m.layout.TextureNum)
-			m.boundTex = make([]*GPUTexture, m.layout.TextureNum)
-			m.boundSamp = make([]*GPUSampler, m.layout.TextureNum)
+			m.defaultTex = make([]*gpu.Texture, m.layout.TextureNum)
+			m.defaultSlotSamp = make([]*gpu.Sampler, m.layout.TextureNum)
+			m.boundTex = make([]*gpu.Texture, m.layout.TextureNum)
+			m.boundSamp = make([]*gpu.Sampler, m.layout.TextureNum)
+		}
+		ensureDefaultRepeatSamp := func() (*GPUSampler, error) {
+			if m.defaultSamp != nil {
+				return m.defaultSamp, nil
+			}
 			sampOpts := SamplerLinearRepeat()
 			sampOpts.Label = customMatLabel(desc.Label, "default-sampler")
 			sampOpts.Retained = desc.Retained
-			m.defaultSamp, initErr = NewGPUSampler(cx, dev, sampOpts)
-			if initErr != nil {
-				return
+			s, err := NewGPUSampler(cx, dev, sampOpts)
+			if err != nil {
+				return nil, err
 			}
+			m.defaultSamp = s
+			return s, nil
 		}
+		ensureDefaultClampSamp := func() (*GPUSampler, error) {
+			if m.defaultClampSamp != nil {
+				return m.defaultClampSamp, nil
+			}
+			sampOpts := SamplerLinearClamp()
+			sampOpts.Label = customMatLabel(desc.Label, "default-cube-sampler")
+			sampOpts.Retained = desc.Retained
+			s, err := NewGPUSampler(cx, dev, sampOpts)
+			if err != nil {
+				return nil, err
+			}
+			m.defaultClampSamp = s
+			return s, nil
+		}
+		ensureDefaultDepthSamp := func() (*GPUSampler, error) {
+			if m.defaultDepthSamp != nil {
+				return m.defaultDepthSamp, nil
+			}
+			sampOpts := SamplerNearestClamp()
+			sampOpts.Label = customMatLabel(desc.Label, "default-depth-sampler")
+			sampOpts.Retained = desc.Retained
+			s, err := NewGPUSampler(cx, dev, sampOpts)
+			if err != nil {
+				return nil, err
+			}
+			m.defaultDepthSamp = s
+			return s, nil
+		}
+		ensureCompareSamp := func(cmp gpu.CompareFunc) (*GPUSampler, error) {
+			if m.compareSamps == nil {
+				m.compareSamps = make(map[gpu.CompareFunc]*GPUSampler)
+			}
+			if s, ok := m.compareSamps[cmp]; ok {
+				return s, nil
+			}
+			sampOpts := SamplerDepthCompare(cmp)
+			sampOpts.Label = customMatLabel(desc.Label, "default-depth-compare-sampler")
+			sampOpts.Retained = desc.Retained
+			s, err := NewGPUSampler(cx, dev, sampOpts)
+			if err != nil {
+				return nil, err
+			}
+			m.compareSamps[cmp] = s
+			return s, nil
+		}
+
 		storageSlot := 0
 		if m.layout.StorageBufferNum > 0 {
 			m.boundStorage = make([]*gpu.Buffer, m.layout.StorageBufferNum)
@@ -751,9 +866,15 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 				}
 				continue
 			}
-			if p.Kind == ParamTexture {
+			switch p.Kind {
+			case ParamTexture:
 				var fbColor [4]byte
 				fbColor, initErr = parseFallbackTexel(desc.Label, p)
+				if initErr != nil {
+					return
+				}
+				var samp *GPUSampler
+				samp, initErr = ensureDefaultRepeatSamp()
 				if initErr != nil {
 					return
 				}
@@ -771,11 +892,175 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 					return
 				}
 				m.texSlots[p.Name] = texSlot
-				m.fallbackTex[texSlot] = fb
-				m.boundTex[texSlot] = fb
-				m.boundSamp[texSlot] = m.defaultSamp
+				m.fallbackTex2D = append(m.fallbackTex2D, fb)
+				m.defaultTex[texSlot] = fb.Texture()
+				m.defaultSlotSamp[texSlot] = samp.Sampler()
+				m.boundTex[texSlot] = fb.Texture()
+				m.boundSamp[texSlot] = samp.Sampler()
 				texSlot++
-			} else if p.Kind == ParamStorageBuffer {
+
+			case ParamTexture3D:
+				var fbColor [4]byte
+				fbColor, initErr = parseFallbackTexel(desc.Label, p)
+				if initErr != nil {
+					return
+				}
+				var samp *GPUSampler
+				samp, initErr = ensureDefaultRepeatSamp()
+				if initErr != nil {
+					return
+				}
+				var fb *GPUTexture3D
+				fb, initErr = UploadTexture3D(cx, dev, Texture3DDesc{
+					Label:    customMatLabel(desc.Label, "fallback-3d-"+p.Name),
+					Width:    1,
+					Height:   1,
+					Depth:    1,
+					Format:   gpu.FormatRGBA8Unorm,
+					Data:     fbColor[:],
+					Retained: desc.Retained,
+				})
+				if initErr != nil {
+					return
+				}
+				m.texSlots[p.Name] = texSlot
+				m.fallbackTex3D = append(m.fallbackTex3D, fb)
+				m.defaultTex[texSlot] = fb.Texture()
+				m.defaultSlotSamp[texSlot] = samp.Sampler()
+				m.boundTex[texSlot] = fb.Texture()
+				m.boundSamp[texSlot] = samp.Sampler()
+				texSlot++
+
+			case ParamTexture2DArray:
+				var fbColor [4]byte
+				fbColor, initErr = parseFallbackTexel(desc.Label, p)
+				if initErr != nil {
+					return
+				}
+				var samp *GPUSampler
+				samp, initErr = ensureDefaultRepeatSamp()
+				if initErr != nil {
+					return
+				}
+				var fb *GPUTexture2DArray
+				fb, initErr = UploadTexture2DArray(cx, dev, Texture2DArrayDesc{
+					Label:    customMatLabel(desc.Label, "fallback-array-"+p.Name),
+					Width:    1,
+					Height:   1,
+					Layers:   1,
+					Format:   gpu.FormatRGBA8Unorm,
+					Data:     fbColor[:],
+					Retained: desc.Retained,
+				})
+				if initErr != nil {
+					return
+				}
+				m.texSlots[p.Name] = texSlot
+				m.fallbackTex2DArray = append(m.fallbackTex2DArray, fb)
+				m.defaultTex[texSlot] = fb.Texture()
+				m.defaultSlotSamp[texSlot] = samp.Sampler()
+				m.boundTex[texSlot] = fb.Texture()
+				m.boundSamp[texSlot] = samp.Sampler()
+				texSlot++
+
+			case ParamTextureCube:
+				var fbColor [4]byte
+				fbColor, initErr = parseFallbackTexel(desc.Label, p)
+				if initErr != nil {
+					return
+				}
+				var samp *GPUSampler
+				samp, initErr = ensureDefaultClampSamp()
+				if initErr != nil {
+					return
+				}
+				cubeLabel := customMatLabel(desc.Label, "fallback-cube-"+p.Name)
+				var cubeTex *gpu.Texture
+				cubeTex, initErr = dev.CreateTexture(cx, gpu.TextureDesc{
+					Label:     cubeLabel,
+					Dimension: gpu.DimCube,
+					Width:     1,
+					Height:    1,
+					Layers:    6,
+					MipLevels: 1,
+					Format:    gpu.FormatRGBA8Unorm,
+					Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+					Retained:  desc.Retained,
+				})
+				if initErr != nil {
+					return
+				}
+				for face := range uint32(6) {
+					dev.WriteTextureRegion(gpu.TextureWrite{
+						Texture:    cubeTex,
+						MipLevel:   0,
+						ArrayLayer: face,
+						Width:      1,
+						Height:     1,
+					}, fbColor[:], gpu.DataLayout{
+						BytesPerRow:  4,
+						RowsPerImage: 1,
+					})
+				}
+				trackID := trackGPUResource(cx, GPUResource{
+					Label:  cubeLabel,
+					Kind:   GPUResourceTexture,
+					Bytes:  6 * 4,
+					Format: gpu.FormatRGBA8Unorm.String(),
+					Owner:  "custom_material",
+				})
+				m.texSlots[p.Name] = texSlot
+				m.fallbackTexCube = append(m.fallbackTexCube, cubeTex)
+				m.fallbackCubeTrackIDs = append(m.fallbackCubeTrackIDs, trackID)
+				m.defaultTex[texSlot] = cubeTex
+				m.defaultSlotSamp[texSlot] = samp.Sampler()
+				m.boundTex[texSlot] = cubeTex
+				m.boundSamp[texSlot] = samp.Sampler()
+				texSlot++
+
+			case ParamDepthTexture:
+				var samp *GPUSampler
+				if usesComparisonSampler(p.Compare) {
+					samp, initErr = ensureCompareSamp(p.Compare)
+				} else {
+					samp, initErr = ensureDefaultDepthSamp()
+				}
+				if initErr != nil {
+					return
+				}
+				depthLabel := customMatLabel(desc.Label, "fallback-depth-"+p.Name)
+				var depthTex *gpu.Texture
+				depthTex, initErr = dev.CreateTexture(cx, gpu.TextureDesc{
+					Label:     depthLabel,
+					Dimension: gpu.Dim2D,
+					Width:     1,
+					Height:    1,
+					Layers:    1,
+					MipLevels: 1,
+					Format:    gpu.FormatDepth32Float,
+					Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled,
+					Retained:  desc.Retained,
+				})
+				if initErr != nil {
+					return
+				}
+				trackID := trackGPUResource(cx, GPUResource{
+					Label:  depthLabel,
+					Kind:   GPUResourceTexture,
+					Bytes:  gpu.FormatDepth32Float.ByteSize(1, 1),
+					Format: gpu.FormatDepth32Float.String(),
+					Owner:  "custom_material",
+				})
+				m.texSlots[p.Name] = texSlot
+				m.fallbackDepthTex = append(m.fallbackDepthTex, depthTex)
+				m.fallbackDepthTrackIDs = append(m.fallbackDepthTrackIDs, trackID)
+				m.defaultTex[texSlot] = depthTex
+				m.defaultSlotSamp[texSlot] = samp.Sampler()
+				m.boundTex[texSlot] = depthTex
+				m.boundSamp[texSlot] = samp.Sampler()
+				texSlot++
+
+			case ParamStorageBuffer:
 				m.storageSlots[p.Name] = storageSlot
 				m.boundStorage[storageSlot] = m.fallbackStorage
 				storageSlot++
@@ -1106,7 +1391,237 @@ func (m *CustomMaterial) SetTexture(name string, tex *GPUTexture, samp *GPUSampl
 			Err:      ErrInvalidTexture,
 		}
 	}
-	if samp != nil && !samp.Valid() {
+	if err := m.validateRegularSampler(name, samp); err != nil {
+		return err
+	}
+	targetTex := m.defaultTex[slot]
+	if tex != nil {
+		targetTex = tex.Texture()
+	}
+	targetSamp := m.defaultSlotSamp[slot]
+	if samp != nil {
+		targetSamp = samp.Sampler()
+	}
+	if m.boundTex[slot] != targetTex || m.boundSamp[slot] != targetSamp {
+		m.boundTex[slot] = targetTex
+		m.boundSamp[slot] = targetSamp
+		m.bindGroupDirty = true
+	}
+	return nil
+}
+
+// SetTexture3D binds a 3D volume texture to a declared [ParamTexture3D] parameter using the material's default linear-repeat sampler. Passing nil resets the slot to its 1x1x1 fallback volume texture. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetTexture3D(name string, tex *GPUTexture3D) error {
+	return m.SetTexture3DWithSampler(name, tex, nil)
+}
+
+// SetTexture3DWithSampler binds a 3D volume texture and optional sampler to a declared [ParamTexture3D] parameter. Passing a nil tex resets the slot to its 1x1x1 fallback volume texture; passing a nil samp uses the material's default linear-repeat sampler. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetTexture3DWithSampler(name string, tex *GPUTexture3D, samp *GPUSampler) error {
+	_, _, err := m.lookupParam(name, ParamTexture3D)
+	if err != nil {
+		return err
+	}
+	slot := m.texSlots[name]
+	if tex != nil && !tex.Valid() {
+		return &CustomMaterialError{
+			Material: m.label,
+			Param:    name,
+			Message:  "3D texture is not valid",
+			Err:      ErrInvalidTexture,
+		}
+	}
+	if err := m.validateRegularSampler(name, samp); err != nil {
+		return err
+	}
+	targetTex := m.defaultTex[slot]
+	if tex != nil {
+		targetTex = tex.Texture()
+	}
+	targetSamp := m.defaultSlotSamp[slot]
+	if samp != nil {
+		targetSamp = samp.Sampler()
+	}
+	if m.boundTex[slot] != targetTex || m.boundSamp[slot] != targetSamp {
+		m.boundTex[slot] = targetTex
+		m.boundSamp[slot] = targetSamp
+		m.bindGroupDirty = true
+	}
+	return nil
+}
+
+// SetTexture2DArray binds a 2D texture array to a declared [ParamTexture2DArray] parameter using the material's default linear-repeat sampler. Passing nil resets the slot to its 1x1x1 fallback 2D array texture. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetTexture2DArray(name string, tex *GPUTexture2DArray) error {
+	return m.SetTexture2DArrayWithSampler(name, tex, nil)
+}
+
+// SetTexture2DArrayWithSampler binds a 2D texture array and optional sampler to a declared [ParamTexture2DArray] parameter. Passing a nil tex resets the slot to its 1x1x1 fallback 2D array texture; passing a nil samp uses the material's default linear-repeat sampler. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetTexture2DArrayWithSampler(name string, tex *GPUTexture2DArray, samp *GPUSampler) error {
+	_, _, err := m.lookupParam(name, ParamTexture2DArray)
+	if err != nil {
+		return err
+	}
+	slot := m.texSlots[name]
+	if tex != nil && !tex.Valid() {
+		return &CustomMaterialError{
+			Material: m.label,
+			Param:    name,
+			Message:  "2D array texture is not valid",
+			Err:      ErrInvalidTexture,
+		}
+	}
+	if err := m.validateRegularSampler(name, samp); err != nil {
+		return err
+	}
+	targetTex := m.defaultTex[slot]
+	if tex != nil {
+		targetTex = tex.Texture()
+	}
+	targetSamp := m.defaultSlotSamp[slot]
+	if samp != nil {
+		targetSamp = samp.Sampler()
+	}
+	if m.boundTex[slot] != targetTex || m.boundSamp[slot] != targetSamp {
+		m.boundTex[slot] = targetTex
+		m.boundSamp[slot] = targetSamp
+		m.bindGroupDirty = true
+	}
+	return nil
+}
+
+// SetTextureCube binds a cubemap to a declared [ParamTextureCube] parameter using tex's own clamp-to-edge sampler (or the material's default clamp-to-edge sampler when tex is nil). Passing nil resets the slot to its 1x1x6 fallback cubemap. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetTextureCube(name string, tex *GPUCubemap) error {
+	return m.SetTextureCubeWithSampler(name, tex, nil)
+}
+
+// SetTextureCubeWithSampler binds a cubemap and optional sampler to a declared [ParamTextureCube] parameter. Passing a nil tex resets the slot to its 1x1x6 fallback cubemap; passing a nil samp uses tex's sampler when tex is non-nil, or the material's default clamp-to-edge sampler otherwise. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetTextureCubeWithSampler(name string, tex *GPUCubemap, samp *GPUSampler) error {
+	_, _, err := m.lookupParam(name, ParamTextureCube)
+	if err != nil {
+		return err
+	}
+	slot := m.texSlots[name]
+	if tex != nil && !tex.Valid() {
+		return &CustomMaterialError{
+			Material: m.label,
+			Param:    name,
+			Message:  "cubemap texture is not valid",
+			Err:      ErrInvalidCubemap,
+		}
+	}
+	if err := m.validateRegularSampler(name, samp); err != nil {
+		return err
+	}
+	targetTex := m.defaultTex[slot]
+	targetSamp := m.defaultSlotSamp[slot]
+	if tex != nil {
+		targetTex = tex.Texture()
+		if texSamp := tex.Sampler(); texSamp != nil && texSamp.Valid() {
+			targetSamp = texSamp
+		}
+	}
+	if samp != nil {
+		targetSamp = samp.Sampler()
+	}
+	if m.boundTex[slot] != targetTex || m.boundSamp[slot] != targetSamp {
+		m.boundTex[slot] = targetTex
+		m.boundSamp[slot] = targetSamp
+		m.bindGroupDirty = true
+	}
+	return nil
+}
+
+// SetDepthTexture binds a single-sampled depth [*GPUTexture] (such as [RenderTexture.DepthGPUTexture]) to a declared [ParamDepthTexture] parameter using the parameter's default nearest-clamp or comparison sampler. Passing nil resets the slot to its 1x1 fallback depth texture. Rejects non-depth formats cleanly. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetDepthTexture(name string, tex *GPUTexture) error {
+	return m.SetDepthTextureWithSampler(name, tex, nil)
+}
+
+// SetDepthTextureWithSampler binds a single-sampled depth [*GPUTexture] and optional sampler to a declared [ParamDepthTexture] parameter. Passing a nil tex resets the slot to its 1x1 fallback depth texture; passing a nil samp uses the parameter's default nearest-clamp or comparison sampler. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetDepthTextureWithSampler(name string, tex *GPUTexture, samp *GPUSampler) error {
+	if tex == nil {
+		return m.SetRawDepthTextureWithSampler(name, nil, samp)
+	}
+	if !tex.Valid() {
+		return &CustomMaterialError{
+			Material: m.label,
+			Param:    name,
+			Message:  "depth texture is not valid",
+			Err:      ErrInvalidTexture,
+		}
+	}
+	return m.SetRawDepthTextureWithSampler(name, tex.Texture(), samp)
+}
+
+// SetRawDepthTexture binds a raw single-sampled depth [*gpu.Texture] (such as [RenderTexture.DepthTexture]) to a declared [ParamDepthTexture] parameter using the parameter's default nearest-clamp or comparison sampler. Passing nil resets the slot to its 1x1 fallback depth texture. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetRawDepthTexture(name string, tex *gpu.Texture) error {
+	return m.SetRawDepthTextureWithSampler(name, tex, nil)
+}
+
+// SetRawDepthTextureWithSampler binds a raw single-sampled depth [*gpu.Texture] and optional sampler to a declared [ParamDepthTexture] parameter. Rejects color textures, non-2D textures, multisampled depth textures, and samplers whose comparison mode does not match the parameter's [ShaderParamDesc.Compare] configuration. Call [CustomMaterial.Sync] before drawing.
+func (m *CustomMaterial) SetRawDepthTextureWithSampler(name string, tex *gpu.Texture, samp *GPUSampler) error {
+	p, _, err := m.lookupParam(name, ParamDepthTexture)
+	if err != nil {
+		return err
+	}
+	slot := m.texSlots[name]
+	if tex != nil {
+		if err := validateSampleableDepthTexture(tex); err != nil {
+			return &CustomMaterialError{
+				Material: m.label,
+				Param:    name,
+				Message:  err.Error(),
+				Err:      err,
+			}
+		}
+	}
+	if samp != nil {
+		if !samp.Valid() {
+			return &CustomMaterialError{
+				Material: m.label,
+				Param:    name,
+				Message:  "sampler is not valid",
+				Err:      ErrInvalidSampler,
+			}
+		}
+		wantCmp := usesComparisonSampler(p.Compare)
+		gotCmp := samp.Options().Compare != gpu.CompareUndefined
+		if wantCmp && !gotCmp {
+			return &CustomMaterialError{
+				Material: m.label,
+				Param:    name,
+				Message:  "comparison depth parameter requires a comparison sampler (SamplerOptions.Compare != CompareUndefined)",
+				Err:      ErrInvalidSampler,
+			}
+		}
+		if !wantCmp && gotCmp {
+			return &CustomMaterialError{
+				Material: m.label,
+				Param:    name,
+				Message:  "non-comparison depth parameter requires a regular sampler (SamplerOptions.Compare == CompareUndefined)",
+				Err:      ErrInvalidSampler,
+			}
+		}
+	}
+	targetTex := m.defaultTex[slot]
+	if tex != nil {
+		targetTex = tex
+	}
+	targetSamp := m.defaultSlotSamp[slot]
+	if samp != nil {
+		targetSamp = samp.Sampler()
+	}
+	if m.boundTex[slot] != targetTex || m.boundSamp[slot] != targetSamp {
+		m.boundTex[slot] = targetTex
+		m.boundSamp[slot] = targetSamp
+		m.bindGroupDirty = true
+	}
+	return nil
+}
+
+func (m *CustomMaterial) validateRegularSampler(name string, samp *GPUSampler) error {
+	if samp == nil {
+		return nil
+	}
+	if !samp.Valid() {
 		return &CustomMaterialError{
 			Material: m.label,
 			Param:    name,
@@ -1114,18 +1629,13 @@ func (m *CustomMaterial) SetTexture(name string, tex *GPUTexture, samp *GPUSampl
 			Err:      ErrInvalidSampler,
 		}
 	}
-	targetTex := tex
-	if targetTex == nil {
-		targetTex = m.fallbackTex[slot]
-	}
-	targetSamp := samp
-	if targetSamp == nil {
-		targetSamp = m.defaultSamp
-	}
-	if m.boundTex[slot] != targetTex || m.boundSamp[slot] != targetSamp {
-		m.boundTex[slot] = targetTex
-		m.boundSamp[slot] = targetSamp
-		m.bindGroupDirty = true
+	if samp.Options().Compare != gpu.CompareUndefined {
+		return &CustomMaterialError{
+			Material: m.label,
+			Param:    name,
+			Message:  "comparison sampler cannot be bound to a non-comparison texture parameter",
+			Err:      ErrInvalidSampler,
+		}
 	}
 	return nil
 }
@@ -1152,7 +1662,8 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 		m4      math3d.Mat4
 		i32     int32
 		b       bool
-		tex     *GPUTexture
+		rawTex  *gpu.Texture
+		rawSamp *gpu.Sampler
 		isTex   bool
 		buf     *gpu.Buffer
 		isStore bool
@@ -1237,13 +1748,116 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 						Err:      ErrInvalidTexture,
 					}
 				}
-				op.tex = tex
+				if tex != nil {
+					op.rawTex = tex.Texture()
+				}
 				op.isTex = true
 			} else {
 				return &CustomMaterialError{
 					Material: m.label,
 					Param:    p.Name,
 					Message:  fmt.Sprintf("expected *GPUTexture or nil, got %T", val),
+				}
+			}
+		case ParamTexture3D:
+			if val == nil {
+				op.isTex = true
+			} else if tex, ok := val.(*GPUTexture3D); ok {
+				if tex != nil && !tex.Valid() {
+					return &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  "3D texture is not valid",
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex != nil {
+					op.rawTex = tex.Texture()
+				}
+				op.isTex = true
+			} else {
+				return &CustomMaterialError{
+					Material: m.label,
+					Param:    p.Name,
+					Message:  fmt.Sprintf("expected *GPUTexture3D or nil, got %T", val),
+				}
+			}
+		case ParamTexture2DArray:
+			if val == nil {
+				op.isTex = true
+			} else if tex, ok := val.(*GPUTexture2DArray); ok {
+				if tex != nil && !tex.Valid() {
+					return &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  "2D array texture is not valid",
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex != nil {
+					op.rawTex = tex.Texture()
+				}
+				op.isTex = true
+			} else {
+				return &CustomMaterialError{
+					Material: m.label,
+					Param:    p.Name,
+					Message:  fmt.Sprintf("expected *GPUTexture2DArray or nil, got %T", val),
+				}
+			}
+		case ParamTextureCube:
+			if val == nil {
+				op.isTex = true
+			} else if tex, ok := val.(*GPUCubemap); ok {
+				if tex != nil && !tex.Valid() {
+					return &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  "cubemap texture is not valid",
+						Err:      ErrInvalidCubemap,
+					}
+				}
+				if tex != nil {
+					op.rawTex = tex.Texture()
+					if s := tex.Sampler(); s != nil && s.Valid() {
+						op.rawSamp = s
+					}
+				}
+				op.isTex = true
+			} else {
+				return &CustomMaterialError{
+					Material: m.label,
+					Param:    p.Name,
+					Message:  fmt.Sprintf("expected *GPUCubemap or nil, got %T", val),
+				}
+			}
+		case ParamDepthTexture:
+			if val == nil {
+				op.isTex = true
+			} else if tex, ok := val.(*GPUTexture); ok {
+				if tex != nil {
+					if !tex.Valid() {
+						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: "depth texture is not valid", Err: ErrInvalidTexture}
+					}
+					if err := validateSampleableDepthTexture(tex.Texture()); err != nil {
+						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: err.Error(), Err: err}
+					}
+					op.rawTex = tex.Texture()
+				}
+				op.isTex = true
+			} else if tex, ok := val.(*gpu.Texture); ok {
+				if tex != nil {
+					if err := validateSampleableDepthTexture(tex); err != nil {
+						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: err.Error(), Err: err}
+					}
+					op.rawTex = tex
+				}
+				op.isTex = true
+			} else {
+				return &CustomMaterialError{
+					Material: m.label,
+					Param:    p.Name,
+					Message:  fmt.Sprintf("expected *GPUTexture, *gpu.Texture, or nil, got %T", val),
 				}
 			}
 		case ParamStorageBuffer:
@@ -1314,16 +1928,19 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 			if encodeMat4Std140(m.uniformData[pl.Offset:pl.Offset+64], op.m4) {
 				m.uniformDirty = true
 			}
-		case ParamTexture:
+		case ParamTexture, ParamTexture3D, ParamTexture2DArray, ParamTextureCube, ParamDepthTexture:
 			slot := m.texSlots[pl.Name]
-			targetTex := op.tex
+			targetTex := op.rawTex
 			if targetTex == nil {
-				targetTex = m.fallbackTex[slot]
+				targetTex = m.defaultTex[slot]
 			}
-			// Like SetTexture with a nil sampler, a texture from ApplyMap samples with the default sampler.
-			if m.boundTex[slot] != targetTex || m.boundSamp[slot] != m.defaultSamp {
+			targetSamp := op.rawSamp
+			if targetSamp == nil {
+				targetSamp = m.defaultSlotSamp[slot]
+			}
+			if m.boundTex[slot] != targetTex || m.boundSamp[slot] != targetSamp {
 				m.boundTex[slot] = targetTex
-				m.boundSamp[slot] = m.defaultSamp
+				m.boundSamp[slot] = targetSamp
 				m.bindGroupDirty = true
 			}
 		case ParamStorageBuffer:
@@ -1766,13 +2383,13 @@ func (m *CustomMaterial) ParamStorageBinding(name string) (uint32, bool) {
 	return m.layout.Params[idx].StorageBinding, true
 }
 
-// ParamBinding returns the @group(1) texture and sampler binding numbers for the [ParamTexture] parameter named name.
+// ParamBinding returns the @group(1) texture and sampler binding numbers for the texture parameter named name ([ParamTexture], [ParamTexture3D], [ParamTexture2DArray], [ParamTextureCube], or [ParamDepthTexture]).
 func (m *CustomMaterial) ParamBinding(name string) (texBinding, samplerBinding uint32, ok bool) {
 	if m == nil {
 		return 0, 0, false
 	}
 	idx, found := m.byName[name]
-	if !found || m.params[idx].Kind != ParamTexture {
+	if !found || !m.params[idx].Kind.IsTexture() {
 		return 0, 0, false
 	}
 	pl := m.layout.Params[idx]
@@ -1879,7 +2496,7 @@ func (m *CustomMaterial) Valid() bool {
 	return true
 }
 
-// ByteSize returns the GPU memory the material owns, in bytes: its uniform buffer, its fallback storage buffer (when any [ParamStorageBuffer] is declared), plus its 1x1 fallback textures, for [RenderStats] and [Budget] accounting. Textures and storage buffers bound by the caller are not counted.
+// ByteSize returns the GPU memory the material owns, in bytes: its uniform buffer, its fallback storage buffer (when any [ParamStorageBuffer] is declared), plus its 1x1(x1/x6) fallback textures, for [RenderStats] and [Budget] accounting. Textures and storage buffers bound by the caller are not counted.
 func (m *CustomMaterial) ByteSize() uint64 {
 	if m == nil || m.closed {
 		return 0
@@ -1888,8 +2505,20 @@ func (m *CustomMaterial) ByteSize() uint64 {
 	if m.fallbackStorage != nil {
 		n += m.fallbackStorage.Size()
 	}
-	for _, fb := range m.fallbackTex {
+	for _, fb := range m.fallbackTex2D {
 		n += fb.ByteSize()
+	}
+	for _, fb := range m.fallbackTex3D {
+		n += fb.ByteSize()
+	}
+	for _, fb := range m.fallbackTex2DArray {
+		n += fb.ByteSize()
+	}
+	for range m.fallbackTexCube {
+		n += 6 * 4
+	}
+	for range m.fallbackDepthTex {
+		n += gpu.FormatDepth32Float.ByteSize(1, 1)
 	}
 	return n
 }
@@ -1906,6 +2535,14 @@ func (m *CustomMaterial) Close() error {
 	m.pipelineTrackID = 0
 	m.uniformTrackID = 0
 	m.storageTrackID = 0
+	for _, id := range m.fallbackCubeTrackIDs {
+		untrackGPUResource(id)
+	}
+	m.fallbackCubeTrackIDs = nil
+	for _, id := range m.fallbackDepthTrackIDs {
+		untrackGPUResource(id)
+	}
+	m.fallbackDepthTrackIDs = nil
 	var err error
 	if m.pipeline != nil {
 		err = errors.Join(err, m.pipeline.Close())
@@ -1932,14 +2569,55 @@ func (m *CustomMaterial) Close() error {
 	if m.fallbackStorage != nil {
 		err = errors.Join(err, m.fallbackStorage.Close())
 	}
-	for _, fb := range m.fallbackTex {
+	for _, fb := range m.fallbackTex2D {
 		if fb != nil {
 			err = errors.Join(err, fb.Close())
 		}
 	}
+	m.fallbackTex2D = nil
+	for _, fb := range m.fallbackTex3D {
+		if fb != nil {
+			err = errors.Join(err, fb.Close())
+		}
+	}
+	m.fallbackTex3D = nil
+	for _, fb := range m.fallbackTex2DArray {
+		if fb != nil {
+			err = errors.Join(err, fb.Close())
+		}
+	}
+	m.fallbackTex2DArray = nil
+	for _, fb := range m.fallbackTexCube {
+		if fb != nil {
+			err = errors.Join(err, fb.Close())
+		}
+	}
+	m.fallbackTexCube = nil
+	for _, fb := range m.fallbackDepthTex {
+		if fb != nil {
+			err = errors.Join(err, fb.Close())
+		}
+	}
+	m.fallbackDepthTex = nil
 	if m.defaultSamp != nil {
 		err = errors.Join(err, m.defaultSamp.Close())
+		m.defaultSamp = nil
 	}
+	if m.defaultClampSamp != nil {
+		err = errors.Join(err, m.defaultClampSamp.Close())
+		m.defaultClampSamp = nil
+	}
+	if m.defaultDepthSamp != nil {
+		err = errors.Join(err, m.defaultDepthSamp.Close())
+		m.defaultDepthSamp = nil
+	}
+	for k, s := range m.compareSamps {
+		if s != nil {
+			err = errors.Join(err, s.Close())
+		}
+		delete(m.compareSamps, k)
+	}
+	m.compareSamps = nil
 	return err
 }
 
@@ -2075,22 +2753,22 @@ func (m *CustomMaterial) createBindGroup(dev *gpu.Device) (*gpu.BindGroup, error
 		})
 	}
 	for _, pl := range m.layout.Params {
-		switch pl.Kind {
-		case ParamTexture:
+		switch {
+		case pl.Kind.IsTexture():
 			slot := m.texSlots[pl.Name]
 			tex := m.boundTex[slot]
 			if tex == nil {
-				tex = m.fallbackTex[slot]
+				tex = m.defaultTex[slot]
 			}
 			samp := m.boundSamp[slot]
 			if samp == nil {
-				samp = m.defaultSamp
+				samp = m.defaultSlotSamp[slot]
 			}
 			entries = append(entries,
-				gpu.BindGroupEntry{Binding: pl.TextureBinding, Texture: tex.Texture()},
-				gpu.BindGroupEntry{Binding: pl.SamplerBinding, Sampler: samp.Sampler()},
+				gpu.BindGroupEntry{Binding: pl.TextureBinding, Texture: tex},
+				gpu.BindGroupEntry{Binding: pl.SamplerBinding, Sampler: samp},
 			)
-		case ParamStorageBuffer:
+		case pl.Kind == ParamStorageBuffer:
 			slot := m.storageSlots[pl.Name]
 			buf := m.boundStorage[slot]
 			if buf == nil {
@@ -2351,14 +3029,18 @@ func writeParamWGSLBindingsAt(b *strings.Builder, group uint32, structName, varN
 	}
 	hasResources := false
 	for _, pl := range layout.Params {
-		switch pl.Kind {
-		case ParamTexture:
-			fmt.Fprintf(b, "@group(%d) @binding(%d) var %s: texture_2d<f32>;\n",
-				group, pl.TextureBinding, pl.Name)
-			fmt.Fprintf(b, "@group(%d) @binding(%d) var %s_sampler: sampler;\n",
-				group, pl.SamplerBinding, pl.Name)
+		switch {
+		case pl.Kind.IsTexture():
+			fmt.Fprintf(b, "@group(%d) @binding(%d) var %s: %s;\n",
+				group, pl.TextureBinding, pl.Name, pl.Kind.WGSLType())
+			sampType := "sampler"
+			if pl.Kind == ParamDepthTexture && usesComparisonSampler(pl.Compare) {
+				sampType = "sampler_comparison"
+			}
+			fmt.Fprintf(b, "@group(%d) @binding(%d) var %s_sampler: %s;\n",
+				group, pl.SamplerBinding, pl.Name, sampType)
 			hasResources = true
-		case ParamStorageBuffer:
+		case pl.Kind == ParamStorageBuffer:
 			fmt.Fprintf(b, "@group(%d) @binding(%d) var<storage, read> %s: %s;\n",
 				group, pl.StorageBinding, pl.Name, pl.StorageType)
 			hasResources = true
@@ -2435,8 +3117,12 @@ func paramLayoutEntriesAt(layout CustomUniformLayout, dynamicUniform bool, texVi
 		})
 	}
 	for _, pl := range layout.Params {
-		switch pl.Kind {
-		case ParamTexture:
+		switch {
+		case pl.Kind.IsTexture():
+			sampType := gpu.BindingSampler
+			if pl.Kind == ParamDepthTexture && usesComparisonSampler(pl.Compare) {
+				sampType = gpu.BindingComparisonSampler
+			}
 			entries = append(entries,
 				gpu.BindGroupLayoutEntry{
 					Binding:    pl.TextureBinding,
@@ -2446,10 +3132,10 @@ func paramLayoutEntriesAt(layout CustomUniformLayout, dynamicUniform bool, texVi
 				gpu.BindGroupLayoutEntry{
 					Binding:    pl.SamplerBinding,
 					Visibility: texVis,
-					Type:       gpu.BindingSampler,
+					Type:       sampType,
 				},
 			)
-		case ParamStorageBuffer:
+		case pl.Kind == ParamStorageBuffer:
 			entries = append(entries, gpu.BindGroupLayoutEntry{
 				Binding:    pl.StorageBinding,
 				Visibility: gpu.StageVertex | gpu.StageFragment,
@@ -2832,6 +3518,15 @@ func prepareKageShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 		return preparedCustomShader{}, &CustomMaterialError{
 			Material: desc.Label,
 			Message:  "ShaderKage does not support ParamStorageBuffer (use ShaderWGSL for storage buffer parameters)",
+		}
+	}
+	for _, p := range params {
+		if p.Kind == ParamTexture3D || p.Kind == ParamTexture2DArray || p.Kind == ParamTextureCube || p.Kind == ParamDepthTexture {
+			return preparedCustomShader{}, &CustomMaterialError{
+				Material: desc.Label,
+				Param:    p.Name,
+				Message:  fmt.Sprintf("ShaderKage does not support %s (use ShaderWGSL for non-2D texture parameters)", p.Kind),
+			}
 		}
 	}
 	if err := validateParamDefaults(desc.Label, params); err != nil {
@@ -3794,8 +4489,24 @@ func validateParamDesc(label string, p ShaderParamDesc) error {
 			}
 		}
 	}
+	if p.Compare != gpu.CompareUndefined {
+		if p.Kind != ParamDepthTexture {
+			return &CustomMaterialError{
+				Material: label,
+				Param:    p.Name,
+				Message:  fmt.Sprintf("Compare is only valid for ParamDepthTexture, not %s", p.Kind),
+			}
+		}
+		if !validCompareFunc(p.Compare) {
+			return &CustomMaterialError{
+				Material: label,
+				Param:    p.Name,
+				Message:  fmt.Sprintf("invalid Compare function %d", p.Compare),
+			}
+		}
+	}
 	if p.Min != nil || p.Max != nil {
-		if p.Kind == ParamBool || p.Kind == ParamColor || p.Kind == ParamTexture || p.Kind == ParamMat3 || p.Kind == ParamMat4 || p.Kind == ParamStorageBuffer {
+		if p.Kind == ParamBool || p.Kind == ParamColor || p.Kind.IsTexture() || p.Kind == ParamMat3 || p.Kind == ParamMat4 || p.Kind == ParamStorageBuffer {
 			return &CustomMaterialError{
 				Material: label,
 				Param:    p.Name,
@@ -3857,9 +4568,15 @@ func validateParamDefaults(label string, params []ShaderParamDesc) error {
 					Message:  fmt.Sprintf("default must be bool, got %T", p.Default),
 				}
 			}
-		case ParamTexture:
+		case ParamTexture, ParamTexture3D, ParamTexture2DArray, ParamTextureCube:
 			if _, err := parseFallbackTexel(label, p); err != nil {
 				return err
+			}
+		case ParamDepthTexture:
+			return &CustomMaterialError{
+				Material: label,
+				Param:    p.Name,
+				Message:  "ParamDepthTexture does not accept a Default value; bind a depth texture with SetDepthTexture or SetRawDepthTexture",
 			}
 		case ParamMat3:
 			if _, err := coerceMat3(label, p, p.Default); err != nil {
