@@ -839,7 +839,7 @@ func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz, friction, restituti
 	for i := range nodes {
 		nodes[i].WorldMatrix = scale.Mul(nodes[i].WorldMatrix)
 	}
-	bs := physics3dgltf.BuildBodyShape(doc, nodes, physics3dgltf.BodyShapeOptions{ConcaveAsHull: kind != "static", Friction: friction, Restitution: restitution})
+	bs := physics3dgltf.BuildBodyShape(doc, nodes, physics3dgltf.BodyShapeOptions{ConcaveAsHull: kind != "static", Friction: &friction, Restitution: &restitution})
 	if len(bs.Children) == 0 && len(bs.ConcaveIndices) == 0 {
 		return physics3dgltf.BodyShape{}, false, nil
 	}

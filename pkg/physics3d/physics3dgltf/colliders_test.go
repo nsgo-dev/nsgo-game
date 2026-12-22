@@ -638,7 +638,8 @@ func TestBuildBodyShapeKeepsNodeMaterials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	opts := physics3dgltf.BodyShapeOptions{Friction: 0.6, Restitution: 0.2}
+	friction, restitution := float32(0.6), float32(0.2)
+	opts := physics3dgltf.BodyShapeOptions{Friction: &friction, Restitution: &restitution}
 	bs := physics3dgltf.BuildBodyShape(doc, ncs, opts)
 	if len(bs.Children) != 4 {
 		t.Fatalf("%d children, want 4", len(bs.Children))
@@ -697,5 +698,19 @@ func TestBuildBodyShapeKeepsNodeMaterials(t *testing.T) {
 	}
 	if shape, ok := physics3dgltf.BuildBodyShape(doc, []gltf.NodeCollider{ncs[2]}, opts).Shape(); !ok || shape.Kind != physics3d.ShapeSphere {
 		t.Fatalf("single plain Shape() = %+v, %v; want the bare sphere", shape, ok)
+	}
+
+	// Without the body's values, unset ones take the body defaults (friction 0.5, restitution 0), not a frictionless 0.
+	defaults := physics3dgltf.BuildBodyShape(doc, ncs, physics3dgltf.BodyShapeOptions{})
+	if m := defaults.Children[1].Material; m == nil || m.Friction != 0.5 || !approx(m.Restitution, 0.9, 1e-6) {
+		t.Fatalf("rubber child material without body values = %+v, want friction 0.5 and restitution 0.9", m)
+	}
+	if m := defaults.Children[0].Material; m == nil || *m != (physics3d.PhysicsMaterial{Name: "ice", Friction: 0, Restitution: 0}) {
+		t.Fatalf("ice child material without body values = %+v, want its own friction 0", m)
+	}
+	// A body's explicit zero friction is kept rather than read as unset.
+	var zero float32
+	if m := physics3dgltf.BuildBodyShape(doc, ncs, physics3dgltf.BodyShapeOptions{Friction: &zero}).Children[1].Material; m == nil || m.Friction != 0 {
+		t.Fatalf("rubber child material on a frictionless body = %+v, want friction 0", m)
 	}
 }
