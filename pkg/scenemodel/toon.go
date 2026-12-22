@@ -337,8 +337,9 @@ func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, faceNode *sc
 	if len(dst) >= sceneToonDrawUniformSize {
 		out = dst[:sceneToonDrawUniformSize]
 		rim, ext := toonDrawExt(m)
-		for i, v := range append(rim[:], ext[:]...) {
-			binary.LittleEndian.PutUint32(out[render3d.PBRDrawUniformSize+4*i:], math.Float32bits(v))
+		for i := range 4 {
+			binary.LittleEndian.PutUint32(out[render3d.PBRDrawUniformSize+4*i:], math.Float32bits(rim[i]))
+			binary.LittleEndian.PutUint32(out[render3d.PBRDrawUniformSize+16+4*i:], math.Float32bits(ext[i]))
 		}
 	}
 	if drawsToon(m) {
