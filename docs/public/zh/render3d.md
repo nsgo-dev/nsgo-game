@@ -1849,7 +1849,7 @@ err = mc.ExtractInto(&isoBuf, 24, 24, 24, vals, bounds, mesh3d.MarchingCubesOpti
 
 - `FrameCapture.Arm(FrameCaptureOptions{MaxDraws: k})` 会记录每个通道（`CapturedPass`）及每条绘制调用（`CapturedDraw`：对象 ID/名称、网格、材质、着色器、关键字、管线键、混合与深度状态、实例数与三角形数）；当 `k > 0` 时在第 `k` 次绘制后停止执行（"绘制至此处"）。
 - `FrameCapture.FinishFrame(dev)` 会通过 `Device.ReadTexture` 回读缩小的通道目标 PNG 缩略图（支持普通颜色、HDR float16 与 depth32 深度图）并快照 `render3d.Resources()`。
-- `render3d.Resources()` 按 `Bytes` 降序确定性返回所有存活的 GPU 纹理与缓冲（含 `Label`、`Kind`、`Bytes`、`Format` 与 `Owner`）。未手动覆盖时，`Queue.Build` 与 `Queue.BuildWithOcclusion` 会直接用同一套实时总计（`ResourceTotals()`）填充 `RenderStats.TextureBytes` 与 `RenderStats.BufferBytes`。
+- `render3d.Resources()` 按 `Bytes` 降序确定性返回所有存活的 GPU 纹理、缓冲与管线（`GPUResourceTexture`、`GPUResourceBuffer`、`GPUResourcePipeline`，含 `Label`、`Kind`、`Bytes`、`Format` 与 `Owner`）。`render3d.ResourceSummary()` 以 O(1) 零分配返回实时 `GPUResourceSummary` 计数（`TextureCount`、`BufferCount`、`PipelineCount`）与字节总计，并与 `ResourceSummaryFromList(Resources())`、`ResourceTotals()` 保持一致；`Queue.Build` 与 `Queue.BuildWithOcclusion` 使用同一套实时计数器填充 `RenderStats.TextureCount`、`BufferCount`、`PipelineCount`，并在未手动覆盖时填充 `TextureBytes` 与 `BufferBytes`。
 - 在 `-tags release` 构建下，`FrameCapture` 编译为零开销空操作（`FrameCaptureEnabled() == false`）。编辑器性能分析器的帧调试标签与 `game_frame_capture` MCP 工具见 [gamedebug](gamedebug.md)。
 
 ## 逐对象阴影模式、光源剔除掩码、可见范围与在屏追踪

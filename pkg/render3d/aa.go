@@ -98,6 +98,7 @@ type MSAATargetDesc struct {
 // When created with SampleCount > 1 on a device supporting Features.MSAA4x, the color attachment is multisampled and [MSAATarget.ColorAttachment] binds the single-sampled resolve texture as ResolveTarget (with StoreDiscard on the transient multisample buffer). When SampleCount clamps to 1, ColorAttachment targets the single-sampled color texture directly with StoreStore. In both cases, [MSAATarget.OutputTexture] returns the single-sampled texture ready for sampling in subsequent passes (such as [FXAAPass] or tone mapping) or CPU readback.
 type MSAATarget struct {
 	cx          *core.Scope
+	owner       *core.Scope
 	dev         *gpu.Device
 	rt          *gpu.RenderTarget
 	label       string
@@ -110,6 +111,8 @@ type MSAATarget struct {
 	requestedSamples int
 	sampleCount      int
 	retained         bool
+	colorTrackID     uint64
+	depthTrackID     uint64
 }
 
 // NewMSAATarget allocates an [MSAATarget] on dev scoped to cx. It clamps desc.SampleCount via [ClampSampleCount] so callers do not need separate error-handling paths for devices without MSAA4x.
@@ -135,7 +138,8 @@ func NewMSAATarget(cx *core.Scope, dev *gpu.Device, desc MSAATargetDesc) (*MSAAT
 		label = "render3d.msaa"
 	}
 	samples := ClampSampleCount(dev, desc.SampleCount)
-	rt, err := dev.CreateRenderTarget(cx, gpu.RenderTargetDesc{
+	owner := childScope(cx)
+	rt, err := dev.CreateRenderTarget(owner, gpu.RenderTargetDesc{
 		Label:       label,
 		Width:       desc.Width,
 		Height:      desc.Height,
@@ -145,22 +149,26 @@ func NewMSAATarget(cx *core.Scope, dev *gpu.Device, desc MSAATargetDesc) (*MSAAT
 		Retained:    desc.Retained,
 	})
 	if err != nil {
+		disposeScope(owner)
 		return nil, err
 	}
+	colorID, depthID := trackRenderTargetAttachments(owner, label, "msaa_target", desc.Width, desc.Height, colorFmt, desc.DepthFormat, samples)
 	return &MSAATarget{
-		cx:          cx,
-		dev:         dev,
-		rt:          rt,
-		label:       label,
-		width:       desc.Width,
-		height:      desc.Height,
-		colorFormat: colorFmt,
-		depthFormat: desc.DepthFormat,
-		keepDepth:   desc.KeepDepth,
-
+		cx:               cx,
+		owner:            owner,
+		dev:              dev,
+		rt:               rt,
+		label:            label,
+		width:            desc.Width,
+		height:           desc.Height,
+		colorFormat:      colorFmt,
+		depthFormat:      desc.DepthFormat,
+		keepDepth:        desc.KeepDepth,
 		requestedSamples: desc.SampleCount,
 		sampleCount:      samples,
 		retained:         desc.Retained,
+		colorTrackID:     colorID,
+		depthTrackID:     depthID,
 	}, nil
 }
 
@@ -189,7 +197,11 @@ func (t *MSAATarget) Resize(width, height uint32) error {
 	if t.rt != nil && t.rt.Valid() && t.width == width && t.height == height && samples == t.sampleCount {
 		return nil
 	}
-	next, err := t.dev.CreateRenderTarget(t.cx, gpu.RenderTargetDesc{
+	if t.cx != nil && t.cx.Disposed() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: MSAATarget owning scope is disposed"}
+	}
+	nextOwner := childScope(t.cx)
+	next, err := t.dev.CreateRenderTarget(nextOwner, gpu.RenderTargetDesc{
 		Label:       t.label,
 		Width:       width,
 		Height:      height,
@@ -199,15 +211,23 @@ func (t *MSAATarget) Resize(width, height uint32) error {
 		Retained:    t.retained,
 	})
 	if err != nil {
+		disposeScope(nextOwner)
 		return err
 	}
-	if t.rt != nil {
-		_ = t.rt.Close()
-	}
+	oldRT, oldOwner := t.rt, t.owner
+	oldColorID, oldDepthID := t.colorTrackID, t.depthTrackID
 	t.rt = next
+	t.owner = nextOwner
 	t.width = width
 	t.height = height
 	t.sampleCount = samples
+	t.colorTrackID, t.depthTrackID = trackRenderTargetAttachments(nextOwner, t.label, "msaa_target", width, height, t.colorFormat, t.depthFormat, samples)
+	untrackGPUResource(oldColorID)
+	untrackGPUResource(oldDepthID)
+	if oldRT != nil {
+		_ = oldRT.Close()
+	}
+	disposeScope(oldOwner)
 	return nil
 }
 
@@ -378,11 +398,20 @@ func (t *MSAATarget) Valid() bool {
 
 // Close releases the underlying GPU textures immediately instead of waiting for scope disposal. It is safe to call more than once or on a nil target.
 func (t *MSAATarget) Close() error {
-	if t == nil || t.rt == nil {
+	if t == nil {
 		return nil
 	}
-	err := t.rt.Close()
-	t.rt = nil
+	untrackGPUResource(t.colorTrackID)
+	untrackGPUResource(t.depthTrackID)
+	t.colorTrackID = 0
+	t.depthTrackID = 0
+	var err error
+	if t.rt != nil {
+		err = t.rt.Close()
+		t.rt = nil
+	}
+	disposeScope(t.owner)
+	t.owner = nil
 	return err
 }
 
@@ -659,6 +688,9 @@ type FXAAPass struct {
 	layout     *gpu.BindGroupLayout
 	pipeline   *gpu.Pipeline
 
+	uniformTrackID uint64
+	pipeTrackID    uint64
+
 	bindings     []fxaaBinding
 	lastUniform  [FXAAUniformSize]byte
 	uniformValid bool
@@ -747,17 +779,27 @@ func NewFXAAPass(cx *core.Scope, dev *gpu.Device, desc FXAAPassDesc) (*FXAAPass,
 		return nil, err
 	}
 
+	uniformTrackID := trackGPUResource(cx, GPUResource{
+		Label: label + ".params",
+		Kind:  GPUResourceBuffer,
+		Bytes: uniformBuf.Size(),
+		Owner: "fxaa",
+	})
+	pipeTrackID := trackGPUPipeline(cx, label+".pipeline", "fxaa")
+
 	return &FXAAPass{
-		cx:           cx,
-		dev:          dev,
-		label:        label,
-		targetFormat: targetFmt,
-		options:      desc.Options.Sanitize(),
-		retained:     desc.Retained,
-		sampler:      sampler,
-		uniformBuf:   uniformBuf,
-		layout:       layout,
-		pipeline:     pipeline,
+		cx:             cx,
+		dev:            dev,
+		label:          label,
+		targetFormat:   targetFmt,
+		options:        desc.Options.Sanitize(),
+		retained:       desc.Retained,
+		sampler:        sampler,
+		uniformBuf:     uniformBuf,
+		layout:         layout,
+		pipeline:       pipeline,
+		uniformTrackID: uniformTrackID,
+		pipeTrackID:    pipeTrackID,
 	}, nil
 }
 
@@ -958,6 +1000,10 @@ func (p *FXAAPass) Close() error {
 	if p == nil {
 		return nil
 	}
+	untrackGPUResource(p.pipeTrackID)
+	untrackGPUResource(p.uniformTrackID)
+	p.pipeTrackID = 0
+	p.uniformTrackID = 0
 	var err error
 	for _, b := range p.bindings {
 		err = errors.Join(err, b.group.Close())

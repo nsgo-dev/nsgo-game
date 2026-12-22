@@ -987,7 +987,12 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 	if opts.DepthFormat != gpu.FormatUndefined {
 		desc.DepthStencil = DepthStencilState(opts.DepthFormat, opts.AlphaMode != AlphaBlend, opts.ReversedZ)
 	}
-	return dev.CreatePipeline(cx, desc)
+	pipe, err := dev.CreatePipeline(cx, desc)
+	if err != nil {
+		return nil, err
+	}
+	trackRawGPUPipeline(cx, pipe, label, "material")
+	return pipe, nil
 }
 
 // MaterialBindingsWGSL declares [MaterialGroup] (group 1) uniform/texture/sampler bindings together with portable glTF 2.0 metallic-roughness Cook-Torrance GGX shading and cotangent-frame normal-mapping helpers. Prepend [CameraWGSL] and MaterialBindingsWGSL to build custom lighting shaders that share [GPUMaterial].

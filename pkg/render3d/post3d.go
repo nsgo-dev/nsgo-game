@@ -553,7 +553,7 @@ func createPostPipeline(
 	layout *gpu.BindGroupLayout,
 	targetFormat gpu.TextureFormat,
 ) (*gpu.Pipeline, error) {
-	return dev.CreatePipeline(cx, gpu.PipelineDesc{
+	pipe, err := dev.CreatePipeline(cx, gpu.PipelineDesc{
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_post"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: fragEntry},
@@ -562,6 +562,11 @@ func createPostPipeline(
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
 		Targets:       []gpu.ColorTargetState{{Format: targetFormat, WriteMask: gpu.ColorWriteAll}},
 	})
+	if err != nil {
+		return nil, err
+	}
+	trackRawGPUPipeline(cx, pipe, label, "post_process")
+	return pipe, nil
 }
 
 func drawPostFullscreen(rec RenderPassRecorder, label string, dst *gpu.Texture, pipe *gpu.Pipeline, bg *gpu.BindGroup, vb *gpu.Buffer) {

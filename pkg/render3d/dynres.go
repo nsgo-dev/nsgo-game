@@ -782,6 +782,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 // unused padding texels never bleed into the image.
 type DynamicResolutionTarget struct {
 	cx           *core.Scope
+	baseScope    *core.Scope
+	rtOwner      *core.Scope
 	dev          *gpu.Device
 	scaler       *DynamicResolutionScaler
 	label        string
@@ -799,12 +801,15 @@ type DynamicResolutionTarget struct {
 	nearestSamp *gpu.Sampler
 	blitPipe    *gpu.Pipeline
 	sharpenPipe *gpu.Pipeline
+	baseTracked trackedResourceSet
 
-	rt        *gpu.RenderTarget
-	linearBG  *gpu.BindGroup
-	nearestBG *gpu.BindGroup
-	allocW    int
-	allocH    int
+	rt           *gpu.RenderTarget
+	linearBG     *gpu.BindGroup
+	nearestBG    *gpu.BindGroup
+	colorTrackID uint64
+	depthTrackID uint64
+	allocW       int
+	allocH       int
 
 	lastNativeW int
 	lastNativeH int
@@ -872,25 +877,28 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 		-1, 1, 0, 0,
 	)
 
+	baseScope := childScope(cx)
 	var created []interface{ Close() error }
 	cleanupOnErr := func() {
 		for i := len(created) - 1; i >= 0; i-- {
 			_ = created[i].Close()
 		}
+		disposeScope(baseScope)
 	}
 
-	quadVB, err := dev.CreateBuffer(cx, gpu.BufferDesc{
+	quadVB, err := dev.CreateBuffer(baseScope, gpu.BufferDesc{
 		Label:    label + ".quad",
 		Usage:    gpu.UsageVertex,
 		Data:     quadVerts,
 		Retained: true,
 	})
 	if err != nil {
+		cleanupOnErr()
 		return nil, err
 	}
 	created = append(created, quadVB)
 
-	paramBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
+	paramBuf, err := dev.CreateBuffer(baseScope, gpu.BufferDesc{
 		Label:    label + ".params",
 		Size:     dynResUniformSize,
 		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
@@ -902,7 +910,7 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 	}
 	created = append(created, paramBuf)
 
-	layout, err := dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+	layout, err := dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
 		Label: label + ".layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -916,7 +924,7 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 	}
 	created = append(created, layout)
 
-	linearSamp, err := dev.CreateSampler(cx, gpu.SamplerDesc{
+	linearSamp, err := dev.CreateSampler(baseScope, gpu.SamplerDesc{
 		Label:        label + ".linear",
 		MinFilter:    gpu.FilterLinear,
 		MagFilter:    gpu.FilterLinear,
@@ -932,7 +940,7 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 	}
 	created = append(created, linearSamp)
 
-	nearestSamp, err := dev.CreateSampler(cx, gpu.SamplerDesc{
+	nearestSamp, err := dev.CreateSampler(baseScope, gpu.SamplerDesc{
 		Label:        label + ".nearest",
 		MinFilter:    gpu.FilterNearest,
 		MagFilter:    gpu.FilterNearest,
@@ -960,7 +968,7 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 	}
 
 	makePipe := func(pipeLabel string, mod *gpu.ShaderModule) (*gpu.Pipeline, error) {
-		return dev.CreatePipeline(cx, gpu.PipelineDesc{
+		return dev.CreatePipeline(baseScope, gpu.PipelineDesc{
 			Label:    pipeLabel,
 			Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 			Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
@@ -998,8 +1006,9 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 	}
 	created = append(created, sharpenPipe)
 
-	return &DynamicResolutionTarget{
+	t := &DynamicResolutionTarget{
 		cx:           cx,
+		baseScope:    baseScope,
 		dev:          dev,
 		scaler:       scaler,
 		label:        label,
@@ -1016,7 +1025,22 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 		nearestSamp:  nearestSamp,
 		blitPipe:     blitPipe,
 		sharpenPipe:  sharpenPipe,
-	}, nil
+	}
+	t.baseTracked.add(baseScope, GPUResource{
+		Label: label + ".quad",
+		Kind:  GPUResourceBuffer,
+		Bytes: quadVB.Size(),
+		Owner: "dynres",
+	})
+	t.baseTracked.add(baseScope, GPUResource{
+		Label: label + ".params",
+		Kind:  GPUResourceBuffer,
+		Bytes: paramBuf.Size(),
+		Owner: "dynres",
+	})
+	t.baseTracked.addPipeline(baseScope, label+".blit", "dynres")
+	t.baseTracked.addPipeline(baseScope, label+".sharpen", "dynres")
+	return t, nil
 }
 
 // Scaler returns the [DynamicResolutionScaler] controlling t.
@@ -1225,7 +1249,8 @@ func (t *DynamicResolutionTarget) EnsureCapacity(nativeW, nativeH int) error {
 }
 
 func (t *DynamicResolutionTarget) reallocateTarget(w, h int) error {
-	newRT, err := t.dev.CreateRenderTarget(t.cx, gpu.RenderTargetDesc{
+	nextOwner := childScope(t.baseScope)
+	newRT, err := t.dev.CreateRenderTarget(nextOwner, gpu.RenderTargetDesc{
 		Label:       t.label + ".rt",
 		Width:       uint32(w),
 		Height:      uint32(h),
@@ -1234,10 +1259,11 @@ func (t *DynamicResolutionTarget) reallocateTarget(w, h int) error {
 		Retained:    true,
 	})
 	if err != nil {
+		disposeScope(nextOwner)
 		return err
 	}
 
-	newLinearBG, err := t.dev.CreateBindGroupDesc(t.cx, gpu.BindGroupDesc{
+	newLinearBG, err := t.dev.CreateBindGroupDesc(nextOwner, gpu.BindGroupDesc{
 		Label:  t.label + ".linear.bg",
 		Layout: t.layout,
 		Entries: []gpu.BindGroupEntry{
@@ -1248,10 +1274,11 @@ func (t *DynamicResolutionTarget) reallocateTarget(w, h int) error {
 	})
 	if err != nil {
 		_ = newRT.Close()
+		disposeScope(nextOwner)
 		return err
 	}
 
-	newNearestBG, err := t.dev.CreateBindGroupDesc(t.cx, gpu.BindGroupDesc{
+	newNearestBG, err := t.dev.CreateBindGroupDesc(nextOwner, gpu.BindGroupDesc{
 		Label:  t.label + ".nearest.bg",
 		Layout: t.layout,
 		Entries: []gpu.BindGroupEntry{
@@ -1263,13 +1290,18 @@ func (t *DynamicResolutionTarget) reallocateTarget(w, h int) error {
 	if err != nil {
 		_ = newLinearBG.Close()
 		_ = newRT.Close()
+		disposeScope(nextOwner)
 		return err
 	}
 
-	t.closeOffscreen()
+	newColorID, newDepthID := trackRenderTargetAttachments(nextOwner, t.label+".rt", "dynres", uint32(w), uint32(h), t.colorFormat, t.depthFormat, 1)
+	_ = t.closeOffscreen()
+	t.rtOwner = nextOwner
 	t.rt = newRT
 	t.linearBG = newLinearBG
 	t.nearestBG = newNearestBG
+	t.colorTrackID = newColorID
+	t.depthTrackID = newDepthID
 	t.allocW = w
 	t.allocH = h
 	return nil
@@ -1456,6 +1488,10 @@ func (t *DynamicResolutionTarget) encodeParams(uvScaleX, uvScaleY, uvMinX, uvMin
 }
 
 func (t *DynamicResolutionTarget) closeOffscreen() error {
+	untrackGPUResource(t.colorTrackID)
+	untrackGPUResource(t.depthTrackID)
+	t.colorTrackID = 0
+	t.depthTrackID = 0
 	var first error
 	for _, c := range []interface{ Close() error }{t.linearBG, t.nearestBG, t.rt} {
 		if c == nil {
@@ -1465,6 +1501,8 @@ func (t *DynamicResolutionTarget) closeOffscreen() error {
 			first = err
 		}
 	}
+	disposeScope(t.rtOwner)
+	t.rtOwner = nil
 	t.linearBG = nil
 	t.nearestBG = nil
 	t.rt = nil
@@ -1481,6 +1519,7 @@ func (t *DynamicResolutionTarget) Close() error {
 	}
 	t.closed = true
 	first := t.closeOffscreen()
+	t.baseTracked.release()
 	for _, c := range []interface{ Close() error }{
 		t.sharpenPipe,
 		t.blitPipe,
@@ -1497,6 +1536,8 @@ func (t *DynamicResolutionTarget) Close() error {
 			first = err
 		}
 	}
+	disposeScope(t.baseScope)
+	t.baseScope = nil
 	return first
 }
 

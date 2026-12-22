@@ -18,6 +18,9 @@ type RenderStats struct {
 	PipelineSwitches int
 	TextureBytes     uint64
 	BufferBytes      uint64
+	TextureCount     int
+	BufferCount      int
+	PipelineCount    int
 	GPUMs            float64
 	Passes           []PassTime
 	// Particles counts the live 3D particles drawn, and GPUParticles those of them simulated in compute shaders.
@@ -56,10 +59,13 @@ func (s RenderStats) Add(other RenderStats) RenderStats {
 		Vertices:         s.Vertices + other.Vertices,
 		MaterialSwitches: s.MaterialSwitches + other.MaterialSwitches,
 		PipelineSwitches: s.PipelineSwitches + other.PipelineSwitches,
-		// Resident memory belongs to the target, not to a pass: summing the
-		// same textures and buffers once per pass would fail budget checks.
-		TextureBytes: max(s.TextureBytes, other.TextureBytes),
-		BufferBytes:  max(s.BufferBytes, other.BufferBytes),
+		// Resident memory and live resource counts belong to the target, not to
+		// a pass: summing them once per pass would fail budget and leak checks.
+		TextureBytes:  max(s.TextureBytes, other.TextureBytes),
+		BufferBytes:   max(s.BufferBytes, other.BufferBytes),
+		TextureCount:  max(s.TextureCount, other.TextureCount),
+		BufferCount:   max(s.BufferCount, other.BufferCount),
+		PipelineCount: max(s.PipelineCount, other.PipelineCount),
 		GPUMs:        s.GPUMs + other.GPUMs,
 		Passes:       passes,
 		Particles:    s.Particles + other.Particles,
@@ -91,6 +97,9 @@ func (s RenderStats) Summary() string {
 		s.TextureBytes,
 		s.BufferBytes,
 	)
+	if s.TextureCount > 0 || s.BufferCount > 0 || s.PipelineCount > 0 {
+		base = fmt.Sprintf("%s res=tex:%d/buf:%d/pipe:%d", base, s.TextureCount, s.BufferCount, s.PipelineCount)
+	}
 	if s.Particles > 0 || s.GPUParticles > 0 {
 		base = fmt.Sprintf("%s particles=%d (gpu=%d)", base, s.Particles, s.GPUParticles)
 	}

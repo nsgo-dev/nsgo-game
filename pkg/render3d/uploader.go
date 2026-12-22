@@ -311,6 +311,7 @@ type uploadJob struct {
 	allocated      bool
 	gpuMesh        *GPUMesh
 	gpuColoredMesh *GPUColoredMesh
+	gpuTexture     *GPUTexture
 	gpuBuf         *gpu.Buffer
 	gpuTex         *gpu.Texture
 	stage          int    // for mesh: 0 = vertex buffer, 1 = index buffer
@@ -354,6 +355,10 @@ func (j *uploadJob) closePartialGPU() {
 	if j.gpuColoredMesh != nil {
 		_ = j.gpuColoredMesh.Close()
 		j.gpuColoredMesh = nil
+	}
+	if j.gpuTexture != nil {
+		_ = j.gpuTexture.Close()
+		j.gpuTexture = nil
 	}
 	if j.gpuBuf != nil {
 		_ = j.gpuBuf.Close()
@@ -406,8 +411,8 @@ func (j *uploadJob) invokeReady() {
 			j.onColoredMeshReady(res, nil)
 		}
 	case kindTexture:
-		res := &GPUTexture{tex: j.gpuTex, width: j.texDesc.Width, height: j.texDesc.Height, mipLevels: j.texDesc.MipLevels, format: j.texDesc.Format}
-		j.gpuTex = nil
+		res := j.gpuTexture
+		j.gpuTexture = nil
 		if j.onTexReady != nil {
 			j.onTexReady(res, nil)
 		}
@@ -1268,6 +1273,7 @@ func (u *Uploader) allocateGPU(job *uploadJob) error {
 			indexCount:  job.indexCount,
 			bounds:      job.bounds,
 		}
+		job.gpuMesh.track(u.scope, job.meshOpts.Label)
 		return nil
 
 	case kindColoredMesh:
@@ -1313,7 +1319,33 @@ func (u *Uploader) allocateGPU(job *uploadJob) error {
 		job.gpuBuf = buf
 		return nil
 
-	case kindTexture, kindRawTexture:
+	case kindTexture:
+		tex, err := u.dev.CreateTexture(u.scope, job.texDesc)
+		if err != nil {
+			return err
+		}
+		gt := &GPUTexture{
+			tex:       tex,
+			cx:        u.scope,
+			width:     job.texDesc.Width,
+			height:    job.texDesc.Height,
+			mipLevels: job.texDesc.MipLevels,
+			layers:    max(job.texDesc.Layers, 1),
+			format:    job.texDesc.Format,
+			label:     job.texDesc.Label,
+			retained:  job.texOpts.Retained,
+		}
+		gt.trackID = trackGPUResource(u.scope, GPUResource{
+			Label:  job.texDesc.Label,
+			Kind:   GPUResourceTexture,
+			Bytes:  gt.ByteSize(),
+			Format: job.texDesc.Format.String(),
+			Owner:  "texture",
+		})
+		job.gpuTexture = gt
+		return nil
+
+	case kindRawTexture:
 		tex, err := u.dev.CreateTexture(u.scope, job.texDesc)
 		if err != nil {
 			return err
@@ -1337,7 +1369,9 @@ func (u *Uploader) jobGPUValid(job *uploadJob) bool {
 		return job.gpuColoredMesh != nil && job.gpuColoredMesh.Valid()
 	case kindRawBuffer:
 		return job.gpuBuf != nil && job.gpuBuf.Valid()
-	case kindTexture, kindRawTexture:
+	case kindTexture:
+		return job.gpuTexture != nil && job.gpuTexture.Valid()
+	case kindRawTexture:
 		return job.gpuTex != nil && job.gpuTex.Valid()
 	default:
 		return false
@@ -1374,7 +1408,10 @@ func (u *Uploader) uploadOneChunk(job *uploadJob, remaining, chunkMax int, allow
 	case kindRawBuffer:
 		return writeBufferChunk(u.dev, job.gpuBuf, job.rawBufBytes, &job.byteOffset, maxWrite, allowForce)
 
-	case kindTexture, kindRawTexture:
+	case kindTexture:
+		return writeTextureChunk(u.dev, job.gpuTexture.tex, job.mips, &job.mipIdx, &job.curRow, &job.curX, maxWrite, allowForce)
+
+	case kindRawTexture:
 		return writeTextureChunk(u.dev, job.gpuTex, job.mips, &job.mipIdx, &job.curRow, &job.curX, maxWrite, allowForce)
 
 	default:

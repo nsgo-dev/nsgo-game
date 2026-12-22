@@ -18,9 +18,16 @@ const (
 	GPUResourceTexture GPUResourceKind = "texture"
 	// GPUResourceBuffer identifies a GPU vertex, index, uniform, instance, or storage buffer.
 	GPUResourceBuffer GPUResourceKind = "buffer"
+	// GPUResourcePipeline identifies a compiled GPU render or compute pipeline.
+	GPUResourcePipeline GPUResourceKind = "pipeline"
 )
 
-// GPUResource describes one live GPU texture or buffer owned by render3d.
+// String returns the canonical string identifier for k.
+func (k GPUResourceKind) String() string {
+	return string(k)
+}
+
+// GPUResource describes one live GPU texture, buffer, or pipeline owned by render3d.
 type GPUResource struct {
 	Label  string          `json:"label"`
 	Kind   GPUResourceKind `json:"kind"`
@@ -29,18 +36,42 @@ type GPUResource struct {
 	Owner  string          `json:"owner"`
 }
 
+// GPUResourceSummary holds O(1) live GPU resource counts and byte totals reported by [ResourceSummary] and [ResourceSummaryFromList].
+type GPUResourceSummary struct {
+	TextureCount  int    `json:"texture_count"`
+	BufferCount   int    `json:"buffer_count"`
+	PipelineCount int    `json:"pipeline_count"`
+	TextureBytes  uint64 `json:"texture_bytes"`
+	BufferBytes   uint64 `json:"buffer_bytes"`
+}
+
+type validatableResource interface {
+	Valid() bool
+}
+
+type rawTrackedEntry struct {
+	id     uint64
+	handle validatableResource
+}
+
 type gpuResourceRegistry struct {
-	mu           sync.RWMutex
-	entries      map[uint64]GPUResource
-	textureBytes atomic.Uint64
-	bufferBytes  atomic.Uint64
-	nextID       atomic.Uint64
+	mu            sync.RWMutex
+	entries       map[uint64]GPUResource
+	rawEntries    []rawTrackedEntry
+	rawIndex      map[uint64]int
+	rawCount      atomic.Int64
+	textureCount  atomic.Int64
+	bufferCount   atomic.Int64
+	pipelineCount atomic.Int64
+	textureBytes  atomic.Uint64
+	bufferBytes   atomic.Uint64
+	nextID        atomic.Uint64
 }
 
 var liveGPUResources gpuResourceRegistry
 
 func trackGPUResource(cx *core.Scope, res GPUResource) uint64 {
-	if res.Bytes == 0 {
+	if res.Kind != GPUResourcePipeline && res.Bytes == 0 {
 		return 0
 	}
 	if res.Label == "" {
@@ -55,7 +86,7 @@ func trackGPUResource(cx *core.Scope, res GPUResource) uint64 {
 		liveGPUResources.entries = make(map[uint64]GPUResource, 32)
 	}
 	liveGPUResources.entries[id] = res
-	addResourceBytesLocked(res.Kind, res.Bytes)
+	addResourceMetricsLocked(res.Kind, res.Bytes)
 	liveGPUResources.mu.Unlock()
 	if cx != nil {
 		cx.Cleanup(func() {
@@ -63,6 +94,118 @@ func trackGPUResource(cx *core.Scope, res GPUResource) uint64 {
 		})
 	}
 	return id
+}
+
+func trackGPUPipeline(cx *core.Scope, label, owner string) uint64 {
+	if label == "" {
+		label = "render3d.pipeline"
+	}
+	return trackGPUResource(cx, GPUResource{
+		Label: label,
+		Kind:  GPUResourcePipeline,
+		Owner: owner,
+	})
+}
+
+// trackRawGPUResource tracks a raw NSGo GPU handle (such as *gpu.Texture or *gpu.Pipeline) returned directly to callers without a render3d wrapper struct. In addition to scope cleanup, live queries prune any entry whose handle became invalid after caller Close() or device loss.
+func trackRawGPUResource(cx *core.Scope, handle validatableResource, res GPUResource) uint64 {
+	if handle == nil || !handle.Valid() {
+		return 0
+	}
+	if res.Kind != GPUResourcePipeline && res.Bytes == 0 {
+		return 0
+	}
+	if res.Label == "" {
+		res.Label = "render3d.resource"
+	}
+	if res.Owner == "" {
+		res.Owner = "render3d"
+	}
+	id := liveGPUResources.nextID.Add(1)
+	liveGPUResources.mu.Lock()
+	if liveGPUResources.entries == nil {
+		liveGPUResources.entries = make(map[uint64]GPUResource, 32)
+	}
+	if liveGPUResources.rawIndex == nil {
+		liveGPUResources.rawIndex = make(map[uint64]int, 8)
+	}
+	liveGPUResources.entries[id] = res
+	addResourceMetricsLocked(res.Kind, res.Bytes)
+	liveGPUResources.rawIndex[id] = len(liveGPUResources.rawEntries)
+	liveGPUResources.rawEntries = append(liveGPUResources.rawEntries, rawTrackedEntry{id: id, handle: handle})
+	liveGPUResources.rawCount.Store(int64(len(liveGPUResources.rawEntries)))
+	liveGPUResources.mu.Unlock()
+	if cx != nil {
+		cx.Cleanup(func() {
+			untrackGPUResource(id)
+		})
+	}
+	return id
+}
+
+func trackRawGPUPipeline(cx *core.Scope, pipe *gpu.Pipeline, label, owner string) uint64 {
+	if pipe == nil {
+		return 0
+	}
+	if label == "" {
+		label = "render3d.pipeline"
+	}
+	return trackRawGPUResource(cx, pipe, GPUResource{
+		Label: label,
+		Kind:  GPUResourcePipeline,
+		Owner: owner,
+	})
+}
+
+func (r *gpuResourceRegistry) removeRawLocked(id uint64) {
+	if r.rawIndex == nil {
+		return
+	}
+	idx, ok := r.rawIndex[id]
+	if !ok {
+		return
+	}
+	last := len(r.rawEntries) - 1
+	if idx != last {
+		moved := r.rawEntries[last]
+		r.rawEntries[idx] = moved
+		r.rawIndex[moved.id] = idx
+	}
+	r.rawEntries[last] = rawTrackedEntry{}
+	r.rawEntries = r.rawEntries[:last]
+	delete(r.rawIndex, id)
+	r.rawCount.Store(int64(len(r.rawEntries)))
+}
+
+func (r *gpuResourceRegistry) pruneInvalidRaw() {
+	r.mu.RLock()
+	hasInvalid := false
+	for i := range r.rawEntries {
+		if !r.rawEntries[i].handle.Valid() {
+			hasInvalid = true
+			break
+		}
+	}
+	r.mu.RUnlock()
+	if !hasInvalid {
+		return
+	}
+
+	r.mu.Lock()
+	i := 0
+	for i < len(r.rawEntries) {
+		if r.rawEntries[i].handle.Valid() {
+			i++
+			continue
+		}
+		id := r.rawEntries[i].id
+		r.removeRawLocked(id)
+		if prev, ok := r.entries[id]; ok {
+			delete(r.entries, id)
+			subResourceMetricsLocked(prev.Kind, prev.Bytes)
+		}
+	}
+	r.mu.Unlock()
 }
 
 func updateGPUResource(id uint64, res GPUResource) {
@@ -77,12 +220,13 @@ func updateGPUResource(id uint64, res GPUResource) {
 	}
 	liveGPUResources.mu.Lock()
 	if prev, ok := liveGPUResources.entries[id]; ok {
-		subResourceBytesLocked(prev.Kind, prev.Bytes)
-		if res.Bytes == 0 {
+		subResourceMetricsLocked(prev.Kind, prev.Bytes)
+		if res.Kind != GPUResourcePipeline && res.Bytes == 0 {
 			delete(liveGPUResources.entries, id)
+			liveGPUResources.removeRawLocked(id)
 		} else {
 			liveGPUResources.entries[id] = res
-			addResourceBytesLocked(res.Kind, res.Bytes)
+			addResourceMetricsLocked(res.Kind, res.Bytes)
 		}
 	}
 	liveGPUResources.mu.Unlock()
@@ -107,26 +251,39 @@ func untrackGPUResource(id uint64) {
 	liveGPUResources.mu.Lock()
 	if prev, ok := liveGPUResources.entries[id]; ok {
 		delete(liveGPUResources.entries, id)
-		subResourceBytesLocked(prev.Kind, prev.Bytes)
+		subResourceMetricsLocked(prev.Kind, prev.Bytes)
 	}
+	liveGPUResources.removeRawLocked(id)
 	liveGPUResources.mu.Unlock()
 }
 
-func addResourceBytesLocked(kind GPUResourceKind, n uint64) {
+func addResourceMetricsLocked(kind GPUResourceKind, n uint64) {
 	switch kind {
 	case GPUResourceTexture:
+		liveGPUResources.textureCount.Add(1)
 		liveGPUResources.textureBytes.Add(n)
 	case GPUResourceBuffer:
+		liveGPUResources.bufferCount.Add(1)
 		liveGPUResources.bufferBytes.Add(n)
+	case GPUResourcePipeline:
+		liveGPUResources.pipelineCount.Add(1)
 	}
 }
 
-func subResourceBytesLocked(kind GPUResourceKind, n uint64) {
+func subResourceMetricsLocked(kind GPUResourceKind, n uint64) {
 	switch kind {
 	case GPUResourceTexture:
-		liveGPUResources.textureBytes.Add(^uint64(n - 1))
+		liveGPUResources.textureCount.Add(-1)
+		if n > 0 {
+			liveGPUResources.textureBytes.Add(^uint64(n - 1))
+		}
 	case GPUResourceBuffer:
-		liveGPUResources.bufferBytes.Add(^uint64(n - 1))
+		liveGPUResources.bufferCount.Add(-1)
+		if n > 0 {
+			liveGPUResources.bufferBytes.Add(^uint64(n - 1))
+		}
+	case GPUResourcePipeline:
+		liveGPUResources.pipelineCount.Add(-1)
 	}
 }
 
@@ -191,10 +348,13 @@ func trackRenderTextureAttachments(cx *core.Scope, label, owner string, width, h
 	return colorID, depthID
 }
 
-// Resources returns a deterministic snapshot of all live GPU textures and buffers currently tracked by render3d, sorted by Bytes descending (then Kind, Owner, Label, Format ascending).
+// Resources returns a deterministic snapshot of all live GPU textures, buffers, and pipelines currently tracked by render3d, sorted by Bytes descending (then Kind, Owner, Label, Format ascending).
 //
-// The sum of Bytes for [GPUResourceTexture] and [GPUResourceBuffer] entries equals [RenderStats.TextureBytes] and [RenderStats.BufferBytes] respectively.
+// The counts and byte sums match [ResourceSummary] and the texture/buffer byte sums equal [RenderStats.TextureBytes] and [RenderStats.BufferBytes] respectively.
 func Resources() []GPUResource {
+	if liveGPUResources.rawCount.Load() > 0 {
+		liveGPUResources.pruneInvalidRaw()
+	}
 	liveGPUResources.mu.RLock()
 	n := len(liveGPUResources.entries)
 	if n == 0 {
@@ -228,8 +388,43 @@ func sortGPUResources(resources []GPUResource) {
 	})
 }
 
+// ResourceSummary returns the current live GPU texture, buffer, and pipeline counts along with texture and buffer memory totals in bytes in O(1) time with zero allocations.
+func ResourceSummary() GPUResourceSummary {
+	if liveGPUResources.rawCount.Load() > 0 {
+		liveGPUResources.pruneInvalidRaw()
+	}
+	return GPUResourceSummary{
+		TextureCount:  int(liveGPUResources.textureCount.Load()),
+		BufferCount:   int(liveGPUResources.bufferCount.Load()),
+		PipelineCount: int(liveGPUResources.pipelineCount.Load()),
+		TextureBytes:  liveGPUResources.textureBytes.Load(),
+		BufferBytes:   liveGPUResources.bufferBytes.Load(),
+	}
+}
+
+// ResourceSummaryFromList computes texture, buffer, and pipeline counts and texture/buffer byte totals from a slice of [GPUResource].
+func ResourceSummaryFromList(resources []GPUResource) GPUResourceSummary {
+	var s GPUResourceSummary
+	for _, r := range resources {
+		switch r.Kind {
+		case GPUResourceTexture:
+			s.TextureCount++
+			s.TextureBytes += r.Bytes
+		case GPUResourceBuffer:
+			s.BufferCount++
+			s.BufferBytes += r.Bytes
+		case GPUResourcePipeline:
+			s.PipelineCount++
+		}
+	}
+	return s
+}
+
 // ResourceTotals returns the current live GPU texture and buffer memory totals in bytes in O(1) time with zero allocations.
 func ResourceTotals() (textureBytes, bufferBytes uint64) {
+	if liveGPUResources.rawCount.Load() > 0 {
+		liveGPUResources.pruneInvalidRaw()
+	}
 	return liveGPUResources.textureBytes.Load(), liveGPUResources.bufferBytes.Load()
 }
 
@@ -270,6 +465,12 @@ func (s *trackedResourceSet) record(id uint64) {
 
 func (s *trackedResourceSet) add(cx *core.Scope, res GPUResource) uint64 {
 	id := trackGPUResource(cx, res)
+	s.record(id)
+	return id
+}
+
+func (s *trackedResourceSet) addPipeline(cx *core.Scope, label, owner string) uint64 {
+	id := trackGPUPipeline(cx, label, owner)
 	s.record(id)
 	return id
 }

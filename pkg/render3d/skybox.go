@@ -767,11 +767,12 @@ type SkyboxPipelineDesc struct {
 
 // SkyboxPipeline renders any [GPUCubemap] as a fullscreen background skybox without a vertex buffer. Create it once in OnReady, bind a cubemap with [SkyboxPipeline.BindCubemap], update the view each frame with [SkyboxPipeline.WriteCamera] or [SkyboxPipeline.Write], and record the draw with [SkyboxPipeline.Draw].
 type SkyboxPipeline struct {
-	dev     *gpu.Device
-	pipe    *gpu.Pipeline
-	layout  *gpu.BindGroupLayout
-	uniform *gpu.Buffer
-	scratch [SkyboxUniformSize]byte
+	dev         *gpu.Device
+	pipe        *gpu.Pipeline
+	layout      *gpu.BindGroupLayout
+	uniform     *gpu.Buffer
+	pipeTrackID uint64
+	scratch     [SkyboxUniformSize]byte
 }
 
 // NewSkyboxPipeline compiles [SkyboxWGSL] and creates the skybox render pipeline, bind group layout, and uniform buffer on dev, scoped to cx.
@@ -842,10 +843,11 @@ func NewSkyboxPipeline(cx *core.Scope, dev *gpu.Device, desc SkyboxPipelineDesc)
 		return nil, err
 	}
 	return &SkyboxPipeline{
-		dev:     dev,
-		pipe:    pipe,
-		layout:  layout,
-		uniform: uBuf,
+		dev:         dev,
+		pipe:        pipe,
+		layout:      layout,
+		uniform:     uBuf,
+		pipeTrackID: trackGPUPipeline(cx, label, "skybox"),
 	}, nil
 }
 
@@ -926,6 +928,8 @@ func (s *SkyboxPipeline) Close() error {
 	if s == nil {
 		return nil
 	}
+	untrackGPUResource(s.pipeTrackID)
+	s.pipeTrackID = 0
 	var err error
 	if s.pipe != nil {
 		err = errors.Join(err, s.pipe.Close())
