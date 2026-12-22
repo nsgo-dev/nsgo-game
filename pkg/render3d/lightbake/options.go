@@ -61,6 +61,8 @@ type Options struct {
 	AOSamples int
 	// Directional bakes companion L1 SH dominant-direction PNG atlases alongside irradiance atlases.
 	Directional bool
+	// ShadowmaskSamples sets the number of shadow rays per covered texel for soft directional (Angle > 0) or area mixed lights when baking shadowmask atlases; 0 defaults to min(Samples, 16). Sharp punctual mixed lights always trace 1 exact shadow ray.
+	ShadowmaskSamples int
 	// Format selects AtlasRGBM (default, .png) or AtlasHDR (.hdr).
 	Format AtlasFormat
 	// RGBMMaxRange sets the HDR peak scale for AtlasRGBM (default render3d.DefaultRGBMMaxRange = 8).
@@ -186,6 +188,9 @@ func (o Options) normalized() (Options, error) {
 	if o.Samples < 1 || o.Samples > maxBakeSamples {
 		return o, fmt.Errorf("lightbake: samples %d must be in [1, %d]", o.Samples, maxBakeSamples)
 	}
+	if o.ShadowmaskSamples < 0 || o.ShadowmaskSamples > maxBakeSamples {
+		return o, fmt.Errorf("lightbake: shadowmaskSamples %d must be in [0, %d]", o.ShadowmaskSamples, maxBakeSamples)
+	}
 	if !o.DirectOnly && o.Bounces == 0 {
 		o.Bounces = 2
 	}
@@ -269,7 +274,7 @@ type BakeResult struct {
 	Sidecar *render3d.LightmapSidecarDoc
 	// ProbeGrid is the baked light probe grid for dynamic objects, or nil if none was baked.
 	ProbeGrid *render3d.LightProbeGrid
-	// Files maps every output project-relative slash path (sidecar YAML, atlas PNG/HDR, optional directional PNG, optional UV2 .bin, optional .probes.yaml) to its deterministic byte contents.
+	// Files maps every output project-relative slash path (sidecar YAML, atlas PNG/HDR, optional directional PNG, optional shadowmask PNG, optional UV2 .bin, optional .probes.yaml) to its deterministic byte contents.
 	Files map[string][]byte
 	// Stats reports counts of baked atlases, objects, triangles, texels, and probes.
 	Stats Stats

@@ -1014,6 +1014,11 @@ type partDraw struct {
 	lm       *render3d.GPUPBRLightmap
 	// lmDecals is the lit decal lightmap pipelines' render3d.PBRLightmapGroup bind group, which they bind instead of lm's (newLightmapDecalGroup).
 	lmDecals *gpu.BindGroup
+	// lmDrawGroup is the extended PBRLightmapGroup bind group binding lightmap, directional lightmap, shadowmask, optional lit decals, and reflection-probe/sky specular IBL (lightmap_shadowmask.go).
+	lmDrawGroup *gpu.BindGroup
+	lmTex0      *gpu.Texture
+	lmTex1      *gpu.Texture
+	lmTexSky    *gpu.Texture
 	// transGroup is a transmissive part's bind group for the transmissive pipelines, made for the probe textures and material bind group it records.
 	transGroup  *gpu.BindGroup
 	transTex0   *gpu.Texture
@@ -1236,6 +1241,8 @@ type Renderer struct {
 	lmColoredPipes [litPipelineIDs]*gpu.Pipeline
 	// lmDecalLayout is lmLayout with the decal bindings, which the lightmap pipelines take instead on a renderer with lit decals (ensureLightmapDecalLayout).
 	lmDecalLayout *gpu.BindGroupLayout
+	// lmRuntime holds the extended lightmap scene/draw layouts, bind groups, directional/shadowmask fallbacks, and light-slot mapping (lightmap_shadowmask.go).
+	lmRuntime lmRuntimeState
 	// customDecalLayout is the customDecalGroup layout of the custom materials whose shaders call scene_decals on a renderer with lit decals, customDecalGroup binds the decals for ShadingLit, and customDecalOffGroup binds customDecalOffBuf, which holds none, for the other shadings (customDecalLayoutFor).
 	customDecalLayout   *gpu.BindGroupLayout
 	customDecalGroup    *gpu.BindGroup
@@ -1873,9 +1880,6 @@ func (r *Renderer) ensureLightmapPipelines(groups uint16) error {
 			return fmt.Errorf("scenemodel: lightmap layout: %w", err)
 		}
 	}
-	if err := r.ensureLightmapDecalLayout(); err != nil {
-		return err
-	}
 	if r.lmFallbackTex == nil {
 		if r.lmFallbackTex, err = render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
 			Width:  1,
@@ -1894,6 +1898,9 @@ func (r *Renderer) ensureLightmapPipelines(groups uint16) error {
 		if r.lmDefaultSamp, err = render3d.NewGPUSampler(nil, dev, defSamp); err != nil {
 			return fmt.Errorf("scenemodel: lightmap sampler: %w", err)
 		}
+	}
+	if err := r.ensureLightmapRuntime(); err != nil {
+		return err
 	}
 
 	colorFormat := r.opts.ColorFormat
@@ -1920,7 +1927,7 @@ func (r *Renderer) ensureLightmapPipelines(groups uint16) error {
 				alphaMode = render3d.AlphaBlend
 			}
 			cull, depth := pipelineState(id, depthFormat)
-			pipe, err := r.newLightmapPipeline(render3d.PBRLightmapPipelineOptions{
+			pipe, err := r.newSceneLightmapPipeline(render3d.PBRLightmapPipelineOptions{
 				Label:        fmt.Sprintf("%s.lm.pipeline.%d", label, id),
 				ColorFormat:  colorFormat,
 				DepthFormat:  depthFormat,
@@ -1973,7 +1980,7 @@ func (r *Renderer) ensureColoredLightmapPipelines(groups uint16) error {
 				alphaMode = render3d.AlphaBlend
 			}
 			cull, depth := pipelineState(id, depthFormat)
-			pipe, err := r.newLightmapPipeline(render3d.PBRLightmapPipelineOptions{
+			pipe, err := r.newSceneLightmapPipeline(render3d.PBRLightmapPipelineOptions{
 				Label:        fmt.Sprintf("%s.lm.colored.pipeline.%d", label, id),
 				ColorFormat:  colorFormat,
 				DepthFormat:  depthFormat,
@@ -2170,23 +2177,40 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		if err != nil {
 			return fmt.Errorf("scenemodel: object %q lightmap texture: %w", d.Object, err)
 		}
+		var dirTex *render3d.GPUTexture
+		if p.Lightmap.DirectionalTexture != nil {
+			if dirTex, _, err = uploadLMTex(p.Lightmap.DirectionalTexture); err != nil {
+				return fmt.Errorf("scenemodel: object %q directional lightmap texture: %w", d.Object, err)
+			}
+		}
+		var smTex *render3d.GPUTexture
+		if p.Lightmap.ShadowmaskTexture != nil {
+			if smTex, _, err = uploadLMTex(p.Lightmap.ShadowmaskTexture); err != nil {
+				return fmt.Errorf("scenemodel: object %q shadowmask texture: %w", d.Object, err)
+			}
+		}
 		cfg := render3d.PBRLightmap{
-			Model:           d.Node.WorldMatrix(),
-			Lightmap:        lmTex,
-			LightmapSampler: lmSamp,
-			Encoding:        p.Lightmap.Encoding,
-			Intensity:       p.Lightmap.Intensity,
-			RGBMMaxRange:    p.Lightmap.RGBMMaxRange,
-			UVTransform:     p.Lightmap.UVTransform.Normalized(),
+			Model:               d.Node.WorldMatrix(),
+			Lightmap:            lmTex,
+			LightmapSampler:     lmSamp,
+			Encoding:            p.Lightmap.Encoding,
+			Intensity:           p.Lightmap.Intensity,
+			RGBMMaxRange:        p.Lightmap.RGBMMaxRange,
+			UVTransform:         p.Lightmap.UVTransform.Normalized(),
+			DirectionalLightmap: dirTex,
+			Shadowmask:          smTex,
+			ShadowmaskChannels:  r.resolvePartShadowmaskChannels(p.Lightmap),
 			// The material's own UV transform, apart from the lightmap atlas transform above.
 			TextureUVTransform: p.Material.UVTransform,
 		}
 		gpuLM, err := render3d.NewGPUPBRLightmap(nil, dev, cfg, render3d.PBRLightmapOptions{
-			Label:           fmt.Sprintf("%s.lm.draw.%d.%d", label, slot, i),
-			SharedLayout:    r.lmLayout,
-			FallbackTexture: r.lmFallbackTex,
-			FallbackSampler: r.lmDefaultSamp,
-			Retained:        retained,
+			Label:                      fmt.Sprintf("%s.lm.draw.%d.%d", label, slot, i),
+			SharedLayout:               r.lmLayout,
+			FallbackTexture:            r.lmFallbackTex,
+			FallbackDirectionalTexture: r.lmRuntime.dirFallbackTex,
+			FallbackShadowmaskTexture:  r.lmRuntime.smFallbackTex,
+			FallbackSampler:            r.lmDefaultSamp,
+			Retained:                   retained,
 		})
 		if err != nil {
 			return fmt.Errorf("scenemodel: object %q lightmap binding: %w", d.Object, err)
@@ -2194,7 +2218,11 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		pr.draw.lm = gpuLM
 		pr.lmMesh = lmMesh
 		pr.lmMat = lmMat
-		if pr.draw.lmDecals, err = r.newLightmapDecalGroup(fmt.Sprintf("%s.lm.draw.%d.%d", label, slot, i), &pr.draw, cfg); err != nil {
+		initSkyTex := r.dummyCube.Texture()
+		if r.iblCube != nil && r.iblCube.Valid() {
+			initSkyTex = r.iblCube.Texture()
+		}
+		if err := r.rebindPartLightmapDraw(&pr.draw, fmt.Sprintf("%s.lm.draw.%d.%d", label, slot, i), r.dummyCube.Texture(), r.dummyCube.Texture(), initSkyTex); err != nil {
 			return fmt.Errorf("scenemodel: object %q: %w", d.Object, err)
 		}
 	}
@@ -2206,8 +2234,16 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 	return nil
 }
 
-// releaseHandleLightmaps closes the lightmap meshes, materials, textures and samplers setupHandleLightmaps made for he.
+// releaseHandleLightmaps closes the lightmap meshes, materials, textures, draw bind groups and samplers setupHandleLightmaps made for he.
 func (r *Renderer) releaseHandleLightmaps(he *handleEntry) {
+	for i := range he.parts {
+		pd := &he.parts[i].draw
+		if pd.lmDrawGroup != nil {
+			_ = pd.lmDrawGroup.Close()
+			pd.lmDrawGroup = nil
+			pd.lmTex0, pd.lmTex1, pd.lmTexSky = nil, nil, nil
+		}
+	}
 	for _, m := range he.lmMeshes {
 		_ = m.Close()
 	}
@@ -4573,6 +4609,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		return errors.New("scenemodel: Prepare on a closed renderer")
 	}
 	r.framePrepared = false
+	_ = r.flushRetiredLightmapBindGroups()
 	if err := lights.Validate(); err != nil {
 		return fmt.Errorf("scenemodel: lights: %w", err)
 	}
@@ -4647,6 +4684,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			if err := r.lmLightBuf.Update(r.dev, lmRig); err != nil {
 				return fmt.Errorf("scenemodel: lightmap lights: %w", err)
 			}
+			r.updateLightmapLightSlots(refPos, useSceneShadows)
 		}
 		r.writeFrameUniform()
 		r.writeDecalLights(lights, localLights)
@@ -4787,6 +4825,11 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		}
 	}
 	if writeGPU {
+		if r.lmLightBuf != nil {
+			if err := r.ensureLightmapSceneGroup(); err != nil {
+				return err
+			}
+		}
 		if fog := r.built.Environment.Fog; fog != r.fogUploaded && r.fogBuf != nil {
 			r.fogScratch = render3d.AppendFogUniforms(r.fogScratch[:0], fog.Uniforms())
 			r.dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
@@ -5248,7 +5291,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 				}
 			}
 			if pd.lm != nil {
-				if err := pd.lm.SetModel(r.dev, world); err != nil {
+				if err := r.syncPartLightmapUniform(pd, p, world); err != nil {
 					return fmt.Errorf("scenemodel: lightmap transform for %q: %w", d.Object, err)
 				}
 				if err := r.syncLightmapMaterial(rd.ID, pr); err != nil {
@@ -5290,6 +5333,11 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		}
 		if err := r.rebindPartDraw(pd, tex0, tex1, skyTex); err != nil {
 			return fmt.Errorf("scenemodel: bind probes for %q: %w", d.Object, err)
+		}
+		if pd.lm != nil {
+			if err := r.rebindPartLightmapDraw(pd, r.label, tex0, tex1, skyTex); err != nil {
+				return fmt.Errorf("scenemodel: bind lightmap probes for %q: %w", d.Object, err)
+			}
 		}
 		if pr.trans && r.shading == ShadingLit && int(rd.MaterialID) < len(r.materials) {
 			if err := r.rebindTransPartDraw(pd, r.materials[rd.MaterialID], tex0, tex1, skyTex); err != nil {
@@ -5934,10 +5982,16 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if pipe == nil {
 			return
 		}
-		st.setLightGroup(pass, r.lmLightBuf.BindGroup())
+		lmSceneBG := r.lmRuntime.sceneGroup
+		if lmSceneBG == nil {
+			lmSceneBG = r.lmLightBuf.BindGroup()
+		}
+		st.setLightGroup(pass, lmSceneBG)
 		st.setPipeline(pass, pipe)
 		pass.SetBindGroup(render3d.PBRLightmapMaterialGroup, pr.lmMat.BindGroup())
-		if pr.draw.lmDecals != nil {
+		if pr.draw.lmDrawGroup != nil {
+			pass.SetBindGroup(render3d.PBRLightmapGroup, pr.draw.lmDrawGroup)
+		} else if pr.draw.lmDecals != nil {
 			pass.SetBindGroup(render3d.PBRLightmapGroup, pr.draw.lmDecals)
 		} else {
 			pr.draw.lm.Bind(pass)
@@ -6741,6 +6795,7 @@ func (r *Renderer) Close() error {
 			err = errors.Join(err, p.Close())
 		}
 	}
+	err = errors.Join(err, r.closeLightmapRuntime())
 	if r.lmFallbackTex != nil {
 		err = errors.Join(err, r.lmFallbackTex.Close())
 	}
