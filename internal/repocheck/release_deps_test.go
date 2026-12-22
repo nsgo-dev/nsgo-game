@@ -27,6 +27,7 @@ func TestReleaseBuildsLinkNoTestingOrNetworkStack(t *testing.T) {
 		{".", "./pkg/tooling/gamedebug"},
 		{".", "./pkg/gameplugin"},
 		{".", "./pkg/mcp"},
+		{".", "./pkg/a11y/flash"},
 		{"template/template", "."},
 	}
 	targets := []struct {

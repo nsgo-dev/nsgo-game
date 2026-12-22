@@ -207,7 +207,7 @@ func (tr *patternTracker) report(n int, total float64) (PatternSummary, []Window
 			}
 			continue
 		}
-		windows = append(windows, Window{Kind: KindPattern, FirstFrame: f.frame, LastFrame: f.frame, Start: f.start, End: f.end, Area: f.area, Pairs: f.pairs, Motion: f.motion, viewing: tr.viewing})
+		windows = append(windows, Window{Kind: KindPattern, FirstFrame: f.frame, LastFrame: f.frame, Start: f.start, End: f.end, Area: f.area, Pairs: f.pairs, Motion: f.motion, Viewing: tr.viewing})
 	}
 	// a looping run across the seam continues into the run at the first frame
 	if k := len(windows) - 1; tr.loop && k > 0 && windows[0].FirstFrame == 0 && windows[k].LastFrame == n-1 {

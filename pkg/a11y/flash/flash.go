@@ -173,7 +173,7 @@ func (o Options) Validate() error {
 // Window is a failing run: for flashes, consecutive failing one-second windows from the start of the first to the end of the last; for patterns, consecutive failing frames.
 type Window struct {
 	Kind Kind `json:"kind"`
-	// FirstFrame and LastFrame are the 0-based frames the run covers, inclusive; LastFrame is below FirstFrame when a looping run wraps past the last frame.
+	// FirstFrame and LastFrame are the 0-based frames the run covers, inclusive; a looping run that wraps past the last frame ends at or below FirstFrame, and End - Start gives its length.
 	FirstFrame int `json:"firstFrame"`
 	LastFrame  int `json:"lastFrame"`
 	// Start and End are the run's start and end in seconds from the first frame.
@@ -187,8 +187,8 @@ type Window struct {
 	Pairs int `json:"pairs,omitempty"`
 	// Motion is MotionChanging when any frame of a pattern run changes, else MotionStationary.
 	Motion Motion `json:"motion,omitempty"`
-
-	viewing Viewing
+	// Viewing is what Area is a share of, so Description names it.
+	Viewing Viewing `json:"viewing"`
 }
 
 // String formats w for logs and CLI diagnostics, such as "flash (frames 0-59): 5 flashes in one second across 100% of the frame".
@@ -202,7 +202,7 @@ func (w Window) String() string {
 // Description says what failed, without the kind and frames String adds.
 func (w Window) Description() string {
 	where := "of the frame"
-	if w.viewing == ViewingDesktop {
+	if w.Viewing == ViewingDesktop {
 		where = "of a 10-degree field"
 	}
 	pct := strconv.FormatFloat(math.Round(w.Area*1000)/10, 'f', -1, 64)
@@ -579,7 +579,7 @@ func (a *Analyzer) Report() Report {
 			r.RedFlash = sum
 		}
 		for _, w := range eng.out[k] {
-			w.Kind, w.viewing = kind, a.opts.Viewing
+			w.Kind, w.Viewing = kind, a.opts.Viewing
 			if a.opts.Loop {
 				w.FirstFrame, w.LastFrame = w.FirstFrame%n, w.LastFrame%n
 				w.Start, w.End = w.Start-offset, w.End-offset
