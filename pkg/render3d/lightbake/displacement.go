@@ -18,8 +18,8 @@ const (
 	DefaultDicePixels float32 = 1
 	// DefaultOffscreenDicing is how many times longer than PixelEdge the diced edges far outside the view are when [DisplacementOptions].OffscreenScale is 0.
 	DefaultOffscreenDicing float32 = 4
-	// DefaultDisplacedTriangles is the triangle budget of all displaced meshes together when [DisplacementOptions].MaxTriangles is 0.
-	DefaultDisplacedTriangles = 1 << 22
+	// DefaultDisplacedTriangles is the triangle budget of all displaced meshes together when [DisplacementOptions].MaxTriangles is 0. They fit the tree of a GPU render whatever its shape, with room for the rest of the scene.
+	DefaultDisplacedTriangles = 1 << 21
 	// MaxDisplacedTriangles is the largest triangle budget [DisplacementOptions] accepts.
 	MaxDisplacedTriangles = 1 << 26
 
@@ -37,9 +37,9 @@ type DisplacementOptions struct {
 	EdgeLength float32
 	// OffscreenScale multiplies PixelEdge for geometry outside the view, which shows only in shadows, reflections and bounced light (at least 1; 0 uses DefaultOffscreenDicing). It fades in over half a view's width beyond the edge of the image.
 	OffscreenScale float32
-	// SubdivisionLevels smooths each displaced mesh by this many rounds of Loop subdivision ([mesh3d.Mesh.Subdivide]) before dicing it, from 0 (none) to [mesh3d.MaxSubdivideLevels], so a coarse control mesh displaces as a curved surface.
+	// SubdivisionLevels smooths each displaced mesh by this many rounds of Loop subdivision ([mesh3d.Mesh.Subdivide]) before dicing it, from 0 (none) to [mesh3d.MaxSubdivideLevels], so a coarse control mesh displaces as a curved surface; without it the relief sits on the mesh's flat triangles, whose edges can show in the shading.
 	SubdivisionLevels int
-	// MaxTriangles bounds the triangles of all displaced meshes together, and with them the memory dicing takes (0 uses DefaultDisplacedTriangles, at most MaxDisplacedTriangles). When dicing would exceed it, the edges furthest above their target are split first, and what is left stays coarser; see [DisplacementStats].BudgetLimited. Meshes already over the budget are displaced undiced.
+	// MaxTriangles bounds the triangles of all displaced meshes together, and with them the memory dicing takes (0 uses DefaultDisplacedTriangles, at most MaxDisplacedTriangles). CameraRenderOptions.Hardware traces about 2.4 million triangles, scene and all, in the worst case, so a larger budget is for CPU renders. When dicing would exceed it, the edges furthest above their target are split first, and what is left stays coarser; see [DisplacementStats].BudgetLimited. Meshes already over the budget are displaced undiced.
 	MaxTriangles int
 }
 
@@ -91,7 +91,7 @@ type DisplacementStats struct {
 	SourceTriangles, Triangles int
 	// MaxTriangles is the triangle budget in effect.
 	MaxTriangles int
-	// LongestEdge is the longest diced edge before displacement, in pixels at the edge's place in the view (the offscreen scale divided out) or, when dicing uniformly, in world units. Unless BudgetLimited is set it is above the target only for edges too short to split, under 0.1 mm at one unit to the meter.
+	// LongestEdge is the longest diced edge before displacement, in pixels at the edge's place in the view (the offscreen scale divided out) or, when dicing uniformly, in world units. Unless BudgetLimited is set it is above the target only for edges too short to split, under 0.1 mm at one unit to the meter or as fine as coordinates that far from the origin get.
 	LongestEdge float32
 	// BudgetLimited reports that MaxTriangles, or the size limit of [mesh3d.Mesh.Subdivide], left the surface coarser than asked for.
 	BudgetLimited bool
@@ -103,7 +103,7 @@ func (m *Material) displaces() bool {
 }
 
 // displaceScene returns scene with every mesh whose material displaces it diced as opts says and displaced, and what that made. It returns scene itself when nothing is displaced, and never changes scene or its meshes. It draws no random numbers and runs on one goroutine, so its result depends on neither the seed nor the workers.
-func displaceScene(scene *Scene, cam *scene3d.Camera, invVP math3d.Mat4, width, height int, o *DisplacementOptions) (*Scene, DisplacementStats, error) {
+func displaceScene(scene *Scene, cam *scene3d.Camera, width, height int, o *DisplacementOptions) (*Scene, DisplacementStats, error) {
 	var stats DisplacementStats
 	if !slices.ContainsFunc(scene.Meshes, func(sm StaticMesh) bool { return sm.Material.displaces() }) {
 		return scene, stats, nil
@@ -112,7 +112,7 @@ func displaceScene(scene *Scene, cam *scene3d.Camera, invVP math3d.Mat4, width, 
 	if err != nil {
 		return nil, stats, err
 	}
-	target, err := newDiceTarget(cam, invVP, width, height, opts)
+	target, err := newDiceTarget(cam, width, height, opts)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -147,10 +147,19 @@ func displaceScene(scene *Scene, cam *scene3d.Camera, invVP math3d.Mat4, width, 
 			if mesh, err = mesh.Subdivide(levels); err != nil {
 				return nil, stats, fmt.Errorf("lightbake: object %q part %d: %w", sm.Object, sm.Part, err)
 			}
+			if len(mesh.Tangents) > 0 {
+				// Subdivide's tangents have the opposite handedness of the glTF ones maps are read with.
+				if err := mesh.GenerateMikkTSpaceTangents(); err != nil {
+					return nil, stats, fmt.Errorf("lightbake: object %q part %d: %w", sm.Object, sm.Part, err)
+				}
+			}
 			if sm.skinMirrored {
-				// Subdivide takes its normals from the winding, which the skin reversed.
+				// Subdivide takes its normals from the winding, which the skin reversed. Turning a normal around turns the bitangent it makes with the tangent around too.
 				for j := range mesh.Normals {
 					mesh.Normals[j] = mesh.Normals[j].Scale(-1)
+				}
+				for j := range mesh.Tangents {
+					mesh.Tangents[j].W *= -1
 				}
 			}
 			total += meshTriangles(&mesh) - n

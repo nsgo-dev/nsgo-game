@@ -26,7 +26,7 @@ type diceTarget struct {
 	viewProj     math3d.Mat4
 }
 
-func newDiceTarget(cam *scene3d.Camera, invVP math3d.Mat4, width, height int, opts DisplacementOptions) (*diceTarget, error) {
+func newDiceTarget(cam *scene3d.Camera, width, height int, opts DisplacementOptions) (*diceTarget, error) {
 	if opts.EdgeLength > 0 {
 		return &diceTarget{uniform: opts.EdgeLength}, nil
 	}
@@ -38,18 +38,23 @@ func newDiceTarget(cam *scene3d.Camera, invVP math3d.Mat4, width, height int, op
 		forward:     cam.Forward(),
 		viewProj:    cam.ViewProj(),
 	}
-	center := invVP.TransformPoint(math3d.Vec3{})
-	px := invVP.TransformPoint(math3d.Vec3{X: 1}).Sub(center).Len() * 2 / float32(width)
-	py := invVP.TransformPoint(math3d.Vec3{Y: 1}).Sub(center).Len() * 2 / float32(height)
+	// Measured in view space, where the eye is the origin: in world space a near plane right in front of a camera far from the origin drowns in rounding.
+	invProj, ok := cam.ProjMatrix().Inverse()
+	if !ok {
+		return nil, errors.New("lightbake: camera projection matrix is not invertible")
+	}
+	center := invProj.TransformPoint(math3d.Vec3{})
+	px := invProj.TransformPoint(math3d.Vec3{X: 1}).Sub(center).Len() * 2 / float32(width)
+	py := invProj.TransformPoint(math3d.Vec3{Y: 1}).Sub(center).Len() * 2 / float32(height)
 	t.pixel = min(px, py)
 	if t.perspective {
 		// Both clip planes work, since a pixel grows in proportion to depth; a reversed depth range swaps them.
-		depth := center.Sub(t.eye).Dot(t.forward)
+		depth := -center.Z
 		t.pixel /= depth
-		t.near = min(depth, invVP.TransformPoint(math3d.Vec3{Z: 1}).Sub(t.eye).Dot(t.forward))
+		t.near = min(depth, -invProj.TransformPoint(math3d.Vec3{Z: 1}).Z)
 		t.corner = 1
 		for _, c := range [...]math3d.Vec3{{X: -1, Y: -1}, {X: 1, Y: -1}, {X: -1, Y: 1}, {X: 1, Y: 1}} {
-			t.corner = min(t.corner, depth/invVP.TransformPoint(c).Sub(t.eye).Len())
+			t.corner = min(t.corner, depth/invProj.TransformPoint(c).Len())
 		}
 	}
 	if !(t.pixel > 0) || !isFinite32(t.pixel) || t.perspective && !(t.near > 0 && t.corner > 0) {
@@ -293,6 +298,12 @@ func edgeKey(a, b uint32) uint64 {
 	return uint64(a)<<32 | uint64(b)
 }
 
+// resolvable reports whether the edge from a to b is long enough for coordinates of its size to place a midpoint on it, at least a few of their rounding steps. Splitting a shorter one, as they get far from the origin, folds its triangles or leaves an edge as long as it was, pass after pass.
+func resolvable(a, b math3d.Vec3) bool {
+	far := max(abs32(a.X), abs32(a.Y), abs32(a.Z), abs32(b.X), abs32(b.Y), abs32(b.Z))
+	return b.Sub(a).Len() > far/(1<<21)
+}
+
 // measure lists d's edges with their ratios to target, marking those to split.
 func (d *dicedMesh) measure(target *diceTarget) {
 	index := make(map[uint64]int32, len(d.tris)*3/2+3)
@@ -318,7 +329,7 @@ func (d *dicedMesh) measure(target *diceTarget) {
 				// The lower-numbered point goes first, so rounding cannot depend on which triangle came first.
 				r := target.ratio(d.world[a], d.world[b])
 				long := d.world[b].Sub(d.world[a]).LenSq() > minDicedEdge*minDicedEdge
-				d.edges = append(d.edges, dicedEdge{ratio: r, split: r > 1 && long && isFinite32(r), a: a, b: b})
+				d.edges = append(d.edges, dicedEdge{ratio: r, split: r > 1 && long && isFinite32(r) && resolvable(d.world[a], d.world[b]) && resolvable(d.pos[a], d.pos[b]), a: a, b: b})
 			}
 			d.edges[e].uses++
 			te[k] = e

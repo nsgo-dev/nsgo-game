@@ -372,7 +372,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	if !ok {
 		return nil, errors.New("lightbake: camera view-projection matrix is not invertible")
 	}
-	scene, displacement, err := displaceScene(scene, cam, invVP, opts.Width, opts.Height, opts.Displacement)
+	scene, displacement, err := displaceScene(scene, cam, opts.Width, opts.Height, opts.Displacement)
 	if err != nil {
 		return nil, err
 	}
