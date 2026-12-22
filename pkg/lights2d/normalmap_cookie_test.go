@@ -241,7 +241,7 @@ func TestNormalSpriteGPUMatchesCPUWithCookiesShadowTintAndSpecular(t *testing.T)
 	const W, H = 96, 96
 	const tolerance = 6
 	diffuse, normalMap := makeHemisphereSprite(48)
-	// A smooth striped cookie, so half-texel sampling differences stay small.
+	// A smooth striped cookie, so half-texel sampling differences stay small; at TextureScale 3 its period is 36 world units, so the X offset of 18 inverts the stripes wherever the shader ignored it.
 	stripes := image.NewRGBA(image.Rect(0, 0, 24, 24))
 	for y := range 24 {
 		for x := range 24 {
@@ -256,7 +256,7 @@ func TestNormalSpriteGPUMatchesCPUWithCookiesShadowTintAndSpecular(t *testing.T)
 		}
 	}
 
-	cookieLight := &lights2d.Light{X: 40, Y: 44, Radius: 30, Color: core.RGB(0xffffff), Intensity: 1.2, Enabled: true, ConeAngle: 0.4, Texture: cookieSource(stripes), TextureScale: 3, TextureOffset: core.Point{X: 6, Y: -4}, Height: 40}
+	cookieLight := &lights2d.Light{X: 40, Y: 44, Radius: 30, Color: core.RGB(0xffffff), Intensity: 1.2, Enabled: true, ConeAngle: 0.4, Texture: cookieSource(stripes), TextureScale: 3, TextureOffset: core.Point{X: 18, Y: -4}, Height: 40}
 	rim := lights2d.NewLight(80, 30, 90, core.RGB(0x4060ff))
 	rim.Height = 24
 	sun := &lights2d.DirectionalLight{Angle: math.Pi / 2, Color: core.RGB(0x203020), Energy: 0.5, Height: 0.6}
