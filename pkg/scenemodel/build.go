@@ -2504,6 +2504,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				}
 				if ref != nil && ref.EffectiveTexCoord() != 0 {
 					noTransform := *ref
+					noTransform.TexCoord = ref.EffectiveTexCoord()
 					noTransform.Transform = nil
 					uvRef, uvFrom = &noTransform, prim.Material
 				}
