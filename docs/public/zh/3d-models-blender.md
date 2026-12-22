@@ -215,7 +215,7 @@ blender --background --python tools/blender/export_glb.py -- \
 
 ## 材质扩展
 
-`game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的十四个材质扩展：
+`game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的十五个材质扩展：
 
 - **`KHR_materials_unlit`**：设置 `Material.Unlit`。
 - **`KHR_materials_emissive_strength`**：`Material.EmissiveStrength()` 返回 `EmissiveFactor` 的倍率；扩展或其 `emissiveStrength` 省略时为 1，载荷不是对象或数值不是 >= 0 的有限数时返回错误。
@@ -229,6 +229,7 @@ blender --background --python tools/blender/export_glb.py -- \
 - **`KHR_materials_anisotropy`**：解析到 `Material.Anisotropy`（`*Anisotropy`），包含 `Strength`、`Rotation`（弧度）与 `Texture`。构建场景时，`Strength` 与 `Rotation` 作为 `scenemodel.Material.Anisotropy` 绘制，各向异性部件会获得切线；渲染器不采样该贴图。
 - **`KHR_materials_iridescence`**：解析到 `Material.Iridescence`（`*Iridescence`），包含 `Factor`、`IOR`（默认 1.3）、`ThicknessMinimum` 与 `ThicknessMaximum`（默认 100 与 400 纳米）、`Texture` 与 `ThicknessTexture`。
 - **`KHR_materials_dispersion`**：解析到 `Material.Dispersion`（`*Dispersion`），包含 `Dispersion`。
+- **`KHR_materials_displacement`**（尚无正式规范的草案）：解析到 `Material.Displacement`（`*Displacement`），包含 `Factor`（默认 1）、`Offset` 与 `Texture`，贴图的红色通道让表面沿法线移动 `红 × Factor + Offset`。只有 `lightbake.RenderCamera` 会置换几何体；没有贴图时该扩展不起作用，`ExportGLB` 也不会写出它。
 - **`KHR_materials_pbrSpecularGlossiness`**（已归档，常见于 2021 年以前导出的模型）：没有 `pbrMetallicRoughness` 的材质在加载时按 Babylon.js 的近似转换为金属度-粗糙度：`diffuseTexture` 成为 `BaseColorTexture`，粗糙度为 `1 - glossiness`，金属度与基础色由漫反射色和镜面色求解。`specularGlossinessTexture` 以其平均镜面色和光泽度计入这些因子，而不是作为贴图使用。`Material.ConvertedFrom` 记录该扩展名，供工具报告这次转换。
 - **`VRMC_materials_mtoon`**（VRM 1.0，`specVersion: "1.0"`）：解析到 `Material.MToon`（`*MToon`），完整包含 `TransparentWithZWrite`、`RenderQueueOffsetNumber`（`[-9, 9]`）、`ShadeColorFactor`、`ShadeMultiplyTexture`、`ShadingShiftFactor`、`ShadingShiftTexture`（`TextureRef` 与 `Scale`）、`ShadingToonyFactor`（默认 `0.9`）、`GIEqualizationFactor`（默认 `0.9`）、`MatcapFactor`（默认 `[1, 1, 1]`）、`MatcapTexture`、`ParametricRimColorFactor`、`ParametricRimFresnelPowerFactor`（默认 `5.0`）、`ParametricRimLiftFactor`、`RimMultiplyTexture`、`RimLightingMixFactor`（默认 `1.0`）、`OutlineWidthMode`（`"none"`、`"worldCoordinates"`、`"screenCoordinates"`）、`OutlineWidthFactor`、`OutlineWidthMultiplyTexture`、`OutlineColorFactor`、`OutlineLightingMixFactor`（默认 `1.0`）、`UVAnimationMaskTexture`、`UVAnimationScrollXSpeedFactor`、`UVAnimationScrollYSpeedFactor` 与 `UVAnimationRotationSpeedFactor`。当 `scenemodel.Build` 构建未设置对象级 `material` 覆盖的 glTF 或 `.vrm` 模型时，每个 MToon 材质会按 `MaterialToon` 导入（与 `KHR_materials_unlit` 并存时优先采用 MToon），并在 GPU 上完整求值上述贴图与参数。
 
