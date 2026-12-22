@@ -33,6 +33,8 @@ steps:
     rotation: [0, 360]
     scale: [0.8, 1.3]
     alignToNormal: 0.6
+    tilt: [0, 8]
+    heightOffset: [-0.2, 0]
     spawn:
       - mesh: models/pine.glb
         weight: 3
