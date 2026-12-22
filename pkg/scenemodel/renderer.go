@@ -1215,6 +1215,7 @@ type Renderer struct {
 	foliageWind            FoliageWind
 	foliageInteractors     []FoliageInteractor
 	furVertScratch         []byte
+	lines                  rendererLines
 
 	// PBR lightmap resources shared by every Built carrying baked lightmaps, allocated by ensureLightmapPipelines on the first one; each handle owns its lightmap meshes, materials and textures.
 	lmLightBuf     *render3d.GPULightBuffer
@@ -1620,6 +1621,9 @@ func (r *Renderer) setup(opts RendererOptions) error {
 		return err
 	}
 	if err := r.setupFogVolumes(nil, label, opts); err != nil {
+		return err
+	}
+	if err := r.setupLines(opts); err != nil {
 		return err
 	}
 	if err := r.createPipelines(ShadingLit, 0); err != nil {
@@ -5134,6 +5138,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	if err := r.prepareFurs(cam, viewMask, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
 		return render3d.RenderStats{}, err
 	}
+	r.prepareLines(cam, viewMask)
 	// RenderStats reports render3d's live GPU resource totals (render3d.ResourceTotals), which render3d.Resources and frame captures sum to; the renderer's own resident counts stand in only when nothing is tracked.
 	if r.plan.Stats.TextureBytes == 0 && r.plan.Stats.BufferBytes == 0 {
 		// The lightmap light buffer's cookie atlas grows when its rig first carries a projector, so it is read here rather than folded into fixedTextureBytes.
@@ -6074,6 +6079,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawOutlines(pass)
 	r.drawTerrainsOpaque(pass)
 	r.drawFursOpaque(pass)
+	r.drawLinesOpaque(pass)
 	r.drawDecals(pass)
 	r.drawOpaqueBatched(pass, true)
 }
@@ -6099,6 +6105,7 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	r.drawBlended(pass, r.blended, 0, true)
 	r.drawFoliage(pass, true)
 	r.drawParticles(pass)
+	r.drawLinesTransparent(pass)
 	r.drawList(pass, r.blended, true)
 }
 
@@ -6111,13 +6118,13 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	}
 	r.syncDirtyParticles()
 	overrideActive := r.activeOverrideMaterial() != nil
-	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur())) {
+	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur() || r.hasVisibleOpaqueLines())) {
 		r.DrawOpaque(pass)
 	}
 	if len(r.transmissive) > 0 {
 		_ = r.DrawTransmissive(pass, nil)
 	}
-	if len(r.blended) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards())) {
+	if len(r.blended) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines())) {
 		r.DrawTransparent(pass)
 	}
 	if r.recordingManifest {
@@ -6376,7 +6383,7 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()))
+	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines()))
 	if r.HasSky() && !overrideActive {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true)); pass != nil {
 			if capturing {
@@ -6563,7 +6570,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()))
+	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines()))
 	if r.HasSky() && !overrideActive {
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
@@ -6680,6 +6687,7 @@ func (r *Renderer) Close() error {
 	}
 	err = errors.Join(err, r.closeParticles())
 	err = errors.Join(err, r.closeBillboards())
+	err = errors.Join(err, r.closeLines())
 	err = errors.Join(err, r.closeBatchInstancing())
 	for _, sm := range r.materials {
 		if sm != nil {

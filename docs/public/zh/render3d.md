@@ -2250,3 +2250,13 @@ if err == nil {
   - `DotScreenPass`（`DotScreenConfig`）渲染经典斜向单色网点滤镜（`Center`、`Angle`、`Scale`、`Intensity`）。
   - `GlitchPass`（`GlitchConfig`）提供确定性种子驱动的水平条块位移、RGB 色差分离与扫描线/噪点调制，支持 `Trigger` 与 `Wild` 爆发模式（`UseContextFrame` 自动跟随 `PostContext.FrameIndex` 与 `Camera.Time`）。
 - **生命周期与稳态零分配**：四个通道均实现 `PostPass`（`PostColorSpaceInherit`，可在 `ToneMapPass` 前后自由编排，直出 `FormatRGBA8UnormSRGB` 无双重伽马），同时暴露独立 `Apply` 辅助方法；采用每帧 `BeginFrame()` 重置的动态偏移 uniform 环与事务性 `Resize` / `SetPixelSize` 延迟回收机制，全部 GPU 资源分别登记于 `render3d.Resources()` 的 `"post_pixelated"`、`"post_halftone"`、`"post_dot_screen"` 与 `"post_glitch"`，在 `Close()` 或所属 `*core.Scope` 销毁时零泄漏释放。
+
+## GPU 3D 线段、边缘/线框提取与 glTF 线段图元（`LineMesh`、`LinePipeline`、`FatLinePipeline`）
+
+面向支持深度测试的 3D CAD 工程视图、线框叠加、导航路径、激光束以及包含曲线的 glTF 资产，`render3d` 提供常驻 GPU 线段缓冲、两套可移植 GPU 线段渲染管线与网格边缘/线框提取工具，并在 `scenemodel` 中原生接入（#4256）：
+
+- **线段几何（`LineMesh`、`GPULineMesh`）**：支持 `LineModeSegments`（`TopologyLineList`）、`LineModeStrip`（`TopologyLineStrip`）与 `LineModeLoop`（闭合折线，自动补全闭合段累积弧长），包含必填 `Positions`、可选 sRGB `Colors` 或线性 `LinearColors`、可选累积弧长 `Distances`（由 `ComputeLineDistances()` 计算）与可选 `Indices`。`UploadLineMesh` 同时上传 1 px 顶点/索引缓冲与每段 64 字节的实例缓冲（`FatLineInstanceStride`），在 `render3d.Resources()` 下以 `"lines"` 登记并支持 `Retained` 设备丢失恢复。
+- **1 px `LinePipeline` 与可移植屏幕空间粗线 `FatLinePipeline`**：
+  - `LinePipeline` 绘制支持正向深度与 `ReversedZ` 深度测试的 1 px 硬件线段（`TopologyLineList` / `TopologyLineStrip`），支持逐顶点线性颜色插值、染色与透明度、可选透明裁剪/混合、`targetFormat.IsSRGB()` 单次伽马感知，以及基于累积弧长的虚线模式（`DashSize`、`GapSize`、`DashOffset`、`DashScale`）。
+  - `FatLinePipeline` 在顶点着色器中将每条线段实例展开为屏幕空间四边形（在 WebGPU、Metal、Vulkan、D3D12、GLES3 与 `SoftwareRenderer` 上行为一致），在透视除法前于裁剪空间对穿过近平面的线段执行精确裁剪，防零长退化线段，支持恒定像素宽度（`WorldUnits: false`）与透视世界单位宽度（`WorldUnits: true`）、SDF 抗锯齿边缘、`LineCapRound` / `LineCapButt` / `LineCapSquare` 端帽（圆帽在折线拐角自然形成平滑圆角连接）及透视精确的三维弧长虚线。两套管线均采用带 `BeginFrame()` / `Close()` 延迟回收的动态偏移 uniform 环。
+- **网格提取与 glTF 集成**：`ExtractEdges(m, creaseAngle)` 在焊接硬边法线拆分重合顶点后提取边界边、折痕边（相邻面夹角大于 `creaseAngle`）与非流形边（24 顶点拆分立方体在 15 度阈值下精确提取 12 条外棱，省略共面面对角线）；`ExtractWireframe(m)` 输出去重后的唯一三角形边。`scenemodel.Build` 将 glTF 的 `ModeLines`、`ModeLineStrip` 与 `ModeLineLoop` 图元解析到 `Built.Lines`，`scenemodel.Renderer` 按节点变换、可见性、视口/裁剪矩形与 `AlphaMode` 进行深度测试绘制。
