@@ -45,21 +45,9 @@ type GPUResourceSummary struct {
 	BufferBytes   uint64 `json:"buffer_bytes"`
 }
 
-type validatableResource interface {
-	Valid() bool
-}
-
-type rawTrackedEntry struct {
-	id     uint64
-	handle validatableResource
-}
-
 type gpuResourceRegistry struct {
 	mu            sync.RWMutex
 	entries       map[uint64]GPUResource
-	rawEntries    []rawTrackedEntry
-	rawIndex      map[uint64]int
-	rawCount      atomic.Int64
 	textureCount  atomic.Int64
 	bufferCount   atomic.Int64
 	pipelineCount atomic.Int64
@@ -89,8 +77,10 @@ func trackGPUResource(cx *core.Scope, res GPUResource) uint64 {
 	addResourceMetricsLocked(res.Kind, res.Bytes)
 	liveGPUResources.mu.Unlock()
 	if cx != nil {
-		cx.Cleanup(func() {
-			untrackGPUResource(id)
+		cx.Run(func() {
+			cx.Cleanup(func() {
+				untrackGPUResource(id)
+			})
 		})
 	}
 	return id
@@ -107,105 +97,25 @@ func trackGPUPipeline(cx *core.Scope, label, owner string) uint64 {
 	})
 }
 
-// trackRawGPUResource tracks a raw NSGo GPU handle (such as *gpu.Texture or *gpu.Pipeline) returned directly to callers without a render3d wrapper struct. In addition to scope cleanup, live queries prune any entry whose handle became invalid after caller Close() or device loss.
-func trackRawGPUResource(cx *core.Scope, handle validatableResource, res GPUResource) uint64 {
-	if handle == nil || !handle.Valid() {
-		return 0
-	}
-	if res.Kind != GPUResourcePipeline && res.Bytes == 0 {
-		return 0
-	}
-	if res.Label == "" {
-		res.Label = "render3d.resource"
-	}
-	if res.Owner == "" {
-		res.Owner = "render3d"
-	}
-	id := liveGPUResources.nextID.Add(1)
-	liveGPUResources.mu.Lock()
-	if liveGPUResources.entries == nil {
-		liveGPUResources.entries = make(map[uint64]GPUResource, 32)
-	}
-	if liveGPUResources.rawIndex == nil {
-		liveGPUResources.rawIndex = make(map[uint64]int, 8)
-	}
-	liveGPUResources.entries[id] = res
-	addResourceMetricsLocked(res.Kind, res.Bytes)
-	liveGPUResources.rawIndex[id] = len(liveGPUResources.rawEntries)
-	liveGPUResources.rawEntries = append(liveGPUResources.rawEntries, rawTrackedEntry{id: id, handle: handle})
-	liveGPUResources.rawCount.Store(int64(len(liveGPUResources.rawEntries)))
-	liveGPUResources.mu.Unlock()
-	if cx != nil {
-		cx.Cleanup(func() {
-			untrackGPUResource(id)
-		})
-	}
-	return id
+// trackRawGPUResource tracks a raw NSGo GPU handle (such as *gpu.Texture or *gpu.Pipeline)
+// returned directly to callers without a render3d wrapper struct.
+//
+// When cx != nil, disposal of cx automatically untracks the entry via cx.Cleanup.
+// When cx == nil, manual Close() on the returned NSGo handle cannot automatically decrement
+// the registry until NSGo exposes a close callback or race-free atomic Closed() predicate
+// (https://github.com/nsgo-dev/nsgo/issues/5334). Polling handle.Valid() from
+// ResourceSummary/ResourceTotals/Resources is deliberately avoided because Valid() reads
+// non-atomic fields in NSGo v0.7.0 (racing with concurrent Close/restore) and also returns
+// false transiently for retained resources during device loss before restoration.
+func trackRawGPUResource(cx *core.Scope, res GPUResource) uint64 {
+	return trackGPUResource(cx, res)
 }
 
-func trackRawGPUPipeline(cx *core.Scope, pipe *gpu.Pipeline, label, owner string) uint64 {
-	if pipe == nil {
-		return 0
-	}
-	if label == "" {
-		label = "render3d.pipeline"
-	}
-	return trackRawGPUResource(cx, pipe, GPUResource{
-		Label: label,
-		Kind:  GPUResourcePipeline,
-		Owner: owner,
-	})
-}
-
-func (r *gpuResourceRegistry) removeRawLocked(id uint64) {
-	if r.rawIndex == nil {
-		return
-	}
-	idx, ok := r.rawIndex[id]
-	if !ok {
-		return
-	}
-	last := len(r.rawEntries) - 1
-	if idx != last {
-		moved := r.rawEntries[last]
-		r.rawEntries[idx] = moved
-		r.rawIndex[moved.id] = idx
-	}
-	r.rawEntries[last] = rawTrackedEntry{}
-	r.rawEntries = r.rawEntries[:last]
-	delete(r.rawIndex, id)
-	r.rawCount.Store(int64(len(r.rawEntries)))
-}
-
-func (r *gpuResourceRegistry) pruneInvalidRaw() {
-	r.mu.RLock()
-	hasInvalid := false
-	for i := range r.rawEntries {
-		if !r.rawEntries[i].handle.Valid() {
-			hasInvalid = true
-			break
-		}
-	}
-	r.mu.RUnlock()
-	if !hasInvalid {
-		return
-	}
-
-	r.mu.Lock()
-	i := 0
-	for i < len(r.rawEntries) {
-		if r.rawEntries[i].handle.Valid() {
-			i++
-			continue
-		}
-		id := r.rawEntries[i].id
-		r.removeRawLocked(id)
-		if prev, ok := r.entries[id]; ok {
-			delete(r.entries, id)
-			subResourceMetricsLocked(prev.Kind, prev.Bytes)
-		}
-	}
-	r.mu.Unlock()
+// trackRawGPUPipeline tracks a raw *gpu.Pipeline returned directly to callers.
+// See [trackRawGPUResource] for cx == nil manual-Close() semantics
+// (https://github.com/nsgo-dev/nsgo/issues/5334).
+func trackRawGPUPipeline(cx *core.Scope, label, owner string) uint64 {
+	return trackGPUPipeline(cx, label, owner)
 }
 
 func updateGPUResource(id uint64, res GPUResource) {
@@ -220,11 +130,20 @@ func updateGPUResource(id uint64, res GPUResource) {
 	}
 	liveGPUResources.mu.Lock()
 	if prev, ok := liveGPUResources.entries[id]; ok {
-		subResourceMetricsLocked(prev.Kind, prev.Bytes)
 		if res.Kind != GPUResourcePipeline && res.Bytes == 0 {
 			delete(liveGPUResources.entries, id)
-			liveGPUResources.removeRawLocked(id)
+			subResourceMetricsLocked(prev.Kind, prev.Bytes)
+		} else if prev.Kind == res.Kind {
+			// Apply only the byte delta so concurrent lock-free ResourceSummary()
+			// readers never observe a transient -1 dip in the live count.
+			liveGPUResources.entries[id] = res
+			if res.Bytes > prev.Bytes {
+				addResourceBytesOnlyLocked(res.Kind, res.Bytes-prev.Bytes)
+			} else if prev.Bytes > res.Bytes {
+				subResourceBytesOnlyLocked(res.Kind, prev.Bytes-res.Bytes)
+			}
 		} else {
+			subResourceMetricsLocked(prev.Kind, prev.Bytes)
 			liveGPUResources.entries[id] = res
 			addResourceMetricsLocked(res.Kind, res.Bytes)
 		}
@@ -253,18 +172,41 @@ func untrackGPUResource(id uint64) {
 		delete(liveGPUResources.entries, id)
 		subResourceMetricsLocked(prev.Kind, prev.Bytes)
 	}
-	liveGPUResources.removeRawLocked(id)
 	liveGPUResources.mu.Unlock()
+}
+
+func addResourceBytesOnlyLocked(kind GPUResourceKind, n uint64) {
+	if n == 0 {
+		return
+	}
+	switch kind {
+	case GPUResourceTexture:
+		liveGPUResources.textureBytes.Add(n)
+	case GPUResourceBuffer:
+		liveGPUResources.bufferBytes.Add(n)
+	}
+}
+
+func subResourceBytesOnlyLocked(kind GPUResourceKind, n uint64) {
+	if n == 0 {
+		return
+	}
+	switch kind {
+	case GPUResourceTexture:
+		liveGPUResources.textureBytes.Add(^uint64(n - 1))
+	case GPUResourceBuffer:
+		liveGPUResources.bufferBytes.Add(^uint64(n - 1))
+	}
 }
 
 func addResourceMetricsLocked(kind GPUResourceKind, n uint64) {
 	switch kind {
 	case GPUResourceTexture:
 		liveGPUResources.textureCount.Add(1)
-		liveGPUResources.textureBytes.Add(n)
+		addResourceBytesOnlyLocked(GPUResourceTexture, n)
 	case GPUResourceBuffer:
 		liveGPUResources.bufferCount.Add(1)
-		liveGPUResources.bufferBytes.Add(n)
+		addResourceBytesOnlyLocked(GPUResourceBuffer, n)
 	case GPUResourcePipeline:
 		liveGPUResources.pipelineCount.Add(1)
 	}
@@ -274,14 +216,10 @@ func subResourceMetricsLocked(kind GPUResourceKind, n uint64) {
 	switch kind {
 	case GPUResourceTexture:
 		liveGPUResources.textureCount.Add(-1)
-		if n > 0 {
-			liveGPUResources.textureBytes.Add(^uint64(n - 1))
-		}
+		subResourceBytesOnlyLocked(GPUResourceTexture, n)
 	case GPUResourceBuffer:
 		liveGPUResources.bufferCount.Add(-1)
-		if n > 0 {
-			liveGPUResources.bufferBytes.Add(^uint64(n - 1))
-		}
+		subResourceBytesOnlyLocked(GPUResourceBuffer, n)
 	case GPUResourcePipeline:
 		liveGPUResources.pipelineCount.Add(-1)
 	}
@@ -352,9 +290,6 @@ func trackRenderTextureAttachments(cx *core.Scope, label, owner string, width, h
 //
 // The counts and byte sums match [ResourceSummary] and the texture/buffer byte sums equal [RenderStats.TextureBytes] and [RenderStats.BufferBytes] respectively.
 func Resources() []GPUResource {
-	if liveGPUResources.rawCount.Load() > 0 {
-		liveGPUResources.pruneInvalidRaw()
-	}
 	liveGPUResources.mu.RLock()
 	n := len(liveGPUResources.entries)
 	if n == 0 {
@@ -388,11 +323,8 @@ func sortGPUResources(resources []GPUResource) {
 	})
 }
 
-// ResourceSummary returns the current live GPU texture, buffer, and pipeline counts along with texture and buffer memory totals in bytes in O(1) time with zero allocations.
+// ResourceSummary returns the current live GPU texture, buffer, and pipeline counts along with texture and buffer memory totals in bytes in O(1) lock-free time with zero allocations.
 func ResourceSummary() GPUResourceSummary {
-	if liveGPUResources.rawCount.Load() > 0 {
-		liveGPUResources.pruneInvalidRaw()
-	}
 	return GPUResourceSummary{
 		TextureCount:  int(liveGPUResources.textureCount.Load()),
 		BufferCount:   int(liveGPUResources.bufferCount.Load()),
@@ -420,11 +352,8 @@ func ResourceSummaryFromList(resources []GPUResource) GPUResourceSummary {
 	return s
 }
 
-// ResourceTotals returns the current live GPU texture and buffer memory totals in bytes in O(1) time with zero allocations.
+// ResourceTotals returns the current live GPU texture and buffer memory totals in bytes in O(1) lock-free time with zero allocations.
 func ResourceTotals() (textureBytes, bufferBytes uint64) {
-	if liveGPUResources.rawCount.Load() > 0 {
-		liveGPUResources.pruneInvalidRaw()
-	}
 	return liveGPUResources.textureBytes.Load(), liveGPUResources.bufferBytes.Load()
 }
 

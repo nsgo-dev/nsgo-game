@@ -4,6 +4,7 @@ import (
 	"context"
 	"image"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -58,7 +59,11 @@ func TestResourceSummaryZeroAllocAndMatchesResources(t *testing.T) {
 		t.Fatalf("ResourceSummary() allocs/op = %v, want 0", allocs)
 	}
 
-	// Also include a raw pipeline returned by NewMaterialPipeline and confirm 0 allocs/op holds.
+	// Also include a scope-owned raw pipeline returned by NewMaterialPipeline and confirm 0 allocs/op holds.
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+	rawScope := root.Child()
+
 	camBuf, err := render3d.NewCameraBuffer(nil, dev)
 	if err != nil {
 		t.Fatalf("NewCameraBuffer: %v", err)
@@ -67,7 +72,7 @@ func TestResourceSummaryZeroAllocAndMatchesResources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MaterialBindGroupLayout: %v", err)
 	}
-	matPipe, err := render3d.NewMaterialPipeline(nil, dev, camBuf.Layout(), matLayout, render3d.MaterialPipelineOptions{
+	matPipe, err := render3d.NewMaterialPipeline(rawScope, dev, camBuf.Layout(), matLayout, render3d.MaterialPipelineOptions{
 		Label:       "summary.mat.pipe",
 		ColorFormat: gpu.FormatRGBA8Unorm,
 		DepthFormat: gpu.FormatDepth24Plus,
@@ -129,9 +134,10 @@ func TestResourceSummaryZeroAllocAndMatchesResources(t *testing.T) {
 			sumStats.TextureCount, sumStats.BufferCount, sumStats.PipelineCount)
 	}
 
-	// Close everything (twice) and verify exact baseline restoration.
+	// Close everything (twice) and dispose rawScope; verify exact baseline restoration.
 	_ = matPipe.Close()
 	_ = matPipe.Close()
+	rawScope.Dispose()
 	_ = matLayout.Close()
 	_ = camBuf.Close()
 	_ = camBuf.Close()
@@ -149,44 +155,92 @@ func TestResourceSummaryZeroAllocAndMatchesResources(t *testing.T) {
 }
 
 func BenchmarkResourceSummary(b *testing.B) {
-	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
-	defer sr.Close()
-	dev := sr.Device()
+	b.Run("StructOwned", func(b *testing.B) {
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
 
-	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
-	tex, err := render3d.UploadTexture(nil, dev, img, render3d.TextureUpload{Label: "bench.tex"})
-	if err != nil {
-		b.Fatalf("UploadTexture: %v", err)
-	}
-	defer tex.Close()
-	mesh, err := render3d.UploadMesh(nil, dev, render3d.Mesh{
-		Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}},
-		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
-		UVs:       []math3d.Vec2{{}, {X: 1}, {Y: 1}},
-		Indices:   []uint32{0, 1, 2},
-	}, render3d.MeshUpload{Label: "bench.mesh"})
-	if err != nil {
-		b.Fatalf("UploadMesh: %v", err)
-	}
-	defer mesh.Close()
-	sky, err := render3d.NewSkyboxPipeline(nil, dev, render3d.SkyboxPipelineDesc{
-		Label:       "bench.sky",
-		ColorFormat: gpu.FormatRGBA8Unorm,
+		img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		tex, err := render3d.UploadTexture(nil, dev, img, render3d.TextureUpload{Label: "bench.tex"})
+		if err != nil {
+			b.Fatalf("UploadTexture: %v", err)
+		}
+		defer tex.Close()
+		mesh, err := render3d.UploadMesh(nil, dev, render3d.Mesh{
+			Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}},
+			Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+			UVs:       []math3d.Vec2{{}, {X: 1}, {Y: 1}},
+			Indices:   []uint32{0, 1, 2},
+		}, render3d.MeshUpload{Label: "bench.mesh"})
+		if err != nil {
+			b.Fatalf("UploadMesh: %v", err)
+		}
+		defer mesh.Close()
+		sky, err := render3d.NewSkyboxPipeline(nil, dev, render3d.SkyboxPipelineDesc{
+			Label:       "bench.sky",
+			ColorFormat: gpu.FormatRGBA8Unorm,
+		})
+		if err != nil {
+			b.Fatalf("NewSkyboxPipeline: %v", err)
+		}
+		defer sky.Close()
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		var sink render3d.GPUResourceSummary
+		for range b.N {
+			sink = render3d.ResourceSummary()
+		}
+		if sink.TextureCount == 0 || sink.BufferCount == 0 || sink.PipelineCount == 0 {
+			b.Fatalf("unexpected summary: %+v", sink)
+		}
 	})
-	if err != nil {
-		b.Fatalf("NewSkyboxPipeline: %v", err)
-	}
-	defer sky.Close()
 
-	b.ReportAllocs()
-	b.ResetTimer()
-	var sink render3d.GPUResourceSummary
-	for range b.N {
-		sink = render3d.ResourceSummary()
-	}
-	if sink.TextureCount == 0 || sink.BufferCount == 0 || sink.PipelineCount == 0 {
-		b.Fatalf("unexpected summary: %+v", sink)
-	}
+	b.Run("WithLiveRawHandles", func(b *testing.B) {
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
+
+		root := core.NewRoot(core.RootOptions{})
+		defer root.Dispose()
+		cx := root.Child()
+		defer cx.Dispose()
+
+		camBuf, err := render3d.NewCameraBuffer(cx, dev)
+		if err != nil {
+			b.Fatalf("NewCameraBuffer: %v", err)
+		}
+		matLayout, err := render3d.MaterialBindGroupLayout(cx, dev)
+		if err != nil {
+			b.Fatalf("MaterialBindGroupLayout: %v", err)
+		}
+		if _, err := render3d.NewMaterialPipeline(cx, dev, camBuf.Layout(), matLayout, render3d.MaterialPipelineOptions{
+			Label:       "bench.raw.pipe",
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: gpu.FormatDepth24Plus,
+		}); err != nil {
+			b.Fatalf("NewMaterialPipeline: %v", err)
+		}
+		grid := &render3d.FogVolumeDensityGrid{
+			NX:      4,
+			NY:      4,
+			NZ:      4,
+			Density: make([]float32, 4*4*4),
+		}
+		if _, err := render3d.UploadFogVolumeDensityTexture(cx, dev, "bench.raw.density", grid, false); err != nil {
+			b.Fatalf("UploadFogVolumeDensityTexture: %v", err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		var sink render3d.GPUResourceSummary
+		for range b.N {
+			sink = render3d.ResourceSummary()
+		}
+		if sink.TextureCount == 0 || sink.BufferCount == 0 || sink.PipelineCount == 0 {
+			b.Fatalf("unexpected summary with raw handles: %+v", sink)
+		}
+	})
 }
 
 func TestUploaderResourceTrackingMeshAndTexture(t *testing.T) {
@@ -619,37 +673,6 @@ func TestUploadFogVolumeDensityTextureResourceTracking(t *testing.T) {
 	}
 	wantBytes := uint64(8 * 6 * 4 * 8) // FormatRGBA16Float = 8 bytes/voxel
 
-	t.Run("Close", func(t *testing.T) {
-		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
-		defer sr.Close()
-		dev := sr.Device()
-
-		base := render3d.ResourceSummary()
-		tex, err := render3d.UploadFogVolumeDensityTexture(nil, dev, "test.density.track", grid, false)
-		if err != nil {
-			t.Fatalf("UploadFogVolumeDensityTexture: %v", err)
-		}
-
-		got := render3d.ResourceSummary()
-		if got.TextureCount-base.TextureCount != 1 || got.TextureBytes-base.TextureBytes != wantBytes {
-			t.Fatalf("density 3D texture delta = (%d tex, %d B), want (1, %d)",
-				got.TextureCount-base.TextureCount, got.TextureBytes-base.TextureBytes, wantBytes)
-		}
-		fromList := render3d.ResourceSummaryFromList(render3d.Resources())
-		if fromList != got {
-			t.Fatalf("Resources() summary %+v != ResourceSummary() %+v", fromList, got)
-		}
-
-		_ = tex.Close()
-		_ = tex.Close()
-		if after := render3d.ResourceSummary(); after != base {
-			t.Fatalf("after tex.Close() = %+v, want baseline %+v", after, base)
-		}
-		if afterList := render3d.ResourceSummaryFromList(render3d.Resources()); afterList != base {
-			t.Fatalf("after tex.Close() Resources() summary = %+v, want baseline %+v", afterList, base)
-		}
-	})
-
 	t.Run("ScopeDisposal", func(t *testing.T) {
 		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
 		defer sr.Close()
@@ -660,16 +683,69 @@ func TestUploadFogVolumeDensityTextureResourceTracking(t *testing.T) {
 		defer root.Dispose()
 		cx := root.Child()
 
-		if _, err := render3d.UploadFogVolumeDensityTexture(cx, dev, "scoped.density", grid, false); err != nil {
+		tex, err := render3d.UploadFogVolumeDensityTexture(cx, dev, "scoped.density", grid, false)
+		if err != nil {
 			t.Fatalf("UploadFogVolumeDensityTexture: %v", err)
 		}
-		if mid := render3d.ResourceSummary(); mid.TextureBytes-base.TextureBytes != wantBytes {
-			t.Fatalf("before dispose delta = %d, want %d", mid.TextureBytes-base.TextureBytes, wantBytes)
+		got := render3d.ResourceSummary()
+		if got.TextureCount-base.TextureCount != 1 || got.TextureBytes-base.TextureBytes != wantBytes {
+			t.Fatalf("density 3D texture delta = (%d tex, %d B), want (1, %d)",
+				got.TextureCount-base.TextureCount, got.TextureBytes-base.TextureBytes, wantBytes)
 		}
+		if fromList := render3d.ResourceSummaryFromList(render3d.Resources()); fromList != got {
+			t.Fatalf("Resources() summary %+v != ResourceSummary() %+v", fromList, got)
+		}
+		_ = tex.Close()
 		cx.Dispose()
 		if after := render3d.ResourceSummary(); after != base {
 			t.Fatalf("after scope Dispose = %+v, want baseline %+v", after, base)
 		}
+		if afterList := render3d.ResourceSummaryFromList(render3d.Resources()); afterList != base {
+			t.Fatalf("after scope Dispose Resources() summary = %+v, want baseline %+v", afterList, base)
+		}
+	})
+
+	t.Run("ConcurrentCloseAndSummaryRace", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
+		defer sr.Close()
+		dev := sr.Device()
+
+		root := core.NewRoot(core.RootOptions{})
+		defer root.Dispose()
+		cx := root.Child()
+		defer cx.Dispose()
+
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						_ = render3d.ResourceSummary()
+						_, _ = render3d.ResourceTotals()
+						_ = render3d.Resources()
+					}
+				}
+			}()
+		}
+
+		for range 32 {
+			tex, err := render3d.UploadFogVolumeDensityTexture(cx, dev, "race.density", grid, false)
+			if err != nil {
+				close(stop)
+				wg.Wait()
+				t.Fatalf("UploadFogVolumeDensityTexture: %v", err)
+			}
+			_ = tex.Close()
+		}
+
+		close(stop)
+		wg.Wait()
 	})
 }
 
@@ -689,6 +765,10 @@ func TestTerrainMaterialResourceTracking(t *testing.T) {
 		dev := sr.Device()
 
 		base := render3d.ResourceSummary()
+		root := core.NewRoot(core.RootOptions{})
+		defer root.Dispose()
+		pipeScope := root.Child()
+
 		camBuf, err := render3d.NewCameraBuffer(nil, dev)
 		if err != nil {
 			t.Fatalf("NewCameraBuffer: %v", err)
@@ -706,7 +786,7 @@ func TestTerrainMaterialResourceTracking(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewGPUTerrainMaterial: %v", err)
 		}
-		pipe, err := render3d.NewTerrainMaterialPipeline(nil, dev, camBuf.Layout(), lightBuf.Layout(), tm.Layout(), render3d.TerrainPipelineOptions{
+		pipe, err := render3d.NewTerrainMaterialPipeline(pipeScope, dev, camBuf.Layout(), lightBuf.Layout(), tm.Layout(), render3d.TerrainPipelineOptions{
 			Label:       "test.terrain.pipe",
 			ColorFormat: gpu.FormatRGBA8Unorm,
 			DepthFormat: gpu.FormatDepth24Plus,
@@ -733,6 +813,7 @@ func TestTerrainMaterialResourceTracking(t *testing.T) {
 
 		_ = pipe.Close()
 		_ = pipe.Close()
+		pipeScope.Dispose()
 		_ = tm.Close()
 		_ = tm.Close()
 		_ = lightBuf.Close()

@@ -320,14 +320,7 @@ func frameDebugMainView(cx *core.Scope, st *State, p theme.Palette, snap *core.M
 		)
 		resRows := make([]core.Node, 0, len(fc.Resources))
 		for i, res := range fc.Resources {
-			kindTag := "TEX"
-			kindBG := p.Accent.Fill
-			kindFG := p.Accent.Fg
-			if res.Kind == render3d.GPUResourceBuffer {
-				kindTag = "BUF"
-				kindBG = p.Changed.Fill
-				kindFG = p.Changed.Fg
-			}
+			kindTag, kindBG, kindFG := gpuResourceKindBadge(res.Kind, p)
 			resFormat := res.Format
 			if resFormat == "" {
 				resFormat = "—"
@@ -775,5 +768,16 @@ func frameScrubButton(p theme.Palette, testID, text, label string, onPress func(
 				},
 			},
 		},
+	}
+}
+
+func gpuResourceKindBadge(kind render3d.GPUResourceKind, p theme.Palette) (tag string, bg, fg core.Color) {
+	switch kind {
+	case render3d.GPUResourceBuffer:
+		return "BUF", p.Changed.Fill, p.Changed.Fg
+	case render3d.GPUResourcePipeline:
+		return "PIPE", p.Agent.Fill, p.Agent.Fg
+	default:
+		return "TEX", p.Accent.Fill, p.Accent.Fg
 	}
 }
