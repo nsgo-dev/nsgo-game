@@ -955,3 +955,7 @@ about := gameui.NewAboutPanel(gameui.AboutPanelConfig{
     OnBack:    closeAbout,
 })
 ```
+
+## 3D world-space interactive UI panels
+
+To mount a live `*gameui.Root` directly onto a 3D wall, terminal screen, or curved cockpit HUD with 3D depth occlusion, unlit/PBR/emissive shading, dirty-flag redraw, and 3D ray-to-2D pointer, wheel, touch, and keyboard interaction, pass the root to `render3d.NewWorldUIPanel` (aliased as `render3d.UIQuad3D`). See [3D world-space interactive UI panels](render3d.md#3d-world-space-interactive-ui-panels-worlduipanel--uiquad3d).
