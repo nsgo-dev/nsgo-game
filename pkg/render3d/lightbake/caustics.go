@@ -774,7 +774,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	if !ok || hit.MatIdx != tgt.matIdx {
 		return
 	}
-	if l.Kind == LightSpot {
+	if l.Kind == LightSpot || l.Kind == LightPoint {
 		if cookie, hasCookie := rt.evalSpotCookie(job.lightIdx, hit.Pos); hasCookie {
 			if !(cookie.X > 0 || cookie.Y > 0 || cookie.Z > 0) {
 				return

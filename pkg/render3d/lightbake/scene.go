@@ -504,6 +504,14 @@ func staticLightFromScene(l *scenemodel.Light, ktx2Cache map[*scenemodel.Texture
 			sl.Projector = img
 		}
 	}
+	if kind == LightPoint && l.Projector != nil {
+		img, err := decodeProjectorImage(l.Projector, ktx2Cache)
+		if err != nil {
+			return StaticLight{}, false, fmt.Errorf("lightbake: light %q projector %q: %w", l.Object, l.Projector.Name, err)
+		}
+		sl.Projector = img
+		sl.Rotation = rot
+	}
 	if kind == LightArea {
 		// The rectangle spans the node's local X and Y, scaled by its world scale, as scenemodel.Built.SceneLights builds render3d.AreaLight.
 		sl.Right = rot.RotateVec3(math3d.Vec3Right())

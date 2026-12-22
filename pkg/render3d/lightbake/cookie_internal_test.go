@@ -187,13 +187,27 @@ func TestSpotCookieEdgeCases(t *testing.T) {
 	inf := float32(math.Inf(1))
 	cookie := halfWhiteBlackCookie(8, 8)
 
-	t.Run("non-spot projector ignored", func(t *testing.T) {
+	t.Run("directional and area projector ignored", func(t *testing.T) {
 		lights := []StaticLight{
-			{Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Color: math3d.Vec3One(), Intensity: 5, Projector: cookie},
+			{Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 5, Width: 1, Height: 1, Projector: cookie},
 			{Kind: LightDirectional, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 5, Projector: cookie},
 		}
 		if got := buildSpotCookies(lights); got != nil {
-			t.Fatalf("expected nil spotCookies for non-spot lights, got %v", got)
+			t.Fatalf("expected nil spotCookies for directional and area lights, got %v", got)
+		}
+	})
+
+	t.Run("point projector builds a cubemap evaluator", func(t *testing.T) {
+		lights := []StaticLight{
+			{Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Color: math3d.Vec3One(), Intensity: 5, Projector: cookie},
+		}
+		got := buildSpotCookies(lights)
+		if len(got) != 1 || got[0] == nil || !got[0].point {
+			t.Fatalf("expected one point cookie evaluator, got %v", got)
+		}
+		// A square image is not a cubemap layout, so it keeps no pixels and passes light through unchanged, as render3d.EvaluatePointCookie does.
+		if v := got[0].eval(math3d.Vec3{}); v != math3d.Vec3One() {
+			t.Errorf("non-cubemap point projector = %v, want (1,1,1)", v)
 		}
 	})
 
@@ -725,5 +739,101 @@ func TestSpotCookieZeroProjectorBitIdentical(t *testing.T) {
 	}
 	if !slices.Equal(probesA.Probes, probesB.Probes) {
 		t.Fatal("BakeLightProbeGrid differs for unprojected spot light")
+	}
+}
+
+// pointCookieLayoutImage lays out six distinct gradient faces (+X, -X, +Y, -Y, +Z, -Z) in a single-image cubemap of the given layout, using render3d's own decoder to place each face.
+func pointCookieLayoutImage(t *testing.T, faceSize int, layout string) image.Image {
+	t.Helper()
+	var faces [6]image.Image
+	for f := range 6 {
+		img := image.NewNRGBA(image.Rect(0, 0, faceSize, faceSize))
+		for y := range faceSize {
+			for x := range faceSize {
+				img.SetNRGBA(x, y, color.NRGBA{R: uint8(40*f + 7*x), G: uint8(255 - 9*y), B: uint8(30 * ((x + y + f) % 8)), A: 255})
+			}
+		}
+		faces[f] = img
+	}
+	strip, err := render3d.PointCookieStripFromImages(faces)
+	if err != nil {
+		t.Fatalf("PointCookieStripFromImages: %v", err)
+	}
+	if layout == "6x1" {
+		return strip
+	}
+	cells := map[string][6][3]int{
+		"1x6": {{0, 0, 0}, {0, 1, 0}, {0, 2, 0}, {0, 3, 0}, {0, 4, 0}, {0, 5, 0}},
+		"4x3": {{2, 1, 0}, {0, 1, 0}, {1, 0, 0}, {1, 2, 0}, {1, 1, 0}, {3, 1, 0}},
+		"3x4": {{2, 1, 0}, {0, 1, 0}, {1, 0, 0}, {1, 2, 0}, {1, 1, 0}, {1, 3, 1}},
+	}[layout]
+	grid := map[string][2]int{"1x6": {1, 6}, "4x3": {4, 3}, "3x4": {3, 4}}[layout]
+	cols, rows := grid[0], grid[1]
+	out := image.NewNRGBA(image.Rect(0, 0, cols*faceSize, rows*faceSize))
+	for f, c := range cells {
+		for y := range faceSize {
+			for x := range faceSize {
+				sx, sy := x, y
+				if c[2] == 1 {
+					sx, sy = faceSize-1-x, faceSize-1-y
+				}
+				out.Set(c[0]*faceSize+x, c[1]*faceSize+y, strip.At(f*faceSize+sx, sy))
+			}
+		}
+	}
+	cm, err := render3d.CubemapFromPointCookieImage(out, true)
+	if err != nil {
+		t.Fatalf("CubemapFromPointCookieImage(%s): %v", layout, err)
+	}
+	for f := range 6 {
+		if got, want := cm.Faces[f].At(1, 2), faces[f].At(1, 2); color.NRGBAModel.Convert(got) != color.NRGBAModel.Convert(want) {
+			t.Fatalf("%s layout face %d decodes to %v, want %v", layout, f, got, want)
+		}
+	}
+	return out
+}
+
+func TestPointCookieMatchesRender3DEvaluatePointCookie(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(4, 4, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	rotations := []struct {
+		name string
+		rot  math3d.Quat
+	}{
+		{"zero", math3d.Quat{}},
+		{"rotY90", math3d.QuatFromAxisAngle(math3d.Vec3Up(), math3d.DegToRad(90))},
+		{"tilted", math3d.QuatFromAxisAngle(math3d.Vec3{X: 0.3, Y: 0.8, Z: -0.5}.Norm(), 1.1)},
+	}
+	pos := math3d.Vec3{X: 0.4, Y: 1.5, Z: -0.7}
+	for _, layout := range []string{"6x1", "1x6", "4x3", "3x4"} {
+		img := pointCookieLayoutImage(t, 8, layout)
+		gpuTex, err := render3d.UploadTexture(nil, dev, img, render3d.TextureUpload{SRGB: true, Projector: true})
+		if err != nil {
+			t.Fatalf("UploadTexture(%s): %v", layout, err)
+		}
+		t.Cleanup(func() { _ = gpuTex.Close() })
+		for _, r := range rotations {
+			t.Run(layout+"/"+r.name, func(t *testing.T) {
+				built := buildSpotCookies([]StaticLight{{Kind: LightPoint, Position: pos, Color: math3d.Vec3One(), Intensity: 10, Projector: img, Rotation: r.rot}})
+				if len(built) != 1 || built[0] == nil || !built[0].point {
+					t.Fatalf("buildSpotCookies did not build a point evaluator")
+				}
+				pl := render3d.PointLight{Position: pos, Rotation: r.rot, Projector: gpuTex}
+				for ix := -3; ix <= 3; ix++ {
+					for iy := -3; iy <= 3; iy++ {
+						for iz := -3; iz <= 3; iz++ {
+							p := pos.Add(math3d.Vec3{X: float32(ix) * 0.61, Y: float32(iy) * 0.53, Z: float32(iz) * 0.47})
+							got := built[0].eval(p)
+							want := render3d.EvaluatePointCookie(pl, p)
+							if d := got.Sub(want); math.Abs(float64(d.X)) > 1e-5 || math.Abs(float64(d.Y)) > 1e-5 || math.Abs(float64(d.Z)) > 1e-5 {
+								t.Fatalf("worldPos=%v: got %v, want %v", p, got, want)
+							}
+						}
+					}
+				}
+			})
+		}
 	}
 }

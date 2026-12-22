@@ -150,8 +150,10 @@ type StaticLight struct {
 	OuterConeAngle float32 // radians (spot only)
 	// Up is an optional world-space up axis orienting a spot light's projector cookie around Direction (spot only), matching [render3d.SpotLight.Up]. Zero falls back to [render3d.SpotCookieViewProj]'s default (+Y, or +Z when |dir.Y| > 0.99).
 	Up math3d.Vec3
-	// Projector is an optional sRGB cookie image projected across a spot light's cone (spot only), matching [render3d.EvaluateSpotCookie]. Nil leaves the spot light unprojected.
+	// Projector is an optional sRGB cookie image (spot and point only). A spot light projects it across its cone, matching [render3d.EvaluateSpotCookie]; a point light reads it as a single-image cubemap (6x1 or 1x6 strip, 4x3 or 3x4 cross) oriented by Rotation, matching [render3d.EvaluatePointCookie]. Nil leaves the light unprojected.
 	Projector image.Image
+	// Rotation is a point light's world-space orientation (unit quaternion; zero means identity) that orients its cubemap Projector, matching [render3d.PointLight.Rotation] (point only).
+	Rotation math3d.Quat
 	// Right is an area light's width axis; the tracer makes it orthogonal to Direction (area only).
 	Right math3d.Vec3
 	// Width and Height are an area light's full extents along Right and Right x Direction in world units (area only); a light with either at or below zero emits nothing.
