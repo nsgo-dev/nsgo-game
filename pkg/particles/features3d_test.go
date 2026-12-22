@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -1575,4 +1576,53 @@ func TestEmitter3DEdgeCasesAndHardening(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestMeshSurface3DDelegationParityAndDeterminism(t *testing.T) {
+	positions := []math3d.Vec3{
+		{X: 0, Y: 0, Z: 0}, {X: 0, Y: 0, Z: 1}, {X: 1, Y: 0, Z: 0},
+		{X: 10, Y: 0, Z: 0}, {X: 10, Y: 0, Z: 3}, {X: 13, Y: 0, Z: 0},
+	}
+	indices := []uint32{0, 1, 2, 3, 4, 5}
+
+	surf := particles.NewMeshSurface3D(positions, indices)
+	direct, err := mesh3d.NewMeshSurfaceSampler(mesh3d.Mesh{Positions: positions, Indices: indices})
+	if err != nil {
+		t.Fatalf("mesh3d.NewMeshSurfaceSampler: %v", err)
+	}
+	if surf.TriangleCount() != direct.TriangleCount() {
+		t.Fatalf("TriangleCount = %d, want %d", surf.TriangleCount(), direct.TriangleCount())
+	}
+	if math.Abs(surf.TotalArea()-direct.TotalArea()) > 1e-9 {
+		t.Fatalf("TotalArea = %v, want %v", surf.TotalArea(), direct.TotalArea())
+	}
+
+	eA := particles.NewEmitter3D(particles.Emitter3DConfig{
+		Shape:         particles.MeshSurface(surf),
+		DirectionMode: particles.DirectionModeShapeNormal,
+		SpeedMin:      2,
+		SpeedMax:      2,
+		MaxParticles:  128,
+		LifetimeMin:   time.Second,
+		LifetimeMax:   time.Second,
+		Seed:          4302,
+	})
+	eB := particles.NewEmitter3D(particles.Emitter3DConfig{
+		Shape:         particles.EmitFromTriangles(positions, indices),
+		DirectionMode: particles.DirectionModeShapeNormal,
+		SpeedMin:      2,
+		SpeedMax:      2,
+		MaxParticles:  128,
+		LifetimeMin:   time.Second,
+		LifetimeMax:   time.Second,
+		Seed:          4302,
+	})
+	eA.Burst(128)
+	eB.Burst(128)
+	for i := range 128 {
+		pA, pB := eA.Particle(i), eB.Particle(i)
+		if pA.Position != pB.Position || pA.Velocity != pB.Velocity {
+			t.Fatalf("particle %d mismatch: %+v vs %+v", i, pA, pB)
+		}
+	}
 }

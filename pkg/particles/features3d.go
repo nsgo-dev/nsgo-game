@@ -3,9 +3,9 @@ package particles
 import (
 	"math"
 	"math/rand/v2"
-	"sort"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 )
 
 const (
@@ -1434,59 +1434,19 @@ func (d *shape3DPointsData) clone() *shape3DPointsData {
 	return out
 }
 
-type meshSurfaceTri struct {
-	a, b, c math3d.Vec3
-	normal  math3d.Vec3
-}
-
 // MeshSurface3D is a precomputed area-weighted triangle surface for deterministic O(log T) particle emission.
 // Construct one with [NewMeshSurface3D] or [EmitFromTriangles].
 type MeshSurface3D struct {
-	tris       []meshSurfaceTri
-	cdf        []float64
-	totalArea2 float64
+	sampler *mesh3d.MeshSurfaceSampler
 }
 
 // NewMeshSurface3D builds an area-weighted triangle sampler from vertex positions and optional triangle indices.
 // When indices is empty, every three consecutive positions form a triangle.
 // Degenerate (zero-area), non-finite, and out-of-range triangles are safely skipped.
 func NewMeshSurface3D(positions []math3d.Vec3, indices []uint32) *MeshSurface3D {
-	s := &MeshSurface3D{}
-	addTri := func(a, b, c math3d.Vec3) {
-		if !a.IsFinite() || !b.IsFinite() || !c.IsFinite() {
-			return
-		}
-		cross := b.Sub(a).Cross(c.Sub(a))
-		area2Sq := cross.LenSq()
-		if !(area2Sq > degenerateVec3LenSq) || isBadFloat(area2Sq) {
-			return
-		}
-		area2 := math.Sqrt(float64(area2Sq))
-		if math.IsNaN(area2) || math.IsInf(area2, 0) || !(area2 > 0) {
-			return
-		}
-		inv := float32(1 / area2)
-		n := math3d.Vec3{X: cross.X * inv, Y: cross.Y * inv, Z: cross.Z * inv}
-		s.totalArea2 += area2
-		s.tris = append(s.tris, meshSurfaceTri{a: a, b: b, c: c, normal: n})
-		s.cdf = append(s.cdf, s.totalArea2)
+	return &MeshSurface3D{
+		sampler: mesh3d.NewMeshSurfaceSamplerFromTriangles(positions, indices),
 	}
-
-	if len(indices) == 0 {
-		for i := 0; i+2 < len(positions); i += 3 {
-			addTri(positions[i], positions[i+1], positions[i+2])
-		}
-	} else {
-		nPos := uint32(len(positions))
-		for i := 0; i+2 < len(indices); i += 3 {
-			i0, i1, i2 := indices[i], indices[i+1], indices[i+2]
-			if i0 >= nPos || i1 >= nPos || i2 >= nPos {
-				continue
-			}
-			addTri(positions[i0], positions[i1], positions[i2])
-		}
-	}
-	return s
 }
 
 // TriangleCount returns the number of valid non-degenerate triangles in s.
@@ -1494,7 +1454,7 @@ func (s *MeshSurface3D) TriangleCount() int {
 	if s == nil {
 		return 0
 	}
-	return len(s.tris)
+	return s.sampler.TriangleCount()
 }
 
 // TotalArea returns the total surface area of all valid triangles in s.
@@ -1502,31 +1462,18 @@ func (s *MeshSurface3D) TotalArea() float64 {
 	if s == nil {
 		return 0
 	}
-	return s.totalArea2 * 0.5
+	return s.sampler.TotalArea()
 }
 
 func (s *MeshSurface3D) sample(rng *rand.Rand) (pos, normal math3d.Vec3, ok bool) {
-	if s == nil || len(s.tris) == 0 || !(s.totalArea2 > 0) {
+	if s == nil || s.sampler == nil {
 		return math3d.Vec3{}, math3d.Vec3{}, false
 	}
-	u := rng.Float64() * s.totalArea2
-	idx := sort.SearchFloat64s(s.cdf, u)
-	if idx >= len(s.tris) {
-		idx = len(s.tris) - 1
+	sample, ok := s.sampler.Sample(rng)
+	if !ok {
+		return math3d.Vec3{}, math3d.Vec3{}, false
 	}
-	tri := s.tris[idx]
-	// Uniform barycentric sampling over a triangle.
-	r1 := math.Sqrt(rng.Float64())
-	r2 := rng.Float64()
-	wA := float32(1 - r1)
-	wB := float32(r1 * (1 - r2))
-	wC := float32(r1 * r2)
-	pos = math3d.Vec3{
-		X: tri.a.X*wA + tri.b.X*wB + tri.c.X*wC,
-		Y: tri.a.Y*wA + tri.b.Y*wB + tri.c.Y*wC,
-		Z: tri.a.Z*wA + tri.b.Z*wB + tri.c.Z*wC,
-	}
-	return pos, tri.normal, true
+	return sample.Pos, sample.FaceNormal, true
 }
 
 // shape3DMeshData is stored behind a pointer on Shape3D so Shape3D stays comparable.
