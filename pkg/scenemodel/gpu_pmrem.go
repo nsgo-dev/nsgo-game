@@ -7,6 +7,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -32,6 +33,7 @@ type skyIBLFingerprint struct {
 	sunDiskScale float32
 	update       string
 	iblIntensity float32
+	skyCubePtr   *render3d.HDRCubemap
 	hasSun       bool
 	sunDir       math3d.Vec3
 	sunColor     [3]float32
@@ -46,6 +48,9 @@ type skyPMREMState struct {
 	lastFP             skyIBLFingerprint
 	hasFP              bool
 	seeded             bool
+	frameStarted       bool
+	preparedThisFrame  bool
+	useFallbackSrc     bool
 	pending            skyPMREMUpdateKind
 	recordedThisFrame  bool
 	updatesCompleted   uint64
@@ -85,8 +90,10 @@ func (r *Renderer) SkyIBLStats() SkyIBLStats {
 	}
 }
 
-func (r *Renderer) currentSkyFingerprint() skyIBLFingerprint {
-	env := &r.built.Environment
+func computeSkyFingerprint(env *Environment, lights []*Light, parent *scene3d.Node) skyIBLFingerprint {
+	if env == nil || env.Doc.Sky == nil {
+		return skyIBLFingerprint{}
+	}
 	sky := env.Doc.Sky
 	fp := skyIBLFingerprint{
 		kind:         sky.Kind,
@@ -101,15 +108,28 @@ func (r *Renderer) currentSkyFingerprint() skyIBLFingerprint {
 		sunDiskScale: sky.SunDiskScale,
 		update:       sky.Update,
 		iblIntensity: env.IBLIntensity,
+		skyCubePtr:   env.SkyCubemap,
 	}
-	for _, l := range r.built.Lights {
+	if sky.Kind != sceneformat.SkyPhysical && !(sky.Kind == sceneformat.SkyProcedural && sky.SunDiskScale > 0) {
+		return fp
+	}
+	parentWT := math3d.TransformIdentity()
+	hasParent := parent != nil
+	if hasParent {
+		parentWT = parent.WorldTransform()
+	}
+	for _, l := range lights {
 		if l == nil || l.Node == nil || l.Doc.Kind != sceneformat.LightDirectional {
 			continue
 		}
 		if !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
 			continue
 		}
-		dir := l.Node.WorldTransform().Rot.Norm().RotateVec3(math3d.Vec3Forward())
+		wt := l.Node.WorldTransform()
+		if hasParent {
+			wt = parentWT.Mul(wt)
+		}
+		dir := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
 		if dir.LenSq() <= 1e-12 {
 			dir = math3d.Vec3Forward()
 		}
@@ -120,6 +140,10 @@ func (r *Renderer) currentSkyFingerprint() skyIBLFingerprint {
 		break
 	}
 	return fp
+}
+
+func (r *Renderer) currentSkyFingerprint() skyIBLFingerprint {
+	return computeSkyFingerprint(&r.built.Environment, r.built.Lights, nil)
 }
 
 func (r *Renderer) ensureSkyPMREM() error {
@@ -167,8 +191,13 @@ func (r *Renderer) ensureSkyPMREM() error {
 	st := &skyPMREMState{
 		gen:                gen,
 		dstCube:            dst,
+		frameStarted:       r.batchInst.frameStarted,
 		prefilterFaceSize:  faceSize,
 		prefilterMipLevels: mipLevels,
+	}
+	if st.frameStarted {
+		gen.BeginFrame()
+		dst.BeginFrame()
 	}
 	if r.iblCube != nil {
 		st.retiredInitialIBL = r.iblCube
@@ -176,6 +205,36 @@ func (r *Renderer) ensureSkyPMREM() error {
 	r.iblCube = dst.GPUCubemap()
 	r.skyPMREM = st
 	return nil
+}
+
+func (r *Renderer) flushRetiredSkyPMREM(st *skyPMREMState) {
+	if st == nil {
+		return
+	}
+	if st.retiredInitialIBL != nil {
+		_ = st.retiredInitialIBL.Close()
+		st.retiredInitialIBL = nil
+	}
+	for i, fb := range st.retiredFallbacks {
+		if fb != nil {
+			_ = fb.Close()
+		}
+		st.retiredFallbacks[i] = nil
+	}
+	st.retiredFallbacks = st.retiredFallbacks[:0]
+}
+
+func (r *Renderer) beginSkyPMREMFrame() {
+	if r == nil || r.closed || r.skyPMREM == nil {
+		return
+	}
+	st := r.skyPMREM
+	st.frameStarted = true
+	st.preparedThisFrame = false
+	st.recordedThisFrame = false
+	st.gen.BeginFrame()
+	st.dstCube.BeginFrame()
+	r.flushRetiredSkyPMREM(st)
 }
 
 func (r *Renderer) rebakeDynamicSkySource(fp skyIBLFingerprint) (*render3d.HDRCubemap, error) {
@@ -193,6 +252,9 @@ func (r *Renderer) rebakeDynamicSkySource(fp skyIBLFingerprint) (*render3d.HDRCu
 	case sceneformat.SkyColor:
 		lin := parseCSSLinearRGB(skyDoc.EffectiveColor())
 		r.built.Environment.SkyColor = lin
+		skyTone := r.built.Environment.ToneMap
+		skyTone.Adjust = render3d.ColorAdjust{}
+		r.built.Environment.SkyClearColor = srgbColorFromVec3(render3d.ApplyToneMap(lin, skyTone))
 		sz := targetSize
 		if sz <= 0 {
 			sz = 4
@@ -281,17 +343,22 @@ func (r *Renderer) uploadDynamicSkySource(src *render3d.HDRCubemap) error {
 		return nil
 	}
 	if r.skyCube != nil && r.skyCube.Valid() && int(r.skyCube.Size()) == src.Size {
+		if r.skyPMREM != nil {
+			r.skyPMREM.useFallbackSrc = false
+		}
 		return render3d.UpdateGPUCubemapHDR(r.dev, r.skyCube, src)
 	}
 	if r.skyPMREM == nil {
 		return nil
 	}
 	if r.skyPMREM.fallbackSrc != nil && r.skyPMREM.fallbackSrc.Valid() && int(r.skyPMREM.fallbackSrc.Size()) == src.Size {
+		r.skyPMREM.useFallbackSrc = true
 		return render3d.UpdateGPUCubemapHDR(r.dev, r.skyPMREM.fallbackSrc, src)
 	}
 	uploaded, err := render3d.UploadCubemapHDR(r.cx, r.dev, src, render3d.CubemapUpload{
-		Label:    r.label + ".sky_pmrem_src",
-		Retained: r.opts.Retained,
+		Label:        r.label + ".sky_pmrem_src",
+		GenerateMips: true,
+		Retained:     r.opts.Retained,
 	})
 	if err != nil {
 		return err
@@ -300,6 +367,7 @@ func (r *Renderer) uploadDynamicSkySource(src *render3d.HDRCubemap) error {
 		r.skyPMREM.retiredFallbacks = append(r.skyPMREM.retiredFallbacks, r.skyPMREM.fallbackSrc)
 	}
 	r.skyPMREM.fallbackSrc = uploaded
+	r.skyPMREM.useFallbackSrc = true
 	return nil
 }
 
@@ -324,17 +392,38 @@ func (r *Renderer) prepareSkyIBL(writeGPU bool) {
 	}
 
 	st := r.skyPMREM
-	st.recordedThisFrame = false
+	if st.frameStarted {
+		if st.preparedThisFrame || st.recordedThisFrame {
+			return
+		}
+		st.preparedThisFrame = true
+	} else {
+		st.recordedThisFrame = false
+	}
+
 	fp := r.currentSkyFingerprint()
-	changed := !st.hasFP || fp != st.lastFP
+	var changed bool
+	if !st.hasFP {
+		if r.built.Environment.hasBakedSkyFP {
+			changed = fp != r.built.Environment.bakedSkyFP
+		} else {
+			changed = true
+		}
+	} else {
+		changed = fp != st.lastFP
+	}
 	st.lastFP = fp
 	st.hasFP = true
 
 	// Re-bake the source sky cubemap and update L2 SH irradiance synchronously
-	// (no GPU ReadTexture stall) whenever the sky parameters or sun changed.
-	if changed && st.seeded {
+	// (no GPU ReadTexture stall) whenever the sky parameters, sun, or HDR
+	// cubemap changed since Build or the previous frame.
+	if changed {
 		if src, err := r.rebakeDynamicSkySource(fp); err == nil && src != nil {
-			r.built.Environment.SkyCubemap = src
+			if skyDoc.Kind != sceneformat.SkyColor {
+				r.built.Environment.SkyCubemap = src
+				st.lastFP.skyCubePtr = src
+			}
 			if sh, shErr := render3d.ComputeIrradianceSHHDR(src); shErr == nil {
 				r.built.Environment.IBLIrradiance = sh
 			}
@@ -396,25 +485,21 @@ func (r *Renderer) RecordSkyIBL(target render3d.RenderPassTarget) error {
 	}
 	st.recordedThisFrame = true
 
-	st.gen.BeginFrame()
-	st.dstCube.BeginFrame()
-	if st.retiredInitialIBL != nil {
-		_ = st.retiredInitialIBL.Close()
-		st.retiredInitialIBL = nil
+	if !st.frameStarted {
+		st.gen.BeginFrame()
+		st.dstCube.BeginFrame()
+		r.flushRetiredSkyPMREM(st)
 	}
-	for i, fb := range st.retiredFallbacks {
-		if fb != nil {
-			_ = fb.Close()
-		}
-		st.retiredFallbacks[i] = nil
-	}
-	st.retiredFallbacks = st.retiredFallbacks[:0]
 
 	if st.pending == skyPMREMUpdateNone {
 		return nil
 	}
-	src := r.skyCube
-	if src == nil || !src.Valid() {
+	var src *render3d.GPUCubemap
+	if st.useFallbackSrc && st.fallbackSrc != nil && st.fallbackSrc.Valid() {
+		src = st.fallbackSrc
+	} else if r.skyCube != nil && r.skyCube.Valid() {
+		src = r.skyCube
+	} else {
 		src = st.fallbackSrc
 	}
 	if src == nil || !src.Valid() {

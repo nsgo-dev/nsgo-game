@@ -2959,9 +2959,11 @@ func (r *Renderer) setupSkybox(cx *core.Scope, label string, opts RendererOption
 	}
 	dev := r.dev
 	var err error
+	genMips := r.built.Environment.Doc.Sky != nil && r.built.Environment.Doc.Sky.Update != ""
 	if r.skyCube, err = render3d.UploadCubemapHDR(cx, dev, sky, render3d.CubemapUpload{
-		Label:    label + ".sky",
-		Retained: opts.Retained,
+		Label:        label + ".sky",
+		GenerateMips: genMips,
+		Retained:     opts.Retained,
 	}); err != nil {
 		return fmt.Errorf("scenemodel: sky cubemap: %w", err)
 	}

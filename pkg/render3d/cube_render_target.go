@@ -17,7 +17,8 @@ import (
 var ErrInvalidCubeRenderTarget = errors.New("render3d: invalid cube render target")
 
 const (
-	cubeRTOwner = "cube_rt"
+	cubeRTOwner              = "cube_rt"
+	cubeRTUnframedRetiredCap = 4
 
 	defaultCubeCameraNear float32 = 0.05
 	defaultCubeCameraFar  float32 = 100
@@ -88,22 +89,24 @@ type CubeRenderTarget struct {
 	size        uint32
 	reqMips     uint32
 	mipLevels   uint32
-	reversedZ   bool
-	retained    bool
-	usedInFrame bool
-	closed      bool
+	reversedZ    bool
+	retained     bool
+	frameStarted bool
+	closed       bool
 
-	sampler    *gpu.Sampler
-	flipLayout *gpu.BindGroupLayout
-	flipPipe   *gpu.Pipeline
+	sampler         *gpu.Sampler
+	flipLayout      *gpu.BindGroupLayout
+	flipPipe        *gpu.Pipeline
+	flipPipeTrackID uint64
 
-	levelScope  *core.Scope
-	colorTex    *gpu.Texture
-	depthTex    *gpu.Texture
-	faceScratch *gpu.Texture
-	flipBG      *gpu.BindGroup
-	cubeView    *GPUCubemap
-	trackIDs    []uint64
+	levelScope     *core.Scope
+	colorTex       *gpu.Texture
+	depthTex       *gpu.Texture
+	faceScratch    *gpu.Texture
+	flipBG         *gpu.BindGroup
+	cubeView       *GPUCubemap
+	trackIDs       []uint64
+	scratchTrackID uint64
 
 	retired []cubeRTRetired
 }
@@ -334,16 +337,21 @@ func (rt *CubeRenderTarget) allocateTargets(size, mipLevels uint32, deferRelease
 	}
 
 	if rt.colorTex != nil {
+		oldIDs := rt.trackIDs
+		if rt.scratchTrackID != 0 {
+			oldIDs = append(oldIDs, rt.scratchTrackID)
+		}
 		old := cubeRTRetired{
 			scope:       rt.levelScope,
 			colorTex:    rt.colorTex,
 			depthTex:    rt.depthTex,
 			faceScratch: rt.faceScratch,
 			flipBG:      rt.flipBG,
-			trackIDs:    rt.trackIDs,
+			trackIDs:    oldIDs,
 		}
 		if deferRelease {
 			rt.retired = append(rt.retired, old)
+			rt.trimUnframedRetired()
 		} else {
 			_ = closeCubeRTRetired(&old)
 		}
@@ -357,6 +365,7 @@ func (rt *CubeRenderTarget) allocateTargets(size, mipLevels uint32, deferRelease
 	rt.size = size
 	rt.mipLevels = mipLevels
 	rt.trackIDs = trackIDs
+	rt.scratchTrackID = 0
 	rt.cubeView = newNonOwningGPUCubemap(colorTex, rt.sampler, size, mipLevels, rt.colorFormat)
 	return nil
 }
@@ -367,6 +376,14 @@ func (rt *CubeRenderTarget) ensureCaptureScratch() error {
 	}
 	var err error
 	if rt.flipPipe == nil || !rt.flipPipe.Valid() {
+		if rt.flipPipeTrackID != 0 {
+			untrackGPUResource(rt.flipPipeTrackID)
+			rt.flipPipeTrackID = 0
+		}
+		if rt.flipPipe != nil {
+			_ = rt.flipPipe.Close()
+			rt.flipPipe = nil
+		}
 		runInScope(rt.baseScope, func() {
 			if rt.flipLayout == nil || !rt.flipLayout.Valid() {
 				rt.flipLayout, err = rt.dev.CreateBindGroupLayoutDesc(rt.baseScope, gpu.BindGroupLayoutDesc{
@@ -385,8 +402,9 @@ func (rt *CubeRenderTarget) ensureCaptureScratch() error {
 			if err != nil {
 				return
 			}
+			pipeLabel := rt.label + ".flip"
 			rt.flipPipe, err = rt.dev.CreatePipeline(rt.baseScope, gpu.PipelineDesc{
-				Label:     rt.label + ".flip",
+				Label:     pipeLabel,
 				Vertex:    gpu.ShaderStage{Module: mod, EntryPoint: "vs_cube_flip"},
 				Fragment:  gpu.ShaderStage{Module: mod, EntryPoint: "fs_cube_flip"},
 				Layouts:   []*gpu.BindGroupLayout{rt.flipLayout},
@@ -394,6 +412,10 @@ func (rt *CubeRenderTarget) ensureCaptureScratch() error {
 				Targets:   []gpu.ColorTargetState{{Format: rt.colorFormat, WriteMask: gpu.ColorWriteAll}},
 				Retained:  rt.retained,
 			})
+			if err != nil {
+				return
+			}
+			rt.flipPipeTrackID = trackGPUPipeline(rt.baseScope, pipeLabel, cubeRTOwner)
 		})
 		if err != nil {
 			return err
@@ -443,11 +465,39 @@ func (rt *CubeRenderTarget) ensureCaptureScratch() error {
 		if err != nil {
 			return err
 		}
+		if rt.faceScratch != nil || rt.flipBG != nil || rt.scratchTrackID != 0 {
+			var staleIDs []uint64
+			if rt.scratchTrackID != 0 {
+				staleIDs = []uint64{rt.scratchTrackID}
+			}
+			rt.retired = append(rt.retired, cubeRTRetired{
+				faceScratch: rt.faceScratch,
+				flipBG:      rt.flipBG,
+				trackIDs:    staleIDs,
+			})
+			rt.trimUnframedRetired()
+		}
 		rt.faceScratch = scratch
 		rt.flipBG = bg
-		rt.trackIDs = append(rt.trackIDs, trackID)
+		rt.scratchTrackID = trackID
 	}
 	return nil
+}
+
+func (rt *CubeRenderTarget) trimUnframedRetired() {
+	if rt.frameStarted {
+		return
+	}
+	if excess := len(rt.retired) - cubeRTUnframedRetiredCap; excess > 0 {
+		for i := range excess {
+			_ = closeCubeRTRetired(&rt.retired[i])
+		}
+		copy(rt.retired, rt.retired[excess:])
+		for i := len(rt.retired) - excess; i < len(rt.retired); i++ {
+			rt.retired[i] = cubeRTRetired{}
+		}
+		rt.retired = rt.retired[:len(rt.retired)-excess]
+	}
 }
 
 func closeCubeRTRetired(r *cubeRTRetired) error {
@@ -623,7 +673,6 @@ func (rt *CubeRenderTarget) RenderPassDescMip(face int, mipLevel uint32, clearCo
 	if !rt.Valid() || face < 0 || face >= ProbeCubeFaceCount || mipLevel >= rt.mipLevels {
 		return gpu.RenderPassDesc{}
 	}
-	rt.usedInFrame = true
 	desc := gpu.RenderPassDesc{
 		Label: fmt.Sprintf("%s.face%d.mip%d", rt.label, face, mipLevel),
 		ColorAttachments: []gpu.ColorAttachment{{
@@ -647,20 +696,21 @@ func (rt *CubeRenderTarget) RenderPassDescMip(face int, mipLevel uint32, clearCo
 }
 
 // BeginFrame marks the start of a new GPU frame/encoder and releases any
-// textures retired by mid-frame [CubeRenderTarget.Resize] calls.
+// textures retired by earlier [CubeRenderTarget.Resize] calls.
 func (rt *CubeRenderTarget) BeginFrame() {
 	if rt == nil || rt.closed {
 		return
 	}
-	rt.usedInFrame = false
+	rt.frameStarted = true
 	_ = rt.releaseRetired()
 }
 
 // Resize reallocates rt's cubemap color texture (and depth buffer when present)
-// to size x size per face. It is a no-op when rt is already size x size. If rt
-// has already been used in the current frame, prior textures are deferred for
-// release in [CubeRenderTarget.BeginFrame] so earlier passes in the same
-// encoder never reference closed objects.
+// to size x size per face. It is a no-op when rt is already size x size. Prior
+// textures are always deferred for release in [CubeRenderTarget.BeginFrame] or
+// [CubeRenderTarget.Close] (and capped when BeginFrame is never used) so
+// earlier passes in the same encoder that rendered to or sampled rt never
+// reference closed objects.
 func (rt *CubeRenderTarget) Resize(size uint32) error {
 	if rt == nil || rt.closed {
 		return fmt.Errorf("%w: cube render target is closed", ErrInvalidCubeRenderTarget)
@@ -688,7 +738,7 @@ func (rt *CubeRenderTarget) Resize(size uint32) error {
 	if mips > maxMips {
 		mips = maxMips
 	}
-	return rt.allocateTargets(size, mips, rt.usedInFrame)
+	return rt.allocateTargets(size, mips, true)
 }
 
 // Close releases all GPU resources owned by rt (including any retired textures)
@@ -699,18 +749,22 @@ func (rt *CubeRenderTarget) Close() error {
 		return nil
 	}
 	rt.closed = true
-	rt.usedInFrame = false
+	rt.frameStarted = false
 
 	var err error
 	err = errors.Join(err, rt.releaseRetired())
 
+	curIDs := rt.trackIDs
+	if rt.scratchTrackID != 0 {
+		curIDs = append(curIDs, rt.scratchTrackID)
+	}
 	cur := cubeRTRetired{
 		scope:       rt.levelScope,
 		colorTex:    rt.colorTex,
 		depthTex:    rt.depthTex,
 		faceScratch: rt.faceScratch,
 		flipBG:      rt.flipBG,
-		trackIDs:    rt.trackIDs,
+		trackIDs:    curIDs,
 	}
 	err = errors.Join(err, closeCubeRTRetired(&cur))
 	rt.levelScope = nil
@@ -720,7 +774,10 @@ func (rt *CubeRenderTarget) Close() error {
 	rt.flipBG = nil
 	rt.cubeView = nil
 	rt.trackIDs = nil
+	rt.scratchTrackID = 0
 
+	untrackGPUResource(rt.flipPipeTrackID)
+	rt.flipPipeTrackID = 0
 	if rt.flipPipe != nil {
 		err = errors.Join(err, rt.flipPipe.Close())
 		rt.flipPipe = nil
@@ -749,7 +806,6 @@ func (rt *CubeRenderTarget) recordCaptureFace(
 	if err := rt.ensureCaptureScratch(); err != nil {
 		return err
 	}
-	rt.usedInFrame = true
 
 	// Pass 1: render the 3D scene with right-handed ProbeFaceViewProj (preserving
 	// CCW triangle winding so standard FrontCCW + CullBack pipelines work
@@ -985,11 +1041,13 @@ func (c *CubeCamera) FaceCamera(face gpu.CubeFace) CameraUniform {
 }
 
 // FaceSceneCamera builds a [*scene3d.Camera] configured for face from c's
-// current position and clip planes, matching [CubeCamera.FaceViewProj].
+// current position, clip planes, and ReversedZ mode, matching
+// [CubeCamera.FaceViewProj].
 func (c *CubeCamera) FaceSceneCamera(face gpu.CubeFace) *scene3d.Camera {
 	pos := c.Position()
 	target, up := FaceTargetUp(face)
 	cam := scene3d.NewPerspectiveCamera(pos, math.Pi/2, 1, c.Near(), c.Far())
+	cam.Projection.ReversedZ = c.ReversedZ()
 	cam.LookAt(pos.Add(target), up)
 	return cam
 }

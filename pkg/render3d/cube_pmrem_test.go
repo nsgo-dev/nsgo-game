@@ -801,3 +801,366 @@ func TestCubeRenderTargetAndPMREMLiveGPUAndNoCompute(t *testing.T) {
 		})
 	}
 }
+
+func TestCubeCameraFaceSceneCameraMatchesFaceViewProj(t *testing.T) {
+	for _, reversedZ := range []bool{false, true} {
+		cubeCam := render3d.NewCubeCamera(render3d.CubeCameraOptions{
+			Position:  math3d.Vec3{X: 1.5, Y: -2, Z: 3.25},
+			Near:      0.2,
+			Far:       80,
+			ReversedZ: reversedZ,
+		})
+		for f := range render3d.ProbeCubeFaceCount {
+			face := gpu.CubeFace(f)
+			wantView, wantProj := cubeCam.FaceViewProj(face)
+			cam := cubeCam.FaceSceneCamera(face)
+			gotProj := cam.ProjMatrix()
+			gotView := cam.ViewMatrix()
+			if cam.Projection.ReversedZ != reversedZ {
+				t.Fatalf("reversedZ=%v face=%d: cam.Projection.ReversedZ = %v", reversedZ, f, cam.Projection.ReversedZ)
+			}
+			for i := range 16 {
+				if math.Abs(float64(gotProj[i]-wantProj[i])) > 1e-5 {
+					t.Fatalf("reversedZ=%v face=%d proj[%d] = %v, want %v", reversedZ, f, i, gotProj[i], wantProj[i])
+				}
+				if math.Abs(float64(gotView[i]-wantView[i])) > 1e-5 {
+					t.Fatalf("reversedZ=%v face=%d view[%d] = %v, want %v", reversedZ, f, i, gotView[i], wantView[i])
+				}
+			}
+		}
+	}
+}
+
+func TestGPUPMREMUnframedMultipleSlicesAndBoundedRetirement(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	beforeRes := len(render3d.Resources())
+
+	// Build two distinct-face HDR cubemaps so each face has a unique color.
+	faceColorsA := [6][3]float32{
+		gpu.CubeFacePosX: {2.0, 0.1, 0.1},
+		gpu.CubeFaceNegX: {0.1, 2.0, 0.1},
+		gpu.CubeFacePosY: {0.1, 0.1, 2.0},
+		gpu.CubeFaceNegY: {2.0, 2.0, 0.1},
+		gpu.CubeFacePosZ: {0.1, 2.0, 2.0},
+		gpu.CubeFaceNegZ: {2.0, 0.1, 2.0},
+	}
+	makeCube := func(cols [6][3]float32) *render3d.HDRCubemap {
+		cm, err := render3d.NewHDRCubemap(8)
+		if err != nil {
+			t.Fatalf("NewHDRCubemap: %v", err)
+		}
+		for f := range 6 {
+			for i := range cm.Faces[f] {
+				cm.Faces[f][i] = cols[f]
+			}
+		}
+		return cm
+	}
+	srcA, err := render3d.UploadCubemapHDR(nil, dev, makeCube(faceColorsA), render3d.CubemapUpload{
+		Label: "test.unframed_a", GenerateMips: true,
+	})
+	if err != nil {
+		t.Fatalf("UploadCubemapHDR A: %v", err)
+	}
+	defer func() { _ = srcA.Close() }()
+
+	faceColorsB := [6][3]float32{
+		{0.5, 0.5, 0.5}, {0.5, 0.5, 0.5}, {0.5, 0.5, 0.5},
+		{0.5, 0.5, 0.5}, {0.5, 0.5, 0.5}, {0.5, 0.5, 0.5},
+	}
+	srcB, err := render3d.UploadCubemapHDR(nil, dev, makeCube(faceColorsB), render3d.CubemapUpload{
+		Label: "test.unframed_b", GenerateMips: true,
+	})
+	if err != nil {
+		t.Fatalf("UploadCubemapHDR B: %v", err)
+	}
+	defer func() { _ = srcB.Close() }()
+
+	dstRT, err := render3d.NewCubeRenderTarget(nil, dev, render3d.CubeRenderTargetOptions{
+		Label:       "test.unframed_dst",
+		Size:        8,
+		ColorFormat: gpu.FormatRGBA16Float,
+		DepthFormat: gpu.FormatUndefined,
+		MipLevels:   3,
+	})
+	if err != nil {
+		t.Fatalf("NewCubeRenderTarget: %v", err)
+	}
+	defer func() { _ = dstRT.Close() }()
+
+	gen, err := render3d.NewGPUPMREMGenerator(nil, dev, render3d.GPUPMREMOptions{
+		Label:       "test.unframed_gen",
+		SampleCount: 16,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUPMREMGenerator: %v", err)
+	}
+	defer func() { _ = gen.Close() }()
+
+	// Record all 6 faces of mip 0 into ONE encoder WITHOUT calling gen.BeginFrame().
+	// Each slice must advance to its own dynamic uniform offset rather than clobbering slot 0.
+	enc := dev.BeginEncoder()
+	for f := range 6 {
+		if err := gen.PrefilterSlice(dev, enc, srcA, dstRT, gpu.CubeFace(f), 0); err != nil {
+			t.Fatalf("unframed PrefilterSlice face %d: %v", f, err)
+		}
+	}
+	dev.Submit(enc.Finish())
+
+	dirs := [6]math3d.Vec3{
+		gpu.CubeFacePosX: {X: 1},
+		gpu.CubeFaceNegX: {X: -1},
+		gpu.CubeFacePosY: {Y: 1},
+		gpu.CubeFaceNegY: {Y: -1},
+		gpu.CubeFacePosZ: {Z: 1},
+		gpu.CubeFaceNegZ: {Z: -1},
+	}
+	for f := range 6 {
+		got := sampleGPUCubemapDirection(t, sr, dstRT.GPUCubemap(), dirs[f], 0)
+		for ch := range 3 {
+			if math.Abs(float64(got[ch]-faceColorsA[f][ch])) > 0.1 {
+				t.Fatalf("unframed face %d ch %d = %.3f, want %.3f (clobbered uniform slot?)", f, ch, got[ch], faceColorsA[f][ch])
+			}
+		}
+	}
+
+	// Stress unframed ring wrapping (> 256 slices) and bind group retirement (> 64 source swaps)
+	// across multiple submissions without ever calling BeginFrame.
+	for i := range 300 {
+		src := srcA
+		if i%2 == 1 {
+			src = srcB
+		}
+		enc := dev.BeginEncoder()
+		if err := gen.PrefilterSlice(dev, enc, src, dstRT, gpu.CubeFace(i%6), 0); err != nil {
+			t.Fatalf("unframed stress slice %d: %v", i, err)
+		}
+		dev.Submit(enc.Finish())
+	}
+	sr.WaitIdle()
+
+	// Ring buffer bytes must remain capped (initial 64 -> 128 -> 256 slots, never growing beyond 256).
+	var pmremBufBytes uint64
+	for _, r := range render3d.Resources() {
+		if r.Owner == "gpu_pmrem" && r.Kind == render3d.GPUResourceBuffer {
+			pmremBufBytes += r.Bytes
+		}
+	}
+	align := uint64(max(dev.Limits().MinUniformBufferAlignment, 256))
+	// At most 64 + 128 + 256 = 448 slots total even before retirement drains.
+	if pmremBufBytes > 512*align {
+		t.Fatalf("unframed PMREM ring grew unboundedly: bytes=%d (limit=%d)", pmremBufBytes, 512*align)
+	}
+
+	_ = gen.Close()
+	_ = dstRT.Close()
+	_ = srcA.Close()
+	_ = srcB.Close()
+	if len(render3d.Resources()) != beforeRes {
+		t.Fatalf("Resources() leaked after unframed stress Close: got %d, want %d", len(render3d.Resources()), beforeRes)
+	}
+}
+
+func TestCubeRenderTargetResizeAlwaysDefersAndTracksFlipPipeline(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	beforeRes := len(render3d.Resources())
+	rt, err := render3d.NewCubeRenderTarget(nil, dev, render3d.CubeRenderTargetOptions{
+		Label:       "test.resize_defer",
+		Size:        8,
+		ColorFormat: gpu.FormatRGBA16Float,
+		DepthFormat: gpu.FormatDepth24Plus,
+		MipLevels:   1,
+	})
+	if err != nil {
+		t.Fatalf("NewCubeRenderTarget: %v", err)
+	}
+
+	// Capture once so flipPipe and faceScratch are created and tracked in Resources().
+	cubeCam := render3d.NewCubeCamera(render3d.CubeCameraOptions{})
+	enc := dev.BeginEncoder()
+	if _, err := cubeCam.UpdateNextFace(enc, rt, color.RGBA{R: 255, G: 0, B: 0, A: 255}, func(_ *gpu.RenderPass, _ gpu.CubeFace, _ render3d.CameraUniform) {}); err != nil {
+		t.Fatalf("UpdateNextFace: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	foundFlipPipe := false
+	for _, r := range render3d.Resources() {
+		if r.Owner == "cube_rt" && r.Kind == render3d.GPUResourcePipeline && r.Label == "test.resize_defer.flip" {
+			foundFlipPipe = true
+			break
+		}
+	}
+	if !foundFlipPipe {
+		t.Fatal("expected flipPipe to be tracked via trackGPUPipeline under owner cube_rt")
+	}
+
+	// Start a new frame where rt is NOT rendered into (only sampled via GPUCubemap), then Resize mid-frame.
+	rt.BeginFrame()
+	oldTex := rt.ColorTexture()
+	oldView := rt.GPUCubemap()
+	if err := rt.Resize(16); err != nil {
+		t.Fatalf("Resize(16): %v", err)
+	}
+	if !oldTex.Valid() {
+		t.Fatal("Resize closed old cubemap immediately even though a pass may still sample it in the current frame")
+	}
+	// Sampling oldView must still succeed before BeginFrame releases it.
+	got := sampleGPUCubemapDirection(t, sr, oldView, math3d.Vec3{X: 1}, 0)
+	if got[0] < 0.8 || got[1] > 0.1 {
+		t.Fatalf("sampled deferred cubemap +X = %v, want red", got)
+	}
+	// BeginFrame flushes the retired cubemap.
+	rt.BeginFrame()
+	if oldTex.Valid() {
+		t.Fatal("expected BeginFrame to close retired cubemap texture")
+	}
+
+	if err := rt.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if len(render3d.Resources()) != beforeRes {
+		t.Fatalf("Resources() leaked after Resize + Close: got %d, want %d", len(render3d.Resources()), beforeRes)
+	}
+
+	// Also verify unframed repeated Resize calls stay bounded (cap = 4 retired targets).
+	rt2, err := render3d.NewCubeRenderTarget(nil, dev, render3d.CubeRenderTargetOptions{
+		Label:       "test.resize_unframed",
+		Size:        4,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatUndefined,
+		MipLevels:   1,
+	})
+	if err != nil {
+		t.Fatalf("NewCubeRenderTarget rt2: %v", err)
+	}
+	for i := range 10 {
+		sz := uint32(8)
+		if i%2 == 1 {
+			sz = 4
+		}
+		if err := rt2.Resize(sz); err != nil {
+			t.Fatalf("unframed Resize %d: %v", i, err)
+		}
+	}
+	cubeTexCount := 0
+	for _, r := range render3d.Resources() {
+		if r.Owner == "cube_rt" && r.Kind == render3d.GPUResourceTexture {
+			cubeTexCount++
+		}
+	}
+	// 1 active + at most 4 retired = 5 color textures.
+	if cubeTexCount > 5 {
+		t.Fatalf("unframed Resize retired textures grew beyond cap: count=%d (want <= 5)", cubeTexCount)
+	}
+	if err := rt2.Close(); err != nil {
+		t.Fatalf("rt2.Close: %v", err)
+	}
+	if len(render3d.Resources()) != beforeRes {
+		t.Fatalf("Resources() leaked after unframed Resize Close: got %d, want %d", len(render3d.Resources()), beforeRes)
+	}
+}
+
+func TestGPUPMREMRejectsForeignDevice(t *testing.T) {
+	sr1 := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
+	defer sr1.Close()
+	dev1 := sr1.Device()
+
+	sr2 := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
+	defer sr2.Close()
+	dev2 := sr2.Device()
+
+	studio, err := render3d.StudioEnvironmentHDRCubemap(8)
+	if err != nil {
+		t.Fatalf("StudioEnvironmentHDRCubemap: %v", err)
+	}
+	src, err := render3d.UploadCubemapHDR(nil, dev1, studio, render3d.CubemapUpload{Label: "foreign.src"})
+	if err != nil {
+		t.Fatalf("UploadCubemapHDR: %v", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	dst, err := render3d.NewCubeRenderTarget(nil, dev1, render3d.CubeRenderTargetOptions{
+		Label:       "foreign.dst",
+		Size:        8,
+		ColorFormat: gpu.FormatRGBA16Float,
+		DepthFormat: gpu.FormatUndefined,
+		MipLevels:   2,
+	})
+	if err != nil {
+		t.Fatalf("NewCubeRenderTarget: %v", err)
+	}
+	defer func() { _ = dst.Close() }()
+
+	gen, err := render3d.NewGPUPMREMGenerator(nil, dev1, render3d.GPUPMREMOptions{Label: "foreign.gen"})
+	if err != nil {
+		t.Fatalf("NewGPUPMREMGenerator: %v", err)
+	}
+	defer func() { _ = gen.Close() }()
+
+	enc := dev1.BeginEncoder()
+	if err := gen.Prefilter(dev2, enc, src, dst); !errors.Is(err, render3d.ErrInvalidGPUPMREM) {
+		t.Fatalf("Prefilter(foreignDev) = %v, want ErrInvalidGPUPMREM", err)
+	}
+	if err := gen.PrefilterSlice(dev2, enc, src, dst, gpu.CubeFacePosX, 0); !errors.Is(err, render3d.ErrInvalidGPUPMREM) {
+		t.Fatalf("PrefilterSlice(foreignDev) = %v, want ErrInvalidGPUPMREM", err)
+	}
+	if _, _, err := gen.PrefilterNext(dev2, enc, src, dst, 1); !errors.Is(err, render3d.ErrInvalidGPUPMREM) {
+		t.Fatalf("PrefilterNext(foreignDev) = %v, want ErrInvalidGPUPMREM", err)
+	}
+	_ = enc.Finish()
+}
+
+func TestUpdateGPUCubemapHDRFillsPartialMips(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	makeSolid := func(size int, c [3]float32) *render3d.HDRCubemap {
+		cm, err := render3d.NewHDRCubemap(size)
+		if err != nil {
+			t.Fatalf("NewHDRCubemap: %v", err)
+		}
+		for f := range 6 {
+			for i := range cm.Faces[f] {
+				cm.Faces[f][i] = c
+			}
+		}
+		return cm
+	}
+
+	red := makeSolid(8, [3]float32{2.0, 0.0, 0.0})
+	dst, err := render3d.UploadCubemapHDR(nil, dev, red, render3d.CubemapUpload{
+		Label:        "test.partial_mips",
+		Format:       gpu.FormatRGBA16Float,
+		GenerateMips: true,
+	})
+	if err != nil {
+		t.Fatalf("UploadCubemapHDR: %v", err)
+	}
+	defer func() { _ = dst.Close() }()
+	if dst.MipLevels() != 4 {
+		t.Fatalf("dst.MipLevels() = %d, want 4", dst.MipLevels())
+	}
+
+	// Build a blue cubemap with ONLY mip 1 populated in src.Mips (leaving mips 2 and 3 omitted).
+	blue := makeSolid(8, [3]float32{0.0, 0.0, 2.0})
+	mip1 := makeSolid(4, [3]float32{0.0, 0.0, 2.0})
+	blue.Mips = [][6][][3]float32{mip1.Faces}
+
+	if err := render3d.UpdateGPUCubemapHDR(dev, dst, blue); err != nil {
+		t.Fatalf("UpdateGPUCubemapHDR: %v", err)
+	}
+
+	for _, lod := range []float32{0, 1, 2, 3} {
+		got := sampleGPUCubemapDirection(t, sr, dst, math3d.Vec3{X: 1}, lod)
+		if got[0] > 0.1 || got[2] < 1.8 {
+			t.Fatalf("UpdateGPUCubemapHDR partial mips lod=%v got=%v, want blue (~0,0,2)", lod, got)
+		}
+	}
+}

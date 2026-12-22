@@ -15,11 +15,13 @@ import (
 var ErrInvalidGPUPMREM = errors.New("render3d: invalid GPU PMREM generator")
 
 const (
-	gpuPMREMOwner            = "gpu_pmrem"
-	gpuPMREMParamsSize       = 32
-	gpuPMREMDefaultSamples   = 64
-	gpuPMREMMaxSamples       = 1024
-	gpuPMREMInitialRingSlots = 64
+	gpuPMREMOwner                = "gpu_pmrem"
+	gpuPMREMParamsSize           = 32
+	gpuPMREMDefaultSamples       = 64
+	gpuPMREMMaxSamples           = 1024
+	gpuPMREMInitialRingSlots     = 64
+	gpuPMREMUnframedMaxRingSlots = 256
+	gpuPMREMUnframedRetiredCap   = 64
 )
 
 // GPUPMREMOptions configures [NewGPUPMREMGenerator].
@@ -413,6 +415,7 @@ func (g *GPUPMREMGenerator) allocateRing(slots uint32, deferRelease bool) error 
 		}
 		if deferRelease {
 			g.retiredRings = append(g.retiredRings, old)
+			g.trimUnframedRetired()
 		} else {
 			untrackGPUResource(old.trackID)
 			_ = old.buf.Close()
@@ -423,6 +426,7 @@ func (g *GPUPMREMGenerator) allocateRing(slots uint32, deferRelease bool) error 
 		oldBG := pmremRetiredBG{scope: g.cachedBG.scope, bg: g.cachedBG.bg}
 		if deferRelease {
 			g.retiredBGs = append(g.retiredBGs, oldBG)
+			g.trimUnframedRetired()
 		} else {
 			_ = oldBG.bg.Close()
 			disposeScope(oldBG.scope)
@@ -482,12 +486,19 @@ func (g *GPUPMREMGenerator) ensurePipeline(format gpu.TextureFormat) (*gpu.Pipel
 // and the dynamic byte offset for SetBindGroup.
 func (g *GPUPMREMGenerator) writeParams(dev *gpu.Device, src *GPUCubemap, p pmremParams) (*gpu.BindGroup, uint32, error) {
 	if g.ringCursor >= g.ringSlots {
-		nextSlots := g.ringSlots * 2
-		if nextSlots < gpuPMREMInitialRingSlots {
-			nextSlots = gpuPMREMInitialRingSlots
-		}
-		if err := g.allocateRing(nextSlots, true); err != nil {
-			return nil, 0, err
+		if !g.frameStarted && g.ringSlots >= gpuPMREMUnframedMaxRingSlots {
+			g.ringCursor = 0
+		} else {
+			nextSlots := g.ringSlots * 2
+			if nextSlots < gpuPMREMInitialRingSlots {
+				nextSlots = gpuPMREMInitialRingSlots
+			}
+			if !g.frameStarted && nextSlots > gpuPMREMUnframedMaxRingSlots {
+				nextSlots = gpuPMREMUnframedMaxRingSlots
+			}
+			if err := g.allocateRing(nextSlots, true); err != nil {
+				return nil, 0, err
+			}
 		}
 	}
 
@@ -525,6 +536,7 @@ func (g *GPUPMREMGenerator) writeParams(dev *gpu.Device, src *GPUCubemap, p pmre
 	}
 	if g.cachedBG.bg != nil {
 		g.retiredBGs = append(g.retiredBGs, pmremRetiredBG{scope: g.cachedBG.scope, bg: g.cachedBG.bg})
+		g.trimUnframedRetired()
 	}
 	g.cachedBG = pmremCachedBG{
 		scope:  sc,
@@ -534,6 +546,41 @@ func (g *GPUPMREMGenerator) writeParams(dev *gpu.Device, src *GPUCubemap, p pmre
 		bg:     bg,
 	}
 	return bg, uint32(offset), nil
+}
+
+func (g *GPUPMREMGenerator) trimUnframedRetired() {
+	if g.frameStarted {
+		return
+	}
+	if excess := len(g.retiredBGs) - gpuPMREMUnframedRetiredCap; excess > 0 {
+		for i := range excess {
+			if g.retiredBGs[i].bg != nil {
+				_ = g.retiredBGs[i].bg.Close()
+			}
+			disposeScope(g.retiredBGs[i].scope)
+			g.retiredBGs[i] = pmremRetiredBG{}
+		}
+		copy(g.retiredBGs, g.retiredBGs[excess:])
+		for i := len(g.retiredBGs) - excess; i < len(g.retiredBGs); i++ {
+			g.retiredBGs[i] = pmremRetiredBG{}
+		}
+		g.retiredBGs = g.retiredBGs[:len(g.retiredBGs)-excess]
+	}
+	if excess := len(g.retiredRings) - gpuPMREMUnframedRetiredCap; excess > 0 {
+		for i := range excess {
+			untrackGPUResource(g.retiredRings[i].trackID)
+			if g.retiredRings[i].buf != nil {
+				_ = g.retiredRings[i].buf.Close()
+			}
+			disposeScope(g.retiredRings[i].scope)
+			g.retiredRings[i] = pmremRetiredRing{}
+		}
+		copy(g.retiredRings, g.retiredRings[excess:])
+		for i := len(g.retiredRings) - excess; i < len(g.retiredRings); i++ {
+			g.retiredRings[i] = pmremRetiredRing{}
+		}
+		g.retiredRings = g.retiredRings[:len(g.retiredRings)-excess]
+	}
 }
 
 func (g *GPUPMREMGenerator) releaseRetired() error {
@@ -621,6 +668,9 @@ func (g *GPUPMREMGenerator) validateCall(dev *gpu.Device, enc RenderPassTarget, 
 	if g == nil || g.closed {
 		return nil, fmt.Errorf("%w: GPU PMREM generator is closed", ErrInvalidGPUPMREM)
 	}
+	if dev != nil && dev != g.dev {
+		return nil, fmt.Errorf("%w: device does not match generator device", ErrInvalidGPUPMREM)
+	}
 	if dev == nil {
 		dev = g.dev
 	}
@@ -673,7 +723,6 @@ func (g *GPUPMREMGenerator) recordSlice(
 	if err != nil {
 		return err
 	}
-	dst.usedInFrame = true
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 		Label: fmt.Sprintf("%s.mip%d.face%d", g.label, mip, face),
 		ColorAttachments: []gpu.ColorAttachment{{
@@ -702,9 +751,6 @@ func (g *GPUPMREMGenerator) Prefilter(dev *gpu.Device, enc RenderPassTarget, src
 	activeDev, err := g.validateCall(dev, enc, src, dst)
 	if err != nil {
 		return err
-	}
-	if !g.frameStarted {
-		g.ringCursor = 0
 	}
 	pipe, err := g.ensurePipeline(dst.ColorFormat())
 	if err != nil {
@@ -736,9 +782,6 @@ func (g *GPUPMREMGenerator) PrefilterSlice(dev *gpu.Device, enc RenderPassTarget
 	if mip >= dst.MipLevels() {
 		return fmt.Errorf("%w: mip %d out of range [0, %d)", ErrInvalidGPUPMREM, mip, dst.MipLevels())
 	}
-	if !g.frameStarted {
-		g.ringCursor = 0
-	}
 	pipe, err := g.ensurePipeline(dst.ColorFormat())
 	if err != nil {
 		return err
@@ -766,9 +809,6 @@ func (g *GPUPMREMGenerator) PrefilterNext(dev *gpu.Device, enc RenderPassTarget,
 	if g.incMip >= mips {
 		g.incMip = 0
 		g.incFace = 0
-	}
-	if !g.frameStarted {
-		g.ringCursor = 0
 	}
 	pipe, err := g.ensurePipeline(dst.ColorFormat())
 	if err != nil {
@@ -872,6 +912,7 @@ func UpdateGPUCubemapHDR(dev *gpu.Device, dst *GPUCubemap, src *HDRCubemap) erro
 	if dstMips <= 1 {
 		return nil
 	}
+	writtenMips := 0
 	if len(src.Mips) > 0 {
 		limit := min(dstMips-1, len(src.Mips))
 		for m := range limit {
@@ -881,11 +922,14 @@ func UpdateGPUCubemapHDR(dev *gpu.Device, dst *GPUCubemap, src *HDRCubemap) erro
 				dev.WriteTextureMip(tex, uint32(m+1), uint32(face), data, bpr)
 			}
 		}
-		return nil
+		writtenMips = limit
+		if writtenMips >= dstMips-1 {
+			return nil
+		}
 	}
 	pyr := buildLinearHDRCubemapPyramid(src)
 	limit := min(dstMips, len(pyr.levels))
-	for l := 1; l < limit; l++ {
+	for l := writtenMips + 1; l < limit; l++ {
 		lv := pyr.levels[l]
 		pix := make([][3]float32, lv.size*lv.size)
 		for face := range gpu.CubeFace(ProbeCubeFaceCount) {
@@ -922,8 +966,12 @@ func IrradianceSHFromFaceAverages(faceRGB [6][3]float32) IrradianceSH {
 
 // ReadIrradianceSH asynchronously reads back a single small mip level (such as
 // the coarsest 1x1..4x4 mip of a prefiltered [CubeRenderTarget]) across all 6
-// faces and integrates exact L2 [IrradianceSH] irradiance in onDone without
-// stalling the caller on a full-resolution readback.
+// faces and integrates L2 [IrradianceSH] irradiance in onDone without stalling
+// the caller on a full-resolution readback.
+//
+// Note that sampling a high-roughness (for example roughness 1.0) GGX
+// prefiltered mip applies a specular pre-blur before cosine-lobe SH projection,
+// which attenuates L1/L2 directional contrast compared to integrating mip 0.
 func ReadIrradianceSH(dev *gpu.Device, cube *CubeRenderTarget, mipLevel uint32, onDone func(IrradianceSH, error)) {
 	finish := func(sh IrradianceSH, err error) {
 		if onDone != nil {
