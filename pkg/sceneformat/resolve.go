@@ -775,6 +775,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	if ov.LiquidDomain != nil {
 		o.LiquidDomain = ov.LiquidDomain.Clone()
 	}
+	if ov.SoftBody3D != nil {
+		o.SoftBody3D = ov.SoftBody3D.Clone()
+	}
 	if ov.CSG != nil {
 		o.CSG = cloneScene3D(ov.CSG)
 	}
@@ -1057,6 +1060,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.FogVolume = o.FogVolume.Clone()
 	out.SmokeDomain = o.SmokeDomain.Clone()
 	out.LiquidDomain = o.LiquidDomain.Clone()
+	out.SoftBody3D = o.SoftBody3D.Clone()
 	out.CSG = cloneScene3D(o.CSG)
 	out.Skin = o.Skin.Clone()
 	out.Sound = o.Sound.Clone()
@@ -1148,6 +1152,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.FogVolume = ov.FogVolume.Clone()
 		c.SmokeDomain = ov.SmokeDomain.Clone()
 		c.LiquidDomain = ov.LiquidDomain.Clone()
+		c.SoftBody3D = ov.SoftBody3D.Clone()
 		c.CSG = cloneScene3D(ov.CSG)
 		c.Skin = ov.Skin.Clone()
 		c.Sound = ov.Sound.Clone()

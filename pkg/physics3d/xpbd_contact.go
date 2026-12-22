@@ -35,7 +35,7 @@ func (c *softContacts) prepare(sw *SoftWorld) {
 	}
 	c.neighbors = make(map[[2]int]struct{}, len(sw.Distances))
 	for _, d := range sw.Distances {
-		if !d.MaxOnly {
+		if !d.MaxOnly && !d.Broken {
 			c.neighbors[[2]int{min(d.A, d.B), max(d.A, d.B)}] = struct{}{}
 		}
 	}

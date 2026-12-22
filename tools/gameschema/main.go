@@ -120,6 +120,7 @@ var sceneV4Fields = map[string]bool{
 	"FogVolume":           true,
 	"SmokeDomain":         true,
 	"LiquidDomain":        true,
+	"SoftBody3D":          true,
 	"Terrain":             true,
 	"CastShadow":          true,
 	"VisibilityRange":     true,

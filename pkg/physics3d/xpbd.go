@@ -70,11 +70,17 @@ func (p *Particle) effectiveInvMass() float64 {
 // DistanceConstraint constrains the Euclidean distance between particles A and B.
 // When MaxOnly is true, the constraint acts as a unilateral tether that only pulls
 // particles together when their separation exceeds RestLength.
+// Set BreakStretch > 0 (relative length ratio dist/RestLength, or absolute distance when
+// RestLength == 0) or MaxForce > 0 (XPBD tension |lambda|/dt^2) to make the constraint
+// tearable; once exceeded, Broken is set to true and subsequent iterations skip it.
 type DistanceConstraint struct {
-	A, B       int
-	RestLength float32
-	Compliance float32
-	MaxOnly    bool
+	A, B         int
+	RestLength   float32
+	Compliance   float32
+	MaxOnly      bool
+	BreakStretch float32
+	MaxForce     float32
+	Broken       bool
 
 	lambda float64
 }
@@ -281,14 +287,17 @@ func (tb *trackedBody3D) applyPosImpulse(p, r vec3d) {
 }
 
 // SoftWorld simulates 3D XPBD particles, constraints (distance, dihedral bending,
-// tetrahedral volume), two-way rigid-body attachments, and collisions against World
-// bodies, triangle meshes, and heightfields in deterministic order.
+// tetrahedral volume, closed-mesh pressure, polar shape-matching), two-way rigid-body
+// attachments and collisions against World bodies, triangle meshes, and heightfields
+// in deterministic order.
 type SoftWorld struct {
-	Particles   []Particle
-	Distances   []DistanceConstraint
-	Bendings    []BendingConstraint
-	Volumes     []VolumeConstraint
-	Attachments []RigidAttachment
+	Particles      []Particle
+	Distances      []DistanceConstraint
+	Bendings       []BendingConstraint
+	Volumes        []VolumeConstraint
+	Pressures      []PressureConstraint
+	ShapeMatchings []ShapeMatchingConstraint
+	Attachments    []RigidAttachment
 
 	// World provides optional 3D bodies, triangle meshes, and heightfields to collide against.
 	World *World
@@ -503,7 +512,7 @@ func (sw *SoftWorld) Edges() [][2]Vec3 {
 	}
 	edges := make([][2]Vec3, 0, len(sw.Distances))
 	for _, c := range sw.Distances {
-		if c.MaxOnly || !sw.validParticle(c.A) || !sw.validParticle(c.B) {
+		if c.MaxOnly || c.Broken || !sw.validParticle(c.A) || !sw.validParticle(c.B) {
 			continue
 		}
 		edges = append(edges, [2]Vec3{sw.Particles[c.A].Pos, sw.Particles[c.B].Pos})
@@ -518,6 +527,8 @@ type RopeConfig struct {
 	TotalMass      float32
 	ParticleRadius float32
 	Compliance     float32
+	BreakStretch   float32 // relative stretch ratio threshold; <= 0 unbreakable
+	MaxForce       float32 // optional XPBD tension force threshold; <= 0 disabled
 	PinStart       bool
 	PinEnd         bool
 	Layer          LayerMask
@@ -565,10 +576,15 @@ func (sw *SoftWorld) AddRope(cfg RopeConfig) []int {
 	}
 
 	segLen := cfg.Start.Dist(cfg.End) / float32(segs)
+	tearable := cfg.BreakStretch > 0 || cfg.MaxForce > 0
 	for i := 0; i < segs; i++ {
-		sw.AddDistance(indices[i], indices[i+1], segLen, cfg.Compliance)
+		ci := sw.AddDistance(indices[i], indices[i+1], segLen, cfg.Compliance)
+		if tearable {
+			sw.Distances[ci].BreakStretch = cfg.BreakStretch
+			sw.Distances[ci].MaxForce = cfg.MaxForce
+		}
 	}
-	if cfg.Compliance <= 0 && segs >= 2 {
+	if !tearable && cfg.Compliance <= 0 && segs >= 2 {
 		for i := 2; i <= segs; i++ {
 			sw.AddTether(indices[0], indices[i], segLen*float32(i), 0)
 		}
@@ -592,6 +608,8 @@ type ClothConfig struct {
 	ParticleRadius    float32 // <= 0 defaults to 0.04
 	StretchCompliance float32 // structural and shear compliance
 	BendCompliance    float32 // dihedral bending compliance (0 defaults to 0.01 unless DisableBending)
+	BreakStretch      float32 // optional relative stretch ratio threshold; <= 0 unbreakable
+	MaxForce          float32 // optional XPBD tension force threshold; <= 0 disabled
 	DisableBending    bool
 	MeshSelfContact   bool // register the render grid for continuous surface contact
 	PinTopLeft        bool // pin (col=0, row=0)
@@ -710,22 +728,30 @@ func (sw *SoftWorld) AddCloth(cfg ClothConfig) ClothGrid {
 	}
 
 	// Structural constraints (horizontal & vertical).
+	tearable := cfg.BreakStretch > 0 || cfg.MaxForce > 0
+	addEdge := func(a, b int) {
+		ci := sw.AddDistance(a, b, -1, cfg.StretchCompliance)
+		if tearable {
+			sw.Distances[ci].BreakStretch = cfg.BreakStretch
+			sw.Distances[ci].MaxForce = cfg.MaxForce
+		}
+	}
 	for r := 0; r < nRows; r++ {
 		for c := 0; c < cols; c++ {
-			sw.AddDistance(at(c, r), at(c+1, r), -1, cfg.StretchCompliance)
+			addEdge(at(c, r), at(c+1, r))
 		}
 	}
 	for r := 0; r < rows; r++ {
 		for c := 0; c < nCols; c++ {
-			sw.AddDistance(at(c, r), at(c, r+1), -1, cfg.StretchCompliance)
+			addEdge(at(c, r), at(c, r+1))
 		}
 	}
 
 	// Shear constraints (both diagonals per quad).
 	for r := 0; r < rows; r++ {
 		for c := 0; c < cols; c++ {
-			sw.AddDistance(at(c, r), at(c+1, r+1), -1, cfg.StretchCompliance)
-			sw.AddDistance(at(c+1, r), at(c, r+1), -1, cfg.StretchCompliance)
+			addEdge(at(c, r), at(c+1, r+1))
+			addEdge(at(c+1, r), at(c, r+1))
 		}
 	}
 
@@ -1014,6 +1040,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 	var worldBodies []*Body
 	var bodyShapes []Shape
 	var bodyBounds []Box
+	var dynBodies []dynCollisionBody
+	var hasDynamicBodies bool
+	var dynRestHits []dynRestitutionHit
 	if sw.World != nil {
 		worldBodies = sw.World.bodies
 		bodyShapes = make([]Shape, len(worldBodies))
@@ -1022,6 +1051,19 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			bodyShapes[i] = b.WorldShape()
 			bodyBounds[i] = bodyShapes[i].Bounds()
 		}
+		dynBodies, hasDynamicBodies = initDynCollisionBodies(sw, worldBodies, tracked, dtSec, substeps)
+		if hasDynamicBodies {
+			dynRestHits = make([]dynRestitutionHit, len(sw.Particles))
+		}
+	}
+
+	var pressGrad []vec3d
+	var pressUsed []int
+	var pressMark []int
+	pressGen := 0
+	if len(sw.Pressures) > 0 {
+		pressGrad = make([]vec3d, len(sw.Particles))
+		pressMark = make([]int, len(sw.Particles))
 	}
 
 	syncRigidAttached := func() {
@@ -1048,6 +1090,27 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			tracked[ti].curPos = tracked[ti].curPos.add(tracked[ti].stepDPos)
 			if tracked[ti].stepDRot.lenSq() > 0 {
 				tracked[ti].curRot = integrateQuatd(tracked[ti].curRot, tracked[ti].stepDRot)
+			}
+		}
+		if hasDynamicBodies {
+			for bi := range dynBodies {
+				db := &dynBodies[bi]
+				if !db.active {
+					continue
+				}
+				if db.trackedIdx >= 0 {
+					tb := &tracked[db.trackedIdx]
+					db.curPos = tb.curPos
+					db.curRot = tb.curRot
+					db.invIWorld = bodyWorldInvInertiaAt(db.body, db.curRot, db.locks)
+				} else {
+					db.curPos = db.curPos.add(db.stepDPos)
+					if db.stepDRot.lenSq() > 0 {
+						db.curRot = integrateQuatd(db.curRot, db.stepDRot)
+						db.invIWorld = bodyWorldInvInertiaAt(db.body, db.curRot, db.locks)
+					}
+				}
+				db.refreshBodyShape(&bodyShapes[bi], &bodyBounds[bi])
 			}
 		}
 
@@ -1092,6 +1155,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		}
 		for i := range sw.Volumes {
 			sw.Volumes[i].lambda = 0
+		}
+		for i := range sw.Pressures {
+			sw.Pressures[i].lambda = 0
 		}
 		for i := range sw.Attachments {
 			sw.Attachments[i].lambda = 0
@@ -1162,6 +1228,17 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 				}
 			}
 
+			// Global closed-mesh volume/pressure constraints.
+			for pi := range sw.Pressures {
+				pressGen++
+				pressUsed = sw.solvePressure3D(&sw.Pressures[pi], pos, invHSq, rigidAttachForParticle, pressGrad, pressUsed, pressMark, pressGen)
+			}
+
+			// Polar shape-matching constraints.
+			for si := range sw.ShapeMatchings {
+				sw.solveShapeMatching3D(&sw.ShapeMatchings[si], pos, invHSq, rigidAttachForParticle)
+			}
+
 			// Compliant rigid attachments.
 			for ai := range sw.Attachments {
 				att := &sw.Attachments[ai]
@@ -1185,13 +1262,16 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			if sw.World != nil {
 				collideRange := func(lo, hi int) {
 					for i := lo; i < hi; i++ {
-						if sw.Particles[i].IsPinned() || rigidAttachForParticle[i] >= 0 {
+						if rigidAttachForParticle[i] >= 0 {
 							continue
 						}
-						sw.resolveParticleCollisions3D(i, pos, prev, h, worldBodies, bodyShapes, bodyBounds, attachedBodyOfParticle[i], &hits[i])
+						if sw.Particles[i].IsPinned() && !hasDynamicBodies {
+							continue
+						}
+						sw.resolveParticleCollisions3D(i, pos, prev, preHitVel[i], h, worldBodies, bodyShapes, bodyBounds, dynBodies, tracked, attachedBodyOfParticle[i], &hits[i], dynRestHits)
 					}
 				}
-				if useColored && workers > 1 {
+				if useColored && workers > 1 && !hasDynamicBodies {
 					runSoftParallel(workers, len(sw.Particles), collideRange)
 				} else {
 					collideRange(0, len(sw.Particles))
@@ -1274,6 +1354,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		}
 		sw.saveBodyHistory(b, toVec3d(b.Pos), toQuatd(b.Rot))
 	}
+	if hasDynamicBodies {
+		applyDynBodyWriteback(sw, dynBodies, dynRestHits, extAccel, h, invDt)
+	}
 }
 
 func (sw *SoftWorld) solveDistance3D(
@@ -1284,7 +1367,7 @@ func (sw *SoftWorld) solveDistance3D(
 	attachToTracked []int,
 	tracked []trackedBody3D,
 ) {
-	if !sw.validParticle(c.A) || !sw.validParticle(c.B) || c.A == c.B {
+	if c.Broken || !sw.validParticle(c.A) || !sw.validParticle(c.B) || c.A == c.B {
 		return
 	}
 	pa := &sw.Particles[c.A]
@@ -1317,6 +1400,17 @@ func (sw *SoftWorld) solveDistance3D(
 
 	d := bPos.sub(aPos)
 	dist := d.len()
+	if c.BreakStretch > 0 {
+		limit := float64(c.BreakStretch)
+		if c.RestLength > 0 {
+			limit = float64(float64(c.RestLength) * float64(c.BreakStretch))
+		}
+		if dist > limit {
+			c.Broken = true
+			c.lambda = 0
+			return
+		}
+	}
 	if dist <= 1e-9 {
 		return
 	}
@@ -1345,16 +1439,22 @@ func (sw *SoftWorld) solveDistance3D(
 		return
 	}
 	dLambda := (-err - float64(alphaTilde*c.lambda)) / denom
+	var newLambda float64
 	if c.MaxOnly {
-		newLambda := c.lambda + dLambda
+		newLambda = c.lambda + dLambda
 		if newLambda > 0 {
 			dLambda = -c.lambda
 			newLambda = 0
 		}
-		c.lambda = newLambda
 	} else {
-		c.lambda += dLambda
+		newLambda = c.lambda + dLambda
 	}
+	if c.MaxForce > 0 && float64(math.Abs(newLambda)*invHSq) > float64(c.MaxForce) {
+		c.Broken = true
+		c.lambda = 0
+		return
+	}
+	c.lambda = newLambda
 
 	if attA >= 0 {
 		tb := &tracked[attachToTracked[attA]]
@@ -1558,21 +1658,27 @@ func (sw *SoftWorld) solveCompliantAttachment3D(att *RigidAttachment, tb *tracke
 func (sw *SoftWorld) resolveParticleCollisions3D(
 	i int,
 	pos, prev []vec3d,
+	preVel vec3d,
 	h float64,
 	worldBodies []*Body,
 	bodyShapes []Shape,
 	bodyBounds []Box,
+	dynBodies []dynCollisionBody,
+	tracked []trackedBody3D,
 	skipBody *Body,
 	hitOut *collisionHit3D,
+	dynRestHits []dynRestitutionHit,
 ) {
 	p := &sw.Particles[i]
+	pPinned := p.IsPinned()
+	wP := p.effectiveInvMass()
 	r := p.Radius
 	if r < 1e-4 {
 		r = 1e-4
 	}
 
 	applySurface := func(n vec3d, depth, surfaceFriction, surfaceRest float64, surfVel Vec3) {
-		if depth <= 0 {
+		if depth <= 0 || pPinned {
 			return
 		}
 		pos[i] = pos[i].add(n.scale(depth))
@@ -1604,6 +1710,87 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 		}
 	}
 
+	applyDynamicBody := func(bi int, c Contact, surfaceFriction, surfaceRest float64, surfVel Vec3) {
+		depth := float64(c.Depth)
+		if depth <= 0 || math.IsNaN(depth) || math.IsInf(depth, 0) {
+			return
+		}
+		n := toVec3d(c.Normal)
+		if !isFiniteVec3d(n) || n.lenSq() <= 1e-12 {
+			return
+		}
+		db := &dynBodies[bi]
+		contactPt := toVec3d(c.Point)
+		lever := contactPt.sub(db.worldCOM())
+		wB := db.generalizedInvMass(lever, n)
+		wSum := wP + wB
+		if wSum <= 1e-12 {
+			return
+		}
+
+		dpN := depth / wSum
+		if wP > 0 {
+			pos[i] = pos[i].add(n.scale(dpN * wP))
+		}
+		movedBody := false
+		if wB > 0 {
+			movedBody = db.applyPosImpulse(n.scale(-dpN), lever, tracked)
+		}
+
+		mu := math.Sqrt(max(0, float64(p.Friction)) * max(0, surfaceFriction))
+		if mu > 0 {
+			dispP := pos[i].sub(prev[i])
+			dispB := db.stepDPos.add(db.stepDRot.cross(lever))
+			if surfVel != (Vec3{}) {
+				dispB = dispB.add(toVec3d(surfVel).scale(h))
+			}
+			relDisp := dispP.sub(dispB)
+			vn := relDisp.dot(n)
+			tang := relDisp.sub(n.scale(vn))
+			tLen := tang.len()
+			if tLen > 1e-12 {
+				tDir := tang.scale(1.0 / tLen)
+				wTB := db.generalizedInvMass(lever, tDir)
+				wTSum := wP + wTB
+				if wTSum > 1e-12 {
+					dpT := min(tLen/wTSum, float64(mu*dpN))
+					if wP > 0 {
+						pos[i] = pos[i].sub(tDir.scale(dpT * wP))
+					}
+					if wTB > 0 {
+						if db.applyPosImpulse(tDir.scale(dpT), lever, tracked) {
+							movedBody = true
+						}
+					}
+				}
+			}
+		}
+		if movedBody {
+			db.refreshBodyShape(&bodyShapes[bi], &bodyBounds[bi])
+		}
+
+		rest := max(float64(p.Restitution), surfaceRest)
+		if rest > 0 && i < len(dynRestHits) {
+			bVelPt := db.initVel.add(db.initAngVel.cross(lever))
+			preRelVN := preVel.sub(bVelPt).dot(n)
+			if preRelVN < 0 {
+				rh := &dynRestHits[i]
+				score := float64(rest * (-preRelVN))
+				curScore := float64(rh.rest * (-rh.preRelVN))
+				if !rh.hit || score > curScore {
+					*rh = dynRestitutionHit{
+						hit:       true,
+						bodyIdx:   bi,
+						normal:    n,
+						contactPt: contactPt,
+						preRelVN:  preRelVN,
+						rest:      rest,
+					}
+				}
+			}
+		}
+	}
+
 	makeParticleShape := func() (Shape, Box) {
 		sp := Sphere{Center: pos[i].toVec3(), Radius: r}
 		s := SphereShape(sp)
@@ -1614,6 +1801,10 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 	pShape, pBounds := makeParticleShape()
 	for bi, b := range worldBodies {
 		if b == nil || b == skipBody || b.IsTrigger {
+			continue
+		}
+		isDyn := bi < len(dynBodies) && dynBodies[bi].active
+		if pPinned && !isDyn {
 			continue
 		}
 		if !aabbOverlap(pBounds, bodyBounds[bi]) {
@@ -1639,7 +1830,11 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 						sv = bodySurfacePointVel(b, c.Point.Sub(b.WorldCenterOfMass()))
 					}
 					childFriction, childRestitution := b.childSurface(ci)
-					applySurface(toVec3d(c.Normal), float64(c.Depth), float64(childFriction), float64(childRestitution), sv)
+					if isDyn {
+						applyDynamicBody(bi, c, float64(childFriction), float64(childRestitution), sv)
+					} else {
+						applySurface(toVec3d(c.Normal), float64(c.Depth), float64(childFriction), float64(childRestitution), sv)
+					}
 					pShape, pBounds = makeParticleShape()
 				}
 			}
@@ -1653,9 +1848,17 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 			if b.SurfaceVel != (Vec3{}) || b.SurfaceAngularVel != (Vec3{}) {
 				sv = bodySurfacePointVel(b, c.Point.Sub(b.WorldCenterOfMass()))
 			}
-			applySurface(toVec3d(c.Normal), float64(c.Depth), float64(b.effectiveFriction()), float64(b.effectiveRestitution()), sv)
+			if isDyn {
+				applyDynamicBody(bi, c, float64(b.effectiveFriction()), float64(b.effectiveRestitution()), sv)
+			} else {
+				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(b.effectiveFriction()), float64(b.effectiveRestitution()), sv)
+			}
 			pShape, pBounds = makeParticleShape()
 		}
+	}
+
+	if pPinned {
+		return
 	}
 
 	// 2. Static triangle meshes in World.

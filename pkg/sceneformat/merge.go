@@ -1661,6 +1661,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		FogVolume:        m.mergeFogVolume(st, ctx, fn("fogVolume"), b.FogVolume, o.FogVolume, t.FogVolume),
 		SmokeDomain:      m.mergeSmokeDomain(st, ctx, fn("smokeDomain"), b.SmokeDomain, o.SmokeDomain, t.SmokeDomain),
 		LiquidDomain:     m.mergeLiquidDomain(st, ctx, fn("liquidDomain"), b.LiquidDomain, o.LiquidDomain, t.LiquidDomain),
+		SoftBody3D:       m.mergeSoftBody3D(st, ctx, fn("softBody3d"), b.SoftBody3D, o.SoftBody3D, t.SoftBody3D),
 		CSG:              mergeScene3DPtr(m, st, ctx, fn("csg"), b.CSG, o.CSG, t.CSG),
 		Skin:             mergeScene3DPtr(m, st, ctx, fn("skin"), b.Skin, o.Skin, t.Skin),
 		Sound:            mergeScene3DPtr(m, st, ctx, fn("sound"), b.Sound, o.Sound, t.Sound),
@@ -2642,6 +2643,70 @@ func (m *sceneMerger) mergeLiquidDomain(st *sideTracker, ctx conflictCtx, prefix
 	}
 }
 
+func (m *sceneMerger) mergeSoftBody3D(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *SoftBody3DDoc) *SoftBody3DDoc {
+	if softBody3DEqual(ours, theirs) {
+		if !softBody3DEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if softBody3DEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if softBody3DEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &SoftBody3DDoc{}
+	}
+	return &SoftBody3DDoc{
+		Mode:               mergeScalar(m, st, ctx, prefix+".mode", b.Mode, ours.Mode, theirs.Mode),
+		Mass:               mergePtr(m, st, ctx, prefix+".mass", b.Mass, ours.Mass, theirs.Mass),
+		ParticleRadius:     mergeScalar(m, st, ctx, prefix+".particleRadius", b.ParticleRadius, ours.ParticleRadius, theirs.ParticleRadius),
+		Pressure:           mergePtr(m, st, ctx, prefix+".pressure", b.Pressure, ours.Pressure, theirs.Pressure),
+		PressureCompliance: mergeScalar(m, st, ctx, prefix+".pressureCompliance", b.PressureCompliance, ours.PressureCompliance, theirs.PressureCompliance),
+		Stiffness:          mergePtr(m, st, ctx, prefix+".stiffness", b.Stiffness, ours.Stiffness, theirs.Stiffness),
+		ShapeCompliance:    mergeScalar(m, st, ctx, prefix+".shapeCompliance", b.ShapeCompliance, ours.ShapeCompliance, theirs.ShapeCompliance),
+		StretchCompliance:  mergeScalar(m, st, ctx, prefix+".stretchCompliance", b.StretchCompliance, ours.StretchCompliance, theirs.StretchCompliance),
+		VolumeCompliance:   mergeScalar(m, st, ctx, prefix+".volumeCompliance", b.VolumeCompliance, ours.VolumeCompliance, theirs.VolumeCompliance),
+		BendCompliance:     mergePtr(m, st, ctx, prefix+".bendCompliance", b.BendCompliance, ours.BendCompliance, theirs.BendCompliance),
+		DisableBending:     mergeScalar(m, st, ctx, prefix+".disableBending", b.DisableBending, ours.DisableBending, theirs.DisableBending),
+		BreakStretch:       mergeScalar(m, st, ctx, prefix+".breakStretch", b.BreakStretch, ours.BreakStretch, theirs.BreakStretch),
+		MaxForce:           mergeScalar(m, st, ctx, prefix+".maxForce", b.MaxForce, ours.MaxForce, theirs.MaxForce),
+		Friction:           mergePtr(m, st, ctx, prefix+".friction", b.Friction, ours.Friction, theirs.Friction),
+		Restitution:        mergeScalar(m, st, ctx, prefix+".restitution", b.Restitution, ours.Restitution, theirs.Restitution),
+		SelfContact:        mergeScalar(m, st, ctx, prefix+".selfContact", b.SelfContact, ours.SelfContact, theirs.SelfContact),
+		MeshSelfContact:    mergeScalar(m, st, ctx, prefix+".meshSelfContact", b.MeshSelfContact, ours.MeshSelfContact, theirs.MeshSelfContact),
+		Cols:               mergeScalar(m, st, ctx, prefix+".cols", b.Cols, ours.Cols, theirs.Cols),
+		Rows:               mergeScalar(m, st, ctx, prefix+".rows", b.Rows, ours.Rows, theirs.Rows),
+		Pins:               m.mergeStringSlice(st, ctx, prefix+".pins", b.Pins, ours.Pins, theirs.Pins),
+		Substeps:           mergeScalar(m, st, ctx, prefix+".substeps", b.Substeps, ours.Substeps, theirs.Substeps),
+		Iterations:         mergeScalar(m, st, ctx, prefix+".iterations", b.Iterations, ours.Iterations, theirs.Iterations),
+	}
+}
+
 func (m *sceneMerger) mergeLiquidBoundaries(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *LiquidBoundariesDoc) *LiquidBoundariesDoc {
 	if liquidBoundariesEqual(ours, theirs) {
 		if !liquidBoundariesEqual(ours, base) {
@@ -3495,6 +3560,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		FogVolume:        m.mergeFogVolume(st, ctx, "fogVolume", b.FogVolume, o.FogVolume, t.FogVolume),
 		SmokeDomain:      m.mergeSmokeDomain(st, ctx, "smokeDomain", b.SmokeDomain, o.SmokeDomain, t.SmokeDomain),
 		LiquidDomain:     m.mergeLiquidDomain(st, ctx, "liquidDomain", b.LiquidDomain, o.LiquidDomain, t.LiquidDomain),
+		SoftBody3D:       m.mergeSoftBody3D(st, ctx, "softBody3d", b.SoftBody3D, o.SoftBody3D, t.SoftBody3D),
 		CSG:              mergeScene3DPtr(m, st, ctx, "csg", b.CSG, o.CSG, t.CSG),
 		Skin:             mergeScene3DPtr(m, st, ctx, "skin", b.Skin, o.Skin, t.Skin),
 		Sound:            mergeScene3DPtr(m, st, ctx, "sound", b.Sound, o.Sound, t.Sound),
@@ -4223,6 +4289,34 @@ func liquidDomainEqual(a, b *LiquidDomainDoc) bool {
 		slices.Equal(a.Obstacles, b.Obstacles)
 }
 
+func softBody3DEqual(a, b *SoftBody3DDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Mode == b.Mode &&
+		ptrEqual(a.Mass, b.Mass) &&
+		a.ParticleRadius == b.ParticleRadius &&
+		ptrEqual(a.Pressure, b.Pressure) &&
+		a.PressureCompliance == b.PressureCompliance &&
+		ptrEqual(a.Stiffness, b.Stiffness) &&
+		a.ShapeCompliance == b.ShapeCompliance &&
+		a.StretchCompliance == b.StretchCompliance &&
+		a.VolumeCompliance == b.VolumeCompliance &&
+		ptrEqual(a.BendCompliance, b.BendCompliance) &&
+		a.DisableBending == b.DisableBending &&
+		a.BreakStretch == b.BreakStretch &&
+		a.MaxForce == b.MaxForce &&
+		ptrEqual(a.Friction, b.Friction) &&
+		a.Restitution == b.Restitution &&
+		a.SelfContact == b.SelfContact &&
+		a.MeshSelfContact == b.MeshSelfContact &&
+		a.Cols == b.Cols &&
+		a.Rows == b.Rows &&
+		slices.Equal(a.Pins, b.Pins) &&
+		a.Substeps == b.Substeps &&
+		a.Iterations == b.Iterations
+}
+
 func tilemapEqual(a, b *TilemapDoc) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -4383,6 +4477,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		fogVolumeEqual(a.FogVolume, b.FogVolume) &&
 		smokeDomainEqual(a.SmokeDomain, b.SmokeDomain) &&
 		liquidDomainEqual(a.LiquidDomain, b.LiquidDomain) &&
+		softBody3DEqual(a.SoftBody3D, b.SoftBody3D) &&
 		reflect.DeepEqual(a.CSG, b.CSG) &&
 		reflect.DeepEqual(a.Skin, b.Skin) &&
 		reflect.DeepEqual(a.Sound, b.Sound) &&
@@ -4469,6 +4564,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		fogVolumeEqual(a.FogVolume, b.FogVolume) &&
 		smokeDomainEqual(a.SmokeDomain, b.SmokeDomain) &&
 		liquidDomainEqual(a.LiquidDomain, b.LiquidDomain) &&
+		softBody3DEqual(a.SoftBody3D, b.SoftBody3D) &&
 		reflect.DeepEqual(a.CSG, b.CSG) &&
 		reflect.DeepEqual(a.Skin, b.Skin) &&
 		reflect.DeepEqual(a.Sound, b.Sound) &&
@@ -4682,6 +4778,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		FogVolume:        o.FogVolume.Clone(),
 		SmokeDomain:      o.SmokeDomain.Clone(),
 		LiquidDomain:     o.LiquidDomain.Clone(),
+		SoftBody3D:       o.SoftBody3D.Clone(),
 		CSG:              cloneScene3D(o.CSG),
 		Skin:             o.Skin.Clone(),
 		Sound:            o.Sound.Clone(),
@@ -4779,6 +4876,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.FogVolume = o.FogVolume.Clone()
 	cp.SmokeDomain = o.SmokeDomain.Clone()
 	cp.LiquidDomain = o.LiquidDomain.Clone()
+	cp.SoftBody3D = o.SoftBody3D.Clone()
 	cp.CSG = cloneScene3D(o.CSG)
 	cp.Skin = o.Skin.Clone()
 	cp.Sound = o.Sound.Clone()
