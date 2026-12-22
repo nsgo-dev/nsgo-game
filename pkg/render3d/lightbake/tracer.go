@@ -28,6 +28,9 @@ type Material struct {
 	// Specular scales and tints the dielectric reflection IOR gives, as KHR_materials_specular does, and the diffuse and transmitted light keeps what the reflection no longer takes; the zero value leaves both as they are. SpecularTexture is an optional linear image whose alpha multiplies Specular.Factor, and SpecularColorTexture an optional sRGB image whose RGB multiplies Specular.Color, as glTF's specularTexture and specularColorTexture; they need Specular.Enabled. Metals ignore all three. RenderCamera only.
 	Specular                              MaterialSpecular
 	SpecularTexture, SpecularColorTexture image.Image
+	// Iridescence lays a thin film over the base, as KHR_materials_iridescence does, whose interference colors the reflection by angle and thickness; what it reflects in its strongest channel is missing from the diffuse and transmitted light. A clearcoat lies over the film. IridescenceTexture is an optional linear image whose red multiplies Iridescence.Factor, and IridescenceThicknessTexture an optional linear image whose green picks the thickness from Iridescence.ThicknessMinimum at 0 to ThicknessMaximum at 1, as glTF's iridescenceTexture and iridescenceThicknessTexture. RenderCamera only.
+	Iridescence                                     MaterialIridescence
+	IridescenceTexture, IridescenceThicknessTexture image.Image
 	// AttenuationDistance is the world-space distance over which light traveling inside a transmissive solid attenuates to AttenuationColor by Beer-Lambert absorption; 0 disables volume absorption. RenderCamera only.
 	AttenuationDistance float32
 	// AttenuationColor is the linear RGB transmittance reached at AttenuationDistance (channels in (0, 1]); a zero vector disables volume absorption. RenderCamera only.
@@ -106,6 +109,7 @@ type TextureSamplers struct {
 	BaseColor, MetallicRoughness, Normal, Emissive, Occlusion, Transmission *render3d.SamplerOptions
 	SheenColor, SheenRoughness, Subsurface, SubsurfaceColor, Thickness      *render3d.SamplerOptions
 	Specular, SpecularColor                                                 *render3d.SamplerOptions
+	Iridescence, IridescenceThickness                                       *render3d.SamplerOptions
 }
 
 var (
