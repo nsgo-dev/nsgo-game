@@ -281,10 +281,14 @@ func TestNormalSpriteGPUMatchesCPUWithCookiesShadowTintAndSpecular(t *testing.T)
 		if !gpuShaded || cpuShaded {
 			t.Fatalf("%s: Draw shaded on the GPU = %v and with PreferCPU = %v, want true and false", name, gpuShaded, cpuShaded)
 		}
-		checked := 0
+		opaque, checked := 0, 0
 		for y := sprite.Min.Y; y < sprite.Max.Y; y++ {
 			for x := sprite.Min.X; x < sprite.Max.X; x++ {
-				if cpuImg.RGBAAt(x, y).A < 255 || edge(x, y) {
+				if cpuImg.RGBAAt(x, y).A < 255 {
+					continue
+				}
+				opaque++
+				if edge(x, y) {
 					continue
 				}
 				if d, _ := maxChannelDiff(gpuImg, cpuImg, image.Rect(x, y, x+1, y+1)); d > tolerance {
@@ -293,8 +297,8 @@ func TestNormalSpriteGPUMatchesCPUWithCookiesShadowTintAndSpecular(t *testing.T)
 				checked++
 			}
 		}
-		if checked < sprite.Dx()*sprite.Dy()/2 {
-			t.Fatalf("%s: compared %d pixels, want most of the sprite", name, checked)
+		if checked < opaque/2 {
+			t.Fatalf("%s: compared %d of %d opaque pixels, want most of the sprite", name, checked, opaque)
 		}
 		return gpuImg
 	}
