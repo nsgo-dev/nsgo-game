@@ -313,6 +313,10 @@ A polygon's `points` must form a simple outline: at least three finite points (c
 
 `FoliageField.CollectVisible` and `GridMap.BuildInstances` return grouped transforms. Pass each group to a `render3d.InstanceBuffer` and draw the matching `GPUMesh` once. Foliage's `Fade` belongs in the instance custom `vec4`, so a material can fade distant copies without a per-object uniform update.
 
+### Distant octahedral impostor tier
+
+Configure `ImpostorEnabled`, `ImpostorStartDistance`, `ImpostorMaxDistance`, `ImpostorCrossFadeWidth`, and `ImpostorFadeStartRatio` on `FoliageLayer` and call `FoliageField.CollectVisibleTiers` to split visible foliage into near full-3D `FoliageInstance` transforms and distant `FoliageImpostorInstance` records in a single allocation-free chunk traversal. Across the cross-fade band, full-3D instances fade out while matching impostor instances fade in with `CrossFadeIn: true` for hole-free complementary Bayer dithering (`scenemodel.TerrainFoliage.BakeImpostor` and `scenemodel.Renderer` render the distant tier in one instanced draw call per foliage layer).
+
 ### Hand-placed foliage instances
 
 A foliage layer may include `instances`, each with `position: [x, z]`, optional `yaw` and `scale`. `FoliageLayer.ExplicitInstances` resolves those landmarks against the terrain height independently of the procedural seed, so changing density or seed does not move a placed tree. `position` is world X and Z, `yaw` is in radians about +Y, and `scale` defaults to 1; a non-finite value or a negative scale fails validation. `Scatter` and `FoliageField`'s culling do not include these instances yet, so a game draws the `ExplicitInstances` result itself.

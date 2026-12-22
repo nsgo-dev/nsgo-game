@@ -313,6 +313,10 @@ CSG 根对象（不在组合节点内的组合节点或形状）可以设置 `su
 
 `FoliageField.CollectVisible` 和 `GridMap.BuildInstances` 返回分组变换。将每组数据写入 `render3d.InstanceBuffer`，再为对应的 `GPUMesh` 绘制一次。植被的 `Fade` 可写入实例自定义 `vec4`，材质无需逐对象更新 uniform 就能淡出远处实例。
 
+### 远景八面体替身层级
+
+在 `FoliageLayer` 上配置 `ImpostorEnabled`、`ImpostorStartDistance`、`ImpostorMaxDistance`、`ImpostorCrossFadeWidth` 与 `ImpostorFadeStartRatio`，并调用 `FoliageField.CollectVisibleTiers`，即可在单次零分配分块遍历中将可见植被拆分为近景全三维 `FoliageInstance` 与远景 `FoliageImpostorInstance`。在交叉淡入淡出区间内，全三维实例平滑淡出，同时对应替身实例以 `CrossFadeIn: true` 互补淡入以配合无孔洞 Bayer 抖动过渡（`scenemodel.TerrainFoliage.BakeImpostor` 与 `scenemodel.Renderer` 会为每个植被层以单次实例化绘制渲染远景替身）。
+
 ### 手工放置的植被实例
 
 植被层可以包含 `instances`，每项写入 `position: [x, z]`，以及可选的 `yaw` 和 `scale`。`FoliageLayer.ExplicitInstances` 根据地形高度解析这些标志性实例，与程序化种子的散布相互独立，因此调整密度或种子不会移动手工放置的树。`position` 是世界坐标的 X 和 Z，`yaw` 是绕 +Y 的弧度，`scale` 默认为 1；非有限值或负的缩放会导致校验失败。`Scatter` 与 `FoliageField` 的剔除目前不包含这些实例，游戏需要自己绘制 `ExplicitInstances` 的结果。

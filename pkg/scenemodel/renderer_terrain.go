@@ -429,8 +429,9 @@ type gpuFoliagePart struct {
 }
 
 type gpuTerrainFoliage struct {
-	src   *TerrainFoliage
-	parts []gpuFoliagePart
+	src      *TerrainFoliage
+	parts    []gpuFoliagePart
+	impostor gpuFoliageImpostor
 }
 
 type gpuTerrain struct {
@@ -443,6 +444,7 @@ type gpuTerrain struct {
 	chunks        map[world3d.ChunkCoord]gpuTerrainChunk
 	visibleChunks []*render3d.GPUMesh
 	foliage       []gpuTerrainFoliage
+	impostor      gpuTerrainImpostorState
 	// idBuf and idGroup hold the terrain's objectIDHash at terrainObjectIDGroup, made with the ShadingObjectID terrain pipeline.
 	idBuf   *gpu.Buffer
 	idGroup *gpu.BindGroup
@@ -1003,10 +1005,12 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 	}
 	for ti := range r.terrains {
 		gt := &r.terrains[ti]
+		r.beginTerrainImpostorFrame(gt)
 		t := gt.src
 		gt.visibleChunks = gt.visibleChunks[:0]
 		clearFoliage := func() {
 			for fi := range gt.foliage {
+				gt.foliage[fi].impostor.instances = gt.foliage[fi].impostor.instances[:0]
 				for pi := range gt.foliage[fi].parts {
 					p := &gt.foliage[fi].parts[pi]
 					p.count = 0
@@ -1143,6 +1147,7 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 		shadowsActive := r.shading == ShadingLit && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive)
 		for fi := range gt.foliage {
 			gf := &gt.foliage[fi]
+			gf.impostor.instances = gf.impostor.instances[:0]
 			if gf.src == nil || gf.src.Field == nil {
 				for pi := range gf.parts {
 					p := &gf.parts[pi]
@@ -1157,7 +1162,19 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 			if q == (world3d.QualityProfile{}) {
 				q = world3d.DefaultQualityProfile(world3d.QualityHigh)
 			}
-			r.foliageScratch = gf.src.Field.CollectVisible(localCamPos, localFrustum, q, r.foliageScratch[:0])
+			useImpostor := gf.src.ImpostorAtlas != nil && gf.src.Field.Layer.HasImpostor() && (r.shading == ShadingLit || r.shading == ShadingUnlit)
+			if useImpostor {
+				r.foliageScratch, gf.impostor.scratch = gf.src.Field.CollectVisibleTiers(localCamPos, localFrustum, q, r.foliageScratch[:0], gf.impostor.scratch[:0])
+				if len(gf.impostor.scratch) > 0 {
+					if _, err := r.syncFoliageImpostorAtlas(gt, gf, ti, fi); err != nil {
+						return fmt.Errorf("scenemodel: terrain %q foliage %q impostor: %w", t.Object, gf.src.Name, err)
+					}
+					gf.impostor.instances = BuildImpostorInstancesFromFoliage(worldMat, gf.impostor.scratch, gf.impostor.instances[:0])
+					gf.impostor.drawParams = r.impostorDrawParamsFor(cam)
+				}
+			} else {
+				r.foliageScratch = gf.src.Field.CollectVisible(localCamPos, localFrustum, q, r.foliageScratch[:0])
+			}
 			if len(gf.src.Field.Layer.Instances) > 0 {
 				r.foliageScratch = append(r.foliageScratch, gf.src.Field.Layer.ExplicitInstances(t.Heightmap)...)
 			}
@@ -1293,6 +1310,7 @@ func (r *Renderer) drawTerrainsOpaque(pass *gpu.RenderPass) {
 		}
 	}
 	r.drawFoliage(pass, false)
+	r.drawTerrainImpostors(pass)
 }
 
 func (r *Renderer) drawFoliage(pass *gpu.RenderPass, transparent bool) {
@@ -1407,6 +1425,7 @@ func (r *Renderer) closeTerrains() error {
 				}
 			}
 		}
+		err = errors.Join(err, r.closeTerrainImpostors(gt))
 	}
 	for i, p := range r.terrainPipes {
 		if p != nil {
