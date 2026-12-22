@@ -367,6 +367,8 @@ type Scene struct {
 	Sky    Sky
 	// furs are the furs RenderCamera traces as curves (see CameraRenderOptions.Hair).
 	furs []strandCurves
+	// volumes are the fog volumes and smoke domains RenderCamera traces light through (see CameraRenderOptions.Volumes).
+	volumes []render3d.FogVolume
 }
 
 // AtlasData holds the baked floating-point irradiance and optional L1 SH direction buffers for one atlas.
@@ -1073,6 +1075,8 @@ type rayTracer struct {
 	hasViewMatrix bool
 	// guide is what RenderCamera learned with PathGuiding, nil without it, and the state of the path this copy of the tracer traces; see recording.
 	guide *pathGuide
+	// media holds the volumes light is traced through, nil without any or when CameraRenderOptions.Volumes is nil.
+	media *mediaSet
 }
 
 const (

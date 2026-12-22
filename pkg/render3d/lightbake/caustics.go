@@ -78,8 +78,9 @@ func (o CausticsOptions) normalized() (CausticsOptions, error) {
 // and whether any light passes through. When TransmissiveShadows is disabled or the scene
 // has no transmissive surfaces, it delegates directly to binary occlusion. light is the index of the
 // light the ray leads to, whose shadow mask picks the blockers, or -1 for an emissive surface; a light
-// with a mask that leaves some mesh out is traced on the CPU even when query runs on a GPU.
-func (rt *rayTracer) shadowVisibility(query *rayQuery, r Ray, tMin, tMax float32, punctual bool, light int) (math3d.Vec3, bool) {
+// with a mask that leaves some mesh out is traced on the CPU even when query runs on a GPU. The volumes
+// r crosses attenuate either result, which draws random numbers from rng.
+func (rt *rayTracer) shadowVisibility(query *rayQuery, r Ray, tMin, tMax float32, punctual bool, light int, rng *texelRNG) (math3d.Vec3, bool) {
 	if !rt.transmissiveShadows || !rt.hasTransmissive {
 		if rt.links.blockers(light) != 0 {
 			if rt.lightOccluded(light, r, tMin, tMax) {
@@ -88,9 +89,10 @@ func (rt *rayTracer) shadowVisibility(query *rayQuery, r Ray, tMin, tMax float32
 		} else if query.occluded(rt.bvh, r, tMin, tMax) {
 			return math3d.Vec3{}, false
 		}
-		return math3d.Vec3One(), true
+		tr := rt.throughMedia(math3d.Vec3One(), r, tMax, rng)
+		return tr, tr.X > 0
 	}
-	tr := rt.shadowTransmittance(r, tMin, tMax, punctual && rt.causticMap != nil, light)
+	tr := rt.throughMedia(rt.shadowTransmittance(r, tMin, tMax, punctual && rt.causticMap != nil, light), r, tMax, rng)
 	if query.overBudget(r, tMin, tMax) {
 		return math3d.Vec3{}, false
 	}
@@ -818,6 +820,11 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	// straight and glass follow a photon that has only refracted, and the layers it refracted through, to drop it where shadow rays or photons that ignore that glass already carry its light.
 	straight, glass := true, uint32(0)
 	var wave wavelength
+	if l.Kind == LightDirectional {
+		// The photon starts close to its target, but its light has come all the way from the sun.
+		flux = rt.throughMedia(flux, Ray{Origin: r.Origin, Dir: r.Dir.Scale(-1)}, float32(math.Inf(1)), rng)
+	}
+	flux = rt.throughMedia(flux, r, hit.T, rng)
 
 	for {
 		tri := &rt.tris[hit.TriIdx]
@@ -1084,6 +1091,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 		}
 		hit = nextHit
 		pathDist += hit.T
+		flux = rt.throughMedia(flux, r, hit.T, rng)
 	}
 }
 

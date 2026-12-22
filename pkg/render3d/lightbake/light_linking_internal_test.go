@@ -473,7 +473,7 @@ func TestExhaustedEmittersHonourLightMask(t *testing.T) {
 				rt.links = newLightLinks(&s)
 				link := linkPath{links: rt.links, layer: rt.links.layer(0), out: math3d.Vec3{Z: 1}}
 				link.leave(r.Dir, 0.3, false)
-				area, _ := rt.exhaustedEmitters(r, 0.3, nil, &link, nil)
+				area, _ := rt.exhaustedEmitters(r, 0.3, nil, &link, nil, nil)
 				return area
 			}
 			if lit, unlit := gather(2), gather(1); !(luminance(lit) > 0) || unlit != (math3d.Vec3{}) {

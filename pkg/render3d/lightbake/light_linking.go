@@ -246,13 +246,12 @@ func (p *linkPath) excludes(i int, l *StaticLight) bool {
 	return p.past && p.links.carries(i, p.glass, p.source) || p.straight && l.isSphere() && p.links.illuminates(i, p.source)
 }
 
-// lightsPast returns the radiance of the lights with blockers that ray r reaches, seen past the meshes that do not block them, as light sampling sees them: weighing r against it by the power heuristic with bsdfPdf, the density r was sampled with, stays unbiased only if both agree on what is visible. A refracted ray, which light sampling has no counterpart for, sees the scene as it is instead (see skips), or each sheet of glass it crosses would show it the same light again.
-func (rt *rayTracer) lightsPast(r Ray, bsdfPdf float32, p *linkPath, lightCtx *lightTreeContext) math3d.Vec3 {
+// lightsPast returns the radiance of the lights with blockers that ray r reaches before far, seen past the meshes that do not block them, as light sampling sees them: weighing r against it by the power heuristic with bsdfPdf, the density r was sampled with, stays unbiased only if both agree on what is visible. A refracted ray, which light sampling has no counterpart for, sees the scene as it is instead (see skips), or each sheet of glass it crosses would show it the same light again.
+func (rt *rayTracer) lightsPast(r Ray, far, bsdfPdf float32, p *linkPath, lightCtx *lightTreeContext) math3d.Vec3 {
 	var out math3d.Vec3
 	if !rt.links.masksShadows() || p.refracted || !p.past {
 		return out
 	}
-	inf := float32(math.Inf(1))
 	for i := range rt.lights {
 		l := &rt.lights[i]
 		if rt.links.blockers(i) == 0 || !l.hasExtent() || !rt.links.illuminates(i, p.layer) {
@@ -261,7 +260,7 @@ func (rt *rayTracer) lightsPast(r Ray, bsdfPdf float32, p *linkPath, lightCtx *l
 		var c math3d.Vec3
 		var t float32
 		if l.isSphere() {
-			c = rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf, lightCtx)
+			c = rt.sphereLightAlong(i, r, shadowTMin, far, bsdfPdf, lightCtx)
 			t, _ = l.sphereDistance(r.Origin, r.Dir, false)
 		} else {
 			area := *l
@@ -273,7 +272,7 @@ func (rt *rayTracer) lightsPast(r Ray, bsdfPdf float32, p *linkPath, lightCtx *l
 			if bsdfPdf > 0 {
 				pmf = rt.lightTreePMF(i, lightCtx)
 			}
-			c = area.spreadLightAlong(r, shadowTMin, inf, bsdfPdf, pmf)
+			c = area.spreadLightAlong(r, shadowTMin, far, bsdfPdf, pmf)
 			dir, _ := areaLightAxes(l.Direction, l.Right)
 			t = l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir)
 		}
