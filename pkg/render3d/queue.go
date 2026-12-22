@@ -46,7 +46,8 @@ type DrawItem struct {
 	PipelineID      uint32
 	Blend           BlendMode
 	Shadow          ShadowMode // shadow casting mode; zero value is ShadowOn (#1370)
-	Layer           uint32     // render layer bitmask; zero defaults to scene3d.LayerDefault (#1370)
+	Layer           uint32          // render layer bitmask; zero defaults to scene3d.LayerDefault (#1370)
+	RenderOrder     int             // primary ascending draw-order tier for both opaque and transparent queues (0 by default)
 	Transform       math3d.Mat4
 	WorldBounds     math3d.AABB
 	ExtraCullMargin float32         // expands WorldBounds on all axes for frustum & occlusion culling (#1370)
@@ -72,6 +73,7 @@ type ResolvedDraw struct {
 	Blend      BlendMode
 	Shadow     ShadowMode
 	Layer        uint32  // effective render layer bitmask (never zero)
+	RenderOrder  int     // primary ascending draw-order tier copied from DrawItem.RenderOrder
 	Fade         float32 // screen-door visibility fade factor in (0, 1]; 1 when not fading
 	InvertDither bool    // inverts 4x4 Bayer screen-door test for complementary LOD cross-fading (#4290)
 	LODIndex     int     // selected index into DrawItem.LODs, or -1 if LODs is empty
@@ -86,16 +88,17 @@ type ResolvedDraw struct {
 }
 
 // InstanceBatch groups consecutive opaque/alpha-mask draws sharing an identical
-// (PipelineID, MaterialID, MeshID, Blend) state key so a GPU backend can submit
-// them in a single instanced draw call (#246).
+// (RenderOrder, PipelineID, MaterialID, MeshID, Blend) state key so a GPU
+// backend can submit them in a single instanced draw call (#246).
 type InstanceBatch struct {
-	PipelineID uint32
-	MaterialID uint32
-	MeshID     uint32
-	Blend      BlendMode
-	Transforms []math3d.Mat4
-	Triangles  uint32 // per-instance triangle count
-	Vertices   uint32 // per-instance vertex count
+	RenderOrder int
+	PipelineID  uint32
+	MaterialID  uint32
+	MeshID      uint32
+	Blend       BlendMode
+	Transforms  []math3d.Mat4
+	Triangles   uint32 // per-instance triangle count
+	Vertices    uint32 // per-instance vertex count
 }
 
 // RenderPlan is the deterministic CPU draw plan produced by [Queue.Build].
@@ -139,6 +142,22 @@ type Queue struct {
 	// LayerMask filters submitted items by [DrawItem.Layer] in [Queue.Build]
 	// and [Queue.BuildWithOcclusion]. Zero defaults to all layers ([scene3d.LayerAll]).
 	LayerMask uint32
+	// OpaqueSort optionally replaces the default opaque/alpha-mask draw sort
+	// comparator in [Queue.Build] and [Queue.BuildWithLODViewProj]. Follow
+	// [slices.SortFunc] conventions: return a negative number when a should draw
+	// before b, positive when b should draw before a, and 0 when equal (ties
+	// break stably by submission order). When nil, [DefaultOpaqueSort] ordering
+	// is used (ascending RenderOrder, then PipelineID, MaterialID, MeshID,
+	// Blend, front-to-back SortDepth, and ID).
+	OpaqueSort func(a, b ResolvedDraw) int
+	// TransparentSort optionally replaces the default alpha-blend draw sort
+	// comparator in [Queue.Build] and [Queue.BuildWithLODViewProj]. Follow
+	// [slices.SortFunc] conventions: return a negative number when a should draw
+	// before b, positive when b should draw before a, and 0 when equal (ties
+	// break stably by submission order). When nil, [DefaultTransparentSort]
+	// ordering is used (ascending RenderOrder, then back-to-front SortDepth,
+	// PipelineID, MaterialID, MeshID, and ID).
+	TransparentSort func(a, b ResolvedDraw) int
 	// TextureBytes and BufferBytes are optional resident GPU memory totals
 	// copied into RenderPlan.Stats for budget checking.
 	TextureBytes uint64
@@ -161,9 +180,10 @@ type Queue struct {
 }
 
 type queueSortEntry struct {
-	key uint64
-	sub uint32
-	idx uint32
+	order int
+	key   uint64
+	sub   uint32
+	idx   uint32
 }
 
 func float32SortKeyDesc(f float32) uint32 {
@@ -234,8 +254,9 @@ func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32,
 			PipelineID: item.PipelineID,
 			Blend:      item.Blend,
 			Shadow:     item.Shadow,
-			Layer:      layer,
-			Fade:       1,
+			Layer:       layer,
+			RenderOrder: item.RenderOrder,
+			Fade:        1,
 			LODIndex:   -1,
 			Transform:  item.Transform,
 			Triangles:  item.Triangles,
@@ -453,6 +474,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				Blend:        item.Blend,
 				Shadow:       item.Shadow,
 				Layer:        layer,
+				RenderOrder:  item.RenderOrder,
 				Fade:         dFade,
 				InvertDither: dInvert,
 				LODIndex:     dLODIdx,
@@ -469,17 +491,19 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				idx := uint32(len(q.transparentRaw))
 				q.transparentRaw = append(q.transparentRaw, draw)
 				q.transparentSort = append(q.transparentSort, queueSortEntry{
-					key: uint64(float32SortKeyDesc(draw.SortDepth))<<32 | uint64(draw.PipelineID),
-					sub: draw.MaterialID,
-					idx: idx,
+					order: draw.RenderOrder,
+					key:   uint64(float32SortKeyDesc(draw.SortDepth))<<32 | uint64(draw.PipelineID),
+					sub:   draw.MaterialID,
+					idx:   idx,
 				})
 			} else {
 				idx := uint32(len(q.opaqueRaw))
 				q.opaqueRaw = append(q.opaqueRaw, draw)
 				q.opaqueSort = append(q.opaqueSort, queueSortEntry{
-					key: uint64(draw.PipelineID)<<32 | uint64(draw.MaterialID),
-					sub: draw.MeshID,
-					idx: idx,
+					order: draw.RenderOrder,
+					key:   uint64(draw.PipelineID)<<32 | uint64(draw.MaterialID),
+					sub:   draw.MeshID,
+					idx:   idx,
 				})
 			}
 		}
@@ -509,58 +533,88 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		}
 	}
 
-	// Sort compact 16-byte (key, sub, idx) entries instead of swapping 128-byte ResolvedDraw structs directly.
+	// Sort compact (order, key, sub, idx) entries instead of swapping 128-byte ResolvedDraw structs directly.
 	// Final tie-break on submission index preserves stable ordering (#546).
 	opaqueRaw := q.opaqueRaw
-	slices.SortFunc(q.opaqueSort, func(a, b queueSortEntry) int {
-		if a.key != b.key {
-			if a.key < b.key {
-				return -1
+	if opaqueCmp := q.OpaqueSort; opaqueCmp != nil {
+		slices.SortFunc(q.opaqueSort, func(a, b queueSortEntry) int {
+			if c := opaqueCmp(opaqueRaw[a.idx], opaqueRaw[b.idx]); c != 0 {
+				return c
 			}
-			return 1
-		}
-		if a.sub != b.sub {
-			if a.sub < b.sub {
-				return -1
+			return cmp.Compare(a.idx, b.idx)
+		})
+	} else {
+		slices.SortFunc(q.opaqueSort, func(a, b queueSortEntry) int {
+			if a.order != b.order {
+				if a.order < b.order {
+					return -1
+				}
+				return 1
 			}
-			return 1
-		}
-		da, db := &opaqueRaw[a.idx], &opaqueRaw[b.idx]
-		if c := cmp.Compare(da.Blend, db.Blend); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(da.SortDepth, db.SortDepth); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(da.ID, db.ID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.idx, b.idx)
-	})
+			if a.key != b.key {
+				if a.key < b.key {
+					return -1
+				}
+				return 1
+			}
+			if a.sub != b.sub {
+				if a.sub < b.sub {
+					return -1
+				}
+				return 1
+			}
+			da, db := &opaqueRaw[a.idx], &opaqueRaw[b.idx]
+			if c := cmp.Compare(da.Blend, db.Blend); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(da.SortDepth, db.SortDepth); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(da.ID, db.ID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.idx, b.idx)
+		})
+	}
 
 	transparentRaw := q.transparentRaw
-	slices.SortFunc(q.transparentSort, func(a, b queueSortEntry) int {
-		if a.key != b.key {
-			if a.key < b.key {
-				return -1
+	if transCmp := q.TransparentSort; transCmp != nil {
+		slices.SortFunc(q.transparentSort, func(a, b queueSortEntry) int {
+			if c := transCmp(transparentRaw[a.idx], transparentRaw[b.idx]); c != 0 {
+				return c
 			}
-			return 1
-		}
-		if a.sub != b.sub {
-			if a.sub < b.sub {
-				return -1
+			return cmp.Compare(a.idx, b.idx)
+		})
+	} else {
+		slices.SortFunc(q.transparentSort, func(a, b queueSortEntry) int {
+			if a.order != b.order {
+				if a.order < b.order {
+					return -1
+				}
+				return 1
 			}
-			return 1
-		}
-		da, db := &transparentRaw[a.idx], &transparentRaw[b.idx]
-		if c := cmp.Compare(da.MeshID, db.MeshID); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(da.ID, db.ID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.idx, b.idx)
-	})
+			if a.key != b.key {
+				if a.key < b.key {
+					return -1
+				}
+				return 1
+			}
+			if a.sub != b.sub {
+				if a.sub < b.sub {
+					return -1
+				}
+				return 1
+			}
+			da, db := &transparentRaw[a.idx], &transparentRaw[b.idx]
+			if c := cmp.Compare(da.MeshID, db.MeshID); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(da.ID, db.ID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.idx, b.idx)
+		})
+	}
 
 	// Gather sorted opaque draws and contiguous transform buffer in one pass so
 	// batch subslices never alias a reallocated backing array.
@@ -602,13 +656,14 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			}
 		}
 		q.batches = append(q.batches, InstanceBatch{
-			PipelineID: first.PipelineID,
-			MaterialID: first.MaterialID,
-			MeshID:     first.MeshID,
-			Blend:      first.Blend,
-			Transforms: q.transforms[i:end:end],
-			Triangles:  first.Triangles,
-			Vertices:   first.Vertices,
+			RenderOrder: first.RenderOrder,
+			PipelineID:  first.PipelineID,
+			MaterialID:  first.MaterialID,
+			MeshID:      first.MeshID,
+			Blend:       first.Blend,
+			Transforms:  q.transforms[i:end:end],
+			Triangles:   first.Triangles,
+			Vertices:    first.Vertices,
 		})
 		i = end
 	}
@@ -670,7 +725,8 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 }
 
 func canInstanceTogether(a, b ResolvedDraw) bool {
-	return a.PipelineID == b.PipelineID &&
+	return a.RenderOrder == b.RenderOrder &&
+		a.PipelineID == b.PipelineID &&
 		a.MaterialID == b.MaterialID &&
 		a.MeshID == b.MeshID &&
 		a.Blend == b.Blend &&
@@ -679,7 +735,14 @@ func canInstanceTogether(a, b ResolvedDraw) bool {
 		a.InvertDither == b.InvertDither
 }
 
-func cmpOpaque(a, b ResolvedDraw) int {
+// DefaultOpaqueSort compares two opaque/alpha-mask draws using [Queue]'s default
+// ordering: ascending RenderOrder, then PipelineID, MaterialID, MeshID, Blend,
+// front-to-back SortDepth, and ID. Custom [Queue.OpaqueSort] hooks can call it
+// as a fallback tie-breaker.
+func DefaultOpaqueSort(a, b ResolvedDraw) int {
+	if c := cmp.Compare(a.RenderOrder, b.RenderOrder); c != 0 {
+		return c
+	}
 	if c := cmp.Compare(a.PipelineID, b.PipelineID); c != 0 {
 		return c
 	}
@@ -698,9 +761,15 @@ func cmpOpaque(a, b ResolvedDraw) int {
 	return cmp.Compare(a.ID, b.ID)
 }
 
-func cmpTransparent(a, b ResolvedDraw) int {
-	// Strictly back-to-front by clip-space depth; larger is farther.
-	if c := cmp.Compare(b.SortDepth, a.SortDepth); c != 0 {
+// DefaultTransparentSort compares two alpha-blend draws using [Queue]'s default
+// ordering: ascending RenderOrder, then back-to-front SortDepth (larger is
+// farther, NaN last), PipelineID, MaterialID, MeshID, and ID. Custom
+// [Queue.TransparentSort] hooks can call it as a fallback tie-breaker.
+func DefaultTransparentSort(a, b ResolvedDraw) int {
+	if c := cmp.Compare(a.RenderOrder, b.RenderOrder); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(float32SortKeyDesc(a.SortDepth), float32SortKeyDesc(b.SortDepth)); c != 0 {
 		return c
 	}
 	if c := cmp.Compare(a.PipelineID, b.PipelineID); c != 0 {

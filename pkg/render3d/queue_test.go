@@ -1,6 +1,7 @@
 package render3d_test
 
 import (
+	"cmp"
 	"math"
 	"testing"
 
@@ -182,5 +183,155 @@ func TestQueueSkipFrustumCullBypassesOcclusionBuffer(t *testing.T) {
 	}
 	if plan.Stats.VisibleItems != 2 || plan.Stats.Occluded != 1 {
 		t.Fatalf("stats = visible:%d occluded:%d, want 2/1", plan.Stats.VisibleItems, plan.Stats.Occluded)
+	}
+}
+
+func TestQueueRenderOrderAndBatchSplitting(t *testing.T) {
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 10}, math3d.DegToRad(60), 1, 0.1, 100)
+	vp := cam.ViewProj()
+
+	boxAt := func(z float32) (math3d.Mat4, math3d.AABB) {
+		c := math3d.Vec3{Z: z}
+		h := math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}
+		return math3d.Translate(c), math3d.AABB{Min: c.Sub(h), Max: c.Add(h)}
+	}
+	mNear, bNear := boxAt(5)
+	mMid, bMid := boxAt(0)
+	mFar, bFar := boxAt(-5)
+
+	items := []render3d.DrawItem{
+		// Opaque items: same pipeline/material/mesh across RenderOrder tiers -5, 0, 10,
+		// plus two items sharing RenderOrder=0 that should batch together.
+		{ID: 1, PipelineID: 1, MaterialID: 1, MeshID: 1, Blend: render3d.BlendOpaque, RenderOrder: 10, Transform: mNear, WorldBounds: bNear, Triangles: 12, Vertices: 8},
+		{ID: 2, PipelineID: 1, MaterialID: 1, MeshID: 1, Blend: render3d.BlendOpaque, RenderOrder: 0, Transform: mFar, WorldBounds: bFar, Triangles: 12, Vertices: 8},
+		{ID: 3, PipelineID: 1, MaterialID: 1, MeshID: 1, Blend: render3d.BlendOpaque, RenderOrder: 0, Transform: mMid, WorldBounds: bMid, Triangles: 12, Vertices: 8},
+		{ID: 4, PipelineID: 9, MaterialID: 9, MeshID: 9, Blend: render3d.BlendOpaque, RenderOrder: -5, Transform: mFar, WorldBounds: bFar, Triangles: 12, Vertices: 8},
+		// Transparent items: nearer item (ID 10) has RenderOrder -1 so it must draw BEFORE
+		// farther RenderOrder 0 items (IDs 11, 12); within RenderOrder 0, back-to-front still applies.
+		{ID: 10, PipelineID: 2, MaterialID: 2, MeshID: 2, Blend: render3d.BlendAlphaBlend, RenderOrder: -1, Transform: mNear, WorldBounds: bNear, Triangles: 2, Vertices: 4},
+		{ID: 11, PipelineID: 2, MaterialID: 2, MeshID: 2, Blend: render3d.BlendAlphaBlend, RenderOrder: 0, Transform: mMid, WorldBounds: bMid, Triangles: 2, Vertices: 4},
+		{ID: 12, PipelineID: 2, MaterialID: 2, MeshID: 2, Blend: render3d.BlendAlphaBlend, RenderOrder: 0, Transform: mFar, WorldBounds: bFar, Triangles: 2, Vertices: 4},
+		{ID: 13, PipelineID: 2, MaterialID: 2, MeshID: 2, Blend: render3d.BlendAlphaBlend, RenderOrder: 5, Transform: mFar, WorldBounds: bFar, Triangles: 2, Vertices: 4},
+	}
+
+	var q render3d.Queue
+	plan := q.Build(vp, cam.Pos, items)
+
+	// Opaque order: ID 4 (order -5), ID 3 (order 0, closer), ID 2 (order 0, farther), ID 1 (order 10).
+	wantOpaque := []uint64{4, 3, 2, 1}
+	if len(plan.Opaque) != len(wantOpaque) {
+		t.Fatalf("Opaque len = %d, want %d", len(plan.Opaque), len(wantOpaque))
+	}
+	for i, wantID := range wantOpaque {
+		if plan.Opaque[i].ID != wantID {
+			t.Fatalf("Opaque[%d].ID = %d (RenderOrder=%d), want %d", i, plan.Opaque[i].ID, plan.Opaque[i].RenderOrder, wantID)
+		}
+	}
+
+	// InstanceBatch must never merge items across different RenderOrder values.
+	if len(plan.Batches) != 3 {
+		t.Fatalf("Batches len = %d, want 3 (orders -5, 0 [2 instances], 10)", len(plan.Batches))
+	}
+	if plan.Batches[0].RenderOrder != -5 || len(plan.Batches[0].Transforms) != 1 ||
+		plan.Batches[1].RenderOrder != 0 || len(plan.Batches[1].Transforms) != 2 ||
+		plan.Batches[2].RenderOrder != 10 || len(plan.Batches[2].Transforms) != 1 {
+		t.Fatalf("unexpected batches: %+v", plan.Batches)
+	}
+
+	// Transparent order: ID 10 (order -1), ID 12 (order 0, far), ID 11 (order 0, mid), ID 13 (order 5).
+	wantTrans := []uint64{10, 12, 11, 13}
+	if len(plan.Transparent) != len(wantTrans) {
+		t.Fatalf("Transparent len = %d, want %d", len(plan.Transparent), len(wantTrans))
+	}
+	for i, wantID := range wantTrans {
+		if plan.Transparent[i].ID != wantID {
+			t.Fatalf("Transparent[%d].ID = %d (RenderOrder=%d), want %d", i, plan.Transparent[i].ID, plan.Transparent[i].RenderOrder, wantID)
+		}
+	}
+
+	// BuildShadowCasters preserves RenderOrder on ResolvedDraw.
+	casters := q.BuildShadowCasters(vp, 0, items)
+	if len(casters) != len(items) || casters[0].RenderOrder != 10 || casters[3].RenderOrder != -5 {
+		t.Fatalf("BuildShadowCasters did not copy RenderOrder: len=%d first=%d fourth=%d", len(casters), casters[0].RenderOrder, casters[3].RenderOrder)
+	}
+
+	// Steady-state Build allocates zero times.
+	if allocs := testing.AllocsPerRun(50, func() {
+		_ = q.Build(vp, cam.Pos, items)
+	}); allocs != 0 {
+		t.Fatalf("steady-state Queue.Build with RenderOrder allocated %v times/op, want 0", allocs)
+	}
+}
+
+func TestQueueCustomSortHooks(t *testing.T) {
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 10}, math3d.DegToRad(60), 1, 0.1, 100)
+	vp := cam.ViewProj()
+
+	boxAt := func(z float32) (math3d.Mat4, math3d.AABB) {
+		c := math3d.Vec3{Z: z}
+		h := math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}
+		return math3d.Translate(c), math3d.AABB{Min: c.Sub(h), Max: c.Add(h)}
+	}
+	mNear, bNear := boxAt(5)
+	mMid, bMid := boxAt(0)
+	mFar, bFar := boxAt(-5)
+
+	items := []render3d.DrawItem{
+		{ID: 1, PipelineID: 3, MaterialID: 3, MeshID: 1, Blend: render3d.BlendOpaque, RenderOrder: 2, Transform: mNear, WorldBounds: bNear},
+		{ID: 2, PipelineID: 1, MaterialID: 1, MeshID: 1, Blend: render3d.BlendOpaque, RenderOrder: 1, Transform: mFar, WorldBounds: bFar},
+		{ID: 3, PipelineID: 2, MaterialID: 2, MeshID: 1, Blend: render3d.BlendOpaque, RenderOrder: 3, Transform: mMid, WorldBounds: bMid},
+		{ID: 10, PipelineID: 1, MaterialID: 1, MeshID: 1, Blend: render3d.BlendAlphaBlend, RenderOrder: 1, Transform: mNear, WorldBounds: bNear},
+		{ID: 11, PipelineID: 1, MaterialID: 1, MeshID: 1, Blend: render3d.BlendAlphaBlend, RenderOrder: 2, Transform: mFar, WorldBounds: bFar},
+		{ID: 12, PipelineID: 1, MaterialID: 1, MeshID: 1, Blend: render3d.BlendAlphaBlend, RenderOrder: 0, Transform: mMid, WorldBounds: bMid},
+	}
+
+	var q render3d.Queue
+	// Custom opaque comparator: strict front-to-back by SortDepth ignoring PipelineID and RenderOrder.
+	q.OpaqueSort = func(a, b render3d.ResolvedDraw) int {
+		return cmp.Compare(a.SortDepth, b.SortDepth)
+	}
+	// Custom transparent comparator: front-to-back by SortDepth (e.g. under-blending).
+	q.TransparentSort = func(a, b render3d.ResolvedDraw) int {
+		return cmp.Compare(a.SortDepth, b.SortDepth)
+	}
+
+	plan := q.Build(vp, cam.Pos, items)
+	wantOpaque := []uint64{1, 3, 2}
+	for i, id := range wantOpaque {
+		if plan.Opaque[i].ID != id {
+			t.Fatalf("custom OpaqueSort[%d].ID = %d, want %d", i, plan.Opaque[i].ID, id)
+		}
+	}
+	wantTrans := []uint64{10, 12, 11}
+	for i, id := range wantTrans {
+		if plan.Transparent[i].ID != id {
+			t.Fatalf("custom TransparentSort[%d].ID = %d, want %d", i, plan.Transparent[i].ID, id)
+		}
+	}
+
+	// Steady-state Build with custom sort hooks must allocate zero times.
+	if allocs := testing.AllocsPerRun(50, func() {
+		_ = q.Build(vp, cam.Pos, items)
+	}); allocs != 0 {
+		t.Fatalf("steady-state Queue.Build with custom sort hooks allocated %v times/op, want 0", allocs)
+	}
+
+	// DefaultOpaqueSort / DefaultTransparentSort match nil hook behavior.
+	qDefault := render3d.Queue{
+		OpaqueSort:      render3d.DefaultOpaqueSort,
+		TransparentSort: render3d.DefaultTransparentSort,
+	}
+	var qNil render3d.Queue
+	pDef := qDefault.Build(vp, cam.Pos, items)
+	pNil := qNil.Build(vp, cam.Pos, items)
+	for i := range pNil.Opaque {
+		if pDef.Opaque[i].ID != pNil.Opaque[i].ID {
+			t.Fatalf("DefaultOpaqueSort mismatch at %d: %d vs %d", i, pDef.Opaque[i].ID, pNil.Opaque[i].ID)
+		}
+	}
+	for i := range pNil.Transparent {
+		if pDef.Transparent[i].ID != pNil.Transparent[i].ID {
+			t.Fatalf("DefaultTransparentSort mismatch at %d: %d vs %d", i, pDef.Transparent[i].ID, pNil.Transparent[i].ID)
+		}
 	}
 }

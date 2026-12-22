@@ -1,0 +1,515 @@
+package scenemodel_test
+
+import (
+	"cmp"
+	"image"
+	"image/color"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+const overrideSolidWGSL = `
+struct PBRDrawUniform {
+	model: mat4x4<f32>,
+	normal_matrix: mat4x4<f32>,
+	base_color: vec4<f32>,
+	pbr_params: vec4<f32>,
+	emissive: vec4<f32>,
+	clearcoat: vec4<f32>,
+	visibility: vec4<u32>,
+	uv_transform: vec4<f32>,
+}
+
+@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
+
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
+	return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return material.tint;
+}
+`
+
+func assertRGBANear(t *testing.T, img *image.RGBA, x, y int, want color.RGBA, tol uint8) {
+	t.Helper()
+	got := img.RGBAAt(x, y)
+	diff := func(a, b uint8) uint8 {
+		if a > b {
+			return a - b
+		}
+		return b - a
+	}
+	if diff(got.R, want.R) > tol || diff(got.G, want.G) > tol || diff(got.B, want.B) > tol || diff(got.A, want.A) > tol {
+		t.Fatalf("pixel (%d, %d) = %v, want %v (tol %d)", x, y, got, want, tol)
+	}
+}
+
+func TestRendererOverrideMaterialAndRestore(t *testing.T) {
+	before := render3d.ResourceSummary()
+
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "OverrideMaterial",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				// Left box: opaque red, unlit so normal shading outputs pure red.
+				{ID: "left", X: -1.5, PosZ: -5, Mesh: sceneformat.MeshBox},
+				// Right box: mirrored negative scale to verify CullNone override renders mirrored meshes too.
+				{ID: "right", X: 1.5, PosZ: -5, ScaleX: sceneformat.Float32(-1), Mesh: sceneformat.MeshBox},
+			},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	for _, d := range built.Drawables {
+		for pi := range d.Parts {
+			d.Parts[pi].Material.Unlit = true
+			if d.Object == "left" {
+				d.Parts[pi].Material.BaseColor = math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
+			} else {
+				d.Parts[pi].Material.BaseColor = math3d.Vec4{X: 0, Y: 1, Z: 0, W: 1}
+			}
+		}
+	}
+
+	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	dev := sw.Device()
+
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		sw.Close()
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	r.SetViewport(64, 64)
+
+	overrideMat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:        "override.solid",
+		Language:     render3d.ShaderWGSL,
+		Source:       overrideSolidWGSL,
+		CameraLayout: r.CameraLayout(),
+		DrawLayout:   r.DrawLayout(),
+		Params: []render3d.ShaderParamDesc{
+			{Name: "tint", Kind: render3d.ParamColor, Default: core.RGB(0xff00ff)},
+		},
+		Cull:        gpu.CullNone,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		_ = r.Close()
+		sw.Close()
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 0}, math3d.DegToRad(60), 1, 0.1, 50)
+	passDesc := gpu.RenderPassDesc{
+		Label: "override.test",
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1,
+		},
+	}
+
+	renderOnce := func() *image.RGBA {
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		r.RecordScene(enc, passDesc)
+		dev.Submit(enc.Finish())
+		sw.WaitIdle()
+		if err := sw.LastError(); err != nil {
+			t.Fatalf("softgpu error: %v", err)
+		}
+		return sw.Image()
+	}
+
+	// 1. Activate override material -> both left and mirrored right boxes render solid magenta.
+	r.SetOverrideMaterial(overrideMat)
+	if r.OverrideMaterial() != overrideMat {
+		t.Fatalf("OverrideMaterial() = %p, want %p", r.OverrideMaterial(), overrideMat)
+	}
+	img := renderOnce()
+	assertRGBANear(t, img, 16, 32, color.RGBA{255, 0, 255, 255}, 4)
+	assertRGBANear(t, img, 48, 32, color.RGBA{255, 0, 255, 255}, 4)
+	if stats := r.OpaqueBatchStats(); stats.InstancedDraws != 0 || stats.UnbatchedDraws != 2 {
+		t.Fatalf("override OpaqueBatchStats = %+v, want InstancedDraws=0 UnbatchedDraws=2", stats)
+	}
+
+	// 2. Mutating override material uniform auto-syncs during PrepareScene -> renders cyan.
+	if err := overrideMat.SetColor("tint", core.RGB(0x00ffff)); err != nil {
+		t.Fatalf("SetColor: %v", err)
+	}
+	img = renderOnce()
+	assertRGBANear(t, img, 16, 32, color.RGBA{0, 255, 255, 255}, 4)
+	assertRGBANear(t, img, 48, 32, color.RGBA{0, 255, 255, 255}, 4)
+
+	// 3. Clearing override material back to nil restores normal shading (left=red, right=green).
+	r.SetOverrideMaterial(nil)
+	if r.OverrideMaterial() != nil {
+		t.Fatalf("OverrideMaterial() after nil = %p, want nil", r.OverrideMaterial())
+	}
+	img = renderOnce()
+	// Normal shading applies tone mapping / sRGB encode so verify dominant channels.
+	pLeft := img.RGBAAt(16, 32)
+	pRight := img.RGBAAt(48, 32)
+	if pLeft.R < 180 || pLeft.G > 40 || pLeft.B > 40 {
+		t.Fatalf("restored left pixel = %v, want red", pLeft)
+	}
+	if pRight.G < 180 || pRight.R > 40 || pRight.B > 40 {
+		t.Fatalf("restored right pixel = %v, want green", pRight)
+	}
+
+	_ = r.Close()
+	_ = overrideMat.Close()
+	sw.Close()
+
+	after := render3d.ResourceSummary()
+	if after.BufferCount != before.BufferCount || after.TextureCount != before.TextureCount || after.PipelineCount != before.PipelineCount {
+		t.Fatalf("GPU resource leak: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestRendererNodeRenderOrderAndSortHooks(t *testing.T) {
+	// Two overlapping alpha-blended quads + four identical opaque boxes split across two RenderOrder tiers.
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "RenderOrder",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				// Four identical boxes: b0, b1 in tier 0; b2, b3 in tier 5.
+				{ID: "b0", X: -3, Y: 2, PosZ: -6, Mesh: sceneformat.MeshBox},
+				{ID: "b1", X: -1, Y: 2, PosZ: -6, Mesh: sceneformat.MeshBox},
+				{ID: "b2", X: 1, Y: 2, PosZ: -6, Mesh: sceneformat.MeshBox},
+				{ID: "b3", X: 3, Y: 2, PosZ: -6, Mesh: sceneformat.MeshBox},
+				// Two overlapping no-depth-test unlit quads at center: near (z=-3, red) and far (z=-5, blue).
+				{ID: "quadNear", PosZ: -3, ScaleX: sceneformat.Float32(3), ScaleY: sceneformat.Float32(3), Mesh: sceneformat.MeshBox},
+				{ID: "quadFar", PosZ: -5, ScaleX: sceneformat.Float32(3), ScaleY: sceneformat.Float32(3), Mesh: sceneformat.MeshBox},
+			},
+		}},
+	}
+	root := scene3d.NewScene().Root()
+	built, err := scenemodel.Build(doc, root, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	for _, d := range built.Drawables {
+		for pi := range d.Parts {
+			p := &d.Parts[pi]
+			switch d.Object {
+			case "quadNear":
+				p.Material.Unlit = true
+				p.Material.NoDepthTest = true
+				p.Material.AlphaMode = render3d.AlphaBlend
+				p.Material.BaseColor = math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
+			case "quadFar":
+				p.Material.Unlit = true
+				p.Material.NoDepthTest = true
+				p.Material.AlphaMode = render3d.AlphaBlend
+				p.Material.BaseColor = math3d.Vec4{X: 0, Y: 0, Z: 1, W: 1}
+			}
+		}
+	}
+
+	// Group b2 and b3 under a parent node with RenderOrder=5 to verify ancestor propagation too.
+	group := scene3d.NewNode("tier5")
+	group.RenderOrder = 5
+	if err := root.AddChild(group); err != nil {
+		t.Fatalf("AddChild: %v", err)
+	}
+	if err := group.AddChild(built.Objects["b2"]); err != nil {
+		t.Fatalf("reparent b2: %v", err)
+	}
+	if err := group.AddChild(built.Objects["b3"]); err != nil {
+		t.Fatalf("reparent b3: %v", err)
+	}
+
+	// Make quadFar draw AFTER quadNear by setting RenderOrder: quadFar=10 > quadNear=1.
+	built.Objects["quadNear"].RenderOrder = 1
+	built.Objects["quadFar"].RenderOrder = 10
+
+	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	defer sw.Close()
+	dev := sw.Device()
+
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer r.Close()
+	r.SetViewport(64, 64)
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 0}, math3d.DegToRad(60), 1, 0.1, 50)
+	passDesc := gpu.RenderPassDesc{
+		Label: "order.test",
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1,
+		},
+	}
+
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	plan := r.Plan()
+	if len(plan.Opaque) != 4 {
+		t.Fatalf("Opaque len = %d, want 4", len(plan.Opaque))
+	}
+	if plan.Opaque[0].RenderOrder != 0 || plan.Opaque[1].RenderOrder != 0 ||
+		plan.Opaque[2].RenderOrder != 5 || plan.Opaque[3].RenderOrder != 5 {
+		t.Fatalf("Opaque RenderOrders = [%d,%d,%d,%d], want [0,0,5,5]",
+			plan.Opaque[0].RenderOrder, plan.Opaque[1].RenderOrder, plan.Opaque[2].RenderOrder, plan.Opaque[3].RenderOrder)
+	}
+	if len(plan.Batches) != 2 {
+		t.Fatalf("Plan.Batches len = %d, want 2 (split across RenderOrder 0 and 5)", len(plan.Batches))
+	}
+
+	enc := dev.BeginEncoder()
+	r.RecordScene(enc, passDesc)
+	dev.Submit(enc.Finish())
+	sw.WaitIdle()
+	if err := sw.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+
+	// Automatic batch instancing must also keep the two RenderOrder tiers separate (2 instanced draws of 2 each).
+	if bs := r.OpaqueBatchStats(); bs.InstancedDraws != 2 || bs.InstancedInstances != 4 {
+		t.Fatalf("OpaqueBatchStats = %+v, want InstancedDraws=2 InstancedInstances=4", bs)
+	}
+
+	// Center pixel must be blue (quadFar with RenderOrder=10 drew AFTER quadNear with RenderOrder=1).
+	pCenter := sw.Image().RGBAAt(32, 32)
+	if pCenter.B < 180 || pCenter.R > 40 {
+		t.Fatalf("center pixel (quadFar RenderOrder 10 > quadNear 1) = %v, want blue", pCenter)
+	}
+
+	// Custom TransparentSort hook reverses RenderOrder (descending) -> quadNear (red) now draws last and wins.
+	r.SetTransparentSort(func(a, b render3d.ResolvedDraw) int {
+		return cmp.Compare(b.RenderOrder, a.RenderOrder)
+	})
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene custom sort: %v", err)
+	}
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, passDesc)
+	dev.Submit(enc.Finish())
+	sw.WaitIdle()
+	if err := sw.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+
+	pCenter = sw.Image().RGBAAt(32, 32)
+	if pCenter.R < 180 || pCenter.B > 40 {
+		t.Fatalf("center pixel with descending TransparentSort = %v, want red", pCenter)
+	}
+	r.SetTransparentSort(nil)
+}
+
+func TestRendererRecordSceneSubViewportAndDecoupledScissor(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "SplitAndScissor",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				// Large box filling the camera view at z=-3.
+				{ID: "wall", PosZ: -3, ScaleX: sceneformat.Float32(10), ScaleY: sceneformat.Float32(10), Mesh: sceneformat.MeshBox},
+			},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.Drawables[0].Parts[0].Material.Unlit = true
+	built.Drawables[0].Parts[0].Material.BaseColor = math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
+
+	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	defer sw.Close()
+	dev := sw.Device()
+
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer r.Close()
+	r.SetViewport(64, 64)
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 0}, math3d.DegToRad(60), 1, 0.1, 50)
+
+	// 1. Split-screen: left half red (clears full target to black), right half green (LoadLoad preserves left).
+	r.SetViewportRect(0, 0, 32, 64)
+	if x, y, w, h, ok := r.ViewportRect(); !ok || x != 0 || y != 0 || w != 32 || h != 64 {
+		t.Fatalf("ViewportRect = (%v,%v,%v,%v,%v), want (0,0,32,64,true)", x, y, w, h, ok)
+	}
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene left: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	r.RecordScene(enc, gpu.RenderPassDesc{
+		Label: "split.left",
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1,
+		},
+	})
+	dev.Submit(enc.Finish())
+
+	built.Drawables[0].Parts[0].Material.BaseColor = math3d.Vec4{X: 0, Y: 1, Z: 0, W: 1}
+	r.SetViewportRect(32, 0, 32, 64)
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene right: %v", err)
+	}
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, gpu.RenderPassDesc{
+		Label: "split.right",
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:  gpu.LoadLoad,
+			StoreOp: gpu.StoreStore,
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1,
+		},
+	})
+	dev.Submit(enc.Finish())
+	sw.WaitIdle()
+	if err := sw.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+
+	img := sw.Image()
+	if p := img.RGBAAt(16, 32); p.R < 180 || p.G > 40 {
+		t.Fatalf("left half = %v, want red", p)
+	}
+	if p := img.RGBAAt(48, 32); p.G < 180 || p.R > 40 {
+		t.Fatalf("right half = %v, want green", p)
+	}
+
+	// 2. Picture-in-picture decoupled scissor: full viewport + central scissor [16..48, 16..48] draws blue only inside scissor.
+	built.Drawables[0].Parts[0].Material.BaseColor = math3d.Vec4{X: 0, Y: 0, Z: 1, W: 1}
+	r.ClearViewportRect()
+	r.SetScissorRect(16, 16, 32, 32)
+	if x, y, w, h, ok := r.ScissorRect(); !ok || x != 16 || y != 16 || w != 32 || h != 32 {
+		t.Fatalf("ScissorRect = (%v,%v,%v,%v,%v), want (16,16,32,32,true)", x, y, w, h, ok)
+	}
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene pip: %v", err)
+	}
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, gpu.RenderPassDesc{
+		Label: "pip.scissor",
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:  gpu.LoadLoad,
+			StoreOp: gpu.StoreStore,
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1,
+		},
+	})
+	dev.Submit(enc.Finish())
+	sw.WaitIdle()
+	if err := sw.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+
+	img = sw.Image()
+	if p := img.RGBAAt(32, 32); p.B < 180 || p.R > 40 || p.G > 40 {
+		t.Fatalf("center inside scissor = %v, want blue", p)
+	}
+	if p := img.RGBAAt(8, 32); p.R < 180 || p.B > 40 {
+		t.Fatalf("left outside scissor = %v, want preserved red", p)
+	}
+	if p := img.RGBAAt(56, 32); p.G < 180 || p.B > 40 {
+		t.Fatalf("right outside scissor = %v, want preserved green", p)
+	}
+
+	// 3. Out-of-bounds / empty scissor skips draws safely without modifying pixels or causing GPU error.
+	built.Drawables[0].Parts[0].Material.BaseColor = math3d.Vec4{X: 1, Y: 1, Z: 0, W: 1}
+	r.SetScissorRect(100, 100, 16, 16)
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene oob scissor: %v", err)
+	}
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, gpu.RenderPassDesc{
+		Label: "oob.scissor",
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:  gpu.LoadLoad,
+			StoreOp: gpu.StoreStore,
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1,
+		},
+	})
+	dev.Submit(enc.Finish())
+	sw.WaitIdle()
+	if err := sw.LastError(); err != nil {
+		t.Fatalf("softgpu error: %v", err)
+	}
+	if p := sw.Image().RGBAAt(32, 32); p.B < 180 || p.R > 40 {
+		t.Fatalf("oob scissor overwrote center pixel: %v, want preserved blue", p)
+	}
+
+	r.ClearScissorRect()
+	if _, _, _, _, ok := r.ScissorRect(); ok {
+		t.Fatal("ScissorRect still active after ClearScissorRect")
+	}
+}
