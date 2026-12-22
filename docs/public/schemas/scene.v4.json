@@ -3237,7 +3237,7 @@
           "type": "string"
         },
         "bodyB": {
-          "description": "Object ID of the second 3D body (required). (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "description": "Object ID of the second 3D body, or of a static trimesh or heightfield collider object to anchor to (such as a door frame); empty anchors bodyA to the world at the joint's frame. gear, rackAndPinion, pulley, and path joints need a body here. (Object ID in the same scene (relative ID inside an instanced scene).)",
           "type": "string"
         },
         "anchorX": {
@@ -3734,7 +3734,7 @@
           "minimum": 0
         },
         "collideConnected": {
-          "description": "When true, the two connected bodies continue to collide with each other.",
+          "description": "When true, the two connected bodies, or bodyA and the static trimesh or heightfield collider bodyB names, continue to collide with each other.",
           "type": "boolean",
           "default": false
         }

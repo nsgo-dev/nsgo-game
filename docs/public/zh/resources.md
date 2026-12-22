@@ -355,7 +355,7 @@ func convertKilnEngine(manifest []byte) ([]byte, error) {
 
 ### physicsMaterial
 
-2D 与 3D 刚体的表面属性：`friction`、`restitution`（`0` 到 `1`）、`linearDamping` 和 `angularDamping`。`PhysicsMaterial.ApplyTo(body)` 把文件中设置的字段写入 `physics.RigidBody`，`PhysicsMaterial.ApplyTo3D(body)` 将其写入 `physics3d.Body`，未设置的字段保持不变。`Library.PhysicsMaterial(path)` 按路径加载并共享单个 `*PhysicsMaterial`，同时实现 `sceneformat.PhysicsMaterialResolver` 供场景物理组件引用。
+2D 与 3D 刚体的表面属性：`friction`、`restitution`（`0` 到 `1`）、`linearDamping` 和 `angularDamping`。3D 刚体还读取 `staticFriction`（让静止接触保持不滑动的系数，小于 `friction` 时按 `friction` 计），以及 `frictionCombine` 与 `restitutionCombine`（`average`、`min`、`max` 或 `multiply`），决定两个表面的系数如何组合；不写时摩擦取几何平均、弹性取较大值，两个表面要求的模式不同时，`max` 优先于 `multiply`，`multiply` 优先于 `min`，`min` 优先于 `average`。`PhysicsMaterial.ApplyTo(body)` 把文件中设置的字段写入 `physics.RigidBody`，`PhysicsMaterial.ApplyTo3D(body)` 将其写入 `physics3d.Body`，未设置的字段保持不变。`Library.PhysicsMaterial(path)` 按路径加载并共享单个 `*PhysicsMaterial`，同时实现 `sceneformat.PhysicsMaterialResolver` 供场景物理组件引用。
 
 ```yaml
 type: physicsMaterial

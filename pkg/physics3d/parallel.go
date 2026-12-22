@@ -477,13 +477,20 @@ func solveSingleNormal(c *solverContact) {
 	}
 }
 
+// staticFrictionSlipSpeed is the relative tangential speed in units per second below which a contact counts as resting when its friction solve starts, so it holds up to its static friction coefficient for the step. Warm starting applies the previous step's friction impulse first, so a held body starts each solve almost at rest, and a body that breaks loose passes this speed within a few hundredths of a second.
+const staticFrictionSlipSpeed = 0.02
+
 func solveSingleFriction(c *solverContact) {
-	if c.friction <= 0 || c.normalImpulse <= 0 {
+	if (c.friction <= 0 && c.staticFriction <= 0) || c.normalImpulse <= 0 {
 		return
 	}
 	rv := contactRelativeFrictionVel(c)
 	vt := rv.Sub(c.normal.Scale(rv.Dot(c.normal)))
 	vtLen := vt.Len()
+	if !c.stickDecided {
+		c.stickDecided = true
+		c.sticking = c.staticFriction > c.friction && vtLen < staticFrictionSlipSpeed
+	}
 	if vtLen <= 1e-9 {
 		return
 	}
@@ -524,6 +531,9 @@ func solveSingleFriction(c *solverContact) {
 	newT := c.tangentImpulse.Add(tdir.Scale(-vtLen / kt))
 	newT = newT.Sub(c.normal.Scale(newT.Dot(c.normal)))
 	maxF := c.friction * c.normalImpulse
+	if c.sticking {
+		maxF = c.staticFriction * c.normalImpulse
+	}
 	if tLen := newT.Len(); tLen > maxF && tLen > 0 {
 		newT = newT.Scale(maxF / tLen)
 	}

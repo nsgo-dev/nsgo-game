@@ -67,7 +67,7 @@ func Joint3DComponent() ComponentType {
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
 			{Name: "kind", Kind: FieldString, Default: "hinge", Enum: physicsJoint3DKinds, Doc: `Joint kind: "hinge", "ball", "slider", "fixed", "distance", "swingTwist", "sixDof", "gear", "rackAndPinion", "pulley", or "path".`},
 			{Name: "bodyA", Kind: FieldObject, Default: "", Doc: "Object ID of the first 3D body; empty uses this object."},
-			{Name: "bodyB", Kind: FieldObject, Default: "", Doc: "Object ID of the second 3D body (required)."},
+			{Name: "bodyB", Kind: FieldObject, Default: "", Doc: "Object ID of the second 3D body, or of a static trimesh or heightfield collider object to anchor to (such as a door frame); empty anchors bodyA to the world at the joint's frame. gear, rackAndPinion, pulley, and path joints need a body here."},
 			{Name: "anchorX", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Joint anchor X coordinate in this object's local space."},
 			{Name: "anchorY", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Joint anchor Y coordinate in this object's local space."},
 			{Name: "anchorZ", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Joint anchor Z coordinate in this object's local space."},
@@ -117,7 +117,7 @@ func Joint3DComponent() ComponentType {
 			{Name: "angular", Kind: FieldJointAxes, Doc: "Three angular axis configurations (X, Y, Z) for a sixDof joint."},
 			{Name: "breakForce", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10.0, Doc: "Maximum reaction force in Newtons before the joint breaks (0 disables)."},
 			{Name: "breakTorque", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10.0, Doc: "Maximum reaction torque in N*m before the joint breaks (0 disables)."},
-			{Name: "collideConnected", Kind: FieldBool, Default: false, Doc: "When true, the two connected bodies continue to collide with each other."},
+			{Name: "collideConnected", Kind: FieldBool, Default: false, Doc: "When true, the two connected bodies, or bodyA and the static trimesh or heightfield collider bodyB names, continue to collide with each other."},
 		},
 		Events: []Event{
 			{Name: "break", Doc: "Emitted when the joint's reaction force or torque exceeds breakForce or breakTorque."},
@@ -515,6 +515,48 @@ type physicsJointBinding3D struct {
 	bodyBID  string
 	joint    physics3d.Joint3D
 	broken   bool
+	// ignored holds the static colliders of bodyB's object whose collision with bodyA the attached joint disabled.
+	ignored ignoredStatic3D
+}
+
+// ignoredStatic3D is a joint's bodyA and the static trimesh and heightfield collider IDs of bodyB's object that it must not collide with while the joint holds.
+type ignoredStatic3D struct {
+	body *physics3d.Body
+	ids  []int
+}
+
+// jointTargets3D resolves the object IDs a joint3d names: to a body, or for bodyB also to the static trimesh and heightfield colliders of an object that has no body.
+type jointTargets3D struct {
+	bodies       map[string]*physics3d.Body
+	triMeshes    map[string]*physics3d.TriMeshCollider
+	heightfields map[string]*physics3d.HeightfieldCollider
+}
+
+// staticIDs returns the IDs of the static colliders the object id owns.
+func (t jointTargets3D) staticIDs(id string) []int {
+	var ids []int
+	if tm := t.triMeshes[id]; tm != nil {
+		ids = append(ids, tm.ID)
+	}
+	if hf := t.heightfields[id]; hf != nil {
+		ids = append(ids, hf.ID)
+	}
+	return ids
+}
+
+// has reports whether id names a body or a static collider object a joint can anchor to.
+func (t jointTargets3D) has(id string) bool {
+	return t.bodies[id] != nil || t.triMeshes[id] != nil || t.heightfields[id] != nil
+}
+
+// jointKindNeedsBodyB reports whether a joint kind couples two bodies and so cannot anchor to the world, as physics3d requires for these joints.
+func jointKindNeedsBodyB(kind string) bool {
+	switch kind {
+	case "gear", "rackAndPinion", "pulley", "path":
+		return true
+	default:
+		return false
+	}
 }
 
 func isDynamicBody3D(b *physics3d.Body) bool {
@@ -572,12 +614,12 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 	bodyARef, _ := resolved["bodyA"].(ObjectRef)
 	bodyBRef, _ := resolved["bodyB"].(ObjectRef)
 	bodyBID = bodyBRef.ID
-	if bodyBID == "" {
+	if kind := resolved["kind"].(string); bodyBID == "" && jointKindNeedsBodyB(kind) {
 		return nil, nil, "", "", &ComponentError{
 			Object:    objID,
 			Component: Joint3DComponentName,
 			Field:     "bodyB",
-			Msg:       "bodyB is required",
+			Msg:       fmt.Sprintf("bodyB is required for a %s joint", kind),
 		}
 	}
 	bodyAID = bodyARef.ID
@@ -840,14 +882,35 @@ func swingPlaneAxis(resolved map[string]any, hasAxis bool) (physics3d.Vec3, bool
 	return physics3d.Vec3{X: float32(px / perpLen), Y: float32(py / perpLen), Z: float32(pz / perpLen)}, true
 }
 
-func (ps *PhysicsScene) buildJoint3D(bo *BuiltObject, world3D math3d.Transform) (physics3d.Joint3D, string, string, error) {
-	if bo == nil || bo.Doc == nil {
-		return nil, "", "", nil
-	}
-	return buildJoint3DFromBodies(ps.Bodies3D, bo.Doc, world3D)
+func (ps *PhysicsScene) jointTargets() jointTargets3D {
+	return jointTargets3D{bodies: ps.Bodies3D, triMeshes: ps.TriMeshes3D, heightfields: ps.Heightfields3D}
 }
 
-func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, world3D math3d.Transform) (physics3d.Joint3D, string, string, error) {
+func (ps *PhysicsScene) buildJoint3D(bo *BuiltObject, world3D math3d.Transform) (physics3d.Joint3D, string, string, ignoredStatic3D, error) {
+	if bo == nil || bo.Doc == nil {
+		return nil, "", "", ignoredStatic3D{}, nil
+	}
+	return buildJoint3DFromTargets(ps.jointTargets(), bo.Doc, world3D)
+}
+
+// buildJoint3DFromTargets builds o's joint3d. Besides the joint and its object IDs it returns the static colliders of bodyB's object that bodyA must stop colliding with, which is empty when collideConnected is true.
+func buildJoint3DFromTargets(targets jointTargets3D, o *ObjectDoc, world3D math3d.Transform) (physics3d.Joint3D, string, string, ignoredStatic3D, error) {
+	j, bodyAID, bodyBID, err := buildJoint3DConstraint(targets, o, world3D)
+	if err != nil || j == nil {
+		return j, bodyAID, bodyBID, ignoredStatic3D{}, err
+	}
+	var ignored ignoredStatic3D
+	// The component already resolved, so collideConnected is either absent (false) or a bool.
+	rawMap, _ := o.Components[Joint3DComponentName].(map[string]any)
+	if collide, _ := rawMap["collideConnected"].(bool); !collide && bodyBID != "" {
+		if ids := targets.staticIDs(bodyBID); len(ids) > 0 {
+			ignored = ignoredStatic3D{body: targets.bodies[bodyAID], ids: ids}
+		}
+	}
+	return j, bodyAID, bodyBID, ignored, nil
+}
+
+func buildJoint3DConstraint(targets jointTargets3D, o *ObjectDoc, world3D math3d.Transform) (physics3d.Joint3D, string, string, error) {
 	if o == nil {
 		return nil, "", "", nil
 	}
@@ -860,7 +923,7 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 		return nil, "", "", err
 	}
 
-	bodyA := bodies[bodyAID]
+	bodyA := targets.bodies[bodyAID]
 	if bodyA == nil {
 		return nil, "", "", &ComponentError{
 			Object:    o.ID,
@@ -869,13 +932,26 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 			Msg:       fmt.Sprintf("unknown 3D body %q", bodyAID),
 		}
 	}
-	bodyB := bodies[bodyBID]
-	if bodyB == nil {
+	// A nil bodyB anchors bodyA to the world: an omitted bodyB, or an object that has only static trimesh or heightfield colliders, which never move.
+	var bodyB *physics3d.Body
+	if bodyBID != "" {
+		bodyB = targets.bodies[bodyBID]
+		if bodyB == nil && !targets.has(bodyBID) {
+			return nil, "", "", &ComponentError{
+				Object:    o.ID,
+				Component: Joint3DComponentName,
+				Field:     "bodyB",
+				Msg:       fmt.Sprintf("unknown 3D body %q", bodyBID),
+			}
+		}
+	}
+	kind := resolved["kind"].(string)
+	if bodyB == nil && jointKindNeedsBodyB(kind) {
 		return nil, "", "", &ComponentError{
 			Object:    o.ID,
 			Component: Joint3DComponentName,
 			Field:     "bodyB",
-			Msg:       fmt.Sprintf("unknown 3D body %q", bodyBID),
+			Msg:       fmt.Sprintf("bodyB must name a 3D body for a %s joint, not a static collider", kind),
 		}
 	}
 	if bodyA.IsTrigger {
@@ -886,7 +962,7 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 			Msg:       fmt.Sprintf("body %q is a trigger and cannot be jointed", bodyAID),
 		}
 	}
-	if bodyB.IsTrigger {
+	if bodyB != nil && bodyB.IsTrigger {
 		return nil, "", "", &ComponentError{
 			Object:    o.ID,
 			Component: Joint3DComponentName,
@@ -894,7 +970,15 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 			Msg:       fmt.Sprintf("body %q is a trigger and cannot be jointed", bodyBID),
 		}
 	}
-	if !isDynamicBody3D(bodyA) && !isDynamicBody3D(bodyB) {
+	if bodyB == nil && !isDynamicBody3D(bodyA) {
+		return nil, "", "", &ComponentError{
+			Object:    o.ID,
+			Component: Joint3DComponentName,
+			Field:     "bodyA",
+			Msg:       fmt.Sprintf("bodyA (%q) must be dynamic when the joint anchors to the world", bodyAID),
+		}
+	}
+	if bodyB != nil && !isDynamicBody3D(bodyA) && !isDynamicBody3D(bodyB) {
 		return nil, "", "", &ComponentError{
 			Object:    o.ID,
 			Component: Joint3DComponentName,
@@ -912,13 +996,16 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 	worldAnchor := physics3d.Vec3{X: wAnchor.X, Y: wAnchor.Y, Z: wAnchor.Z}
 
 	rotA := normalizedQuat3D(bodyA.Rot)
-	rotB := normalizedQuat3D(bodyB.Rot)
+	// The world frame of a nil bodyB sits at the origin with no rotation, as physics3d treats a nil joint body.
+	rotB, posB := physics3d.QuatIdentity(), physics3d.Vec3{}
+	if bodyB != nil {
+		rotB, posB = normalizedQuat3D(bodyB.Rot), bodyB.Pos
+	}
 	jointRot := normalizedQuat3D(physics3d.Quat{X: world3D.Rot.X, Y: world3D.Rot.Y, Z: world3D.Rot.Z, W: world3D.Rot.W})
 
 	localAnchorA := rotA.Conjugate().RotateVec(worldAnchor.Sub(bodyA.Pos))
-	localAnchorB := rotB.Conjugate().RotateVec(worldAnchor.Sub(bodyB.Pos))
+	localAnchorB := rotB.Conjugate().RotateVec(worldAnchor.Sub(posB))
 
-	kind := resolved["kind"].(string)
 	hasAxis := hasKey(rawMap, "axisX") || hasKey(rawMap, "axisY") || hasKey(rawMap, "axisZ")
 	resolveLocalAxes := func(defaultAxis physics3d.Vec3) (physics3d.Vec3, physics3d.Vec3) {
 		localAxis := defaultAxis
@@ -1190,14 +1277,14 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 		// A zero anchorB, the default the editor fills in, attaches rope B at bodyB's origin.
 		if ab := resolved["anchorB"].([3]float64); ab != ([3]float64{}) {
 			wAB := world3D.TransformPoint(math3d.Vec3{X: float32(ab[0]), Y: float32(ab[1]), Z: float32(ab[2])})
-			locB = rotB.Conjugate().RotateVec(physics3d.Vec3{X: wAB.X, Y: wAB.Y, Z: wAB.Z}.Sub(bodyB.Pos))
+			locB = rotB.Conjugate().RotateVec(physics3d.Vec3{X: wAB.X, Y: wAB.Y, Z: wAB.Z}.Sub(posB))
 		}
 		ratio := float32(resolved["ratio"].(float64))
 		minLen := float32(resolved["minLength"].(float64))
 		maxLen := float32(resolved["maxLength"].(float64))
 		if maxLen <= 0 {
 			attachA := bodyA.Pos.Add(rotA.RotateVec(locA))
-			attachB := bodyB.Pos.Add(rotB.RotateVec(locB))
+			attachB := posB.Add(rotB.RotateVec(locB))
 			initLen := attachA.Dist(worldAnchorA) + ratio*attachB.Dist(worldAnchorB)
 			if initLen <= 1e-6 {
 				return nil, "", "", &ComponentError{
@@ -1309,7 +1396,7 @@ func normalizedQuat3D(q physics3d.Quat) physics3d.Quat {
 	return q.Norm()
 }
 
-func (ps *PhysicsScene) attachJoint3D(jb *physicsJointBinding3D, j physics3d.Joint3D) {
+func (ps *PhysicsScene) attachJoint3D(jb *physicsJointBinding3D, j physics3d.Joint3D, ignored ignoredStatic3D) {
 	if ps.Joints3D == nil {
 		ps.Joints3D = make(map[string]physics3d.Joint3D)
 	}
@@ -1321,10 +1408,35 @@ func (ps *PhysicsScene) attachJoint3D(jb *physicsJointBinding3D, j physics3d.Joi
 	ps.jointID3D[j] = jb.objectID
 	jb.joint = j
 	jb.broken = false
+	jb.ignored = ignored
+	for _, id := range ignored.ids {
+		ps.World3D.IgnoreStaticCollision(ignored.body, id)
+	}
+}
+
+// releaseIgnored3D re-enables the static collisions jb's joint disabled, except those another attached joint still disables.
+func (ps *PhysicsScene) releaseIgnored3D(jb *physicsJointBinding3D) {
+	ignored := jb.ignored
+	jb.ignored = ignoredStatic3D{}
+	if ps.World3D == nil || ignored.body == nil {
+		return
+	}
+	for _, id := range ignored.ids {
+		held := false
+		for _, other := range ps.joints3D {
+			if other != jb && other.joint != nil && other.ignored.body == ignored.body && slices.Contains(other.ignored.ids, id) {
+				held = true
+				break
+			}
+		}
+		if !held {
+			ps.World3D.AllowStaticCollision(ignored.body, id)
+		}
+	}
 }
 
 func (ps *PhysicsScene) registerJoint3D(bo *BuiltObject, world3D math3d.Transform) error {
-	j, bodyAID, bodyBID, err := ps.buildJoint3D(bo, world3D)
+	j, bodyAID, bodyBID, ignored, err := ps.buildJoint3D(bo, world3D)
 	if err != nil {
 		return err
 	}
@@ -1337,7 +1449,7 @@ func (ps *PhysicsScene) registerJoint3D(bo *BuiltObject, world3D math3d.Transfor
 		bodyAID:  bodyAID,
 		bodyBID:  bodyBID,
 	}
-	ps.attachJoint3D(jb, j)
+	ps.attachJoint3D(jb, j, ignored)
 	ps.joints3D = append(ps.joints3D, jb)
 	return nil
 }
@@ -1354,8 +1466,9 @@ func (ps *PhysicsScene) registerSingleJoint3D(bo *BuiltObject, world3D math3d.Tr
 	if err != nil {
 		return err
 	}
+	targets := ps.jointTargets()
 	hasA := ps.Bodies3D[bodyAID] != nil
-	hasB := ps.Bodies3D[bodyBID] != nil
+	hasB := bodyBID == "" || targets.has(bodyBID)
 	if hasA && hasB {
 		return ps.registerJoint3D(bo, world3D)
 	}
@@ -1387,31 +1500,31 @@ func (ps *PhysicsScene) removeJointsForObject3D(objectID string) {
 	kept := ps.joints3D[:0]
 	for _, jb := range ps.joints3D {
 		if jb.objectID == objectID {
-			if jb.joint != nil {
-				if ps.World3D != nil {
-					ps.World3D.RemoveJoint(jb.joint)
-				}
-				delete(ps.Joints3D, jb.objectID)
-				delete(ps.jointID3D, jb.joint)
-				jb.joint = nil
-			}
+			ps.detachJoint3D(jb)
 			continue
 		}
 		if jb.bodyAID == objectID || jb.bodyBID == objectID {
-			if jb.joint != nil {
-				if ps.World3D != nil {
-					ps.World3D.RemoveJoint(jb.joint)
-				}
-				delete(ps.Joints3D, jb.objectID)
-				delete(ps.jointID3D, jb.joint)
-				jb.joint = nil
-			}
+			ps.detachJoint3D(jb)
 			jb.broken = false
 		}
 		kept = append(kept, jb)
 	}
 	clear(ps.joints3D[len(kept):])
 	ps.joints3D = kept
+}
+
+// detachJoint3D removes jb's joint from the world, if attached, and re-enables the static collisions it disabled.
+func (ps *PhysicsScene) detachJoint3D(jb *physicsJointBinding3D) {
+	if jb.joint == nil {
+		return
+	}
+	if ps.World3D != nil {
+		ps.World3D.RemoveJoint(jb.joint)
+	}
+	delete(ps.Joints3D, jb.objectID)
+	delete(ps.jointID3D, jb.joint)
+	jb.joint = nil
+	ps.releaseIgnored3D(jb)
 }
 
 func (ps *PhysicsScene) rebuildDetachedJoints3D(addedBodyID string) error {
@@ -1428,15 +1541,15 @@ func (ps *PhysicsScene) rebuildDetachedJoints3D(addedBodyID string) error {
 		if jb.bo == nil || jb.bo.Doc == nil || jb.bo.isDead() || !jb.bo.Active() {
 			continue
 		}
-		if ps.Bodies3D[jb.bodyAID] == nil || ps.Bodies3D[jb.bodyBID] == nil {
+		if ps.Bodies3D[jb.bodyAID] == nil || (jb.bodyBID != "" && !ps.jointTargets().has(jb.bodyBID)) {
 			continue
 		}
-		j, _, _, err := ps.buildJoint3D(jb.bo, builtObjectWorldTransform3D(jb.bo))
+		j, _, _, ignored, err := ps.buildJoint3D(jb.bo, builtObjectWorldTransform3D(jb.bo))
 		if err != nil {
 			return err
 		}
 		if j != nil {
-			ps.attachJoint3D(jb, j)
+			ps.attachJoint3D(jb, j, ignored)
 		}
 	}
 	return nil
@@ -1461,6 +1574,7 @@ func (ps *PhysicsScene) handleJointBreakEvents3D() {
 			if jb.objectID == objID && jb.joint == ev.Joint {
 				jb.joint = nil
 				jb.broken = true
+				ps.releaseIgnored3D(jb)
 				break
 			}
 		}

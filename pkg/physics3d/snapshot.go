@@ -21,8 +21,9 @@ import (
 // Version 9 added HeightfieldSnapshot.Diagonal and Holes for configurable quad diagonals and per-cell carved terrain holes.
 // Version 10 added BodySnapshot.ChildMaterialIndices for per-child CompoundChild.Material.
 // Version 11 added NormalImpulse and TangentImpulse to ActiveContactSnapshot and ContactEventSnapshot.
-// Restore still reads version 1 through 10 snapshots and refuses any other version.
-const SnapshotVersion = 11
+// Version 12 added static friction and friction and restitution combine modes on bodies, materials and static colliders, and WorldSnapshot.IgnoredStaticPairs.
+// Restore still reads version 1 through 11 snapshots and refuses any other version.
+const SnapshotVersion = 12
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -51,6 +52,9 @@ type BodySnapshot struct {
 	Torque             Vec3             `json:"torque,omitzero"`
 	Restitution        float32          `json:"restitution"`
 	Friction           float32          `json:"friction"`
+	StaticFriction     float32          `json:"staticFriction,omitempty"`
+	FrictionCombine    CombineMode      `json:"frictionCombine,omitempty"`
+	RestitutionCombine CombineMode      `json:"restitutionCombine,omitempty"`
 	LinearDamping      float32          `json:"linearDamping"`
 	AngularDamping     float32          `json:"angularDamping"`
 	Material           *PhysicsMaterial `json:"material,omitempty"`
@@ -344,50 +348,59 @@ type JointBreakEventSnapshot struct {
 
 // TriMeshSnapshot captures a static TriMeshCollider.
 type TriMeshSnapshot struct {
-	ID                int        `json:"id"`
-	Tag               string     `json:"tag,omitempty"`
-	Layer             LayerMask  `json:"layer"`
-	Mask              LayerMask  `json:"mask"`
-	Friction          float32    `json:"friction"`
-	Restitution       float32    `json:"restitution"`
-	SurfaceVel        Vec3       `json:"surfaceVel,omitzero"`
-	SurfaceAngularVel Vec3       `json:"surfaceAngularVel,omitzero"`
-	MaterialIndices   []int      `json:"materialIndices,omitempty"`
-	TriangleMaterials []uint16   `json:"triangleMaterials,omitempty"`
-	VertexCount       int        `json:"vertexCount,omitempty"`
-	Indices           []uint32   `json:"indices,omitempty"`
-	Triangles         []Triangle `json:"triangles,omitempty"`
+	ID                 int         `json:"id"`
+	Tag                string      `json:"tag,omitempty"`
+	Layer              LayerMask   `json:"layer"`
+	Mask               LayerMask   `json:"mask"`
+	Friction           float32     `json:"friction"`
+	Restitution        float32     `json:"restitution"`
+	StaticFriction     float32     `json:"staticFriction,omitempty"`
+	FrictionCombine    CombineMode `json:"frictionCombine,omitempty"`
+	RestitutionCombine CombineMode `json:"restitutionCombine,omitempty"`
+	SurfaceVel         Vec3        `json:"surfaceVel,omitzero"`
+	SurfaceAngularVel  Vec3        `json:"surfaceAngularVel,omitzero"`
+	MaterialIndices    []int       `json:"materialIndices,omitempty"`
+	TriangleMaterials  []uint16    `json:"triangleMaterials,omitempty"`
+	VertexCount        int         `json:"vertexCount,omitempty"`
+	Indices            []uint32    `json:"indices,omitempty"`
+	Triangles          []Triangle  `json:"triangles,omitempty"`
 }
 
 // HeightfieldSnapshot captures a static HeightfieldCollider.
 type HeightfieldSnapshot struct {
-	ID              int                 `json:"id"`
-	Tag             string              `json:"tag,omitempty"`
-	Layer           LayerMask           `json:"layer"`
-	Mask            LayerMask           `json:"mask"`
-	Friction        float32             `json:"friction"`
-	Restitution     float32             `json:"restitution"`
-	MaterialIndices []int               `json:"materialIndices,omitempty"`
-	CellMaterials   []uint16            `json:"cellMaterials,omitempty"`
-	Diagonal        HeightfieldDiagonal `json:"diagonal,omitempty"`
-	Holes           []byte              `json:"holes,omitempty"`
-	Cols            int                 `json:"cols"`
-	Rows            int                 `json:"rows"`
-	CellSize        float32             `json:"cellSize"`
-	Origin          Vec3                `json:"origin"`
-	Heights         []float32           `json:"heights,omitempty"`
+	ID                 int                 `json:"id"`
+	Tag                string              `json:"tag,omitempty"`
+	Layer              LayerMask           `json:"layer"`
+	Mask               LayerMask           `json:"mask"`
+	Friction           float32             `json:"friction"`
+	Restitution        float32             `json:"restitution"`
+	StaticFriction     float32             `json:"staticFriction,omitempty"`
+	FrictionCombine    CombineMode         `json:"frictionCombine,omitempty"`
+	RestitutionCombine CombineMode         `json:"restitutionCombine,omitempty"`
+	MaterialIndices    []int               `json:"materialIndices,omitempty"`
+	CellMaterials      []uint16            `json:"cellMaterials,omitempty"`
+	Diagonal           HeightfieldDiagonal `json:"diagonal,omitempty"`
+	Holes              []byte              `json:"holes,omitempty"`
+	Cols               int                 `json:"cols"`
+	Rows               int                 `json:"rows"`
+	CellSize           float32             `json:"cellSize"`
+	Origin             Vec3                `json:"origin"`
+	Heights            []float32           `json:"heights,omitempty"`
 }
 
 // VoxelColliderSnapshot captures the metadata of a VoxelCollider (its backing
 // VoxelGrid interface is matched by ID on Restore).
 type VoxelColliderSnapshot struct {
-	ID          int       `json:"id"`
-	Tag         string    `json:"tag,omitempty"`
-	Layer       LayerMask `json:"layer"`
-	Mask        LayerMask `json:"mask"`
-	Friction    float32   `json:"friction"`
-	Restitution float32   `json:"restitution"`
-	Origin      Vec3      `json:"origin"`
+	ID                 int         `json:"id"`
+	Tag                string      `json:"tag,omitempty"`
+	Layer              LayerMask   `json:"layer"`
+	Mask               LayerMask   `json:"mask"`
+	Friction           float32     `json:"friction"`
+	Restitution        float32     `json:"restitution"`
+	StaticFriction     float32     `json:"staticFriction,omitempty"`
+	FrictionCombine    CombineMode `json:"frictionCombine,omitempty"`
+	RestitutionCombine CombineMode `json:"restitutionCombine,omitempty"`
+	Origin             Vec3        `json:"origin"`
 }
 
 // WorldSnapshot captures the complete deterministic state of a physics3d.World,
@@ -413,10 +426,12 @@ type WorldSnapshot struct {
 	ContactEvents         []ContactEventSnapshot    `json:"contactEvents,omitempty"`
 	JointBreakEvents      []JointBreakEventSnapshot `json:"jointBreakEvents,omitempty"`
 	IgnoredPairs          []PairKeySnapshot         `json:"ignoredPairs,omitempty"`
-	Joints                []JointSnapshot           `json:"joints,omitempty"`
-	TriMeshes             []TriMeshSnapshot         `json:"triMeshes,omitempty"`
-	Heightfields          []HeightfieldSnapshot     `json:"heightfields,omitempty"`
-	Voxels                []VoxelColliderSnapshot   `json:"voxels,omitempty"`
+	// IgnoredStaticPairs holds the body ID (A) and static collider ID (B) pairs disabled by IgnoreStaticCollision.
+	IgnoredStaticPairs []PairKeySnapshot       `json:"ignoredStaticPairs,omitempty"`
+	Joints             []JointSnapshot         `json:"joints,omitempty"`
+	TriMeshes          []TriMeshSnapshot       `json:"triMeshes,omitempty"`
+	Heightfields       []HeightfieldSnapshot   `json:"heightfields,omitempty"`
+	Voxels             []VoxelColliderSnapshot `json:"voxels,omitempty"`
 }
 
 func bodyIDOrZero(b *Body) int {
@@ -450,6 +465,9 @@ func snapshotBody3D(b *Body, matIdx *int) BodySnapshot {
 		Torque:             b.torque,
 		Restitution:        b.Restitution,
 		Friction:           b.Friction,
+		StaticFriction:     b.StaticFriction,
+		FrictionCombine:    b.FrictionCombine,
+		RestitutionCombine: b.RestitutionCombine,
 		LinearDamping:      b.LinearDamping,
 		AngularDamping:     b.AngularDamping,
 		MaterialIndex:      matIdx,
@@ -509,6 +527,9 @@ func applyBody3DSnapshot(dst *Body, src BodySnapshot, mat *PhysicsMaterial, snap
 		SurfaceAngularVel:  src.SurfaceAngularVel,
 		Restitution:        src.Restitution,
 		Friction:           src.Friction,
+		StaticFriction:     src.StaticFriction,
+		FrictionCombine:    src.FrictionCombine,
+		RestitutionCombine: src.RestitutionCombine,
 		LinearDamping:      src.LinearDamping,
 		AngularDamping:     src.AngularDamping,
 		Material:           mat,
@@ -1458,6 +1479,12 @@ func (w *World) Save() WorldSnapshot {
 			snap.IgnoredPairs[i] = PairKeySnapshot{A: k.a, B: k.b}
 		}
 	}
+	if keys := sortedPairKeys(w.ignoredStatic); len(keys) > 0 {
+		snap.IgnoredStaticPairs = make([]PairKeySnapshot, len(keys))
+		for i, k := range keys {
+			snap.IgnoredStaticPairs[i] = PairKeySnapshot{A: k.a, B: k.b}
+		}
+	}
 
 	if len(w.joints) > 0 {
 		snap.Joints = make([]JointSnapshot, 0, len(w.joints))
@@ -1500,19 +1527,22 @@ func (w *World) Save() WorldSnapshot {
 				}
 			}
 			snap.TriMeshes = append(snap.TriMeshes, TriMeshSnapshot{
-				ID:                tm.ID,
-				Tag:               tm.Tag,
-				Layer:             tm.Layer,
-				Mask:              tm.Mask,
-				Friction:          tm.Friction,
-				Restitution:       tm.Restitution,
-				SurfaceVel:        tm.SurfaceVel,
-				SurfaceAngularVel: tm.SurfaceAngularVel,
-				MaterialIndices:   matIndices,
-				TriangleMaterials: triMats,
-				VertexCount:       vertexCount,
-				Indices:           flatIndices,
-				Triangles:         tris,
+				ID:                 tm.ID,
+				Tag:                tm.Tag,
+				Layer:              tm.Layer,
+				Mask:               tm.Mask,
+				Friction:           tm.Friction,
+				Restitution:        tm.Restitution,
+				StaticFriction:     tm.StaticFriction,
+				FrictionCombine:    tm.FrictionCombine,
+				RestitutionCombine: tm.RestitutionCombine,
+				SurfaceVel:         tm.SurfaceVel,
+				SurfaceAngularVel:  tm.SurfaceAngularVel,
+				MaterialIndices:    matIndices,
+				TriangleMaterials:  triMats,
+				VertexCount:        vertexCount,
+				Indices:            flatIndices,
+				Triangles:          tris,
 			})
 		}
 	}
@@ -1548,21 +1578,24 @@ func (w *World) Save() WorldSnapshot {
 				}
 			}
 			snap.Heightfields = append(snap.Heightfields, HeightfieldSnapshot{
-				ID:              hf.ID,
-				Tag:             hf.Tag,
-				Layer:           hf.Layer,
-				Mask:            hf.Mask,
-				Friction:        hf.Friction,
-				Restitution:     hf.Restitution,
-				MaterialIndices: matIndices,
-				CellMaterials:   cellMats,
-				Diagonal:        hf.Diagonal,
-				Holes:           holes,
-				Cols:            hf.Cols,
-				Rows:            hf.Rows,
-				CellSize:        hf.CellSize,
-				Origin:          hf.Origin,
-				Heights:         heights,
+				ID:                 hf.ID,
+				Tag:                hf.Tag,
+				Layer:              hf.Layer,
+				Mask:               hf.Mask,
+				Friction:           hf.Friction,
+				Restitution:        hf.Restitution,
+				StaticFriction:     hf.StaticFriction,
+				FrictionCombine:    hf.FrictionCombine,
+				RestitutionCombine: hf.RestitutionCombine,
+				MaterialIndices:    matIndices,
+				CellMaterials:      cellMats,
+				Diagonal:           hf.Diagonal,
+				Holes:              holes,
+				Cols:               hf.Cols,
+				Rows:               hf.Rows,
+				CellSize:           hf.CellSize,
+				Origin:             hf.Origin,
+				Heights:            heights,
 			})
 		}
 	}
@@ -1574,13 +1607,16 @@ func (w *World) Save() WorldSnapshot {
 				continue
 			}
 			snap.Voxels = append(snap.Voxels, VoxelColliderSnapshot{
-				ID:          vc.ID,
-				Tag:         vc.Tag,
-				Layer:       vc.Layer,
-				Mask:        vc.Mask,
-				Friction:    vc.Friction,
-				Restitution: vc.Restitution,
-				Origin:      vc.Origin,
+				ID:                 vc.ID,
+				Tag:                vc.Tag,
+				Layer:              vc.Layer,
+				Mask:               vc.Mask,
+				Friction:           vc.Friction,
+				Restitution:        vc.Restitution,
+				StaticFriction:     vc.StaticFriction,
+				FrictionCombine:    vc.FrictionCombine,
+				RestitutionCombine: vc.RestitutionCombine,
+				Origin:             vc.Origin,
 			})
 		}
 	}
@@ -2041,6 +2077,14 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		}
 	}
 
+	var restoredIgnoredStatic map[pairKey]struct{}
+	if len(snap.IgnoredStaticPairs) > 0 {
+		restoredIgnoredStatic = make(map[pairKey]struct{}, len(snap.IgnoredStaticPairs))
+		for _, p := range snap.IgnoredStaticPairs {
+			restoredIgnoredStatic[pairKey{a: p.A, b: p.B}] = struct{}{}
+		}
+	}
+
 	var restoredIgnored map[pairKey]struct{}
 	if len(snap.IgnoredPairs) > 0 {
 		restoredIgnored = make(map[pairKey]struct{}, len(snap.IgnoredPairs))
@@ -2127,6 +2171,9 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			tm.Mask = tms.Mask
 			tm.Friction = tms.Friction
 			tm.Restitution = tms.Restitution
+			tm.StaticFriction = tms.StaticFriction
+			tm.FrictionCombine = tms.FrictionCombine
+			tm.RestitutionCombine = tms.RestitutionCombine
 			tm.SurfaceVel = tms.SurfaceVel
 			tm.SurfaceAngularVel = tms.SurfaceAngularVel
 			tm.Materials = restoreMaterialTable(tms.MaterialIndices)
@@ -2178,6 +2225,9 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			hf.Mask = hfs.Mask
 			hf.Friction = hfs.Friction
 			hf.Restitution = hfs.Restitution
+			hf.StaticFriction = hfs.StaticFriction
+			hf.FrictionCombine = hfs.FrictionCombine
+			hf.RestitutionCombine = hfs.RestitutionCombine
 			hf.Diagonal = hfs.Diagonal
 			if len(hfs.Holes) > 0 {
 				hf.Holes = make([]byte, len(hfs.Holes))
@@ -2226,6 +2276,9 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			vc.Mask = vcs.Mask
 			vc.Friction = vcs.Friction
 			vc.Restitution = vcs.Restitution
+			vc.StaticFriction = vcs.StaticFriction
+			vc.FrictionCombine = vcs.FrictionCombine
+			vc.RestitutionCombine = vcs.RestitutionCombine
 			vc.Origin = vcs.Origin
 			vc.attachWorld(w)
 			keptVoxels[vc] = true
@@ -2260,6 +2313,7 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	w.contactEvents = restoredContactEvents
 	w.jointBreakEvents = restoredBreakEvents
 	w.ignoredPairs = restoredIgnored
+	w.ignoredStatic = restoredIgnoredStatic
 	w.joints = restoredJoints
 	w.triMeshes = restoredTriMeshes
 	w.heightfields = restoredHFs
@@ -2425,6 +2479,7 @@ func (w *World) Checksum() uint64 {
 		h.WriteUint32(uint32(tm.Mask))
 		h.WriteFloat32(tm.Friction)
 		h.WriteFloat32(tm.Restitution)
+		hashSurfaceExtras(&h, tm.StaticFriction, tm.FrictionCombine, tm.RestitutionCombine)
 		h.WriteInt(len(tm.Triangles))
 		for _, tri := range tm.Triangles {
 			hashVec3(&h, tri.A)
@@ -2459,6 +2514,7 @@ func (w *World) Checksum() uint64 {
 		h.WriteUint32(uint32(hf.Mask))
 		h.WriteFloat32(hf.Friction)
 		h.WriteFloat32(hf.Restitution)
+		hashSurfaceExtras(&h, hf.StaticFriction, hf.FrictionCombine, hf.RestitutionCombine)
 		h.WriteInt(hf.Cols)
 		h.WriteInt(hf.Rows)
 		h.WriteFloat32(hf.CellSize)
@@ -2512,9 +2568,43 @@ func (w *World) Checksum() uint64 {
 		h.WriteFloat32(vc.Friction)
 		h.WriteFloat32(vc.Restitution)
 		hashVec3(&h, vc.Origin)
+		hashSurfaceExtras(&h, vc.StaticFriction, vc.FrictionCombine, vc.RestitutionCombine)
+	}
+
+	// Written only when present, so worlds that never ignore a static collider keep the checksums of earlier versions.
+	if keys := sortedPairKeys(w.ignoredStatic); len(keys) > 0 {
+		h.WriteUint8(1)
+		h.WriteInt(len(keys))
+		for _, k := range keys {
+			h.WriteInt(k.a)
+			h.WriteInt(k.b)
+		}
 	}
 
 	return h.Sum64()
+}
+
+// hashSurfaceExtras hashes the static friction and combine modes added in snapshot version 12 only when one is set, so surfaces without them keep the checksums of earlier versions.
+func hashSurfaceExtras(h *detmath.Hasher, staticFriction float32, frictionCombine, restitutionCombine CombineMode) {
+	if staticFriction == 0 && frictionCombine == CombineDefault && restitutionCombine == CombineDefault {
+		return
+	}
+	h.WriteUint8(3)
+	h.WriteFloat32(staticFriction)
+	h.WriteUint8(uint8(frictionCombine))
+	h.WriteUint8(uint8(restitutionCombine))
+}
+
+func sortedPairKeys(m map[pairKey]struct{}) []pairKey {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]pairKey, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, comparePairKeys)
+	return keys
 }
 
 func hashVec3(h *detmath.Hasher, v Vec3) {
@@ -2535,6 +2625,7 @@ func hashMaterialTable(h *detmath.Hasher, mats []*PhysicsMaterial) {
 		h.WriteFloat32(m.Restitution)
 		h.WriteFloat32(m.LinearDamping)
 		h.WriteFloat32(m.AngularDamping)
+		hashSurfaceExtras(h, m.StaticFriction, m.FrictionCombine, m.RestitutionCombine)
 	}
 }
 
@@ -2657,7 +2748,9 @@ func hashBody3D(h *detmath.Hasher, b *Body) {
 		h.WriteFloat32(b.Material.Restitution)
 		h.WriteFloat32(b.Material.LinearDamping)
 		h.WriteFloat32(b.Material.AngularDamping)
+		hashSurfaceExtras(h, b.Material.StaticFriction, b.Material.FrictionCombine, b.Material.RestitutionCombine)
 	}
+	hashSurfaceExtras(h, b.StaticFriction, b.FrictionCombine, b.RestitutionCombine)
 	h.WriteFloat32(b.GravityScale)
 	h.WriteBool(b.gravityScaleSet)
 	h.WriteBool(b.Static)

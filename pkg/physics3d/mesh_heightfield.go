@@ -482,6 +482,10 @@ type TriMeshCollider struct {
 	Mask        LayerMask
 	Friction    float32
 	Restitution float32
+	// StaticFriction, FrictionCombine and RestitutionCombine work as on Body: StaticFriction below Friction acts as Friction, and the combine modes choose how the coefficients meet a body's. A per-triangle or per-cell Materials entry replaces all three along with Friction and Restitution.
+	StaticFriction     float32
+	FrictionCombine    CombineMode
+	RestitutionCombine CombineMode
 	// SurfaceVel adds a virtual world-space linear surface velocity (units per
 	// second) during contact friction resolution without moving the mesh —
 	// useful for static mesh conveyors and ramps.
@@ -639,17 +643,22 @@ func (tm *TriMeshCollider) triangleMaterialIndex(triIdx int) int {
 }
 
 func (tm *TriMeshCollider) triangleSurface(triIdx int) (friction, restitution float32) {
+	s := tm.triangleSurfaceProps(triIdx)
+	return s.friction, s.restitution
+}
+
+// triangleSurfaceProps returns the surface of triangle triIdx: its Materials entry when it has one, and tm's own coefficients otherwise.
+func (tm *TriMeshCollider) triangleSurfaceProps(triIdx int) surfaceProps {
 	if tm == nil {
-		return 0, 0
+		return surfaceProps{}
 	}
 	if triIdx >= 0 && triIdx < len(tm.TriangleMaterials) {
 		idx := int(tm.TriangleMaterials[triIdx])
 		if idx < len(tm.Materials) && tm.Materials[idx] != nil {
-			m := tm.Materials[idx]
-			return clampNonNegative32(m.Friction), clampUnit32(m.Restitution)
+			return tm.Materials[idx].surface()
 		}
 	}
-	return clampNonNegative32(tm.Friction), clampUnit32(tm.Restitution)
+	return makeSurface(tm.Friction, tm.StaticFriction, tm.Restitution, tm.FrictionCombine, tm.RestitutionCombine)
 }
 
 // UpdateVertices updates tm's triangle positions in place from a vertex buffer
@@ -989,6 +998,10 @@ type HeightfieldCollider struct {
 	Mask        LayerMask
 	Friction    float32
 	Restitution float32
+	// StaticFriction, FrictionCombine and RestitutionCombine work as on Body: StaticFriction below Friction acts as Friction, and the combine modes choose how the coefficients meet a body's. A per-triangle or per-cell Materials entry replaces all three along with Friction and Restitution.
+	StaticFriction     float32
+	FrictionCombine    CombineMode
+	RestitutionCombine CombineMode
 	// Materials is an optional per-cell physics material table indexed by
 	// CellMaterials. Entries may be shared with Body.Material pointers.
 	// When Materials is empty or a cell's index is out of range (or nil),
@@ -1396,20 +1409,25 @@ func (hf *HeightfieldCollider) cellMaterialIndex(cx, cz int) int {
 }
 
 func (hf *HeightfieldCollider) cellSurface(cx, cz int) (friction, restitution float32) {
+	s := hf.cellSurfaceProps(cx, cz)
+	return s.friction, s.restitution
+}
+
+// cellSurfaceProps returns the surface of cell (cx, cz): its Materials entry when it has one, and hf's own coefficients otherwise.
+func (hf *HeightfieldCollider) cellSurfaceProps(cx, cz int) surfaceProps {
 	if hf == nil {
-		return 0, 0
+		return surfaceProps{}
 	}
 	if hf.valid() && cx >= 0 && cx < hf.Cols-1 && cz >= 0 && cz < hf.Rows-1 {
 		cellIdx := hf.cellIndex(cx, cz)
 		if cellIdx >= 0 && cellIdx < len(hf.CellMaterials) {
 			idx := int(hf.CellMaterials[cellIdx])
 			if idx < len(hf.Materials) && hf.Materials[idx] != nil {
-				m := hf.Materials[idx]
-				return clampNonNegative32(m.Friction), clampUnit32(m.Restitution)
+				return hf.Materials[idx].surface()
 			}
 		}
 	}
-	return clampNonNegative32(hf.Friction), clampUnit32(hf.Restitution)
+	return makeSurface(hf.Friction, hf.StaticFriction, hf.Restitution, hf.FrictionCombine, hf.RestitutionCombine)
 }
 
 func (hf *HeightfieldCollider) vertex(cx, cz int) Vec3 {
@@ -1912,6 +1930,7 @@ func (w *World) RemoveTriMesh(id int) bool {
 			w.triMeshes = append(w.triMeshes[:i], w.triMeshes[i+1:]...)
 			w.bp.removeTriMesh(w, i)
 			tm.detachWorld(w)
+			w.forgetStaticCollider(id)
 			w.wakeAllDynamic()
 			return true
 		}
@@ -1953,6 +1972,7 @@ func (w *World) RemoveHeightfield(id int) bool {
 			w.heightfields = append(w.heightfields[:i], w.heightfields[i+1:]...)
 			w.bp.removeHeightfield(w, i)
 			hf.detachWorld(w)
+			w.forgetStaticCollider(id)
 			w.wakeAllDynamic()
 			return true
 		}

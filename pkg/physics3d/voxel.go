@@ -66,8 +66,12 @@ type VoxelCollider struct {
 	Mask        LayerMask
 	Friction    float32
 	Restitution float32
-	Origin      Vec3
-	Grid        VoxelGrid
+	// StaticFriction, FrictionCombine and RestitutionCombine work as on Body: StaticFriction below Friction acts as Friction, and the combine modes choose how the coefficients meet a body's.
+	StaticFriction     float32
+	FrictionCombine    CombineMode
+	RestitutionCombine CombineMode
+	Origin             Vec3
+	Grid               VoxelGrid
 
 	worlds      []*World
 	cancelWatch func()
@@ -1020,6 +1024,7 @@ func (w *World) RemoveVoxelCollider(id int) bool {
 			w.allSleepingStable = false
 			w.voxels = append(w.voxels[:i], w.voxels[i+1:]...)
 			vc.detachWorld(w)
+			w.forgetStaticCollider(id)
 			w.wakeAllDynamic()
 			return true
 		}

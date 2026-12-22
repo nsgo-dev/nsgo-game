@@ -810,8 +810,8 @@ func buildCompoundShape3D(o *ObjectDoc, compName string, entries []map[string]an
 	return physics3d.CompoundShape(children...), nil
 }
 
-// modelBodyShape3D builds the shape of a body whose object names a model with glTF collider nodes and no collider3d: the nodes an object drawing the model shows, in the object's frame and scaled by sx, sy and sz. Triangle-mesh nodes stay concave only for a static body. friction and restitution are the body's, filling in what a node's own friction, restitution or surface override leaves unset. With skipJointNodes, the nodes under a skin joint that modelHitboxes3D makes hitboxes of are left out. ok is false, with no error, when the object draws no model nodes (no model, or modelMesh), the resolver cannot load models, or the model has no collider nodes that make a shape.
-func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz, friction, restitution float32, cache *physics3DAssetCache, skipJointNodes bool) (physics3dgltf.BodyShape, bool, error) {
+// modelBodyShape3D builds the shape of a body whose object names a model with glTF collider nodes and no collider3d: the nodes an object drawing the model shows, in the object's frame and scaled by sx, sy and sz. Triangle-mesh nodes stay concave only for a static body. surface is the body's: its friction and restitution fill in what a node's own friction, restitution or surface override leaves unset, and its static friction and combine modes, which collider extras cannot set, apply to those nodes' materials too. With skipJointNodes, the nodes under a skin joint that modelHitboxes3D makes hitboxes of are left out. ok is false, with no error, when the object draws no model nodes (no model, or modelMesh), the resolver cannot load models, or the model has no collider nodes that make a shape.
+func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, surface physics3d.PhysicsMaterial, cache *physics3DAssetCache, skipJointNodes bool) (physics3dgltf.BodyShape, bool, error) {
 	if o.Model == "" || o.ModelMesh != "" || !cache.loadsModels() {
 		return physics3dgltf.BodyShape{}, false, nil
 	}
@@ -839,11 +839,26 @@ func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz, friction, restituti
 	for i := range nodes {
 		nodes[i].WorldMatrix = scale.Mul(nodes[i].WorldMatrix)
 	}
-	bs := physics3dgltf.BuildBodyShape(doc, nodes, physics3dgltf.BodyShapeOptions{ConcaveAsHull: kind != "static", Friction: &friction, Restitution: &restitution})
+	bs := physics3dgltf.BuildBodyShape(doc, nodes, physics3dgltf.BodyShapeOptions{ConcaveAsHull: kind != "static", Friction: &surface.Friction, Restitution: &surface.Restitution})
 	if len(bs.Children) == 0 && len(bs.ConcaveIndices) == 0 {
 		return physics3dgltf.BodyShape{}, false, nil
 	}
+	// BuildBodyShape makes these materials for this call alone, so setting their fields reaches no other body.
+	for _, m := range bs.ConcaveMaterials {
+		setNodeSurfaceExtras(m, surface)
+	}
+	for i := range bs.Children {
+		setNodeSurfaceExtras(bs.Children[i].Material, surface)
+	}
 	return bs, true, nil
+}
+
+// setNodeSurfaceExtras gives a model collider node's material the body surface's static friction and combine modes.
+func setNodeSurfaceExtras(m *physics3d.PhysicsMaterial, surface physics3d.PhysicsMaterial) {
+	if m == nil {
+		return
+	}
+	m.StaticFriction, m.FrictionCombine, m.RestitutionCombine = surface.StaticFriction, surface.FrictionCombine, surface.RestitutionCombine
 }
 
 // jointHitboxFrame returns g's joint rest transform, scaled by the object's scale, as position, rotation and scale in the object's frame; ok is false when it shears.

@@ -355,7 +355,7 @@ func convertKilnEngine(manifest []byte) ([]byte, error) {
 
 ### physicsMaterial
 
-Surface properties of 2D and 3D rigid bodies: `friction`, `restitution` (from `0` to `1`), `linearDamping` and `angularDamping`. `PhysicsMaterial.ApplyTo(body)` sets the fields the file holds on a `physics.RigidBody` and `PhysicsMaterial.ApplyTo3D(body)` sets them on a `physics3d.Body`, leaving unset fields unchanged. `Library.PhysicsMaterial(path)` loads and shares one `*PhysicsMaterial` per path and implements `sceneformat.PhysicsMaterialResolver` for scene physics components.
+Surface properties of 2D and 3D rigid bodies: `friction`, `restitution` (from `0` to `1`), `linearDamping` and `angularDamping`. 3D bodies also read `staticFriction`, the coefficient that holds a resting contact (a value below `friction` acts as `friction`), and `frictionCombine` and `restitutionCombine` (`average`, `min`, `max` or `multiply`), which choose how two surfaces' coefficients meet; left out, friction takes the geometric mean and restitution the larger value, and when two surfaces ask for different modes `max` wins over `multiply`, `multiply` over `min` and `min` over `average`. `PhysicsMaterial.ApplyTo(body)` sets the fields the file holds on a `physics.RigidBody` and `PhysicsMaterial.ApplyTo3D(body)` sets them on a `physics3d.Body`, leaving unset fields unchanged. `Library.PhysicsMaterial(path)` loads and shares one `*PhysicsMaterial` per path and implements `sceneformat.PhysicsMaterialResolver` for scene physics components.
 
 ```yaml
 type: physicsMaterial

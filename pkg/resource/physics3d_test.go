@@ -34,3 +34,48 @@ func TestPhysicsMaterialApplyTo3D(t *testing.T) {
 		t.Fatalf("loaded ice friction = %v, want 0.02", loaded.Friction)
 	}
 }
+
+func TestPhysicsMaterialStaticFrictionAndCombineModes(t *testing.T) {
+	pm, err := resource.ParseAs[*resource.PhysicsMaterial]([]byte(`type: physicsMaterial
+version: 1
+name: Rubber
+friction: 0.8
+staticFriction: 1.1
+frictionCombine: max
+restitutionCombine: min
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.5}), physics3d.Vec3{}, 1)
+	pm.ApplyTo3D(&body)
+	if body.StaticFriction != 1.1 || body.FrictionCombine != physics3d.CombineMax || body.RestitutionCombine != physics3d.CombineMin {
+		t.Fatalf("ApplyTo3D body = static %v friction combine %v restitution combine %v", body.StaticFriction, body.FrictionCombine, body.RestitutionCombine)
+	}
+
+	// A material without combine modes leaves the body's own.
+	plain, err := resource.ParseAs[*resource.PhysicsMaterial]([]byte("type: physicsMaterial\nversion: 1\nfriction: 0.4\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain.ApplyTo3D(&body)
+	if body.FrictionCombine != physics3d.CombineMax || body.StaticFriction != 1.1 {
+		t.Fatalf("material without combine modes changed the body: combine %v static %v", body.FrictionCombine, body.StaticFriction)
+	}
+
+	clone := resource.Clone(pm)
+	*clone.StaticFriction = 2
+	if *pm.StaticFriction != 1.1 {
+		t.Fatal("Clone shares StaticFriction with the original")
+	}
+
+	for _, bad := range []string{
+		"type: physicsMaterial\nversion: 1\nfrictionCombine: geometric\n",
+		"type: physicsMaterial\nversion: 1\nrestitutionCombine: Max\n",
+		"type: physicsMaterial\nversion: 1\nstaticFriction: -1\n",
+	} {
+		if _, err := resource.ParseAs[*resource.PhysicsMaterial]([]byte(bad)); err == nil {
+			t.Errorf("ParseAs accepted %q", bad)
+		}
+	}
+}

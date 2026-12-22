@@ -93,8 +93,13 @@ type Body struct {
 	LinearDamping float32
 	// AngularDamping reduces angular velocity smoothly over time (1 / (1 + AngularDamping*dt)). Overridden when Material is non-nil.
 	AngularDamping float32
-	// Material optionally overrides Friction, Restitution, LinearDamping, and
-	// AngularDamping with a shared PhysicsMaterial.
+	// StaticFriction is the friction coefficient that keeps a resting contact from starting to slide (>= 0). A value below Friction acts as Friction, so 0 keeps one coefficient for both. Overridden when Material is non-nil.
+	StaticFriction float32
+	// FrictionCombine selects how this body's friction combines with the other surface's at a contact (CombineDefault takes the geometric mean). Overridden when Material is non-nil.
+	FrictionCombine CombineMode
+	// RestitutionCombine selects how this body's restitution combines with the other surface's at a contact (CombineDefault takes the larger value). Overridden when Material is non-nil.
+	RestitutionCombine CombineMode
+	// Material optionally overrides Friction, StaticFriction, Restitution, the combine modes, LinearDamping, and AngularDamping with a shared PhysicsMaterial.
 	Material *PhysicsMaterial
 	// GravityScale multiplies the effective gravity applied to this body during
 	// World.Step. NewDynamicBody initializes it to 1; on a zero-initialized Body
@@ -474,6 +479,11 @@ type solverContact struct {
 	incRadius      float32
 	restitution    float32
 	friction       float32
+	// staticFriction is at least friction. A contact whose surfaces barely move against each other when the step's friction solve starts sticks and holds up to staticFriction; a sliding one uses friction.
+	staticFriction float32
+	// stickDecided and sticking record that choice for the rest of the step.
+	stickDecided   bool
+	sticking       bool
 	bias           float32
 	normalImpulse  float32
 	tangentImpulse Vec3
@@ -571,7 +581,9 @@ type World struct {
 	voxels             []*VoxelCollider
 	joints             []Joint3D
 	ignoredPairs       map[pairKey]struct{}
-	disableShock       bool
+	// ignoredStatic holds pairKey{a: body ID, b: static collider ID} pairs that IgnoreStaticCollision disabled.
+	ignoredStatic map[pairKey]struct{}
+	disableShock  bool
 
 	bp                    broadphase3D
 	contactsBuf           []solverContact
@@ -804,6 +816,11 @@ func (w *World) RemoveBody(id int) bool {
 			if k.a == id || k.b == id {
 				delete(w.ignoredPairs, k)
 			}
+		}
+	}
+	for k := range w.ignoredStatic {
+		if k.a == id {
+			delete(w.ignoredStatic, k)
 		}
 	}
 	if w.dispatchingContacts {
@@ -1213,10 +1230,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 		}
 
 		w.manifoldBuf = buildShapeManifold(shapeA, shapeB, c, w.manifoldBuf[:0])
-		frictionA, restitutionA := a.childSurface(ci)
-		frictionB, restitutionB := b.childSurface(cj)
-		restitution := max(restitutionA, restitutionB)
-		friction := sqrt32(frictionA * frictionB)
+		friction, staticFriction, restitution := combineSurfaces(a.childSurfaceProps(ci), b.childSurfaceProps(cj))
 		cacheKey := contactKey{a: a.ID, b: b.ID, childA: ci, childB: cj}
 		cached, warm := w.cache[cacheKey]
 		warm = warm && cached.count > 0 && cached.normal.Dot(c.Normal) > 0.95
@@ -1236,26 +1250,27 @@ func (w *World) stepSubstep(dt time.Duration) {
 				bias = -restitution * vn
 			}
 			sc := solverContact{
-				a:           a,
-				b:           b,
-				childA:      ci,
-				childB:      cj,
-				pairPoint:   c.Point,
-				pairDepth:   c.Depth,
-				normal:      c.Normal,
-				depth:       mp.depth,
-				point:       mp.point,
-				rA:          rA,
-				rB:          rB,
-				localA:      localA,
-				localB:      localB,
-				featureID:   mp.featureID,
-				hasPlane:    mp.hasPlane,
-				refIsA:      mp.refIsA,
-				incRadius:   mp.incRadius,
-				restitution: restitution,
-				friction:    friction,
-				bias:        bias,
+				a:              a,
+				b:              b,
+				childA:         ci,
+				childB:         cj,
+				pairPoint:      c.Point,
+				pairDepth:      c.Depth,
+				normal:         c.Normal,
+				depth:          mp.depth,
+				point:          mp.point,
+				rA:             rA,
+				rB:             rB,
+				localA:         localA,
+				localB:         localB,
+				featureID:      mp.featureID,
+				hasPlane:       mp.hasPlane,
+				refIsA:         mp.refIsA,
+				incRadius:      mp.incRadius,
+				restitution:    restitution,
+				friction:       friction,
+				staticFriction: staticFriction,
+				bias:           bias,
 			}
 			if mp.hasPlane {
 				if mp.refIsA {
@@ -1469,9 +1484,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 				tms, hfs = w.bp.queryStaticMeshesAndHeightfields(p.worldBounds)
 			}
 			testStaticForChild := func(ci int, childShape Shape, childBounds Box, layerA, maskA LayerMask) {
-				childFriction, childRestitution := a.childSurface(ci)
+				childSurface := a.childSurfaceProps(ci)
 				for _, tm := range tms {
-					if !canCollideMasks(layerA, maskA, tm.Layer, tm.Mask) {
+					if !canCollideMasks(layerA, maskA, tm.Layer, tm.Mask) || w.isStaticIgnored(a.ID, tm.ID) {
 						continue
 					}
 					if !aabbOverlap(childBounds, tm.Bounds) {
@@ -1487,9 +1502,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 						}
 						invRotA := normalizedQuat(a.Rot).Conjugate()
 						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, false, w.manifoldBuf[:0])
-						triFriction, triRestitution := tm.triangleSurface(triIdx)
-						restitution := max(childRestitution, triRestitution)
-						friction := sqrt32(childFriction * triFriction)
+						friction, staticFriction, restitution := combineSurfaces(childSurface, tm.triangleSurfaceProps(triIdx))
 						for _, mp := range w.manifoldBuf {
 							rA := mp.point.Sub(comA)
 							vn := pointVel(a, rA).Dot(c.Normal)
@@ -1498,26 +1511,27 @@ func (w *World) stepSubstep(dt time.Duration) {
 								bias = -restitution * vn
 							}
 							sc := solverContact{
-								a:           a,
-								childA:      ci,
-								childB:      -1,
-								pairPoint:   c.Point,
-								normal:      c.Normal,
-								depth:       mp.depth,
-								point:       mp.point,
-								rA:          rA,
-								featureID:   mp.featureID,
-								hasPlane:    mp.hasPlane,
-								refIsA:      false,
-								incRadius:   mp.incRadius,
-								restitution: restitution,
-								friction:    friction,
-								bias:        bias,
-								isStaticTri: true,
-								tri:         tri,
-								triIdx:      triIdx,
-								triMesh:     tm,
-								staticID:    tm.ID,
+								a:              a,
+								childA:         ci,
+								childB:         -1,
+								pairPoint:      c.Point,
+								normal:         c.Normal,
+								depth:          mp.depth,
+								point:          mp.point,
+								rA:             rA,
+								featureID:      mp.featureID,
+								hasPlane:       mp.hasPlane,
+								refIsA:         false,
+								incRadius:      mp.incRadius,
+								restitution:    restitution,
+								friction:       friction,
+								staticFriction: staticFriction,
+								bias:           bias,
+								isStaticTri:    true,
+								tri:            tri,
+								triIdx:         triIdx,
+								triMesh:        tm,
+								staticID:       tm.ID,
 							}
 							if mp.hasPlane {
 								sc.localRefPoint = mp.refPoint
@@ -1529,7 +1543,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 					})
 				}
 				for _, hf := range hfs {
-					if !canCollideMasks(layerA, maskA, hf.Layer, hf.Mask) {
+					if !canCollideMasks(layerA, maskA, hf.Layer, hf.Mask) || w.isStaticIgnored(a.ID, hf.ID) {
 						continue
 					}
 					if !aabbOverlap(childBounds, hf.Bounds) {
@@ -1547,9 +1561,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 						flipped := rawC.Hit && rawC.Normal.Y < 0
 						invRotA := normalizedQuat(a.Rot).Conjugate()
 						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, flipped, w.manifoldBuf[:0])
-						cellFriction, cellRestitution := hf.cellSurface(cx, cz)
-						restitution := max(childRestitution, cellRestitution)
-						friction := sqrt32(childFriction * cellFriction)
+						friction, staticFriction, restitution := combineSurfaces(childSurface, hf.cellSurfaceProps(cx, cz))
 						for _, mp := range w.manifoldBuf {
 							rA := mp.point.Sub(comA)
 							vn := pointVel(a, rA).Dot(c.Normal)
@@ -1558,26 +1570,27 @@ func (w *World) stepSubstep(dt time.Duration) {
 								bias = -restitution * vn
 							}
 							sc := solverContact{
-								a:             a,
-								childA:        ci,
-								childB:        -1,
-								pairPoint:     c.Point,
-								normal:        c.Normal,
-								depth:         mp.depth,
-								point:         mp.point,
-								rA:            rA,
-								featureID:     mp.featureID,
-								hasPlane:      mp.hasPlane,
-								refIsA:        false,
-								incRadius:     mp.incRadius,
-								restitution:   restitution,
-								friction:      friction,
-								bias:          bias,
-								isStaticTri:   true,
-								isHeightfield: true,
-								tri:           tri,
-								heightfield:   hf,
-								staticID:      hf.ID,
+								a:              a,
+								childA:         ci,
+								childB:         -1,
+								pairPoint:      c.Point,
+								normal:         c.Normal,
+								depth:          mp.depth,
+								point:          mp.point,
+								rA:             rA,
+								featureID:      mp.featureID,
+								hasPlane:       mp.hasPlane,
+								refIsA:         false,
+								incRadius:      mp.incRadius,
+								restitution:    restitution,
+								friction:       friction,
+								staticFriction: staticFriction,
+								bias:           bias,
+								isStaticTri:    true,
+								isHeightfield:  true,
+								tri:            tri,
+								heightfield:    hf,
+								staticID:       hf.ID,
 							}
 							if mp.hasPlane {
 								sc.localRefPoint = mp.refPoint
@@ -1589,36 +1602,37 @@ func (w *World) stepSubstep(dt time.Duration) {
 					})
 				}
 				for _, vc := range w.voxels {
-					if !canCollideMasks(layerA, maskA, vc.Layer, vc.Mask) {
+					if !canCollideMasks(layerA, maskA, vc.Layer, vc.Mask) || w.isStaticIgnored(a.ID, vc.ID) {
 						continue
 					}
 					vc.forEachContact(childShape, func(vx, vy, vz int, c Contact) {
 						a.restingOnVoxel = true
 						rA := c.Point.Sub(comA)
 						vn := pointVel(a, rA).Dot(c.Normal)
-						restitution := max(childRestitution, vc.Restitution)
+						friction, staticFriction, restitution := combineSurfaces(childSurface, vc.surface())
 						var bias float32
 						if vn < -restitutionVelThreshold {
 							bias = -restitution * vn
 						}
 						contacts = append(contacts, solverContact{
-							a:           a,
-							childA:      ci,
-							childB:      -1,
-							pairPoint:   c.Point,
-							normal:      c.Normal,
-							depth:       c.Depth,
-							point:       c.Point,
-							rA:          rA,
-							restitution: restitution,
-							friction:    sqrt32(childFriction * vc.Friction),
-							bias:        bias,
-							isVoxel:     true,
-							voxel:       vc,
-							voxelX:      vx,
-							voxelY:      vy,
-							voxelZ:      vz,
-							staticID:    vc.ID,
+							a:              a,
+							childA:         ci,
+							childB:         -1,
+							pairPoint:      c.Point,
+							normal:         c.Normal,
+							depth:          c.Depth,
+							point:          c.Point,
+							rA:             rA,
+							restitution:    restitution,
+							friction:       friction,
+							staticFriction: staticFriction,
+							bias:           bias,
+							isVoxel:        true,
+							voxel:          vc,
+							voxelX:         vx,
+							voxelY:         vy,
+							voxelZ:         vz,
+							staticID:       vc.ID,
 						})
 					})
 				}
