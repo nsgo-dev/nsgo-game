@@ -1566,7 +1566,7 @@ type MaterialEvalInput struct {
 	HasClearcoatNormalSample    bool
 	TransmissionSample          float32 // glTF transmissionTexture R channel
 	HasTransmissionSample       bool
-	TintMaskSample              [MaxTintColors]float32 // linear RGBA tint mask sample, weighting Material.Features.TintMask's colours when HasTintMaskSample is set
+	TintMaskSample              [MaxTintColors]float32 // linear RGBA tint mask sample, weighting Material.TintColors() when HasTintMaskSample is set
 	HasTintMaskSample           bool
 	BackgroundColor             [3]float32 // linear RGB opaque scene background sampled behind a transmissive surface
 
@@ -1589,15 +1589,15 @@ type MaterialEvalResult struct {
 	Discarded bool        // true when AlphaMode == AlphaMask and effective alpha < AlphaCutoff
 }
 
-// EvaluateMaterial evaluates the glTF 2.0 metallic-roughness Cook-Torrance GGX shading model on the CPU, matching [MaterialWGSL] (and [MaterialColoredWGSL] when [MaterialEvalInput].HasVertexColor is set) so tests and tools can verify GPU renders against an exact pure-Go reference. With Material.Features.TintMask set and [MaterialEvalInput].HasTintMaskSample, the base colour sample is tinted by [ApplyTintMask] first, as material_sample_base_color does; a [GPUMaterial] whose tint mask has no Texture samples no mask, which HasTintMaskSample false reproduces.
+// EvaluateMaterial evaluates the glTF 2.0 metallic-roughness Cook-Torrance GGX shading model on the CPU, matching [MaterialWGSL] (and [MaterialColoredWGSL] when [MaterialEvalInput].HasVertexColor is set) so tests and tools can verify GPU renders against an exact pure-Go reference. With [MaterialEvalInput].HasTintMaskSample set, the base colour sample is tinted by [ApplyTintMask] with [Material.TintColors] first, as material_sample_base_color does, so a material without a tint mask texture stays untinted whatever the sample.
 func EvaluateMaterial(in MaterialEvalInput) MaterialEvalResult {
 	m := in.Material
 	baseSample := [4]float32{1, 1, 1, 1}
 	if in.HasBaseColorSample {
 		baseSample = in.BaseColorSample
 	}
-	if t := m.Features.TintMask; t != nil && in.HasTintMaskSample {
-		tinted := ApplyTintMask(math3d.Vec3{X: baseSample[0], Y: baseSample[1], Z: baseSample[2]}, in.TintMaskSample, t.Colors)
+	if in.HasTintMaskSample {
+		tinted := ApplyTintMask(math3d.Vec3{X: baseSample[0], Y: baseSample[1], Z: baseSample[2]}, in.TintMaskSample, m.TintColors())
 		baseSample[0], baseSample[1], baseSample[2] = tinted.X, tinted.Y, tinted.Z
 	}
 	vertexColor := [4]float32{1, 1, 1, 1}

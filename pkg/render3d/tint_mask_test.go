@@ -84,6 +84,15 @@ func TestTintMaskValidation(t *testing.T) {
 	if got := m.TintColors(); got != render3d.WhiteTintColors() {
 		t.Errorf("TintColors() without a mask texture = %v, want white", got)
 	}
+	// Without a mask texture the GPU binds a white mask and white colours, so EvaluateMaterial must not tint either, whatever Colors and the sample say.
+	m.Features.TintMask.Colors[0] = [3]float32{1, 0, 0}
+	in := render3d.MaterialEvalInput{Material: m, Normal: math3d.Vec3{Z: 1}, ViewDir: math3d.Vec3{Z: 1}, FrontFacing: true}
+	plain := render3d.EvaluateMaterial(in)
+	in.TintMaskSample, in.HasTintMaskSample = [4]float32{1, 1, 1, 1}, true
+	if got := render3d.EvaluateMaterial(in); got != plain {
+		t.Errorf("EvaluateMaterial with a textureless tint mask = %+v, want the untinted %+v", got, plain)
+	}
+	m.Features.TintMask.Colors = render3d.WhiteTintColors()
 	for _, bad := range []float32{-0.01, 1.01, float32(math.NaN()), float32(math.Inf(-1))} {
 		m.Features.TintMask.Colors[2][1] = bad
 		if err := m.Validate(); !errors.Is(err, render3d.ErrInvalidMaterial) {
