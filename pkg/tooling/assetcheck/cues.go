@@ -123,7 +123,10 @@ func (c *checker) validateCueParticleAsset(target, root string) {
 		return
 	}
 	if _, err := particles.UnmarshalConfigYAML(data); err != nil {
-		c.reportLoadErr(target, data, err)
+		// cuefx plays a file without a .particles3d.yaml suffix that is not a 2D emitter as a 3D one when it parses as one, so it is not broken.
+		if _, err3D := particles.UnmarshalConfig3DYAML(data); err3D != nil {
+			c.reportLoadErr(target, data, err)
+		}
 	}
 }
 
