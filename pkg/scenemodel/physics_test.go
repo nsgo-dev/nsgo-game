@@ -1255,6 +1255,70 @@ layers:
 	}
 }
 
+// TestBuildPhysicsBrokenJointRestoresStaticCollision covers a joint whose bodyB names a static trimesh frame: while it holds, bodyA ignores the frame, and once it breaks the two collide again, while SeekTo back before the break restores the ignored pair with the joint.
+func TestBuildPhysicsBrokenJointRestoresStaticCollision(t *testing.T) {
+	const raw = `version: 4
+name: Breakable frame weld
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: frame
+        mesh: box
+        y: 5
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: trimesh }
+      - id: anvil
+        mesh: box
+        y: 4
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 50 }
+          collider3d: { version: 1, shape: box, width: 1, height: 1, depth: 1 }
+      - id: weak_weld
+        y: 4.5
+        components:
+          joint3d: { version: 1, kind: fixed, bodyA: anvil, bodyB: frame, breakForce: 10 }
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	phys, err := scenemodel.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	anvil, frame := phys.Bodies["anvil"], phys.TriMeshes["frame"]
+	if anvil == nil || frame == nil || phys.Joints["weak_weld"] == nil {
+		t.Fatal("expected the anvil body, the frame trimesh and weak_weld")
+	}
+	if !phys.World.IsStaticCollisionIgnored(anvil, frame.ID) {
+		t.Fatal("weak_weld did not disable anvil-frame collision")
+	}
+
+	afterBreak := 40 * scenemodel.DefaultPhysicsStep
+	if err := phys.SeekTo(afterBreak); err != nil {
+		t.Fatalf("SeekTo(afterBreak): %v", err)
+	}
+	if _, exists := phys.Joints["weak_weld"]; exists {
+		t.Fatal("weak_weld did not break")
+	}
+	if phys.World.IsStaticCollisionIgnored(anvil, frame.ID) {
+		t.Fatal("broken weak_weld kept anvil-frame collision disabled")
+	}
+
+	if err := phys.SeekTo(0); err != nil {
+		t.Fatalf("SeekTo(0): %v", err)
+	}
+	if phys.Joints["weak_weld"] == nil || !phys.World.IsStaticCollisionIgnored(anvil, frame.ID) {
+		t.Fatal("SeekTo(0) did not restore weak_weld and its ignored anvil-frame pair")
+	}
+}
+
 func TestBuildPhysicsJoint3DBreakAndSeekToRestore(t *testing.T) {
 	const raw = `version: 4
 name: Breakable weld seek

@@ -1103,7 +1103,7 @@ func (s *BuiltScene) commitStagedObjects(
 					return nil, err
 				}
 			}
-			if s.Physics.Bodies3D[item.bo.ID] != nil {
+			if s.Physics.jointTargets().has(item.bo.ID) {
 				if err := s.Physics.rebuildDetachedJoints3D(item.bo.ID); err != nil {
 					rollbackPhysics()
 					return nil, err

@@ -3111,7 +3111,7 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 				return err
 			}
 		}
-		if ps.Bodies3D[id] != nil {
+		if ps.jointTargets().has(id) {
 			if err := ps.rebuildDetachedJoints3D(id); err != nil {
 				rollback()
 				return err
@@ -3187,7 +3187,7 @@ func (ps *PhysicsScene) addSingleObject(bo *BuiltObject, parentWorld3D math3d.Tr
 			return err
 		}
 	}
-	if ps.Bodies3D[bo.ID] != nil {
+	if ps.jointTargets().has(bo.ID) {
 		if err := ps.rebuildDetachedJoints3D(bo.ID); err != nil {
 			ps.removeObject2D(bo.ID)
 			ps.removeObject3D(bo.ID)
