@@ -322,7 +322,7 @@
           }
         },
         "audio": {
-          "description": "Audio are the WAV files to normalize, resample and convert.",
+          "description": "Audio are the WAV and Ogg Vorbis files to normalize, resample and convert.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/AudioTarget"
@@ -539,11 +539,11 @@
       "additionalProperties": false
     },
     "AudioTarget": {
-      "description": "AudioTarget is one WAV file normalized, resampled and converted, as game audio converts it.",
+      "description": "AudioTarget is one WAV or Ogg Vorbis file normalized, resampled and converted, as game audio converts it.",
       "type": "object",
       "properties": {
         "in": {
-          "description": "In is the source WAV file.",
+          "description": "In is the source WAV or Ogg Vorbis file.",
           "type": "string"
         },
         "out": {
