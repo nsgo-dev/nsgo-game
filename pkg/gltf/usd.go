@@ -32,6 +32,8 @@ const (
 	maxUSDTriangles         = 16_000_000
 	maxUSDTimeSamples       = 1_000_000
 	maxUSDSubLayerDepth     = 8
+	maxUSDSubLayers         = 64
+	maxUSDConnDepth         = 16
 	maxUSDParseDepth        = 128
 	maxUSDStringBytes       = 4 << 20
 	maxUSDNodes             = 250_000
@@ -660,7 +662,20 @@ func (r *usdAssetResolver) readAsset(fromLayer, ref string) ([]byte, error) {
 	if full == "." || full == ".." || strings.HasPrefix(full, "../") || !fs.ValidPath(full) {
 		return nil, fmt.Errorf("asset path %q escapes filesystem root", ref)
 	}
-	return readBoundedFS(r.fsys, full, maxUSDEntryBytes)
+	if r.totalUncompressed >= maxUSDTotalUncompressed {
+		return nil, fmt.Errorf("USD cumulative asset size exceeds %d byte limit", maxUSDTotalUncompressed)
+	}
+	remaining := maxUSDTotalUncompressed - r.totalUncompressed
+	limit := uint64(maxUSDEntryBytes)
+	if remaining < limit {
+		limit = remaining
+	}
+	raw, err := readBoundedFS(r.fsys, full, limit)
+	if err != nil {
+		return nil, err
+	}
+	r.totalUncompressed += uint64(len(raw))
+	return raw, nil
 }
 
 // --- Top-Level USD Import Pipeline ---
@@ -723,7 +738,16 @@ func importUSD(data []byte, fsys fs.FS, path string, format usdFormat) (*Documen
 	}
 
 	// Compose optional relative subLayers (weakest-to-strongest, root layer wins).
-	if err := composeUSDSubLayers(layer, resolver, rootLayerPath, 0); err != nil {
+	activeLayers := map[string]bool{}
+	if rootLayerPath != "" {
+		activeLayers[rootLayerPath] = true
+	} else if path != "" {
+		if base := pathpkg.Base(pathpkg.Clean(path)); base != "" && base != "." && base != "/" {
+			activeLayers[base] = true
+		}
+	}
+	subLayerCount := 0
+	if err := composeUSDSubLayers(layer, resolver, rootLayerPath, 0, activeLayers, &subLayerCount); err != nil {
 		return nil, fmt.Errorf("%s: %w", prefix, err)
 	}
 
@@ -748,8 +772,8 @@ func parseUSDLayerBytes(data []byte, format usdFormat) (*usdLayer, error) {
 	}
 }
 
-func composeUSDSubLayers(strong *usdLayer, resolver *usdAssetResolver, fromLayer string, depth int) error {
-	if resolver == nil || depth >= maxUSDSubLayerDepth {
+func composeUSDSubLayers(strong *usdLayer, resolver *usdAssetResolver, fromLayer string, depth int, active map[string]bool, totalLoaded *int) error {
+	if resolver == nil {
 		return nil
 	}
 	subVal, ok := strong.meta["subLayers"]
@@ -760,11 +784,25 @@ func composeUSDSubLayers(strong *usdLayer, resolver *usdAssetResolver, fromLayer
 	if len(subPaths) == 0 {
 		return nil
 	}
+	if depth >= maxUSDSubLayerDepth {
+		return fmt.Errorf("subLayer nesting exceeds depth limit %d", maxUSDSubLayerDepth)
+	}
 	primCount := countUSDPrims(strong.root)
 	propCount := countUSDProps(strong.root)
 	for _, subRef := range subPaths {
 		if subRef == "" {
 			continue
+		}
+		resolvedSub, ok := resolveRelativeUSDPath(fromLayer, subRef)
+		if !ok {
+			return fmt.Errorf("subLayer %q: invalid or escaping asset path", subRef)
+		}
+		if active[resolvedSub] {
+			return fmt.Errorf("subLayer cycle detected at %q", resolvedSub)
+		}
+		*totalLoaded++
+		if *totalLoaded > maxUSDSubLayers {
+			return fmt.Errorf("subLayer count exceeds limit %d", maxUSDSubLayers)
 		}
 		subBytes, err := resolver.readAsset(fromLayer, subRef)
 		if err != nil {
@@ -778,8 +816,13 @@ func composeUSDSubLayers(strong *usdLayer, resolver *usdAssetResolver, fromLayer
 		if err != nil {
 			return fmt.Errorf("subLayer %q: %w", subRef, err)
 		}
-		resolvedSub, _ := resolveRelativeUSDPath(fromLayer, subRef)
-		if err := composeUSDSubLayers(subLayer, resolver, resolvedSub, depth+1); err != nil {
+		// Rebase relative asset paths authored in this sublayer before merging nested sublayers
+		// so subdirectory textures resolve accurately once merged into the root layer.
+		rebaseUSDPrimAssets(subLayer.root, resolvedSub, 0)
+		active[resolvedSub] = true
+		err = composeUSDSubLayers(subLayer, resolver, resolvedSub, depth+1, active, totalLoaded)
+		delete(active, resolvedSub)
+		if err != nil {
 			return err
 		}
 		if err := mergeWeakUSDLayer(strong, subLayer, &primCount, &propCount, 0); err != nil {
@@ -787,6 +830,36 @@ func composeUSDSubLayers(strong *usdLayer, resolver *usdAssetResolver, fromLayer
 		}
 	}
 	return nil
+}
+
+func rebaseUSDPrimAssets(p *usdPrim, layerPath string, depth int) {
+	if p == nil || depth > maxUSDPrimDepth {
+		return
+	}
+	subDir := pathpkg.Dir(layerPath)
+	if subDir == "." || subDir == "" || subDir == "/" {
+		return
+	}
+	for _, prop := range p.props {
+		if !prop.hasValue {
+			continue
+		}
+		switch prop.value.kind {
+		case usdValAsset:
+			if resolved, ok := resolveRelativeUSDPath(layerPath, prop.value.s); ok {
+				prop.value.s = resolved
+			}
+		case usdValAssets:
+			for i, s := range prop.value.strings {
+				if resolved, ok := resolveRelativeUSDPath(layerPath, s); ok {
+					prop.value.strings[i] = resolved
+				}
+			}
+		}
+	}
+	for _, c := range p.children {
+		rebaseUSDPrimAssets(c, layerPath, depth+1)
+	}
 }
 
 func countUSDPrims(p *usdPrim) int {
@@ -949,7 +1022,10 @@ func (cs usdCoordSystem) convertTranslation(t [3]float64) ([3]float64, error) {
 	}
 	x, y, z := t[0]*cs.meterScale, t[1]*cs.meterScale, t[2]*cs.meterScale
 	if cs.zUp {
-		return [3]float64{x, z, -y}, nil
+		y, z = z, -y
+	}
+	if !finite32(float32(x)) || !finite32(float32(y)) || !finite32(float32(z)) {
+		return [3]float64{}, errors.New("translation overflows float32")
 	}
 	return [3]float64{x, y, z}, nil
 }
@@ -960,11 +1036,15 @@ func (cs usdCoordSystem) convertScale(s [3]float64) ([3]float64, error) {
 			return [3]float64{}, fmt.Errorf("non-finite scale %v", s[i])
 		}
 	}
+	out := s
 	if cs.zUp {
 		// Conjugating diagonal scale by Rx(-90) swaps Y and Z axes.
-		return [3]float64{s[0], s[2], s[1]}, nil
+		out = [3]float64{s[0], s[2], s[1]}
 	}
-	return s, nil
+	if !finite32(float32(out[0])) || !finite32(float32(out[1])) || !finite32(float32(out[2])) {
+		return [3]float64{}, errors.New("scale overflows float32")
+	}
+	return out, nil
 }
 
 // convertQuat converts a USD quaternion (w, x, y, z) to a glTF quaternion
@@ -1608,6 +1688,7 @@ type usdTexInfo struct {
 	channel   string // "rgb", "r", "g", "b", "a"
 	wrapS     int
 	wrapT     int
+	texCoord  int
 	scale     [4]float64
 	hasScale  bool
 	bias      [4]float64
@@ -1644,33 +1725,49 @@ func (b *usdGLTFBuilder) resolveConnectedShader(connPath string) (*usdPrim, stri
 	return b.layer.findPrim(primPath), propName
 }
 
-func (b *usdGLTFBuilder) resolveUVTexture(connPath string) *usdTexInfo {
-	shader, outProp := b.resolveConnectedShader(connPath)
+func (b *usdGLTFBuilder) resolveUVTexture(connPath string) (*usdTexInfo, error) {
+	return b.resolveUVTextureVisited(connPath, map[string]bool{}, 0)
+}
+
+func (b *usdGLTFBuilder) resolveUVTextureVisited(connPath string, visited map[string]bool, depth int) (*usdTexInfo, error) {
+	if depth > maxUSDConnDepth {
+		return nil, fmt.Errorf("shader connection chain exceeds depth limit %d at %q", maxUSDConnDepth, connPath)
+	}
+	key := strings.TrimSpace(connPath)
+	if key == "" {
+		return nil, nil
+	}
+	if visited[key] {
+		return nil, fmt.Errorf("cyclic shader connection detected at %q", key)
+	}
+	visited[key] = true
+
+	shader, outProp := b.resolveConnectedShader(key)
 	if shader == nil {
-		return nil
+		return nil, nil
 	}
 	// Follow passthrough connections (e.g. Material interface input -> Shader)
 	if shader.typeName != "Shader" {
 		if p, ok := shader.props[outProp]; ok && len(p.connections) > 0 {
-			return b.resolveUVTexture(p.connections[0])
+			return b.resolveUVTextureVisited(p.connections[0], visited, depth+1)
 		}
-		return nil
+		return nil, nil
 	}
 	idProp := shader.props["info:id"]
 	if idProp == nil {
-		return nil
+		return nil, nil
 	}
 	id, _ := idProp.value.asString()
 	if id != "UsdUVTexture" {
-		return nil
+		return nil, nil
 	}
 	fileProp := shader.props["inputs:file"]
 	if fileProp == nil || !fileProp.hasValue {
-		return nil
+		return nil, nil
 	}
 	assetPath, ok := fileProp.value.asString()
 	if !ok || assetPath == "" {
-		return nil
+		return nil, nil
 	}
 	channel := strings.TrimPrefix(outProp, "outputs:")
 	if channel == "" {
@@ -1706,9 +1803,10 @@ func (b *usdGLTFBuilder) resolveUVTexture(connPath string) *usdTexInfo {
 			info.hasBias = true
 		}
 	}
-	// Follow inputs:st.connect to optional UsdTransform2d.
+	// Follow inputs:st.connect to optional UsdTransform2d and UsdPrimvarReader_float2.
 	if stProp := shader.props["inputs:st"]; stProp != nil && len(stProp.connections) > 0 {
-		if xfmPrim, _ := b.resolveConnectedShader(stProp.connections[0]); xfmPrim != nil {
+		stConn := stProp.connections[0]
+		if xfmPrim, _ := b.resolveConnectedShader(stConn); xfmPrim != nil {
 			if xid := xfmPrim.props["info:id"]; xid != nil {
 				if xidStr, _ := xid.value.asString(); xidStr == "UsdTransform2d" {
 					if sp := xfmPrim.props["inputs:scale"]; sp != nil && sp.hasValue {
@@ -1729,23 +1827,104 @@ func (b *usdGLTFBuilder) resolveUVTexture(connPath string) *usdTexInfo {
 							info.hasUVXfm = true
 						}
 					}
+					if inProp := xfmPrim.props["inputs:in"]; inProp != nil && len(inProp.connections) > 0 {
+						stConn = inProp.connections[0]
+					} else {
+						stConn = ""
+					}
+				}
+			}
+		}
+		if stConn != "" {
+			varname, err := b.resolvePrimvarReaderVarname(stConn, map[string]bool{}, 0)
+			if err != nil {
+				return nil, err
+			}
+			info.texCoord = usdUVVarnameTexCoord(varname)
+		}
+	}
+	return info, nil
+}
+
+func (b *usdGLTFBuilder) resolvePrimvarReaderVarname(connPath string, visited map[string]bool, depth int) (string, error) {
+	if depth > maxUSDConnDepth {
+		return "", fmt.Errorf("primvar reader connection chain exceeds depth limit %d at %q", maxUSDConnDepth, connPath)
+	}
+	key := strings.TrimSpace(connPath)
+	if key == "" {
+		return "", nil
+	}
+	if visited[key] {
+		return "", fmt.Errorf("cyclic shader connection detected at %q", key)
+	}
+	visited[key] = true
+
+	prim, propName := b.resolveConnectedShader(key)
+	if prim == nil {
+		return "", nil
+	}
+	if prim.typeName != "Shader" {
+		if p, ok := prim.props[propName]; ok && len(p.connections) > 0 {
+			return b.resolvePrimvarReaderVarname(p.connections[0], visited, depth+1)
+		}
+		return "", nil
+	}
+	idProp := prim.props["info:id"]
+	if idProp == nil {
+		return "", nil
+	}
+	idStr, _ := idProp.value.asString()
+	if idStr != "UsdPrimvarReader_float2" {
+		return "", nil
+	}
+	vn := prim.props["inputs:varname"]
+	if vn == nil {
+		return "", nil
+	}
+	if vn.hasValue {
+		if s, ok := vn.value.asString(); ok {
+			return s, nil
+		}
+	}
+	if len(vn.connections) > 0 {
+		// Resolve Material-level interface string/token inputs (e.g. inputs:frame:stPrimvarName).
+		if pPrim, pProp := b.resolveConnectedShader(vn.connections[0]); pPrim != nil {
+			if pp := pPrim.props[pProp]; pp != nil && pp.hasValue {
+				if s, ok := pp.value.asString(); ok {
+					return s, nil
 				}
 			}
 		}
 	}
-	return info
+	return "", nil
+}
+
+func usdUVVarnameTexCoord(varname string) int {
+	switch strings.TrimPrefix(strings.TrimSpace(varname), "primvars:") {
+	case "st1", "UVMap1", "map2":
+		return 1
+	default:
+		return 0
+	}
 }
 
 func (b *usdGLTFBuilder) buildTexInfoMap(texIdx int, info *usdTexInfo) map[string]any {
 	out := map[string]any{"index": texIdx}
+	if info != nil && info.texCoord > 0 {
+		out["texCoord"] = info.texCoord
+	}
 	if info != nil && info.hasUVXfm {
-		su, sv := float32(info.uvScale[0]), float32(info.uvScale[1])
-		ou, ov := float32(info.uvOffset[0]), float32(info.uvOffset[1])
-		// Convert USD bottom-left UV transform to glTF top-left:
-		// v_gltf = 1 - v_usd => gltfOffsetY = 1 - sv - ov.
-		gltfOff := [2]float32{ou, 1 - sv - ov}
-		gltfScale := [2]float32{su, sv}
-		rotRad := float32(info.uvRotDeg * math.Pi / 180.0)
+		su, sv := info.uvScale[0], info.uvScale[1]
+		tu, tv := info.uvOffset[0], info.uvOffset[1]
+		// Convert USD bottom-left UsdTransform2d to glTF top-left KHR_texture_transform:
+		// v_gltf = 1 - v_usd => ou = tu - sv*sin(theta), ov = 1 - tv - sv*cos(theta).
+		theta := info.uvRotDeg * math.Pi / 180.0
+		s, c := math.Sincos(theta)
+		ou := tu - sv*s
+		ov := 1.0 - tv - sv*c
+		gltfOff := [2]float32{canonZero32(float32(ou)), canonZero32(float32(ov))}
+		gltfScale := [2]float32{canonZero32(float32(su)), canonZero32(float32(sv))}
+		rotRad := canonZero32(float32(theta))
 		tt := map[string]any{}
 		if gltfOff != [2]float32{0, 0} {
 			tt["offset"] = gltfOff[:]
@@ -1790,7 +1969,7 @@ func extractImageChannel(img image.Image, ch string) ([]uint8, int, int) {
 	return out, w, h
 }
 
-func (b *usdGLTFBuilder) packMetallicRoughnessTexture(metalTex, roughTex *usdTexInfo) (int, *usdTexInfo, error) {
+func (b *usdGLTFBuilder) packMetallicRoughnessTexture(metalTex, roughTex *usdTexInfo, metalFactor, roughFactor float32) (int, *usdTexInfo, error) {
 	// Fast path: both point to the same image with glTF-native channels (G=roughness, B=metallic).
 	if metalTex != nil && roughTex != nil && metalTex.assetPath == roughTex.assetPath &&
 		metalTex.channel == "b" && roughTex.channel == "g" {
@@ -1804,8 +1983,9 @@ func (b *usdGLTFBuilder) packMetallicRoughnessTexture(metalTex, roughTex *usdTex
 		}
 		return b.addTexture(imgIdx, metalTex.wrapS, metalTex.wrapT), metalTex, nil
 	}
-	// Fast path: single texture already in the glTF channel (B for metallic or G for roughness).
-	if metalTex != nil && roughTex == nil && metalTex.channel == "b" {
+	// Fast path: single texture already in the glTF channel AND the unconnected scalar factor is 0
+	// (otherwise the other channel's texel data would corrupt the scalar roughness/metallic factor).
+	if metalTex != nil && roughTex == nil && metalTex.channel == "b" && roughFactor == 0 {
 		raw, mime, err := b.loadImageAsset(metalTex.assetPath)
 		if err != nil {
 			return -1, nil, err
@@ -1816,7 +1996,7 @@ func (b *usdGLTFBuilder) packMetallicRoughnessTexture(metalTex, roughTex *usdTex
 		}
 		return b.addTexture(imgIdx, metalTex.wrapS, metalTex.wrapT), metalTex, nil
 	}
-	if roughTex != nil && metalTex == nil && roughTex.channel == "g" {
+	if roughTex != nil && metalTex == nil && roughTex.channel == "g" && metalFactor == 0 {
 		raw, mime, err := b.loadImageAsset(roughTex.assetPath)
 		if err != nil {
 			return -1, nil, err
@@ -1832,7 +2012,14 @@ func (b *usdGLTFBuilder) packMetallicRoughnessTexture(metalTex, roughTex *usdTex
 	if active == nil {
 		active = metalTex
 	}
-	cacheKey := fmt.Sprintf("mr:%v:%v", metalTex, roughTex)
+	var mKey, rKey string
+	if metalTex != nil {
+		mKey = metalTex.assetPath + "#" + metalTex.channel
+	}
+	if roughTex != nil {
+		rKey = roughTex.assetPath + "#" + roughTex.channel
+	}
+	cacheKey := "mr:" + mKey + "|" + rKey
 	if imgIdx, ok := b.imageCache[cacheKey]; ok {
 		return b.addTexture(imgIdx, active.wrapS, active.wrapT), active, nil
 	}
@@ -2036,45 +2223,56 @@ func (b *usdGLTFBuilder) buildMaterial(matPath string, doubleSided bool) (int, e
 
 	var diffTex, opTex, metalTex, roughTex, normTex, occTex, emTex *usdTexInfo
 
-	readScalar := func(propName string) (float32, bool, *usdTexInfo) {
+	readScalar := func(propName string) (float32, bool, *usdTexInfo, error) {
 		p := surface.props[propName]
 		if p == nil {
-			return 0, false, nil
+			return 0, false, nil, nil
 		}
 		if len(p.connections) > 0 {
-			if ti := b.resolveUVTexture(p.connections[0]); ti != nil {
-				return 0, false, ti
+			ti, err := b.resolveUVTexture(p.connections[0])
+			if err != nil {
+				return 0, false, nil, err
+			}
+			if ti != nil {
+				return 0, false, ti, nil
 			}
 		}
 		if p.hasValue {
-			if f, ok := p.value.asFloat64(); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
-				return float32(f), true, nil
+			if f, ok := p.value.asFloat64(); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && finite32(float32(f)) {
+				return float32(f), true, nil, nil
 			}
 		}
-		return 0, false, nil
+		return 0, false, nil, nil
 	}
-	readColor := func(propName string) ([3]float32, bool, *usdTexInfo) {
+	readColor := func(propName string) ([3]float32, bool, *usdTexInfo, error) {
 		p := surface.props[propName]
 		if p == nil {
-			return [3]float32{}, false, nil
+			return [3]float32{}, false, nil, nil
 		}
 		if len(p.connections) > 0 {
-			if ti := b.resolveUVTexture(p.connections[0]); ti != nil {
-				return [3]float32{}, false, ti
+			ti, err := b.resolveUVTexture(p.connections[0])
+			if err != nil {
+				return [3]float32{}, false, nil, err
+			}
+			if ti != nil {
+				return [3]float32{}, false, ti, nil
 			}
 		}
 		if p.hasValue {
 			if v, ok := p.value.asVec3(); ok {
 				if !math.IsNaN(v[0]) && !math.IsNaN(v[1]) && !math.IsNaN(v[2]) &&
-					!math.IsInf(v[0], 0) && !math.IsInf(v[1], 0) && !math.IsInf(v[2], 0) {
-					return [3]float32{float32(v[0]), float32(v[1]), float32(v[2])}, true, nil
+					!math.IsInf(v[0], 0) && !math.IsInf(v[1], 0) && !math.IsInf(v[2], 0) &&
+					finite32(float32(v[0])) && finite32(float32(v[1])) && finite32(float32(v[2])) {
+					return [3]float32{float32(v[0]), float32(v[1]), float32(v[2])}, true, nil, nil
 				}
 			}
 		}
-		return [3]float32{}, false, nil
+		return [3]float32{}, false, nil, nil
 	}
 
-	if c, ok, ti := readColor("inputs:diffuseColor"); ti != nil {
+	if c, ok, ti, err := readColor("inputs:diffuseColor"); err != nil {
+		return -1, fmt.Errorf("material %q diffuseColor: %w", matPrim.name, err)
+	} else if ti != nil {
 		diffTex = ti
 		diffuse = [3]float32{1, 1, 1}
 		if ti.hasScale {
@@ -2084,7 +2282,9 @@ func (b *usdGLTFBuilder) buildMaterial(matPath string, doubleSided bool) (int, e
 		diffuse = [3]float32{clamp01(c[0]), clamp01(c[1]), clamp01(c[2])}
 	}
 
-	if v, ok, ti := readScalar("inputs:opacity"); ti != nil {
+	if v, ok, ti, err := readScalar("inputs:opacity"); err != nil {
+		return -1, fmt.Errorf("material %q opacity: %w", matPrim.name, err)
+	} else if ti != nil {
 		opTex = ti
 		opacity = 1.0
 		if ti.hasScale {
@@ -2095,11 +2295,15 @@ func (b *usdGLTFBuilder) buildMaterial(matPath string, doubleSided bool) (int, e
 		opacity = clamp01(v)
 	}
 
-	if v, ok, _ := readScalar("inputs:opacityThreshold"); ok {
+	if v, ok, _, err := readScalar("inputs:opacityThreshold"); err != nil {
+		return -1, fmt.Errorf("material %q opacityThreshold: %w", matPrim.name, err)
+	} else if ok {
 		opacityThreshold = clamp01(v)
 	}
 
-	if v, ok, ti := readScalar("inputs:metallic"); ti != nil {
+	if v, ok, ti, err := readScalar("inputs:metallic"); err != nil {
+		return -1, fmt.Errorf("material %q metallic: %w", matPrim.name, err)
+	} else if ti != nil {
 		metalTex = ti
 		metallic = 1.0
 		if ti.hasScale {
@@ -2109,7 +2313,9 @@ func (b *usdGLTFBuilder) buildMaterial(matPath string, doubleSided bool) (int, e
 		metallic = clamp01(v)
 	}
 
-	if v, ok, ti := readScalar("inputs:roughness"); ti != nil {
+	if v, ok, ti, err := readScalar("inputs:roughness"); err != nil {
+		return -1, fmt.Errorf("material %q roughness: %w", matPrim.name, err)
+	} else if ti != nil {
 		roughTex = ti
 		roughness = 1.0
 		if ti.hasScale {
@@ -2119,13 +2325,19 @@ func (b *usdGLTFBuilder) buildMaterial(matPath string, doubleSided bool) (int, e
 		roughness = clamp01(v)
 	}
 
-	if _, _, ti := readColor("inputs:normal"); ti != nil {
+	if _, _, ti, err := readColor("inputs:normal"); err != nil {
+		return -1, fmt.Errorf("material %q normal: %w", matPrim.name, err)
+	} else if ti != nil {
 		normTex = ti
 	}
-	if _, _, ti := readScalar("inputs:occlusion"); ti != nil {
+	if _, _, ti, err := readScalar("inputs:occlusion"); err != nil {
+		return -1, fmt.Errorf("material %q occlusion: %w", matPrim.name, err)
+	} else if ti != nil {
 		occTex = ti
 	}
-	if c, ok, ti := readColor("inputs:emissiveColor"); ti != nil {
+	if c, ok, ti, err := readColor("inputs:emissiveColor"); err != nil {
+		return -1, fmt.Errorf("material %q emissiveColor: %w", matPrim.name, err)
+	} else if ti != nil {
 		emTex = ti
 		emissive = [3]float32{1, 1, 1}
 		if ti.hasScale {
@@ -2135,14 +2347,20 @@ func (b *usdGLTFBuilder) buildMaterial(matPath string, doubleSided bool) (int, e
 		emissive = [3]float32{max(c[0], 0), max(c[1], 0), max(c[2], 0)}
 	}
 
-	if v, ok, _ := readScalar("inputs:clearcoat"); ok && v > 0 {
+	if v, ok, _, err := readScalar("inputs:clearcoat"); err != nil {
+		return -1, fmt.Errorf("material %q clearcoat: %w", matPrim.name, err)
+	} else if ok && v > 0 {
 		clearcoat = clamp01(v)
 		hasClearcoat = true
 	}
-	if v, ok, _ := readScalar("inputs:clearcoatRoughness"); ok {
+	if v, ok, _, err := readScalar("inputs:clearcoatRoughness"); err != nil {
+		return -1, fmt.Errorf("material %q clearcoatRoughness: %w", matPrim.name, err)
+	} else if ok {
 		clearcoatRoughness = clamp01(v)
 	}
-	if v, ok, _ := readScalar("inputs:ior"); ok && v >= 1.0 && math.Abs(float64(v-1.5)) > 1e-4 {
+	if v, ok, _, err := readScalar("inputs:ior"); err != nil {
+		return -1, fmt.Errorf("material %q ior: %w", matPrim.name, err)
+	} else if ok && v >= 1.0 && math.Abs(float64(v-1.5)) > 1e-4 {
 		ior = v
 		hasIOR = true
 	}
@@ -2162,7 +2380,7 @@ func (b *usdGLTFBuilder) buildMaterial(matPath string, doubleSided bool) (int, e
 	}
 
 	if metalTex != nil || roughTex != nil {
-		texIdx, active, err := b.packMetallicRoughnessTexture(metalTex, roughTex)
+		texIdx, active, err := b.packMetallicRoughnessTexture(metalTex, roughTex, metallic, roughness)
 		if err != nil {
 			return -1, fmt.Errorf("material %q metallic/roughness texture: %w", matPrim.name, err)
 		}
@@ -2186,7 +2404,8 @@ func (b *usdGLTFBuilder) buildMaterial(matPath string, doubleSided bool) (int, e
 		texIdx := b.addTexture(imgIdx, normTex.wrapS, normTex.wrapT)
 		nInfo := b.buildTexInfoMap(texIdx, normTex)
 		// UsdPreviewSurface normal maps use scale=(2*s, 2*s, 2, 1), bias=(-s, -s, -1, 0).
-		if normTex.hasScale && normTex.scale[0] > 0 && math.Abs(normTex.scale[0]-2.0) > 1e-3 && math.Abs(normTex.scale[0]-1.0) > 1e-3 {
+		if normTex.hasScale && (normTex.hasBias || math.Abs(normTex.scale[2]-2.0) < 1e-3) &&
+			normTex.scale[0] > 0 && math.Abs(normTex.scale[0]-2.0) > 1e-3 {
 			nInfo["scale"] = float32(normTex.scale[0] * 0.5)
 		}
 		gm["normalTexture"] = nInfo
@@ -2310,7 +2529,11 @@ func resolveUSDAttrIndex(interp string, idxOverride []int64, vertIdx, faceIdx, f
 		if raw < 0 || raw >= len(idxOverride) {
 			return -1
 		}
-		raw = int(idxOverride[raw])
+		v := idxOverride[raw]
+		if v < 0 || v >= int64(arrLen) {
+			return -1
+		}
+		return int(v)
 	}
 	if raw < 0 || raw >= arrLen {
 		return -1
@@ -2379,6 +2602,15 @@ func (b *usdGLTFBuilder) buildMesh(p *usdPrim, inheritedMatPath string) (int, er
 		if ip := p.props["primvars:normals:indices"]; ip != nil && ip.hasValue {
 			normIndices = ip.value.ints
 		}
+		if normInterp == "" {
+			if len(normIndices) == len(fviProp.value.ints) || (len(rawNormals) == len(fviProp.value.ints) && len(rawNormals) != len(pts)) {
+				normInterp = "faceVarying"
+			} else if len(rawNormals) == len(fvcProp.value.ints) && len(rawNormals) != len(pts) {
+				normInterp = "uniform"
+			} else {
+				normInterp = "vertex"
+			}
+		}
 	}
 	var convNormals [][3]float32
 	if len(rawNormals) > 0 {
@@ -2399,11 +2631,12 @@ func (b *usdGLTFBuilder) buildMesh(p *usdPrim, inheritedMatPath string) (int, er
 	if up, uip := findUSDUVProp(p, 0); up != nil {
 		uv0 = make([][2]float32, len(up.value.vec2s))
 		for i, uv := range up.value.vec2s {
-			if math.IsNaN(uv[0]) || math.IsNaN(uv[1]) || math.IsInf(uv[0], 0) || math.IsInf(uv[1], 0) {
+			u32, v32 := float32(uv[0]), float32(1.0-uv[1])
+			if math.IsNaN(uv[0]) || math.IsNaN(uv[1]) || math.IsInf(uv[0], 0) || math.IsInf(uv[1], 0) || !finite32(u32) || !finite32(v32) {
 				return -1, fmt.Errorf("mesh %q UV %d is not finite", p.path, i)
 			}
 			// Flip V from USD bottom-left to glTF top-left.
-			uv0[i] = [2]float32{canonZero32(float32(uv[0])), canonZero32(float32(1.0 - uv[1]))}
+			uv0[i] = [2]float32{canonZero32(u32), canonZero32(v32)}
 		}
 		uv0Interp = up.interpolation()
 		if uip != nil && uip.hasValue {
@@ -2412,6 +2645,8 @@ func (b *usdGLTFBuilder) buildMesh(p *usdPrim, inheritedMatPath string) (int, er
 		if uv0Interp == "" {
 			if len(uv0Indices) == len(fviProp.value.ints) || (len(uv0) == len(fviProp.value.ints) && len(uv0) != len(pts)) {
 				uv0Interp = "faceVarying"
+			} else if len(uv0) == len(fvcProp.value.ints) && len(uv0) != len(pts) {
+				uv0Interp = "uniform"
 			} else {
 				uv0Interp = "vertex"
 			}
@@ -2425,17 +2660,24 @@ func (b *usdGLTFBuilder) buildMesh(p *usdPrim, inheritedMatPath string) (int, er
 		if up, uip := findUSDUVProp(p, 1); up != nil {
 			uv1 = make([][2]float32, len(up.value.vec2s))
 			for i, uv := range up.value.vec2s {
-				if math.IsNaN(uv[0]) || math.IsNaN(uv[1]) || math.IsInf(uv[0], 0) || math.IsInf(uv[1], 0) {
+				u32, v32 := float32(uv[0]), float32(1.0-uv[1])
+				if math.IsNaN(uv[0]) || math.IsNaN(uv[1]) || math.IsInf(uv[0], 0) || math.IsInf(uv[1], 0) || !finite32(u32) || !finite32(v32) {
 					return -1, fmt.Errorf("mesh %q UV1 %d is not finite", p.path, i)
 				}
-				uv1[i] = [2]float32{canonZero32(float32(uv[0])), canonZero32(float32(1.0 - uv[1]))}
+				uv1[i] = [2]float32{canonZero32(u32), canonZero32(v32)}
 			}
 			uv1Interp = up.interpolation()
 			if uip != nil && uip.hasValue {
 				uv1Indices = uip.value.ints
 			}
 			if uv1Interp == "" {
-				uv1Interp = "vertex"
+				if len(uv1Indices) == len(fviProp.value.ints) || (len(uv1) == len(fviProp.value.ints) && len(uv1) != len(pts)) {
+					uv1Interp = "faceVarying"
+				} else if len(uv1) == len(fvcProp.value.ints) && len(uv1) != len(pts) {
+					uv1Interp = "uniform"
+				} else {
+					uv1Interp = "vertex"
+				}
 			}
 		}
 	}
@@ -2513,7 +2755,7 @@ func (b *usdGLTFBuilder) buildMesh(p *usdPrim, inheritedMatPath string) (int, er
 		}
 		var faces []int
 		for _, fi := range idxProp.value.ints {
-			if fi < 0 || int(fi) >= numFaces {
+			if fi < 0 || fi >= int64(numFaces) {
 				return -1, fmt.Errorf("mesh %q GeomSubset %q face index %d out of range [0, %d)", p.path, child.name, fi, numFaces)
 			}
 			if !assigned[fi] {
@@ -2637,10 +2879,11 @@ func (b *usdGLTFBuilder) buildMesh(p *usdPrim, inheritedMatPath string) (int, er
 		}
 
 		makeCorner := func(fi, fv int) (vertKey, error) {
-			vi := int(fvi[fv])
-			if vi < 0 || vi >= len(pts) {
-				return vertKey{}, fmt.Errorf("mesh %q face %d references out-of-range point %d (of %d)", p.path, fi, vi, len(pts))
+			rawVI := fvi[fv]
+			if rawVI < 0 || rawVI >= int64(len(pts)) {
+				return vertKey{}, fmt.Errorf("mesh %q face %d references out-of-range point %d (of %d)", p.path, fi, rawVI, len(pts))
 			}
+			vi := int(rawVI)
 			ni := -1
 			if len(convNormals) > 0 {
 				ni = resolveUSDAttrIndex(normInterp, normIndices, vi, fi, fv, len(convNormals))
@@ -3038,6 +3281,11 @@ func (b *usdGLTFBuilder) applyPrimTransform(p *usdPrim, ops []string, hasAnim bo
 		t32 := [3]float32{canonZero32(float32(t[0])), canonZero32(float32(t[1])), canonZero32(float32(t[2]))}
 		r32 := [4]float32{canonZero32(float32(r[0])), canonZero32(float32(r[1])), canonZero32(float32(r[2])), canonZero32(float32(r[3]))}
 		s32 := [3]float32{canonZero32(float32(s[0])), canonZero32(float32(s[1])), canonZero32(float32(s[2]))}
+		if !finite32(t32[0]) || !finite32(t32[1]) || !finite32(t32[2]) ||
+			!finite32(r32[0]) || !finite32(r32[1]) || !finite32(r32[2]) || !finite32(r32[3]) ||
+			!finite32(s32[0]) || !finite32(s32[1]) || !finite32(s32[2]) {
+			return errors.New("decomposed transform overflows float32")
+		}
 		if t32 != [3]float32{0, 0, 0} {
 			nodeObj["translation"] = t32[:]
 		}
@@ -3069,7 +3317,11 @@ func (b *usdGLTFBuilder) collectPrimAnimations(p *usdPrim, ops []string, nodeIdx
 				if math.IsNaN(ts.time) || math.IsInf(ts.time, 0) {
 					return fmt.Errorf("%s timeSample %d has non-finite time", op, i)
 				}
-				times[i] = float32(ts.time / b.tps)
+				t32 := float32(ts.time / b.tps)
+				if !finite32(t32) {
+					return fmt.Errorf("%s timeSample %d time overflows float32", op, i)
+				}
+				times[i] = t32
 			}
 			switch op {
 			case "xformOp:translate":
@@ -3159,7 +3411,11 @@ func (b *usdGLTFBuilder) collectPrimAnimations(p *usdPrim, ops []string, nodeIdx
 	sVals := make([]float32, 0, len(keyTimes)*3)
 	var prevQ [4]float64
 	for i, tc := range keyTimes {
-		times[i] = float32(tc / b.tps)
+		t32 := float32(tc / b.tps)
+		if !finite32(t32) {
+			return fmt.Errorf("compound animation timeSample %d overflows float32", i)
+		}
+		times[i] = t32
 		m := mat4f64Identity()
 		for _, op := range ops {
 			prop := p.props[strings.TrimPrefix(op, "!invert!")]
@@ -3182,9 +3438,17 @@ func (b *usdGLTFBuilder) collectPrimAnimations(p *usdPrim, ops []string, nodeIdx
 			r = [4]float64{-r[0], -r[1], -r[2], -r[3]}
 		}
 		prevQ = r
-		tVals = append(tVals, canonZero32(float32(t[0])), canonZero32(float32(t[1])), canonZero32(float32(t[2])))
-		rVals = append(rVals, canonZero32(float32(r[0])), canonZero32(float32(r[1])), canonZero32(float32(r[2])), canonZero32(float32(r[3])))
-		sVals = append(sVals, canonZero32(float32(s[0])), canonZero32(float32(s[1])), canonZero32(float32(s[2])))
+		tx, ty, tz := canonZero32(float32(t[0])), canonZero32(float32(t[1])), canonZero32(float32(t[2]))
+		rx, ry, rz, rw := canonZero32(float32(r[0])), canonZero32(float32(r[1])), canonZero32(float32(r[2])), canonZero32(float32(r[3]))
+		sx, sy, sz := canonZero32(float32(s[0])), canonZero32(float32(s[1])), canonZero32(float32(s[2]))
+		if !finite32(tx) || !finite32(ty) || !finite32(tz) ||
+			!finite32(rx) || !finite32(ry) || !finite32(rz) || !finite32(rw) ||
+			!finite32(sx) || !finite32(sy) || !finite32(sz) {
+			return fmt.Errorf("compound animation sample %d overflows float32", i)
+		}
+		tVals = append(tVals, tx, ty, tz)
+		rVals = append(rVals, rx, ry, rz, rw)
+		sVals = append(sVals, sx, sy, sz)
 	}
 	b.animTracks = append(b.animTracks,
 		usdAnimTrack{nodeIdx: nodeIdx, path: "translation", times: times, values: tVals, stride: 3},

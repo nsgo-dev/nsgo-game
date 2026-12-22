@@ -406,3 +406,169 @@ func TestExportUSDZErrors(t *testing.T) {
 		t.Fatalf("Flatten sheared err = %v, want scene3d.ErrNotDecomposable", err)
 	}
 }
+
+func TestExportUSDZReviewRegressions(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for y := range 2 {
+		for x := range 2 {
+			img.SetNRGBA(x, y, color.NRGBA{R: 200, G: 180, B: 160, A: 255})
+		}
+	}
+	tex := &scenemodel.Texture{Image: img}
+	mesh := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:       []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}},
+		UV2s:      []math3d.Vec2{{X: 0.25, Y: 0.25}, {X: 0.75, Y: 0.25}, {X: 0.25, Y: 0.75}},
+		Indices:   []uint32{0, 1, 2},
+	}
+
+	// Material A: 90-deg UVRotation + OcclusionStrength=0.5 + NormalScale=0.5 + UVTexCoord=1 + EmissiveTexture with Emissive={0,0,0}
+	matA := scenemodel.Material{
+		Name:              "MatA",
+		BaseColor:         math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+		BaseColorTexture:  tex,
+		NormalTexture:     tex,
+		NormalScale:       0.5,
+		OcclusionTexture:  tex,
+		OcclusionStrength: 0.5,
+		Emissive:          math3d.Vec3{},
+		EmissiveTexture:   tex,
+		Roughness:         0.5,
+		AlphaMode:         render3d.AlphaOpaque,
+		UVTransform:       render3d.UVTransform{Scale: [2]float32{2, 3}, Offset: [2]float32{0.1, 0.2}},
+		UVRotation:        float32(math.Pi / 2),
+		UVTexCoord:        1,
+	}
+	// Material B: AlphaOpaque untextured with BaseColor.W = 0.4 (must stay opaque!)
+	matB := scenemodel.Material{
+		Name:      "MatB",
+		BaseColor: math3d.Vec4{X: 0.5, Y: 0.5, Z: 0.5, W: 0.4},
+		Roughness: 0.8,
+		AlphaMode: render3d.AlphaOpaque,
+	}
+
+	nodeA := scene3d.NewNode("NodeA")
+	nodeB := scene3d.NewNode("NodeB")
+	detached := scene3d.NewNode("DetachedAnim")
+	built := &scenemodel.Built{
+		Objects: map[string]*scene3d.Node{"NodeA": nodeA, "NodeB": nodeB},
+		Drawables: []*scenemodel.Drawable{
+			{Node: nodeA, Object: "NodeA", Parts: []scenemodel.Part{{Mesh: mesh, MeshID: 1, Material: matA, MaterialID: 1}}},
+			{Node: nodeB, Object: "NodeB", Parts: []scenemodel.Part{{Mesh: mesh, MeshID: 1, Material: matB, MaterialID: 2}}},
+		},
+	}
+
+	var report scenemodel.ExportReport
+	usdz, err := scenemodel.EncodeUSDZ(built, scenemodel.USDZExportOptions{
+		Generator: "nsgo \"gen\"\n\t\\test\x07",
+		Report:    &report,
+		Animations: []scenemodel.GLBAnimation{
+			{
+				Name:  "Clip1",
+				Times: []float32{0, 1},
+				Channels: []scenemodel.GLBChannel{
+					{Node: nodeA, Path: scenemodel.GLBPathTranslation, Translations: []math3d.Vec3{{}, {X: 2}}},
+					{Node: detached, Path: scenemodel.GLBPathTranslation, Translations: []math3d.Vec3{{}, {Y: 3}}},
+				},
+			},
+			{
+				Name:  "Clip2Conflict",
+				Times: []float32{0, 1},
+				Channels: []scenemodel.GLBChannel{
+					// Conflicts with Clip1 on nodeA translation: must be skipped, not overwrite!
+					{Node: nodeA, Path: scenemodel.GLBPathTranslation, Translations: []math3d.Vec3{{}, {X: 99}}},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("EncodeUSDZ: %v", err)
+	}
+	_, usda := verifyUSDZZipContract(t, usdz)
+	if !strings.Contains(usda, "float4 inputs:bias = (0.5, 0, 0, 0)") {
+		t.Fatalf("expected occlusion inputs:bias = (0.5, 0, 0, 0) in USDA:\n%s", usda)
+	}
+	if !strings.Contains(usda, "float4 inputs:scale = (0, 0, 0, 1)") {
+		t.Fatalf("expected zero emissive scale (0, 0, 0, 1) in USDA:\n%s", usda)
+	}
+
+	// Verify multi-clip conflict was skipped and did NOT increment report.Animations for Clip2.
+	if report.Animations != 1 {
+		t.Fatalf("report.Animations = %d, want 1 (Clip2Conflict had only conflicting channel)", report.Animations)
+	}
+	foundConflictSkip := false
+	for _, sk := range report.Skipped {
+		if sk.Kind == "animation_channel" && sk.Target == "NodeA" {
+			foundConflictSkip = true
+		}
+	}
+	if !foundConflictSkip {
+		t.Fatalf("expected animation_channel skip for conflicting Clip2, got %+v", report.Skipped)
+	}
+
+	// Load back and verify all round-trip properties!
+	doc, err := gltf.LoadUSDZBytes(usdz)
+	if err != nil {
+		t.Fatalf("LoadUSDZBytes: %v", err)
+	}
+	var gotA, gotB *gltf.Material
+	for i := range doc.Materials {
+		switch doc.Materials[i].Name {
+		case "MatA":
+			gotA = &doc.Materials[i]
+		case "MatB":
+			gotB = &doc.Materials[i]
+		}
+	}
+	if gotA == nil || gotB == nil {
+		t.Fatalf("missing materials MatA=%v MatB=%v", gotA, gotB)
+	}
+	if gotA.NormalTexture == nil || math.Abs(float64(gotA.NormalTexture.Scale-0.5)) > 1e-4 {
+		t.Fatalf("MatA NormalTexture = %+v, want Scale=0.5", gotA.NormalTexture)
+	}
+	if gotA.OcclusionTexture == nil || math.Abs(float64(gotA.OcclusionTexture.Strength-0.5)) > 1e-4 {
+		t.Fatalf("MatA OcclusionTexture = %+v, want Strength=0.5", gotA.OcclusionTexture)
+	}
+	if gotA.EmissiveFactor != (math3d.Vec3{}) {
+		t.Fatalf("MatA EmissiveFactor = %v, want {0,0,0}", gotA.EmissiveFactor)
+	}
+	if gotA.BaseColorTexture == nil || gotA.BaseColorTexture.TexCoord != 1 {
+		t.Fatalf("MatA BaseColorTexture = %+v, want TexCoord=1", gotA.BaseColorTexture)
+	}
+	tr := gotA.BaseColorTexture.Transform
+	if tr == nil {
+		t.Fatalf("MatA missing KHR_texture_transform")
+	}
+	if math.Abs(float64(tr.Offset[0]-0.1)) > 1e-4 || math.Abs(float64(tr.Offset[1]-0.2)) > 1e-4 ||
+		math.Abs(float64(tr.Scale[0]-2)) > 1e-4 || math.Abs(float64(tr.Scale[1]-3)) > 1e-4 ||
+		math.Abs(float64(tr.Rotation-float32(math.Pi/2))) > 1e-4 {
+		t.Fatalf("MatA UV transform round-trip = %+v, want offset=[0.1,0.2] scale=[2,3] rot=pi/2", tr)
+	}
+	if gotB.AlphaMode != gltf.AlphaOpaque {
+		t.Fatalf("MatB AlphaMode = %q, want OPAQUE", gotB.AlphaMode)
+	}
+
+	// Verify Clip1 won on NodeA (t=1 -> X=2, NOT 99) AND DetachedAnim node was exported!
+	foundDetached := false
+	for _, n := range doc.Nodes {
+		if n.Name == "DetachedAnim" {
+			foundDetached = true
+		}
+	}
+	if !foundDetached {
+		t.Fatalf("DetachedAnim node was not exported as root")
+	}
+	if len(doc.Animations) != 1 {
+		t.Fatalf("loaded animations = %d, want 1", len(doc.Animations))
+	}
+	for _, s := range doc.Animations[0].Sample(1.0) {
+		nodeName := doc.Nodes[s.Node].Name
+		if nodeName == "NodeA" && math.Abs(float64(s.Translation.X-2)) > 1e-4 {
+			t.Fatalf("NodeA anim t=1 X = %v, want 2 (Clip1 must not be overwritten)", s.Translation.X)
+		}
+		if nodeName == "DetachedAnim" && math.Abs(float64(s.Translation.Y-3)) > 1e-4 {
+			t.Fatalf("DetachedAnim anim t=1 Y = %v, want 3", s.Translation.Y)
+		}
+	}
+}

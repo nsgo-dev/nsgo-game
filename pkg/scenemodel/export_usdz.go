@@ -232,7 +232,7 @@ func (e *usdzExporter) export(w io.Writer) error {
 	var usda strings.Builder
 	usda.WriteString("#usda 1.0\n(\n")
 	fmt.Fprintf(&usda, "    defaultPrim = %q\n", e.rootPrim)
-	fmt.Fprintf(&usda, "    doc = %q\n", cmp.Or(e.opts.Generator, defaultUSDZGenerator))
+	fmt.Fprintf(&usda, "    doc = %s\n", escapeUSDAString(cmp.Or(e.opts.Generator, defaultUSDZGenerator)))
 	usda.WriteString("    metersPerUnit = 1\n")
 	if e.hasAnyAnim {
 		fmt.Fprintf(&usda, "    startTimeCode = %s\n", formatUSDFloat64(e.minTimeCode))
@@ -407,14 +407,26 @@ func (e *usdzExporter) prepareAnimations(roots *[]*scene3d.Node) error {
 			}
 			switch ch.Path {
 			case GLBPathTranslation:
+				if ad.hasTranslate {
+					e.addSkip("animation_channel", target.Name, fmt.Sprintf("animation %q %s channel conflicts with an earlier clip on the same node", anim.Name, ch.Path))
+					continue
+				}
 				ad.hasTranslate = true
 				ad.tTimes = timeCodes
 				ad.tVals = ch.Translations
 			case GLBPathRotation:
+				if ad.hasRotate {
+					e.addSkip("animation_channel", target.Name, fmt.Sprintf("animation %q %s channel conflicts with an earlier clip on the same node", anim.Name, ch.Path))
+					continue
+				}
 				ad.hasRotate = true
 				ad.rTimes = timeCodes
 				ad.rVals = ch.Rotations
 			case GLBPathScale:
+				if ad.hasScale {
+					e.addSkip("animation_channel", target.Name, fmt.Sprintf("animation %q %s channel conflicts with an earlier clip on the same node", anim.Name, ch.Path))
+					continue
+				}
 				ad.hasScale = true
 				ad.sTimes = timeCodes
 				ad.sVals = ch.Scales
@@ -440,19 +452,56 @@ func (e *usdzExporter) prepareAnimations(roots *[]*scene3d.Node) error {
 	}
 	e.report.Animations = exportedAnims
 
-	// Ensure ancestors of animated nodes are marked required so they are exported.
+	// Ensure ancestors of animated nodes are marked required so they are exported,
+	// and attach any detached animated hierarchy as an extra export root (matching ExportGLB).
+	isLayerNode := make(map[*scene3d.Node]bool, len(e.built.Layers))
+	for _, ln := range e.built.Layers {
+		if ln != nil {
+			isLayerNode[ln] = true
+		}
+	}
 	rootSet := make(map[*scene3d.Node]bool, len(*roots))
+	rootAncestors := make(map[*scene3d.Node]bool)
+	recordRoot := func(r *scene3d.Node) {
+		rootSet[r] = true
+		for p := r.Parent(); p != nil; p = p.Parent() {
+			rootAncestors[p] = true
+		}
+	}
 	for _, r := range *roots {
 		if r != nil {
-			rootSet[r] = true
+			recordRoot(r)
 		}
 	}
 	for _, n := range required {
-		for p := n.Parent(); p != nil; p = p.Parent() {
-			e.requiredAncs[p] = true
-			if rootSet[p] {
+		path := []*scene3d.Node{n}
+		cur := n
+		for {
+			if rootSet[cur] {
+				for _, anc := range path[1:] {
+					e.requiredAncs[anc] = true
+				}
 				break
 			}
+			p := cur.Parent()
+			if p == nil || rootAncestors[p] {
+				addRoot := cur
+				markEnd := len(path)
+				if isLayerNode[cur] && e.drawableByNode[cur] == nil && isIdentityTransform(cur.Local) && len(path) >= 2 {
+					addRoot = path[len(path)-2]
+					markEnd = len(path) - 1
+				}
+				if !rootSet[addRoot] {
+					*roots = append(*roots, addRoot)
+					recordRoot(addRoot)
+				}
+				for _, anc := range path[1:markEnd] {
+					e.requiredAncs[anc] = true
+				}
+				break
+			}
+			path = append(path, p)
+			cur = p
 		}
 	}
 	return nil
@@ -891,8 +940,10 @@ func (e *usdzExporter) exportMaterial(p *Part) (string, error) {
 	} else {
 		fmt.Fprintf(&surf, "                color3f inputs:diffuseColor = (%s, %s, %s)\n",
 			formatUSDFloat32(m.BaseColor.X), formatUSDFloat32(m.BaseColor.Y), formatUSDFloat32(m.BaseColor.Z))
-		if needBaseAlpha || m.BaseColor.W < 1 {
+		if needBaseAlpha {
 			fmt.Fprintf(&surf, "                float inputs:opacity = %s\n", formatUSDFloat32(m.BaseColor.W))
+		} else {
+			surf.WriteString("                float inputs:opacity = 1\n")
 		}
 	}
 	if m.AlphaMode == render3d.AlphaMask {
@@ -958,14 +1009,16 @@ func (e *usdzExporter) exportMaterial(p *Part) (string, error) {
 		fmt.Fprintf(&surf, "                normal3f inputs:normal.connect = <%s.outputs:rgb>\n", nPath)
 	}
 
-	// Occlusion map
+	// Occlusion map: glTF mixes 1 + st*(R - 1) = st*R + (1 - st), so USD needs both scale and bias.
 	if hasTextureData(m.OcclusionTexture) {
-		var osc *[4]float32
+		var osc, obi *[4]float32
 		if st := cleanFloat32(m.OcclusionStrength); st != 0 && st != 1 {
-			v := [4]float32{st, 1, 1, 1}
-			osc = &v
+			sv := [4]float32{st, 1, 1, 1}
+			bv := [4]float32{cleanFloat32(1 - st), 0, 0, 0}
+			osc = &sv
+			obi = &bv
 		}
-		oPath, err := addUVTex("OcclusionTexture", m.OcclusionTexture, "raw", true, osc, nil)
+		oPath, err := addUVTex("OcclusionTexture", m.OcclusionTexture, "raw", true, osc, obi)
 		if err != nil {
 			return "", fmt.Errorf("material %q occlusion texture: %w", rawName, err)
 		}
@@ -976,7 +1029,7 @@ func (e *usdzExporter) exportMaterial(p *Part) (string, error) {
 	em := [3]float32{cleanFloat32(m.Emissive.X), cleanFloat32(m.Emissive.Y), cleanFloat32(m.Emissive.Z)}
 	if hasTextureData(m.EmissiveTexture) {
 		var esc *[4]float32
-		if em != [3]float32{1, 1, 1} && em != [3]float32{0, 0, 0} {
+		if em != [3]float32{1, 1, 1} {
 			v := [4]float32{em[0], em[1], em[2], 1}
 			esc = &v
 		}
@@ -1017,14 +1070,18 @@ func (e *usdzExporter) exportMaterial(p *Part) (string, error) {
 		if hasUVXfm {
 			su, sv := cleanFloat32(uvNorm.Scale[0]), cleanFloat32(uvNorm.Scale[1])
 			ou, ov := cleanFloat32(uvNorm.Offset[0]), cleanFloat32(uvNorm.Offset[1])
-			usdOffY := cleanFloat32(1 - sv - ov)
+			// Conjugate glTF top-left KHR_texture_transform into USD bottom-left UsdTransform2d:
+			// tu = ou + sv*sin(r), tv = 1 - ov - sv*cos(r).
+			sinR, cosR := math.Sincos(float64(uvRot))
+			tu := cleanFloat32(float32(float64(ou) + float64(sv)*sinR))
+			tv := cleanFloat32(float32(1.0 - float64(ov) - float64(sv)*cosR))
 			rotDeg := cleanFloat32(float32(float64(uvRot) * 180.0 / math.Pi))
 			surf.WriteString("\n            def Shader \"UVTransform\"\n            {\n")
 			surf.WriteString("                uniform token info:id = \"UsdTransform2d\"\n")
 			fmt.Fprintf(&surf, "                float2 inputs:in.connect = <%s/PrimvarReader_st.outputs:result>\n", matPath)
 			fmt.Fprintf(&surf, "                float inputs:rotation = %s\n", formatUSDFloat32(rotDeg))
 			fmt.Fprintf(&surf, "                float2 inputs:scale = (%s, %s)\n", formatUSDFloat32(su), formatUSDFloat32(sv))
-			fmt.Fprintf(&surf, "                float2 inputs:translation = (%s, %s)\n", formatUSDFloat32(ou), formatUSDFloat32(usdOffY))
+			fmt.Fprintf(&surf, "                float2 inputs:translation = (%s, %s)\n", formatUSDFloat32(tu), formatUSDFloat32(tv))
 			surf.WriteString("                float2 outputs:result\n")
 			surf.WriteString("            }\n")
 		}
@@ -1216,6 +1273,35 @@ func uniqueUSDChildName(raw, fallback string, used map[string]bool) string {
 	return name
 }
 
+func escapeUSDAString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if c < 0x20 || c == 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, c)
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 func formatUSDFloat32(v float32) string {
 	v = cleanFloat32(v)
 	return strconv.FormatFloat(float64(v), 'g', -1, 32)
@@ -1240,7 +1326,7 @@ type usdzZipEntry struct {
 // field on each local file header so every entry's payload starts at an archive
 // byte offset divisible by 64, as required by the Apple/Pixar USDZ spec for mmap.
 func writeUSDZAlignedZip(w io.Writer, entries []usdzZipEntry) error {
-	if len(entries) > math.MaxUint16 {
+	if len(entries) >= math.MaxUint16 {
 		return fmt.Errorf("too many USDZ entries (%d)", len(entries))
 	}
 
