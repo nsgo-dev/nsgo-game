@@ -35,6 +35,11 @@ var (
 // bone offsets and bind orientations. Untargeted nodes are omitted from Tracks
 // so BoneMask and LayerStack overrides leave them untouched.
 //
+// KHR_animation_pointer channels are kept on Clip.Pointers; those that target
+// a node's translation, rotation, scale or weights also drive Pose.Joints and
+// Pose.Morphs, overriding an ordinary channel on the same node and path as
+// Player does.
+//
 // CUBICSPLINE channels extract their keyframe values; use Player directly when
 // exact TRS STEP or CUBICSPLINE interpolation or per-node
 // world and skin joint matrices are needed. Any timed events stored in the
@@ -67,8 +72,13 @@ func clipFromGLTF(doc *gltf.Document, animIndex int, preserveCurves bool) (*Clip
 	var curves map[int][]gltf.AnimationChannel
 	var morphs []morphTrack
 	var maxSec float32 = anim.Duration
-	for ci := range anim.Channels {
-		ch := &anim.Channels[ci]
+	// KHR_animation_pointer channels that target a node's translation, rotation, scale or weights drive the same joint and morph state as ordinary channels, after them, as Player applies them, so the clip's Joints and Morphs match Player.Pose.
+	channels := anim.Channels
+	if nodePtrs := nodePointerChannels(anim.Pointers); len(nodePtrs) > 0 {
+		channels = append(slices.Clip(anim.Channels), nodePtrs...)
+	}
+	for ci := range channels {
+		ch := &channels[ci]
 		if ch.TargetNode < 0 || ch.TargetNode >= len(doc.Nodes) {
 			continue
 		}
@@ -233,6 +243,40 @@ func clipFromGLTF(doc *gltf.Document, animIndex int, preserveCurves bool) (*Clip
 	}
 
 	return clip, nil
+}
+
+// nodePointerChannels converts the pointer channels that target a node's translation, rotation, scale or weights into ordinary node channels.
+func nodePointerChannels(pointers []gltf.PointerChannel) []gltf.AnimationChannel {
+	var out []gltf.AnimationChannel
+	for i := range pointers {
+		pch := &pointers[i]
+		ni, prop, ok := parseNodePointer(pch.Pointer)
+		if !ok {
+			continue
+		}
+		var path gltf.TargetPath
+		switch prop {
+		case "translation":
+			path = gltf.PathTranslation
+		case "rotation":
+			path = gltf.PathRotation
+		case "scale":
+			path = gltf.PathScale
+		case "weights":
+			path = gltf.PathWeights
+		default:
+			continue
+		}
+		out = append(out, gltf.AnimationChannel{
+			TargetNode:    ni,
+			Path:          path,
+			Interpolation: pch.Interpolation,
+			Times:         pch.Times,
+			Values:        pch.Values,
+			Stride:        pch.Stride,
+		})
+	}
+	return out
 }
 
 // ClipsFromGLTF converts every animation in doc into an anim3d.Clip in document

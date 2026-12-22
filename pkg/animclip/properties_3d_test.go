@@ -212,3 +212,45 @@ func TestBindDocConeAndPlaneTrackOrderIndependence(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisteredLightAndCameraComponentsKeepTheirFields(t *testing.T) {
+	reg := sceneformat.NewComponentRegistry()
+	reg.MustRegister(sceneformat.ComponentType{Name: "light", Fields: []sceneformat.Field{{Name: "intensity", Kind: sceneformat.FieldFloat}}})
+	reg.MustRegister(sceneformat.ComponentType{Name: "camera", Fields: []sceneformat.Field{{Name: "fov", Kind: sceneformat.FieldFloat}}})
+
+	for _, name := range []string{animclip.PropertyLightIntensity, animclip.PropertyCameraFOV} {
+		p, err := animclip.Lookup(reg, name)
+		if err != nil || !p.IsComponent() || p.IsLight() || p.IsCamera() {
+			t.Fatalf("Lookup(reg, %q) = %+v, %v, want the registered component field", name, p, err)
+		}
+	}
+	// A built-in name the registered component has no field for stays the 3D property.
+	if p, err := animclip.Lookup(reg, animclip.PropertyLightRange); err != nil || p.IsComponent() || !p.IsLight() {
+		t.Fatalf("Lookup(reg, %q) = %+v, %v, want the built-in light property", animclip.PropertyLightRange, p, err)
+	}
+
+	clip := &resource.Animation{
+		Header: resource.NewHeader(resource.KindAnimation),
+		Length: 1,
+		Tracks: []resource.Track{
+			{Property: animclip.PropertyLightIntensity, Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 1, Value: 4}}},
+			{Property: animclip.PropertyCameraFOV, Keys: []resource.Key{{Time: 0, Value: 10}, {Time: 1, Value: 30}}},
+		},
+	}
+	doc := &sceneformat.SceneDoc{Version: 1, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{
+		ID:         "hero",
+		Components: map[string]any{"light": map[string]any{"intensity": 0.0}, "camera": map[string]any{"fov": 10.0}},
+	}}}}}
+	p, err := animclip.NewPlayer(clip, reg, animclip.BindDoc(doc, "hero"))
+	if err != nil {
+		t.Fatalf("NewPlayer(BindDoc) with light and camera components: %v", err)
+	}
+	p.Seek(500 * time.Millisecond)
+	comps := doc.Layers[0].Objects[0].Components
+	if got := comps["light"].(map[string]any)["intensity"]; got != 2.0 {
+		t.Fatalf("light.intensity component field = %v, want 2", got)
+	}
+	if got := comps["camera"].(map[string]any)["fov"]; got != 20.0 {
+		t.Fatalf("camera.fov component field = %v, want 20", got)
+	}
+}

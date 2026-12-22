@@ -298,12 +298,19 @@ func Properties(reg *sceneformat.ComponentRegistry) []Property {
 	return out
 }
 
-// Lookup resolves the property name a track writes. Built-in object properties (including "sprite.frame" and the "material.*" 3D surface properties) resolve without a registry; any other "component.field" is a field of a component registered in reg, split at the first dot. It fails for an unknown object field, a component property without a registry, an unregistered component or field, and a string component field.
+// Lookup resolves the property name a track writes. Built-in object properties (including "sprite.frame" and the "material.*" 3D surface properties) resolve without a registry, except that a built-in "light.*" or "camera.*" name resolves to the field of a component registered in reg as "light" or "camera" when that component has the field; any other "component.field" is a field of a component registered in reg, split at the first dot. It fails for an unknown object field, a component property without a registry, an unregistered component or field, and a string component field.
 func Lookup(reg *sceneformat.ComponentRegistry, name string) (Property, error) {
 	for _, p := range objectProperties {
-		if p.Name == name {
-			return cloneProperty(p), nil
+		if p.Name != name {
+			continue
 		}
+		// The 3D light and camera properties came after component fields could already be named light.<field> and camera.<field>, so a registered light or camera component with that field keeps its tracks.
+		if p.IsLight() || p.IsCamera() {
+			if cp, ok := registeredComponentProperty(reg, name); ok {
+				return cp, nil
+			}
+		}
+		return cloneProperty(p), nil
 	}
 	if target, ok := strings.CutPrefix(name, PropertyMorphPrefix); ok {
 		if strings.TrimSpace(target) == "" {
@@ -340,6 +347,23 @@ func Lookup(reg *sceneformat.ComponentRegistry, name string) (Property, error) {
 		return Property{}, fmt.Errorf("animclip: property %q is a %v field, which cannot be keyed", name, f.Kind)
 	}
 	return p, nil
+}
+
+// registeredComponentProperty resolves name as a component.field property when reg registers that component with that keyable field.
+func registeredComponentProperty(reg *sceneformat.ComponentRegistry, name string) (Property, bool) {
+	comp, field, ok := strings.Cut(name, ".")
+	if !ok || reg == nil {
+		return Property{}, false
+	}
+	t, ok := reg.Lookup(comp)
+	if !ok {
+		return Property{}, false
+	}
+	f, ok := t.Field(field)
+	if !ok {
+		return Property{}, false
+	}
+	return componentProperty(comp, f)
 }
 
 func componentProperty(component string, f sceneformat.Field) (Property, bool) {

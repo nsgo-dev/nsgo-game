@@ -900,3 +900,65 @@ func TestApplyPointersPartialEmissiveAndCameraCleanup(t *testing.T) {
 		t.Fatalf("subsequent xmag-only OrthoHeight = %v, want 8", orthoCam.Doc.EffectiveOrthoHeight())
 	}
 }
+
+func TestBuildKeepsTextureTransformTexCoordOverrideWhenOffsetAnimates(t *testing.T) {
+	texBytes := encodePointerTestPNG(t, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+	one := 1
+	tr := gltf.TextureTransform{Offset: [2]float32{0.3, 0}, Scale: [2]float32{1, 1}, TexCoord: &one}
+	prim := gltf.Primitive{
+		Mode:       gltf.ModeTriangles,
+		Material:   0,
+		Positions:  []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		Normals:    []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+		TexCoords0: []math3d.Vec2{{X: 0.1, Y: 0.2}, {X: 0.9, Y: 0.3}, {X: 0.4, Y: 0.8}},
+		TexCoords1: []math3d.Vec2{{X: 0.5, Y: 0.5}, {X: 0.25, Y: 0.75}, {X: 0.6, Y: 0.1}},
+		Indices:    []uint32{0, 1, 2},
+	}
+	doc := &gltf.Document{
+		Scene:       0,
+		Scenes:      []gltf.Scene{{Roots: []int{0}}},
+		Buffers:     []gltf.Buffer{{Data: texBytes}},
+		BufferViews: []gltf.BufferView{{Buffer: 0, ByteLength: len(texBytes)}},
+		Images:      []gltf.Image{{Name: "white", BufferView: 0, MimeType: "image/png"}},
+		Textures:    []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1, WebPSource: -1}},
+		Materials: []gltf.Material{{
+			Name:             "Scroll",
+			BaseColorFactor:  math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+			RoughnessFactor:  1,
+			BaseColorTexture: &gltf.TextureRef{TextureIndex: 0, TexCoord: 0, Transform: &tr},
+		}},
+		Meshes: []gltf.Mesh{{Name: "Tri", Primitives: []gltf.Primitive{prim}}},
+		Nodes:  []gltf.Node{{Name: "Body", Parent: -1, Mesh: 0, Light: -1, Camera: -1, Skin: -1, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One()}},
+		Animations: []gltf.Animation{{Name: "Scroll", Duration: 1, Pointers: []gltf.PointerChannel{{
+			Pointer:       "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
+			Interpolation: gltf.InterpolationLinear,
+			Times:         []float32{0, 1},
+			Values:        []float32{0.3, 0, 1.3, 0},
+			Stride:        2,
+		}}}},
+	}
+	sceneDoc := &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "hero", Model: "hero.glb"}}}}}
+	built, err := scenemodel.Build(sceneDoc, scene3d.NewNode("root"), pointerDocResolver{"hero.glb": doc})
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+	part := built.Drawables[0].Parts[0]
+	// The transform's texCoord override selects TEXCOORD_1, which the mesh carries untransformed while Material.UVTransform holds the animated offset.
+	matched := 0
+	for i, pos := range part.Mesh.Positions {
+		for j, p := range prim.Positions {
+			if p.ApproxEqual(pos, 1e-6) {
+				matched++
+				if !part.Mesh.UVs[i].ApproxEqual(prim.TexCoords1[j], 1e-6) {
+					t.Fatalf("mesh UV %d = %v, want TEXCOORD_1 %v", i, part.Mesh.UVs[i], prim.TexCoords1[j])
+				}
+			}
+		}
+	}
+	if matched == 0 {
+		t.Fatal("no mesh vertex matched a primitive position")
+	}
+	if want := (render3d.UVTransform{Scale: [2]float32{1, 1}, Offset: tr.Offset}); part.Material.UVTransform != want {
+		t.Fatalf("UVTransform = %+v, want %+v", part.Material.UVTransform, want)
+	}
+}

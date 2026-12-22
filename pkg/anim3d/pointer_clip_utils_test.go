@@ -939,3 +939,68 @@ func TestEffectiveLoopModeInRootMotionRetargetAndNodes(t *testing.T) {
 		t.Fatalf("Retarget LoopMode = %v, want LoopRepeat", rt.LoopMode)
 	}
 }
+
+func TestClipFromGLTFNodePointersDriveJointsAndMorphs(t *testing.T) {
+	doc := makePointerTestDoc()
+	doc.Nodes = append(doc.Nodes, gltf.Node{Name: "Face", Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Weights: []float32{0, 0}})
+	doc.Animations[0].Channels = append(doc.Animations[0].Channels, gltf.AnimationChannel{
+		// An ordinary channel on the same node and path loses to the pointer channel, as in Player.
+		TargetNode:    0,
+		Path:          gltf.PathRotation,
+		Interpolation: gltf.InterpolationLinear,
+		Times:         []float32{0, 2},
+		Values:        []float32{0, 0, 0, 1, 0, 0, 0, 1},
+		Stride:        4,
+	})
+	doc.Animations[0].Pointers = append(doc.Animations[0].Pointers,
+		gltf.PointerChannel{
+			Pointer:       "/nodes/1/translation",
+			Interpolation: gltf.InterpolationLinear,
+			Times:         []float32{0, 2},
+			Values:        []float32{0, 0, 0, 4, 0, 0},
+			Stride:        3,
+		},
+		gltf.PointerChannel{
+			Pointer:       "/nodes/1/weights",
+			Interpolation: gltf.InterpolationLinear,
+			Times:         []float32{0, 2},
+			Values:        []float32{0, 0, 1, 0.5},
+			Stride:        2,
+		},
+	)
+
+	clip, err := anim3d.ClipFromGLTF(doc, 0)
+	if err != nil {
+		t.Fatalf("ClipFromGLTF: %v", err)
+	}
+	pose := clip.Sample(time.Second)
+
+	player, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		t.Fatalf("NewPlayer: %v", err)
+	}
+	if err := player.PlayByName("Glow"); err != nil {
+		t.Fatalf("PlayByName(Glow): %v", err)
+	}
+	player.Seek(time.Second)
+
+	wantQ := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, math.Pi/4)
+	if !pose.Joints[0].Rot.ApproxEqual(wantQ, 1e-5) {
+		t.Fatalf("clip joint 0 rot @1s = %v, want %v", pose.Joints[0].Rot, wantQ)
+	}
+	if !player.LocalTransform(0).Rot.ApproxEqual(pose.Joints[0].Rot, 1e-5) {
+		t.Fatalf("player joint 0 rot %v != clip joint 0 rot %v", player.LocalTransform(0).Rot, pose.Joints[0].Rot)
+	}
+	if got := pose.Joints[1].Pos; !approxF32(got.X, 2, 1e-5) {
+		t.Fatalf("clip joint 1 pos @1s = %v, want X 2", got)
+	}
+	if !player.LocalTransform(1).Pos.ApproxEqual(pose.Joints[1].Pos, 1e-5) {
+		t.Fatalf("player joint 1 pos %v != clip joint 1 pos %v", player.LocalTransform(1).Pos, pose.Joints[1].Pos)
+	}
+	if got := pose.Morphs[1].Weights; !approxSlice32(got, []float32{0.5, 0.25}, 1e-5) {
+		t.Fatalf("clip node 1 morph weights @1s = %v, want [0.5 0.25]", got)
+	}
+	if _, ok := pose.Pointers["/nodes/0/rotation"]; !ok {
+		t.Fatalf("clip pose lost the /nodes/0/rotation pointer: %v", pose.Pointers)
+	}
+}
