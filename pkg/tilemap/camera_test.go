@@ -429,3 +429,262 @@ func TestCameraInterpolatedPose(t *testing.T) {
 		t.Fatalf("pose after ResetInterpolation = %v, %v, %v, want the current pose", x, y, r)
 	}
 }
+
+func TestCameraZoomAtAndZoomByInvariance(t *testing.T) {
+	viewPoints := []core.Point{
+		{X: 0, Y: 0},
+		{X: 45, Y: 130},
+		{X: 160, Y: 90},
+		{X: 280, Y: 15},
+		{X: 319.5, Y: 179.25},
+	}
+	rotations := []float32{0, math.Pi / 6, math.Pi / 2, -1.1}
+	initialZooms := []float32{0, 0.5, 1, 2.5}
+	targetZooms := []float32{0.5, 1.5, 3.5}
+
+	for _, rot := range rotations {
+		for _, initZ := range initialZooms {
+			for _, targetZ := range targetZooms {
+				for _, vp := range viewPoints {
+					cam := &tilemap.Camera{
+						X:        120,
+						Y:        -75,
+						Zoom:     initZ,
+						Rotation: rot,
+						Width:    320,
+						Height:   180,
+					}
+					before := cam.ViewToWorld(vp)
+					cam.ZoomAt(vp, targetZ)
+					if cam.Zoom != targetZ {
+						t.Fatalf("rot=%g initZ=%g targetZ=%g: Zoom = %g, want %g", rot, initZ, targetZ, cam.Zoom, targetZ)
+					}
+					after := cam.ViewToWorld(vp)
+					if !nearPt(before, after, 1e-3) {
+						t.Fatalf("ZoomAt(rot=%g initZ=%g targetZ=%g vp=%+v): world shifted from %+v to %+v",
+							rot, initZ, targetZ, vp, before, after)
+					}
+				}
+			}
+		}
+	}
+
+	// ZoomBy keeps anchor invariant across repeated relative zooms with rotation.
+	cam := &tilemap.Camera{X: 50, Y: 40, Zoom: 1.5, Rotation: math.Pi / 5, Width: 400, Height: 200}
+	anchorVP := core.Point{X: 90, Y: 140}
+	before := cam.ViewToWorld(anchorVP)
+	cam.ZoomBy(anchorVP, 2)
+	if math.Abs(float64(cam.Zoom-3)) > 1e-5 {
+		t.Fatalf("ZoomBy(2) Zoom = %g, want 3", cam.Zoom)
+	}
+	if after := cam.ViewToWorld(anchorVP); !nearPt(before, after, 1e-3) {
+		t.Fatalf("ZoomBy(2) shifted anchor from %+v to %+v", before, after)
+	}
+	cam.ZoomBy(anchorVP, 0.5)
+	if math.Abs(float64(cam.Zoom-1.5)) > 1e-5 {
+		t.Fatalf("ZoomBy(0.5) Zoom = %g, want 1.5", cam.Zoom)
+	}
+	if after := cam.ViewToWorld(anchorVP); !nearPt(before, after, 1e-3) {
+		t.Fatalf("ZoomBy(0.5) shifted anchor from %+v to %+v", before, after)
+	}
+
+	// ZoomAt clamps inside Bounds when zooming out near an edge.
+	bounds := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 400, Height: 200}}
+	bounded := &tilemap.Camera{X: 60, Y: 60, Zoom: 4, Width: 200, Height: 100, Bounds: &bounds}
+	bounded.ZoomAt(core.Point{X: 10, Y: 10}, 1)
+	vb := bounded.VisibleBounds()
+	const eps = 1e-3
+	if float64(vb.Origin.X) < -eps || float64(vb.Origin.Y) < -eps ||
+		float64(vb.Origin.X+vb.Size.Width) > 400+eps || float64(vb.Origin.Y+vb.Size.Height) > 200+eps {
+		t.Fatalf("bounded ZoomAt escaped Bounds: VisibleBounds=%+v", vb)
+	}
+
+	// Invalid / non-positive / non-finite / nil inputs are safe no-ops.
+	var nilCam *tilemap.Camera
+	nilCam.ZoomAt(core.Point{X: 10, Y: 10}, 2)
+	nilCam.ZoomBy(core.Point{X: 10, Y: 10}, 2)
+
+	guard := &tilemap.Camera{X: 10, Y: 20, Zoom: 2, Width: 200, Height: 100}
+	nan := float32(math.NaN())
+	pinf := float32(math.Inf(1))
+	ninf := float32(math.Inf(-1))
+	for _, bad := range []float32{0, -1, nan, pinf, ninf} {
+		guard.ZoomAt(core.Point{X: 50, Y: 50}, bad)
+		guard.ZoomBy(core.Point{X: 50, Y: 50}, bad)
+	}
+	guard.ZoomAt(core.Point{X: core.Points(nan), Y: 50}, 3)
+	guard.ZoomAt(core.Point{X: 50, Y: core.Points(pinf)}, 3)
+	guard.ZoomBy(core.Point{X: core.Points(ninf), Y: 50}, 2)
+	if guard.X != 10 || guard.Y != 20 || guard.Zoom != 2 {
+		t.Fatalf("invalid ZoomAt/ZoomBy mutated camera to (%g, %g, %g)", guard.X, guard.Y, guard.Zoom)
+	}
+}
+
+func TestCameraInterpolatedZoom(t *testing.T) {
+	var nilCam *tilemap.Camera
+	if z := nilCam.InterpolatedZoom(0.5); z != 1 {
+		t.Fatalf("nil InterpolatedZoom = %g, want 1", z)
+	}
+
+	// Before BeginStep, returns effective zoom (0 -> 1).
+	c := &tilemap.Camera{Zoom: 0}
+	if z := c.InterpolatedZoom(0.5); z != 1 {
+		t.Fatalf("zero-zoom before BeginStep = %g, want 1", z)
+	}
+	// BeginStep records effective zoom 1 even when c.Zoom == 0.
+	c.BeginStep()
+	c.Zoom = 3
+	for _, tc := range []struct {
+		alpha float32
+		want  float32
+	}{
+		{-1, 1},
+		{0, 1},
+		{0.25, 1.5},
+		{0.5, 2},
+		{1, 3},
+		{2, 3},
+		{float32(math.Inf(-1)), 1},
+		{float32(math.Inf(1)), 3},
+		{float32(math.NaN()), 3},
+	} {
+		got := c.InterpolatedZoom(tc.alpha)
+		if math.Abs(float64(got-tc.want)) > 1e-5 {
+			t.Errorf("InterpolatedZoom(%v) = %g, want %g", tc.alpha, got, tc.want)
+		}
+	}
+	if c.Zoom != 3 {
+		t.Fatalf("InterpolatedZoom mutated camera Zoom to %g", c.Zoom)
+	}
+
+	// ResetInterpolation snaps previous zoom to current zoom.
+	c.ResetInterpolation()
+	if got := c.InterpolatedZoom(0); got != 3 {
+		t.Fatalf("InterpolatedZoom(0) after ResetInterpolation = %g, want 3", got)
+	}
+
+	// CameraRig.Snap also resets zoom interpolation via ResetInterpolation.
+	rig := &tilemap.CameraRig{Camera: c}
+	rig.SetZoom(4)
+	rig.Snap(core.Point{X: 10, Y: 20}, 0)
+	if got := c.InterpolatedZoom(0); got != 4 {
+		t.Fatalf("InterpolatedZoom(0) after CameraRig.Snap = %g, want 4", got)
+	}
+}
+
+func TestCameraPixelSnapAndSubpixelOffset(t *testing.T) {
+	var nilCam *tilemap.Camera
+	if off := nilCam.SubpixelOffset(); off != (core.Point{}) {
+		t.Fatalf("nil SubpixelOffset = %+v, want (0, 0)", off)
+	}
+
+	unsnapped := &tilemap.Camera{X: 100.3, Y: 50.7, Zoom: 2, Width: 320, Height: 180}
+	if off := unsnapped.SubpixelOffset(); off != (core.Point{}) {
+		t.Fatalf("PixelSnap=false SubpixelOffset = %+v, want (0, 0)", off)
+	}
+
+	cases := []struct {
+		name      string
+		x, y      float32
+		zoom, rot float32
+		w, h      float32
+		shake     bool
+	}{
+		{"unit fractional", 100.3, 50.7, 1, 0, 320, 180, false},
+		{"odd viewport", 10.0, 20.0, 1, 0, 321, 181, false},
+		{"zoomed 2x", 100.3, 50.2, 2, 0, 320, 180, false},
+		{"zoomed 1.5x rotated", 42.65, -18.35, 1.5, math.Pi / 6, 320, 180, false},
+		{"shaken with trauma", 80.25, 30.8, 2, 0.2, 320, 180, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rawCam := &tilemap.Camera{
+				X:         tc.x,
+				Y:         tc.y,
+				Zoom:      tc.zoom,
+				Rotation:  tc.rot,
+				Width:     tc.w,
+				Height:    tc.h,
+				ShakeSeed: 77,
+			}
+			snapCam := &tilemap.Camera{
+				X:         tc.x,
+				Y:         tc.y,
+				Zoom:      tc.zoom,
+				Rotation:  tc.rot,
+				Width:     tc.w,
+				Height:    tc.h,
+				ShakeSeed: 77,
+				PixelSnap: true,
+			}
+			if tc.shake {
+				rawCam.Shake(6, 200*time.Millisecond)
+				rawCam.AddTrauma(0.5)
+				snapCam.Shake(6, 200*time.Millisecond)
+				snapCam.AddTrauma(0.5)
+			}
+
+			// 1. SubpixelOffset strictly in [-0.5, 0.5].
+			sub := snapCam.SubpixelOffset()
+			if float64(sub.X) < -0.5-1e-6 || float64(sub.X) > 0.5+1e-6 ||
+				float64(sub.Y) < -0.5-1e-6 || float64(sub.Y) > 0.5+1e-6 {
+				t.Fatalf("SubpixelOffset = %+v, want both axes in [-0.5, 0.5]", sub)
+			}
+
+			// 2. Apply records exact integer DrawTranslate op.
+			var d core.Drawing
+			snapCam.Apply(&d)
+			for _, op := range d.Ops {
+				if op.Kind == core.DrawTranslate {
+					if math.Floor(float64(op.X)) != float64(op.X) || math.Floor(float64(op.Y)) != float64(op.Y) {
+						t.Fatalf("PixelSnap Apply recorded non-integer DrawTranslate(%g, %g)", op.X, op.Y)
+					}
+				}
+			}
+
+			// 3. WorldToView(p) + SubpixelOffset() == rawCam.WorldToView(p), and ViewToWorld round-trips cleanly.
+			for _, wp := range []core.Point{{X: 0, Y: 0}, {X: 16, Y: 32}, {X: -24.5, Y: 71.25}} {
+				sv := snapCam.WorldToView(wp)
+				rv := rawCam.WorldToView(wp)
+				recovered := core.Point{X: sv.X + sub.X, Y: sv.Y + sub.Y}
+				if !nearPt(recovered, rv, 1e-3) {
+					t.Fatalf("wp=%+v: snapped(%+v)+sub(%+v)=%+v != raw(%+v)", wp, sv, sub, recovered, rv)
+				}
+				back := snapCam.ViewToWorld(sv)
+				if !nearPt(back, wp, 1e-2) {
+					t.Fatalf("PixelSnap round-trip ViewToWorld(WorldToView(%+v)) = %+v", wp, back)
+				}
+			}
+
+			// 4. VisibleBounds tightly encloses the four snapped view corners.
+			vb := snapCam.VisibleBounds()
+			corners := []core.Point{
+				snapCam.ViewToWorld(core.Point{X: 0, Y: 0}),
+				snapCam.ViewToWorld(core.Point{X: core.Points(tc.w), Y: 0}),
+				snapCam.ViewToWorld(core.Point{X: 0, Y: core.Points(tc.h)}),
+				snapCam.ViewToWorld(core.Point{X: core.Points(tc.w), Y: core.Points(tc.h)}),
+			}
+			minX, maxX := corners[0].X, corners[0].X
+			minY, maxY := corners[0].Y, corners[0].Y
+			for _, c := range corners[1:] {
+				minX = min(minX, c.X)
+				maxX = max(maxX, c.X)
+				minY = min(minY, c.Y)
+				maxY = max(maxY, c.Y)
+			}
+			if math.Abs(float64(vb.Origin.X-minX)) > 1e-2 ||
+				math.Abs(float64(vb.Origin.Y-minY)) > 1e-2 ||
+				math.Abs(float64(vb.Size.Width-(maxX-minX))) > 1e-2 ||
+				math.Abs(float64(vb.Size.Height-(maxY-minY))) > 1e-2 {
+				t.Fatalf("PixelSnap VisibleBounds=%+v, corners span [%g..%g] x [%g..%g]",
+					vb, minX, maxX, minY, maxY)
+			}
+
+			// 5. Parallax propagates PixelSnap.
+			if p := snapCam.Parallax(0.5, 0.5); !p.PixelSnap {
+				t.Fatal("Parallax did not propagate PixelSnap=true")
+			}
+		})
+	}
+}

@@ -114,6 +114,18 @@ type Layer struct {
 	RepeatX, RepeatY bool
 	// RepeatWidth and RepeatHeight are the horizontal and vertical repeat periods in layer points when RepeatX / RepeatY are enabled.
 	RepeatWidth, RepeatHeight float32
+	// IgnoreCameraZoom keeps a SpaceWorld (or FollowViewport) layer at scale 1 instead of inheriting Scene.Camera.Zoom.
+	IgnoreCameraZoom bool
+	// IgnoreCameraRotation keeps a SpaceWorld (or FollowViewport) layer unrotated instead of inheriting Scene.Camera.Rotation and trauma shake roll.
+	IgnoreCameraRotation bool
+	// LimitBeginX and LimitBeginY optionally clamp the minimum parallax scroll coordinate per axis in layer points; nil leaves the lower bound unbounded.
+	LimitBeginX, LimitBeginY *float32
+	// LimitEndX and LimitEndY optionally clamp the maximum parallax scroll coordinate per axis in layer points; nil leaves the upper bound unbounded.
+	LimitEndX, LimitEndY *float32
+	// FollowViewport makes a SpaceScreen layer track Scene.Camera's translation, zoom (unless IgnoreCameraZoom), and rotation (unless IgnoreCameraRotation) scaled by FollowViewportScale.
+	FollowViewport bool
+	// FollowViewportScale scales a FollowViewport SpaceScreen layer's camera zoom and scroll rate; values <= 0 default to 1.
+	FollowViewportScale float32
 	// Tint multiplies the sRGB and alpha channels of every item drawn in this layer.
 	// The zero value and opaque white leave the layer untinted; any other tint with alpha 0 draws nothing.
 	Tint core.Color

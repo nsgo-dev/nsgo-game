@@ -280,7 +280,7 @@ func (s *Scene) walkHits(p core.Point, yield func(HitResult) bool) {
 			continue
 		}
 
-		if l.Space == SpaceWorld && s.Camera != nil {
+		if l.usesCamera(s.Camera) {
 			pcam := l.parallaxCamera(s.Camera)
 			pt := pcam.ViewToWorld(p)
 			pt = invertLayerRotScale(pt, l.Rotation, scale)

@@ -692,7 +692,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.ScreenEffectDoc]():    2,
 		reflect.TypeFor[sceneformat.SkyDoc]():             12,
 		reflect.TypeFor[sceneformat.FogDoc]():             10,
-		reflect.TypeFor[sceneformat.LayerDoc]():           22,
+		reflect.TypeFor[sceneformat.LayerDoc]():           30,
 		reflect.TypeFor[sceneformat.TilemapDoc]():         13,
 		reflect.TypeFor[sceneformat.TileLayerDoc]():       4,
 		reflect.TypeFor[sceneformat.ObjectDoc]():          81,
@@ -711,7 +711,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.SmokeDomainDoc]():     15,
 		reflect.TypeFor[sceneformat.SmokeFireDoc]():       3,
 		reflect.TypeFor[sceneformat.SmokeSourceDoc]():     7,
-		reflect.TypeFor[sceneformat.LayerOverride]():      20,
+		reflect.TypeFor[sceneformat.LayerOverride]():      28,
 		reflect.TypeFor[sceneformat.ObjectOverride]():     77,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():      7,
 	}

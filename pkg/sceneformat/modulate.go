@@ -1255,23 +1255,21 @@ func (s *BuiltScene) HitTestAll(x, y float32) []*BuiltObject {
 
 func (s *BuiltScene) viewToLayerContent(layer *BuiltLayer, vw, vh, scale, x, y float32) (float32, float32) {
 	wx, wy := x, y
-	if layer.Space == SpaceWorld && s.Camera != nil {
-		cam := s.Camera
-		zoom := cam.EffectiveZoom()
+	if layer.usesCamera(s.Camera) {
+		lc := s.layerCameraParams(layer, vw, vh)
+		zoom := lc.zoom
 		if zoom <= 0 {
 			zoom = 1
 		}
 		cx, cy := vw/2, vh/2
-		camX, camY := clampCamera(cam.X, cam.Y, vw, vh, zoom, cam.Bounds)
-		pcamX, pcamY := camX*layer.ParallaxX-layer.OffsetX, camY*layer.ParallaxY-layer.OffsetY
 		rx := float64(x-cx) / float64(zoom)
 		ry := float64(y-cy) / float64(zoom)
-		if cam.Rotation != 0 {
-			sn, cs := math.Sincos(float64(cam.Rotation))
+		if lc.rot != 0 {
+			sn, cs := math.Sincos(float64(lc.rot))
 			rx, ry = rx*cs-ry*sn, rx*sn+ry*cs
 		}
-		wx = float32(rx) + pcamX
-		wy = float32(ry) + pcamY
+		wx = float32(rx) + lc.pcamX
+		wy = float32(ry) + lc.pcamY
 	} else {
 		wx -= layer.OffsetX
 		wy -= layer.OffsetY

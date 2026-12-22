@@ -1984,7 +1984,7 @@ func (l *Layer) drawSegmentedWithBackBufferCopies(
 	var tmCam *tilemap.Camera
 	var pcam tilemap.Camera
 	var cc tilemap.Camera
-	useWorldCam := l.Space == SpaceWorld && cam != nil
+	useWorldCam := l.usesCamera(cam)
 	var minCol, maxCol, minRow, maxRow int
 	var rx, ry bool
 	if useWorldCam {

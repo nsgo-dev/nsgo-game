@@ -2169,6 +2169,48 @@
           "minimum": 0,
           "maximum": 4294967295
         },
+        "ignoreCameraZoom": {
+          "description": "IgnoreCameraZoom keeps a world-space (or FollowViewport) layer at scale 1 instead of inheriting the camera's zoom.",
+          "type": "boolean"
+        },
+        "ignoreCameraRotation": {
+          "description": "IgnoreCameraRotation keeps a world-space (or FollowViewport) layer unrotated instead of inheriting the camera's rotation.",
+          "type": "boolean"
+        },
+        "limitBeginX": {
+          "description": "LimitBeginX optionally clamps the minimum horizontal parallax scroll coordinate in layer points; nil leaves the lower X bound unbounded.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "limitBeginY": {
+          "description": "LimitBeginY optionally clamps the minimum vertical parallax scroll coordinate in layer points; nil leaves the lower Y bound unbounded.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "limitEndX": {
+          "description": "LimitEndX optionally clamps the maximum horizontal parallax scroll coordinate in layer points; nil leaves the upper X bound unbounded. Must be >= LimitBeginX when both are set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "limitEndY": {
+          "description": "LimitEndY optionally clamps the maximum vertical parallax scroll coordinate in layer points; nil leaves the upper Y bound unbounded. Must be >= LimitBeginY when both are set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "followViewport": {
+          "description": "FollowViewport makes a SpaceScreen layer track the scene camera's translation, zoom (unless IgnoreCameraZoom), and rotation (unless IgnoreCameraRotation) scaled by FollowViewportScale.",
+          "type": "boolean"
+        },
+        "followViewportScale": {
+          "description": "FollowViewportScale scales a FollowViewport SpaceScreen layer's camera zoom and scroll rate; 0 (omitted) defaults to 1. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
         "isolate": {
           "description": "Isolate composites the layer's content at full internal opacity into a bounded per-frame offscreen canvas before applying Tint and Opacity once, preventing double-blended overlaps between overlapping objects.",
           "type": "boolean"
@@ -2266,6 +2308,48 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295
+        },
+        "ignoreCameraZoom": {
+          "description": "IgnoreCameraZoom replaces whether the layer ignores the camera's zoom factor when set.",
+          "type": "boolean"
+        },
+        "ignoreCameraRotation": {
+          "description": "IgnoreCameraRotation replaces whether the layer ignores the camera's rotation when set.",
+          "type": "boolean"
+        },
+        "limitBeginX": {
+          "description": "LimitBeginX replaces the minimum horizontal parallax scroll coordinate in layer points when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "limitBeginY": {
+          "description": "LimitBeginY replaces the minimum vertical parallax scroll coordinate in layer points when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "limitEndX": {
+          "description": "LimitEndX replaces the maximum horizontal parallax scroll coordinate in layer points when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "limitEndY": {
+          "description": "LimitEndY replaces the maximum vertical parallax scroll coordinate in layer points when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "followViewport": {
+          "description": "FollowViewport replaces whether a SpaceScreen layer tracks the scene camera when set.",
+          "type": "boolean"
+        },
+        "followViewportScale": {
+          "description": "FollowViewportScale replaces the camera scale factor for a FollowViewport SpaceScreen layer when set (0 defaults to 1).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         },
         "isolate": {
           "description": "Isolate replaces whether the layer isolates its items into a per-frame offscreen canvas before applying Tint and Opacity.",
