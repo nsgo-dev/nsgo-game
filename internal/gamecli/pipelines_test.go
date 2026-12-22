@@ -207,3 +207,30 @@ func TestAssetsPipelinesReportsResourceMaterialErrorDirectly(t *testing.T) {
 		t.Fatalf("stderr = %q, want broken.material.yaml and unknownMaterialField (not masked by hotreload fallback)", msg)
 	}
 }
+
+// TestAssetsPipelinesLoadsParticleMeshShapeModel checks that deriving the manifest loads a 3D particle mesh shape's model from the project, and names the model when it is missing (#4135).
+func TestAssetsPipelinesLoadsParticleMeshShapeModel(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"game.yaml":                       assetsProjectHead,
+		"particles/rock.particles3d.yaml": "version: 1\nblend: additive\nshape:\n  kind: mesh\n  meshPath: models/tri.gltf\n",
+		"models/tri.gltf": `{"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+"meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+"accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 0, 1]}],
+"bufferViews": [{"buffer": 0, "byteLength": 36}],
+"buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AACAPwAAAAAAAAAA"}]}`,
+	})
+	outPath := filepath.Join(dir, "derived.pipelines.yaml")
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"assets", "pipelines", "-in", dir, "-out", outPath}, a); code != 0 {
+		t.Fatalf("assets pipelines exit %d, want 0 (stderr: %s)", code, stderr)
+	}
+
+	if err := os.Remove(filepath.Join(dir, "models", "tri.gltf")); err != nil {
+		t.Fatal(err)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"assets", "pipelines", "-in", dir, "-out", outPath}, a); code == 0 || !strings.Contains(stderr.String(), `"models/tri.gltf"`) {
+		t.Fatalf("assets pipelines without the model: exit %d, stderr %q, want a failure naming models/tri.gltf", code, stderr)
+	}
+}
