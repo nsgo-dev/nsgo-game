@@ -732,7 +732,7 @@ func TestHairThroughGlass(t *testing.T) {
 	rt.bvh = buildBVH(rt.tris)
 	rt.bvh.curves = buildCurves(fiberScene(math3d.Vec3One()).furs, *mustHairModel(t, HairOptions{}))
 	for x, want := range map[float32]bool{0: false, 0.25: false, 0.35: true} {
-		if _, lit := rt.shadowVisibility(nil, Ray{Origin: math3d.Vec3{X: x, Z: 3}, Dir: math3d.Vec3{Z: -1}}, shadowTMin, 100, true, -1); lit != want {
+		if _, lit := rt.shadowVisibility(nil, Ray{Origin: math3d.Vec3{X: x, Z: 3}, Dir: math3d.Vec3{Z: -1}}, shadowTMin, 100, true, -1, nil); lit != want {
 			t.Errorf("shadow ray at x %v through strand and pane lit: %v, want %v", x, lit, want)
 		}
 	}

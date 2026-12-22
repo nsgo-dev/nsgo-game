@@ -305,10 +305,10 @@ func (q *rayQuery) hidesSky(b *BVH, r Ray, diffuse bool, fn math3d.Vec3) bool {
 	return n > left
 }
 
-// seenEmitters is emittersAlong with ray flags: the emissive surfaces that r's kind of ray sees, up to the first one that blocks shadow rays, whether they cast shadows themselves or not. directLight samples the same ones for the lobes that send such rays.
-func (rt *rayTracer) seenEmitters(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath, lightCtx *lightTreeContext) (area, emitted math3d.Vec3) {
-	tMax := float32(math.Inf(1))
-	hit, ok := query.trace(r, shadowTMin, math.MaxFloat32, emitterRay)
+// seenEmitters is emittersAlong with ray flags: the emissive surfaces that r's kind of ray sees before far, up to the first one that blocks shadow rays, whether they cast shadows themselves or not. directLight samples the same ones for the lobes that send such rays.
+func (rt *rayTracer) seenEmitters(r Ray, far, bsdfPdf float32, query *rayQuery, link *linkPath, lightCtx *lightTreeContext) (area, emitted math3d.Vec3) {
+	tMax := far
+	hit, ok := query.trace(r, shadowTMin, min(far, math.MaxFloat32), emitterRay)
 	if ok {
 		tMax = hit.T
 		if !query.stopped() {

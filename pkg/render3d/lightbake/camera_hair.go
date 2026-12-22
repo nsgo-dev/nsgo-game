@@ -100,20 +100,20 @@ func (hv *hairVertex) sample(rng *texelRNG) (Ray, math3d.Vec3, float32, bool) {
 	return hv.ray(dir), f.Scale(1 / pdf), pdf, true
 }
 
-// hairLight returns the radiance toward the viewer that the lights and emissive surfaces scatter at hv, from every side of the fiber: directLight for a strand. With mis set the path goes on from hv, so lights with an extent are weighted against sampling the BSDF by the power heuristic.
+// scatterLight returns the radiance toward the viewer that the lights and emissive surfaces scatter at ctx.pos, a point on a strand or in a volume, from every side: directLight for what has no surface. ctx also holds the point's light-linking layer, and picks the lights as the light tree weighs those that rays sampled there reach. eval returns the scattering function times the cosine toward a direction and the density with which it is sampled, and leave the ray that leaves the point in a direction. With mis set the path goes on from the point, so lights with an extent are weighted against sampling that function by the power heuristic.
 //
-// Hair gathers no caustic photons, whose density is measured on surfaces, so light through glass reaches it straight along the shadow ray (see CameraRenderOptions.TransmissiveShadows) even when caustics carry it to the surfaces around.
-func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *rayQuery) math3d.Vec3 {
+// Neither hair nor a volume gathers caustic photons, whose density is measured on surfaces, so light through glass reaches them straight along the shadow ray (see CameraRenderOptions.TransmissiveShadows) even when caustics carry it to the surfaces around.
+func (rt *rayTracer) scatterLight(ctx lightTreeContext, eval func(math3d.Vec3) (math3d.Vec3, float32), leave func(math3d.Vec3) Ray, mis bool, rng *texelRNG, query *rayQuery) math3d.Vec3 {
 	var out math3d.Vec3
 	// light adds what radiance times solid angle c from light li (-1 for an emissive surface) in direction dir scatters, lightPdf being the density of choosing dir, or 0 for a light no sampled direction meets, and clamp bounds the result as directLight bounds an emissive sample. sphere tells a sphere light, which a sampled direction that refracts in glass this shadow ray crossed no longer counts (see shapedLightsAlong), so this estimate carries it all, as in directLight.
 	light := func(li int, dir math3d.Vec3, maxT float32, c math3d.Vec3, lightPdf float32, clamp, sphere bool) {
-		f, pdf := hv.eval(dir)
+		f, pdf := eval(dir)
 		f = mulVec3(f, c)
 		if !(f.X > 0 || f.Y > 0 || f.Z > 0) {
 			return
 		}
-		ray := hv.ray(dir)
-		vis, lit := rt.shadowVisibility(query, ray, shadowTMin, maxT, false, li)
+		ray := leave(dir)
+		vis, lit := rt.shadowVisibility(query, ray, shadowTMin, maxT, false, li, rng)
 		if !lit {
 			return
 		}
@@ -127,13 +127,13 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 	}
 	// evalLight adds light i, chosen with probability pmf, as directLight's evalLight does.
 	evalLight := func(i int, pmf float32) {
-		if !rt.links.illuminates(i, hv.layer) {
+		if !rt.links.illuminates(i, ctx.layer) {
 			return
 		}
 		l := &rt.lights[i]
 		if l.hasExtent() {
 			// Area lights, narrowed ones included, and point and spot lights with a Radius, sampled as directLight samples them.
-			if as, ok := rt.sampleExtentLight(i, hv.pos, rng); ok {
+			if as, ok := rt.sampleExtentLight(i, ctx.pos, rng); ok {
 				lightPdf := pmf * as.distSq / (as.area * as.cosEmit)
 				c := l.Color.Scale(l.Intensity * as.window * as.cosEmit / max(as.distSq, 1e-4) / pmf)
 				if as.tinted {
@@ -143,7 +143,7 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 			}
 			return
 		}
-		dir, atten, maxT, ok := punctualLight(l, hv.pos)
+		dir, atten, maxT, ok := punctualLight(l, ctx.pos)
 		if l.Kind == LightDirectional && l.Angle > 0 {
 			dir, ok = sampleSunLight(l, rng)
 			atten, maxT = 1, float32(math.Inf(1))
@@ -152,7 +152,7 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 			return
 		}
 		c := l.Color.Scale(l.Intensity * atten / pmf)
-		if cookie, has := rt.evalSpotCookie(i, hv.pos); has {
+		if cookie, has := rt.evalSpotCookie(i, ctx.pos); has {
 			c = mulVec3(c, cookie)
 		}
 		light(i, dir, maxT, c, 0, false, false)
@@ -161,7 +161,6 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 		for _, i := range rt.lightTree.distant {
 			evalLight(i, 1)
 		}
-		ctx := hv.lightContext()
 		if i, pmf, ok := rt.lightTree.sample(&ctx, rng.float32()); ok {
 			evalLight(i, pmf)
 		}
@@ -172,7 +171,7 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 	}
 	if len(rt.emissives) > 0 {
 		et, tri, q, b1, b2 := rt.pickEmissive(rng)
-		delta := q.Sub(hv.pos)
+		delta := q.Sub(ctx.pos)
 		distSq := delta.LenSq()
 		if distSq < 1e-6 {
 			return out

@@ -279,8 +279,8 @@ func (s *surface) evalMatte(n, v, l math3d.Vec3) math3d.Vec3 {
 	return math3d.Vec3{X: max(out.X, 0), Y: max(out.Y, 0), Z: max(out.Z, 0)}
 }
 
-// exhaustedEmitters returns the radiance of the area lights, the point and spot lights with a Radius and the emissive surface that r reaches, r being a reflection sampled with density bsdfPdf whose type has no bounces left, lighting the surface link last scattered from. directLight gave up part of their light to such directions, so the path collects it before it ends; it takes nothing else, as at depth Bounces.
-func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath, lightCtx *lightTreeContext) (area, emitted math3d.Vec3) {
+// exhaustedEmitters returns the radiance of the area lights, the point and spot lights with a Radius and the emissive surface that r reaches, r being a reflection sampled with density bsdfPdf whose type has no bounces left, lighting the surface link last scattered from. directLight gave up part of their light to such directions, so the path collects it before it ends; it takes nothing else, as at depth Bounces. The volumes r crosses dim what it reaches, which draws random numbers from rng.
+func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath, lightCtx *lightTreeContext, rng *texelRNG) (area, emitted math3d.Vec3) {
 	if !rt.paths.sampledEmitters {
 		return area, emitted
 	}
@@ -289,13 +289,18 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, 
 		bsdfPdf = float32(math.Inf(1))
 	}
 	if !rt.transmissiveShadows || !rt.hasTransmissive {
-		area, emitted = rt.emittersAlong(r, bsdfPdf, query, link, lightCtx)
-		return area.Add(rt.lightsPast(r, bsdfPdf, link, lightCtx)), emitted
+		// A particle of a volume stops the ray where it meets one, which on average dims what lies beyond by the volumes' transmittance, as shadowVisibility dims light sampling.
+		far := float32(math.Inf(1))
+		if rt.media != nil {
+			far, _ = rt.media.collide(r, far, rng)
+		}
+		area, emitted = rt.emittersAlong(r, far, bsdfPdf, query, link, lightCtx)
+		return area.Add(rt.lightsPast(r, far, bsdfPdf, link, lightCtx)), emitted
 	}
 	// Shadow rays go straight through glass, so this one does too, with their transmittance.
 	// Each light's shadow mask picks the meshes that block it, as for directLight's shadow rays.
 	seen := func(i int, t float32) math3d.Vec3 {
-		vis, _ := rt.shadowVisibility(query, r, shadowTMin, max(t-2*rayNormalBias, shadowTMin), false, i)
+		vis, _ := rt.shadowVisibility(query, r, shadowTMin, max(t-2*rayNormalBias, shadowTMin), false, i, rng)
 		return vis
 	}
 	inf := float32(math.Inf(1))
