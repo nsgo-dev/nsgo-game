@@ -303,6 +303,7 @@ const mipDownsampleUniformSize = 32
 type mipDownsampler struct {
 	cx       *core.Scope
 	label    string
+	owner    string
 	retained bool
 
 	dev       *gpu.Device
@@ -330,13 +331,17 @@ type mipDownsampler struct {
 	tracked       trackedResourceSet
 }
 
-func newMipDownsampler(cx *core.Scope, label string, retained bool) *mipDownsampler {
+func newMipDownsampler(cx *core.Scope, label, owner string, retained bool) *mipDownsampler {
 	if label == "" {
 		label = "render3d.mipgen"
+	}
+	if owner == "" {
+		owner = "render_target"
 	}
 	return &mipDownsampler{
 		cx:       cx,
 		label:    label,
+		owner:    owner,
 		retained: retained,
 	}
 }
@@ -574,7 +579,7 @@ func (m *mipDownsampler) ensure(dev *gpu.Device, tex *gpu.Texture) error {
 		Label: m.label + ".params",
 		Kind:  GPUResourceBuffer,
 		Bytes: uint64(len(bufBytes)),
-		Owner: "render_target",
+		Owner: m.owner,
 	})
 
 	m.scratch = make([]*gpu.Texture, mips-1)
@@ -636,7 +641,7 @@ func (m *mipDownsampler) ensure(dev *gpu.Device, tex *gpu.Texture) error {
 		Kind:   GPUResourceTexture,
 		Bytes:  scratchBytes,
 		Format: td.Format.String(),
-		Owner:  "render_target",
+		Owner:  m.owner,
 	})
 
 	m.srcMip0BG, err = dev.CreateBindGroupDesc(m.cx, gpu.BindGroupDesc{
@@ -1314,6 +1319,8 @@ func (s *FramebufferSnapshot) ensureTexture(srcW, srcH uint32, format gpu.Textur
 		mipLevels: mips,
 		layers:    1,
 		format:    format,
+		label:     s.label,
+		nonOwning: true,
 	}
 	trackID := trackGPUResource(nextOwner, GPUResource{
 		Label:  s.label,
@@ -1386,7 +1393,7 @@ func (s *FramebufferSnapshot) Capture(target RenderPassTarget, src *gpu.Texture)
 	}
 	if s.generateMipmaps && s.mipLevels > 1 {
 		if s.mipGen == nil {
-			s.mipGen = newMipDownsampler(s.owner, s.label+".mipgen", s.retained)
+			s.mipGen = newMipDownsampler(s.owner, s.label+".mipgen", "framebuffer_snapshot", s.retained)
 		}
 		if err := s.mipGen.Record(s.dev, target, s.tex); err != nil {
 			return err
