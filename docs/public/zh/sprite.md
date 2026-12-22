@@ -84,7 +84,7 @@ type Frame struct {
 - 打包图集中的 `frames.<name>.shapes` 与 `frames.<name>.points`，并将所有坐标除以 `meta.scale`。
 - Aseprite 导出中带有 `pivot` 的 `meta.slices` 条目，按关键帧区间把 `bounds + pivot` 写入对应帧（以及 `Atlas.Animations`）的 `Frame.Points[slice.name]`。
 
-通过 `Sprite.PointWorld(name)` 与 `Sprite.ShapesWorld()` 可获取已应用 `FlipX`、`FlipY`、`OriginX`/`OriginY`、`ScaleX`/`ScaleY`、`Rotation` 和 `(X, Y)` 的世界（绘图）坐标：
+通过 `Sprite.PointWorld(name)` 与 `Sprite.ShapesWorld()` 可获取已应用 `FlipX`、`FlipY`、`OriginX`/`OriginY`、`ScaleX`/`ScaleY`、`SkewX`/`SkewY`、`Rotation` 和 `(X, Y)` 的世界（绘图）坐标：
 
 ```go
 if muzzle, ok := hero.PointWorld("muzzle"); ok {
@@ -179,6 +179,7 @@ hero.X, hero.Y = 120, 200
 | `OriginX`、`OriginY` | 未裁剪帧内的锚点，从左上角起算。 |
 | `Rotation` | 绕原点顺时针旋转的弧度。 |
 | `ScaleX`、`ScaleY` | 绕原点的缩放比例；负值表示绕原点镜像；`0` 不绘制。 |
+| `SkewX`、`SkewY` | 绕原点的弧度倾斜角（`SkewX` 将 `+Y` 轴向 `+X` 倾斜，`SkewY` 将 `+X` 轴向 `+Y` 倾斜，与 `math2d.TRSSkew` 一致）。 |
 | `FlipX`、`FlipY` | 在摆放前将画面在未裁剪画框内左右/上下翻转，原点位置保持不变，叠加在帧自身的翻转之上。 |
 | `Alpha` | 不透明度，范围 `[0, 1]`；`<= 0` 不绘制。绘制该精灵时会替换当前绘图的透明度。 |
 | `Tint` | 一个 `core.Color`，在合成前与帧的红、绿、蓝和透明度通道相乘；零值和不透明白色按原样绘制，其他透明度为 `0` 的着色不绘制任何内容。要让精灵淡出，请降低 `Alpha`：着色渐变到透明黑色时就等于零值，会按原样绘制帧。 |
@@ -303,7 +304,7 @@ batch.Draw(d)
 
 - **排序**：`Draw` 在内部临时切片上按 `Z` 从小到大做稳定排序（`Z` 最小的先画，`Z` 相同的保持 `Sprites` 中的顺序）。`batch.Sprites` 本身的顺序不会被修改。
 - **绘图状态**：`Draw` 会把 `d` 的变换矩阵、透明度、混合方式和裁剪区域原样恢复成绘制前的样子。
-- **绘制调用**：按 Z 顺序相邻、只做了平移、旋转和等比缩放（`ScaleX == ScaleY`，或同时设置两个翻转）、使用默认 `Blend` 且没有自己的 `Mask` 的精灵，合并为一次 NSGo `DrawAtlas`。镜像、非等比缩放、设置了混合方式或遮罩的精灵，以及只有一个精灵的连续段，各自调用一次 `DrawImageFrom`；旋转、镜像、半透明、混合或遮罩时包在 `Save`/`Restore` 中。
+- **绘制调用**：按 Z 顺序相邻、只做了平移、旋转和等比缩放（`ScaleX == ScaleY`，或同时设置两个翻转）、无倾斜、使用默认 `Blend` 且没有自己的 `Mask` 的精灵，合并为一次 NSGo `DrawAtlas`。带倾斜、镜像、非等比缩放、设置了混合方式或遮罩的精灵，以及只有一个精灵的连续段，各自调用一次 `DrawImageFrom`；倾斜、旋转、镜像、半透明、混合或遮罩时包在 `Save`/`Restore` 中。
 - **连续段中的透明度**：完全不透明的连续段沿用当前绘图的透明度，与单个精灵相同。半透明的连续段在 `Save` 与 `Restore` 之间先把透明度设为 `1`，再使用每个精灵自己的 `Alpha`，因此 `Alpha` 仍然替换绘图的透明度。从不透明精灵切换到半透明精灵时开始新的连续段。
 - **按深度排序的场景层**：`game/scene` 中按 Y（`SortY`）或自定义键排序的层逐个绘制精灵，每个精灵都是只有一个精灵的连续段，仍然各自调用 `DrawImageFrom`。只有不按精灵排序的层和直接绘制的批次才使用 `DrawAtlas`。
 - **跳过的精灵**：位置、原点、旋转、缩放或透明度为 NaN 或无穷大的精灵不绘制任何内容，没有 `Atlas` 的批次同样不绘制。
@@ -571,4 +572,4 @@ if len(ops) == 0 {
 
 `Batch.Stats` 可以接收开发诊断用的 `*sprite.DrawCounter`（在 `gamedebug` 中同时提供别名 `gamedebug.DrawCounter`）。同一个计数器也可以挂载到 `tilemap.Tilemap.Stats`、`particles.Emitter.Stats`、`scene.Scene.Stats` 以及 [`gamedebug.Options.DrawCounter`](gamedebug.md#绘制统计)，无需游戏代码手工统计即可在调试浮层和 MCP `game_perf_readout` 中实时查看绘制调用数与合批中断原因。
 
-它会记录 `DrawAtlas` 提交（`AtlasCalls`、`AtlasSprites`）、单精灵/单瓦片绘制（`SingleCalls`）、整层绘制如静态缓存瓦片层或图片层（`LayerCalls`）以及中断原因（`Reasons`，键为 `Break*` 常量：`tint`、`blend`、`mask`、`effect`、`filter`、`mirror`、`unevenScale`、`alphaChange`、`shaderChange`、`lone` 和 `imageChange`）。`DrawCalls()`、`Sprites()`、`Batches()` 返回汇总值，`Atlas(n)`、`Single(reason)`、`Layer()` 与 `Break(reason)` 可供自定义绘制汇入同一计数器。`Draw` 只会累加计数，每帧绘制前调用一次 `Reset()` 即可获得每帧读数；稳态下每帧零分配，未设置时不改变渲染，在 `-tags release` 下编译为空操作。
+它会记录 `DrawAtlas` 提交（`AtlasCalls`、`AtlasSprites`）、单精灵/单瓦片绘制（`SingleCalls`）、整层绘制如静态缓存瓦片层或图片层（`LayerCalls`）以及中断原因（`Reasons`，键为 `Break*` 常量：`tint`、`blend`、`mask`、`effect`、`filter`、`mirror`、`skew`、`unevenScale`、`alphaChange`、`shaderChange`、`lone` 和 `imageChange`）。`DrawCalls()`、`Sprites()`、`Batches()` 返回汇总值，`Atlas(n)`、`Single(reason)`、`Layer()` 与 `Break(reason)` 可供自定义绘制汇入同一计数器。`Draw` 只会累加计数，每帧绘制前调用一次 `Reset()` 即可获得每帧读数；稳态下每帧零分配，未设置时不改变渲染，在 `-tags release` 下编译为空操作。

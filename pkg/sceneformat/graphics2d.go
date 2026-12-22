@@ -823,7 +823,7 @@ func (bo *BuiltObject) syncGraphics() {
 	}
 	od := bo.Doc
 	g := bo.Graphics
-	if bo.Parent == nil {
+	if bo.Parent == nil && od.SkewX == 0 && od.SkewY == 0 {
 		g.X, g.Y, g.Rotation, g.ScaleX, g.ScaleY = od.clampedTransform2D()
 		bo.graphicsSheared = false
 	} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {

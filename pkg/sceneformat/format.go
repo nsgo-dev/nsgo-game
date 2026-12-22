@@ -1414,6 +1414,10 @@ type ObjectDoc struct {
 	ScaleX *float32 `yaml:"scaleX,omitempty"`
 	ScaleY *float32 `yaml:"scaleY,omitempty"`
 	ScaleZ *float32 `yaml:"scaleZ,omitempty"`
+	// SkewX and SkewY tilt the object's local 2D axes about its origin, in radians:
+	// SkewX tilts +Y toward +X and SkewY tilts +X toward +Y, matching math2d.TRSSkew.
+	SkewX float32 `yaml:"skewX,omitempty"`
+	SkewY float32 `yaml:"skewY,omitempty"`
 	// Limits optionally clamps the object's local transform properties (x, y, posZ, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ) to per-property [min, max] bounds in parent local space (radians for rotations). Both Build and cutscene TimelinePlayer enforce them.
 	Limits map[string]TransformLimit `yaml:"limits,omitempty"`
 	// Depth is the optional 3D extent along the Z axis in world units; 0 uses a default extent.
@@ -1552,7 +1556,7 @@ type ObjectDoc struct {
 	Scene string `yaml:"scene,omitempty"`
 	// Overrides changes objects of the instanced Scene, keyed by their IDs inside that scene ("body", or "gun/barrel" for an object of a scene it instances in turn); it requires Scene. Version 2.
 	Overrides map[string]ObjectOverride `yaml:"overrides,omitempty"`
-	// Children are objects attached to this one, in document order. A child's transform (X, Y, Rotation, ScaleX, ScaleY, and in 3D PosZ, RotX, RotY, RotZ, ScaleZ) is local to this object, and its alpha multiplies this object's. Children belong to their parent's layer; their IDs share the scene-wide namespace, and nesting is limited to MaxObjectDepth levels.
+	// Children are objects attached to this one, in document order. A child's transform (X, Y, Rotation, ScaleX, ScaleY, SkewX, SkewY, and in 3D PosZ, RotX, RotY, RotZ, ScaleZ) is local to this object, and its alpha multiplies this object's. Children belong to their parent's layer; their IDs share the scene-wide namespace, and nesting is limited to MaxObjectDepth levels.
 	Children []ObjectDoc `yaml:"children,omitempty"`
 }
 
@@ -1588,6 +1592,10 @@ type ObjectOverride struct {
 	ScaleY *float32 `yaml:"scaleY,omitempty"`
 	// ScaleZ replaces the object's z scale in 3D.
 	ScaleZ *float32 `yaml:"scaleZ,omitempty"`
+	// SkewX replaces the object's 2D X skew angle in radians.
+	SkewX *float32 `yaml:"skewX,omitempty"`
+	// SkewY replaces the object's 2D Y skew angle in radians.
+	SkewY *float32 `yaml:"skewY,omitempty"`
 	// Limits replaces the object's per-property transform limits key by key, keeping limits on other properties. Set a property's limit to {} to clear its bounds.
 	Limits map[string]TransformLimit `yaml:"limits,omitempty"`
 	// Depth replaces the object's 3D extent along the Z axis.
@@ -1749,13 +1757,21 @@ func (o *ObjectDoc) EffectiveScaleZ() float32 {
 	return *o.ScaleZ
 }
 
-// LocalTransform returns the object's 2D transform relative to its parent (or to its layer for a top-level object): translate by (X, Y), rotate by Rotation, then scale by (ScaleX, ScaleY), clamped to Limits when present. OriginX, OriginY and the flips place a sprite inside this space and are not part of it.
+// LocalTransform returns the object's 2D transform relative to its parent (or to its layer for a top-level object): translate by (X, Y), rotate by Rotation, skew by (SkewX, SkewY), then scale by (ScaleX, ScaleY), clamped to Limits when present. OriginX, OriginY and the flips place a sprite inside this space and are not part of it.
 func (o *ObjectDoc) LocalTransform() math2d.Affine {
 	if o == nil {
 		return math2d.Identity()
 	}
 	x, y, rot, sx, sy := o.clampedTransform2D()
-	return math2d.TRS(math2d.Vec2{X: x, Y: y}, rot, math2d.Vec2{X: sx, Y: sy})
+	if o.SkewX == 0 && o.SkewY == 0 {
+		return math2d.TRS(math2d.Vec2{X: x, Y: y}, rot, math2d.Vec2{X: sx, Y: sy})
+	}
+	return math2d.TRSSkew(
+		math2d.Vec2{X: x, Y: y},
+		rot,
+		math2d.Vec2{X: sx, Y: sy},
+		math2d.Vec2{X: o.SkewX, Y: o.SkewY},
+	)
 }
 
 // EffectiveAlpha returns Alpha, defaulting to 1 when nil.
@@ -1905,43 +1921,21 @@ func walkObjects(objs []ObjectDoc, parent *ObjectDoc, fn func(o, parent *ObjectD
 	return true
 }
 
-// errShearedSprite explains why a sprite whose composed world transform is sheared is refused.
-var errShearedSprite = errors.New("its world transform is sheared (a rotated object under a non-uniformly scaled parent), which a sprite cannot draw")
-
-// CheckObjectTree checks the shape of the tree rooted at o, taking o as a top-level object: nesting no deeper than MaxObjectDepth levels, and no sprite whose composed world transform is sheared. Validate makes the same checks for every layer of a scene; CheckObjectTree lets a caller such as an editor refuse a tree or a transform change before it reaches a document. It does not check IDs or field values.
+// CheckObjectTree checks the shape of the tree rooted at o, taking o as a top-level object: nesting no deeper than MaxObjectDepth levels. Validate makes the same check for every layer of a scene; CheckObjectTree lets a caller such as an editor refuse a too-deep tree before it reaches a document. It does not check IDs or field values.
 func CheckObjectTree(o *ObjectDoc) error {
-	return checkObjectTree(o, nil, 1)
+	return checkObjectTree(o, 1)
 }
 
-func checkObjectTree(o *ObjectDoc, parentWorld *math2d.Affine, depth int) error {
+func checkObjectTree(o *ObjectDoc, depth int) error {
 	if depth > MaxObjectDepth {
 		return fmt.Errorf("sceneformat: object %q nests deeper than %d levels", o.ID, MaxObjectDepth)
 	}
-	world, ok := composeObjectWorld(parentWorld, o)
-	if !ok {
-		return fmt.Errorf("sceneformat: object %q: %w", o.ID, errShearedSprite)
-	}
 	for i := range o.Children {
-		if err := checkObjectTree(&o.Children[i], &world, depth+1); err != nil {
+		if err := checkObjectTree(&o.Children[i], depth+1); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// composeObjectWorld returns o's world transform under a parent whose world transform is parentWorld (nil for a top-level object), composed the way Build composes BuiltObject.World. It reports false when o has a sprite that this world transform shears, which only a child can be.
-func composeObjectWorld(parentWorld *math2d.Affine, o *ObjectDoc) (math2d.Affine, bool) {
-	world := o.LocalTransform()
-	if parentWorld == nil {
-		return world, true
-	}
-	world = parentWorld.Mul(world)
-	if o.Sprite != nil {
-		if _, _, _, _, _, ok := decomposeTRS(world); !ok {
-			return world, false
-		}
-	}
-	return world, true
 }
 
 // Bool returns a pointer to v for optional YAML boolean fields such as LayerDoc.Visible.
@@ -2461,7 +2455,7 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 			}
 		}
 		if len(l.Objects) > 0 {
-			if err := validateObjects(doc.Version, append(lp, "objects"), l.Name, "", math2d.Affine{}, false, false, l.Objects, 1, objectIDs, &currentCameraID, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {
+			if err := validateObjects(doc.Version, append(lp, "objects"), l.Name, "", false, l.Objects, 1, objectIDs, &currentCameraID, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {
 				return err
 			}
 		}
@@ -2565,7 +2559,8 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 	}
 	if !isFinite(o.X) || !isFinite(o.Y) || !isFinite(o.PosZ) ||
 		!isFinite(o.OriginX) || !isFinite(o.OriginY) ||
-		!isFinite(o.Rotation) || !isFinite(o.RotX) || !isFinite(o.RotY) || !isFinite(o.RotZ) ||
+		!isFinite(o.Rotation) || !isFinite(o.SkewX) || !isFinite(o.SkewY) ||
+		!isFinite(o.RotX) || !isFinite(o.RotY) || !isFinite(o.RotZ) ||
 		!isFinite(o.Depth) || o.Depth < 0 {
 		return false
 	}
@@ -2584,8 +2579,8 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 	return version >= 1
 }
 
-// validateObjects checks objs, found at path in the document (the top-level objects of layer when parent is empty, or the children of the object parent, whose world transform is parentWorld), at nesting depth and their descendants, recording every ID in ids and tracking any camera marked current. inCSGCombiner is true when parent is a CSG combiner.
-func validateObjects(version int, path []string, layer, parent string, parentWorld math2d.Affine, hasParentWorld, inCSGCombiner bool, objs []ObjectDoc, depth int, ids map[string]struct{}, currentCameraID *string, checkRefs, hasPartition bool, gridNames, dataLayerNames map[string]struct{}) error {
+// validateObjects checks objs, found at path in the document (the top-level objects of layer when parent is empty, or the children of the object parent), at nesting depth and their descendants, recording every ID in ids and tracking any camera marked current. inCSGCombiner is true when parent is a CSG combiner.
+func validateObjects(version int, path []string, layer, parent string, inCSGCombiner bool, objs []ObjectDoc, depth int, ids map[string]struct{}, currentCameraID *string, checkRefs, hasPartition bool, gridNames, dataLayerNames map[string]struct{}) error {
 	if len(objs) > 0 && depth > MaxObjectDepth {
 		return fieldErr(path, "sceneformat: layer %q object %q nests children deeper than %d levels", layer, parent, MaxObjectDepth)
 	}
@@ -2673,19 +2668,9 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 				return err
 			}
 		}
-		var world math2d.Affine
-		var ok bool
-		if hasParentWorld {
-			world, ok = composeObjectWorld(&parentWorld, o)
-		} else {
-			world, ok = composeObjectWorld(nil, o)
-		}
-		if !ok {
-			return &FieldError{Path: slices.Clone(op), Err: objectErr(layer, o.ID, errShearedSprite)}
-		}
 		if len(o.Children) > 0 {
 			childInCombiner := o.CSG != nil && o.CSG.Shape == ""
-			if err := validateObjects(version, append(op, "children"), layer, o.ID, world, true, childInCombiner, o.Children, depth+1, ids, currentCameraID, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
+			if err := validateObjects(version, append(op, "children"), layer, o.ID, childInCombiner, o.Children, depth+1, ids, currentCameraID, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
 				return err
 			}
 		}
@@ -3013,7 +2998,8 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		v     float32
 	}{
 		{"x", o.X}, {"y", o.Y}, {"posZ", o.PosZ}, {"originX", o.OriginX}, {"originY", o.OriginY},
-		{"rotation", o.Rotation}, {"rotX", o.RotX}, {"rotY", o.RotY}, {"rotZ", o.RotZ},
+		{"rotation", o.Rotation}, {"skewX", o.SkewX}, {"skewY", o.SkewY},
+		{"rotX", o.RotX}, {"rotY", o.RotY}, {"rotZ", o.RotZ},
 	}
 	for _, f := range transform {
 		if !isFinite(f.v) {

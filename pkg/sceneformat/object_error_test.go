@@ -87,19 +87,6 @@ func TestObjectErrors(t *testing.T) {
 			object: "p",
 			is:     fs.ErrNotExist,
 		},
-		{
-			name: "validate sheared sprite",
-			run: func(t *testing.T) error {
-				return sceneformat.Validate(&sceneformat.SceneDoc{Version: 2, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{
-					{ID: "parent", ScaleX: sceneformat.Float32(2), Children: []sceneformat.ObjectDoc{
-						{ID: "child", Rotation: 0.5, Sprite: &sceneformat.SpriteRef{Atlas: "a", Frame: "f"}},
-					}},
-				}}}})
-			},
-			layer:  "main",
-			object: "child",
-			path:   []string{"layers", "0", "objects", "0", "children", "0"},
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1623,6 +1623,8 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		ScaleX:           mergePtr(m, st, ctx, fn("scaleX"), b.ScaleX, o.ScaleX, t.ScaleX),
 		ScaleY:           mergePtr(m, st, ctx, fn("scaleY"), b.ScaleY, o.ScaleY, t.ScaleY),
 		ScaleZ:           mergePtr(m, st, ctx, fn("scaleZ"), b.ScaleZ, o.ScaleZ, t.ScaleZ),
+		SkewX:            mergePtr(m, st, ctx, fn("skewX"), b.SkewX, o.SkewX, t.SkewX),
+		SkewY:            mergePtr(m, st, ctx, fn("skewY"), b.SkewY, o.SkewY, t.SkewY),
 		Limits:           m.mergeTransformLimits(st, ctx, fn("limits"), b.Limits, o.Limits, t.Limits),
 		Depth:            mergePtr(m, st, ctx, fn("depth"), b.Depth, o.Depth, t.Depth),
 		Mesh:             mergePtr(m, st, ctx, fn("mesh"), b.Mesh, o.Mesh, t.Mesh),
@@ -3569,6 +3571,8 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		ScaleX:           mergePtr(m, st, ctx, "scaleX", b.ScaleX, o.ScaleX, t.ScaleX),
 		ScaleY:           mergePtr(m, st, ctx, "scaleY", b.ScaleY, o.ScaleY, t.ScaleY),
 		ScaleZ:           mergePtr(m, st, ctx, "scaleZ", b.ScaleZ, o.ScaleZ, t.ScaleZ),
+		SkewX:            mergeScalar(m, st, ctx, "skewX", b.SkewX, o.SkewX, t.SkewX),
+		SkewY:            mergeScalar(m, st, ctx, "skewY", b.SkewY, o.SkewY, t.SkewY),
 		Limits:           m.mergeTransformLimits(st, ctx, "limits", b.Limits, o.Limits, t.Limits),
 		Depth:            mergeScalar(m, st, ctx, "depth", b.Depth, o.Depth, t.Depth),
 		Mesh:             mergeScalar(m, st, ctx, "mesh", b.Mesh, o.Mesh, t.Mesh),
@@ -4500,6 +4504,8 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.ScaleX, b.ScaleX) &&
 		ptrEqual(a.ScaleY, b.ScaleY) &&
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
+		ptrEqual(a.SkewX, b.SkewX) &&
+		ptrEqual(a.SkewY, b.SkewY) &&
 		transformLimitsEqual(a.Limits, b.Limits) &&
 		ptrEqual(a.Depth, b.Depth) &&
 		ptrEqual(a.Mesh, b.Mesh) &&
@@ -4588,6 +4594,8 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		ptrEqual(a.ScaleX, b.ScaleX) &&
 		ptrEqual(a.ScaleY, b.ScaleY) &&
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
+		a.SkewX == b.SkewX &&
+		a.SkewY == b.SkewY &&
 		transformLimitsEqual(a.Limits, b.Limits) &&
 		a.Depth == b.Depth &&
 		a.Mesh == b.Mesh &&
@@ -4806,6 +4814,8 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		ScaleX:           clonePtr(o.ScaleX),
 		ScaleY:           clonePtr(o.ScaleY),
 		ScaleZ:           clonePtr(o.ScaleZ),
+		SkewX:            clonePtr(o.SkewX),
+		SkewY:            clonePtr(o.SkewY),
 		Limits:           cloneTransformLimits(o.Limits),
 		Depth:            clonePtr(o.Depth),
 		Mesh:             clonePtr(o.Mesh),

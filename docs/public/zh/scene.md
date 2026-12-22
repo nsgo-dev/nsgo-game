@@ -71,7 +71,7 @@ sc.SetSpriteHit(&coinSprite, scene.HitOptions{
 })
 ```
 
-内置的 `HitFunc` 辅助函数包括 `RectHit(bounds)`、`CircleHit(center, radius)`、`PolygonHit(vertices...)`、`SpriteLocalHit(sp, local)`、`AlphaHit(atlas, sp, alphaThreshold)` 与 `AlphaHitAffine(atlas, frame, world, alphaThreshold)`。`AlphaHit` 在精灵局部空间内采样图集像素 Alpha，完整遵循裁剪偏移、原点、旋转、缩放以及精灵/帧翻转（`alphaThreshold == 0` 默认为 `1`）。设置 `HitOptions{Ignore: true}` 或 `EventMode: scene.EventNone` 可将装饰性对象排除在命中测试之外；`EventPassive` 会跳过自身命中而保留 `BuiltScene` 子树接收事件的能力。
+内置的 `HitFunc` 辅助函数包括 `RectHit(bounds)`、`CircleHit(center, radius)`、`PolygonHit(vertices...)`、`SpriteLocalHit(sp, local)`、`AlphaHit(atlas, sp, alphaThreshold)` 与 `AlphaHitAffine(atlas, frame, world, alphaThreshold)`。`SpriteToLocal` 与 `AlphaHit` 会求逆精灵完整的 2D 仿射变换，完整遵循裁剪偏移、原点、旋转、缩放、`SkewX`/`SkewY` 以及精灵/帧翻转（`alphaThreshold == 0` 默认为 `1`）。设置 `HitOptions{Ignore: true}` 或 `EventMode: scene.EventNone` 可将装饰性对象排除在命中测试之外；`EventPassive` 会跳过自身命中而保留 `BuiltScene` 子树接收事件的能力。
 
 调用 `sc.DispatchPress(ev)` 和 `sc.DispatchTouch(ev)` 可直接把视图事件派发给最顶层的可交互命中目标（装饰性无处理器项及 `EventNone`/`EventPassive` 项会自动穿透；若目标只设置了 `OnPress` 而未设置 `OnTouch`，`DispatchTouch` 会在 `TouchStart` 时回退调用 `OnPress`）。
 

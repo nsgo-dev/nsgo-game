@@ -25,6 +25,9 @@ type Sprite struct {
 	Rotation float32
 	// ScaleX and ScaleY scale it about its origin; a negative one mirrors it there.
 	ScaleX, ScaleY float32
+	// SkewX and SkewY tilt the sprite's local axes about its origin, in radians:
+	// SkewX tilts +Y toward +X and SkewY tilts +X toward +Y, matching math2d.TRSSkew.
+	SkewX, SkewY float32
 	// FlipX and FlipY mirror the picture inside its untrimmed frame, left to right and top to bottom, before it is placed, so the origin keeps its place in the frame's box. They mirror on top of the frame's own FlipX and FlipY, so either one undoes the other.
 	FlipX, FlipY bool
 	// Alpha is its opacity, from 0, which draws nothing, to 1. It replaces the drawing's alpha for the sprite, as Drawing.SetAlpha does.
@@ -61,36 +64,54 @@ func (s Sprite) Origin() math2d.Vec2 { return math2d.Vec2{X: s.OriginX, Y: s.Ori
 // Scale returns the sprite's scale (ScaleX, ScaleY).
 func (s Sprite) Scale() math2d.Vec2 { return math2d.Vec2{X: s.ScaleX, Y: s.ScaleY} }
 
-// Transform returns the 2D affine transform taking a point of the untrimmed frame, as the atlas stores it, to the drawing: mirrored in the frame's box when flipped, moved so the origin is at (0, 0), scaled, turned and moved to (X, Y). A frame's own FlipX and FlipY mirror its origin along with its picture, and the sprite's FlipX and FlipY then mirror the picture alone.
+// Skew returns the sprite's angular skew (SkewX, SkewY) in radians.
+func (s Sprite) Skew() math2d.Vec2 { return math2d.Vec2{X: s.SkewX, Y: s.SkewY} }
+
+// Transform returns the 2D affine transform taking a point of the untrimmed frame, as the atlas stores it, to the drawing: mirrored in the frame's box when flipped, moved so the origin is at (0, 0), scaled, skewed, turned and moved to (X, Y). A frame's own FlipX and FlipY mirror its origin along with its picture, and the sprite's FlipX and FlipY then mirror the picture alone.
 func (s Sprite) Transform() math2d.Affine {
 	return s.transform()
 }
 
 func (s *Sprite) transform() math2d.Affine {
+	skewed := s.SkewX != 0 || s.SkewY != 0
 	if !s.mirrored() {
-		if s.Rotation == 0 {
-			if s.OriginX == 0 && s.OriginY == 0 {
-				return math2d.Affine{A: s.ScaleX, D: s.ScaleY, Tx: s.X, Ty: s.Y}
+		if !skewed {
+			if s.Rotation == 0 {
+				if s.OriginX == 0 && s.OriginY == 0 {
+					return math2d.Affine{A: s.ScaleX, D: s.ScaleY, Tx: s.X, Ty: s.Y}
+				}
+				return math2d.Affine{
+					A:  s.ScaleX,
+					D:  s.ScaleY,
+					Tx: s.ScaleX*(-s.OriginX) + s.X,
+					Ty: s.ScaleY*(-s.OriginY) + s.Y,
+				}
 			}
+			sn, cs := math.Sincos(float64(s.Rotation))
+			a := float32(cs * float64(s.ScaleX))
+			b := float32(sn * float64(s.ScaleX))
+			c := float32(-sn * float64(s.ScaleY))
+			d := float32(cs * float64(s.ScaleY))
 			return math2d.Affine{
-				A:  s.ScaleX,
-				D:  s.ScaleY,
-				Tx: s.ScaleX*(-s.OriginX) + s.X,
-				Ty: s.ScaleY*(-s.OriginY) + s.Y,
+				A:  a,
+				B:  b,
+				C:  c,
+				D:  d,
+				Tx: a*(-s.OriginX) + c*(-s.OriginY) + s.X,
+				Ty: b*(-s.OriginX) + d*(-s.OriginY) + s.Y,
 			}
 		}
-		sn, cs := math.Sincos(float64(s.Rotation))
-		a := float32(cs * float64(s.ScaleX))
-		b := float32(sn * float64(s.ScaleX))
-		c := float32(-sn * float64(s.ScaleY))
-		d := float32(cs * float64(s.ScaleY))
+		m := math2d.TRSSkew(s.Pos(), s.Rotation, s.Scale(), s.Skew())
+		if s.OriginX == 0 && s.OriginY == 0 {
+			return m
+		}
 		return math2d.Affine{
-			A:  a,
-			B:  b,
-			C:  c,
-			D:  d,
-			Tx: a*(-s.OriginX) + c*(-s.OriginY) + s.X,
-			Ty: b*(-s.OriginX) + d*(-s.OriginY) + s.Y,
+			A:  m.A,
+			B:  m.B,
+			C:  m.C,
+			D:  m.D,
+			Tx: m.A*(-s.OriginX) + m.C*(-s.OriginY) + m.Tx,
+			Ty: m.B*(-s.OriginX) + m.D*(-s.OriginY) + m.Ty,
 		}
 	}
 	w, h := s.Frame.Width, s.Frame.Height
@@ -112,7 +133,7 @@ func (s *Sprite) transform() math2d.Affine {
 	if s.FlipY != s.Frame.FlipY {
 		fy, ty = -1, h
 	}
-	if s.Rotation == 0 {
+	if s.Rotation == 0 && !skewed {
 		return math2d.Affine{
 			A:  fx * s.ScaleX,
 			D:  fy * s.ScaleY,
@@ -121,7 +142,7 @@ func (s *Sprite) transform() math2d.Affine {
 		}
 	}
 	local := math2d.Affine{A: fx, D: fy, Tx: tx - ox, Ty: ty - oy}
-	return math2d.TRS(s.Pos(), s.Rotation, s.Scale()).Mul(local)
+	return math2d.TRSSkew(s.Pos(), s.Rotation, s.Scale(), s.Skew()).Mul(local)
 }
 
 // mirrored reports whether the sprite or its frame is flipped.
@@ -148,7 +169,7 @@ func (s Sprite) ShapesWorld() [][]math2d.Vec2 {
 	if len(s.Frame.Shapes) == 0 || s.ScaleX == 0 || s.ScaleY == 0 {
 		return nil
 	}
-	if !finite(s.X) || !finite(s.Y) || !finite(s.OriginX) || !finite(s.OriginY) || !finite(s.Rotation) || !finite(s.ScaleX) || !finite(s.ScaleY) {
+	if !finite(s.X) || !finite(s.Y) || !finite(s.OriginX) || !finite(s.OriginY) || !finite(s.Rotation) || !finite(s.ScaleX) || !finite(s.ScaleY) || !finite(s.SkewX) || !finite(s.SkewY) {
 		return nil
 	}
 	m := s.Transform()
@@ -582,6 +603,9 @@ func (s *Sprite) hidden() bool {
 	if s.Rotation != 0 && !finite(s.Rotation) {
 		return true
 	}
+	if (s.SkewX != 0 && !finite(s.SkewX)) || (s.SkewY != 0 && !finite(s.SkewY)) {
+		return true
+	}
 	if (s.OriginX != 0 && !finite(s.OriginX)) || (s.OriginY != 0 && !finite(s.OriginY)) {
 		return true
 	}
@@ -599,9 +623,9 @@ func finite(v float32) bool {
 	return (math.Float32bits(v) & 0x7f800000) != 0x7f800000
 }
 
-// atlasForm returns the transform that places the sprite's trimmed rectangle for Drawing.DrawAtlas, and false when the sprite draws on its own: a batch run only moves, turns and scales evenly, and has no tint, blend, clip or effect of a tile's own.
+// atlasForm returns the transform that places the sprite's trimmed rectangle for Drawing.DrawAtlas, and false when the sprite draws on its own: a batch run only moves, turns and scales evenly with no skew, tint, blend, clip or effect of a tile's own.
 func (s *Sprite) atlasForm() (core.AtlasTransform, bool) {
-	if s.tinted() || s.Blend != core.CompositeSourceOver || (s.Mask != nil && s.Mask.state() == maskActive) || s.effectActive() {
+	if s.SkewX != 0 || s.SkewY != 0 || s.tinted() || s.Blend != core.CompositeSourceOver || (s.Mask != nil && s.Mask.state() == maskActive) || s.effectActive() {
 		return core.AtlasTransform{}, false
 	}
 	if s.Rotation == 0 && !s.mirrored() {

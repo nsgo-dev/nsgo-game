@@ -414,7 +414,6 @@ func TestResolveRefusesBadReferences(t *testing.T) {
 		"broken.yaml":  "version: 2\nlayers:\n  - name: a\n    bogus: 1\n",
 		"base.yaml":    "version: 2\nlayers:\n  - name: actors\n    objects:\n      - id: hero\n",
 		"v1.yaml":      "version: 1\nlayers:\n  - name: a\n    objects:\n      - id: body\n",
-		"sheared.yaml": "version: 2\nlayers:\n  - name: a\n    objects:\n      - id: s\n        rotation: 0.5\n        sprite: {atlas: actors, frame: hero}\n",
 	}
 	cases := []struct {
 		name, yaml, want string
@@ -425,7 +424,6 @@ func TestResolveRefusesBadReferences(t *testing.T) {
 		{"invalid_file", "version: 2\nlayers:\n  - name: a\n    objects:\n      - id: e\n        scene: broken.yaml\n", `load scene "broken.yaml"`},
 		{"tilemap", "version: 2\nlayers:\n  - name: a\n    objects:\n      - id: e\n        scene: tiled.yaml\n", `whose layer "floor" holds a tilemap`},
 		{"id_collision", "version: 2\nlayers:\n  - name: a\n    objects:\n      - id: e\n        scene: enemy.yaml\n      - id: e/body\n", `duplicate object id "e/body"`},
-		{"shear_through_instance", "version: 2\nlayers:\n  - name: a\n    objects:\n      - id: e\n        scaleX: 2\n        scene: sheared.yaml\n", "sheared"},
 		{"extended_layer_sets_order", "version: 2\ninherits: base.yaml\nlayers:\n  - name: actors\n    order: 3\n", `layer "actors" extends the layer of base scene "base.yaml" and may only add objects`},
 		{"unknown_layer_override", "version: 2\ninherits: base.yaml\nlayerOverrides:\n  hud: {visible: false}\n", `layerOverrides names layer "hud", which base scene "base.yaml" does not hold`},
 		{"unknown_object_override", "version: 2\ninherits: base.yaml\noverrides:\n  villain: {x: 1}\n", `overrides names object "villain", which base scene "base.yaml" does not hold`},

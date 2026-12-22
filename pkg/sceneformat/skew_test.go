@@ -1,0 +1,365 @@
+package sceneformat_test
+
+import (
+	"image"
+	"image/color"
+	"math"
+	"testing"
+	"testing/fstest"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/softraster"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+func solidSkewAtlas(w, h int, c color.RGBA) *sprite.Atlas {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return &sprite.Atlas{
+		Image: core.ImageSource{
+			Pixels: img,
+			Size:   core.Size{Width: core.Points(w), Height: core.Points(h)},
+		},
+		Frames: map[string]sprite.Frame{
+			"box": {Name: "box", W: float32(w), H: float32(h), Width: float32(w), Height: float32(h)},
+		},
+	}
+}
+
+func TestSkewYAMLRoundTripValidationOverrideMergeAndSpawn(t *testing.T) {
+	const src = `version: 2
+layers:
+  - name: main
+    objects:
+      - id: banner
+        x: 20
+        "y": 10
+        rotation: 0.2
+        scaleX: 1.5
+        scaleY: 2
+        skewX: 0.35
+        skewY: -0.15
+        sprite:
+          atlas: ui
+          frame: box
+`
+	doc, err := sceneformat.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	obj := doc.Layers[0].Objects[0]
+	if obj.SkewX != 0.35 || obj.SkewY != -0.15 {
+		t.Fatalf("parsed skew = (%v, %v), want (0.35, -0.15)", obj.SkewX, obj.SkewY)
+	}
+
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	doc2, err := sceneformat.Parse(encoded)
+	if err != nil {
+		t.Fatalf("Parse(Encode): %v", err)
+	}
+	encoded2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode second pass: %v", err)
+	}
+	if string(encoded) != string(encoded2) {
+		t.Fatalf("non-deterministic YAML round-trip:\n--- pass 1 ---\n%s\n--- pass 2 ---\n%s", encoded, encoded2)
+	}
+
+	// Reject NaN/Inf skewX and skewY on both ObjectDoc and ObjectOverride.
+	for _, badVal := range []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
+		badDoc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:    "main",
+				Objects: []sceneformat.ObjectDoc{{ID: "a", SkewX: badVal}},
+			}},
+		}
+		if err := sceneformat.Validate(badDoc); err == nil {
+			t.Fatalf("Validate accepted non-finite skewX=%v", badVal)
+		}
+		badDoc.Layers[0].Objects[0] = sceneformat.ObjectDoc{ID: "a", SkewY: badVal}
+		if err := sceneformat.Validate(badDoc); err == nil {
+			t.Fatalf("Validate accepted non-finite skewY=%v", badVal)
+		}
+		badOv := &sceneformat.SceneDoc{
+			Version:  2,
+			Inherits: "base.yaml",
+			Overrides: map[string]sceneformat.ObjectOverride{
+				"a": {SkewX: sceneformat.Float32(badVal)},
+			},
+		}
+		if err := sceneformat.Validate(badOv); err == nil {
+			t.Fatalf("Validate accepted non-finite override skewX=%v", badVal)
+		}
+	}
+
+	// Resolve with ObjectOverride replacing skewX / skewY.
+	files := map[string]string{
+		"child.yaml": `version: 2
+layers:
+  - name: main
+    objects:
+      - id: s
+        skewX: 0.1
+        sprite: {atlas: ui, frame: box}
+`,
+	}
+	instSrc := `version: 2
+layers:
+  - name: main
+    objects:
+      - id: inst
+        scaleX: 2
+        scene: child.yaml
+        overrides:
+          s:
+            rotation: 0.5
+            skewX: 0.4
+            skewY: -0.2
+`
+	instDoc, err := sceneformat.Parse([]byte(instSrc))
+	if err != nil {
+		t.Fatalf("Parse instSrc: %v", err)
+	}
+	resolved, err := sceneformat.Resolve(instDoc, newMemScenes(files))
+	if err != nil {
+		t.Fatalf("Resolve sheared instance with skew override: %v", err)
+	}
+	gotChild := resolved.Layers[0].Objects[0].Children[0]
+	if gotChild.SkewX != 0.4 || gotChild.SkewY != -0.2 {
+		t.Fatalf("resolved child skew = (%v, %v), want (0.4, -0.2)", gotChild.SkewX, gotChild.SkewY)
+	}
+
+	// Merge propagates non-conflicting skewX/skewY edits cleanly.
+	ours := cloneDoc(t, doc)
+	theirs := cloneDoc(t, doc)
+	ours.Layers[0].Objects[0].SkewX = 0.6
+	theirs.Layers[0].Objects[0].SkewY = 0.25
+	merged, err := sceneformat.Merge(doc, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(merged.Conflicts) != 0 {
+		t.Fatalf("Merge conflicts = %+v, want none", merged.Conflicts)
+	}
+	mObj := merged.Doc.Layers[0].Objects[0]
+	if mObj.SkewX != 0.6 || mObj.SkewY != 0.25 {
+		t.Fatalf("merged skew = (%v, %v), want (0.6, 0.25)", mObj.SkewX, mObj.SkewY)
+	}
+
+	// SpawnEntities copies SkewX/SkewY into entities.Transform2D.
+	w := entities.NewWorld()
+	spawned, err := sceneformat.SpawnEntities(doc, w)
+	if err != nil {
+		t.Fatalf("SpawnEntities: %v", err)
+	}
+	loc, ok := w.Hierarchy2D().Local(spawned["banner"])
+	if !ok || loc.SkewX != 0.35 || loc.SkewY != -0.15 {
+		t.Fatalf("spawned Transform2D = (%+v, %v), want Skew=(0.35, -0.15)", loc, ok)
+	}
+}
+
+func TestShearedChildSpriteBuildRenderHitTestInstantiateAndSync(t *testing.T) {
+	red := color.RGBA{R: 255, G: 0, B: 0, A: 255}
+	atlas := solidSkewAtlas(16, 16, red)
+	resolver := sceneformat.AtlasMap{"ui": atlas}
+
+	// Non-uniformly scaled parent with a rotated child sprite -> sheared world transform.
+	doc := &sceneformat.SceneDoc{
+		Version:       2,
+		VirtualWidth:  120,
+		VirtualHeight: 80,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:     "parent",
+				X:      40,
+				Y:      30,
+				ScaleX: sceneformat.Float32(2),
+				ScaleY: sceneformat.Float32(1),
+				Children: []sceneformat.ObjectDoc{{
+					ID:       "child",
+					Rotation: float32(math.Pi / 4),
+					OriginX:  8,
+					OriginY:  8,
+					Sprite:   &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"},
+				}},
+			}},
+		}},
+	}
+
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build sheared child sprite: %v", err)
+	}
+	bo := built.Object("child")
+	wantWorld := math2d.Translate(40, 30).Mul(math2d.Scale(2, 1)).Mul(math2d.Rotate(float32(math.Pi / 4)))
+	if !bo.World.ApproxEqual(wantWorld, 1e-4) {
+		t.Fatalf("bo.World = %+v, want %+v", bo.World, wantWorld)
+	}
+	wantSpriteTransform := wantWorld.Mul(math2d.Translate(-8, -8))
+	if got := bo.Sprite.Transform(); !got.ApproxEqual(wantSpriteTransform, 1e-4) {
+		t.Fatalf("Sprite.Transform() = %+v, want %+v", got, wantSpriteTransform)
+	}
+
+	// Render with softraster and verify pixel-exact coverage of the sheared diamond.
+	var d core.Drawing
+	built.Draw(&d)
+	img := softraster.RenderOps(120, 80, &d, softraster.Options{})
+
+	// Center (40, 30) is local (8, 8) -> inside.
+	if got := img.RGBAAt(40, 30); got != red {
+		t.Fatalf("center pixel (40, 30) = %v, want red", got)
+	}
+	// Right tip: local (16, 0) -> offset (8, -8) rotated 45° is (8*sqrt2, 0) scaled (2, 1) -> (40 + 22.63, 30).
+	// So (58, 30) is well inside the stretched sheared diamond, while (40, 44) (distance 14 in Y, > 11.31) is outside!
+	if got := img.RGBAAt(58, 30); got != red {
+		t.Fatalf("stretched right interior pixel (58, 30) = %v, want red", got)
+	}
+	if got := img.RGBAAt(40, 44); got.A != 0 {
+		t.Fatalf("outside bottom pixel (40, 44) = %v, want transparent", got)
+	}
+
+	// BuiltScene.HitTest matches the exact sheared parallelogram.
+	if hit := built.HitTest(58, 30); hit == nil || hit.ID != "child" {
+		t.Fatalf("HitTest(58, 30) = %v, want child", hit)
+	}
+	if hit := built.HitTest(40, 44); hit != nil {
+		t.Fatalf("HitTest(40, 44) = %+v, want nil", hit)
+	}
+
+	// Instantiate a rotated sprite prefab under the non-uniformly scaled parent.
+	prefab := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "p",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:       "sub",
+				X:        5,
+				Rotation: 0.6,
+				SkewX:    0.2,
+				Sprite:   &sceneformat.SpriteRef{Atlas: "ui", Frame: "box"},
+			}},
+		}},
+	}
+	spawned, err := built.Instantiate(prefab, resolver, sceneformat.InstanceOptions{Layer: "main", Parent: "parent"})
+	if err != nil {
+		t.Fatalf("Instantiate sheared sprite: %v", err)
+	}
+	sub := spawned.Root.Children[0]
+	wantSubWorld := spawned.Root.World.Mul(sub.Doc.LocalTransform())
+	if !sub.World.ApproxEqual(wantSubWorld, 1e-4) {
+		t.Fatalf("instantiated sub.World = %+v, want %+v", sub.World, wantSubWorld)
+	}
+	if got := sub.Sprite.Transform(); !got.ApproxEqual(wantSubWorld, 1e-4) {
+		t.Fatalf("instantiated sub.Sprite.Transform = %+v, want %+v", got, wantSubWorld)
+	}
+
+	// Mutating skew and calling Sync updates both World and Sprite.Transform.
+	sub.Doc.SkewY = -0.35
+	if !sub.Sync() {
+		t.Fatal("sub.Sync() returned false")
+	}
+	wantSubWorld2 := spawned.Root.World.Mul(sub.Doc.LocalTransform())
+	if got := sub.Sprite.Transform(); !got.ApproxEqual(wantSubWorld2, 1e-4) {
+		t.Fatalf("after Sync sub.Sprite.Transform = %+v, want %+v", got, wantSubWorld2)
+	}
+}
+
+func TestShearedSkeletalRigBuildsDrawsHitTestsAndSyncs(t *testing.T) {
+	blue := color.RGBA{R: 0, G: 80, B: 255, A: 255}
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := range 16 {
+		for x := range 16 {
+			img.SetRGBA(x, y, blue)
+		}
+	}
+	atlas := &sprite.Atlas{
+		Image: core.ImageSource{
+			Pixels: img,
+			Size:   core.Size{Width: 16, Height: 16},
+		},
+		Frames: map[string]sprite.Frame{
+			"arm":     {X: 0, Y: 0, W: 8, H: 12, Width: 8, Height: 12},
+			"arm_alt": {X: 8, Y: 0, W: 8, H: 12, Width: 8, Height: 12},
+		},
+	}
+
+	sceneYAML := `version: 3
+virtualWidth: 120
+virtualHeight: 80
+layers:
+  - name: actors
+    objects:
+      - id: stretch_parent
+        x: 50
+        "y": 40
+        scaleX: 2.5
+        scaleY: 1
+        children:
+          - id: rig_child
+            rotation: 0.5
+            components:
+              skeletal:
+                version: 1
+                rig: rigs/hero.skel.yaml
+                atlas: hero
+`
+	doc, err := sceneformat.ParseWith([]byte(sceneYAML), sceneformat.ParseOptions{
+		Components: sceneformat.SkeletalComponentRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("ParseWith sheared skeleton: %v", err)
+	}
+	assets := sceneformat.FSAssets{
+		FS: fstest.MapFS{
+			"rigs/hero.skel.yaml": &fstest.MapFile{Data: []byte(testRigYAML)},
+		},
+		Atlases: sceneformat.AtlasMap{"hero": atlas},
+	}
+	built, err := sceneformat.Build(doc, assets)
+	if err != nil {
+		t.Fatalf("Build sheared skeleton: %v", err)
+	}
+	rigBO := built.Object("rig_child")
+	if rigBO == nil || rigBO.Skeleton == nil {
+		t.Fatal("rig_child skeleton not built")
+	}
+
+	// Render sheared skeleton and confirm non-empty pixels land at the transformed arm slot.
+	var d core.Drawing
+	built.Draw(&d)
+	rendered := softraster.RenderOps(120, 80, &d, softraster.Options{})
+
+	// Local arm slot sits at bone (4, -10) with origin (2, 2) and size (8, 12): center is (6, -6).
+	armCenterWorld := rigBO.World.TransformPoint(math2d.V2(6, -6))
+	px, py := int(math.Round(float64(armCenterWorld.X))), int(math.Round(float64(armCenterWorld.Y)))
+	if got := rendered.RGBAAt(px, py); got != blue {
+		t.Fatalf("sheared skeleton arm pixel (%d, %d) = %v, want blue %v", px, py, got, blue)
+	}
+
+	// HitTest hits the transformed arm center and misses far away.
+	if hit := built.HitTest(armCenterWorld.X, armCenterWorld.Y); hit == nil || hit.ID != "rig_child" {
+		t.Fatalf("HitTest sheared skeleton at (%v, %v) = %v, want rig_child", armCenterWorld.X, armCenterWorld.Y, hit)
+	}
+	if hit := built.HitTest(5, 5); hit != nil {
+		t.Fatalf("HitTest(5, 5) = %+v, want nil", hit)
+	}
+
+	// Mutating parent scale and syncing keeps returning true.
+	parentBO := built.Object("stretch_parent")
+	parentBO.Doc.SkewX = 0.25
+	if !parentBO.Sync() {
+		t.Fatal("Sync on sheared skeletal parent returned false")
+	}
+}

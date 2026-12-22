@@ -135,5 +135,8 @@ func (s *Sprite) atlasBreakReason() string {
 	if m := s.Transform(); m.A*m.D-m.B*m.C < 0 {
 		return BreakMirror
 	}
+	if s.SkewX != 0 || s.SkewY != 0 {
+		return BreakSkew
+	}
 	return BreakUnevenScale
 }

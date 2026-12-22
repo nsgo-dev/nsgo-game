@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 var (
@@ -11,9 +13,9 @@ var (
 	ErrCycle = errors.New("entities: hierarchy cycle")
 	// ErrDeadEntity reports a hierarchy operation attempted on Zero or an entity that is not alive in the World.
 	ErrDeadEntity = errors.New("entities: dead entity")
-	// ErrNotDecomposable reports a keep-world reparent whose exact relative
-	// transform contains shear and cannot be stored as a Transform2D.
-	ErrNotDecomposable = errors.New("entities: relative transform is not decomposable to TRS")
+	// ErrNotDecomposable reports a keep-world reparent whose relative transform
+	// contains non-finite values or cannot be represented as a Transform2D.
+	ErrNotDecomposable = errors.New("entities: relative transform is not decomposable to Transform2D")
 	// ErrNoParent reports a sibling-order operation such as MoveChild on an entity that has no parent.
 	ErrNoParent = errors.New("entities: entity has no parent")
 	// ErrIndexOutOfRange reports a MoveChild target index outside [0, childCount).
@@ -30,6 +32,8 @@ type Transform2D struct {
 	Rotation float32 `json:"rotation,omitempty"`
 	ScaleX   float32 `json:"scaleX"`
 	ScaleY   float32 `json:"scaleY"`
+	SkewX    float32 `json:"skewX,omitempty"`
+	SkewY    float32 `json:"skewY,omitempty"`
 	Hidden   bool    `json:"hidden,omitempty"`
 }
 
@@ -56,25 +60,34 @@ func (t *Transform2D) SetVisible(visible bool) { t.Hidden = !visible }
 //
 // The layout matches nsgo/core.Drawing.Transform and game/sprite.
 func (t Transform2D) Matrix() [6]float32 {
-	if t.Rotation == 0 {
-		return [6]float32{t.ScaleX, 0, 0, t.ScaleY, t.X, t.Y}
+	if t.SkewX == 0 && t.SkewY == 0 {
+		if t.Rotation == 0 {
+			return [6]float32{t.ScaleX, 0, 0, t.ScaleY, t.X, t.Y}
+		}
+		sn, cs := math.Sincos(float64(t.Rotation))
+		sin, cos := float32(sn), float32(cs)
+		return [6]float32{
+			cos * t.ScaleX,
+			sin * t.ScaleX,
+			-sin * t.ScaleY,
+			cos * t.ScaleY,
+			t.X,
+			t.Y,
+		}
 	}
-	sn, cs := math.Sincos(float64(t.Rotation))
-	sin, cos := float32(sn), float32(cs)
-	return [6]float32{
-		cos * t.ScaleX,
-		sin * t.ScaleX,
-		-sin * t.ScaleY,
-		cos * t.ScaleY,
-		t.X,
-		t.Y,
-	}
+	m := math2d.TRSSkew(
+		math2d.Vec2{X: t.X, Y: t.Y},
+		t.Rotation,
+		math2d.Vec2{X: t.ScaleX, Y: t.ScaleY},
+		math2d.Vec2{X: t.SkewX, Y: t.SkewY},
+	)
+	return [6]float32{m.A, m.B, m.C, m.D, m.Tx, m.Ty}
 }
 
 // WorldTransform2D is the cached world-space 2D transform composed from an entity's ancestor chain.
 //
 // Matrix holds the exact 2D affine transform [a, b, c, d, tx, ty] mapping local coordinates to world space.
-// X, Y, Rotation, ScaleX and ScaleY hold the decomposed world position, orientation (radians), and axis scales.
+// X, Y, Rotation, ScaleX, ScaleY, SkewX and SkewY hold the decomposed world position, orientation (radians), axis scales, and angular skew (radians).
 // WorldVisible is true only when this entity and every ancestor are visible.
 type WorldTransform2D struct {
 	X            float32
@@ -82,6 +95,8 @@ type WorldTransform2D struct {
 	Rotation     float32
 	ScaleX       float32
 	ScaleY       float32
+	SkewX        float32
+	SkewY        float32
 	Matrix       [6]float32
 	WorldVisible bool
 }
@@ -307,6 +322,8 @@ func (h *Hierarchy2D) Detach(child Entity, keepWorld bool) {
 				Rotation: cw.Rotation,
 				ScaleX:   cw.ScaleX,
 				ScaleY:   cw.ScaleY,
+				SkewX:    cw.SkewX,
+				SkewY:    cw.SkewY,
 				Hidden:   hidden,
 			})
 		}
@@ -628,6 +645,25 @@ func (h *Hierarchy2D) SetScale(e Entity, sx, sy float32) {
 	h.markDirty(e)
 }
 
+// SetSkew updates e's local angular skew (SkewX, SkewY) in radians and marks e and its descendants dirty.
+// If e does not yet have a Transform2D, IdentityTransform2D with the given skew is attached.
+func (h *Hierarchy2D) SetSkew(e Entity, skewX, skewY float32) {
+	if h == nil || h.world == nil || h.world.forbidParallelMutation("Hierarchy2D.SetSkew") || h.world.disposed || !h.world.Alive(e) {
+		return
+	}
+	h.ensureNode(e)
+	if lp, ok := h.localStore.Get(e); ok {
+		lp.SkewX = skewX
+		lp.SkewY = skewY
+	} else {
+		t := IdentityTransform2D()
+		t.SkewX = skewX
+		t.SkewY = skewY
+		h.localStore.Set(e, t)
+	}
+	h.markDirty(e)
+}
+
 // SetVisible updates e's local visibility and marks e and its descendants dirty.
 // If e does not yet have a Transform2D, IdentityTransform2D with the given visibility is attached.
 func (h *Hierarchy2D) SetVisible(e Entity, visible bool) {
@@ -872,6 +908,8 @@ func (h *Hierarchy2D) prepareRemove(e Entity, policy RemovePolicy) {
 				Rotation: cw.Rotation,
 				ScaleX:   cw.ScaleX,
 				ScaleY:   cw.ScaleY,
+				SkewX:    cw.SkewX,
+				SkewY:    cw.SkewY,
 				Hidden:   chLocal.Hidden,
 			})
 		}
@@ -1104,18 +1142,22 @@ func (h *Hierarchy2D) computeWorldValue(local Transform2D, parentWT WorldTransfo
 			Rotation:     local.Rotation,
 			ScaleX:       local.ScaleX,
 			ScaleY:       local.ScaleY,
+			SkewX:        local.SkewX,
+			SkewY:        local.SkewY,
 			Matrix:       local.Matrix(),
 			WorldVisible: !local.Hidden,
 		}
 	}
 	wm := mulAffine(parentWT.Matrix, local.Matrix())
-	x, y, rot, sx, sy := decomposeAffine(wm)
+	x, y, rot, sx, sy, skewX, skewY := decomposeAffine(wm)
 	return WorldTransform2D{
 		X:            x,
 		Y:            y,
 		Rotation:     rot,
 		ScaleX:       sx,
 		ScaleY:       sy,
+		SkewX:        skewX,
+		SkewY:        skewY,
 		Matrix:       wm,
 		WorldVisible: parentWT.WorldVisible && !local.Hidden,
 	}
@@ -1158,11 +1200,15 @@ func mulAffine(p, l [6]float32) [6]float32 {
 	}
 }
 
-func decomposeAffine(m [6]float32) (x, y, rot, sx, sy float32) {
+func decomposeAffine(m [6]float32) (x, y, rot, sx, sy, skewX, skewY float32) {
+	aff := math2d.Affine{A: m[0], B: m[1], C: m[2], D: m[3], Tx: m[4], Ty: m[5]}
+	if pos, r, sc, sk, ok := aff.Decompose(); ok {
+		return pos.X, pos.Y, r, sc.X, sc.Y, sk.X, sk.Y
+	}
 	x = m[4]
 	y = m[5]
 	if m[1] == 0 && m[2] == 0 && m[0] > 0 {
-		return x, y, 0, m[0], m[3]
+		return x, y, 0, m[0], m[3], 0, 0
 	}
 	a, b, c, d := float64(m[0]), float64(m[1]), float64(m[2]), float64(m[3])
 	scaleX := math.Sqrt(a*a + b*b)
@@ -1176,10 +1222,23 @@ func decomposeAffine(m [6]float32) (x, y, rot, sx, sy float32) {
 	} else if scaleY != 0 {
 		rot = float32(math.Atan2(-c/scaleY, d/scaleY))
 	}
-	return x, y, rot, float32(scaleX), float32(scaleY)
+	return x, y, rot, float32(scaleX), float32(scaleY), 0, 0
+}
+
+func isFiniteMatrix(m [6]float32) bool {
+	for _, v := range m {
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 func relativeTransform(parent, child WorldTransform2D, hidden bool) (Transform2D, bool) {
+	if !isFiniteMatrix(parent.Matrix) || !isFiniteMatrix(child.Matrix) {
+		return Transform2D{}, false
+	}
 	pa, pb := float64(parent.Matrix[0]), float64(parent.Matrix[1])
 	pc, pd := float64(parent.Matrix[2]), float64(parent.Matrix[3])
 	ptx, pty := float64(parent.Matrix[4]), float64(parent.Matrix[5])
@@ -1197,36 +1256,39 @@ func relativeTransform(parent, child WorldTransform2D, hidden bool) (Transform2D
 		cc, cd := float64(child.Matrix[2]), float64(child.Matrix[3])
 		ctx, cty := float64(child.Matrix[4]), float64(child.Matrix[5])
 
-		ra := ia*ca + ic*cb
-		rb := ib*ca + id*cb
-		rc := ia*cc + ic*cd
-		rd := ib*cc + id*cd
-		rtx := ia*ctx + ic*cty + itx
-		rty := ib*ctx + id*cty + ity
-
-		scaleX := math.Sqrt(ra*ra + rb*rb)
-		scaleY := math.Sqrt(rc*rc + rd*rd)
-		// TRS columns are orthogonal. A non-orthogonal relative matrix is a
-		// shear that Transform2D cannot carry; decomposing it would silently
-		// change the child's world transform (#546).
-		if math.Abs(ra*rc+rb*rd) > 1e-4*scaleX*scaleY {
+		rel := math2d.Affine{
+			A:  float32(ia*ca + ic*cb),
+			B:  float32(ib*ca + id*cb),
+			C:  float32(ia*cc + ic*cd),
+			D:  float32(ib*cc + id*cd),
+			Tx: float32(ia*ctx + ic*cty + itx),
+			Ty: float32(ib*ctx + id*cty + ity),
+		}
+		if pos, rot, scale, skew, ok := rel.Decompose(); ok {
+			return Transform2D{
+				X:        pos.X,
+				Y:        pos.Y,
+				Rotation: rot,
+				ScaleX:   scale.X,
+				ScaleY:   scale.Y,
+				SkewX:    skew.X,
+				SkewY:    skew.Y,
+				Hidden:   hidden,
+			}, true
+		}
+		// Degenerate or collapsed child under an invertible parent (e.g. zero scale on one or both axes).
+		if !isFiniteMatrix([6]float32{rel.A, rel.B, rel.C, rel.D, rel.Tx, rel.Ty}) {
 			return Transform2D{}, false
 		}
-		if ra*rd-rb*rc < 0 {
-			scaleY = -scaleY
-		}
-		var rot float64
-		if scaleX > 1e-12 {
-			rot = math.Atan2(rb, ra)
-		} else if scaleY != 0 {
-			rot = math.Atan2(-rc/scaleY, rd/scaleY)
-		}
+		x, y, rot, sx, sy, skewX, skewY := decomposeAffine([6]float32{rel.A, rel.B, rel.C, rel.D, rel.Tx, rel.Ty})
 		return Transform2D{
-			X:        float32(rtx),
-			Y:        float32(rty),
-			Rotation: float32(rot),
-			ScaleX:   float32(scaleX),
-			ScaleY:   float32(scaleY),
+			X:        x,
+			Y:        y,
+			Rotation: rot,
+			ScaleX:   sx,
+			ScaleY:   sy,
+			SkewX:    skewX,
+			SkewY:    skewY,
 			Hidden:   hidden,
 		}, true
 	}
@@ -1245,6 +1307,8 @@ func relativeTransform(parent, child WorldTransform2D, hidden bool) (Transform2D
 		Rotation: child.Rotation - parent.Rotation,
 		ScaleX:   sx,
 		ScaleY:   sy,
+		SkewX:    child.SkewX,
+		SkewY:    child.SkewY,
 		Hidden:   hidden,
 	}, true
 }

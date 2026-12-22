@@ -515,6 +515,8 @@ type BuiltObject struct {
 	graphicsBaseTint   core.Color
 	graphicsBaseBlend  core.CompositeOp
 	graphicsSheared    bool
+	skeletonSheared    bool
+	tilingSheared      bool
 	lineBaseBlend      core.CompositeOp
 	polyBaseBlend      core.CompositeOp
 	clipActiveBuilt    bool
@@ -1066,12 +1068,9 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		if parent == nil {
 			// A top-level object draws with its own fields (clamped to limits) without a round trip through a matrix.
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
+			sp.SkewX, sp.SkewY = od.SkewX, od.SkewY
 		} else {
-			x, y, rot, sx, sy, ok := decomposeTRS(bo.World)
-			if !ok {
-				return nil, objectErr(bl.Name, od.ID, errShearedSprite)
-			}
-			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = x, y, rot, sx, sy
+			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY, sp.SkewX, sp.SkewY = decomposeSpriteTransform(bo.World)
 		}
 		sp.OriginX = od.OriginX
 		sp.OriginY = od.OriginY
@@ -1252,7 +1251,28 @@ func emitterWorldTransform(parent *BuiltObject, od *ObjectDoc, world math2d.Affi
 	return world.Tx, world.Ty, float32(math.Atan2(float64(world.B), float64(world.A)))
 }
 
-// decomposeTRS splits m into a translation, a rotation and axis scales that sprite.Sprite can draw, so that TRS(x, y, rot, sx, sy) equals m. When m's columns are not orthogonal but are parallel, m is rank-deficient (a sprite under a parent collapsed to zero size along one axis, such as scaleX: 0) and covers no area, so it comes back with zero scales and draws nothing. decomposeTRS reports false when m's columns are neither orthogonal nor parallel, a shear no such split can carry.
+// decomposeSpriteTransform splits m into translation, rotation, axis scales, and angular skew
+// for sprite.Sprite so that Sprite.Transform reproduces m for every invertible affine transform
+// (including sheared parent-child chains). For singular matrices with one zero column, the non-zero
+// axis orientation and scale are preserved; for fully collapsed or rank-deficient matrices covering
+// zero area, zero scales are returned.
+func decomposeSpriteTransform(m math2d.Affine) (x, y, rot, sx, sy, skewX, skewY float32) {
+	if pos, r, sc, sk, ok := m.Decompose(); ok {
+		return pos.X, pos.Y, r, sc.X, sc.Y, sk.X, sk.Y
+	}
+	a, b, c, d := float64(m.A), float64(m.B), float64(m.C), float64(m.D)
+	scaleX := math.Hypot(a, b)
+	scaleY := math.Hypot(c, d)
+	if scaleX > 1e-12 && scaleY == 0 {
+		return m.Tx, m.Ty, float32(math.Atan2(b, a)), float32(scaleX), 0, 0, 0
+	}
+	if scaleX == 0 && scaleY > 1e-12 {
+		return m.Tx, m.Ty, float32(math.Atan2(-c/scaleY, d/scaleY)), 0, float32(scaleY), 0, 0
+	}
+	return m.Tx, m.Ty, 0, 0, 0, 0, 0
+}
+
+// decomposeTRS splits m into a translation, a rotation and axis scales without skew, so that TRS(x, y, rot, sx, sy) equals m. When m's columns are not orthogonal but are parallel, m is rank-deficient (a transform under a parent collapsed to zero size along one axis, such as scaleX: 0) and covers no area, so it comes back with zero scales. decomposeTRS reports false when m's columns are neither orthogonal nor parallel (sheared).
 func decomposeTRS(m math2d.Affine) (x, y, rot, sx, sy float32, ok bool) {
 	a, b, c, d := float64(m.A), float64(m.B), float64(m.C), float64(m.D)
 	scaleX := math.Hypot(a, b)
@@ -1814,19 +1834,22 @@ func (bo *BuiltObject) syncEmitterAppearance() {
 	}
 }
 
-// syncSkeleton copies the object's composed world transform, flips, alpha, modulate, visibility and Z onto its live skeletal rig and updates its bone world transforms. It reports false when the composed world transform is sheared.
-func (bo *BuiltObject) syncSkeleton() bool {
+// syncSkeleton copies the object's composed world transform, flips, alpha, modulate, visibility and Z onto its live skeletal rig and updates its bone world transforms. When the composed world transform is sheared, the rig keeps an identity root transform and drawSkeletonWithModulate / HitTest apply bo.World directly.
+func (bo *BuiltObject) syncSkeleton() {
 	if bo.Skeleton == nil || bo.Doc == nil {
-		return true
+		return
 	}
 	od := bo.Doc
 	sk := bo.Skeleton
-	if bo.Parent == nil {
+	if bo.Parent == nil && od.SkewX == 0 && od.SkewY == 0 {
 		sk.X, sk.Y, sk.Rotation, sk.ScaleX, sk.ScaleY = od.clampedTransform2D()
+		bo.skeletonSheared = false
 	} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {
 		sk.X, sk.Y, sk.Rotation, sk.ScaleX, sk.ScaleY = x, y, rot, sx, sy
+		bo.skeletonSheared = false
 	} else {
-		return false
+		sk.X, sk.Y, sk.Rotation, sk.ScaleX, sk.ScaleY = 0, 0, 0, 1, 1
+		bo.skeletonSheared = true
 	}
 	sk.FlipX = od.FlipX
 	sk.FlipY = od.FlipY
@@ -1848,7 +1871,6 @@ func (bo *BuiltObject) syncSkeleton() bool {
 	}
 	sk.Z = od.Z
 	sk.UpdateWorldTransforms()
-	return true
 }
 
 // syncMaterial merges any hot-reloaded fields into a local material copy and copies the material's opacity and blend mode onto the object's 2D drawables.
@@ -1868,7 +1890,7 @@ func (bo *BuiltObject) syncMaterial() {
 	bo.syncEmitterAppearance()
 }
 
-// Sync recomputes the object's World, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform, sprite frame (when found in Atlas), origin, flip, alpha, modulate and visibility onto its sprite, emitter and skeleton, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw. It reports false, and leaves the sprite's transform as it was, for a sprite whose composed transform is sheared, which a sprite cannot draw.
+// Sync recomputes the object's World, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform (including skew/shear), sprite frame (when found in Atlas), origin, flip, alpha, modulate and visibility onto its sprite, emitter, skeleton, tiling sprite, nine-slice and graphics, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw.
 func (bo *BuiltObject) Sync() bool {
 	if bo.scene != nil && (bo.scene.TiledNavMesh2D != nil || bo.scene.NavBake2D != nil) && bo.scene.hasTrackedOrAuthoredNavObstacle2D(bo) {
 		if tm := bo.scene.ensureTiledNavMesh2D(); tm != nil {
@@ -1893,10 +1915,9 @@ func (bo *BuiltObject) syncNode() bool {
 	if sp := bo.Sprite; sp != nil {
 		if bo.Parent == nil {
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
-		} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {
-			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = x, y, rot, sx, sy
+			sp.SkewX, sp.SkewY = od.SkewX, od.SkewY
 		} else {
-			ok = false
+			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY, sp.SkewX, sp.SkewY = decomposeSpriteTransform(bo.World)
 		}
 		if od.Sprite != nil && bo.Atlas != nil {
 			if frame, exists := bo.Atlas.Frames[od.Sprite.Frame]; exists {
@@ -1917,12 +1938,8 @@ func (bo *BuiltObject) syncNode() bool {
 		wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
 		bo.Effect.SetTransform(wx, wy, wrot)
 	}
-	if !bo.syncSkeleton() {
-		ok = false
-	}
-	if !bo.syncTilingSprite() {
-		ok = false
-	}
+	bo.syncSkeleton()
+	bo.syncTilingSprite()
 	bo.syncNineSlice()
 	bo.syncGraphics()
 	bo.syncMesh2DMaterial()

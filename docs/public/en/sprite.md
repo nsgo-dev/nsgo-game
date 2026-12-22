@@ -84,7 +84,7 @@ Configure `image.collision`, `image.points`, and `image.cellPoints` in an image'
 - Packed `frames.<name>.shapes` and `frames.<name>.points`, dividing every coordinate by `meta.scale`.
 - Aseprite `meta.slices` entries whose keys carry a `pivot`, mapping each slice's `bounds + pivot` into `Frame.Points[slice.name]` across the key's frame span (and into `Atlas.Animations`).
 
-Use `Sprite.PointWorld(name)` and `Sprite.ShapesWorld()` to read them in world (drawing) coordinates with `FlipX`, `FlipY`, `OriginX`/`OriginY`, `ScaleX`/`ScaleY`, `Rotation`, and `(X, Y)` applied:
+Use `Sprite.PointWorld(name)` and `Sprite.ShapesWorld()` to read them in world (drawing) coordinates with `FlipX`, `FlipY`, `OriginX`/`OriginY`, `ScaleX`/`ScaleY`, `SkewX`/`SkewY`, `Rotation`, and `(X, Y)` applied:
 
 ```go
 if muzzle, ok := hero.PointWorld("muzzle"); ok {
@@ -179,6 +179,7 @@ Fields on `Sprite`:
 | `OriginX`, `OriginY` | Pivot point inside the untrimmed frame, from its top left. |
 | `Rotation` | Clockwise rotation about the origin, in radians. |
 | `ScaleX`, `ScaleY` | Scale about the origin; a negative value mirrors about the origin; `0` draws nothing. |
+| `SkewX`, `SkewY` | Angular skew about the origin in radians (`SkewX` tilts `+Y` toward `+X`, `SkewY` tilts `+X` toward `+Y`, matching `math2d.TRSSkew`). |
 | `FlipX`, `FlipY` | Mirrors the frame inside its untrimmed box before placement, keeping the origin in place, on top of the frame's own flip. |
 | `Alpha` | Opacity in `[0, 1]`; `<= 0` draws nothing. Replaces the drawing's alpha for this sprite. |
 | `Tint` | A `core.Color` that multiplies the frame's red, green, blue and alpha before the sprite is composited; the zero value and opaque white draw the frame unchanged, and any other tint with alpha `0` draws nothing. To fade a sprite out, lower `Alpha`: a tint that reaches transparent black is the zero value and draws the frame unchanged. |
@@ -303,7 +304,7 @@ batch.Draw(d)
 
 - **Ordering**: `Draw` stably sorts sprites into an internal scratch slice by ascending `Z` (lowest `Z` drawn first, equal `Z` in the order `Sprites` lists them). `batch.Sprites` itself is never reordered.
 - **Drawing state**: `Draw` leaves `d`'s transform, alpha, composite and clip exactly as it found them.
-- **Draw calls**: consecutive sprites, in Z order, that are only moved, rotated and scaled evenly (`ScaleX == ScaleY`, or both flips together) with the default `Blend` and no `Mask` of their own draw with one NSGo `DrawAtlas`. A mirrored, unevenly scaled, blended or masked sprite, and a run of only one sprite, draws with its own `DrawImageFrom`, wrapped in `Save`/`Restore` when it is turned, mirrored, faded, blended or masked.
+- **Draw calls**: consecutive sprites, in Z order, that are only moved, rotated and scaled evenly (`ScaleX == ScaleY`, or both flips together) with zero skew, the default `Blend` and no `Mask` of their own draw with one NSGo `DrawAtlas`. A skewed, mirrored, unevenly scaled, blended or masked sprite, and a run of only one sprite, draws with its own `DrawImageFrom`, wrapped in `Save`/`Restore` when it is skewed, turned, mirrored, faded, blended or masked.
 - **Alpha in a run**: a run of sprites at full opacity keeps the drawing's alpha, as a single sprite does. A run of faded sprites draws between `Save` and `Restore` with the alpha set to `1` and each sprite's own `Alpha`, so `Alpha` still replaces the drawing's alpha. A change from opaque to faded sprites starts a new run.
 - **Depth-sorted scene layers**: a `game/scene` layer sorted by Y (`SortY`) or by a custom key draws its sprites one at a time, so each is a run of one and still draws with its own `DrawImageFrom`. Only layers without per-sprite sorting, and batches drawn directly, get `DrawAtlas`.
 - **Skipped sprites**: a sprite whose position, origin, rotation, scale or alpha is NaN or infinite draws nothing, as does a batch with no `Atlas`.
@@ -571,4 +572,4 @@ A batch records its sprites in `DrawAtlas` operations as well as `DrawImageFrom`
 
 `Batch.Stats` accepts an optional `*sprite.DrawCounter` (also aliased as `gamedebug.DrawCounter`) for development diagnostics. The same counter can also be attached to `tilemap.Tilemap.Stats`, `particles.Emitter.Stats`, `scene.Scene.Stats`, and [`gamedebug.Options.DrawCounter`](gamedebug.md#draw-statistics) so the debug overlay and MCP `game_perf_readout` display live draw calls and batch breaks automatically without game-side counting code.
 
-It records `DrawAtlas` submissions (`AtlasCalls`, `AtlasSprites`), standalone draws (`SingleCalls`), whole-layer draws such as cached tilemap layers or image layers (`LayerCalls`), and break reasons (`Reasons`, keyed by the `Break*` constants: `tint`, `blend`, `mask`, `effect`, `filter`, `mirror`, `unevenScale`, `alphaChange`, `shaderChange`, `lone`, and `imageChange`). `DrawCalls()`, `Sprites()`, and `Batches()` return totals, and `Atlas(n)`, `Single(reason)`, `Layer()`, and `Break(reason)` let custom draw paths contribute to the same counter. `Draw` only adds to the counts, so call `Reset()` once per frame before drawing; steady-state counting performs zero allocations per frame, leaves rendering unchanged when nil, and compiles to no-ops under `-tags release`.
+It records `DrawAtlas` submissions (`AtlasCalls`, `AtlasSprites`), standalone draws (`SingleCalls`), whole-layer draws such as cached tilemap layers or image layers (`LayerCalls`), and break reasons (`Reasons`, keyed by the `Break*` constants: `tint`, `blend`, `mask`, `effect`, `filter`, `mirror`, `skew`, `unevenScale`, `alphaChange`, `shaderChange`, `lone`, and `imageChange`). `DrawCalls()`, `Sprites()`, and `Batches()` return totals, and `Atlas(n)`, `Single(reason)`, `Layer()`, and `Break(reason)` let custom draw paths contribute to the same counter. `Draw` only adds to the counts, so call `Reset()` once per frame before drawing; steady-state counting performs zero allocations per frame, leaves rendering unchanged when nil, and compiles to no-ops under `-tags release`.

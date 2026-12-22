@@ -79,6 +79,113 @@ func TRS(pos Vec2, rot float32, scale Vec2) Affine {
 	}
 }
 
+// Skew returns a 2D angular skew transform with axis tilt angles skewX and skewY (in radians):
+// skewX tilts the +Y basis axis toward +X and skewY tilts the +X basis axis toward +Y:
+//
+//	[ cos(skewY)  sin(skewX)  0 ]
+//	[ sin(skewY)  cos(skewX)  0 ]
+//	[ 0           0           1 ]
+//
+// Skew(0, 0) returns Identity.
+func Skew(skewX, skewY float32) Affine {
+	if skewX == 0 && skewY == 0 {
+		return Identity()
+	}
+	var a, b float32 = 1, 0
+	if skewY != 0 {
+		sn, cs := math.Sincos(float64(skewY))
+		a, b = float32(cs), float32(sn)
+	}
+	var c, d float32 = 0, 1
+	if skewX != 0 {
+		sn, cs := math.Sincos(float64(skewX))
+		c, d = float32(sn), float32(cs)
+	}
+	return Affine{A: a, B: b, C: c, D: d}
+}
+
+// TRSSkew returns a transform that scales by scale, skews by angular skew (skew.X, skew.Y)
+// in radians, rotates by rot radians, and translates by pos:
+// Translate(pos.X, pos.Y).Mul(Rotate(rot)).Mul(Skew(skew.X, skew.Y)).Mul(Scale(scale.X, scale.Y)).
+//
+// In basis-axis angle form (matching PixiJS v8):
+//
+//	A =  cos(rot + skew.Y) * scale.X
+//	B =  sin(rot + skew.Y) * scale.X
+//	C = -sin(rot - skew.X) * scale.Y
+//	D =  cos(rot - skew.X) * scale.Y
+//
+// When skew is zero, TRSSkew returns TRS(pos, rot, scale) bit-for-bit.
+func TRSSkew(pos Vec2, rot float32, scale, skew Vec2) Affine {
+	if skew.X == 0 && skew.Y == 0 {
+		return TRS(pos, rot, scale)
+	}
+	ax := float64(rot) + float64(skew.Y)
+	ay := float64(rot) - float64(skew.X)
+	var a, b float32
+	if ax == 0 {
+		a = scale.X
+	} else {
+		sn, cs := math.Sincos(ax)
+		a = float32(cs * float64(scale.X))
+		b = float32(sn * float64(scale.X))
+	}
+	var c, d float32
+	if ay == 0 {
+		d = scale.Y
+	} else {
+		sn, cs := math.Sincos(ay)
+		c = float32(-sn * float64(scale.Y))
+		d = float32(cs * float64(scale.Y))
+	}
+	return Affine{A: a, B: b, C: c, D: d, Tx: pos.X, Ty: pos.Y}
+}
+
+// Decompose splits m into translation, rotation (radians), axis scales, and angular skew
+// (skew.X in (-pi/2, pi/2), skew.Y == 0) such that TRSSkew(pos, rot, scale, skew)
+// reconstructs m for every invertible 2D affine matrix.
+//
+// For reflections (negative determinant), the negative sign is placed on scale.Y.
+// It returns ok == false if m is singular (zero or near-zero determinant) or contains non-finite values.
+func (m Affine) Decompose() (pos Vec2, rot float32, scale, skew Vec2, ok bool) {
+	if !isFinite32(m.A) || !isFinite32(m.B) ||
+		!isFinite32(m.C) || !isFinite32(m.D) ||
+		!isFinite32(m.Tx) || !isFinite32(m.Ty) {
+		return Vec2{}, 0, Vec2{}, Vec2{}, false
+	}
+	a, b := float64(m.A), float64(m.B)
+	c, d := float64(m.C), float64(m.D)
+	det := float64(a*d) - float64(b*c)
+	sx := math.Hypot(a, b)
+	sy := math.Hypot(c, d)
+	if sx == 0 || sy == 0 || det == 0 || math.IsNaN(det) || math.IsInf(det, 0) ||
+		math.Abs(det) <= 1e-6*sx*sy {
+		return Vec2{}, 0, Vec2{}, Vec2{}, false
+	}
+	if m.B == 0 && m.C == 0 && m.A > 0 {
+		return Vec2{X: m.Tx, Y: m.Ty}, 0, Vec2{X: m.A, Y: m.D}, Vec2{}, true
+	}
+	rot64 := math.Atan2(b, a)
+	dot := float64(a*c) + float64(b*d)
+	var skewX64 float64
+	if det < 0 {
+		sy = -sy
+		skewX64 = math.Atan2(-dot, -det)
+	} else {
+		skewX64 = math.Atan2(dot, det)
+	}
+	if math.Abs(skewX64) < 1e-6 {
+		skewX64 = 0
+	}
+	outScale := Vec2{X: float32(sx), Y: float32(sy)}
+	outRot := float32(rot64)
+	outSkew := Vec2{X: float32(skewX64)}
+	if !isFinite32(outScale.X) || !isFinite32(outScale.Y) || !isFinite32(outRot) || !isFinite32(outSkew.X) {
+		return Vec2{}, 0, Vec2{}, Vec2{}, false
+	}
+	return Vec2{X: m.Tx, Y: m.Ty}, outRot, outScale, outSkew, true
+}
+
 // FromCore extracts a 2D Affine from an NSGo core.Matrix3D.
 // It returns (Affine{}, false) if m is not a pure 2D affine transform.
 func FromCore(m core.Matrix3D) (Affine, bool) {

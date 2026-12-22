@@ -811,12 +811,6 @@ layers:
     objects:
       - {id: s, sprite: {atlas: ok, frame: missing}}
 `))
-	shearedDoc, _ := sceneformat.Parse([]byte(`version: 1
-layers:
-  - name: p
-    objects:
-      - {id: s, rotation: 0.7, sprite: {atlas: ok, frame: ok}}
-`))
 	badSpawnDoc, _ := sceneformat.Parse([]byte(`version: 1
 layers:
   - name: p
@@ -862,7 +856,6 @@ layers:
 		{"colliding_prefix", validDoc, sceneformat.InstanceOptions{Layer: "main", Prefix: "anchor"}},
 		{"tilemap_scene", tilemapDoc, sceneformat.InstanceOptions{Layer: "main"}},
 		{"missing_frame", missingFrameDoc, sceneformat.InstanceOptions{Layer: "main"}},
-		{"sheared_sprite", shearedDoc, sceneformat.InstanceOptions{Layer: "main", Parent: "anchor"}},
 		{"component_spawn_error", badSpawnDoc, sceneformat.InstanceOptions{Layer: "main", World: world, Components: reg}},
 		{"connection_missing_func", badConnDoc, sceneformat.InstanceOptions{Layer: "main", Signals: sig}},
 		{"invalid_light2d", badLightDoc, sceneformat.InstanceOptions{Layer: "main"}},
