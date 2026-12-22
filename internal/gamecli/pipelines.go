@@ -254,8 +254,14 @@ func deriveProjectPipelineManifest(dir, appKey string, includeMirrored bool) (*r
 
 	var emitters []*particles.Emitter3D
 	var particleConfigs []particles.Emitter3DConfig
+	// Load through the project file system so the point caches a definition names resolve against dir, not the working directory.
+	projectFS := os.DirFS(dir)
 	for _, p := range particlePaths {
-		cfg, err := particles.LoadConfig3DFile(p)
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return nil, err
+		}
+		cfg, err := particles.LoadConfig3DFS(projectFS, filepath.ToSlash(rel))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}

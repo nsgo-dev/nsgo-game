@@ -1556,7 +1556,7 @@ func PointsWithNormals3D(points, normals []math3d.Vec3) Shape3D {
 	}
 }
 
-// PointCloud3D returns a 3D emission shape that picks uniformly from pc's positions, emits along each point's normal, multiplies the spawned particle's color and alpha by the point's color, and gives the particle the point's UV ([Particle3D.PointUV]).
+// PointCloud3D returns a 3D emission shape that picks uniformly from pc's positions, emits along each point's normal, multiplies the spawned particle's color and alpha by the point's color for its whole life (as a [Emitter3DConfig.StartColor] sample does, and combined with one; an [EmitParams3D] color override replaces it), and gives the particle the point's UV ([Particle3D.PointUV]).
 // Non-finite positions are dropped; a Normals, Colors or UVs slice whose length differs from Positions is ignored, and non-finite UVs become zero. Empty or all-non-finite positions safely emit at the emitter origin.
 func PointCloud3D(pc PointCache) Shape3D {
 	n := len(pc.Positions)

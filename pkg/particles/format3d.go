@@ -381,7 +381,7 @@ func LoadConfig3DFile(path string) (Emitter3DConfig, error) {
 	}
 	readAsset := func(name string) ([]byte, error) { return os.ReadFile(filepath.FromSlash(name)) }
 	if err := ResolvePointCaches3D(&cfg, readAsset); err != nil {
-		return Emitter3DConfig{}, loaderr.WithFile(err, path)
+		return Emitter3DConfig{}, loaderr.Locate(err, path, data, "")
 	}
 	return cfg, nil
 }
@@ -400,7 +400,7 @@ func LoadConfig3DFS(fsys fs.FS, name string) (Emitter3DConfig, error) {
 		return Emitter3DConfig{}, loaderr.WithFile(err, name)
 	}
 	if err := ResolvePointCaches3D(&cfg, func(p string) ([]byte, error) { return fs.ReadFile(fsys, p) }); err != nil {
-		return Emitter3DConfig{}, loaderr.WithFile(err, name)
+		return Emitter3DConfig{}, loaderr.Locate(err, name, data, "")
 	}
 	return cfg, nil
 }

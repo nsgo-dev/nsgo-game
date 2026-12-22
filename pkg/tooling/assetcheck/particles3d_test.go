@@ -77,3 +77,32 @@ layers:
 		t.Fatalf("problem = %+v, want the nested particles3d file line", p)
 	}
 }
+
+func TestCheckReportsMissingParticles3DPointCache(t *testing.T) {
+	const def = "version: 1\nshape:\n  kind: points\n  pointCache: fx/embers.pcache\n"
+	const pcache = "pcache\nformat ascii 1.0\nelements 1\nproperty float position.x\nproperty float position.y\nproperty float position.z\nend_header\n0 1 0\n"
+
+	report, err := assetcheck.Check(fstest.MapFS{
+		"fx/embers.particles3d.yaml": &fstest.MapFile{Data: []byte(def)},
+		"fx/embers.pcache":           &fstest.MapFile{Data: []byte(pcache)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.OK() {
+		t.Fatalf("present point cache reported problems: %s", problems(report))
+	}
+
+	report, err = assetcheck.Check(fstest.MapFS{
+		"fx/embers.particles3d.yaml": &fstest.MapFile{Data: []byte(def)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Problems) != 1 {
+		t.Fatalf("got %d problems, want one: %s", len(report.Problems), problems(report))
+	}
+	if p := report.Problems[0]; p.File != "fx/embers.particles3d.yaml" || p.Line != 4 || !strings.Contains(p.Message, "fx/embers.pcache") {
+		t.Fatalf("problem = %+v, want the pointCache line naming the missing cache", p)
+	}
+}
