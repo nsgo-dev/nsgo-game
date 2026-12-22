@@ -325,6 +325,7 @@ func (ps *PhysicsScene) applySpriteShapes2D(b2 *physicsBinding2D) {
 			extra = extra[1:]
 		}
 		ps.syncExtraTriggers(b2, extra)
+		b2.syncTriggerAreaPoint()
 		b2.recordSpriteSnapshot(offX, offY)
 		return
 	}
@@ -374,6 +375,7 @@ func (ps *PhysicsScene) syncExtraBodies(b2 *physicsBinding2D, extra []physics.Sh
 	for i, sh := range extra {
 		if i < len(b2.extraBodies) {
 			b2.extraBodies[i].Shape = sh
+			b2.extraBodies[i].OneWay = b2.body.OneWay
 			continue
 		}
 		eb := &physics.Body{
@@ -381,6 +383,7 @@ func (ps *PhysicsScene) syncExtraBodies(b2 *physicsBinding2D, extra []physics.Sh
 			Shape:    sh,
 			Layer:    b2.body.Layer,
 			Mask:     b2.body.Mask,
+			OneWay:   b2.body.OneWay,
 			VX:       b2.body.VX,
 			VY:       b2.body.VY,
 			UserData: b2.bo,
@@ -399,11 +402,17 @@ func (ps *PhysicsScene) syncExtraRigids(b2 *physicsBinding2D, extra []physics.Sh
 	}
 	for i, sh := range extra {
 		if i < len(b2.extraRigids) {
-			b2.extraRigids[i].Shape = sh
+			erb := b2.extraRigids[i]
+			erb.Shape = sh
 			if !sh.Empty() {
-				b2.extraRigids[i].X, b2.extraRigids[i].Y = sh.Centroid()
+				erb.X, erb.Y = sh.Centroid()
 			}
-			b2.extraRigids[i].Angle = b2.rigid.Angle
+			erb.Angle = b2.rigid.Angle
+			erb.Bullet = b2.rigid.Bullet
+			erb.SurfaceVX = b2.rigid.SurfaceVX
+			erb.SurfaceVY = b2.rigid.SurfaceVY
+			erb.SurfaceAngularVel = b2.rigid.SurfaceAngularVel
+			erb.OneWay = b2.rigid.OneWay
 			continue
 		}
 		erb := physics.NewRigidBody(sh, 0)
@@ -415,6 +424,11 @@ func (ps *PhysicsScene) syncExtraRigids(b2 *physicsBinding2D, extra []physics.Sh
 		erb.Restitution = b2.rigid.Restitution
 		erb.LinearDamping = b2.rigid.LinearDamping
 		erb.AngularDamping = b2.rigid.AngularDamping
+		erb.Bullet = b2.rigid.Bullet
+		erb.SurfaceVX = b2.rigid.SurfaceVX
+		erb.SurfaceVY = b2.rigid.SurfaceVY
+		erb.SurfaceAngularVel = b2.rigid.SurfaceAngularVel
+		erb.OneWay = b2.rigid.OneWay
 		erb.UserData = b2.bo
 		ps.Rigid2D.AddBody(erb)
 		b2.extraRigids = append(b2.extraRigids, erb)
@@ -430,9 +444,15 @@ func (ps *PhysicsScene) syncExtraTriggers(b2 *physicsBinding2D, extra []physics.
 	for i, sh := range extra {
 		if i < len(b2.extraTriggers) {
 			b2.extraTriggers[i].Shape = sh
+			if b2.trigger != nil {
+				b2.extraTriggers[i].Area = b2.trigger.Area
+			}
 			continue
 		}
 		etr := b2.triggerGroup.makePart(sh)
+		if b2.trigger != nil {
+			etr.Area = b2.trigger.Area
+		}
 		ps.World2D.AddTrigger(etr)
 		ps.Rigid2D.AddTrigger(etr)
 		b2.extraTriggers = append(b2.extraTriggers, etr)

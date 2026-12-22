@@ -2150,17 +2150,23 @@ type poolNodeTemplate struct {
 	physRigidTpl  physics.RigidBody
 	physOffX      float32
 	physOffY      float32
-	physLayer     physics.LayerMask
-	physMask      physics.LayerMask
-	physVX        float32
-	physVY        float32
-	hasPhysTrig2D bool
-	trigComp      string
-	trigShapeTpl  physics.Shape
-	trigOffX      float32
-	trigOffY      float32
-	trigLayer     physics.LayerMask
-	trigMask      physics.LayerMask
+	physLayer         physics.LayerMask
+	physMask          physics.LayerMask
+	physOneWay        bool
+	physVX            float32
+	physVY            float32
+	hasPhysTrig2D     bool
+	trigComp          string
+	trigShapeTpl      physics.Shape
+	trigArea          physics.AreaSettings
+	trigHasPointGrav  bool
+	trigLocalGravX    float32
+	trigLocalGravY    float32
+	trigBaseUnitDist  float32
+	trigOffX          float32
+	trigOffY          float32
+	trigLayer         physics.LayerMask
+	trigMask          physics.LayerMask
 	// Pre-resolved ECS component spawns.
 	spawns []resolvedSpawn
 	// Pre-resolved gameplay script descriptor, if configured on the template object.
@@ -2495,6 +2501,13 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 }
 
 func compilePoolPhysics2D(node *poolNodeTemplate, od *ObjectDoc, ps *PhysicsScene, resolver AssetResolver) error {
+	if _, hasJoint2D := od.Components[Joint2DComponentName]; hasJoint2D {
+		return &ComponentError{
+			Object:    od.ID,
+			Component: Joint2DComponentName,
+			Msg:       "joint2d is not supported inside InstancePool prefabs; use BuiltScene.Instantiate instead",
+		}
+	}
 	rawBody, hasBody := od.Components[Body2DComponentName]
 	rawCol, hasCol := od.Components[Collider2DComponentName]
 	rawTrig, hasTrig := od.Components[Trigger2DComponentName]
@@ -2525,6 +2538,11 @@ func compilePoolPhysics2D(node *poolNodeTemplate, od *ObjectDoc, ps *PhysicsScen
 		node.hasPhysTrig2D = true
 		node.trigComp = Trigger2DComponentName
 		node.trigShapeTpl = shape
+		node.trigArea = areaSettings2D(resolved, math2d.Identity(), asx, asy)
+		node.trigHasPointGrav = resolved["pointGravity"].(bool)
+		node.trigLocalGravX = float32(resolved["gravityPointX"].(float64))
+		node.trigLocalGravY = float32(resolved["gravityPointY"].(float64))
+		node.trigBaseUnitDist = float32(resolved["gravityUnitDistance"].(float64))
 		node.trigOffX = offX
 		node.trigOffY = offY
 		node.trigLayer = layerMask
@@ -2594,6 +2612,12 @@ func compilePoolPhysics2D(node *poolNodeTemplate, od *ObjectDoc, ps *PhysicsScen
 	}
 	rb.Layer = layerMask
 	rb.Mask = maskBits
+	rb.Bullet = bodyResolved["bullet"].(bool)
+	rb.SurfaceVX = float32(bodyResolved["surfaceVX"].(float64))
+	rb.SurfaceVY = float32(bodyResolved["surfaceVY"].(float64))
+	rb.SurfaceAngularVel = float32(bodyResolved["surfaceAngularVel"].(float64))
+	oneWay := colResolved["oneWay"].(bool)
+	rb.OneWay = oneWay
 	if matPath, _ := bodyResolved["material"].(string); matPath != "" {
 		getMat := ps.physicsMaterialGetter(resolver)
 		pm, err := getMat(matPath)
@@ -2621,6 +2645,7 @@ func compilePoolPhysics2D(node *poolNodeTemplate, od *ObjectDoc, ps *PhysicsScen
 	node.physOffY = offY
 	node.physLayer = layerMask
 	node.physMask = maskBits
+	node.physOneWay = oneWay
 	return nil
 }
 
@@ -2788,13 +2813,18 @@ func (p *InstancePool) newSlot() *instancePoolSlot {
 			bo := slot.bos[i]
 			if node.hasPhysTrig2D {
 				tr := p.scene.Physics.makeTrigger2D(bo.ID, node.trigComp, node.trigShapeTpl, node.trigLayer, node.trigMask)
+				tr.Area = node.trigArea
 				slot.physTrigs[i] = &physicsBinding2D{
-					bo:          bo,
-					offsetX:     node.trigOffX,
-					offsetY:     node.trigOffY,
-					isTrigger:   true,
-					trigger:     tr,
-					triggerComp: node.trigComp,
+					bo:                bo,
+					offsetX:           node.trigOffX,
+					offsetY:           node.trigOffY,
+					isTrigger:         true,
+					trigger:           tr,
+					triggerComp:       node.trigComp,
+					hasPointGravity:   node.trigHasPointGrav,
+					localGravPointX:   node.trigLocalGravX,
+					localGravPointY:   node.trigLocalGravY,
+					localGravUnitDist: node.trigBaseUnitDist,
 				}
 			}
 			if node.hasPhysBody2D {
@@ -2803,6 +2833,7 @@ func (p *InstancePool) newSlot() *instancePoolSlot {
 					Shape:    node.physShapeTpl,
 					Layer:    node.physLayer,
 					Mask:     node.physMask,
+					OneWay:   node.physOneWay,
 					VX:       node.physVX,
 					VY:       node.physVY,
 					UserData: bo,
@@ -3038,11 +3069,14 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 			if b2 := slot.physTrigs[i]; b2 != nil {
 				node := &p.nodes[i]
 				b2.trigger.Shape = node.trigShapeTpl.Translated(wx, wy)
+				b2.trigger.Area = node.trigArea
+				b2.syncTriggerAreaPoint()
 				s.Physics.addPooled2D(b2)
 			}
 			if b2 := slot.physBodies[i]; b2 != nil {
 				node := &p.nodes[i]
 				b2.body.Shape = node.physShapeTpl.Translated(wx, wy)
+				b2.body.OneWay = node.physOneWay
 				b2.body.VX = node.physVX
 				b2.body.VY = node.physVY
 				b2.body.UserData = bo

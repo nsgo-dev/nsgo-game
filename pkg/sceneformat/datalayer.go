@@ -540,38 +540,51 @@ func (s *BuiltScene) reconcileDataLayers() error {
 	}
 
 	// Instance objects whose effective state is now DataLayerLoaded or DataLayerActive and are not yet present.
-	for i := range s.dataLayerBlueprints {
-		bp := &s.dataLayerBlueprints[i]
-		eff := s.blueprintEffectiveState(bp)
-		if eff == DataLayerUnloaded {
-			continue
-		}
-		if bo := s.Objects[bp.doc.ID]; !bo.isDead() {
-			continue
-		}
-		if bp.parentID != "" {
-			if parent := s.Objects[bp.parentID]; parent.isDead() {
+	// Stage and commit ready blueprints in batches so forward references between sibling objects (such as
+	// joint2d/joint3d ordered before bodyA/bodyB) resolve across the batch.
+	for {
+		var batch []*stagedObject
+		for i := range s.dataLayerBlueprints {
+			bp := &s.dataLayerBlueprints[i]
+			eff := s.blueprintEffectiveState(bp)
+			if eff == DataLayerUnloaded {
 				continue
 			}
-		}
-		objDoc := bp.doc.Clone()
-		if s.dataLayerOverrides != nil {
-			if st, ok := s.dataLayerOverrides[objDoc.ID]; ok {
-				if st.Destroyed {
+			if bo := s.Objects[bp.doc.ID]; !bo.isDead() {
+				continue
+			}
+			if bp.parentID != "" {
+				if parent := s.Objects[bp.parentID]; parent.isDead() {
 					continue
 				}
-				applyObjectStateToDoc(&objDoc, st)
 			}
+			objDoc := bp.doc.Clone()
+			if s.dataLayerOverrides != nil {
+				if st, ok := s.dataLayerOverrides[objDoc.ID]; ok {
+					if st.Destroyed {
+						continue
+					}
+					applyObjectStateToDoc(&objDoc, st)
+				}
+			}
+			// Filter any children whose own effective state is DataLayerUnloaded and apply saved overrides.
+			objDoc.Children = s.filterActiveChildrenWithOverrides(objDoc.Children, eff, func(id string) (save.ObjectState, bool) {
+				if s.dataLayerOverrides == nil {
+					return save.ObjectState{}, false
+				}
+				st, ok := s.dataLayerOverrides[id]
+				return st, ok
+			})
+			st, err := s.stageUnprefixedObject(bp.layer, bp.parentID, objDoc, eff == DataLayerActive, s.resolver, nil, nil, nil, bp.objectPath)
+			if err != nil {
+				return err
+			}
+			batch = append(batch, st)
 		}
-		// Filter any children whose own effective state is DataLayerUnloaded and apply saved overrides.
-		objDoc.Children = s.filterActiveChildrenWithOverrides(objDoc.Children, eff, func(id string) (save.ObjectState, bool) {
-			if s.dataLayerOverrides == nil {
-				return save.ObjectState{}, false
-			}
-			st, ok := s.dataLayerOverrides[id]
-			return st, ok
-		})
-		if _, err := s.insertUnprefixedObject(bp.layer, bp.parentID, objDoc, eff == DataLayerActive, s.resolver, nil, nil, nil, bp.objectPath); err != nil {
+		if len(batch) == 0 {
+			break
+		}
+		if _, err := s.commitStagedObjects(batch, nil, s.resolver, nil, nil); err != nil {
 			return err
 		}
 	}
@@ -1035,6 +1048,11 @@ func (s *BuiltScene) commitStagedObjects(
 		}
 	}
 	if s.Physics != nil {
+		type activePhysItem struct {
+			bo      *BuiltObject
+			world3D math3d.Transform
+		}
+		var activeBatch []activePhysItem
 		for _, st := range staged {
 			parentW3D := math3d.TransformIdentity()
 			if st.parent != nil {
@@ -1042,13 +1060,15 @@ func (s *BuiltScene) commitStagedObjects(
 			}
 			var addActivePhys func(bo *BuiltObject, pw math3d.Transform) error
 			addActivePhys = func(bo *BuiltObject, pw math3d.Transform) error {
+				myW := pw.Mul(ObjectLocalTransform3D(bo.Doc))
 				if bo.Active() {
-					if err := s.Physics.addSingleObject(bo, pw, resolver); err != nil {
+					world3D, err := s.Physics.addSingleObjectBodies(bo, pw, resolver)
+					if err != nil {
 						return err
 					}
 					addedPhysics = append(addedPhysics, bo.ID)
+					activeBatch = append(activeBatch, activePhysItem{bo: bo, world3D: world3D})
 				}
-				myW := pw.Mul(ObjectLocalTransform3D(bo.Doc))
 				for _, c := range bo.Children {
 					if err := addActivePhys(c, myW); err != nil {
 						return err
@@ -1059,6 +1079,34 @@ func (s *BuiltScene) commitStagedObjects(
 			if err := addActivePhys(st.rootBO, parentW3D); err != nil {
 				rollbackPhysics()
 				return nil, err
+			}
+		}
+		for _, item := range activeBatch {
+			if _, hasJoint2D := item.bo.Doc.Components[Joint2DComponentName]; hasJoint2D {
+				if err := s.Physics.registerSingleJoint2D(item.bo); err != nil {
+					rollbackPhysics()
+					return nil, err
+				}
+			}
+			if _, hasJoint3D := item.bo.Doc.Components[Joint3DComponentName]; hasJoint3D {
+				if err := s.Physics.registerSingleJoint3D(item.bo, item.world3D); err != nil {
+					rollbackPhysics()
+					return nil, err
+				}
+			}
+		}
+		for _, item := range activeBatch {
+			if s.Physics.RigidBodies2D[item.bo.ID] != nil {
+				if err := s.Physics.rebuildDetachedJoints2D(item.bo.ID); err != nil {
+					rollbackPhysics()
+					return nil, err
+				}
+			}
+			if s.Physics.Bodies3D[item.bo.ID] != nil {
+				if err := s.Physics.rebuildDetachedJoints3D(item.bo.ID); err != nil {
+					rollbackPhysics()
+					return nil, err
+				}
 			}
 		}
 	}
