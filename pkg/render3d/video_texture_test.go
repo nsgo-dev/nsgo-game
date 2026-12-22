@@ -3,6 +3,7 @@ package render3d_test
 import (
 	"errors"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func encodeRGBToYUVBytes(r, g, b byte, space render3d.VideoColorSpace, rng render3d.VideoColorRange) (yOut, uOut, vOut byte) {
@@ -1261,4 +1263,721 @@ func TestVideoTextureValidationErrors(t *testing.T) {
 	if _, err := render3d.NewEquirectangularSkyboxPipeline(nil, nil, render3d.SkyboxPipelineDesc{}); !errors.Is(err, gpu.ErrDeviceLost) {
 		t.Fatalf("NewEquirectangularSkyboxPipeline(nil dev) = %v, want ErrDeviceLost", err)
 	}
+
+	// Negative and too-small strides.
+	strideCases := []struct {
+		name  string
+		frame render3d.VideoFrame
+	}{
+		{"negative RGBA8 stride", render3d.VideoFrame{Width: 4, Height: 4, Format: render3d.VideoFrameRGBA8, Stride: -16, Data: make([]byte, 64)}},
+		{"too-small RGBA8 stride", render3d.VideoFrame{Width: 4, Height: 4, Format: render3d.VideoFrameRGBA8, Stride: 8, Data: make([]byte, 64)}},
+		{"negative NV12 Y stride", render3d.VideoFrame{Width: 4, Height: 4, Format: render3d.VideoFrameNV12, Stride: -4, Data: make([]byte, 16), UV: make([]byte, 8)}},
+		{"too-small NV12 UV stride", render3d.VideoFrame{Width: 4, Height: 4, Format: render3d.VideoFrameNV12, Data: make([]byte, 16), UV: make([]byte, 8), UVStride: 2}},
+		{"negative I420 U stride", render3d.VideoFrame{Width: 4, Height: 4, Format: render3d.VideoFrameI420, Data: make([]byte, 16), U: make([]byte, 4), UStride: -2, V: make([]byte, 4)}},
+		{"too-small I420 V stride", render3d.VideoFrame{Width: 4, Height: 4, Format: render3d.VideoFrameI420, Data: make([]byte, 16), U: make([]byte, 4), V: make([]byte, 4), VStride: 1}},
+	}
+	for _, tc := range strideCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.frame.Validate(); !errors.Is(err, render3d.ErrInvalidVideoTexture) {
+				t.Fatalf("Validate(%s) = %v, want ErrInvalidVideoTexture", tc.name, err)
+			}
+		})
+	}
+
+	// External texture validation: mismatched dims, closed texture, depth-stencil, and non-filterable float32.
+	validExt, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "ext-valid", Dimension: gpu.Dim2D, Width: 4, Height: 4,
+		Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture validExt: %v", err)
+	}
+	if err := (render3d.VideoFrame{Width: 8, Height: 4, Format: render3d.VideoFrameExternal, External: validExt}).Validate(); !errors.Is(err, render3d.ErrInvalidVideoTexture) {
+		t.Fatalf("mismatched external dims = %v, want ErrInvalidVideoTexture", err)
+	}
+	_ = validExt.Close()
+	if err := (render3d.VideoFrame{Format: render3d.VideoFrameExternal, External: validExt}).Validate(); !errors.Is(err, render3d.ErrInvalidVideoTexture) {
+		t.Fatalf("closed external texture = %v, want ErrInvalidVideoTexture", err)
+	}
+
+	for _, badFmt := range []gpu.TextureFormat{gpu.FormatDepth24Plus, gpu.FormatDepth32Float, gpu.FormatR32Float, gpu.FormatRGBA32Float} {
+		if !badFmt.IsDepthStencil() && !dev.SupportsFormat(badFmt) {
+			continue
+		}
+		badTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label: "ext-bad-fmt", Dimension: gpu.Dim2D, Width: 4, Height: 4,
+			Format: badFmt, Usage: gpu.TextureSampled,
+		})
+		if err != nil {
+			continue
+		}
+		err = (render3d.VideoFrame{Format: render3d.VideoFrameExternal, External: badTex}).Validate()
+		_ = badTex.Close()
+		if !errors.Is(err, render3d.ErrInvalidVideoTexture) {
+			t.Fatalf("external texture with format %s = %v, want ErrInvalidVideoTexture", badFmt, err)
+		}
+	}
+}
+
+func TestVideoTextureSameTargetAndBatchedMultiEncoderUpdatePass(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	baseTexBytes, baseBufBytes := render3d.ResourceTotals()
+
+	var cur render3d.VideoFrame
+	src := &render3d.CallbackFrameSource{
+		Acquire: func(time.Duration) (render3d.VideoFrame, bool, error) { return cur, true, nil },
+	}
+	vt, err := render3d.NewVideoTexture(nil, dev, src, render3d.VideoTextureOptions{
+		Label:    "same-target-test",
+		AutoPlay: true,
+	})
+	if err != nil {
+		t.Fatalf("NewVideoTexture: %v", err)
+	}
+
+	red := [4]byte{235, 25, 20, 255}
+	green := [4]byte{20, 230, 35, 255}
+	blue := [4]byte{25, 40, 235, 255}
+	yRed, uRed, vRed := encodeRGBToYUVBytes(red[0], red[1], red[2], render3d.VideoColorBT709, render3d.VideoRangeLimited)
+	yBlue, uBlue, vBlue := encodeRGBToYUVBytes(blue[0], blue[1], blue[2], render3d.VideoColorBT709, render3d.VideoRangeLimited)
+
+	// 1. Same *gpu.Frame target: NV12 red followed by same-size RGBA8 green MUST isolate targets
+	// so the newer RGBA8 green frame is NOT overwritten by the earlier NV12 pass during Submit.
+	frame := dev.BeginFrame(time.Time{})
+	cur = makeSolidNV12Frame(4, 4, yRed, uRed, vRed, 0, 0, render3d.VideoColorBT709, render3d.VideoRangeLimited, 1, 0)
+	if updated, err := vt.UpdatePass(frame, 0); err != nil || !updated {
+		dev.EndFrame(frame)
+		t.Fatalf("UpdatePass #1 (NV12) = (%v, %v)", updated, err)
+	}
+	texNV12 := vt.Texture()
+	gen1 := vt.Generation()
+
+	cur = render3d.VideoFrame{
+		Width:    4,
+		Height:   4,
+		Format:   render3d.VideoFrameRGBA8,
+		Sequence: 2,
+		Data:     solidPixels(4, 4, green),
+	}
+	if updated, err := vt.UpdatePass(frame, time.Millisecond); err != nil || !updated {
+		dev.EndFrame(frame)
+		t.Fatalf("UpdatePass #2 (RGBA8 same size) = (%v, %v)", updated, err)
+	}
+	texRGBA := vt.Texture()
+	gen2 := vt.Generation()
+	if gen2 <= gen1 || texRGBA == texNV12 {
+		dev.EndFrame(frame)
+		t.Fatalf("same-target second upload did not isolate output texture: gen %d->%d samePtr=%v", gen1, gen2, texRGBA == texNV12)
+	}
+	if !texNV12.Valid() {
+		dev.EndFrame(frame)
+		t.Fatal("earlier same-frame texture closed mid-frame before EndFrame")
+	}
+
+	// Same-frame resize (4x4 -> 8x8) inside the same BeginFrame/EndFrame keeps previous handles alive until EndFrame/BeginFrame.
+	cur = render3d.VideoFrame{
+		Width:    8,
+		Height:   8,
+		Format:   render3d.VideoFrameRGBA8,
+		Sequence: 3,
+		Data:     solidPixels(8, 8, blue),
+	}
+	if updated, err := vt.UpdatePass(frame, time.Millisecond); err != nil || !updated {
+		dev.EndFrame(frame)
+		t.Fatalf("UpdatePass #3 (resize 8x8) = (%v, %v)", updated, err)
+	}
+	tex8x8 := vt.Texture()
+	if !texNV12.Valid() || !texRGBA.Valid() || !tex8x8.Valid() {
+		dev.EndFrame(frame)
+		t.Fatal("same-frame textures closed prematurely before EndFrame")
+	}
+	dev.EndFrame(frame)
+	sr.WaitIdle()
+
+	// Verify ALL three textures produced their exact intended colors without Ops-vs-Passes clobbering!
+	gotNV12 := readTexMipSync(t, dev, sr, texNV12.Texture(), 0)
+	if gotNV12[0] < 220 || gotNV12[1] > 40 || gotNV12[2] > 40 {
+		t.Fatalf("same-frame NV12 texture = %v, want red", gotNV12[:4])
+	}
+	gotRGBA := readTexMipSync(t, dev, sr, texRGBA.Texture(), 0)
+	if [4]byte{gotRGBA[0], gotRGBA[1], gotRGBA[2], gotRGBA[3]} != green {
+		t.Fatalf("same-frame RGBA8 texture = %v, want %v (clobbered by NV12 pass?)", gotRGBA[:4], green)
+	}
+	got8x8 := readTexMipSync(t, dev, sr, tex8x8.Texture(), 0)
+	if [4]byte{got8x8[0], got8x8[1], got8x8[2], got8x8[3]} != blue {
+		t.Fatalf("same-frame 8x8 resize texture = %v, want %v", got8x8[:4], blue)
+	}
+	vt.BeginFrame()
+	if texNV12.Valid() || texRGBA.Valid() {
+		t.Fatal("retired same-frame textures were not reclaimed on BeginFrame()")
+	}
+
+	// 2. Batched multi-encoder: enc1 and enc2 submitted together via dev.Submit(cb1, cb2).
+	// Retired resources from enc1 MUST NOT be auto-flushed when enc2 begins!
+	enc1 := dev.BeginEncoder()
+	cur = makeSolidNV12Frame(4, 4, yRed, uRed, vRed, 0, 0, render3d.VideoColorBT709, render3d.VideoRangeLimited, 4, 2*time.Millisecond)
+	if updated, err := vt.UpdatePass(enc1, time.Millisecond); err != nil || !updated {
+		t.Fatalf("UpdatePass(enc1) = (%v, %v)", updated, err)
+	}
+	enc1Tex := vt.Texture()
+	cb1 := enc1.Finish()
+
+	enc2 := dev.BeginEncoder()
+	cur = makeSolidNV12Frame(4, 4, yBlue, uBlue, vBlue, 0, 0, render3d.VideoColorBT709, render3d.VideoRangeLimited, 5, 3*time.Millisecond)
+	if updated, err := vt.UpdatePass(enc2, time.Millisecond); err != nil || !updated {
+		t.Fatalf("UpdatePass(enc2) = (%v, %v)", updated, err)
+	}
+	enc2Tex := vt.Texture()
+	if !enc1Tex.Valid() {
+		t.Fatal("enc1 texture was closed before batched dev.Submit(cb1, cb2)")
+	}
+	cb2 := enc2.Finish()
+
+	dev.Submit(cb1, cb2)
+	sr.WaitIdle()
+
+	px1 := readTexMipSync(t, dev, sr, enc1Tex.Texture(), 0)
+	if px1[0] < 220 || px1[2] > 40 {
+		t.Fatalf("batched enc1 output = %v, want red", px1[:4])
+	}
+	px2 := readTexMipSync(t, dev, sr, enc2Tex.Texture(), 0)
+	if px2[2] < 220 || px2[0] > 40 {
+		t.Fatalf("batched enc2 output = %v, want blue", px2[:4])
+	}
+
+	vt.BeginFrame()
+	if enc1Tex.Valid() {
+		t.Fatal("batched enc1 texture not released on BeginFrame()")
+	}
+	if err := vt.Close(); err != nil {
+		t.Fatalf("vt.Close: %v", err)
+	}
+	endTexBytes, endBufBytes := render3d.ResourceTotals()
+	if endTexBytes != baseTexBytes || endBufBytes != baseBufBytes {
+		t.Fatalf("ResourceTotals leaked: before=(%d,%d) after=(%d,%d)", baseTexBytes, baseBufBytes, endTexBytes, endBufBytes)
+	}
+}
+
+func TestVideoTexturePreserveExternalOnFailedUpdateAndOwnershipRetention(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	baseTexBytes, baseBufBytes := render3d.ResourceTotals()
+
+	extA, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "ext-preserve", Dimension: gpu.Dim2D, Width: 4, Height: 4,
+		Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled | gpu.TextureCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture extA: %v", err)
+	}
+	defer func() { _ = extA.Close() }()
+
+	releasedA := 0
+	var cur render3d.VideoFrame
+	src := &render3d.CallbackFrameSource{
+		Acquire: func(time.Duration) (render3d.VideoFrame, bool, error) { return cur, true, nil },
+	}
+	vt, err := render3d.NewVideoTexture(nil, dev, src, render3d.VideoTextureOptions{Label: "preserve-ext", AutoPlay: true})
+	if err != nil {
+		t.Fatalf("NewVideoTexture: %v", err)
+	}
+
+	// Present extA.
+	cur = render3d.VideoFrame{
+		Format:   render3d.VideoFrameExternal,
+		External: extA,
+		Sequence: 1,
+		Release:  func() { releasedA++ },
+	}
+	if updated, err := vt.Update(0); err != nil || !updated {
+		t.Fatalf("Update(extA) = (%v, %v)", updated, err)
+	}
+	genA := vt.Generation()
+
+	// 1. Subsequent CPU frame failing validation preserves extA intact.
+	cur = render3d.VideoFrame{Width: 4, Height: 4, Format: render3d.VideoFrameRGBA8, Sequence: 2, Data: make([]byte, 4)}
+	if updated, err := vt.Update(time.Millisecond); !errors.Is(err, render3d.ErrInvalidVideoTexture) || updated {
+		t.Fatalf("invalid RGBA8 Update = (%v, %v), want (false, ErrInvalidVideoTexture)", updated, err)
+	}
+	if vt.Texture() == nil || vt.Texture().Texture() != extA || releasedA != 0 || vt.Generation() != genA {
+		t.Fatalf("extA disturbed after validation failure: tex=%v releasedA=%d gen=%d", vt.Texture(), releasedA, vt.Generation())
+	}
+
+	// 2. Subsequent CPU frames (RGBA8, NV12, I420) failing GPU allocation (Width > MaxTextureDimension2D)
+	// MUST preserve extA intact (retireExternalState deferred until after allocations succeed).
+	tooWide := dev.Limits().MaxTextureDimension2D + 1
+	tooWideCW := (tooWide + 1) / 2
+	allocFailFrames := []render3d.VideoFrame{
+		{Width: tooWide, Height: 1, Format: render3d.VideoFrameRGBA8, Sequence: 3, Data: make([]byte, int(tooWide)*4)},
+		{Width: tooWide, Height: 1, Format: render3d.VideoFrameNV12, Sequence: 4, Data: make([]byte, int(tooWide)), UV: make([]byte, int(tooWideCW)*2)},
+		{Width: tooWide, Height: 1, Format: render3d.VideoFrameI420, Sequence: 5, Data: make([]byte, int(tooWide)), U: make([]byte, int(tooWideCW)), V: make([]byte, int(tooWideCW))},
+	}
+	for _, f := range allocFailFrames {
+		cur = f
+		if updated, err := vt.Update(time.Millisecond); err == nil || updated {
+			t.Fatalf("oversized %s (%dx1) Update = (%v, %v), want error", f.Format, tooWide, updated, err)
+		}
+		if vt.Texture() == nil || vt.Texture().Texture() != extA || releasedA != 0 || !extA.Valid() {
+			t.Fatalf("extA retired on failed %s allocation: tex=%v releasedA=%d valid=%v", f.Format, vt.Texture(), releasedA, extA.Valid())
+		}
+	}
+
+	// 3. Single-plane ExternalOwned=true MUST be preserved when re-presented with ExternalOwned=false.
+	ownedSingle, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "owned-single", Dimension: gpu.Dim2D, Width: 4, Height: 4,
+		Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture ownedSingle: %v", err)
+	}
+	cur = render3d.VideoFrame{Format: render3d.VideoFrameExternal, External: ownedSingle, ExternalOwned: true, Sequence: 6}
+	if updated, err := vt.Update(time.Millisecond); err != nil || !updated || releasedA != 1 {
+		t.Fatalf("Update(ownedSingle true) = (%v, %v) releasedA=%d", updated, err, releasedA)
+	}
+	// Re-present same handle with ExternalOwned=false (different sequence).
+	cur = render3d.VideoFrame{Format: render3d.VideoFrameExternal, External: ownedSingle, ExternalOwned: false, Sequence: 7}
+	if updated, err := vt.Update(time.Millisecond); err != nil || !updated {
+		t.Fatalf("Update(ownedSingle false) = (%v, %v)", updated, err)
+	}
+	// Replace with extA (caller-owned) -> ownedSingle MUST be closed!
+	cur = render3d.VideoFrame{Format: render3d.VideoFrameExternal, External: extA, ExternalOwned: false, Sequence: 8}
+	if updated, err := vt.Update(time.Millisecond); err != nil || !updated {
+		t.Fatalf("Update(back to extA) = (%v, %v)", updated, err)
+	}
+	if ownedSingle.Valid() {
+		t.Fatal("ownedSingle leaked after re-presentation with ExternalOwned=false")
+	}
+
+	// 4. Per-plane ExternalOwned preservation for external NV12 pairs.
+	ownedY, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "owned-y", Dimension: gpu.Dim2D, Width: 4, Height: 4,
+		Format: gpu.FormatR8Unorm, Usage: gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture ownedY: %v", err)
+	}
+	ownedUV, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "owned-uv", Dimension: gpu.Dim2D, Width: 2, Height: 2,
+		Format: gpu.FormatRG8Unorm, Usage: gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture ownedUV: %v", err)
+	}
+	callerUV, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "caller-uv", Dimension: gpu.Dim2D, Width: 2, Height: 2,
+		Format: gpu.FormatRG8Unorm, Usage: gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture callerUV: %v", err)
+	}
+	defer func() { _ = callerUV.Close() }()
+
+	cur = render3d.VideoFrame{
+		Format: render3d.VideoFrameExternal, External: ownedY, ExternalUV: ownedUV,
+		ExternalOwned: true, Sequence: 9,
+	}
+	if updated, err := vt.Update(time.Millisecond); err != nil || !updated {
+		t.Fatalf("Update(ownedY+ownedUV) = (%v, %v)", updated, err)
+	}
+	// Keep ownedY while swapping UV to callerUV with ExternalOwned=false.
+	cur = render3d.VideoFrame{
+		Format: render3d.VideoFrameExternal, External: ownedY, ExternalUV: callerUV,
+		ExternalOwned: false, Sequence: 10,
+	}
+	if updated, err := vt.Update(time.Millisecond); err != nil || !updated {
+		t.Fatalf("Update(ownedY+callerUV) = (%v, %v)", updated, err)
+	}
+	if ownedUV.Valid() {
+		t.Fatal("replaced ownedUV was not closed")
+	}
+	if !ownedY.Valid() || !callerUV.Valid() {
+		t.Fatal("active ownedY or callerUV closed prematurely")
+	}
+
+	if err := vt.Close(); err != nil {
+		t.Fatalf("vt.Close: %v", err)
+	}
+	if ownedY.Valid() {
+		t.Fatal("ownedY was not closed on vt.Close() despite prior ExternalOwned=true")
+	}
+	if !callerUV.Valid() || !extA.Valid() {
+		t.Fatal("caller-owned textures closed unexpectedly on vt.Close()")
+	}
+	endTexBytes, endBufBytes := render3d.ResourceTotals()
+	if endTexBytes != baseTexBytes || endBufBytes != baseBufBytes {
+		t.Fatalf("ResourceTotals leaked: before=(%d,%d) after=(%d,%d)", baseTexBytes, baseBufBytes, endTexBytes, endBufBytes)
+	}
+}
+
+func TestVideoTextureOddDimensionChromaAlignment(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	baseTexBytes, baseBufBytes := render3d.ResourceTotals()
+
+	// Build a non-solid 5x3 4:2:0 frame (chroma 3x2):
+	// Chroma columns cx=0,1 (luma x=0..3) in top chroma row cy=0 (luma y=0..1) -> red.
+	// Chroma column cx=2 (luma x=4) in top chroma row cy=0 -> blue.
+	// Bottom chroma row cy=1 (luma y=2) -> green across all columns.
+	yR, uR, vR := encodeRGBToYUVBytes(240, 20, 20, render3d.VideoColorBT709, render3d.VideoRangeLimited)
+	yB, uB, vB := encodeRGBToYUVBytes(20, 30, 240, render3d.VideoColorBT709, render3d.VideoRangeLimited)
+	yG, uG, vG := encodeRGBToYUVBytes(20, 230, 30, render3d.VideoColorBT709, render3d.VideoRangeLimited)
+
+	const w, h, cw, ch = 5, 3, 3, 2
+	yPlane := make([]byte, w*h)
+	for row := range h {
+		for col := range w {
+			switch {
+			case row == 2:
+				yPlane[row*w+col] = yG
+			case col == 4:
+				yPlane[row*w+col] = yB
+			default:
+				yPlane[row*w+col] = yR
+			}
+		}
+	}
+	uPlane := []byte{uR, uR, uB, uG, uG, uG}
+	vPlane := []byte{vR, vR, vB, vG, vG, vG}
+	uvPlane := make([]byte, cw*ch*2)
+	for i := range cw * ch {
+		uvPlane[i*2] = uPlane[i]
+		uvPlane[i*2+1] = vPlane[i]
+	}
+
+	frames := []render3d.VideoFrame{
+		{Width: w, Height: h, Format: render3d.VideoFrameNV12, ColorSpace: render3d.VideoColorBT709, ColorRange: render3d.VideoRangeLimited, Sequence: 1, Data: yPlane, UV: uvPlane},
+		{Width: w, Height: h, Format: render3d.VideoFrameI420, ColorSpace: render3d.VideoColorBT709, ColorRange: render3d.VideoRangeLimited, Sequence: 2, Data: yPlane, U: uPlane, V: vPlane},
+	}
+
+	for _, f := range frames {
+		t.Run(f.Format.String(), func(t *testing.T) {
+			src := &render3d.CallbackFrameSource{
+				Acquire: func(time.Duration) (render3d.VideoFrame, bool, error) { return f, true, nil },
+			}
+			vt, err := render3d.NewVideoTexture(nil, dev, src, render3d.VideoTextureOptions{AutoPlay: true})
+			if err != nil {
+				t.Fatalf("NewVideoTexture: %v", err)
+			}
+			defer func() { _ = vt.Close() }()
+			if updated, err := vt.Update(0); err != nil || !updated {
+				t.Fatalf("Update = (%v, %v)", updated, err)
+			}
+			got := readTexMipSync(t, dev, sr, vt.Texture().Texture(), 0)
+			pxAt := func(x, y int) [4]byte {
+				off := (y*w + x) * 4
+				return [4]byte{got[off], got[off+1], got[off+2], got[off+3]}
+			}
+			// Luma column x=3 belongs to chroma cx=1 (red). Unscaled UV (0.7 = 2.1/3) leaked past 2.0/3 into blue!
+			px30 := pxAt(3, 0)
+			if px30[0] <= px30[2]+60 {
+				t.Fatalf("%s odd 5x3 (3,0) = %v, want red-dominant (aligned to chroma cx=1)", f.Format, px30)
+			}
+			// Luma column x=4 belongs to chroma cx=2 (blue).
+			px40 := pxAt(4, 0)
+			if px40[2] <= px40[0]+60 {
+				t.Fatalf("%s odd 5x3 (4,0) = %v, want blue-dominant (aligned to chroma cx=2)", f.Format, px40)
+			}
+			// Luma row y=1 belongs to chroma cy=0 (red at x=0); row y=2 belongs to chroma cy=1 (green at x=0).
+			px01 := pxAt(0, 1)
+			if px01[0] <= px01[1]+60 {
+				t.Fatalf("%s odd 5x3 (0,1) = %v, want red-dominant (aligned to chroma cy=0)", f.Format, px01)
+			}
+			px02 := pxAt(0, 2)
+			if px02[1] <= px02[0]+60 {
+				t.Fatalf("%s odd 5x3 (0,2) = %v, want green-dominant (aligned to chroma cy=1)", f.Format, px02)
+			}
+		})
+	}
+
+	endTexBytes, endBufBytes := render3d.ResourceTotals()
+	if endTexBytes != baseTexBytes || endBufBytes != baseBufBytes {
+		t.Fatalf("ResourceTotals leaked: before=(%d,%d) after=(%d,%d)", baseTexBytes, baseBufBytes, endTexBytes, endBufBytes)
+	}
+}
+
+func TestVideoTextureColorSpaceRangeDedupAndCloseZeroDims(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	cur := makeSolidNV12Frame(4, 4, 81, 90, 240, 0, 0, render3d.VideoColorBT601, render3d.VideoRangeLimited, 0, 0)
+	src := &render3d.CallbackFrameSource{
+		Acquire: func(time.Duration) (render3d.VideoFrame, bool, error) { return cur, true, nil },
+	}
+	vt, err := render3d.NewVideoTexture(nil, dev, src, render3d.VideoTextureOptions{AutoPlay: true})
+	if err != nil {
+		t.Fatalf("NewVideoTexture: %v", err)
+	}
+
+	if updated, err := vt.Update(0); err != nil || !updated || vt.UploadedFrames() != 1 {
+		t.Fatalf("first Update = (%v, %v) uploads=%d", updated, err, vt.UploadedFrames())
+	}
+	// Identical PTS=0, Sequence=0, ColorSpace, ColorRange -> deduplicated.
+	if updated, err := vt.Update(0); err != nil || updated || vt.UploadedFrames() != 1 {
+		t.Fatalf("duplicate Update = (%v, %v) uploads=%d", updated, err, vt.UploadedFrames())
+	}
+	// Toggling ColorSpace on the same PTS=0, Sequence=0 MUST trigger reconversion.
+	cur.ColorSpace = render3d.VideoColorBT709
+	if updated, err := vt.Update(0); err != nil || !updated || vt.UploadedFrames() != 2 {
+		t.Fatalf("ColorSpace toggle Update = (%v, %v) uploads=%d", updated, err, vt.UploadedFrames())
+	}
+	// Toggling ColorRange on the same PTS=0, Sequence=0 MUST trigger reconversion.
+	cur.ColorRange = render3d.VideoRangeFull
+	if updated, err := vt.Update(0); err != nil || !updated || vt.UploadedFrames() != 3 {
+		t.Fatalf("ColorRange toggle Update = (%v, %v) uploads=%d", updated, err, vt.UploadedFrames())
+	}
+
+	if vt.Width() != 4 || vt.Height() != 4 {
+		t.Fatalf("dims before Close = %dx%d, want 4x4", vt.Width(), vt.Height())
+	}
+	if err := vt.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if vt.Width() != 0 || vt.Height() != 0 || vt.HasFrame() {
+		t.Fatalf("after Close: dims=%dx%d hasFrame=%v, want 0x0 false", vt.Width(), vt.Height(), vt.HasFrame())
+	}
+}
+
+func TestVideoTextureSetDeviceRetainedRecovery(t *testing.T) {
+	// 1. Live device switch (dev1 -> unrelated dev2) rebuilds all handles cleanly with zero leaks.
+	sr1 := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr1.Close)
+	sr2 := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr2.Close)
+
+	baseTexBytes, baseBufBytes := render3d.ResourceTotals()
+
+	yR, uR, vR := encodeRGBToYUVBytes(230, 30, 20, render3d.VideoColorBT709, render3d.VideoRangeLimited)
+	cur := makeSolidNV12Frame(4, 4, yR, uR, vR, 0, 0, render3d.VideoColorBT709, render3d.VideoRangeLimited, 1, 0)
+	src := &render3d.CallbackFrameSource{
+		Acquire: func(time.Duration) (render3d.VideoFrame, bool, error) { return cur, true, nil },
+	}
+	vt, err := render3d.NewVideoTexture(nil, sr1.Device(), src, render3d.VideoTextureOptions{
+		Label:    "retained-vt",
+		Retained: true,
+		AutoPlay: true,
+	})
+	if err != nil {
+		t.Fatalf("NewVideoTexture: %v", err)
+	}
+	if updated, err := vt.Update(0); err != nil || !updated {
+		t.Fatalf("Update on dev1 = (%v, %v)", updated, err)
+	}
+
+	vt.SetDevice(sr2.Device())
+	if !vt.Valid() {
+		t.Fatal("VideoTexture invalid after SetDevice(dev2)")
+	}
+	if updated, err := vt.Update(0); err != nil || !updated {
+		t.Fatalf("Update after SetDevice(dev2) = (%v, %v)", updated, err)
+	}
+	px := readTexMipSync(t, sr2.Device(), sr2, vt.Texture().Texture(), 0)
+	if px[0] < 215 || px[1] > 45 || px[2] > 45 || px[3] != 255 {
+		t.Fatalf("recovered pixel on dev2 = %v, want red", px[:4])
+	}
+	if err := vt.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// 2. Real NSGo Retained device-loss & restore via nsgotest (TriggerGPUDeviceLost / RestoreGPUDevice).
+	const size = 16
+	var (
+		viewVT  *render3d.VideoTexture
+		viewSky *render3d.EquirectangularSkyboxPipeline
+		skyBG   *gpu.BindGroup
+		skyGen  uint64
+		frames  int
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID:      "video-viewport",
+			Style:       core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+			DepthFormat: gpu.FormatDepth24Plus,
+			OnReady: func(dev *gpu.Device) {
+				var err error
+				if viewVT == nil {
+					viewVT, err = render3d.NewVideoTexture(cx, dev, src, render3d.VideoTextureOptions{
+						Label:    "view-retained-vt",
+						Retained: true,
+						AutoPlay: true,
+					})
+					if err != nil {
+						t.Fatalf("NewVideoTexture in OnReady: %v", err)
+					}
+					viewSky, err = render3d.NewEquirectangularSkyboxPipeline(cx, dev, render3d.SkyboxPipelineDesc{
+						Label:       "view-retained-sky",
+						ColorFormat: dev.SurfaceFormat(),
+						DepthFormat: gpu.FormatDepth24Plus,
+						Retained:    true,
+					})
+					if err != nil {
+						t.Fatalf("NewEquirectangularSkyboxPipeline in OnReady: %v", err)
+					}
+				} else {
+					viewVT.SetDevice(dev)
+					viewSky.SetDevice(dev)
+					skyBG = nil
+					skyGen = 0
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				viewVT.BeginFrame()
+				if _, err := viewVT.UpdatePass(frame, time.Millisecond); err != nil {
+					t.Fatalf("UpdatePass in OnFrame: %v", err)
+				}
+				if skyBG == nil || !skyBG.Valid() || skyGen != viewVT.Generation() {
+					if skyBG != nil {
+						_ = skyBG.Close()
+					}
+					var err error
+					skyBG, err = viewSky.BindTexture(cx, viewVT.Texture())
+					if err != nil {
+						t.Fatalf("BindTexture in OnFrame: %v", err)
+					}
+					skyGen = viewVT.Generation()
+				}
+				cam := scene3d.NewPerspectiveCamera(math3d.Vec3{}, math3d.DegToRad(60), 1, 0.1, 100)
+				cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3Up())
+				viewSky.WriteCamera(cam)
+				pass := frame.BeginRenderPass(gpu.RenderPassDesc{
+					ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+					DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+				})
+				viewSky.Draw(pass, skyBG)
+				pass.End()
+				frame.Submit()
+				frames++
+			},
+		})
+	}, nsgotest.Size(size, size), nsgotest.ManualFrames())
+
+	app.Advance(16 * time.Millisecond)
+	if frames == 0 || viewVT == nil || !viewVT.Valid() {
+		t.Fatal("initial retained VideoTexture frame did not render")
+	}
+	firstTex := viewVT.Texture()
+	beforeImg, err := app.GPUReadPixels("id:video-viewport")
+	if err != nil {
+		t.Fatalf("GPUReadPixels before loss: %v", err)
+	}
+	before := beforeImg.RGBAAt(size/2, size/2)
+	if before.R < 200 || before.G > 50 || before.B > 50 {
+		t.Fatalf("pre-loss screenshot pixel = %v, want red", before)
+	}
+
+	app.TriggerGPUDeviceLost("id:video-viewport", nsgotest.GPULostContextLost, "context lost")
+	if viewVT.Valid() {
+		t.Fatal("VideoTexture still valid during device loss")
+	}
+	app.RestoreGPUDevice("id:video-viewport")
+	if !viewVT.Valid() || !viewSky.Valid() {
+		t.Fatalf("retained resources not valid after RestoreGPUDevice: vt=%v sky=%v", viewVT.Valid(), viewSky.Valid())
+	}
+	app.Advance(16 * time.Millisecond)
+	if viewVT.Texture() != firstTex {
+		t.Fatal("retained owned GPUTexture handle was not preserved across device-loss restore")
+	}
+	afterImg, err := app.GPUReadPixels("id:video-viewport")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after restore: %v", err)
+	}
+	after := afterImg.RGBAAt(size/2, size/2)
+	if after.R < 200 || after.G > 50 || after.B > 50 {
+		t.Fatalf("post-restore screenshot pixel = %v, want red", after)
+	}
+	if skyBG != nil {
+		_ = skyBG.Close()
+	}
+	_ = viewSky.Close()
+	_ = viewVT.Close()
+
+	endTexBytes, endBufBytes := render3d.ResourceTotals()
+	if endTexBytes != baseTexBytes || endBufBytes != baseBufBytes {
+		t.Fatalf("ResourceTotals leaked after SetDevice recovery: before=(%d,%d) after=(%d,%d)", baseTexBytes, baseBufBytes, endTexBytes, endBufBytes)
+	}
+}
+
+func TestFrameSequenceSourceOverflowMixedSequenceAndConcurrentRead(t *testing.T) {
+	// Tiny fps overflowing time.Duration and huge sub-ns fps must be rejected.
+	for _, badFPS := range []float64{1e-12, 1e-15, math.SmallestNonzeroFloat64, 1e12, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if _, err := render3d.NewFrameSequenceSource([]render3d.VideoFrame{{}}, badFPS); !errors.Is(err, render3d.ErrInvalidVideoTexture) {
+			t.Fatalf("NewFrameSequenceSource(fps=%v) = %v, want ErrInvalidVideoTexture", badFPS, err)
+		}
+	}
+	// Total duration overflow across multiple frames.
+	if _, err := render3d.NewFrameSequenceSource([]render3d.VideoFrame{{}, {}}, 2e-10); !errors.Is(err, render3d.ErrInvalidVideoTexture) {
+		t.Fatalf("NewFrameSequenceSource(2 frames at 2e-10 fps) = %v, want ErrInvalidVideoTexture", err)
+	}
+	if _, err := render3d.NewFrameSequenceSource([]render3d.VideoFrame{{PTS: time.Duration(math.MaxInt64) - time.Millisecond}}, 1); !errors.Is(err, render3d.ErrInvalidVideoTexture) {
+		t.Fatalf("NewFrameSequenceSource(PTS near MaxInt64) = %v, want ErrInvalidVideoTexture", err)
+	}
+
+	// Mixed explicit and zero Sequence values MUST NOT collide.
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	mixed := []render3d.VideoFrame{
+		{Width: 2, Height: 2, Format: render3d.VideoFrameRGBA8, Sequence: 0, Data: solidPixels(2, 2, [4]byte{10, 0, 0, 255})},
+		{Width: 2, Height: 2, Format: render3d.VideoFrameRGBA8, Sequence: 1, Data: solidPixels(2, 2, [4]byte{20, 0, 0, 255})},
+		{Width: 2, Height: 2, Format: render3d.VideoFrameRGBA8, Sequence: 0, Data: solidPixels(2, 2, [4]byte{30, 0, 0, 255})},
+		{Width: 2, Height: 2, Format: render3d.VideoFrameRGBA8, Sequence: 5, Data: solidPixels(2, 2, [4]byte{40, 0, 0, 255})},
+		{Width: 2, Height: 2, Format: render3d.VideoFrameRGBA8, Sequence: 0, Data: solidPixels(2, 2, [4]byte{50, 0, 0, 255})},
+	}
+	seqSrc, err := render3d.NewFrameSequenceSource(mixed, 10)
+	if err != nil {
+		t.Fatalf("NewFrameSequenceSource(mixed): %v", err)
+	}
+	seenSeqs := make(map[uint64]int)
+	for i := range mixed {
+		f, ok, err := seqSrc.AcquireFrame(time.Duration(i) * 100 * time.Millisecond)
+		if err != nil || !ok {
+			t.Fatalf("AcquireFrame(%d) = (%v, %v)", i, ok, err)
+		}
+		if prev, dup := seenSeqs[f.Sequence]; dup {
+			t.Fatalf("frame %d Sequence=%d collided with frame %d", i, f.Sequence, prev)
+		}
+		seenSeqs[f.Sequence] = i
+	}
+	vt, err := render3d.NewVideoTexture(nil, dev, seqSrc, render3d.VideoTextureOptions{AutoPlay: true})
+	if err != nil {
+		t.Fatalf("NewVideoTexture: %v", err)
+	}
+	for i := range mixed {
+		dt := 100 * time.Millisecond
+		if i == 0 {
+			dt = 0
+		}
+		if updated, err := vt.Update(dt); err != nil || !updated {
+			t.Fatalf("mixed frame %d Update = (%v, %v)", i, updated, err)
+		}
+	}
+	if vt.UploadedFrames() != 5 {
+		t.Fatalf("UploadedFrames = %d, want 5", vt.UploadedFrames())
+	}
+	_ = vt.Close()
+
+	// Concurrent AcquireFrame + Seek across goroutines must be race-free (immutable FrameSequenceSource).
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 50 {
+				at := time.Duration((id+i)%5) * 100 * time.Millisecond
+				_ = seqSrc.Seek(at)
+				if _, ok, err := seqSrc.AcquireFrame(at); err != nil || !ok {
+					t.Errorf("concurrent AcquireFrame failed: ok=%v err=%v", ok, err)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

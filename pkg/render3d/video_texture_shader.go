@@ -48,6 +48,20 @@ fn video_srgb_to_linear_ch(c: f32) -> f32 {
 	return pow((v + 0.055) / 1.055, 2.4);
 }
 
+fn video_chroma_uv(uv: vec2<f32>, y_dims: vec2<u32>, c_dims: vec2<u32>) -> vec2<f32> {
+	let y_f = vec2<f32>(y_dims);
+	let c_f = max(vec2<f32>(c_dims), vec2<f32>(1.0, 1.0));
+	var scale = vec2<f32>(1.0, 1.0);
+	if (c_dims.x < y_dims.x) {
+		scale.x = y_f.x / (2.0 * c_f.x);
+	}
+	if (c_dims.y < y_dims.y) {
+		scale.y = y_f.y / (2.0 * c_f.y);
+	}
+	let half_texel = vec2<f32>(0.5, 0.5) / c_f;
+	return clamp(uv * scale, half_texel, vec2<f32>(1.0, 1.0) - half_texel);
+}
+
 fn video_yuv_to_rgba(p: VideoYUVParams, y_raw: f32, u_raw: f32, v_raw: f32) -> vec4<f32> {
 	let y = (y_raw - p.range_params.x) * p.range_params.y;
 	let cb = (u_raw - p.range_params.z) * p.range_params.w;
@@ -80,7 +94,8 @@ const VideoYUVNV12WGSL = videoYUVCommonWGSL + `
 @fragment
 fn fs_video_nv12(in: VideoVertexOut) -> @location(0) vec4<f32> {
 	let y_raw = textureSampleLevel(y_tex, yuv_sampler, in.uv, 0.0).r;
-	let uv_raw = textureSampleLevel(uv_tex, yuv_sampler, in.uv, 0.0).rg;
+	let c_uv = video_chroma_uv(in.uv, textureDimensions(y_tex), textureDimensions(uv_tex));
+	let uv_raw = textureSampleLevel(uv_tex, yuv_sampler, c_uv, 0.0).rg;
 	return video_yuv_to_rgba(yuv_params, y_raw, uv_raw.x, uv_raw.y);
 }
 `
@@ -98,8 +113,9 @@ const VideoYUVI420WGSL = videoYUVCommonWGSL + `
 @fragment
 fn fs_video_i420(in: VideoVertexOut) -> @location(0) vec4<f32> {
 	let y_raw = textureSampleLevel(y_tex, yuv_sampler, in.uv, 0.0).r;
-	let u_raw = textureSampleLevel(u_tex, yuv_sampler, in.uv, 0.0).r;
-	let v_raw = textureSampleLevel(v_tex, yuv_sampler, in.uv, 0.0).r;
+	let c_uv = video_chroma_uv(in.uv, textureDimensions(y_tex), textureDimensions(u_tex));
+	let u_raw = textureSampleLevel(u_tex, yuv_sampler, c_uv, 0.0).r;
+	let v_raw = textureSampleLevel(v_tex, yuv_sampler, c_uv, 0.0).r;
 	return video_yuv_to_rgba(yuv_params, y_raw, u_raw, v_raw);
 }
 `
