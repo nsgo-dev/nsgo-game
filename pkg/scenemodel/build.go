@@ -76,15 +76,29 @@ const (
 	MaterialPBR MaterialShading = iota
 	// MaterialToon lights the surface with banded cel diffuse lighting and an optional Fresnel rim.
 	MaterialToon
+	// MaterialShadingMatcap shades the surface with a view-space spherical MatCap texture independent of scene lights.
+	MaterialShadingMatcap
+	// MaterialShadingNormal shades the surface with world-space geometric normal visualization ((N*0.5+0.5), 1).
+	MaterialShadingNormal
+	// MaterialShadingDepth shades the surface with linear view-space depth visualization (white at near, black at far).
+	MaterialShadingDepth
+	// MaterialShadingDefault is an alias for MaterialPBR (the zero value), selecting default scene shading.
+	MaterialShadingDefault = MaterialPBR
 )
 
-// String returns "pbr" or "toon", or "MaterialShading(n)" for any other value.
+// String returns "pbr", "toon", "matcap", "normal" or "depth", or "MaterialShading(n)" for any other value.
 func (s MaterialShading) String() string {
 	switch s {
 	case MaterialPBR:
 		return "pbr"
 	case MaterialToon:
 		return "toon"
+	case MaterialShadingMatcap:
+		return "matcap"
+	case MaterialShadingNormal:
+		return "normal"
+	case MaterialShadingDepth:
+		return "depth"
 	}
 	return fmt.Sprintf("MaterialShading(%d)", uint8(s))
 }
@@ -300,6 +314,16 @@ type Material struct {
 	Volume MaterialVolume
 	// ThicknessTexture is the linear green-channel multiplier for volume thickness and solid subsurface shading.
 	ThicknessTexture *Texture
+	// Matcap is a pre-uploaded spherical MatCap texture used when Shading is MaterialShadingMatcap. When nil, Renderer uploads MatcapImage (if set) or falls back to a 1x1 white MatCap texture.
+	Matcap *render3d.GPUTexture
+	// MatcapImage is an optional CPU image uploaded as an sRGB spherical MatCap texture when Shading is MaterialShadingMatcap and Matcap is nil.
+	MatcapImage image.Image
+	// Wireframe draws the part's triangle edges using a portable barycentric wireframe pass instead of solid shading when Renderer's shading is non-auxiliary.
+	Wireframe bool
+	// WireframeColor is the linear RGBA color of the wireframe edges when Wireframe is true; a zero value falls back to BaseColor (or opaque white when BaseColor is also zero).
+	WireframeColor [4]float32
+	// WireframeWidth is the wireframe edge thickness in pixels when Wireframe is true; non-positive values default to 1.5.
+	WireframeWidth float32
 }
 
 // MaterialVolume carries KHR_materials_volume parameters in their original units.

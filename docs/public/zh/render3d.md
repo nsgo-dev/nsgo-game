@@ -2264,3 +2264,12 @@ if err == nil {
   - `LinePipeline` 绘制支持正向深度与 `ReversedZ` 深度测试的 1 px 硬件线段（`TopologyLineList` / `TopologyLineStrip`），支持逐顶点线性颜色插值、染色与透明度、可选透明裁剪/混合、`targetFormat.IsSRGB()` 单次伽马感知，以及基于累积弧长的虚线模式（`DashSize`、`GapSize`、`DashOffset`、`DashScale`）。
   - `FatLinePipeline` 在顶点着色器中将每条线段实例展开为屏幕空间四边形（在 WebGPU、Metal、Vulkan、D3D12、GLES3 与 `SoftwareRenderer` 上行为一致），在透视除法前于裁剪空间对穿过近平面的线段执行精确裁剪，防零长退化线段，支持恒定像素宽度（`WorldUnits: false`）与透视世界单位宽度（`WorldUnits: true`）、SDF 抗锯齿边缘、`LineCapRound` / `LineCapButt` / `LineCapSquare` 端帽（圆帽在折线拐角自然形成平滑圆角连接）及透视精确的三维弧长虚线。两套管线均采用带 `BeginFrame()` / `Close()` 延迟回收的动态偏移 uniform 环。
 - **网格提取与 glTF 集成**：`ExtractEdges(m, creaseAngle)` 在焊接硬边法线拆分重合顶点后提取边界边、折痕边（相邻面夹角大于 `creaseAngle`）与非流形边（24 顶点拆分立方体在 15 度阈值下精确提取 12 条外棱，省略共面面对角线）；`ExtractWireframe(m)` 输出去重后的唯一三角形边。`scenemodel.Build` 将 glTF 的 `ModeLines`、`ModeLineStrip` 与 `ModeLineLoop` 图元解析到 `Built.Lines`，`scenemodel.Renderer` 按节点变换、可见性、视口/裁剪矩形与 `AlphaMode` 进行深度测试绘制。
+
+## MatCap、可移植线框与逐材质法线/深度着色（`MatcapPipeline`、`WireframePipeline`）
+
+面向无光照雕刻/风格化预览、不依赖硬件 `PolygonModeLine` 的全后端线框渲染，以及光照场景内单物体的法线/深度检视（#4267）：
+
+- **球面 MatCap 着色（`MatcapMaterial`、`MatcapPipeline`）**：通过带极点保护（`|viewDir.y| > 0.999`）的视线正交基将视图空间法线透视精确地映射到球面 MatCap 纹理（`Texture` 为 nil 时自动回退到内置 1×1 白色纹理，算法与 Three.js `MeshMatcapMaterial` 一致），支持线性 RGBA `Color` 染色与透明度、`AlphaOpaque` / `AlphaMask` / `AlphaBlend` 模式、可选切线空间 `NormalMap` 扰动（`NormalScale`、`DrawWithTangents` / `UploadMatcapTangents`）以及 `DoubleSided` 背面 `front_facing` 法线翻转。导出 CPU 参考函数（`EvaluateMatcapUV`、`PerturbMatcapNormal`、`ShadeMatcapCPU`）与 WGSL 计算逐项对齐。
+- **可移植重心线框（`WireframeMaterial`、`WireframePipeline`、`BuildWireframeMesh`、`UploadWireframeMesh`）**：将任意带索引或非索引 `Mesh` 展开为带顶点重心坐标的三角形网格（`WireframeVertexLayout`），片元阶段利用 `fwidth(bary)` 实现抗锯齿边线，并在屏幕导数为零的后端（如 `gpu.NewSoftwareRenderer`）自动回退到平滑重心线宽。支持像素级 `LineWidth`、边线颜色与透明度 `Color`、可选内部填充 `FillColor` / `FillOpacity`（`0` 丢弃内部像素呈透明纯线框，`> 0` 呈实体/半透明填充叠加清晰线框）、`DoubleSided`、`DepthWrite`、`NoDepthTest`、正向/反向深度（`ReversedZ`）以及 sRGB 目标单次伽马编码。
+- **`scenemodel.Material` 逐材质着色覆盖**：在常规光照场景中可为任意部件单独设置 `Shading` 为 `MaterialShadingMatcap`（配合 `Matcap` 或 `MatcapImage`）、`MaterialShadingNormal` 或 `MaterialShadingDepth`，或开启 `Wireframe: true`（`WireframeColor`、`WireframeWidth`），与场景中其他 PBR 物体互不影响。`scenemodel.Renderer` 按目标颜色格式（`colorFormatFor`）、MSAA 采样数（`sampleCountFor`）、HDR/泛光线性输出、混合、剔除与深度状态惰性缓存管线，将 `BeginFrame()` 转发给所有已缓存的 MatCap/线框管线，完整遵循 `SetViewportRect`/`SetScissorRect`、`RenderOrder`、`SkipFrustumCull` 与 `LayerMask`，并在 `Close()` 时零泄漏释放全部 GPU 资源。
+

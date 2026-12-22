@@ -266,6 +266,7 @@ func (r *Renderer) BeginFrame() {
 	}
 	_ = r.flushRetiredBatchBuffers()
 	r.beginFrameLines()
+	r.beginFramePerMaterialShading()
 }
 
 func (r *Renderer) flushRetiredBatchBuffers() error {
@@ -368,6 +369,9 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if pr.part.Material.Blend != MaterialBlendNormal {
+		return batchInstCompatKey{}, nil, nil, nil, nil, false
+	}
+	if !r.shading.auxiliary() && hasPerMaterialShading(&pr.part.Material) {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if pr.draw.lm != nil && r.shading == ShadingLit && !pr.part.Material.Unlit {

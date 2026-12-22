@@ -1241,6 +1241,7 @@ type Renderer struct {
 	// blendDescs holds the description of every alpha-blended part pipeline createPartPipeline made, and blendPipes the Material.Blend variants blendPipeline made from them, on the first part drawn with each.
 	blendDescs map[*gpu.Pipeline]gpu.PipelineDesc
 	blendPipes map[blendPipeKey]*gpu.Pipeline
+	perMat     perMaterialShadingState
 
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
@@ -5843,6 +5844,10 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			return
 		}
 	}
+	if !r.shading.auxiliary() && hasPerMaterialShading(&pr.part.Material) {
+		r.drawPerMaterialShading(pass, st, pr, pd, rd)
+		return
+	}
 	isColored := rd.PipelineID&coloredPipelineBit != 0
 	isNormal := rd.PipelineID&normalMapPipelineBit != 0
 	isToon := rd.PipelineID&toonPipelineBit != 0 && r.shading == ShadingLit
@@ -6691,6 +6696,7 @@ func (r *Renderer) Close() error {
 	err = errors.Join(err, r.closeBillboards())
 	err = errors.Join(err, r.closeLines())
 	err = errors.Join(err, r.closeBatchInstancing())
+	err = errors.Join(err, r.closePerMaterialShading())
 	for _, sm := range r.materials {
 		if sm != nil {
 			if sm.group != nil {
