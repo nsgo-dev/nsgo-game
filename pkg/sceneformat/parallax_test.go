@@ -3,6 +3,7 @@ package sceneformat_test
 import (
 	"bytes"
 	"errors"
+	"image/color"
 	"math"
 	"reflect"
 	"slices"
@@ -519,5 +520,452 @@ func TestRepeatTileRangesOverflowAndCapGuards(t *testing.T) {
 	built.Draw(d)
 	if draws := len(gametest.ImageDraws(d)); draws != total {
 		t.Fatalf("tiny 2D BuiltScene.Draw emitted %d image draws, want %d", draws, total)
+	}
+}
+
+func TestLayerCameraControlsYAMLRoundTripValidationResolveMergeAndPartition(t *testing.T) {
+	raw := `# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
+name: Camera Controls
+virtualWidth: 320
+virtualHeight: 180
+partition:
+  cellSize: 128
+  loadRadius: 256
+  unloadRadius: 384
+layers:
+  - name: sky
+    space: world
+    parallaxX: 0.5
+    parallaxY: 0.25
+    ignoreCameraZoom: true
+    ignoreCameraRotation: true
+    limitBeginX: 0
+    limitBeginY: -50
+    limitEndX: 200
+    limitEndY: 0
+    objects:
+      - id: cloud
+        x: 20
+        "y": 10
+        sprite:
+          atlas: ui
+          frame: heart
+  - name: hud_follow
+    space: screen
+    order: 10
+    ignoreCameraRotation: true
+    followViewport: true
+    followViewportScale: 0.5
+    objects:
+      - id: marker
+        x: 50
+        "y": 30
+        sprite:
+          atlas: ui
+          frame: heart
+        alwaysLoaded: true
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if string(encoded) != raw {
+		t.Fatalf("YAML round-trip mismatch:\ngot:\n%s\nwant:\n%s", encoded, raw)
+	}
+
+	// Clone deep-copies *float32 limit pointers.
+	cloned := doc.Clone()
+	*cloned.Layers[0].LimitBeginX = 99
+	*cloned.Layers[0].LimitEndY = 77
+	if *doc.Layers[0].LimitBeginX != 0 || *doc.Layers[0].LimitEndY != 0 {
+		t.Fatal("mutating cloned LimitBeginX/LimitEndY mutated source doc")
+	}
+
+	// PartitionScene preserves all new LayerDoc fields on both AlwaysLoaded and cell fragments.
+	partRes, err := sceneformat.PartitionScene(doc, sceneformat.PartitionOptions{})
+	if err != nil {
+		t.Fatalf("PartitionScene: %v", err)
+	}
+	alSky := partRes.AlwaysLoaded.Layers[0]
+	if !alSky.IgnoreCameraZoom || !alSky.IgnoreCameraRotation ||
+		alSky.LimitBeginX == nil || *alSky.LimitBeginX != 0 ||
+		alSky.LimitBeginY == nil || *alSky.LimitBeginY != -50 ||
+		alSky.LimitEndX == nil || *alSky.LimitEndX != 200 ||
+		alSky.LimitEndY == nil || *alSky.LimitEndY != 0 {
+		t.Fatalf("PartitionScene AlwaysLoaded dropped sky controls: %+v", alSky)
+	}
+	alHUD := partRes.AlwaysLoaded.Layers[1]
+	if !alHUD.FollowViewport || alHUD.FollowViewportScale != 0.5 || !alHUD.IgnoreCameraRotation {
+		t.Fatalf("PartitionScene AlwaysLoaded dropped hud_follow controls: %+v", alHUD)
+	}
+	var checkedCell bool
+	for _, cellDoc := range partRes.Cells {
+		for _, cl := range cellDoc.Layers {
+			if cl.Name == "sky" {
+				checkedCell = true
+				if !cl.IgnoreCameraZoom || !cl.IgnoreCameraRotation || cl.LimitBeginX == nil || *cl.LimitBeginX != 0 || cl.LimitEndX == nil || *cl.LimitEndX != 200 {
+					t.Fatalf("PartitionScene cell fragment dropped sky controls: %+v", cl)
+				}
+			}
+		}
+	}
+	if !checkedCell {
+		t.Fatal("expected at least one cell fragment containing sky layer")
+	}
+
+	// Validation rejections with exact FieldError paths.
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	for _, tc := range []struct {
+		name string
+		doc  *sceneformat.SceneDoc
+		path []string
+	}{
+		{
+			name: "limitBeginX > limitEndX",
+			doc: &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{
+				Name: "a", LimitBeginX: sceneformat.Float32(50), LimitEndX: sceneformat.Float32(10),
+			}}},
+			path: []string{"layers", "0", "limitEndX"},
+		},
+		{
+			name: "limitBeginY > limitEndY",
+			doc: &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{
+				Name: "a", LimitBeginY: sceneformat.Float32(0), LimitEndY: sceneformat.Float32(-5),
+			}}},
+			path: []string{"layers", "0", "limitEndY"},
+		},
+		{
+			name: "nan limitBeginX",
+			doc:  &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "a", LimitBeginX: &nan}}},
+			path: []string{"layers", "0", "limitBeginX"},
+		},
+		{
+			name: "inf limitEndY",
+			doc:  &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "a", LimitEndY: &inf}}},
+			path: []string{"layers", "0", "limitEndY"},
+		},
+		{
+			name: "negative followViewportScale",
+			doc:  &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "a", FollowViewport: true, FollowViewportScale: -0.5}}},
+			path: []string{"layers", "0", "followViewportScale"},
+		},
+		{
+			name: "nan followViewportScale",
+			doc:  &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "a", FollowViewportScale: nan}}},
+			path: []string{"layers", "0", "followViewportScale"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := sceneformat.Validate(tc.doc)
+			if err == nil {
+				t.Fatalf("Validate(%s) = nil, want error", tc.name)
+			}
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) || !slices.Equal(fe.Path, tc.path) {
+				t.Fatalf("FieldError = %v (path=%v), want path %v", err, fe, tc.path)
+			}
+		})
+	}
+
+	// Inheritance + LayerOverrides + Resolve + Clone + inverted-override validation.
+	scenes := newMemScenes(map[string]string{
+		"base.yaml": `version: 4
+name: Base
+virtualWidth: 320
+virtualHeight: 180
+layers:
+  - name: sky
+    limitBeginX: 0
+    limitEndX: 100
+  - name: hud
+    space: screen
+`,
+	})
+	derivedYAML := `# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
+inherits: base.yaml
+layerOverrides:
+  hud:
+    ignoreCameraRotation: true
+    followViewport: true
+    followViewportScale: 0.75
+  sky:
+    ignoreCameraZoom: true
+    limitBeginX: -20
+    limitEndX: 80
+`
+	derived, err := sceneformat.Parse([]byte(derivedYAML))
+	if err != nil {
+		t.Fatalf("Parse derived: %v", err)
+	}
+	derivedEnc, err := sceneformat.Encode(derived)
+	if err != nil || string(derivedEnc) != derivedYAML {
+		t.Fatalf("derived round-trip mismatch (err=%v):\n%s\nwant:\n%s", err, derivedEnc, derivedYAML)
+	}
+	derivedClone := derived.Clone()
+	*derivedClone.LayerOverrides["sky"].LimitBeginX = 5
+	*derivedClone.LayerOverrides["hud"].FollowViewportScale = 2
+	if *derived.LayerOverrides["sky"].LimitBeginX != -20 || *derived.LayerOverrides["hud"].FollowViewportScale != 0.75 {
+		t.Fatal("mutating cloned LayerOverrides mutated source doc")
+	}
+
+	resolved, err := sceneformat.Resolve(derived, scenes)
+	if err != nil {
+		t.Fatalf("Resolve derived: %v", err)
+	}
+	if !resolved.Layers[0].IgnoreCameraZoom || *resolved.Layers[0].LimitBeginX != -20 || *resolved.Layers[0].LimitEndX != 80 {
+		t.Fatalf("resolved sky = %+v", resolved.Layers[0])
+	}
+	if !resolved.Layers[1].FollowViewport || resolved.Layers[1].FollowViewportScale != 0.75 || !resolved.Layers[1].IgnoreCameraRotation {
+		t.Fatalf("resolved hud = %+v", resolved.Layers[1])
+	}
+
+	// Override producing inverted limits (base limitEndX=100, override limitBeginX=150) is refused by Resolve.
+	badOv, err := sceneformat.Parse([]byte("version: 4\ninherits: base.yaml\nlayerOverrides:\n  sky:\n    limitBeginX: 150\n"))
+	if err != nil {
+		t.Fatalf("Parse badOv: %v", err)
+	}
+	if _, err := sceneformat.Resolve(badOv, scenes); err == nil {
+		t.Fatal("Resolve with inverted limit override succeeded, want error")
+	}
+
+	// Direct edit on extended base layer is refused.
+	badExt, err := sceneformat.Parse([]byte("version: 4\ninherits: base.yaml\nlayers:\n  - name: sky\n    ignoreCameraZoom: true\n"))
+	if err != nil {
+		t.Fatalf("Parse badExt: %v", err)
+	}
+	if _, err := sceneformat.Resolve(badExt, scenes); err == nil || !strings.Contains(err.Error(), "layerOverrides") {
+		t.Fatalf("Resolve direct layer edit = %v, want layerOverrides error", err)
+	}
+
+	// 3-way Merge: clean merge of disjoint fields, field conflict, and post-merge validation conflict.
+	base := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers:  []sceneformat.LayerDoc{{Name: "sky", Space: sceneformat.SpaceWorld}},
+	}
+	ours := base.Clone()
+	ours.Layers[0].IgnoreCameraZoom = true
+	ours.Layers[0].LimitBeginX = sceneformat.Float32(-10)
+	theirs := base.Clone()
+	theirs.Layers[0].IgnoreCameraRotation = true
+	theirs.Layers[0].LimitEndX = sceneformat.Float32(100)
+
+	merged, err := sceneformat.Merge(base, ours, theirs)
+	if err != nil || len(merged.Conflicts) != 0 {
+		t.Fatalf("clean Merge: err=%v conflicts=%+v", err, merged.Conflicts)
+	}
+	ml := merged.Doc.Layers[0]
+	if !ml.IgnoreCameraZoom || !ml.IgnoreCameraRotation || *ml.LimitBeginX != -10 || *ml.LimitEndX != 100 {
+		t.Fatalf("merged layer = %+v", ml)
+	}
+
+	// Conflicting edits on FollowViewportScale produce a layer conflict.
+	oursConf := base.Clone()
+	oursConf.Layers[0].FollowViewportScale = 0.5
+	theirsConf := base.Clone()
+	theirsConf.Layers[0].FollowViewportScale = 0.25
+	confRes, err := sceneformat.Merge(base, oursConf, theirsConf)
+	if err != nil || len(confRes.Conflicts) != 1 || confRes.Conflicts[0].Scope != "layer" || confRes.Conflicts[0].Field != "followViewportScale" {
+		t.Fatalf("conflict Merge = err=%v conflicts=%+v", err, confRes.Conflicts)
+	}
+
+	// Disjoint edits that combine into LimitBeginX > LimitEndX trigger ConflictValidation.
+	oursInv := base.Clone()
+	oursInv.Layers[0].LimitBeginX = sceneformat.Float32(200)
+	theirsInv := base.Clone()
+	theirsInv.Layers[0].LimitEndX = sceneformat.Float32(100)
+	invRes, err := sceneformat.Merge(base, oursInv, theirsInv)
+	if err != nil || len(invRes.Conflicts) != 1 || invRes.Conflicts[0].Kind != sceneformat.ConflictValidation {
+		t.Fatalf("inverted limits Merge = err=%v conflicts=%+v, want ConflictValidation", err, invRes.Conflicts)
+	}
+}
+
+func TestBuiltSceneIgnoreZoomRotationLimitsAndFollowViewportDrawAndHitTest(t *testing.T) {
+	// Build a solid red 16x16 sprite atlas (and a 40x8 bar) for pixel-exact RenderBuilt + HitTest checks.
+	atlas := &sprite.Atlas{
+		Image: solidImageSource(64, 64, color.RGBA{R: 255, A: 255}),
+		Frames: map[string]sprite.Frame{
+			"box": {Name: "box", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+			"bar": {Name: "bar", X: 0, Y: 0, W: 40, H: 8, Width: 40, Height: 8},
+		},
+	}
+	res := sceneformat.AtlasMap{"fx": atlas}
+
+	// 1. IgnoreCameraZoom: camera Zoom=2, X=40, Y=20; Parallax=0.5 -> pcam=(20, 10).
+	// Box centered at (20, 10) renders at view (50, 50) at 1x size (16x16: [42..58]), NOT 2x ([34..66]).
+	zoomDoc := &sceneformat.SceneDoc{
+		Version:         4,
+		VirtualWidth:    100,
+		VirtualHeight:   100,
+		BackgroundColor: "#000000",
+		Camera:          &sceneformat.CameraDoc{X: 40, Y: 20, Zoom: sceneformat.Float32(2)},
+		Layers: []sceneformat.LayerDoc{{
+			Name:             "sky",
+			Space:            sceneformat.SpaceWorld,
+			ParallaxX:        sceneformat.Float32(0.5),
+			ParallaxY:        sceneformat.Float32(0.5),
+			IgnoreCameraZoom: true,
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "box", X: 20, Y: 10, OriginX: 8, OriginY: 8,
+				Sprite: &sceneformat.SpriteRef{Atlas: "fx", Frame: "box"},
+			}},
+		}},
+	}
+	builtZoom, err := sceneformat.Build(zoomDoc, res)
+	if err != nil {
+		t.Fatalf("Build zoomDoc: %v", err)
+	}
+	imgZoom, err := sceneformat.RenderBuilt(builtZoom, 100, 100)
+	if err != nil {
+		t.Fatalf("RenderBuilt zoomDoc: %v", err)
+	}
+	if px := imgZoom.RGBAAt(44, 50); px.R < 200 {
+		t.Fatalf("BuiltScene IgnoreCameraZoom pixel (44,50) = %+v, want red", px)
+	}
+	if px := imgZoom.RGBAAt(38, 50); px.R > 20 {
+		t.Fatalf("BuiltScene IgnoreCameraZoom pixel (38,50) = %+v, want black", px)
+	}
+	if hit := builtZoom.HitTest(44, 50); hit == nil || hit.ID != "box" {
+		t.Fatalf("BuiltScene IgnoreCameraZoom HitTest(44,50) = %v, want box", hit)
+	}
+	if hit := builtZoom.HitTest(38, 50); hit != nil {
+		t.Fatalf("BuiltScene IgnoreCameraZoom HitTest(38,50) = %v, want nil", hit)
+	}
+
+	// 2. IgnoreCameraRotation: camera rotated 45 deg; 40x8 bar stays horizontal.
+	rotDoc := &sceneformat.SceneDoc{
+		Version:         4,
+		VirtualWidth:    100,
+		VirtualHeight:   100,
+		BackgroundColor: "#000000",
+		Camera:          &sceneformat.CameraDoc{X: 0, Y: 0, Rotation: math.Pi / 4},
+		Layers: []sceneformat.LayerDoc{{
+			Name:                 "horizon",
+			Space:                sceneformat.SpaceWorld,
+			IgnoreCameraRotation: true,
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "bar", X: 0, Y: 0, OriginX: 20, OriginY: 4,
+				Sprite: &sceneformat.SpriteRef{Atlas: "fx", Frame: "bar"},
+			}},
+		}},
+	}
+	builtRot, err := sceneformat.Build(rotDoc, res)
+	if err != nil {
+		t.Fatalf("Build rotDoc: %v", err)
+	}
+	imgRot, err := sceneformat.RenderBuilt(builtRot, 100, 100)
+	if err != nil {
+		t.Fatalf("RenderBuilt rotDoc: %v", err)
+	}
+	if px := imgRot.RGBAAt(34, 50); px.R < 200 {
+		t.Fatalf("BuiltScene IgnoreCameraRotation pixel (34,50) = %+v, want red", px)
+	}
+	if px := imgRot.RGBAAt(62, 38); px.R > 20 {
+		t.Fatalf("BuiltScene IgnoreCameraRotation pixel (62,38) = %+v, want black", px)
+	}
+	if hit := builtRot.HitTest(34, 50); hit == nil || hit.ID != "bar" {
+		t.Fatalf("BuiltScene IgnoreCameraRotation HitTest(34,50) = %v, want bar", hit)
+	}
+	if hit := builtRot.HitTest(62, 38); hit != nil {
+		t.Fatalf("BuiltScene IgnoreCameraRotation HitTest(62,38) = %v, want nil", hit)
+	}
+
+	// 3. Parallax scroll limits: camera far outside [0, 40] x [-30, -10].
+	limDoc := &sceneformat.SceneDoc{
+		Version:         4,
+		VirtualWidth:    100,
+		VirtualHeight:   100,
+		BackgroundColor: "#000000",
+		Camera:          &sceneformat.CameraDoc{X: 300, Y: 200},
+		Layers: []sceneformat.LayerDoc{{
+			Name:        "bg",
+			Space:       sceneformat.SpaceWorld,
+			LimitBeginX: sceneformat.Float32(0),
+			LimitEndX:   sceneformat.Float32(40),
+			LimitBeginY: sceneformat.Float32(-30),
+			LimitEndY:   sceneformat.Float32(-10),
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "box", X: 40, Y: -10, OriginX: 8, OriginY: 8,
+				Sprite: &sceneformat.SpriteRef{Atlas: "fx", Frame: "box"},
+			}},
+		}},
+	}
+	builtLim, err := sceneformat.Build(limDoc, res)
+	if err != nil {
+		t.Fatalf("Build limDoc: %v", err)
+	}
+	imgLim, err := sceneformat.RenderBuilt(builtLim, 100, 100)
+	if err != nil {
+		t.Fatalf("RenderBuilt limDoc: %v", err)
+	}
+	if px := imgLim.RGBAAt(50, 50); px.R < 200 {
+		t.Fatalf("BuiltScene upper-clamped pixel (50,50) = %+v, want red", px)
+	}
+	if hit := builtLim.HitTest(50, 50); hit == nil || hit.ID != "box" {
+		t.Fatalf("BuiltScene upper-clamped HitTest(50,50) = %v, want box", hit)
+	}
+	// Move camera far negative -> clamps to (0, -30); box at (40,-10) moves to view (90, 70).
+	builtLim.Camera.X, builtLim.Camera.Y = -400, -400
+	imgLimLo, err := sceneformat.RenderBuilt(builtLim, 100, 100)
+	if err != nil {
+		t.Fatalf("RenderBuilt limDoc low: %v", err)
+	}
+	if px := imgLimLo.RGBAAt(90, 70); px.R < 200 {
+		t.Fatalf("BuiltScene lower-clamped pixel (90,70) = %+v, want red", px)
+	}
+	if hit := builtLim.HitTest(90, 70); hit == nil || hit.ID != "box" {
+		t.Fatalf("BuiltScene lower-clamped HitTest(90,70) = %v, want box", hit)
+	}
+
+	// 4. FollowViewport + FollowViewportScale=0.5 on SpaceScreen layer (including BackBufferCopy path).
+	fvDoc := &sceneformat.SceneDoc{
+		Version:         4,
+		VirtualWidth:    100,
+		VirtualHeight:   100,
+		BackgroundColor: "#000000",
+		Camera:          &sceneformat.CameraDoc{X: 40, Y: 20, Zoom: sceneformat.Float32(2)},
+		Layers: []sceneformat.LayerDoc{{
+			Name:                "hud_follow",
+			Space:               sceneformat.SpaceScreen,
+			FollowViewport:      true,
+			FollowViewportScale: 0.5,
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "bbc", Z: -1,
+					BackBufferCopy: &sceneformat.BackBufferCopyDoc{Mode: sceneformat.BackBufferCopyViewport},
+				},
+				{
+					ID: "box", X: 50, Y: 30, OriginX: 8, OriginY: 8,
+					Sprite: &sceneformat.SpriteRef{Atlas: "fx", Frame: "box"},
+				},
+			},
+		}},
+	}
+	builtFV, err := sceneformat.Build(fvDoc, res)
+	if err != nil {
+		t.Fatalf("Build fvDoc: %v", err)
+	}
+	imgFV, err := sceneformat.RenderBuilt(builtFV, 100, 100)
+	if err != nil {
+		t.Fatalf("RenderBuilt fvDoc: %v", err)
+	}
+	// effZoom = 2 * 0.5 = 1, pcam=(40,20) -> box at (50,30) maps to view (60, 60)!
+	if px := imgFV.RGBAAt(60, 60); px.R < 200 {
+		t.Fatalf("BuiltScene FollowViewport+BBC pixel (60,60) = %+v, want red", px)
+	}
+	if px := imgFV.RGBAAt(50, 30); px.R > 20 {
+		t.Fatalf("BuiltScene FollowViewport+BBC un-followed pixel (50,30) = %+v, want black", px)
+	}
+	if hit := builtFV.HitTest(60, 60); hit == nil || hit.ID != "box" {
+		t.Fatalf("BuiltScene FollowViewport HitTest(60,60) = %v, want box", hit)
+	}
+	if hit := builtFV.HitTest(50, 30); hit != nil {
+		t.Fatalf("BuiltScene FollowViewport HitTest(50,30) = %v, want nil", hit)
 	}
 }

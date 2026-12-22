@@ -66,7 +66,7 @@ func (l *Layer) filterCaptureBoundsWithProbe(cam *tilemap.Camera) (math2d.Rect, 
 		return math2d.Rect{}, nil, false
 	}
 	sizedCam := cam != nil && isFinite32(cam.Width) && isFinite32(cam.Height) && cam.Width > 0 && cam.Height > 0
-	if l.Space == SpaceWorld && sizedCam {
+	if l.usesCamera(cam) && sizedCam {
 		return math2d.Rect{X: 0, Y: 0, W: cam.Width, H: cam.Height}, nil, true
 	}
 
@@ -75,7 +75,7 @@ func (l *Layer) filterCaptureBoundsWithProbe(cam *tilemap.Camera) (math2d.Rect, 
 		return math2d.Rect{}, nil, false
 	}
 	var xform math2d.Affine
-	if l.Space == SpaceWorld && cam != nil {
+	if l.usesCamera(cam) {
 		// Mirror Layer.drawWithParallax: pcam.Apply (which already folds
 		// l.OffsetX/OffsetY via parallaxCamera), then Rotate and Scale.
 		pcam := l.parallaxCamera(cam)

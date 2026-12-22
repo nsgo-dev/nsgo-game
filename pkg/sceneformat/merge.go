@@ -1442,26 +1442,34 @@ func (m *sceneMerger) mergeLayerOverrides(base, ours, theirs map[string]LayerOve
 		case hasB && hasO && hasT:
 			st := sideTracker{}
 			out[k] = LayerOverride{
-				Space:            mergeScalar(m, &st, ctx, "space", b.Space, o.Space, t.Space),
-				Order:            mergePtr(m, &st, ctx, "order", b.Order, o.Order, t.Order),
-				Visible:          mergePtr(m, &st, ctx, "visible", b.Visible, o.Visible, t.Visible),
-				Tint:             mergePtr(m, &st, ctx, "tint", b.Tint, o.Tint, t.Tint),
-				Opacity:          mergePtr(m, &st, ctx, "opacity", b.Opacity, o.Opacity, t.Opacity),
-				ParallaxX:        mergePtr(m, &st, ctx, "parallaxX", b.ParallaxX, o.ParallaxX, t.ParallaxX),
-				ParallaxY:        mergePtr(m, &st, ctx, "parallaxY", b.ParallaxY, o.ParallaxY, t.ParallaxY),
-				AutoscrollX:      mergePtr(m, &st, ctx, "autoscrollX", b.AutoscrollX, o.AutoscrollX, t.AutoscrollX),
-				AutoscrollY:      mergePtr(m, &st, ctx, "autoscrollY", b.AutoscrollY, o.AutoscrollY, t.AutoscrollY),
-				Scale:            mergePtr(m, &st, ctx, "scale", b.Scale, o.Scale, t.Scale),
-				Rotation:         mergePtr(m, &st, ctx, "rotation", b.Rotation, o.Rotation, t.Rotation),
-				VisibilityLayers: mergeStringSlicePtr(m, &st, ctx, "visibilityLayers", b.VisibilityLayers, o.VisibilityLayers, t.VisibilityLayers),
-				LightMask:        mergePtr(m, &st, ctx, "lightMask", b.LightMask, o.LightMask, t.LightMask),
-				RepeatX:          mergePtr(m, &st, ctx, "repeatX", b.RepeatX, o.RepeatX, t.RepeatX),
-				RepeatY:          mergePtr(m, &st, ctx, "repeatY", b.RepeatY, o.RepeatY, t.RepeatY),
-				RepeatWidth:      mergePtr(m, &st, ctx, "repeatWidth", b.RepeatWidth, o.RepeatWidth, t.RepeatWidth),
-				RepeatHeight:     mergePtr(m, &st, ctx, "repeatHeight", b.RepeatHeight, o.RepeatHeight, t.RepeatHeight),
-				Isolate:          mergePtr(m, &st, ctx, "isolate", b.Isolate, o.Isolate, t.Isolate),
-				CacheAsTexture:   mergePtr(m, &st, ctx, "cacheAsTexture", b.CacheAsTexture, o.CacheAsTexture, t.CacheAsTexture),
-				Tilemap:          m.mergeTilemap(&st, ctx, "tilemap", b.Tilemap, o.Tilemap, t.Tilemap),
+				Space:                mergeScalar(m, &st, ctx, "space", b.Space, o.Space, t.Space),
+				Order:                mergePtr(m, &st, ctx, "order", b.Order, o.Order, t.Order),
+				Visible:              mergePtr(m, &st, ctx, "visible", b.Visible, o.Visible, t.Visible),
+				Tint:                 mergePtr(m, &st, ctx, "tint", b.Tint, o.Tint, t.Tint),
+				Opacity:              mergePtr(m, &st, ctx, "opacity", b.Opacity, o.Opacity, t.Opacity),
+				ParallaxX:            mergePtr(m, &st, ctx, "parallaxX", b.ParallaxX, o.ParallaxX, t.ParallaxX),
+				ParallaxY:            mergePtr(m, &st, ctx, "parallaxY", b.ParallaxY, o.ParallaxY, t.ParallaxY),
+				AutoscrollX:          mergePtr(m, &st, ctx, "autoscrollX", b.AutoscrollX, o.AutoscrollX, t.AutoscrollX),
+				AutoscrollY:          mergePtr(m, &st, ctx, "autoscrollY", b.AutoscrollY, o.AutoscrollY, t.AutoscrollY),
+				Scale:                mergePtr(m, &st, ctx, "scale", b.Scale, o.Scale, t.Scale),
+				Rotation:             mergePtr(m, &st, ctx, "rotation", b.Rotation, o.Rotation, t.Rotation),
+				VisibilityLayers:     mergeStringSlicePtr(m, &st, ctx, "visibilityLayers", b.VisibilityLayers, o.VisibilityLayers, t.VisibilityLayers),
+				LightMask:            mergePtr(m, &st, ctx, "lightMask", b.LightMask, o.LightMask, t.LightMask),
+				RepeatX:              mergePtr(m, &st, ctx, "repeatX", b.RepeatX, o.RepeatX, t.RepeatX),
+				RepeatY:              mergePtr(m, &st, ctx, "repeatY", b.RepeatY, o.RepeatY, t.RepeatY),
+				RepeatWidth:          mergePtr(m, &st, ctx, "repeatWidth", b.RepeatWidth, o.RepeatWidth, t.RepeatWidth),
+				RepeatHeight:         mergePtr(m, &st, ctx, "repeatHeight", b.RepeatHeight, o.RepeatHeight, t.RepeatHeight),
+				IgnoreCameraZoom:     mergePtr(m, &st, ctx, "ignoreCameraZoom", b.IgnoreCameraZoom, o.IgnoreCameraZoom, t.IgnoreCameraZoom),
+				IgnoreCameraRotation: mergePtr(m, &st, ctx, "ignoreCameraRotation", b.IgnoreCameraRotation, o.IgnoreCameraRotation, t.IgnoreCameraRotation),
+				LimitBeginX:          mergePtr(m, &st, ctx, "limitBeginX", b.LimitBeginX, o.LimitBeginX, t.LimitBeginX),
+				LimitBeginY:          mergePtr(m, &st, ctx, "limitBeginY", b.LimitBeginY, o.LimitBeginY, t.LimitBeginY),
+				LimitEndX:            mergePtr(m, &st, ctx, "limitEndX", b.LimitEndX, o.LimitEndX, t.LimitEndX),
+				LimitEndY:            mergePtr(m, &st, ctx, "limitEndY", b.LimitEndY, o.LimitEndY, t.LimitEndY),
+				FollowViewport:       mergePtr(m, &st, ctx, "followViewport", b.FollowViewport, o.FollowViewport, t.FollowViewport),
+				FollowViewportScale:  mergePtr(m, &st, ctx, "followViewportScale", b.FollowViewportScale, o.FollowViewportScale, t.FollowViewportScale),
+				Isolate:              mergePtr(m, &st, ctx, "isolate", b.Isolate, o.Isolate, t.Isolate),
+				CacheAsTexture:       mergePtr(m, &st, ctx, "cacheAsTexture", b.CacheAsTexture, o.CacheAsTexture, t.CacheAsTexture),
+				Tilemap:              m.mergeTilemap(&st, ctx, "tilemap", b.Tilemap, o.Tilemap, t.Tilemap),
 			}
 			if side := st.side(); side != "" {
 				m.addMerged("layerOverride", k, side, "changed")
@@ -3113,27 +3121,35 @@ func parentLocationOrNil(idx map[string]indexedObj, id string) any {
 
 func (m *sceneMerger) mergeLayerMetaFields(st *sideTracker, ctx conflictCtx, b, o, t *LayerDoc) *LayerDoc {
 	return &LayerDoc{
-		Name:             o.Name,
-		Space:            mergeScalar(m, st, ctx, "space", b.Space, o.Space, t.Space),
-		Order:            mergeScalar(m, st, ctx, "order", b.Order, o.Order, t.Order),
-		Visible:          mergePtr(m, st, ctx, "visible", b.Visible, o.Visible, t.Visible),
-		Tint:             mergeScalar(m, st, ctx, "tint", b.Tint, o.Tint, t.Tint),
-		Opacity:          mergePtr(m, st, ctx, "opacity", b.Opacity, o.Opacity, t.Opacity),
-		ParallaxX:        mergePtr(m, st, ctx, "parallaxX", b.ParallaxX, o.ParallaxX, t.ParallaxX),
-		ParallaxY:        mergePtr(m, st, ctx, "parallaxY", b.ParallaxY, o.ParallaxY, t.ParallaxY),
-		AutoscrollX:      mergeScalar(m, st, ctx, "autoscrollX", b.AutoscrollX, o.AutoscrollX, t.AutoscrollX),
-		AutoscrollY:      mergeScalar(m, st, ctx, "autoscrollY", b.AutoscrollY, o.AutoscrollY, t.AutoscrollY),
-		Scale:            mergePtr(m, st, ctx, "scale", b.Scale, o.Scale, t.Scale),
-		Rotation:         mergeScalar(m, st, ctx, "rotation", b.Rotation, o.Rotation, t.Rotation),
-		VisibilityLayers: mergeStringSlice(m, st, ctx, "visibilityLayers", b.VisibilityLayers, o.VisibilityLayers, t.VisibilityLayers),
-		LightMask:        mergePtr(m, st, ctx, "lightMask", b.LightMask, o.LightMask, t.LightMask),
-		RepeatX:          mergeScalar(m, st, ctx, "repeatX", b.RepeatX, o.RepeatX, t.RepeatX),
-		RepeatY:          mergeScalar(m, st, ctx, "repeatY", b.RepeatY, o.RepeatY, t.RepeatY),
-		RepeatWidth:      mergeScalar(m, st, ctx, "repeatWidth", b.RepeatWidth, o.RepeatWidth, t.RepeatWidth),
-		RepeatHeight:     mergeScalar(m, st, ctx, "repeatHeight", b.RepeatHeight, o.RepeatHeight, t.RepeatHeight),
-		Isolate:          mergeScalar(m, st, ctx, "isolate", b.Isolate, o.Isolate, t.Isolate),
-		CacheAsTexture:   mergeScalar(m, st, ctx, "cacheAsTexture", b.CacheAsTexture, o.CacheAsTexture, t.CacheAsTexture),
-		Tilemap:          m.mergeTilemap(st, ctx, "tilemap", b.Tilemap, o.Tilemap, t.Tilemap),
+		Name:                 o.Name,
+		Space:                mergeScalar(m, st, ctx, "space", b.Space, o.Space, t.Space),
+		Order:                mergeScalar(m, st, ctx, "order", b.Order, o.Order, t.Order),
+		Visible:              mergePtr(m, st, ctx, "visible", b.Visible, o.Visible, t.Visible),
+		Tint:                 mergeScalar(m, st, ctx, "tint", b.Tint, o.Tint, t.Tint),
+		Opacity:              mergePtr(m, st, ctx, "opacity", b.Opacity, o.Opacity, t.Opacity),
+		ParallaxX:            mergePtr(m, st, ctx, "parallaxX", b.ParallaxX, o.ParallaxX, t.ParallaxX),
+		ParallaxY:            mergePtr(m, st, ctx, "parallaxY", b.ParallaxY, o.ParallaxY, t.ParallaxY),
+		AutoscrollX:          mergeScalar(m, st, ctx, "autoscrollX", b.AutoscrollX, o.AutoscrollX, t.AutoscrollX),
+		AutoscrollY:          mergeScalar(m, st, ctx, "autoscrollY", b.AutoscrollY, o.AutoscrollY, t.AutoscrollY),
+		Scale:                mergePtr(m, st, ctx, "scale", b.Scale, o.Scale, t.Scale),
+		Rotation:             mergeScalar(m, st, ctx, "rotation", b.Rotation, o.Rotation, t.Rotation),
+		VisibilityLayers:     mergeStringSlice(m, st, ctx, "visibilityLayers", b.VisibilityLayers, o.VisibilityLayers, t.VisibilityLayers),
+		LightMask:            mergePtr(m, st, ctx, "lightMask", b.LightMask, o.LightMask, t.LightMask),
+		RepeatX:              mergeScalar(m, st, ctx, "repeatX", b.RepeatX, o.RepeatX, t.RepeatX),
+		RepeatY:              mergeScalar(m, st, ctx, "repeatY", b.RepeatY, o.RepeatY, t.RepeatY),
+		RepeatWidth:          mergeScalar(m, st, ctx, "repeatWidth", b.RepeatWidth, o.RepeatWidth, t.RepeatWidth),
+		RepeatHeight:         mergeScalar(m, st, ctx, "repeatHeight", b.RepeatHeight, o.RepeatHeight, t.RepeatHeight),
+		IgnoreCameraZoom:     mergeScalar(m, st, ctx, "ignoreCameraZoom", b.IgnoreCameraZoom, o.IgnoreCameraZoom, t.IgnoreCameraZoom),
+		IgnoreCameraRotation: mergeScalar(m, st, ctx, "ignoreCameraRotation", b.IgnoreCameraRotation, o.IgnoreCameraRotation, t.IgnoreCameraRotation),
+		LimitBeginX:          mergePtr(m, st, ctx, "limitBeginX", b.LimitBeginX, o.LimitBeginX, t.LimitBeginX),
+		LimitBeginY:          mergePtr(m, st, ctx, "limitBeginY", b.LimitBeginY, o.LimitBeginY, t.LimitBeginY),
+		LimitEndX:            mergePtr(m, st, ctx, "limitEndX", b.LimitEndX, o.LimitEndX, t.LimitEndX),
+		LimitEndY:            mergePtr(m, st, ctx, "limitEndY", b.LimitEndY, o.LimitEndY, t.LimitEndY),
+		FollowViewport:       mergeScalar(m, st, ctx, "followViewport", b.FollowViewport, o.FollowViewport, t.FollowViewport),
+		FollowViewportScale:  mergeScalar(m, st, ctx, "followViewportScale", b.FollowViewportScale, o.FollowViewportScale, t.FollowViewportScale),
+		Isolate:              mergeScalar(m, st, ctx, "isolate", b.Isolate, o.Isolate, t.Isolate),
+		CacheAsTexture:       mergeScalar(m, st, ctx, "cacheAsTexture", b.CacheAsTexture, o.CacheAsTexture, t.CacheAsTexture),
+		Tilemap:              m.mergeTilemap(st, ctx, "tilemap", b.Tilemap, o.Tilemap, t.Tilemap),
 	}
 }
 
@@ -3940,6 +3956,10 @@ func layerMetaEqual(a, b *LayerDoc) bool {
 		ptrEqual(a.LightMask, b.LightMask) &&
 		a.RepeatX == b.RepeatX && a.RepeatY == b.RepeatY &&
 		a.RepeatWidth == b.RepeatWidth && a.RepeatHeight == b.RepeatHeight &&
+		a.IgnoreCameraZoom == b.IgnoreCameraZoom && a.IgnoreCameraRotation == b.IgnoreCameraRotation &&
+		ptrEqual(a.LimitBeginX, b.LimitBeginX) && ptrEqual(a.LimitBeginY, b.LimitBeginY) &&
+		ptrEqual(a.LimitEndX, b.LimitEndX) && ptrEqual(a.LimitEndY, b.LimitEndY) &&
+		a.FollowViewport == b.FollowViewport && a.FollowViewportScale == b.FollowViewportScale &&
 		a.Isolate == b.Isolate && a.CacheAsTexture == b.CacheAsTexture &&
 		tilemapEqual(a.Tilemap, b.Tilemap)
 }
@@ -3955,6 +3975,10 @@ func layerOverrideEqual(a, b LayerOverride) bool {
 		ptrEqual(a.LightMask, b.LightMask) &&
 		ptrEqual(a.RepeatX, b.RepeatX) && ptrEqual(a.RepeatY, b.RepeatY) &&
 		ptrEqual(a.RepeatWidth, b.RepeatWidth) && ptrEqual(a.RepeatHeight, b.RepeatHeight) &&
+		ptrEqual(a.IgnoreCameraZoom, b.IgnoreCameraZoom) && ptrEqual(a.IgnoreCameraRotation, b.IgnoreCameraRotation) &&
+		ptrEqual(a.LimitBeginX, b.LimitBeginX) && ptrEqual(a.LimitBeginY, b.LimitBeginY) &&
+		ptrEqual(a.LimitEndX, b.LimitEndX) && ptrEqual(a.LimitEndY, b.LimitEndY) &&
+		ptrEqual(a.FollowViewport, b.FollowViewport) && ptrEqual(a.FollowViewportScale, b.FollowViewportScale) &&
 		ptrEqual(a.Isolate, b.Isolate) && ptrEqual(a.CacheAsTexture, b.CacheAsTexture) &&
 		tilemapEqual(a.Tilemap, b.Tilemap)
 }
@@ -4189,52 +4213,68 @@ func cloneLayerMeta(l *LayerDoc) *LayerDoc {
 		return nil
 	}
 	return &LayerDoc{
-		Name:             l.Name,
-		Space:            l.Space,
-		Order:            l.Order,
-		Visible:          clonePtr(l.Visible),
-		Tint:             l.Tint,
-		Opacity:          clonePtr(l.Opacity),
-		ParallaxX:        clonePtr(l.ParallaxX),
-		ParallaxY:        clonePtr(l.ParallaxY),
-		AutoscrollX:      l.AutoscrollX,
-		AutoscrollY:      l.AutoscrollY,
-		Scale:            clonePtr(l.Scale),
-		Rotation:         l.Rotation,
-		VisibilityLayers: slices.Clone(l.VisibilityLayers),
-		LightMask:        clonePtr(l.LightMask),
-		RepeatX:          l.RepeatX,
-		RepeatY:          l.RepeatY,
-		RepeatWidth:      l.RepeatWidth,
-		RepeatHeight:     l.RepeatHeight,
-		Isolate:          l.Isolate,
-		CacheAsTexture:   l.CacheAsTexture,
-		Tilemap:          cloneTilemap(l.Tilemap),
+		Name:                 l.Name,
+		Space:                l.Space,
+		Order:                l.Order,
+		Visible:              clonePtr(l.Visible),
+		Tint:                 l.Tint,
+		Opacity:              clonePtr(l.Opacity),
+		ParallaxX:            clonePtr(l.ParallaxX),
+		ParallaxY:            clonePtr(l.ParallaxY),
+		AutoscrollX:          l.AutoscrollX,
+		AutoscrollY:          l.AutoscrollY,
+		Scale:                clonePtr(l.Scale),
+		Rotation:             l.Rotation,
+		VisibilityLayers:     slices.Clone(l.VisibilityLayers),
+		LightMask:            clonePtr(l.LightMask),
+		RepeatX:              l.RepeatX,
+		RepeatY:              l.RepeatY,
+		RepeatWidth:          l.RepeatWidth,
+		RepeatHeight:         l.RepeatHeight,
+		IgnoreCameraZoom:     l.IgnoreCameraZoom,
+		IgnoreCameraRotation: l.IgnoreCameraRotation,
+		LimitBeginX:          clonePtr(l.LimitBeginX),
+		LimitBeginY:          clonePtr(l.LimitBeginY),
+		LimitEndX:            clonePtr(l.LimitEndX),
+		LimitEndY:            clonePtr(l.LimitEndY),
+		FollowViewport:       l.FollowViewport,
+		FollowViewportScale:  l.FollowViewportScale,
+		Isolate:              l.Isolate,
+		CacheAsTexture:       l.CacheAsTexture,
+		Tilemap:              cloneTilemap(l.Tilemap),
 	}
 }
 
 func cloneLayerOverride(o LayerOverride) LayerOverride {
 	return LayerOverride{
-		Space:            o.Space,
-		Order:            clonePtr(o.Order),
-		Visible:          clonePtr(o.Visible),
-		Tint:             clonePtr(o.Tint),
-		Opacity:          clonePtr(o.Opacity),
-		ParallaxX:        clonePtr(o.ParallaxX),
-		ParallaxY:        clonePtr(o.ParallaxY),
-		AutoscrollX:      clonePtr(o.AutoscrollX),
-		AutoscrollY:      clonePtr(o.AutoscrollY),
-		Scale:            clonePtr(o.Scale),
-		Rotation:         clonePtr(o.Rotation),
-		VisibilityLayers: cloneStringSlicePtr(o.VisibilityLayers),
-		LightMask:        clonePtr(o.LightMask),
-		RepeatX:          clonePtr(o.RepeatX),
-		RepeatY:          clonePtr(o.RepeatY),
-		RepeatWidth:      clonePtr(o.RepeatWidth),
-		RepeatHeight:     clonePtr(o.RepeatHeight),
-		Isolate:          clonePtr(o.Isolate),
-		CacheAsTexture:   clonePtr(o.CacheAsTexture),
-		Tilemap:          cloneTilemap(o.Tilemap),
+		Space:                o.Space,
+		Order:                clonePtr(o.Order),
+		Visible:              clonePtr(o.Visible),
+		Tint:                 clonePtr(o.Tint),
+		Opacity:              clonePtr(o.Opacity),
+		ParallaxX:            clonePtr(o.ParallaxX),
+		ParallaxY:            clonePtr(o.ParallaxY),
+		AutoscrollX:          clonePtr(o.AutoscrollX),
+		AutoscrollY:          clonePtr(o.AutoscrollY),
+		Scale:                clonePtr(o.Scale),
+		Rotation:             clonePtr(o.Rotation),
+		VisibilityLayers:     cloneStringSlicePtr(o.VisibilityLayers),
+		LightMask:            clonePtr(o.LightMask),
+		RepeatX:              clonePtr(o.RepeatX),
+		RepeatY:              clonePtr(o.RepeatY),
+		RepeatWidth:          clonePtr(o.RepeatWidth),
+		RepeatHeight:         clonePtr(o.RepeatHeight),
+		IgnoreCameraZoom:     clonePtr(o.IgnoreCameraZoom),
+		IgnoreCameraRotation: clonePtr(o.IgnoreCameraRotation),
+		LimitBeginX:          clonePtr(o.LimitBeginX),
+		LimitBeginY:          clonePtr(o.LimitBeginY),
+		LimitEndX:            clonePtr(o.LimitEndX),
+		LimitEndY:            clonePtr(o.LimitEndY),
+		FollowViewport:       clonePtr(o.FollowViewport),
+		FollowViewportScale:  clonePtr(o.FollowViewportScale),
+		Isolate:              clonePtr(o.Isolate),
+		CacheAsTexture:       clonePtr(o.CacheAsTexture),
+		Tilemap:              cloneTilemap(o.Tilemap),
 	}
 }
 

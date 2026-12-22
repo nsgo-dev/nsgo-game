@@ -65,12 +65,81 @@ func (l *Layer) parallaxFactors() (float32, float32) {
 	return px, py
 }
 
-// parallaxCamera returns the effective camera for l under cam, scaling camera position (and shake) by l's parallax factors and applying OffsetX/OffsetY.
+// EffectiveFollowViewportScale returns l's effective FollowViewportScale, defaulting to 1 when l is nil or FollowViewportScale is non-positive or non-finite.
+func (l *Layer) EffectiveFollowViewportScale() float32 {
+	if l == nil || !isFinite32(l.FollowViewportScale) || l.FollowViewportScale <= 0 {
+		return 1
+	}
+	return l.FollowViewportScale
+}
+
+// usesCamera reports whether l transforms under cam during Draw and HitTest
+// (either a SpaceWorld layer or a SpaceScreen layer with FollowViewport enabled).
+func (l *Layer) usesCamera(cam *tilemap.Camera) bool {
+	if l == nil || cam == nil {
+		return false
+	}
+	return l.Space == SpaceWorld || (l.Space == SpaceScreen && l.FollowViewport)
+}
+
+func clampScrollAxis(v float32, begin, end *float32) float32 {
+	if !isFinite32(v) {
+		return v
+	}
+	hasBegin := begin != nil && isFinite32(*begin)
+	hasEnd := end != nil && isFinite32(*end)
+	if hasBegin && hasEnd {
+		if *begin > *end {
+			return v
+		}
+		if v < *begin {
+			return *begin
+		}
+		if v > *end {
+			return *end
+		}
+		return v
+	}
+	if hasBegin && v < *begin {
+		return *begin
+	}
+	if hasEnd && v > *end {
+		return *end
+	}
+	return v
+}
+
+// parallaxCamera returns the effective camera for l under cam, applying parallax factors (or FollowViewportScale on a FollowViewport SpaceScreen layer), OffsetX/OffsetY, scroll clamp bounds (LimitBegin/LimitEnd), IgnoreCameraZoom, and IgnoreCameraRotation.
 func (l *Layer) parallaxCamera(cam *tilemap.Camera) tilemap.Camera {
+	var pcam tilemap.Camera
+	if l.Space == SpaceScreen && l.FollowViewport {
+		pcam = cam.Parallax(1, 1)
+		pcam.X -= l.OffsetX
+		pcam.Y -= l.OffsetY
+		pcam.X = clampScrollAxis(pcam.X, l.LimitBeginX, l.LimitEndX)
+		pcam.Y = clampScrollAxis(pcam.Y, l.LimitBeginY, l.LimitEndY)
+		baseZoom := float32(1)
+		if !l.IgnoreCameraZoom && isFinite32(pcam.Zoom) && pcam.Zoom > 0 {
+			baseZoom = pcam.Zoom
+		}
+		pcam.Zoom = baseZoom * l.EffectiveFollowViewportScale()
+		if l.IgnoreCameraRotation {
+			pcam.Rotation = 0
+		}
+		return pcam
+	}
 	px, py := l.parallaxFactors()
-	pcam := cam.Parallax(px, py)
+	pcam = cam.Parallax(px, py)
 	pcam.X -= l.OffsetX
 	pcam.Y -= l.OffsetY
+	pcam.X = clampScrollAxis(pcam.X, l.LimitBeginX, l.LimitEndX)
+	pcam.Y = clampScrollAxis(pcam.Y, l.LimitBeginY, l.LimitEndY)
+	if l.IgnoreCameraZoom {
+		pcam.Zoom = 1
+	}
+	if l.IgnoreCameraRotation {
+		pcam.Rotation = 0
+	}
 	return pcam
 }
 
@@ -151,7 +220,7 @@ func (l *Layer) drawWithParallaxMod(d *core.Drawing, cam *tilemap.Camera, stats 
 		}
 	}
 
-	if l.Space == SpaceWorld && cam != nil {
+	if l.usesCamera(cam) {
 		pcam := l.parallaxCamera(cam)
 		d.Save()
 		pcam.Apply(d)

@@ -1963,29 +1963,28 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 		defer restore()
 	}
 	modActive := tinted || alpha < 1
-	view := s.tileView(layer.Space, vw, vh)
+	view := s.tileViewForLayer(layer, vw, vh)
 
 	var layerView *tilemap.Camera
 	var minCol, maxCol, minRow, maxRow int
 	var rx, ry bool
-	if layer.Space == SpaceWorld && s.Camera != nil {
-		cam := s.Camera
-		zoom := cam.EffectiveZoom()
-		camX, camY := clampCamera(cam.X, cam.Y, vw, vh, zoom, cam.Bounds)
-		pcamX, pcamY := camX*layer.ParallaxX-layer.OffsetX, camY*layer.ParallaxY-layer.OffsetY
-		contentX, contentY := pcamX, pcamY
-		contentZoom := zoom
-		contentRot := cam.Rotation
+	var lc builtLayerCamera
+	useCam := layer.usesCamera(s.Camera)
+	if useCam {
+		lc = s.layerCameraParams(layer, vw, vh)
+		contentX, contentY := lc.pcamX, lc.pcamY
+		contentZoom := lc.zoom
+		contentRot := lc.rot
 		if layer.Rotation != 0 || scale != 1 {
-			rxp, ryp := float64(pcamX), float64(pcamY)
+			rxp, ryp := float64(lc.pcamX), float64(lc.pcamY)
 			if layer.Rotation != 0 {
 				sn, cs := math.Sincos(float64(-layer.Rotation))
 				rxp, ryp = rxp*cs-ryp*sn, rxp*sn+ryp*cs
 			}
 			contentX = float32(rxp / float64(scale))
 			contentY = float32(ryp / float64(scale))
-			contentZoom = zoom * float32(math.Abs(float64(scale)))
-			contentRot = cam.Rotation - layer.Rotation
+			contentZoom = lc.zoom * float32(math.Abs(float64(scale)))
+			contentRot = lc.rot - layer.Rotation
 		}
 		if view != nil {
 			pview := *view
@@ -2001,14 +2000,12 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 	}
 
 	applyLayerXform := func(dst *core.Drawing, drawContent func(*core.Drawing, *tilemap.Camera)) {
-		if layer.Space == SpaceWorld && s.Camera != nil {
-			cam := s.Camera
-			zoom := cam.EffectiveZoom()
+		if useCam {
 			cx, cy := vw/2, vh/2
-			camX, camY := clampCamera(cam.X, cam.Y, vw, vh, zoom, cam.Bounds)
-			pcamX, pcamY := camX*layer.ParallaxX-layer.OffsetX, camY*layer.ParallaxY-layer.OffsetY
+			pcamX, pcamY := lc.pcamX, lc.pcamY
+			zoom, rot := lc.zoom, lc.rot
 			dst.Save()
-			if zoom == 1 && cam.Rotation == 0 {
+			if zoom == 1 && rot == 0 {
 				if cx-pcamX != 0 || cy-pcamY != 0 {
 					dst.Translate(cx-pcamX, cy-pcamY)
 				}
@@ -2019,8 +2016,8 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 				if zoom != 1 {
 					dst.Scale(zoom, zoom)
 				}
-				if cam.Rotation != 0 {
-					dst.Rotate(-cam.Rotation)
+				if rot != 0 {
+					dst.Rotate(-rot)
 				}
 				if pcamX != 0 || pcamY != 0 {
 					dst.Translate(-pcamX, -pcamY)

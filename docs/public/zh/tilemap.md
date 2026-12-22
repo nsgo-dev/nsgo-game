@@ -46,6 +46,7 @@ if tookDamage {
 - `Shake(intensity, duration)` 按 `ShakeSeed` 生成确定性偏移并在 `duration` 内二次衰减归零（传入非正参数会取消当前震动）。可通过 `ShakeOffset()` 读取当前偏移。
 - **创伤震动（Trauma shake）**：调用 `cam.AddTrauma(amount)`（多次受击累加并限制在 `[0, 1]`）以 `ShakeSeed` 为种子，按 `trauma²` 驱动平滑确定性噪声位移与滚转角，并由 `Camera.ShakeProfile`（`MaxOffset`、`MaxRoll`、`Frequency`、`Decay`，零值使用 `DefaultShakeProfile()`）配置。`cam.Update(dt)` 按 `Decay` 线性衰减直至精确归零；可通过 `Trauma()`、`ShakeOffset()` 和 `ShakeRoll()` 读取状态，或用 `SetTrauma(0)` 立即清零。
 - 使用 `WorldToView(p)` 和 `ViewToWorld(p)` 在世界与视图坐标间换算，使用 `VisibleBounds()` 获取当前可见世界矩形。
+- **锚点缩放、缩放插值与像素对齐**：调用 `cam.ZoomAt(viewPoint, newZoom)` 或 `cam.ZoomBy(viewPoint, factor)` 可在缩放与旋转下保持 `viewPoint` 下方的世界坐标点不变（设置 `Bounds` 时自动约束边界）。将 `cam.BeginStep()` / `cam.ResetInterpolation()` 与 `cam.InterpolatedPose(alpha)`、`cam.InterpolatedZoom(alpha)` 搭配使用，即可在固定步长之间平滑插值相机位姿与缩放。设置 `cam.PixelSnap = true` 会将 `Apply`、`WorldToView`、`ViewToWorld` 与 `VisibleBounds` 的视图平移对齐到整数点，并可通过 `cam.SubpixelOffset()` 读取 `[-0.5, 0.5]` 区间内的亚像素余量。
 
 ### 跟随支架（`CameraRig`）
 

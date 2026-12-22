@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene"
+	"github.com/nsgo-dev/nsgo-game/pkg/softraster"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
@@ -926,5 +927,295 @@ func TestDepthSortCustomKeysAndSortFunc(t *testing.T) {
 	}
 	if hit, ok := scFoot.HitTest(core.Point{X: 10, Y: 50}); !ok || hit.Drawable != tall {
 		t.Fatalf("SortY SortKey HitTest = %+v, %v; want tall", hit, ok)
+	}
+}
+
+func f32Ptr(v float32) *float32 { return &v }
+
+func TestParallaxIgnoreCameraZoomAndRotationDrawAndHitTest(t *testing.T) {
+	red := core.RGB(0xff0000)
+	bg := core.RGB(0x000000)
+
+	// 1. IgnoreCameraZoom: camera at Zoom=2, X=40, Y=20; ParallaxX=0.5, ParallaxY=0.5 -> pcam=(20, 10).
+	// Draw a 16x16 red square centered at layer (20, 10) -> should appear centered at view (50, 50)
+	// with size 16x16 (pixels [42..58] x [42..58]), NOT 32x32 ([34..66])!
+	cam := &tilemap.Camera{X: 40, Y: 20, Zoom: 2, Width: 100, Height: 100}
+	box := scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(red).FillRect(12, 2, 16, 16)
+	})
+	box.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 12, Y: 2}, Size: core.Size{Width: 16, Height: 16}})
+
+	layer := scene.NewParallaxLayer("sky", 0, 0.5, 0.5)
+	layer.IgnoreCameraZoom = true
+	layer.AddDrawable(box)
+
+	sc := scene.NewScene(cam)
+	sc.AddLayer(layer)
+
+	var d core.Drawing
+	sc.Draw(&d)
+	img, err := softraster.RenderRGBA(&d, 100, 100, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA: %v", err)
+	}
+	if px := img.RGBAAt(50, 50); px.R < 200 {
+		t.Fatalf("IgnoreCameraZoom center pixel (50,50) = %+v, want red", px)
+	}
+	if px := img.RGBAAt(44, 50); px.R < 200 {
+		t.Fatalf("IgnoreCameraZoom inside 1x pixel (44,50) = %+v, want red", px)
+	}
+	if px := img.RGBAAt(38, 50); px.R > 20 {
+		t.Fatalf("IgnoreCameraZoom outside 1x pixel (38,50) = %+v, want black (would be red if zoomed 2x)", px)
+	}
+	if hit, ok := sc.HitTest(core.Point{X: 44, Y: 50}); !ok || hit.Drawable != box {
+		t.Fatalf("IgnoreCameraZoom HitTest(44,50) = %+v, %v; want hit", hit, ok)
+	}
+	if hit, ok := sc.HitTest(core.Point{X: 38, Y: 50}); ok {
+		t.Fatalf("IgnoreCameraZoom HitTest(38,50) unexpectedly hit %+v (would hit only if zoomed 2x)", hit)
+	}
+
+	// 2. IgnoreCameraRotation: camera rotated 45 deg + trauma shake roll; horizontal 40x8 bar centered at (0, 0)
+	// must stay horizontal in both rendered pixels and HitTest.
+	rotCam := &tilemap.Camera{X: 0, Y: 0, Zoom: 1, Rotation: math.Pi / 4, Width: 100, Height: 100, ShakeSeed: 3}
+	rotCam.AddTrauma(0.8)
+	// Keep translation shake at 0 so only roll + Rotation apply.
+	rotCam.ShakeProfile = tilemap.ShakeProfile{MaxRoll: 0.25, Frequency: 12, Decay: 1.5}
+	rotCam.SetTrauma(0.8)
+
+	bar := scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(red).FillRect(-20, -4, 40, 8)
+	})
+	bar.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: -20, Y: -4}, Size: core.Size{Width: 40, Height: 8}})
+
+	rotLayer := scene.NewParallaxLayer("horizon", 0, 1, 1)
+	rotLayer.IgnoreCameraRotation = true
+	rotLayer.AddDrawable(bar)
+
+	scRot := scene.NewScene(rotCam)
+	scRot.AddLayer(rotLayer)
+
+	var dRot core.Drawing
+	scRot.Draw(&dRot)
+	imgRot, err := softraster.RenderRGBA(&dRot, 100, 100, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA rot: %v", err)
+	}
+	// Horizontal ends at view (34, 50) and (66, 50) must be red; 45-deg diagonal (62, 38) must be black.
+	if px := imgRot.RGBAAt(34, 50); px.R < 200 {
+		t.Fatalf("IgnoreCameraRotation horizontal end (34,50) = %+v, want red", px)
+	}
+	if px := imgRot.RGBAAt(62, 38); px.R > 20 {
+		t.Fatalf("IgnoreCameraRotation rotated diagonal (62,38) = %+v, want black", px)
+	}
+	if hit, ok := scRot.HitTest(core.Point{X: 34, Y: 50}); !ok || hit.Drawable != bar {
+		t.Fatalf("IgnoreCameraRotation HitTest(34,50) = %+v, %v; want hit", hit, ok)
+	}
+	if hit, ok := scRot.HitTest(core.Point{X: 62, Y: 38}); ok {
+		t.Fatalf("IgnoreCameraRotation HitTest(62,38) unexpectedly hit %+v", hit)
+	}
+
+	// 3. RepeatX with IgnoreCameraZoom covers the full unzoomed viewport even when cam.Zoom = 4.
+	repCam := &tilemap.Camera{X: 0, Y: 0, Zoom: 4, Width: 100, Height: 40}
+	repLayer := scene.NewParallaxLayer("rep", 0, 1, 1)
+	repLayer.IgnoreCameraZoom = true
+	repLayer.RepeatX = true
+	repLayer.RepeatWidth = 25
+	dot := scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(red).FillRect(10, -4, 4, 8)
+	})
+	dot.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 10, Y: -4}, Size: core.Size{Width: 4, Height: 8}})
+	repLayer.AddDrawable(dot)
+	scRep := scene.NewScene(repCam)
+	scRep.AddLayer(repLayer)
+	var dRep core.Drawing
+	scRep.Draw(&dRep)
+	imgRep, err := softraster.RenderRGBA(&dRep, 100, 40, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA rep: %v", err)
+	}
+	// col 1 places dot at x=35..39 -> view x = 50 + 37 = 87 (only visible if unzoomed!)
+	if px := imgRep.RGBAAt(87, 20); px.R < 200 {
+		t.Fatalf("RepeatX+IgnoreCameraZoom pixel (87,20) = %+v, want red", px)
+	}
+	if hit, ok := scRep.HitTest(core.Point{X: 87, Y: 20}); !ok || hit.Drawable != dot {
+		t.Fatalf("RepeatX+IgnoreCameraZoom HitTest(87,20) = %+v, %v; want hit", hit, ok)
+	}
+}
+
+func TestParallaxScrollLimitsDrawAndHitTest(t *testing.T) {
+	red := core.RGB(0xff0000)
+	bg := core.RGB(0x000000)
+
+	// Camera tries to scroll far past [0, 40] on X and [-30, -10] on Y.
+	// Layer draws a 10x10 red square centered at (40, -10) -> layer rect [35..45, -15..-5].
+	cam := &tilemap.Camera{X: 200, Y: 50, Zoom: 1, Width: 100, Height: 100}
+	sq := scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(red).FillRect(35, -15, 10, 10)
+	})
+	sq.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 35, Y: -15}, Size: core.Size{Width: 10, Height: 10}})
+
+	layer := scene.NewParallaxLayer("bg", 0, 1, 1)
+	layer.LimitBeginX = f32Ptr(0)
+	layer.LimitEndX = f32Ptr(40)
+	layer.LimitBeginY = f32Ptr(-30)
+	layer.LimitEndY = f32Ptr(-10)
+	layer.AddDrawable(sq)
+
+	sc := scene.NewScene(cam)
+	sc.AddLayer(layer)
+
+	// Clamped pcam = (40, -10), so square centered at (40, -10) draws at view center (50, 50)!
+	var d core.Drawing
+	sc.Draw(&d)
+	img, err := softraster.RenderRGBA(&d, 100, 100, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA upper clamp: %v", err)
+	}
+	if px := img.RGBAAt(50, 50); px.R < 200 {
+		t.Fatalf("upper-clamped pixel (50,50) = %+v, want red", px)
+	}
+	if hit, ok := sc.HitTest(core.Point{X: 50, Y: 50}); !ok || hit.Drawable != sq {
+		t.Fatalf("upper-clamped HitTest(50,50) = %+v, %v; want hit", hit, ok)
+	}
+
+	// Move camera far negative: pcam clamps to lower bounds (0, -30).
+	// Square at (40, -10) is offset (+40, +20) from pcam -> view (90, 70)!
+	cam.X, cam.Y = -500, -500
+	var dLo core.Drawing
+	sc.Draw(&dLo)
+	imgLo, err := softraster.RenderRGBA(&dLo, 100, 100, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA lower clamp: %v", err)
+	}
+	if px := imgLo.RGBAAt(90, 70); px.R < 200 {
+		t.Fatalf("lower-clamped (0,-30) pixel (90,70) = %+v, want red", px)
+	}
+	if hit, ok := sc.HitTest(core.Point{X: 90, Y: 70}); !ok || hit.Drawable != sq {
+		t.Fatalf("lower-clamped HitTest(90,70) = %+v, %v; want hit", hit, ok)
+	}
+	if hit, ok := sc.HitTest(core.Point{X: 50, Y: 50}); ok {
+		t.Fatalf("lower-clamped HitTest(50,50) unexpectedly hit %+v", hit)
+	}
+
+	// One-sided bound (LimitBeginX = 0 only) clamps negative but leaves positive unbounded.
+	layer.LimitEndX = nil
+	layer.LimitBeginY = nil
+	layer.LimitEndY = nil
+	cam.X, cam.Y = 80, -10 // pcam = (80, -10) -> square at (40,-10) maps to view (10, 50).
+	if hit, ok := sc.HitTest(core.Point{X: 10, Y: 50}); !ok || hit.Drawable != sq {
+		t.Fatalf("one-sided unbounded positive HitTest(10,50) = %+v, %v; want hit", hit, ok)
+	}
+	cam.X, cam.Y = -200, -10 // pcam = (0, -10) -> square at (40,-10) maps to view (90, 50).
+	if hit, ok := sc.HitTest(core.Point{X: 90, Y: 50}); !ok || hit.Drawable != sq {
+		t.Fatalf("one-sided clamped at 0 HitTest(90,50) = %+v, %v; want hit", hit, ok)
+	}
+}
+
+func TestFollowViewportSpaceScreenDrawAndHitTest(t *testing.T) {
+	red := core.RGB(0xff0000)
+	blue := core.RGB(0x0000ff)
+	bg := core.RGB(0x000000)
+
+	// Viewport 100x100, camera at (40, 20), Zoom=2.
+	// On a FollowViewport SpaceScreen layer with FollowViewportScale=0.5:
+	// effective zoom = 2 * 0.5 = 1.0, pcam = (40, 20).
+	// A 12x12 red box centered at (50, 30) (rect [44..56, 24..36]) maps to:
+	// view = (50 + (50-40)*1, 50 + (30-20)*1) = (60, 60), size 12x12 -> [54..66, 54..66].
+	cam := &tilemap.Camera{X: 40, Y: 20, Zoom: 2, Width: 100, Height: 100}
+
+	fvBox := scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(red).FillRect(44, 24, 12, 12)
+	})
+	fvBox.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 44, Y: 24}, Size: core.Size{Width: 12, Height: 12}})
+
+	fvLayer := scene.NewLayer("hud-follow", scene.SpaceScreen, 5)
+	fvLayer.FollowViewport = true
+	fvLayer.FollowViewportScale = 0.5
+	fvLayer.AddDrawable(fvBox)
+
+	// A regular SpaceScreen layer stays fixed in view space at (10..20, 10..20).
+	staticBox := scene.NewDrawable(func(d *core.Drawing) {
+		d.SetFillColor(blue).FillRect(10, 10, 10, 10)
+	})
+	staticBox.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: 10, Height: 10}})
+	staticLayer := scene.NewLayer("hud-static", scene.SpaceScreen, 10)
+	staticLayer.AddDrawable(staticBox)
+
+	sc := scene.NewScene(cam)
+	sc.AddLayer(fvLayer)
+	sc.AddLayer(staticLayer)
+
+	var d core.Drawing
+	sc.Draw(&d)
+	img, err := softraster.RenderRGBA(&d, 100, 100, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA FollowViewport: %v", err)
+	}
+	if px := img.RGBAAt(60, 60); px.R < 200 {
+		t.Fatalf("FollowViewport pixel (60,60) = %+v, want red", px)
+	}
+	if px := img.RGBAAt(50, 30); px.R > 20 {
+		t.Fatalf("FollowViewport un-followed pixel (50,30) = %+v, want black", px)
+	}
+	if px := img.RGBAAt(15, 15); px.B < 200 {
+		t.Fatalf("static SpaceScreen pixel (15,15) = %+v, want blue", px)
+	}
+
+	// HitTest matches rendered positions.
+	if hit, ok := sc.HitTest(core.Point{X: 60, Y: 60}); !ok || hit.Drawable != fvBox {
+		t.Fatalf("FollowViewport HitTest(60,60) = %+v, %v; want fvBox", hit, ok)
+	}
+	if hit, ok := sc.HitTest(core.Point{X: 50, Y: 30}); ok {
+		t.Fatalf("FollowViewport HitTest(50,30) unexpectedly hit %+v", hit)
+	}
+	if hit, ok := sc.HitTest(core.Point{X: 15, Y: 15}); !ok || hit.Drawable != staticBox {
+		t.Fatalf("static SpaceScreen HitTest(15,15) = %+v, %v; want staticBox", hit, ok)
+	}
+
+	// FollowViewport with omitted FollowViewportScale (0 -> defaults to 1.0):
+	// effective zoom = 2 * 1 = 2.0 -> (50,30) relative to (40,20) = (+10,+10)*2 -> view (70, 70).
+	fvLayer.FollowViewportScale = 0
+	var dDefault core.Drawing
+	sc.Draw(&dDefault)
+	imgDef, err := softraster.RenderRGBA(&dDefault, 100, 100, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA FollowViewport default scale: %v", err)
+	}
+	if px := imgDef.RGBAAt(70, 70); px.R < 200 {
+		t.Fatalf("FollowViewport(default scale 1) pixel (70,70) = %+v, want red", px)
+	}
+	if hit, ok := sc.HitTest(core.Point{X: 70, Y: 70}); !ok || hit.Drawable != fvBox {
+		t.Fatalf("FollowViewport(default scale 1) HitTest(70,70) = %+v, %v; want fvBox", hit, ok)
+	}
+
+	// DrawLit keeps FollowViewport SpaceScreen layer unlit while preserving its camera transform.
+	lightCalls := 0
+	var dLit core.Drawing
+	sc.DrawLit(&dLit, func(_ *core.Drawing, _ uint32) {
+		lightCalls++
+	})
+	if lightCalls != 0 {
+		t.Fatalf("DrawLit invoked drawLight %d times for SpaceScreen-only scene, want 0", lightCalls)
+	}
+	imgLit, err := softraster.RenderRGBA(&dLit, 100, 100, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA FollowViewport DrawLit: %v", err)
+	}
+	if px := imgLit.RGBAAt(70, 70); px.R < 200 {
+		t.Fatalf("DrawLit FollowViewport pixel (70,70) = %+v, want red", px)
+	}
+
+	// BackBufferCopy path preserves FollowViewport transform identically.
+	bbc := scene.NewBackBufferCopy(scene.BackBufferCopyViewport)
+	bbc.Z = -1
+	fvLayer.AddBackBufferCopy(bbc)
+	var dBBC core.Drawing
+	sc.Draw(&dBBC)
+	imgBBC, err := softraster.RenderRGBA(&dBBC, 100, 100, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA FollowViewport BackBufferCopy: %v", err)
+	}
+	if px := imgBBC.RGBAAt(70, 70); px.R < 200 {
+		t.Fatalf("BackBufferCopy FollowViewport pixel (70,70) = %+v, want red", px)
 	}
 }

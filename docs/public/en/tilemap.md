@@ -46,6 +46,7 @@ if tookDamage {
 - `Shake(intensity, duration)` applies a deterministic displacement seeded by `ShakeSeed` (decays quadratically to zero over `duration`; non-positive arguments cancel any active shake). Inspect the current offset with `ShakeOffset()`.
 - **Trauma shake**: call `cam.AddTrauma(amount)` (clamped to `[0, 1]`, additive across multiple hits) to drive smooth, deterministic noise-based translation and roll proportional to `trauma²` seeded by `ShakeSeed`, configured with `Camera.ShakeProfile` (`MaxOffset`, `MaxRoll`, `Frequency`, `Decay`; zero uses `DefaultShakeProfile()`). `cam.Update(dt)` decays trauma linearly to exact zero; inspect with `Trauma()`, `ShakeOffset()`, and `ShakeRoll()`, or reset immediately with `SetTrauma(0)`.
 - Convert coordinates with `WorldToView(p)` and `ViewToWorld(p)`, and inspect the axis-aligned visible world box with `VisibleBounds()`.
+- **Cursor-anchored zoom, zoom interpolation, and pixel snapping**: call `cam.ZoomAt(viewPoint, newZoom)` or `cam.ZoomBy(viewPoint, factor)` to keep the world point beneath `viewPoint` invariant across zoom and rotation (clamping to `Bounds` when set). Pair `cam.BeginStep()` / `cam.ResetInterpolation()` with `cam.InterpolatedPose(alpha)` and `cam.InterpolatedZoom(alpha)` for smooth fixed-step camera interpolation. Set `cam.PixelSnap = true` to snap view-space translation in `Apply`, `WorldToView`, `ViewToWorld`, and `VisibleBounds` to integer points, and read the fractional remainder in `[-0.5, 0.5]` via `cam.SubpixelOffset()`.
 
 ### Follow rig (`CameraRig`)
 

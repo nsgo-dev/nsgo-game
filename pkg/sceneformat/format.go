@@ -274,6 +274,22 @@ type LayerOverride struct {
 	RepeatWidth *float32 `yaml:"repeatWidth,omitempty" schema:"minimum=0"`
 	// RepeatHeight replaces the vertical repeat period in layer points when set. Version 3.
 	RepeatHeight *float32 `yaml:"repeatHeight,omitempty" schema:"minimum=0"`
+	// IgnoreCameraZoom replaces whether the layer ignores the camera's zoom factor when set.
+	IgnoreCameraZoom *bool `yaml:"ignoreCameraZoom,omitempty"`
+	// IgnoreCameraRotation replaces whether the layer ignores the camera's rotation when set.
+	IgnoreCameraRotation *bool `yaml:"ignoreCameraRotation,omitempty"`
+	// LimitBeginX replaces the minimum horizontal parallax scroll coordinate in layer points when set.
+	LimitBeginX *float32 `yaml:"limitBeginX,omitempty"`
+	// LimitBeginY replaces the minimum vertical parallax scroll coordinate in layer points when set.
+	LimitBeginY *float32 `yaml:"limitBeginY,omitempty"`
+	// LimitEndX replaces the maximum horizontal parallax scroll coordinate in layer points when set.
+	LimitEndX *float32 `yaml:"limitEndX,omitempty"`
+	// LimitEndY replaces the maximum vertical parallax scroll coordinate in layer points when set.
+	LimitEndY *float32 `yaml:"limitEndY,omitempty"`
+	// FollowViewport replaces whether a SpaceScreen layer tracks the scene camera when set.
+	FollowViewport *bool `yaml:"followViewport,omitempty"`
+	// FollowViewportScale replaces the camera scale factor for a FollowViewport SpaceScreen layer when set (0 defaults to 1).
+	FollowViewportScale *float32 `yaml:"followViewportScale,omitempty" schema:"minimum=0"`
 	// Isolate replaces whether the layer isolates its items into a per-frame offscreen canvas before applying Tint and Opacity.
 	Isolate *bool `yaml:"isolate,omitempty"`
 	// CacheAsTexture replaces whether the layer bakes its content into a retained offscreen texture across frames.
@@ -511,6 +527,22 @@ type LayerDoc struct {
 	RepeatWidth float32 `yaml:"repeatWidth,omitempty" schema:"minimum=0"`
 	// RepeatHeight is the vertical repeat period in layer points when RepeatY is true; 0 uses the layer's tilemap pixel height or the scene's virtualHeight. Must be non-negative. Version 3.
 	RepeatHeight float32 `yaml:"repeatHeight,omitempty" schema:"minimum=0"`
+	// IgnoreCameraZoom keeps a world-space (or FollowViewport) layer at scale 1 instead of inheriting the camera's zoom.
+	IgnoreCameraZoom bool `yaml:"ignoreCameraZoom,omitempty"`
+	// IgnoreCameraRotation keeps a world-space (or FollowViewport) layer unrotated instead of inheriting the camera's rotation.
+	IgnoreCameraRotation bool `yaml:"ignoreCameraRotation,omitempty"`
+	// LimitBeginX optionally clamps the minimum horizontal parallax scroll coordinate in layer points; nil leaves the lower X bound unbounded.
+	LimitBeginX *float32 `yaml:"limitBeginX,omitempty"`
+	// LimitBeginY optionally clamps the minimum vertical parallax scroll coordinate in layer points; nil leaves the lower Y bound unbounded.
+	LimitBeginY *float32 `yaml:"limitBeginY,omitempty"`
+	// LimitEndX optionally clamps the maximum horizontal parallax scroll coordinate in layer points; nil leaves the upper X bound unbounded. Must be >= LimitBeginX when both are set.
+	LimitEndX *float32 `yaml:"limitEndX,omitempty"`
+	// LimitEndY optionally clamps the maximum vertical parallax scroll coordinate in layer points; nil leaves the upper Y bound unbounded. Must be >= LimitBeginY when both are set.
+	LimitEndY *float32 `yaml:"limitEndY,omitempty"`
+	// FollowViewport makes a SpaceScreen layer track the scene camera's translation, zoom (unless IgnoreCameraZoom), and rotation (unless IgnoreCameraRotation) scaled by FollowViewportScale.
+	FollowViewport bool `yaml:"followViewport,omitempty"`
+	// FollowViewportScale scales a FollowViewport SpaceScreen layer's camera zoom and scroll rate; 0 (omitted) defaults to 1. Must be finite and non-negative.
+	FollowViewportScale float32 `yaml:"followViewportScale,omitempty" schema:"minimum=0"`
 	// Isolate composites the layer's content at full internal opacity into a bounded per-frame offscreen canvas before applying Tint and Opacity once, preventing double-blended overlaps between overlapping objects.
 	Isolate bool `yaml:"isolate,omitempty"`
 	// CacheAsTexture bakes the layer's content once into a retained offscreen texture across frames until BuiltLayer.InvalidateCache or BuiltScene.InvalidateCaches is called.
@@ -556,6 +588,14 @@ func (l *LayerDoc) EffectiveParallaxY() float32 {
 		return 1
 	}
 	return *l.ParallaxY
+}
+
+// EffectiveFollowViewportScale returns FollowViewportScale, defaulting to 1 when l is nil or FollowViewportScale is non-positive or non-finite.
+func (l *LayerDoc) EffectiveFollowViewportScale() float32 {
+	if l == nil || !isFinite(l.FollowViewportScale) || l.FollowViewportScale <= 0 {
+		return 1
+	}
+	return l.FollowViewportScale
 }
 
 // EffectiveOpacity returns Opacity, defaulting to 1 when nil.
@@ -2365,6 +2405,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 		if err := validateLayerParallax(doc.Version, lp, fmt.Sprintf("layer %q", l.Name), l.ParallaxX, l.ParallaxY, l.RepeatX, l.RepeatY, l.RepeatWidth, l.RepeatHeight); err != nil {
 			return err
 		}
+		if err := validateLayerCameraControls(lp, fmt.Sprintf("layer %q", l.Name), l.LimitBeginX, l.LimitBeginY, l.LimitEndX, l.LimitEndY, l.FollowViewportScale); err != nil {
+			return err
+		}
 		if err := validateLayerAppearance(lp, fmt.Sprintf("layer %q", l.Name), l.Tint, l.Opacity, l.AutoscrollX, l.AutoscrollY, l.Scale, l.Rotation, l.VisibilityLayers); err != nil {
 			return err
 		}
@@ -4027,6 +4070,32 @@ func validateLayerParallax(version int, path []string, where string, px, py *flo
 	}
 	if !isFinite(repeatH) || repeatH < 0 {
 		return fieldErr(at(path, "repeatHeight"), "sceneformat: %s repeatHeight %v must be finite and non-negative", where, repeatH)
+	}
+	return nil
+}
+
+// validateLayerCameraControls checks the parallax scroll limits and FollowViewportScale fields on a layer or layerOverride at path.
+func validateLayerCameraControls(path []string, where string, limitBeginX, limitBeginY, limitEndX, limitEndY *float32, followScale float32) error {
+	if limitBeginX != nil && !isFinite(*limitBeginX) {
+		return fieldErr(at(path, "limitBeginX"), "sceneformat: %s has non-finite limitBeginX", where)
+	}
+	if limitBeginY != nil && !isFinite(*limitBeginY) {
+		return fieldErr(at(path, "limitBeginY"), "sceneformat: %s has non-finite limitBeginY", where)
+	}
+	if limitEndX != nil && !isFinite(*limitEndX) {
+		return fieldErr(at(path, "limitEndX"), "sceneformat: %s has non-finite limitEndX", where)
+	}
+	if limitEndY != nil && !isFinite(*limitEndY) {
+		return fieldErr(at(path, "limitEndY"), "sceneformat: %s has non-finite limitEndY", where)
+	}
+	if limitBeginX != nil && limitEndX != nil && *limitBeginX > *limitEndX {
+		return fieldErr(at(path, "limitEndX"), "sceneformat: %s limitBeginX (%v) must be <= limitEndX (%v)", where, *limitBeginX, *limitEndX)
+	}
+	if limitBeginY != nil && limitEndY != nil && *limitBeginY > *limitEndY {
+		return fieldErr(at(path, "limitEndY"), "sceneformat: %s limitBeginY (%v) must be <= limitEndY (%v)", where, *limitBeginY, *limitEndY)
+	}
+	if !isFinite(followScale) || followScale < 0 {
+		return fieldErr(at(path, "followViewportScale"), "sceneformat: %s followViewportScale %v must be finite and non-negative", where, followScale)
 	}
 	return nil
 }

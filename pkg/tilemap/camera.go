@@ -79,8 +79,11 @@ type Camera struct {
 	ShakeSeed uint64
 	// ShakeProfile configures trauma-driven screen shake (AddTrauma); the zero value uses DefaultShakeProfile.
 	ShakeProfile ShakeProfile
+	// PixelSnap snaps the effective view-space translation in Apply, WorldToView, ViewToWorld, and VisibleBounds to integer points to prevent tile-seam shimmer in pixel-art games. Read the fractional remainder in [-0.5, 0.5] with SubpixelOffset.
+	PixelSnap bool
 
 	prevX, prevY, prevRotation float32
+	prevZoom                   float32
 	prevValid                  bool
 
 	shakeX, shakeY float32
@@ -96,18 +99,19 @@ type Camera struct {
 	traumaRoll   float32
 }
 
-// BeginStep records the camera's X, Y and Rotation as the previous pose; call it before each fixed-step update that moves the camera.
+// BeginStep records the camera's X, Y, Rotation and effective Zoom as the previous pose; call it before each fixed-step update that moves or zooms the camera.
 func (c *Camera) BeginStep() {
 	if c != nil {
 		c.prevX, c.prevY, c.prevRotation = c.X, c.Y, c.Rotation
+		c.prevZoom = float32(c.zoom())
 		c.prevValid = true
 	}
 }
 
-// ResetInterpolation makes the current pose the previous one too, so InterpolatedPose returns it at every alpha; call it after a teleport or a cut.
+// ResetInterpolation makes the current pose and zoom the previous ones too, so InterpolatedPose and InterpolatedZoom return them at every alpha; call it after a teleport or a cut.
 func (c *Camera) ResetInterpolation() { c.BeginStep() }
 
-// InterpolatedPose returns the X, Y and Rotation to draw at alpha (clamped to [0, 1]) between the pose recorded by the last BeginStep and the current one, turning along the shortest arc. Before the first BeginStep it returns the current pose. It does not change the camera; Zoom is not interpolated.
+// InterpolatedPose returns the X, Y and Rotation to draw at alpha (clamped to [0, 1]) between the pose recorded by the last BeginStep and the current one, turning along the shortest arc. Before the first BeginStep it returns the current pose. It does not change the camera; use InterpolatedZoom to interpolate Zoom across fixed steps.
 func (c *Camera) InterpolatedPose(a float32) (float32, float32, float32) {
 	if c == nil {
 		return 0, 0, 0
@@ -123,6 +127,28 @@ func (c *Camera) InterpolatedPose(a float32) (float32, float32, float32) {
 	}
 	turn := float32(math.Remainder(float64(c.Rotation-c.prevRotation), 2*math.Pi))
 	return c.prevX + (c.X-c.prevX)*a, c.prevY + (c.Y-c.prevY)*a, c.prevRotation + turn*a
+}
+
+// InterpolatedZoom returns the linearly interpolated Zoom at alpha (clamped to [0, 1]) between the effective Zoom recorded by the last BeginStep and the current effective Zoom. Before the first BeginStep (or when alpha is NaN) it returns the current effective Zoom; on a nil camera it returns 1. It does not change the camera.
+func (c *Camera) InterpolatedZoom(a float32) float32 {
+	if c == nil {
+		return 1
+	}
+	cur := c.zoom()
+	if !c.prevValid || math.IsNaN(float64(a)) {
+		return float32(cur)
+	}
+	prev := float64(c.prevZoom)
+	if !isFinite64(prev) || prev <= 0 {
+		prev = 1
+	}
+	if a <= 0 {
+		return float32(prev)
+	}
+	if a >= 1 {
+		return float32(cur)
+	}
+	return float32(prev + (cur-prev)*float64(a))
 }
 
 func (c *Camera) zoom() float64 {
@@ -210,14 +236,111 @@ func (c *Camera) viewOffset(p core.Point, z float64) (float64, float64) {
 	return rx*cos - ry*sin, rx*sin + ry*cos
 }
 
+// ZoomAt sets the camera's Zoom to newZoom and shifts (X, Y) so the world point beneath viewPoint (in view coordinates) stays beneath viewPoint across zoom and rotation. Non-positive or non-finite newZoom and non-finite viewPoint coordinates are ignored. When Bounds is non-nil, ZoomAt clamps the resulting camera position inside Bounds.
+func (c *Camera) ZoomAt(viewPoint core.Point, newZoom float32) {
+	if c == nil || !isFinite32(newZoom) || newZoom <= 0 {
+		return
+	}
+	if !isFinite32(float32(viewPoint.X)) || !isFinite32(float32(viewPoint.Y)) {
+		return
+	}
+	anchorX, anchorY := c.anchorPoint(viewPoint)
+	c.Zoom = newZoom
+	dx, dy := c.viewOffset(viewPoint, float64(newZoom))
+	nx := anchorX - dx
+	ny := anchorY - dy
+	if !isFinite64(nx) || !isFinite64(ny) {
+		return
+	}
+	c.X = float32(nx)
+	c.Y = float32(ny)
+	if c.Bounds != nil {
+		c.Clamp()
+	}
+}
+
+// ZoomBy multiplies the camera's effective Zoom by factor while keeping the world point beneath viewPoint (in view coordinates) anchored, delegating to ZoomAt. Non-positive or non-finite factor and non-finite viewPoint coordinates are ignored.
+func (c *Camera) ZoomBy(viewPoint core.Point, factor float32) {
+	if c == nil || !isFinite32(factor) || factor <= 0 {
+		return
+	}
+	z := c.zoom() * float64(factor)
+	z32 := float32(z)
+	if !isFinite32(z32) || z32 <= 0 {
+		return
+	}
+	c.ZoomAt(viewPoint, z32)
+}
+
+// viewOrigin returns the integer-rounded view-space origin of world (0, 0) and the fractional remainder (raw - snapped) in [-0.5, 0.5].
+func (c *Camera) viewOrigin() (snapX, snapY, remX, remY float64) {
+	z := c.zoom()
+	sx, sy, roll := c.totalShake()
+	cx := finiteOrZero(c.X) + finiteOrZero(sx)
+	cy := finiteOrZero(c.Y) + finiteOrZero(sy)
+	rot := finiteOrZero(c.Rotation) + finiteOrZero(roll)
+	rx, ry := cx, cy
+	if rot != 0 {
+		sin, cos := math.Sincos(rot)
+		rx = cx*cos + cy*sin
+		ry = -cx*sin + cy*cos
+	}
+	rawX := finiteOrZero(c.Width)/2 - rx*z
+	rawY := finiteOrZero(c.Height)/2 - ry*z
+	snapX = math.Round(rawX)
+	snapY = math.Round(rawY)
+	remX = rawX - snapX
+	remY = rawY - snapY
+	if snapX == 0 {
+		snapX = 0
+	}
+	if snapY == 0 {
+		snapY = 0
+	}
+	if remX == 0 {
+		remX = 0
+	}
+	if remY == 0 {
+		remY = 0
+	}
+	return snapX, snapY, remX, remY
+}
+
+// SubpixelOffset returns the fractional view-space remainder (raw - snapped) in [-0.5, 0.5] when PixelSnap is true, or (0, 0) when PixelSnap is false or c is nil. Adding this offset when presenting a pixel-snapped framebuffer recovers the exact un-snapped sub-pixel camera position.
+func (c *Camera) SubpixelOffset() core.Point {
+	if c == nil || !c.PixelSnap {
+		return core.Point{}
+	}
+	_, _, remX, remY := c.viewOrigin()
+	return core.Point{
+		X: core.Points(remX),
+		Y: core.Points(remY),
+	}
+}
+
 // WorldToView converts a point in world coordinates to its position in the view.
 func (c *Camera) WorldToView(p core.Point) core.Point {
 	z := c.zoom()
 	sx, sy, roll := c.totalShake()
+	rot := float64(c.Rotation + roll)
+	if c.PixelSnap {
+		snapX, snapY, _, _ := c.viewOrigin()
+		px, py := float64(p.X), float64(p.Y)
+		rx, ry := px, py
+		if rot != 0 {
+			sin, cos := math.Sincos(rot)
+			rx = px*cos + py*sin
+			ry = -px*sin + py*cos
+		}
+		return core.Point{
+			X: core.Points(snapX + rx*z),
+			Y: core.Points(snapY + ry*z),
+		}
+	}
 	dx := float64(p.X) - float64(c.X+sx)
 	dy := float64(p.Y) - float64(c.Y+sy)
 	rx, ry := dx, dy
-	if rot := float64(c.Rotation + roll); rot != 0 {
+	if rot != 0 {
 		sin, cos := math.Sincos(rot)
 		rx = dx*cos + dy*sin
 		ry = -dx*sin + dy*cos
@@ -232,10 +355,26 @@ func (c *Camera) WorldToView(p core.Point) core.Point {
 func (c *Camera) ViewToWorld(p core.Point) core.Point {
 	z := c.zoom()
 	sx, sy, roll := c.totalShake()
+	rot := float64(c.Rotation + roll)
+	if c.PixelSnap {
+		snapX, snapY, _, _ := c.viewOrigin()
+		rx := (float64(p.X) - snapX) / z
+		ry := (float64(p.Y) - snapY) / z
+		px, py := rx, ry
+		if rot != 0 {
+			sin, cos := math.Sincos(rot)
+			px = rx*cos - ry*sin
+			py = rx*sin + ry*cos
+		}
+		return core.Point{
+			X: core.Points(px),
+			Y: core.Points(py),
+		}
+	}
 	rx := (float64(p.X) - float64(c.Width)/2) / z
 	ry := (float64(p.Y) - float64(c.Height)/2) / z
 	dx, dy := rx, ry
-	if rot := float64(c.Rotation + roll); rot != 0 {
+	if rot != 0 {
 		sin, cos := math.Sincos(rot)
 		dx = rx*cos - ry*sin
 		dy = rx*sin + ry*cos
@@ -249,26 +388,47 @@ func (c *Camera) ViewToWorld(p core.Point) core.Point {
 // VisibleBounds returns the axis-aligned world rectangle covering all four corners of the view at the camera's current position, zoom, rotation and shake offset.
 func (c *Camera) VisibleBounds() core.Bounds {
 	sx, sy, roll := c.totalShake()
-	halfW, halfH := c.halfExtentsFor(float64(c.Rotation + roll))
-	cx := float64(c.X + sx)
-	cy := float64(c.Y + sy)
+	rot := float64(c.Rotation + roll)
+	halfW, halfH := c.halfExtentsFor(rot)
+	var cx, cy float64
+	if c.PixelSnap {
+		center := c.ViewToWorld(core.Point{X: core.Points(c.Width / 2), Y: core.Points(c.Height / 2)})
+		cx, cy = float64(center.X), float64(center.Y)
+	} else {
+		cx = float64(c.X + sx)
+		cy = float64(c.Y + sy)
+	}
 	return core.Bounds{
 		Origin: core.Point{X: core.Points(cx - halfW), Y: core.Points(cy - halfH)},
 		Size:   core.Size{Width: core.Points(2 * halfW), Height: core.Points(2 * halfH)},
 	}
 }
 
-// Apply multiplies d's transform by the world-to-view transform, including any active shake offset and roll.
+// Apply multiplies d's transform by the world-to-view transform, including any active shake offset and roll. When PixelSnap is true, the view-space translation is snapped to integer points.
 func (c *Camera) Apply(d *core.Drawing) {
 	z := float32(c.zoom())
 	sx, sy, roll := c.totalShake()
+	rot := c.Rotation + roll
+	if c.PixelSnap {
+		snapX, snapY, _, _ := c.viewOrigin()
+		if tx, ty := float32(snapX), float32(snapY); tx != 0 || ty != 0 {
+			d.Translate(tx, ty)
+		}
+		if z != 1 {
+			d.Scale(z, z)
+		}
+		if rot != 0 {
+			d.Rotate(-rot)
+		}
+		return
+	}
 	if c.Width != 0 || c.Height != 0 {
 		d.Translate(c.Width/2, c.Height/2)
 	}
 	if z != 1 {
 		d.Scale(z, z)
 	}
-	if rot := c.Rotation + roll; rot != 0 {
+	if rot != 0 {
 		d.Rotate(-rot)
 	}
 	if tx, ty := -(c.X + sx), -(c.Y + sy); tx != 0 || ty != 0 {
@@ -443,19 +603,20 @@ func (c *Camera) ShakeRoll() float32 {
 	return c.traumaRoll
 }
 
-// Parallax returns a Camera with c's zoom, effective rotation (including trauma roll), and viewport size whose position (including any active shake offset) is scaled by factorX and factorY.
+// Parallax returns a Camera with c's zoom, effective rotation (including trauma roll), viewport size, and PixelSnap setting whose position (including any active shake offset) is scaled by factorX and factorY.
 func (c *Camera) Parallax(factorX, factorY float32) Camera {
 	if c == nil {
 		return Camera{}
 	}
 	sx, sy, roll := c.totalShake()
 	return Camera{
-		X:        (c.X + sx) * factorX,
-		Y:        (c.Y + sy) * factorY,
-		Zoom:     c.Zoom,
-		Rotation: c.Rotation + roll,
-		Width:    c.Width,
-		Height:   c.Height,
+		X:         (c.X + sx) * factorX,
+		Y:         (c.Y + sy) * factorY,
+		Zoom:      c.Zoom,
+		Rotation:  c.Rotation + roll,
+		Width:     c.Width,
+		Height:    c.Height,
+		PixelSnap: c.PixelSnap,
 	}
 }
 

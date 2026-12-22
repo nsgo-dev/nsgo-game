@@ -312,6 +312,20 @@ type BuiltLayer struct {
 	// RepeatWidth and RepeatHeight are the horizontal and vertical repeat periods in layer points; when RepeatX or RepeatY is true and the document leaves a period 0, Build fills it from the layer's tilemap pixel size or the scene's virtual size.
 	RepeatWidth  float32
 	RepeatHeight float32
+	// IgnoreCameraZoom keeps a world-space (or FollowViewport) layer at scale 1 instead of inheriting the camera's zoom.
+	IgnoreCameraZoom bool
+	// IgnoreCameraRotation keeps a world-space (or FollowViewport) layer unrotated instead of inheriting the camera's rotation.
+	IgnoreCameraRotation bool
+	// LimitBeginX and LimitBeginY optionally clamp the minimum parallax scroll coordinate per axis in layer points; nil leaves the lower bound unbounded.
+	LimitBeginX *float32
+	LimitBeginY *float32
+	// LimitEndX and LimitEndY optionally clamp the maximum parallax scroll coordinate per axis in layer points; nil leaves the upper bound unbounded.
+	LimitEndX *float32
+	LimitEndY *float32
+	// FollowViewport makes a SpaceScreen layer track the scene camera's translation, zoom (unless IgnoreCameraZoom), and rotation (unless IgnoreCameraRotation) scaled by FollowViewportScale.
+	FollowViewport bool
+	// FollowViewportScale scales a FollowViewport SpaceScreen layer's camera zoom and scroll rate; values <= 0 default to 1.
+	FollowViewportScale float32
 	// Isolate composites the layer's items at full internal opacity into a bounded per-frame offscreen canvas before applying Tint and Opacity once.
 	Isolate bool
 	// CacheAsTexture bakes the layer's local content once into a retained offscreen texture across frames until InvalidateCache is called.
@@ -705,28 +719,36 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 			layerVisMask = mask
 		}
 		bl := &BuiltLayer{
-			Doc:              ld,
-			Name:             ld.Name,
-			Space:            ld.EffectiveSpace(),
-			Order:            ld.Order,
-			Visible:          ld.IsVisible(),
-			Tint:             layerTint,
-			Opacity:          ld.EffectiveOpacity(),
-			ParallaxX:        ld.EffectiveParallaxX(),
-			ParallaxY:        ld.EffectiveParallaxY(),
-			AutoscrollX:      ld.AutoscrollX,
-			AutoscrollY:      ld.AutoscrollY,
-			Scale:            ld.EffectiveScale(),
-			Rotation:         ld.Rotation,
-			VisibilityLayers: layerVisMask,
-			LightMask:        ld.EffectiveLightMask(),
-			RepeatX:          ld.RepeatX,
-			RepeatY:          ld.RepeatY,
-			RepeatWidth:      ld.RepeatWidth,
-			RepeatHeight:     ld.RepeatHeight,
-			Isolate:          ld.Isolate,
-			CacheAsTexture:   ld.CacheAsTexture,
-			Objects:          make([]*BuiltObject, 0, len(ld.Objects)),
+			Doc:                  ld,
+			Name:                 ld.Name,
+			Space:                ld.EffectiveSpace(),
+			Order:                ld.Order,
+			Visible:              ld.IsVisible(),
+			Tint:                 layerTint,
+			Opacity:              ld.EffectiveOpacity(),
+			ParallaxX:            ld.EffectiveParallaxX(),
+			ParallaxY:            ld.EffectiveParallaxY(),
+			AutoscrollX:          ld.AutoscrollX,
+			AutoscrollY:          ld.AutoscrollY,
+			Scale:                ld.EffectiveScale(),
+			Rotation:             ld.Rotation,
+			VisibilityLayers:     layerVisMask,
+			LightMask:            ld.EffectiveLightMask(),
+			RepeatX:              ld.RepeatX,
+			RepeatY:              ld.RepeatY,
+			RepeatWidth:          ld.RepeatWidth,
+			RepeatHeight:         ld.RepeatHeight,
+			IgnoreCameraZoom:     ld.IgnoreCameraZoom,
+			IgnoreCameraRotation: ld.IgnoreCameraRotation,
+			LimitBeginX:          clonePtr(ld.LimitBeginX),
+			LimitBeginY:          clonePtr(ld.LimitBeginY),
+			LimitEndX:            clonePtr(ld.LimitEndX),
+			LimitEndY:            clonePtr(ld.LimitEndY),
+			FollowViewport:       ld.FollowViewport,
+			FollowViewportScale:  ld.EffectiveFollowViewportScale(),
+			Isolate:              ld.Isolate,
+			CacheAsTexture:       ld.CacheAsTexture,
+			Objects:              make([]*BuiltObject, 0, len(ld.Objects)),
 		}
 
 		if ld.Tilemap != nil {
@@ -1862,8 +1884,8 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		if layer.Tilemap == nil && layer.Map == nil && len(layer.Batches) == 0 && len(layer.Emitters) == 0 && len(layer.Effects) == 0 && len(layer.Skeletons) == 0 && len(layer.Lines) == 0 && len(layer.Polygons) == 0 && len(layer.TilingSprites) == 0 && len(layer.NineSlices) == 0 && len(layer.drawItems) == 0 {
 			return
 		}
-		view := s.tileView(layer.Space, vw, vh)
-		if layer.Space == SpaceWorld && s.Camera != nil {
+		view := s.tileViewForLayer(layer, vw, vh)
+		if layer.usesCamera(s.Camera) {
 			s.drawWithCameraFilteredZ(dst, vw, vh, layer, view, scale, filter, hasZ, targetZ)
 			return
 		}
@@ -2138,20 +2160,6 @@ func (s *BuiltScene) drawIsolatedLitRun(d *core.Drawing, w, h float32, runIdx in
 	d.Restore()
 }
 
-// tileView returns the camera that culls the tiles of a layer in space to what the scene shows, its virtual viewport of vw by vh points seen through the scene camera for a world-space layer, or nil to draw every tile when the scene has no virtual size or DrawAllTiles is set.
-func (s *BuiltScene) tileView(space Space, vw, vh float32) *tilemap.Camera {
-	if s.DrawAllTiles || vw <= 0 || vh <= 0 {
-		return nil
-	}
-	if space == SpaceWorld && s.Camera != nil {
-		cam := s.Camera
-		zoom := cam.EffectiveZoom()
-		x, y := clampCamera(cam.X, cam.Y, vw, vh, zoom, cam.Bounds)
-		return &tilemap.Camera{X: x, Y: y, Zoom: zoom, Rotation: cam.Rotation, Width: vw, Height: vh}
-	}
-	return &tilemap.Camera{X: vw / 2, Y: vh / 2, Zoom: 1, Width: vw, Height: vh}
-}
-
 // Update advances any built-in "path_follow2d" followers (BuiltScene.PathFollowers), the animated tiles of every layer's map (BuiltLayer.Map), every placed particle emitter (BuiltLayer.Emitters), and every placed 2D skeletal rig (BuiltLayer.Skeletons) by dt, so the next Draw shows their current positions, frames and poses. An emitter or rig whose object carries an "on_screen" component pausing it is skipped while the notifier is off-screen and resumes where it stopped when the object comes back into view.
 func (s *BuiltScene) Update(dt time.Duration) {
 	s.UpdateWithViews(dt)
@@ -2222,20 +2230,118 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 	}
 }
 
+// tileViewForLayer returns the tilemap culling camera for layer, honoring FollowViewport on SpaceScreen layers.
+func (s *BuiltScene) tileViewForLayer(layer *BuiltLayer, vw, vh float32) *tilemap.Camera {
+	if s.DrawAllTiles || vw <= 0 || vh <= 0 {
+		return nil
+	}
+	if layer != nil && layer.usesCamera(s.Camera) {
+		lc := s.layerCameraParams(layer, vw, vh)
+		return &tilemap.Camera{X: lc.pcamX, Y: lc.pcamY, Zoom: lc.zoom, Rotation: lc.rot, Width: vw, Height: vh}
+	}
+	return &tilemap.Camera{X: vw / 2, Y: vh / 2, Zoom: 1, Width: vw, Height: vh}
+}
+
+func (l *BuiltLayer) effectiveFollowViewportScale() float32 {
+	if l == nil || !isFinite(l.FollowViewportScale) || l.FollowViewportScale <= 0 {
+		return 1
+	}
+	return l.FollowViewportScale
+}
+
+func (l *BuiltLayer) usesCamera(cam *CameraDoc) bool {
+	if l == nil || cam == nil {
+		return false
+	}
+	return l.Space == SpaceWorld || (l.Space == SpaceScreen && l.FollowViewport)
+}
+
+func clampScrollAxis(v float32, begin, end *float32) float32 {
+	if !isFinite(v) {
+		return v
+	}
+	hasBegin := begin != nil && isFinite(*begin)
+	hasEnd := end != nil && isFinite(*end)
+	if hasBegin && hasEnd {
+		if *begin > *end {
+			return v
+		}
+		if v < *begin {
+			return *begin
+		}
+		if v > *end {
+			return *end
+		}
+		return v
+	}
+	if hasBegin && v < *begin {
+		return *begin
+	}
+	if hasEnd && v > *end {
+		return *end
+	}
+	return v
+}
+
+type builtLayerCamera struct {
+	pcamX, pcamY float32
+	zoom         float32
+	rot          float32
+}
+
+func (s *BuiltScene) layerCameraParams(layer *BuiltLayer, vw, vh float32) builtLayerCamera {
+	cam := s.Camera
+	camZoom := cam.EffectiveZoom()
+	if !isFinite(camZoom) || camZoom <= 0 {
+		camZoom = 1
+	}
+	camX, camY := clampCamera(cam.X, cam.Y, vw, vh, camZoom, cam.Bounds)
+
+	var pcamX, pcamY, zoom float32
+	if layer.Space == SpaceScreen && layer.FollowViewport {
+		pcamX = camX - layer.OffsetX
+		pcamY = camY - layer.OffsetY
+		baseZoom := camZoom
+		if layer.IgnoreCameraZoom {
+			baseZoom = 1
+		}
+		zoom = baseZoom * layer.effectiveFollowViewportScale()
+	} else {
+		pcamX = camX*layer.ParallaxX - layer.OffsetX
+		pcamY = camY*layer.ParallaxY - layer.OffsetY
+		zoom = camZoom
+		if layer.IgnoreCameraZoom {
+			zoom = 1
+		}
+	}
+	pcamX = clampScrollAxis(pcamX, layer.LimitBeginX, layer.LimitEndX)
+	pcamY = clampScrollAxis(pcamY, layer.LimitBeginY, layer.LimitEndY)
+	rot := cam.Rotation
+	if layer.IgnoreCameraRotation {
+		rot = 0
+	}
+	return builtLayerCamera{
+		pcamX: pcamX,
+		pcamY: pcamY,
+		zoom:  zoom,
+		rot:   rot,
+	}
+}
+
 func (s *BuiltScene) drawWithCameraFiltered(d *core.Drawing, vw, vh float32, layer *BuiltLayer, view *tilemap.Camera, scale float32, lightFilter objectLightFilter) {
 	s.drawWithCameraFilteredZ(d, vw, vh, layer, view, scale, lightFilter, false, 0)
 }
 
 func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, layer *BuiltLayer, view *tilemap.Camera, scale float32, lightFilter objectLightFilter, hasZ bool, targetZ int) {
-	cam := s.Camera
-	zoom := cam.EffectiveZoom()
+	lc := s.layerCameraParams(layer, vw, vh)
+	zoom := lc.zoom
+	rot := lc.rot
 	cx, cy := vw/2, vh/2
-	camX, camY := clampCamera(cam.X, cam.Y, vw, vh, zoom, cam.Bounds)
-	pcamX, pcamY := camX*layer.ParallaxX-layer.OffsetX, camY*layer.ParallaxY-layer.OffsetY
+	pcamX, pcamY := lc.pcamX, lc.pcamY
 
 	contentX, contentY := pcamX, pcamY
 	contentZoom := zoom
-	contentRot := cam.Rotation
+	contentRot := rot
 	if layer.Rotation != 0 || scale != 1 {
 		rx, ry := float64(pcamX), float64(pcamY)
 		if layer.Rotation != 0 {
@@ -2245,7 +2351,7 @@ func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, la
 		contentX = float32(rx / float64(scale))
 		contentY = float32(ry / float64(scale))
 		contentZoom = zoom * float32(math.Abs(float64(scale)))
-		contentRot = cam.Rotation - layer.Rotation
+		contentRot = rot - layer.Rotation
 	}
 
 	layerView := view
@@ -2260,13 +2366,13 @@ func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, la
 	minCol, maxCol, minRow, maxRow, rx, ry := layer.RepeatTileRanges(contentX, contentY, vw, vh, contentZoom, contentRot)
 
 	// Identity camera and layer transform without repeat needs no Save/Restore wrapper.
-	if zoom == 1 && cam.Rotation == 0 && cx-pcamX == 0 && cy-pcamY == 0 && layer.Rotation == 0 && scale == 1 && !rx && !ry {
+	if zoom == 1 && rot == 0 && cx-pcamX == 0 && cy-pcamY == 0 && layer.Rotation == 0 && scale == 1 && !rx && !ry {
 		layer.drawWithModulateScopeFilteredZ(d, layerView, s.CacheScope, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
 		return
 	}
 
 	d.Save()
-	if zoom == 1 && cam.Rotation == 0 {
+	if zoom == 1 && rot == 0 {
 		if cx-pcamX != 0 || cy-pcamY != 0 {
 			d.Translate(cx-pcamX, cy-pcamY)
 		}
@@ -2277,8 +2383,8 @@ func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, la
 		if zoom != 1 {
 			d.Scale(zoom, zoom)
 		}
-		if cam.Rotation != 0 {
-			d.Rotate(-cam.Rotation)
+		if rot != 0 {
+			d.Rotate(-rot)
 		}
 		if pcamX != 0 || pcamY != 0 {
 			d.Translate(-pcamX, -pcamY)

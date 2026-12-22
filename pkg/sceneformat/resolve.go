@@ -280,6 +280,10 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 		}
 		lo := doc.LayerOverrides[name]
 		lo.applyTo(&out.Layers[li])
+		resolved := &out.Layers[li]
+		if err := validateLayerCameraControls([]string{"layerOverrides", name}, fmt.Sprintf("layerOverrides %q", name), resolved.LimitBeginX, resolved.LimitBeginY, resolved.LimitEndX, resolved.LimitEndY, resolved.FollowViewportScale); err != nil {
+			return nil, err
+		}
 	}
 	if len(doc.Overrides) > 0 {
 		byID := make(map[string]*ObjectDoc)
@@ -304,7 +308,7 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 			out.Layers = append(out.Layers, *l)
 			continue
 		}
-		if l.Space != "" || l.Order != 0 || l.Visible != nil || l.Tint != "" || l.Opacity != nil || l.ParallaxX != nil || l.ParallaxY != nil || l.AutoscrollX != 0 || l.AutoscrollY != 0 || l.Scale != nil || l.Rotation != 0 || len(l.VisibilityLayers) > 0 || l.LightMask != nil || l.RepeatX || l.RepeatY || l.RepeatWidth != 0 || l.RepeatHeight != 0 || l.Isolate || l.CacheAsTexture || l.Tilemap != nil {
+		if l.Space != "" || l.Order != 0 || l.Visible != nil || l.Tint != "" || l.Opacity != nil || l.ParallaxX != nil || l.ParallaxY != nil || l.AutoscrollX != 0 || l.AutoscrollY != 0 || l.Scale != nil || l.Rotation != 0 || len(l.VisibilityLayers) > 0 || l.LightMask != nil || l.RepeatX || l.RepeatY || l.RepeatWidth != 0 || l.RepeatHeight != 0 || l.IgnoreCameraZoom || l.IgnoreCameraRotation || l.LimitBeginX != nil || l.LimitBeginY != nil || l.LimitEndX != nil || l.LimitEndY != nil || l.FollowViewport || l.FollowViewportScale != 0 || l.Isolate || l.CacheAsTexture || l.Tilemap != nil {
 			return nil, fmt.Errorf("sceneformat: layer %q extends the layer of base scene %q and may only add objects; change the layer under layerOverrides", l.Name, doc.Inherits)
 		}
 		out.Layers[li].Objects = append(out.Layers[li].Objects, l.Objects...)
@@ -511,6 +515,13 @@ func validateSceneRefs(doc *SceneDoc) error {
 			return fieldErr(at(lp, "space"), "sceneformat: layerOverrides %q has invalid space %q (want %q or %q)", name, lo.Space, SpaceWorld, SpaceScreen)
 		}
 		if err := validateLayerOverrideParallax(doc.Version, lp, fmt.Sprintf("layerOverrides %q", name), lo); err != nil {
+			return err
+		}
+		var loFollowScale float32
+		if lo.FollowViewportScale != nil {
+			loFollowScale = *lo.FollowViewportScale
+		}
+		if err := validateLayerCameraControls(lp, fmt.Sprintf("layerOverrides %q", name), lo.LimitBeginX, lo.LimitBeginY, lo.LimitEndX, lo.LimitEndY, loFollowScale); err != nil {
 			return err
 		}
 		if lo.LightMask != nil && doc.Version < 4 {
@@ -846,6 +857,14 @@ func (lo *LayerOverride) applyTo(l *LayerDoc) {
 	setValue(&l.RepeatY, lo.RepeatY)
 	setValue(&l.RepeatWidth, lo.RepeatWidth)
 	setValue(&l.RepeatHeight, lo.RepeatHeight)
+	setValue(&l.IgnoreCameraZoom, lo.IgnoreCameraZoom)
+	setValue(&l.IgnoreCameraRotation, lo.IgnoreCameraRotation)
+	setPointer(&l.LimitBeginX, lo.LimitBeginX)
+	setPointer(&l.LimitBeginY, lo.LimitBeginY)
+	setPointer(&l.LimitEndX, lo.LimitEndX)
+	setPointer(&l.LimitEndY, lo.LimitEndY)
+	setValue(&l.FollowViewport, lo.FollowViewport)
+	setValue(&l.FollowViewportScale, lo.FollowViewportScale)
 	setValue(&l.Isolate, lo.Isolate)
 	setValue(&l.CacheAsTexture, lo.CacheAsTexture)
 	if lo.Tilemap != nil {
@@ -941,6 +960,14 @@ func (doc *SceneDoc) Clone() *SceneDoc {
 			c.RepeatY = clonePtr(lo.RepeatY)
 			c.RepeatWidth = clonePtr(lo.RepeatWidth)
 			c.RepeatHeight = clonePtr(lo.RepeatHeight)
+			c.IgnoreCameraZoom = clonePtr(lo.IgnoreCameraZoom)
+			c.IgnoreCameraRotation = clonePtr(lo.IgnoreCameraRotation)
+			c.LimitBeginX = clonePtr(lo.LimitBeginX)
+			c.LimitBeginY = clonePtr(lo.LimitBeginY)
+			c.LimitEndX = clonePtr(lo.LimitEndX)
+			c.LimitEndY = clonePtr(lo.LimitEndY)
+			c.FollowViewport = clonePtr(lo.FollowViewport)
+			c.FollowViewportScale = clonePtr(lo.FollowViewportScale)
 			c.Isolate = clonePtr(lo.Isolate)
 			c.CacheAsTexture = clonePtr(lo.CacheAsTexture)
 			c.Tilemap = cloneTilemap(lo.Tilemap)
@@ -1122,27 +1149,35 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 // cloneLayerFields deep copies l's own fields and leaves its objects nil.
 func cloneLayerFields(l *LayerDoc) LayerDoc {
 	return LayerDoc{
-		Name:             l.Name,
-		Space:            l.Space,
-		Order:            l.Order,
-		Visible:          clonePtr(l.Visible),
-		Tint:             l.Tint,
-		Opacity:          clonePtr(l.Opacity),
-		ParallaxX:        clonePtr(l.ParallaxX),
-		ParallaxY:        clonePtr(l.ParallaxY),
-		AutoscrollX:      l.AutoscrollX,
-		AutoscrollY:      l.AutoscrollY,
-		Scale:            clonePtr(l.Scale),
-		Rotation:         l.Rotation,
-		VisibilityLayers: slices.Clone(l.VisibilityLayers),
-		LightMask:        clonePtr(l.LightMask),
-		RepeatX:          l.RepeatX,
-		RepeatY:          l.RepeatY,
-		RepeatWidth:      l.RepeatWidth,
-		RepeatHeight:     l.RepeatHeight,
-		Isolate:          l.Isolate,
-		CacheAsTexture:   l.CacheAsTexture,
-		Tilemap:          cloneTilemap(l.Tilemap),
+		Name:                 l.Name,
+		Space:                l.Space,
+		Order:                l.Order,
+		Visible:              clonePtr(l.Visible),
+		Tint:                 l.Tint,
+		Opacity:              clonePtr(l.Opacity),
+		ParallaxX:            clonePtr(l.ParallaxX),
+		ParallaxY:            clonePtr(l.ParallaxY),
+		AutoscrollX:          l.AutoscrollX,
+		AutoscrollY:          l.AutoscrollY,
+		Scale:                clonePtr(l.Scale),
+		Rotation:             l.Rotation,
+		VisibilityLayers:     slices.Clone(l.VisibilityLayers),
+		LightMask:            clonePtr(l.LightMask),
+		RepeatX:              l.RepeatX,
+		RepeatY:              l.RepeatY,
+		RepeatWidth:          l.RepeatWidth,
+		RepeatHeight:         l.RepeatHeight,
+		IgnoreCameraZoom:     l.IgnoreCameraZoom,
+		IgnoreCameraRotation: l.IgnoreCameraRotation,
+		LimitBeginX:          clonePtr(l.LimitBeginX),
+		LimitBeginY:          clonePtr(l.LimitBeginY),
+		LimitEndX:            clonePtr(l.LimitEndX),
+		LimitEndY:            clonePtr(l.LimitEndY),
+		FollowViewport:       l.FollowViewport,
+		FollowViewportScale:  l.FollowViewportScale,
+		Isolate:              l.Isolate,
+		CacheAsTexture:       l.CacheAsTexture,
+		Tilemap:              cloneTilemap(l.Tilemap),
 	}
 }
 
