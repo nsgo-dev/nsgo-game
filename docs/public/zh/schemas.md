@@ -20,6 +20,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 | 场景，版本 3 | `https://nsgo.games/schemas/scene.v3.json` | 使用视差或重复图层或瓦片地图偏移（及全部版本 2 特性）的 `*.scene.yaml`，由 `sceneformat.Parse` 读取 |
 | 场景，版本 4 | `https://nsgo.games/schemas/scene.v4.json` | 包含 3D 光源、场景环境（天空、环境光/IBL、雾效、色调映射、曝光）、3D 相机、反射探针或光照探针网格（及全部版本 3 特性）的 `*.scene.yaml`，由 `sceneformat.Parse` 读取 |
 | 光照探针网格，版本 1 | `https://nsgo.games/schemas/lightprobes.v1.json` | 由编辑器烘焙、场景 `lightProbeGrid.data` 指定的 `*.probes.yaml`，由 `render3d.ParseLightProbeGrid` 和 `render3d.LoadLightProbeGridFS` 读取 |
+| 声明式着色器节点图，版本 1 | `https://nsgo.games/schemas/shadergraph.v1.json` | 编译为可移植 WGSL 的 `*.shadergraph.yaml` PBR 与无光照材质图，由 `render3d.ParseShaderGraph` 和 `render3d.LoadShaderGraphFS` 读取 |
 | 图块集，版本 1 | `https://nsgo.games/schemas/tileset.v1.json` | `*.tileset.yaml`，由 `tilemap.ParseTileset` 和 `tilemap.LoadTilesetFS` 读取 |
 | 导入设置，版本 1 | `https://nsgo.games/schemas/import.v1.json` | 资源旁的 `*.import.yaml`，由 `importsettings.Parse` 和 `game assets` 读取，其中的署名由 `game release` 和 `game credits` 读取（见[命令行](cli.md#assets)） |
 | 生成资源来源，版本 1 | `https://nsgo.games/schemas/source.v1.json` | 生成资源旁的 `*.source.yaml`，在编辑器中选定候选资源时写入并由 `credits` 与 `game release` 检查许可证，由 `importsettings.ParseAssetSource` 读取 |

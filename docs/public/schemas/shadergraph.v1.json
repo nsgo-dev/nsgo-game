@@ -1,0 +1,215 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nsgo.games/schemas/shadergraph.v1.json",
+  "title": "NSGo game declarative shader graph (version 1)",
+  "description": "ShaderGraph is a declarative, strongly-typed node-based material and shader graph that validates statically and compiles deterministically to portable WGSL for [NodeMaterial].",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "Version is the schema version; it must be [ShaderGraphVersion] (1).",
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "description": "Name labels the graph in diagnostics and GPU pipeline labels.",
+      "type": "string"
+    },
+    "outputMode": {
+      "description": "OutputMode selects \"pbr\" (default) or \"unlit\" shading.",
+      "type": "string"
+    },
+    "alphaMode": {
+      "description": "AlphaMode selects \"opaque\" (default), \"mask\", or \"blend\".",
+      "type": "string"
+    },
+    "alphaCutoff": {
+      "description": "AlphaCutoff sets the discard threshold in [0, 1] when AlphaMode is \"mask\" (default 0.5).",
+      "type": "number",
+      "minimum": -3.4028234663852886e+38,
+      "maximum": 3.4028234663852886e+38
+    },
+    "doubleSided": {
+      "description": "DoubleSided disables back-face culling and flips geometric normals on back faces.",
+      "type": "boolean"
+    },
+    "vertexOffsetSpace": {
+      "description": "VertexOffsetSpace selects \"object\" (default) or \"world\" space for the vertexOffset output socket.",
+      "type": "string"
+    },
+    "params": {
+      "description": "Params declares typed runtime-updatable shader parameters.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ShaderParam"
+      }
+    },
+    "nodes": {
+      "description": "Nodes holds all computation, input, parameter, and output nodes.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ShaderNode"
+      }
+    },
+    "edges": {
+      "description": "Edges wires node output sockets into downstream node input sockets.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ShaderEdge"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "nodes"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "ShaderEdge": {
+      "description": "ShaderEdge connects one node's output socket to a downstream node's input socket.",
+      "type": "object",
+      "properties": {
+        "fromNode": {
+          "description": "FromNode is the ID of the upstream node.",
+          "type": "string"
+        },
+        "fromSocket": {
+          "description": "FromSocket is the output socket name on FromNode (such as \"out\", \"rgb\", \"x\", \"a\").",
+          "type": "string"
+        },
+        "toNode": {
+          "description": "ToNode is the ID of the downstream node.",
+          "type": "string"
+        },
+        "toSocket": {
+          "description": "ToSocket is the input socket name on ToNode.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fromNode",
+        "fromSocket",
+        "toNode",
+        "toSocket"
+      ],
+      "additionalProperties": false
+    },
+    "ShaderNode": {
+      "description": "ShaderNode declares one typed computation, input, parameter reference, or output node in a [ShaderGraph].",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "ID uniquely identifies the node within its [ShaderGraph].",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Kind selects the node's operation.",
+          "type": "string"
+        },
+        "param": {
+          "description": "Param names the [ShaderParam] referenced by a param node.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Value holds the constant components for constFloat (1), constVec2 (2), constVec3 (3), constVec4/constColor (4), or constMat4 (16).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "boolValue": {
+          "description": "BoolValue holds the constant value for a constBool node.",
+          "type": "boolean"
+        },
+        "compareOp": {
+          "description": "CompareOp selects the operator (<, <=, >, >=, ==, !=) for a compare node.",
+          "type": "string"
+        },
+        "noiseKind": {
+          "description": "NoiseKind selects value, gradient, or simplex for noise2d and value or gradient for noise3d.",
+          "type": "string"
+        },
+        "octaves": {
+          "description": "Octaves sets the octave count (1..8, default 4) for an fbm node.",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
+        },
+        "swizzle": {
+          "description": "Swizzle selects the 1..4 component mask (xyzw or rgba) for a swizzle node.",
+          "type": "string"
+        },
+        "outputType": {
+          "description": "OutputType selects the vector type (vec2, vec3, vec4, or color) for a combine node.",
+          "type": "string"
+        },
+        "clamp": {
+          "description": "Clamp clamps the output of a remap node to [outMin, outMax] when true.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "description": "Inputs provides optional inline numeric defaults for unconnected input sockets on this node.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "ShaderParam": {
+      "description": "ShaderParam declares one typed runtime-updatable parameter on a [ShaderGraph].",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name is the unique parameter identifier used by [NodeParam] and [NodeMaterial.SetParam].",
+          "type": "string"
+        },
+        "type": {
+          "description": "Type is the parameter's socket type (float, vec2, vec3, vec4, color, bool, texture2d, sampler, or mat4).",
+          "type": "string"
+        },
+        "default": {
+          "description": "Default holds the initial numeric components for float (1), vec2 (2), vec3 (3), vec4/color (4), or mat4 (16, column-major). Omit to use zero (opaque white for color, identity for mat4).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "bool": {
+          "description": "Bool holds the initial boolean value for bool parameters (defaults to false when omitted).",
+          "type": "boolean"
+        },
+        "min": {
+          "description": "Min is an optional inclusive lower bound checked on runtime updates for float and vector parameters.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "max": {
+          "description": "Max is an optional inclusive upper bound checked on runtime updates for float and vector parameters.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

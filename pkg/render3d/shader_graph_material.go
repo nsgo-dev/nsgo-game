@@ -1,0 +1,1181 @@
+package render3d
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+// nodeMaterialBindGroupCacheSize caps how many texture/sampler combinations a [NodeMaterial] retains bind groups for so ping-pong textures or alternating samplers allocate zero new GPU objects in steady state.
+const nodeMaterialBindGroupCacheSize = 8
+
+type nodeMatBindGroup struct {
+	tex   []*GPUTexture
+	samp  []*GPUSampler
+	bg    *gpu.BindGroup
+	scope *core.Scope
+}
+
+// NodeMaterialOptions configures [NewNodeMaterial].
+type NodeMaterialOptions struct {
+	// Label overrides the GPU debug label prefix (defaults to graph.Name).
+	Label string
+
+	// CameraLayout optionally supplies the @group(0) camera bind group layout ([CameraBuffer.Layout]). When nil, [NewNodeMaterial] creates a compatible camera layout (one uniform buffer at binding 0).
+	CameraLayout *gpu.BindGroupLayout
+
+	// Optional scene and per-draw bind group layouts assigned to @group(2) and @group(3). At most two external scene/draw layouts may be set simultaneously because NSGo guarantees 4 bind groups (0 = camera, 1 = NodeMaterial, 2..3 = external). Use [NodeMaterial.LightGroup], [NodeMaterial.ShadowGroup], [NodeMaterial.CSMGroup], [NodeMaterial.IBLGroup], [NodeMaterial.ProbeIBLGroup], [NodeMaterial.FogGroup], and [NodeMaterial.DrawGroup] to inspect each assigned slot.
+	LightLayout       *gpu.BindGroupLayout // [GPULightBuffer.Layout] or [ClusteredLightSystem.Layout]
+	ClusteredLights   bool                 // true when LightLayout comes from [ClusteredLightSystem] in storage-buffer clustered mode
+	ClusteredFallback bool                 // true when LightLayout comes from [ClusteredLightSystem] in uniform fallback mode
+	ShadowLayout      *gpu.BindGroupLayout // [DirectionalShadowMap.Layout]
+	CSMLayout         *gpu.BindGroupLayout // [CascadedShadowMap.Layout]
+	IBLLayout         *gpu.BindGroupLayout // [GPUIBLBuffer.Layout]
+	ProbeIBLLayout    *gpu.BindGroupLayout // [GPUProbeIBLBuffer.Layout]
+	FogLayout         *gpu.BindGroupLayout // [GPUFogBuffer.Layout]
+	DrawLayout        *gpu.BindGroupLayout // [PBRDrawBuffer.Layout]
+
+	// InlineFog embeds a [Fog] uniform block inside the NodeMaterial's @group(1) uniform buffer (updated via [NodeMaterial.SetFog]) without consuming a bind group slot, allowing fog alongside lights + shadows or lights + IBL.
+	InlineFog bool
+
+	// VertexColors selects [ColoredVertexLayout] (@location(3) linear RGBA color) so [NodeVertexColor] reads mesh vertex colors.
+	VertexColors bool
+	// LinearOutput skips sRGB/tone-mapping encoding and writes linear radiance for [HDRTarget] + [ToneMapPass].
+	LinearOutput bool
+	// ColorFormat sets the color attachment format (defaults to dev.SurfaceFormat()).
+	ColorFormat gpu.TextureFormat
+	// DepthFormat enables depth testing when non-zero.
+	DepthFormat gpu.TextureFormat
+	// SampleCount sets the MSAA sample count (resolved via [ClampSampleCount]).
+	SampleCount int
+	// ReversedZ selects [gpu.CompareGreater] depth comparison for reversed [1, 0] NDC depth buffers.
+	ReversedZ bool
+	// Retained opts GPU resources into automatic restoration across device loss.
+	Retained bool
+}
+
+// NodeMaterial is a compiled, scope-owned GPU material built from a [ShaderGraph].
+//
+// Its pipeline, uniform buffer, fallback 1x1 textures, default sampler, and cached @group(1) bind groups belong to the [*core.Scope] passed to [NewNodeMaterial] and are released automatically on scope disposal or earlier via [NodeMaterial.Close]. Update parameters at runtime with [NodeMaterial.SetParam] (or the typed Set* setters), [NodeMaterial.SetTime], [NodeMaterial.SetModelMatrix], and [NodeMaterial.SetFog], upload dirty data with [NodeMaterial.UpdateUniforms] (or [NodeMaterial.Sync]) before drawing, then bind with [NodeMaterial.Bind] or draw with [NodeMaterial.Draw].
+type NodeMaterial struct {
+	label     string
+	scope     *core.Scope
+	baseScope *core.Scope
+	compiled  *CompiledShaderGraph
+	params    map[string]ShaderParam
+
+	pipeline        *gpu.Pipeline
+	ownGroup0Layout *gpu.BindGroupLayout
+	matLayout       *gpu.BindGroupLayout
+	uniformBuf      *gpu.Buffer
+	uniformTrackID  uint64
+	defaultSamp     *GPUSampler
+
+	texOrder    []string // sorted Texture2D param names
+	texSlot     map[string]int
+	fallbackTex []*GPUTexture
+	boundTex    []*GPUTexture
+
+	sampOrder []string // sorted Sampler param names
+	sampSlot  map[string]int
+	boundSamp []*GPUSampler
+
+	bindGroup      *gpu.BindGroup
+	bindGroups     []nodeMatBindGroup
+	uniformData    []byte
+	uniformDirty   bool
+	bindGroupDirty bool
+	retained       bool
+	closed         bool
+}
+
+// NewNodeMaterial validates and compiles graph with opts, allocates GPU uniform buffers, fallback textures, bind group, and pipeline on dev owned by cx, and tracks owned GPU memory in [Resources] under owner "node_material".
+func NewNodeMaterial(cx *core.Scope, dev *gpu.Device, graph *ShaderGraph, opts NodeMaterialOptions) (*NodeMaterial, error) {
+	if dev == nil {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, &ShaderGraphError{Reason: "owning scope is disposed"}
+	}
+	if graph == nil {
+		return nil, &ShaderGraphError{Reason: "nil shader graph"}
+	}
+
+	compileOpts := ShaderGraphCompileOptions{
+		UseLightRig:       opts.LightLayout != nil,
+		ClusteredLights:   opts.ClusteredLights,
+		ClusteredFallback: opts.ClusteredFallback,
+		UseShadowMap:      opts.ShadowLayout != nil,
+		UseCSM:            opts.CSMLayout != nil,
+		UseIBL:            opts.IBLLayout != nil,
+		UseProbeIBL:       opts.ProbeIBLLayout != nil,
+		UseFogBuffer:      opts.FogLayout != nil,
+		UseDrawBuffer:     opts.DrawLayout != nil,
+		InlineFog:         opts.InlineFog,
+		VertexColors:      opts.VertexColors,
+		LinearOutput:      opts.LinearOutput,
+	}
+	if (opts.ClusteredLights || opts.ClusteredFallback) && opts.LightLayout == nil {
+		return nil, &ShaderGraphError{Graph: graph.Name, Reason: "ClusteredLights / ClusteredFallback requires LightLayout"}
+	}
+
+	compiled, err := graph.CompileWithOptions(compileOpts)
+	if err != nil {
+		return nil, err
+	}
+	mod, err := compileCachedWGSL(compiled.WGSL)
+	if err != nil {
+		return nil, &ShaderGraphError{Graph: graph.Name, Reason: "WGSL compilation failed", Err: err}
+	}
+
+	label := opts.Label
+	if label == "" {
+		label = graph.Name
+	}
+
+	m := &NodeMaterial{
+		label:       label,
+		scope:       cx,
+		baseScope:   childScope(cx),
+		compiled:    compiled,
+		params:      make(map[string]ShaderParam, len(graph.Params)),
+		texSlot:     make(map[string]int),
+		sampSlot:    make(map[string]int),
+		uniformData: make([]byte, compiled.UniformSize),
+		retained:    opts.Retained,
+	}
+	resScope := m.baseScope
+	for _, p := range graph.Params {
+		m.params[p.Name] = p
+	}
+
+	cleanupOnErr := func() {
+		_ = m.Close()
+	}
+
+	// Initialize fixed header: sg_builtin (time=0, alphaCutoff, alphaMode, doubleSided).
+	m.putFloat32At(0, 0)
+	m.putFloat32At(4, graph.EffectiveAlphaCutoff())
+	m.putFloat32At(8, float32(compiled.AlphaMode))
+	if compiled.DoubleSided {
+		m.putFloat32At(12, 1)
+	} else {
+		m.putFloat32At(12, 0)
+	}
+	if compiled.ModelOffset >= 0 {
+		m.writeMat4At(compiled.ModelOffset, math3d.Mat4Identity())
+		m.writeMat4At(compiled.NormalMatOffset, math3d.Mat4Identity())
+	}
+	if compiled.InlineFogOffset >= 0 {
+		var fogBytes [FogUniformSize]byte
+		AppendFogUniforms(fogBytes[:0], (Fog{}).Uniforms())
+		copy(m.uniformData[compiled.InlineFogOffset:compiled.InlineFogOffset+FogUniformSize], fogBytes[:])
+	}
+
+	// Initialize declared user parameters and collect sorted textures/samplers.
+	for _, pl := range compiled.Params {
+		p := m.params[pl.Name]
+		switch pl.Type {
+		case SocketTexture2D:
+			m.texSlot[pl.Name] = len(m.texOrder)
+			m.texOrder = append(m.texOrder, pl.Name)
+		case SocketSampler:
+			m.sampSlot[pl.Name] = len(m.sampOrder)
+			m.sampOrder = append(m.sampOrder, pl.Name)
+		default:
+			m.applyDefaultUniformParam(pl, p)
+		}
+	}
+
+	// Create default linear-repeat sampler if needed by any Texture2D or Sampler slot.
+	if compiled.HasDefaultSampler || len(m.sampOrder) > 0 {
+		sampOpts := SamplerLinearRepeat()
+		sampOpts.Label = shaderGraphLabel(label, "default-sampler")
+		sampOpts.Retained = opts.Retained
+		m.defaultSamp, err = NewGPUSampler(resScope, dev, sampOpts)
+		if err != nil {
+			cleanupOnErr()
+			return nil, err
+		}
+	}
+
+	// Allocate 1x1 white fallback textures for every Texture2D parameter.
+	if len(m.texOrder) > 0 {
+		m.fallbackTex = make([]*GPUTexture, len(m.texOrder))
+		m.boundTex = make([]*GPUTexture, len(m.texOrder))
+		for i, name := range m.texOrder {
+			fb, err := UploadTexturePixels(resScope, dev, PixelBuffer{
+				Width:  1,
+				Height: 1,
+				Format: gpu.FormatRGBA8Unorm,
+				Pixels: []byte{255, 255, 255, 255},
+			}, TextureUpload{
+				Label:    shaderGraphLabel(label, "fallback-"+name),
+				Retained: opts.Retained,
+			})
+			if err != nil {
+				cleanupOnErr()
+				return nil, err
+			}
+			setGPUResourceOwner(fb.trackID, "node_material")
+			m.fallbackTex[i] = fb
+			m.boundTex[i] = fb
+		}
+	}
+	if len(m.sampOrder) > 0 {
+		m.boundSamp = make([]*GPUSampler, len(m.sampOrder))
+		for i := range m.sampOrder {
+			m.boundSamp[i] = m.defaultSamp
+		}
+	}
+
+	// Create GPU uniform buffer and track it in Resources().
+	m.uniformBuf, err = dev.CreateBuffer(resScope, gpu.BufferDesc{
+		Label:    shaderGraphLabel(label, "uniforms"),
+		Size:     uint64(compiled.UniformSize),
+		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+		Data:     slices.Clone(m.uniformData),
+		Retained: opts.Retained,
+	})
+	if err != nil {
+		cleanupOnErr()
+		return nil, err
+	}
+	m.uniformTrackID = trackGPUResource(resScope, GPUResource{
+		Label: shaderGraphLabel(label, "uniforms"),
+		Kind:  GPUResourceBuffer,
+		Bytes: m.uniformBuf.Size(),
+		Owner: "node_material",
+	})
+
+	// Validate and assemble pipeline bind group layouts.
+	var group0Layout *gpu.BindGroupLayout
+	if opts.CameraLayout != nil {
+		if !opts.CameraLayout.Valid() {
+			cleanupOnErr()
+			return nil, &ShaderGraphError{Graph: label, Reason: "CameraLayout is not valid"}
+		}
+		group0Layout = opts.CameraLayout
+	} else {
+		m.ownGroup0Layout, err = dev.CreateBindGroupLayoutDesc(resScope, gpu.BindGroupLayoutDesc{
+			Label: shaderGraphLabel(label, "camera-layout"),
+			Entries: []gpu.BindGroupLayoutEntry{{
+				Binding:    0,
+				Visibility: gpu.StageVertex | gpu.StageFragment,
+				Type:       gpu.BindingUniform,
+			}},
+		})
+		if err != nil {
+			cleanupOnErr()
+			return nil, err
+		}
+		group0Layout = m.ownGroup0Layout
+	}
+
+	m.matLayout, err = dev.CreateBindGroupLayoutDesc(resScope, gpu.BindGroupLayoutDesc{
+		Label:   shaderGraphLabel(label, "material-layout"),
+		Entries: compiledMaterialLayoutEntries(compiled),
+	})
+	if err != nil {
+		cleanupOnErr()
+		return nil, err
+	}
+
+	if err := m.selectBindGroup(dev); err != nil {
+		cleanupOnErr()
+		return nil, err
+	}
+
+	layouts := []*gpu.BindGroupLayout{group0Layout, m.matLayout}
+	maxGroup := 1
+	for _, g := range []int{compiled.LightGroup, compiled.ShadowGroup, compiled.CSMGroup, compiled.IBLGroup, compiled.ProbeIBLGroup, compiled.FogGroup, compiled.DrawGroup} {
+		if g > maxGroup {
+			maxGroup = g
+		}
+	}
+	for slot := 2; slot <= maxGroup; slot++ {
+		var ext *gpu.BindGroupLayout
+		switch slot {
+		case compiled.LightGroup:
+			ext = opts.LightLayout
+		case compiled.ShadowGroup:
+			ext = opts.ShadowLayout
+		case compiled.CSMGroup:
+			ext = opts.CSMLayout
+		case compiled.IBLGroup:
+			ext = opts.IBLLayout
+		case compiled.ProbeIBLGroup:
+			ext = opts.ProbeIBLLayout
+		case compiled.FogGroup:
+			ext = opts.FogLayout
+		case compiled.DrawGroup:
+			ext = opts.DrawLayout
+		}
+		if ext == nil || !ext.Valid() {
+			cleanupOnErr()
+			return nil, &ShaderGraphError{Graph: label, Reason: fmt.Sprintf("bind group %d layout is not valid", slot)}
+		}
+		layouts = append(layouts, ext)
+	}
+
+	colorFmt := opts.ColorFormat
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = dev.SurfaceFormat()
+	}
+	target := gpu.ColorTargetState{Format: colorFmt}
+	if compiled.AlphaMode == AlphaBlend {
+		target.Blend = gpu.BlendAlpha()
+	}
+	cull := gpu.CullBack
+	if compiled.DoubleSided {
+		cull = gpu.CullNone
+	}
+	vLayout := MeshVertexLayout()
+	if opts.VertexColors {
+		vLayout = ColoredVertexLayout()
+	}
+	pdesc := gpu.PipelineDesc{
+		Label:         shaderGraphLabel(label, "pipeline"),
+		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Layouts:       layouts,
+		VertexBuffers: []gpu.VertexBufferLayout{vLayout},
+		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
+		Targets:       []gpu.ColorTargetState{target},
+		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
+	}
+	if opts.DepthFormat != gpu.FormatUndefined {
+		pdesc.DepthStencil = DepthStencilState(opts.DepthFormat, compiled.AlphaMode != AlphaBlend, opts.ReversedZ)
+	}
+	m.pipeline, err = dev.CreatePipeline(resScope, pdesc)
+	if err != nil {
+		cleanupOnErr()
+		return nil, &ShaderGraphError{Graph: label, Reason: "create pipeline failed", Err: err}
+	}
+	if cx != nil {
+		cx.Cleanup(func() {
+			_ = m.Close()
+		})
+	}
+
+	m.uniformDirty = false
+	m.bindGroupDirty = false
+	return m, nil
+}
+
+func (m *NodeMaterial) applyDefaultUniformParam(pl ShaderGraphParamLayout, p ShaderParam) {
+	switch pl.Type {
+	case SocketFloat:
+		var v float32
+		if len(p.Default) == 1 {
+			v = p.Default[0]
+		}
+		m.putFloat32At(pl.Offset, v)
+	case SocketVec2:
+		var x, y float32
+		if len(p.Default) == 2 {
+			x, y = p.Default[0], p.Default[1]
+		}
+		m.putFloat32At(pl.Offset, x)
+		m.putFloat32At(pl.Offset+4, y)
+	case SocketVec3:
+		var x, y, z float32
+		if len(p.Default) == 3 {
+			x, y, z = p.Default[0], p.Default[1], p.Default[2]
+		}
+		m.putFloat32At(pl.Offset, x)
+		m.putFloat32At(pl.Offset+4, y)
+		m.putFloat32At(pl.Offset+8, z)
+		m.putFloat32At(pl.Offset+12, 0)
+	case SocketVec4:
+		var v [4]float32
+		if len(p.Default) == 4 {
+			copy(v[:], p.Default)
+		}
+		for i := range 4 {
+			m.putFloat32At(pl.Offset+i*4, v[i])
+		}
+	case SocketColor:
+		v := [4]float32{1, 1, 1, 1}
+		if len(p.Default) == 4 {
+			copy(v[:], p.Default)
+		}
+		for i := range 4 {
+			m.putFloat32At(pl.Offset+i*4, v[i])
+		}
+	case SocketBool:
+		var u uint32
+		if p.Bool != nil && *p.Bool {
+			u = 1
+		}
+		m.putUint32At(pl.Offset, u)
+	case SocketMat4:
+		mat := math3d.Mat4Identity()
+		if len(p.Default) == 16 {
+			copy(mat[:], p.Default)
+		}
+		m.writeMat4At(pl.Offset, mat)
+	}
+}
+
+// SetTime updates the built-in [NodeTime] uniform (in seconds). Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetTime(seconds float32) error {
+	if m == nil || m.closed {
+		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	}
+	if !finite(seconds) {
+		return &ShaderGraphError{Graph: m.label, Reason: fmt.Sprintf("time %v must be finite", seconds)}
+	}
+	m.putFloat32At(0, seconds)
+	return nil
+}
+
+// SetModelMatrix updates the built-in per-material model and inverse-transpose normal matrices when the material was created without [NodeMaterialOptions.DrawLayout]. Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetModelMatrix(model math3d.Mat4) error {
+	if m == nil || m.closed {
+		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	}
+	if m.compiled.ModelOffset < 0 {
+		return &ShaderGraphError{Graph: m.label, Reason: "material uses external DrawLayout; update PBRDrawBuffer instead"}
+	}
+	for i, v := range model {
+		if !finite(v) {
+			return &ShaderGraphError{Graph: m.label, Reason: fmt.Sprintf("model matrix[%d] is not finite (%v)", i, v)}
+		}
+	}
+	nm4 := math3d.Mat4Identity()
+	if nm, ok := math3d.NormalMatrix(model); ok {
+		nm4 = math3d.Mat4{
+			nm[0], nm[1], nm[2], 0,
+			nm[3], nm[4], nm[5], 0,
+			nm[6], nm[7], nm[8], 0,
+			0, 0, 0, 1,
+		}
+	}
+	m.writeMat4At(m.compiled.ModelOffset, model)
+	m.writeMat4At(m.compiled.NormalMatOffset, nm4)
+	return nil
+}
+
+// SetFog updates the inline fog parameters when the material was created with [NodeMaterialOptions.InlineFog]. Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetFog(f Fog) error {
+	if m == nil || m.closed {
+		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	}
+	if m.compiled.InlineFogOffset < 0 {
+		return &ShaderGraphError{Graph: m.label, Reason: "material was not created with InlineFog"}
+	}
+	if err := f.Validate(); err != nil {
+		return &ShaderGraphError{Graph: m.label, Reason: "invalid fog", Err: err}
+	}
+	var encoded [FogUniformSize]byte
+	AppendFogUniforms(encoded[:0], f.Uniforms())
+	dst := m.uniformData[m.compiled.InlineFogOffset : m.compiled.InlineFogOffset+FogUniformSize]
+	if !slices.Equal(dst, encoded[:]) {
+		copy(dst, encoded[:])
+		m.uniformDirty = true
+	}
+	return nil
+}
+
+// SetParam updates any declared parameter by name, validating value type, finiteness, and declared [ShaderParam.Min]/[ShaderParam.Max] bounds without recompiling WGSL. Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetParam(name string, value any) error {
+	if m == nil || m.closed {
+		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	}
+	pl, ok := m.compiled.ParamByName[name]
+	if !ok {
+		return &ShaderGraphError{Graph: m.label, Param: name, Reason: "unknown parameter"}
+	}
+	switch pl.Type {
+	case SocketFloat:
+		v, err := sgAsFloat32(m.label, name, value)
+		if err != nil {
+			return err
+		}
+		return m.SetFloat(name, v)
+	case SocketVec2:
+		v, err := sgAsVec2(m.label, name, value)
+		if err != nil {
+			return err
+		}
+		return m.SetVec2(name, v)
+	case SocketVec3:
+		v, err := sgAsVec3(m.label, name, value)
+		if err != nil {
+			return err
+		}
+		return m.SetVec3(name, v)
+	case SocketVec4:
+		v, err := sgAsVec4(m.label, name, value)
+		if err != nil {
+			return err
+		}
+		return m.SetVec4(name, v)
+	case SocketColor:
+		switch c := value.(type) {
+		case core.Color:
+			return m.SetColor(name, c)
+		default:
+			v, err := sgAsVec4(m.label, name, value)
+			if err != nil {
+				return err
+			}
+			return m.SetVec4(name, v)
+		}
+	case SocketBool:
+		b, ok := value.(bool)
+		if !ok {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("expected bool, got %T", value)}
+		}
+		return m.SetBool(name, b)
+	case SocketMat4:
+		mat, ok := value.(math3d.Mat4)
+		if !ok {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("expected math3d.Mat4, got %T", value)}
+		}
+		return m.SetMat4(name, mat)
+	case SocketTexture2D:
+		if value == nil {
+			return m.SetTexture(name, nil)
+		}
+		tex, ok := value.(*GPUTexture)
+		if !ok {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("expected *GPUTexture or nil, got %T", value)}
+		}
+		return m.SetTexture(name, tex)
+	case SocketSampler:
+		if value == nil {
+			return m.SetSampler(name, nil)
+		}
+		samp, ok := value.(*GPUSampler)
+		if !ok {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("expected *GPUSampler or nil, got %T", value)}
+		}
+		return m.SetSampler(name, samp)
+	default:
+		return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("unsupported parameter type %q", pl.Type)}
+	}
+}
+
+// SetFloat sets a declared [SocketFloat] parameter.
+func (m *NodeMaterial) SetFloat(name string, v float32) error {
+	p, pl, err := m.lookupParam(name, SocketFloat)
+	if err != nil {
+		return err
+	}
+	if err := checkSGParamRange(m.label, p, v); err != nil {
+		return err
+	}
+	m.putFloat32At(pl.Offset, v)
+	return nil
+}
+
+// SetVec2 sets a declared [SocketVec2] parameter.
+func (m *NodeMaterial) SetVec2(name string, v math3d.Vec2) error {
+	p, pl, err := m.lookupParam(name, SocketVec2)
+	if err != nil {
+		return err
+	}
+	if err := checkSGParamRange(m.label, p, v.X, v.Y); err != nil {
+		return err
+	}
+	m.putFloat32At(pl.Offset, v.X)
+	m.putFloat32At(pl.Offset+4, v.Y)
+	return nil
+}
+
+// SetVec3 sets a declared [SocketVec3] parameter.
+func (m *NodeMaterial) SetVec3(name string, v math3d.Vec3) error {
+	p, pl, err := m.lookupParam(name, SocketVec3)
+	if err != nil {
+		return err
+	}
+	if err := checkSGParamRange(m.label, p, v.X, v.Y, v.Z); err != nil {
+		return err
+	}
+	m.putFloat32At(pl.Offset, v.X)
+	m.putFloat32At(pl.Offset+4, v.Y)
+	m.putFloat32At(pl.Offset+8, v.Z)
+	m.putFloat32At(pl.Offset+12, 0)
+	return nil
+}
+
+// SetVec4 sets a declared [SocketVec4] or [SocketColor] parameter.
+func (m *NodeMaterial) SetVec4(name string, v math3d.Vec4) error {
+	if m == nil || m.closed {
+		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	}
+	pl, ok := m.compiled.ParamByName[name]
+	if !ok {
+		return &ShaderGraphError{Graph: m.label, Param: name, Reason: "unknown parameter"}
+	}
+	if pl.Type != SocketVec4 && pl.Type != SocketColor {
+		return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("parameter has type %s, cannot set as vec4", pl.Type)}
+	}
+	p := m.params[name]
+	if err := checkSGParamRange(m.label, p, v.X, v.Y, v.Z, v.W); err != nil {
+		return err
+	}
+	m.putFloat32At(pl.Offset, v.X)
+	m.putFloat32At(pl.Offset+4, v.Y)
+	m.putFloat32At(pl.Offset+8, v.Z)
+	m.putFloat32At(pl.Offset+12, v.W)
+	return nil
+}
+
+// SetColor sets a declared [SocketColor] parameter from a [core.Color] converted to linear RGBA components in [0, 1].
+func (m *NodeMaterial) SetColor(name string, c core.Color) error {
+	_, pl, err := m.lookupParam(name, SocketColor)
+	if err != nil {
+		return err
+	}
+	v := colorToVec4(c)
+	m.putFloat32At(pl.Offset, v.X)
+	m.putFloat32At(pl.Offset+4, v.Y)
+	m.putFloat32At(pl.Offset+8, v.Z)
+	m.putFloat32At(pl.Offset+12, v.W)
+	return nil
+}
+
+// SetBool sets a declared [SocketBool] parameter.
+func (m *NodeMaterial) SetBool(name string, v bool) error {
+	_, pl, err := m.lookupParam(name, SocketBool)
+	if err != nil {
+		return err
+	}
+	var u uint32
+	if v {
+		u = 1
+	}
+	m.putUint32At(pl.Offset, u)
+	return nil
+}
+
+// SetMat4 sets a declared [SocketMat4] parameter.
+func (m *NodeMaterial) SetMat4(name string, mat math3d.Mat4) error {
+	_, pl, err := m.lookupParam(name, SocketMat4)
+	if err != nil {
+		return err
+	}
+	for i, v := range mat {
+		if !finite(v) {
+			return &ShaderGraphError{Graph: m.label, Param: name, Reason: fmt.Sprintf("mat4[%d] is not finite (%v)", i, v)}
+		}
+	}
+	m.writeMat4At(pl.Offset, mat)
+	return nil
+}
+
+// SetTexture binds tex to a declared [SocketTexture2D] parameter (nil resets to the 1x1 white fallback texture). Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetTexture(name string, tex *GPUTexture) error {
+	if _, _, err := m.lookupParam(name, SocketTexture2D); err != nil {
+		return err
+	}
+	if tex != nil && !tex.Valid() {
+		return &ShaderGraphError{Graph: m.label, Param: name, Reason: "texture is not valid", Err: ErrInvalidTexture}
+	}
+	slot := m.texSlot[name]
+	target := tex
+	if target == nil {
+		target = m.fallbackTex[slot]
+	}
+	if m.boundTex[slot] != target {
+		m.boundTex[slot] = target
+		m.bindGroupDirty = true
+	}
+	return nil
+}
+
+// SetSampler binds samp to a declared [SocketSampler] parameter (nil resets to the default linear-repeat sampler). Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetSampler(name string, samp *GPUSampler) error {
+	if _, _, err := m.lookupParam(name, SocketSampler); err != nil {
+		return err
+	}
+	if samp != nil && !samp.Valid() {
+		return &ShaderGraphError{Graph: m.label, Param: name, Reason: "sampler is not valid", Err: ErrInvalidSampler}
+	}
+	slot := m.sampSlot[name]
+	target := samp
+	if target == nil {
+		target = m.defaultSamp
+	}
+	if m.boundSamp[slot] != target {
+		m.boundSamp[slot] = target
+		m.bindGroupDirty = true
+	}
+	return nil
+}
+
+// UpdateUniforms uploads any dirty uniform bytes to the GPU uniform buffer and updates the @group(1) bind group when texture or sampler bindings changed, reusing cached bind groups so alternating textures allocate zero new GPU objects in steady state. Does not call dev.Submit.
+func (m *NodeMaterial) UpdateUniforms(dev *gpu.Device) error {
+	if m == nil || m.closed {
+		return &ShaderGraphError{Reason: "node material is nil or closed"}
+	}
+	if m.scope != nil && m.scope.Disposed() {
+		return &ShaderGraphError{Graph: m.label, Reason: "owning scope is disposed"}
+	}
+	if !m.uniformDirty && !m.bindGroupDirty {
+		return nil
+	}
+	if dev == nil {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	}
+	if !m.Valid() {
+		return &ShaderGraphError{Graph: m.label, Reason: "node material resources are not valid"}
+	}
+	if m.uniformDirty && m.uniformBuf != nil {
+		dev.WriteBuffer(m.uniformBuf, 0, m.uniformData)
+		m.uniformDirty = false
+	}
+	if m.bindGroupDirty {
+		if err := m.selectBindGroup(dev); err != nil {
+			return err
+		}
+		m.bindGroupDirty = false
+	}
+	return nil
+}
+
+// Sync is an alias for [NodeMaterial.UpdateUniforms].
+func (m *NodeMaterial) Sync(dev *gpu.Device) error {
+	return m.UpdateUniforms(dev)
+}
+
+func (m *NodeMaterial) selectBindGroup(dev *gpu.Device) error {
+	found := -1
+	for i := 0; i < len(m.bindGroups); i++ {
+		e := m.bindGroups[i]
+		if !e.live() {
+			e.dispose()
+			m.bindGroups = slices.Delete(m.bindGroups, i, i+1)
+			i--
+			continue
+		}
+		if slices.Equal(e.tex, m.boundTex) && slices.Equal(e.samp, m.boundSamp) {
+			found = i
+		}
+	}
+	if found >= 0 {
+		e := m.bindGroups[found]
+		copy(m.bindGroups[found:], m.bindGroups[found+1:])
+		m.bindGroups[len(m.bindGroups)-1] = e
+		m.bindGroup = e.bg
+		return nil
+	}
+
+	var bgScope *core.Scope
+	if m.scope != nil {
+		bgScope = m.scope.Child()
+	}
+	entries := make([]gpu.BindGroupEntry, 0, 2+len(m.texOrder)+len(m.sampOrder))
+	entries = append(entries, gpu.BindGroupEntry{
+		Binding: 0,
+		Buffer:  m.uniformBuf,
+		Size:    uint64(m.compiled.UniformSize),
+	})
+	if m.compiled.HasDefaultSampler {
+		entries = append(entries, gpu.BindGroupEntry{
+			Binding: m.compiled.DefaultSampBind,
+			Sampler: m.defaultSamp.Sampler(),
+		})
+	}
+	for i, name := range m.texOrder {
+		pl := m.compiled.ParamByName[name]
+		entries = append(entries, gpu.BindGroupEntry{
+			Binding: pl.Binding,
+			Texture: m.boundTex[i].Texture(),
+		})
+	}
+	for i, name := range m.sampOrder {
+		pl := m.compiled.ParamByName[name]
+		entries = append(entries, gpu.BindGroupEntry{
+			Binding: pl.Binding,
+			Sampler: m.boundSamp[i].Sampler(),
+		})
+	}
+
+	bg, err := dev.CreateBindGroupDesc(bgScope, gpu.BindGroupDesc{
+		Label:   shaderGraphLabel(m.label, "bindgroup"),
+		Layout:  m.matLayout,
+		Entries: entries,
+	})
+	if err != nil {
+		if bgScope != nil {
+			bgScope.Dispose()
+		}
+		return err
+	}
+	if len(m.bindGroups) >= nodeMaterialBindGroupCacheSize {
+		m.bindGroups[0].dispose()
+		m.bindGroups = slices.Delete(m.bindGroups, 0, 1)
+	}
+	m.bindGroups = append(m.bindGroups, nodeMatBindGroup{
+		tex:   slices.Clone(m.boundTex),
+		samp:  slices.Clone(m.boundSamp),
+		bg:    bg,
+		scope: bgScope,
+	})
+	m.bindGroup = bg
+	return nil
+}
+
+func (e nodeMatBindGroup) live() bool {
+	if !e.bg.Valid() {
+		return false
+	}
+	for _, t := range e.tex {
+		if !t.Valid() {
+			return false
+		}
+	}
+	for _, s := range e.samp {
+		if !s.Valid() {
+			return false
+		}
+	}
+	return true
+}
+
+func (e nodeMatBindGroup) dispose() {
+	if e.scope != nil {
+		e.scope.Dispose()
+		return
+	}
+	if e.bg != nil {
+		_ = e.bg.Close()
+	}
+}
+
+// Bind sets the material's pipeline and binds its @group(1) bind group on pass. Callers bind group 0 (camera) and any active scene/draw groups at groups 2..3.
+func (m *NodeMaterial) Bind(pass *gpu.RenderPass) {
+	if pass == nil || !m.Valid() {
+		return
+	}
+	pass.SetPipeline(m.pipeline)
+	pass.SetBindGroup(MaterialGroup, m.bindGroup)
+}
+
+// Draw binds the material on pass and draws mesh.
+func (m *NodeMaterial) Draw(pass *gpu.RenderPass, mesh *GPUMesh) {
+	if pass == nil || !m.Valid() || !mesh.Valid() {
+		return
+	}
+	m.Bind(pass)
+	mesh.Draw(pass)
+}
+
+// DrawColored binds the material on pass and draws a [GPUColoredMesh] (for materials built with [NodeMaterialOptions.VertexColors]).
+func (m *NodeMaterial) DrawColored(pass *gpu.RenderPass, mesh *GPUColoredMesh) {
+	if pass == nil || !m.Valid() || !mesh.Valid() {
+		return
+	}
+	m.Bind(pass)
+	mesh.Draw(pass)
+}
+
+// WGSL returns the deterministic WGSL source compiled for this material.
+func (m *NodeMaterial) WGSL() string {
+	if m == nil || m.compiled == nil {
+		return ""
+	}
+	return m.compiled.WGSL
+}
+
+// Compiled returns the compiled layout metadata for this material.
+func (m *NodeMaterial) Compiled() *CompiledShaderGraph {
+	if m == nil {
+		return nil
+	}
+	return m.compiled
+}
+
+// Pipeline returns the compiled [*gpu.Pipeline].
+func (m *NodeMaterial) Pipeline() *gpu.Pipeline {
+	if m == nil {
+		return nil
+	}
+	return m.pipeline
+}
+
+// Layout returns the @group(1) [*gpu.BindGroupLayout].
+func (m *NodeMaterial) Layout() *gpu.BindGroupLayout {
+	if m == nil {
+		return nil
+	}
+	return m.matLayout
+}
+
+// BindGroup returns the active @group(1) [*gpu.BindGroup].
+func (m *NodeMaterial) BindGroup() *gpu.BindGroup {
+	if m == nil {
+		return nil
+	}
+	return m.bindGroup
+}
+
+// LightGroup returns the bind group slot assigned to LightLayout, or -1 if unused.
+func (m *NodeMaterial) LightGroup() int {
+	if m == nil || m.compiled == nil {
+		return -1
+	}
+	return m.compiled.LightGroup
+}
+
+// ShadowGroup returns the bind group slot assigned to ShadowLayout, or -1 if unused.
+func (m *NodeMaterial) ShadowGroup() int {
+	if m == nil || m.compiled == nil {
+		return -1
+	}
+	return m.compiled.ShadowGroup
+}
+
+// CSMGroup returns the bind group slot assigned to CSMLayout, or -1 if unused.
+func (m *NodeMaterial) CSMGroup() int {
+	if m == nil || m.compiled == nil {
+		return -1
+	}
+	return m.compiled.CSMGroup
+}
+
+// IBLGroup returns the bind group slot assigned to IBLLayout, or -1 if unused.
+func (m *NodeMaterial) IBLGroup() int {
+	if m == nil || m.compiled == nil {
+		return -1
+	}
+	return m.compiled.IBLGroup
+}
+
+// ProbeIBLGroup returns the bind group slot assigned to ProbeIBLLayout, or -1 if unused.
+func (m *NodeMaterial) ProbeIBLGroup() int {
+	if m == nil || m.compiled == nil {
+		return -1
+	}
+	return m.compiled.ProbeIBLGroup
+}
+
+// FogGroup returns the bind group slot assigned to FogLayout, or -1 if unused.
+func (m *NodeMaterial) FogGroup() int {
+	if m == nil || m.compiled == nil {
+		return -1
+	}
+	return m.compiled.FogGroup
+}
+
+// DrawGroup returns the bind group slot assigned to DrawLayout, or -1 if unused.
+func (m *NodeMaterial) DrawGroup() int {
+	if m == nil || m.compiled == nil {
+		return -1
+	}
+	return m.compiled.DrawGroup
+}
+
+// Dirty reports whether uniform or texture/sampler updates are waiting for [NodeMaterial.UpdateUniforms].
+func (m *NodeMaterial) Dirty() bool {
+	if m == nil {
+		return false
+	}
+	return m.uniformDirty || m.bindGroupDirty
+}
+
+// Valid reports whether the material's GPU pipeline, uniform buffer, bind group, and owning scope are open and live.
+func (m *NodeMaterial) Valid() bool {
+	if m == nil || m.closed {
+		return false
+	}
+	if m.scope != nil && m.scope.Disposed() {
+		return false
+	}
+	if m.pipeline == nil || !m.pipeline.Valid() {
+		return false
+	}
+	if m.uniformBuf == nil || !m.uniformBuf.Valid() {
+		return false
+	}
+	if m.bindGroup == nil || !m.bindGroup.Valid() {
+		return false
+	}
+	return true
+}
+
+// ByteSize returns the GPU memory owned by m (its uniform buffer plus 1x1 fallback textures).
+func (m *NodeMaterial) ByteSize() uint64 {
+	if m == nil || m.closed {
+		return 0
+	}
+	var total uint64
+	if m.uniformBuf != nil {
+		total += m.uniformBuf.Size()
+	}
+	for _, fb := range m.fallbackTex {
+		total += fb.ByteSize()
+	}
+	return total
+}
+
+// Close releases all GPU resources owned by m idempotently and removes its entries from [Resources]. Safe to call on nil or more than once.
+func (m *NodeMaterial) Close() error {
+	if m == nil || m.closed {
+		return nil
+	}
+	m.closed = true
+	untrackGPUResource(m.uniformTrackID)
+	m.uniformTrackID = 0
+
+	var err error
+	for _, e := range m.bindGroups {
+		if e.scope != nil {
+			e.scope.Dispose()
+		} else if e.bg != nil {
+			err = errors.Join(err, e.bg.Close())
+		}
+	}
+	m.bindGroups = nil
+	m.bindGroup = nil
+
+	if m.pipeline != nil {
+		err = errors.Join(err, m.pipeline.Close())
+		m.pipeline = nil
+	}
+	if m.uniformBuf != nil {
+		err = errors.Join(err, m.uniformBuf.Close())
+		m.uniformBuf = nil
+	}
+	for i, fb := range m.fallbackTex {
+		if fb != nil {
+			err = errors.Join(err, fb.Close())
+			m.fallbackTex[i] = nil
+		}
+	}
+	m.fallbackTex = nil
+	if m.defaultSamp != nil {
+		err = errors.Join(err, m.defaultSamp.Close())
+		m.defaultSamp = nil
+	}
+	if m.matLayout != nil {
+		err = errors.Join(err, m.matLayout.Close())
+		m.matLayout = nil
+	}
+	if m.ownGroup0Layout != nil {
+		err = errors.Join(err, m.ownGroup0Layout.Close())
+		m.ownGroup0Layout = nil
+	}
+	disposeScope(m.baseScope)
+	m.baseScope = nil
+	return err
+}
+
+func (m *NodeMaterial) lookupParam(name string, want ShaderSocketType) (ShaderParam, ShaderGraphParamLayout, error) {
+	if m == nil || m.closed {
+		return ShaderParam{}, ShaderGraphParamLayout{}, &ShaderGraphError{Reason: "node material is nil or closed"}
+	}
+	pl, ok := m.compiled.ParamByName[name]
+	if !ok {
+		return ShaderParam{}, ShaderGraphParamLayout{}, &ShaderGraphError{Graph: m.label, Param: name, Reason: "unknown parameter"}
+	}
+	if pl.Type != want {
+		return ShaderParam{}, ShaderGraphParamLayout{}, &ShaderGraphError{
+			Graph:  m.label,
+			Param:  name,
+			Reason: fmt.Sprintf("parameter has type %s, cannot set as %s", pl.Type, want),
+		}
+	}
+	return m.params[name], pl, nil
+}
+
+func (m *NodeMaterial) putFloat32At(off int, v float32) {
+	bits := math.Float32bits(v)
+	if binary.LittleEndian.Uint32(m.uniformData[off:]) != bits {
+		binary.LittleEndian.PutUint32(m.uniformData[off:], bits)
+		m.uniformDirty = true
+	}
+}
+
+func (m *NodeMaterial) putUint32At(off int, u uint32) {
+	if binary.LittleEndian.Uint32(m.uniformData[off:]) != u {
+		binary.LittleEndian.PutUint32(m.uniformData[off:], u)
+		m.uniformDirty = true
+	}
+}
+
+func (m *NodeMaterial) writeMat4At(off int, mat math3d.Mat4) {
+	for i, f := range mat {
+		m.putFloat32At(off+i*4, f)
+	}
+}
+
+func checkSGParamRange(label string, p ShaderParam, vals ...float32) error {
+	for i, v := range vals {
+		if !finite(v) {
+			return &ShaderGraphError{Graph: label, Param: p.Name, Reason: fmt.Sprintf("component[%d] is not finite (%v)", i, v)}
+		}
+		if p.Min != nil && v < *p.Min {
+			return &ShaderGraphError{Graph: label, Param: p.Name, Reason: fmt.Sprintf("value %v is below min %v", v, *p.Min)}
+		}
+		if p.Max != nil && v > *p.Max {
+			return &ShaderGraphError{Graph: label, Param: p.Name, Reason: fmt.Sprintf("value %v exceeds max %v", v, *p.Max)}
+		}
+	}
+	return nil
+}
+
+func sgAsFloat32(label, param string, v any) (float32, error) {
+	switch x := v.(type) {
+	case float32:
+		return x, nil
+	case float64:
+		return float32(x), nil
+	case int:
+		return float32(x), nil
+	default:
+		return 0, &ShaderGraphError{Graph: label, Param: param, Reason: fmt.Sprintf("expected float32, got %T", v)}
+	}
+}
+
+func sgAsVec2(label, param string, v any) (math3d.Vec2, error) {
+	switch x := v.(type) {
+	case math3d.Vec2:
+		return x, nil
+	case [2]float32:
+		return math3d.Vec2{X: x[0], Y: x[1]}, nil
+	case []float32:
+		if len(x) == 2 {
+			return math3d.Vec2{X: x[0], Y: x[1]}, nil
+		}
+	}
+	return math3d.Vec2{}, &ShaderGraphError{Graph: label, Param: param, Reason: fmt.Sprintf("expected math3d.Vec2 or [2]float32, got %T", v)}
+}
+
+func sgAsVec3(label, param string, v any) (math3d.Vec3, error) {
+	switch x := v.(type) {
+	case math3d.Vec3:
+		return x, nil
+	case [3]float32:
+		return math3d.Vec3{X: x[0], Y: x[1], Z: x[2]}, nil
+	case []float32:
+		if len(x) == 3 {
+			return math3d.Vec3{X: x[0], Y: x[1], Z: x[2]}, nil
+		}
+	}
+	return math3d.Vec3{}, &ShaderGraphError{Graph: label, Param: param, Reason: fmt.Sprintf("expected math3d.Vec3 or [3]float32, got %T", v)}
+}
+
+func sgAsVec4(label, param string, v any) (math3d.Vec4, error) {
+	switch x := v.(type) {
+	case math3d.Vec4:
+		return x, nil
+	case [4]float32:
+		return math3d.Vec4{X: x[0], Y: x[1], Z: x[2], W: x[3]}, nil
+	case []float32:
+		if len(x) == 4 {
+			return math3d.Vec4{X: x[0], Y: x[1], Z: x[2], W: x[3]}, nil
+		}
+	}
+	return math3d.Vec4{}, &ShaderGraphError{Graph: label, Param: param, Reason: fmt.Sprintf("expected math3d.Vec4 or [4]float32, got %T", v)}
+}

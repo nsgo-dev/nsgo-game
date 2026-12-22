@@ -2009,3 +2009,41 @@ Octahedral impostors bake any `Mesh` or multi-part PBR model into packed NxN ort
 - **Pure-Go octahedral baker (`BakeImpostor`, `BakeImpostorMesh`)**: captures hemi-octahedral (`ImpostorHemiOctahedral`, upper hemisphere `y >= 0`) or full-octahedral (`ImpostorFullOctahedral`, full sphere) `GridSize x GridSize` views tightly fitted to the object-space bounding sphere into sRGB `Albedo` (with per-cell RGB alpha-edge dilation preventing dark bilinear fringes), linear `NormalDepth` (object-space unit normals in RGB and linear orthographic depth in A), and linear `Material` (roughness, metallic, ambient occlusion). `OctahedralEncode`, `OctahedralDecode`, `OctahedralBarycentric`, and `OctahedralViewBasis` mirror the WGSL runtime math identically.
 - **Instanced WGSL renderer (`GPUImpostorAtlas`, `ImpostorRenderer`, `ImpostorWGSL`)**: draws arbitrary instance counts (including 10,000+ instances) in a single `DrawIndexedInstanced` call per atlas batch. The fragment shader maps instance-local view direction onto the 3 nearest octahedral grid cells, applies depth-parallax UV offset per view, blends albedo, coverage, normals, and PBR roughness/metallic/AO across the 3 views, shades with up to 4 directional lights, ambient/hemisphere/IBL lighting, and scene `Fog`, and supports complementary 4x4 Bayer screen-door dithering (`Fade` + `DitherInvert`) for hole-free LOD cross-fades. Dynamic-offset frame uniforms and deferred buffer retirement keep multi-camera draws and dynamic instance buffer growth inside one encoder isolated with zero `Resources()` leaks on `Close()` or `*core.Scope` disposal.
 - **LOD tier selection (`LODGroup`, `ImpostorLODTier`)**: pairs ordered `LODLevel` slices with an optional distant `ImpostorLODTier` (`StartDistance`, `CrossFadeWidth`, `MaxDistance`, `FadeOutWidth`, `MaxScreenRatio`) so `LODGroup.Select` resolves near 3D meshes, complementary Bayer cross-fade weights, and pure impostor ranges cleanly.
+
+## Declarative shader graph (`ShaderGraph`, `NodeMaterial`)
+
+`ShaderGraph` (`NewShaderGraph`, `ParseShaderGraph`, `EncodeShaderGraph`, `LoadShaderGraphFS`) builds strongly typed PBR (`ShaderOutputPBR`) and unlit (`ShaderOutputUnlit`) materials from pure-Go or versioned `*.shadergraph.yaml` node graphs (`ShaderGraphVersion = 1`, schema `https://nsgo.games/schemas/shadergraph.v1.json`) and compiles them deterministically to portable WGSL for `NodeMaterial`:
+
+```go
+g := render3d.NewShaderGraph("snow-sway", render3d.ShaderOutputPBR)
+g.AddParam(render3d.ShaderParam{Name: "rockColor", Type: render3d.SocketVec3, Default: render3d.ShaderFloatList{0.18, 0.14, 0.1}})
+g.AddParam(render3d.ShaderParam{Name: "snowColor", Type: render3d.SocketVec3, Default: render3d.ShaderFloatList{0.92, 0.95, 1}})
+g.AddNode(render3d.ShaderNode{ID: "wpos", Kind: render3d.NodeWorldPosition})
+g.AddNode(render3d.ShaderNode{ID: "split", Kind: render3d.NodeSplit})
+g.AddNode(render3d.ShaderNode{ID: "mask", Kind: render3d.NodeSmoothstep, Inputs: map[string]render3d.ShaderFloatList{"edge0": {0}, "edge1": {0.4}}})
+g.AddNode(render3d.ShaderNode{ID: "rock", Kind: render3d.NodeParam, Param: "rockColor"})
+g.AddNode(render3d.ShaderNode{ID: "snow", Kind: render3d.NodeParam, Param: "snowColor"})
+g.AddNode(render3d.ShaderNode{ID: "mix", Kind: render3d.NodeMix})
+g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputPBR})
+g.Connect("wpos", "out", "split", "in").
+	Connect("split", "y", "mask", "x").
+	Connect("rock", "out", "mix", "a").
+	Connect("snow", "out", "mix", "b").
+	Connect("mask", "out", "mix", "t").
+	Connect("mix", "out", "out", "albedo")
+
+nodeMat, err := render3d.NewNodeMaterial(cx, dev, g, render3d.NodeMaterialOptions{
+	CameraLayout: camBuf.Layout(),
+	DepthFormat:  gpu.FormatDepth24Plus,
+})
+if err == nil {
+	defer func() { _ = nodeMat.Close() }()
+	_ = nodeMat.SetTime(0.5)
+	_ = nodeMat.SetParam("snowColor", math3d.Vec3{X: 0.95, Y: 0.97, Z: 1})
+	_ = nodeMat.UpdateUniforms(dev)
+}
+```
+
+- **Typed sockets and node primitives**: nine socket types (`SocketFloat`, `SocketVec2`, `SocketVec3`, `SocketVec4`, `SocketColor`, `SocketBool`, `SocketTexture2D`, `SocketSampler`, `SocketMat4`), runtime parameters (`NodeParam`), scene/geometry inputs (`NodeTime`, `NodeWorldPosition`, `NodeViewPosition`, `NodeWorldNormal`, `NodeViewNormal`, `NodeUV`, `NodeVertexColor`, `NodeCameraPosition`, `NodeViewDirection`, `NodeFrontFacing`), math/trig (`NodeAdd`..`NodeAtan2`, `NodeMix`/`NodeLerp`, `NodeRemap`), vector/matrix ops (`NodeSplit`, `NodeCombine`, `NodeSwizzle`, `NodeDot`, `NodeCross`, `NodeLength`, `NodeDistance`, `NodeNormalize`, `NodeReflect`, `NodeTransformPoint`, `NodeTransformDir`), procedural shading (`NodeFresnel`, `NodeNoise2D` value/gradient/simplex, `NodeNoise3D` value/gradient, `NodeFBM`, `NodeSampleTexture2D`, `NodeTriplanarSample`, `NodeUVTransform`, `NodeSelect`/`NodeBranch`, `NodeCompare`), and PBR (`albedo`/`baseColor`, `metallic`, `roughness`, `normal`, `emissive`, `opacity`, `clearcoat`, `clearcoatRoughness`, `ao`, `vertexOffset`) or Unlit (`color`, `opacity`, `vertexOffset`) outputs.
+- **Static validation and deterministic WGSL**: `Validate` and `CompileWithOptions` reject type mismatches, cycles, unknown node kinds, missing/duplicate node IDs, dangling or duplicate input sockets, non-finite constants/defaults, and fragment-only nodes (`NodeFrontFacing`) feeding `vertexOffset` with structured `*ShaderGraphError` diagnostics before touching GPU pipelines. Uniforms pack deterministically in descending-alignment std140 order (storing `Vec3` as `vec4<f32>` to avoid Metal `float3` layout drift), vertex texture reads emit `textureSampleLevel`, and `CompileCheckShaderGraph` verifies cross-backend pipeline lowering headlessly.
+- **Full PBR scene integration and zero-leak lifecycle**: `NodeMaterial` plugs into `CameraBuffer` (`@group(0)`), owns its `@group(1)` uniform buffer, 1x1 fallback textures, and LRU-cached bind groups (isolated in child `*core.Scope`s), and connects up to two external scene layouts at `@group(2)` and `@group(3)` (`LightLayout` / `ClusteredLightSystem`, `ShadowLayout`, `CSMLayout`, `IBLLayout`, `ProbeIBLLayout`, `FogLayout`, or `DrawLayout`), plus built-in `SetModelMatrix` and `InlineFog` (`SetFog`) when combining lights, shadows/IBL, and fog within four bind groups. `SetParam`, `SetTime`, and `UpdateUniforms` update GPU state without recompiling WGSL, and `Close()` or owning `*core.Scope` disposal releases all `Resources()` entries under `"node_material"` idempotently.
