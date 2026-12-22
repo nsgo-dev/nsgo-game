@@ -265,6 +265,7 @@ func TestParseTilesetCornerEdgeAndPolygonsErrors(t *testing.T) {
 	}{
 		{"corner_v1", v1 + "terrains:\n  - name: rock\n    mode: corner\n", "terrains[0].mode", "requires version 2"},
 		{"edge_v1", v1 + "terrains:\n  - name: rock\n    mode: blob\n    edge: extend\n", "terrains[0].edge", "requires version 2"},
+		{"edge_empty_v1", v1 + "terrains:\n  - name: rock\n    mode: blob\n    edge: empty\n", "terrains[0].edge", "edge empty requires version 2"},
 		{"bad_edge", v2 + "terrains:\n  - name: rock\n    mode: blob\n    edge: wrap\n", "terrains[0].edge", `edge "wrap"`},
 		{"edge_in_corner", v2 + "terrains:\n  - name: rock\n    mode: corner\ntiles:\n  - id: 0\n    terrain: rock\n    neighbors: [northeast, north]\n", "tiles[0].neighbors[1]", "edge \"north\" in corner terrain"},
 		{"same_corners", v2 + "terrains:\n  - name: rock\n    mode: corner\ntiles:\n  - id: 0\n    terrain: rock\n    neighbors: [northeast]\n  - id: 1\n    terrain: rock\n    neighbors: [northeast]\n", "tiles[1].neighbors", "tiles 0 and 1"},
