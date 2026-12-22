@@ -1140,6 +1140,8 @@ type GPUBoneTexture struct {
 	jointCount       int
 	packedJointCount int
 	uploadCount      uint64
+	// frameSeq counts BeginFrame calls, so a user sharing b can tell that the uniform slot and rows of its last update may since have been reused.
+	frameSeq uint64
 
 	uScratch   [BoneTextureUniformSize]byte
 	texScratch []byte
@@ -1412,6 +1414,7 @@ func (b *GPUBoneTexture) BeginFrame() {
 	_ = b.flushRetired()
 	b.frameStart = true
 	b.frameReset = true
+	b.frameSeq++
 }
 
 // MarkBound reserves the active uniform slot and texture row slice for the current command encoder so a subsequent Update in the same frame advances past it instead of overwriting an earlier draw's bone matrices. Called automatically by [GPUBoneTexture.Bind] and composite bind-group wrappers.

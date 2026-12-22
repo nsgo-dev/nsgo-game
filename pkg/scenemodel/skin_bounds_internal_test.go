@@ -175,18 +175,32 @@ func TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer(t *testing.T) {
 			if !ok {
 				t.Fatal("no active camera")
 			}
-			sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
-			t.Cleanup(sr.Close)
-			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: true})
-			if err != nil {
-				t.Fatalf("NewRenderer: %v", err)
-			}
-			t.Cleanup(func() { _ = r.Close() })
-			if _, err := r.PrepareScene(cam); err != nil {
-				t.Fatalf("PrepareScene: %v", err)
-			}
-			if rb, _ := r.worldBounds(); rb != bounds {
-				t.Fatalf("Built.WorldBounds %+v, renderer's posed part bounds %+v", bounds, rb)
+			// Both skinning paths keep the renderer's bounds those of Built.WorldBounds; the CPU one is checked first and the GPU one, the default, last.
+			var r *Renderer
+			for _, disableGPU := range []bool{true, false} {
+				sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+				t.Cleanup(sr.Close)
+				var err error
+				r, err = NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: disableGPU})
+				if err != nil {
+					t.Fatalf("NewRenderer: %v", err)
+				}
+				t.Cleanup(func() { _ = r.Close() })
+				if _, err := r.PrepareScene(cam); err != nil {
+					t.Fatalf("PrepareScene: %v", err)
+				}
+				onGPU := false
+				for _, hSlot := range r.activeHandles {
+					for pi := range r.handles[hSlot].parts {
+						onGPU = onGPU || r.handles[hSlot].parts[pi].skin.gpuActive()
+					}
+				}
+				if onGPU == disableGPU {
+					t.Fatalf("DisableGPUSkinning %v: a part skinned on the GPU: %v", disableGPU, onGPU)
+				}
+				if rb, _ := r.worldBounds(); rb != bounds {
+					t.Fatalf("DisableGPUSkinning %v: Built.WorldBounds %+v, renderer's posed part bounds %+v", disableGPU, bounds, rb)
+				}
 			}
 
 			info := r.ShadowInfo().Directional

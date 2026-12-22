@@ -781,6 +781,83 @@ func TestBoneTextureAndInstancedSameEncoderFrame2Isolation(t *testing.T) {
 	}
 }
 
+// TestInstancedSkinnedMeshSharedBoneTextureBindsOwnPoses updates two crowds sharing one GPUBoneTexture before drawing the first, so its draw must bind the slot of its own upload rather than the texture's latest, also in a later frame where only the other crowd updates.
+func TestInstancedSkinnedMeshSharedBoneTextureBindsOwnPoses(t *testing.T) {
+	sr := gpu.NewSoftwareRendererWithConfig(64, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	camBuf.WriteCamera(scene3d.NewOrthographicCamera(math3d.Vec3{Z: 4}, 2, 2, 0.1, 10))
+
+	gpuMesh, err := render3d.UploadFullSkinnedMesh(nil, dev, makeSkinnedQuad(1, 3, 0, 0.4, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}), render3d.MeshUpload{Label: "shared"})
+	if err != nil {
+		t.Fatalf("UploadFullSkinnedMesh: %v", err)
+	}
+	defer gpuMesh.Close()
+	bones, err := render3d.NewGPUBoneTexture(nil, dev, render3d.BoneTextureOptions{Label: "shared_bones"})
+	if err != nil {
+		t.Fatalf("NewGPUBoneTexture: %v", err)
+	}
+	defer bones.Close()
+	crowd := func(label string) *render3d.InstancedSkinnedMesh {
+		m, err := render3d.NewInstancedSkinnedMeshShared(nil, dev, gpuMesh, bones, render3d.InstancedSkinnedOptions{Label: label})
+		if err != nil {
+			t.Fatalf("NewInstancedSkinnedMeshShared(%s): %v", label, err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		return m
+	}
+	left, right := crowd("left"), crowd("right")
+
+	pipe, err := render3d.NewInstancedSkinnedMeshPipeline(nil, dev, camBuf.Layout(), bones.Layout(), render3d.ScalableSkinPipelineOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatalf("NewInstancedSkinnedMeshPipeline: %v", err)
+	}
+	defer pipe.Close()
+
+	ident := math3d.Mat4Identity()
+	instances := []math3d.Mat4{ident}
+	// The crowds differ in joint count too, so reading the other crowd's metadata also misplaces the pose.
+	if err := left.SetInstances(instances, nil, [][]math3d.Mat4{{ident, math3d.Translate(math3d.Vec3{X: -1})}}); err != nil {
+		t.Fatalf("left.SetInstances: %v", err)
+	}
+	setRight := func() {
+		if err := right.SetInstances(instances, nil, [][]math3d.Mat4{{ident, math3d.Translate(math3d.Vec3{X: 1}), ident}}); err != nil {
+			t.Fatalf("right.SetInstances: %v", err)
+		}
+	}
+	setRight()
+
+	for frame := range 2 {
+		bones.BeginFrame()
+		left.BeginFrame()
+		right.BeginFrame()
+		if frame == 1 {
+			// Only the right crowd moves, and its upload reuses the slot the left crowd wrote in frame 0.
+			setRight()
+		}
+		for _, m := range []*render3d.InstancedSkinnedMesh{left, right} {
+			if _, err := m.Update(dev); err != nil {
+				t.Fatalf("frame %d Update: %v", frame, err)
+			}
+		}
+		img := renderToImage(t, sr, func(pass *gpu.RenderPass) {
+			pass.SetPipeline(pipe)
+			pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			left.Draw(pass, render3d.SkinGroup)
+		})
+		l, r := readPixelRGBA(img, 16, 16), readPixelRGBA(img, 48, 16)
+		if pixelLuma(l) < 40 || pixelLuma(r) > 10 {
+			t.Fatalf("frame %d: left crowd drawn with the wrong poses: left=%+v right=%+v", frame, l, r)
+		}
+	}
+}
+
 // TestScalableSkinEffectScopeSurvivalAndZeroLeak verifies that scalable skinning objects created and grown inside re-running core.Effects attach all resources/cleanups to their ownerScope (never the ephemeral Effect scope) and leak zero tracked Resources() after Close or scope disposal.
 func TestScalableSkinEffectScopeSurvivalAndZeroLeak(t *testing.T) {
 	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)

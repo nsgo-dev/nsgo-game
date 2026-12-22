@@ -456,3 +456,94 @@ func TestRendererGPUSkinningUnlitMaterialWithLitDecals(t *testing.T) {
 		t.Fatalf("unlit GPU-skinned quad vanished in lit-decal scene: pixel(46,32)=%+v", px)
 	}
 }
+
+// pixelsDiffer counts the pixels of a and b whose channels differ by more than tol.
+func pixelsDiffer(a, b *image.RGBA, tol int) int {
+	n := 0
+	for i := 0; i+3 < len(a.Pix); i += 4 {
+		for c := range 3 {
+			d := int(a.Pix[i+c]) - int(b.Pix[i+c])
+			if d > tol || d < -tol {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// TestRendererGPUSkinPathSwitchKeepsPose moves a posed part between the GPU and CPU skinning paths (a MeshCollider keeps it on the CPU) without moving its joints, and requires the frame after the switch to match a renderer that drew the pose on that path from the start.
+func TestRendererGPUSkinPathSwitchKeepsPose(t *testing.T) {
+	render := func(t *testing.T, colliders ...bool) (*image.RGBA, *scenemodel.Renderer) {
+		built, bone255, charDraw, cam := build256JointSkinnedScene(t)
+		bone255.SetPosition(math3d.Vec3{X: 1.0})
+		bone255.SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, math.Pi))
+		sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{ShadowResolution: 128})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		var img *image.RGBA
+		for i, collider := range colliders {
+			if collider {
+				charDraw.Node.SetCollider(&scene3d.MeshCollider{})
+			} else {
+				charDraw.Node.SetCollider(nil)
+			}
+			uploads := r.SkinVertexUploadCount()
+			img = renderGPUSkinFrame(t, sr, r, cam)
+			if cpu := r.SkinVertexUploadCount() > uploads; i == 0 && cpu != collider {
+				t.Fatalf("frame 1 with collider %v skinned on the CPU: %v", collider, cpu)
+			}
+		}
+		return img, r
+	}
+	for _, from := range []bool{true, false} {
+		to := !from
+		t.Run(map[bool]string{true: "cpu-to-gpu", false: "gpu-to-cpu"}[from], func(t *testing.T) {
+			got, _ := render(t, from, to)
+			want, _ := render(t, to)
+			if n := pixelsDiffer(got, want, 8); n > 0 {
+				t.Fatalf("%d pixels differ after switching paths at a still pose: (46,32) got %+v want %+v, (32,32) got %+v want %+v", n, got.RGBAAt(46, 32), want.RGBAAt(46, 32), got.RGBAAt(32, 32), want.RGBAAt(32, 32))
+			}
+		})
+	}
+}
+
+// TestRendererGPUSkinnedPointShadowMatchesCPU turns a single-sided skinned quad's front face away from a shadowed point light: the point shadow map culls no faces, so the GPU-skinned caster must shadow the wall behind it as the CPU path does.
+func TestRendererGPUSkinnedPointShadowMatchesCPU(t *testing.T) {
+	render := func(disableGPU bool) *image.RGBA {
+		built, bone255, charDraw, cam := build256JointSkinnedScene(t)
+		charDraw.Parts[0].Material.DoubleSided = false
+		bone255.SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, math.Pi))
+		lamp := built.Lights[0]
+		lamp.Doc = sceneformat.LightDoc{Kind: sceneformat.LightPoint, Intensity: sceneformat.Float32(40), Range: 20, Shadows: true}
+		lamp.Node.SetPosition(math3d.Vec3{Z: 3})
+		built.Environment.HasFog = false
+		sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{ShadowResolution: 128, PointShadowResolution: 128, DisableGPUSkinning: disableGPU})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		img := renderGPUSkinFrame(t, sr, r, cam)
+		if !r.ShadowInfo().Point.Active {
+			t.Fatal("point shadow map inactive")
+		}
+		if uploads := r.SkinVertexUploadCount(); (uploads == 0) == disableGPU {
+			t.Fatalf("DisableGPUSkinning %v: %d CPU vertex uploads", disableGPU, uploads)
+		}
+		return img
+	}
+	gpuImg, cpuImg := render(false), render(true)
+	center, edge := cpuImg.RGBAAt(32, 32), cpuImg.RGBAAt(32, 4)
+	if luma := func(c color.RGBA) int { return int(c.R) + int(c.G) + int(c.B) }; luma(center) >= luma(edge) {
+		t.Fatalf("CPU render shows no shadow behind the quad: center %+v, edge %+v", center, edge)
+	}
+	if n := pixelsDiffer(gpuImg, cpuImg, 8); n > 0 {
+		t.Fatalf("%d pixels differ between GPU and CPU skinning: center GPU %+v CPU %+v", n, gpuImg.RGBAAt(32, 32), center)
+	}
+}

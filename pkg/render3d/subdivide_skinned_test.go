@@ -17,7 +17,7 @@ func assertValidSkinnedInvariants(t *testing.T, m render3d.SkinnedMesh) {
 	if err := m.Validate(); err != nil {
 		t.Fatalf("SkinnedMesh.Validate failed: %v", err)
 	}
-	limit := render3d.MaxSkinJoints
+	limit := render3d.MaxBoneTextureJoints
 	if m.JointCount > 0 {
 		limit = m.JointCount
 	}
@@ -377,7 +377,7 @@ func TestSubdivideSkinnedTopFourMergeAndTieBreaking(t *testing.T) {
 }
 
 func TestSubdivideSkinnedNonIndexedAndZeroWeightFallback(t *testing.T) {
-	// Non-indexed triangle with JointCount == 0 (defaults to MaxSkinJoints) and an all-zero weight vertex.
+	// Non-indexed triangle with JointCount == 0 (defaults to MaxBoneTextureJoints) and an all-zero weight vertex.
 	m := render3d.SkinnedMesh{
 		Positions: []math3d.Vec3{{X: 0}, {X: 1}, {Y: 1}},
 		Joints: [][4]uint16{
@@ -414,6 +414,35 @@ func TestSubdivideSkinnedNonIndexedAndZeroWeightFallback(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("corner 0 not found")
+	}
+}
+
+// TestSubdivideSkinnedCarriesJointsPastMaxSkinJoints subdivides a skin whose joints lie past the 128 of a GPUSkinPalette, which SkinnedMesh.Validate accepts up to MaxBoneTextureJoints.
+func TestSubdivideSkinnedCarriesJointsPastMaxSkinJoints(t *testing.T) {
+	last := uint16(render3d.MaxBoneTextureJoints - 1)
+	for _, jointCount := range []int{0, render3d.MaxBoneTextureJoints} {
+		m := render3d.SkinnedMesh{
+			Positions:  []math3d.Vec3{{X: 0}, {X: 1}, {Y: 1}},
+			Joints:     [][4]uint16{{200, 0, 0, 0}, {last, 200, 0, 0}, {last, 0, 0, 0}},
+			Weights:    []math3d.Vec4{{X: 1}, {X: 0.5, Y: 0.5}, {X: 1}},
+			JointCount: jointCount,
+		}
+		out, err := render3d.SubdivideSkinned(m, 2)
+		if err != nil {
+			t.Fatalf("JointCount %d: %v", jointCount, err)
+		}
+		assertValidSkinnedInvariants(t, out)
+		if !slices.ContainsFunc(out.Joints, func(j [4]uint16) bool { return slices.Contains(j[:], last) }) {
+			t.Fatalf("JointCount %d: no subdivided vertex keeps joint %d", jointCount, last)
+		}
+		for i, p := range out.Positions {
+			if near(p, math3d.Vec3{}, 1e-5) && (out.Joints[i] != [4]uint16{200, 0, 0, 0} || out.Weights[i] != (math3d.Vec4{X: 1})) {
+				t.Fatalf("JointCount %d: corner 0 = (%v, %v), want ([200 0 0 0], (1,0,0,0))", jointCount, out.Joints[i], out.Weights[i])
+			}
+			if near(p, math3d.Vec3{Y: 1}, 1e-5) && (out.Joints[i] != [4]uint16{last, 0, 0, 0} || out.Weights[i] != (math3d.Vec4{X: 1})) {
+				t.Fatalf("JointCount %d: corner 2 = (%v, %v), want ([%d 0 0 0], (1,0,0,0))", jointCount, out.Joints[i], out.Weights[i], last)
+			}
+		}
 	}
 }
 
