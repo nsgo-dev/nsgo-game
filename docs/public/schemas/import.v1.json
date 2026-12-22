@@ -366,7 +366,7 @@
           }
         },
         "array": {
-          "description": "Array cuts the image into a grid of equal cells that a texture target writes as the layers of one KTX2 2D texture array, for a shader to sample by layer index; nil writes the whole image as one 2D texture.",
+          "description": "Array cuts the image into a grid of equal cells that a texture target writes as the layers of one KTX2 2D texture array, for a shader to sample by layer index, MaxSize then bounding each cell; nil writes the whole image as one 2D texture.",
           "allOf": [
             {
               "$ref": "#/definitions/TextureArray"

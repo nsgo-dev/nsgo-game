@@ -108,7 +108,7 @@ type Image struct {
 	MaxSize int `yaml:"maxSize,omitempty" schema:"minimum=0,maximum=16384"`
 	// Targets maps an export platform name of project.Platforms, such as ios or web, to the settings that replace these on that platform.
 	Targets map[string]ImageOverride `yaml:"targets,omitempty"`
-	// Array cuts the image into a grid of equal cells that a texture target writes as the layers of one KTX2 2D texture array, for a shader to sample by layer index; nil writes the whole image as one 2D texture.
+	// Array cuts the image into a grid of equal cells that a texture target writes as the layers of one KTX2 2D texture array, for a shader to sample by layer index, MaxSize then bounding each cell; nil writes the whole image as one 2D texture.
 	Array *TextureArray `yaml:"array,omitempty"`
 	// Slice cuts a sprite sheet into frames on a grid before an atlas packs them; nil packs the image as one frame.
 	Slice *Slice `yaml:"slice,omitempty"`

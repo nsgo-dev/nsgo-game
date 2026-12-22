@@ -167,6 +167,48 @@ func TestSidecarArrayWritesATextureArray(t *testing.T) {
 	}
 }
 
+// TestSidecarArrayMaxSizeBoundsEachLayer checks that maxSize scales each cut cell rather than the whole sheet: scaling the 16x8 sheet to 2x1 first would leave no 4x2 grid to cut, and would blend neighboring cells into each other.
+func TestSidecarArrayMaxSizeBoundsEachLayer(t *testing.T) {
+	root := newProject(t)
+	sheet := image.NewNRGBA(image.Rect(0, 0, 16, 8))
+	for y := range 8 {
+		for x := range 16 {
+			sheet.SetNRGBA(x, y, color.NRGBA{R: uint8(x / 4 * 60), G: uint8(y / 4 * 200), B: 7, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, sheet); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "art/albedo.png"), buf.Bytes())
+	writeFile(t, filepath.Join(root, "art/albedo.png.import.yaml"), []byte("version: 1\nimage:\n  format: rgba8\n  mipmaps: false\n  srgb: false\n  maxSize: 2\n  array: {columns: 4, rows: 2}\n"))
+	build(t, root, assetbuild.Builder{})
+
+	data, err := os.ReadFile(filepath.Join(root, "assets/albedo.ktx2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tex, err := ktx2.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tex.Layers != 8 || tex.Width != 2 || tex.Height != 2 {
+		t.Fatalf("texture: %d layers of %dx%d; want 8 layers of 2x2", tex.Layers, tex.Width, tex.Height)
+	}
+	for layer := range 8 {
+		img, err := tex.DecodeLayerRGBA(0, layer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := sheet.NRGBAAt(layer%4*4, layer/4*4)
+		for _, p := range []image.Point{{0, 0}, {1, 1}} {
+			if got := img.NRGBAAt(p.X, p.Y); got != want {
+				t.Errorf("layer %d pixel %v = %v, want its cell's %v", layer, p, got, want)
+			}
+		}
+	}
+}
+
 func TestSidecarSlicesASpriteSheet(t *testing.T) {
 	root := newProject(t)
 	// A 34x18 sheet with a margin of 1 and spacing of 0 holds two rows of two 16x8 cells; count takes three of them.
