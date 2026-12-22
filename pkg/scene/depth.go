@@ -33,20 +33,26 @@ const (
 	entryFilteredBatch
 	entrySprite
 	entryDrawable
+	entryCanvasGroup
+	entryCachedGroup
+	entryBackBufferCopy
 )
 
 type drawEntry struct {
-	kind       drawEntryKind
-	itemZ      int
-	subZ       int
-	key        float32
-	tilemap    *tilemap.Tilemap
-	tileLayer  *tilemap.TileLayer
-	imageLayer *tilemap.ImageLayer
-	tileIdx    int
-	batch      *sprite.Batch
-	sprite     *sprite.Sprite
-	drawable   *Drawable
+	kind        drawEntryKind
+	itemZ       int
+	subZ        int
+	key         float32
+	tilemap     *tilemap.Tilemap
+	tileLayer   *tilemap.TileLayer
+	imageLayer  *tilemap.ImageLayer
+	tileIdx     int
+	batch       *sprite.Batch
+	sprite      *sprite.Sprite
+	drawable    *Drawable
+	canvasGroup *CanvasGroup
+	cachedGroup *CachedGroup
+	backBuffer  *BackBufferCopy
 }
 
 type drawSortKey struct {
@@ -376,6 +382,15 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 				if it.Drawable != nil {
 					dst = append(dst, drawEntry{kind: entryDrawable, drawable: it.Drawable})
 				}
+				if it.CanvasGroup != nil {
+					dst = append(dst, drawEntry{kind: entryCanvasGroup, canvasGroup: it.CanvasGroup})
+				}
+				if it.CachedGroup != nil {
+					dst = append(dst, drawEntry{kind: entryCachedGroup, cachedGroup: it.CachedGroup})
+				}
+				if it.BackBufferCopy != nil {
+					dst = append(dst, drawEntry{kind: entryBackBufferCopy, backBuffer: it.BackBufferCopy})
+				}
 			}
 			clear(items)
 			l.itemScratch = items[:0]
@@ -526,6 +541,45 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 					drawable: it.Drawable,
 				})
 			}
+			if it.CanvasGroup != nil {
+				key := it.CanvasGroup.Y
+				if l.SortKey != nil {
+					key = l.SortKey(it)
+				}
+				dst = append(dst, drawEntry{
+					kind:        entryCanvasGroup,
+					itemZ:       iz,
+					subZ:        0,
+					key:         key,
+					canvasGroup: it.CanvasGroup,
+				})
+			}
+			if it.CachedGroup != nil {
+				key := it.CachedGroup.Y
+				if l.SortKey != nil {
+					key = l.SortKey(it)
+				}
+				dst = append(dst, drawEntry{
+					kind:        entryCachedGroup,
+					itemZ:       iz,
+					subZ:        0,
+					key:         key,
+					cachedGroup: it.CachedGroup,
+				})
+			}
+			if it.BackBufferCopy != nil {
+				key := it.BackBufferCopy.Y
+				if l.SortKey != nil {
+					key = l.SortKey(it)
+				}
+				dst = append(dst, drawEntry{
+					kind:       entryBackBufferCopy,
+					itemZ:      iz,
+					subZ:       0,
+					key:        key,
+					backBuffer: it.BackBufferCopy,
+				})
+			}
 		}
 		return l.sortDrawEntriesY(dst)
 
@@ -590,6 +644,15 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 			if it.Drawable != nil {
 				dst = append(dst, drawEntry{kind: entryDrawable, drawable: it.Drawable})
 			}
+			if it.CanvasGroup != nil {
+				dst = append(dst, drawEntry{kind: entryCanvasGroup, canvasGroup: it.CanvasGroup})
+			}
+			if it.CachedGroup != nil {
+				dst = append(dst, drawEntry{kind: entryCachedGroup, cachedGroup: it.CachedGroup})
+			}
+			if it.BackBufferCopy != nil {
+				dst = append(dst, drawEntry{kind: entryBackBufferCopy, backBuffer: it.BackBufferCopy})
+			}
 		}
 		if usedScratch {
 			clear(items)
@@ -623,6 +686,15 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 			}
 			if it.Drawable != nil {
 				dst = append(dst, drawEntry{kind: entryDrawable, drawable: it.Drawable})
+			}
+			if it.CanvasGroup != nil {
+				dst = append(dst, drawEntry{kind: entryCanvasGroup, canvasGroup: it.CanvasGroup})
+			}
+			if it.CachedGroup != nil {
+				dst = append(dst, drawEntry{kind: entryCachedGroup, cachedGroup: it.CachedGroup})
+			}
+			if it.BackBufferCopy != nil {
+				dst = append(dst, drawEntry{kind: entryBackBufferCopy, backBuffer: it.BackBufferCopy})
 			}
 		}
 		if usedScratch {
@@ -746,7 +818,7 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 				l.drawFilteredBatchSorted(e.batch, d, stats, mod)
 			}
 		case entryDrawable:
-			if e.drawable.Visible && e.drawable.Draw != nil {
+			if e.drawable != nil && e.drawable.Visible && e.drawable.Draw != nil {
 				if probed := l.lookupProbedDrawable(e.drawable); probed != nil {
 					drawDrawableModulated(d, func(dst *core.Drawing) {
 						replayDrawing(dst, probed)
@@ -755,6 +827,16 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 					drawDrawableModulated(d, e.drawable.Draw, mod)
 				}
 			}
+		case entryCanvasGroup:
+			if e.canvasGroup != nil && e.canvasGroup.Visible {
+				e.canvasGroup.renderWithModulate(d, stats, mod)
+			}
+		case entryCachedGroup:
+			if e.cachedGroup != nil && e.cachedGroup.Visible {
+				e.cachedGroup.renderWithModulate(d, stats, mod)
+			}
+		case entryBackBufferCopy:
+			// Handled at the Scene.Draw segmentation level.
 		}
 	}
 	if len(l.scratchSprites) > 0 {

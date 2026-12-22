@@ -293,7 +293,16 @@ func (dr layerDrawable) owner() *BuiltObject {
 	if dr.tiling != nil {
 		return dr.tiling
 	}
-	return dr.nineSlice
+	if dr.nineSlice != nil {
+		return dr.nineSlice
+	}
+	if dr.canvasGroup != nil {
+		return dr.canvasGroup
+	}
+	if dr.backBuffer != nil {
+		return dr.backBuffer
+	}
+	return dr.customDraw
 }
 
 // dataLayerBlueprint records a scene object managed by BuiltScene's standalone

@@ -274,6 +274,10 @@ type LayerOverride struct {
 	RepeatWidth *float32 `yaml:"repeatWidth,omitempty" schema:"minimum=0"`
 	// RepeatHeight replaces the vertical repeat period in layer points when set. Version 3.
 	RepeatHeight *float32 `yaml:"repeatHeight,omitempty" schema:"minimum=0"`
+	// Isolate replaces whether the layer isolates its items into a per-frame offscreen canvas before applying Tint and Opacity.
+	Isolate *bool `yaml:"isolate,omitempty"`
+	// CacheAsTexture replaces whether the layer bakes its content into a retained offscreen texture across frames.
+	CacheAsTexture *bool `yaml:"cacheAsTexture,omitempty"`
 	// Tilemap replaces the layer's tilemap when set.
 	Tilemap *TilemapDoc `yaml:"tilemap,omitempty"`
 }
@@ -507,6 +511,10 @@ type LayerDoc struct {
 	RepeatWidth float32 `yaml:"repeatWidth,omitempty" schema:"minimum=0"`
 	// RepeatHeight is the vertical repeat period in layer points when RepeatY is true; 0 uses the layer's tilemap pixel height or the scene's virtualHeight. Must be non-negative. Version 3.
 	RepeatHeight float32 `yaml:"repeatHeight,omitempty" schema:"minimum=0"`
+	// Isolate composites the layer's content at full internal opacity into a bounded per-frame offscreen canvas before applying Tint and Opacity once, preventing double-blended overlaps between overlapping objects.
+	Isolate bool `yaml:"isolate,omitempty"`
+	// CacheAsTexture bakes the layer's content once into a retained offscreen texture across frames until BuiltLayer.InvalidateCache or BuiltScene.InvalidateCaches is called.
+	CacheAsTexture bool `yaml:"cacheAsTexture,omitempty"`
 	// Tilemap optionally attaches a tilemap (by Ref, external Source, or inline grid) drawn beneath Objects.
 	Tilemap *TilemapDoc `yaml:"tilemap,omitempty"`
 	// Objects are the placed objects in this layer.
@@ -1411,6 +1419,10 @@ type ObjectDoc struct {
 	Tint string `yaml:"tint,omitempty"`
 	// LightMask is an optional 32-bit 2D light mask bitmask matched against Light.ItemMask; nil inherits the containing layer's LightMask and 0 marks an unlit object, drawn right after its layer's light pass. Version 4.
 	LightMask *uint32 `yaml:"lightMask,omitempty"`
+	// CanvasGroup optionally isolates this object and its entire descendant subtree into a bounded offscreen canvas (or retained CacheAsTexture surface) before compositing once with Alpha, Tint, and Blend.
+	CanvasGroup *CanvasGroupDoc `yaml:"canvasGroup,omitempty"`
+	// BackBufferCopy optionally snapshots everything drawn before this object in the current frame into a reusable offscreen canvas, blits it seamlessly back, and exposes it to subsequent shader hooks in the same frame.
+	BackBufferCopy *BackBufferCopyDoc `yaml:"backBufferCopy,omitempty"`
 
 	// Z orders objects within the layer, children included; lower Z draws first, and ties keep document order with each parent before its children.
 	Z int `yaml:"z,omitempty"`
@@ -1572,6 +1584,10 @@ type ObjectOverride struct {
 	Tint *string `yaml:"tint,omitempty"`
 	// LightMask replaces the object's 32-bit 2D light mask; 0 marks an unlit object. Version 4.
 	LightMask *uint32 `yaml:"lightMask,omitempty"`
+	// CanvasGroup replaces the object's offscreen subtree compositing settings.
+	CanvasGroup *CanvasGroupDoc `yaml:"canvasGroup,omitempty"`
+	// BackBufferCopy replaces the object's mid-frame back-buffer copy settings.
+	BackBufferCopy *BackBufferCopyDoc `yaml:"backBufferCopy,omitempty"`
 
 	// Z replaces the object's draw order within its layer.
 	Z *int `yaml:"z,omitempty"`
@@ -2439,6 +2455,8 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.Tint != "" ||
 		len(o.MorphWeights) > 0 ||
 		o.LightMask != nil ||
+		o.CanvasGroup != nil ||
+		o.BackBufferCopy != nil ||
 		o.AlwaysLoaded ||
 		o.Grid != "" ||
 		len(o.DataLayers) > 0 ||
@@ -2955,6 +2973,16 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	if o.Sprite != nil {
 		if o.Sprite.Atlas == "" || o.Sprite.Frame == "" {
 			return fieldErr(at(path, "sprite"), "sceneformat: %s sprite requires both atlas and frame", where)
+		}
+	}
+	if o.CanvasGroup != nil {
+		if err := validateCanvasGroupDoc(at(path, "canvasGroup"), where, o.CanvasGroup); err != nil {
+			return err
+		}
+	}
+	if o.BackBufferCopy != nil {
+		if err := validateBackBufferCopyDoc(at(path, "backBufferCopy"), where, o.BackBufferCopy); err != nil {
+			return err
 		}
 	}
 	if o.Material != "" && !validFilePath(o.Material) {

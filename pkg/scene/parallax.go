@@ -137,8 +137,18 @@ func (l *Layer) drawWithParallax(d *core.Drawing, cam *tilemap.Camera, stats *sp
 		tinted:  tinted,
 		active:  tinted || alpha < 1,
 	}
-	if restoreTM := l.pushTilemapModulate(mod); restoreTM != nil {
-		defer restoreTM()
+	l.drawWithParallaxMod(d, cam, stats, mod)
+}
+
+func (l *Layer) drawWithParallaxMod(d *core.Drawing, cam *tilemap.Camera, stats *sprite.DrawCounter, mod layerModulate) {
+	scale := l.EffectiveScale()
+	if !isFinite32(scale) || scale == 0 || !isFinite32(l.Rotation) {
+		return
+	}
+	if !l.CacheAsTexture {
+		if restoreTM := l.pushTilemapModulate(mod); restoreTM != nil {
+			defer restoreTM()
+		}
 	}
 
 	if l.Space == SpaceWorld && cam != nil {
@@ -155,10 +165,14 @@ func (l *Layer) drawWithParallax(d *core.Drawing, cam *tilemap.Camera, stats *sp
 		cc := l.contentCamera(pcam, scale)
 		minCol, maxCol, minRow, maxRow, rx, ry := l.repeatRanges(cc.VisibleBounds())
 		if !rx && !ry {
-			l.entries = l.buildDrawEntries(l.entries, &cc, true)
-			l.drawEntries(d, l.entries, &cc, stats, mod)
-			clear(l.entries)
-			clear(l.ysortTiles)
+			if l.CacheAsTexture {
+				l.drawCachedContent(d, stats, mod)
+			} else {
+				l.entries = l.buildDrawEntries(l.entries, &cc, true)
+				l.drawEntries(d, l.entries, &cc, stats, mod)
+				clear(l.entries)
+				clear(l.ysortTiles)
+			}
 		} else {
 			for row := minRow; row <= maxRow; row++ {
 				var ty float32
@@ -177,10 +191,14 @@ func (l *Layer) drawWithParallax(d *core.Drawing, cam *tilemap.Camera, stats *sp
 						d.Save()
 						d.Translate(tx, ty)
 					}
-					l.entries = l.buildDrawEntries(l.entries, &tileCam, true)
-					l.drawEntries(d, l.entries, &tileCam, stats, mod)
-					clear(l.entries)
-					clear(l.ysortTiles)
+					if l.CacheAsTexture {
+						l.drawCachedContent(d, stats, mod)
+					} else {
+						l.entries = l.buildDrawEntries(l.entries, &tileCam, true)
+						l.drawEntries(d, l.entries, &tileCam, stats, mod)
+						clear(l.entries)
+						clear(l.ysortTiles)
+					}
 					if tx != 0 || ty != 0 {
 						d.Restore()
 					}
@@ -205,10 +223,14 @@ func (l *Layer) drawWithParallax(d *core.Drawing, cam *tilemap.Camera, stats *sp
 			d.Scale(scale, scale)
 		}
 	}
-	l.entries = l.buildDrawEntries(l.entries, nil, true)
-	l.drawEntries(d, l.entries, nil, stats, mod)
-	clear(l.entries)
-	clear(l.ysortTiles)
+	if l.CacheAsTexture {
+		l.drawCachedContent(d, stats, mod)
+	} else {
+		l.entries = l.buildDrawEntries(l.entries, nil, true)
+		l.drawEntries(d, l.entries, nil, stats, mod)
+		clear(l.entries)
+		clear(l.ysortTiles)
+	}
 	if hasXform {
 		d.Restore()
 	}

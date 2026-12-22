@@ -403,6 +403,22 @@ func (s *Scene) walkLayerEntries(l *Layer, entries []drawEntry, viewP, localP co
 					}
 				}
 			}
+		case entryCanvasGroup:
+			if e.canvasGroup != nil && e.canvasGroup.Visible && len(e.canvasGroup.Items) > 0 {
+				sub := Layer{Items: e.canvasGroup.Items}
+				subEntries := sub.buildDrawEntries(nil, nil, false)
+				if !s.walkLayerEntries(l, subEntries, viewP, localP, yield) {
+					return false
+				}
+			}
+		case entryCachedGroup:
+			if e.cachedGroup != nil && e.cachedGroup.Visible && len(e.cachedGroup.Items) > 0 {
+				sub := Layer{Items: e.cachedGroup.Items}
+				subEntries := sub.buildDrawEntries(nil, nil, false)
+				if !s.walkLayerEntries(l, subEntries, viewP, localP, yield) {
+					return false
+				}
+			}
 		}
 	}
 	return true

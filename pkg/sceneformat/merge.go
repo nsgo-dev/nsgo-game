@@ -1459,6 +1459,8 @@ func (m *sceneMerger) mergeLayerOverrides(base, ours, theirs map[string]LayerOve
 				RepeatY:          mergePtr(m, &st, ctx, "repeatY", b.RepeatY, o.RepeatY, t.RepeatY),
 				RepeatWidth:      mergePtr(m, &st, ctx, "repeatWidth", b.RepeatWidth, o.RepeatWidth, t.RepeatWidth),
 				RepeatHeight:     mergePtr(m, &st, ctx, "repeatHeight", b.RepeatHeight, o.RepeatHeight, t.RepeatHeight),
+				Isolate:          mergePtr(m, &st, ctx, "isolate", b.Isolate, o.Isolate, t.Isolate),
+				CacheAsTexture:   mergePtr(m, &st, ctx, "cacheAsTexture", b.CacheAsTexture, o.CacheAsTexture, t.CacheAsTexture),
 				Tilemap:          m.mergeTilemap(&st, ctx, "tilemap", b.Tilemap, o.Tilemap, t.Tilemap),
 			}
 			if side := st.side(); side != "" {
@@ -1634,6 +1636,8 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		VisibilityLayers: mergeStringSlicePtr(m, st, ctx, fn("visibilityLayers"), b.VisibilityLayers, o.VisibilityLayers, t.VisibilityLayers),
 		Tint:             mergePtr(m, st, ctx, fn("tint"), b.Tint, o.Tint, t.Tint),
 		LightMask:        mergePtr(m, st, ctx, fn("lightMask"), b.LightMask, o.LightMask, t.LightMask),
+		CanvasGroup:      m.mergeCanvasGroup(st, ctx, fn("canvasGroup"), b.CanvasGroup, o.CanvasGroup, t.CanvasGroup),
+		BackBufferCopy:   m.mergeBackBufferCopy(st, ctx, fn("backBufferCopy"), b.BackBufferCopy, o.BackBufferCopy, t.BackBufferCopy),
 		Z:                mergePtr(m, st, ctx, fn("z"), b.Z, o.Z, t.Z),
 		Sprite:           m.mergeSprite(st, ctx, fn("sprite"), b.Sprite, o.Sprite, t.Sprite),
 		Material:         mergePtr(m, st, ctx, fn("material"), b.Material, o.Material, t.Material),
@@ -2030,6 +2034,91 @@ func (m *sceneMerger) mergeVisibilityRange(st *sideTracker, ctx conflictCtx, pre
 		BeginMargin: mergeScalar(m, st, ctx, prefix+".beginMargin", b.BeginMargin, ours.BeginMargin, theirs.BeginMargin),
 		EndMargin:   mergeScalar(m, st, ctx, prefix+".endMargin", b.EndMargin, ours.EndMargin, theirs.EndMargin),
 		Fade:        mergeScalar(m, st, ctx, prefix+".fade", b.Fade, ours.Fade, theirs.Fade),
+	}
+}
+
+func (m *sceneMerger) mergeCanvasGroup(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *CanvasGroupDoc) *CanvasGroupDoc {
+	if canvasGroupEqual(ours, theirs) {
+		if !canvasGroupEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if canvasGroupEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if canvasGroupEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if ours == nil || theirs == nil {
+		st.mark(true, true)
+		m.addConflict(MergeConflict{
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: "canvasGroup added/removed on one side and edited on the other",
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &CanvasGroupDoc{}
+	}
+	return &CanvasGroupDoc{
+		Alpha:          mergePtr(m, st, ctx, prefix+".alpha", b.Alpha, ours.Alpha, theirs.Alpha),
+		Tint:           mergeScalar(m, st, ctx, prefix+".tint", b.Tint, ours.Tint, theirs.Tint),
+		Blend:          mergeScalar(m, st, ctx, prefix+".blend", b.Blend, ours.Blend, theirs.Blend),
+		Bounds:         mergePtr(m, st, ctx, prefix+".bounds", b.Bounds, ours.Bounds, theirs.Bounds),
+		Padding:        mergeScalar(m, st, ctx, prefix+".padding", b.Padding, ours.Padding, theirs.Padding),
+		Scale:          mergePtr(m, st, ctx, prefix+".scale", b.Scale, ours.Scale, theirs.Scale),
+		CacheAsTexture: mergeScalar(m, st, ctx, prefix+".cacheAsTexture", b.CacheAsTexture, ours.CacheAsTexture, theirs.CacheAsTexture),
+	}
+}
+
+func (m *sceneMerger) mergeBackBufferCopy(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *BackBufferCopyDoc) *BackBufferCopyDoc {
+	if backBufferCopyEqual(ours, theirs) {
+		if !backBufferCopyEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if backBufferCopyEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if backBufferCopyEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if ours == nil || theirs == nil {
+		st.mark(true, true)
+		m.addConflict(MergeConflict{
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: "backBufferCopy added/removed on one side and edited on the other",
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &BackBufferCopyDoc{}
+	}
+	return &BackBufferCopyDoc{
+		Mode:    mergeScalar(m, st, ctx, prefix+".mode", b.Mode, ours.Mode, theirs.Mode),
+		Rect:    mergePtr(m, st, ctx, prefix+".rect", b.Rect, ours.Rect, theirs.Rect),
+		Padding: mergeScalar(m, st, ctx, prefix+".padding", b.Padding, ours.Padding, theirs.Padding),
+		Scale:   mergePtr(m, st, ctx, prefix+".scale", b.Scale, ours.Scale, theirs.Scale),
 	}
 }
 
@@ -3030,6 +3119,8 @@ func (m *sceneMerger) mergeLayerMetaFields(st *sideTracker, ctx conflictCtx, b, 
 		RepeatY:          mergeScalar(m, st, ctx, "repeatY", b.RepeatY, o.RepeatY, t.RepeatY),
 		RepeatWidth:      mergeScalar(m, st, ctx, "repeatWidth", b.RepeatWidth, o.RepeatWidth, t.RepeatWidth),
 		RepeatHeight:     mergeScalar(m, st, ctx, "repeatHeight", b.RepeatHeight, o.RepeatHeight, t.RepeatHeight),
+		Isolate:          mergeScalar(m, st, ctx, "isolate", b.Isolate, o.Isolate, t.Isolate),
+		CacheAsTexture:   mergeScalar(m, st, ctx, "cacheAsTexture", b.CacheAsTexture, o.CacheAsTexture, t.CacheAsTexture),
 		Tilemap:          m.mergeTilemap(st, ctx, "tilemap", b.Tilemap, o.Tilemap, t.Tilemap),
 	}
 }
@@ -3079,6 +3170,8 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		VisibilityLayers: mergeStringSlice(m, st, ctx, "visibilityLayers", b.VisibilityLayers, o.VisibilityLayers, t.VisibilityLayers),
 		Tint:             mergeScalar(m, st, ctx, "tint", b.Tint, o.Tint, t.Tint),
 		LightMask:        mergePtr(m, st, ctx, "lightMask", b.LightMask, o.LightMask, t.LightMask),
+		CanvasGroup:      m.mergeCanvasGroup(st, ctx, "canvasGroup", b.CanvasGroup, o.CanvasGroup, t.CanvasGroup),
+		BackBufferCopy:   m.mergeBackBufferCopy(st, ctx, "backBufferCopy", b.BackBufferCopy, o.BackBufferCopy, t.BackBufferCopy),
 		Z:                mergeScalar(m, st, ctx, "z", b.Z, o.Z, t.Z),
 		Sprite:           m.mergeSprite(st, ctx, "sprite", b.Sprite, o.Sprite, t.Sprite),
 		Material:         mergeScalar(m, st, ctx, "material", b.Material, o.Material, t.Material),
@@ -3650,6 +3743,29 @@ func visibilityRangeEqual(a, b *VisibilityRangeDoc) bool {
 	return *a == *b
 }
 
+func canvasGroupEqual(a, b *CanvasGroupDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return ptrEqual(a.Alpha, b.Alpha) &&
+		a.Tint == b.Tint &&
+		a.Blend == b.Blend &&
+		ptrEqual(a.Bounds, b.Bounds) &&
+		a.Padding == b.Padding &&
+		ptrEqual(a.Scale, b.Scale) &&
+		a.CacheAsTexture == b.CacheAsTexture
+}
+
+func backBufferCopyEqual(a, b *BackBufferCopyDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Mode == b.Mode &&
+		ptrEqual(a.Rect, b.Rect) &&
+		a.Padding == b.Padding &&
+		ptrEqual(a.Scale, b.Scale)
+}
+
 func camera3DEqual(a, b *Camera3DDoc) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -3812,6 +3928,7 @@ func layerMetaEqual(a, b *LayerDoc) bool {
 		ptrEqual(a.LightMask, b.LightMask) &&
 		a.RepeatX == b.RepeatX && a.RepeatY == b.RepeatY &&
 		a.RepeatWidth == b.RepeatWidth && a.RepeatHeight == b.RepeatHeight &&
+		a.Isolate == b.Isolate && a.CacheAsTexture == b.CacheAsTexture &&
 		tilemapEqual(a.Tilemap, b.Tilemap)
 }
 
@@ -3826,6 +3943,7 @@ func layerOverrideEqual(a, b LayerOverride) bool {
 		ptrEqual(a.LightMask, b.LightMask) &&
 		ptrEqual(a.RepeatX, b.RepeatX) && ptrEqual(a.RepeatY, b.RepeatY) &&
 		ptrEqual(a.RepeatWidth, b.RepeatWidth) && ptrEqual(a.RepeatHeight, b.RepeatHeight) &&
+		ptrEqual(a.Isolate, b.Isolate) && ptrEqual(a.CacheAsTexture, b.CacheAsTexture) &&
 		tilemapEqual(a.Tilemap, b.Tilemap)
 }
 
@@ -3873,6 +3991,8 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		stringSlicePtrEqual(a.VisibilityLayers, b.VisibilityLayers) &&
 		ptrEqual(a.Tint, b.Tint) &&
 		ptrEqual(a.LightMask, b.LightMask) &&
+		canvasGroupEqual(a.CanvasGroup, b.CanvasGroup) &&
+		backBufferCopyEqual(a.BackBufferCopy, b.BackBufferCopy) &&
 
 		ptrEqual(a.Z, b.Z) &&
 		spriteEqual(a.Sprite, b.Sprite) &&
@@ -3954,6 +4074,8 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		slices.Equal(a.VisibilityLayers, b.VisibilityLayers) &&
 		a.Tint == b.Tint &&
 		ptrEqual(a.LightMask, b.LightMask) &&
+		canvasGroupEqual(a.CanvasGroup, b.CanvasGroup) &&
+		backBufferCopyEqual(a.BackBufferCopy, b.BackBufferCopy) &&
 
 		a.Z == b.Z &&
 		spriteEqual(a.Sprite, b.Sprite) &&
@@ -4073,6 +4195,8 @@ func cloneLayerMeta(l *LayerDoc) *LayerDoc {
 		RepeatY:          l.RepeatY,
 		RepeatWidth:      l.RepeatWidth,
 		RepeatHeight:     l.RepeatHeight,
+		Isolate:          l.Isolate,
+		CacheAsTexture:   l.CacheAsTexture,
 		Tilemap:          cloneTilemap(l.Tilemap),
 	}
 }
@@ -4096,6 +4220,8 @@ func cloneLayerOverride(o LayerOverride) LayerOverride {
 		RepeatY:          clonePtr(o.RepeatY),
 		RepeatWidth:      clonePtr(o.RepeatWidth),
 		RepeatHeight:     clonePtr(o.RepeatHeight),
+		Isolate:          clonePtr(o.Isolate),
+		CacheAsTexture:   clonePtr(o.CacheAsTexture),
 		Tilemap:          cloneTilemap(o.Tilemap),
 	}
 }
@@ -4143,6 +4269,8 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		VisibilityLayers: cloneStringSlicePtr(o.VisibilityLayers),
 		Tint:             clonePtr(o.Tint),
 		LightMask:        clonePtr(o.LightMask),
+		CanvasGroup:      o.CanvasGroup.Clone(),
+		BackBufferCopy:   o.BackBufferCopy.Clone(),
 		Z:                clonePtr(o.Z),
 		Sprite:           cloneSprite(o.Sprite),
 		Material:         clonePtr(o.Material),
@@ -4237,6 +4365,8 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.MorphWeights = maps.Clone(o.MorphWeights)
 	cp.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	cp.LightMask = clonePtr(o.LightMask)
+	cp.CanvasGroup = o.CanvasGroup.Clone()
+	cp.BackBufferCopy = o.BackBufferCopy.Clone()
 	cp.Subdivide = clonePtr(o.Subdivide)
 	cp.Sprite = cloneSprite(o.Sprite)
 	cp.Occluder = cloneOccluder(o.Occluder)

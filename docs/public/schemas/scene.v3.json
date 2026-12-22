@@ -243,6 +243,43 @@
       },
       "additionalProperties": false
     },
+    "BackBufferCopyDoc": {
+      "description": "BackBufferCopyDoc configures a mid-frame back-buffer snapshot at an object's Z position. Everything drawn before this object in the current frame is captured into a reusable offscreen canvas, blitted back seamlessly, and exposed via BuiltObject.BackBufferImage() and BuiltScene.BackBufferImage(objectID) to subsequent shader hooks in the same frame.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Mode selects what region to capture: \"viewport\" (default when empty), \"rect\", or \"disabled\".",
+          "type": "string",
+          "enum": [
+            "disabled",
+            "rect",
+            "viewport"
+          ]
+        },
+        "rect": {
+          "description": "Rect is the capture rectangle in canvas/view coordinates when Mode is \"rect\".",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BoundsDoc"
+            }
+          ]
+        },
+        "padding": {
+          "description": "Padding expands capture bounds on all four sides in points, in [0, 256].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 256
+        },
+        "scale": {
+          "description": "Scale sets the backing pixel scale (pixels per point) in (0, 4]; nil defaults to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 4
+        }
+      },
+      "additionalProperties": false
+    },
     "BoundComponent": {
       "description": "Keeps the object clamped inside the scene bounds by its edge box or origin.",
       "type": "object",
@@ -812,6 +849,62 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709552000
+        }
+      },
+      "additionalProperties": false
+    },
+    "CanvasGroupDoc": {
+      "description": "CanvasGroupDoc configures isolated offscreen subtree compositing on an ObjectDoc (and optional retained CacheAsTexture baking). The object and all of its descendants render at full internal opacity into a bounded offscreen surface before compositing once with Alpha, Tint, and Blend.",
+      "type": "object",
+      "properties": {
+        "alpha": {
+          "description": "Alpha is the composited group's opacity in [0, 1]; nil defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "tint": {
+          "description": "Tint is an optional hex color (\"#rrggbb\" or \"#rrggbbaa\") multiplying the composited group.",
+          "type": "string"
+        },
+        "blend": {
+          "description": "Blend selects how the composited group mixes with pixels beneath it: \"sourceOver\" (default), \"lighter\", \"multiply\", \"screen\", \"overlay\", \"darken\", \"lighten\", or \"copy\".",
+          "type": "string",
+          "enum": [
+            "sourceOver",
+            "lighter",
+            "multiply",
+            "screen",
+            "overlay",
+            "darken",
+            "lighten",
+            "copy"
+          ]
+        },
+        "bounds": {
+          "description": "Bounds optionally fixes the capture rectangle in layer coordinates; nil auto-computes from the subtree's bounds.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BoundsDoc"
+            }
+          ]
+        },
+        "padding": {
+          "description": "Padding expands capture bounds on all four sides in points, in [0, 256].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 256
+        },
+        "scale": {
+          "description": "Scale sets the backing pixel scale (pixels per point) in (0, 4]; nil defaults to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 4
+        },
+        "cacheAsTexture": {
+          "description": "CacheAsTexture retains the rendered subtree in a cached offscreen texture across frames until BuiltObject.InvalidateCache or BuiltScene.InvalidateCaches is called.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -2088,6 +2181,14 @@
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
+        "isolate": {
+          "description": "Isolate composites the layer's content at full internal opacity into a bounded per-frame offscreen canvas before applying Tint and Opacity once, preventing double-blended overlaps between overlapping objects.",
+          "type": "boolean"
+        },
+        "cacheAsTexture": {
+          "description": "CacheAsTexture bakes the layer's content once into a retained offscreen texture across frames until BuiltLayer.InvalidateCache or BuiltScene.InvalidateCaches is called.",
+          "type": "boolean"
+        },
         "tilemap": {
           "description": "Tilemap optionally attaches a tilemap (by Ref, external Source, or inline grid) drawn beneath Objects.",
           "allOf": [
@@ -2209,6 +2310,14 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "isolate": {
+          "description": "Isolate replaces whether the layer isolates its items into a per-frame offscreen canvas before applying Tint and Opacity.",
+          "type": "boolean"
+        },
+        "cacheAsTexture": {
+          "description": "CacheAsTexture replaces whether the layer bakes its content into a retained offscreen texture across frames.",
+          "type": "boolean"
         },
         "tilemap": {
           "description": "Tilemap replaces the layer's tilemap when set.",
@@ -3484,6 +3593,22 @@
           "minimum": 0,
           "maximum": 4294967295
         },
+        "canvasGroup": {
+          "description": "CanvasGroup optionally isolates this object and its entire descendant subtree into a bounded offscreen canvas (or retained CacheAsTexture surface) before compositing once with Alpha, Tint, and Blend.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CanvasGroupDoc"
+            }
+          ]
+        },
+        "backBufferCopy": {
+          "description": "BackBufferCopy optionally snapshots everything drawn before this object in the current frame into a reusable offscreen canvas, blits it seamlessly back, and exposes it to subsequent shader hooks in the same frame.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BackBufferCopyDoc"
+            }
+          ]
+        },
         "z": {
           "description": "Z orders objects within the layer, children included; lower Z draws first, and ties keep document order with each parent before its children.",
           "type": "integer",
@@ -4224,6 +4349,22 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295
+        },
+        "canvasGroup": {
+          "description": "CanvasGroup replaces the object's offscreen subtree compositing settings.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CanvasGroupDoc"
+            }
+          ]
+        },
+        "backBufferCopy": {
+          "description": "BackBufferCopy replaces the object's mid-frame back-buffer copy settings.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BackBufferCopyDoc"
+            }
+          ]
         },
         "z": {
           "description": "Z replaces the object's draw order within its layer.",

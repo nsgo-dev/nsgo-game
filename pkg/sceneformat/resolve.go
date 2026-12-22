@@ -304,7 +304,7 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 			out.Layers = append(out.Layers, *l)
 			continue
 		}
-		if l.Space != "" || l.Order != 0 || l.Visible != nil || l.Tint != "" || l.Opacity != nil || l.ParallaxX != nil || l.ParallaxY != nil || l.AutoscrollX != 0 || l.AutoscrollY != 0 || l.Scale != nil || l.Rotation != 0 || len(l.VisibilityLayers) > 0 || l.LightMask != nil || l.RepeatX || l.RepeatY || l.RepeatWidth != 0 || l.RepeatHeight != 0 || l.Tilemap != nil {
+		if l.Space != "" || l.Order != 0 || l.Visible != nil || l.Tint != "" || l.Opacity != nil || l.ParallaxX != nil || l.ParallaxY != nil || l.AutoscrollX != 0 || l.AutoscrollY != 0 || l.Scale != nil || l.Rotation != 0 || len(l.VisibilityLayers) > 0 || l.LightMask != nil || l.RepeatX || l.RepeatY || l.RepeatWidth != 0 || l.RepeatHeight != 0 || l.Isolate || l.CacheAsTexture || l.Tilemap != nil {
 			return nil, fmt.Errorf("sceneformat: layer %q extends the layer of base scene %q and may only add objects; change the layer under layerOverrides", l.Name, doc.Inherits)
 		}
 		out.Layers[li].Objects = append(out.Layers[li].Objects, l.Objects...)
@@ -712,6 +712,12 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	}
 	setValue(&o.Tint, ov.Tint)
 	setPointer(&o.LightMask, ov.LightMask)
+	if ov.CanvasGroup != nil {
+		o.CanvasGroup = ov.CanvasGroup.Clone()
+	}
+	if ov.BackBufferCopy != nil {
+		o.BackBufferCopy = ov.BackBufferCopy.Clone()
+	}
 
 	setValue(&o.Z, ov.Z)
 	setPointer(&o.Sprite, ov.Sprite)
@@ -840,6 +846,8 @@ func (lo *LayerOverride) applyTo(l *LayerDoc) {
 	setValue(&l.RepeatY, lo.RepeatY)
 	setValue(&l.RepeatWidth, lo.RepeatWidth)
 	setValue(&l.RepeatHeight, lo.RepeatHeight)
+	setValue(&l.Isolate, lo.Isolate)
+	setValue(&l.CacheAsTexture, lo.CacheAsTexture)
 	if lo.Tilemap != nil {
 		l.Tilemap = cloneTilemap(lo.Tilemap)
 	}
@@ -933,6 +941,8 @@ func (doc *SceneDoc) Clone() *SceneDoc {
 			c.RepeatY = clonePtr(lo.RepeatY)
 			c.RepeatWidth = clonePtr(lo.RepeatWidth)
 			c.RepeatHeight = clonePtr(lo.RepeatHeight)
+			c.Isolate = clonePtr(lo.Isolate)
+			c.CacheAsTexture = clonePtr(lo.CacheAsTexture)
 			c.Tilemap = cloneTilemap(lo.Tilemap)
 			out.LayerOverrides[k] = c
 		}
@@ -984,6 +994,8 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.MorphWeights = maps.Clone(o.MorphWeights)
 	out.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	out.LightMask = clonePtr(o.LightMask)
+	out.CanvasGroup = o.CanvasGroup.Clone()
+	out.BackBufferCopy = o.BackBufferCopy.Clone()
 	out.Subdivide = clonePtr(o.Subdivide)
 	out.Sprite = clonePtr(o.Sprite)
 	out.Occluder = cloneOccluder(o.Occluder)
@@ -1068,6 +1080,8 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.VisibilityLayers = cloneStringSlicePtr(ov.VisibilityLayers)
 		c.Tint = clonePtr(ov.Tint)
 		c.LightMask = clonePtr(ov.LightMask)
+		c.CanvasGroup = ov.CanvasGroup.Clone()
+		c.BackBufferCopy = ov.BackBufferCopy.Clone()
 
 		c.Z = clonePtr(ov.Z)
 		c.Sprite = clonePtr(ov.Sprite)
@@ -1126,6 +1140,8 @@ func cloneLayerFields(l *LayerDoc) LayerDoc {
 		RepeatY:          l.RepeatY,
 		RepeatWidth:      l.RepeatWidth,
 		RepeatHeight:     l.RepeatHeight,
+		Isolate:          l.Isolate,
+		CacheAsTexture:   l.CacheAsTexture,
 		Tilemap:          cloneTilemap(l.Tilemap),
 	}
 }

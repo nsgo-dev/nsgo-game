@@ -1102,6 +1102,18 @@ func (l *BuiltLayer) insertDrawable(dr layerDrawable) {
 			l.drawItems = append(l.drawItems, layerDrawItem{nineSlice: dr.nineSlice})
 			return
 		}
+		if dr.canvasGroup != nil {
+			l.drawItems = append(l.drawItems, layerDrawItem{canvasGroup: dr.canvasGroup})
+			return
+		}
+		if dr.backBuffer != nil {
+			l.drawItems = append(l.drawItems, layerDrawItem{backBuffer: dr.backBuffer})
+			return
+		}
+		if dr.customDraw != nil {
+			l.drawItems = append(l.drawItems, layerDrawItem{customDraw: dr.customDraw})
+			return
+		}
 		bo := dr.sprite
 		if m := len(l.drawItems); m > 0 && l.drawItems[m-1].batch != nil && l.drawItems[m-1].batch.Atlas == bo.Atlas {
 			l.drawItems[m-1].batch.Sprites = append(l.drawItems[m-1].batch.Sprites, bo.Sprite)
@@ -1186,6 +1198,18 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 			l.drawItems = append(l.drawItems, layerDrawItem{nineSlice: dr.nineSlice})
 			continue
 		}
+		if dr.canvasGroup != nil {
+			l.drawItems = append(l.drawItems, layerDrawItem{canvasGroup: dr.canvasGroup})
+			continue
+		}
+		if dr.backBuffer != nil {
+			l.drawItems = append(l.drawItems, layerDrawItem{backBuffer: dr.backBuffer})
+			continue
+		}
+		if dr.customDraw != nil {
+			l.drawItems = append(l.drawItems, layerDrawItem{customDraw: dr.customDraw})
+			continue
+		}
 		bo := dr.sprite
 		if m := len(l.drawItems); m > 0 && l.drawItems[m-1].batch != nil && l.drawItems[m-1].batch.Atlas == bo.Atlas {
 			l.drawItems[m-1].batch.Sprites = append(l.drawItems[m-1].batch.Sprites, bo.Sprite)
@@ -1199,13 +1223,14 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 }
 
 func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
-	if bo.Sprite == nil && bo.Emitter == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil && bo.TilingSprite == nil && bo.NineSlice == nil {
+	bo.ReleaseCache()
+	if bo.Sprite == nil && bo.Emitter == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil && bo.TilingSprite == nil && bo.NineSlice == nil && bo.CanvasGroup == nil && bo.BackBufferCopy == nil && bo.customDraw == nil {
 		return
 	}
 	if len(l.drawables) > 0 {
 		kept := l.drawables[:0]
 		for _, dr := range l.drawables {
-			if dr.sprite == bo || dr.emitter == bo || dr.skel == bo || dr.line == bo || dr.poly == bo || dr.tiling == bo || dr.nineSlice == bo {
+			if dr.sprite == bo || dr.emitter == bo || dr.skel == bo || dr.line == bo || dr.poly == bo || dr.tiling == bo || dr.nineSlice == bo || dr.canvasGroup == bo || dr.backBuffer == bo || dr.customDraw == bo {
 				continue
 			}
 			kept = append(kept, dr)
@@ -1264,10 +1289,10 @@ func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 	if bo.NineSlice != nil {
 		l.NineSlices = removeBuiltObjectCompact(l.NineSlices, bo)
 	}
-	if bo.Emitter != nil || bo.Effect != nil || bo.Skeleton != nil || bo.Line != nil || bo.Polygon != nil || bo.TilingSprite != nil || bo.NineSlice != nil {
+	if bo.Emitter != nil || bo.Effect != nil || bo.Skeleton != nil || bo.Line != nil || bo.Polygon != nil || bo.TilingSprite != nil || bo.NineSlice != nil || bo.CanvasGroup != nil || bo.BackBufferCopy != nil || bo.customDraw != nil {
 		kept := l.drawItems[:0]
 		for _, it := range l.drawItems {
-			if it.emitter == bo || it.effect == bo || it.skel == bo || it.line == bo || it.poly == bo || it.tiling == bo || it.nineSlice == bo {
+			if it.emitter == bo || it.effect == bo || it.skel == bo || it.line == bo || it.poly == bo || it.tiling == bo || it.nineSlice == bo || it.canvasGroup == bo || it.backBuffer == bo || it.customDraw == bo {
 				continue
 			}
 			kept = append(kept, it)
@@ -1531,18 +1556,25 @@ func buildSubtreeObject(
 	materialed *[]*BuiltObject,
 ) (*BuiltObject, error) {
 	bo := &BuiltObject{
-		Doc:       od,
-		ID:        od.ID,
-		Layer:     bl.Name,
-		Parent:    parent,
-		World:     od.LocalTransform(),
-		LightMask: bl.LightMask,
+		Doc:            od,
+		ID:             od.ID,
+		Layer:          bl.Name,
+		Parent:         parent,
+		World:          od.LocalTransform(),
+		LightMask:      bl.LightMask,
+		CanvasGroup:    od.CanvasGroup.Clone(),
+		BackBufferCopy: od.BackBufferCopy.Clone(),
 	}
 	if parent != nil {
 		bo.World = parent.World.Mul(bo.World)
 	}
 	if err := bo.computeAppearance(parent, od, visTable); err != nil {
 		return nil, objectErr(bl.Name, od.ID, err)
+	}
+	targetDrawables := drawables
+	var cgDrawables []layerDrawable
+	if bo.CanvasGroup != nil {
+		targetDrawables = &cgDrawables
 	}
 	if od.Material != "" {
 		mat, err := g.getMaterial(od.Material)
@@ -1583,7 +1615,7 @@ func buildSubtreeObject(
 		if bo.Material != nil {
 			*materialed = append(*materialed, bo)
 		}
-		*drawables = append(*drawables, layerDrawable{z: sp.Z, sprite: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: sp.Z, sprite: bo})
 	}
 	if od.Particles != nil {
 		cfg, err := g.getParticles(od.Particles.File)
@@ -1613,39 +1645,47 @@ func buildSubtreeObject(
 		bo.emitterZ = em.Z
 		bo.syncEmitterAppearance()
 		*emitters = append(*emitters, bo)
-		*drawables = append(*drawables, layerDrawable{z: bo.emitterZ, emitter: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: bo.emitterZ, emitter: bo})
 	}
 	if err := buildObjectSkeleton(bl, bo, resolver, g.getAtlas, g.getSkeleton); err != nil {
 		return nil, err
 	}
 	if bo.Skeleton != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, skel: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, skel: bo})
 	}
 	if err := buildObjectMesh2D(bl, bo, resolver); err != nil {
 		return nil, err
 	}
 	if bo.Polygon != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, poly: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, poly: bo})
 	}
 	if bo.Line != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, line: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, line: bo})
 	}
 	if err := buildObjectTilingAndNineSlice(bl, bo, resolver, g.getAtlas); err != nil {
 		return nil, err
 	}
 	if bo.TilingSprite != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, tiling: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, tiling: bo})
 	}
 	if bo.NineSlice != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, nineSlice: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, nineSlice: bo})
+	}
+	if bo.BackBufferCopy != nil {
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, backBuffer: bo})
 	}
 	localObjs[od.ID] = bo
 	for i := range od.Children {
-		child, err := buildSubtreeObject(visTable, bl, bo, &od.Children[i], resolver, g, localObjs, drawables, emitters, materialed)
+		child, err := buildSubtreeObject(visTable, bl, bo, &od.Children[i], resolver, g, localObjs, targetDrawables, emitters, materialed)
 		if err != nil {
 			return nil, err
 		}
 		bo.Children = append(bo.Children, child)
+	}
+	if bo.CanvasGroup != nil {
+		_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
+		bo.cgDrawables = cgDrawables
+		*drawables = append(*drawables, layerDrawable{z: od.Z, canvasGroup: bo})
 	}
 	return bo, nil
 }

@@ -164,6 +164,8 @@ type BuiltScene struct {
 
 	// DrawAllTiles makes Draw draw every tile of the layers' maps (BuiltLayer.Map). By default Draw culls them to the scene's view, its virtual viewport through the camera, which a view that shows more of the world, such as an editor's panned past the camera, sets it to avoid.
 	DrawAllTiles bool
+	// CacheScope optionally owns retained *core.OffscreenImage surfaces created by CacheAsTexture layers and CanvasGroup objects that do not set their own CacheScope. When nil, an internal retained *core.OffscreenCanvas cache is used.
+	CacheScope *core.Scope
 
 	// materialed are the sprite objects with a material, in build order, which SyncMaterials updates.
 	materialed []*BuiltObject
@@ -310,6 +312,12 @@ type BuiltLayer struct {
 	// RepeatWidth and RepeatHeight are the horizontal and vertical repeat periods in layer points; when RepeatX or RepeatY is true and the document leaves a period 0, Build fills it from the layer's tilemap pixel size or the scene's virtual size.
 	RepeatWidth  float32
 	RepeatHeight float32
+	// Isolate composites the layer's items at full internal opacity into a bounded per-frame offscreen canvas before applying Tint and Opacity once.
+	Isolate bool
+	// CacheAsTexture bakes the layer's local content once into a retained offscreen texture across frames until InvalidateCache is called.
+	CacheAsTexture bool
+	// CacheScope optionally owns the retained *core.OffscreenImage when CacheAsTexture is true (falling back to BuiltScene.CacheScope when nil).
+	CacheScope *core.Scope
 	// Tilemap is the sprite batch for the layer's tilemap when it is a single grid of atlas frames (TilemapDoc.Tileset and Data), or nil.
 	Tilemap *sprite.Batch
 	// Map is the tilemap built from the layer's tilemap when it is a layered grid (TilemapDoc.TileLayers) or a Tiled or LDtk source, or nil. It holds the tileset's flags, properties, shapes, animations and terrains, so in the layer's coordinates it answers FlagsAt, TileProperties, TilesInRect and Raycast and serves tileshape.New; Draw draws only its tiles inside the view, and BuiltScene.Update animates them.
@@ -338,18 +346,23 @@ type BuiltLayer struct {
 	// drawables keeps every live drawable in exact ascending Z order so runtime inserts/removals maintain Z order and batch splitting.
 	drawables []layerDrawable
 	// batchPool recycles emptied sprite.Batch structs for zero-allocation steady-state spawning.
-	batchPool []*sprite.Batch
+	batchPool    []*sprite.Batch
+	isolateOffID uint64
+	texCache     *retainedTextureCache
 }
 
 type layerDrawItem struct {
-	batch     *sprite.Batch
-	emitter   *BuiltObject
-	effect    *BuiltObject
-	skel      *BuiltObject
-	line      *BuiltObject
-	poly      *BuiltObject
-	tiling    *BuiltObject
-	nineSlice *BuiltObject
+	batch       *sprite.Batch
+	emitter     *BuiltObject
+	effect      *BuiltObject
+	skel        *BuiltObject
+	line        *BuiltObject
+	poly        *BuiltObject
+	tiling      *BuiltObject
+	nineSlice   *BuiltObject
+	canvasGroup *BuiltObject
+	backBuffer  *BuiltObject
+	customDraw  *BuiltObject
 }
 
 // BuiltObject is one object instantiated from an ObjectDoc.
@@ -405,6 +418,18 @@ type BuiltObject struct {
 	Hidden bool
 	// LightMask is the 32-bit 2D light mask bitmask resolved from Doc.LightMask (inheriting parent or layer LightMask when unset); 0 marks an unlit object drawn right after its layer's light pass, above the layer's lit content.
 	LightMask uint32
+	// CanvasGroup holds the offscreen subtree compositing settings from Doc.CanvasGroup, or nil when not configured.
+	CanvasGroup *CanvasGroupDoc
+	// CanvasGroupColorMatrix optionally applies a runtime 4x5 color transform when compositing CanvasGroup.
+	CanvasGroupColorMatrix *sprite.ColorMatrix
+	// CanvasGroupShader optionally shades the composited CanvasGroup texture via Drawing.SetShader.
+	CanvasGroupShader *core.ShaderPaint
+	// CacheScope optionally owns the retained *core.OffscreenImage when CanvasGroup.CacheAsTexture is true (falling back to BuiltScene.CacheScope when nil).
+	CacheScope *core.Scope
+	// BackBufferCopy holds the mid-frame back-buffer copy settings from Doc.BackBufferCopy, or nil when not configured.
+	BackBufferCopy *BackBufferCopyDoc
+	// OnBackBufferCapture is optionally invoked during BuiltScene.Draw immediately after BackBufferCopy snapshots prior drawing.
+	OnBackBufferCapture func(img core.ImageSource, bounds core.Bounds)
 
 	syncLocalMat       func()
 	inheritedModulate  core.Color
@@ -416,6 +441,18 @@ type BuiltObject struct {
 	tilingBaseTint     core.Color
 	nineSliceBaseAlpha float32
 	nineSliceBaseTint  core.Color
+	cgAlpha            float32
+	cgModulate         core.Color
+	cgDrawables        []layerDrawable
+	cgDrawItems        []layerDrawItem
+	cgSlots            []uint64
+	cgDepth            int
+	cgCache            *retainedTextureCache
+	backBufferImage    core.ImageSource
+	backBufferBounds   core.Bounds
+	bbcCapSlots        []uint64
+	bbcPassSlots       []uint64
+	customDraw         func(d *core.Drawing)
 	freed              bool
 	pendingFree        bool
 	freeing            bool
@@ -679,6 +716,8 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 			RepeatY:          ld.RepeatY,
 			RepeatWidth:      ld.RepeatWidth,
 			RepeatHeight:     ld.RepeatHeight,
+			Isolate:          ld.Isolate,
+			CacheAsTexture:   ld.CacheAsTexture,
 			Objects:          make([]*BuiltObject, 0, len(ld.Objects)),
 		}
 
@@ -800,15 +839,18 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 }
 
 type layerDrawable struct {
-	z         int
-	sprite    *BuiltObject
-	emitter   *BuiltObject
-	effect    *BuiltObject
-	skel      *BuiltObject
-	line      *BuiltObject
-	poly      *BuiltObject
-	tiling    *BuiltObject
-	nineSlice *BuiltObject
+	z           int
+	sprite      *BuiltObject
+	emitter     *BuiltObject
+	effect      *BuiltObject
+	skel        *BuiltObject
+	line        *BuiltObject
+	poly        *BuiltObject
+	tiling      *BuiltObject
+	nineSlice   *BuiltObject
+	canvasGroup *BuiltObject
+	backBuffer  *BuiltObject
+	customDraw  *BuiltObject
 }
 
 type buildSlab struct {
@@ -851,18 +893,25 @@ func (s *buildSlab) allocChildren(n int) []*BuiltObject {
 func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *ObjectDoc, slab *buildSlab, resolver AssetResolver, getAtlas func(string) (*sprite.Atlas, error), getMaterial func(string) (*resource.Material, error), getParticles func(string) (particles.Config, error), getParticles3D func(string) (particles.Emitter3DConfig, error), getEffect func(string) (*particles.Effect, error), getSkeleton func(string) (*skeletal.SkeletonData, error), drawables *[]layerDrawable) (*BuiltObject, error) {
 	bo := slab.newObject()
 	*bo = BuiltObject{
-		Doc:       od,
-		ID:        od.ID,
-		Layer:     bl.Name,
-		Parent:    parent,
-		World:     od.LocalTransform(),
-		LightMask: bl.LightMask,
+		Doc:            od,
+		ID:             od.ID,
+		Layer:          bl.Name,
+		Parent:         parent,
+		World:          od.LocalTransform(),
+		LightMask:      bl.LightMask,
+		CanvasGroup:    od.CanvasGroup.Clone(),
+		BackBufferCopy: od.BackBufferCopy.Clone(),
 	}
 	if parent != nil {
 		bo.World = parent.World.Mul(bo.World)
 	}
 	if err := bo.computeAppearance(parent, od, built.visTable); err != nil {
 		return nil, objectErr(bl.Name, od.ID, err)
+	}
+	targetDrawables := drawables
+	var cgDrawables []layerDrawable
+	if bo.CanvasGroup != nil {
+		targetDrawables = &cgDrawables
 	}
 	if od.Material != "" {
 		mat, err := getMaterial(od.Material)
@@ -913,7 +962,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		if bo.Material != nil {
 			bo.syncMaterial()
 		}
-		*drawables = append(*drawables, layerDrawable{z: sp.Z, sprite: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: sp.Z, sprite: bo})
 	}
 	if od.Particles != nil && od.Particles.Effect != "" {
 		eff, err := getEffect(od.Particles.Effect)
@@ -950,7 +999,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.Effect = player
 		bo.emitterZ = od.Z
 		bl.Effects = append(bl.Effects, bo)
-		*drawables = append(*drawables, layerDrawable{z: bo.emitterZ, effect: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: bo.emitterZ, effect: bo})
 	} else if od.Particles != nil {
 		cfg, err := getParticles(od.Particles.File)
 		if err != nil {
@@ -979,43 +1028,51 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.emitterZ = em.Z
 		bo.syncEmitterAppearance()
 		bl.Emitters = append(bl.Emitters, bo)
-		*drawables = append(*drawables, layerDrawable{z: bo.emitterZ, emitter: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: bo.emitterZ, emitter: bo})
 	}
 	if err := buildObjectSkeleton(bl, bo, resolver, getAtlas, getSkeleton); err != nil {
 		return nil, err
 	}
 	if bo.Skeleton != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, skel: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, skel: bo})
 	}
 	if err := buildObjectMesh2D(bl, bo, resolver); err != nil {
 		return nil, err
 	}
 	if bo.Polygon != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, poly: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, poly: bo})
 	}
 	if bo.Line != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, line: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, line: bo})
 	}
 	if err := buildObjectTilingAndNineSlice(bl, bo, resolver, getAtlas); err != nil {
 		return nil, err
 	}
 	if bo.TilingSprite != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, tiling: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, tiling: bo})
 	}
 	if bo.NineSlice != nil {
-		*drawables = append(*drawables, layerDrawable{z: od.Z, nineSlice: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, nineSlice: bo})
+	}
+	if bo.BackBufferCopy != nil {
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, backBuffer: bo})
 	}
 	built.Objects[od.ID] = bo
 	built.addObjectGroups(bo)
 	if len(od.Children) > 0 {
 		bo.Children = slab.allocChildren(len(od.Children))
 		for i := range od.Children {
-			child, err := buildObject(built, bl, bo, &od.Children[i], slab, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, drawables)
+			child, err := buildObject(built, bl, bo, &od.Children[i], slab, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, targetDrawables)
 			if err != nil {
 				return nil, err
 			}
 			bo.Children[i] = child
 		}
+	}
+	if bo.CanvasGroup != nil {
+		_, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
+		bo.cgDrawables = cgDrawables
+		*drawables = append(*drawables, layerDrawable{z: od.Z, canvasGroup: bo})
 	}
 	return bo, nil
 }
@@ -1443,6 +1500,18 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 			items = append(items, layerDrawItem{nineSlice: dr.nineSlice})
 			continue
 		}
+		if dr.canvasGroup != nil {
+			items = append(items, layerDrawItem{canvasGroup: dr.canvasGroup})
+			continue
+		}
+		if dr.backBuffer != nil {
+			items = append(items, layerDrawItem{backBuffer: dr.backBuffer})
+			continue
+		}
+		if dr.customDraw != nil {
+			items = append(items, layerDrawItem{customDraw: dr.customDraw})
+			continue
+		}
 		bo := dr.sprite
 		if n := len(items); n > 0 && items[n-1].batch != nil && items[n-1].batch.Atlas == bo.Atlas {
 			items[n-1].batch.Sprites = append(items[n-1].batch.Sprites, bo.Sprite)
@@ -1463,22 +1532,39 @@ func (bo *BuiltObject) computeAppearance(parent *BuiltObject, od *ObjectDoc, vis
 	parentMod := opaqueWhite
 	parentVisible := true
 	if parent != nil {
-		parentAlpha = parent.WorldAlpha
-		if parent.hasInheritedMod {
-			parentMod = parent.inheritedModulate
+		// An ancestor CanvasGroup isolates its own alpha/modulate at its offscreen composite boundary,
+		// so descendants render at full internal opacity without double-multiplying group opacity.
+		if !parent.hasCanvasGroup() {
+			parentAlpha = parent.WorldAlpha
+			if parent.hasInheritedMod {
+				parentMod = parent.inheritedModulate
+			}
 		}
 		parentVisible = parent.WorldVisible
 	}
-	bo.WorldAlpha = parentAlpha * od.EffectiveAlpha()
 	ownMod := parseColorOrWhite(od.Modulate)
 	ownSelf := parseColorOrWhite(od.SelfModulate)
-	bo.inheritedModulate = multiplyColor(parentMod, ownMod)
-	bo.hasInheritedMod = true
-	bo.WorldModulate = multiplyColor(bo.inheritedModulate, ownSelf)
+	if cg := bo.effectiveCanvasGroup(); cg != nil {
+		cgTint := parseColorOrWhite(cg.Tint)
+		bo.cgAlpha = parentAlpha * od.EffectiveAlpha() * cg.EffectiveAlpha()
+		bo.cgModulate = multiplyColor(multiplyColor(parentMod, ownMod), cgTint)
+		bo.WorldAlpha = 1
+		bo.inheritedModulate = opaqueWhite
+		bo.hasInheritedMod = true
+		bo.WorldModulate = ownSelf
+	} else {
+		bo.cgAlpha = 1
+		bo.cgModulate = opaqueWhite
+		bo.WorldAlpha = parentAlpha * od.EffectiveAlpha()
+		bo.inheritedModulate = multiplyColor(parentMod, ownMod)
+		bo.hasInheritedMod = true
+		bo.WorldModulate = multiplyColor(bo.inheritedModulate, ownSelf)
+	}
 	bo.WorldVisible = parentVisible && od.IsVisible()
 	if bo.Hidden {
 		// A runtime hide suppresses rendering while preserving the document alpha so scene.show can restore the exact authored appearance.
 		bo.WorldAlpha = 0
+		bo.cgAlpha = 0
 		bo.WorldVisible = false
 	}
 	if od.LightMask != nil {
@@ -1745,7 +1831,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		vw, vh = s.Doc.VirtualWidth, s.Doc.VirtualHeight
 	}
 	if s.HasBackground && vw > 0 && vh > 0 {
-		d.Save().SetFillColor(s.BackgroundColor).FillRect(0, 0, vw, vh).Restore()
+		// Deferred into curBuf when BackBufferCopy is active so mid-frame snapshots capture the background too.
 	}
 
 	drawOneLayerZ := func(dst *core.Drawing, layer *BuiltLayer, filter objectLightFilter, hasZ bool, targetZ int) {
@@ -1753,7 +1839,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		if !isFinite(scale) || scale == 0 || !isFinite(layer.Rotation) {
 			return
 		}
-		if layer.Tilemap == nil && layer.Map == nil && len(layer.Batches) == 0 && len(layer.Emitters) == 0 && len(layer.Skeletons) == 0 && len(layer.Lines) == 0 && len(layer.Polygons) == 0 && len(layer.TilingSprites) == 0 && len(layer.NineSlices) == 0 {
+		if layer.Tilemap == nil && layer.Map == nil && len(layer.Batches) == 0 && len(layer.Emitters) == 0 && len(layer.Effects) == 0 && len(layer.Skeletons) == 0 && len(layer.Lines) == 0 && len(layer.Polygons) == 0 && len(layer.TilingSprites) == 0 && len(layer.NineSlices) == 0 && len(layer.drawItems) == 0 {
 			return
 		}
 		view := s.tileView(layer.Space, vw, vh)
@@ -1774,7 +1860,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 				dst.Scale(scale, scale)
 			}
 		}
-		layer.drawWithModulateFilteredZ(dst, view, s.Modulate, s.CullMask, filter, hasZ, targetZ)
+		layer.drawWithModulateScopeFilteredZ(dst, view, s.CacheScope, s.Modulate, s.CullMask, filter, hasZ, targetZ)
 		if hasXform {
 			dst.Restore()
 		}
@@ -1784,6 +1870,17 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 	}
 
 	if s.SkipLights2D || s.Lights2D == nil {
+		totalBBC := 0
+		for _, layer := range s.Layers {
+			totalBBC += layer.countActiveBackBufferCopies(s.CullMask)
+		}
+		if totalBBC > 0 {
+			s.drawWithBackBufferCopies(d, vw, vh, totalBBC, drawOneLayer)
+			return
+		}
+		if s.HasBackground && vw > 0 && vh > 0 {
+			d.Save().SetFillColor(s.BackgroundColor).FillRect(0, 0, vw, vh).Restore()
+		}
 		for _, layer := range s.Layers {
 			if !layer.Visible || !visibilityMatches(layer.VisibilityLayers, s.CullMask) {
 				continue
@@ -1791,6 +1888,9 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 			drawOneLayer(d, layer, lightFilterAll)
 		}
 		return
+	}
+	if s.HasBackground && vw > 0 && vh > 0 {
+		d.Save().SetFillColor(s.BackgroundColor).FillRect(0, 0, vw, vh).Restore()
 	}
 
 	var visible []*BuiltLayer
@@ -2135,7 +2235,7 @@ func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, la
 
 	// Identity camera and layer transform without repeat needs no Save/Restore wrapper.
 	if zoom == 1 && cam.Rotation == 0 && cx-pcamX == 0 && cy-pcamY == 0 && layer.Rotation == 0 && scale == 1 && !rx && !ry {
-		layer.drawWithModulateFilteredZ(d, layerView, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
+		layer.drawWithModulateScopeFilteredZ(d, layerView, s.CacheScope, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
 		return
 	}
 
@@ -2165,7 +2265,7 @@ func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, la
 		d.Scale(scale, scale)
 	}
 	if !rx && !ry {
-		layer.drawWithModulateFilteredZ(d, layerView, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
+		layer.drawWithModulateScopeFilteredZ(d, layerView, s.CacheScope, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
 	} else {
 		for row := minRow; row <= maxRow; row++ {
 			var ty float32
@@ -2188,7 +2288,7 @@ func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, la
 					d.Save()
 					d.Translate(tx, ty)
 				}
-				layer.drawWithModulateFilteredZ(d, tileView, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
+				layer.drawWithModulateScopeFilteredZ(d, tileView, s.CacheScope, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
 				if tx != 0 || ty != 0 {
 					d.Restore()
 				}
