@@ -117,14 +117,15 @@ func unsavedMemo(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) *core.Mem
 		r := rev.Get()
 		playing := ed.Playing()
 		rigStepOnly := ed.RigPlaying() && r == ed.rigStepRev
-		if !computed || (!playing && !rigStepOnly) || (playing && !lastPlaying) {
+		p3dStepOnly := ed.Particles3DPlaying() && r == ed.particles3DStepRev
+		if !computed || (!playing && !rigStepOnly && !p3dStepOnly) || (playing && !lastPlaying) {
 			sceneDirty := ed.SceneDirty()
 			anySceneDirty := sceneDirty || ed.AnySceneDirty()
 			last = unsavedState{
 				scene:    sceneDirty,
 				anyScene: anySceneDirty,
 				project:  ed.ProjectDirty(),
-				other:    ed.GridMapDirty() || ed.TerrainDirty() || ed.RoomsDirty() || ed.TilesetDirty() || ed.LocalizationDirty() || ed.ClipDirty() || ed.CutsceneDirty() || ed.DataTableDirty() || ed.RigDirty() || ed.MaterialDirty() || ed.AnimGraphDirty() || ed.BehaviorTreeDirty() || ed.YarnDirty() || ed.hasDirtyKeptStagedFiles(),
+				other:    ed.GridMapDirty() || ed.TerrainDirty() || ed.RoomsDirty() || ed.TilesetDirty() || ed.LocalizationDirty() || ed.ClipDirty() || ed.CutsceneDirty() || ed.DataTableDirty() || ed.RigDirty() || ed.MaterialDirty() || ed.AnimGraphDirty() || ed.BehaviorTreeDirty() || ed.YarnDirty() || ed.Particles3DDirty() || ed.hasDirtyKeptStagedFiles(),
 			}
 			computed = true
 		}

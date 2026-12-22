@@ -1170,6 +1170,22 @@ func inspectorExtendedObjectSections(
 						}))
 					},
 				}),
+				ui.Button{
+					TestID:   "inspector-particles3d-edit-vfx",
+					Text:     ed.T("particles3d.editVFX"),
+					Label:    ed.T("particles3d.editVFXLabel"),
+					Size:     ui.SizeSmall,
+					Variant:  ui.ButtonSecondary,
+					Disabled: editDisabled,
+					OnPress: func() {
+						o, _ := ed.FindResolvedObject(objID)
+						if o != nil && o.Particles3D != nil && strings.TrimSpace(o.Particles3D.File) != "" {
+							ed.report(ed.OpenParticles3DProjectFile(strings.TrimSpace(o.Particles3D.File)))
+							return
+						}
+						ed.report(ed.NewParticles3D())
+					},
+				},
 			}
 			sections = append(sections, inspectorTitledSection(cx, ed, rev, "particles3d", "", t, "", len(p3Rows), nil, nil, nil, filtering, p3Rows))
 		}

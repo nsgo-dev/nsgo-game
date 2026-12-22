@@ -3713,6 +3713,7 @@ strings:
   panel.navMesh: 3D 导航网格
   panel.output: 输出
   panel.particles: 粒子
+  panel.particles3d: 3D 粒子
   panel.problems: 问题
   panel.profiler: 性能分析
   panel.rig: 2D 骨骼
@@ -3826,6 +3827,85 @@ strings:
   particles.triggerDeath: 消亡
   particles.width: 宽度
   particles.zOrder: Z 序
+  particles3d.addAttractor: + 添加引力场
+  particles3d.addCollider: + 添加碰撞体
+  particles3d.addDrawPass: + 添加绘制通道
+  particles3d.alignToVelocity: 对齐速度方向
+  particles3d.amount: 数量
+  particles3d.angle: 锥角（弧度）
+  particles3d.arc: 弧角（弧度）
+  particles3d.billboard: 公告板
+  particles3d.blend: 混合模式
+  particles3d.collisionRadius: 碰撞半径
+  particles3d.curveAlphaMax: 最大透明度
+  particles3d.curveDamping: 阻尼
+  particles3d.curveOrbit: 轨道角速度
+  particles3d.curveRadial: 径向加速
+  particles3d.curveRate: 发射率
+  particles3d.curveSizeMax: 最大尺寸
+  particles3d.curveStartColor: 初始颜色
+  particles3d.curveTangential: 切向加速
+  particles3d.depth: 深度
+  particles3d.dirMode: 方向模式
+  particles3d.drag: 阻力
+  particles3d.duration: 时长（秒）
+  particles3d.editVFX: 编辑 3D 特效
+  particles3d.editVFXLabel: 在 3D 粒子特效编辑器中打开此 3D 粒子资产
+  particles3d.fallbackMax: CPU 回退上限
+  particles3d.fbCols: 列数
+  particles3d.fbRows: 行数
+  particles3d.frequency: 频率
+  particles3d.gizmos: 辅助线框
+  particles3d.grid: 网格
+  particles3d.inheritVel: 继承速度
+  particles3d.kill: 碰撞消亡
+  particles3d.kind: 类型
+  particles3d.length: 长度
+  particles3d.loop: 循环
+  particles3d.material: 材质
+  particles3d.maxPoints: 最大点数
+  particles3d.maxTotal: 总粒子上限
+  particles3d.meshPath: 网格路径
+  particles3d.overflow: 溢出策略
+  particles3d.randDir: 随机方向
+  particles3d.randomStart: 随机起始帧
+  particles3d.resetCam: 重置相机
+  particles3d.save: 保存特效
+  particles3d.section.attractors: 引力场
+  particles3d.section.bursts: 爆发时间轴
+  particles3d.section.colliders: 碰撞体
+  particles3d.section.curves: 曲线与渐变
+  particles3d.section.drawPasses: 绘制通道
+  particles3d.section.emission: 发射与模拟
+  particles3d.section.flipbook: 序列帧图集
+  particles3d.section.forces: 重力、阻力与湍流
+  particles3d.section.motion: 寿命、速度与尺寸
+  particles3d.section.render: 渲染与混合
+  particles3d.section.shape: 发射器形状
+  particles3d.section.subs: 子发射器
+  particles3d.section.trail: 3D 拖尾
+  particles3d.simulation: 模拟器
+  particles3d.sizeMax: 最大尺寸
+  particles3d.sizeMin: 最小尺寸
+  particles3d.spherize: 球化方向
+  particles3d.spread: 散布角（弧度）
+  particles3d.stats: '{count} 存活 · {elapsed}s · 种子 {seed}'
+  particles3d.strength: 强度
+  particles3d.stretchFactor: 拉伸系数
+  particles3d.tab.bursts: 爆发
+  particles3d.tab.curves: 曲线
+  particles3d.tab.forces: 力场
+  particles3d.tab.motion: 运动
+  particles3d.tab.render: 渲染
+  particles3d.tab.shape: 形状
+  particles3d.tab.subs: 子发射器
+  particles3d.thickness: 壳层厚度
+  particles3d.title: 3D 粒子特效
+  particles3d.trailLife: 拖尾寿命（秒）
+  particles3d.turbScale: 湍流尺度
+  particles3d.turbSpeed: 湍流速度
+  particles3d.turbStrength: 湍流强度
+  particles3d.value: 数值
   permissions.action.code: 代码
   permissions.action.create: 创建
   permissions.action.delete: 删除

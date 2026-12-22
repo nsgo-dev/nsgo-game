@@ -136,6 +136,8 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 							ed.report(ed.OpenTerrainProjectFile(p))
 						case isParticleFilePath(p):
 							ed.report(ed.OpenParticleEmitterProjectFile(p))
+						case isParticles3DFilePath(p):
+							ed.report(ed.OpenParticles3DProjectFile(p))
 						case isRoomsFile(p):
 							ed.report(ed.OpenRoomsProjectFile(p))
 						case isRigFile(p):
@@ -291,7 +293,7 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 									if ed.Playing() || p == "" || slices.ContainsFunc(files.Get().files, func(f ProjectFile) bool { return f.Path == p && f.Dir }) {
 										return true
 									}
-									if isMaterialFile(p) || isStatesFile(p) || isAnimGraphFile(p) || isBehaviorTreeFile(p) || isYarnFile(p) || isCutsceneFile(p) || isTilesetFile(p) || isParticleFilePath(p) || isRoomsFile(p) || isRigFile(p) || isGridMapFile(p) || isTerrainFile(p) || isDataTableFile(p) || isAnimationFile(p) || isScreenFile(p) || isPlaytestReportFile(p) {
+									if isMaterialFile(p) || isStatesFile(p) || isAnimGraphFile(p) || isBehaviorTreeFile(p) || isYarnFile(p) || isCutsceneFile(p) || isTilesetFile(p) || isParticleFilePath(p) || isParticles3DFilePath(p) || isRoomsFile(p) || isRigFile(p) || isGridMapFile(p) || isTerrainFile(p) || isDataTableFile(p) || isAnimationFile(p) || isScreenFile(p) || isPlaytestReportFile(p) {
 										return false
 									}
 									return p == ed.ScenePath || !isProjectScene(ed.Project, p)
@@ -315,6 +317,8 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 											ed.report(ed.OpenTilesetProjectFile(p))
 										case isParticleFilePath(p):
 											ed.report(ed.OpenParticleEmitterProjectFile(p))
+										case isParticles3DFilePath(p):
+											ed.report(ed.OpenParticles3DProjectFile(p))
 										case isRoomsFile(p):
 											ed.report(ed.OpenRoomsProjectFile(p))
 										case isRigFile(p):
@@ -579,6 +583,31 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 								OnPress: func() {
 									if from := current.Get(); from != "" {
 										ed.report(ed.OpenMaterialProjectFile(from))
+									}
+								},
+							}
+						},
+					},
+					core.Show{
+						When: func() bool {
+							_ = rev.Get()
+							from := current.Get()
+							return from != "" && isParticles3DFilePath(from)
+						},
+						Then: func(cx *core.Scope) core.Node {
+							return ui.Button{
+								TestID:  "files-open-particles3d",
+								Text:    ed.T("particles3d.editVFX"),
+								Label:   ed.T("particles3d.editVFXLabel"),
+								Size:    ui.SizeSmall,
+								Variant: ui.ButtonSecondary,
+								Disabled: func() bool {
+									_ = rev.Get()
+									return ed.Playing()
+								},
+								OnPress: func() {
+									if from := current.Get(); from != "" {
+										ed.report(ed.OpenParticles3DProjectFile(from))
 									}
 								},
 							}

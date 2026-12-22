@@ -487,6 +487,8 @@ type Editor struct {
 	OnSaveTileset func(data []byte) error
 	// OnSaveParticleEmitter is invoked by the Particle Emitter panel's Save button with the encoded emitter YAML; when nil the button writes to ParticleEmitterPath.
 	OnSaveParticleEmitter func(data []byte) error
+	// OnSaveParticles3D is invoked by the 3D Particle VFX panel's Save button with the encoded *.particles3d.yaml bytes; when nil SaveParticles3D writes to Particles3DPath.
+	OnSaveParticles3D func(data []byte) error
 	// OnSaveMaterial is invoked by the Material Editor panel's Save button with the encoded material YAML (resource.Encode); when nil the button writes to MaterialPath.
 	OnSaveMaterial func(data []byte) error
 	// OnSaveRooms is invoked by SaveRooms / Save with the encoded *.rooms.yaml bytes; when nil SaveRooms writes to RoomsPath.
@@ -824,8 +826,10 @@ type Editor struct {
 	nextTileAnimListener uint64
 
 	// The particle emitter editor: the open emitter config, live preview emitter, and edit-viewport scene emitter loop.
-	particles        *particleEditorState
-	sceneEmitterStop func()
+	particles          *particleEditorState
+	particles3D        *particles3DEditorState
+	particles3DStepRev uint64
+	sceneEmitterStop   func()
 	// rig holds the open 2D skeletal rig edited by the Rig Editor panel, or nil when closed.
 	rig *rigState
 	// rigStepRev records the revision emitted by a pure StepRig playback tick so unsavedMemo skips full YAML re-encoding at 60 Hz.
@@ -1436,6 +1440,7 @@ func (e *Editor) applyScope(cx *core.Scope) {
 	e.setAutoSaveScope(cx)
 	if cx != nil {
 		e.startParticlePreviewLoop()
+		e.startParticles3DPreviewLoop()
 		e.syncSceneEmitterLoop()
 		e.syncTileAnimLoop()
 		e.startAutomationScheduler()
@@ -1445,6 +1450,8 @@ func (e *Editor) applyScope(cx *core.Scope) {
 		e.stopAgentTimers()
 		e.stopAllTaskRunners()
 		e.stopParticlePreviewLoop()
+		e.stopParticles3DPreviewLoop()
+		e.CancelParticles3DInteractions()
 		e.stopSceneEmitterLoop()
 		e.stopModelPreviewLoop()
 		e.stopTileAnimLoop()
@@ -2204,6 +2211,7 @@ func (e *Editor) Undo() bool {
 	e.CancelRigWeightStroke()
 	e.CancelFCurveDrag()
 	e.CancelNodeGraphInteractions()
+	e.CancelParticles3DInteractions()
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
@@ -2259,6 +2267,7 @@ func (e *Editor) Redo() bool {
 	e.CancelRigWeightStroke()
 	e.CancelFCurveDrag()
 	e.CancelNodeGraphInteractions()
+	e.CancelParticles3DInteractions()
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()

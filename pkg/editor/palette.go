@@ -225,6 +225,14 @@ func (e *Editor) OpenProjectFile(relPath string) error {
 		e.notify()
 		return nil
 	}
+	if isParticles3DFilePath(relPath) {
+		if err := e.OpenParticles3DProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
 	if isRoomsFile(relPath) {
 		if err := e.OpenRoomsProjectFile(relPath); err != nil {
 			return err

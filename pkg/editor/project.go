@@ -158,6 +158,9 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	e.stopAudioAudition()
 	e.resetAssetDrawerState()
 	e.stopParticlePreviewLoop()
+	e.stopParticles3DPreviewLoop()
+	e.CancelParticles3DInteractions()
+	e.particles3D = nil
 	e.stopSceneEmitterLoop()
 	e.closeModelPreview()
 	e.stopExportBuild()

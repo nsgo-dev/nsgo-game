@@ -69,7 +69,7 @@ func (e *Editor) hasDirtyDocuments() bool {
 	if e == nil {
 		return false
 	}
-	return e.AnySceneDirty() || e.ProjectDirty() || e.GridMapDirty() || e.TerrainDirty() || e.RoomsDirty() || e.TilesetDirty() || e.LocalizationDirty() || e.ClipDirty() || e.CutsceneDirty() || e.DataTableDirty() || e.RigDirty() || e.MaterialDirty() || e.AnimGraphDirty() || e.BehaviorTreeDirty() || e.YarnDirty() || e.hasDirtyKeptStagedFiles()
+	return e.AnySceneDirty() || e.ProjectDirty() || e.GridMapDirty() || e.TerrainDirty() || e.RoomsDirty() || e.TilesetDirty() || e.LocalizationDirty() || e.ClipDirty() || e.CutsceneDirty() || e.DataTableDirty() || e.RigDirty() || e.MaterialDirty() || e.AnimGraphDirty() || e.BehaviorTreeDirty() || e.YarnDirty() || e.Particles3DDirty() || e.hasDirtyKeptStagedFiles()
 }
 
 // HasUnsavedChanges reports whether any open scene tab, the shared project, GridMap, terrain, room map, tileset, localization workspace, animation clip, cutscene, data table, skeletal rig, material, or kept multi-file agent turn file has edits that are not saved (or an active failed save), which switching projects or quitting would lose.
@@ -139,6 +139,7 @@ func (e *Editor) SaveAll() error {
 	}
 	e.CancelFCurveDrag()
 	e.CancelNodeGraphInteractions()
+	e.CancelParticles3DInteractions()
 	if e.ClipDirty() {
 		switch {
 		case e.OnSaveClip != nil:
@@ -190,6 +191,11 @@ func (e *Editor) SaveAll() error {
 	}
 	if e.YarnDirty() {
 		if err := e.SaveYarn(); err != nil {
+			return err
+		}
+	}
+	if e.Particles3DDirty() {
+		if err := e.SaveParticles3D(); err != nil {
 			return err
 		}
 	}
@@ -255,6 +261,7 @@ func (e *Editor) Save() error {
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
 	e.CancelNodeGraphInteractions()
+	e.CancelParticles3DInteractions()
 	e.cancelBackgroundPreview()
 	if err := e.flushMaterialColorPreview(); err != nil {
 		return err
@@ -322,6 +329,12 @@ func (e *Editor) Save() error {
 	}
 	if e.YarnDirty() && (e.OnSaveYarn != nil || e.YarnPath() != "") {
 		if err := e.SaveYarn(); err != nil {
+			return err
+		}
+		nodeGraphSaved = true
+	}
+	if e.Particles3DDirty() && (e.OnSaveParticles3D != nil || e.Particles3DPath() != "") {
+		if err := e.SaveParticles3D(); err != nil {
 			return err
 		}
 		nodeGraphSaved = true
@@ -466,6 +479,7 @@ func (e *Editor) SaveSceneAs(rel string) (string, error) {
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
 	e.CancelNodeGraphInteractions()
+	e.CancelParticles3DInteractions()
 	e.cancelBackgroundPreview()
 	e.endTileStrokeForChange()
 	e.endGridMapStrokeForChange()
@@ -527,6 +541,7 @@ func (e *Editor) RevertScene() error {
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
 	e.CancelNodeGraphInteractions()
+	e.CancelParticles3DInteractions()
 	e.cancelBackgroundPreview()
 	e.CancelTileStroke()
 	e.connPick = nil

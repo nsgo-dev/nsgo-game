@@ -364,6 +364,8 @@ func (e *Editor) startPlaySession(cx *core.Scope, playback *replay.Recording, st
 	e.stopAgentPulseLoop()
 	e.SetStatesDriveWithKeys(false)
 	e.stopParticlePreviewLoop()
+	e.stopParticles3DPreviewLoop()
+	e.CancelParticles3DInteractions()
 	e.stopSceneEmitterLoop()
 	e.stopRigLoop()
 	e.CancelRigDrag()
