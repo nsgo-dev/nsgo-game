@@ -1,0 +1,3 @@
+### Added
+
+- `game/render3d`: Multiple Render Targets (MRT) support for `RenderTexture` (`RenderAttachmentDesc`, `RenderTextureDesc.ColorAttachments`, `ColorCount`, `ColorTextureAt`, `ColorAttachmentTexture`, `ColorGPUTexture`, `ColorFormatAt`, `ColorSampler`, `ColorTargets`, `ClearPassDesc`, `LoadPassDesc`, `BeginFrame`) and `CustomMaterial` (`CustomShaderDesc.ColorTargets`, `ColorTargets`, `ColorTargetCount`) with mixed formats, optional 4x MSAA per-attachment resolve, transactional mid-encoder resize retirement, exact `Resources()` VRAM tracking, and `Retained` device-loss restoration (#4273).
