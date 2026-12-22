@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -922,5 +924,755 @@ func TestEmissionControlsFormatRoundTripAndValidation(t *testing.T) {
 				t.Fatalf("got err=%v, want *loaderr.Error with field %q", err, tc.wantField)
 			}
 		})
+	}
+}
+
+func TestScaleInfSanitization2DAnd3D(t *testing.T) {
+	inf := float32(math.Inf(1))
+	nan := float32(math.NaN())
+
+	for _, tc := range []struct {
+		name     string
+		scaleMin float32
+		scaleMax float32
+	}{
+		{"min_inf", inf, 0},
+		{"max_inf", 0, inf},
+		{"both_inf", inf, inf},
+		{"nan_and_inf", nan, inf},
+	} {
+		t.Run("2d_"+tc.name, func(t *testing.T) {
+			e := &particles.Emitter{
+				MaxParticles: 4,
+				LifetimeMin:  time.Second,
+				LifetimeMax:  time.Second,
+				ScaleMin:     tc.scaleMin,
+				ScaleMax:     tc.scaleMax,
+				Seed:         7,
+			}
+			e.Burst(2)
+			for i, p := range e.Particles() {
+				if p.Size != 1 {
+					t.Fatalf("particle %d size = %v, want 1", i, p.Size)
+				}
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		lo   math3d.Vec3
+		hi   math3d.Vec3
+	}{
+		{"min_inf", math3d.Vec3{X: inf, Y: inf, Z: inf}, math3d.Vec3{}},
+		{"max_inf", math3d.Vec3{}, math3d.Vec3{X: inf, Y: inf, Z: inf}},
+		{"both_inf", math3d.Vec3{X: inf, Y: nan, Z: inf}, math3d.Vec3{X: inf, Y: inf, Z: nan}},
+	} {
+		t.Run("3d_"+tc.name, func(t *testing.T) {
+			e := particles.NewEmitter3D(particles.Emitter3DConfig{
+				MaxParticles: 4,
+				LifetimeMin:  time.Second,
+				LifetimeMax:  time.Second,
+				SizeMin:      1,
+				SizeMax:      1,
+				SizeScaleMin: tc.lo,
+				SizeScaleMax: tc.hi,
+				Seed:         7,
+			})
+			e.Burst(2)
+			want := math3d.Vec3{X: 1, Y: 1, Z: 1}
+			for i, p := range e.Particles() {
+				if p.SizeScale != want {
+					t.Fatalf("particle %d SizeScale = %+v, want %+v", i, p.SizeScale, want)
+				}
+			}
+		})
+	}
+}
+
+func TestPRNGBackwardCompatibilityZeroDefaults(t *testing.T) {
+	// 2D: zero-value new fields vs explicit defaults and Probability==1 must be bit-identical.
+	make2D := func(prob float32, explicitLinear bool) *particles.Emitter {
+		ease := particles.EaseLinear
+		if !explicitLinear {
+			ease = 0
+		}
+		return &particles.Emitter{
+			Rate:         30,
+			MaxParticles: 64,
+			LifetimeMin:  500 * time.Millisecond,
+			LifetimeMax:  time.Second,
+			SpeedMin:     20,
+			SpeedMax:     80,
+			AngleMin:     0,
+			AngleMax:     float32(2 * math.Pi),
+			SizeCurve: particles.FloatCurve{
+				{T: 0, Value: 1, Ease: ease},
+				{T: 1, Value: 3, Ease: ease},
+			},
+			ColorCurve: particles.ColorCurve{
+				{T: 0, Color: core.RGBA(0xff6432, 1), Ease: ease},
+				{T: 1, Color: core.RGBA(0x3264ff, 0), Ease: ease},
+			},
+			Bursts: []particles.Burst{
+				{Time: 100 * time.Millisecond, Count: 5, CountMax: 0, Probability: prob, Cycles: 2, Interval: 200 * time.Millisecond},
+			},
+			Overflow: particles.OverflowDrop,
+			Seed:     9001,
+		}
+	}
+	a2, b2, c2 := make2D(0, false), make2D(0, true), make2D(1, true)
+	dt := time.Second / 60
+	for range 30 {
+		a2.Update(dt)
+		b2.Update(dt)
+		c2.Update(dt)
+	}
+	pa, pb, pc := a2.Particles(), b2.Particles(), c2.Particles()
+	if len(pa) == 0 {
+		t.Fatal("2D baseline emitter spawned 0 particles")
+	}
+	if !reflect.DeepEqual(pa, pb) {
+		t.Fatal("2D zero-default vs explicit-default particles diverged")
+	}
+	if !reflect.DeepEqual(pa, pc) {
+		t.Fatal("2D Burst Probability=1 consumed PRNG draws and diverged from Probability=0")
+	}
+
+	// 3D CPU & GPU: zero-value new fields vs explicit defaults must be bit-identical.
+	cfgA := particles.Emitter3DConfig{
+		Rate:         30,
+		MaxParticles: 64,
+		LifetimeMin:  500 * time.Millisecond,
+		LifetimeMax:  time.Second,
+		SpeedMin:     2,
+		SpeedMax:     6,
+		Spread:       0.4,
+		SizeMin:      1,
+		SizeMax:      2,
+		SizeCurve: particles.FloatCurve{
+			{T: 0, Value: 1},
+			{T: 1, Value: 2},
+		},
+		ColorCurve: particles.ColorCurve{
+			{T: 0, Color: core.RGBA(0xffc864, 1)},
+			{T: 1, Color: core.RGBA(0x64c8ff, 0)},
+		},
+		Seed: 9001,
+	}
+	cfgB := cfgA
+	cfgB.Overflow = particles.OverflowDrop
+	cfgB.SizeCurve = particles.FloatCurve{
+		{T: 0, Value: 1, Ease: particles.EaseLinear},
+		{T: 1, Value: 2, Ease: particles.EaseLinear},
+	}
+	cfgB.ColorCurve = particles.ColorCurve{
+		{T: 0, Color: core.RGBA(0xffc864, 1), Ease: particles.EaseLinear},
+		{T: 1, Color: core.RGBA(0x64c8ff, 0), Ease: particles.EaseLinear},
+	}
+	e3A, e3B := particles.NewEmitter3D(cfgA), particles.NewEmitter3D(cfgB)
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	g3, err := particles.NewGPUEmitter3D(nil, sr.Device(), cfgA, particles.GPUEmitter3DOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUEmitter3D: %v", err)
+	}
+	defer g3.Close()
+	for range 20 {
+		e3A.Update(dt)
+		e3B.Update(dt)
+		g3.Update(dt)
+	}
+	if !reflect.DeepEqual(e3A.Particles(), e3B.Particles()) {
+		t.Fatal("3D zero-default vs explicit-default particles diverged")
+	}
+	camRight, camUp := math3d.Vec3Right(), math3d.Vec3Up()
+	simulateOnce(t, sr, g3, camRight, camUp)
+	compareInstances(t, readInstances(t, sr, g3), e3A.AppendInstances(nil, camRight, camUp))
+}
+
+func TestBurstZeroCountRangeReduceFlashesAndMaxInt(t *testing.T) {
+	// Count: 0, CountMax: 3 must fire in [0, 3] inclusive and hit both 0 and 3.
+	e := &particles.Emitter{
+		MaxParticles: 10000,
+		LifetimeMin:  time.Hour,
+		LifetimeMax:  time.Hour,
+		Bursts: []particles.Burst{
+			{Time: 0, Count: 0, CountMax: 3, Cycles: -1, Interval: 10 * time.Millisecond},
+		},
+		Seed: 2025,
+	}
+	hit0, hit3 := false, false
+	prev := 0
+	for range 200 {
+		e.Update(10 * time.Millisecond)
+		delta := e.Count() - prev
+		prev = e.Count()
+		if delta < 0 || delta > 3 {
+			t.Fatalf("burst delta = %d, want in [0, 3]", delta)
+		}
+		if delta == 0 {
+			hit0 = true
+		}
+		if delta == 3 {
+			hit3 = true
+		}
+	}
+	if !hit0 || !hit3 {
+		t.Fatalf("Count=0 CountMax=3 did not hit both 0 and 3 (hit0=%v, hit3=%v)", hit0, hit3)
+	}
+
+	// Drawing n == 0 must not consume a ReduceFlashes burst slot.
+	// With Count=0, CountMax=1 over 20 scheduled firings in 200ms, every non-zero draw up to MaxReducedBurstsPerSecond must still emit.
+	reduced := &particles.Emitter{
+		MaxParticles:  100,
+		LifetimeMin:   time.Hour,
+		LifetimeMax:   time.Hour,
+		ReduceFlashes: func() bool { return true },
+		Bursts: []particles.Burst{
+			{Time: 0, Count: 0, CountMax: 1, Cycles: -1, Interval: 10 * time.Millisecond},
+		},
+		Seed: 42,
+	}
+	for range 30 {
+		reduced.Update(10 * time.Millisecond)
+	}
+	if got := reduced.Count(); got != particles.MaxReducedBurstsPerSecond {
+		t.Fatalf("ReduceFlashes emitted %d non-zero bursts in 300ms, want %d (zero draws must not consume slots)", got, particles.MaxReducedBurstsPerSecond)
+	}
+
+	// Burst{Count: 0, CountMax: math.MaxInt} must never overflow or panic rng.IntN.
+	maxIntBurst := &particles.Emitter{
+		MaxParticles: 8,
+		LifetimeMin:  time.Second,
+		LifetimeMax:  time.Second,
+		Bursts: []particles.Burst{
+			{Time: 0, Count: 0, CountMax: math.MaxInt, Cycles: 1},
+		},
+		Seed: 77,
+	}
+	maxIntBurst.Update(16 * time.Millisecond)
+	if maxIntBurst.Count() > 8 {
+		t.Fatalf("MaxInt burst exceeded MaxParticles: %d > 8", maxIntBurst.Count())
+	}
+}
+
+func TestOverflowKillOldestMixedLifetimesLargeBatchAndDirectMutation(t *testing.T) {
+	red := core.RGBA(0xff0000, 1)
+	green := core.RGBA(0x00ff00, 1)
+	blue := core.RGBA(0x0000ff, 1)
+
+	// 1. Mixed lifetimes: earlier-spawned long-lived particle (10s) vs later-spawned short-lived particle (2s).
+	// Eviction must pick largest age (earlier-spawned 10s), NOT smallest remaining lifetime (later-spawned 2s).
+	e2 := &particles.Emitter{
+		MaxParticles: 2,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  5 * time.Second,
+		LifetimeMax:  5 * time.Second,
+		Seed:         1,
+	}
+	e2.Emit(1, particles.EmitParams{HasPosition: true, X: 1, Y: 0, Color: red, Lifetime: 10 * time.Second})
+	e2.Update(200 * time.Millisecond)
+	e2.Emit(1, particles.EmitParams{HasPosition: true, X: 2, Y: 0, Color: green, Lifetime: 2 * time.Second})
+	e2.Update(200 * time.Millisecond)
+	e2.Emit(1, particles.EmitParams{HasPosition: true, X: 3, Y: 0, Color: blue, Lifetime: 5 * time.Second})
+	if e2.Count() != 2 {
+		t.Fatalf("2D mixed-lifetime Count = %d, want 2", e2.Count())
+	}
+	for _, p := range e2.Particles() {
+		if p.X == 1 {
+			t.Fatal("2D OverflowKillOldest kept earlier-spawned long-lived particle instead of evicting it")
+		}
+	}
+
+	cfg3D := particles.Emitter3DConfig{
+		MaxParticles: 2,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  5 * time.Second,
+		LifetimeMax:  5 * time.Second,
+		SizeMin:      1,
+		SizeMax:      1,
+		Seed:         1,
+	}
+	e3 := particles.NewEmitter3D(cfg3D)
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	g3, err := particles.NewGPUEmitter3D(nil, sr.Device(), cfg3D, particles.GPUEmitter3DOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUEmitter3D: %v", err)
+	}
+	defer g3.Close()
+
+	p1 := particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: 1}, HasVelocity: true, Color: red, Lifetime: 10 * time.Second}
+	p2 := particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: 2}, HasVelocity: true, Color: green, Lifetime: 2 * time.Second}
+	p3 := particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: 3}, HasVelocity: true, Color: blue, Lifetime: 5 * time.Second}
+	e3.Emit(1, p1)
+	g3.Emit(1, p1)
+	e3.Update(200 * time.Millisecond)
+	g3.Update(200 * time.Millisecond)
+	e3.Emit(1, p2)
+	g3.Emit(1, p2)
+	e3.Update(200 * time.Millisecond)
+	g3.Update(200 * time.Millisecond)
+	e3.Emit(1, p3)
+	g3.Emit(1, p3)
+	if e3.Count() != 2 || g3.Count() != 2 {
+		t.Fatalf("3D mixed-lifetime counts = (cpu=%d, gpu=%d), want (2, 2)", e3.Count(), g3.Count())
+	}
+	for _, p := range e3.Particles() {
+		if p.Position.X == 1 {
+			t.Fatal("3D OverflowKillOldest kept earlier-spawned long-lived particle instead of evicting it")
+		}
+	}
+	camRight, camUp := math3d.Vec3Right(), math3d.Vec3Up()
+	simulateOnce(t, sr, g3, camRight, camUp)
+	compareInstances(t, readInstances(t, sr, g3), e3.AppendInstances(nil, camRight, camUp))
+
+	// 2. Single Burst(10) and Emit(10, ...) exceeding MaxParticles = 4 across 2D, 3D CPU, and GPUEmitter3D.
+	cap2 := &particles.Emitter{MaxParticles: 4, Overflow: particles.OverflowKillOldest, LifetimeMin: time.Second, LifetimeMax: time.Second, Seed: 11}
+	cap2.Emit(2, particles.EmitParams{HasPosition: true, X: -1, Y: 0})
+	cap2.Burst(10)
+	if cap2.Count() != 4 {
+		t.Fatalf("2D Burst(10) at cap 4 -> Count = %d, want 4", cap2.Count())
+	}
+	cap2.Emit(10, particles.EmitParams{HasPosition: true, X: 99, Y: 0})
+	if cap2.Count() != 4 {
+		t.Fatalf("2D Emit(10) at cap 4 -> Count = %d, want 4", cap2.Count())
+	}
+	for i, p := range cap2.Particles() {
+		if p.X != 99 {
+			t.Fatalf("2D Emit(10) particle %d X = %v, want 99", i, p.X)
+		}
+	}
+
+	capCfg3 := particles.Emitter3DConfig{MaxParticles: 4, Overflow: particles.OverflowKillOldest, LifetimeMin: time.Second, LifetimeMax: time.Second, SizeMin: 1, SizeMax: 1, Seed: 11}
+	cap3 := particles.NewEmitter3D(capCfg3)
+	capG, err := particles.NewGPUEmitter3D(nil, sr.Device(), capCfg3, particles.GPUEmitter3DOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUEmitter3D cap4: %v", err)
+	}
+	defer capG.Close()
+	cap3.Burst(10)
+	capG.Burst(10)
+	if cap3.Count() != 4 || capG.Count() != 4 {
+		t.Fatalf("3D Burst(10) at cap 4 -> counts = (cpu=%d, gpu=%d), want (4, 4)", cap3.Count(), capG.Count())
+	}
+	bigEmit := particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: 99}, HasVelocity: true, Color: blue}
+	cap3.Emit(10, bigEmit)
+	capG.Emit(10, bigEmit)
+	if cap3.Count() != 4 || capG.Count() != 4 {
+		t.Fatalf("3D Emit(10) at cap 4 -> counts = (cpu=%d, gpu=%d), want (4, 4)", cap3.Count(), capG.Count())
+	}
+	simulateOnce(t, sr, capG, camRight, camUp)
+	compareInstances(t, readInstances(t, sr, capG), cap3.AppendInstances(nil, camRight, camUp))
+
+	// 3. 3D CPU large-batch eviction sort path (e.count > 64 && needEvict > 32).
+	big := particles.NewEmitter3D(particles.Emitter3DConfig{
+		MaxParticles: 100,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  10 * time.Second,
+		LifetimeMax:  10 * time.Second,
+		SizeMin:      1,
+		SizeMax:      1,
+		Seed:         5,
+	})
+	// Wave 1: 50 particles with X = 1..50 (same age, increasing spawnSeq).
+	for i := 1; i <= 50; i++ {
+		big.Emit(1, particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: float32(i)}, HasVelocity: true})
+	}
+	big.Update(100 * time.Millisecond)
+	// Wave 2: 50 younger particles with X = 101..150.
+	for i := 101; i <= 150; i++ {
+		big.Emit(1, particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: float32(i)}, HasVelocity: true})
+	}
+	// Wave 3: emit 40 at once -> needEvict = 40 > 32, e.count = 100 > 64 (triggers sort path).
+	// Must evict X = 1..40, keeping X = 41..50 (10), X = 101..150 (50), and X = 200 (40).
+	big.Emit(40, particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: 200}, HasVelocity: true})
+	if big.Count() != 100 {
+		t.Fatalf("3D large-batch Count = %d, want 100", big.Count())
+	}
+	wave1Kept, wave2Kept, wave3Kept := 0, 0, 0
+	for _, p := range big.Particles() {
+		switch {
+		case p.Position.X >= 1 && p.Position.X <= 40:
+			t.Fatalf("large-batch sort path failed to evict oldest particle X=%v", p.Position.X)
+		case p.Position.X >= 41 && p.Position.X <= 50:
+			wave1Kept++
+		case p.Position.X >= 101 && p.Position.X <= 150:
+			wave2Kept++
+		case p.Position.X == 200:
+			wave3Kept++
+		default:
+			t.Fatalf("unexpected particle X=%v", p.Position.X)
+		}
+	}
+	if wave1Kept != 10 || wave2Kept != 50 || wave3Kept != 40 {
+		t.Fatalf("large-batch kept counts = (%d, %d, %d), want (10, 50, 40)", wave1Kept, wave2Kept, wave3Kept)
+	}
+
+	// 4. Direct e.Overflow = OverflowKillOldest mutation without ReloadConfig must backfill monotonic spawnSeq.
+	mut := particles.NewEmitter3D(particles.Emitter3DConfig{
+		MaxParticles: 3,
+		Overflow:     particles.OverflowDrop,
+		LifetimeMin:  10 * time.Second,
+		LifetimeMax:  10 * time.Second,
+		SizeMin:      1,
+		SizeMax:      1,
+		Seed:         13,
+	})
+	for i := 1; i <= 3; i++ {
+		mut.Emit(1, particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: float32(i)}, HasVelocity: true})
+	}
+	// Flip Overflow directly without ReloadConfig; all 3 particles have equal age=0, so tie-break relies on backfilled spawnSeq.
+	mut.Overflow = particles.OverflowKillOldest
+	mut.Emit(1, particles.EmitParams3D{HasPosition: true, Position: math3d.Vec3{X: 4}, HasVelocity: true})
+	if mut.Count() != 3 {
+		t.Fatalf("direct Overflow mutation Count = %d, want 3", mut.Count())
+	}
+	for _, p := range mut.Particles() {
+		if p.Position.X == 1 {
+			t.Fatal("direct Overflow mutation did not evict earliest particle X=1")
+		}
+	}
+}
+
+func TestEmitSpaceLocalRotationAndEdgeColors(t *testing.T) {
+	opaqueBlack := core.Color(0x000000ff)
+	zeroAlphaRed := core.Color(0xff000000)
+
+	// 2D SpaceLocal with Rotation = pi/2 and HasPosition: true + opaque black and zero-alpha color overrides.
+	atlas := &sprite.Atlas{
+		Image: core.ImageSource{URI: "particles.png", Size: core.Size{Width: 16, Height: 16}},
+		Frames: map[string]sprite.Frame{
+			"dot": {X: 0, Y: 0, W: 8, H: 8, Width: 8, Height: 8},
+		},
+	}
+	e2 := &particles.Emitter{
+		Atlas:        atlas,
+		Frames:       []sprite.Frame{atlas.Frames["dot"]},
+		X:            100,
+		Y:            50,
+		Rotation:     float32(math.Pi / 2),
+		Space:        particles.SpaceLocal,
+		MaxParticles: 8,
+		LifetimeMin:  time.Second,
+		LifetimeMax:  time.Second,
+		Seed:         3,
+	}
+	e2.Emit(1, particles.EmitParams{
+		HasPosition: true,
+		X:           10,
+		Y:           0,
+		HasVelocity: true,
+		VX:          0,
+		VY:          0,
+		Color:       opaqueBlack,
+		Size:        2,
+	})
+	e2.Emit(1, particles.EmitParams{
+		HasPosition: true,
+		X:           0,
+		Y:           10,
+		HasVelocity: true,
+		Color:       zeroAlphaRed,
+		Size:        2,
+	})
+	if e2.X != 100 || e2.Y != 50 || e2.Rotation != float32(math.Pi/2) {
+		t.Fatalf("2D SpaceLocal Emit mutated emitter transform: (%v, %v, rot=%v)", e2.X, e2.Y, e2.Rotation)
+	}
+	ps2 := e2.Particles()
+	if len(ps2) != 2 {
+		t.Fatalf("2D SpaceLocal Emit Count = %d, want 2", len(ps2))
+	}
+	if ps2[0].X != 10 || ps2[0].Y != 0 || ps2[0].Color != opaqueBlack || ps2[0].Alpha != 1 {
+		t.Fatalf("2D particle 0 = (%v,%v) color=%#08x alpha=%v, want (10,0) color=%#08x alpha=1", ps2[0].X, ps2[0].Y, uint32(ps2[0].Color), ps2[0].Alpha, uint32(opaqueBlack))
+	}
+	if ps2[1].X != 0 || ps2[1].Y != 10 || ps2[1].Color != zeroAlphaRed || ps2[1].Alpha != 0 {
+		t.Fatalf("2D particle 1 = (%v,%v) color=%#08x alpha=%v, want (0,10) color=%#08x alpha=0", ps2[1].X, ps2[1].Y, uint32(ps2[1].Color), ps2[1].Alpha, uint32(zeroAlphaRed))
+	}
+	// Draw should rotate local (10, 0) by +pi/2 around (100, 50) -> center near (100, 60) and skip the zero-alpha particle.
+	var d core.Drawing
+	e2.Draw(&d)
+	if len(d.Vertices) != 6 {
+		t.Fatalf("2D SpaceLocal Draw vertices = %d, want 6 (opaque black drawn, zero-alpha skipped)", len(d.Vertices))
+	}
+	var cx, cy float32
+	for _, v := range d.Vertices {
+		cx += float32(v.Position.X)
+		cy += float32(v.Position.Y)
+		if v.Color != opaqueBlack {
+			t.Fatalf("2D Draw vertex color = %#08x, want %#08x", uint32(v.Color), uint32(opaqueBlack))
+		}
+	}
+	cx /= 6
+	cy /= 6
+	if math.Abs(float64(cx-100)) > 1e-3 || math.Abs(float64(cy-60)) > 1e-3 {
+		t.Fatalf("2D SpaceLocal Draw center = (%v, %v), want (100, 60)", cx, cy)
+	}
+
+	// 3D SpaceLocal with 90-deg rotation around Y: local (10, 0, 0) -> world (0, 0, -10) + emitter Position (1, 2, 3) = (1, 2, -7).
+	rotY90 := math3d.QuatFromAxisAngle(math3d.Vec3Up(), float32(math.Pi/2))
+	cfg3 := particles.Emitter3DConfig{
+		Position:     math3d.Vec3{X: 1, Y: 2, Z: 3},
+		Rotation:     rotY90,
+		Space:        particles.SpaceLocal,
+		MaxParticles: 8,
+		LifetimeMin:  time.Second,
+		LifetimeMax:  time.Second,
+		SizeMin:      1,
+		SizeMax:      1,
+		Seed:         3,
+	}
+	e3 := particles.NewEmitter3D(cfg3)
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	g3, err := particles.NewGPUEmitter3D(nil, sr.Device(), cfg3, particles.GPUEmitter3DOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUEmitter3D SpaceLocal: %v", err)
+	}
+	defer g3.Close()
+
+	epBlack := particles.EmitParams3D{
+		HasPosition: true,
+		Position:    math3d.Vec3{X: 10, Y: 0, Z: 0},
+		HasVelocity: true,
+		Color:       opaqueBlack,
+		Size:        1.5,
+	}
+	epZeroA := particles.EmitParams3D{
+		HasPosition: true,
+		Position:    math3d.Vec3{X: 0, Y: 5, Z: 0},
+		HasVelocity: true,
+		Color:       zeroAlphaRed,
+		Size:        1.5,
+	}
+	e3.Emit(1, epBlack)
+	e3.Emit(1, epZeroA)
+	g3.Emit(1, epBlack)
+	g3.Emit(1, epZeroA)
+
+	if e3.Position != cfg3.Position || e3.Rotation != rotY90 {
+		t.Fatalf("3D SpaceLocal Emit mutated emitter transform")
+	}
+	ps3 := e3.Particles()
+	if len(ps3) != 2 {
+		t.Fatalf("3D SpaceLocal Emit Count = %d, want 2", len(ps3))
+	}
+	if ps3[0].Color != opaqueBlack || ps3[1].Color != zeroAlphaRed {
+		t.Fatalf("3D edge colors = (%#08x, %#08x), want (%#08x, %#08x)", uint32(ps3[0].Color), uint32(ps3[1].Color), uint32(opaqueBlack), uint32(zeroAlphaRed))
+	}
+	// Check packed world position of particle 0: (1, 2, -7).
+	camRight, camUp := math3d.Vec3Right(), math3d.Vec3Up()
+	cpuBuf := e3.AppendInstances(nil, camRight, camUp)
+	wx := math.Float32frombits(binary.LittleEndian.Uint32(cpuBuf[0:4]))
+	wy := math.Float32frombits(binary.LittleEndian.Uint32(cpuBuf[4:8]))
+	wz := math.Float32frombits(binary.LittleEndian.Uint32(cpuBuf[8:12]))
+	if math.Abs(float64(wx-1)) > 1e-4 || math.Abs(float64(wy-2)) > 1e-4 || math.Abs(float64(wz-(-7))) > 1e-4 {
+		t.Fatalf("3D SpaceLocal rotated world pos = (%v, %v, %v), want (1, 2, -7)", wx, wy, wz)
+	}
+	simulateOnce(t, sr, g3, camRight, camUp)
+	compareInstances(t, readInstances(t, sr, g3), cpuBuf)
+}
+
+func TestRateCurveBoundaryCrossingResetClearAnd3DBinding(t *testing.T) {
+	ramp := particles.FloatCurve{{T: 0, Value: 0}, {T: 1, Value: 1}}
+
+	// 1. Single dt=2s crossing RateCurveDuration=1s at Rate=100 -> integral = 50 + 100 = 150.
+	e2 := &particles.Emitter{
+		Rate:              100,
+		RateCurve:         ramp,
+		RateCurveDuration: time.Second,
+		MaxParticles:      500,
+		LifetimeMin:       10 * time.Second,
+		LifetimeMax:       10 * time.Second,
+		Seed:              1,
+	}
+	e2.Update(2 * time.Second)
+	if e2.Count() != 150 {
+		t.Fatalf("2D single 2s step across 1s ramp emitted %d, want 150", e2.Count())
+	}
+
+	cfg3 := particles.Emitter3DConfig{
+		Rate:              100,
+		RateCurve:         ramp,
+		RateCurveDuration: time.Second,
+		MaxParticles:      500,
+		LifetimeMin:       10 * time.Second,
+		LifetimeMax:       10 * time.Second,
+		SizeMin:           1,
+		SizeMax:           1,
+		Seed:              1,
+	}
+	e3 := particles.NewEmitter3D(cfg3)
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	g3, err := particles.NewGPUEmitter3D(nil, sr.Device(), cfg3, particles.GPUEmitter3DOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUEmitter3D: %v", err)
+	}
+	defer g3.Close()
+	e3.Update(2 * time.Second)
+	g3.Update(2 * time.Second)
+	if e3.Count() != 150 || g3.Count() != 150 {
+		t.Fatalf("3D single 2s step across 1s ramp emitted (cpu=%d, gpu=%d), want (150, 150)", e3.Count(), g3.Count())
+	}
+
+	// 2. Partial boundary crossing: 750ms (integral 28.125 -> 28) then 500ms crossing 1s (integral 46.875, total 75).
+	e2.Reset()
+	e3.Clear()
+	g3.Clear()
+	// Also verifies Reset()/Clear() resets the RateCurve elapsed clock back to t=0!
+	e2.Update(750 * time.Millisecond)
+	e3.Update(750 * time.Millisecond)
+	g3.Update(750 * time.Millisecond)
+	if e2.Count() != 28 || e3.Count() != 28 || g3.Count() != 28 {
+		t.Fatalf("post-reset 750ms counts = (2d=%d, 3d=%d, gpu=%d), want (28, 28, 28)", e2.Count(), e3.Count(), g3.Count())
+	}
+	e2.Update(500 * time.Millisecond)
+	e3.Update(500 * time.Millisecond)
+	g3.Update(500 * time.Millisecond)
+	if e2.Count() != 75 || e3.Count() != 75 || g3.Count() != 75 {
+		t.Fatalf("boundary-crossing 750ms+500ms counts = (2d=%d, 3d=%d, gpu=%d), want (75, 75, 75)", e2.Count(), e3.Count(), g3.Count())
+	}
+
+	// 3. 3D "rate" effect binding composes multiplicatively with RateCurve.
+	fx3YAML := `version: 1
+emitters3d:
+  - config:
+      rate: {param: r}
+      rateCurve:
+        - t: 0
+          value: 0
+        - t: 1
+          value: 1
+      rateCurveDuration: 1s
+      maxParticles: 500
+      lifetimeMin: 10s
+      lifetimeMax: 10s
+      sizeMin: 1
+      sizeMax: 1
+      seed: 9
+params:
+  r:
+    type: float
+    float: 100
+`
+	fx3, err := particles.UnmarshalEffectYAML([]byte(fx3YAML))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML 3D: %v", err)
+	}
+	if err := fx3.SetParam("r", 200.0); err != nil {
+		t.Fatalf("SetParam 3D: %v", err)
+	}
+	player3, err := particles.NewEffectPlayer(&fx3, particles.EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer 3D: %v", err)
+	}
+	player3.Play(0, 0)
+	dt := time.Second / 60
+	for range 60 {
+		player3.Update(dt)
+	}
+	em3s := player3.Emitters3D()
+	if len(em3s) != 1 {
+		t.Fatalf("len(Emitters3D) = %d, want 1", len(em3s))
+	}
+	if got := em3s[0].Count(); got < 98 || got > 102 {
+		t.Fatalf("3D bound rate=200 with 0->1 RateCurve emitted %d in 1s, want 100 ± 2", got)
+	}
+}
+
+func TestEffectBindingMarshalRoundTripNewZeroDefaultFields(t *testing.T) {
+	src := `version: 1
+emitters:
+  - config:
+      rate: 1
+      scaleMin: {param: sMin}
+      scaleMax: 4
+      bursts:
+        - time: 0s
+          count: 1
+          countMax: {param: cMax}
+          probability: {param: prob}
+      startColor:
+        - t: 0
+          color: {param: col}
+emitters3d:
+  - config:
+      rate: 1
+      sizeScaleMin:
+        x: {param: sx}
+      sizeScaleMax:
+        x: 3
+      startColor:
+        - t: 0
+          color: {param: col}
+params:
+  sMin:
+    type: float
+    float: 0
+  cMax:
+    type: int
+    int: 0
+  prob:
+    type: float
+    float: 0
+  sx:
+    type: float
+    float: 0
+  col:
+    type: color
+    color: "#00000000"
+`
+	fx, err := particles.UnmarshalEffectYAML([]byte(src))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML: %v", err)
+	}
+	out, err := particles.MarshalEffectYAML(fx)
+	if err != nil {
+		t.Fatalf("MarshalEffectYAML: %v", err)
+	}
+	fx2, err := particles.UnmarshalEffectYAML(out)
+	if err != nil {
+		t.Fatalf("re-UnmarshalEffectYAML:\n%s\nerr: %v", string(out), err)
+	}
+	sortBindings := func(bs []particles.EffectBinding) []particles.EffectBinding {
+		out := slices.Clone(bs)
+		slices.SortFunc(out, func(a, b particles.EffectBinding) int {
+			return strings.Compare(a.Field, b.Field)
+		})
+		return out
+	}
+	if !reflect.DeepEqual(sortBindings(fx2.Emitters[0].Bindings), sortBindings(fx.Emitters[0].Bindings)) {
+		t.Fatalf("2D bindings mismatch after round-trip:\ngot:  %+v\nwant: %+v", fx2.Emitters[0].Bindings, fx.Emitters[0].Bindings)
+	}
+	if !reflect.DeepEqual(sortBindings(fx2.Emitters3D[0].Bindings), sortBindings(fx.Emitters3D[0].Bindings)) {
+		t.Fatalf("3D bindings mismatch after round-trip:\ngot:  %+v\nwant: %+v", fx2.Emitters3D[0].Bindings, fx.Emitters3D[0].Bindings)
+	}
+	if err := fx2.SetParam("sMin", 2.0); err != nil {
+		t.Fatalf("SetParam sMin: %v", err)
+	}
+	if err := fx2.SetParam("cMax", 5); err != nil {
+		t.Fatalf("SetParam cMax: %v", err)
+	}
+	if err := fx2.SetParam("prob", 0.5); err != nil {
+		t.Fatalf("SetParam prob: %v", err)
+	}
+	if err := fx2.SetParam("sx", 1.5); err != nil {
+		t.Fatalf("SetParam sx: %v", err)
+	}
+	wantCol := core.RGBA(0x0c2238, 1)
+	if err := fx2.SetParam("col", wantCol); err != nil {
+		t.Fatalf("SetParam col: %v", err)
+	}
+	player, err := particles.NewEffectPlayer(&fx2, particles.EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer: %v", err)
+	}
+	player.Play(0, 0)
+	player.Update(16 * time.Millisecond)
+	e2 := player.Emitters()[0]
+	if e2.ScaleMin != 2 || e2.Bursts[0].CountMax != 5 || e2.Bursts[0].Probability != 0.5 || e2.StartColor[0].Color != wantCol {
+		t.Fatalf("2D bound values not applied: scaleMin=%v burst=%+v startColor=%+v", e2.ScaleMin, e2.Bursts[0], e2.StartColor)
+	}
+	e3 := player.Emitters3D()[0]
+	if e3.SizeScaleMin.X != 1.5 || e3.StartColor[0].Color != wantCol {
+		t.Fatalf("3D bound values not applied: sizeScaleMin=%+v startColor=%+v", e3.SizeScaleMin, e3.StartColor)
 	}
 }

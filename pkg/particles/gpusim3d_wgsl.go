@@ -92,8 +92,11 @@ fn apply_ease(ease: f32, u: f32) -> f32 {
 	if (ease < 3.5) {
 		return u * u;
 	}
-	let inv = 1.0 - u;
-	return 1.0 - inv * inv;
+	if (ease < 4.5) {
+		let inv = 1.0 - u;
+		return 1.0 - inv * inv;
+	}
+	return u;
 }
 
 fn float_curve(off: u32, n: u32, t: f32) -> f32 {

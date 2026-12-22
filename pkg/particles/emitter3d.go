@@ -1481,12 +1481,6 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	}
 	if e.Overflow == OverflowKillOldest && e.count > 0 && len(e.spawnSeq) < e.count {
 		e.ensureSpawnSeq(max(cap(e.pos), e.count))
-		for i := range e.count {
-			if e.spawnSeq[i] == 0 {
-				e.nextSeq++
-				e.spawnSeq[i] = e.nextSeq
-			}
-		}
 	}
 
 	if e.Trail != nil {
@@ -2380,12 +2374,6 @@ func (e *Emitter3D) evictOldest(needEvict, constCount int, budget *subEmitterBud
 	}
 	if len(e.spawnSeq) < e.count {
 		e.ensureSpawnSeq(max(cap(e.pos), e.count))
-		for i := range e.count {
-			if e.spawnSeq[i] == 0 {
-				e.nextSeq++
-				e.spawnSeq[i] = e.nextSeq
-			}
-		}
 	}
 	e.sorted = false
 	older := func(a, b int) bool {
@@ -3105,6 +3093,12 @@ func (e *Emitter3D) ensureSpawnSeq(want int) {
 	}
 	next := make([]uint64, want)
 	copy(next, e.spawnSeq[:min(e.count, len(e.spawnSeq))])
+	for i := range e.count {
+		if next[i] == 0 {
+			e.nextSeq++
+			next[i] = e.nextSeq
+		}
+	}
 	e.spawnSeq = next
 }
 
@@ -3244,9 +3238,7 @@ func (e *Emitter3D) ensureCap(want int) {
 		e.inContact = next
 	}
 	if e.Overflow == OverflowKillOldest || len(e.spawnSeq) > 0 {
-		next := make([]uint64, newCap)
-		copy(next, e.spawnSeq[:min(e.count, len(e.spawnSeq))])
-		e.spawnSeq = next
+		e.ensureSpawnSeq(newCap)
 	}
 	if e.hasSizeScale() || len(e.sizeScale) > 0 {
 		next := make([]math3d.Vec3, newCap)
