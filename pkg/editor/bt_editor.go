@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
@@ -103,17 +105,18 @@ func (e *Editor) ensureBTCanvas() *NodeGraphCanvas {
 	return e.bt.canvas
 }
 
-func (e *Editor) btLayoutKey() string {
-	if e.bt.meta.relPath != "" {
-		return normalizeGraphLayoutKey(e.bt.meta.relPath)
+func btLayoutKeyFor(filePath, relPath string) string {
+	if relPath != "" {
+		return normalizeGraphLayoutKey(relPath)
 	}
-	if e.bt.meta.path != "" {
-		return normalizeGraphLayoutKey(e.bt.meta.path)
-	}
-	if e.bt.doc != nil && e.bt.doc.Name != "" {
-		return "bt:" + e.bt.doc.Name
+	if filePath != "" {
+		return normalizeGraphLayoutKey(filePath)
 	}
 	return ""
+}
+
+func (e *Editor) btLayoutKey() string {
+	return btLayoutKeyFor(e.bt.meta.path, e.bt.meta.relPath)
 }
 
 // BehaviorTreeOpen reports whether a *.bt.yaml document is open in the visual editor.
@@ -155,6 +158,10 @@ func (e *Editor) updateBTDirty() {
 		if e != nil {
 			e.bt.dirty = false
 		}
+		return
+	}
+	if len(e.bt.detached) > 0 {
+		e.bt.dirty = true
 		return
 	}
 	data, err := ai.EncodeBehaviorTree(e.bt.doc)
@@ -223,10 +230,7 @@ func (e *Editor) openBehaviorTree(data []byte, filePath, relPath string) error {
 	}
 	beforeMeta := e.bt.meta
 	afterMeta := btMeta{path: filePath, relPath: relPath}
-	layoutKey := normalizeGraphLayoutKey(relPath)
-	if layoutKey == "" {
-		layoutKey = normalizeGraphLayoutKey(filePath)
-	}
+	layoutKey := btLayoutKeyFor(filePath, relPath)
 	loadedPos := e.LoadGraphLayout(layoutKey)
 	e.History.Execute(&btCmd{
 		ed:             e,
@@ -278,9 +282,13 @@ func (e *Editor) CloseBehaviorTree() error {
 }
 
 // SaveBehaviorTreeYAML validates and encodes the open behavior tree as canonical deterministic YAML.
+// Refuses saving if detached nodes remain unconnected on the canvas so unattached work is never silently dropped.
 func (e *Editor) SaveBehaviorTreeYAML() ([]byte, error) {
 	if e == nil || e.bt.doc == nil {
 		return nil, ErrNoBehaviorTree
+	}
+	if len(e.bt.detached) > 0 {
+		return nil, fmt.Errorf("editor: behavior tree has %d detached node(s); connect or remove them before saving", len(e.bt.detached))
 	}
 	return ai.EncodeBehaviorTree(e.bt.doc)
 }
@@ -381,21 +389,31 @@ func (e *Editor) editBT(label string, mutate func(d *ai.BehaviorTreeDoc, detache
 
 // --- Tree Path Resolution Helpers ---
 
-func btNodeAt(root *ai.BTNodeDoc, detached []ai.BTNodeDoc, id string) *ai.BTNodeDoc {
-	if id == "root" {
-		return root
+func isValidPositiveWeight(w float64) bool {
+	return !math.IsNaN(w) && !math.IsInf(w, 0) && w > 0
+}
+
+func btParseTopDetached(id string) (idx int, rest string, ok bool) {
+	tail, hasPrefix := strings.CutPrefix(id, "detached:")
+	if !hasPrefix {
+		return -1, "", false
 	}
-	if idxStr, ok := strings.CutPrefix(id, "detached:"); ok {
-		if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(detached) {
-			return &detached[idx]
-		}
-		return nil
+	idxPart := tail
+	if sep := strings.IndexByte(tail, '/'); sep >= 0 {
+		idxPart = tail[:sep]
+		rest = tail[sep+1:]
 	}
-	rest, ok := strings.CutPrefix(id, "root/")
-	if !ok {
-		return nil
+	i, err := strconv.Atoi(idxPart)
+	if err != nil || i < 0 {
+		return -1, "", false
 	}
-	cur := root
+	return i, rest, true
+}
+
+func btWalkSubpath(cur *ai.BTNodeDoc, rest string) *ai.BTNodeDoc {
+	if cur == nil || rest == "" {
+		return cur
+	}
 	for seg := range strings.SplitSeq(rest, "/") {
 		if cur == nil {
 			return nil
@@ -413,12 +431,30 @@ func btNodeAt(root *ai.BTNodeDoc, detached []ai.BTNodeDoc, id string) *ai.BTNode
 	return cur
 }
 
+func btNodeAt(root *ai.BTNodeDoc, detached []ai.BTNodeDoc, id string) *ai.BTNodeDoc {
+	if id == "root" {
+		return root
+	}
+	if dIdx, rest, ok := btParseTopDetached(id); ok {
+		if dIdx < 0 || dIdx >= len(detached) {
+			return nil
+		}
+		return btWalkSubpath(&detached[dIdx], rest)
+	}
+	rest, ok := strings.CutPrefix(id, "root/")
+	if !ok {
+		return nil
+	}
+	return btWalkSubpath(root, rest)
+}
+
 func btParentOf(id string) (parentID string, childIdx int, isDecoratorChild bool, ok bool) {
-	if id == "root" || strings.HasPrefix(id, "detached:") {
+	if id == "root" {
 		return "", -1, false, false
 	}
 	sep := strings.LastIndexByte(id, '/')
 	if sep <= 0 {
+		// Top-level "detached:<idx>" has no parent; nested "detached:<idx>/..." has a slash and a parent.
 		return "", -1, false, false
 	}
 	parentID = id[:sep]
@@ -427,7 +463,7 @@ func btParentOf(id string) (parentID string, childIdx int, isDecoratorChild bool
 		return parentID, -1, true, true
 	}
 	idx, err := strconv.Atoi(seg)
-	if err != nil {
+	if err != nil || idx < 0 {
 		return "", -1, false, false
 	}
 	return parentID, idx, false, true
@@ -455,7 +491,7 @@ func (e *Editor) AddBTChildNode(parentID string, node ai.BTNodeDoc) (string, err
 		cat := BTNodeCategoryOf(parent.Type)
 		switch cat {
 		case BTCategoryComposite:
-			if parent.Type == ai.BTNodeWeightedSelector && node.Weight <= 0 {
+			if parent.Type == ai.BTNodeWeightedSelector && !isValidPositiveWeight(node.Weight) {
 				node.Weight = 1
 			}
 			if parent.Type != ai.BTNodeWeightedSelector {
@@ -522,14 +558,14 @@ func (e *Editor) WireBTNode(parentID, childID string) error {
 
 		// Extract child subtree first, then attach under parent (re-resolving parent after slice removal).
 		moved := cloneBTNode(*child)
-		if idxStr, ok := strings.CutPrefix(childID, "detached:"); ok {
-			idx, _ := strconv.Atoi(idxStr)
-			*detached = slices.Delete(*detached, idx, idx+1)
-			// Re-resolve parent if parent was a detached node after idx.
-			if pIdxStr, pOk := strings.CutPrefix(parentID, "detached:"); pOk {
-				pIdx, _ := strconv.Atoi(pIdxStr)
-				if pIdx > idx {
+		if dIdx, rest, isDet := btParseTopDetached(childID); isDet && rest == "" {
+			*detached = slices.Delete(*detached, dIdx, dIdx+1)
+			// Re-resolve parent if parent was a detached tree (or descendant) after dIdx.
+			if pIdx, pRest, pIsDet := btParseTopDetached(parentID); pIsDet && pIdx > dIdx {
+				if pRest == "" {
 					parentID = fmt.Sprintf("detached:%d", pIdx-1)
+				} else {
+					parentID = fmt.Sprintf("detached:%d/%s", pIdx-1, pRest)
 				}
 			}
 		} else {
@@ -558,7 +594,7 @@ func (e *Editor) WireBTNode(parentID, childID string) error {
 			moved.Weight = 0
 			targetParent.Child = &moved
 		} else {
-			if targetParent.Type == ai.BTNodeWeightedSelector && moved.Weight <= 0 {
+			if targetParent.Type == ai.BTNodeWeightedSelector && !isValidPositiveWeight(moved.Weight) {
 				moved.Weight = 1
 			} else if targetParent.Type != ai.BTNodeWeightedSelector {
 				moved.Weight = 0
@@ -588,94 +624,152 @@ func adjustBTPathAfterDelete(targetID, parentID string, deletedIdx int) string {
 	return fmt.Sprintf("%s/%d%s", parentID, idx-1, tail)
 }
 
+func removeBTNodeFromTree(d *ai.BehaviorTreeDoc, detached *[]ai.BTNodeDoc, nodeID string, relinkChildren bool) error {
+	if dIdx, rest, isDet := btParseTopDetached(nodeID); isDet && rest == "" {
+		if dIdx < 0 || dIdx >= len(*detached) {
+			return fmt.Errorf("editor: detached BT node %q not found", nodeID)
+		}
+		removed := (*detached)[dIdx]
+		*detached = slices.Delete(*detached, dIdx, dIdx+1)
+		if relinkChildren {
+			if removed.Child != nil {
+				c := cloneBTNode(*removed.Child)
+				c.Weight = 0
+				*detached = append(*detached, c)
+			} else {
+				for _, ch := range removed.Children {
+					c := cloneBTNode(ch)
+					c.Weight = 0
+					*detached = append(*detached, c)
+				}
+			}
+		}
+		return nil
+	}
+	if nodeID == "root" {
+		if relinkChildren {
+			if d.Root.Child != nil {
+				promoted := cloneBTNode(*d.Root.Child)
+				promoted.Weight = 0
+				d.Root = promoted
+				return nil
+			}
+			if len(d.Root.Children) == 1 {
+				promoted := cloneBTNode(d.Root.Children[0])
+				promoted.Weight = 0
+				d.Root = promoted
+				return nil
+			}
+		}
+		return errors.New("editor: cannot remove the root node without a single child to promote")
+	}
+	parentID, idx, isDec, ok := btParentOf(nodeID)
+	if !ok {
+		return fmt.Errorf("editor: invalid BT node ID %q", nodeID)
+	}
+	parent := btNodeAt(&d.Root, *detached, parentID)
+	if parent == nil {
+		return fmt.Errorf("editor: BT parent %q not found", parentID)
+	}
+	var removed ai.BTNodeDoc
+	if isDec {
+		if parent.Child == nil {
+			return fmt.Errorf("editor: BT node %q not found", nodeID)
+		}
+		removed = *parent.Child
+		if relinkChildren && removed.Child != nil {
+			promoted := cloneBTNode(*removed.Child)
+			promoted.Weight = 0
+			parent.Child = &promoted
+		} else if relinkChildren && len(removed.Children) >= 1 {
+			// Promote the first child to the single-child decorator and preserve extra children as detached nodes.
+			promoted := cloneBTNode(removed.Children[0])
+			promoted.Weight = 0
+			parent.Child = &promoted
+			for _, extra := range removed.Children[1:] {
+				c := cloneBTNode(extra)
+				c.Weight = 0
+				*detached = append(*detached, c)
+			}
+		} else {
+			parent.Child = nil
+		}
+		return nil
+	}
+	if idx < 0 || idx >= len(parent.Children) {
+		return fmt.Errorf("editor: BT node %q not found", nodeID)
+	}
+	removed = parent.Children[idx]
+	var replacement []ai.BTNodeDoc
+	if relinkChildren {
+		if removed.Child != nil {
+			promoted := cloneBTNode(*removed.Child)
+			if parent.Type == ai.BTNodeWeightedSelector && !isValidPositiveWeight(promoted.Weight) {
+				promoted.Weight = 1
+			} else if parent.Type != ai.BTNodeWeightedSelector {
+				promoted.Weight = 0
+			}
+			replacement = []ai.BTNodeDoc{promoted}
+		} else if len(removed.Children) > 0 {
+			replacement = make([]ai.BTNodeDoc, len(removed.Children))
+			for i, ch := range removed.Children {
+				c := cloneBTNode(ch)
+				if parent.Type == ai.BTNodeWeightedSelector && !isValidPositiveWeight(c.Weight) {
+					c.Weight = 1
+				} else if parent.Type != ai.BTNodeWeightedSelector {
+					c.Weight = 0
+				}
+				replacement[i] = c
+			}
+		}
+	}
+	next := make([]ai.BTNodeDoc, 0, len(parent.Children)-1+len(replacement))
+	next = append(next, parent.Children[:idx]...)
+	next = append(next, replacement...)
+	next = append(next, parent.Children[idx+1:]...)
+	parent.Children = next
+	return nil
+}
+
 // RemoveBTNode deletes nodeID from the behavior tree as an undoable command.
-// When relinkChildren is true, a deleted decorator's child or composite's children are spliced up into the parent.
+// When relinkChildren is true, a deleted decorator's child or composite's children are spliced up into the parent
+// (preserving excess children of a multi-child composite under a single-child decorator as detached nodes).
 func (e *Editor) RemoveBTNode(nodeID string, relinkChildren bool) error {
 	return e.editBT("Remove BT node "+nodeID, func(d *ai.BehaviorTreeDoc, detached *[]ai.BTNodeDoc) error {
-		if idxStr, ok := strings.CutPrefix(nodeID, "detached:"); ok {
-			idx, err := strconv.Atoi(idxStr)
-			if err != nil || idx < 0 || idx >= len(*detached) {
-				return fmt.Errorf("editor: detached BT node %q not found", nodeID)
-			}
-			*detached = slices.Delete(*detached, idx, idx+1)
-			return nil
+		return removeBTNodeFromTree(d, detached, nodeID, relinkChildren)
+	})
+}
+
+// DetachBTNode disconnects childID from its parent and places its subtree into the canvas detached workspace.
+func (e *Editor) DetachBTNode(childID string) error {
+	return e.editBT("Detach BT node "+childID, func(d *ai.BehaviorTreeDoc, detached *[]ai.BTNodeDoc) error {
+		if childID == "root" {
+			return errors.New("editor: cannot detach the behavior tree root")
 		}
-		if nodeID == "root" {
-			if relinkChildren {
-				if d.Root.Child != nil {
-					promoted := cloneBTNode(*d.Root.Child)
-					promoted.Weight = 0
-					d.Root = promoted
-					return nil
-				}
-				if len(d.Root.Children) == 1 {
-					promoted := cloneBTNode(d.Root.Children[0])
-					promoted.Weight = 0
-					d.Root = promoted
-					return nil
-				}
-			}
-			return errors.New("editor: cannot remove the root node without a single child to promote")
-		}
-		parentID, idx, isDec, ok := btParentOf(nodeID)
+		parentID, idx, isDec, ok := btParentOf(childID)
 		if !ok {
-			return fmt.Errorf("editor: invalid BT node ID %q", nodeID)
+			return fmt.Errorf("editor: node %q is not attached to a parent", childID)
 		}
 		parent := btNodeAt(&d.Root, *detached, parentID)
 		if parent == nil {
 			return fmt.Errorf("editor: BT parent %q not found", parentID)
 		}
-		var removed ai.BTNodeDoc
+		var moved ai.BTNodeDoc
 		if isDec {
 			if parent.Child == nil {
-				return fmt.Errorf("editor: BT node %q not found", nodeID)
+				return fmt.Errorf("editor: BT node %q not found", childID)
 			}
-			removed = *parent.Child
-			if relinkChildren && removed.Child != nil {
-				promoted := cloneBTNode(*removed.Child)
-				promoted.Weight = 0
-				parent.Child = &promoted
-			} else if relinkChildren && len(removed.Children) == 1 {
-				promoted := cloneBTNode(removed.Children[0])
-				promoted.Weight = 0
-				parent.Child = &promoted
-			} else {
-				parent.Child = nil
+			moved = cloneBTNode(*parent.Child)
+			parent.Child = nil
+		} else {
+			if idx < 0 || idx >= len(parent.Children) {
+				return fmt.Errorf("editor: BT node %q not found", childID)
 			}
-			return nil
+			moved = cloneBTNode(parent.Children[idx])
+			parent.Children = slices.Delete(parent.Children, idx, idx+1)
 		}
-		if idx < 0 || idx >= len(parent.Children) {
-			return fmt.Errorf("editor: BT node %q not found", nodeID)
-		}
-		removed = parent.Children[idx]
-		var replacement []ai.BTNodeDoc
-		if relinkChildren {
-			if removed.Child != nil {
-				promoted := cloneBTNode(*removed.Child)
-				if parent.Type == ai.BTNodeWeightedSelector && promoted.Weight <= 0 {
-					promoted.Weight = 1
-				} else if parent.Type != ai.BTNodeWeightedSelector {
-					promoted.Weight = 0
-				}
-				replacement = []ai.BTNodeDoc{promoted}
-			} else if len(removed.Children) > 0 {
-				replacement = make([]ai.BTNodeDoc, len(removed.Children))
-				for i, ch := range removed.Children {
-					c := cloneBTNode(ch)
-					if parent.Type == ai.BTNodeWeightedSelector && c.Weight <= 0 {
-						c.Weight = 1
-					} else if parent.Type != ai.BTNodeWeightedSelector {
-						c.Weight = 0
-					}
-					replacement[i] = c
-				}
-			}
-		}
-		next := make([]ai.BTNodeDoc, 0, len(parent.Children)-1+len(replacement))
-		next = append(next, parent.Children[:idx]...)
-		next = append(next, replacement...)
-		next = append(next, parent.Children[idx+1:]...)
-		parent.Children = next
+		moved.Weight = 0
+		*detached = append(*detached, moved)
 		return nil
 	})
 }
@@ -802,7 +896,7 @@ func validateBTDiagnostics(doc *ai.BehaviorTreeDoc, detached []ai.BTNodeDoc, rel
 		if n == nil {
 			return
 		}
-		if inWeighted && n.Weight <= 0 {
+		if inWeighted && !isValidPositiveWeight(n.Weight) {
 			diags = append(diags, GraphDiagnostic{NodeID: nodeID, Field: "weight", Severity: GraphDiagError, Message: "weighted_selector child requires positive weight"})
 		}
 		switch n.Type {
@@ -879,6 +973,10 @@ func validateBTDiagnostics(doc *ai.BehaviorTreeDoc, detached []ai.BTNodeDoc, rel
 		case ai.BTNodeWait:
 			if strings.TrimSpace(n.Duration) == "" {
 				diags = append(diags, GraphDiagnostic{NodeID: nodeID, Field: "duration", Severity: GraphDiagError, Message: "wait requires duration"})
+			} else if !strings.HasPrefix(n.Duration, "${") {
+				if d, err := time.ParseDuration(n.Duration); err != nil || d < 0 {
+					diags = append(diags, GraphDiagnostic{NodeID: nodeID, Field: "duration", Severity: GraphDiagError, Message: fmt.Sprintf("invalid wait duration %q", n.Duration)})
+				}
 			}
 		case ai.BTNodeAction:
 			if strings.TrimSpace(n.Action) == "" {
@@ -891,8 +989,13 @@ func validateBTDiagnostics(doc *ai.BehaviorTreeDoc, detached []ai.BTNodeDoc, rel
 		case ai.BTNodeSubtree:
 			if strings.TrimSpace(n.Path) == "" {
 				diags = append(diags, GraphDiagnostic{NodeID: nodeID, Field: "path", Severity: GraphDiagError, Message: "subtree node requires path"})
-			} else if relPath != "" && normalizeGraphLayoutKey(n.Path) == normalizeGraphLayoutKey(relPath) {
-				diags = append(diags, GraphDiagnostic{NodeID: nodeID, Field: "path", Severity: GraphDiagError, Message: "subtree self-cycle detected"})
+			} else if relPath != "" {
+				curClean := normalizeGraphLayoutKey(relPath)
+				targetClean := normalizeGraphLayoutKey(n.Path)
+				resolvedRel := normalizeGraphLayoutKey(path.Join(path.Dir(curClean), targetClean))
+				if targetClean == curClean || resolvedRel == curClean {
+					diags = append(diags, GraphDiagnostic{NodeID: nodeID, Field: "path", Severity: GraphDiagError, Message: "subtree self-cycle detected"})
+				}
 			}
 		default:
 			diags = append(diags, GraphDiagnostic{NodeID: nodeID, Field: "type", Severity: GraphDiagError, Message: fmt.Sprintf("unknown BT node type %q", n.Type)})
@@ -908,6 +1011,21 @@ func validateBTDiagnostics(doc *ai.BehaviorTreeDoc, detached []ai.BTNodeDoc, rel
 			Message:  "detached node is not connected to the tree root",
 		})
 		walk(&detached[i], dID, false)
+	}
+	hasErr := false
+	for _, dg := range diags {
+		if dg.Severity == GraphDiagError {
+			hasErr = true
+			break
+		}
+	}
+	if !hasErr {
+		if err := ai.ValidateBehaviorTree(doc); err != nil {
+			diags = append(diags, GraphDiagnostic{
+				Severity: GraphDiagError,
+				Message:  err.Error(),
+			})
+		}
 	}
 	return diags
 }
@@ -1108,18 +1226,64 @@ func (e *Editor) deleteBTSelection(nodeIDs []string, edgeID string) error {
 	if edgeID != "" {
 		if rest, ok := strings.CutPrefix(edgeID, "bt:"); ok {
 			if _, childID, ok := strings.Cut(rest, "->"); ok && childID != "" {
-				return e.RemoveBTNode(childID, false)
+				return e.DetachBTNode(childID)
 			}
 		}
 	}
-	for _, id := range nodeIDs {
-		return e.RemoveBTNode(id, true)
+	if len(nodeIDs) == 0 {
+		return nil
 	}
-	return nil
+	// Deduplicate and drop any node whose ancestor is also selected.
+	var targets []string
+	for _, id := range nodeIDs {
+		if id == "" || slices.Contains(targets, id) {
+			continue
+		}
+		covered := false
+		for _, other := range nodeIDs {
+			if other != id && btIsAncestorOrSelf(other, id) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			targets = append(targets, id)
+		}
+	}
+	// Sort deeper paths first and descending sibling/detached indices so earlier deletes never shift later paths.
+	slices.SortFunc(targets, btDeleteSortOrder)
+	return e.editBT("Remove BT selection", func(d *ai.BehaviorTreeDoc, detached *[]ai.BTNodeDoc) error {
+		relink := len(targets) == 1
+		for _, id := range targets {
+			if err := removeBTNodeFromTree(d, detached, id, relink); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func btDeleteSortOrder(a, b string) int {
+	da := strings.Count(a, "/")
+	db := strings.Count(b, "/")
+	if da != db {
+		return db - da // deeper first
+	}
+	if aIdx, aRest, aDet := btParseTopDetached(a); aDet && aRest == "" {
+		if bIdx, bRest, bDet := btParseTopDetached(b); bDet && bRest == "" {
+			return bIdx - aIdx // descending detached index
+		}
+	}
+	pa, ia, _, oka := btParentOf(a)
+	pb, ib, _, okb := btParentOf(b)
+	if oka && okb && pa == pb {
+		return ib - ia // descending sibling index
+	}
+	return strings.Compare(b, a)
 }
 
 // BehaviorTreePanelView renders the Behavior Tree visual editor panel (hierarchical tree canvas,
-// 21-type node creator, node property inspector, typed Blackboard panel, and live diagnostics).
+// quick Composite/Decorator/Leaf node creators, selected node summary, typed Blackboard panel, and live diagnostics).
 func BehaviorTreePanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	return core.Show{
 		When: func() bool {
@@ -1304,11 +1468,28 @@ func btSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.Pal
 				Gap: 6,
 				Children: []core.Node{
 					specSectionLabel(curPal, ed.T("bt.blackboard")),
-					specButton(curPal, "bt-bb-add", func() string { return "+" }, false, func() bool {
-						return ed.Playing()
-					}, func() {
-						keyName := fmt.Sprintf("key_%d", len(doc.Blackboard)+1)
-						ed.report(ed.AddBTBlackboardKey(ai.BTBlackboardKeyDoc{Key: keyName, Type: ai.BBTypeBool}))
+					specPanelButton(curPal, specPanelButtonSpec{
+						TestID:  "bt-bb-add",
+						Icon:    lucide.Plus,
+						Label:   ed.T("bt.addBlackboardKey"),
+						Variant: specBtnQuiet,
+						Compact: true,
+						Disabled: func() bool {
+							return ed.Playing()
+						},
+						OnPress: func() {
+							used := make(map[string]bool, len(doc.Blackboard))
+							for _, k := range doc.Blackboard {
+								used[k.Key] = true
+							}
+							for n := len(doc.Blackboard) + 1; ; n++ {
+								keyName := fmt.Sprintf("key_%d", n)
+								if !used[keyName] {
+									ed.report(ed.AddBTBlackboardKey(ai.BTBlackboardKeyDoc{Key: keyName, Type: ai.BBTypeBool}))
+									return
+								}
+							}
+						},
 					}),
 				},
 			},
@@ -1339,10 +1520,18 @@ func btSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.Pal
 					Children: []core.Node{
 						core.Text{Content: kName + defStr, Style: core.Style{FlexGrow: 1, FontSize: 11.5, FontWeight: 600, Color: curPal.TextPrimary}},
 						core.Text{Content: string(entry.Type), Style: core.Style{FontSize: 11, FontFamily: core.FontMonospace, Color: curPal.TextMuted}},
-						specButton(curPal, fmt.Sprintf("bt-bb-del-%d", i), func() string { return "×" }, false, func() bool {
-							return ed.Playing()
-						}, func() {
-							ed.report(ed.RemoveBTBlackboardKey(kName))
+						specPanelButton(curPal, specPanelButtonSpec{
+							TestID:  fmt.Sprintf("bt-bb-del-%d", i),
+							Icon:    lucide.X,
+							Label:   ed.T("bt.removeBlackboardKey", l10n.Param("key", kName)),
+							Variant: specBtnQuiet,
+							Compact: true,
+							Disabled: func() bool {
+								return ed.Playing()
+							},
+							OnPress: func() {
+								ed.report(ed.RemoveBTBlackboardKey(kName))
+							},
 						}),
 					},
 				})
@@ -1514,6 +1703,9 @@ func cloneBTAnyMap(src map[string]any) map[string]any {
 }
 
 func cloneBTAny(v any) any {
+	if v == nil {
+		return nil
+	}
 	switch x := v.(type) {
 	case []any:
 		cp := make([]any, len(x))
@@ -1524,6 +1716,22 @@ func cloneBTAny(v any) any {
 	case map[string]any:
 		return cloneBTAnyMap(x)
 	default:
+		rv := reflect.ValueOf(v)
+		if rv.Kind() == reflect.Slice && !rv.IsNil() {
+			cp := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				elem := rv.Index(i)
+				if elem.Kind() == reflect.Interface || elem.Kind() == reflect.Slice || elem.Kind() == reflect.Map {
+					cloned := cloneBTAny(elem.Interface())
+					if cloned != nil {
+						cp.Index(i).Set(reflect.ValueOf(cloned))
+					}
+				} else {
+					cp.Index(i).Set(elem)
+				}
+			}
+			return cp.Interface()
+		}
 		return v
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
@@ -74,14 +75,18 @@ func (e *Editor) ensureYarnCanvas() *NodeGraphCanvas {
 	return e.yarn.canvas
 }
 
+func yarnLayoutKeyFor(filePath, relPath string) string {
+	if relPath != "" {
+		return normalizeGraphLayoutKey(relPath)
+	}
+	if filePath != "" {
+		return normalizeGraphLayoutKey(filePath)
+	}
+	return ""
+}
+
 func (e *Editor) yarnLayoutKey() string {
-	if e.yarn.meta.relPath != "" {
-		return normalizeGraphLayoutKey(e.yarn.meta.relPath)
-	}
-	if e.yarn.meta.path != "" {
-		return normalizeGraphLayoutKey(e.yarn.meta.path)
-	}
-	return "yarn:untitled"
+	return yarnLayoutKeyFor(e.yarn.meta.path, e.yarn.meta.relPath)
 }
 
 // YarnOpen reports whether a *.yarn document is open in the visual editor.
@@ -188,10 +193,7 @@ func (e *Editor) openYarn(src, filePath, relPath string) error {
 	}
 	beforeMeta := e.yarn.meta
 	afterMeta := yarnMeta{path: filePath, relPath: relPath}
-	layoutKey := normalizeGraphLayoutKey(relPath)
-	if layoutKey == "" {
-		layoutKey = normalizeGraphLayoutKey(filePath)
-	}
+	layoutKey := yarnLayoutKeyFor(filePath, relPath)
 	loadedPos := e.LoadGraphLayout(layoutKey)
 	e.History.Execute(&yarnCmd{
 		ed:          e,
@@ -348,22 +350,33 @@ func (e *Editor) editYarn(label string, mutate func(d *YarnDocument, pos map[str
 	return nil
 }
 
+func validateYarnTitle(title string) (string, error) {
+	t := strings.TrimSpace(title)
+	if t == "" || strings.ContainsAny(t, " \t\r\n") {
+		return "", fmt.Errorf("editor: invalid yarn passage title %q", title)
+	}
+	if strings.Contains(t, "//") || strings.Contains(t, "<<") || strings.Contains(t, ">>") || t == "---" || t == "===" {
+		return "", fmt.Errorf("editor: yarn passage title %q contains reserved syntax", title)
+	}
+	return t, nil
+}
+
 // AddYarnPassage appends a new passage node to the open Yarn dialogue as an undoable command.
 func (e *Editor) AddYarnPassage(title, tags, body string) error {
-	title = strings.TrimSpace(title)
-	if title == "" || strings.ContainsAny(title, " \t\r\n") {
-		return fmt.Errorf("editor: invalid yarn passage title %q", title)
+	clean, err := validateYarnTitle(title)
+	if err != nil {
+		return err
 	}
-	return e.editYarn("Add Yarn passage "+title, func(d *YarnDocument, _ map[string]GraphPos) error {
+	return e.editYarn("Add Yarn passage "+clean, func(d *YarnDocument, _ map[string]GraphPos) error {
 		for _, p := range d.Passages {
-			if p.Title == title {
-				return fmt.Errorf("editor: yarn passage %q already exists", title)
+			if p.Title == clean {
+				return fmt.Errorf("editor: yarn passage %q already exists", clean)
 			}
 		}
 		d.Passages = append(d.Passages, YarnPassage{
-			Title: title,
+			Title: clean,
 			Tags:  strings.TrimSpace(tags),
-			Body:  strings.TrimRight(body, "\r\n"),
+			Body:  strings.ReplaceAll(body, "\r\n", "\n"),
 		})
 		return nil
 	})
@@ -387,18 +400,18 @@ func (e *Editor) RemoveYarnPassage(title string) error {
 
 // RenameYarnPassage renames passage oldTitle to newTitle and updates every incoming <<jump oldTitle>> target across all passages.
 func (e *Editor) RenameYarnPassage(oldTitle, newTitle string) error {
-	newTitle = strings.TrimSpace(newTitle)
-	if newTitle == "" || strings.ContainsAny(newTitle, " \t\r\n") {
-		return fmt.Errorf("editor: invalid yarn passage title %q", newTitle)
+	clean, err := validateYarnTitle(newTitle)
+	if err != nil {
+		return err
 	}
-	if oldTitle == newTitle {
+	if oldTitle == clean {
 		return nil
 	}
-	return e.editYarn("Rename Yarn passage "+oldTitle+" to "+newTitle, func(d *YarnDocument, pos map[string]GraphPos) error {
+	return e.editYarn("Rename Yarn passage "+oldTitle+" to "+clean, func(d *YarnDocument, pos map[string]GraphPos) error {
 		idx := -1
 		for i, p := range d.Passages {
-			if p.Title == newTitle {
-				return fmt.Errorf("editor: yarn passage %q already exists", newTitle)
+			if p.Title == clean {
+				return fmt.Errorf("editor: yarn passage %q already exists", clean)
 			}
 			if p.Title == oldTitle {
 				idx = i
@@ -407,25 +420,25 @@ func (e *Editor) RenameYarnPassage(oldTitle, newTitle string) error {
 		if idx < 0 {
 			return fmt.Errorf("editor: yarn passage %q not found", oldTitle)
 		}
-		d.Passages[idx].Title = newTitle
+		d.Passages[idx].Title = clean
 		for i := range d.Passages {
-			d.Passages[i].Body = rewriteYarnJumps(d.Passages[i].Body, oldTitle, newTitle)
+			d.Passages[i].Body = rewriteYarnJumps(d.Passages[i].Body, oldTitle, clean)
 		}
 		if oldPos, ok := pos[oldTitle]; ok {
 			delete(pos, oldTitle)
-			pos[newTitle] = oldPos
+			pos[clean] = oldPos
 		}
 		return nil
 	})
 }
 
-// UpdateYarnPassage updates a passage's tags and body as an undoable command.
+// UpdateYarnPassage updates a passage's tags and body as an undoable command, preserving trailing newlines while editing.
 func (e *Editor) UpdateYarnPassage(title, tags, body string) error {
 	return e.editYarn("Edit Yarn passage "+title, func(d *YarnDocument, _ map[string]GraphPos) error {
 		for i := range d.Passages {
 			if d.Passages[i].Title == title {
 				d.Passages[i].Tags = strings.TrimSpace(tags)
-				d.Passages[i].Body = strings.TrimRight(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+				d.Passages[i].Body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 				return nil
 			}
 		}
@@ -435,11 +448,11 @@ func (e *Editor) UpdateYarnPassage(title, tags, body string) error {
 
 // AddYarnJumpEdge appends a choice jump (when choiceText != "") or direct <<jump toTitle>> to fromTitle's body.
 func (e *Editor) AddYarnJumpEdge(fromTitle, toTitle, choiceText string) error {
-	toTitle = strings.TrimSpace(toTitle)
-	if toTitle == "" || strings.ContainsAny(toTitle, " \t\r\n") {
+	cleanTarget, err := validateYarnTitle(toTitle)
+	if err != nil {
 		return fmt.Errorf("editor: invalid yarn jump target %q", toTitle)
 	}
-	return e.editYarn("Connect Yarn "+fromTitle+" -> "+toTitle, func(d *YarnDocument, _ map[string]GraphPos) error {
+	return e.editYarn("Connect Yarn "+fromTitle+" -> "+cleanTarget, func(d *YarnDocument, _ map[string]GraphPos) error {
 		idx := slices.IndexFunc(d.Passages, func(p YarnPassage) bool { return p.Title == fromTitle })
 		if idx < 0 {
 			return fmt.Errorf("editor: yarn passage %q not found", fromTitle)
@@ -447,9 +460,9 @@ func (e *Editor) AddYarnJumpEdge(fromTitle, toTitle, choiceText string) error {
 		body := strings.TrimRight(d.Passages[idx].Body, "\n")
 		var addition string
 		if ct := strings.TrimSpace(choiceText); ct != "" {
-			addition = fmt.Sprintf("-> %s\n    <<jump %s>>", ct, toTitle)
+			addition = fmt.Sprintf("-> %s\n    <<jump %s>>", ct, cleanTarget)
 		} else {
-			addition = fmt.Sprintf("<<jump %s>>", toTitle)
+			addition = fmt.Sprintf("<<jump %s>>", cleanTarget)
 		}
 		if body == "" {
 			d.Passages[idx].Body = addition
@@ -476,12 +489,20 @@ func (e *Editor) RemoveYarnJumpEdge(fromTitle string, edgeIndex int) error {
 		if lineIdx < 0 || lineIdx >= len(lines) {
 			return errors.New("editor: jump line index out of range")
 		}
-		// If the preceding line is a '-> choice' and the jump is its sole indented line, delete both cleanly.
+		// If the preceding line is a '-> choice' and no non-blank/non-comment line continues the choice block after lineIdx, delete both cleanly.
 		removeStart := lineIdx
 		if lineIdx > 0 && strings.HasPrefix(strings.TrimSpace(lines[lineIdx-1]), "->") {
 			choiceIndent := leadingSpaces(lines[lineIdx-1])
 			jumpIndent := leadingSpaces(lines[lineIdx])
-			nextStillInChoice := lineIdx+1 < len(lines) && strings.TrimSpace(lines[lineIdx+1]) != "" && leadingSpaces(lines[lineIdx+1]) > choiceIndent
+			nextStillInChoice := false
+			for k := lineIdx + 1; k < len(lines); k++ {
+				t := strings.TrimSpace(lines[k])
+				if t == "" || strings.HasPrefix(t, "//") {
+					continue
+				}
+				nextStillInChoice = leadingSpaces(lines[k]) > choiceIndent
+				break
+			}
 			if jumpIndent > choiceIndent && !nextStillInChoice {
 				removeStart = lineIdx - 1
 			}
@@ -718,8 +739,10 @@ func validateYarnDiagnostics(doc *YarnDocument) []GraphDiagnostic {
 			})
 		}
 	}
-	if !hasBrokenJump {
-		if _, err := dialogue.ParseYarn(encodeYarnDoc(doc)); err != nil {
+	// Always run dialogue.ParseYarn so syntax errors surface even when a broken jump is also present;
+	// suppress only duplicate ErrUnknownNode errors already reported per-passage above.
+	if _, err := dialogue.ParseYarn(encodeYarnDoc(doc)); err != nil {
+		if !hasBrokenJump || !errors.Is(err, dialogue.ErrUnknownNode) {
 			diags = append(diags, GraphDiagnostic{
 				Severity: GraphDiagError,
 				Message:  err.Error(),
@@ -890,10 +913,28 @@ func (e *Editor) deleteYarnSelection(nodeIDs []string, edgeID string) error {
 			}
 		}
 	}
-	for _, id := range nodeIDs {
-		return e.RemoveYarnPassage(id)
+	if len(nodeIDs) == 0 {
+		return nil
 	}
-	return nil
+	return e.editYarn("Remove Yarn selection", func(d *YarnDocument, pos map[string]GraphPos) error {
+		delSet := make(map[string]bool, len(nodeIDs))
+		for _, id := range nodeIDs {
+			delSet[id] = true
+		}
+		remaining := make([]YarnPassage, 0, len(d.Passages))
+		for _, p := range d.Passages {
+			if delSet[p.Title] {
+				delete(pos, p.Title)
+				continue
+			}
+			remaining = append(remaining, p)
+		}
+		if len(remaining) == 0 {
+			return errors.New("editor: cannot remove the last yarn passage")
+		}
+		d.Passages = remaining
+		return nil
+	})
 }
 
 // --- Lossless Deterministic Yarn Parser & Serializer ---
@@ -977,13 +1018,25 @@ func parseYarnDoc(src string) (*YarnDocument, error) {
 	return &doc, nil
 }
 
+func stripYarnHeaderComment(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '/' && i+1 < len(s) && s[i+1] == '/' {
+			if i > 0 && s[i-1] == ':' {
+				continue
+			}
+			return strings.TrimRightFunc(s[:i], unicode.IsSpace)
+		}
+	}
+	return strings.TrimRightFunc(s, unicode.IsSpace)
+}
+
 func applyYarnHeaderLine(p *YarnPassage, trimmed string, lnNum int) error {
 	colon := strings.IndexByte(trimmed, ':')
 	if colon <= 0 {
 		return fmt.Errorf("yarn line %d: invalid header %q", lnNum, trimmed)
 	}
 	key := strings.TrimSpace(trimmed[:colon])
-	val := strings.TrimSpace(trimmed[colon+1:])
+	val := strings.TrimSpace(stripYarnHeaderComment(trimmed[colon+1:]))
 	switch strings.ToLower(key) {
 	case "title":
 		if val == "" {
@@ -1124,9 +1177,17 @@ func yarnPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 							_ = rev.Get()
 							return ed.Playing() || ed.yarn.doc == nil
 						}, func() {
-							n := len(ed.yarn.doc.Passages) + 1
-							title := fmt.Sprintf("Passage_%d", n)
-							ed.report(ed.AddYarnPassage(title, "", "Narrator: ..."))
+							used := make(map[string]bool, len(ed.yarn.doc.Passages))
+							for _, ps := range ed.yarn.doc.Passages {
+								used[ps.Title] = true
+							}
+							for n := len(ed.yarn.doc.Passages) + 1; ; n++ {
+								title := fmt.Sprintf("Passage_%d", n)
+								if !used[title] {
+									ed.report(ed.AddYarnPassage(title, "", "Narrator: ..."))
+									return
+								}
+							}
 						}),
 						specButton(p, "yarn-save", func() string { return ed.T("nodeGraph.save") }, true, func() bool {
 							_ = rev.Get()
@@ -1187,77 +1248,160 @@ func yarnPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 }
 
 func yarnSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.Palette) core.Node {
-	content := core.Dynamic(func(cx *core.Scope) core.Node {
-		_ = rev.Get()
-		curPal := ed.Palette(cx)
+	// Keep draft state and focus outside rev-keyed Dynamic so multiline typing never remounts mid-keystroke or floods undo history.
+	bodyDraft := core.NewSignal(cx, "")
+	draftTitle := core.NewSignal(cx, "")
+	draftTags := core.NewSignal(cx, "")
+	draftDirty := core.NewSignal(cx, false)
+	bodyFocused := core.NewSignal(cx, false)
+
+	lookupSelected := func() (title, tags, body string, ok bool) {
 		doc := ed.yarn.doc
 		if doc == nil {
-			return nil
+			return "", "", "", false
 		}
-		var sections []core.Node
 		selID := ed.ensureYarnCanvas().PrimarySelectedNode()
-		var selPassage *YarnPassage
 		for i := range doc.Passages {
 			if doc.Passages[i].Title == selID {
-				selPassage = &doc.Passages[i]
-				break
+				return doc.Passages[i].Title, doc.Passages[i].Tags, doc.Passages[i].Body, true
 			}
 		}
-		if selPassage != nil {
-			title := selPassage.Title
-			tags := selPassage.Tags
-			body := selPassage.Body
-			sections = append(sections,
+		return "", "", "", false
+	}
+
+	selectedKey := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		t, _, _, ok := lookupSelected()
+		if !ok {
+			return ""
+		}
+		return t
+	})
+
+	cx.Effect(func() {
+		_ = rev.Get()
+		title, tags, body, ok := lookupSelected()
+		cx.Untrack(func() {
+			if !ok {
+				draftTitle.Set("")
+				draftTags.Set("")
+				bodyDraft.Set("")
+				draftDirty.Set(false)
+				return
+			}
+			// Sync from model whenever switching passage or while not actively typing.
+			if title != draftTitle.GetUntracked() || !bodyFocused.GetUntracked() {
+				draftTitle.Set(title)
+				draftTags.Set(tags)
+				bodyDraft.Set(body)
+				draftDirty.Set(false)
+			}
+		})
+	})
+
+	commitDraft := func() {
+		if !draftDirty.GetUntracked() || ed.Playing() {
+			return
+		}
+		title := draftTitle.GetUntracked()
+		if title == "" {
+			return
+		}
+		draftDirty.Set(false)
+		ed.report(ed.UpdateYarnPassage(title, draftTags.GetUntracked(), bodyDraft.GetUntracked()))
+	}
+
+	editorSection := core.Dynamic(func(cx *core.Scope) core.Node {
+		title := selectedKey.Get()
+		if title == "" {
+			return nil
+		}
+		curPal := ed.Palette(cx)
+		input := specInputField(cx, ed, ui.Input{
+			TestID:    "yarn-body-input",
+			Label:     ed.T("yarn.body"),
+			Multiline: true,
+			Disabled:  func() bool { _ = rev.Get(); return ed.Playing() },
+			Style: core.Style{
+				Width:        core.Pct(100),
+				MinHeight:    core.Pt(110),
+				FontFamily:   core.FontMonospace,
+				FontSize:     11.5,
+				Color:        curPal.TextSecondary,
+				Background:   curPal.Raised,
+				BorderWidth:  1,
+				BorderColor:  curPal.LineRaised,
+				CornerRadius: 6,
+				CaretColor:   curPal.Accent.Edge,
+				Focus:        &core.Style{BorderColor: curPal.Accent.Edge},
+			},
+			Value: func() string {
+				return bodyDraft.Get()
+			},
+			OnFocus: func() {
+				bodyFocused.Set(true)
+			},
+			OnChange: func(next string) {
+				bodyDraft.Set(next)
+				draftDirty.Set(true)
+			},
+			OnBlur: func() {
+				bodyFocused.Set(false)
+				commitDraft()
+			},
+		})
+		return core.View{
+			Style: core.Style{Gap: 6},
+			Children: []core.Node{
 				specSectionLabel(curPal, ed.T("yarn.passage")),
 				core.Text{
 					TestID:  "yarn-selected-title",
 					Content: title,
 					Style:   core.Style{FontSize: 12, FontWeight: 600, Color: curPal.TextPrimary},
 				},
-				ui.Input{
-					TestID:      "yarn-body-input",
-					Label:       ed.T("yarn.body"),
-					Multiline:   true,
-					Disabled:    func() bool { return ed.Playing() },
-					Style:       core.Style{Width: core.Pct(100), MinHeight: core.Pt(110), FontFamily: core.FontMonospace, FontSize: 11.5, Color: curPal.TextSecondary, Background: curPal.Raised, BorderWidth: 1, BorderColor: curPal.LineRaised, CornerRadius: 6},
-					Value:       func() string { return body },
-					OnChange: func(next string) {
-						ed.report(ed.UpdateYarnPassage(title, tags, next))
-					},
-				},
-			)
+				input,
+			},
 		}
+	})
 
-		diags := ed.YarnDiagnostics()
-		if len(diags) > 0 {
-			sections = append(sections, specSectionLabel(curPal, ed.T("nodeGraph.diagnostics")))
-			for i, dg := range diags {
-				target := dg.NodeID
-				col := curPal.Warning.Fg
-				if dg.Severity == GraphDiagError {
-					col = curPal.Removed.Fg
-				}
-				sections = append(sections, core.View{
-					TestID: fmt.Sprintf("yarn-diag-%d", i),
-					Role:   core.RoleButton,
-					OnPress: func(core.PressEvent) {
-						if target != "" {
-							ed.ensureYarnCanvas().SelectNode(target)
-							ed.notify()
-						}
-					},
-					Style: core.Style{
-						Padding:      core.Symmetric(4, 6),
-						CornerRadius: 6,
-						Background:   curPal.Raised,
-					},
-					Children: []core.Node{
-						core.Text{Content: dg.Message, Style: core.Style{FontSize: 11, Color: col}},
-					},
-				})
-			}
+	diagSection := core.Dynamic(func(cx *core.Scope) core.Node {
+		_ = rev.Get()
+		curPal := ed.Palette(cx)
+		if ed.yarn.doc == nil {
+			return nil
 		}
-		return core.View{Style: core.Style{Gap: 8}, Children: sections}
+		diags := ed.YarnDiagnostics()
+		if len(diags) == 0 {
+			return nil
+		}
+		rows := make([]core.Node, 0, len(diags)+1)
+		rows = append(rows, specSectionLabel(curPal, ed.T("nodeGraph.diagnostics")))
+		for i, dg := range diags {
+			target := dg.NodeID
+			col := curPal.Warning.Fg
+			if dg.Severity == GraphDiagError {
+				col = curPal.Removed.Fg
+			}
+			rows = append(rows, core.View{
+				TestID: fmt.Sprintf("yarn-diag-%d", i),
+				Role:   core.RoleButton,
+				OnPress: func(core.PressEvent) {
+					if target != "" {
+						ed.ensureYarnCanvas().SelectNode(target)
+						ed.notify()
+					}
+				},
+				Style: core.Style{
+					Padding:      core.Symmetric(4, 6),
+					CornerRadius: 6,
+					Background:   curPal.Raised,
+				},
+				Children: []core.Node{
+					core.Text{Content: dg.Message, Style: core.Style{FontSize: 11, Color: col}},
+				},
+			})
+		}
+		return core.View{Style: core.Style{Gap: 6}, Children: rows}
 	})
 
 	return core.View{
@@ -1271,8 +1415,13 @@ func yarnSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.P
 		},
 		Children: []core.Node{
 			ui.ScrollView{
-				Style:    core.Style{FlexGrow: 1},
-				Children: []core.Node{content},
+				Style: core.Style{FlexGrow: 1},
+				Children: []core.Node{
+					core.View{
+						Style:    core.Style{Gap: 8},
+						Children: []core.Node{editorSection, diagSection},
+					},
+				},
 			},
 		},
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -126,6 +127,8 @@ type NodeGraphModel struct {
 	AllowCycles     bool
 	AllowDuplicates bool
 	AllowSelfLoops  bool
+	// ValidateWireFunc optionally enforces domain-specific connection rules after port/arity/cycle checks pass.
+	ValidateWireFunc func(fromNode, fromPort, toNode, toPort string) error
 }
 
 const (
@@ -341,6 +344,11 @@ func (m *NodeGraphModel) ValidateWire(fromNode, fromPort, toNode, toPort string)
 	if !m.AllowCycles && m.wouldCreateCycle(fromNode, toNode) {
 		return errors.New("editor: connection would create a cycle")
 	}
+	if m.ValidateWireFunc != nil {
+		if err := m.ValidateWireFunc(fromNode, fromPort, toNode, toPort); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -447,15 +455,18 @@ func AutoLayoutGraph(model *NodeGraphModel) map[string]GraphPos {
 			maxRank = r
 		}
 	}
-	// Place any disconnected cycles or unreachable components cleanly after reachable layers.
-	var unvisited []string
+	// Place any disconnected cycles or unreachable components cleanly, one component root at a time,
+	// so disconnected cycles spread across layers instead of collapsing onto a single rank.
 	for _, n := range model.Nodes {
-		if !visited[n.ID] {
-			unvisited = append(unvisited, n.ID)
+		if visited[n.ID] {
+			continue
 		}
-	}
-	if len(unvisited) > 0 {
-		bfsFrom(unvisited, maxRank+1)
+		bfsFrom([]string{n.ID}, maxRank+1)
+		for _, r := range rank {
+			if r > maxRank {
+				maxRank = r
+			}
+		}
 	}
 
 	maxRank = 0
@@ -633,9 +644,17 @@ type NodeGraphCanvas struct {
 	BoxSelectOp  BoxSelectState
 	Panning      bool
 	MinimapDrag  bool
+	minimapSnap  minimapDragSnapshot
 	panLastSX    float32
 	panLastSY    float32
 	fittedOnce   bool
+}
+
+type minimapDragSnapshot struct {
+	active    bool
+	scale     float32
+	worldMinX float32
+	worldMinY float32
 }
 
 // NewNodeGraphCanvas constructs a NodeGraphCanvas with default zoom bounds.
@@ -648,10 +667,14 @@ func NewNodeGraphCanvas() *NodeGraphCanvas {
 }
 
 func (c *NodeGraphCanvas) ensureDefaults() {
-	if c.MinZoom <= 0 {
+	if !isFiniteFloat32(c.MinZoom) || c.MinZoom <= 0 {
 		c.MinZoom = graphMinZoom
 	}
+	if !isFiniteFloat32(c.MaxZoom) || c.MaxZoom <= 0 {
+		c.MaxZoom = graphMaxZoom
+	}
 	if c.MaxZoom <= c.MinZoom {
+		c.MinZoom = graphMinZoom
 		c.MaxZoom = graphMaxZoom
 	}
 	if !isFiniteFloat32(c.Zoom) || c.Zoom <= 0 {
@@ -678,12 +701,18 @@ func clampGraphZoom(z, lo, hi float32) float32 {
 
 // WorldToScreen converts a world coordinate to canvas-local screen coordinates.
 func (c *NodeGraphCanvas) WorldToScreen(wx, wy float32) (float32, float32) {
+	if c == nil {
+		return wx, wy
+	}
 	c.ensureDefaults()
 	return wx*c.Zoom + c.PanX, wy*c.Zoom + c.PanY
 }
 
 // ScreenToWorld converts a canvas-local screen coordinate to world coordinates.
 func (c *NodeGraphCanvas) ScreenToWorld(sx, sy float32) (float32, float32) {
+	if c == nil {
+		return sx, sy
+	}
 	c.ensureDefaults()
 	return (sx - c.PanX) / c.Zoom, (sy - c.PanY) / c.Zoom
 }
@@ -703,7 +732,7 @@ func (c *NodeGraphCanvas) PanBy(dx, dy float32) {
 
 // ZoomAt scales Zoom by factor while keeping the world point under (screenX, screenY) fixed.
 func (c *NodeGraphCanvas) ZoomAt(factor, screenX, screenY float32) {
-	if c == nil || !isFiniteFloat32(factor) || factor <= 0 {
+	if c == nil || !isFiniteFloat32(factor) || factor <= 0 || !isFiniteFloat32(screenX) || !isFiniteFloat32(screenY) {
 		return
 	}
 	c.ensureDefaults()
@@ -760,16 +789,16 @@ func (c *NodeGraphCanvas) FitAll(model *NodeGraphModel, viewW, viewH float32) {
 		return
 	}
 	c.ensureDefaults()
-	if viewW <= 0 {
+	if !isFiniteFloat32(viewW) || viewW <= 0 {
 		viewW = float32(c.ViewSize.Width)
 	}
-	if viewH <= 0 {
+	if !isFiniteFloat32(viewH) || viewH <= 0 {
 		viewH = float32(c.ViewSize.Height)
 	}
-	if viewW <= 0 {
+	if !isFiniteFloat32(viewW) || viewW <= 0 {
 		viewW = 720
 	}
-	if viewH <= 0 {
+	if !isFiniteFloat32(viewH) || viewH <= 0 {
 		viewH = 360
 	}
 	minX, minY, maxX, maxY, ok := c.ContentBounds(model)
@@ -856,9 +885,14 @@ func (c *NodeGraphCanvas) SelectEdge(edgeID string) {
 	c.SelectedEdge = edgeID
 }
 
-// PruneSelection removes any selected node or edge IDs that no longer exist in model.
+// PruneSelection removes any selected node or edge IDs that no longer exist in model (or clears selection when model is nil).
 func (c *NodeGraphCanvas) PruneSelection(model *NodeGraphModel) {
-	if c == nil || model == nil {
+	if c == nil {
+		return
+	}
+	if model == nil {
+		c.SelectedNodes = nil
+		c.SelectedEdge = ""
 		return
 	}
 	if len(c.SelectedNodes) > 0 {
@@ -916,7 +950,7 @@ func (c *NodeGraphCanvas) BeginBoxSelect(wx, wy float32, additive bool) {
 
 // UpdateBoxSelect updates the active box-select corner to world position (wx, wy).
 func (c *NodeGraphCanvas) UpdateBoxSelect(wx, wy float32) {
-	if c == nil || !c.BoxSelectOp.Active {
+	if c == nil || !c.BoxSelectOp.Active || !isFiniteFloat32(wx) || !isFiniteFloat32(wy) {
 		return
 	}
 	c.BoxSelectOp.EndWX = wx
@@ -984,7 +1018,7 @@ func (c *NodeGraphCanvas) BeginNodeDrag(model *NodeGraphModel, nodeID string, st
 
 // UpdateNodeDrag updates live preview coordinates for all nodes in the active drag.
 func (c *NodeGraphCanvas) UpdateNodeDrag(wx, wy float32) {
-	if c == nil || !c.NodeDrag.Active {
+	if c == nil || !c.NodeDrag.Active || !isFiniteFloat32(wx) || !isFiniteFloat32(wy) {
 		return
 	}
 	c.NodeDrag.CurrentWX = wx
@@ -1050,7 +1084,7 @@ func (c *NodeGraphCanvas) BeginWireDrag(model *NodeGraphModel, fromNode, fromPor
 
 // UpdateWireDrag updates the live Bézier wire preview endpoint and evaluates target port compatibility.
 func (c *NodeGraphCanvas) UpdateWireDrag(model *NodeGraphModel, cursorWX, cursorWY float32) {
-	if c == nil || !c.WireDrag.Active {
+	if c == nil || !c.WireDrag.Active || !isFiniteFloat32(cursorWX) || !isFiniteFloat32(cursorWY) {
 		return
 	}
 	c.WireDrag.CursorWorldX = cursorWX
@@ -1085,10 +1119,14 @@ func (c *NodeGraphCanvas) EndWireDrag(model *NodeGraphModel) (fromNode, fromPort
 	if w.HoverNode == "" || w.HoverPort == "" {
 		return w.FromNode, w.FromPort, "", "", false, ""
 	}
-	if model != nil {
-		if err := model.ValidateWire(w.FromNode, w.FromPort, w.HoverNode, w.HoverPort); err != nil {
-			return w.FromNode, w.FromPort, w.HoverNode, w.HoverPort, false, err.Error()
+	if model == nil {
+		if !w.Valid {
+			return w.FromNode, w.FromPort, w.HoverNode, w.HoverPort, false, w.RejectReason
 		}
+		return w.FromNode, w.FromPort, "", "", false, "editor: nil node graph model"
+	}
+	if err := model.ValidateWire(w.FromNode, w.FromPort, w.HoverNode, w.HoverPort); err != nil {
+		return w.FromNode, w.FromPort, w.HoverNode, w.HoverPort, false, err.Error()
 	}
 	return w.FromNode, w.FromPort, w.HoverNode, w.HoverPort, true, ""
 }
@@ -1123,6 +1161,7 @@ func (c *NodeGraphCanvas) CancelInteraction() bool {
 	}
 	if c.MinimapDrag {
 		c.MinimapDrag = false
+		c.minimapSnap = minimapDragSnapshot{}
 		cancelled = true
 	}
 	return cancelled
@@ -1281,7 +1320,7 @@ func clampFloat32(v, lo, hi float32) float32 {
 
 // MinimapRect returns the screen-space rectangle of the bottom-right minimap overlay.
 func (c *NodeGraphCanvas) MinimapRect(viewW, viewH float32) (x, y, w, h float32, visible bool) {
-	if viewW < graphMinimapW+graphMinimapPad*3 || viewH < graphMinimapH+graphMinimapPad*3 {
+	if !isFiniteFloat32(viewW) || !isFiniteFloat32(viewH) || viewW < graphMinimapW+graphMinimapPad*3 || viewH < graphMinimapH+graphMinimapPad*3 {
 		return 0, 0, 0, 0, false
 	}
 	return viewW - graphMinimapW - graphMinimapPad, viewH - graphMinimapH - graphMinimapPad, graphMinimapW, graphMinimapH, true
@@ -1291,6 +1330,9 @@ func (c *NodeGraphCanvas) minimapTransform(model *NodeGraphModel, viewW, viewH f
 	mmX, mmY, mmW, mmH, visible := c.MinimapRect(viewW, viewH)
 	if !visible {
 		return 0, 0, 0, 0, 0, 0, 0, false
+	}
+	if c != nil && c.MinimapDrag && c.minimapSnap.active && c.minimapSnap.scale > 0 {
+		return mmX, mmY, mmW, mmH, c.minimapSnap.scale, c.minimapSnap.worldMinX, c.minimapSnap.worldMinY, true
 	}
 	minX, minY, maxX, maxY, hasNodes := c.ContentBounds(model)
 	// Include current viewport bounds so panning far away stays represented inside the minimap.
@@ -1316,9 +1358,33 @@ func (c *NodeGraphCanvas) minimapTransform(model *NodeGraphModel, viewW, viewH f
 	return mmX, mmY, mmW, mmH, scale, minX, minY, true
 }
 
+// BeginMinimapDrag snapshots the current minimap world transform and pans to (sx, sy).
+func (c *NodeGraphCanvas) BeginMinimapDrag(model *NodeGraphModel, sx, sy, viewW, viewH float32) bool {
+	if c == nil || !isFiniteFloat32(sx) || !isFiniteFloat32(sy) || !isFiniteFloat32(viewW) || !isFiniteFloat32(viewH) {
+		return false
+	}
+	c.minimapSnap = minimapDragSnapshot{}
+	_, _, _, _, scale, wMinX, wMinY, ok := c.minimapTransform(model, viewW, viewH)
+	if !ok || scale <= 0 {
+		return false
+	}
+	c.MinimapDrag = true
+	c.minimapSnap = minimapDragSnapshot{active: true, scale: scale, worldMinX: wMinX, worldMinY: wMinY}
+	return c.PanFromMinimapPoint(model, sx, sy, viewW, viewH)
+}
+
+// EndMinimapDrag ends an active minimap drag and clears its snapshotted transform.
+func (c *NodeGraphCanvas) EndMinimapDrag() {
+	if c == nil {
+		return
+	}
+	c.MinimapDrag = false
+	c.minimapSnap = minimapDragSnapshot{}
+}
+
 // PanFromMinimapPoint centers the viewport on the world point corresponding to screen position (sx, sy) inside the minimap.
 func (c *NodeGraphCanvas) PanFromMinimapPoint(model *NodeGraphModel, sx, sy, viewW, viewH float32) bool {
-	if c == nil {
+	if c == nil || !isFiniteFloat32(sx) || !isFiniteFloat32(sy) || !isFiniteFloat32(viewW) || !isFiniteFloat32(viewH) {
 		return false
 	}
 	mmX, mmY, _, _, scale, wMinX, wMinY, ok := c.minimapTransform(model, viewW, viewH)
@@ -1347,23 +1413,63 @@ type graphLayoutsDoc struct {
 	Graphs  map[string]map[string]GraphPos `json:"graphs,omitempty"`
 }
 
-func (e *Editor) graphLayoutsFilePath() string {
+func (e *Editor) graphLayoutsFilePath() (string, bool) {
 	if e == nil {
-		return ""
+		return "", false
 	}
 	if e.GraphLayoutsPath != "" {
-		return e.GraphLayoutsPath
+		return e.GraphLayoutsPath, false
 	}
 	if e.ProjectPath != "" {
-		return filepath.Join(filepath.Dir(e.ProjectPath), filepath.FromSlash(GraphLayoutsFile))
+		return filepath.Join(filepath.Dir(e.ProjectPath), filepath.FromSlash(GraphLayoutsFile)), true
 	}
-	return ""
+	return "", false
 }
 
-func normalizeGraphLayoutKey(path string) string {
-	p := strings.TrimSpace(filepath.ToSlash(path))
+func normalizeGraphLayoutKey(raw string) string {
+	p := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
+	if p == "" {
+		return ""
+	}
+	p = path.Clean(p)
 	p = strings.TrimPrefix(p, "./")
+	if p == "." || p == "" {
+		return ""
+	}
 	return p
+}
+
+func (e *Editor) verifyGraphLayoutsPath(p string, projectScoped bool) error {
+	if err := refuseSymlinkPath(filepath.Dir(p)); err != nil {
+		return err
+	}
+	if err := refuseSymlinkPath(p); err != nil {
+		return err
+	}
+	if projectScoped && e != nil && e.ProjectPath != "" {
+		root := filepath.Dir(e.ProjectPath)
+		rootReal, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			rootReal = filepath.Clean(root)
+		}
+		dir := filepath.Dir(p)
+		if _, err := os.Lstat(dir); err == nil {
+			dirReal, derr := filepath.EvalSymlinks(dir)
+			if derr != nil {
+				return derr
+			}
+			rel, rerr := filepath.Rel(rootReal, dirReal)
+			if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				return fmt.Errorf("editor: refusing graph layout directory escaping project root: %s", dir)
+			}
+		}
+		if _, err := os.Lstat(p); err == nil {
+			if err := verifyFileWithinProjectRoot(root, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // LoadGraphLayout reads persisted node positions for graphKey from the editor's graph layout metadata.
@@ -1372,8 +1478,11 @@ func (e *Editor) LoadGraphLayout(graphKey string) map[string]GraphPos {
 	if e == nil || key == "" {
 		return nil
 	}
-	p := e.graphLayoutsFilePath()
+	p, projectScoped := e.graphLayoutsFilePath()
 	if p == "" {
+		return nil
+	}
+	if err := e.verifyGraphLayoutsPath(p, projectScoped); err != nil {
 		return nil
 	}
 	data, err := os.ReadFile(p)
@@ -1403,11 +1512,11 @@ func (e *Editor) SaveGraphLayout(graphKey string, positions map[string]GraphPos)
 	if e == nil || key == "" {
 		return nil
 	}
-	p := e.graphLayoutsFilePath()
+	p, projectScoped := e.graphLayoutsFilePath()
 	if p == "" {
 		return nil
 	}
-	if err := refuseSymlinkPath(p); err != nil {
+	if err := e.verifyGraphLayoutsPath(p, projectScoped); err != nil {
 		return err
 	}
 	doc := &graphLayoutsDoc{
@@ -1435,6 +1544,9 @@ func (e *Editor) SaveGraphLayout(graphKey string, positions map[string]GraphPos)
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	if err := e.verifyGraphLayoutsPath(p, projectScoped); err != nil {
 		return err
 	}
 	return writeFileAtomic(p, encoded)

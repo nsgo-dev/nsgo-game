@@ -1031,12 +1031,14 @@ strings:
   bake3d.section.render: 离线渲染
   bake3d.texelsPerUnit: 单位纹素密度
   bake3d.title: 3D 烘焙、渲染与导出
+  bt.addBlackboardKey: 添加黑板键
   bt.addComposite: + 组合
   bt.addDecorator: + 装饰器
   bt.addLeaf: + 叶节点
   bt.blackboard: 黑板
   bt.meta: · {keys} 个黑板键
   bt.noBlackboard: 无黑板键
+  bt.removeBlackboardKey: 删除黑板键 {key}
   bt.selectedNode: 节点
   buildRelease.actionBuild: 构建
   buildRelease.actionResume: 继续
