@@ -421,18 +421,19 @@ type CustomShaderDesc struct {
 	InstanceLayouts []InstanceStreamLayout
 
 	// Pipeline render state.
-	Blend        *gpu.BlendState   // nil defaults to gpu.BlendOpaque()
-	Cull         gpu.CullMode      // zero value is gpu.CullNone
-	FrontFace    gpu.FrontFace     // zero value is gpu.FrontCCW
-	DepthWrite   *bool             // nil defaults to true when DepthFormat != gpu.FormatUndefined
-	DepthCompare gpu.CompareFunc   // zero value defaults to gpu.CompareLess
-	ColorFormat  gpu.TextureFormat // zero value defaults to dev.SurfaceFormat()
-	DepthFormat  gpu.TextureFormat // FormatUndefined disables depth testing
-	SampleCount  int               // 0 defaults to 1
-	Retained     bool              // opt in to automatic restoration across device loss
+	Blend        *gpu.BlendState        // nil defaults to gpu.BlendOpaque(); ignored when ColorTargets is non-empty (cannot be combined with ColorTargets)
+	Cull         gpu.CullMode           // zero value is gpu.CullNone
+	FrontFace    gpu.FrontFace          // zero value is gpu.FrontCCW
+	DepthWrite   *bool                  // nil defaults to true when DepthFormat != gpu.FormatUndefined
+	DepthCompare gpu.CompareFunc        // zero value defaults to gpu.CompareLess
+	ColorFormat  gpu.TextureFormat      // zero value defaults to dev.SurfaceFormat(); cannot be combined with ColorTargets
+	ColorTargets []gpu.ColorTargetState // optional multiple render targets (MRT) for ShaderWGSL fragment shaders outputting @location(0..N-1); falls back to ColorFormat/Blend when empty
+	DepthFormat  gpu.TextureFormat      // FormatUndefined disables depth testing
+	SampleCount  int                    // 0 defaults to 1
+	Retained     bool                   // opt in to automatic restoration across device loss
 }
 
-// Clone returns a deep copy of d, cloning Params, VertexLayout, InstanceLayouts, Blend, and DepthWrite pointers.
+// Clone returns a deep copy of d, cloning Params, VertexLayout, InstanceLayouts, Blend, ColorTargets, and DepthWrite pointers.
 func (d CustomShaderDesc) Clone() CustomShaderDesc {
 	out := d
 	if len(d.Params) > 0 {
@@ -455,9 +456,27 @@ func (d CustomShaderDesc) Clone() CustomShaderDesc {
 		bl := *d.Blend
 		out.Blend = &bl
 	}
+	if len(d.ColorTargets) > 0 {
+		out.ColorTargets = cloneColorTargetStates(d.ColorTargets)
+	}
 	if d.DepthWrite != nil {
 		dw := *d.DepthWrite
 		out.DepthWrite = &dw
+	}
+	return out
+}
+
+func cloneColorTargetStates(src []gpu.ColorTargetState) []gpu.ColorTargetState {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]gpu.ColorTargetState, len(src))
+	for i, ct := range src {
+		if ct.Blend != nil {
+			b := *ct.Blend
+			ct.Blend = &b
+		}
+		out[i] = ct
 	}
 	return out
 }
@@ -552,6 +571,9 @@ func CompileCheckDesc(desc CustomShaderDesc) error {
 		layouts = append(layouts, g2)
 	}
 
+	if err := validateCustomShaderTargetsForDevice(dev, desc); err != nil {
+		return err
+	}
 	pdesc := buildCustomPipelineDesc(dev, desc, prep, mod, layouts)
 	if _, err := dev.CreatePipeline(nil, pdesc); err != nil {
 		return &CustomMaterialError{Material: desc.Label, Message: "pipeline validation failed", Err: err}
@@ -572,6 +594,7 @@ type CustomMaterial struct {
 	wgslSrc string
 
 	pipeline        *gpu.Pipeline
+	colorTargets    []gpu.ColorTargetState
 	vertexLayout    gpu.VertexBufferLayout
 	meshLayoutKind  instancedMeshKind
 	instanceLayouts []InstanceStreamLayout
@@ -630,6 +653,9 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			Message:  "ParamStorageBuffer requires gpu.Features.StorageBuffers, which this device does not support",
 			Err:      gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: StorageBuffers feature unsupported"},
 		}
+	}
+	if err := validateCustomShaderTargetsForDevice(dev, desc); err != nil {
+		return nil, err
 	}
 	if _, err := CombineVertexLayoutsWithLimits(dev.Limits(), prep.vertexBuffers[0], desc.InstanceLayouts...); err != nil {
 		return nil, &CustomMaterialError{
@@ -845,6 +871,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 		}
 
 		pdesc := buildCustomPipelineDesc(dev, desc, prep, mod, layouts)
+		m.colorTargets = cloneColorTargetStates(pdesc.Targets)
 		m.pipeline, initErr = dev.CreatePipeline(cx, pdesc)
 		if initErr != nil {
 			initErr = &CustomMaterialError{
@@ -1792,6 +1819,25 @@ func (m *CustomMaterial) Pipeline() *gpu.Pipeline {
 	return m.pipeline
 }
 
+// ColorTargetCount returns the number of color targets compiled into m's
+// pipeline (1 for standard single-target materials, N for MRT materials, or 0
+// for a nil receiver).
+func (m *CustomMaterial) ColorTargetCount() int {
+	if m == nil {
+		return 0
+	}
+	return len(m.colorTargets)
+}
+
+// ColorTargets returns a deep copy of the resolved [gpu.ColorTargetState] slice
+// compiled into m's pipeline, or nil for a nil receiver.
+func (m *CustomMaterial) ColorTargets() []gpu.ColorTargetState {
+	if m == nil || len(m.colorTargets) == 0 {
+		return nil
+	}
+	return cloneColorTargetStates(m.colorTargets)
+}
+
 // Layout returns the material's @group(1) [gpu.BindGroupLayout], or nil when the material declares no parameters and has no DrawLayout.
 func (m *CustomMaterial) Layout() *gpu.BindGroupLayout {
 	if m == nil {
@@ -2112,6 +2158,9 @@ func prepareCustomShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 			Message:  fmt.Sprintf("unsupported sample count %d (expected 0, 1, or 4)", desc.SampleCount),
 		}
 	}
+	if err := validateCustomShaderTargets(desc); err != nil {
+		return preparedCustomShader{}, err
+	}
 
 	if desc.ExtraLayout != nil && desc.DrawLayout == nil {
 		return preparedCustomShader{}, &CustomMaterialError{
@@ -2411,14 +2460,146 @@ func paramLayoutEntriesAt(layout CustomUniformLayout, dynamicUniform bool, texVi
 	return entries
 }
 
-func buildCustomPipelineDesc(dev *gpu.Device, desc CustomShaderDesc, prep preparedCustomShader, mod *gpu.ShaderModule, layouts []*gpu.BindGroupLayout) gpu.PipelineDesc {
+func validateCustomShaderTargets(desc CustomShaderDesc) error {
+	if desc.DepthFormat != gpu.FormatUndefined && !desc.DepthFormat.IsDepthStencil() {
+		return &CustomMaterialError{
+			Material: desc.Label,
+			Message:  fmt.Sprintf("depth format %s must be a depth/stencil format", desc.DepthFormat),
+		}
+	}
+	if len(desc.ColorTargets) == 0 {
+		if desc.ColorFormat != gpu.FormatUndefined {
+			if err := validateRenderableColorFormat(desc.ColorFormat); err != nil {
+				return &CustomMaterialError{
+					Material: desc.Label,
+					Message:  err.Error(),
+				}
+			}
+		}
+		return nil
+	}
+	if desc.ColorFormat != gpu.FormatUndefined || desc.Blend != nil {
+		return &CustomMaterialError{
+			Material: desc.Label,
+			Message:  "cannot specify ColorFormat or Blend together with ColorTargets; set per-target Format and Blend in ColorTargets",
+		}
+	}
+	if desc.Language == ShaderKage && len(desc.ColorTargets) > 1 {
+		return &CustomMaterialError{
+			Material: desc.Label,
+			Message:  "ShaderKage supports at most one color target (use ShaderWGSL for multiple render targets)",
+		}
+	}
+	for i, ct := range desc.ColorTargets {
+		if ct.Format != gpu.FormatUndefined {
+			if err := validateRenderableColorFormat(ct.Format); err != nil {
+				return &CustomMaterialError{
+					Material: desc.Label,
+					Message:  fmt.Sprintf("ColorTargets[%d]: %v", i, err),
+				}
+			}
+		}
+		if ct.WriteMask != 0 && ct.WriteMask != gpu.ColorWriteNone && ct.WriteMask&^gpu.ColorWriteAll != 0 {
+			return &CustomMaterialError{
+				Material: desc.Label,
+				Message:  fmt.Sprintf("ColorTargets[%d]: invalid WriteMask %d", i, ct.WriteMask),
+			}
+		}
+	}
+	return nil
+}
+
+func validateCustomShaderTargetsForDevice(dev *gpu.Device, desc CustomShaderDesc) error {
+	maxTargets := max(dev.Limits().MaxColorAttachments, 1)
+	if len(desc.ColorTargets) > int(maxTargets) {
+		return &CustomMaterialError{
+			Material: desc.Label,
+			Message:  fmt.Sprintf("%d color targets exceed device MaxColorAttachments %d", len(desc.ColorTargets), maxTargets),
+			Err:      gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: too many color targets"},
+		}
+	}
+	if desc.SampleCount == 4 && !dev.Features().MSAA4x {
+		return &CustomMaterialError{
+			Material: desc.Label,
+			Message:  "4x MSAA custom materials are not supported on this device",
+			Err:      gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: 4x MSAA unsupported"},
+		}
+	}
+	if desc.DepthFormat != gpu.FormatUndefined && !dev.SupportsFormat(desc.DepthFormat) {
+		return &CustomMaterialError{
+			Material: desc.Label,
+			Message:  fmt.Sprintf("depth format %s is not supported on this device", desc.DepthFormat),
+			Err:      gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: unsupported depth format"},
+		}
+	}
+	if len(desc.ColorTargets) > 0 {
+		for i, ct := range desc.ColorTargets {
+			fmtVal := ct.Format
+			if fmtVal == gpu.FormatUndefined {
+				fmtVal = dev.SurfaceFormat()
+			}
+			if !dev.SupportsFormat(fmtVal) {
+				return &CustomMaterialError{
+					Material: desc.Label,
+					Message:  fmt.Sprintf("ColorTargets[%d] format %s is not supported on this device", i, fmtVal),
+					Err:      gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: unsupported color target format"},
+				}
+			}
+		}
+		return nil
+	}
 	colorFmt := desc.ColorFormat
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = dev.SurfaceFormat()
 	}
-	blend := desc.Blend
-	if blend == nil {
-		blend = gpu.BlendOpaque()
+	if !dev.SupportsFormat(colorFmt) {
+		return &CustomMaterialError{
+			Material: desc.Label,
+			Message:  fmt.Sprintf("color format %s is not supported on this device", colorFmt),
+			Err:      gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: unsupported color format"},
+		}
+	}
+	return nil
+}
+
+func buildCustomPipelineDesc(dev *gpu.Device, desc CustomShaderDesc, prep preparedCustomShader, mod *gpu.ShaderModule, layouts []*gpu.BindGroupLayout) gpu.PipelineDesc {
+	var targets []gpu.ColorTargetState
+	if len(desc.ColorTargets) > 0 {
+		targets = make([]gpu.ColorTargetState, len(desc.ColorTargets))
+		for i, ct := range desc.ColorTargets {
+			fmtVal := ct.Format
+			if fmtVal == gpu.FormatUndefined {
+				fmtVal = dev.SurfaceFormat()
+			}
+			mask := ct.WriteMask
+			if mask == 0 {
+				mask = gpu.ColorWriteAll
+			}
+			var blend *gpu.BlendState
+			if ct.Blend != nil {
+				b := *ct.Blend
+				blend = &b
+			}
+			targets[i] = gpu.ColorTargetState{
+				Format:    fmtVal,
+				Blend:     blend,
+				WriteMask: mask,
+			}
+		}
+	} else {
+		colorFmt := desc.ColorFormat
+		if colorFmt == gpu.FormatUndefined {
+			colorFmt = dev.SurfaceFormat()
+		}
+		blend := desc.Blend
+		if blend == nil {
+			blend = gpu.BlendOpaque()
+		}
+		targets = []gpu.ColorTargetState{{
+			Format:    colorFmt,
+			Blend:     blend,
+			WriteMask: gpu.ColorWriteAll,
+		}}
 	}
 	pdesc := gpu.PipelineDesc{
 		Label:         customMatLabel(desc.Label, "pipeline"),
@@ -2431,11 +2612,7 @@ func buildCustomPipelineDesc(dev *gpu.Device, desc CustomShaderDesc, prep prepar
 			FrontFace: desc.FrontFace,
 			CullMode:  desc.Cull,
 		},
-		Targets: []gpu.ColorTargetState{{
-			Format:    colorFmt,
-			Blend:     blend,
-			WriteMask: gpu.ColorWriteAll,
-		}},
+		Targets:     targets,
 		SampleCount: max(desc.SampleCount, 1),
 		Retained:    desc.Retained,
 	}
