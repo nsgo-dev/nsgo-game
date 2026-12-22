@@ -105,7 +105,7 @@ go tool game audio -in sfx/jump.wav -out assets/jump.wav -rate 22050 -channels 1
 go tool game audio -in music/theme.wav -out assets/theme.m4a -format aac -rms-db -14 -bitrate 192
 ```
 
-读取 WAV 或 Ogg Vorbis 文件，重采样到 `-rate`，混合为 `-channels` 个声道，并按峰值（`-peak-db`）或响度（`-rms-db`，带软削波）归一化，两者只能选一，同时指定属于调用方式有误。输入最多可有 64 个声道；`WAVE_FORMAT_EXTENSIBLE` 声道掩码标明扬声器的 5.1 或 7.1 文件按 ITU-R BS.775 系数缩混为单声道或立体声，并舍弃 LFE 声道，其他多于两个声道的文件只能取各声道均值缩混为单声道。WAV 输出精确保留 16 位采样，未做任何改动的 16 位文件转换后采样不变。WAV 输出由 Go 编写；MP3 需要 `PATH` 上有 `ffmpeg`，AAC 使用 `ffmpeg`，在 macOS 上缺少 `ffmpeg` 时改用 `afconvert`；都没有时报错并指出缺少的编码器。
+读取 WAV 或 Ogg Vorbis 文件，重采样到 `-rate`，混合为 `-channels` 个声道，并按峰值（`-peak-db`）或响度（`-rms-db`，带软削波）归一化，两者只能选一，同时指定属于调用方式有误。输入最多可有 64 个声道，但游戏只播放单声道或立体声，所以多于两个声道的文件必须用 `-channels` 指定 1 或 2，否则会被拒绝：`WAVE_FORMAT_EXTENSIBLE` 声道掩码标明扬声器的 5.1 或 7.1 文件按 ITU-R BS.775 系数缩混为单声道或立体声，并舍弃 LFE 声道，其他多于两个声道的文件只能取各声道均值缩混为单声道。WAV 输出精确保留 16 位采样，未做任何改动的 16 位文件转换后采样不变。WAV 输出由 Go 编写；MP3 需要 `PATH` 上有 `ffmpeg`，AAC 使用 `ffmpeg`，在 macOS 上缺少 `ffmpeg` 时改用 `afconvert`；都没有时报错并指出缺少的编码器。
 
 输入旁边有[导入设置附属文件](#资源旁的导入设置)时（例如 `sfx/jump.wav.import.yaml`），它的 `audio` 设置与在 `assets` 中一样生效，包括循环点；命令行上给出的参数优先于附属文件中的同名设置：`-peak-db` 或 `-rms-db` 会替换附属文件中的电平，不论它是哪一种。循环需要 `wav` 输出，附属文件含有其他种类资源的设置时会被拒绝。
 
@@ -638,7 +638,7 @@ credit:
 - 字体目标读取全部 `font` 设置：`size`、`chars` 和 `padding`。以另一种顺序列出同样的字符不会改变任何东西。
 - 模型目标读取 `scale`、`animations` 和 `textureFormat`（`uastc`，可将模型的 PNG/JPEG 纹理转为带 `KHR_texture_basisu` 的 UASTC KTX2；外部图片还会遵循自身图片附属文件的 `filter`、`mipmaps` 与 `srgb`）。
 - `game release` 和 `game credits` 读取 `credit`。任何资源的附属文件都可以带它，可以与 `image`、`audio`、`font` 或 `model` 部分并存，也可以单独出现；`game assets` 不根据它构建任何东西。`author` 和 `license` 是必填项。`license` 是一个 [SPDX 许可证表达式](https://spdx.github.io/spdx-spec/v2.3/SPDX-license-expressions/)：SPDX 许可证列表中的标识符，例如 `CC0-1.0`、`CC-BY-4.0` 或 `OFL-1.1`，用 `AND` 和 `OR` 连接、用括号分组，`+` 表示“或任何更新版本”，`WITH` 表示例外条款，例如 `MIT OR Apache-2.0`；没有标识符的许可证（例如商店或工作室自己的许可证）写作 `LicenseRef-` 加上自己的名字，条款写在 `notice` 里。这里只检查表达式的形式，不对照列表检查标识符，并拒绝 `NONE` 和 `NOASSERTION`。`source` 是资源的来源，通常是一个 URL；`notice` 是许可证要求随资源附带的文字，例如版权声明，会逐字保留，需要时可以写成多行。
-- 音频目标读取全部 `audio` 设置。`loop` 以无限重复的正向循环写入 WAV 输出的 `smpl` 块，并按输出采样率缩放；AAC 和 MP3 不带循环点，所以带循环的声音必须转换为 `wav`。源 WAV 的 `smpl` 块里已有的循环也会照此保留。运行时用 `sound.Music.PlayAuthoredLoop` 播放这个循环。
+- 音频目标读取全部 `audio` 设置。`loop` 以无限重复的正向循环写入 WAV 输出的 `smpl` 块，并按输出采样率缩放；AAC 和 MP3 不带循环点，所以带循环的声音必须转换为 `wav`。源 WAV 的 `smpl` 块里已有的循环也会照此保留。运行时用 `sound.Music.PlayAuthoredLoop` 播放这个循环。多于两个声道的 WAV 必须把 `channels` 设为 1 或 2，并按 [`audio`](#audio) 的方式缩混，因为游戏只播放单声道或立体声。
 
 附属文件中的设置是读取其资源的每个目标的键的一部分，因此新增、编辑或删除这些设置只会重建这些目标，在下次运行之前 `-check` 会报告它们已过期。它的 `credit` 部分、注释和排版不属于键，因为它们不改变任何输出：修正作者的名字不会重建任何东西。附属文件不是资源：资源清单会跳过名为 `*.import.yaml` 的文件，图集也只打包 `.png` 文件。`game pack`、`game tex` 和 `game audio` 也读取输入旁的附属文件，命令行参数优先。目标读取的文件夹（图集的文件夹及其下的文件夹，或纹理、音频、字体、模型输入所在的文件夹）里，如果某个附属文件对应的资源没有任何目标读取，它会被拒绝；因此拼错的文件名、图集文件夹里 JPEG 旁边的附属文件、或者与资源大小写不同的名字（例如 `hero.png` 旁边的 `Hero.PNG.import.yaml`）都会报错，而不是让设置悄无声息地不起作用。只含 `credit` 的附属文件不影响构建，所以它可以放在这些文件夹里任何文件旁边，例如 JPEG 或模型嵌入的图片，只要该文件确实以完全相同的名字存在。
 
