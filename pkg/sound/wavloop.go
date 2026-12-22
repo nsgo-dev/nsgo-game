@@ -10,7 +10,7 @@ import (
 
 // WAVLoop returns the loop authored into src's WAV file: the first forward loop of its first smpl chunk that has one, such as the chunk game assets writes from an import target's loop, from start up to, but not including, end. It reads src.Data only, so ok is false for a source given by URI, and also for one that is not WAV, carries no forward loop, or has a loop that does not lie inside its audio.
 //
-// The times are rounded up to the nanosecond, so a player that turns them back into sample frames, by truncating or by rounding, lands on the authored frames. Pass start to PlayLooped, or let PlayAuthoredLoop read it.
+// The times are rounded up to the nanosecond, so turning them back into sample frames in integer arithmetic, by truncating or by rounding, gives the authored frames; in floating point a frame's time can multiply out just below the frame, so round there, as the software mixer does. Pass start to PlayLooped, or let PlayAuthoredLoop read it.
 func WAVLoop(src audio.Source) (start, end time.Duration, ok bool) {
 	w, ok := scanWAVLoop(src.Data)
 	if !ok {
