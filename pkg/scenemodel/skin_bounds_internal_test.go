@@ -177,7 +177,7 @@ func TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer(t *testing.T) {
 			}
 			sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
 			t.Cleanup(sr.Close)
-			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: true})
 			if err != nil {
 				t.Fatalf("NewRenderer: %v", err)
 			}

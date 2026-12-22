@@ -718,14 +718,14 @@ func TestSkinnedMeshValidateAndErrors(t *testing.T) {
 		{"mismatched joints", func(m *render3d.SkinnedMesh) { m.Joints = m.Joints[:2] }, render3d.ErrInvalidSkin},
 		{"mismatched weights", func(m *render3d.SkinnedMesh) { m.Weights = m.Weights[:2] }, render3d.ErrInvalidSkin},
 		{"negative joint count", func(m *render3d.SkinnedMesh) { m.JointCount = -1 }, render3d.ErrInvalidSkin},
-		{"joint count exceeds max", func(m *render3d.SkinnedMesh) { m.JointCount = render3d.MaxSkinJoints + 1 }, render3d.ErrInvalidSkin},
+		{"joint count exceeds max", func(m *render3d.SkinnedMesh) { m.JointCount = render3d.MaxBoneTextureJoints + 1 }, render3d.ErrInvalidSkin},
 		{"joint index >= JointCount", func(m *render3d.SkinnedMesh) {
 			m.JointCount = 2
 			m.Joints[0] = [4]uint16{0, 2, 0, 0}
 		}, render3d.ErrInvalidSkin},
-		{"joint index >= MaxSkinJoints when JointCount==0", func(m *render3d.SkinnedMesh) {
+		{"joint index >= MaxBoneTextureJoints when JointCount==0", func(m *render3d.SkinnedMesh) {
 			m.JointCount = 0
-			m.Joints[0] = [4]uint16{render3d.MaxSkinJoints, 0, 0, 0}
+			m.Joints[0] = [4]uint16{render3d.MaxBoneTextureJoints, 0, 0, 0}
 		}, render3d.ErrInvalidSkin},
 		{"negative weight", func(m *render3d.SkinnedMesh) {
 			m.Weights[1] = math3d.Vec4{X: 1, Y: -0.1}
@@ -795,7 +795,7 @@ func TestSkinnedMeshFromGLTFValidation(t *testing.T) {
 	if _, err := render3d.SkinnedMeshFromGLTF(prim, gltf.Skin{}); !errors.Is(err, render3d.ErrInvalidSkin) {
 		t.Errorf("empty skin err = %v, want ErrInvalidSkin", err)
 	}
-	bigSkin := gltf.Skin{Joints: make([]int, render3d.MaxSkinJoints+1)}
+	bigSkin := gltf.Skin{Joints: make([]int, render3d.MaxBoneTextureJoints+1)}
 	if _, err := render3d.SkinnedMeshFromGLTF(prim, bigSkin); !errors.Is(err, render3d.ErrInvalidSkin) {
 		t.Errorf("oversized skin err = %v, want ErrInvalidSkin", err)
 	}
@@ -1213,7 +1213,7 @@ func TestSkinJointMatricesValidation(t *testing.T) {
 	if _, err := render3d.SkinJointMatrices(noJoints, 0, nil); !errors.Is(err, render3d.ErrInvalidSkin) {
 		t.Errorf("empty joints err = %v, want ErrInvalidSkin", err)
 	}
-	tooMany := &gltf.Document{Skins: []gltf.Skin{{Joints: make([]int, render3d.MaxSkinJoints+1)}}}
+	tooMany := &gltf.Document{Skins: []gltf.Skin{{Joints: make([]int, render3d.MaxBoneTextureJoints+1)}}}
 	if _, err := render3d.SkinJointMatrices(tooMany, 0, nil); !errors.Is(err, render3d.ErrInvalidSkin) {
 		t.Errorf("oversized skin err = %v, want ErrInvalidSkin", err)
 	}

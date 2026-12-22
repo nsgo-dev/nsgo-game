@@ -930,6 +930,8 @@ type RendererOptions struct {
 	Uploader *render3d.Uploader
 	// FogVolumeShadowSamples sets how many points along each local fog volume ray sample the directional shadow map for light shafts (0 disables shadow sampling; capped at render3d.MaxFogVolumeShadowSamples).
 	FogVolumeShadowSamples int
+	// DisableGPUSkinning forces skinned meshes onto the CPU vertex-skinning fallback path instead of GPU bone-texture skinning (useful for diagnostics or when testing CPU skinning parity).
+	DisableGPUSkinning bool
 }
 
 // ShadowMapInfo reports one shadow map's state after the most recent Renderer.Prepare or Renderer.PrepareScene call. Resolution is the width and height in texels of the directional map, of one directional cascade, of one spot atlas tile, or of one point cube face, and AtlasWidth and AtlasHeight are those of the depth texture holding the map's tiles (the cascade atlas when the directional map is cascaded). TileCount is the number of active spot shadow atlas tiles (0..render3d.MaxShadowedSpotLights) on Spot, the cascade count when a cascaded Directional map is active, 1 when a single Directional map or Point is active, and 0 when inactive. Dropped is the number of visible, enabled shadow-casting lights of that kind that exceeded the shadow budget and were lit without shadows. Extent and TexelSize are populated for an active directional map, from its nearest cascade when it is cascaded, and are zero for spot and point maps. Cascades describes the first TileCount cascades of an active cascaded directional map and is zero otherwise.
@@ -1258,6 +1260,7 @@ type Renderer struct {
 	skinBoundsReach bool
 	skinnedParts    int
 	skinCulledParts int
+	gpuSkin         gpuSkinRendererState
 
 	// Multi-eye / stereo frame preparation state shared between PrepareFrame/PrepareSceneFrame/PrepareStereoFrame and subsequent PrepareEye calls.
 	framePrepared    bool
@@ -5052,7 +5055,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		}
 		pr := &he.parts[pIdx]
 		// A culled skinned part keeps an old pose, which no shadow may draw.
-		if pr.skin != nil && pr.skin.culled {
+		if pr.skin != nil && (pr.skin.culled || pr.skin.gpuActive()) {
 			return nil, nil, cut
 		}
 		// Prepare draws a transmissive part with BlendAlphaBlend only to sort it into the transparent list, so its own material's blend decides whether it casts a shadow, as it did before it was transmissive.
@@ -5088,6 +5091,17 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}, r.dirShadow.DepthTexture(), true)
 			}
 			for i := range r.items {
+				if skin := r.gpuSkinShadowCaster(i); skin != nil {
+					if !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+						continue
+					}
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional", false)) {
+						continue
+					}
+					it := &r.items[i]
+					r.drawGPUSkinnedDirShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
+					continue
+				}
 				gm, cutMesh, cut := caster(i)
 				if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 					continue
@@ -5140,6 +5154,16 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}, r.csm.DepthTexture(), true)
 			}
 			for i := range r.items {
+				if skin := r.gpuSkinShadowCaster(i); skin != nil {
+					if !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+						continue
+					}
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade), false)) {
+						continue
+					}
+					r.drawGPUSkinnedCSMShadow(pass, skin, r.items[i].Transform)
+					continue
+				}
 				gm, cutMesh, cut := caster(i)
 				if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 					continue
@@ -5185,6 +5209,17 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					}, r.spotShadow.DepthTexture(), true)
 				}
 				for i := range r.items {
+					if skin := r.gpuSkinShadowCaster(i); skin != nil {
+						if !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
+							continue
+						}
+						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile), false)) {
+							continue
+						}
+						it := &r.items[i]
+						r.drawGPUSkinnedSpotShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
+						continue
+					}
 					gm, cutMesh, cut := caster(i)
 					if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
 						continue
@@ -5231,6 +5266,17 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					}, r.pointShadow.DepthTexture(), true)
 				}
 				for i := range r.items {
+					if skin := r.gpuSkinShadowCaster(i); skin != nil {
+						if !render3d.ShouldCastShadow(r.items[i], r.ptShadowMask) {
+							continue
+						}
+						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.face%d", face), false)) {
+							continue
+						}
+						it := &r.items[i]
+						r.drawGPUSkinnedPointShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
+						continue
+					}
 					gm, cutMesh, cut := caster(i)
 					if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.ptShadowMask) {
 						continue
@@ -5548,6 +5594,10 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	mat := r.materials[rd.MaterialID]
 	mesh := r.meshes[rd.MeshID]
 	if mat == nil || mat.group == nil || mesh == nil {
+		return
+	}
+	if pr.skin != nil && pr.skin.gpuActive() {
+		r.drawGPUSkinnedResolved(pass, st, pr, pd, mat, rd)
 		return
 	}
 	if isColored {
@@ -6388,6 +6438,7 @@ func (r *Renderer) Close() error {
 			}
 		}
 	}
+	err = errors.Join(err, r.closeGPUSkinResources())
 	err = errors.Join(err, r.closeMToonResources())
 	for _, set := range [12]*[litPipelineIDs]*gpu.Pipeline{&r.featurePipes, &r.featureColoredPipes, &r.featureNormalPipes, &r.featureNormalColoredPipes, &r.featureLobePipes[0], &r.featureLobePipes[1], &r.featureLobePipes[2], &r.featureLobePipes[3], &r.clearcoatPipes[0], &r.clearcoatPipes[1], &r.clearcoatPipes[2], &r.clearcoatPipes[3]} {
 		for _, p := range set {

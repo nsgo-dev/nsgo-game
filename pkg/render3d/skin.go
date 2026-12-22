@@ -16,8 +16,11 @@ import (
 
 // Portable GPU skinning limits, uniform layout, bind group slots, and interleaved vertex layout.
 const (
-	// MaxSkinJoints is the maximum number of joint matrices stored in one [GPUSkinPalette] uniform buffer. 128 mat4x4<f32> entries occupy 8192 bytes ([SkinUniformSize]), staying comfortably below WebGL 2 and OpenGL ES 3.0's 16 KiB minimum MAX_UNIFORM_BLOCK_SIZE while covering full character rigs.
+	// MaxSkinJoints is the maximum number of joint matrices stored in one legacy uniform-buffer [GPUSkinPalette]. 128 mat4x4<f32> entries occupy 8192 bytes ([SkinUniformSize]), staying comfortably below WebGL 2 and OpenGL ES 3.0's 16 KiB minimum MAX_UNIFORM_BLOCK_SIZE. For skeletons exceeding 128 joints (up to [MaxBoneTextureJoints]), use [GPUBoneTexture].
 	MaxSkinJoints = 128
+
+	// MaxBoneTextureJoints is the maximum number of joints accepted by [SkinnedMesh], [SkinnedMeshFromGLTF], [SkinJointMatricesWithTransform], and [GPUBoneTexture]. 4096 joints cover detailed humanoid, VRM, facial, and cloth/hair rigs while fitting comfortably inside a portable 2D FormatRGBA32Float bone texture across WebGL 2, GLES 3.0, Metal, Vulkan, WebGPU, and the software GPU.
+	MaxBoneTextureJoints = 4096
 
 	// SkinUniformSize is the byte size of the skin uniform block that [AppendJointMatrices] writes and [SkinWGSL] declares: MaxSkinJoints * 64 = 8192 bytes.
 	SkinUniformSize = MaxSkinJoints * 64
@@ -193,7 +196,7 @@ const materialSkinnedLinearWGSL = materialSkinnedHeadWGSL + `	let srgb_rgb = lin
 
 // SkinnedMesh is indexed or non-indexed triangle-list geometry with up to four joint influences per vertex, ready to upload with [UploadSkinnedMesh].
 //
-// Positions, Joints, and Weights are required and must have equal length. Normals, UVs, Colors, LinearColors, Tangents, UV2s and each set of ExtraUVs are optional (empty or one entry per position). Indices is optional (empty for non-indexed triangle lists). JointCount optionally records the skin's joint count; when > 0, [SkinnedMesh.Validate] enforces that every joint index is strictly less than JointCount (and JointCount <= [MaxSkinJoints]). When JointCount == 0, every joint index must be strictly less than [MaxSkinJoints].
+// Positions, Joints, and Weights are required and must have equal length. Normals, UVs, Colors, LinearColors, Tangents, UV2s and each set of ExtraUVs are optional (empty or one entry per position). Indices is optional (empty for non-indexed triangle lists). JointCount optionally records the skin's joint count; when > 0, [SkinnedMesh.Validate] enforces that every joint index is strictly less than JointCount (and JointCount <= [MaxBoneTextureJoints]). When JointCount == 0, every joint index must be strictly less than [MaxBoneTextureJoints]. Meshes with more than [MaxSkinJoints] joints render via [GPUBoneTexture] (and [UploadFullSkinnedMesh] or [UploadSkinnedMesh]).
 type SkinnedMesh struct {
 	Positions  []math3d.Vec3
 	Normals    []math3d.Vec3
@@ -336,8 +339,8 @@ func SkinnedMeshFromGLTF(prim gltf.Primitive, skin gltf.Skin) (SkinnedMesh, erro
 	if len(skin.Joints) == 0 {
 		return SkinnedMesh{}, fmt.Errorf("%w: glTF skin has no joints", ErrInvalidSkin)
 	}
-	if len(skin.Joints) > MaxSkinJoints {
-		return SkinnedMesh{}, fmt.Errorf("%w: glTF skin has %d joints, exceeding MaxSkinJoints (%d)", ErrInvalidSkin, len(skin.Joints), MaxSkinJoints)
+	if len(skin.Joints) > MaxBoneTextureJoints {
+		return SkinnedMesh{}, fmt.Errorf("%w: glTF skin has %d joints, exceeding MaxBoneTextureJoints (%d)", ErrInvalidSkin, len(skin.Joints), MaxBoneTextureJoints)
 	}
 	n := len(prim.Positions)
 	if len(prim.Weights0) != n {
@@ -418,7 +421,7 @@ func SkinnedMeshesFromGLTFNode(doc *gltf.Document, nodeIndex int) ([]SkinnedMesh
 	return out, nil
 }
 
-// Validate checks both the triangle geometry and optional per-vertex attributes (wrapping [ErrInvalidMesh]) and the skinning attributes (wrapping [ErrInvalidSkin]): matching Joints and Weights counts, JointCount in [0, MaxSkinJoints], finite non-negative weights, and every joint index strictly below JointCount (or [MaxSkinJoints] when JointCount == 0).
+// Validate checks both the triangle geometry and optional per-vertex attributes (wrapping [ErrInvalidMesh]) and the skinning attributes (wrapping [ErrInvalidSkin]): matching Joints and Weights counts, JointCount in [0, MaxBoneTextureJoints], finite non-negative weights, and every joint index strictly below JointCount (or [MaxBoneTextureJoints] when JointCount == 0).
 func (m SkinnedMesh) Validate() error {
 	base := Mesh{
 		Positions:    m.Positions,
@@ -437,8 +440,8 @@ func (m SkinnedMesh) Validate() error {
 	if m.JointCount < 0 {
 		return fmt.Errorf("%w: negative joint count %d", ErrInvalidSkin, m.JointCount)
 	}
-	if m.JointCount > MaxSkinJoints {
-		return fmt.Errorf("%w: joint count %d exceeds MaxSkinJoints (%d)", ErrInvalidSkin, m.JointCount, MaxSkinJoints)
+	if m.JointCount > MaxBoneTextureJoints {
+		return fmt.Errorf("%w: joint count %d exceeds MaxBoneTextureJoints (%d)", ErrInvalidSkin, m.JointCount, MaxBoneTextureJoints)
 	}
 	n := len(m.Positions)
 	if len(m.Joints) != n {
@@ -447,7 +450,7 @@ func (m SkinnedMesh) Validate() error {
 	if len(m.Weights) != n {
 		return fmt.Errorf("%w: %d weight entries for %d positions", ErrInvalidSkin, len(m.Weights), n)
 	}
-	limit := MaxSkinJoints
+	limit := MaxBoneTextureJoints
 	if m.JointCount > 0 {
 		limit = m.JointCount
 	}
@@ -787,8 +790,8 @@ func SkinJointMatricesWithTransform(doc *gltf.Document, skinIndex int, worldTran
 	if n == 0 {
 		return dst, fmt.Errorf("%w: skin %d has no joints", ErrInvalidSkin, skinIndex)
 	}
-	if n > MaxSkinJoints {
-		return dst, fmt.Errorf("%w: skin %d has %d joints, exceeding MaxSkinJoints (%d)", ErrInvalidSkin, skinIndex, n, MaxSkinJoints)
+	if n > MaxBoneTextureJoints {
+		return dst, fmt.Errorf("%w: skin %d has %d joints, exceeding MaxBoneTextureJoints (%d)", ErrInvalidSkin, skinIndex, n, MaxBoneTextureJoints)
 	}
 	for i, nodeIdx := range skin.Joints {
 		if nodeIdx < 0 || nodeIdx >= len(doc.Nodes) {
@@ -966,6 +969,9 @@ func (p *GPUSkinPalette) UpdateFromGLTF(dev *gpu.Device, doc *gltf.Document, ski
 func (p *GPUSkinPalette) UpdateFromGLTFWithTransform(dev *gpu.Device, doc *gltf.Document, skinIndex int, worldTransform math3d.Mat4) error {
 	if !p.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid skin palette"}
+	}
+	if doc != nil && skinIndex >= 0 && skinIndex < len(doc.Skins) && len(doc.Skins[skinIndex].Joints) > MaxSkinJoints {
+		return fmt.Errorf("%w: skin %d has %d joints, exceeding MaxSkinJoints (%d); use GPUBoneTexture for >128 joints", ErrInvalidSkin, skinIndex, len(doc.Skins[skinIndex].Joints), MaxSkinJoints)
 	}
 	mats, err := SkinJointMatricesWithTransform(doc, skinIndex, worldTransform, p.matScratch[:0])
 	if err != nil {

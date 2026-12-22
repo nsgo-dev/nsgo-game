@@ -155,7 +155,7 @@ func TestRendererRejectsMismatchedPartSkin(t *testing.T) {
 			tc.edit(d)
 			sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
 			t.Cleanup(sr.Close)
-			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: true})
 			if err == nil {
 				_ = r.Close()
 			}
@@ -221,7 +221,7 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 		cam, _ := built.ActiveCamera(1)
 		sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
 		t.Cleanup(sr.Close)
-		r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+		r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: true})
 		if err != nil {
 			t.Fatalf("NewRenderer: %v", err)
 		}
@@ -294,7 +294,7 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 			cam, _ := built.ActiveCamera(1)
 			sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
 			t.Cleanup(sr.Close)
-			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: true})
 			if err != nil {
 				t.Fatalf("NewRenderer: %v", err)
 			}
@@ -418,5 +418,30 @@ func TestSkinTangentsFollowTheJoints(t *testing.T) {
 	bare.Tangents = nil
 	if got := skinTangents(make([]math3d.Vec4, 3), &bare, nil, ps, []math3d.Mat4{math3d.Mat4Identity()}); len(got) != 0 {
 		t.Fatalf("skinTangents without tangents = %v, want none", got)
+	}
+}
+
+func TestGPUSkinSceneShaderCompilationAndSize(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		for _, colored := range []bool{false, true} {
+			for _, normalMapped := range []bool{false, true} {
+				litSrc, _, _, _ := sceneShaders(ShadingLit, fallback, false, colored)
+				src := litSrc
+				var err error
+				if normalMapped {
+					src, err = applyNormalMapWGSLEdits(src, colored)
+					if err != nil {
+						t.Fatalf("fallback=%v colored=%v normal=%v applyNormalMapWGSLEdits: %v", fallback, colored, normalMapped, err)
+					}
+				}
+				src, err = skinSceneShaderWGSL(src, colored, normalMapped)
+				if err != nil {
+					t.Fatalf("fallback=%v colored=%v normal=%v skinSceneShaderWGSL: %v", fallback, colored, normalMapped, err)
+				}
+				if _, err := compileCachedWGSL(src); err != nil {
+					t.Fatalf("fallback=%v colored=%v normal=%v len=%d compile: %v", fallback, colored, normalMapped, len(src), err)
+				}
+			}
+		}
 	}
 }
