@@ -138,6 +138,10 @@ go tool nsgo test ./...
 
 버그, 제안, 계획은 [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues)에서 추적하며 릴리스 이력은 [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases)에 있습니다.
 
+## 후원
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## 라이선스
 
 [Apache-2.0 라이선스](../../LICENSE)로 배포됩니다. 모든 기여도 동일한 라이선스로 수락됩니다.

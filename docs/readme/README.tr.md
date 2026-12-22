@@ -138,6 +138,10 @@ go tool nsgo test ./...
 
 Hatalar, öneriler ve planlı işler [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues), sürüm geçmişi [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases) üzerinden takip edilir.
 
+## Sponsorlar
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## Lisans
 
 [Apache-2.0 Lisansı](../../LICENSE) ile lisanslanmıştır. Katkılar aynı lisans altında kabul edilir.
