@@ -1205,6 +1205,12 @@ func (g *GPUEmitter3D) writeParams(slot int, op gpuSimOp) {
 	if g.cfg.Gravity.IsFinite() {
 		grav = g.cfg.Gravity
 	}
+	// Gravity is a world-space acceleration; SpaceLocal velocities live in the emitter's rotated frame, so turn it into that frame as Emitter3D.step does.
+	if g.cfg.Space == SpaceLocal {
+		if rotM, hasRot := quatRotationMatrix(g.spawner.Rotation); hasRot {
+			grav = rotM.Transpose().MulVec3(grav)
+		}
+	}
 	for i, v := range [...]float32{grav.X * op.dt, grav.Y * op.dt, grav.Z * op.dt, op.dt} {
 		binary.LittleEndian.PutUint32(b[4*i:], math.Float32bits(v))
 	}

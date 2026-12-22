@@ -75,7 +75,7 @@ type EffectEmitter struct {
 	MinQuality string
 	// Bindings bind fields of Config to parameters; they are only set on inline configs.
 	Bindings []EffectBinding
-	// Events selects which particle events this emitter reports to Effect.OnEvent and how many per second.
+	// Events selects which particle events this emitter reports to [EffectPlayer.OnEvent] and how many per second.
 	Events EffectEvents
 }
 

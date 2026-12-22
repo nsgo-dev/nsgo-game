@@ -1070,7 +1070,7 @@ type Attractor3D struct {
 	// Tightness, in [0, 1], makes an Attractor3DVectorField set velocity instead of adding acceleration: each particle inside the field closes this fraction of the gap between its velocity and the field velocity (the sample times Strength, in world units per second) every 1/60 s, so 1 locks particles to the field in one step and 0 keeps the acceleration behavior. Other kinds ignore it.
 	Tightness   float32
 	VectorField *VectorField3D
-	// VectorFieldFn is an optional runtime vector field callback for Attractor3DVectorField, called with the sample position in the field's unrotated frame; its result is rotated by Rotation like a grid sample. Not serialized.
+	// VectorFieldFn is an optional runtime vector field callback for Attractor3DVectorField, called with the sample position in the field's unrotated frame; its result is rotated by Rotation like a grid sample. Not serialized. Step may call it from several goroutines at once on an emitter with many live particles, so it must be safe for concurrent use.
 	VectorFieldFn func(p math3d.Vec3) math3d.Vec3
 }
 

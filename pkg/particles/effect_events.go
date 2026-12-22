@@ -41,11 +41,11 @@ const (
 	EventCollision = ParticleEventCollision
 )
 
-// Event is one particle event an Effect reports through Effect.OnEvent.
+// Event is one particle event an effect's 2D emitters report through [EffectPlayer.OnEvent]; 3D emitters report none.
 type Event struct {
 	// Kind is what happened to the particle.
 	Kind EffectEventKind
-	// Emitter is the index of the effect emitter that reported it, in Emitters (or Emitters3D) order.
+	// Emitter is the index of the 2D effect emitter that reported it, in Emitters order.
 	Emitter int
 	// X and Y are the event position in world coordinates.
 	X, Y float32

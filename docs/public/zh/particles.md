@@ -61,6 +61,7 @@ fire.Draw(d)
 - `LifetimeMin` 和 `LifetimeMax` 均为 `0` 时默认为 1 秒。
 - `AngleMin` 与 `AngleMax` 以 `+X` 为起点顺时针计量（弧度）。
 - `InitialRotationMin`/`Max` 与 `RotationSpeedMin`/`Max` 控制初始角度与角速度（弧度 / 弧度每秒）。
+- `GravityX` 与 `GravityY` 是世界空间的加速度：旋转过的 `SpaceLocal` 发射器的粒子仍朝同一方向下落。
 
 ## 发射形状
 
@@ -342,7 +343,7 @@ cd examples/fountain && go tool nsgo test -run '^$' -bench Scene5000 .
 
 ## 3D GPU 友好粒子
 
-`Emitter3D` 与 2D 发射器共享同一套核心模型（`Rate`、`RateCurve`/`RateCurveDuration`、`MaxParticles`、`Overflow`、`LifetimeMin`/`Max`、`SpeedMin`/`Max`、`SizeCurve`/`SizeCurveMax`、`AlphaCurve`/`AlphaCurveMax`、`RotationCurve`/`RotationCurveMax`、`ColorCurve`、`StartColor`、`SimulationSpace`、`Seed`、`Burst`、`Emit`、定时 `Bursts`（YAML 键 `bursts`，两种模拟器都由 `Step` 触发）、`Clear`、`Reset`），并扩展了 3D 发射形状、用于非方形公告板与非均匀网格粒子的分轴 `SizeScaleMin`/`SizeScaleMax`、3D 重力、线性阻力、散射角、多种公告板朝向模式、从远到近深度排序，以及面向 `gpu.View` 的紧凑实例化 GPU 上传管线。
+`Emitter3D` 与 2D 发射器共享同一套核心模型（`Rate`、`RateCurve`/`RateCurveDuration`、`MaxParticles`、`Overflow`、`LifetimeMin`/`Max`、`SpeedMin`/`Max`、`SizeCurve`/`SizeCurveMax`、`AlphaCurve`/`AlphaCurveMax`、`RotationCurve`/`RotationCurveMax`、`ColorCurve`、`StartColor`、`SimulationSpace`、`Seed`、`Burst`、`Emit`、定时 `Bursts`（YAML 键 `bursts`，两种模拟器都由 `Step` 触发）、`Clear`、`Reset`），并扩展了 3D 发射形状、用于非方形公告板与非均匀网格粒子的分轴 `SizeScaleMin`/`SizeScaleMax`、3D 重力（世界空间，`SpaceLocal` 也一样）、线性阻力、散射角、多种公告板朝向模式、从远到近深度排序，以及面向 `gpu.View` 的紧凑实例化 GPU 上传管线。
 
 ```go
 sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
@@ -372,7 +373,7 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 
 ### 3D 发射形状
 
-`Emitter3D.Shape`（`Shape3D`）在发射器的 `(side, Direction, forward)` 局部坐标系中相对于 `Position` 生成粒子：
+`Emitter3D.Shape`（`Shape3D`）相对于 `Position` 生成粒子。内置形状使用发射器的 `(side, Direction, forward)` 坐标系；点集与网格表面保留自身的坐标和法线，改变 `Direction` 不会移动它们：
 
 | 形状 | 分布方式 |
 | --- | --- |
@@ -394,18 +395,19 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 ### 3D 力场、速度曲线、吸引子与湍流
 
 - **重力倍率与速度曲线**：`GravityScale`（及可选 `GravityScaleCurve`）将项目 `physics.gravity3D`（或 `Emitter3D.SetWorldGravity`）按倍率叠加到 `Gravity`；`VelocityOverLifetime`（`world` 或 `local` 空间的 `x`/`y`/`z` 曲线）叠加分轴速度偏移，`SpeedModifier` 缩放移动速率，`LimitVelocity`（`speed`、`dampen` ∈ `[0, 1]`）限制速率，`DragQuadratic`（`dv/dt = -k v²`，可选 `DragMultipliedBySize`）施加二次阻力。`OrbitVelocity` 使用 Rodrigues 旋转绕 `Direction` 轴公转，`RadialAccel` 沿发射器原点径向加速，`TangentialAccel` 沿径向与 `Direction` 的垂直切线加速，`Damping` 线性降低速度并在零处停止而不反向。
-- **吸引子（`Attractors []Attractor3D`）**：支持 `SphereAttractor3D`、`BoxAttractor3D` 与 `VectorFieldAttractor3D`（网格 `VectorField3D` 或运行时回调 `VectorFieldFn`），可配置 `Strength`（正吸引、负排斥）、距离衰减指数 `Attenuation` 以及朝向 `Direction`（默认 `-Z`）混合的 `Directionality`。旋转后的矢量场无论是否设置 `Size`，都在自身坐标系中（绕 `Position`）采样。`Tightness`（0 到 1）让矢量场直接设定速度而不是施加加速度：每 1/60 秒把粒子速度与场速度（采样值 × `Strength`）之差缩小这一比例，`1` 让粒子紧贴场运动，场外的粒子保持原速度。
+- **吸引子（`Attractors []Attractor3D`）**：支持 `SphereAttractor3D`、`BoxAttractor3D` 与 `VectorFieldAttractor3D`（网格 `VectorField3D` 或运行时回调 `VectorFieldFn`；存活粒子很多时 `Step` 可能在多个 goroutine 上同时调用它，因此它必须能安全地并发调用），可配置 `Strength`（正吸引、负排斥）、距离衰减指数 `Attenuation` 以及朝向 `Direction`（默认 `-Z`）混合的 `Directionality`。旋转后的矢量场无论是否设置 `Size`，都在自身坐标系中（绕 `Position`）采样。`Tightness`（0 到 1）让矢量场直接设定速度而不是施加加速度：每 1/60 秒把粒子速度与场速度（采样值 × `Strength`）之差缩小这一比例，`1` 让粒子紧贴场运动，场外的粒子保持原速度。
 - **湍流（`Turbulence Turbulence3D`）**：基于确定性种子的五次值噪声无散度 3D 旋度场（`Strength`、`Scale`、`Speed`、`Seed`），可选分形倍频 `Octaves`（`1..8`）、`OctaveScale`（默认 `2`）、`OctaveMultiplier`（默认 `0.5`）及定向滚动 `Scroll`（`x`、`y`、`z`，设置后取代固定相位漂移方向）。
 
 ### 3D 碰撞与子发射器
 
 - **碰撞（`Colliders []Collider3D`、`CollisionRadius`）**：支持对 `PlaneCollider3D`、`BoxCollider3D`（轴对齐或旋转）、`SphereCollider3D`、`SDFCollider3D` / `SDFGridCollider3D`、`HeightFieldCollider3D`（`*world3d.Heightmap` 和可序列化 `*HeightGrid3D` 均直接满足 `HeightField3D` 接口）以及 `RaycastCollider3D`（用于接入 `physics3d` 射线检测）的扫掠碰撞，支持 `Bounce`、`Friction` 与 `Kill`。SDF 碰撞体的 `Position`、`Rotation` 与统一缩放 `Scale` 决定其网格或函数在世界中的位置，在物体空间烘焙的 SDF 会跟随物体。
 - **场文件**：`vectorField` 或 `sdf` 网格可用 `file`（从项目根目录起、以斜杠分隔的路径）代替内联的 `vectors` 或 `distances`。文件没有文件头：按 X 优先顺序存放 `sizeX*sizeY*sizeZ` 个采样（矢量为 X、Y、Z），小端 `float32`，设 `encoding: float16` 时为 `float16`。`LoadConfig3DFS`、`LoadConfig3DFile`、场景、过场动画、特效和 cue 会加载它，资源检查会报告缺失或格式错误的文件；自行解码 YAML 的代码调用 `LoadFieldFiles3D`。`VectorField3D.MarshalBinary` 与 `SDFGrid3D.MarshalBinary` 用于写出该文件。
-- **子发射器（`SubEmitters []SubEmitterRule3D`）**：支持 `SubEmitterAtStart`（`atStart`）、`SubEmitterAtEnd`（`atEnd`）、`SubEmitterAtCollision`（`atCollision`）与存活期间按 `Frequency` Hz 持续发射的 `SubEmitterConstant`（`constant`），可配置 `Amount` 与 `InheritVelocity`。递归深度上限为 4 层，整棵发射器树的总存活粒子数受 `MaxTotalParticles`（或安全默认预算）约束。`SpaceLocal` 子发射器会将每次触发生成的子粒子锚定在各自触发点。`TotalCount()` 返回自身及全部递归子粒子数，`AppendInstances` / `AppendFlipbookInstances` / `AppendMeshInstances` / `AppendTrailVertices` 会自动包含子发射器。
+- **子发射器（`SubEmitters []SubEmitterRule3D`）**：支持 `SubEmitterAtStart`（`atStart`）、`SubEmitterAtEnd`（`atEnd`）、`SubEmitterAtCollision`（`atCollision`）与存活期间按 `Frequency` Hz 持续发射的 `SubEmitterConstant`（`constant`），可配置 `Amount` 与 `InheritVelocity`。递归深度上限为 4 层，整棵发射器树的总存活粒子数受 `MaxTotalParticles`（或安全默认预算）约束。`SpaceLocal` 子发射器会将每次触发生成的子粒子锚定在各自触发点。`TotalCount()` 返回自身及全部递归子粒子数，`AppendInstances` / `AppendFlipbookInstances` / `AppendMeshInstances` / `AppendTrailVertices` 会自动包含子发射器，写进同一个缓冲区，按父发射器的混合模式与布局一次绘制。子发射器有自己的 `Blend` 与 `Flipbook`，所以要用 `SortOwnByDepth` 与 `AppendOwnInstances` / `AppendOwnFlipbookInstances` 逐个绘制层级中的每个发射器；`scenemodel` 渲染器对场景发射器和 `SetParticles3D` 发射器就是这样做的。
+- **运行时回调**：重新载入的同一下标条目种类相同且没有自己的回调时，`ReloadConfig` 会保留碰撞体的 `SDFFunc`、`HeightField` 与 `Raycast`、吸引子的 `VectorFieldFn` 以及网格形状的表面，因此通过 `EffectPlayer.Emitters3D()` 装上的回调在 `Play` 和参数变化后仍然有效。
 
 ### 3D 丝带/管状拖尾、翻页图集与网格粒子
 
-- **3D 拖尾（`Trail *Trail3DConfig`、`AttachTrail3D`、`DetachTrail3D`）**：逐粒子有界点数的 `Trail3DRibbon`（面向相机的丝带）或 `Trail3DTube`（使用平行输运标架、截面边数为 `RadialSegments` 的管状网格）。粒子死亡后拖尾平稳转入淡出队列直至所有顶点过期回收。通过 `AppendTrailVertices` 打包为 36 字节 `Trail3DVertexStride`（与 `render3d.TrailVertexStride` 逐字节兼容），并用 `NewTrail3DPipeline` 与 `GPUParticleTrails3D` 单次绘制。
+- **3D 拖尾（`Trail *Trail3DConfig`、`AttachTrail3D`、`DetachTrail3D`）**：逐粒子有界点数的 `Trail3DRibbon`（面向相机的丝带）或 `Trail3DTube`（使用平行输运标架、截面边数为 `RadialSegments` 的管状网格）。粒子死亡、`DetachTrail3D` 以及不带拖尾的 `ReloadConfig` 会把活动拖尾移入淡出队列，每条拖尾保留原有的样式与 `Lifetime`，直至所有顶点过期回收。通过 `AppendTrailVertices` 打包为 36 字节 `Trail3DVertexStride`（与 `render3d.TrailVertexStride` 逐字节兼容），并用 `NewTrail3DPipeline` 与 `GPUParticleTrails3D` 单次绘制。
 - **翻页图集动画（`Flipbook Flipbook3D`）**：通过 `Columns`（水平帧数）、`Rows`（垂直帧数）、`FPS`（为 0 时在粒子生命周期内线性播完所有帧）、`Offset`、`Loop` 与确定性 `RandomStart` 驱动逐实例 UV 子矩形。在 `ParticlePipelineOptions` 与 `GPUParticles3DOptions` 上启用 `Flipbook: true`（56 字节 `ParticleFlipbookInstanceStride` 与 `ParticleFlipbookTexturedWGSL`）。
 - **网格粒子**：将每个粒子作为带独立 3D 朝向（`AngularVelocityMin`/`Max` 或 `AlignToVelocity`）的实例化网格绘制。`AppendMeshInstances` 输出 84 字节 `ParticleMeshInstanceStride`（与 `render3d.InstanceStride` 逐字节一致），既可使用 `particles.NewGPUMeshParticles3D` + `particles.NewMeshParticlePipeline`，也可直接通过 `render3d.UploadParticleInstances(instBuf, emitter)` + `gpuMesh.DrawInstanced(pass, instBuf)` 接入 `render3d` 实例化管线。
 

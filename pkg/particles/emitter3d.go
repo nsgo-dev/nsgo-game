@@ -272,16 +272,21 @@ func expandAABB(b math3d.AABB, p math3d.Vec3, r float32) math3d.AABB {
 
 func (e *Emitter3D) trailHalfWidth() float32 {
 	if e.Trail == nil {
-		return 0.5 * defaultTrail3DWidth
+		return zeroTrail3DConfig.halfWidth()
 	}
-	w := e.Trail.Width
+	return e.Trail.halfWidth()
+}
+
+// halfWidth returns the largest half width a trail drawn with c reaches, for bounds.
+func (c Trail3DConfig) halfWidth() float32 {
+	w := c.Width
 	if !(w > 0) || isBadFloat(w) {
 		w = defaultTrail3DWidth
 	}
 	maxMul := float32(1)
-	if len(e.Trail.WidthCurve) > 0 {
+	if len(c.WidthCurve) > 0 {
 		maxMul = 0
-		for _, s := range e.Trail.WidthCurve {
+		for _, s := range c.WidthCurve {
 			if !isBadFloat(s.Value) && s.Value > maxMul {
 				maxMul = s.Value
 			}
@@ -1490,8 +1495,9 @@ type Emitter3DConfig struct {
 	RateCurve            FloatCurve
 	RateCurveDuration    time.Duration
 	// Bursts schedules automatic bursts of particles at elapsed emitter times during Step, as [Emitter.Bursts] does in 2D.
-	Bursts       []Burst
-	Prewarm      time.Duration
+	Bursts  []Burst
+	Prewarm time.Duration
+	// MaxParticles caps how many particles may be live at once, 256 when 0 or less.
 	MaxParticles int
 	Overflow     OverflowPolicy
 	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (0 uses a safe default hierarchy budget).
@@ -1504,6 +1510,7 @@ type Emitter3DConfig struct {
 	Drag                 float32
 	DragQuadratic        float32
 	DragMultipliedBySize bool
+	// Gravity is constant world-space acceleration applied to live particles in world units per second squared; a SpaceLocal emitter's Rotation does not turn it.
 	Gravity              math3d.Vec3
 	GravityScale         float32
 	GravityScaleCurve    FloatCurve
@@ -1734,7 +1741,7 @@ type Emitter3D struct {
 	DragQuadratic float32
 	// DragMultipliedBySize scales linear Drag, Damping, and DragQuadratic by each particle's current size when true.
 	DragMultipliedBySize bool
-	// Gravity is constant acceleration applied to live particles in world units per second squared.
+	// Gravity is constant world-space acceleration applied to live particles in world units per second squared; a SpaceLocal emitter's Rotation does not turn it.
 	Gravity math3d.Vec3
 	// GravityScale multiplies the external world gravity set via SetWorldGravity and adds it to Gravity; 0 leaves world gravity unused unless GravityScaleCurve is set.
 	GravityScale float32
@@ -1865,6 +1872,8 @@ type Emitter3D struct {
 	particleTrails []*particleTrail3D
 	fadingTrails   []*particleTrail3D
 	trailPool      []*particleTrail3D
+	// trailStyle is an immutable snapshot of Trail shared by the trails that fade out under it; it is replaced only when Trail's content changes.
+	trailStyle *Trail3DConfig
 
 	// Managed child sub-emitters and recursion depth.
 	children []*Emitter3D
@@ -2021,10 +2030,16 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 	}.clone()
 }
 
-// ReloadConfig applies cfg to e without clearing live particles or resetting the PRNG.
-// If the new MaxParticles is smaller than the live particle count, excess particles are dropped.
+// ReloadConfig applies cfg to e without clearing live particles or resetting the PRNG. If the new MaxParticles is smaller than the live particle count, excess particles are dropped.
+//
+// A definition cannot carry runtime callbacks, so ReloadConfig keeps e's: a [Collider3D]'s SDFFunc, HeightField and Raycast, an [Attractor3D]'s VectorFieldFn, and the [MeshSurface3D] of a mesh Shape stay when the entry of cfg at the same index (the Shape, for the surface) has the same kind and no callback of its own, and a mesh Shape also names the same mesh path. Sub-emitter rules keep theirs the same way.
 func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	c := cfg.clone()
+	c.keepRuntimeCallbacks(e.Shape, e.Colliders, e.Attractors, e.SubEmitters)
+	fadeStyle := e.trailStyle
+	if c.Trail == nil && e.Trail != nil {
+		fadeStyle = e.currentTrailStyle()
+	}
 	e.Simulation = c.Simulation
 	e.FallbackMaxParticles = c.FallbackMaxParticles
 	e.Position = c.Position
@@ -2140,17 +2155,8 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 				tr.trimMax(maxPts)
 			}
 		}
-	} else if len(e.particleTrails) > 0 {
-		for i := 0; i < e.count && i < len(e.particleTrails); i++ {
-			if tr := e.particleTrails[i]; tr != nil {
-				if len(tr.points) >= 2 {
-					e.fadingTrails = append(e.fadingTrails, tr)
-				} else {
-					e.releaseTrail3D(tr)
-				}
-				e.particleTrails[i] = nil
-			}
-		}
+	} else {
+		e.fadeLiveTrails3D(fadeStyle)
 	}
 
 	if len(e.children) > len(e.SubEmitters) {
@@ -2165,6 +2171,38 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 			}
 			ch.ReloadConfig(childCfg)
 		}
+	}
+}
+
+// keepRuntimeCallbacks copies into c, a private clone, the runtime callbacks of the old shape, colliders, attractors and sub-emitter rules that c's entries at the same index lack, when the kinds match; see [Emitter3D.ReloadConfig].
+func (c *Emitter3DConfig) keepRuntimeCallbacks(shape Shape3D, colliders []Collider3D, attractors []Attractor3D, subs []SubEmitterRule3D) {
+	if c.Shape.kind == shape3DMesh && shape.kind == shape3DMesh && c.Shape.Surface() == nil && shape.Surface() != nil && c.Shape.MeshPath() == shape.MeshPath() {
+		// Replace only the mesh data so the reloaded EmitFrom, Offset, Rotation, and Scale stay.
+		c.Shape.mesh = &shape3DMeshData{meshPath: shape.MeshPath(), surface: shape.Surface()}
+	}
+	for i := range min(len(c.Colliders), len(colliders)) {
+		dst, old := &c.Colliders[i], &colliders[i]
+		if dst.Kind != old.Kind {
+			continue
+		}
+		if dst.SDFFunc == nil {
+			dst.SDFFunc = old.SDFFunc
+		}
+		if dst.HeightField == nil {
+			dst.HeightField = old.HeightField
+		}
+		if dst.Raycast == nil {
+			dst.Raycast = old.Raycast
+		}
+	}
+	for i := range min(len(c.Attractors), len(attractors)) {
+		if dst, old := &c.Attractors[i], &attractors[i]; dst.Kind == old.Kind && dst.VectorFieldFn == nil {
+			dst.VectorFieldFn = old.VectorFieldFn
+		}
+	}
+	for i := range min(len(c.SubEmitters), len(subs)) {
+		old := &subs[i].Config
+		c.SubEmitters[i].Config.keepRuntimeCallbacks(old.Shape, old.Colliders, old.Attractors, old.SubEmitters)
 	}
 }
 
@@ -2236,21 +2274,23 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 
 	e.simTime += dtSec
 
-	// Update fading 3D trails from previously expired particles.
+	// Trails left behind by a Trail set to nil without DetachTrail3D fade under the last style the emitter used.
+	if e.Trail == nil && len(e.particleTrails) > 0 {
+		e.fadeLiveTrails3D(e.trailStyle)
+	}
+
+	// Update fading 3D trails from previously expired particles; each ages with the lifetime of the style it faded under and widens the bounds by that style's width.
 	trailHalfW := e.trailHalfWidth()
 	trailBounds := math3d.AABBEmpty()
 	if len(e.fadingTrails) > 0 {
-		lifeSec := float32(defaultTrail3DLifetime.Seconds())
-		if e.Trail != nil {
-			lifeSec = e.Trail.lifetimeSec()
-		}
 		fw := 0
 		for _, tr := range e.fadingTrails {
-			tr.update(dtSec, lifeSec)
+			style := tr.fadeStyle()
+			tr.update(dtSec, style.lifetimeSec())
 			if len(tr.points) > 0 {
 				e.fadingTrails[fw] = tr
 				fw++
-				trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
+				trailBounds = expandTrailAABB(trailBounds, tr.bounds, style.halfWidth())
 			} else {
 				e.releaseTrail3D(tr)
 			}
@@ -2309,11 +2349,13 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	hasMaxCurves := hasSizeCurveMax || hasAlphaCurveMax || hasRotCurveMax
 	hasPerParticleColor := len(e.colorMode) > 0
 	hasFlipbook := e.Flipbook.Active()
-	hasTrails := e.Trail != nil || len(e.particleTrails) > 0
+	hasTrails := e.Trail != nil
 	var trailMaxPts int
 	trailLifeSec := float32(defaultTrail3DLifetime.Seconds())
 	var trailMinDist float32
-	if e.Trail != nil {
+	var trailStyle *Trail3DConfig
+	if hasTrails {
+		trailStyle = e.currentTrailStyle()
 		trailMaxPts = e.Trail.maxPoints()
 		trailLifeSec = e.Trail.lifetimeSec()
 		trailMinDist = e.Trail.MinDistance
@@ -2352,11 +2394,15 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 		}
 	}
 
+	// Gravity is a world-space acceleration; SpaceLocal velocities live in the emitter's rotated frame, so turn it into that frame like attractor and turbulence acceleration.
 	var gx, gy, gz float32
-	if e.Gravity.IsFinite() {
-		gx = e.Gravity.X * dtSec
-		gy = e.Gravity.Y * dtSec
-		gz = e.Gravity.Z * dtSec
+	if g := e.Gravity; g.IsFinite() {
+		if isLocal && hasLocalRot {
+			g = invLocalMat.MulVec3(g)
+		}
+		gx = g.X * dtSec
+		gy = g.Y * dtSec
+		gz = g.Z * dtSec
 	}
 	worldGrav := e.worldGravity
 	hasWorldGrav := worldGrav.IsFinite() && worldGrav != (math3d.Vec3{})
@@ -2614,11 +2660,8 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				if hasTrails && i < len(e.particleTrails) {
 					if tr := e.particleTrails[i]; tr != nil {
 						tr.update(dtSec, trailLifeSec)
-						if len(tr.points) >= 2 {
-							e.fadingTrails = append(e.fadingTrails, tr)
+						if e.fadeTrail3D(tr, trailStyle) {
 							trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
-						} else {
-							e.releaseTrail3D(tr)
 						}
 						e.particleTrails[i] = nil
 					}
@@ -2896,11 +2939,8 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 							if hasTrails && i < len(e.particleTrails) {
 								if tr := e.particleTrails[i]; tr != nil {
 									tr.update(dtSec, trailLifeSec)
-									if len(tr.points) >= 2 {
-										e.fadingTrails = append(e.fadingTrails, tr)
+									if e.fadeTrail3D(tr, trailStyle) {
 										trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
-									} else {
-										e.releaseTrail3D(tr)
 									}
 									e.particleTrails[i] = nil
 								}
@@ -2991,11 +3031,8 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 							if hasTrails && i < len(e.particleTrails) {
 								if tr := e.particleTrails[i]; tr != nil {
 									tr.update(dtSec, trailLifeSec)
-									if len(tr.points) >= 2 {
-										e.fadingTrails = append(e.fadingTrails, tr)
+									if e.fadeTrail3D(tr, trailStyle) {
 										trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
-									} else {
-										e.releaseTrail3D(tr)
 									}
 									e.particleTrails[i] = nil
 								}
@@ -3129,7 +3166,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				frameIdx[i] = int32(e.Flipbook.FrameIndex(a, t, int(frameStart[i])))
 			}
 
-			if hasTrails && e.Trail != nil {
+			if hasTrails {
 				tr := e.particleTrails[i]
 				wp := e.particleWorldPosAt(i, localMat, hasLocalRot)
 				if tr == nil {
@@ -3811,17 +3848,45 @@ func (e *Emitter3D) AttachTrail3D(cfg Trail3DConfig) {
 
 // DetachTrail3D disables automatic per-particle 3D trails on e; existing trails fade out cleanly as their points expire.
 func (e *Emitter3D) DetachTrail3D() {
+	style := e.trailStyle
+	if e.Trail != nil {
+		style = e.currentTrailStyle()
+	}
 	e.Trail = nil
+	e.fadeLiveTrails3D(style)
+}
+
+// currentTrailStyle returns an immutable snapshot of e.Trail, which must be non-nil, reusing the previous snapshot while Trail's content is unchanged.
+func (e *Emitter3D) currentTrailStyle() *Trail3DConfig {
+	if e.trailStyle == nil || !e.trailStyle.equal(*e.Trail) {
+		s := e.Trail.clone()
+		e.trailStyle = &s
+	}
+	return e.trailStyle
+}
+
+// fadeTrail3D moves tr, which has left its particle, to the fading trails under style and reports true, or returns it to the pool and reports false when it is too short to draw.
+func (e *Emitter3D) fadeTrail3D(tr *particleTrail3D, style *Trail3DConfig) bool {
+	if len(tr.points) < 2 {
+		e.releaseTrail3D(tr)
+		return false
+	}
+	tr.style = style
+	e.fadingTrails = append(e.fadingTrails, tr)
+	return true
+}
+
+// fadeLiveTrails3D moves every live particle trail to the fading trails under style and drops the per-particle trail slots, so steps without a Trail take the trail-free kernels again.
+func (e *Emitter3D) fadeLiveTrails3D(style *Trail3DConfig) {
+	if len(e.particleTrails) == 0 {
+		return
+	}
 	for i := 0; i < e.count && i < len(e.particleTrails); i++ {
 		if tr := e.particleTrails[i]; tr != nil {
-			if len(tr.points) >= 2 {
-				e.fadingTrails = append(e.fadingTrails, tr)
-			} else {
-				e.releaseTrail3D(tr)
-			}
-			e.particleTrails[i] = nil
+			e.fadeTrail3D(tr, style)
 		}
 	}
+	e.particleTrails = nil
 }
 
 // FrameUV returns the flipbook UV sub-rectangle (uOffset, vOffset, uScale, vScale) for live particle i.
@@ -4125,7 +4190,7 @@ func (e *Emitter3D) SortParticles(camPos, camForward math3d.Vec3) {
 	}
 	switch e.EffectiveSort() {
 	case SortDepth:
-		e.sortOwnByDepth(camPos, camForward)
+		e.SortOwnByDepth(camPos, camForward)
 	case SortOldestFirst:
 		e.sortOwnBySpawnOrder(false)
 	case SortYoungestFirst:
@@ -4178,7 +4243,9 @@ func (e *Emitter3D) sortOwnBySpawnOrder(youngestFirst bool) {
 	e.sorted = true
 }
 
-// SortByDepth orders live particles back-to-front along camForward from camPos so alpha-blended particles pack farthest first in subsequent [Emitter3D.AppendInstances] calls.
+// SortByDepth orders the live particles of e and of each child sub-emitter back-to-front along camForward from camPos so alpha-blended particles pack farthest first in subsequent [Emitter3D.AppendInstances] calls.
+//
+// The order holds within one emitter: AppendInstances still writes e's particles before each child's, so a child particle is packed after every particle of e whatever its depth. Draw each emitter of a hierarchy on its own, with [Emitter3D.SortOwnByDepth] and [Emitter3D.AppendOwnInstances], to give each its own blend and flipbook layout.
 //
 // It uses a deterministic, zero-allocation 4-pass radix sort over IEEE-754 depth keys. The sorted order remains active until the next Step, Burst, Clear, or Reset.
 func (e *Emitter3D) SortByDepth(camPos, camForward math3d.Vec3) {
@@ -4187,10 +4254,11 @@ func (e *Emitter3D) SortByDepth(camPos, camForward math3d.Vec3) {
 			ch.SortByDepth(camPos, camForward)
 		}
 	}
-	e.sortOwnByDepth(camPos, camForward)
+	e.SortOwnByDepth(camPos, camForward)
 }
 
-func (e *Emitter3D) sortOwnByDepth(camPos, camForward math3d.Vec3) {
+// SortOwnByDepth orders e's own live particles back-to-front along camForward from camPos, as [Emitter3D.SortByDepth] does, without sorting its child sub-emitters.
+func (e *Emitter3D) SortOwnByDepth(camPos, camForward math3d.Vec3) {
 	n := e.count
 	if n == 0 {
 		e.sorted = false
@@ -4251,6 +4319,8 @@ func (e *Emitter3D) sortOwnByDepth(camPos, camForward math3d.Vec3) {
 // AppendInstances packs all live particles (including child sub-emitters) into dst in the little-endian 40-byte [ParticleInstanceStride] GPU layout facing (camRight, camUp) and returns the extended slice.
 //
 // If [Emitter3D.SortByDepth] was called since the last mutation, instances are written in back-to-front sorted order. It allocates only when dst lacks capacity for TotalCount() * ParticleInstanceStride more bytes.
+//
+// Every particle is packed for one draw with e's Blend and layout; a child whose Blend or Flipbook differs from e's needs its own draw with [Emitter3D.AppendOwnInstances] or [Emitter3D.AppendOwnFlipbookInstances].
 func (e *Emitter3D) AppendInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
 	dst = e.appendQuadInstances(dst, camRight, camUp, false, false)
 	for _, ch := range e.children {
@@ -4292,6 +4362,26 @@ func (e *Emitter3D) AppendFlipbookHDRInstances(dst []byte, camRight, camUp math3
 		}
 	}
 	return dst
+}
+
+// AppendOwnInstances packs e's own live particles, without its child sub-emitters, into dst in the [ParticleInstanceStride] layout [Emitter3D.AppendInstances] writes.
+func (e *Emitter3D) AppendOwnInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
+	return e.appendQuadInstances(dst, camRight, camUp, false, false)
+}
+
+// AppendOwnHDRInstances packs e's own live particles, without its child sub-emitters, into dst in the [ParticleHDRInstanceStride] layout [Emitter3D.AppendHDRInstances] writes.
+func (e *Emitter3D) AppendOwnHDRInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
+	return e.appendQuadInstances(dst, camRight, camUp, false, true)
+}
+
+// AppendOwnFlipbookInstances packs e's own live particles, without its child sub-emitters, into dst in the [ParticleFlipbookInstanceStride] layout [Emitter3D.AppendFlipbookInstances] writes.
+func (e *Emitter3D) AppendOwnFlipbookInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
+	return e.appendQuadInstances(dst, camRight, camUp, true, false)
+}
+
+// AppendOwnFlipbookHDRInstances packs e's own live particles, without its child sub-emitters, into dst in the [ParticleFlipbookHDRInstanceStride] layout [Emitter3D.AppendFlipbookHDRInstances] writes.
+func (e *Emitter3D) AppendOwnFlipbookHDRInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
+	return e.appendQuadInstances(dst, camRight, camUp, true, true)
 }
 
 func planeBasis(normal math3d.Vec3) (right, up math3d.Vec3) {
@@ -4721,27 +4811,34 @@ func (e *Emitter3D) AppendTrailHDRVertices(dst []byte, camPos, camRight, camUp m
 }
 
 func (e *Emitter3D) appendTrailVertices(dst []byte, camPos, camRight, camUp math3d.Vec3, withHDR bool) []byte {
-	if e.Trail != nil || len(e.fadingTrails) > 0 {
-		var cfg Trail3DConfig
-		if e.Trail != nil {
-			cfg = *e.Trail
+	var reduceFlashes bool
+	if len(e.fadingTrails) > 0 || len(e.particleTrails) > 0 {
+		reduceFlashes = e.reducingFlashes()
+	}
+	emitTrail := func(tr *particleTrail3D, cfg *Trail3DConfig) {
+		if tr == nil || len(tr.points) < 2 {
+			return
 		}
-		reduceFlashes := e.reducingFlashes()
-		emitTrail := func(tr *particleTrail3D) {
-			if tr == nil || len(tr.points) < 2 {
-				return
-			}
-			if cfg.Mode == Trail3DTube {
-				dst = tr.appendTube(dst, cfg, reduceFlashes, withHDR)
-			} else {
-				dst = tr.appendRibbon(dst, cfg, reduceFlashes, camPos, camRight, camUp, withHDR)
-			}
+		if cfg.Mode == Trail3DTube {
+			dst = tr.appendTube(dst, *cfg, reduceFlashes, withHDR)
+		} else {
+			dst = tr.appendRibbon(dst, *cfg, reduceFlashes, camPos, camRight, camUp, withHDR)
 		}
-		for _, tr := range e.fadingTrails {
-			emitTrail(tr)
+	}
+	for _, tr := range e.fadingTrails {
+		emitTrail(tr, tr.fadeStyle())
+	}
+	if len(e.particleTrails) > 0 {
+		// Live trails left behind by a Trail set to nil since the last Step draw with the style they will fade under.
+		live := e.Trail
+		if live == nil {
+			live = e.trailStyle
+		}
+		if live == nil {
+			live = &zeroTrail3DConfig
 		}
 		for i := 0; i < e.count && i < len(e.particleTrails); i++ {
-			emitTrail(e.particleTrails[i])
+			emitTrail(e.particleTrails[i], live)
 		}
 	}
 	for _, ch := range e.children {
@@ -5064,6 +5161,7 @@ func (e *Emitter3D) releaseTrail3D(tr *particleTrail3D) {
 		return
 	}
 	tr.points = tr.points[:0]
+	tr.style = nil
 	if len(e.trailPool) < e.maxParticles()*2 {
 		e.trailPool = append(e.trailPool, tr)
 	}
