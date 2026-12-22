@@ -1004,3 +1004,370 @@ func TestOpticalMaterialPipelineLifecycleAndSingleGamma(t *testing.T) {
 		t.Errorf("Update with iridescence did not change rendered pixel: before=%v after=%v", pxBefore, pxAfter)
 	}
 }
+
+func TestOpticalGuardsDisposedScopeLostDeviceAndNilReceivers(t *testing.T) {
+	// 1. Nil OpticalMaterialDefaults receiver guards.
+	var nilDefs *render3d.OpticalMaterialDefaults
+	if nilDefs.Layout() != nil || nilDefs.Base() != nil ||
+		nilDefs.WhiteSRGB() != nil || nilDefs.WhiteLinear() != nil ||
+		nilDefs.FlatNormal() != nil || nilDefs.Black() != nil ||
+		nilDefs.Sampler() != nil || nilDefs.ByteSize() != 0 ||
+		nilDefs.Valid() || nilDefs.Close() != nil {
+		t.Fatal("nil OpticalMaterialDefaults accessors returned unexpected non-zero values")
+	}
+
+	// 2. Disposed scope and lost device rejected by all optical constructors and Update.
+	const size = 32
+	var (
+		lostDev   *gpu.Device
+		lostDefs  *render3d.OpticalMaterialDefaults
+		lostCam   *render3d.CameraBuffer
+		lostMat   *render3d.GPUOpticalMaterial
+		deadScope *core.Scope
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		deadScope = cx.Child()
+		deadScope.Dispose()
+		return gpu.View(cx, gpu.ViewProps{
+			TestID:      "optical-lost-viewport",
+			Style:       core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+			DepthFormat: gpu.FormatDepth24Plus,
+			OnReady: func(d *gpu.Device) {
+				lostDev = d
+				var err error
+				lostCam, err = render3d.NewCameraBuffer(cx, d)
+				if err != nil {
+					t.Fatalf("NewCameraBuffer: %v", err)
+				}
+				lostDefs, err = render3d.NewOpticalMaterialDefaults(cx, d, render3d.MaterialDefaultsOptions{Label: "lost-defs", Retained: true})
+				if err != nil {
+					t.Fatalf("NewOpticalMaterialDefaults: %v", err)
+				}
+				lostMat, err = render3d.NewGPUOpticalMaterial(cx, d, lostDefs, render3d.DefaultMaterial(), render3d.MaterialUpload{Label: "lost-mat", Retained: true})
+				if err != nil {
+					t.Fatalf("NewGPUOpticalMaterial: %v", err)
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
+				pass.ClearColor(core.RGB(0x000000))
+				pass.End()
+				frame.Submit()
+			},
+		})
+	}, nsgotest.Size(size, size), nsgotest.ManualFrames())
+
+	app.Advance(16 * time.Millisecond)
+
+	if _, err := render3d.OpticalMaterialBindGroupLayout(deadScope, lostDev); !errors.Is(err, render3d.ErrInvalidMaterial) {
+		t.Errorf("OpticalMaterialBindGroupLayout(disposed) = %v, want ErrInvalidMaterial", err)
+	}
+	if _, err := render3d.NewOpticalMaterialDefaults(deadScope, lostDev, render3d.MaterialDefaultsOptions{}); !errors.Is(err, render3d.ErrInvalidMaterial) {
+		t.Errorf("NewOpticalMaterialDefaults(disposed) = %v, want ErrInvalidMaterial", err)
+	}
+	if _, err := render3d.NewGPUOpticalMaterial(deadScope, lostDev, lostDefs, render3d.DefaultMaterial(), render3d.MaterialUpload{}); !errors.Is(err, render3d.ErrInvalidMaterial) {
+		t.Errorf("NewGPUOpticalMaterial(disposed) = %v, want ErrInvalidMaterial", err)
+	}
+	if _, err := render3d.NewOpticalMaterialPipeline(deadScope, lostDev, lostCam.Layout(), lostDefs.Layout(), render3d.OpticalMaterialPipelineOptions{}); !errors.Is(err, render3d.ErrInvalidMaterial) {
+		t.Errorf("NewOpticalMaterialPipeline(disposed) = %v, want ErrInvalidMaterial", err)
+	}
+
+	app.TriggerGPUDeviceLost("id:optical-lost-viewport", nsgotest.GPULostContextLost, "simulated loss")
+
+	checkDeviceLost := func(name string, err error) {
+		t.Helper()
+		var ge gpu.Error
+		if !errors.As(err, &ge) || ge.Code != gpu.ErrDeviceLost {
+			t.Errorf("%s on lost device = %v, want gpu.ErrDeviceLost", name, err)
+		}
+	}
+	var err error
+	_, err = render3d.OpticalMaterialBindGroupLayout(nil, lostDev)
+	checkDeviceLost("OpticalMaterialBindGroupLayout", err)
+	_, err = render3d.NewOpticalMaterialDefaults(nil, lostDev, render3d.MaterialDefaultsOptions{})
+	checkDeviceLost("NewOpticalMaterialDefaults", err)
+	_, err = render3d.NewGPUOpticalMaterial(nil, lostDev, lostDefs, render3d.DefaultMaterial(), render3d.MaterialUpload{})
+	checkDeviceLost("NewGPUOpticalMaterial", err)
+	_, err = render3d.NewOpticalMaterialPipeline(nil, lostDev, lostCam.Layout(), lostDefs.Layout(), render3d.OpticalMaterialPipelineOptions{})
+	checkDeviceLost("NewOpticalMaterialPipeline", err)
+	checkDeviceLost("GPUOpticalMaterial.Update", lostMat.Update(lostDev, render3d.DefaultMaterial()))
+}
+
+func TestOpticalNumericalEdgeCasesCPUAndGPU(t *testing.T) {
+	// 1. Beer-Lambert pure color filter (0, 1, 0) at small thickness must have zero red/blue leakage.
+	pureGreen := math3d.Vec3{X: 0, Y: 1, Z: 0}
+	gotSmall := render3d.BeerLambertAttenuation(pureGreen, 1.0, 0.01)
+	if gotSmall.X != 0 || gotSmall.Z != 0 || math.Abs(float64(gotSmall.Y-1.0)) > 1e-6 {
+		t.Fatalf("BeerLambertAttenuation((0,1,0), 1, 0.01) = %v, want exact (0, 1, 0)", gotSmall)
+	}
+
+	// 2. Huge thickness / attenuationDistance must clamp exponent without pow(1.0, +Inf) NaN.
+	gotHuge := render3d.BeerLambertAttenuation(pureGreen, 1e-30, 1e30)
+	if math.IsNaN(float64(gotHuge.X)) || math.IsNaN(float64(gotHuge.Y)) || math.IsNaN(float64(gotHuge.Z)) ||
+		gotHuge.X != 0 || gotHuge.Z != 0 || math.Abs(float64(gotHuge.Y-1.0)) > 1e-5 {
+		t.Fatalf("BeerLambertAttenuation((0,1,0), 1e-30, 1e30) = %v, want finite (0, 1, 0)", gotHuge)
+	}
+
+	// 3. Huge thin-film thickness (opd >> 1e5 nm) must not produce cos(+Inf) NaN.
+	gotIrid := render3d.EvalIridescence(1.0, 1.5, 0.8, 1e30, math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5})
+	if math.IsNaN(float64(gotIrid.X)) || math.IsNaN(float64(gotIrid.Y)) || math.IsNaN(float64(gotIrid.Z)) ||
+		math.IsInf(float64(gotIrid.X), 0) || math.IsInf(float64(gotIrid.Y), 0) || math.IsInf(float64(gotIrid.Z), 0) {
+		t.Fatalf("EvalIridescence(1e30 nm) = %v, want finite reflectance", gotIrid)
+	}
+
+	// 4. NaN viewProj in RefractionUVOffset must return (0, 0), not NaN.
+	var nanMat math3d.Mat4
+	nanMat[0] = float32(math.NaN())
+	nanMat[15] = float32(math.NaN())
+	off := render3d.RefractionUVOffset(math3d.Vec3{X: 0.1, Y: 0.2, Z: 0.3}, math3d.Vec3{X: 0.5, Y: 0, Z: 0.86}.Norm(), math3d.Vec3{Z: 1}, 1.5, 0.5, nanMat)
+	if off != (math3d.Vec2{}) {
+		t.Fatalf("RefractionUVOffset(NaN viewProj) = %v, want (0, 0)", off)
+	}
+
+	// 5. GPU verification of pure (0, 1, 0) filter at small thickness and huge exponent.
+	const size = 32
+	quad := opticalTiltedQuadMesh(1.9, 0)
+	camPos := math3d.Vec3{Z: 2.2}
+	rig := render3d.LightRig{}
+	whiteBG := extMatSolidNRGBA(size, size, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+
+	for _, tc := range []struct {
+		name      string
+		thickness float32
+		dist      float32
+	}{
+		{"small-thickness-pure-filter", 0.01, 1.0},
+		{"huge-exponent-no-nan", 1e30, 1e-30},
+	} {
+		m := render3d.DefaultMaterial()
+		m.BaseColorFactor = [4]float32{1, 1, 1, 1}
+		m.MetallicFactor = 0
+		m.RoughnessFactor = 0.05
+		m.TransmissionFactor = 1.0
+		m.IOR = 1.5
+		m.Features.Volume = &render3d.VolumeFeature{
+			ThicknessFactor:     tc.thickness,
+			AttenuationDistance: tc.dist,
+			AttenuationColor:    [3]float32{0, 1, 0},
+			IOR:                 1.5,
+		}
+		img, _ := renderOpticalQuadOffscreen(t, size, quad, m, rig, whiteBG, camPos, gpu.FormatUndefined, false)
+		px := img.RGBAAt(size/2, size/2)
+		if px.R > 2 || px.B > 2 || px.G < 200 {
+			t.Errorf("%s: GPU pixel = %v, want pure green (R<=2, G>=200, B<=2)", tc.name, px)
+		}
+	}
+}
+
+func TestOpticalRemainingTextureSlotsAndReversedZGPU(t *testing.T) {
+	const size = 64
+	quad := opticalTiltedQuadMesh(1.9, 0)
+
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	optDefs, err := render3d.NewOpticalMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{Label: "slots-defs"})
+	if err != nil {
+		t.Fatalf("NewOpticalMaterialDefaults: %v", err)
+	}
+	t.Cleanup(func() { _ = optDefs.Close() })
+	gpuMesh, err := render3d.UploadMesh(nil, dev, quad, render3d.MeshUpload{Label: "slots-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = gpuMesh.Close() })
+	nearSamp, err := render3d.NewGPUSampler(nil, dev, render3d.SamplerOptions{
+		MinFilter: gpu.FilterNearest, MagFilter: gpu.FilterNearest,
+		AddressU: gpu.AddressClampToEdge, AddressV: gpu.AddressClampToEdge,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUSampler: %v", err)
+	}
+	t.Cleanup(func() { _ = nearSamp.Close() })
+
+	renderWithMat := func(m render3d.Material, rig render3d.LightRig, camPos math3d.Vec3, reversedZ bool) *image.RGBA {
+		t.Helper()
+		lightBuf, err := render3d.NewLightBuffer(nil, dev, rig, render3d.LightBufferOptions{})
+		if err != nil {
+			t.Fatalf("NewLightBuffer: %v", err)
+		}
+		defer func() { _ = lightBuf.Close() }()
+		gpuMat, err := render3d.NewGPUOpticalMaterial(nil, dev, optDefs, m, render3d.MaterialUpload{})
+		if err != nil {
+			t.Fatalf("NewGPUOpticalMaterial: %v", err)
+		}
+		defer func() { _ = gpuMat.Close() }()
+		pipe, err := render3d.NewOpticalMaterialPipeline(nil, dev, camBuf.Layout(), optDefs.Layout(), render3d.OpticalMaterialPipelineOptions{
+			DepthFormat: gpu.FormatDepth24Plus,
+			LightLayout: lightBuf.Layout(),
+			ReversedZ:   reversedZ,
+		})
+		if err != nil {
+			t.Fatalf("NewOpticalMaterialPipeline: %v", err)
+		}
+		defer func() { _ = pipe.Close() }()
+
+		cam := scene3d.NewPerspectiveCamera(camPos, math3d.DegToRad(45), 1, 0.1, 20)
+		if reversedZ {
+			cam.Projection = scene3d.PerspectiveReversedProjection(math3d.DegToRad(45), 1, 0.1, 20)
+		}
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		camBuf.WriteCamera(cam)
+
+		clearDepth := float32(1)
+		if reversedZ {
+			clearDepth = 0
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+			DepthStencil: &gpu.DepthStencilAttachment{
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreStore,
+				ClearDepth:   clearDepth,
+			},
+		})
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		gpuMat.Bind(pass)
+		pass.SetBindGroup(render3d.ExtendedLightGroup, lightBuf.BindGroup())
+		gpuMesh.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return sr.Image()
+	}
+
+	// Specular camera/light rig placed near reflection vector so specular highlight dominates.
+	specCam := math3d.Vec3{X: 0, Y: 0.6, Z: 2.0}
+	specRig := render3d.LightRig{
+		Directional: []render3d.DirectionalLight{{
+			Direction: math3d.Vec3{X: 0, Y: 0.6, Z: -2.0}.Norm(),
+			Color:     math3d.Vec3{X: 1, Y: 1, Z: 1},
+			Intensity: 3.0,
+		}},
+	}
+
+	// 1. SpecularTexture (alpha channel: left A=0 matte, right A=255 glossy).
+	specTexImg := opticalHalfSplitImage(16, 16, color.NRGBA{R: 255, G: 255, B: 255, A: 0}, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+	specTex, err := render3d.UploadTexture(nil, dev, specTexImg, render3d.TextureUpload{Label: "spec-alpha", SRGB: false})
+	if err != nil {
+		t.Fatalf("UploadTexture specTex: %v", err)
+	}
+	t.Cleanup(func() { _ = specTex.Close() })
+	mSpecTex := render3d.DefaultMaterial()
+	mSpecTex.BaseColorFactor = [4]float32{0.15, 0.15, 0.15, 1}
+	mSpecTex.MetallicFactor = 0
+	mSpecTex.RoughnessFactor = 0.25
+	mSpecTex.IOR = 1.8
+	mSpecTex.Features.Specular = &render3d.SpecularFeature{
+		SpecularFactor:      1.0,
+		SpecularColorFactor: [3]float32{1, 1, 1},
+		SpecularTexture:     specTex,
+		SpecularSampler:     nearSamp,
+	}
+	specOut := renderWithMat(mSpecTex, specRig, specCam, false)
+	if lPx, rPx := specOut.RGBAAt(size/4, size/2), specOut.RGBAAt(3*size/4, size/2); rPx.R <= lPx.R+25 {
+		t.Errorf("SpecularTexture alpha channel failed: left(A=0)=%v right(A=255)=%v", lPx, rPx)
+	}
+
+	// 2. SpecularColorTexture (sRGB RGB: left red, right blue).
+	specColorImg := opticalHalfSplitImage(16, 16, color.NRGBA{R: 255, G: 10, B: 10, A: 255}, color.NRGBA{R: 10, G: 10, B: 255, A: 255})
+	specColorTex, err := render3d.UploadTexture(nil, dev, specColorImg, render3d.TextureUpload{Label: "spec-color", SRGB: true})
+	if err != nil {
+		t.Fatalf("UploadTexture specColorTex: %v", err)
+	}
+	t.Cleanup(func() { _ = specColorTex.Close() })
+	mSpecColor := render3d.DefaultMaterial()
+	mSpecColor.BaseColorFactor = [4]float32{0.1, 0.1, 0.1, 1}
+	mSpecColor.MetallicFactor = 0
+	mSpecColor.RoughnessFactor = 0.25
+	mSpecColor.IOR = 2.4
+	mSpecColor.Features.Specular = &render3d.SpecularFeature{
+		SpecularFactor:       1.0,
+		SpecularColorFactor:  [3]float32{1, 1, 1},
+		SpecularColorTexture: specColorTex,
+		SpecularColorSampler: nearSamp,
+	}
+	specColorOut := renderWithMat(mSpecColor, specRig, specCam, false)
+	if lPx, rPx := specColorOut.RGBAAt(size/4, size/2), specColorOut.RGBAAt(3*size/4, size/2); lPx.R <= lPx.B+30 || rPx.B <= rPx.R+30 {
+		t.Errorf("SpecularColorTexture RGB failed: left(red)=%v right(blue)=%v", lPx, rPx)
+	}
+
+	// Iridescence rig (mirror direction with moderate intensity so channels stay unsaturated).
+	iridCam := math3d.Vec3{X: 0, Y: 0.3, Z: 2.2}
+	iridRig := render3d.LightRig{
+		Directional: []render3d.DirectionalLight{{
+			Direction: math3d.Vec3{X: 0, Y: 0.3, Z: -2.2}.Norm(),
+			Color:     math3d.Vec3{X: 1, Y: 1, Z: 1},
+			Intensity: 0.45,
+		}},
+	}
+
+	// 3. IridescenceTexture (red channel: left R=0 neutral silver, right R=255 cool-blue 280nm iridescence).
+	iridMaskImg := opticalHalfSplitImage(16, 16, color.NRGBA{R: 0, G: 255, B: 255, A: 255}, color.NRGBA{R: 255, G: 0, B: 0, A: 255})
+	iridMaskTex, err := render3d.UploadTexture(nil, dev, iridMaskImg, render3d.TextureUpload{Label: "irid-mask", SRGB: false})
+	if err != nil {
+		t.Fatalf("UploadTexture iridMaskTex: %v", err)
+	}
+	t.Cleanup(func() { _ = iridMaskTex.Close() })
+	mIridMask := render3d.DefaultMaterial()
+	mIridMask.BaseColorFactor = [4]float32{0.85, 0.85, 0.85, 1}
+	mIridMask.MetallicFactor = 1.0
+	mIridMask.RoughnessFactor = 0.55
+	mIridMask.Features.Iridescence = &render3d.IridescenceFeature{
+		IridescenceFactor:       1.0,
+		IridescenceIOR:          1.6,
+		IridescenceThicknessMin: 280,
+		IridescenceThicknessMax: 280,
+		IridescenceTexture:      iridMaskTex,
+		IridescenceSampler:      nearSamp,
+	}
+	iridMaskOut := renderWithMat(mIridMask, iridRig, iridCam, false)
+	if lPx, rPx := iridMaskOut.RGBAAt(size/4, size/2), iridMaskOut.RGBAAt(3*size/4, size/2); extMatAbsDiffU8(lPx.R, lPx.B) > 2 || rPx.B <= rPx.R+12 {
+		t.Errorf("IridescenceTexture R channel failed: left(R=0 achromatic)=%v right(R=255 iridescent)=%v", lPx, rPx)
+	}
+
+	// 4. IridescenceThicknessTexture (green channel: left G=0 -> 280nm blue, right G=255 -> 380nm red).
+	iridThickImg := opticalHalfSplitImage(16, 16, color.NRGBA{R: 255, G: 0, B: 255, A: 255}, color.NRGBA{R: 0, G: 255, B: 0, A: 255})
+	iridThickTex, err := render3d.UploadTexture(nil, dev, iridThickImg, render3d.TextureUpload{Label: "irid-thick", SRGB: false})
+	if err != nil {
+		t.Fatalf("UploadTexture iridThickTex: %v", err)
+	}
+	t.Cleanup(func() { _ = iridThickTex.Close() })
+	mIridThick := render3d.DefaultMaterial()
+	mIridThick.BaseColorFactor = [4]float32{0.85, 0.85, 0.85, 1}
+	mIridThick.MetallicFactor = 1.0
+	mIridThick.RoughnessFactor = 0.55
+	mIridThick.Features.Iridescence = &render3d.IridescenceFeature{
+		IridescenceFactor:           1.0,
+		IridescenceIOR:              1.6,
+		IridescenceThicknessMin:     280,
+		IridescenceThicknessMax:     380,
+		IridescenceThicknessTexture: iridThickTex,
+		IridescenceThicknessSampler: nearSamp,
+	}
+	iridThickOut := renderWithMat(mIridThick, iridRig, iridCam, false)
+	if lPx, rPx := iridThickOut.RGBAAt(size/4, size/2), iridThickOut.RGBAAt(3*size/4, size/2); lPx.B <= lPx.R+12 || rPx.R <= rPx.B+8 {
+		t.Errorf("IridescenceThicknessTexture G channel failed: left(280nm blue)=%v right(380nm red)=%v", lPx, rPx)
+	}
+
+	// 5. ReversedZ: true optical pipeline renders identically at quad center.
+	revOut := renderWithMat(mIridThick, iridRig, iridCam, true)
+	if lFwd, lRev := iridThickOut.RGBAAt(size/4, size/2), revOut.RGBAAt(size/4, size/2); extMatAbsDiffU8(lFwd.R, lRev.R) > 2 || extMatAbsDiffU8(lFwd.G, lRev.G) > 2 || extMatAbsDiffU8(lFwd.B, lRev.B) > 2 {
+		t.Errorf("ReversedZ optical render %v != forward-Z render %v", lRev, lFwd)
+	}
+}

@@ -5,13 +5,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"image"
 	"math"
 	"slices"
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -57,7 +55,7 @@ func drawUniformSize(trans bool) uint64 {
 	return render3d.PBRDrawUniformSize
 }
 
-// encodeTransDrawUniform encodes u into dst as encodeDrawUniform does, followed by trans_params (transmission, effective IOR, volume thickness factor, inverse Beer-Lambert attenuation distance) and volume_attenuation (linear RGB attenuation color, dispersion).
+// encodeTransDrawUniform encodes u into dst as encodeDrawUniform does, followed by trans_params (transmission, effective IOR, volume thickness factor, inverse Beer-Lambert attenuation distance) and volume_attenuation (linear RGB attenuation color, reserved padding).
 func encodeTransDrawUniform(dst []byte, u *render3d.PBRDrawUniform, m *Material) []byte {
 	dst = dst[:sceneTransDrawUniformSize]
 	encodeDrawUniform(u, m, dst[:render3d.PBRDrawUniformSize])
@@ -97,12 +95,13 @@ fn sm_dielectric_f0(ior: f32) -> f32 {
 }
 
 fn sm_beer_lambert(atten_color: vec3<f32>, inv_atten_dist: f32, thickness: f32) -> vec3<f32> {
-	let exponent = thickness * inv_atten_dist;
+	let exponent = min(thickness * inv_atten_dist, 1.0e6);
 	if (!(exponent > 0.0)) {
 		return vec3<f32>(1.0, 1.0, 1.0);
 	}
 	let c = clamp(atten_color, vec3<f32>(1e-5, 1e-5, 1e-5), vec3<f32>(1.0, 1.0, 1.0));
-	return pow(c, vec3<f32>(exponent, exponent, exponent));
+	let raw = pow(c, vec3<f32>(exponent, exponent, exponent));
+	return select(vec3<f32>(0.0, 0.0, 0.0), raw, atten_color > vec3<f32>(0.0, 0.0, 0.0));
 }
 
 fn sm_refract(incident: vec3<f32>, n: vec3<f32>, eta: f32) -> vec3<f32> {
@@ -122,7 +121,7 @@ fn sm_refraction_uv_offset(world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, ior
 	let exit_pos = world_pos + refr * thickness;
 	let entry_clip = camera.view_proj * vec4<f32>(world_pos, 1.0);
 	let exit_clip = camera.view_proj * vec4<f32>(exit_pos, 1.0);
-	if (entry_clip.w <= 1e-4 || exit_clip.w <= 1e-4) {
+	if (!(entry_clip.w > 1e-4) || !(exit_clip.w > 1e-4)) {
 		return vec2<f32>(0.0, 0.0);
 	}
 	let entry_ndc = entry_clip.xy / entry_clip.w;
@@ -650,31 +649,20 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let thickness = max(pbr_draw.trans_params.z * thick_sample.g, 0.0);
 	let inv_atten_dist = max(pbr_draw.trans_params.w, 0.0);
 	let atten_color = pbr_draw.volume_attenuation.xyz;
-	let dispersion = max(pbr_draw.volume_attenuation.w, 0.0);
 	var bg_linear = vec3<f32>(0.0, 0.0, 0.0);
-	if (thickness > 0.0 && ior > 1.0) {
-		let bg_dims_u = textureDimensions(transmission_bg_tex);
-		let bg_dims = vec2<f32>(max(f32(bg_dims_u.x), 1.0), max(f32(bg_dims_u.y), 1.0));
-		let uv_min = transmission_bg.uv_scale_min.zw;
-		let uv_max = transmission_bg.uv_max_flags.xy;
-		let uv_span = max(uv_max - uv_min, vec2<f32>(0.0, 0.0));
-		let base_uv = clamp((in.clip.xy / bg_dims) * transmission_bg.uv_scale_min.xy, uv_min, uv_max);
-		if (dispersion > 0.0) {
-			let half_spread = (ior - 1.0) * 0.025 * dispersion;
-			let off_r = sm_refraction_uv_offset(in.world_pos, n, view_dir, max(ior - half_spread, 1.0), thickness) * uv_span;
-			let off_g = sm_refraction_uv_offset(in.world_pos, n, view_dir, ior, thickness) * uv_span;
-			let off_b = sm_refraction_uv_offset(in.world_pos, n, view_dir, ior + half_spread, thickness) * uv_span;
-			bg_linear = vec3<f32>(
-				ext_sample_transmission_bg_uv(base_uv + off_r, roughness).r,
-				ext_sample_transmission_bg_uv(base_uv + off_g, roughness).g,
-				ext_sample_transmission_bg_uv(base_uv + off_b, roughness).b,
-			);
-		} else {
+	if (transmission > 0.0) {
+		if (thickness > 0.0 && ior > 1.0) {
+			let bg_dims_u = textureDimensions(transmission_bg_tex);
+			let bg_dims = vec2<f32>(max(f32(bg_dims_u.x), 1.0), max(f32(bg_dims_u.y), 1.0));
+			let uv_min = transmission_bg.uv_scale_min.zw;
+			let uv_max = transmission_bg.uv_max_flags.xy;
+			let uv_span = max(uv_max - uv_min, vec2<f32>(0.0, 0.0));
+			let base_uv = clamp((in.clip.xy / bg_dims) * transmission_bg.uv_scale_min.xy, uv_min, uv_max);
 			let off = sm_refraction_uv_offset(in.world_pos, n, view_dir, ior, thickness) * uv_span;
 			bg_linear = ext_sample_transmission_bg_uv(base_uv + off, roughness);
+		} else {
+			bg_linear = ext_sample_transmission_bg(in.clip.xy, roughness);
 		}
-	} else {
-		bg_linear = ext_sample_transmission_bg(in.clip.xy, roughness);
 	}
 	let vol_atten = sm_beer_lambert(atten_color, inv_atten_dist, thickness);
 	// trans_weight is the fraction of the background the surface and volume let through, per channel.
@@ -886,16 +874,7 @@ func (r *Renderer) rebindTransPartDraw(pd *partDraw, sm *sharedMaterial, tex0, t
 	for i := range sm.maps {
 		add(sm.maps[i].tex, sm.maps[i].sampler)
 	}
-	thickTex, thickSamp := r.white.Texture(), r.defaultSampler.Sampler()
-	if sm.lobeMaps != nil && sm.lobeMaps.tex != nil && sm.lobeMaps.tex.Valid() && sm.lobeMaps.sampler != nil && sm.lobeMaps.sampler.gpu != nil {
-		thickTex = sm.lobeMaps.tex
-		thickSamp = sm.lobeMaps.sampler.gpu.Sampler()
-	}
-	b := uint32(len(entries))
-	entries = append(entries,
-		gpu.BindGroupEntry{Binding: b, Texture: thickTex},
-		gpu.BindGroupEntry{Binding: b + 1, Sampler: thickSamp},
-	)
+	add(sm.thickness.tex, sm.thickness.sampler)
 	bg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{Label: r.label + ".trans.draw", Layout: r.transDrawLayout, Entries: entries})
 	if err != nil {
 		return err
@@ -905,84 +884,6 @@ func (r *Renderer) rebindTransPartDraw(pd *partDraw, sm *sharedMaterial, tex0, t
 	}
 	pd.transGroup = bg
 	pd.transTex0, pd.transTex1, pd.transTexSky, pd.transMat = tex0, tex1, texSky, sm.group
-	if sm.lobeMaps != nil && sm.lobeMaps.tex == thickTex {
-		if sm.lobeMaps.boundTransDraws == nil {
-			sm.lobeMaps.boundTransDraws = make(map[*partDraw]struct{}, 2)
-		}
-		sm.lobeMaps.boundTransDraws[pd] = struct{}{}
-	}
-	return nil
-}
-
-// ensureTransThicknessMap lazily uploads a transmissive material's linear 2D ThicknessTexture into sm.lobeMaps (which is unused by transmissive parts and automatically freed by releaseLobeMaps and Renderer.Close) and rebinds pd.transGroup when needed.
-func (r *Renderer) ensureTransThicknessMap(pr *partRecord, pd *partDraw, sm *sharedMaterial) error {
-	if pr == nil || pd == nil || sm == nil {
-		return nil
-	}
-	m := &pr.part.Material
-	if m.ThicknessTexture == nil || m.Volume.ThicknessFactor <= 0 {
-		return nil
-	}
-	if sm.lobeMaps == nil || sm.lobeMaps.tex == nil || !sm.lobeMaps.tex.Valid() {
-		t := m.ThicknessTexture
-		img := t.Image
-		if img == nil && t.KTX2 != nil {
-			dec, err := ktx2.DecodeRGBA(t.KTX2.Bytes, 0)
-			if err != nil {
-				return fmt.Errorf("scenemodel: object %q thickness texture %s: decode KTX2: %w", pr.drawable.Object, t.Name, err)
-			}
-			img = dec
-		}
-		if img == nil || img.Bounds().Empty() {
-			return fmt.Errorf("scenemodel: object %q thickness texture %s: no image", pr.drawable.Object, t.Name)
-		}
-		w, h := img.Bounds().Dx(), img.Bounds().Dy()
-		if maxSide := int(r.dev.Limits().MaxTextureDimension2D); maxSide > 0 {
-			for w > maxSide || h > maxSide {
-				w, h = max(w/2, 1), max(h/2, 1)
-			}
-		}
-		pix := lobeMapPixels(img, w, h)
-		levels := uint32(1)
-		if t.Mipmaps {
-			levels = gpu.MaxMipLevels(uint32(w), uint32(h))
-		}
-		tex, err := r.dev.CreateTexture(nil, gpu.TextureDesc{
-			Label:     fmt.Sprintf("%s.trans.thickness.%s", r.label, pr.drawable.Object),
-			Dimension: gpu.Dim2D,
-			Width:     uint32(w),
-			Height:    uint32(h),
-			MipLevels: levels,
-			Format:    gpu.FormatRGBA8Unorm,
-			Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
-			Retained:  r.opts.Retained,
-		})
-		if err != nil {
-			return fmt.Errorf("scenemodel: object %q thickness texture: %w", pr.drawable.Object, err)
-		}
-		chain := gpu.GenerateMipChainRGBA(&image.RGBA{Pix: pix, Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}, levels)
-		var bytes uint64
-		for mip, mipImg := range chain {
-			r.dev.WriteTextureMip(tex, uint32(mip), 0, mipImg.Pix, uint32(mipImg.Stride))
-			bytes += uint64(len(mipImg.Pix))
-		}
-		ss, err := r.acquireSampler(t.Sampler)
-		if err != nil {
-			_ = tex.Close()
-			return fmt.Errorf("scenemodel: object %q thickness texture %s sampler: %w", pr.drawable.Object, t.Name, err)
-		}
-		sm.lobeMaps = &lobeMapArray{
-			tex:             tex,
-			sampler:         ss,
-			bytes:           bytes,
-			boundTransDraws: make(map[*partDraw]struct{}, 2),
-		}
-		r.residentTextureBytes += bytes
-	}
-	if _, bound := sm.lobeMaps.boundTransDraws[pd]; !bound {
-		pd.transMat = nil
-		return r.rebindTransPartDraw(pd, sm, pd.transTex0, pd.transTex1, pd.transTexSky)
-	}
 	return nil
 }
 
@@ -1035,11 +936,6 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				continue
 			}
 			pd := r.partDrawFor(pr, rd)
-			if int(rd.MaterialID) < len(r.materials) {
-				if err := r.ensureTransThicknessMap(pr, pd, r.materials[rd.MaterialID]); err != nil {
-					return err
-				}
-			}
 			if pd.transGroup == nil {
 				continue
 			}
