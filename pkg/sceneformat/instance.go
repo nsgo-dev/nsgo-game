@@ -1263,7 +1263,7 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 
 func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 	bo.ReleaseCache()
-	if bo.Sprite == nil && bo.Emitter == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil && bo.TilingSprite == nil && bo.NineSlice == nil && bo.Graphics == nil && !bo.hasClipChildren() && bo.CanvasGroup == nil && bo.BackBufferCopy == nil && bo.customDraw == nil {
+	if bo.Sprite == nil && bo.Emitter == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil && bo.TilingSprite == nil && bo.NineSlice == nil && bo.Graphics == nil && !bo.clipActiveBuilt && bo.CanvasGroup == nil && bo.BackBufferCopy == nil && bo.customDraw == nil {
 		return
 	}
 	if len(l.drawables) > 0 {
@@ -1331,7 +1331,7 @@ func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 	if bo.Graphics != nil {
 		l.Graphics = removeBuiltObjectCompact(l.Graphics, bo)
 	}
-	if bo.Emitter != nil || bo.Effect != nil || bo.Skeleton != nil || bo.Line != nil || bo.Polygon != nil || bo.TilingSprite != nil || bo.NineSlice != nil || bo.Graphics != nil || bo.hasClipChildren() || bo.CanvasGroup != nil || bo.BackBufferCopy != nil || bo.customDraw != nil {
+	if bo.Emitter != nil || bo.Effect != nil || bo.Skeleton != nil || bo.Line != nil || bo.Polygon != nil || bo.TilingSprite != nil || bo.NineSlice != nil || bo.Graphics != nil || bo.clipActiveBuilt || bo.CanvasGroup != nil || bo.BackBufferCopy != nil || bo.customDraw != nil {
 		kept := l.drawItems[:0]
 		for _, it := range l.drawItems {
 			if it.emitter == bo || it.effect == bo || it.skel == bo || it.line == bo || it.poly == bo || it.tiling == bo || it.nineSlice == bo || it.graphics == bo || it.clipChildren == bo || it.canvasGroup == bo || it.backBuffer == bo || it.customDraw == bo {
@@ -1633,7 +1633,8 @@ func buildSubtreeObject(
 	var clipChildDrawables []layerDrawable
 	ownDrawables := targetDrawables
 	childDrawables := targetDrawables
-	if bo.hasClipChildren() {
+	if m := od.EffectiveClipChildren(); m == ClipChildrenOnly || m == ClipChildrenAndDraw {
+		bo.clipActiveBuilt = true
 		ownDrawables = &clipSelfDrawables
 		childDrawables = &clipChildDrawables
 	}
@@ -1740,7 +1741,7 @@ func buildSubtreeObject(
 		bo.syncMaterial()
 	}
 	if bo.BackBufferCopy != nil {
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, backBuffer: bo})
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, backBuffer: bo})
 	}
 	localObjs[od.ID] = bo
 	for i := range od.Children {
@@ -1750,7 +1751,7 @@ func buildSubtreeObject(
 		}
 		bo.Children = append(bo.Children, child)
 	}
-	if bo.hasClipChildren() {
+	if bo.clipActiveBuilt {
 		_, _, _, _, _, _, _, bo.clipSelfItems = groupLayerDrawables(clipSelfDrawables)
 		_, _, _, _, _, _, _, bo.clipChildItems = groupLayerDrawables(clipChildDrawables)
 		bo.clipSelfDrawables = clipSelfDrawables

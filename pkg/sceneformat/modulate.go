@@ -926,6 +926,22 @@ func (l *BuiltLayer) drawInterleavedMapAndObjectsScope(d *core.Drawing, view *ti
 	}
 }
 
+func drawEffectWithMaterialBlend(bo *BuiltObject, d *core.Drawing, cullMask uint32, lightFilter objectLightFilter) {
+	if bo == nil || bo.Effect == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
+		return
+	}
+	if bo.Material != nil {
+		if blend := bo.Material.BlendOp(); blend != core.CompositeSourceOver {
+			d.Save()
+			d.SetComposite(blend)
+			bo.Effect.Draw(d)
+			d.Restore()
+			return
+		}
+	}
+	bo.Effect.Draw(d)
+}
+
 func drawEmitterWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uint32, lightFilter objectLightFilter, tintRGB core.Color, alpha float32, modActive bool) {
 	if bo == nil || bo.Emitter == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
 		return
@@ -1042,9 +1058,7 @@ func (l *BuiltLayer) drawObjectsWithCullScopeFiltered(d *core.Drawing, sceneScop
 		drawEmitterWithModulate(bo, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 	}
 	for _, bo := range l.Effects {
-		if bo != nil && bo.Effect != nil && bo.WorldVisible && visibilityMatches(bo.VisibilityLayers, cullMask) && objectMatchesLightFilter(bo, lightFilter) {
-			bo.Effect.Draw(d)
-		}
+		drawEffectWithMaterialBlend(bo, d, cullMask, lightFilter)
 	}
 	for _, bo := range l.Skeletons {
 		drawSkeletonWithModulate(bo, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -1083,9 +1097,7 @@ func drawBuiltItems(d *core.Drawing, items []layerDrawItem, sceneScope *core.Sco
 		case item.emitter != nil:
 			drawEmitterWithModulate(item.emitter, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 		case item.effect != nil:
-			if item.effect.Effect != nil && item.effect.WorldVisible && visibilityMatches(item.effect.VisibilityLayers, cullMask) && objectMatchesLightFilter(item.effect, lightFilter) {
-				item.effect.Effect.Draw(d)
-			}
+			drawEffectWithMaterialBlend(item.effect, d, cullMask, lightFilter)
 		case item.skel != nil:
 			drawSkeletonWithModulate(item.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case item.poly != nil:

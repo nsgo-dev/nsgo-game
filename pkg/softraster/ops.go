@@ -21,7 +21,7 @@ type Options struct {
 	Images map[string]image.Image
 }
 
-// RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels. It implements all 26 W3C Compositing and Blending Level 1 core.CompositeOp modes (Porter-Duff and separable/non-separable Photoshop blend modes), scanline NonZero and EvenOdd clipping (DrawClip and DrawClipPath), and bitmap FillText and StrokeText with recorded alignment and baseline offsets. A size that is not positive gives an empty image.
+// RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels. It implements all 26 W3C Compositing and Blending Level 1 core.CompositeOp modes (Porter-Duff and separable/non-separable Photoshop blend modes), scanline NonZero and EvenOdd clipping (DrawClip / Drawing.ClipPath), and bitmap FillText and StrokeText with recorded alignment and baseline offsets. A size that is not positive gives an empty image.
 //
 // Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetLineWidth, SetLineDash, SetShadow, SetComposite, Clear, Clip / ClipEvenOdd / ClipPath, Rect + Fill/Stroke (including FillRect and StrokeRect), RoundRect, Arc, Ellipse, polygon and Bezier paths (MoveTo, LineTo, QuadTo, CubicTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom (including offscreen drawings), DrawAtlas, and DrawVertices. Images and atlas sprites resolve against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require.
 func RenderOps(width, height int, d *core.Drawing, opt Options) *image.RGBA {
@@ -71,6 +71,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 	type offscreenKey struct {
 		id  uint64
 		ver uint64
+		ptr *core.OffscreenCanvas
 	}
 
 	cur := state{
@@ -100,6 +101,9 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				return nil
 			}
 			key := offscreenKey{id: src.Offscreen.ID, ver: src.Offscreen.Version}
+			if src.Offscreen.ID == 0 {
+				key.ptr = src.Offscreen
+			}
 			if img, ok := offscreens[key]; ok {
 				return img
 			}
@@ -161,11 +165,11 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				e: float64(op.X), f: float64(op.Y),
 			})
 		case core.DrawSetTransform:
-			cur.m = affine{
+			cur.m = affine{a: initScale, d: initScale}.mul(affine{
 				a: float64(op.X1), b: float64(op.Y1),
 				c: float64(op.X2), d: float64(op.Y2),
 				e: float64(op.X), f: float64(op.Y),
-			}
+			})
 		case core.DrawAlpha:
 			cur.alpha = clamp01(float64(op.A))
 		case core.DrawFillColor:
@@ -304,11 +308,15 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				if y0 > y1 {
 					y0, y1 = y1, y0
 				}
+				if math.IsNaN(x0) || math.IsNaN(y0) || math.IsNaN(x1) || math.IsNaN(y1) {
+					cur.clip = &clipMask{}
+					continue
+				}
 				clipRect := image.Rect(
-					int(math.Ceil(x0-0.5)),
-					int(math.Ceil(y0-0.5)),
-					int(math.Ceil(x1-0.5)),
-					int(math.Ceil(y1-0.5)),
+					clampIntRange(math.Ceil(x0-0.5), full.Min.X, full.Max.X),
+					clampIntRange(math.Ceil(y0-0.5), full.Min.Y, full.Max.Y),
+					clampIntRange(math.Ceil(x1-0.5), full.Min.X, full.Max.X),
+					clampIntRange(math.Ceil(y1-0.5), full.Min.Y, full.Max.Y),
 				).Intersect(full)
 				cur.clip = intersectClipRect(cur.clip, clipRect)
 				continue
@@ -338,7 +346,58 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				continue
 			}
 			unbounded := isUnboundedComposite(cur.composite)
-			if cur.shadowColor != 0 && cur.shadowColor != core.Transparent {
+			singleRectFast := len(rects) == 1 && len(subs) == 0 && len(curSub) < 3
+			buildFillSubs := func(shift affine) []pathSub {
+				all := make([]pathSub, 0, len(rects)+len(subs)+1)
+				for _, r := range rects {
+					rx, ry, rw, rh := normalizeRect(r.x, r.y, r.w, r.h)
+					if rw <= 0 || rh <= 0 {
+						continue
+					}
+					rm := shift.mul(r.m)
+					p0x, p0y := rm.apply(rx, ry)
+					p1x, p1y := rm.apply(rx+rw, ry)
+					p2x, p2y := rm.apply(rx+rw, ry+rh)
+					p3x, p3y := rm.apply(rx, ry+rh)
+					all = append(all, pathSub{
+						pts:    []pathPt{{p0x, p0y}, {p1x, p1y}, {p2x, p2y}, {p3x, p3y}},
+						closed: true,
+					})
+				}
+				all = append(all, shiftPathSubs(subs, curSub, true, shift)...)
+				return all
+			}
+			hasShadow := cur.shadowColor != 0 && cur.shadowColor != core.Transparent
+			sr, sg, sb, sa := premulFromColor(cur.fillColor, cur.alpha)
+			if sa <= 0 && !unbounded && !hasShadow {
+				continue
+			}
+			if unbounded {
+				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
+					if hasShadow {
+						shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
+						if shA > 0 {
+							shShift := shift.mul(affine{a: 1, d: 1, e: cur.shadowDX, f: cur.shadowDY})
+							for _, r := range rects {
+								fillTransformedRect(tmp, nil, shShift.mul(r.m), r.x, r.y, r.w, r.h, shR, shG, shB, shA, core.CompositeSourceOver)
+							}
+						}
+					}
+					if sa <= 0 {
+						return
+					}
+					if singleRectFast {
+						r := rects[0]
+						fillTransformedRect(tmp, nil, shift.mul(r.m), r.x, r.y, r.w, r.h, sr, sg, sb, sa, core.CompositeSourceOver)
+						return
+					}
+					if all := buildFillSubs(shift); len(all) > 0 {
+						fillPolygons(tmp, nil, all, op.EvenOdd, sr, sg, sb, sa, core.CompositeSourceOver)
+					}
+				})
+				continue
+			}
+			if hasShadow {
 				shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
 				if shA > 0 {
 					shShift := affine{a: 1, d: 1, e: cur.shadowDX, f: cur.shadowDY}
@@ -347,33 +406,15 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 					}
 				}
 			}
-			sr, sg, sb, sa := premulFromColor(cur.fillColor, cur.alpha)
-			if sa <= 0 && !unbounded {
+			if sa <= 0 {
 				continue
 			}
-			if unbounded {
-				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
-					if sa <= 0 {
-						return
-					}
-					for _, r := range rects {
-						fillTransformedRect(tmp, nil, shift.mul(r.m), r.x, r.y, r.w, r.h, sr, sg, sb, sa, core.CompositeSourceOver)
-					}
-					if len(subs) > 0 || len(curSub) >= 3 {
-						all := shiftPathSubs(subs, curSub, true, shift)
-						fillPolygons(tmp, nil, all, op.EvenOdd, sr, sg, sb, sa, core.CompositeSourceOver)
-					}
-				})
-				continue
-			}
-			for _, r := range rects {
+			if singleRectFast {
+				r := rects[0]
 				fillTransformedRect(dst, cur.clip, r.m, r.x, r.y, r.w, r.h, sr, sg, sb, sa, cur.composite)
+				continue
 			}
-			if len(subs) > 0 || len(curSub) >= 3 {
-				all := subs
-				if len(curSub) >= 3 {
-					all = append(slices.Clone(subs), pathSub{pts: curSub, closed: true})
-				}
+			if all := buildFillSubs(identityAffine()); len(all) > 0 {
 				fillPolygons(dst, cur.clip, all, op.EvenOdd, sr, sg, sb, sa, cur.composite)
 			}
 		case core.DrawStroke:
@@ -442,7 +483,30 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			px, py := cur.m.apply(float64(op.X+op.X1), float64(op.Y+op.Y1))
 			scale := max(1, int(math.Round(cur.m.scale())))
 			tx, ty := int(math.Round(px)), int(math.Round(py))-7*scale
-			if cur.shadowColor != 0 && cur.shadowColor != core.Transparent {
+			hasShadow := cur.shadowColor != 0 && cur.shadowColor != core.Transparent
+			unbounded := isUnboundedComposite(cur.composite)
+			sr, sg, sb, sa := premulFromColor(textColor, cur.alpha)
+			if sa <= 0 && !unbounded && !hasShadow {
+				continue
+			}
+			if unbounded {
+				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
+					if hasShadow {
+						shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
+						if shA > 0 {
+							sx := tx + int(shift.e) + int(math.Round(cur.shadowDX))
+							sy := ty + int(shift.f) + int(math.Round(cur.shadowDY))
+							drawBitmapTextStyled(tmp, nil, sx, sy, op.Text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, core.CompositeSourceOver)
+						}
+					}
+					if sa <= 0 {
+						return
+					}
+					drawBitmapTextStyled(tmp, nil, tx+int(shift.e), ty+int(shift.f), op.Text, sr, sg, sb, sa, scale, strokeRadius, 0, core.CompositeSourceOver)
+				})
+				continue
+			}
+			if hasShadow {
 				shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
 				if shA > 0 {
 					sx := tx + int(math.Round(cur.shadowDX))
@@ -450,18 +514,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 					drawBitmapTextStyled(dst, cur.clip, sx, sy, op.Text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, cur.composite)
 				}
 			}
-			unbounded := isUnboundedComposite(cur.composite)
-			sr, sg, sb, sa := premulFromColor(textColor, cur.alpha)
-			if sa <= 0 && !unbounded {
-				continue
-			}
-			if unbounded {
-				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
-					if sa <= 0 {
-						return
-					}
-					drawBitmapTextStyled(tmp, nil, tx+int(shift.e), ty+int(shift.f), op.Text, sr, sg, sb, sa, scale, strokeRadius, 0, core.CompositeSourceOver)
-				})
+			if sa <= 0 {
 				continue
 			}
 			drawBitmapTextStyled(dst, cur.clip, tx, ty, op.Text, sr, sg, sb, sa, scale, strokeRadius, 0, cur.composite)
@@ -1153,11 +1206,11 @@ func intersectClipPolygons(cur *clipMask, full image.Rectangle, subs []pathSub, 
 			}
 		}
 	}
-	if len(edges) == 0 {
+	if len(edges) == 0 || math.IsNaN(minY) || math.IsNaN(maxY) {
 		return &clipMask{}
 	}
-	yStart := max(cb.Min.Y, int(math.Floor(minY)))
-	yEnd := min(cb.Max.Y, int(math.Ceil(maxY)))
+	yStart := clampIntRange(math.Floor(minY), cb.Min.Y, cb.Max.Y)
+	yEnd := clampIntRange(math.Ceil(maxY), cb.Min.Y, cb.Max.Y)
 	if yStart >= yEnd {
 		return &clipMask{}
 	}
@@ -1199,26 +1252,28 @@ func intersectClipPolygons(cur *clipMask, full image.Rectangle, subs []pathSub, 
 				spanStart = c.x
 				inside = true
 			} else if inside && !nowInside {
-				px0 := max(cb.Min.X, int(math.Ceil(spanStart-0.5)))
-				px1 := min(cb.Max.X, int(math.Ceil(c.x-0.5)))
-				for px := px0; px < px1; px++ {
-					if cur != nil && !cur.contains(px, py) {
-						continue
-					}
-					lx := px - cb.Min.X
-					ly := py - cb.Min.Y
-					bits[rowIdx+lx] = 1
-					if lx < bMinX {
-						bMinX = lx
-					}
-					if lx > bMaxX {
-						bMaxX = lx
-					}
-					if ly < bMinY {
-						bMinY = ly
-					}
-					if ly > bMaxY {
-						bMaxY = ly
+				if !math.IsNaN(spanStart) && !math.IsNaN(c.x) {
+					px0 := clampIntRange(math.Ceil(spanStart-0.5), cb.Min.X, cb.Max.X)
+					px1 := clampIntRange(math.Ceil(c.x-0.5), cb.Min.X, cb.Max.X)
+					for px := px0; px < px1; px++ {
+						if cur != nil && !cur.contains(px, py) {
+							continue
+						}
+						lx := px - cb.Min.X
+						ly := py - cb.Min.Y
+						bits[rowIdx+lx] = 1
+						if lx < bMinX {
+							bMinX = lx
+						}
+						if lx > bMaxX {
+							bMaxX = lx
+						}
+						if ly < bMinY {
+							bMinY = ly
+						}
+						if ly > bMaxY {
+							bMaxY = ly
+						}
 					}
 				}
 				inside = false

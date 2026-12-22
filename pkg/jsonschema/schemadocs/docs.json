@@ -14123,7 +14123,7 @@
 		"BuiltObject.CanvasGroupColorMatrix": "CanvasGroupColorMatrix optionally applies a runtime 4x5 color transform when compositing CanvasGroup.",
 		"BuiltObject.CanvasGroupShader": "CanvasGroupShader optionally shades the composited CanvasGroup texture via Drawing.SetShader.",
 		"BuiltObject.Children": "Children are the object's built children in document order.",
-		"BuiltObject.ClipChildren": "ClipChildren selects whether this object's non-transparent pixels clip its child subtree (\"\" or \"disabled\", \"only\", or \"andDraw\"), initialized from Doc.ClipChildren.",
+		"BuiltObject.ClipChildren": "ClipChildren selects whether this object's non-transparent pixels clip its child subtree (\"\" or \"disabled\", \"only\", or \"andDraw\"), initialized from Doc.ClipChildren. On an object built with clipChildren enabled (\"only\" or \"andDraw\"), setting ClipChildren to ClipChildrenDisabled (not \"\") disables runtime clipping and switches between \"only\" and \"andDraw\" immediately for both Draw and HitTest. Enabling clipping on an object built without it requires rebuilding the scene.",
 		"BuiltObject.Cursor": "Cursor is the hover or drag cursor hint reported by BuiltPointerDispatcher.Cursor when this object is active. Zero (core.CursorAuto) inherits from Parent or falls back to core.CursorDefault.",
 		"BuiltObject.Doc": "Doc is the source object definition.",
 		"BuiltObject.Effect": "Effect is the live effect player built from Doc.Particles.Effect, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform; BuiltObject.Sync and BuiltScene.SetParticleQuality keep its placement and quality current.",

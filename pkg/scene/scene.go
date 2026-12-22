@@ -365,7 +365,7 @@ func (l *Layer) drawWithStatsAndTint(d *core.Drawing, cam *tilemap.Camera, stats
 		l.drawIsolated(d, cam, stats, sceneTint)
 		return
 	}
-	blended := !l.CacheAsTexture && l.Blend != core.CompositeSourceOver
+	blended := l.Blend != core.CompositeSourceOver && (!l.CacheAsTexture || l.Mask != nil)
 	if blended {
 		d.Save()
 		d.SetComposite(l.Blend)

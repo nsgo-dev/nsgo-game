@@ -349,3 +349,93 @@ func TestRenderOpsDrawClipNonZeroEvenOddNestedAndSaveRestore(t *testing.T) {
 		assertPixelNear(t, "outside clip preserved", img.RGBAAt(50, 15), red, 0)
 	})
 }
+
+func TestRenderOpsReviewRegressions(t *testing.T) {
+	t.Run("FillPath EvenOdd on two concentric Rects punches inner hole", func(t *testing.T) {
+		p := (&core.Path{}).Rect(2, 2, 36, 36).Rect(12, 12, 16, 16)
+		var d core.Drawing
+		d.SetFillColor(core.RGB(0x00ff00)).FillPath(p, core.EvenOdd)
+		img := softraster.RenderOps(40, 40, &d, softraster.Options{})
+
+		if got := img.RGBAAt(6, 6); got != (color.RGBA{G: 255, A: 255}) {
+			t.Errorf("outer ring (6,6) = %v, want green", got)
+		}
+		if got := img.RGBAAt(20, 20); got != (color.RGBA{}) {
+			t.Errorf("EvenOdd inner rect hole (20,20) = %v, want transparent", got)
+		}
+	})
+
+	t.Run("ResetTransform inside 2x OffscreenCanvas preserves initScale", func(t *testing.T) {
+		offDraw := core.NewDrawing(nil)
+		offDraw.Translate(5, 5)
+		offDraw.ResetTransform()
+		offDraw.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 10, 10)
+		off := &core.OffscreenCanvas{
+			ID:      42,
+			Version: 1,
+			Size:    core.Size{Width: 10, Height: 10},
+			Scale:   2,
+			Drawing: offDraw,
+		}
+		var d core.Drawing
+		d.DrawImageIn(core.ImageSource{Offscreen: off, Size: off.Size, Version: 1}, 0, 0, 20, 20)
+		img := softraster.RenderOps(20, 20, &d, softraster.Options{})
+
+		// Bottom-right quadrant (15, 15) must be red (proving 10x10 filled the full 20x20 scaled offscreen, not just 10x10).
+		if got := img.RGBAAt(15, 15); got != (color.RGBA{R: 255, A: 255}) {
+			t.Errorf("scaled offscreen after ResetTransform (15,15) = %v, want red", got)
+		}
+	})
+
+	t.Run("distinct zero-ID OffscreenCanvas images do not collide", func(t *testing.T) {
+		dRed := core.NewDrawing(nil)
+		dRed.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 10, 10)
+		dBlue := core.NewDrawing(nil)
+		dBlue.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 10, 10)
+		offRed := &core.OffscreenCanvas{Size: core.Size{Width: 10, Height: 10}, Scale: 1, Drawing: dRed}
+		offBlue := &core.OffscreenCanvas{Size: core.Size{Width: 10, Height: 10}, Scale: 1, Drawing: dBlue}
+		var d core.Drawing
+		d.DrawImageIn(core.ImageSource{Offscreen: offRed, Size: offRed.Size}, 0, 0, 10, 10)
+		d.DrawImageIn(core.ImageSource{Offscreen: offBlue, Size: offBlue.Size}, 10, 0, 10, 10)
+		img := softraster.RenderOps(20, 10, &d, softraster.Options{})
+
+		if got := img.RGBAAt(5, 5); got != (color.RGBA{R: 255, A: 255}) {
+			t.Errorf("first zero-ID offscreen = %v, want red", got)
+		}
+		if got := img.RGBAAt(15, 5); got != (color.RGBA{B: 255, A: 255}) {
+			t.Errorf("second zero-ID offscreen = %v, want blue (cache collision)", got)
+		}
+	})
+
+	t.Run("NaN RoundRect radius and huge DrawClip coordinates stay safe", func(t *testing.T) {
+		var d core.Drawing
+		d.BeginPath().Rect(-1e20, -1e20, 2e20, 2e20).Clip().BeginPath()
+		d.SetFillColor(core.RGB(0x00ff00)).BeginPath().RoundRect(5, 5, 10, 10, float32(math.NaN())).Fill()
+		img := softraster.RenderOps(20, 20, &d, softraster.Options{})
+		if got := img.RGBAAt(10, 10); got != (color.RGBA{G: 255, A: 255}) {
+			t.Errorf("NaN RoundRect inside huge clip = %v, want green", got)
+		}
+	})
+
+	t.Run("unbounded CompositeCopy preserves shadow", func(t *testing.T) {
+		var d core.Drawing
+		d.SetFillColor(core.RGB(0x0000ff)).FillRect(0, 0, 30, 30)
+		d.SetComposite(core.CompositeCopy)
+		d.SetShadow(core.RGB(0x00ff00), 6, 0, 0)
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(4, 4, 8, 8)
+		img := softraster.RenderOps(30, 30, &d, softraster.Options{})
+
+		// Red rect at (6, 8)
+		if got := img.RGBAAt(6, 8); got != (color.RGBA{R: 255, A: 255}) {
+			t.Errorf("copy fill (6,8) = %v, want red", got)
+		}
+		// Green shadow offset +6 at (15, 8) must survive CompositeCopy!
+		if got := img.RGBAAt(15, 8); got != (color.RGBA{G: 255, A: 255}) {
+			t.Errorf("copy shadow (15,8) = %v, want green", got)
+		}
+		// Uncovered blue background at (25, 25) cleared by unbounded Copy.
+		if got := img.RGBAAt(25, 25); got != (color.RGBA{}) {
+			t.Errorf("copy cleared background (25,25) = %v, want transparent", got)
+		}
+	})
+}
