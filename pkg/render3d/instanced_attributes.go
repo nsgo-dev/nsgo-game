@@ -174,6 +174,9 @@ func (l InstanceStreamLayout) ValidateWithLimits(limits gpu.Limits) error {
 		return fmt.Errorf("%w: instance stream has %d attributes, exceeding limit %d", ErrInvalidInstanceAttribute, len(l.Attributes), maxAttrs)
 	}
 	for i, a := range l.Attributes {
+		if a.Location >= maxAttrs {
+			return fmt.Errorf("%w: attribute %d @location(%d) exceeds MaxVertexAttributes %d (valid range [0, %d))", ErrInvalidInstanceAttribute, i, a.Location, maxAttrs, maxAttrs)
+		}
 		sz := VertexFormatByteSize(a.Format)
 		if sz == 0 {
 			return fmt.Errorf("%w: attribute %d (location %d) has unsupported vertex format %d", ErrInvalidInstanceAttribute, i, a.Location, a.Format)
@@ -315,6 +318,9 @@ func CombineVertexLayoutsWithLimits(limits gpu.Limits, meshLayout gpu.VertexBuff
 	seenLoc := make(map[uint32]int, len(meshLayout.Attributes)+len(instanceStreams)*4)
 	var totalAttrs uint32
 	for i, a := range meshLayout.Attributes {
+		if a.Location >= maxAttrs {
+			return nil, fmt.Errorf("%w: mesh attribute %d @location(%d) exceeds MaxVertexAttributes %d (valid range [0, %d))", ErrInvalidInstanceAttribute, i, a.Location, maxAttrs, maxAttrs)
+		}
 		sz := VertexFormatByteSize(a.Format)
 		if sz == 0 {
 			return nil, fmt.Errorf("%w: mesh attribute %d (location %d) has unsupported vertex format %d", ErrInvalidInstanceAttribute, i, a.Location, a.Format)
@@ -359,9 +365,10 @@ func CombineVertexLayoutsWithLimits(limits gpu.Limits, meshLayout gpu.VertexBuff
 
 // InstancedAttributeBufferOptions configures [NewInstancedAttributeBufferWithOptions].
 type InstancedAttributeBufferOptions struct {
-	Label    string
-	Capacity int  // initial instance capacity; 0 defaults to 64
-	Retained bool // opt in to automatic restoration across device loss
+	Label       string
+	Capacity    int  // initial instance capacity; 0 defaults to 64
+	MaxCapacity int  // optional upper cap in instances; 0 defaults to device MaxBufferSize / Stride
+	Retained    bool // opt in to automatic restoration across device loss
 }
 
 type instancedAttrRetiredBuf struct {
@@ -404,6 +411,7 @@ type InstancedAttributeBuffer struct {
 	bufScope *core.Scope
 	trackID  uint64
 	capacity int
+	maxCap   int
 	count    int
 
 	data         []byte
@@ -446,11 +454,20 @@ func NewInstancedAttributeBufferWithOptions(cx *core.Scope, dev *gpu.Device, lay
 	if opts.Capacity < 0 {
 		return nil, fmt.Errorf("%w: initial capacity %d must be non-negative", ErrInvalidInstanceAttribute, opts.Capacity)
 	}
+	if opts.MaxCapacity < 0 {
+		return nil, fmt.Errorf("%w: max capacity %d must be non-negative", ErrInvalidInstanceAttribute, opts.MaxCapacity)
+	}
 	capWant := opts.Capacity
 	if capWant == 0 {
 		capWant = defaultInstancedAttrCapacity
+		if opts.MaxCapacity > 0 && capWant > opts.MaxCapacity {
+			capWant = opts.MaxCapacity
+		}
 	}
-	byteSize, err := checkedInstanceByteSize(dev, capWant, layout.Stride)
+	if opts.MaxCapacity > 0 && capWant > opts.MaxCapacity {
+		return nil, fmt.Errorf("%w: initial capacity %d exceeds MaxCapacity %d", ErrInvalidInstanceAttribute, capWant, opts.MaxCapacity)
+	}
+	byteSize, err := checkedInstanceByteSizeLimit(effectiveMaxBufferBytes(dev, opts.MaxCapacity, layout.Stride), capWant, layout.Stride)
 	if err != nil {
 		return nil, err
 	}
@@ -475,11 +492,29 @@ func NewInstancedAttributeBufferWithOptions(cx *core.Scope, dev *gpu.Device, lay
 		bufScope: bufScope,
 		trackID:  trackID,
 		capacity: capWant,
+		maxCap:   opts.MaxCapacity,
 		data:     make([]byte, 0, int(byteSize)),
 	}, nil
 }
 
-func checkedInstanceByteSize(dev *gpu.Device, capacity int, stride uint64) (uint64, error) {
+func effectiveMaxBufferBytes(dev *gpu.Device, maxCap int, stride uint64) uint64 {
+	var maxBuf uint64
+	if dev != nil {
+		maxBuf = dev.Limits().MaxBufferSize
+	}
+	if maxCap > 0 && stride > 0 {
+		capU := uint64(maxCap)
+		if capU <= math.MaxUint64/stride {
+			capBytes := capU * stride
+			if maxBuf == 0 || capBytes < maxBuf {
+				maxBuf = capBytes
+			}
+		}
+	}
+	return maxBuf
+}
+
+func checkedInstanceByteSizeLimit(maxBuf uint64, capacity int, stride uint64) (uint64, error) {
 	if capacity <= 0 || stride == 0 {
 		return 0, fmt.Errorf("%w: capacity %d and stride %d must be positive", ErrInvalidInstanceAttribute, capacity, stride)
 	}
@@ -491,10 +526,8 @@ func checkedInstanceByteSize(dev *gpu.Device, capacity int, stride uint64) (uint
 	if byteSize > uint64(math.MaxInt) {
 		return 0, fmt.Errorf("%w: buffer byte size %d exceeds addressable memory", ErrInvalidInstanceAttribute, byteSize)
 	}
-	if dev != nil {
-		if maxBuf := dev.Limits().MaxBufferSize; maxBuf > 0 && byteSize > maxBuf {
-			return 0, fmt.Errorf("%w: buffer byte size %d exceeds device MaxBufferSize %d", ErrInvalidInstanceAttribute, byteSize, maxBuf)
-		}
+	if maxBuf > 0 && byteSize > maxBuf {
+		return 0, fmt.Errorf("%w: buffer byte size %d exceeds max buffer size %d", ErrInvalidInstanceAttribute, byteSize, maxBuf)
 	}
 	return byteSize, nil
 }
@@ -589,7 +622,7 @@ func (b *InstancedAttributeBuffer) SetData(data []byte) error {
 	}
 	n := len(data) / b.stride
 	if n > 0 {
-		if _, err := checkedInstanceByteSize(b.dev, n, b.layout.Stride); err != nil {
+		if _, err := checkedInstanceByteSizeLimit(effectiveMaxBufferBytes(b.dev, b.maxCap, b.layout.Stride), n, b.layout.Stride); err != nil {
 			return err
 		}
 	}
@@ -628,7 +661,7 @@ func (b *InstancedAttributeBuffer) SetCount(n int) error {
 		return nil
 	}
 	if n > 0 {
-		if _, err := checkedInstanceByteSize(b.dev, n, b.layout.Stride); err != nil {
+		if _, err := checkedInstanceByteSizeLimit(effectiveMaxBufferBytes(b.dev, b.maxCap, b.layout.Stride), n, b.layout.Stride); err != nil {
 			return err
 		}
 	}
@@ -681,7 +714,7 @@ func (b *InstancedAttributeBuffer) UpdateRange(startInstance int, data []byte) e
 		return nil
 	}
 	if startInstance > b.count || n > b.count-startInstance {
-		return fmt.Errorf("%w: range [%d, %d) exceeds instance count %d", ErrInvalidInstanceAttribute, startInstance, startInstance+n, b.count)
+		return fmt.Errorf("%w: range [%d, %d) exceeds instance count %d", ErrInvalidInstanceAttribute, startInstance, uint64(startInstance)+uint64(n), b.count)
 	}
 	byteStart := startInstance * b.stride
 	byteEnd := byteStart + len(data)
@@ -854,7 +887,10 @@ func (b *InstancedAttributeBuffer) SetColor(index int, location uint32, c core.C
 	off := index*b.stride + int(a.Offset)
 	switch a.Format {
 	case gpu.VertexUnorm8x4:
-		u := uint32(c)
+		var u uint32
+		if c != core.Transparent {
+			u = uint32(c)
+		}
 		packed := [4]byte{byte(u >> 24), byte(u >> 16), byte(u >> 8), byte(u)}
 		if !b.uploadedOnce || b.data[off] != packed[0] || b.data[off+1] != packed[1] || b.data[off+2] != packed[2] || b.data[off+3] != packed[3] {
 			copy(b.data[off:off+4], packed[:])
@@ -1056,10 +1092,29 @@ func (b *InstancedAttributeBuffer) SetColorSlice(location uint32, values []core.
 	if err := b.prepareSliceWrite(len(values), 1); err != nil {
 		return err
 	}
-	for i, c := range values {
-		if err := b.SetColor(i, location, c); err != nil {
-			return err
+	attrOff := int(a.Offset)
+	if a.Format == gpu.VertexUnorm8x4 {
+		for i, c := range values {
+			var u uint32
+			if c != core.Transparent {
+				u = uint32(c)
+			}
+			packed := [4]byte{byte(u >> 24), byte(u >> 16), byte(u >> 8), byte(u)}
+			off := i*b.stride + attrOff
+			if !b.uploadedOnce || b.data[off] != packed[0] || b.data[off+1] != packed[1] || b.data[off+2] != packed[2] || b.data[off+3] != packed[3] {
+				copy(b.data[off:off+4], packed[:])
+				b.markDirtyRange(off, off+4)
+			}
 		}
+		return nil
+	}
+	for i, c := range values {
+		v := colorToVec4(c)
+		off := i*b.stride + attrOff
+		b.putUint32At(off, math.Float32bits(v.X))
+		b.putUint32At(off+4, math.Float32bits(v.Y))
+		b.putUint32At(off+8, math.Float32bits(v.Z))
+		b.putUint32At(off+12, math.Float32bits(v.W))
 	}
 	return nil
 }
@@ -1092,6 +1147,9 @@ func (b *InstancedAttributeBuffer) SetMat4Slice(startLocation uint32, values []m
 
 // BeginFrame marks the start of a new frame/encoder, resets per-frame bind
 // tracking, and releases any GPU buffers retired during earlier frames.
+// Callers performing more than 8 same-encoder re-uploads must call BeginFrame
+// at the start of each frame so retired buffers are never evicted before
+// submission.
 func (b *InstancedAttributeBuffer) BeginFrame() {
 	if b == nil || b.closed {
 		return
@@ -1133,6 +1191,20 @@ func (b *InstancedAttributeBuffer) flushRetired() error {
 	return err
 }
 
+func (b *InstancedAttributeBuffer) reconcileDevice(dev *gpu.Device) error {
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if dev == b.dev {
+		return nil
+	}
+	if b.retained && b.dev != nil && b.dev.IsLost() && b.buf != nil && b.buf.Valid() {
+		b.dev = dev
+		return nil
+	}
+	return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: device does not match instanced attribute buffer device"}
+}
+
 // Upload synchronizes pending CPU changes to the GPU buffer. When no bytes are
 // dirty it performs zero GPU writes and zero allocations. When only a sub-range
 // changed (and the buffer has not already been bound in the current encoder),
@@ -1144,11 +1216,8 @@ func (b *InstancedAttributeBuffer) Upload(dev *gpu.Device) error {
 	if err := b.checkOpen(); err != nil {
 		return err
 	}
-	if dev == nil || dev.IsLost() {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
-	}
-	if dev != b.dev {
-		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: device does not match instanced attribute buffer device"}
+	if err := b.reconcileDevice(dev); err != nil {
+		return err
 	}
 	if !b.dirty {
 		return nil
@@ -1164,13 +1233,24 @@ func (b *InstancedAttributeBuffer) Upload(dev *gpu.Device) error {
 	needReplace := needGrowth || b.boundInFrame
 	if needReplace {
 		newCap := b.capacity
+		maxBuf := effectiveMaxBufferBytes(dev, b.maxCap, b.layout.Stride)
 		if needGrowth {
-			newCap = b.capacity * 2
-			if newCap < b.count {
-				newCap = b.count
+			newCap = b.count
+			if b.capacity <= math.MaxInt/2 && b.capacity*2 > newCap {
+				newCap = b.capacity * 2
+			}
+			if maxBuf > 0 {
+				maxCap := maxBuf / b.layout.Stride
+				if uint64(newCap) > maxCap {
+					if uint64(b.count) <= maxCap && maxCap <= uint64(math.MaxInt) {
+						newCap = int(maxCap)
+					} else {
+						newCap = b.count
+					}
+				}
 			}
 		}
-		byteSize, err := checkedInstanceByteSize(dev, newCap, b.layout.Stride)
+		byteSize, err := checkedInstanceByteSizeLimit(maxBuf, newCap, b.layout.Stride)
 		if err != nil {
 			return err
 		}
@@ -1457,11 +1537,19 @@ func newInstancedBufferGeometry(mesh *GPUMesh, colored *GPUColoredMesh, kind ins
 	bufs := make([]*InstancedAttributeBuffer, len(named))
 	names := make([]string, len(named))
 	streamLayouts := make([]InstanceStreamLayout, len(named))
-	var limits gpu.Limits
+	var (
+		limits    gpu.Limits
+		streamDev *gpu.Device
+	)
 	seenNames := make(map[string]struct{}, len(named))
 	for i, ns := range named {
 		if ns.Buffer == nil || !ns.Buffer.Valid() {
 			return nil, fmt.Errorf("%w: instance stream %d is nil or invalid", ErrInvalidInstanceAttribute, i)
+		}
+		if streamDev == nil {
+			streamDev = ns.Buffer.dev
+		} else if ns.Buffer.dev != streamDev {
+			return nil, fmt.Errorf("%w: instance stream %d belongs to a different GPU device than stream 0", ErrInvalidInstanceAttribute, i)
 		}
 		if ns.Name != "" {
 			if _, dup := seenNames[ns.Name]; dup {
@@ -1665,6 +1753,86 @@ func (g *InstancedBufferGeometry) StrictCount() bool {
 	return g.strictCount
 }
 
+func requiredStreamElements(firstInstance, instanceCount, stepRate uint32) uint64 {
+	if instanceCount == 0 {
+		return 0
+	}
+	sr := uint64(effectiveStepRate(stepRate))
+	stepped := (uint64(instanceCount) + sr - 1) / sr
+	return uint64(firstInstance) + stepped
+}
+
+// resolveStreamsInstanceCount determines the common instance count across
+// streams, accounting for each stream's effective StepRate. When every stream
+// has StepRate 1, all streams must report the same Count. When some streams
+// have StepRate > 1, all StepRate-1 streams must share a common Count N and
+// every StepRate > 1 stream must hold at least ceil(N / stepRate) elements
+// (or exactly ceil(N / stepRate) when strict is true). If every stream has
+// StepRate > 1, their spanned capacities (count * stepRate) must match.
+func resolveStreamsInstanceCount(streams []*InstancedAttributeBuffer, strict bool) (uint32, error) {
+	hasRate1 := false
+	var rate1Count uint32
+	rate1Idx := -1
+	for i, s := range streams {
+		if effectiveStepRate(s.layout.StepRate) == 1 {
+			c := s.Count()
+			if !hasRate1 {
+				hasRate1 = true
+				rate1Count = c
+				rate1Idx = i
+			} else if c != rate1Count {
+				return 0, fmt.Errorf("%w: instance stream %d count %d does not match stream %d count %d", ErrInvalidInstanceAttribute, i, c, rate1Idx, rate1Count)
+			}
+		}
+	}
+	if hasRate1 {
+		for i, s := range streams {
+			sr := effectiveStepRate(s.layout.StepRate)
+			if sr == 1 {
+				continue
+			}
+			req := requiredStreamElements(0, rate1Count, sr)
+			have := uint64(s.Count())
+			if have < req {
+				return 0, fmt.Errorf("%w: instance stream %d (StepRate %d) has %d elements, need at least %d for %d instances", ErrInvalidInstanceAttribute, i, sr, have, req, rate1Count)
+			}
+			if strict && have != req {
+				return 0, fmt.Errorf("%w: instance stream %d (StepRate %d) count %d does not match required %d for %d instances", ErrInvalidInstanceAttribute, i, sr, have, req, rate1Count)
+			}
+		}
+		return rate1Count, nil
+	}
+
+	// All streams have StepRate > 1: compare spanned instance counts (count * stepRate).
+	firstSpan := uint64(streams[0].Count()) * uint64(effectiveStepRate(streams[0].layout.StepRate))
+	for i := 1; i < len(streams); i++ {
+		span := uint64(streams[i].Count()) * uint64(effectiveStepRate(streams[i].layout.StepRate))
+		if span != firstSpan {
+			return 0, fmt.Errorf("%w: instance stream %d spans %d instances (count %d * StepRate %d), does not match stream 0 span %d", ErrInvalidInstanceAttribute, i, span, streams[i].Count(), effectiveStepRate(streams[i].layout.StepRate), firstSpan)
+		}
+	}
+	if firstSpan > math.MaxUint32 {
+		return 0, fmt.Errorf("%w: spanned instance count %d exceeds uint32", ErrInvalidInstanceAttribute, firstSpan)
+	}
+	return uint32(firstSpan), nil
+}
+
+func validateStreamsRangeAndCapacity(streams []*InstancedAttributeBuffer, firstInstance, instanceCount uint32) error {
+	if instanceCount == 0 {
+		return nil
+	}
+	for i, s := range streams {
+		req := requiredStreamElements(firstInstance, instanceCount, s.layout.StepRate)
+		if req > uint64(s.Count()) {
+			return fmt.Errorf("%w: draw range [%d, %d) requires %d elements, exceeding stream %d count %d", ErrInvalidInstanceAttribute, firstInstance, uint64(firstInstance)+uint64(instanceCount), req, i, s.Count())
+		}
+		if req > uint64(s.capacity) {
+			return fmt.Errorf("%w: draw range [%d, %d) requires %d elements on GPU, exceeding stream %d uploaded capacity %d (call Upload first)", ErrInvalidInstanceAttribute, firstInstance, uint64(firstInstance)+uint64(instanceCount), req, i, s.capacity)
+		}
+	}
+	return nil
+}
+
 // InstanceCount resolves the instance count that [InstancedBufferGeometry.Draw]
 // will submit, returning an error wrapping [ErrInvalidInstanceAttribute] on
 // mismatched stream counts or when DrawCount exceeds any stream's Count.
@@ -1672,29 +1840,19 @@ func (g *InstancedBufferGeometry) InstanceCount() (uint32, error) {
 	if g == nil || len(g.streams) == 0 {
 		return 0, fmt.Errorf("%w: instanced geometry has no streams", ErrInvalidInstanceAttribute)
 	}
-	first := g.streams[0].Count()
-	minCount := first
-	mismatchedIdx := -1
-	for i := 1; i < len(g.streams); i++ {
-		c := g.streams[i].Count()
-		if c != first && mismatchedIdx < 0 {
-			mismatchedIdx = i
-		}
-		if c < minCount {
-			minCount = c
-		}
-	}
 	if g.drawCount == 0 {
-		if mismatchedIdx >= 0 {
-			return 0, fmt.Errorf("%w: instance stream %d count %d does not match stream 0 count %d", ErrInvalidInstanceAttribute, mismatchedIdx, g.streams[mismatchedIdx].Count(), first)
+		return resolveStreamsInstanceCount(g.streams, false)
+	}
+	if g.strictCount {
+		if _, err := resolveStreamsInstanceCount(g.streams, true); err != nil {
+			return 0, err
 		}
-		return first, nil
 	}
-	if g.strictCount && mismatchedIdx >= 0 {
-		return 0, fmt.Errorf("%w: instance stream %d count %d does not match stream 0 count %d", ErrInvalidInstanceAttribute, mismatchedIdx, g.streams[mismatchedIdx].Count(), first)
-	}
-	if g.drawCount > minCount {
-		return 0, fmt.Errorf("%w: DrawCount %d exceeds minimum stream count %d", ErrInvalidInstanceAttribute, g.drawCount, minCount)
+	for i, s := range g.streams {
+		req := requiredStreamElements(0, g.drawCount, s.layout.StepRate)
+		if req > uint64(s.Count()) {
+			return 0, fmt.Errorf("%w: DrawCount %d requires %d elements, exceeding stream %d count %d", ErrInvalidInstanceAttribute, g.drawCount, req, i, s.Count())
+		}
 	}
 	return g.drawCount, nil
 }
@@ -1748,9 +1906,9 @@ func (g *InstancedBufferGeometry) bindUnchecked(pass *gpu.RenderPass) {
 	}
 }
 
-// Draw validates stream counts, binds slot 0 and slots 1..N, and issues one
-// instanced draw call on pass. If the resolved count is 0 it returns nil
-// without recording a draw.
+// Draw validates stream counts and uploaded GPU buffer capacity, binds slot 0
+// and slots 1..N, and issues one instanced draw call on pass. If the resolved
+// count is 0 it returns nil without recording a draw.
 func (g *InstancedBufferGeometry) Draw(pass *gpu.RenderPass) error {
 	if pass == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
@@ -1765,14 +1923,18 @@ func (g *InstancedBufferGeometry) Draw(pass *gpu.RenderPass) error {
 	if count == 0 {
 		return nil
 	}
+	if err := validateStreamsRangeAndCapacity(g.streams, 0, count); err != nil {
+		return err
+	}
 	g.bindUnchecked(pass)
 	g.drawUnchecked(pass, 0, count)
 	return nil
 }
 
 // DrawRange validates that [firstInstance, firstInstance+instanceCount) fits
-// within every bound stream (and checks equal stream counts when StrictCount is
-// enabled), binds slot 0 and slots 1..N, and issues one instanced draw call.
+// within every bound stream's logical count and uploaded GPU buffer capacity
+// (and checks consistent stream counts when StrictCount is enabled), binds slot
+// 0 and slots 1..N, and issues one instanced draw call.
 func (g *InstancedBufferGeometry) DrawRange(pass *gpu.RenderPass, firstInstance, instanceCount uint32) error {
 	if pass == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass"}
@@ -1781,18 +1943,12 @@ func (g *InstancedBufferGeometry) DrawRange(pass *gpu.RenderPass, firstInstance,
 		return fmt.Errorf("%w: instanced geometry is not valid", ErrInvalidInstanceAttribute)
 	}
 	if g.strictCount {
-		first := g.streams[0].Count()
-		for i := 1; i < len(g.streams); i++ {
-			if c := g.streams[i].Count(); c != first {
-				return fmt.Errorf("%w: instance stream %d count %d does not match stream 0 count %d", ErrInvalidInstanceAttribute, i, c, first)
-			}
+		if _, err := resolveStreamsInstanceCount(g.streams, true); err != nil {
+			return err
 		}
 	}
-	end := uint64(firstInstance) + uint64(instanceCount)
-	for i, s := range g.streams {
-		if end > uint64(s.Count()) {
-			return fmt.Errorf("%w: draw range [%d, %d) exceeds stream %d count %d", ErrInvalidInstanceAttribute, firstInstance, end, i, s.Count())
-		}
+	if err := validateStreamsRangeAndCapacity(g.streams, firstInstance, instanceCount); err != nil {
+		return err
 	}
 	if instanceCount == 0 {
 		return nil

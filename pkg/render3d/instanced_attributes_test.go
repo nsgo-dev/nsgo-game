@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -227,17 +228,25 @@ func TestInstanceStreamLayoutValidationAndCombining(t *testing.T) {
 		t.Fatalf("exceed MaxVertexBuffers = %v, want ErrInvalidInstanceAttribute", err)
 	}
 
-	// Exceed MaxVertexAttributes (3 mesh + 14 instance = 17 > 16).
+	// Exceed MaxVertexAttributes (3 mesh + 14 instance = 17 > 16; also caught by @location >= 16).
 	var attrs14 []render3d.InstanceAttributeDesc
 	for i := range 14 {
 		attrs14 = append(attrs14, render3d.InstanceAttributeDesc{Location: uint32(3 + i), Format: gpu.VertexFloat32})
 	}
-	tooManyAttrs, err := render3d.PackInstanceStreamLayout(attrs14...)
-	if err != nil {
-		t.Fatalf("PackInstanceStreamLayout(14): %v", err)
+	if _, err := render3d.PackInstanceStreamLayout(attrs14...); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("PackInstanceStreamLayout(14 attrs reaching loc 16) = %v, want ErrInvalidInstanceAttribute", err)
 	}
-	if _, err := render3d.CombineVertexLayouts(render3d.MeshVertexLayout(), tooManyAttrs); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
-		t.Fatalf("exceed MaxVertexAttributes = %v, want ErrInvalidInstanceAttribute", err)
+	// Verify CombineVertexLayoutsWithLimits also rejects exceeding a tighter MaxVertexAttributes limit.
+	tightStream, err := render3d.PackInstanceStreamLayout(
+		render3d.InstanceAttributeDesc{Location: 3, Format: gpu.VertexFloat32},
+		render3d.InstanceAttributeDesc{Location: 4, Format: gpu.VertexFloat32},
+		render3d.InstanceAttributeDesc{Location: 5, Format: gpu.VertexFloat32},
+	)
+	if err != nil {
+		t.Fatalf("PackInstanceStreamLayout(tight): %v", err)
+	}
+	if _, err := render3d.CombineVertexLayoutsWithLimits(gpu.Limits{MaxVertexAttributes: 5}, render3d.MeshVertexLayout(), tightStream); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("exceed tight MaxVertexAttributes(5) = %v, want ErrInvalidInstanceAttribute", err)
 	}
 
 	// CustomShaderDesc.Validate wraps both ErrInvalidCustomMaterial and ErrInvalidInstanceAttribute.
@@ -1424,4 +1433,669 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	pass.End()
 	dev.Submit(enc.Finish())
 	sr.WaitIdle()
+}
+
+func TestInstancedAttributeReviewRegressions(t *testing.T) {
+	// (a) @location >= MaxVertexAttributes rejected on both InstanceStreamLayout and VertexLayout.
+	for _, badLoc := range []uint32{render3d.DefaultMaxVertexAttributes, 99999} {
+		s := render3d.InstanceStreamLayout{
+			Stride:     16,
+			Attributes: []render3d.InstanceAttributeDesc{{Location: badLoc, Format: gpu.VertexFloat32x4, Offset: 0}},
+		}
+		if err := s.Validate(); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+			t.Fatalf("InstanceStreamLayout(loc=%d).Validate = %v, want ErrInvalidInstanceAttribute", badLoc, err)
+		}
+		badVert := gpu.VertexBufferLayout{
+			Stride:     16,
+			StepMode:   gpu.StepVertex,
+			Attributes: []gpu.VertexAttribute{{Location: badLoc, Format: gpu.VertexFloat32x4, Offset: 0}},
+		}
+		if _, err := render3d.CombineVertexLayouts(badVert); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+			t.Fatalf("CombineVertexLayouts(mesh loc=%d) = %v, want ErrInvalidInstanceAttribute", badLoc, err)
+		}
+		descErr := (render3d.CustomShaderDesc{
+			Label:        "bad-loc",
+			Language:     render3d.ShaderWGSL,
+			Source:       customMatWGSLClip,
+			VertexLayout: &badVert,
+		}).Validate()
+		if !errors.Is(descErr, render3d.ErrInvalidCustomMaterial) || !errors.Is(descErr, render3d.ErrInvalidInstanceAttribute) {
+			t.Fatalf("CustomShaderDesc(mesh loc=%d).Validate = %v, want ErrInvalidCustomMaterial+ErrInvalidInstanceAttribute", badLoc, descErr)
+		}
+	}
+
+	// (g) ShaderKage rejects InstanceLayouts and non-MeshVertexLayout VertexLayout,
+	// while still allowing default (nil) or explicit MeshVertexLayout.
+	instStream, _ := render3d.PackInstanceStreamLayout(render3d.InstanceAttributeDesc{Location: 3, Format: gpu.VertexFloat32x4})
+	if err := (render3d.CustomShaderDesc{
+		Label:           "kage-inst",
+		Language:        render3d.ShaderKage,
+		Source:          customMatKageSurface,
+		Params:          customMatKageParams(),
+		InstanceLayouts: []render3d.InstanceStreamLayout{instStream},
+	}).Validate(); !errors.Is(err, render3d.ErrInvalidCustomMaterial) || !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("ShaderKage with InstanceLayouts = %v, want ErrInvalidCustomMaterial+ErrInvalidInstanceAttribute", err)
+	}
+	coloredLayout := render3d.ColoredVertexLayout()
+	if err := (render3d.CustomShaderDesc{
+		Label:        "kage-colored",
+		Language:     render3d.ShaderKage,
+		Source:       customMatKageSurface,
+		Params:       customMatKageParams(),
+		VertexLayout: &coloredLayout,
+	}).Validate(); !errors.Is(err, render3d.ErrInvalidCustomMaterial) || !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("ShaderKage with ColoredVertexLayout = %v, want ErrInvalidCustomMaterial+ErrInvalidInstanceAttribute", err)
+	}
+	meshLayout := render3d.MeshVertexLayout()
+	if err := (render3d.CustomShaderDesc{
+		Label:        "kage-mesh-layout",
+		Language:     render3d.ShaderKage,
+		Source:       customMatKageSurface,
+		Params:       customMatKageParams(),
+		VertexLayout: &meshLayout,
+	}).Validate(); err != nil {
+		t.Fatalf("ShaderKage with MeshVertexLayout = %v, want nil", err)
+	}
+
+	const size = 32
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	quad, err := render3d.UploadMesh(nil, dev, instAttrUnitQuad(), render3d.MeshUpload{Label: "quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	// (b) CustomMaterial.Draw refuses instanced and non-MeshVertexLayout materials (draws nothing).
+	const instOnlyWGSL = `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) inst_color: vec4<f32>,
+}
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) color: vec4<f32>,
+}
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = vec4<f32>(in.pos * 4.0, 1.0);
+	out.color = in.inst_color;
+	return out;
+}
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}
+`
+	instMat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:           "inst-refuse-draw",
+		Language:        render3d.ShaderWGSL,
+		Source:          instOnlyWGSL,
+		InstanceLayouts: []render3d.InstanceStreamLayout{instStream},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial(inst): %v", err)
+	}
+	t.Cleanup(func() { _ = instMat.Close() })
+
+	const coloredOnlyWGSL = `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) vcolor: vec4<f32>,
+}
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+}
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = vec4<f32>(in.pos * 4.0, 1.0);
+	return out;
+}
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+}
+`
+	coloredMat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:        "colored-refuse-draw",
+		Language:     render3d.ShaderWGSL,
+		Source:       coloredOnlyWGSL,
+		VertexLayout: &coloredLayout,
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial(colored): %v", err)
+	}
+	t.Cleanup(func() { _ = coloredMat.Close() })
+
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x112233)}},
+	})
+	instMat.Draw(pass, quad)
+	coloredMat.Draw(pass, quad)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if got := sr.Image().RGBAAt(size/2, size/2); got != (color.RGBA{R: 0x11, G: 0x22, B: 0x33, A: 0xff}) {
+		t.Fatalf("Draw on instanced/colored material mutated pixels: got %v, want clear color", got)
+	}
+
+	// (c) Un-uploaded SetCount(N > Capacity) draw rejection across all draw entry points.
+	smallBuf, err := render3d.NewInstancedAttributeBuffer(nil, dev, instStream, 2)
+	if err != nil {
+		t.Fatalf("smallBuf: %v", err)
+	}
+	t.Cleanup(func() { _ = smallBuf.Close() })
+	if err := smallBuf.SetCount(5); err != nil {
+		t.Fatalf("SetCount(5): %v", err)
+	}
+	geom, err := render3d.NewInstancedBufferGeometry(quad, smallBuf)
+	if err != nil {
+		t.Fatalf("NewInstancedBufferGeometry: %v", err)
+	}
+	enc2 := dev.BeginEncoder()
+	pass2 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+	})
+	if err := geom.Draw(pass2); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("geom.Draw before Upload = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	if err := geom.DrawRange(pass2, 1, 2); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("geom.DrawRange([1,3) > cap 2) before Upload = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	if err := instMat.DrawInstanced(pass2, quad, smallBuf); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("DrawInstanced before Upload = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	if err := instMat.DrawInstancedGeometry(pass2, geom); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("DrawInstancedGeometry before Upload = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	if _, err := instMat.BindInstanced(pass2, smallBuf); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("BindInstanced before Upload = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	// Once uploaded, capacity grows to >= 5 and draw succeeds.
+	if err := smallBuf.Upload(dev); err != nil {
+		t.Fatalf("Upload after SetCount(5): %v", err)
+	}
+	if err := instMat.DrawInstancedGeometry(pass2, geom); err != nil {
+		t.Fatalf("DrawInstancedGeometry after Upload: %v", err)
+	}
+	pass2.End()
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+
+	// (e) SetData/UpdateRange caller slice mutation isolation, SetCount(0) + shrink-then-grow
+	// dirty range clamping, typed setter format mismatches, and core.Transparent Unorm8x4 mapping.
+	mixLayout, err := render3d.PackInstanceStreamLayout(
+		render3d.InstanceAttributeDesc{Location: 3, Format: gpu.VertexFloat32x2},
+		render3d.InstanceAttributeDesc{Location: 4, Format: gpu.VertexUnorm8x4},
+	)
+	if err != nil {
+		t.Fatalf("mixLayout: %v", err)
+	}
+	mixBuf, err := render3d.NewInstancedAttributeBuffer(nil, dev, mixLayout, 4)
+	if err != nil {
+		t.Fatalf("mixBuf: %v", err)
+	}
+	t.Cleanup(func() { _ = mixBuf.Close() })
+
+	srcBytes := make([]byte, 2*mixLayout.Stride)
+	binary.LittleEndian.PutUint32(srcBytes[0:], math.Float32bits(1.5))
+	if err := mixBuf.SetData(srcBytes); err != nil {
+		t.Fatalf("SetData: %v", err)
+	}
+	// Mutating caller slice must not affect mixBuf.Data().
+	binary.LittleEndian.PutUint32(srcBytes[0:], math.Float32bits(99.0))
+	if got := math.Float32frombits(binary.LittleEndian.Uint32(mixBuf.Data()[0:])); got != 1.5 {
+		t.Fatalf("SetData aliased caller slice: got %v, want 1.5", got)
+	}
+	_ = mixBuf.Upload(dev)
+	mixBuf.BeginFrame()
+
+	rangeSlice := make([]byte, mixLayout.Stride)
+	binary.LittleEndian.PutUint32(rangeSlice[0:], math.Float32bits(3.25))
+	if err := mixBuf.UpdateRange(1, rangeSlice); err != nil {
+		t.Fatalf("UpdateRange: %v", err)
+	}
+	binary.LittleEndian.PutUint32(rangeSlice[0:], math.Float32bits(-7.0))
+	if got := math.Float32frombits(binary.LittleEndian.Uint32(mixBuf.Data()[mixLayout.Stride:])); got != 3.25 {
+		t.Fatalf("UpdateRange aliased caller slice: got %v, want 3.25", got)
+	}
+
+	// Shrink-then-grow dirty range clamping and SetCount(0).
+	if err := mixBuf.SetCount(1); err != nil {
+		t.Fatalf("SetCount(1): %v", err)
+	}
+	if mixBuf.Dirty() {
+		s, e := mixBuf.DirtyRange()
+		t.Fatalf("expected dirty range clamped empty after shrinking past dirty instance 1, got [%d,%d)", s, e)
+	}
+	if err := mixBuf.SetCount(3); err != nil {
+		t.Fatalf("SetCount(3): %v", err)
+	}
+	if s, e := mixBuf.DirtyRange(); s != int(mixLayout.Stride) || e != int(3*mixLayout.Stride) {
+		t.Fatalf("shrink-then-grow DirtyRange = [%d,%d), want [%d,%d)", s, e, mixLayout.Stride, 3*mixLayout.Stride)
+	}
+	if err := mixBuf.SetCount(0); err != nil {
+		t.Fatalf("SetCount(0): %v", err)
+	}
+	if mixBuf.Dirty() || mixBuf.Count() != 0 {
+		t.Fatalf("after SetCount(0): dirty=%v count=%d", mixBuf.Dirty(), mixBuf.Count())
+	}
+
+	// Typed setter format mismatch + core.Transparent Unorm8x4 == [0,0,0,0].
+	_ = mixBuf.SetCount(2)
+	if err := mixBuf.SetVec4(0, 3, math3d.Vec4{}); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("SetVec4 on Float32x2 = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	if err := mixBuf.SetFloat32(0, 4, 1.0); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("SetFloat32 on Unorm8x4 = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	if err := mixBuf.SetMat4(0, 3, math3d.Mat4Identity()); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("SetMat4 on non-mat4 layout = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	if err := mixBuf.SetColor(0, 4, core.Transparent); err != nil {
+		t.Fatalf("SetColor(Transparent): %v", err)
+	}
+	if err := mixBuf.SetColorSlice(4, []core.Color{core.Transparent, core.RGB(0x123456)}); err != nil {
+		t.Fatalf("SetColorSlice: %v", err)
+	}
+	rawMix := mixBuf.Data()
+	for b := range 4 {
+		if rawMix[8+b] != 0 {
+			t.Fatalf("core.Transparent Unorm8x4 byte[%d] = %d, want 0", b, rawMix[8+b])
+		}
+	}
+	if rawMix[mixLayout.Stride+8] != 0x12 || rawMix[mixLayout.Stride+9] != 0x34 || rawMix[mixLayout.Stride+10] != 0x56 || rawMix[mixLayout.Stride+11] != 0xff {
+		t.Fatalf("SetColorSlice RGB bytes = %x, want 123456ff", rawMix[mixLayout.Stride+8:mixLayout.Stride+12])
+	}
+
+	// (f) Growth doubling clamps cleanly to MaxCapacity / MaxBufferSize instead of overshooting.
+	cappedBuf, err := render3d.NewInstancedAttributeBufferWithOptions(nil, dev, instStream, render3d.InstancedAttributeBufferOptions{
+		Label:       "capped",
+		Capacity:    6,
+		MaxCapacity: 10,
+	})
+	if err != nil {
+		t.Fatalf("cappedBuf: %v", err)
+	}
+	t.Cleanup(func() { _ = cappedBuf.Close() })
+	// Growing from 6 to 9 would double to 12 (> 10), so Upload must clamp to 10 and succeed.
+	if err := cappedBuf.SetCount(9); err != nil {
+		t.Fatalf("cappedBuf.SetCount(9): %v", err)
+	}
+	if err := cappedBuf.Upload(dev); err != nil {
+		t.Fatalf("cappedBuf.Upload(9) failed due to doubling overshoot: %v", err)
+	}
+	if cappedBuf.Capacity() != 10 {
+		t.Fatalf("cappedBuf.Capacity() = %d, want 10 (clamped)", cappedBuf.Capacity())
+	}
+	if err := cappedBuf.SetCount(11); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("cappedBuf.SetCount(11 > MaxCapacity 10) = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	// Exceeding real device MaxBufferSize is also rejected cleanly without allocating.
+	if maxBuf := dev.Limits().MaxBufferSize; maxBuf > 0 {
+		tooBig := int(maxBuf/instStream.Stride) + 1
+		if err := smallBuf.SetCount(tooBig); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+			t.Fatalf("SetCount(%d > MaxBufferSize) = %v, want ErrInvalidInstanceAttribute", tooBig, err)
+		}
+	}
+
+	// (h) Mixed-device InstancedBufferGeometry rejection & unrelated live device Upload rejection.
+	srOther := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(srOther.Close)
+	otherDev := srOther.Device()
+	otherStreamLayout, _ := render3d.PackInstanceStreamLayout(render3d.InstanceAttributeDesc{Location: 4, Format: gpu.VertexFloat32x4})
+	otherBuf, err := render3d.NewInstancedAttributeBuffer(nil, otherDev, otherStreamLayout, 2)
+	if err != nil {
+		t.Fatalf("otherBuf: %v", err)
+	}
+	t.Cleanup(func() { _ = otherBuf.Close() })
+	if _, err := render3d.NewInstancedBufferGeometry(quad, smallBuf, otherBuf); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("mixed-device InstancedBufferGeometry = %v, want ErrInvalidInstanceAttribute", err)
+	}
+	if err := smallBuf.Upload(otherDev); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+		t.Fatalf("Upload with unrelated live device = %v, want gpu.ErrInvalidDescriptor", err)
+	}
+}
+
+func TestInstancedAttributeRetainedSurvivesDeviceLossAndRestore(t *testing.T) {
+	const size = 48
+	const wgsl = `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) inst_color: vec4<f32>,
+}
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) color: vec4<f32>,
+}
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = vec4<f32>(in.pos * 4.0, 1.0);
+	out.color = in.inst_color;
+	return out;
+}
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return in.color;
+}
+`
+	layout, _ := render3d.PackInstanceStreamLayout(render3d.InstanceAttributeDesc{Location: 3, Format: gpu.VertexFloat32x4})
+	var (
+		mesh  *render3d.GPUMesh
+		mat   *render3d.CustomMaterial
+		ibuf  *render3d.InstancedAttributeBuffer
+		geom  *render3d.InstancedBufferGeometry
+		curDv *gpu.Device
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID: "retained-inst-view",
+			Style:  core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+			OnReady: func(dev *gpu.Device) {
+				curDv = dev
+				if mesh == nil {
+					var err error
+					mesh, err = render3d.UploadMesh(cx, dev, instAttrUnitQuad(), render3d.MeshUpload{Label: "quad", Retained: true})
+					if err != nil {
+						t.Fatalf("UploadMesh: %v", err)
+					}
+					mat, err = render3d.NewCustomMaterial(cx, dev, render3d.CustomShaderDesc{
+						Label:           "retained-inst-mat",
+						Language:        render3d.ShaderWGSL,
+						Source:          wgsl,
+						Retained:        true,
+						InstanceLayouts: []render3d.InstanceStreamLayout{layout},
+					})
+					if err != nil {
+						t.Fatalf("NewCustomMaterial: %v", err)
+					}
+					ibuf, err = render3d.NewInstancedAttributeBufferWithOptions(cx, dev, layout, render3d.InstancedAttributeBufferOptions{
+						Label:    "retained-inst-buf",
+						Capacity: 2,
+						Retained: true,
+					})
+					if err != nil {
+						t.Fatalf("NewInstancedAttributeBuffer: %v", err)
+					}
+					_ = ibuf.SetVec4Slice(3, []math3d.Vec4{{X: 1, Y: 0, Z: 0, W: 1}})
+					if err := ibuf.Upload(dev); err != nil {
+						t.Fatalf("initial Upload: %v", err)
+					}
+					geom, err = render3d.NewInstancedBufferGeometry(mesh, ibuf)
+					if err != nil {
+						t.Fatalf("NewInstancedBufferGeometry: %v", err)
+					}
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
+				pass.ClearColor(core.RGB(0x000000))
+				if err := mat.DrawInstancedGeometry(pass, geom); err != nil {
+					t.Errorf("DrawInstancedGeometry: %v", err)
+				}
+				pass.End()
+				frame.Submit()
+			},
+		})
+	}, nsgotest.Size(size, size), nsgotest.ManualFrames())
+
+	app.Advance(16 * time.Millisecond)
+	img, err := app.GPUReadPixels("id:retained-inst-view")
+	if err != nil {
+		t.Fatalf("GPUReadPixels before loss: %v", err)
+	}
+	wantPixel(t, img, size/2, size/2, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+
+	app.TriggerGPUDeviceLost("id:retained-inst-view", nsgotest.GPULostContextLost, "context lost")
+	if ibuf.Valid() {
+		t.Fatal("retained InstancedAttributeBuffer still valid while device lost")
+	}
+
+	app.RestoreGPUDevice("id:retained-inst-view")
+	if !ibuf.Valid() {
+		t.Fatal("retained InstancedAttributeBuffer not valid after device restore")
+	}
+	app.Advance(16 * time.Millisecond)
+	img, err = app.GPUReadPixels("id:retained-inst-view")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after restore: %v", err)
+	}
+	wantPixel(t, img, size/2, size/2, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+
+	// Updating and uploading (including growth!) on the restored device must rebind cleanly.
+	var (
+		uploadCalled bool
+		uploadErr    error
+	)
+	app.Post(func() {
+		uploadCalled = true
+		ibuf.BeginFrame()
+		_ = ibuf.SetVec4Slice(3, []math3d.Vec4{
+			{X: 0, Y: 1, Z: 0, W: 1},
+			{X: 0, Y: 1, Z: 0, W: 1},
+			{X: 0, Y: 1, Z: 0, W: 1},
+		})
+		uploadErr = ibuf.Upload(curDv)
+	})
+	app.Settle()
+	if !uploadCalled {
+		t.Fatal("expected post-restore upload callback to execute")
+	}
+	if uploadErr != nil {
+		t.Fatalf("Upload after device restore failed: %v", uploadErr)
+	}
+	app.Advance(16 * time.Millisecond)
+	img, err = app.GPUReadPixels("id:retained-inst-view")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after post-restore upload: %v", err)
+	}
+	wantPixel(t, img, size/2, size/2, color.RGBA{R: 0, G: 255, B: 0, A: 255})
+}
+
+func TestInstancedAttributeStepRateGreaterThanOne(t *testing.T) {
+	const (
+		width  = 128
+		height = 32
+	)
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	const stepRateWGSL = `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) inst_xy: vec2<f32>,
+	@location(4) group_color: vec4<f32>,
+}
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) color: vec4<f32>,
+}
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = vec4<f32>(in.pos.x * 0.8 + in.inst_xy.x, in.pos.y * 2.5 + in.inst_xy.y, 0.0, 1.0);
+	out.color = in.group_color;
+	return out;
+}
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return in.color;
+}
+`
+	posLayout, _ := render3d.PackInstanceStreamLayout(render3d.InstanceAttributeDesc{Location: 3, Format: gpu.VertexFloat32x2})
+	colorLayout, _ := render3d.PackInstanceStreamLayout(render3d.InstanceAttributeDesc{Location: 4, Format: gpu.VertexFloat32x4})
+	colorLayout.StepRate = 2 // 1 color per 2 instances
+
+	mat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:           "steprate-2",
+		Language:        render3d.ShaderWGSL,
+		Source:          stepRateWGSL,
+		InstanceLayouts: []render3d.InstanceStreamLayout{posLayout, colorLayout},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	quad, err := render3d.UploadMesh(nil, dev, instAttrUnitQuad(), render3d.MeshUpload{Label: "quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	posBuf, err := render3d.NewInstancedAttributeBuffer(nil, dev, posLayout, 4)
+	if err != nil {
+		t.Fatalf("posBuf: %v", err)
+	}
+	t.Cleanup(func() { _ = posBuf.Close() })
+	colBuf, err := render3d.NewInstancedAttributeBuffer(nil, dev, colorLayout, 2)
+	if err != nil {
+		t.Fatalf("colBuf: %v", err)
+	}
+	t.Cleanup(func() { _ = colBuf.Close() })
+
+	_ = posBuf.SetVec2Slice(3, []math3d.Vec2{{X: -0.75}, {X: -0.25}, {X: 0.25}, {X: 0.75}})
+	_ = colBuf.SetVec4Slice(4, []math3d.Vec4{{X: 1, Y: 0, Z: 0, W: 1}}) // only 1 element for 4 instances (need ceil(4/2)=2)
+	_ = posBuf.Upload(dev)
+	_ = colBuf.Upload(dev)
+
+	geom, err := render3d.NewInstancedBufferGeometry(quad, posBuf, colBuf)
+	if err != nil {
+		t.Fatalf("NewInstancedBufferGeometry: %v", err)
+	}
+	if _, err := geom.InstanceCount(); !errors.Is(err, render3d.ErrInvalidInstanceAttribute) {
+		t.Fatalf("InstanceCount(StepRate=2 with 1 of 2 elements) = %v, want ErrInvalidInstanceAttribute", err)
+	}
+
+	// Provide 2 elements for 4 instances -> instances 0,1 red; instances 2,3 blue.
+	_ = colBuf.SetVec4Slice(4, []math3d.Vec4{
+		{X: 1, Y: 0, Z: 0, W: 1},
+		{X: 0, Y: 0, Z: 1, W: 1},
+	})
+	_ = colBuf.Upload(dev)
+
+	if n, err := geom.InstanceCount(); err != nil || n != 4 {
+		t.Fatalf("InstanceCount(StepRate=2) = (%d, %v), want (4, nil)", n, err)
+	}
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+	})
+	if err := mat.DrawInstancedGeometry(pass, geom); err != nil {
+		t.Fatalf("DrawInstancedGeometry(StepRate=2): %v", err)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	img := sr.Image()
+	want := [4]color.RGBA{
+		{R: 255, G: 0, B: 0, A: 255},
+		{R: 255, G: 0, B: 0, A: 255},
+		{R: 0, G: 0, B: 255, A: 255},
+		{R: 0, G: 0, B: 255, A: 255},
+	}
+	xs := [4]int{width / 8, 3 * width / 8, 5 * width / 8, 7 * width / 8}
+	for i := range 4 {
+		if got := img.RGBAAt(xs[i], height/2); !customMatNearColor(got, want[i], 3) {
+			t.Fatalf("StepRate=2 inst %d = %v, want %v", i, got, want[i])
+		}
+	}
+}
+
+func TestCustomMaterialSurvivesReactiveEffectReruns(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	texA, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+		Width: 1, Height: 1, Format: gpu.FormatRGBA8Unorm, Pixels: []byte{255, 0, 0, 255},
+	}, render3d.TextureUpload{Label: "texA"})
+	if err != nil {
+		t.Fatalf("texA: %v", err)
+	}
+	t.Cleanup(func() { _ = texA.Close() })
+	texB, err := render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
+		Width: 1, Height: 1, Format: gpu.FormatRGBA8Unorm, Pixels: []byte{0, 255, 0, 255},
+	}, render3d.TextureUpload{Label: "texB"})
+	if err != nil {
+		t.Fatalf("texB: %v", err)
+	}
+	t.Cleanup(func() { _ = texB.Close() })
+
+	baseSummary := render3d.ResourceSummary()
+	var (
+		outerScope *core.Scope
+		tick       *core.Signal[int]
+		mat        *render3d.CustomMaterial
+		effectErr  error
+	)
+	_ = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		outerScope = cx.Child()
+		tick = core.NewSignal(cx, 0)
+		cx.Effect(func() {
+			n := tick.Get()
+			if effectErr != nil {
+				return
+			}
+			if mat == nil {
+				mat, effectErr = render3d.NewCustomMaterial(outerScope, dev, render3d.CustomShaderDesc{
+					Label:    "effect-mat",
+					Language: render3d.ShaderWGSL,
+					Source:   customMatWGSLClip,
+					Params:   customMatWGSLParams(),
+				})
+				if effectErr != nil {
+					return
+				}
+			}
+			if n == 1 {
+				effectErr = mat.SetTexture("albedo", texA, nil)
+			} else if n == 2 {
+				effectErr = mat.SetTexture("albedo", texB, nil)
+			}
+			if effectErr == nil {
+				effectErr = mat.Sync(dev)
+			}
+		})
+		return core.View{}
+	})
+	if effectErr != nil {
+		t.Fatalf("initial effect: %v", effectErr)
+	}
+	tick.Set(1)
+	if effectErr != nil || !mat.Valid() {
+		t.Fatalf("effect run 1 (bind texA): err=%v valid=%v", effectErr, mat.Valid())
+	}
+	tick.Set(2)
+	if effectErr != nil || !mat.Valid() {
+		t.Fatalf("effect run 2 (bind texB): err=%v valid=%v", effectErr, mat.Valid())
+	}
+	tick.Set(3)
+	if effectErr != nil || !mat.Valid() {
+		t.Fatalf("effect run 3 (transient scope disposed): err=%v valid=%v", effectErr, mat.Valid())
+	}
+
+	outerScope.Dispose()
+	if mat.Valid() {
+		t.Fatal("expected CustomMaterial invalid after outerScope.Dispose()")
+	}
+	afterSummary := render3d.ResourceSummary()
+	if afterSummary != baseSummary {
+		t.Fatalf("resource leak after CustomMaterial outerScope.Dispose(): got %+v, want %+v", afterSummary, baseSummary)
+	}
 }
