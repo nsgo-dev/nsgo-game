@@ -89,7 +89,7 @@ func (o CameraRenderOptions) rayQueryDevice() (dev *gpu.Device, wait func(), las
 
 // canUseFullRayQueryBake reports whether rt's materials and lights are fully represented by
 // the GPU RayQuery lightmap/probe path-tracing compute shader. Scenes using diffuse/emissive
-// color textures, vertex colors, triplanar projection, or spot projector cookies fall back to
+// color textures, vertex colors, triplanar projection, or spot or point projector cookies fall back to
 // the exact CPU path tracer; scalar and textured AlphaMask cutouts run directly on GPU RayQuery.
 func (rt *rayTracer) canUseFullRayQueryBake() bool {
 	if rt == nil || len(rt.tris) == 0 {

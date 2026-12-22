@@ -602,3 +602,90 @@ layers:
 		}
 	})
 }
+
+// TestPointCookieSceneModelEndToEnd checks that a scene's point light projector reaches RenderCamera through staticLightFromScene, which BakeScene shares, so a cubemap whose only white face points away from the floor leaves it dark.
+func TestPointCookieSceneModelEndToEnd(t *testing.T) {
+	stripPNG := func(white gpu.CubeFace) []byte {
+		const face = 8
+		img := image.NewNRGBA(image.Rect(0, 0, 6*face, face))
+		for y := range face {
+			for x := range 6 * face {
+				c := color.NRGBA{A: 255}
+				if x/face == int(white) {
+					c = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+				}
+				img.SetNRGBA(x, y, c)
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        y: -0.1
+        scaleX: 6
+        scaleY: 0.2
+        scaleZ: 6
+        lightmap:
+          static: true
+          texelScale: 1
+      - id: lamp
+        y: 2
+        light:
+          kind: point
+          color: "#ffffff"
+          intensity: 24
+          range: 12
+          bake: static
+          projector: lights/cube.png
+      - id: cam
+        y: 4
+        rotX: -1.5707963
+        camera:
+          projection: orthographic
+          orthoHeight: 4
+          current: true
+`
+	for _, tc := range []struct {
+		name  string
+		white gpu.CubeFace
+		lit   bool
+	}{
+		{"down-face-white", gpu.CubeFaceNegY, true},
+		{"up-face-white", gpu.CubeFacePosY, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assets := scenemodel.NewAssets(fstest.MapFS{"lights/cube.png": {Data: stripPNG(tc.white)}})
+			doc, err := sceneformat.Parse([]byte(sceneYAML))
+			if err != nil {
+				t.Fatal(err)
+			}
+			built, err := scenemodel.Build(doc, scene3d.NewNode(""), assets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cam, ok := built.ActiveCamera(1)
+			if !ok {
+				t.Fatal("missing active camera")
+			}
+			img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: 16, Height: 16, Samples: 2, DirectOnly: true, Seed: 1, Workers: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			center := img.At(8, 8)
+			if tc.lit && center.X < 0.3 {
+				t.Errorf("RenderCamera floor = %v, want lit through the -Y face", center)
+			}
+			if !tc.lit && center != (math3d.Vec3{}) {
+				t.Errorf("RenderCamera floor = %v, want (0,0,0) with only the +Y face white", center)
+			}
+		})
+	}
+}
