@@ -2115,3 +2115,12 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
 - **3D 动画图（`*.animgraph.yaml`）**：可从文件浏览器、命令面板或 `OpenAnimGraph*` API 打开；支持编辑图层（`Machine`、`OneShot`、`Clip`、`Blend1D`、`Blend2D`、`Blend`、`Add`、`TimeScale`、`TimeSeek`、`Mask`）、状态迁移、参数、后处理 IK/弹簧骨修改器以及带可拖拽采样点的 1D/2D 混合空间散点图；通过 `resource.Encode` 输出规范 YAML 并由 `pkg/anim3d` 校验。
 - **行为树（`*.bt.yaml`）**：可从文件浏览器、命令面板或 `OpenBehaviorTree*` API 打开；自顶向下展示全部 21 种组合、装饰器与叶节点类型及分类/装饰器徽章，在创建节点与 `WireBTNode` 重新挂载时强制校验无环性与装饰器单子节点上限，支持子节点排序与删除时可选重连子节点，内置类型化黑板面板，并通过 `ai.EncodeBehaviorTree` 无损保存。
 - **Yarn 对话（`*.yarn`）**：可从文件浏览器、命令面板或 `OpenYarn*` API 打开；支持编辑段落节点、头部/标签、对话正文与选项/跳转边，在 `RenameYarnPassage` 时自动更新所有入向 `<<jump>>` 目标，基于起始节点 BFS 高亮不可达段落、死胡同与断裂跳转目标，并输出经 `dialogue.ParseYarn` 校验的确定性 `.yarn` 脚本。
+
+## 3D 粒子特效编辑器（#4404）
+
+可停靠的 **3D 粒子特效**面板（`PanelParticles3D`、`Particles3DPanelView`）支持从文件浏览器、命令面板（`OpenProjectFile`）、检查器中 3D 粒子组件的 **编辑 3D 特效** 按钮，或 `OpenParticles3DFile` / `OpenParticles3DProjectFile` / `OpenParticles3DYAML` / `NewParticles3D` API 打开 `*.particles3d.yaml` 资产：
+
+- **可环绕实时 3D 预览视口与发射器形状手柄**：在可选 XZ 参考地面网格和坐标轴上方按从远到近顺序实时投影渲染 `particles.Emitter3D` 粒子（含嵌套子发射器与速度拉伸公告板），支持拖拽环绕、滚轮缩放与重置相机（`OrbitParticles3DCamera`、`ZoomParticles3DCamera`、`ResetParticles3DCamera`）。线框辅助图绘制发射器形状（`point`、`sphere`、`hemisphere`、`box`、`cone`、`ring`、`points`、`mesh`）、碰撞体和引力场；可拖拽 3D 形状手柄（`BeginParticles3DShapeHandleDrag`、`UpdateParticles3DShapeHandleDrag`、`EndParticles3DShapeHandleDrag`、`CancelParticles3DShapeHandleDrag`）以单步合并撤销调整球体/半球/圆环/圆锥半径、圆锥半角与长度以及立方体尺寸（按 `Escape` 取消）。
+- **确定性回放与时间轴拖拽条**：提供 **播放 / 暂停**、**单步**（`1/60s`）、**重置**、**循环**、**爆发**、可编辑 `Seed` 与预览时长，以及交互式时间轴拖拽条（`SeekParticles3D`）：每次定位均以固定种子从 `t = 0` 重置并按固定 `1/60s` 步长确定性推演，保证粒子状态完全可复现。
+- **曲线、颜色渐变、爆发时间轴与结构化检查器**：以固定拖拽坐标轴边界和合并单步撤销编辑浮点生命周期/发射曲线（`SizeCurve`、`SizeCurveMax`、`AlphaCurve`、`AlphaCurveMax`、`RotationCurve`、`RateCurve`、`OrbitVelocity`、`RadialAccel`、`TangentialAccel`、`Damping`、`Trail.WidthCurve`）与 RGBA 颜色渐变（`ColorCurve`、`StartColor`、`Trail.ColorCurve`），在可拖拽爆发时间轴上编排确定性预览爆发（`AddParticles3DBurst`、`SetParticles3DBurst`、`RemoveParticles3DBurst`），并提供模拟器（`cpu`/`gpu` 与 `fallbackMaxParticles`）、形状、运动、重力/阻力/湍流/引力场/碰撞体、公告板/混合/序列帧/3D 拖尾/绘制通道与嵌套子发射器（`SetParticles3DTargetPath`）分组标签页。
+- **无损 YAML 保存与未保存状态集成**：实时展示校验诊断（`Particles3DDiagnostics`），经由 `particles.MarshalConfig3DYAML` / `particles.UnmarshalConfig3DYAML` 完整无损往返保留 `particles.Emitter3DConfig` 的全部字段（含 SDF/高度场碰撞体、向量场引力、GPU 模拟参数、拖尾、绘制通道与子发射器），并接入 `Editor.History`、`HasUnsavedChanges`（`Particles3DDirty`）以及 `Save` / `SaveAll`（`SaveParticles3D`、`SaveParticles3DFile`、`SaveParticles3DYAML`）。

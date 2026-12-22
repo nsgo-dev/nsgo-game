@@ -581,6 +581,8 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 		return RigPanelView(cx, ed, rev)
 	case PanelParticles:
 		return ParticleEditorPanelView(cx, ed, rev)
+	case PanelParticles3D:
+		return Particles3DPanelView(cx, ed, rev)
 	case PanelMaterial:
 		return MaterialEditorPanelView(cx, ed, rev)
 	case PanelEnvironment:

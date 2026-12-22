@@ -3713,6 +3713,7 @@ strings:
   panel.navMesh: 3D NavMesh
   panel.output: Output
   panel.particles: Particles
+  panel.particles3d: 3D Particles
   panel.problems: Problems
   panel.profiler: Profiler
   panel.rig: 2D Rig
@@ -3826,6 +3827,85 @@ strings:
   particles.triggerDeath: death
   particles.width: Width
   particles.zOrder: Z Order
+  particles3d.addAttractor: + Add Attractor
+  particles3d.addCollider: + Add Collider
+  particles3d.addDrawPass: + Add Draw Pass
+  particles3d.alignToVelocity: Align to Velocity
+  particles3d.amount: Amount
+  particles3d.angle: Angle (rad)
+  particles3d.arc: Arc (rad)
+  particles3d.billboard: Billboard
+  particles3d.blend: Blend
+  particles3d.collisionRadius: Collision Radius
+  particles3d.curveAlphaMax: Alpha Max
+  particles3d.curveDamping: Damping
+  particles3d.curveOrbit: Orbit
+  particles3d.curveRadial: Radial
+  particles3d.curveRate: Rate
+  particles3d.curveSizeMax: Size Max
+  particles3d.curveStartColor: Start Color
+  particles3d.curveTangential: Tangential
+  particles3d.depth: Depth
+  particles3d.dirMode: Direction Mode
+  particles3d.drag: Drag
+  particles3d.duration: Duration (s)
+  particles3d.editVFX: Edit 3D VFX
+  particles3d.editVFXLabel: Open this 3D particle asset in the 3D Particle VFX editor
+  particles3d.fallbackMax: CPU Fallback Max
+  particles3d.fbCols: Columns
+  particles3d.fbRows: Rows
+  particles3d.frequency: Frequency
+  particles3d.gizmos: Gizmos
+  particles3d.grid: Grid
+  particles3d.inheritVel: Inherit Vel
+  particles3d.kill: Kill
+  particles3d.kind: Kind
+  particles3d.length: Length
+  particles3d.loop: Loop
+  particles3d.material: Material
+  particles3d.maxPoints: Max Points
+  particles3d.maxTotal: Max Total
+  particles3d.meshPath: Mesh Path
+  particles3d.overflow: Overflow
+  particles3d.randDir: Randomize Dir
+  particles3d.randomStart: Random Start
+  particles3d.resetCam: Reset Cam
+  particles3d.save: Save VFX
+  particles3d.section.attractors: ATTRACTORS
+  particles3d.section.bursts: BURST TIMELINE
+  particles3d.section.colliders: COLLIDERS
+  particles3d.section.curves: CURVES & GRADIENTS
+  particles3d.section.drawPasses: DRAW PASSES
+  particles3d.section.emission: EMISSION & SIMULATION
+  particles3d.section.flipbook: FLIPBOOK
+  particles3d.section.forces: GRAVITY, DRAG & TURBULENCE
+  particles3d.section.motion: LIFETIME, VELOCITY & SIZE
+  particles3d.section.render: RENDERING & BLEND
+  particles3d.section.shape: EMITTER SHAPE
+  particles3d.section.subs: SUB-EMITTERS
+  particles3d.section.trail: 3D TRAILS
+  particles3d.simulation: Simulation
+  particles3d.sizeMax: Size Max
+  particles3d.sizeMin: Size Min
+  particles3d.spherize: Spherize
+  particles3d.spread: Spread (rad)
+  particles3d.stats: '{count} live · {elapsed}s · seed {seed}'
+  particles3d.strength: Strength
+  particles3d.stretchFactor: Stretch
+  particles3d.tab.bursts: Bursts
+  particles3d.tab.curves: Curves
+  particles3d.tab.forces: Forces
+  particles3d.tab.motion: Motion
+  particles3d.tab.render: Render
+  particles3d.tab.shape: Shape
+  particles3d.tab.subs: Sub-Emitters
+  particles3d.thickness: Thickness
+  particles3d.title: 3D Particle VFX
+  particles3d.trailLife: Trail Life (s)
+  particles3d.turbScale: Turb Scale
+  particles3d.turbSpeed: Turb Speed
+  particles3d.turbStrength: Turbulence
+  particles3d.value: Value
   permissions.action.code: Code
   permissions.action.create: Create
   permissions.action.delete: Delete

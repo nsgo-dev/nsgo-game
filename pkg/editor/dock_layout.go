@@ -59,6 +59,7 @@ const (
 	PanelTerrain      = "terrain"
 	PanelRig          = "rig"
 	PanelParticles    = "particles"
+	PanelParticles3D  = "particles3d"
 	PanelMaterial     = "material"
 	PanelEnvironment  = "environment"
 	PanelBakeExport3D = "bake3d"
@@ -80,7 +81,7 @@ const (
 
 func preferredBottomHeight(key string) core.Points {
 	switch key {
-	case PanelStates, PanelAnimGraph, PanelBehaviorTree, PanelYarn:
+	case PanelStates, PanelAnimGraph, PanelBehaviorTree, PanelYarn, PanelParticles3D:
 		return 404
 	case PanelProfiler, PanelVisualLog, PanelNavMesh, PanelRig:
 		return 324
@@ -184,6 +185,7 @@ var builtinPanelSpecs = []builtinPanelSpec{
 	{key: PanelTerrain, title: "Terrain", titleKey: "panel.terrain", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelRig, title: "2D Rig", titleKey: "panel.rig", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelParticles, title: "Particles", titleKey: "panel.particles", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelParticles3D, title: "3D Particles", titleKey: "panel.particles3d", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelMaterial, title: "Material", titleKey: "panel.material", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelEnvironment, title: "Scene Environment", titleKey: "panel.environment", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelBakeExport3D, title: "3D Bake & Export", titleKey: "panel.bakeExport3d", defaultDock: DockBottom, persistent: false, closable: true},
@@ -1650,6 +1652,14 @@ func (e *Editor) setToggleablePanelOpen(key string, open bool) {
 		} else {
 			e.report(e.CloseParticleEmitter())
 		}
+	case PanelParticles3D:
+		if open {
+			if !e.Particles3DOpen() {
+				e.report(e.NewParticles3D())
+			}
+		} else {
+			e.report(e.CloseParticles3D())
+		}
 	case PanelMaterial:
 		if open {
 			if !e.MaterialOpen() {
@@ -1728,7 +1738,7 @@ func (e *Editor) canTogglePanel(key string) bool {
 		return e.TerrainOpen() && !e.Playing()
 	case PanelRig:
 		return e.RigOpen()
-	case PanelParticles, PanelMaterial:
+	case PanelParticles, PanelParticles3D, PanelMaterial:
 		return !e.Playing()
 	case PanelEnvironment, PanelBakeExport3D:
 		return e.Doc != nil
@@ -1872,6 +1882,9 @@ func (e *Editor) dockSyncKey() string {
 	if e.YarnOpen() {
 		mask |= 1 << 24
 	}
+	if e.Particles3DOpen() {
+		mask |= 1 << 25
+	}
 	fmt.Fprintf(&b, "%d:%x:%d:%s", e.dock.rev, mask, int(e.preferredInspectorWidth()), e.ResolvedLanguage())
 	for _, p := range e.activePlugins() {
 		for _, pn := range p.Panels {
@@ -1944,6 +1957,9 @@ func (e *Editor) availablePanels() map[string]bool {
 	}
 	if e.ParticleEmitterOpen() {
 		avail[PanelParticles] = true
+	}
+	if e.Particles3DOpen() {
+		avail[PanelParticles3D] = true
 	}
 	if e.MaterialOpen() {
 		avail[PanelMaterial] = true
