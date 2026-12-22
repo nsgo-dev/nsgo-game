@@ -40,6 +40,7 @@ func floatObjects(objs []ObjectDoc) []ObjectDoc {
 			sc.Props = floatMap(o.Script.Props)
 			o.Script = &sc
 		}
+		o.Components = floatScriptComponent(o.Components)
 		o.Properties = floatMap(o.Properties)
 		o.Parameters = floatMap(o.Parameters)
 		o.Overrides = floatOverrides(o.Overrides)
@@ -60,11 +61,45 @@ func floatOverrides(m map[string]ObjectOverride) map[string]ObjectOverride {
 			sc.Props = floatMap(ov.Script.Props)
 			ov.Script = &sc
 		}
+		ov.Components = floatScriptComponent(ov.Components)
 		ov.Properties = floatMap(ov.Properties)
 		ov.Parameters = floatMap(ov.Parameters)
 		out[k] = ov
 	}
 	return out
+}
+
+func floatScriptComponent(comps map[string]any) map[string]any {
+	if len(comps) == 0 {
+		return comps
+	}
+	raw, ok := comps[ScriptComponentName]
+	if !ok {
+		return comps
+	}
+	cm, ok := raw.(map[string]any)
+	if !ok {
+		return comps
+	}
+	propsRaw, ok := cm["props"]
+	if !ok {
+		return comps
+	}
+	propsMap, ok := propsRaw.(map[string]any)
+	if !ok || len(propsMap) == 0 {
+		return comps
+	}
+	outComps := make(map[string]any, len(comps))
+	for k, v := range comps {
+		outComps[k] = v
+	}
+	outScript := make(map[string]any, len(cm))
+	for k, v := range cm {
+		outScript[k] = v
+	}
+	outScript["props"] = floatMap(propsMap)
+	outComps[ScriptComponentName] = outScript
+	return outComps
 }
 
 func floatMap(m map[string]any) map[string]any {

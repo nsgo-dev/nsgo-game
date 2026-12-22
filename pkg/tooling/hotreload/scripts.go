@@ -54,7 +54,7 @@ func isIgnoredScriptWatchPath(relPath string) bool {
 	}
 	norm := strings.TrimPrefix(strings.ReplaceAll(relPath, "\\", "/"), "./")
 	for seg := range strings.SplitSeq(norm, "/") {
-		if seg == "" || strings.HasPrefix(seg, ".") || seg == "node_modules" {
+		if seg == "" || strings.HasPrefix(seg, ".") || seg == "node_modules" || seg == "testdata" {
 			return true
 		}
 	}

@@ -4720,6 +4720,14 @@
                   "$ref": "#/definitions/RagdollBone3DComponent"
                 }
               ]
+            },
+            "script": {
+              "description": "Hot-reloadable gameplay script controller (.ts, .tsx, or .js) attached to an object or prefab with typed props.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/ScriptComponent"
+                }
+              ]
             }
           },
           "additionalProperties": {}
@@ -6228,6 +6236,27 @@
     "SceneRef": {
       "description": "Project-relative path to a .scene.yaml file, used by FieldScene component fields.",
       "type": "string"
+    },
+    "ScriptComponent": {
+      "description": "Hot-reloadable gameplay script controller (.ts, .tsx, or .js) attached to an object or prefab with typed props.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Project-relative path to a .ts, .tsx, or .js gameplay script. (Project-relative path to a script resource file.)",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Runs the gameplay script lifecycle hooks when true.",
+          "type": "boolean",
+          "default": true
+        },
+        "props": {
+          "description": "Typed key-value properties passed to the script controller and validated against its prop schema.",
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "additionalProperties": false
     },
     "ScriptDoc": {
       "description": "ScriptDoc attaches a hot-reloadable .ts, .tsx, or .js gameplay script and its inspector-editable properties to a scene object or prefab (ObjectDoc.Script).",

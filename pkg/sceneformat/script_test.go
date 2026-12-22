@@ -368,3 +368,176 @@ func TestSpawnEntitiesWithScriptsAndRollback(t *testing.T) {
 		t.Fatalf("UnbindEntityScript called %d times, want 1", len(failing.unbound))
 	}
 }
+
+func TestScriptInstancePoolBindFreeAndRollback(t *testing.T) {
+	baseDoc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers:  []sceneformat.LayerDoc{{Name: "world"}},
+	}
+	built, err := sceneformat.Build(baseDoc, nil)
+	if err != nil {
+		t.Fatalf("Build base: %v", err)
+	}
+	prefab := &sceneformat.SceneDoc{
+		Version: 4,
+		Name:    "enemy",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID:     "body",
+					Script: &sceneformat.ScriptDoc{Path: "scripts/enemy.ts", Props: map[string]any{"hp": 10}},
+				},
+				{
+					ID:     "weapon",
+					Script: &sceneformat.ScriptDoc{Path: "scripts/weapon.ts"},
+				},
+			},
+		}},
+	}
+
+	w := entities.NewWorld()
+	binder := &fakeScriptBinder{}
+	pool, err := built.NewInstancePool(prefab, nil, sceneformat.InstanceOptions{
+		Layer:   "world",
+		World:   w,
+		Scripts: binder,
+	})
+	if err != nil {
+		t.Fatalf("NewInstancePool: %v", err)
+	}
+
+	inst1, err := pool.Spawn(10, 20)
+	if err != nil {
+		t.Fatalf("pool.Spawn 1: %v", err)
+	}
+	if len(binder.bound) != 2 {
+		t.Fatalf("bound = %v, want 2 entries", binder.bound)
+	}
+
+	if !pool.Free(inst1) {
+		t.Fatal("pool.Free(inst1) = false, want true")
+	}
+	if len(binder.unbound) != 2 {
+		t.Fatalf("unbound after Free = %d, want 2", len(binder.unbound))
+	}
+
+	// Re-spawning from the recycled slot rebinds both scripts cleanly.
+	inst2, err := pool.Spawn(30, 40)
+	if err != nil {
+		t.Fatalf("pool.Spawn 2: %v", err)
+	}
+	if len(binder.bound) != 4 {
+		t.Fatalf("bound after respawn = %d, want 4", len(binder.bound))
+	}
+	if !pool.Free(inst2) {
+		t.Fatal("pool.Free(inst2) = false, want true")
+	}
+
+	// Script bind failure on second node rolls back entities and unbinds the first node.
+	w2 := entities.NewWorld()
+	failing := &fakeScriptBinder{failID: "enemy#1/weapon", failWith: errors.New("script boom")}
+	pool2, err := built.NewInstancePool(prefab, nil, sceneformat.InstanceOptions{
+		Layer:   "world",
+		World:   w2,
+		Scripts: failing,
+	})
+	if err != nil {
+		t.Fatalf("NewInstancePool 2: %v", err)
+	}
+	if _, err := pool2.Spawn(0, 0); err == nil {
+		t.Fatal("expected pool2.Spawn error on failing script")
+	}
+	if w2.Count() != 0 {
+		t.Fatalf("world kept %d entities after pool rollback, want 0", w2.Count())
+	}
+	if len(failing.unbound) != 1 {
+		t.Fatalf("UnbindEntityScript called %d times on rollback, want 1", len(failing.unbound))
+	}
+}
+
+func TestScriptCloneDeepCopiesTypedSlices(t *testing.T) {
+	flags := []bool{true, false}
+	ids := []int64{10, 20}
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "hero",
+				Script: &sceneformat.ScriptDoc{
+					Path: "scripts/hero.ts",
+					Props: map[string]any{
+						"flags": flags,
+						"ids":   ids,
+					},
+				},
+			}},
+		}},
+	}
+	cloned := doc.Layers[0].Objects[0].Script.Clone()
+	flags[0] = false
+	ids[1] = 999
+	if got := cloned.Props["flags"].([]bool); got[0] != true {
+		t.Fatalf("cloned []bool aliased original: %v", got)
+	}
+	if got := cloned.Props["ids"].([]int64); got[1] != 20 {
+		t.Fatalf("cloned []int64 aliased original: %v", got)
+	}
+}
+
+func TestScriptComponentWholeFloatRoundTrip(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version:  4,
+		Inherits: "base.scene.yaml",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "a",
+				Components: map[string]any{
+					sceneformat.ScriptComponentName: map[string]any{
+						"path": "scripts/a.ts",
+						"props": map[string]any{
+							"speed":  float64(3),
+							"nested": map[string]any{"rate": float64(5)},
+						},
+					},
+				},
+			}},
+		}},
+		Overrides: map[string]sceneformat.ObjectOverride{
+			"a": {
+				Components: map[string]any{
+					sceneformat.ScriptComponentName: map[string]any{
+						"path": "scripts/a.ts",
+						"props": map[string]any{
+							"speed": float64(7),
+						},
+					},
+				},
+			},
+		},
+	}
+	raw, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	parsed, err := sceneformat.Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	comp := parsed.Layers[0].Objects[0].Components[sceneformat.ScriptComponentName].(map[string]any)
+	props := comp["props"].(map[string]any)
+	if _, ok := props["speed"].(float64); !ok {
+		t.Fatalf("object components.script.props.speed decoded as %T (%v), want float64", props["speed"], props["speed"])
+	}
+	nested := props["nested"].(map[string]any)
+	if _, ok := nested["rate"].(float64); !ok {
+		t.Fatalf("object components.script.props.nested.rate decoded as %T (%v), want float64", nested["rate"], nested["rate"])
+	}
+	ovComp := parsed.Overrides["a"].Components[sceneformat.ScriptComponentName].(map[string]any)
+	ovProps := ovComp["props"].(map[string]any)
+	if _, ok := ovProps["speed"].(float64); !ok {
+		t.Fatalf("override components.script.props.speed decoded as %T (%v), want float64", ovProps["speed"], ovProps["speed"])
+	}
+}

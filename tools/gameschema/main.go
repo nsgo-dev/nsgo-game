@@ -1327,6 +1327,7 @@ func generate(root string) ([]schemaFile, error) {
 						{"Cloth3DComponent", sceneformat.Cloth3DComponent()},
 						{"Ragdoll3DComponent", sceneformat.Ragdoll3DComponent()},
 						{"RagdollBone3DComponent", sceneformat.RagdollBone3DComponent()},
+						{"ScriptComponent", sceneformat.ScriptComponent()},
 					} {
 						s.Definitions[bt.defName] = sceneformat.ComponentTypeSchema(bt.ct)
 						comps.Properties = append(comps.Properties, jsonschema.Property{

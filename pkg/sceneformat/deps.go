@@ -31,7 +31,7 @@ const (
 
 // Dependency is one resource a scene depends on, directly or through scenes it instances or inherits.
 type Dependency struct {
-	// Kind identifies the dependency kind: "atlas", "image", "tilemap", "tileset", "material", "particles", "scene", "model", "sound", or "skeleton".
+	// Kind identifies the dependency kind: "atlas", "image", "tilemap", "tileset", "material", "particles", "scene", "model", "sound", "skeleton", or "script".
 	Kind string `json:"kind"`
 	// Path is the slash-separated path relative to the project root, or for an atlas, the atlas name written in the scene.
 	Path string `json:"path"`

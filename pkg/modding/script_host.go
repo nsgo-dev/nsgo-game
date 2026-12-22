@@ -33,9 +33,10 @@ import (
 const ScriptModule = "game/script"
 
 const (
-	scriptHarnessEntry = "__nsgo_script_harness__.js"
-	maxScriptPropDepth = 32
-	maxScriptStateSize = 1 << 20 // 1 MiB JSON state snapshot ceiling per entity
+	scriptHarnessEntry        = "__nsgo_script_harness__.js"
+	maxScriptPropDepth        = 32
+	maxScriptStateSize        = 1 << 20 // 1 MiB JSON state snapshot ceiling per entity
+	maxScriptEventPayloadSize = 1 << 20 // 1 MiB JSON event payload ceiling
 )
 
 var (
@@ -180,10 +181,36 @@ type scriptBinding struct {
 	unbound    bool
 }
 
+type scriptPhase uint8
+
+const (
+	phaseLoad scriptPhase = iota
+	phaseLive
+	phaseSave
+	phaseRestore
+)
+
+func (p scriptPhase) String() string {
+	switch p {
+	case phaseLoad:
+		return "module load"
+	case phaseLive:
+		return "live hook"
+	case phaseSave:
+		return "onSaveState"
+	case phaseRestore:
+		return "onRestoreState"
+	default:
+		return "unknown phase"
+	}
+}
+
 type scriptSession struct {
-	host       *ScriptHost
-	scriptPath string
-	closed     bool
+	host             *ScriptHost
+	scriptPath       string
+	phase            scriptPhase
+	currentEntityKey string
+	closed           bool
 }
 
 var (
@@ -234,6 +261,8 @@ type ScriptHost struct {
 	bindings     map[scriptEntityKey]*scriptBinding
 	bindingOrder []scriptEntityKey
 	byEntityKey  map[string]*scriptBinding
+	worldIDs     map[*entities.World]uint64
+	nextWorldID  uint64
 	logs         []ScriptLogEntry
 	lastErrors   map[string]error
 
@@ -264,6 +293,7 @@ func NewScriptHost(cx *core.Scope, opts ScriptHostOptions) *ScriptHost {
 		scripts:     map[string]*loadedScript{},
 		bindings:    map[scriptEntityKey]*scriptBinding{},
 		byEntityKey: map[string]*scriptBinding{},
+		worldIDs:    map[*entities.World]uint64{},
 		lastErrors:  map[string]error{},
 	}
 	if cx != nil {
@@ -291,7 +321,7 @@ func (h *ScriptHost) Close() {
 		if b.spawned {
 			if ls := h.scripts[b.scriptPath]; ls != nil && ls.active != nil && !ls.faulted {
 				if ls.active.hooks.onDestroy {
-					_, _ = h.callScript(ls.active, "__destroy", []any{b.entityKey})
+					_, _ = h.callScript(ls.active, phaseLive, b.entityKey, "__destroy", []any{b.entityKey})
 				}
 			}
 			b.spawned = false
@@ -309,6 +339,16 @@ func (h *ScriptHost) Close() {
 	h.bindings = map[scriptEntityKey]*scriptBinding{}
 	h.bindingOrder = nil
 	h.byEntityKey = map[string]*scriptBinding{}
+	h.worldIDs = map[*entities.World]uint64{}
+}
+
+func (h *ScriptHost) worldID(w *entities.World) uint64 {
+	if id, ok := h.worldIDs[w]; ok {
+		return id
+	}
+	h.nextWorldID++
+	h.worldIDs[w] = h.nextWorldID
+	return h.nextWorldID
 }
 
 // BindEntityScript compiles (if not already loaded) the gameplay script at scriptPath, validates props
@@ -352,7 +392,7 @@ func (h *ScriptHost) BindEntityScript(w *entities.World, e entities.Entity, obje
 		h.UnbindEntityScript(w, e)
 	}
 
-	entKey := formatScriptEntity(e)
+	entKey := formatScriptEntity(h.worldID(w), e)
 	b := &scriptBinding{
 		key:        key,
 		entityKey:  entKey,
@@ -369,14 +409,16 @@ func (h *ScriptHost) BindEntityScript(w *entities.World, e entities.Entity, obje
 	h.bindingOrder = append(h.bindingOrder, key)
 	h.byEntityKey[entKey] = b
 
-	if enabled {
-		if _, err := h.callScript(ls.active, "__spawn", []any{entKey, objectID, layer, cloneScriptValueMap(resolvedProps)}); err != nil {
+	if enabled && !ls.faulted {
+		if _, err := h.callScript(ls.active, phaseLive, entKey, "__spawn", []any{entKey, objectID, layer, cloneScriptValueMap(resolvedProps)}); err != nil {
 			h.removeBinding(b, false)
 			le := scriptLoadError(cleanPath, "onSpawn", err)
 			h.lastErrors[cleanPath] = le
 			return le
 		}
-		b.spawned = true
+		if !b.unbound {
+			b.spawned = true
+		}
 	}
 	return nil
 }
@@ -401,7 +443,7 @@ func (h *ScriptHost) removeBinding(b *scriptBinding, callDestroy bool) {
 	b.destroying = true
 	if callDestroy && b.spawned {
 		if ls := h.scripts[b.scriptPath]; ls != nil && ls.active != nil && !ls.faulted {
-			if _, err := h.callScript(ls.active, "__destroy", []any{b.entityKey}); err != nil {
+			if _, err := h.callScript(ls.active, phaseLive, b.entityKey, "__destroy", []any{b.entityKey}); err != nil {
 				le := scriptLoadError(b.scriptPath, "onDestroy", err)
 				h.reportRuntimeError(ls, b.entity, le)
 			}
@@ -454,19 +496,21 @@ func (h *ScriptHost) SetEnabled(w *entities.World, e entities.Entity, enabled bo
 	if enabled {
 		b.enabled = true
 		if !b.spawned && !ls.faulted {
-			if _, err := h.callScript(ls.active, "__spawn", []any{b.entityKey, b.objectID, b.layer, cloneScriptValueMap(b.resolved)}); err != nil {
+			if _, err := h.callScript(ls.active, phaseLive, b.entityKey, "__spawn", []any{b.entityKey, b.objectID, b.layer, cloneScriptValueMap(b.resolved)}); err != nil {
 				b.enabled = false
 				le := scriptLoadError(b.scriptPath, "onSpawn", err)
 				h.lastErrors[b.scriptPath] = le
 				return le
 			}
-			b.spawned = true
+			if !b.unbound {
+				b.spawned = true
+			}
 		}
 		return nil
 	}
 	b.enabled = false
 	if b.spawned && !ls.faulted {
-		if _, err := h.callScript(ls.active, "__destroy", []any{b.entityKey}); err != nil {
+		if _, err := h.callScript(ls.active, phaseLive, b.entityKey, "__destroy", []any{b.entityKey}); err != nil {
 			le := scriptLoadError(b.scriptPath, "onDestroy", err)
 			h.reportRuntimeError(ls, b.entity, le)
 		}
@@ -495,7 +539,7 @@ func (h *ScriptHost) UpdateProps(w *entities.World, e entities.Entity, props map
 	b.rawProps = cloneScriptValueMap(props)
 	b.resolved = resolved
 	if b.spawned && !ls.faulted {
-		if _, err := h.callScript(ls.active, "__updateProps", []any{b.entityKey, cloneScriptValueMap(resolved)}); err != nil {
+		if _, err := h.callScript(ls.active, phaseLive, b.entityKey, "__updateProps", []any{b.entityKey, cloneScriptValueMap(resolved)}); err != nil {
 			le := scriptLoadError(b.scriptPath, "updateProps", err)
 			h.reportRuntimeError(ls, b.entity, le)
 			return le
@@ -557,7 +601,7 @@ func (h *ScriptHost) Step(dt float64) {
 		}
 
 		start := monotonicNow()
-		_, err := h.callScript(ls.active, "__step", []any{b.entityKey, dt})
+		_, err := h.callScript(ls.active, phaseLive, b.entityKey, "__step", []any{b.entityKey, dt})
 		elapsed := monotonicNow().Sub(start)
 		scriptDur[ls] += elapsed
 		scriptStepped[ls] = true
@@ -572,8 +616,9 @@ func (h *ScriptHost) Step(dt float64) {
 	}
 
 	if budget > 0 {
-		for ls := range scriptStepped {
-			if ls.faulted {
+		for _, p := range h.scriptOrder {
+			ls := h.scripts[p]
+			if ls == nil || !scriptStepped[ls] || ls.faulted {
 				continue
 			}
 			if scriptDur[ls] > budget {
@@ -658,7 +703,7 @@ func (h *ScriptHost) dispatchScriptEvent(ev ScriptEvent, target *scriptBinding) 
 		if ls == nil || ls.active == nil || ls.faulted || !ls.active.hooks.onEvent {
 			continue
 		}
-		if _, err := h.callScript(ls.active, "__event", []any{b.entityKey, ev.Name, ev.Payload}); err != nil {
+		if _, err := h.callScript(ls.active, phaseLive, b.entityKey, "__event", []any{b.entityKey, ev.Name, cloneScriptValue(ev.Payload)}); err != nil {
 			le := scriptLoadError(ls.path, "onEvent", err)
 			if errors.Is(err, tsx.ErrBudget) || (ls.active.plugin != nil && ls.active.plugin.Stopped()) {
 				ls.faulted = true
@@ -693,8 +738,9 @@ func (h *ScriptHost) ReloadScript(relPath string, data []byte) (bool, error) {
 		candidates = append(candidates, path.Join(h.watchPrefix, clean))
 	}
 
-	// Update source overlay for matching path(s) when bytes were supplied.
-	matchedKey := ""
+	// Collect all matching candidate overlay keys and every affected script.
+	var matchedKeys []string
+	seenMatched := make(map[string]struct{}, len(candidates))
 	affected := make([]*loadedScript, 0, 1)
 	seen := make(map[string]struct{})
 	for _, cand := range candidates {
@@ -708,7 +754,10 @@ func (h *ScriptHost) ReloadScript(relPath string, data []byte) (bool, error) {
 				_, hit = ls.active.deps[cand]
 			}
 			if hit {
-				matchedKey = cand
+				if _, ok := seenMatched[cand]; !ok {
+					seenMatched[cand] = struct{}{}
+					matchedKeys = append(matchedKeys, cand)
+				}
 				if _, dup := seen[p]; !dup {
 					seen[p] = struct{}{}
 					affected = append(affected, ls)
@@ -720,17 +769,24 @@ func (h *ScriptHost) ReloadScript(relPath string, data []byte) (bool, error) {
 		return false, nil
 	}
 
-	if data != nil {
-		cp := make([]byte, len(data))
-		copy(cp, data)
-		h.overlay[matchedKey] = cp
-	} else {
-		delete(h.overlay, matchedKey)
+	// Stage overlay updates in a copy so a failed reload never leaves broken bytes in h.overlay.
+	staged := maps.Clone(h.overlay)
+	if staged == nil {
+		staged = make(map[string][]byte, len(matchedKeys))
+	}
+	for _, k := range matchedKeys {
+		if data != nil {
+			cp := make([]byte, len(data))
+			copy(cp, data)
+			staged[k] = cp
+		} else {
+			delete(staged, k)
+		}
 	}
 
 	var errs []error
 	for _, ls := range affected {
-		err := h.reloadLoadedScript(ls)
+		err := h.reloadLoadedScript(ls, staged)
 		if err != nil {
 			h.lastErrors[ls.path] = err
 			ls.lastErr = err
@@ -743,20 +799,40 @@ func (h *ScriptHost) ReloadScript(relPath string, data []byte) (bool, error) {
 			h.opts.OnReload(ls.path, err)
 		}
 	}
+	if len(errs) == 0 {
+		for _, k := range matchedKeys {
+			if data != nil {
+				cp := make([]byte, len(data))
+				copy(cp, data)
+				h.overlay[k] = cp
+			} else {
+				delete(h.overlay, k)
+			}
+		}
+	}
 	return true, errors.Join(errs...)
 }
 
-func (h *ScriptHost) reloadLoadedScript(ls *loadedScript) error {
+func (h *ScriptHost) reloadLoadedScript(ls *loadedScript, overlay map[string][]byte) error {
 	// 1. Compile and start the candidate in an isolated child scope (never touches ls.active yet).
-	candidate, err := h.compileAndStartScript(ls.path)
+	candidate, err := h.compileAndStartScript(ls.path, overlay)
 	if err != nil {
 		return err
 	}
 
 	// 2. Collect live bindings for this script and validate their props against the candidate's prop schema.
+	h.stepping++
+	defer func() {
+		h.stepping--
+		if h.stepping == 0 {
+			h.compactBindingOrder()
+		}
+	}()
+	order := slices.Clone(h.bindingOrder)
+
 	var liveBindings []*scriptBinding
 	resolvedByBinding := make(map[*scriptBinding]map[string]any)
-	for _, k := range h.bindingOrder {
+	for _, k := range order {
 		b := h.bindings[k]
 		if b == nil || b.unbound || b.scriptPath != ls.path {
 			continue
@@ -775,21 +851,33 @@ func (h *ScriptHost) reloadLoadedScript(ls *loadedScript) error {
 	}
 
 	// 3. Snapshot per-entity state from the currently running script via onSaveState(ctx).
+	// If the currently running v1 script's onSaveState throws or returns non-JSON-serializable data,
+	// report the diagnostic via OnError and fall back to nil handoff state so the fixed candidate can still load.
 	snapshots := make(map[*scriptBinding]any, len(liveBindings))
 	if ls.active != nil && !ls.faulted && ls.active.hooks.onSaveState {
 		for _, b := range liveBindings {
 			if !b.enabled || !b.spawned {
 				continue
 			}
-			rawState, saveErr := h.callScript(ls.active, "__saveState", []any{b.entityKey})
+			rawState, saveErr := h.callScript(ls.active, phaseSave, b.entityKey, "__saveState", []any{b.entityKey})
 			if saveErr != nil {
-				candidate.close()
-				return scriptLoadError(ls.path, "onSaveState", saveErr)
+				h.reportRuntimeError(ls, b.entity, scriptLoadError(ls.path, "onSaveState", saveErr))
+				snapshots[b] = nil
+				continue
 			}
-			cleanState, snapErr := sanitizeStateSnapshot(ls.path, rawState)
+			var (
+				cleanState any
+				snapErr    error
+			)
+			if rawJSON, ok := rawState.(string); ok {
+				cleanState, snapErr = sanitizeStateJSON(ls.path, rawJSON)
+			} else {
+				cleanState, snapErr = sanitizeStateSnapshot(ls.path, rawState)
+			}
 			if snapErr != nil {
-				candidate.close()
-				return snapErr
+				h.reportRuntimeError(ls, b.entity, scriptLoadError(ls.path, "onSaveState", snapErr))
+				snapshots[b] = nil
+				continue
 			}
 			snapshots[b] = cleanState
 		}
@@ -802,7 +890,7 @@ func (h *ScriptHost) reloadLoadedScript(ls *loadedScript) error {
 		}
 		resolved := resolvedByBinding[b]
 		prevState := snapshots[b]
-		if _, restoreErr := h.callScript(candidate, "__restoreState", []any{b.entityKey, b.objectID, b.layer, cloneScriptValueMap(resolved), prevState}); restoreErr != nil {
+		if _, restoreErr := h.callScript(candidate, phaseRestore, b.entityKey, "__restoreState", []any{b.entityKey, b.objectID, b.layer, cloneScriptValueMap(resolved), prevState}); restoreErr != nil {
 			candidate.close()
 			return scriptLoadError(ls.path, "onRestoreState", restoreErr)
 		}
@@ -906,7 +994,7 @@ func (h *ScriptHost) ensureScriptLoaded(cleanPath string) (*loadedScript, error)
 	if ls, ok := h.scripts[cleanPath]; ok && ls.active != nil {
 		return ls, nil
 	}
-	inst, err := h.compileAndStartScript(cleanPath)
+	inst, err := h.compileAndStartScript(cleanPath, h.overlay)
 	if err != nil {
 		h.lastErrors[cleanPath] = err
 		return nil, err
@@ -923,7 +1011,7 @@ func (h *ScriptHost) ensureScriptLoaded(cleanPath string) (*loadedScript, error)
 	return ls, nil
 }
 
-func (h *ScriptHost) compileAndStartScript(cleanPath string) (inst *compiledScriptInstance, outErr error) {
+func (h *ScriptHost) compileAndStartScript(cleanPath string, overlay map[string][]byte) (inst *compiledScriptInstance, outErr error) {
 	if h.cx == nil {
 		return nil, &loaderr.Error{
 			File:    cleanPath,
@@ -931,7 +1019,7 @@ func (h *ScriptHost) compileAndStartScript(cleanPath string) (inst *compiledScri
 			Fix:     "pass the application's *core.Scope to modding.NewScriptHost",
 		}
 	}
-	if h.fsys == nil && len(h.overlay) == 0 {
+	if h.fsys == nil && len(overlay) == 0 {
 		return nil, &loaderr.Error{
 			File:    cleanPath,
 			Problem: "ScriptHost has no script filesystem configured",
@@ -942,7 +1030,7 @@ func (h *ScriptHost) compileAndStartScript(cleanPath string) (inst *compiledScri
 	harness := buildScriptHarnessSource(cleanPath)
 	recFS := &recordingScriptFS{
 		base:    h.fsys,
-		overlay: h.overlay,
+		overlay: overlay,
 		harness: harness,
 		deps:    map[string]struct{}{cleanPath: {}},
 	}
@@ -1016,7 +1104,7 @@ func (h *ScriptHost) compileAndStartScript(cleanPath string) (inst *compiledScri
 		deps:       recFS.deps,
 	}
 
-	descRaw, err := h.callScript(inst, "__describe", nil)
+	descRaw, err := h.callScript(inst, phaseLoad, "", "__describe", nil)
 	if err != nil {
 		inst.close()
 		return nil, scriptLoadError(cleanPath, "describe", err)
@@ -1032,10 +1120,18 @@ func (h *ScriptHost) compileAndStartScript(cleanPath string) (inst *compiledScri
 	return inst, nil
 }
 
-func (h *ScriptHost) callScript(inst *compiledScriptInstance, fnName string, args []any) (any, error) {
+func (h *ScriptHost) callScript(inst *compiledScriptInstance, phase scriptPhase, entityKey, fnName string, args []any) (any, error) {
 	if inst == nil || inst.plugin == nil || inst.scope == nil || inst.session == nil || inst.session.closed {
 		return nil, ErrScriptHostClosed
 	}
+	prevPhase := inst.session.phase
+	prevEntity := inst.session.currentEntityKey
+	inst.session.phase = phase
+	inst.session.currentEntityKey = entityKey
+	defer func() {
+		inst.session.phase = prevPhase
+		inst.session.currentEntityKey = prevEntity
+	}()
 	var (
 		res    any
 		resErr error
@@ -1215,6 +1311,53 @@ function __readPropSchema() {
   return raw === undefined ? null : raw;
 }
 
+function __validateJSONValue(val, seen, depth, label) {
+  if (depth > 32) {
+    throw new Error(label + " exceeds maximum nesting depth (32)");
+  }
+  if (val === null || val === undefined) return;
+  const t = typeof val;
+  if (t === "boolean" || t === "string") return;
+  if (t === "number") {
+    if (!Number.isFinite(val)) {
+      throw new Error(label + " contains non-finite number (" + String(val) + ")");
+    }
+    return;
+  }
+  if (t === "symbol" || t === "bigint" || t === "function") {
+    throw new Error(label + " contains non-JSON-serializable " + t);
+  }
+  if (t !== "object") {
+    throw new Error(label + " contains unsupported value type " + t);
+  }
+  if (seen.has(val)) {
+    throw new Error(label + " contains circular reference");
+  }
+  seen.add(val);
+  try {
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i++) {
+        if (val[i] === undefined) {
+          throw new Error(label + " array contains undefined");
+        }
+        __validateJSONValue(val[i], seen, depth + 1, label);
+      }
+    } else {
+      if (Object.getOwnPropertySymbols(val).length > 0) {
+        throw new Error(label + " object contains non-JSON-serializable symbol property");
+      }
+      const keys = Object.keys(val);
+      for (let i = 0; i < keys.length; i++) {
+        const v = val[keys[i]];
+        if (v === undefined) continue;
+        __validateJSONValue(v, seen, depth + 1, label);
+      }
+    }
+  } finally {
+    seen.delete(val);
+  }
+}
+
 const __instances = new Map();
 
 function __makeCtx(entityKey, objectId, layer, props) {
@@ -1232,7 +1375,12 @@ function __makeCtx(entityKey, objectId, layer, props) {
     getComponent(name) { return __host.getComponent(entityKey, name); },
     setComponent(name, value) { return __host.setComponent(entityKey, name, value); },
     hasComponent(name) { return __host.hasComponent(entityKey, name); },
-    emit(name, payload) { return __host.emit(entityKey, name, payload); },
+    emit(name, payload) {
+      if (payload !== undefined && payload !== null) {
+        __validateJSONValue(payload, new Set(), 0, "emit payload");
+      }
+      return __host.emit(entityKey, name, payload === undefined ? null : payload);
+    },
     log(...args) { return __host.log(entityKey, ...args); },
     destroy() { return __host.destroy(entityKey); },
   };
@@ -1281,7 +1429,9 @@ export function __saveState(entityKey) {
   const fn = __hook("onSaveState");
   if (!fn) return null;
   const out = fn(ctx);
-  return out === undefined ? null : out;
+  if (out === undefined || out === null) return null;
+  __validateJSONValue(out, new Set(), 0, "onSaveState");
+  return JSON.stringify(out);
 }
 
 export function __restoreState(entityKey, objectId, layer, props, prev) {
@@ -1593,6 +1743,9 @@ func parsePropSpec(scriptPath, name string, raw any) (ScriptPropSpec, error) {
 		}
 	}
 	if rawDef, has := obj["default"]; has && rawDef != nil {
+		if err := validateRawPropValue(scriptPath, name+".default", rawDef, 0); err != nil {
+			return ScriptPropSpec{}, err
+		}
 		normDef, err := coercePropValue(scriptPath, name, spec, rawDef)
 		if err != nil {
 			return ScriptPropSpec{}, err
@@ -1679,17 +1832,18 @@ func coercePropValue(scriptPath, name string, spec ScriptPropSpec, v any) (any, 
 		}
 		return b, nil
 	case "int":
-		f, ok := asFiniteFloat64(v)
-		if !ok || math.Trunc(f) != f {
+		iv, ok := asExactInt64(v)
+		if !ok {
 			return nil, propTypeError(scriptPath, name, "int", v)
 		}
+		f := float64(iv)
 		if spec.Min != nil && f < *spec.Min {
-			return nil, propRangeError(scriptPath, name, fmt.Sprintf("%v is below min %v", f, *spec.Min))
+			return nil, propRangeError(scriptPath, name, fmt.Sprintf("%d is below min %v", iv, *spec.Min))
 		}
 		if spec.Max != nil && f > *spec.Max {
-			return nil, propRangeError(scriptPath, name, fmt.Sprintf("%v exceeds max %v", f, *spec.Max))
+			return nil, propRangeError(scriptPath, name, fmt.Sprintf("%d exceeds max %v", iv, *spec.Max))
 		}
-		return int64(f), nil
+		return iv, nil
 	case "number":
 		f, ok := asFiniteFloat64(v)
 		if !ok {
@@ -1755,10 +1909,22 @@ func normalizeArrayProp(v any) ([]any, bool) {
 			out[i] = elem
 		}
 		return out, true
+	case []int64:
+		out := make([]any, len(xs))
+		for i, elem := range xs {
+			out[i] = elem
+		}
+		return out, true
 	case []float64:
 		out := make([]any, len(xs))
 		for i, elem := range xs {
 			out[i] = elem
+		}
+		return out, true
+	case []float32:
+		out := make([]any, len(xs))
+		for i, elem := range xs {
+			out[i] = float64(elem)
 		}
 		return out, true
 	case []bool:
@@ -1835,6 +2001,13 @@ func validateRawPropValue(scriptPath, field string, v any, depth int) error {
 			}
 		}
 		return nil
+	case []float32:
+		for i, elem := range x {
+			if math.IsNaN(float64(elem)) || math.IsInf(float64(elem), 0) {
+				return propRangeError(scriptPath, fmt.Sprintf("%s[%d]", field, i), fmt.Sprintf("must be finite, got %v", elem))
+			}
+		}
+		return nil
 	case []any:
 		for i, elem := range x {
 			if err := validateRawPropValue(scriptPath, fmt.Sprintf("%s[%d]", field, i), elem, depth+1); err != nil {
@@ -1851,6 +2024,50 @@ func validateRawPropValue(scriptPath, field string, v any, depth int) error {
 		return nil
 	default:
 		return propTypeError(scriptPath, field, "bool, number, string, array, object, or null", v)
+	}
+}
+
+func asExactInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int8:
+		return int64(n), true
+	case int16:
+		return int64(n), true
+	case int32:
+		return int64(n), true
+	case int64:
+		return n, true
+	case uint:
+		if uint64(n) > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(n), true
+	case uint8:
+		return int64(n), true
+	case uint16:
+		return int64(n), true
+	case uint32:
+		return int64(n), true
+	case uint64:
+		if n > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(n), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n || n < -9223372036854775808 || n >= 9223372036854775808 {
+			return 0, false
+		}
+		return int64(n), true
+	case float32:
+		f := float64(n)
+		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < -9223372036854775808 || f >= 9223372036854775808 {
+			return 0, false
+		}
+		return int64(f), true
+	default:
+		return 0, false
 	}
 }
 
@@ -1890,6 +2107,26 @@ func asFiniteFloat64(v any) (float64, bool) {
 	return f, true
 }
 
+func sanitizeStateJSON(scriptPath, rawJSON string) (any, error) {
+	if len(rawJSON) > maxScriptStateSize {
+		return nil, &loaderr.Error{
+			File:    scriptPath,
+			Problem: fmt.Sprintf("onSaveState snapshot exceeds maximum size (%d bytes)", maxScriptStateSize),
+			Fix:     "keep hot-reload state snapshots compact",
+		}
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(rawJSON), &decoded); err != nil {
+		return nil, &loaderr.Error{
+			File:    scriptPath,
+			Problem: fmt.Sprintf("onSaveState snapshot decode failed: %v", err),
+			Fix:     "return JSON-serializable state from onSaveState",
+			Err:     err,
+		}
+	}
+	return decoded, nil
+}
+
 func sanitizeStateSnapshot(scriptPath string, raw any) (any, error) {
 	if raw == nil {
 		return nil, nil
@@ -1903,21 +2140,26 @@ func sanitizeStateSnapshot(scriptPath string, raw any) (any, error) {
 			Err:     err,
 		}
 	}
-	if len(data) > maxScriptStateSize {
-		return nil, &loaderr.Error{
-			File:    scriptPath,
-			Problem: fmt.Sprintf("onSaveState snapshot exceeds maximum size (%d bytes)", maxScriptStateSize),
-			Fix:     "keep hot-reload state snapshots compact",
-		}
+	return sanitizeStateJSON(scriptPath, string(data))
+}
+
+func sanitizeEventPayload(scriptPath, eventName string, payload any) (any, error) {
+	if payload == nil {
+		return nil, nil
+	}
+	if err := validateRawPropValue(scriptPath, "event."+eventName, payload, 0); err != nil {
+		return nil, fmt.Errorf("game/script: emit %q payload must be JSON-serializable: %w", eventName, err)
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("game/script: emit %q payload is not JSON-serializable: %w", eventName, err)
+	}
+	if len(data) > maxScriptEventPayloadSize {
+		return nil, fmt.Errorf("game/script: emit %q payload exceeds maximum size (%d bytes)", eventName, maxScriptEventPayloadSize)
 	}
 	var decoded any
 	if err := json.Unmarshal(data, &decoded); err != nil {
-		return nil, &loaderr.Error{
-			File:    scriptPath,
-			Problem: fmt.Sprintf("onSaveState snapshot decode failed: %v", err),
-			Fix:     "return JSON-serializable state from onSaveState",
-			Err:     err,
-		}
+		return nil, fmt.Errorf("game/script: emit %q payload decode failed: %w", eventName, err)
 	}
 	return decoded, nil
 }
@@ -1947,7 +2189,11 @@ func cloneScriptValue(v any) any {
 		return slices.Clone(x)
 	case []int:
 		return slices.Clone(x)
+	case []int64:
+		return slices.Clone(x)
 	case []float64:
+		return slices.Clone(x)
+	case []float32:
 		return slices.Clone(x)
 	case []bool:
 		return slices.Clone(x)
@@ -2039,8 +2285,8 @@ func extractScriptLocation(defaultFile, msg string) (file string, line, col int)
 
 // "game/script" host module callbacks.
 
-func formatScriptEntity(e entities.Entity) string {
-	return fmt.Sprintf("entity:%d:%d", e.Index(), e.Generation())
+func formatScriptEntity(worldID uint64, e entities.Entity) string {
+	return fmt.Sprintf("w%d:entity:%d:%d", worldID, e.Index(), e.Generation())
 }
 
 func currentScriptSession(cx *core.Scope) (*scriptSession, error) {
@@ -2057,20 +2303,32 @@ func currentScriptSession(cx *core.Scope) (*scriptSession, error) {
 	return sess, nil
 }
 
-func lookupScriptBinding(cx *core.Scope, entityKey string) (*scriptSession, *scriptBinding, error) {
+func lookupScriptBinding(cx *core.Scope, entityKey string, allowMutate bool) (*scriptSession, *scriptBinding, error) {
 	sess, err := currentScriptSession(cx)
 	if err != nil {
 		return nil, nil, err
+	}
+	if sess.phase == phaseLoad {
+		return nil, nil, errors.New("game/script: entity API cannot be called during module load")
+	}
+	if entityKey == "" || entityKey != sess.currentEntityKey {
+		return nil, nil, errors.New("game/script: script may only access its own bound entity")
 	}
 	b := sess.host.byEntityKey[entityKey]
 	if b == nil || b.unbound || b.world == nil {
 		return nil, nil, ErrScriptNotBound
 	}
+	if b.scriptPath != sess.scriptPath {
+		return nil, nil, errors.New("game/script: script may only access entities bound to itself")
+	}
+	if allowMutate && sess.phase != phaseLive {
+		return nil, nil, fmt.Errorf("game/script: world mutation is not allowed during %s", sess.phase)
+	}
 	return sess, b, nil
 }
 
 func jsScriptAlive(cx *core.Scope, entityKey string) (bool, error) {
-	_, b, err := lookupScriptBinding(cx, entityKey)
+	_, b, err := lookupScriptBinding(cx, entityKey, false)
 	if err != nil {
 		if errors.Is(err, ErrScriptNotBound) {
 			return false, nil
@@ -2084,7 +2342,7 @@ func jsScriptAlive(cx *core.Scope, entityKey string) (bool, error) {
 }
 
 func jsScriptGetTransform(cx *core.Scope, entityKey string) (map[string]any, error) {
-	_, b, err := lookupScriptBinding(cx, entityKey)
+	_, b, err := lookupScriptBinding(cx, entityKey, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2106,7 +2364,7 @@ func jsScriptGetTransform(cx *core.Scope, entityKey string) (map[string]any, err
 }
 
 func jsScriptSetTransform(cx *core.Scope, entityKey string, patch map[string]any) error {
-	_, b, err := lookupScriptBinding(cx, entityKey)
+	_, b, err := lookupScriptBinding(cx, entityKey, true)
 	if err != nil {
 		return err
 	}
@@ -2165,7 +2423,7 @@ func jsScriptSetTransform(cx *core.Scope, entityKey string, patch map[string]any
 }
 
 func jsScriptGetPosition(cx *core.Scope, entityKey string) (map[string]any, error) {
-	_, b, err := lookupScriptBinding(cx, entityKey)
+	_, b, err := lookupScriptBinding(cx, entityKey, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2180,7 +2438,7 @@ func jsScriptGetPosition(cx *core.Scope, entityKey string) (map[string]any, erro
 }
 
 func jsScriptSetPosition(cx *core.Scope, entityKey string, x, y float64) error {
-	_, b, err := lookupScriptBinding(cx, entityKey)
+	_, b, err := lookupScriptBinding(cx, entityKey, true)
 	if err != nil {
 		return err
 	}
@@ -2195,7 +2453,7 @@ func jsScriptSetPosition(cx *core.Scope, entityKey string, x, y float64) error {
 }
 
 func jsScriptHasComponent(cx *core.Scope, entityKey, name string) (bool, error) {
-	_, b, err := lookupScriptBinding(cx, entityKey)
+	_, b, err := lookupScriptBinding(cx, entityKey, false)
 	if err != nil {
 		return false, err
 	}
@@ -2206,7 +2464,7 @@ func jsScriptHasComponent(cx *core.Scope, entityKey, name string) (bool, error) 
 }
 
 func jsScriptGetComponent(cx *core.Scope, entityKey, name string) (any, error) {
-	_, b, err := lookupScriptBinding(cx, entityKey)
+	_, b, err := lookupScriptBinding(cx, entityKey, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2225,7 +2483,7 @@ func jsScriptGetComponent(cx *core.Scope, entityKey, name string) (any, error) {
 }
 
 func jsScriptSetComponent(cx *core.Scope, entityKey, name string, value any) error {
-	_, b, err := lookupScriptBinding(cx, entityKey)
+	_, b, err := lookupScriptBinding(cx, entityKey, true)
 	if err != nil {
 		return err
 	}
@@ -2240,24 +2498,28 @@ func jsScriptSetComponent(cx *core.Scope, entityKey, name string, value any) err
 }
 
 func jsScriptEmit(cx *core.Scope, entityKey, name string, payload any) error {
-	sess, b, err := lookupScriptBinding(cx, entityKey)
+	sess, b, err := lookupScriptBinding(cx, entityKey, true)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(name) == "" {
 		return errors.New("game/script: emit requires a non-empty event name")
 	}
+	cleanPayload, err := sanitizeEventPayload(b.scriptPath, name, payload)
+	if err != nil {
+		return err
+	}
 	return sess.host.dispatchScriptEvent(ScriptEvent{
 		Entity:     b.entity,
 		ObjectID:   b.objectID,
 		ScriptPath: b.scriptPath,
 		Name:       name,
-		Payload:    payload,
+		Payload:    cleanPayload,
 	}, nil)
 }
 
 func jsScriptLog(cx *core.Scope, entityKey string, args ...any) error {
-	sess, b, err := lookupScriptBinding(cx, entityKey)
+	sess, b, err := lookupScriptBinding(cx, entityKey, false)
 	if err != nil {
 		return err
 	}
@@ -2290,7 +2552,7 @@ func jsScriptLog(cx *core.Scope, entityKey string, args ...any) error {
 }
 
 func jsScriptDestroy(cx *core.Scope, entityKey string) error {
-	sess, b, err := lookupScriptBinding(cx, entityKey)
+	sess, b, err := lookupScriptBinding(cx, entityKey, true)
 	if err != nil {
 		return err
 	}

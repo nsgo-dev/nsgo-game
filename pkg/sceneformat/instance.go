@@ -967,12 +967,17 @@ func (s *BuiltScene) teardownSubtree(bo *BuiltObject, layer *BuiltLayer, keepChi
 	}
 
 	delete(s.entityByObj, id)
+	entScripts := bo.scripts
+	bo.scripts = nil
 	bo.entity = entities.Zero
 	if !keepChildrenSlice {
 		bo.world = nil
 		bo.signals = nil
 	}
 
+	if entScripts != nil && entWorld != nil && ent != entities.Zero {
+		entScripts.UnbindEntityScript(entWorld, ent)
+	}
 	if entWorld != nil && ent != entities.Zero && entWorld.Alive(ent) {
 		entWorld.Destroy(ent)
 	}
@@ -1943,11 +1948,17 @@ func spawnSubtreeEntities(
 	spawned := make(map[string]entities.Entity)
 	layerByID := make(map[string]string)
 	var created []entities.Entity
-	var boundScripts []entities.Entity
+	type boundScript struct {
+		bo *BuiltObject
+		e  entities.Entity
+	}
+	var boundScripts []boundScript
 	rollback := func() {
 		if scripts != nil {
 			for i := len(boundScripts) - 1; i >= 0; i-- {
-				scripts.UnbindEntityScript(w, boundScripts[i])
+				bs := boundScripts[i]
+				scripts.UnbindEntityScript(w, bs.e)
+				bs.bo.scripts = nil
 			}
 		}
 		for i := len(created) - 1; i >= 0; i-- {
@@ -1981,7 +1992,8 @@ func spawnSubtreeEntities(
 					bindErr = fmt.Errorf("sceneformat: layer %q object %q script %q: %w", bl.Name, o.ID, spec.Path, err)
 					return false
 				}
-				boundScripts = append(boundScripts, e)
+				bo.scripts = scripts
+				boundScripts = append(boundScripts, boundScript{bo: bo, e: e})
 			}
 			for _, child := range bo.Children {
 				if !walkScripts(child) {
@@ -2064,6 +2076,7 @@ type InstancePool struct {
 	world    *entities.World
 	signals  *Signals
 	compReg  *ComponentRegistry
+	scripts  ScriptBinder
 
 	// Pre-compiled template nodes in depth-first order (index 0 is the root container).
 	nodes   []poolNodeTemplate
@@ -2108,6 +2121,8 @@ type poolNodeTemplate struct {
 	trigMask      physics.LayerMask
 	// Pre-resolved ECS component spawns.
 	spawns []resolvedSpawn
+	// Pre-resolved gameplay script descriptor, if configured on the template object.
+	script *ScriptDoc
 	// Pre-resolved Signals event names map (read-only after init).
 	evNames map[string]memberRef
 	// Pre-resolved built-in timer config.
@@ -2231,6 +2246,7 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 		world:    world,
 		signals:  opts.Signals,
 		compReg:  compReg,
+		scripts:  opts.Scripts,
 		origIDs:  origIDs,
 	}
 
@@ -2332,6 +2348,15 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 						objFields: objectFieldNames(ct),
 					})
 				}
+			}
+		}
+		if opts.Scripts != nil {
+			spec, hasScript, err := ExtractScript(od)
+			if err != nil {
+				return objectErr(bl.Name, od.ID, err)
+			}
+			if hasScript {
+				node.script = spec
 			}
 		}
 		if opts.Signals != nil && opts.Signals.reg != nil {
@@ -3049,6 +3074,22 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 					s.freeNow(rootBO.ID)
 					return nil, fmt.Errorf("sceneformat: layer %q object %q component %q: %w", bl.Name, o.ID, task.name, err)
 				}
+			}
+		}
+		if p.scripts != nil {
+			for i := 0; i < nNodes; i++ {
+				sc := p.nodes[i].script
+				if sc == nil {
+					continue
+				}
+				bo := slot.bos[i]
+				e := slot.entityVals[i]
+				if err := p.scripts.BindEntityScript(p.world, e, bo.ID, bl.Name, sc.Path, sc.EffectiveEnabled(), sc.Props); err != nil {
+					p.active++
+					s.freeNow(rootBO.ID)
+					return nil, fmt.Errorf("sceneformat: layer %q object %q script %q: %w", bl.Name, bo.ID, sc.Path, err)
+				}
+				bo.scripts = p.scripts
 			}
 		}
 	}
