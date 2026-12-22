@@ -197,14 +197,18 @@ func (g *SDFGrid3D) UnmarshalBinary(data []byte) error {
 	return nil
 }
 
-// LoadFieldFiles3D reads the binary file of every vector field and SDF grid in cfg that names one in File, sub-emitters included, from fsys and fills its Vectors or Distances. fsys is the project root: File is a slash-separated path from it. Fields without File are left alone, and cfg's attractor, collider and sub-emitter slices are copied before they change, so other copies of cfg keep their fields.
+// LoadFieldFiles3D reads the binary file of every vector field and SDF grid in cfg that names one in File, sub-emitters included, from fsys and fills its Vectors or Distances. fsys is the project root: File is a slash-separated path from it. Fields without File are left alone, and cfg's attractor, collider and sub-emitter slices are copied before they change, so other copies of cfg keep their fields. On error cfg is left unchanged.
 // [LoadConfig3DFS] and [LoadConfig3DFile] call it; a caller that decodes YAML or JSON bytes itself calls it before simulating, as an unloaded field exerts no force and stops no particle.
 func LoadFieldFiles3D(fsys fs.FS, cfg *Emitter3DConfig) error {
 	if fsys == nil {
 		return loaderr.Errorf("", "pass a non-nil fs.FS rooted at the project", "particles: nil fs.FS")
 	}
-	_, err := loadFieldFiles3D(fsys, cfg, "")
-	return err
+	loaded := *cfg
+	if _, err := loadFieldFiles3D(fsys, &loaded, ""); err != nil {
+		return err
+	}
+	*cfg = loaded
+	return nil
 }
 
 // hasFieldFiles3D reports whether any vector field or SDF grid in cfg or its sub-emitters names a binary file.

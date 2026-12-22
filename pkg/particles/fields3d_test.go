@@ -518,6 +518,14 @@ func TestFieldFileErrors(t *testing.T) {
 	if err := particles.LoadFieldFiles3D(fstest.MapFS{}, &cfg); err == nil || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing field file: err = %v", err)
 	}
+	// The vector field loads before the missing SDF file fails; the failed call must not leave it loaded.
+	noSDF := fstest.MapFS{"fields/wind.vf.bin": files["fields/wind.vf.bin"]}
+	if err := particles.LoadFieldFiles3D(noSDF, &cfg); err == nil || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing SDF file: err = %v", err)
+	}
+	if cfg.Attractors[0].VectorField.Vectors != nil {
+		t.Fatal("LoadFieldFiles3D changed cfg although it failed")
+	}
 
 	refused := map[string][2]string{
 		"file and vectors": {"      file: fields/wind.vf.bin\n", "      file: fields/wind.vf.bin\n      vectors:\n        - x: 1\n"},
