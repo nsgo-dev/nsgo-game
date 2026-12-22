@@ -212,4 +212,28 @@ layers:
 	if model != 1 || budget != 1 {
 		t.Fatalf("problems = %v, want one against the model and one over-budget cell", report.Problems)
 	}
+
+	// A modelNode the model lacks is reported once, by the model check, and the budgets are still checked with the object at its pivot.
+	report, err = assetcheck.Check(fstest.MapFS{
+		"scenes/world.scene.yaml": {Data: []byte(strings.Replace(scene, "model: models/castle.obj\n", "model: models/castle.obj\n        modelNode: Gate\n", 1))},
+		"models/castle.obj":       {Data: []byte("o Castle\nv -48 0 -48\nv 48 0 -48\nv 48 20 48\nv -48 20 48\nf 1 2 3\nf 1 3 4\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var node int
+	budget = 0
+	for _, p := range report.Problems {
+		switch {
+		case strings.Contains(p.Message, `modelNode "Gate"`):
+			node++
+		case strings.Contains(p.Message, "maxObjectsPerCell"):
+			budget++
+		default:
+			t.Errorf("unexpected problem %s:%d: %s", p.File, p.Line, p.Message)
+		}
+	}
+	if node != 1 || budget != 1 {
+		t.Fatalf("problems = %v, want one against the modelNode and one over-budget cell", report.Problems)
+	}
 }
