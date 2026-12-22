@@ -270,11 +270,30 @@ func evalStampPreset(preset TerrainStampPreset, u, v float32) float32 {
 	}
 }
 
+const maxTerrainStampDim = 4096
+
+func validTerrainStampGrid(b TerrainBrush) bool {
+	return b.StampWidth >= 2 && b.StampHeight >= 2 &&
+		b.StampWidth <= maxTerrainStampDim && b.StampHeight <= maxTerrainStampDim &&
+		len(b.StampGrid) >= b.StampWidth*b.StampHeight
+}
+
+func stampSyncRadius(b TerrainBrush) float32 {
+	r := b.effectiveRadius() * b.effectiveStampScale()
+	if !finite32(r) || r <= 0 {
+		return 0
+	}
+	rot := b.effectiveStampRotation()
+	c := float32(math.Abs(math.Cos(float64(rot))))
+	s := float32(math.Abs(math.Sin(float64(rot))))
+	return r * (c + s)
+}
+
 func sampleTerrainStamp(b TerrainBrush, u, v float32) float32 {
 	if u < 0 || u > 1 || v < 0 || v > 1 {
 		return 0
 	}
-	if len(b.StampGrid) > 0 && b.StampWidth >= 2 && b.StampHeight >= 2 && len(b.StampGrid) >= b.StampWidth*b.StampHeight {
+	if validTerrainStampGrid(b) {
 		fx := u * float32(b.StampWidth-1)
 		fy := v * float32(b.StampHeight-1)
 		x0 := clampInt(int(math.Floor(float64(fx))), 0, b.StampWidth-1)
@@ -362,7 +381,7 @@ func (e *Editor) ApplyTerrainRamp(startX, startZ, endX, endZ float32) bool {
 }
 
 func sampleTerrainNormHeight(hm *world3d.Heightmap, wx, wz float32) float32 {
-	if hm == nil || hm.Cols < 2 || hm.Rows < 2 {
+	if hm == nil || hm.Cols < 2 || hm.Rows < 2 || hm.CellSize <= 0 {
 		return 0
 	}
 	var y float32
@@ -383,7 +402,7 @@ func (e *Editor) applyTerrainRamp(x0, z0, h0, x1, z1 float32) {
 	t := e.terrain
 	s := t.stroke
 	hm := t.hm
-	if hm == nil || s == nil {
+	if hm == nil || s == nil || hm.CellSize <= 0 || hm.Cols < 2 || hm.Rows < 2 || len(hm.Heights) < hm.Cols*hm.Rows {
 		return
 	}
 	// Restore pre-stroke heights so interactive dragging previews a single clean ramp without smearing.
@@ -444,8 +463,17 @@ func (e *Editor) applyTerrainRamp(x0, z0, h0, x1, z1 float32) {
 			hm.Heights[idx] = clamp01f32(old + (targetH-old)*alpha)
 		}
 	}
+	syncMinX, syncMinZ, syncMaxX, syncMaxZ := minX, minZ, maxX, maxZ
+	if s.rampPrevValid {
+		syncMinX = min(syncMinX, s.rampPrevMinX)
+		syncMinZ = min(syncMinZ, s.rampPrevMinZ)
+		syncMaxX = max(syncMaxX, s.rampPrevMaxX)
+		syncMaxZ = max(syncMaxZ, s.rampPrevMaxZ)
+	}
+	s.rampPrevValid = true
+	s.rampPrevMinX, s.rampPrevMinZ, s.rampPrevMaxX, s.rampPrevMaxZ = minX, minZ, maxX, maxZ
 	e.terrainDiagRev++
-	e.syncEditedTerrainToScene3D(minX, minZ, maxX, maxZ, false, true, false, false)
+	e.syncEditedTerrainToScene3D(syncMinX, syncMinZ, syncMaxX, syncMaxZ, false, true, false, false)
 }
 
 func (e *Editor) applyTerrainTerrace(wx, wz float32) {
@@ -467,7 +495,8 @@ func (e *Editor) applyTerrainTerrace(wx, wz float32) {
 		return
 	}
 
-	cMin, cMax, rMin, rMax := heightGridRange(hm, wx, wz, radius)
+	scanRadius := stampSyncRadius(s.brush)
+	cMin, cMax, rMin, rMax := heightGridRange(hm, wx, wz, scanRadius)
 	for r := rMin; r <= rMax; r++ {
 		sz := hm.Origin.Z + float32(r)*hm.CellSize
 		dz := sz - wz
@@ -530,7 +559,8 @@ func (e *Editor) applyTerrainNoise(wx, wz float32) {
 	mode := s.brush.NoiseMode
 	const noiseAmp float32 = 0.06
 
-	cMin, cMax, rMin, rMax := heightGridRange(hm, wx, wz, radius)
+	scanRadius := stampSyncRadius(s.brush)
+	cMin, cMax, rMin, rMax := heightGridRange(hm, wx, wz, scanRadius)
 	for r := rMin; r <= rMax; r++ {
 		sz := hm.Origin.Z + float32(r)*hm.CellSize
 		dz := sz - wz
@@ -622,7 +652,8 @@ func (e *Editor) applyTerrainErosion(wx, wz float32) {
 	iters := s.brush.effectiveErosionIterations()
 	talusDeg := s.brush.effectiveTalusAngle()
 
-	cMin, cMax, rMin, rMax := heightGridRange(hm, wx, wz, radius)
+	scanRadius := stampSyncRadius(s.brush)
+	cMin, cMax, rMin, rMax := heightGridRange(hm, wx, wz, scanRadius)
 	if cMin > cMax || rMin > rMax || hm.HeightScale <= 0 {
 		return
 	}
@@ -665,8 +696,12 @@ func (e *Editor) applyTerrainErosion(wx, wz float32) {
 		{-1, -1, talusDiag}, {1, -1, talusDiag}, {-1, 1, talusDiag}, {1, 1, talusDiag},
 	}
 
-	transferRate := clamp01f32(strength * 0.45)
-	hydraulicRate := clamp01f32(strength * 0.12)
+	// Bound combined thermal + hydraulic outflow per cell to <= 1/9 of the largest
+	// neighbor height drop (8-neighbor Jacobi stability limit: 8*k <= 1-k => k <= 1/9),
+	// preventing overshoot, ringing, and clamp-induced mass loss in 1-cell pits/valleys.
+	const maxJacobiRate float32 = 1.0 / 9.0
+	thermalCoeff := clamp01f32(strength) * 0.08
+	hydraulicCoeff := clamp01f32(strength) * 0.03
 
 	for range iters {
 		clear(delta)
@@ -681,7 +716,8 @@ func (e *Editor) applyTerrainErosion(wx, wz float32) {
 				}
 				hCur := buf[bi]
 
-				// 1. Thermal erosion: move material from slopes exceeding talus angle to lower neighbors.
+				// 1. Collect downhill and talus-exceeding neighbors.
+				var maxDiff float32
 				var maxExcess float32
 				var totalExcess float32
 				var excesses [8]float32
@@ -697,6 +733,9 @@ func (e *Editor) applyTerrainErosion(wx, wz float32) {
 					if diff > 0 {
 						lowerSum += diff
 						validCount++
+						if diff > maxDiff {
+							maxDiff = diff
+						}
 					}
 					if diff > nb.talus {
 						ex := diff - nb.talus
@@ -707,8 +746,27 @@ func (e *Editor) applyTerrainErosion(wx, wz float32) {
 						}
 					}
 				}
+				if validCount == 0 || maxDiff <= 1e-7 {
+					continue
+				}
+
+				var moved float32
 				if totalExcess > 1e-7 {
-					moved := maxExcess * 0.5 * transferRate * w
+					moved = maxExcess * thermalCoeff * w
+				}
+				var sediment float32
+				if lowerSum > 1e-7 {
+					avgDrop := lowerSum / float32(validCount)
+					sediment = avgDrop * hydraulicCoeff * w
+				}
+				maxOut := maxDiff * maxJacobiRate * w
+				if totalOut := moved + sediment; totalOut > maxOut && totalOut > 0 {
+					scale := maxOut / totalOut
+					moved *= scale
+					sediment *= scale
+				}
+
+				if moved > 0 && totalExcess > 1e-7 {
 					delta[bi] -= moved
 					for ni, nb := range neighbors {
 						if excesses[ni] <= 0 {
@@ -716,15 +774,10 @@ func (e *Editor) applyTerrainErosion(wx, wz float32) {
 						}
 						nc, nr := c+nb.dc, r+nb.dr
 						nbIdx := (nr-r0)*bw + (nc - c0)
-						share := moved * (excesses[ni] / totalExcess)
-						delta[nbIdx] += share
+						delta[nbIdx] += moved * (excesses[ni] / totalExcess)
 					}
 				}
-
-				// 2. Local hydraulic rainfall sediment transport: erode mild downhill gradients and deposit into lower neighbors.
-				if validCount > 0 && lowerSum > 1e-7 {
-					avgDrop := lowerSum / float32(validCount)
-					sediment := avgDrop * hydraulicRate * w * 0.5
+				if sediment > 0 && lowerSum > 1e-7 {
 					delta[bi] -= sediment
 					for _, nb := range neighbors {
 						nc, nr := c+nb.dc, r+nb.dr
@@ -783,7 +836,8 @@ func (e *Editor) applyTerrainStamp(wx, wz float32) {
 		}
 	}
 
-	cMin, cMax, rMin, rMax := heightGridRange(hm, wx, wz, radius)
+	scanRadius := stampSyncRadius(s.brush)
+	cMin, cMax, rMin, rMax := heightGridRange(hm, wx, wz, scanRadius)
 	for r := rMin; r <= rMax; r++ {
 		sz := hm.Origin.Z + float32(r)*hm.CellSize
 		dz := sz - wz

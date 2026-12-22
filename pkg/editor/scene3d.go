@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"image"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -402,6 +403,19 @@ func (e *Editor) build3D(s *scene3DState) {
 					s1Img = s1
 				}
 				t.SetSplatMaps(s0Img, s1Img)
+			}
+			if e.terrain != nil && e.terrain.doc != nil {
+				for _, bf := range t.Foliage {
+					if bf == nil {
+						continue
+					}
+					for i := range e.terrain.doc.Foliage {
+						if e.terrain.doc.Foliage[i].Name == bf.Name {
+							bf.Doc.Instances = slices.Clone(e.terrain.doc.Foliage[i].Instances)
+							break
+						}
+					}
+				}
 			}
 			_ = t.RebuildFoliage()
 		}

@@ -133,12 +133,13 @@ type viewport3DRenderer struct {
 	failErr error
 }
 
-// viewport3DFrame is what decides a frame's pixels: the editor's revision, the surface's size, the build's generation, and the pane's camera.
+// viewport3DFrame is what decides a frame's pixels: the editor's revision, the surface's size, the build's generation, the pane's camera, and the diagnostic lightmap texel target.
 type viewport3DFrame struct {
-	rev  uint64
-	w, h int
-	gen  uint64
-	cam  OrbitCamera3D
+	rev         uint64
+	w, h        int
+	gen         uint64
+	cam         OrbitCamera3D
+	texelTarget float32
 }
 
 // newViewport3DRenderer creates the sky on dev; the scene's geometry uploads on the first render.
@@ -174,7 +175,11 @@ func newViewport3DPaneRenderer(ed *Editor, dev *gpu.Device, pane int) (*viewport
 func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, error) {
 	ed := r.ed
 	s := ed.scene3D()
-	frame := viewport3DFrame{rev: ed.revision, w: w, h: h, gen: s.gen, cam: ed.Viewport3DPaneCamera(r.pane)}
+	texelTarget := ed.LightmapTexelTarget3D
+	if !finite32(texelTarget) || texelTarget <= 0 {
+		texelTarget = DefaultLightmapTexelTarget3D
+	}
+	frame := viewport3DFrame{rev: ed.revision, w: w, h: h, gen: s.gen, cam: ed.Viewport3DPaneCamera(r.pane), texelTarget: texelTarget}
 	if r.failErr != nil && frame == r.failed {
 		return false, r.failErr
 	}

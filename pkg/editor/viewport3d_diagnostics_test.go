@@ -109,12 +109,11 @@ func TestViewport3DDiagnosticShadingModesAndZeroLeaks(t *testing.T) {
 		t.Errorf("Overdraw rendered only %d colored geometry pixels, want >= 500", hotPixels)
 	}
 
-	// Verify LightmapTexelDensity reacts to Editor.LightmapTexelTarget3D.
-	ed.LightmapTexelTarget3D = 256.0
-	ed.notify()
+	// Verify LightmapTexelDensity reacts to SetLightmapTexelTarget3D.
+	ed.SetLightmapTexelTarget3D(256.0)
 	texelDensityHighTarget := renderMode(Shading3DLightmapTexelDensity)
 	if d := imagesDifferCount(texelDensity, texelDensityHighTarget); d < 200 {
-		t.Errorf("changing LightmapTexelTarget3D changed only %d pixels, want >= 200", d)
+		t.Errorf("SetLightmapTexelTarget3D changed only %d pixels, want >= 200", d)
 	}
 
 	// Verify CSMCascades renders multiple distinct cascade bands across depth in the courtyard.
@@ -207,5 +206,191 @@ func TestViewport3DOverdrawStackedGeometryHotterThanSingleLayer(t *testing.T) {
 	}
 	if cStack.R <= cStack.B {
 		t.Errorf("4-layer stack pixel %v at (%d,%d), want warm orange/red (R > B)", cStack, sx2, sy2)
+	}
+}
+
+func TestViewport3DDiagnosticShadingSRGBNoDoubleGamma(t *testing.T) {
+	ed := openCourtyard(t)
+	if _, err := ed.Scene3D(); err != nil {
+		t.Fatalf("Scene3D: %v", err)
+	}
+	s := ed.scene3D()
+	const w, h = 96, 72
+	cam := ed.effectiveCamera3DForPane(0, float32(w), float32(h))
+
+	sr := gpu.NewSoftwareRenderer(w, h, viewport3DDepthFormat)
+	defer sr.Close()
+	dev := sr.Device()
+
+	unormDiag, err := newViewport3DDiagRendererWithFormat(dev, gpu.FormatRGBA8Unorm)
+	if err != nil {
+		t.Fatalf("newViewport3DDiagRendererWithFormat unorm: %v", err)
+	}
+	defer func() { _ = unormDiag.close() }()
+
+	srgbDiag, err := newViewport3DDiagRendererWithFormat(dev, gpu.FormatRGBA8UnormSRGB)
+	if err != nil {
+		t.Fatalf("newViewport3DDiagRendererWithFormat srgb: %v", err)
+	}
+	defer func() { _ = srgbDiag.close() }()
+
+	srgbRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "test.diag.srgb.rt",
+		Width:       w,
+		Height:      h,
+		ColorFormat: gpu.FormatRGBA8UnormSRGB,
+		DepthFormat: viewport3DDepthFormat,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget srgb: %v", err)
+	}
+	defer func() { _ = srgbRT.Close() }()
+
+	modes := []Shading3D{
+		Shading3DOverdraw,
+		Shading3DUVChecker,
+		Shading3DLightmapTexelDensity,
+		Shading3DCSMCascades,
+	}
+	for _, mode := range modes {
+		enc := dev.BeginEncoder()
+		if err := unormDiag.renderToTarget(ed, enc, s.built, s.gen, cam, w, h, mode, nil, nil); err != nil {
+			t.Fatalf("unorm render(%v): %v", mode, err)
+		}
+		if err := srgbDiag.renderToTarget(ed, enc, s.built, s.gen, cam, w, h, mode, srgbRT.Color, srgbRT.Depth); err != nil {
+			t.Fatalf("srgb render(%v): %v", mode, err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer(%v): %v", mode, err)
+		}
+
+		unormImg := sr.Image()
+		var srgbPx []byte
+		dev.ReadTexture(srgbRT.Color, gpu.TextureRegion{Width: w, Height: h}, func(rgba []byte, rerr error) {
+			if rerr != nil {
+				t.Fatalf("ReadTexture(%v): %v", mode, rerr)
+			}
+			srgbPx = append([]byte(nil), rgba...)
+		})
+		sr.WaitIdle()
+
+		// Compare foreground geometry pixels (excluding background clear which depends on ClearColor space).
+		bgUnorm := unormImg.RGBAAt(2, 2)
+		compared := 0
+		mismatches := 0
+		for y := range h {
+			for x := range w {
+				u := unormImg.RGBAAt(x, y)
+				if mode != Shading3DOverdraw && u == bgUnorm {
+					continue
+				}
+				off := (y*w + x) * 4
+				dr := int(u.R) - int(srgbPx[off])
+				dg := int(u.G) - int(srgbPx[off+1])
+				db := int(u.B) - int(srgbPx[off+2])
+				if dr < 0 {
+					dr = -dr
+				}
+				if dg < 0 {
+					dg = -dg
+				}
+				if db < 0 {
+					db = -db
+				}
+				compared++
+				if dr > 3 || dg > 3 || db > 3 {
+					mismatches++
+				}
+			}
+		}
+		if compared < 200 {
+			t.Errorf("%v compared only %d pixels, want >= 200", mode, compared)
+		}
+		if mismatches > 0 {
+			t.Errorf("%v sRGB target differed from unorm target on %d/%d pixels (> 3/255; possible double-gamma)", mode, mismatches, compared)
+		}
+	}
+
+	// Verify drawable GPU cache is NOT rebuilt when only terrainDiagRev increments.
+	if len(unormDiag.drawableMeshes) == 0 {
+		t.Fatal("expected cached drawableMeshes")
+	}
+	firstDrawableVB := unormDiag.drawableMeshes[0].vb
+	ed.terrainDiagRev++
+	enc := dev.BeginEncoder()
+	if err := unormDiag.renderToTarget(ed, enc, s.built, s.gen, cam, w, h, Shading3DUVChecker, nil, nil); err != nil {
+		t.Fatalf("render after terrainDiagRev++: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if unormDiag.drawableMeshes[0].vb != firstDrawableVB {
+		t.Fatal("terrainDiagRev++ rebuilt static drawableMeshes instead of keeping drawable cache")
+	}
+}
+
+func TestViewport3DDiagnosticMirroredMeshAndSetLightmapTexelTarget3D(t *testing.T) {
+	// Single-sided box mirrored along X (ScaleX = -2 => det < 0).
+	neg2 := float32(-2)
+	pos2 := float32(2)
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Mirrored Diagnostic",
+		Layers: []sceneformat.LayerDoc{{
+			Name:  "world",
+			Space: sceneformat.SpaceWorld,
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "mirrored_box", Mesh: "box", X: 0, Y: 0, PosZ: 0, ScaleX: &neg2, ScaleY: &pos2, ScaleZ: &pos2},
+			},
+		}},
+	}
+	ed, err := New(doc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed.SetViewMode(ViewMode3D)
+	ed.Camera3D = OrbitCamera3D{
+		Target:   [3]float32{0, 0, 0},
+		Yaw:      0,
+		Pitch:    0,
+		Distance: 6,
+		FOV:      float32(math.Pi / 3),
+		Near:     0.1,
+		Far:      100,
+	}
+
+	v := newSoftwareViewport(t, ed)
+	cx, cy := projectPixel(ed, math3d.Vec3{X: 0, Y: 0, Z: 0})
+
+	// 1. Overdraw on mirrored single-sided box must draw the front face (cool blue, 1 layer — NOT culled to dark bg, and NOT 2-layer double-counted).
+	ed.SetShading3D(Shading3DOverdraw)
+	_, imgOverdraw := v.frame()
+	cOver := imgOverdraw.RGBAAt(cx, cy)
+	if cOver.B < 150 || cOver.B <= cOver.R {
+		t.Errorf("mirrored box Overdraw pixel %v at (%d,%d), want 1-layer cool blue (not back-face culled)", cOver, cx, cy)
+	}
+
+	// 2. UVChecker on mirrored single-sided box must draw visibly (distinct from background corner).
+	ed.SetShading3D(Shading3DUVChecker)
+	_, imgUV := v.frame()
+	if imgUV.RGBAAt(cx, cy) == imgUV.RGBAAt(2, 2) {
+		t.Errorf("mirrored box UVChecker center pixel matched background %v (back-face culled)", imgUV.RGBAAt(cx, cy))
+	}
+
+	// 3. Direct LightmapTexelTarget3D field write (without notify) still invalidates viewport3DFrame and re-renders.
+	ed.SetShading3D(Shading3DLightmapTexelDensity)
+	ed.SetLightmapTexelTarget3D(16)
+	drew1, imgTex1 := v.frame()
+	if !drew1 {
+		t.Fatal("initial LightmapTexelDensity frame did not draw")
+	}
+	ed.LightmapTexelTarget3D = 512 // mutate field directly without calling notify()
+	drew2, imgTex2 := v.frame()
+	if !drew2 {
+		t.Fatal("mutating LightmapTexelTarget3D did not invalidate viewport3DFrame")
+	}
+	if imagesDifferCount(imgTex1, imgTex2) < 50 {
+		t.Errorf("expected LightmapTexelTarget3D change to alter rendered pixels")
 	}
 }

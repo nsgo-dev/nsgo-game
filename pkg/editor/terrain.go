@@ -310,6 +310,11 @@ type terrainStroke struct {
 	rampStartX    float32
 	rampStartZ    float32
 	rampStartH    float32
+	rampPrevValid bool
+	rampPrevMinX  float32
+	rampPrevMinZ  float32
+	rampPrevMaxX  float32
+	rampPrevMaxZ  float32
 	flattenTarget float32 // normalized [0, 1] height target for Flatten/SetHeight
 	layerCount    int
 	foliageName   string
@@ -565,7 +570,7 @@ func (e *Editor) SetTerrainBrush(b TerrainBrush) {
 	if !finite32(b.StampScale) || b.StampScale <= 0 {
 		b.StampScale = 1
 	}
-	if len(b.StampGrid) > 0 && b.StampWidth >= 2 && b.StampHeight >= 2 && len(b.StampGrid) >= b.StampWidth*b.StampHeight {
+	if validTerrainStampGrid(b) {
 		cp := make([]float32, b.StampWidth*b.StampHeight)
 		for i := range cp {
 			cp[i] = clamp01f32(b.StampGrid[i])
@@ -730,6 +735,7 @@ func (e *Editor) NewTerrain(opts NewTerrainOptions) error {
 	}
 
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.terrain = state
 	e.clampTerrainBrushIndices()
 	e.SetViewMode(ViewMode3D)
@@ -763,6 +769,7 @@ func (e *Editor) OpenTerrain(doc *world3d.TerrainDoc, hm *world3d.Heightmap, fol
 		return err
 	}
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.terrain = state
 	e.clampTerrainBrushIndices()
 	e.SetViewMode(ViewMode3D)
@@ -809,6 +816,7 @@ func (e *Editor) OpenTerrainFile(yamlPath string) error {
 	}
 	state.relPath = relPath
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.terrain = state
 	e.clampTerrainBrushIndices()
 	e.SetViewMode(ViewMode3D)
@@ -839,6 +847,7 @@ func (e *Editor) CloseTerrain() {
 		return
 	}
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.terrain = nil
 	e.terrainBrush.Mode = TerrainBrushNone
 	e.Status = "Closed terrain"
@@ -904,6 +913,7 @@ func (e *Editor) autoOpenSceneTerrain() bool {
 			state.objectID = target.ID
 			state.relPath = target.Terrain
 			e.endTerrainStrokeForChange()
+			e.endScatter3DStrokeForChange()
 			e.terrain = state
 			e.clampTerrainBrushIndices()
 			return true
@@ -1160,6 +1170,7 @@ func (e *Editor) SaveTerrainTo(yamlPath string) error {
 		return ErrNoTerrainPath
 	}
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 
 	t := e.terrain
 	rootDir := filepath.Dir(yamlPath)
@@ -1538,10 +1549,21 @@ func (e *Editor) BeginTerrainStroke(worldX, worldZ float32) bool {
 	case TerrainBrushHole:
 		stroke.holeBefore = make(map[int]bool)
 	case TerrainBrushRamp:
+		stroke.heightBefore = make(map[int]float32)
+		if t.rampStartOK {
+			// Preserve an existing two-point ramp start anchor so jitter on the second click
+			// previews and drags the ramp endpoint from the original anchor instead of resetting it.
+			stroke.rampStartX = t.rampStartX
+			stroke.rampStartZ = t.rampStartZ
+			stroke.rampStartH = sampleTerrainNormHeight(t.hm, t.rampStartX, t.rampStartZ)
+			t.stroke = stroke
+			e.applyTerrainRamp(stroke.rampStartX, stroke.rampStartZ, stroke.rampStartH, worldX, worldZ)
+			e.notify()
+			return true
+		}
 		stroke.rampStartX = worldX
 		stroke.rampStartZ = worldZ
 		stroke.rampStartH = sampleTerrainNormHeight(t.hm, worldX, worldZ)
-		stroke.heightBefore = make(map[int]float32)
 		t.rampStartOK = true
 		t.rampStartX = worldX
 		t.rampStartZ = worldZ
@@ -2024,8 +2046,11 @@ func (e *Editor) applyTerrainDab(wx, wz float32) {
 	}
 
 	syncRadius := radius
-	if s.mode == TerrainBrushStamp {
-		syncRadius = radius * s.brush.effectiveStampScale()
+	switch s.mode {
+	case TerrainBrushStamp:
+		syncRadius = stampSyncRadius(s.brush)
+	case TerrainBrushErosion:
+		syncRadius = radius + hm.CellSize
 	}
 	switch s.mode {
 	case TerrainBrushPaintLayer:

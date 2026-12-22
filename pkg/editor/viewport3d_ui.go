@@ -1856,7 +1856,7 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 		core.Show{
 			When: func() bool {
 				_ = rev.Get()
-				return !ed.Playing() && ed.LeftRailMode() != LeftRailAssets && ed.Tool == ToolPlace && ed.GridMapTool() == GridMapToolNone
+				return !ed.Playing() && ed.LeftRailMode() != LeftRailAssets && ed.Tool == ToolPlace && ed.GridMapTool() == GridMapToolNone && ed.ScatterBrush3D().Mode == ScatterBrushOff
 			},
 			Then: func(cx *core.Scope) core.Node {
 				pp := ed.Palette(cx)

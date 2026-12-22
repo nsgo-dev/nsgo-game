@@ -1662,6 +1662,23 @@ func (e *Editor) SetShading3D(mode Shading3D) {
 	e.notify()
 }
 
+// SetLightmapTexelTarget3D sets the target lightmap texels-per-meter used by
+// Shading3DLightmapTexelDensity and notifies viewport observers. Values <= 0 or
+// non-finite reset to the default (DefaultLightmapTexelTarget3D).
+func (e *Editor) SetLightmapTexelTarget3D(v float32) {
+	if e == nil {
+		return
+	}
+	if !finite32(v) || v <= 0 {
+		v = 0
+	}
+	if e.LightmapTexelTarget3D == v {
+		return
+	}
+	e.LightmapTexelTarget3D = v
+	e.notify()
+}
+
 // SetGizmoSpace3D switches the 3D transform gizmo between Global (world) and Local (object) axes.
 // It cancels any active 3D gizmo drag so no drag mixes spaces, is not undoable, and ignores unknown values.
 func (e *Editor) SetGizmoSpace3D(space GizmoSpace3D) {

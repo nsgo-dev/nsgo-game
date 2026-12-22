@@ -91,6 +91,8 @@ func (e *Editor) SaveAll() error {
 	if e.HasPendingAgentTurn() {
 		return errors.New("editor: keep or revert the pending agent turn before saving")
 	}
+	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.ExitHistoryPreview()
 	if err := e.checkSaveAllConflicts(); err != nil {
 		return err
@@ -430,6 +432,8 @@ func (e *Editor) SaveSceneAs(rel string) (string, error) {
 	e.cancelBackgroundPreview()
 	e.endTileStrokeForChange()
 	e.endGridMapStrokeForChange()
+	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.ExitHistoryPreview()
 	rel = withSceneExt(rel)
 	abs, err := e.sceneTarget(rel)

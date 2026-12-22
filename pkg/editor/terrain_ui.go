@@ -157,6 +157,32 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 		}
 	}
 
+	uint64Field := func(testID, label string, get func() uint64, set func(uint64)) core.Node {
+		return core.View{
+			Style: core.Style{Width: core.Pt(86), Gap: 2},
+			Children: []core.Node{
+				core.Text{
+					Content: label,
+					Style:   core.Style{FontSize: 10, Color: colors.Muted()},
+				},
+				ui.Input{
+					TestID:   testID,
+					Label:    label,
+					Disabled: disabled,
+					Value: func() string {
+						_ = rev.Get()
+						return strconv.FormatUint(get(), 10)
+					},
+					OnChange: func(text string) {
+						if v, err := strconv.ParseUint(strings.TrimSpace(text), 10, 64); err == nil {
+							set(v)
+						}
+					},
+				},
+			},
+		}
+	}
+
 	layerSig := core.NewMemo(cx, func() string {
 		_ = rev.Get()
 		doc := ed.TerrainDoc()
@@ -374,14 +400,12 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 							}
 						},
 					),
-					intField("terrain-brush-noise-seed", ed.T("terrain.noiseSeed"),
-						func() int { return int(ed.TerrainBrush().NoiseSeed) },
-						func(v int) {
-							if v >= 0 {
-								b := ed.TerrainBrush()
-								b.NoiseSeed = uint64(v)
-								ed.SetTerrainBrush(b)
-							}
+					uint64Field("terrain-brush-noise-seed", ed.T("terrain.noiseSeed"),
+						func() uint64 { return ed.TerrainBrush().NoiseSeed },
+						func(v uint64) {
+							b := ed.TerrainBrush()
+							b.NoiseSeed = v
+							ed.SetTerrainBrush(b)
 						},
 					),
 				},
