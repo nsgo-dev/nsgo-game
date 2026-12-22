@@ -849,8 +849,8 @@ func TestSnapshotV8RoundTripAndValidation(t *testing.T) {
 	box.ApplyTorque(physics3d.Vec3{Z: 1.5})
 
 	snap := w.Save()
-	if snap.Version != 8 {
-		t.Fatalf("SnapshotVersion = %d, want 8", snap.Version)
+	if snap.Version != physics3d.SnapshotVersion {
+		t.Fatalf("SnapshotVersion = %d, want %d", snap.Version, physics3d.SnapshotVersion)
 	}
 	snapCS := w.Checksum()
 	raw, err := json.Marshal(snap)

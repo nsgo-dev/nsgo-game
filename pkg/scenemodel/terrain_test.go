@@ -1000,3 +1000,129 @@ func TestTerrainSetHoleAndInvalidateWorldRectSyncsVisualAndPhysics(t *testing.T)
 		t.Fatalf("Collider.HeightAt(3,3) after InvalidateWorldRect = (%v, %v), want (12.0, true)", py, ok)
 	}
 }
+
+func TestTerrainRendererAllHoleChunkCleansUpAndHidesGeometry(t *testing.T) {
+	const w, h = 96, 64
+
+	hm := world3d.NewHeightmap(9, 9, 1, 4)
+	hm.Origin = math3d.Vec3{X: -4, Y: 0, Z: -4}
+	for i := range hm.Heights {
+		hm.Heights[i] = 0.25 // world Y = 1.0
+	}
+	hmPNG, err := world3d.EncodeHeightmapPNG(hm)
+	if err != nil {
+		t.Fatalf("EncodeHeightmapPNG: %v", err)
+	}
+	splat := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			splat.SetNRGBA(x, y, color.NRGBA{R: 255, G: 0, B: 0, A: 0})
+		}
+	}
+	terrainYAML := `version: 1
+name: AllHoleTest
+cellSize: 1
+heightScale: 4
+origin: [-4, 0, -4]
+chunkSize: 8
+heightmap: worlds/allhole_height.png
+splatMaps:
+  - worlds/allhole_splat0.png
+layers:
+  - name: grass
+    color: [0.15, 0.80, 0.18]
+`
+	fsys := fstest.MapFS{
+		"worlds/allhole.terrain.yaml": {Data: []byte(terrainYAML)},
+		"worlds/allhole_height.png":   {Data: hmPNG},
+		"worlds/allhole_splat0.png":   {Data: encodePNG(t, splat)},
+	}
+	doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: ground\n        terrain: worlds/allhole.terrain.yaml\n"))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	world := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, world.Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	tr := built.Terrains["ground"]
+
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 7, Z: 7}, math3d.DegToRad(45), float32(w)/float32(h), 0.1, 50)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 1, Z: 0}, math3d.Vec3Up())
+	rig := render3d.LightRig{
+		Ambient:     render3d.AmbientLight{Color: math3d.Vec3{X: 0.4, Y: 0.4, Z: 0.4}, Intensity: 1},
+		Directional: []render3d.DirectionalLight{{Direction: math3d.Vec3{X: -0.3, Y: -0.9, Z: -0.3}.Norm(), Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 2.0}},
+	}
+	clearCol := core.RGB(0x5588bb)
+
+	renderFrame := func() *image.RGBA {
+		r.SetViewport(w, h)
+		if _, err := r.Prepare(cam, rig); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clearCol}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		img := image.NewRGBA(sr.Image().Bounds())
+		copy(img.Pix, sr.Image().Pix)
+		return img
+	}
+
+	countGreenPixels := func(img *image.RGBA) int {
+		n := 0
+		for y := range h {
+			for x := range w {
+				c := img.RGBAAt(x, y)
+				if int(c.G) > int(c.B)+20 && int(c.G) > int(c.R)+20 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	before := renderFrame()
+	if greenBefore := countGreenPixels(before); greenBefore < 100 {
+		t.Fatalf("expected solid green terrain pixels before carving, got %d", greenBefore)
+	}
+
+	// Carve every cell in the single 8x8 chunk into holes -> chunk mesh becomes empty
+	// and Renderer must close & remove the stale GPU chunk buffer instead of drawing it.
+	for row := range 8 {
+		for col := range 8 {
+			tr.Heightmap.SetHole(col, row, true)
+		}
+	}
+	tr.InvalidateAll()
+	afterAllHoles := renderFrame()
+	if greenAfter := countGreenPixels(afterAllHoles); greenAfter != 0 {
+		t.Fatalf("expected 0 green terrain pixels after carving entire chunk into holes, got %d", greenAfter)
+	}
+
+	// Restore solid cells -> chunk mesh re-uploads and draws cleanly again.
+	tr.Heightmap.ClearHoles()
+	tr.InvalidateAll()
+	restored := renderFrame()
+	if greenRestored := countGreenPixels(restored); greenRestored < 100 {
+		t.Fatalf("expected green terrain pixels to reappear after ClearHoles, got %d", greenRestored)
+	}
+}

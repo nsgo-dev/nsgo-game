@@ -1097,6 +1097,11 @@ func buildHeightfield3D(o *ObjectDoc, compName string, resolved map[string]any, 
 		Z: base.Origin.Z*xzScale + world.Pos.Z + off.Z,
 	}
 	hf := physics3d.NewHeightfieldCollider(base.Cols, base.Rows, cellSize, origin, heights)
+	hf.Diagonal = base.Diagonal
+	if len(base.Holes) > 0 {
+		hf.Holes = make([]byte, len(base.Holes))
+		copy(hf.Holes, base.Holes)
+	}
 	hf.Tag = o.ID
 	return hf, nil
 }

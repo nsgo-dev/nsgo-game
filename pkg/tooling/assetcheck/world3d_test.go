@@ -320,3 +320,80 @@ layers:
 		})
 	}
 }
+
+func TestWorld3DTerrainHoleMapValidation(t *testing.T) {
+	// 1. Clean (cols-1)x(rows-1) and cols x rows holeMaps pass cleanly.
+	for _, tc := range []struct {
+		name string
+		w, h int
+	}{
+		{"cell resolution 7x7", 7, 7},
+		{"heightmap resolution 8x8", 8, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := world3DProject(t)
+			fsys["terrain/alpine.terrain.yaml"].Data = []byte(strings.Replace(
+				sampleTerrainYAML,
+				"heightmap: terrain/height.png\n",
+				"heightmap: terrain/height.png\nholeMap: terrain/holes.png\n",
+				1,
+			))
+			fsys["terrain/holes.png"] = &fstest.MapFile{Data: pngBytes(t, tc.w, tc.h)}
+			r := mustCheck(t, fsys)
+			if !r.OK() {
+				t.Fatalf("unexpected problems for valid %s holeMap:\n%s", tc.name, problems(r))
+			}
+		})
+	}
+
+	// 2. Missing, corrupt, and mismatched-dimension holeMaps report file and line.
+	badCases := []struct {
+		name   string
+		change func(fsys fstest.MapFS)
+		substr string
+	}{
+		{
+			name:   "missing holeMap",
+			change: func(fsys fstest.MapFS) {},
+			substr: "terrain holeMap",
+		},
+		{
+			name: "corrupt holeMap PNG",
+			change: func(fsys fstest.MapFS) {
+				fsys["terrain/holes.png"] = &fstest.MapFile{Data: []byte("not a png")}
+			},
+			substr: "does not decode",
+		},
+		{
+			name: "mismatched holeMap dimensions",
+			change: func(fsys fstest.MapFS) {
+				fsys["terrain/holes.png"] = &fstest.MapFile{Data: pngBytes(t, 4, 4)}
+			},
+			substr: "expected 7x7 or 8x8",
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := world3DProject(t)
+			fsys["terrain/alpine.terrain.yaml"].Data = []byte(strings.Replace(
+				sampleTerrainYAML,
+				"heightmap: terrain/height.png\n",
+				"heightmap: terrain/height.png\nholeMap: terrain/holes.png\n",
+				1,
+			))
+			tc.change(fsys)
+			r := mustCheck(t, fsys)
+			if len(r.Problems) != 1 {
+				t.Fatalf("got %d problems, want 1:\n%s", len(r.Problems), problems(r))
+			}
+			p := r.Problems[0]
+			wantLine := lineOf(t, string(fsys["terrain/alpine.terrain.yaml"].Data), "holeMap:")
+			if p.File != "terrain/alpine.terrain.yaml" || p.Line != wantLine {
+				t.Fatalf("problem location = %s:%d, want terrain/alpine.terrain.yaml:%d (%s)", p.File, p.Line, wantLine, p)
+			}
+			if !strings.Contains(p.Message, tc.substr) {
+				t.Fatalf("problem message %q does not contain %q", p.Message, tc.substr)
+			}
+		})
+	}
+}

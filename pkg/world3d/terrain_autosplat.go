@@ -184,7 +184,7 @@ func GenerateAutoSplatMap(hm *Heightmap, rules []AutoSplatRule) (*TerrainSplatMa
 	sampleClampedHeight := func(wx, wz float32) float32 {
 		cx := math3d.Clamp(wx, hm.Origin.X, hm.Origin.X+spanX)
 		cz := math3d.Clamp(wz, hm.Origin.Z, hm.Origin.Z+spanZ)
-		y, _ := hm.HeightAt(cx, cz)
+		y, _ := hm.rawHeightAt(cx, cz)
 		return y
 	}
 

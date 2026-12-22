@@ -36,9 +36,15 @@ func TestHeightfieldHolesRaycastShapeCastClosestPointAndOverlap(t *testing.T) {
 		t.Fatal("out-of-bounds IsHole returned true")
 	}
 
-	// HeightAt and NormalAt inside hole vs adjacent solid cell.
+	// HeightAt and NormalAt inside hole vs adjacent solid cell, plus NaN safety.
 	if _, ok := hf.HeightAt(8.0, 8.0); ok {
 		t.Fatal("HeightAt inside carved hole returned ok=true, want false")
+	}
+	if _, ok := hf.HeightAt(float32(math.NaN()), 4.0); ok {
+		t.Fatal("HeightAt(NaN, 4) returned ok=true, want false")
+	}
+	if _, ok := hf.HeightAt(4.0, float32(math.NaN())); ok {
+		t.Fatal("HeightAt(4, NaN) returned ok=true, want false")
 	}
 	if y, ok := hf.HeightAt(5.0, 8.0); !ok || !approx(y, 5.0, 1e-5) {
 		t.Fatalf("HeightAt on adjacent solid cell = (%v, %v), want (5.0, true)", y, ok)
@@ -273,7 +279,11 @@ func TestHeightfieldDiagonalModesAndSnapshotRoundTrip(t *testing.T) {
 		t.Fatal("Checksum failed to distinguish heightfield Diagonal/Holes")
 	}
 
-	raw, err := json.Marshal(w1.Save())
+	snap := w1.Save()
+	if snap.Version != physics3d.SnapshotVersion || physics3d.SnapshotVersion < 9 {
+		t.Fatalf("SnapshotVersion = %d (const %d), want >= 9", snap.Version, physics3d.SnapshotVersion)
+	}
+	raw, err := json.Marshal(snap)
 	if err != nil {
 		t.Fatalf("json.Marshal: %v", err)
 	}
@@ -291,6 +301,14 @@ func TestHeightfieldDiagonalModesAndSnapshotRoundTrip(t *testing.T) {
 	restoredHF := fresh.Heightfields()[0]
 	if restoredHF.Diagonal != physics3d.HeightfieldDiagonalMain || !restoredHF.IsHole(1, 1) || !restoredHF.IsHole(2, 0) || restoredHF.IsHole(0, 0) {
 		t.Fatalf("restored heightfield Diagonal/Holes mismatch: diag=%v holes=%v", restoredHF.Diagonal, restoredHF.HoleMask())
+	}
+
+	// Restore must reject invalid HeightfieldDiagonal enum values.
+	badSnap := decoded
+	badSnap.Heightfields = append([]physics3d.HeightfieldSnapshot(nil), decoded.Heightfields...)
+	badSnap.Heightfields[0].Diagonal = physics3d.HeightfieldDiagonal(99)
+	if err := physics3d.NewWorld().Restore(badSnap); err == nil {
+		t.Fatal("expected Restore to reject invalid HeightfieldSnapshot.Diagonal value 99")
 	}
 }
 
@@ -459,5 +477,68 @@ func TestHeightfieldUpdateRegionBoundsWakeAndCrater(t *testing.T) {
 	hf.UpdateRegion(0, 0, cols-1, rows-1)
 	if !boxFar.Sleeping {
 		t.Fatal("detached HeightfieldCollider.UpdateRegion should not wake bodies in removed World")
+	}
+}
+
+func TestHeightfieldUpdateRegionLowerPlateauToCraterWakesSleepingBody(t *testing.T) {
+	const (
+		cols     = 17
+		rows     = 17
+		cellSize = float32(2.0)
+	)
+	heights := make([]float32, cols*rows)
+	for i := range heights {
+		heights[i] = 10.0 // flat high plateau at Y = 10.0
+	}
+	hf := physics3d.NewHeightfieldCollider(cols, rows, cellSize, physics3d.Vec3{}, heights)
+	w := physics3d.NewWorld()
+	w.AddHeightfield(hf)
+
+	// Box resting on plateau center (8, 8) -> world X,Z = 16.0.
+	boxCrater := w.AddBody(physics3d.NewDynamicBody(
+		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.4, Y: 0.4, Z: 0.4}}),
+		physics3d.Vec3{X: 16.0, Y: 10.45, Z: 16.0},
+		1.0,
+	))
+	// Distant box resting at (14, 14) -> world X,Z = 28.0.
+	boxFar := w.AddBody(physics3d.NewDynamicBody(
+		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.4, Y: 0.4, Z: 0.4}}),
+		physics3d.Vec3{X: 28.0, Y: 10.45, Z: 28.0},
+		1.0,
+	))
+
+	dt := time.Second / 60
+	for range 120 {
+		w.Step(dt)
+	}
+	if !boxCrater.Sleeping || !boxFar.Sleeping {
+		t.Fatalf("expected both plateau boxes to sleep: crater=%v far=%v", boxCrater.Sleeping, boxFar.Sleeping)
+	}
+
+	// Lower plateau vertices [7..9]x[7..9] into a crater at Y = 2.0 in place.
+	// The wake box must span the union of old (10.0) and new (2.0) bounds so
+	// the sleeping body sitting at Y = 10.4 wakes and drops into the crater.
+	for r := 7; r <= 9; r++ {
+		for c := 7; c <= 9; c++ {
+			hf.Heights[r*cols+c] = 2.0
+		}
+	}
+	hf.UpdateRegion(7, 7, 9, 9)
+
+	if boxCrater.Sleeping {
+		t.Fatal("UpdateRegion did not wake sleeping body above lowered crater")
+	}
+	if !boxFar.Sleeping {
+		t.Fatal("UpdateRegion woke distant sleeping body outside crater")
+	}
+	if hf.Bounds.Min().Y > 2.05 {
+		t.Fatalf("Bounds.Min().Y = %v after carving crater to Y=2.0, want <= 2.0", hf.Bounds.Min().Y)
+	}
+
+	for range 120 {
+		w.Step(dt)
+	}
+	if boxCrater.Pos.Y > 3.0 {
+		t.Fatalf("woken body did not drop into lowered crater: Y=%v, want ~2.4", boxCrater.Pos.Y)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
@@ -257,5 +258,100 @@ layers:
 	}
 	if _, err := sceneformat.BuildPhysics(badBuilt, nil, res); err == nil || !strings.Contains(err.Error(), "terrain") {
 		t.Fatalf("expected error for heightfield without terrain path, got %v", err)
+	}
+}
+
+func TestHeightfieldColliderPreservesHolesAndDiagonal(t *testing.T) {
+	hm := world3d.NewHeightmap(9, 9, 2, 10)
+	for r := range hm.Rows {
+		for c := range hm.Cols {
+			// Steep alternating saddle heights on solid cells, flat 5.0 around the hole.
+			if (c+r)%2 == 0 {
+				hm.Heights[r*hm.Cols+c] = 0.2
+			} else {
+				hm.Heights[r*hm.Cols+c] = 0.8
+			}
+		}
+	}
+	// Carve a 2x2 hole in cells (3,3)-(4,4) -> world X,Z in [6, 10].
+	for r := 3; r <= 4; r++ {
+		for c := 3; c <= 4; c++ {
+			hm.SetHole(c, r, true)
+		}
+	}
+
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID:      "ground",
+					Terrain: "worlds/cave.terrain.yaml",
+					Components: map[string]any{
+						"collider3d": map[string]any{"version": 1, "shape": "heightfield"},
+					},
+				},
+				{
+					ID:   "ball_hole",
+					X:    8,
+					Y:    10,
+					PosZ: 8,
+					Components: map[string]any{
+						"body3d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0},
+						"collider3d": map[string]any{"version": 1, "shape": "sphere", "radius": 0.4},
+					},
+				},
+				{
+					ID:   "ball_solid",
+					X:    3,
+					Y:    10,
+					PosZ: 3,
+					Components: map[string]any{
+						"body3d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0},
+						"collider3d": map[string]any{"version": 1, "shape": "sphere", "radius": 0.4},
+					},
+				},
+			},
+		}},
+	}
+
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("sceneformat.Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, &testTerrainResolver{hm: hm})
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	hf := ps.Heightfields3D["ground"]
+	if hf == nil {
+		t.Fatal("missing built Heightfields3D[\"ground\"]")
+	}
+	if hf.Diagonal != physics3d.HeightfieldDiagonalAnti {
+		t.Fatalf("built heightfield Diagonal = %v, want HeightfieldDiagonalAnti", hf.Diagonal)
+	}
+	if !hf.IsHole(3, 3) || !hf.IsHole(4, 4) || hf.IsHole(1, 1) {
+		t.Fatalf("built heightfield did not preserve holes: (3,3)=%v (4,4)=%v (1,1)=%v", hf.IsHole(3, 3), hf.IsHole(4, 4), hf.IsHole(1, 1))
+	}
+
+	// Steep saddle parity check between visual Heightmap and built physics HeightfieldCollider.
+	vy, vok := hm.HeightAt(3.0, 3.0)
+	py, pok := hf.HeightAt(3.0, 3.0)
+	if !vok || !pok || math.Abs(float64(vy-py)) > 1e-4 {
+		t.Fatalf("saddle HeightAt(3,3) mismatch: visual=(%v,%v) physics=(%v,%v)", vy, vok, py, pok)
+	}
+	if _, ok := hf.HeightAt(8.0, 8.0); ok {
+		t.Fatal("built heightfield HeightAt inside carved hole returned ok=true")
+	}
+
+	for range 120 {
+		ps.Step(time.Second / 60)
+	}
+	if y := ps.Bodies3D["ball_hole"].Pos.Y; y > 0 {
+		t.Fatalf("ball over carved hole did not fall through: Y=%v", y)
+	}
+	if y := ps.Bodies3D["ball_solid"].Pos.Y; y < 2.0 {
+		t.Fatalf("ball over solid saddle fell through: Y=%v", y)
 	}
 }
