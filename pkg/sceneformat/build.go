@@ -107,6 +107,8 @@ type BuiltScene struct {
 	NavBake2D *navbake.Mesh
 	// NavMesh2D is the runtime 2D pathfind.NavMesh constructed from NavBake2D (including any authored 2D nav_link components), or nil when the scene defines no navregion2d components.
 	NavMesh2D *pathfind.NavMesh
+	// TiledNavMesh2D is the runtime tiled 2D navigation mesh constructed from NavBake2D when any navregion2d sets tileSize > 0 or any nav_obstacle2d component exists on a visible world-space layer, supporting incremental per-tile dynamic obstacle carving and marking.
+	TiledNavMesh2D *pathfind.TiledNavMesh
 	// Camera is the active camera transform for world-space layers; nil leaves world space untransformed.
 	Camera *CameraDoc
 	// Layers are the scene's layers in draw order (lowest Order first, ties in document order).
@@ -218,6 +220,9 @@ type BuiltScene struct {
 	lightByObj        map[string]*lights2d.Light
 	dirLightByObj     map[string]*lights2d.DirectionalLight
 	occluderOwner     []string
+	navTileSize2D     float32
+	navObstacles2D    map[string]navObstacle2DState
+	navBake2DCount    int
 	lights2DSpare     *lights2d.Scene
 	appliedLighting2D *Lighting2DDoc
 	litOffBase        uint64
@@ -549,6 +554,7 @@ type BuiltObject struct {
 	entity             entities.Entity
 	signals            *Signals
 	scripts            ScriptBinder
+	scene              *BuiltScene
 	poolSlot           *instancePoolSlot
 }
 
@@ -872,12 +878,18 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 	built.dirLightByObj = dirLightByObj
 	built.occluderOwner = occluderOwner
 
-	navBake, navMesh, err := BuildNavMesh2D(built)
+	navBake, navMesh, tiledNav, navTileSize, trackedObs, err := buildNav2D(built, true)
 	if err != nil {
 		return nil, err
 	}
 	built.NavBake2D = navBake
 	built.NavMesh2D = navMesh
+	built.TiledNavMesh2D = tiledNav
+	built.navTileSize2D = navTileSize
+	built.navObstacles2D = trackedObs
+	if navBake != nil {
+		built.navBake2DCount++
+	}
 
 	notifiers, err := extractScreenNotifiers(built)
 	if err != nil {
@@ -999,6 +1011,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		Doc:            od,
 		ID:             od.ID,
 		Layer:          bl.Name,
+		scene:          built,
 		Parent:         parent,
 		World:          od.LocalTransform(),
 		LightMask:      bl.LightMask,
@@ -1859,8 +1872,19 @@ func (bo *BuiltObject) syncMaterial() {
 	bo.syncEmitterAppearance()
 }
 
-// Sync recomputes the object's World, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform, sprite frame (when found in Atlas), origin, flip, alpha, modulate and visibility onto its sprite, emitter and skeleton, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw. It reports false, and leaves the sprite's transform as it was, for a sprite whose composed transform is sheared, which a sprite cannot draw.
+// Sync recomputes the object's World, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform, sprite frame (when found in Atlas), origin, flip, alpha, modulate and visibility onto its sprite, emitter and skeleton, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw. It reports false, and leaves the sprite's transform as it was, for a sprite whose composed transform is sheared, which a sprite cannot draw.
 func (bo *BuiltObject) Sync() bool {
+	if bo.scene != nil && bo.scene.TiledNavMesh2D != nil && bo.scene.hasTrackedOrAuthoredNavObstacle2D(bo) {
+		var ok bool
+		bo.scene.TiledNavMesh2D.Batch(func() {
+			ok = bo.syncNode()
+		})
+		return ok
+	}
+	return bo.syncNode()
+}
+
+func (bo *BuiltObject) syncNode() bool {
 	od := bo.Doc
 	bo.World = od.LocalTransform()
 	if bo.Parent != nil {
@@ -1904,8 +1928,11 @@ func (bo *BuiltObject) Sync() bool {
 	bo.syncNineSlice()
 	bo.syncGraphics()
 	bo.syncMesh2DMaterial()
+	if bo.scene != nil {
+		bo.scene.syncNavObstacle2DObject(bo)
+	}
 	for _, c := range bo.Children {
-		if !c.Sync() {
+		if !c.syncNode() {
 			ok = false
 		}
 	}

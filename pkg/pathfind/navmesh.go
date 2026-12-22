@@ -84,6 +84,9 @@ type NavOffMeshLink struct {
 	ID int
 	// Cost overrides the A* traversal cost when positive; <= 0 uses Euclidean distance.
 	Cost float32
+	// EnterCost adds an optional flat, non-negative entry penalty whenever a path traverses this link.
+	// Negative or non-finite values are rejected by AddOffMeshLink.
+	EnterCost float32
 	// Area assigns a NavArea to the link so NavFilter can exclude it or scale its traversal cost.
 	// Defaults to NavAreaDefault (0).
 	Area NavArea
@@ -587,6 +590,9 @@ func (m *NavMesh) AddOffMeshLink(link NavOffMeshLink) bool {
 	if !isFinite32(link.Radius) || link.Radius < 0 {
 		return false
 	}
+	if !isFinite32(link.EnterCost) || link.EnterCost < 0 {
+		return false
+	}
 	fromPoly, sVec, okFrom := m.resolveLinkEndpoint(link.Start, link.Radius)
 	toPoly, eVec, okTo := m.resolveLinkEndpoint(link.End, link.Radius)
 	if !okFrom || !okTo {
@@ -780,6 +786,16 @@ type navShortcut2D struct {
 	toGoal float64
 }
 
+func (m *NavMesh) offMeshEnterCost(p navPortal) float64 {
+	if p.offMeshIdx > 0 && int(p.offMeshIdx) <= len(m.offMeshLinks) {
+		ec := m.offMeshLinks[p.offMeshIdx-1].link.EnterCost
+		if ec > 0 && isFinite32(ec) {
+			return float64(ec)
+		}
+	}
+	return 0
+}
+
 func (m *NavMesh) offMeshPortalCost2D(p navPortal, filter NavFilter) (float64, bool) {
 	_, area, filterFlags, _ := m.offMeshMeta(p)
 	if !filter.Allows(area, filterFlags) {
@@ -789,7 +805,7 @@ func (m *NavMesh) offMeshPortalCost2D(p navPortal, filter NavFilter) (float64, b
 	if mult <= 0 || math.IsNaN(mult) || math.IsInf(mult, 0) {
 		return 0, false
 	}
-	c := p.cost * mult
+	c := p.cost*mult + m.offMeshEnterCost(p)
 	if math.IsNaN(c) || math.IsInf(c, 0) {
 		return 0, false
 	}
@@ -1045,11 +1061,16 @@ func NewNavMeshSearchWithFilter(m *NavMesh, start, goal core.Point, filter NavFi
 	}
 
 	for _, sp := range startPolys {
+		spArea := m.polys[sp].area
 		spCost := polyCost[sp]
 		for _, pid := range m.polys[sp].outPortals {
 			p := m.portals[pid]
 			if !allowed[p.toPoly] {
 				continue
+			}
+			var enterPenalty float64
+			if toArea := m.polys[p.toPoly].area; toArea != spArea {
+				enterPenalty = float64(filter.EnterCost(toArea))
 			}
 			var g float64
 			var exitPt vec2
@@ -1058,11 +1079,11 @@ func NewNavMeshSearchWithFilter(m *NavMesh, start, goal core.Point, filter NavFi
 				if !ok {
 					continue
 				}
-				g = float64(dist(s.sVec, p.left)*spCost) + linkCost
+				g = float64(dist(s.sVec, p.left)*spCost) + linkCost + enterPenalty
 				exitPt = p.endPos
 			} else {
 				exitPt = bestPortalPoint(s.sVec, s.gVec, p.left, p.right)
-				g = dist(s.sVec, exitPt) * spCost
+				g = dist(s.sVec, exitPt)*spCost + enterPenalty
 			}
 			if g < s.gScore[pid] {
 				s.gScore[pid] = g
@@ -1170,6 +1191,7 @@ func (s *NavMeshSearch) step(stepLimit int) (SearchStatus, int) {
 			}
 		}
 
+		toArea := m.polys[portal.toPoly].area
 		for _, npid := range m.polys[portal.toPoly].outPortals {
 			if s.closed[npid] {
 				continue
@@ -1178,6 +1200,10 @@ func (s *NavMeshSearch) step(stepLimit int) (SearchStatus, int) {
 			if (!np.offMesh && np.toPoly == portal.fromPoly) || !s.allowed[np.toPoly] {
 				continue
 			}
+			var enterPenalty float64
+			if nextArea := m.polys[np.toPoly].area; nextArea != toArea {
+				enterPenalty = float64(s.filter.EnterCost(nextArea))
+			}
 			var ng float64
 			var exitPt vec2
 			if np.offMesh {
@@ -1185,11 +1211,11 @@ func (s *NavMeshSearch) step(stepLimit int) (SearchStatus, int) {
 				if !ok {
 					continue
 				}
-				ng = curG + float64(dist(curPt, np.left)*toCost) + linkCost
+				ng = curG + float64(dist(curPt, np.left)*toCost) + linkCost + enterPenalty
 				exitPt = np.endPos
 			} else {
 				exitPt = bestPortalPoint(curPt, s.gVec, np.left, np.right)
-				ng = curG + dist(curPt, exitPt)*toCost
+				ng = curG + dist(curPt, exitPt)*toCost + enterPenalty
 			}
 			if ng < s.gScore[npid] {
 				s.gScore[npid] = ng

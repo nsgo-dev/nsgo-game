@@ -665,6 +665,7 @@ func (s *BuiltScene) syncActiveStates() error {
 		return nil
 	}
 	lightsDirty := false
+	navObsDirty := false
 	for _, bl := range s.Layers {
 		layerDirty := false
 		var walk func(bo *BuiltObject, parentState DataLayerState) error
@@ -682,6 +683,9 @@ func (s *BuiltScene) syncActiveStates() error {
 				}
 				if _, hasO := bo.Doc.Components[Occluder2DComponentName]; hasO {
 					lightsDirty = true
+				}
+				if _, hasObs := bo.Doc.Components[NavObstacle2DComponentName]; hasObs {
+					navObsDirty = true
 				}
 				if s.Physics != nil {
 					if wantInactive {
@@ -721,6 +725,11 @@ func (s *BuiltScene) syncActiveStates() error {
 			return err
 		}
 	}
+	if navObsDirty {
+		if err := s.SyncNavObstacles2D(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -742,6 +751,7 @@ type stagedObject struct {
 	materialed   []*BuiltObject
 	stagedLights []stagedLightEntry
 	stagedOccs   []stagedOccEntry
+	stagedNavObs []stagedNavObstacle2D
 	hasNav       bool
 	notifiers    []*ScreenNotifier
 	behaviors    []*objectBehaviors
@@ -794,7 +804,7 @@ func (s *BuiltScene) stageUnprefixedObject(
 	var emitters []*BuiltObject
 	var materialed []*BuiltObject
 
-	rootBO, err := buildSubtreeObject(s.visTable, bl, parent, &od, resolver, *getters, localObjs, &drawables, &emitters, &materialed)
+	rootBO, err := buildSubtreeObject(s, s.visTable, bl, parent, &od, resolver, *getters, localObjs, &drawables, &emitters, &materialed)
 	if err != nil {
 		// objectPath locates a data-layer object in the scene Build was given; a Streamer cell's object has no document path to report.
 		if objectPath == nil {
@@ -819,6 +829,7 @@ func (s *BuiltScene) stageUnprefixedObject(
 
 	var stagedLights []stagedLightEntry
 	var stagedOccs []stagedOccEntry
+	var stagedNavObs []stagedNavObstacle2D
 	hasNav := false
 	if bl.Visible && bl.Space == SpaceWorld {
 		var checkVis func(bo *BuiltObject) error
@@ -856,6 +867,15 @@ func (s *BuiltScene) stageUnprefixedObject(
 					return err
 				}
 				hasNav = true
+			}
+			if _, hasObs := bo.Doc.Components[NavObstacle2DComponentName]; hasObs {
+				obsDbg, ok, err := ExtractNavObstacle2D(bo.Doc, &bo.World)
+				if err != nil {
+					return err
+				}
+				if ok && obsDbg.Enabled && bo.Active() && obsDbg.ValidObstacle {
+					stagedNavObs = append(stagedNavObs, stagedNavObstacle2D{id: bo.ID, obs: obsDbg.Obstacle})
+				}
 			}
 			for _, c := range bo.Children {
 				if err := checkVis(c); err != nil {
@@ -949,6 +969,7 @@ func (s *BuiltScene) stageUnprefixedObject(
 		materialed:   materialed,
 		stagedLights: stagedLights,
 		stagedOccs:   stagedOccs,
+		stagedNavObs: stagedNavObs,
 		hasNav:       hasNav,
 		notifiers:    notifiers,
 		behaviors:    behaviors,
@@ -1085,6 +1106,7 @@ func (s *BuiltScene) commitStagedObjects(
 		s.trackSignals(signals)
 	}
 	var committedIDs []string
+	var allNavObs []stagedNavObstacle2D
 	anyNav := false
 	for _, st := range staged {
 		bl := st.layer
@@ -1177,6 +1199,9 @@ func (s *BuiltScene) commitStagedObjects(
 		if st.hasNav {
 			anyNav = true
 		}
+		if len(st.stagedNavObs) > 0 {
+			allNavObs = append(allNavObs, st.stagedNavObs...)
+		}
 	}
 	if len(conns) > 0 {
 		s.Doc.Connections = append(s.Doc.Connections, conns...)
@@ -1202,10 +1227,9 @@ func (s *BuiltScene) commitStagedObjects(
 		signals.commitAdd(sigPlan, allSpawned)
 	}
 	if anyNav {
-		if navBake, navMesh, err := BuildNavMesh2D(s); err == nil {
-			s.NavBake2D = navBake
-			s.NavMesh2D = navMesh
-		}
+		_ = s.SyncNavMesh2D()
+	} else if len(allNavObs) > 0 {
+		s.registerNavObstacles2D(allNavObs)
 	}
 	slices.Sort(committedIDs)
 	return committedIDs, nil

@@ -372,7 +372,7 @@ func canonicalComponentMap(comps map[string]any) map[string]any {
 
 func isFlowPointListField(compName, fieldName string) bool {
 	switch compName {
-	case Occluder2DComponentName, NavRegion2DComponentName:
+	case Occluder2DComponentName, NavRegion2DComponentName, NavObstacle2DComponentName:
 		return fieldName == "points"
 	case Line2DComponentName:
 		return fieldName == "points" || fieldName == "widthCurve"

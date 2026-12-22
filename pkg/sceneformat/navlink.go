@@ -96,6 +96,14 @@ func NavLinkComponent() ComponentType {
 				Doc:     "Traversal cost override; 0 uses Euclidean distance between Start and End.",
 			},
 			{
+				Name:    "enterCost",
+				Kind:    FieldFloat,
+				Default: 0.0,
+				Min:     Float64(0),
+				Step:    0.5,
+				Doc:     "Optional flat additive entry penalty (>= 0) added whenever a path traverses this link.",
+			},
+			{
 				Name:    "area",
 				Kind:    FieldInt,
 				Default: 0,
@@ -155,6 +163,7 @@ type decodedNavLink struct {
 	radius                 float32
 	bidirectional          bool
 	cost                   float32
+	enterCost              float32
 	area                   pathfind.NavArea
 	flags                  uint32
 	id                     int
@@ -181,6 +190,15 @@ func decodeNavLink(objectID string, raw any) (decodedNavLink, error) {
 	if s, _ := resolved["userData"].(string); s != "" {
 		ud = s
 	}
+	enterCost := float32(resolved["enterCost"].(float64))
+	if !isFinite64(float64(enterCost)) || enterCost < 0 {
+		return decodedNavLink{}, &ComponentError{
+			Object:    objectID,
+			Component: NavLinkComponentName,
+			Field:     "enterCost",
+			Msg:       "enterCost must be a finite float32 >= 0",
+		}
+	}
 	return decodedNavLink{
 		startX:        float32(resolved["startX"].(float64)),
 		startY:        float32(resolved["startY"].(float64)),
@@ -191,6 +209,7 @@ func decodeNavLink(objectID string, raw any) (decodedNavLink, error) {
 		radius:        float32(resolved["radius"].(float64)),
 		bidirectional: resolved["bidirectional"].(bool),
 		cost:          float32(resolved["cost"].(float64)),
+		enterCost:     enterCost,
 		area:          pathfind.NavArea(resolved["area"].(int)),
 		flags:         uint32(resolved["flags"].(int)),
 		id:            resolved["linkID"].(int),
@@ -227,6 +246,7 @@ func ExtractNavLinks2D(doc *SceneDoc) ([]pathfind.NavOffMeshLink, error) {
 					Flags:         d.flags,
 					ID:            d.id,
 					Cost:          d.cost,
+					EnterCost:     d.enterCost,
 					Area:          d.area,
 					UserData:      d.userData,
 				})

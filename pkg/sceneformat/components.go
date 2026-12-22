@@ -558,6 +558,11 @@ func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[s
 				return err
 			}
 		}
+		if n == NavObstacle2DComponentName {
+			if err := checkNavObstacle2DCrossFields(o.ID, o.Components[n]); err != nil {
+				return err
+			}
+		}
 		if objIDs != nil {
 			if err := validateComponentObjectRefs(o.ID, n, o.Components[n], reg, objIDs); err != nil {
 				return err

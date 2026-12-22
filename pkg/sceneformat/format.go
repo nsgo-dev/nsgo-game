@@ -2478,6 +2478,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateScriptComponents(doc, reg != nil && reg.lookup(ScriptComponentName) != nil); err != nil {
 		return err
 	}
+	if err := validateNav2DComponents(doc, reg); err != nil {
+		return err
+	}
 	if err := validateCameraFocusRefs(doc, objectIDs); err != nil {
 		return err
 	}
