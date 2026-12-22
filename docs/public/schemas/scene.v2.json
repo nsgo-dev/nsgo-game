@@ -3741,6 +3741,186 @@
       },
       "additionalProperties": false
     },
+    "NavLinkComponent": {
+      "description": "Point-to-point off-mesh navigation link (jump, drop, ladder, or teleport) in the object's local space.",
+      "type": "object",
+      "properties": {
+        "startX": {
+          "description": "Local X offset of the link start point from the object origin.",
+          "type": "number",
+          "default": 0
+        },
+        "startY": {
+          "description": "Local Y offset of the link start point from the object origin.",
+          "type": "number",
+          "default": 0
+        },
+        "startZ": {
+          "description": "Local Z offset of the link start point from the object origin (3D).",
+          "type": "number",
+          "default": 0
+        },
+        "endX": {
+          "description": "Local X offset of the link end point from the object origin.",
+          "type": "number",
+          "default": 0
+        },
+        "endY": {
+          "description": "Local Y offset of the link end point from the object origin.",
+          "type": "number",
+          "default": 0
+        },
+        "endZ": {
+          "description": "Local Z offset of the link end point from the object origin (3D).",
+          "type": "number",
+          "default": 0
+        },
+        "radius": {
+          "description": "Endpoint snap and agent entry tolerance radius in world units (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "bidirectional": {
+          "description": "When true, allows traversal in both directions (two-way); when false, one-way start to end.",
+          "type": "boolean",
+          "default": false
+        },
+        "cost": {
+          "description": "Traversal cost override; 0 uses Euclidean distance between Start and End.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "enterCost": {
+          "description": "Optional flat additive entry penalty (>= 0) added whenever a path traverses this link.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "area": {
+          "description": "Navigation area ID (pathfind.NavArea, 0..255).",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 255
+        },
+        "flags": {
+          "description": "Optional custom link flag bits (NavLinkOffMesh is always added automatically).",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "linkID": {
+          "description": "Optional game-defined integer link identifier.",
+          "type": "integer",
+          "default": 0
+        },
+        "userData": {
+          "description": "Optional game-defined metadata tag (such as \"jump\", \"drop\", \"ladder\", or \"teleport\").",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "NavObstacle2DComponent": {
+      "description": "2D dynamic navigation obstacle (box, circle, or polygon) that incrementally carves or marks touched tiles on BuiltScene.TiledNavMesh2D.",
+      "type": "object",
+      "properties": {
+        "shape": {
+          "description": "Obstacle geometry: \"box\", \"circle\", or \"polygon\".",
+          "type": "string",
+          "default": "box",
+          "enum": [
+            "box",
+            "circle",
+            "polygon"
+          ]
+        },
+        "width": {
+          "description": "Local box width in world units (> 0, shape: box).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "height": {
+          "description": "Local box height in world units (> 0, shape: box).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "radius": {
+          "description": "Local circle radius in world units (> 0, shape: circle).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "points": {
+          "description": "Local [x, y] vertices of a closed polygon obstacle (at least 3 vertices, shape: polygon).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "offsetX": {
+          "description": "Local horizontal offset from the object origin.",
+          "type": "number",
+          "default": 0
+        },
+        "offsetY": {
+          "description": "Local vertical offset from the object origin.",
+          "type": "number",
+          "default": 0
+        },
+        "margin": {
+          "description": "Optional outward inflation in world units (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "mode": {
+          "description": "Obstacle mode: \"carve\" (cuts a hole out of walkable polygons) or \"mark\" (splits and tags covered polygons with area/flags).",
+          "type": "string",
+          "default": "carve",
+          "enum": [
+            "carve",
+            "mark"
+          ]
+        },
+        "area": {
+          "description": "Navigation area ID (pathfind.NavArea, 0..255) applied in mark mode.",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 255
+        },
+        "flags": {
+          "description": "Optional traversal flag bitmask (pathfind.NavFlags) applied in mark mode (0 defaults to NavFlagDisabled when area is also 0).",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "avoidanceEnabled": {
+          "description": "Marks this obstacle for local avoidance queries alongside navmesh carving or marking.",
+          "type": "boolean",
+          "default": false
+        },
+        "enabled": {
+          "description": "Applies this dynamic obstacle to BuiltScene.TiledNavMesh2D when true.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
     "NavRegion2DComponent": {
       "description": "2D navigation region polygon (walkable area or obstacle cutout) baked into BuiltScene.NavMesh2D via navbake.",
       "type": "object",
@@ -3821,7 +4001,7 @@
           "maximum": 4294967295
         },
         "tileSize": {
-          "description": "Optional square tile size in world units (> 0) for building BuiltScene.TiledNavMesh2D; 0 leaves the mesh untiled unless nav_obstacle2d components are present.",
+          "description": "Optional square tile size in world units (> 0, walkable regions only) for building BuiltScene.TiledNavMesh2D; all enabled walkable regions setting a positive tileSize must agree, and 0 leaves the mesh untiled unless nav_obstacle2d components are present.",
           "type": "number",
           "default": 0,
           "minimum": 0
@@ -4437,6 +4617,22 @@
               "allOf": [
                 {
                   "$ref": "#/definitions/NavRegion2DComponent"
+                }
+              ]
+            },
+            "nav_obstacle2d": {
+              "description": "2D dynamic navigation obstacle (box, circle, or polygon) that incrementally carves or marks touched tiles on BuiltScene.TiledNavMesh2D.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NavObstacle2DComponent"
+                }
+              ]
+            },
+            "nav_link": {
+              "description": "Point-to-point off-mesh navigation link (jump, drop, ladder, or teleport) in the object's local space.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NavLinkComponent"
                 }
               ]
             },

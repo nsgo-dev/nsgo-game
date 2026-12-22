@@ -819,7 +819,7 @@ func (s *BuiltScene) freeNow(id string) bool {
 	}
 
 	// Tear down descendants bottom-up (children before parent) so entity destruction hooks run child-first.
-	if !hasNav && s.TiledNavMesh2D != nil {
+	if !hasNav && s.TiledNavMesh2D != nil && len(s.navObstacles2D) > 0 && s.hasTrackedOrAuthoredNavObstacle2D(bo) {
 		s.TiledNavMesh2D.Batch(func() {
 			s.teardownSubtree(bo, layer, poolSlot != nil)
 		})
@@ -2100,9 +2100,10 @@ type InstancePool struct {
 	scripts  ScriptBinder
 
 	// Pre-compiled template nodes in depth-first order (index 0 is the root container).
-	nodes   []poolNodeTemplate
-	conns   []poolConnTemplate
-	origIDs []string
+	nodes            []poolNodeTemplate
+	conns            []poolConnTemplate
+	origIDs          []string
+	hasNavObstacle2D bool
 
 	free   []*instancePoolSlot
 	active int
@@ -2117,8 +2118,9 @@ type poolNodeTemplate struct {
 	frame      sprite.Frame
 	hasSprite  bool
 	material   *resource.Material
-	hasLight2D bool
-	lightTpl   lights2d.Light
+	hasLight2D       bool
+	hasNavObstacle2D bool
+	lightTpl         lights2d.Light
 	lightOffX  float32
 	lightOffY  float32
 	lightDir   float32
@@ -2330,6 +2332,15 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 					node.lightOffX = dbg.OffsetX
 					node.lightOffY = dbg.OffsetY
 					node.lightDir = dbg.Direction
+				}
+			}
+			if _, hasObs := od.Components[NavObstacle2DComponentName]; hasObs {
+				idAffine := math2d.Identity()
+				if _, ok, err := ExtractNavObstacle2D(od, &idAffine); err != nil {
+					return err
+				} else if ok {
+					node.hasNavObstacle2D = true
+					p.hasNavObstacle2D = true
 				}
 			}
 		}
@@ -3012,6 +3023,17 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 		}
 		s.Objects[bo.ID] = bo
 		s.addObjectGroups(bo)
+	}
+	if p.hasNavObstacle2D && bl.Visible && bl.Space == SpaceWorld {
+		if tm := s.ensureTiledNavMesh2D(); tm != nil {
+			tm.Batch(func() {
+				for i := 0; i < nNodes; i++ {
+					if p.nodes[i].hasNavObstacle2D {
+						s.syncNavObstacle2DObject(slot.bos[i])
+					}
+				}
+			})
+		}
 	}
 
 	// Spawn ECS entities if configured (0 allocs once World is warmed up).

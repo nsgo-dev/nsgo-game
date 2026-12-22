@@ -1,6 +1,7 @@
 package sceneformat
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind/navbake"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -18,6 +20,10 @@ const NavObstacle2DComponentName = "nav_obstacle2d"
 // DefaultNavTileSize2D is the default square tile size in world units used for BuiltScene.TiledNavMesh2D
 // when nav_obstacle2d components are present and no navregion2d sets a positive tileSize.
 const DefaultNavTileSize2D float32 = 64
+
+// maxNavTileCount2D caps the number of tiles a single BuiltScene.TiledNavMesh2D build may span
+// so tiny tileSize values cannot allocate unbounded tiles or hang scene builds.
+const maxNavTileCount2D int64 = 65536
 
 var (
 	navObstacle2DShapes = []string{"box", "circle", "polygon"}
@@ -121,8 +127,11 @@ func checkNavObstacle2DResolved(objID string, raw, res map[string]any) error {
 	ox := float32(res["offsetX"].(float64))
 	oy := float32(res["offsetY"].(float64))
 	margin := float32(res["margin"].(float64))
-	if !isFinite64(float64(ox)) || !isFinite64(float64(oy)) {
-		return &ComponentError{Object: objID, Component: NavObstacle2DComponentName, Field: "offsetX", Msg: "offset overflows float32"}
+	if !isFinite64(float64(ox)) {
+		return &ComponentError{Object: objID, Component: NavObstacle2DComponentName, Field: "offsetX", Msg: "offsetX overflows float32"}
+	}
+	if !isFinite64(float64(oy)) {
+		return &ComponentError{Object: objID, Component: NavObstacle2DComponentName, Field: "offsetY", Msg: "offsetY overflows float32"}
 	}
 	if !isFinite64(float64(margin)) || margin < 0 {
 		return &ComponentError{Object: objID, Component: NavObstacle2DComponentName, Field: "margin", Msg: "margin must be a finite float32 >= 0"}
@@ -144,11 +153,16 @@ func checkNavObstacle2DResolved(objID string, raw, res map[string]any) error {
 		if len(pts) < 3 {
 			return &ComponentError{Object: objID, Component: NavObstacle2DComponentName, Field: "points", Msg: `shape "polygon" requires at least 3 [x, y] vertices`}
 		}
+		corePts := make([]core.Point, len(pts))
 		for i, lp := range pts {
 			lx, ly := float32(lp[0]), float32(lp[1])
 			if !isFinite64(float64(lx)) || !isFinite64(float64(ly)) {
 				return &ComponentError{Object: objID, Component: NavObstacle2DComponentName, Field: "points", Msg: fmt.Sprintf("point %d overflows float32", i)}
 			}
+			corePts[i] = core.Point{X: core.Points(lx), Y: core.Points(ly)}
+		}
+		if normalizeNavPolyWinding(corePts) == nil {
+			return &ComponentError{Object: objID, Component: NavObstacle2DComponentName, Field: "points", Msg: `shape "polygon" must have non-zero area`}
 		}
 	default:
 		return &ComponentError{Object: objID, Component: NavObstacle2DComponentName, Field: "shape", Msg: fmt.Sprintf("unknown shape %q", shape)}
@@ -318,7 +332,8 @@ func buildNavObstacle2DFromDebug(objID string, dbg NavObstacle2DDebug, world mat
 			}
 			verts[i] = core.Point{X: core.Points(wp.X), Y: core.Points(wp.Y)}
 		}
-		if normalizeNavPolyWinding(verts) == nil {
+		verts = normalizeNavPolyWinding(verts)
+		if verts == nil {
 			return pathfind.NavObstacle{}, false, nil
 		}
 		obs.Kind = pathfind.NavObstaclePolygon
@@ -358,7 +373,8 @@ func buildNavObstacle2DFromDebug(objID string, dbg NavObstacle2DDebug, world mat
 			}
 			verts[i] = core.Point{X: core.Points(wp.X), Y: core.Points(wp.Y)}
 		}
-		if normalizeNavPolyWinding(verts) == nil {
+		verts = normalizeNavPolyWinding(verts)
+		if verts == nil {
 			return pathfind.NavObstacle{}, false, nil
 		}
 		obs.Kind = pathfind.NavObstaclePolygon
@@ -379,7 +395,8 @@ func buildNavObstacle2DFromDebug(objID string, dbg NavObstacle2DDebug, world mat
 			}
 			verts[i] = core.Point{X: core.Points(wp.X), Y: core.Points(wp.Y)}
 		}
-		if normalizeNavPolyWinding(verts) == nil {
+		verts = normalizeNavPolyWinding(verts)
+		if verts == nil {
 			return pathfind.NavObstacle{}, false, nil
 		}
 		obs.Kind = pathfind.NavObstaclePolygon
@@ -423,6 +440,44 @@ func (s *BuiltScene) effectiveNavTileSize2D() float32 {
 	return DefaultNavTileSize2D
 }
 
+func validateNavTileSpan2D(mesh *navbake.Mesh, tileSize float32) error {
+	if mesh == nil || len(mesh.Polygons) == 0 {
+		return nil
+	}
+	ts := float64(tileSize)
+	if !isFinite64(ts) || !(ts > 0) {
+		return fmt.Errorf("sceneformat: navregion2d tileSize %v must be a positive finite number", tileSize)
+	}
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	for _, poly := range mesh.Polygons {
+		for _, pt := range poly {
+			x, y := float64(pt.X), float64(pt.Y)
+			if x < minX {
+				minX = x
+			}
+			if y < minY {
+				minY = y
+			}
+			if x > maxX {
+				maxX = x
+			}
+			if y > maxY {
+				maxY = y
+			}
+		}
+	}
+	if !isFinite64(minX) || !isFinite64(minY) || !isFinite64(maxX) || !isFinite64(maxY) {
+		return nil
+	}
+	dx := math.Floor(maxX/ts) - math.Floor(minX/ts) + 1
+	dy := math.Floor(maxY/ts) - math.Floor(minY/ts) + 1
+	if !isFinite64(dx) || !isFinite64(dy) || dx > float64(maxNavTileCount2D) || dy > float64(maxNavTileCount2D) || dx*dy > float64(maxNavTileCount2D) {
+		return fmt.Errorf("sceneformat: navregion2d tileSize %v spans too many tiles (max %d)", tileSize, maxNavTileCount2D)
+	}
+	return nil
+}
+
 func (s *BuiltScene) ensureTiledNavMesh2D() *pathfind.TiledNavMesh {
 	if s == nil {
 		return nil
@@ -433,7 +488,11 @@ func (s *BuiltScene) ensureTiledNavMesh2D() *pathfind.TiledNavMesh {
 	if s.NavBake2D == nil {
 		return nil
 	}
-	s.TiledNavMesh2D = s.NavBake2D.TiledNavMesh(s.effectiveNavTileSize2D())
+	ts := s.effectiveNavTileSize2D()
+	if err := validateNavTileSpan2D(s.NavBake2D, ts); err != nil {
+		return nil
+	}
+	s.TiledNavMesh2D = s.NavBake2D.TiledNavMesh(ts)
 	return s.TiledNavMesh2D
 }
 
@@ -672,6 +731,17 @@ func (s *BuiltScene) SyncNavObstacles2D() error {
 	return nil
 }
 
+func wrapNav2DComponentErr(compName string, err error, p []string, where string) error {
+	var ce *ComponentError
+	if errors.As(err, &ce) {
+		if ce.Field != "" {
+			return fieldErr(at(p, ce.Field), "sceneformat: %s %s.%s: %s", where, compName, ce.Field, ce.Msg)
+		}
+		return fieldErr(p, "sceneformat: %s %s: %s", where, compName, ce.Msg)
+	}
+	return fieldErr(p, "sceneformat: %s %s: %v", where, compName, err)
+}
+
 // validateNav2DComponents validates built-in navregion2d, nav_obstacle2d, and nav_link components
 // during SceneDoc validation (including overrides), even when Parse is called without an explicit ComponentRegistry.
 func validateNav2DComponents(doc *SceneDoc, reg *ComponentRegistry) error {
@@ -682,28 +752,28 @@ func validateNav2DComponents(doc *SceneDoc, reg *ComponentRegistry) error {
 	skipNavObstacle := reg != nil && reg.lookup(NavObstacle2DComponentName) != nil
 	skipNavLink := reg != nil && reg.lookup(NavLinkComponentName) != nil
 
-	checkMap := func(id string, comps map[string]any, skipRegion, skipObs, skipLink bool) error {
+	checkMap := func(id string, comps map[string]any, compPath []string, where string, skipRegion, skipObs, skipLink bool) error {
 		if len(comps) == 0 {
 			return nil
 		}
 		if !skipRegion {
 			if raw, has := comps[NavRegion2DComponentName]; has {
 				if _, err := resolveNavRegion2DComponent(id, raw); err != nil {
-					return err
+					return wrapNav2DComponentErr(NavRegion2DComponentName, err, at(compPath, NavRegion2DComponentName), where)
 				}
 			}
 		}
 		if !skipObs {
 			if raw, has := comps[NavObstacle2DComponentName]; has {
 				if _, err := resolveNavObstacle2DComponent(id, raw); err != nil {
-					return err
+					return wrapNav2DComponentErr(NavObstacle2DComponentName, err, at(compPath, NavObstacle2DComponentName), where)
 				}
 			}
 		}
 		if !skipLink {
 			if raw, has := comps[NavLinkComponentName]; has {
 				if _, err := decodeNavLink(id, raw); err != nil {
-					return err
+					return wrapNav2DComponentErr(NavLinkComponentName, err, at(compPath, NavLinkComponentName), where)
 				}
 			}
 		}
@@ -712,28 +782,31 @@ func validateNav2DComponents(doc *SceneDoc, reg *ComponentRegistry) error {
 
 	if len(doc.Overrides) > 0 {
 		for _, id := range slices.Sorted(maps.Keys(doc.Overrides)) {
-			if err := checkMap(id, doc.Overrides[id].Components, false, false, false); err != nil {
+			if err := checkMap(id, doc.Overrides[id].Components, []string{"overrides", id, "components"}, fmt.Sprintf("override %q", id), false, false, false); err != nil {
 				return err
 			}
 		}
 	}
 
-	var visit func(objs []ObjectDoc) error
-	visit = func(objs []ObjectDoc) error {
+	var visit func(layerName string, base []string, objs []ObjectDoc) error
+	visit = func(layerName string, base []string, objs []ObjectDoc) error {
 		for i := range objs {
 			o := &objs[i]
-			if err := checkMap(o.ID, o.Components, skipNavRegion, skipNavObstacle, skipNavLink); err != nil {
+			op := append(base, smallItoa(i))
+			where := fmt.Sprintf("layer %q object %q", layerName, o.ID)
+			if err := checkMap(o.ID, o.Components, at(op, "components"), where, skipNavRegion, skipNavObstacle, skipNavLink); err != nil {
 				return err
 			}
 			if len(o.Overrides) > 0 {
 				for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
-					if err := checkMap(id, o.Overrides[id].Components, false, false, false); err != nil {
+					ovWhere := fmt.Sprintf("layer %q object %q override %q", layerName, o.ID, id)
+					if err := checkMap(o.ID+"/"+id, o.Overrides[id].Components, at(op, "overrides", id, "components"), ovWhere, false, false, false); err != nil {
 						return err
 					}
 				}
 			}
 			if len(o.Children) > 0 {
-				if err := visit(o.Children); err != nil {
+				if err := visit(layerName, append(op, "children"), o.Children); err != nil {
 					return err
 				}
 			}
@@ -742,7 +815,8 @@ func validateNav2DComponents(doc *SceneDoc, reg *ComponentRegistry) error {
 	}
 
 	for li := range doc.Layers {
-		if err := visit(doc.Layers[li].Objects); err != nil {
+		l := &doc.Layers[li]
+		if err := visit(l.Name, []string{"layers", smallItoa(li), "objects"}, l.Objects); err != nil {
 			return err
 		}
 	}
