@@ -2,6 +2,7 @@ package animclip
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -9,11 +10,48 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// BindDoc returns a Binder that writes into the objects of doc. A track's target is an object ID anywhere in the scene, and an empty target is self, the object the clip plays on. Binding fails for an object the scene does not have, for a sprite.frame track on an object without a sprite, or for a 3D material.* property which has no scene document field to write to.
+type docConeState struct {
+	inner float32
+	outer float32
+}
+
+type docPlaneState struct {
+	near float32
+	far  float32
+}
+
+// BindDoc returns a Binder that writes into the objects of doc. A track's target is an object ID anywhere in the scene, and an empty target is self, the object the clip plays on. Binding fails for an object the scene does not have, for a sprite.frame track on an object without a sprite, or for a 3D material.* or morph.* property which has no scene document field to write to.
 func BindDoc(doc *sceneformat.SceneDoc, self string) Binder {
+	cones := make(map[*sceneformat.ObjectDoc]*docConeState)
+	planes := make(map[*sceneformat.ObjectDoc]*docPlaneState)
+	getCone := func(o *sceneformat.ObjectDoc) *docConeState {
+		if st, ok := cones[o]; ok {
+			return st
+		}
+		st := &docConeState{
+			inner: o.Light.InnerCone,
+			outer: o.Light.EffectiveOuterCone(),
+		}
+		cones[o] = st
+		return st
+	}
+	getPlane := func(o *sceneformat.ObjectDoc) *docPlaneState {
+		if st, ok := planes[o]; ok {
+			return st
+		}
+		st := &docPlaneState{
+			near: o.Camera.EffectiveNear(),
+			far:  o.Camera.EffectiveFar(),
+		}
+		planes[o] = st
+		return st
+	}
 	return func(target string, p Property) (func(float64), error) {
 		if p.IsMaterial() {
 			return nil, fmt.Errorf("property %q drives a 3D material and cannot be bound to a 2D scene document", p.Name)
+		}
+		if p.IsMorph() {
+			return nil, fmt.Errorf("property %q drives a 3D morph target and cannot be bound to a 2D scene document", p.Name)
 		}
 		id := targetID(target, self)
 		o := findObject(doc, id)
@@ -60,8 +98,62 @@ func BindDoc(doc *sceneformat.SceneDoc, self string) Binder {
 			p.bindMeta.read = makeObjectReader(o, prop, reg)
 			p.bindMeta.snapshot = makeObjectSnapshot(o, prop, reg, nil)
 		}
+		switch p.Name {
+		case PropertyLightInnerCone:
+			st := getCone(o)
+			return func(v float64) {
+				st.inner = max(float32(v), 0)
+				applyDocCones(o.Light, st)
+			}, nil
+		case PropertyLightOuterCone:
+			st := getCone(o)
+			return func(v float64) {
+				st.outer = min(max(float32(v), 0.001), 90)
+				applyDocCones(o.Light, st)
+			}, nil
+		case PropertyCameraNear:
+			st := getPlane(o)
+			return func(v float64) {
+				st.near = float32(v)
+				applyDocPlanes(o.Camera, st)
+			}, nil
+		case PropertyCameraFar:
+			st := getPlane(o)
+			return func(v float64) {
+				st.far = float32(v)
+				applyDocPlanes(o.Camera, st)
+			}, nil
+		}
 		return func(v float64) { p.Set(o, v) }, nil
 	}
+}
+
+func applyDocCones(l *sceneformat.LightDoc, st *docConeState) {
+	if l == nil || l.Kind != sceneformat.LightSpot {
+		return
+	}
+	outer := min(max(st.outer, 0.001), 90)
+	inner := max(st.inner, 0)
+	if inner >= outer {
+		inner = math.Nextafter32(outer, 0)
+	}
+	o := outer
+	l.OuterCone = &o
+	l.InnerCone = inner
+}
+
+func applyDocPlanes(c *sceneformat.Camera3DDoc, st *docPlaneState) {
+	if c == nil {
+		return
+	}
+	near := st.near
+	if c.EffectiveProjection() == sceneformat.ProjectionPerspective {
+		near = max(near, 0.001)
+	}
+	far := max(st.far, near+0.001)
+	nCopy, fCopy := near, far
+	c.Near = &nCopy
+	c.Far = &fCopy
 }
 
 // BindScene returns a Binder that writes into the objects of a built scene, as BindDoc does, and syncs each object whose field it writes (sceneformat.BuiltObject.Sync), so the next Draw shows the object and its children at their new world transform, sprite frame and alpha, alpha multiplied by the material's opacity as Build does. For a sprite.frame track, binding checks that the object has a sprite and that its atlas holds every keyed frame name. Binding fails for a 3D material.* property, which has no 3D part in a 2D BuiltScene.
@@ -75,6 +167,9 @@ func BindScene(scene *sceneformat.BuiltScene, self string) Binder {
 		}
 		if p.IsCamera() {
 			return nil, fmt.Errorf("property %q drives a 3D camera and cannot be bound to a 2D scene", p.Name)
+		}
+		if p.IsMorph() {
+			return nil, fmt.Errorf("property %q drives a 3D morph target and cannot be bound to a 2D scene", p.Name)
 		}
 		id := targetID(target, self)
 		bo := scene.Object(id)

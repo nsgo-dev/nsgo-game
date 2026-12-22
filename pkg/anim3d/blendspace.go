@@ -125,10 +125,11 @@ type BlendSpace1D struct {
 	// Speed multiplies phase progression rate; 0 defaults to 1.0.
 	Speed float32
 
-	samples []BlendSample1D
-	param   float32
-	phase   float32
-	played  float64
+	samples   []BlendSample1D
+	param     float32
+	phase     float32
+	pingPhase float64
+	played    float64
 }
 
 // NewBlendSpace1D creates a 1D blend space with samples sorted by ascending Param.
@@ -186,6 +187,7 @@ func (bs *BlendSpace1D) SetPhase(phase float32) {
 		return
 	}
 	bs.phase = wrapPhase(phase)
+	bs.pingPhase = modFloat64(float64(phase), 2.0)
 	bs.played = float64(bs.phase)
 }
 
@@ -195,6 +197,7 @@ func (bs *BlendSpace1D) Reset() {
 		return
 	}
 	bs.phase = 0
+	bs.pingPhase = 0
 	bs.played = 0
 }
 
@@ -252,20 +255,21 @@ func (bs *BlendSpace1D) Evaluate(param float32, phase float32) Pose {
 		return Pose{}
 	}
 	p := wrapPhase(phase)
-	return bs.evaluate(param, p, float64(p))
+	pp := modFloat64(float64(phase), 2.0)
+	return bs.evaluate(param, p, pp, float64(p))
 }
 
-// evaluate samples at wrapped phase p; played is the phase advanced since Reset, which non-looping clips clamp against.
-func (bs *BlendSpace1D) evaluate(param, p float32, played float64) Pose {
+// evaluate samples at wrapped phase p, ping-pong cycle phase pingPhase in [0, 2), and played phase advanced since Reset.
+func (bs *BlendSpace1D) evaluate(param, p float32, pingPhase, played float64) Pose {
 	i0, i1, alpha := bs.bracket(param)
 	if i0 == i1 && !bs.duplicated(i0) {
 		s := bs.samples[i0]
-		return sampleClipAtPhase(s.Clip, p, played, s.FootPhaseOffset)
+		return sampleClipAtPhase(s.Clip, p, pingPhase, played, s.FootPhaseOffset)
 	}
 	if !bs.duplicated(i0) && !bs.duplicated(i1) {
 		s0, s1 := bs.samples[i0], bs.samples[i1]
-		p0 := sampleClipAtPhase(s0.Clip, p, played, s0.FootPhaseOffset)
-		p1 := sampleClipAtPhase(s1.Clip, p, played, s1.FootPhaseOffset)
+		p0 := sampleClipAtPhase(s0.Clip, p, pingPhase, played, s0.FootPhaseOffset)
+		p1 := sampleClipAtPhase(s1.Clip, p, pingPhase, played, s1.FootPhaseOffset)
 		return BlendPoses(p0, p1, alpha)
 	}
 	weights := bs.Weights(param)
@@ -276,7 +280,7 @@ func (bs *BlendSpace1D) evaluate(param, p float32, played float64) Pose {
 			continue
 		}
 		s := bs.samples[i]
-		poses = append(poses, sampleClipAtPhase(s.Clip, p, played, s.FootPhaseOffset))
+		poses = append(poses, sampleClipAtPhase(s.Clip, p, pingPhase, played, s.FootPhaseOffset))
 		active = append(active, w)
 	}
 	return BlendPosesWeighted(poses, active)
@@ -298,11 +302,12 @@ func (bs *BlendSpace1D) Update(dt time.Duration) Pose {
 		scaled := scaleDuration(dt, bs.Speed)
 		bs.advance(float64(bs.CycleSpeed(bs.param)) * scaled.Seconds())
 	}
-	return bs.evaluate(bs.param, bs.phase, bs.played)
+	return bs.evaluate(bs.param, bs.phase, bs.pingPhase, bs.played)
 }
 
 func (bs *BlendSpace1D) advance(deltaPhase float64) {
 	bs.phase = wrapPhase64(float64(bs.phase) + deltaPhase)
+	bs.pingPhase = modFloat64(bs.pingPhase+deltaPhase, 2.0)
 	bs.played = advancePlayed(bs.played, deltaPhase)
 }
 
@@ -311,7 +316,7 @@ func (bs *BlendSpace1D) Pose() Pose {
 	if bs == nil {
 		return Pose{}
 	}
-	return bs.evaluate(bs.param, bs.phase, bs.played)
+	return bs.evaluate(bs.param, bs.phase, bs.pingPhase, bs.played)
 }
 
 func (bs *BlendSpace1D) bracket(param float32) (int, int, float32) {
@@ -349,7 +354,7 @@ func (bs *BlendSpace1D) updateWithEvents(dt time.Duration, stateName string, sta
 	if bs == nil || len(bs.samples) == 0 || dt <= 0 {
 		return
 	}
-	prevPhase, prevPlayed := float64(bs.phase), bs.played
+	prevPhase, prevPingPhase, prevPlayed := float64(bs.phase), bs.pingPhase, bs.played
 	scaled := scaleDuration(dt, bs.Speed)
 	deltaPhase := float64(bs.CycleSpeed(bs.param)) * scaled.Seconds()
 	bs.advance(deltaPhase)
@@ -363,7 +368,7 @@ func (bs *BlendSpace1D) updateWithEvents(dt time.Duration, stateName string, sta
 		if s.Clip == nil || s.Clip.Duration <= 0 || len(s.Clip.Events) == 0 || !weightPassesThreshold(w, minWeight) {
 			continue
 		}
-		collectPhaseEvents(s.Clip, s.FootPhaseOffset, prevPhase, prevPlayed, bs.played, deltaPhase, stateName, w, emit)
+		collectPhaseEvents(s.Clip, s.FootPhaseOffset, prevPhase, prevPingPhase, prevPlayed, bs.played, deltaPhase, stateName, w, emit)
 	}
 }
 
@@ -385,10 +390,11 @@ type BlendSpace2D struct {
 	// Speed multiplies phase progression rate; 0 defaults to 1.0.
 	Speed float32
 
-	samples []BlendSample2D
-	x, y    float32
-	phase   float32
-	played  float64
+	samples   []BlendSample2D
+	x, y      float32
+	phase     float32
+	pingPhase float64
+	played    float64
 }
 
 // NewBlendSpace2D creates a 2D blend space from the given samples.
@@ -444,6 +450,7 @@ func (bs *BlendSpace2D) SetPhase(phase float32) {
 		return
 	}
 	bs.phase = wrapPhase(phase)
+	bs.pingPhase = modFloat64(float64(phase), 2.0)
 	bs.played = float64(bs.phase)
 }
 
@@ -453,6 +460,7 @@ func (bs *BlendSpace2D) Reset() {
 		return
 	}
 	bs.phase = 0
+	bs.pingPhase = 0
 	bs.played = 0
 }
 
@@ -567,11 +575,12 @@ func (bs *BlendSpace2D) Evaluate(x, y, phase float32) Pose {
 		return Pose{}
 	}
 	p := wrapPhase(phase)
-	return bs.evaluate(x, y, p, float64(p))
+	pp := modFloat64(float64(phase), 2.0)
+	return bs.evaluate(x, y, p, pp, float64(p))
 }
 
-// evaluate samples at wrapped phase p; played is the phase advanced since Reset, which non-looping clips clamp against.
-func (bs *BlendSpace2D) evaluate(x, y, p float32, played float64) Pose {
+// evaluate samples at wrapped phase p, ping-pong cycle phase pingPhase in [0, 2), and played phase advanced since Reset.
+func (bs *BlendSpace2D) evaluate(x, y, p float32, pingPhase, played float64) Pose {
 	weights := bs.Weights(x, y)
 	poses := make([]Pose, 0, len(bs.samples))
 	activeWeights := make([]float32, 0, len(bs.samples))
@@ -579,7 +588,7 @@ func (bs *BlendSpace2D) evaluate(x, y, p float32, played float64) Pose {
 		if weights[i] <= 0 {
 			continue
 		}
-		poses = append(poses, sampleClipAtPhase(s.Clip, p, played, s.FootPhaseOffset))
+		poses = append(poses, sampleClipAtPhase(s.Clip, p, pingPhase, played, s.FootPhaseOffset))
 		activeWeights = append(activeWeights, weights[i])
 	}
 	return BlendPosesWeighted(poses, activeWeights)
@@ -595,11 +604,12 @@ func (bs *BlendSpace2D) Update(dt time.Duration) Pose {
 		scaled := scaleDuration(dt, bs.Speed)
 		bs.advance(float64(bs.CycleSpeed(bs.x, bs.y)) * scaled.Seconds())
 	}
-	return bs.evaluate(bs.x, bs.y, bs.phase, bs.played)
+	return bs.evaluate(bs.x, bs.y, bs.phase, bs.pingPhase, bs.played)
 }
 
 func (bs *BlendSpace2D) advance(deltaPhase float64) {
 	bs.phase = wrapPhase64(float64(bs.phase) + deltaPhase)
+	bs.pingPhase = modFloat64(bs.pingPhase+deltaPhase, 2.0)
 	bs.played = advancePlayed(bs.played, deltaPhase)
 }
 
@@ -608,7 +618,7 @@ func (bs *BlendSpace2D) Pose() Pose {
 	if bs == nil {
 		return Pose{}
 	}
-	return bs.evaluate(bs.x, bs.y, bs.phase, bs.played)
+	return bs.evaluate(bs.x, bs.y, bs.phase, bs.pingPhase, bs.played)
 }
 
 // updateWithEvents advances phase and collects clip events from active weighted clips.
@@ -616,7 +626,7 @@ func (bs *BlendSpace2D) updateWithEvents(dt time.Duration, stateName string, sta
 	if bs == nil || len(bs.samples) == 0 || dt <= 0 {
 		return
 	}
-	prevPhase, prevPlayed := float64(bs.phase), bs.played
+	prevPhase, prevPingPhase, prevPlayed := float64(bs.phase), bs.pingPhase, bs.played
 	scaled := scaleDuration(dt, bs.Speed)
 	deltaPhase := float64(bs.CycleSpeed(bs.x, bs.y)) * scaled.Seconds()
 	bs.advance(deltaPhase)
@@ -630,7 +640,7 @@ func (bs *BlendSpace2D) updateWithEvents(dt time.Duration, stateName string, sta
 		if s.Clip == nil || s.Clip.Duration <= 0 || len(s.Clip.Events) == 0 || !weightPassesThreshold(w, minWeight) {
 			continue
 		}
-		collectPhaseEvents(s.Clip, s.FootPhaseOffset, prevPhase, prevPlayed, bs.played, deltaPhase, stateName, w, emit)
+		collectPhaseEvents(s.Clip, s.FootPhaseOffset, prevPhase, prevPingPhase, prevPlayed, bs.played, deltaPhase, stateName, w, emit)
 	}
 }
 
@@ -650,7 +660,7 @@ func advancePlayed(played, deltaPhase float64) float64 {
 }
 
 // sampleClipAtPhase samples c at the shared phase. A looping clip wraps phase+offset into one cycle; a clip with Loop false plays once over the phase advanced since the blend space's Reset (played) and then holds its last frame (#546).
-func sampleClipAtPhase(c *Clip, phase float32, played float64, footPhaseOffset float32) Pose {
+func sampleClipAtPhase(c *Clip, phase float32, pingPhase, played float64, footPhaseOffset float32) Pose {
 	if c == nil {
 		return Pose{}
 	}
@@ -662,7 +672,7 @@ func sampleClipAtPhase(c *Clip, phase float32, played float64, footPhaseOffset f
 	case LoopRepeat:
 		cp = float64(wrapPhase(phase + footPhaseOffset))
 	case LoopPingPong:
-		u := modFloat64(float64(phase+footPhaseOffset), 2.0)
+		u := modFloat64(pingPhase+float64(footPhaseOffset), 2.0)
 		if u > 1.0 {
 			cp = 2.0 - u
 		} else {
@@ -690,7 +700,7 @@ func wrapPhase64(p float64) float32 {
 	return float32(r)
 }
 
-func collectPhaseEvents(clip *Clip, footPhaseOffset float32, prevPhase, prevPlayed, nextPlayed, deltaPhase float64, stateName string, weight float32, emit func(FiredEvent)) {
+func collectPhaseEvents(clip *Clip, footPhaseOffset float32, prevPhase, prevPingPhase, prevPlayed, nextPlayed, deltaPhase float64, stateName string, weight float32, emit func(FiredEvent)) {
 	durSec := clip.Duration.Seconds()
 	mode := clip.EffectiveLoopMode()
 	var prevSec, nextSec float64
@@ -700,7 +710,7 @@ func collectPhaseEvents(clip *Clip, footPhaseOffset float32, prevPhase, prevPlay
 		prevSec = startPhase * durSec
 		nextSec = (startPhase + deltaPhase) * durSec
 	case LoopPingPong:
-		startPhase := modFloat64(prevPhase+float64(footPhaseOffset), 2.0)
+		startPhase := modFloat64(prevPingPhase+float64(footPhaseOffset), 2.0)
 		prevSec = startPhase * durSec
 		nextSec = (startPhase + deltaPhase) * durSec
 	default:

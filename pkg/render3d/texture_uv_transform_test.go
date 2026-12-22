@@ -75,3 +75,44 @@ func TestPBRLightmapEncodesTextureUVTransform(t *testing.T) {
 		t.Errorf("TextureUVTransform encodes as %v, want [10 10 0.25 0]", got)
 	}
 }
+
+func TestPBRDrawUniformEncodesUVRotation(t *testing.T) {
+	if render3d.PBRDrawUniformSize != 224 {
+		t.Fatalf("PBRDrawUniformSize = %d, want 224", render3d.PBRDrawUniformSize)
+	}
+	var buf [render3d.PBRDrawUniformSize]byte
+	u := render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{BaseColor: math3d.Vec3One()})
+
+	// Zero UVRotation preserves emissive.w exactly for opaque (0) and blend (1).
+	if got := readVec4(t, u.Encode(buf[:]), 160)[3]; got != 0 {
+		t.Fatalf("opaque zero UVRotation emissive.w = %v, want 0", got)
+	}
+	u.Emissive.W = 1
+	if got := readVec4(t, u.Encode(buf[:]), 160)[3]; got != 1 {
+		t.Fatalf("blend zero UVRotation emissive.w = %v, want 1", got)
+	}
+
+	// Non-zero UVRotation packs into emissive.w while preserving the > 0.5 alpha-blend predicate.
+	rot := float32(math.Pi / 2)
+	u.Emissive.W = 0
+	u.UVRotation = rot
+	ew := readVec4(t, u.Encode(buf[:]), 160)[3]
+	if ew > 0.5 || math.Abs(float64(-ew-rot)) > 1e-5 {
+		t.Fatalf("opaque UVRotation pi/2 emissive.w = %v, want -pi/2", ew)
+	}
+
+	u.Emissive.W = 1
+	u.UVRotation = -rot
+	ew = readVec4(t, u.Encode(buf[:]), 160)[3]
+	wantWrapped := float32(3 * math.Pi / 2)
+	if ew <= 0.5 || math.Abs(float64((ew-1)-wantWrapped)) > 1e-5 {
+		t.Fatalf("blend UVRotation -pi/2 emissive.w = %v, want 1+3pi/2", ew)
+	}
+
+	// Non-finite UVRotation falls back cleanly to 0.
+	u.Emissive.W = 0
+	u.UVRotation = float32(math.NaN())
+	if got := readVec4(t, u.Encode(buf[:]), 160)[3]; got != 0 {
+		t.Fatalf("NaN UVRotation emissive.w = %v, want 0", got)
+	}
+}

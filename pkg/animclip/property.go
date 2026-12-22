@@ -168,6 +168,32 @@ func (p Property) IsMorph() bool {
 	return !p.IsComponent() && strings.HasPrefix(p.Name, PropertyMorphPrefix)
 }
 
+// SetBindReader registers live read and baseline-snapshot hooks on p while
+// NewPlayer is invoking a Binder (when p carries binding metadata). Outside
+// binding it is a no-op. Binders in external packages (such as
+// scenemodel.BindAnimClip) call this so resource.Track.Capture,
+// Player.CaptureBaseline, and Player.RestoreBaseline work automatically without
+// changing the Binder signature.
+func (p Property) SetBindReader(selfID string, read func() (float64, bool), snapshot func() (func(), bool)) {
+	if p.bindMeta == nil {
+		return
+	}
+	if selfID != "" {
+		p.bindMeta.selfID = selfID
+	}
+	p.bindMeta.read = read
+	p.bindMeta.snapshot = snapshot
+}
+
+// BindRegistry returns the *sceneformat.ComponentRegistry active while
+// NewPlayer is invoking a Binder, or nil outside binding.
+func (p Property) BindRegistry() *sceneformat.ComponentRegistry {
+	if p.bindMeta == nil {
+		return nil
+	}
+	return p.bindMeta.reg
+}
+
 // ColorValue packs a 32-bit RGBA core.Color into a lossless float64 for Binder callbacks.
 func ColorValue(c core.Color) float64 { return float64(uint32(c)) }
 
@@ -756,18 +782,12 @@ func (p Property) Set(o *sceneformat.ObjectDoc, v float64) {
 		}
 	case PropertyLightInnerCone:
 		if o.Light != nil && o.Light.Kind == sceneformat.LightSpot {
-			o.Light.InnerCone = max(f, 0)
-			if outer := o.Light.EffectiveOuterCone(); o.Light.InnerCone >= outer {
-				o.Light.InnerCone = math.Nextafter32(outer, 0)
-			}
+			o.Light.InnerCone = min(max(f, 0), math.Nextafter32(90, 0))
 		}
 	case PropertyLightOuterCone:
 		if o.Light != nil && o.Light.Kind == sceneformat.LightSpot {
 			val := min(max(f, 0.001), 90)
 			o.Light.OuterCone = &val
-			if o.Light.InnerCone >= val {
-				o.Light.InnerCone = math.Nextafter32(val, 0)
-			}
 		}
 	case PropertyCameraFOV:
 		if o.Camera != nil && o.Camera.EffectiveProjection() == sceneformat.ProjectionPerspective {
@@ -790,14 +810,10 @@ func (p Property) Set(o *sceneformat.ObjectDoc, v float64) {
 				val = max(val, 0.001)
 			}
 			o.Camera.Near = &val
-			if o.Camera.EffectiveFar() <= val {
-				far := val + 0.001
-				o.Camera.Far = &far
-			}
 		}
 	case PropertyCameraFar:
 		if o.Camera != nil {
-			val := max(f, o.Camera.EffectiveNear()+0.001)
+			val := f
 			o.Camera.Far = &val
 		}
 	}

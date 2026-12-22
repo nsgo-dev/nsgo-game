@@ -1457,6 +1457,41 @@ func (p *Player) sampleAnimationInto(
 		}
 		applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], hm, w)
 	}
+	// Mirror Channels-animated node TRS/weights into any pointer slot targeting
+	// the same node property before evaluating anim.Pointers, so PointerPose()
+	// and crossfades agree with Channels when another animation in the same glTF
+	// targets that node via KHR_animation_pointer.
+	if p.hasPointers {
+		for slot, link := range p.pointerNodeLinks {
+			if link.nodeIdx < 0 || link.nodeIdx >= len(dstLocal) {
+				continue
+			}
+			switch link.path {
+			case gltf.PathTranslation:
+				pos := dstLocal[link.nodeIdx].Pos
+				dst := growFloat32(dstPointers[slot], 3)
+				dst[0], dst[1], dst[2] = pos.X, pos.Y, pos.Z
+				dstPointers[slot] = dst
+			case gltf.PathRotation:
+				rot := dstLocal[link.nodeIdx].Rot
+				dst := growFloat32(dstPointers[slot], 4)
+				dst[0], dst[1], dst[2], dst[3] = rot.X, rot.Y, rot.Z, rot.W
+				dstPointers[slot] = dst
+			case gltf.PathScale:
+				sc := dstLocal[link.nodeIdx].Scale
+				dst := growFloat32(dstPointers[slot], 3)
+				dst[0], dst[1], dst[2] = sc.X, sc.Y, sc.Z
+				dstPointers[slot] = dst
+			case gltf.PathWeights:
+				if hasWeights && len(dstWeights[link.nodeIdx]) > 0 {
+					w := dstWeights[link.nodeIdx]
+					dst := growFloat32(dstPointers[slot], len(w))
+					copy(dst, w)
+					dstPointers[slot] = dst
+				}
+			}
+		}
+	}
 	if p.hasPointers && len(anim.Pointers) > 0 {
 		slots := p.animPointerSlots[animIndex]
 		pCursors := p.pointerCursorsFor(animIndex)

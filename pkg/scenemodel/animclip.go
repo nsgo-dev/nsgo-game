@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
@@ -24,6 +25,7 @@ type boundPartMatState struct {
 	part             *Part
 	init             Material
 	baseRGB          math3d.Vec3
+	tintRGB          math3d.Vec3
 	baseColorAlpha   float32
 	opacity          float32
 	alpha            float32
@@ -32,11 +34,6 @@ type boundPartMatState struct {
 	uvScale          [2]float32
 	uvOffset         [2]float32
 	uvRotation       float32
-	baseColorSet     bool
-	opacitySet       bool
-	alphaSet         bool
-	emissiveSet      bool
-	emissiveStrSet   bool
 }
 
 type boundLightState struct {
@@ -74,6 +71,10 @@ type boundCameraState struct {
 //   - 3D cameras: camera.fov, camera.orthoHeight, camera.near, camera.far
 //   - 3D morph targets: morph.<targetName> (or morph.<index>)
 //   - Registered component fields on objects carrying a *sceneformat.ObjectDoc
+//
+// Live readers and baseline snapshots are registered automatically on every
+// bound property so resource.Track.Capture, animclip.Player.CaptureBaseline,
+// and animclip.Player.RestoreBaseline work out of the box.
 //
 // Binding fails up front for a missing target, a material/light/camera/morph
 // track whose target lacks that capability or projection/light kind, or an
@@ -114,6 +115,7 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				part:             p,
 				init:             p.Material,
 				baseRGB:          p.Material.BaseColor.XYZ(),
+				tintRGB:          math3d.Vec3One(),
 				baseColorAlpha:   1,
 				opacity:          1,
 				alpha:            1,
@@ -193,8 +195,19 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 			if docObj == nil {
 				return nil, fmt.Errorf("scenemodel: target %q has no scene object document for component property %q", id, p.Name)
 			}
+			reg := p.BindRegistry()
 			prop := p
-			return func(v float64) { prop.Set(docObj, v) }, nil
+			p.SetBindReader(
+				self,
+				makeBoundComponentReader(docObj, prop, reg),
+				makeBoundComponentSnapshot(docObj, prop),
+			)
+			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
+				prop.Set(docObj, v)
+			}, nil
 		}
 
 		// Morph targets: morph.<targetName> or morph.<index>.
@@ -225,7 +238,49 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				}
 				return nil, fmt.Errorf("scenemodel: object %q has no morph target %q (available: %s)", id, targetName, strings.Join(avail, ", "))
 			}
+			p.SetBindReader(
+				self,
+				func() (float64, bool) {
+					w := bindings[0].drawable.MorphWeights()
+					if bindings[0].index >= len(w) {
+						return 0, false
+					}
+					return float64(w[bindings[0].index]), true
+				},
+				func() (func(), bool) {
+					origWeights := make([][]float32, len(bindings))
+					for i, b := range bindings {
+						origWeights[i] = slices.Clone(b.drawable.MorphWeights())
+					}
+					hadDocMap := docObj != nil && docObj.MorphWeights != nil
+					var origDocVal float32
+					var hadDocVal bool
+					if hadDocMap {
+						origDocVal, hadDocVal = docObj.MorphWeights[targetName]
+					}
+					return func() {
+						for i, b := range bindings {
+							if len(origWeights[i]) > 0 {
+								_ = b.drawable.SetMorphWeights(origWeights[i])
+							}
+						}
+						if docObj != nil && docObj.MorphWeights != nil {
+							if hadDocVal {
+								docObj.MorphWeights[targetName] = origDocVal
+							} else {
+								delete(docObj.MorphWeights, targetName)
+								if !hadDocMap && len(docObj.MorphWeights) == 0 {
+									docObj.MorphWeights = nil
+								}
+							}
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				fv := float32(v)
 				for _, b := range bindings {
 					w := b.drawable.MorphWeights()
@@ -260,7 +315,15 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 			}
 			st := getLightState(id, light, docObj)
 			prop := p
+			p.SetBindReader(
+				self,
+				makeBoundLightReader(st, prop),
+				makeBoundLightSnapshot(st, prop),
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				applyBoundLight(st, prop, v)
 			}, nil
 		}
@@ -279,7 +342,15 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 			}
 			st := getCameraState(id, cam, docObj)
 			prop := p
+			p.SetBindReader(
+				self,
+				makeBoundCameraReader(st, prop),
+				makeBoundCameraSnapshot(st, prop),
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				applyBoundCamera(st, prop, v)
 			}, nil
 		}
@@ -291,7 +362,15 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				return nil, fmt.Errorf("scenemodel: object %q has no mesh parts for %q", id, p.Name)
 			}
 			prop := p
+			p.SetBindReader(
+				self,
+				makeBoundMaterialReader(states, prop),
+				makeBoundMaterialSnapshot(states, prop),
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				applyBoundMaterial(states, prop, v)
 			}, nil
 		}
@@ -303,7 +382,29 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 		// 3D node transform, visibility, tint, and alpha.
 		switch p.Name {
 		case "x":
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(node.Local.Pos.X), true },
+				func() (func(), bool) {
+					origX := node.Local.Pos.X
+					var origDocX float32
+					if docObj != nil {
+						origDocX = docObj.X
+					}
+					return func() {
+						tr := node.Local
+						tr.Pos.X = origX
+						node.SetLocal(tr)
+						if docObj != nil {
+							docObj.X = origDocX
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				fv := float32(v)
 				tr := node.Local
 				tr.Pos.X = fv
@@ -313,7 +414,29 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				}
 			}, nil
 		case "y":
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(node.Local.Pos.Y), true },
+				func() (func(), bool) {
+					origY := node.Local.Pos.Y
+					var origDocY float32
+					if docObj != nil {
+						origDocY = docObj.Y
+					}
+					return func() {
+						tr := node.Local
+						tr.Pos.Y = origY
+						node.SetLocal(tr)
+						if docObj != nil {
+							docObj.Y = origDocY
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				fv := float32(v)
 				tr := node.Local
 				tr.Pos.Y = fv
@@ -323,7 +446,29 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				}
 			}, nil
 		case "posZ":
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(node.Local.Pos.Z), true },
+				func() (func(), bool) {
+					origZ := node.Local.Pos.Z
+					var origDocZ float32
+					if docObj != nil {
+						origDocZ = docObj.PosZ
+					}
+					return func() {
+						tr := node.Local
+						tr.Pos.Z = origZ
+						node.SetLocal(tr)
+						if docObj != nil {
+							docObj.PosZ = origDocZ
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				fv := float32(v)
 				tr := node.Local
 				tr.Pos.Z = fv
@@ -334,24 +479,89 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 			}, nil
 		case "rotX":
 			rst := getRotState(node, docObj)
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(rst.rotX), true },
+				func() (func(), bool) {
+					orig := rst.rotX
+					return func() {
+						rst.rotX = orig
+						applyBoundRotation(node, docObj, rst)
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				rst.rotX = float32(v)
 				applyBoundRotation(node, docObj, rst)
 			}, nil
 		case "rotY":
 			rst := getRotState(node, docObj)
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(rst.rotY), true },
+				func() (func(), bool) {
+					orig := rst.rotY
+					return func() {
+						rst.rotY = orig
+						applyBoundRotation(node, docObj, rst)
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				rst.rotY = float32(v)
 				applyBoundRotation(node, docObj, rst)
 			}, nil
 		case "rotZ", "rotation":
 			rst := getRotState(node, docObj)
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(rst.rotZ), true },
+				func() (func(), bool) {
+					orig := rst.rotZ
+					return func() {
+						rst.rotZ = orig
+						applyBoundRotation(node, docObj, rst)
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				rst.rotZ = float32(v)
 				applyBoundRotation(node, docObj, rst)
 			}, nil
 		case "scaleX":
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(node.Local.Scale.X), true },
+				func() (func(), bool) {
+					orig := node.Local.Scale.X
+					var origDoc *float32
+					if docObj != nil && docObj.ScaleX != nil {
+						v := *docObj.ScaleX
+						origDoc = &v
+					}
+					return func() {
+						tr := node.Local
+						tr.Scale.X = orig
+						node.SetLocal(tr)
+						if docObj != nil {
+							docObj.ScaleX = origDoc
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				fv := float32(v)
 				tr := node.Local
 				tr.Scale.X = fv
@@ -362,7 +572,30 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				}
 			}, nil
 		case "scaleY":
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(node.Local.Scale.Y), true },
+				func() (func(), bool) {
+					orig := node.Local.Scale.Y
+					var origDoc *float32
+					if docObj != nil && docObj.ScaleY != nil {
+						v := *docObj.ScaleY
+						origDoc = &v
+					}
+					return func() {
+						tr := node.Local
+						tr.Scale.Y = orig
+						node.SetLocal(tr)
+						if docObj != nil {
+							docObj.ScaleY = origDoc
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				fv := float32(v)
 				tr := node.Local
 				tr.Scale.Y = fv
@@ -373,7 +606,30 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				}
 			}, nil
 		case "scaleZ":
+			p.SetBindReader(
+				self,
+				func() (float64, bool) { return float64(node.Local.Scale.Z), true },
+				func() (func(), bool) {
+					orig := node.Local.Scale.Z
+					var origDoc *float32
+					if docObj != nil && docObj.ScaleZ != nil {
+						v := *docObj.ScaleZ
+						origDoc = &v
+					}
+					return func() {
+						tr := node.Local
+						tr.Scale.Z = orig
+						node.SetLocal(tr)
+						if docObj != nil {
+							docObj.ScaleZ = origDoc
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				fv := float32(v)
 				tr := node.Local
 				tr.Scale.Z = fv
@@ -384,7 +640,33 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				}
 			}, nil
 		case animclip.PropertyVisible:
+			p.SetBindReader(
+				self,
+				func() (float64, bool) {
+					if node.Visible {
+						return 1, true
+					}
+					return 0, true
+				},
+				func() (func(), bool) {
+					origVis := node.Visible
+					var origDocVis *bool
+					if docObj != nil && docObj.Visible != nil {
+						v := *docObj.Visible
+						origDocVis = &v
+					}
+					return func() {
+						node.Visible = origVis
+						if docObj != nil {
+							docObj.Visible = origDocVis
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				vis := v >= 0.5
 				node.Visible = vis
 				if docObj != nil {
@@ -393,14 +675,105 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 			}, nil
 		case animclip.PropertyTint:
 			prop := p
+			// For scene objects carrying an ObjectDoc, Renderer.Prepare multiplies
+			// u.BaseColor by objectColor(d.Node) which reads docObj.Tint directly
+			// (matching cutscene.TimelinePlayer without double-multiplying). For
+			// glTF sub-nodes without their own ObjectDoc, compose tintRGB directly
+			// into each bound part's Material.BaseColor.XYZ.
+			var subStates []*boundPartMatState
+			if docObj == nil {
+				subStates = getMatStates(id, node)
+			}
+			p.SetBindReader(
+				self,
+				func() (float64, bool) {
+					if docObj != nil {
+						if docObj.Tint == "" {
+							return animclip.ColorValue(core.Color(0xffffffff)), true
+						}
+						c, err := core.ParseColor(docObj.Tint)
+						if err != nil {
+							return animclip.ColorValue(core.Color(0xffffffff)), true
+						}
+						return animclip.ColorValue(c), true
+					}
+					if len(subStates) > 0 {
+						return animclip.ColorValue(linearRGBAlphaToColor(subStates[0].tintRGB, 1)), true
+					}
+					return animclip.ColorValue(core.Color(0xffffffff)), true
+				},
+				func() (func(), bool) {
+					if docObj != nil {
+						origTint := docObj.Tint
+						return func() {
+							docObj.Tint = origTint
+						}, true
+					}
+					origRGB := make([]math3d.Vec3, len(subStates))
+					for i, st := range subStates {
+						origRGB[i] = st.tintRGB
+					}
+					return func() {
+						for i, st := range subStates {
+							st.tintRGB = origRGB[i]
+							flushBoundPartBaseColor(st)
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
+				col := prop.Color(v)
 				if docObj != nil {
-					docObj.Tint = animclip.FormatColor(prop.Color(v))
+					docObj.Tint = animclip.FormatColor(col)
+					return
+				}
+				rgb, _ := colorToLinearRGBAlpha(col)
+				for _, st := range subStates {
+					st.tintRGB = rgb
+					flushBoundPartBaseColor(st)
 				}
 			}, nil
 		case "alpha":
 			states := getMatStates(id, node)
+			p.SetBindReader(
+				self,
+				func() (float64, bool) {
+					if docObj != nil {
+						return float64(docObj.EffectiveAlpha()), true
+					}
+					if len(states) > 0 {
+						return float64(states[0].alpha), true
+					}
+					return 1, true
+				},
+				func() (func(), bool) {
+					var origDocAlpha *float32
+					if docObj != nil && docObj.Alpha != nil {
+						v := *docObj.Alpha
+						origDocAlpha = &v
+					}
+					origAlphas := make([]float32, len(states))
+					for i, st := range states {
+						origAlphas[i] = st.alpha
+					}
+					return func() {
+						if docObj != nil {
+							docObj.Alpha = origDocAlpha
+						}
+						for i, st := range states {
+							st.alpha = origAlphas[i]
+							flushBoundPartAlpha(st)
+						}
+					}, true
+				},
+			)
 			return func(v float64) {
+				if !isFinite64(v) {
+					return
+				}
 				fv := clampUnitF32(float32(v))
 				if docObj != nil {
 					val := fv
@@ -408,7 +781,6 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 				}
 				for _, st := range states {
 					st.alpha = fv
-					st.alphaSet = true
 					flushBoundPartAlpha(st)
 				}
 			}, nil
@@ -416,6 +788,396 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 			return nil, fmt.Errorf("scenemodel: property %q is not supported by BindAnimClip", p.Name)
 		}
 	}
+}
+
+func isFinite64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func makeBoundComponentReader(o *sceneformat.ObjectDoc, prop animclip.Property, reg *sceneformat.ComponentRegistry) func() (float64, bool) {
+	if prop.Kind == animclip.KindColor {
+		return func() (float64, bool) {
+			cs, err := prop.GetColor(o, reg)
+			if err != nil || cs == "" {
+				return 0, false
+			}
+			c, err := core.ParseColor(cs)
+			if err != nil {
+				return 0, false
+			}
+			return animclip.ColorValue(c), true
+		}
+	}
+	return func() (float64, bool) {
+		v, err := prop.Get(o, reg)
+		if err != nil {
+			return 0, false
+		}
+		return v, true
+	}
+}
+
+func makeBoundComponentSnapshot(o *sceneformat.ObjectDoc, prop animclip.Property) func() (func(), bool) {
+	return func() (func(), bool) {
+		hadComps := o.Components != nil
+		var origVal any
+		var hadComp, hadField bool
+		if hadComps {
+			if m, ok := o.Components[prop.Component].(map[string]any); ok {
+				hadComp = true
+				origVal, hadField = m[prop.Field]
+			}
+		}
+		return func() {
+			if !hadComp {
+				if o.Components != nil {
+					delete(o.Components, prop.Component)
+					if !hadComps && len(o.Components) == 0 {
+						o.Components = nil
+					}
+				}
+				return
+			}
+			m, ok := o.Components[prop.Component].(map[string]any)
+			if !ok {
+				return
+			}
+			if hadField {
+				m[prop.Field] = origVal
+			} else {
+				delete(m, prop.Field)
+			}
+		}, true
+	}
+}
+
+func makeBoundMaterialReader(states []*boundPartMatState, p animclip.Property) func() (float64, bool) {
+	st := states[0]
+	switch p.Name {
+	case animclip.PropertyMaterialBaseColor:
+		return func() (float64, bool) {
+			return animclip.ColorValue(linearRGBAlphaToColor(st.baseRGB, clampUnitF32(st.init.BaseColor.W*st.baseColorAlpha))), true
+		}
+	case animclip.PropertyMaterialOpacity:
+		return func() (float64, bool) { return float64(st.opacity), true }
+	case animclip.PropertyMaterialMetallic:
+		return func() (float64, bool) { return float64(st.part.Material.Metallic), true }
+	case animclip.PropertyMaterialRoughness:
+		return func() (float64, bool) { return float64(st.part.Material.Roughness), true }
+	case animclip.PropertyMaterialEmissive:
+		return func() (float64, bool) {
+			return animclip.ColorValue(linearRGBAlphaToColor(st.emissiveRGB, 1)), true
+		}
+	case animclip.PropertyMaterialEmissiveStrength:
+		return func() (float64, bool) { return float64(st.emissiveStrength), true }
+	case animclip.PropertyMaterialUVOffsetX:
+		return func() (float64, bool) { return float64(st.uvOffset[0]), true }
+	case animclip.PropertyMaterialUVOffsetY:
+		return func() (float64, bool) { return float64(st.uvOffset[1]), true }
+	case animclip.PropertyMaterialUVScaleX:
+		return func() (float64, bool) { return float64(st.uvScale[0]), true }
+	case animclip.PropertyMaterialUVScaleY:
+		return func() (float64, bool) { return float64(st.uvScale[1]), true }
+	case animclip.PropertyMaterialUVRotation:
+		return func() (float64, bool) { return float64(st.uvRotation), true }
+	default:
+		return nil
+	}
+}
+
+func makeBoundMaterialSnapshot(states []*boundPartMatState, p animclip.Property) func() (func(), bool) {
+	return func() (func(), bool) {
+		switch p.Name {
+		case animclip.PropertyMaterialBaseColor:
+			origRGB := make([]math3d.Vec3, len(states))
+			origA := make([]float32, len(states))
+			for i, st := range states {
+				origRGB[i] = st.baseRGB
+				origA[i] = st.baseColorAlpha
+			}
+			return func() {
+				for i, st := range states {
+					st.baseRGB = origRGB[i]
+					st.baseColorAlpha = origA[i]
+					flushBoundPartBaseColor(st)
+					flushBoundPartAlpha(st)
+				}
+			}, true
+		case animclip.PropertyMaterialOpacity:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.opacity
+			}
+			return func() {
+				for i, st := range states {
+					st.opacity = orig[i]
+					flushBoundPartAlpha(st)
+				}
+			}, true
+		case animclip.PropertyMaterialMetallic:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.part.Material.Metallic
+			}
+			return func() {
+				for i, st := range states {
+					st.part.Material.Metallic = orig[i]
+				}
+			}, true
+		case animclip.PropertyMaterialRoughness:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.part.Material.Roughness
+			}
+			return func() {
+				for i, st := range states {
+					st.part.Material.Roughness = orig[i]
+				}
+			}, true
+		case animclip.PropertyMaterialEmissive:
+			orig := make([]math3d.Vec3, len(states))
+			for i, st := range states {
+				orig[i] = st.emissiveRGB
+			}
+			return func() {
+				for i, st := range states {
+					st.emissiveRGB = orig[i]
+					flushBoundPartEmissive(st)
+				}
+			}, true
+		case animclip.PropertyMaterialEmissiveStrength:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.emissiveStrength
+			}
+			return func() {
+				for i, st := range states {
+					st.emissiveStrength = orig[i]
+					flushBoundPartEmissive(st)
+				}
+			}, true
+		case animclip.PropertyMaterialUVOffsetX:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.uvOffset[0]
+			}
+			return func() {
+				for i, st := range states {
+					st.uvOffset[0] = orig[i]
+					st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+				}
+			}, true
+		case animclip.PropertyMaterialUVOffsetY:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.uvOffset[1]
+			}
+			return func() {
+				for i, st := range states {
+					st.uvOffset[1] = orig[i]
+					st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+				}
+			}, true
+		case animclip.PropertyMaterialUVScaleX:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.uvScale[0]
+			}
+			return func() {
+				for i, st := range states {
+					st.uvScale[0] = orig[i]
+					st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+				}
+			}, true
+		case animclip.PropertyMaterialUVScaleY:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.uvScale[1]
+			}
+			return func() {
+				for i, st := range states {
+					st.uvScale[1] = orig[i]
+					st.part.Material.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+				}
+			}, true
+		case animclip.PropertyMaterialUVRotation:
+			orig := make([]float32, len(states))
+			for i, st := range states {
+				orig[i] = st.uvRotation
+			}
+			return func() {
+				for i, st := range states {
+					st.uvRotation = orig[i]
+					st.part.Material.UVRotation = orig[i]
+				}
+			}, true
+		default:
+			return nil, false
+		}
+	}
+}
+
+func makeBoundLightReader(st *boundLightState, p animclip.Property) func() (float64, bool) {
+	switch p.Name {
+	case animclip.PropertyLightColor:
+		return func() (float64, bool) {
+			if st.light.Doc.Color == "" {
+				return animclip.ColorValue(core.Color(0xffffffff)), true
+			}
+			c, err := core.ParseColor(st.light.Doc.Color)
+			if err != nil {
+				return animclip.ColorValue(core.Color(0xffffffff)), true
+			}
+			return animclip.ColorValue(c), true
+		}
+	case animclip.PropertyLightIntensity:
+		return func() (float64, bool) { return float64(st.light.Doc.EffectiveIntensity()), true }
+	case animclip.PropertyLightRange:
+		return func() (float64, bool) { return float64(st.light.Doc.Range), true }
+	case animclip.PropertyLightInnerCone:
+		return func() (float64, bool) { return float64(st.innerDeg), true }
+	case animclip.PropertyLightOuterCone:
+		return func() (float64, bool) { return float64(st.outerDeg), true }
+	default:
+		return nil
+	}
+}
+
+func makeBoundLightSnapshot(st *boundLightState, p animclip.Property) func() (func(), bool) {
+	syncDoc := func() {
+		if st.docObj != nil && st.docObj.Light != nil {
+			*st.docObj.Light = *st.light.Doc.Clone()
+		}
+	}
+	return func() (func(), bool) {
+		switch p.Name {
+		case animclip.PropertyLightColor:
+			orig := st.light.Doc.Color
+			return func() {
+				st.light.Doc.Color = orig
+				syncDoc()
+			}, true
+		case animclip.PropertyLightIntensity:
+			var orig *float32
+			if st.light.Doc.Intensity != nil {
+				v := *st.light.Doc.Intensity
+				orig = &v
+			}
+			return func() {
+				st.light.Doc.Intensity = orig
+				syncDoc()
+			}, true
+		case animclip.PropertyLightRange:
+			orig := st.light.Doc.Range
+			return func() {
+				st.light.Doc.Range = orig
+				syncDoc()
+			}, true
+		case animclip.PropertyLightInnerCone:
+			origInner := st.innerDeg
+			origDocInner := st.light.Doc.InnerCone
+			return func() {
+				st.innerDeg = origInner
+				st.light.Doc.InnerCone = origDocInner
+				syncDoc()
+			}, true
+		case animclip.PropertyLightOuterCone:
+			origOuter := st.outerDeg
+			var origDocOuter *float32
+			if st.light.Doc.OuterCone != nil {
+				v := *st.light.Doc.OuterCone
+				origDocOuter = &v
+			}
+			return func() {
+				st.outerDeg = origOuter
+				st.light.Doc.OuterCone = origDocOuter
+				syncDoc()
+			}, true
+		default:
+			return nil, false
+		}
+	}
+}
+
+func makeBoundCameraReader(st *boundCameraState, p animclip.Property) func() (float64, bool) {
+	switch p.Name {
+	case animclip.PropertyCameraFOV:
+		return func() (float64, bool) { return float64(st.cam.Doc.EffectiveFOV()), true }
+	case animclip.PropertyCameraOrthoHeight:
+		return func() (float64, bool) { return float64(st.cam.Doc.EffectiveOrthoHeight()), true }
+	case animclip.PropertyCameraNear:
+		return func() (float64, bool) { return float64(st.near), true }
+	case animclip.PropertyCameraFar:
+		return func() (float64, bool) { return float64(st.far), true }
+	default:
+		return nil
+	}
+}
+
+func makeBoundCameraSnapshot(st *boundCameraState, p animclip.Property) func() (func(), bool) {
+	syncDoc := func() {
+		if st.docObj != nil && st.docObj.Camera != nil {
+			*st.docObj.Camera = *st.cam.Doc.Clone()
+		}
+	}
+	return func() (func(), bool) {
+		switch p.Name {
+		case animclip.PropertyCameraFOV:
+			orig := st.cam.Doc.Clone()
+			return func() {
+				st.cam.Doc.FOV = orig.FOV
+				st.cam.Doc.FocalLength = orig.FocalLength
+				st.cam.Doc.SensorWidth = orig.SensorWidth
+				st.cam.Doc.SensorHeight = orig.SensorHeight
+				st.cam.Doc.SensorFit = orig.SensorFit
+				syncDoc()
+			}, true
+		case animclip.PropertyCameraOrthoHeight:
+			var orig *float32
+			if st.cam.Doc.OrthoHeight != nil {
+				v := *st.cam.Doc.OrthoHeight
+				orig = &v
+			}
+			return func() {
+				st.cam.Doc.OrthoHeight = orig
+				syncDoc()
+			}, true
+		case animclip.PropertyCameraNear:
+			origNear := st.near
+			var origDocNear *float32
+			if st.cam.Doc.Near != nil {
+				v := *st.cam.Doc.Near
+				origDocNear = &v
+			}
+			return func() {
+				st.near = origNear
+				st.cam.Doc.Near = origDocNear
+				syncDoc()
+			}, true
+		case animclip.PropertyCameraFar:
+			origFar := st.far
+			var origDocFar *float32
+			if st.cam.Doc.Far != nil {
+				v := *st.cam.Doc.Far
+				origDocFar = &v
+			}
+			return func() {
+				st.far = origFar
+				st.cam.Doc.Far = origDocFar
+				syncDoc()
+			}, true
+		default:
+			return nil, false
+		}
+	}
+}
+
+func linearRGBAlphaToColor(rgb math3d.Vec3, alpha float32) core.Color {
+	r := linearChannelToSRGBByte(rgb.X)
+	g := linearChannelToSRGBByte(rgb.Y)
+	b := linearChannelToSRGBByte(rgb.Z)
+	a := uint8(math.Round(float64(clampUnitF32(alpha)) * 255))
+	return core.Color(uint32(r)<<24 | uint32(g)<<16 | uint32(b)<<8 | uint32(a))
 }
 
 func applyBoundRotation(node *scene3d.Node, docObj *sceneformat.ObjectDoc, rst *boundRotState) {
@@ -444,17 +1206,13 @@ func applyBoundMaterial(states []*boundPartMatState, p animclip.Property, v floa
 		for _, st := range states {
 			st.baseRGB = rgb
 			st.baseColorAlpha = float32(a)
-			st.baseColorSet = true
-			st.part.Material.BaseColor.X = clampUnitF32(rgb.X)
-			st.part.Material.BaseColor.Y = clampUnitF32(rgb.Y)
-			st.part.Material.BaseColor.Z = clampUnitF32(rgb.Z)
+			flushBoundPartBaseColor(st)
 			flushBoundPartAlpha(st)
 		}
 	case animclip.PropertyMaterialOpacity:
 		op := clampUnitF32(float32(v))
 		for _, st := range states {
 			st.opacity = op
-			st.opacitySet = true
 			flushBoundPartAlpha(st)
 		}
 	case animclip.PropertyMaterialMetallic:
@@ -471,14 +1229,12 @@ func applyBoundMaterial(states []*boundPartMatState, p animclip.Property, v floa
 		rgb, _ := colorToLinearRGBAlpha(p.Color(v))
 		for _, st := range states {
 			st.emissiveRGB = rgb
-			st.emissiveSet = true
 			flushBoundPartEmissive(st)
 		}
 	case animclip.PropertyMaterialEmissiveStrength:
 		s := max(float32(v), 0)
 		for _, st := range states {
 			st.emissiveStrength = s
-			st.emissiveStrSet = true
 			flushBoundPartEmissive(st)
 		}
 	case animclip.PropertyMaterialUVOffsetX:
@@ -512,6 +1268,12 @@ func applyBoundMaterial(states []*boundPartMatState, p animclip.Property, v floa
 			st.part.Material.UVRotation = f
 		}
 	}
+}
+
+func flushBoundPartBaseColor(st *boundPartMatState) {
+	st.part.Material.BaseColor.X = clampUnitF32(st.baseRGB.X * st.tintRGB.X)
+	st.part.Material.BaseColor.Y = clampUnitF32(st.baseRGB.Y * st.tintRGB.Y)
+	st.part.Material.BaseColor.Z = clampUnitF32(st.baseRGB.Z * st.tintRGB.Z)
 }
 
 func flushBoundPartAlpha(st *boundPartMatState) {

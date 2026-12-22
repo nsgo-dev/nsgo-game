@@ -76,13 +76,15 @@ func CollectClipEvents(events []ClipEvent, prevTime, nextTime, duration float32,
 // (prev, next], and interior events (0 < Time < duration) fire on both the
 // forward pass (ascending order) and reverse pass (descending order).
 func CollectClipEventsWithMode(events []ClipEvent, prevTime, nextTime, duration float32, mode LoopMode) []ClipEvent {
-	if len(events) == 0 || duration <= 0 {
-		return nil
-	}
-
 	dur := float64(duration)
 	p0 := float64(prevTime)
 	p1 := float64(nextTime)
+	if len(events) == 0 || duration <= 0 ||
+		math.IsNaN(dur) || math.IsInf(dur, 0) ||
+		math.IsNaN(p0) || math.IsInf(p0, 0) ||
+		math.IsNaN(p1) || math.IsInf(p1, 0) {
+		return nil
+	}
 
 	// Build a stably sorted slice of in-range events without mutating caller input.
 	sorted := make([]ClipEvent, 0, len(events))
@@ -243,11 +245,14 @@ func collectDirected(events []ClipEvent, prev, next, duration float64, loop bool
 }
 
 func collectDirectedWithMode(events []ClipEvent, prev, next, duration float64, mode LoopMode) []ClipEvent {
+	if len(events) == 0 || duration <= 0 ||
+		math.IsNaN(duration) || math.IsInf(duration, 0) ||
+		math.IsNaN(prev) || math.IsInf(prev, 0) ||
+		math.IsNaN(next) || math.IsInf(next, 0) {
+		return nil
+	}
 	if next >= prev {
 		return CollectClipEventsWithMode(events, float32(prev), float32(next), float32(duration), mode)
-	}
-	if len(events) == 0 || duration <= 0 {
-		return nil
 	}
 	if mode == LoopPingPong {
 		// Because the ping-pong triangle wave is symmetric about 2*duration

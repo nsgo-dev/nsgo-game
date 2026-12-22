@@ -177,7 +177,7 @@ func RetargetWithReport(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap,
 		roleOfDst[dstBones[role]] = role
 	}
 	times := retargetTimes(src, opts.FrameRate)
-	out := &Clip{Name: src.Name, Duration: src.Duration, Loop: src.Loop, JointCount: dstRig.JointCount(), Events: slices.Clone(src.Events)}
+	out := &Clip{Name: src.Name, Duration: src.Duration, Loop: src.Loop, LoopMode: src.LoopMode, JointCount: dstRig.JointCount(), Events: slices.Clone(src.Events)}
 	tracks := make(map[int]*JointTrack, len(roles)+len(chains))
 	newTrack := func(j int, moves bool) {
 		rest := dstRest.Joints[j]

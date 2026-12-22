@@ -64,19 +64,13 @@ func pointerValAt(vals []float32, i int) float32 {
 }
 
 func isNodeRotationPointer(pointer string) bool {
-	if !strings.HasPrefix(pointer, "/nodes/") || !strings.HasSuffix(pointer, "/rotation") {
-		return false
-	}
-	seg, ok := splitGLTFJSONPointer(pointer)
-	return ok && len(seg) == 3 && seg[0] == "nodes" && seg[2] == "rotation"
+	_, prop, ok := parseNodePointer(pointer)
+	return ok && prop == "rotation"
 }
 
 func isNodeScalePointer(pointer string) bool {
-	if !strings.HasPrefix(pointer, "/nodes/") || !strings.HasSuffix(pointer, "/scale") {
-		return false
-	}
-	seg, ok := splitGLTFJSONPointer(pointer)
-	return ok && len(seg) == 3 && seg[0] == "nodes" && seg[2] == "scale"
+	_, prop, ok := parseNodePointer(pointer)
+	return ok && prop == "scale"
 }
 
 func parseNodePointer(pointer string) (nodeIdx int, prop string, ok bool) {

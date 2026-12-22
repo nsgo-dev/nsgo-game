@@ -237,7 +237,7 @@ type TimeSeek struct {
 func NewTimeSeek(clip *Clip) *TimeSeek {
 	loop := false
 	if clip != nil {
-		loop = clip.Loop
+		loop = clip.EffectiveLoopMode() != LoopOnce
 	}
 	return &TimeSeek{Clip: clip, Loop: loop}
 }
@@ -296,9 +296,9 @@ func (t *TimeSeek) Update(dt time.Duration) Pose {
 		if dt > 0 && t.Clip.Duration > 0 {
 			next := t.time + dt
 			switch {
-			case t.Clip.LoopMode == LoopPingPong:
+			case t.Clip.EffectiveLoopMode() == LoopPingPong:
 				next = wrapPingPongPhase(next, t.Clip.Duration)
-			case t.Loop:
+			case t.Loop || t.Clip.EffectiveLoopMode() == LoopRepeat:
 				next = modDuration(next, t.Clip.Duration)
 			case next > t.Clip.Duration:
 				next = t.Clip.Duration
@@ -325,9 +325,9 @@ func (t *TimeSeek) Pose() Pose {
 		}
 		pos := t.time
 		switch {
-		case t.Clip.LoopMode == LoopPingPong:
+		case t.Clip.EffectiveLoopMode() == LoopPingPong:
 			pos = pingPongDuration(pos, t.Clip.Duration)
-		case t.Loop:
+		case t.Loop || t.Clip.EffectiveLoopMode() == LoopRepeat:
 			pos = modDuration(pos, t.Clip.Duration)
 		case pos > t.Clip.Duration:
 			pos = t.Clip.Duration
@@ -403,9 +403,9 @@ func (a *AddNode) Update(dt time.Duration) Pose {
 			scaled := scaleSignedDuration(dt, a.Speed)
 			next := a.time + scaled
 			switch {
-			case a.Clip.LoopMode == LoopPingPong:
+			case a.Clip.EffectiveLoopMode() == LoopPingPong:
 				next = wrapPingPongPhase(next, a.Clip.Duration)
-			case a.Loop:
+			case a.Loop || a.Clip.EffectiveLoopMode() == LoopRepeat:
 				next = modDuration(next, a.Clip.Duration)
 			default:
 				if next < 0 {
@@ -434,8 +434,13 @@ func (a *AddNode) Pose() Pose {
 	case a.Clip != nil:
 		clip = a.Clip
 		pos := a.time
-		if a.Clip.LoopMode == LoopPingPong && a.Clip.Duration > 0 {
-			pos = pingPongDuration(pos, a.Clip.Duration)
+		if a.Clip.Duration > 0 {
+			switch {
+			case a.Clip.EffectiveLoopMode() == LoopPingPong:
+				pos = pingPongDuration(pos, a.Clip.Duration)
+			case a.Loop || a.Clip.EffectiveLoopMode() == LoopRepeat:
+				pos = modDuration(pos, a.Clip.Duration)
+			}
 		}
 		addPose = a.Clip.sampleClamped(pos)
 	default:
@@ -589,9 +594,9 @@ func (c *clipSampler) Update(dt time.Duration) Pose {
 	if dt > 0 && c.clip.Duration > 0 {
 		next := c.time + dt
 		switch {
-		case c.clip.LoopMode == LoopPingPong:
+		case c.clip.EffectiveLoopMode() == LoopPingPong:
 			next = wrapPingPongPhase(next, c.clip.Duration)
-		case c.loop:
+		case c.loop || c.clip.EffectiveLoopMode() == LoopRepeat:
 			next = modDuration(next, c.clip.Duration)
 		case next > c.clip.Duration:
 			next = c.clip.Duration
@@ -610,9 +615,9 @@ func (c *clipSampler) Pose() Pose {
 	}
 	t := c.time
 	switch {
-	case c.clip.LoopMode == LoopPingPong:
+	case c.clip.EffectiveLoopMode() == LoopPingPong:
 		t = pingPongDuration(t, c.clip.Duration)
-	case c.loop:
+	case c.loop || c.clip.EffectiveLoopMode() == LoopRepeat:
 		t = modDuration(t, c.clip.Duration)
 	case t > c.clip.Duration:
 		t = c.clip.Duration

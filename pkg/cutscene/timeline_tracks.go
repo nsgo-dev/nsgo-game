@@ -1489,7 +1489,7 @@ func clampNonNeg32(v float32) float32 {
 func materialTrackProblem(tr *resource.Track, additive bool) string {
 	prop, err := animclip.Lookup(nil, tr.Property)
 	if err != nil || !prop.IsMaterial() {
-		return "unknown material property (want material.baseColor, material.opacity, material.metallic, material.roughness, material.emissive or material.emissiveStrength)"
+		return "unknown material property (want material.baseColor, material.opacity, material.metallic, material.roughness, material.emissive, material.emissiveStrength, material.uvOffsetX, material.uvOffsetY, material.uvScaleX, material.uvScaleY or material.uvRotation)"
 	}
 	if prop.Kind == animclip.KindColor {
 		if !tr.IsColorTrack() {

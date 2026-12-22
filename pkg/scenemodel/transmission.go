@@ -443,6 +443,7 @@ struct VertexOut {
 	@location(4) local_normal: vec3<f32>,
 }
 
+`+uvTransformWGSL+`
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
@@ -450,7 +451,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.clip = camera.view_proj * world;
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	return out;

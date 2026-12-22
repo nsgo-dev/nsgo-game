@@ -251,7 +251,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.clip = camera.view_proj * world;
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	return out;
@@ -283,7 +283,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.clip = camera.view_proj * world;
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.color = in.color;
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
@@ -323,8 +323,26 @@ struct PBRDrawUniform {
 @group(3) @binding(5) var occlusion_samp: sampler;
 @group(3) @binding(6) var emissive_tex: texture_2d<f32>;
 @group(3) @binding(7) var emissive_samp: sampler;
-`+vertexStage+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
+`+uvTransformWGSL+vertexStage+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
 }
+
+// uvTransformWGSL transforms mesh UVs in glTF KHR_texture_transform order (T * R * S),
+// decoding the counter-clockwise rotation packed into emissive.w alongside the alpha-blend flag.
+const uvTransformWGSL = `
+fn sm_transform_uv(uv: vec2<f32>, uv_transform: vec4<f32>, emissive_w: f32) -> vec2<f32> {
+	let s = uv * uv_transform.xy;
+	var rot = -emissive_w;
+	if (emissive_w > 0.5) {
+		rot = emissive_w - 1.0;
+	}
+	if (rot != 0.0) {
+		let c = cos(rot);
+		let sn = sin(rot);
+		return vec2<f32>(c * s.x + sn * s.y, -sn * s.x + c * s.y) + uv_transform.zw;
+	}
+	return s + uv_transform.zw;
+}
+`
 
 // sceneUnusedWGSLFunctions are the legacy non-clearcoat/unlayered convenience wrappers render3d's LightWGSL and clustered WGSL declare that scenemodel's shaders never call; stripping them keeps every shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var sceneUnusedWGSLFunctions = []string{
@@ -3793,6 +3811,9 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	u.Layer = layer
 	u.Fade = fade
 	u.UVTransform = sanitizeUVTransform(m.UVTransform)
+	if isFinite32(m.UVRotation) {
+		u.UVRotation = m.UVRotation
+	}
 	u.ObjectID = objectIDHash(d.Object)
 	u.Triplanar = m.Triplanar
 	return u

@@ -422,12 +422,26 @@ func sliceGLTFChannel(
 	outVals = append(outVals, val0...)
 	outVals = append(outVals, out0...)
 
+	zeros := make([]float32, stride)
 	for k := range n {
 		kt := float64(times[k])
 		if kt > s64 && kt < e64 {
 			outTimes = append(outTimes, float32(kt-s64))
 			base := k * 3 * stride
-			outVals = append(outVals, values[base:base+3*stride]...)
+			// Original key 0's inTan is unused before times[0], and original key n-1's
+			// outTan is unused after times[n-1]. When the subclip extends past either
+			// boundary, zero the exposed tangent so the clamped hold region stays flat.
+			if k == 0 {
+				outVals = append(outVals, zeros...)
+			} else {
+				outVals = append(outVals, values[base:base+stride]...)
+			}
+			outVals = append(outVals, values[base+stride:base+2*stride]...)
+			if k == n-1 {
+				outVals = append(outVals, zeros...)
+			} else {
+				outVals = append(outVals, values[base+2*stride:base+3*stride]...)
+			}
 		}
 	}
 
@@ -562,7 +576,7 @@ func MakeClipAdditive(clip *Clip, refTime float32, refClip ...*Clip) (*Clip, err
 				origin = rm.Weights
 			}
 			subtractChannelRef(ch.Values, origin, ch.Stride, ch.Interpolation == gltf.InterpolationCubicSpline)
-			outMorphs[i] = morphTrack{channel: ch, rest: make([]float32, ch.Stride)}
+			outMorphs[i] = morphTrack{channel: ch, rest: slices.Clone(mt.rest)}
 		}
 	}
 
@@ -611,17 +625,26 @@ func MakeClipAdditive(clip *Clip, refTime float32, refClip ...*Clip) (*Clip, err
 		}
 	}
 
+	var outPointerRest map[string][]float32
+	if len(clip.pointerRest) > 0 {
+		outPointerRest = make(map[string][]float32, len(clip.pointerRest))
+		for k, v := range clip.pointerRest {
+			outPointerRest[k] = slices.Clone(v)
+		}
+	}
+
 	return &Clip{
-		Name:       clip.Name,
-		Duration:   clip.Duration,
-		Loop:       clip.Loop,
-		LoopMode:   clip.LoopMode,
-		JointCount: clip.JointCount,
-		Tracks:     outTracks,
-		Events:     outEvents,
-		Pointers:   outPointers,
-		morphs:     outMorphs,
-		curves:     outCurves,
+		Name:        clip.Name,
+		Duration:    clip.Duration,
+		Loop:        clip.Loop,
+		LoopMode:    clip.LoopMode,
+		JointCount:  clip.JointCount,
+		Tracks:      outTracks,
+		Events:      outEvents,
+		Pointers:    outPointers,
+		pointerRest: outPointerRest,
+		morphs:      outMorphs,
+		curves:      outCurves,
 	}, nil
 }
 
