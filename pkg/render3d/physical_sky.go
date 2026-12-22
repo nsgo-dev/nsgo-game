@@ -328,10 +328,16 @@ func (a *physSkyAtmosphere) lightOpticalDepth(pos [3]float64) (od physOpticalDep
 	return od, true
 }
 
-// physSample returns the distance and step length of sample i of n along a ray of the given length. Samples are spaced by the square of their index, t = length*s*s for s = (i+0.5)/n, so they crowd near the ray's start, where it is lowest and the air densest; the step is dt/ds/n = 2*length*s/n.
+// physSample returns the distance and step length of sample i of n along a ray of the given length. Samples are spaced by the square of their index, t = length*s*s for s = (i+0.5)/n, so they crowd near the ray's start, which for a ray from the ground or one rising toward the sun is where it is lowest and the air densest; the step is dt/ds/n = 2*length*s/n.
 func physSample(length float64, i, n int) (t, ds float64) {
 	s := (float64(i) + 0.5) / float64(n)
 	return length * s * s, 2 * length * s / float64(n)
+}
+
+// physSampleFromEnd mirrors physSample for rays that descend into denser air, such as a view from high up that ends on the ground: samples crowd near the ray's end, t = length*(1-s*s) for s = (n-i-0.5)/n, and still run from the start to the end as i grows.
+func physSampleFromEnd(length float64, i, n int) (t, ds float64) {
+	s := (float64(n-i) - 0.5) / float64(n)
+	return length * (1 - s*s), 2 * length * s / float64(n)
 }
 
 func (a *physSkyAtmosphere) transmittance(od physOpticalDepth) [3]float64 {
@@ -390,11 +396,24 @@ func (a *physSkyAtmosphere) scatter(origin, dir [3]float64) [3]float64 {
 	g := a.mieG
 	phaseM := (1 - g*g) / (4 * math.Pi * math.Pow(1+g*g-2*g*mu, 1.5))
 
+	// A segment that ends more than the thinner scale height below where it starts, as from an observer high up looking at the ground, has its densest air at the far end, so its samples crowd there. Segments from near the ground, and those that dip and rise again, keep crowding at their start.
+	startHeight := physLen(physAdd(origin, physScale(dir, start)))
+	endHeight := physLen(physAdd(origin, physScale(dir, end)))
+	descends := startHeight-endHeight > min(a.rayleighHeight, a.mieHeight)
+
 	var sumR, sumM [3]float64
 	var od physOpticalDepth
 	for i := range physSkyViewSamples {
-		t, ds := physSample(end-start, i, physSkyViewSamples)
-		pos := physAdd(origin, physScale(dir, start+t))
+		// Each branch computes pos from its own t, so the default path keeps the old expression shape and its fused multiply-adds.
+		var pos [3]float64
+		var ds float64
+		if descends {
+			t, step := physSampleFromEnd(end-start, i, physSkyViewSamples)
+			pos, ds = physAdd(origin, physScale(dir, start+t)), step
+		} else {
+			t, step := physSample(end-start, i, physSkyViewSamples)
+			pos, ds = physAdd(origin, physScale(dir, start+t)), step
+		}
 		dR, dM, dO := a.densities(physLen(pos) - a.planetRadius)
 		dR *= ds
 		dM *= ds
