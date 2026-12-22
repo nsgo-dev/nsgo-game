@@ -1162,6 +1162,7 @@ type Renderer struct {
 	mtoonPipes      [2][litPipelineIDs]*gpu.Pipeline
 	mtoonPipeGroups [2]uint16
 	mtoonParts      map[*Part]*mtoonPartGPU
+	mtoonMapCache   map[mtoonTexKey]*sharedMToonMaps
 	shading         Shading
 	// depthNear and depthFar are the ShadingDepth range SetDepthRange set; a zero depthFar means the camera's planes (depthRange).
 	depthNear float32
@@ -4726,7 +4727,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		r.writeSkyUniform(cam)
 		near, far := r.depthRange(cam)
 		r.writeEnvUniform(r.dirShadowActive, r.ptShadowActive, r.spotShadowActive, near, far, vpW, vpH)
-		r.writeOutlineViewport()
+		r.writeOutlineViewport(lights)
 	}
 
 	var probeSet render3d.ReflectionProbeSet
@@ -4843,6 +4844,15 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		r.tagDecalOwner(drawEncoded, d.Object, r.handles[hSlot].isBase)
 		if writeGPU {
 			r.dev.WriteBuffer(pd.drawBuf, 0, drawEncoded)
+			if int(rd.MaterialID) < len(r.materials) {
+				if sm := r.materials[rd.MaterialID]; sm != nil && sm.outlineBuf != nil {
+					enc := encodeOutlineUniform(r.outlineScratch[:], &p.Material)
+					if r.outlineScratch != sm.outlineUploaded {
+						r.dev.WriteBuffer(sm.outlineBuf, 0, enc)
+						sm.outlineUploaded = r.outlineScratch
+					}
+				}
+			}
 			if pd.lm != nil {
 				if err := pd.lm.SetModel(r.dev, world); err != nil {
 					return fmt.Errorf("scenemodel: lightmap transform for %q: %w", d.Object, err)

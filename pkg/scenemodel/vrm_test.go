@@ -172,9 +172,10 @@ func makeSceneVRMModel(t *testing.T, lookAtType string) []byte {
 			gltf.ExtVRMCVRM: map[string]any{
 				"specVersion": "1.0",
 				"meta": map[string]any{
-					"name":    "SceneAvatar",
-					"version": "1.0",
-					"authors": []string{"Creator"},
+					"name":       "SceneAvatar",
+					"version":    "1.0",
+					"authors":    []string{"Creator"},
+					"licenseUrl": "https://vrm.dev/licenses/1.0/",
 				},
 				"humanoid": map[string]any{
 					"humanBones": map[string]any{
@@ -535,6 +536,7 @@ func TestSceneModelMToonExtendedGPURendering(t *testing.T) {
 		"parametricRimColorFactor":        []float32{1, 1, 1},
 		"parametricRimFresnelPowerFactor": 1.0,
 		"rimMultiplyTexture":              map[string]any{"index": 0},
+		"rimLightingMixFactor":            0.0,
 	}, [4]float32{0, 0, 0, 1}, []string{redURI}, nil)
 	pxRim := renderSceneCenterPixel(t, bRim, backLight)
 	if pxRim.R < 150 || pxRim.G > 30 || pxRim.B > 30 {
@@ -736,5 +738,424 @@ layers:
 	px := renderSceneCenterPixel(t, built, light)
 	if px.G < 200 || px.R > 30 {
 		t.Errorf("RenderQueueOffset(+3 over 0) pixel = %+v, want green on top", px)
+	}
+}
+
+func TestVRMControllerReviewRegressions(t *testing.T) {
+	// Tests:
+	// 1. textureTransformBinds composed relative to non-identity baseline KHR_texture_transform (scale, offset, preserved rotation).
+	// 2. Non-identity eye rest rotation (RotX(+90deg)) left-multiplied by head-space LookAt delta.
+	// 3. Non-zero rest morph target weight preserved smoothly without jump and clamped to [0, 1].
+	// 4. Manual node.Visible preserved across Apply() / Update().
+	// 5. Duplicate MeshAnnotations resolved consistently (last wins).
+	var buf bytes.Buffer
+	pos := [][3]float32{{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}}
+	nrm := [][3]float32{{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}}
+	uv := [][2]float32{{0, 1}, {1, 1}, {1, 0}, {0, 0}}
+	d0 := [][3]float32{{0, 0.2, 0}, {0, 0.2, 0}, {0, 0.2, 0}, {0, 0.2, 0}}
+	idx := []uint16{0, 1, 2, 0, 2, 3}
+	for _, a := range [][][3]float32{pos, nrm} {
+		for _, v := range a {
+			_ = binary.Write(&buf, binary.LittleEndian, v)
+		}
+	}
+	for _, v := range uv {
+		_ = binary.Write(&buf, binary.LittleEndian, v)
+	}
+	for _, v := range d0 {
+		_ = binary.Write(&buf, binary.LittleEndian, v)
+	}
+	for _, i := range idx {
+		_ = binary.Write(&buf, binary.LittleEndian, i)
+	}
+	bufURI := "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+
+	rotX90 := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, math.Pi/2)
+	whiteURI := vrmEncodePNGDataURI(t, vrmSolidImage(2, 2, color.NRGBA{R: 255, G: 255, B: 255, A: 255}))
+
+	raw, err := json.Marshal(map[string]any{
+		"asset":          map[string]any{"version": "2.0"},
+		"extensionsUsed": []string{gltf.ExtVRMCVRM, gltf.ExtVRMCMaterialsMToon, "KHR_texture_transform"},
+		"buffers":        []map[string]any{{"uri": bufURI, "byteLength": buf.Len()}},
+		"bufferViews": []map[string]any{
+			{"buffer": 0, "byteOffset": 0, "byteLength": 48},
+			{"buffer": 0, "byteOffset": 48, "byteLength": 48},
+			{"buffer": 0, "byteOffset": 96, "byteLength": 32},
+			{"buffer": 0, "byteOffset": 128, "byteLength": 48},
+			{"buffer": 0, "byteOffset": 176, "byteLength": 12},
+		},
+		"accessors": []map[string]any{
+			{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": []float32{-1, -1, 0}, "max": []float32{1, 1, 0}},
+			{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+			{"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
+			{"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC3", "min": []float32{0, 0.2, 0}, "max": []float32{0, 0.2, 0}},
+			{"bufferView": 4, "componentType": 5123, "count": 6, "type": "SCALAR"},
+		},
+		"images":   []map[string]any{{"uri": whiteURI}},
+		"textures": []map[string]any{{"source": 0}},
+		"materials": []map[string]any{{
+			"name": "Face",
+			"pbrMetallicRoughness": map[string]any{
+				"baseColorFactor": []float32{1, 1, 1, 1},
+				"baseColorTexture": map[string]any{
+					"index": 0,
+					"extensions": map[string]any{
+						"KHR_texture_transform": map[string]any{
+							"scale":    []float32{2, 3},
+							"offset":   []float32{0.1, 0.2},
+							"rotation": 0.5,
+						},
+					},
+				},
+			},
+			"extensions": map[string]any{
+				gltf.ExtVRMCMaterialsMToon: map[string]any{"specVersion": "1.0"},
+			},
+		}},
+		"meshes": []map[string]any{{
+			"name":    "HeadMesh",
+			"weights": []float32{0.3},
+			"primitives": []map[string]any{{
+				"attributes": map[string]any{"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
+				"indices":    4,
+				"material":   0,
+				"targets":    []map[string]any{{"POSITION": 3}},
+			}},
+		}},
+		"nodes": []map[string]any{
+			{"name": "Hips", "children": []int{1}},
+			{"name": "Head", "translation": []float32{0, 1.5, 0}, "children": []int{2, 3, 4}},
+			{"name": "LeftEye", "rotation": []float32{rotX90.X, rotX90.Y, rotX90.Z, rotX90.W}},
+			{"name": "RightEye", "rotation": []float32{rotX90.X, rotX90.Y, rotX90.Z, rotX90.W}},
+			{"name": "FaceNode", "mesh": 0},
+		},
+		"scenes": []map[string]any{{"nodes": []int{0}}},
+		"scene":  0,
+		"extensions": map[string]any{
+			gltf.ExtVRMCVRM: map[string]any{
+				"specVersion": "1.0",
+				"meta":        map[string]any{"name": "RegAvatar", "authors": []string{"Author"}, "licenseUrl": "https://vrm.dev/licenses/1.0/"},
+				"humanoid": map[string]any{
+					"humanBones": map[string]any{
+						"hips":     map[string]any{"node": 0},
+						"head":     map[string]any{"node": 1},
+						"leftEye":  map[string]any{"node": 2},
+						"rightEye": map[string]any{"node": 3},
+					},
+				},
+				"expressions": map[string]any{
+					"preset": map[string]any{
+						"happy": map[string]any{
+							"morphTargetBinds": []map[string]any{{"node": 4, "index": 0, "weight": 0.4}},
+							"textureTransformBinds": []map[string]any{
+								{"material": 0, "scale": []float32{1.5, 0.5}, "offset": []float32{0.25, 0.1}},
+							},
+						},
+						"surprised": map[string]any{
+							"morphTargetBinds": []map[string]any{{"node": 4, "index": 0, "weight": 0.9}},
+						},
+					},
+				},
+				"lookAt": map[string]any{
+					"type":                    "bone",
+					"rangeMapHorizontalInner": map[string]any{"inputMaxValue": 90, "outputScale": 20},
+					"rangeMapHorizontalOuter": map[string]any{"inputMaxValue": 90, "outputScale": 20},
+					"rangeMapVerticalDown":    map[string]any{"inputMaxValue": 90, "outputScale": 20},
+					"rangeMapVerticalUp":      map[string]any{"inputMaxValue": 90, "outputScale": 20},
+				},
+				"firstPerson": map[string]any{
+					// Duplicate annotation on node 4: last entry ("both") must win!
+					"meshAnnotations": []map[string]any{
+						{"node": 4, "type": "thirdPersonOnly"},
+						{"node": 4, "type": "both"},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	files := fstest.MapFS{"models/reg.glb": &fstest.MapFile{Data: vrmWrapGLB(t, raw)}}
+	doc, err := sceneformat.Parse([]byte("version: 4\nname: Reg\nlayers:\n  - name: main\n    objects:\n      - id: hero\n        model: models/reg.glb\n"))
+	if err != nil {
+		t.Fatalf("sceneformat.Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), scenemodel.NewAssets(files))
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+	model := built.Models["hero"]
+	headDrawable, _ := scene3d.AttachmentAs[*scenemodel.Drawable](model.Nodes[4], scenemodel.AttachmentKey)
+
+	ctrl, err := scenemodel.NewVRMController(model)
+	if err != nil {
+		t.Fatalf("NewVRMController: %v", err)
+	}
+
+	// Duplicate MeshAnnotations: node 4 must follow last entry ("both"), so visible in first-person mode.
+	ctrl.SetFirstPersonMode(true)
+	if !model.Nodes[4].Visible {
+		t.Error("duplicate MeshAnnotations did not use last entry (both): node 4 hidden in first-person")
+	}
+
+	// Manual visibility change must survive Apply() and Update().
+	model.Nodes[4].Visible = false
+	ctrl.SetExpression("happy", 0.5)
+	ctrl.SetLookAtTarget(math3d.Vec3{X: 2, Y: 1.5, Z: 2}) // 45 deg left (+X) -> +10 deg yaw in head space!
+	ctrl.Update(100 * time.Millisecond)
+	if model.Nodes[4].Visible {
+		t.Error("VRMController.Apply overwrote manual node.Visible = false")
+	}
+
+	// 1. textureTransformBinds VRM 1.0 formula with S0=(2,3), O0=(0.1,0.2), R0=0.5, tb=(scale 1.5,0.5; offset 0.25,0.1), w=0.5:
+	// CurrentScale  = (2, 3) + ((1.5-1)*2*0.5, (0.5-1)*3*0.5) = (2.5, 2.25)
+	// CurrentOffset = (0.1, 0.2) + (0.25*2*0.5, 0.1*3*0.5) = (0.35, 0.35)
+	// Rotation      = 0.5
+	uvt := headDrawable.Parts[0].Material.UVTransform
+	uvRot := headDrawable.Parts[0].Material.UVRotation
+	if !math3d.ApproxEqual(uvt.Scale[0], 2.5, 1e-4) || !math3d.ApproxEqual(uvt.Scale[1], 2.25, 1e-4) ||
+		!math3d.ApproxEqual(uvt.Offset[0], 0.35, 1e-4) || !math3d.ApproxEqual(uvt.Offset[1], 0.35, 1e-4) ||
+		!math3d.ApproxEqual(uvRot, 0.5, 1e-5) {
+		t.Errorf("UVTransform = %+v UVRotation = %v, want Scale=(2.5, 2.25) Offset=(0.35, 0.35) Rotation=0.5", uvt, uvRot)
+	}
+
+	// 2. Non-identity eye rest rotation (RotX(+90deg)): eye local +Y maps to head +Z at rest.
+	// Left-multiplying +10deg head-space Y-yaw rotates head +Z toward +X (not eye-local Y which would roll!).
+	eyeHeadFwd := model.Nodes[2].Local.Rot.RotateVec3(math3d.Vec3{Y: 1})
+	wantSin := float32(math.Sin(float64(math3d.DegToRad(10))))
+	if !math3d.ApproxEqual(eyeHeadFwd.X, wantSin, 1e-3) || !math3d.ApproxEqual(eyeHeadFwd.Y, 0, 1e-3) {
+		t.Errorf("non-identity eye rest left-multiplied forward = %v, want (~%v, 0, ~cos10)", eyeHeadFwd, wantSin)
+	}
+
+	// 3. Smooth morph baseline preservation & [0, 1] clamp: base 0.3 + happy(0.5*0.4=0.2) = 0.5; + surprised(0.9) -> clamped 1.0.
+	if mw := headDrawable.MorphWeights(); len(mw) != 1 || !math3d.ApproxEqual(mw[0], 0.5, 1e-5) {
+		t.Errorf("morph with baseline 0.3 + happy 0.2 = %v, want [0.5]", mw)
+	}
+	ctrl.SetExpression("surprised", 1.0)
+	ctrl.Apply()
+	if mw := headDrawable.MorphWeights(); len(mw) != 1 || !math3d.ApproxEqual(mw[0], 1.0, 1e-5) {
+		t.Errorf("clamped morph with baseline 0.3 + 0.2 + 0.9 = %v, want [1.0]", mw)
+	}
+	ctrl.ResetExpressions()
+	ctrl.Apply()
+	if mw := headDrawable.MorphWeights(); len(mw) != 1 || !math3d.ApproxEqual(mw[0], 0.3, 1e-5) {
+		t.Errorf("restored baseline morph = %v, want [0.3]", mw)
+	}
+}
+
+func TestSceneModelMToonLifecycleOutlineAndMixedDimensions(t *testing.T) {
+	frontLight := render3d.LightRig{
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 1},
+		},
+	}
+	backLight := render3d.LightRig{
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 1},
+		},
+	}
+
+	// 1. Renderer.Add -> Remove -> re-Add lifecycle for MToon parts (verifying GPU byte accounting & re-Add render).
+	shadeURI := vrmEncodePNGDataURI(t, vrmSolidImage(8, 8, color.NRGBA{R: 0, G: 0, B: 255, A: 255}))
+	matcapURI := vrmEncodePNGDataURI(t, vrmSolidImage(2, 2, color.NRGBA{R: 0, G: 255, B: 0, A: 255}))
+	maskURI := vrmEncodePNGDataURI(t, vrmSolidImage(4, 4, color.NRGBA{R: 255, G: 255, B: 255, A: 255}))
+	mtoonBuilt := buildQuadMToonScene(t, math3d.Vec3{Z: 1}, map[string]any{
+		"specVersion":            "1.0",
+		"shadeColorFactor":       []float32{1, 1, 1},
+		"shadeMultiplyTexture":   map[string]any{"index": 0},
+		"matcapTexture":          map[string]any{"index": 1},
+		"matcapFactor":           []float32{0.5, 0.5, 0.5},
+		"uvAnimationMaskTexture": map[string]any{"index": 2},
+		"shadingToonyFactor":     1.0,
+	}, [4]float32{1, 1, 1, 1}, []string{shadeURI, matcapURI, maskURI}, nil)
+
+	// Render with mixed texture dimensions (8x8 shade + 2x2 matcap + 4x4 mask).
+	pxMixed := renderSceneCenterPixel(t, mtoonBuilt, backLight)
+	if pxMixed.B < 200 || pxMixed.G < 100 {
+		t.Errorf("mixed-dimension MToon pixel = %+v, want blue shade + green matcap", pxMixed)
+	}
+
+	// Verify Add -> Remove -> re-Add renders cleanly with valid bindings.
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	emptyBuilt, err := scenemodel.Build(&sceneformat.SceneDoc{Version: 4}, scene3d.NewNode("empty"), nil)
+	if err != nil {
+		t.Fatalf("Build empty base: %v", err)
+	}
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), emptyBuilt, scenemodel.RendererOptions{
+		ColorFormat: sr.Device().SurfaceFormat(),
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer(empty): %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 3}, math3d.DegToRad(45), 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	h1, err := r.Add(mtoonBuilt)
+	if err != nil {
+		t.Fatalf("Add 1: %v", err)
+	}
+	if _, err := r.Prepare(cam, backLight); err != nil {
+		t.Fatalf("Prepare 1: %v", err)
+	}
+	r.Remove(h1)
+	h2, err := r.Add(mtoonBuilt)
+	if err != nil {
+		t.Fatalf("Add 2: %v", err)
+	}
+	if _, err := r.Prepare(cam, backLight); err != nil {
+		t.Fatalf("Prepare 2: %v", err)
+	}
+	enc := sr.Device().BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	r.Draw(pass)
+	pass.End()
+	sr.Device().Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("re-Add draw error: %v", err)
+	}
+	pxReAdd := color.NRGBA(sr.Image().RGBAAt(16, 16))
+	if pxReAdd.B < 200 || pxReAdd.G < 100 {
+		t.Errorf("re-Add MToon pixel = %+v, want blue shade + green matcap", pxReAdd)
+	}
+	r.Remove(h2)
+
+	// 2. ShadeColor with ShadeMultiplyTexture == nil and black BaseColor still renders ShadeColor directly.
+	bBlackBase := buildQuadMToonScene(t, math3d.Vec3{Z: 1}, map[string]any{
+		"specVersion":        "1.0",
+		"shadeColorFactor":   []float32{0, 0, 1},
+		"shadingToonyFactor": 1.0,
+	}, [4]float32{0, 0, 0, 1}, nil, nil)
+	pxBlackBase := renderSceneCenterPixel(t, bBlackBase, backLight)
+	if pxBlackBase.B < 200 || pxBlackBase.R > 15 {
+		t.Errorf("black BaseColor + blue ShadeColor (no texture) pixel = %+v, want blue", pxBlackBase)
+	}
+
+	// 3. RimLightingMixFactor visibly tints rim by directional light when 1.0 vs unlit white when 0.0.
+	redLight := render3d.LightRig{
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3{X: 1, Y: 0, Z: 0}, Intensity: 1},
+		},
+	}
+	bRimUnlit := buildQuadMToonScene(t, math3d.Vec3{X: 0.9, Z: 0.435}, map[string]any{
+		"specVersion":                     "1.0",
+		"parametricRimColorFactor":        []float32{1, 1, 1},
+		"parametricRimFresnelPowerFactor": 1.0,
+		"rimLightingMixFactor":            0.0,
+		"shadingToonyFactor":              1.0,
+	}, [4]float32{0, 0, 0, 1}, nil, nil)
+	bRimLit := buildQuadMToonScene(t, math3d.Vec3{X: 0.9, Z: 0.435}, map[string]any{
+		"specVersion":                     "1.0",
+		"parametricRimColorFactor":        []float32{1, 1, 1},
+		"parametricRimFresnelPowerFactor": 1.0,
+		"rimLightingMixFactor":            1.0,
+		"shadingToonyFactor":              1.0,
+	}, [4]float32{0, 0, 0, 1}, nil, nil)
+	pxRimUnlit := renderSceneCenterPixel(t, bRimUnlit, redLight)
+	pxRimLit := renderSceneCenterPixel(t, bRimLit, redLight)
+	if pxRimUnlit.G < 120 || pxRimUnlit.B < 120 {
+		t.Errorf("scenemodel RimLightingMix=0 pixel = %+v, want unlit white rim", pxRimUnlit)
+	}
+	if pxRimLit.R < 120 || pxRimLit.G > 20 || pxRimLit.B > 20 {
+		t.Errorf("scenemodel RimLightingMix=1 under red light pixel = %+v, want red-tinted rim", pxRimLit)
+	}
+
+	// 4. Runtime outlineColor expression bind visibly updates rendered outline pixels on GPU!
+	// Use a small cube centered at origin with wide world outline so pixels outside the cube show the outline color.
+	cubeDoc, err := sceneformat.Parse([]byte("version: 4\nname: OutlineExpr\nlayers:\n  - name: main\n    objects:\n      - id: box\n        mesh: box\n"))
+	if err != nil {
+		t.Fatalf("sceneformat.Parse cube: %v", err)
+	}
+	cubeBuilt, err := scenemodel.Build(cubeDoc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("scenemodel.Build cube: %v", err)
+	}
+	cubePart := &cubeBuilt.Drawables[0].Parts[0]
+	cubePart.Material.Shading = scenemodel.MaterialToon
+	cubePart.Material.BaseColor = math3d.Vec4{X: 0, Y: 0, Z: 0, W: 1}
+	cubePart.Material.OutlineWidth = 0.25
+	cubePart.Material.OutlineColor = math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1} // initial red outline
+
+	srOut := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	defer srOut.Close()
+	rOut, err := scenemodel.NewRenderer(nil, srOut.Device(), cubeBuilt, scenemodel.RendererOptions{
+		ColorFormat: srOut.Device().SurfaceFormat(),
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer(outline): %v", err)
+	}
+	defer func() { _ = rOut.Close() }()
+	renderOutlineImg := func() *image.RGBA {
+		if _, err := rOut.Prepare(cam, frontLight); err != nil {
+			t.Fatalf("Prepare outline: %v", err)
+		}
+		enc := srOut.Device().BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		rOut.Draw(pass)
+		pass.End()
+		srOut.Device().Submit(enc.Finish())
+		srOut.WaitIdle()
+		return srOut.Image()
+	}
+	countColor := func(img *image.RGBA, check func(color.RGBA) bool) int {
+		b := img.Bounds()
+		n := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				if check(img.RGBAAt(x, y)) {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	imgRed := renderOutlineImg()
+	redCount := countColor(imgRed, func(c color.RGBA) bool { return c.R > 180 && c.G < 30 && c.B < 30 })
+	if redCount == 0 {
+		t.Fatal("initial red outline drew 0 red pixels")
+	}
+	// Mutate OutlineColor at runtime (as VRMController outlineColor expression bind does) to green.
+	cubePart.Material.OutlineColor = math3d.Vec4{X: 0, Y: 1, Z: 0, W: 1}
+	imgGreen := renderOutlineImg()
+	greenCount := countColor(imgGreen, func(c color.RGBA) bool { return c.G > 180 && c.R < 30 && c.B < 30 })
+	if greenCount == 0 {
+		t.Fatal("runtime OutlineColor change to green drew 0 green outline pixels")
+	}
+
+	// Verify OutlineLightingMixFactor=1 under pure blue light turns a white outline blue.
+	cubePart.Material.OutlineColor = math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+	cubePart.Material.Toon.OutlineLightingMix = 1.0
+	blueLight := render3d.LightRig{
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3{X: 0, Y: 0, Z: 1}, Intensity: 1},
+		},
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0, Y: 0, Z: 0.5}, Intensity: 1},
+	}
+	if _, err := rOut.Prepare(cam, blueLight); err != nil {
+		t.Fatalf("Prepare outline blueLight: %v", err)
+	}
+	encBlue := srOut.Device().BeginEncoder()
+	passBlue := encBlue.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	rOut.Draw(passBlue)
+	passBlue.End()
+	srOut.Device().Submit(encBlue.Finish())
+	srOut.WaitIdle()
+	blueCount := countColor(srOut.Image(), func(c color.RGBA) bool { return c.B > 120 && c.R < 20 && c.G < 20 })
+	if blueCount == 0 {
+		t.Fatal("OutlineLightingMix=1 under blue light drew 0 blue-tinted outline pixels")
 	}
 }

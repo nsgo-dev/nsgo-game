@@ -23,6 +23,30 @@ type vrmMaterialBaseline struct {
 	rimScalar   float32
 	outline     math3d.Vec4
 	uvTransform render3d.UVTransform
+	uvRotation  float32
+}
+
+// hasVRMTextureTransformBind reports whether any VRM 1.0 preset or custom
+// expression targets matIdx with a textureTransformBind, so Build leaves mesh
+// UVs unbaked and seeds Material.UVTransform / Material.UVRotation instead.
+func hasVRMTextureTransformBind(doc *gltf.Document, matIdx int) bool {
+	if doc == nil || doc.VRM == nil {
+		return false
+	}
+	check := func(m map[string]*gltf.VRMExpression) bool {
+		for _, e := range m {
+			if e == nil {
+				continue
+			}
+			for _, tb := range e.TextureTransformBinds {
+				if tb.Material == matIdx {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return check(doc.VRM.Expressions.Preset) || check(doc.VRM.Expressions.Custom)
 }
 
 type vrmFirstPersonNode struct {
@@ -146,6 +170,7 @@ func NewVRMController(model *Model) (*VRMController, error) {
 						rimScalar:   p.Material.Toon.Rim,
 						outline:     p.Material.OutlineColor,
 						uvTransform: p.Material.UVTransform.Normalized(),
+						uvRotation:  p.Material.UVRotation,
 					}
 				}
 			}
@@ -224,7 +249,7 @@ func (c *VRMController) initFirstPersonNodes() {
 
 	if c.vrm.FirstPerson != nil {
 		for _, ann := range c.vrm.FirstPerson.MeshAnnotations {
-			addNode(ann.Node, ann.Type)
+			addNode(ann.Node, annotations[ann.Node])
 		}
 	}
 	// Any unannotated mesh node defaults to VRMFirstPersonAuto per VRM 1.0 spec.
@@ -400,7 +425,9 @@ func (c *VRMController) SetUVAnimationTime(sec float32) {
 }
 
 // Update advances MToon UV animation by dt and applies expressions, LookAt,
-// UV animation, and first-person visibility onto the live model.
+// and UV animation onto the live model. First-person visibility is applied on
+// NewVRMController and SetFirstPersonMode so manual node visibility changes are
+// preserved across frames.
 func (c *VRMController) Update(dt time.Duration) {
 	if c == nil {
 		return
@@ -415,8 +442,8 @@ func (c *VRMController) Update(dt time.Duration) {
 }
 
 // Apply evaluates active expressions and LookAt, then writes morph weights,
-// material colors, texture transforms, eye rotations, UV animation time, and
-// first-person visibility onto the live model without mutating *gltf.Document.
+// material colors, texture transforms, eye rotations, and UV animation time
+// onto the live model without mutating *gltf.Document.
 func (c *VRMController) Apply() {
 	if c == nil || c.model == nil {
 		return
@@ -449,8 +476,8 @@ func (c *VRMController) Apply() {
 				headWorld = c.model.Nodes[c.headNodeIdx].WorldMatrix()
 			}
 			lookRes = c.lookAt.Evaluate(headWorld, c.lookTarget, res.LookAtOverrideScale)
-			c.setEyeRotation(c.leftEyeNodeIdx, c.leftEyeRestRot.Mul(lookRes.LeftEyeRot).Norm())
-			c.setEyeRotation(c.rightEyeNodeIdx, c.rightEyeRestRot.Mul(lookRes.RightEyeRot).Norm())
+			c.setEyeRotation(c.leftEyeNodeIdx, lookRes.LeftEyeRot.Mul(c.leftEyeRestRot).Norm())
+			c.setEyeRotation(c.rightEyeNodeIdx, lookRes.RightEyeRot.Mul(c.rightEyeRestRot).Norm())
 			c.eyesApplied = true
 		} else if c.eyesApplied {
 			c.setEyeRotation(c.leftEyeNodeIdx, c.leftEyeRestRot)
@@ -470,7 +497,7 @@ func (c *VRMController) Apply() {
 			if !ok || mw.Index < 0 || mw.Index >= len(ws) {
 				continue
 			}
-			ws[mw.Index] = mw.Weight
+			ws[mw.Index] = clampUnitF32(ws[mw.Index] + mw.Weight)
 		}
 		for nodeIdx, d := range c.morphDrawables {
 			_ = d.SetMorphWeights(perNode[nodeIdx])
@@ -551,10 +578,11 @@ func (c *VRMController) Apply() {
 			}
 			b := c.matBase[tb.Material]
 			w := tb.Weight
-			st.uvScale[0] += (tb.Scale[0] - b.uvTransform.Scale[0]) * w
-			st.uvScale[1] += (tb.Scale[1] - b.uvTransform.Scale[1]) * w
-			st.uvOffset[0] += (tb.Offset[0] - b.uvTransform.Offset[0]) * w
-			st.uvOffset[1] += (tb.Offset[1] - b.uvTransform.Offset[1]) * w
+			s0 := b.uvTransform.Scale
+			st.uvScale[0] += (tb.Scale[0] - 1) * s0[0] * w
+			st.uvScale[1] += (tb.Scale[1] - 1) * s0[1] * w
+			st.uvOffset[0] += tb.Offset[0] * s0[0] * w
+			st.uvOffset[1] += tb.Offset[1] * s0[1] * w
 		}
 
 		for matIdx, st := range states {
@@ -607,6 +635,7 @@ func (c *VRMController) Apply() {
 					Scale:  st.uvScale,
 					Offset: st.uvOffset,
 				}
+				p.Material.UVRotation = b.uvRotation
 			}
 		}
 	}
@@ -615,9 +644,6 @@ func (c *VRMController) Apply() {
 	for _, p := range c.uvAnimParts {
 		p.Material.Toon.UVAnimationTime = c.uvAnimTime
 	}
-
-	// 7. Apply first-person visibility rules.
-	c.applyFirstPersonVisibility()
 }
 
 func (c *VRMController) setEyeRotation(nodeIdx int, rot math3d.Quat) {

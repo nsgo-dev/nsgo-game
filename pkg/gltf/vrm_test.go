@@ -253,11 +253,19 @@ func TestVRM1FullParseAndLoadModelFS(t *testing.T) {
 	glb := wrapGLB(t, rawJSON, nil)
 
 	fsys := fstest.MapFS{
-		"avatars/hero.vrm": &fstest.MapFile{Data: glb},
+		"avatars/hero.vrm":  &fstest.MapFile{Data: glb},
+		"avatars/UPPER.VRM": &fstest.MapFile{Data: glb},
 	}
 	doc, err := gltf.LoadModelFS(fsys, "avatars/hero.vrm")
 	if err != nil {
 		t.Fatalf("LoadModelFS(.vrm): %v", err)
+	}
+	docUpper, err := gltf.LoadModelFS(fsys, "avatars/UPPER.VRM")
+	if err != nil {
+		t.Fatalf("LoadModelFS(.VRM): %v", err)
+	}
+	if docUpper.VRM == nil || docUpper.VRM.Meta.Name != "TestAvatar" {
+		t.Fatalf("LoadModelFS(.VRM) VRM = %+v, want TestAvatar", docUpper.VRM)
 	}
 	if doc.VRM == nil {
 		t.Fatal("doc.VRM is nil")
@@ -370,7 +378,7 @@ func TestVRM1ExpressionLookAtDefaults(t *testing.T) {
 		"extensions": {
 			"VRMC_vrm": {
 				"specVersion": "1.0",
-				"meta": {"name": "MinAvatar"},
+				"meta": {"name": "MinAvatar", "authors": ["Test"], "licenseUrl": "https://vrm.dev/licenses/1.0/"},
 				"humanoid": {"humanBones": {"hips": {"node": 0}, "head": {"node": 1}}},
 				"lookAt": {"type": "expression"}
 			}
@@ -390,6 +398,7 @@ func TestVRM1ExpressionLookAtDefaults(t *testing.T) {
 
 func TestVRM1ValidationErrors(t *testing.T) {
 	baseNodes := `"images":[{}],"materials":[{}],"meshes":[{"weights":[0],"primitives":[{"attributes":{}}]}],"nodes":[{"name":"Hips"},{"name":"Head","mesh":0}]`
+	validMeta := `"meta":{"name":"A","authors":["A"],"licenseUrl":"https://vrm.dev/licenses/1.0/"}`
 	for _, tc := range []struct{ name, extra string }{
 		{
 			"non-object VRMC_vrm",
@@ -397,11 +406,11 @@ func TestVRM1ValidationErrors(t *testing.T) {
 		},
 		{
 			"missing specVersion",
-			`"extensions":{"VRMC_vrm":{"meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+			`"extensions":{"VRMC_vrm":{` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
 		},
 		{
 			"unsupported specVersion 0.0",
-			`"extensions":{"VRMC_vrm":{"specVersion":"0.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"0.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
 		},
 		{
 			"required extension missing payload",
@@ -409,75 +418,95 @@ func TestVRM1ValidationErrors(t *testing.T) {
 		},
 		{
 			"missing meta name",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"authors":["A"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+		},
+		{
+			"missing meta authors",
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+		},
+		{
+			"empty meta authors",
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":[],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+		},
+		{
+			"missing meta licenseUrl",
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["A"]},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
 		},
 		{
 			"thumbnailImage OOB",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","thumbnailImage":5},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["A"],"licenseUrl":"https://vrm.dev/licenses/1.0/","thumbnailImage":5},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
 		},
 		{
 			"invalid avatarPermission",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","avatarPermission":"nobody"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["A"],"licenseUrl":"https://vrm.dev/licenses/1.0/","avatarPermission":"nobody"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}`,
+		},
+		{
+			"empty humanBones",
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{}}}}`,
 		},
 		{
 			"unknown humanoid bone",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"tailBone":{"node":0}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"tailBone":{"node":0}}}}}`,
 		},
 		{
 			"humanoid node OOB",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":9}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":9}}}}}`,
 		},
 		{
 			"humanoid negative node",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":-1}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":-1}}}}}`,
 		},
 		{
 			"humanoid duplicate node",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0},"spine":{"node":0}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0},"spine":{"node":0}}}}}`,
 		},
 		{
 			"unknown preset expression",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"wink":{}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"wink":{}}}}}`,
+		},
+		{
+			"custom expression collides with preset",
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"custom":{"happy":{}}}}}`,
 		},
 		{
 			"invalid overrideBlink",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"overrideBlink":"always"}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"overrideBlink":"always"}}}}}`,
 		},
 		{
 			"morphTargetBind node without mesh",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"morphTargetBinds":[{"node":0,"index":0,"weight":1}]}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"morphTargetBinds":[{"node":0,"index":0,"weight":1}]}}}}}`,
 		},
 		{
 			"morphTargetBind morph index OOB",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"morphTargetBinds":[{"node":1,"index":3,"weight":1}]}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"morphTargetBinds":[{"node":1,"index":3,"weight":1}]}}}}}`,
 		},
 		{
 			"materialColorBind material OOB",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"materialColorBinds":[{"material":4,"type":"color","targetValue":[1,1,1,1]}]}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"materialColorBinds":[{"material":4,"type":"color","targetValue":[1,1,1,1]}]}}}}}`,
 		},
 		{
 			"materialColorBind unknown type",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"materialColorBinds":[{"material":0,"type":"specular","targetValue":[1,1,1,1]}]}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"materialColorBinds":[{"material":0,"type":"specular","targetValue":[1,1,1,1]}]}}}}}`,
 		},
 		{
 			"textureTransformBind material OOB",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"textureTransformBinds":[{"material":2,"scale":[1,1]}]}}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"textureTransformBinds":[{"material":2,"scale":[1,1]}]}}}}}`,
 		},
 		{
 			"lookAt unknown type",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"lookAt":{"type":"shader"}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"lookAt":{"type":"shader"}}}`,
 		},
 		{
 			"lookAt negative inputMaxValue",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"lookAt":{"rangeMapHorizontalOuter":{"inputMaxValue":-5}}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"lookAt":{"rangeMapHorizontalOuter":{"inputMaxValue":-5}}}}`,
 		},
 		{
 			"firstPerson node OOB",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"firstPerson":{"meshAnnotations":[{"node":7,"type":"both"}]}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"firstPerson":{"meshAnnotations":[{"node":7,"type":"both"}]}}}`,
 		},
 		{
 			"firstPerson unknown type",
-			`"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A"},"humanoid":{"humanBones":{"hips":{"node":0}}},"firstPerson":{"meshAnnotations":[{"node":1,"type":"hidden"}]}}}`,
+			`"extensions":{"VRMC_vrm":{"specVersion":"1.0",` + validMeta + `,"humanoid":{"humanBones":{"hips":{"node":0}}},"firstPerson":{"meshAnnotations":[{"node":1,"type":"hidden"}]}}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

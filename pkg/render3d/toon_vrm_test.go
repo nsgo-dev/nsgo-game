@@ -255,4 +255,42 @@ func TestToonVRMMToonExtendedPropertiesGPU(t *testing.T) {
 	if pxMasked != pxT0 {
 		t.Errorf("UVAnimationMaskTexture(b=0) pixel = %+v, want unchanged t=0 pixel %+v", pxMasked, pxT0)
 	}
+
+	// 6. RimLightingMixFactor blends rim color with scene lighting (0 = unlit white, 1 = red key light).
+	redLight := render3d.ToonLight{
+		Key: render3d.DirectionalLight{
+			Direction: math3d.Vec3{Z: -1},
+			Color:     math3d.Vec3{X: 1, Y: 0, Z: 0},
+			Intensity: 1,
+		},
+	}
+	matRimUnlit := render3d.ToonMaterial{
+		BaseColorFactor:      [4]float32{0, 0, 0, 1},
+		Bands:                2,
+		RimColor:             [3]float32{1, 1, 1},
+		RimThreshold:         0.2,
+		RimLightingMixFactor: 0,
+	}
+	matRimLit := matRimUnlit
+	matRimLit.RimLightingMixFactor = 1
+	// N·L = 0.714 >= 0.5 (lit band = 1) while 1 - N·V = 0.286 >= RimThreshold (0.2).
+	grazingN := math3d.Vec3{X: 0.7, Z: 0.714}.Norm()
+	pxRimUnlit := renderToonQuadPixel(t, sr, matRimUnlit, redLight, grazingN)
+	pxRimLit := renderToonQuadPixel(t, sr, matRimLit, redLight, grazingN)
+	if pxRimUnlit.G < 200 || pxRimUnlit.B < 200 {
+		t.Errorf("RimLightingMixFactor=0 pixel = %+v, want white unlit rim", pxRimUnlit)
+	}
+	if pxRimLit.R < 200 || pxRimLit.G > 20 || pxRimLit.B > 20 {
+		t.Errorf("RimLightingMixFactor=1 under red light pixel = %+v, want red-tinted rim", pxRimLit)
+	}
+	// Verify CPU EvaluateToon parity for RimLightingMixFactor.
+	evalLit := render3d.EvaluateToon(matRimLit, render3d.ToonEvalInput{
+		Normal:     grazingN,
+		ToLight:    math3d.Vec3{Z: 1},
+		ViewDir:    math3d.Vec3{Z: 1},
+		LightColor: math3d.Vec3{X: 1, Y: 0, Z: 0},
+	})
+	if evalLit[0] < 0.9 || evalLit[1] > 0.01 || evalLit[2] > 0.01 {
+		t.Errorf("EvaluateToon(RimLightingMixFactor=1) = %v, want ~(1, 0, 0)", evalLit)
+	}
 }

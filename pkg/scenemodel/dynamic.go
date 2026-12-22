@@ -96,11 +96,12 @@ type materialResKey struct {
 	heightTex   textureResKey
 	height      [3]uint32
 	// outline fields keep materials differing only in their outline parameters apart.
-	outlineColor  [4]uint32
-	outlineWidth  uint32
-	outlineScreen bool
-	outlineSource [2]ColorChannel
-	outlineMap    textureResKey
+	outlineColor       [4]uint32
+	outlineWidth       uint32
+	outlineScreen      bool
+	outlineSource      [2]ColorChannel
+	outlineMap         textureResKey
+	outlineLightingMix uint32
 	// trans is the key of the transmission texture of a material Renderer draws as transmissive.
 	trans textureResKey
 	// shaderHash is customShaderKeyHash of a custom shader material, zero otherwise.
@@ -181,6 +182,7 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 		k.outlineWidth = math.Float32bits(sanitizeOutlineChannel(mat.OutlineWidth))
 		k.outlineScreen = mat.OutlineScreen
 		k.outlineSource = [2]ColorChannel{mat.OutlineWidthSource.VertexChannel, outlineWidthMapChannel(mat.OutlineWidthSource)}
+		k.outlineLightingMix = math.Float32bits(toonUnit(mat.Toon.OutlineLightingMix))
 		if t := mat.OutlineWidthSource.Texture; t != nil {
 			k.outlineMap = makeTextureResKey(t, false)
 		}
@@ -284,6 +286,7 @@ type sharedMaterial struct {
 	clearcoatNormalGroup *gpu.BindGroup
 	outlineBuf           *gpu.Buffer
 	outlineGroup         *gpu.BindGroup
+	outlineUploaded      [outlineUniformSize]byte
 	tex                  *sharedTexture // nil when using r.white
 	sampler              *sharedSampler // nil when using r.defaultSampler
 	// maps are the metallic-roughness, occlusion and emissive textures and samplers, each nil when using r.white and r.defaultSampler.
@@ -876,6 +879,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 }
 
 func (r *Renderer) releasePart(pr *partRecord) {
+	r.releaseMToonPart(pr.part)
 	if pr.draw.lmDecals != nil {
 		_ = pr.draw.lmDecals.Close()
 		pr.draw.lmDecals = nil
@@ -1963,13 +1967,17 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			r.releaseMaterialTextures(sm)
 			return 0, false, fmt.Errorf("scenemodel: object %q outline pipeline: %w", obj, err)
 		}
+		enc := encodeOutlineUniform(r.outlineScratch[:], mat)
 		sm.outlineBuf, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.outline.mat.%s", r.label, obj),
 			Size:     outlineUniformSize,
 			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Data:     encodeOutlineUniform(r.outlineScratch[:], mat),
+			Data:     enc,
 			Retained: r.opts.Retained,
 		})
+		if err == nil {
+			copy(sm.outlineUploaded[:], enc)
+		}
 		if err != nil {
 			r.releaseNormalMap(sm.normal)
 			sm.normal = nil
