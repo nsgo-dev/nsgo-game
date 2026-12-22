@@ -672,3 +672,349 @@ func TestHLODValidationAndEdgeCases(t *testing.T) {
 		t.Errorf("WriteGLB(nil) err = %v, want ErrInvalidHLOD", err)
 	}
 }
+
+func TestHLODSmallAndLargeScaleTransformsAndCharts(t *testing.T) {
+	// 1. Small-scale (0.001) box preserves exact outward normals rather than collapsing to (0, 1, 0).
+	box := hlodMakeBox(t, 0.5)
+	tiny := render3d.DefaultHLODBakePart(box)
+	tiny.BaseColor = [4]float32{0.8, 0.3, 0.2, 1}
+	tiny.Transform = math3d.TRS(math3d.Vec3{X: 1, Y: 2, Z: 3}, math3d.QuatIdentity(), math3d.Vec3{X: 0.001, Y: 0.001, Z: 0.001})
+
+	tinyProxy, err := render3d.BakeHLODCluster([]render3d.HLODBakePart{tiny}, render3d.HLODBakeOptions{
+		ReductionRatio: 1,
+		AtlasSize:      64,
+		GutterPixels:   2,
+	})
+	if err != nil {
+		t.Fatalf("BakeHLODCluster tiny scale=0.001: %v", err)
+	}
+	var hasPosX, hasNegX, hasPosZ bool
+	for _, n := range tinyProxy.Mesh.Normals {
+		if n.X > 0.9 {
+			hasPosX = true
+		}
+		if n.X < -0.9 {
+			hasNegX = true
+		}
+		if n.Z > 0.9 {
+			hasPosZ = true
+		}
+	}
+	if !hasPosX || !hasNegX || !hasPosZ {
+		t.Fatalf("tiny scale=0.001 normals collapsed (hasPosX=%v hasNegX=%v hasPosZ=%v)", hasPosX, hasNegX, hasPosZ)
+	}
+
+	// 2. Coplanar subdivided grid at 500-unit scale and 0.01-unit scale each merge into 1 planar UV chart.
+	grid, err := mesh3d.PlaneMesh(1, 1, 4, 4)
+	if err != nil {
+		t.Fatalf("PlaneMesh: %v", err)
+	}
+	for _, scale := range []float32{500, 0.01} {
+		p := render3d.DefaultHLODBakePart(grid)
+		p.Transform = math3d.TRS(math3d.Vec3Zero(), math3d.QuatIdentity(), math3d.Vec3{X: scale, Y: scale, Z: scale})
+		pr, err := render3d.BakeHLODCluster([]render3d.HLODBakePart{p}, render3d.HLODBakeOptions{
+			ReductionRatio: 1,
+			AtlasSize:      64,
+			GutterPixels:   2,
+		})
+		if err != nil {
+			t.Fatalf("BakeHLODCluster scale=%v: %v", scale, err)
+		}
+		if len(pr.Charts) != 1 {
+			t.Fatalf("scale=%v coplanar 4x4 plane shattered into %d charts, want 1", scale, len(pr.Charts))
+		}
+	}
+}
+
+func TestHLODMirroredAndUVTransformNormalMaps(t *testing.T) {
+	quad := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0},
+			{X: 1, Y: -1, Z: 0},
+			{X: 1, Y: 1, Z: 0},
+			{X: -1, Y: 1, Z: 0},
+		},
+		Normals: []math3d.Vec3{
+			{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1},
+		},
+		UVs: []math3d.Vec2{
+			{X: 0, Y: 1},
+			{X: 1, Y: 1},
+			{X: 1, Y: 0},
+			{X: 0, Y: 0},
+		},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	// Source tangent-space normal tilted toward +U (+X in normal map): (0.6, 0, 0.8).
+	tiltedX := hlodMakeSolidTex(8, color.NRGBA{204, 128, 230, 255})
+
+	evalBakedWorldNormal := func(t *testing.T, pr *render3d.HLODProxy) math3d.Vec3 {
+		t.Helper()
+		i0, i1, i2 := pr.Mesh.Indices[0], pr.Mesh.Indices[1], pr.Mesh.Indices[2]
+		uvC := pr.Mesh.UVs[i0].Add(pr.Mesh.UVs[i1]).Add(pr.Mesh.UVs[i2]).Scale(1.0 / 3.0)
+		px := int(uvC.X * float32(pr.AtlasSize))
+		py := int(uvC.Y * float32(pr.AtlasSize))
+		nc := pr.Normal.NRGBAAt(px, py)
+		ts := math3d.Vec3{
+			X: float32(nc.R)*(2.0/255.0) - 1,
+			Y: float32(nc.G)*(2.0/255.0) - 1,
+			Z: float32(nc.B)*(2.0/255.0) - 1,
+		}.Norm()
+		pN := pr.Mesh.Normals[i0].Norm()
+		pT4 := pr.Mesh.Tangents[i0]
+		pT := math3d.Vec3{X: pT4.X, Y: pT4.Y, Z: pT4.Z}.Norm()
+		pB := pN.Cross(pT).Scale(pT4.W).Norm()
+		return pT.Scale(ts.X).Add(pB.Scale(ts.Y)).Add(pN.Scale(ts.Z)).Norm()
+	}
+
+	// Case 1: Mirrored X transform (-1, 1, 1) flips +U tangent from +X to -X while keeping outward normal +Z.
+	mirroredPart := render3d.DefaultHLODBakePart(quad)
+	mirroredPart.Transform = math3d.TRS(math3d.Vec3Zero(), math3d.QuatIdentity(), math3d.Vec3{X: -1, Y: 1, Z: 1})
+	mirroredPart.NormalTexture = tiltedX
+	prMirror, err := render3d.BakeHLODCluster([]render3d.HLODBakePart{mirroredPart}, render3d.HLODBakeOptions{
+		ReductionRatio: 1,
+		AtlasSize:      64,
+		GutterPixels:   2,
+	})
+	if err != nil {
+		t.Fatalf("BakeHLODCluster mirrored normal map: %v", err)
+	}
+	gotMirror := evalBakedWorldNormal(t, prMirror)
+	wantMirror := math3d.Vec3{X: -0.6, Y: 0, Z: 0.8}.Norm()
+	if gotMirror.Dot(wantMirror) < 0.98 {
+		t.Fatalf("mirrored normal map world normal = %v, want ~%v", gotMirror, wantMirror)
+	}
+
+	// Case 2: UVTransform negative U scale (-1, 1) flips +U tangent from +X to -X on unmirrored geometry.
+	flipUVPart := render3d.DefaultHLODBakePart(quad)
+	flipUVPart.NormalTexture = tiltedX
+	flipUVPart.UVTransform = render3d.UVTransform{Scale: [2]float32{-1, 1}, Offset: [2]float32{1, 0}}
+	prFlipUV, err := render3d.BakeHLODCluster([]render3d.HLODBakePart{flipUVPart}, render3d.HLODBakeOptions{
+		ReductionRatio: 1,
+		AtlasSize:      64,
+		GutterPixels:   2,
+	})
+	if err != nil {
+		t.Fatalf("BakeHLODCluster flipped-U normal map: %v", err)
+	}
+	gotFlipUV := evalBakedWorldNormal(t, prFlipUV)
+	if gotFlipUV.Dot(wantMirror) < 0.98 {
+		t.Fatalf("UVTransform(-1,1) normal map world normal = %v, want ~%v", gotFlipUV, wantMirror)
+	}
+
+	// Case 3: UVRotation pi/2 rotates +U tangent from +X to -Y (glTF KHR_texture_transform CCW in top-left UV).
+	rotUVPart := render3d.DefaultHLODBakePart(quad)
+	rotUVPart.NormalTexture = tiltedX
+	rotUVPart.UVRotation = float32(math.Pi / 2)
+	prRotUV, err := render3d.BakeHLODCluster([]render3d.HLODBakePart{rotUVPart}, render3d.HLODBakeOptions{
+		ReductionRatio: 1,
+		AtlasSize:      64,
+		GutterPixels:   2,
+	})
+	if err != nil {
+		t.Fatalf("BakeHLODCluster rotated-UV normal map: %v", err)
+	}
+	gotRotUV := evalBakedWorldNormal(t, prRotUV)
+	// Under +pi/2 KHR_texture_transform, increasing transformed U moves along -Y in world space on this quad.
+	wantRot := math3d.Vec3{X: 0, Y: -0.6, Z: 0.8}.Norm()
+	if gotRotUV.Dot(wantRot) < 0.98 {
+		t.Fatalf("UVRotation(pi/2) normal map world normal = %v, want ~%v", gotRotUV, wantRot)
+	}
+}
+
+func TestHLODAxisAlignedBVHAndAlphaMaskFallback(t *testing.T) {
+	// 1. Flat axis-aligned quad at z=0: rays parallel to Z hitting exact X/Y boundaries must still sample the quad.
+	flatQuad := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: 0, Y: 0, Z: 0},
+			{X: 2, Y: 0, Z: 0},
+			{X: 2, Y: 2, Z: 0},
+			{X: 0, Y: 2, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs: []math3d.Vec2{
+			{X: 0, Y: 1},
+			{X: 1, Y: 1},
+			{X: 1, Y: 0},
+			{X: 0, Y: 0},
+		},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	part := render3d.DefaultHLODBakePart(flatQuad)
+	part.BaseColor = [4]float32{0.1, 0.85, 0.2, 1}
+	pr, err := render3d.BakeHLODCluster([]render3d.HLODBakePart{part}, render3d.HLODBakeOptions{
+		ReductionRatio:        1,
+		AtlasSize:             64,
+		GutterPixels:          2,
+		ProjectionRayDistance: 0.25,
+	})
+	if err != nil {
+		t.Fatalf("BakeHLODCluster flat axis-aligned quad: %v", err)
+	}
+	ch := pr.Charts[0]
+	for y := ch.Y; y < ch.Y+ch.H; y++ {
+		for x := ch.X; x < ch.X+ch.W; x++ {
+			c := pr.Albedo.NRGBAAt(x, y)
+			if c.G < 200 || c.R > 120 {
+				t.Fatalf("flat quad texel (%d,%d) = %v, expected baked green", x, y, c)
+			}
+		}
+	}
+
+	// 2. AlphaMask cutout quad (fully transparent red) in front of an opaque blue quad:
+	// proxy must skip discarded cutout texels in both raycast and closest-point fallback.
+	cutoutTex := hlodMakeSolidTex(8, color.NRGBA{240, 20, 20, 0})
+	cutoutPart := render3d.DefaultHLODBakePart(flatQuad)
+	cutoutPart.Transform = math3d.Translate(math3d.Vec3{Z: 0.05})
+	cutoutPart.AlbedoTexture = cutoutTex
+	cutoutPart.AlphaMode = render3d.AlphaMask
+	cutoutPart.AlphaCutoff = 0.5
+
+	backdropPart := render3d.DefaultHLODBakePart(flatQuad)
+	backdropPart.BaseColor = [4]float32{0.05, 0.2, 0.9, 1}
+
+	prMask, err := render3d.BakeHLODCluster([]render3d.HLODBakePart{cutoutPart, backdropPart}, render3d.HLODBakeOptions{
+		ReductionRatio:        1,
+		AtlasSize:             64,
+		GutterPixels:          2,
+		ProjectionRayDistance: 0.02, // forces closest-point fallback between Z=0.05 and Z=0
+	})
+	if err != nil {
+		t.Fatalf("BakeHLODCluster AlphaMask fallback: %v", err)
+	}
+	var bluePx, redPx int
+	for y := range prMask.AtlasSize {
+		for x := range prMask.AtlasSize {
+			c := prMask.Albedo.NRGBAAt(x, y)
+			if c.B > 180 && c.R < 100 {
+				bluePx++
+			}
+			if c.R > 180 && c.B < 100 {
+				redPx++
+			}
+		}
+	}
+	if bluePx == 0 || redPx != 0 {
+		t.Fatalf("AlphaMask fallback baked bluePx=%d redPx=%d, want bluePx>0 and redPx==0", bluePx, redPx)
+	}
+}
+
+func TestHLODClusterOverflowEmptyIDCollisionBalancedSplitAndSubUnitEmissive(t *testing.T) {
+	unitBox := math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+
+	// 1. Huge coordinate / tiny CellSize grid overflow returns ErrInvalidHLOD.
+	if _, err := render3d.ClusterHLODObjects([]render3d.HLODSourceObject{
+		{ID: "huge_a", Bounds: math3d.AABB{Min: math3d.Vec3{X: 1e12}, Max: math3d.Vec3{X: 1e12 + 1, Y: 1, Z: 1}}},
+		{ID: "huge_b", Bounds: math3d.AABB{Min: math3d.Vec3{X: 1e12 + 2}, Max: math3d.Vec3{X: 1e12 + 3, Y: 1, Z: 1}}},
+	}, render3d.HLODClusterOptions{Mode: render3d.HLODClusterGrid, CellSize: 1}); !errors.Is(err, render3d.ErrInvalidHLOD) {
+		t.Errorf("grid overflow err = %v, want ErrInvalidHLOD", err)
+	}
+
+	// 2. Non-finite inverted Bounds returns ErrInvalidHLOD instead of being skipped as empty.
+	if _, err := render3d.ClusterHLODObjects([]render3d.HLODSourceObject{
+		{ID: "inv_inf", Bounds: math3d.AABB{Min: math3d.Vec3{X: float32(math.Inf(1))}, Max: math3d.Vec3Zero()}},
+	}, render3d.HLODClusterOptions{}); !errors.Is(err, render3d.ErrInvalidHLOD) {
+		t.Errorf("non-finite inverted bounds err = %v, want ErrInvalidHLOD", err)
+	}
+
+	// 3. Synthesized empty IDs never collide with caller-provided "object_0000".
+	clusters, err := render3d.ClusterHLODObjects([]render3d.HLODSourceObject{
+		{ID: "object_0000", Bounds: unitBox},
+		{ID: "", Bounds: unitBox},
+		{ID: "", Bounds: unitBox},
+	}, render3d.HLODClusterOptions{CellSize: 10, MinClusterObjects: 2})
+	if err != nil {
+		t.Fatalf("synthesized ID collision test: %v", err)
+	}
+	if len(clusters) != 1 || len(clusters[0].ObjectIDs) != 3 {
+		t.Fatalf("got clusters %+v, want 1 cluster with 3 distinct IDs", clusters)
+	}
+	if clusters[0].ObjectIDs[0] == clusters[0].ObjectIDs[1] || clusters[0].ObjectIDs[1] == clusters[0].ObjectIDs[2] {
+		t.Fatalf("duplicate synthesized ObjectIDs: %v", clusters[0].ObjectIDs)
+	}
+
+	// 4. Balanced spatial chunking: 5 items with MaxClusterObjects=4, MinClusterObjects=2 -> [3, 2], keeping all 5.
+	five := make([]render3d.HLODSourceObject, 5)
+	for i := range five {
+		x := float32(i) * 1.5
+		five[i] = render3d.HLODSourceObject{
+			ID:     "item_" + string(rune('a'+i)),
+			Bounds: math3d.AABB{Min: math3d.Vec3{X: x}, Max: math3d.Vec3{X: x + 1, Y: 1, Z: 1}},
+		}
+	}
+	splitClusters, err := render3d.ClusterHLODObjects(five, render3d.HLODClusterOptions{
+		Mode:              render3d.HLODClusterGrid,
+		CellSize:          30,
+		MinClusterObjects: 2,
+		MaxClusterObjects: 4,
+	})
+	if err != nil {
+		t.Fatalf("balanced split: %v", err)
+	}
+	if len(splitClusters) != 2 || len(splitClusters[0].ObjectIDs)+len(splitClusters[1].ObjectIDs) != 5 {
+		t.Fatalf("balanced split got %+v, want 2 clusters covering all 5 objects [3, 2]", splitClusters)
+	}
+
+	// 5. Sub-unit EmissiveStrength (0.5) writes scaled EmissiveFactor without KHR_materials_emissive_strength.
+	box := hlodMakeBox(t, 0.5)
+	p := render3d.DefaultHLODBakePart(box)
+	p.Emissive = [3]float32{0.5, 0.5, 0.5}
+	pr, err := render3d.BakeHLODCluster([]render3d.HLODBakePart{p}, render3d.HLODBakeOptions{
+		ReductionRatio: 1,
+		AtlasSize:      64,
+		GutterPixels:   2,
+	})
+	if err != nil {
+		t.Fatalf("BakeHLODCluster emissive: %v", err)
+	}
+	pr.EmissiveStrength = 0.5
+	glbBytes, err := pr.EncodeGLB()
+	if err != nil {
+		t.Fatalf("EncodeGLB sub-unit emissive: %v", err)
+	}
+	doc, err := gltf.Load(glbBytes, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load sub-unit emissive: %v", err)
+	}
+	ef := doc.Materials[0].EmissiveFactor
+	if math.Abs(float64(ef.X-0.5)) > 1e-4 || math.Abs(float64(ef.Y-0.5)) > 1e-4 || math.Abs(float64(ef.Z-0.5)) > 1e-4 {
+		t.Fatalf("GLB sub-unit EmissiveFactor = %v, want (0.5, 0.5, 0.5)", ef)
+	}
+
+	// 6. Hierarchical clustering on 64 objects stays fast and permutation-deterministic.
+	many := make([]render3d.HLODSourceObject, 64)
+	for i := range many {
+		gx := float32((i / 8) * 20)
+		gz := float32((i % 8) * 2)
+		many[i] = render3d.HLODSourceObject{
+			ID:     "h_" + string(rune('a'+i/26)) + string(rune('a'+i%26)),
+			Bounds: math3d.AABB{Min: math3d.Vec3{X: gx, Z: gz}, Max: math3d.Vec3{X: gx + 1, Y: 1, Z: gz + 1}},
+		}
+	}
+	hA, err := render3d.ClusterHLODObjects(many, render3d.HLODClusterOptions{
+		Mode:              render3d.HLODClusterHierarchical,
+		MaxClusterRadius:  6,
+		MinClusterObjects: 2,
+	})
+	if err != nil {
+		t.Fatalf("hierarchical 64: %v", err)
+	}
+	revMany := slices.Clone(many)
+	slices.Reverse(revMany)
+	hB, err := render3d.ClusterHLODObjects(revMany, render3d.HLODClusterOptions{
+		Mode:              render3d.HLODClusterHierarchical,
+		MaxClusterRadius:  6,
+		MinClusterObjects: 2,
+	})
+	if err != nil {
+		t.Fatalf("hierarchical 64 reversed: %v", err)
+	}
+	if len(hA) != len(hB) || len(hA) == 0 {
+		t.Fatalf("hierarchical 64 clusters = %d vs %d", len(hA), len(hB))
+	}
+	for i := range hA {
+		if !slices.Equal(hA[i].ObjectIDs, hB[i].ObjectIDs) {
+			t.Fatalf("hierarchical 64 cluster %d differs under reverse order", i)
+		}
+	}
+}

@@ -9,12 +9,15 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
+
+var hlodDrawableSeq atomic.Uint64
 
 const (
 	defaultHLODProxyIDPrefix   = "hlod_proxy_"
@@ -62,6 +65,9 @@ func (o SceneHLODOptions) Validate() error {
 	}
 	if !hlodFinite32(o.FadeMargin) {
 		return fmt.Errorf("%w: fade margin %v must be finite", render3d.ErrInvalidHLOD, o.FadeMargin)
+	}
+	if o.SwitchDistance > 0 && o.FadeMargin >= o.SwitchDistance {
+		return fmt.Errorf("%w: fade margin %v must be less than switch distance %v", render3d.ErrInvalidHLOD, o.FadeMargin, o.SwitchDistance)
 	}
 	if !hlodFinite32(o.MaxDistance) || o.MaxDistance < 0 {
 		return fmt.Errorf("%w: max distance %v must be finite and non-negative", render3d.ErrInvalidHLOD, o.MaxDistance)
@@ -304,11 +310,13 @@ func BakeSceneHLOD(b *Built, opts SceneHLODOptions) (*SceneHLODResult, error) {
 		worldMat := d.Node.WorldMatrix()
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
-			if p.Skin != nil || p.morph != nil || p.cloth != nil {
+			if p.Skin != nil || p.morph != nil || p.cloth != nil ||
+				p.Material.AlphaMode == render3d.AlphaBlend ||
+				p.Material.Transmission > 0 ||
+				p.Material.Shader != nil ||
+				p.Material.Triplanar ||
+				p.Material.CullFront {
 				bk.ineligible = true
-				continue
-			}
-			if p.Material.AlphaMode == render3d.AlphaBlend || p.Material.Transmission > 0 || p.Material.Shader != nil {
 				continue
 			}
 			if len(p.Mesh.Positions) == 0 {
@@ -470,19 +478,20 @@ func BuildHLODDrawable(proxy *render3d.HLODProxy, wiring HLODVisibilityWiring) (
 	}
 	if proxy.Emissive != nil {
 		s := proxy.EmissiveStrength
-		if s <= 0 {
-			s = 1
-		}
 		mat.Emissive = math3d.Vec3{X: s, Y: s, Z: s}
 		mat.EmissiveTexture = wrapTex("emissive", proxy.Emissive)
 	}
 
+	seq := hlodDrawableSeq.Add(1)
+	resID := fmt.Sprintf("hlod:%s:%d", name, seq)
 	d := &Drawable{
 		Node:   node,
 		Object: name,
 		Parts: []Part{{
-			Mesh:     proxy.Mesh,
-			Material: mat,
+			Mesh:        proxy.Mesh,
+			Material:    mat,
+			meshKey:     meshKey{primitive: resID, tangents: true, valid: true},
+			materialKey: materialKey{file: resID, valid: true},
 		}},
 		VisibilityRange: wiring.ProxyVisibility,
 	}
@@ -506,11 +515,12 @@ func buildHLODVisibilityWiring(
 	} else if opts.FadeMargin == 0 {
 		fadeMargin = switchDist * defaultHLODFadeFraction
 	}
-	if fadeMargin > switchDist {
-		fadeMargin = switchDist
+	// Keep fadeMargin strictly below switchDist so proxyBegin stays positive and the proxy stays culled at distance 0.
+	if maxMargin := switchDist * (1 - 1e-3); fadeMargin > maxMargin {
+		fadeMargin = maxMargin
 	}
 
-	proxyBegin := max(float32(0), switchDist-fadeMargin)
+	proxyBegin := switchDist - fadeMargin
 	proxyEnd := opts.MaxDistance
 	if proxyEnd > 0 && proxyEnd < switchDist {
 		proxyEnd = switchDist

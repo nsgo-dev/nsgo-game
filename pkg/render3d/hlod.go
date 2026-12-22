@@ -47,7 +47,8 @@ const (
 	// DefaultHLODSwitchDistanceMultiplier multiplies cluster bounding radius when callers omit an explicit switch distance.
 	DefaultHLODSwitchDistanceMultiplier float32 = 4
 
-	hlodGeneratorName = "nsgo-dev/nsgo-game render3d hlod"
+	hlodMaxGridCellCoord = 1e9
+	hlodGeneratorName    = "nsgo-dev/nsgo-game render3d hlod"
 )
 
 // ErrInvalidHLOD is wrapped by errors returned when validating inputs, clustering objects, baking HLOD proxies, or encoding HLOD GLB assets.
@@ -206,17 +207,24 @@ func ClusterHLODObjects(objects []HLODSourceObject, opts HLODClusterOptions) ([]
 		return nil, nil
 	}
 
+	// Collect explicit non-empty IDs first so synthesized IDs never collide with caller-supplied IDs.
 	seenIDs := make(map[string]struct{}, len(objects))
+	for i := range objects {
+		id := objects[i].ID
+		if id == "" {
+			continue
+		}
+		if _, dup := seenIDs[id]; dup {
+			return nil, fmt.Errorf("%w: duplicate object ID %q", ErrInvalidHLOD, id)
+		}
+		seenIDs[id] = struct{}{}
+	}
+
 	eligible := make([]hlodClusterItem, 0, len(objects))
+	synthCounter := 0
 
 	for i := range objects {
 		obj := &objects[i]
-		if obj.ID != "" {
-			if _, dup := seenIDs[obj.ID]; dup {
-				return nil, fmt.Errorf("%w: duplicate object ID %q", ErrInvalidHLOD, obj.ID)
-			}
-			seenIDs[obj.ID] = struct{}{}
-		}
 		if obj.Dynamic || obj.Transparent || obj.Skinned || obj.Hidden {
 			continue
 		}
@@ -236,7 +244,8 @@ func ClusterHLODObjects(objects []HLODSourceObject, opts HLODClusterOptions) ([]
 		}
 
 		bounds := obj.Bounds
-		if bounds.Empty() || bounds == (math3d.AABB{}) {
+		isUnset := bounds == (math3d.AABB{}) || bounds == math3d.AABBEmpty()
+		if isUnset {
 			var err error
 			bounds, err = hlodPartsWorldBounds(obj.Parts)
 			if err != nil {
@@ -245,8 +254,13 @@ func ClusterHLODObjects(objects []HLODSourceObject, opts HLODClusterOptions) ([]
 			if bounds.Empty() {
 				continue
 			}
-		} else if !finite3(bounds.Min) || !finite3(bounds.Max) {
-			return nil, fmt.Errorf("%w: object %q has non-finite bounds", ErrInvalidHLOD, obj.ID)
+		} else {
+			if !finite3(bounds.Min) || !finite3(bounds.Max) {
+				return nil, fmt.Errorf("%w: object %q has non-finite bounds", ErrInvalidHLOD, obj.ID)
+			}
+			if bounds.Empty() {
+				continue
+			}
 		}
 
 		center := bounds.Center()
@@ -264,7 +278,15 @@ func ClusterHLODObjects(objects []HLODSourceObject, opts HLODClusterOptions) ([]
 
 		id := obj.ID
 		if id == "" {
-			id = fmt.Sprintf("object_%04d", i)
+			for {
+				cand := fmt.Sprintf("object_%04d", synthCounter)
+				synthCounter++
+				if _, exists := seenIDs[cand]; !exists {
+					id = cand
+					seenIDs[id] = struct{}{}
+					break
+				}
+			}
 		}
 		eligible = append(eligible, hlodClusterItem{
 			id:        id,
@@ -290,7 +312,11 @@ func ClusterHLODObjects(objects []HLODSourceObject, opts HLODClusterOptions) ([]
 	cellSize, maxRadius, minObj, minDraws, maxObj := opts.normalized()
 	var clusters []HLODCluster
 	if opts.Mode == HLODClusterGrid {
-		clusters = clusterHLODGrid(eligible, cellSize, minObj, minDraws, maxObj)
+		var err error
+		clusters, err = clusterHLODGrid(eligible, cellSize, minObj, minDraws, maxObj)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		clusters = clusterHLODHierarchical(eligible, maxRadius, minObj, minDraws, maxObj)
 	}
@@ -365,17 +391,24 @@ func makeHLODCluster(cell [3]int, items []hlodClusterItem) HLODCluster {
 	}
 }
 
-func clusterHLODGrid(items []hlodClusterItem, cellSize float32, minObj, minDraws, maxObj int) []HLODCluster {
+func clusterHLODGrid(items []hlodClusterItem, cellSize float32, minObj, minDraws, maxObj int) ([]HLODCluster, error) {
 	invCell := 1.0 / float64(cellSize)
+	if math.IsNaN(invCell) || math.IsInf(invCell, 0) {
+		return nil, fmt.Errorf("%w: cell size %v is too small", ErrInvalidHLOD, cellSize)
+	}
 	type cellKey [3]int
 	groups := make(map[cellKey][]hlodClusterItem)
 	keys := make([]cellKey, 0)
 	for _, it := range items {
-		k := cellKey{
-			int(math.Floor(float64(it.center.X) * invCell)),
-			int(math.Floor(float64(it.center.Y) * invCell)),
-			int(math.Floor(float64(it.center.Z) * invCell)),
+		fx := math.Floor(float64(it.center.X) * invCell)
+		fy := math.Floor(float64(it.center.Y) * invCell)
+		fz := math.Floor(float64(it.center.Z) * invCell)
+		if math.IsNaN(fx) || math.IsInf(fx, 0) || math.Abs(fx) > hlodMaxGridCellCoord ||
+			math.IsNaN(fy) || math.IsInf(fy, 0) || math.Abs(fy) > hlodMaxGridCellCoord ||
+			math.IsNaN(fz) || math.IsInf(fz, 0) || math.Abs(fz) > hlodMaxGridCellCoord {
+			return nil, fmt.Errorf("%w: object %q grid cell coordinate overflows supported range", ErrInvalidHLOD, it.id)
 		}
+		k := cellKey{int(fx), int(fy), int(fz)}
 		if _, exists := groups[k]; !exists {
 			keys = append(keys, k)
 		}
@@ -410,7 +443,7 @@ func clusterHLODGrid(items []hlodClusterItem, cellSize float32, minObj, minDraws
 			out = append(out, c)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func splitClusterItemsSpatially(items []hlodClusterItem, maxObj int) [][]hlodClusterItem {
@@ -446,10 +479,16 @@ func splitClusterItemsSpatially(items []hlodClusterItem, maxObj int) [][]hlodClu
 		return cmp.Compare(a.id, b.id)
 	})
 
-	chunks := make([][]hlodClusterItem, 0, (len(sorted)+maxObj-1)/maxObj)
-	for start := 0; start < len(sorted); start += maxObj {
-		end := min(start+maxObj, len(sorted))
-		chunks = append(chunks, sorted[start:end])
+	// Distribute items evenly across chunks so trailing clusters avoid unnecessary singletons.
+	numChunks := (len(sorted) + maxObj - 1) / maxObj
+	chunks := make([][]hlodClusterItem, 0, numChunks)
+	start := 0
+	for ci := range numChunks {
+		rem := len(sorted) - start
+		remChunks := numChunks - ci
+		sz := (rem + remChunks - 1) / remChunks
+		chunks = append(chunks, sorted[start:start+sz])
+		start += sz
 	}
 	return chunks
 }
@@ -460,73 +499,128 @@ func clusterHLODHierarchical(items []hlodClusterItem, maxRadius float32, minObj,
 		bounds  math3d.AABB
 		firstID string
 		alive   bool
+		// Cached best valid merge partner for O(N^2) agglomerative clustering.
+		bestPartner int
+		bestRadius  float32
+		bestKeyA    string
+		bestKeyB    string
 	}
-	nodes := make([]node, len(items))
+	n := len(items)
+	nodes := make([]node, n)
+	active := make([]int, n)
 	for i, it := range items {
 		nodes[i] = node{
-			items:   []hlodClusterItem{it},
-			bounds:  it.bounds,
-			firstID: it.id,
-			alive:   true,
+			items:       []hlodClusterItem{it},
+			bounds:      it.bounds,
+			firstID:     it.id,
+			alive:       true,
+			bestPartner: -1,
+			bestRadius:  float32(math.Inf(1)),
+		}
+		active[i] = i
+	}
+
+	pairBetter := func(rA float32, kaA, kbA string, hasB bool, rB float32, kaB, kbB string) bool {
+		if !hasB || rA < rB-1e-6 {
+			return true
+		}
+		if abs32(rA-rB) <= 1e-6 {
+			return kaA < kaB || (kaA == kaB && kbA < kbB)
+		}
+		return false
+	}
+
+	recomputeBest := func(i int) {
+		ni := &nodes[i]
+		ni.bestPartner = -1
+		ni.bestRadius = float32(math.Inf(1))
+		ni.bestKeyA = ""
+		ni.bestKeyB = ""
+		for _, j := range active {
+			if j == i {
+				continue
+			}
+			nj := &nodes[j]
+			if maxObj > 0 && len(ni.items)+len(nj.items) > maxObj {
+				continue
+			}
+			comb := ni.bounds.Union(nj.bounds)
+			r := comb.Max.Sub(comb.Min).Len() * 0.5
+			if r > maxRadius {
+				continue
+			}
+			ka, kb := ni.firstID, nj.firstID
+			if kb < ka {
+				ka, kb = kb, ka
+			}
+			if pairBetter(r, ka, kb, ni.bestPartner != -1, ni.bestRadius, ni.bestKeyA, ni.bestKeyB) {
+				ni.bestPartner = j
+				ni.bestRadius = r
+				ni.bestKeyA = ka
+				ni.bestKeyB = kb
+			}
 		}
 	}
 
-	for {
+	for _, i := range active {
+		recomputeBest(i)
+	}
+
+	for len(active) > 1 {
 		bestA, bestB := -1, -1
 		bestRadius := float32(math.Inf(1))
 		bestKeyA, bestKeyB := "", ""
 
-		for i := range nodes {
-			if !nodes[i].alive {
+		for _, i := range active {
+			ni := &nodes[i]
+			if ni.bestPartner == -1 {
 				continue
 			}
-			for j := i + 1; j < len(nodes); j++ {
-				if !nodes[j].alive {
-					continue
+			if pairBetter(ni.bestRadius, ni.bestKeyA, ni.bestKeyB, bestA != -1, bestRadius, bestKeyA, bestKeyB) {
+				a, b := i, ni.bestPartner
+				if b < a {
+					a, b = b, a
 				}
-				if maxObj > 0 && len(nodes[i].items)+len(nodes[j].items) > maxObj {
-					continue
-				}
-				comb := nodes[i].bounds.Union(nodes[j].bounds)
-				r := comb.Max.Sub(comb.Min).Len() * 0.5
-				if r > maxRadius {
-					continue
-				}
-				ka, kb := nodes[i].firstID, nodes[j].firstID
-				if kb < ka {
-					ka, kb = kb, ka
-				}
-				better := false
-				if bestA == -1 || r < bestRadius-1e-6 {
-					better = true
-				} else if abs32(r-bestRadius) <= 1e-6 {
-					if ka < bestKeyA || (ka == bestKeyA && kb < bestKeyB) {
-						better = true
-					}
-				}
-				if better {
-					bestA, bestB = i, j
-					bestRadius = r
-					bestKeyA, bestKeyB = ka, kb
-				}
+				bestA, bestB = a, b
+				bestRadius = ni.bestRadius
+				bestKeyA = ni.bestKeyA
+				bestKeyB = ni.bestKeyB
 			}
 		}
 		if bestA == -1 {
 			break
 		}
+
 		nodes[bestA].items = append(nodes[bestA].items, nodes[bestB].items...)
 		nodes[bestA].bounds = nodes[bestA].bounds.Union(nodes[bestB].bounds)
 		if nodes[bestB].firstID < nodes[bestA].firstID {
 			nodes[bestA].firstID = nodes[bestB].firstID
 		}
 		nodes[bestB].alive = false
+
+		// Remove bestB from active list.
+		for idx, id := range active {
+			if id == bestB {
+				active = slices.Delete(active, idx, idx+1)
+				break
+			}
+		}
+
+		// Merging only enlarges bestA's bounds, so only bestA and nodes previously pointing at bestA or bestB need refresh.
+		recomputeBest(bestA)
+		for _, k := range active {
+			if k == bestA {
+				continue
+			}
+			p := nodes[k].bestPartner
+			if p == bestA || p == bestB {
+				recomputeBest(k)
+			}
+		}
 	}
 
 	var out []HLODCluster
-	for i := range nodes {
-		if !nodes[i].alive {
-			continue
-		}
+	for _, i := range active {
 		c := makeHLODCluster([3]int{}, nodes[i].items)
 		if len(c.ObjectIDs) >= minObj && c.DrawCalls >= minDraws {
 			out = append(out, c)
@@ -840,7 +934,7 @@ func BakeHLODCluster(parts []HLODBakePart, opts HLODBakeOptions) (*HLODProxy, er
 	atlasSize, gutter, dilation, ratio, chartCos := opts.normalized()
 	prepared := make([]preparedHLODPart, len(parts))
 	transforms := make([]math3d.Mat4, len(parts))
-	normalMats := make([][9]float32, len(parts))
+	normalMats := make([][9]float64, len(parts))
 	mirroredFlags := make([]bool, len(parts))
 	worldBounds := math3d.AABBEmpty()
 
@@ -892,7 +986,7 @@ func BakeHLODCluster(parts []HLODBakePart, opts HLODBakeOptions) (*HLODProxy, er
 			}
 		}
 		transforms[pi] = xf
-		normalMats[pi], mirroredFlags[pi] = normalTransformMat3(xf)
+		normalMats[pi], mirroredFlags[pi] = hlodNormalTransformMat3(xf)
 
 		for vi, pos := range p.Mesh.Positions {
 			wp := xf.TransformPoint(pos)
@@ -1001,7 +1095,7 @@ func BakeHLODCluster(parts []HLODBakePart, opts HLODBakeOptions) (*HLODProxy, er
 		if hasNormals {
 			localNorm = make([]math3d.Vec3, len(m.Positions))
 			for vi, n := range m.Normals {
-				localNorm[vi] = transformNormal3(nMat, n)
+				localNorm[vi] = hlodTransformNormal3(nMat, n)
 			}
 		}
 
@@ -1032,11 +1126,7 @@ func BakeHLODCluster(parts []HLODBakePart, opts HLODBakeOptions) (*HLODProxy, er
 				i1, i2 = i2, i1
 			}
 			p0, p1, p2 := localPos[i0], localPos[i1], localPos[i2]
-			cross := p1.Sub(p0).Cross(p2.Sub(p0))
-			if cross.LenSq() <= 1e-16 {
-				continue
-			}
-			faceN, okFace := unitVec(cross)
+			faceN, okFace := hlodFaceNormal(p0, p1, p2)
 			if !okFace {
 				continue
 			}
@@ -1078,20 +1168,32 @@ func BakeHLODCluster(parts []HLODBakePart, opts HLODBakeOptions) (*HLODProxy, er
 				partIdx:  pi,
 			}
 			if pp.normalTex != nil && hasUVs {
-				dp1 := p1.Sub(p0)
-				dp2 := p2.Sub(p0)
-				du1 := uv1.X - uv0.X
-				dv1 := uv1.Y - uv0.Y
-				du2 := uv2.X - uv0.X
-				dv2 := uv2.Y - uv0.Y
+				tu0, tv0 := uv0.X, uv0.Y
+				tu1, tv1 := uv1.X, uv1.Y
+				tu2, tv2 := uv2.X, uv2.Y
+				if pp.hasUVTransform {
+					tu0, tv0 = pp.uvTransform.ApplyUV(tu0, tv0)
+					tu1, tv1 = pp.uvTransform.ApplyUV(tu1, tv1)
+					tu2, tv2 = pp.uvTransform.ApplyUV(tu2, tv2)
+				}
+				dp1x, dp1y, dp1z := float64(p1.X)-float64(p0.X), float64(p1.Y)-float64(p0.Y), float64(p1.Z)-float64(p0.Z)
+				dp2x, dp2y, dp2z := float64(p2.X)-float64(p0.X), float64(p2.Y)-float64(p0.Y), float64(p2.Z)-float64(p0.Z)
+				du1 := float64(tu1) - float64(tu0)
+				dv1 := float64(tv1) - float64(tv0)
+				du2 := float64(tu2) - float64(tu0)
+				dv2 := float64(tv2) - float64(tv0)
 				det := du1*dv2 - du2*dv1
-				if abs32(det) > 1e-8 {
-					invDet := 1 / det
-					tVec := dp1.Scale(dv2 * invDet).Sub(dp2.Scale(dv1 * invDet))
+				if math.Abs(det) > 1e-12 {
+					invDet := 1.0 / det
+					tx := (dp1x*dv2 - dp2x*dv1) * invDet
+					ty := (dp1y*dv2 - dp2y*dv1) * invDet
+					tz := (dp1z*dv2 - dp2z*dv1) * invDet
 					// Negate dP/dv so +Y normal map green aligns with -V (up the image), matching glTF 2.0.
-					bVec := dp1.Scale(du2 * invDet).Sub(dp2.Scale(du1 * invDet))
-					if tu, okT := unitVec(tVec); okT {
-						if bu, okB := unitVec(bVec); okB {
+					bx := (dp1x*du2 - dp2x*du1) * invDet
+					by := (dp1y*du2 - dp2y*du1) * invDet
+					bz := (dp1z*du2 - dp2z*du1) * invDet
+					if tu, okT := hlodUnitVec64(tx, ty, tz); okT {
+						if bu, okB := hlodUnitVec64(bx, by, bz); okB {
 							st.tangent = tu
 							st.bitangent = bu
 							st.hasTangent = true
@@ -1197,6 +1299,92 @@ func BakeHLODCluster(parts []HLODBakePart, opts HLODBakeOptions) (*HLODProxy, er
 }
 
 // ============================================================================
+// Scale-Invariant Float64 Normal & Geometry Helpers
+// ============================================================================
+
+// hlodNormalTransformMat3 computes the float64 cofactor matrix of m's upper-left 3x3
+// normalized by its largest magnitude entry (negated when det < 0) so extreme scales
+// (e.g. 0.001 or 1e10) never underflow or overflow normal normalization.
+func hlodNormalTransformMat3(m math3d.Mat4) (nm [9]float64, mirrored bool) {
+	m00, m10, m20 := float64(m[0]), float64(m[1]), float64(m[2])
+	m01, m11, m21 := float64(m[4]), float64(m[5]), float64(m[6])
+	m02, m12, m22 := float64(m[8]), float64(m[9]), float64(m[10])
+
+	c := [9]float64{
+		m11*m22 - m12*m21,
+		-(m01*m22 - m02*m21),
+		m01*m12 - m02*m11,
+		-(m10*m22 - m12*m20),
+		m00*m22 - m02*m20,
+		-(m00*m12 - m02*m10),
+		m10*m21 - m11*m20,
+		-(m00*m21 - m01*m20),
+		m00*m11 - m01*m10,
+	}
+	det := m00*c[0] + m10*c[1] + m20*c[2]
+	if det < 0 {
+		mirrored = true
+		for i := range c {
+			c[i] = -c[i]
+		}
+	}
+	maxAbs := 0.0
+	for _, v := range c {
+		if a := math.Abs(v); a > maxAbs {
+			maxAbs = a
+		}
+	}
+	if maxAbs > 0 && !math.IsInf(maxAbs, 0) && !math.IsNaN(maxAbs) {
+		inv := 1.0 / maxAbs
+		for i := range c {
+			c[i] *= inv
+		}
+	}
+	return c, mirrored
+}
+
+func hlodTransformNormal3(nm [9]float64, n math3d.Vec3) math3d.Vec3 {
+	nx, ny, nz := float64(n.X), float64(n.Y), float64(n.Z)
+	vx := nm[0]*nx + nm[3]*ny + nm[6]*nz
+	vy := nm[1]*nx + nm[4]*ny + nm[7]*nz
+	vz := nm[2]*nx + nm[5]*ny + nm[8]*nz
+	if u, ok := hlodUnitVec64(vx, vy, vz); ok {
+		return u
+	}
+	return math3d.Vec3Up()
+}
+
+func hlodUnitVec64(x, y, z float64) (math3d.Vec3, bool) {
+	maxAbs := max(math.Abs(x), max(math.Abs(y), math.Abs(z)))
+	if maxAbs == 0 || math.IsNaN(maxAbs) || math.IsInf(maxAbs, 0) {
+		return math3d.Vec3{}, false
+	}
+	sx, sy, sz := x/maxAbs, y/maxAbs, z/maxAbs
+	l := math.Sqrt(sx*sx + sy*sy + sz*sz)
+	if l == 0 || math.IsNaN(l) || math.IsInf(l, 0) {
+		return math3d.Vec3{}, false
+	}
+	return math3d.Vec3{
+		X: float32(sx / l),
+		Y: float32(sy / l),
+		Z: float32(sz / l),
+	}, true
+}
+
+func hlodFaceNormal(p0, p1, p2 math3d.Vec3) (math3d.Vec3, bool) {
+	e1x, e1y, e1z := float64(p1.X)-float64(p0.X), float64(p1.Y)-float64(p0.Y), float64(p1.Z)-float64(p0.Z)
+	e2x, e2y, e2z := float64(p2.X)-float64(p0.X), float64(p2.Y)-float64(p0.Y), float64(p2.Z)-float64(p0.Z)
+	cx := e1y*e2z - e1z*e2y
+	cy := e1z*e2x - e1x*e2z
+	cz := e1x*e2y - e1y*e2x
+	lenSq := cx*cx + cy*cy + cz*cz
+	if lenSq <= 1e-24 || math.IsNaN(lenSq) || math.IsInf(lenSq, 0) {
+		return math3d.Vec3{}, false
+	}
+	return hlodUnitVec64(cx, cy, cz)
+}
+
+// ============================================================================
 // Deterministic Planar UV Chart Unwrapping & Skyline Packing
 // ============================================================================
 
@@ -1204,12 +1392,23 @@ type hlodPosKey struct {
 	x, y, z int64
 }
 
-func hlodQuantizePos(p math3d.Vec3) hlodPosKey {
-	const scale = 1e4
+func hlodQuantizePosScaled(p, origin math3d.Vec3, invDiag float64) hlodPosKey {
+	const scale = 1e6
+	clampCoord := func(v float64) int64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0
+		}
+		if v > 1e12 {
+			v = 1e12
+		} else if v < -1e12 {
+			v = -1e12
+		}
+		return int64(math.Round(v))
+	}
 	return hlodPosKey{
-		x: int64(math.Round(float64(p.X) * scale)),
-		y: int64(math.Round(float64(p.Y) * scale)),
-		z: int64(math.Round(float64(p.Z) * scale)),
+		x: clampCoord((float64(p.X) - float64(origin.X)) * invDiag * scale),
+		y: clampCoord((float64(p.Y) - float64(origin.Y)) * invDiag * scale),
+		z: clampCoord((float64(p.Z) - float64(origin.Z)) * invDiag * scale),
 	}
 }
 
@@ -1318,6 +1517,7 @@ func hlodOrthonormalBasis(n math3d.Vec3) (t, b math3d.Vec3) {
 type hlodRawChart struct {
 	tris       []int
 	normal     math3d.Vec3
+	origin     math3d.Vec3
 	tAxis      math3d.Vec3
 	bAxis      math3d.Vec3
 	minU, minV float32
@@ -1354,9 +1554,18 @@ func hlodUnwrapAndPack(m Mesh, atlasSize, gutter int, chartCos float32) (Mesh, [
 		return uint32(t*3 + corner)
 	}
 
+	bounds := m.Bounds()
+	origin := bounds.Min
+	diag := float64(bounds.Max.Sub(bounds.Min).Len())
+	if diag < 1e-6 || math.IsNaN(diag) || math.IsInf(diag, 0) {
+		diag = 1
+	}
+	invDiag := 1.0 / diag
+	invDiag32 := float32(invDiag)
+
 	quantPos := make([]hlodPosKey, len(m.Positions))
 	for i, p := range m.Positions {
-		quantPos[i] = hlodQuantizePos(p)
+		quantPos[i] = hlodQuantizePosScaled(p, origin, invDiag)
 	}
 
 	faceNormals := make([]math3d.Vec3, triCount)
@@ -1366,11 +1575,15 @@ func hlodUnwrapAndPack(m Mesh, atlasSize, gutter int, chartCos float32) (Mesh, [
 	for t := range triCount {
 		i0, i1, i2 := triIdx(t, 0), triIdx(t, 1), triIdx(t, 2)
 		p0, p1, p2 := m.Positions[i0], m.Positions[i1], m.Positions[i2]
-		cross := p1.Sub(p0).Cross(p2.Sub(p0))
-		area2 := cross.Len()
-		faceAreas[t] = 0.5 * area2
-		if area2 > 1e-10 {
-			faceNormals[t] = cross.Scale(1 / area2)
+		e1x, e1y, e1z := float64(p1.X)-float64(p0.X), float64(p1.Y)-float64(p0.Y), float64(p1.Z)-float64(p0.Z)
+		e2x, e2y, e2z := float64(p2.X)-float64(p0.X), float64(p2.Y)-float64(p0.Y), float64(p2.Z)-float64(p0.Z)
+		cx := e1y*e2z - e1z*e2y
+		cy := e1z*e2x - e1x*e2z
+		cz := e1x*e2y - e1y*e2x
+		area2 := math.Sqrt(cx*cx + cy*cy + cz*cz)
+		faceAreas[t] = float32(0.5 * area2 * invDiag * invDiag)
+		if fn, ok := hlodUnitVec64(cx, cy, cz); ok {
+			faceNormals[t] = fn
 		} else {
 			faceNormals[t] = math3d.Vec3Up()
 		}
@@ -1422,11 +1635,12 @@ func hlodUnwrapAndPack(m Mesh, atlasSize, gutter int, chartCos float32) (Mesh, [
 			continue
 		}
 		seedN := faceNormals[seed]
+		seedOrigin := m.Positions[triIdx(seed, 0)]
 		tAxis, bAxis := hlodOrthonormalBasis(seedN)
 		projTri := func(t int) (hlodUVTri2D, float32) {
-			p0 := m.Positions[triIdx(t, 0)]
-			p1 := m.Positions[triIdx(t, 1)]
-			p2 := m.Positions[triIdx(t, 2)]
+			p0 := m.Positions[triIdx(t, 0)].Sub(seedOrigin).Scale(invDiag32)
+			p1 := m.Positions[triIdx(t, 1)].Sub(seedOrigin).Scale(invDiag32)
+			p2 := m.Positions[triIdx(t, 2)].Sub(seedOrigin).Scale(invDiag32)
 			a := math3d.Vec2{X: p0.Dot(tAxis), Y: p0.Dot(bAxis)}
 			b := math3d.Vec2{X: p1.Dot(tAxis), Y: p1.Dot(bAxis)}
 			c := math3d.Vec2{X: p2.Dot(tAxis), Y: p2.Dot(bAxis)}
@@ -1441,7 +1655,7 @@ func hlodUnwrapAndPack(m Mesh, atlasSize, gutter int, chartCos float32) (Mesh, [
 		}
 		placedUVs = append(placedUVs[:0], seedUV)
 		chartTris := []int{seed}
-		nSum := seedN.Scale(max(faceAreas[seed], 1e-6))
+		nSum := seedN.Scale(max(faceAreas[seed], 1e-8))
 
 		queue = append(queue[:0], seed)
 		for head := 0; head < len(queue); head++ {
@@ -1454,7 +1668,7 @@ func hlodUnwrapAndPack(m Mesh, atlasSize, gutter int, chartCos float32) (Mesh, [
 					continue
 				}
 				uvTri, area2 := projTri(nb)
-				if area2 <= 1e-7 {
+				if area2 <= 1e-9 {
 					continue
 				}
 				overlaps := false
@@ -1470,7 +1684,7 @@ func hlodUnwrapAndPack(m Mesh, atlasSize, gutter int, chartCos float32) (Mesh, [
 				visited[nb] = true
 				chartTris = append(chartTris, nb)
 				placedUVs = append(placedUVs, uvTri)
-				nSum = nSum.Add(faceNormals[nb].Scale(max(faceAreas[nb], 1e-6)))
+				nSum = nSum.Add(faceNormals[nb].Scale(max(faceAreas[nb], 1e-8)))
 				queue = append(queue, nb)
 			}
 		}
@@ -1491,6 +1705,7 @@ func hlodUnwrapAndPack(m Mesh, atlasSize, gutter int, chartCos float32) (Mesh, [
 		rawCharts = append(rawCharts, hlodRawChart{
 			tris:   chartTris,
 			normal: avgN,
+			origin: seedOrigin,
 			tAxis:  tAxis,
 			bAxis:  bAxis,
 			minU:   minU,
@@ -1549,8 +1764,9 @@ func hlodUnwrapAndPack(m Mesh, atlasSize, gutter int, chartCos float32) (Mesh, [
 				newVI, exists := chartVertMap[origVI]
 				if !exists {
 					wp := m.Positions[origVI]
-					lu := clamp01((wp.Dot(c.tAxis) - c.minU) / spanU)
-					lv := clamp01((wp.Dot(c.bAxis) - c.minV) / spanV)
+					rel := wp.Sub(c.origin).Scale(invDiag32)
+					lu := clamp01((rel.Dot(c.tAxis) - c.minU) / spanU)
+					lv := clamp01((rel.Dot(c.bAxis) - c.minV) / spanV)
 					px := float32(rc.x) + insetX + lu*usableW
 					py := float32(rc.y) + insetY + lv*usableH
 					newVI = uint32(len(outPos))
@@ -1851,26 +2067,37 @@ type hlodHit struct {
 	valid    bool
 }
 
-func hlodRayAABB(orig, invDir math3d.Vec3, box math3d.AABB, tMin, tMax float32) (float32, bool) {
-	tx1 := (box.Min.X - orig.X) * invDir.X
-	tx2 := (box.Max.X - orig.X) * invDir.X
-	tmin := max(tMin, min(tx1, tx2))
-	tmax := min(tMax, max(tx1, tx2))
+func hlodSlabAxis(orig, dir, lo, hi float64, tmin, tmax *float64) bool {
+	if math.Abs(dir) < 1e-15 {
+		return orig >= lo-1e-6 && orig <= hi+1e-6
+	}
+	inv := 1.0 / dir
+	t1 := (lo - orig) * inv
+	t2 := (hi - orig) * inv
+	if t1 > t2 {
+		t1, t2 = t2, t1
+	}
+	if t1 > *tmin {
+		*tmin = t1
+	}
+	if t2 < *tmax {
+		*tmax = t2
+	}
+	return *tmax >= *tmin
+}
 
-	ty1 := (box.Min.Y - orig.Y) * invDir.Y
-	ty2 := (box.Max.Y - orig.Y) * invDir.Y
-	tmin = max(tmin, min(ty1, ty2))
-	tmax = min(tmax, max(ty1, ty2))
-
-	tz1 := (box.Min.Z - orig.Z) * invDir.Z
-	tz2 := (box.Max.Z - orig.Z) * invDir.Z
-	tmin = max(tmin, min(tz1, tz2))
-	tmax = min(tmax, max(tz1, tz2))
-
-	if tmax < tmin {
+func hlodRayAABB(orig, dir math3d.Vec3, box math3d.AABB, tMin, tMax float32) (float32, bool) {
+	tmin, tmax := float64(tMin), float64(tMax)
+	if !hlodSlabAxis(float64(orig.X), float64(dir.X), float64(box.Min.X), float64(box.Max.X), &tmin, &tmax) {
 		return 0, false
 	}
-	return tmin, true
+	if !hlodSlabAxis(float64(orig.Y), float64(dir.Y), float64(box.Min.Y), float64(box.Max.Y), &tmin, &tmax) {
+		return 0, false
+	}
+	if !hlodSlabAxis(float64(orig.Z), float64(dir.Z), float64(box.Min.Z), float64(box.Max.Z), &tmin, &tmax) {
+		return 0, false
+	}
+	return float32(tmin), true
 }
 
 func hlodRayTri(orig, dir math3d.Vec3, p0, p1, p2 math3d.Vec3, tMin, tMax float32) (t, b0, b1, b2 float32, ok bool) {
@@ -1909,19 +2136,6 @@ func hlodRayTri(orig, dir math3d.Vec3, p0, p1, p2 math3d.Vec3, tMin, tMax float3
 	return t, b0, b1, b2, true
 }
 
-func hlodSafeInvDir(d math3d.Vec3) math3d.Vec3 {
-	inv := func(v float32) float32 {
-		if abs32(v) < 1e-12 {
-			if v < 0 {
-				return -1e12
-			}
-			return 1e12
-		}
-		return 1 / v
-	}
-	return math3d.Vec3{X: inv(d.X), Y: inv(d.Y), Z: inv(d.Z)}
-}
-
 // queryProjection casts a bidirectional cage ray along proxyN centered at p and selects the hit
 // closest to p that passes AlphaMask and aligns with proxyN (preferring front-aligned hits).
 func (b *hlodBVH) queryProjection(p, proxyN math3d.Vec3, cageHalfDist float32, parts []preparedHLODPart) hlodHit {
@@ -1930,7 +2144,6 @@ func (b *hlodBVH) queryProjection(p, proxyN math3d.Vec3, cageHalfDist float32, p
 	}
 	orig := p.Add(proxyN.Scale(cageHalfDist))
 	dir := proxyN.Neg()
-	invDir := hlodSafeInvDir(dir)
 	maxT := cageHalfDist * 2
 
 	var bestFront, bestAny hlodHit
@@ -1945,7 +2158,7 @@ func (b *hlodBVH) queryProjection(p, proxyN math3d.Vec3, cageHalfDist float32, p
 	for sp > 0 {
 		sp--
 		nd := &b.nodes[stack[sp]]
-		if _, hit := hlodRayAABB(orig, invDir, nd.bounds, 0, maxT); !hit {
+		if _, hit := hlodRayAABB(orig, dir, nd.bounds, 0, maxT); !hit {
 			continue
 		}
 		if nd.left < 0 {
@@ -2070,14 +2283,17 @@ func hlodClosestPointOnTri(p, a, b, c math3d.Vec3) (b0, b1, b2, distSq float32) 
 	return u, v, w, p.Sub(q).LenSq()
 }
 
-// queryClosest returns the nearest source triangle to p, preferring front-aligned faces over back-facing ones.
+// queryClosest returns the nearest source triangle to p that passes AlphaMask,
+// preferring front-aligned faces over back-facing ones and never pruning front-facing
+// subtrees based on a closer back-facing hit.
 func (b *hlodBVH) queryClosest(p, proxyN math3d.Vec3, parts []preparedHLODPart) hlodHit {
 	if len(b.nodes) == 0 {
 		return hlodHit{}
 	}
-	var bestFront, bestAny hlodHit
+	var bestFront, bestAny, bestMasked hlodHit
 	bestFrontDistSq := float32(math.Inf(1))
 	bestAnyDistSq := float32(math.Inf(1))
+	bestMaskedDistSq := float32(math.Inf(1))
 
 	type stackEntry struct {
 		idx    int32
@@ -2091,12 +2307,8 @@ func (b *hlodBVH) queryClosest(p, proxyN math3d.Vec3, parts []preparedHLODPart) 
 	for sp > 0 {
 		sp--
 		cur := stack[sp]
-		// Bound pruning: if we already have a front hit, we only need to visit nodes closer than bestFrontDistSq.
-		limit := bestAnyDistSq
-		if bestFront.valid {
-			limit = bestFrontDistSq
-		}
-		if cur.distSq > limit+1e-6 {
+		// Only prune nodes once a front-facing hit has been found so a closer back-facing leaf cannot mask a front-facing hit.
+		if bestFront.valid && cur.distSq > bestFrontDistSq+1e-6 {
 			continue
 		}
 		nd := &b.nodes[cur.idx]
@@ -2109,6 +2321,13 @@ func (b *hlodBVH) queryClosest(p, proxyN math3d.Vec3, parts []preparedHLODPart) 
 				b0, b1, b2, d2 := hlodClosestPointOnTri(p, tri.p[0], tri.p[1], tri.p[2])
 				pp := &parts[tri.partIdx]
 				dotN := tri.faceN.Dot(proxyN)
+				if pp.alphaMode == AlphaMask && !hlodPassAlphaMask(tri, pp, b0, b1, b2) {
+					if d2 < bestMaskedDistSq-1e-7 || (abs32(d2-bestMaskedDistSq) <= 1e-7 && (!bestMasked.valid || ti < bestMasked.triIdx)) {
+						bestMaskedDistSq = d2
+						bestMasked = hlodHit{triIdx: ti, b0: b0, b1: b1, b2: b2, backFace: dotN < 0, valid: true}
+					}
+					continue
+				}
 				front := dotN >= 0.05 || pp.doubleSided
 				if front {
 					if d2 < bestFrontDistSq-1e-7 || (abs32(d2-bestFrontDistSq) <= 1e-7 && (!bestFront.valid || ti < bestFront.triIdx)) {
@@ -2150,14 +2369,16 @@ func (b *hlodBVH) queryClosest(p, proxyN math3d.Vec3, parts []preparedHLODPart) 
 	if bestFront.valid {
 		return bestFront
 	}
-	return bestAny
+	if bestAny.valid {
+		return bestAny
+	}
+	return bestMasked
 }
 
 func (b *hlodBVH) rayOccluded(orig, dir math3d.Vec3, tMin, tMax float32, parts []preparedHLODPart) bool {
 	if len(b.nodes) == 0 {
 		return false
 	}
-	invDir := hlodSafeInvDir(dir)
 	var stack [64]int32
 	sp := 0
 	stack[sp] = 0
@@ -2165,7 +2386,7 @@ func (b *hlodBVH) rayOccluded(orig, dir math3d.Vec3, tMin, tMax float32, parts [
 	for sp > 0 {
 		sp--
 		nd := &b.nodes[stack[sp]]
-		if _, hit := hlodRayAABB(orig, invDir, nd.bounds, tMin, tMax); !hit {
+		if _, hit := hlodRayAABB(orig, dir, nd.bounds, tMin, tMax); !hit {
 			continue
 		}
 		if nd.left < 0 {
@@ -2319,9 +2540,9 @@ func bakeHLODAtlases(
 		if !okT {
 			proxyT, _ = hlodOrthonormalBasis(proxyN)
 		}
-		signW := t0.W
-		if signW == 0 {
-			signW = 1
+		signW := float32(1)
+		if w0*t0.W+w1*t1.W+w2*t2.W < 0 {
+			signW = -1
 		}
 		proxyB := proxyN.Cross(proxyT).Scale(signW)
 		if bu, okB := unitVec(proxyB); okB {
@@ -2877,15 +3098,19 @@ func (p *HLODProxy) WriteGLB(w io.Writer) error {
 			return err
 		}
 		mat.EmissiveTexture = &gltfTexInfo{Index: emTex}
-		ef := [3]float32{1, 1, 1}
-		mat.EmissiveFactor = &ef
 		if p.EmissiveStrength > 1 {
+			ef := [3]float32{1, 1, 1}
+			mat.EmissiveFactor = &ef
 			extUsed = append(extUsed, "KHR_materials_emissive_strength")
 			mat.Extensions = map[string]any{
 				"KHR_materials_emissive_strength": map[string]any{
 					"emissiveStrength": p.EmissiveStrength,
 				},
 			}
+		} else {
+			s := p.EmissiveStrength
+			ef := [3]float32{s, s, s}
+			mat.EmissiveFactor = &ef
 		}
 	}
 

@@ -497,4 +497,222 @@ func TestSceneModelBakeSceneHLODEdgeCases(t *testing.T) {
 	if err := res.ApplyToSceneDoc(doc, "props"); !errors.Is(err, render3d.ErrInvalidHLOD) {
 		t.Errorf("duplicate ApplyToSceneDoc err = %v, want ErrInvalidHLOD", err)
 	}
+
+	// FadeMargin >= SwitchDistance must fail validation when both are positive.
+	if _, err := scenemodel.BakeSceneHLOD(built, scenemodel.SceneHLODOptions{
+		SwitchDistance: 20,
+		FadeMargin:     20,
+	}); !errors.Is(err, render3d.ErrInvalidHLOD) {
+		t.Errorf("FadeMargin==SwitchDistance err = %v, want ErrInvalidHLOD", err)
+	}
+	if _, err := scenemodel.BakeSceneHLOD(built, scenemodel.SceneHLODOptions{
+		SwitchDistance: 20,
+		FadeMargin:     25,
+	}); !errors.Is(err, render3d.ErrInvalidHLOD) {
+		t.Errorf("FadeMargin>SwitchDistance err = %v, want ErrInvalidHLOD", err)
+	}
+
+	// Auto-derived SwitchDistance with large FadeMargin keeps proxy culled at distance 0.
+	autoRes, err := scenemodel.BakeSceneHLOD(built, scenemodel.SceneHLODOptions{
+		Cluster:    render3d.HLODClusterOptions{CellSize: 30, MinClusterObjects: 2},
+		Bake:       render3d.HLODBakeOptions{TargetTriangles: 400, AtlasSize: 64},
+		FadeMargin: 500,
+		SkipGLB:    true,
+	})
+	if err != nil {
+		t.Fatalf("BakeSceneHLOD auto SwitchDistance large FadeMargin: %v", err)
+	}
+	if vis, fade := autoRes.Clusters[0].Wiring.ProxyVisibility.Evaluate(0, false); vis || fade != 0 {
+		t.Fatalf("proxy at distance 0 = (%v, %v), want (false, 0)", vis, fade)
+	}
+}
+
+func TestSceneModelHLODMultiClusterDrawablesIsolatedGPUCacheAndNoLeak(t *testing.T) {
+	// Two separate clusters: left red cubes (cell 0) and right blue spheres (cell 1).
+	fsys := fstest.MapFS{
+		"materials/red.material.yaml":  &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: \"#e03030\"\nroughness: 0.8\n")},
+		"materials/blue.material.yaml": &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: \"#3050e8\"\nroughness: 0.8\n")},
+	}
+	const sceneYAML = `version: 4
+name: two_cluster_hlod
+environment:
+  ambientColor: "#888888"
+  ambientIntensity: 1.0
+layers:
+  - name: world
+    objects:
+      - id: sun
+        rotX: -0.9
+        light:
+          kind: directional
+          color: "#ffffff"
+          intensity: 2.0
+      - id: red_a
+        mesh: box
+        material: materials/red.material.yaml
+        x: 2
+        y: 0.5
+        posZ: 2
+      - id: red_b
+        mesh: box
+        material: materials/red.material.yaml
+        x: 3.5
+        y: 0.5
+        posZ: 2
+      - id: blue_a
+        mesh: sphere
+        material: materials/blue.material.yaml
+        x: 12
+        y: 0.5
+        posZ: 2
+      - id: blue_b
+        mesh: sphere
+        material: materials/blue.material.yaml
+        x: 13.5
+        y: 0.5
+        posZ: 2
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	res, err := scenemodel.BakeSceneHLOD(built, scenemodel.SceneHLODOptions{
+		Cluster: render3d.HLODClusterOptions{
+			Mode:              render3d.HLODClusterGrid,
+			CellSize:          10,
+			MinClusterObjects: 2,
+		},
+		Bake: render3d.HLODBakeOptions{
+			ReductionRatio: 1,
+			AtlasSize:      64,
+			GutterPixels:   2,
+		},
+		SkipGLB: true,
+	})
+	if err != nil {
+		t.Fatalf("BakeSceneHLOD two clusters: %v", err)
+	}
+	if len(res.Clusters) != 2 {
+		t.Fatalf("len(Clusters) = %d, want 2", len(res.Clusters))
+	}
+
+	// Render BOTH baked Drawables directly through scenemodel.Renderer in one Built scene.
+	proxyScene := &scenemodel.Built{
+		Environment: built.Environment,
+		Lights:      built.Lights,
+		Drawables:   make([]*scenemodel.Drawable, 0, 2),
+	}
+	proxyRoot := scene3d.NewNode("proxies")
+	for i := range res.Clusters {
+		d := res.Clusters[i].Drawable
+		d.VisibilityRange = render3d.VisibilityRange{}
+		proxyRoot.AddChild(d.Node)
+		proxyScene.Drawables = append(proxyScene.Drawables, d)
+	}
+
+	beforeTex, beforeBuf := render3d.ResourceTotals()
+	const w, h = 96, 48
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 7.75, Y: 4.5, Z: 16}, float32(45*math.Pi/180), float32(w)/float32(h), 0.1, 100)
+	cam.LookAt(math3d.Vec3{X: 7.75, Y: 0.5, Z: 2}, math3d.Vec3Up())
+	img := renderHLODComparisonFrame(t, proxyScene, cam, w, h)
+	afterTex, afterBuf := render3d.ResourceTotals()
+	if afterTex != beforeTex || afterBuf != beforeBuf {
+		t.Fatalf("GPU resource bytes after Renderer.Close = (tex=%d, buf=%d), want baseline (tex=%d, buf=%d)", afterTex, afterBuf, beforeTex, beforeBuf)
+	}
+
+	// Left half must contain red pixels from Cluster 0; right half must contain blue pixels from Cluster 1.
+	var leftRed, rightBlue int
+	for y := range h {
+		for x := range w {
+			c := img.RGBAAt(x, y)
+			if x < w/2 && c.R > 120 && c.R > c.B+40 {
+				leftRed++
+			}
+			if x >= w/2 && c.B > 120 && c.B > c.R+40 {
+				rightBlue++
+			}
+		}
+	}
+	if leftRed == 0 || rightBlue == 0 {
+		t.Fatalf("expected distinct multi-cluster renders (leftRed=%d, rightBlue=%d) with zero GPU cache collision", leftRed, rightBlue)
+	}
+}
+
+func TestSceneModelHLODHybridOpaqueTransparentAndSpecialMaterialsSkipped(t *testing.T) {
+	// Build a scene with 2 normal opaque boxes plus 1 hybrid object (opaque + AlphaBlend),
+	// 1 triplanar object, and 1 cull-front object; only the 2 normal opaque boxes should cluster.
+	fsys := fstest.MapFS{
+		"materials/opaque.material.yaml":    &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: \"#cccccc\"\n")},
+		"materials/triplanar.material.yaml": &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: \"#cccccc\"\nuv:\n  triplanar: true\n")},
+		"materials/cullfront.material.yaml": &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: \"#cccccc\"\ncull: front\n")},
+	}
+	const sceneYAML = `version: 4
+name: hybrid_filter
+layers:
+  - name: world
+    objects:
+      - id: ok_a
+        mesh: box
+        material: materials/opaque.material.yaml
+        x: 1
+      - id: ok_b
+        mesh: box
+        material: materials/opaque.material.yaml
+        x: 3
+      - id: hybrid_obj
+        mesh: box
+        material: materials/opaque.material.yaml
+        x: 2
+      - id: tri_obj
+        mesh: box
+        material: materials/triplanar.material.yaml
+        x: 2.5
+      - id: cf_obj
+        mesh: box
+        material: materials/cullfront.material.yaml
+        x: 3.5
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// Append a transparent AlphaBlend subpart onto hybrid_obj so it has both opaque and transparent parts.
+	for _, d := range built.Drawables {
+		if d.Object == "hybrid_obj" {
+			glassPart := d.Parts[0]
+			glassPart.Material.AlphaMode = render3d.AlphaBlend
+			d.Parts = append(d.Parts, glassPart)
+		}
+	}
+
+	res, err := scenemodel.BakeSceneHLOD(built, scenemodel.SceneHLODOptions{
+		Cluster: render3d.HLODClusterOptions{CellSize: 20, MinClusterObjects: 2},
+		Bake:    render3d.HLODBakeOptions{ReductionRatio: 1, AtlasSize: 64},
+		SkipGLB: true,
+	})
+	if err != nil {
+		t.Fatalf("BakeSceneHLOD hybrid: %v", err)
+	}
+	if len(res.Clusters) != 1 {
+		t.Fatalf("len(Clusters) = %d, want 1", len(res.Clusters))
+	}
+	wantChildren := []string{"ok_a", "ok_b"}
+	if !slices.Equal(res.Clusters[0].Wiring.ChildObjectIDs, wantChildren) {
+		t.Fatalf("ChildObjectIDs = %v, want %v", res.Clusters[0].Wiring.ChildObjectIDs, wantChildren)
+	}
+	for _, wantSkip := range []string{"cf_obj", "hybrid_obj", "tri_obj"} {
+		if !slices.Contains(res.SkippedObjectIDs, wantSkip) {
+			t.Errorf("SkippedObjectIDs = %v, want %q present", res.SkippedObjectIDs, wantSkip)
+		}
+	}
 }
