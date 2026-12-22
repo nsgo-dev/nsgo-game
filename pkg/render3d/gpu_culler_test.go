@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1439,5 +1441,697 @@ func TestGPUCuller2DDispatchAndOddHiZAndNonIndexedIndirect(t *testing.T) {
 	}
 	if !sawGreen || !sawBlue || sawRed {
 		t.Fatalf("non-indexed DrawIndirect pixels: green=%v blue=%v red=%v, want true/true/false", sawGreen, sawBlue, sawRed)
+	}
+}
+
+type bareRenderPassTarget struct {
+	enc *gpu.Encoder
+}
+
+func (b bareRenderPassTarget) BeginRenderPass(desc gpu.RenderPassDesc) *gpu.RenderPass {
+	return b.enc.BeginRenderPass(desc)
+}
+
+// TestHiZAndGPUCullerInsideReactiveEffectRerun verifies that creating,
+// resizing, building HiZPyramid and culling with GPUCuller inside a re-running
+// core.Effect binds child scopes and GPU resources to the explicit owning scope
+// (via Scope.Run) rather than the transient Effect scope, surviving effect
+// re-runs cleanly with zero Resources() leaks on outer scope disposal.
+func TestHiZAndGPUCullerInsideReactiveEffectRerun(t *testing.T) {
+	texBefore, bufBefore := ResourceTotals()
+
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+	depth16 := renderDepthPattern(t, dev, 16, 16)
+	depth20 := renderDepthPattern(t, dev, 20, 12)
+	boxMesh, err := UploadMesh(nil, dev, makeUnitBoxMesh(true), MeshUpload{Label: "effect-box"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer func() { _ = boxMesh.Close() }()
+
+	vp := math3d.PerspectiveZO(math3d.DegToRad(60), 1.0, 0.5, 50.0).Mul(
+		math3d.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1}, math3d.Vec3{Y: 1}),
+	)
+
+	var (
+		outerScope *core.Scope
+		tick       *core.Signal[int]
+		hiz        *HiZPyramid
+		culler     *GPUCuller
+		effectRuns int
+		effectErr  error
+	)
+
+	_ = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		outerScope = cx.Child()
+		tick = core.NewSignal(cx, 0)
+		cx.Effect(func() {
+			n := tick.Get()
+			effectRuns++
+			if effectErr != nil {
+				return
+			}
+			enc := dev.BeginEncoder()
+			if hiz == nil {
+				hiz, effectErr = NewHiZPyramid(outerScope, dev, HiZPyramidOptions{
+					Label:  "effect.hiz",
+					Width:  16,
+					Height: 16,
+				})
+				if effectErr != nil {
+					return
+				}
+				culler, effectErr = NewGPUCuller(outerScope, dev, GPUCullerOptions{
+					Label:                "effect.culler",
+					InitialCapacity:      2,
+					InitialBatchCapacity: 1,
+				})
+				if effectErr != nil {
+					return
+				}
+			}
+			hiz.BeginFrame()
+			culler.BeginFrame()
+			if n == 0 {
+				if effectErr = hiz.Build(enc, depth16); effectErr != nil {
+					return
+				}
+			} else {
+				if effectErr = hiz.Resize(20, 12); effectErr != nil {
+					return
+				}
+				if effectErr = hiz.Build(enc, depth20); effectErr != nil {
+					return
+				}
+			}
+			if _, effectErr = culler.CullBounds(enc, []math3d.AABB{
+				{Min: math3d.Vec3{X: -0.5, Y: -0.5, Z: -5}, Max: math3d.Vec3{X: 0.5, Y: 0.5, Z: -4}},
+			}, GPUIndirectDrawSpec{Mesh: boxMesh}, GPUCullOptions{ViewProj: vp}); effectErr != nil {
+				return
+			}
+			if _, effectErr = culler.CullMultiMesh(enc, MultiMesh{
+				Mesh: boxMesh,
+				Transforms: []math3d.Mat4{
+					math3d.Translate(math3d.Vec3{Z: -5}),
+					math3d.Translate(math3d.Vec3{X: 1, Z: -6}),
+					math3d.Translate(math3d.Vec3{X: -1, Z: -7}),
+				},
+			}, GPUCullOptions{ViewProj: vp}); effectErr != nil {
+				return
+			}
+			dev.Submit(enc.Finish())
+		})
+		return core.View{}
+	})
+
+	if effectErr != nil {
+		t.Fatalf("initial effect run failed: %v", effectErr)
+	}
+	// Re-run effect (disposing the first Effect run's transient scope).
+	tick.Set(1)
+	if effectErr != nil {
+		t.Fatalf("second effect run failed: %v", effectErr)
+	}
+	// Re-run effect again to verify resources created during run 2 survive run 3.
+	tick.Set(2)
+	if effectErr != nil {
+		t.Fatalf("third effect run failed: %v", effectErr)
+	}
+	if effectRuns < 3 {
+		t.Fatalf("expected >= 3 effect runs, got %d", effectRuns)
+	}
+	if !hiz.Valid() || !hiz.Texture().Valid() {
+		t.Fatalf("HiZPyramid invalidated by transient Effect scope re-run")
+	}
+	if !culler.Valid() {
+		t.Fatalf("GPUCuller invalidated by transient Effect scope re-run")
+	}
+
+	outerScope.Dispose()
+	if hiz.Valid() || culler.Valid() {
+		t.Fatalf("expected HiZPyramid and GPUCuller invalid after outerScope disposal")
+	}
+	_ = boxMesh.Close()
+	texAfter, bufAfter := ResourceTotals()
+	if texAfter != texBefore || bufAfter != bufBefore {
+		t.Fatalf("Resources() leaked after Effect/outerScope disposal: tex %d->%d, buf %d->%d", texBefore, texAfter, bufBefore, bufAfter)
+	}
+}
+
+// TestHiZPyramidSameEncoderToggleAndBareTarget verifies:
+//   - same-encoder Build(enc, depthA) -> SetReversedZ(true) -> Build(enc, depthB)
+//     retires depthA's bind group safely and produces exact reversed-Z mips
+//   - compute HiZPyramid rejects bare RenderPassTarget before mutating state
+//   - fragment HiZPyramid lazily allocates fsBlitPipe/blitBGs only for bare
+//     RenderPassTarget and matches CPU reference with zero Resources() leaks
+func TestHiZPyramidSameEncoderToggleAndBareTarget(t *testing.T) {
+	texBefore, bufBefore := ResourceTotals()
+
+	const W, H uint32 = 17, 13
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+	depthA := renderDepthPattern(t, dev, W, H)
+	depthB := renderDepthPattern(t, dev, W, H)
+	baseB := readFloat32TextureSync(t, dev, depthB, 0, W, H)
+
+	sc := newCullTestScope(t)
+	hizCompute, err := NewHiZPyramid(sc, dev, HiZPyramidOptions{Width: W, Height: H, ReversedZ: false})
+	if err != nil {
+		t.Fatalf("NewHiZPyramid compute: %v", err)
+	}
+
+	// Compute HiZ rejects bare RenderPassTarget BEFORE setting usedInFrame or depthBG.
+	encBad := dev.BeginEncoder()
+	if err := hizCompute.Build(bareRenderPassTarget{enc: encBad}, depthA); !errors.Is(err, ErrInvalidHiZ) {
+		t.Fatalf("compute Build(bareTarget) = %v, want ErrInvalidHiZ", err)
+	}
+	if hizCompute.usedInFrame || hizCompute.depthBG != nil {
+		t.Fatalf("compute Build(bareTarget) mutated state before validation error: usedInFrame=%v depthBG=%v", hizCompute.usedInFrame, hizCompute.depthBG != nil)
+	}
+	dev.Submit(encBad.Finish())
+
+	// Same-encoder Build(depthA, forward-Z) -> SetReversedZ(true) -> Build(depthB, reversed-Z).
+	enc := dev.BeginEncoder()
+	if err := hizCompute.Build(enc, depthA); err != nil {
+		t.Fatalf("Build(depthA): %v", err)
+	}
+	hizCompute.SetReversedZ(true)
+	if err := hizCompute.Build(enc, depthB); err != nil {
+		t.Fatalf("Build(depthB): %v", err)
+	}
+	if len(hizCompute.retiredBGs) == 0 {
+		t.Fatalf("expected second Build with new sceneDepth to retire prior depthBG mid-encoder")
+	}
+	dev.Submit(enc.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software GPU error: %v", err)
+	}
+
+	// Verify pyramid now holds exact reversed-Z MIN reduction of depthB.
+	ref := baseB
+	rw, rh := W, H
+	for lvl := range hizCompute.MipCount() {
+		got := readFloat32TextureSync(t, dev, hizCompute.Texture(), lvl, rw, rh)
+		for i := range ref {
+			if math.Abs(float64(got[i]-ref[i])) > 1e-6 {
+				t.Fatalf("same-encoder toggled reversed-Z mip %d[%d] = %g, want %g", lvl, i, got[i], ref[i])
+			}
+		}
+		if lvl+1 < hizCompute.MipCount() {
+			ref, rw, rh = reduceHiZLevelCPU(ref, rw, rh, true)
+		}
+	}
+	hizCompute.BeginFrame()
+	if len(hizCompute.retiredBGs) != 0 {
+		t.Fatalf("BeginFrame did not flush retiredBGs")
+	}
+
+	// Fragment-fallback lazy blit pipeline test.
+	hizFrag, err := NewHiZPyramid(sc, dev, HiZPyramidOptions{Width: W, Height: H, ForceFragmentFallback: true})
+	if err != nil {
+		t.Fatalf("NewHiZPyramid frag: %v", err)
+	}
+	if hizFrag.fsBlitPipe != nil || hizFrag.blitLayout != nil || len(hizFrag.blitBGs) != 0 {
+		t.Fatalf("expected fsBlitPipe/blitLayout/blitBGs to remain nil before bare target use")
+	}
+	// Normal *gpu.Encoder keeps fsBlitPipe nil.
+	encNorm := dev.BeginEncoder()
+	if err := hizFrag.Build(encNorm, depthA); err != nil {
+		t.Fatalf("frag Build(enc): %v", err)
+	}
+	dev.Submit(encNorm.Finish())
+	if hizFrag.fsBlitPipe != nil {
+		t.Fatalf("expected fsBlitPipe to stay nil when target implements CopyTextureToTexture")
+	}
+
+	// Bare RenderPassTarget lazily initializes fsBlitPipe and matches CPU reference.
+	hizFrag.BeginFrame()
+	encBare := dev.BeginEncoder()
+	if err := hizFrag.Build(bareRenderPassTarget{enc: encBare}, depthA); err != nil {
+		t.Fatalf("frag Build(bareTarget): %v", err)
+	}
+	dev.Submit(encBare.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software GPU error on bare target: %v", err)
+	}
+	if hizFrag.fsBlitPipe == nil || len(hizFrag.blitBGs) != int(hizFrag.MipCount()) {
+		t.Fatalf("expected lazy blit pipeline & bind groups after bare target Build")
+	}
+	refA := readFloat32TextureSync(t, dev, depthA, 0, W, H)
+	rw, rh = W, H
+	for lvl := range hizFrag.MipCount() {
+		got := readFloat32TextureSync(t, dev, hizFrag.Texture(), lvl, rw, rh)
+		for i := range refA {
+			if math.Abs(float64(got[i]-refA[i])) > 1e-6 {
+				t.Fatalf("bare-target frag blit mip %d[%d] = %g, want %g", lvl, i, got[i], refA[i])
+			}
+		}
+		if lvl+1 < hizFrag.MipCount() {
+			refA, rw, rh = reduceHiZLevelCPU(refA, rw, rh, false)
+		}
+	}
+
+	sc.Dispose()
+	texAfter, bufAfter := ResourceTotals()
+	if texAfter != texBefore || bufAfter != bufBefore {
+		t.Fatalf("Resources() leaked: tex %d->%d, buf %d->%d", texBefore, texAfter, bufBefore, bufAfter)
+	}
+}
+
+// TestGPUCullerNDCYFlipTopAndBottomOccluders verifies end-to-end NDC-to-UV
+// Y-flip (v = 0.5 - ndc.y*0.5): a top-half wall occludes only the top box, and
+// a bottom-half wall occludes only the bottom box.
+func TestGPUCullerNDCYFlipTopAndBottomOccluders(t *testing.T) {
+	const W, H uint32 = 32, 32
+	cases := []struct {
+		name      string
+		wallMinY  float32
+		wallMaxY  float32
+		wantVisID uint32 // 0 = top box (+1.5 Y), 1 = bottom box (-1.5 Y)
+	}{
+		{"top_wall_occludes_top_box", 0.0, 4.0, 1},
+		{"bottom_wall_occludes_bottom_box", -4.0, 0.0, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sr := gpu.NewSoftwareRenderer(int(W), int(H), gpu.FormatDepth32Float)
+			defer sr.Close()
+			dev := sr.Device()
+			sc := newCullTestScope(t)
+			defer sc.Dispose()
+
+			vp := math3d.PerspectiveZO(math3d.DegToRad(60), 1.0, 0.5, 50.0).Mul(
+				math3d.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1}, math3d.Vec3{Y: 1}),
+			)
+			depthTex, err := dev.CreateTexture(sc, gpu.TextureDesc{
+				Width: W, Height: H, Format: gpu.FormatDepth32Float,
+				Usage: gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc,
+			})
+			if err != nil {
+				t.Fatalf("CreateTexture depth: %v", err)
+			}
+			wallMesh, err := UploadMesh(sc, dev, makeQuadMeshAt(-4, 4, tc.wallMinY, tc.wallMaxY, -5), MeshUpload{Label: "half-wall"})
+			if err != nil {
+				t.Fatalf("UploadMesh wall: %v", err)
+			}
+			camBGL, err := dev.CreateBindGroupLayoutDesc(sc, gpu.BindGroupLayoutDesc{
+				Entries: []gpu.BindGroupLayoutEntry{{Binding: 0, Visibility: gpu.StageVertex, Type: gpu.BindingUniform}},
+			})
+			if err != nil {
+				t.Fatalf("CreateBindGroupLayoutDesc: %v", err)
+			}
+			camBuf, err := dev.CreateBuffer(sc, gpu.BufferDesc{Usage: gpu.UsageUniform | gpu.UsageCopyDst, Data: packMat4Bytes(vp)})
+			if err != nil {
+				t.Fatalf("CreateBuffer cam: %v", err)
+			}
+			camBG, err := dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{Layout: camBGL, Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: camBuf}}})
+			if err != nil {
+				t.Fatalf("CreateBindGroupDesc: %v", err)
+			}
+			depthMod, err := gpu.CompileWGSL(testDepthWriteWGSL)
+			if err != nil {
+				t.Fatalf("CompileWGSL: %v", err)
+			}
+			depthPipe, err := dev.CreatePipeline(sc, gpu.PipelineDesc{
+				Vertex:        gpu.ShaderStage{Module: depthMod, EntryPoint: "vs_main"},
+				VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
+				Layouts:       []*gpu.BindGroupLayout{camBGL},
+				Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
+				DepthStencil:  &gpu.DepthStencilState{Format: gpu.FormatDepth32Float, DepthWrite: true, DepthCompare: gpu.CompareLess},
+			})
+			if err != nil {
+				t.Fatalf("CreatePipeline: %v", err)
+			}
+			hiz, err := NewHiZPyramid(sc, dev, HiZPyramidOptions{Width: W, Height: H})
+			if err != nil {
+				t.Fatalf("NewHiZPyramid: %v", err)
+			}
+			culler, err := NewGPUCuller(sc, dev, GPUCullerOptions{})
+			if err != nil {
+				t.Fatalf("NewGPUCuller: %v", err)
+			}
+
+			bounds := []math3d.AABB{
+				// 0: top box centered at (0, +1.8, -10)
+				{Min: math3d.Vec3{X: -0.5, Y: 1.3, Z: -10.5}, Max: math3d.Vec3{X: 0.5, Y: 2.3, Z: -9.5}},
+				// 1: bottom box centered at (0, -1.8, -10)
+				{Min: math3d.Vec3{X: -0.5, Y: -2.3, Z: -10.5}, Max: math3d.Vec3{X: 0.5, Y: -1.3, Z: -9.5}},
+			}
+
+			enc := dev.BeginEncoder()
+			dp := enc.BeginRenderPass(gpu.RenderPassDesc{
+				DepthStencil: &gpu.DepthStencilAttachment{
+					Texture: depthTex, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1.0,
+				},
+			})
+			dp.SetViewport(0, 0, float32(W), float32(H), 0, 1)
+			dp.SetPipeline(depthPipe)
+			dp.SetBindGroup(0, camBG)
+			wallMesh.Draw(dp)
+			dp.End()
+
+			if err := hiz.Build(enc, depthTex); err != nil {
+				t.Fatalf("hiz.Build: %v", err)
+			}
+			res, err := culler.CullBounds(enc, bounds, GPUIndirectDrawSpec{Indexed: true, Count: 36}, GPUCullOptions{
+				ViewProj: vp,
+				HiZ:      hiz,
+			})
+			if err != nil {
+				t.Fatalf("CullBounds: %v", err)
+			}
+			dev.Submit(enc.Finish())
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("software GPU error: %v", err)
+			}
+
+			args := readUint32BufferSync(t, dev, res.IndirectBuffer, res.IndirectOffset, 5)
+			if args[1] != 1 {
+				t.Fatalf("visible count = %d, want 1", args[1])
+			}
+			vis := readUint32BufferSync(t, dev, res.VisibleIndicesBuffer, res.VisibleIndicesOffset, 1)
+			if vis[0] != tc.wantVisID {
+				t.Fatalf("visible index = %d, want %d (NDC-to-UV Y-flip mismatch)", vis[0], tc.wantVisID)
+			}
+		})
+	}
+}
+
+// TestGPUCullerOrthoSpecialAABBsAndGuards covers:
+//   - OrthoZO & OrthoReversedZO frustum + Hi-Z occlusion culling
+//   - camera-inside-AABB (conservatively visible)
+//   - inverted, empty, NaN, +Inf, -Inf AABBs (rejected on both GPU & CPU)
+//   - nil *GPUCuller CullMultiMesh/CullInstances (no panic)
+//   - GPUCullResult.DrawMesh indexed mismatch when InstanceBuffer != nil
+//   - GPUMesh.DrawIndirect/DrawIndexedIndirect/DrawInstancedIndirect usage checks
+//   - CPUSoftwareOccluder CPU fallback & ReversedZ mismatch check
+//   - dispatch-overflow failure does not mutate culler arena cursors
+func TestGPUCullerOrthoSpecialAABBsAndGuards(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := newCullTestScope(t)
+	defer sc.Dispose()
+
+	idxMesh, err := UploadMesh(sc, dev, makeUnitBoxMesh(true), MeshUpload{Label: "guard-idx"})
+	if err != nil {
+		t.Fatalf("UploadMesh idx: %v", err)
+	}
+	nonIdxMesh, err := UploadMesh(sc, dev, makeUnitBoxMesh(false), MeshUpload{Label: "guard-nonidx"})
+	if err != nil {
+		t.Fatalf("UploadMesh nonidx: %v", err)
+	}
+
+	// 1. Nil *GPUCuller CullMultiMesh and CullInstances must not panic.
+	var nilCuller *GPUCuller
+	enc := dev.BeginEncoder()
+	if _, err := nilCuller.CullMultiMesh(enc, MultiMesh{Mesh: idxMesh}, GPUCullOptions{ViewProj: math3d.Mat4Identity()}); !errors.Is(err, ErrInvalidGPUCuller) {
+		t.Fatalf("nil.CullMultiMesh = %v, want ErrInvalidGPUCuller", err)
+	}
+	if _, err := nilCuller.CullInstances(enc, idxMesh, nil, nil, nil, GPUCullOptions{ViewProj: math3d.Mat4Identity()}); !errors.Is(err, ErrInvalidGPUCuller) {
+		t.Fatalf("nil.CullInstances = %v, want ErrInvalidGPUCuller", err)
+	}
+	dev.Submit(enc.Finish())
+
+	// 2. GPUMesh indirect usage pre-checks (non-UsageIndirect and non-UsageVertex).
+	plainBuf, err := dev.CreateBuffer(sc, gpu.BufferDesc{Size: 128, Usage: gpu.UsageCopyDst})
+	if err != nil {
+		t.Fatalf("CreateBuffer plain: %v", err)
+	}
+	indBuf, err := dev.CreateBuffer(sc, gpu.BufferDesc{Size: 64, Usage: gpu.UsageIndirect | gpu.UsageCopyDst})
+	if err != nil {
+		t.Fatalf("CreateBuffer indirect: %v", err)
+	}
+	encU := dev.BeginEncoder()
+	rpU := encU.BeginRenderPass(gpu.RenderPassDesc{})
+	if err := idxMesh.DrawIndexedIndirect(rpU, plainBuf, 0); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+		t.Fatalf("DrawIndexedIndirect(non-indirect buf) = %v, want ErrInvalidDescriptor", err)
+	}
+	if err := nonIdxMesh.DrawIndirect(rpU, plainBuf, 0); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+		t.Fatalf("DrawIndirect(non-indirect buf) = %v, want ErrInvalidDescriptor", err)
+	}
+	if err := idxMesh.DrawInstancedIndirect(rpU, plainBuf, 0, indBuf, 0); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+		t.Fatalf("DrawInstancedIndirect(non-vertex inst buf) = %v, want ErrInvalidDescriptor", err)
+	}
+	if err := idxMesh.DrawInstancedIndirect(rpU, idxMesh.VertexBuffer(), 0, plainBuf, 0); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+		t.Fatalf("DrawInstancedIndirect(non-indirect buf) = %v, want ErrInvalidDescriptor", err)
+	}
+	rpU.End()
+	dev.Submit(encU.Finish())
+
+	// 3. OrthoZO & OrthoReversedZO + camera-inside-AABB + inverted/empty/NaN/±Inf AABBs.
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+	specialBounds := []math3d.AABB{
+		// 0: valid visible box at (0, 0, -5)
+		{Min: math3d.Vec3{X: -0.5, Y: -0.5, Z: -5.5}, Max: math3d.Vec3{X: 0.5, Y: 0.5, Z: -4.5}},
+		// 1: camera-inside-AABB (camera at origin inside [-2, 2]^3) -> MUST be visible!
+		{Min: math3d.Vec3{X: -2, Y: -2, Z: -2}, Max: math3d.Vec3{X: 2, Y: 2, Z: 2}},
+		// 2: inverted AABB -> culled
+		{Min: math3d.Vec3{X: 1, Y: 1, Z: -5}, Max: math3d.Vec3{X: -1, Y: -1, Z: -6}},
+		// 3: AABBEmpty() -> culled
+		math3d.AABBEmpty(),
+		// 4: NaN Min -> culled (zero UB)
+		{Min: math3d.Vec3{X: nan, Y: 0, Z: -5}, Max: math3d.Vec3{X: 1, Y: 1, Z: -4}},
+		// 5: NaN Max -> culled
+		{Min: math3d.Vec3{X: 0, Y: 0, Z: -5}, Max: math3d.Vec3{X: 1, Y: nan, Z: -4}},
+		// 6: +Inf -> culled
+		{Min: math3d.Vec3{X: 0, Y: 0, Z: -5}, Max: math3d.Vec3{X: posInf, Y: 1, Z: -4}},
+		// 7: -Inf -> culled
+		{Min: math3d.Vec3{X: negInf, Y: 0, Z: -5}, Max: math3d.Vec3{X: 1, Y: 1, Z: -4}},
+	}
+
+	view := math3d.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1}, math3d.Vec3{Y: 1})
+	projs := []struct {
+		name string
+		proj math3d.Mat4
+		rev  bool
+	}{
+		{"OrthoZO", math3d.OrthoZO(-5, 5, -5, 5, 0.5, 50), false},
+		{"OrthoReversedZO", math3d.OrthoReversedZO(-5, 5, -5, 5, 0.5, 50), true},
+	}
+
+	for _, pm := range projs {
+		for _, forceCPU := range []bool{false, true} {
+			mode := "gpu"
+			if forceCPU {
+				mode = "cpu"
+			}
+			t.Run(pm.name+"_"+mode, func(t *testing.T) {
+				subSC := newCullTestScope(t)
+				defer subSC.Dispose()
+				vp := pm.proj.Mul(view)
+				hiz, err := NewHiZPyramid(subSC, dev, HiZPyramidOptions{Width: 16, Height: 16, ReversedZ: pm.rev})
+				if err != nil {
+					t.Fatalf("NewHiZPyramid: %v", err)
+				}
+				depthTex, err := dev.CreateTexture(subSC, gpu.TextureDesc{
+					Width: 16, Height: 16, Format: gpu.FormatDepth32Float,
+					Usage: gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc,
+				})
+				if err != nil {
+					t.Fatalf("CreateTexture depth: %v", err)
+				}
+				clearD := float32(1.0)
+				if pm.rev {
+					clearD = 0.0
+				}
+				culler, err := NewGPUCuller(subSC, dev, GPUCullerOptions{ForceCPUFallback: forceCPU})
+				if err != nil {
+					t.Fatalf("NewGPUCuller: %v", err)
+				}
+
+				encP := dev.BeginEncoder()
+				dp := encP.BeginRenderPass(gpu.RenderPassDesc{
+					DepthStencil: &gpu.DepthStencilAttachment{
+						Texture: depthTex, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: clearD,
+					},
+				})
+				dp.End()
+				if err := hiz.Build(encP, depthTex); err != nil {
+					t.Fatalf("hiz.Build: %v", err)
+				}
+				res, err := culler.CullBounds(encP, specialBounds, GPUIndirectDrawSpec{Mesh: idxMesh}, GPUCullOptions{
+					ViewProj:  vp,
+					ReversedZ: pm.rev,
+					HiZ:       hiz,
+				})
+				if err != nil {
+					t.Fatalf("CullBounds: %v", err)
+				}
+				dev.Submit(encP.Finish())
+				if err := sr.LastError(); err != nil {
+					t.Fatalf("software GPU error: %v", err)
+				}
+
+				args := readUint32BufferSync(t, dev, res.IndirectBuffer, res.IndirectOffset, 5)
+				gotIdx := readUint32BufferSync(t, dev, res.VisibleIndicesBuffer, res.VisibleIndicesOffset, uint64(args[1]))
+				slices.Sort(gotIdx)
+				if !slices.Equal(gotIdx, []uint32{0, 1}) {
+					t.Fatalf("%s/%s visible = %v, want [0 1]", pm.name, mode, gotIdx)
+				}
+			})
+		}
+	}
+
+	// 4. GPUCullResult.DrawMesh must reject indexed mismatch even when InstanceBuffer != nil.
+	culler, err := NewGPUCuller(sc, dev, GPUCullerOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUCuller: %v", err)
+	}
+	vpPersp := math3d.PerspectiveZO(math3d.DegToRad(60), 1.0, 0.5, 50.0).Mul(view)
+	encM := dev.BeginEncoder()
+	resIdx, err := culler.CullMultiMesh(encM, MultiMesh{
+		Mesh:       idxMesh,
+		Transforms: []math3d.Mat4{math3d.Translate(math3d.Vec3{Z: -5})},
+	}, GPUCullOptions{ViewProj: vpPersp})
+	if err != nil {
+		t.Fatalf("CullMultiMesh: %v", err)
+	}
+	if resIdx.InstanceBuffer == nil {
+		t.Fatalf("expected non-nil InstanceBuffer from CullMultiMesh")
+	}
+	rpM := encM.BeginRenderPass(gpu.RenderPassDesc{})
+	if err := resIdx.DrawMesh(rpM, nonIdxMesh); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+		t.Fatalf("indexed GPUCullResult.DrawMesh(nonIdxMesh) with InstanceBuffer != nil = %v, want ErrInvalidDescriptor", err)
+	}
+	rpM.End()
+	dev.Submit(encM.Finish())
+
+	// 5. Dispatch-overflow error must not mutate arena cursors or usedInFrame.
+	culler.BeginFrame()
+	culler.maxWGDim = 1
+	overflowBounds := make([]math3d.AABB, 100) // > 1*1*64
+	encO := dev.BeginEncoder()
+	if _, err := culler.CullBounds(encO, overflowBounds, GPUIndirectDrawSpec{Mesh: idxMesh}, GPUCullOptions{ViewProj: vpPersp}); !errors.Is(err, ErrInvalidGPUCuller) {
+		t.Fatalf("dispatch overflow err = %v, want ErrInvalidGPUCuller", err)
+	}
+	if culler.usedInFrame || culler.indirectUsed != 0 || culler.visIdxUsed != 0 || culler.uniformUsed != 0 || culler.boundsUsed != 0 {
+		t.Fatalf("dispatch overflow mutated state: usedInFrame=%v ind=%d vis=%d uni=%d bnd=%d",
+			culler.usedInFrame, culler.indirectUsed, culler.visIdxUsed, culler.uniformUsed, culler.boundsUsed)
+	}
+	dev.Submit(encO.Finish())
+
+	// 6. CPUSoftwareOccluder on CPU fallback + ReversedZ mismatch rejection.
+	cpuCuller, err := NewGPUCuller(sc, dev, GPUCullerOptions{ForceCPUFallback: true})
+	if err != nil {
+		t.Fatalf("NewGPUCuller cpu: %v", err)
+	}
+	occ := NewOcclusionBuffer(64, 64)
+	occ.Rasterize(vpPersp, NewQuadOccluder(
+		math3d.Vec3{X: -4, Y: -4, Z: -5},
+		math3d.Vec3{X: 1, Y: -4, Z: -5},
+		math3d.Vec3{X: 1, Y: 4, Z: -5},
+		math3d.Vec3{X: -4, Y: 4, Z: -5},
+		true,
+	))
+	occ.BuildPyramid()
+
+	encC := dev.BeginEncoder()
+	// Mismatched ReversedZ rejected.
+	if _, err := cpuCuller.CullBounds(encC, nil, GPUIndirectDrawSpec{Mesh: idxMesh}, GPUCullOptions{
+		ViewProj:            vpPersp,
+		ReversedZ:           true,
+		CPUSoftwareOccluder: occ,
+	}); !errors.Is(err, ErrInvalidGPUCuller) {
+		t.Fatalf("CPUSoftwareOccluder ReversedZ mismatch = %v, want ErrInvalidGPUCuller", err)
+	}
+	// Matching ReversedZ culls occluded box (index 1) and keeps visible box (index 0).
+	resCPU, err := cpuCuller.CullBounds(encC, []math3d.AABB{
+		{Min: math3d.Vec3{X: 1.8, Y: -0.5, Z: -7}, Max: math3d.Vec3{X: 2.8, Y: 0.5, Z: -6}},  // visible right of wall
+		{Min: math3d.Vec3{X: -2.0, Y: -0.5, Z: -11}, Max: math3d.Vec3{X: -1.0, Y: 0.5, Z: -10}}, // occluded behind wall
+	}, GPUIndirectDrawSpec{Mesh: idxMesh}, GPUCullOptions{
+		ViewProj:            vpPersp,
+		CPUSoftwareOccluder: occ,
+	})
+	if err != nil {
+		t.Fatalf("CPU fallback with CPUSoftwareOccluder: %v", err)
+	}
+	dev.Submit(encC.Finish())
+	if resCPU.CPUVisibleCount != 1 {
+		t.Fatalf("CPUSoftwareOccluder visible count = %d, want 1", resCPU.CPUVisibleCount)
+	}
+}
+
+// TestGPUCullerAndHiZShadersCrossBackendLowering compiles all 6 WGSL shaders
+// and verifies pipeline creation with a PipelineCache (which exercises NSGo's
+// cross-backend shader lowering across MSL, HLSL, GLSL, GLES, and WGSL).
+func TestGPUCullerAndHiZShadersCrossBackendLowering(t *testing.T) {
+	shaders := []struct {
+		name    string
+		src     string
+		compute []string
+		vertex  string
+		frag    string
+	}{
+		{"hizComputeCopyDepth", hizComputeCopyDepthWGSL, []string{"cs_copy_depth"}, "", ""},
+		{"hizComputeReduce", hizComputeReduceWGSL, []string{"cs_reduce"}, "", ""},
+		{"hizFragCopyDepth", hizFragCopyDepthWGSL, nil, "vs_hiz", "fs_copy_depth"},
+		{"hizFragReduce", hizFragReduceWGSL, nil, "vs_hiz", "fs_reduce"},
+		{"hizFragBlit", hizFragBlitWGSL, nil, "vs_hiz", "fs_blit"},
+		{"gpuCullCompute", gpuCullComputeWGSL, []string{"reset_indirect", "cull_instances"}, "", ""},
+	}
+	for _, s := range shaders {
+		mod, err := gpu.CompileWGSL(s.src)
+		if err != nil {
+			t.Fatalf("CompileWGSL(%s): %v", s.name, err)
+		}
+		for _, ep := range s.compute {
+			if !mod.HasComputeEntry(ep) {
+				t.Fatalf("%s missing compute entry %q", s.name, ep)
+			}
+		}
+		if s.vertex != "" && !mod.HasVertexEntry(s.vertex) {
+			t.Fatalf("%s missing vertex entry %q", s.name, s.vertex)
+		}
+		if s.frag != "" && !mod.HasFragmentEntry(s.frag) {
+			t.Fatalf("%s missing fragment entry %q", s.name, s.frag)
+		}
+	}
+
+	cacheDir := t.TempDir()
+	cache, err := gpu.NewPipelineCache(cacheDir)
+	if err != nil {
+		t.Fatalf("NewPipelineCache: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+	dev.SetPipelineCache(cache)
+
+	sc := newCullTestScope(t)
+	defer sc.Dispose()
+
+	if _, err := NewHiZPyramid(sc, dev, HiZPyramidOptions{Width: 16, Height: 16}); err != nil {
+		t.Fatalf("NewHiZPyramid compute with PipelineCache: %v", err)
+	}
+	hizFrag, err := NewHiZPyramid(sc, dev, HiZPyramidOptions{Width: 16, Height: 16, ForceFragmentFallback: true})
+	if err != nil {
+		t.Fatalf("NewHiZPyramid frag with PipelineCache: %v", err)
+	}
+	if err := hizFrag.ensureBlitFallback(); err != nil {
+		t.Fatalf("ensureBlitFallback with PipelineCache: %v", err)
+	}
+	if _, err := NewGPUCuller(sc, dev, GPUCullerOptions{}); err != nil {
+		t.Fatalf("NewGPUCuller compute with PipelineCache: %v", err)
+	}
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("ReadDir cacheDir: %v", err)
+	}
+	jsonCount := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".json") {
+			jsonCount++
+		}
+	}
+	if jsonCount == 0 {
+		t.Fatalf("expected PipelineCache to emit lowered backend artifacts")
 	}
 }
