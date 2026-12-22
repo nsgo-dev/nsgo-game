@@ -349,7 +349,7 @@ func GuessProfileBoneMap(p BoneProfile, names []string) (BoneMap, []string) {
 	return m, missing
 }
 
-// boneRoleAliases lists, per role base (the role without its side, lower case), the bone bases other rig conventions use for it, most specific first. An alias matches only a bone base equal to it, so "leg" names Mixamo's LeftLeg but never LeftUpLeg, and "arm" names LeftArm but never LeftForeArm. Chest prefers the topmost spine bone, the one the neck and shoulders hang from. The finger aliases are fingerRoleAliases'.
+// boneRoleAliases lists, per role base (the role without its side, lower case), the bone bases other rig conventions use for it, most specific first. An alias matches only a bone base equal to it, so "leg" names Mixamo's LeftLeg but never LeftUpLeg, and "arm" names LeftArm but never LeftForeArm. Chest prefers the topmost spine bone, the one the neck and shoulders hang from. withFingerRoleAliases adds the finger bones' aliases.
 var boneRoleAliases = withFingerRoleAliases(map[string][]string{
 	"hips":     {"pelvis", "hip"},
 	"spine":    {"lowerback", "abdomen", "waist"},
