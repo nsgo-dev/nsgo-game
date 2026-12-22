@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -41,6 +42,9 @@ var ErrInvalidMesh = mesh3d.ErrInvalidMesh
 
 // Mesh is indexed or non-indexed triangle-list geometry kept on the CPU, ready to upload to the GPU view's buffers with [UploadMesh]. It is [mesh3d.Mesh], which holds the CPU geometry operations, so packages that only build or process meshes do not link the renderer.
 type Mesh = mesh3d.Mesh
+
+// MeshGroup describes a contiguous triangle-list draw range assigned to a single material slot inside a [Mesh], [GPUMesh], [ColoredMesh], or [GPUColoredMesh]. It is [mesh3d.MeshGroup].
+type MeshGroup = mesh3d.MeshGroup
 
 // VertexAttribute is an application-specific per-vertex attribute of a [Mesh]. It is [mesh3d.VertexAttribute].
 type VertexAttribute = mesh3d.VertexAttribute
@@ -95,6 +99,7 @@ type GPUMesh struct {
 	vertexCount uint32
 	indexCount  uint32
 	bounds      math3d.AABB
+	groups      []MeshGroup
 	vbTrackID   uint64
 	ibTrackID   uint64
 }
@@ -152,6 +157,7 @@ func uploadMesh(m Mesh, opts MeshUpload, create func(gpu.BufferDesc) (*gpu.Buffe
 		indexCount:  uint32(len(m.Indices)),
 		indexFormat: MeshIndexFormat(m),
 		bounds:      m.Bounds(),
+		groups:      slices.Clone(m.Groups),
 	}
 	bp := meshStagingPool.Get().(*[]byte)
 	staging := m.AppendVertexData((*bp)[:0])
@@ -222,6 +228,14 @@ func (g *GPUMesh) Triangles() uint32 {
 // Bounds returns the object-space box around the mesh's positions, as [Mesh.Bounds] computed it at upload or the most recent [GPUMesh.UpdateVertices] call.
 func (g *GPUMesh) Bounds() math3d.AABB { return g.bounds }
 
+// Groups returns a defensive copy of the draw groups uploaded with the mesh, or nil when none were defined or g is nil.
+func (g *GPUMesh) Groups() []MeshGroup {
+	if g == nil || len(g.groups) == 0 {
+		return nil
+	}
+	return slices.Clone(g.groups)
+}
+
 // UpdateVertices rewrites g's vertex buffer in place from m's positions, normals, and UVs
 // and refreshes g's cached object-space bounds without reallocating GPU buffers.
 // m must pass [Mesh.Validate] and have the same vertex count as g (g.VertexCount()).
@@ -287,6 +301,79 @@ func (g *GPUMesh) Draw(pass *gpu.RenderPass) {
 		return
 	}
 	pass.Draw(g.vertexCount, 0)
+}
+
+// DrawRange binds the mesh to pass and draws a contiguous sub-range of indices (when indexed)
+// or vertices (when non-indexed) starting at first for up to count elements. If count exceeds
+// the remaining elements from first, it is clamped to the mesh end. Nil pass, invalid mesh,
+// zero count, or first at or past the mesh end records nothing.
+func (g *GPUMesh) DrawRange(pass *gpu.RenderPass, first, count uint32) {
+	if pass == nil || !g.Valid() || count == 0 {
+		return
+	}
+	total := g.vertexCount
+	if g.indices != nil {
+		total = g.indexCount
+	}
+	if first >= total {
+		return
+	}
+	if count > total-first {
+		count = total - first
+	}
+	g.Bind(pass)
+	if g.indices != nil {
+		pass.DrawIndexed(count, first, 0)
+		return
+	}
+	pass.Draw(count, first)
+}
+
+// DrawGroup binds the mesh to pass and draws the [MeshGroup] at groupIdx via [GPUMesh.DrawRange].
+// Nil pass, invalid mesh, or an out-of-range groupIdx records nothing.
+func (g *GPUMesh) DrawGroup(pass *gpu.RenderPass, groupIdx int) {
+	if pass == nil || !g.Valid() || groupIdx < 0 || groupIdx >= len(g.groups) {
+		return
+	}
+	grp := g.groups[groupIdx]
+	g.DrawRange(pass, grp.Start, grp.Count)
+}
+
+// DrawRangeInstanced binds the mesh at slot 0 (and its index buffer when indexed) without
+// modifying instance vertex slots, then draws instanceCount instances of the sub-range
+// [first, first+count). Count is clamped to the remaining mesh elements. Nil pass, invalid
+// mesh, zero count, zero instanceCount, or first at or past the mesh end records nothing.
+func (g *GPUMesh) DrawRangeInstanced(pass *gpu.RenderPass, first, count, instanceCount uint32) {
+	if pass == nil || !g.Valid() || count == 0 || instanceCount == 0 {
+		return
+	}
+	total := g.vertexCount
+	if g.indices != nil {
+		total = g.indexCount
+	}
+	if first >= total {
+		return
+	}
+	if count > total-first {
+		count = total - first
+	}
+	g.Bind(pass)
+	if g.indices != nil {
+		pass.DrawIndexedInstanced(count, instanceCount, first, 0, 0)
+		return
+	}
+	pass.DrawInstanced(count, instanceCount, first, 0)
+}
+
+// DrawGroupInstanced binds the mesh at slot 0 (and its index buffer when indexed) and draws
+// instanceCount instances of the [MeshGroup] at groupIdx via [GPUMesh.DrawRangeInstanced].
+// Nil pass, invalid mesh, zero instanceCount, or an out-of-range groupIdx records nothing.
+func (g *GPUMesh) DrawGroupInstanced(pass *gpu.RenderPass, groupIdx int, instanceCount uint32) {
+	if pass == nil || !g.Valid() || groupIdx < 0 || groupIdx >= len(g.groups) || instanceCount == 0 {
+		return
+	}
+	grp := g.groups[groupIdx]
+	g.DrawRangeInstanced(pass, grp.Start, grp.Count, instanceCount)
 }
 
 // DrawInstanced binds the mesh at slot 0 and an [InstanceBuffer] at slot 1,

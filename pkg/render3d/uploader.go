@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -299,6 +300,7 @@ type uploadJob struct {
 	indexCount      uint32
 	indexFormat     gpu.IndexFormat
 	bounds          math3d.AABB
+	groups          []MeshGroup
 	hasVertexColors bool
 	rawBufDesc      gpu.BufferDesc
 	rawBufBytes     []byte
@@ -869,6 +871,7 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		job.indexCount = uint32(len(m.Indices))
 		job.indexFormat = MeshIndexFormat(m)
 		job.bounds = m.Bounds()
+		job.groups = slices.Clone(m.Groups)
 		job.vertexBytes = m.AppendVertexData(nil)
 		if m.Indexed() {
 			if err := job.ctx.Err(); err != nil {
@@ -893,6 +896,7 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		job.indexCount = uint32(len(m.Indices))
 		job.indexFormat = m.IndexFormat()
 		job.bounds = m.Bounds()
+		job.groups = slices.Clone(m.Groups)
 		job.hasVertexColors = m.HasVertexColors()
 		job.vertexBytes = m.AppendVertexData(nil)
 		if m.Indexed() {
@@ -1272,6 +1276,7 @@ func (u *Uploader) allocateGPU(job *uploadJob) error {
 			vertexCount: job.vertexCount,
 			indexCount:  job.indexCount,
 			bounds:      job.bounds,
+			groups:      job.groups,
 		}
 		job.gpuMesh.track(u.scope, job.meshOpts.Label)
 		return nil
@@ -1306,6 +1311,7 @@ func (u *Uploader) allocateGPU(job *uploadJob) error {
 			vertexCount:     job.vertexCount,
 			indexCount:      job.indexCount,
 			bounds:          job.bounds,
+			groups:          job.groups,
 			hasVertexColors: job.hasVertexColors,
 		}
 		job.gpuColoredMesh.track(u.scope, job.meshOpts.Label)
