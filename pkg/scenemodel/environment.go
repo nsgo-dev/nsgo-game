@@ -270,6 +270,9 @@ type Environment struct {
 	ScreenEffects *postfx.Chain
 	// ScreenEffectUniforms holds the per-effect uniforms matching ScreenEffects.
 	ScreenEffectUniforms []core.Uniforms
+
+	bakedSkyFP    skyIBLFingerprint
+	hasBakedSkyFP bool
 }
 
 // RequiresToneMapPass reports whether this environment carries color adjustments, a LUT, bloom or auto exposure, which only a PostTarget applies: the in-shader tone map of a Renderer drawing straight to the screen leaves them out. RenderImage uses it to choose its HDR path, and a render loop can use it the same way to decide whether to draw through a PostTarget.
@@ -1432,6 +1435,10 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 				}
 			}
 		}
+		if doc.Sky.Kind != sceneformat.SkyProcedural && doc.Sky.Kind != sceneformat.SkyPhysical {
+			env.bakedSkyFP = computeSkyFingerprint(&env, nil, nil)
+			env.hasBakedSkyFP = true
+		}
 	}
 
 	if len(doc.ScreenEffects) > 0 {
@@ -1514,6 +1521,8 @@ func bakeProceduralSky(env *Environment, lights []*Light, parent *scene3d.Node) 
 			return err
 		}
 	}
+	env.bakedSkyFP = computeSkyFingerprint(env, lights, parent)
+	env.hasBakedSkyFP = true
 	return nil
 }
 
@@ -1721,8 +1730,12 @@ func (b *Built) bakePhysicalSky() error {
 				return fmt.Errorf("scenemodel: environment physical sky IBL: %w", err)
 			}
 		}
-		return computeEnvIBL(env, iblCube)
+		if err := computeEnvIBL(env, iblCube); err != nil {
+			return err
+		}
 	}
+	env.bakedSkyFP = computeSkyFingerprint(env, b.Lights, nil)
+	env.hasBakedSkyFP = true
 	return nil
 }
 

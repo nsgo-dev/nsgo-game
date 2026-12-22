@@ -267,6 +267,7 @@ func (r *Renderer) BeginFrame() {
 	_ = r.flushRetiredBatchBuffers()
 	r.beginFrameLines()
 	r.beginFramePerMaterialShading()
+	r.beginSkyPMREMFrame()
 }
 
 func (r *Renderer) flushRetiredBatchBuffers() error {

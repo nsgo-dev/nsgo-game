@@ -71,6 +71,9 @@ func BakeReflectionProbe(b *Built, probe *ReflectionProbe, opts ProbeBakeOptions
 // cubemap (up to 5 roughness mip levels, in [gpu.FormatRGBA16Float] when
 // supported by dev or [gpu.FormatRGBA8Unorm] otherwise) scoped to cx whose
 // [render3d.CubeRenderTarget.GPUCubemap] is immediately ready for PBR IBL.
+//
+// BakeReflectionProbeGPU submits command encoders directly via [gpu.Device.Submit]
+// and must not be called mid-[gpu.Frame].
 func BakeReflectionProbeGPU(cx *core.Scope, dev *gpu.Device, b *Built, probe *ReflectionProbe, opts ProbeBakeOptions) (*render3d.CubeRenderTarget, error) {
 	if dev == nil || dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
@@ -194,6 +197,7 @@ func BakeReflectionProbeGPU(cx *core.Scope, dev *gpu.Device, b *Built, probe *Re
 	for f := range render3d.ProbeCubeFaceCount {
 		face := gpu.CubeFace(f)
 		cam := cubeCam.FaceSceneCamera(face)
+		r.BeginFrame()
 		r.SetViewport(float32(size), float32(size))
 		if useFallback {
 			if _, err := r.Prepare(cam, fallbackRig); err != nil {
@@ -205,6 +209,11 @@ func BakeReflectionProbeGPU(cx *core.Scope, dev *gpu.Device, b *Built, probe *Re
 			}
 		}
 		enc := dev.BeginEncoder()
+		if f == 0 {
+			if err := r.RecordSkyIBL(enc); err != nil {
+				return nil, fmt.Errorf("scenemodel: GPU probe bake sky IBL: %w", err)
+			}
+		}
 		if !useFallback {
 			r.RecordShadows(enc)
 		}
