@@ -1,11 +1,14 @@
 package screen_test
 
 import (
+	"errors"
+	"image"
 	"math"
 	"reflect"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/screen"
+	"github.com/nsgo-dev/nsgo-game/pkg/softraster"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -899,16 +902,338 @@ func TestDegenerateInputsAndModeString(t *testing.T) {
 	}
 
 	wantNames := map[screen.Mode]string{
-		screen.ModeFit:     "fit",
-		screen.ModeFill:    "fill",
-		screen.ModeStretch: "stretch",
-		screen.ModeExpand:  "expand",
-		screen.Mode(99):    "unknown",
+		screen.ModeFit:        "fit",
+		screen.ModeFill:       "fill",
+		screen.ModeStretch:    "stretch",
+		screen.ModeExpand:     "expand",
+		screen.ModeKeepWidth:  "keep_width",
+		screen.ModeKeepHeight: "keep_height",
+		screen.Mode(99):       "unknown",
 	}
 	for m, want := range wantNames {
 		if got := m.String(); got != want {
 			t.Errorf("Mode(%d).String() = %q, want %q", m, got, want)
 		}
+	}
+
+	wantStretchNames := map[screen.StretchMode]string{
+		screen.StretchCanvasItems: "canvas_items",
+		screen.StretchViewport:    "viewport",
+		screen.StretchMode(99):    "unknown",
+	}
+	for sm, want := range wantStretchNames {
+		if got := sm.String(); got != want {
+			t.Errorf("StretchMode(%d).String() = %q, want %q", sm, got, want)
+		}
+	}
+
+	// Non-finite inputs return zero Placement / false without panicking.
+	nan := core.Points(math.NaN())
+	inf := core.Points(math.Inf(1))
+	for _, badWin := range []core.Size{
+		{Width: nan, Height: 100},
+		{Width: 100, Height: inf},
+		{Width: -10, Height: 100},
+	} {
+		if pl := vp.Layout(badWin); pl.ScaleX != 0 || pl.ScaleY != 0 {
+			t.Fatalf("bad window %v Layout = %+v, want zero", badWin, pl)
+		}
+	}
+	if _, ok := vp.ViewToGame(win1280, core.Point{X: nan, Y: 10}); ok {
+		t.Fatal("ViewToGame accepted NaN point")
+	}
+	if _, ok := vp.ViewToGame(win1280, core.Point{X: 10, Y: inf}); ok {
+		t.Fatal("ViewToGame accepted Inf point")
+	}
+	if pt := vp.GameToView(win1280, core.Point{X: nan, Y: 10}); pt != (core.Point{}) {
+		t.Fatalf("GameToView(NaN) = %v, want zero", pt)
+	}
+}
+
+func TestModeKeepWidthAndKeepHeightAcrossAspectsAndRoundTrip(t *testing.T) {
+	windows := []struct {
+		name string
+		size core.Size
+	}{
+		{"landscape_16_9", win1280},
+		{"ultrawide", win2532},
+		{"portrait", winTall},
+		{"square", core.Size{Width: 600, Height: 600}},
+		{"extreme_wide", core.Size{Width: 2000, Height: 200}},
+		{"extreme_tall", core.Size{Width: 200, Height: 2000}},
+	}
+
+	for _, w := range windows {
+		t.Run("keep_width/"+w.name, func(t *testing.T) {
+			vp := screen.Viewport{Width: 320, Height: 180, Mode: screen.ModeKeepWidth}
+			pl := vp.Layout(w.size)
+			wantScale := float32(float64(w.size.Width) / 320.0)
+			wantH := float32(float64(w.size.Height) / (float64(w.size.Width) / 320.0))
+
+			assertBoundsNear(t, "Rect", pl.Rect, core.Bounds{Size: w.size})
+			assertSizeNear(t, "VirtualSize", pl.VirtualSize, core.Size{Width: 320, Height: core.Points(wantH)})
+			assertNear(t, "ScaleX", pl.ScaleX, wantScale)
+			assertNear(t, "ScaleY", pl.ScaleY, wantScale)
+			if len(pl.Bars) != 0 {
+				t.Fatalf("ModeKeepWidth produced %d bars, want 0", len(pl.Bars))
+			}
+
+			// Round-trip interior points under both StretchCanvasItems and StretchViewport.
+			for _, sm := range []screen.StretchMode{screen.StretchCanvasItems, screen.StretchViewport} {
+				vsm := vp
+				vsm.StretchMode = sm
+				for _, frac := range [][2]float64{{0.1, 0.2}, {0.5, 0.5}, {0.85, 0.75}} {
+					pt := core.Point{
+						X: core.Points(float64(w.size.Width) * frac[0]),
+						Y: core.Points(float64(w.size.Height) * frac[1]),
+					}
+					g, ok := vsm.ViewToGame(w.size, pt)
+					if !ok {
+						t.Fatalf("%s ViewToGame(%v) returned false", sm, pt)
+					}
+					if g.X < 0 || g.X > 320.01 || g.Y < 0 || g.Y > pl.VirtualSize.Height+0.01 {
+						t.Fatalf("%s game point %v outside [0..320, 0..%v]", sm, g, pl.VirtualSize.Height)
+					}
+					back := vsm.GameToView(w.size, g)
+					assertNear(t, "back.X", float32(back.X), float32(pt.X))
+					assertNear(t, "back.Y", float32(back.Y), float32(pt.Y))
+				}
+			}
+		})
+
+		t.Run("keep_height/"+w.name, func(t *testing.T) {
+			vp := screen.Viewport{Width: 320, Height: 180, Mode: screen.ModeKeepHeight}
+			pl := vp.Layout(w.size)
+			wantScale := float32(float64(w.size.Height) / 180.0)
+			wantW := float32(float64(w.size.Width) / (float64(w.size.Height) / 180.0))
+
+			assertBoundsNear(t, "Rect", pl.Rect, core.Bounds{Size: w.size})
+			assertSizeNear(t, "VirtualSize", pl.VirtualSize, core.Size{Width: core.Points(wantW), Height: 180})
+			assertNear(t, "ScaleX", pl.ScaleX, wantScale)
+			assertNear(t, "ScaleY", pl.ScaleY, wantScale)
+			if len(pl.Bars) != 0 {
+				t.Fatalf("ModeKeepHeight produced %d bars, want 0", len(pl.Bars))
+			}
+
+			for _, sm := range []screen.StretchMode{screen.StretchCanvasItems, screen.StretchViewport} {
+				vsm := vp
+				vsm.StretchMode = sm
+				for _, frac := range [][2]float64{{0.15, 0.3}, {0.5, 0.5}, {0.9, 0.8}} {
+					pt := core.Point{
+						X: core.Points(float64(w.size.Width) * frac[0]),
+						Y: core.Points(float64(w.size.Height) * frac[1]),
+					}
+					g, ok := vsm.ViewToGame(w.size, pt)
+					if !ok {
+						t.Fatalf("%s ViewToGame(%v) returned false", sm, pt)
+					}
+					if g.X < 0 || g.X > pl.VirtualSize.Width+0.01 || g.Y < 0 || g.Y > 180.01 {
+						t.Fatalf("%s game point %v outside [0..%v, 0..180]", sm, g, pl.VirtualSize.Width)
+					}
+					back := vsm.GameToView(w.size, g)
+					assertNear(t, "back.X", float32(back.X), float32(pt.X))
+					assertNear(t, "back.Y", float32(back.Y), float32(pt.Y))
+				}
+			}
+		})
+	}
+
+	// SafeGameRect under ModeKeepWidth and ModeKeepHeight on ultrawide with phone insets.
+	insets := core.Edges{Top: 59, Bottom: 34, Left: 44, Right: 44}
+	kwSafe := screen.Viewport{Width: 320, Height: 180, Mode: screen.ModeKeepWidth}.SafeGameRect(win2532, insets)
+	kwScale := 2532.0 / 320.0
+	assertBoundsNear(t, "keep_width SafeGameRect", kwSafe, core.Bounds{
+		Origin: core.Point{X: core.Points(44.0 / kwScale), Y: core.Points(59.0 / kwScale)},
+		Size:   core.Size{Width: core.Points(2444.0 / kwScale), Height: core.Points(1077.0 / kwScale)},
+	})
+	khSafe := screen.Viewport{Width: 320, Height: 180, Mode: screen.ModeKeepHeight}.SafeGameRect(win2532, insets)
+	khScale := 1170.0 / 180.0
+	assertBoundsNear(t, "keep_height SafeGameRect", khSafe, core.Bounds{
+		Origin: core.Point{X: core.Points(44.0 / khScale), Y: core.Points(59.0 / khScale)},
+		Size:   core.Size{Width: core.Points(2444.0 / khScale), Height: core.Points(1077.0 / khScale)},
+	})
+}
+
+func renderScreenDrawing(t *testing.T, d *core.Drawing, w, h int) *image.RGBA {
+	t.Helper()
+	img, err := nsgotest.Render(d, core.Size{Width: core.Points(w), Height: core.Points(h)}, 1)
+	if err == nil {
+		return img
+	}
+	if !errors.Is(err, nsgotest.ErrNoPlayer) {
+		t.Fatalf("nsgotest.Render: %v", err)
+	}
+	soft, sErr := softraster.RenderRGBA(d, w, h, 0)
+	if sErr != nil {
+		t.Fatalf("softraster.RenderRGBA: %v", sErr)
+	}
+	return soft
+}
+
+func TestStretchViewportLocksRotatedGeometryToVirtualPixelGrid(t *testing.T) {
+	// Render a 45-degree rotated bright red rectangle on a dark background inside 32x32 virtual space,
+	// scaled 4x onto a 128x128 window.
+	drawRotated := func(d *core.Drawing, sz core.Size) {
+		d.SetFillColor(core.RGB(0x000000)).FillRect(0, 0, float32(sz.Width), float32(sz.Height))
+		d.Save()
+		d.Translate(float32(sz.Width)/2, float32(sz.Height)/2)
+		d.Rotate(math.Pi / 4)
+		d.SetFillColor(core.RGB(0xff0000)).FillRect(-8, -4, 16, 8)
+		d.Restore()
+	}
+
+	win := core.Size{Width: 128, Height: 128}
+	vpPixel := screen.Viewport{Width: 32, Height: 32, Mode: screen.ModeFit, StretchMode: screen.StretchViewport}
+	dPixel := core.NewDrawing(nil)
+	dPixel.SetImageSmoothing(true) // parent smoothing must be preserved after Draw
+	vpPixel.Draw(dPixel, win, drawRotated)
+
+	// Verify 0xD offscreen ID prefix and nearest-neighbor sampling op.
+	const top4Mask uint64 = 0xF << 60
+	const wantPrefix uint64 = uint64(0xD) << 60
+	if len(dPixel.Images) != 1 || dPixel.Images[0].Offscreen == nil {
+		t.Fatalf("StretchViewport emitted %d images, want 1 OffscreenCanvas", len(dPixel.Images))
+	}
+	off := dPixel.Images[0].Offscreen
+	if got := off.ID & top4Mask; got != wantPrefix {
+		t.Fatalf("StretchViewport offscreen ID prefix = %#x (full %#x), want %#x", got, off.ID, wantPrefix)
+	}
+	if pw, ph := off.PixelSize(); pw != 32 || ph != 32 {
+		t.Fatalf("StretchViewport offscreen pixel size = %dx%d, want 32x32", pw, ph)
+	}
+	foundNearest := false
+	for _, op := range dPixel.Ops {
+		if op.Kind == core.DrawImage {
+			if op.Sampling != core.ImageSamplingNearest {
+				t.Fatalf("StretchViewport default sampling = %v, want Nearest", op.Sampling)
+			}
+			foundNearest = true
+		}
+	}
+	if !foundNearest {
+		t.Fatal("StretchViewport did not emit a DrawImage op")
+	}
+
+	// Render to pixels and verify EVERY 4x4 block in the 128x128 output is completely uniform!
+	imgPixel := renderScreenDrawing(t, dPixel, 128, 128)
+	redBlocks := 0
+	blackBlocks := 0
+	for by := range 32 {
+		for bx := range 32 {
+			ref := imgPixel.RGBAAt(bx*4, by*4)
+			for dy := range 4 {
+				for dx := range 4 {
+					got := imgPixel.RGBAAt(bx*4+dx, by*4+dy)
+					if got != ref {
+						t.Fatalf("StretchViewport 4x4 block (%d,%d) not uniform: pixel (%d,%d)=%v differs from block origin %v",
+							bx, by, bx*4+dx, by*4+dy, got, ref)
+					}
+				}
+			}
+			if ref.R > 200 {
+				redBlocks++
+			} else if ref.R < 20 {
+				blackBlocks++
+			}
+		}
+	}
+	if redBlocks < 40 || blackBlocks < 400 {
+		t.Fatalf("unexpected StretchViewport coverage: redBlocks=%d blackBlocks=%d", redBlocks, blackBlocks)
+	}
+
+	// Contrast: StretchCanvasItems renders the same 45-degree rotated rect at display resolution (128x128),
+	// producing non-uniform 4x4 blocks along the diagonal edges!
+	vpCanvas := screen.Viewport{Width: 32, Height: 32, Mode: screen.ModeFit, StretchMode: screen.StretchCanvasItems}
+	dCanvas := core.NewDrawing(nil)
+	vpCanvas.Draw(dCanvas, win, drawRotated)
+	imgCanvas := renderScreenDrawing(t, dCanvas, 128, 128)
+	mixedBlocks := 0
+	for by := range 32 {
+		for bx := range 32 {
+			ref := imgCanvas.RGBAAt(bx*4, by*4)
+			mixed := false
+			for dy := range 4 {
+				for dx := range 4 {
+					if imgCanvas.RGBAAt(bx*4+dx, by*4+dy) != ref {
+						mixed = true
+						break
+					}
+				}
+				if mixed {
+					break
+				}
+			}
+			if mixed {
+				mixedBlocks++
+			}
+		}
+	}
+	if mixedBlocks == 0 {
+		t.Fatal("expected StretchCanvasItems rotated rect to have sub-virtual-pixel diagonal edges (mixed 4x4 blocks)")
+	}
+
+	// Repeated frames reuse the same 0xD slot ID with strictly increasing Version;
+	// two StretchViewports in one Drawing get distinct 0xD slot IDs.
+	dFrame2 := core.NewDrawing(nil)
+	vpPixel.Draw(dFrame2, win, drawRotated)
+	off2 := dFrame2.Images[0].Offscreen
+	if off2.ID != off.ID {
+		t.Fatalf("repeated frame changed StretchViewport slot ID: got %#x, want %#x", off2.ID, off.ID)
+	}
+	if off2.Version <= off.Version {
+		t.Fatalf("repeated frame did not increment Version: %d <= %d", off2.Version, off.Version)
+	}
+
+	dMulti := core.NewDrawing(nil)
+	vpPixel.Draw(dMulti, win, drawRotated)
+	vpSmooth := vpPixel
+	vpSmooth.ViewportSmoothing = true
+	vpSmooth.Draw(dMulti, win, drawRotated)
+	if len(dMulti.Images) != 2 {
+		t.Fatalf("two StretchViewports emitted %d images, want 2", len(dMulti.Images))
+	}
+	idA, idB := dMulti.Images[0].Offscreen.ID, dMulti.Images[1].Offscreen.ID
+	if idA == idB || (idA&top4Mask) != wantPrefix || (idB&top4Mask) != wantPrefix {
+		t.Fatalf("two StretchViewports IDs = (%#x, %#x), want distinct 0xD-prefixed IDs", idA, idB)
+	}
+	var samplings []core.ImageSampling
+	for _, op := range dMulti.Ops {
+		if op.Kind == core.DrawImage {
+			samplings = append(samplings, op.Sampling)
+		}
+	}
+	if len(samplings) != 2 || samplings[0] != core.ImageSamplingNearest || samplings[1] != core.ImageSamplingSmooth {
+		t.Fatalf("multi StretchViewport samplings = %v, want [Nearest, Smooth]", samplings)
+	}
+
+	// Verify StretchViewport with bars (ModeFit pillarbox) and fractional VirtualSize (ModeKeepWidth) renders cleanly.
+	for _, tc := range []struct {
+		name string
+		vp   screen.Viewport
+		win  core.Size
+	}{
+		{"fit_pillarbox", screen.Viewport{Width: 32, Height: 18, Mode: screen.ModeFit, StretchMode: screen.StretchViewport, BarColor: core.RGB(0x0000ff)}, core.Size{Width: 100, Height: 36}},
+		{"fill_clipped", screen.Viewport{Width: 32, Height: 18, Mode: screen.ModeFill, StretchMode: screen.StretchViewport}, core.Size{Width: 64, Height: 64}},
+		{"keep_width_fractional", screen.Viewport{Width: 32, Height: 18, Mode: screen.ModeKeepWidth, StretchMode: screen.StretchViewport}, core.Size{Width: 96, Height: 50}},
+		{"keep_height_fractional", screen.Viewport{Width: 32, Height: 18, Mode: screen.ModeKeepHeight, StretchMode: screen.StretchViewport}, core.Size{Width: 100, Height: 54}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := core.NewDrawing(nil)
+			tc.vp.Draw(d, tc.win, func(off *core.Drawing, sz core.Size) {
+				off.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, float32(sz.Width), float32(sz.Height))
+			})
+			img := renderScreenDrawing(t, d, int(tc.win.Width), int(tc.win.Height))
+			center := img.RGBAAt(int(tc.win.Width)/2, int(tc.win.Height)/2)
+			if center.G < 240 || center.A != 255 {
+				t.Fatalf("%s center pixel = %v, want green", tc.name, center)
+			}
+			if tc.name == "fit_pillarbox" {
+				barPx := img.RGBAAt(2, 18)
+				if barPx.B < 240 || barPx.G > 10 {
+					t.Fatalf("fit_pillarbox left bar pixel = %v, want blue", barPx)
+				}
+			}
+		})
 	}
 }
 

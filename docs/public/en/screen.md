@@ -30,6 +30,8 @@ vp := screen.Viewport{
 | `ModeFill` | Scales uniformly so the virtual canvas covers the whole window, centered, clipping overflow. |
 | `ModeStretch` | Scales X and Y independently to fill the window with no bars or clipping. |
 | `ModeExpand` | Scales uniformly to match the tighter axis and expands `VirtualSize` along the longer axis so the window fills with no bars or cropping. |
+| `ModeKeepWidth` | Scales uniformly to match virtual `Width` to the window width and adapts visible virtual height to the window's aspect ratio with no bars. |
+| `ModeKeepHeight` | Scales uniformly to match virtual `Height` to the window height and adapts visible virtual width to the window's aspect ratio with no bars. |
 
 Wrap your canvas drawing in `vp.Draw(d, size, fn)`:
 
@@ -39,7 +41,7 @@ return core.Canvas{
 	Draw: func(d *core.Drawing, window core.Size) {
 		vp.Draw(d, window, func(d *core.Drawing, virtualSize core.Size) {
 			gameScene.Draw(d)
-			_ = virtualSize // equals (320, 180) except in ModeExpand
+			_ = virtualSize // equals (320, 180) except in ModeExpand, ModeKeepWidth, and ModeKeepHeight
 		})
 	},
 }
@@ -79,7 +81,11 @@ return core.Canvas{
 
 `IntegerScale` then picks the largest scale at which each virtual pixel covers a whole number of device pixels (at 1.25 in a 1000×600 window, 2.4 points, which is 3 device pixels, rather than 3 points, which is 3.75), still falling back to fractional Fit when not even one device pixel fits, and `PixelSnap` rounds offsets to whole device pixels. Reading the ratio inside `Draw` redraws the canvas when it changes, for example when the window moves to another display. Zero keeps both in points. Offsets are aligned in the `core.Canvas`'s own coordinates, so the game lands on device pixels only while the canvas itself does: layout places views on device pixels, but a transform or animation that moves or scales the canvas can take it off the grid.
 
-`IntegerScale` takes precedence over `Mode`, so every mode lays out as an integer-scaled `ModeFit`. `PixelSnap` moves the offsets of `ModeFit`, `ModeFill` and `IntegerScale`; `ModeStretch` and `ModeExpand` always start at the window's origin.
+`IntegerScale` takes precedence over `Mode`, so every mode lays out as an integer-scaled `ModeFit`. `PixelSnap` moves the offsets of `ModeFit`, `ModeFill` and `IntegerScale`; `ModeStretch`, `ModeExpand`, `ModeKeepWidth`, and `ModeKeepHeight` always start at the window's origin.
+
+### Fixed-resolution pixel grid (`StretchViewport`)
+
+By default (`StretchMode: screen.StretchCanvasItems`), `Viewport.Draw` scales the parent drawing directly so rotated sprites, diagonal lines, and vector shapes rasterize at display resolution. Set `StretchMode: screen.StretchViewport` to render the game callback into a virtual-resolution offscreen canvas (1:1 virtual pixels) and blit it into `Placement.Rect` with nearest-neighbor sampling (`SetImageSmoothing(false)` by default; set `ViewportSmoothing: true` for smooth scaling), locking rotated sprites, lines, and particles strictly to the virtual pixel grid while keeping `Layout`, `ViewToGame`, `GameToView`, and `SafeGameRect` identical.
 
 ## Converting pointer coordinates
 
