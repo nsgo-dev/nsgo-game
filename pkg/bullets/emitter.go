@@ -289,7 +289,12 @@ func (e *Emitter) fire(late time.Duration) int {
 		}
 		b.setHeading(float32(math.Remainder(angle, 360) * degToRad))
 		b.Sprite.X, b.Sprite.Y = b.X, b.Y
-		if late > 0 {
+		switch {
+		case pl.then != nil && late > pl.splitAt:
+			// A bullet fired after its split time, as in a long step, stops where it splits and keeps its age, so the field's next Update splits it there with the time since.
+			b.advance(pl.splitAt)
+			b.Age = late
+		case late > 0:
 			b.advance(late)
 		}
 		spawned++
