@@ -3,8 +3,10 @@ package gamewidget_test
 import (
 	"image/color"
 	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -199,10 +201,73 @@ func TestThemeStylePartsScrollbar(t *testing.T) {
 	assertPixel(t, img, 95, 70, opaque(thumb), "thumb box follows the offset")
 	assertPixel(t, img, 95, 10, opaque(track), "track box where the thumb was")
 
+	root.OnPointerDown(core.Point{X: 40, Y: 40})
+	img = renderRoot(root, viewWidth, viewHeight)
+	assertPixel(t, img, 95, 70, opaque(thumbDrag), "pressed thumb box while the content is dragged")
+	assertPixel(t, img, 95, 10, opaque(track), "pressed track falls back to normal")
+	root.OnPointerUp(core.Point{X: 40, Y: 40})
+	img = renderRoot(root, viewWidth, viewHeight)
+	assertPixel(t, img, 95, 70, opaque(thumb), "thumb box after the drag ends")
+
 	sc.ScrollbarVariation = "alt_scrollbar"
 	img = renderRoot(root, viewWidth, viewHeight)
 	assertPixel(t, img, 95, 70, opaque(altThumb), "scrollbar variation thumb")
 	assertPixel(t, img, 95, 10, opaque(track), "scrollbar variation inherits the track")
+}
+
+func TestThemeStylePartsTreeScrollbar(t *testing.T) {
+	const (
+		track    = 0x283040
+		thumb    = 0xd07030
+		altThumb = 0x70d030
+	)
+	th := gamewidget.DefaultTheme()
+	th.Styles = map[string]gamewidget.WidgetStyle{
+		gamewidget.StyleTypeScrollbar: {Parts: map[string]gamewidget.PartStyle{
+			gamewidget.StylePartTrack: {Normal: flatPart(track)},
+			gamewidget.StylePartThumb: {Normal: flatPart(thumb)},
+		}},
+		"alt_scrollbar": {Base: gamewidget.StyleTypeScrollbar, Parts: map[string]gamewidget.PartStyle{gamewidget.StylePartThumb: {Normal: flatPart(altThumb)}}},
+	}
+	items := make([]*gamewidget.TreeItem, 40)
+	for i := range items {
+		items[i] = &gamewidget.TreeItem{ID: "row" + strconv.Itoa(i), Text: "row"}
+	}
+	tree := gamewidget.NewTree(items...)
+	tree.Width, tree.Height, tree.RowHeight, tree.Padding = 120, 100, 20, core.All(4)
+	root := gamewidget.NewRoot(tree)
+	root.Theme = &th
+
+	// The viewport spans x 4 to 116 and y 4 to 96, so the bar runs at x 108 to 114 with an 18-point minimum thumb at the top.
+	img := renderRoot(root, 120, 100)
+	assertPixel(t, img, 111, 10, opaque(thumb), "tree scrollbar thumb box")
+	assertPixel(t, img, 111, 80, opaque(track), "tree scrollbar track box")
+
+	tree.ScrollbarVariation = "alt_scrollbar"
+	img = renderRoot(root, 120, 100)
+	assertPixel(t, img, 111, 10, opaque(altThumb), "tree scrollbar variation thumb")
+}
+
+func TestThemeStylePartsDrawWithTheTheme(t *testing.T) {
+	const fallback = 0x40c080
+	th := gamewidget.DefaultTheme()
+	th.DisableShaders = true
+	th.Styles = map[string]gamewidget.WidgetStyle{
+		gamewidget.StyleTypeSlider: {Parts: map[string]gamewidget.PartStyle{
+			gamewidget.StylePartThumb: {Normal: &gamewidget.StyleBox{Kind: gamewidget.StyleBoxShader, Fill: core.RGB(fallback), Material: gamewidget.Dissolve(core.Uniforms{"Progress": 0.4})}},
+		}},
+	}
+	sl := &gamewidget.Slider{Min: 0, Max: 1, Value: 0.5, Width: 200, Height: 40}
+	root := gamewidget.NewRoot(sl)
+	root.Theme = &th
+	d := &core.Drawing{}
+	root.Draw(d, core.Bounds{Size: core.Size{Width: 200, Height: 40}})
+	if d.Shaded() {
+		t.Fatal("a shader thumb part drew a shader under Theme.DisableShaders")
+	}
+	img := gametest.RenderOps(200, 40, d, gametest.RenderOptions{Background: styleBoxBackdrop})
+	tr := sl.TrackBounds()
+	assertPixel(t, img, int(float32(tr.Origin.X)+float32(tr.Size.Width)*0.5), 10, opaque(fallback), "shader thumb part's flat fallback")
 }
 
 func TestThemeWithoutPartsDrawsColors(t *testing.T) {

@@ -583,7 +583,7 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		th := boxSize
 		tx := x + pad
 		ty := cy - float32(th/2)
-		if !drawPart(d, trackBox, tx, ty, tw, th) {
+		if !drawPart(d, trackBox, tx, ty, tw, th, state, theme) {
 			pill := rectPath(tx, ty, tw, th, th/2)
 			fill := trackColor
 			if t.Checked {
@@ -594,13 +594,13 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				d.SetStrokeColor(theme.Border).SetLineWidth(theme.BorderWidth).StrokePath(pill)
 			}
 		}
-		drawPart(d, checkBox, tx, ty, tw, th)
+		drawPart(d, checkBox, tx, ty, tw, th, state, theme)
 		knobR := max(float32(th/2)-2.5, 2)
 		knobX := tx + float32(th/2)
 		if t.Checked {
 			knobX = tx + tw - float32(th/2)
 		}
-		if !drawPart(d, theme.partBox(StyleTypeToggle, t.Variation, StylePartKnob, state), knobX-knobR, cy-knobR, 2*knobR, 2*knobR) {
+		if !drawPart(d, theme.partBox(StyleTypeToggle, t.Variation, StylePartKnob, state), knobX-knobR, cy-knobR, 2*knobR, 2*knobR, state, theme) {
 			knob := new(core.Path).Arc(knobX, cy, knobR, 0, 2*math.Pi, false)
 			d.SetFillColor(textColor).FillPath(knob, core.NonZero)
 		}
@@ -608,7 +608,7 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	} else {
 		bx := x + pad
 		by := cy - float32(boxSize/2)
-		if !drawPart(d, trackBox, bx, by, boxSize, boxSize) {
+		if !drawPart(d, trackBox, bx, by, boxSize, boxSize, state, theme) {
 			boxR := min(radius*0.6, boxSize/4)
 			box := rectPath(bx, by, boxSize, boxSize, boxR)
 			fill := trackColor
@@ -624,7 +624,7 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(box)
 			}
 		}
-		if t.Checked && !drawPart(d, checkBox, bx, by, boxSize, boxSize) {
+		if t.Checked && !drawPart(d, checkBox, bx, by, boxSize, boxSize, state, theme) {
 			check := new(core.Path).
 				MoveTo(bx+float32(boxSize*0.22), by+float32(boxSize*0.52)).
 				LineTo(bx+float32(boxSize*0.44), by+float32(boxSize*0.74)).
@@ -744,19 +744,19 @@ func (s *Slider) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	barY := cy - float32(barH/2)
 	barR := barH / 2
 
-	if !drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartTrack, state), tx, barY, tw, barH) {
+	if !drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartTrack, state), tx, barY, tw, barH, state, theme) {
 		d.SetFillColor(trackColor).FillPath(rectPath(tx, barY, tw, barH, barR), core.NonZero)
 	}
 
 	frac := s.Fraction()
 	fillW := float32(tw * frac)
-	if fillW > 0 && !drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartFill, state), tx, barY, fillW, barH) {
+	if fillW > 0 && !drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartFill, state), tx, barY, fillW, barH, state, theme) {
 		d.SetFillColor(fillColor).FillPath(rectPath(tx, barY, fillW, barH, min(barR, fillW/2)), core.NonZero)
 	}
 
 	knobR := clampf(h*0.36, 6, 12)
 	knobX := tx + fillW
-	if drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartThumb, state), knobX-knobR, cy-knobR, 2*knobR, 2*knobR) {
+	if drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartThumb, state), knobX-knobR, cy-knobR, 2*knobR, 2*knobR, state, theme) {
 		return
 	}
 	knob := new(core.Path).Arc(knobX, cy, knobR, 0, 2*math.Pi, false)
@@ -828,7 +828,7 @@ func (p *ProgressBar) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			fill = p.Material.FallbackColor
 			ownFill = true
 		}
-		if ownFill || !drawPart(d, theme.partBox(StyleTypeProgressBar, p.Variation, StylePartFill, state), x, y, fillW, h) {
+		if ownFill || !drawPart(d, theme.partBox(StyleTypeProgressBar, p.Variation, StylePartFill, state), x, y, fillW, h, state, theme) {
 			d.SetFillColor(fill).FillPath(rectPath(x, y, fillW, h, min(radius, fillW/2)), core.NonZero)
 		}
 	}

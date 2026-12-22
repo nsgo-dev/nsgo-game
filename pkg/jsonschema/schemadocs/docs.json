@@ -5473,6 +5473,7 @@
 		"Tree.Items": "Items holds top-level nodes when Root is nil.",
 		"Tree.Root": "Root is an optional single root node; set HideRoot to show only its children.",
 		"Tree.RowHeight": "RowHeight overrides the per-row height in points (<= 0 derives from Theme.Font and TextScale).",
+		"Tree.ScrollbarVariation": "ScrollbarVariation names a Theme.Styles entry that styles the scrollbar in place of the StyleTypeScrollbar style.",
 		"Tree.Variation": "Variation names a Theme.Styles entry (extending StyleTypeList) that styles tree rows.",
 		"Tree.hoveredRowOne": "1-based row index; 0 means none",
 		"Tree.pressedRowOne": "1-based row index; 0 means none",

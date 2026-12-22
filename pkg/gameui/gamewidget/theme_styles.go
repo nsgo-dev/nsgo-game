@@ -509,12 +509,12 @@ func (t *Theme) partBox(typeName, variation, part string, state WidgetState) *St
 	return nil
 }
 
-// drawPart draws box into the rectangle at x, y of size w by h and reports whether it drew, so the caller draws the part's colors otherwise.
-func drawPart(d *core.Drawing, box *StyleBox, x, y, w, h float32) bool {
+// drawPart draws box into the rectangle at x, y of size w by h for a widget in state under theme, as a widget's own box draws so shader and backdrop boxes work, and reports whether it drew, so the caller draws the part's colors otherwise.
+func drawPart(d *core.Drawing, box *StyleBox, x, y, w, h float32, state WidgetState, theme *Theme) bool {
 	if box == nil {
 		return false
 	}
-	box.Draw(d, core.Bounds{Origin: core.Point{X: core.Points(x), Y: core.Points(y)}, Size: core.Size{Width: core.Points(w), Height: core.Points(h)}})
+	box.drawWithState(d, core.Bounds{Origin: core.Point{X: core.Points(x), Y: core.Points(y)}, Size: core.Size{Width: core.Points(w), Height: core.Points(h)}}, state, theme)
 	return true
 }
 
