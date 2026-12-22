@@ -1103,29 +1103,35 @@ func applyEffectInto(dst *image.RGBA, scratch *effectScratch, src *image.RGBA, s
 
 	// Stage 7: Optional ColorMatrix (unpremultiplied straight RGBA -> re-premultiplied).
 	if cm != nil {
-		scm := sanitizeColorMatrix(*cm)
-		hasAlphaOffset := scm[19] != 0
-		dstPix := dst.Pix
-		for oy := range outH {
-			row := oy * dst.Stride
-			for ox := range outW {
-				i := row + ox*4
-				pa := dstPix[i+3]
-				if pa == 0 && !hasAlphaOffset {
-					continue
-				}
-				nr, ng, nb, na := applyColorMatrixPremul(
-					float64(dstPix[i+0])/255,
-					float64(dstPix[i+1])/255,
-					float64(dstPix[i+2])/255,
-					float64(pa)/255,
-					scm,
-				)
-				dstPix[i+0] = toByte8(nr)
-				dstPix[i+1] = toByte8(ng)
-				dstPix[i+2] = toByte8(nb)
-				dstPix[i+3] = toByte8(na)
+		applyColorMatrixRGBA(dst, *cm)
+	}
+}
+
+// applyColorMatrixRGBA transforms every premultiplied pixel of dst through m in place, rounding to 8 bits as the CPU effect path does.
+func applyColorMatrixRGBA(dst *image.RGBA, m ColorMatrix) {
+	scm := sanitizeColorMatrix(m)
+	hasAlphaOffset := scm[19] != 0
+	dstPix := dst.Pix
+	w := dst.Rect.Dx()
+	for y := dst.Rect.Min.Y; y < dst.Rect.Max.Y; y++ {
+		row := dst.PixOffset(dst.Rect.Min.X, y)
+		for ox := range w {
+			i := row + ox*4
+			pa := dstPix[i+3]
+			if pa == 0 && !hasAlphaOffset {
+				continue
 			}
+			nr, ng, nb, na := applyColorMatrixPremul(
+				float64(dstPix[i+0])/255,
+				float64(dstPix[i+1])/255,
+				float64(dstPix[i+2])/255,
+				float64(pa)/255,
+				scm,
+			)
+			dstPix[i+0] = toByte8(nr)
+			dstPix[i+1] = toByte8(ng)
+			dstPix[i+2] = toByte8(nb)
+			dstPix[i+3] = toByte8(na)
 		}
 	}
 }

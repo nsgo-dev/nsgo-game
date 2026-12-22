@@ -15,7 +15,9 @@ import "github.com/nsgo-dev/nsgo-game/pkg/gametest"
 
 `RenderOps(width, height, ops, opts...)` 会按确定性规则回放录制的 `core.DrawOp`——包括变换、透明度、填充、描边、圆角矩形、圆弧、椭圆、虚线、多边形路径、点阵文字、清除、贴图与 `DrawAtlas`——输出预乘的 `*image.RGBA`。当前支持 source-over 与加法混合 `CompositeLighter`。其他混合模式在软件光栅器实现前按 source-over 处理。点阵 `FillText` 与 `StrokeText` 会使用录制的对齐方式和基线偏移。光栅化本身由 [`softraster.RenderOps`](softraster.md) 完成，测试以外的程序可以直接调用它而不链接 `testing` 包；`RenderOps` 在其上再加色觉滤镜。
 
-`AssertGolden(t, name, got)` 将 `got` 与 `testdata/golden/<name>.png` 比对（`AssertOpsGolden` 将 `RenderOps` 与 `AssertGolden` 合二为一）。`AssertGoldenAt(t, goldenPath, got)` 支持任意黄金图路径，`CompareGolden(got, goldenPath, update)` 则直接返回差异图和失配像素数。
+在 `Drawing.SetShader` 下用 `sprite` 颜色矩阵或特效（`Batch.ColorMatrix`、`Sprite.ColorMatrix`、`Sprite.Effect`）绘制的图像，会按 `-tags nsgo_noshader` 下的 CPU 回退路径绘制，因此不论是否带这个标签，黄金图断言的都是同一幅画面。其他着色操作没有 CPU 版本：其图像按未着色绘制，`DrawShader` 不绘制任何内容，与不支持画布着色器的平台一致，[`softraster.RenderOpsReport`](softraster.md#着色操作) 会统计这些操作。
+
+`AssertGolden(t, name, got)` 将 `got` 与 `testdata/golden/<name>.png` 比对（`AssertOpsGolden` 将 `RenderOps` 与 `AssertGolden` 合二为一，绘制中有 `RenderOps` 无法绘制的着色操作时也会失败）。`AssertGoldenAt(t, goldenPath, got)` 支持任意黄金图路径，`CompareGolden(got, goldenPath, update)` 则直接返回差异图和失配像素数。
 
 对于不同架构因舍入产生少量差异的 3D 帧，可使用 `AssertGoldenTolerant(t, goldenPath, got, GoldenTolerance{Channel: 3, MaxRatio: 0.005})`。它允许每通道不超过 `Channel` 的差异，并允许超过阈值的像素数达到 `MaxPixels` 与 `MaxRatio` 所计算数量中的较大值。帧的尺寸与 golden 不同时总是失败。`DiffImageTolerant` 使用相同的通道规则，差异图只标记超出容差的像素。
 

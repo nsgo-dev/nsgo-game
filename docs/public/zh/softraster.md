@@ -20,7 +20,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/softraster"
 | 调用方 | `mcp.RenderRGBA`、`mcp.RenderPNG`、`game_screenshot`、商店截图、`sceneformat.RenderBuilt` | `gametest.RenderOps` 及其黄金图 |
 | 绘制 | 矩形、由直线、圆弧和贝塞尔曲线组成的路径、`Clear`、`Clip`、图像与图集精灵 | 矩形、圆角矩形、圆弧、椭圆、直线与贝塞尔路径、位图文字、`Clear`、`Clip`（`NonZero` 与 `EvenOdd`）、图像、图集精灵、顶点网格与离屏绘制 |
 | 效果 | 全局透明度；仅源覆盖（source-over） | 全局透明度、虚线、阴影，以及全部 26 种 W3C `core.CompositeOp` Porter-Duff 与 Photoshop 混合模式 |
-| 不支持 | 圆角矩形、椭圆、文字、渐变、顶点网格、其他合成模式、虚线与阴影，计入 `Skipped.Ops`；URI、`asset:` 与离屏图像，计入 `Skipped.Images` | 渐变 |
+| 不支持 | 圆角矩形、椭圆、文字、渐变、顶点网格、其他合成模式、虚线与阴影，计入 `Skipped.Ops`；URI、`asset:` 与离屏图像，计入 `Skipped.Images`；着色器程序，不计数 | 渐变；没有 CPU 版本的着色器程序，由 `RenderOpsReport` 计数 |
 | 背景 | `core.Color`；零值或透明时图像保持透明 | `Options.Background`，类型为 `color.RGBA` |
 | 图像 | 内存中的图像源（`Pixels` 或 `Data`）以及绘制自身的缓冲区 | 同左，另可通过 `Options.Images` 解析 URI 图像源 |
 
@@ -31,6 +31,10 @@ var d core.Drawing
 d.SetFillColor(core.RGB(0xf0b428)).FillRect(8, 8, 48, 32)
 img, err := softraster.RenderRGBA(&d, 64, 48, core.RGB(0x10141f))
 ```
+
+## 着色操作
+
+着色器程序是 GPU 代码，因此 `RenderOps` 只在程序有 CPU 版本时才按程序绘制被它着色的操作（`Drawing.SetShader`、`DrawShader`）。[`sprite`](sprite.md) 为精灵着色所用的颜色矩阵与特效画笔，在任何链接了 `softraster` 的程序里都有 CPU 版本，绘制结果与 `sprite` 在 `-tags nsgo_noshader` 下的 CPU 回退路径一致：先逐像素着色源图像，再对其采样。其他程序，包括自定义的 `Batch.Shader` 和滤镜的 `DrawShader` 处理，按不支持画布着色器的平台绘制：图像不着色，`DrawShader` 不绘制。`RenderOpsReport` 绘制同样的图像，并在 `Report.Unshaded` 中按操作类型统计这些操作，`gametest.AssertOpsGolden` 遇到它们会失败。`Rasterize` 把所有着色图像按未着色绘制，并跳过 `DrawShader`，两者都不计数。
 
 ## 渲染 2D 场景文件
 

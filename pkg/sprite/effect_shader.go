@@ -425,6 +425,7 @@ func (s *Sprite) drawEffectGPU(d *core.Drawing, atlas *Atlas, img core.ImageSour
 	} else {
 		paint = prog.Paint(u)
 	}
+	s.registerEffectReference(paint, img, reduceFlashes, cm)
 
 	f := s.Frame
 	pad := fx.Outline.padding()

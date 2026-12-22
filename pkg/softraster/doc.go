@@ -5,5 +5,5 @@
 // It holds the two rasterizers NSGo Game uses, which support different operations and so draw some drawings differently:
 //
 //   - [Rasterize] and [RenderRGBA] draw MCP screenshots (mcp.RenderRGBA and mcp.RenderPNG) and store captures. They honor Clip and report the operations they skip.
-//   - [RenderOps] draws test goldens (gametest.RenderOps). It adds round rectangles, ellipses, bitmap text, vertices, offscreen drawings, line dashes, shadows and additive blending, and ignores Clip.
+//   - [RenderOps] draws test goldens (gametest.RenderOps). It adds round rectangles, ellipses, bitmap text, vertices, offscreen drawings, line dashes, shadows, every composite mode, and the ops shaded by programs that have a CPU version (sprite's color matrices and effects); [RenderOpsReport] counts the shaded ops it cannot draw.
 package softraster

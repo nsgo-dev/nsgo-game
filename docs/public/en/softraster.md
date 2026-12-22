@@ -20,7 +20,7 @@ The package holds the two software rasterizers NSGo Game uses. They support diff
 | Used by | `mcp.RenderRGBA`, `mcp.RenderPNG`, `game_screenshot`, store captures, `sceneformat.RenderBuilt` | `gametest.RenderOps` and its goldens |
 | Draws | rectangles, paths of lines, arcs and Bezier curves, `Clear`, `Clip`, images and atlas sprites | rectangles, round rectangles, arcs, ellipses, line and Bezier paths, bitmap text, `Clear`, `Clip` (`NonZero` and `EvenOdd`), images, atlas sprites, vertices and offscreen drawings |
 | Effects | global alpha; source-over only | global alpha, line dashes, shadows, and all 26 W3C `core.CompositeOp` Porter-Duff and Photoshop blend modes |
-| Leaves out | round rectangles, ellipses, text, gradients, vertices, other composite modes, dashes and shadows, counted in `Skipped.Ops`; URI, `asset:` and offscreen images, counted in `Skipped.Images` | gradients |
+| Leaves out | round rectangles, ellipses, text, gradients, vertices, other composite modes, dashes and shadows, counted in `Skipped.Ops`; URI, `asset:` and offscreen images, counted in `Skipped.Images`; shader programs, uncounted | gradients; shader programs without a CPU version, counted by `RenderOpsReport` |
 | Background | a `core.Color`; zero or transparent leaves the image transparent | `Options.Background`, a `color.RGBA` |
 | Images | in-memory sources (`Pixels` or `Data`) and the drawing's own buffers | the same, plus `Options.Images` for URI sources |
 
@@ -31,6 +31,10 @@ var d core.Drawing
 d.SetFillColor(core.RGB(0xf0b428)).FillRect(8, 8, 48, 32)
 img, err := softraster.RenderRGBA(&d, 64, 48, core.RGB(0x10141f))
 ```
+
+## Shaded operations
+
+A shader program is GPU code, so `RenderOps` draws an op shaded by one (`Drawing.SetShader`, `DrawShader`) only when the program has a CPU version. The color matrix and effect paints [`sprite`](sprite.md) shades sprites with have one in any program that links `softraster`, and draw as `sprite`'s CPU fallback under `-tags nsgo_noshader` does, shading the source image texel by texel before sampling it. Other programs, including a custom `Batch.Shader` and the filters' `DrawShader` passes, draw as on a platform without canvas shading: images unshaded, `DrawShader` not at all. `RenderOpsReport` draws the same image and counts those ops by kind in `Report.Unshaded`, and `gametest.AssertOpsGolden` fails on them. `Rasterize` draws every shaded image unshaded and skips `DrawShader` without counting either.
 
 ## Rendering a 2D scene file
 

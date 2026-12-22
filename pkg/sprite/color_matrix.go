@@ -239,5 +239,7 @@ func (m ColorMatrix) Paint() (core.ShaderPaint, error) {
 	if err != nil {
 		return core.ShaderPaint{}, err
 	}
-	return prog.Paint(colorMatrixUniforms(m)), nil
+	paint := prog.Paint(colorMatrixUniforms(m))
+	registerColorMatrixReference(paint, m)
+	return paint, nil
 }
