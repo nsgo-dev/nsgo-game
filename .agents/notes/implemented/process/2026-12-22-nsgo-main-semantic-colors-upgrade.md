@@ -29,7 +29,7 @@ The game layer required NSGo v0.7.0, so its CI never saw what NSGo main changed 
 
 ## Consequences
 
-The game layer requires an NSGo at or after b271391, so a project on NSGo v0.7.0 stays on the last game release until NSGo tags these changes. The templates pin a game commit that is not on `main` until the next release repins them. A game view with a `DeviceTracker` attached and no wheel handler no longer keeps scrolls from the scroll views around it.
+The game layer requires an NSGo at or after b271391, so a project on NSGo v0.7.0 stays on the last game release until NSGo tags these changes. The templates pin a game commit that is not on `main` until the next release repins them. The shell2d template's gallery cover is captured again: under NSGo main, `nsgotest`'s press on Play returns with the run 18 frames in (none on v0.7.0), so the seeded capture shows the same run 300 ms later. The same template code still reproduces the old cover against v0.7.0, so the cover changed with the harness's timing, not with the rewritten helpers. A game view with a `DeviceTracker` attached and no wheel handler no longer keeps scrolls from the scroll views around it.
 
 ## Verification
 
