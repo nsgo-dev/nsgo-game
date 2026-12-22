@@ -269,7 +269,7 @@ type DebugLineRendererOptions struct {
 	ReversedZ bool
 	// SampleCount sets the MSAA sample count (0 or 1 = non-MSAA).
 	SampleCount int
-	// ViewportWidth and ViewportHeight set the pixel viewport size used to expand line widths; zero defaults to dev.SurfaceSize().
+	// ViewportWidth and ViewportHeight set the size of the view the lines are drawn into, in the same units as [DebugLine.Width] and [DebugDraw.DefaultWidth]. Zero tracks dev.SurfaceSize() at every draw, which is in physical pixels, so on a HiDPI surface pass the view's size in points (or call [DebugLineRenderer.SetViewport]) to get widths in points.
 	ViewportWidth  float32
 	ViewportHeight float32
 	// Capacity sets the initial segment capacity of the dynamic vertex buffer (<= 0 defaults to 256 segments).
@@ -389,14 +389,10 @@ func NewDebugLineRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 	} else if xrayAlpha > 1 {
 		xrayAlpha = 1
 	}
+	// A zero viewport tracks dev.SurfaceSize() at each draw (see viewportSize).
 	vpW, vpH := opts.ViewportWidth, opts.ViewportHeight
 	if !finite(vpW) || vpW <= 0 || !finite(vpH) || vpH <= 0 {
-		sw, sh := dev.SurfaceSize()
-		if sw > 0 && sh > 0 {
-			vpW, vpH = float32(sw), float32(sh)
-		} else {
-			vpW, vpH = defaultDebugLineViewportW, defaultDebugLineViewportH
-		}
+		vpW, vpH = 0, 0
 	}
 	capSegs := opts.Capacity
 	if capSegs <= 0 {
@@ -622,13 +618,30 @@ func (r *DebugLineRenderer) SegmentCount() int {
 	return int(r.vertCount / 6)
 }
 
-// SetViewport updates the pixel viewport dimensions used to size line widths.
+// SetViewport sets the size of the view the lines are drawn into, in the same units as [DebugLine.Width] (pass the view's size in points for widths in points). A zero or negative size returns to tracking dev.SurfaceSize() at every draw; non-finite sizes are ignored.
 func (r *DebugLineRenderer) SetViewport(width, height float32) {
-	if r == nil || !finite(width) || width <= 0 || !finite(height) || height <= 0 {
+	if r == nil || !finite(width) || !finite(height) {
 		return
+	}
+	if width <= 0 || height <= 0 {
+		width, height = 0, 0
 	}
 	r.viewportW = width
 	r.viewportH = height
+}
+
+// viewportSize returns the viewport for a draw: the per-draw override, then the size set by [DebugLineRendererOptions] or [DebugLineRenderer.SetViewport], then the device's current surface size.
+func (r *DebugLineRenderer) viewportSize(opts DebugLineDrawOptions) (float32, float32) {
+	if finite(opts.ViewportWidth) && opts.ViewportWidth > 0 && finite(opts.ViewportHeight) && opts.ViewportHeight > 0 {
+		return opts.ViewportWidth, opts.ViewportHeight
+	}
+	if r.viewportW > 0 && r.viewportH > 0 {
+		return r.viewportW, r.viewportH
+	}
+	if sw, sh := r.dev.SurfaceSize(); sw > 0 && sh > 0 {
+		return float32(sw), float32(sh)
+	}
+	return defaultDebugLineViewportW, defaultDebugLineViewportH
 }
 
 // SetDepthMode updates the default [DebugDepthMode] used by [DebugLineRenderer.Draw].
@@ -889,10 +902,7 @@ func (r *DebugLineRenderer) DrawWithOptions(pass *gpu.RenderPass, camGroup *gpu.
 	if opts.SampleCount > 0 {
 		sampleCount = opts.SampleCount
 	}
-	vpW, vpH := r.viewportW, r.viewportH
-	if finite(opts.ViewportWidth) && opts.ViewportWidth > 0 && finite(opts.ViewportHeight) && opts.ViewportHeight > 0 {
-		vpW, vpH = opts.ViewportWidth, opts.ViewportHeight
-	}
+	vpW, vpH := r.viewportSize(opts)
 	xrayAlpha := r.xrayAlpha
 	if finite(opts.XRayAlpha) && opts.XRayAlpha > 0 {
 		xrayAlpha = min(opts.XRayAlpha, 1)

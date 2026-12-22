@@ -1065,11 +1065,14 @@ dbgGPU, err := render3d.NewDebugLineRenderer(cx, dev, camBuf.Layout(), render3d.
 	ReversedZ:   cam.Projection.ReversedZ,
 })
 // 每帧在 3D 渲染通道中：
+dbgGPU.SetViewport(viewW, viewH) // 视图尺寸，以点为单位，与 DebugLine.Width 相同
 _ = dbgGPU.Upload(&dbg)
 _ = dbgGPU.Draw(pass, camBuf.BindGroup())
 ```
 
 `DebugDepthTest` 按场景深度遮挡线段，`DebugDepthXRay` 以全亮度绘制可见部分、以 `XRayAlpha` 绘制被遮挡部分，`DebugDepthAlways` 关闭深度遮挡。管线按 `(ColorFormat, DepthFormat, SampleCount, ReversedZ, DepthMode)` 缓存，并在 `Close()` 时统一释放。
+
+线宽以视口的单位计量。未设置视口时，渲染器在每次绘制时使用表面的当前尺寸，单位是物理像素，因此 HiDPI 视图应传入以点为单位的视图尺寸，才能与 `DebugDraw.Flush` 一致。
 
 `InfiniteGrid` 在 `gpu.RenderPass` 中通过解析式 `fwidth` 抗锯齿绘制无限渐隐 XZ 地面网格，支持主/次刻度、X/Z 轴高亮、地平线距离与掠射角平滑淡出，并在正向 Z 与反向 Z 深度缓冲下保持精确深度相交：
 

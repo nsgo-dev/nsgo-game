@@ -631,6 +631,81 @@ func TestDebugLineRendererLifecycleAndErrors(t *testing.T) {
 	}
 }
 
+// TestDebugLineRendererViewportTracksSurfaceSize checks that a renderer created without a viewport sizes line widths against the surface's current size at each draw, so a line keeps its width after the surface is resized, and that SetViewport overrides and then releases that tracking.
+func TestDebugLineRendererViewportTracksSurfaceSize(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(64, 48, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	r, err := render3d.NewDebugLineRenderer(nil, dev, camBuf.Layout(), render3d.DebugLineRendererOptions{
+		ColorFormat: dev.SurfaceFormat(),
+		DepthMode:   render3d.DebugDepthAlways,
+	})
+	if err != nil {
+		t.Fatalf("NewDebugLineRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	const lineWidth = 8
+	var dd render3d.DebugDraw
+	dd.LineWidth(math3d.Vec3{X: -10, Z: -5}, math3d.Vec3{X: 10, Z: -5}, core.RGB(0x00ff00), lineWidth)
+
+	// thickness renders the horizontal line at the surface's current size and counts the green rows in the center column.
+	thickness := func(t *testing.T) int {
+		t.Helper()
+		w, h := dev.SurfaceSize()
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{}, math3d.DegToRad(60), float32(w)/float32(h), 0.5, 50)
+		camBuf.WriteCamera(cam)
+		r.BeginFrame()
+		if err := r.Upload(&dd); err != nil {
+			t.Fatalf("Upload: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		})
+		if err := r.Draw(pass, camBuf.BindGroup()); err != nil {
+			t.Fatalf("Draw: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		img := sr.Image()
+		rows := 0
+		for y := range h {
+			if img.RGBAAt(w/2, y).G > 128 {
+				rows++
+			}
+		}
+		return rows
+	}
+
+	if got := thickness(t); got < lineWidth-1 || got > lineWidth+1 {
+		t.Fatalf("line thickness at 64x48 = %d px, want %d", got, lineWidth)
+	}
+	sr.Resize(128, 96)
+	if got := thickness(t); got < lineWidth-1 || got > lineWidth+1 {
+		t.Fatalf("line thickness after resizing to 128x96 = %d px, want %d", got, lineWidth)
+	}
+	// A viewport half the surface size (a 2x content scale with widths in points) doubles the width in pixels.
+	r.SetViewport(64, 48)
+	if got := thickness(t); got < 2*lineWidth-1 || got > 2*lineWidth+1 {
+		t.Fatalf("line thickness with a 64x48 viewport on a 128x96 surface = %d px, want %d", got, 2*lineWidth)
+	}
+	r.SetViewport(0, 0)
+	if got := thickness(t); got < lineWidth-1 || got > lineWidth+1 {
+		t.Fatalf("line thickness after SetViewport(0, 0) = %d px, want %d", got, lineWidth)
+	}
+}
+
 func TestInfiniteGridRenderAxesFadeDepthAndLifecycle(t *testing.T) {
 	const (
 		width  = 200
