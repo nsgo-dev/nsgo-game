@@ -76,15 +76,21 @@ func (o CausticsOptions) normalized() (CausticsOptions, error) {
 
 // shadowVisibility returns the RGB transmittance along shadow ray r within [tMin, tMax]
 // and whether any light passes through. When TransmissiveShadows is disabled or the scene
-// has no transmissive surfaces, it delegates directly to binary occlusion.
-func (rt *rayTracer) shadowVisibility(query *rayQuery, r Ray, tMin, tMax float32, punctual bool) (math3d.Vec3, bool) {
+// has no transmissive surfaces, it delegates directly to binary occlusion. light is the index of the
+// light the ray leads to, whose shadow mask picks the blockers, or -1 for an emissive surface; a light
+// with a mask that leaves some mesh out is traced on the CPU even when query runs on a GPU.
+func (rt *rayTracer) shadowVisibility(query *rayQuery, r Ray, tMin, tMax float32, punctual bool, light int) (math3d.Vec3, bool) {
 	if !rt.transmissiveShadows || !rt.hasTransmissive {
-		if query.occluded(rt.bvh, r, tMin, tMax) {
+		if rt.links.blockers(light) != 0 {
+			if rt.lightOccluded(light, r, tMin, tMax) {
+				return math3d.Vec3{}, false
+			}
+		} else if query.occluded(rt.bvh, r, tMin, tMax) {
 			return math3d.Vec3{}, false
 		}
 		return math3d.Vec3One(), true
 	}
-	tr := rt.shadowTransmittance(r, tMin, tMax, punctual && rt.causticMap != nil)
+	tr := rt.shadowTransmittance(r, tMin, tMax, punctual && rt.causticMap != nil, light)
 	if query.overBudget(r, tMin, tMax) {
 		return math3d.Vec3{}, false
 	}
@@ -104,9 +110,9 @@ type shadowMedium struct {
 // triangles are skipped by BVH.intersectShadow. When skipCausticRefractive is true,
 // caustic-eligible refractive surfaces already handled by the caustic photon map block
 // straight-line punctual shadow rays so transmitted energy is not double-counted.
-func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticRefractive bool) math3d.Vec3 {
+func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticRefractive bool, light int) math3d.Vec3 {
 	if !rt.hasTransmissive {
-		if rt.bvh.Occluded(r, tMin, tMax) {
+		if rt.lightOccluded(light, r, tMin, tMax) {
 			return math3d.Vec3{}
 		}
 		return math3d.Vec3One()
@@ -117,7 +123,7 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 	insideLen := 0
 
 	for range maxShadowTransmissiveCrossings {
-		hit, ok := rt.bvh.intersectShadow(r, curT, tMax)
+		hit, ok := rt.nearestBlocker(light, r, curT, tMax)
 		if !ok {
 			return trans
 		}
@@ -128,7 +134,7 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 		}
 
 		base, metal, rough, tr := rt.shadowTransmissionParams(&hit, tri, mat)
-		if skipCausticRefractive && rt.causticMap != nil && rt.causticMap.handlesTransmissive(hit.MatIdx) && rough <= causticMaxRefractiveRoughness {
+		if skipCausticRefractive && rt.causticMap != nil && rt.causticMap.handlesTransmissive(hit.MatIdx) && rough <= causticMaxRefractiveRoughness && rt.links.illuminates(light, rt.links.layer(hit.MatIdx)) {
 			return math3d.Vec3{}
 		}
 		k := (1 - metal) * tr
@@ -391,6 +397,9 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 			lRange := sanitizeRange(l.Range)
 			for ti := range targets {
 				tgt := &targets[ti]
+				if !rt.links.illuminates(li, rt.links.layer(tgt.matIdx)) {
+					continue
+				}
 				delta := tgt.center.Sub(l.Position)
 				dist := delta.Len()
 				if !isFinite32(dist) {
@@ -441,6 +450,9 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 			lRange := sanitizeRange(l.Range)
 			for ti := range targets {
 				tgt := &targets[ti]
+				if !rt.links.illuminates(li, rt.links.layer(tgt.matIdx)) {
+					continue
+				}
 				delta := tgt.center.Sub(l.Position)
 				dist := delta.Len()
 				if !isFinite32(dist) {
@@ -502,6 +514,9 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 			soft := l.Angle > 0 && isFinite32(l.Angle)
 			for ti := range targets {
 				tgt := &targets[ti]
+				if !rt.links.illuminates(li, rt.links.layer(tgt.matIdx)) {
+					continue
+				}
 				r64 := float64(tgt.radius)
 				diskArea := math.Pi * r64 * r64
 				if !(diskArea > 0) || math.IsInf(diskArea, 0) || math.IsNaN(diskArea) {
@@ -783,7 +798,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	}
 
 	// First hit must land on this job's target mesh so overlapping targets partition first hits disjointly without double-counting.
-	hit, ok := rt.bvh.intersectShadow(r, shadowTMin, maxFirstT)
+	hit, ok := rt.causticFirstHit(job.lightIdx, tgt.matIdx, r, shadowTMin, maxFirstT)
 	if !ok || hit.MatIdx != tgt.matIdx {
 		return
 	}
@@ -797,6 +812,8 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	}
 	pathDist := hit.T
 	specularBounces := 0
+	// straight and glass follow a photon that has only refracted, and the layers it refracted through, to drop it where shadow rays that ignore that glass already carry its light.
+	straight, glass := true, uint32(0)
 
 	for {
 		tri := &rt.tris[hit.TriIdx]
@@ -903,6 +920,9 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			// unperturbed geometric shading normal so normal-mapped receivers match during gather.
 			if specularBounces > 0 && hasDiffuse {
 				depFlux := flux
+				if straight && rt.links.carries(job.lightIdx, glass, rt.links.layer(hit.MatIdx)) {
+					depFlux = math3d.Vec3{}
+				}
 				if hasRange {
 					w := pointRangeWindow(pathDist, lRange)
 					if w > 0 {
@@ -1043,6 +1063,8 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 		if !isFiniteVec3(flux) || (flux.X < 1e-9 && flux.Y < 1e-9 && flux.Z < 1e-9) {
 			return
 		}
+		straight = straight && r.Dir.Dot(fn) < 0
+		glass |= rt.links.layer(hit.MatIdx)
 		nextHit, ok := rt.bvh.intersectShadow(r, causticPhotonTMin, float32(math.Inf(1)))
 		if rt.vis != nil {
 			end := float32(math.Inf(1))

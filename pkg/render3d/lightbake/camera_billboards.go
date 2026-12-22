@@ -396,5 +396,5 @@ func furRibbons(f *scenemodel.Fur, cam *scene3d.Camera) (StaticMesh, bool) {
 	if c, ok := f.ObjectColor(); ok {
 		mat.BaseColor = c
 	}
-	return StaticMesh{Object: f.Object, Mesh: mesh, World: math3d.Mat4Identity(), Material: mat, rays: f.Rays}, true
+	return StaticMesh{Object: f.Object, Mesh: mesh, World: math3d.Mat4Identity(), Material: mat, Layer: f.Node.Layer, rays: f.Rays}, true
 }
