@@ -435,7 +435,7 @@ func TestIridescenceGlassShadowsAndCaustics(t *testing.T) {
 	coated := glass
 	coated.Iridescence = film
 	face := 1 - maxChannel(film.over(math3d.Vec3{}, math3d.Vec3{X: 0.04, Y: 0.04, Z: 0.04}, 1))
-	got := build(closedBoxMesh(1, 0.1, 1), coated).shadowTransmittance(Ray{Origin: math3d.Vec3{X: 0.2, Y: 3, Z: 0.1}, Dir: math3d.Vec3{Y: -1}}, 1e-3, 2.9, false)
+	got := build(closedBoxMesh(1, 0.1, 1), coated).shadowTransmittance(Ray{Origin: math3d.Vec3{X: 0.2, Y: 3, Z: 0.1}, Dir: math3d.Vec3{Y: -1}}, 1e-3, 2.9, false, -1)
 	if maxDifference(got, math3d.Vec3One().Scale(face*face)) > 1e-4 {
 		t.Errorf("the pane lets through %v, want %v", got, face*face)
 	}

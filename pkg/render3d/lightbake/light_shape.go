@@ -173,12 +173,15 @@ func (rt *rayTracer) sampleSphereLight(i int, pos math3d.Vec3, rng *texelRNG) (a
 	return areaSample{toLight: dir, dist: dist, distSq: 1, cosEmit: 1, window: window, area: float32(1 / pdf), tint: s.cookie, tinted: s.tinted}, true
 }
 
-// shapedLightsAlong returns the radiance of the lights areaLightsAlong leaves out that ray r reaches between tMin and tMax: the point and spot lights with a Radius, unless skipSpheres is set, and the area lights with a narrowed Spread. They are weighted against directLight's sampling of them by the power heuristic when bsdfPdf is the density r was sampled with, so r starts where that sampling was done.
-func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, skipSpheres bool) math3d.Vec3 {
+// shapedLightsAlong returns the radiance of the lights areaLightsAlong leaves out that ray r reaches between tMin and tMax: the point and spot lights with a Radius, unless skipSpheres is set, and the area lights with a narrowed Spread, except those link skips. They are weighted against directLight's sampling of them by the power heuristic when bsdfPdf is the density r was sampled with, so r starts where that sampling was done.
+func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, skipSpheres bool, link *linkPath) math3d.Vec3 {
 	var out math3d.Vec3
 	tMin = max(tMin, shadowTMin)
 	for i := range rt.lights {
 		l := &rt.lights[i]
+		if link.skips(i, l) {
+			continue
+		}
 		var c math3d.Vec3
 		if l.isSphere() && !skipSpheres {
 			c = rt.sphereLightAlong(i, r, tMin, tMax, bsdfPdf)

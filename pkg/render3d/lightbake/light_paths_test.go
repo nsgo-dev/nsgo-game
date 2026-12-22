@@ -644,9 +644,9 @@ func TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows(t *testing.T) {
 	for i, l := range scene.Lights {
 		r := Ray{Origin: origin, Dir: l.Position.Sub(origin).Norm()}
 		rt.transmissiveShadows = false
-		want, _ := rt.exhaustedEmitters(r, 0.3, nil)
+		want, _ := rt.exhaustedEmitters(r, 0.3, nil, &linkPath{})
 		rt.transmissiveShadows = true
-		got, _ := rt.exhaustedEmitters(r, 0.3, nil)
+		got, _ := rt.exhaustedEmitters(r, 0.3, nil, &linkPath{})
 		if !(luminance(want) > 0) || math.Abs(float64(luminance(got)/luminance(want))-1) > 1e-4 {
 			t.Errorf("light %d: with TransmissiveShadows %v, without %v", i, got, want)
 		}

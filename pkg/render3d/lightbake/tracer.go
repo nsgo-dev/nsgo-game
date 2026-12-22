@@ -188,6 +188,8 @@ type StaticLight struct {
 	Radius float32
 	// Spread is the full angle in radians, in [0, pi], of the cone around Direction that each point of an area light emits into (area only); 0 means pi, the whole half-space in front of the light. Radiance inside the cone does not change, so a narrower spread shrinks the lit area and lowers the total power.
 	Spread float32
+	// LightMask is the bitmask of render layers (StaticMesh.Layer) the light illuminates, and ShadowMask that of the layers that cast shadows from it; 0 means all layers. A surface outside LightMask gets no light from it directly, by reflection of the light's own shape or as a caustic, but still gets what other surfaces bounce; a mesh outside ShadowMask is still lit and still bounces and refracts light. RenderCamera only: bakes light and shadow every layer.
+	LightMask, ShadowMask uint32
 }
 
 // Sky evaluates directional background sky radiance for rays that escape static scene geometry.
@@ -322,11 +324,13 @@ func sampleHDRCubemapDir(cm *render3d.HDRCubemap, dir math3d.Vec3) [3]float32 {
 
 // StaticMesh is one static object part participating in lightmap baking.
 type StaticMesh struct {
-	Object     string
-	Part       int
-	Mesh       render3d.Mesh
-	World      math3d.Mat4
-	Material   Material
+	Object   string
+	Part     int
+	Mesh     render3d.Mesh
+	World    math3d.Mat4
+	Material Material
+	// Layer is the bitmask of render layers the mesh is on, matched against the lights' LightMask and ShadowMask; 0 means scene3d.LayerDefault. RenderCamera only.
+	Layer      uint32
 	TexelScale float32
 	// HasUV2 indicates Mesh.UV2s already holds authored non-overlapping UV2 coordinates (e.g. glTF TEXCOORD_1).
 	HasUV2 bool
@@ -1030,6 +1034,8 @@ type rayTracer struct {
 	// passes holds the passes RenderCamera records, nil for none, and rec records them for the goroutine this copy of the tracer belongs to; see recording.
 	passes *passFilm
 	rec    *passPixel
+	// links holds RenderCamera's light and shadow linking, nil when no light's mask leaves out a mesh.
+	links *lightLinks
 }
 
 const (

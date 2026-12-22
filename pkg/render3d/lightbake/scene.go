@@ -505,6 +505,8 @@ func staticLightFromScene(l *scenemodel.Light, ktx2Cache map[*scenemodel.Texture
 		Range:          l.Doc.Range,
 		InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
 		OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
+		LightMask:      l.Doc.LightMask,
+		ShadowMask:     l.Doc.ShadowMask,
 	}
 	if kind == LightSpot {
 		up := rot.RotateVec3(math3d.Vec3Up())

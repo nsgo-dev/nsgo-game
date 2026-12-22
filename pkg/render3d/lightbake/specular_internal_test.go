@@ -408,7 +408,7 @@ func TestSpecularGlassShadowsAndCaustics(t *testing.T) {
 	pane := func(s MaterialSpecular) math3d.Vec3 {
 		m := glass
 		m.Specular = s
-		return build(closedBoxMesh(1, 0.1, 1), m).shadowTransmittance(Ray{Origin: math3d.Vec3{X: 0.2, Y: 3, Z: 0.1}, Dir: math3d.Vec3{Y: -1}}, 1e-3, 2.9, false)
+		return build(closedBoxMesh(1, 0.1, 1), m).shadowTransmittance(Ray{Origin: math3d.Vec3{X: 0.2, Y: 3, Z: 0.1}, Dir: math3d.Vec3{Y: -1}}, 1e-3, 2.9, false, -1)
 	}
 	for _, tc := range []struct {
 		s    MaterialSpecular

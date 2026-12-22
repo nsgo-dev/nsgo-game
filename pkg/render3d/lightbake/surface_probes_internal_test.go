@@ -645,7 +645,7 @@ func TestShadowTransmittanceTakesOcclusionTint(t *testing.T) {
 	through := func(m Material, x float32) math3d.Vec3 {
 		rt := probeTracer(t, StaticMesh{Object: "pane", Mesh: cameraQuad(2), World: math3d.Mat4Identity(), Material: m}, wall)
 		rt.hasTransmissive = true
-		return rt.shadowTransmittance(Ray{Origin: math3d.Vec3{X: x, Y: 0.1, Z: 1}, Dir: math3d.Vec3{Z: -1}}, shadowTMin, 2, false)
+		return rt.shadowTransmittance(Ray{Origin: math3d.Vec3{X: x, Y: 0.1, Z: 1}, Dir: math3d.Vec3{Z: -1}}, shadowTMin, 2, false, -1)
 	}
 	if a, b := through(glass, 0.2), through(tinted, 0.2); a != b || !(a.X > 0.9) {
 		t.Errorf("transmittance away from the wall = %v, want the clear pane's %v", b, a)

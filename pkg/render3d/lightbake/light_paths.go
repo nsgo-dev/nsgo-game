@@ -279,8 +279,8 @@ func (s *surface) evalMatte(n, v, l math3d.Vec3) math3d.Vec3 {
 	return math3d.Vec3{X: max(out.X, 0), Y: max(out.Y, 0), Z: max(out.Z, 0)}
 }
 
-// exhaustedEmitters returns the radiance of the area lights, the point and spot lights with a Radius and the emissive surface that r reaches, r being a reflection sampled with density bsdfPdf whose type has no bounces left. directLight gave up part of their light to such directions, so the path collects it before it ends; it takes nothing else, as at depth Bounces.
-func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) (area, emitted math3d.Vec3) {
+// exhaustedEmitters returns the radiance of the area lights, the point and spot lights with a Radius and the emissive surface that r reaches, r being a reflection sampled with density bsdfPdf whose type has no bounces left, lighting the surface link last scattered from. directLight gave up part of their light to such directions, so the path collects it before it ends; it takes nothing else, as at depth Bounces.
+func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath) (area, emitted math3d.Vec3) {
 	if !rt.paths.sampledEmitters {
 		return area, emitted
 	}
@@ -289,21 +289,26 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 		bsdfPdf = float32(math.Inf(1))
 	}
 	if !rt.transmissiveShadows || !rt.hasTransmissive {
-		return rt.emittersAlong(r, bsdfPdf, query)
+		area, emitted = rt.emittersAlong(r, bsdfPdf, query, link)
+		return area.Add(rt.lightsPast(r, bsdfPdf, link)), emitted
 	}
 	// Shadow rays go straight through glass, so this one does too, with their transmittance.
-	seen := func(t float32) math3d.Vec3 {
-		vis, _ := rt.shadowVisibility(query, r, shadowTMin, max(t-2*rayNormalBias, shadowTMin), false)
+	// Each light's shadow mask picks the meshes that block it, as for directLight's shadow rays.
+	seen := func(i int, t float32) math3d.Vec3 {
+		vis, _ := rt.shadowVisibility(query, r, shadowTMin, max(t-2*rayNormalBias, shadowTMin), false, i)
 		return vis
 	}
 	inf := float32(math.Inf(1))
 	for i := range rt.lights {
 		l := &rt.lights[i]
+		if !rt.links.illuminates(i, link.layer) {
+			continue
+		}
 		if l.isSphere() {
 			// areaLightsAlong leaves sphere and narrowed area lights to shapedLightsAlong, which emittersAlong adds on the other branch.
 			if t, ok := l.sphereDistance(r.Origin, r.Dir, false); ok {
 				if c := rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf); c != (math3d.Vec3{}) {
-					vis := seen(t)
+					vis := seen(i, t)
 					area = area.Add(mulVec3(c, vis))
 					rt.rec.reachesThrough(i, c, vis)
 				}
@@ -318,11 +323,11 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 			c = l.spreadLightAlong(r, shadowTMin, inf, bsdfPdf)
 		} else {
 			one := rayTracer{lights: rt.lights[i : i+1]}
-			c = one.areaLightsAlong(r, inf, bsdfPdf)
+			c = one.areaLightsAlong(r, inf, bsdfPdf, nil)
 		}
 		if c != (math3d.Vec3{}) {
 			dir, _ := areaLightAxes(l.Direction, l.Right)
-			vis := seen(l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir))
+			vis := seen(i, l.Position.Sub(r.Origin).Dot(dir)/dir.Dot(r.Dir))
 			area = area.Add(mulVec3(c, vis))
 			rt.rec.reachesThrough(i, c, vis)
 		}
@@ -338,7 +343,7 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 		if tri.hidden&query.seen() == 0 && !mat.Unlit && mat.Emissive != (math3d.Vec3{}) && (tri.faceNormal.Dot(r.Dir) <= 0 || mat.DoubleSided) {
 			tc := rt.hitTexCoord(&hit, tri)
 			e := rt.emission(hit.MatIdx, &tc).Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T)))
-			vis := seen(hit.T)
+			vis := seen(-1, hit.T)
 			emitted = emitted.Add(mulVec3(e, vis))
 			rt.rec.reachesEmitter(hit.MatIdx, e, vis)
 		}
@@ -347,7 +352,7 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 		}
 		tMin = math.Nextafter32(hit.T+max(shadowTMin, hit.T*1e-5), inf)
 	}
-	emitted = emitted.Add(rt.strayEmitters(r, inf, bsdfPdf, query.seen(), seen))
+	emitted = emitted.Add(rt.strayEmitters(r, inf, bsdfPdf, query.seen(), func(t float32) math3d.Vec3 { return seen(-1, t) }))
 	return area, emitted
 }
 

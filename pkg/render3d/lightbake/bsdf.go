@@ -27,6 +27,8 @@ type surface struct {
 	lambertExit bool
 	// matte marks a surface dropGlossy left without specular and clearcoat reflections.
 	matte bool
+	// layer is the surface's render layer for light linking, 0 when no light is linked.
+	layer uint32
 	// Lobe sampling probabilities; they sum to 1, or are all 0 for a surface that reflects and transmits nothing.
 	pDiffuse, pSpec, pCoat, pTrans, pSub float32
 }

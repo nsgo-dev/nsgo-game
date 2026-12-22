@@ -1,0 +1,229 @@
+package lightbake
+
+import (
+	"math"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+)
+
+// lightLinks resolves the lights' LightMask and ShadowMask against the meshes' render layers for RenderCamera. It is nil when no mask leaves out any mesh, and every method then answers as for a scene without masks.
+//
+// A light reaches a surface when its light mask holds the surface's layer, whether light sampling, a caustic photon or a sampled ray connects the two; for a ray, the surface is the one it last scattered from. Between a light and such a surface only meshes in the light's shadow mask block it.
+type lightLinks struct {
+	// layers is each mesh's effective render layer, by material index.
+	layers []uint32
+	lights []lightLink
+	// shadows reports whether any light has blockers.
+	shadows bool
+}
+
+type lightLink struct {
+	// lit is the effective light mask.
+	lit uint32
+	// blockers is the shadow mask when it leaves out some mesh, and 0 when every shadow caster blocks the light.
+	blockers uint32
+}
+
+func newLightLinks(scene *Scene) *lightLinks {
+	k := &lightLinks{layers: make([]uint32, len(scene.Meshes)), lights: make([]lightLink, len(scene.Lights))}
+	for i := range scene.Meshes {
+		k.layers[i] = render3d.EffectiveLayer(scene.Meshes[i].Layer)
+	}
+	linked := false
+	for i := range scene.Lights {
+		l := &scene.Lights[i]
+		k.lights[i].lit = render3d.EffectiveLightMask(l.LightMask)
+		for _, layer := range k.layers {
+			linked = linked || !render3d.LightMatchesLayer(l.LightMask, layer)
+			if !render3d.LightMatchesLayer(l.ShadowMask, layer) {
+				k.lights[i].blockers = l.ShadowMask
+				k.shadows = true
+			}
+		}
+	}
+	if !linked && !k.shadows {
+		return nil
+	}
+	return k
+}
+
+// layer returns the effective render layer of the mesh with material index mat, or 0 without links.
+func (k *lightLinks) layer(mat int) uint32 {
+	if k == nil {
+		return 0
+	}
+	return k.layers[mat]
+}
+
+// illuminates reports whether light i lights surfaces on layer.
+func (k *lightLinks) illuminates(i int, layer uint32) bool {
+	return k == nil || k.lights[i].lit&layer != 0
+}
+
+// blockers returns the layers whose meshes block light i, or 0 when every shadow caster does, as for an emissive surface, which passes i = -1.
+func (k *lightLinks) blockers(i int) uint32 {
+	if k == nil || i < 0 {
+		return 0
+	}
+	return k.lights[i].blockers
+}
+
+func (k *lightLinks) masksShadows() bool { return k != nil && k.shadows }
+
+// carries reports whether light i's shadow rays from a surface on layer receiver pass, as if it were not there, all the glass whose layers are united in glass, so that light refracted through that glass onto the surface would count the light twice.
+func (k *lightLinks) carries(i int, glass, receiver uint32) bool {
+	b := k.blockers(i)
+	return b != 0 && glass&b == 0 && k.illuminates(i, receiver)
+}
+
+// nearestBlocker returns the closest triangle within [tMin, tMax] that blocks light i.
+func (rt *rayTracer) nearestBlocker(i int, r Ray, tMin, tMax float32) (Hit, bool) {
+	if b := rt.links.blockers(i); b != 0 {
+		return rt.bvh.intersectLayers(r, tMin, tMax, rt.links.layers, b, -1, false)
+	}
+	return rt.bvh.intersectShadow(r, tMin, tMax)
+}
+
+// lightOccluded reports whether any triangle within [tMin, tMax] blocks light i.
+func (rt *rayTracer) lightOccluded(i int, r Ray, tMin, tMax float32) bool {
+	if b := rt.links.blockers(i); b != 0 {
+		_, ok := rt.bvh.intersectLayers(r, tMin, tMax, rt.links.layers, b, -1, true)
+		return ok
+	}
+	return rt.bvh.Occluded(r, tMin, tMax)
+}
+
+// causticFirstHit returns what a photon light i sends toward the mesh with material index target hits first: that mesh, or a mesh that blocks the light.
+func (rt *rayTracer) causticFirstHit(i, target int, r Ray, tMin, tMax float32) (Hit, bool) {
+	if b := rt.links.blockers(i); b != 0 {
+		return rt.bvh.intersectLayers(r, tMin, tMax, rt.links.layers, b, target, false)
+	}
+	return rt.bvh.intersectShadow(r, tMin, tMax)
+}
+
+// intersectLayers is intersectShadow restricted to the meshes whose entry in layers, indexed by material, shares a bit with mask, and to the mesh with material index also (-1 for none). With first set it returns the first triangle it finds instead of the closest.
+func (b *BVH) intersectLayers(ray Ray, tMin, tMax float32, layers []uint32, mask uint32, also int, first bool) (Hit, bool) {
+	if b == nil || len(b.nodes) == 0 {
+		return Hit{}, false
+	}
+	invDir := invRayDir(ray.Dir)
+	// The builder stops at bvhMaxDepth, and each level leaves at most one node waiting.
+	var stack [64]int
+	sp := 1
+	bestT, bestTri := tMax, -1
+	var bestU, bestV float32
+	for sp > 0 {
+		sp--
+		n := &b.nodes[stack[sp]]
+		if _, ok := intersectAABB(n.bounds, ray.Origin, invDir, tMin, bestT); !ok {
+			continue
+		}
+		if n.triCount == 0 {
+			left := int(n.leftFirst)
+			stack[sp], stack[sp+1] = left+1, left
+			sp += 2
+			continue
+		}
+		for i := n.leftFirst; i < n.leftFirst+n.triCount; i++ {
+			t := &b.leafTris[i]
+			if t.effect || t.noShadow || (t.matIdx != also && layers[t.matIdx]&mask == 0) {
+				continue
+			}
+			d, u, v, ok := intersectTriangle(t, ray, tMin, bestT)
+			if !ok || t.alphaTested && b.alpha != nil && b.alpha.passes(t, ray, u, v) {
+				continue
+			}
+			bestT, bestTri, bestU, bestV = d, int(i), u, v
+			if first {
+				sp = 0
+				break
+			}
+		}
+	}
+	if bestTri < 0 {
+		return Hit{}, false
+	}
+	return b.leafTris[bestTri].surfaceHit(ray, bestT, bestU, bestV), true
+}
+
+// linkPath follows a camera path for light linking: which surface the emitters its current ray reaches would light, and which of them that ray must leave to another estimator.
+type linkPath struct {
+	links *lightLinks
+	// layer is the layer of the surface the path last scattered from, out that surface's face normal on the side the path came from, and inside whether it came from inside a transmissive solid.
+	layer  uint32
+	out    math3d.Vec3
+	inside bool
+	// refracted marks a current ray that refracted. source is the layer of the surface that sampled the last ray that did not, and past whether lightsPast sought that ray's lights. glass unites the layers of what the path has refracted through since.
+	refracted, past bool
+	source, glass   uint32
+	// straight marks a path whose shadow rays carried the sphere lights through the same glass (see cameraRadiance's shadowed).
+	straight bool
+}
+
+// scatter records the surface at hit, which the path is about to leave.
+func (p *linkPath) scatter(hit *Hit, inside bool) {
+	p.layer, p.out, p.inside = p.links.layer(hit.MatIdx), hit.FaceNormal, inside
+}
+
+// leave records the direction dir the path left that surface in, sampled at density pdf, or 0 when light sampling could not have produced it.
+func (p *linkPath) leave(dir math3d.Vec3, pdf float32, straight bool) {
+	p.straight = straight
+	p.refracted = pdf == 0 && dir.Dot(p.out) < 0
+	if p.refracted {
+		p.glass |= p.layer
+		return
+	}
+	// Inside a solid no light sampling is done, and a light sought past the solid's own far side would be found again when the path leaves it.
+	p.past = pdf > 0 || !p.inside
+	p.source, p.glass = p.layer, 0
+}
+
+// skips reports whether the current ray must not add light i, l, where the ray itself reaches it. A nil p skips nothing.
+func (p *linkPath) skips(i int, l *StaticLight) bool {
+	return p != nil && p.links != nil && p.excludes(i, l)
+}
+
+func (p *linkPath) excludes(i int, l *StaticLight) bool {
+	if !p.links.illuminates(i, p.layer) {
+		return true
+	}
+	if !p.refracted {
+		return p.past && p.links.blockers(i) != 0
+	}
+	return p.past && p.links.carries(i, p.glass, p.source) || p.straight && l.isSphere() && p.links.illuminates(i, p.source)
+}
+
+// lightsPast returns the radiance of the lights with blockers that ray r reaches, seen past the meshes that do not block them, as light sampling sees them: weighing r against it by the power heuristic with bsdfPdf, the density r was sampled with, stays unbiased only if both agree on what is visible. A refracted ray, which light sampling has no counterpart for, sees the scene as it is instead (see skips), or each sheet of glass it crosses would show it the same light again.
+func (rt *rayTracer) lightsPast(r Ray, bsdfPdf float32, p *linkPath) math3d.Vec3 {
+	var out math3d.Vec3
+	if !rt.links.masksShadows() || p.refracted || !p.past {
+		return out
+	}
+	inf := float32(math.Inf(1))
+	for i := range rt.lights {
+		l := &rt.lights[i]
+		if rt.links.blockers(i) == 0 || !l.hasExtent() || !rt.links.illuminates(i, p.layer) {
+			continue
+		}
+		var c math3d.Vec3
+		var t float32
+		if l.isSphere() {
+			c = rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf)
+			t, _ = l.sphereDistance(r.Origin, r.Dir, false)
+		} else {
+			area := *l
+			if !l.narrowed() {
+				// The widest cone that is one: spreadLightAlong takes the tangent of half of it.
+				area.Spread = math.Nextafter32(math.Pi, 0)
+			}
+			c = area.spreadLightAlong(r, shadowTMin, inf, bsdfPdf)
+			dir, _ := areaLightAxes(l.Direction, l.Right)
+			t = l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir)
+		}
+		if c != (math3d.Vec3{}) && !rt.lightOccluded(i, r, shadowTMin, max(t-rayNormalBias, shadowTMin)) {
+			out = out.Add(c)
+		}
+	}
+	return out
+}
