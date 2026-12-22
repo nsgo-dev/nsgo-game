@@ -22,6 +22,12 @@ import (
 // variantsGLB returns crateGLB with KHR_materials_variants: variants "Midnight" and "Street" (with extras); the crate maps Midnight to material "Midnight", which samples a texture no default material uses, and Street to "StreetPaint"; the lid maps both variants to "StreetPaint".
 func variantsGLB(t testing.TB) []byte {
 	t.Helper()
+	return variantsGLBWith(t, nil)
+}
+
+// variantsGLBWith returns variantsGLB with edit applied to its glTF JSON, materials 0 and 1 being the defaults Wood and Brass, 2 and 3 the variant materials Midnight and StreetPaint, and image 1 Midnight's texture.
+func variantsGLBWith(t testing.TB, edit func(doc map[string]any)) []byte {
+	t.Helper()
 	src := crateGLB(t)
 	jsonLen := binary.LittleEndian.Uint32(src[12:])
 	jsonChunk := src[20 : 20+jsonLen]
@@ -63,6 +69,9 @@ func variantsGLB(t testing.TB) []byte {
 	}
 	mapPrimitive(0, map[string]any{"material": 2, "variants": []int{0}}, map[string]any{"material": 3, "variants": []int{1}})
 	mapPrimitive(1, map[string]any{"material": 3, "variants": []int{0, 1}})
+	if edit != nil {
+		edit(doc)
+	}
 
 	js, err := json.Marshal(doc)
 	if err != nil {
@@ -87,7 +96,7 @@ func buildVariantsScene(t *testing.T, data []byte, extra string) *scenemodel.Bui
 		"materials/paint.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#336699'\n")},
 		"materials/toon.material.yaml":  {Data: []byte("type: material\nversion: 1\nshading: toon\n")},
 	}
-	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	built, err := scenemodel.BuildWith(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{MaterialVariants: true})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -268,5 +277,84 @@ func TestExportGLBCodeAuthoredVariants(t *testing.T) {
 		if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{}); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Fatalf("ExportGLB with variants %+v error = %v, want one saying %q", tt.variants, err, tt.want)
 		}
+	}
+}
+
+// TestBuildKeepsMaterialVariantsOnlyWhenAsked checks that Build without BuildOptions.MaterialVariants keeps no variants and does not load variant-only materials, so a variant-only texture that cannot be decoded does not fail it, while BuildWith with the option does load it (#4077).
+func TestBuildKeepsMaterialVariantsOnlyWhenAsked(t *testing.T) {
+	// Midnight's image points at vertex data, which does not decode as a PNG.
+	data := variantsGLBWith(t, func(doc map[string]any) {
+		doc["images"].([]any)[1].(map[string]any)["bufferView"] = 0
+	})
+	doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: crate\n        model: models/model.glb\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := scenemodel.NewAssets(fstest.MapFS{"models/model.glb": {Data: data}})
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if built.Variants != nil || built.Materials != 2 {
+		t.Fatalf("Build kept Variants %+v and %d materials, want none and 2", built.Variants, built.Materials)
+	}
+	for _, d := range built.Drawables {
+		if d.Parts[0].Variants != nil {
+			t.Fatalf("%s variants = %+v, want nil", d.Node.Name, d.Parts[0].Variants)
+		}
+	}
+	if bytes.Contains(exportBytes(t, built, scenemodel.ExportOptions{}), []byte("KHR_materials_variants")) {
+		t.Fatal("export of a scene built without MaterialVariants mentions KHR_materials_variants")
+	}
+	if _, err := scenemodel.BuildWith(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"models/model.glb": {Data: data}}), scenemodel.BuildOptions{MaterialVariants: true}); err == nil || !strings.Contains(err.Error(), "Midnight") {
+		t.Fatalf("BuildWith MaterialVariants error = %v, want one about the Midnight variant", err)
+	}
+}
+
+// TestMaterialVariantsNeedTheMeshUVs checks that a variant whose base color texture reads another KHR_texture_transform than the default material's, whose transform Build bakes into the mesh UVs, is left out and reported as "material_variant" instead of being exported reading the default's UVs, and that one with the same transform is kept.
+func TestMaterialVariantsNeedTheMeshUVs(t *testing.T) {
+	transform := func(offset float32) map[string]any {
+		return map[string]any{"KHR_texture_transform": map[string]any{"offset": []float32{offset, 0}, "scale": []float32{0.5, 1}}}
+	}
+	setTransform := func(doc map[string]any, material int, offset float32) {
+		pbr := doc["materials"].([]any)[material].(map[string]any)["pbrMetallicRoughness"].(map[string]any)
+		pbr["baseColorTexture"].(map[string]any)["extensions"] = transform(offset)
+		doc["extensionsUsed"] = []string{"KHR_materials_variants", "KHR_texture_transform"}
+	}
+	for _, tt := range []struct {
+		name            string
+		midnightOffset  float32
+		wantCrate       []string
+		wantMidnightOut bool
+	}{
+		{"other transform", 0, []string{"Wood", "Wood", "StreetPaint"}, true},
+		{"same transform", 0.5, []string{"Wood", "Midnight", "StreetPaint"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			built := buildVariantsScene(t, variantsGLBWith(t, func(doc map[string]any) {
+				setTransform(doc, 0, 0.5)
+				setTransform(doc, 2, tt.midnightOffset)
+			}), "")
+			var report scenemodel.ExportReport
+			loaded, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{Report: &report}), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := variantMaterialNames(t, loaded, "Crate", "Midnight", "Street"); !slices.Equal(got, tt.wantCrate) {
+				t.Fatalf("crate materials = %v, want %v", got, tt.wantCrate)
+			}
+			var skipped bool
+			for _, s := range report.Skipped {
+				if s.Kind == "material_variant" {
+					if s.Target != "crate" || !strings.Contains(s.Detail, `"Midnight"`) {
+						t.Fatalf("skip = %+v, want the crate's Midnight variant", s)
+					}
+					skipped = true
+				}
+			}
+			if skipped != tt.wantMidnightOut {
+				t.Fatalf("material_variant reported = %v, want %v (skipped %+v)", skipped, tt.wantMidnightOut, report.Skipped)
+			}
+		})
 	}
 }

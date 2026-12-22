@@ -446,7 +446,7 @@ type Part struct {
 	Material Material
 	// MaterialID identifies Material among the materials of one Built, from 0 up, shared by the parts that use the same glTF material or material file.
 	MaterialID uint32
-	// Variants are the materials the part draws with under the KHR_materials_variants variants of Built.Variants that its glTF primitive maps, ordered by PartVariant.Variant. Renderer draws Material; ExportGLB writes Variants as the primitive's mappings. It is nil for a part without mappings and when a material file replaces the model's materials.
+	// Variants are the materials the part draws with under the KHR_materials_variants variants of Built.Variants that its glTF primitive maps, ordered by PartVariant.Variant. Renderer draws Material; ExportGLB writes Variants as the primitive's mappings. It is nil unless BuildWith ran with BuildOptions.MaterialVariants, for a part without mappings, and when a material file replaces the model's materials. A variant whose material's base color texture reads another UV set or KHR_texture_transform than Material's is left out, because the part's mesh UVs follow Material's, and ExportGLB reports it as "material_variant".
 	Variants []PartVariant
 	// Lightmap optionally binds this part to a baked lightmap from the scene's .lightmaps.yaml sidecar or a glTF MOZ_lightmap/EXT_lightmap/extras.lightmap material extension.
 	Lightmap *PartLightmap
@@ -470,6 +470,8 @@ type Part struct {
 	gltfMatIndexPlus1 int
 	// cloth links a deforming cloth3d part back to its *Cloth so Renderer.Prepare detects revision changes.
 	cloth *Cloth
+	// droppedVariants describes the variants left out of Variants because their material reads other UVs than the mesh carries, for ExportGLB to report as "material_variant".
+	droppedVariants []string
 }
 
 // PartVariant is the material a [Part] draws with under one KHR_materials_variants variant. It reads the part's UVs, which follow the base color texture of the part's own Material.
@@ -901,7 +903,7 @@ type Built struct {
 	Environment Environment
 	// Meshes and Materials count the distinct MeshID and MaterialID values the parts and their PartVariant entries use.
 	Meshes, Materials int
-	// Variants lists the KHR_materials_variants variants of the scene's glTF models that Part.Variants index, each model's in its own order. Models share an entry by name, the n-th variant of a name in a model being the n-th entry of that name, so team colors or skins named alike across models switch together. It is nil when no part has variant mappings.
+	// Variants lists the KHR_materials_variants variants of the scene's glTF models that Part.Variants index, each model's in its own order. Models share an entry by name, the n-th variant of a name in a model being the n-th entry of that name, so team colors or skins named alike across models switch together. It is nil when no part has variant mappings, and always without BuildOptions.MaterialVariants.
 	Variants []gltf.MaterialVariant
 
 	// objectOrder records object IDs in depth-first document order for deterministic physics construction.
@@ -919,7 +921,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. A node gltf.Node.IsDrawable reports false for, such as a collision-only *-colonly or *-convcolonly node, is made but draws nothing. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A scene object with ObjectDoc.Skin (a built-in primitive, a glTF model/modelMesh/modelNode without a glTF skin, or a CSG root) is baked in world space at its rest pose, weighted automatically to its named scene joint objects (subdividing capsules and cylinders along Y), keeping all primitive materials and COLOR_0 vertex colors, and recorded in Built.Skins; moving the skinned object afterwards does not move its vertices, only its joints do. Primitives with morph targets start at their glTF default weights (or the node's weights) overridden by ObjectDoc.MorphWeights, upload as per-instance render3d.GPUMorphMesh instances (static primitives without targets keep sharing cached static geometry), and can be updated at run time with Drawable.SetMorphWeights; points and lines are not used. A model's KHR_lights_punctual lights are used only when the object sets ModelLights: each lit glTF node Build makes adds a Light to Built.Lights on that node, with its intensity multiplied by ModelLightIntensity, its cone angles in degrees and shadows off; with ModelNode only that node's subtree adds lights, and with ModelMesh none does. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors in linear RGBA, one per vertex of the part's Mesh, and Renderer multiplies the base color (including alpha for cutout and blend modes, on both rigid and skinned primitives, and when an object's material file replaces the glTF materials) by them. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs. A primitive's KHR_materials_variants mappings are kept on Part.Variants, whose materials count in Built.Materials but are not drawn, and their variants are listed in Built.Variants.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. A node gltf.Node.IsDrawable reports false for, such as a collision-only *-colonly or *-convcolonly node, is made but draws nothing. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A scene object with ObjectDoc.Skin (a built-in primitive, a glTF model/modelMesh/modelNode without a glTF skin, or a CSG root) is baked in world space at its rest pose, weighted automatically to its named scene joint objects (subdividing capsules and cylinders along Y), keeping all primitive materials and COLOR_0 vertex colors, and recorded in Built.Skins; moving the skinned object afterwards does not move its vertices, only its joints do. Primitives with morph targets start at their glTF default weights (or the node's weights) overridden by ObjectDoc.MorphWeights, upload as per-instance render3d.GPUMorphMesh instances (static primitives without targets keep sharing cached static geometry), and can be updated at run time with Drawable.SetMorphWeights; points and lines are not used. A model's KHR_lights_punctual lights are used only when the object sets ModelLights: each lit glTF node Build makes adds a Light to Built.Lights on that node, with its intensity multiplied by ModelLightIntensity, its cone angles in degrees and shadows off; with ModelNode only that node's subtree adds lights, and with ModelMesh none does. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors in linear RGBA, one per vertex of the part's Mesh, and Renderer multiplies the base color (including alpha for cutout and blend modes, on both rigid and skinned primitives, and when an object's material file replaces the glTF materials) by them. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs. With BuildOptions.MaterialVariants, a primitive's KHR_materials_variants mappings are kept on Part.Variants, whose materials count in Built.Materials but are not drawn, and their variants are listed in Built.Variants.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -944,6 +946,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	}
 	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, models: models}, models)
 	b.physicsLayers = opts.PhysicsLayers
+	b.materialVariants = opts.MaterialVariants
 	b.initCSGIndex(doc)
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
@@ -1309,6 +1312,8 @@ type builder struct {
 	fileTexts        map[fileTexKey]*Texture
 	gltfLightmaps    map[gltfLightmapKey]*LightmapTexture
 	simplifiedMeshes map[meshKey]render3d.Mesh
+	// materialVariants is BuildOptions.MaterialVariants: keep KHR_materials_variants mappings on Part.Variants.
+	materialVariants bool
 	// variantIdx maps each glTF document whose variants a part maps to the Built.Variants index of each of its KHR_materials_variants variants; variantIndices makes it on first use.
 	variantIdx map[*gltf.Document][]int
 	// shapes caches the geometry of each primitive shape at each subdivision level.
@@ -2511,10 +2516,6 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
-		variants, err := g.partVariants(prim)
-		if err != nil {
-			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
-		}
 		plm, lmRef, err := g.gltfPartLightmap(prim.Material)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
@@ -2546,6 +2547,10 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				uvRef, uvFrom = ref, prim.Material
 			}
 		}
+		variants, droppedVariants, err := g.partVariants(prim, uvRef)
+		if err != nil {
+			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+		}
 		if len(prim.Targets) > 0 {
 			primWeights := make([]float32, len(prim.Targets))
 			copy(primWeights, resolvedWeights)
@@ -2567,6 +2572,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				Material:          mat,
 				MaterialID:        matID,
 				Variants:          variants,
+				droppedVariants:   droppedVariants,
 				Lightmap:          plm,
 				materialKey:       matKey,
 				materialName:      matName,
@@ -2598,7 +2604,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if mesh, key.tangents, err = withNormalMapTangents(mesh, &mat, written); err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 		}
-		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1}
+		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, droppedVariants: droppedVariants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1}
 		if skin != nil {
 			if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
@@ -2612,30 +2618,55 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 	return parts, nil
 }
 
-// partVariants returns the materials prim draws with under the KHR_materials_variants variants it maps, ordered by their Built.Variants index, with the object's overlaid shading as its default material has. It returns nil when prim maps none and when a material file replaces the model's materials, since the variants would draw that file too.
-func (g *gltfObject) partVariants(prim *gltf.Primitive) ([]PartVariant, error) {
-	if len(prim.VariantMappings) == 0 || g.override != "" && !g.overlay {
-		return nil, nil
+// partVariants returns the materials prim draws with under the KHR_materials_variants variants it maps, ordered by their Built.Variants index, with the object's overlaid shading as its default material has. It returns nil when BuildOptions.MaterialVariants is off, when prim maps none and when a material file replaces the model's materials, since the variants would draw that file too.
+//
+// The part's mesh UVs are the UV set uvRef reads, through its KHR_texture_transform (TEXCOORD_0 untransformed when uvRef is nil), so a variant material whose base color texture reads another UV set or transform is left out: exported, it would sample the default material's UVs. dropped describes each one left out, for ExportGLB to report.
+func (g *gltfObject) partVariants(prim *gltf.Primitive, uvRef *gltf.TextureRef) (out []PartVariant, dropped []string, err error) {
+	if !g.materialVariants || len(prim.VariantMappings) == 0 || g.override != "" && !g.overlay {
+		return nil, nil, nil
 	}
 	idx := g.variantIndices(g.doc)
-	out := make([]PartVariant, 0, len(prim.VariantMappings))
 	for _, vi := range slices.Sorted(maps.Keys(prim.VariantMappings)) {
 		mi := prim.VariantMappings[vi]
+		var matName string
+		if mi >= 0 && mi < len(g.doc.Materials) {
+			matName = g.doc.Materials[mi].Name
+			if ref := g.doc.Materials[mi].BaseColorTexture; mi != prim.Material && ref != nil && !sameUVSource(ref, uvRef) {
+				dropped = append(dropped, fmt.Sprintf("variant %q material %q", g.doc.Variants[vi].Name, matName))
+				continue
+			}
+		}
 		mat, matID, key, err := g.gltfMaterial(mi)
 		if err == nil && g.override != "" {
 			mat, matID, key, err = g.overlayMaterial(mat, key)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("variant %d (%q): %w", vi, g.doc.Variants[vi].Name, err)
+			return nil, nil, fmt.Errorf("variant %d (%q): %w", vi, g.doc.Variants[vi].Name, err)
 		}
-		v := PartVariant{Variant: idx[vi], Material: mat, MaterialID: matID, materialKey: key}
-		if mi >= 0 && mi < len(g.doc.Materials) {
-			v.materialName = g.doc.Materials[mi].Name
-		}
-		out = append(out, v)
+		out = append(out, PartVariant{Variant: idx[vi], Material: mat, MaterialID: matID, materialKey: key, materialName: matName})
 	}
 	slices.SortFunc(out, func(a, b PartVariant) int { return cmp.Compare(a.Variant, b.Variant) })
-	return out, nil
+	return out, dropped, nil
+}
+
+// sameUVSource reports whether a texture read through ref samples the UVs a mesh built for uvRef carries: the same UV set through the same KHR_texture_transform, a nil uvRef standing for TEXCOORD_0 untransformed.
+func sameUVSource(ref, uvRef *gltf.TextureRef) bool {
+	tc, tf := 0, (*gltf.TextureTransform)(nil)
+	if uvRef != nil {
+		tc, tf = uvRef.EffectiveTexCoord(), uvRef.Transform
+	}
+	if ref.EffectiveTexCoord() != tc {
+		return false
+	}
+	a, b := ref.Transform, tf
+	identity := gltf.DefaultTextureTransform()
+	if a == nil {
+		a = &identity
+	}
+	if b == nil {
+		b = &identity
+	}
+	return a.Offset == b.Offset && a.Rotation == b.Rotation && a.Scale == b.Scale
 }
 
 // variantIndices returns the Built.Variants index of each KHR_materials_variants variant of doc, appending the variants Built.Variants lacks on first use: the n-th variant of a name in doc is the n-th entry of that name, so a single model keeps its own list and models share the variants they name alike.
