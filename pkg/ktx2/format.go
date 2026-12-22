@@ -88,6 +88,7 @@ const (
 	DFDChannelUASTCRGBA        uint8  = 3
 	DFDChannelUASTCRRR         uint8  = 4
 	DFDChannelUASTCRRRG        uint8  = 5
+	DFDQualifierLinear         uint8  = 0x10
 	SupercompressionNone       uint32 = 0
 	SupercompressionBasisLZ    uint32 = 1
 	SupercompressionZstandard  uint32 = 2
