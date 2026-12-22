@@ -925,11 +925,20 @@ func (r ViewportRect) ResolveScissor(targetWidth, targetHeight int) (PixelViewpo
 	}
 	tw := float64(targetWidth)
 	th := float64(targetHeight)
+	clampF64 := func(v, hi float64) float64 {
+		if v < 0 {
+			return 0
+		}
+		if v > hi {
+			return hi
+		}
+		return v
+	}
 
-	x0 := clampInt32(int(math.Round(float64(r.X)*tw)), 0, targetWidth)
-	x1 := clampInt32(int(math.Round(float64(r.X+r.Width)*tw)), 0, targetWidth)
-	y0 := clampInt32(int(math.Round(float64(r.Y)*th)), 0, targetHeight)
-	y1 := clampInt32(int(math.Round(float64(r.Y+r.Height)*th)), 0, targetHeight)
+	x0 := int32(math.Round(clampF64(float64(r.X)*tw, tw)))
+	x1 := int32(math.Round(clampF64((float64(r.X)+float64(r.Width))*tw, tw)))
+	y0 := int32(math.Round(clampF64(float64(r.Y)*th, th)))
+	y1 := int32(math.Round(clampF64((float64(r.Y)+float64(r.Height))*th, th)))
 	w := x1 - x0
 	h := y1 - y0
 	if w <= 0 || h <= 0 {
@@ -1239,7 +1248,7 @@ type resolvedCameraView struct {
 
 // ViewportRenderer orchestrates multi-camera frames combining offscreen render-to-texture passes ([RenderTexture]) and multiple viewports on the same target (such as side-by-side split screen or picture-in-picture overlays).
 //
-// Each active view receives its own retained camera uniform buffer bound at [CameraGroup] so multiple cameras rendered within one [gpu.Encoder] or [gpu.Frame] never overwrite each other's uniform data before GPU execution. Adjacent views targeting the same surface share a single [gpu.RenderPass] unless a view requests [CameraView.ResetDepth].
+// Each active view receives its own retained camera uniform buffer bound at [CameraGroup] so multiple cameras rendered within one [gpu.Encoder] or [gpu.Frame] never overwrite each other's uniform data before GPU execution. Adjacent views targeting the same surface share a single [gpu.RenderPass] unless a view requests [CameraView.ResetDepth] or [CameraView.ResetStencil].
 //
 // The uniform slots are reused by every call, so call [ViewportRenderer.RenderFrame] or [ViewportRenderer.RenderEncoder] at most once per submitted frame or command buffer: a second call on the same renderer before submission overwrites the first call's camera uniforms before the GPU runs its passes. Use a separate ViewportRenderer for each call that shares one submission.
 type ViewportRenderer struct {
@@ -1517,7 +1526,7 @@ func (r *ViewportRenderer) renderWith(
 		dev.WriteBuffer(slot.buf, 0, r.resolved[i].uniform.Encode(r.scratch[:]))
 	}
 
-	// Phase 3: Record render passes, sharing a pass across consecutive views on the same target unless ResetDepth is set.
+	// Phase 3: Record render passes, sharing a pass across consecutive views on the same target unless ResetDepth or ResetStencil is set.
 	var capture *FrameCapture
 	if r.capture != nil && r.capture.Armed() {
 		capture = r.capture

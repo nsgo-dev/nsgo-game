@@ -645,8 +645,8 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		q.transparent[i] = transparentRaw[e.idx]
 	}
 
-	// Group consecutive identical (PipelineID, MaterialID, MeshID, Blend) opaque
-	// draws into InstanceBatches (#246).
+	// Group consecutive identical (RenderOrder, PipelineID, MaterialID, MeshID, Blend)
+	// opaque draws into InstanceBatches (#246).
 	for i := 0; i < len(q.opaque); {
 		first := q.opaque[i]
 		end := i + 1

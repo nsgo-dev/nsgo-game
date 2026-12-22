@@ -820,6 +820,11 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 	}
 	pass.PushDebugGroup("render3d.transmissive")
 	defer pass.PopDebugGroup()
+	if r.activeOverrideMaterial() != nil {
+		r.drawOverrideList(pass, r.transmissive, false, false)
+		r.drawOverrideList(pass, r.transmissive, true, false)
+		return nil
+	}
 	if r.shading != ShadingLit {
 		r.drawList(pass, r.transmissive, false)
 		r.drawList(pass, r.transmissive, true)

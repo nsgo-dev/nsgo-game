@@ -1704,7 +1704,21 @@ func TestViewportRendererDecoupledScissorAndClamping(t *testing.T) {
 		viewportAssertPixel(t, sr.Image(), 32, 32, color.RGBA{0, 0, 255, 255})
 	}
 
-	// 4. Invalid Scissor (negative size or NaN) fails validation cleanly with ErrInvalidViewport.
+	// 4. Overflow-safe clamping on huge finite coordinates (float32/int overflow guard).
+	huge := render3d.ViewportRect{X: 0.25, Y: 0, Width: 1e20, Height: 1}
+	if pv, ok := huge.ResolveScissor(64, 64); !ok || pv.X != 16 || pv.Y != 0 || pv.Width != 48 || pv.Height != 64 {
+		t.Fatalf("ResolveScissor(huge width) = (%+v, %v), want ({16,0,48,64}, true)", pv, ok)
+	}
+	hugeNeg := render3d.ViewportRect{X: -1e20, Y: 0, Width: 2e20, Height: 1}
+	if pv, ok := hugeNeg.ResolveScissor(64, 64); !ok || pv.X != 0 || pv.Y != 0 || pv.Width != 64 || pv.Height != 64 {
+		t.Fatalf("ResolveScissor(huge spanning) = (%+v, %v), want ({0,0,64,64}, true)", pv, ok)
+	}
+	hugeOut := render3d.ViewportRect{X: -1e20, Y: 0, Width: 1e10, Height: 1}
+	if pv, ok := hugeOut.ResolveScissor(64, 64); ok {
+		t.Fatalf("ResolveScissor(huge outside) = (%+v, true), want empty/false", pv)
+	}
+
+	// 5. Invalid Scissor (negative size or NaN) fails validation cleanly with ErrInvalidViewport.
 	for _, bad := range []render3d.ViewportRect{
 		{X: 0, Y: 0, Width: -0.5, Height: 0.5},
 		{X: float32(math.NaN()), Y: 0, Width: 0.5, Height: 0.5},

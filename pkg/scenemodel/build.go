@@ -4045,6 +4045,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				Blend:           drawBlendMode(p.Material),
 				Shadow:          d.Shadow,
 				Layer:           d.Node.Layer,
+				RenderOrder:     nodeEffectiveRenderOrder(d.Node),
 				ExtraCullMargin: d.ExtraCullMargin,
 				SkipOcclusion:   d.SkipOcclusion,
 				Visibility:      d.VisibilityRange,

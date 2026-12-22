@@ -1289,8 +1289,9 @@ type Renderer struct {
 	probeScratchList []*render3d.ReflectionProbe
 	viewportW       float32
 	viewportH       float32
-	overrideMat     *render3d.CustomMaterial
-	hasViewportRect bool
+	overrideMat          *render3d.CustomMaterial
+	lastPreparedOverride bool
+	hasViewportRect      bool
 	vpRectX         float32
 	vpRectY         float32
 	vpRectW         float32
@@ -4596,12 +4597,17 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			}
 		}
 	}
-	if r.overrideMat != nil {
+	if r.activeOverrideMaterial() != nil {
+		r.lastPreparedOverride = true
 		savedDisableSkin := r.opts.DisableGPUSkinning
 		r.opts.DisableGPUSkinning = true
 		r.poseSkinnedParts(c, writeGPU)
 		r.opts.DisableGPUSkinning = savedDisableSkin
 	} else {
+		if r.lastPreparedOverride {
+			r.invalidateCPUSkinStatesForGPU()
+			r.lastPreparedOverride = false
+		}
 		r.poseSkinnedParts(c, writeGPU)
 	}
 
@@ -5111,7 +5117,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			return render3d.RenderStats{}, err
 		}
 	}
-	if r.overrideMat != nil {
+	if r.activeOverrideMaterial() != nil {
 		savedDisableSkin := r.opts.DisableGPUSkinning
 		r.opts.DisableGPUSkinning = true
 		r.poseSkinnedLODs(writeGPU)
@@ -5157,7 +5163,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	}
 	r.sortByRenderQueueOffsetPreservingOrder(r.plan.Opaque, r.queue.OpaqueSort != nil)
 	r.sortByRenderQueueOffsetPreservingOrder(r.blended, r.queue.TransparentSort != nil)
-	if r.overrideMat != nil && writeGPU {
+	if r.activeOverrideMaterial() != nil && writeGPU {
 		if err := r.prepareOverrideMaterial(); err != nil {
 			return render3d.RenderStats{}, err
 		}
@@ -5745,7 +5751,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 
 // DrawSky draws the scene's gradient, procedural, HDR or physical skybox cubemap into pass using the scene's exposure and tone mapping operator, or under RendererOptions.LinearOutput as linear radiance, where it also draws a `sky: color` sky. Call it before Draw inside the render pass; it does nothing when HasSky is false or in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (r *Renderer) DrawSky(pass *gpu.RenderPass) {
-	if r == nil || pass == nil || r.skipSky || r.overrideMat != nil || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
+	if r == nil || pass == nil || r.skipSky || r.activeOverrideMaterial() != nil || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
 		return
 	}
 	if fc := r.activeCapture(); fc != nil {
@@ -6059,17 +6065,17 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	pass.PushDebugGroup("render3d.opaque")
 	defer pass.PopDebugGroup()
 	r.resetOpaqueBatchStats()
-	if r.overrideMat != nil {
-		r.drawOverrideList(pass, r.plan.Opaque, false)
-		r.drawOverrideList(pass, r.plan.Opaque, true)
+	if r.activeOverrideMaterial() != nil {
+		r.drawOverrideList(pass, r.plan.Opaque, false, true)
+		r.drawOverrideList(pass, r.plan.Opaque, true, true)
 		return
 	}
-	r.drawOpaqueOrdered(pass, false)
+	r.drawOpaqueBatched(pass, false)
 	r.drawOutlines(pass)
 	r.drawTerrainsOpaque(pass)
 	r.drawFursOpaque(pass)
 	r.drawDecals(pass)
-	r.drawOpaqueOrdered(pass, true)
+	r.drawOpaqueBatched(pass, true)
 }
 
 // DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID unless SetOverrideMaterial is active. DrawTransmissive draws the transmissive parts, before it.
@@ -6077,11 +6083,11 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
 	}
-	if r.overrideMat != nil {
+	if r.activeOverrideMaterial() != nil {
 		pass.PushDebugGroup("render3d.transparent")
 		defer pass.PopDebugGroup()
-		r.drawOverrideList(pass, r.blended, false)
-		r.drawOverrideList(pass, r.blended, true)
+		r.drawOverrideList(pass, r.blended, false, false)
+		r.drawOverrideList(pass, r.blended, true, false)
 		return
 	}
 	// The auxiliary passes write one exact value per pixel, which a blended surface would replace or mix without writing depth.
@@ -6104,18 +6110,14 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 		return
 	}
 	r.syncDirtyParticles()
-	if len(r.plan.Opaque) > 0 || (r.overrideMat == nil && (len(r.terrains) > 0 || r.hasVisibleFur())) {
+	overrideActive := r.activeOverrideMaterial() != nil
+	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur())) {
 		r.DrawOpaque(pass)
 	}
 	if len(r.transmissive) > 0 {
-		if r.overrideMat != nil {
-			r.drawOverrideList(pass, r.transmissive, false)
-			r.drawOverrideList(pass, r.transmissive, true)
-		} else {
-			_ = r.DrawTransmissive(pass, nil)
-		}
+		_ = r.DrawTransmissive(pass, nil)
 	}
-	if len(r.blended) > 0 || (r.overrideMat == nil && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards())) {
+	if len(r.blended) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards())) {
 		r.DrawTransparent(pass)
 	}
 	if r.recordingManifest {
@@ -6137,10 +6139,11 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 		return
 	}
 	r.syncDirtyParticles()
+	_ = r.syncOverrideMaterial()
 	pushDebugGroup(target, "render3d.scene")
 	defer popDebugGroup(target)
 
-	if r.bloomPost != nil && r.shading == ShadingLit && r.overrideMat == nil {
+	if r.bloomPost != nil && r.shading == ShadingLit && r.activeOverrideMaterial() == nil {
 		r.recordSceneWithBloom(target, desc)
 		if r.recordingManifest {
 			r.captureCompiledVariants()
@@ -6174,33 +6177,6 @@ func (r *Renderer) postTargetSizeFor(desc gpu.RenderPassDesc) (int, int) {
 }
 
 func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc gpu.RenderPassDesc) {
-	w, h := r.postTargetSizeFor(desc)
-	if err := r.bloomPost.Resize(w, h); err != nil {
-		return
-	}
-	var clear core.Color
-	if r.built.Environment.SkyKind == sceneformat.SkyColor {
-		clear = r.ClearColor(core.RGB(0x000000))
-	} else if len(desc.ColorAttachments) > 0 {
-		clear = desc.ColorAttachments[0].ClearColor
-	}
-	r.recordScenePass(target, r.bloomPost.RenderPassDesc(clear))
-	src, err := r.bloomPost.ApplyBloom(target, nil)
-	if err != nil {
-		return
-	}
-	if r.bloomPost.HasAutoExposure() && r.frameEyeIndex <= 1 {
-		dt := r.autoExpDT
-		r.autoExpDT = 0
-		if dt > 0 {
-			err = r.bloomPost.ApplyAutoExposure(target, src, dt)
-		} else {
-			err = r.bloomPost.ConvergeAutoExposure(target, src)
-		}
-		if err != nil {
-			return
-		}
-	}
 	var outColor gpu.ColorAttachment
 	if len(desc.ColorAttachments) > 0 {
 		ca := desc.ColorAttachments[0]
@@ -6227,6 +6203,54 @@ func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc g
 		outDesc.TimingLabel = "post.tonemap"
 		outDesc.TimestampQuery = r.gpuTimer.Pass("post.tonemap")
 	}
+
+	if r.hasViewportRect || r.hasScissorRect {
+		if _, ok := r.resolvePassViewportAndScissor(desc); !ok {
+			if outColor.LoadOp == gpu.LoadClear {
+				if pass := target.BeginRenderPass(outDesc); pass != nil {
+					pass.End()
+				}
+			}
+			return
+		}
+	}
+
+	w, h := r.postTargetSizeFor(desc)
+	if err := r.bloomPost.Resize(w, h); err != nil {
+		return
+	}
+	var clear core.Color
+	if r.built.Environment.SkyKind == sceneformat.SkyColor {
+		clear = r.ClearColor(core.RGB(0x000000))
+	} else if len(desc.ColorAttachments) > 0 {
+		clear = desc.ColorAttachments[0].ClearColor
+	}
+	// Render the full HDR target without sub-viewport/scissor so SetViewportRect
+	// and SetScissorRect apply only once on the final tonemap resolve pass.
+	savedVP, savedSC := r.hasViewportRect, r.hasScissorRect
+	r.hasViewportRect, r.hasScissorRect = false, false
+	func() {
+		defer func() {
+			r.hasViewportRect, r.hasScissorRect = savedVP, savedSC
+		}()
+		r.recordScenePass(target, r.bloomPost.RenderPassDesc(clear))
+	}()
+	src, err := r.bloomPost.ApplyBloom(target, nil)
+	if err != nil {
+		return
+	}
+	if r.bloomPost.HasAutoExposure() && r.frameEyeIndex <= 1 {
+		dt := r.autoExpDT
+		r.autoExpDT = 0
+		if dt > 0 {
+			err = r.bloomPost.ApplyAutoExposure(target, src, dt)
+		} else {
+			err = r.bloomPost.ConvergeAutoExposure(target, src)
+		}
+		if err != nil {
+			return
+		}
+	}
 	if pass := target.BeginRenderPass(outDesc); pass != nil {
 		if r.applyPassViewportAndScissor(pass, desc) {
 			_ = r.bloomPost.ResolveTexture(pass, src)
@@ -6236,7 +6260,8 @@ func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc g
 }
 
 func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.RenderPassDesc) {
-	if r.fogVols.activeCount() > 0 && r.overrideMat == nil {
+	overrideActive := r.activeOverrideMaterial() != nil
+	if r.fogVols.activeCount() > 0 && !overrideActive {
 		r.recordSceneWithFogVolumes(target, desc)
 		return
 	}
@@ -6246,11 +6271,11 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 		w, h := r.effectiveViewport()
 		r.frameCapture.BeginFrame(int(w), int(h))
 	}
-	if r.overrideMat == nil {
+	if !overrideActive {
 		r.RecordShadows(target)
 	}
 	snapshot := false
-	if r.overrideMat == nil && r.HasTransmission() && r.shading == ShadingLit {
+	if !overrideActive && r.HasTransmission() && r.shading == ShadingLit {
 		if snapshotSource(desc) != nil {
 			snapshot = true
 		} else {
@@ -6351,8 +6376,8 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || (r.overrideMat == nil && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()))
-	if r.HasSky() && r.overrideMat == nil {
+	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()))
+	if r.HasSky() && !overrideActive {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true)); pass != nil {
 			if capturing {
 				r.frameCapture.BeginPass("sky", "sky", passTargetMeta("sky", preserve), readTex, false)
@@ -6389,12 +6414,7 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 				r.frameCapture.BeginPass("transparent", "transparent", passTargetMeta("transparent", preserve), readTex, false)
 			}
 			if r.applyPassViewportAndScissor(pass, desc) {
-				if r.overrideMat != nil {
-					r.drawOverrideList(pass, r.transmissive, false)
-					r.drawOverrideList(pass, r.transmissive, true)
-				} else {
-					_ = r.DrawTransmissive(pass, nil)
-				}
+				_ = r.DrawTransmissive(pass, nil)
 				r.DrawTransparent(pass)
 			}
 			pass.End()
@@ -6419,6 +6439,9 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	if err := r.trySyncDirtyParticles(); err != nil {
 		return nil, err
 	}
+	if err := r.syncOverrideMaterial(); err != nil {
+		return nil, err
+	}
 	if width <= 0 || height <= 0 {
 		vpW, vpH := r.effectiveViewport()
 		width, height = int(vpW), int(vpH)
@@ -6431,8 +6454,10 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	r.frameCapture = fc
 	defer func() { r.frameCapture = prevCapture }()
 
+	overrideActive := r.activeOverrideMaterial() != nil
+
 	// Submit shadow passes first and capture their depth targets.
-	if r.shading == ShadingLit && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive) {
+	if !overrideActive && r.shading == ShadingLit && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive) {
 		enc := r.dev.BeginEncoder()
 		r.RecordShadows(enc)
 		r.dev.Submit(enc.Finish())
@@ -6527,7 +6552,9 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 			LoadDepth:   loadC,
 		}, readTex, false)
 		if pass := enc.BeginRenderPass(d); pass != nil {
-			drawFn(pass)
+			if r.applyPassViewportAndScissor(pass, desc) {
+				drawFn(pass)
+			}
 			pass.End()
 		}
 		fc.EndPass()
@@ -6536,14 +6563,14 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()
-	if r.HasSky() {
+	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()))
+	if r.HasSky() && !overrideActive {
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
 	}
 	runPass("opaque", "opaque", preserve, hasTransparent, r.DrawOpaque)
 	preserve = true
-	if r.HasTransmission() && r.shading == ShadingLit {
+	if !overrideActive && r.HasTransmission() && r.shading == ShadingLit {
 		enc := r.dev.BeginEncoder()
 		if r.transFrameBG = r.copyOpaqueSnapshot(enc, desc); r.transFrameBG == nil {
 			_ = r.RecordTransmissionBackground(enc, colorClear(desc), nil)
@@ -6572,6 +6599,7 @@ func (r *Renderer) Close() error {
 	r.closed = true
 	r.framePrepared = false
 	r.overrideMat = nil
+	r.lastPreparedOverride = false
 	r.hasViewportRect = false
 	r.hasScissorRect = false
 	var err error

@@ -416,19 +416,25 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 	preserve := false
 	if r.gpuTimer.Supported() && r.HasSky() {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true, true)); pass != nil {
-			r.DrawSky(pass)
+			if r.applyPassViewportAndScissor(pass, desc) {
+				r.DrawSky(pass)
+			}
 			pass.End()
 			preserve = true
 		}
 		if pass := target.BeginRenderPass(makeDesc("opaque", preserve, true, true)); pass != nil {
-			r.DrawOpaque(pass)
+			if r.applyPassViewportAndScissor(pass, desc) {
+				r.DrawOpaque(pass)
+			}
 			pass.End()
 			preserve = true
 		}
 	} else {
 		if pass := target.BeginRenderPass(makeDesc("opaque", preserve, true, true)); pass != nil {
-			r.DrawSky(pass)
-			r.DrawOpaque(pass)
+			if r.applyPassViewportAndScissor(pass, desc) {
+				r.DrawSky(pass)
+				r.DrawOpaque(pass)
+			}
 			pass.End()
 			preserve = true
 		}
@@ -442,7 +448,9 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 	}
 	if len(r.transmissive) > 0 {
 		if pass := target.BeginRenderPass(makeDesc("transmissive", preserve, true, true)); pass != nil {
-			_ = r.DrawTransmissive(pass, nil)
+			if r.applyPassViewportAndScissor(pass, desc) {
+				_ = r.DrawTransmissive(pass, nil)
+			}
 			pass.End()
 			preserve = true
 		}
@@ -467,7 +475,9 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 					runCount = maxSlots - volSlot
 				}
 				if pass := target.BeginRenderPass(makeDesc("fog_volumes", preserve, false, false)); pass != nil {
-					_ = r.fogVols.pass.DrawRange(r.dev, pass, sceneDepth, volSlot, runCount)
+					if r.applyPassViewportAndScissor(pass, desc) {
+						_ = r.fogVols.pass.DrawRange(r.dev, pass, sceneDepth, volSlot, runCount)
+					}
 					pass.End()
 					preserve = true
 				}
@@ -482,15 +492,17 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		}
 		moreAfter := j < len(trans)
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, moreAfter)); pass != nil {
-			nextBillboard = r.drawBlended(pass, trans[i:j], nextBillboard, !moreAfter)
-			if !moreAfter {
-				if !foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles()) {
-					r.drawFoliage(pass, true)
-					r.drawParticles(pass)
-					foliageDrawn = true
+			if r.applyPassViewportAndScissor(pass, desc) {
+				nextBillboard = r.drawBlended(pass, trans[i:j], nextBillboard, !moreAfter)
+				if !moreAfter {
+					if !foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles()) {
+						r.drawFoliage(pass, true)
+						r.drawParticles(pass)
+						foliageDrawn = true
+					}
+					r.drawList(pass, trans, true)
+					overlaysDrawn = true
 				}
-				r.drawList(pass, trans, true)
-				overlaysDrawn = true
 			}
 			pass.End()
 			preserve = true
@@ -499,13 +511,15 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 	}
 	if (!foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles())) || (!overlaysDrawn && slices.ContainsFunc(trans, isOverlay)) || nextBillboard < len(r.billboardDraws) {
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, false)); pass != nil {
-			r.drawBlended(pass, nil, nextBillboard, true)
-			if !foliageDrawn {
-				r.drawFoliage(pass, true)
-				r.drawParticles(pass)
-			}
-			if !overlaysDrawn {
-				r.drawList(pass, trans, true)
+			if r.applyPassViewportAndScissor(pass, desc) {
+				r.drawBlended(pass, nil, nextBillboard, true)
+				if !foliageDrawn {
+					r.drawFoliage(pass, true)
+					r.drawParticles(pass)
+				}
+				if !overlaysDrawn {
+					r.drawList(pass, trans, true)
+				}
 			}
 			pass.End()
 			preserve = true
