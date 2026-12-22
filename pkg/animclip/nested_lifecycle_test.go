@@ -230,9 +230,14 @@ sounds:
 	}
 }
 
-// A sound key whose *.sound.yaml carries a caption reports it to the mixer's caption handler on every play, including plays queued while the variant loads; a sound without one reports nothing.
+// A sound key whose *.sound.yaml carries a caption reports it to the mixer's caption handler on every play, including plays queued while the variant loads and offset plays of a trimmed copy; a sound without one reports nothing.
 func TestSoundKeysCaptionFromSoundResource(t *testing.T) {
-	wav, err := sound.EncodeWAV([]float64{0, 0.25, -0.25, 0}, 8000, 1)
+	samples := []float64{0, 0.25, -0.25, 0, 0, 0.25, -0.25, 0}
+	wav, err := sound.EncodeWAV(samples, 8000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trimmed, err := sound.EncodeWAV(samples[4:], 8000, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,11 +257,12 @@ variants:
 	}
 	clip := mustClip(t, `type: animation
 version: 1
-length: 0.4
+length: 0.5
 sounds:
   - {time: 0.05, sound: sounds/step.sound.yaml}
   - {time: 0.1, sound: sounds/hum.sound.yaml}
   - {time: 0.3, sound: sounds/step.sound.yaml}
+  - {time: 0.4, sound: sounds/step.sound.yaml, offset: 0.0005}
 `)
 
 	var mixer *sound.Mixer
@@ -264,7 +270,7 @@ sounds:
 		mixer = sound.NewMixer(cx, "test.animclip.caption")
 		return core.View{}
 	}, nsgotest.Environment(core.Environment{Audio: true}), func(a *nsgotest.App) {
-		a.AudioDurations = map[string]time.Duration{string(wav): 10 * time.Millisecond}
+		a.AudioDurations = map[string]time.Duration{string(wav): 10 * time.Millisecond, string(trimmed): 5 * time.Millisecond}
 	})
 	var events []sound.CaptionEvent
 	mixer.SetCaptionHandler(func(ev sound.CaptionEvent) { events = append(events, ev) })
@@ -280,17 +286,20 @@ sounds:
 	app.Settle()
 	app.Post(func() { p.Update(200 * time.Millisecond) })
 	app.Settle()
+	// The offset key plays a trimmed copy loaded separately from the variant's full effect.
+	app.Post(func() { p.Update(100 * time.Millisecond) })
+	app.Settle()
 
 	plays := 0
 	for _, s := range app.Sounds {
 		plays += len(s.Plays)
 	}
-	if plays != 3 {
-		t.Fatalf("played %d times, want 3", plays)
+	if plays != 4 {
+		t.Fatalf("played %d times, want 4", plays)
 	}
 	want := sound.Caption{Key: "caption.footstep", Kind: sound.CaptionImportant, MinInterval: 250 * time.Millisecond}
-	if len(events) != 2 {
-		t.Fatalf("caption events = %+v, want 2 for the captioned sound only", events)
+	if len(events) != 3 {
+		t.Fatalf("caption events = %+v, want 3 for the captioned sound only", events)
 	}
 	for i, ev := range events {
 		if ev.Caption != want {
