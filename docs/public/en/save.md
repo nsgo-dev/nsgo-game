@@ -135,7 +135,7 @@ On `Load`, if the primary copy is missing, unreadable, or corrupt, `Store` autom
 
 Before a save replaces a malformed primary envelope whose backup is missing or also malformed, the built-in backends preserve the primary byte for byte. The file backend uses `<slot>.json.damaged` and the storage backend uses `<prefix>.damaged.<escaped slot>` (or `damaged.<escaped slot>` with no prefix). Quarantine checks the envelope structure. A game-specific payload or seal can fail to load even if its envelope is structurally valid.
 
-The built-in backends apply the same rule to every `Backend.Write`, not only to `Save`: they expect envelopes, so a raw payload written directly is never kept as the backup and, with no valid backup, is quarantined again on each write. Keep other data, such as device settings, in a `Store` on the backend so it is written as envelopes.
+The built-in backends apply the same rule to every `Backend.Write`, not only to `Save`: they expect envelopes, so a raw payload written directly is never kept as the backup and, with no valid backup, is quarantined again on each write. Write other data as envelopes too: settings, such as device settings, through `NewSettingsStore` (see Player settings below), which keeps them apart from the slots, and slot data through a `Store` on the backend.
 
 `store.Damaged()` lists the sorted slot names with quarantined copies. Each slot keeps its most recent quarantined copy until another damaged primary replaces it or `store.DiscardDamaged(slot)` removes it. Quarantined copies are separate from `Slots`, `Exists`, `Delete`, and `DeleteAll`. If preserving the damaged copy fails, the save returns an error and keeps the primary.
 
