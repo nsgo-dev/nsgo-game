@@ -58,15 +58,15 @@ func resolveKTX2SRGB(fileSRGB bool, cs KTX2ColorSpace) (bool, error) {
 //
 // Every mip level the file holds is uploaded, in its sRGB or linear format, after undoing the file's BasisLZ, Zstandard or ZLIB supercompression. A block-compressed level (BC1, BC3, BC7, ETC2 RGB8 or RGBA8, or ASTC 4x4) is uploaded compressed when dev supports its format ([gpu.Device.SupportsCompressedFormat]) and otherwise decoded to RGBA8 on the CPU, so the texture loads on every backend. A BC4, BC5, EAC R11 or EAC RG11 level has no GPU format and is always decoded to RGBA8 on the CPU, with its red (and green) channel as stored, the other color channels 0 and alpha 255, so a level larger than 8192x8192 in one of them does not load. A UASTC or BasisLZ/ETC1S level is transcoded directly to the best block format dev supports, in the order BC7, BC1 for an opaque texture, BC3, ETC2 (linear only) and ASTC 4x4, and decoded to RGBA8 when dev supports none of them or the base level's width or height is not a multiple of 4. To spread transcoding across several frames on single-threaded targets such as js/wasm, use [StartLoadKTX2] (or pass it to assets.Group.AddStepped).
 //
-// A file that is not a valid 2D KTX2 texture in one of those formats, or whose filter is unknown, returns an error wrapping [ErrInvalidTexture] before anything is created; a device error is returned as the [gpu.Error] NSGo reports.
+// A file that is not a valid 2D KTX2 texture in one of those formats, such as a linear RGBA16F or RGBA32F file, or whose filter is unknown, returns an error wrapping [ErrInvalidTexture] before anything is created; a device error is returned as the [gpu.Error] NSGo reports.
 func LoadKTX2(cx *core.Scope, dev *gpu.Device, data []byte, opts KTX2Upload) (*GPUTexture, SamplerOptions, error) {
 	sampler, err := KTX2Sampler(data, opts.Sampler)
 	if err != nil {
 		return nil, SamplerOptions{}, err
 	}
-	t, err := ktx2.Decode(data)
+	t, err := decodeKTX2Texture(data)
 	if err != nil {
-		return nil, SamplerOptions{}, fmt.Errorf("%w: %w", ErrInvalidTexture, err)
+		return nil, SamplerOptions{}, err
 	}
 	srgb, err := resolveKTX2SRGB(t.SRGB, opts.ColorSpace)
 	if err != nil {
@@ -126,9 +126,9 @@ func StartLoadKTX2(cx *core.Scope, dev *gpu.Device, data []byte, opts KTX2Upload
 	if err != nil {
 		return nil, err
 	}
-	t, err := ktx2.Decode(data)
+	t, err := decodeKTX2Texture(data)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidTexture, err)
+		return nil, err
 	}
 	srgb, err := resolveKTX2SRGB(t.SRGB, opts.ColorSpace)
 	if err != nil {
@@ -320,6 +320,18 @@ func KTX2Sampler(data []byte, base SamplerOptions) (SamplerOptions, error) {
 		return SamplerOptions{}, fmt.Errorf("%w: KTX2 %s %q must be linear or nearest", ErrInvalidTexture, KTX2FilterKey, v)
 	}
 	return base, nil
+}
+
+// decodeKTX2Texture decodes data as a 2D KTX2 texture LoadKTX2 and StartLoadKTX2 can upload, refusing a linear float (RGBA16F or RGBA32F) file: no 2D texture path uploads float levels, and decoding them to RGBA8 would clamp their range and, under a forced sRGB color space, darken them.
+func decodeKTX2Texture(data []byte) (*ktx2.Texture, error) {
+	t, err := ktx2.Decode(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidTexture, err)
+	}
+	if t.Format.IsFloat() {
+		return nil, fmt.Errorf("%w: KTX2 float format %s is not a 2D texture format", ErrInvalidTexture, t.Format)
+	}
+	return t, nil
 }
 
 // ktx2Target returns the format t's levels are transcoded to and the GPU format they upload as on dev. A block format dev supports uploads as it is, any other block format decodes to RGBA8, and UASTC or BasisLZ/ETC1S transcodes to the first of ktx2UniversalTargets dev supports.
