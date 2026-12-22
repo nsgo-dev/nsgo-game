@@ -1225,6 +1225,8 @@ func (p *Player) playSoundOffset(entry *loadedSound, idx int, offsetSec float32,
 			ef.Close()
 			return
 		}
+		// A trimmed offset play is the same sound, so it carries the resource's caption like the variant's full effect.
+		ef.Caption = entry.cue.Caption()
 		os.effect = ef
 		for _, v := range voices {
 			ef.Play(v)

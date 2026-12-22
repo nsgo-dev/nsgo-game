@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-- `animclip`: `loadSoundEntry` sets `CueOptions.Caption` from `resource.Sound.Caption.SoundCaption()`, and the `LoadEffect` callback sets the loaded variant effect's `Effect.Caption` to the cue's caption. The player owns those effects, so every play of a sound key, including voices queued while the variant loads, reaches `Mixer.SetCaptionHandler`.
+- `animclip`: `loadSoundEntry` sets `CueOptions.Caption` from `resource.Sound.Caption.SoundCaption()`, and both `LoadEffect` callbacks (the variant's full effect and the trimmed copy `playSoundOffset` loads for a key with `offset`) set the loaded effect's `Effect.Caption` to the cue's caption. The player owns those effects, so every play of a sound key, including voices queued while either effect loads, reaches `Mixer.SetCaptionHandler`.
 - `sceneformat`: `SoundEmitter2D.start` and `SoundEmitter3D.start` pass `PlayOptions.Caption` from `SoundAsset.playCaption(effect)`. Precedence is the played effect's own `Caption`, then `Cue.Caption()`, then the resource's caption. When the effect has a caption, `playCaption` returns the zero caption so the effect's applies; this keeps the precedence `sound.Cue.mergePlayOptions` uses for `Cue.PlayWith`, which emitters bypass because they play the picked clip's effect directly.
 - The resolved `SoundAsset` is never mutated: the caption is chosen per play, so an `Effect` or `Cue` shared between a `SoundMap` and other game code keeps the caption the game gave it.
 
