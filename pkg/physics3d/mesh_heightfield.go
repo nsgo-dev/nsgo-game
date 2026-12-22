@@ -1421,7 +1421,7 @@ func (hf *HeightfieldCollider) HeightAt(x, z float32) (float32, bool) {
 	gz := (z - hf.Origin.Z) / hf.CellSize
 	maxX := float32(hf.Cols - 1)
 	maxZ := float32(hf.Rows - 1)
-	if gx < 0 || gx > maxX || gz < 0 || gz > maxZ {
+	if !(gx >= 0 && gx <= maxX && gz >= 0 && gz <= maxZ) {
 		return 0, false
 	}
 	cx := int(math.Floor(float64(gx)))

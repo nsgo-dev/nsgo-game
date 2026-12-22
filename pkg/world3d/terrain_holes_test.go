@@ -49,9 +49,15 @@ func TestHeightmapHolesHeightAtRaycastBuildMeshAndFoliage(t *testing.T) {
 		t.Fatal("out-of-bounds IsHole returned true")
 	}
 
-	// HeightAt returns (0, false) inside holes and exact height on solid neighbors.
+	// HeightAt returns (0, false) inside holes, on NaN inputs, and exact height on solid neighbors.
 	if _, ok := hm.HeightAt(7.5, 7.5); ok {
 		t.Fatal("HeightAt inside carved hole returned ok=true, want false")
+	}
+	if _, ok := hm.HeightAt(float32(math.NaN()), 7.5); ok {
+		t.Fatal("HeightAt(NaN, 7.5) returned ok=true, want false")
+	}
+	if _, ok := hm.HeightAt(7.5, float32(math.NaN())); ok {
+		t.Fatal("HeightAt(7.5, NaN) returned ok=true, want false")
 	}
 	if y, ok := hm.HeightAt(5.0, 7.5); !ok || !math3d.ApproxEqual(y, 5.0, 1e-4) {
 		t.Fatalf("HeightAt on solid neighbor = (%v, %v), want (5.0, true)", y, ok)
@@ -596,5 +602,53 @@ func TestHeightmapSyncColliderRegion(t *testing.T) {
 	}
 	if ball.Pos.Y > 0.0 {
 		t.Fatalf("ball did not fall through synced hole: Y=%v", ball.Pos.Y)
+	}
+}
+
+func TestGenerateAutoSplatMapNoCliffSpikesAroundHoles(t *testing.T) {
+	makeFlat := func() *world3d.Heightmap {
+		hm := world3d.NewHeightmap(17, 17, 2.0, 20.0)
+		for i := range hm.Heights {
+			hm.Heights[i] = 1.0 // flat elevated plateau at world Y = 20.0
+		}
+		return hm
+	}
+	hmSolid := makeFlat()
+	hmHoled := makeFlat()
+	for r := 7; r <= 8; r++ {
+		for c := 7; c <= 8; c++ {
+			hmHoled.SetHole(c, r, true)
+		}
+	}
+
+	// Rule 0: base grass; Rule 1: strong curvature/ridge cliff rule that would
+	// fire if a neighbor hole cell returned Y = 0 instead of underlying elevation.
+	rules := []world3d.AutoSplatRule{
+		{LayerIndex: 0, Name: "grass", Weight: 1.0},
+		{LayerIndex: 1, Name: "cliff", Weight: 10.0, UseCurvature: true, MinCurvature: 0.05, MaxCurvature: 10.0, CurvatureFalloff: 0.01},
+	}
+
+	splatSolid, err := world3d.GenerateAutoSplatMap(hmSolid, rules)
+	if err != nil {
+		t.Fatalf("GenerateAutoSplatMap(solid): %v", err)
+	}
+	splatHoled, err := world3d.GenerateAutoSplatMap(hmHoled, rules)
+	if err != nil {
+		t.Fatalf("GenerateAutoSplatMap(holed): %v", err)
+	}
+
+	// Every texel adjacent to the hole on the flat elevated plateau must remain
+	// pure grass (zero spurious cliff/curvature splat weights).
+	for py := range hmHoled.Rows {
+		v := (float32(py) + 0.5) / float32(hmHoled.Rows)
+		for px := range hmHoled.Cols {
+			u := (float32(px) + 0.5) / float32(hmHoled.Cols)
+			got := splatHoled.SampleUV(u, v)
+			want := splatSolid.SampleUV(u, v)
+			if math.Abs(float64(got.Weight(0)-want.Weight(0))) > 1e-4 || math.Abs(float64(got.Weight(1)-want.Weight(1))) > 1e-4 {
+				t.Fatalf("texel (%d,%d) splat around hole = (grass=%v, cliff=%v), want (grass=%v, cliff=%v)",
+					px, py, got.Weight(0), got.Weight(1), want.Weight(0), want.Weight(1))
+			}
+		}
 	}
 }

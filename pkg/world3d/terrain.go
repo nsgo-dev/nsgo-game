@@ -530,15 +530,33 @@ func (h *Heightmap) HeightAt(x, z float32) (float32, bool) {
 	if !ok || h.IsHole(cx, cz) {
 		return 0, false
 	}
+	return h.interpCellHeight(cx, cz, fx, fz), true
+}
+
+// rawHeightAt evaluates the underlying barycentric elevation at (x, z) ignoring
+// carved hole masks so stencil operations such as GenerateAutoSplatMap do not
+// introduce artificial zero-elevation cliffs adjacent to terrain holes.
+func (h *Heightmap) rawHeightAt(x, z float32) (float32, bool) {
+	if !h.valid() {
+		return 0, false
+	}
+	cx, cz, fx, fz, ok := h.cellCoords(x, z)
+	if !ok {
+		return 0, false
+	}
+	return h.interpCellHeight(cx, cz, fx, fz), true
+}
+
+func (h *Heightmap) interpCellHeight(cx, cz int, fx, fz float32) float32 {
 	h00 := h.SampleHeight(cx, cz)
 	h10 := h.SampleHeight(cx+1, cz)
 	h01 := h.SampleHeight(cx, cz+1)
 	h11 := h.SampleHeight(cx+1, cz+1)
 
 	if fx+fz <= 1 {
-		return (1-fx-fz)*h00 + fx*h10 + fz*h01, true
+		return (1-fx-fz)*h00 + fx*h10 + fz*h01
 	}
-	return (1-fz)*h10 + (1-fx)*h01 + (fx+fz-1)*h11, true
+	return (1-fz)*h10 + (1-fx)*h01 + (fx+fz-1)*h11
 }
 
 // NormalAt returns the unit upward (+Y) surface normal of the terrain triangle
@@ -577,7 +595,7 @@ func (h *Heightmap) cellCoords(x, z float32) (cx, cz int, fx, fz float32, ok boo
 	gz := (z - h.Origin.Z) / h.CellSize
 	maxC := float32(h.Cols - 1)
 	maxR := float32(h.Rows - 1)
-	if gx < 0 || gz < 0 || gx > maxC || gz > maxR {
+	if !(gx >= 0 && gz >= 0 && gx <= maxC && gz <= maxR) {
 		return 0, 0, 0, 0, false
 	}
 	cx = int(math.Floor(float64(gx)))

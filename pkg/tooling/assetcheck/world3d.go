@@ -129,6 +129,11 @@ func (c *checker) checkTerrain(p string) {
 		return
 	}
 	proj := c.projectRoot(path.Dir(p))
+	var cols, rows int
+	hasDims := false
+	if doc.Size != nil {
+		cols, rows, hasDims = doc.Size[0], doc.Size[1], true
+	}
 	if doc.Heightmap != "" {
 		line := yamlLine(&root, []string{"heightmap"})
 		if img := c.imageRef(p, line, proj, doc.Heightmap, "terrain heightmap"); img != nil && img.sized {
@@ -136,6 +141,17 @@ func (c *checker) checkTerrain(p string) {
 				c.problem(p, line, "terrain heightmap %q is %dx%d; need at least 2x2 samples", doc.Heightmap, img.width, img.height)
 			} else if doc.Size != nil && (img.width != doc.Size[0] || img.height != doc.Size[1]) {
 				c.problem(p, line, "terrain heightmap %q is %dx%d; does not match size [%d, %d]", doc.Heightmap, img.width, img.height, doc.Size[0], doc.Size[1])
+			} else if !hasDims {
+				cols, rows, hasDims = img.width, img.height, true
+			}
+		}
+	}
+	if doc.HoleMap != "" {
+		line := yamlLine(&root, []string{"holeMap"})
+		if img := c.imageRef(p, line, proj, doc.HoleMap, "terrain holeMap"); img != nil && img.sized && hasDims {
+			cellCols, cellRows := cols-1, rows-1
+			if !((img.width == cellCols && img.height == cellRows) || (img.width == cols && img.height == rows)) {
+				c.problem(p, line, "terrain holeMap %q is %dx%d; expected %dx%d or %dx%d", doc.HoleMap, img.width, img.height, cellCols, cellRows, cols, rows)
 			}
 		}
 	}

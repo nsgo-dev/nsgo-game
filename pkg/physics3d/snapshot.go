@@ -18,8 +18,9 @@ import (
 // Version 6 added GearJoint, RackAndPinionJoint, PulleyJoint, and PathJoint snapshots, SwingTwistJoint angular motors and target-orientation drives, and soft/bouncy joint limit fields.
 // Version 7 added per-triangle and per-cell material tables (MaterialIndices, TriangleMaterials, CellMaterials) and indexed TriMesh topology (VertexCount, Indices) on TriMeshSnapshot and HeightfieldSnapshot.
 // Version 8 added BodySnapshot.AllowedDOFs, SurfaceVel, SurfaceAngularVel, Force, and Torque, plus TriMeshSnapshot.SurfaceVel and SurfaceAngularVel.
-// Restore still reads version 1 through 7 snapshots and refuses any other version.
-const SnapshotVersion = 8
+// Version 9 added HeightfieldSnapshot.Diagonal and Holes for configurable quad diagonals and per-cell carved terrain holes.
+// Restore still reads version 1 through 8 snapshots and refuses any other version.
+const SnapshotVersion = 9
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -1764,6 +1765,9 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		}
 	}
 	for i, hfs := range snap.Heightfields {
+		if hfs.Diagonal > HeightfieldDiagonalMain {
+			return fmt.Errorf("physics3d: heightfields[%d] has invalid diagonal %d", i, hfs.Diagonal)
+		}
 		for j, idx := range hfs.MaterialIndices {
 			if idx < -1 || idx >= len(snap.Materials) {
 				return fmt.Errorf("physics3d: heightfields[%d].materialIndices[%d] has out-of-range materialIndex %d (materials len %d)", i, j, idx, len(snap.Materials))
