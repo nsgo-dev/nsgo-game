@@ -70,9 +70,15 @@ _, _, _, _ = nearby, inBox, hit, ok
 
 | 控制器 | 构造函数 | 核心方法 |
 | --- | --- | --- |
-| `OrbitController` | `NewOrbitController(target, dist)` | `Orbit`、`Zoom`、`Pan`、`SetTarget`、`SetAngles`、`Snap`、`Update(cam, dt)` |
+| `OrbitController` | `NewOrbitController(target, dist)`、`NewMapController(target, dist)` | `Orbit`、`Zoom`、`ZoomBy`、`ZoomToCursor`、`Pan`（`PanScreenSpace` / `PanGroundPlane`）、`MinYaw`/`MaxYaw`、`AutoRotate`、正交 `OrthoHeight` 缩放、`Snap`、`Update(cam, dt)` |
+| `ArcballController` | `NewArcballController(target, dist)` | 无万向节死锁四元数 `DragArcball`、`Rotate`、`Roll`、`Pan`、`Zoom`/`ZoomBy`、正交 `OrthoHeight` 缩放、`Update(cam, dt)` |
+| `FlyController` | `NewFreeFlyController(pos)` | 六自由度四元数 `Look`、`Roll`、`Rotate`、`Move`、`MoveKeys`（WASD/QE/Shift）、`MoveDamping`/`LookDamping`、`Update(cam, dt)` |
 | `FPSController` | `NewFPSController(pos)`、`NewFlyController(pos, target)` | `Look(dYaw, dPitch)`（支持 `MaxLookDelta` 尖峰保护）、`LookAt(target)`、`Move(fwd, right, up, dt)`、`Apply(cam)`（`Grounded` 锁定在 XZ 平面移动） |
 | `ThirdPersonController` | `NewThirdPersonController()` | `Snap`、`Update(cam, targetPos, targetForward, dt)`，支持防穿墙回调 `ObstructionCheck` |
+
+可通过平台无关的 `CameraInputAdapter`（`NewOrbitInputAdapter`、`NewArcballInputAdapter`、`NewFlyInputAdapter`）将指针、滚轮与多点触控手势（单指环绕/转向、双指捏合缩放与同步平移）路由到 `OrbitController`、`ArcballController` 或 `FlyController`，并支持自定义 `CameraInputConfig.Bind`（内置 `DefaultCameraBinding`、`MapCameraBinding`、`FlyCameraBinding`）。
+
+面向运行时 3D 对象交互，`TransformControls`（`NewTransformControls`）可挂载到 `*Node`，支持 `TransformTranslate`/`TransformRotate`/`TransformScale` 模式、`TransformSpaceWorld`/`TransformSpaceLocal` 坐标系、单轴/平面/屏幕外环拾取（`PointerDown`/`PointerMove`/`PointerUp`/`Cancel`）、吸附（`TranslateSnap`/`RotateSnap`/`ScaleSnap`）以及跨父子层级的世界到局部变换更新（可用 `render3d.DrawTransformControls` 绘制手柄）。`DragControls`（`NewDragControls`）支持在面向相机平面（`DragPlaneCamera`）或自定义 `math3d.Plane`（`DragPlaneCustom`）上直接拖拽节点，带吸附与 `Cancel` 精确回滚。
 
 ```go
 cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3, Z: 8}, math3d.DegToRad(60), 16.0/9.0, 0.1, 300)
@@ -129,6 +135,8 @@ if hit, ok := scene3d.Pick(sc, cam, pointerX, pointerY, viewW, viewH, scene3d.La
 ```
 
 需要按由近到远获取全部命中时使用 `PickAll`，底层基于 `cam.ScreenRay(screenX, screenY, viewW, viewH)`；将 3D 世界坐标投影回 2D 视口坐标请使用 `cam.WorldToScreen`。
+
+对于 3D 框选，`SelectionFrustum(cam, x0, y0, x1, y1, viewW, viewH)` 可在任意拖拽对角顺序下为透视、正交、正向 Z、有限反向 Z 与无穷远反向 Z 相机精确构建 6 平面子视锥；通过 `sc.SelectBox` 或零分配的 `sc.SelectBoxInto` 可借助 BVH 按 `SelectBoxTouch`（相交）或 `SelectBoxEnclose`（8 个包围盒角点完全包含）模式筛选可见且匹配图层掩码的节点。
 
 ## 盒投影 3D 贴花
 

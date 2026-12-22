@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -28,6 +29,8 @@ const (
 	AxisXZ
 	AxisYZ
 	AxisAll
+	// AxisScreen is the view-aligned outer rotation ring perpendicular to [Gizmo.ViewDir].
+	AxisScreen
 )
 
 // Standard 3D viewport gizmo colors.
@@ -39,6 +42,7 @@ var (
 	gizmoColorXZ     = core.RGB(0xd946ef)
 	gizmoColorYZ     = core.RGB(0x06b6d4)
 	gizmoColorAll    = core.RGB(0xffffff)
+	gizmoColorScreen = core.RGB(0xe5e7eb)
 	gizmoColorActive = core.RGB(0xfacc15)
 )
 
@@ -55,6 +59,13 @@ type GizmoSegment struct {
 //
 // The zero value is ready to use with sensible defaults.
 type Gizmo struct {
+	// Orientation rotates the gizmo's handle frame from world space into local
+	// space. The zero value and [math3d.QuatIdentity] both use world axes.
+	Orientation math3d.Quat
+	// ViewDir, when non-zero, enables the view-aligned outer rotation ring
+	// ([AxisScreen]) perpendicular to ViewDir (typically cam.Forward() or
+	// origin.Sub(cam.Pos).Norm()).
+	ViewDir math3d.Vec3
 	// RingSegments controls rotation ring tessellation (default 32).
 	RingSegments int
 	// PickThreshold is the ray-hit tolerance as a fraction of scale (default 0.12).
@@ -65,6 +76,71 @@ type Gizmo struct {
 	ActiveLineWidth float32
 	// DepthNO clips at the near plane of an OpenGL-style [-1, 1] depth projection, as [ProjectSegmentNO] does. By default handles clip for [0, 1] depth, matching [math3d.Perspective] and [math3d.Ortho].
 	DepthNO bool
+}
+
+func (g Gizmo) orientation() math3d.Quat {
+	q := g.Orientation
+	if math.IsNaN(float64(q.X)) || math.IsInf(float64(q.X), 0) ||
+		math.IsNaN(float64(q.Y)) || math.IsInf(float64(q.Y), 0) ||
+		math.IsNaN(float64(q.Z)) || math.IsInf(float64(q.Z), 0) ||
+		math.IsNaN(float64(q.W)) || math.IsInf(float64(q.W), 0) ||
+		q.LenSq() <= 1e-12 {
+		return math3d.QuatIdentity()
+	}
+	return q.Norm()
+}
+
+func (g Gizmo) viewAxis() (math3d.Vec3, bool) {
+	if !g.ViewDir.IsFinite() || g.ViewDir.LenSq() <= 1e-12 {
+		return math3d.Vec3Zero(), false
+	}
+	return g.ViewDir.Norm(), true
+}
+
+// GizmoCameraScale computes a world-space handle radius at pos so the gizmo
+// spans roughly desiredScreenFraction of the viewport height under cam
+// (supporting perspective, asymmetric perspective, and orthographic cameras).
+// When desiredScreenFraction <= 0 or non-finite, 0.15 is used; when cam is nil
+// or pos is non-finite, 1 is returned.
+func GizmoCameraScale(cam *scene3d.Camera, pos math3d.Vec3, desiredScreenFraction float32) float32 {
+	if cam == nil || !pos.IsFinite() {
+		return 1
+	}
+	frac := desiredScreenFraction
+	if math.IsNaN(float64(frac)) || math.IsInf(float64(frac), 0) || frac <= 0 {
+		frac = 0.15
+	}
+	if cam.Projection.Kind == scene3d.ProjectionOrthographic {
+		h := cam.Projection.OrthoHeight
+		if math.IsNaN(float64(h)) || math.IsInf(float64(h), 0) || h <= 0 {
+			h = 2
+		}
+		return max(h*frac, 1e-3)
+	}
+	depth := pos.Sub(cam.Pos).Dot(cam.Forward())
+	if math.IsNaN(float64(depth)) || math.IsInf(float64(depth), 0) || depth <= 1e-4 {
+		depth = pos.Dist(cam.Pos)
+	}
+	if math.IsNaN(float64(depth)) || math.IsInf(float64(depth), 0) || depth <= 1e-4 {
+		depth = 1
+	}
+	var visH float32
+	if cam.Projection.Asymmetric &&
+		!math.IsNaN(float64(cam.Projection.TanTop)) && !math.IsNaN(float64(cam.Projection.TanBottom)) &&
+		cam.Projection.TanBottom < cam.Projection.TanTop {
+		visH = depth * (cam.Projection.TanTop - cam.Projection.TanBottom)
+	} else {
+		fovY := cam.Projection.FOVY
+		if math.IsNaN(float64(fovY)) || math.IsInf(float64(fovY), 0) || fovY <= 0 {
+			fovY = math3d.DegToRad(60)
+		}
+		visH = 2 * depth * float32(math.Tan(float64(fovY)*0.5))
+	}
+	s := visH * frac
+	if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || s <= 0 {
+		return 1
+	}
+	return max(s, 1e-3)
 }
 
 func (g Gizmo) ringSegments() int {
@@ -116,16 +192,22 @@ func (g Gizmo) AppendSegments(dst []GizmoSegment, origin math3d.Vec3, scale floa
 	}
 }
 
-// Planar translate handles are the squares [planarMin, planarMax]^2 * scale in each axis plane; drawing and picking share these bounds so a click lands where the handle is drawn (#546).
+// Planar translate and scale handles are the squares [planarMin, planarMax]^2 * scale in each axis plane; drawing and picking share these bounds so a click lands where the handle is drawn (#546).
 const (
-	planarMin = 0.05
-	planarMax = 0.32
+	planarMin              = 0.05
+	planarMax              = 0.32
+	gizmoScreenRotateScale = 1.2
 )
 
-// gizmoSegmentBuf is enough stack room for the default gizmo in every mode, so drawing and picking it allocate nothing.
-const gizmoSegmentBuf = 3 * 32
+// gizmoSegmentBuf is enough stack room for the default gizmo in every mode (including optional screen rotate ring), so drawing and picking it allocate nothing.
+const gizmoSegmentBuf = 4 * 32
 
 func (g Gizmo) translateSegments(segs []GizmoSegment, origin math3d.Vec3, scale float32) []GizmoSegment {
+	q := g.orientation()
+	ux := q.RotateVec3(math3d.Vec3UnitX())
+	uy := q.RotateVec3(math3d.Vec3UnitY())
+	uz := q.RotateVec3(math3d.Vec3UnitZ())
+
 	axes := [3]struct {
 		axis  GizmoAxis
 		dir   math3d.Vec3
@@ -133,9 +215,9 @@ func (g Gizmo) translateSegments(segs []GizmoSegment, origin math3d.Vec3, scale 
 		perp2 math3d.Vec3
 		color core.Color
 	}{
-		{AxisX, math3d.Vec3UnitX(), math3d.Vec3UnitY(), math3d.Vec3UnitZ(), gizmoColorX},
-		{AxisY, math3d.Vec3UnitY(), math3d.Vec3UnitZ(), math3d.Vec3UnitX(), gizmoColorY},
-		{AxisZ, math3d.Vec3UnitZ(), math3d.Vec3UnitX(), math3d.Vec3UnitY(), gizmoColorZ},
+		{AxisX, ux, uy, uz, gizmoColorX},
+		{AxisY, uy, uz, ux, gizmoColorY},
+		{AxisZ, uz, ux, uy, gizmoColorZ},
 	}
 
 	headBase := 0.82 * scale
@@ -159,9 +241,9 @@ func (g Gizmo) translateSegments(segs []GizmoSegment, origin math3d.Vec3, scale 
 		u, v  math3d.Vec3
 		color core.Color
 	}{
-		{AxisXY, math3d.Vec3UnitX(), math3d.Vec3UnitY(), gizmoColorXY},
-		{AxisXZ, math3d.Vec3UnitX(), math3d.Vec3UnitZ(), gizmoColorXZ},
-		{AxisYZ, math3d.Vec3UnitY(), math3d.Vec3UnitZ(), gizmoColorYZ},
+		{AxisXY, ux, uy, gizmoColorXY},
+		{AxisXZ, ux, uz, gizmoColorXZ},
+		{AxisYZ, uy, uz, gizmoColorYZ},
 	}
 	for _, pl := range planes {
 		corner := func(a, b float32) math3d.Vec3 { return origin.Add(pl.u.Scale(a)).Add(pl.v.Scale(b)) }
@@ -174,11 +256,16 @@ func (g Gizmo) translateSegments(segs []GizmoSegment, origin math3d.Vec3, scale 
 		)
 	}
 	// Screen-space center translate handle at origin.
-	segs = appendCubeSegments(segs, origin, 0.07*scale, AxisAll, gizmoColorAll)
+	segs = appendOrientedCubeSegments(segs, origin, ux, uy, uz, 0.07*scale, AxisAll, gizmoColorAll)
 	return segs
 }
 
 func (g Gizmo) rotateSegments(segs []GizmoSegment, origin math3d.Vec3, scale float32) []GizmoSegment {
+	q := g.orientation()
+	ux := q.RotateVec3(math3d.Vec3UnitX())
+	uy := q.RotateVec3(math3d.Vec3UnitY())
+	uz := q.RotateVec3(math3d.Vec3UnitZ())
+
 	n := g.ringSegments()
 	step := (2 * math.Pi) / float64(n)
 	for i := range n {
@@ -187,63 +274,108 @@ func (g Gizmo) rotateSegments(segs []GizmoSegment, origin math3d.Vec3, scale flo
 		c0, s0 := float32(math.Cos(a0))*scale, float32(math.Sin(a0))*scale
 		c1, s1 := float32(math.Cos(a1))*scale, float32(math.Sin(a1))*scale
 
-		// AxisX ring lies in YZ plane.
+		// AxisX ring lies in local YZ plane.
 		segs = append(segs, GizmoSegment{
-			A:     origin.Add(math3d.Vec3{Y: c0, Z: s0}),
-			B:     origin.Add(math3d.Vec3{Y: c1, Z: s1}),
+			A:     origin.Add(uy.Scale(c0)).Add(uz.Scale(s0)),
+			B:     origin.Add(uy.Scale(c1)).Add(uz.Scale(s1)),
 			Axis:  AxisX,
 			Color: gizmoColorX,
 		})
-		// AxisY ring lies in XZ plane.
+		// AxisY ring lies in local XZ plane.
 		segs = append(segs, GizmoSegment{
-			A:     origin.Add(math3d.Vec3{X: c0, Z: s0}),
-			B:     origin.Add(math3d.Vec3{X: c1, Z: s1}),
+			A:     origin.Add(ux.Scale(c0)).Add(uz.Scale(s0)),
+			B:     origin.Add(ux.Scale(c1)).Add(uz.Scale(s1)),
 			Axis:  AxisY,
 			Color: gizmoColorY,
 		})
-		// AxisZ ring lies in XY plane.
+		// AxisZ ring lies in local XY plane.
 		segs = append(segs, GizmoSegment{
-			A:     origin.Add(math3d.Vec3{X: c0, Y: s0}),
-			B:     origin.Add(math3d.Vec3{X: c1, Y: s1}),
+			A:     origin.Add(ux.Scale(c0)).Add(uy.Scale(s0)),
+			B:     origin.Add(ux.Scale(c1)).Add(uy.Scale(s1)),
 			Axis:  AxisZ,
 			Color: gizmoColorZ,
 		})
+	}
+	if vn, ok := g.viewAxis(); ok {
+		ru, rv := gizmoOrthoBasis(vn)
+		outerR := gizmoScreenRotateScale * scale
+		for i := range n {
+			a0 := float64(i) * step
+			a1 := float64(i+1) * step
+			c0, s0 := float32(math.Cos(a0))*outerR, float32(math.Sin(a0))*outerR
+			c1, s1 := float32(math.Cos(a1))*outerR, float32(math.Sin(a1))*outerR
+			segs = append(segs, GizmoSegment{
+				A:     origin.Add(ru.Scale(c0)).Add(rv.Scale(s0)),
+				B:     origin.Add(ru.Scale(c1)).Add(rv.Scale(s1)),
+				Axis:  AxisScreen,
+				Color: gizmoColorScreen,
+			})
+		}
 	}
 	return segs
 }
 
 func (g Gizmo) scaleSegments(segs []GizmoSegment, origin math3d.Vec3, scale float32) []GizmoSegment {
+	q := g.orientation()
+	ux := q.RotateVec3(math3d.Vec3UnitX())
+	uy := q.RotateVec3(math3d.Vec3UnitY())
+	uz := q.RotateVec3(math3d.Vec3UnitZ())
+
 	axes := [3]struct {
 		axis  GizmoAxis
 		dir   math3d.Vec3
 		color core.Color
 	}{
-		{AxisX, math3d.Vec3UnitX(), gizmoColorX},
-		{AxisY, math3d.Vec3UnitY(), gizmoColorY},
-		{AxisZ, math3d.Vec3UnitZ(), gizmoColorZ},
+		{AxisX, ux, gizmoColorX},
+		{AxisY, uy, gizmoColorY},
+		{AxisZ, uz, gizmoColorZ},
 	}
 
 	tipHalf := 0.065 * scale
 	for _, a := range axes {
 		tip := origin.Add(a.dir.Scale(scale))
 		segs = append(segs, GizmoSegment{A: origin, B: tip, Axis: a.axis, Color: a.color})
-		segs = appendCubeSegments(segs, tip, tipHalf, a.axis, a.color)
+		segs = appendOrientedCubeSegments(segs, tip, ux, uy, uz, tipHalf, a.axis, a.color)
+	}
+	// Planar scale handles: XY, XZ, YZ squares matching pickScale.
+	lo, hi := planarMin*scale, planarMax*scale
+	planes := [3]struct {
+		axis  GizmoAxis
+		u, v  math3d.Vec3
+		color core.Color
+	}{
+		{AxisXY, ux, uy, gizmoColorXY},
+		{AxisXZ, ux, uz, gizmoColorXZ},
+		{AxisYZ, uy, uz, gizmoColorYZ},
+	}
+	for _, pl := range planes {
+		corner := func(a, b float32) math3d.Vec3 { return origin.Add(pl.u.Scale(a)).Add(pl.v.Scale(b)) }
+		c0, c1, c2, c3 := corner(lo, lo), corner(hi, lo), corner(hi, hi), corner(lo, hi)
+		segs = append(segs,
+			GizmoSegment{A: c0, B: c1, Axis: pl.axis, Color: pl.color},
+			GizmoSegment{A: c1, B: c2, Axis: pl.axis, Color: pl.color},
+			GizmoSegment{A: c2, B: c3, Axis: pl.axis, Color: pl.color},
+			GizmoSegment{A: c3, B: c0, Axis: pl.axis, Color: pl.color},
+		)
 	}
 	// Uniform scale cube handle at origin.
-	segs = appendCubeSegments(segs, origin, 0.09*scale, AxisAll, gizmoColorAll)
+	segs = appendOrientedCubeSegments(segs, origin, ux, uy, uz, 0.09*scale, AxisAll, gizmoColorAll)
 	return segs
 }
 
-func appendCubeSegments(segs []GizmoSegment, center math3d.Vec3, half float32, axis GizmoAxis, color core.Color) []GizmoSegment {
+func appendOrientedCubeSegments(segs []GizmoSegment, center, ux, uy, uz math3d.Vec3, half float32, axis GizmoAxis, color core.Color) []GizmoSegment {
+	hx := ux.Scale(half)
+	hy := uy.Scale(half)
+	hz := uz.Scale(half)
 	c := [8]math3d.Vec3{
-		{X: center.X - half, Y: center.Y - half, Z: center.Z - half},
-		{X: center.X + half, Y: center.Y - half, Z: center.Z - half},
-		{X: center.X + half, Y: center.Y + half, Z: center.Z - half},
-		{X: center.X - half, Y: center.Y + half, Z: center.Z - half},
-		{X: center.X - half, Y: center.Y - half, Z: center.Z + half},
-		{X: center.X + half, Y: center.Y - half, Z: center.Z + half},
-		{X: center.X + half, Y: center.Y + half, Z: center.Z + half},
-		{X: center.X - half, Y: center.Y + half, Z: center.Z + half},
+		center.Sub(hx).Sub(hy).Sub(hz),
+		center.Add(hx).Sub(hy).Sub(hz),
+		center.Add(hx).Add(hy).Sub(hz),
+		center.Sub(hx).Add(hy).Sub(hz),
+		center.Sub(hx).Sub(hy).Add(hz),
+		center.Add(hx).Sub(hy).Add(hz),
+		center.Add(hx).Add(hy).Add(hz),
+		center.Sub(hx).Add(hy).Add(hz),
 	}
 	edges := [12][2]int{
 		{0, 1}, {1, 2}, {2, 3}, {3, 0},
@@ -254,6 +386,16 @@ func appendCubeSegments(segs []GizmoSegment, center math3d.Vec3, half float32, a
 		segs = append(segs, GizmoSegment{A: c[e[0]], B: c[e[1]], Axis: axis, Color: color})
 	}
 	return segs
+}
+
+func gizmoOrthoBasis(n math3d.Vec3) (u, v math3d.Vec3) {
+	ref := math3d.Vec3Up()
+	if math.Abs(float64(n.Dot(ref))) > 0.95 {
+		ref = math3d.Vec3UnitX()
+	}
+	u = ref.Cross(n).Norm()
+	v = n.Cross(u).Norm()
+	return u, v
 }
 
 // PickAxis tests ray against the gizmo handles at origin with size scale in
@@ -268,14 +410,20 @@ func (g Gizmo) PickAxis(ray math3d.Ray, origin math3d.Vec3, scale float32, mode 
 	}
 	nRay := math3d.Ray{Origin: ray.Origin, Dir: ray.Dir.Norm()}
 	tol := g.pickThreshold() * scale
+	q := g.orientation()
+	invQ := q.Conj()
+	localRay := math3d.Ray{
+		Origin: invQ.RotateVec3(nRay.Origin.Sub(origin)),
+		Dir:    invQ.RotateVec3(nRay.Dir),
+	}
 
 	switch mode {
 	case GizmoRotate:
-		return g.pickRotate(nRay, origin, scale, tol)
+		return g.pickRotate(nRay, localRay, origin, scale, tol)
 	case GizmoScale:
-		return g.pickScale(nRay, origin, scale, tol)
+		return g.pickScale(localRay, math3d.Vec3Zero(), scale, tol)
 	default:
-		return g.pickTranslate(nRay, origin, scale, tol)
+		return g.pickTranslate(localRay, math3d.Vec3Zero(), scale, tol)
 	}
 }
 
@@ -362,15 +510,18 @@ func (g Gizmo) pickTranslate(ray math3d.Ray, origin math3d.Vec3, scale, tol floa
 }
 
 func (g Gizmo) pickScale(ray math3d.Ray, origin math3d.Vec3, scale, tol float32) (GizmoAxis, float32) {
-	// Center uniform-scale handle takes priority when ray hits close to origin.
+	// Center uniform-scale handle takes priority unless a planar handle lies clearly in front.
+	centerHit := false
+	centerT := float32(math.Inf(1))
 	centerSphere := math3d.Sphere{Center: origin, Radius: 0.14 * scale}
 	if t, hit := ray.IntersectSphere(centerSphere); hit {
-		return AxisAll, t
+		centerHit = true
+		centerT = t
 	}
 
-	bestAxis := AxisNone
-	bestDist := float32(math.Inf(1))
-	bestT := float32(math.Inf(1))
+	shaftAxis := AxisNone
+	shaftDist := float32(math.Inf(1))
+	shaftT := float32(math.Inf(1))
 
 	axes := [3]struct {
 		axis GizmoAxis
@@ -382,19 +533,63 @@ func (g Gizmo) pickScale(ray math3d.Ray, origin math3d.Vec3, scale, tol float32)
 	}
 	for _, a := range axes {
 		d, t := raySegmentDistance(ray, origin, origin.Add(a.dir.Scale(scale)))
-		if d <= tol && (d < bestDist-1e-5 || (math3d.ApproxEqual(d, bestDist, 1e-5) && t < bestT)) {
-			bestAxis = a.axis
-			bestDist = d
-			bestT = t
+		if d <= tol && (d < shaftDist-1e-5 || (math3d.ApproxEqual(d, shaftDist, 1e-5) && t < shaftT)) {
+			shaftAxis = a.axis
+			shaftDist = d
+			shaftT = t
 		}
 	}
-	if bestAxis == AxisNone {
-		return AxisNone, 0
+
+	// Planar scale handles: the squares scaleSegments draws.
+	planeAxis := AxisNone
+	planeT := float32(math.Inf(1))
+	minP := planarMin * scale
+	maxP := planarMax * scale
+	planes := [3]struct {
+		axis   GizmoAxis
+		normal math3d.Vec3
+		u, v   math3d.Vec3
+	}{
+		{AxisXY, math3d.Vec3UnitZ(), math3d.Vec3UnitX(), math3d.Vec3UnitY()},
+		{AxisXZ, math3d.Vec3UnitY(), math3d.Vec3UnitX(), math3d.Vec3UnitZ()},
+		{AxisYZ, math3d.Vec3UnitX(), math3d.Vec3UnitY(), math3d.Vec3UnitZ()},
 	}
-	return bestAxis, bestT
+	for _, p := range planes {
+		t, hit := ray.IntersectPlane(math3d.PlaneFromPointNormal(origin, p.normal))
+		if !hit || t >= planeT {
+			continue
+		}
+		local := ray.At(t).Sub(origin)
+		lu := local.Dot(p.u)
+		lv := local.Dot(p.v)
+		if lu >= minP && lu <= maxP && lv >= minP && lv <= maxP {
+			planeAxis = p.axis
+			planeT = t
+		}
+	}
+
+	if centerHit {
+		if planeAxis != AxisNone && planeT < centerT-0.02*scale {
+			return planeAxis, planeT
+		}
+		return AxisAll, centerT
+	}
+	if shaftAxis != AxisNone && planeAxis != AxisNone {
+		if planeT < shaftT-tol {
+			return planeAxis, planeT
+		}
+		return shaftAxis, shaftT
+	}
+	if shaftAxis != AxisNone {
+		return shaftAxis, shaftT
+	}
+	if planeAxis != AxisNone {
+		return planeAxis, planeT
+	}
+	return AxisNone, 0
 }
 
-func (g Gizmo) pickRotate(ray math3d.Ray, origin math3d.Vec3, scale, tol float32) (GizmoAxis, float32) {
+func (g Gizmo) pickRotate(worldRay, localRay math3d.Ray, origin math3d.Vec3, scale, tol float32) (GizmoAxis, float32) {
 	bestAxis := AxisNone
 	bestDist := float32(math.Inf(1))
 	bestT := float32(math.Inf(1))
@@ -408,27 +603,40 @@ func (g Gizmo) pickRotate(ray math3d.Ray, origin math3d.Vec3, scale, tol float32
 		{AxisZ, math3d.Vec3UnitZ()},
 	}
 	for _, r := range rings {
-		t, hit := ray.IntersectPlane(math3d.PlaneFromPointNormal(origin, r.normal))
+		t, hit := localRay.IntersectPlane(math3d.PlaneFromPointNormal(math3d.Vec3Zero(), r.normal))
 		if !hit {
 			continue
 		}
-		p := ray.At(t)
-		radialErr := float32(math.Abs(float64(p.Dist(origin) - scale)))
+		p := localRay.At(t)
+		radialErr := float32(math.Abs(float64(p.Len() - scale)))
 		if radialErr <= tol && (radialErr < bestDist-1e-5 || (math3d.ApproxEqual(radialErr, bestDist, 1e-5) && t < bestT)) {
 			bestAxis = r.axis
 			bestDist = radialErr
 			bestT = t
 		}
 	}
-	// Also test against the tessellated ring segments so rays near an edge-on
+	// Also test against the tessellated local ring segments so rays near an edge-on
 	// ring are not stolen by a more distant face-on ring.
+	localGizmo := Gizmo{RingSegments: g.RingSegments}
 	var buf [gizmoSegmentBuf]GizmoSegment
-	for _, seg := range g.rotateSegments(buf[:0], origin, scale) {
-		d, t := raySegmentDistance(ray, seg.A, seg.B)
+	for _, seg := range localGizmo.rotateSegments(buf[:0], math3d.Vec3Zero(), scale) {
+		d, t := raySegmentDistance(localRay, seg.A, seg.B)
 		if d <= tol && (d < bestDist-1e-5 || (math3d.ApproxEqual(d, bestDist, 1e-5) && t < bestT)) {
 			bestAxis = seg.Axis
 			bestDist = d
 			bestT = t
+		}
+	}
+	// Test view-aligned outer rotate ring when ViewDir is set.
+	if vn, ok := g.viewAxis(); ok {
+		outerR := gizmoScreenRotateScale * scale
+		if t, hit := worldRay.IntersectPlane(math3d.PlaneFromPointNormal(origin, vn)); hit {
+			radialErr := float32(math.Abs(float64(worldRay.At(t).Dist(origin) - outerR)))
+			if radialErr <= tol && (radialErr < bestDist-1e-5 || (math3d.ApproxEqual(radialErr, bestDist, 1e-5) && t < bestT)) {
+				bestAxis = AxisScreen
+				bestDist = radialErr
+				bestT = t
+			}
 		}
 	}
 	if bestAxis == AxisNone {
@@ -438,7 +646,8 @@ func (g Gizmo) pickRotate(ray math3d.Ray, origin math3d.Vec3, scale, tol float32
 }
 
 // DragTranslate computes the exact constrained 3D world-space translation delta
-// along axis from startRay to currentRay relative to origin.
+// along axis (in g's Orientation frame, world space by default) from startRay
+// to currentRay relative to origin.
 // When snap > 0, each active delta component is rounded to the nearest multiple
 // of snap.
 func (g Gizmo) DragTranslate(origin math3d.Vec3, axis GizmoAxis, startRay, currentRay math3d.Ray, snap float32) math3d.Vec3 {
@@ -447,10 +656,11 @@ func (g Gizmo) DragTranslate(origin math3d.Vec3, axis GizmoAxis, startRay, curre
 	}
 	r0 := math3d.Ray{Origin: startRay.Origin, Dir: startRay.Dir.Norm()}
 	r1 := math3d.Ray{Origin: currentRay.Origin, Dir: currentRay.Dir.Norm()}
+	q := g.orientation()
 
 	switch axis {
 	case AxisX, AxisY, AxisZ:
-		u := axisDirection(axis)
+		u := q.RotateVec3(axisDirection(axis))
 		s0, ok0 := closestParamOnLine(origin, u, r0)
 		s1, ok1 := closestParamOnLine(origin, u, r1)
 		if !ok0 || !ok1 {
@@ -460,7 +670,10 @@ func (g Gizmo) DragTranslate(origin math3d.Vec3, axis GizmoAxis, startRay, curre
 		return u.Scale(delta)
 
 	case AxisXY, AxisXZ, AxisYZ:
-		n := planeNormalForAxis(axis)
+		u0, v0, n0 := planeBasisForAxis(axis)
+		u := q.RotateVec3(u0)
+		v := q.RotateVec3(v0)
+		n := q.RotateVec3(n0)
 		const minPlaneCos = 0.02
 		if math.Abs(float64(r0.Dir.Dot(n))) < minPlaneCos || math.Abs(float64(r1.Dir.Dot(n))) < minPlaneCos {
 			return math3d.Vec3Zero()
@@ -472,8 +685,9 @@ func (g Gizmo) DragTranslate(origin math3d.Vec3, axis GizmoAxis, startRay, curre
 			return math3d.Vec3Zero()
 		}
 		delta := r1.At(t1).Sub(r0.At(t0))
-		delta = delta.Sub(n.Scale(delta.Dot(n)))
-		return snapVec3ForAxis(delta, axis, snap)
+		du := snapFloat(delta.Dot(u), snap)
+		dv := snapFloat(delta.Dot(v), snap)
+		return u.Scale(du).Add(v.Scale(dv))
 
 	case AxisAll:
 		n := r0.Dir.Neg()
@@ -495,19 +709,37 @@ func (g Gizmo) DragTranslate(origin math3d.Vec3, axis GizmoAxis, startRay, curre
 	}
 }
 
+func (g Gizmo) rotateAxisDir(axis GizmoAxis, fallbackRay math3d.Ray) math3d.Vec3 {
+	if axis == AxisScreen {
+		if vn, ok := g.viewAxis(); ok {
+			return vn
+		}
+		if fallbackRay.Dir.LenSq() > 0 {
+			return fallbackRay.Dir.Neg().Norm()
+		}
+		return math3d.Vec3Zero()
+	}
+	u := axisDirection(axis)
+	if u.LenSq() == 0 {
+		return math3d.Vec3Zero()
+	}
+	return g.orientation().RotateVec3(u)
+}
+
 // DragRotate computes the signed right-handed rotation angle in radians around
-// axis (AxisX, AxisY, or AxisZ) from startRay to currentRay relative to origin.
+// axis (AxisX, AxisY, AxisZ in g's Orientation frame, or AxisScreen around
+// ViewDir) from startRay to currentRay relative to origin.
 // When snap > 0, the angle is rounded to the nearest multiple of snap radians.
 func (g Gizmo) DragRotate(origin math3d.Vec3, axis GizmoAxis, startRay, currentRay math3d.Ray, snap float32) float32 {
 	if startRay.Dir.LenSq() == 0 || currentRay.Dir.LenSq() == 0 {
 		return 0
 	}
-	u := axisDirection(axis)
+	r0 := math3d.Ray{Origin: startRay.Origin, Dir: startRay.Dir.Norm()}
+	r1 := math3d.Ray{Origin: currentRay.Origin, Dir: currentRay.Dir.Norm()}
+	u := g.rotateAxisDir(axis, r0)
 	if u.LenSq() == 0 {
 		return 0
 	}
-	r0 := math3d.Ray{Origin: startRay.Origin, Dir: startRay.Dir.Norm()}
-	r1 := math3d.Ray{Origin: currentRay.Origin, Dir: currentRay.Dir.Norm()}
 
 	pl := math3d.PlaneFromPointNormal(origin, u)
 	t0, ok0 := r0.IntersectPlane(pl)
@@ -533,31 +765,61 @@ func (g Gizmo) DragRotate(origin math3d.Vec3, axis GizmoAxis, startRay, currentR
 // DragRotateQuat is a convenience wrapper around [Gizmo.DragRotate] returning
 // the rotation delta as a unit [math3d.Quat].
 func (g Gizmo) DragRotateQuat(origin math3d.Vec3, axis GizmoAxis, startRay, currentRay math3d.Ray, snap float32) math3d.Quat {
-	u := axisDirection(axis)
+	u := g.rotateAxisDir(axis, startRay)
 	if u.LenSq() == 0 {
 		return math3d.QuatIdentity()
 	}
 	return math3d.QuatFromAxisAngle(u, g.DragRotate(origin, axis, startRay, currentRay, snap))
 }
 
-// DragScale computes the constrained additive 3D scale delta along axis from
-// startRay to currentRay relative to origin (zero when the rays match; apply
-// as startScale.Add(delta)).
+// DragScale computes the constrained additive 3D scale delta along axis (in
+// g's Orientation local axis coordinates) from startRay to currentRay relative
+// to origin (zero when the rays match; apply as startScale.Add(delta)).
 //
 // For single axes (AxisX/AxisY/AxisZ) and planes (AxisXY/AxisXZ/AxisYZ), only
-// the active components vary. For AxisAll, all three components receive the
-// same uniform delta. When snap > 0, active components are rounded to the
+// the active local components vary. For AxisAll, all three components receive
+// the same uniform delta. When snap > 0, active components are rounded to the
 // nearest multiple of snap.
 func (g Gizmo) DragScale(origin math3d.Vec3, axis GizmoAxis, startRay, currentRay math3d.Ray, snap float32) math3d.Vec3 {
 	if startRay.Dir.LenSq() == 0 || currentRay.Dir.LenSq() == 0 {
 		return math3d.Vec3Zero()
 	}
+	r0 := math3d.Ray{Origin: startRay.Origin, Dir: startRay.Dir.Norm()}
+	r1 := math3d.Ray{Origin: currentRay.Origin, Dir: currentRay.Dir.Norm()}
+	q := g.orientation()
+
 	switch axis {
-	case AxisX, AxisY, AxisZ, AxisXY, AxisXZ, AxisYZ:
-		return g.DragTranslate(origin, axis, startRay, currentRay, snap)
+	case AxisX, AxisY, AxisZ:
+		uLocal := axisDirection(axis)
+		u := q.RotateVec3(uLocal)
+		s0, ok0 := closestParamOnLine(origin, u, r0)
+		s1, ok1 := closestParamOnLine(origin, u, r1)
+		if !ok0 || !ok1 {
+			return math3d.Vec3Zero()
+		}
+		return uLocal.Scale(snapFloat(s1-s0, snap))
+
+	case AxisXY, AxisXZ, AxisYZ:
+		u0, v0, n0 := planeBasisForAxis(axis)
+		u := q.RotateVec3(u0)
+		v := q.RotateVec3(v0)
+		n := q.RotateVec3(n0)
+		const minPlaneCos = 0.02
+		if math.Abs(float64(r0.Dir.Dot(n))) < minPlaneCos || math.Abs(float64(r1.Dir.Dot(n))) < minPlaneCos {
+			return math3d.Vec3Zero()
+		}
+		pl := math3d.PlaneFromPointNormal(origin, n)
+		t0, ok0 := r0.IntersectPlane(pl)
+		t1, ok1 := r1.IntersectPlane(pl)
+		if !ok0 || !ok1 {
+			return math3d.Vec3Zero()
+		}
+		delta := r1.At(t1).Sub(r0.At(t0))
+		du := snapFloat(delta.Dot(u), snap)
+		dv := snapFloat(delta.Dot(v), snap)
+		return u0.Scale(du).Add(v0.Scale(dv))
+
 	case AxisAll:
-		r0 := math3d.Ray{Origin: startRay.Origin, Dir: startRay.Dir.Norm()}
-		r1 := math3d.Ray{Origin: currentRay.Origin, Dir: currentRay.Dir.Norm()}
 		normal := r0.Dir.Neg()
 		pl := math3d.PlaneFromPointNormal(origin, normal)
 		t0, ok0 := r0.IntersectPlane(pl)
@@ -654,6 +916,60 @@ func (g Gizmo) DrawGizmo(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bo
 	d.Restore()
 }
 
+// DrawTransformControls draws a [scene3d.TransformControls]'s current gizmo
+// handles into d for cam and viewport, automatically applying local/world
+// orientation, camera-distance scaling, the view-aligned outer rotate ring,
+// and active/hovered handle highlighting.
+func DrawTransformControls(d *core.Drawing, cam *scene3d.Camera, viewport core.Bounds, tc *scene3d.TransformControls) {
+	if d == nil || cam == nil || tc == nil || tc.Node == nil {
+		return
+	}
+	g := Gizmo{
+		Orientation:   tc.Orientation(),
+		ViewDir:       cam.Forward().Neg(),
+		PickThreshold: tc.PickThreshold,
+	}
+	axis := tc.ActiveAxis()
+	if axis == scene3d.TransformAxisNone {
+		axis = tc.HoverAxis()
+	}
+	g.DrawGizmo(d, cam.ViewProj(), viewport, tc.Origin(), tc.GizmoScale(cam), gizmoModeFromScene3D(tc.Mode), gizmoAxisFromScene3D(axis))
+}
+
+func gizmoModeFromScene3D(m scene3d.TransformMode) GizmoMode {
+	switch m {
+	case scene3d.TransformRotate:
+		return GizmoRotate
+	case scene3d.TransformScale:
+		return GizmoScale
+	default:
+		return GizmoTranslate
+	}
+}
+
+func gizmoAxisFromScene3D(a scene3d.TransformAxis) GizmoAxis {
+	switch a {
+	case scene3d.TransformAxisX:
+		return AxisX
+	case scene3d.TransformAxisY:
+		return AxisY
+	case scene3d.TransformAxisZ:
+		return AxisZ
+	case scene3d.TransformAxisXY:
+		return AxisXY
+	case scene3d.TransformAxisXZ:
+		return AxisXZ
+	case scene3d.TransformAxisYZ:
+		return AxisYZ
+	case scene3d.TransformAxisAll:
+		return AxisAll
+	case scene3d.TransformAxisScreen:
+		return AxisScreen
+	default:
+		return AxisNone
+	}
+}
+
 func axisDirection(axis GizmoAxis) math3d.Vec3 {
 	switch axis {
 	case AxisX:
@@ -667,16 +983,16 @@ func axisDirection(axis GizmoAxis) math3d.Vec3 {
 	}
 }
 
-func planeNormalForAxis(axis GizmoAxis) math3d.Vec3 {
+func planeBasisForAxis(axis GizmoAxis) (u, v, n math3d.Vec3) {
 	switch axis {
 	case AxisXY:
-		return math3d.Vec3UnitZ()
+		return math3d.Vec3UnitX(), math3d.Vec3UnitY(), math3d.Vec3UnitZ()
 	case AxisXZ:
-		return math3d.Vec3UnitY()
+		return math3d.Vec3UnitX(), math3d.Vec3UnitZ(), math3d.Vec3UnitY()
 	case AxisYZ:
-		return math3d.Vec3UnitX()
+		return math3d.Vec3UnitY(), math3d.Vec3UnitZ(), math3d.Vec3UnitX()
 	default:
-		return math3d.Vec3Zero()
+		return math3d.Vec3Zero(), math3d.Vec3Zero(), math3d.Vec3Zero()
 	}
 }
 

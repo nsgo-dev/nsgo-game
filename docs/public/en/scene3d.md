@@ -70,9 +70,15 @@ Create perspective or orthographic cameras with `NewPerspectiveCamera` / `NewOrt
 
 | Controller | Constructor | Key methods |
 | --- | --- | --- |
-| `OrbitController` | `NewOrbitController(target, dist)` | `Orbit`, `Zoom`, `Pan`, `SetTarget`, `SetAngles`, `Snap`, `Update(cam, dt)` |
+| `OrbitController` | `NewOrbitController(target, dist)`, `NewMapController(target, dist)` | `Orbit`, `Zoom`, `ZoomBy`, `ZoomToCursor`, `Pan` (`PanScreenSpace` / `PanGroundPlane`), `MinYaw`/`MaxYaw`, `AutoRotate`, `OrthoHeight` zoom, `Snap`, `Update(cam, dt)` |
+| `ArcballController` | `NewArcballController(target, dist)` | Gimbal-free quaternion `DragArcball`, `Rotate`, `Roll`, `Pan`, `Zoom`/`ZoomBy`, `OrthoHeight` zoom, `Update(cam, dt)` |
+| `FlyController` | `NewFreeFlyController(pos)` | 6-DOF quaternion `Look`, `Roll`, `Rotate`, `Move`, `MoveKeys` (WASD/QE/Shift), `MoveDamping`/`LookDamping`, `Update(cam, dt)` |
 | `FPSController` | `NewFPSController(pos)`, `NewFlyController(pos, target)` | `Look(dYaw, dPitch)` (with `MaxLookDelta` spike guard), `LookAt(target)`, `Move(fwd, right, up, dt)`, `Apply(cam)` (`Grounded` locks horizontal motion to XZ) |
 | `ThirdPersonController` | `NewThirdPersonController()` | `Snap`, `Update(cam, targetPos, targetForward, dt)` with `ObstructionCheck` |
+
+Route platform-neutral pointer, wheel, and multi-touch gestures (1-finger orbit/look, 2-finger pinch-zoom + pan) to any of `OrbitController`, `ArcballController`, or `FlyController` through `CameraInputAdapter` (`NewOrbitInputAdapter`, `NewArcballInputAdapter`, `NewFlyInputAdapter`) with customizable `CameraInputConfig.Bind` presets (`DefaultCameraBinding`, `MapCameraBinding`, `FlyCameraBinding`).
+
+For direct 3D object manipulation, `TransformControls` (`NewTransformControls`) attaches to a `*Node` with `TransformTranslate`/`TransformRotate`/`TransformScale` modes, `TransformSpaceWorld`/`TransformSpaceLocal` alignment, axis/planar/screen-ring picking (`PointerDown`/`PointerMove`/`PointerUp`/`Cancel`), snapping (`TranslateSnap`/`RotateSnap`/`ScaleSnap`), and parent-hierarchy-aware world-to-local updates (render its handles with `render3d.DrawTransformControls`). `DragControls` (`NewDragControls`) drags picked or attached nodes directly on either the camera-facing plane (`DragPlaneCamera`) or a custom `math3d.Plane` (`DragPlaneCustom`) with optional snapping and rollback on `Cancel`.
 
 ```go
 cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3, Z: 8}, math3d.DegToRad(60), 16.0/9.0, 0.1, 300)
@@ -129,6 +135,8 @@ if hit, ok := scene3d.Pick(sc, cam, pointerX, pointerY, viewW, viewH, scene3d.La
 ```
 
 Use `PickAll` when you need every hit sorted front-to-back along `cam.ScreenRay(screenX, screenY, viewW, viewH)`, and `cam.WorldToScreen` to project 3D points into 2D viewport coordinates.
+
+For 3D marquee selection, `SelectionFrustum(cam, x0, y0, x1, y1, viewW, viewH)` builds the exact 6-plane sub-frustum across perspective, orthographic, forward-Z, finite reversed-Z, and infinite reversed-Z cameras regardless of corner drag order. Query the scene's BVH with `sc.SelectBox` or zero-allocation `sc.SelectBoxInto` in either `SelectBoxTouch` (intersects sub-frustum) or `SelectBoxEnclose` (all 8 AABB corners inside sub-frustum) mode while honoring visibility and layer masks.
 
 ## Box-projected 3D decals
 
