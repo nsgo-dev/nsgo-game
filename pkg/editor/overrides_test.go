@@ -1111,3 +1111,65 @@ layers:
 		}
 	}
 }
+
+func TestScriptOverrideSurvivesRevertAndAppliesToSource(t *testing.T) {
+	dir, ed := setupOverrideProject(t, map[string]string{
+		"scenes/level.scene.yaml": `version: 2
+layers:
+  - name: actors
+    objects:
+      - id: slime_1
+        scene: scenes/slime.scene.yaml
+        overrides:
+          body:
+            x: 5
+            script:
+              path: scripts/patrol.ts
+              props:
+                speed: 200
+`,
+	})
+	if err := ed.OpenScene("scenes/level.scene.yaml"); err != nil {
+		t.Fatalf("OpenScene: %v", err)
+	}
+	const body = "slime_1/body"
+	if fields := ed.ObjectOverrideFields(body); !slices.Contains(fields, "script") || !slices.Contains(fields, "x") {
+		t.Fatalf("ObjectOverrideFields(%s) = %v, want script and x", body, fields)
+	}
+	if got := ed.ObjectBaseValue(body, "script"); got != "none" {
+		t.Fatalf("ObjectBaseValue(script) = %q, want none", got)
+	}
+
+	// Reverting the last non-script field must keep the script override.
+	if err := ed.RevertObjectOverrideField(body, "x"); err != nil {
+		t.Fatalf("RevertObjectOverrideField(x): %v", err)
+	}
+	resolved, _ := ed.FindResolvedObject(body)
+	if resolved == nil || resolved.Script == nil || resolved.Script.Path != "scripts/patrol.ts" {
+		t.Fatalf("resolved body script after reverting x = %+v, want scripts/patrol.ts", resolved)
+	}
+
+	if err := ed.ApplyOverridesToSource("slime_1"); err != nil {
+		t.Fatalf("ApplyOverridesToSource: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "scenes", "slime.scene.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := sceneformat.Parse(data)
+	if err != nil {
+		t.Fatalf("Parse slime source: %v", err)
+	}
+	var got *sceneformat.ScriptDoc
+	for li := range src.Layers {
+		sceneformat.WalkObjects(src.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+			if o.ID == "body" {
+				got = o.Script
+			}
+			return true
+		})
+	}
+	if got == nil || got.Path != "scripts/patrol.ts" {
+		t.Fatalf("slime body script after ApplyOverridesToSource = %+v, want scripts/patrol.ts", got)
+	}
+}

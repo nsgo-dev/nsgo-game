@@ -607,6 +607,9 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	if ov.Camera != nil {
 		fields = append(fields, "camera")
 	}
+	if ov.Script != nil {
+		fields = append(fields, "script")
+	}
 	for _, k := range sortedMapKeys(ov.Properties) {
 		fields = append(fields, "property:"+k)
 	}
@@ -806,6 +809,11 @@ func (e *Editor) ObjectBaseValue(objectID, fieldKey string) string {
 			return "none"
 		}
 		return string(base.Camera.EffectiveProjection())
+	case "script":
+		if base.Script == nil {
+			return "none"
+		}
+		return base.Script.Path
 	}
 	if propKey, ok := strings.CutPrefix(fieldKey, "property:"); ok {
 		if base.Properties != nil {
@@ -933,6 +941,8 @@ func (e *Editor) RevertObjectOverrideField(objectID, fieldKey string) error {
 			ov.Light = nil
 		case "camera":
 			ov.Camera = nil
+		case "script":
+			ov.Script = nil
 		default:
 			if propKey, ok := strings.CutPrefix(fieldKey, "property:"); ok {
 				if ov.Properties != nil {
@@ -1916,6 +1926,9 @@ func applyObjectOverrideToDoc(o *sceneformat.ObjectDoc, ov sceneformat.ObjectOve
 	if ov.Camera != nil {
 		o.Camera = ov.Camera.Clone()
 	}
+	if ov.Script != nil {
+		o.Script = ov.Script.Clone()
+	}
 	if len(ov.Components) > 0 {
 		if o.Components == nil {
 			o.Components = make(map[string]any, len(ov.Components))
@@ -2053,6 +2066,9 @@ func mergeObjectOverride(dst, src sceneformat.ObjectOverride) sceneformat.Object
 	}
 	if src.Camera != nil {
 		out.Camera = src.Camera.Clone()
+	}
+	if src.Script != nil {
+		out.Script = src.Script.Clone()
 	}
 	if len(src.Components) > 0 {
 		if out.Components == nil {
@@ -2384,6 +2400,7 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.Label3D == nil &&
 		ov.Sprite3D == nil &&
 		ov.Path3D == nil &&
+		ov.Script == nil &&
 		len(ov.Components) == 0 &&
 		len(ov.Properties) == 0 &&
 		len(ov.Parameters) == 0 &&

@@ -584,7 +584,7 @@ func (s *BuiltScene) reconcileDataLayers() error {
 		if len(batch) == 0 {
 			break
 		}
-		if _, err := s.commitStagedObjects(batch, nil, s.resolver, nil, nil); err != nil {
+		if _, err := s.commitStagedObjects(batch, nil, s.resolver, nil, nil, nil); err != nil {
 			return err
 		}
 	}
@@ -992,12 +992,15 @@ func (s *BuiltScene) stageUnprefixedObject(
 
 // commitStagedObjects atomically attaches a batch of stagedObject values and
 // optional intra-batch connections to s, updating every runtime subsystem.
+// When world and scripts are non-nil, it binds each spawned object's gameplay
+// script after the batch's components spawn.
 func (s *BuiltScene) commitStagedObjects(
 	staged []*stagedObject,
 	conns []ConnectionDoc,
 	resolver AssetResolver,
 	world *entities.World,
 	signals *Signals,
+	scripts ScriptBinder,
 ) ([]string, error) {
 	if len(staged) == 0 {
 		return nil, nil
@@ -1115,7 +1118,9 @@ func (s *BuiltScene) commitStagedObjects(
 	if world != nil {
 		allLayers := make(map[string]string)
 		var created []entities.Entity
+		var boundScripts []boundScript
 		rollbackEntities := func() {
+			unbindSubtreeScripts(scripts, world, boundScripts)
 			for i := len(created) - 1; i >= 0; i-- {
 				world.Destroy(created[i])
 			}
@@ -1149,6 +1154,12 @@ func (s *BuiltScene) commitStagedObjects(
 		}
 		for _, st := range staged {
 			if err := runSubtreeComponentSpawns(st.rootBO, st.layer, world, st.compPlan, allSpawned, allLayers, fallback); err != nil {
+				rollbackEntities()
+				return nil, err
+			}
+		}
+		for _, st := range staged {
+			if err := bindSubtreeScripts(st.rootBO, st.layer, world, allSpawned, scripts, &boundScripts); err != nil {
 				rollbackEntities()
 				return nil, err
 			}
@@ -1316,7 +1327,7 @@ func (s *BuiltScene) insertUnprefixedObject(
 	if err != nil {
 		return nil, err
 	}
-	return s.commitStagedObjects([]*stagedObject{st}, nil, resolver, world, signals)
+	return s.commitStagedObjects([]*stagedObject{st}, nil, resolver, world, signals, nil)
 }
 
 func applyObjectStateToDoc(o *ObjectDoc, st save.ObjectState) {

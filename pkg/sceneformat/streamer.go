@@ -165,6 +165,8 @@ type StreamerConfig struct {
 	// Components optionally validates components and runs ComponentType.Spawn
 	// factories for streamed objects.
 	Components *ComponentRegistry
+	// Scripts optionally binds gameplay script controllers (from ObjectDoc.Script or components.script) to the entities spawned into World for always-loaded and streamed objects; unloading an object unbinds its script.
+	Scripts ScriptBinder
 	// Persistence optionally provides an external save.Persistence store for
 	// per-object state overrides surviving unload/reload. When nil, Streamer
 	// maintains an internal store accessible via Snapshot/Restore and helper methods.
@@ -288,6 +290,7 @@ type Streamer struct {
 	signals   *Signals
 	world     *entities.World
 	compReg   *ComponentRegistry
+	scripts   ScriptBinder
 	persist   *save.Persistence
 	scenePath string
 
@@ -442,7 +445,7 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 		}
 	}
 	if world != nil {
-		spawned, err := SpawnEntitiesWith(built.Doc, world, SpawnOptions{Components: compReg})
+		spawned, err := SpawnEntitiesWith(built.Doc, world, SpawnOptions{Components: compReg, Scripts: cfg.Scripts})
 		if err != nil {
 			return nil, fmt.Errorf("sceneformat: spawn always-loaded entities: %w", err)
 		}
@@ -450,6 +453,11 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 			if bo := built.Objects[id]; bo != nil {
 				bo.world = world
 				bo.entity = e
+				if cfg.Scripts != nil {
+					if _, hasScript, _ := ExtractScript(bo.Doc); hasScript {
+						bo.scripts = cfg.Scripts
+					}
+				}
 			}
 			if built.entityByObj == nil {
 				built.entityByObj = make(map[string]entities.Entity)
@@ -493,6 +501,7 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 		signals:             sig,
 		world:               world,
 		compReg:             compReg,
+		scripts:             cfg.Scripts,
 		persist:             persist,
 		scenePath:           scenePath,
 		cellEntries:         make(map[CellKey]PartitionCellEntry, len(manifest.Cells)),
@@ -1471,7 +1480,7 @@ func (s *Streamer) commitCell(sc *stagingCell) {
 		}
 	}
 
-	committedIDs, err := s.scene.commitStagedObjects(sc.staged, liveConns, s.cfg.Resolver, s.world, s.signals)
+	committedIDs, err := s.scene.commitStagedObjects(sc.staged, liveConns, s.cfg.Resolver, s.world, s.signals, s.scripts)
 	if err != nil {
 		s.failed[sc.key] = struct{}{}
 		if s.cfg.OnError != nil {
@@ -1799,7 +1808,7 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 				}
 				conns = append(conns, cloneConnection(c))
 			}
-			committedIDs, err := s.scene.commitStagedObjects(toStage, conns, s.cfg.Resolver, s.world, s.signals)
+			committedIDs, err := s.scene.commitStagedObjects(toStage, conns, s.cfg.Resolver, s.world, s.signals, s.scripts)
 			if err != nil {
 				return &CellError{Key: key, File: cc.file, Err: err}
 			}

@@ -541,3 +541,81 @@ func TestScriptComponentWholeFloatRoundTrip(t *testing.T) {
 		t.Fatalf("override components.script.props.speed decoded as %T (%v), want float64", ovProps["speed"], ovProps["speed"])
 	}
 }
+
+func TestSpawnConnectedWithBindsScripts(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "guard", Script: &sceneformat.ScriptDoc{Path: "scripts/guard.ts"}},
+				{ID: "crate"},
+			},
+		}},
+	}
+	w := entities.NewWorld()
+	binder := &fakeScriptBinder{}
+	spawned, sig, err := sceneformat.SpawnConnectedWith(doc, w, sceneformat.SpawnOptions{Components: sceneformat.NewComponentRegistry(), Scripts: binder}, nil)
+	if err != nil {
+		t.Fatalf("SpawnConnectedWith: %v", err)
+	}
+	if sig == nil || len(spawned) != 2 {
+		t.Fatalf("SpawnConnectedWith = (%d entities, signals %v), want 2 entities and signals", len(spawned), sig)
+	}
+	if want := []string{"world/guard=scripts/guard.ts"}; !slices.Equal(binder.bound, want) {
+		t.Fatalf("bound = %v, want %v", binder.bound, want)
+	}
+}
+
+func TestScriptStreamerBindsAndUnbindsStreamedObjects(t *testing.T) {
+	atlas := makeStreamTestAtlas("tile")
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Partition: &sceneformat.Partition{
+			CellSize:     100,
+			LoadRadius:   1,
+			UnloadRadius: 2,
+		},
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "director", X: 50, Y: 50, AlwaysLoaded: true, Script: &sceneformat.ScriptDoc{Path: "scripts/director.ts"}},
+				{ID: "guard", X: 950, Y: 50, Sprite: &sceneformat.SpriteRef{Atlas: "main", Frame: "tile"}, Script: &sceneformat.ScriptDoc{Path: "scripts/guard.ts"}},
+			},
+		}},
+	}
+	res, err := sceneformat.PartitionScene(doc, sceneformat.PartitionOptions{Source: "scenes/scripted.scene.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binder := &fakeScriptBinder{}
+	st, err := sceneformat.NewStreamer(sceneformat.StreamerConfig{
+		Result:   res,
+		Resolver: sceneformat.AtlasMap{"main": atlas},
+		World:    entities.NewWorld(),
+		Scripts:  binder,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if want := []string{"world/director=scripts/director.ts"}; !slices.Equal(binder.bound, want) {
+		t.Fatalf("bound after NewStreamer = %v, want %v", binder.bound, want)
+	}
+
+	st.Update([]sceneformat.StreamingSource{{X: 950, Y: 50, Wait: true}})
+	if st.Scene().Object("guard") == nil {
+		t.Fatal("guard cell did not load")
+	}
+	if want := []string{"world/director=scripts/director.ts", "world/guard=scripts/guard.ts"}; !slices.Equal(binder.bound, want) {
+		t.Fatalf("bound after cell load = %v, want %v", binder.bound, want)
+	}
+
+	st.Update([]sceneformat.StreamingSource{{X: 50, Y: 50, Wait: true}})
+	if st.Scene().Object("guard") != nil {
+		t.Fatal("guard cell did not unload")
+	}
+	if len(binder.unbound) != 1 {
+		t.Fatalf("UnbindEntityScript calls after cell unload = %d, want 1", len(binder.unbound))
+	}
+}
