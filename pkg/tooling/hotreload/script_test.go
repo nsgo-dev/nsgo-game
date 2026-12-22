@@ -209,3 +209,91 @@ func TestDevScriptsDirAndWatcher(t *testing.T) {
 		t.Fatalf("NewDevScriptWatcher = %v, want dir %q", w, dir)
 	}
 }
+
+type recordingReloader struct {
+	calls atomic.Int32
+	last  atomic.Value
+}
+
+func (r *recordingReloader) ReloadScript(relPath string, _ []byte) (bool, error) {
+	r.last.Store(relPath)
+	r.calls.Add(1)
+	return true, nil
+}
+
+func TestWatchScriptsRefusesExternalSymlinkAndSkipsIgnoredDirs(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "secret.ts")
+	if err := os.WriteFile(outsideFile, []byte("export const v = 1;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scriptsDir := filepath.Join(dir, "scripts")
+	nodeModulesDir := filepath.Join(dir, "node_modules", "pkg")
+	hiddenDir := filepath.Join(dir, ".hidden")
+	testdataDir := filepath.Join(dir, "testdata")
+	for _, d := range []string{scriptsDir, nodeModulesDir, hiddenDir, testdataDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(scriptsDir, "escape.ts")); err != nil {
+		t.Skipf("symlinks unsupported on this platform: %v", err)
+	}
+	validFile := filepath.Join(scriptsDir, "ok.ts")
+	if err := os.WriteFile(validFile, []byte("export const v = 1;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	clock := newWatchClock()
+	reloader := &recordingReloader{}
+	var patternHits atomic.Int32
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		w := hotreload.NewWatcher(cx, dir, hotreload.WithClock(clock.now))
+		w.WatchScripts(reloader, nil)
+		w.WatchPattern(".ts", func(relPath string, _ []byte) {
+			if relPath == "scripts/escape.ts" {
+				patternHits.Add(1)
+			}
+		})
+		return core.View{}
+	})
+
+	// Mutate the outside symlink target AND write files inside node_modules, .hidden, and testdata.
+	if err := os.WriteFile(outsideFile, []byte("export const v = 2;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeModulesDir, "dep.ts"), []byte("export const a = 1;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hiddenDir, "secret.ts"), []byte("export const b = 1;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(testdataDir, "fixture.ts"), []byte("export const c = 1;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	clock.awaitPoll(app)
+	clock.advance(hotreload.DefaultDebounce)
+	clock.awaitPoll(app)
+	app.Settle()
+
+	if reloader.calls.Load() != 0 {
+		t.Fatalf("WatchScripts unexpectedly fired %d times (last=%v) for ignored/symlinked files", reloader.calls.Load(), reloader.last.Load())
+	}
+	if patternHits.Load() != 0 {
+		t.Fatalf("WatchPattern unexpectedly delivered external symlink %d times", patternHits.Load())
+	}
+
+	// Sanity check: editing the legitimate script still fires WatchScripts.
+	if err := os.WriteFile(validFile, []byte("export const v = 2;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clock.awaitPoll(app)
+	clock.advance(hotreload.DefaultDebounce)
+	app.WaitUntil(5*time.Second, func() bool { return reloader.calls.Load() == 1 })
+	if got, _ := reloader.last.Load().(string); got != "scripts/ok.ts" {
+		t.Fatalf("reloaded = %q, want scripts/ok.ts", got)
+	}
+}

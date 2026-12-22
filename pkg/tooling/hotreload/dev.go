@@ -44,8 +44,9 @@ func DevScriptsDir() string {
 	return filepath.Clean(dir)
 }
 
-// NewDevScriptWatcher starts a Watcher on DevScriptsDir under cx when the game runs under `game dev` with a gameplay scripts directory, and returns nil otherwise. Every Watcher method does nothing on nil, so a game can call it unconditionally:
+// NewDevScriptWatcher starts a Watcher on DevScriptsDir under cx when the game runs under `game dev` with a gameplay scripts directory, and returns nil otherwise. Because the watcher roots at DevScriptsDir (for example `<project>/scripts`) while scene files reference paths relative to the project root (`scripts/patrol.tsx`), pass `WatchPrefix: "scripts"` (matching the scripts directory name) to modding.NewScriptHost. Every Watcher method does nothing on nil, so a game can call it unconditionally:
 //
+//	host := modding.NewScriptHost(cx, modding.ScriptHostOptions{Dir: projectDir, WatchPrefix: "scripts"})
 //	w := hotreload.NewDevScriptWatcher(cx)
 //	w.WatchScripts(host, nil)
 func NewDevScriptWatcher(cx *core.Scope, opts ...Option) *Watcher {

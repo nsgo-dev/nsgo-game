@@ -69,7 +69,7 @@ const (
 	FieldMap
 )
 
-// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes", "vec3", "collider_shapes3d", "[][3]float64", "[]float64" or "[][][2]float64".
+// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes", "vec3", "collider_shapes3d", "[][3]float64", "[]float64", "[][][2]float64", or "map[string]any".
 func (k FieldKind) String() string {
 	switch k {
 	case FieldBool:

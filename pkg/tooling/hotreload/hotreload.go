@@ -26,9 +26,10 @@ type Watcher struct {
 	// Version increments on every delivered reload. Read it (or call Generation) inside a core.Canvas Draw callback or core.Effect to react automatically.
 	Version *core.Signal[int]
 
-	cx  *core.Scope
-	dir string
-	cfg config
+	cx      *core.Scope
+	dir     string
+	realDir string
+	cfg     config
 
 	mu       sync.Mutex
 	watches  []*fileWatch
@@ -89,9 +90,65 @@ type fileWatch struct {
 }
 
 type patternWatch struct {
-	ext      string
-	onChange func(relPath string, data []byte)
-	files    map[string]*fileEntry
+	ext        string
+	scriptOnly bool
+	onChange   func(relPath string, data []byte)
+	files      map[string]*fileEntry
+}
+
+func resolveRealDir(dir string) string {
+	clean := filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+func isSkippedWalkDir(name string, scriptOnly bool) bool {
+	if name == "" || strings.HasPrefix(name, ".") || name == "node_modules" {
+		return true
+	}
+	if scriptOnly && name == "testdata" {
+		return true
+	}
+	return false
+}
+
+func (w *Watcher) containedPath(fullPath string) bool {
+	resolved, err := filepath.EvalSymlinks(fullPath)
+	if err != nil {
+		return false
+	}
+	resolved = filepath.Clean(resolved)
+	root := w.realDir
+	if root == "" {
+		root = resolveRealDir(w.dir)
+	} else if r, rerr := filepath.EvalSymlinks(w.dir); rerr == nil {
+		root = filepath.Clean(r)
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (w *Watcher) statWatchedEntry(fullPath string, d fs.DirEntry) (fs.FileInfo, bool) {
+	if d.Type()&fs.ModeSymlink != 0 {
+		if !w.containedPath(fullPath) {
+			return nil, false
+		}
+		info, err := os.Stat(fullPath)
+		if err != nil || info.IsDir() {
+			return nil, false
+		}
+		return info, true
+	}
+	info, err := d.Info()
+	if err != nil || info.IsDir() {
+		return nil, false
+	}
+	return info, true
 }
 
 // NewWatcher starts a Watcher polling dir under cx until cx is disposed or Stop is called.
@@ -102,10 +159,12 @@ func NewWatcher(cx *core.Scope, dir string, opts ...Option) *Watcher {
 			opt(&cfg)
 		}
 	}
+	cleanDir := filepath.Clean(dir)
 	w := &Watcher{
 		Version: core.NewSignal(cx, 0),
 		cx:      cx,
-		dir:     filepath.Clean(dir),
+		dir:     cleanDir,
+		realDir: resolveRealDir(cleanDir),
 		cfg:     cfg,
 		stopCh:  make(chan struct{}),
 		doneCh:  make(chan struct{}),
@@ -214,7 +273,7 @@ func (w *Watcher) WatchMaterials(r *MaterialReloader) {
 	r.Watch(w)
 }
 
-// WatchScripts watches .ts, .tsx, and .js gameplay scripts under the watcher's directory (skipping .d.ts files, hidden directories, and node_modules) and passes changed files to r.ReloadScript on the engine goroutine. Untracked scripts are skipped; when a tracked script reloads or fails (keeping the previous working version active), onReload, if non-nil, receives its slash-separated path and any error (typically a *loaderr.Error).
+// WatchScripts watches .ts, .tsx, and .js gameplay scripts under the watcher's directory (skipping .d.ts files, hidden directories, node_modules, testdata, and symlinks outside the watched root) and passes changed files to r.ReloadScript on the engine goroutine. Untracked scripts are skipped; when a tracked script reloads or fails (keeping the previous working version active), onReload, if non-nil, receives its slash-separated path and any error (typically a *loaderr.Error).
 func (w *Watcher) WatchScripts(r ScriptReloader, onReload func(path string, err error)) {
 	if w == nil || r == nil || w.stopped.Load() {
 		return
@@ -229,12 +288,16 @@ func (w *Watcher) WatchScripts(r ScriptReloader, onReload func(path string, err 
 		}
 	}
 	for _, ext := range ScriptExtensions() {
-		w.WatchPattern(ext, reload)
+		w.watchPattern(ext, true, reload)
 	}
 }
 
 // WatchPattern watches every file under the watcher's directory whose extension matches ext (for example ".json" or "json", or "" / "*" for all files) and calls onChange on the engine goroutine with the slash-separated relative path and file bytes when a matching file is created or modified.
 func (w *Watcher) WatchPattern(ext string, onChange func(relPath string, data []byte)) {
+	w.watchPattern(ext, false, onChange)
+}
+
+func (w *Watcher) watchPattern(ext string, scriptOnly bool, onChange func(relPath string, data []byte)) {
 	if w == nil || onChange == nil || w.stopped.Load() {
 		return
 	}
@@ -246,7 +309,7 @@ func (w *Watcher) WatchPattern(ext string, onChange func(relPath string, data []
 			return nil
 		}
 		if d.IsDir() {
-			if path != w.dir && d.Name() == ".git" {
+			if path != w.dir && isSkippedWalkDir(d.Name(), scriptOnly) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -259,17 +322,25 @@ func (w *Watcher) WatchPattern(ext string, onChange func(relPath string, data []
 			return nil
 		}
 		slashRel := filepath.ToSlash(rel)
+		if scriptOnly && isIgnoredScriptWatchPath(slashRel) {
+			return nil
+		}
+		info, ok := w.statWatchedEntry(path, d)
+		if !ok {
+			return nil
+		}
 		files[slashRel] = &fileEntry{
 			fullPath:  path,
 			relPath:   slashRel,
-			delivered: snapshotStat(path, d, now),
+			delivered: snapshotInfo(path, info, now),
 		}
 		return nil
 	})
 	pw := &patternWatch{
-		ext:      normExt,
-		onChange: onChange,
-		files:    files,
+		ext:        normExt,
+		scriptOnly: scriptOnly,
+		onChange:   onChange,
+		files:      files,
 	}
 	w.mu.Lock()
 	w.patterns = append(w.patterns, pw)
@@ -342,8 +413,12 @@ func (w *Watcher) poll(now time.Time) time.Duration {
 
 	if len(patterns) > 0 && !w.stopped.Load() {
 		seen := make([]map[string]struct{}, len(patterns))
+		allScriptOnly := true
 		for i, pw := range patterns {
 			seen[i] = make(map[string]struct{}, len(pw.files))
+			if !pw.scriptOnly {
+				allScriptOnly = false
+			}
 		}
 		w.walkCount.Add(1)
 		_ = filepath.WalkDir(w.dir, func(path string, d fs.DirEntry, err error) error {
@@ -354,7 +429,7 @@ func (w *Watcher) poll(now time.Time) time.Duration {
 				return filepath.SkipAll
 			}
 			if d.IsDir() {
-				if path != w.dir && d.Name() == ".git" {
+				if path != w.dir && isSkippedWalkDir(d.Name(), allScriptOnly) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -362,7 +437,7 @@ func (w *Watcher) poll(now time.Time) time.Duration {
 			var (
 				name     = d.Name()
 				info     fs.FileInfo
-				infoErr  error
+				infoOK   bool
 				gotInfo  bool
 				slashRel string
 				relOK    bool
@@ -375,17 +450,20 @@ func (w *Watcher) poll(now time.Time) time.Duration {
 					continue
 				}
 				if !gotInfo {
-					info, infoErr = d.Info()
+					info, infoOK = w.statWatchedEntry(path, d)
 					gotInfo = true
-					if infoErr == nil {
+					if infoOK {
 						if rel, rerr := filepath.Rel(w.dir, path); rerr == nil {
 							slashRel = filepath.ToSlash(rel)
 							relOK = true
 						}
 					}
 				}
-				if infoErr != nil || !relOK {
+				if !infoOK || !relOK {
 					break
+				}
+				if pw.scriptOnly && isIgnoredScriptWatchPath(slashRel) {
+					continue
 				}
 				seen[i][slashRel] = struct{}{}
 				entry, ok := pw.files[slashRel]
@@ -544,10 +622,9 @@ func snapshotFile(path string) fileFingerprint {
 	}
 }
 
-// snapshotStat fingerprints the file at path, which d lists, from its modification time and size alone when that time is far enough before now for a later write to move it (racyWindow), so registering a pattern over a large directory reads no file on the engine goroutine; a file modified more recently is hashed, as snapshotFile does.
-func snapshotStat(path string, d fs.DirEntry, now time.Time) fileFingerprint {
-	info, err := d.Info()
-	if err != nil {
+// snapshotInfo fingerprints the file at path from info alone when its modification time is far enough before now for a later write to move it (racyWindow), so registering a pattern over a large directory reads no file on the engine goroutine; a file modified more recently is hashed, as snapshotFile does.
+func snapshotInfo(path string, info fs.FileInfo, now time.Time) fileFingerprint {
+	if info == nil {
 		return fileFingerprint{}
 	}
 	if now.Sub(info.ModTime()) < racyWindow {

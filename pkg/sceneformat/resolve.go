@@ -1298,11 +1298,15 @@ func cloneAny(v any) any {
 		return out
 	case []string:
 		return slices.Clone(x)
+	case []bool:
+		return slices.Clone(x)
 	case []float64:
 		return slices.Clone(x)
 	case []float32:
 		return slices.Clone(x)
 	case []int:
+		return slices.Clone(x)
+	case []int64:
 		return slices.Clone(x)
 	case [][2]float64:
 		return slices.Clone(x)

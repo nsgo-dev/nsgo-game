@@ -548,6 +548,7 @@ type BuiltObject struct {
 	world              *entities.World
 	entity             entities.Entity
 	signals            *Signals
+	scripts            ScriptBinder
 	poolSlot           *instancePoolSlot
 }
 

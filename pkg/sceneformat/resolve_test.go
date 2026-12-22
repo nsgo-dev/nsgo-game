@@ -738,6 +738,20 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 								Fill:   &sceneformat.Graphics2DFillDoc{Color: "#ffffff"},
 							}},
 						}))
+					case reflect.TypeFor[sceneformat.CanvasGroupDoc]():
+						e.Set(reflect.ValueOf(sceneformat.CanvasGroupDoc{
+							Alpha: sceneformat.Float32(0.8),
+							Blend: sceneformat.CanvasGroupBlendMultiply,
+						}))
+					case reflect.TypeFor[sceneformat.BackBufferCopyDoc]():
+						e.Set(reflect.ValueOf(sceneformat.BackBufferCopyDoc{
+							Mode: sceneformat.BackBufferCopyViewport,
+						}))
+					case reflect.TypeFor[sceneformat.ScriptDoc]():
+						e.Set(reflect.ValueOf(sceneformat.ScriptDoc{
+							Path:  "scripts/patrol.tsx",
+							Props: map[string]any{"speed": 4.5},
+						}))
 					default:
 						t.Fatalf("unhandled struct override field type %v", e.Type())
 					}

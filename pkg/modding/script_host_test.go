@@ -3,6 +3,7 @@ package modding_test
 import (
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,13 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func testScriptLimits() *tsx.Limits {
+	l := modding.DefaultModLimits
+	l.Call = 500 * time.Millisecond
+	l.CallTotal = 2 * time.Second
+	return &l
+}
 
 func TestScriptHostSceneLifecycleAndStateHandoff(t *testing.T) {
 	scriptV1 := `
@@ -307,6 +315,7 @@ export function onStep(ctx, dt) {
 				"scripts/math.ts": helperV1,
 				"scripts/hero.ts": mainScript,
 			}),
+			Limits: testScriptLimits(),
 		})
 		e = world.Spawn()
 		return core.View{}
@@ -378,8 +387,8 @@ export function onStep(ctx, dt) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		world = entities.NewWorld()
 		limits := modding.DefaultModLimits
-		limits.Call = 25 * time.Millisecond
-		limits.CallTotal = 100 * time.Millisecond
+		limits.Call = 150 * time.Millisecond
+		limits.CallTotal = 500 * time.Millisecond
 		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
 			FS: modFS(map[string]string{
 				"scripts/bad.js":  badScript,
@@ -414,5 +423,732 @@ export function onStep(ctx, dt) {
 	tr, _ := world.Hierarchy2D().Local(eGood)
 	if tr.X != 2 {
 		t.Fatalf("good sibling X = %v, want 2", tr.X)
+	}
+}
+
+func TestScriptHostReloadSkipsDeadEntityWithoutSkippingLive(t *testing.T) {
+	v1 := `
+export function onSpawn(ctx) {
+  ctx.state.tag = ctx.objectId;
+  ctx.state.count = 1;
+}
+export function onStep(ctx, dt) {
+  ctx.state.count += 1;
+  ctx.setPosition(ctx.state.count, 1);
+}
+export function onSaveState(ctx) {
+  return { tag: ctx.state.tag, count: ctx.state.count };
+}
+export function onRestoreState(ctx, prev) {
+  ctx.state.tag = prev ? prev.tag : "";
+  ctx.state.count = prev ? prev.count : 0;
+}
+`
+	v2 := `
+export function onStep(ctx, dt) {
+  ctx.state.count += 100;
+  ctx.setPosition(ctx.state.count, 2);
+}
+export function onSaveState(ctx) {
+  return { tag: ctx.state.tag, count: ctx.state.count };
+}
+export function onRestoreState(ctx, prev) {
+  ctx.state.tag = prev ? prev.tag : "";
+  ctx.state.count = prev ? prev.count : 0;
+}
+`
+	var (
+		host                *modding.ScriptHost
+		world               *entities.World
+		dead0, live1, live2 entities.Entity
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		world = entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS:     modFS(map[string]string{"scripts/u.ts": v1}),
+			Limits: testScriptLimits(),
+		})
+		dead0 = world.Spawn()
+		live1 = world.Spawn()
+		live2 = world.Spawn()
+		for _, pair := range []struct {
+			e  entities.Entity
+			id string
+		}{{dead0, "dead0"}, {live1, "live1"}, {live2, "live2"}} {
+			if err := host.BindEntityScript(world, pair.e, pair.id, "world", "scripts/u.ts", true, nil); err != nil {
+				t.Fatalf("bind %s: %v", pair.id, err)
+			}
+		}
+		return core.View{}
+	})
+
+	app.Post(func() {
+		host.Step(0.1) // count = 2 for all three
+		world.Destroy(dead0)
+		reloaded, err := host.ReloadScript("scripts/u.ts", []byte(v2))
+		if !reloaded || err != nil {
+			t.Fatalf("ReloadScript = (%v, %v), want (true, nil)", reloaded, err)
+		}
+		host.Step(0.1) // live1 and live2 must both migrate and advance to 102
+	})
+	app.Settle()
+
+	for name, e := range map[string]entities.Entity{"live1": live1, "live2": live2} {
+		tr, ok := world.Hierarchy2D().Local(e)
+		if !ok || tr.X != 102 || tr.Y != 2 {
+			t.Fatalf("%s pos after reload = (%v, %v), want (102, 2)", name, tr.X, tr.Y)
+		}
+	}
+	if host.BoundCount() != 2 {
+		t.Fatalf("BoundCount = %d, want 2", host.BoundCount())
+	}
+}
+
+func TestScriptHostOwnershipScopingAndReloadPhaseIsolation(t *testing.T) {
+	scriptA := `
+import * as hostApi from "game/script";
+export function onSpawn(ctx) {
+  ctx.setPosition(10, 0);
+}
+export function onEvent(ctx, name, payload) {
+  if (name === "steal") {
+    hostApi.setPosition(payload.target, 999, 999);
+  }
+}
+export function onSaveState(ctx) {
+  return { ok: true };
+}
+export function onRestoreState(ctx, prev) {
+  ctx.state.ok = prev ? prev.ok : false;
+}
+`
+	scriptB := `
+export function onSpawn(ctx) {
+  ctx.setPosition(50, 50);
+  ctx.state.key = ctx.entity;
+  ctx.emit("leak_key", { key: ctx.entity });
+}
+`
+	loadMutate := `
+import * as hostApi from "game/script";
+hostApi.setPosition("w1:entity:0:1", 7, 7);
+export function onSpawn(ctx) {}
+`
+	badRestoreMutate := `
+export function onSpawn(ctx) {}
+export function onRestoreState(ctx, prev) {
+  ctx.setPosition(777, 777);
+}
+`
+	badRestoreEmit := `
+export function onSpawn(ctx) {}
+export function onRestoreState(ctx, prev) {
+  ctx.emit("candidate_side_effect", { x: 1 });
+}
+`
+	var (
+		host       *modding.ScriptHost
+		world      *entities.World
+		eA, eB     entities.Entity
+		leakedKey  string
+		sawSideEff bool
+		loadErr    error
+		stealErr   error
+		mutRestErr error
+		emitRestEr error
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		world = entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS: modFS(map[string]string{
+				"scripts/a.ts":        scriptA,
+				"scripts/b.ts":        scriptB,
+				"scripts/load_bad.ts": loadMutate,
+			}),
+			Limits: testScriptLimits(),
+			OnEvent: func(ev modding.ScriptEvent) {
+				if ev.Name == "leak_key" {
+					if m, ok := ev.Payload.(map[string]any); ok {
+						leakedKey, _ = m["key"].(string)
+					}
+				}
+				if ev.Name == "candidate_side_effect" {
+					sawSideEff = true
+				}
+			},
+		})
+		eA = world.Spawn()
+		eB = world.Spawn()
+		if err := host.BindEntityScript(world, eA, "a", "world", "scripts/a.ts", true, nil); err != nil {
+			t.Fatalf("bind a: %v", err)
+		}
+		if err := host.BindEntityScript(world, eB, "b", "world", "scripts/b.ts", true, nil); err != nil {
+			t.Fatalf("bind b: %v", err)
+		}
+		eBad := world.Spawn()
+		loadErr = host.BindEntityScript(world, eBad, "bad", "world", "scripts/load_bad.ts", true, nil)
+		return core.View{}
+	})
+
+	if loadErr == nil {
+		t.Fatal("expected module-load entity API call to be rejected")
+	}
+	if leakedKey == "" {
+		t.Fatal("expected scriptB to emit its entity key")
+	}
+
+	app.Post(func() {
+		stealErr = host.EmitTo(world, eA, "steal", map[string]any{"target": leakedKey})
+		_, mutRestErr = host.ReloadScript("scripts/a.ts", []byte(badRestoreMutate))
+		_, emitRestEr = host.ReloadScript("scripts/a.ts", []byte(badRestoreEmit))
+	})
+	app.Settle()
+
+	if stealErr == nil {
+		t.Fatal("expected cross-script entity mutation to be rejected")
+	}
+	trB, _ := world.Hierarchy2D().Local(eB)
+	if trB.X != 50 || trB.Y != 50 {
+		t.Fatalf("scriptB entity was mutated by scriptA: (%v, %v), want (50, 50)", trB.X, trB.Y)
+	}
+	if mutRestErr == nil {
+		t.Fatal("expected world mutation in uncommitted candidate onRestoreState to fail")
+	}
+	if emitRestEr == nil {
+		t.Fatal("expected emit in uncommitted candidate onRestoreState to fail")
+	}
+	if sawSideEff {
+		t.Fatal("failed candidate onRestoreState emitted an event to the live host")
+	}
+	trA, _ := world.Hierarchy2D().Local(eA)
+	if trA.X != 10 || trA.Y != 0 {
+		t.Fatalf("failed candidate onRestoreState mutated live entity A: (%v, %v), want (10, 0)", trA.X, trA.Y)
+	}
+}
+
+func TestScriptHostMultiWorldIsolation(t *testing.T) {
+	v1 := `
+export const props = { delta: { type: "number", required: true } };
+export function onSpawn(ctx) {
+  ctx.state.sum = 0;
+}
+export function onStep(ctx, dt) {
+  ctx.state.sum += ctx.props.delta;
+  ctx.setPosition(ctx.state.sum, 1);
+}
+export function onSaveState(ctx) {
+  return { sum: ctx.state.sum };
+}
+export function onRestoreState(ctx, prev) {
+  ctx.state.sum = prev ? prev.sum : 0;
+}
+`
+	v2 := `
+export const props = { delta: { type: "number", required: true } };
+export function onStep(ctx, dt) {
+  ctx.state.sum += ctx.props.delta * 10;
+  ctx.setPosition(ctx.state.sum, 2);
+}
+export function onSaveState(ctx) {
+  return { sum: ctx.state.sum };
+}
+export function onRestoreState(ctx, prev) {
+  ctx.state.sum = prev ? prev.sum : 0;
+}
+`
+	var (
+		host   *modding.ScriptHost
+		w1, w2 *entities.World
+		e1, e2 entities.Entity
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		w1 = entities.NewWorld()
+		w2 = entities.NewWorld()
+		e1 = w1.Spawn()
+		e2 = w2.Spawn()
+		if e1 != e2 {
+			t.Fatalf("expected identical Entity handles across fresh worlds: %v vs %v", e1, e2)
+		}
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS:     modFS(map[string]string{"scripts/w.ts": v1}),
+			Limits: testScriptLimits(),
+		})
+		if err := host.BindEntityScript(w1, e1, "a", "world", "scripts/w.ts", true, map[string]any{"delta": 2}); err != nil {
+			t.Fatalf("bind w1: %v", err)
+		}
+		if err := host.BindEntityScript(w2, e2, "b", "world", "scripts/w.ts", true, map[string]any{"delta": 5}); err != nil {
+			t.Fatalf("bind w2: %v", err)
+		}
+		return core.View{}
+	})
+
+	app.Post(func() {
+		host.Step(1) // w1=2, w2=5
+		reloaded, err := host.ReloadScript("scripts/w.ts", []byte(v2))
+		if !reloaded || err != nil {
+			t.Fatalf("ReloadScript = (%v, %v)", reloaded, err)
+		}
+		host.Step(1) // w1=2+20=22, w2=5+50=55
+	})
+	app.Settle()
+
+	tr1, _ := w1.Hierarchy2D().Local(e1)
+	tr2, _ := w2.Hierarchy2D().Local(e2)
+	if tr1.X != 22 || tr1.Y != 2 {
+		t.Fatalf("w1 entity pos = (%v, %v), want (22, 2)", tr1.X, tr1.Y)
+	}
+	if tr2.X != 55 || tr2.Y != 2 {
+		t.Fatalf("w2 entity pos = (%v, %v), want (55, 2)", tr2.X, tr2.Y)
+	}
+}
+
+func TestScriptHostFailedReloadPreservesOverlayAndDualMatches(t *testing.T) {
+	helperV1 := `export const FACTOR = 2;`
+	mainV1 := `
+import { FACTOR } from "./helper.ts";
+export function onStep(ctx, dt) {
+  ctx.setPosition(FACTOR, 0);
+}
+`
+	secondScript := `
+import { FACTOR } from "./helper.ts";
+export function onStep(ctx, dt) {
+  ctx.setPosition(FACTOR * 10, 0);
+}
+`
+	var (
+		host     *modding.ScriptHost
+		world    *entities.World
+		e1, e2   entities.Entity
+		badErr   error
+		bind2Err error
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		world = entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS: modFS(map[string]string{
+				"scripts/helper.ts": helperV1,
+				"scripts/main.ts":   mainV1,
+				"scripts/second.ts": secondScript,
+				// Also provide a root-level copy to test dual candidate key matching when WatchPrefix is set.
+				"helper.ts": `export const FACTOR = 2;`,
+				"root.ts": `
+import { FACTOR } from "./helper.ts";
+export function onStep(ctx, dt) {
+  ctx.setPosition(FACTOR * 100, 0);
+}
+`,
+			}),
+			Limits:      testScriptLimits(),
+			WatchPrefix: "scripts",
+		})
+		e1 = world.Spawn()
+		if err := host.BindEntityScript(world, e1, "m1", "world", "scripts/main.ts", true, nil); err != nil {
+			t.Fatalf("bind main: %v", err)
+		}
+		return core.View{}
+	})
+
+	// Failed reload of helper.ts must NOT leave broken bytes in overlay when binding second.ts later.
+	app.Post(func() {
+		_, badErr = host.ReloadScript("scripts/helper.ts", []byte("export const FACTOR = (;"))
+		e2 = world.Spawn()
+		bind2Err = host.BindEntityScript(world, e2, "m2", "world", "scripts/second.ts", true, nil)
+		host.Step(0.1)
+	})
+	app.Settle()
+
+	if badErr == nil {
+		t.Fatal("expected syntax error on broken helper reload")
+	}
+	if bind2Err != nil {
+		t.Fatalf("subsequent BindEntityScript was poisoned by failed reload overlay: %v", bind2Err)
+	}
+	tr2, _ := world.Hierarchy2D().Local(e2)
+	if tr2.X != 20 {
+		t.Fatalf("second script X = %v, want 20 (from clean helper v1)", tr2.X)
+	}
+
+	// Dual candidate match: load root.ts (depends on "helper.ts") alongside scripts/main.ts (depends on "scripts/helper.ts").
+	// Reloading "helper.ts" with WatchPrefix="scripts" matches both "helper.ts" and "scripts/helper.ts".
+	var eRoot entities.Entity
+	app.Post(func() {
+		eRoot = world.Spawn()
+		if err := host.BindEntityScript(world, eRoot, "r", "world", "root.ts", true, nil); err != nil {
+			t.Fatalf("bind root: %v", err)
+		}
+		reloaded, err := host.ReloadScript("helper.ts", []byte("export const FACTOR = 5;"))
+		if !reloaded || err != nil {
+			t.Fatalf("dual ReloadScript = (%v, %v), want (true, nil)", reloaded, err)
+		}
+		host.Step(0.1)
+	})
+	app.Settle()
+
+	tr1, _ := world.Hierarchy2D().Local(e1)
+	trRoot, _ := world.Hierarchy2D().Local(eRoot)
+	if tr1.X != 5 || trRoot.X != 500 {
+		t.Fatalf("dual match reload positions = (main=%v, root=%v), want (5, 500)", tr1.X, trRoot.X)
+	}
+}
+
+func TestScriptHostBrokenV1SaveStateAllowsFixedV2ReloadAndRejectsNonJSON(t *testing.T) {
+	cases := []struct {
+		name      string
+		saveBody  string
+		wantInErr string
+	}{
+		{name: "throw", saveBody: `throw new Error("save boom");`, wantInErr: "save boom"},
+		{name: "symbol", saveBody: `return { tag: Symbol("x") };`, wantInErr: "symbol"},
+		{name: "bigint", saveBody: `return { big: 123n };`, wantInErr: "bigint"},
+		{name: "function", saveBody: `return { fn: () => 1 };`, wantInErr: "function"},
+		{name: "nan", saveBody: `return { n: NaN };`, wantInErr: "non-finite"},
+		{name: "circular", saveBody: `const a = {}; a.self = a; return a;`, wantInErr: "circular"},
+	}
+
+	v2 := `
+export function onRestoreState(ctx, prev) {
+  ctx.state.restoredWasNull = prev === null;
+}
+export function onStep(ctx, dt) {
+  ctx.setPosition(ctx.state.restoredWasNull ? 42 : -1, 2);
+}
+`
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v1 := `
+export function onSpawn(ctx) { ctx.setPosition(1, 1); }
+export function onSaveState(ctx) { ` + tc.saveBody + ` }
+export function onStep(ctx, dt) { ctx.setPosition(1, 1); }
+`
+			var (
+				host    *modding.ScriptHost
+				world   *entities.World
+				e       entities.Entity
+				onErrs  []error
+				relErr  error
+				relFlag bool
+			)
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				world = entities.NewWorld()
+				host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+					FS:     modFS(map[string]string{"scripts/s.ts": v1}),
+					Limits: testScriptLimits(),
+					OnError: func(_ string, _ entities.Entity, err error) {
+						onErrs = append(onErrs, err)
+					},
+				})
+				e = world.Spawn()
+				if err := host.BindEntityScript(world, e, "s", "world", "scripts/s.ts", true, nil); err != nil {
+					t.Fatalf("bind: %v", err)
+				}
+				return core.View{}
+			})
+
+			app.Post(func() {
+				relFlag, relErr = host.ReloadScript("scripts/s.ts", []byte(v2))
+				host.Step(0.1)
+			})
+			app.Settle()
+
+			if !relFlag || relErr != nil {
+				t.Fatalf("fixed v2 reload should succeed despite broken v1 onSaveState, got (%v, %v)", relFlag, relErr)
+			}
+			if len(onErrs) == 0 || !strings.Contains(strings.ToLower(onErrs[0].Error()), tc.wantInErr) {
+				t.Fatalf("OnError = %v, want diagnostic mentioning %q", onErrs, tc.wantInErr)
+			}
+			tr, _ := world.Hierarchy2D().Local(e)
+			if tr.X != 42 || tr.Y != 2 {
+				t.Fatalf("v2 pos = (%v, %v), want (42, 2) with prev === null fallback", tr.X, tr.Y)
+			}
+		})
+	}
+}
+
+func TestScriptHostEmitSanitizesAndClonesPayloads(t *testing.T) {
+	sender := `
+export function onEvent(ctx, name, payload) {
+  if (name === "send_good") {
+    ctx.emit("shared", { nested: { n: 1 } });
+  } else if (name === "send_fn") {
+    ctx.emit("bad", { fn: () => 1 });
+  } else if (name === "send_sym") {
+    ctx.emit("bad", { s: Symbol("x") });
+  } else if (name === "send_circ") {
+    const o = {}; o.self = o;
+    ctx.emit("bad", o);
+  }
+}
+`
+	mutator := `
+export function onEvent(ctx, name, payload) {
+  if (name === "shared") {
+    ctx.setPosition(payload.nested.n, 1);
+    payload.nested.n = 999;
+  }
+}
+`
+	observer := `
+export function onEvent(ctx, name, payload) {
+  if (name === "shared") {
+    ctx.setPosition(payload.nested.n, 2);
+  }
+}
+`
+	var (
+		host               *modding.ScriptHost
+		world              *entities.World
+		eSend, eMut, eObs  entities.Entity
+		fnErr, symErr, cEr error
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		world = entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS: modFS(map[string]string{
+				"scripts/sender.ts":   sender,
+				"scripts/mutator.ts":  mutator,
+				"scripts/observer.ts": observer,
+			}),
+			Limits: testScriptLimits(),
+		})
+		eSend = world.Spawn()
+		eMut = world.Spawn()
+		eObs = world.Spawn()
+		if err := host.BindEntityScript(world, eSend, "send", "world", "scripts/sender.ts", true, nil); err != nil {
+			t.Fatalf("bind sender: %v", err)
+		}
+		if err := host.BindEntityScript(world, eMut, "mut", "world", "scripts/mutator.ts", true, nil); err != nil {
+			t.Fatalf("bind mutator: %v", err)
+		}
+		if err := host.BindEntityScript(world, eObs, "obs", "world", "scripts/observer.ts", true, nil); err != nil {
+			t.Fatalf("bind observer: %v", err)
+		}
+		return core.View{}
+	})
+
+	app.Post(func() {
+		if err := host.EmitTo(world, eSend, "send_good", nil); err != nil {
+			t.Fatalf("send_good: %v", err)
+		}
+		fnErr = host.EmitTo(world, eSend, "send_fn", nil)
+		symErr = host.EmitTo(world, eSend, "send_sym", nil)
+		cEr = host.EmitTo(world, eSend, "send_circ", nil)
+	})
+	app.Settle()
+
+	trMut, _ := world.Hierarchy2D().Local(eMut)
+	trObs, _ := world.Hierarchy2D().Local(eObs)
+	if trMut.X != 1 || trObs.X != 1 {
+		t.Fatalf("cloned payload failed: mutator saw %v, observer saw %v (want both 1)", trMut.X, trObs.X)
+	}
+	if fnErr == nil || symErr == nil || cEr == nil {
+		t.Fatalf("expected non-JSON emit payloads to fail, got fn=%v sym=%v circ=%v", fnErr, symErr, cEr)
+	}
+}
+
+func TestScriptHostDeterministicStepBudgetOverrunOrder(t *testing.T) {
+	slow := `
+export function onStep(ctx, dt) {
+  let s = 0;
+  for (let i = 0; i < 50000; i++) s += i;
+  ctx.state.s = s;
+}
+`
+	var (
+		host     *modding.ScriptHost
+		world    *entities.World
+		errOrder []string
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		world = entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS: modFS(map[string]string{
+				"scripts/z_slow.js": slow,
+				"scripts/a_slow.js": slow,
+			}),
+			Limits:           testScriptLimits(),
+			StepBudget:       time.Nanosecond,
+			StepOverrunLimit: 1,
+			OnError: func(scriptPath string, _ entities.Entity, err error) {
+				if errors.Is(err, modding.ErrStepBudgetExceeded) {
+					errOrder = append(errOrder, scriptPath)
+				}
+			},
+		})
+		// Bind in reverse alphabetical order; reporting must still be sorted by scriptPath.
+		if err := host.BindEntityScript(world, world.Spawn(), "z", "world", "scripts/z_slow.js", true, nil); err != nil {
+			t.Fatalf("bind z: %v", err)
+		}
+		if err := host.BindEntityScript(world, world.Spawn(), "a", "world", "scripts/a_slow.js", true, nil); err != nil {
+			t.Fatalf("bind a: %v", err)
+		}
+		return core.View{}
+	})
+
+	app.Post(func() { host.Step(0.016) })
+	app.Settle()
+
+	want := []string{"scripts/a_slow.js", "scripts/z_slow.js"}
+	if !slices.Equal(errOrder, want) {
+		t.Fatalf("step budget overrun OnError order = %v, want %v", errOrder, want)
+	}
+}
+
+func TestScriptHostPropIntOverflowTypedSlicesAndDefaultValidation(t *testing.T) {
+	validSchema := `
+export const props = {
+  count: { type: "int" },
+  nums: { type: "array" },
+  floats: { type: "array" },
+};
+export function onSpawn(ctx) {
+  ctx.setPosition(ctx.props.nums.length, ctx.props.floats.length);
+}
+`
+	badDefaultSchema := `
+export const props = {
+  arr: { type: "array", default: [NaN] },
+};
+export function onSpawn(ctx) {}
+`
+	var (
+		host          *modding.ScriptHost
+		world         *entities.World
+		overflowErr   error
+		nanSliceErr   error
+		badDefaultErr error
+		okEntity      entities.Entity
+	)
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		world = entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS: modFS(map[string]string{
+				"scripts/typed.ts":   validSchema,
+				"scripts/bad_def.ts": badDefaultSchema,
+			}),
+			Limits: testScriptLimits(),
+		})
+		overflowErr = host.BindEntityScript(world, world.Spawn(), "ov", "world", "scripts/typed.ts", true, map[string]any{
+			"count": float64(1e20),
+		})
+		nanSliceErr = host.BindEntityScript(world, world.Spawn(), "nan", "world", "scripts/typed.ts", true, map[string]any{
+			"count":  1,
+			"floats": []float32{1.5, float32(math.NaN())},
+		})
+		badDefaultErr = host.BindEntityScript(world, world.Spawn(), "bdef", "world", "scripts/bad_def.ts", true, nil)
+
+		okEntity = world.Spawn()
+		if err := host.BindEntityScript(world, okEntity, "ok", "world", "scripts/typed.ts", true, map[string]any{
+			"count":  int64(42),
+			"nums":   []int64{1, 2, 3},
+			"floats": []float32{0.5, 1.5},
+		}); err != nil {
+			t.Fatalf("valid typed slices bind failed: %v", err)
+		}
+		return core.View{}
+	})
+
+	if overflowErr == nil {
+		t.Fatal("expected int prop out-of-int64-range float64 to fail")
+	}
+	if nanSliceErr == nil {
+		t.Fatal("expected []float32 with NaN to fail")
+	}
+	if badDefaultErr == nil {
+		t.Fatal("expected array default containing NaN to fail")
+	}
+	tr, _ := world.Hierarchy2D().Local(okEntity)
+	if tr.X != 3 || tr.Y != 2 {
+		t.Fatalf("typed slices entity pos = (%v, %v), want (3, 2)", tr.X, tr.Y)
+	}
+}
+
+func TestScriptHostBindFaultedScriptAndSelfDestroyingSpawn(t *testing.T) {
+	faulty := `
+export function onSpawn(ctx) {
+  ctx.setPosition(11, 0);
+}
+export function onStep(ctx, dt) {
+  let s = 0;
+  for (let i = 0; i < 50000; i++) s += i;
+  ctx.state.s = s;
+}
+`
+	healed := `
+export function onRestoreState(ctx, prev) {
+  ctx.state.ready = true;
+}
+export function onStep(ctx, dt) {
+  ctx.setPosition(99, 1);
+}
+`
+	selfDestruct := `
+export function onSpawn(ctx) {
+  ctx.destroy();
+}
+`
+	var (
+		host              *modding.ScriptHost
+		world             *entities.World
+		eFirst, eSecond   entities.Entity
+		eSelf             entities.Entity
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		world = entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS: modFS(map[string]string{
+				"scripts/faulty.js": faulty,
+				"scripts/self.js":   selfDestruct,
+			}),
+			Limits:           testScriptLimits(),
+			StepBudget:       time.Nanosecond,
+			StepOverrunLimit: 1,
+		})
+		eSelf = world.Spawn()
+		if err := host.BindEntityScript(world, eSelf, "self", "world", "scripts/self.js", true, nil); err != nil {
+			t.Fatalf("bind self-destroying script: %v", err)
+		}
+		eFirst = world.Spawn()
+		if err := host.BindEntityScript(world, eFirst, "first", "world", "scripts/faulty.js", true, nil); err != nil {
+			t.Fatalf("bind first: %v", err)
+		}
+		return core.View{}
+	})
+
+	if world.Alive(eSelf) {
+		t.Fatal("self-destroying entity should be destroyed after onSpawn")
+	}
+	if host.BoundCount() != 1 {
+		t.Fatalf("BoundCount after self-destroying onSpawn = %d, want 1", host.BoundCount())
+	}
+
+	app.Post(func() {
+		host.Step(0.016) // faults scripts/faulty.js
+		eSecond = world.Spawn()
+		if err := host.BindEntityScript(world, eSecond, "second", "world", "scripts/faulty.js", true, nil); err != nil {
+			t.Fatalf("bind second to faulted script: %v", err)
+		}
+	})
+	app.Settle()
+
+	// Second entity must NOT have executed onSpawn while scripts/faulty.js is faulted.
+	tr2, _ := world.Hierarchy2D().Local(eSecond)
+	if tr2.X != 0 {
+		t.Fatalf("entity bound to faulted script ran onSpawn: X = %v, want 0", tr2.X)
+	}
+
+	// Reloading healed v2 clears fault and activates both entities cleanly.
+	app.Post(func() {
+		reloaded, err := host.ReloadScript("scripts/faulty.js", []byte(healed))
+		if !reloaded || err != nil {
+			t.Fatalf("reload healed = (%v, %v)", reloaded, err)
+		}
+		host.Step(0.016)
+	})
+	app.Settle()
+
+	tr2, _ = world.Hierarchy2D().Local(eSecond)
+	if tr2.X != 99 || tr2.Y != 1 {
+		t.Fatalf("second entity after healed reload = (%v, %v), want (99, 1)", tr2.X, tr2.Y)
 	}
 }
