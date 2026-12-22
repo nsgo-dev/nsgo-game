@@ -102,6 +102,15 @@ func (l ShaderLanguage) Valid() bool {
 	return l == ShaderWGSL || l == ShaderKage
 }
 
+// MaxCustomStorageBuffers is the portable per-stage limit on read-only storage buffers declared via [ParamStorageBuffer] across WebGPU, Metal, Vulkan, D3D11/12, and OpenGL ES.
+const MaxCustomStorageBuffers = 8
+
+// customFallbackStorageSize is the byte size of the zero-filled read-only fallback storage buffer bound when a [ParamStorageBuffer] slot is unset or reset to nil (64 bytes satisfies mat4x4<f32> and vec4<f32> bindings).
+const customFallbackStorageSize uint64 = 64
+
+// customRetiredBindGroupCap bounds retired bind groups when a caller never invokes [CustomMaterial.BeginFrame].
+const customRetiredBindGroupCap = 64
+
 // ShaderParamKind identifies the type of a declared custom material parameter.
 type ShaderParamKind uint8
 
@@ -115,6 +124,9 @@ const (
 	ParamInt
 	ParamBool
 	ParamTexture
+	ParamMat3
+	ParamMat4
+	ParamStorageBuffer
 )
 
 // String returns the canonical name of k.
@@ -136,6 +148,12 @@ func (k ShaderParamKind) String() string {
 		return "bool"
 	case ParamTexture:
 		return "texture"
+	case ParamMat3:
+		return "mat3"
+	case ParamMat4:
+		return "mat4"
+	case ParamStorageBuffer:
+		return "storage_buffer"
 	default:
 		return fmt.Sprintf("ShaderParamKind(%d)", k)
 	}
@@ -143,15 +161,15 @@ func (k ShaderParamKind) String() string {
 
 // Valid reports whether k is a supported parameter kind.
 func (k ShaderParamKind) Valid() bool {
-	return k >= ParamFloat && k <= ParamTexture
+	return k >= ParamFloat && k <= ParamStorageBuffer
 }
 
-// IsUniform reports whether k is stored in the std140 uniform buffer rather than bound as a separate texture/sampler pair.
+// IsUniform reports whether k is stored in the std140 uniform buffer rather than bound as a separate texture/sampler pair or storage buffer.
 func (k ShaderParamKind) IsUniform() bool {
-	return k >= ParamFloat && k <= ParamBool
+	return (k >= ParamFloat && k <= ParamBool) || k == ParamMat3 || k == ParamMat4
 }
 
-// WGSLType returns the portable WGSL type emitted for k in MaterialParams or texture bindings. ParamBool uses u32 (0 or 1) because WGSL uniform buffers forbid host-unshareable bool fields.
+// WGSLType returns the portable WGSL type emitted for k in MaterialParams, texture bindings, or storage buffer declarations. ParamBool uses u32 (0 or 1) because WGSL uniform buffers forbid host-unshareable bool fields; ParamStorageBuffer defaults to array<vec4<f32>> unless overridden by [ShaderParamDesc.StorageType].
 func (k ShaderParamKind) WGSLType() string {
 	switch k {
 	case ParamFloat:
@@ -168,12 +186,18 @@ func (k ShaderParamKind) WGSLType() string {
 		return "u32"
 	case ParamTexture:
 		return "texture_2d<f32>"
+	case ParamMat3:
+		return "mat3x3<f32>"
+	case ParamMat4:
+		return "mat4x4<f32>"
+	case ParamStorageBuffer:
+		return "array<vec4<f32>>"
 	default:
 		return ""
 	}
 }
 
-// UniformLayout returns the WGSL/std140 alignment and byte size of k inside a uniform struct, or (0, 0) for non-uniform kinds such as [ParamTexture]. A [ParamVec3] is 12 bytes, but [ComputeUniformLayout] refuses a 4-byte parameter right after one, so the 4 bytes that follow it stay padding on every backend.
+// UniformLayout returns the WGSL/std140 alignment and byte size of k inside a uniform struct, or (0, 0) for non-uniform kinds such as [ParamTexture] and [ParamStorageBuffer]. A [ParamVec3] is 12 bytes, but [ComputeUniformLayout] refuses a 4-byte parameter right after one, so the 4 bytes that follow it stay padding on every backend. A [ParamMat3] is 48 bytes (three 16-byte-padded columns), and a [ParamMat4] is 64 bytes.
 func (k ShaderParamKind) UniformLayout() (align, size int) {
 	switch k {
 	case ParamFloat, ParamInt, ParamBool:
@@ -184,48 +208,83 @@ func (k ShaderParamKind) UniformLayout() (align, size int) {
 		return 16, 12
 	case ParamVec4, ParamColor:
 		return 16, 16
+	case ParamMat3:
+		return 16, 48
+	case ParamMat4:
+		return 16, 64
 	default:
 		return 0, 0
 	}
 }
 
-// ShaderParamDesc declares one typed parameter of a [CustomMaterial].
+// ShaderParamDesc declares one typed parameter of a [CustomMaterial] or [PBRShaderHooks].
 //
-// Uniform parameters are packed in declared order into a std140 uniform struct at @group(1) @binding(0). Each [ParamTexture] parameter allocates a consecutive (texture_2d<f32>, sampler) pair at @group(1) named <Name> and <Name>_sampler.
+// Uniform parameters (including [ParamMat3] and [ParamMat4]) are packed in declared order into a std140 uniform struct at @binding(0). Each [ParamTexture] parameter allocates a consecutive (texture_2d<f32>, sampler) pair named <Name> and <Name>_sampler. Each [ParamStorageBuffer] parameter allocates one read-only storage buffer binding (@binding(N) var<storage, read> <Name>: <StorageType>), gated on [gpu.Features].StorageBuffers.
 type ShaderParamDesc struct {
-	Name    string
-	Kind    ShaderParamKind
-	Default any      // optional; nil uses zero (or opaque white for ParamColor and 1x1 white fallback for ParamTexture)
-	Min     *float64 // optional lower bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
-	Max     *float64 // optional upper bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
+	Name        string
+	Kind        ShaderParamKind
+	Default     any      // optional; nil uses zero (opaque white for ParamColor, identity for ParamMat3/ParamMat4, 1x1 white fallback for ParamTexture, 64B zero fallback for ParamStorageBuffer)
+	Min         *float64 // optional lower bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
+	Max         *float64 // optional upper bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
+	StorageType string   // optional WGSL type for ParamStorageBuffer (defaults to "array<vec4<f32>>")
+}
+
+// Clone returns a deep copy of p with independent Min/Max pointers.
+func (p ShaderParamDesc) Clone() ShaderParamDesc {
+	out := p
+	if p.Min != nil {
+		v := *p.Min
+		out.Min = &v
+	}
+	if p.Max != nil {
+		v := *p.Max
+		out.Max = &v
+	}
+	return out
+}
+
+func (p ShaderParamDesc) effectiveStorageType() string {
+	if s := strings.TrimSpace(p.StorageType); s != "" {
+		return s
+	}
+	return ParamStorageBuffer.WGSLType()
 }
 
 // CustomParamLayout records the computed GPU location of one declared parameter.
 type CustomParamLayout struct {
 	Name           string
 	Kind           ShaderParamKind
-	Offset         int    // byte offset in uniform buffer (0 for ParamTexture)
-	Align          int    // std140 alignment in bytes (0 for ParamTexture)
-	Size           int    // byte size in uniform buffer (0 for ParamTexture)
-	TextureBinding uint32 // @binding index in CustomMaterialGroup (ParamTexture only)
-	SamplerBinding uint32 // @binding index in CustomMaterialGroup (ParamTexture only)
+	Offset         int    // byte offset in uniform buffer (0 for ParamTexture / ParamStorageBuffer)
+	Align          int    // std140 alignment in bytes (0 for ParamTexture / ParamStorageBuffer)
+	Size           int    // byte size in uniform buffer (0 for ParamTexture / ParamStorageBuffer)
+	TextureBinding uint32 // @binding index in group (ParamTexture only)
+	SamplerBinding uint32 // @binding index in group (ParamTexture only)
+	StorageBinding uint32 // @binding index in group (ParamStorageBuffer only)
+	StorageType    string // resolved WGSL storage type (ParamStorageBuffer only)
 }
 
-// CustomUniformLayout holds the deterministic std140 uniform layout and texture/sampler binding indices computed for a list of [ShaderParamDesc].
+// CustomUniformLayout holds the deterministic std140 uniform layout and texture/sampler/storage-buffer binding indices computed for a list of [ShaderParamDesc].
 type CustomUniformLayout struct {
-	Params      []CustomParamLayout
-	Offsets     map[string]int
-	UniformSize int // total uniform buffer size in bytes (multiple of 16, or 0 if no uniform params)
-	HasUniforms bool
-	TextureNum  int
+	Params           []CustomParamLayout
+	Offsets          map[string]int
+	UniformBinding   uint32 // @binding index of the uniform struct (0 for CustomMaterial)
+	UniformSize      int    // total uniform buffer size in bytes (multiple of 16, or 0 if no uniform params)
+	HasUniforms      bool
+	TextureNum       int
+	StorageBufferNum int
+	NextBinding      uint32 // next unused @binding index after all parameter bindings
 }
 
-// ComputeUniformLayout validates params and computes their deterministic WGSL/std140 uniform offsets and @group(1) texture/sampler bindings in declared order.
+// ComputeUniformLayout validates params and computes their deterministic WGSL/std140 uniform offsets and @group(1) texture/sampler/storage-buffer bindings in declared order.
 func ComputeUniformLayout(params []ShaderParamDesc) (CustomUniformLayout, error) {
-	return computeCustomLayout("", params)
+	return computeCustomLayoutAt("", params, CustomMaterialUniformBinding)
 }
 
 func computeCustomLayout(label string, params []ShaderParamDesc) (CustomUniformLayout, error) {
+	return computeCustomLayoutAt(label, params, CustomMaterialUniformBinding)
+}
+
+func computeCustomLayoutAt(label string, params []ShaderParamDesc, baseBinding uint32) (CustomUniformLayout, error) {
 	seen := make(map[string]struct{}, len(params))
 	texNames := make(map[string]struct{})
 	hasUniforms := false
@@ -258,13 +317,14 @@ func computeCustomLayout(label string, params []ShaderParamDesc) (CustomUniformL
 	}
 
 	out := CustomUniformLayout{
-		Params:      make([]CustomParamLayout, len(params)),
-		Offsets:     make(map[string]int),
-		HasUniforms: hasUniforms,
+		Params:         make([]CustomParamLayout, len(params)),
+		Offsets:        make(map[string]int),
+		UniformBinding: baseBinding,
+		HasUniforms:    hasUniforms,
 	}
-	nextBinding := uint32(0)
+	nextBinding := baseBinding
 	if hasUniforms {
-		nextBinding = CustomMaterialUniformBinding + 1
+		nextBinding = baseBinding + 1
 	}
 
 	offset := 0
@@ -303,11 +363,28 @@ func computeCustomLayout(label string, params []ShaderParamDesc) (CustomUniformL
 			}
 			nextBinding += 2
 			out.TextureNum++
+		} else if p.Kind == ParamStorageBuffer {
+			out.StorageBufferNum++
+			if out.StorageBufferNum > MaxCustomStorageBuffers {
+				return CustomUniformLayout{}, &CustomMaterialError{
+					Material: label,
+					Param:    p.Name,
+					Message:  fmt.Sprintf("storage buffer count exceeds portable per-stage limit %d", MaxCustomStorageBuffers),
+				}
+			}
+			out.Params[i] = CustomParamLayout{
+				Name:           p.Name,
+				Kind:           p.Kind,
+				StorageBinding: nextBinding,
+				StorageType:    p.effectiveStorageType(),
+			}
+			nextBinding++
 		}
 	}
 	if hasUniforms {
 		out.UniformSize = alignUp(offset, 16)
 	}
+	out.NextBinding = nextBinding
 	return out, nil
 }
 
@@ -353,6 +430,36 @@ type CustomShaderDesc struct {
 	DepthFormat  gpu.TextureFormat // FormatUndefined disables depth testing
 	SampleCount  int               // 0 defaults to 1
 	Retained     bool              // opt in to automatic restoration across device loss
+}
+
+// Clone returns a deep copy of d, cloning Params, VertexLayout, InstanceLayouts, Blend, and DepthWrite pointers.
+func (d CustomShaderDesc) Clone() CustomShaderDesc {
+	out := d
+	if len(d.Params) > 0 {
+		out.Params = make([]ShaderParamDesc, len(d.Params))
+		for i, p := range d.Params {
+			out.Params[i] = p.Clone()
+		}
+	}
+	if d.VertexLayout != nil {
+		vl := cloneVertexBufferLayout(*d.VertexLayout)
+		out.VertexLayout = &vl
+	}
+	if len(d.InstanceLayouts) > 0 {
+		out.InstanceLayouts = make([]InstanceStreamLayout, len(d.InstanceLayouts))
+		for i, l := range d.InstanceLayouts {
+			out.InstanceLayouts[i] = l.Clone()
+		}
+	}
+	if d.Blend != nil {
+		bl := *d.Blend
+		out.Blend = &bl
+	}
+	if d.DepthWrite != nil {
+		dw := *d.DepthWrite
+		out.DepthWrite = &dw
+	}
+	return out
 }
 
 // Validate checks desc's language, source, parameter declarations, vertex layout, and optional instance stream layouts without compiling a GPU pipeline.
@@ -474,38 +581,54 @@ type CustomMaterial struct {
 	uniformBuf      *gpu.Buffer
 	defaultSamp     *GPUSampler
 	fallbackTex     []*GPUTexture // parallel to texture slot index
+	fallbackStorage *gpu.Buffer   // minimal read-only fallback storage buffer for unset ParamStorageBuffer slots
 	uniformTrackID  uint64
+	storageTrackID  uint64
 	pipelineTrackID uint64
 
 	uniformData    []byte
 	texSlots       map[string]int // texture param name -> slot index
 	boundTex       []*GPUTexture
 	boundSamp      []*GPUSampler
-	bindGroups     []customBindGroup // recently used texture/sampler combinations, most recent last; holds bindGroup
+	storageSlots   map[string]int // storage buffer param name -> slot index
+	boundStorage   []*gpu.Buffer
+	bindGroups     []customBindGroup // recently used texture/sampler/storage combinations, most recent last; holds bindGroup
+	retiredBGs     []*gpu.BindGroup  // evicted bind groups closed in BeginFrame or Close (never mid-encoder)
 	uniformDirty   bool
 	bindGroupDirty bool
 	retained       bool
 	closed         bool
 }
 
-// customBindGroupCacheSize is how many texture/sampler combinations a [CustomMaterial] keeps a bind group for, so alternating between a few textures reuses bind groups instead of creating one per change.
+// customBindGroupCacheSize is how many texture/sampler/storage combinations a [CustomMaterial] keeps a bind group for, so alternating between a few resources reuses bind groups instead of creating one per change.
 const customBindGroupCacheSize = 8
 
-// customBindGroup is the bind group a [CustomMaterial] built for one combination of bound textures and samplers.
+// customBindGroup is the bind group a [CustomMaterial] built for one combination of bound textures, samplers, and storage buffers.
 type customBindGroup struct {
-	tex  []*GPUTexture
-	samp []*GPUSampler
-	bg   *gpu.BindGroup
+	tex     []*GPUTexture
+	samp    []*GPUSampler
+	storage []*gpu.Buffer
+	bg      *gpu.BindGroup
 }
 
 // NewCustomMaterial validates desc, compiles the WGSL or Kage shader, computes the std140 uniform layout, allocates GPU resources scoped to cx, and builds the render pipeline on dev.
 func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (*CustomMaterial, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, &CustomMaterialError{Material: desc.Label, Message: "owning scope is disposed"}
 	}
 	prep, err := prepareCustomShader(desc)
 	if err != nil {
 		return nil, err
+	}
+	if prep.layout.StorageBufferNum > 0 && !dev.Features().StorageBuffers {
+		return nil, &CustomMaterialError{
+			Material: desc.Label,
+			Message:  "ParamStorageBuffer requires gpu.Features.StorageBuffers, which this device does not support",
+			Err:      gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: StorageBuffers feature unsupported"},
+		}
 	}
 	if _, err := CombineVertexLayoutsWithLimits(dev.Limits(), prep.vertexBuffers[0], desc.InstanceLayouts...); err != nil {
 		return nil, &CustomMaterialError{
@@ -540,6 +663,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 		meshLayoutKind:  meshKind,
 		instanceLayouts: instLayouts,
 		texSlots:        make(map[string]int, prep.layout.TextureNum),
+		storageSlots:    make(map[string]int, prep.layout.StorageBufferNum),
 		retained:        desc.Retained,
 	}
 	for i, p := range m.params {
@@ -553,7 +677,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 		_ = m.Close()
 	}
 
-	// Populate initial uniform defaults and prepare fallback 1x1 textures.
+	// Populate initial uniform defaults and prepare fallback 1x1 textures / storage buffer.
 	// Execute GPU resource creation inside runInScope(cx, ...) so calling
 	// NewCustomMaterial from a transient reactive core.Effect binds ownership
 	// and cleanups to cx rather than the enclosing Effect scope.
@@ -571,6 +695,26 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			if initErr != nil {
 				return
 			}
+		}
+		storageSlot := 0
+		if m.layout.StorageBufferNum > 0 {
+			m.boundStorage = make([]*gpu.Buffer, m.layout.StorageBufferNum)
+			m.fallbackStorage, initErr = dev.CreateBuffer(cx, gpu.BufferDesc{
+				Label:    customMatLabel(desc.Label, "fallback-storage"),
+				Size:     customFallbackStorageSize,
+				Usage:    gpu.UsageStorage | gpu.UsageCopyDst,
+				Data:     make([]byte, customFallbackStorageSize),
+				Retained: desc.Retained,
+			})
+			if initErr != nil {
+				return
+			}
+			m.storageTrackID = trackGPUResource(cx, GPUResource{
+				Label: customMatLabel(desc.Label, "fallback-storage"),
+				Kind:  GPUResourceBuffer,
+				Bytes: m.fallbackStorage.Size(),
+				Owner: "custom_material",
+			})
 		}
 
 		for i, p := range m.params {
@@ -604,6 +748,10 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 				m.boundTex[texSlot] = fb
 				m.boundSamp[texSlot] = m.defaultSamp
 				texSlot++
+			} else if p.Kind == ParamStorageBuffer {
+				m.storageSlots[p.Name] = storageSlot
+				m.boundStorage[storageSlot] = m.fallbackStorage
+				storageSlot++
 			}
 		}
 
@@ -644,6 +792,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 					Visibility: gpu.StageVertex | gpu.StageFragment,
 					Type:       gpu.BindingUniform,
 				}},
+				Retained: desc.Retained,
 			})
 			if initErr != nil {
 				return
@@ -664,7 +813,8 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 		if len(matEntries) > 0 || desc.DrawLayout != nil {
 			if group0Layout == nil {
 				m.ownGroup0Layout, initErr = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-					Label: customMatLabel(desc.Label, "empty-group0"),
+					Label:    customMatLabel(desc.Label, "empty-group0"),
+					Retained: desc.Retained,
 				})
 				if initErr != nil {
 					return
@@ -672,8 +822,9 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 				group0Layout = m.ownGroup0Layout
 			}
 			m.matLayout, initErr = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-				Label:   customMatLabel(desc.Label, "params-layout"),
-				Entries: matEntries,
+				Label:    customMatLabel(desc.Label, "params-layout"),
+				Entries:  matEntries,
+				Retained: desc.Retained,
 			})
 			if initErr != nil {
 				return
@@ -703,6 +854,11 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			return
 		}
 		m.pipelineTrackID = trackGPUPipeline(cx, pdesc.Label, "custom_material")
+		if cx != nil {
+			cx.Cleanup(func() {
+				_ = m.Close()
+			})
+		}
 	})
 	if initErr != nil {
 		cleanupOnErr()
@@ -836,6 +992,77 @@ func (m *CustomMaterial) SetBool(name string, v bool) error {
 	return nil
 }
 
+// SetMat3 sets a declared [ParamMat3] parameter using WGSL/std140 column-major layout (3 columns padded to 16-byte stride = 48 bytes).
+func (m *CustomMaterial) SetMat3(name string, v math3d.Mat3) error {
+	p, pl, err := m.lookupParam(name, ParamMat3)
+	if err != nil {
+		return err
+	}
+	if err := checkMatFinite(m.label, p, v[:]); err != nil {
+		return err
+	}
+	if encodeMat3Std140(m.uniformData[pl.Offset:pl.Offset+48], v) {
+		m.uniformDirty = true
+	}
+	return nil
+}
+
+// SetMat4 sets a declared [ParamMat4] parameter using WGSL/std140 column-major layout (64 bytes).
+func (m *CustomMaterial) SetMat4(name string, v math3d.Mat4) error {
+	p, pl, err := m.lookupParam(name, ParamMat4)
+	if err != nil {
+		return err
+	}
+	if err := checkMatFinite(m.label, p, v[:]); err != nil {
+		return err
+	}
+	if encodeMat4Std140(m.uniformData[pl.Offset:pl.Offset+64], v) {
+		m.uniformDirty = true
+	}
+	return nil
+}
+
+// SetStorageBuffer binds a read-only storage [*gpu.Buffer] to a declared [ParamStorageBuffer] parameter. Passing nil resets the slot to the material's minimal zero-filled fallback storage buffer so bind groups remain valid. Call [CustomMaterial.Sync] before drawing to apply the updated bind group.
+func (m *CustomMaterial) SetStorageBuffer(name string, buf *gpu.Buffer) error {
+	_, _, err := m.lookupParam(name, ParamStorageBuffer)
+	if err != nil {
+		return err
+	}
+	slot := m.storageSlots[name]
+	if buf != nil {
+		if !buf.Valid() {
+			return &CustomMaterialError{
+				Material: m.label,
+				Param:    name,
+				Message:  "storage buffer is not valid",
+			}
+		}
+		if buf.Usage()&gpu.UsageStorage == 0 {
+			return &CustomMaterialError{
+				Material: m.label,
+				Param:    name,
+				Message:  "storage buffer must be created with gpu.UsageStorage",
+			}
+		}
+		if buf.Size() == 0 {
+			return &CustomMaterialError{
+				Material: m.label,
+				Param:    name,
+				Message:  "storage buffer size must be positive",
+			}
+		}
+	}
+	target := buf
+	if target == nil {
+		target = m.fallbackStorage
+	}
+	if m.boundStorage[slot] != target {
+		m.boundStorage[slot] = target
+		m.bindGroupDirty = true
+	}
+	return nil
+}
+
 // SetTexture binds tex and samp to a declared [ParamTexture] parameter. Passing a nil tex resets the slot to its 1x1 fallback texture; passing a nil samp uses the material's default linear-repeat sampler. Call [CustomMaterial.Sync] before drawing to upload the updated bind group.
 func (m *CustomMaterial) SetTexture(name string, tex *GPUTexture, samp *GPUSampler) error {
 	_, _, err := m.lookupParam(name, ParamTexture)
@@ -890,13 +1117,17 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 	slices.Sort(keys)
 
 	type pendingOp struct {
-		idx   int
-		kind  ShaderParamKind
-		f4    [4]float32
-		i32   int32
-		b     bool
-		tex   *GPUTexture
-		isTex bool
+		idx     int
+		kind    ShaderParamKind
+		f4      [4]float32
+		m3      math3d.Mat3
+		m4      math3d.Mat4
+		i32     int32
+		b       bool
+		tex     *GPUTexture
+		isTex   bool
+		buf     *gpu.Buffer
+		isStore bool
 	}
 	ops := make([]pendingOp, 0, len(keys))
 	for _, k := range keys {
@@ -954,6 +1185,18 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 				}
 			}
 			op.b = bv
+		case ParamMat3:
+			mv, err := coerceMat3(m.label, p, val)
+			if err != nil {
+				return err
+			}
+			op.m3 = mv
+		case ParamMat4:
+			mv, err := coerceMat4(m.label, p, val)
+			if err != nil {
+				return err
+			}
+			op.m4 = mv
 		case ParamTexture:
 			if val == nil {
 				op.isTex = true
@@ -973,6 +1216,30 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 					Material: m.label,
 					Param:    p.Name,
 					Message:  fmt.Sprintf("expected *GPUTexture or nil, got %T", val),
+				}
+			}
+		case ParamStorageBuffer:
+			if val == nil {
+				op.isStore = true
+			} else if buf, ok := val.(*gpu.Buffer); ok {
+				if buf != nil {
+					if !buf.Valid() {
+						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer is not valid"}
+					}
+					if buf.Usage()&gpu.UsageStorage == 0 {
+						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer must be created with gpu.UsageStorage"}
+					}
+					if buf.Size() == 0 {
+						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer size must be positive"}
+					}
+				}
+				op.buf = buf
+				op.isStore = true
+			} else {
+				return &CustomMaterialError{
+					Material: m.label,
+					Param:    p.Name,
+					Message:  fmt.Sprintf("expected *gpu.Buffer or nil, got %T", val),
 				}
 			}
 		}
@@ -1011,6 +1278,14 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 				binary.LittleEndian.PutUint32(m.uniformData[pl.Offset:], u)
 				m.uniformDirty = true
 			}
+		case ParamMat3:
+			if encodeMat3Std140(m.uniformData[pl.Offset:pl.Offset+48], op.m3) {
+				m.uniformDirty = true
+			}
+		case ParamMat4:
+			if encodeMat4Std140(m.uniformData[pl.Offset:pl.Offset+64], op.m4) {
+				m.uniformDirty = true
+			}
 		case ParamTexture:
 			slot := m.texSlots[pl.Name]
 			targetTex := op.tex
@@ -1023,9 +1298,49 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 				m.boundSamp[slot] = m.defaultSamp
 				m.bindGroupDirty = true
 			}
+		case ParamStorageBuffer:
+			slot := m.storageSlots[pl.Name]
+			target := op.buf
+			if target == nil {
+				target = m.fallbackStorage
+			}
+			if m.boundStorage[slot] != target {
+				m.boundStorage[slot] = target
+				m.bindGroupDirty = true
+			}
 		}
 	}
 	return nil
+}
+
+// BeginFrame releases any bind groups retired when textures or storage buffers were swapped in previous frames so commands recorded in an earlier encoder never reference destroyed GPU objects.
+func (m *CustomMaterial) BeginFrame() {
+	if m == nil || m.closed {
+		return
+	}
+	m.flushRetiredBGs()
+}
+
+func (m *CustomMaterial) flushRetiredBGs() {
+	for _, bg := range m.retiredBGs {
+		if bg != nil {
+			_ = bg.Close()
+		}
+	}
+	m.retiredBGs = m.retiredBGs[:0]
+}
+
+func (m *CustomMaterial) retireBindGroup(bg *gpu.BindGroup) {
+	if bg == nil {
+		return
+	}
+	m.retiredBGs = append(m.retiredBGs, bg)
+	if len(m.retiredBGs) > customRetiredBindGroupCap {
+		if old := m.retiredBGs[0]; old != nil {
+			_ = old.Close()
+		}
+		m.retiredBGs = slices.Delete(m.retiredBGs, 0, 1)
+	}
 }
 
 // Sync uploads dirty uniform bytes to the GPU uniform buffer and, when texture bindings changed, switches to the @group(1) bind group for the new textures and samplers. The material keeps bind groups for its 8 most recently bound combinations, so alternating between a few textures (a flipbook, a ping-pong render target) creates no new GPU objects once each combination has been bound. When nothing is dirty it returns nil with zero allocations.
@@ -1055,18 +1370,18 @@ func (m *CustomMaterial) Sync(dev *gpu.Device) error {
 	return nil
 }
 
-// selectBindGroup makes m.bindGroup the bind group for the currently bound textures and samplers, reusing a cached one when that combination was bound recently and creating it otherwise. Cached bind groups whose textures or samplers were closed are dropped, and the least recently used one is closed when the cache is full.
+// selectBindGroup makes m.bindGroup the bind group for the currently bound textures, samplers, and storage buffers, reusing a cached one when that combination was bound recently and creating it otherwise. Cached bind groups whose resources were closed or evicted are retired until [CustomMaterial.BeginFrame] or [CustomMaterial.Close] rather than closed mid-encoder.
 func (m *CustomMaterial) selectBindGroup(dev *gpu.Device) error {
 	found := -1
 	for i := 0; i < len(m.bindGroups); i++ {
 		e := m.bindGroups[i]
 		if !e.live() {
-			_ = e.bg.Close()
+			m.retireBindGroup(e.bg)
 			m.bindGroups = slices.Delete(m.bindGroups, i, i+1)
 			i--
 			continue
 		}
-		if slices.Equal(e.tex, m.boundTex) && slices.Equal(e.samp, m.boundSamp) {
+		if slices.Equal(e.tex, m.boundTex) && slices.Equal(e.samp, m.boundSamp) && slices.Equal(e.storage, m.boundStorage) {
 			found = i
 		}
 	}
@@ -1082,15 +1397,20 @@ func (m *CustomMaterial) selectBindGroup(dev *gpu.Device) error {
 		return err
 	}
 	if len(m.bindGroups) >= customBindGroupCacheSize {
-		_ = m.bindGroups[0].bg.Close()
+		m.retireBindGroup(m.bindGroups[0].bg)
 		m.bindGroups = slices.Delete(m.bindGroups, 0, 1)
 	}
-	m.bindGroups = append(m.bindGroups, customBindGroup{tex: slices.Clone(m.boundTex), samp: slices.Clone(m.boundSamp), bg: bg})
+	m.bindGroups = append(m.bindGroups, customBindGroup{
+		tex:     slices.Clone(m.boundTex),
+		samp:    slices.Clone(m.boundSamp),
+		storage: slices.Clone(m.boundStorage),
+		bg:      bg,
+	})
 	m.bindGroup = bg
 	return nil
 }
 
-// live reports whether e's bind group and every texture and sampler it references are still open.
+// live reports whether e's bind group and every texture, sampler, and storage buffer it references are still open.
 func (e customBindGroup) live() bool {
 	if !e.bg.Valid() {
 		return false
@@ -1102,6 +1422,11 @@ func (e customBindGroup) live() bool {
 	}
 	for _, s := range e.samp {
 		if !s.Valid() {
+			return false
+		}
+	}
+	for _, b := range e.storage {
+		if !b.Valid() {
 			return false
 		}
 	}
@@ -1400,6 +1725,18 @@ func (m *CustomMaterial) ParamOffset(name string) (int, bool) {
 	return off, ok
 }
 
+// ParamStorageBinding returns the @group(1) storage buffer binding number for the [ParamStorageBuffer] parameter named name.
+func (m *CustomMaterial) ParamStorageBinding(name string) (uint32, bool) {
+	if m == nil {
+		return 0, false
+	}
+	idx, found := m.byName[name]
+	if !found || m.params[idx].Kind != ParamStorageBuffer {
+		return 0, false
+	}
+	return m.layout.Params[idx].StorageBinding, true
+}
+
 // ParamBinding returns the @group(1) texture and sampler binding numbers for the [ParamTexture] parameter named name.
 func (m *CustomMaterial) ParamBinding(name string) (texBinding, samplerBinding uint32, ok bool) {
 	if m == nil {
@@ -1485,18 +1822,24 @@ func (m *CustomMaterial) Valid() bool {
 	if m.uniformBuf != nil && !m.uniformBuf.Valid() {
 		return false
 	}
+	if m.fallbackStorage != nil && !m.fallbackStorage.Valid() {
+		return false
+	}
 	if m.bindGroup != nil && !m.bindGroup.Valid() {
 		return false
 	}
 	return true
 }
 
-// ByteSize returns the GPU memory the material owns, in bytes: its uniform buffer plus its 1x1 fallback textures, for [RenderStats] and [Budget] accounting. Textures bound with [CustomMaterial.SetTexture] belong to the caller and are not counted.
+// ByteSize returns the GPU memory the material owns, in bytes: its uniform buffer, its fallback storage buffer (when any [ParamStorageBuffer] is declared), plus its 1x1 fallback textures, for [RenderStats] and [Budget] accounting. Textures and storage buffers bound by the caller are not counted.
 func (m *CustomMaterial) ByteSize() uint64 {
 	if m == nil || m.closed {
 		return 0
 	}
 	n := uint64(m.layout.UniformSize)
+	if m.fallbackStorage != nil {
+		n += m.fallbackStorage.Size()
+	}
 	for _, fb := range m.fallbackTex {
 		n += fb.ByteSize()
 	}
@@ -1511,12 +1854,20 @@ func (m *CustomMaterial) Close() error {
 	m.closed = true
 	untrackGPUResource(m.pipelineTrackID)
 	untrackGPUResource(m.uniformTrackID)
+	untrackGPUResource(m.storageTrackID)
 	m.pipelineTrackID = 0
 	m.uniformTrackID = 0
+	m.storageTrackID = 0
 	var err error
 	if m.pipeline != nil {
 		err = errors.Join(err, m.pipeline.Close())
 	}
+	for _, bg := range m.retiredBGs {
+		if bg != nil {
+			err = errors.Join(err, bg.Close())
+		}
+	}
+	m.retiredBGs = nil
 	for _, e := range m.bindGroups {
 		err = errors.Join(err, e.bg.Close())
 	}
@@ -1529,6 +1880,9 @@ func (m *CustomMaterial) Close() error {
 	}
 	if m.uniformBuf != nil {
 		err = errors.Join(err, m.uniformBuf.Close())
+	}
+	if m.fallbackStorage != nil {
+		err = errors.Join(err, m.fallbackStorage.Close())
 	}
 	for _, fb := range m.fallbackTex {
 		if fb != nil {
@@ -1575,12 +1929,17 @@ func (m *CustomMaterial) lookupParam(name string, want ShaderParamKind) (ShaderP
 func (m *CustomMaterial) applyDefaultUniform(idx int, p ShaderParamDesc) error {
 	pl := m.layout.Params[idx]
 	if p.Default == nil {
-		if p.Kind == ParamColor {
+		switch p.Kind {
+		case ParamColor:
 			// Default color is opaque white (1, 1, 1, 1) so untinted shaders stay visible.
 			m.putFloat32At(pl.Offset, 1)
 			m.putFloat32At(pl.Offset+4, 1)
 			m.putFloat32At(pl.Offset+8, 1)
 			m.putFloat32At(pl.Offset+12, 1)
+		case ParamMat3:
+			encodeMat3Std140(m.uniformData[pl.Offset:pl.Offset+48], math3d.Mat3Identity())
+		case ParamMat4:
+			encodeMat4Std140(m.uniformData[pl.Offset:pl.Offset+64], math3d.Mat4Identity())
 		}
 		return nil
 	}
@@ -1642,6 +2001,18 @@ func (m *CustomMaterial) applyDefaultUniform(idx int, p ShaderParamDesc) error {
 		if bv {
 			binary.LittleEndian.PutUint32(m.uniformData[pl.Offset:], 1)
 		}
+	case ParamMat3:
+		mv, err := coerceMat3(m.label, p, p.Default)
+		if err != nil {
+			return err
+		}
+		encodeMat3Std140(m.uniformData[pl.Offset:pl.Offset+48], mv)
+	case ParamMat4:
+		mv, err := coerceMat4(m.label, p, p.Default)
+		if err != nil {
+			return err
+		}
+		encodeMat4Std140(m.uniformData[pl.Offset:pl.Offset+64], mv)
 	}
 	return nil
 }
@@ -1656,22 +2027,40 @@ func (m *CustomMaterial) createBindGroup(dev *gpu.Device) (*gpu.BindGroup, error
 		})
 	}
 	for _, pl := range m.layout.Params {
-		if pl.Kind != ParamTexture {
-			continue
+		switch pl.Kind {
+		case ParamTexture:
+			slot := m.texSlots[pl.Name]
+			tex := m.boundTex[slot]
+			if tex == nil {
+				tex = m.fallbackTex[slot]
+			}
+			samp := m.boundSamp[slot]
+			if samp == nil {
+				samp = m.defaultSamp
+			}
+			entries = append(entries,
+				gpu.BindGroupEntry{Binding: pl.TextureBinding, Texture: tex.Texture()},
+				gpu.BindGroupEntry{Binding: pl.SamplerBinding, Sampler: samp.Sampler()},
+			)
+		case ParamStorageBuffer:
+			slot := m.storageSlots[pl.Name]
+			buf := m.boundStorage[slot]
+			if buf == nil {
+				buf = m.fallbackStorage
+			}
+			if maxBind := dev.Limits().MaxStorageBufferBindingSize; maxBind > 0 && buf.Size() > maxBind {
+				return nil, &CustomMaterialError{
+					Material: m.label,
+					Param:    pl.Name,
+					Message:  fmt.Sprintf("storage buffer size %d exceeds device MaxStorageBufferBindingSize %d", buf.Size(), maxBind),
+				}
+			}
+			entries = append(entries, gpu.BindGroupEntry{
+				Binding: pl.StorageBinding,
+				Buffer:  buf,
+				Size:    buf.Size(),
+			})
 		}
-		slot := m.texSlots[pl.Name]
-		tex := m.boundTex[slot]
-		if tex == nil {
-			tex = m.fallbackTex[slot]
-		}
-		samp := m.boundSamp[slot]
-		if samp == nil {
-			samp = m.defaultSamp
-		}
-		entries = append(entries,
-			gpu.BindGroupEntry{Binding: pl.TextureBinding, Texture: tex.Texture()},
-			gpu.BindGroupEntry{Binding: pl.SamplerBinding, Sampler: samp.Sampler()},
-		)
 	}
 	var (
 		bg  *gpu.BindGroup
@@ -1894,27 +2283,37 @@ func stripWGSLComments(src string) string {
 }
 
 func writeMaterialWGSLBindings(b *strings.Builder, layout CustomUniformLayout) {
+	writeParamWGSLBindingsAt(b, CustomMaterialGroup, "MaterialParams", "material", layout)
+}
+
+func writeParamWGSLBindingsAt(b *strings.Builder, group uint32, structName, varName string, layout CustomUniformLayout) {
 	if layout.HasUniforms {
-		b.WriteString("struct MaterialParams {\n")
+		fmt.Fprintf(b, "struct %s {\n", structName)
 		for _, pl := range layout.Params {
 			if pl.Kind.IsUniform() {
 				fmt.Fprintf(b, "\t%s: %s,\n", pl.Name, pl.Kind.WGSLType())
 			}
 		}
 		b.WriteString("}\n\n")
-		fmt.Fprintf(b, "@group(%d) @binding(%d) var<uniform> material: MaterialParams;\n\n",
-			CustomMaterialGroup, CustomMaterialUniformBinding)
+		fmt.Fprintf(b, "@group(%d) @binding(%d) var<uniform> %s: %s;\n\n",
+			group, layout.UniformBinding, varName, structName)
 	}
+	hasResources := false
 	for _, pl := range layout.Params {
-		if pl.Kind != ParamTexture {
-			continue
+		switch pl.Kind {
+		case ParamTexture:
+			fmt.Fprintf(b, "@group(%d) @binding(%d) var %s: texture_2d<f32>;\n",
+				group, pl.TextureBinding, pl.Name)
+			fmt.Fprintf(b, "@group(%d) @binding(%d) var %s_sampler: sampler;\n",
+				group, pl.SamplerBinding, pl.Name)
+			hasResources = true
+		case ParamStorageBuffer:
+			fmt.Fprintf(b, "@group(%d) @binding(%d) var<storage, read> %s: %s;\n",
+				group, pl.StorageBinding, pl.Name, pl.StorageType)
+			hasResources = true
 		}
-		fmt.Fprintf(b, "@group(%d) @binding(%d) var %s: texture_2d<f32>;\n",
-			CustomMaterialGroup, pl.TextureBinding, pl.Name)
-		fmt.Fprintf(b, "@group(%d) @binding(%d) var %s_sampler: sampler;\n",
-			CustomMaterialGroup, pl.SamplerBinding, pl.Name)
 	}
-	if layout.TextureNum > 0 {
+	if hasResources {
 		b.WriteByte('\n')
 	}
 }
@@ -1971,30 +2370,41 @@ func (p preparedCustomShader) kageLine(wgslLine int) int {
 }
 
 func materialLayoutEntries(layout CustomUniformLayout) []gpu.BindGroupLayoutEntry {
+	return paramLayoutEntriesAt(layout, false, gpu.StageFragment)
+}
+
+func paramLayoutEntriesAt(layout CustomUniformLayout, dynamicUniform bool, texVis gpu.ShaderStageFlags) []gpu.BindGroupLayoutEntry {
 	var entries []gpu.BindGroupLayoutEntry
 	if layout.HasUniforms {
 		entries = append(entries, gpu.BindGroupLayoutEntry{
-			Binding:    CustomMaterialUniformBinding,
-			Visibility: gpu.StageVertex | gpu.StageFragment,
-			Type:       gpu.BindingUniform,
+			Binding:          layout.UniformBinding,
+			Visibility:       gpu.StageVertex | gpu.StageFragment,
+			Type:             gpu.BindingUniform,
+			HasDynamicOffset: dynamicUniform,
 		})
 	}
 	for _, pl := range layout.Params {
-		if pl.Kind != ParamTexture {
-			continue
+		switch pl.Kind {
+		case ParamTexture:
+			entries = append(entries,
+				gpu.BindGroupLayoutEntry{
+					Binding:    pl.TextureBinding,
+					Visibility: texVis,
+					Type:       gpu.BindingTexture,
+				},
+				gpu.BindGroupLayoutEntry{
+					Binding:    pl.SamplerBinding,
+					Visibility: texVis,
+					Type:       gpu.BindingSampler,
+				},
+			)
+		case ParamStorageBuffer:
+			entries = append(entries, gpu.BindGroupLayoutEntry{
+				Binding:    pl.StorageBinding,
+				Visibility: gpu.StageVertex | gpu.StageFragment,
+				Type:       gpu.BindingStorageRead,
+			})
 		}
-		entries = append(entries,
-			gpu.BindGroupLayoutEntry{
-				Binding:    pl.TextureBinding,
-				Visibility: gpu.StageFragment,
-				Type:       gpu.BindingTexture,
-			},
-			gpu.BindGroupLayoutEntry{
-				Binding:    pl.SamplerBinding,
-				Visibility: gpu.StageFragment,
-				Type:       gpu.BindingSampler,
-			},
-		)
 	}
 	return entries
 }
@@ -2211,6 +2621,12 @@ func prepareKageShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 	if err != nil {
 		return preparedCustomShader{}, err
 	}
+	if layout.StorageBufferNum > 0 {
+		return preparedCustomShader{}, &CustomMaterialError{
+			Material: desc.Label,
+			Message:  "ShaderKage does not support ParamStorageBuffer (use ShaderWGSL for storage buffer parameters)",
+		}
+	}
 	if err := validateParamDefaults(desc.Label, params); err != nil {
 		return preparedCustomShader{}, err
 	}
@@ -2398,6 +2814,10 @@ func kageTypeToParamKind(expr ast.Expr) (ShaderParamKind, bool) {
 		return ParamInt, true
 	case "bool":
 		return ParamBool, true
+	case "mat3":
+		return ParamMat3, true
+	case "mat4":
+		return ParamMat4, true
 	default:
 		return paramKindInvalid, false
 	}
@@ -3150,8 +3570,25 @@ func validateParamDesc(label string, p ShaderParamDesc) error {
 			Message:  fmt.Sprintf("invalid parameter kind %s", p.Kind),
 		}
 	}
+	if p.StorageType != "" && p.Kind != ParamStorageBuffer {
+		return &CustomMaterialError{
+			Material: label,
+			Param:    p.Name,
+			Message:  fmt.Sprintf("StorageType is only valid for ParamStorageBuffer, not %s", p.Kind),
+		}
+	}
+	if p.Kind == ParamStorageBuffer && strings.TrimSpace(p.StorageType) != "" {
+		st := strings.TrimSpace(p.StorageType)
+		if strings.ContainsAny(st, ";{}\n\r") {
+			return &CustomMaterialError{
+				Material: label,
+				Param:    p.Name,
+				Message:  fmt.Sprintf("invalid WGSL StorageType %q", p.StorageType),
+			}
+		}
+	}
 	if p.Min != nil || p.Max != nil {
-		if p.Kind == ParamBool || p.Kind == ParamColor || p.Kind == ParamTexture {
+		if p.Kind == ParamBool || p.Kind == ParamColor || p.Kind == ParamTexture || p.Kind == ParamMat3 || p.Kind == ParamMat4 || p.Kind == ParamStorageBuffer {
 			return &CustomMaterialError{
 				Material: label,
 				Param:    p.Name,
@@ -3217,9 +3654,113 @@ func validateParamDefaults(label string, params []ShaderParamDesc) error {
 			if _, err := parseFallbackTexel(label, p); err != nil {
 				return err
 			}
+		case ParamMat3:
+			if _, err := coerceMat3(label, p, p.Default); err != nil {
+				return err
+			}
+		case ParamMat4:
+			if _, err := coerceMat4(label, p, p.Default); err != nil {
+				return err
+			}
+		case ParamStorageBuffer:
+			return &CustomMaterialError{
+				Material: label,
+				Param:    p.Name,
+				Message:  "ParamStorageBuffer does not accept a Default value; bind a buffer with SetStorageBuffer",
+			}
 		}
 	}
 	return nil
+}
+
+func checkMatFinite(label string, p ShaderParamDesc, elems []float32) error {
+	for _, f := range elems {
+		if !finite(f) {
+			return &CustomMaterialError{
+				Material: label,
+				Param:    p.Name,
+				Message:  fmt.Sprintf("matrix element %v is not finite", f),
+			}
+		}
+	}
+	return nil
+}
+
+func coerceMat3(label string, p ShaderParamDesc, val any) (math3d.Mat3, error) {
+	var out math3d.Mat3
+	switch v := val.(type) {
+	case math3d.Mat3:
+		out = v
+	case [9]float32:
+		out = math3d.Mat3(v)
+	default:
+		return math3d.Mat3{}, &CustomMaterialError{
+			Material: label,
+			Param:    p.Name,
+			Message:  fmt.Sprintf("expected math3d.Mat3 or [9]float32, got %T", val),
+		}
+	}
+	if err := checkMatFinite(label, p, out[:]); err != nil {
+		return math3d.Mat3{}, err
+	}
+	return out, nil
+}
+
+func coerceMat4(label string, p ShaderParamDesc, val any) (math3d.Mat4, error) {
+	var out math3d.Mat4
+	switch v := val.(type) {
+	case math3d.Mat4:
+		out = v
+	case [16]float32:
+		out = math3d.Mat4(v)
+	default:
+		return math3d.Mat4{}, &CustomMaterialError{
+			Material: label,
+			Param:    p.Name,
+			Message:  fmt.Sprintf("expected math3d.Mat4 or [16]float32, got %T", val),
+		}
+	}
+	if err := checkMatFinite(label, p, out[:]); err != nil {
+		return math3d.Mat4{}, err
+	}
+	return out, nil
+}
+
+// encodeMat3Std140 writes m into dst[:48] in WGSL/std140 mat3x3<f32> layout
+// (three 16-byte-padded columns: col c at byte offset c*16, with trailing 4 bytes zeroed)
+// and reports whether any byte in dst changed.
+func encodeMat3Std140(dst []byte, m math3d.Mat3) bool {
+	changed := false
+	put := func(off int, v float32) {
+		bits := math.Float32bits(v)
+		if binary.LittleEndian.Uint32(dst[off:]) != bits {
+			binary.LittleEndian.PutUint32(dst[off:], bits)
+			changed = true
+		}
+	}
+	for c := range 3 {
+		base := c * 16
+		put(base+0, m[c*3+0])
+		put(base+4, m[c*3+1])
+		put(base+8, m[c*3+2])
+		put(base+12, 0)
+	}
+	return changed
+}
+
+// encodeMat4Std140 writes m into dst[:64] in WGSL/std140 column-major mat4x4<f32> layout
+// and reports whether any byte in dst changed.
+func encodeMat4Std140(dst []byte, m math3d.Mat4) bool {
+	changed := false
+	for i, f := range m {
+		bits := math.Float32bits(f)
+		off := i * 4
+		if binary.LittleEndian.Uint32(dst[off:]) != bits {
+			binary.LittleEndian.PutUint32(dst[off:], bits)
+			changed = true
+		}
+	}
+	return changed
 }
 
 func parseFallbackTexel(label string, p ShaderParamDesc) ([4]byte, error) {

@@ -1803,3 +1803,406 @@ func TestCustomMaterialWGSLPrelude(t *testing.T) {
 		t.Fatalf("CompileCheckDesc error = %v, want a CustomMaterialError on source line 2", err)
 	}
 }
+
+func TestCustomMaterialMat3AndMat4Std140LayoutAndGPU(t *testing.T) {
+	// Verify UniformLayout constants for Mat3 and Mat4.
+	if a, s := render3d.ParamMat3.UniformLayout(); a != 16 || s != 48 {
+		t.Fatalf("ParamMat3.UniformLayout() = (%d, %d), want (16, 48)", a, s)
+	}
+	if a, s := render3d.ParamMat4.UniformLayout(); a != 16 || s != 64 {
+		t.Fatalf("ParamMat4.UniformLayout() = (%d, %d), want (16, 64)", a, s)
+	}
+	if !render3d.ParamMat3.Valid() || !render3d.ParamMat3.IsUniform() || render3d.ParamMat3.WGSLType() != "mat3x3<f32>" {
+		t.Fatalf("ParamMat3 metadata mismatch: valid=%v uniform=%v wgsl=%q", render3d.ParamMat3.Valid(), render3d.ParamMat3.IsUniform(), render3d.ParamMat3.WGSLType())
+	}
+	if !render3d.ParamMat4.Valid() || !render3d.ParamMat4.IsUniform() || render3d.ParamMat4.WGSLType() != "mat4x4<f32>" {
+		t.Fatalf("ParamMat4 metadata mismatch: valid=%v uniform=%v wgsl=%q", render3d.ParamMat4.Valid(), render3d.ParamMat4.IsUniform(), render3d.ParamMat4.WGSLType())
+	}
+
+	const wgsl = `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = material.xform4 * vec4<f32>(in.pos, 1.0);
+	out.uv = in.uv;
+	return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	// Left third: mat3 column 0; middle third: mat3 column 1; right third: mat3 column 2,
+	// scaled by scalar gain after mat4 to confirm trailing offset alignment.
+	var rgb = material.basis3[0];
+	if (in.uv.x >= 0.33 && in.uv.x < 0.66) {
+		rgb = material.basis3[1];
+	} else if (in.uv.x >= 0.66) {
+		rgb = material.basis3[2];
+	}
+	// Also exercise mat3 * vec3 multiplication in the top half so row/col layout is verified directly.
+	if (in.uv.y > 0.5) {
+		rgb = material.basis3 * vec3<f32>(0.5, 0.25, 0.25);
+	}
+	return vec4<f32>(clamp(rgb * material.gain, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+`
+	desc := render3d.CustomShaderDesc{
+		Label:    "mat3-mat4-std140",
+		Language: render3d.ShaderWGSL,
+		Source:   wgsl,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "basis3", Kind: render3d.ParamMat3},
+			{Name: "xform4", Kind: render3d.ParamMat4},
+			{Name: "gain", Kind: render3d.ParamFloat, Default: float32(1.0)},
+		},
+	}
+
+	// Verify Clone produces an independent copy.
+	cloned := desc.Clone()
+	cloned.Params[0].Name = "mutated"
+	if desc.Params[0].Name != "basis3" {
+		t.Fatalf("CustomShaderDesc.Clone aliased Params slice")
+	}
+
+	if err := render3d.CompileCheckDesc(desc); err != nil {
+		t.Fatalf("CompileCheckDesc(mat3+mat4): %v", err)
+	}
+
+	const w, h = 60, 40
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	mat, err := render3d.NewCustomMaterial(nil, dev, desc)
+	if err != nil {
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	layout, err := render3d.ComputeUniformLayout(desc.Params)
+	if err != nil {
+		t.Fatalf("ComputeUniformLayout: %v", err)
+	}
+	// basis3 @ 0 (48 bytes), xform4 @ 48 (64 bytes), gain @ 112 (4 bytes) -> total rounded to 16 = 128 bytes.
+	if layout.UniformSize != 128 {
+		t.Fatalf("layout.UniformSize = %d, want 128", layout.UniformSize)
+	}
+	if layout.Params[0].Offset != 0 || layout.Params[0].Size != 48 {
+		t.Fatalf("basis3 layout = %+v, want offset 0 size 48", layout.Params[0])
+	}
+	if layout.Params[1].Offset != 48 || layout.Params[1].Size != 64 {
+		t.Fatalf("xform4 layout = %+v, want offset 48 size 64", layout.Params[1])
+	}
+	if layout.Params[2].Offset != 112 || layout.Params[2].Size != 4 {
+		t.Fatalf("gain layout = %+v, want offset 112 size 4", layout.Params[2])
+	}
+
+	// Distinct non-symmetric columns so any column-stride or transpose bug fails immediately:
+	// col 0 = (0.8, 0.1, 0.2), col 1 = (0.2, 0.9, 0.1), col 2 = (0.1, 0.2, 0.85).
+	basis := math3d.Mat3{
+		0.8, 0.1, 0.2,
+		0.2, 0.9, 0.1,
+		0.1, 0.2, 0.85,
+	}
+	if err := mat.SetMat3("basis3", basis); err != nil {
+		t.Fatalf("SetMat3: %v", err)
+	}
+	// Identity Mat4 via ApplyMap ([16]float32) plus non-finite rejection check.
+	if err := mat.SetMat3("basis3", math3d.Mat3{float32(math.NaN())}); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+		t.Fatalf("SetMat3(NaN) err = %v, want ErrInvalidCustomMaterial", err)
+	}
+	if err := mat.SetMat4("xform4", math3d.Mat4{float32(math.Inf(1))}); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+		t.Fatalf("SetMat4(+Inf) err = %v, want ErrInvalidCustomMaterial", err)
+	}
+	if err := mat.ApplyMap(map[string]any{
+		"xform4": [16]float32(math3d.Mat4Identity()),
+		"gain":   float32(1.0),
+	}); err != nil {
+		t.Fatalf("ApplyMap: %v", err)
+	}
+
+	// Verify exact std140 byte layout of mat3x3<f32> in the uniform buffer bytes:
+	// column c occupies bytes [c*16 .. c*16+12), with bytes [c*16+12 .. c*16+16) == 0.
+	raw := mat.UniformBytes()
+	readF32 := func(off int) float32 {
+		return math.Float32frombits(binary.LittleEndian.Uint32(raw[off : off+4]))
+	}
+	for col := range 3 {
+		for row := range 3 {
+			got := readF32(col*16 + row*4)
+			want := basis[col*3+row]
+			if math.Abs(float64(got-want)) > 1e-6 {
+				t.Fatalf("mat3 std140 byte[%d,%d] = %g, want %g", col, row, got, want)
+			}
+		}
+		if pad := readF32(col*16 + 12); pad != 0 {
+			t.Fatalf("mat3 std140 col %d pad = %g, want 0", col, pad)
+		}
+	}
+
+	// Draw a fullscreen clip-space quad (UV.y=0 at bottom, UV.y=1 at top).
+	quad, err := render3d.UploadMesh(nil, dev, render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0.5},
+			{X: 1, Y: -1, Z: 0.5},
+			{X: 1, Y: 1, Z: 0.5},
+			{X: -1, Y: 1, Z: 0.5},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 1, Y: 1}, {X: 0, Y: 1}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}, render3d.MeshUpload{Label: "mat34-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	if err := mat.Sync(dev); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+	})
+	mat.Bind(pass)
+	quad.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software device: %v", err)
+	}
+
+	img := sr.Image()
+	checkRGB := func(label string, x, y int, wantR, wantG, wantB float32) {
+		t.Helper()
+		c := img.RGBAAt(x, y)
+		gotR, gotG, gotB := float32(c.R)/255, float32(c.G)/255, float32(c.B)/255
+		if math.Abs(float64(gotR-wantR)) > 0.04 || math.Abs(float64(gotG-wantG)) > 0.04 || math.Abs(float64(gotB-wantB)) > 0.04 {
+			t.Fatalf("%s at (%d,%d) = rgba(%d,%d,%d) [%.3f,%.3f,%.3f], want [%.3f,%.3f,%.3f]",
+				label, x, y, c.R, c.G, c.B, gotR, gotG, gotB, wantR, wantG, wantB)
+		}
+	}
+	// Image y increases downward while clip Y increases upward:
+	// bottom half (image y = 30, UV.y ~ 0.25) samples basis3[0], basis3[1], basis3[2].
+	checkRGB("basis3[0]", 10, 30, 0.8, 0.1, 0.2)
+	checkRGB("basis3[1]", 30, 30, 0.2, 0.9, 0.1)
+	checkRGB("basis3[2]", 50, 30, 0.1, 0.2, 0.85)
+	// Top half (image y = 10, UV.y ~ 0.75) evaluates basis3 * (0.5, 0.25, 0.25).
+	wantMul := basis.MulVec3(math3d.Vec3{X: 0.5, Y: 0.25, Z: 0.25})
+	checkRGB("basis3*v", 30, 10, wantMul.X, wantMul.Y, wantMul.Z)
+}
+
+func TestCustomMaterialStorageBufferGPUAndFeatureGate(t *testing.T) {
+	const wgsl = `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = vec4<f32>(in.pos, 1.0);
+	out.uv = in.uv;
+	return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	let c0 = palette[0];
+	let c1 = palette[1];
+	let w = weights[0];
+	let rgb = mix(c0.rgb, c1.rgb, clamp(w, 0.0, 1.0));
+	return vec4<f32>(rgb, 1.0);
+}
+`
+	desc := render3d.CustomShaderDesc{
+		Label:    "storage-buf-custom",
+		Language: render3d.ShaderWGSL,
+		Source:   wgsl,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "palette", Kind: render3d.ParamStorageBuffer},
+			{Name: "weights", Kind: render3d.ParamStorageBuffer, StorageType: "array<f32>"},
+		},
+	}
+
+	if err := render3d.CompileCheckDesc(desc); err != nil {
+		t.Fatalf("CompileCheckDesc(storage): %v", err)
+	}
+
+	// Feature gate: software renderer with StorageBuffers disabled must fail with ErrInvalidCustomMaterial + gpu.ErrUnsupported.
+	t.Run("unsupported_feature_gate", func(t *testing.T) {
+		noStorage := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{})
+		t.Cleanup(noStorage.Close)
+		_, err := render3d.NewCustomMaterial(nil, noStorage.Device(), desc)
+		if !errors.Is(err, render3d.ErrInvalidCustomMaterial) || !errors.Is(err, gpu.ErrUnsupported) {
+			t.Fatalf("NewCustomMaterial without StorageBuffers: err = %v, want ErrInvalidCustomMaterial + gpu.ErrUnsupported", err)
+		}
+	})
+
+	// Reject > MaxCustomStorageBuffers.
+	t.Run("too_many_storage_buffers", func(t *testing.T) {
+		tooMany := desc.Clone()
+		tooMany.Params = nil
+		for i := range render3d.MaxCustomStorageBuffers + 1 {
+			tooMany.Params = append(tooMany.Params, render3d.ShaderParamDesc{
+				Name: "sb_" + string(rune('a'+i)),
+				Kind: render3d.ParamStorageBuffer,
+			})
+		}
+		if err := render3d.CompileCheckDesc(tooMany); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+			t.Fatalf("CompileCheckDesc(>MaxCustomStorageBuffers): err = %v, want ErrInvalidCustomMaterial", err)
+		}
+	})
+
+	// Reject ParamStorageBuffer in Kage shaders.
+	t.Run("kage_rejects_storage_buffer", func(t *testing.T) {
+		kageDesc := render3d.CustomShaderDesc{
+			Label:    "kage-sb",
+			Language: render3d.ShaderKage,
+			Source:   "package main\nfunc Surface(uv vec2, normal vec3, worldPos vec3) vec4 { return vec4(1.0) }\n",
+			Params:   []render3d.ShaderParamDesc{{Name: "buf", Kind: render3d.ParamStorageBuffer}},
+		}
+		if err := render3d.CompileCheckDesc(kageDesc); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+			t.Fatalf("CompileCheckDesc(kage storage): err = %v, want ErrInvalidCustomMaterial", err)
+		}
+	})
+
+	// Live GPU readback: fallback zero buffer, bound storage buffers, replacement + BeginFrame retirement.
+	const size = 16
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	mat, err := render3d.NewCustomMaterial(nil, dev, desc)
+	if err != nil {
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	if b, ok := mat.ParamStorageBinding("palette"); !ok || b != 0 {
+		t.Fatalf("ParamStorageBinding(palette) = (%d, %v), want (0, true)", b, ok)
+	}
+	if b, ok := mat.ParamStorageBinding("weights"); !ok || b != 1 {
+		t.Fatalf("ParamStorageBinding(weights) = (%d, %v), want (1, true)", b, ok)
+	}
+
+	quad, err := render3d.UploadMesh(nil, dev, render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0.5},
+			{X: 1, Y: -1, Z: 0.5},
+			{X: 1, Y: 1, Z: 0.5},
+			{X: -1, Y: 1, Z: 0.5},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}, render3d.MeshUpload{Label: "sb-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	draw := func() color.RGBA {
+		t.Helper()
+		if err := mat.Sync(dev); err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x112233)}},
+		})
+		mat.Bind(pass)
+		quad.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software device: %v", err)
+		}
+		return sr.Image().RGBAAt(size/2, size/2)
+	}
+
+	// 1. Unset storage buffers use the zeroed fallback buffer cleanly (renders black opaque, not clear color).
+	if c := draw(); c.R != 0 || c.G != 0 || c.B != 0 || c.A != 255 {
+		t.Fatalf("unset storage buffer pixel = %v, want (0,0,0,255)", c)
+	}
+
+	// 2. Bind structured storage buffers: palette = [red, green], weights = [0.25] -> (0.75, 0.25, 0).
+	makeF32Buf := func(vals ...float32) *gpu.Buffer {
+		raw := make([]byte, len(vals)*4)
+		for i, v := range vals {
+			binary.LittleEndian.PutUint32(raw[i*4:], math.Float32bits(v))
+		}
+		b, err := dev.CreateBuffer(nil, gpu.BufferDesc{
+			Label: "test-sb",
+			Size:  uint64(len(raw)),
+			Usage: gpu.UsageStorage | gpu.UsageCopyDst,
+		})
+		if err != nil {
+			t.Fatalf("CreateBuffer: %v", err)
+		}
+		dev.WriteBuffer(b, 0, raw)
+		t.Cleanup(func() { _ = b.Close() })
+		return b
+	}
+	palBuf := makeF32Buf(1, 0, 0, 1, 0, 1, 0, 1)
+	wBuf1 := makeF32Buf(0.25, 0, 0, 0)
+	wBuf2 := makeF32Buf(1.0, 0, 0, 0)
+
+	// Reject a uniform-only buffer (missing UsageStorage).
+	badBuf, err := dev.CreateBuffer(nil, gpu.BufferDesc{Label: "not-storage", Size: 16, Usage: gpu.UsageUniform})
+	if err != nil {
+		t.Fatalf("CreateBuffer(uniform): %v", err)
+	}
+	t.Cleanup(func() { _ = badBuf.Close() })
+	if err := mat.SetStorageBuffer("palette", badBuf); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+		t.Fatalf("SetStorageBuffer(uniform-only) err = %v, want ErrInvalidCustomMaterial", err)
+	}
+
+	if err := mat.SetStorageBuffer("palette", palBuf); err != nil {
+		t.Fatalf("SetStorageBuffer(palette): %v", err)
+	}
+	if err := mat.SetStorageBuffer("weights", wBuf1); err != nil {
+		t.Fatalf("SetStorageBuffer(weights): %v", err)
+	}
+	c1 := draw()
+	if c1.R < 180 || c1.R > 205 || c1.G < 55 || c1.G > 75 || c1.B > 5 {
+		t.Fatalf("storage buffer draw 1 = %v, want ~(191,64,0)", c1)
+	}
+
+	// 3. Swap weights buffer mid-session, draw, then flush retired bind groups on BeginFrame.
+	if err := mat.SetStorageBuffer("weights", wBuf2); err != nil {
+		t.Fatalf("SetStorageBuffer(weights=wBuf2): %v", err)
+	}
+	c2 := draw()
+	if c2.R > 5 || c2.G < 250 || c2.B > 5 {
+		t.Fatalf("storage buffer draw 2 = %v, want ~(0,255,0)", c2)
+	}
+	mat.BeginFrame()
+
+	// 4. Resetting to nil restores fallback without error.
+	if err := mat.SetStorageBuffer("palette", nil); err != nil {
+		t.Fatalf("SetStorageBuffer(nil): %v", err)
+	}
+	if c3 := draw(); c3.R != 0 || c3.G != 0 || c3.B != 0 {
+		t.Fatalf("after nil reset pixel = %v, want (0,0,0)", c3)
+	}
+}
