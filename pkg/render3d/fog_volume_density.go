@@ -283,6 +283,8 @@ func PackFogVolumeDensityRGBA16F(dst []byte, grid *FogVolumeDensityGrid) ([]byte
 
 // UploadFogVolumeDensityTexture allocates a gpu.Dim3D FormatRGBA16Float texture on dev and uploads grid's voxels.
 // Returns gpu.ErrUnsupported when dev.SupportsTexture3D() is false.
+// Pass a non-nil cx so disposal of cx untracks the texture from [ResourceSummary] and [Resources];
+// when cx is nil, manual [gpu.Texture.Close] cannot decrement the registry until NSGo exposes a close hook (https://github.com/nsgo-dev/nsgo/issues/5334).
 func UploadFogVolumeDensityTexture(cx *core.Scope, dev *gpu.Device, label string, grid *FogVolumeDensityGrid, retained bool) (*gpu.Texture, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -318,7 +320,7 @@ func UploadFogVolumeDensityTexture(cx *core.Scope, dev *gpu.Device, label string
 		BytesPerRow:  uint32(grid.NX * 8),
 		RowsPerImage: uint32(grid.NY),
 	})
-	trackRawGPUResource(cx, tex, GPUResource{
+	trackRawGPUResource(cx, GPUResource{
 		Label:  texLabel,
 		Kind:   GPUResourceTexture,
 		Bytes:  uint64(grid.NX) * uint64(grid.NY) * uint64(grid.NZ) * 8,

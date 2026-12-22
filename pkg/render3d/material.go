@@ -861,7 +861,7 @@ type MaterialPipelineOptions struct {
 	ReversedZ bool
 }
 
-// NewMaterialPipeline compiles [MaterialWGSL] and builds a render pipeline using [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (group 0), and matLayout at [MaterialGroup] (group 1). With [MaterialPipelineOptions].VertexColors set it compiles [MaterialColoredWGSL] and takes [ColoredVertexLayout] vertices; with [MaterialPipelineOptions].FogLayout set it compiles [MaterialFogWGSL] (or its colored variant when VertexColors is also set) and adds the fog layout at [MaterialFogGroup] (group 2); with [MaterialPipelineOptions].SkinLayout set it compiles [MaterialSkinnedWGSL], takes [SkinnedVertexLayout] vertices and adds the skin layout at [MaterialSkinGroup] (group 2).
+// NewMaterialPipeline compiles [MaterialWGSL] and builds a render pipeline using [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (group 0), and matLayout at [MaterialGroup] (group 1). With [MaterialPipelineOptions].VertexColors set it compiles [MaterialColoredWGSL] and takes [ColoredVertexLayout] vertices; with [MaterialPipelineOptions].FogLayout set it compiles [MaterialFogWGSL] (or its colored variant when VertexColors is also set) and adds the fog layout at [MaterialFogGroup] (group 2); with [MaterialPipelineOptions].SkinLayout set it compiles [MaterialSkinnedWGSL], takes [SkinnedVertexLayout] vertices and adds the skin layout at [MaterialSkinGroup] (group 2). Pass a non-nil cx so scope disposal untracks the pipeline from [ResourceSummary] and [Resources] (https://github.com/nsgo-dev/nsgo/issues/5334).
 func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *gpu.BindGroupLayout, opts MaterialPipelineOptions) (*gpu.Pipeline, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -986,7 +986,7 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 	if err != nil {
 		return nil, err
 	}
-	trackRawGPUPipeline(cx, pipe, label, "material")
+	trackRawGPUPipeline(cx, label, "material")
 	return pipe, nil
 }
 

@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 func TestSetOpenBumpsSeqAndNotifiesOnChange(t *testing.T) {
@@ -64,5 +66,18 @@ func TestProfilerOverflowAndSanitizeHelpers(t *testing.T) {
 	})
 	if len(zones) != 2 || zones[0].Name != "real_zone" || zones[1].LastMs != 0 || zones[1].AvgMs != 0 {
 		t.Fatalf("sortZones with NaN/Inf = %+v", zones)
+	}
+}
+
+func TestGPUResourceKindBadge(t *testing.T) {
+	p := theme.Dark()
+	if tag, bg, fg := gpuResourceKindBadge(render3d.GPUResourceTexture, p); tag != "TEX" || bg != p.Accent.Fill || fg != p.Accent.Fg {
+		t.Fatalf("texture badge = (%q, %v, %v), want TEX with Accent", tag, bg, fg)
+	}
+	if tag, bg, fg := gpuResourceKindBadge(render3d.GPUResourceBuffer, p); tag != "BUF" || bg != p.Changed.Fill || fg != p.Changed.Fg {
+		t.Fatalf("buffer badge = (%q, %v, %v), want BUF with Changed", tag, bg, fg)
+	}
+	if tag, bg, fg := gpuResourceKindBadge(render3d.GPUResourcePipeline, p); tag != "PIPE" || bg != p.Agent.Fill || fg != p.Agent.Fg {
+		t.Fatalf("pipeline badge = (%q, %v, %v), want PIPE with Agent", tag, bg, fg)
 	}
 }

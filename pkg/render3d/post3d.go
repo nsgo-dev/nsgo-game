@@ -553,7 +553,7 @@ func createPostPipeline(
 	layout *gpu.BindGroupLayout,
 	targetFormat gpu.TextureFormat,
 ) (*gpu.Pipeline, error) {
-	pipe, err := dev.CreatePipeline(cx, gpu.PipelineDesc{
+	return dev.CreatePipeline(cx, gpu.PipelineDesc{
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_post"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: fragEntry},
@@ -562,11 +562,6 @@ func createPostPipeline(
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
 		Targets:       []gpu.ColorTargetState{{Format: targetFormat, WriteMask: gpu.ColorWriteAll}},
 	})
-	if err != nil {
-		return nil, err
-	}
-	trackRawGPUPipeline(cx, pipe, label, "post_process")
-	return pipe, nil
 }
 
 func drawPostFullscreen(rec RenderPassRecorder, label string, dst *gpu.Texture, pipe *gpu.Pipeline, bg *gpu.BindGroup, vb *gpu.Buffer) {
@@ -855,8 +850,10 @@ type BloomPass struct {
 	cachedCompTex    *gpu.Texture
 	cachedCompBG     *gpu.BindGroup
 
-	trackedTargets trackedResourceSet
-	trackedBuffers trackedResourceSet
+	pipeScope        *core.Scope
+	trackedTargets   trackedResourceSet
+	trackedBuffers   trackedResourceSet
+	trackedPipelines trackedResourceSet
 
 	closed bool
 }
@@ -960,7 +957,8 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 }
 
 func (p *BloomPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) error {
-	singleLayout, err := dev.CreateBindGroupLayoutDesc(p.cx, gpu.BindGroupLayoutDesc{
+	nextScope := childScope(p.cx)
+	singleLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".single",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -969,9 +967,10 @@ func (p *BloomPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) er
 		},
 	})
 	if err != nil {
+		disposeScope(nextScope)
 		return err
 	}
-	compLayout, err := dev.CreateBindGroupLayoutDesc(p.cx, gpu.BindGroupLayoutDesc{
+	compLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".comp",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -982,39 +981,53 @@ func (p *BloomPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) er
 	})
 	if err != nil {
 		_ = singleLayout.Close()
+		disposeScope(nextScope)
 		return err
 	}
-	extractPipe, err := createPostPipeline(p.cx, dev, p.label+".extract", shaders.bloomExtract, "fs_bloom_extract", singleLayout, p.colorFormat)
+	extractPipe, err := createPostPipeline(nextScope, dev, p.label+".extract", shaders.bloomExtract, "fs_bloom_extract", singleLayout, p.colorFormat)
 	if err != nil {
 		_ = postCloseAll(singleLayout, compLayout)
+		disposeScope(nextScope)
 		return err
 	}
-	blurPipe, err := createPostPipeline(p.cx, dev, p.label+".blur", shaders.bloomBlur, "fs_bloom_blur", singleLayout, p.colorFormat)
+	blurPipe, err := createPostPipeline(nextScope, dev, p.label+".blur", shaders.bloomBlur, "fs_bloom_blur", singleLayout, p.colorFormat)
 	if err != nil {
 		_ = postCloseAll(extractPipe, singleLayout, compLayout)
+		disposeScope(nextScope)
 		return err
 	}
-	compPipe, err := createPostPipeline(p.cx, dev, p.label+".comp", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.colorFormat)
+	compPipe, err := createPostPipeline(nextScope, dev, p.label+".comp", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.colorFormat)
 	if err != nil {
 		_ = postCloseAll(extractPipe, blurPipe, singleLayout, compLayout)
+		disposeScope(nextScope)
 		return err
 	}
 	var compOutPipe *gpu.Pipeline
 	if p.outputFormat != p.colorFormat {
-		compOutPipe, err = createPostPipeline(p.cx, dev, p.label+".comp.out", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.outputFormat)
+		compOutPipe, err = createPostPipeline(nextScope, dev, p.label+".comp.out", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.outputFormat)
 		if err != nil {
 			_ = postCloseAll(extractPipe, blurPipe, compPipe, singleLayout, compLayout)
+			disposeScope(nextScope)
 			return err
 		}
 	}
+	p.trackedPipelines.release()
 	_ = postCloseAll(p.cachedExtractBG, p.cachedCompBG, p.horizBlurBG, p.vertBlurBG,
 		p.extractPipe, p.blurPipe, p.compPipe, p.compOutPipe, p.singleLayout, p.compLayout)
+	disposeScope(p.pipeScope)
+	p.pipeScope = nextScope
 	p.singleLayout = singleLayout
 	p.compLayout = compLayout
 	p.extractPipe = extractPipe
 	p.blurPipe = blurPipe
 	p.compPipe = compPipe
 	p.compOutPipe = compOutPipe
+	p.trackedPipelines.addPipeline(nextScope, p.label+".extract", "post_process")
+	p.trackedPipelines.addPipeline(nextScope, p.label+".blur", "post_process")
+	p.trackedPipelines.addPipeline(nextScope, p.label+".comp", "post_process")
+	if compOutPipe != nil {
+		p.trackedPipelines.addPipeline(nextScope, p.label+".comp.out", "post_process")
+	}
 	p.horizBlurBG = nil
 	p.vertBlurBG = nil
 	p.cachedExtractTex = nil
@@ -1320,11 +1333,12 @@ func (p *BloomPass) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.trackedPipelines.release()
 	p.trackedTargets.release()
 	p.trackedBuffers.release()
 	p.cachedExtractTex = nil
 	p.cachedCompTex = nil
-	return postCloseAll(
+	err := postCloseAll(
 		p.cachedExtractBG, p.cachedCompBG, p.horizBlurBG, p.vertBlurBG,
 		p.pingRT, p.pongRT,
 		p.extractPipe, p.blurPipe, p.compPipe, p.compOutPipe,
@@ -1332,6 +1346,9 @@ func (p *BloomPass) Close() error {
 		p.extractBuf, p.horizBlurBuf, p.vertBlurBuf, p.compBuf,
 		p.linearSamp, p.vb,
 	)
+	disposeScope(p.pipeScope)
+	p.pipeScope = nil
+	return err
 }
 
 // ============================================================================
@@ -1574,8 +1591,10 @@ type SSAOPass struct {
 	cachedCompBG    *gpu.BindGroup
 
 	lastAO         *gpu.Texture
-	trackedTargets trackedResourceSet
-	trackedBuffers trackedResourceSet
+	pipeScope        *core.Scope
+	trackedTargets   trackedResourceSet
+	trackedBuffers   trackedResourceSet
+	trackedPipelines trackedResourceSet
 	closed         bool
 }
 
@@ -1683,7 +1702,8 @@ func NewSSAOPass(cx *core.Scope, dev *gpu.Device, opts SSAOPassOptions) (*SSAOPa
 }
 
 func (p *SSAOPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) error {
-	ssaoLayout, err := dev.CreateBindGroupLayoutDesc(p.cx, gpu.BindGroupLayoutDesc{
+	nextScope := childScope(p.cx)
+	ssaoLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -1692,9 +1712,10 @@ func (p *SSAOPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) err
 		},
 	})
 	if err != nil {
+		disposeScope(nextScope)
 		return err
 	}
-	blurLayout, err := dev.CreateBindGroupLayoutDesc(p.cx, gpu.BindGroupLayoutDesc{
+	blurLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".blur.layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -1705,9 +1726,10 @@ func (p *SSAOPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) err
 	})
 	if err != nil {
 		_ = ssaoLayout.Close()
+		disposeScope(nextScope)
 		return err
 	}
-	compLayout, err := dev.CreateBindGroupLayoutDesc(p.cx, gpu.BindGroupLayoutDesc{
+	compLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".comp.layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -1717,34 +1739,42 @@ func (p *SSAOPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) err
 	})
 	if err != nil {
 		_ = postCloseAll(ssaoLayout, blurLayout)
+		disposeScope(nextScope)
 		return err
 	}
-	ssaoPipe, err := createPostPipeline(p.cx, dev, p.label+".pipe", shaders.ssao, "fs_ssao", ssaoLayout, gpu.FormatRGBA8Unorm)
+	ssaoPipe, err := createPostPipeline(nextScope, dev, p.label+".pipe", shaders.ssao, "fs_ssao", ssaoLayout, gpu.FormatRGBA8Unorm)
 	if err != nil {
 		_ = postCloseAll(ssaoLayout, blurLayout, compLayout)
+		disposeScope(nextScope)
 		return err
 	}
-	blurPipe, err := createPostPipeline(p.cx, dev, p.label+".blur.pipe", shaders.ssaoBlur, "fs_ssao_blur", blurLayout, gpu.FormatRGBA8Unorm)
+	blurPipe, err := createPostPipeline(nextScope, dev, p.label+".blur.pipe", shaders.ssaoBlur, "fs_ssao_blur", blurLayout, gpu.FormatRGBA8Unorm)
 	if err != nil {
 		_ = postCloseAll(ssaoPipe, ssaoLayout, blurLayout, compLayout)
+		disposeScope(nextScope)
 		return err
 	}
-	compPipe, err := createPostPipeline(p.cx, dev, p.label+".comp.pipe", shaders.ssaoComposite, "fs_ssao_composite", compLayout, p.colorFormat)
+	compPipe, err := createPostPipeline(nextScope, dev, p.label+".comp.pipe", shaders.ssaoComposite, "fs_ssao_composite", compLayout, p.colorFormat)
 	if err != nil {
 		_ = postCloseAll(ssaoPipe, blurPipe, ssaoLayout, blurLayout, compLayout)
+		disposeScope(nextScope)
 		return err
 	}
 	var compOutPipe *gpu.Pipeline
 	if p.outputFormat != p.colorFormat {
-		compOutPipe, err = createPostPipeline(p.cx, dev, p.label+".comp.out", shaders.ssaoComposite, "fs_ssao_composite", compLayout, p.outputFormat)
+		compOutPipe, err = createPostPipeline(nextScope, dev, p.label+".comp.out", shaders.ssaoComposite, "fs_ssao_composite", compLayout, p.outputFormat)
 		if err != nil {
 			_ = postCloseAll(ssaoPipe, blurPipe, compPipe, ssaoLayout, blurLayout, compLayout)
+			disposeScope(nextScope)
 			return err
 		}
 	}
+	p.trackedPipelines.release()
 	_ = postCloseAll(p.cachedSSAOBG, p.cachedBlurBG, p.cachedCompBG,
 		p.ssaoPipe, p.blurPipe, p.compPipe, p.compOutPipe,
 		p.ssaoLayout, p.blurLayout, p.compLayout)
+	disposeScope(p.pipeScope)
+	p.pipeScope = nextScope
 	p.ssaoLayout = ssaoLayout
 	p.blurLayout = blurLayout
 	p.compLayout = compLayout
@@ -1752,6 +1782,12 @@ func (p *SSAOPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) err
 	p.blurPipe = blurPipe
 	p.compPipe = compPipe
 	p.compOutPipe = compOutPipe
+	p.trackedPipelines.addPipeline(nextScope, p.label+".pipe", "post_process")
+	p.trackedPipelines.addPipeline(nextScope, p.label+".blur.pipe", "post_process")
+	p.trackedPipelines.addPipeline(nextScope, p.label+".comp.pipe", "post_process")
+	if compOutPipe != nil {
+		p.trackedPipelines.addPipeline(nextScope, p.label+".comp.out", "post_process")
+	}
 	p.cachedSSAODepth = nil
 	p.cachedSSAOBG = nil
 	p.cachedBlurDepth = nil
@@ -2075,6 +2111,7 @@ func (p *SSAOPass) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.trackedPipelines.release()
 	p.trackedTargets.release()
 	p.trackedBuffers.release()
 	p.cachedSSAODepth = nil
@@ -2082,7 +2119,7 @@ func (p *SSAOPass) Close() error {
 	p.cachedCompSrc = nil
 	p.cachedCompAO = nil
 	p.lastAO = nil
-	return postCloseAll(
+	err := postCloseAll(
 		p.cachedSSAOBG, p.cachedBlurBG, p.cachedCompBG,
 		p.aoRawRT, p.aoBlurRT,
 		p.ssaoPipe, p.blurPipe, p.compPipe, p.compOutPipe,
@@ -2090,6 +2127,9 @@ func (p *SSAOPass) Close() error {
 		p.ssaoBuf, p.blurBuf,
 		p.nearestSamp, p.linearSamp, p.vb,
 	)
+	disposeScope(p.pipeScope)
+	p.pipeScope = nil
+	return err
 }
 
 // ============================================================================
@@ -2241,8 +2281,10 @@ type DepthOfFieldPass struct {
 	cachedBokehSrc *gpu.Texture
 	cachedBokehBG  *gpu.BindGroup
 
-	trackedTargets trackedResourceSet
-	trackedBuffers trackedResourceSet
+	pipeScope        *core.Scope
+	trackedTargets   trackedResourceSet
+	trackedBuffers   trackedResourceSet
+	trackedPipelines trackedResourceSet
 
 	closed bool
 }
@@ -2351,7 +2393,8 @@ func NewDepthOfFieldPass(cx *core.Scope, dev *gpu.Device, opts DepthOfFieldPassO
 }
 
 func (p *DepthOfFieldPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) error {
-	cocLayout, err := dev.CreateBindGroupLayoutDesc(p.cx, gpu.BindGroupLayoutDesc{
+	nextScope := childScope(p.cx)
+	cocLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".coc.layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -2362,9 +2405,10 @@ func (p *DepthOfFieldPass) buildPipelines(dev *gpu.Device, shaders *postShaderCa
 		},
 	})
 	if err != nil {
+		disposeScope(nextScope)
 		return err
 	}
-	bokehLayout, err := dev.CreateBindGroupLayoutDesc(p.cx, gpu.BindGroupLayoutDesc{
+	bokehLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: p.label + ".bokeh.layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -2375,34 +2419,46 @@ func (p *DepthOfFieldPass) buildPipelines(dev *gpu.Device, shaders *postShaderCa
 	})
 	if err != nil {
 		_ = cocLayout.Close()
+		disposeScope(nextScope)
 		return err
 	}
-	cocPipe, err := createPostPipeline(p.cx, dev, p.label+".coc.pipe", shaders.dofCoC, "fs_dof_coc", cocLayout, p.colorFormat)
+	cocPipe, err := createPostPipeline(nextScope, dev, p.label+".coc.pipe", shaders.dofCoC, "fs_dof_coc", cocLayout, p.colorFormat)
 	if err != nil {
 		_ = postCloseAll(cocLayout, bokehLayout)
+		disposeScope(nextScope)
 		return err
 	}
-	bokehPipe, err := createPostPipeline(p.cx, dev, p.label+".bokeh.pipe", shaders.dofBokeh, "fs_dof_bokeh", bokehLayout, p.colorFormat)
+	bokehPipe, err := createPostPipeline(nextScope, dev, p.label+".bokeh.pipe", shaders.dofBokeh, "fs_dof_bokeh", bokehLayout, p.colorFormat)
 	if err != nil {
 		_ = postCloseAll(cocPipe, cocLayout, bokehLayout)
+		disposeScope(nextScope)
 		return err
 	}
 	var bokehOutPipe *gpu.Pipeline
 	if p.outputFormat != p.colorFormat {
-		bokehOutPipe, err = createPostPipeline(p.cx, dev, p.label+".bokeh.out", shaders.dofBokeh, "fs_dof_bokeh", bokehLayout, p.outputFormat)
+		bokehOutPipe, err = createPostPipeline(nextScope, dev, p.label+".bokeh.out", shaders.dofBokeh, "fs_dof_bokeh", bokehLayout, p.outputFormat)
 		if err != nil {
 			_ = postCloseAll(cocPipe, bokehPipe, cocLayout, bokehLayout)
+			disposeScope(nextScope)
 			return err
 		}
 	}
+	p.trackedPipelines.release()
 	_ = postCloseAll(p.cachedCoCBG, p.cachedBokehBG,
 		p.cocPipe, p.bokehPipe, p.bokehOutPipe,
 		p.cocLayout, p.bokehLayout)
+	disposeScope(p.pipeScope)
+	p.pipeScope = nextScope
 	p.cocLayout = cocLayout
 	p.bokehLayout = bokehLayout
 	p.cocPipe = cocPipe
 	p.bokehPipe = bokehPipe
 	p.bokehOutPipe = bokehOutPipe
+	p.trackedPipelines.addPipeline(nextScope, p.label+".coc.pipe", "post_process")
+	p.trackedPipelines.addPipeline(nextScope, p.label+".bokeh.pipe", "post_process")
+	if bokehOutPipe != nil {
+		p.trackedPipelines.addPipeline(nextScope, p.label+".bokeh.out", "post_process")
+	}
 	p.cachedCoCSrc = nil
 	p.cachedCoCDepth = nil
 	p.cachedCoCBG = nil
@@ -2632,12 +2688,13 @@ func (p *DepthOfFieldPass) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.trackedPipelines.release()
 	p.trackedTargets.release()
 	p.trackedBuffers.release()
 	p.cachedCoCSrc = nil
 	p.cachedCoCDepth = nil
 	p.cachedBokehSrc = nil
-	return postCloseAll(
+	err := postCloseAll(
 		p.cachedCoCBG, p.cachedBokehBG,
 		p.cocRT,
 		p.cocPipe, p.bokehPipe, p.bokehOutPipe,
@@ -2645,6 +2702,9 @@ func (p *DepthOfFieldPass) Close() error {
 		p.cocBuf, p.bokehBuf,
 		p.linearSamp, p.nearestSamp, p.vb,
 	)
+	disposeScope(p.pipeScope)
+	p.pipeScope = nil
+	return err
 }
 
 // ============================================================================
@@ -2727,8 +2787,10 @@ type PostStack3D struct {
 	gpuTimer       *GPUTimer
 	timedRec       timedPassRecorder
 	capture        *FrameCapture
-	trackedTargets trackedResourceSet
-	trackedBuffers trackedResourceSet
+	pipeScope        *core.Scope
+	trackedTargets   trackedResourceSet
+	trackedBuffers   trackedResourceSet
+	trackedPipelines trackedResourceSet
 
 	closed bool
 }
@@ -2939,7 +3001,8 @@ func NewPostStack3D(cx *core.Scope, dev *gpu.Device, opts PostStack3DOptions) (*
 }
 
 func (s *PostStack3D) buildPipelines(dev *gpu.Device, shaders *postShaderCache) error {
-	blitLayout, err := dev.CreateBindGroupLayoutDesc(s.cx, gpu.BindGroupLayoutDesc{
+	nextScope := childScope(s.cx)
+	blitLayout, err := dev.CreateBindGroupLayoutDesc(nextScope, gpu.BindGroupLayoutDesc{
 		Label: s.label + ".blit.layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -2947,25 +3010,35 @@ func (s *PostStack3D) buildPipelines(dev *gpu.Device, shaders *postShaderCache) 
 		},
 	})
 	if err != nil {
+		disposeScope(nextScope)
 		return err
 	}
-	blitPipe, err := createPostPipeline(s.cx, dev, s.label+".blit", shaders.blit, "fs_blit", blitLayout, s.colorFormat)
+	blitPipe, err := createPostPipeline(nextScope, dev, s.label+".blit", shaders.blit, "fs_blit", blitLayout, s.colorFormat)
 	if err != nil {
 		_ = blitLayout.Close()
+		disposeScope(nextScope)
 		return err
 	}
 	var blitOutPipe *gpu.Pipeline
 	if s.outputFormat != s.colorFormat {
-		blitOutPipe, err = createPostPipeline(s.cx, dev, s.label+".blit.out", shaders.blit, "fs_blit", blitLayout, s.outputFormat)
+		blitOutPipe, err = createPostPipeline(nextScope, dev, s.label+".blit.out", shaders.blit, "fs_blit", blitLayout, s.outputFormat)
 		if err != nil {
 			_ = postCloseAll(blitPipe, blitLayout)
+			disposeScope(nextScope)
 			return err
 		}
 	}
+	s.trackedPipelines.release()
 	_ = postCloseAll(s.cachedBlitBG, s.blitPipe, s.blitOutPipe, s.blitLayout)
+	disposeScope(s.pipeScope)
+	s.pipeScope = nextScope
 	s.blitLayout = blitLayout
 	s.blitPipe = blitPipe
 	s.blitOutPipe = blitOutPipe
+	s.trackedPipelines.addPipeline(nextScope, s.label+".blit", "post_process")
+	if blitOutPipe != nil {
+		s.trackedPipelines.addPipeline(nextScope, s.label+".blit.out", "post_process")
+	}
 	s.cachedBlitSrc = nil
 	s.cachedBlitBG = nil
 	return nil
@@ -3707,17 +3780,21 @@ func (s *PostStack3D) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.trackedPipelines.release()
 	s.trackedTargets.release()
 	s.trackedBuffers.release()
 	s.cachedBlitSrc = nil
 	s.ssrNormalTex = nil
 	s.animeGBufTex = nil
 	s.animeDepthTex = nil
-	return postCloseAll(
+	err := postCloseAll(
 		s.cachedBlitBG,
 		s.sceneRT, s.pingRT, s.pongRT,
 		s.ssao, s.ssr, s.dof, s.bloom, s.anime,
 		s.blitPipe, s.blitOutPipe, s.blitLayout,
 		s.linearSamp, s.vb,
 	)
+	disposeScope(s.pipeScope)
+	s.pipeScope = nil
+	return err
 }

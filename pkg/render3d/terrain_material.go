@@ -1190,7 +1190,8 @@ type TerrainPipelineOptions struct {
 // opts and builds a render pipeline using [MeshVertexLayout] at vertex slot 0,
 // camLayout at [CameraGroup] (group 0), lightLayout at [LightGroup] (group 1),
 // terrainLayout at [TerrainMaterialGroup] (group 2), and an optional shadow,
-// CSM, or fog layout at group 3.
+// CSM, or fog layout at group 3. Pass a non-nil cx so scope disposal untracks
+// the pipeline from [ResourceSummary] and [Resources] (https://github.com/nsgo-dev/nsgo/issues/5334).
 func NewTerrainMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, lightLayout, terrainLayout *gpu.BindGroupLayout, opts TerrainPipelineOptions) (*gpu.Pipeline, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -1301,7 +1302,7 @@ func NewTerrainMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, ligh
 	if err != nil {
 		return nil, err
 	}
-	trackRawGPUPipeline(cx, pipe, label, "terrain_material")
+	trackRawGPUPipeline(cx, label, "terrain_material")
 	return pipe, nil
 }
 
