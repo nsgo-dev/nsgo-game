@@ -131,7 +131,7 @@ cues:
 		}
 	})
 
-	t.Run("3D emitters and effects with emitters3d are checked as 3D", func(t *testing.T) {
+	t.Run("3D emitters, unsuffixed 3D emitters and effects with emitters3d are checked as 3D", func(t *testing.T) {
 		const sparks3D = `version: 1
 shape:
   kind: sphere
@@ -140,6 +140,7 @@ rate: 20
 `
 		fsys := fstest.MapFS{
 			"fx/sparks.particles3d.yaml": {Data: []byte(sparks3D)},
+			"fx/sparks3d.yaml":           {Data: []byte(sparks3D)},
 			"fx/sparks.effect.yaml":      {Data: []byte("version: 1\nemitters3d:\n  - file: fx/sparks.particles3d.yaml\n    offsetZ: 1\n")},
 			"fx/broken.effect.yaml":      {Data: []byte("version: 1\nemitters3d:\n  - file: fx/broken.particles3d.yaml\n")},
 			"fx/broken.particles3d.yaml": {Data: []byte("version: 1\nshape:\n  kind: teapot\n")},
@@ -154,6 +155,10 @@ cues:
     once: true
     particles:
       file: fx/sparks.effect.yaml
+  - tag: cue.hit.unsuffixed
+    once: true
+    particles:
+      file: fx/sparks3d.yaml
   - tag: cue.hit.broken
     once: true
     particles:
