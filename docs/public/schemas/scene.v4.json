@@ -5729,6 +5729,14 @@
             }
           ]
         },
+        "script": {
+          "description": "Script optionally attaches a hot-reloadable .ts, .tsx, or .js gameplay script controller and typed props to this object or prefab.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ScriptDoc"
+            }
+          ]
+        },
         "components": {
           "description": "Components holds structured component data keyed by component type name.",
           "type": "object",
@@ -6650,6 +6658,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/Path3DDoc"
+            }
+          ]
+        },
+        "script": {
+          "description": "Script replaces the gameplay script attached to the object.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ScriptDoc"
             }
           ]
         },
@@ -7828,6 +7844,30 @@
       },
       "required": [
         "effect"
+      ],
+      "additionalProperties": false
+    },
+    "ScriptDoc": {
+      "description": "ScriptDoc attaches a hot-reloadable .ts, .tsx, or .js gameplay script and its inspector-editable properties to a scene object or prefab (ObjectDoc.Script).",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Path is the slash-separated project-relative path to a .ts, .tsx, or .js gameplay script file (such as \"scripts/patrol.tsx\"). Required.",
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "description": "Enabled controls whether the script controller runs lifecycle hooks on spawn, step, and events; nil defaults to true.",
+          "type": "boolean"
+        },
+        "props": {
+          "description": "Props holds typed YAML/JSON prop values passed to the script controller and checked against its declared prop schema at runtime.",
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "path"
       ],
       "additionalProperties": false
     },

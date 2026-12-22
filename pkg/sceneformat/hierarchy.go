@@ -35,6 +35,8 @@ type SpawnOptions struct {
 	Persistence *save.Persistence
 	// ScenePath identifies the scene inside Persistence (such as "scenes/cave.scene.yaml").
 	ScenePath string
+	// Scripts, when non-nil, binds gameplay script controllers (from ObjectDoc.Script or components.script) to each spawned entity in depth-first document order.
+	Scripts ScriptBinder
 }
 
 // resolvedSpawn pairs a registered component's Spawn factory with its resolved fields for one scene object.
@@ -84,7 +86,13 @@ func SpawnEntitiesWith(doc *SceneDoc, w *entities.World, opts SpawnOptions) (map
 	spawned := make(map[string]entities.Entity)
 	layerByID := make(map[string]string)
 	var created []entities.Entity
+	var boundScripts []entities.Entity
 	rollback := func() {
+		if opts.Scripts != nil {
+			for i := len(boundScripts) - 1; i >= 0; i-- {
+				opts.Scripts.UnbindEntityScript(w, boundScripts[i])
+			}
+		}
 		for i := len(created) - 1; i >= 0; i-- {
 			w.Destroy(created[i])
 		}
@@ -128,8 +136,8 @@ func SpawnEntitiesWith(doc *SceneDoc, w *entities.World, opts SpawnOptions) (map
 			return nil, spawnErr
 		}
 	}
-	// Pass 2: bind FieldObject entities and invoke ComponentType.Spawn in deterministic depth-first order.
-	if len(plan) > 0 {
+	// Pass 2: bind FieldObject entities and invoke ComponentType.Spawn and ScriptBinder in deterministic depth-first order.
+	if len(plan) > 0 || opts.Scripts != nil {
 		for li := range doc.Layers {
 			l := &doc.Layers[li]
 			WalkObjects(l.Objects, func(o, _ *ObjectDoc) bool {
@@ -139,6 +147,20 @@ func SpawnEntitiesWith(doc *SceneDoc, w *entities.World, opts SpawnOptions) (map
 					if err := task.spawn(w, e, task.fields); err != nil {
 						spawnErr = fmt.Errorf("sceneformat: layer %q object %q component %q: %w", l.Name, o.ID, task.name, err)
 						return false
+					}
+				}
+				if opts.Scripts != nil {
+					spec, hasScript, err := ExtractScript(o)
+					if err != nil {
+						spawnErr = fmt.Errorf("sceneformat: layer %q object %q script: %w", l.Name, o.ID, err)
+						return false
+					}
+					if hasScript {
+						if err := opts.Scripts.BindEntityScript(w, e, o.ID, l.Name, spec.Path, spec.EffectiveEnabled(), spec.Props); err != nil {
+							spawnErr = fmt.Errorf("sceneformat: layer %q object %q script %q: %w", l.Name, o.ID, spec.Path, err)
+							return false
+						}
+						boundScripts = append(boundScripts, e)
 					}
 				}
 				return true

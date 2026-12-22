@@ -35,6 +35,11 @@ func floatObjects(objs []ObjectDoc) []ObjectDoc {
 	}
 	out := make([]ObjectDoc, len(objs))
 	for i, o := range objs {
+		if o.Script != nil && len(o.Script.Props) > 0 {
+			sc := *o.Script
+			sc.Props = floatMap(o.Script.Props)
+			o.Script = &sc
+		}
 		o.Properties = floatMap(o.Properties)
 		o.Parameters = floatMap(o.Parameters)
 		o.Overrides = floatOverrides(o.Overrides)
@@ -50,6 +55,11 @@ func floatOverrides(m map[string]ObjectOverride) map[string]ObjectOverride {
 	}
 	out := make(map[string]ObjectOverride, len(m))
 	for k, ov := range m {
+		if ov.Script != nil && len(ov.Script.Props) > 0 {
+			sc := *ov.Script
+			sc.Props = floatMap(ov.Script.Props)
+			ov.Script = &sc
+		}
 		ov.Properties = floatMap(ov.Properties)
 		ov.Parameters = floatMap(ov.Parameters)
 		out[k] = ov

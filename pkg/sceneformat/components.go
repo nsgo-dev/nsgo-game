@@ -65,6 +65,8 @@ const (
 	FieldFloatList
 	// FieldPointRings holds a list of 2D point rings (such as polygon cutout holes [[[x, y], ...], ...]) and decodes to a Go [][][2]float64.
 	FieldPointRings
+	// FieldMap holds a string-keyed mapping of JSON/YAML values (bool, integer, finite float, string, array, object, or null) and decodes to a Go map[string]any.
+	FieldMap
 )
 
 // String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes", "vec3", "collider_shapes3d", "[][3]float64", "[]float64" or "[][][2]float64".
@@ -116,6 +118,8 @@ func (k FieldKind) String() string {
 		return "[]float64"
 	case FieldPointRings:
 		return "[][][2]float64"
+	case FieldMap:
+		return "map[string]any"
 	default:
 		return "FieldKind(" + strconv.Itoa(int(k)) + ")"
 	}
@@ -277,7 +281,7 @@ func normalizeFields(owner, noun string, fields []Field) ([]Field, error) {
 		}
 		seen[f.Name] = struct{}{}
 		where := fmt.Sprintf("%s %s %q", owner, noun, f.Name)
-		if f.Kind < FieldBool || f.Kind > FieldPointRings {
+		if f.Kind < FieldBool || f.Kind > FieldMap {
 			return nil, fmt.Errorf("sceneformat: %s has unknown kind %v", where, f.Kind)
 		}
 		if len(f.Enum) > 0 && f.Kind != FieldString && f.Kind != FieldStringList {
@@ -536,6 +540,11 @@ func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[s
 		}
 		if n == SoundComponentName {
 			if err := checkSoundComponentCrossFields(o.ID, o.Components[n]); err != nil {
+				return err
+			}
+		}
+		if n == ScriptComponentName {
+			if err := checkScriptComponentCrossFields(o.ID, o.Components[n]); err != nil {
 				return err
 			}
 		}
@@ -802,6 +811,8 @@ func zeroValue(k FieldKind) any {
 		return []float64(nil)
 	case FieldPointRings:
 		return [][][2]float64(nil)
+	case FieldMap:
+		return map[string]any(nil)
 	default:
 		return ""
 	}
@@ -1005,6 +1016,12 @@ func (f Field) check(v any) (any, string) {
 			return nil, msg
 		}
 		return rings, ""
+	case FieldMap:
+		m, msg := checkAnyMap(v)
+		if msg != "" {
+			return nil, msg
+		}
+		return m, ""
 	default:
 		return nil, fmt.Sprintf("unknown kind %v", f.Kind)
 	}
@@ -1253,6 +1270,20 @@ func checkComponentsNode(comps *yaml.Node, obj *ObjectDoc, reg *ComponentRegistr
 		}
 		if name == SoundComponentName {
 			if err := checkSoundComponentCrossFields(obj.ID, fields); err != nil {
+				var ce *ComponentError
+				if errors.As(err, &ce) {
+					if fn := mappingValue(vn, ce.Field); fn != nil {
+						ce.Line, ce.Column = fn.Line, fn.Column
+					} else {
+						ce.Line, ce.Column = k.Line, k.Column
+					}
+					return ce
+				}
+				return err
+			}
+		}
+		if name == ScriptComponentName {
+			if err := checkScriptComponentCrossFields(obj.ID, fields); err != nil {
 				var ce *ComponentError
 				if errors.As(err, &ce) {
 					if fn := mappingValue(vn, ce.Field); fn != nil {

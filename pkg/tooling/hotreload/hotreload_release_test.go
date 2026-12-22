@@ -7,8 +7,11 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
@@ -44,6 +47,7 @@ func TestReleaseWatcherIsANoOp(t *testing.T) {
 		mr := hotreload.NewMaterialReloader(cx, sr, hotreload.WithMaterialDir(dir))
 		watcher.WatchShaders(sr)
 		watcher.WatchMaterials(mr)
+		watcher.WatchScripts(nil, func(string, error) { calls.Add(1) })
 		return core.View{}
 	})
 
@@ -79,5 +83,43 @@ func TestReleaseIgnoresGameDev(t *testing.T) {
 	})
 	if w != nil {
 		t.Fatalf("NewDevWatcher = %v in a release build, want nil", w)
+	}
+
+	t.Setenv(hotreload.ScriptsDirEnv, t.TempDir())
+	if dir := hotreload.DevScriptsDir(); dir != "" {
+		t.Fatalf("DevScriptsDir = %q in a release build, want empty", dir)
+	}
+	var sw *hotreload.Watcher
+	var world *entities.World
+	var host *modding.ScriptHost
+	var e entities.Entity
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		sw = hotreload.NewDevScriptWatcher(cx)
+		sw.WatchScripts(nil, func(string, error) { t.Error("release script watcher reloaded") })
+		world = entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS: fstest.MapFS{
+				"scripts/move.ts": &fstest.MapFile{Data: []byte(`
+export function onStep(ctx, dt) {
+  const p = ctx.getPosition();
+  ctx.setPosition(p.x + 10 * dt, p.y);
+}
+`)},
+			},
+		})
+		e = world.Spawn()
+		if err := host.BindEntityScript(world, e, "hero", "world", "scripts/move.ts", true, nil); err != nil {
+			t.Fatalf("bundled gameplay script failed in release build: %v", err)
+		}
+		return core.View{}
+	})
+	if sw != nil {
+		t.Fatalf("NewDevScriptWatcher = %v in a release build, want nil", sw)
+	}
+	app.Post(func() { host.Step(1.0) })
+	app.Settle()
+	tr, _ := world.Hierarchy2D().Local(e)
+	if tr.X != 10 {
+		t.Fatalf("bundled gameplay script in release build moved to X=%v, want 10", tr.X)
 	}
 }

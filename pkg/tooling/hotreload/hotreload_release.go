@@ -62,8 +62,14 @@ func DevScene() string { return "" }
 // DevEditorPluginsDir returns "" in release builds, which never run under `game dev`.
 func DevEditorPluginsDir() string { return "" }
 
+// DevScriptsDir returns "" in release builds, which never run under `game dev`.
+func DevScriptsDir() string { return "" }
+
 // NewDevWatcher returns nil in release builds; Watcher's methods do nothing on nil.
 func NewDevWatcher(*core.Scope, ...Option) *Watcher { return nil }
+
+// NewDevScriptWatcher returns nil in release builds; Watcher's methods do nothing on nil.
+func NewDevScriptWatcher(*core.Scope, ...Option) *Watcher { return nil }
 
 // WatchAssets is a no-op in release builds.
 func (w *Watcher) WatchAssets(*assets.Manager, func(string, []string, error)) {}
@@ -79,3 +85,6 @@ func (w *Watcher) WatchShaders(*ShaderReloader) {}
 
 // WatchMaterials is a no-op in release builds.
 func (w *Watcher) WatchMaterials(*MaterialReloader) {}
+
+// WatchScripts is a no-op in release builds.
+func (w *Watcher) WatchScripts(ScriptReloader, func(string, error)) {}

@@ -43,6 +43,8 @@ type InstanceOptions struct {
 	Signals *Signals
 	// Components optionally validates object components and invokes registered ComponentType.Spawn factories when spawning entities into World. When nil and Signals is non-nil, Signals' ComponentRegistry is used.
 	Components *ComponentRegistry
+	// Scripts optionally binds gameplay script controllers (from ObjectDoc.Script or components.script) to entities spawned into World.
+	Scripts ScriptBinder
 }
 
 // Instance is one scene instance added to a running BuiltScene by Instantiate or InstancePool.Spawn.
@@ -502,7 +504,7 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 			}
 			return e, layer
 		}
-		spawned, err = spawnSubtreeEntities(rootBO, bl, world, parentEntity, compPlan, fallbackEntity)
+		spawned, err = spawnSubtreeEntities(rootBO, bl, world, parentEntity, compPlan, fallbackEntity, opts.Scripts)
 		if err != nil {
 			rollbackPhysics()
 			return nil, err
@@ -1936,11 +1938,18 @@ func spawnSubtreeEntities(
 	parentEntity entities.Entity,
 	plan map[string][]resolvedSpawn,
 	fallback func(id string) (entities.Entity, string),
+	scripts ScriptBinder,
 ) (map[string]entities.Entity, error) {
 	spawned := make(map[string]entities.Entity)
 	layerByID := make(map[string]string)
 	var created []entities.Entity
+	var boundScripts []entities.Entity
 	rollback := func() {
+		if scripts != nil {
+			for i := len(boundScripts) - 1; i >= 0; i-- {
+				scripts.UnbindEntityScript(w, boundScripts[i])
+			}
+		}
 		for i := len(created) - 1; i >= 0; i-- {
 			w.Destroy(created[i])
 		}
@@ -1954,6 +1963,37 @@ func spawnSubtreeEntities(
 	if err := runSubtreeComponentSpawns(root, bl, w, plan, spawned, layerByID, fallback); err != nil {
 		rollback()
 		return nil, err
+	}
+	// Pass 3: bind gameplay script controllers in depth-first order.
+	if scripts != nil {
+		var bindErr error
+		var walkScripts func(bo *BuiltObject) bool
+		walkScripts = func(bo *BuiltObject) bool {
+			o := bo.Doc
+			spec, hasScript, err := ExtractScript(o)
+			if err != nil {
+				bindErr = fmt.Errorf("sceneformat: layer %q object %q script: %w", bl.Name, o.ID, err)
+				return false
+			}
+			if hasScript {
+				e := spawned[o.ID]
+				if err := scripts.BindEntityScript(w, e, o.ID, bl.Name, spec.Path, spec.EffectiveEnabled(), spec.Props); err != nil {
+					bindErr = fmt.Errorf("sceneformat: layer %q object %q script %q: %w", bl.Name, o.ID, spec.Path, err)
+					return false
+				}
+				boundScripts = append(boundScripts, e)
+			}
+			for _, child := range bo.Children {
+				if !walkScripts(child) {
+					return false
+				}
+			}
+			return true
+		}
+		if !walkScripts(root) {
+			rollback()
+			return nil, bindErr
+		}
 	}
 	return spawned, nil
 }

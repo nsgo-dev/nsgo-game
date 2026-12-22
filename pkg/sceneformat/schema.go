@@ -122,6 +122,7 @@ func builtinComponentsSchema() *jsonschema.Schema {
 	_ = RegisterInputBehaviorComponents(reg)
 	_ = RegisterVCamComponents(reg)
 	_ = RegisterMapEventComponent(reg)
+	_ = RegisterScriptComponent(reg)
 	s := reg.JSONSchema()
 	s.AdditionalProperties = &jsonschema.Schema{}
 	return s
@@ -280,6 +281,9 @@ func fieldSchema(f Field) *jsonschema.Schema {
 				Items:    &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeNumber}},
 			},
 		}
+	case FieldMap:
+		fs.Types = []jsonschema.Type{jsonschema.TypeObject}
+		fs.AdditionalProperties = &jsonschema.Schema{}
 	}
 	return fs
 }
@@ -410,6 +414,11 @@ func schemaDefault(f Field) any {
 			out[i] = r
 		}
 		return out
+	case map[string]any:
+		if len(v) == 0 {
+			return nil
+		}
+		return v
 	default:
 		return norm
 	}

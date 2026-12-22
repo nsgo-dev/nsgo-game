@@ -1532,6 +1532,8 @@ type ObjectDoc struct {
 	Sprite3D *Sprite3DDoc `yaml:"sprite3d,omitempty"`
 	// Path3D optionally attaches a deterministic 3D curve path to this object.
 	Path3D *Path3DDoc `yaml:"path3d,omitempty"`
+	// Script optionally attaches a hot-reloadable .ts, .tsx, or .js gameplay script controller and typed props to this object or prefab.
+	Script *ScriptDoc `yaml:"script,omitempty"`
 	// Components holds structured component data keyed by component type name.
 	Components map[string]any `yaml:"components,omitempty"`
 	// Properties holds arbitrary custom metadata for gameplay scripts or editors. Encode writes a whole-number float with a decimal point (2.0), so that every value reads back with the kind it was written with.
@@ -1703,6 +1705,8 @@ type ObjectOverride struct {
 	Sprite3D *Sprite3DDoc `yaml:"sprite3d,omitempty"`
 	// Path3D replaces the 3D curve path attached to the object.
 	Path3D *Path3DDoc `yaml:"path3d,omitempty"`
+	// Script replaces the gameplay script attached to the object.
+	Script *ScriptDoc `yaml:"script,omitempty"`
 	// Components replaces the object's components key by key, keeping the others.
 	Components map[string]any `yaml:"components,omitempty"`
 	// Properties replaces the object's custom properties key by key, keeping the others.
@@ -2467,6 +2471,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateAudioListener2DComponents(doc, reg != nil && reg.lookup(AudioListener2DComponentName) != nil); err != nil {
 		return err
 	}
+	if err := validateScriptComponents(doc, reg != nil && reg.lookup(ScriptComponentName) != nil); err != nil {
+		return err
+	}
 	if err := validateCameraFocusRefs(doc, objectIDs); err != nil {
 		return err
 	}
@@ -2538,6 +2545,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.CanvasGroup != nil ||
 		o.BackBufferCopy != nil ||
 		o.Graphics2D != nil ||
+		o.Script != nil ||
 		o.AlwaysLoaded ||
 		o.Grid != "" ||
 		len(o.DataLayers) > 0 ||
@@ -3142,6 +3150,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		return err
 	}
 	if err := validateSound(path, where, o); err != nil {
+		return err
+	}
+	if err := validateScript(path, where, o); err != nil {
 		return err
 	}
 	if lm := o.Lightmap; lm != nil && (!isFinite(lm.TexelScale) || lm.TexelScale < 0) {
