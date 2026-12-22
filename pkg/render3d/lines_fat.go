@@ -47,7 +47,7 @@ const (
 	// start_pos_dist (16) + end_pos_dist (16) + start_color (16) + end_color (16).
 	FatLineInstanceStride = 64
 
-	fatLineUniformSize = 144 // mat4 (64) + tint (16) + dash (16) + params (16) + style (16) + extra (16)
+	fatLineUniformSize = 160 // mat4 (64) + tint (16) + dash (16) + params (16) + style (16) + extra (16) + emissive (16)
 )
 
 // FatLineQuadVertexLayout returns the slot-0 per-vertex layout for the shared
@@ -92,11 +92,12 @@ func FatLineInstanceVertexLayout() gpu.VertexBufferLayout {
 const FatLineWGSL = CameraWGSL + `
 struct FatLineUniform {
 	model: mat4x4<f32>,
-	tint: vec4<f32>,   // linear rgb, effective alpha
-	dash: vec4<f32>,   // x=dash_size, y=gap_size, z=dash_offset, w=dash_scale
-	params: vec4<f32>, // x=res_x, y=res_y, z=width, w=world_units_flag
-	style: vec4<f32>,  // x=cap_mode (0=round,1=butt,2=square), y=aa_flag, z=opaque_flag, w=reversed_z_flag
-	extra: vec4<f32>,  // x=alpha_cutoff, y=0, z=0, w=0
+	tint: vec4<f32>,     // linear rgb, effective alpha
+	dash: vec4<f32>,     // x=dash_size, y=gap_size, z=dash_offset, w=dash_scale
+	params: vec4<f32>,   // x=res_x, y=res_y, z=width, w=world_units_flag
+	style: vec4<f32>,    // x=cap_mode (0=round,1=butt,2=square), y=aa_flag, z=opaque_flag, w=reversed_z_flag
+	extra: vec4<f32>,    // x=alpha_cutoff, y=0, z=0, w=0
+	emissive: vec4<f32>, // additive linear rgb, w=0
 }
 
 @group(1) @binding(0) var<uniform> fat_line: FatLineUniform;
@@ -111,10 +112,11 @@ struct FatLineVertexIn {
 
 struct FatLineVertexOut {
 	@builtin(position) clip: vec4<f32>,
-	@location(0) color: vec4<f32>,
-	@location(1) screen_uvw: vec3<f32>, // (u_px * w, v_px * w, w) for exact screen-linear recovery
-	@location(2) seg_geom: vec4<f32>,   // (hw0, hw1, seg_len_px, 0)
-	@location(3) seg_dist_w: vec4<f32>, // (dist0, dist1, 1/w0, 1/w1)
+	@location(0) col0: vec4<f32>,
+	@location(1) col1: vec4<f32>,
+	@location(2) screen_uvw: vec3<f32>, // (u_px * w, v_px * w, w) for exact screen-linear recovery
+	@location(3) seg_geom: vec4<f32>,   // (hw0, hw1, seg_len_px, 0)
+	@location(4) seg_dist_w: vec4<f32>, // (dist0, dist1, norm_iw0, norm_iw1)
 }
 
 fn fat_near_signed_dist(c: vec4<f32>, reversed_z: f32) -> f32 {
@@ -143,7 +145,8 @@ fn vs_main(in: FatLineVertexIn) -> FatLineVertexOut {
 	// Cull segments completely behind the near plane.
 	if (d0 < 0.0 && d1 < 0.0) {
 		out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-		out.color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+		out.col0 = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+		out.col1 = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 		out.screen_uvw = vec3<f32>(0.0, 0.0, 1.0);
 		out.seg_geom = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 		out.seg_dist_w = vec4<f32>(0.0, 0.0, 1.0, 1.0);
@@ -167,7 +170,8 @@ fn vs_main(in: FatLineVertexIn) -> FatLineVertexOut {
 	let w_eps = 1e-5;
 	if (c0.w < w_eps && c1.w < w_eps) {
 		out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-		out.color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+		out.col0 = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+		out.col1 = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 		out.screen_uvw = vec3<f32>(0.0, 0.0, 1.0);
 		out.seg_geom = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 		out.seg_dist_w = vec4<f32>(0.0, 0.0, 1.0, 1.0);
@@ -222,7 +226,6 @@ fn vs_main(in: FatLineVertexIn) -> FatLineVertexOut {
 	let c = select(c0, c1, is_end);
 	let ndc = select(ndc0, ndc1, is_end);
 	let hw = select(hw0, hw1, is_end);
-	let col = select(col0, col1, is_end);
 
 	// Round (0) and Square (2) caps extend by hw + aa_pad; Butt (1) extends only by aa_pad.
 	var cap_ext = aa_pad;
@@ -237,12 +240,21 @@ fn vs_main(in: FatLineVertexIn) -> FatLineVertexOut {
 	let u_px = dot(rel_px, dir);
 	let v_px = dot(rel_px, perp);
 
+	// Normalize (1/w0, 1/w1) by their maximum so perspective interpolation stays
+	// scale-invariant even for very distant endpoints (w > 1e6) under infinite Reversed-Z.
+	let iw0_raw = 1.0 / max(c0.w, w_eps);
+	let iw1_raw = 1.0 / max(c1.w, w_eps);
+	let iw_max = max(max(iw0_raw, iw1_raw), 1e-30);
+	let iw0 = iw0_raw / iw_max;
+	let iw1 = iw1_raw / iw_max;
+
 	let out_ndc_xy = ndc.xy + offset_px * (2.0 / res);
 	out.clip = vec4<f32>(out_ndc_xy * c.w, c.z, c.w);
-	out.color = col;
+	out.col0 = col0;
+	out.col1 = col1;
 	out.screen_uvw = vec3<f32>(u_px * c.w, v_px * c.w, c.w);
 	out.seg_geom = vec4<f32>(hw0, hw1, seg_len, 0.0);
-	out.seg_dist_w = vec4<f32>(dist0, dist1, 1.0 / max(c0.w, w_eps), 1.0 / max(c1.w, w_eps));
+	out.seg_dist_w = vec4<f32>(dist0, dist1, iw0, iw1);
 	return out;
 }
 
@@ -276,12 +288,13 @@ fn fat_eval(in: FatLineVertexOut) -> vec4<f32> {
 	}
 	let hw = mix(hw0, hw1, s);
 
-	// Exact perspective-correct 3D arc-length distance along the segment (clamped on caps).
+	// Exact perspective-correct 3D parameter t_3d in [0, 1] (clamped on caps).
+	let iw0 = in.seg_dist_w.z;
+	let iw1 = in.seg_dist_w.w;
+	let denom = max((1.0 - s) * iw0 + s * iw1, 1e-6);
+	let t_3d = clamp((s * iw1) / denom, 0.0, 1.0);
+
 	if (fat_line.dash.x > 0.0 && fat_line.dash.y > 0.0) {
-		let iw0 = in.seg_dist_w.z;
-		let iw1 = in.seg_dist_w.w;
-		let denom = max((1.0 - s) * iw0 + s * iw1, 1e-6);
-		let t_3d = clamp((s * iw1) / denom, 0.0, 1.0);
 		let d_arc = mix(in.seg_dist_w.x, in.seg_dist_w.y, t_3d);
 		let period = fat_line.dash.x + fat_line.dash.y;
 		let scaled_d = d_arc * fat_line.dash.w + fat_line.dash.z;
@@ -317,15 +330,16 @@ fn fat_eval(in: FatLineVertexOut) -> vec4<f32> {
 		cov = select(0.0, 1.0, sdf <= 0.0);
 	}
 
-	let rgb = max(in.color.rgb * fat_line.tint.rgb, vec3<f32>(0.0, 0.0, 0.0));
-	let base_a = clamp(in.color.a * fat_line.tint.a, 0.0, 1.0);
+	let vcol = mix(in.col0, in.col1, t_3d);
+	let rgb = max(vcol.rgb * fat_line.tint.rgb + fat_line.emissive.rgb, vec3<f32>(0.0, 0.0, 0.0));
+	let base_a = clamp(vcol.a * fat_line.tint.a, 0.0, 1.0);
 	if (fat_line.extra.x > 0.0 && base_a < fat_line.extra.x) {
 		discard;
 	}
 
 	if (fat_line.style.z > 0.5) {
 		// Opaque pipeline: hard silhouette cutoff so depth writes stay crisp.
-		if (cov < 0.5 || base_a <= 0.0) {
+		if (cov < 0.5) {
 			discard;
 		}
 		return vec4<f32>(rgb, 1.0);
@@ -369,9 +383,11 @@ type FatLinePipelineOptions struct {
 type FatLineDrawOptions struct {
 	// Model transforms the line mesh from object space to world space; zero value is identity.
 	Model math3d.Mat4
-	// Color is a linear RGBA tint multiplied with vertex colors; zero value defaults to opaque white (1, 1, 1, 1).
+	// Color is a linear RGBA tint multiplied with vertex colors; when Color, Emissive, and Opacity are all zero, Color defaults to opaque white (1, 1, 1, 1).
 	Color math3d.Vec4
-	// Opacity scales alpha in [0, 1]; zero value defaults to 1.0 (use Color.W = 0 for fully transparent).
+	// Emissive is an additive linear RGB term added after vertex-color * Color tinting (not multiplied by vertex color).
+	Emissive math3d.Vec3
+	// Opacity scales alpha in [0, 1]; zero value defaults to 1.0 (pass Opacity: 1 with Color.W: 0 for fully transparent lines).
 	Opacity float32
 	// AlphaCutoff discards fragments whose combined alpha is below AlphaCutoff when > 0.
 	AlphaCutoff float32
@@ -865,7 +881,8 @@ func (p *FatLinePipeline) Close() error {
 
 func encodeFatLineUniform(dst []byte, opts FatLineDrawOptions, res math3d.Vec2, alphaBlend, reversedZ bool) {
 	model := normalizeLineModel(opts.Model)
-	tint := normalizeLineTint(opts.Color, opts.Opacity)
+	emissive := normalizeLineEmissive(opts.Emissive)
+	tint := normalizeLineTint(opts.Color, emissive, opts.Opacity)
 	dash := normalizeDashParams(opts.DashSize, opts.GapSize, opts.DashOffset, opts.DashScale)
 	width := sanitizeFloat32(opts.Width, 1)
 	if width <= 0 {
@@ -922,5 +939,9 @@ func encodeFatLineUniform(dst []byte, opts FatLineDrawOptions, res math3d.Vec2, 
 	put(cutoff)
 	put(0)
 	put(0)
+	put(0)
+	put(emissive.X)
+	put(emissive.Y)
+	put(emissive.Z)
 	put(0)
 }

@@ -32,31 +32,91 @@ func makeEdgeKey(a, b quantizedPos) (canonicalEdgeKey, bool) {
 	return canonicalEdgeKey{a: a, b: b}, true
 }
 
-// lineWeldInvTolerance derives a scale-aware inverse quantization step for
-// welding coincident vertex positions across hard-edge normal splits (such as
-// a 24-vertex split-face cube).
-func lineWeldInvTolerance(positions []math3d.Vec3) float64 {
-	box := math3d.AABBEmpty()
+// lineWeldFrame computes the float64 bounding-box origin and inverse
+// quantization tolerance for welding coincident vertex positions across
+// hard-edge normal splits without float32 AABB overflow or int64 overflow on
+// extreme coordinate ranges (from 1e-7 CAD meshes up to +/-3.4e38).
+func lineWeldFrame(positions []math3d.Vec3) (minX, minY, minZ, invTol float64, ok bool) {
+	var maxX, maxY, maxZ float64
+	found := false
 	for _, p := range positions {
-		if finite3(p) {
-			box = box.ExpandPoint(p)
+		if !finite3(p) {
+			continue
 		}
+		x, y, z := float64(p.X), float64(p.Y), float64(p.Z)
+		if !found {
+			minX, maxX = x, x
+			minY, maxY = y, y
+			minZ, maxZ = z, z
+			found = true
+			continue
+		}
+		minX = min(minX, x)
+		maxX = max(maxX, x)
+		minY = min(minY, y)
+		maxY = max(maxY, y)
+		minZ = min(minZ, z)
+		maxZ = max(maxZ, z)
 	}
-	if box.Empty() {
-		return 1e5
+	if !found {
+		return 0, 0, 0, 1, false
 	}
-	size := box.Size()
-	extent := max(float64(size.X), max(float64(size.Y), float64(size.Z)))
-	tol := max(extent*1e-5, 1e-6)
-	return 1.0 / tol
+	extent := max(maxX-minX, max(maxY-minY, maxZ-minZ))
+	if !(extent > 0) || math.IsInf(extent, 0) || math.IsNaN(extent) {
+		return minX, minY, minZ, 1, true
+	}
+	// Quantizing relative to (minX, minY, minZ) with tol = extent * 1e-5 keeps
+	// integer coordinates bounded in [0, 100000] across every finite float32 scale.
+	tol := extent * 1e-5
+	if tol == 0 {
+		return minX, minY, minZ, 1, true
+	}
+	return minX, minY, minZ, 1.0 / tol, true
 }
 
-func quantizePosition(p math3d.Vec3, invTol float64) quantizedPos {
+func quantizePosition(p math3d.Vec3, minX, minY, minZ, invTol float64) quantizedPos {
 	return quantizedPos{
-		int64(math.Round(float64(p.X) * invTol)),
-		int64(math.Round(float64(p.Y) * invTol)),
-		int64(math.Round(float64(p.Z) * invTol)),
+		int64(math.Round((float64(p.X) - minX) * invTol)),
+		int64(math.Round((float64(p.Y) - minY) * invTol)),
+		int64(math.Round((float64(p.Z) - minZ) * invTol)),
 	}
+}
+
+// triangleNormalF64 computes a scale-invariant unit face normal in float64 so
+// both tiny CAD triangles (~1e-7) and huge coordinates (~1e38) avoid float32
+// cross-product underflow and overflow.
+func triangleNormalF64(p0, p1, p2 math3d.Vec3) ([3]float64, bool) {
+	e1x := float64(p1.X) - float64(p0.X)
+	e1y := float64(p1.Y) - float64(p0.Y)
+	e1z := float64(p1.Z) - float64(p0.Z)
+	e2x := float64(p2.X) - float64(p0.X)
+	e2y := float64(p2.Y) - float64(p0.Y)
+	e2z := float64(p2.Z) - float64(p0.Z)
+
+	scale := max(
+		max(math.Abs(e1x), max(math.Abs(e1y), math.Abs(e1z))),
+		max(math.Abs(e2x), max(math.Abs(e2y), math.Abs(e2z))),
+	)
+	if !(scale > 0) || math.IsInf(scale, 0) || math.IsNaN(scale) {
+		return [3]float64{}, false
+	}
+	invScale := 1.0 / scale
+	e1x *= invScale
+	e1y *= invScale
+	e1z *= invScale
+	e2x *= invScale
+	e2y *= invScale
+	e2z *= invScale
+
+	cx := e1y*e2z - e1z*e2y
+	cy := e1z*e2x - e1x*e2z
+	cz := e1x*e2y - e1y*e2x
+	lenSq := cx*cx + cy*cy + cz*cz
+	if !(lenSq > 1e-24) || math.IsInf(lenSq, 0) || math.IsNaN(lenSq) {
+		return [3]float64{}, false
+	}
+	invLen := 1.0 / math.Sqrt(lenSq)
+	return [3]float64{cx * invLen, cy * invLen, cz * invLen}, true
 }
 
 // ExtractEdges extracts boundary edges (adjacent to a single triangle), crease
@@ -81,23 +141,26 @@ func ExtractEdges(m Mesh, creaseAngle float32) LineMesh {
 	} else if angle > math.Pi {
 		angle = math.Pi
 	}
-	cosThreshold := float32(math.Cos(angle))
+	cosThreshold := math.Cos(angle)
 	if angle == 0 {
-		// Tolerance for float32 normal dot products on coplanar triangles.
+		// Tolerance for normal dot products on coplanar triangles.
 		cosThreshold = 1.0 - 1e-5
 	}
 
-	invTol := lineWeldInvTolerance(m.Positions)
+	minX, minY, minZ, invTol, ok := lineWeldFrame(m.Positions)
+	if !ok {
+		return out
+	}
 	qPos := make([]quantizedPos, nPos)
 	for i, p := range m.Positions {
 		if finite3(p) {
-			qPos[i] = quantizePosition(p, invTol)
+			qPos[i] = quantizePosition(p, minX, minY, minZ, invTol)
 		}
 	}
 
 	type edgeRecord struct {
 		pa, pb math3d.Vec3
-		normal math3d.Vec3
+		normal [3]float64
 		count  int
 		crease bool
 	}
@@ -121,32 +184,30 @@ func ExtractEdges(m Mesh, creaseAngle float32) LineMesh {
 		} else {
 			i0, i1, i2 = uint32(3*t), uint32(3*t+1), uint32(3*t+2)
 		}
-		if int(i0) >= nPos || int(i1) >= nPos || int(i2) >= nPos {
+		if uint64(i0) >= uint64(nPos) || uint64(i1) >= uint64(nPos) || uint64(i2) >= uint64(nPos) {
 			continue
 		}
 		p0, p1, p2 := m.Positions[i0], m.Positions[i1], m.Positions[i2]
 		if !finite3(p0) || !finite3(p1) || !finite3(p2) {
 			continue
 		}
-		cross := p1.Sub(p0).Cross(p2.Sub(p0))
-		lenSq := cross.LenSq()
-		if !finite(lenSq) || lenSq <= 1e-24 {
+		faceNormal, valid := triangleNormalF64(p0, p1, p2)
+		if !valid {
 			continue
 		}
-		faceNormal := cross.Scale(1.0 / float32(math.Sqrt(float64(lenSq))))
 
 		triEdges := [3][2]uint32{{i0, i1}, {i1, i2}, {i2, i0}}
 		for _, e := range triEdges {
 			ea, eb := e[0], e[1]
-			key, ok := makeEdgeKey(qPos[ea], qPos[eb])
-			if !ok {
+			key, edgeOK := makeEdgeKey(qPos[ea], qPos[eb])
+			if !edgeOK {
 				continue
 			}
 			if idx, exists := edgeIndex[key]; exists {
 				rec := &records[idx]
 				rec.count++
 				if rec.count == 2 {
-					dot := rec.normal.Dot(faceNormal)
+					dot := rec.normal[0]*faceNormal[0] + rec.normal[1]*faceNormal[1] + rec.normal[2]*faceNormal[2]
 					if dot < cosThreshold {
 						rec.crease = true
 					}
@@ -173,8 +234,17 @@ func ExtractEdges(m Mesh, creaseAngle float32) LineMesh {
 		}
 	}
 	out.Positions = positions
-	out.ComputeLineDistances()
+	computeFiniteLineDistances(&out)
 	return out
+}
+
+func computeFiniteLineDistances(m *LineMesh) {
+	for _, d := range m.ComputeLineDistances() {
+		if !finite(d) {
+			m.Distances = nil
+			return
+		}
+	}
 }
 
 // ExtractWireframe extracts all deduplicated unique triangle edges of m in
@@ -188,11 +258,14 @@ func ExtractWireframe(m Mesh) LineMesh {
 		return out
 	}
 
-	invTol := lineWeldInvTolerance(m.Positions)
+	minX, minY, minZ, invTol, ok := lineWeldFrame(m.Positions)
+	if !ok {
+		return out
+	}
 	qPos := make([]quantizedPos, nPos)
 	for i, p := range m.Positions {
 		if finite3(p) {
-			qPos[i] = quantizePosition(p, invTol)
+			qPos[i] = quantizePosition(p, minX, minY, minZ, invTol)
 		}
 	}
 
@@ -215,7 +288,7 @@ func ExtractWireframe(m Mesh) LineMesh {
 		} else {
 			i0, i1, i2 = uint32(3*t), uint32(3*t+1), uint32(3*t+2)
 		}
-		if int(i0) >= nPos || int(i1) >= nPos || int(i2) >= nPos {
+		if uint64(i0) >= uint64(nPos) || uint64(i1) >= uint64(nPos) || uint64(i2) >= uint64(nPos) {
 			continue
 		}
 		p0, p1, p2 := m.Positions[i0], m.Positions[i1], m.Positions[i2]
@@ -225,8 +298,8 @@ func ExtractWireframe(m Mesh) LineMesh {
 		triEdges := [3][2]uint32{{i0, i1}, {i1, i2}, {i2, i0}}
 		for _, e := range triEdges {
 			ea, eb := e[0], e[1]
-			key, ok := makeEdgeKey(qPos[ea], qPos[eb])
-			if !ok {
+			key, edgeOK := makeEdgeKey(qPos[ea], qPos[eb])
+			if !edgeOK {
 				continue
 			}
 			if _, exists := seen[key]; exists {
@@ -238,6 +311,6 @@ func ExtractWireframe(m Mesh) LineMesh {
 	}
 
 	out.Positions = positions
-	out.ComputeLineDistances()
+	computeFiniteLineDistances(&out)
 	return out
 }

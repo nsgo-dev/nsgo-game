@@ -265,6 +265,7 @@ func (r *Renderer) BeginFrame() {
 		r.batchInst.buf.BeginFrame()
 	}
 	_ = r.flushRetiredBatchBuffers()
+	r.beginFrameLines()
 }
 
 func (r *Renderer) flushRetiredBatchBuffers() error {
