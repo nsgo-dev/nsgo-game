@@ -207,12 +207,11 @@ func (m LineMesh) vertexIndexAt(i int) uint32 {
 }
 
 func (m LineMesh) vertexLinearColor(idx uint32) [4]float32 {
-	i := int(idx)
-	if len(m.LinearColors) == len(m.Positions) && i < len(m.LinearColors) {
-		return m.LinearColors[i]
+	if len(m.LinearColors) == len(m.Positions) && uint64(idx) < uint64(len(m.LinearColors)) {
+		return m.LinearColors[idx]
 	}
-	if len(m.Colors) == len(m.Positions) && i < len(m.Colors) {
-		c := m.Colors[i]
+	if len(m.Colors) == len(m.Positions) && uint64(idx) < uint64(len(m.Colors)) {
+		c := m.Colors[idx]
 		return [4]float32{
 			srgbToLinear32(float32(c.R) / 255.0),
 			srgbToLinear32(float32(c.G) / 255.0),
@@ -228,6 +227,10 @@ func (m LineMesh) vertexLinearColor(idx uint32) [4]float32 {
 // [LineModeLoop], m.Distances holds cumulative lengths for vertices 0..n-1,
 // while the closing segment from vertex n-1 back to vertex 0 is accounted for
 // automatically in [LineMesh.TotalLength] and [UploadLineMesh].
+//
+// For indexed meshes whose Indices reuse vertices across multiple segments,
+// leave m.Distances nil so [UploadLineMesh] unrolls exact monotonic per-segment
+// arc lengths instead of storing a single overwritten distance per shared vertex.
 func (m *LineMesh) ComputeLineDistances() []float32 {
 	if m == nil || len(m.Positions) == 0 {
 		return nil
@@ -249,7 +252,7 @@ func (m *LineMesh) ComputeLineDistances() []float32 {
 		for i := 0; i+1 < count; i += 2 {
 			a := m.vertexIndexAt(i)
 			b := m.vertexIndexAt(i + 1)
-			if int(a) >= n || int(b) >= n {
+			if uint64(a) >= uint64(n) || uint64(b) >= uint64(n) {
 				continue
 			}
 			m.Distances[a] = acc
@@ -258,13 +261,13 @@ func (m *LineMesh) ComputeLineDistances() []float32 {
 		}
 	case LineModeStrip, LineModeLoop:
 		first := m.vertexIndexAt(0)
-		if int(first) < n {
+		if uint64(first) < uint64(n) {
 			m.Distances[first] = 0
 		}
 		for i := 1; i < count; i++ {
 			prev := m.vertexIndexAt(i - 1)
 			cur := m.vertexIndexAt(i)
-			if int(prev) >= n || int(cur) >= n {
+			if uint64(prev) >= uint64(n) || uint64(cur) >= uint64(n) {
 				continue
 			}
 			acc += m.Positions[prev].Dist(m.Positions[cur])
@@ -287,26 +290,26 @@ func (m LineMesh) TotalLength() float32 {
 	case LineModeSegments:
 		for i := 0; i+1 < count; i += 2 {
 			a, b := m.vertexIndexAt(i), m.vertexIndexAt(i+1)
-			if int(a) < n && int(b) < n {
+			if uint64(a) < uint64(n) && uint64(b) < uint64(n) {
 				total += m.Positions[a].Dist(m.Positions[b])
 			}
 		}
 	case LineModeStrip:
 		for i := 1; i < count; i++ {
 			a, b := m.vertexIndexAt(i-1), m.vertexIndexAt(i)
-			if int(a) < n && int(b) < n {
+			if uint64(a) < uint64(n) && uint64(b) < uint64(n) {
 				total += m.Positions[a].Dist(m.Positions[b])
 			}
 		}
 	case LineModeLoop:
 		for i := 1; i < count; i++ {
 			a, b := m.vertexIndexAt(i-1), m.vertexIndexAt(i)
-			if int(a) < n && int(b) < n {
+			if uint64(a) < uint64(n) && uint64(b) < uint64(n) {
 				total += m.Positions[a].Dist(m.Positions[b])
 			}
 		}
 		last, first := m.vertexIndexAt(count-1), m.vertexIndexAt(0)
-		if int(last) < n && int(first) < n {
+		if uint64(last) < uint64(n) && uint64(first) < uint64(n) {
 			total += m.Positions[last].Dist(m.Positions[first])
 		}
 	}
@@ -798,21 +801,23 @@ func (g *GPULineMesh) Close() error {
 // ---------------------------------------------------------------------------
 
 const (
-	lineUniformSize        = 112 // mat4 (64) + tint (16) + dash (16) + extra (16)
+	lineUniformSize        = 128 // mat4 (64) + tint (16) + dash (16) + extra (16) + emissive (16)
 	lineDefaultRingCap     = 64
 	lineMaxUnframedRingCap = 256
 )
 
 // LinePipelineWGSL renders depth-tested 1 px 3D lines with per-vertex linear
-// color interpolation, tint & opacity, optional alpha cutoff, optional
-// cumulative arc-length dash/gap discarding, and single-gamma sRGB encoding
-// (fs_main for UNORM targets, fs_linear for sRGB or HDR/linear targets).
+// color interpolation, tint & opacity, additive emissive RGB, optional alpha
+// cutoff, optional cumulative arc-length dash/gap discarding, and single-gamma
+// sRGB encoding (fs_main for UNORM targets, fs_linear for sRGB or HDR/linear
+// targets).
 const LinePipelineWGSL = CameraWGSL + `
 struct LineDrawUniform {
 	model: mat4x4<f32>,
-	tint: vec4<f32>,  // linear rgb, effective alpha
-	dash: vec4<f32>,  // x=dash_size, y=gap_size, z=dash_offset, w=dash_scale
-	extra: vec4<f32>, // x=alpha_cutoff, y=opaque_flag, z=0, w=0
+	tint: vec4<f32>,     // linear rgb, effective alpha
+	dash: vec4<f32>,     // x=dash_size, y=gap_size, z=dash_offset, w=dash_scale
+	extra: vec4<f32>,    // x=alpha_cutoff, y=opaque_flag, z=0, w=0
+	emissive: vec4<f32>, // additive linear rgb, w=0
 }
 
 @group(1) @binding(0) var<uniform> line_draw: LineDrawUniform;
@@ -864,19 +869,18 @@ fn line_eval(in: LineVertexOut) -> vec4<f32> {
 			discard;
 		}
 	}
-	let rgb = max(in.color.rgb * line_draw.tint.rgb, vec3<f32>(0.0, 0.0, 0.0));
+	let rgb = max(in.color.rgb * line_draw.tint.rgb + line_draw.emissive.rgb, vec3<f32>(0.0, 0.0, 0.0));
 	let alpha = clamp(in.color.a * line_draw.tint.a, 0.0, 1.0);
 	if (line_draw.extra.x > 0.0 && alpha < line_draw.extra.x) {
 		discard;
 	}
+	if (line_draw.extra.y > 0.5) {
+		return vec4<f32>(rgb, 1.0);
+	}
 	if (alpha <= 0.0) {
 		discard;
 	}
-	var out_a = alpha;
-	if (line_draw.extra.y > 0.5) {
-		out_a = 1.0;
-	}
-	return vec4<f32>(rgb, out_a);
+	return vec4<f32>(rgb, alpha);
 }
 
 @fragment
@@ -910,9 +914,11 @@ type LinePipelineOptions struct {
 type LineDrawOptions struct {
 	// Model transforms the line mesh from object space to world space; zero value is identity.
 	Model math3d.Mat4
-	// Color is a linear RGBA tint multiplied with vertex colors; zero value defaults to opaque white (1, 1, 1, 1).
+	// Color is a linear RGBA tint multiplied with vertex colors; when Color, Emissive, and Opacity are all zero, Color defaults to opaque white (1, 1, 1, 1).
 	Color math3d.Vec4
-	// Opacity scales alpha in [0, 1]; zero value defaults to 1.0 (use Color.W = 0 for fully transparent).
+	// Emissive is an additive linear RGB term added after vertex-color * Color tinting (not multiplied by vertex color).
+	Emissive math3d.Vec3
+	// Opacity scales alpha in [0, 1]; zero value defaults to 1.0 (pass Opacity: 1 with Color.W: 0 for fully transparent lines).
 	Opacity float32
 	// AlphaCutoff discards fragments whose combined alpha is below AlphaCutoff when > 0.
 	AlphaCutoff float32
@@ -961,11 +967,11 @@ type LinePipeline struct {
 	label       string
 	retained    bool
 	alphaBlend  bool
-	listPipe    *gpu.Pipeline
-	stripPipe   *gpu.Pipeline
-	listTrackID uint64
-	stripTrack  uint64
-	drawLayout  *gpu.BindGroupLayout
+	listPipe     *gpu.Pipeline
+	stripPipe    *gpu.Pipeline
+	listTrackID  uint64
+	stripTrackID uint64
+	drawLayout   *gpu.BindGroupLayout
 
 	ringScope    *core.Scope
 	ringBuf      *gpu.Buffer
@@ -1114,7 +1120,7 @@ func NewLinePipeline(cx *core.Scope, dev *gpu.Device, opts LinePipelineOptions) 
 		if err != nil {
 			return
 		}
-		p.stripPipe, p.stripTrack, err = makePipe("strip", gpu.TopologyLineStrip)
+		p.stripPipe, p.stripTrackID, err = makePipe("strip", gpu.TopologyLineStrip)
 	})
 	if err != nil {
 		return fail(err)
@@ -1347,6 +1353,7 @@ func (p *LinePipeline) Draw(pass *gpu.RenderPass, cameraGroup *gpu.BindGroup, me
 		return p.swFallback.Draw(pass, cameraGroup, mesh, FatLineDrawOptions{
 			Model:       opts.Model,
 			Color:       opts.Color,
+			Emissive:    opts.Emissive,
 			Opacity:     opts.Opacity,
 			AlphaCutoff: opts.AlphaCutoff,
 			Width:       1.15,
@@ -1410,8 +1417,8 @@ func (p *LinePipeline) Close() error {
 		p.ringScope, p.ringBuf, p.ringBG, p.ringTrackID = nil, nil, nil, 0
 	}
 	untrackGPUResource(p.listTrackID)
-	untrackGPUResource(p.stripTrack)
-	p.listTrackID, p.stripTrack = 0, 0
+	untrackGPUResource(p.stripTrackID)
+	p.listTrackID, p.stripTrackID = 0, 0
 	if p.listPipe != nil {
 		err = errors.Join(err, p.listPipe.Close())
 		p.listPipe = nil
@@ -1441,8 +1448,8 @@ func normalizeLineModel(m math3d.Mat4) math3d.Mat4 {
 	return m
 }
 
-func normalizeLineTint(col math3d.Vec4, opacity float32) math3d.Vec4 {
-	if col == (math3d.Vec4{}) {
+func normalizeLineTint(col math3d.Vec4, emissive math3d.Vec3, opacity float32) math3d.Vec4 {
+	if col == (math3d.Vec4{}) && emissive == (math3d.Vec3{}) && opacity == 0 {
 		col = math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
 	}
 	r := sanitizeNonNeg32(col.X)
@@ -1454,6 +1461,14 @@ func normalizeLineTint(col math3d.Vec4, opacity float32) math3d.Vec4 {
 		op = clamp01(sanitizeFloat32(opacity, 1))
 	}
 	return math3d.Vec4{X: r, Y: g, Z: b, W: clamp01(a * op)}
+}
+
+func normalizeLineEmissive(e math3d.Vec3) math3d.Vec3 {
+	return math3d.Vec3{
+		X: sanitizeNonNeg32(e.X),
+		Y: sanitizeNonNeg32(e.Y),
+		Z: sanitizeNonNeg32(e.Z),
+	}
 }
 
 func normalizeDashParams(dashSize, gapSize, dashOffset, dashScale float32) [4]float32 {
@@ -1486,7 +1501,8 @@ func sanitizeNonNeg32(v float32) float32 {
 
 func encodeLineUniform(dst []byte, opts LineDrawOptions, opaque bool) {
 	model := normalizeLineModel(opts.Model)
-	tint := normalizeLineTint(opts.Color, opts.Opacity)
+	emissive := normalizeLineEmissive(opts.Emissive)
+	tint := normalizeLineTint(opts.Color, emissive, opts.Opacity)
 	dash := normalizeDashParams(opts.DashSize, opts.GapSize, opts.DashOffset, opts.DashScale)
 	cutoff := clamp01(sanitizeNonNeg32(opts.AlphaCutoff))
 	var opaqueFlag float32
@@ -1513,5 +1529,9 @@ func encodeLineUniform(dst []byte, opts LineDrawOptions, opaque bool) {
 	put(cutoff)
 	put(opaqueFlag)
 	put(0)
+	put(0)
+	put(emissive.X)
+	put(emissive.Y)
+	put(emissive.Z)
 	put(0)
 }

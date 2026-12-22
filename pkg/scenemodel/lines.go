@@ -16,7 +16,8 @@ import (
 // LineDrawable is a 3D line primitive (such as a glTF ModeLines, ModeLineStrip,
 // or ModeLineLoop primitive) attached to a scene node. Renderer draws it
 // depth-tested at Node's world transform, honoring node visibility, layer
-// masks, viewport/scissor rectangles, and Material.AlphaMode.
+// masks, SkipFrustumCull, RenderOrder, viewport/scissor rectangles, and
+// Material.AlphaMode.
 type LineDrawable struct {
 	// Node is the scene node the line geometry is drawn at.
 	Node *scene3d.Node
@@ -26,7 +27,7 @@ type LineDrawable struct {
 	// arc-length distances, and indices).
 	Mesh render3d.LineMesh
 	// Material supplies the line's base color, emissive color, alpha mode,
-	// alpha cutoff, and depth state.
+	// alpha cutoff, render queue offset, and depth state.
 	Material Material
 	// LocalBounds is the object-space AABB enclosing Mesh.
 	LocalBounds math3d.AABB
@@ -73,7 +74,7 @@ func (g *gltfObject) appendMeshLines(id string, at *scene3d.Node, mi int) error 
 			return fmt.Errorf("mesh %d (%q) line primitive %d: %w", mi, gm.Name, pi, err)
 		}
 
-		lm, ok, err := lineMeshFromGLTFPrimitive(mode, prim)
+		lm, ok, err := lineMeshFromGLTFPrimitive(mode, prim, mat.AlphaMode)
 		if err != nil {
 			return fmt.Errorf("mesh %d (%q) line primitive %d: %w", mi, gm.Name, pi, err)
 		}
@@ -99,7 +100,7 @@ func (g *gltfObject) appendMeshLines(id string, at *scene3d.Node, mi int) error 
 	return nil
 }
 
-func lineMeshFromGLTFPrimitive(mode render3d.LineMode, prim *gltf.Primitive) (render3d.LineMesh, bool, error) {
+func lineMeshFromGLTFPrimitive(mode render3d.LineMode, prim *gltf.Primitive, alphaMode render3d.AlphaMode) (render3d.LineMesh, bool, error) {
 	pos := slices.Clone(prim.Positions)
 	var indices []uint32
 	if len(prim.Indices) > 0 {
@@ -133,7 +134,11 @@ func lineMeshFromGLTFPrimitive(mode render3d.LineMode, prim *gltf.Primitive) (re
 		linCols = make([][4]float32, len(pos))
 		for i := range pos {
 			c := prim.Colors0[i]
-			linCols[i] = [4]float32{c.X, c.Y, c.Z, c.W}
+			a := c.W
+			if alphaMode == render3d.AlphaOpaque {
+				a = 1
+			}
+			linCols[i] = [4]float32{c.X, c.Y, c.Z, a}
 		}
 	}
 
@@ -143,156 +148,290 @@ func lineMeshFromGLTFPrimitive(mode render3d.LineMode, prim *gltf.Primitive) (re
 		LinearColors: linCols,
 		Indices:      indices,
 	}
-	lm.ComputeLineDistances()
 	if err := lm.Validate(); err != nil {
 		return render3d.LineMesh{}, false, err
+	}
+	// Leave Distances empty on indexed meshes with shared vertices so
+	// UploadLineMesh unrolls exact monotonic per-segment arc lengths cleanly.
+	if !lineMeshReusesVertices(lm) {
+		lm.ComputeLineDistances()
 	}
 	return lm, true, nil
 }
 
+func lineMeshReusesVertices(m render3d.LineMesh) bool {
+	if len(m.Indices) == 0 {
+		return false
+	}
+	seen := make([]bool, len(m.Positions))
+	for _, idx := range m.Indices {
+		if uint64(idx) >= uint64(len(seen)) || seen[idx] {
+			return true
+		}
+		seen[idx] = true
+	}
+	return false
+}
+
 type gpuLineItem struct {
-	src     *LineDrawable
-	gpuMesh *render3d.GPULineMesh
-	world   math3d.Mat4
-	depthSq float32
-	visible bool
+	src         *LineDrawable
+	gpuMesh     *render3d.GPULineMesh
+	world       math3d.Mat4
+	depthSq     float32
+	renderOrder int
+	queueOffset int
+	visible     bool
+}
+
+type lineDrawRef struct {
+	handleSlot uint32
+	itemIdx    int
+}
+
+type linePipeKey struct {
+	colorFmt     gpu.TextureFormat
+	depthFmt     gpu.TextureFormat
+	sampleCount  int
+	linearOutput bool
+	blend        bool
+	noDepth      bool
+	depthWrite   bool
 }
 
 type rendererLines struct {
-	items       []gpuLineItem
-	opaqueOrder []int
-	blendOrder  []int
-	// pipes indexes lazily created LinePipelines by (blend<<2 | noDepth<<1 | depthWrite).
-	pipes [8]*render3d.LinePipeline
+	opaqueOrder        []lineDrawRef
+	opaqueOverlayOrder []lineDrawRef
+	blendOrder         []lineDrawRef
+	blendOverlayOrder  []lineDrawRef
+	pipes              map[linePipeKey]*render3d.LinePipeline
+	retiredPipes       []*render3d.LinePipeline
+	frameStarted       bool
 }
 
-func linePipeSlot(blend, noDepth, depthWrite bool) int {
-	idx := 0
-	if blend {
-		idx |= 4
-	}
-	if noDepth {
-		idx |= 2
-	}
-	if depthWrite {
-		idx |= 1
-	}
-	return idx
-}
-
-func (r *Renderer) setupLines(opts RendererOptions) error {
-	if len(r.built.Lines) == 0 {
+func (r *Renderer) setupHandleLines(slot uint32, lines []*LineDrawable) error {
+	if len(lines) == 0 {
 		return nil
 	}
-	items := make([]gpuLineItem, 0, len(r.built.Lines))
-	for i, ld := range r.built.Lines {
+	he := &r.handles[slot]
+	for i, ld := range lines {
 		if ld == nil {
 			continue
 		}
 		gm, err := render3d.UploadLineMesh(nil, r.dev, ld.Mesh, render3d.LineUpload{
-			Label:    fmt.Sprintf("%s.line.%d", r.label, i),
-			Retained: opts.Retained,
+			Label:    fmt.Sprintf("%s.line.%d.%d", r.label, slot, i),
+			Retained: r.opts.Retained,
 		})
 		if err != nil {
-			for _, it := range items {
-				if it.gpuMesh != nil {
-					if sz := it.gpuMesh.ByteSize(); r.residentBufferBytes >= sz {
-						r.residentBufferBytes -= sz
-					}
-					_ = it.gpuMesh.Close()
-				}
-			}
+			r.releaseHandleLines(he)
 			return fmt.Errorf("scenemodel: object %q line %d: %w", ld.Object, i, err)
 		}
 		r.residentBufferBytes += gm.ByteSize()
-		items = append(items, gpuLineItem{
+		he.lines = append(he.lines, gpuLineItem{
 			src:     ld,
 			gpuMesh: gm,
 		})
 	}
-	r.lines.items = items
 	return nil
+}
+
+func (r *Renderer) releaseHandleLines(he *handleEntry) {
+	for i := range he.lines {
+		gm := he.lines[i].gpuMesh
+		if gm != nil {
+			if sz := gm.ByteSize(); r.residentBufferBytes >= sz {
+				r.residentBufferBytes -= sz
+			} else {
+				r.residentBufferBytes = 0
+			}
+			_ = gm.Close()
+			he.lines[i].gpuMesh = nil
+		}
+	}
+	clear(he.lines)
+	he.lines = he.lines[:0]
 }
 
 func (r *Renderer) prepareLines(cam *scene3d.Camera, layerMask uint32) {
 	r.lines.opaqueOrder = r.lines.opaqueOrder[:0]
+	r.lines.opaqueOverlayOrder = r.lines.opaqueOverlayOrder[:0]
 	r.lines.blendOrder = r.lines.blendOrder[:0]
-	if len(r.lines.items) == 0 || cam == nil {
+	r.lines.blendOverlayOrder = r.lines.blendOverlayOrder[:0]
+	if cam == nil {
 		return
 	}
 	frustum := cam.Frustum()
 	camPos := cam.Pos
 
-	for i := range r.lines.items {
-		it := &r.lines.items[i]
-		it.visible = false
-		ld := it.src
-		if ld == nil || ld.Node == nil || it.gpuMesh == nil || !it.gpuMesh.Valid() {
-			continue
-		}
-		if !ld.Node.EffectiveVisible() || !ld.Node.EffectiveEnabled() {
-			continue
-		}
-		layer := render3d.EffectiveLayer(ld.Node.Layer)
-		if layerMask&layer == 0 {
-			continue
-		}
-		world := ld.Node.WorldMatrix()
-		worldBounds := ld.LocalBounds.Transform(world)
-		if !ld.LocalBounds.Empty() && !frustum.IntersectsAABB(worldBounds) {
-			continue
-		}
-		it.world = world
-		it.depthSq = worldBounds.Center().DistSq(camPos)
-		it.visible = true
-		if ld.Material.AlphaMode == render3d.AlphaBlend {
-			r.lines.blendOrder = append(r.lines.blendOrder, i)
-		} else {
-			r.lines.opaqueOrder = append(r.lines.opaqueOrder, i)
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		for i := range he.lines {
+			it := &he.lines[i]
+			it.visible = false
+			ld := it.src
+			if ld == nil || ld.Node == nil || it.gpuMesh == nil || !it.gpuMesh.Valid() {
+				continue
+			}
+			if !ld.Node.EffectiveVisible() || !ld.Node.EffectiveEnabled() {
+				continue
+			}
+			layer := render3d.EffectiveLayer(ld.Node.Layer)
+			if layerMask&layer == 0 {
+				continue
+			}
+			world := ld.Node.WorldMatrix()
+			worldBounds := ld.LocalBounds.Transform(world)
+			if !nodeEffectiveSkipFrustumCull(ld.Node) && !ld.LocalBounds.Empty() && !frustum.IntersectsAABB(worldBounds) {
+				continue
+			}
+			it.world = world
+			it.depthSq = worldBounds.Center().DistSq(camPos)
+			it.renderOrder = nodeEffectiveRenderOrder(ld.Node)
+			it.queueOffset = ld.Material.RenderQueueOffset
+			it.visible = true
+
+			ref := lineDrawRef{handleSlot: hSlot, itemIdx: i}
+			if ld.Material.AlphaMode == render3d.AlphaBlend {
+				if ld.Material.NoDepthTest {
+					r.lines.blendOverlayOrder = append(r.lines.blendOverlayOrder, ref)
+				} else {
+					r.lines.blendOrder = append(r.lines.blendOrder, ref)
+				}
+			} else {
+				if ld.Material.NoDepthTest {
+					r.lines.opaqueOverlayOrder = append(r.lines.opaqueOverlayOrder, ref)
+				} else {
+					r.lines.opaqueOrder = append(r.lines.opaqueOrder, ref)
+				}
+			}
 		}
 	}
 
-	if len(r.lines.blendOrder) > 1 {
-		slices.SortStableFunc(r.lines.blendOrder, func(a, b int) int {
-			return cmp.Compare(r.lines.items[b].depthSq, r.lines.items[a].depthSq)
+	sortOpaque := func(list []lineDrawRef) {
+		if len(list) <= 1 {
+			return
+		}
+		slices.SortStableFunc(list, func(a, b lineDrawRef) int {
+			ia := &r.handles[a.handleSlot].lines[a.itemIdx]
+			ib := &r.handles[b.handleSlot].lines[b.itemIdx]
+			if c := cmp.Compare(ia.renderOrder, ib.renderOrder); c != 0 {
+				return c
+			}
+			return cmp.Compare(ia.queueOffset, ib.queueOffset)
 		})
 	}
+	sortBlend := func(list []lineDrawRef) {
+		if len(list) <= 1 {
+			return
+		}
+		slices.SortStableFunc(list, func(a, b lineDrawRef) int {
+			ia := &r.handles[a.handleSlot].lines[a.itemIdx]
+			ib := &r.handles[b.handleSlot].lines[b.itemIdx]
+			if c := cmp.Compare(ia.renderOrder, ib.renderOrder); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(ia.queueOffset, ib.queueOffset); c != 0 {
+				return c
+			}
+			return cmp.Compare(ib.depthSq, ia.depthSq)
+		})
+	}
+
+	sortOpaque(r.lines.opaqueOrder)
+	sortOpaque(r.lines.opaqueOverlayOrder)
+	sortBlend(r.lines.blendOrder)
+	sortBlend(r.lines.blendOverlayOrder)
 }
 
 func (r *Renderer) hasVisibleOpaqueLines() bool {
-	return len(r.lines.opaqueOrder) > 0 && !r.shading.auxiliary()
+	return (len(r.lines.opaqueOrder) > 0 || len(r.lines.opaqueOverlayOrder) > 0) && !r.shading.auxiliary()
 }
 
-func (r *Renderer) hasVisibleTransparentLines() bool {
+func (r *Renderer) hasVisibleTransparentDepthLines() bool {
 	return len(r.lines.blendOrder) > 0 && !r.shading.auxiliary()
 }
 
+func (r *Renderer) hasVisibleTransparentOverlayLines() bool {
+	return len(r.lines.blendOverlayOrder) > 0 && !r.shading.auxiliary()
+}
+
+func (r *Renderer) hasVisibleTransparentLines() bool {
+	return (len(r.lines.blendOrder) > 0 || len(r.lines.blendOverlayOrder) > 0) && !r.shading.auxiliary()
+}
+
+func (r *Renderer) beginFrameLines() {
+	r.lines.frameStarted = true
+	for _, p := range r.lines.pipes {
+		if p != nil {
+			p.BeginFrame()
+		}
+	}
+	for i, p := range r.lines.retiredPipes {
+		if p != nil {
+			_ = p.Close()
+			r.lines.retiredPipes[i] = nil
+		}
+	}
+	r.lines.retiredPipes = r.lines.retiredPipes[:0]
+}
+
 func (r *Renderer) linePipelineFor(blend, noDepth, depthWrite bool) (*render3d.LinePipeline, error) {
-	slot := linePipeSlot(blend, noDepth, depthWrite)
-	if p := r.lines.pipes[slot]; p != nil && p.Valid() {
-		return p, nil
+	colorFmt := r.colorFormatFor(r.shading)
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = gpu.FormatRGBA8Unorm
 	}
 	depthFmt := r.opts.DepthFormat
 	if depthFmt == gpu.FormatUndefined {
 		depthFmt = gpu.FormatDepth24Plus
 	}
+	sampleCount := r.sampleCountFor(r.shading)
+	linearOutput := r.opts.LinearOutput && (r.bloomPost == nil || r.shading == ShadingLit)
+
+	key := linePipeKey{
+		colorFmt:     colorFmt,
+		depthFmt:     depthFmt,
+		sampleCount:  sampleCount,
+		linearOutput: linearOutput,
+		blend:        blend,
+		noDepth:      noDepth,
+		depthWrite:   depthWrite,
+	}
+	if r.lines.pipes != nil {
+		if p, ok := r.lines.pipes[key]; ok {
+			if p != nil && p.Valid() {
+				return p, nil
+			}
+			if p != nil {
+				// Defer closing stale pipeline until BeginFrame/Close so earlier
+				// draws in the same encoder never reference a closed pipeline.
+				r.lines.retiredPipes = append(r.lines.retiredPipes, p)
+			}
+			delete(r.lines.pipes, key)
+		}
+	}
+
 	dw := depthWrite
 	p, err := render3d.NewLinePipeline(nil, r.dev, render3d.LinePipelineOptions{
-		Label:        fmt.Sprintf("%s.lines.%d", r.label, slot),
-		ColorFormat:  r.opts.ColorFormat,
+		Label:        fmt.Sprintf("%s.lines.%s.%dx", r.label, colorFmt.String(), sampleCount),
+		ColorFormat:  colorFmt,
 		DepthFormat:  depthFmt,
 		DepthWrite:   &dw,
 		NoDepthTest:  noDepth,
 		AlphaBlend:   blend,
-		SampleCount:  r.opts.SampleCount,
-		LinearOutput: r.opts.LinearOutput,
+		SampleCount:  sampleCount,
+		LinearOutput: linearOutput,
 		CameraLayout: r.cam.Layout(),
 		Retained:     r.opts.Retained,
 	})
 	if err != nil {
 		return nil, err
 	}
-	r.lines.pipes[slot] = p
+	if r.lines.frameStarted {
+		p.BeginFrame()
+	}
+	if r.lines.pipes == nil {
+		r.lines.pipes = make(map[linePipeKey]*render3d.LinePipeline, 4)
+	}
+	r.lines.pipes[key] = p
 	return p, nil
 }
 
@@ -304,25 +443,36 @@ func (r *Renderer) lineViewportResolution() math3d.Vec2 {
 	return math3d.Vec2{X: w, Y: h}
 }
 
-func lineMaterialColor(m Material) math3d.Vec4 {
-	if m.BaseColor == (math3d.Vec4{}) && m.Emissive == (math3d.Vec3{}) {
-		return math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+// lineMaterialColors separates multiplicative linear BaseColor tint from
+// additive linear Emissive (which is not multiplied by vertex COLOR_0).
+// For AlphaOpaque, alpha is forced to 1 so baseColorFactor.a == 0 or pure
+// emissive opaque lines are never discarded; for AlphaBlend and AlphaMask,
+// zero BaseColor is preserved verbatim rather than substituted with opaque white.
+func lineMaterialColors(m Material) (tint math3d.Vec4, emissive math3d.Vec3) {
+	emissive = m.Emissive
+	if m.AlphaMode == render3d.AlphaOpaque {
+		if m.BaseColor == (math3d.Vec4{}) && m.Emissive == (math3d.Vec3{}) {
+			return math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, emissive
+		}
+		return math3d.Vec4{X: m.BaseColor.X, Y: m.BaseColor.Y, Z: m.BaseColor.Z, W: 1}, emissive
 	}
-	return math3d.Vec4{
-		X: m.BaseColor.X + m.Emissive.X,
-		Y: m.BaseColor.Y + m.Emissive.Y,
-		Z: m.BaseColor.Z + m.Emissive.Z,
-		W: m.BaseColor.W,
-	}
+	return m.BaseColor, emissive
 }
 
-func (r *Renderer) drawLineItems(pass *gpu.RenderPass, order []int, blend bool) {
+func (r *Renderer) drawLineRefs(pass *gpu.RenderPass, order []lineDrawRef, blend bool) {
 	if len(order) == 0 || r.shading.auxiliary() || pass == nil || r.cam == nil {
 		return
 	}
 	res := r.lineViewportResolution()
-	for _, idx := range order {
-		it := &r.lines.items[idx]
+	for _, ref := range order {
+		if int(ref.handleSlot) >= len(r.handles) {
+			continue
+		}
+		he := &r.handles[ref.handleSlot]
+		if !he.alive || ref.itemIdx < 0 || ref.itemIdx >= len(he.lines) {
+			continue
+		}
+		it := &he.lines[ref.itemIdx]
 		if !it.visible || it.src == nil || it.gpuMesh == nil {
 			continue
 		}
@@ -339,49 +489,55 @@ func (r *Renderer) drawLineItems(pass *gpu.RenderPass, order []int, blend bool) 
 		if err != nil {
 			continue
 		}
+		tint, emissive := lineMaterialColors(mat)
 		drawOpts := render3d.LineDrawOptions{
 			Model:      it.world,
-			Color:      lineMaterialColor(mat),
+			Color:      tint,
+			Emissive:   emissive,
 			Opacity:    1,
 			Resolution: res,
 		}
-		if mat.AlphaMode == render3d.AlphaMask && mat.AlphaCutoff > 0 {
-			drawOpts.AlphaCutoff = mat.AlphaCutoff
+		if mat.AlphaMode == render3d.AlphaMask {
+			drawOpts.AlphaCutoff = sanitizeAlphaCutoff(mat.AlphaCutoff)
 		}
 		_ = pipe.Draw(pass, r.cam.BindGroup(), it.gpuMesh, drawOpts)
 	}
 }
 
 func (r *Renderer) drawLinesOpaque(pass *gpu.RenderPass) {
-	r.drawLineItems(pass, r.lines.opaqueOrder, false)
+	r.drawLineRefs(pass, r.lines.opaqueOrder, false)
+}
+
+func (r *Renderer) drawLinesOpaqueOverlay(pass *gpu.RenderPass) {
+	r.drawLineRefs(pass, r.lines.opaqueOverlayOrder, false)
 }
 
 func (r *Renderer) drawLinesTransparent(pass *gpu.RenderPass) {
-	r.drawLineItems(pass, r.lines.blendOrder, true)
+	r.drawLineRefs(pass, r.lines.blendOrder, true)
+}
+
+func (r *Renderer) drawLinesTransparentOverlay(pass *gpu.RenderPass) {
+	r.drawLineRefs(pass, r.lines.blendOverlayOrder, true)
 }
 
 func (r *Renderer) closeLines() error {
 	var err error
-	for i := range r.lines.items {
-		gm := r.lines.items[i].gpuMesh
-		if gm != nil {
-			if sz := gm.ByteSize(); r.residentBufferBytes >= sz {
-				r.residentBufferBytes -= sz
-			} else {
-				r.residentBufferBytes = 0
-			}
-			err = errors.Join(err, gm.Close())
-			r.lines.items[i].gpuMesh = nil
-		}
-	}
-	r.lines.items = nil
 	r.lines.opaqueOrder = nil
+	r.lines.opaqueOverlayOrder = nil
 	r.lines.blendOrder = nil
-	for i, p := range r.lines.pipes {
+	r.lines.blendOverlayOrder = nil
+	for k, p := range r.lines.pipes {
 		if p != nil {
 			err = errors.Join(err, p.Close())
-			r.lines.pipes[i] = nil
+		}
+		delete(r.lines.pipes, k)
+	}
+	for i, p := range r.lines.retiredPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+			r.lines.retiredPipes[i] = nil
 		}
 	}
+	r.lines.retiredPipes = r.lines.retiredPipes[:0]
 	return err
 }

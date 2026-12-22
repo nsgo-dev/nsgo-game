@@ -1623,9 +1623,6 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	if err := r.setupFogVolumes(nil, label, opts); err != nil {
 		return err
 	}
-	if err := r.setupLines(opts); err != nil {
-		return err
-	}
 	if err := r.createPipelines(ShadingLit, 0); err != nil {
 		return err
 	}
@@ -6082,6 +6079,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawLinesOpaque(pass)
 	r.drawDecals(pass)
 	r.drawOpaqueBatched(pass, true)
+	r.drawLinesOpaqueOverlay(pass)
 }
 
 // DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID unless SetOverrideMaterial is active. DrawTransmissive draws the transmissive parts, before it.
@@ -6107,6 +6105,7 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	r.drawParticles(pass)
 	r.drawLinesTransparent(pass)
 	r.drawList(pass, r.blended, true)
+	r.drawLinesTransparentOverlay(pass)
 }
 
 // Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands and opaque foliage) first, then the transmissive ones and then the blended ones, each back to front, along with any live 3D particle emitters (both built into the scene and set via SetParticles3D). pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.

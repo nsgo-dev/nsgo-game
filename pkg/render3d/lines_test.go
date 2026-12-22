@@ -1102,3 +1102,329 @@ func TestLinesHeadlessNSGoProfilesAndRetainedRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractEdgesAndWireframeExtremeScalesAndEdgeCases(t *testing.T) {
+	// 1. Huge coordinates (1e20 and +/-2e38) must not overflow float32 AABB, int64 quantization, or cross products.
+	for _, scale := range []float32{1e20, 2e38} {
+		box, err := mesh3d.BoxMesh(2, 2, 2, 1, 1, 1)
+		if err != nil {
+			t.Fatalf("BoxMesh: %v", err)
+		}
+		for i := range box.Positions {
+			box.Positions[i] = box.Positions[i].Scale(scale)
+		}
+		edges := render3d.ExtractEdges(box, float32(15*math.Pi/180))
+		if got := edges.SegmentCount(); got != 12 {
+			t.Fatalf("ExtractEdges(scale=%g) segments = %d, want 12", scale, got)
+		}
+		if err := edges.Validate(); err != nil {
+			t.Fatalf("ExtractEdges(scale=%g) Validate: %v", scale, err)
+		}
+		wf := render3d.ExtractWireframe(box)
+		if got := wf.SegmentCount(); got != 18 {
+			t.Fatalf("ExtractWireframe(scale=%g) segments = %d, want 18", scale, got)
+		}
+	}
+
+	// 2. Tiny CAD triangles (~1e-7) must not collapse under quantization or float32 cross-product underflow.
+	tinyBox, err := mesh3d.BoxMesh(1e-7, 1e-7, 1e-7, 1, 1, 1)
+	if err != nil {
+		t.Fatalf("BoxMesh tiny: %v", err)
+	}
+	tinyEdges := render3d.ExtractEdges(tinyBox, float32(15*math.Pi/180))
+	if got := tinyEdges.SegmentCount(); got != 12 {
+		t.Fatalf("ExtractEdges(1e-7 CAD box) segments = %d, want 12", got)
+	}
+	tinyWF := render3d.ExtractWireframe(tinyBox)
+	if got := tinyWF.SegmentCount(); got != 18 {
+		t.Fatalf("ExtractWireframe(1e-7 CAD box) segments = %d, want 18", got)
+	}
+
+	// 3. Non-manifold 3-face T-junction edge must be kept even with high crease threshold.
+	nonManifold := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: 0, Y: 0, Z: 0},
+			{X: 0, Y: 1, Z: 0},
+			{X: 1, Y: 0, Z: 0},
+			{X: -1, Y: 0, Z: 0},
+			{X: 0, Y: 0, Z: 1},
+		},
+		Indices: []uint32{
+			0, 1, 2,
+			0, 1, 3,
+			0, 1, 4,
+		},
+	}
+	// 6 boundary edges + 1 shared 3-face non-manifold edge = 7.
+	if got := render3d.ExtractEdges(nonManifold, float32(math.Pi)).SegmentCount(); got != 7 {
+		t.Fatalf("ExtractEdges(non-manifold 3-face) = %d, want 7", got)
+	}
+
+	// 4. Degenerate zero-area triangles, negative/NaN creaseAngle, and out-of-bounds indices must not panic.
+	messy := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: 0, Y: 0, Z: 0},
+			{X: 1, Y: 0, Z: 0},
+			{X: 2, Y: 0, Z: 0}, // collinear degenerate
+			{X: 0, Y: 1, Z: 0},
+		},
+		Indices: []uint32{
+			0, 1, 2, // degenerate zero area -> skipped
+			0, 1, 3, // valid triangle -> 3 edges
+			0, 1, 99, // out-of-bounds -> skipped
+		},
+	}
+	if got := render3d.ExtractEdges(messy, -1).SegmentCount(); got != 3 {
+		t.Fatalf("ExtractEdges(negative creaseAngle) = %d, want 3", got)
+	}
+	if got := render3d.ExtractEdges(messy, float32(math.NaN())).SegmentCount(); got != 3 {
+		t.Fatalf("ExtractEdges(NaN creaseAngle) = %d, want 3", got)
+	}
+	if got := render3d.ExtractWireframe(messy).SegmentCount(); got != 5 {
+		t.Fatalf("ExtractWireframe(messy with OOB) = %d, want 5 unique finite edges", got)
+	}
+}
+
+func TestFatLineNearPlaneProjectionsDistantDashAndOrthoWorldWidth(t *testing.T) {
+	const sz = 96
+
+	// Verify near-plane clipping across Reversed-Z finite, Infinite Reversed-Z (Far=+Inf),
+	// and Orthographic projections, checking interpolated vertex colors, dashes, and zero inversion.
+	type projCase struct {
+		name      string
+		reversedZ bool
+		cam       render3d.CameraUniform
+	}
+	camBase := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 0.5, 50)
+	camBase.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	view := camBase.ViewMatrix()
+
+	finRevProj := math3d.PerspectiveReversedZO(math3d.DegToRad(60), 1, 0.5, 50)
+	infRevProj := math3d.PerspectiveReversedZO(math3d.DegToRad(60), 1, 0.5, float32(math.Inf(1)))
+	orthoCam := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, 3.0, 1.0, 0.5, 50)
+	orthoCam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	cases := []projCase{
+		{
+			name:      "reversed_z_finite",
+			reversedZ: true,
+			cam:       render3d.CameraUniform{View: view, Proj: finRevProj, ViewProj: finRevProj.Mul(view), Eye: math3d.Vec4{X: 0, Y: 0, Z: 4, W: 1}},
+		},
+		{
+			name:      "reversed_z_infinite",
+			reversedZ: true,
+			cam:       render3d.CameraUniform{View: view, Proj: infRevProj, ViewProj: infRevProj.Mul(view), Eye: math3d.Vec4{X: 0, Y: 0, Z: 4, W: 1}},
+		},
+		{
+			name:      "orthographic",
+			reversedZ: false,
+			cam:       render3d.NewCameraUniform(orthoCam),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+			defer sr.Close()
+			dev := sr.Device()
+
+			camBuf, err := render3d.NewCameraBuffer(nil, dev)
+			if err != nil {
+				t.Fatalf("NewCameraBuffer: %v", err)
+			}
+			defer camBuf.Close()
+			camBuf.Write(tc.cam)
+
+			fatPipe, err := render3d.NewFatLinePipeline(nil, dev, render3d.FatLinePipelineOptions{
+				Label:        "clip." + tc.name,
+				ColorFormat:  gpu.FormatRGBA8Unorm,
+				DepthFormat:  gpu.FormatDepth24Plus,
+				ReversedZ:    tc.reversedZ,
+				AlphaBlend:   true,
+				CameraLayout: camBuf.Layout(),
+			})
+			if err != nil {
+				t.Fatalf("NewFatLinePipeline: %v", err)
+			}
+			defer fatPipe.Close()
+
+			// Crossing segment strictly on the right half: (x=0.25, y=0, z=0, red) -> (x=1.0, y=0, z=6, blue)
+			// Near plane is at z = 3.5 (t = 3.5/6 ~= 0.583, x ~= 0.69), giving non-zero screen length in both
+			// perspective and orthographic views with a red->purple color gradient along the clipped segment.
+			crossLine, err := render3d.UploadLineMesh(nil, dev, render3d.LineMesh{
+				Mode:         render3d.LineModeSegments,
+				Positions:    []math3d.Vec3{{X: 0.25, Y: 0, Z: 0}, {X: 1.0, Y: 0, Z: 6}},
+				LinearColors: [][4]float32{{1, 0, 0, 1}, {0, 0, 1, 1}},
+			}, render3d.LineUpload{Label: "cross"})
+			if err != nil {
+				t.Fatalf("UploadLineMesh: %v", err)
+			}
+			defer crossLine.Close()
+
+			depthClear := float32(1.0)
+			if tc.reversedZ {
+				depthClear = 0.0
+			}
+			fatPipe.BeginFrame()
+			img := renderSoftwareFrame(t, sr, depthClear, func(pass *gpu.RenderPass) {
+				opts := render3d.DefaultFatLineDrawOptions()
+				opts.Width = 4
+				opts.Cap = render3d.LineCapButt
+				// Negative DashOffset and solid fallback (GapSize <= 0) tested below; here test dash crossing near.
+				opts.DashSize = 2.0
+				opts.GapSize = 0.4
+				opts.DashOffset = -0.2
+				_ = fatPipe.Draw(pass, camBuf.BindGroup(), crossLine, opts)
+			})
+			var leftLit, rightLit int
+			var maxBlue uint8
+			for y := range sz {
+				for x := range sz {
+					c := img.RGBAAt(x, y)
+					if c.R > 60 || c.B > 60 {
+						if x < sz/2-2 {
+							leftLit++
+						} else if x > sz/2+2 {
+							rightLit++
+							if c.B > maxBlue {
+								maxBlue = c.B
+							}
+						}
+					}
+				}
+			}
+			if rightLit == 0 {
+				t.Fatalf("%s: expected visible pixels on right half", tc.name)
+			}
+			if leftLit != 0 {
+				t.Fatalf("%s: near-plane clip leaked %d inverted pixels on left half", tc.name, leftLit)
+			}
+			if maxBlue < 50 {
+				t.Fatalf("%s: expected interpolated blue channel along clipped red->blue segment, got maxBlue=%d", tc.name, maxBlue)
+			}
+		})
+	}
+
+	// Distant segment (w > 1e6) under Infinite Reversed-Z verifies normalized (iw0, iw1) dash interpolation.
+	t.Run("distant_infinite_reversed_z_dash", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(128, 32, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
+
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatalf("NewCameraBuffer: %v", err)
+		}
+		defer camBuf.Close()
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.DegToRad(60), 4.0, 0.5, 100)
+		cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: -1}, math3d.Vec3Up())
+		v := cam.ViewMatrix()
+		p := math3d.PerspectiveReversedZO(math3d.DegToRad(60), 4.0, 0.5, float32(math.Inf(1)))
+		camBuf.Write(render3d.CameraUniform{View: v, Proj: p, ViewProj: p.Mul(v), Eye: math3d.Vec4{W: 1}})
+
+		// Place horizontal line at z = -2e6 (w = 2e6 > 1e6), spanning viewport width (~4.6e6 wide).
+		distLine, err := render3d.UploadLineMesh(nil, dev, render3d.LineMesh{
+			Mode:      render3d.LineModeSegments,
+			Positions: []math3d.Vec3{{X: -2e6, Y: 0, Z: -2e6}, {X: 2e6, Y: 0, Z: -2e6}},
+		}, render3d.LineUpload{Label: "distant"})
+		if err != nil {
+			t.Fatalf("UploadLineMesh distant: %v", err)
+		}
+		defer distLine.Close()
+
+		fatPipe, err := render3d.NewFatLinePipeline(nil, dev, render3d.FatLinePipelineOptions{
+			Label:        "distant.fat",
+			ColorFormat:  gpu.FormatRGBA8Unorm,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			ReversedZ:    true,
+			CameraLayout: camBuf.Layout(),
+		})
+		if err != nil {
+			t.Fatalf("NewFatLinePipeline: %v", err)
+		}
+		defer fatPipe.Close()
+
+		fatPipe.BeginFrame()
+		img := renderSoftwareFrame(t, sr, 0.0, func(pass *gpu.RenderPass) {
+			opts := render3d.DefaultFatLineDrawOptions()
+			opts.Width = 4
+			opts.Cap = render3d.LineCapButt
+			opts.DashSize = 5e5
+			opts.GapSize = 5e5
+			_ = fatPipe.Draw(pass, camBuf.BindGroup(), distLine, opts)
+		})
+		// Expect both lit dash pixels AND unlit gap pixels along center row y=16 (if iw0/iw1 underflowed,
+		// t_3d would collapse to 0 and render a solid line with 0 gaps).
+		var litCols, darkCols int
+		for x := 24; x < 104; x++ {
+			if img.RGBAAt(x, 16).R > 180 {
+				litCols++
+			} else {
+				darkCols++
+			}
+		}
+		if litCols < 10 || darkCols < 10 {
+			t.Fatalf("distant w=2e6 dashed line failed perspective dash interpolation: lit=%d dark=%d", litCols, darkCols)
+		}
+	})
+
+	// WorldUnits: true under Orthographic projection + GapSize <= 0 solid fallback + negative DashOffset + pure additive Emissive.
+	t.Run("ortho_world_width_emissive_and_solid_gap", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
+
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatalf("NewCameraBuffer: %v", err)
+		}
+		defer camBuf.Close()
+		camBuf.WriteCamera(orthoCam) // orthoHeight = 3.0 across 96 px -> 1 world unit = 32 px
+
+		// Vertex color alpha = 0, RGB = 0; pure additive emissive green must still render opaque!
+		line, err := render3d.UploadLineMesh(nil, dev, render3d.LineMesh{
+			Mode:         render3d.LineModeSegments,
+			Positions:    []math3d.Vec3{{X: -1, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}},
+			LinearColors: [][4]float32{{0, 0, 0, 0}, {0, 0, 0, 0}},
+		}, render3d.LineUpload{Label: "ortho.world"})
+		if err != nil {
+			t.Fatalf("UploadLineMesh: %v", err)
+		}
+		defer line.Close()
+
+		fatPipe, err := render3d.NewFatLinePipeline(nil, dev, render3d.FatLinePipelineOptions{
+			Label:        "ortho.fat",
+			ColorFormat:  gpu.FormatRGBA8Unorm,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			AlphaBlend:   false,
+			CameraLayout: camBuf.Layout(),
+		})
+		if err != nil {
+			t.Fatalf("NewFatLinePipeline: %v", err)
+		}
+		defer fatPipe.Close()
+
+		fatPipe.BeginFrame()
+		img := renderSoftwareFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+			opts := render3d.DefaultFatLineDrawOptions()
+			opts.Color = math3d.Vec4{X: 0, Y: 0, Z: 0, W: 0}
+			opts.Emissive = math3d.Vec3{X: 0, Y: 1, Z: 0}
+			opts.Width = 0.5 // 0.5 world units -> ~16 px on 96 px viewport of height 3.0
+			opts.WorldUnits = true
+			opts.DashSize = 0.2
+			opts.GapSize = 0 // <= 0 disables dashing -> solid line
+			opts.DashOffset = -0.3
+			_ = fatPipe.Draw(pass, camBuf.BindGroup(), line, opts)
+		})
+		thickness := 0
+		for y := range sz {
+			c := img.RGBAAt(sz/2, y)
+			if c.G > 200 && c.R < 20 {
+				thickness++
+			}
+		}
+		if thickness < 14 || thickness > 18 {
+			t.Fatalf("ortho WorldUnits=0.5 (expected ~16px) rendered %dpx green emissive", thickness)
+		}
+	})
+}
