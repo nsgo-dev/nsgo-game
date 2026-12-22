@@ -738,6 +738,8 @@ type ExtendedMaterialPipelineOptions struct {
 	SampleCount int
 	// ReversedZ selects [gpu.CompareGreater] depth comparison for reversed [1, 0] NDC depth buffers.
 	ReversedZ bool
+	// Retained keeps a CPU shadow copy of the pipeline across GPU device loss.
+	Retained bool
 }
 
 // NewExtendedMaterialPipeline compiles the extended PBR shader variant matching opts and creates a render pipeline taking [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (0), and matLayout ([ExtendedMaterialDefaults.Layout]) at [MaterialGroup] (1), with optional [GPULightBuffer] at [ExtendedLightGroup] (2) and/or [TransmissionBackground] at group 2 or [TransmissionBackgroundGroup] (3).
@@ -827,6 +829,7 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{target},
 		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
+		Retained:      opts.Retained,
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
 		desc.DepthStencil = DepthStencilState(opts.DepthFormat, opts.AlphaMode != AlphaBlend, opts.ReversedZ)
@@ -863,12 +866,12 @@ fn ext_decode_bg(rgb: vec3<f32>) -> vec3<f32> {
 	return rgb;
 }
 
-fn ext_sample_transmission_bg(frag_xy: vec2<f32>, roughness: f32) -> vec3<f32> {
+fn ext_sample_transmission_bg_uv(uv: vec2<f32>, roughness: f32) -> vec3<f32> {
 	let dims = textureDimensions(transmission_bg_tex);
 	let bg_dims = vec2<f32>(max(f32(dims.x), 1.0), max(f32(dims.y), 1.0));
 	let uv_min = transmission_bg.uv_scale_min.zw;
 	let uv_max = transmission_bg.uv_max_flags.xy;
-	let base_uv = clamp((frag_xy / bg_dims) * transmission_bg.uv_scale_min.xy, uv_min, uv_max);
+	let base_uv = clamp(uv, uv_min, uv_max);
 	let c0 = ext_decode_bg(textureSampleLevel(transmission_bg_tex, transmission_bg_samp, base_uv, 0.0).rgb);
 	if (roughness <= 0.08) {
 		return c0;
@@ -880,6 +883,15 @@ fn ext_sample_transmission_bg(frag_xy: vec2<f32>, roughness: f32) -> vec3<f32> {
 	let c3 = ext_decode_bg(textureSampleLevel(transmission_bg_tex, transmission_bg_samp, clamp(base_uv + vec2<f32>(0.0,  step_uv.y), uv_min, uv_max), 0.0).rgb);
 	let c4 = ext_decode_bg(textureSampleLevel(transmission_bg_tex, transmission_bg_samp, clamp(base_uv + vec2<f32>(0.0, -step_uv.y), uv_min, uv_max), 0.0).rgb);
 	return (c0 * 2.0 + c1 + c2 + c3 + c4) * (1.0 / 6.0);
+}
+
+fn ext_sample_transmission_bg(frag_xy: vec2<f32>, roughness: f32) -> vec3<f32> {
+	let dims = textureDimensions(transmission_bg_tex);
+	let bg_dims = vec2<f32>(max(f32(dims.x), 1.0), max(f32(dims.y), 1.0));
+	let uv_min = transmission_bg.uv_scale_min.zw;
+	let uv_max = transmission_bg.uv_max_flags.xy;
+	let base_uv = clamp((frag_xy / bg_dims) * transmission_bg.uv_scale_min.xy, uv_min, uv_max);
+	return ext_sample_transmission_bg_uv(base_uv, roughness);
 }
 `
 
