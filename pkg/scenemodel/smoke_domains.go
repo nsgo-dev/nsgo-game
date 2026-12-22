@@ -392,6 +392,20 @@ func (d *SmokeDomain) densityGrid(localToLight [3]float32, extinction float32) (
 // RuntimeVolume evaluates d at its current world transform and simulation state as a density-textured render3d.FogVolume.
 // tex3D may be nil for CPU-only EvaluateRay calls.
 func (d *SmokeDomain) RuntimeVolume(tex3D *gpu.Texture, lights render3d.LightRig) (render3d.FogVolume, bool) {
+	v, ok := d.MediumVolume()
+	if !ok {
+		return render3d.FogVolume{}, false
+	}
+	v.DensityVolume.Texture = tex3D
+	v.DensityVolume.Grid, _ = d.densityGrid(d.localLightDir(v.Transform, lights), v.Density)
+	if err := v.Validate(); err != nil {
+		return render3d.FogVolume{}, false
+	}
+	return v, true
+}
+
+// MediumVolume evaluates d as [SmokeDomain.RuntimeVolume] does, but without the light transmittance through the smoke, for renderers that trace light through the volume themselves. It changes nothing in d; the volume's grid aliases the simulation's and is valid until d steps.
+func (d *SmokeDomain) MediumVolume() (render3d.FogVolume, bool) {
 	if d == nil || d.Node == nil || d.sim == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
 		return render3d.FogVolume{}, false
 	}
@@ -403,8 +417,7 @@ func (d *SmokeDomain) RuntimeVolume(tex3D *gpu.Texture, lights render3d.LightRig
 	if _, ok := world.Inverse(); !ok {
 		return render3d.FogVolume{}, false
 	}
-	localLight := d.localLightDir(world, lights)
-	grid, _ := d.densityGrid(localLight, density)
+	nx, ny, nz := d.sim.Dims()
 	v := render3d.FogVolume{
 		Shape:      render3d.FogBox,
 		Transform:  world,
@@ -412,9 +425,8 @@ func (d *SmokeDomain) RuntimeVolume(tex3D *gpu.Texture, lights render3d.LightRig
 		Color:      d.colorRGB,
 		Anisotropy: d.Doc.Anisotropy,
 		DensityVolume: &render3d.FogVolumeDensity{
-			Texture: tex3D,
-			Grid:    grid,
-			Fire:    d.fire,
+			Grid: &render3d.FogVolumeDensityGrid{NX: nx, NY: ny, NZ: nz, Density: d.sim.Density(), Temperature: d.sim.Temperature()},
+			Fire: d.fire,
 		},
 	}
 	if err := v.Validate(); err != nil {
