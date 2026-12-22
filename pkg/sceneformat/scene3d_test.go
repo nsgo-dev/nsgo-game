@@ -1631,3 +1631,219 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestSoftBody3DRoundTripValidationAndMerge(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "SoftBody3D Scene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID:   "ball",
+					Mesh: "sphere",
+					SoftBody3D: &sceneformat.SoftBody3DDoc{
+						Mode:               sceneformat.SoftBody3DPressure,
+						Mass:               sceneformat.Float32(1.2),
+						ParticleRadius:     0.05,
+						Pressure:           sceneformat.Float32(1.3),
+						PressureCompliance: 1e-5,
+						StretchCompliance:  1e-4,
+						BendCompliance:     sceneformat.Float32(0.02),
+						Friction:           sceneformat.Float32(0.5),
+						Restitution:        0.35,
+						SelfContact:        true,
+						Substeps:           10,
+						Iterations:         8,
+					},
+				},
+				{
+					ID:   "jelly",
+					Mesh: "box",
+					SoftBody3D: &sceneformat.SoftBody3DDoc{
+						Mode:            sceneformat.SoftBody3DShapeMatching,
+						Stiffness:       sceneformat.Float32(0.4),
+						ShapeCompliance: 1e-4,
+					},
+				},
+				{
+					ID:   "tet_cube",
+					Mesh: "box",
+					SoftBody3D: &sceneformat.SoftBody3DDoc{
+						Mode:             sceneformat.SoftBody3DTetMesh,
+						VolumeCompliance: 1e-5,
+					},
+				},
+				{
+					ID:   "banner",
+					Mesh: "plane",
+					SoftBody3D: &sceneformat.SoftBody3DDoc{
+						Mode:            sceneformat.SoftBody3DCloth,
+						Cols:            6,
+						Rows:            6,
+						BreakStretch:    1.3,
+						MaxForce:        80,
+						Pins:            []string{"topLeft", "topRight"},
+						MeshSelfContact: true,
+					},
+				},
+			},
+		}},
+	}
+
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	parsed, err := sceneformat.Parse(encoded)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	reencoded, err := sceneformat.Encode(parsed)
+	if err != nil {
+		t.Fatalf("re-Encode: %v", err)
+	}
+	if !bytes.Equal(encoded, reencoded) {
+		t.Fatalf("round-trip bytes differ:\n%s\n---\n%s", encoded, reencoded)
+	}
+
+	// Verify effective defaults on nil.
+	var nilSB *sceneformat.SoftBody3DDoc
+	if nilSB.EffectiveMode() != sceneformat.SoftBody3DPressure ||
+		nilSB.EffectiveMass() != 1 ||
+		nilSB.EffectivePressure() != 1 ||
+		nilSB.EffectiveStiffness() != 0.5 ||
+		nilSB.EffectiveCols() != 8 ||
+		nilSB.EffectiveRows() != 8 ||
+		nilSB.EffectiveSubsteps() != 8 ||
+		nilSB.EffectiveIterations() != 6 {
+		t.Fatal("unexpected SoftBody3DDoc defaults on nil")
+	}
+
+	// Verify CheckObjectSoftBody3D accepts valid objects.
+	for i := range parsed.Layers[0].Objects {
+		if err := sceneformat.CheckObjectSoftBody3D(&parsed.Layers[0].Objects[i]); err != nil {
+			t.Fatalf("CheckObjectSoftBody3D(%q): %v", parsed.Layers[0].Objects[i].ID, err)
+		}
+	}
+
+	// Verify Merge cleanly merges independent edits to SoftBody3D.
+	ours := parsed.Clone()
+	ours.Layers[0].Objects[0].SoftBody3D.Pressure = sceneformat.Float32(1.5)
+	theirs := parsed.Clone()
+	theirs.Layers[0].Objects[0].SoftBody3D.Restitution = 0.6
+	merged, err := sceneformat.Merge(parsed, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(merged.Conflicts) != 0 {
+		t.Fatalf("unexpected merge conflicts: %+v", merged.Conflicts)
+	}
+	gotSB := merged.Doc.Layers[0].Objects[0].SoftBody3D
+	if gotSB.EffectivePressure() != 1.5 || gotSB.Restitution != 0.6 {
+		t.Fatalf("merged SoftBody3D = %+v, want pressure=1.5 restitution=0.6", gotSB)
+	}
+
+	// Verify strict validation errors.
+	wrap := func(version int, sbYAML string) []byte {
+		return []byte(fmt.Sprintf("version: %d\nlayers:\n  - name: main\n    objects:\n      - id: sb\n        mesh: sphere\n        softBody3d:\n%s", version, sbYAML))
+	}
+	invalidCases := []struct {
+		name     string
+		version  int
+		yamlBody string
+		wantPath string
+		wantSub  string
+	}{
+		{
+			name:     "v3_rejected",
+			version:  3,
+			yamlBody: "          mode: pressure\n",
+			wantPath: "layers.0.objects.0.softBody3d",
+			wantSub:  "needs version 4",
+		},
+		{
+			name:     "invalid_mode",
+			version:  4,
+			yamlBody: "          mode: sponge\n",
+			wantPath: "layers.0.objects.0.softBody3d.mode",
+			wantSub:  "is invalid",
+		},
+		{
+			name:     "pressure_on_shapeMatching",
+			version:  4,
+			yamlBody: "          mode: shapeMatching\n          pressure: 1.2\n",
+			wantPath: "layers.0.objects.0.softBody3d.pressure",
+			wantSub:  "only valid for mode",
+		},
+		{
+			name:     "stiffness_on_pressure",
+			version:  4,
+			yamlBody: "          mode: pressure\n          stiffness: 0.5\n",
+			wantPath: "layers.0.objects.0.softBody3d.stiffness",
+			wantSub:  "only valid for mode",
+		},
+		{
+			name:     "volumeCompliance_on_cloth",
+			version:  4,
+			yamlBody: "          mode: cloth\n          volumeCompliance: 0.01\n",
+			wantPath: "layers.0.objects.0.softBody3d.volumeCompliance",
+			wantSub:  "only valid for mode",
+		},
+		{
+			name:     "pins_on_pressure",
+			version:  4,
+			yamlBody: "          mode: pressure\n          pins: [top]\n",
+			wantPath: "layers.0.objects.0.softBody3d.pins",
+			wantSub:  "only valid for mode",
+		},
+		{
+			name:     "bad_pin_name",
+			version:  4,
+			yamlBody: "          mode: cloth\n          pins: [center]\n",
+			wantPath: "layers.0.objects.0.softBody3d.pins.0",
+			wantSub:  "is invalid",
+		},
+		{
+			name:     "breakStretch_leq_1",
+			version:  4,
+			yamlBody: "          mode: cloth\n          breakStretch: 0.9\n",
+			wantPath: "layers.0.objects.0.softBody3d.breakStretch",
+			wantSub:  "must be 0 or > 1",
+		},
+		{
+			name:     "restitution_out_of_range",
+			version:  4,
+			yamlBody: "          mode: pressure\n          restitution: 1.5\n",
+			wantPath: "layers.0.objects.0.softBody3d.restitution",
+			wantSub:  "in [0, 1]",
+		},
+		{
+			name:     "unknown_field_refused",
+			version:  4,
+			yamlBody: "          mode: pressure\n          bogusField: 1\n",
+			wantPath: "",
+			wantSub:  "bogusField",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sceneformat.Parse(wrap(tc.version, tc.yamlBody))
+			if err == nil {
+				t.Fatalf("expected Parse error for %s", tc.name)
+			}
+			if tc.wantPath != "" {
+				var fe *sceneformat.FieldError
+				if !errors.As(err, &fe) {
+					t.Fatalf("Parse error = %v, want *sceneformat.FieldError", err)
+				}
+				if got := strings.Join(fe.Path, "."); got != tc.wantPath {
+					t.Fatalf("FieldError path = %q, want %q (err: %v)", got, tc.wantPath, err)
+				}
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("error %q missing substring %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}

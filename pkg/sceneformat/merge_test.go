@@ -722,6 +722,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LiquidBoundariesDoc](): 6,
 		reflect.TypeFor[sceneformat.LiquidWhitewaterDoc](): 8,
 		reflect.TypeFor[sceneformat.LiquidSourceDoc]():     6,
+		reflect.TypeFor[sceneformat.SoftBody3DDoc]():       22,
 		reflect.TypeFor[sceneformat.LayerOverride]():       28,
 		reflect.TypeFor[sceneformat.ObjectOverride]():      80,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():      7,

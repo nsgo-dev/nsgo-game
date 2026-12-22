@@ -1506,6 +1506,8 @@ type ObjectDoc struct {
 	SmokeDomain *SmokeDomainDoc `yaml:"smokeDomain,omitempty"`
 	// LiquidDomain optionally attaches a deterministic fixed-step 3D FLIP/PIC liquid simulation domain sized by this object's 3D transform and scale. Version 4.
 	LiquidDomain *LiquidDomainDoc `yaml:"liquidDomain,omitempty"`
+	// SoftBody3D optionally attaches a deterministic 3D XPBD soft body (pressure mesh, polar shape-matching, tetrahedral mesh, or tearable cloth) to this object. Version 4.
+	SoftBody3D *SoftBody3DDoc `yaml:"softBody3d,omitempty"`
 	// CSG optionally makes this object a constructive-solid-geometry primitive, or a combiner of its CSG children.
 	CSG *CSGDoc `yaml:"csg,omitempty"`
 	// Skin optionally skins this object's built-in Mesh, Model (optionally narrowed with ModelMesh or ModelNode), or CSG root geometry to scene joint objects with automatic envelope weights computed by package scenemodel. Cannot be combined with GridMap or Terrain, or with a model that already defines a glTF skin. Version 4.
@@ -1677,6 +1679,8 @@ type ObjectOverride struct {
 	SmokeDomain *SmokeDomainDoc `yaml:"smokeDomain,omitempty"`
 	// LiquidDomain replaces the 3D FLIP/PIC liquid simulation domain attached to the object. Version 4.
 	LiquidDomain *LiquidDomainDoc `yaml:"liquidDomain,omitempty"`
+	// SoftBody3D replaces the 3D XPBD soft-body configuration attached to the object. Version 4.
+	SoftBody3D *SoftBody3DDoc `yaml:"softBody3d,omitempty"`
 	// CSG replaces the object's constructive-solid-geometry node.
 	CSG *CSGDoc `yaml:"csg,omitempty"`
 	// Skin replaces the object's automatic envelope skinning binding. Version 4.
@@ -2519,6 +2523,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.FogVolume != nil ||
 		o.SmokeDomain != nil ||
 		o.LiquidDomain != nil ||
+		o.SoftBody3D != nil ||
 		o.CSG != nil ||
 		o.Skin != nil ||
 		o.Sound != nil ||
@@ -3133,6 +3138,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		return err
 	}
 	if err := validateLiquidDomain(version, path, where, o, o.LiquidDomain); err != nil {
+		return err
+	}
+	if err := validateSoftBody3D(version, path, where, o.SoftBody3D); err != nil {
 		return err
 	}
 	if err := validateCSG(path, where, o); err != nil {

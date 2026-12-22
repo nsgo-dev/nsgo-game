@@ -74,7 +74,7 @@ func colorDistancesWithBodies(
 	totalNodes := numParticles + numTracked
 	return buildConstraintColoring(totalNodes, len(constraints), func(i int, out *[6]int) int {
 		c := &constraints[i]
-		if c.A < 0 || c.A >= numParticles || c.B < 0 || c.B >= numParticles || c.A == c.B {
+		if c.Broken || c.A < 0 || c.A >= numParticles || c.B < 0 || c.B >= numParticles || c.A == c.B {
 			return 0
 		}
 		n := 2
@@ -241,6 +241,11 @@ func (sw *SoftWorld) topologySignature(rigidAttachForParticle, attachToTracked [
 		c := &sw.Distances[i]
 		h.WriteInt(c.A)
 		h.WriteInt(c.B)
+		if c.Broken {
+			h.WriteInt(1)
+		} else {
+			h.WriteInt(0)
+		}
 	}
 	for i := range sw.Bendings {
 		c := &sw.Bendings[i]

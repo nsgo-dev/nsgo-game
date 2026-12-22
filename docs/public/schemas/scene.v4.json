@@ -5678,6 +5678,14 @@
             }
           ]
         },
+        "softBody3d": {
+          "description": "SoftBody3D optionally attaches a deterministic 3D XPBD soft body (pressure mesh, polar shape-matching, tetrahedral mesh, or tearable cloth) to this object. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SoftBody3DDoc"
+            }
+          ]
+        },
         "csg": {
           "description": "CSG optionally makes this object a constructive-solid-geometry primitive, or a combiner of its CSG children.",
           "allOf": [
@@ -6599,6 +6607,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/LiquidDomainDoc"
+            }
+          ]
+        },
+        "softBody3d": {
+          "description": "SoftBody3D replaces the 3D XPBD soft-body configuration attached to the object. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SoftBody3DDoc"
             }
           ]
         },
@@ -8272,6 +8288,147 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "SoftBody3DDoc": {
+      "description": "SoftBody3DDoc configures a deterministic 3D XPBD soft body attached to an object (ObjectDoc.SoftBody3D). Version 4.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Mode selects SoftBody3DPressure (\"pressure\", default), SoftBody3DShapeMatching (\"shapeMatching\"), SoftBody3DTetMesh (\"tetMesh\"), or SoftBody3DCloth (\"cloth\").",
+          "type": "string",
+          "enum": [
+            "pressure",
+            "shapeMatching",
+            "tetMesh",
+            "cloth"
+          ]
+        },
+        "mass": {
+          "description": "Mass is the total soft-body mass in kilograms; nil defaults to 1. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "particleRadius": {
+          "description": "ParticleRadius is the collision radius of each simulated particle in meters; 0 defaults to 0.04. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "pressure": {
+          "description": "Pressure is the target volume multiplier for SoftBody3DPressure (1.0 preserves rest volume, > 1 inflates); nil defaults to 1. Must be finite and positive; refused on other modes.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "pressureCompliance": {
+          "description": "PressureCompliance is the XPBD compliance of the global pressure constraint for SoftBody3DPressure; must be finite and non-negative, refused on other modes when non-zero.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "stiffness": {
+          "description": "Stiffness is the shape-matching blend stiffness in (0, 1] for SoftBody3DShapeMatching; nil defaults to 0.5. Refused on other modes.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "shapeCompliance": {
+          "description": "ShapeCompliance is the optional XPBD compliance for SoftBody3DShapeMatching; must be finite and non-negative, refused on other modes when non-zero.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "stretchCompliance": {
+          "description": "StretchCompliance is the XPBD distance-constraint compliance for edges; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "volumeCompliance": {
+          "description": "VolumeCompliance is the XPBD tetrahedral volume-constraint compliance for SoftBody3DTetMesh; must be finite and non-negative, refused on other modes when non-zero.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "bendCompliance": {
+          "description": "BendCompliance is the XPBD dihedral bending compliance for pressure meshes and cloth; nil defaults to 0.01. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "disableBending": {
+          "description": "DisableBending omits dihedral bending constraints when true.",
+          "type": "boolean"
+        },
+        "breakStretch": {
+          "description": "BreakStretch is the relative edge stretch ratio above which distance constraints break (0 disables tearing; when positive, must be > 1).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "maxForce": {
+          "description": "MaxForce is the optional XPBD tension force threshold above which distance constraints break (0 disables force tearing).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "friction": {
+          "description": "Friction is the Coulomb surface friction coefficient; nil defaults to 0.4. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "restitution": {
+          "description": "Restitution is the surface bounciness in [0, 1].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "selfContact": {
+          "description": "SelfContact separates non-neighbor particles using ParticleRadius when true.",
+          "type": "boolean"
+        },
+        "meshSelfContact": {
+          "description": "MeshSelfContact enables continuous surface vertex-face and edge-edge contact when true.",
+          "type": "boolean"
+        },
+        "cols": {
+          "description": "Cols is the quad column count for SoftBody3DCloth (0 defaults to 8, max 128); refused on other modes when non-zero.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128
+        },
+        "rows": {
+          "description": "Rows is the quad row count for SoftBody3DCloth (0 defaults to 8, max 128); refused on other modes when non-zero.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128
+        },
+        "pins": {
+          "description": "Pins lists pinned corners or edges for SoftBody3DCloth (\"topLeft\", \"topRight\", \"bottomLeft\", \"bottomRight\", \"top\", \"bottom\", \"left\", \"right\"); refused on other modes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "substeps": {
+          "description": "Substeps overrides SoftWorld.Substeps when positive (0 defaults to 8, max 64).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "iterations": {
+          "description": "Iterations overrides SoftWorld.Iterations when positive (0 defaults to 6, max 64).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
         }
       },
       "additionalProperties": false

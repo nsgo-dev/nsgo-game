@@ -1830,3 +1830,274 @@ func validateObjectVisibility(version int, p []string, where string, o *ObjectDo
 	}
 	return nil
 }
+
+// SoftBody3DMode selects the XPBD soft-body simulation model (SoftBody3DDoc.Mode).
+type SoftBody3DMode string
+
+const (
+	// SoftBody3DPressure simulates a closed triangle mesh with internal gas pressure and stretch/bending constraints (default).
+	SoftBody3DPressure SoftBody3DMode = "pressure"
+	// SoftBody3DShapeMatching simulates a deformable rubber or jelly body using polar-decomposed rest-shape matching.
+	SoftBody3DShapeMatching SoftBody3DMode = "shapeMatching"
+	// SoftBody3DTetMesh simulates a volumetric tetrahedral mesh with edge and signed-volume constraints.
+	SoftBody3DTetMesh SoftBody3DMode = "tetMesh"
+	// SoftBody3DCloth simulates an optionally tearable 3D cloth grid with structural, shear, and dihedral bending constraints.
+	SoftBody3DCloth SoftBody3DMode = "cloth"
+)
+
+// SoftBody3DDoc configures a deterministic 3D XPBD soft body attached to an object (ObjectDoc.SoftBody3D). Version 4.
+type SoftBody3DDoc struct {
+	// Mode selects SoftBody3DPressure ("pressure", default), SoftBody3DShapeMatching ("shapeMatching"), SoftBody3DTetMesh ("tetMesh"), or SoftBody3DCloth ("cloth").
+	Mode SoftBody3DMode `yaml:"mode,omitempty" schema:"enum=pressure|shapeMatching|tetMesh|cloth"`
+	// Mass is the total soft-body mass in kilograms; nil defaults to 1. Must be finite and positive.
+	Mass *float32 `yaml:"mass,omitempty" schema:"exclusiveMinimum=0"`
+	// ParticleRadius is the collision radius of each simulated particle in meters; 0 defaults to 0.04. Must be finite and non-negative.
+	ParticleRadius float32 `yaml:"particleRadius,omitempty" schema:"minimum=0"`
+	// Pressure is the target volume multiplier for SoftBody3DPressure (1.0 preserves rest volume, > 1 inflates); nil defaults to 1. Must be finite and positive; refused on other modes.
+	Pressure *float32 `yaml:"pressure,omitempty" schema:"exclusiveMinimum=0"`
+	// PressureCompliance is the XPBD compliance of the global pressure constraint for SoftBody3DPressure; must be finite and non-negative, refused on other modes when non-zero.
+	PressureCompliance float32 `yaml:"pressureCompliance,omitempty" schema:"minimum=0"`
+	// Stiffness is the shape-matching blend stiffness in (0, 1] for SoftBody3DShapeMatching; nil defaults to 0.5. Refused on other modes.
+	Stiffness *float32 `yaml:"stiffness,omitempty" schema:"exclusiveMinimum=0,maximum=1"`
+	// ShapeCompliance is the optional XPBD compliance for SoftBody3DShapeMatching; must be finite and non-negative, refused on other modes when non-zero.
+	ShapeCompliance float32 `yaml:"shapeCompliance,omitempty" schema:"minimum=0"`
+	// StretchCompliance is the XPBD distance-constraint compliance for edges; must be finite and non-negative.
+	StretchCompliance float32 `yaml:"stretchCompliance,omitempty" schema:"minimum=0"`
+	// VolumeCompliance is the XPBD tetrahedral volume-constraint compliance for SoftBody3DTetMesh; must be finite and non-negative, refused on other modes when non-zero.
+	VolumeCompliance float32 `yaml:"volumeCompliance,omitempty" schema:"minimum=0"`
+	// BendCompliance is the XPBD dihedral bending compliance for pressure meshes and cloth; nil defaults to 0.01. Must be finite and non-negative.
+	BendCompliance *float32 `yaml:"bendCompliance,omitempty" schema:"minimum=0"`
+	// DisableBending omits dihedral bending constraints when true.
+	DisableBending bool `yaml:"disableBending,omitempty"`
+	// BreakStretch is the relative edge stretch ratio above which distance constraints break (0 disables tearing; when positive, must be > 1).
+	BreakStretch float32 `yaml:"breakStretch,omitempty" schema:"minimum=0"`
+	// MaxForce is the optional XPBD tension force threshold above which distance constraints break (0 disables force tearing).
+	MaxForce float32 `yaml:"maxForce,omitempty" schema:"minimum=0"`
+	// Friction is the Coulomb surface friction coefficient; nil defaults to 0.4. Must be finite and non-negative.
+	Friction *float32 `yaml:"friction,omitempty" schema:"minimum=0"`
+	// Restitution is the surface bounciness in [0, 1].
+	Restitution float32 `yaml:"restitution,omitempty" schema:"minimum=0,maximum=1"`
+	// SelfContact separates non-neighbor particles using ParticleRadius when true.
+	SelfContact bool `yaml:"selfContact,omitempty"`
+	// MeshSelfContact enables continuous surface vertex-face and edge-edge contact when true.
+	MeshSelfContact bool `yaml:"meshSelfContact,omitempty"`
+	// Cols is the quad column count for SoftBody3DCloth (0 defaults to 8, max 128); refused on other modes when non-zero.
+	Cols int `yaml:"cols,omitempty" schema:"minimum=0,maximum=128"`
+	// Rows is the quad row count for SoftBody3DCloth (0 defaults to 8, max 128); refused on other modes when non-zero.
+	Rows int `yaml:"rows,omitempty" schema:"minimum=0,maximum=128"`
+	// Pins lists pinned corners or edges for SoftBody3DCloth ("topLeft", "topRight", "bottomLeft", "bottomRight", "top", "bottom", "left", "right"); refused on other modes.
+	Pins []string `yaml:"pins,omitempty,flow"`
+	// Substeps overrides SoftWorld.Substeps when positive (0 defaults to 8, max 64).
+	Substeps int `yaml:"substeps,omitempty" schema:"minimum=0,maximum=64"`
+	// Iterations overrides SoftWorld.Iterations when positive (0 defaults to 6, max 64).
+	Iterations int `yaml:"iterations,omitempty" schema:"minimum=0,maximum=64"`
+}
+
+// EffectiveMode returns s.Mode, defaulting to SoftBody3DPressure when empty.
+func (s *SoftBody3DDoc) EffectiveMode() SoftBody3DMode {
+	if s == nil || s.Mode == "" {
+		return SoftBody3DPressure
+	}
+	return s.Mode
+}
+
+// EffectiveMass returns s.Mass, defaulting to 1 when nil.
+func (s *SoftBody3DDoc) EffectiveMass() float32 {
+	if s == nil || s.Mass == nil {
+		return 1
+	}
+	return *s.Mass
+}
+
+// EffectiveParticleRadius returns s.ParticleRadius, defaulting to 0.04 when 0.
+func (s *SoftBody3DDoc) EffectiveParticleRadius() float32 {
+	if s == nil || s.ParticleRadius == 0 {
+		return DefaultCloth3DParticleRadius
+	}
+	return s.ParticleRadius
+}
+
+// EffectivePressure returns s.Pressure, defaulting to 1 when nil.
+func (s *SoftBody3DDoc) EffectivePressure() float32 {
+	if s == nil || s.Pressure == nil {
+		return 1
+	}
+	return *s.Pressure
+}
+
+// EffectiveStiffness returns s.Stiffness, defaulting to 0.5 when nil.
+func (s *SoftBody3DDoc) EffectiveStiffness() float32 {
+	if s == nil || s.Stiffness == nil {
+		return 0.5
+	}
+	return *s.Stiffness
+}
+
+// EffectiveBendCompliance returns s.BendCompliance, defaulting to 0.01 when nil.
+func (s *SoftBody3DDoc) EffectiveBendCompliance() float32 {
+	if s == nil || s.BendCompliance == nil {
+		return DefaultCloth3DBendCompliance
+	}
+	return *s.BendCompliance
+}
+
+// EffectiveFriction returns s.Friction, defaulting to 0.4 when nil.
+func (s *SoftBody3DDoc) EffectiveFriction() float32 {
+	if s == nil || s.Friction == nil {
+		return DefaultCloth3DFriction
+	}
+	return *s.Friction
+}
+
+// EffectiveCols returns s.Cols, defaulting to 8 when 0.
+func (s *SoftBody3DDoc) EffectiveCols() int {
+	if s == nil || s.Cols == 0 {
+		return 8
+	}
+	return s.Cols
+}
+
+// EffectiveRows returns s.Rows, defaulting to 8 when 0.
+func (s *SoftBody3DDoc) EffectiveRows() int {
+	if s == nil || s.Rows == 0 {
+		return 8
+	}
+	return s.Rows
+}
+
+// EffectiveSubsteps returns s.Substeps, defaulting to 8 when 0.
+func (s *SoftBody3DDoc) EffectiveSubsteps() int {
+	if s == nil || s.Substeps == 0 {
+		return 8
+	}
+	return s.Substeps
+}
+
+// EffectiveIterations returns s.Iterations, defaulting to 6 when 0.
+func (s *SoftBody3DDoc) EffectiveIterations() int {
+	if s == nil || s.Iterations == 0 {
+		return 6
+	}
+	return s.Iterations
+}
+
+// Clone returns a deep copy of s, or nil when s is nil.
+func (s *SoftBody3DDoc) Clone() *SoftBody3DDoc {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	out.Mass = clonePtr(s.Mass)
+	out.Pressure = clonePtr(s.Pressure)
+	out.Stiffness = clonePtr(s.Stiffness)
+	out.BendCompliance = clonePtr(s.BendCompliance)
+	out.Friction = clonePtr(s.Friction)
+	out.Pins = slices.Clone(s.Pins)
+	return &out
+}
+
+// validateSoftBody3D checks an object's SoftBody3D field at path p (pointing to the object or override).
+func validateSoftBody3D(version int, p []string, where string, sb *SoftBody3DDoc) error {
+	if sb == nil {
+		return nil
+	}
+	sp := at(p, "softBody3d")
+	if version < 4 {
+		return fieldErr(sp, "sceneformat: %s: softBody3d needs version 4, not %d", where, version)
+	}
+	switch sb.Mode {
+	case "", SoftBody3DPressure, SoftBody3DShapeMatching, SoftBody3DTetMesh, SoftBody3DCloth:
+	default:
+		return fieldErr(at(sp, "mode"), "sceneformat: %s softBody3d mode %q is invalid (want pressure, shapeMatching, tetMesh or cloth)", where, sb.Mode)
+	}
+	mode := sb.EffectiveMode()
+	if sb.Mass != nil && (!isFinite(*sb.Mass) || *sb.Mass <= 0) {
+		return fieldErr(at(sp, "mass"), "sceneformat: %s softBody3d mass %v must be finite and positive", where, *sb.Mass)
+	}
+	for _, nv := range []namedFloat{
+		{"particleRadius", sb.ParticleRadius},
+		{"pressureCompliance", sb.PressureCompliance},
+		{"shapeCompliance", sb.ShapeCompliance},
+		{"stretchCompliance", sb.StretchCompliance},
+		{"volumeCompliance", sb.VolumeCompliance},
+		{"maxForce", sb.MaxForce},
+	} {
+		if !isFinite(nv.value) || nv.value < 0 {
+			return fieldErr(at(sp, nv.name), "sceneformat: %s softBody3d %s %v must be finite and non-negative", where, nv.name, nv.value)
+		}
+	}
+	if sb.Pressure != nil {
+		if !isFinite(*sb.Pressure) || *sb.Pressure <= 0 {
+			return fieldErr(at(sp, "pressure"), "sceneformat: %s softBody3d pressure %v must be finite and positive", where, *sb.Pressure)
+		}
+		if mode != SoftBody3DPressure {
+			return fieldErr(at(sp, "pressure"), "sceneformat: %s softBody3d pressure is only valid for mode %q, not %q", where, SoftBody3DPressure, mode)
+		}
+	}
+	if sb.PressureCompliance > 0 && mode != SoftBody3DPressure {
+		return fieldErr(at(sp, "pressureCompliance"), "sceneformat: %s softBody3d pressureCompliance is only valid for mode %q, not %q", where, SoftBody3DPressure, mode)
+	}
+	if sb.Stiffness != nil {
+		if !isFinite(*sb.Stiffness) || *sb.Stiffness <= 0 || *sb.Stiffness > 1 {
+			return fieldErr(at(sp, "stiffness"), "sceneformat: %s softBody3d stiffness %v must be finite and in (0, 1]", where, *sb.Stiffness)
+		}
+		if mode != SoftBody3DShapeMatching {
+			return fieldErr(at(sp, "stiffness"), "sceneformat: %s softBody3d stiffness is only valid for mode %q, not %q", where, SoftBody3DShapeMatching, mode)
+		}
+	}
+	if sb.ShapeCompliance > 0 && mode != SoftBody3DShapeMatching {
+		return fieldErr(at(sp, "shapeCompliance"), "sceneformat: %s softBody3d shapeCompliance is only valid for mode %q, not %q", where, SoftBody3DShapeMatching, mode)
+	}
+	if sb.VolumeCompliance > 0 && mode != SoftBody3DTetMesh {
+		return fieldErr(at(sp, "volumeCompliance"), "sceneformat: %s softBody3d volumeCompliance is only valid for mode %q, not %q", where, SoftBody3DTetMesh, mode)
+	}
+	if sb.BendCompliance != nil && (!isFinite(*sb.BendCompliance) || *sb.BendCompliance < 0) {
+		return fieldErr(at(sp, "bendCompliance"), "sceneformat: %s softBody3d bendCompliance %v must be finite and non-negative", where, *sb.BendCompliance)
+	}
+	if !isFinite(sb.BreakStretch) || sb.BreakStretch < 0 || (sb.BreakStretch > 0 && sb.BreakStretch <= 1) {
+		return fieldErr(at(sp, "breakStretch"), "sceneformat: %s softBody3d breakStretch %v must be 0 or > 1", where, sb.BreakStretch)
+	}
+	if sb.Friction != nil && (!isFinite(*sb.Friction) || *sb.Friction < 0) {
+		return fieldErr(at(sp, "friction"), "sceneformat: %s softBody3d friction %v must be finite and non-negative", where, *sb.Friction)
+	}
+	if !isFinite(sb.Restitution) || sb.Restitution < 0 || sb.Restitution > 1 {
+		return fieldErr(at(sp, "restitution"), "sceneformat: %s softBody3d restitution %v must be finite and in [0, 1]", where, sb.Restitution)
+	}
+	if sb.Cols < 0 || sb.Cols > MaxCloth3DSubdivisions {
+		return fieldErr(at(sp, "cols"), "sceneformat: %s softBody3d cols %d must be in [0, %d]", where, sb.Cols, MaxCloth3DSubdivisions)
+	}
+	if sb.Rows < 0 || sb.Rows > MaxCloth3DSubdivisions {
+		return fieldErr(at(sp, "rows"), "sceneformat: %s softBody3d rows %d must be in [0, %d]", where, sb.Rows, MaxCloth3DSubdivisions)
+	}
+	if mode != SoftBody3DCloth {
+		if sb.Cols != 0 {
+			return fieldErr(at(sp, "cols"), "sceneformat: %s softBody3d cols is only valid for mode %q, not %q", where, SoftBody3DCloth, mode)
+		}
+		if sb.Rows != 0 {
+			return fieldErr(at(sp, "rows"), "sceneformat: %s softBody3d rows is only valid for mode %q, not %q", where, SoftBody3DCloth, mode)
+		}
+		if len(sb.Pins) > 0 {
+			return fieldErr(at(sp, "pins"), "sceneformat: %s softBody3d pins is only valid for mode %q, not %q", where, SoftBody3DCloth, mode)
+		}
+	}
+	for i, pin := range sb.Pins {
+		if !slices.Contains(cloth3DPinNames, pin) {
+			return fieldErr(at(sp, "pins", strconv.Itoa(i)), "sceneformat: %s softBody3d pins[%d] %q is invalid (must be one of %s)", where, i, pin, strings.Join(cloth3DPinNames, ", "))
+		}
+	}
+	if sb.Substeps < 0 || sb.Substeps > 64 {
+		return fieldErr(at(sp, "substeps"), "sceneformat: %s softBody3d substeps %d must be in [0, 64]", where, sb.Substeps)
+	}
+	if sb.Iterations < 0 || sb.Iterations > 64 {
+		return fieldErr(at(sp, "iterations"), "sceneformat: %s softBody3d iterations %d must be in [0, 64]", where, sb.Iterations)
+	}
+	return nil
+}
+
+// CheckObjectSoftBody3D checks o.SoftBody3D as Validate checks it in a version 4 scene.
+func CheckObjectSoftBody3D(o *ObjectDoc) error {
+	if o == nil {
+		return nil
+	}
+	return validateSoftBody3D(CurrentVersion, nil, fmt.Sprintf("object %q", o.ID), o.SoftBody3D)
+}

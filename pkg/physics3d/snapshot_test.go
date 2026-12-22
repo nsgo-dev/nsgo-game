@@ -403,8 +403,8 @@ func TestGoldenTrajectory3D(t *testing.T) {
 
 // TestGoldenSoftWorld3D pins a SoftWorld trajectory that exercises cloth bending and continuous surface contact, a volume-preserving soft box with restitution, a rope tied to a spinning crate through a compliant attachment, and a rigid body whose hull is built at run time, so the macOS arm64 and Ubuntu amd64 jobs compare the XPBD solver and hull building as well as the rigid world (#4189).
 func TestGoldenSoftWorld3D(t *testing.T) {
-	// Cross-architecture golden hash (must match identically on amd64 and arm64).
-	const wantGolden uint64 = 0x4219a287004cdbed
+	// Cross-architecture golden hash (must match identically on amd64 and arm64; updated for two-way soft-rigid collisions #4380).
+	const wantGolden uint64 = 0x5f632b9a52e35827
 
 	world := physics3d.NewWorld()
 	world.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 10, Y: 0.5, Z: 10}}), physics3d.Vec3{Y: -0.5}))
