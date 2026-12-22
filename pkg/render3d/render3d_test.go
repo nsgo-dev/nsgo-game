@@ -152,6 +152,39 @@ func TestHiddenLODLevelDrawsNothing(t *testing.T) {
 	}
 }
 
+func TestHiddenLODLevelCrossFadesWithItsPair(t *testing.T) {
+	// #4076: inside a cross-fade band, each of two items that draw complementary levels draws only its own level's share, so together they cover the band once.
+	vp, camPos := testCamera()
+	near := []render3d.LODLevel{{MeshID: 1, MaxDistance: 15}, {MeshID: 1, Hidden: true}}
+	card := []render3d.LODLevel{{MeshID: 2, MaxDistance: 15, Hidden: true}, {MeshID: 2}}
+	item := func(id uint64, levels []render3d.LODLevel) render3d.DrawItem {
+		return render3d.DrawItem{ID: id, MeshID: levels[0].MeshID, MaterialID: uint32(id), PipelineID: 1, WorldBounds: unitBoxAt(math3d.Vec3{Z: -3}, 1), Triangles: 12, Vertices: 8, LODs: levels}
+	}
+	q := render3d.Queue{LODCrossFade: 0.25}
+	plan := q.Build(vp, camPos, []render3d.DrawItem{item(1, near), item(2, card)})
+	if len(plan.Opaque) != 2 {
+		t.Fatalf("draws = %+v, want one from each item", plan.Opaque)
+	}
+	var fine, coarse render3d.ResolvedDraw
+	for _, d := range plan.Opaque {
+		switch d.ID {
+		case 1:
+			fine = d
+		case 2:
+			coarse = d
+		}
+	}
+	if fine.ID != 1 || fine.LODIndex != 0 || fine.MeshID != 1 || fine.InvertDither {
+		t.Errorf("item 1 draw = %+v, want level 0 without inverted dither", fine)
+	}
+	if coarse.ID != 2 || coarse.LODIndex != 1 || coarse.MeshID != 2 || !coarse.InvertDither {
+		t.Errorf("item 2 draw = %+v, want level 1 with inverted dither", coarse)
+	}
+	if fine.Fade <= 0 || coarse.Fade <= 0 || math.Abs(float64(fine.Fade+coarse.Fade-1)) > 1e-5 {
+		t.Errorf("fades %v and %v, want complementary shares inside the band", fine.Fade, coarse.Fade)
+	}
+}
+
 func TestRenderStatsAddKeepsResidentMemory(t *testing.T) {
 	// Resident memory is per target, not per pass; summing it double-counts.
 	a := render3d.RenderStats{TextureBytes: 1 << 20, BufferBytes: 1 << 19}

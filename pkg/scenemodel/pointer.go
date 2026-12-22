@@ -38,10 +38,11 @@ type modelCameraPointerState struct {
 }
 
 type modelPointerState struct {
-	partsByMat map[int][]*Part
-	mats       map[int]*modelMaterialPointerState
-	lights     map[int]*modelLightPointerState
-	cameras    map[int]*modelCameraPointerState
+	// matsByIdx holds, per glTF material index, the live materials built from it: each part's Material and each coarser LOD level's own (PartLOD.Material).
+	matsByIdx map[int][]*Material
+	mats      map[int]*modelMaterialPointerState
+	lights    map[int]*modelLightPointerState
+	cameras   map[int]*modelCameraPointerState
 }
 
 // hasAnimatedTextureTransform reports whether any animation in doc targets a
@@ -123,19 +124,25 @@ func (m *Model) ensurePointerState() *modelPointerState {
 		return m.pointerState
 	}
 	ps := &modelPointerState{
-		partsByMat: make(map[int][]*Part),
-		mats:       make(map[int]*modelMaterialPointerState),
-		lights:     make(map[int]*modelLightPointerState),
-		cameras:    make(map[int]*modelCameraPointerState),
+		matsByIdx: make(map[int][]*Material),
+		mats:      make(map[int]*modelMaterialPointerState),
+		lights:    make(map[int]*modelLightPointerState),
+		cameras:   make(map[int]*modelCameraPointerState),
 	}
 	for _, d := range m.drawables {
 		if d == nil {
 			continue
 		}
 		for pi := range d.Parts {
-			if idx := d.Parts[pi].gltfMatIndexPlus1; idx > 0 {
-				matIdx := idx - 1
-				ps.partsByMat[matIdx] = append(ps.partsByMat[matIdx], &d.Parts[pi])
+			p := &d.Parts[pi]
+			if idx := p.gltfMatIndexPlus1; idx > 0 {
+				ps.matsByIdx[idx-1] = append(ps.matsByIdx[idx-1], &p.Material)
+			}
+			// A coarser level drawn with a glTF material of its own, such as a billboard card, follows that material's pointers.
+			for k := 1; k < len(p.LODs); k++ {
+				if lv := &p.LODs[k]; lv.Material != nil && lv.gltfMatIndexPlus1 > 0 {
+					ps.matsByIdx[lv.gltfMatIndexPlus1-1] = append(ps.matsByIdx[lv.gltfMatIndexPlus1-1], lv.Material)
+				}
 			}
 		}
 	}
@@ -163,15 +170,15 @@ func (m *Model) materialPointerState(ps *modelPointerState, matIdx int) *modelMa
 			st.uvRotation = tf.Rotation
 		}
 	}
-	if parts := ps.partsByMat[matIdx]; len(parts) > 0 {
-		p := parts[0]
-		uvt := p.Material.UVTransform.Normalized()
+	if mats := ps.matsByIdx[matIdx]; len(mats) > 0 {
+		mat := mats[0]
+		uvt := mat.UVTransform.Normalized()
 		if uvt != render3d.IdentityUVTransform() {
 			st.uvScale = uvt.Scale
 			st.uvOffset = uvt.Offset
 		}
-		if p.Material.UVRotation != 0 {
-			st.uvRotation = p.Material.UVRotation
+		if mat.UVRotation != 0 {
+			st.uvRotation = mat.UVRotation
 		}
 	}
 	ps.mats[matIdx] = st
@@ -400,57 +407,57 @@ func (b *Built) ApplyPointers(objectID string, samples []gltf.PointerSample) int
 }
 
 func (m *Model) applyMaterialPointer(ps *modelPointerState, matIdx int, seg []string, v []float32) bool {
-	parts := ps.partsByMat[matIdx]
-	if len(parts) == 0 {
+	mats := ps.matsByIdx[matIdx]
+	if len(mats) == 0 {
 		return false
 	}
 	key := strings.Join(seg, "/")
 	switch {
 	case key == "pbrMetallicRoughness/baseColorFactor" && len(v) == 4:
 		col := math3d.Vec4{X: clampUnitF32(v[0]), Y: clampUnitF32(v[1]), Z: clampUnitF32(v[2]), W: clampUnitF32(v[3])}
-		for _, p := range parts {
-			p.Material.BaseColor = col
+		for _, mat := range mats {
+			mat.BaseColor = col
 		}
 		return true
 	case key == "pbrMetallicRoughness/metallicFactor" && len(v) == 1:
 		f := clampUnitF32(v[0])
-		for _, p := range parts {
-			p.Material.Metallic = f
+		for _, mat := range mats {
+			mat.Metallic = f
 		}
 		return true
 	case key == "pbrMetallicRoughness/roughnessFactor" && len(v) == 1:
 		f := clampUnitF32(v[0])
-		for _, p := range parts {
-			p.Material.Roughness = f
+		for _, mat := range mats {
+			mat.Roughness = f
 		}
 		return true
 	case key == "emissiveFactor" && len(v) == 3:
 		st := m.materialPointerState(ps, matIdx)
 		st.emissiveFactor = math3d.Vec3{X: max(v[0], 0), Y: max(v[1], 0), Z: max(v[2], 0)}
 		em := st.emissiveFactor.Scale(max(st.emissiveStrength, 0))
-		for _, p := range parts {
-			p.Material.Emissive = em
+		for _, mat := range mats {
+			mat.Emissive = em
 		}
 		return true
 	case key == "extensions/KHR_materials_emissive_strength/emissiveStrength" && len(v) == 1:
 		st := m.materialPointerState(ps, matIdx)
 		st.emissiveStrength = max(v[0], 0)
 		em := st.emissiveFactor.Scale(st.emissiveStrength)
-		for _, p := range parts {
-			p.Material.Emissive = em
+		for _, mat := range mats {
+			mat.Emissive = em
 		}
 		return true
 	case key == "alphaCutoff" && len(v) == 1:
 		f := max(v[0], 0)
-		for _, p := range parts {
-			p.Material.AlphaCutoff = f
+		for _, mat := range mats {
+			mat.AlphaCutoff = f
 		}
 		return true
 	case key == "normalTexture/scale" && len(v) == 1:
 		did := false
-		for _, p := range parts {
-			if p.Material.NormalTexture != nil {
-				p.Material.NormalScale = v[0]
+		for _, mat := range mats {
+			if mat.NormalTexture != nil {
+				mat.NormalScale = v[0]
 				did = true
 			}
 		}
@@ -458,35 +465,35 @@ func (m *Model) applyMaterialPointer(ps *modelPointerState, matIdx int, seg []st
 	case key == "occlusionTexture/strength" && len(v) == 1:
 		f := clampUnitF32(v[0])
 		did := false
-		for _, p := range parts {
-			if p.Material.OcclusionTexture != nil {
-				p.Material.OcclusionStrength = f
+		for _, mat := range mats {
+			if mat.OcclusionTexture != nil {
+				mat.OcclusionStrength = f
 				did = true
 			}
 		}
 		return did
 	case key == "extensions/KHR_materials_ior/ior" && len(v) == 1:
 		f := max(v[0], 0)
-		for _, p := range parts {
-			p.Material.IOR = f
+		for _, mat := range mats {
+			mat.IOR = f
 		}
 		return true
 	case key == "extensions/KHR_materials_transmission/transmissionFactor" && len(v) == 1:
 		f := clampUnitF32(v[0])
-		for _, p := range parts {
-			p.Material.Transmission = f
+		for _, mat := range mats {
+			mat.Transmission = f
 		}
 		return true
 	case key == "extensions/KHR_materials_clearcoat/clearcoatFactor" && len(v) == 1:
 		f := clampUnitF32(v[0])
-		for _, p := range parts {
-			p.Material.Clearcoat = f
+		for _, mat := range mats {
+			mat.Clearcoat = f
 		}
 		return true
 	case key == "extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor" && len(v) == 1:
 		f := clampUnitF32(v[0])
-		for _, p := range parts {
-			p.Material.ClearcoatRoughness = f
+		for _, mat := range mats {
+			mat.ClearcoatRoughness = f
 		}
 		return true
 	}
@@ -509,21 +516,21 @@ func (m *Model) applyMaterialPointer(ps *modelPointerState, matIdx int, seg []st
 	case prop == "offset" && len(v) == 2:
 		st.uvOffset = [2]float32{v[0], v[1]}
 		uvt := render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
-		for _, p := range parts {
-			p.Material.UVTransform = uvt
+		for _, mat := range mats {
+			mat.UVTransform = uvt
 		}
 		return true
 	case prop == "scale" && len(v) == 2:
 		st.uvScale = [2]float32{v[0], v[1]}
 		uvt := render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
-		for _, p := range parts {
-			p.Material.UVTransform = uvt
+		for _, mat := range mats {
+			mat.UVTransform = uvt
 		}
 		return true
 	case prop == "rotation" && len(v) == 1:
 		st.uvRotation = v[0]
-		for _, p := range parts {
-			p.Material.UVRotation = v[0]
+		for _, mat := range mats {
+			mat.UVRotation = v[0]
 		}
 		return true
 	}

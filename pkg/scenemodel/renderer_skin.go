@@ -126,18 +126,31 @@ func (r *Renderer) poseSkinnedLOD(pr *partRecord, li int, writeGPU bool) {
 	r.poseSkinnedMesh(s, d, &p.Material, &lv.Mesh, lv.Skin, lv.VertexColors, mm, pr.lodSlots[li], writeGPU)
 }
 
-// poseSkinnedLODs poses the coarser level of every skinned part the plan draws with one, after LOD selection.
+// poseSkinnedLODs poses the coarser level of every skinned part the plan draws with one, after LOD selection, and the record of every coarser level with its own material (partRecord.lodSrc) the plan draws.
 func (r *Renderer) poseSkinnedLODs(writeGPU bool) {
 	for _, list := range [][]render3d.ResolvedDraw{r.plan.Opaque, r.plan.Transparent} {
 		for _, rd := range list {
 			if rd.LODIndex <= 0 || rd.PipelineID == fogVolumePipelineID {
 				continue
 			}
-			if pr := r.partRecordFor(rd.ID); pr != nil && pr.skin != nil && rd.LODIndex < len(pr.lodSkins) && pr.lodSkins[rd.LODIndex] != nil {
+			pr := r.partRecordFor(rd.ID)
+			switch {
+			case pr == nil || pr.skin == nil:
+			case pr.lodSrc != nil:
+				if rd.LODIndex == pr.lodLevel {
+					r.poseSkinnedLevelRecord(pr, writeGPU)
+				}
+			case rd.LODIndex < len(pr.lodSkins) && pr.lodSkins[rd.LODIndex] != nil:
 				r.poseSkinnedLOD(pr, rd.LODIndex, writeGPU)
 			}
 		}
 	}
+}
+
+// poseSkinnedLevelRecord skins the mesh of pr, the record of a coarser level with its own material, with the joint matrices poseSkinnedParts computed for the frame and writes it to the record's mesh slot when writeGPU is set. poseSkinnedParts does not skin such a record, so, as for a skinned part's other coarser levels, only the level the plan draws costs skinning.
+func (r *Renderer) poseSkinnedLevelRecord(pr *partRecord, writeGPU bool) {
+	s, d, p := pr.skin, pr.drawable, pr.part
+	r.poseSkinnedMesh(s, d, &p.Material, &p.Mesh, p.Skin, p.VertexColors, partMorphCached(p, &s.morphBase), pr.meshSlot, writeGPU)
 }
 
 // poseSkinnedMesh skins mesh as skinMeshCPU does and writes the vertices to mesh slot slot when writeGPU is set.
@@ -351,6 +364,17 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 					continue
 				}
 				s.lastSeenGen = r.gpuSkin.sweepGen
+				if pr.lodSrc != nil {
+					// The record of a coarser level with its own material is skinned only when the plan draws it (poseSkinnedLevelRecord), but the frame's joints already decide the winding its draw item takes (partMirrored).
+					if visible {
+						s.joints = d.Skin.JointMatrices(s.joints, n)
+						if s.jointWeight == nil {
+							s.jointWeight = skinWeightPerJoint(pr.part.Skin)
+						}
+						s.mirrored = jointsMirror(s.jointWeight, s.joints)
+					}
+					continue
+				}
 				s.culled, s.reachOK = false, false
 				if !visible {
 					continue
@@ -457,6 +481,9 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 		}
 		for pi := range he.parts {
 			pr := &he.parts[pi]
+			if pr.lodSrc != nil {
+				continue
+			}
 			if pr.skin == nil || pr.skin.culled {
 				flushWorldSkin()
 				continue

@@ -40,9 +40,10 @@ type PartLOD struct {
 	meshKey meshKey
 	// morph carries the base mesh and morph targets when this LOD level has morph targets, from the model, from SetMorphTargets on level 0 or from Drawable.SetLODMorphTargets on a coarser level.
 	morph *render3d.MorphMesh
-	// materialKey and materialName are Material's resource key and source glTF material name, as Part's are.
-	materialKey  materialKey
-	materialName string
+	// materialKey and materialName are Material's resource key and source glTF material name, and gltfMatIndexPlus1 its glTF material index plus 1, as Part's are.
+	materialKey       materialKey
+	materialName      string
+	gltfMatIndexPlus1 int
 	// drawLevels is the prebuilt render3d.LODLevel chain AppendDrawItems hands out with the item of a rigid part's level that has its own Material: every other level is hidden.
 	drawLevels []render3d.LODLevel
 }
@@ -260,7 +261,7 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 			}
 			if cp.MaterialID != base.MaterialID {
 				m := cp.Material
-				lv.Material, lv.MaterialID, lv.materialKey, lv.materialName = &m, cp.MaterialID, cp.materialKey, cp.materialName
+				lv.Material, lv.MaterialID, lv.materialKey, lv.materialName, lv.gltfMatIndexPlus1 = &m, cp.MaterialID, cp.materialKey, cp.materialName, cp.gltfMatIndexPlus1
 			}
 			lods = append(lods, lv)
 		}

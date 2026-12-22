@@ -2651,9 +2651,17 @@ func (r *Renderer) lodSyncBounds(parts []partRecord, i int) math3d.AABB {
 	d := parts[i].drawable
 	bounds := math3d.AABBEmpty()
 	for ; i < len(parts) && parts[i].drawable == d; i++ {
+		if parts[i].posedOnDraw() {
+			continue
+		}
 		bounds = bounds.Union(r.partBounds(&parts[i]))
 	}
 	return bounds
+}
+
+// posedOnDraw reports whether pr is the skinned record of a coarser level with its own material, which is posed only after the plan selects its level (poseSkinnedLODs): before that its box is stale, so the drawable's other records, posed every frame, give the drawable's box, as a skinned part's box stands for its coarser levels.
+func (pr *partRecord) posedOnDraw() bool {
+	return pr.lodSrc != nil && pr.skin != nil
 }
 
 // partBounds returns pr's mesh bounds in its drawable's draw space (node space, or world space when Skin.WorldSpace is true): posed bounds for a skinned part, or the box its vertices lie in for the frame's joints when the frame culled it or poseSkinnedParts asks for it (partSkinState.reach), live morphed bounds for a morphed part, or the static mesh bounds.
@@ -2802,6 +2810,9 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 			pr := &he.parts[pi]
 			n := pr.drawable.Node
 			if n == nil || !n.EffectiveVisible() || !n.EffectiveEnabled() {
+				continue
+			}
+			if pr.posedOnDraw() {
 				continue
 			}
 			world := drawableWorldMatrix(pr.drawable)

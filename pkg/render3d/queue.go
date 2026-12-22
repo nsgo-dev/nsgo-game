@@ -428,8 +428,12 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				}
 				// The level history is kept above, so the item comes back with hysteresis when a finer level is selected again.
 				if lv.Hidden {
-					stats.CulledItems++
-					continue
+					// Cross-fading into a level the item draws, it draws only that level's share: the item drawing the hidden level, another part's record, draws the other share.
+					if secondaryIdx < 0 || secondaryFade <= 0 || item.LODs[secondaryIdx].Hidden {
+						stats.CulledItems++
+						continue
+					}
+					primaryFade = 0
 				}
 			}
 		}
@@ -491,7 +495,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		if primaryFade > 0 {
 			emitDraw(meshID, lodIdx, primaryFade, false, tris, verts)
 		}
-		if secondaryIdx >= 0 && secondaryFade > 0 {
+		if secondaryIdx >= 0 && secondaryFade > 0 && !item.LODs[secondaryIdx].Hidden {
 			secLv := item.LODs[secondaryIdx]
 			secTris := item.Triangles
 			secVerts := item.Vertices
