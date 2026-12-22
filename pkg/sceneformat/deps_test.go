@@ -30,6 +30,13 @@ layers:
       - id: crate
         model: models/crate.glb
         decal: {texture: decals/scuff.png, normal: decals/scuff_n.png}
+      - id: fox
+        mesh: sphere
+        fur:
+          count: 10
+          length: 0.1
+          densityMap: {image: textures/fox_density.png}
+          lengthMap: {image: textures/fox_length.png, channel: g}
       - id: sign
         sprite3d: {texture: ui/sign.png}
       - id: probe
@@ -55,6 +62,8 @@ layers:
 		{Kind: sceneformat.DependencyImage, Path: "decals/scuff_n.png"},
 		{Kind: sceneformat.DependencyImage, Path: "env/noon.hdr"},
 		{Kind: sceneformat.DependencyImage, Path: "probes/room.hdr"},
+		{Kind: sceneformat.DependencyImage, Path: "textures/fox_density.png"},
+		{Kind: sceneformat.DependencyImage, Path: "textures/fox_length.png"},
 		{Kind: sceneformat.DependencyImage, Path: "ui/sign.png"},
 		{Kind: sceneformat.DependencyMaterial, Path: "materials/gloss.material.yaml"},
 		{Kind: sceneformat.DependencyModel, Path: "models/crate.glb"},
