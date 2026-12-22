@@ -948,6 +948,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 func (r *Renderer) releasePart(pr *partRecord) {
 	r.releaseMToonPart(pr.part)
+	r.releasePerMaterialPart(pr)
 	if pr.skin != nil {
 		_ = pr.skin.closeGPU()
 		delete(r.gpuSkin.states, pr.skin)

@@ -106,11 +106,14 @@ func BuildWireframeMesh(m Mesh) (WireframeMesh, error) {
 }
 
 // Validate checks that m holds at least one valid triangle with finite positions,
-// optional matching normals, and matching finite barycentric coordinates.
+// optional matching normals, matching finite barycentric coordinates, and valid draw groups.
 func (m WireframeMesh) Validate() error {
 	n := len(m.Positions)
 	if n == 0 || n%3 != 0 {
 		return fmt.Errorf("%w: wireframe vertex count %d must be a positive multiple of 3", ErrInvalidMesh, n)
+	}
+	if uint64(n) > math.MaxUint32 {
+		return fmt.Errorf("%w: wireframe vertex count %d exceeds uint32 range", ErrInvalidMesh, n)
 	}
 	if len(m.Bary) != n {
 		return fmt.Errorf("%w: %d barycentric coords for %d positions", ErrInvalidMesh, len(m.Bary), n)
@@ -131,6 +134,17 @@ func (m WireframeMesh) Validate() error {
 	for i, nrm := range m.Normals {
 		if !finite3(nrm) {
 			return fmt.Errorf("%w: normal %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for i, g := range m.Groups {
+		if g.MaterialIndex < 0 {
+			return fmt.Errorf("%w: group %d has negative material index %d", ErrInvalidMesh, i, g.MaterialIndex)
+		}
+		if g.Start%3 != 0 || g.Count%3 != 0 {
+			return fmt.Errorf("%w: group %d range [%d, +%d) is not triangle-aligned", ErrInvalidMesh, i, g.Start, g.Count)
+		}
+		if uint64(g.Start)+uint64(g.Count) > uint64(n) {
+			return fmt.Errorf("%w: group %d range [%d, +%d) exceeds vertex count %d", ErrInvalidMesh, i, g.Start, g.Count, n)
 		}
 	}
 	return nil
@@ -512,15 +526,15 @@ type WireframePipelineOptions struct {
 	ReversedZ bool
 	// BlendState optionally overrides alpha blending; nil uses gpu.BlendAlpha() when blending is active.
 	BlendState *gpu.BlendState
-	// DoubleSided disables backface culling by default.
+	// DoubleSided forces double-sided rendering across all draws on this pipeline (OR'd with WireframeMaterial.DoubleSided).
 	DoubleSided bool
 	// CullFront culls front faces instead of back faces.
 	CullFront bool
-	// Mirrored flips front-face winding to clockwise (gpu.FrontCW).
+	// Mirrored flips baseline front-face winding parity (XOR'd with negative-determinant model matrices).
 	Mirrored bool
-	// DepthWrite optionally overrides depth writes when DepthFormat is non-zero.
+	// DepthWrite optionally sets the default depth-write behavior when WireframeMaterial.DepthWrite is nil.
 	DepthWrite *bool
-	// NoDepthTest disables depth testing (gpu.CompareAlways).
+	// NoDepthTest forces depth testing off across all draws on this pipeline (OR'd with WireframeMaterial.NoDepthTest).
 	NoDepthTest bool
 	// Retained opts allocated GPU resources and pipelines into automatic device-loss restoration.
 	Retained bool
@@ -542,9 +556,10 @@ type wireframePipeEntry struct {
 }
 
 type wireframeRetired struct {
-	scope *core.Scope
-	buf   *gpu.Buffer
-	group *gpu.BindGroup
+	scope   *core.Scope
+	buf     *gpu.Buffer
+	group   *gpu.BindGroup
+	trackID uint64
 }
 
 // WireframePipeline renders portable anti-aliased barycentric wireframes across
@@ -737,8 +752,8 @@ func (p *WireframePipeline) initRing() error {
 		disposeScope(sc)
 		return err
 	}
-	runInScope(p.baseScope, func() {
-		p.ringTrackID = trackGPUResource(p.baseScope, GPUResource{
+	runInScope(sc, func() {
+		p.ringTrackID = trackGPUResource(sc, GPUResource{
 			Label: p.label + ".ring",
 			Kind:  GPUResourceBuffer,
 			Bytes: total,
@@ -791,9 +806,10 @@ func (p *WireframePipeline) growRing(newCap int) error {
 	nextScope := ownedChildScope(p.baseScope)
 	newBytes := uint64(newCap) * p.ringAlign
 	var (
-		nextBuf *gpu.Buffer
-		nextBG  *gpu.BindGroup
-		err     error
+		nextBuf     *gpu.Buffer
+		nextBG      *gpu.BindGroup
+		nextTrackID uint64
+		err         error
 	)
 	runInScope(nextScope, func() {
 		nextBuf, err = p.dev.CreateBuffer(nextScope, gpu.BufferDesc{
@@ -812,8 +828,18 @@ func (p *WireframePipeline) growRing(newCap int) error {
 				{Binding: 0, Buffer: nextBuf, Size: wireframeDrawUniformSize},
 			},
 		})
+		if err != nil {
+			return
+		}
+		nextTrackID = trackGPUResource(nextScope, GPUResource{
+			Label: p.label + ".ring",
+			Kind:  GPUResourceBuffer,
+			Bytes: newBytes,
+			Owner: wireframeResourceOwner,
+		})
 	})
 	if err != nil {
+		untrackGPUResource(nextTrackID)
 		if nextBG != nil {
 			_ = nextBG.Close()
 		}
@@ -823,19 +849,14 @@ func (p *WireframePipeline) growRing(newCap int) error {
 		disposeScope(nextScope)
 		return err
 	}
-	p.retire(wireframeRetired{scope: p.ringScope, buf: p.ringBuf, group: p.ringBG})
+	p.retire(wireframeRetired{scope: p.ringScope, buf: p.ringBuf, group: p.ringBG, trackID: p.ringTrackID})
 	p.ringScope = nextScope
 	p.ringBuf = nextBuf
 	p.ringBG = nextBG
+	p.ringTrackID = nextTrackID
 	p.ringCap = newCap
 	p.ringCursor = 0
 	p.pinnedSlot = -1
-	updateGPUResource(p.ringTrackID, GPUResource{
-		Label: p.label + ".ring",
-		Kind:  GPUResourceBuffer,
-		Bytes: newBytes,
-		Owner: wireframeResourceOwner,
-	})
 	return nil
 }
 
@@ -846,6 +867,7 @@ func (p *WireframePipeline) retire(item wireframeRetired) {
 		copy(p.retired, p.retired[1:])
 		p.retired[len(p.retired)-1] = wireframeRetired{}
 		p.retired = p.retired[:len(p.retired)-1]
+		untrackGPUResource(old.trackID)
 		if old.group != nil {
 			_ = old.group.Close()
 		}
@@ -860,6 +882,7 @@ func (p *WireframePipeline) flushRetired() error {
 	var err error
 	for i := range p.retired {
 		item := p.retired[i]
+		untrackGPUResource(item.trackID)
 		if item.group != nil {
 			err = errors.Join(err, item.group.Close())
 		}
@@ -947,6 +970,9 @@ func (p *WireframePipeline) pipelineFor(key wireframePipeKey) (*gpu.Pipeline, er
 	for i := range p.pipes {
 		if p.pipes[i].key == key {
 			untrackGPUResource(p.pipes[i].trackID)
+			if p.pipes[i].pipe != nil {
+				_ = p.pipes[i].pipe.Close()
+			}
 			p.pipes[i] = wireframePipeEntry{key: key, pipe: pipe, trackID: trackID}
 			return pipe, nil
 		}
@@ -1024,7 +1050,7 @@ func (p *WireframePipeline) Valid() bool {
 	if p.cx != nil && p.cx.Disposed() {
 		return false
 	}
-	return p.ringBuf.Valid() && p.ringBG.Valid()
+	return p.ringBuf.Valid() && p.ringBG.Valid() && p.drawLayout.Valid()
 }
 
 // Draw records one [GPUWireframeMesh] draw with mat into pass. The caller must have
@@ -1057,7 +1083,7 @@ func (p *WireframePipeline) Draw(pass *gpu.RenderPass, mesh *GPUWireframeMesh, m
 		blended:     blended,
 		doubleSided: doubleSided,
 		cullFront:   p.defaultOpts.CullFront,
-		mirrored:    p.defaultOpts.Mirrored || matcapMat3Det(model) < 0,
+		mirrored:    p.defaultOpts.Mirrored != (matcapMat3Det(model) < 0),
 		depthWrite:  depthWrite,
 		noDepthTest: noDepth,
 	}

@@ -422,9 +422,9 @@ func (m Material) EffectiveIOR() float32 {
 	return m.IOR
 }
 
-// drawsTransmission reports whether Renderer draws m as a transmissive surface: it transmits light, is lit and has no custom Shader.
+// drawsTransmission reports whether Renderer draws m as a transmissive surface: it transmits light, is lit, has no custom Shader, and has no per-material shading override.
 func drawsTransmission(m *Material) bool {
-	return m.Transmission > 0 && !m.Unlit && m.Shader == nil
+	return m.Transmission > 0 && !m.Unlit && m.Shader == nil && !hasPerMaterialShading(m)
 }
 
 // KTX2Data holds the encoded bytes of a KTX2 container shared across materials that sample it.

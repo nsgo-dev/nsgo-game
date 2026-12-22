@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -376,5 +377,586 @@ func TestScenemodelPerMaterialHDRBloomSetShadingAndZeroLeaks(t *testing.T) {
 	_ = matcapTex.Close()
 	if after := render3d.ResourceSummary(); after != baseSummary {
 		t.Errorf("resource leak after HDR+SetShading+Close: got %+v, want %+v", after, baseSummary)
+	}
+}
+
+// nonComparableImage is an image.Image whose concrete type contains a slice,
+// making it non-comparable in Go to ensure Renderer never panics using it as a map key.
+type nonComparableImage struct {
+	tag   []byte
+	inner *image.NRGBA
+}
+
+func (n nonComparableImage) ColorModel() color.Model { return n.inner.ColorModel() }
+func (n nonComparableImage) Bounds() image.Rectangle { return n.inner.Bounds() }
+func (n nonComparableImage) At(x, y int) color.Color { return n.inner.At(x, y) }
+
+func TestScenemodelPerMaterialDynamicAddRemoveAndNonComparableImage(t *testing.T) {
+	const sz = 64
+	sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	baseBuilt := &scenemodel.Built{}
+	baseBuilt.Environment.ToneMap = render3d.ToneMapOptions{Operator: render3d.ToneMapNone, Exposure: 1}
+	r, err := scenemodel.NewRenderer(nil, dev, baseBuilt, scenemodel.RendererOptions{
+		Label:       "test.permat.dynamic",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(sz, sz)
+
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 4}, 3, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+	lights := render3d.LightRig{}
+
+	// Warm up baseline renderer resources with one empty frame.
+	r.BeginFrame()
+	if _, err := r.Prepare(cam, lights); err != nil {
+		t.Fatalf("Prepare base: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x000000)))
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+
+	// Add dynamic parts with wireframe, comparable MatcapImage, and non-comparable MatcapImage.
+	compImg := smSolidMatcapImage(color.NRGBA{R: 240, G: 60, B: 40, A: 255})
+	nonCompImg := nonComparableImage{
+		tag:   []byte("nc"),
+		inner: smSolidMatcapImage(color.NRGBA{R: 40, G: 230, B: 60, A: 255}),
+	}
+	makeDynBuilt := func(mat scenemodel.Material, x float32) *scenemodel.Built {
+		n := scene3d.NewNode("dyn")
+		n.SetPosition(math3d.Vec3{X: x})
+		q := smUnitQuadMesh()
+		return &scenemodel.Built{
+			Drawables: []*scenemodel.Drawable{{
+				Node:   n,
+				Object: "dyn",
+				Parts: []scenemodel.Part{{
+					Mesh:       q,
+					MeshID:     1,
+					Material:   mat,
+					MaterialID: 1,
+				}},
+			}},
+		}
+	}
+
+	hWire, err := r.Add(makeDynBuilt(scenemodel.Material{Wireframe: true, WireframeColor: [4]float32{1, 1, 0, 1}}, -0.8))
+	if err != nil {
+		t.Fatalf("Add wireframe: %v", err)
+	}
+	hComp, err := r.Add(makeDynBuilt(scenemodel.Material{Shading: scenemodel.MaterialShadingMatcap, MatcapImage: compImg}, 0))
+	if err != nil {
+		t.Fatalf("Add comparable matcap: %v", err)
+	}
+	hNonComp, err := r.Add(makeDynBuilt(scenemodel.Material{Shading: scenemodel.MaterialShadingMatcap, MatcapImage: nonCompImg}, 0.8))
+	if err != nil {
+		t.Fatalf("Add non-comparable matcap: %v", err)
+	}
+
+	// Render so lazy pipelines, wireframe mesh, and MatcapImage textures are created.
+	r.BeginFrame()
+	if _, err := r.Prepare(cam, lights); err != nil {
+		t.Fatalf("Prepare dynamic: %v", err)
+	}
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x000000)))
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	// Verify non-comparable MatcapImage actually rendered green at right side.
+	if px := sr.Image().RGBAAt(sz*78/100, sz/2); px.G < 180 {
+		t.Errorf("non-comparable MatcapImage pixel = %v, want bright green", px)
+	}
+
+	// Record GPU resource counts while dynamic parts are live (after lazy pipelines exist).
+	liveWithParts := render3d.ResourceSummary()
+
+	// Remove all three dynamic handles: wireframe mesh + both MatcapImage textures must be released!
+	r.Remove(hWire)
+	r.Remove(hComp)
+	r.Remove(hNonComp)
+	r.BeginFrame()
+
+	afterRemove := render3d.ResourceSummary()
+	if afterRemove.TextureCount >= liveWithParts.TextureCount {
+		t.Errorf("MatcapImage textures leaked after Remove: before=%d after=%d", liveWithParts.TextureCount, afterRemove.TextureCount)
+	}
+	if afterRemove.BufferCount >= liveWithParts.BufferCount {
+		t.Errorf("GPUWireframeMesh buffer leaked after Remove: before=%d after=%d", liveWithParts.BufferCount, afterRemove.BufferCount)
+	}
+
+	// Repeat add/remove cycle and ensure zero cumulative growth.
+	h2, err := r.Add(makeDynBuilt(scenemodel.Material{Wireframe: true, WireframeColor: [4]float32{0, 1, 1, 1}}, 0))
+	if err != nil {
+		t.Fatalf("Add 2: %v", err)
+	}
+	r.BeginFrame()
+	_, _ = r.Prepare(cam, lights)
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x000000)))
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	r.Remove(h2)
+	r.BeginFrame()
+	afterSecond := render3d.ResourceSummary()
+	if afterSecond != afterRemove {
+		t.Errorf("cumulative leak across Add/Remove cycles: after1=%+v after2=%+v", afterRemove, afterSecond)
+	}
+}
+
+func TestScenemodelPerMaterialSkinnedAndLODAndSanitization(t *testing.T) {
+	const (
+		width  = 160
+		height = 64
+	)
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// 1. Skinned mesh test: bind pose is centered at X = -2, joint moves it to X = +2!
+	//    If GPU skinning hijacked it or wireframe ignored skin.pos, it would render at X = -2 (bind pose) instead of X = +2.
+	for _, tc := range []struct {
+		name string
+		mat  scenemodel.Material
+		want func(c color.RGBA) bool
+	}{
+		{
+			name: "SkinnedWireframe",
+			mat:  scenemodel.Material{Wireframe: true, WireframeColor: [4]float32{0, 1, 1, 1}, WireframeWidth: -3.0}, // negative width -> sanitized to default 1.5!
+			want: func(c color.RGBA) bool { return c.G > 160 && c.B > 160 },
+		},
+		{
+			name: "SkinnedMatcap",
+			mat:  scenemodel.Material{Shading: scenemodel.MaterialShadingMatcap, BaseColor: math3d.Vec4{X: 0.2, Y: 0.9, Z: 0.2, W: float32(math.NaN())}},
+			want: func(c color.RGBA) bool { return c.G > 180 },
+		},
+		{
+			name: "SkinnedNormal",
+			mat:  scenemodel.Material{Shading: scenemodel.MaterialShadingNormal},
+			want: func(c color.RGBA) bool { return c.B > 240 && math.Abs(float64(c.R)-128) <= 6 },
+		},
+		{
+			name: "SkinnedDepth",
+			mat:  scenemodel.Material{Shading: scenemodel.MaterialShadingDepth},
+			want: func(c color.RGBA) bool { return c.R > 120 && c.G > 120 && c.B > 120 },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := scene3d.NewNode("root")
+			meshNode := scene3d.NewNode("mesh")
+			jointNode := scene3d.NewNode("joint0")
+			root.AddChild(meshNode)
+			root.AddChild(jointNode)
+
+			// Bind pose quad centered at X = -2.
+			q := smUnitQuadMesh()
+			for i := range q.Positions {
+				q.Positions[i].X -= 2
+			}
+			// Inverse bind undoes bind pose (identity since joint bind is at origin);
+			// now move jointNode to X = +4 -> posed quad lands at X = -2 + 4 = +2!
+			jointNode.SetPosition(math3d.Vec3{X: 4})
+			skin := &scenemodel.Skin{
+				Name:        "skin",
+				Joints:      []*scene3d.Node{jointNode},
+				InverseBind: []math3d.Mat4{math3d.Mat4Identity()},
+			}
+			partSkin := &scenemodel.PartSkin{
+				Joints:  [][4]uint16{{0}, {0}, {0}, {0}},
+				Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}, {X: 1}},
+			}
+			built := &scenemodel.Built{
+				Drawables: []*scenemodel.Drawable{{
+					Node:   meshNode,
+					Object: tc.name,
+					Skin:   skin,
+					Parts: []scenemodel.Part{{
+						Mesh:       q,
+						MeshID:     1,
+						Material:   tc.mat,
+						MaterialID: 1,
+						Skin:       partSkin,
+					}},
+				}},
+			}
+			built.Environment.ToneMap = render3d.ToneMapOptions{Operator: render3d.ToneMapNone, Exposure: 1}
+
+			r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+				Label:       "test." + tc.name,
+				ColorFormat: gpu.FormatRGBA8Unorm,
+				DepthFormat: gpu.FormatDepth24Plus,
+			})
+			if err != nil {
+				t.Fatalf("NewRenderer: %v", err)
+			}
+			defer func() { _ = r.Close() }()
+			r.SetViewport(width, height)
+			r.SetDepthRange(1, 11)
+
+			// Ortho spans X in [-4, +4] -> X=-2 is at 25% width, X=+2 is at 75% width.
+			cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 3.2, 8.0/3.2, 1, 11)
+			cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+
+			r.BeginFrame()
+			if _, err := r.Prepare(cam, render3d.LightRig{}); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			enc := dev.BeginEncoder()
+			r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x000000)))
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("software renderer: %v", err)
+			}
+			img := sr.Image()
+			// Old bind-pose location (X = -2 -> 25% width) must be empty black!
+			bindPx := img.RGBAAt(width*25/100, height/2)
+			if bindPx.R > 5 || bindPx.G > 5 || bindPx.B > 5 {
+				t.Errorf("%s stuck at bind pose (x=-2): got %v, want black", tc.name, bindPx)
+			}
+			// New posed location (X = +2 -> 75% width) must have the rendered geometry!
+			posedPx := img.RGBAAt(width*75/100, height/2)
+			if !tc.want(posedPx) {
+				t.Errorf("%s missing at posed location (x=+2): got %v", tc.name, posedPx)
+			}
+		})
+	}
+
+	// 2. Wireframe LOD > 0 selection test:
+	//    LOD 0 is centered at X = -2; LOD 1 is centered at X = +2 with MinScreenRatio = 0.0
+	//    while LOD 0 has MinScreenRatio = 0.99 so the camera selects LOD 1!
+	t.Run("WireframeLODSelection", func(t *testing.T) {
+		node := scene3d.NewNode("lod_wf")
+		lod0 := smUnitQuadMesh()
+		for i := range lod0.Positions {
+			lod0.Positions[i].X -= 2
+		}
+		lod1 := smUnitQuadMesh()
+		for i := range lod1.Positions {
+			lod1.Positions[i].X += 2
+		}
+		built := &scenemodel.Built{
+			Drawables: []*scenemodel.Drawable{{
+				Node:   node,
+				Object: "lod_wf",
+				Parts: []scenemodel.Part{{
+					Mesh:   lod0,
+					MeshID: 1,
+					Material: scenemodel.Material{
+						Wireframe:      true,
+						WireframeColor: [4]float32{1, 0, 1, 1},
+						WireframeWidth: 2.0,
+					},
+					MaterialID: 1,
+					LODs: []scenemodel.PartLOD{
+						{Mesh: lod0, MeshID: 1, MinScreenRatio: 0.99},
+						{Mesh: lod1, MeshID: 2, MinScreenRatio: 0.0},
+					},
+				}},
+			}},
+		}
+		built.Environment.ToneMap = render3d.ToneMapOptions{Operator: render3d.ToneMapNone, Exposure: 1}
+
+		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+			Label:        "test.wf.lod",
+			ColorFormat:  gpu.FormatRGBA8Unorm,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			LODCrossFade: 0.1,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		r.SetViewport(width, height)
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 8}, 50*math.Pi/180, float32(width)/float32(height), 0.1, 100)
+		cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+
+		r.BeginFrame()
+		if _, err := r.Prepare(cam, render3d.LightRig{}); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x000000)))
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		img := sr.Image()
+		// Scan right half vs left half for magenta wireframe pixels: LOD 1 sits on the right half (+X)!
+		var leftHits, rightHits int
+		for y := range height {
+			for x := range width {
+				px := img.RGBAAt(x, y)
+				if px.R > 150 && px.B > 150 && px.G < 40 {
+					if x < width/2 {
+						leftHits++
+					} else {
+						rightHits++
+					}
+				}
+			}
+		}
+		if rightHits == 0 || leftHits > 0 {
+			t.Errorf("Wireframe LOD 1 selection failed: leftHits=%d rightHits=%d, want leftHits=0 rightHits>0", leftHits, rightHits)
+		}
+	})
+}
+
+func TestScenemodelPerMaterialInteractions(t *testing.T) {
+	baseSummary := render3d.ResourceSummary()
+
+	const (
+		width  = 160
+		height = 64
+	)
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	root := scene3d.NewNode("root")
+	quad := smUnitQuadMesh()
+
+	// 1. AlphaBlend translucent Matcap (alpha 0.5 red over white opaque background quad at X = -2).
+	bgNode := scene3d.NewNode("bg_quad")
+	bgNode.SetPosition(math3d.Vec3{X: -2, Z: -1})
+	root.AddChild(bgNode)
+
+	blendNode := scene3d.NewNode("blend_mc")
+	blendNode.SetPosition(math3d.Vec3{X: -2, Z: 0})
+	root.AddChild(blendNode)
+
+	// 2. Transmissive material (Transmission: 0.9) overridden with Wireframe: true at X = 0.
+	transWireNode := scene3d.NewNode("trans_wf")
+	transWireNode.SetPosition(math3d.Vec3{X: 0, Z: 0})
+	root.AddChild(transWireNode)
+
+	// 3. Per-material Matcap shadow caster at X = +2.
+	casterNode := scene3d.NewNode("caster_mc")
+	casterNode.SetPosition(math3d.Vec3{X: 2, Z: 0})
+	root.AddChild(casterNode)
+
+	// 4. Local FogVolume enclosing the scene + directional shadow-casting light.
+	fogNode := scene3d.NewNode("fog")
+	fogNode.SetScale(math3d.Vec3{X: 10, Y: 10, Z: 10})
+	root.AddChild(fogNode)
+	fogDens := float32(0.05)
+
+	sunNode := scene3d.NewNode("sun")
+	root.AddChild(sunNode)
+	sunIntensity := float32(2.0)
+
+	built := &scenemodel.Built{
+		Lights: []*scenemodel.Light{{
+			Node:   sunNode,
+			Object: "sun",
+			Doc: sceneformat.LightDoc{
+				Kind:      sceneformat.LightDirectional,
+				Intensity: &sunIntensity,
+				Shadows:   true,
+			},
+		}},
+		Drawables: []*scenemodel.Drawable{
+			{
+				Node:   bgNode,
+				Object: "bg_quad",
+				Parts: []scenemodel.Part{{
+					Mesh:   quad,
+					MeshID: 1,
+					Material: scenemodel.Material{
+						Unlit:     true,
+						BaseColor: math3d.Vec4{X: 0, Y: 0, Z: 1, W: 1},
+					},
+					MaterialID: 1,
+				}},
+			},
+			{
+				Node:   blendNode,
+				Object: "blend_mc",
+				Parts: []scenemodel.Part{{
+					Mesh:   quad,
+					MeshID: 1,
+					Material: scenemodel.Material{
+						Shading:   scenemodel.MaterialShadingMatcap,
+						BaseColor: math3d.Vec4{X: 1, Y: 0, Z: 0, W: 0.5},
+						AlphaMode: render3d.AlphaBlend,
+					},
+					MaterialID: 2,
+				}},
+			},
+			{
+				Node:   transWireNode,
+				Object: "trans_wf",
+				Parts: []scenemodel.Part{{
+					Mesh:   quad,
+					MeshID: 1,
+					Material: scenemodel.Material{
+						Transmission:   0.9,
+						Wireframe:      true,
+						WireframeColor: [4]float32{0, 1, 0, 1},
+						WireframeWidth: 2.0,
+					},
+					MaterialID: 3,
+				}},
+			},
+			{
+				Node:   casterNode,
+				Object: "caster_mc",
+				Shadow: render3d.ShadowOn,
+				Parts: []scenemodel.Part{{
+					Mesh:   quad,
+					MeshID: 1,
+					Material: scenemodel.Material{
+						Shading:   scenemodel.MaterialShadingMatcap,
+						BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 0, W: 1},
+					},
+					MaterialID: 4,
+				}},
+			},
+		},
+		FogVolumes: []*scenemodel.FogVolume{{
+			Node:   fogNode,
+			Object: "fog",
+			Doc: sceneformat.FogVolumeDoc{
+				Shape:   sceneformat.FogVolumeBox,
+				Density: &fogDens,
+				Color:   "#ffffff",
+			},
+		}},
+	}
+	built.Environment.ToneMap = render3d.ToneMapOptions{Operator: render3d.ToneMapNone, Exposure: 1}
+
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "test.permat.interactions",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	r.SetViewport(width, height)
+	r.SetDepthRange(1, 11)
+
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 3.0, 7.5/3.0, 1, 11)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+
+	// Render with shadows + fog volumes + AlphaBlend Matcap + Transmissive Wireframe override.
+	r.BeginFrame()
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	if !r.ShadowInfo().Directional.Active {
+		t.Errorf("expected directional shadow map to be active for ShadowOn per-material caster")
+	}
+	enc := dev.BeginEncoder()
+	r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x000000)))
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	img := sr.Image()
+	cy := height / 2
+	// AlphaBlend red (0.5) over blue background at X = -2 (~23% width) -> purple (both R > 80 and B > 80).
+	blendPx := img.RGBAAt(width*23/100, cy)
+	if blendPx.R < 80 || blendPx.B < 80 {
+		t.Errorf("AlphaBlend Matcap over blue bg = %v, want blended purple (R>80, B>80)", blendPx)
+	}
+	// Transmissive material with Wireframe: true at X = 0 (50% width) must render green diagonal wireframe edge!
+	transWfPx := img.RGBAAt(width/2, cy)
+	if transWfPx.G < 160 {
+		t.Errorf("Transmissive+Wireframe edge pixel = %v, want bright green", transWfPx)
+	}
+
+	// Scene-wide ShadingNormal must override per-material Matcap/Wireframe!
+	if err := r.SetShading(scenemodel.ShadingNormal); err != nil {
+		t.Fatalf("SetShading(ShadingNormal): %v", err)
+	}
+	r.BeginFrame()
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene ShadingNormal: %v", err)
+	}
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x808080)))
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer ShadingNormal: %v", err)
+	}
+	// All parts (including the Matcap caster at X = +2 -> ~77% width) must output normal blue (~128, ~128, 255).
+	normPx := sr.Image().RGBAAt(width*77/100, cy)
+	if math.Abs(float64(normPx.R)-128) > 6 || normPx.B < 245 {
+		t.Errorf("scene-wide ShadingNormal did not override per-material Matcap: got %v, want (~128,~128,255)", normPx)
+	}
+
+	// Scene-wide ShadingDepth must override per-material Matcap/Wireframe!
+	if err := r.SetShading(scenemodel.ShadingDepth); err != nil {
+		t.Fatalf("SetShading(ShadingDepth): %v", err)
+	}
+	r.BeginFrame()
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene ShadingDepth: %v", err)
+	}
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x000000)))
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	depthPx := sr.Image().RGBAAt(width*77/100, cy)
+	if math.Abs(float64(depthPx.R)-153) > 6 || math.Abs(float64(depthPx.G)-153) > 6 || math.Abs(float64(depthPx.B)-153) > 6 {
+		t.Errorf("scene-wide ShadingDepth did not override per-material Matcap: got %v, want (~153,~153,~153)", depthPx)
+	}
+
+	// SetOverrideMaterial must override per-material Matcap/Wireframe in ShadingLit!
+	if err := r.SetShading(scenemodel.ShadingLit); err != nil {
+		t.Fatalf("SetShading(ShadingLit): %v", err)
+	}
+	cm, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:        "test.override",
+		Language:     render3d.ShaderWGSL,
+		Source:       overrideSolidWGSL,
+		CameraLayout: r.CameraLayout(),
+		DrawLayout:   r.DrawLayout(),
+		Params: []render3d.ShaderParamDesc{
+			{Name: "tint", Kind: render3d.ParamColor, Default: core.RGB(0xff00ff)},
+		},
+		Cull:        gpu.CullNone,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+	r.SetOverrideMaterial(cm)
+	r.BeginFrame()
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene OverrideMaterial: %v", err)
+	}
+	enc = dev.BeginEncoder()
+	r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x000000)))
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	overPx := sr.Image().RGBAAt(width*77/100, cy)
+	if overPx.R < 220 || overPx.B < 220 || overPx.G > 30 {
+		t.Errorf("SetOverrideMaterial did not override per-material Matcap: got %v, want magenta", overPx)
+	}
+	r.SetOverrideMaterial(nil)
+	_ = cm.Close()
+
+	if err := r.Close(); err != nil {
+		t.Fatalf("Renderer.Close: %v", err)
+	}
+	if after := render3d.ResourceSummary(); after != baseSummary {
+		t.Errorf("resource leak after interactions test: got %+v, want %+v", after, baseSummary)
 	}
 }

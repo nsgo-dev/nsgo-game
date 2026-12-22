@@ -1441,7 +1441,7 @@ func (r *Renderer) canGPUSkinPart(pr *partRecord) bool {
 		}
 	}
 	m := &pr.part.Material
-	if drawsToon(m) || drawsFeatures(m) || drawsClearcoatMaps(m) {
+	if drawsToon(m) || drawsFeatures(m) || drawsClearcoatMaps(m) || hasPerMaterialShading(m) {
 		return false
 	}
 	if drawBlendMode(*m) == render3d.BlendAlphaMask && (r.dirShadow != nil || r.csm != nil || r.spotShadow != nil || r.pointShadow != nil) {
