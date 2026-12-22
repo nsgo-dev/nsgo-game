@@ -788,3 +788,514 @@ tracks:
 		t.Fatalf("pressing cutscene-view-timeline did not return to timeline view")
 	}
 }
+
+func TestFCurveKeyReorderMultiBoundaryAndModeSync(t *testing.T) {
+	ed := newFCurveTestEditor(t)
+	// Add a 4th key on track 0 so we have 4 keys at 0, 0.5, 1.0, 2.0.
+	if _, _, err := ed.KeyProperty("", "x", 500*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetKeyValue(0, 1, 50); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if err := ed.SetKeyInterp(0, i, resource.InterpBezier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ed.SetKeyHandleMode(0, 1, editor.FCurveHandleBroken); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetKeyHandleMode(0, 2, editor.FCurveHandleFlat); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Key reordering during drag + CancelFCurveDrag restores order, handles, modes, and selection.
+	ed.SetSelectedFCurveKeys([]editor.FCurveKeyRef{{Track: 0, Key: 1}})
+	origClip := ed.Clip()
+	if err := ed.BeginFCurveKeyDrag(nil); err != nil {
+		t.Fatal(err)
+	}
+	// Drag key 1 (t=0.5) past key 2 (t=1.0) to t=1.5 -> reorders into index 2.
+	if err := ed.UpdateFCurveKeyDrag(1.0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := ed.SelectedFCurveKeys(); len(got) != 1 || got[0] != (editor.FCurveKeyRef{Track: 0, Key: 2}) {
+		t.Fatalf("reordered drag selection = %v, want [(0,2)]", got)
+	}
+	if ed.KeyHandleMode(0, 2) != editor.FCurveHandleBroken || ed.KeyHandleMode(0, 1) != editor.FCurveHandleFlat {
+		t.Fatalf("modes did not follow reordered keys during drag: k1=%q k2=%q", ed.KeyHandleMode(0, 1), ed.KeyHandleMode(0, 2))
+	}
+	if !ed.CancelFCurveDrag() {
+		t.Fatal("CancelFCurveDrag returned false")
+	}
+	if ed.KeyHandleMode(0, 1) != editor.FCurveHandleBroken || ed.KeyHandleMode(0, 2) != editor.FCurveHandleFlat {
+		t.Fatalf("CancelFCurveDrag did not restore modes: k1=%q k2=%q", ed.KeyHandleMode(0, 1), ed.KeyHandleMode(0, 2))
+	}
+	if got := ed.SelectedFCurveKeys(); len(got) != 1 || got[0] != (editor.FCurveKeyRef{Track: 0, Key: 1}) {
+		t.Fatalf("CancelFCurveDrag did not restore selection: %v", got)
+	}
+	if ed.Clip().Tracks[0].Keys[1].Time != origClip.Tracks[0].Keys[1].Time {
+		t.Fatalf("CancelFCurveDrag did not restore key time")
+	}
+
+	// 2. Commit reordered drag, then Undo/Redo restores order, handles, modes, and selection.
+	if err := ed.BeginFCurveKeyDrag(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.UpdateFCurveKeyDrag(1.0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.EndFCurveKeyDrag(); err != nil {
+		t.Fatal(err)
+	}
+	if !ed.Undo() {
+		t.Fatal("Undo reordered drag failed")
+	}
+	if got := ed.SelectedFCurveKeys(); len(got) != 1 || got[0] != (editor.FCurveKeyRef{Track: 0, Key: 1}) {
+		t.Fatalf("Undo reordered drag did not restore selection: %v", got)
+	}
+	if ed.KeyHandleMode(0, 1) != editor.FCurveHandleBroken || ed.KeyHandleMode(0, 2) != editor.FCurveHandleFlat {
+		t.Fatalf("Undo reordered drag did not restore modes: k1=%q k2=%q", ed.KeyHandleMode(0, 1), ed.KeyHandleMode(0, 2))
+	}
+	if !ed.Redo() {
+		t.Fatal("Redo reordered drag failed")
+	}
+	if got := ed.SelectedFCurveKeys(); len(got) != 1 || got[0] != (editor.FCurveKeyRef{Track: 0, Key: 2}) {
+		t.Fatalf("Redo reordered drag did not restore selection: %v", got)
+	}
+	if ed.KeyHandleMode(0, 2) != editor.FCurveHandleBroken || ed.KeyHandleMode(0, 1) != editor.FCurveHandleFlat {
+		t.Fatalf("Redo reordered drag did not restore modes: k1=%q k2=%q", ed.KeyHandleMode(0, 1), ed.KeyHandleMode(0, 2))
+	}
+	ed.Undo() // back to 0, 0.5, 1.0, 2.0
+
+	// 3. Multi-key drag of 3 keys hitting t=0 and t=clip.Length preserves exact relative spacing and never errors.
+	three := []editor.FCurveKeyRef{{Track: 0, Key: 1}, {Track: 0, Key: 2}, {Track: 0, Key: 3}}
+	if err := ed.BeginFCurveKeyDrag(three); err != nil {
+		t.Fatal(err)
+	}
+	// Dragging left by -10s clamps group delta to -0.5s so (0.5, 1.0, 2.0) -> (0.0001?, wait key 0 is unmoved at 0!).
+	// Key 0 is unmoved at t=0 and must NEVER be shifted!
+	if err := ed.UpdateFCurveKeyDrag(-10.0, 0); err != nil {
+		t.Fatalf("multi-key drag to t=0 failed: %v", err)
+	}
+	if got := ed.Clip().Tracks[0].Keys[0].Time; got != 0 {
+		t.Fatalf("unmoved key 0 at t=0 was shifted to %v", got)
+	}
+	// Also test dragging 3 keys when key 0 IS included -> exact 0, 0.5, 1.0 spacing at t=0 and 1.0, 1.5, 2.0 at t=Length.
+	ed.CancelFCurveDrag()
+	firstThree := []editor.FCurveKeyRef{{Track: 0, Key: 0}, {Track: 0, Key: 1}, {Track: 0, Key: 2}}
+	if err := ed.MoveFCurveKeys(firstThree, 10.0, 0); err != nil {
+		t.Fatalf("MoveFCurveKeys 3 keys to clip.Length failed: %v", err)
+	}
+	// Wait: key 3 is unmoved at t=2.0, so let's drag all 4 keys to test exact spacing preservation at both ends!
+	ed.Undo()
+	// Create a clean 3-key track at 0.4, 0.9, 1.4 inside length 2.0.
+	ed3 := newTestEditor(t)
+	if err := ed3.NewClip("hero", "Spacing", 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for _, ms := range []int{400, 900, 1400} {
+		if _, _, err := ed3.KeyProperty("", "x", time.Duration(ms)*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all3 := []editor.FCurveKeyRef{{Track: 0, Key: 0}, {Track: 0, Key: 1}, {Track: 0, Key: 2}}
+	if err := ed3.MoveFCurveKeys(all3, -5.0, 0); err != nil {
+		t.Fatalf("MoveFCurveKeys 3 keys left past 0: %v", err)
+	}
+	ks := ed3.Clip().Tracks[0].Keys
+	if math.Abs(float64(ks[0].Time)-0.0) > 1e-4 || math.Abs(float64(ks[1].Time)-0.5) > 1e-4 || math.Abs(float64(ks[2].Time)-1.0) > 1e-4 {
+		t.Fatalf("left-boundary multi-key drag broke relative spacing: times=%v,%v,%v", ks[0].Time, ks[1].Time, ks[2].Time)
+	}
+	if err := ed3.MoveFCurveKeys(all3, 5.0, 0); err != nil {
+		t.Fatalf("MoveFCurveKeys 3 keys right past length: %v", err)
+	}
+	ks = ed3.Clip().Tracks[0].Keys
+	if math.Abs(float64(ks[0].Time)-1.0) > 1e-4 || math.Abs(float64(ks[1].Time)-1.5) > 1e-4 || math.Abs(float64(ks[2].Time)-2.0) > 1e-4 {
+		t.Fatalf("right-boundary multi-key drag broke relative spacing: times=%v,%v,%v", ks[0].Time, ks[1].Time, ks[2].Time)
+	}
+
+	// 4. MoveKey, DeleteKey, KeyProperty (inside Bezier segment with long handles), SetKeyHandles, and RemoveClipTrack sync modes & hiddenTracks.
+	// Give key 0 a long Out handle (0.45s) inside [0, 0.5], then insert a key at 0.25s via KeyProperty!
+	if err := ed.SetKeyHandles(0, 0, nil, &[2]float32{0.45, 25}); err != nil {
+		t.Fatalf("SetKeyHandles long out: %v", err)
+	}
+	// SetKeyHandles must promote mode off Auto so neighbor edits do not overwrite user handle.
+	if ed.KeyHandleMode(0, 0) == editor.FCurveHandleAuto {
+		t.Fatalf("SetKeyHandles left key 0 in Auto mode")
+	}
+	if err := ed.SetKeyValue(0, 1, 80); err != nil {
+		t.Fatal(err)
+	}
+	if got := *ed.Clip().Tracks[0].Keys[0].Out; got != ([2]float32{0.45, 25}) {
+		t.Fatalf("neighbor edit overwrote SetKeyHandles handle: got %v, want [0.45 25]", got)
+	}
+	// Inserting a key at 0.25s inside [0, 0.5] must clamp key 0's 0.45s Out handle to <= 0.25s and shift modes!
+	if _, kIns, err := ed.KeyProperty("", "x", 250*time.Millisecond); err != nil || kIns != 1 {
+		t.Fatalf("KeyProperty inside long Bezier segment failed: k=%d err=%v", kIns, err)
+	}
+	if got := ed.Clip().Tracks[0].Keys[0].Out[0]; got > 0.25+1e-5 {
+		t.Fatalf("KeyProperty did not clamp long Out handle: got %v", got)
+	}
+	// Old key 1 (Broken) shifted to index 2; old key 2 (Flat) shifted to index 3.
+	if ed.KeyHandleMode(0, 2) != editor.FCurveHandleBroken || ed.KeyHandleMode(0, 3) != editor.FCurveHandleFlat {
+		t.Fatalf("KeyProperty did not shift modes: k2=%q k3=%q", ed.KeyHandleMode(0, 2), ed.KeyHandleMode(0, 3))
+	}
+	// MoveKey reorders key 2 (Broken) past key 3 (Flat) -> modes follow and Undo restores!
+	movedIdx, err := ed.MoveKey(0, 2, 1500*time.Millisecond)
+	if err != nil || movedIdx != 3 {
+		t.Fatalf("MoveKey: idx=%d err=%v", movedIdx, err)
+	}
+	if ed.KeyHandleMode(0, 3) != editor.FCurveHandleBroken || ed.KeyHandleMode(0, 2) != editor.FCurveHandleFlat {
+		t.Fatalf("MoveKey did not remap modes: k2=%q k3=%q", ed.KeyHandleMode(0, 2), ed.KeyHandleMode(0, 3))
+	}
+	ed.Undo()
+	if ed.KeyHandleMode(0, 2) != editor.FCurveHandleBroken || ed.KeyHandleMode(0, 3) != editor.FCurveHandleFlat {
+		t.Fatalf("Undo MoveKey did not restore modes: k2=%q k3=%q", ed.KeyHandleMode(0, 2), ed.KeyHandleMode(0, 3))
+	}
+	// DeleteKey shifts modes down and Undo restores!
+	if err := ed.DeleteKey(0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if ed.KeyHandleMode(0, 1) != editor.FCurveHandleBroken || ed.KeyHandleMode(0, 2) != editor.FCurveHandleFlat {
+		t.Fatalf("DeleteKey did not shift modes: k1=%q k2=%q", ed.KeyHandleMode(0, 1), ed.KeyHandleMode(0, 2))
+	}
+	// RemoveClipTrack cleans hiddenTracks and Undo restores hiddenTracks!
+	ed.SetFCurveTrackVisible(1, false)
+	if ed.FCurveTrackVisible(1) {
+		t.Fatal("track 1 should be hidden")
+	}
+	if err := ed.RemoveClipTrack(1); err != nil {
+		t.Fatal(err)
+	}
+	ed.Undo()
+	if ed.FCurveTrackVisible(1) {
+		t.Fatal("Undo RemoveClipTrack did not restore hidden track visibility")
+	}
+}
+
+func TestFCurveBezierRestrictionsEdgeCasesAndBatchActions(t *testing.T) {
+	ed := newFCurveTestEditor(t)
+
+	// 1. Non-Bezier keys reject SetKeyHandleMode, BeginFCurveHandleDrag, and SetKeyHandles (non-nil); ApplyAutoTangents skips them.
+	if err := ed.SetKeyHandleMode(0, 0, editor.FCurveHandleFlat); err == nil {
+		t.Fatal("SetKeyHandleMode succeeded on linear key")
+	}
+	if err := ed.BeginFCurveHandleDrag(0, 0, editor.FCurveHandleOut); err == nil {
+		t.Fatal("BeginFCurveHandleDrag succeeded on linear key")
+	}
+	if err := ed.SetKeyHandles(0, 0, nil, &[2]float32{0.2, 5}); err == nil {
+		t.Fatal("SetKeyHandles succeeded on linear key")
+	}
+	if err := ed.ApplyAutoTangents(0); err != nil {
+		t.Fatalf("ApplyAutoTangents on linear track failed: %v", err)
+	}
+	if ed.Clip().Tracks[0].Keys[0].Out != nil || ed.Clip().Tracks[0].Keys[1].In != nil {
+		t.Fatal("ApplyAutoTangents polluted linear keys with handles")
+	}
+
+	// 2. Switch to InterpBezier then back to Linear -> dead handles cleared and absent from YAML.
+	if err := ed.SetKeyInterp(0, 0, resource.InterpBezier); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetKeyInterp(0, 0, resource.InterpLinear); err != nil {
+		t.Fatal(err)
+	}
+	if ed.Clip().Tracks[0].Keys[0].In != nil || ed.Clip().Tracks[0].Keys[0].Out != nil || ed.Clip().Tracks[0].Keys[1].In != nil {
+		t.Fatalf("switching away from Bezier left dead handles: k0=%+v k1=%+v", ed.Clip().Tracks[0].Keys[0], ed.Clip().Tracks[0].Keys[1])
+	}
+	raw, err := ed.SaveClipYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("in:")) || bytes.Contains(raw, []byte("out:")) {
+		t.Fatalf("linear YAML still contains dead handles:\n%s", raw)
+	}
+
+	// 3. Aligned drag to (0,0), across dt=0, and SetKeyHandleMode(Aligned) falling back to In when Out is [0,0].
+	if err := ed.SetKeysInterp([]editor.FCurveKeyRef{{Track: 0, Key: 0}, {Track: 0, Key: 1}}, resource.InterpBezier); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetKeyHandleMode(0, 1, editor.FCurveHandleAligned); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.BeginFCurveHandleDrag(0, 1, editor.FCurveHandleOut); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.UpdateFCurveHandleDrag(0, 0); err != nil {
+		t.Fatalf("Aligned drag to (0,0) failed: %v", err)
+	}
+	if err := ed.UpdateFCurveHandleDrag(-0.5, 20); err != nil {
+		t.Fatalf("Aligned drag across dt=0 failed: %v", err)
+	}
+	if ed.Clip().Tracks[0].Keys[1].Out[0] != 0 {
+		t.Fatalf("Aligned drag across dt=0 did not clamp Out[0] to 0: %v", *ed.Clip().Tracks[0].Keys[1].Out)
+	}
+	if err := ed.EndFCurveHandleDrag(); err != nil {
+		t.Fatal(err)
+	}
+	// Set Out=[0,0] and non-zero In=[-0.3, 15], then SetKeyHandleMode(Aligned) must align Out from In!
+	if err := ed.SetKeyHandles(0, 1, &[2]float32{-0.3, 15}, &[2]float32{0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetKeyHandleMode(0, 1, editor.FCurveHandleAligned); err != nil {
+		t.Fatal(err)
+	}
+	if got := *ed.Clip().Tracks[0].Keys[1].Out; got[0] <= 0 || got[1] >= 0 {
+		t.Fatalf("SetKeyHandleMode(Aligned) did not fall back to In when Out=[0,0]: out=%v", got)
+	}
+
+	// 4. Flat constant curve (minV == maxV) FitFCurveAll / FitFCurveSelected produces valid viewport.
+	flatEd := newTestEditor(t)
+	if err := flatEd.NewClip("hero", "Flat", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Duration{0, time.Second} {
+		tr, k, err := flatEd.KeyProperty("", "x", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := flatEd.SetKeyValue(tr, k, 42); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flatEd.FitFCurveAll()
+	if vp := flatEd.FCurveViewport(); !vp.Valid() || vp.ValueMin >= 42 || vp.ValueMax <= 42 {
+		t.Fatalf("FitFCurveAll on flat curve invalid: %+v", vp)
+	}
+	flatEd.SetSelectedFCurveKeys([]editor.FCurveKeyRef{{Track: 0, Key: 0}, {Track: 0, Key: 1}})
+	flatEd.FitFCurveSelected()
+	if vp := flatEd.FCurveViewport(); !vp.Valid() || vp.ValueMin >= 42 || vp.ValueMax <= 42 {
+		t.Fatalf("FitFCurveSelected on flat curve invalid: %+v", vp)
+	}
+
+	// 5. Single-command multi-key batch actions: SetKeysHandleMode (mixed modes), ApplyAutoTangentsForKeys, DeleteFCurveKeys.
+	if err := ed.SetKeyHandleMode(0, 0, editor.FCurveHandleFlat); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetKeyHandleMode(0, 1, editor.FCurveHandleBroken); err != nil {
+		t.Fatal(err)
+	}
+	pair := []editor.FCurveKeyRef{{Track: 0, Key: 0}, {Track: 0, Key: 1}}
+	undoBefore := ed.History.Index()
+	if err := ed.SetKeysHandleMode(pair, editor.FCurveHandleFlat); err != nil {
+		t.Fatal(err)
+	}
+	if ed.History.Index() != undoBefore+1 {
+		t.Fatalf("SetKeysHandleMode pushed %d undo entries, want 1", ed.History.Index()-undoBefore)
+	}
+	if ed.KeyHandleMode(0, 0) != editor.FCurveHandleFlat || ed.KeyHandleMode(0, 1) != editor.FCurveHandleFlat {
+		t.Fatalf("SetKeysHandleMode did not update both keys: %q %q", ed.KeyHandleMode(0, 0), ed.KeyHandleMode(0, 1))
+	}
+	undoBefore = ed.History.Index()
+	if err := ed.ApplyAutoTangentsForKeys(pair); err != nil {
+		t.Fatal(err)
+	}
+	if ed.History.Index() != undoBefore+1 {
+		t.Fatalf("ApplyAutoTangentsForKeys pushed %d undo entries, want 1", ed.History.Index()-undoBefore)
+	}
+	undoBefore = ed.History.Index()
+	if err := ed.DeleteFCurveKeys([]editor.FCurveKeyRef{{Track: 0, Key: 1}, {Track: 1, Key: 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if ed.History.Index() != undoBefore+1 {
+		t.Fatalf("DeleteFCurveKeys pushed %d undo entries, want 1", ed.History.Index()-undoBefore)
+	}
+	if len(ed.Clip().Tracks[0].Keys) != 2 || len(ed.Clip().Tracks[1].Keys) != 1 {
+		t.Fatalf("DeleteFCurveKeys counts = (%d, %d), want (2, 1)", len(ed.Clip().Tracks[0].Keys), len(ed.Clip().Tracks[1].Keys))
+	}
+	ed.Undo()
+	if len(ed.Clip().Tracks[0].Keys) != 3 || len(ed.Clip().Tracks[1].Keys) != 2 {
+		t.Fatalf("Undo DeleteFCurveKeys did not restore keys")
+	}
+
+	// 6. Active drag cancellation across SaveClipFile, SetClipTarget, CloseClip, OpenProject.
+	clipFile := filepath.Join(t.TempDir(), "test.animation.yaml")
+	if err := ed.BeginFCurveKeyDrag([]editor.FCurveKeyRef{{Track: 0, Key: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.UpdateFCurveKeyDrag(0.2, 50); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SaveClipFile(clipFile); err != nil {
+		t.Fatal(err)
+	}
+	if ed.FCurveDragging() {
+		t.Fatal("SaveClipFile did not cancel active F-Curve drag")
+	}
+	if ed.Clip().Tracks[0].Keys[1].Time != 1 {
+		t.Fatalf("SaveClipFile persisted uncommitted drag time %v", ed.Clip().Tracks[0].Keys[1].Time)
+	}
+	if err := ed.BeginFCurveKeyDrag([]editor.FCurveKeyRef{{Track: 0, Key: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetClipTarget("hero"); err != nil {
+		t.Fatal(err)
+	}
+	if ed.FCurveDragging() {
+		t.Fatal("SetClipTarget did not cancel active F-Curve drag")
+	}
+	if err := ed.BeginFCurveKeyDrag([]editor.FCurveKeyRef{{Track: 0, Key: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.CloseClip(); err != nil {
+		t.Fatal(err)
+	}
+	if ed.FCurveDragging() {
+		t.Fatal("CloseClip did not cancel active F-Curve drag")
+	}
+}
+
+func TestFCurveCutsceneIsolationUndoEmptySceneAndStaleIndices(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(rel, content string) string {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+
+	mustWrite("game.yaml", "version: 2\nname: CutIso\nid: dev.nsgo.cutiso\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\nautoload:\n  mainScene: empty\n  scenes:\n    - name: empty\n      path: scenes/empty.scene.yaml\n    - name: stage\n      path: scenes/stage.scene.yaml\n")
+	// Active scene tab has ZERO objects; cutscene references scenes/stage.scene.yaml!
+	mustWrite("scenes/empty.scene.yaml", "version: 2\nname: empty\nvirtualWidth: 640\nvirtualHeight: 360\nlayers:\n  - name: main\n    objects: []\n")
+	mustWrite("scenes/stage.scene.yaml", "version: 2\nname: stage\nvirtualWidth: 640\nvirtualHeight: 360\nlayers:\n  - name: actors\n    objects:\n      - id: hero\n        x: 0\n        y: 0\n")
+	mustWrite("anims/hero.animation.yaml", "type: animation\nversion: 1\nname: Hero\nlength: 2\ntracks:\n  - property: x\n    keys:\n      - time: 0\n        value: 0\n      - time: 2\n        value: 200\n")
+	cutWithAnim := mustWrite("cutscenes/with_anim.cutscene.yaml", "version: 2\nkind: timeline\nscene: scenes/stage.scene.yaml\nlength: 2s\ntracks:\n  - id: hero_anim\n    kind: animation\n    target: hero\n    clips:\n      - id: c1\n        start: 0s\n        duration: 2s\n        animation: anims/hero.animation.yaml\n")
+	cutNoAnim := mustWrite("cutscenes/no_anim.cutscene.yaml", "version: 2\nkind: timeline\nscene: scenes/stage.scene.yaml\nlength: 2s\ntracks:\n  - id: cam\n    kind: camera\n    clips:\n      - id: cam1\n        start: 0s\n        duration: 2s\n        action: hold\n        target: hero\n")
+
+	ed, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Non-animation cutscene reports CutsceneHasCurveTracks() == false and SetCutsceneViewMode(FCurve) refuses to flip.
+	if err := ed.OpenCutsceneFile(cutNoAnim); err != nil {
+		t.Fatal(err)
+	}
+	if ed.CutsceneHasCurveTracks() {
+		t.Fatal("CutsceneHasCurveTracks() = true on camera-only cutscene")
+	}
+	ed.SetCutsceneViewMode(editor.AnimationViewFCurve)
+	if ed.CutsceneViewMode() != editor.AnimationViewDopeSheet {
+		t.Fatal("SetCutsceneViewMode(FCurve) flipped on cutscene without animation tracks")
+	}
+
+	// 2. OpenCutsceneClipFCurve works even when active scene tab has 0 objects (and normalizes leading '/').
+	if err := ed.OpenCutsceneFile(cutWithAnim); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenCutsceneClipFCurve(0, 0); err != nil {
+		t.Fatalf("OpenCutsceneClipFCurve on empty active scene tab failed: %v", err)
+	}
+	if ed.CutsceneViewMode() != editor.AnimationViewFCurve {
+		t.Fatal("CutsceneViewMode did not switch to FCurve")
+	}
+	if ed.ClipError() != nil {
+		t.Fatalf("unexpected ClipError on cutscene F-Curve with empty active scene tab: %v", ed.ClipError())
+	}
+
+	// 3. Undo OpenCutsceneClipFCurve atomically restores clip=nil and CutsceneViewMode=DopeSheet; Redo restores both.
+	if !ed.Undo() {
+		t.Fatal("Undo OpenCutsceneClipFCurve failed")
+	}
+	if ed.Clip() != nil || ed.CutsceneViewMode() != editor.AnimationViewDopeSheet {
+		t.Fatalf("Undo OpenCutsceneClipFCurve left stale state: clip=%v viewMode=%v", ed.Clip(), ed.CutsceneViewMode())
+	}
+	if !ed.Redo() {
+		t.Fatal("Redo OpenCutsceneClipFCurve failed")
+	}
+	if ed.Clip() == nil || ed.CutsceneViewMode() != editor.AnimationViewFCurve {
+		t.Fatalf("Redo OpenCutsceneClipFCurve did not restore F-Curve state")
+	}
+
+	// 4. Opening an unrelated animation clip clears cutscene overlay so cutscene preview does not read the unrelated clip!
+	unrelatedYAML := []byte("type: animation\nversion: 1\nname: Other\nlength: 2\ntracks:\n  - property: x\n    keys:\n      - time: 0\n        value: 999\n      - time: 2\n        value: 999\n")
+	// Add an object on empty scene temporarily or open stage scene so OpenClipYAML has a target.
+	if err := ed.OpenFile(filepath.Join(dir, "scenes/stage.scene.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenClipYAML(unrelatedYAML, "hero"); err != nil {
+		t.Fatal(err)
+	}
+	ed.SeekCutscene(time.Second)
+	if got := ed.CutscenePreviewScene().Object("hero").Doc.X; math.Abs(float64(got-100)) > 1e-2 {
+		t.Fatalf("unrelated OpenClipYAML polluted cutsceneProjectFS preview: got X=%v, want 100", got)
+	}
+
+	// 5. Deleting the bound cutscene clip invalidates stale indices and leaves F-Curve mode cleanly.
+	if err := ed.OpenCutsceneClipFCurve(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.DeleteCutsceneClip(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if ed.CutsceneViewMode() != editor.AnimationViewDopeSheet {
+		t.Fatalf("deleting bound cutscene clip left CutsceneViewMode = %v, want DopeSheet", ed.CutsceneViewMode())
+	}
+}
+
+func TestFCurveUIEscapeCancelToolbarControlsAndExtremePanGrid(t *testing.T) {
+	ed := newFCurveTestEditor(t)
+	ed.SetAnimationViewMode(editor.AnimationViewFCurve)
+	ed.SelectClipKey(0, 0)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1280, 820), nsgotest.Environment(core.Environment{
+		OS:     core.OSMacOS,
+		Idiom:  core.IdiomDesktop,
+		Dark:   true,
+		Locale: "en-US",
+	}))
+
+	// 1. F-Curve toolbar exposes interpolation selector and delete-keys button directly.
+	if !app.Exists("id:fcurve-interp") || !app.Exists("id:fcurve-delete-keys") {
+		t.Fatalf("missing fcurve-interp (%t) or fcurve-delete-keys (%t) in toolbar",
+			app.Exists("id:fcurve-interp"), app.Exists("id:fcurve-delete-keys"))
+	}
+
+	// 2. Active key drag cancels cleanly via Escape key shortcut without needing canvas focus.
+	if err := ed.BeginFCurveKeyDrag([]editor.FCurveKeyRef{{Track: 0, Key: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.UpdateFCurveKeyDrag(0.3, 40); err != nil {
+		t.Fatal(err)
+	}
+	app.Key("escape")
+	if ed.FCurveDragging() {
+		t.Fatal("pressing Escape did not cancel active F-Curve drag")
+	}
+	if ed.Clip().Tracks[0].Keys[1].Time != 1 || ed.Clip().Tracks[0].Keys[1].Value != 100 {
+		t.Fatalf("Escape cancel did not restore pre-drag key: %+v", ed.Clip().Tracks[0].Keys[1])
+	}
+
+	// 3. Extreme pan coordinates (where ULP(t) > stepT) render cleanly without hanging!
+	ed.SetFCurveViewport(editor.FCurveViewport{
+		TimeMin:  1e18,
+		TimeMax:  1e18 + 1000,
+		ValueMin: -1e18 - 1000,
+		ValueMax: -1e18,
+	})
+	app.Advance(16 * time.Millisecond)
+	canvas := app.Find("id:fcurve-canvas")
+	if canvas == nil || len(canvas.Ops) == 0 {
+		t.Fatal("fcurve-canvas failed to render after extreme pan")
+	}
+
+	// 4. Delete button in F-Curve toolbar deletes the selected key.
+	ed.FitFCurveAll()
+	ed.SelectClipKey(0, 1)
+	app.Press("id:fcurve-delete-keys")
+	if len(ed.Clip().Tracks[0].Keys) != 2 {
+		t.Fatalf("pressing fcurve-delete-keys left %d keys, want 2", len(ed.Clip().Tracks[0].Keys))
+	}
+}

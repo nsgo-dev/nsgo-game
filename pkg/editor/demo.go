@@ -256,6 +256,8 @@ func (e *Editor) OpenDemo() error {
 	e.projectSaved = nil
 	e.projectSavedOnce = false
 	e.resetAgentThreadsForDemo()
+	e.CancelFCurveDrag()
+	e.fcurve = fcurveEditorState{}
 	e.clip = nil
 	e.clipMeta = clipMeta{}
 	e.clipScene = nil

@@ -306,6 +306,7 @@ func (e *Editor) SaveClipYAML() ([]byte, error) {
 
 // SaveClipFile writes the open clip to path, replacing the file atomically, and remembers path as ClipPath.
 func (e *Editor) SaveClipFile(path string) error {
+	e.CancelFCurveDrag()
 	if err := e.checkDiskConflict(DiskFileClip, path, e.disk.clipDisk); err != nil {
 		return err
 	}
@@ -336,6 +337,7 @@ func (e *Editor) SetClipTarget(id string) error {
 	if e.clip == nil {
 		return ErrNoClip
 	}
+	e.CancelFCurveDrag()
 	if obj, _, _ := e.FindObject(id); obj == nil {
 		return fmt.Errorf("editor: object %q not found", id)
 	}
@@ -460,31 +462,52 @@ func (e *Editor) KeyProperty(target, property string, at time.Duration) (track, 
 		return -1, -1, err
 	}
 	value := keyNumber(p, v)
-	err = e.editClip("Key "+property, func(c *resource.Animation) error {
-		track = findTrack(c, target, property)
-		if track < 0 && target == "" {
-			// A track naming the clip's own object explicitly drives the same field as one with an empty target.
-			track = findTrack(c, e.clipMeta.target, property)
-		}
-		if track < 0 {
-			c.Tracks = append(c.Tracks, resource.Track{Target: target, Property: property})
-			track = len(c.Tracks) - 1
-		}
-		tr := &c.Tracks[track]
-		key = slices.IndexFunc(tr.Keys, func(k resource.Key) bool { return k.Time == t })
-		if key >= 0 {
-			tr.Keys[key].Value = value
-			return nil
-		}
+	if e.playing {
+		return -1, -1, ErrPlaying
+	}
+	e.CancelFCurveDrag()
+	beforeClip := cloneClip(e.clip)
+	beforeModes := cloneFCurveModes(e.fcurve.modes)
+	nextClip := cloneClip(e.clip)
+	nextModes := cloneFCurveModes(e.fcurve.modes)
+	track = findTrack(nextClip, target, property)
+	if track < 0 && target == "" {
+		// A track naming the clip's own object explicitly drives the same field as one with an empty target.
+		track = findTrack(nextClip, e.clipMeta.target, property)
+	}
+	if track < 0 {
+		nextClip.Tracks = append(nextClip.Tracks, resource.Track{Target: target, Property: property})
+		track = len(nextClip.Tracks) - 1
+	}
+	tr := &nextClip.Tracks[track]
+	key = slices.IndexFunc(tr.Keys, func(k resource.Key) bool { return k.Time == t })
+	if key >= 0 {
+		tr.Keys[key].Value = value
+		recomputeAutoTangentsForTrack(tr, nextClip.Length, nextModes)
+	} else {
+		oldLen := len(tr.Keys)
 		k := resource.Key{Time: t, Value: value}
 		if p.Kind == animclip.KindBool {
 			k.Interp = resource.InterpStep
 		}
 		key = insertKey(tr, k)
-		return nil
-	})
-	if err != nil {
+		nextModes = shiftFCurveModesOnInsert(nextModes, *tr, key, oldLen)
+		clampTrackBezierHandles(tr)
+		recomputeAutoTangentsForTrack(tr, nextClip.Length, nextModes)
+	}
+	if err := e.checkClip(nextClip, e.clipMeta.target); err != nil {
 		return -1, -1, err
+	}
+	if !reflect.DeepEqual(beforeClip, nextClip) || !reflect.DeepEqual(beforeModes, nextModes) {
+		e.History.Execute(&clipCmd{
+			ed:          e,
+			label:       "Key " + property,
+			before:      beforeClip,
+			after:       nextClip,
+			hasModes:    true,
+			beforeModes: beforeModes,
+			afterModes:  nextModes,
+		})
 	}
 	e.selectClipKey(track, key)
 	return track, key, nil
@@ -749,7 +772,11 @@ func (e *Editor) SetKeyValue(track, key int, value float64) error {
 
 // SetKeyInterp sets how key key on track track moves to the next key, as an undoable command.
 // Switching a numeric key to resource.InterpBezier initializes smooth Auto cubic Bezier tangents when its handles (or the following key's incoming handle) are unset.
+// Switching away from resource.InterpBezier clears any inactive handles so non-Bezier keys never retain dead tangent fields.
 func (e *Editor) SetKeyInterp(track, key int, interp resource.Interp) error {
+	if e == nil {
+		return ErrNoClip
+	}
 	if interp != "" && !interp.Valid() {
 		return fmt.Errorf("editor: unknown interpolation %q", interp)
 	}
@@ -787,26 +814,7 @@ func (e *Editor) SetKeyInterp(track, key int, interp resource.Interp) error {
 	nextClip := cloneClip(e.clip)
 	nextModes := cloneFCurveModes(e.fcurve.modes)
 	tr := &nextClip.Tracks[track]
-	tr.Keys[key].Interp = interp
-	if interp == resource.InterpBezier {
-		in, out := computeAutoTangents(tr.Keys, key, nextClip.Length)
-		if tr.Keys[key].In == nil {
-			tr.Keys[key].In = in
-		}
-		if tr.Keys[key].Out == nil {
-			tr.Keys[key].Out = out
-		}
-		if _, has := nextModes[fcurveKeyID(*tr, key)]; !has {
-			nextModes = e.setModeInMap(nextModes, *tr, key, FCurveHandleAuto)
-		}
-		if key+1 < len(tr.Keys) && tr.Keys[key+1].In == nil {
-			nextIn, _ := computeAutoTangents(tr.Keys, key+1, nextClip.Length)
-			tr.Keys[key+1].In = nextIn
-			if _, has := nextModes[fcurveKeyID(*tr, key+1)]; !has {
-				nextModes = e.setModeInMap(nextModes, *tr, key+1, FCurveHandleAuto)
-			}
-		}
-	}
+	nextModes = e.applyKeyInterpToTrack(tr, key, nextClip.Length, interp, nextModes)
 	if err := e.checkClip(nextClip, e.clipMeta.target); err != nil {
 		return err
 	}
@@ -827,25 +835,39 @@ func (e *Editor) SetKeyInterp(track, key int, interp resource.Interp) error {
 
 // MoveKey moves key key on track track to time to, as an undoable command, and returns the key's index after the track's keys are put back in time order. It refuses a time outside the clip or one another key on the track already has.
 func (e *Editor) MoveKey(track, key int, to time.Duration) (int, error) {
+	if e == nil || e.clip == nil {
+		return -1, ErrNoClip
+	}
+	if e.playing {
+		return -1, ErrPlaying
+	}
 	t, err := e.clipSeconds(to)
 	if err != nil {
 		return -1, err
 	}
-	moved := key
-	err = e.editKey("Move key", track, key, func(c *resource.Animation, tr *resource.Track) error {
-		if tr.IsFrameTrack() {
-			for i, k := range tr.Frames {
-				if i != key && k.Time == t {
-					return fmt.Errorf("editor: track %q already has a key at %vs", tr.Property, t)
+	e.CancelFCurveDrag()
+	if track < 0 || track >= len(e.clip.Tracks) {
+		return -1, fmt.Errorf("editor: clip has no track %d", track)
+	}
+	origTr := &e.clip.Tracks[track]
+	if key < 0 || key >= trackKeyLen(*origTr) {
+		return -1, fmt.Errorf("editor: track %q has no key %d", origTr.Property, key)
+	}
+	if origTr.IsFrameTrack() || origTr.IsColorTrack() {
+		moved := key
+		err = e.editKey("Move key", track, key, func(c *resource.Animation, tr *resource.Track) error {
+			if tr.IsFrameTrack() {
+				for i, k := range tr.Frames {
+					if i != key && k.Time == t {
+						return fmt.Errorf("editor: track %q already has a key at %vs", tr.Property, t)
+					}
 				}
+				k := tr.Frames[key]
+				k.Time = t
+				tr.Frames = slices.Delete(tr.Frames, key, key+1)
+				moved = insertFrameKey(tr, k)
+				return nil
 			}
-			k := tr.Frames[key]
-			k.Time = t
-			tr.Frames = slices.Delete(tr.Frames, key, key+1)
-			moved = insertFrameKey(tr, k)
-			return nil
-		}
-		if tr.IsColorTrack() {
 			for i, k := range tr.Colors {
 				if i != key && k.Time == t {
 					return fmt.Errorf("editor: track %q already has a key at %vs", tr.Property, t)
@@ -856,74 +878,184 @@ func (e *Editor) MoveKey(track, key int, to time.Duration) (int, error) {
 			tr.Colors = slices.Delete(tr.Colors, key, key+1)
 			moved = insertColorKey(tr, k)
 			return nil
+		})
+		if err != nil {
+			return -1, err
 		}
-		for i, k := range tr.Keys {
-			if i != key && k.Time == t {
-				return fmt.Errorf("editor: track %q already has a key at %vs", tr.Property, t)
-			}
+		e.selectClipKey(track, moved)
+		return moved, nil
+	}
+	for i, k := range origTr.Keys {
+		if i != key && k.Time == t {
+			return -1, fmt.Errorf("editor: track %q already has a key at %vs", origTr.Property, t)
 		}
-		k := tr.Keys[key]
-		k.Time = t
-		tr.Keys = slices.Delete(tr.Keys, key, key+1)
-		moved = insertKey(tr, k)
-		clampTrackBezierHandles(tr)
-		recomputeAutoTangentsForTrack(tr, c.Length, e.fcurve.modes)
-		return nil
-	})
-	if err != nil {
+	}
+	beforeClip := cloneClip(e.clip)
+	beforeModes := cloneFCurveModes(e.fcurve.modes)
+	beforeSel := slices.Clone(e.fcurve.selKeys)
+	beforeSelKey := e.selKey
+	nextClip := cloneClip(e.clip)
+	nextModes := cloneFCurveModes(e.fcurve.modes)
+	tr := &nextClip.Tracks[track]
+	k := tr.Keys[key]
+	k.Time = t
+	tr.Keys = slices.Delete(tr.Keys, key, key+1)
+	moved := insertKey(tr, k)
+	nextModes = remapFCurveModesOnMove(nextModes, *tr, key, moved, len(tr.Keys))
+	clampTrackBezierHandles(tr)
+	recomputeAutoTangentsForTrack(tr, nextClip.Length, nextModes)
+	if err := e.checkClip(nextClip, e.clipMeta.target); err != nil {
 		return -1, err
 	}
-	e.selectClipKey(track, moved)
+	afterSel := []FCurveKeyRef{{Track: track, Key: moved}}
+	afterSelKey := clipKeyRef{track: track, key: moved}
+	if !reflect.DeepEqual(beforeClip, nextClip) || !reflect.DeepEqual(beforeModes, nextModes) {
+		e.History.Execute(&clipCmd{
+			ed:           e,
+			label:        "Move key",
+			before:       beforeClip,
+			after:        nextClip,
+			hasModes:     true,
+			beforeModes:  beforeModes,
+			afterModes:   nextModes,
+			hasSel:       true,
+			beforeSel:    beforeSel,
+			afterSel:     afterSel,
+			beforeSelKey: beforeSelKey,
+			afterSelKey:  afterSelKey,
+		})
+	} else {
+		e.selectClipKey(track, moved)
+	}
 	return moved, nil
 }
 
 // DeleteKey deletes key key on track track as an undoable command; deleting a track's last key removes the track.
 func (e *Editor) DeleteKey(track, key int) error {
-	err := e.editKey("Delete key", track, key, func(c *resource.Animation, tr *resource.Track) error {
-		if tr.IsFrameTrack() {
-			tr.Frames = slices.Delete(tr.Frames, key, key+1)
-			if len(tr.Frames) == 0 {
-				c.Tracks = slices.Delete(c.Tracks, track, track+1)
+	if e == nil || e.clip == nil {
+		return ErrNoClip
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	e.CancelFCurveDrag()
+	if track < 0 || track >= len(e.clip.Tracks) {
+		return fmt.Errorf("editor: clip has no track %d", track)
+	}
+	origTr := &e.clip.Tracks[track]
+	if key < 0 || key >= trackKeyLen(*origTr) {
+		return fmt.Errorf("editor: track %q has no key %d", origTr.Property, key)
+	}
+	if origTr.IsFrameTrack() || origTr.IsColorTrack() {
+		err := e.editKey("Delete key", track, key, func(c *resource.Animation, tr *resource.Track) error {
+			if tr.IsFrameTrack() {
+				tr.Frames = slices.Delete(tr.Frames, key, key+1)
+				if len(tr.Frames) == 0 {
+					c.Tracks = slices.Delete(c.Tracks, track, track+1)
+				}
+				return nil
 			}
-			return nil
-		}
-		if tr.IsColorTrack() {
 			tr.Colors = slices.Delete(tr.Colors, key, key+1)
 			if len(tr.Colors) == 0 {
 				c.Tracks = slices.Delete(c.Tracks, track, track+1)
 			}
 			return nil
+		})
+		if err == nil {
+			e.selKey = clipKeyRef{-1, -1}
+			e.fcurve.selKeys = nil
 		}
-		tr.Keys = slices.Delete(tr.Keys, key, key+1)
-		if len(tr.Keys) == 0 {
-			c.Tracks = slices.Delete(c.Tracks, track, track+1)
-		} else {
-			clampTrackBezierHandles(tr)
-			recomputeAutoTangentsForTrack(tr, c.Length, e.fcurve.modes)
-		}
-		return nil
-	})
-	if err == nil {
-		e.selKey = clipKeyRef{-1, -1}
-		e.fcurve.selKeys = nil
+		return err
 	}
-	return err
+	beforeClip := cloneClip(e.clip)
+	beforeModes := cloneFCurveModes(e.fcurve.modes)
+	beforeHidden := cloneStringBoolMap(e.fcurve.hiddenTracks)
+	beforeSel := slices.Clone(e.fcurve.selKeys)
+	beforeSelKey := e.selKey
+	nextClip := cloneClip(e.clip)
+	nextModes := cloneFCurveModes(e.fcurve.modes)
+	nextHidden := cloneStringBoolMap(e.fcurve.hiddenTracks)
+	tr := &nextClip.Tracks[track]
+	removedTrack := *tr
+	oldLen := len(tr.Keys)
+	tr.Keys = slices.Delete(tr.Keys, key, key+1)
+	if len(tr.Keys) == 0 {
+		nextClip.Tracks = slices.Delete(nextClip.Tracks, track, track+1)
+		deleteFCurveModesForTrack(nextModes, removedTrack)
+		delete(nextHidden, fcurveTrackID(removedTrack))
+	} else {
+		nextModes = shiftFCurveModesOnDelete(nextModes, *tr, key, oldLen)
+		clampTrackBezierHandles(tr)
+		recomputeAutoTangentsForTrack(tr, nextClip.Length, nextModes)
+	}
+	if err := e.checkClip(nextClip, e.clipMeta.target); err != nil {
+		return err
+	}
+	e.History.Execute(&clipCmd{
+		ed:           e,
+		label:        "Delete key",
+		before:       beforeClip,
+		after:        nextClip,
+		hasModes:     true,
+		beforeModes:  beforeModes,
+		afterModes:   nextModes,
+		hasHidden:    true,
+		beforeHidden: beforeHidden,
+		afterHidden:  nextHidden,
+		hasSel:       true,
+		beforeSel:    beforeSel,
+		afterSel:     nil,
+		beforeSelKey: beforeSelKey,
+		afterSelKey:  clipKeyRef{-1, -1},
+	})
+	return nil
 }
 
 // RemoveClipTrack removes track track and all its keys from the open clip as an undoable command.
 func (e *Editor) RemoveClipTrack(track int) error {
-	err := e.editClip("Remove track", func(c *resource.Animation) error {
-		if track < 0 || track >= len(c.Tracks) {
-			return fmt.Errorf("editor: clip has no track %d", track)
-		}
-		c.Tracks = slices.Delete(c.Tracks, track, track+1)
-		return nil
-	})
-	if err == nil {
-		e.selKey = clipKeyRef{-1, -1}
-		e.fcurve.selKeys = nil
+	if e == nil || e.clip == nil {
+		return ErrNoClip
 	}
-	return err
+	if e.playing {
+		return ErrPlaying
+	}
+	e.CancelFCurveDrag()
+	if track < 0 || track >= len(e.clip.Tracks) {
+		return fmt.Errorf("editor: clip has no track %d", track)
+	}
+	beforeClip := cloneClip(e.clip)
+	beforeModes := cloneFCurveModes(e.fcurve.modes)
+	beforeHidden := cloneStringBoolMap(e.fcurve.hiddenTracks)
+	beforeSel := slices.Clone(e.fcurve.selKeys)
+	beforeSelKey := e.selKey
+	nextClip := cloneClip(e.clip)
+	nextModes := cloneFCurveModes(e.fcurve.modes)
+	nextHidden := cloneStringBoolMap(e.fcurve.hiddenTracks)
+	removedTrack := nextClip.Tracks[track]
+	nextClip.Tracks = slices.Delete(nextClip.Tracks, track, track+1)
+	deleteFCurveModesForTrack(nextModes, removedTrack)
+	delete(nextHidden, fcurveTrackID(removedTrack))
+	if err := e.checkClip(nextClip, e.clipMeta.target); err != nil {
+		return err
+	}
+	e.History.Execute(&clipCmd{
+		ed:           e,
+		label:        "Remove track",
+		before:       beforeClip,
+		after:        nextClip,
+		hasModes:     true,
+		beforeModes:  beforeModes,
+		afterModes:   nextModes,
+		hasHidden:    true,
+		beforeHidden: beforeHidden,
+		afterHidden:  nextHidden,
+		hasSel:       true,
+		beforeSel:    beforeSel,
+		afterSel:     nil,
+		beforeSelKey: beforeSelKey,
+		afterSelKey:  clipKeyRef{-1, -1},
+	})
+	return nil
 }
 
 // AddClipEvent adds an event named name at time at to the open clip, after any events already at that time, as an undoable command.
@@ -1163,6 +1295,12 @@ func (e *Editor) refreshClipPreview() {
 		e.clipErr = e.BuildErr
 		e.stopClipLoop()
 		return
+	}
+	if e.CutsceneOpen() && e.cutscene.fcurveAnimPath != "" && e.clipMeta.target != "" {
+		if obj, _, _ := e.FindObject(e.clipMeta.target); obj == nil {
+			e.stopClipLoop()
+			return
+		}
 	}
 	built, player, err := e.buildClipPreview()
 	if err != nil {
@@ -1411,8 +1549,37 @@ func (e *Editor) editClip(label string, fn func(c *resource.Animation) error) er
 	return nil
 }
 
+type cutsceneFCurveBinding struct {
+	viewMode AnimationViewMode
+	trackIdx int
+	clipIdx  int
+	animPath string
+}
+
+func (e *Editor) currentCutsceneFCurveBinding() cutsceneFCurveBinding {
+	return cutsceneFCurveBinding{
+		viewMode: e.cutscene.viewMode,
+		trackIdx: e.cutscene.fcurveTrackIdx,
+		clipIdx:  e.cutscene.fcurveClipIdx,
+		animPath: e.cutscene.fcurveAnimPath,
+	}
+}
+
+func emptyCutsceneFCurveBinding() cutsceneFCurveBinding {
+	return cutsceneFCurveBinding{
+		viewMode: AnimationViewDopeSheet,
+		trackIdx: -1,
+		clipIdx:  -1,
+		animPath: "",
+	}
+}
+
 // swapClipWithSaved records replacing the open clip, its file, target, saved encoding, and disk snapshot as one undoable command.
 func (e *Editor) swapClipWithSaved(label string, clip *resource.Animation, meta clipMeta, saved []byte, diskSnap diskSnapshot) {
+	e.swapClipWithSavedAndCutsceneBinding(label, clip, meta, saved, diskSnap, emptyCutsceneFCurveBinding())
+}
+
+func (e *Editor) swapClipWithSavedAndCutsceneBinding(label string, clip *resource.Animation, meta clipMeta, saved []byte, diskSnap diskSnapshot, nextBind cutsceneFCurveBinding) {
 	e.CancelFCurveDrag()
 	before, after := e.clipMeta, meta
 	beforeSaved := append([]byte(nil), e.clipSaved...)
@@ -1420,21 +1587,29 @@ func (e *Editor) swapClipWithSaved(label string, clip *resource.Animation, meta 
 	beforeDisk := e.disk.clipDisk
 	afterDisk := diskSnap
 	beforeModes := cloneFCurveModes(e.fcurve.modes)
+	beforeHidden := cloneStringBoolMap(e.fcurve.hiddenTracks)
+	beforeBind := e.currentCutsceneFCurveBinding()
 	e.History.Execute(&clipCmd{
-		ed:          e,
-		label:       label,
-		before:      cloneClip(e.clip),
-		after:       cloneClip(clip),
-		beforeMeta:  &before,
-		afterMeta:   &after,
-		hasSaved:    true,
-		beforeSaved: beforeSaved,
-		afterSaved:  afterSaved,
-		beforeDisk:  beforeDisk,
-		afterDisk:   afterDisk,
-		hasModes:    true,
-		beforeModes: beforeModes,
-		afterModes:  nil,
+		ed:              e,
+		label:           label,
+		before:          cloneClip(e.clip),
+		after:           cloneClip(clip),
+		beforeMeta:      &before,
+		afterMeta:       &after,
+		hasSaved:        true,
+		beforeSaved:     beforeSaved,
+		afterSaved:      afterSaved,
+		beforeDisk:      beforeDisk,
+		afterDisk:       afterDisk,
+		hasModes:        true,
+		beforeModes:     beforeModes,
+		afterModes:      nil,
+		hasHidden:       true,
+		beforeHidden:    beforeHidden,
+		afterHidden:     nil,
+		hasCutsceneBind: true,
+		beforeCutBind:   beforeBind,
+		afterCutBind:    nextBind,
 	})
 }
 
@@ -1453,19 +1628,44 @@ type clipCmd struct {
 	hasModes              bool
 	beforeModes           map[fcurveTrackKey]FCurveHandleMode
 	afterModes            map[fcurveTrackKey]FCurveHandleMode
+	hasHidden             bool
+	beforeHidden          map[string]bool
+	afterHidden           map[string]bool
+	hasSel                bool
+	beforeSel             []FCurveKeyRef
+	afterSel              []FCurveKeyRef
+	beforeSelKey          clipKeyRef
+	afterSelKey           clipKeyRef
+	hasCutsceneBind       bool
+	beforeCutBind         cutsceneFCurveBinding
+	afterCutBind          cutsceneFCurveBinding
 }
 
 func (c *clipCmd) Label() string { return c.label }
 
-func (c *clipCmd) Do() { c.apply(c.after, c.afterMeta, c.afterSaved, c.afterDisk, c.afterModes) }
+func (c *clipCmd) Do() {
+	c.apply(c.after, c.afterMeta, c.afterSaved, c.afterDisk, c.afterModes, c.afterHidden, c.afterSel, c.afterSelKey, c.afterCutBind)
+}
 
-func (c *clipCmd) Undo() { c.apply(c.before, c.beforeMeta, c.beforeSaved, c.beforeDisk, c.beforeModes) }
+func (c *clipCmd) Undo() {
+	c.apply(c.before, c.beforeMeta, c.beforeSaved, c.beforeDisk, c.beforeModes, c.beforeHidden, c.beforeSel, c.beforeSelKey, c.beforeCutBind)
+}
 
-func (c *clipCmd) apply(clip *resource.Animation, meta *clipMeta, saved []byte, diskSnap diskSnapshot, modes map[fcurveTrackKey]FCurveHandleMode) {
+func (c *clipCmd) apply(clip *resource.Animation, meta *clipMeta, saved []byte, diskSnap diskSnapshot, modes map[fcurveTrackKey]FCurveHandleMode, hidden map[string]bool, sel []FCurveKeyRef, selKey clipKeyRef, bind cutsceneFCurveBinding) {
 	e := c.ed
 	e.clip = cloneClip(clip)
 	if c.hasModes {
 		e.fcurve.modes = cloneFCurveModes(modes)
+	}
+	if c.hasHidden {
+		e.fcurve.hiddenTracks = cloneStringBoolMap(hidden)
+	}
+	if c.hasCutsceneBind {
+		e.cutscene.viewMode = bind.viewMode
+		e.cutscene.fcurveTrackIdx = bind.trackIdx
+		e.cutscene.fcurveClipIdx = bind.clipIdx
+		e.cutscene.fcurveAnimPath = bind.animPath
+		e.cutscene.structRev++
 	}
 	if meta != nil {
 		if !c.retarget {
@@ -1475,9 +1675,22 @@ func (c *clipCmd) apply(clip *resource.Animation, meta *clipMeta, saved []byte, 
 			e.selKey = clipKeyRef{-1, -1}
 			e.fcurve.selKeys = nil
 			e.fcurve.viewportInit = false
-			e.fcurve.hiddenTracks = nil
+			if !c.hasHidden {
+				e.fcurve.hiddenTracks = nil
+			}
 		}
 		e.clipMeta = *meta
+	}
+	if c.hasSel {
+		e.fcurve.selKeys = normalizeFCurveKeyRefs(e.clip, sel)
+		e.selKey = selKey
+		if e.selKey.track >= 0 && !e.validNumericKey(e.selKey.track, e.selKey.key) {
+			if len(e.fcurve.selKeys) > 0 {
+				e.selKey = clipKeyRef{track: e.fcurve.selKeys[0].Track, key: e.fcurve.selKeys[0].Key}
+			} else {
+				e.selKey = clipKeyRef{-1, -1}
+			}
+		}
 	}
 	if c.hasSaved {
 		if len(saved) > 0 {
@@ -1491,7 +1704,7 @@ func (c *clipCmd) apply(clip *resource.Animation, meta *clipMeta, saved []byte, 
 			e.clearClipDiskSnapshot()
 		}
 	}
-	if e.CutsceneOpen() && e.cutscene.fcurveAnimPath != "" {
+	if e.CutsceneOpen() && (e.cutscene.fcurveAnimPath != "" || (c.hasCutsceneBind && (c.beforeCutBind.animPath != "" || c.afterCutBind.animPath != ""))) {
 		e.refreshCutscenePreview()
 	}
 	e.Status = c.label

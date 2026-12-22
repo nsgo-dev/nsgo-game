@@ -343,7 +343,9 @@ strings:
   anim.eventsSection: 事件
   anim.fcurveAutoTangents: 自动切线
   anim.fcurveAutoTangentsTooltip: 为所选关键帧重新计算平滑的三次贝塞尔切线
-  anim.fcurveCanvasLabel: F-Curve 曲线图
+  anim.fcurveCanvasLabel: 曲线图
+  anim.fcurveDeleteKeys: 删除关键帧
+  anim.fcurveDeleteKeysTooltip: 删除选中的关键帧
   anim.fcurveFitAll: 适配全部
   anim.fcurveFitAllTooltip: 缩放视图以显示所有可见曲线
   anim.fcurveFitSelected: 适配选中
@@ -351,6 +353,7 @@ strings:
   anim.fcurveHandleModeLabel: 切线手柄模式：{mode}
   anim.fcurveHandleModeTooltip: 将贝塞尔切线手柄模式设为{mode}
   anim.fcurveHandles: 贝塞尔手柄
+  anim.fcurveInterpLabel: 所选关键帧插值
   anim.fcurveModeAligned: 对齐
   anim.fcurveModeAuto: 自动
   anim.fcurveModeBroken: 断开
@@ -1986,7 +1989,7 @@ strings:
   cutscene.easeMoreLabel: 更多缓动
   cutscene.easeOut: 缓出
   cutscene.easing: 缓动
-  cutscene.editFCurves: 编辑 F-Curve 曲线
+  cutscene.editFCurves: 编辑曲线
   cutscene.emptyInspector: 在时间轴上选择一个片段以查看其时间与缓动参数。
   cutscene.ext.animation: 动画文件
   cutscene.ext.cutscene: 子过场

@@ -344,6 +344,8 @@ strings:
   anim.fcurveAutoTangents: Auto Tangents
   anim.fcurveAutoTangentsTooltip: Recompute smooth cubic Bezier tangents for selected keys
   anim.fcurveCanvasLabel: F-Curve Graph
+  anim.fcurveDeleteKeys: Delete Keys
+  anim.fcurveDeleteKeysTooltip: Delete selected keyframes
   anim.fcurveFitAll: Fit All
   anim.fcurveFitAllTooltip: Fit all visible curves into the graph view
   anim.fcurveFitSelected: Fit Selected
@@ -351,6 +353,7 @@ strings:
   anim.fcurveHandleModeLabel: Handle Mode {mode}
   anim.fcurveHandleModeTooltip: Set Bezier tangent handle mode to {mode}
   anim.fcurveHandles: Bezier Handles
+  anim.fcurveInterpLabel: Selected key interpolation
   anim.fcurveModeAligned: Aligned
   anim.fcurveModeAuto: Auto
   anim.fcurveModeBroken: Broken

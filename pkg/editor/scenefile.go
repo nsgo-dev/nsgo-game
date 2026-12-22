@@ -135,6 +135,7 @@ func (e *Editor) SaveAll() error {
 			return err
 		}
 	}
+	e.CancelFCurveDrag()
 	if e.ClipDirty() {
 		switch {
 		case e.OnSaveClip != nil:
