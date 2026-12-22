@@ -38,12 +38,21 @@ func (r *Renderer) DrawLayout() *gpu.BindGroupLayout {
 // while still reusing the renderer's culling, LOD selection, skinning, morph
 // targets, and transforms. Passing nil restores normal shading.
 //
+// Call SetOverrideMaterial before [Renderer.Prepare] / [Renderer.PrepareScene]
+// when the scene contains skinned meshes (so CPU skinning updates standard
+// mesh vertex buffers) or vertex-colored meshes drawn with a non-colored
+// override shader (so fallback uncolored vertex buffers are uploaded). Setting
+// or updating uniform parameters after Prepare still takes effect because
+// RecordScene and CaptureFrame flush dirty uniforms before opening a pass.
+//
 // The caller retains ownership of mat (Renderer.Close never closes it). For
 // shaders that transform vertices by each part's world transform, create mat
 // with CameraLayout: r.CameraLayout() and DrawLayout: r.DrawLayout(); set
 // Cull: gpu.CullNone if mirrored or double-sided parts should render from both
 // sides under the override. Automatic batch instancing is bypassed while an
-// override material is active.
+// override material is active. A closed/invalid material or an instanced
+// CustomMaterial (non-empty InstanceLayouts) is ignored and falls back to
+// normal shading.
 func (r *Renderer) SetOverrideMaterial(mat *render3d.CustomMaterial) {
 	if r == nil || r.closed {
 		return
@@ -55,6 +64,19 @@ func (r *Renderer) SetOverrideMaterial(mat *render3d.CustomMaterial) {
 // [Renderer.SetOverrideMaterial], or nil when normal shading is active.
 func (r *Renderer) OverrideMaterial() *render3d.CustomMaterial {
 	if r == nil || r.closed {
+		return nil
+	}
+	return r.overrideMat
+}
+
+// activeOverrideMaterial returns r.overrideMat when it is non-nil, valid, and
+// compatible with per-part non-instanced rendering; otherwise it returns nil
+// so Renderer falls back cleanly to normal shading instead of rendering blank.
+func (r *Renderer) activeOverrideMaterial() *render3d.CustomMaterial {
+	if r == nil || r.closed || r.overrideMat == nil {
+		return nil
+	}
+	if !r.overrideMat.Valid() || len(r.overrideMat.InstanceLayouts()) > 0 {
 		return nil
 	}
 	return r.overrideMat
@@ -82,13 +104,20 @@ func (r *Renderer) SetTransparentSort(cmp func(a, b render3d.ResolvedDraw) int) 
 
 // SetViewportRect configures an optional pixel-space sub-viewport rectangle
 // (x, y, width, height) in top-left coordinates applied to render passes
-// recorded by [Renderer.RecordScene] (for split-screen and picture-in-picture
-// rendering). Passing non-positive or non-finite width/height clears the
-// sub-viewport so RecordScene renders across the full target.
+// recorded by [Renderer.RecordScene] and [Renderer.CaptureFrame] (for
+// split-screen and picture-in-picture rendering). Passing non-positive or
+// non-finite width/height clears the sub-viewport so RecordScene renders
+// across the full target.
 //
 // When no explicit scissor rectangle is active via [Renderer.SetScissorRect],
 // the scissor rectangle matches the clamped viewport rectangle. Coordinates are
 // clamped to the target's pixel bounds [0, W] x [0, H].
+//
+// Note: screen-space effects that index framebuffer coordinates from a (0, 0)
+// origin (such as clustered local lights, SSAO, and SSR) assume full-target
+// coordinates. For full-featured lit split-screen views with local lights or
+// screen-space effects, render each view into its own [render3d.RenderTexture]
+// or use [render3d.ViewportRenderer].
 func (r *Renderer) SetViewportRect(x, y, width, height float32) {
 	if r == nil {
 		return
@@ -123,11 +152,11 @@ func (r *Renderer) ViewportRect() (x, y, width, height float32, active bool) {
 
 // SetScissorRect configures an optional pixel-space scissor rectangle
 // (x, y, width, height) in top-left coordinates applied independently of the
-// viewport in [Renderer.RecordScene]. Coordinates are clamped to the target's
-// pixel bounds [0, W] x [0, H]; a zero-area or out-of-bounds scissor skips
-// draws safely without passing an invalid rectangle to the GPU. Passing
-// negative width or height clears the custom scissor (same as
-// [Renderer.ClearScissorRect]).
+// viewport in [Renderer.RecordScene] and [Renderer.CaptureFrame]. Coordinates
+// are clamped to the target's pixel bounds [0, W] x [0, H]; a zero-area or
+// out-of-bounds scissor skips draws safely without passing an invalid
+// rectangle to the GPU. Passing negative width or height clears the custom
+// scissor (same as [Renderer.ClearScissorRect]).
 func (r *Renderer) SetScissorRect(x, y, width, height int32) {
 	if r == nil {
 		return
@@ -199,56 +228,52 @@ func (r *Renderer) sortByRenderQueueOffsetPreservingOrder(draws []render3d.Resol
 	}
 }
 
-func (r *Renderer) drawOpaqueOrdered(pass *gpu.RenderPass, overlays bool) {
-	draws := r.plan.Opaque
-	if len(draws) <= 1 {
-		r.drawOpaqueBatched(pass, overlays)
-		return
-	}
-	firstOrder := draws[0].RenderOrder
-	mixed := false
-	for i := 1; i < len(draws); i++ {
-		if draws[i].RenderOrder != firstOrder {
-			mixed = true
-			break
-		}
-	}
-	if !mixed {
-		r.drawOpaqueBatched(pass, overlays)
-		return
-	}
-	// Partition contiguous RenderOrder tiers so automatic batch instancing
-	// never merges parts across different RenderOrder values.
-	orig := r.plan.Opaque
-	defer func() { r.plan.Opaque = orig }()
-	for i := 0; i < len(orig); {
-		order := orig[i].RenderOrder
-		j := i + 1
-		for j < len(orig) && orig[j].RenderOrder == order {
-			j++
-		}
-		r.plan.Opaque = orig[i:j]
-		r.drawOpaqueBatched(pass, overlays)
-		i = j
-	}
-}
-
 func isColoredVertexLayout(l gpu.VertexBufferLayout) bool {
 	want := render3d.ColoredVertexLayout()
 	return l.Stride == want.Stride && len(l.Attributes) == len(want.Attributes)
 }
 
-func (r *Renderer) prepareOverrideMaterial() error {
-	om := r.overrideMat
-	if om == nil || !om.Valid() {
-		return nil
-	}
-	if om.Dirty() {
-		if err := om.Sync(r.dev); err != nil {
-			return fmt.Errorf("scenemodel: sync override material: %w", err)
+// invalidateCPUSkinStatesForGPU clears cached pose validity on parts that were
+// posed on CPU during an override pass so switching back to GPU skinning
+// uploads the current joint matrices into newly created GPUBoneTexture buffers
+// even when joints did not move between frames.
+func (r *Renderer) invalidateCPUSkinStatesForGPU() {
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		for pi := range he.parts {
+			pr := &he.parts[pi]
+			if pr.skin != nil && !pr.skin.gpuMode {
+				pr.skin.valid = false
+			}
+			for _, ls := range pr.lodSkins {
+				if ls != nil && !ls.gpuMode {
+					ls.valid = false
+				}
+			}
 		}
 	}
-	if isColoredVertexLayout(om.VertexLayout()) || len(om.InstanceLayouts()) > 0 {
+}
+
+func (r *Renderer) syncOverrideMaterial() error {
+	om := r.activeOverrideMaterial()
+	if om == nil || !om.Dirty() {
+		return nil
+	}
+	if err := om.Sync(r.dev); err != nil {
+		return fmt.Errorf("scenemodel: sync override material: %w", err)
+	}
+	return nil
+}
+
+func (r *Renderer) prepareOverrideMaterial() error {
+	om := r.activeOverrideMaterial()
+	if om == nil {
+		return nil
+	}
+	if err := r.syncOverrideMaterial(); err != nil {
+		return err
+	}
+	if isColoredVertexLayout(om.VertexLayout()) {
 		return nil
 	}
 	ensureList := func(draws []render3d.ResolvedDraw) error {
@@ -264,7 +289,23 @@ func (r *Renderer) prepareOverrideMaterial() error {
 				continue
 			}
 			pr := r.partRecordFor(rd.ID)
-			if pr == nil || pr.part == nil || len(pr.part.Mesh.Positions) == 0 {
+			if pr == nil || pr.part == nil {
+				continue
+			}
+			srcMesh := &pr.part.Mesh
+			srcColors := pr.part.VertexColors
+			skinState := pr.skin
+			if rd.LODIndex >= 0 && rd.LODIndex < len(pr.part.LODs) {
+				lv := &pr.part.LODs[rd.LODIndex]
+				if len(lv.Mesh.Positions) > 0 {
+					srcMesh = &lv.Mesh
+					srcColors = lv.VertexColors
+				}
+				if rd.LODIndex > 0 && rd.LODIndex < len(pr.lodSkins) {
+					skinState = pr.lodSkins[rd.LODIndex]
+				}
+			}
+			if len(srcMesh.Positions) == 0 {
 				continue
 			}
 			var (
@@ -272,7 +313,7 @@ func (r *Renderer) prepareOverrideMaterial() error {
 				err error
 			)
 			runInScopeScenemodel(r.cx, func() {
-				gm, err = render3d.UploadMesh(nil, r.dev, pr.part.Mesh, render3d.MeshUpload{
+				gm, err = render3d.UploadMesh(nil, r.dev, *srcMesh, render3d.MeshUpload{
 					Label:    fmt.Sprintf("%s.mesh.%d.override", r.label, sm.slot),
 					Retained: r.opts.Retained,
 				})
@@ -282,6 +323,11 @@ func (r *Renderer) prepareOverrideMaterial() error {
 			}
 			sm.gpu = gm
 			r.residentBufferBytes += gm.ByteSize()
+			// If this part (or LOD) was posed on CPU, immediately sync its posed vertices
+			// into the newly created standard vertex buffer so the first override draw is posed.
+			if skinState != nil && skinState.valid && len(skinState.pos) == len(srcMesh.Positions) {
+				r.writeSkinnedMesh(skinState, srcMesh, srcColors, rd.MeshID, true)
+			}
 		}
 		return nil
 	}
@@ -294,14 +340,14 @@ func (r *Renderer) prepareOverrideMaterial() error {
 	return ensureList(r.blended)
 }
 
-func (r *Renderer) drawOverrideList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw, overlays bool) {
-	om := r.overrideMat
-	if om == nil || !om.Valid() || len(draws) == 0 || len(om.InstanceLayouts()) > 0 {
+func (r *Renderer) drawOverrideList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw, overlays, countOpaqueStats bool) {
+	om := r.activeOverrideMaterial()
+	if om == nil || len(draws) == 0 {
 		return
 	}
 	wantColored := isColoredVertexLayout(om.VertexLayout())
 	fc := r.activeCapture()
-	boundCam := false
+	boundPipeline := false
 	for _, rd := range draws {
 		if rd.PipelineID == fogVolumePipelineID || isOverlay(rd) != overlays {
 			continue
@@ -317,32 +363,38 @@ func (r *Renderer) drawOverrideList(pass *gpu.RenderPass, draws []render3d.Resol
 		if mesh == nil {
 			continue
 		}
-		pd := r.partDrawFor(pr, rd)
-		if !boundCam {
-			pass.SetBindGroup(render3d.CameraGroup, r.cam.BindGroup())
-			boundCam = true
-		}
-		if pd != nil && pd.group != nil && pd.group.Valid() {
-			pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-		}
 		if wantColored {
 			if mesh.colored == nil || !mesh.colored.Valid() {
 				continue
 			}
-			om.Bind(pass)
-			mesh.colored.Draw(pass)
 		} else {
 			if mesh.gpu == nil || !mesh.gpu.Valid() {
 				continue
 			}
-			om.Draw(pass, mesh.gpu)
 		}
-		r.batchInst.stats.UnbatchedDraws++
-		r.batchInst.stats.DrawCalls++
+		pd := r.partDrawFor(pr, rd)
+		if pd == nil || pd.group == nil || !pd.group.Valid() {
+			continue
+		}
+		if !boundPipeline {
+			pass.SetBindGroup(render3d.CameraGroup, r.cam.BindGroup())
+			om.Bind(pass)
+			boundPipeline = true
+		}
+		pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
+		if wantColored {
+			mesh.colored.Draw(pass)
+		} else {
+			mesh.gpu.Draw(pass)
+		}
+		if countOpaqueStats {
+			r.batchInst.stats.UnbatchedDraws++
+			r.batchInst.stats.DrawCalls++
+		}
 	}
 }
 
-func clampPassInt32(v, lo, hi int) int32 {
+func clampPassInt64(v, lo, hi int64) int32 {
 	if v < lo {
 		v = lo
 	}
@@ -352,7 +404,7 @@ func clampPassInt32(v, lo, hi int) int32 {
 	return int32(v)
 }
 
-func clampPassFloat32(v, lo, hi float32) float32 {
+func clampPassFloat64(v, lo, hi float64) float64 {
 	if v < lo {
 		return lo
 	}
@@ -360,6 +412,96 @@ func clampPassFloat32(v, lo, hi float32) float32 {
 		return hi
 	}
 	return v
+}
+
+type resolvedPassRect struct {
+	vx, vy, vw, vh float32
+	sx, sy, sw, sh int32
+	active         bool
+}
+
+// passTargetSizeFor returns the physical pixel dimensions of desc's target.
+// For swapchain passes (Texture == nil && ResolveTarget == nil), it prefers
+// dev.SurfaceSize() when positive before falling back to effectiveViewport().
+func (r *Renderer) passTargetSizeFor(desc gpu.RenderPassDesc) (int, int) {
+	if len(desc.ColorAttachments) > 0 {
+		ca := desc.ColorAttachments[0]
+		if ca.ResolveTarget != nil && ca.ResolveTarget.Valid() {
+			d := ca.ResolveTarget.Desc()
+			if d.Width > 0 && d.Height > 0 {
+				return int(d.Width), int(d.Height)
+			}
+		}
+		if ca.Texture != nil && ca.Texture.Valid() {
+			d := ca.Texture.Desc()
+			if d.Width > 0 && d.Height > 0 {
+				return int(d.Width), int(d.Height)
+			}
+		}
+	}
+	if r.dev != nil {
+		if w, h := r.dev.SurfaceSize(); w > 0 && h > 0 {
+			return w, h
+		}
+	}
+	w, h := r.effectiveViewport()
+	return int(w), int(h)
+}
+
+func (r *Renderer) resolvePassViewportAndScissor(desc gpu.RenderPassDesc) (resolvedPassRect, bool) {
+	if !r.hasViewportRect && !r.hasScissorRect {
+		return resolvedPassRect{}, true
+	}
+	targetW, targetH := r.passTargetSizeFor(desc)
+	if targetW <= 0 || targetH <= 0 {
+		return resolvedPassRect{}, false
+	}
+	tw := float64(targetW)
+	th := float64(targetH)
+
+	vx0, vy0, vx1, vy1 := 0.0, 0.0, tw, th
+	if r.hasViewportRect {
+		vx0 = clampPassFloat64(float64(r.vpRectX), 0, tw)
+		vy0 = clampPassFloat64(float64(r.vpRectY), 0, th)
+		vx1 = clampPassFloat64(float64(r.vpRectX)+float64(r.vpRectW), 0, tw)
+		vy1 = clampPassFloat64(float64(r.vpRectY)+float64(r.vpRectH), 0, th)
+		if vx1 <= vx0 || vy1 <= vy0 {
+			return resolvedPassRect{}, false
+		}
+	}
+
+	var sx0, sy0, sw, sh int32
+	if r.hasScissorRect {
+		tw64 := int64(targetW)
+		th64 := int64(targetH)
+		sx0 = clampPassInt64(int64(r.scRectX), 0, tw64)
+		sy0 = clampPassInt64(int64(r.scRectY), 0, th64)
+		sx1 := clampPassInt64(int64(r.scRectX)+int64(r.scRectW), 0, tw64)
+		sy1 := clampPassInt64(int64(r.scRectY)+int64(r.scRectH), 0, th64)
+		sw = sx1 - sx0
+		sh = sy1 - sy0
+	} else {
+		sx0 = int32(math.Round(vx0))
+		sy0 = int32(math.Round(vy0))
+		sx1 := int32(math.Round(vx1))
+		sy1 := int32(math.Round(vy1))
+		sw = sx1 - sx0
+		sh = sy1 - sy0
+	}
+	if sw <= 0 || sh <= 0 {
+		return resolvedPassRect{}, false
+	}
+	return resolvedPassRect{
+		vx:     float32(vx0),
+		vy:     float32(vy0),
+		vw:     float32(vx1 - vx0),
+		vh:     float32(vy1 - vy0),
+		sx:     sx0,
+		sy:     sy0,
+		sw:     sw,
+		sh:     sh,
+		active: true,
+	}, true
 }
 
 // applyPassViewportAndScissor applies any active sub-viewport (SetViewportRect)
@@ -370,47 +512,13 @@ func (r *Renderer) applyPassViewportAndScissor(pass *gpu.RenderPass, desc gpu.Re
 	if pass == nil || (!r.hasViewportRect && !r.hasScissorRect) {
 		return true
 	}
-	targetW, targetH := r.postTargetSizeFor(desc)
-	if targetW <= 0 || targetH <= 0 {
+	rect, ok := r.resolvePassViewportAndScissor(desc)
+	if !ok {
 		return false
 	}
-	tw := float32(targetW)
-	th := float32(targetH)
-
-	vx, vy, vw, vh := float32(0), float32(0), tw, th
-	if r.hasViewportRect {
-		x0 := clampPassFloat32(r.vpRectX, 0, tw)
-		y0 := clampPassFloat32(r.vpRectY, 0, th)
-		x1 := clampPassFloat32(r.vpRectX+r.vpRectW, 0, tw)
-		y1 := clampPassFloat32(r.vpRectY+r.vpRectH, 0, th)
-		vw = x1 - x0
-		vh = y1 - y0
-		if vw <= 0 || vh <= 0 {
-			return false
-		}
-		vx, vy = x0, y0
+	if rect.active {
+		pass.SetViewport(rect.vx, rect.vy, rect.vw, rect.vh, 0, 1)
+		pass.SetScissor(rect.sx, rect.sy, rect.sw, rect.sh)
 	}
-
-	var sx0, sy0, sw, sh int32
-	if r.hasScissorRect {
-		sx0 = clampPassInt32(int(r.scRectX), 0, targetW)
-		sy0 = clampPassInt32(int(r.scRectY), 0, targetH)
-		sx1 := clampPassInt32(int(r.scRectX)+int(r.scRectW), 0, targetW)
-		sy1 := clampPassInt32(int(r.scRectY)+int(r.scRectH), 0, targetH)
-		sw = sx1 - sx0
-		sh = sy1 - sy0
-	} else {
-		sx0 = clampPassInt32(int(math.Round(float64(vx))), 0, targetW)
-		sy0 = clampPassInt32(int(math.Round(float64(vy))), 0, targetH)
-		sx1 := clampPassInt32(int(math.Round(float64(vx+vw))), 0, targetW)
-		sy1 := clampPassInt32(int(math.Round(float64(vy+vh))), 0, targetH)
-		sw = sx1 - sx0
-		sh = sy1 - sy0
-	}
-	if sw <= 0 || sh <= 0 {
-		return false
-	}
-	pass.SetViewport(vx, vy, vw, vh, 0, 1)
-	pass.SetScissor(sx0, sy0, sw, sh)
 	return true
 }

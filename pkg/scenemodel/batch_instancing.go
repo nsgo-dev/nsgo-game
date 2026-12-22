@@ -52,6 +52,7 @@ type opaqueDrawOp struct {
 // and decal-owner tag that must match across all instances sharing one
 // PBRDrawUniform bind group inside an automatic instanced batch.
 type batchInstCompatKey struct {
+	renderOrder        int
 	pipelineID         uint32
 	materialID         uint32
 	meshID             uint32
@@ -323,6 +324,7 @@ func (r *Renderer) hasMultiInstanceBatch() bool {
 	for i := 1; i < len(draws); i++ {
 		a, b := draws[i-1], draws[i]
 		if a.PipelineID != fogVolumePipelineID &&
+			a.RenderOrder == b.RenderOrder &&
 			a.PipelineID == b.PipelineID &&
 			a.MaterialID == b.MaterialID &&
 			a.MeshID == b.MeshID &&
@@ -419,6 +421,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 	}
 
 	key := batchInstCompatKey{
+		renderOrder:        rd.RenderOrder,
 		pipelineID:         rd.PipelineID,
 		materialID:         rd.MaterialID,
 		meshID:             rd.MeshID,
