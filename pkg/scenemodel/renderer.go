@@ -1164,6 +1164,7 @@ type Renderer struct {
 	mtoonPipeGroups [2]uint16
 	mtoonParts      map[*Part]*mtoonPartGPU
 	mtoonMapCache   map[mtoonTexKey]*sharedMToonMaps
+	surfaceMaps     *surfaceMapRendererState
 	shading         Shading
 	// depthNear and depthFar are the ShadingDepth range SetDepthRange set; a zero depthFar means the camera's planes (depthRange).
 	depthNear float32
@@ -5297,6 +5298,11 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		if writeGPU {
 			r.dev.WriteBuffer(pd.probeBuf, 0, probeEncoded)
 		}
+		if r.shading == ShadingLit && !pr.trans && pr.draw.lm == nil && !drawsToon(&p.Material) && drawsSurfaceMaps(&p.Material) {
+			if err := r.syncSurfaceMapPart(pr, rd, world, &u, &pu, skyCube, writeGPU); err != nil {
+				return fmt.Errorf("scenemodel: surface maps for %q: %w", d.Object, err)
+			}
+		}
 		return nil
 	}
 	for _, rd := range r.plan.Opaque {
@@ -5947,6 +5953,9 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	}
 	if pr.skin != nil && pr.skin.gpuActive() && !pr.isUnskinnedLOD(rd.LODIndex) {
 		r.drawGPUSkinnedResolved(pass, st, pr, pd, mat, rd)
+		return
+	}
+	if r.shading == ShadingLit && r.drawSurfaceMapPart(pass, st, pr, mesh, rd) {
 		return
 	}
 	if isColored {
@@ -6763,6 +6772,7 @@ func (r *Renderer) Close() error {
 	err = errors.Join(err, r.closePointClouds())
 	err = errors.Join(err, r.closeBatchInstancing())
 	err = errors.Join(err, r.closePerMaterialShading())
+	err = errors.Join(err, r.closeSurfaceMaps())
 	for _, sm := range r.materials {
 		if sm != nil {
 			if sm.group != nil {

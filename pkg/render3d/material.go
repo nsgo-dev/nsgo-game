@@ -151,6 +151,34 @@ type Material struct {
 	DepthLayer float32
 	// Features contains optional advanced PBR effects.
 	Features MaterialFeatures
+
+	// SlotUVs configures per-slot UV transforms (Scale, Offset, Rotation, Center) and UV channel indices (0 = TEXCOORD_0, 1 = TEXCOORD_1) for all base and extended surface map slots.
+	SlotUVs MaterialSlotUVs
+
+	// AlphaMap is an optional separate grayscale alpha texture (red channel) multiplied into final alpha independently of BaseColorTexture.A.
+	AlphaMap        *GPUTexture
+	AlphaMapSampler *GPUSampler
+
+	// BumpMap is an optional linear height map (red channel) perturbing the shading normal via screen-space derivatives scaled by BumpScale.
+	BumpMap        *GPUTexture
+	BumpMapSampler *GPUSampler
+	BumpScale      float32
+
+	// DisplacementMap is an optional linear height map (red channel) sampled in the vertex shader to displace local vertex positions along local normals by (h * DisplacementScale + DisplacementBias).
+	DisplacementMap        *GPUTexture
+	DisplacementMapSampler *GPUSampler
+	DisplacementScale      float32
+	DisplacementBias       float32
+
+	// DetailNormalScale scales DetailFeature.Normal XY perturbation (0 defaults to 1.0 when DetailFeature.Normal is set).
+	DetailNormalScale float32
+
+	// EnvMap overrides the scene environment cubemap for specular IBL reflections on this material.
+	EnvMap *GPUCubemap
+	// EnvMapRotation rotates the lookup direction for EnvMap (zero quaternion = identity).
+	EnvMapRotation math3d.Quat
+	// EnvMapIntensity scales EnvMap reflections (0 defaults to 1.0 when EnvMap is set).
+	EnvMapIntensity float32
 }
 
 // MetallicRoughnessMaterial is an explicit alias for [Material] naming the glTF 2.0 metallic-roughness workflow.
@@ -312,6 +340,9 @@ func (m Material) Validate() error {
 	}
 	if m.TransmissionSampler != nil && !m.TransmissionSampler.Valid() {
 		return fmt.Errorf("%w: TransmissionSampler is not valid", ErrInvalidMaterial)
+	}
+	if err := m.validateSurfaceMaps(); err != nil {
+		return err
 	}
 	return nil
 }

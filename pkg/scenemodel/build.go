@@ -375,6 +375,38 @@ type MaterialIridescence struct {
 	IOR float32
 	// ThicknessMinimum and ThicknessMaximum are the film's thickness range in nanometers, each 0 or more; the film is ThicknessMaximum thick without IridescenceThicknessTexture.
 	ThicknessMinimum, ThicknessMaximum float32
+	// SlotUVs configures per-slot UV transforms (Scale, Offset, Rotation, Center) and UV channel indices (0 = TEXCOORD_0, 1 = TEXCOORD_1) for base color, metallic-roughness, normal, occlusion, emissive, alpha, bump, displacement, detail, and anisotropy flow maps.
+	SlotUVs render3d.MaterialSlotUVs
+	// AlphaMap is an optional separate grayscale alpha texture (red channel) multiplied into final alpha independently of BaseColorTexture.A.
+	AlphaMap *Texture
+	// BumpMap is an optional linear height map (red channel) perturbing the shading normal via screen-space derivatives scaled by BumpScale.
+	BumpMap *Texture
+	// BumpScale controls bump perturbation strength when BumpMap is set.
+	BumpScale float32
+	// DisplacementMap is an optional linear height map (red channel) displacing local vertex positions along local normals in the vertex shader by (h * DisplacementScale + DisplacementBias).
+	DisplacementMap *Texture
+	// DisplacementScale multiplies DisplacementMap height in local mesh units.
+	DisplacementScale float32
+	// DisplacementBias shifts DisplacementMap height in local mesh units.
+	DisplacementBias float32
+	// DetailAlbedoTexture, DetailNormalTexture, and DetailMaskTexture supply optional detail albedo, tangent-space detail normal, and mask maps blended onto the base surface.
+	DetailAlbedoTexture *Texture
+	DetailNormalTexture *Texture
+	DetailMaskTexture   *Texture
+	// DetailBlend selects how DetailAlbedoTexture blends with base color (Multiply, Add, Overlay).
+	DetailBlend render3d.DetailBlendMode
+	// DetailUVSet selects TEXCOORD_0 (0) or TEXCOORD_1 (1) for detail maps when SlotUVs.Detail.UVSet is 0.
+	DetailUVSet uint8
+	// DetailNormalScale scales DetailNormalTexture XY perturbation (0 defaults to 1.0).
+	DetailNormalScale float32
+	// AnisotropyFlowMap is an optional linear RG flow map rotating the tangent-space anisotropy direction ([0, 1] -> [-1, 1]).
+	AnisotropyFlowMap *Texture
+	// EnvMap overrides the scene environment cubemap for specular IBL reflections on this material.
+	EnvMap *render3d.GPUCubemap
+	// EnvMapRotation rotates the lookup direction for EnvMap (zero quaternion = identity).
+	EnvMapRotation math3d.Quat
+	// EnvMapIntensity scales per-material EnvMap reflections (0 defaults to 1.0 when EnvMap is set).
+	EnvMapIntensity float32
 }
 
 // MaterialVolume carries KHR_materials_volume parameters in their original units.
@@ -2686,9 +2718,10 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
-		// The base color texture may read another UV set or transform it; a material file's texture reads TEXCOORD_0.
-		// When an animation drives KHR_texture_transform pointers on this material, keep mesh UVs un-transformed and seed Material.UVTransform / Material.UVRotation so runtime pointer updates never double-apply the initial transform.
+		// Per-slot UV transforms and UV channels (TEXCOORD_0 / TEXCOORD_1) are preserved directly on Material.SlotUVs without mutating Mesh.UVs. Only TEXCOORD_2+ falls back to baking into Mesh.UVs.
+		// When an animation drives KHR_texture_transform pointers on this material, seed Material.UVTransform / Material.UVRotation and clear SlotUVs.BaseColor.Transform so runtime pointer updates never double-apply the initial transform.
 		var uvRef *gltf.TextureRef
+		var variantUVRef *gltf.TextureRef
 		uvFrom := -1
 		gltfMatIdxPlus1 := 0
 		if (g.override == "" || g.overlay) && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
@@ -2702,18 +2735,23 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				if tf != nil {
 					mat.UVTransform = render3d.UVTransform{Scale: tf.Scale, Offset: tf.Offset}
 					mat.UVRotation = tf.Rotation
+					mat.SlotUVs.BaseColor.Transform = render3d.UVTransform{}
 				}
-				if ref != nil && ref.EffectiveTexCoord() != 0 {
+				if ref != nil && ref.EffectiveTexCoord() >= 2 {
 					noTransform := *ref
 					noTransform.TexCoord = ref.EffectiveTexCoord()
 					noTransform.Transform = nil
 					uvRef, uvFrom = &noTransform, prim.Material
 				}
+				variantUVRef = uvRef
 			} else if ref != nil && (ref.EffectiveTexCoord() != 0 || ref.Transform != nil) {
-				uvRef, uvFrom = ref, prim.Material
+				variantUVRef = ref
+				if ref.EffectiveTexCoord() >= 2 {
+					uvRef, uvFrom = ref, prim.Material
+				}
 			}
 		}
-		variants, droppedVariants, err := g.partVariants(prim, uvRef)
+		variants, droppedVariants, err := g.partVariants(prim, variantUVRef)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
@@ -3477,18 +3515,33 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				}
 			}
 		}
+		gltfSlotUV := func(ref *gltf.TextureRef) render3d.TextureUV {
+			if ref == nil {
+				return render3d.TextureUV{}
+			}
+			var uvSet uint8
+			if tc := ref.EffectiveTexCoord(); tc == 1 {
+				uvSet = 1
+			}
+			return render3d.TextureUV{
+				Transform: render3d.UVTransformFromGLTF(ref.Transform),
+				UVSet:     uvSet,
+			}
+		}
 		if gm.BaseColorTexture != nil {
 			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) base color texture: %w", mi, gm.Name, err)
 			}
 			m.BaseColorTexture = tex
+			m.SlotUVs.BaseColor = gltfSlotUV(gm.BaseColorTexture)
 		}
 		if gm.MetallicRoughnessTexture != nil {
 			m.MetallicRoughnessTexture, err = g.gltfTexture(gm.MetallicRoughnessTexture.TextureIndex)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) metallic-roughness texture: %w", mi, gm.Name, err)
 			}
+			m.SlotUVs.MetallicRoughness = gltfSlotUV(gm.MetallicRoughnessTexture)
 		}
 		if gm.NormalTexture != nil {
 			m.NormalTexture, err = g.gltfTexture(gm.NormalTexture.TextureIndex)
@@ -3496,6 +3549,7 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) normal texture: %w", mi, gm.Name, err)
 			}
 			m.NormalScale = gm.NormalTexture.Scale
+			m.SlotUVs.Normal = gltfSlotUV(gm.NormalTexture)
 		}
 		if gm.OcclusionTexture != nil {
 			m.OcclusionTexture, err = g.gltfTexture(gm.OcclusionTexture.TextureIndex)
@@ -3503,12 +3557,14 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) occlusion texture: %w", mi, gm.Name, err)
 			}
 			m.OcclusionStrength = gm.OcclusionTexture.Strength
+			m.SlotUVs.Occlusion = gltfSlotUV(gm.OcclusionTexture)
 		}
 		if gm.EmissiveTexture != nil {
 			m.EmissiveTexture, err = g.gltfTexture(gm.EmissiveTexture.TextureIndex)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) emissive texture: %w", mi, gm.Name, err)
 			}
+			m.SlotUVs.Emissive = gltfSlotUV(gm.EmissiveTexture)
 		}
 	}
 	g.gltfMats[key] = m
