@@ -117,15 +117,18 @@ type ParityOptions struct {
 
 // ParityReport is the JSON-serializable summary written beside composite diff PNGs.
 type ParityReport struct {
-	Name       string          `json:"name"`
-	API        gpu.GraphicsAPI `json:"api"`
-	Pass       bool            `json:"pass"`
-	Violations []string        `json:"violations,omitempty"`
-	Metrics    parityMetricsJS `json:"metrics"`
-	Tolerance  ParityTolerance `json:"tolerance"`
+	Name       string              `json:"name"`
+	API        gpu.GraphicsAPI     `json:"api"`
+	Pass       bool                `json:"pass"`
+	Violations []string            `json:"violations,omitempty"`
+	Metrics    ParityMetricsReport `json:"metrics"`
+	Tolerance  ParityTolerance     `json:"tolerance"`
 }
 
-type parityMetricsJS struct {
+// ParityMetricsReport is the JSON-serializable form of ParityMetrics included
+// in ParityReport, encoding infinite or NaN PSNR values as strings ("inf",
+// "-inf", or "nan") so JSON serialization always succeeds.
+type ParityMetricsReport struct {
 	Width               int     `json:"width"`
 	Height              int     `json:"height"`
 	ActualWidth         int     `json:"actual_width"`
@@ -474,34 +477,37 @@ func WriteParityArtifacts(dir, name string, api gpu.GraphicsAPI, ref, actual ima
 		return compositePath, reportPath, fmt.Errorf("gametest: write composite diff %s: %w", compositePath, err)
 	}
 
-	psnrStr := "inf"
-	if !math.IsInf(metrics.PSNR, 0) && !math.IsNaN(metrics.PSNR) {
-		psnrStr = fmt.Sprintf("%.2f", metrics.PSNR)
-	}
+	psnrStr := formatPSNRValue(metrics.PSNR)
+	safeTol := tol
+	safeTol.MaxRMSE = sanitizeJSONFloat(safeTol.MaxRMSE)
+	safeTol.MinSSIM = sanitizeJSONFloat(safeTol.MinSSIM)
+	safeTol.MaxExceedingRatio = sanitizeJSONFloat(safeTol.MaxExceedingRatio)
+	safeTol.MinNonDominantRatio = sanitizeJSONFloat(safeTol.MinNonDominantRatio)
+
 	rep := ParityReport{
 		Name:       name,
 		API:        api,
 		Pass:       len(violations) == 0,
 		Violations: violations,
-		Metrics: parityMetricsJS{
+		Metrics: ParityMetricsReport{
 			Width:               metrics.Width,
 			Height:              metrics.Height,
 			ActualWidth:         metrics.ActualWidth,
 			ActualHeight:        metrics.ActualHeight,
 			SizeMismatch:        metrics.SizeMismatch,
-			RMSE:                metrics.RMSE,
+			RMSE:                sanitizeJSONFloat(metrics.RMSE),
 			PSNRDB:              psnrStr,
-			SSIM:                metrics.SSIM,
+			SSIM:                sanitizeJSONFloat(metrics.SSIM),
 			MaxChannelDiff:      metrics.MaxChannelDiff,
 			ChannelThreshold:    metrics.ChannelThreshold,
 			ExceedingPixels:     metrics.ExceedingPixels,
-			ExceedingRatio:      metrics.ExceedingRatio,
-			NonDominantRatio:    metrics.NonDominantRatio,
-			RefNonDominantRatio: metrics.RefNonDominantRatio,
+			ExceedingRatio:      sanitizeJSONFloat(metrics.ExceedingRatio),
+			NonDominantRatio:    sanitizeJSONFloat(metrics.NonDominantRatio),
+			RefNonDominantRatio: sanitizeJSONFloat(metrics.RefNonDominantRatio),
 			Blank:               metrics.Blank,
 			RefBlank:            metrics.RefBlank,
 		},
-		Tolerance: tol,
+		Tolerance: safeTol,
 	}
 	data, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
@@ -525,7 +531,6 @@ func AssertBackendParity(t testing.TB, name string, ref, actual image.Image, opt
 	if opts.Tolerance != nil {
 		tol = *opts.Tolerance
 	}
-	tol.CompareAlpha = tol.CompareAlpha || opts.Tolerance != nil && opts.Tolerance.CompareAlpha
 	metrics := CompareImages(ref, actual, tol)
 	violations := CheckParity(metrics, tol)
 
@@ -567,11 +572,28 @@ func resolveParityOutDir(explicit string) string {
 	return strings.TrimSpace(os.Getenv("GOLDEN_DIFF_DIR"))
 }
 
-func formatPSNR(v float64) string {
-	if math.IsInf(v, 0) {
-		return "inf dB"
+func formatPSNRValue(v float64) string {
+	switch {
+	case math.IsNaN(v):
+		return "nan"
+	case math.IsInf(v, 1):
+		return "inf"
+	case math.IsInf(v, -1):
+		return "-inf"
+	default:
+		return fmt.Sprintf("%.2f", v)
 	}
-	return fmt.Sprintf("%.2f dB", v)
+}
+
+func formatPSNR(v float64) string {
+	return formatPSNRValue(v) + " dB"
+}
+
+func sanitizeJSONFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
 }
 
 func sanitizeArtifactName(s string) string {
@@ -592,6 +614,9 @@ func sanitizeArtifactName(s string) string {
 	return out
 }
 
+// toRGBA returns a zero-origin 8-bit 4-channel view of img without premultiplying
+// non-premultiplied *image.NRGBA buffers (such as decoded PNGs or raw GPU surface
+// readbacks) so CompareAlpha=false compares raw RGB channels losslessly.
 func toRGBA(img image.Image) *image.RGBA {
 	if img == nil {
 		return nil
@@ -600,20 +625,34 @@ func toRGBA(img image.Image) *image.RGBA {
 	if b.Empty() {
 		return nil
 	}
-	if rgba, ok := img.(*image.RGBA); ok && b.Min == (image.Point{}) {
-		return rgba
-	}
 	w, h := b.Dx(), b.Dy()
+	switch src := img.(type) {
+	case *image.RGBA:
+		if b.Min == (image.Point{}) {
+			return src
+		}
+		out := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			off := src.PixOffset(b.Min.X, b.Min.Y+y)
+			copy(out.Pix[y*out.Stride:y*out.Stride+w*4], src.Pix[off:off+w*4])
+		}
+		return out
+	case *image.NRGBA:
+		if b.Min == (image.Point{}) {
+			return &image.RGBA{Pix: src.Pix, Stride: src.Stride, Rect: src.Rect}
+		}
+		out := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			off := src.PixOffset(b.Min.X, b.Min.Y+y)
+			copy(out.Pix[y*out.Stride:y*out.Stride+w*4], src.Pix[off:off+w*4])
+		}
+		return out
+	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			r, g, bl, a := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-			out.SetRGBA(x, y, color.RGBA{
-				R: uint8(r >> 8),
-				G: uint8(g >> 8),
-				B: uint8(bl >> 8),
-				A: uint8(a >> 8),
-			})
+			c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+			out.SetRGBA(x, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A})
 		}
 	}
 	return out

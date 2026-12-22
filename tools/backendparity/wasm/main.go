@@ -173,6 +173,9 @@ func Root(cx *core.Scope) core.Node {
 					curScene := scene
 					w, h := sw, sh
 					dev.ReadSurface(func(rgba []byte, readErr error) {
+						if done {
+							return
+						}
 						if cleanupFn != nil {
 							_ = cleanupFn()
 							cleanupFn = nil
@@ -191,7 +194,9 @@ func Root(cx *core.Scope) core.Node {
 						case len(rgba) < w*h*4:
 							entry.Error = fmt.Sprintf("ReadSurface returned %d bytes, want %d", len(rgba), w*h*4)
 						default:
-							img := &image.RGBA{
+							// Wrap raw 8-bit GPU readback bytes in image.NRGBA so png.Encode writes
+							// them losslessly without un-premultiplying partial-alpha pixels.
+							img := &image.NRGBA{
 								Pix:    rgba[:w*h*4],
 								Stride: w * 4,
 								Rect:   image.Rect(0, 0, w, h),

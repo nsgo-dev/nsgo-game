@@ -21,21 +21,22 @@ Add a reusable, deterministic cross-GPU visual parity framework in `pkg/gametest
   7. `hdr_bloom_tonemap_fxaa` — HDR `PostTarget` bloom + ACES tone map + GPU `FXAAPostPass`
   `TestBackendVisualParity` renders software references concurrently across available CPU cores, renders every scene on `gpu.NewHardwareRenderer`, asserts parity and zero `render3d.ResourceSummary()` leaks.
 - **`tools/backendparity/`**: Shares `scenemodel.BackendParityCorpus` and `scenemodel.RecordBackendParityScene` directly. `tools/backendparity/wasm` mounts a `128×96` `gpu.View`, renders all 7 scenes, reads back pixels via `dev.ReadSurface`, and publishes PNGs + reported `dev.Adapter().API` to `window.__nsgoBackendParityResult`. `tools/backendparity/run-web.mjs` drives Playwright's bundled Chromium across both WebGPU and forced WebGL 2 (`globalThis.__nsgoForceWebGL2 = true`) and invokes `go run ./tools/backendparity -compare` to verify parity and write diff artifacts on mismatch.
-- **`.github/workflows/nightly.yml`**: Adds parity steps and failure-only `actions/upload-artifact` steps strictly inside existing jobs without adding any new jobs or matrix entries:
-  - `macos` (`macos-15`): Metal parity with `NSGO_REQUIRE_HARDWARE_GPU=1`.
-  - `race-linux` (`scenemodel A-M` shard, where Mesa EGL/llvmpipe is already installed): OpenGL/EGL parity with `NSGO_REQUIRE_HARDWARE_GPU=1`.
-  - `web-smoke` (`ubuntu-24.04`, where Playwright Chromium is already installed): builds `tools/backendparity/wasm` and runs `tools/backendparity/run-web.mjs` for WebGPU + WebGL 2.
-  - Windows Direct3D 11 runs `TestBackendVisualParity` through `nightly.yml`'s `ci` reusable workflow (`ci.yml`'s `Test (Windows)` job) without allocating an extra Windows runner.
+- **`.github/workflows/nightly.yml` & `.github/workflows/ci.yml`**: Adds parity steps and failure-only `actions/upload-artifact` steps strictly inside existing jobs without adding any new jobs or matrix entries:
+  - `macos` (`macos-15`): Metal parity with `NSGO_REQUIRE_HARDWARE_GPU=1` (skipped from the preceding full-suite step so it runs once).
+  - `race-linux` (`scenemodel A-M` shard, where Mesa EGL/llvmpipe is already installed): OpenGL/EGL parity with `NSGO_PARITY_DIFF_DIR`; `NSGO_REQUIRE_HARDWARE_GPU` is left unset on GPU-less `ubuntu-24.04` until `nsgo-dev/nsgo#5360` adds opt-in software adapter support (`llvmpipe`) to `HardwareRenderer`.
+  - `web-smoke` (`ubuntu-24.04`, where Playwright Chromium is already installed): builds `tools/backendparity/wasm` and runs `tools/backendparity/run-web.mjs` with `--allow-webgpu-skip` and `--allow-fail-webgl2` scoped to the scenes affected by `nsgo-dev/nsgo#5354` and `nsgo-dev/nsgo#5355`, strictly enforcing `toon_outline` on WebGL 2 while keeping all 7 scenes strict by default when invoked locally.
+  - `ci.yml`'s `windows` (`Test (Windows)`) job sets `NSGO_PARITY_DIFF_DIR` and uploads failure diff artifacts without setting `NSGO_REQUIRE_HARDWARE_GPU=1` on GPU-less WARP runners until `nsgo-dev/nsgo#5360` lands.
 
 ### Live verification & upstream NSGo findings
 
-Running the parity suite live on Apple M4 Pro (Metal) and Playwright Chromium (WebGL 2 SwiftShader) immediately exposed three real backend bugs in NSGo v0.7.0 (confirmed against upstream `nsgo-dev/nsgo` `main`):
+Running the parity suite live on Apple M4 Pro (Metal) and Playwright Chromium (WebGL 2 SwiftShader) immediately exposed real backend bugs in NSGo v0.7.0 (all confirmed against upstream `nsgo-dev/nsgo` `main` and tracked in upstream issues):
 
 1. **Software 2D bilinear repeat clamp (`nsgo-dev/nsgo#5247`)**: `internal/driver/gpu_software.go:6224-6225` (`sampleSoftLevel`) hardcodes `min(max(x+offX, 0), w-1)` instead of calling `wrapTexelIdx(x+offX, w, desc.AddressU)` under `GPUAddressRepeat` (unlike `sampleSoftLevel3D` right below it). The backdrop stripe texture in `cutout_transmission` keeps matching border texels across the `u=0/1` seam as a scoped workaround citing `#5247`, after which all 7 corpus scenes pass on Metal with `SSIM >= 0.9979` and `RMSE <= 1.223` (6 of 7 scenes have `RMSE <= 0.243` and `SSIM >= 0.9999`).
-2. **WebGL 2 `HALF_FLOAT` / `FLOAT` `texSubImage2D` typed-array mismatch**: `internal/platform/webgl/backend.go:771-795` always wraps uploaded texture bytes in a `Uint8Array` regardless of `tex.info.Type`. WebGL 2 rejects `HALF_FLOAT` uploads unless passed a `Uint16Array` (and `FLOAT` unless passed a `Float32Array`), failing every `FormatRGBA16Float` HDR skybox and IBL cubemap upload with `GL_INVALID_OPERATION` and rendering those skies/reflections solid black.
-3. **WebGL 2 chained offscreen FBO Y-flip**: On `hdr_bloom_tonemap_fxaa` (HDR target -> Bloom -> ToneMap -> FXAA), the scene geometry and floor render vertically inverted relative to the bloom halo on WebGL 2, while single-pass `toon_outline` passes cleanly (`RMSE=3.385`, `SSIM=0.9984`).
+2. **WebGL 2 `HALF_FLOAT` / `FLOAT` `texSubImage2D` typed-array mismatch (`nsgo-dev/nsgo#5354`)**: `internal/platform/webgl/backend.go:771-795` always wraps uploaded texture bytes in a `Uint8Array` regardless of `tex.info.Type`. WebGL 2 rejects `HALF_FLOAT` uploads unless passed a `Uint16Array` (and `FLOAT` unless passed a `Float32Array`), failing every `FormatRGBA16Float` HDR skybox and IBL cubemap upload with `GL_INVALID_OPERATION` and rendering those skies/reflections solid black.
+3. **WebGL 2 chained offscreen FBO Y-flip (`nsgo-dev/nsgo#5355`)**: On `hdr_bloom_tonemap_fxaa` (HDR target -> Bloom -> ToneMap -> FXAA), the scene geometry and floor render vertically inverted relative to the bloom halo on WebGL 2, while single-pass `toon_outline` passes cleanly (`RMSE=3.385`, `SSIM=0.9984`).
+4. **Opt-in software adapters on `HardwareRenderer` (`nsgo-dev/nsgo#5360`)**: NSGo v0.7.0 rejects Mesa `llvmpipe` and D3D11 `WARP` (`allowSoftware: false`), so GPU-less Linux/Windows CI runners skip `TestBackendVisualParity` until opt-in software adapter support lands.
 
-Tolerances are intentionally kept strict rather than loosened so both WebGL 2 defects fail loudly with side-by-side diff artifacts until fixed upstream in NSGo.
+Tolerances are intentionally kept strict rather than loosened; `nightly.yml` uses explicit `--allow-fail-webgl2` scene allowlisting only for the scenes hit by `#5354`/`#5355` so diff artifacts are still emitted and `toon_outline` stays strictly gated in CI.
 
 ## Alternatives considered
 
@@ -51,4 +52,4 @@ Separate Linux/macOS/Windows/Web visual parity jobs would isolate logs, but viol
 
 - **Benefits**: Catches real shader-translation, Y-flip, sampler, post-processing, and blank-render regressions across Metal, Direct3D 11, OpenGL/EGL, WebGPU, and WebGL 2, with automatic side-by-side diff PNGs uploaded on CI failure.
 - **Costs**: Adds exported parity helpers to `pkg/gametest` and the 7-scene corpus helpers to `pkg/scenemodel` (both experimental packages); runs ~5–15s of additional test work in `nightly.yml` jobs.
-- **Follow-up**: Once `nsgo-dev/nsgo#5247` is fixed and upgraded in `go.mod`, the border-matching workaround comment in `buildParityCutoutTransmissionScene` can be removed, and `ci.yml`'s `windows` job can optionally set `NSGO_REQUIRE_HARDWARE_GPU=1` + artifact upload in a dedicated CI change.
+- **Follow-up**: Once `nsgo-dev/nsgo#5247`, `#5354`, `#5355`, and `#5360` are fixed and upgraded in `go.mod`, remove the border-matching workaround in `buildParityCutoutTransmissionScene`, drop `--allow-fail-webgl2` in `nightly.yml`'s `web-smoke` job, and enable `NSGO_REQUIRE_HARDWARE_GPU=1` on Linux/Windows runners.

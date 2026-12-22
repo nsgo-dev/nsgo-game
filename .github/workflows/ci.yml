@@ -616,11 +616,13 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: windows
+      # GitHub-hosted windows-2025 runners have no discrete GPU (WARP software adapter), so leave NSGO_REQUIRE_HARDWARE_GPU unset until NSGo supports opt-in software adapters on HardwareRenderer (https://github.com/nsgo-dev/nsgo/issues/5360).
       - name: Test
         if: needs.scope.outputs.windows != '[]'
         env:
           GAME_CHECK_ISSUE_LINKS: "1"
           GITHUB_TOKEN: ${{ github.token }}
+          NSGO_PARITY_DIFF_DIR: ${{ runner.temp }}/parity-diffs-windows
           PACKAGES: ${{ needs.scope.outputs.windows }}
           RUN: ${{ needs.scope.outputs.windows_run }}
         run: |
@@ -639,6 +641,13 @@ jobs:
             echo "Testing ${#run[@]} changed package(s): ${run[*]}"
             go tool nsgo test "${run[@]}" -- -timeout=60m
           fi
+      - name: Upload Windows 3D parity diff artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-parity-diffs-windows
+          path: ${{ runner.temp }}/parity-diffs-windows
+          if-no-files-found: ignore
       - name: Test the tools module
         if: ${{ !cancelled() && needs.scope.outputs.windows_tools != '[]' }}
         working-directory: tools

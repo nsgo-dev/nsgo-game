@@ -7,8 +7,11 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"io/fs"
 	"math"
-	"testing/fstest"
+	"path"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -210,7 +213,44 @@ func parityEncodePNG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func buildParityYAMLScene(name, category, sceneYAML string, files fstest.MapFS, aspect float32, clearColor core.Color) (BackendParityScene, error) {
+type parityMemFS map[string][]byte
+
+func (m parityMemFS) Open(name string) (fs.File, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
+	}
+	data, ok := m[name]
+	if !ok {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	return &parityMemFile{name: path.Base(name), r: bytes.NewReader(data), size: int64(len(data))}, nil
+}
+
+type parityMemFile struct {
+	name string
+	r    *bytes.Reader
+	size int64
+}
+
+func (f *parityMemFile) Stat() (fs.FileInfo, error) { return parityMemInfo{name: f.name, size: f.size}, nil }
+func (f *parityMemFile) Read(p []byte) (int, error) { return f.r.Read(p) }
+func (f *parityMemFile) Close() error               { return nil }
+
+var _ io.Reader = (*parityMemFile)(nil)
+
+type parityMemInfo struct {
+	name string
+	size int64
+}
+
+func (i parityMemInfo) Name() string       { return i.name }
+func (i parityMemInfo) Size() int64        { return i.size }
+func (i parityMemInfo) Mode() fs.FileMode  { return 0o444 }
+func (i parityMemInfo) ModTime() time.Time { return time.Time{} }
+func (i parityMemInfo) IsDir() bool        { return false }
+func (i parityMemInfo) Sys() any           { return nil }
+
+func buildParityYAMLScene(name, category, sceneYAML string, files parityMemFS, aspect float32, clearColor core.Color) (BackendParityScene, error) {
 	doc, err := sceneformat.Parse([]byte(sceneYAML))
 	if err != nil {
 		return BackendParityScene{}, fmt.Errorf("scenemodel: parity %s parse: %w", name, err)
@@ -322,18 +362,18 @@ layers:
         mesh: plane
         material: materials/floor.material.yaml
 `
-	files := fstest.MapFS{
-		"textures/normal.png":  {Data: normalPNG},
-		"textures/checker.png": {Data: checkerPNG},
-		"materials/gold.material.yaml": {Data: []byte(
+	files := parityMemFS{
+		"textures/normal.png":  normalPNG,
+		"textures/checker.png": checkerPNG,
+		"materials/gold.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#e8be5a'\nmetallic: 0.92\nroughness: 0.24\n",
-		)},
-		"materials/bumped.material.yaml": {Data: []byte(
+		),
+		"materials/bumped.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#ffffff'\ntexture: textures/checker.png\nmetallic: 0.08\nroughness: 0.45\nnormalMap:\n  texture: textures/normal.png\n  scale: 1.2\n",
-		)},
-		"materials/floor.material.yaml": {Data: []byte(
+		),
+		"materials/floor.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#485060'\nmetallic: 0.1\nroughness: 0.85\n",
-		)},
+		),
 	}
 	return buildParityYAMLScene("pbr_normal", "PBR metallic/roughness + procedural normal map", sceneYAML, files, aspect, core.RGB(0x182030))
 }
@@ -395,19 +435,19 @@ layers:
         mesh: plane
         material: materials/floor.material.yaml
 `
-	files := fstest.MapFS{
-		"materials/clearcoat.material.yaml": {Data: []byte(
+	files := parityMemFS{
+		"materials/clearcoat.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#8e1018'\nmetallic: 0.55\nroughness: 0.6\nclearcoat: 1.0\nclearcoatRoughness: 0.05\n",
-		)},
-		"materials/sheen.material.yaml": {Data: []byte(
+		),
+		"materials/sheen.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#243058'\nroughness: 0.85\nsheen:\n  color: '#ffe6c8'\n  strength: 0.95\n  roughness: 0.38\n",
-		)},
-		"materials/subsurface.material.yaml": {Data: []byte(
+		),
+		"materials/subsurface.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#e8c4a8'\nroughness: 0.58\nsubsurface:\n  amount: 0.72\n  color: '#ff4830'\n  radius: 0.08\n",
-		)},
-		"materials/floor.material.yaml": {Data: []byte(
+		),
+		"materials/floor.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#343a46'\nroughness: 0.9\n",
-		)},
+		),
 	}
 	return buildParityYAMLScene("material_lobes", "Clearcoat + sheen + subsurface material lobes", sceneYAML, files, aspect, core.RGB(0x141822))
 }
@@ -482,19 +522,19 @@ layers:
         mesh: box
         material: materials/terracotta.material.yaml
 `
-	files := fstest.MapFS{
-		"materials/ground.material.yaml": {Data: []byte(
+	files := parityMemFS{
+		"materials/ground.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#b8b0a0'\nroughness: 0.88\n",
-		)},
-		"materials/stone.material.yaml": {Data: []byte(
+		),
+		"materials/stone.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#7a8290'\nroughness: 0.72\n",
-		)},
-		"materials/chrome.material.yaml": {Data: []byte(
+		),
+		"materials/chrome.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#d8e4f4'\nmetallic: 0.95\nroughness: 0.15\n",
-		)},
-		"materials/terracotta.material.yaml": {Data: []byte(
+		),
+		"materials/terracotta.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#c85e3c'\nroughness: 0.62\n",
-		)},
+		),
 	}
 	s, err := buildParityYAMLScene("ibl_csm_shadows", "IBL + 4-cascade CSM directional shadows", sceneYAML, files, aspect, core.RGB(0x284878))
 	if err != nil {
@@ -609,21 +649,21 @@ layers:
         mesh: plane
         material: materials/floor.material.yaml
 `
-	files := fstest.MapFS{
-		"textures/cutout.png":  {Data: cutPNG},
-		"textures/stripes.png": {Data: stripePNG},
-		"materials/stripes.material.yaml": {Data: []byte(
+	files := parityMemFS{
+		"textures/cutout.png":  cutPNG,
+		"textures/stripes.png": stripePNG,
+		"materials/stripes.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#ffffff'\ntexture: textures/stripes.png\nroughness: 0.75\ndoubleSided: true\n",
-		)},
-		"materials/cutout.material.yaml": {Data: []byte(
+		),
+		"materials/cutout.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#ffffff'\ntexture: textures/cutout.png\nroughness: 0.65\ndoubleSided: true\nalpha:\n  mode: cutout\n  cutoff: 0.5\n",
-		)},
-		"materials/glass.material.yaml": {Data: []byte(
+		),
+		"materials/glass.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#e4f6ff'\nroughness: 0.06\ntransmission: 0.92\nior: 1.45\n",
-		)},
-		"materials/floor.material.yaml": {Data: []byte(
+		),
+		"materials/floor.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#3a404c'\nroughness: 0.85\n",
-		)},
+		),
 	}
 	return buildParityYAMLScene("cutout_transmission", "Alpha cutout (AlphaModeMask) + refractive transmission", sceneYAML, files, aspect, core.RGB(0x182436))
 }
@@ -856,16 +896,16 @@ layers:
         mesh: plane
         material: materials/floor.material.yaml
 `
-	files := fstest.MapFS{
-		"materials/toon_blue.material.yaml": {Data: []byte(
+	files := parityMemFS{
+		"materials/toon_blue.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#4890e8'\nshading: toon\ntoon:\n  bands: 3\n  rim: 0.65\noutline:\n  color: '#101420'\n  width: 2.5\n  space: screen\n",
-		)},
-		"materials/toon_gold.material.yaml": {Data: []byte(
+		),
+		"materials/toon_gold.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#f0b848'\nshading: toon\ntoon:\n  bands: 4\n  rim: 0.45\noutline:\n  color: '#101420'\n  width: 2.5\n  space: screen\n",
-		)},
-		"materials/floor.material.yaml": {Data: []byte(
+		),
+		"materials/floor.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#a8b6c8'\nroughness: 0.9\n",
-		)},
+		),
 	}
 	return buildParityYAMLScene("toon_outline", "Toon shading + inverted-hull screen-space outline", sceneYAML, files, aspect, core.RGB(0xd6e2f2))
 }
@@ -935,17 +975,17 @@ layers:
         mesh: plane
         material: materials/floor.material.yaml
 `
-	files := fstest.MapFS{
-		"textures/white.png": {Data: whitePNG},
-		"materials/hdr_neon.material.yaml": {Data: []byte(
+	files := parityMemFS{
+		"textures/white.png": whitePNG,
+		"materials/hdr_neon.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#202024'\nemissive: '#ffb23c'\nemissiveMap:\n  texture: textures/white.png\n  strength: 4.5\nroughness: 0.35\n",
-		)},
-		"materials/bright_edge.material.yaml": {Data: []byte(
+		),
+		"materials/bright_edge.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#eef4ff'\nmetallic: 0.1\nroughness: 0.3\n",
-		)},
-		"materials/floor.material.yaml": {Data: []byte(
+		),
+		"materials/floor.material.yaml": []byte(
 			"type: material\nversion: 1\nbaseColor: '#242a38'\nmetallic: 0.2\nroughness: 0.65\n",
-		)},
+		),
 	}
 	s, err := buildParityYAMLScene("hdr_bloom_tonemap_fxaa", "HDR bloom + ACES tone map + FXAA post-processing", sceneYAML, files, aspect, core.RGB(0x070912))
 	if err != nil {

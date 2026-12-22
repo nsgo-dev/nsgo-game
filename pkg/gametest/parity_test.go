@@ -259,3 +259,82 @@ func TestAssertBackendParityPassAndEnv(t *testing.T) {
 		t.Fatal("RequireHardwareBackend() = true with NSGO_REQUIRE_HARDWARE_GPU=0")
 	}
 }
+
+func TestCompareImagesNRGBAPartialAlphaLossless(t *testing.T) {
+	// Identical RGB values with partial alpha on *image.NRGBA (as returned by png.Decode
+	// and raw GPU readbacks) must not be corrupted by premultiplication when CompareAlpha is false.
+	ref := image.NewNRGBA(image.Rect(3, 4, 19, 20))
+	act := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			r := uint8(x * 16)
+			g := uint8(y * 16)
+			b := uint8(180)
+			ref.SetNRGBA(3+x, 4+y, color.NRGBA{R: r, G: g, B: b, A: 255})
+			act.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 128})
+		}
+	}
+
+	rgbOnly := CompareImages(ref, act, ParityTolerance{CompareAlpha: false})
+	if rgbOnly.MaxChannelDiff != 0 || rgbOnly.RMSE != 0 || math.Abs(rgbOnly.SSIM-1.0) > 1e-9 {
+		t.Fatalf("NRGBA CompareAlpha=false corrupted RGB channels: %+v", rgbOnly)
+	}
+	withAlpha := CompareImages(ref, act, ParityTolerance{CompareAlpha: true})
+	if withAlpha.MaxChannelDiff != 127 || withAlpha.RMSE <= 0 {
+		t.Fatalf("NRGBA CompareAlpha=true expected maxDiff=127, got %+v", withAlpha)
+	}
+}
+
+func TestWriteParityArtifactsNonFiniteFloats(t *testing.T) {
+	ref := makeGradientImage(16, 16, 0)
+	act := makeGradientImage(16, 16, 0)
+	for _, tc := range []struct {
+		name     string
+		psnr     float64
+		wantPSNR string
+	}{
+		{"pos_inf", math.Inf(1), "inf"},
+		{"neg_inf", math.Inf(-1), "-inf"},
+		{"nan", math.NaN(), "nan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m := ParityMetrics{
+				Width:               16,
+				Height:              16,
+				ActualWidth:         16,
+				ActualHeight:        16,
+				RMSE:                math.NaN(),
+				PSNR:                tc.psnr,
+				SSIM:                math.Inf(-1),
+				ExceedingRatio:      math.Inf(1),
+				NonDominantRatio:    math.NaN(),
+				RefNonDominantRatio: math.Inf(1),
+			}
+			tol := ParityTolerance{
+				MaxRMSE:             math.Inf(1),
+				MinSSIM:             math.NaN(),
+				MaxExceedingRatio:   math.Inf(-1),
+				MinNonDominantRatio: math.NaN(),
+			}
+			_, reportPath, err := WriteParityArtifacts(dir, tc.name, gpu.APIMetal, ref, act, m, tol, []string{"synthetic"})
+			if err != nil {
+				t.Fatalf("WriteParityArtifacts failed on non-finite floats: %v", err)
+			}
+			raw, err := os.ReadFile(reportPath)
+			if err != nil {
+				t.Fatalf("ReadFile: %v", err)
+			}
+			var rep ParityReport
+			if err := json.Unmarshal(raw, &rep); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			if rep.Metrics.PSNRDB != tc.wantPSNR {
+				t.Fatalf("Metrics.PSNRDB = %q, want %q", rep.Metrics.PSNRDB, tc.wantPSNR)
+			}
+			if formatPSNR(tc.psnr) != tc.wantPSNR+" dB" {
+				t.Fatalf("formatPSNR(%v) = %q, want %q", tc.psnr, formatPSNR(tc.psnr), tc.wantPSNR+" dB")
+			}
+		})
+	}
+}

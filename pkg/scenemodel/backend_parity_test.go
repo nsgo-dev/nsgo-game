@@ -1,7 +1,9 @@
 package scenemodel_test
 
 import (
+	"fmt"
 	"image"
+	"math"
 	"runtime"
 	"sync"
 	"testing"
@@ -69,6 +71,10 @@ func TestBackendVisualParity(t *testing.T) {
 	}
 	wg.Wait()
 
+	// Track sticky hardware renderer errors and replace hr if a scene fails on the
+	// device so later scenes still render and emit independent diff artifacts.
+	var prevErr string
+	parentT := t
 	for i, scene := range corpus {
 		t.Run(scene.Name, func(t *testing.T) {
 			sw := swResults[i]
@@ -77,15 +83,26 @@ func TestBackendVisualParity(t *testing.T) {
 			}
 
 			hwStart := time.Now()
-			hwImg := renderBackendParityHardware(t, hr, scene, w, h)
+			hwImg, hadDevErr := renderBackendParityHardware(t, hr, scene, w, h, &prevErr)
 			hwElapsed := time.Since(hwStart)
+			if hadDevErr {
+				// Reopen a clean hardware renderer for remaining scenes so a sticky
+				// error on this scene never cascades into later subtests.
+				if fresh, ferr := gpu.NewHardwareRenderer(w, h, gpu.FormatDepth24Plus); ferr == nil {
+					hr.Close()
+					hr = fresh
+					parentT.Cleanup(fresh.Close)
+					prevErr = ""
+				}
+				return
+			}
 
 			metrics := gametest.AssertBackendParity(t, scene.Name, sw.img, hwImg, gametest.ParityOptions{
 				API: api,
 			})
-			t.Logf("[%s] (%s) api=%s RMSE=%.3f PSNR=%.2fdB SSIM=%.4f maxDiff=%d exceeding=%.2f%% nonDom=%.3f refNonDom=%.3f sw=%s hw=%s",
+			t.Logf("[%s] (%s) api=%s RMSE=%.3f PSNR=%s SSIM=%.4f maxDiff=%d exceeding=%.2f%% nonDom=%.3f refNonDom=%.3f sw=%s hw=%s",
 				scene.Name, scene.Category, api,
-				metrics.RMSE, metrics.PSNR, metrics.SSIM, metrics.MaxChannelDiff,
+				metrics.RMSE, formatParityPSNR(metrics.PSNR), metrics.SSIM, metrics.MaxChannelDiff,
 				metrics.ExceedingRatio*100, metrics.NonDominantRatio, metrics.RefNonDominantRatio,
 				sw.elapsed.Round(time.Millisecond), hwElapsed.Round(time.Millisecond))
 		})
@@ -99,13 +116,27 @@ func TestBackendVisualParity(t *testing.T) {
 	}
 }
 
-func renderBackendParityHardware(t *testing.T, hr *gpu.HardwareRenderer, scene scenemodel.BackendParityScene, w, h int) *image.RGBA {
+func formatParityPSNR(v float64) string {
+	switch {
+	case math.IsNaN(v):
+		return "nan dB"
+	case math.IsInf(v, 1):
+		return "inf dB"
+	case math.IsInf(v, -1):
+		return "-inf dB"
+	default:
+		return fmt.Sprintf("%.2f dB", v)
+	}
+}
+
+func renderBackendParityHardware(t *testing.T, hr *gpu.HardwareRenderer, scene scenemodel.BackendParityScene, w, h int, prevErr *string) (*image.RGBA, bool) {
 	t.Helper()
 	dev := hr.Device()
 	enc := dev.BeginEncoder()
 	cleanup, err := scenemodel.RecordBackendParityScene(dev, enc, scene, w, h)
 	if err != nil {
-		t.Fatalf("RecordBackendParityScene(%s): %v", scene.Name, err)
+		t.Errorf("RecordBackendParityScene(%s): %v", scene.Name, err)
+		return nil, true
 	}
 	defer func() {
 		if err := cleanup(); err != nil {
@@ -115,11 +146,20 @@ func renderBackendParityHardware(t *testing.T, hr *gpu.HardwareRenderer, scene s
 
 	dev.Submit(enc.Finish())
 	img, err := hr.Image()
+	lastErr := hr.LastError()
+	lastErrStr := ""
+	if lastErr != nil {
+		lastErrStr = lastErr.Error()
+	}
 	if err != nil {
-		t.Fatalf("HardwareRenderer.Image(%s): %v (lastError=%v)", scene.Name, err, hr.LastError())
+		t.Errorf("HardwareRenderer.Image(%s): %v (lastError=%v)", scene.Name, err, lastErr)
+		*prevErr = lastErrStr
+		return nil, true
 	}
-	if err := hr.LastError(); err != nil {
-		t.Fatalf("HardwareRenderer.LastError(%s): %v", scene.Name, err)
+	if lastErr != nil && lastErrStr != *prevErr {
+		t.Errorf("HardwareRenderer.LastError(%s): %v", scene.Name, lastErr)
+		*prevErr = lastErrStr
+		return nil, true
 	}
-	return img
+	return img, false
 }
