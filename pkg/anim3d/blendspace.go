@@ -349,8 +349,8 @@ func (bs *BlendSpace1D) bracket(param float32) (int, int, float32) {
 	return lo, hi, alpha
 }
 
-// updateWithEvents advances phase and collects clip events from active weighted clips.
-func (bs *BlendSpace1D) updateWithEvents(dt time.Duration, stateName string, stateWeight, minWeight float32, emit func(FiredEvent)) {
+// updateWithEvents advances phase and hands edges the step crosses to edges for each clip whose weight edges wants; a nil edges collects nothing.
+func (bs *BlendSpace1D) updateWithEvents(dt time.Duration, stateWeight float32, edges *stateEdges) {
 	if bs == nil || len(bs.samples) == 0 || dt <= 0 {
 		return
 	}
@@ -359,16 +359,16 @@ func (bs *BlendSpace1D) updateWithEvents(dt time.Duration, stateName string, sta
 	deltaPhase := float64(bs.CycleSpeed(bs.param)) * scaled.Seconds()
 	bs.advance(deltaPhase)
 
-	if emit == nil || deltaPhase == 0 {
+	if edges == nil || deltaPhase == 0 {
 		return
 	}
 	weights := bs.Weights(bs.param)
 	for i, s := range bs.samples {
 		w := weights[i] * stateWeight
-		if s.Clip == nil || s.Clip.Duration <= 0 || len(s.Clip.Events) == 0 || !weightPassesThreshold(w, minWeight) {
+		if s.Clip == nil || s.Clip.Duration <= 0 || len(s.Clip.Events) == 0 || !edges.wants(s.Clip, w) {
 			continue
 		}
-		collectPhaseEvents(s.Clip, s.FootPhaseOffset, prevPhase, prevPingPhase, prevPlayed, bs.played, deltaPhase, stateName, w, emit)
+		collectPhaseEvents(s.Clip, s.FootPhaseOffset, prevPhase, prevPingPhase, prevPlayed, bs.played, deltaPhase, w, edges)
 	}
 }
 
@@ -621,8 +621,8 @@ func (bs *BlendSpace2D) Pose() Pose {
 	return bs.evaluate(bs.x, bs.y, bs.phase, bs.pingPhase, bs.played)
 }
 
-// updateWithEvents advances phase and collects clip events from active weighted clips.
-func (bs *BlendSpace2D) updateWithEvents(dt time.Duration, stateName string, stateWeight, minWeight float32, emit func(FiredEvent)) {
+// updateWithEvents advances phase and hands edges the step crosses to edges for each clip whose weight edges wants; a nil edges collects nothing.
+func (bs *BlendSpace2D) updateWithEvents(dt time.Duration, stateWeight float32, edges *stateEdges) {
 	if bs == nil || len(bs.samples) == 0 || dt <= 0 {
 		return
 	}
@@ -631,16 +631,16 @@ func (bs *BlendSpace2D) updateWithEvents(dt time.Duration, stateName string, sta
 	deltaPhase := float64(bs.CycleSpeed(bs.x, bs.y)) * scaled.Seconds()
 	bs.advance(deltaPhase)
 
-	if emit == nil || deltaPhase == 0 {
+	if edges == nil || deltaPhase == 0 {
 		return
 	}
 	weights := bs.Weights(bs.x, bs.y)
 	for i, s := range bs.samples {
 		w := weights[i] * stateWeight
-		if s.Clip == nil || s.Clip.Duration <= 0 || len(s.Clip.Events) == 0 || !weightPassesThreshold(w, minWeight) {
+		if s.Clip == nil || s.Clip.Duration <= 0 || len(s.Clip.Events) == 0 || !edges.wants(s.Clip, w) {
 			continue
 		}
-		collectPhaseEvents(s.Clip, s.FootPhaseOffset, prevPhase, prevPingPhase, prevPlayed, bs.played, deltaPhase, stateName, w, emit)
+		collectPhaseEvents(s.Clip, s.FootPhaseOffset, prevPhase, prevPingPhase, prevPlayed, bs.played, deltaPhase, w, edges)
 	}
 }
 
@@ -700,7 +700,7 @@ func wrapPhase64(p float64) float32 {
 	return float32(r)
 }
 
-func collectPhaseEvents(clip *Clip, footPhaseOffset float32, prevPhase, prevPingPhase, prevPlayed, nextPlayed, deltaPhase float64, stateName string, weight float32, emit func(FiredEvent)) {
+func collectPhaseEvents(clip *Clip, footPhaseOffset float32, prevPhase, prevPingPhase, prevPlayed, nextPlayed, deltaPhase float64, weight float32, edges *stateEdges) {
 	durSec := clip.Duration.Seconds()
 	mode := clip.EffectiveLoopMode()
 	var prevSec, nextSec float64
@@ -717,14 +717,7 @@ func collectPhaseEvents(clip *Clip, footPhaseOffset float32, prevPhase, prevPing
 		prevSec = (prevPlayed + float64(footPhaseOffset)) * durSec
 		nextSec = (nextPlayed + float64(footPhaseOffset)) * durSec
 	}
-	fired := collectDirected(clip.Events, prevSec, nextSec, durSec, mode)
-	for _, edge := range fired {
-		emit(FiredEvent{
-			Event:  edge.Event,
-			Phase:  edge.Phase,
-			State:  stateName,
-			Clip:   clip.Name,
-			Weight: weight,
-		})
+	for _, pt := range collectDirected(clip.Events, prevSec, nextSec, durSec, mode) {
+		edges.emit(clip, pt, weight)
 	}
 }

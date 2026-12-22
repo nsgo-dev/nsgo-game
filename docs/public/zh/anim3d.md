@@ -127,6 +127,8 @@ sm.OnEvent(func(ev anim3d.FiredEvent) {
 
 `Duration` 为正的事件是区间通知，例如攻击判定框或运动扭曲窗口，覆盖 `Time` 到 `Time + Duration`（截断到片段末尾）。播放时它以两条边触发：进入区间时 `FiredEvent.Phase` 为 `EventBegin`，离开时为 `EventEnd`；无论跨过循环边界还是一步跨度多大，每一轮各触发一次；倒放时（包括 `LoopPingPong` 每个周期的反向半程）从区间末尾进入。瞬时事件以 `EventInstant` 触发。`CollectClipEventEdges` 返回一步跨过的所有边，`CollectClipEvents` 则只在进入时报告每个事件一次。
 
+`StateMachine` 成对投递区间通知。状态在已开始的区间内停止播放时（瞬时切换、被打断的交叉淡化，或其淡出结束），状态机立即以 `Weight` 0 触发 `EventEnd`；低于 `SetEventWeightThreshold` 时到达的 `EventEnd` 也照常触发。若 `EventBegin` 未被投递（状态从区间中途开始，或进入区间时低于阈值），对应的 `EventEnd` 会被丢弃。
+
 `LoadEventsSidecar` 要求带版本号的 `{"version": 2, "clips": {...}}` 外层结构（`EventsSidecarVersion`；没有 `duration` 的版本 1 文件仍可读取），并对缺失或不支持的版本、负的 `duration`、未知或拼写错误的字段、重复键以及尾随数据返回带行号与字段路径的 `*loaderr.Error`。`LoadEventsFromGLTFExtras` 与 `ClipFromGLTF` 会忽略缺失、`null` 或非对象的 `extras` 以及其中的无关字段；当 `events` 或 `nsgo_events` 存在但格式错误时，会返回标明 `animations[i].extras...` 的 `*loaderr.Error`。
 
 交叉淡化期间，每个状态以本步落在淡化区间内那一段中点处的淡化权重触发事件，因此完成淡化的那一步仍会触发淡出状态的事件。
