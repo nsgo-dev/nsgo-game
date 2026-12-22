@@ -1699,7 +1699,15 @@ func polygonContainsPoint(poly *sprite.Polygon, p math2d.Vec2) bool {
 		if float64(p.X) < minX-1e-5 || float64(p.X) > maxX+1e-5 || float64(p.Y) < minY-1e-5 || float64(p.Y) > maxY+1e-5 {
 			return false
 		}
-		return pointInPolygonRing(p, poly.Points)
+		if !pointInPolygonRing(p, poly.Points) {
+			return false
+		}
+		for _, hole := range poly.Holes {
+			if polygonRingValidAndNonZeroArea(hole) && pointStrictlyInsidePolygon(p, hole) {
+				return false
+			}
+		}
+		return true
 	}
 	border := float64(poly.InvertBorder)
 	if !isFinite64(border) || border <= 0 {
@@ -1738,51 +1746,13 @@ func pointStrictlyInsidePolygon(p math2d.Vec2, pts []math2d.Vec2) bool {
 	return inside
 }
 
-// lineContainsPoint hit-tests p against line's cached triangle mesh (line.Bounds + line.Vertices),
-// giving exact geometric parity with sprite.Line.Draw across sharp miters, bevels, round joints,
-// 180-degree foldbacks, end caps, closed loops, and width curves with zero steady-state allocations.
+// lineContainsPoint hit-tests p against line's cached core triangle mesh,
+// giving exact geometric parity with sprite.Line.Draw across sharp miters, bevels,
+// round joints, 180-degree foldbacks, end caps, closed loops, width curves, and dash gaps
+// while excluding alpha-0 Antialiased outer feather strips with zero steady-state allocations.
 func lineContainsPoint(line *sprite.Line, p math2d.Vec2) bool {
-	if line == nil || !isFinite(line.Width) || !(line.Width > 0) || len(line.Points) < 2 {
+	if line == nil {
 		return false
 	}
-	b := line.Bounds()
-	if b.Size.Width <= 0 || b.Size.Height <= 0 {
-		return false
-	}
-	const eps = 1e-4
-	px, py := float64(p.X), float64(p.Y)
-	bx0, by0 := float64(b.Origin.X), float64(b.Origin.Y)
-	bx1, by1 := bx0+float64(b.Size.Width), by0+float64(b.Size.Height)
-	if px < bx0-eps || px > bx1+eps || py < by0-eps || py > by1+eps {
-		return false
-	}
-	verts := line.Vertices()
-	for i := 0; i+2 < len(verts); i += 3 {
-		if pointInTriangle2D(px, py, verts[i].Position, verts[i+1].Position, verts[i+2].Position) {
-			return true
-		}
-	}
-	return false
-}
-
-func pointInTriangle2D(px, py float64, a, b, c core.Point) bool {
-	ax, ay := float64(a.X), float64(a.Y)
-	bx, by := float64(b.X), float64(b.Y)
-	cx, cy := float64(c.X), float64(c.Y)
-	area := (bx-ax)*(cy-ay) - (by-ay)*(cx-ax)
-	if math.Abs(area) <= 1e-12 {
-		return false
-	}
-	// Normalize tolerance by edge length so boundary checks are scale-independent.
-	d1 := (px-bx)*(ay-by) - (ax-bx)*(py-by)
-	d2 := (px-cx)*(by-cy) - (bx-cx)*(py-cy)
-	d3 := (px-ax)*(cy-ay) - (cx-ax)*(py-ay)
-	const eps = 1e-5
-	e1 := eps * math.Hypot(ax-bx, ay-by)
-	e2 := eps * math.Hypot(bx-cx, by-cy)
-	e3 := eps * math.Hypot(cx-ax, cy-ay)
-	if area > 0 {
-		return d1 >= -e1 && d2 >= -e2 && d3 >= -e3
-	}
-	return d1 <= e1 && d2 <= e2 && d3 <= e3
+	return line.Contains(p)
 }

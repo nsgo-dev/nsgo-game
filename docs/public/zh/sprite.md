@@ -360,15 +360,33 @@ go tool nsgo test ./pkg/sprite -- -run '^$' -bench BatchRecord -benchmem -cpu 1 
 
 NSGo 自己的[大量精灵对比](https://github.com/nsgo-dev/nsgo/blob/main/docs/architecture/performance.md#canvas-atlas-batching)把 `DrawAtlas` 与每个精灵一次 `DrawImageFrom` 相比，用的是它自己的 32 × 32 裁剪图样例而不是这里的 `Batch`，测的是固定精灵数下的帧率：5,000 个精灵在 Pixel 3 XL 上从每秒 29.3 帧升到 39.9 帧，在无头 Chromium 中从 55.5 帧升到 60.0 帧，在 macOS 上从 6.6 帧升到 7.8 帧；1,000 个精灵在 Android 和 Chromium 上本来就能达到每秒 60 帧。Linux 上还没有可靠的读数：在共用的 Ubuntu 虚拟机中，5,000 个精灵单独回放 Cairo 从 20.86 ms 降到 15.81 ms，但端到端帧率随宿主机负载变化，第一次 atlas 运行反而更低（1,000 个精灵从 25.54 降到 10.83，5,000 个从 10.37 降到 1.98），NSGo 认为需要在专用机器上成对测量。
 
-## 纹理折线与多边形
+## 可变形 2D 网格、纹理折线与多边形
 
-`sprite.Line` 与 `sprite.Polygon` 会构建并缓存 2D 三角形网格，通过单次 NSGo `Drawing.DrawVertices` 调用完成绘制。两者都会缓存三角化后的 `[]core.CanvasVertex` 切片，仅在顶点或样式字段发生变化时（包括原地修改切片元素）惰性重建；未发生变化时，`Vertices()` 与 `Bounds()` 零分配，`Draw(d)` 直接提交缓存网格。
+`sprite.Mesh2D`、`sprite.MeshPlane`、`sprite.MeshRope`、`sprite.Line` 与 `sprite.Polygon` 均将 2D 三角形网格合并为单次 NSGo `Drawing.DrawVertices` 调用完成绘制。`Line` 与 `Polygon` 会缓存三角化后的 `[]core.CanvasVertex` 切片，仅在顶点或样式变化时惰性重建；`Mesh2D`、`MeshPlane` 与 `MeshRope` 复用内部临时缓冲区，在原地修改顶点或脊线坐标时稳态每帧零堆分配。
+
+### 可变形 2D 网格（`Mesh2D`、`MeshPlane`、`MeshRope`）
+
+- **`Mesh2D`**：带索引的 2D 三角形网格（`Vertices []math2d.Vec2`、归一化 `[0, 1]` `UVs []math2d.Vec2`、可选逐顶点 `Colors []core.Color`、`Indices []uint16`、`Texture core.ImageSource`、`X`/`Y`/`OriginX`/`OriginY`/`Rotation`/`ScaleX`/`ScaleY`、`Alpha`、`Tint`、`Blend`、`Mask`、`Z`，以及 `Bounds()` 和 `Contains(p)`）。使用 `NewMesh2D(vertices, uvs, indices)` 获取单位缩放与满不透明度的初始网格。
+- **`MeshPlane`**：`NewMeshPlane(width, height, cols, rows)` 创建细分纹理网格（`(cols+1)*(rows+1)` 个顶点、`cols*rows*2` 个三角形、均匀 `[0, 1]` UV），内嵌 `Mesh2D`，适用于旗帜飘动、水面波纹和果冻挤压形变。可通过 `VertexAt(col, row)` 或 `Vertices` 原地修改顶点，并调用 `ResetVertices()` 恢复初始网格。
+- **`MeshRope`**：`NewMeshRope(points, width)` 根据可变脊线生成带平滑限幅法线的纹理丝带（安全处理重合点与 180 度折返），支持逐点 `Widths` 与 `Colors`、`LineTextureStretch` 拉伸或按弧长 `LineTextureTile` 平铺 UV，以及 `TextureOffset` 连续 UV 滚动。
+
+```go
+flag := sprite.NewMeshPlane(96, 48, 8, 4)
+flag.Texture = bannerTex
+for c := 0; c <= flag.Cols; c++ {
+	for r := 0; r <= flag.Rows; r++ {
+		v := flag.VertexAt(c, r)
+		v.Y += float32(math.Sin(phase+float64(c)*0.6)) * 3
+	}
+}
+flag.Draw(d)
+```
 
 使用 `gametest.RenderOps` 渲染的效果图：[纹理绳索](../../screenshots/sprite-meshes/textured-rope.png)、[纹理地形填充](../../screenshots/sprite-meshes/textured-terrain.png)。macOS 实机截图展示了改动前后的同一场景：[绳索改动前](../../screenshots/sprite-meshes/rope-before.png)、[绳索改动后](../../screenshots/sprite-meshes/rope-after.png)、[地形改动前](../../screenshots/sprite-meshes/terrain-before.png)、[地形改动后](../../screenshots/sprite-meshes/terrain-after.png)。
 
 ### 纹理折线（`Line`）
 
-`Line` 将一组 `math2d.Vec2` 顶点展开为带厚度的条带网格，支持沿弧长缩放宽度的宽度曲线（`WidthCurve []CurveStop`）、颜色渐变（`Gradient []ColorStop`）、纹理映射模式（`LineTextureNone`、`LineTextureTile`、`LineTextureStretch`）、折角连接方式（带 `MiterLimit` 斜切回退的 `LineJointSharp`、`LineJointBevel`、`LineJointRound`）、开放端帽（`LineCapNone`、`LineCapBox`、`LineCapRound`）以及闭合回路（`Closed: true`）。
+`Line` 将一组 `math2d.Vec2` 顶点展开为带厚度的条带网格，支持沿弧长缩放宽度的宽度曲线（`WidthCurve []CurveStop`）、颜色渐变（`Gradient []ColorStop`）、纹理映射模式（`LineTextureNone`、`LineTextureTile`、`LineTextureStretch`）及连续 `TextureOffset` 滚动、虚线描边（`Dash []float32`、`DashOffset float32`）、1 点外缘抗锯齿羽化（`Antialiased bool`）、折角连接方式（带 `MiterLimit` 斜切回退的 `LineJointSharp`、`LineJointBevel`、`LineJointRound`）、开放端帽（`LineCapNone`、`LineCapBox`、`LineCapRound`）、闭合回路（`Closed: true`）以及 `Contains(p)` 命中测试。
 
 ```go
 rope := &sprite.Line{
@@ -383,12 +401,13 @@ rope := &sprite.Line{
 rope.Draw(d)
 ```
 
-- **跨平台无缝平铺**：`LineTextureTile` 会在每个纹理平铺边界处自动细分线段（使所有顶点的 `TexCoord` 严格落在 `[0, texW] × [0, texH]` 内），并同时在 `WidthCurve` 与 `Gradient` 的控制点处细分，确保即使只有两个端点的直线也能在所有平台上平滑呈现多段宽度曲线与渐变色。
+- **跨平台无缝平铺与滚动**：`LineTextureTile` 会在每个纹理平铺边界处自动细分线段（使所有顶点的 `TexCoord` 严格落在 `[0, texW] × [0, texH]` 内），并同时在 `WidthCurve` 与 `Gradient` 的控制点处细分，确保即使只有两个端点的直线也能在所有平台上平滑呈现多段宽度曲线与渐变色。`TextureOffset` 按局部弧长点偏移平铺或拉伸模式的 U 坐标。
+- **虚线与抗锯齿羽化边**：`Dash` 与 `DashOffset` 按累计弧长切分开放或闭合折线（在精确切点处插值 `WidthCurve`、`Gradient` 与 UV，并为每段虚线生成端帽，对极小虚线步长设有安全上限回退）。`Antialiased: true` 在同一次 `DrawVertices` 调用中沿边缘、折角与端帽外侧附加 1 点 alpha=0 羽化带，且不会放大 `Bounds()` 或 `Contains(p)` 的判定范围。
 - **无纹理折线**：当 `TextureMode == LineTextureNone` 或 `Texture` 为空时，`Line` 通过内部共享的 1×1 纯白纹理调用 `DrawVertices`，让 `Color` 与 `Gradient` 正常插值渲染。
 
 ### 纹理多边形（`Polygon`）
 
-`Polygon` 使用有界耳切法（ear clipping）对任意凸多边形、凹多边形与自接触轮廓进行三角剖分，并支持纯色填充（`Color`）、逐顶点颜色（`VertexColors`）与纹理映射（`Texture`）：
+`Polygon` 使用有界耳切法（ear clipping）对任意凸多边形、凹多边形、自接触轮廓以及多洞轮廓（`Holes [][]math2d.Vec2`）进行三角剖分，支持纯色填充（`Color`）、逐顶点颜色（`VertexColors`）、纹理映射（`Texture`）以及 `Contains(p)` 命中测试：
 
 ```go
 terrain := &sprite.Polygon{
@@ -402,12 +421,13 @@ terrain := &sprite.Polygon{
 terrain.Draw(d)
 ```
 
+- **多镂空洞**：通过 `Holes` 指定一个或多个内部孔洞轮廓，可在纯色、逐顶点着色或平铺纹理多边形中精准挖空而不覆盖洞内区域；退化或位于外部的洞会被安全跳过。
 - **UV 映射与平铺**：传入 `UV`（以图像点为单位）可显式指定逐顶点纹理坐标；留空时根据顶点坐标配合 `TextureOffset`、`TextureRotation`（顺时针弧度）与 `TextureScale`（`2` 表示纹理放大为 2 倍，`0` 默认为 `1`）自动派生。跨越纹理边界的三角形会在 `float64` 精度下按规整端点顺序逐格裁剪到各纹理瓦片单元，保证重复地形纹理在所有 NSGo 后端上无缝且无针孔地平铺。
 - **反转填充**：开启 `Invert: true`（可选 `InvertBorder`，默认 `100`）可填充多边形外部至扩展包围盒的区域，将原多边形内部留空为洞口。
 
 ### 场景组件（`line2d` 与 `polygon2d`）
 
-在 `*.scene.yaml` 场景文件中，可为任意对象挂载内置的 `line2d` 与 `polygon2d` 组件（`version: 1`）。两者都使用 `points`（`FieldPointList`，紧凑的 `[[x, y], ...]` 流式 YAML）保存局部顶点，因此在 2D 编辑器中自动支持可拖动顶点手柄、边中点插点手柄、右键删点以及撤销/重做。
+在 `*.scene.yaml` 场景文件中，可为任意对象挂载内置的 `line2d` 与 `polygon2d` 组件（`version: 1`）。两者都使用 `points`（`FieldPointList`，紧凑的 `[[x, y], ...]` 流式 YAML）保存局部顶点，因此在 2D 编辑器中自动支持可拖动顶点手柄、边中点插点手柄、右键删点以及撤销/重做。`polygon2d` 还支持 `holes`（`FieldPointRings`，每个孔洞一个 `[[x, y], ...]` 环），`line2d` 还支持 `dash`（`FieldFloatList`）、`dashOffset`、`textureOffset` 与 `antialiased`。
 
 ```yaml
 - id: rope

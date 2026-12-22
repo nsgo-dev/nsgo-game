@@ -145,6 +145,10 @@ func allFieldKindsComponent() sceneformat.ComponentType {
 			{Name: "unsetAxes", Kind: sceneformat.FieldJointAxes, Doc: "An unset 6DOF axis list."},
 			{Name: "waypoints", Kind: sceneformat.FieldVec3List, Default: [][3]float64{{0, 0, 0}, {1, 2, 3}}, Doc: "A list of [x, y, z] waypoints."},
 			{Name: "unsetWaypoints", Kind: sceneformat.FieldVec3List, Doc: "An unset 3D waypoint list."},
+			{Name: "dashes", Kind: sceneformat.FieldFloatList, Default: []float64{6, 3}, Doc: "A list of numbers."},
+			{Name: "unsetDashes", Kind: sceneformat.FieldFloatList, Doc: "An unset number list."},
+			{Name: "holes", Kind: sceneformat.FieldPointRings, Default: [][][2]float64{{{1, 1}, {2, 1}, {2, 2}}}, Doc: "A list of 2D point rings."},
+			{Name: "unsetHoles", Kind: sceneformat.FieldPointRings, Doc: "An unset ring list."},
 		},
 	}
 }
@@ -184,6 +188,10 @@ func TestComponentTypeSchemaCoversEveryFieldKind(t *testing.T) {
 		"unsetAxes":      jsonschema.TypeArray,
 		"waypoints":      jsonschema.TypeArray,
 		"unsetWaypoints": jsonschema.TypeArray,
+		"dashes":         jsonschema.TypeArray,
+		"unsetDashes":    jsonschema.TypeArray,
+		"holes":          jsonschema.TypeArray,
+		"unsetHoles":     jsonschema.TypeArray,
 	}
 	for name, wantType := range wantTypes {
 		prop := s.Property(name)
@@ -213,7 +221,7 @@ func TestComponentTypeSchemaCoversEveryFieldKind(t *testing.T) {
 		t.Fatalf("json.Unmarshal: %v\n%s", err, raw)
 	}
 	propsMap := parsed["properties"].(map[string]any)
-	for _, unset := range []string{"unsetTags", "unsetVerts", "unsetPoly", "unsetCurve", "unsetAxes"} {
+	for _, unset := range []string{"unsetTags", "unsetVerts", "unsetPoly", "unsetCurve", "unsetAxes", "unsetDashes", "unsetHoles"} {
 		if _, hasDefault := propsMap[unset].(map[string]any)["default"]; hasDefault {
 			t.Errorf("property %q has default, want omitted for nil slice", unset)
 		}

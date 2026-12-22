@@ -23,6 +23,10 @@ import (
 type Polygon struct {
 	// Points are the polygon outline vertices in drawing coordinates.
 	Points []math2d.Vec2
+	// Holes are optional inner cutout contours in drawing coordinates (ignored when Invert is true).
+	// Each valid hole (at least 3 finite points with non-zero area) is wound opposite to Points
+	// and bridged cleanly before ear clipping.
+	Holes [][]math2d.Vec2
 	// Color fills the polygon (when Texture is empty) or tints Texture and VertexColors.
 	// Zero draws opaque white.
 	Color core.Color
@@ -56,6 +60,7 @@ type polygonMeshCache struct {
 	valid           bool
 	rebuilds        int
 	points          []math2d.Vec2
+	holes           [][]math2d.Vec2
 	color           core.Color
 	vertexColors    []core.Color
 	tex             core.ImageSource
@@ -66,7 +71,8 @@ type polygonMeshCache struct {
 	invert          bool
 	invertBorder    float32
 
-	triScratch []int
+	allPtsScratch []math2d.Vec2
+	triScratch    []int
 
 	drawImg  core.ImageSource
 	vertices []core.CanvasVertex
@@ -105,6 +111,82 @@ func (p *Polygon) Bounds() core.Bounds {
 	return p.cache.bounds
 }
 
+// Contains reports whether drawing-space point pt lies inside p's filled area,
+// excluding Holes (when Invert is false) or excluding the interior cutout (when Invert is true).
+func (p *Polygon) Contains(pt math2d.Vec2) bool {
+	if p == nil || !finite(pt.X) || !finite(pt.Y) || !polyRingValidAndNonZero(p.Points) {
+		return false
+	}
+	minX, maxX := float64(p.Points[0].X), float64(p.Points[0].X)
+	minY, maxY := float64(p.Points[0].Y), float64(p.Points[0].Y)
+	for _, v := range p.Points {
+		x, y := float64(v.X), float64(v.Y)
+		if x < minX {
+			minX = x
+		}
+		if x > maxX {
+			maxX = x
+		}
+		if y < minY {
+			minY = y
+		}
+		if y > maxY {
+			maxY = y
+		}
+	}
+	if !p.Invert {
+		if float64(pt.X) < minX-1e-5 || float64(pt.X) > maxX+1e-5 || float64(pt.Y) < minY-1e-5 || float64(pt.Y) > maxY+1e-5 {
+			return false
+		}
+		if !pointInPolygonRing2D(pt, p.Points) {
+			return false
+		}
+		for _, hole := range p.Holes {
+			if polyRingValidAndNonZero(hole) && pointStrictlyInsidePolygonRing2D(pt, hole) {
+				return false
+			}
+		}
+		return true
+	}
+	border := float64(p.InvertBorder)
+	if !finite(p.InvertBorder) || border <= 0 {
+		border = 100
+	}
+	px, py := float64(pt.X), float64(pt.Y)
+	if px < minX-border || px > maxX+border || py < minY-border || py > maxY+border {
+		return false
+	}
+	return !pointStrictlyInsidePolygonRing2D(pt, p.Points)
+}
+
+func polyRingValidAndNonZero(pts []math2d.Vec2) bool {
+	n := len(pts)
+	if n < 3 {
+		return false
+	}
+	var area2 float64
+	for i := 0; i < n; i++ {
+		if !finite(pts[i].X) || !finite(pts[i].Y) {
+			return false
+		}
+		next := pts[(i+1)%n]
+		area2 += float64(pts[i].X)*float64(next.Y) - float64(next.X)*float64(pts[i].Y)
+	}
+	return !math.IsNaN(area2) && !math.IsInf(area2, 0) && math.Abs(area2) > 1e-6
+}
+
+func holesEqual(a, b [][]math2d.Vec2) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !slices.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Polygon) cacheMatches() bool {
 	c := &p.cache
 	return c.valid &&
@@ -116,6 +198,7 @@ func (p *Polygon) cacheMatches() bool {
 		c.invertBorder == p.InvertBorder &&
 		c.tex.Same(p.Texture) &&
 		slices.Equal(c.points, p.Points) &&
+		holesEqual(c.holes, p.Holes) &&
 		slices.Equal(c.vertexColors, p.VertexColors) &&
 		slices.Equal(c.uv, p.UV)
 }
@@ -136,7 +219,27 @@ func (p *Polygon) rebuildMesh() {
 		c.valid = false
 		return
 	}
+	holeTotal := 0
+	for _, h := range p.Holes {
+		holeTotal += len(h)
+		if holeTotal > maxMeshPoints {
+			c.valid = false
+			return
+		}
+	}
 	c.points = append(c.points[:0], p.Points...)
+	if len(p.Holes) == 0 {
+		c.holes = c.holes[:0]
+	} else {
+		if cap(c.holes) < len(p.Holes) {
+			c.holes = make([][]math2d.Vec2, len(p.Holes))
+		} else {
+			c.holes = c.holes[:len(p.Holes)]
+		}
+		for i, h := range p.Holes {
+			c.holes[i] = append(c.holes[i][:0], h...)
+		}
+	}
 	c.color = p.Color
 	c.vertexColors = append(c.vertexColors[:0], p.VertexColors...)
 	c.tex = p.Texture
@@ -224,16 +327,21 @@ func (p *Polygon) rebuildMesh() {
 
 	var ringPts []math2d.Vec2
 	var origMap []int
+	var tris []int
+	outerCount := len(p.Points)
 	if p.Invert {
 		ringPts, origMap = buildInvertedRing(p.Points, p.InvertBorder)
 		if len(ringPts) < 3 {
 			return
 		}
+		tris = triangulatePolygon(ringPts, c.triScratch)
+	} else if len(p.Holes) > 0 {
+		ringPts, tris = triangulatePolygonWithHoles(p.Points, p.Holes, c.allPtsScratch, c.triScratch)
+		c.allPtsScratch = ringPts
 	} else {
 		ringPts = p.Points
+		tris = triangulatePolygon(ringPts, c.triScratch)
 	}
-
-	tris := triangulatePolygon(ringPts, c.triScratch)
 	c.triScratch = tris
 	if len(tris) < 3 {
 		return
@@ -248,6 +356,8 @@ func (p *Polygon) rebuildMesh() {
 			origIdx := ri
 			if origMap != nil {
 				origIdx = origMap[ri]
+			} else if ri >= outerCount {
+				origIdx = -1
 			}
 			var uv math2d.Vec2
 			if explicitUV && origIdx >= 0 {

@@ -71,6 +71,10 @@ func Line2DComponent() ComponentType {
 			{Name: "closed", Kind: FieldBool, Default: false, Doc: "Connects the last point back to the first into a closed loop and omits caps when true."},
 			{Name: "miterLimit", Kind: FieldFloat, Default: 2.0, Min: Float64(1), Step: 0.25, Doc: "Maximum miter-to-half-width ratio for sharp joints before falling back to bevel."},
 			{Name: "roundPrecision", Kind: FieldInt, Default: 8, Min: Float64(1), Max: Float64(64), Step: 1, Doc: "Arc segment count used for round joints and caps (1..64)."},
+			{Name: "dash", Kind: FieldFloatList, Doc: "Optional alternating dash and gap lengths in local points (all >= 0, at least one > 0 when non-empty)."},
+			{Name: "dashOffset", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Shifts where the dash pattern starts along the line's arc length in local points."},
+			{Name: "textureOffset", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Shifts texture U coordinates along the line's arc length in local points."},
+			{Name: "antialiased", Kind: FieldBool, Default: false, Doc: "Appends a 1-point alpha-0 outer feather strip around stroke edges, joints, and caps when true."},
 		},
 	}
 }
@@ -79,10 +83,11 @@ func Line2DComponent() ComponentType {
 func Polygon2DComponent() ComponentType {
 	return ComponentType{
 		Name: Polygon2DComponentName,
-		Doc:  "2D filled polygon with solid color, vertex colors, or textured UVs (and optional inverted fill) rendered by sprite.Polygon.",
+		Doc:  "2D filled polygon with solid color, vertex colors, optional cutout holes, or textured UVs (and optional inverted fill) rendered by sprite.Polygon.",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: Polygon2DComponentVersion, Min: Float64(Polygon2DComponentVersion), Max: Float64(Polygon2DComponentVersion), Step: 1, Doc: "Component schema version (1)."},
 			{Name: "points", Kind: FieldPointList, Doc: "Local [x, y] vertices of the polygon outline."},
+			{Name: "holes", Kind: FieldPointRings, Doc: "Optional inner cutout hole rings (each a list of >= 3 local [x, y] vertices)."},
 			{Name: "color", Kind: FieldString, Default: "#ffffff", Doc: "Uniform CSS color parsed by core.ParseColor (fills untextured polygons or tints texture and vertexColors)."},
 			{Name: "vertexColors", Kind: FieldStringList, Doc: "Optional per-vertex CSS colors matching points order (empty uses color)."},
 			{Name: "texture", Kind: FieldString, Default: "", Doc: "Optional project-relative image path mapped onto the polygon."},
@@ -156,7 +161,96 @@ func resolveMesh2DComponent(objID, compName string, raw any) (map[string]any, er
 	if tex, _ := res["texture"].(string); tex != "" && !validFilePath(tex) {
 		return nil, fmt.Errorf("sceneformat: object %q component %q field \"texture\" %q must be a slash-separated path relative to the project root", objID, compName, tex)
 	}
+	if err := validateMesh2DResolvedFields(objID, compName, res); err != nil {
+		return nil, err
+	}
 	return res, nil
+}
+
+const (
+	maxLine2DDashEntries    = 128
+	maxPolygon2DTotalPoints = 16384
+)
+
+func checkMesh2DCrossFields(objID, compName string, raw any) error {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	res, err := getBuiltinMesh2DReg().Resolve(compName, m)
+	if err != nil {
+		return nil // field-level errors already reported by CheckComponent
+	}
+	return validateMesh2DResolvedFields(objID, compName, res)
+}
+
+func validateMesh2DResolvedFields(objID, compName string, res map[string]any) error {
+	switch compName {
+	case Line2DComponentName:
+		dashRaw, _ := res["dash"].([]float64)
+		if len(dashRaw) > maxLine2DDashEntries {
+			return &ComponentError{
+				Object:    objID,
+				Component: compName,
+				Field:     "dash",
+				Msg:       fmt.Sprintf("has %d entries, at most %d allowed", len(dashRaw), maxLine2DDashEntries),
+			}
+		}
+		if len(dashRaw) > 0 {
+			hasPositive := false
+			for i, v := range dashRaw {
+				if !isFinite64(v) || v < 0 || !isFinite64(float64(float32(v))) {
+					return &ComponentError{
+						Object:    objID,
+						Component: compName,
+						Field:     "dash",
+						Msg:       fmt.Sprintf("dash[%d] = %v must be finite and >= 0", i, v),
+					}
+				}
+				if v > 0 {
+					hasPositive = true
+				}
+			}
+			if !hasPositive {
+				return &ComponentError{
+					Object:    objID,
+					Component: compName,
+					Field:     "dash",
+					Msg:       "must contain at least one positive dash length",
+				}
+			}
+		}
+		if dashOff, ok := res["dashOffset"].(float64); ok && !isFinite64(float64(float32(dashOff))) {
+			return &ComponentError{Object: objID, Component: compName, Field: "dashOffset", Msg: "overflows float32"}
+		}
+		if texOff, ok := res["textureOffset"].(float64); ok && !isFinite64(float64(float32(texOff))) {
+			return &ComponentError{Object: objID, Component: compName, Field: "textureOffset", Msg: "overflows float32"}
+		}
+	case Polygon2DComponentName:
+		ptsRaw, _ := res["points"].([][2]float64)
+		holesRaw, _ := res["holes"].([][][2]float64)
+		total := len(ptsRaw)
+		for i, ring := range holesRaw {
+			if len(ring) < 3 {
+				return &ComponentError{
+					Object:    objID,
+					Component: compName,
+					Field:     "holes",
+					Msg:       fmt.Sprintf("holes[%d] has %d vertices, want at least 3", i, len(ring)),
+				}
+			}
+			total += len(ring)
+			if total > maxPolygon2DTotalPoints {
+				return &ComponentError{
+					Object:    objID,
+					Component: compName,
+					Field:     "holes",
+					Msg:       fmt.Sprintf("total polygon and hole vertices %d exceeds %d", total, maxPolygon2DTotalPoints),
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func parseLineTextureMode(s string) sprite.LineTextureMode {
@@ -302,8 +396,18 @@ func ExtractLine2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Line, bool, er
 	}
 	width := float32(res["width"].(float64))
 	miterLimit := float32(res["miterLimit"].(float64))
-	if !isFinite64(float64(width)) || !isFinite64(float64(miterLimit)) {
+	dashOffset := float32(res["dashOffset"].(float64))
+	textureOffset := float32(res["textureOffset"].(float64))
+	if !isFinite64(float64(width)) || !isFinite64(float64(miterLimit)) ||
+		!isFinite64(float64(dashOffset)) || !isFinite64(float64(textureOffset)) {
 		return nil, false, fmt.Errorf("sceneformat: object %q component %q numeric field overflows float32", o.ID, Line2DComponentName)
+	}
+	var dash []float32
+	if dashRaw, _ := res["dash"].([]float64); len(dashRaw) > 0 {
+		dash = make([]float32, len(dashRaw))
+		for i, v := range dashRaw {
+			dash[i] = float32(v)
+		}
 	}
 	return &sprite.Line{
 		Points:         pts,
@@ -319,6 +423,10 @@ func ExtractLine2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Line, bool, er
 		Closed:         res["closed"].(bool),
 		MiterLimit:     miterLimit,
 		RoundPrecision: res["roundPrecision"].(int),
+		Dash:           dash,
+		DashOffset:     dashOffset,
+		TextureOffset:  textureOffset,
+		Antialiased:    res["antialiased"].(bool),
 	}, true, nil
 }
 
@@ -340,6 +448,17 @@ func ExtractPolygon2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Polygon, bo
 	pts, err := pointListToVec2(o.ID, Polygon2DComponentName, "points", ptsRaw)
 	if err != nil {
 		return nil, false, err
+	}
+	var holes [][]math2d.Vec2
+	if holesRaw, _ := res["holes"].([][][2]float64); len(holesRaw) > 0 {
+		holes = make([][]math2d.Vec2, len(holesRaw))
+		for i, ringRaw := range holesRaw {
+			ring, err := pointListToVec2(o.ID, Polygon2DComponentName, fmt.Sprintf("holes[%d]", i), ringRaw)
+			if err != nil {
+				return nil, false, err
+			}
+			holes[i] = ring
+		}
 	}
 	colorStr := res["color"].(string)
 	col, err := core.ParseColor(colorStr)
@@ -384,6 +503,7 @@ func ExtractPolygon2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Polygon, bo
 	}
 	return &sprite.Polygon{
 		Points:          pts,
+		Holes:           holes,
 		Color:           col,
 		VertexColors:    vCols,
 		Texture:         texSrc,

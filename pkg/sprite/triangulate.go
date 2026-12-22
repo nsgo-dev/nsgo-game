@@ -2,6 +2,7 @@ package sprite
 
 import (
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -71,6 +72,471 @@ func triangulatePolygon(pts []math2d.Vec2, dst []int) []int {
 		return dst
 	}
 	return earcutRing(nodes, head, dst, 0)
+}
+
+type holeContour struct {
+	pts       []math2d.Vec2
+	rightmost int
+	maxX      float64
+	minY      float64
+}
+
+// triangulatePolygonWithHoles decomposes an outer polygon with zero or more inner
+// hole contours into non-zero-area triangles represented as index triples into the
+// returned combined point slice (outer points at [0..len(outer)-1], followed by
+// valid hole points). Degenerate, non-finite, or wholly external holes are skipped.
+func triangulatePolygonWithHoles(outer []math2d.Vec2, holes [][]math2d.Vec2, allPtsDst []math2d.Vec2, trisDst []int) ([]math2d.Vec2, []int) {
+	allPts := allPtsDst[:0]
+	tris := trisDst[:0]
+	if len(outer) < 3 || len(outer) > maxMeshPoints {
+		return allPts, tris
+	}
+	for _, p := range outer {
+		if !finite(p.X) || !finite(p.Y) {
+			return allPts, tris
+		}
+	}
+
+	// Build cleaned outer contour (CW in Y-down coordinates: signedArea2 > 0).
+	allPts = append(allPts, outer...)
+	nodes := make([]earNode, 0, len(outer))
+	for i, p := range outer {
+		x, y := float64(p.X), float64(p.Y)
+		if len(nodes) > 0 && earAlmostEqual(nodes[len(nodes)-1].x, nodes[len(nodes)-1].y, x, y) {
+			continue
+		}
+		nodes = append(nodes, earNode{idx: i, x: x, y: y})
+	}
+	for len(nodes) > 1 && earAlmostEqual(nodes[0].x, nodes[0].y, nodes[len(nodes)-1].x, nodes[len(nodes)-1].y) {
+		nodes = nodes[:len(nodes)-1]
+	}
+	if len(nodes) < 3 {
+		return allPts, tris
+	}
+	outerArea2 := earNodesSignedArea2(nodes)
+	if math.Abs(outerArea2) <= 1e-12 || math.IsNaN(outerArea2) || math.IsInf(outerArea2, 0) {
+		return allPts, tris
+	}
+	if outerArea2 < 0 {
+		for l, r := 0, len(nodes)-1; l < r; l, r = l+1, r-1 {
+			nodes[l], nodes[r] = nodes[r], nodes[l]
+		}
+	}
+	for i := range nodes {
+		nodes[i].prev = (i - 1 + len(nodes)) % len(nodes)
+		nodes[i].next = (i + 1) % len(nodes)
+	}
+
+	// Clean, validate, and normalize all holes to CCW (signedArea2 < 0 in Y-down).
+	validHoles := make([]holeContour, 0, len(holes))
+	totalPts := len(outer)
+	for _, rawHole := range holes {
+		if len(rawHole) < 3 {
+			continue
+		}
+		if totalPts+len(rawHole) > maxMeshPoints {
+			break
+		}
+		cleaned := make([]math2d.Vec2, 0, len(rawHole))
+		ok := true
+		for _, p := range rawHole {
+			if !finite(p.X) || !finite(p.Y) {
+				ok = false
+				break
+			}
+			x, y := float64(p.X), float64(p.Y)
+			if len(cleaned) > 0 && earAlmostEqual(float64(cleaned[len(cleaned)-1].X), float64(cleaned[len(cleaned)-1].Y), x, y) {
+				continue
+			}
+			cleaned = append(cleaned, p)
+		}
+		if !ok {
+			continue
+		}
+		for len(cleaned) > 1 && earAlmostEqual(float64(cleaned[0].X), float64(cleaned[0].Y), float64(cleaned[len(cleaned)-1].X), float64(cleaned[len(cleaned)-1].Y)) {
+			cleaned = cleaned[:len(cleaned)-1]
+		}
+		if len(cleaned) < 3 {
+			continue
+		}
+		area2 := 0.0
+		for i := range cleaned {
+			a := cleaned[i]
+			b := cleaned[(i+1)%len(cleaned)]
+			area2 += float64(a.X)*float64(b.Y) - float64(b.X)*float64(a.Y)
+		}
+		if math.Abs(area2) <= 1e-12 || math.IsNaN(area2) || math.IsInf(area2, 0) {
+			continue
+		}
+		if area2 > 0 {
+			slices.Reverse(cleaned)
+		}
+		// Skip holes wholly outside the outer polygon.
+		if !holeOverlapsOuter(cleaned, outer) {
+			continue
+		}
+		rm := 0
+		for i := 1; i < len(cleaned); i++ {
+			if cleaned[i].X > cleaned[rm].X || (cleaned[i].X == cleaned[rm].X && cleaned[i].Y < cleaned[rm].Y) {
+				rm = i
+			}
+		}
+		totalPts += len(cleaned)
+		validHoles = append(validHoles, holeContour{
+			pts:       cleaned,
+			rightmost: rm,
+			maxX:      float64(cleaned[rm].X),
+			minY:      float64(cleaned[rm].Y),
+		})
+	}
+
+	if len(validHoles) == 0 {
+		head := filterEarPoints(nodes, 0)
+		if head < 0 {
+			return allPts, tris
+		}
+		return allPts, earcutRing(nodes, head, tris, 0)
+	}
+
+	// Sort holes by rightmost vertex X descending (tie-break Y ascending) so
+	// casting a +X ray from each hole's rightmost vertex never hits an unmerged hole.
+	slices.SortStableFunc(validHoles, func(a, b holeContour) int {
+		if a.maxX > b.maxX {
+			return -1
+		}
+		if a.maxX < b.maxX {
+			return 1
+		}
+		if a.minY < b.minY {
+			return -1
+		}
+		if a.minY > b.minY {
+			return 1
+		}
+		return 0
+	})
+
+	head := 0
+	for _, hc := range validHoles {
+		ptBase := len(allPts)
+		allPts = append(allPts, hc.pts...)
+
+		hStart := len(nodes)
+		hLen := len(hc.pts)
+		for i, p := range hc.pts {
+			nodes = append(nodes, earNode{
+				idx:  ptBase + i,
+				x:    float64(p.X),
+				y:    float64(p.Y),
+				prev: hStart + (i-1+hLen)%hLen,
+				next: hStart + (i+1)%hLen,
+			})
+		}
+		hRight := hStart + hc.rightmost
+
+		bridge := findHoleBridge(nodes, head, hRight)
+		if bridge < 0 {
+			continue
+		}
+		nodes, head = spliceHoleBridge(nodes, bridge, hRight)
+	}
+
+	head = filterEarPoints(nodes, head)
+	if head < 0 {
+		return allPts, tris
+	}
+	return allPts, earcutRing(nodes, head, tris, 0)
+}
+
+func earNodesSignedArea2(nodes []earNode) float64 {
+	area2 := 0.0
+	for i := range nodes {
+		a := nodes[i]
+		b := nodes[(i+1)%len(nodes)]
+		area2 += a.x*b.y - b.x*a.y
+	}
+	return area2
+}
+
+func holeOverlapsOuter(hole, outer []math2d.Vec2) bool {
+	for _, p := range hole {
+		if pointInPolygonRing2D(p, outer) {
+			return true
+		}
+	}
+	// Also test centroid in case all hole vertices lie outside while enclosing outer (unlikely).
+	var cx, cy float64
+	for _, p := range hole {
+		cx += float64(p.X)
+		cy += float64(p.Y)
+	}
+	c := math2d.Vec2{X: float32(cx / float64(len(hole))), Y: float32(cy / float64(len(hole)))}
+	return pointInPolygonRing2D(c, outer)
+}
+
+// findHoleBridge locates a mutually visible vertex on the current CW outer ring
+// for the rightmost vertex hRight of a CCW hole using Eberly's horizontal +X ray
+// and reflex-triangle refinement in Y-down coordinates.
+func findHoleBridge(nodes []earNode, outerHead, hRight int) int {
+	rem := countEarRing(nodes, outerHead)
+	if rem < 3 {
+		return -1
+	}
+	h := nodes[hRight]
+	hx, hy := h.x, h.y
+
+	qx := math.Inf(1)
+	m := -1
+	hitVertex := false
+
+	// 1. Cast +X ray from h to find the closest intersecting edge of the outer ring.
+	p := outerHead
+	for steps := 0; steps < rem; steps++ {
+		q := nodes[p].next
+		pn := nodes[p]
+		qn := nodes[q]
+
+		// Coincident vertex on outer ring.
+		if earAlmostEqual(hx, hy, pn.x, pn.y) {
+			if locallyInsideCW(nodes, p, nodes[hRight].prev) || locallyInsideCW(nodes, p, nodes[hRight].next) {
+				return p
+			}
+		}
+
+		// Check edge p -> q crossing horizontal ray y = hy, x >= hx.
+		// In Y-down CW outer / CCW holes, interior-facing edges on the right go down (pn.y <= hy <= qn.y),
+		// though we also check horizontal edges at y == hy.
+		if pn.y <= hy+earPosEps && qn.y >= hy-earPosEps {
+			if math.Abs(qn.y-pn.y) <= 1e-12 {
+				// Horizontal edge at y == hy.
+				if math.Abs(pn.y-hy) <= earPosEps && max(pn.x, qn.x) >= hx-earPosEps {
+					candNode := p
+					candX := pn.x
+					if qn.x < pn.x && qn.x >= hx-earPosEps {
+						candNode = q
+						candX = qn.x
+					} else if pn.x < hx-earPosEps {
+						candNode = q
+						candX = hx
+					}
+					if candX < qx-earPosEps {
+						qx = candX
+						m = candNode
+						hitVertex = math.Abs(nodes[m].y-hy) <= earPosEps
+					}
+				}
+			} else if hy >= pn.y && hy <= qn.y {
+				x := pn.x + (hy-pn.y)*(qn.x-pn.x)/(qn.y-pn.y)
+				if x >= hx-earPosEps && x <= qx+earPosEps {
+					better := x < qx-earPosEps
+					if !better && m >= 0 {
+						// Tie on intersection x: prefer vertex on y==hy or larger-x endpoint that faces h.
+						cand := p
+						if qn.x > pn.x || (qn.x == pn.x && qn.y < pn.y) {
+							cand = q
+						}
+						if math.Abs(pn.y-hy) <= earPosEps && math.Abs(pn.x-x) <= earPosEps {
+							cand = p
+						} else if math.Abs(qn.y-hy) <= earPosEps && math.Abs(qn.x-x) <= earPosEps {
+							cand = q
+						}
+						if locallyInsideCW(nodes, cand, hRight) && !locallyInsideCW(nodes, m, hRight) {
+							better = true
+						}
+					}
+					if better {
+						qx = x
+						// If ray hits an endpoint directly, use that endpoint; otherwise pick
+						// the endpoint with larger X so triangle (h, I, m) lies at x >= hx.
+						if math.Abs(pn.y-hy) <= earPosEps && math.Abs(pn.x-x) <= earPosEps {
+							m = p
+							hitVertex = true
+						} else if math.Abs(qn.y-hy) <= earPosEps && math.Abs(qn.x-x) <= earPosEps {
+							m = q
+							hitVertex = true
+						} else if qn.x > pn.x {
+							m = q
+							hitVertex = false
+						} else {
+							m = p
+							hitVertex = false
+						}
+					}
+				}
+			}
+		}
+
+		p = q
+		if p == outerHead {
+			break
+		}
+	}
+
+	if m < 0 {
+		return -1
+	}
+
+	// 2. If the ray hit an interior point I = (qx, hy) of edge (p, q), check whether any
+	// vertex v of the outer ring lies inside triangle (h, I, m). If so, pick the one with
+	// minimum angle from the +X ray (tie-breaking by closest distance to h) so segment h -> v
+	// is guaranteed to be unobstructed.
+	if !hitVertex {
+		iNode := earNode{x: qx, y: hy}
+		mNode := nodes[m]
+		a, b, c := h, iNode, mNode
+		if earArea(a, b, c) < 0 {
+			b, c = c, b
+		}
+		stop := m
+		best := m
+		bestTan := math.Inf(1)
+		bestDist2 := math.Inf(1)
+		if math.Abs(earArea(a, b, c)) > 1e-12 {
+			cur := nodes[m].next
+			for steps := 0; cur != stop && steps < rem; steps++ {
+				v := nodes[cur]
+				if v.x >= hx-earPosEps && v.x <= max(qx, mNode.x)+earPosEps &&
+					!earPointEqual(v, h) && !earPointEqual(v, mNode) &&
+					pointInCWOrOnTriangle(v, a, b, c) &&
+					locallyInsideCW(nodes, cur, hRight) {
+					dx := v.x - hx
+					dy := math.Abs(v.y - hy)
+					tan := math.Inf(1)
+					if dx > 1e-12 {
+						tan = dy / dx
+					} else if dy <= earPosEps {
+						tan = 0
+					}
+					dist2 := dx*dx + dy*dy
+					if tan < bestTan-1e-9 || (math.Abs(tan-bestTan) <= 1e-9 && dist2 < bestDist2) {
+						best = cur
+						bestTan = tan
+						bestDist2 = dist2
+					}
+				}
+				cur = v.next
+			}
+		}
+		m = best
+	}
+
+	// 3. If the chosen bridge vertex coincides with a pinch/earlier-bridge vertex that
+	// appears multiple times in the ring, pick the occurrence whose interior sector faces h.
+	if !locallyInsideCW(nodes, m, hRight) {
+		target := nodes[m]
+		cur := nodes[m].next
+		for steps := 0; cur != m && steps < rem; steps++ {
+			if earPointEqual(nodes[cur], target) && locallyInsideCW(nodes, cur, hRight) {
+				return cur
+			}
+			cur = nodes[cur].next
+		}
+	}
+	return m
+}
+
+// spliceHoleBridge connects outer node bridge and CCW hole node hRight with a
+// zero-width double bridge, merging the hole into the single CW outer ring.
+func spliceHoleBridge(nodes []earNode, bridge, hRight int) ([]earNode, int) {
+	bNext := nodes[bridge].next
+	hPrev := nodes[hRight].prev
+
+	hCopyIdx := len(nodes)
+	nodes = append(nodes, earNode{
+		idx: nodes[hRight].idx,
+		x:   nodes[hRight].x,
+		y:   nodes[hRight].y,
+	})
+	bCopyIdx := len(nodes)
+	nodes = append(nodes, earNode{
+		idx: nodes[bridge].idx,
+		x:   nodes[bridge].x,
+		y:   nodes[bridge].y,
+	})
+
+	// Link: ... -> bridge -> hRight -> ... -> hPrev -> hCopy -> bCopy -> bNext -> ...
+	nodes[bridge].next = hRight
+	nodes[hRight].prev = bridge
+
+	nodes[hPrev].next = hCopyIdx
+	nodes[hCopyIdx].prev = hPrev
+
+	nodes[hCopyIdx].next = bCopyIdx
+	nodes[bCopyIdx].prev = hCopyIdx
+
+	nodes[bCopyIdx].next = bNext
+	nodes[bNext].prev = bCopyIdx
+
+	return nodes, bridge
+}
+
+// pointInPolygonRing2D reports whether p lies inside or on the boundary of pts.
+func pointInPolygonRing2D(p math2d.Vec2, pts []math2d.Vec2) bool {
+	n := len(pts)
+	if n < 3 || !finite(p.X) || !finite(p.Y) {
+		return false
+	}
+	px, py := float64(p.X), float64(p.Y)
+	inside := false
+	j := n - 1
+	for i := 0; i < n; i++ {
+		xi, yi := float64(pts[i].X), float64(pts[i].Y)
+		xj, yj := float64(pts[j].X), float64(pts[j].Y)
+		if !finite(pts[i].X) || !finite(pts[i].Y) {
+			return false
+		}
+		if polyPointOnSeg64(px, py, xi, yi, xj, yj) {
+			return true
+		}
+		if (yi > py) != (yj > py) {
+			xIntersect := (xj-xi)*(py-yi)/(yj-yi) + xi
+			if px < xIntersect {
+				inside = !inside
+			}
+		}
+		j = i
+	}
+	return inside
+}
+
+// pointStrictlyInsidePolygonRing2D reports whether p lies strictly inside pts (false on boundary).
+func pointStrictlyInsidePolygonRing2D(p math2d.Vec2, pts []math2d.Vec2) bool {
+	n := len(pts)
+	if n < 3 || !finite(p.X) || !finite(p.Y) {
+		return false
+	}
+	px, py := float64(p.X), float64(p.Y)
+	inside := false
+	j := n - 1
+	for i := 0; i < n; i++ {
+		xi, yi := float64(pts[i].X), float64(pts[i].Y)
+		xj, yj := float64(pts[j].X), float64(pts[j].Y)
+		if !finite(pts[i].X) || !finite(pts[i].Y) {
+			return false
+		}
+		if polyPointOnSeg64(px, py, xi, yi, xj, yj) {
+			return false
+		}
+		if (yi > py) != (yj > py) {
+			xIntersect := (xj-xi)*(py-yi)/(yj-yi) + xi
+			if px < xIntersect {
+				inside = !inside
+			}
+		}
+		j = i
+	}
+	return inside
+}
+
+func polyPointOnSeg64(px, py, ax, ay, bx, by float64) bool {
+	const eps = 1e-5
+	dx, dy := bx-ax, by-ay
+	cross := (px-ax)*dy - (py-ay)*dx
+	if math.Abs(cross) > eps*math.Hypot(dx, dy)+eps {
+		return false
+	}
+	return px >= min(ax, bx)-eps && px <= max(ax, bx)+eps &&
+		py >= min(ay, by)-eps && py <= max(ay, by)+eps
 }
 
 const earPosEps = 1e-6
