@@ -985,6 +985,8 @@ type Particle3D struct {
 	Frame int
 	// UVRect is the flipbook texture sub-rectangle (uOffset, vOffset, uScale, vScale); (0, 0, 1, 1) when Flipbook is inactive.
 	UVRect [4]float32
+	// PointUV is the UV of the shape point the particle spawned at, for a points shape with UVs ([PointCloud3D]); zero otherwise.
+	PointUV [2]float32
 }
 
 // EmitParams3D overrides individual spawn properties for one [Emitter3D.Emit], [GPUEmitter3D.Emit], or [SimulatedEmitter3D.Emit] call.
@@ -1301,6 +1303,8 @@ type Emitter3D struct {
 	startColor  []core.Color
 	colorMode   []uint8
 	curveFactor []float32
+	// pointUV is the UV of the shape point each particle spawned at, allocated once a points shape with UVs spawns.
+	pointUV [][2]float32
 
 	// Optional per-particle anchor for SpaceLocal sub-emitters (prevents trigger-to-trigger teleportation).
 	anchorPos []math3d.Vec3
@@ -1787,6 +1791,9 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 					}
 					if len(e.curveFactor) > n {
 						e.curveFactor[i] = e.curveFactor[n]
+					}
+					if len(e.pointUV) > n {
+						e.pointUV[i] = e.pointUV[n]
 					}
 				}
 				if budget != nil && budget.total > 0 {
@@ -2394,6 +2401,9 @@ func (e *Emitter3D) swapRemoveAt(i, last, constCount int) {
 	if len(e.curveFactor) > last {
 		e.curveFactor[i] = e.curveFactor[last]
 	}
+	if len(e.pointUV) > last {
+		e.pointUV[i] = e.pointUV[last]
+	}
 	if constCount > 0 && e.constSubStride > 0 {
 		dstBase := i * e.constSubStride
 		srcBase := last * e.constSubStride
@@ -2689,6 +2699,10 @@ func (e *Emitter3D) Particle(i int) Particle3D {
 		uv = e.Flipbook.UVRect(fIdx)
 	}
 	q := e.particleOrientationAt(i)
+	var pointUV [2]float32
+	if i < len(e.pointUV) {
+		pointUV = e.pointUV[i]
+	}
 	return Particle3D{
 		Position:    e.pos[i],
 		Velocity:    e.vel[i],
@@ -2702,6 +2716,7 @@ func (e *Emitter3D) Particle(i int) Particle3D {
 		Orientation: q,
 		Frame:       fIdx,
 		UVRect:      uv,
+		PointUV:     pointUV,
 	}
 }
 
@@ -3236,6 +3251,15 @@ func (e *Emitter3D) ensureCurveFactor(want int) {
 	e.curveFactor = next
 }
 
+func (e *Emitter3D) ensurePointUV(want int) {
+	if want <= 0 || len(e.pointUV) >= want {
+		return
+	}
+	next := make([][2]float32, want)
+	copy(next, e.pointUV[:min(e.count, len(e.pointUV))])
+	e.pointUV = next
+}
+
 func (e *Emitter3D) ensureInContact(want int) {
 	if want <= 0 || len(e.inContact) >= want {
 		return
@@ -3268,8 +3292,11 @@ func (e *Emitter3D) ensureCap(want int) {
 		if e.hasSizeScale() && len(e.sizeScale) < cap(e.pos) {
 			e.ensureSizeScale(cap(e.pos))
 		}
-		if len(e.StartColor) > 0 && len(e.startColor) < cap(e.pos) {
+		if (len(e.StartColor) > 0 || e.Shape.pointColors() != nil) && len(e.startColor) < cap(e.pos) {
 			e.ensureStartColor(cap(e.pos))
+		}
+		if e.Shape.pointUVs() != nil && len(e.pointUV) < cap(e.pos) {
+			e.ensurePointUV(cap(e.pos))
 		}
 		if e.hasMaxCurves() && len(e.curveFactor) < cap(e.pos) {
 			e.ensureCurveFactor(cap(e.pos))
@@ -3349,7 +3376,7 @@ func (e *Emitter3D) ensureCap(want int) {
 		}
 		e.sizeScale = next
 	}
-	if len(e.StartColor) > 0 || len(e.startColor) > 0 {
+	if len(e.StartColor) > 0 || len(e.startColor) > 0 || e.Shape.pointColors() != nil {
 		e.startColor = growCol(e.startColor)
 		nextMode := make([]uint8, newCap)
 		copy(nextMode, e.colorMode[:min(e.count, len(e.colorMode))])
@@ -3357,6 +3384,11 @@ func (e *Emitter3D) ensureCap(want int) {
 	}
 	if e.hasMaxCurves() || len(e.curveFactor) > 0 {
 		e.curveFactor = growF32(e.curveFactor)
+	}
+	if e.Shape.pointUVs() != nil || len(e.pointUV) > 0 {
+		next := make([][2]float32, newCap)
+		copy(next, e.pointUV[:min(e.count, len(e.pointUV))])
+		e.pointUV = next
 	}
 	if (e.subDepth > 0 && e.Space == SpaceLocal) || len(e.anchorPos) > 0 {
 		e.anchorPos = growVec3(e.anchorPos)
@@ -3584,6 +3616,8 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 	hasLifeOverride := params.Lifetime > 0 && float32(params.Lifetime.Seconds()) > 0 && !isBadFloat(float32(params.Lifetime.Seconds()))
 	hasColorOverride := params.Color != 0
 	hasStartColor := len(e.StartColor) > 0
+	pointColors := e.Shape.pointColors()
+	pointUVs := e.Shape.pointUVs()
 	hasSizeScale := e.hasSizeScale()
 	hasMaxCurves := hasSizeCurveMax || hasAlphaCurveMax || hasRotCurveMax
 
@@ -3622,7 +3656,7 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 
 	startIdx := e.count
 	for range n {
-		localOffset, shapeDir, radialDir, hasShapeDir, hasRadialDir := e.Shape.sample(e.rng, side, dir, fwd, useShapeNormal)
+		localOffset, shapeDir, radialDir, hasShapeDir, hasRadialDir, point := e.Shape.sampleWithPoint(e.rng, side, dir, fwd, useShapeNormal)
 
 		var vel math3d.Vec3
 		if !hasVelOverride {
@@ -3753,6 +3787,15 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 			pStartCol = e.StartColor.At(e.rng.Float32())
 			pColMode = colorModeMultiply
 		}
+		// A point color multiplies like a StartColor sample (an Emit color override still replaces both).
+		if pointColors != nil && point >= 0 && pColMode != colorModeOverride {
+			if pColMode == colorModeMultiply {
+				pStartCol = multiplyColorRGBA(pStartCol, pointColors[point])
+			} else {
+				pStartCol = pointColors[point]
+				pColMode = colorModeMultiply
+			}
+		}
 
 		var cf float32
 		if hasMaxCurves {
@@ -3829,6 +3872,13 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 		if len(e.startColor) > idx {
 			e.startColor[idx] = pStartCol
 			e.colorMode[idx] = pColMode
+		}
+		if len(e.pointUV) > idx {
+			var uv [2]float32
+			if pointUVs != nil && point >= 0 {
+				uv = pointUVs[point]
+			}
+			e.pointUV[idx] = uv
 		}
 		if len(e.curveFactor) > idx {
 			e.curveFactor[idx] = cf
@@ -4387,18 +4437,7 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 		if s.points == nil || len(s.points.points) == 0 {
 			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
-		idx := rng.IntN(len(s.points.points))
-		pt := s.points.points[idx]
-		radial, okR := unitVec3(pt)
-		if idx < len(s.points.normals) {
-			if n, ok := unitVec3(s.points.normals[idx]); ok {
-				return s.applyTransform(pt, n, radial, true, okR, true)
-			}
-		}
-		if useShapeNormal && okR {
-			return s.applyTransform(pt, radial, radial, true, true, false)
-		}
-		return s.applyTransform(pt, math3d.Vec3{}, radial, false, okR, false)
+		return s.samplePointAt(rng.IntN(len(s.points.points)), useShapeNormal)
 
 	case shape3DMesh:
 		if s.mesh == nil || s.mesh.surface == nil {
@@ -4411,6 +4450,32 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 	default:
 		return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 	}
+}
+
+// sampleWithPoint draws like sample and also reports the index of the chosen point for a non-empty points shape, or -1 for any other shape; it consumes the same random numbers as sample.
+func (s Shape3D) sampleWithPoint(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNormal bool) (offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial bool, point int) {
+	if s.kind == shape3DPoints && s.points != nil && len(s.points.points) > 0 {
+		point = rng.IntN(len(s.points.points))
+		offset, outDir, radialDir, hasDir, hasRadial = s.samplePointAt(point, useShapeNormal)
+		return offset, outDir, radialDir, hasDir, hasRadial, point
+	}
+	offset, outDir, radialDir, hasDir, hasRadial = s.sample(rng, side, dir, fwd, useShapeNormal)
+	return offset, outDir, radialDir, hasDir, hasRadial, -1
+}
+
+// samplePointAt returns the spawn offset and directions for point idx of a non-empty points shape.
+func (s Shape3D) samplePointAt(idx int, useShapeNormal bool) (offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial bool) {
+	pt := s.points.points[idx]
+	radial, okR := unitVec3(pt)
+	if idx < len(s.points.normals) {
+		if n, ok := unitVec3(s.points.normals[idx]); ok {
+			return s.applyTransform(pt, n, radial, true, okR, true)
+		}
+	}
+	if useShapeNormal && okR {
+		return s.applyTransform(pt, radial, radial, true, true, false)
+	}
+	return s.applyTransform(pt, math3d.Vec3{}, radial, false, okR, false)
 }
 
 func clampFloat64(v, lo, hi float64) float64 {

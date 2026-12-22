@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"math"
 	"slices"
 	"testing"
@@ -607,5 +608,24 @@ flipbook: {columns: 2, rows: 2, fps: 8, loop: true}
 				t.Fatal("flipbook packed instances diverged across builds or seek vs step")
 			}
 		})
+	}
+}
+
+func TestAssetsParticles3DLoadsPointCache(t *testing.T) {
+	const pcache = "pcache\nformat ascii 1.0\nelements 1\nproperty float position.x\nproperty float position.y\nproperty float position.z\nproperty float color.r\nproperty float color.g\nproperty float color.b\nend_header\n0 1 0 0 1 0\n"
+	fsys := fstest.MapFS{
+		"fx/embers.particles3d.yaml": &fstest.MapFile{Data: []byte("version: 1\nshape: {kind: points, pointCache: fx/embers.pcache}\n")},
+		"fx/embers.pcache":           &fstest.MapFile{Data: []byte(pcache)},
+	}
+	cfg, err := NewAssets(fsys).Particles3D("fx/embers.particles3d.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pts, cols := cfg.Shape.Points(), cfg.Shape.PointColors(); len(pts) != 1 || pts[0] != (math3d.Vec3{Y: 1}) || len(cols) != 1 || cols[0] != 0x00ff00ff {
+		t.Fatalf("points %v colors %v, want the cache's", pts, cols)
+	}
+	delete(fsys, "fx/embers.pcache")
+	if _, err := NewAssets(fsys).Particles3D("fx/embers.particles3d.yaml"); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing cache: err = %v, want fs.ErrNotExist", err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
@@ -69,21 +70,30 @@ type shape3DDoc struct {
 	Kind   string  `json:"kind,omitempty" yaml:"kind,omitempty"`
 	Radius float32 `json:"radius,omitempty" yaml:"radius,omitempty"`
 	// InnerRadius is a pointer so a disc's innerRadius 0 is written and read back, while an omitted key keeps a circumference ring.
-	InnerRadius *float32  `json:"innerRadius,omitempty" yaml:"innerRadius,omitempty"`
-	Angle       float32   `json:"angle,omitempty" yaml:"angle,omitempty"`
-	Length      float32   `json:"length,omitempty" yaml:"length,omitempty"`
-	Width       float32   `json:"width,omitempty" yaml:"width,omitempty"`
-	Height      float32   `json:"height,omitempty" yaml:"height,omitempty"`
-	Depth       float32   `json:"depth,omitempty" yaml:"depth,omitempty"`
-	EmitFrom    string    `json:"emitFrom,omitempty" yaml:"emitFrom,omitempty"`
-	Thickness   *float32  `json:"thickness,omitempty" yaml:"thickness,omitempty"`
-	Arc         *float32  `json:"arc,omitempty" yaml:"arc,omitempty"`
-	Offset      *vec3Doc  `json:"offset,omitempty" yaml:"offset,omitempty"`
-	Rotation    *quatDoc  `json:"rotation,omitempty" yaml:"rotation,omitempty"`
-	Scale       *vec3Doc  `json:"scale,omitempty" yaml:"scale,omitempty"`
-	Points      []vec3Doc `json:"points,omitempty" yaml:"points,omitempty"`
-	Normals     []vec3Doc `json:"normals,omitempty" yaml:"normals,omitempty"`
-	MeshPath    string    `json:"meshPath,omitempty" yaml:"meshPath,omitempty"`
+	InnerRadius *float32   `json:"innerRadius,omitempty" yaml:"innerRadius,omitempty"`
+	Angle       float32    `json:"angle,omitempty" yaml:"angle,omitempty"`
+	Length      float32    `json:"length,omitempty" yaml:"length,omitempty"`
+	Width       float32    `json:"width,omitempty" yaml:"width,omitempty"`
+	Height      float32    `json:"height,omitempty" yaml:"height,omitempty"`
+	Depth       float32    `json:"depth,omitempty" yaml:"depth,omitempty"`
+	EmitFrom    string     `json:"emitFrom,omitempty" yaml:"emitFrom,omitempty"`
+	Thickness   *float32   `json:"thickness,omitempty" yaml:"thickness,omitempty"`
+	Arc         *float32   `json:"arc,omitempty" yaml:"arc,omitempty"`
+	Offset      *vec3Doc   `json:"offset,omitempty" yaml:"offset,omitempty"`
+	Rotation    *quatDoc   `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Scale       *vec3Doc   `json:"scale,omitempty" yaml:"scale,omitempty"`
+	Points      []vec3Doc  `json:"points,omitempty" yaml:"points,omitempty"`
+	Normals     []vec3Doc  `json:"normals,omitempty" yaml:"normals,omitempty"`
+	Colors      []docColor `json:"colors,omitempty" yaml:"colors,omitempty"`
+	UVs         []uvDoc    `json:"uvs,omitempty" yaml:"uvs,omitempty"`
+	PointCache  string     `json:"pointCache,omitempty" yaml:"pointCache,omitempty"`
+	MeshPath    string     `json:"meshPath,omitempty" yaml:"meshPath,omitempty"`
+}
+
+// uvDoc is one point's texture coordinate.
+type uvDoc struct {
+	U float32 `json:"u,omitempty" yaml:"u,omitempty"`
+	V float32 `json:"v,omitempty" yaml:"v,omitempty"`
 }
 
 type flipbook3DDoc struct {
@@ -359,7 +369,7 @@ func unmarshalConfig3DJSON(data []byte) (Emitter3DConfig, error) {
 	return config3DFromDoc(&doc, 0, "")
 }
 
-// LoadConfig3DFile reads and decodes a versioned YAML 3D emitter definition file from disk.
+// LoadConfig3DFile reads and decodes a versioned YAML 3D emitter definition file from disk, loading the point caches its points shapes name relative to the working directory, the asset root of a game run from its project directory.
 func LoadConfig3DFile(path string) (Emitter3DConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -369,10 +379,14 @@ func LoadConfig3DFile(path string) (Emitter3DConfig, error) {
 	if err != nil {
 		return Emitter3DConfig{}, loaderr.WithFile(err, path)
 	}
+	readAsset := func(name string) ([]byte, error) { return os.ReadFile(filepath.FromSlash(name)) }
+	if err := ResolvePointCaches3D(&cfg, readAsset); err != nil {
+		return Emitter3DConfig{}, loaderr.WithFile(err, path)
+	}
 	return cfg, nil
 }
 
-// LoadConfig3DFS reads and decodes a versioned YAML 3D emitter definition file from fsys.
+// LoadConfig3DFS reads and decodes a versioned YAML 3D emitter definition file from fsys, loading the point caches its points shapes name from fsys too.
 func LoadConfig3DFS(fsys fs.FS, name string) (Emitter3DConfig, error) {
 	if fsys == nil {
 		return Emitter3DConfig{}, loaderr.WithFile(loaderr.Errorf("", "pass a non-nil fs.FS", "particles: nil fs.FS"), name)
@@ -383,6 +397,9 @@ func LoadConfig3DFS(fsys fs.FS, name string) (Emitter3DConfig, error) {
 	}
 	cfg, err := UnmarshalConfig3DYAML(data)
 	if err != nil {
+		return Emitter3DConfig{}, loaderr.WithFile(err, name)
+	}
+	if err := ResolvePointCaches3D(&cfg, func(p string) ([]byte, error) { return fs.ReadFile(fsys, p) }); err != nil {
 		return Emitter3DConfig{}, loaderr.WithFile(err, name)
 	}
 	return cfg, nil
@@ -1472,6 +1489,11 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 				return errors.New("particles: points shape normal contains NaN or Inf")
 			}
 		}
+		for _, uv := range cfg.Shape.points.uvs {
+			if isBadFloat(uv[0]) || isBadFloat(uv[1]) {
+				return errors.New("particles: points shape uv contains NaN or Inf")
+			}
+		}
 	}
 	return nil
 }
@@ -1610,7 +1632,23 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 		}
 	case shape3DPoints:
 		d.Kind = "points"
+		if s.points != nil && s.points.cachePath != "" {
+			d.PointCache = s.points.cachePath
+			break
+		}
 		if s.points != nil {
+			if len(s.points.colors) > 0 {
+				d.Colors = make([]docColor, len(s.points.colors))
+				for i, c := range s.points.colors {
+					d.Colors[i] = docColor(c)
+				}
+			}
+			if len(s.points.uvs) > 0 {
+				d.UVs = make([]uvDoc, len(s.points.uvs))
+				for i, uv := range s.points.uvs {
+					d.UVs[i] = uvDoc{U: uv[0], V: uv[1]}
+				}
+			}
 			if len(s.points.points) > 0 {
 				d.Points = make([]vec3Doc, len(s.points.points))
 				for i, p := range s.points.points {
@@ -1660,7 +1698,8 @@ func shape3DFromDoc(d *shape3DDoc, at string) (Shape3D, error) {
 		return loaderr.Errorf(at, "use one of point, sphere, hemisphere, box, cone, ring, points or mesh with only the parameters that kind accepts", format, args...)
 	}
 
-	hasPointsOrMesh := len(d.Points) > 0 || len(d.Normals) > 0 || d.MeshPath != ""
+	hasPointAttrs := len(d.Points) > 0 || len(d.Normals) > 0 || len(d.Colors) > 0 || len(d.UVs) > 0 || d.PointCache != ""
+	hasPointsOrMesh := hasPointAttrs || d.MeshPath != ""
 	if d.InnerRadius != nil && d.Kind != "ring" {
 		return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "innerRadius"), "remove innerRadius or set kind to ring", "particles: a %s shape takes no innerRadius", d.Kind)
 	}
@@ -1725,10 +1764,26 @@ func shape3DFromDoc(d *shape3DDoc, at string) (Shape3D, error) {
 		out.coneLength = normalizeZero32(d.Length)
 	case "points":
 		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || d.MeshPath != "" {
-			return Shape3D{}, shapeErr("particles: a points shape takes only points and optional normals")
+			return Shape3D{}, shapeErr("particles: a points shape takes only points with optional normals, colors and uvs, or a pointCache")
+		}
+		if d.PointCache != "" {
+			if len(d.Points) > 0 || len(d.Normals) > 0 || len(d.Colors) > 0 || len(d.UVs) > 0 {
+				return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "pointCache"), "remove the inline points, normals, colors and uvs, or remove pointCache", "particles: a points shape takes either inline points or a pointCache, not both")
+			}
+			if !validPointCachePath(d.PointCache) {
+				return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "pointCache"), "use a slash-separated path relative to the asset root", "particles: pointCache %q must be a slash-separated path relative to the asset root", d.PointCache)
+			}
+			out = PointCacheShape3D(d.PointCache, PointCache{})
+			break
 		}
 		if len(d.Normals) > 0 && len(d.Normals) != len(d.Points) {
 			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "normals"), "provide one normal per point, or omit normals", "particles: points shape has %d normals for %d points", len(d.Normals), len(d.Points))
+		}
+		if len(d.Colors) > 0 && len(d.Colors) != len(d.Points) {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "colors"), "provide one color per point, or omit colors", "particles: points shape has %d colors for %d points", len(d.Colors), len(d.Points))
+		}
+		if len(d.UVs) > 0 && len(d.UVs) != len(d.Points) {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "uvs"), "provide one uv per point, or omit uvs", "particles: points shape has %d uvs for %d points", len(d.UVs), len(d.Points))
 		}
 		pts := make([]math3d.Vec3, len(d.Points))
 		for i, p := range d.Points {
@@ -1738,21 +1793,36 @@ func shape3DFromDoc(d *shape3DDoc, at string) (Shape3D, error) {
 			}
 			pts[i] = v
 		}
+		pc := PointCache{Positions: pts}
 		if len(d.Normals) > 0 {
-			norms := make([]math3d.Vec3, len(d.Normals))
+			pc.Normals = make([]math3d.Vec3, len(d.Normals))
 			for i, n := range d.Normals {
 				v := math3d.Vec3{X: normalizeZero32(n.X), Y: normalizeZero32(n.Y), Z: normalizeZero32(n.Z)}
 				if !v.IsFinite() {
 					return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "normals", i), "use finite normal coordinates", "particles: points shape normal contains NaN or Inf")
 				}
-				norms[i] = v
+				pc.Normals[i] = v
 			}
-			out = PointsWithNormals3D(pts, norms)
-		} else {
-			out = Points3D(pts)
 		}
+		if len(d.Colors) > 0 {
+			pc.Colors = make([]core.Color, len(d.Colors))
+			for i, c := range d.Colors {
+				pc.Colors[i] = core.Color(c)
+			}
+		}
+		if len(d.UVs) > 0 {
+			pc.UVs = make([][2]float32, len(d.UVs))
+			for i, uv := range d.UVs {
+				u, v := normalizeZero32(uv.U), normalizeZero32(uv.V)
+				if isBadFloat(u) || isBadFloat(v) {
+					return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "uvs", i), "use finite uv coordinates", "particles: points shape uv contains NaN or Inf")
+				}
+				pc.UVs[i] = [2]float32{u, v}
+			}
+		}
+		out = PointCloud3D(pc)
 	case "mesh":
-		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || len(d.Points) > 0 || len(d.Normals) > 0 {
+		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointAttrs {
 			return Shape3D{}, shapeErr("particles: a mesh shape takes only meshPath")
 		}
 		out = MeshShape3D(d.MeshPath, nil)

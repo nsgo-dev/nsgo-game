@@ -890,3 +890,41 @@ func TestControlParticles3DGoldenAndOcclusion(t *testing.T) {
 		t.Fatalf("occluded t=0.9s: found %d orange spark pixels through opaque blocker, want 0 (unoccluded had %d)", occSparks, sparkPixels)
 	}
 }
+
+func TestControlParticles3DLoadsPointCache(t *testing.T) {
+	const pcache = "pcache\nformat ascii 1.0\nelements 1\nproperty float position.x\nproperty float position.y\nproperty float position.z\nproperty float color.r\nproperty float color.g\nproperty float color.b\nend_header\n0 0 0 1 0 0\n"
+	def := strings.Replace(reproSparks3DYAML, "  kind: sphere\n  radius: 0.05\n", "  kind: points\n  pointCache: fx/sparks.pcache\n", 1)
+	fsys := fstest.MapFS{
+		"fx/sparks.particles3d.yaml": {Data: []byte(def)},
+		"fx/sparks.pcache":           {Data: []byte(pcache)},
+	}
+	c, err := cutscene.Parse([]byte(reproStrikeCutsceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPlayer := func() (*cutscene.TimelinePlayer, error) {
+		doc3D, err := sceneformat.Parse([]byte(reproSparkSceneYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc3D, scene3d.NewNode("root"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc3D}, FS: fsys})
+	}
+	tl, err := newPlayer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl.Seek(time.Second)
+	ems := tl.ActiveParticleEmitters3D()
+	if len(ems) != 1 || len(ems[0].Shape.PointColors()) != 1 || ems[0].Shape.PointColors()[0] != 0xff0000ff {
+		t.Fatalf("active emitters %d, want one whose shape holds the cache's red point", len(ems))
+	}
+
+	delete(fsys, "fx/sparks.pcache")
+	if _, err := newPlayer(); err == nil || !strings.Contains(err.Error(), "fx/sparks.pcache") {
+		t.Fatalf("missing cache: err = %v, want one naming fx/sparks.pcache", err)
+	}
+}

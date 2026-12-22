@@ -198,6 +198,10 @@ func (a *Assets) Particles3D(path string) (particles.Emitter3DConfig, error) {
 	if err != nil {
 		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: parse 3D particles %s: %w", path, err)
 	}
+	readAsset := func(name string) ([]byte, error) { return fs.ReadFile(a.fsys, name) }
+	if err := particles.ResolvePointCaches3D(&cfg, readAsset); err != nil {
+		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: 3D particles %s: %w", path, err)
+	}
 	return cfg, nil
 }
 

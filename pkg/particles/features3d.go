@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 const (
@@ -1414,22 +1415,31 @@ type DrawPass3D struct {
 	Material string
 }
 
-// shape3DPointsData is stored behind a pointer on Shape3D so Shape3D stays comparable.
+// shape3DPointsData is stored behind a pointer on Shape3D so Shape3D stays comparable. normals, colors and uvs are each empty or as long as points; cachePath names the point cache the points came from, if any.
 type shape3DPointsData struct {
-	points  []math3d.Vec3
-	normals []math3d.Vec3
+	points    []math3d.Vec3
+	normals   []math3d.Vec3
+	colors    []core.Color
+	uvs       [][2]float32
+	cachePath string
 }
 
 func (d *shape3DPointsData) clone() *shape3DPointsData {
 	if d == nil {
 		return nil
 	}
-	out := &shape3DPointsData{}
+	out := &shape3DPointsData{cachePath: d.cachePath}
 	if len(d.points) > 0 {
 		out.points = append([]math3d.Vec3(nil), d.points...)
 	}
 	if len(d.normals) > 0 {
 		out.normals = append([]math3d.Vec3(nil), d.normals...)
+	}
+	if len(d.colors) > 0 {
+		out.colors = append([]core.Color(nil), d.colors...)
+	}
+	if len(d.uvs) > 0 {
+		out.uvs = append([][2]float32(nil), d.uvs...)
 	}
 	return out
 }
@@ -1447,6 +1457,17 @@ func NewMeshSurface3D(positions []math3d.Vec3, indices []uint32) *MeshSurface3D 
 	return &MeshSurface3D{
 		sampler: mesh3d.NewMeshSurfaceSamplerFromTriangles(positions, indices),
 	}
+}
+
+// NewMeshSurface3DWithNormals builds a sampler like [NewMeshSurface3D] whose particles emit along the vertex normals interpolated at the sampled point rather than the flat face normal, so a smooth-shaded mesh emits smoothly; wherever the interpolated normal is zero, emission uses the face normal.
+// It falls back to NewMeshSurface3D's face normals when normals is not as long as positions or the mesh fails [mesh3d.Mesh.Validate] (non-finite values, out-of-range indices or a partial triangle). Sampling draws the same random numbers as NewMeshSurface3D, so the two place particles identically for the same seed.
+func NewMeshSurface3DWithNormals(positions, normals []math3d.Vec3, indices []uint32) *MeshSurface3D {
+	if len(normals) > 0 && len(normals) == len(positions) {
+		if sampler, err := mesh3d.NewMeshSurfaceSampler(mesh3d.Mesh{Positions: positions, Normals: normals, Indices: indices}); err == nil {
+			return &MeshSurface3D{sampler: sampler}
+		}
+	}
+	return NewMeshSurface3D(positions, indices)
 }
 
 // TriangleCount returns the number of valid non-degenerate triangles in s.
@@ -1473,7 +1494,7 @@ func (s *MeshSurface3D) sample(rng *rand.Rand) (pos, normal math3d.Vec3, ok bool
 	if !ok {
 		return math3d.Vec3{}, math3d.Vec3{}, false
 	}
-	return sample.Pos, sample.FaceNormal, true
+	return sample.Pos, sample.SmoothNormal, true
 }
 
 // shape3DMeshData is stored behind a pointer on Shape3D so Shape3D stays comparable.
@@ -1535,7 +1556,49 @@ func PointsWithNormals3D(points, normals []math3d.Vec3) Shape3D {
 	}
 }
 
-// MeshSurface returns a 3D emission shape that emits uniformly (area-weighted) across surf's triangles along their outward face normals.
+// PointCloud3D returns a 3D emission shape that picks uniformly from pc's positions, emits along each point's normal, multiplies the spawned particle's color and alpha by the point's color, and gives the particle the point's UV ([Particle3D.PointUV]).
+// Non-finite positions are dropped; a Normals, Colors or UVs slice whose length differs from Positions is ignored, and non-finite UVs become zero. Empty or all-non-finite positions safely emit at the emitter origin.
+func PointCloud3D(pc PointCache) Shape3D {
+	n := len(pc.Positions)
+	useNormals := len(pc.Normals) == n && n > 0
+	useColors := len(pc.Colors) == n && n > 0
+	useUVs := len(pc.UVs) == n && n > 0
+	d := &shape3DPointsData{points: make([]math3d.Vec3, 0, n)}
+	for i, p := range pc.Positions {
+		if !p.IsFinite() {
+			continue
+		}
+		d.points = append(d.points, p)
+		if useNormals {
+			nrm, ok := unitVec3(pc.Normals[i])
+			if !ok {
+				nrm = math3d.Vec3{}
+			}
+			d.normals = append(d.normals, nrm)
+		}
+		if useColors {
+			d.colors = append(d.colors, pc.Colors[i])
+		}
+		if useUVs {
+			uv := pc.UVs[i]
+			if isBadFloat(uv[0]) || isBadFloat(uv[1]) {
+				uv = [2]float32{}
+			}
+			d.uvs = append(d.uvs, uv)
+		}
+	}
+	return Shape3D{kind: shape3DPoints, points: d}
+}
+
+// PointCacheShape3D returns [PointCloud3D] of pc that also carries path, the slash-separated asset path of the .pcache file pc was read from, so the shape saves as a pointCache reference rather than inline points.
+// A zero pc gives a shape that [ResolvePointCaches3D] fills in from path.
+func PointCacheShape3D(path string, pc PointCache) Shape3D {
+	s := PointCloud3D(pc)
+	s.points.cachePath = path
+	return s
+}
+
+// MeshSurface returns a 3D emission shape that emits uniformly (area-weighted) across surf's triangles along their outward face normals, or their interpolated vertex normals for a surface from [NewMeshSurface3DWithNormals].
 func MeshSurface(surf *MeshSurface3D) Shape3D {
 	return Shape3D{
 		kind: shape3DMesh,
@@ -1570,6 +1633,46 @@ func (s Shape3D) PointNormals() []math3d.Vec3 {
 		return nil
 	}
 	return append([]math3d.Vec3(nil), s.points.normals...)
+}
+
+// PointColors returns a copy of the per-point colors if s is a points shape with colors, or nil otherwise.
+func (s Shape3D) PointColors() []core.Color {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.colors) == 0 {
+		return nil
+	}
+	return append([]core.Color(nil), s.points.colors...)
+}
+
+// PointUVs returns a copy of the per-point UVs if s is a points shape with UVs, or nil otherwise.
+func (s Shape3D) PointUVs() [][2]float32 {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.uvs) == 0 {
+		return nil
+	}
+	return append([][2]float32(nil), s.points.uvs...)
+}
+
+// pointColors returns the per-point colors of a points shape that has one for every point, without copying, or nil.
+func (s Shape3D) pointColors() []core.Color {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.colors) == 0 || len(s.points.colors) != len(s.points.points) {
+		return nil
+	}
+	return s.points.colors
+}
+
+// pointUVs returns the per-point UVs of a points shape that has one for every point, without copying, or nil.
+func (s Shape3D) pointUVs() [][2]float32 {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.uvs) == 0 || len(s.points.uvs) != len(s.points.points) {
+		return nil
+	}
+	return s.points.uvs
+}
+
+// PointCachePath returns the asset path of the point cache s was built from by [PointCacheShape3D], or "" otherwise.
+func (s Shape3D) PointCachePath() string {
+	if s.kind != shape3DPoints || s.points == nil {
+		return ""
+	}
+	return s.points.cachePath
 }
 
 // MeshPath returns the serialized mesh path if s is a mesh shape, or "" otherwise.

@@ -382,7 +382,8 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 | `Ring3D(radius)` | 在垂直于 `Direction`、半径为 `radius` 的圆周上均匀分布；支持 `.Arc(radians)`。 |
 | `RingThick3D(radius, inner)` | 在 `inner` 与 `radius` 之间的圆环面上均匀分布（YAML 键 `innerRadius`）；`inner` 为 0 时铺满圆盘；支持 `.Arc(radians)`。 |
 | `Points3D(points)` / `PointsWithNormals3D(points, normals)` | 从显式局部点集（及可选发射法线）中均匀选取出生位置。 |
-| `MeshSurface(surf)` / `EmitFromTriangles(pos, idx)` / `render3d.EmitFromMesh(mesh)` | 按三角形面积加权在网格表面均匀采样并沿外法线发射；空网格或退化网格安全回退到原点。 |
+| `PointCloud3D(pc)` / `PointCacheShape3D(path, pc)` | 从 `PointCache` 的位置中均匀选取；每个点的法线决定发射方向，颜色在粒子整个生命周期内乘到粒子的颜色和透明度上，UV 通过 `Particle3D.PointUV` 报告。`ParsePointCache` 读取 Unity VFX Graph 的 `.pcache` 文件（ascii 与二进制）。 |
+| `MeshSurface(surf)` / `EmitFromTriangles(pos, idx)` / `render3d.EmitFromMesh(mesh)` | 按三角形面积加权在网格表面均匀采样并沿外法线发射，`NewMeshSurface3DWithNormals` 构建的表面则沿插值后的顶点法线发射；空网格或退化网格安全回退到原点。 |
 
 所有 `Shape3D` 均支持局部 `Offset`、`Rotation`（四元数）与 `Scale`（零值表示 `(1, 1, 1)`），在 `Emitter3D.Rotation` 与 `Position` 之前仅作用于出生位置和形状方向，不改变 `Emitter3D.Direction`。将 `DirectionMode` 设为 `DirectionModeShapeNormal`（`directionMode: shapeNormal`）可沿形状外法线/径向发射，`Spherize`（`[0, 1]`）向球心外径向混合（`0` 与既有输出逐比特一致），`RandomizeDirection`（`[0, 1]`）向均匀随机 3D 方向混合。所有 3D 形状模式、变换、扇区角与方向模式同样适用于 `GPUEmitter3D`。
 
@@ -445,6 +446,8 @@ gpuParticles.Draw(pass) // 单次 DrawIndexedInstanced 绘制全部存活粒子
 ### 用 YAML 编写 3D 发射器定义
 
 `Emitter3DConfig` 遵循与 2D `Config` 相同的版本化 YAML（及 JSON）约定，提供 `LoadConfig3DFile`、`LoadConfig3DFS`、`UnmarshalConfig3DYAML`、`SaveConfig3DFile`、`MarshalConfig3DYAML`、`UnmarshalConfig3DJSON` 与 `MarshalConfig3DJSON`。保存时按固定键序确定性输出；读取时拒绝未知字段、错误或缺失的 `version`、嵌套子发射器中的 `version` 键、超过 4 层的子发射器递归、空值、非有限浮点数、负的计数/发射率/寿命/半径/帧率、超过导出上限的计数或发射率（CPU `maxParticles`、`fallbackMaxParticles`、`maxTotalParticles` 与子发射器 `amount` 上限为 `MaxParticlesLimit` = 100,000；`simulation: gpu` 的 `maxParticles` 上限为 `MaxGPUParticlesLimit` = 1,000,000；`rate` 与子发射器 `frequency` 上限为 `MaxRateLimit` = 100,000；`trail.maxPoints` 上限为 `MaxTrailPointsLimit` = 512）、与 `shape.kind` 不匹配的形状参数，以及与 `kind` 不匹配的碰撞体/吸引子数据（`sdf`、`heightGrid`、`vectorField`）。`Emitter3D` 切片与 `scenemodel` GPU 实例缓冲均按需几何扩容，不会在初始时直接按 `maxParticles` 全量分配。其 JSON Schema 发布在 `https://nsgo.games/schemas/particles3d.v1.json`（`particles.Schema3DURL`，见 [YAML 文件的 Schema](schemas.md)）。
+
+`points` 形状要么列出 `points` 及可选的 `normals`、`colors`（带引号的十六进制）和 `uvs`（`{u, v}`），每项长度都与 `points` 相同；要么用 `pointCache` 指向一个 `.pcache` 文件（相对资源根目录、以斜杠分隔的路径），保存时仍写回这个引用。`LoadConfig3DFS` 从同一文件系统加载该缓存，`LoadConfig3DFile` 从工作目录加载；用 `UnmarshalConfig3DYAML` 解码后，需以资源读取函数调用 `ResolvePointCaches3D`，`scenemodel`、`sceneformat`、过场动画时间轴和 `EffectPlayer`（经由 `EffectFiles.ReadFile`）都会这样做。缓存缺失或无法解析时，加载失败并指出 `shape.pointCache`。
 
 ### 在过场动画时间轴中使用 3D 发射器
 
@@ -524,7 +527,7 @@ rain.Draw(pass)
 - 在 GPU 上把存活实例压缩到实例缓冲头部并写入 20 字节的 `DrawIndexedIndirect` 参数缓冲，随后用单次 `DrawIndexedIndirect` 调用只绘制存活粒子，CPU 无需回读。
 - 每次 `Step` 都排入队列，直到 `Prepare` 把它录制下来，因此发射器步进的每一帧都要调用 `Prepare`，即使它在屏幕外、跳过了 `Draw`。
 - 仅用于视觉：不同厂商的 GPU 结果末几位不同，不要把它纳入回放状态校验。过场动画时间轴中的 `particles3d:` 片段无论是否设置了 `simulation: gpu`，都始终在 CPU 版 `Emitter3D` 上模拟，以保证 `Seek` 的确定性回放。
-- 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters` 与 `drawPasses`；用到这些字段的效果请设 `simulation: cpu`。
+- 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters`、`drawPasses` 以及点颜色（`shape.colors`，带颜色的点缓存则为 `shape.pointCache`）；用到这些字段的效果请设 `simulation: cpu`。
 
 ```sh
 go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k

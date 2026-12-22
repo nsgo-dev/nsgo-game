@@ -160,6 +160,14 @@ type QuatDoc struct {
 	W float32 `yaml:"w,omitempty"`
 }
 
+// UVDoc describes one point's texture coordinate in YAML.
+type UVDoc struct {
+	// U is the horizontal texture coordinate.
+	U float32 `yaml:"u,omitempty"`
+	// V is the vertical texture coordinate.
+	V float32 `yaml:"v,omitempty"`
+}
+
 // Shape3DDoc describes a 3D emission shape in YAML.
 type Shape3DDoc struct {
 	// Kind selects the 3D emission shape: "point", "sphere", "hemisphere", "box", "cone", "ring", "points" or "mesh".
@@ -194,6 +202,12 @@ type Shape3DDoc struct {
 	Points []Vec3Doc `yaml:"points,omitempty"`
 	// Normals lists optional per-point emission directions matching points in length.
 	Normals []Vec3Doc `yaml:"normals,omitempty"`
+	// Colors lists optional per-point hex colors "#rrggbb" or "#rrggbbaa" matching points in length; each multiplies the color and alpha of the particles spawned at its point.
+	Colors []string `yaml:"colors,omitempty"`
+	// UVs lists optional per-point texture coordinates matching points in length, reported on the particles spawned at each point.
+	UVs []UVDoc `yaml:"uvs,omitempty"`
+	// PointCache is the project-relative asset path of a Unity VFX Graph .pcache file supplying a "points" shape's positions, normals, colors and UVs, in place of inline points.
+	PointCache string `yaml:"pointCache,omitempty"`
 	// MeshPath is the project-relative asset path of the mesh surface for a "mesh" shape.
 	MeshPath string `yaml:"meshPath,omitempty"`
 }

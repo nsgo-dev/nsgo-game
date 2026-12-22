@@ -862,6 +862,7 @@ jobs:
               pkg/world3d FuzzParseFoliage
               pkg/gameui/gamewidget FuzzParseScreen
               pkg/save FuzzStoreLoad
+              pkg/particles FuzzParsePointCache
           - leg: 4/4
             targets: |
               pkg/l10n FuzzParseYAML
