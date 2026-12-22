@@ -274,6 +274,12 @@ func cloneMaterial(m resource.Material) resource.Material {
 		cp := *m.Anisotropy
 		out.Anisotropy = &cp
 	}
+	out.Bevel = clonePtr(m.Bevel)
+	if m.AmbientOcclusion != nil {
+		cp := *m.AmbientOcclusion
+		cp.Strength = cloneFloat32Ptr(m.AmbientOcclusion.Strength)
+		out.AmbientOcclusion = &cp
+	}
 	return out
 }
 

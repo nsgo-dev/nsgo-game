@@ -123,6 +123,12 @@ func cloneMaterial(m *Material) *Material {
 		out.Sheen = &SheenSettings{Color: m.Sheen.Color, Strength: clonePtr(m.Sheen.Strength), Roughness: clonePtr(m.Sheen.Roughness)}
 	}
 	out.Subsurface = clonePtr(m.Subsurface)
+	out.Bevel = clonePtr(m.Bevel)
+	if a := m.AmbientOcclusion; a != nil {
+		c := *a
+		c.Strength = clonePtr(a.Strength)
+		out.AmbientOcclusion = &c
+	}
 	return &out
 }
 

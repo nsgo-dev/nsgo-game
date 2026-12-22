@@ -20,7 +20,10 @@ func TestClearBuiltinShadingAllowsShader(t *testing.T) {
 		ORMMap:       "textures/bricks_orm.png",
 		EmissiveMap:  &resource.TextureMap{Texture: "textures/bricks_emissive.png"},
 		HeightMap:    &resource.HeightMap{Texture: "textures/bricks_height.png", Scale: &scale},
+		Bevel:        &resource.BevelSettings{Radius: 0.05},
 		VertexColors: true,
+
+		AmbientOcclusion: &resource.AmbientOcclusionSettings{Radius: 0.5},
 	}
 	if err := m.Validate(); err != nil {
 		t.Fatalf("Validate before shader: %v", err)

@@ -407,6 +407,47 @@ type SubsurfaceSettings struct {
 	Radius float32 `yaml:"radius,omitempty"`
 }
 
+// MaxMaterialProbeSamples is the largest samples value of a bevel or ambientOcclusion block.
+const MaxMaterialProbeSamples = 128
+
+// BevelSettings contains the optional bevel of a 3D material: path-traced renders (lightbake.RenderCamera) round the shading normal near the object's edges, as Cycles' Bevel node does, without changing the geometry or its silhouette. Rasterized rendering ignores it.
+type BevelSettings struct {
+	// Radius is how far from an edge the rounding reaches, in scene units, 0 or more; 0 disables it.
+	Radius float32 `yaml:"radius,omitempty"`
+	// Samples is the number of probe rays per shaded point, up to MaxMaterialProbeSamples; 0 uses the renderer's default.
+	Samples int `yaml:"samples,omitempty"`
+}
+
+// AmbientOcclusionSettings contains the optional ambient occlusion input of a 3D material: path-traced renders (lightbake.RenderCamera) mix the base color toward Color where geometry is near, to darken creases or mask them with another color. Rasterized rendering ignores it.
+type AmbientOcclusionSettings struct {
+	// Radius is how far away geometry still occludes a point, in scene units, 0 or more; 0 disables it.
+	Radius float32 `yaml:"radius,omitempty"`
+	// Strength is how much of the base color a fully occluded point loses to Color, from 0 to 1; nil is 1.
+	Strength *float32 `yaml:"strength,omitempty"`
+	// Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light) that occluded points take; empty is black, which darkens them.
+	Color string `yaml:"color,omitempty"`
+	// Samples is the number of occlusion rays per shaded point, up to MaxMaterialProbeSamples; 0 uses the renderer's default.
+	Samples int `yaml:"samples,omitempty"`
+}
+
+// EffectiveStrength returns Strength, 1 when it is nil.
+func (a *AmbientOcclusionSettings) EffectiveStrength() float32 {
+	if a == nil || a.Strength == nil {
+		return 1
+	}
+	return *a.Strength
+}
+
+// ParsedColor returns the parsed color of occluded points, black when Color is empty or invalid.
+func (a *AmbientOcclusionSettings) ParsedColor() core.Color {
+	if a != nil && a.Color != "" {
+		if c, err := core.ParseColor(a.Color); err == nil {
+			return c
+		}
+	}
+	return core.RGB(0x000000)
+}
+
 // parsedOrWhite returns the parsed CSS color c, opaque white when c is empty or invalid.
 func parsedOrWhite(c string) core.Color {
 	if c == "" {
@@ -468,7 +509,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -514,6 +555,10 @@ type Material struct {
 	Sheen *SheenSettings `yaml:"sheen,omitempty"`
 	// Subsurface holds optional subsurface scattering for lit 3D surfaces.
 	Subsurface *SubsurfaceSettings `yaml:"subsurface,omitempty"`
+	// Bevel holds optional rounded edges for path-traced 3D surfaces.
+	Bevel *BevelSettings `yaml:"bevel,omitempty"`
+	// AmbientOcclusion holds an optional ray-traced occlusion tint of the base color for path-traced 3D surfaces.
+	AmbientOcclusion *AmbientOcclusionSettings `yaml:"ambientOcclusion,omitempty"`
 }
 
 var blendModes = map[string]core.CompositeOp{
@@ -586,6 +631,7 @@ func (m *Material) Validate() error {
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
 			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
+			{"bevel", m.Bevel != nil}, {"ambientOcclusion", m.AmbientOcclusion != nil},
 		} {
 			if f.set {
 				return loaderr.Errorf(f.name, "remove "+f.name+" or shader: a shader material passes its values through params", "resource: material shader cannot be combined with the built-in field %s", f.name)
@@ -783,6 +829,30 @@ func (m *Material) Validate() error {
 			return err
 		}
 	}
+	if m.Bevel != nil {
+		if err := checkNonNegative("bevel.radius", "material bevel radius", m.Bevel.Radius); err != nil {
+			return err
+		}
+		if err := checkProbeSamples("bevel.samples", "material bevel samples", m.Bevel.Samples); err != nil {
+			return err
+		}
+	}
+	if m.AmbientOcclusion != nil {
+		if err := checkNonNegative("ambientOcclusion.radius", "material ambient occlusion radius", m.AmbientOcclusion.Radius); err != nil {
+			return err
+		}
+		if err := checkUnit("ambientOcclusion.strength", "material ambient occlusion strength", m.AmbientOcclusion.EffectiveStrength()); err != nil {
+			return err
+		}
+		if m.AmbientOcclusion.Color != "" {
+			if _, err := core.ParseColor(m.AmbientOcclusion.Color); err != nil {
+				return loaderr.Errorf("ambientOcclusion.color", "set ambientOcclusion.color to a valid CSS color such as #000000", "resource: material ambient occlusion color %q: %w", m.AmbientOcclusion.Color, err)
+			}
+		}
+		if err := checkProbeSamples("ambientOcclusion.samples", "material ambient occlusion samples", m.AmbientOcclusion.Samples); err != nil {
+			return err
+		}
+	}
 	for i, v := range append(m.UV.Scale[:], m.UV.Offset[:]...) {
 		if !isFinite(v) {
 			field := fmt.Sprintf("uv.scale[%d]", i)
@@ -791,6 +861,13 @@ func (m *Material) Validate() error {
 			}
 			return loaderr.Errorf(field, "set "+field+" to a finite number", "resource: material %s %v must be finite", field, v)
 		}
+	}
+	return nil
+}
+
+func checkProbeSamples(field, name string, v int) error {
+	if v < 0 || v > MaxMaterialProbeSamples {
+		return loaderr.Errorf(field, fmt.Sprintf("set %s to an integer from 1 to %d, or remove it for the default", field, MaxMaterialProbeSamples), "resource: %s %d must be in [0, %d]", name, v, MaxMaterialProbeSamples)
 	}
 	return nil
 }
