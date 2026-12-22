@@ -210,6 +210,8 @@ type CameraInputAdapter struct {
 	lastY         float32
 
 	touchCount int
+	touchID0   int64
+	touchID1   int64
 	touchX     float32
 	touchY     float32
 	pinchDist  float32
@@ -264,6 +266,8 @@ func (a *CameraInputAdapter) Cancel() {
 	a.activeGesture = CameraGestureNone
 	a.activeButton = PointerButtonNone
 	a.touchCount = 0
+	a.touchID0 = 0
+	a.touchID1 = 0
 	a.pinchDist = 0
 }
 
@@ -350,7 +354,9 @@ func (a *CameraInputAdapter) TouchStart(ev TouchInput) {
 }
 
 // TouchMove processes a 1-finger orbit/look drag or 2-finger pinch-zoom + pan
-// gesture and returns true if movement was applied.
+// gesture and returns true if movement was applied. Re-anchors without jumping
+// whenever the active contact ID set changes (e.g., 3->2 finger lift or
+// 1-finger ID swap).
 func (a *CameraInputAdapter) TouchMove(ev TouchInput) bool {
 	if a == nil {
 		return false
@@ -359,13 +365,17 @@ func (a *CameraInputAdapter) TouchMove(ev TouchInput) bool {
 	n := len(pts)
 	if n == 0 {
 		a.touchCount = 0
+		a.touchID0 = 0
+		a.touchID1 = 0
 		a.pinchDist = 0
 		return false
 	}
 	if n == 1 {
 		p := pts[0]
-		if a.touchCount != 1 {
+		if a.touchCount != 1 || a.touchID0 != p.ID {
 			a.touchCount = 1
+			a.touchID0 = p.ID
+			a.touchID1 = 0
 			a.touchX, a.touchY = p.X, p.Y
 			a.pinchDist = 0
 			return false
@@ -379,13 +389,17 @@ func (a *CameraInputAdapter) TouchMove(ev TouchInput) bool {
 		return true
 	}
 
-	// Two or more touches: use the first two valid contacts for pinch-zoom + pan.
+	// Two or more distinct touches: track the first two unique contacts by ID (unordered).
 	p0, p1 := pts[0], pts[1]
 	midX := (p0.X + p1.X) * 0.5
 	midY := (p0.Y + p1.Y) * 0.5
 	dist := float32(math.Hypot(float64(p1.X-p0.X), float64(p1.Y-p0.Y)))
-	if a.touchCount < 2 {
+	samePair := a.touchCount == 2 &&
+		((p0.ID == a.touchID0 && p1.ID == a.touchID1) || (p0.ID == a.touchID1 && p1.ID == a.touchID0))
+	if !samePair {
 		a.touchCount = 2
+		a.touchID0 = p0.ID
+		a.touchID1 = p1.ID
 		a.touchX, a.touchY = midX, midY
 		a.pinchDist = dist
 		return false
@@ -424,14 +438,20 @@ func (a *CameraInputAdapter) syncTouchAnchor(raw []TouchPoint) {
 	switch len(pts) {
 	case 0:
 		a.touchCount = 0
+		a.touchID0 = 0
+		a.touchID1 = 0
 		a.pinchDist = 0
 	case 1:
 		a.touchCount = 1
+		a.touchID0 = pts[0].ID
+		a.touchID1 = 0
 		a.touchX, a.touchY = pts[0].X, pts[0].Y
 		a.pinchDist = 0
 	default:
 		p0, p1 := pts[0], pts[1]
 		a.touchCount = 2
+		a.touchID0 = p0.ID
+		a.touchID1 = p1.ID
 		a.touchX = (p0.X + p1.X) * 0.5
 		a.touchY = (p0.Y + p1.Y) * 0.5
 		a.pinchDist = float32(math.Hypot(float64(p1.X-p0.X), float64(p1.Y-p0.Y)))
@@ -442,12 +462,16 @@ func validTouchPoints(pts []TouchPoint) []TouchPoint {
 	var out [2]TouchPoint
 	n := 0
 	for _, p := range pts {
-		if finite32(p.X) && finite32(p.Y) {
-			out[n] = p
-			n++
-			if n == 2 {
-				break
-			}
+		if !finite32(p.X) || !finite32(p.Y) {
+			continue
+		}
+		if n == 1 && out[0].ID == p.ID {
+			continue
+		}
+		out[n] = p
+		n++
+		if n == 2 {
+			break
 		}
 	}
 	return out[:n]
@@ -497,8 +521,9 @@ func (a *CameraInputAdapter) applyPanDelta(dx, dy, viewH float32) {
 		return
 	}
 	if a.Fly != nil {
+		a.Fly.ensureInit()
 		// Move camera opposite to pointer drag so scene follows pointer.
-		q := a.Fly.Rot.Norm()
+		q := a.Fly.desiredRot.Norm()
 		delta := q.RotateVec3(math3d.Vec3Right()).Scale(-dx * wpp).
 			Add(q.RotateVec3(math3d.Vec3Up()).Scale(dy * wpp))
 		a.Fly.SetPosition(a.Fly.desiredPos.Add(delta))
@@ -545,8 +570,9 @@ func (a *CameraInputAdapter) applyZoomFactor(factor, cursorX, cursorY, viewW, vi
 		return true
 	}
 	if a.Fly != nil {
-		// Zooming in moves the fly camera forward along its viewing direction.
-		step := float32(math.Log(float64(factor))) * a.Fly.effectiveSpeed(false)
+		// Zooming in moves the fly camera forward along its viewing direction
+		// (Move already scales by MoveSpeed).
+		step := float32(math.Log(float64(factor)))
 		if finite32(step) {
 			a.Fly.Move(step, 0, 0, false, time.Second)
 		}
@@ -564,6 +590,7 @@ func (a *CameraInputAdapter) worldPerPixel(viewH float32) float32 {
 		a.Arcball.ensureInit()
 		dist = a.Arcball.desiredDistance
 	} else if a.Fly != nil {
+		a.Fly.ensureInit()
 		dist = a.Fly.effectiveSpeed(false)
 	}
 	if a.Camera != nil && validViewportSize(viewH) {
@@ -571,7 +598,12 @@ func (a *CameraInputAdapter) worldPerPixel(viewH float32) float32 {
 		if e.Kind == ProjectionOrthographic {
 			return e.OrthoHeight / viewH
 		}
-		visH := 2 * dist * float32(math.Tan(float64(e.FOVY)*0.5))
+		var visH float32
+		if e.Asymmetric && e.validAsymmetricTangents() {
+			visH = dist * (e.TanTop - e.TanBottom)
+		} else {
+			visH = 2 * dist * float32(math.Tan(float64(e.FOVY)*0.5))
+		}
 		return visH / viewH
 	}
 	return dist * 0.002

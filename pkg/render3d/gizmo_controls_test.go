@@ -161,3 +161,60 @@ func TestGizmoCameraScaleAndDrawTransformControls(t *testing.T) {
 		t.Fatalf("DrawTransformControls DrawLineTo count = %d, want 128", lineTos)
 	}
 }
+
+func TestGizmoNonFiniteScaleHorizonAndGrazingGuards(t *testing.T) {
+	var g render3d.Gizmo
+	origin := math3d.Vec3Zero()
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+
+	// 1. Non-finite scale (NaN, +Inf) falls back to 1 in AppendSegments and PickAxis.
+	for _, badScale := range []float32{nan, inf} {
+		segs := g.Segments(origin, badScale, render3d.GizmoTranslate)
+		if len(segs) == 0 {
+			t.Fatalf("scale=%v emitted 0 segments", badScale)
+		}
+		for _, s := range segs {
+			if !s.A.IsFinite() || !s.B.IsFinite() {
+				t.Fatalf("scale=%v emitted non-finite segment %+v", badScale, s)
+			}
+		}
+		axis, _ := g.PickAxis(math3d.Ray{Origin: math3d.Vec3{X: 0.5, Z: 5}, Dir: math3d.Vec3{Z: -1}}, origin, badScale, render3d.GizmoTranslate)
+		if axis != render3d.AxisX {
+			t.Fatalf("PickAxis with scale=%v got %v, want AxisX", badScale, axis)
+		}
+	}
+
+	// 2. DragTranslate rejects behind-camera closest point on axis (t_ray < 0) and nearly-parallel rays.
+	rStart := math3d.Ray{Origin: math3d.Vec3{X: 0, Y: 2, Z: 8}, Dir: math3d.Vec3{X: 0, Y: -0.25, Z: -1}.Norm()}
+	rAboveHorizon := math3d.Ray{Origin: math3d.Vec3{X: 0, Y: 2, Z: 8}, Dir: math3d.Vec3{X: 0, Y: 0.25, Z: -1}.Norm()}
+	if d := g.DragTranslate(origin, render3d.AxisZ, rStart, rAboveHorizon, 0); d != math3d.Vec3Zero() {
+		t.Fatalf("behind-camera axis DragTranslate = %v, want zero", d)
+	}
+
+	// 3. DragRotate rejects edge-on grazing rays (|dir·axis| < 0.02).
+	rot0 := math3d.Ray{Origin: math3d.Vec3{X: 2, Y: 0, Z: 5}, Dir: math3d.Vec3{Z: -1}}
+	rotGrazing := math3d.Ray{Origin: math3d.Vec3{X: 2, Y: 0, Z: 5}, Dir: math3d.Vec3{X: -1, Z: -0.005}.Norm()}
+	if ang := g.DragRotate(origin, render3d.AxisZ, rot0, rotGrazing, 0); ang != 0 {
+		t.Fatalf("grazing DragRotate = %v, want 0", ang)
+	}
+
+	// 4. DragScale AxisAll rejects grazing view-plane rays.
+	s0 := math3d.Ray{Origin: math3d.Vec3{Z: 10}, Dir: math3d.Vec3{Z: -1}}
+	sGrazing := math3d.Ray{Origin: math3d.Vec3{Z: 10}, Dir: math3d.Vec3{X: 1, Z: -0.005}.Norm()}
+	if sd := g.DragScale(origin, render3d.AxisAll, s0, sGrazing, 0); sd != math3d.Vec3Zero() {
+		t.Fatalf("grazing AxisAll DragScale = %v, want zero", sd)
+	}
+
+	// 5. GizmoCameraScale falls back cleanly when Asymmetric tangents are inverted or infinite.
+	asymCam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 10}, math3d.DegToRad(60), 1, 0.1, 100)
+	asymCam.Projection.Asymmetric = true
+	asymCam.Projection.TanLeft = 1
+	asymCam.Projection.TanRight = -1 // invalid inverted horizontal tangents
+	asymCam.Projection.TanBottom = -1
+	asymCam.Projection.TanTop = inf
+	wantFallback := float32(2 * 10 * math.Tan(math.Pi/6) * 0.15)
+	if got := render3d.GizmoCameraScale(asymCam, origin, 0.15); !math3d.ApproxEqual(got, wantFallback, 1e-4) {
+		t.Fatalf("invalid Asymmetric GizmoCameraScale = %v, want fallback %v", got, wantFallback)
+	}
+}

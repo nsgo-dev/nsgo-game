@@ -1017,6 +1017,10 @@ func (c *OrbitController) clampDistance(d float32) float32 {
 	return d
 }
 
+func (c *OrbitController) noDamping() bool {
+	return !finite32(c.Damping) || c.Damping <= 0
+}
+
 // Orbit adjusts the desired yaw and pitch by (deltaYaw, deltaPitch) radians,
 // clamping pitch to [MinPitch, MaxPitch] and yaw to [MinYaw, MaxYaw] when
 // MinYaw < MaxYaw. Non-finite deltas are ignored. When Damping <= 0, current
@@ -1029,7 +1033,7 @@ func (c *OrbitController) Orbit(deltaYaw, deltaPitch float32) {
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
 	c.desiredYaw = c.clampYaw(c.desiredYaw + deltaYaw)
 	c.desiredPitch = math3d.Clamp(c.desiredPitch+deltaPitch, minP, maxP)
-	if c.Damping <= 0 {
+	if c.noDamping() {
 		c.Yaw = c.desiredYaw
 		c.Pitch = c.desiredPitch
 	}
@@ -1044,7 +1048,7 @@ func (c *OrbitController) Zoom(delta float32) {
 	}
 	c.ensureInit()
 	c.desiredDistance = c.clampDistance(c.desiredDistance + delta)
-	if c.Damping <= 0 {
+	if c.noDamping() {
 		c.Distance = c.desiredDistance
 	}
 }
@@ -1057,7 +1061,7 @@ func (c *OrbitController) ZoomBy(factor float32) {
 	}
 	c.ensureInit()
 	c.desiredDistance = c.clampDistance(c.desiredDistance / factor)
-	if c.Damping <= 0 {
+	if c.noDamping() {
 		c.Distance = c.desiredDistance
 	}
 }
@@ -1070,7 +1074,7 @@ func (c *OrbitController) SetDistance(distance float32) {
 	}
 	c.ensureInit()
 	c.desiredDistance = c.clampDistance(distance)
-	if c.Damping <= 0 {
+	if c.noDamping() {
 		c.Distance = c.desiredDistance
 	}
 }
@@ -1082,7 +1086,7 @@ func (c *OrbitController) SetTarget(target math3d.Vec3) {
 	}
 	c.ensureInit()
 	c.desiredTarget = target
-	if c.Damping <= 0 {
+	if c.noDamping() {
 		c.Target = c.desiredTarget
 	}
 }
@@ -1097,7 +1101,7 @@ func (c *OrbitController) SetAngles(yaw, pitch float32) {
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)
 	c.desiredYaw = c.clampYaw(yaw)
 	c.desiredPitch = math3d.Clamp(pitch, minP, maxP)
-	if c.Damping <= 0 {
+	if c.noDamping() {
 		c.Yaw = c.desiredYaw
 		c.Pitch = c.desiredPitch
 	}
@@ -1118,7 +1122,7 @@ func (c *OrbitController) Pan(deltaRight, deltaUp float32) {
 		right, up = orbitBasis(c.desiredYaw, c.desiredPitch)
 	}
 	c.desiredTarget = c.desiredTarget.Add(right.Scale(deltaRight)).Add(up.Scale(deltaUp))
-	if c.Damping <= 0 {
+	if c.noDamping() {
 		c.Target = c.desiredTarget
 	}
 }
@@ -1127,8 +1131,11 @@ func (c *OrbitController) Pan(deltaRight, deltaUp float32) {
 // while keeping the world point under viewport pixel (screenX, screenY)
 // anchored on the target plane (horizontal XZ plane through Target when
 // PanMode == PanGroundPlane, or camera-facing plane through Target when
-// PanMode == PanScreenSpace). Works for both perspective and orthographic
-// cameras. Non-finite or invalid arguments are ignored.
+// PanMode == PanScreenSpace). In PanGroundPlane mode, if the cursor ray misses
+// the ground plane in front of the camera (above the horizon or grazing), the
+// camera zooms in place without shifting Target off the ground plane. Works
+// for both perspective and orthographic cameras. Non-finite or invalid
+// arguments are ignored.
 func (c *OrbitController) ZoomToCursor(cam *Camera, screenX, screenY, viewW, viewH, factor float32) {
 	if c == nil || cam == nil || !isFinitePos32(factor) || !validViewportSize(viewW) || !validViewportSize(viewH) ||
 		!finite32(screenX) || !finite32(screenY) {
@@ -1156,32 +1163,40 @@ func (c *OrbitController) ZoomToCursor(cam *Camera, screenX, screenY, viewW, vie
 	beforeCam.Pos = c.desiredTarget.Add(offset)
 	beforeCam.Rot = math3d.LookRotation(offset.Neg(), math3d.Vec3Up())
 	if beforeCam.Projection.Kind == ProjectionOrthographic {
-		beforeCam.Projection.OrthoHeight = c.projectedOrthoHeight(cam, oldDist)
-	}
-
-	ray := beforeCam.ScreenRay(screenX, screenY, viewW, viewH)
-	var plane math3d.Plane
-	hit := false
-	var t float32
-	if c.PanMode == PanGroundPlane {
-		plane = math3d.PlaneFromPointNormal(c.desiredTarget, math3d.Vec3Up())
-		if math.Abs(float64(ray.Dir.Dot(plane.Normal))) >= 0.02 {
-			t, hit = ray.IntersectPlane(plane)
+		oldH := c.projectedOrthoHeight(cam, oldDist)
+		newH := c.projectedOrthoHeight(cam, newDist)
+		beforeCam.Projection.OrthoHeight = oldH
+		if oldH <= 0 || newH == oldH {
+			ratio = 1
+		} else {
+			ratio = newH / oldH
 		}
 	}
-	if !hit {
-		plane = math3d.PlaneFromPointNormal(c.desiredTarget, beforeCam.Forward().Neg())
-		t, hit = ray.IntersectPlane(plane)
-	}
-	if hit && finite32(t) {
-		anchor := ray.At(t)
-		if anchor.IsFinite() {
-			c.desiredTarget = anchor.Add(c.desiredTarget.Sub(anchor).Scale(ratio))
+
+	if ratio != 1 {
+		ray := beforeCam.ScreenRay(screenX, screenY, viewW, viewH)
+		var plane math3d.Plane
+		hit := false
+		var t float32
+		if c.PanMode == PanGroundPlane {
+			plane = math3d.PlaneFromPointNormal(c.desiredTarget, math3d.Vec3Up())
+			if math.Abs(float64(ray.Dir.Dot(plane.Normal))) >= 0.02 {
+				t, hit = ray.IntersectPlane(plane)
+			}
+		} else {
+			plane = math3d.PlaneFromPointNormal(c.desiredTarget, beforeCam.Forward().Neg())
+			t, hit = ray.IntersectPlane(plane)
+		}
+		if hit && finite32(t) {
+			anchor := ray.At(t)
+			if anchor.IsFinite() {
+				c.desiredTarget = anchor.Add(c.desiredTarget.Sub(anchor).Scale(ratio))
+			}
 		}
 	}
 
 	c.desiredDistance = newDist
-	if c.Damping <= 0 {
+	if c.noDamping() {
 		c.Target = c.desiredTarget
 		c.Distance = c.desiredDistance
 	}
