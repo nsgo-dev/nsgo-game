@@ -458,6 +458,33 @@ func TestPointCookieAtlasOverflowCoexistenceAndZeroAllocs(t *testing.T) {
 	if allocs != 0 {
 		t.Errorf("steady-state UpdateCamera(nil) with point+spot cookies allocs = %v, want 0", allocs)
 	}
+	// Also verify spotCookieAtlas.pack adds zero allocations on the live GPU path:
+	// steady-state UpdateCamera(dev) with 8 spot + 8 point cookies must allocate no more
+	// than the exact same lights without projectors (which only allocate the copies queued by dev.WriteBuffer).
+	plain := make([]render3d.ClusterLight, len(combined))
+	copy(plain, combined)
+	for i := range plain {
+		plain[i].Projector = nil
+	}
+	if _, err := sys.UpdateCamera(dev, cam, 16, 16, render3d.LightRig{}, plain); err != nil {
+		t.Fatalf("warm plain UpdateCamera(dev): %v", err)
+	}
+	plainAllocs := testing.AllocsPerRun(20, func() {
+		if _, err := sys.UpdateCamera(dev, cam, 16, 16, render3d.LightRig{}, plain); err != nil {
+			t.Fatalf("steady-state plain UpdateCamera(dev): %v", err)
+		}
+	})
+	if _, err := sys.UpdateCamera(dev, cam, 16, 16, render3d.LightRig{}, combined); err != nil {
+		t.Fatalf("warm cookie UpdateCamera(dev): %v", err)
+	}
+	cookieAllocs := testing.AllocsPerRun(20, func() {
+		if _, err := sys.UpdateCamera(dev, cam, 16, 16, render3d.LightRig{}, combined); err != nil {
+			t.Fatalf("steady-state cookie UpdateCamera(dev): %v", err)
+		}
+	})
+	if cookieAllocs > plainAllocs {
+		t.Errorf("steady-state UpdateCamera(dev) with point+spot cookies allocs = %v, plain = %v (want 0 extra allocs)", cookieAllocs, plainAllocs)
+	}
 
 	// Updating one point cookie's pixels refreshes only that slot.
 	if err := pointTextures[0].UpdateImage(dev, makeSingleFaceWhiteStrip(8, gpu.CubeFaceNegY)); err != nil {
@@ -1038,4 +1065,646 @@ func TestPointCookieIESParseBakeAndRender(t *testing.T) {
 	if floorPx.R < 200 || ceilPx.R > 2 {
 		t.Errorf("IES GPU render: floor=%v ceiling=%v (want floor bright, ceiling dark)", floorPx, ceilPx)
 	}
+}
+
+func TestParseIESHardeningSymmetryAndBOM(t *testing.T) {
+	// 1. OOM / huge counts with truncated input must fail cleanly before allocation.
+	hugeTruncated := "IESNA:LM-63-2002\nTILT=NONE\n1 1000 1.0 1000000 1000000 1 2 0 0 0\n1.0 1.0 10.0\n0\n0\n100\n"
+	if _, err := render3d.ParseIES([]byte(hugeTruncated)); !errors.Is(err, render3d.ErrInvalidLight) {
+		t.Errorf("huge truncated IES = %v, want ErrInvalidLight", err)
+	}
+
+	// 2. +Inf overflow via multiplier * ballastFactor or candela * scale must be rejected (no NaN/panic).
+	infScale := "IESNA:LM-63-2002\nTILT=NONE\n1 1000 1e308 2 1 1 2 0 0 0\n1e308 1.0 10.0\n0 90\n0\n100 0\n"
+	if _, err := render3d.ParseIES([]byte(infScale)); !errors.Is(err, render3d.ErrInvalidLight) {
+		t.Errorf("+Inf scale IES = %v, want ErrInvalidLight", err)
+	}
+	infCandela := "IESNA:LM-63-2002\nTILT=NONE\n1 1000 10.0 2 1 1 2 0 0 0\n1.0 1.0 10.0\n0 90\n0\n1e308 0\n"
+	if _, err := render3d.ParseIES([]byte(infCandela)); !errors.Is(err, render3d.ErrInvalidLight) {
+		t.Errorf("+Inf candela IES = %v, want ErrInvalidLight", err)
+	}
+
+	// 3. Evaluate guards against short Candela, non-finite MaxCandela, and non-finite candela values.
+	badProfiles := []struct {
+		name string
+		prof render3d.IESProfile
+	}{
+		{"short-candela", render3d.IESProfile{VertAngles: []float64{0, 90}, HorizAngles: []float64{0, 180}, Candela: []float64{100}, MaxCandela: 100}},
+		{"inf-max", render3d.IESProfile{VertAngles: []float64{0, 90}, HorizAngles: []float64{0}, Candela: []float64{100, 0}, MaxCandela: math.Inf(1)}},
+		{"nan-max", render3d.IESProfile{VertAngles: []float64{0, 90}, HorizAngles: []float64{0}, Candela: []float64{100, 0}, MaxCandela: math.NaN()}},
+		{"nan-value", render3d.IESProfile{VertAngles: []float64{0, 90}, HorizAngles: []float64{0}, Candela: []float64{math.NaN(), 0}, MaxCandela: 100}},
+	}
+	for _, tc := range badProfiles {
+		if got := tc.prof.Evaluate(math3d.Vec3{Y: -1}); got != 0 {
+			t.Errorf("%s Evaluate(-Y) = %v, want 0", tc.name, got)
+		}
+		// Must not panic when baking.
+		if _, err := tc.prof.ToCubemap(4); err != nil {
+			t.Errorf("%s ToCubemap(4) = %v", tc.name, err)
+		}
+	}
+
+	// 4. PhotometricType != 1 (Type B = 2, Type A = 3) rejected with ErrInvalidLight.
+	for _, ptype := range []string{"2", "3"} {
+		src := "IESNA:LM-63-2002\nTILT=NONE\n1 1000 1.0 2 1 " + ptype + " 2 0 0 0\n1.0 1.0 10.0\n0 90\n0\n100 0\n"
+		if _, err := render3d.ParseIES([]byte(src)); !errors.Is(err, render3d.ErrInvalidLight) {
+			t.Errorf("PhotometricType %s = %v, want ErrInvalidLight", ptype, err)
+		}
+	}
+
+	// 5. Negative Type C angles rejected.
+	negAngle := "IESNA:LM-63-2002\nTILT=NONE\n1 1000 1.0 2 1 1 2 0 0 0\n1.0 1.0 10.0\n-10 90\n0\n100 0\n"
+	if _, err := render3d.ParseIES([]byte(negAngle)); !errors.Is(err, render3d.ErrInvalidLight) {
+		t.Errorf("negative vertical angle = %v, want ErrInvalidLight", err)
+	}
+
+	// 6. Type C 90..270 bilateral symmetry folding across the 90-270 plane.
+	bilateral90270 := `IESNA:LM-63-2002
+TILT=NONE
+1 1000 1.0 3 3 1 2 0 0 0
+1.0 1.0 10.0
+0 90 180
+90 180 270
+1000 1000 0
+1000 500 0
+1000 0 0
+`
+	prof90, err := render3d.ParseIES([]byte(bilateral90270))
+	if err != nil {
+		t.Fatalf("ParseIES(90..270): %v", err)
+	}
+	dirForPhi := func(deg float64) math3d.Vec3 {
+		rad := math3d.DegToRad(float32(deg))
+		return math3d.Vec3{X: float32(math.Cos(float64(rad))), Z: float32(math.Sin(float64(rad)))}
+	}
+	if a, b := prof90.Evaluate(dirForPhi(30)), prof90.Evaluate(dirForPhi(150)); math.Abs(float64(a-b)) > 1e-4 {
+		t.Errorf("90-270 bilateral symmetry: phi=30 (%v) != phi=150 (%v)", a, b)
+	}
+	if a, b := prof90.Evaluate(dirForPhi(330)), prof90.Evaluate(dirForPhi(210)); math.Abs(float64(a-b)) > 1e-4 {
+		t.Errorf("90-270 bilateral symmetry: phi=330 (%v) != phi=210 (%v)", a, b)
+	}
+	if got := prof90.Evaluate(dirForPhi(90)); math.Abs(float64(got-1.0)) > 1e-4 {
+		t.Errorf("90-270 phi=90 = %v, want 1.0", got)
+	}
+	if got := prof90.Evaluate(dirForPhi(270)); got > 1e-4 {
+		t.Errorf("90-270 phi=270 = %v, want 0.0", got)
+	}
+
+	// 7. UTF-8 BOM stripped cleanly + ToCubemap(1) samples face center (0.5, 0.5).
+	bomSrc := append([]byte{0xEF, 0xBB, 0xBF}, []byte(sampleSymmetricDownlightIES)...)
+	profBOM, err := render3d.ParseIES(bomSrc)
+	if err != nil {
+		t.Fatalf("ParseIES(UTF-8 BOM): %v", err)
+	}
+	cm1, err := profBOM.ToCubemap(1)
+	if err != nil {
+		t.Fatalf("ToCubemap(1): %v", err)
+	}
+	negY := cm1.Faces[gpu.CubeFaceNegY].RGBAAt(0, 0)
+	posY := cm1.Faces[gpu.CubeFacePosY].RGBAAt(0, 0)
+	if negY.R < 250 || posY.R > 2 {
+		t.Errorf("ToCubemap(1) center samples: -Y=%v +Y=%v (want -Y ~255, +Y 0)", negY, posY)
+	}
+}
+
+func TestPointCookieBoxDownsampling(t *testing.T) {
+	// 3x4 vertical cross with 64px faces packed into a 16px atlas (4x downsample per axis):
+	// +X face is a 1px checkerboard (0 and 255 alternating) so box filtering yields ~0.5 linear
+	// (~186 sRGB) instead of 0 or 1 from point sampling; -Z face (which uses rot180 in 3x4 cross)
+	// has bright top-half / dark bottom-half in final cubemap space.
+	const srcFace = 64
+	makeCross := func() *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, srcFace*3, srcFace*4))
+		// +X is at cell (2, 1)
+		for y := range srcFace {
+			for x := range srcFace {
+				v := uint8(0)
+				if (x+y)%2 == 0 {
+					v = 255
+				}
+				img.SetRGBA(2*srcFace+x, srcFace+y, color.RGBA{R: v, G: v, B: v, A: 255})
+			}
+		}
+		// -Z is at cell (1, 3) with rot180: top of cubemap -Z (v < 0.5) lives at bottom of cell (y >= srcFace/2).
+		for y := range srcFace {
+			for x := range srcFace {
+				v := uint8(0)
+				if y >= srcFace/2 {
+					v = 255
+				}
+				img.SetRGBA(srcFace+x, 3*srcFace+y, color.RGBA{R: v, G: v, B: v, A: 255})
+			}
+		}
+		return img
+	}
+
+	for _, srgb := range []bool{true, false} {
+		name := "srgb"
+		if !srgb {
+			name = "linear"
+		}
+		t.Run(name, func(t *testing.T) {
+			sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+			defer sr.Close()
+			dev := sr.Device()
+
+			tex, err := render3d.UploadTexture(nil, dev, makeCross(), render3d.TextureUpload{SRGB: srgb, Projector: true})
+			if err != nil {
+				t.Fatalf("UploadTexture: %v", err)
+			}
+			defer tex.Close()
+
+			pt := render3d.PointLight{
+				Position:  math3d.Vec3Zero(),
+				Color:     math3d.Vec3One(),
+				Intensity: 10,
+				Range:     12,
+				Projector: tex,
+			}
+			lb, err := render3d.NewLightBuffer(nil, dev, render3d.LightRig{Point: []render3d.PointLight{pt}}, render3d.LightBufferOptions{CookieTileSize: 16})
+			if err != nil {
+				t.Fatalf("NewLightBuffer: %v", err)
+			}
+			defer lb.Close()
+			camBuf, _ := render3d.NewCameraBuffer(nil, dev)
+			defer camBuf.Close()
+			mat := render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Roughness: 1}
+			drawBuf, _ := render3d.NewPBRDrawBuffer(nil, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat), false)
+			defer drawBuf.Close()
+			pipe, err := render3d.NewLitPBRPipeline(nil, dev, camBuf.Layout(), lb.Layout(), drawBuf.Layout(), gpu.FormatDepth24Plus)
+			if err != nil {
+				t.Fatalf("NewLitPBRPipeline: %v", err)
+			}
+			defer pipe.Close()
+
+			renderWall := func(normal math3d.Vec3) *image.RGBA {
+				m, _ := render3d.UploadMesh(nil, dev, makeWallQuadMesh(normal, 2, 4), render3d.MeshUpload{})
+				defer m.Close()
+				cam := scene3d.NewOrthographicCamera(math3d.Vec3Zero(), 3.6, 1, 0.1, 10)
+				cam.LookAt(normal.Scale(-2), math3d.Vec3Up())
+				camBuf.WriteCamera(cam)
+				enc := dev.BeginEncoder()
+				pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+					ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+					DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+				})
+				pass.SetPipeline(pipe)
+				pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+				lb.Bind(pass)
+				pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+				m.Draw(pass)
+				pass.End()
+				dev.Submit(enc.Finish())
+				sr.WaitIdle()
+				return sr.Image()
+			}
+
+			// +X checkerboard downsampled 4x must average to ~0.5 linear radiance (not 0 or full 255).
+			posXImg := renderWall(math3d.Vec3{X: -1})
+			px := posXImg.RGBAAt(16, 16)
+			if px.R < 90 || px.R > 210 {
+				t.Errorf("%s +X box-downsampled checkerboard pixel = %v, want mid-gray (90..210)", name, px)
+			}
+
+			// -Z wall (normal +Z, camera looking along -Z): upper half (y=8) must be bright, lower half (y=24) dark.
+			negZImg := renderWall(math3d.Vec3{Z: 1})
+			topPx := negZImg.RGBAAt(16, 8)
+			botPx := negZImg.RGBAAt(16, 24)
+			if topPx.R < 150 || botPx.R > 10 {
+				t.Errorf("%s -Z rot180+box-downsampled wall: top=%v bottom=%v (want top bright, bottom dark)", name, topPx, botPx)
+			}
+		})
+	}
+}
+
+func TestPointCookieReactiveScopeAndDeferredRetirement(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	before := len(render3d.Resources())
+
+	ownerScope := core.NewRoot(core.RootOptions{})
+	cookie, err := render3d.UploadTexture(ownerScope, dev, makeSingleFaceWhiteStrip(16, gpu.CubeFacePosX), render3d.TextureUpload{SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	// Create both LightBuffer and ClusteredLightSystem without cookies so Update triggers lazy atlas promotion.
+	lb, err := render3d.NewLightBuffer(ownerScope, dev, render3d.LightRig{}, render3d.LightBufferOptions{CookieTileSize: 16})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+	sys, err := render3d.NewClusteredLightSystem(ownerScope, dev, render3d.ClusterConfig{CookieTileSize: 16})
+	if err != nil {
+		t.Fatalf("NewClusteredLightSystem: %v", err)
+	}
+	camBuf, err := render3d.NewCameraBuffer(ownerScope, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Roughness: 1}
+	drawBuf, err := render3d.NewPBRDrawBuffer(ownerScope, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer: %v", err)
+	}
+	pipe, err := render3d.NewLitPBRPipeline(ownerScope, dev, camBuf.Layout(), lb.Layout(), drawBuf.Layout(), gpu.FormatDepth24Plus)
+	if err != nil {
+		t.Fatalf("NewLitPBRPipeline: %v", err)
+	}
+	wallPosX, err := render3d.UploadMesh(ownerScope, dev, makeWallQuadMesh(math3d.Vec3{X: -1}, 2, 4), render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadMesh(+X): %v", err)
+	}
+	wallNegX, err := render3d.UploadMesh(ownerScope, dev, makeWallQuadMesh(math3d.Vec3{X: 1}, 2, 4), render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadMesh(-X): %v", err)
+	}
+
+	pt := render3d.PointLight{Position: math3d.Vec3Zero(), Color: math3d.Vec3One(), Intensity: 12, Range: 12, Projector: cookie}
+	cl := render3d.NewPointClusterLight(math3d.Vec3Zero(), math3d.Vec3One(), 12, 12)
+	cl.Projector = cookie
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3Zero(), 3.6, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{X: 2}, math3d.Vec3Up())
+
+	// 1. Trigger lazy atlas promotion inside a transient reactive core.Effect that re-runs and disposes its previous scope.
+	tick := core.NewSignal(ownerScope, 0)
+	var effErr error
+	ownerScope.Effect(func() {
+		if tick.Get() == 0 {
+			if err := lb.Update(dev, render3d.LightRig{Point: []render3d.PointLight{pt}}); err != nil {
+				effErr = err
+				return
+			}
+			if _, err := sys.UpdateCamera(dev, cam, 32, 32, render3d.LightRig{}, []render3d.ClusterLight{cl}); err != nil {
+				effErr = err
+				return
+			}
+		}
+	})
+	if effErr != nil {
+		t.Fatalf("Effect promotion: %v", effErr)
+	}
+	// Re-run effect so the first iteration's child scope is disposed.
+	tick.Set(1)
+
+	// Render after transient effect scope disposal: both atlas & bind groups must still be alive.
+	camBuf.WriteCamera(cam)
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetPipeline(pipe)
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	lb.Bind(pass)
+	pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+	wallPosX.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("render after effect rerun: %v", err)
+	}
+	if px := sr.Image().RGBAAt(16, 16); px.R < 150 {
+		t.Errorf("post-effect +X wall pixel = %v, want bright (>150)", px)
+	}
+
+	// 2. Multi-pass same-encoder deferred retirement: pass 1 uses placeholder atlas, Update promotes mid-encoder, pass 2 uses promoted atlas.
+	lb2, err := render3d.NewLightBuffer(ownerScope, dev, render3d.LightRig{
+		Point: []render3d.PointLight{{Position: math3d.Vec3Zero(), Color: math3d.Vec3One(), Intensity: 12, Range: 12}},
+	}, render3d.LightBufferOptions{CookieTileSize: 16})
+	if err != nil {
+		t.Fatalf("NewLightBuffer(lb2): %v", err)
+	}
+	enc2 := dev.BeginEncoder()
+	pass1 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass1.SetPipeline(pipe)
+	pass1.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	lb2.Bind(pass1)
+	pass1.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+	wallPosX.Draw(pass1)
+	pass1.End()
+
+	// Promote lb2's atlas from 1x1 placeholder to cubemap atlas before enc2 is submitted.
+	if err := lb2.Update(dev, render3d.LightRig{Point: []render3d.PointLight{pt}}); err != nil {
+		t.Fatalf("lb2.Update mid-encoder: %v", err)
+	}
+	pass2 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass2.SetPipeline(pipe)
+	pass2.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	lb2.Bind(pass2)
+	pass2.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+	wallNegX.Draw(pass2)
+	wallPosX.Draw(pass2)
+	pass2.End()
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("same-encoder multi-pass submit: %v", err)
+	}
+	if px := sr.Image().RGBAAt(16, 16); px.R < 150 {
+		t.Errorf("same-encoder pass2 +X pixel = %v, want bright (>150)", px)
+	}
+	lb.BeginFrame()
+	lb2.BeginFrame()
+	sys.BeginFrame()
+
+	ownerScope.Dispose()
+	if after := len(render3d.Resources()); after != before {
+		t.Errorf("render3d.Resources() leaked: before=%d after=%d", before, after)
+	}
+}
+
+func TestPointCookieAllLitShadersParity(t *testing.T) {
+	const w, h = 32, 32
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	cookie, err := render3d.UploadTexture(nil, dev, makeSingleFaceWhiteStrip(16, gpu.CubeFacePosX), render3d.TextureUpload{SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	defer cookie.Close()
+
+	pt := render3d.PointLight{Position: math3d.Vec3Zero(), Color: math3d.Vec3One(), Intensity: 12, Range: 12, Projector: cookie}
+	lb, err := render3d.NewLightBuffer(nil, dev, render3d.LightRig{Point: []render3d.PointLight{pt}}, render3d.LightBufferOptions{CookieTileSize: 16})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+	defer lb.Close()
+	camBuf, _ := render3d.NewCameraBuffer(nil, dev)
+	defer camBuf.Close()
+
+	// 1. ExtendedMaterialLitWGSL (NewExtendedMaterialPipeline with LightLayout).
+	t.Run("ExtendedMaterialLit", func(t *testing.T) {
+		extDefs, err := render3d.NewExtendedMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{})
+		if err != nil {
+			t.Fatalf("NewExtendedMaterialDefaults: %v", err)
+		}
+		defer extDefs.Close()
+		m := render3d.DefaultMaterial()
+		m.BaseColorFactor = [4]float32{1, 1, 1, 1}
+		m.MetallicFactor = 0
+		m.RoughnessFactor = 1
+		m.ClearcoatFactor = 0.2
+		extMat, err := render3d.NewGPUExtendedMaterial(nil, dev, extDefs, m, render3d.MaterialUpload{})
+		if err != nil {
+			t.Fatalf("NewGPUExtendedMaterial: %v", err)
+		}
+		defer extMat.Close()
+		pipe, err := render3d.NewExtendedMaterialPipeline(nil, dev, camBuf.Layout(), extDefs.Layout(), render3d.ExtendedMaterialPipelineOptions{
+			LightLayout: lb.Layout(),
+			DepthFormat: gpu.FormatDepth24Plus,
+		})
+		if err != nil {
+			t.Fatalf("NewExtendedMaterialPipeline: %v", err)
+		}
+		defer pipe.Close()
+
+		sample := func(normal math3d.Vec3) color.RGBA {
+			wm, _ := render3d.UploadMesh(nil, dev, makeWallQuadMesh(normal, 2, 4), render3d.MeshUpload{})
+			defer wm.Close()
+			cam := scene3d.NewOrthographicCamera(math3d.Vec3Zero(), 3.6, 1, 0.1, 10)
+			cam.LookAt(normal.Scale(-2), math3d.Vec3Up())
+			camBuf.WriteCamera(cam)
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			pass.SetPipeline(pipe)
+			pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			pass.SetBindGroup(render3d.MaterialGroup, extMat.BindGroup())
+			pass.SetBindGroup(render3d.ExtendedLightGroup, lb.BindGroup())
+			wm.Draw(pass)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			return sr.Image().RGBAAt(w/2, h/2)
+		}
+		posX := sample(math3d.Vec3{X: -1})
+		negX := sample(math3d.Vec3{X: 1})
+		if posX.R < 150 || negX.R > 2 {
+			t.Errorf("ExtendedMaterialLit: +X=%v -X=%v (want +X bright, -X dark)", posX, negX)
+		}
+	})
+
+	// 2. PBRLightmapWGSL (NewPBRLightmapPipeline with dynamic LightRig point projector).
+	t.Run("PBRLightmap", func(t *testing.T) {
+		matDefs, err := render3d.NewMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{})
+		if err != nil {
+			t.Fatalf("NewMaterialDefaults: %v", err)
+		}
+		defer matDefs.Close()
+		m := render3d.DefaultMaterial()
+		m.BaseColorFactor = [4]float32{1, 1, 1, 1}
+		m.MetallicFactor = 0
+		m.RoughnessFactor = 1
+		mat, err := render3d.NewGPUMaterial(nil, dev, matDefs, m, render3d.MaterialUpload{})
+		if err != nil {
+			t.Fatalf("NewGPUMaterial: %v", err)
+		}
+		defer mat.Close()
+		blackLM := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		for i := 3; i < len(blackLM.Pix); i += 4 {
+			blackLM.Pix[i] = 255
+		}
+		lmTex, err := render3d.UploadTexture(nil, dev, blackLM, render3d.TextureUpload{})
+		if err != nil {
+			t.Fatalf("UploadTexture(lm): %v", err)
+		}
+		defer lmTex.Close()
+		lmCfg := render3d.DefaultPBRLightmap()
+		lmCfg.Lightmap = lmTex
+		lmCfg.LightmapSampler = matDefs.Sampler()
+		gpuLM, err := render3d.NewGPUPBRLightmap(nil, dev, lmCfg, render3d.PBRLightmapOptions{})
+		if err != nil {
+			t.Fatalf("NewGPUPBRLightmap: %v", err)
+		}
+		defer gpuLM.Close()
+		pipe, err := render3d.NewPBRLightmapPipeline(nil, dev, camBuf.Layout(), lb.Layout(), matDefs.Layout(), gpuLM.Layout(), render3d.PBRLightmapPipelineOptions{
+			DepthFormat: gpu.FormatDepth24Plus,
+		})
+		if err != nil {
+			t.Fatalf("NewPBRLightmapPipeline: %v", err)
+		}
+		defer pipe.Close()
+
+		sample := func(normal math3d.Vec3) color.RGBA {
+			wm := makeWallQuadMesh(normal, 2, 4)
+			lmMesh := render3d.LightmapMesh{
+				Positions: wm.Positions,
+				Normals:   wm.Normals,
+				UV0:       wm.UVs,
+				UV1:       wm.UVs,
+				Indices:   wm.Indices,
+			}
+			gm, err := render3d.UploadLightmapMesh(nil, dev, lmMesh, render3d.MeshUpload{})
+			if err != nil {
+				t.Fatalf("UploadLightmapMesh: %v", err)
+			}
+			defer gm.Close()
+			cam := scene3d.NewOrthographicCamera(math3d.Vec3Zero(), 3.6, 1, 0.1, 10)
+			cam.LookAt(normal.Scale(-2), math3d.Vec3Up())
+			camBuf.WriteCamera(cam)
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			pass.SetPipeline(pipe)
+			pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			lb.Bind(pass)
+			pass.SetBindGroup(render3d.PBRLightmapMaterialGroup, mat.BindGroup())
+			gpuLM.Bind(pass)
+			gm.Draw(pass)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			return sr.Image().RGBAAt(w/2, h/2)
+		}
+		posX := sample(math3d.Vec3{X: -1})
+		negX := sample(math3d.Vec3{X: 1})
+		if posX.R < 150 || negX.R > 2 {
+			t.Errorf("PBRLightmap: +X=%v -X=%v (want +X bright, -X dark)", posX, negX)
+		}
+	})
+
+	// 3. MaterialFeaturesWGSL (rig) & ClusteredFeaturesWGSL (clustered).
+	t.Run("MaterialFeaturesRigAndClustered", func(t *testing.T) {
+		sys, err := render3d.NewClusteredLightSystem(nil, dev, render3d.ClusterConfig{CookieTileSize: 16})
+		if err != nil {
+			t.Fatalf("NewClusteredLightSystem: %v", err)
+		}
+		defer sys.Close()
+		cl := render3d.NewPointClusterLight(math3d.Vec3Zero(), math3d.Vec3One(), 12, 12)
+		cl.Projector = cookie
+
+		drawBuf, err := render3d.NewPBRDrawBuffer(nil, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{
+			BaseColor: math3d.Vec3One(),
+			Roughness: 1,
+		}), false)
+		if err != nil {
+			t.Fatalf("NewPBRDrawBuffer: %v", err)
+		}
+		defer drawBuf.Close()
+
+		const sharedHead = `
+struct PBRDrawU {
+	model: mat4x4<f32>,
+	normal_matrix: mat4x4<f32>,
+	base_color: vec4<f32>,
+	pbr_params: vec4<f32>,
+	emissive: vec4<f32>,
+	visibility: vec4<u32>,
+	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
+}
+@group(2) @binding(0) var<uniform> draw_u: PBRDrawU;
+struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32> }
+struct VOut { @builtin(position) clip: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) world_normal: vec3<f32> }
+@vertex fn vs_main(in: VIn) -> VOut {
+	var out: VOut;
+	let wp = draw_u.model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * wp;
+	out.world_pos = wp.xyz;
+	out.world_normal = (draw_u.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
+	return out;
+}
+`
+		const rigFeatFrag = sharedHead + `
+@fragment fn fs_main(in: VOut) -> @location(0) vec4<f32> {
+	let view_dir = camera.eye.xyz - in.world_pos;
+	let col = shade_pbr_features_layered_spots_ao(in.world_pos, in.world_normal, material_fallback_tangent(normalize(in.world_normal)), view_dir, vec3<f32>(1.0, 1.0, 1.0), 0.0, 1.0, 1.0, 1.0, vec4<f32>(1.0, 1.0, 1.0, 1.0), 1u, 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 0.0));
+	return vec4<f32>(linear_to_srgb(col), 1.0);
+}
+`
+		const clFeatFrag = sharedHead + `
+@fragment fn fs_main(in: VOut) -> @location(0) vec4<f32> {
+	let view_dir = camera.eye.xyz - in.world_pos;
+	let col = shade_pbr_clustered_features_layered_spots_ao(in.world_pos, in.world_normal, material_fallback_tangent(normalize(in.world_normal)), view_dir, vec3<f32>(1.0, 1.0, 1.0), 0.0, 1.0, 1.0, 1.0, vec4<f32>(1.0, 1.0, 1.0, 1.0), in.clip, 1u, 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 0.0));
+	return vec4<f32>(linear_to_srgb(col), 1.0);
+}
+`
+		buildPipe := func(label, src string, layouts []*gpu.BindGroupLayout) *gpu.Pipeline {
+			mod, err := gpu.CompileWGSL(src)
+			if err != nil {
+				t.Fatalf("CompileWGSL(%s): %v", label, err)
+			}
+			pipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
+				Label:         label,
+				Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+				Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+				Layouts:       layouts,
+				VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
+				Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullBack},
+				Targets:       []gpu.ColorTargetState{{Format: dev.SurfaceFormat(), WriteMask: gpu.ColorWriteAll}},
+				DepthStencil:  render3d.DepthStencilState(gpu.FormatDepth24Plus, true, false),
+			})
+			if err != nil {
+				t.Fatalf("CreatePipeline(%s): %v", label, err)
+			}
+			return pipe
+		}
+
+		rigSrc := render3d.CameraWGSL + render3d.LightWGSL + render3d.MaterialFeaturesWGSL + rigFeatFrag
+		rigPipe := buildPipe("rig-features", rigSrc, []*gpu.BindGroupLayout{camBuf.Layout(), lb.Layout(), drawBuf.Layout()})
+		defer rigPipe.Close()
+
+		clSrc := render3d.CameraWGSL + sys.BindingsWGSL() + render3d.MaterialFeaturesWGSL + render3d.ClusteredFeaturesWGSL(sys.IsFallback()) + clFeatFrag
+		clPipe := buildPipe("clustered-features", clSrc, []*gpu.BindGroupLayout{camBuf.Layout(), sys.Layout(), drawBuf.Layout()})
+		defer clPipe.Close()
+
+		sampleFeat := func(clustered bool, normal math3d.Vec3) color.RGBA {
+			m, _ := render3d.UploadMesh(nil, dev, makeWallQuadMesh(normal, 2, 4), render3d.MeshUpload{})
+			defer m.Close()
+			cam := scene3d.NewOrthographicCamera(math3d.Vec3Zero(), 3.6, 1, 0.1, 10)
+			cam.LookAt(normal.Scale(-2), math3d.Vec3Up())
+			camBuf.WriteCamera(cam)
+			if clustered {
+				if _, err := sys.UpdateCamera(dev, cam, w, h, render3d.LightRig{}, []render3d.ClusterLight{cl}); err != nil {
+					t.Fatalf("sys.UpdateCamera: %v", err)
+				}
+			}
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			if clustered {
+				pass.SetPipeline(clPipe)
+				pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+				sys.Bind(pass)
+				pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+			} else {
+				pass.SetPipeline(rigPipe)
+				pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+				lb.Bind(pass)
+				pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+			}
+			m.Draw(pass)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("MaterialFeatures(clustered=%v): %v", clustered, err)
+			}
+			return sr.Image().RGBAAt(w/2, h/2)
+		}
+
+		for _, clustered := range []bool{false, true} {
+			posX := sampleFeat(clustered, math3d.Vec3{X: -1})
+			negX := sampleFeat(clustered, math3d.Vec3{X: 1})
+			if posX.R < 150 || negX.R > 2 {
+				t.Errorf("MaterialFeatures(clustered=%v): +X=%v -X=%v (want +X bright, -X dark)", clustered, posX, negX)
+			}
+		}
+	})
 }

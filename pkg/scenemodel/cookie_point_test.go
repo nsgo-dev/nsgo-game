@@ -295,3 +295,92 @@ layers:
 		t.Fatal("plain point light scene render is not bit-for-bit deterministic")
 	}
 }
+
+func TestPointProjectorToonAndTransmissionMaterials(t *testing.T) {
+	const toonMatYAML = `version: 1
+type: material
+shading: toon
+baseColor: '#ffffff'
+roughness: 0.8
+`
+	const transMatYAML = `version: 1
+type: material
+baseColor: '#ffffff'
+roughness: 0.6
+transmission: 0.5
+ior: 1.5
+`
+	fsys := fstest.MapFS{
+		"lights/lamp_cube.png":  {Data: encodePNG(t, makePointCubeStripWhiteFace(32, gpu.CubeFacePosX))},
+		"mats/toon.mat.yaml":    {Data: []byte(toonMatYAML)},
+		"mats/trans.mat.yaml":   {Data: []byte(transMatYAML)},
+	}
+
+	makeSceneYAML := func(matPath string, shadows bool) string {
+		shadowLine := ""
+		if shadows {
+			shadowLine = "          shadows: true\n"
+		}
+		return `version: 4
+name: PointCookieSpecialMat
+layers:
+  - name: world
+    objects:
+      - id: wall_pos_x
+        x: 2.5
+        rotZ: 1.5707964
+        scaleX: 5
+        scaleZ: 5
+        mesh: plane
+        material: ` + matPath + `
+      - id: wall_neg_x
+        x: -2.5
+        rotZ: -1.5707964
+        scaleX: 5
+        scaleZ: 5
+        mesh: plane
+        material: ` + matPath + `
+      - id: lamp
+        light:
+          kind: point
+          color: '#ffffff'
+          intensity: 14
+          range: 12
+          projector: lights/lamp_cube.png
+` + shadowLine
+	}
+
+	for _, tc := range []struct {
+		name    string
+		matPath string
+		shadows bool
+	}{
+		{"toon-clustered", "mats/toon.mat.yaml", false},
+		{"toon-rig-shadowed", "mats/toon.mat.yaml", true},
+		{"transmission-clustered", "mats/trans.mat.yaml", false},
+		{"transmission-rig-shadowed", "mats/trans.mat.yaml", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := sceneformat.Parse([]byte(makeSceneYAML(tc.matPath, tc.shadows)))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			const w, h = 48, 48
+			sampleWall := func(target math3d.Vec3) color.RGBA {
+				cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(50), 1, 0.1, 20)
+				cam.LookAt(target, math3d.Vec3Up())
+				img, _ := renderProjectorSceneProfile(t, built, w, h, cam)
+				return img.RGBAAt(w/2, h/2)
+			}
+			posX := sampleWall(math3d.Vec3{X: 2.5})
+			negX := sampleWall(math3d.Vec3{X: -2.5})
+			if posX.R < 80 || int(posX.R)-int(negX.R) < 60 {
+				t.Errorf("%s: +X=%v -X=%v (want +X lit and significantly brighter than -X)", tc.name, posX, negX)
+			}
+		})
+	}
+}

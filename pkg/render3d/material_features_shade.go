@@ -483,11 +483,15 @@ fn shade_pbr_features_lobes_layered_spots_ao(
 			if (pi_idx == 0u) {
 				pvis = point0_vis;
 			}
+			var pt_color = pl.color.xyz;
+			if ((ndotl_raw > 0.0 || has_extra) && lights.point_cookie_uv[pi_idx].z > 0.0) {
+				pt_color = pt_color * sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]);
+			}
 			if (ndotl_raw > 0.0) {
-				lo = lo + pbr_brdf_features_lobes(n, tangent, v, l, base_color, metallic, roughness, rim_aniso.x, rim_aniso.y, rim_aniso.z, sheen, subsurface.w) * (pl.color.xyz * atten * ndotl_raw * pvis);
+				lo = lo + pbr_brdf_features_lobes(n, tangent, v, l, base_color, metallic, roughness, rim_aniso.x, rim_aniso.y, rim_aniso.z, sheen, subsurface.w) * (pt_color * atten * ndotl_raw * pvis);
 			}
 			if (has_extra) {
-				lo = lo + material_extra_diffuse(ndotl_raw, inv_pi_backlight, ss_color, ss_wrap) * (pl.color.xyz * atten * pvis);
+				lo = lo + material_extra_diffuse(ndotl_raw, inv_pi_backlight, ss_color, ss_wrap) * (pt_color * atten * pvis);
 			}
 		}
 	}
@@ -661,6 +665,8 @@ fn cluster_light_radiance_features_lobes_shadowed(
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
+	} else if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
 	}
 	if (atten <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);

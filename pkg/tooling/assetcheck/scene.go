@@ -685,6 +685,9 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 			if ov.lightProbeGrid != nil && ov.lightProbeGrid.Data != "" {
 				s.lightProbeGridData(ov.lightProbeGrid.Data, append(slices.Clip(ov.steps), "lightProbeGrid", "data")...)
 			}
+			if ov.light != nil && ov.light.Projector != "" {
+				s.lightProjector(ov.light, append(slices.Clip(ov.steps), "light", "projector")...)
+			}
 			if ov.particles3D != nil && ov.particles3D.File != "" {
 				s.particles3DRef(ov.particles3D, append(slices.Clip(ov.steps), "particles3d")...)
 			}
@@ -859,6 +862,7 @@ type objectOverride struct {
 	skin                                          *sceneformat.SkinDoc
 	reflectionProbe                               *sceneformat.ReflectionProbeDoc
 	lightProbeGrid                                *sceneformat.LightProbeGridDoc
+	light                                         *sceneformat.LightDoc
 	particles3D                                   *sceneformat.Particles3DRef
 	steps                                         []string
 }
@@ -876,6 +880,7 @@ func newObjectOverride(id string, ov *sceneformat.ObjectOverride, steps []string
 		skin:            ov.Skin,
 		reflectionProbe: ov.ReflectionProbe,
 		lightProbeGrid:  ov.LightProbeGrid,
+		light:           ov.Light,
 		particles3D:     ov.Particles3D,
 		steps:           steps,
 	}
@@ -1343,6 +1348,9 @@ func (s *sceneCheck) objectsInCSG(objs []sceneformat.ObjectDoc, inCSGCombiner bo
 			}
 			if o.LightProbeGrid != nil && o.LightProbeGrid.Data != "" {
 				s.lightProbeGridData(o.LightProbeGrid.Data, append(slices.Clip(op), "lightProbeGrid", "data")...)
+			}
+			if o.Light != nil && o.Light.Projector != "" {
+				s.lightProjector(o.Light, append(slices.Clip(op), "light", "projector")...)
 			}
 			if o.CSG != nil {
 				s.csgObject(o, op)
@@ -2097,6 +2105,43 @@ func (s *sceneCheck) lightProbeGridData(ref string, steps ...string) {
 	}
 	if _, err := render3d.ParseLightProbeGrid(data); err != nil {
 		s.yamlError(p, data, err)
+	}
+}
+
+// lightProjector checks that a spot or point light's projector cookie asset exists and decodes cleanly: .ies files must be used on point lights and parse with render3d.ParseIES, while image projectors must decode and, on point lights, match a supported cubemap strip or cross aspect ratio.
+func (s *sceneCheck) lightProjector(light *sceneformat.LightDoc, steps ...string) {
+	ref := light.Projector
+	line := s.line(steps...)
+	if strings.EqualFold(path.Ext(ref), ".ies") {
+		if light.Kind != sceneformat.LightPoint {
+			s.problem(s.path, line, "light projector %q: IES photometric profiles are only supported on point lights", ref)
+			return
+		}
+		p, ok := s.fileRef(s.path, line, s.project, ref, "light projector")
+		if !ok {
+			return
+		}
+		data, ok := s.readFile(p)
+		if !ok {
+			return
+		}
+		if err := lfs.ContentError(data); err != nil {
+			s.problem(p, 0, "%v", err)
+			return
+		}
+		if _, err := render3d.ParseIES(data); err != nil {
+			s.problem(p, 0, "light projector %q: %v", ref, err)
+		}
+		return
+	}
+	img := s.imageRef(s.path, line, s.project, ref, "light projector")
+	if img == nil {
+		return
+	}
+	if light.Kind == sceneformat.LightPoint && img.sized {
+		if err := render3d.ValidatePointCookieDimensions(img.width, img.height); err != nil {
+			s.problem(s.path, line, "light projector %q: %v", ref, err)
+		}
 	}
 }
 

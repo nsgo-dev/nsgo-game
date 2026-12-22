@@ -1293,7 +1293,10 @@ const extRigLightingBodyWGSL = `
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
 		if (atten > 0.0 && dist_sq > 1e-12) {
 			let l = to_light / sqrt(dist_sq);
-			let rad = pl.color.xyz * atten;
+			var rad = pl.color.xyz * atten;
+			if (lights.point_cookie_uv[pi_idx].z > 0.0) {
+				rad = pl.color.xyz * sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]) * atten;
+			}
 			base_lit = base_lit + ext_pbr_direct(n, v, l, rad, base_color.rgb, metallic, roughness, f0_dielectric, transmission);
 			if (clearcoat > 0.0) {
 				cc_lit = cc_lit + ext_clearcoat_direct(nc, v, l, rad, cc_roughness);
