@@ -470,7 +470,7 @@ func startAdaptiveMusic(mixer *sound.Mixer, lib *resource.Library) (*sound.Inter
 
 ### 混合容器
 
-混合容器按游戏参数对一组循环层做交叉淡化与变调，即 FMOD 与 Wwise 所说的参数表（parameter sheet）或混合容器（blend container）：按转速分档录制的引擎循环、随速度变化的风声、随强度变化的雨声、随情绪变化的人群声。`Mixer.Blend` 可播放 `sound.Blend`、来自 [`soundBlend` 资源](resources.md#soundblend) 的 `*resource.SoundBlend`，或用 `resource.ParseKilnEngine` 读入的 Kiln 引擎循环组。由 [`vehicle3d`](vehicle3d.md) 车辆的引擎驱动：
+混合容器按游戏参数对一组循环层做交叉淡化与变调，即 FMOD 与 Wwise 所说的参数表（parameter sheet）或混合容器（blend container）：按转速分档录制的引擎循环、随速度变化的风声、随强度变化的雨声、随情绪变化的人群声。`Mixer.Blend` 可播放 `sound.Blend`、来自 [`soundBlend` 资源](resources.md#soundblend) 的 `*resource.SoundBlend`，或用 `resource.ParseKilnEngine` 读入的 Kiln 引擎循环组。配置了 `transmission` 的 [`vehicle3d`](vehicle3d.md) 车辆可按引擎转速与油门驱动它：
 
 ```go
 func startEngineSound(mixer *sound.Mixer, lib *resource.Library, world *physics3d.World, car *vehicle3d.Vehicle) (*gameloop.Loop, error) {
@@ -483,16 +483,23 @@ func startEngineSound(mixer *sound.Mixer, lib *resource.Library, world *physics3
 		return nil, err
 	}
 	engine.Play(300 * time.Millisecond)
+	var load float32 // the throttle eased so a full swing takes 0.1 seconds
 	return &gameloop.Loop{Update: func(dt time.Duration) {
 		car.Step(world, dt)
 		world.Step(dt)
-		engine.SetParameter(car.RPM())
-		engine.SetCrossfade(car.Throttle())
+		throttle := car.Input().Throttle
+		if throttle < 0 {
+			throttle = -throttle
+		}
+		step := float32(10 * dt.Seconds())
+		load += min(max(throttle-load, -step), step)
+		engine.SetParameter(car.EngineRPM())
+		engine.SetCrossfade(load)
 	}}, nil
 }
 ```
 
-所有层在同一批命令中开始循环，`audio.CanSchedule` 为真时落在同一个 `audio.Now` 时刻，并在混合播放期间一直播放，因此参数变化从不启动或停止声音：它只沿交叉淡化曲线（默认 `equalPower`，或 `linear`）设置每层的音量，开启 `pitch` 时还把播放速率设为 `参数 / value`。速率限制在 `audio.Playback.SetRate` 接受的 `0.5` 到 `2` 之间，因此循环组需足够密，使每个循环的范围不超出它。`SetCrossfade` 按第二个轴淡入第二组，例如按油门淡入带负载的循环。两者都应传入逐帧平滑变化的值，`Vehicle.RPM` 与 `Vehicle.Throttle` 正是如此。
+所有层在同一批命令中开始循环，`audio.CanSchedule` 为真时落在同一个 `audio.Now` 时刻，并在混合播放期间一直播放，因此参数变化从不启动或停止声音：它只沿交叉淡化曲线（默认 `equalPower`，或 `linear`）设置每层的音量，开启 `pitch` 时还把播放速率设为 `参数 / value`。速率限制在 `audio.Playback.SetRate` 接受的 `0.5` 到 `2` 之间，因此循环组需足够密，使每个循环的范围不超出它。`SetCrossfade` 按第二个轴淡入第二组，例如按油门淡入带负载的循环。两者都应传入逐帧平滑变化的值，`Vehicle.EngineRPM` 正是如此；油门输入可能在一帧内从 0 跳到 1，需先缓动，如上例所示。
 
 `Play(fade)` 与 `Stop(fade)` 让整个混合淡入淡出。分组音量、闪避、声音区域与总线效果和该分组的其他声音一样生效；分组静音（暂停、切到后台、`Suspend`、音量为 0）时所有层在同一批命令中暂停和恢复，保持同步。每层都需在 `audio.SoundLimits` 之内（默认解码后 5 秒）；无法加载的层会以 `*sound.BlendError` 交给 `OnError`，其余层照常播放。
 

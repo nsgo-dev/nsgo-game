@@ -269,7 +269,7 @@ type BlendOptions struct {
 
 // BlendContainer plays a Blend through a Mixer: every layer loops as an audio.Sound playback, all started in one batch on the same audio.Now time where audio.CanSchedule is true, so they run in lockstep, and SetParameter and SetCrossfade set each layer's volume from the crossfade curves and, with Blend.Pitch, its playback rate.
 //
-// Layers never start or stop as the parameter moves: one out of its range plays on at volume 0, so moving the parameter only changes volumes and rates, and Play and Stop fade the whole blend in and out. Volumes and rates change when SetParameter or SetCrossfade is called, so feed them values that move smoothly from frame to frame, as vehicle3d.Vehicle.RPM and Vehicle.Throttle do; a large jump in one call is a jump in volume.
+// Layers never start or stop as the parameter moves: one out of its range plays on at volume 0, so moving the parameter only changes volumes and rates, and Play and Stop fade the whole blend in and out. Volumes and rates change when SetParameter or SetCrossfade is called, so feed them values that move smoothly from frame to frame, as vehicle3d.Vehicle.EngineRPM does, easing an input such as a throttle that can jump; a large jump in one call is a jump in volume.
 //
 // The blend plays at its group's volume times the master volume, with bus ducking, sound zones and bus effects (for in-memory 16-bit PCM WAV layers) like any other sound of the group. While the group is silenced (Mixer.SetPaused unless the group is exempt, backgrounding, Mixer.Suspend, or a volume of 0), every layer pauses in one batch and resumes in one batch, keeping them in lockstep.
 //

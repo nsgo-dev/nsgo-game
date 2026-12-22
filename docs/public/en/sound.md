@@ -470,7 +470,7 @@ Pausing (`SetPaused`, backgrounding, `Suspend`, or a group volume of 0) treats t
 
 ### Blend containers
 
-A blend container plays looping layers crossfaded and pitched by a game parameter, what FMOD and Wwise call a parameter sheet or blend container: engine loops recorded at RPM steps, wind by speed, rain by intensity or crowd by excitement. `Mixer.Blend` plays a `sound.Blend`, a `*resource.SoundBlend` from a [`soundBlend` resource](resources.md#soundblend), or a Kiln engine loop set read with `resource.ParseKilnEngine`. A car's [`vehicle3d`](vehicle3d.md) engine drives it:
+A blend container plays looping layers crossfaded and pitched by a game parameter, what FMOD and Wwise call a parameter sheet or blend container: engine loops recorded at RPM steps, wind by speed, rain by intensity or crowd by excitement. `Mixer.Blend` plays a `sound.Blend`, a `*resource.SoundBlend` from a [`soundBlend` resource](resources.md#soundblend), or a Kiln engine loop set read with `resource.ParseKilnEngine`. A [`vehicle3d`](vehicle3d.md) car with a `transmission` drives it by its engine RPM and throttle:
 
 ```go
 func startEngineSound(mixer *sound.Mixer, lib *resource.Library, world *physics3d.World, car *vehicle3d.Vehicle) (*gameloop.Loop, error) {
@@ -483,16 +483,23 @@ func startEngineSound(mixer *sound.Mixer, lib *resource.Library, world *physics3
 		return nil, err
 	}
 	engine.Play(300 * time.Millisecond)
+	var load float32 // the throttle eased so a full swing takes 0.1 seconds
 	return &gameloop.Loop{Update: func(dt time.Duration) {
 		car.Step(world, dt)
 		world.Step(dt)
-		engine.SetParameter(car.RPM())
-		engine.SetCrossfade(car.Throttle())
+		throttle := car.Input().Throttle
+		if throttle < 0 {
+			throttle = -throttle
+		}
+		step := float32(10 * dt.Seconds())
+		load += min(max(throttle-load, -step), step)
+		engine.SetParameter(car.EngineRPM())
+		engine.SetCrossfade(load)
 	}}, nil
 }
 ```
 
-Every layer starts looping in one batch, on the same `audio.Now` time where `audio.CanSchedule` is true, and plays for as long as the blend does, so moving the parameter never starts or stops a sound: it only sets each layer's volume along the crossfade curve (`equalPower` by default, or `linear`) and, with `pitch`, its playback rate `parameter / value`. Rates are held to the `0.5` to `2` that `audio.Playback.SetRate` accepts, so a loop set must be dense enough for each loop's range to stay within it. `SetCrossfade` fades a second set in by a second axis, such as on-load loops by throttle. Feed both values that move smoothly from frame to frame, as `Vehicle.RPM` and `Vehicle.Throttle` do.
+Every layer starts looping in one batch, on the same `audio.Now` time where `audio.CanSchedule` is true, and plays for as long as the blend does, so moving the parameter never starts or stops a sound: it only sets each layer's volume along the crossfade curve (`equalPower` by default, or `linear`) and, with `pitch`, its playback rate `parameter / value`. Rates are held to the `0.5` to `2` that `audio.Playback.SetRate` accepts, so a loop set must be dense enough for each loop's range to stay within it. `SetCrossfade` fades a second set in by a second axis, such as on-load loops by throttle. Feed both values that move smoothly from frame to frame, as `Vehicle.EngineRPM` does; a throttle input can jump from 0 to 1 in one frame, so ease it first, as above.
 
 `Play(fade)` and `Stop(fade)` fade the whole blend in and out. Group volume, ducking, sound zones and bus effects apply as to any sound of the group, and a silenced group (pause, background, `Suspend`, volume 0) pauses and resumes every layer in one batch, keeping them in lockstep. Each layer must fit `audio.SoundLimits` (5 seconds decoded by default); `OnError` receives a `*sound.BlendError` for a layer that cannot load, and the other layers play on.
 
