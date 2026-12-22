@@ -2,6 +2,7 @@ package render3d
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 
@@ -30,17 +31,41 @@ type InstanceBufferOptions struct {
 	Retained bool
 }
 
+type retiredInstanceBuf struct {
+	buf     *gpu.Buffer
+	scope   *core.Scope
+	trackID uint64
+}
+
+func (r *retiredInstanceBuf) dispose() error {
+	untrackGPUResource(r.trackID)
+	r.trackID = 0
+	var err error
+	if r.buf != nil {
+		err = r.buf.Close()
+		r.buf = nil
+	}
+	if r.scope != nil {
+		r.scope.Dispose()
+		r.scope = nil
+	}
+	return err
+}
+
 // InstanceBuffer owns a dynamic vertex buffer containing mesh instance data.
 type InstanceBuffer struct {
 	cx       *core.Scope
+	bufScope *core.Scope
 	dev      *gpu.Device
 	buf      *gpu.Buffer
 	capacity int
 	count    uint32
 	label    string
 	retained bool
+	closed   bool
 	scratch  []byte
 	trackID  uint64
+	retired  []retiredInstanceBuf
 }
 
 // InstancedMeshLayout returns the per-instance vertex layout for slot 1. Slot 0
@@ -63,12 +88,14 @@ fn instance_model(model: mat4x4<f32>) -> mat4x4<f32> { return model; }
 `
 
 // MultiMesh is the CPU description of copies of one mesh. Colors and CustomData may be empty, in which case white
-// colors and zero custom values are packed.
+// colors and zero custom values are packed. Visible is optional per-instance visibility; when empty or shorter than
+// Transforms, omitted entries default to visible.
 type MultiMesh struct {
 	Mesh                 *GPUMesh
 	Transforms           []math3d.Mat4
 	Colors               []core.Color
 	CustomData           []math3d.Vec4
+	Visible              []bool
 	VisibleInstanceCount int
 }
 
@@ -96,6 +123,67 @@ func (m MultiMesh) Count() int {
 	return len(m.Transforms)
 }
 
+func (m MultiMesh) isVisible(i int) bool {
+	return len(m.Visible) == 0 || i >= len(m.Visible) || m.Visible[i]
+}
+
+// Bounds returns the union world-space [math3d.AABB] enclosing all active visible
+// instances in m (within m.Count()) whose transforms and transformed boxes are
+// finite. Returns [math3d.AABBEmpty] when localBounds is empty or no visible
+// finite instances exist.
+func (m MultiMesh) Bounds(localBounds math3d.AABB) math3d.AABB {
+	n := m.Count()
+	if n == 0 || localBounds.Empty() || !aabbFinite(localBounds) {
+		return math3d.AABBEmpty()
+	}
+	out := math3d.AABBEmpty()
+	for i := range n {
+		if !m.isVisible(i) {
+			continue
+		}
+		xf := m.Transforms[i]
+		if !mat4Finite(xf) {
+			continue
+		}
+		wb := localBounds.Transform(xf)
+		if !aabbFinite(wb) {
+			continue
+		}
+		out = out.Union(wb)
+	}
+	return out
+}
+
+// CullFrustum appends the indices of visible instances in m (within m.Count())
+// whose transformed localBounds intersect frustum into outIndices[:0] and returns
+// the resulting slice. Hidden instances (Visible[i] == false) and instances with
+// non-finite transforms or transformed bounds are skipped. Steady-state calls
+// perform zero allocations once outIndices has sufficient capacity.
+func (m MultiMesh) CullFrustum(frustum math3d.Frustum, localBounds math3d.AABB, outIndices []int) []int {
+	outIndices = outIndices[:0]
+	n := m.Count()
+	if n == 0 || localBounds.Empty() || !aabbFinite(localBounds) {
+		return outIndices
+	}
+	for i := range n {
+		if !m.isVisible(i) {
+			continue
+		}
+		xf := m.Transforms[i]
+		if !mat4Finite(xf) {
+			continue
+		}
+		wb := localBounds.Transform(xf)
+		if !aabbFinite(wb) {
+			continue
+		}
+		if frustum.IntersectsAABB(wb) {
+			outIndices = append(outIndices, i)
+		}
+	}
+	return outIndices
+}
+
 // WorldBounds appends the world-space [math3d.AABB] for each visible instance in
 // m (transformed from m.Mesh.Bounds() by m.Transforms[:m.Count()]) to dst and
 // returns the extended slice. Returns dst unchanged when m.Mesh is nil or
@@ -107,6 +195,9 @@ func (m MultiMesh) WorldBounds(dst []math3d.AABB) []math3d.AABB {
 	}
 	local := m.Mesh.Bounds()
 	for i := range n {
+		if !m.isVisible(i) {
+			continue
+		}
 		dst = append(dst, local.Transform(m.Transforms[i]))
 	}
 	return dst
@@ -150,10 +241,72 @@ func AppendInstanceData(dst []byte, transforms []math3d.Mat4, colors []core.Colo
 	return dst
 }
 
+func aabbFinite(b math3d.AABB) bool {
+	return finite3(b.Min) && finite3(b.Max)
+}
+
+func floatToUnorm8(v float32) byte {
+	if !finite(v) || v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 255
+	}
+	return byte(v*255.0 + 0.5)
+}
+
+func writeInstanceRecordRGBA(rec []byte, m math3d.Mat4, color [4]float32, hasColor bool, custom [4]float32, hasCustom bool) {
+	for j, v := range m {
+		binary.LittleEndian.PutUint32(rec[j*4:], math.Float32bits(v))
+	}
+	if hasColor {
+		rec[InstanceColorOffset+0] = floatToUnorm8(color[0])
+		rec[InstanceColorOffset+1] = floatToUnorm8(color[1])
+		rec[InstanceColorOffset+2] = floatToUnorm8(color[2])
+		rec[InstanceColorOffset+3] = floatToUnorm8(color[3])
+	} else {
+		rec[InstanceColorOffset+0] = 0xff
+		rec[InstanceColorOffset+1] = 0xff
+		rec[InstanceColorOffset+2] = 0xff
+		rec[InstanceColorOffset+3] = 0xff
+	}
+	if hasCustom {
+		for j, v := range custom {
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+j*4:], math.Float32bits(v))
+		}
+	} else {
+		clear(rec[InstanceCustomOffset : InstanceCustomOffset+16])
+	}
+}
+
+func appendInstanceDataRGBA(dst []byte, transforms []math3d.Mat4, colors [][4]float32, custom [][4]float32) []byte {
+	start := len(dst)
+	dst = grow(dst, len(transforms)*InstanceStride)
+	hasColors := len(colors) == len(transforms) && len(transforms) > 0
+	hasCustom := len(custom) == len(transforms) && len(transforms) > 0
+	var zero4 [4]float32
+	for i, m := range transforms {
+		rec := dst[start+i*InstanceStride:]
+		c := zero4
+		if hasColors {
+			c = colors[i]
+		}
+		cu := zero4
+		if hasCustom {
+			cu = custom[i]
+		}
+		writeInstanceRecordRGBA(rec, m, c, hasColors, cu, hasCustom)
+	}
+	return dst
+}
+
 // NewInstanceBuffer creates a growable mesh instance vertex buffer.
 func NewInstanceBuffer(cx *core.Scope, dev *gpu.Device, opts InstanceBufferOptions) (*InstanceBuffer, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: owning scope is disposed"}
 	}
 	capWant := opts.Capacity
 	if capWant <= 0 {
@@ -163,17 +316,46 @@ func NewInstanceBuffer(cx *core.Scope, dev *gpu.Device, opts InstanceBufferOptio
 	if label == "" {
 		label = "mesh instances"
 	}
-	buf, err := dev.CreateBuffer(cx, gpu.BufferDesc{Label: label, Size: uint64(capWant) * InstanceStride, Usage: gpu.UsageVertex | gpu.UsageCopyDst, Retained: opts.Retained})
+	bufScope := ownedChildScope(cx)
+	var (
+		buf     *gpu.Buffer
+		trackID uint64
+		err     error
+	)
+	runInScope(bufScope, func() {
+		buf, err = dev.CreateBuffer(bufScope, gpu.BufferDesc{
+			Label:    label,
+			Size:     uint64(capWant) * InstanceStride,
+			Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
+			Retained: opts.Retained,
+		})
+		if err != nil {
+			return
+		}
+		trackID = trackGPUResource(bufScope, GPUResource{
+			Label: label,
+			Kind:  GPUResourceBuffer,
+			Bytes: buf.Size(),
+			Owner: "instancing",
+		})
+	})
 	if err != nil {
+		if bufScope != nil {
+			bufScope.Dispose()
+		}
 		return nil, err
 	}
-	trackID := trackGPUResource(cx, GPUResource{
-		Label: label,
-		Kind:  GPUResourceBuffer,
-		Bytes: buf.Size(),
-		Owner: "instancing",
-	})
-	return &InstanceBuffer{cx: cx, dev: dev, buf: buf, capacity: capWant, label: label, retained: opts.Retained, scratch: make([]byte, 0, capWant*InstanceStride), trackID: trackID}, nil
+	return &InstanceBuffer{
+		cx:       cx,
+		bufScope: bufScope,
+		dev:      dev,
+		buf:      buf,
+		capacity: capWant,
+		label:    label,
+		retained: opts.Retained,
+		scratch:  make([]byte, 0, capWant*InstanceStride),
+		trackID:  trackID,
+	}, nil
 }
 
 // Write packs and uploads instance data. It is an alias for [InstanceBuffer.Upload].
@@ -181,20 +363,57 @@ func (b *InstanceBuffer) Write(transforms []math3d.Mat4, colors []core.Color, cu
 	return b.Upload(transforms, colors, custom)
 }
 
-// WriteMultiMesh packs and uploads the visible prefix described by m.
+// WriteMultiMesh packs and uploads the visible instances within m.Count().
 func (b *InstanceBuffer) WriteMultiMesh(m MultiMesh) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
 	n := m.Count()
-	colors, custom := m.Colors, m.CustomData
-	if len(colors) != 0 {
-		colors = colors[:n]
+	if len(m.Visible) == 0 {
+		colors, custom := m.Colors, m.CustomData
+		if len(colors) != 0 {
+			colors = colors[:n]
+		}
+		if len(custom) != 0 {
+			custom = custom[:n]
+		}
+		return b.Upload(m.Transforms[:n], colors, custom)
 	}
-	if len(custom) != 0 {
-		custom = custom[:n]
+	if !b.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: instance buffer is not valid"}
 	}
-	return b.Upload(m.Transforms[:n], colors, custom)
+	hasColors := len(m.Colors) == len(m.Transforms)
+	hasCustom := len(m.CustomData) == len(m.Transforms)
+	b.scratch = b.scratch[:0]
+	for i := range n {
+		if !m.isVisible(i) {
+			continue
+		}
+		off := len(b.scratch)
+		b.scratch = grow(b.scratch, InstanceStride)
+		rec := b.scratch[off:]
+		for j, v := range m.Transforms[i] {
+			binary.LittleEndian.PutUint32(rec[j*4:], math.Float32bits(v))
+		}
+		c := uint32(0xffffffff)
+		if hasColors {
+			c = uint32(m.Colors[i])
+		}
+		rec[InstanceColorOffset+0] = byte(c >> 24)
+		rec[InstanceColorOffset+1] = byte(c >> 16)
+		rec[InstanceColorOffset+2] = byte(c >> 8)
+		rec[InstanceColorOffset+3] = byte(c)
+		if hasCustom {
+			v := m.CustomData[i]
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+0:], math.Float32bits(v.X))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+4:], math.Float32bits(v.Y))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+8:], math.Float32bits(v.Z))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+12:], math.Float32bits(v.W))
+		} else {
+			clear(rec[InstanceCustomOffset : InstanceCustomOffset+16])
+		}
+	}
+	return b.UploadBytes(b.scratch)
 }
 
 // Upload packs and uploads instance data. Optional colors and custom values must
@@ -213,7 +432,49 @@ func (b *InstanceBuffer) Upload(transforms []math3d.Mat4, colors []core.Color, c
 	return b.UploadBytes(b.scratch)
 }
 
-// UploadBytes uploads pre-packed instance records.
+// UpdateRange packs transforms (with optional normalized RGBA colors and custom
+// vec4 payloads) and writes only the modified byte slice starting at byte offset
+// uint64(first)*InstanceStride without rewriting the rest of the buffer.
+//
+// first must be non-negative and first+len(transforms) must fit within
+// b.Capacity(). When first+len(transforms) exceeds b.Count(), b.Count() is
+// raised to match.
+func (b *InstanceBuffer) UpdateRange(first int, transforms []math3d.Mat4, colors [][4]float32, custom [][4]float32) error {
+	if !b.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: instance buffer is not valid"}
+	}
+	if first < 0 {
+		return fmt.Errorf("render3d: UpdateRange first index %d is negative", first)
+	}
+	if len(colors) != 0 && len(colors) != len(transforms) {
+		return fmt.Errorf("render3d: %d colors for %d transforms", len(colors), len(transforms))
+	}
+	if len(custom) != 0 && len(custom) != len(transforms) {
+		return fmt.Errorf("render3d: %d custom values for %d transforms", len(custom), len(transforms))
+	}
+	if first > b.capacity || len(transforms) > b.capacity-first {
+		return fmt.Errorf("render3d: UpdateRange [%d, %d) exceeds capacity %d", first, first+len(transforms), b.capacity)
+	}
+	if len(transforms) == 0 {
+		return nil
+	}
+	byteOffset := uint64(first) * InstanceStride
+	byteLen := uint64(len(transforms)) * InstanceStride
+	if byteOffset%4 != 0 || byteLen%4 != 0 || byteOffset > b.buf.Size() || byteLen > b.buf.Size()-byteOffset {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: UpdateRange byte range is misaligned or exceeds buffer size"}
+	}
+	b.scratch = appendInstanceDataRGBA(b.scratch[:0], transforms, colors, custom)
+	b.dev.WriteBuffer(b.buf, byteOffset, b.scratch)
+	if end := uint32(first + len(transforms)); end > b.count {
+		b.count = end
+	}
+	return nil
+}
+
+// UploadBytes uploads pre-packed instance records. When the upload exceeds
+// Capacity, a larger GPU buffer is allocated transactionally before retiring the
+// previous buffer; call [InstanceBuffer.BeginFrame] once per frame to release
+// retired buffers after the previous frame's commands are submitted.
 func (b *InstanceBuffer) UploadBytes(data []byte) error {
 	if !b.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: instance buffer is not valid"}
@@ -227,19 +488,46 @@ func (b *InstanceBuffer) UploadBytes(data []byte) error {
 		if newCap < n {
 			newCap = n
 		}
-		next, err := b.dev.CreateBuffer(b.cx, gpu.BufferDesc{Label: b.label, Size: uint64(newCap) * InstanceStride, Usage: gpu.UsageVertex | gpu.UsageCopyDst, Retained: b.retained})
+		nextScope := ownedChildScope(b.cx)
+		var (
+			next        *gpu.Buffer
+			nextTrackID uint64
+			err         error
+		)
+		runInScope(nextScope, func() {
+			next, err = b.dev.CreateBuffer(nextScope, gpu.BufferDesc{
+				Label:    b.label,
+				Size:     uint64(newCap) * InstanceStride,
+				Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
+				Retained: b.retained,
+			})
+			if err != nil {
+				return
+			}
+			nextTrackID = trackGPUResource(nextScope, GPUResource{
+				Label: b.label,
+				Kind:  GPUResourceBuffer,
+				Bytes: next.Size(),
+				Owner: "instancing",
+			})
+		})
 		if err != nil {
+			if nextScope != nil {
+				nextScope.Dispose()
+			}
 			return err
 		}
-		_ = b.buf.Close()
-		b.buf = next
-		b.capacity = newCap
-		updateGPUResource(b.trackID, GPUResource{
-			Label: b.label,
-			Kind:  GPUResourceBuffer,
-			Bytes: next.Size(),
-			Owner: "instancing",
+		// Defer closing the previous GPU buffer until BeginFrame or Close so
+		// earlier passes in the same encoder never reference a closed buffer.
+		b.retired = append(b.retired, retiredInstanceBuf{
+			buf:     b.buf,
+			scope:   b.bufScope,
+			trackID: b.trackID,
 		})
+		b.buf = next
+		b.bufScope = nextScope
+		b.trackID = nextTrackID
+		b.capacity = newCap
 	}
 	if n > 0 {
 		b.dev.WriteBuffer(b.buf, 0, data)
@@ -248,8 +536,35 @@ func (b *InstanceBuffer) UploadBytes(data []byte) error {
 	return nil
 }
 
+// BeginFrame releases any GPU buffers retired by earlier capacity growth. Call
+// once per frame after the previous frame's command encoder has been submitted.
+func (b *InstanceBuffer) BeginFrame() {
+	if b == nil || b.closed {
+		return
+	}
+	_ = b.flushRetired()
+}
+
+func (b *InstanceBuffer) flushRetired() error {
+	var err error
+	for i := range b.retired {
+		err = errors.Join(err, b.retired[i].dispose())
+		b.retired[i] = retiredInstanceBuf{}
+	}
+	b.retired = b.retired[:0]
+	return err
+}
+
 // Valid reports whether the buffer holds a live GPU buffer.
-func (b *InstanceBuffer) Valid() bool { return b != nil && b.buf != nil && b.buf.Valid() }
+func (b *InstanceBuffer) Valid() bool {
+	if b == nil || b.closed || b.dev == nil || b.dev.IsLost() {
+		return false
+	}
+	if b.cx != nil && b.cx.Disposed() {
+		return false
+	}
+	return b.buf != nil && b.buf.Valid()
+}
 
 // Buffer returns the GPU vertex buffer holding the instances, or nil.
 func (b *InstanceBuffer) Buffer() *gpu.Buffer {
@@ -280,7 +595,7 @@ func (b *InstanceBuffer) Layout() InstanceStreamLayout {
 	return DefaultInstanceStreamLayout()
 }
 
-// ByteSize returns the GPU memory held by the instance vertex buffer.
+// ByteSize returns the GPU memory held by the active instance vertex buffer.
 func (b *InstanceBuffer) ByteSize() uint64 {
 	if b == nil || b.buf == nil {
 		return 0
@@ -288,13 +603,24 @@ func (b *InstanceBuffer) ByteSize() uint64 {
 	return b.buf.Size()
 }
 
-// Close releases the GPU buffer; the buffer holds no instances afterwards.
+// Close releases the active and any retired GPU buffers; the buffer holds no
+// instances afterwards. It is safe to call more than once.
 func (b *InstanceBuffer) Close() error {
-	if b == nil || b.buf == nil {
+	if b == nil {
 		return nil
 	}
+	b.closed = true
+	b.count = 0
+	err := b.flushRetired()
 	untrackGPUResource(b.trackID)
 	b.trackID = 0
-	b.count = 0
-	return b.buf.Close()
+	if b.buf != nil {
+		err = errors.Join(err, b.buf.Close())
+		b.buf = nil
+	}
+	if b.bufScope != nil {
+		b.bufScope.Dispose()
+		b.bufScope = nil
+	}
+	return err
 }

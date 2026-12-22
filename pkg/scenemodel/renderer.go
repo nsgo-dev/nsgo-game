@@ -1365,10 +1365,11 @@ type Renderer struct {
 	dispatchEntered   []string
 	dispatchExited    []string
 	dispatchingVis    bool
-
 	recordingManifest bool
 	recordedManifest  *render3d.PipelineManifest
 	recordedKeys      map[string]struct{}
+
+	batchInst batchInstancingState
 }
 
 type gpuDebugGroupTarget interface {
@@ -5815,12 +5816,13 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	}
 	pass.PushDebugGroup("render3d.opaque")
 	defer pass.PopDebugGroup()
-	r.drawList(pass, r.plan.Opaque, false)
+	r.resetOpaqueBatchStats()
+	r.drawOpaqueBatched(pass, false)
 	r.drawOutlines(pass)
 	r.drawTerrainsOpaque(pass)
 	r.drawFursOpaque(pass)
 	r.drawDecals(pass)
-	r.drawList(pass, r.plan.Opaque, true)
+	r.drawOpaqueBatched(pass, true)
 }
 
 // DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID. DrawTransmissive draws the transmissive parts, before it.
@@ -6362,6 +6364,7 @@ func (r *Renderer) Close() error {
 	}
 	err = errors.Join(err, r.closeParticles())
 	err = errors.Join(err, r.closeBillboards())
+	err = errors.Join(err, r.closeBatchInstancing())
 	for _, sm := range r.materials {
 		if sm != nil {
 			if sm.group != nil {
