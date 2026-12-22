@@ -1979,3 +1979,108 @@ func TestVirtualTextureReversedZSampleCountAndRVTValidation(t *testing.T) {
 		t.Fatalf("expected non-empty feedback requests in ReversedZ depth-tested pass")
 	}
 }
+
+// TestVirtualTextureFeedbackServesOneCachePerPass checks that one feedback
+// pass refuses draws for a second cache (every cache numbers its textures from
+// 1, so feedback pixels cannot tell them apart) and hands a readback only to
+// the cache it was recorded for, leaving it unconsumed for that cache.
+func TestVirtualTextureFeedbackServesOneCachePerPass(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatRGBA8Unorm)
+	defer sr.Close()
+	dev := sr.Device()
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	camBuf, err := render3d.NewCameraBuffer(root, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(render3d.NewCameraUniform(makeOrthoTopDownCam(0.5, 0.5, 0.5, 0.5)))
+	fb, err := render3d.NewVirtualTextureFeedbackPass(root, dev, render3d.VirtualTextureFeedbackOptions{
+		Width:        16,
+		Height:       16,
+		RingSize:     1,
+		CameraLayout: camBuf.Layout(),
+		DoubleSided:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualTextureFeedbackPass: %v", err)
+	}
+	defer func() { _ = fb.Close() }()
+	quad, err := render3d.UploadMesh(root, dev, makeXZGridMesh(0, 0, 1, 1, 4, 4), render3d.MeshUpload{Label: "vt.feedback.quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	solid := render3d.VirtualTileProviderFunc(func(_, _ uint16, _ uint8, tileSize, border uint32, dst []byte) error {
+		slot := int(tileSize + 2*border)
+		for i := 0; i < slot*slot*4; i += 4 {
+			dst[i+0], dst[i+1], dst[i+2], dst[i+3] = 200, 120, 40, 255
+		}
+		return nil
+	})
+	newCache := func(label string) (*render3d.VirtualTextureCache, render3d.VirtualTextureID) {
+		cache, err := render3d.NewVirtualTextureCache(root, dev, render3d.VirtualTextureOptions{TileSize: 16, CacheCols: 4, CacheRows: 4})
+		if err != nil {
+			t.Fatalf("NewVirtualTextureCache(%s): %v", label, err)
+		}
+		t.Cleanup(func() { _ = cache.Close() })
+		id, err := cache.RegisterVirtualTexture(render3d.VirtualTextureDesc{Label: label, Width: 64, Height: 64}, solid)
+		if err != nil {
+			t.Fatalf("RegisterVirtualTexture(%s): %v", label, err)
+		}
+		return cache, id
+	}
+	cacheA, idA := newCache("a")
+	cacheB, idB := newCache("b")
+	if idA != idB {
+		t.Fatalf("test assumes colliding IDs, got %d and %d", idA, idB)
+	}
+
+	record := func(draws func(pass *gpu.RenderPass)) {
+		t.Helper()
+		fb.BeginFrame()
+		enc := dev.BeginEncoder()
+		pass, err := fb.BeginPass(enc)
+		if err != nil {
+			t.Fatalf("fb.BeginPass: %v", err)
+		}
+		draws(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error: %v", err)
+		}
+		if err := fb.ScheduleReadback(); err != nil {
+			t.Fatalf("ScheduleReadback: %v", err)
+		}
+	}
+
+	record(func(pass *gpu.RenderPass) {
+		if err := fb.DrawMeshWithBias(pass, camBuf, quad, math3d.Mat4Identity(), cacheA, idA, 0); err != nil {
+			t.Fatalf("draw for cache A: %v", err)
+		}
+		if err := fb.DrawMeshWithBias(pass, camBuf, quad, math3d.Mat4Identity(), cacheB, idB, 0); !errors.Is(err, render3d.ErrInvalidVirtualTexture) {
+			t.Fatalf("draw for a second cache in the same pass: got %v, want ErrInvalidVirtualTexture", err)
+		}
+	})
+	if stats, err := fb.FeedCache(cacheB, 8); err != nil || stats.Uploads != 0 || cacheB.Stats().PendingRequests != 0 {
+		t.Fatalf("FeedCache(B) consumed cache A's readback: stats=%+v err=%v pending=%d", stats, err, cacheB.Stats().PendingRequests)
+	}
+	if reqs := fb.ConsumeFeedback(cacheA); len(reqs) == 0 {
+		t.Fatal("cache A lost its readback to cache B")
+	}
+
+	// A new pass starts empty, so it may serve cache B instead.
+	record(func(pass *gpu.RenderPass) {
+		if err := fb.DrawMeshWithBias(pass, camBuf, quad, math3d.Mat4Identity(), cacheB, idB, 0); err != nil {
+			t.Fatalf("draw for cache B in a new pass: %v", err)
+		}
+	})
+	if reqs := fb.ConsumeFeedback(cacheA); reqs != nil {
+		t.Fatalf("cache A consumed cache B's readback: %+v", reqs)
+	}
+	if reqs := fb.ConsumeFeedback(cacheB); len(reqs) == 0 {
+		t.Fatal("cache B got no requests from its own pass")
+	}
+}
