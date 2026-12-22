@@ -213,6 +213,25 @@ func TestLoadKTX2Refuses(t *testing.T) {
 	if _, _, err := render3d.LoadKTX2(nil, nil, good, render3d.KTX2Upload{}); !errors.As(err, new(gpu.Error)) {
 		t.Errorf("nil device: error %v, want a gpu.Error", err)
 	}
+	// A linear float 2D file has no upload path: decoding it to RGBA8 would clamp its range and, forced to sRGB, darken it.
+	for _, format := range []ktx2.Format{ktx2.FormatRGBA16F, ktx2.FormatRGBA32F} {
+		img := ktx2.NewFloatImage(4, 4)
+		for i := range img.Pix {
+			img.Pix[i] = 0.5
+		}
+		data, err := ktx2.EncodeFloat([]*ktx2.FloatImage{img}, ktx2.FloatOptions{Format: format})
+		if err != nil {
+			t.Fatalf("EncodeFloat %s: %v", format, err)
+		}
+		for _, cs := range []render3d.KTX2ColorSpace{render3d.KTX2ColorSpaceAuto, render3d.KTX2ColorSpaceSRGB} {
+			if _, _, err := render3d.LoadKTX2(nil, sr.Device(), data, render3d.KTX2Upload{ColorSpace: cs}); !errors.Is(err, render3d.ErrInvalidTexture) {
+				t.Errorf("LoadKTX2 %s (color space %d): error %v, want ErrInvalidTexture", format, cs, err)
+			}
+			if _, err := render3d.StartLoadKTX2(nil, sr.Device(), data, render3d.KTX2Upload{ColorSpace: cs}); !errors.Is(err, render3d.ErrInvalidTexture) {
+				t.Errorf("StartLoadKTX2 %s (color space %d): error %v, want ErrInvalidTexture", format, cs, err)
+			}
+		}
+	}
 }
 
 // quadrantImage is a size x size image with a different solid color in each quadrant, so every 4x4 block of it is one color and every block codec keeps the colors within a step or two.
