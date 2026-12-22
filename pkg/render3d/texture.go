@@ -281,7 +281,7 @@ type TextureUpload struct {
 	MaxMipLevels uint32
 	// Retained keeps a CPU copy of the texture and its uploaded mip levels so NSGo recreates them after a device loss (see [gpu.TextureDesc].Retained). When GPUMipmaps generates levels > 0 on the GPU without uploading them, only mip 0 is replayed on restore; call [GPUTexture.GenerateMipmaps] after restore or use CPU Mipmaps for automatic full-chain replay.
 	Retained bool
-	// Projector keeps a CPU copy of the base level (refreshed by [GPUTexture.UpdatePixels] and [GPUTexture.UpdateRegion]) so the texture can be a spot light cookie ([SpotLight.Projector], [ClusterLight.Projector]): the cookie atlas resamples it on the CPU, and [EvaluateSpotCookie] samples it. A projector texture uploaded without it is refused by light validation. Leave it false for every other texture so it does not hold a second copy of its pixels.
+	// Projector keeps a CPU copy of the base level (refreshed by [GPUTexture.UpdatePixels] and [GPUTexture.UpdateRegion]) so the texture can be a spot or point light cookie ([SpotLight.Projector], [PointLight.Projector], [ClusterLight.Projector]): the cookie atlas resamples it on the CPU, and [EvaluateSpotCookie] / [EvaluatePointCookie] sample it. A projector texture uploaded without it is refused by light validation. Leave it false for every other texture so it does not hold a second copy of its pixels.
 	Projector bool
 }
 

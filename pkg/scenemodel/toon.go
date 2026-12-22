@@ -524,6 +524,8 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
+	} else if (light.dir_kind.w <= 0.5 && atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
 	}
 	if (light.dir_kind.w > 1.5) {
 		svis = cluster_light_shadow_vis(light, spot_vis);
@@ -565,11 +567,16 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 		let dist_sq = dot(to_light, to_light);
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
 		if (atten > 0.0 && dist_sq > 1e-12) {
+			let l = to_light / sqrt(dist_sq);
 			var pvis: f32 = 1.0;
 			if (pi_idx == 0u) {
 				pvis = point0_vis;
 			}
-			lo = lo + sm_toon_light(n, to_light / sqrt(dist_sq), pl.color.xyz * atten, pvis, base_color, p, false);
+			var rad = pl.color.xyz * atten;
+			if (lights.point_cookie_uv[pi_idx].z > 0.0) {
+				rad = pl.color.xyz * sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]) * atten;
+			}
+			lo = lo + sm_toon_light(n, l, rad, pvis, base_color, p, false);
 		}
 	}
 	let spot_count = lights.counts.z;

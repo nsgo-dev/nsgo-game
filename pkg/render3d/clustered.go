@@ -2160,9 +2160,12 @@ type ClusteredLightSystem struct {
 	grid     *ClusterGrid
 
 	// GPU resources (owned by the core.Scope passed to NewClusteredLightSystem).
-	layout      *gpu.BindGroupLayout
-	group       *gpu.BindGroup
-	rigBuf      *gpu.Buffer // binding 0: LightRig uniform
+	layout        *gpu.BindGroupLayout
+	group         *gpu.BindGroup
+	groupScope    *core.Scope
+	groupEpoch    uint64
+	retiredGroups []retiredCookieGroup
+	rigBuf        *gpu.Buffer // binding 0: LightRig uniform
 	cookies     *spotCookieAtlas
 	paramsBuf   *gpu.Buffer // binding 3: clustered ClusterParams uniform, or fallback FallbackLightUniform
 	lightsBuf   *gpu.Buffer // clustered only, binding 4: storage array<ClusterLightGPU>
@@ -2242,11 +2245,17 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 		return nil, err
 	}
 	newBuffer := func(name string, size uint64, usage gpu.BufferUsage) (*gpu.Buffer, error) {
-		buf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
-			Label:    label + " " + name,
-			Size:     size,
-			Usage:    usage | gpu.UsageCopyDst,
-			Retained: cfg.Retained,
+		var (
+			buf *gpu.Buffer
+			err error
+		)
+		runInScope(cx, func() {
+			buf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+				Label:    label + " " + name,
+				Size:     size,
+				Usage:    usage | gpu.UsageCopyDst,
+				Retained: cfg.Retained,
+			})
 		})
 		if err == nil {
 			toClose = append(toClose, buf)
@@ -2261,7 +2270,7 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	}
 
 	var err error
-	if s.cookies, err = newSpotCookieAtlas(cx, dev, cfg.CookieTileSize, cfg.CookieTileSize > 0, cfg.Retained, label+" cookies"); err != nil {
+	if s.cookies, err = newSpotCookieAtlas(cx, dev, cfg.CookieTileSize, cfg.CookieTileSize > 0, false, cfg.Retained, label+" cookies"); err != nil {
 		return fail(err)
 	}
 	if s.rigBuf, err = newBuffer("rig", LightUniformSize, gpu.UsageUniform); err != nil {
@@ -2300,7 +2309,10 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 		s.indicesBytes = make([]byte, indicesSize)
 	}
 
-	if s.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{Label: label + " layout", Entries: layoutEntries}); err != nil {
+	runInScope(cx, func() {
+		s.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{Label: label + " layout", Entries: layoutEntries})
+	})
+	if err != nil {
 		return fail(err)
 	}
 	toClose = append(toClose, s.layout)
@@ -2311,6 +2323,12 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 }
 
 func (s *ClusteredLightSystem) rebuildGroup(dev *gpu.Device) error {
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if s.cx != nil && s.cx.Disposed() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: disposed scope"}
+	}
 	paramsSize := uint64(ClusterParamsUniformSize)
 	if s.fallback {
 		paramsSize = ClusteredFallbackUniformSize
@@ -2328,16 +2346,38 @@ func (s *ClusteredLightSystem) rebuildGroup(dev *gpu.Device) error {
 			gpu.BindGroupEntry{Binding: 6, Buffer: s.indicesBuf, Size: s.indicesBuf.Size()},
 		)
 	}
-	bg, err := dev.CreateBindGroupDesc(s.cx, gpu.BindGroupDesc{Label: s.label + " group", Layout: s.layout, Entries: groupEntries})
+	newScope := ownedChildScope(s.cx)
+	var (
+		bg  *gpu.BindGroup
+		err error
+	)
+	runInScope(newScope, func() {
+		bg, err = dev.CreateBindGroupDesc(newScope, gpu.BindGroupDesc{Label: s.label + " group", Layout: s.layout, Entries: groupEntries})
+	})
 	if err != nil {
+		if newScope != nil {
+			newScope.Dispose()
+		}
 		return err
 	}
-	old := s.group
-	s.group = bg
-	if old != nil {
-		_ = old.Close()
+	if s.group != nil {
+		s.retiredGroups = append(s.retiredGroups, retiredCookieGroup{group: s.group, scope: s.groupScope})
 	}
+	s.group = bg
+	s.groupScope = newScope
+	s.groupEpoch = s.cookies.epoch
 	return nil
+}
+
+// BeginFrame releases any retired cookie atlas textures and bind groups from earlier frames so in-flight passes recorded in the previous encoder never reference destroyed GPU handles.
+func (s *ClusteredLightSystem) BeginFrame() {
+	if s == nil {
+		return
+	}
+	_ = flushRetiredCookieGroups(&s.retiredGroups)
+	if s.cookies != nil {
+		_ = s.cookies.flushRetired()
+	}
 }
 
 // IsClustered reports whether s is running the storage-buffer clustered forward shading path.
@@ -2410,7 +2450,7 @@ func (s *ClusteredLightSystem) RigBuffer() *gpu.Buffer {
 	return s.rigBuf
 }
 
-// CookieAtlasTexture returns the 2D sRGB spot cookie atlas texture owned by s, for composite scene bind groups that bind [LightWGSL] alongside other scene resources.
+// CookieAtlasTexture returns the 2D sRGB projector cookie atlas texture owned by s, for composite scene bind groups that bind [LightWGSL] alongside other scene resources.
 func (s *ClusteredLightSystem) CookieAtlasTexture() *gpu.Texture {
 	if s == nil {
 		return nil
@@ -2426,7 +2466,7 @@ func (s *ClusteredLightSystem) CookieAtlasSampler() *gpu.Sampler {
 	return s.cookies.samplerHandle()
 }
 
-// CookieAtlasEpoch increments whenever [ClusteredLightSystem.CookieAtlasTexture] changes (such as lazy promotion from its 1x1 placeholder to the full atlas on the first projector), so a composite bind group knows when to rebind.
+// CookieAtlasEpoch increments whenever [ClusteredLightSystem.CookieAtlasTexture] changes (such as lazy promotion from its 1x1 placeholder to the full or cubemap atlas on the first projector), so a composite bind group knows when to rebind.
 func (s *ClusteredLightSystem) CookieAtlasEpoch() uint64 {
 	if s == nil || s.cookies == nil {
 		return 0
@@ -2434,7 +2474,7 @@ func (s *ClusteredLightSystem) CookieAtlasEpoch() uint64 {
 	return s.cookies.epoch
 }
 
-// CookieAtlasByteSize returns the GPU memory held by s's spot cookie atlas texture.
+// CookieAtlasByteSize returns the GPU memory held by s's projector cookie atlas texture.
 func (s *ClusteredLightSystem) CookieAtlasByteSize() uint64 {
 	if s == nil {
 		return 0
@@ -2442,7 +2482,7 @@ func (s *ClusteredLightSystem) CookieAtlasByteSize() uint64 {
 	return s.cookies.byteSize()
 }
 
-// CookieAtlasUploads returns the cumulative number of spot projector cookie tiles uploaded into s's cookie atlas.
+// CookieAtlasUploads returns the cumulative number of projector cookie uploads (spot tiles and point cubemap strips) into s's cookie atlas.
 func (s *ClusteredLightSystem) CookieAtlasUploads() uint64 {
 	if s == nil || s.cookies == nil {
 		return 0
@@ -2564,11 +2604,11 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 		}
 		s.lastStats = stats
 		if upload {
-			pointUVs, spotUVs, upgraded, err := s.cookies.pack(dev, rig.Point, rig.Spot, s.fallbackDst)
+			pointUVs, spotUVs, _, err := s.cookies.pack(dev, rig.Point, rig.Spot, s.fallbackDst)
 			if err != nil {
 				return stats, err
 			}
-			if upgraded {
+			if s.groupEpoch != s.cookies.epoch {
 				if err := s.rebuildGroup(dev); err != nil {
 					return stats, err
 				}
@@ -2592,11 +2632,11 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 	}
 
 	active := s.grid.activeLights
-	pointUVs, spotUVs, upgraded, err := s.cookies.pack(dev, rig.Point, rig.Spot, active)
+	pointUVs, spotUVs, _, err := s.cookies.pack(dev, rig.Point, rig.Spot, active)
 	if err != nil {
 		return stats, err
 	}
-	if upgraded {
+	if s.groupEpoch != s.cookies.epoch {
 		if err := s.rebuildGroup(dev); err != nil {
 			return stats, err
 		}
@@ -2660,12 +2700,16 @@ func (s *ClusteredLightSystem) Close() error {
 		return nil
 	}
 	s.tracked.release()
-	var err error
+	err := flushRetiredCookieGroups(&s.retiredGroups)
 	for _, c := range []interface{ Close() error }{s.group, s.layout, s.indicesBuf, s.cellsBuf, s.lightsBuf, s.paramsBuf, s.rigBuf} {
 		if c == nil {
 			continue
 		}
 		err = errors.Join(err, c.Close())
+	}
+	if s.groupScope != nil {
+		s.groupScope.Dispose()
+		s.groupScope = nil
 	}
 	if s.cookies != nil {
 		err = errors.Join(err, s.cookies.close())

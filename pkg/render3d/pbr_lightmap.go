@@ -117,7 +117,12 @@ fn shade_pbr_direct_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: v
 			let l = to_light / sqrt(dist_sq);
 			let ndotl = max(dot(n, l), 0.0);
 			if (ndotl > 0.0) {
-				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * atten * ndotl);
+				if (lights.point_cookie_uv[pi_idx].z > 0.0) {
+					let cookie = sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]);
+					lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * cookie * (atten * ndotl));
+				} else {
+					lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * atten * ndotl);
+				}
 			}
 		}
 	}

@@ -1204,18 +1204,21 @@ type LightBufferOptions struct {
 // [GPULightBuffer.Layout] at [LightGroup] in their PipelineDesc.Layouts. Its resources belong to the
 // scope passed to [NewLightBuffer] and are released with it, or earlier by Close.
 type GPULightBuffer struct {
-	cx       *core.Scope
-	dev      *gpu.Device
-	label    string
-	retained bool
-	buf      *gpu.Buffer
-	cookies  *spotCookieAtlas
-	layout   *gpu.BindGroupLayout
-	group    *gpu.BindGroup
-	scratch  [LightUniformSize]byte
+	cx            *core.Scope
+	groupScope    *core.Scope
+	dev           *gpu.Device
+	label         string
+	retained      bool
+	buf           *gpu.Buffer
+	cookies       *spotCookieAtlas
+	layout        *gpu.BindGroupLayout
+	group         *gpu.BindGroup
+	groupEpoch    uint64
+	retiredGroups []retiredCookieGroup
+	scratch       [LightUniformSize]byte
 }
 
-// NewLightBuffer validates initial and creates a light uniform buffer, spot cookie atlas, bind group layout, and bind group
+// NewLightBuffer validates initial and creates a light uniform buffer, projector cookie atlas, bind group layout, and bind group
 // on dev, scoped to cx (nil for resources closed manually). A malformed rig or CookieTileSize returns an error wrapping
 // [ErrInvalidLight] before any GPU resource is created.
 func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts LightBufferOptions) (*GPULightBuffer, error) {
@@ -1226,29 +1229,33 @@ func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts Ligh
 	if !validCookieTileSize(opts.CookieTileSize) {
 		return nil, fmt.Errorf("%w: cookie tile size %d must be 0 or a power of two in [%d, %d]", ErrInvalidLight, opts.CookieTileSize, MinCookieTileSize, MaxCookieTileSize)
 	}
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: disposed scope"}
 	}
 	label := opts.Label
 	if label == "" {
 		label = "render3d.lights"
 	}
-	hasCookie := opts.CookieTileSize > 0
-	for i := range min(len(initial.Spot), MaxSpotLights) {
-		if initial.Spot[i].Projector != nil {
-			hasCookie = true
-			break
-		}
-	}
-	if !hasCookie {
-		for i := range min(len(initial.Point), MaxPointLights) {
-			if initial.Point[i].Projector != nil {
-				hasCookie = true
+	preallocateSpot := opts.CookieTileSize > 0
+	if !preallocateSpot {
+		for i := range min(len(initial.Spot), MaxSpotLights) {
+			if initial.Spot[i].Projector != nil {
+				preallocateSpot = true
 				break
 			}
 		}
 	}
-	cookies, err := newSpotCookieAtlas(cx, dev, opts.CookieTileSize, hasCookie, opts.Retained, label+".cookies")
+	preallocateCube := false
+	for i := range min(len(initial.Point), MaxPointLights) {
+		if initial.Point[i].Projector != nil {
+			preallocateCube = true
+			break
+		}
+	}
+	cookies, err := newSpotCookieAtlas(cx, dev, opts.CookieTileSize, preallocateSpot, preallocateCube, opts.Retained, label+".cookies")
 	if err != nil {
 		return nil, err
 	}
@@ -1263,52 +1270,65 @@ func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts Ligh
 	b := &GPULightBuffer{cx: cx, dev: dev, label: label, retained: opts.Retained, cookies: cookies}
 	u.Encode(b.scratch[:])
 
-	buf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label:    label,
-		Size:     LightUniformSize,
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Data:     b.scratch[:],
-		Retained: opts.Retained,
+	var buf *gpu.Buffer
+	runInScope(cx, func() {
+		buf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+			Label:    label,
+			Size:     LightUniformSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     b.scratch[:],
+			Retained: opts.Retained,
+		})
 	})
 	if err != nil {
 		_ = cookies.close()
 		return nil, err
 	}
-	layout, err := dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: label,
-		Entries: []gpu.BindGroupLayoutEntry{
-			{
-				Binding:    0,
-				Visibility: gpu.StageVertex | gpu.StageFragment,
-				Type:       gpu.BindingUniform,
+	var layout *gpu.BindGroupLayout
+	runInScope(cx, func() {
+		layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+			Label: label,
+			Entries: []gpu.BindGroupLayoutEntry{
+				{
+					Binding:    0,
+					Visibility: gpu.StageVertex | gpu.StageFragment,
+					Type:       gpu.BindingUniform,
+				},
+				{
+					Binding:    1,
+					Visibility: gpu.StageFragment,
+					Type:       gpu.BindingTexture,
+				},
+				{
+					Binding:    2,
+					Visibility: gpu.StageFragment,
+					Type:       gpu.BindingSampler,
+				},
 			},
-			{
-				Binding:    1,
-				Visibility: gpu.StageFragment,
-				Type:       gpu.BindingTexture,
-			},
-			{
-				Binding:    2,
-				Visibility: gpu.StageFragment,
-				Type:       gpu.BindingSampler,
-			},
-		},
+		})
 	})
 	if err != nil {
 		_ = buf.Close()
 		_ = cookies.close()
 		return nil, err
 	}
-	group, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:  label,
-		Layout: layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: buf, Size: LightUniformSize},
-			{Binding: 1, Texture: cookies.texture()},
-			{Binding: 2, Sampler: cookies.samplerHandle()},
-		},
+	groupScope := ownedChildScope(cx)
+	var group *gpu.BindGroup
+	runInScope(groupScope, func() {
+		group, err = dev.CreateBindGroupDesc(groupScope, gpu.BindGroupDesc{
+			Label:  label,
+			Layout: layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: buf, Size: LightUniformSize},
+				{Binding: 1, Texture: cookies.texture()},
+				{Binding: 2, Sampler: cookies.samplerHandle()},
+			},
+		})
 	})
 	if err != nil {
+		if groupScope != nil {
+			groupScope.Dispose()
+		}
 		_ = layout.Close()
 		_ = buf.Close()
 		_ = cookies.close()
@@ -1317,10 +1337,23 @@ func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts Ligh
 	b.buf = buf
 	b.layout = layout
 	b.group = group
+	b.groupScope = groupScope
+	b.groupEpoch = cookies.epoch
 	return b, nil
 }
 
-// Update validates rig and uploads it into the uniform buffer (and packs any new spot projector cookies into the atlas) without allocating into Go heap memory in steady state
+// BeginFrame releases any retired cookie atlas textures and bind groups from earlier frames so in-flight passes recorded in the previous encoder never reference destroyed GPU handles.
+func (b *GPULightBuffer) BeginFrame() {
+	if b == nil {
+		return
+	}
+	_ = flushRetiredCookieGroups(&b.retiredGroups)
+	if b.cookies != nil {
+		_ = b.cookies.flushRetired()
+	}
+}
+
+// Update validates rig and uploads it into the uniform buffer (and packs any new spot or point projector cookies into the atlas) without allocating into Go heap memory in steady state
 // beyond the copy gpu.Device.WriteBuffer queues. Pass the current *gpu.Device (such as frame.Device())
 // so updates continue working after a retained device-loss recovery, or pass nil to reuse the device
 // from creation or the previous Update.
@@ -1338,31 +1371,42 @@ func (b *GPULightBuffer) Update(dev *gpu.Device, rig LightRig) error {
 	} else {
 		b.dev = dev
 	}
-	if target == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if target == nil || target.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
-	pointUVs, spotUVs, upgraded, err := b.cookies.pack(target, rig.Point, rig.Spot, nil)
+	pointUVs, spotUVs, _, err := b.cookies.pack(target, rig.Point, rig.Spot, nil)
 	if err != nil {
 		return err
 	}
-	if upgraded {
-		bg, err := target.CreateBindGroupDesc(b.cx, gpu.BindGroupDesc{
-			Label:  b.label,
-			Layout: b.layout,
-			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Buffer: b.buf, Size: LightUniformSize},
-				{Binding: 1, Texture: b.cookies.texture()},
-				{Binding: 2, Sampler: b.cookies.samplerHandle()},
-			},
+	if b.groupEpoch != b.cookies.epoch {
+		if b.cx != nil && b.cx.Disposed() {
+			return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: disposed scope"}
+		}
+		newScope := ownedChildScope(b.cx)
+		var bg *gpu.BindGroup
+		runInScope(newScope, func() {
+			bg, err = target.CreateBindGroupDesc(newScope, gpu.BindGroupDesc{
+				Label:  b.label,
+				Layout: b.layout,
+				Entries: []gpu.BindGroupEntry{
+					{Binding: 0, Buffer: b.buf, Size: LightUniformSize},
+					{Binding: 1, Texture: b.cookies.texture()},
+					{Binding: 2, Sampler: b.cookies.samplerHandle()},
+				},
+			})
 		})
 		if err != nil {
+			if newScope != nil {
+				newScope.Dispose()
+			}
 			return err
 		}
-		old := b.group
-		b.group = bg
-		if old != nil {
-			_ = old.Close()
+		if b.group != nil {
+			b.retiredGroups = append(b.retiredGroups, retiredCookieGroup{group: b.group, scope: b.groupScope})
 		}
+		b.group = bg
+		b.groupScope = newScope
+		b.groupEpoch = b.cookies.epoch
 	}
 	u.PointCookieUV = pointUVs
 	u.SpotCookieUV = spotUVs
@@ -1375,7 +1419,7 @@ func (b *GPULightBuffer) Valid() bool {
 	return b != nil && b.buf.Valid() && b.cookies.valid() && b.layout.Valid() && b.group.Valid()
 }
 
-// CookieAtlasUploads returns the cumulative number of spot projector cookie tiles uploaded into b's cookie atlas.
+// CookieAtlasUploads returns the cumulative number of projector cookie uploads (spot tiles and point cubemap strips) into b's cookie atlas.
 func (b *GPULightBuffer) CookieAtlasUploads() uint64 {
 	if b == nil || b.cookies == nil {
 		return 0
@@ -1383,7 +1427,7 @@ func (b *GPULightBuffer) CookieAtlasUploads() uint64 {
 	return b.cookies.uploads
 }
 
-// CookieAtlasByteSize returns the GPU memory held by b's spot cookie atlas texture, or zero for a nil buffer.
+// CookieAtlasByteSize returns the GPU memory held by b's projector cookie atlas texture, or zero for a nil buffer.
 func (b *GPULightBuffer) CookieAtlasByteSize() uint64 {
 	if b == nil || b.cookies == nil {
 		return 0
@@ -1437,18 +1481,26 @@ func (b *GPULightBuffer) Close() error {
 	if b == nil {
 		return nil
 	}
-	var err error
+	err := flushRetiredCookieGroups(&b.retiredGroups)
 	if b.group != nil {
 		err = errors.Join(err, b.group.Close())
+		b.group = nil
+	}
+	if b.groupScope != nil {
+		b.groupScope.Dispose()
+		b.groupScope = nil
 	}
 	if b.layout != nil {
 		err = errors.Join(err, b.layout.Close())
+		b.layout = nil
 	}
 	if b.buf != nil {
 		err = errors.Join(err, b.buf.Close())
+		b.buf = nil
 	}
 	if b.cookies != nil {
 		err = errors.Join(err, b.cookies.close())
+		b.cookies = nil
 	}
 	return err
 }

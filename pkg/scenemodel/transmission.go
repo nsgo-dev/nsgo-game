@@ -168,6 +168,8 @@ fn sm_cluster_light_radiance_trans(
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
+	} else if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
 	}
 	let ndotl = dot(n, l);
 	if (atten <= 0.0 || ndotl <= 0.0) {
@@ -234,7 +236,12 @@ fn sm_shade_pbr_rig_trans(
 				pvis = point0_vis;
 			}
 			if (ndotl > 0.0) {
-				lo = lo + sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, tr) * (pl.color.xyz * atten * ndotl * pvis);
+				if (lights.point_cookie_uv[pi_idx].z > 0.0) {
+					let cookie = sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]);
+					lo = lo + sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, tr) * (pl.color.xyz * cookie * (atten * ndotl * pvis));
+				} else {
+					lo = lo + sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, tr) * (pl.color.xyz * atten * ndotl * pvis);
+				}
 			}
 		}
 	}
