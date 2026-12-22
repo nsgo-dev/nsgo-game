@@ -721,6 +721,10 @@ func (b *Bridge) handlePerfFrameSpans(_ context.Context, raw json.RawMessage) (a
 				if dMs < 0 {
 					dMs = 0
 				}
+				const maxPassMs = 1e9
+				if dMs > maxPassMs {
+					dMs = maxPassMs
+				}
 				durNs := int64(math.Round(dMs * float64(time.Millisecond)))
 				res.GPUPasses = append(res.GPUPasses, PerfFrameGPUPassSpan{
 					Name:       pt.Label,
@@ -808,23 +812,24 @@ func (b *Bridge) handlePerfMemoryAssets(_ context.Context, raw json.RawMessage) 
 		return res, nil
 	}
 	res.Configured = true
-	res.TotalBytes = mem.TotalBytes()
-	res.TotalBudget = mem.TotalBudget()
-	res.OverBudget = res.TotalBudget > 0 && res.TotalBytes > res.TotalBudget
-
 	all := mem.Assets()
 	res.TotalAssets = len(all)
+	for _, entry := range all {
+		res.TotalBytes += entry.Bytes
+		if entry.Domain == gamedebug.MemoryDomainVRAM {
+			res.VRAMBytes += entry.Bytes
+		} else {
+			res.RAMBytes += entry.Bytes
+		}
+	}
+	res.TotalBudget = mem.TotalBudget()
+	res.OverBudget = res.TotalBudget > 0 && res.TotalBytes > res.TotalBudget
 
 	groupFilter := strings.TrimSpace(args.Group)
 	query := strings.ToLower(strings.TrimSpace(args.Query))
 	filtered := make([]PerfMemoryAsset, 0, len(all))
 	for _, entry := range all {
 		domain := string(entry.Domain)
-		if domain == string(gamedebug.MemoryDomainVRAM) {
-			res.VRAMBytes += entry.Bytes
-		} else {
-			res.RAMBytes += entry.Bytes
-		}
 		kindStr := entry.Kind.String()
 		if groupFilter != "" && entry.Group != groupFilter {
 			continue

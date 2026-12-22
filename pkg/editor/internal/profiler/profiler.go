@@ -538,6 +538,7 @@ type State struct {
 	flameSpans       *mcp.PerfFrameSpansResult
 	flameMode        string
 	flamePinnedFrame int
+	flameReqGen      uint64
 	flameSelected    *FlameSpanSelection
 	flameHovered     *FlameSpanSelection
 	flameViewStart   float64
@@ -618,9 +619,14 @@ func (s *State) SetOpen(open bool) {
 		s.open = open
 		s.seq++
 	}
+	shouldFetch := changed && open && s.client != nil
+	metric := s.metric
 	s.mu.Unlock()
 	if changed {
 		s.host.Notify()
+	}
+	if shouldFetch {
+		s.refreshActiveTabAsync(metric)
 	}
 }
 
@@ -658,9 +664,13 @@ func (s *State) SetMetric(metric Metric) {
 		s.metric = metric
 		s.seq++
 	}
+	shouldFetch := changed && s.open && s.client != nil
 	s.mu.Unlock()
 	if changed {
 		s.host.Notify()
+	}
+	if shouldFetch {
+		s.refreshActiveTabAsync(metric)
 	}
 }
 
@@ -801,6 +811,7 @@ func (s *State) Attach(client Client, inEditorPlay bool, label string) {
 	s.flameSpans = nil
 	s.flameMode = "latest"
 	s.flamePinnedFrame = 0
+	s.flameReqGen++
 	s.flameSelected = nil
 	s.flameHovered = nil
 	s.flameViewStart = 0
@@ -1034,6 +1045,9 @@ func (s *State) Poll(ctx context.Context) error {
 	s.mu.Lock()
 	flameMode := s.flameMode
 	flamePinned := s.flamePinnedFrame
+	flameReqGen := s.flameReqGen
+	wantFlame := s.open && (s.metric == MetricFlamegraph || s.metric == MetricFrame)
+	wantMemory := s.open && s.metric == MetricMemory
 	s.mu.Unlock()
 
 	if readout.Sources.Profiler {
@@ -1045,13 +1059,15 @@ func (s *State) Poll(ctx context.Context) error {
 				recordedFrames = zonesRes.RecordedFrames
 			}
 		}
-		if fs, fsErr := fetchFrameSpans(ctx, client, flamePinned, flameMode); fsErr == nil && fs != nil {
-			fetchedFlame = fs
+		if wantFlame {
+			if fs, fsErr := fetchFrameSpans(ctx, client, flamePinned, flameMode); fsErr == nil && fs != nil {
+				fetchedFlame = fs
+			}
 		}
 	}
 
 	var fetchedMemory *mcp.PerfMemoryAssetsResult
-	if readout.Sources.Memory {
+	if readout.Sources.Memory && wantMemory {
 		if memRaw, mErr := client.CallTool(ctx, mcp.ToolPerfMemoryAssets, json.RawMessage(`{}`)); mErr == nil {
 			var memRes mcp.PerfMemoryAssetsResult
 			if json.Unmarshal(memRaw, &memRes) == nil {
@@ -1100,16 +1116,8 @@ func (s *State) Poll(ctx context.Context) error {
 	s.zones = sortZones(zones)
 	s.recording = recording
 	s.recordedFrames = recordedFrames
-	if fetchedFlame != nil {
-		prevFrame := 0
-		if s.flameSpans != nil {
-			prevFrame = s.flameSpans.Frame
-		}
-		s.flameSpans = fetchedFlame
-		if prevFrame != fetchedFlame.Frame {
-			s.flameSelected = nil
-			s.flameHovered = nil
-		}
+	if fetchedFlame != nil && s.flameReqGen == flameReqGen {
+		s.applyFetchedFlameLocked(flamePinned, fetchedFlame)
 	}
 	if fetchedMemory != nil {
 		s.memoryAssets = fetchedMemory
@@ -1489,6 +1497,7 @@ func (s *State) Reset(ctx context.Context) error {
 	s.profileErr = ""
 	s.flameSpans = nil
 	s.flamePinnedFrame = 0
+	s.flameReqGen++
 	s.flameSelected = nil
 	s.flameHovered = nil
 	s.flameViewStart = 0

@@ -3,9 +3,11 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,6 +162,9 @@ func (b *Bridge) handleAISnapshot(_ context.Context, raw json.RawMessage) (any, 
 					Value: e.Value,
 				}
 			}
+			slices.SortFunc(agentInfo.Blackboard, func(a, b AIBlackboardEntryInfo) int {
+				return cmp.Compare(a.Key, b.Key)
+			})
 		}
 		res.Agents = append(res.Agents, agentInfo)
 	}
@@ -229,6 +234,9 @@ func (b *Bridge) handleNetSnapshot(_ context.Context, raw json.RawMessage) (any,
 				RecvPacketsPerSec: sanitizeJSONFloat(ch.RecvPacketsPerSec),
 			}
 		}
+		slices.SortFunc(res.Channels, func(a, b NetChannelInfo) int {
+			return cmp.Compare(a.Channel, b.Channel)
+		})
 	}
 
 	var peerTx, peerRx float64
@@ -250,11 +258,19 @@ func (b *Bridge) handleNetSnapshot(_ context.Context, raw json.RawMessage) (any,
 			peerTx += tx
 			peerRx += rx
 			var rttMs, jitterMs, lossPct, drainMs float64
+			var bytesSent, bytesRecv, packetsSent, packetsRecv uint64
+			var sendRate, queuedBytes int64
 			if p.HasLink {
 				rttMs = sanitizeJSONFloat(float64(p.Link.RTT) / float64(time.Millisecond))
 				jitterMs = sanitizeJSONFloat(float64(p.Link.RTTVar) / float64(time.Millisecond))
 				lossPct = sanitizeJSONFloat(p.Link.Loss * 100.0)
 				drainMs = sanitizeJSONFloat(float64(p.Link.DrainTime) / float64(time.Millisecond))
+				bytesSent = p.Link.BytesSent
+				bytesRecv = p.Link.BytesRecv
+				packetsSent = p.Link.PacketsSent
+				packetsRecv = p.Link.PacketsRecv
+				sendRate = p.Link.SendRate
+				queuedBytes = p.Link.QueuedBytes
 			}
 			res.Peers[i] = NetPeerInfo{
 				ID:              uint32(p.Peer),
@@ -270,15 +286,18 @@ func (b *Bridge) handleNetSnapshot(_ context.Context, raw json.RawMessage) (any,
 				RTTMs:           rttMs,
 				JitterMs:        jitterMs,
 				LossPct:         lossPct,
-				BytesSent:       p.Link.BytesSent,
-				BytesRecv:       p.Link.BytesRecv,
-				PacketsSent:     p.Link.PacketsSent,
-				PacketsRecv:     p.Link.PacketsRecv,
-				SendRate:        p.Link.SendRate,
-				QueuedBytes:     p.Link.QueuedBytes,
+				BytesSent:       bytesSent,
+				BytesRecv:       bytesRecv,
+				PacketsSent:     packetsSent,
+				PacketsRecv:     packetsRecv,
+				SendRate:        sendRate,
+				QueuedBytes:     queuedBytes,
 				DrainTimeMs:     drainMs,
 			}
 		}
+		slices.SortFunc(res.Peers, func(a, b NetPeerInfo) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
 	}
 
 	if totalTx == 0 && totalRx == 0 {

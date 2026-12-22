@@ -165,13 +165,15 @@ func (o *Overlay) SetVisible(v bool) {
 		o.lastScenes = cloneScenes(o.opts.Scenes())
 	}
 	if v && o.opts.AI != nil && o.aiSig != nil {
+		nextAI := cloneAISnapshot(o.opts.AI())
 		o.aiMu.Lock()
-		o.lastAI = cloneAISnapshot(o.opts.AI())
+		o.lastAI = nextAI
 		o.aiMu.Unlock()
 	}
 	if v && o.opts.Net != nil && o.netSig != nil {
+		nextNet := o.opts.Net()
 		o.netMu.Lock()
-		copyNetSnapshot(&o.lastNet, o.opts.Net())
+		copyNetSnapshot(&o.lastNet, nextNet)
 		o.netMu.Unlock()
 	}
 	if v && o.catSig != nil && (o.hasCategories() || o.opts.PickedEntity != nil) {

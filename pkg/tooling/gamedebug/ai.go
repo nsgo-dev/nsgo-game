@@ -164,10 +164,6 @@ func (o *Overlay) SetAIs(snaps []AISnapshot) {
 	o.aiMu.Lock()
 	o.aiSnaps = cloned
 	o.hasAIs = len(cloned) > 0
-	if len(cloned) > 0 && !o.hasAI && o.opts.AI == nil {
-		o.aiSnap = cloneAISnapshot(cloned[0])
-		o.hasAI = true
-	}
 	o.aiTick++
 	tick := o.aiTick
 	o.aiMu.Unlock()
@@ -231,7 +227,7 @@ func (o *Overlay) HasAI() bool {
 }
 
 // AISnapshot returns a deep copy of the currently displayed AI snapshot from Options.AI if configured,
-// or the most recent SetAI value.
+// the most recent SetAI value, or the first entry from SetAIs / Options.AIs.
 func (o *Overlay) AISnapshot() AISnapshot {
 	if o == nil {
 		return AISnapshot{}
@@ -240,9 +236,25 @@ func (o *Overlay) AISnapshot() AISnapshot {
 		return cloneAISnapshot(o.opts.AI())
 	}
 	o.aiMu.RLock()
-	snap := cloneAISnapshot(o.aiSnap)
+	var snap AISnapshot
+	found := false
+	if o.hasAI {
+		snap = cloneAISnapshot(o.aiSnap)
+		found = true
+	} else if o.hasAIs && len(o.aiSnaps) > 0 {
+		snap = cloneAISnapshot(o.aiSnaps[0])
+		found = true
+	}
 	o.aiMu.RUnlock()
-	return snap
+	if found {
+		return snap
+	}
+	if o.opts.AIs != nil {
+		if src := o.opts.AIs(); len(src) > 0 {
+			return cloneAISnapshot(src[0])
+		}
+	}
+	return AISnapshot{}
 }
 
 // AISnapshots returns deep copies of all active AI agent snapshots from Options.AIs, SetAIs, Options.AI, or SetAI.
@@ -290,11 +302,23 @@ func (o *Overlay) currentAI() (AISnapshot, bool) {
 		return cloneAISnapshot(o.opts.AI()), true
 	}
 	o.aiMu.RLock()
-	has := o.hasAI
-	snap := cloneAISnapshot(o.aiSnap)
+	var snap AISnapshot
+	has := false
+	if o.hasAI {
+		has = true
+		snap = cloneAISnapshot(o.aiSnap)
+	} else if o.hasAIs && len(o.aiSnaps) > 0 {
+		has = true
+		snap = cloneAISnapshot(o.aiSnaps[0])
+	}
 	o.aiMu.RUnlock()
 	if has {
 		return snap, true
+	}
+	if o.opts.AIs != nil {
+		if src := o.opts.AIs(); len(src) > 0 {
+			return cloneAISnapshot(src[0]), true
+		}
 	}
 	return AISnapshot{}, false
 }

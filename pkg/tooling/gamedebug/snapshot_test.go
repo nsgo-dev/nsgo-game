@@ -227,3 +227,85 @@ func TestOverlayAINetDeepCopyAndConcurrency(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestOverlaySetAIsUpdatesAndClearsAISnapshot(t *testing.T) {
+	ov := gamedebug.New(gamedebug.Options{})
+	ov.SetAIs([]gamedebug.AISnapshot{{Agent: "guard-1"}, {Agent: "boss"}})
+	if !ov.HasAI() || ov.AISnapshot().Agent != "guard-1" {
+		t.Fatalf("after first SetAIs: has=%v snap=%+v", ov.HasAI(), ov.AISnapshot())
+	}
+
+	// Updating SetAIs must refresh AISnapshot() instead of leaving stale guard-1 frozen.
+	ov.SetAIs([]gamedebug.AISnapshot{{Agent: "scout-2"}})
+	if !ov.HasAI() || ov.AISnapshot().Agent != "scout-2" {
+		t.Fatalf("after second SetAIs: has=%v snap=%+v", ov.HasAI(), ov.AISnapshot())
+	}
+	if snaps := ov.AISnapshots(); len(snaps) != 1 || snaps[0].Agent != "scout-2" {
+		t.Fatalf("AISnapshots after update = %+v", snaps)
+	}
+
+	// Clearing via SetAIs(nil) must clear HasAI() and AISnapshot() completely.
+	ov.SetAIs(nil)
+	if ov.HasAI() || ov.AISnapshot().Agent != "" || len(ov.AISnapshots()) != 0 {
+		t.Fatalf("after SetAIs(nil): has=%v snap=%+v snaps=%+v", ov.HasAI(), ov.AISnapshot(), ov.AISnapshots())
+	}
+}
+
+func TestProfilerEvictedSpansNoFrameCollisionAndNegativeTimestamps(t *testing.T) {
+	// 1. Negative clock timestamps must compute positive frame duration accurately.
+	negTime := time.Unix(-100, 0)
+	pNeg := gamedebug.NewProfiler(16)
+	pNeg.SetNow(func() time.Time { return negTime })
+	pNeg.BeginFrame()
+	tok := pNeg.Begin("update")
+	negTime = negTime.Add(7 * time.Millisecond)
+	pNeg.End(tok)
+	pNeg.EndFrame()
+	snapNeg := pNeg.FrameSpans(0)
+	if snapNeg.Frame != 1 || snapNeg.TotalDurationNs != int64(7*time.Millisecond) {
+		t.Fatalf("negative timestamp snapshot = %+v, want frame 1 dur 7ms", snapNeg)
+	}
+
+	// 2. Partial CPU ring eviction excludes incomplete frames instead of inflating SelfNs,
+	//    and does not collide with StartRecording relative frame indices.
+	now := time.Unix(2000, 0)
+	p := gamedebug.NewProfiler(200)
+	p.SetNow(func() time.Time { return now })
+
+	// Frame 1: big spike with nested child.
+	p.BeginFrame()
+	outer := p.Begin("outer_spike")
+	child := p.Begin("child")
+	now = now.Add(50 * time.Millisecond)
+	p.End(child)
+	p.End(outer)
+	p.EndFrame()
+
+	// StartRecording at frame 2 so recording-relative frame 1 corresponds to global frame 2.
+	p.StartRecording(10)
+	// Emit enough CPU events across subsequent frames to overflow the 4096-event recent CPU ring
+	// while frame 1 is still within the 120-frame recentFrames ring.
+	for range 20 {
+		p.BeginFrame()
+		for range 220 {
+			s := p.Begin("work")
+			now = now.Add(10 * time.Microsecond)
+			p.End(s)
+		}
+		p.EndFrame()
+	}
+
+	// Frame 1's CPU events were evicted; it must not appear in summaries, SpikeFrameSpans,
+	// or fall back to recording-relative frame 1 (global frame 2).
+	for _, af := range p.FrameSpanSummaries() {
+		if af.Frame == 1 {
+			t.Fatalf("evicted frame 1 leaked into FrameSpanSummaries: %+v", af)
+		}
+	}
+	if got := p.FrameSpans(1); got.Frame != 0 || len(got.CPUSpans) != 0 {
+		t.Fatalf("FrameSpans(1) after eviction = %+v, want Frame 0 and no spans", got)
+	}
+	if spike := p.SpikeFrameSpans(); spike.Frame == 1 {
+		t.Fatalf("SpikeFrameSpans picked evicted frame 1: %+v", spike)
+	}
+}

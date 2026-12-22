@@ -188,6 +188,17 @@ func TestReleaseBuildIsDisabledZeroCostStub(t *testing.T) {
 	if got := dbg.AISnapshot(); got.Agent != "" || len(got.Tree) != 0 || got.Machine != nil || len(got.Blackboard) != 0 {
 		t.Fatalf("AISnapshot() in release = %+v, want zero", got)
 	}
+	dbg.SetNet(gamedebug.NetSnapshot{
+		Peers: []gamedebug.NetPeerStats{{Peer: 1, State: "connected", BytesPerSec: 128}},
+		Replication: &gamedebug.NetReplicationStats{
+			Entities: 3,
+		},
+	})
+	dbg.RefreshNet()
+	if got := dbg.NetSnapshot(); len(got.Peers) != 0 || len(got.Channels) != 0 || got.Replication != nil {
+		t.Fatalf("NetSnapshot() in release = %+v, want zero", got)
+	}
+	dbg.ClearNet()
 	_ = gamedebug.CloneAISnapshot(gamedebug.AISnapshot{Agent: "x"})
 	_ = gamedebug.CloneNetSnapshot(gamedebug.NetSnapshot{})
 	dbg.ClearAI()

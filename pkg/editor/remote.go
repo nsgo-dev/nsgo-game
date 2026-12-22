@@ -128,7 +128,9 @@ type RemoteSnapshot struct {
 	HasVars        bool
 	Taken          []RemoteTakenEntity
 	AI             *gamemcp.AISnapshotResult
+	AIError        string
 	Net            *gamemcp.NetSnapshotResult
+	NetError       string
 	MovieRecording bool
 	MovieDir       string
 	RefreshCount   uint64
@@ -441,9 +443,97 @@ func (e *Editor) SetRemoteInspectorTab(tab RemoteInspectorTab) {
 	if changed {
 		e.remote.seq++
 	}
+	cs := e.remote.session
+	ctx := e.remote.sessionCtx
+	ch := e.remote.actionCh
+	connected := e.remote.snap.Connected
 	e.remote.mu.Unlock()
 	if changed {
 		e.notify()
+		if connected && cs != nil && (tab == RemoteTabAI || tab == RemoteTabNetwork) {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			fetchFn := func() {
+				e.refreshRemoteTabTelemetry(ctx, cs, tab)
+			}
+			if ch != nil {
+				select {
+				case ch <- fetchFn:
+				default:
+				}
+			} else {
+				go fetchFn()
+			}
+		}
+	}
+}
+
+func (e *Editor) refreshRemoteTabTelemetry(ctx context.Context, cs *sdkmcp.ClientSession, tab RemoteInspectorTab) {
+	if e == nil || cs == nil {
+		return
+	}
+	e.remote.refreshMu.Lock()
+	defer e.remote.refreshMu.Unlock()
+
+	e.remote.mu.Lock()
+	if e.remote.session != cs {
+		e.remote.mu.Unlock()
+		return
+	}
+	e.remote.mu.Unlock()
+
+	switch tab {
+	case RemoteTabAI:
+		var aiRes gamemcp.AISnapshotResult
+		err := callRemoteToolJSON(ctx, cs, gamemcp.ToolAISnapshot, nil, &aiRes)
+		e.remote.mu.Lock()
+		if e.remote.session != cs {
+			e.remote.mu.Unlock()
+			return
+		}
+		next := e.remote.snap
+		if err == nil {
+			cp := aiRes
+			next.AI = &cp
+			next.AIError = ""
+		} else {
+			next.AIError = err.Error()
+		}
+		changed := !remoteSnapshotsEqual(e.remote.snap, next)
+		e.remote.snap = next
+		if changed {
+			e.publishSnapLocked()
+		}
+		e.remote.mu.Unlock()
+		if changed {
+			e.postRemoteNotifyBG()
+		}
+	case RemoteTabNetwork:
+		var netRes gamemcp.NetSnapshotResult
+		err := callRemoteToolJSON(ctx, cs, gamemcp.ToolNetSnapshot, nil, &netRes)
+		e.remote.mu.Lock()
+		if e.remote.session != cs {
+			e.remote.mu.Unlock()
+			return
+		}
+		next := e.remote.snap
+		if err == nil {
+			cp := netRes
+			next.Net = &cp
+			next.NetError = ""
+		} else {
+			next.NetError = err.Error()
+		}
+		changed := !remoteSnapshotsEqual(e.remote.snap, next)
+		e.remote.snap = next
+		if changed {
+			e.publishSnapLocked()
+		}
+		e.remote.mu.Unlock()
+		if changed {
+			e.postRemoteNotifyBG()
+		}
 	}
 }
 
@@ -878,7 +968,9 @@ func (e *Editor) disconnectRemote(fromBG bool) error {
 	e.remote.snap.HasVars = false
 	e.remote.snap.Taken = nil
 	e.remote.snap.AI = nil
+	e.remote.snap.AIError = ""
 	e.remote.snap.Net = nil
+	e.remote.snap.NetError = ""
 	e.remote.selectedAIAgent = ""
 	e.remote.seenObjects = nil
 	e.remote.takenByID = nil
@@ -1291,10 +1383,14 @@ func (e *Editor) RefreshRemote() error {
 	if err != nil {
 		return err
 	}
-	return e.refreshRemoteForSession(ctx, cs, false, true)
+	return e.refreshRemoteForSessionOpts(ctx, cs, false, true, true)
 }
 
 func (e *Editor) refreshRemoteForSession(ctx context.Context, cs *sdkmcp.ClientSession, fromBG, forceNotify bool) error {
+	return e.refreshRemoteForSessionOpts(ctx, cs, fromBG, forceNotify, false)
+}
+
+func (e *Editor) refreshRemoteForSessionOpts(ctx context.Context, cs *sdkmcp.ClientSession, fromBG, forceNotify, explicitRefresh bool) error {
 	if cs == nil {
 		return ErrRemoteNotConnected
 	}
@@ -1309,6 +1405,8 @@ func (e *Editor) refreshRemoteForSession(ctx context.Context, cs *sdkmcp.ClientS
 	}
 	activeScene := e.remote.snap.ActiveScene
 	selectedRef := e.remote.snap.SelectedRef
+	sceneTab := e.remote.tab
+	inspectorTab := e.remote.inspectorTab
 	e.remote.mu.Unlock()
 
 	var scenes gamemcp.ScenesListResult
@@ -1369,16 +1467,26 @@ func (e *Editor) refreshRemoteForSession(ctx context.Context, cs *sdkmcp.ClientS
 		hasFPS = true
 	}
 
+	wantAI := explicitRefresh || (sceneTab == SceneTreeRemote && inspectorTab == RemoteTabAI)
 	var aiPtr *gamemcp.AISnapshotResult
-	var aiRes gamemcp.AISnapshotResult
-	if err := callRemoteToolJSON(ctx, cs, gamemcp.ToolAISnapshot, nil, &aiRes); err == nil {
-		aiPtr = &aiRes
+	var aiErr error
+	if wantAI {
+		var aiRes gamemcp.AISnapshotResult
+		aiErr = callRemoteToolJSON(ctx, cs, gamemcp.ToolAISnapshot, nil, &aiRes)
+		if aiErr == nil {
+			aiPtr = &aiRes
+		}
 	}
 
+	wantNet := explicitRefresh || (sceneTab == SceneTreeRemote && inspectorTab == RemoteTabNetwork)
 	var netPtr *gamemcp.NetSnapshotResult
-	var netRes gamemcp.NetSnapshotResult
-	if err := callRemoteToolJSON(ctx, cs, gamemcp.ToolNetSnapshot, nil, &netRes); err == nil {
-		netPtr = &netRes
+	var netErr error
+	if wantNet {
+		var netRes gamemcp.NetSnapshotResult
+		netErr = callRemoteToolJSON(ctx, cs, gamemcp.ToolNetSnapshot, nil, &netRes)
+		if netErr == nil {
+			netPtr = &netRes
+		}
 	}
 
 	// Track scene objects that were alive and later disappeared ("taken" entities).
@@ -1441,6 +1549,27 @@ func (e *Editor) refreshRemoteForSession(ctx context.Context, cs *sdkmcp.ClientS
 		return strings.Compare(a.ObjectID, b.ObjectID)
 	})
 
+	finalAI := e.remote.snap.AI
+	finalAIError := e.remote.snap.AIError
+	if wantAI {
+		if aiErr == nil {
+			finalAI = aiPtr
+			finalAIError = ""
+		} else {
+			finalAIError = aiErr.Error()
+		}
+	}
+	finalNet := e.remote.snap.Net
+	finalNetError := e.remote.snap.NetError
+	if wantNet {
+		if netErr == nil {
+			finalNet = netPtr
+			finalNetError = ""
+		} else {
+			finalNetError = netErr.Error()
+		}
+	}
+
 	next := RemoteSnapshot{
 		Connected:    true,
 		Connecting:   false,
@@ -1459,8 +1588,10 @@ func (e *Editor) refreshRemoteForSession(ctx context.Context, cs *sdkmcp.ClientS
 		SelfVars:     varsRes.Self,
 		HasVars:      hasVars,
 		Taken:        taken,
-		AI:           aiPtr,
-		Net:          netPtr,
+		AI:           finalAI,
+		AIError:      finalAIError,
+		Net:          finalNet,
+		NetError:     finalNetError,
 		RefreshCount: e.remote.snap.RefreshCount + 1,
 	}
 	if firstErr != nil {
@@ -1543,6 +1674,9 @@ func remoteSnapshotsEqual(a, b RemoteSnapshot) bool {
 		return false
 	}
 	if len(a.SelfVars) > 0 && !reflect.DeepEqual(a.SelfVars, b.SelfVars) {
+		return false
+	}
+	if a.AIError != b.AIError || a.NetError != b.NetError {
 		return false
 	}
 	if !reflect.DeepEqual(a.AI, b.AI) {
