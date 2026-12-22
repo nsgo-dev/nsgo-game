@@ -71,7 +71,7 @@ sc.SetSpriteHit(&coinSprite, scene.HitOptions{
 })
 ```
 
-Built-in `HitFunc` helpers: `RectHit(bounds)`, `CircleHit(center, radius)`, `PolygonHit(vertices...)`, `SpriteLocalHit(sp, local)`, `AlphaHit(atlas, sp, alphaThreshold)`, and `AlphaHitAffine(atlas, frame, world, alphaThreshold)`. `AlphaHit` samples the atlas image's pixel alpha in local sprite space while respecting trim offsets, origins, rotation, scale, and sprite/frame flips (`alphaThreshold == 0` defaults to `1`). Set `HitOptions{Ignore: true}` or `EventMode: scene.EventNone` to exclude decorative items from hit testing; `EventPassive` skips the item itself while allowing descendant subtrees in `BuiltScene` to receive events.
+Built-in `HitFunc` helpers: `RectHit(bounds)`, `CircleHit(center, radius)`, `PolygonHit(vertices...)`, `SpriteLocalHit(sp, local)`, `AlphaHit(atlas, sp, alphaThreshold)`, and `AlphaHitAffine(atlas, frame, world, alphaThreshold)`. `SpriteToLocal` and `AlphaHit` invert the sprite's full 2D affine transform including trim offsets, origins, rotation, scale, `SkewX`/`SkewY`, and sprite/frame flips (`alphaThreshold == 0` defaults to `1`). Set `HitOptions{Ignore: true}` or `EventMode: scene.EventNone` to exclude decorative items from hit testing; `EventPassive` skips the item itself while allowing descendant subtrees in `BuiltScene` to receive events.
 
 Route view events directly to the topmost interactive hit target with `sc.DispatchPress(ev)` and `sc.DispatchTouch(ev)` (decorative non-interactive and `EventNone`/`EventPassive` items pass through; when a target sets `OnPress` without `OnTouch`, `DispatchTouch` falls back to `OnPress` on `TouchStart`).
 

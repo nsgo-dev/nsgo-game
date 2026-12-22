@@ -161,9 +161,7 @@ func buildObjectSkeleton(
 	if bo.Atlas == nil && atlas != nil {
 		bo.Atlas = atlas
 	}
-	if !bo.syncSkeleton() {
-		return objectErr(bl.Name, bo.ID, errShearedSprite)
-	}
+	bo.syncSkeleton()
 	return nil
 }
 

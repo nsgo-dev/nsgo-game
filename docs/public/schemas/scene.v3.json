@@ -4298,6 +4298,18 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "skewX": {
+          "description": "SkewX and SkewY tilt the object's local 2D axes about its origin, in radians: SkewX tilts +Y toward +X and SkewY tilts +X toward +Y, matching math2d.TRSSkew.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "skewY": {
+          "description": "SkewX and SkewY tilt the object's local 2D axes about its origin, in radians: SkewX tilts +Y toward +X and SkewY tilts +X toward +Y, matching math2d.TRSSkew.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
         "limits": {
           "description": "Limits optionally clamps the object's local transform properties (x, y, posZ, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ) to per-property [min, max] bounds in parent local space (radians for rotations). Both Build and cutscene TimelinePlayer enforce them.",
           "type": "object",
@@ -5000,7 +5012,7 @@
           }
         },
         "children": {
-          "description": "Children are objects attached to this one, in document order. A child's transform (X, Y, Rotation, ScaleX, ScaleY, and in 3D PosZ, RotX, RotY, RotZ, ScaleZ) is local to this object, and its alpha multiplies this object's. Children belong to their parent's layer; their IDs share the scene-wide namespace, and nesting is limited to MaxObjectDepth levels.",
+          "description": "Children are objects attached to this one, in document order. A child's transform (X, Y, Rotation, ScaleX, ScaleY, SkewX, SkewY, and in 3D PosZ, RotX, RotY, RotZ, ScaleZ) is local to this object, and its alpha multiplies this object's. Children belong to their parent's layer; their IDs share the scene-wide namespace, and nesting is limited to MaxObjectDepth levels.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/ObjectDoc"
@@ -5099,6 +5111,18 @@
         },
         "scaleZ": {
           "description": "ScaleZ replaces the object's z scale in 3D.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "skewX": {
+          "description": "SkewX replaces the object's 2D X skew angle in radians.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "skewY": {
+          "description": "SkewY replaces the object's 2D Y skew angle in radians.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38

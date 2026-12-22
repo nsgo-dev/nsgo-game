@@ -14,6 +14,8 @@ const (
 	BreakMirror = "mirror"
 	// BreakUnevenScale reports a sprite whose X and Y scales differ in magnitude.
 	BreakUnevenScale = "unevenScale"
+	// BreakSkew reports a sprite with non-zero SkewX or SkewY.
+	BreakSkew = "skew"
 	// BreakAlphaChange reports a run split because opacity changed (such as full vs faded sprites or differing tile opacity).
 	BreakAlphaChange = "alphaChange"
 	// BreakLone reports a single eligible sprite or tile that formed a run of one and drew alone.

@@ -834,23 +834,52 @@ func BenchmarkHierarchyPartialDirty10k(b *testing.B) {
 	}
 }
 
-func TestHierarchyKeepWorldRefusesShear(t *testing.T) {
-	// #546: a non-uniformly scaled rotated parent can require a sheared local
-	// transform; decomposing it into TRS silently moved the child.
+func TestHierarchyKeepWorldPreservesShear(t *testing.T) {
+	// A non-uniformly scaled rotated parent requires a sheared local transform
+	// to keep the child's exact world matrix across reparenting and detaching.
 	w := entities.NewWorld()
 	h := entities.NewHierarchy2D(w)
 	parent := w.Spawn()
 	child := w.Spawn()
-	h.SetLocal(parent, entities.Transform2D{Rotation: 0.7, ScaleX: 3, ScaleY: 1})
-	h.SetLocal(child, entities.Transform2D{Rotation: 0.4, ScaleX: 1, ScaleY: 1})
-	if err := h.SetParent(child, parent, true); !errors.Is(err, entities.ErrNotDecomposable) {
-		t.Fatalf("SetParent keepWorld = %v, want ErrNotDecomposable", err)
+	h.SetLocal(parent, entities.Transform2D{X: 15, Y: -8, Rotation: 0.7, ScaleX: 3, ScaleY: 1})
+	h.SetLocal(child, entities.Transform2D{X: 40, Y: 25, Rotation: 0.4, ScaleX: 1.5, ScaleY: 2})
+	h.Sync()
+
+	before, _ := h.WorldTransform(child)
+	if err := h.SetParent(child, parent, true); err != nil {
+		t.Fatalf("SetParent keepWorld under rotated non-uniform parent = %v, want nil", err)
+	}
+	if p, ok := h.Parent(child); !ok || p != parent {
+		t.Fatalf("Parent(child) = (%v, %v), want (%v, true)", p, ok, parent)
+	}
+	h.Sync()
+	after, _ := h.WorldTransform(child)
+	for i := range before.Matrix {
+		assertNear(t, "keepWorld Matrix", after.Matrix[i], before.Matrix[i], 1e-3)
+	}
+	if loc, _ := h.Local(child); loc.SkewX == 0 && loc.SkewY == 0 {
+		t.Fatalf("expected non-zero local skew after keepWorld reparent, got %+v", loc)
+	}
+
+	// Detach(keepWorld=true) preserves a sheared world matrix back to root.
+	h.SetSkew(parent, 0.3, -0.15)
+	h.Sync()
+	shearedWorld, _ := h.WorldTransform(child)
+	h.Detach(child, true)
+	h.Sync()
+	detached, _ := h.WorldTransform(child)
+	for i := range shearedWorld.Matrix {
+		assertNear(t, "Detach keepWorld sheared Matrix", detached.Matrix[i], shearedWorld.Matrix[i], 1e-3)
+	}
+
+	// Non-finite parent transform returns ErrNotDecomposable and leaves hierarchy untouched.
+	badParent := w.Spawn()
+	h.SetLocal(badParent, entities.Transform2D{X: float32(math.NaN()), ScaleX: 1, ScaleY: 1})
+	if err := h.SetParent(child, badParent, true); !errors.Is(err, entities.ErrNotDecomposable) {
+		t.Fatalf("SetParent keepWorld with NaN parent = %v, want ErrNotDecomposable", err)
 	}
 	if p, ok := h.Parent(child); ok {
-		t.Fatalf("child was reparented to %v despite the refusal", p)
-	}
-	if got, _ := h.Local(child); got.Rotation != 0.4 || got.ScaleX != 1 || got.ScaleY != 1 {
-		t.Fatalf("local transform changed to %+v", got)
+		t.Fatalf("child was reparented to %v despite NaN parent refusal", p)
 	}
 }
 

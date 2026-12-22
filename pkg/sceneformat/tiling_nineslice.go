@@ -449,9 +449,7 @@ func buildObjectTilingAndNineSlice(
 			bo.tilingBaseAlpha = ts.Alpha
 			bo.tilingBaseTint = baseTint
 			bo.tilingBaseBlend = ts.Blend
-			if !bo.syncTilingSprite() {
-				return objectErr(bl.Name, bo.ID, errShearedSprite)
-			}
+			bo.syncTilingSprite()
 		}
 	}
 	if _, hasNine := bo.Doc.Components[NineSliceComponentName]; hasNine {
@@ -496,18 +494,21 @@ func composeComponentAppearance(visible bool, worldAlpha float32, worldMod core.
 	return alpha, rgb
 }
 
-func (bo *BuiltObject) syncTilingSprite() bool {
+func (bo *BuiltObject) syncTilingSprite() {
 	if bo.TilingSprite == nil || bo.Doc == nil {
-		return true
+		return
 	}
 	od := bo.Doc
 	ts := bo.TilingSprite
-	if bo.Parent == nil {
+	if bo.Parent == nil && od.SkewX == 0 && od.SkewY == 0 {
 		ts.X, ts.Y, ts.Rotation, ts.ScaleX, ts.ScaleY = od.clampedTransform2D()
+		bo.tilingSheared = false
 	} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {
 		ts.X, ts.Y, ts.Rotation, ts.ScaleX, ts.ScaleY = x, y, rot, sx, sy
+		bo.tilingSheared = false
 	} else {
-		return false
+		ts.X, ts.Y, ts.Rotation, ts.ScaleX, ts.ScaleY = 0, 0, 0, 1, 1
+		bo.tilingSheared = true
 	}
 	ts.OriginX = od.OriginX
 	ts.OriginY = od.OriginY
@@ -523,7 +524,6 @@ func (bo *BuiltObject) syncTilingSprite() bool {
 	} else {
 		ts.Blend = bo.tilingBaseBlend
 	}
-	return true
 }
 
 func (bo *BuiltObject) syncNineSlice() {
@@ -549,8 +549,19 @@ func drawTilingSpriteWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uin
 	if bo == nil || bo.TilingSprite == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
 		return
 	}
+	drawOne := func(dst *core.Drawing) {
+		if !bo.tilingSheared {
+			bo.TilingSprite.Draw(dst)
+			return
+		}
+		m := bo.World
+		dst.Save()
+		dst.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
+		bo.TilingSprite.Draw(dst)
+		dst.Restore()
+	}
 	if !modActive {
-		bo.TilingSprite.Draw(d)
+		drawOne(d)
 		return
 	}
 	prevAlpha, prevTint := bo.TilingSprite.Alpha, bo.TilingSprite.Tint
@@ -564,7 +575,7 @@ func drawTilingSpriteWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uin
 			bo.TilingSprite.Tint = multiplyColor(bo.TilingSprite.Tint, tintRGB)
 		}
 	}
-	bo.TilingSprite.Draw(d)
+	drawOne(d)
 	bo.TilingSprite.Alpha = prevAlpha
 	bo.TilingSprite.Tint = prevTint
 }

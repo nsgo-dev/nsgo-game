@@ -172,37 +172,47 @@ func nestedSpriteDoc(parent, child sceneformat.ObjectDoc) *sceneformat.SceneDoc 
 	}
 }
 
-func TestShearedSpriteIsRefusedByEveryEntryPoint(t *testing.T) {
+func TestShearedSpriteIsAcceptedByEveryEntryPoint(t *testing.T) {
 	doc := nestedSpriteDoc(
 		sceneformat.ObjectDoc{ScaleX: sceneformat.Float32(3)},
-		sceneformat.ObjectDoc{Rotation: 0.5},
+		sceneformat.ObjectDoc{Rotation: 0.5, OriginX: 4, OriginY: 6},
 	)
-	wantShear := func(what string, err error) {
-		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "sheared") || !strings.Contains(err.Error(), `"child"`) {
-			t.Fatalf("%s error = %v, want a shear error naming child", what, err)
-		}
+	if err := sceneformat.Validate(doc); err != nil {
+		t.Fatalf("Validate sheared sprite: %v", err)
 	}
-	// The shear depends only on the document, so the document checks refuse it before any asset is resolved.
-	wantShear("Validate", sceneformat.Validate(doc))
-	_, err := sceneformat.Encode(doc)
-	wantShear("Encode", err)
-	_, err = sceneformat.Build(doc, caveResolver)
-	wantShear("Build", err)
-	wantShear("CheckObjectTree", sceneformat.CheckObjectTree(&doc.Layers[0].Objects[0]))
-
-	// Without a sprite there is nothing to draw, so the same tree builds and keeps its exact matrix.
-	doc.Layers[0].Objects[0].Children[0].Sprite = nil
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode sheared sprite: %v", err)
+	}
+	if _, err := sceneformat.Parse(encoded); err != nil {
+		t.Fatalf("Parse encoded sheared sprite: %v", err)
+	}
 	if err := sceneformat.CheckObjectTree(&doc.Layers[0].Objects[0]); err != nil {
-		t.Fatalf("CheckObjectTree without sprite: %v", err)
+		t.Fatalf("CheckObjectTree sheared sprite: %v", err)
 	}
 	built, err := sceneformat.Build(doc, caveResolver)
 	if err != nil {
-		t.Fatalf("Build without sprite: %v", err)
+		t.Fatalf("Build sheared sprite: %v", err)
 	}
-	want := math2d.Scale(3, 1).Mul(math2d.Rotate(0.5))
-	if got := built.Object("child").World; !got.ApproxEqual(want, treeEps) {
-		t.Fatalf("child world = %+v, want %+v", got, want)
+	child := built.Object("child")
+	wantWorld := math2d.Scale(3, 1).Mul(math2d.Rotate(0.5))
+	if got := child.World; !got.ApproxEqual(wantWorld, treeEps) {
+		t.Fatalf("child world = %+v, want %+v", got, wantWorld)
+	}
+	wantSprite := wantWorld.Mul(math2d.Translate(-child.Doc.OriginX, -child.Doc.OriginY))
+	if got := child.Sprite.Transform(); !got.ApproxEqual(wantSprite, treeEps) {
+		t.Fatalf("child sprite transform = %+v, want %+v", got, wantSprite)
+	}
+	// Editing the parent and calling Sync updates the sheared child cleanly.
+	parent := built.Object("parent")
+	parent.Doc.ScaleY = sceneformat.Float32(2)
+	if !parent.Sync() {
+		t.Fatal("Sync(parent) returned false for sheared child sprite")
+	}
+	wantWorld2 := math2d.Scale(3, 2).Mul(math2d.Rotate(0.5))
+	wantSprite2 := wantWorld2.Mul(math2d.Translate(-child.Doc.OriginX, -child.Doc.OriginY))
+	if got := child.Sprite.Transform(); !got.ApproxEqual(wantSprite2, treeEps) {
+		t.Fatalf("child sprite transform after Sync = %+v, want %+v", got, wantSprite2)
 	}
 }
 

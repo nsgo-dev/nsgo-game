@@ -154,7 +154,7 @@ func pointOnSegment(px, py, ax, ay, bx, by float64) bool {
 	return px >= minX && px <= maxX && py >= minY && py <= maxY
 }
 
-// SpriteToLocal maps a layer-space point p into s's untrimmed frame coordinates (0..Width, 0..Height), inverting position, origin, scale, rotation, and the sprite's and the frame's flips. It returns false when s has zero scale, an empty frame, or non-finite inputs.
+// SpriteToLocal maps a layer-space point p into s's untrimmed frame coordinates (0..Width, 0..Height), inverting position, origin, scale, skew, rotation, and the sprite's and the frame's flips. It returns false when s has zero scale, a singular transform, an empty frame, or non-finite inputs.
 func SpriteToLocal(s *sprite.Sprite, p core.Point) (core.Point, bool) {
 	if s == nil {
 		return core.Point{}, false
@@ -165,7 +165,8 @@ func SpriteToLocal(s *sprite.Sprite, p core.Point) (core.Point, bool) {
 	f := s.Frame
 	if !isFinite32(f.W) || !isFinite32(f.H) || !isFinite32(f.Width) || !isFinite32(f.Height) ||
 		!isFinite32(s.X) || !isFinite32(s.Y) || !isFinite32(s.OriginX) || !isFinite32(s.OriginY) ||
-		!isFinite32(s.ScaleX) || !isFinite32(s.ScaleY) || !isFinite32(s.Rotation) {
+		!isFinite32(s.ScaleX) || !isFinite32(s.ScaleY) || !isFinite32(s.Rotation) ||
+		!isFinite32(s.SkewX) || !isFinite32(s.SkewY) {
 		return core.Point{}, false
 	}
 	if f.W <= 0 || f.H <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
@@ -187,27 +188,47 @@ func SpriteToLocal(s *sprite.Sprite, p core.Point) (core.Point, bool) {
 	if f.FlipY {
 		oy = fh - oy
 	}
-	sx, sy := float64(s.ScaleX), float64(s.ScaleY)
-	var tx, ty float64
+	var fx, tx float64 = 1, 0
 	if s.FlipX != f.FlipX {
-		sx, tx = -sx, fw
+		fx, tx = -1, fw
 	}
+	var fy, ty float64 = 1, 0
 	if s.FlipY != f.FlipY {
-		sy, ty = -sy, fh
+		fy, ty = -1, fh
 	}
-	u0 := float64(s.ScaleX) * (tx - ox)
-	v0 := float64(s.ScaleY) * (ty - oy)
-	sin, cos := 0.0, 1.0
-	if s.Rotation != 0 {
-		sin, cos = math.Sincos(float64(s.Rotation))
+	rot := float64(s.Rotation)
+	sx, sy := float64(s.ScaleX), float64(s.ScaleY)
+	var ma, mb, mc, md float64
+	if s.SkewX == 0 && s.SkewY == 0 {
+		sin, cos := 0.0, 1.0
+		if rot != 0 {
+			sin, cos = math.Sincos(rot)
+		}
+		ma, mb = cos*sx, sin*sx
+		mc, md = -sin*sy, cos*sy
+	} else {
+		ax := rot + float64(s.SkewY)
+		ay := rot - float64(s.SkewX)
+		sinX, cosX := 0.0, 1.0
+		if ax != 0 {
+			sinX, cosX = math.Sincos(ax)
+		}
+		sinY, cosY := 0.0, 1.0
+		if ay != 0 {
+			sinY, cosY = math.Sincos(ay)
+		}
+		ma, mb = cosX*sx, sinX*sx
+		mc, md = -sinY*sy, cosY*sy
 	}
-	a, b := cos*sx, sin*sx
-	c, dd := -sin*sy, cos*sy
-	e := float64(s.X) + cos*u0 - sin*v0
-	ff := float64(s.Y) + sin*u0 + cos*v0
+	a, b := ma*fx, mb*fx
+	c, dd := mc*fy, md*fy
+	lx0, ly0 := tx-ox, ty-oy
+	e := float64(s.X) + ma*lx0 + mc*ly0
+	ff := float64(s.Y) + mb*lx0 + md*ly0
 
 	det := a*dd - b*c
-	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) {
+	norm := math.Hypot(a, b) * math.Hypot(c, dd)
+	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) || math.Abs(det) <= 1e-6*norm {
 		return core.Point{}, false
 	}
 	dx := float64(p.X) - e

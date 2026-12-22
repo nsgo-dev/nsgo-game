@@ -513,7 +513,7 @@ func TestMergeValidationFailureBecomesConflict(t *testing.T) {
 		}
 	})
 
-	t.Run("sheared_sprite_from_combined_transforms", func(t *testing.T) {
+	t.Run("sheared_sprite_from_combined_transforms_merges_cleanly", func(t *testing.T) {
 		base := &sceneformat.SceneDoc{
 			Version: 2,
 			Layers: []sceneformat.LayerDoc{
@@ -542,8 +542,14 @@ func TestMergeValidationFailureBecomesConflict(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Merge: %v", err)
 		}
-		if len(res.Conflicts) != 1 || res.Conflicts[0].Kind != sceneformat.ConflictValidation {
-			t.Fatalf("expected ConflictValidation for sheared sprite, got %+v", res.Conflicts)
+		if len(res.Conflicts) != 0 {
+			t.Fatalf("expected clean merge for sheared sprite, got conflicts %+v", res.Conflicts)
+		}
+		if got := res.Doc.Layers[0].Objects[0].EffectiveScaleX(); got != 2 {
+			t.Fatalf("merged parent scaleX = %v, want 2", got)
+		}
+		if got := res.Doc.Layers[0].Objects[0].Children[0].Rotation; got != 0.5 {
+			t.Fatalf("merged child rotation = %v, want 0.5", got)
 		}
 	})
 }
@@ -695,7 +701,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LayerDoc]():           30,
 		reflect.TypeFor[sceneformat.TilemapDoc]():         13,
 		reflect.TypeFor[sceneformat.TileLayerDoc]():       4,
-		reflect.TypeFor[sceneformat.ObjectDoc]():          85,
+		reflect.TypeFor[sceneformat.ObjectDoc]():          87,
 		reflect.TypeFor[sceneformat.ScriptDoc]():          3,
 		reflect.TypeFor[sceneformat.CanvasGroupDoc]():     7,
 		reflect.TypeFor[sceneformat.BackBufferCopyDoc]():  4,
@@ -725,7 +731,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LiquidSourceDoc]():     6,
 		reflect.TypeFor[sceneformat.SoftBody3DDoc]():       22,
 		reflect.TypeFor[sceneformat.LayerOverride]():       28,
-		reflect.TypeFor[sceneformat.ObjectOverride]():      81,
+		reflect.TypeFor[sceneformat.ObjectOverride]():      83,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():      7,
 	}
 	for typ, want := range wantCounts {

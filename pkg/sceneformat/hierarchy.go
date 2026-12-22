@@ -117,6 +117,8 @@ func SpawnEntitiesWith(doc *SceneDoc, w *entities.World, opts SpawnOptions) (map
 				Rotation: o.Rotation,
 				ScaleX:   o.EffectiveScaleX(),
 				ScaleY:   o.EffectiveScaleY(),
+				SkewX:    o.SkewX,
+				SkewY:    o.SkewY,
 				Hidden:   (hidden && parent == nil) || !o.IsVisible(),
 			})
 			refs.Set(e, ObjectRef{ID: o.ID, Layer: l.Name, Entity: e})

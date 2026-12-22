@@ -989,9 +989,15 @@ func drawSkeletonWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uint32,
 		blend = bo.Material.BlendOp()
 	}
 	drawSk := func(dst *core.Drawing) {
-		if blend != core.CompositeSourceOver {
+		if blend != core.CompositeSourceOver || bo.skeletonSheared {
 			dst.Save()
-			dst.SetComposite(blend)
+			if blend != core.CompositeSourceOver {
+				dst.SetComposite(blend)
+			}
+			if bo.skeletonSheared {
+				m := bo.World
+				dst.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
+			}
 			bo.Skeleton.Draw(dst)
 			dst.Restore()
 			return
@@ -1532,7 +1538,16 @@ func builtObjectContainsWithScene(s *BuiltScene, bo *BuiltObject, lx, ly float32
 		return false
 	}
 	if bo.Skeleton != nil {
-		if _, hit := bo.Skeleton.HitTest(lx, ly); hit {
+		if bo.skeletonSheared {
+			if inv, ok := bo.World.Invert(); ok {
+				lp := inv.TransformPoint(math2d.Vec2{X: lx, Y: ly})
+				if isFinite(lp.X) && isFinite(lp.Y) {
+					if _, hit := bo.Skeleton.HitTest(lp.X, lp.Y); hit {
+						return true
+					}
+				}
+			}
+		} else if _, hit := bo.Skeleton.HitTest(lx, ly); hit {
 			return true
 		}
 	}

@@ -1685,15 +1685,10 @@ func buildSubtreeObject(
 		}
 		sp := sprite.NewSprite(frame)
 		if parent == nil {
-			sp.X, sp.Y = od.X, od.Y
-			sp.Rotation = od.Rotation
-			sp.ScaleX, sp.ScaleY = od.EffectiveScaleX(), od.EffectiveScaleY()
+			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
+			sp.SkewX, sp.SkewY = od.SkewX, od.SkewY
 		} else {
-			x, y, rot, sx, sy, ok := decomposeTRS(bo.World)
-			if !ok {
-				return nil, objectErr(bl.Name, od.ID, errShearedSprite)
-			}
-			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = x, y, rot, sx, sy
+			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY, sp.SkewX, sp.SkewY = decomposeSpriteTransform(bo.World)
 		}
 		sp.OriginX = od.OriginX
 		sp.OriginY = od.OriginY
@@ -1895,6 +1890,8 @@ func createSubtreeEntities(
 			Rotation: o.Rotation,
 			ScaleX:   o.EffectiveScaleX(),
 			ScaleY:   o.EffectiveScaleY(),
+			SkewX:    o.SkewX,
+			SkewY:    o.SkewY,
 			Hidden:   (hidden && bo == root && pEnt == entities.Zero) || !o.IsVisible(),
 		})
 		refs.Set(e, ObjectRef{ID: o.ID, Layer: bl.Name, Entity: e})
@@ -2913,6 +2910,7 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 		d.OriginX, d.OriginY = tpl.OriginX, tpl.OriginY
 		d.Rotation, d.RotX, d.RotY, d.RotZ = tpl.Rotation, tpl.RotX, tpl.RotY, tpl.RotZ
 		d.ScaleX, d.ScaleY, d.ScaleZ = tpl.ScaleX, tpl.ScaleY, tpl.ScaleZ
+		d.SkewX, d.SkewY = tpl.SkewX, tpl.SkewY
 		d.FlipX, d.FlipY = tpl.FlipX, tpl.FlipY
 		d.Alpha = tpl.Alpha
 		d.Z = tpl.Z
@@ -2964,11 +2962,10 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 			node := &p.nodes[i]
 			sp.Frame = node.frame
 			if bo.Parent == nil {
-				sp.X, sp.Y = od.X, od.Y
-				sp.Rotation = od.Rotation
-				sp.ScaleX, sp.ScaleY = od.EffectiveScaleX(), od.EffectiveScaleY()
-			} else if tx, ty, rot, sx, sy, ok := decomposeTRS(bo.World); ok {
-				sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = tx, ty, rot, sx, sy
+				sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
+				sp.SkewX, sp.SkewY = od.SkewX, od.SkewY
+			} else {
+				sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY, sp.SkewX, sp.SkewY = decomposeSpriteTransform(bo.World)
 			}
 			sp.OriginX, sp.OriginY = od.OriginX, od.OriginY
 			sp.FlipX, sp.FlipY = od.FlipX, od.FlipY
