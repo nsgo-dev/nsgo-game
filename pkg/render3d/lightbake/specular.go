@@ -45,11 +45,11 @@ func (s MaterialSpecular) active() bool {
 	return s.Enabled && (s.Factor != 1 || s.Color != math3d.Vec3One())
 }
 
-// hasSpecular reports whether some lit material may shade with an active MaterialSpecular, which the GPU lighting pass does not know.
+// hasSpecular reports whether some lit material may shade with an active specularLayer, which the GPU lighting pass does not know.
 func (rt *rayTracer) hasSpecular() bool {
 	for i := range rt.materials {
 		m := &rt.materials[i]
-		if !m.Unlit && (m.Specular.active() || m.SpecularTexture != nil || m.SpecularColorTexture != nil) {
+		if !m.Unlit && (m.Specular.active() || m.SpecularTexture != nil || m.SpecularColorTexture != nil || m.hasFilm()) {
 			return true
 		}
 	}
@@ -109,13 +109,16 @@ func (s MaterialSpecular) boundary(cosI, eta, ior float32) (float32, math3d.Vec3
 	return p, r.Scale(1 / p)
 }
 
-// specularFresnel is the Schlick Fresnel term of a surface with an active MaterialSpecular beside surface.f0, which then holds the tinted reflectance at normal incidence. The zero value marks a surface without one.
+// specularFresnel is the Schlick Fresnel term of a surface with an active specularLayer beside surface.f0, which then holds the tinted reflectance at normal incidence. The zero value marks a surface without one.
 type specularFresnel struct {
 	on bool
 	// base is the F0 of what the specular lobe takes from the diffuse and transmitted light: the dielectric share uses its largest channel, so a tinted highlight does not color the base with its complement.
 	base math3d.Vec3
 	// f90 is the reflectance at grazing incidence: Factor for a dielectric, 1 for a metal.
 	f90 float32
+	// film is the thin film over the surface and filmBase the reflectance at normal incidence of the dielectric below it.
+	film     MaterialIridescence
+	filmBase math3d.Vec3
 }
 
 // tintSpecular replaces s's Fresnel term by the one spec gives a base with index of refraction ior, and returns the luminance of what the specular lobe reflects at n.v = ndotv, for weighing the lobe, and of what it takes from the base.
@@ -134,7 +137,8 @@ func (s *surface) tintSpecular(spec MaterialSpecular, ior, ndotv float32) (refle
 
 // takenFresnel returns the share of light at cosine cosTheta to the microfacet that the specular lobe keeps from the base below it.
 func (s *surface) takenFresnel(cosTheta float32) math3d.Vec3 {
-	return schlick90(s.spec.base, s.spec.f90, cosTheta)
+	_, taken, _ := s.fresnel(cosTheta)
+	return taken
 }
 
 // schlick90 is schlick with reflectance f90 instead of 1 at grazing incidence.
@@ -145,7 +149,7 @@ func schlick90(f0 math3d.Vec3, f90, cosTheta float32) math3d.Vec3 {
 	return math3d.Vec3{X: f0.X + (f90-f0.X)*t5, Y: f0.Y + (f90-f0.Y)*t5, Z: f0.Z + (f90-f0.Z)*t5}
 }
 
-// lobes returns s's reflection split into its diffuse and its glossy terms, as pbrLobes does, for a surface with or without an active MaterialSpecular.
+// lobes returns s's reflection split into its diffuse and its glossy terms, as pbrLobes does, for a surface with or without an active specularLayer.
 func (s *surface) lobes(n, v, l math3d.Vec3) (diffuse, glossy math3d.Vec3) {
 	if !s.spec.on {
 		return pbrLobes(n, v, l, &s.pbr)
@@ -154,7 +158,7 @@ func (s *surface) lobes(n, v, l math3d.Vec3) (diffuse, glossy math3d.Vec3) {
 	return diffuse.Scale(atten), glossy.Scale(atten).Add(coat)
 }
 
-// evalSpecular is render3d.EvaluatePBR for a surface with an active MaterialSpecular: the same diffuse, GGX, sheen and clearcoat terms with s's Fresnel term in place of the one PBRMaterial.IOR gives. Without glossy it leaves out the GGX and clearcoat reflections, as evalMatte does for a surface dropGlossy made matte.
+// evalSpecular is render3d.EvaluatePBR for a surface with an active specularLayer: the same diffuse, GGX, sheen and clearcoat terms with s's Fresnel term in place of the one PBRMaterial.IOR gives. Without glossy it leaves out the GGX and clearcoat reflections, as evalMatte does for a surface dropGlossy made matte.
 func (s *surface) evalSpecular(n, v, l math3d.Vec3, glossy bool) math3d.Vec3 {
 	diffuse, spec, coat, atten := s.specularTerms(n, v, l)
 	if !glossy {
@@ -180,9 +184,12 @@ func (s *surface) specularTerms(n, v, l math3d.Vec3) (diffuse, glossy, coat math
 		vdoth = math3d.Clamp(v.Dot(h.Norm()), 0, 1)
 	}
 	kd := (1 - m.Metallic) * (1 - m.Transmission) * (1 - unitOrZero(m.Subsurface.Amount)) * invPi
-	taken := s.takenFresnel(vdoth)
+	reflected, taken, underFilm := s.fresnel(vdoth)
+	if kd > 0 {
+		taken = s.takenDiffusely(taken, underFilm, ndotv)
+	}
 	diffuse = math3d.Vec3{X: (1 - taken.X) * m.BaseColor.X * kd, Y: (1 - taken.Y) * m.BaseColor.Y * kd, Z: (1 - taken.Z) * m.BaseColor.Z * kd}
-	glossy = schlick90(s.f0, s.spec.f90, vdoth).Scale(whiteGGX(n, v, l, render3d.PBRMaterial{Roughness: m.Roughness, Anisotropy: m.Anisotropy, Tangent: m.Tangent}))
+	glossy = reflected.Scale(whiteGGX(n, v, l, render3d.PBRMaterial{Roughness: m.Roughness, Anisotropy: m.Anisotropy, Tangent: m.Tangent}))
 	atten = 1
 	if cc := m.Clearcoat; cc > 0 {
 		atten = 1 - cc*schlickScalar(0.04, math3d.Clamp(ndotv, 1e-4, 1))

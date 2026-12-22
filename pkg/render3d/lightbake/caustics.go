@@ -145,7 +145,7 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 		}
 		cosI := math3d.Clamp(float32(math.Abs(float64(n.Dot(r.Dir)))), 0, 1)
 		ior := effectiveIOR(mat.IOR)
-		reflects, _ := rt.specularAt(&hit, tri).boundary(cosI, ior, ior)
+		reflects, _ := rt.specularLayerAt(&hit, tri).boundary(cosI, ior, ior)
 		oneMinusF := max(1-reflects, 0)
 		cc := unitOrZero(mat.Clearcoat)
 		ccAtten := 1 - cc*schlickScalar(0.04, cosI)
@@ -842,7 +842,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			ior := effectiveIOR(mat.IOR)
 			invIOR := float32(1.0 / float64(ior))
 			var nextDir math3d.Vec3
-			spec := rt.specularAt(&hit, tri)
+			spec := rt.specularLayerAt(&hit, tri)
 			if reflects, tint := spec.boundary(wi.Dot(h), invIOR, ior); rng.float32() < reflects {
 				nextDir = reflectDir(wi, h)
 				if nextDir.Dot(fn) <= 0 {
@@ -866,7 +866,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			// Front face (or double-sided surface).
 			var base math3d.Vec3
 			var metal, rough, tr float32
-			spec := mat.Specular
+			spec := specularLayer{mat.Specular, mat.Iridescence}
 			if rt.mapsFor(hit.MatIdx) != nil {
 				sp := rt.shade(&hit, tri, r, geomN)
 				sp.applyBevel(r, geomN, n)
@@ -878,7 +878,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				metal = unitOrZero(sp.metallic)
 				rough = unitOrZero(sp.roughness)
 				tr = unitOrZero(sp.transmission)
-				spec = sp.specular
+				spec = specularLayer{sp.specular, sp.iridescence}
 				if sp.n.Dot(wi) > 0 {
 					n = sp.n
 				}
@@ -970,6 +970,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				}
 				if spec.active() {
 					reflects, tint := spec.boundary(cosIH, ior, ior)
+					fMetal = spec.film.over(fMetal, base, cosIH)
 					if canRefract {
 						pTrans = (1 - metal) * tr * ccAtten * max(1-reflects, 0)
 					}
