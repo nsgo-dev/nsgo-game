@@ -102,6 +102,8 @@ type Terrain struct {
 	Node *scene3d.Node
 	// Object is the ID of the scene object that declared ObjectDoc.Terrain.
 	Object string
+	// Rays is how the terrain and its foliage take part in a path-traced image.
+	Rays RayFlags
 	// Path is the project-relative *.terrain.yaml path from ObjectDoc.Terrain.
 	Path string
 	// Doc is the parsed terrain definition.
@@ -356,6 +358,7 @@ func (b *builder) terrain(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	t := &Terrain{
 		Node:      n,
 		Object:    o.ID,
+		Rays:      rayFlagsFromDoc(o),
 		Path:      o.Terrain,
 		Doc:       ta.Doc,
 		Heightmap: ta.Heightmap,

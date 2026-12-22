@@ -33,6 +33,8 @@ type Fur struct {
 	LocalBounds math3d.AABB
 	// Shadow controls how the fur participates in shadow and main passes, matching the object's CastShadow mode.
 	Shadow render3d.ShadowMode
+	// Rays is how the fur takes part in a path-traced image, matching the object.
+	Rays RayFlags
 	// VisibilityRange configures distance culling and screen-door dithering, matching the object.
 	VisibilityRange render3d.VisibilityRange
 	// ExtraCullMargin expands the world-space AABB for frustum culling, matching the object.
@@ -76,6 +78,7 @@ func (b *builder) buildFur(o *sceneformat.ObjectDoc, rootNode *scene3d.Node, dra
 		TipColor:        parseCSSLinearRGB(o.Fur.EffectiveTipColor()),
 		LocalBounds:     bounds,
 		Shadow:          shadowModeFromDoc(o.CastShadow),
+		Rays:            rayFlagsFromDoc(o),
 		VisibilityRange: visibilityRangeFromDoc(o.VisibilityRange),
 		ExtraCullMargin: o.ExtraCullMargin,
 		SkipOcclusion:   o.SkipOcclusion,

@@ -92,6 +92,19 @@ func applyObjectDocDiffToOverride(ov *sceneformat.ObjectOverride, before, after 
 		m := cloned.CastShadow
 		ov.CastShadow = &m
 	}
+	if !reflect.DeepEqual(before.RayVisibility, after.RayVisibility) {
+		ov.RayVisibility = cloned.RayVisibility
+		if ov.RayVisibility == nil {
+			// An override cannot remove the mapping, but an empty one means the same: every kind of ray sees the object.
+			ov.RayVisibility = &sceneformat.RayVisibilityDoc{}
+		}
+	}
+	if before.Holdout != after.Holdout {
+		ov.Holdout = sceneformat.Bool(cloned.Holdout)
+	}
+	if before.ShadowCatcher != after.ShadowCatcher {
+		ov.ShadowCatcher = sceneformat.Bool(cloned.ShadowCatcher)
+	}
 	if before.SkipOcclusion != after.SkipOcclusion {
 		ov.SkipOcclusion = sceneformat.Bool(cloned.SkipOcclusion)
 	}

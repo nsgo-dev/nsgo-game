@@ -6212,6 +6212,22 @@
             "only"
           ]
         },
+        "rayVisibility": {
+          "description": "RayVisibility hides this 3D object from some kinds of rays of the path tracer (lightbake.RenderCamera); omitted, every kind sees it. The rasterizer and the lightmap and probe bakes ignore it, and children do not inherit it. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RayVisibilityDoc"
+            }
+          ]
+        },
+        "holdout": {
+          "description": "Holdout makes this 3D object cut a hole in a path-traced image: where the camera sees it the image is black with zero alpha, while it still lights, shadows and reflects in the rest of the scene. It cannot be combined with ShadowCatcher. Version 4.",
+          "type": "boolean"
+        },
+        "shadowCatcher": {
+          "description": "ShadowCatcher makes this 3D object invisible in a path-traced image except for the shadows the other objects cast on it, which the image keeps as alpha over black, so a render can be composited over a photographed ground. It cannot be combined with Holdout. Version 4.",
+          "type": "boolean"
+        },
         "layers": {
           "description": "Layers is the 32-bit bitmask of 3D render layers this object belongs to (matching scene3d.Node.Layer); 0 defaults to layer 1 (scene3d.LayerDefault). Version 4.",
           "type": "integer",
@@ -7268,6 +7284,22 @@
             "doubleSided",
             "only"
           ]
+        },
+        "rayVisibility": {
+          "description": "RayVisibility replaces the object's path-tracer ray visibility as a whole; an empty mapping makes every kind of ray see it. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RayVisibilityDoc"
+            }
+          ]
+        },
+        "holdout": {
+          "description": "Holdout replaces whether the object cuts a hole in a path-traced image. Version 4.",
+          "type": "boolean"
+        },
+        "shadowCatcher": {
+          "description": "ShadowCatcher replaces whether the object only catches shadows in a path-traced image. Version 4.",
+          "type": "boolean"
         },
         "layers": {
           "description": "Layers replaces the object's 32-bit 3D render layer bitmask. Version 4.",
@@ -8702,6 +8734,33 @@
           "description": "When true, excludes this object and its entire subtree from the ragdoll skeleton.",
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "RayVisibilityDoc": {
+      "description": "RayVisibilityDoc selects which kinds of rays of the path tracer see a 3D object (ObjectDoc.RayVisibility). Every field is optional and defaults to true. A ray passes through an object it does not see as if the object were not there. Version 4.",
+      "type": "object",
+      "properties": {
+        "camera": {
+          "description": "Camera is whether the object appears directly in the image, also through alpha-blended surfaces and cutout holes.",
+          "type": "boolean"
+        },
+        "diffuse": {
+          "description": "Diffuse is whether the object lights and colors other surfaces through their diffuse reflection.",
+          "type": "boolean"
+        },
+        "glossy": {
+          "description": "Glossy is whether the object appears in mirrors and glossy reflections.",
+          "type": "boolean"
+        },
+        "transmission": {
+          "description": "Transmission is whether the object appears through refracting surfaces such as glass.",
+          "type": "boolean"
+        },
+        "shadow": {
+          "description": "Shadow is whether the object blocks light, as castShadow \"off\" also turns off.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

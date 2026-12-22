@@ -577,6 +577,8 @@ type Drawable struct {
 	Parts []Part
 	// Shadow controls how the drawable participates in shadow and main passes (#1370).
 	Shadow render3d.ShadowMode
+	// Rays is how the drawable takes part in a path-traced image.
+	Rays RayFlags
 	// VisibilityRange configures distance culling and optional screen-door dither fading (#1370).
 	VisibilityRange render3d.VisibilityRange
 	// ExtraCullMargin expands the world-space AABB for frustum and occlusion culling (#1370).
@@ -1560,8 +1562,10 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	}
 	visRange := visibilityRangeFromDoc(o.VisibilityRange)
 	b.recordVisibilityParent(o, visRange)
+	rays := rayFlagsFromDoc(o)
 	for _, d := range b.built.Drawables[startDrawables:] {
 		d.Shadow = shadow
+		d.Rays = rays
 		d.VisibilityRange = visRange
 		d.ExtraCullMargin = o.ExtraCullMargin
 		d.SkipOcclusion = o.SkipOcclusion
