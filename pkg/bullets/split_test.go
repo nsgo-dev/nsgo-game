@@ -220,6 +220,35 @@ patterns:
 	}
 }
 
+func TestSplitAfterLongStepStartsWhereBulletSplits(t *testing.T) {
+	data := []byte("version: 1\npatterns:\n  - name: shell\n    kind: ring\n    count: 1\n    speed: 100\n    shots: 1\n    then:\n      pattern: ring\n      after: 100ms\n  - name: ring\n    kind: ring\n    count: 2\n    speed: 50\n    shots: 1\n")
+	file, err := bullets.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := bullets.NewField(nil, 0)
+	e, err := file.NewEmitter(f, "shell", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A hitch: the shell is fired 500ms late, well past its 100ms split time, so it must not fly on past the spot where it splits.
+	e.Update(500 * time.Millisecond)
+	f.Update(step)
+	if got := patternNames(f); !reflect.DeepEqual(got, []string{"ring", "ring"}) {
+		t.Fatalf("bullets %v, want the shell split into 2 ring bullets", got)
+	}
+	splitAt := math2d.Vec2{X: 10, Y: 0}
+	for i, b := range f.Bullets() {
+		if want := 500*time.Millisecond + step - 100*time.Millisecond; b.Age != want {
+			t.Errorf("child %d age %v, want %v", i, b.Age, want)
+		}
+		from := b.Pos().Sub(math2d.Vec2{X: b.Velocity().X * float32(b.Age.Seconds()), Y: b.Velocity().Y * float32(b.Age.Seconds())})
+		if !near(from.X, splitAt.X) || !near(from.Y, splitAt.Y) {
+			t.Errorf("child %d started at %v, want the shell's split position %v", i, from, splitAt)
+		}
+	}
+}
+
 func TestSplitChainsAndRunsWholeSubPattern(t *testing.T) {
 	file, _ := readSplitFixture(t)
 	f := bullets.NewField(testAtlas(), 0)
