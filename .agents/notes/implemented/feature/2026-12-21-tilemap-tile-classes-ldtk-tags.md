@@ -13,7 +13,7 @@ Level designers mark what a tile is (wall, water, ladder, spike) with a Tiled ti
 - `TileTags(gid)` is the one "what kind of tile is this" query: it returns the LDtk tags when a tile has any, otherwise the Tiled class as the only tag. The fallback lives in the accessor, not in `Tileset.TileTags`, so the struct stays a faithful copy of each format and `EncodeTiled` never has to tell a real tag from a derived one. It returns a copy so callers cannot mutate the tileset.
 - The Tiled loader (`.tmj`/`.tsj` and `.tmx`/`.tsx`, one code path in `buildTileset`) takes `class` when set and `type` otherwise. Tiled 1.9 wrote tile classes as `class`; Tiled 1.10 renamed it back to `type` on tiles and objects, the same key pre-1.9 files used for tile types.
 - `EncodeTiled` writes the class under `type`, matching the `tiledversion` 1.10 it declares and its existing object encoding, and lists a tile that carries nothing but a class.
-- The LDtk loader refuses a negative tile ID in `enumTags[].tileIds` or `customData[].tileId`, an empty `enumValueId` on a tag that names tiles, and two `customData` entries for one tile, each as a `*loaderr.Error` at the offending field. Tags with an empty `tileIds` list (LDtk writes one per enum value) are skipped.
+- The LDtk loader refuses a tile ID outside `0..TileIDMask` in `enumTags[].tileIds` or `customData[].tileId`, an empty `enumValueId` on a tag that names tiles, and two `customData` entries for one tile, each as a `*loaderr.Error` at the offending field. Tags with an empty `tileIds` list (LDtk writes one per enum value) are skipped.
 
 ## Alternatives considered
 
