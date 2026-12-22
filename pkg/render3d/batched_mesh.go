@@ -18,10 +18,11 @@ import (
 var ErrInvalidBatchedMesh = errors.New("render3d: invalid batched mesh")
 
 const (
-	batchedMeshResourceOwner   = "batched_mesh"
-	defaultBatchedMaxVertices  = 4096
-	defaultBatchedMaxIndices   = 12288
-	defaultBatchedMaxInstances = 256
+	batchedMeshResourceOwner    = "batched_mesh"
+	defaultBatchedMaxVertices   = 4096
+	defaultBatchedMaxIndices    = 12288
+	defaultBatchedMaxInstances  = 256
+	batchedMeshUnframedRetire   = 8
 )
 
 // BatchedMeshOptions configures [NewBatchedMesh].
@@ -37,10 +38,10 @@ type BatchedMeshOptions struct {
 	// MaxInstances is the initial instance capacity (default 256).
 	// The instance buffer grows dynamically when visible instances exceed capacity.
 	MaxInstances int
-	// IndexFormat selects the initial index arena width: gpu.IndexUint32 (default
-	// when zero) or gpu.IndexUint16. When gpu.IndexUint16 is configured and a
-	// geometry exceeds 65535 vertices, the arena automatically promotes to
-	// gpu.IndexUint32 without rebuilding caller state.
+	// IndexFormat selects the initial index arena width: gpu.IndexUint16 (the
+	// zero value and compact default) or gpu.IndexUint32. When gpu.IndexUint16
+	// is active and a geometry exceeds 65535 vertices, the arena automatically
+	// promotes to gpu.IndexUint32 without rebuilding caller state.
 	IndexFormat gpu.IndexFormat
 	// Retained opts allocated GPU buffers into automatic restoration across device loss.
 	Retained bool
@@ -56,9 +57,9 @@ type arenaAllocator struct {
 	free []arenaSpan
 }
 
-func (a *arenaAllocator) alloc(n uint32) uint32 {
+func (a *arenaAllocator) alloc(n uint32) (uint32, bool) {
 	if n == 0 {
-		return 0
+		return 0, true
 	}
 	for i := range a.free {
 		if a.free[i].count >= n {
@@ -70,12 +71,15 @@ func (a *arenaAllocator) alloc(n uint32) uint32 {
 				a.free[i].start += n
 				a.free[i].count -= n
 			}
-			return start
+			return start, true
 		}
+	}
+	if n > math.MaxUint32-a.used {
+		return 0, false
 	}
 	start := a.used
 	a.used += n
-	return start
+	return start, true
 }
 
 func (a *arenaAllocator) freeSpan(start, count uint32) {
@@ -178,8 +182,12 @@ type BatchedMesh struct {
 	ibAlloc   arenaAllocator
 	ibShadow  []byte
 
-	instBuf *InstanceBuffer
-	retired []retiredInstanceBuf
+	instBuf         *InstanceBuffer
+	retiredInstBufs []*InstanceBuffer
+	retired         []retiredInstanceBuf
+	instCursor      int
+	lastBaseInst    uint32
+	frameStarted    bool
 
 	geoms       []batchedGeometry
 	freeGeoms   []int
@@ -215,9 +223,6 @@ func NewBatchedMesh(cx *core.Scope, dev *gpu.Device, opts BatchedMeshOptions) (*
 		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidBatchedMesh)
 	}
 	idxFmt := opts.IndexFormat
-	if idxFmt == 0 {
-		idxFmt = gpu.IndexUint32
-	}
 	if idxFmt != gpu.IndexUint16 && idxFmt != gpu.IndexUint32 {
 		return nil, fmt.Errorf("%w: unsupported index format %d", ErrInvalidBatchedMesh, idxFmt)
 	}
@@ -241,8 +246,15 @@ func NewBatchedMesh(cx *core.Scope, dev *gpu.Device, opts BatchedMeshOptions) (*
 		label = "render3d.batched_mesh"
 	}
 
+	if maxVerts > math.MaxInt/MeshVertexStride || maxVerts > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: initial vertex capacity %d overflows arena bounds", ErrInvalidBatchedMesh, maxVerts)
+	}
+	elemBytes := indexFormatBytes(idxFmt)
+	if maxIndices > math.MaxInt/int(elemBytes) {
+		return nil, fmt.Errorf("%w: initial index capacity %d overflows arena bounds", ErrInvalidBatchedMesh, maxIndices)
+	}
 	vbBytes := uint64(maxVerts) * MeshVertexStride
-	ibBytes := uint64(maxIndices) * indexFormatBytes(idxFmt)
+	ibBytes := uint64(maxIndices) * elemBytes
 	if lim := dev.Limits().MaxBufferSize; lim > 0 {
 		if vbBytes > lim {
 			return nil, fmt.Errorf("%w: initial vertex arena size %d exceeds MaxBufferSize %d", ErrInvalidBatchedMesh, vbBytes, lim)
@@ -411,22 +423,44 @@ func (b *BatchedMesh) encodeIndices(mesh *mesh3d.Mesh) (idxCount, idxAlloc uint3
 }
 
 // promoteIndexArena32 upgrades an IndexUint16 index arena to IndexUint32
-// transactionally, preserving every active geometry's index range and retiring
-// the previous 16-bit GPU buffer until BeginFrame/Close.
-func (b *BatchedMesh) promoteIndexArena32() error {
+// transactionally, sizing the 32-bit buffer to at least minCap indices in a
+// single allocation, preserving every active geometry's index range, and
+// retiring the previous 16-bit GPU buffer until BeginFrame/Close.
+func (b *BatchedMesh) promoteIndexArena32(minCap int) error {
 	if b.indexFormat == gpu.IndexUint32 {
 		return nil
 	}
+	const maxIdxCap = math.MaxInt / 4
+	usedIndices := int(b.ibAlloc.used)
+	want := max(b.ibCap, usedIndices, minCap)
+	if want > maxIdxCap {
+		return fmt.Errorf("%w: promoted index arena capacity %d overflows byte size", ErrInvalidBatchedMesh, want)
+	}
 	newCap := b.ibCap
-	if int(b.ibAlloc.used) > newCap {
-		newCap = int(b.ibAlloc.used)
+	if want > newCap {
+		if newCap > maxIdxCap/2 {
+			newCap = maxIdxCap
+		} else {
+			newCap *= 2
+		}
+		if newCap < want {
+			newCap = want
+		}
+		if lim := b.dev.Limits().MaxBufferSize; lim > 0 {
+			limCap := int(min(lim/4, uint64(maxIdxCap)))
+			if want > limCap {
+				return fmt.Errorf("%w: promoted index arena size %d exceeds MaxBufferSize %d", ErrInvalidBatchedMesh, uint64(want)*4, lim)
+			}
+			if newCap > limCap {
+				newCap = limCap
+			}
+		}
 	}
 	newBytes := uint64(newCap) * 4
 	nextBuf, nextScope, nextTrackID, err := b.createArenaBuffer(b.label+".indices", newBytes, gpu.UsageIndex|gpu.UsageCopyDst)
 	if err != nil {
 		return err
 	}
-	usedIndices := int(b.ibAlloc.used)
 	newShadow := make([]byte, usedIndices*4)
 	for i := range usedIndices {
 		off16 := i * 2
@@ -450,18 +484,30 @@ func (b *BatchedMesh) promoteIndexArena32() error {
 }
 
 func (b *BatchedMesh) ensureVertexCapacity(needVerts uint32) (grew bool, err error) {
-	if uint64(needVerts) > math.MaxInt32 {
+	const maxVertCap = min(math.MaxInt32, math.MaxInt/MeshVertexStride)
+	if uint64(needVerts) > maxVertCap {
 		return false, fmt.Errorf("%w: vertex arena size %d exceeds int32 baseVertex limit", ErrInvalidBatchedMesh, needVerts)
 	}
 	if int(needVerts) <= b.vbCap {
 		return false, nil
 	}
-	newCap := b.vbCap * 2
+	var newCap int
+	if b.vbCap > maxVertCap/2 {
+		newCap = maxVertCap
+	} else {
+		newCap = b.vbCap * 2
+	}
 	if newCap < int(needVerts) {
 		newCap = int(needVerts)
 	}
-	if uint64(newCap) > math.MaxInt32 {
-		newCap = math.MaxInt32
+	if lim := b.dev.Limits().MaxBufferSize; lim > 0 {
+		limCap := int(min(lim/MeshVertexStride, uint64(maxVertCap)))
+		if int(needVerts) > limCap {
+			return false, fmt.Errorf("%w: vertex arena size %d exceeds MaxBufferSize %d", ErrInvalidBatchedMesh, uint64(needVerts)*MeshVertexStride, lim)
+		}
+		if newCap > limCap {
+			newCap = limCap
+		}
 	}
 	nextBuf, nextScope, nextTrackID, err := b.createArenaBuffer(b.label+".vertices", uint64(newCap)*MeshVertexStride, gpu.UsageVertex|gpu.UsageCopyDst)
 	if err != nil {
@@ -476,17 +522,38 @@ func (b *BatchedMesh) ensureVertexCapacity(needVerts uint32) (grew bool, err err
 }
 
 func (b *BatchedMesh) ensureIndexCapacity(needIndices uint32) (grew bool, err error) {
+	elemBytes := indexFormatBytes(b.indexFormat)
+	maxIdxCap := math.MaxInt / int(elemBytes)
+	if uint64(needIndices) > uint64(maxIdxCap) {
+		return false, fmt.Errorf("%w: index arena size %d overflows byte size", ErrInvalidBatchedMesh, needIndices)
+	}
 	if int(needIndices) <= b.ibCap {
 		return false, nil
 	}
-	newCap := b.ibCap * 2
+	var newCap int
+	if b.ibCap > maxIdxCap/2 {
+		newCap = maxIdxCap
+	} else {
+		newCap = b.ibCap * 2
+	}
 	if newCap < int(needIndices) {
 		newCap = int(needIndices)
 	}
-	if b.indexFormat == gpu.IndexUint16 && newCap%2 != 0 {
+	if b.indexFormat == gpu.IndexUint16 && newCap%2 != 0 && newCap < maxIdxCap {
 		newCap++
 	}
-	elemBytes := indexFormatBytes(b.indexFormat)
+	if lim := b.dev.Limits().MaxBufferSize; lim > 0 {
+		limCap := int(min(lim/elemBytes, uint64(maxIdxCap)))
+		if b.indexFormat == gpu.IndexUint16 && limCap%2 != 0 {
+			limCap--
+		}
+		if int(needIndices) > limCap {
+			return false, fmt.Errorf("%w: index arena size %d exceeds MaxBufferSize %d", ErrInvalidBatchedMesh, uint64(needIndices)*elemBytes, lim)
+		}
+		if newCap > limCap {
+			newCap = limCap
+		}
+	}
 	nextBuf, nextScope, nextTrackID, err := b.createArenaBuffer(b.label+".indices", uint64(newCap)*elemBytes, gpu.UsageIndex|gpu.UsageCopyDst)
 	if err != nil {
 		return false, err
@@ -505,7 +572,9 @@ func writeShadowBytes(shadow []byte, byteOff int, data []byte) []byte {
 		if end <= cap(shadow) {
 			oldLen := len(shadow)
 			shadow = shadow[:end]
-			clear(shadow[oldLen:byteOff])
+			if byteOff > oldLen {
+				clear(shadow[oldLen:byteOff])
+			}
 		} else {
 			newCap := cap(shadow) * 2
 			if newCap < end {
@@ -567,7 +636,11 @@ func (b *BatchedMesh) AddGeometry(mesh *mesh3d.Mesh) (int, error) {
 		return -1, err
 	}
 	if b.indexFormat == gpu.IndexUint16 && mesh.Uses32BitIndices() {
-		if err := b.promoteIndexArena32(); err != nil {
+		idxNeed := len(mesh.Positions)
+		if mesh.Indexed() {
+			idxNeed = len(mesh.Indices)
+		}
+		if err := b.promoteIndexArena32(int(b.ibAlloc.used) + idxNeed); err != nil {
 			return -1, err
 		}
 	}
@@ -576,12 +649,18 @@ func (b *BatchedMesh) AddGeometry(mesh *mesh3d.Mesh) (int, error) {
 	b.vertStaging = mesh.AppendVertexData(b.vertStaging[:0])
 	iCount, iAlloc, iBytes := b.encodeIndices(mesh)
 
-	vStart := b.vbAlloc.alloc(vCount)
-	if uint64(vStart) > math.MaxInt32 {
-		b.vbAlloc.freeSpan(vStart, vCount)
-		return -1, fmt.Errorf("%w: vertex base offset %d exceeds int32 baseVertex range", ErrInvalidBatchedMesh, vStart)
+	vStart, ok := b.vbAlloc.alloc(vCount)
+	if !ok || uint64(vStart) > math.MaxInt32 {
+		if ok {
+			b.vbAlloc.freeSpan(vStart, vCount)
+		}
+		return -1, fmt.Errorf("%w: vertex base offset overflows int32 baseVertex range", ErrInvalidBatchedMesh)
 	}
-	iStart := b.ibAlloc.alloc(iAlloc)
+	iStart, ok := b.ibAlloc.alloc(iAlloc)
+	if !ok {
+		b.vbAlloc.freeSpan(vStart, vCount)
+		return -1, fmt.Errorf("%w: index arena offset overflows uint32 range", ErrInvalidBatchedMesh)
+	}
 	if err := b.writeGeometrySpans(vStart, iStart, b.vertStaging, iBytes); err != nil {
 		b.vbAlloc.freeSpan(vStart, vCount)
 		b.ibAlloc.freeSpan(iStart, iAlloc)
@@ -627,7 +706,11 @@ func (b *BatchedMesh) SetGeometryAt(geomID int, mesh *mesh3d.Mesh) error {
 		return err
 	}
 	if b.indexFormat == gpu.IndexUint16 && mesh.Uses32BitIndices() {
-		if err := b.promoteIndexArena32(); err != nil {
+		idxNeed := len(mesh.Positions)
+		if mesh.Indexed() {
+			idxNeed = len(mesh.Indices)
+		}
+		if err := b.promoteIndexArena32(int(b.ibAlloc.used) + idxNeed); err != nil {
 			return err
 		}
 	}
@@ -640,10 +723,13 @@ func (b *BatchedMesh) SetGeometryAt(geomID int, mesh *mesh3d.Mesh) error {
 	vStart := old.vertexStart
 	vRelocated := false
 	if vCount > old.vertexAlloc {
-		vStart = b.vbAlloc.alloc(vCount)
-		if uint64(vStart) > math.MaxInt32 {
-			b.vbAlloc.freeSpan(vStart, vCount)
-			return fmt.Errorf("%w: vertex base offset %d exceeds int32 baseVertex range", ErrInvalidBatchedMesh, vStart)
+		var ok bool
+		vStart, ok = b.vbAlloc.alloc(vCount)
+		if !ok || uint64(vStart) > math.MaxInt32 {
+			if ok {
+				b.vbAlloc.freeSpan(vStart, vCount)
+			}
+			return fmt.Errorf("%w: vertex base offset overflows int32 baseVertex range", ErrInvalidBatchedMesh)
 		}
 		vRelocated = true
 	}
@@ -651,7 +737,14 @@ func (b *BatchedMesh) SetGeometryAt(geomID int, mesh *mesh3d.Mesh) error {
 	iStart := old.indexStart
 	iRelocated := false
 	if iAlloc > old.indexAlloc {
-		iStart = b.ibAlloc.alloc(iAlloc)
+		var ok bool
+		iStart, ok = b.ibAlloc.alloc(iAlloc)
+		if !ok {
+			if vRelocated {
+				b.vbAlloc.freeSpan(vStart, vCount)
+			}
+			return fmt.Errorf("%w: index arena offset overflows uint32 range", ErrInvalidBatchedMesh)
+		}
 		iRelocated = true
 	}
 
@@ -999,16 +1092,70 @@ func (b *BatchedMesh) Prepare(frustum *math3d.Frustum) (int, error) {
 		writeInstanceRecordRGBA(rec, inst.matrix, inst.color, true, inst.custom, true)
 	}
 
-	// Skip redundant GPU uploads when the compacted bytes are identical to the
-	// last upload (eliminates redundant WriteBuffer clones in steady state).
-	if !b.lastUploadedValid || !bytes.Equal(b.instScratch, b.lastUploaded) {
-		if err := b.instBuf.UploadBytes(b.instScratch); err != nil {
+	// Reuse the preceding upload's base instance when the compacted bytes are
+	// identical (eliminating redundant WriteBuffer clones in steady state).
+	// Otherwise append at instCursor inside the current frame's ring so earlier
+	// draws recorded in the same command encoder are never overwritten.
+	var baseInstance uint32
+	if b.lastUploadedValid && bytes.Equal(b.instScratch, b.lastUploaded) {
+		baseInstance = b.lastBaseInst
+	} else {
+		if b.instCursor+totalVisible > b.instBuf.Capacity() {
+			const maxCap = math.MaxInt / InstanceStride
+			want := b.instCursor + totalVisible
+			if want > maxCap {
+				return 0, fmt.Errorf("%w: instance buffer capacity %d overflows byte size", ErrInvalidBatchedMesh, want)
+			}
+			var nextCap int
+			if b.instBuf.Capacity() > maxCap/2 {
+				nextCap = maxCap
+			} else {
+				nextCap = b.instBuf.Capacity() * 2
+			}
+			if nextCap < want {
+				nextCap = want
+			}
+			next, err := NewInstanceBuffer(b.cx, b.dev, InstanceBufferOptions{
+				Label:    b.label + ".instances",
+				Capacity: nextCap,
+				Retained: b.retained,
+			})
+			if err != nil {
+				return 0, err
+			}
+			b.retiredInstBufs = append(b.retiredInstBufs, b.instBuf)
+			if !b.frameStarted && len(b.retiredInstBufs) > batchedMeshUnframedRetire {
+				drop := len(b.retiredInstBufs) - batchedMeshUnframedRetire
+				for i := range drop {
+					if b.retiredInstBufs[i] != nil {
+						_ = b.retiredInstBufs[i].Close()
+						b.retiredInstBufs[i] = nil
+					}
+				}
+				copy(b.retiredInstBufs, b.retiredInstBufs[drop:])
+				for i := len(b.retiredInstBufs) - drop; i < len(b.retiredInstBufs); i++ {
+					b.retiredInstBufs[i] = nil
+				}
+				b.retiredInstBufs = b.retiredInstBufs[:batchedMeshUnframedRetire]
+			}
+			b.instBuf = next
+			b.instCursor = 0
+		}
+		if err := b.instBuf.writeBytesAt(b.instCursor, b.instScratch); err != nil {
 			b.lastUploadedValid = false
 			return 0, err
 		}
+		baseInstance = uint32(b.instCursor)
+		b.instCursor += totalVisible
+		b.lastBaseInst = baseInstance
 		b.lastUploaded = grow(b.lastUploaded[:0], len(b.instScratch))[:len(b.instScratch)]
 		copy(b.lastUploaded, b.instScratch)
 		b.lastUploadedValid = true
+	}
+	if baseInstance != 0 {
+		for i := range b.drawRanges {
+			b.drawRanges[i].firstInstance += baseInstance
+		}
 	}
 	return totalVisible, nil
 }
@@ -1159,6 +1306,8 @@ func (b *BatchedMesh) IndexFormat() gpu.IndexFormat {
 }
 
 // InstanceBuffer returns the internal dynamic [InstanceBuffer], or nil.
+// The returned buffer is read-only for inspection and binding; do not mutate it
+// externally, as [BatchedMesh] manages its ring cursor and compacted layout.
 func (b *BatchedMesh) InstanceBuffer() *InstanceBuffer {
 	if b == nil {
 		return nil
@@ -1184,13 +1333,18 @@ func (b *BatchedMesh) ByteSize() uint64 {
 	return total
 }
 
-// BeginFrame releases any vertex, index, or instance GPU buffers retired by
-// earlier growth or index-format promotion. Call once per frame after the
-// previous frame's command encoder has been submitted.
+// BeginFrame resets the per-frame instance ring cursor and releases any vertex,
+// index, or instance GPU buffers retired by earlier growth or index-format
+// promotion. Call once per frame after the previous frame's command encoder has
+// been submitted.
 func (b *BatchedMesh) BeginFrame() {
 	if b == nil || b.closed {
 		return
 	}
+	b.frameStarted = true
+	b.instCursor = 0
+	b.lastBaseInst = 0
+	b.lastUploadedValid = false
 	_ = b.flushRetired()
 	if b.instBuf != nil {
 		b.instBuf.BeginFrame()
@@ -1204,6 +1358,13 @@ func (b *BatchedMesh) flushRetired() error {
 		b.retired[i] = retiredInstanceBuf{}
 	}
 	b.retired = b.retired[:0]
+	for i, ib := range b.retiredInstBufs {
+		if ib != nil {
+			err = errors.Join(err, ib.Close())
+			b.retiredInstBufs[i] = nil
+		}
+	}
+	b.retiredInstBufs = b.retiredInstBufs[:0]
 	return err
 }
 

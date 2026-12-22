@@ -1284,17 +1284,8 @@ func (c *GPUCuller) CullMultiMesh(target ComputePassTarget, m MultiMesh, opts GP
 	if m.Mesh == nil || !m.Mesh.Valid() {
 		return GPUCullResult{}, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: MultiMesh has nil or invalid Mesh"}
 	}
-	n := m.Count()
 	c.cpuBoundsTmp = m.WorldBounds(c.cpuBoundsTmp[:0])
-
-	colors, custom := m.Colors, m.CustomData
-	if len(colors) != 0 {
-		colors = colors[:n]
-	}
-	if len(custom) != 0 {
-		custom = custom[:n]
-	}
-	c.instScratch = AppendInstanceData(c.instScratch[:0], m.Transforms[:n], colors, custom)
+	c.instScratch = m.appendVisibleInstanceData(c.instScratch[:0])
 
 	draw := GPUIndirectDrawSpec{
 		Mesh:    m.Mesh,

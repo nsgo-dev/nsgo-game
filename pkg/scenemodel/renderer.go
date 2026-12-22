@@ -5809,7 +5809,7 @@ func (r *Renderer) drawList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw,
 	}
 }
 
-// DrawOpaque records the opaque, cutout and alpha-hashed parts Prepare planned into pass, followed by their inverted-hull outlines (none in ShadingDepth, ShadingNormal and ShadingObjectID), along with any visible terrain chunks, static fur strands and opaque/cutout foliage, then the scene decals projected onto them (none in auxiliary passes), and last the opaque and cutout parts that do not test depth.
+// DrawOpaque records the opaque, cutout and alpha-hashed parts Prepare planned into pass, followed by their inverted-hull outlines (none in ShadingDepth, ShadingNormal and ShadingObjectID), along with any visible terrain chunks, static fur strands and opaque/cutout foliage, then the scene decals projected onto them (none in auxiliary passes), and last the opaque and cutout parts that do not test depth. Eligible multi-instance opaque batches are submitted automatically through a shared GPU instance buffer; callers submitting multiple Prepare/DrawOpaque pairs into one command encoder must call BeginFrame once per submitted frame/encoder.
 func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
