@@ -290,3 +290,126 @@ func TestGPUEmitter3DFiresScheduledBurstsLikeTheCPU(t *testing.T) {
 		t.Fatalf("after Clear GPU Count = %d, want 40", g.Count())
 	}
 }
+
+func TestEmitter3DScheduledBurstsRollCountMaxAndProbability(t *testing.T) {
+	ranged := particles.Emitter3DConfig{
+		MaxParticles: 1000,
+		LifetimeMin:  5 * time.Second,
+		LifetimeMax:  5 * time.Second,
+		Bursts:       []particles.Burst{{Count: 2, CountMax: 6, Cycles: 20, Interval: 10 * time.Millisecond}},
+		Seed:         21,
+	}
+	e := particles.NewEmitter3D(ranged)
+	e.Step(time.Second)
+	if got := e.Count(); got <= 40 || got >= 120 {
+		t.Fatalf("20 firings of 2..6 particles Count = %d, want strictly between 40 and 120", got)
+	}
+	again := particles.NewEmitter3D(ranged)
+	again.Step(time.Second)
+	if again.Count() != e.Count() {
+		t.Fatalf("same seed Count = %d, first run %d", again.Count(), e.Count())
+	}
+
+	chance := particles.Emitter3DConfig{
+		MaxParticles: 1000,
+		LifetimeMin:  5 * time.Second,
+		LifetimeMax:  5 * time.Second,
+		Bursts:       []particles.Burst{{Count: 3, Cycles: 40, Interval: 10 * time.Millisecond, Probability: 0.5}},
+		Seed:         22,
+	}
+	c := particles.NewEmitter3D(chance)
+	c.Step(time.Second)
+	if got := c.Count(); got <= 0 || got >= 120 || got%3 != 0 {
+		t.Fatalf("40 firings of 3 particles at probability 0.5 Count = %d, want a multiple of 3 strictly between 0 and 120", got)
+	}
+}
+
+func TestEmitter3DScheduledBurstsKillOldestOnOverflow(t *testing.T) {
+	e := particles.NewEmitter3D(particles.Emitter3DConfig{
+		MaxParticles: 10,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  5 * time.Second,
+		LifetimeMax:  5 * time.Second,
+		Bursts: []particles.Burst{
+			{Count: 10},
+			{Time: 100 * time.Millisecond, Count: 4},
+		},
+		Seed: 23,
+	})
+	e.Step(50 * time.Millisecond)
+	e.Step(100 * time.Millisecond)
+	if got := e.Count(); got != 10 {
+		t.Fatalf("Count = %d, want MaxParticles 10", got)
+	}
+	young := 0
+	for _, p := range e.Particles() {
+		if p.Age < 100*time.Millisecond {
+			young++
+		}
+	}
+	if young != 4 {
+		t.Fatalf("%d particles from the second burst, want 4 replacing the oldest", young)
+	}
+}
+
+func TestGPUEmitter3DRollsScheduledBurstsLikeTheCPU(t *testing.T) {
+	cfg := particles.Emitter3DConfig{
+		Simulation:   particles.SimulationGPU,
+		MaxParticles: 64,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  5 * time.Second,
+		LifetimeMax:  5 * time.Second,
+		Bursts: []particles.Burst{
+			{Count: 1, CountMax: 5, Cycles: -1, Interval: 20 * time.Millisecond, Probability: 0.7},
+		},
+		Seed: 24,
+	}
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	g, err := particles.NewGPUEmitter3D(nil, sr.Device(), cfg, particles.GPUEmitter3DOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUEmitter3D: %v", err)
+	}
+	defer g.Close()
+	cpu := particles.NewEmitter3D(cfg)
+	for i := range 30 {
+		g.Step(30 * time.Millisecond)
+		cpu.Step(30 * time.Millisecond)
+		if g.Count() != cpu.Count() {
+			t.Fatalf("step %d: GPU Count = %d, CPU %d", i, g.Count(), cpu.Count())
+		}
+	}
+	if cpu.Count() != 64 {
+		t.Fatalf("CPU Count = %d, want the 64 cap reached", cpu.Count())
+	}
+}
+
+func TestConfig3DRingInnerRadiusWithArcAndNegativeZero(t *testing.T) {
+	cfg := particles.Emitter3DConfig{Shape: particles.RingThick3D(2, 1).Arc(math.Pi)}
+	data, err := particles.MarshalConfig3DYAML(cfg)
+	if err != nil {
+		t.Fatalf("MarshalConfig3DYAML: %v", err)
+	}
+	got, err := particles.UnmarshalConfig3DYAML(data)
+	if err != nil {
+		t.Fatalf("UnmarshalConfig3DYAML: %v", err)
+	}
+	if !reflect.DeepEqual(got.Shape, cfg.Shape) {
+		t.Fatalf("shape round trip = %#v, want %#v", got.Shape, cfg.Shape)
+	}
+
+	negZero := particles.Emitter3DConfig{Shape: particles.RingThick3D(2, float32(math.Copysign(0, -1)))}
+	y, err := particles.MarshalConfig3DYAML(negZero)
+	if err != nil {
+		t.Fatalf("MarshalConfig3DYAML(-0): %v", err)
+	}
+	if !strings.Contains(string(y), "innerRadius: 0\n") {
+		t.Fatalf("innerRadius -0 not written as 0:\n%s", y)
+	}
+	loaded, err := particles.UnmarshalConfig3DYAML([]byte("version: 1\nshape:\n  kind: ring\n  radius: 2\n  innerRadius: -0\n"))
+	if err != nil {
+		t.Fatalf("UnmarshalConfig3DYAML(-0): %v", err)
+	}
+	if !reflect.DeepEqual(loaded.Shape, particles.RingThick3D(2, 0)) {
+		t.Fatalf("innerRadius -0 loaded as %#v, want RingThick3D(2, 0)", loaded.Shape)
+	}
+}
