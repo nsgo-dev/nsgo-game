@@ -4,4 +4,4 @@
 
 ### Changed
 
-- `game/sprite`: `LoadAtlas` accepts rotated TexturePacker frames as `Frame.Rotated` instead of refusing them, and sprites, nine-slices, effects and `game/skeletal` meshes draw them upright (#4122).
+- `game/sprite`: `LoadAtlas` accepts rotated TexturePacker frames as `Frame.Rotated` instead of refusing them, and sprites, nine-slices, tiling sprites, `Frame.SubRect`, effects and `game/skeletal` meshes draw them upright; `EffectShader` returns an error for rotated and mesh frames (#4122).

@@ -34,7 +34,7 @@ if err != nil {
 
 ### 导出设置与缩放
 
-- **旋转**：TexturePacker 旋转过的帧（`"rotated": true`，顺时针转四分之一圈存放）加载后 `Frame.Rotated` 为真，精灵、九宫格和效果绘制时会把它转回来，看起来与正向打包的帧相同。
+- **旋转**：TexturePacker 旋转过的帧（`"rotated": true`，顺时针转四分之一圈存放）加载后 `Frame.Rotated` 为真，精灵、九宫格、平铺精灵、`Frame.SubRect` 截取的部分和效果绘制时会把它转回来，看起来与正向打包的帧相同。`EffectShader` 拒绝旋转帧和网格帧，这类帧请通过 `Batch` 绘制。
 - **多边形打包**：TexturePacker Polygon 算法写出的 `vertices`、`verticesUV` 和 `triangles` 加载为 `Frame.Mesh`。帧带网格的精灵只绘制网格的三角形，不会画出多边形打包图集中与它共用矩形的相邻帧碎片。碰撞 `Shapes`、`Points`、轴心和命中检测仍使用未裁剪帧的点坐标。
 - **帧名称唯一**：重复的帧名称会返回错误。
 - **高倍图（`meta.scale`）**：所有帧矩形、偏移量和原始尺寸都会除以 `meta.scale`（默认为 `1`）。以 `"scale": "2"` 导出的 2x 图集会换算为 1x 点坐标，与 NSGo 的点坐标系一致。
