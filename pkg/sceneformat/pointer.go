@@ -20,7 +20,8 @@ const (
 	HitBounds
 	// HitShapes tests Sprite.Frame.Shapes when present, falling back to untrimmed frame bounds.
 	HitShapes
-	// HitAlpha tests the sprite's atlas pixel alpha against BuiltObject.AlphaHitThreshold (0 defaults to 1).
+	// HitAlpha tests the sprite's atlas pixel alpha against BuiltObject.AlphaHitThreshold
+	// (inheriting BuiltScene.AlphaHitThreshold when 0, and defaulting to 1 when both are 0).
 	HitAlpha
 )
 
@@ -77,6 +78,8 @@ type BuiltPointerEvent struct {
 
 	propagationStopped          bool
 	immediatePropagationStopped bool
+	fromTouch                   bool
+	buttonsExplicit             bool
 }
 
 // StopPropagation prevents further propagation after the current node finishes running its callbacks.
@@ -105,11 +108,17 @@ func (e *BuiltPointerEvent) ImmediatePropagationStopped() bool {
 }
 
 type builtPointerState struct {
-	hoverChain  []*BuiltObject // root-to-target chain of currently entered objects
-	captured    *BuiltObject
-	lastViewPos core.Point
-	buttons     uint32
-	seq         uint64
+	hoverChain   []*BuiltObject // root-to-innermost chain of actually entered EventAuto objects
+	hoverTarget  *BuiltObject
+	hoverRepeatX float32
+	hoverRepeatY float32
+	captured     *BuiltObject
+	capRepeatX   float32
+	capRepeatY   float32
+	lastViewPos  core.Point
+	buttons      uint32
+	seq          uint64
+	hoverGen     uint64
 }
 
 // BuiltPointerDispatcher tracks stateful multi-pointer hover transitions,
@@ -168,14 +177,22 @@ func (d *BuiltPointerDispatcher) state(pointerID int64, create bool) *builtPoint
 // Capture locks pointerID to target so subsequent PointerMove, PointerUp, and
 // PointerCancel events route through target's parent chain even when the pointer
 // moves off target, until ReleaseCapture, PointerUp, or PointerCancel.
+// Returns false when target is missing, freed, hidden, culled, or disabled.
 func (d *BuiltPointerDispatcher) Capture(pointerID int64, target *BuiltObject) bool {
-	if d == nil || d.Scene == nil || target == nil || target.isDead() {
+	if d == nil || d.Scene == nil || !d.objectStillActive(target) {
 		return false
 	}
 	st := d.state(pointerID, true)
 	d.seq++
 	st.seq = d.seq
 	st.captured = target
+	if st.hoverTarget != nil && (st.hoverTarget == target || slices.Contains(st.hoverChain, target)) {
+		st.capRepeatX = st.hoverRepeatX
+		st.capRepeatY = st.hoverRepeatY
+	} else {
+		st.capRepeatX = 0
+		st.capRepeatY = 0
+	}
 	return true
 }
 
@@ -186,13 +203,21 @@ func (d *BuiltPointerDispatcher) ReleaseCapture(pointerID int64) bool {
 		return false
 	}
 	st.captured = nil
+	st.capRepeatX = 0
+	st.capRepeatY = 0
 	return true
 }
 
-// Captured returns the BuiltObject currently capturing pointerID, or nil if none.
+// Captured returns the BuiltObject currently capturing pointerID if it is still active, or nil if none.
 func (d *BuiltPointerDispatcher) Captured(pointerID int64) *BuiltObject {
 	st := d.state(pointerID, false)
-	if st == nil || st.captured == nil || st.captured.isDead() {
+	if st == nil || st.captured == nil {
+		return nil
+	}
+	if !d.objectStillActive(st.captured) {
+		st.captured = nil
+		st.capRepeatX = 0
+		st.capRepeatY = 0
 		return nil
 	}
 	return st.captured
@@ -201,7 +226,13 @@ func (d *BuiltPointerDispatcher) Captured(pointerID int64) *BuiltObject {
 // Hovered returns the innermost BuiltObject currently hovered by pointerID, or nil if none.
 func (d *BuiltPointerDispatcher) Hovered(pointerID int64) *BuiltObject {
 	st := d.state(pointerID, false)
-	if st == nil || len(st.hoverChain) == 0 {
+	if st == nil {
+		return nil
+	}
+	if st.hoverTarget != nil {
+		return st.hoverTarget
+	}
+	if len(st.hoverChain) == 0 {
 		return nil
 	}
 	return st.hoverChain[len(st.hoverChain)-1]
@@ -221,10 +252,14 @@ func (d *BuiltPointerDispatcher) Cursor() core.Cursor {
 		if st == nil {
 			continue
 		}
-		if st.captured != nil && !st.captured.isDead() && (bestCap == nil || st.seq > bestCap.seq) {
+		if st.captured != nil && d.objectStillActive(st.captured) && (bestCap == nil || st.seq > bestCap.seq) {
 			bestCap = st
 		}
-		if len(st.hoverChain) > 0 && d.objectStillHoverable(st.hoverChain[len(st.hoverChain)-1]) && (bestHover == nil || st.seq > bestHover.seq) {
+		top := st.hoverTarget
+		if top == nil && len(st.hoverChain) > 0 {
+			top = st.hoverChain[len(st.hoverChain)-1]
+		}
+		if top != nil && d.objectStillActive(top) && (bestHover == nil || st.seq > bestHover.seq) {
 			bestHover = st
 		}
 	}
@@ -235,7 +270,11 @@ func (d *BuiltPointerDispatcher) Cursor() core.Cursor {
 		return core.CursorDefault
 	}
 	if bestHover != nil {
-		if c := resolveBuiltCursor(bestHover.hoverChain[len(bestHover.hoverChain)-1]); c != core.CursorAuto {
+		top := bestHover.hoverTarget
+		if top == nil && len(bestHover.hoverChain) > 0 {
+			top = bestHover.hoverChain[len(bestHover.hoverChain)-1]
+		}
+		if c := resolveBuiltCursor(top); c != core.CursorAuto {
 			return c
 		}
 	}
@@ -251,31 +290,40 @@ func (d *BuiltPointerDispatcher) CursorFor(pointerID int64) core.Cursor {
 	if st == nil {
 		return core.CursorDefault
 	}
-	if st.captured != nil && !st.captured.isDead() {
+	if st.captured != nil && d.objectStillActive(st.captured) {
 		if c := resolveBuiltCursor(st.captured); c != core.CursorAuto {
 			return c
 		}
 		return core.CursorDefault
 	}
-	if len(st.hoverChain) > 0 {
-		top := st.hoverChain[len(st.hoverChain)-1]
-		if d.objectStillHoverable(top) {
-			if c := resolveBuiltCursor(top); c != core.CursorAuto {
-				return c
-			}
+	top := st.hoverTarget
+	if top == nil && len(st.hoverChain) > 0 {
+		top = st.hoverChain[len(st.hoverChain)-1]
+	}
+	if top != nil && d.objectStillActive(top) {
+		if c := resolveBuiltCursor(top); c != core.CursorAuto {
+			return c
 		}
 	}
 	return core.CursorDefault
 }
 
+// resolveBuiltCursor validates the entire ancestor chain before returning any descendant's cursor.
 func resolveBuiltCursor(bo *BuiltObject) core.Cursor {
-	chain := builtAncestorChain(bo)
-	for i := len(chain) - 1; i >= 0; i-- {
-		n := chain[i]
-		if n.EventMode == scene.EventNone {
+	var buf [16]*BuiltObject
+	chain := appendBuiltAncestorChain(buf[:0], bo)
+	if len(chain) == 0 {
+		return core.CursorAuto
+	}
+	// First check the full chain for any dead, hidden, or EventNone ancestor.
+	for _, n := range chain {
+		if n == nil || n.isDead() || !n.WorldVisible || n.EventMode == scene.EventNone {
 			return core.CursorAuto
 		}
-		if n.Cursor != core.CursorAuto {
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		n := chain[i]
+		if n.EventMode == scene.EventAuto && n.Cursor != core.CursorAuto {
 			return n.Cursor
 		}
 	}
@@ -353,11 +401,22 @@ func (d *BuiltPointerDispatcher) Leave(pointerID int64) bool {
 		return false
 	}
 	st := d.state(pointerID, false)
-	if st == nil || len(st.hoverChain) == 0 {
+	if st == nil {
+		return false
+	}
+	st.hoverGen++
+	st.hoverTarget = nil
+	if len(st.hoverChain) == 0 {
+		if st.captured == nil && st.buttons == 0 {
+			delete(d.pointers, pointerID)
+		}
 		return false
 	}
 	old := st.hoverChain
+	oldRX, oldRY := st.hoverRepeatX, st.hoverRepeatY
 	st.hoverChain = nil
+	st.hoverRepeatX = 0
+	st.hoverRepeatY = 0
 	ev := BuiltPointerEvent{
 		Type:      scene.PointerLeave,
 		PointerID: pointerID,
@@ -365,7 +424,11 @@ func (d *BuiltPointerDispatcher) Leave(pointerID int64) bool {
 		ViewPos:   st.lastViewPos,
 		ScreenPos: st.lastViewPos,
 	}
-	return d.fireLeaveChain(old, ev)
+	ran := d.fireLeaveChain(old, oldRX, oldRY, ev)
+	if cur := d.pointers[pointerID]; cur == st && len(st.hoverChain) == 0 && st.captured == nil && st.buttons == 0 {
+		delete(d.pointers, pointerID)
+	}
+	return ran
 }
 
 // LeaveAll fires PointerLeave on every currently hovered pointer and clears hover state.
@@ -375,7 +438,7 @@ func (d *BuiltPointerDispatcher) LeaveAll() bool {
 	}
 	ids := make([]int64, 0, len(d.pointers))
 	for id, st := range d.pointers {
-		if st != nil && len(st.hoverChain) > 0 {
+		if st != nil && (len(st.hoverChain) > 0 || st.hoverTarget != nil) {
 			ids = append(ids, id)
 		}
 	}
@@ -390,23 +453,23 @@ func (d *BuiltPointerDispatcher) LeaveAll() bool {
 
 // HandleMouseMove adapts an NSGo core.MouseEvent to PointerMove on pointer ID 0.
 func (d *BuiltPointerDispatcher) HandleMouseMove(ev core.MouseEvent) bool {
-	var buttons uint32
-	if ev.PressedButton != core.MouseButtonNone {
-		buttons = 1 << uint(ev.PressedButton)
-	}
 	screen := ev.PagePosition
 	if screen == (core.Point{}) {
 		screen = ev.Position
 	}
-	return d.Dispatch(BuiltPointerEvent{
+	pev := BuiltPointerEvent{
 		Type:      scene.PointerMove,
 		PointerID: 0,
 		Button:    ev.PressedButton,
-		Buttons:   buttons,
 		ViewPos:   ev.Position,
 		ScreenPos: screen,
 		Modifiers: ev.Modifiers,
-	})
+	}
+	if ev.PressedButton == core.MouseButtonNone {
+		pev.Buttons = 0
+		pev.buttonsExplicit = true
+	}
+	return d.Dispatch(pev)
 }
 
 // HandleMouseDown adapts an NSGo core.MouseButtonEvent to PointerDown on pointer ID 0.
@@ -457,6 +520,7 @@ func (d *BuiltPointerDispatcher) HandleWheel(ev core.WheelEvent) bool {
 }
 
 // HandleTouch adapts an NSGo core.TouchEvent (one or more fingers) keyed by each finger's Touch.ID.
+// Lifted or cancelled touch fingers fire PointerLeave and release their tracked state.
 func (d *BuiltPointerDispatcher) HandleTouch(ev core.TouchEvent) bool {
 	if d == nil || d.Scene == nil || len(ev.Touches) == 0 {
 		return false
@@ -495,6 +559,7 @@ func (d *BuiltPointerDispatcher) HandleTouch(ev core.TouchEvent) bool {
 			PointerID: int64(t.ID),
 			ViewPos:   t.Position,
 			ScreenPos: screen,
+			fromTouch: true,
 		}) {
 			handled = true
 		}
@@ -538,8 +603,11 @@ func (d *BuiltPointerDispatcher) Dispatch(ev BuiltPointerEvent) bool {
 		ev.ScreenPos = st.lastViewPos
 	}
 
-	// Synchronize button bitmask.
-	if ev.Buttons != 0 {
+	// Synchronize button bitmask without clobbering multi-button holds on move
+	// while clearing stale bits when HandleMouseMove reports MouseButtonNone.
+	if ev.buttonsExplicit {
+		st.buttons = ev.Buttons
+	} else if ev.Buttons != 0 {
 		st.buttons = ev.Buttons
 	} else {
 		switch ev.Type {
@@ -551,51 +619,84 @@ func (d *BuiltPointerDispatcher) Dispatch(ev BuiltPointerEvent) bool {
 			if ev.Button != core.MouseButtonNone {
 				st.buttons &^= 1 << uint(ev.Button)
 			}
+		case scene.PointerMove:
+			if ev.Button != core.MouseButtonNone {
+				st.buttons |= 1 << uint(ev.Button)
+			}
 		case scene.PointerCancel:
 			st.buttons = 0
 		}
 		ev.Buttons = st.buttons
 	}
 
-	// PointerCancel targets captured (or hovered) object, releases capture, and clears hover.
+	// PointerCancel targets active captured (or hovered) object, releases capture, clears hover, and cleans up state.
 	if ev.Type == scene.PointerCancel {
-		target := st.captured
+		st.hoverGen++
+		var target *BuiltObject
+		var targetRX, targetRY float32
+		if st.captured != nil && d.objectStillActive(st.captured) {
+			target = st.captured
+			targetRX, targetRY = st.capRepeatX, st.capRepeatY
+		}
 		if target == nil && len(st.hoverChain) > 0 {
-			target = st.hoverChain[len(st.hoverChain)-1]
+			cand := st.hoverChain[len(st.hoverChain)-1]
+			if d.objectStillActive(cand) {
+				target = cand
+				targetRX, targetRY = st.hoverRepeatX, st.hoverRepeatY
+			}
 		}
 		st.captured = nil
+		st.capRepeatX = 0
+		st.capRepeatY = 0
 		oldChain := st.hoverChain
+		oldRX, oldRY := st.hoverRepeatX, st.hoverRepeatY
 		st.hoverChain = nil
+		st.hoverTarget = nil
+		st.hoverRepeatX = 0
+		st.hoverRepeatY = 0
+		delete(d.pointers, ev.PointerID)
+
 		handled := false
-		if target != nil && !target.isDead() {
+		if target != nil {
 			layer, lx, ly := d.objectLayerPoint(target, ev.ViewPos)
-			handled = d.propagate(target, layer, lx, ly, ev)
+			handled = d.propagate(target, layer, lx-targetRX, ly-targetRY, ev)
 		}
 		if len(oldChain) > 0 {
-			leaveEv := ev
-			leaveEv.Type = scene.PointerLeave
-			if d.fireLeaveChain(oldChain, leaveEv) {
+			leaveEv := makeBuiltHoverEvent(ev, scene.PointerLeave)
+			if d.fireLeaveChain(oldChain, oldRX, oldRY, leaveEv) {
 				handled = true
 			}
 		}
 		return handled
 	}
 
-	// Release stale capture if target was freed.
-	if st.captured != nil && st.captured.isDead() {
+	// Validate captured target against live visibility, culling, removal, and ancestor EventMode.
+	if st.captured != nil && !d.objectStillActive(st.captured) {
 		st.captured = nil
+		st.capRepeatX = 0
+		st.capRepeatY = 0
 	}
 
-	// While captured, route PointerMove and PointerUp directly through captured target's chain without changing hover.
-	if st.captured != nil && (ev.Type == scene.PointerMove || ev.Type == scene.PointerUp) {
+	// While captured, route PointerMove, PointerUp, PointerWheel, and secondary PointerDown
+	// directly through the captured target's chain without corrupting hover state.
+	if st.captured != nil {
 		capObj := st.captured
+		capRX, capRY := st.capRepeatX, st.capRepeatY
 		layer, lx, ly := d.objectLayerPoint(capObj, ev.ViewPos)
-		handled := d.propagate(capObj, layer, lx, ly, ev)
+		handled := d.propagate(capObj, layer, lx-capRX, ly-capRY, ev)
 		if ev.Type == scene.PointerUp {
 			st.captured = nil
-			hit, ok := d.pickInteractive(ev.ViewPos)
-			if d.updateHover(st, hit, ok, ev) {
-				handled = true
+			st.capRepeatX = 0
+			st.capRepeatY = 0
+			if ev.fromTouch {
+				if d.finishTouchPointer(ev.PointerID, st, ev) {
+					handled = true
+				}
+			} else {
+				hit, ok := d.pickInteractive(ev.ViewPos)
+				if d.updateHover(st, hit, ok, ev) {
+					handled = true
+				}
 			}
 		}
 		return handled
@@ -617,10 +718,51 @@ func (d *BuiltPointerDispatcher) Dispatch(ev BuiltPointerEvent) bool {
 		}
 	}
 
-	if ev.Type == scene.PointerUp && st.captured != nil {
-		st.captured = nil
+	if ev.Type == scene.PointerUp {
+		if st.captured != nil {
+			st.captured = nil
+			st.capRepeatX = 0
+			st.capRepeatY = 0
+		}
+		if ev.fromTouch {
+			if d.finishTouchPointer(ev.PointerID, st, ev) {
+				handled = true
+			}
+		}
 	}
 	return handled
+}
+
+func (d *BuiltPointerDispatcher) finishTouchPointer(pointerID int64, st *builtPointerState, base BuiltPointerEvent) bool {
+	if d.pointers[pointerID] != st {
+		return false
+	}
+	st.hoverGen++
+	old := st.hoverChain
+	oldRX, oldRY := st.hoverRepeatX, st.hoverRepeatY
+	st.hoverChain = nil
+	st.hoverTarget = nil
+	st.hoverRepeatX = 0
+	st.hoverRepeatY = 0
+	st.captured = nil
+	st.capRepeatX = 0
+	st.capRepeatY = 0
+	delete(d.pointers, pointerID)
+	if len(old) == 0 {
+		return false
+	}
+	return d.fireLeaveChain(old, oldRX, oldRY, makeBuiltHoverEvent(base, scene.PointerLeave))
+}
+
+func makeBuiltHoverEvent(base BuiltPointerEvent, typ scene.PointerEventType) BuiltPointerEvent {
+	return BuiltPointerEvent{
+		Type:      typ,
+		PointerID: base.PointerID,
+		Buttons:   base.Buttons,
+		ViewPos:   base.ViewPos,
+		ScreenPos: base.ScreenPos,
+		Modifiers: base.Modifiers,
+	}
 }
 
 func (d *BuiltPointerDispatcher) pickInteractive(viewPos core.Point) (builtHit, bool) {
@@ -642,30 +784,72 @@ func (d *BuiltPointerDispatcher) pickInteractive(viewPos core.Point) (builtHit, 
 	return builtHit{}, false
 }
 
-func builtAncestorChain(bo *BuiltObject) []*BuiltObject {
+// appendBuiltAncestorChain appends the root-to-bo chain into dst without heap
+// allocations for hierarchies up to depth 16, while guarding against parent cycles.
+func appendBuiltAncestorChain(dst []*BuiltObject, bo *BuiltObject) []*BuiltObject {
 	if bo == nil {
-		return nil
+		return dst
 	}
-	var rev []*BuiltObject
-	visited := make(map[*BuiltObject]bool, 8)
+	start := len(dst)
+	var seenMap map[*BuiltObject]bool
 	for cur := bo; cur != nil; cur = cur.Parent {
-		if visited[cur] {
+		dup := false
+		if seenMap != nil {
+			dup = seenMap[cur]
+			if !dup {
+				seenMap[cur] = true
+			}
+		} else {
+			for i := start; i < len(dst); i++ {
+				if dst[i] == cur {
+					dup = true
+					break
+				}
+			}
+			if !dup && len(dst)-start >= 16 {
+				seenMap = make(map[*BuiltObject]bool, len(dst)-start+8)
+				for i := start; i < len(dst); i++ {
+					seenMap[dst[i]] = true
+				}
+				seenMap[cur] = true
+			}
+		}
+		if dup {
 			break
 		}
-		visited[cur] = true
-		rev = append(rev, cur)
+		dst = append(dst, cur)
 	}
-	slices.Reverse(rev)
-	return rev
+	slices.Reverse(dst[start:])
+	return dst
 }
 
 func chainHasEventNone(bo *BuiltObject) bool {
-	visited := make(map[*BuiltObject]bool, 8)
+	var seenBuf [16]*BuiltObject
+	seenLen := 0
+	var seenMap map[*BuiltObject]bool
 	for cur := bo; cur != nil; cur = cur.Parent {
-		if visited[cur] {
-			break
+		if seenMap != nil {
+			if seenMap[cur] {
+				break
+			}
+			seenMap[cur] = true
+		} else {
+			for i := 0; i < seenLen; i++ {
+				if seenBuf[i] == cur {
+					return false
+				}
+			}
+			if seenLen < len(seenBuf) {
+				seenBuf[seenLen] = cur
+				seenLen++
+			} else {
+				seenMap = make(map[*BuiltObject]bool, len(seenBuf)*2)
+				for i := 0; i < seenLen; i++ {
+					seenMap[seenBuf[i]] = true
+				}
+				seenMap[cur] = true
+			}
 		}
-		visited[cur] = true
 		if cur.EventMode == scene.EventNone {
 			return true
 		}
@@ -690,12 +874,32 @@ func builtObjectOwnInteractive(bo *BuiltObject) bool {
 }
 
 func chainInteractive(bo *BuiltObject) bool {
-	visited := make(map[*BuiltObject]bool, 8)
+	var seenBuf [16]*BuiltObject
+	seenLen := 0
+	var seenMap map[*BuiltObject]bool
 	for cur := bo; cur != nil; cur = cur.Parent {
-		if visited[cur] {
-			break
+		if seenMap != nil {
+			if seenMap[cur] {
+				break
+			}
+			seenMap[cur] = true
+		} else {
+			for i := 0; i < seenLen; i++ {
+				if seenBuf[i] == cur {
+					return false
+				}
+			}
+			if seenLen < len(seenBuf) {
+				seenBuf[seenLen] = cur
+				seenLen++
+			} else {
+				seenMap = make(map[*BuiltObject]bool, len(seenBuf)*2)
+				for i := 0; i < seenLen; i++ {
+					seenMap[seenBuf[i]] = true
+				}
+				seenMap[cur] = true
+			}
 		}
-		visited[cur] = true
 		if builtObjectOwnInteractive(cur) {
 			return true
 		}
@@ -703,80 +907,208 @@ func chainInteractive(bo *BuiltObject) bool {
 	return false
 }
 
-func (d *BuiltPointerDispatcher) objectStillHoverable(bo *BuiltObject) bool {
-	if bo == nil || bo.isDead() || !bo.WorldVisible || chainHasEventNone(bo) {
+func (d *BuiltPointerDispatcher) objectStillActive(bo *BuiltObject) bool {
+	if d == nil || d.Scene == nil || bo == nil || bo.isDead() || !bo.WorldVisible || bo.EventMode != scene.EventAuto {
 		return false
 	}
 	if !visibilityMatches(bo.VisibilityLayers, d.Scene.CullMask) {
 		return false
 	}
-	if layer := d.Scene.Layer(bo.Layer); layer != nil {
-		if !layer.Visible || !visibilityMatches(layer.VisibilityLayers, d.Scene.CullMask) {
+	if bo.Sprite != nil && bo.Polygon == nil && bo.Line == nil && bo.Skeleton == nil && bo.TilingSprite == nil && bo.NineSlice == nil {
+		if bo.Sprite.Alpha <= 0 || !isFinite(bo.Sprite.Alpha) {
 			return false
 		}
 	}
-	return bo.EventMode == scene.EventAuto
+	layer := d.Scene.Layer(bo.Layer)
+	if layer == nil || !layer.Visible || !visibilityMatches(layer.VisibilityLayers, d.Scene.CullMask) {
+		return false
+	}
+	if bo.ID != "" {
+		if d.Scene.Objects[bo.ID] != bo {
+			return false
+		}
+	}
+	if !objectInBuiltTree(layer.Objects, bo) {
+		return false
+	}
+	var buf [16]*BuiltObject
+	chain := appendBuiltAncestorChain(buf[:0], bo)
+	for _, n := range chain {
+		if n == nil || n.isDead() || !n.WorldVisible || n.EventMode == scene.EventNone {
+			return false
+		}
+	}
+	return true
+}
+
+func objectInBuiltTree(objs []*BuiltObject, target *BuiltObject) bool {
+	var visitedBuf [32]*BuiltObject
+	visitedLen := 0
+	var visitedMap map[*BuiltObject]bool
+	var walk func(list []*BuiltObject) bool
+	walk = func(list []*BuiltObject) bool {
+		for _, bo := range list {
+			if bo == nil {
+				continue
+			}
+			if bo == target {
+				return true
+			}
+			if visitedMap != nil {
+				if visitedMap[bo] {
+					continue
+				}
+				visitedMap[bo] = true
+			} else {
+				seen := false
+				for i := 0; i < visitedLen; i++ {
+					if visitedBuf[i] == bo {
+						seen = true
+						break
+					}
+				}
+				if seen {
+					continue
+				}
+				if visitedLen < len(visitedBuf) {
+					visitedBuf[visitedLen] = bo
+					visitedLen++
+				} else {
+					visitedMap = make(map[*BuiltObject]bool, len(visitedBuf)*2)
+					for i := 0; i < visitedLen; i++ {
+						visitedMap[visitedBuf[i]] = true
+					}
+					visitedMap[bo] = true
+				}
+			}
+			if walk(bo.Children) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(objs)
+}
+
+func (d *BuiltPointerDispatcher) repeatOffsetForHit(hit builtHit, viewPos core.Point) (float32, float32) {
+	if hit.obj == nil {
+		return 0, 0
+	}
+	_, rawLX, rawLY := d.objectLayerPoint(hit.obj, viewPos)
+	return rawLX - hit.lx, rawLY - hit.ly
 }
 
 func (d *BuiltPointerDispatcher) updateHover(st *builtPointerState, hit builtHit, ok bool, base BuiltPointerEvent) bool {
-	var nextChain []*BuiltObject
+	var fullBuf [16]*BuiltObject
+	var nextEntered []*BuiltObject
 	if ok && hit.obj != nil {
-		nextChain = builtAncestorChain(hit.obj)
-	}
-	oldChain := st.hoverChain
-	// Find longest common prefix of oldChain and nextChain (root-to-target).
-	common := 0
-	for common < len(oldChain) && common < len(nextChain) && oldChain[common] == nextChain[common] {
-		common++
-	}
-	if common == len(oldChain) && common == len(nextChain) {
-		return false
-	}
-	st.hoverChain = nextChain
-	handled := false
-
-	// Fire PointerLeave bottom-up on exited nodes only.
-	if common < len(oldChain) {
-		leaveEv := base
-		leaveEv.Type = scene.PointerLeave
-		if d.fireLeaveChain(oldChain[common:], leaveEv) {
-			handled = true
+		full := appendBuiltAncestorChain(fullBuf[:0], hit.obj)
+		nextEntered = make([]*BuiltObject, 0, len(full))
+		for _, n := range full {
+			if n != nil && !n.isDead() && n.EventMode == scene.EventAuto {
+				nextEntered = append(nextEntered, n)
+			}
 		}
 	}
 
-	// Fire PointerEnter top-down on newly entered nodes only.
-	if common < len(nextChain) {
-		enterEv := base
-		enterEv.Type = scene.PointerEnter
-		enterEv.Layer = hit.layer
-		enterEv.WorldPos = core.Point{X: core.Points(hit.lx), Y: core.Points(hit.ly)}
-		for i := common; i < len(nextChain); i++ {
-			node := nextChain[i]
+	oldChain := st.hoverChain
+	common := 0
+	for common < len(oldChain) && common < len(nextEntered) && oldChain[common] == nextEntered[common] {
+		common++
+	}
+	if common == len(oldChain) && common == len(nextEntered) {
+		if ok && hit.obj != nil {
+			st.hoverTarget = hit.obj
+			st.hoverRepeatX, st.hoverRepeatY = d.repeatOffsetForHit(hit, base.ViewPos)
+		} else {
+			st.hoverTarget = nil
+			st.hoverRepeatX, st.hoverRepeatY = 0, 0
+		}
+		return false
+	}
+
+	oldRX, oldRY := st.hoverRepeatX, st.hoverRepeatY
+	gen := st.hoverGen
+	handled := false
+
+	// Pop exited nodes bottom-up one by one BEFORE firing each PointerLeave so
+	// re-entrant Leave()/DispatchCancel() never sees not-yet-entered nodes in hoverChain.
+	st.hoverTarget = nil
+	for len(st.hoverChain) > common {
+		idx := len(st.hoverChain) - 1
+		node := st.hoverChain[idx]
+		st.hoverChain = st.hoverChain[:idx]
+		if node == nil || node.isDead() {
+			continue
+		}
+		layer, rawLX, rawLY := d.objectLayerPoint(node, base.ViewPos)
+		lx, ly := rawLX-oldRX, rawLY-oldRY
+		evCopy := makeBuiltHoverEvent(base, scene.PointerLeave)
+		evCopy.Layer = layer
+		evCopy.Target = node
+		evCopy.CurrentTarget = node
+		evCopy.Phase = scene.PhaseTarget
+		evCopy.WorldPos = core.Point{X: core.Points(lx), Y: core.Points(ly)}
+		evCopy.LocalPos = objectLocalPoint(node, lx, ly)
+		if invokeBuiltTargetCallbacks(node, &evCopy) {
+			handled = true
+		}
+		if d.pointers[base.PointerID] != st || st.hoverGen != gen {
+			return handled
+		}
+	}
+
+	// Push newly entered nodes top-down one by one before firing each PointerEnter.
+	if common < len(nextEntered) {
+		newRX, newRY := d.repeatOffsetForHit(hit, base.ViewPos)
+		st.hoverRepeatX, st.hoverRepeatY = newRX, newRY
+		for i := common; i < len(nextEntered); i++ {
+			node := nextEntered[i]
 			if node == nil || node.isDead() || node.EventMode != scene.EventAuto {
 				continue
 			}
-			evCopy := enterEv
+			st.hoverChain = append(st.hoverChain, node)
+			st.hoverTarget = node
+			evCopy := makeBuiltHoverEvent(base, scene.PointerEnter)
+			evCopy.Layer = hit.layer
 			evCopy.Target = node
 			evCopy.CurrentTarget = node
 			evCopy.Phase = scene.PhaseTarget
+			evCopy.WorldPos = core.Point{X: core.Points(hit.lx), Y: core.Points(hit.ly)}
 			evCopy.LocalPos = objectLocalPoint(node, hit.lx, hit.ly)
 			if invokeBuiltTargetCallbacks(node, &evCopy) {
 				handled = true
 			}
+			if d.pointers[base.PointerID] != st || st.hoverGen != gen {
+				return handled
+			}
 		}
+		if ok && hit.obj != nil {
+			st.hoverTarget = hit.obj
+		}
+	} else if len(st.hoverChain) > 0 {
+		if ok && hit.obj != nil {
+			st.hoverTarget = hit.obj
+			st.hoverRepeatX, st.hoverRepeatY = d.repeatOffsetForHit(hit, base.ViewPos)
+		} else {
+			st.hoverTarget = st.hoverChain[len(st.hoverChain)-1]
+		}
+	} else {
+		st.hoverRepeatX, st.hoverRepeatY = 0, 0
 	}
 	return handled
 }
 
-func (d *BuiltPointerDispatcher) fireLeaveChain(exited []*BuiltObject, base BuiltPointerEvent) bool {
+func (d *BuiltPointerDispatcher) fireLeaveChain(exited []*BuiltObject, repeatX, repeatY float32, base BuiltPointerEvent) bool {
 	handled := false
 	for i := len(exited) - 1; i >= 0; i-- {
 		node := exited[i]
-		if node == nil || node.isDead() || node.EventMode == scene.EventPassive {
+		if node == nil || node.isDead() {
 			continue
 		}
-		layer, lx, ly := d.objectLayerPoint(node, base.ViewPos)
-		evCopy := base
+		layer, rawLX, rawLY := d.objectLayerPoint(node, base.ViewPos)
+		lx, ly := rawLX-repeatX, rawLY-repeatY
+		evCopy := makeBuiltHoverEvent(base, scene.PointerLeave)
 		evCopy.Layer = layer
 		evCopy.Target = node
 		evCopy.CurrentTarget = node
@@ -811,9 +1143,15 @@ func (d *BuiltPointerDispatcher) deliverEmpty(ev BuiltPointerEvent) bool {
 }
 
 func (d *BuiltPointerDispatcher) propagate(target *BuiltObject, layer *BuiltLayer, lx, ly float32, ev BuiltPointerEvent) bool {
-	chain := builtAncestorChain(target)
+	var buf [16]*BuiltObject
+	chain := appendBuiltAncestorChain(buf[:0], target)
 	if len(chain) == 0 {
 		return false
+	}
+	for _, n := range chain {
+		if n == nil || n.isDead() || !n.WorldVisible || n.EventMode == scene.EventNone {
+			return false
+		}
 	}
 	ev.Layer = layer
 	ev.Target = target

@@ -6,7 +6,9 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"runtime"
 	"sync"
+	"weak"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -22,9 +24,10 @@ const (
 	// they define at least one pointer/input handler or a non-auto Cursor; purely
 	// decorative targets without handlers or cursor pass pointer events through.
 	EventAuto EventMode = iota
-	// EventPassive skips the target itself during pointer dispatch so clicks and
-	// hovers pass through its geometry, while still allowing descendant subtrees
-	// (such as children of a container layer or BuiltObject) to receive events.
+	// EventPassive skips the target itself during hit-testing and pointer dispatch
+	// so clicks and hovers pass through its geometry, while still allowing
+	// descendant subtrees (such as children of a container layer or BuiltObject)
+	// to receive events.
 	EventPassive
 	// EventNone excludes the target (and, on containers/layers, its descendants)
 	// from pointer hit-testing and event dispatch so pointer events pass through.
@@ -177,6 +180,8 @@ type PointerEvent struct {
 
 	propagationStopped          bool
 	immediatePropagationStopped bool
+	fromTouch                   bool
+	buttonsExplicit             bool
 }
 
 // StopPropagation prevents further propagation phases after the current target finishes its callbacks.
@@ -243,11 +248,14 @@ func hitOptionsInteractive(o *HitOptions) bool {
 }
 
 type pointerState struct {
-	hovered     PointerTarget
-	captured    PointerTarget
-	lastViewPos core.Point
-	buttons     uint32
-	seq         uint64
+	hovered           PointerTarget
+	hoverRepeatOffset core.Point
+	captured          PointerTarget
+	capRepeatOffset   core.Point
+	lastViewPos       core.Point
+	buttons           uint32
+	seq               uint64
+	hoverGen          uint64
 }
 
 // PointerDispatcher tracks stateful multi-pointer hover, drag capture, cursor
@@ -298,15 +306,24 @@ func (d *PointerDispatcher) state(pointerID int64, create bool) *pointerState {
 // Capture locks pointerID to target so subsequent PointerMove, PointerUp, and
 // PointerCancel events route directly to target even when the pointer moves
 // outside target's hit geometry, until ReleaseCapture, PointerUp, or PointerCancel.
+// Returns false when target is missing from the scene, hidden, invisible, or disabled.
 func (d *PointerDispatcher) Capture(pointerID int64, target PointerTarget) bool {
 	if d == nil || d.Scene == nil || target.IsZero() {
 		return false
 	}
-	target = d.resolveTarget(target)
+	resolved, active := d.findActiveTarget(target)
+	if !active {
+		return false
+	}
 	st := d.state(pointerID, true)
 	d.seq++
 	st.seq = d.seq
-	st.captured = target
+	st.captured = resolved
+	if st.hovered.Same(resolved) {
+		st.capRepeatOffset = st.hoverRepeatOffset
+	} else {
+		st.capRepeatOffset = core.Point{}
+	}
 	return true
 }
 
@@ -317,16 +334,24 @@ func (d *PointerDispatcher) ReleaseCapture(pointerID int64) bool {
 		return false
 	}
 	st.captured = PointerTarget{}
+	st.capRepeatOffset = core.Point{}
 	return true
 }
 
-// Captured returns the target currently capturing pointerID, if any.
+// Captured returns the target currently capturing pointerID, if it is still active in the scene.
 func (d *PointerDispatcher) Captured(pointerID int64) (PointerTarget, bool) {
 	st := d.state(pointerID, false)
 	if st == nil || st.captured.IsZero() {
 		return PointerTarget{}, false
 	}
-	return st.captured, true
+	resolved, active := d.findActiveTarget(st.captured)
+	if !active {
+		st.captured = PointerTarget{}
+		st.capRepeatOffset = core.Point{}
+		return PointerTarget{}, false
+	}
+	st.captured = resolved
+	return resolved, true
 }
 
 // Hovered returns the target currently hovered by pointerID, if any.
@@ -339,33 +364,45 @@ func (d *PointerDispatcher) Hovered(pointerID int64) (PointerTarget, bool) {
 }
 
 // Cursor returns the resolved hover/drag cursor hint across active pointers:
-// the most recently updated captured target's cursor if any pointer holds capture,
-// otherwise the most recently updated hovered target's cursor, defaulting to core.CursorDefault.
+// the most recently updated active captured target's cursor if any pointer holds capture,
+// otherwise the most recently updated active hovered target's cursor, defaulting to core.CursorDefault.
 func (d *PointerDispatcher) Cursor() core.Cursor {
 	if d == nil || d.Scene == nil || len(d.pointers) == 0 {
 		return core.CursorDefault
 	}
 	var bestCap *pointerState
+	var bestCapTarget PointerTarget
 	var bestHover *pointerState
+	var bestHoverTarget PointerTarget
 	for _, st := range d.pointers {
 		if st == nil {
 			continue
 		}
-		if !st.captured.IsZero() && (bestCap == nil || st.seq > bestCap.seq) {
-			bestCap = st
+		if !st.captured.IsZero() {
+			if resolved, active := d.findActiveTarget(st.captured); active {
+				if bestCap == nil || st.seq > bestCap.seq {
+					bestCap = st
+					bestCapTarget = resolved
+				}
+			}
 		}
-		if !st.hovered.IsZero() && d.targetStillActive(st.hovered) && (bestHover == nil || st.seq > bestHover.seq) {
-			bestHover = st
+		if !st.hovered.IsZero() {
+			if resolved, active := d.findActiveTarget(st.hovered); active {
+				if bestHover == nil || st.seq > bestHover.seq {
+					bestHover = st
+					bestHoverTarget = resolved
+				}
+			}
 		}
 	}
 	if bestCap != nil {
-		if c := d.cursorForTarget(bestCap.captured); c != core.CursorAuto {
+		if c := d.cursorForActiveTarget(bestCapTarget); c != core.CursorAuto {
 			return c
 		}
 		return core.CursorDefault
 	}
 	if bestHover != nil {
-		if c := d.cursorForTarget(bestHover.hovered); c != core.CursorAuto {
+		if c := d.cursorForActiveTarget(bestHoverTarget); c != core.CursorAuto {
 			return c
 		}
 	}
@@ -382,23 +419,29 @@ func (d *PointerDispatcher) CursorFor(pointerID int64) core.Cursor {
 		return core.CursorDefault
 	}
 	if !st.captured.IsZero() {
-		if c := d.cursorForTarget(st.captured); c != core.CursorAuto {
-			return c
+		if resolved, active := d.findActiveTarget(st.captured); active {
+			if c := d.cursorForActiveTarget(resolved); c != core.CursorAuto {
+				return c
+			}
+			return core.CursorDefault
 		}
-		return core.CursorDefault
 	}
-	if !st.hovered.IsZero() && d.targetStillActive(st.hovered) {
-		if c := d.cursorForTarget(st.hovered); c != core.CursorAuto {
-			return c
+	if !st.hovered.IsZero() {
+		if resolved, active := d.findActiveTarget(st.hovered); active {
+			if c := d.cursorForActiveTarget(resolved); c != core.CursorAuto {
+				return c
+			}
 		}
 	}
 	return core.CursorDefault
 }
 
-func (d *PointerDispatcher) cursorForTarget(t PointerTarget) core.Cursor {
-	t = d.resolveTarget(t)
+func (d *PointerDispatcher) cursorForActiveTarget(t PointerTarget) core.Cursor {
+	if t.Layer == nil || !t.Layer.Visible || t.Layer.EventMode == EventNone || !layerVisibleForMask(t.Layer.VisibilityLayers, d.Scene.CullMask) {
+		return core.CursorAuto
+	}
 	if t.Drawable != nil {
-		if t.Drawable.EventMode == EventNone {
+		if !t.Drawable.Visible || t.Drawable.EventMode != EventAuto {
 			return core.CursorAuto
 		}
 		if t.Drawable.Cursor != core.CursorAuto {
@@ -406,14 +449,14 @@ func (d *PointerDispatcher) cursorForTarget(t PointerTarget) core.Cursor {
 		}
 	} else if t.Sprite != nil && d.Scene != nil && d.Scene.spriteHits != nil {
 		opts := d.Scene.spriteHits[t.Sprite]
-		if opts.Ignore || opts.EventMode == EventNone {
+		if opts.Ignore || opts.EventMode != EventAuto {
 			return core.CursorAuto
 		}
 		if opts.Cursor != core.CursorAuto {
 			return opts.Cursor
 		}
 	}
-	if t.Layer != nil && t.Layer.EventMode != EventNone && t.Layer.Cursor != core.CursorAuto {
+	if t.Layer.Cursor != core.CursorAuto {
 		return t.Layer.Cursor
 	}
 	return core.CursorAuto
@@ -490,11 +533,20 @@ func (d *PointerDispatcher) Leave(pointerID int64) bool {
 		return false
 	}
 	st := d.state(pointerID, false)
-	if st == nil || st.hovered.IsZero() {
+	if st == nil {
+		return false
+	}
+	st.hoverGen++
+	if st.hovered.IsZero() {
+		if st.captured.IsZero() && st.buttons == 0 {
+			delete(d.pointers, pointerID)
+		}
 		return false
 	}
 	old := st.hovered
+	oldOff := st.hoverRepeatOffset
 	st.hovered = PointerTarget{}
+	st.hoverRepeatOffset = core.Point{}
 	ev := PointerEvent{
 		Type:      PointerLeave,
 		PointerID: pointerID,
@@ -502,7 +554,11 @@ func (d *PointerDispatcher) Leave(pointerID int64) bool {
 		ViewPos:   st.lastViewPos,
 		ScreenPos: st.lastViewPos,
 	}
-	return d.deliverHoverTransition(old, ev)
+	ran := d.deliverHoverTransition(old, oldOff, ev)
+	if cur := d.pointers[pointerID]; cur == st && st.hovered.IsZero() && st.captured.IsZero() && st.buttons == 0 {
+		delete(d.pointers, pointerID)
+	}
+	return ran
 }
 
 // LeaveAll fires PointerLeave on every currently hovered pointer and clears hover state.
@@ -527,23 +583,24 @@ func (d *PointerDispatcher) LeaveAll() bool {
 
 // HandleMouseMove adapts an NSGo core.MouseEvent to PointerMove on pointer ID 0.
 func (d *PointerDispatcher) HandleMouseMove(ev core.MouseEvent) bool {
-	var buttons uint32
-	if ev.PressedButton != core.MouseButtonNone {
-		buttons = 1 << uint(ev.PressedButton)
-	}
 	screen := ev.PagePosition
 	if screen == (core.Point{}) {
 		screen = ev.Position
 	}
-	return d.Dispatch(PointerEvent{
+	pev := PointerEvent{
 		Type:      PointerMove,
 		PointerID: 0,
 		Button:    ev.PressedButton,
-		Buttons:   buttons,
 		ViewPos:   ev.Position,
 		ScreenPos: screen,
 		Modifiers: ev.Modifiers,
-	})
+	}
+	if ev.PressedButton == core.MouseButtonNone {
+		// Explicitly report no buttons pressed so buttons released outside the window clear stale state.
+		pev.Buttons = 0
+		pev.buttonsExplicit = true
+	}
+	return d.Dispatch(pev)
 }
 
 // HandleMouseDown adapts an NSGo core.MouseButtonEvent to PointerDown on pointer ID 0.
@@ -595,6 +652,7 @@ func (d *PointerDispatcher) HandleWheel(ev core.WheelEvent) bool {
 
 // HandleTouch adapts an NSGo core.TouchEvent (one or more fingers) to PointerDown,
 // PointerMove, PointerUp, or PointerCancel keyed by each finger's Touch.ID.
+// Lifted or cancelled touch fingers fire PointerLeave and release their tracked state.
 func (d *PointerDispatcher) HandleTouch(ev core.TouchEvent) bool {
 	if d == nil || d.Scene == nil || len(ev.Touches) == 0 {
 		return false
@@ -633,6 +691,7 @@ func (d *PointerDispatcher) HandleTouch(ev core.TouchEvent) bool {
 			PointerID: int64(t.ID),
 			ViewPos:   t.Position,
 			ScreenPos: screen,
+			fromTouch: true,
 		}) {
 			handled = true
 		}
@@ -676,8 +735,11 @@ func (d *PointerDispatcher) Dispatch(ev PointerEvent) bool {
 		ev.ScreenPos = st.lastViewPos
 	}
 
-	// Synchronize button bitmask.
-	if ev.Buttons != 0 {
+	// Synchronize button bitmask without clobbering multi-button holds on move
+	// while still clearing stale bits when HandleMouseMove reports MouseButtonNone.
+	if ev.buttonsExplicit {
+		st.buttons = ev.Buttons
+	} else if ev.Buttons != 0 {
 		st.buttons = ev.Buttons
 	} else {
 		switch ev.Type {
@@ -689,52 +751,91 @@ func (d *PointerDispatcher) Dispatch(ev PointerEvent) bool {
 			if ev.Button != core.MouseButtonNone {
 				st.buttons &^= 1 << uint(ev.Button)
 			}
+		case PointerMove:
+			if ev.Button != core.MouseButtonNone {
+				st.buttons |= 1 << uint(ev.Button)
+			}
 		case PointerCancel:
 			st.buttons = 0
 		}
 		ev.Buttons = st.buttons
 	}
 
-	// PointerCancel always targets captured target first (or hovered target), releases capture, and clears hover.
+	// PointerCancel targets active captured target (or hovered target), releases capture, clears hover, and cleans up state.
 	if ev.Type == PointerCancel {
-		target := st.captured
-		if target.IsZero() {
-			target = st.hovered
+		st.hoverGen++
+		var target PointerTarget
+		var targetOff core.Point
+		if !st.captured.IsZero() {
+			if resolved, active := d.findActiveTarget(st.captured); active {
+				target = resolved
+				targetOff = st.capRepeatOffset
+			}
+		}
+		if target.IsZero() && !st.hovered.IsZero() {
+			if resolved, active := d.findActiveTarget(st.hovered); active {
+				target = resolved
+				targetOff = st.hoverRepeatOffset
+			}
 		}
 		st.captured = PointerTarget{}
+		st.capRepeatOffset = core.Point{}
 		prevHover := st.hovered
+		prevHoverOff := st.hoverRepeatOffset
 		st.hovered = PointerTarget{}
+		st.hoverRepeatOffset = core.Point{}
+		delete(d.pointers, ev.PointerID)
+
 		handled := false
 		if !target.IsZero() {
-			target = d.resolveTarget(target)
-			handled = d.deliverToTarget(target, nil, ev)
+			handled = d.deliverToTarget(target, nil, targetOff, ev)
 		}
 		if !prevHover.IsZero() {
-			leaveEv := ev
-			leaveEv.Type = PointerLeave
-			if d.deliverHoverTransition(prevHover, leaveEv) {
+			leaveEv := makeHoverEvent(ev, PointerLeave)
+			if d.deliverHoverTransition(prevHover, prevHoverOff, leaveEv) {
 				handled = true
 			}
 		}
 		return handled
 	}
 
-	// If pointer is captured, route PointerMove and PointerUp directly to the captured target without changing hover.
-	if !st.captured.IsZero() && (ev.Type == PointerMove || ev.Type == PointerUp) {
-		capTarget := d.resolveTarget(st.captured)
-		handled := d.deliverToTarget(capTarget, nil, ev)
+	// Validate any active capture against live scene visibility, removal, Alpha, and EventMode.
+	var activeCap PointerTarget
+	var capOff core.Point
+	if !st.captured.IsZero() {
+		if resolved, active := d.findActiveTarget(st.captured); active {
+			st.captured = resolved
+			activeCap = resolved
+			capOff = st.capRepeatOffset
+		} else {
+			st.captured = PointerTarget{}
+			st.capRepeatOffset = core.Point{}
+		}
+	}
+
+	// While captured, route PointerMove, PointerUp, PointerWheel, and secondary PointerDown
+	// directly to the captured target without corrupting hover state.
+	if !activeCap.IsZero() {
+		handled := d.deliverToTarget(activeCap, nil, capOff, ev)
 		if ev.Type == PointerUp {
 			st.captured = PointerTarget{}
-			// Reconcile hover at the release position so hover state stays accurate after dragging off-target.
-			hit, ok := d.pickInteractive(ev.ViewPos)
-			var next PointerTarget
-			var hitPtr *HitResult
-			if ok {
-				next = targetFromHit(hit)
-				hitPtr = &hit
-			}
-			if d.updateHover(st, next, hitPtr, ev) {
-				handled = true
+			st.capRepeatOffset = core.Point{}
+			if ev.fromTouch {
+				if d.finishTouchPointer(ev.PointerID, st, ev) {
+					handled = true
+				}
+			} else {
+				// Reconcile hover at the release position so hover state stays accurate after dragging off-target.
+				hit, ok := d.pickInteractive(ev.ViewPos)
+				var next PointerTarget
+				var hitPtr *HitResult
+				if ok {
+					next = targetFromHit(hit)
+					hitPtr = &hit
+				}
+				if d.updateHover(st, next, hitPtr, ev) {
+					handled = true
+				}
 			}
 		}
 		return handled
@@ -755,7 +856,7 @@ func (d *PointerDispatcher) Dispatch(ev PointerEvent) bool {
 	}
 
 	if !target.IsZero() {
-		if d.deliverToTarget(target, hitPtr, ev) {
+		if d.deliverToTarget(target, hitPtr, core.Point{}, ev) {
 			handled = true
 		}
 	} else {
@@ -765,10 +866,47 @@ func (d *PointerDispatcher) Dispatch(ev PointerEvent) bool {
 		}
 	}
 
-	if ev.Type == PointerUp && !st.captured.IsZero() {
-		st.captured = PointerTarget{}
+	if ev.Type == PointerUp {
+		if !st.captured.IsZero() {
+			st.captured = PointerTarget{}
+			st.capRepeatOffset = core.Point{}
+		}
+		if ev.fromTouch {
+			if d.finishTouchPointer(ev.PointerID, st, ev) {
+				handled = true
+			}
+		}
 	}
 	return handled
+}
+
+func (d *PointerDispatcher) finishTouchPointer(pointerID int64, st *pointerState, base PointerEvent) bool {
+	if d.pointers[pointerID] != st {
+		return false
+	}
+	st.hoverGen++
+	old := st.hovered
+	oldOff := st.hoverRepeatOffset
+	st.hovered = PointerTarget{}
+	st.hoverRepeatOffset = core.Point{}
+	st.captured = PointerTarget{}
+	st.capRepeatOffset = core.Point{}
+	delete(d.pointers, pointerID)
+	if old.IsZero() {
+		return false
+	}
+	return d.deliverHoverTransition(old, oldOff, makeHoverEvent(base, PointerLeave))
+}
+
+func makeHoverEvent(base PointerEvent, typ PointerEventType) PointerEvent {
+	return PointerEvent{
+		Type:      typ,
+		PointerID: base.PointerID,
+		Buttons:   base.Buttons,
+		ViewPos:   base.ViewPos,
+		ScreenPos: base.ScreenPos,
+		Modifiers: base.Modifiers,
+	}
 }
 
 func targetFromHit(h HitResult) PointerTarget {
@@ -785,7 +923,7 @@ func (d *PointerDispatcher) pickInteractive(viewPos core.Point) (HitResult, bool
 	found := false
 	d.Scene.walkHits(viewPos, func(r HitResult) bool {
 		if r.Drawable != nil {
-			if r.Drawable.EventMode == EventPassive || r.Drawable.EventMode == EventNone {
+			if r.Drawable.EventMode != EventAuto {
 				return true
 			}
 			if !drawableInteractive(r.Drawable) && !layerHasPointerHooks(r.Layer) {
@@ -800,7 +938,7 @@ func (d *PointerDispatcher) pickInteractive(viewPos core.Point) (HitResult, bool
 			if d.Scene.spriteHits != nil {
 				opts = d.Scene.spriteHits[r.Sprite]
 			}
-			if opts.Ignore || opts.EventMode == EventPassive || opts.EventMode == EventNone {
+			if opts.Ignore || opts.EventMode != EventAuto {
 				return true
 			}
 			if !hitOptionsInteractive(&opts) && !layerHasPointerHooks(r.Layer) {
@@ -822,26 +960,50 @@ func layerHasPointerHooks(l *Layer) bool {
 	return l.OnPointerCapture != nil || l.OnPointer != nil || l.Cursor != core.CursorAuto
 }
 
+func (d *PointerDispatcher) repeatOffsetForHit(hit *HitResult) core.Point {
+	if hit == nil || hit.Layer == nil {
+		return core.Point{}
+	}
+	raw := d.Scene.viewToLayerPoint(hit.Layer, hit.ViewPoint)
+	return core.Point{
+		X: raw.X - hit.Point.X,
+		Y: raw.Y - hit.Point.Y,
+	}
+}
+
 func (d *PointerDispatcher) updateHover(st *pointerState, next PointerTarget, nextHit *HitResult, base PointerEvent) bool {
 	if st.hovered.Same(next) {
 		if !next.IsZero() {
 			st.hovered = next
+			st.hoverRepeatOffset = d.repeatOffsetForHit(nextHit)
 		}
 		return false
 	}
 	old := st.hovered
-	st.hovered = next
+	oldOff := st.hoverRepeatOffset
+	gen := st.hoverGen
 	handled := false
+
+	// Clear hover BEFORE firing PointerLeave so re-entrant Leave/Cancel never sees next as hovered.
+	st.hovered = PointerTarget{}
+	st.hoverRepeatOffset = core.Point{}
 	if !old.IsZero() {
-		leaveEv := base
-		leaveEv.Type = PointerLeave
-		if d.deliverHoverTransition(old, leaveEv) {
+		leaveEv := makeHoverEvent(base, PointerLeave)
+		if d.deliverHoverTransition(old, oldOff, leaveEv) {
 			handled = true
+		}
+		// Abort pending enter if OnPointerLeave re-entrantly called Leave, Cancel, or another dispatch.
+		if d.pointers[base.PointerID] != st || st.hoverGen != gen || !st.hovered.IsZero() {
+			return handled
 		}
 	}
 	if !next.IsZero() {
-		enterEv := base
-		enterEv.Type = PointerEnter
+		if _, active := d.findActiveTarget(next); !active {
+			return handled
+		}
+		st.hovered = next
+		st.hoverRepeatOffset = d.repeatOffsetForHit(nextHit)
+		enterEv := makeHoverEvent(base, PointerEnter)
 		if d.deliverHoverTransitionWithHit(next, nextHit, enterEv) {
 			handled = true
 		}
@@ -849,18 +1011,24 @@ func (d *PointerDispatcher) updateHover(st *pointerState, next PointerTarget, ne
 	return handled
 }
 
-func (d *PointerDispatcher) deliverHoverTransition(target PointerTarget, ev PointerEvent) bool {
-	return d.deliverHoverTransitionWithHit(target, nil, ev)
+func (d *PointerDispatcher) deliverHoverTransition(target PointerTarget, repeatOff core.Point, ev PointerEvent) bool {
+	resolved := d.resolveTargetAny(target)
+	ev.Target = resolved
+	ev.CurrentTarget = resolved
+	ev.Layer = resolved.Layer
+	ev.Phase = PhaseTarget
+	d.populatePositions(&ev, resolved, nil, repeatOff)
+	return d.invokeTargetCallbacks(resolved, &ev)
 }
 
 func (d *PointerDispatcher) deliverHoverTransitionWithHit(target PointerTarget, hit *HitResult, ev PointerEvent) bool {
-	target = d.resolveTarget(target)
-	ev.Target = target
-	ev.CurrentTarget = target
-	ev.Layer = target.Layer
+	resolved := d.resolveTargetAny(target)
+	ev.Target = resolved
+	ev.CurrentTarget = resolved
+	ev.Layer = resolved.Layer
 	ev.Phase = PhaseTarget
-	d.populatePositions(&ev, target, hit)
-	return d.invokeTargetCallbacks(target, &ev)
+	d.populatePositions(&ev, resolved, hit, core.Point{})
+	return d.invokeTargetCallbacks(resolved, &ev)
 }
 
 func (d *PointerDispatcher) deliverEmpty(ev PointerEvent) bool {
@@ -883,10 +1051,10 @@ func (d *PointerDispatcher) deliverEmpty(ev PointerEvent) bool {
 	return ran
 }
 
-func (d *PointerDispatcher) deliverToTarget(target PointerTarget, hit *HitResult, ev PointerEvent) bool {
+func (d *PointerDispatcher) deliverToTarget(target PointerTarget, hit *HitResult, repeatOff core.Point, ev PointerEvent) bool {
 	ev.Target = target
 	ev.Layer = target.Layer
-	d.populatePositions(&ev, target, hit)
+	d.populatePositions(&ev, target, hit, repeatOff)
 
 	ran := false
 
@@ -1015,11 +1183,15 @@ func hitOptionsTypedHandler(o *HitOptions, typ PointerEventType) func(*PointerEv
 	}
 }
 
-func (d *PointerDispatcher) populatePositions(ev *PointerEvent, target PointerTarget, hit *HitResult) {
+func (d *PointerDispatcher) populatePositions(ev *PointerEvent, target PointerTarget, hit *HitResult, repeatOff core.Point) {
 	if hit != nil {
 		ev.WorldPos = hit.Point
 	} else {
-		ev.WorldPos = d.Scene.viewToLayerPoint(target.Layer, ev.ViewPos)
+		raw := d.Scene.viewToLayerPoint(target.Layer, ev.ViewPos)
+		ev.WorldPos = core.Point{
+			X: raw.X - repeatOff.X,
+			Y: raw.Y - repeatOff.Y,
+		}
 	}
 	ev.LocalPos = ev.WorldPos
 	if target.Sprite != nil {
@@ -1049,25 +1221,57 @@ func (s *Scene) viewToLayerPoint(l *Layer, viewP core.Point) core.Point {
 	return invertLayerRotScale(pt, l.Rotation, scale)
 }
 
-func (d *PointerDispatcher) resolveTarget(t PointerTarget) PointerTarget {
+// resolveTargetAny resolves t's current Layer/Batch from d.Scene if still present,
+// falling back to t itself when already removed (for cleanup PointerLeave delivery).
+func (d *PointerDispatcher) resolveTargetAny(t PointerTarget) PointerTarget {
 	if d == nil || d.Scene == nil || t.IsZero() {
-		return t
-	}
-	if t.Layer != nil && (t.Drawable != nil || t.Batch != nil) {
 		return t
 	}
 	for _, l := range d.Scene.Layers {
 		if l == nil {
 			continue
 		}
-		if found, ok := findTargetInItems(l, l.Items, t); ok {
+		if found, ok := findTargetInItems(l, l.Items, t, false, nil); ok {
 			return found
 		}
 	}
 	return t
 }
 
-func findTargetInItems(l *Layer, items []Item, want PointerTarget) (PointerTarget, bool) {
+// findActiveTarget verifies that t still exists in d.Scene under a visible,
+// non-culled, non-EventNone layer and visible ancestor groups, and that t itself
+// is visible, EventAuto, and (for sprites) has positive finite Alpha and !Ignore.
+func (d *PointerDispatcher) findActiveTarget(t PointerTarget) (PointerTarget, bool) {
+	if d == nil || d.Scene == nil || t.IsZero() {
+		return PointerTarget{}, false
+	}
+	if t.Drawable != nil {
+		if !t.Drawable.Visible || t.Drawable.EventMode != EventAuto {
+			return PointerTarget{}, false
+		}
+	} else if t.Sprite != nil {
+		if t.Sprite.Alpha <= 0 || !isFinite32(t.Sprite.Alpha) {
+			return PointerTarget{}, false
+		}
+		if d.Scene.spriteHits != nil {
+			opts := d.Scene.spriteHits[t.Sprite]
+			if opts.Ignore || opts.EventMode != EventAuto {
+				return PointerTarget{}, false
+			}
+		}
+	}
+	for _, l := range d.Scene.Layers {
+		if l == nil || !l.Visible || l.EventMode == EventNone || !layerVisibleForMask(l.VisibilityLayers, d.Scene.CullMask) {
+			continue
+		}
+		if found, ok := findTargetInItems(l, l.Items, t, true, nil); ok {
+			return found, true
+		}
+	}
+	return PointerTarget{}, false
+}
+
+func findTargetInItems(l *Layer, items []Item, want PointerTarget, requireVisible bool, visited map[any]bool) (PointerTarget, bool) {
 	for _, it := range items {
 		if want.Drawable != nil && it.Drawable == want.Drawable {
 			return PointerTarget{Layer: l, Drawable: it.Drawable}, true
@@ -1079,59 +1283,61 @@ func findTargetInItems(l *Layer, items []Item, want PointerTarget) (PointerTarge
 				}
 			}
 		}
-		if it.CanvasGroup != nil {
-			if found, ok := findTargetInItems(l, it.CanvasGroup.Items, want); ok {
-				return found, true
+		if it.CanvasGroup != nil && (!requireVisible || it.CanvasGroup.Visible) {
+			if visited == nil {
+				visited = make(map[any]bool)
+			}
+			if !visited[it.CanvasGroup] {
+				visited[it.CanvasGroup] = true
+				if found, ok := findTargetInItems(l, it.CanvasGroup.Items, want, requireVisible, visited); ok {
+					return found, true
+				}
 			}
 		}
-		if it.CachedGroup != nil {
-			if found, ok := findTargetInItems(l, it.CachedGroup.Items, want); ok {
-				return found, true
+		if it.CachedGroup != nil && (!requireVisible || it.CachedGroup.Visible) {
+			if visited == nil {
+				visited = make(map[any]bool)
+			}
+			if !visited[it.CachedGroup] {
+				visited[it.CachedGroup] = true
+				if found, ok := findTargetInItems(l, it.CachedGroup.Items, want, requireVisible, visited); ok {
+					return found, true
+				}
 			}
 		}
 	}
 	return PointerTarget{}, false
 }
 
-func (d *PointerDispatcher) targetStillActive(t PointerTarget) bool {
-	if d == nil || d.Scene == nil || t.IsZero() {
-		return false
-	}
-	resolved := d.resolveTarget(t)
-	if resolved.Layer == nil || !resolved.Layer.Visible || resolved.Layer.EventMode == EventNone || !layerVisibleForMask(resolved.Layer.VisibilityLayers, d.Scene.CullMask) {
-		return false
-	}
-	if resolved.Drawable != nil {
-		return resolved.Drawable.Visible && resolved.Drawable.EventMode == EventAuto
-	}
-	if resolved.Sprite != nil {
-		if resolved.Sprite.Alpha <= 0 {
-			return false
-		}
-		if d.Scene.spriteHits != nil {
-			opts := d.Scene.spriteHits[resolved.Sprite]
-			if opts.Ignore || opts.EventMode != EventAuto {
-				return false
-			}
-		}
-		return true
-	}
-	return false
-}
-
 // --- Alpha-threshold pixel picking ---
+
+const (
+	maxAlphaCacheEntries = 64
+	maxAlphaCacheBytes   = 64 << 20 // 64 MiB cap across live cached atlas buffers
+)
 
 type decodedAlphaEntry struct {
 	dataPtr *byte
 	dataLen int
 	version uint64
 	rgba    *image.RGBA
+	bytes   int
 }
 
 var (
 	alphaDecodeMu    sync.RWMutex
-	alphaDecodeCache = make(map[*sprite.Atlas]decodedAlphaEntry)
+	alphaDecodeCache = make(map[weak.Pointer[sprite.Atlas]]decodedAlphaEntry)
+	alphaDecodeBytes int
 )
+
+func evictAtlasAlphaCache(wp weak.Pointer[sprite.Atlas]) {
+	alphaDecodeMu.Lock()
+	if ent, ok := alphaDecodeCache[wp]; ok {
+		alphaDecodeBytes -= ent.bytes
+		delete(alphaDecodeCache, wp)
+	}
+	alphaDecodeMu.Unlock()
+}
 
 func resolveAtlasAlphaRGBA(atlas *sprite.Atlas) (*image.RGBA, bool) {
 	if atlas == nil {
@@ -1149,9 +1355,10 @@ func resolveAtlasAlphaRGBA(atlas *sprite.Atlas) (*image.RGBA, bool) {
 	}
 	dataPtr := &img.Data[0]
 	dataLen := len(img.Data)
+	wp := weak.Make(atlas)
 
 	alphaDecodeMu.RLock()
-	if ent, ok := alphaDecodeCache[atlas]; ok &&
+	if ent, ok := alphaDecodeCache[wp]; ok &&
 		ent.dataPtr == dataPtr && ent.dataLen == dataLen && ent.version == img.Version && ent.rgba != nil {
 		alphaDecodeMu.RUnlock()
 		return ent.rgba, true
@@ -1166,16 +1373,35 @@ func resolveAtlasAlphaRGBA(atlas *sprite.Atlas) (*image.RGBA, bool) {
 	if rgba == nil {
 		return nil, false
 	}
+	entryBytes := len(rgba.Pix)
 
 	alphaDecodeMu.Lock()
-	if len(alphaDecodeCache) >= 128 {
-		clear(alphaDecodeCache)
+	// Prune any collected weak keys first.
+	for k, ent := range alphaDecodeCache {
+		if k.Value() == nil {
+			alphaDecodeBytes -= ent.bytes
+			delete(alphaDecodeCache, k)
+		}
 	}
-	alphaDecodeCache[atlas] = decodedAlphaEntry{
-		dataPtr: dataPtr,
-		dataLen: dataLen,
-		version: img.Version,
-		rgba:    rgba,
+	if prev, existed := alphaDecodeCache[wp]; existed {
+		alphaDecodeBytes -= prev.bytes
+		delete(alphaDecodeCache, wp)
+	} else {
+		runtime.AddCleanup(atlas, evictAtlasAlphaCache, wp)
+	}
+	if len(alphaDecodeCache) >= maxAlphaCacheEntries || alphaDecodeBytes+entryBytes > maxAlphaCacheBytes {
+		clear(alphaDecodeCache)
+		alphaDecodeBytes = 0
+	}
+	if entryBytes <= maxAlphaCacheBytes {
+		alphaDecodeCache[wp] = decodedAlphaEntry{
+			dataPtr: dataPtr,
+			dataLen: dataLen,
+			version: img.Version,
+			rgba:    rgba,
+			bytes:   entryBytes,
+		}
+		alphaDecodeBytes += entryBytes
 	}
 	alphaDecodeMu.Unlock()
 	return rgba, true
@@ -1213,7 +1439,7 @@ func toRGBA(img image.Image) *image.RGBA {
 // Points outside the frame's trimmed content rectangle ([OffsetX, OffsetX+W) x [OffsetY, OffsetY+H))
 // are transparent padding and always return false. An alphaThreshold of 0 defaults to 1
 // (matching any pixel with non-zero alpha). Returns false safely when atlas is nil,
-// has no in-memory Pixels or Data, or local is non-finite or out of bounds.
+// has no in-memory Pixels or Data, has non-finite Image.Size, or local is non-finite or out of bounds.
 func FrameAlphaAt(atlas *sprite.Atlas, frame sprite.Frame, local core.Point, alphaThreshold uint8) bool {
 	if atlas == nil || !isFinitePoint(local) {
 		return false
@@ -1238,13 +1464,20 @@ func FrameAlphaAt(atlas *sprite.Atlas, frame sprite.Frame, local core.Point, alp
 	}
 
 	pxPerPtX, pxPerPtY := 1.0, 1.0
-	if atlas.Image.Size.Width > 0 && atlas.Image.Size.Height > 0 {
-		pxPerPtX = float64(rgba.Rect.Dx()) / float64(atlas.Image.Size.Width)
-		pxPerPtY = float64(rgba.Rect.Dy()) / float64(atlas.Image.Size.Height)
+	sw, sh := float64(atlas.Image.Size.Width), float64(atlas.Image.Size.Height)
+	if math.IsNaN(sw) || math.IsInf(sw, 0) || math.IsNaN(sh) || math.IsInf(sh, 0) {
+		return false
 	}
+	dx, dy := float64(rgba.Rect.Dx()), float64(rgba.Rect.Dy())
+	if sw > 0 && sh > 0 {
+		pxPerPtX = dx / sw
+		pxPerPtY = dy / sh
+	}
+
 	ax := (float64(frame.X) + (u - offX)) * pxPerPtX
 	ay := (float64(frame.Y) + (v - offY)) * pxPerPtY
-	if math.IsNaN(ax) || math.IsInf(ax, 0) || math.IsNaN(ay) || math.IsInf(ay, 0) {
+	if math.IsNaN(ax) || math.IsInf(ax, 0) || math.IsNaN(ay) || math.IsInf(ay, 0) ||
+		ax < 0 || ax >= dx || ay < 0 || ay >= dy {
 		return false
 	}
 
