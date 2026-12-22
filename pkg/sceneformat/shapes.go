@@ -338,6 +338,114 @@ func checkVec3List(v any) ([][3]float64, string) {
 	}
 }
 
+func checkFloatList(v any) ([]float64, string) {
+	if v == nil {
+		return nil, ""
+	}
+	switch raw := v.(type) {
+	case []float64:
+		out := make([]float64, len(raw))
+		for i, n := range raw {
+			if !isFinite64(n) {
+				return nil, fmt.Sprintf("element %d: value %v must be finite", i, n)
+			}
+			out[i] = normZero64(n)
+		}
+		return out, ""
+	case []float32:
+		out := make([]float64, len(raw))
+		for i, f := range raw {
+			n := float64(f)
+			if !isFinite64(n) {
+				return nil, fmt.Sprintf("element %d: value %v must be finite", i, f)
+			}
+			out[i] = normZero64(n)
+		}
+		return out, ""
+	case []int:
+		out := make([]float64, len(raw))
+		for i, n := range raw {
+			out[i] = float64(n)
+		}
+		return out, ""
+	case []any:
+		out := make([]float64, len(raw))
+		for i, elem := range raw {
+			n, ok := toFloat(elem)
+			if !ok {
+				return nil, fmt.Sprintf("element %d: want number, got %s", i, describeValue(elem))
+			}
+			if !isFinite64(n) {
+				return nil, fmt.Sprintf("element %d: value %v must be finite", i, n)
+			}
+			out[i] = normZero64(n)
+		}
+		return out, ""
+	default:
+		return nil, "want list of numbers, got " + describeValue(v)
+	}
+}
+
+func checkPointRings(v any) ([][][2]float64, string) {
+	if v == nil {
+		return nil, ""
+	}
+	switch raw := v.(type) {
+	case [][][2]float64:
+		out := make([][][2]float64, len(raw))
+		for i, ring := range raw {
+			pts, msg := checkPointList(ring)
+			if msg != "" {
+				return nil, fmt.Sprintf("ring %d: %s", i, msg)
+			}
+			out[i] = pts
+		}
+		return out, ""
+	case [][][2]float32:
+		out := make([][][2]float64, len(raw))
+		for i, ring := range raw {
+			pts, msg := checkPointList(ring)
+			if msg != "" {
+				return nil, fmt.Sprintf("ring %d: %s", i, msg)
+			}
+			out[i] = pts
+		}
+		return out, ""
+	case [][][]float64:
+		out := make([][][2]float64, len(raw))
+		for i, ring := range raw {
+			pts, msg := checkPointList(ring)
+			if msg != "" {
+				return nil, fmt.Sprintf("ring %d: %s", i, msg)
+			}
+			out[i] = pts
+		}
+		return out, ""
+	case [][][]float32:
+		out := make([][][2]float64, len(raw))
+		for i, ring := range raw {
+			pts, msg := checkPointList(ring)
+			if msg != "" {
+				return nil, fmt.Sprintf("ring %d: %s", i, msg)
+			}
+			out[i] = pts
+		}
+		return out, ""
+	case []any:
+		out := make([][][2]float64, len(raw))
+		for i, elem := range raw {
+			pts, msg := checkPointList(elem)
+			if msg != "" {
+				return nil, fmt.Sprintf("ring %d: %s", i, msg)
+			}
+			out[i] = pts
+		}
+		return out, ""
+	default:
+		return nil, "want list of [x, y] point rings, got " + describeValue(v)
+	}
+}
+
 func checkFiniteFloat(key string, v any) (float64, string) {
 	n, ok := toFloat(v)
 	if !ok {
@@ -412,12 +520,38 @@ func ParseVec3List(v any) ([][3]float64, error) {
 	return pts, nil
 }
 
+// ParseFloatList converts a component field value ([]float64, []float32, or decoded YAML sequence of numbers) to a validated []float64.
+func ParseFloatList(v any) ([]float64, error) {
+	xs, msg := checkFloatList(v)
+	if msg != "" {
+		return nil, fmt.Errorf("sceneformat: %s", msg)
+	}
+	return xs, nil
+}
+
+// ParsePointRings converts a component field value ([][][2]float64 or decoded YAML sequence of point rings) to a validated [][][2]float64.
+func ParsePointRings(v any) ([][][2]float64, error) {
+	rings, msg := checkPointRings(v)
+	if msg != "" {
+		return nil, fmt.Errorf("sceneformat: %s", msg)
+	}
+	return rings, nil
+}
+
 func cloneFieldDefault(v any) any {
 	switch x := v.(type) {
 	case []string:
 		return slices.Clone(x)
+	case []float64:
+		return slices.Clone(x)
 	case [][2]float64:
 		return slices.Clone(x)
+	case [][][2]float64:
+		out := make([][][2]float64, len(x))
+		for i, r := range x {
+			out[i] = slices.Clone(r)
+		}
+		return out
 	case [][3]float64:
 		return slices.Clone(x)
 	case []Point:

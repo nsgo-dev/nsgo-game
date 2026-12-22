@@ -303,6 +303,10 @@ func canonicalComponentMap(comps map[string]any) map[string]any {
 			var wrapped any
 			if pts, ok := fv.([][2]float64); ok {
 				wrapped = flowPointList(pts)
+			} else if rings, ok := fv.([][][2]float64); ok {
+				wrapped = flowPointRings(rings)
+			} else if xs, ok := fv.([]float64); ok {
+				wrapped = flowFloatList(xs)
 			} else if pts, ok := fv.([][3]float64); ok {
 				wrapped = flowVec3List(pts)
 			} else if pts, ok := fv.([]PathPoint2D); ok {
@@ -310,6 +314,14 @@ func canonicalComponentMap(comps map[string]any) map[string]any {
 			} else if isFlowPointListField(cn, fk) && fv != nil {
 				if pts, msg := checkPointList(fv); msg == "" {
 					wrapped = flowPointList(pts)
+				}
+			} else if cn == Polygon2DComponentName && fk == "holes" && fv != nil {
+				if rings, msg := checkPointRings(fv); msg == "" {
+					wrapped = flowPointRings(rings)
+				}
+			} else if cn == Line2DComponentName && fk == "dash" && fv != nil {
+				if xs, msg := checkFloatList(fv); msg == "" {
+					wrapped = flowFloatList(xs)
 				}
 			} else if cn == Joint3DComponentName && fk == "pathPoints" && fv != nil {
 				if pts, msg := checkVec3List(fv); msg == "" {
@@ -412,6 +424,43 @@ func (pts flowVec3List) MarshalYAML() (any, error) {
 		seq.Content[i] = triple
 	}
 	return seq, nil
+}
+
+// flowFloatList marshals a slice of finite numbers as a compact deterministic YAML flow sequence [a, b, ...].
+type flowFloatList []float64
+
+func (xs flowFloatList) MarshalYAML() (any, error) {
+	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+	seq.Content = make([]*yaml.Node, len(xs))
+	for i, x := range xs {
+		seq.Content[i] = pointScalarNode(x)
+	}
+	return seq, nil
+}
+
+// flowPointRings marshals a list of 2D point rings with one compact flow sequence per ring.
+type flowPointRings [][][2]float64
+
+func (rings flowPointRings) MarshalYAML() (any, error) {
+	outer := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	outer.Content = make([]*yaml.Node, len(rings))
+	for i, ring := range rings {
+		rSeq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+		rSeq.Content = make([]*yaml.Node, len(ring))
+		for j, p := range ring {
+			rSeq.Content[j] = &yaml.Node{
+				Kind:  yaml.SequenceNode,
+				Tag:   "!!seq",
+				Style: yaml.FlowStyle,
+				Content: []*yaml.Node{
+					pointScalarNode(p[0]),
+					pointScalarNode(p[1]),
+				},
+			}
+		}
+		outer.Content[i] = rSeq
+	}
+	return outer, nil
 }
 
 func pointScalarNode(v float64) *yaml.Node {

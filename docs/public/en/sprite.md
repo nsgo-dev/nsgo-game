@@ -360,15 +360,33 @@ Recording is the smaller part of a frame: the platform still draws every sprite.
 
 NSGo's own [many-sprite comparison](https://github.com/nsgo-dev/nsgo/blob/main/docs/architecture/performance.md#canvas-atlas-batching) of `DrawAtlas` against one `DrawImageFrom` per sprite, with its own fixture of 32 × 32 crops rather than this `Batch`, measured frame rates at a fixed sprite count: 5,000 sprites rose from 29.3 to 39.9 frames per second on a Pixel 3 XL, from 55.5 to 60.0 in headless Chromium and from 6.6 to 7.8 on macOS, with 1,000 sprites already at 60 frames per second on Android and Chromium. On Linux it has no reliable reading yet: in a shared Ubuntu VM the isolated Cairo replay of 5,000 sprites fell from 20.86 to 15.81 ms, but the end-to-end rates, which moved with the host's load, were lower in the first atlas run (25.54 to 10.83 at 1,000 sprites and 10.37 to 1.98 at 5,000), and NSGo calls for a paired run on a dedicated machine.
 
-## Textured polylines and polygons
+## Deformable 2D meshes, polylines, and polygons
 
-`sprite.Line` and `sprite.Polygon` build cached 2D triangle meshes and draw them in one NSGo `Drawing.DrawVertices` call. Both cache their triangulated `[]core.CanvasVertex` buffer and rebuild it lazily only when points or styling fields change (including in-place slice mutations); when nothing changes, `Vertices()` and `Bounds()` allocate nothing and `Draw(d)` submits the cached mesh directly.
+`sprite.Mesh2D`, `sprite.MeshPlane`, `sprite.MeshRope`, `sprite.Line`, and `sprite.Polygon` build 2D triangle meshes and draw each one in a single NSGo `Drawing.DrawVertices` call. `Line` and `Polygon` cache their triangulated `[]core.CanvasVertex` buffer and rebuild lazily only when points or styling change; `Mesh2D`, `MeshPlane`, and `MeshRope` reuse internal scratch buffers so mutating vertex or spine positions in place performs zero steady-state heap allocations per frame.
+
+### Deformable 2D meshes (`Mesh2D`, `MeshPlane`, `MeshRope`)
+
+- **`Mesh2D`**: indexed 2D triangle mesh (`Vertices []math2d.Vec2`, normalized `[0, 1]` `UVs []math2d.Vec2`, optional per-vertex `Colors []core.Color`, `Indices []uint16`, `Texture core.ImageSource`, `X`/`Y`/`OriginX`/`OriginY`/`Rotation`/`ScaleX`/`ScaleY`, `Alpha`, `Tint`, `Blend`, `Mask`, `Z`, plus `Bounds()` and `Contains(p)`). Start with `NewMesh2D(vertices, uvs, indices)` for unit scale and full opacity.
+- **`MeshPlane`**: `NewMeshPlane(width, height, cols, rows)` creates a subdivided textured grid (`(cols+1)*(rows+1)` vertices, `cols*rows*2` triangles, uniform `[0, 1]` UVs) embedding `Mesh2D` for waving flags, water ripples, and squash/stretch deformation. Mutate vertices in place through `VertexAt(col, row)` or `Vertices`, and restore the undeformed grid with `ResetVertices()`.
+- **`MeshRope`**: `NewMeshRope(points, width)` builds a spine-driven textured ribbon with smooth miter-clamped perpendicular normals (safe on coincident points and 180-degree foldbacks), optional per-point `Widths` and `Colors`, `LineTextureStretch` or arc-length `LineTextureTile` UV mapping, and continuous `TextureOffset` UV scrolling.
+
+```go
+flag := sprite.NewMeshPlane(96, 48, 8, 4)
+flag.Texture = bannerTex
+for c := 0; c <= flag.Cols; c++ {
+	for r := 0; r <= flag.Rows; r++ {
+		v := flag.VertexAt(c, r)
+		v.Y += float32(math.Sin(phase+float64(c)*0.6)) * 3
+	}
+}
+flag.Draw(d)
+```
 
 Captures rendered with `gametest.RenderOps`: [textured rope](../../screenshots/sprite-meshes/textured-rope.png), [textured terrain fill](../../screenshots/sprite-meshes/textured-terrain.png). macOS captures of the same features before and after the change: [rope before](../../screenshots/sprite-meshes/rope-before.png), [rope after](../../screenshots/sprite-meshes/rope-after.png), [terrain before](../../screenshots/sprite-meshes/terrain-before.png), [terrain after](../../screenshots/sprite-meshes/terrain-after.png).
 
 ### Textured polylines (`Line`)
 
-`Line` turns a sequence of `math2d.Vec2` points into a thick ribbon with optional width modulation (`WidthCurve []CurveStop`), arc-length color gradients (`Gradient []ColorStop`), textures (`LineTextureNone`, `LineTextureTile`, `LineTextureStretch`), corner joints (`LineJointSharp` with `MiterLimit` bevel fallback, `LineJointBevel`, `LineJointRound`), open-line caps (`LineCapNone`, `LineCapBox`, `LineCapRound`), and closed loops (`Closed: true`).
+`Line` turns a sequence of `math2d.Vec2` points into a thick ribbon with optional width modulation (`WidthCurve []CurveStop`), arc-length color gradients (`Gradient []ColorStop`), textures (`LineTextureNone`, `LineTextureTile`, `LineTextureStretch`) with continuous `TextureOffset` scrolling, dashed strokes (`Dash []float32`, `DashOffset float32`), 1-point outer edge feathering (`Antialiased bool`), corner joints (`LineJointSharp` with `MiterLimit` bevel fallback, `LineJointBevel`, `LineJointRound`), open-line caps (`LineCapNone`, `LineCapBox`, `LineCapRound`), closed loops (`Closed: true`), and `Contains(p)` hit testing.
 
 ```go
 rope := &sprite.Line{
@@ -383,12 +401,13 @@ rope := &sprite.Line{
 rope.Draw(d)
 ```
 
-- **Tiling across platforms**: `LineTextureTile` subdivides segments at every texture tile boundary (keeping every vertex's `TexCoord` inside `[0, texW] × [0, texH]`), and also subdivides at `WidthCurve` and `Gradient` stop positions so even a two-point line renders multi-stop curves and gradients smoothly on every target.
+- **Tiling and scrolling across platforms**: `LineTextureTile` subdivides segments at every texture tile boundary (keeping every vertex's `TexCoord` inside `[0, texW] × [0, texH]`), and also subdivides at `WidthCurve` and `Gradient` stop positions so even a two-point line renders multi-stop curves and gradients smoothly on every target. `TextureOffset` shifts U coordinates along arc length in local points for both tiled and stretched modes.
+- **Dashes and anti-aliased edges**: `Dash` and `DashOffset` split open and closed polylines along cumulative arc length (interpolating `WidthCurve`, `Gradient`, and UVs at exact cut points and capping each dash, with a safe dash-count fallback for tiny patterns). `Antialiased: true` appends a 1-point alpha-0 outer feather strip around edges, joints, and caps in the same `DrawVertices` call without inflating `Bounds()` or `Contains(p)`.
 - **Untextured lines**: when `TextureMode == LineTextureNone` or `Texture` is empty, `Line` draws through an internal 1×1 white texture so `Color` and `Gradient` interpolate cleanly through `DrawVertices`.
 
 ### Textured polygons (`Polygon`)
 
-`Polygon` triangulates arbitrary convex, concave, and self-touching outlines using bounded ear clipping and draws them with a solid `Color`, per-vertex `VertexColors`, or a `Texture`:
+`Polygon` triangulates arbitrary convex, concave, self-touching, and multi-hole (`Holes [][]math2d.Vec2`) outlines using bounded ear clipping and draws them with a solid `Color`, per-vertex `VertexColors`, or a `Texture`, plus `Contains(p)` hit testing:
 
 ```go
 terrain := &sprite.Polygon{
@@ -402,12 +421,13 @@ terrain := &sprite.Polygon{
 terrain.Draw(d)
 ```
 
+- **Cutout holes**: set `Holes` to one or more inner contours to carve arbitrary openings out of solid, vertex-colored, or tiled-textured polygons without covering hole interiors; degenerate or external holes are skipped safely.
 - **UV mapping and tiling**: set `UV` (in texture points) for explicit per-vertex coordinates, or leave `UV` nil to derive coordinates from `Points` transformed by `TextureOffset`, `TextureRotation` (clockwise radians), and `TextureScale` (`2` draws the texture twice as large; `0` defaults to `1`). Triangles whose UVs cross texture boundaries are clipped per tile cell in `float64` with canonicalized edge endpoints so repeating terrain textures tile seamlessly and watertightly on every NSGo backend.
 - **Inverted fills**: set `Invert: true` (and optional `InvertBorder`, defaulting to `100`) to fill the region outside `Points` up to its expanded bounding box, leaving the polygon interior as a cutout hole.
 
 ### Scene components (`line2d` and `polygon2d`)
 
-In `*.scene.yaml` files, attach the built-in `line2d` and `polygon2d` components (`version: 1`) to any object. Both store their vertices in a `points` (`FieldPointList`, compact `[[x, y], ...]` flow YAML) field, so the 2D editor exposes draggable vertex handles, edge-midpoint insertion handles, right-click vertex removal, and undo/redo automatically.
+In `*.scene.yaml` files, attach the built-in `line2d` and `polygon2d` components (`version: 1`) to any object. Both store their vertices in a `points` (`FieldPointList`, compact `[[x, y], ...]` flow YAML) field, so the 2D editor exposes draggable vertex handles, edge-midpoint insertion handles, right-click vertex removal, and undo/redo automatically. `polygon2d` also accepts `holes` (`FieldPointRings`, one `[[x, y], ...]` ring per cutout hole), and `line2d` accepts `dash` (`FieldFloatList`), `dashOffset`, `textureOffset`, and `antialiased`.
 
 ```yaml
 - id: rope

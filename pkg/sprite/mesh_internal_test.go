@@ -223,6 +223,58 @@ func TestLineAndPolygonCacheInvalidationCounts(t *testing.T) {
 	if p.cache.rebuilds != 3 {
 		t.Fatalf("polygon after invert toggle rebuilds = %d, want 3", p.cache.rebuilds)
 	}
+	p.Invert = false
+	p.Holes = [][]math2d.Vec2{{{X: 10, Y: 10}, {X: 20, Y: 10}, {X: 20, Y: 20}, {X: 10, Y: 20}}}
+	p.Draw(d)
+	if p.cache.rebuilds != 4 {
+		t.Fatalf("polygon after holes set rebuilds = %d, want 4", p.cache.rebuilds)
+	}
+	// In-place hole mutation invalidates cache.
+	p.Holes[0][1].X = 25
+	p.Draw(d)
+	if p.cache.rebuilds != 5 {
+		t.Fatalf("polygon after in-place hole mutation rebuilds = %d, want 5", p.cache.rebuilds)
+	}
+
+	// Line dash/offset/AA mutations invalidate cache.
+	l.Dash = []float32{10, 5}
+	l.Draw(d)
+	if l.cache.rebuilds != 4 {
+		t.Fatalf("line after dash set rebuilds = %d, want 4", l.cache.rebuilds)
+	}
+	l.Dash[0] = 12
+	l.Draw(d)
+	if l.cache.rebuilds != 5 {
+		t.Fatalf("line after in-place dash mutation rebuilds = %d, want 5", l.cache.rebuilds)
+	}
+	l.TextureOffset = 4
+	l.Draw(d)
+	if l.cache.rebuilds != 6 {
+		t.Fatalf("line after textureOffset change rebuilds = %d, want 6", l.cache.rebuilds)
+	}
+	l.Antialiased = true
+	l.Draw(d)
+	if l.cache.rebuilds != 7 {
+		t.Fatalf("line after antialiased toggle rebuilds = %d, want 7", l.cache.rebuilds)
+	}
+}
+
+func TestTriangulatePolygonWithMultipleHolesExactArea(t *testing.T) {
+	outer := []math2d.Vec2{{X: 0, Y: 0}, {X: 200, Y: 0}, {X: 200, Y: 100}, {X: 0, Y: 100}}
+	holes := [][]math2d.Vec2{
+		{{X: 15, Y: 20}, {X: 45, Y: 20}, {X: 45, Y: 80}, {X: 15, Y: 80}},   // 30*60 = 1800
+		{{X: 80, Y: 20}, {X: 120, Y: 20}, {X: 120, Y: 80}, {X: 80, Y: 80}}, // 40*60 = 2400
+		{{X: 150, Y: 30}, {X: 180, Y: 30}, {X: 165, Y: 70}},                // 0.5*30*40 = 600
+	}
+	allPts, tris := triangulatePolygonWithHoles(outer, holes, nil, nil)
+	if len(tris) < 3 || len(tris)%3 != 0 {
+		t.Fatalf("triangulatePolygonWithHoles returned %d indices", len(tris))
+	}
+	want := 200.0*100.0 - 1800.0 - 2400.0 - 600.0
+	got := trianglesTotalArea(allPts, tris)
+	if math.Abs(got-want) > 1e-2 {
+		t.Fatalf("multi-hole triangulated area = %v, want %v", got, want)
+	}
 }
 
 func TestLocallyInsideCWConvexAndReflex(t *testing.T) {

@@ -61,9 +61,13 @@ const (
 	FieldColliderShapes3D
 	// FieldVec3List holds a list of 3D [x, y, z] vectors (such as 3D path joint waypoints) and decodes to a Go [][3]float64.
 	FieldVec3List
+	// FieldFloatList holds a list of finite numbers (such as dash pattern lengths) and decodes to a Go []float64.
+	FieldFloatList
+	// FieldPointRings holds a list of 2D point rings (such as polygon cutout holes [[[x, y], ...], ...]) and decodes to a Go [][][2]float64.
+	FieldPointRings
 )
 
-// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes", "vec3", "collider_shapes3d" or "[][3]float64".
+// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes", "vec3", "collider_shapes3d", "[][3]float64", "[]float64" or "[][][2]float64".
 func (k FieldKind) String() string {
 	switch k {
 	case FieldBool:
@@ -108,6 +112,10 @@ func (k FieldKind) String() string {
 		return "collider_shapes3d"
 	case FieldVec3List:
 		return "[][3]float64"
+	case FieldFloatList:
+		return "[]float64"
+	case FieldPointRings:
+		return "[][][2]float64"
 	default:
 		return "FieldKind(" + strconv.Itoa(int(k)) + ")"
 	}
@@ -269,7 +277,7 @@ func normalizeFields(owner, noun string, fields []Field) ([]Field, error) {
 		}
 		seen[f.Name] = struct{}{}
 		where := fmt.Sprintf("%s %s %q", owner, noun, f.Name)
-		if f.Kind < FieldBool || f.Kind > FieldVec3List {
+		if f.Kind < FieldBool || f.Kind > FieldPointRings {
 			return nil, fmt.Errorf("sceneformat: %s has unknown kind %v", where, f.Kind)
 		}
 		if len(f.Enum) > 0 && f.Kind != FieldString && f.Kind != FieldStringList {
@@ -536,6 +544,11 @@ func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[s
 				return err
 			}
 		}
+		if n == Line2DComponentName || n == Polygon2DComponentName {
+			if err := checkMesh2DCrossFields(o.ID, n, o.Components[n]); err != nil {
+				return err
+			}
+		}
 		if objIDs != nil {
 			if err := validateComponentObjectRefs(o.ID, n, o.Components[n], reg, objIDs); err != nil {
 				return err
@@ -785,6 +798,10 @@ func zeroValue(k FieldKind) any {
 		return []map[string]any(nil)
 	case FieldVec3List:
 		return [][3]float64(nil)
+	case FieldFloatList:
+		return []float64(nil)
+	case FieldPointRings:
+		return [][][2]float64(nil)
 	default:
 		return ""
 	}
@@ -976,6 +993,18 @@ func (f Field) check(v any) (any, string) {
 			return nil, msg
 		}
 		return pts, ""
+	case FieldFloatList:
+		xs, msg := checkFloatList(v)
+		if msg != "" {
+			return nil, msg
+		}
+		return xs, ""
+	case FieldPointRings:
+		rings, msg := checkPointRings(v)
+		if msg != "" {
+			return nil, msg
+		}
+		return rings, ""
 	default:
 		return nil, fmt.Sprintf("unknown kind %v", f.Kind)
 	}
@@ -1224,6 +1253,20 @@ func checkComponentsNode(comps *yaml.Node, obj *ObjectDoc, reg *ComponentRegistr
 		}
 		if name == SoundComponentName {
 			if err := checkSoundComponentCrossFields(obj.ID, fields); err != nil {
+				var ce *ComponentError
+				if errors.As(err, &ce) {
+					if fn := mappingValue(vn, ce.Field); fn != nil {
+						ce.Line, ce.Column = fn.Line, fn.Column
+					} else {
+						ce.Line, ce.Column = k.Line, k.Column
+					}
+					return ce
+				}
+				return err
+			}
+		}
+		if name == Line2DComponentName || name == Polygon2DComponentName {
+			if err := checkMesh2DCrossFields(obj.ID, name, fields); err != nil {
 				var ce *ComponentError
 				if errors.As(err, &ce) {
 					if fn := mappingValue(vn, ce.Field); fn != nil {

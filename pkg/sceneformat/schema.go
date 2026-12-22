@@ -265,6 +265,21 @@ func fieldSchema(f Field) *jsonschema.Schema {
 			MaxItems: &three,
 			Items:    &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeNumber}},
 		}
+	case FieldFloatList:
+		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
+		fs.Items = &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeNumber}}
+	case FieldPointRings:
+		two := 2
+		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
+		fs.Items = &jsonschema.Schema{
+			Types: []jsonschema.Type{jsonschema.TypeArray},
+			Items: &jsonschema.Schema{
+				Types:    []jsonschema.Type{jsonschema.TypeArray},
+				MinItems: &two,
+				MaxItems: &two,
+				Items:    &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeNumber}},
+			},
+		}
 	}
 	return fs
 }
@@ -371,6 +386,28 @@ func schemaDefault(f Field) any {
 		out := make([][3]float64, len(v))
 		for i, pt := range v {
 			out[i] = [3]float64{normZero64(pt[0]), normZero64(pt[1]), normZero64(pt[2])}
+		}
+		return out
+	case []float64:
+		if len(v) == 0 {
+			return nil
+		}
+		out := make([]float64, len(v))
+		for i, n := range v {
+			out[i] = normZero64(n)
+		}
+		return out
+	case [][][2]float64:
+		if len(v) == 0 {
+			return nil
+		}
+		out := make([][][2]float64, len(v))
+		for i, ring := range v {
+			r := make([][2]float64, len(ring))
+			for j, pt := range ring {
+				r[j] = [2]float64{normZero64(pt[0]), normZero64(pt[1])}
+			}
+			out[i] = r
 		}
 		return out
 	default:

@@ -372,3 +372,179 @@ func TestSceneSchemaIncludesMesh2DComponents(t *testing.T) {
 		t.Fatal("SceneSchema(nil) missing polygon2d property")
 	}
 }
+
+func TestMesh2DHolesDashTextureOffsetAntialiasedRoundTripAndHitTest(t *testing.T) {
+	raw := []byte(`version: 1
+name: MeshFeatures
+virtualWidth: 220
+virtualHeight: 160
+layers:
+  - name: world
+    objects:
+      - id: arena
+        x: 0
+        y: 0
+        z: 1
+        components:
+          polygon2d:
+            color: "#33aa66"
+            holes:
+              - [[25, 25], [65, 25], [65, 65], [25, 65]]
+              - [[95, 25], [135, 25], [135, 65], [95, 65]]
+            points: [[10, 10], [160, 10], [160, 80], [10, 80]]
+            version: 1
+      - id: dashed_wire
+        x: 0
+        y: 110
+        z: 2
+        components:
+          line2d:
+            antialiased: true
+            beginCap: none
+            color: "#ffffff"
+            dash: [20, 20]
+            dashOffset: 0
+            endCap: none
+            points: [[10, 0], [110, 0]]
+            textureOffset: 6
+            version: 1
+            width: 10
+`)
+
+	reg := sceneformat.Mesh2DComponentRegistry()
+	doc, err := sceneformat.ParseWith(raw, sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	doc2, err := sceneformat.ParseWith(enc1, sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith round-trip: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if string(enc1) != string(enc2) {
+		t.Fatalf("round-trip YAML mismatch:\n--- enc1 ---\n%s\n--- enc2 ---\n%s", enc1, enc2)
+	}
+
+	built, err := sceneformat.Build(doc2, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	arena := built.Object("arena")
+	if arena == nil || arena.Polygon == nil || len(arena.Polygon.Holes) != 2 {
+		t.Fatalf("arena Polygon holes = %v, want 2", arena)
+	}
+	wire := built.Object("dashed_wire")
+	if wire == nil || wire.Line == nil || len(wire.Line.Dash) != 2 || !wire.Line.Antialiased || wire.Line.TextureOffset != 6 {
+		t.Fatalf("dashed_wire Line = %+v", wire.Line)
+	}
+
+	// Render and verify hole interiors and dash gaps are transparent.
+	d := core.NewDrawing(nil)
+	built.Draw(d)
+	img := gametest.RenderOps(220, 160, d)
+	if got := img.RGBAAt(45, 45); got.A != 0 {
+		t.Fatalf("hole 1 center pixel = %v, want transparent", got)
+	}
+	if got := img.RGBAAt(115, 45); got.A != 0 {
+		t.Fatalf("hole 2 center pixel = %v, want transparent", got)
+	}
+	if got := img.RGBAAt(80, 45); got.A != 255 {
+		t.Fatalf("solid pillar between holes = %v, want opaque", got)
+	}
+	if got := img.RGBAAt(20, 110); got.A != 255 {
+		t.Fatalf("dash segment pixel = %v, want opaque", got)
+	}
+	if got := img.RGBAAt(40, 110); got.A != 0 {
+		t.Fatalf("dash gap pixel = %v, want transparent", got)
+	}
+
+	// HitTest must exclude polygon2d holes, line2d dash gaps, and AA outer fringe.
+	if hit := built.HitTest(80, 45); hit == nil || hit.ID != "arena" {
+		t.Fatalf("HitTest on solid polygon2d = %v, want arena", hit)
+	}
+	if hit := built.HitTest(45, 45); hit != nil {
+		t.Fatalf("HitTest inside hole 1 = %v, want nil", hit.ID)
+	}
+	if hit := built.HitTest(115, 45); hit != nil {
+		t.Fatalf("HitTest inside hole 2 = %v, want nil", hit.ID)
+	}
+	if hit := built.HitTest(20, 110); hit == nil || hit.ID != "dashed_wire" {
+		t.Fatalf("HitTest on dash = %v, want dashed_wire", hit)
+	}
+	if hit := built.HitTest(40, 110); hit != nil {
+		t.Fatalf("HitTest in dash gap = %v, want nil", hit.ID)
+	}
+	// Core line spans y in [105, 115]; y=115.6 lies inside the 1px AA fringe and must not hit.
+	if hit := built.HitTest(20, 115.6); hit != nil {
+		t.Fatalf("HitTest in AA outer fringe = %v, want nil", hit.ID)
+	}
+}
+
+func TestMesh2DRefusesInvalidDashAndHoles(t *testing.T) {
+	reg := sceneformat.Mesh2DComponentRegistry()
+	badYAMLs := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "negative_dash",
+			raw: `version: 1
+name: BadDashNeg
+layers:
+  - name: world
+    objects:
+      - id: l
+        components:
+          line2d:
+            version: 1
+            points: [[0, 0], [50, 0]]
+            dash: [-4, 4]
+`,
+		},
+		{
+			name: "all_zero_dash",
+			raw: `version: 1
+name: BadDashZero
+layers:
+  - name: world
+    objects:
+      - id: l
+        components:
+          line2d:
+            version: 1
+            points: [[0, 0], [50, 0]]
+            dash: [0, 0]
+`,
+		},
+		{
+			name: "short_hole_ring",
+			raw: `version: 1
+name: BadHoleShort
+layers:
+  - name: world
+    objects:
+      - id: p
+        components:
+          polygon2d:
+            version: 1
+            points: [[0, 0], [50, 0], [50, 50], [0, 50]]
+            holes:
+              - [[10, 10], [20, 10]]
+`,
+		},
+	}
+	for _, tc := range badYAMLs {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sceneformat.ParseWith([]byte(tc.raw), sceneformat.ParseOptions{Components: reg}); err == nil {
+				t.Fatalf("%s: expected ParseWith error, got nil", tc.name)
+			}
+		})
+	}
+}
