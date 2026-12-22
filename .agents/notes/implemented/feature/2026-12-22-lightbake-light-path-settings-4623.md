@@ -17,7 +17,7 @@ The settings live in `pkg/render3d/lightbake/light_paths.go`. `rayTracer.paths` 
 - **`FilterGlossy`** follows Cycles: the smallest sampling density along the path sets a GGX alpha floor of `0.5 * sqrt(1 - pdf / FilterGlossy)`, applied to the material before its lobes are built, so evaluation, sampling and densities agree.
 - **Caustic toggles** act on any vertex after a diffuse bounce. Dropped reflections also leave light sampling (`surface.dropGlossy`), otherwise the glossy vertex would keep half of the caustic.
 - **GPU**: every setting works with `Hardware` and `HardwareShadows`. A `TransparentBounces` limit on a scene with alpha surfaces, and `DisableReflectiveCaustics`, light surfaces on the host instead of through `HardwareShading`, whose shader does neither.
-- **Default bits on arm64**: Go fuses multiplications into additions and chooses which product of a sum to fuse from the order of values in the whole function, so an unrelated edit to `cameraRadiance` flipped that choice in the inlined `smithG1` and changed every render through glass. `smithG1Rounded` fixes the choice with an explicit conversion, and helpers that would share products with the caller are marked `//go:noinline`.
+- **Default bits on arm64**: Go fuses multiplications into additions and chooses which product of a sum to fuse from the order of values in the whole function, so an unrelated edit to `cameraRadiance` flipped that choice in the inlined `smithG1` and `Vec3.Dot` and changed the last bits of many renders. `smithG1Rounded` and `dotRounded` fix the choice with an explicit conversion, and helpers that would share products with the caller are marked `//go:noinline`.
 
 ## Alternatives considered
 
