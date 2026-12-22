@@ -1721,8 +1721,32 @@
       },
       "additionalProperties": false
     },
+    "FurClumpDoc": {
+      "description": "FurClumpDoc gathers fur strands into tufts: the first Count strands grown are the tufts' guides, every other strand joins the guide whose root is nearest, and each of its points is pulled toward the guide's matching point by Strength times its fraction of the way from root to tip. The zero value is no clumping.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "description": "Count is how many tufts, from 1 to MaxFurCount. Required when Clump is set.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200000
+        },
+        "strength": {
+          "description": "Strength, greater than 0 and at most 1, is how far a strand's tip is pulled to its guide's tip; 1 joins them. Required when Clump is set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "count",
+        "strength"
+      ],
+      "additionalProperties": false
+    },
     "FurDoc": {
-      "description": "FurDoc scatters static fur or hair strands over the surface of the object's mesh or model (ObjectDoc.Fur), seeded so the same file always gives the same strands. Version 2. The scene format records it; Build does not create strands from it yet.",
+      "description": "FurDoc scatters static fur or hair strands over the surface of the object's mesh or model (ObjectDoc.Fur), seeded so the same file always gives the same strands, which package scenemodel builds once and draws as camera-facing ribbons. Version 2.",
       "type": "object",
       "properties": {
         "count": {
@@ -1777,22 +1801,94 @@
           "maximum": 16
         },
         "droop": {
-          "description": "Droop, from 0 to 1, bends each strand toward the object's local -Y as a parabola along its length.",
+          "description": "Droop, from 0 to 1, bends each strand toward the object's local -Y as a parabola along its length, so it turns with the object; Gravity bends toward the scene's -Y instead.",
           "type": "number",
           "minimum": 0,
           "maximum": 1
         },
         "normalJitter": {
-          "description": "NormalJitter, from 0 to 1, tilts each strand randomly away from the surface normal.",
+          "description": "NormalJitter, from 0 to 1, tilts each strand randomly away from the surface normal, or from the combed direction when Comb is set.",
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "comb": {
+          "description": "Comb leans every strand toward a direction: the part of Comb tangent to the surface at the root is added to the unit surface normal, so [1, 0, 0] tilts a strand on top of a sphere 45 degrees toward +X and a longer vector lays it flatter. CombSpace says which space Comb is in. Omitted, strands grow along the normal.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "combSpace": {
+          "description": "CombSpace is the space of Comb: \"object\" (the default) for the object's local axes, or \"tangent\" for the surface's UV frame, where x runs along the mesh's UV tangent (the way U grows), y along its bitangent (the way V grows) and z along the normal, so comb [1, 0, 0] follows the U direction of the UV layout across the whole mesh. \"tangent\" needs a mesh with UVs.",
+          "type": "string",
+          "enum": [
+            "object",
+            "tangent"
+          ]
+        },
+        "gravity": {
+          "description": "Gravity, from 0 to 1, bends each strand toward the scene's -Y as a parabola along its length, like Droop, with the direction taken from the object's transform when the scene is built, so fur on a rotated object still hangs down.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "densityMap": {
+          "description": "DensityMap optionally thins the fur: each scattered strand is kept with the probability its sampled value gives, so a black area grows no strands and Count is the number of strands an all-white map keeps.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FurMaskDoc"
+            }
+          ]
+        },
+        "lengthMap": {
+          "description": "LengthMap optionally scales each strand's length by its sampled value; a strand whose value is 0 is not grown.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FurMaskDoc"
+            }
+          ]
+        },
+        "clump": {
+          "description": "Clump optionally gathers strands into tufts.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FurClumpDoc"
+            }
+          ]
         }
       },
       "required": [
         "count",
         "length"
       ],
+      "additionalProperties": false
+    },
+    "FurMaskDoc": {
+      "description": "FurMaskDoc names the value a FurDoc mask samples at each strand root: a channel of an image read at the root's UV, or a channel of the mesh's vertex colors interpolated at the root. The zero value is no mask.",
+      "type": "object",
+      "properties": {
+        "image": {
+          "description": "Image is the PNG or JPEG mask, a slash-separated path from the project root, sampled bilinearly at each root's first UV set, repeating outside [0, 1]. Leave it empty to read a vertex channel. The value is the channel as stored, from 0 to 1, with no color space conversion.",
+          "type": "string"
+        },
+        "channel": {
+          "description": "Channel picks the value: \"r\", \"g\", \"b\" or \"a\" of Image (\"r\" when omitted), or \"vertex.r\", \"vertex.g\", \"vertex.b\" or \"vertex.a\" of the mesh's linear vertex colors (glTF COLOR_0) without Image.",
+          "type": "string",
+          "enum": [
+            "r",
+            "g",
+            "b",
+            "a",
+            "vertex.r",
+            "vertex.g",
+            "vertex.b",
+            "vertex.a"
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "Graphics2DDoc": {
