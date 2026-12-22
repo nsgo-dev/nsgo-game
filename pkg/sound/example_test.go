@@ -94,7 +94,7 @@ func ExampleMixer() {
 	// 0.3 0.8 1
 }
 
-// Music plays one long track at a time through the mixer's "music" group, crossfading into the next. PlayLooped plays a single file once from the start and loops back to a loop point inside the native player; PlayWithIntro pairs separate intro and loop files. Playing needs the platform's audio, so this example is compiled but not run.
+// Music plays one long track at a time through the mixer's "music" group, crossfading into the next. PlayLooped plays a single file once from the start and loops back to a loop point inside the native player, and PlayLoopedRange also ends each pass at a loop end; PlayWithIntro pairs separate intro and loop files. Playing needs the platform's audio, so this example is compiled but not run.
 func ExampleMusic() {
 	root := core.NewRoot(core.RootOptions{})
 	defer root.Dispose()
@@ -105,6 +105,9 @@ func ExampleMusic() {
 	music.Loop = true
 	music.Play(audio.Source{URI: "asset:music/title.m4a"}, 0)
 	music.PlayLooped(audio.Source{URI: "asset:music/level1.m4a"}, 12*time.Second, 2*time.Second)
+
+	// An AAC file ends in encoder padding; PlayLoopedRange returns to 8s at the musical end, 1m36s, instead of the file's end.
+	music.PlayLoopedRange(audio.Source{URI: "asset:music/level2.m4a"}, 8*time.Second, 96*time.Second, 2*time.Second)
 
 	// Separate intro and loop assets can use PlayWithIntro when a single file is not available.
 	music.PlayWithIntro(sound.SectionedTrack{

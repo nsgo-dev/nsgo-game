@@ -1036,7 +1036,7 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 		if s.stream != nil {
 			rp = m.rt.startStreamSpatial(s.stream, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, initMode, initAz, initEl)
 		} else {
-			rp = m.rt.startVoiceSpatial(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, initMode, initAz, initEl, v.Loop, 0)
+			rp = m.rt.startVoiceSpatial(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, initMode, initAz, initEl, v.Loop, 0, 0)
 		}
 		if rp == nil {
 			if spatial3D != nil {
@@ -1285,7 +1285,9 @@ type track struct {
 	onStreamError func(error)
 	rtLoop        bool
 	rtLoopStart   int
-	source        audio.Source
+	// rtLoopEnd is the frame a looping software track returns to rtLoopStart at, 0 for the track's end.
+	rtLoopEnd int
+	source    audio.Source
 	// level is from 0 to 1, and from is where a fade out started.
 	level, from float32
 	// playing says the track was asked to play and not to pause since; done that it ended or failed permanently, so it plays no more; blocked that playback was refused with audio.NotAllowed and waits for Mixer.Unblock.
@@ -1414,7 +1416,7 @@ func (mu *Music) activeForDucking() bool {
 //
 // When real-time software output is enabled on the mixer, decodable sources (WAV, Ogg Vorbis, or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking; an in-memory Ogg Vorbis file streams, decoding a fraction of a second ahead of playback instead of holding the whole track as PCM. Without software output, in-memory Ogg Vorbis data is transcoded to WAV for the platform's player, which not every platform can decode Vorbis in. Otherwise, when the music's group has a bus effect chain (SetGroupEffects), a src holding in-memory 16-bit PCM WAV data is processed through the chain before playing, as ProcessSource does; any other source, such as an MP3 or AAC file or a URI, plays unchanged, with one log line per group saying its effects are skipped for it.
 func (mu *Music) Play(src audio.Source, fade time.Duration) {
-	mu.playSingle(src, mu.Loop, 0, fade)
+	mu.playSingle(src, mu.Loop, 0, 0, fade)
 }
 
 // Stop fades the music out over fade, closing its tracks as they reach silence; at once when fade is 0.
@@ -1517,7 +1519,7 @@ func (t *track) apply(m *Mixer, group string, gain, duck float32) (started bool)
 		if t.rtVoice == nil {
 			if t.rtOgg != nil {
 				var p *rtPlayback
-				p, err := m.rt.startStreamVoice(t.rtOgg, group, v, pan, t.rtLoop, t.rtLoopStart, func(err error) {
+				p, err := m.rt.startStreamVoice(t.rtOgg, group, v, pan, t.rtLoop, t.rtLoopStart, t.rtLoopEnd, func(err error) {
 					m.cx.Post(func() {
 						if t.rtVoice == p && t.onStreamError != nil {
 							t.onStreamError(err)
@@ -1532,7 +1534,7 @@ func (t *track) apply(m *Mixer, group string, gain, duck float32) (started bool)
 				}
 				t.rtVoice = p
 			} else {
-				t.rtVoice = m.rt.startVoice(t.rtPCM, group, v, pan, 1, 0, t.rtLoop, t.rtLoopStart)
+				t.rtVoice = m.rt.startVoice(t.rtPCM, group, v, pan, 1, 0, t.rtLoop, t.rtLoopStart, t.rtLoopEnd)
 			}
 			if t.rtVoice != nil {
 				t.playing = true

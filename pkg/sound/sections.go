@@ -24,17 +24,24 @@ type SectionedTrack struct {
 	Loop  audio.Source
 }
 
-// PlayLooped plays src from the beginning on the first pass and loops back to loopStart each time it reaches its end, fading in over fade as any previous music fades out. It opens one audio.Player with audio.PlayerOptions.LoopStart so the loop point runs inside the native player with no two-player handoff seam.
+// PlayLooped plays src from the beginning on the first pass and loops back to loopStart each time it reaches its end, fading in over fade as any previous music fades out. It is PlayLoopedRange with no loop end.
 //
 // Playback always loops regardless of mu.Loop, without changing mu.Loop for subsequent Play calls. A loopStart <= 0 (or >= the track's duration) loops the full track from the start. If src is empty, PlayLooped stops the music over fade. PlayAuthoredLoop takes the loop from a WAV file's smpl chunk instead.
+func (mu *Music) PlayLooped(src audio.Source, loopStart, fade time.Duration) {
+	mu.PlayLoopedRange(src, loopStart, 0, fade)
+}
+
+// PlayLoopedRange plays src from the beginning on the first pass and, each time it reaches loopEnd, returns to loopStart, fading in over fade as any previous music fades out. It opens one audio.Player with audio.PlayerOptions.LoopStart and LoopEnd so the loop runs inside the native player with no two-player handoff seam; a loop end before the file's end skips the silence an AAC or MP3 encoder pads the track with.
+//
+// Playback always loops regardless of mu.Loop, without changing mu.Loop for subsequent Play calls. A loopStart <= 0 (or >= the track's duration) loops from the start; a loopEnd <= 0, at or before the loop start, or at or past the track's end loops at the track's end, as PlayLooped does. If src is empty, PlayLoopedRange stops the music over fade.
 //
 // As with Play, when real-time software output is enabled on the mixer, decodable sources (WAV, Ogg Vorbis, or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking, Ogg Vorbis streamed as it plays; otherwise in-memory Ogg Vorbis data is transcoded to WAV for the platform's player and a src holding in-memory 16-bit PCM WAV data is processed through the music's group bus effect chain (SetGroupEffects) before playing.
-func (mu *Music) PlayLooped(src audio.Source, loopStart, fade time.Duration) {
+func (mu *Music) PlayLoopedRange(src audio.Source, loopStart, loopEnd, fade time.Duration) {
 	if sourceEmpty(src) {
 		mu.Stop(fade)
 		return
 	}
-	mu.playSingle(src, true, max(0, loopStart), fade)
+	mu.playSingle(src, true, max(0, loopStart), max(0, loopEnd), fade)
 }
 
 // PlayWithIntro plays track's intro once and hands off to its looping section, fading in over fade as any previous music fades out.
@@ -57,11 +64,11 @@ func (mu *Music) PlaySections(intro, loop audio.Source, fade time.Duration) {
 		return
 	}
 	if !hasIntro {
-		mu.playSingle(loop, true, 0, fade)
+		mu.playSingle(loop, true, 0, 0, fade)
 		return
 	}
 	if !hasLoop {
-		mu.playSingle(intro, false, 0, fade)
+		mu.playSingle(intro, false, 0, 0, fade)
 		return
 	}
 	intro = mu.m.platformSource(mu.Group, intro)
@@ -119,7 +126,7 @@ func (mu *Music) PlaySections(intro, loop audio.Source, fade time.Duration) {
 	mu.fadeTo(introTrack, fade)
 }
 
-func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, fade time.Duration) {
+func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, loopEnd, fade time.Duration) {
 	if mu.m.rt != nil {
 		pcm, ogg, err := mu.m.softwareMusicSource(src)
 		if err == nil {
@@ -135,12 +142,27 @@ func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, fade time.Du
 				// A streamed track's length is unknown until it plays through; a loop point past its end loops the whole track.
 				loopFrame = max(0, int(math.Round(loopStart.Seconds()*float64(ogg.sampleRate))))
 			}
+			// A loop end outside (loopFrame, frames) loops at the track's end, as audio.PlayerOptions.LoopEnd does; a streamed track's end is unknown, so a loop end past it is simply never reached.
+			endFrame := 0
+			if loopEnd > 0 {
+				rate, frames := 0, 0
+				if pcm != nil {
+					rate, frames = pcm.sampleRate, pcm.frames
+				} else {
+					rate, frames = ogg.sampleRate, math.MaxInt
+				}
+				endFrame = int(math.Round(loopEnd.Seconds() * float64(rate)))
+				if endFrame <= loopFrame || endFrame >= frames {
+					endFrame = 0
+				}
+			}
 			t := &track{
 				source:      src,
 				rtPCM:       pcm,
 				rtOgg:       ogg,
 				rtLoop:      loop,
 				rtLoopStart: loopFrame,
+				rtLoopEnd:   endFrame,
 			}
 			t.onStreamError = func(err error) {
 				t.close()
@@ -167,6 +189,7 @@ func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, fade time.Du
 		}
 		t.p = audio.NewPlayer(mu.m.cx, src, audio.PlayerOptions{
 			LoopStart: max(0, loopStart),
+			LoopEnd:   max(0, loopEnd),
 			OnEnd:     end,
 			OnError: func(err error) {
 				mu.handleError(t, err, false)

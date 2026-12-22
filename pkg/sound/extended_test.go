@@ -321,6 +321,39 @@ func TestPlayLoopedUsesSinglePlayerWithLoopStart(t *testing.T) {
 	}
 }
 
+func TestPlayLoopedRangeReturnsToLoopStartAtLoopEnd(t *testing.T) {
+	m := startSectioned(t)
+	m.mixer.SetVolume("music", 0.6)
+
+	// trackA lasts 60s; the loop runs from 15s to 50s, leaving the last 10s (an encoder's padding, say) unplayed after the first pass.
+	m.music.PlayLoopedRange(audio.Source{URI: trackA}, 15*time.Second, 50*time.Second, 0)
+	p := m.player(t, 0)
+	if len(m.app.Players) != 1 {
+		t.Fatalf("PlayLoopedRange opened %d players, want 1", len(m.app.Players))
+	}
+	expectPlayer(t, p, true, 0.6)
+	if !p.Loop || p.LoopStart != 15*time.Second || p.LoopEnd != 50*time.Second {
+		t.Fatalf("PlayLoopedRange player: loop=%v loopStart=%v loopEnd=%v, want true, 15s and 50s", p.Loop, p.LoopStart, p.LoopEnd)
+	}
+	m.app.Advance(55 * time.Second)
+	if p.Position != 20*time.Second {
+		t.Fatalf("position after 55s = %v, want 20s (loop end 50s back to 15s, plus 5s)", p.Position)
+	}
+
+	// A zero or negative loop end loops at the track's end, as PlayLooped does.
+	for i, loopEnd := range []time.Duration{0, -time.Second} {
+		m.music.PlayLoopedRange(audio.Source{URI: trackB}, 15*time.Second, loopEnd, 0)
+		q := m.player(t, 1+i)
+		if q.LoopEnd != 0 {
+			t.Fatalf("loop end %v: player LoopEnd = %v, want 0", loopEnd, q.LoopEnd)
+		}
+		m.app.Advance(55 * time.Second)
+		if q.Position != 55*time.Second {
+			t.Fatalf("loop end %v: position after 55s = %v, want 55s (no loop before the 60s end)", loopEnd, q.Position)
+		}
+	}
+}
+
 func TestPlayLoopedCrossfadesStopsAndRespectsMixerState(t *testing.T) {
 	m := startSectioned(t)
 	m.mixer.SetVolume("music", 0.5)

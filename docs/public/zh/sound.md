@@ -281,6 +281,8 @@ music.PlayLooped(
 music.PlayAuthoredLoop(audio.Source{Data: bossWAV}, time.Second)
 ```
 
+AAC 或 MP3 文件末尾带有编码器补齐的静音，在文件结尾处循环会让每一遍都留下短暂的空白。`PlayLoopedRange(src, loopStart, loopEnd, fade)` 经 `audio.PlayerOptions.LoopEnd` 在乐曲真正的结尾 `loopEnd` 处回到 `loopStart`；`loopEnd <= 0`、不晚于循环起点或不早于音轨结尾时，与 `PlayLooped` 一样在音轨结尾处循环。
+
 **拆分文件时使用 `PlaySections` / `PlayWithIntro`**
 
 当前奏和循环段分别位于两个独立文件、不便合并为单文件时，可以使用 `PlaySections(intro, loop, fade)` 或 `PlayWithIntro(sound.SectionedTrack{Intro, Loop}, fade)`：
