@@ -545,6 +545,15 @@ func (a *Assets) LUT(path string) (*image.NRGBA, error) {
 		if err != nil {
 			return nil, fmt.Errorf("scenemodel: lut %s: %w", path, err)
 		}
+	} else if strings.EqualFold(pathpkg.Ext(path), ".3dl") {
+		cube, err := render3d.Load3DLLUT(f)
+		if err != nil {
+			return nil, fmt.Errorf("scenemodel: lut %s: %w", path, err)
+		}
+		strip, err = cube.StripImage()
+		if err != nil {
+			return nil, fmt.Errorf("scenemodel: lut %s: %w", path, err)
+		}
 	} else {
 		decoded, _, err := image.Decode(f)
 		if err != nil {

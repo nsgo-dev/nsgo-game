@@ -632,6 +632,95 @@ func TestColorGradingAndSSRSettings(t *testing.T) {
 	}
 }
 
+func TestColorAdjustExtendedGradingYAML(t *testing.T) {
+	raw := []byte("version: 4\nenvironment:\n  adjustments:\n    brightness: 1.05\n    contrast: 1.1\n    saturation: 0.95\n    temperature: 0.35\n    tint: -0.2\n    lift: [0.02, -0.01, 0.04]\n    gamma: [0.1, 0, -0.15]\n    gain: [0.25, 0.05, -0.1]\n    hueShift: -30\n    lut: textures/film.3dl\n    lutStrength: 0.6\n")
+	doc, err := sceneformat.Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse extended ColorAdjustDoc: %v", err)
+	}
+	adj := doc.Environment.Adjustments
+	if adj == nil || adj.Temperature != 0.35 || adj.Tint != -0.2 || adj.HueShift != -30 ||
+		adj.Lift != ([3]float32{0.02, -0.01, 0.04}) ||
+		adj.Gamma != ([3]float32{0.1, 0, -0.15}) ||
+		adj.Gain != ([3]float32{0.25, 0.05, -0.1}) ||
+		adj.LUT != "textures/film.3dl" {
+		t.Fatalf("unexpected decoded ColorAdjustDoc: %+v", adj)
+	}
+
+	// Deterministic round-trip.
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	doc2, err := sceneformat.Parse(enc1)
+	if err != nil {
+		t.Fatalf("Parse(Encode): %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode2: %v", err)
+	}
+	if string(enc1) != string(enc2) {
+		t.Fatalf("extended ColorAdjustDoc round-trip mismatch:\n%s\nvs\n%s", enc1, enc2)
+	}
+
+	// Zero lift/gamma/gain must be omitted on Encode.
+	minimal, err := sceneformat.Parse([]byte("version: 4\nenvironment: {adjustments: {brightness: 1.2}}\n"))
+	if err != nil {
+		t.Fatalf("Parse minimal: %v", err)
+	}
+	minYAML, err := sceneformat.Encode(minimal)
+	if err != nil {
+		t.Fatalf("Encode minimal: %v", err)
+	}
+	for _, omitted := range []string{"lift:", "gamma:", "gain:", "temperature:", "tint:", "hueShift:"} {
+		if strings.Contains(string(minYAML), omitted) {
+			t.Errorf("minimal ColorAdjustDoc YAML unexpectedly emitted %q:\n%s", omitted, minYAML)
+		}
+	}
+
+	// Clone must not alias arrays.
+	cl := doc.Clone()
+	cl.Environment.Adjustments.Lift[0] = 0.9
+	cl.Environment.Adjustments.Gamma[1] = 0.5
+	cl.Environment.Adjustments.Gain[2] = 2.0
+	if doc.Environment.Adjustments.Lift[0] == 0.9 || doc.Environment.Adjustments.Gamma[1] == 0.5 || doc.Environment.Adjustments.Gain[2] == 2.0 {
+		t.Fatal("Clone shared ColorAdjustDoc arrays")
+	}
+
+	// Strict range & finiteness validation with exact FieldError paths.
+	invalidCases := map[string]struct {
+		yaml string
+		path string
+	}{
+		"temperature > 1":    {"version: 4\nenvironment: {adjustments: {temperature: 1.5}}\n", "environment.adjustments.temperature"},
+		"temperature < -1":   {"version: 4\nenvironment: {adjustments: {temperature: -1.2}}\n", "environment.adjustments.temperature"},
+		"temperature nan":    {"version: 4\nenvironment: {adjustments: {temperature: .nan}}\n", "environment.adjustments.temperature"},
+		"tint > 1":           {"version: 4\nenvironment: {adjustments: {tint: 1.1}}\n", "environment.adjustments.tint"},
+		"tint inf":           {"version: 4\nenvironment: {adjustments: {tint: .inf}}\n", "environment.adjustments.tint"},
+		"lift > 1":           {"version: 4\nenvironment: {adjustments: {lift: [0, 1.2, 0]}}\n", "environment.adjustments.lift.1"},
+		"lift nan":           {"version: 4\nenvironment: {adjustments: {lift: [.nan, 0, 0]}}\n", "environment.adjustments.lift.0"},
+		"gamma < -1":         {"version: 4\nenvironment: {adjustments: {gamma: [0, 0, -1.5]}}\n", "environment.adjustments.gamma.2"},
+		"gain < -1":          {"version: 4\nenvironment: {adjustments: {gain: [-1.1, 0, 0]}}\n", "environment.adjustments.gain.0"},
+		"gain > 4":           {"version: 4\nenvironment: {adjustments: {gain: [0, 4.5, 0]}}\n", "environment.adjustments.gain.1"},
+		"hueShift > 180":     {"version: 4\nenvironment: {adjustments: {hueShift: 200}}\n", "environment.adjustments.hueShift"},
+		"hueShift < -180":    {"version: 4\nenvironment: {adjustments: {hueShift: -190}}\n", "environment.adjustments.hueShift"},
+		"hueShift nan":       {"version: 4\nenvironment: {adjustments: {hueShift: .nan}}\n", "environment.adjustments.hueShift"},
+	}
+	for name, tc := range invalidCases {
+		t.Run(name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.yaml))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse(%s) = %v, want FieldError", name, err)
+			}
+			if got := strings.Join(fe.Path, "."); got != tc.path {
+				t.Errorf("Parse(%s) path = %q, want %q (%v)", name, got, tc.path, err)
+			}
+		})
+	}
+}
+
 func TestPostProcessSceneSettings(t *testing.T) {
 	data := []byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: camera\n        camera: {dof: {focusDistance: 6, focusRange: 2, maxBlur: 5}}\nenvironment: {glow: {intensity: 0.8, threshold: 1, softKnee: 0.5, radius: 1, halfRes: true}, ssao: {radius: 0.5, intensity: 1, samples: 12}, antialiasing: fxaa}\n")
 	doc, err := sceneformat.Parse(data)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"io/fs"
 	"math"
 	"strconv"
 	"strings"
@@ -34,9 +35,20 @@ const (
 	maxCubeLUTBytes = 24 << 20
 )
 
-// ColorAdjust configures post-tone-map brightness, contrast, saturation and an optional 2D-strip color lookup table (LUT) applied in [ToneMapPass] and [ApplyToneMap] after the tone-mapping operator (#1389).
+// ColorAdjust configures linear-space white balance, post-tone-map brightness, contrast,
+// 3-way lift/gamma/gain color balance, hue shift, saturation, and an optional 2D-strip
+// color lookup table (LUT) applied in [ToneMapPass] and [ApplyToneMap] (#1389, #4282).
 //
-// The zero value leaves colors unchanged. When Enabled is false, any zero Brightness, Contrast or Saturation field defaults to 1.0 (neutral), and a non-nil LUT with LUTStrength 0 defaults to 1.0 so callers can write ColorAdjust{Brightness: 1.2} or ColorAdjust{LUT: tex} without filling every field. Set Enabled to true (or start from [DefaultColorAdjust]) to pass an explicit 0 such as Saturation: 0 for grayscale or Brightness: 0 for black. Negative, NaN and infinite Brightness, Contrast or Saturation values are treated as 1.0; LUTStrength is clamped to [0, 1].
+// The zero value leaves colors unchanged. When Enabled is false, any zero Brightness,
+// Contrast or Saturation field defaults to 1.0 (neutral), and a non-nil LUT with
+// LUTStrength 0 defaults to 1.0 so callers can write ColorAdjust{Brightness: 1.2} or
+// ColorAdjust{LUT: tex} without filling every field. Set Enabled to true (or start from
+// [DefaultColorAdjust]) to pass an explicit 0 such as Saturation: 0 for grayscale or
+// Brightness: 0 for black. Negative, NaN and infinite Brightness, Contrast or Saturation
+// values are treated as 1.0; LUTStrength is clamped to [0, 1].
+//
+// Temperature, Tint, Lift, Gamma, Gain, and HueShift are all zero-neutral regardless of
+// Enabled: [0, 0, 0] / 0 leaves colors unchanged.
 type ColorAdjust struct {
 	// Enabled forces explicit zero values (such as Saturation: 0 for monochrome or LUTStrength: 0 to mute a bound LUT) to be honored verbatim instead of falling back to neutral defaults.
 	Enabled bool
@@ -46,6 +58,18 @@ type ColorAdjust struct {
 	Contrast float32
 	// Saturation blends display-space RGB between Rec.709 luminance and the color (1.0 = neutral, 0.0 = grayscale, > 1.0 more vivid).
 	Saturation float32
+	// Temperature shifts linear-space white balance in [-1, 1] before tone mapping (0 = neutral D65, > 0 warmer/amber, < 0 cooler/blue).
+	Temperature float32
+	// Tint shifts linear-space white balance along the green-magenta axis in [-1, 1] before tone mapping (0 = neutral, > 0 magenta, < 0 green).
+	Tint float32
+	// Lift adds a per-channel shadow offset in [-1, 1] during post-tone-map 3-way color balance ([0, 0, 0] = neutral).
+	Lift [3]float32
+	// Gamma adjusts per-channel midtones in [-1, 1] during post-tone-map 3-way color balance ([0, 0, 0] = neutral; effective exponent is 1 / max(1 + Gamma[c], 0.01), so positive brightens midtones).
+	Gamma [3]float32
+	// Gain adjusts per-channel highlight multiplier offset in [-1, 4] during post-tone-map 3-way color balance ([0, 0, 0] = neutral; effective multiplier is 1 + Gain[c]).
+	Gain [3]float32
+	// HueShift rotates display-space hue in degrees ([-180, 180], 0 = no shift; values outside [-180, 180] wrap periodically).
+	HueShift float32
 	// LUT is an optional 2D horizontal strip lookup table (width = N*N, height = N) uploaded with [UploadLUTImage] or [UploadCubeLUT]. Nil disables LUT color grading.
 	LUT *GPUTexture
 	// LUTStrength blends between the adjusted color (0) and the LUT output (1) in [0, 1].
@@ -78,6 +102,31 @@ func (a ColorAdjust) Normalized() ColorAdjust {
 	a.Contrast = normChannel(a.Contrast)
 	a.Saturation = normChannel(a.Saturation)
 
+	normZeroRange := func(v, lo, hi float32) float32 {
+		if !finite(v) {
+			return 0
+		}
+		return clampRange(v, lo, hi)
+	}
+	a.Temperature = normZeroRange(a.Temperature, -1, 1)
+	a.Tint = normZeroRange(a.Tint, -1, 1)
+	for i := range 3 {
+		a.Lift[i] = normZeroRange(a.Lift[i], -1, 1)
+		a.Gamma[i] = normZeroRange(a.Gamma[i], -1, 1)
+		a.Gain[i] = normZeroRange(a.Gain[i], -1, 4)
+	}
+	if !finite(a.HueShift) {
+		a.HueShift = 0
+	} else if a.HueShift != 0 {
+		h := math.Mod(float64(a.HueShift), 360.0)
+		if h > 180.0 {
+			h -= 360.0
+		} else if h < -180.0 {
+			h += 360.0
+		}
+		a.HueShift = float32(h)
+	}
+
 	if a.LUT == nil || !a.LUT.Valid() {
 		a.LUT = nil
 		a.LUTStrength = 0
@@ -96,17 +145,50 @@ func (a ColorAdjust) Normalized() ColorAdjust {
 	return a
 }
 
-// hasBCSAdjust reports whether brightness, contrast, or saturation differ from the neutral 1.0 identity.
+// hasWhiteBalance reports whether linear-space temperature or tint differ from neutral 0.
+func (a ColorAdjust) hasWhiteBalance() bool {
+	return a.Temperature != 0 || a.Tint != 0
+}
+
+// hasLGG reports whether any 3-way lift, gamma, or gain channel differs from neutral 0.
+func (a ColorAdjust) hasLGG() bool {
+	return a.Lift != [3]float32{} || a.Gamma != [3]float32{} || a.Gain != [3]float32{}
+}
+
+// hasHueShift reports whether hue rotation differs from neutral 0.
+func (a ColorAdjust) hasHueShift() bool {
+	return a.HueShift != 0
+}
+
+// hasBCSAdjust reports whether any display-space color adjustment (brightness, contrast,
+// saturation, 3-way lift/gamma/gain, or hue shift) differs from the identity no-op.
 func (a ColorAdjust) hasBCSAdjust() bool {
-	return a.Brightness != 1.0 || a.Contrast != 1.0 || a.Saturation != 1.0
+	return a.Brightness != 1.0 || a.Contrast != 1.0 || a.Saturation != 1.0 || a.hasLGG() || a.hasHueShift()
 }
 
-// isActive reports whether normalized a modifies any color via brightness, contrast, saturation, or LUT grading.
+// isActive reports whether normalized a modifies any color via white balance, display-space
+// adjustments, or LUT grading.
 func (a ColorAdjust) isActive() bool {
-	return a.hasBCSAdjust() || (a.LUT != nil && a.LUTStrength > 0)
+	return a.hasWhiteBalance() || a.hasBCSAdjust() || (a.LUT != nil && a.LUTStrength > 0)
 }
 
-// Apply evaluates brightness, contrast, and saturation on display-space RGB in [0, 1], matching [ToneMapWGSL]'s apply_color_adjust.
+// ApplyLinear evaluates linear-space white balance (Temperature and Tint) on linear Rec.709
+// RGB before tone mapping, matching apply_white_balance in [ToneMapWGSL].
+func (a ColorAdjust) ApplyLinear(linearRGB math3d.Vec3) math3d.Vec3 {
+	n := a.Normalized()
+	if !n.hasWhiteBalance() {
+		return linearRGB
+	}
+	coeffs := WhiteBalanceLMSCoeffs(n.Temperature, n.Tint)
+	lms := linearSRGBToCAT02LMS(linearRGB)
+	lms.X *= coeffs.X
+	lms.Y *= coeffs.Y
+	lms.Z *= coeffs.Z
+	return cat02LMSToLinearSRGB(lms)
+}
+
+// Apply evaluates post-tone-map brightness, contrast, 3-way lift/gamma/gain, hue shift,
+// and saturation on display-space RGB in [0, 1], matching [ToneMapWGSL]'s apply_color_adjust.
 func (a ColorAdjust) Apply(displayRGB math3d.Vec3) math3d.Vec3 {
 	n := a.Normalized()
 	c := math3d.Vec3{
@@ -124,6 +206,34 @@ func (a ColorAdjust) Apply(displayRGB math3d.Vec3) math3d.Vec3 {
 	c.X = (c.X-0.5)*n.Contrast + 0.5
 	c.Y = (c.Y-0.5)*n.Contrast + 0.5
 	c.Z = (c.Z-0.5)*n.Contrast + 0.5
+
+	if n.hasLGG() {
+		c.X = clamp01(c.X*(1.0+n.Gain[0]) + n.Lift[0])
+		c.Y = clamp01(c.Y*(1.0+n.Gain[1]) + n.Lift[1])
+		c.Z = clamp01(c.Z*(1.0+n.Gain[2]) + n.Lift[2])
+		if n.Gamma[0] != 0 {
+			c.X = safePow01(c.X, 1.0/math.Max(1.0+float64(n.Gamma[0]), 0.01))
+		}
+		if n.Gamma[1] != 0 {
+			c.Y = safePow01(c.Y, 1.0/math.Max(1.0+float64(n.Gamma[1]), 0.01))
+		}
+		if n.Gamma[2] != 0 {
+			c.Z = safePow01(c.Z, 1.0/math.Max(1.0+float64(n.Gamma[2]), 0.01))
+		}
+	}
+
+	if n.hasHueShift() {
+		rad := float64(n.HueShift) * (math.Pi / 180.0)
+		cosA := float32(math.Cos(rad))
+		sinA := float32(math.Sin(rad))
+		const k = float32(0.57735027) // 1 / sqrt(3)
+		dotKC := (c.X + c.Y + c.Z) * k
+		proj := k * dotKC * (1.0 - cosA)
+		cx := c.X*cosA + k*(c.Z-c.Y)*sinA + proj
+		cy := c.Y*cosA + k*(c.X-c.Z)*sinA + proj
+		cz := c.Z*cosA + k*(c.Y-c.X)*sinA + proj
+		c = math3d.Vec3{X: cx, Y: cy, Z: cz}
+	}
 
 	luma := 0.2126*c.X + 0.7152*c.Y + 0.0722*c.Z
 	c.X = luma + (c.X-luma)*n.Saturation
@@ -347,6 +457,249 @@ func parseCubeTriple(fields []string, lineNum int, label string) ([3]float32, er
 		out[i] = float32(v)
 	}
 	return out, nil
+}
+
+// Load3DLLUT reads and parses an Autodesk / Lustre .3dl 3D LUT from r, enforcing the same
+// input byte ceiling as [LoadCubeLUT].
+func Load3DLLUT(r io.Reader) (*CubeLUT, error) {
+	if r == nil {
+		return nil, fmt.Errorf("%w: nil reader", ErrInvalidLUT)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxCubeLUTBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read: %w", ErrInvalidLUT, err)
+	}
+	if len(data) > maxCubeLUTBytes {
+		return nil, fmt.Errorf("%w: input exceeds %d-byte limit", ErrInvalidLUT, maxCubeLUTBytes)
+	}
+	return Parse3DLLUT(data)
+}
+
+// Load3DLLUTFS opens path in fsys and parses an Autodesk / Lustre .3dl 3D LUT.
+func Load3DLLUTFS(fsys fs.FS, path string) (*CubeLUT, error) {
+	if fsys == nil {
+		return nil, fmt.Errorf("%w: nil filesystem", ErrInvalidLUT)
+	}
+	f, err := fsys.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open %q: %w", ErrInvalidLUT, path, err)
+	}
+	defer f.Close()
+	return Load3DLLUT(f)
+}
+
+// Parse3DLLUT parses an Autodesk / Lustre .3dl text 3D LUT document into a [CubeLUT] (#4282).
+//
+// It supports '#' comments, blank lines, optional 3DMESH and Mesh <inPower> <outBits>
+// headers, optional 1D input shaper/mesh grid lines (such as 17, 33, or 65 monotonically
+// increasing integers), and 10-bit (0..1023), 12-bit (0..4095), or 16-bit (0..65535) integer
+// RGB output entries. Because .3dl stores entries in blue-fastest order (R outermost, G
+// middle, B innermost) whereas [CubeLUT] stores entries in Adobe .cube red-fastest order,
+// entries are transposed on load so [CubeLUT.Sample] and [CubeLUT.StripImage] match exactly.
+func Parse3DLLUT(data []byte) (*CubeLUT, error) {
+	if len(data) > maxCubeLUTBytes {
+		return nil, fmt.Errorf("%w: input exceeds %d-byte limit", ErrInvalidLUT, maxCubeLUTBytes)
+	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+
+	var (
+		hasMeshHeader bool
+		meshSize      int
+		meshOutMax    int
+		hasShaper     bool
+		shaperSize    int
+		rawEntries    [][3]int
+		maxEntryVal   int
+		firstTriple   [3]int
+		hasFirstRow   bool
+		lineNum       int
+	)
+
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 4096), 64*1024)
+	for scanner.Scan() {
+		lineNum++
+		line := stripCubeComment(scanner.Text())
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		first := line[0]
+		isWord := (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_'
+		fields := strings.Fields(line)
+
+		if strings.EqualFold(fields[0], "3DMESH") {
+			if len(rawEntries) > 0 || hasShaper {
+				return nil, fmt.Errorf("%w: line %d: 3DMESH header after LUT data", ErrInvalidLUT, lineNum)
+			}
+			if len(fields) != 1 {
+				return nil, fmt.Errorf("%w: line %d: 3DMESH takes no arguments", ErrInvalidLUT, lineNum)
+			}
+			continue
+		}
+		if isWord {
+			if len(rawEntries) > 0 || hasShaper {
+				return nil, fmt.Errorf("%w: line %d: header keyword %q after LUT data", ErrInvalidLUT, lineNum, fields[0])
+			}
+			if strings.EqualFold(fields[0], "Mesh") {
+				if hasMeshHeader {
+					return nil, fmt.Errorf("%w: line %d: duplicate Mesh header", ErrInvalidLUT, lineNum)
+				}
+				if len(fields) != 3 {
+					return nil, fmt.Errorf("%w: line %d: Mesh expects 2 integer arguments (inPower outBits)", ErrInvalidLUT, lineNum)
+				}
+				inPower, err := strconv.Atoi(fields[1])
+				if err != nil || inPower < 1 || inPower > 6 {
+					return nil, fmt.Errorf("%w: line %d: Mesh input power %q must be in [1, 6]", ErrInvalidLUT, lineNum, fields[1])
+				}
+				outBits, err := strconv.Atoi(fields[2])
+				if err != nil || outBits < 8 || outBits > 16 {
+					return nil, fmt.Errorf("%w: line %d: Mesh output bits %q must be in [8, 16]", ErrInvalidLUT, lineNum, fields[2])
+				}
+				meshSize = (1 << inPower) + 1
+				meshOutMax = (1 << outBits) - 1
+				hasMeshHeader = true
+				continue
+			}
+			return nil, fmt.Errorf("%w: line %d: unknown or unsupported .3dl keyword %q", ErrInvalidLUT, lineNum, fields[0])
+		}
+
+		// Optional 1D shaper / input mesh grid line (count != 3 before any RGB entries).
+		if len(rawEntries) == 0 && !hasShaper && len(fields) != 3 {
+			if len(fields) < MinLUTSize || len(fields) > MaxLUTSize {
+				return nil, fmt.Errorf("%w: line %d: .3dl shaper grid size %d must be in [%d, %d]", ErrInvalidLUT, lineNum, len(fields), MinLUTSize, MaxLUTSize)
+			}
+			prev := -1
+			for _, tok := range fields {
+				v, err := parse3DLInt(tok, lineNum, "shaper")
+				if err != nil {
+					return nil, err
+				}
+				if v <= prev {
+					return nil, fmt.Errorf("%w: line %d: .3dl shaper grid must be strictly increasing (got %d after %d)", ErrInvalidLUT, lineNum, v, prev)
+				}
+				prev = v
+			}
+			shaperSize = len(fields)
+			hasShaper = true
+			if hasMeshHeader && shaperSize != meshSize {
+				return nil, fmt.Errorf("%w: line %d: .3dl shaper size %d does not match Mesh size %d", ErrInvalidLUT, lineNum, shaperSize, meshSize)
+			}
+			expected := shaperSize * shaperSize * shaperSize
+			rawEntries = make([][3]int, 0, expected)
+			continue
+		}
+
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("%w: line %d: .3dl entry expects 3 integers, got %d", ErrInvalidLUT, lineNum, len(fields))
+		}
+		if len(rawEntries) >= maxCubeLUTEntries+1 {
+			return nil, fmt.Errorf("%w: line %d: .3dl exceeds maximum entry count (%d)", ErrInvalidLUT, lineNum, maxCubeLUTEntries)
+		}
+		var triple [3]int
+		for i := range 3 {
+			v, err := parse3DLInt(fields[i], lineNum, "entry")
+			if err != nil {
+				return nil, err
+			}
+			triple[i] = v
+		}
+		if !hasFirstRow && !hasShaper {
+			firstTriple = triple
+			hasFirstRow = true
+		}
+		rawEntries = append(rawEntries, triple)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("%w: scan: %w", ErrInvalidLUT, err)
+	}
+
+	// Disambiguate a 3-point shaper line (e.g. "0 512 1023") followed by 27 RGB entries.
+	if !hasShaper && (!hasMeshHeader || meshSize == 3) && len(rawEntries) == 28 && hasFirstRow && firstTriple[0] < firstTriple[1] && firstTriple[1] < firstTriple[2] {
+		shaperSize = 3
+		hasShaper = true
+		rawEntries = rawEntries[1:]
+	}
+
+	if len(rawEntries) == 0 {
+		return nil, fmt.Errorf("%w: empty .3dl LUT", ErrInvalidLUT)
+	}
+
+	var size int
+	switch {
+	case hasShaper:
+		size = shaperSize
+	case hasMeshHeader:
+		size = meshSize
+	default:
+		n := int(math.Round(math.Cbrt(float64(len(rawEntries)))))
+		if n < MinLUTSize || n > MaxLUTSize || n*n*n != len(rawEntries) {
+			return nil, fmt.Errorf("%w: .3dl entry count %d is not a valid cube N^3 with N in [%d, %d]", ErrInvalidLUT, len(rawEntries), MinLUTSize, MaxLUTSize)
+		}
+		size = n
+	}
+
+	expected := size * size * size
+	if len(rawEntries) != expected {
+		return nil, fmt.Errorf("%w: .3dl got %d entries, want %d for size %d", ErrInvalidLUT, len(rawEntries), expected, size)
+	}
+
+	for _, e := range rawEntries {
+		for _, v := range e {
+			if v > maxEntryVal {
+				maxEntryVal = v
+			}
+		}
+	}
+
+	var outMax int
+	if hasMeshHeader {
+		outMax = meshOutMax
+		if maxEntryVal > outMax {
+			return nil, fmt.Errorf("%w: .3dl entry value %d exceeds Mesh output max %d", ErrInvalidLUT, maxEntryVal, outMax)
+		}
+	} else {
+		switch {
+		case maxEntryVal <= 1023:
+			outMax = 1023
+		case maxEntryVal <= 4095:
+			outMax = 4095
+		case maxEntryVal <= 65535:
+			outMax = 65535
+		default:
+			return nil, fmt.Errorf("%w: .3dl entry value %d exceeds 16-bit maximum 65535", ErrInvalidLUT, maxEntryVal)
+		}
+	}
+
+	invOut := 1.0 / float64(outMax)
+	entries := make([][3]float32, expected)
+	// .3dl entries are blue-fastest (R outer, G middle, B inner); transpose into CubeLUT's
+	// red-fastest layout (index = b*size*size + g*size + r).
+	for k, e := range rawEntries {
+		r := k / (size * size)
+		g := (k / size) % size
+		b := k % size
+		entries[b*size*size+g*size+r] = [3]float32{
+			float32(float64(e[0]) * invOut),
+			float32(float64(e[1]) * invOut),
+			float32(float64(e[2]) * invOut),
+		}
+	}
+	return &CubeLUT{
+		Size:      size,
+		DomainMin: [3]float32{0, 0, 0},
+		DomainMax: [3]float32{1, 1, 1},
+		Entries:   entries,
+	}, nil
+}
+
+func parse3DLInt(tok string, lineNum int, label string) (int, error) {
+	v, err := strconv.ParseInt(tok, 10, 32)
+	if err != nil || v < 0 || v > 65535 {
+		return 0, fmt.Errorf("%w: line %d: invalid .3dl %s value %q (must be integer in [0, 65535])", ErrInvalidLUT, lineNum, label, tok)
+	}
+	return int(v), nil
 }
 
 // Validate checks that l has a valid Size, DomainMin < DomainMax, and Size^3 finite entries.

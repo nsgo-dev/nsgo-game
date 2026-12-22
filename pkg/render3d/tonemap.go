@@ -17,8 +17,8 @@ const (
 	// ToneMapGroup is the @group index that [ToneMapWGSL] binds the HDR texture, sampler, uniform parameters, LUT texture, LUT sampler, and auto-exposure texture at.
 	ToneMapGroup = 0
 
-	// ToneMapUniformSize is the byte size of the uniform block written by [AppendToneMapUniforms] and declared by [ToneMapWGSL]: twenty little-endian float32 values (exposure, inv_gamma, operator_id, use_auto_exposure; uv_scale, uv_min, uv_max, and two padding floats; brightness, contrast, saturation, has_bcs; lut_strength, lut_size, inv_lut_size, inv_lut_size2).
-	ToneMapUniformSize = 80
+	// ToneMapUniformSize is the byte size of the uniform block written by [AppendToneMapUniforms] and declared by [ToneMapWGSL]: 40 little-endian float32 values (160 bytes) covering exposure, gamma, operator, auto exposure, UV region, BCS/grading flags, LUT parameters, output color space / HDR luminance range, linear white balance LMS gains, 3-way lift/gamma/gain, and hue rotation.
+	ToneMapUniformSize = 160
 )
 
 // ErrInvalidHDRTarget is wrapped by errors returned when an [HDRTargetDesc] has invalid dimensions or parameters.
@@ -73,7 +73,13 @@ type ToneMapOptions struct {
 	Gamma float32
 	// LinearOutput skips display OETF encoding and emits tone-mapped linear RGB in [0, 1]. [ToneMapPass] automatically enables linear output when its target format is sRGB (TargetFormat.IsSRGB()) so GPU hardware encodes linear-to-sRGB exactly once without double gamma.
 	LinearOutput bool
-	// Adjust optionally applies post-tone-map brightness, contrast, saturation, and a 2D horizontal strip LUT. The zero value leaves colors unchanged.
+	// OutputColorSpace selects the destination color primaries and transfer function. [ColorSpaceAuto] (zero value) adapts automatically from [gpu.Device.SurfaceColorSpace] and the target texture format in [ToneMapPass], or defaults to [ColorSpaceSRGB] (or [ColorSpaceLinearSRGB] when LinearOutput is true) in [ApplyToneMap].
+	OutputColorSpace ColorSpace
+	// PaperWhiteNits is the SDR diffuse white reference luminance in cd/m² (nits) used when encoding HDR outputs ([ColorSpaceExtendedLinearSRGB], [ColorSpaceHDR10PQ], [ColorSpaceHDR10HLG]). Non-positive or non-finite values default to [DefaultPaperWhiteNits] (203 nits).
+	PaperWhiteNits float32
+	// MaxLuminanceNits is the peak display luminance in cd/m² (nits) used for HDR highlight roll-off. Non-positive or non-finite values default to [DefaultMaxLuminanceNits] (1000 nits); values below PaperWhiteNits are raised to PaperWhiteNits.
+	MaxLuminanceNits float32
+	// Adjust optionally applies linear white balance, post-tone-map brightness, contrast, 3-way lift/gamma/gain, hue shift, saturation, and a 2D horizontal strip LUT. The zero value leaves colors unchanged.
 	Adjust ColorAdjust
 	// AutoExposure optionally multiplies Exposure on the GPU using the 1×1 adapted exposure target produced by [AutoExposurePass.Apply]. Nil uses fixed Exposure.
 	AutoExposure *AutoExposurePass
@@ -87,7 +93,7 @@ func DefaultToneMapOptions() ToneMapOptions {
 	}
 }
 
-// Normalized returns a copy of o with invalid fields canonicalized identically for CPU and GPU evaluation: a negative, NaN or infinite Exposure becomes 1.0 (zero stays black), a non-positive or non-finite Gamma becomes 0 (exact sRGB), unknown Operator values become [ToneMapNone], and Adjust is normalized via [ColorAdjust.Normalized].
+// Normalized returns a copy of o with invalid fields canonicalized identically for CPU and GPU evaluation: a negative, NaN or infinite Exposure becomes 1.0 (zero stays black), a non-positive or non-finite Gamma becomes 0 (exact sRGB), unknown Operator values become [ToneMapNone], invalid OutputColorSpace becomes [ColorSpaceAuto], non-positive or non-finite PaperWhiteNits / MaxLuminanceNits default to [DefaultPaperWhiteNits] / [DefaultMaxLuminanceNits], and Adjust is normalized via [ColorAdjust.Normalized].
 func (o ToneMapOptions) Normalized() ToneMapOptions {
 	if !o.Operator.Valid() {
 		o.Operator = ToneMapNone
@@ -97,6 +103,24 @@ func (o ToneMapOptions) Normalized() ToneMapOptions {
 	}
 	if !(o.Gamma > 0) || isInf32(o.Gamma) {
 		o.Gamma = 0
+	}
+	if !o.OutputColorSpace.Valid() {
+		o.OutputColorSpace = ColorSpaceAuto
+	}
+	if !(o.PaperWhiteNits > 0) || isInf32(o.PaperWhiteNits) {
+		o.PaperWhiteNits = DefaultPaperWhiteNits
+	} else if o.PaperWhiteNits > pqMaxLuminanceNits {
+		o.PaperWhiteNits = pqMaxLuminanceNits
+	}
+	if !(o.MaxLuminanceNits > 0) || isInf32(o.MaxLuminanceNits) {
+		o.MaxLuminanceNits = max(DefaultMaxLuminanceNits, o.PaperWhiteNits)
+	} else {
+		if o.MaxLuminanceNits < o.PaperWhiteNits {
+			o.MaxLuminanceNits = o.PaperWhiteNits
+		}
+		if o.MaxLuminanceNits > pqMaxLuminanceNits {
+			o.MaxLuminanceNits = pqMaxLuminanceNits
+		}
 	}
 	o.Adjust = o.Adjust.Normalized()
 	if o.AutoExposure != nil && !o.AutoExposure.Valid() {
@@ -127,30 +151,86 @@ func ApplyToneMap(rgb math3d.Vec3, opts ToneMapOptions) math3d.Vec3 {
 	return ApplyToneMapWithLUT(rgb, opts, nil, 0)
 }
 
-// ApplyToneMapWithLUT evaluates [ApplyToneMap] and additionally applies a CPU [CubeLUT] blended by lutStrength in [0, 1] after brightness, contrast, and saturation adjustments, matching [ToneMapPass] on the GPU.
+// ApplyToneMapWithLUT evaluates [ApplyToneMap] and additionally applies a CPU [CubeLUT] blended by lutStrength in [0, 1] after display-space color adjustments, matching [ToneMapPass] on the GPU across all [ColorSpace] targets.
 func ApplyToneMapWithLUT(rgb math3d.Vec3, opts ToneMapOptions, lut *CubeLUT, lutStrength float32) math3d.Vec3 {
 	n := opts.Normalized()
-	exposed := math3d.Vec3{
-		X: sanitizeHDRChannel(rgb.X, n.Exposure),
-		Y: sanitizeHDRChannel(rgb.Y, n.Exposure),
-		Z: sanitizeHDRChannel(rgb.Z, n.Exposure),
+	cs := resolveColorSpaceForTarget(n, gpu.ColorSpaceSRGB, gpu.FormatUndefined)
+	peakRatio := float32(1.0)
+	if cs.IsHDR() {
+		peakRatio = n.MaxLuminanceNits / n.PaperWhiteNits
+		if !(peakRatio >= 1.0) || isInf32(peakRatio) {
+			peakRatio = 1.0
+		}
+	}
+	allowSigned := cs == ColorSpaceExtendedLinearSRGB && (n.Operator == ToneMapNone || n.Operator == ToneMapReinhard)
+
+	var exposed math3d.Vec3
+	if allowSigned {
+		exposed = math3d.Vec3{
+			X: sanitizeHDRChannelSigned(rgb.X, n.Exposure),
+			Y: sanitizeHDRChannelSigned(rgb.Y, n.Exposure),
+			Z: sanitizeHDRChannelSigned(rgb.Z, n.Exposure),
+		}
+	} else {
+		exposed = math3d.Vec3{
+			X: sanitizeHDRChannel(rgb.X, n.Exposure),
+			Y: sanitizeHDRChannel(rgb.Y, n.Exposure),
+			Z: sanitizeHDRChannel(rgb.Z, n.Exposure),
+		}
+	}
+
+	if n.Adjust.hasWhiteBalance() {
+		exposed = n.Adjust.ApplyLinear(exposed)
+		if allowSigned {
+			exposed = math3d.Vec3{
+				X: sanitizeHDRChannelSigned(exposed.X, 1),
+				Y: sanitizeHDRChannelSigned(exposed.Y, 1),
+				Z: sanitizeHDRChannelSigned(exposed.Z, 1),
+			}
+		} else {
+			exposed = math3d.Vec3{
+				X: sanitizeHDRChannel(exposed.X, 1),
+				Y: sanitizeHDRChannel(exposed.Y, 1),
+				Z: sanitizeHDRChannel(exposed.Z, 1),
+			}
+		}
 	}
 
 	var mapped math3d.Vec3
 	switch n.Operator {
 	case ToneMapReinhard:
-		mapped = toneMapReinhardCPU(exposed)
+		mapped = toneMapReinhardHDRCPU(exposed, peakRatio, allowSigned)
 	case ToneMapACES:
-		mapped = toneMapACESCPU(exposed)
+		if peakRatio > 1.0 {
+			invPeak := 1.0 / peakRatio
+			m := toneMapACESCPU(math3d.Vec3{X: exposed.X * invPeak, Y: exposed.Y * invPeak, Z: exposed.Z * invPeak})
+			mapped = math3d.Vec3{X: m.X * peakRatio, Y: m.Y * peakRatio, Z: m.Z * peakRatio}
+		} else {
+			mapped = toneMapACESCPU(exposed)
+		}
 	case ToneMapNeutral:
-		mapped = toneMapNeutralCPU(exposed)
+		mapped = toneMapNeutralHDRCPU(exposed, peakRatio)
 	case ToneMapAgX:
-		mapped = toneMapAgXCPU(exposed)
+		if peakRatio > 1.0 {
+			invPeak := 1.0 / peakRatio
+			m := toneMapAgXCPU(math3d.Vec3{X: exposed.X * invPeak, Y: exposed.Y * invPeak, Z: exposed.Z * invPeak})
+			mapped = math3d.Vec3{X: m.X * peakRatio, Y: m.Y * peakRatio, Z: m.Z * peakRatio}
+		} else {
+			mapped = toneMapAgXCPU(exposed)
+		}
 	default:
-		mapped = math3d.Vec3{
-			X: clamp01(exposed.X),
-			Y: clamp01(exposed.Y),
-			Z: clamp01(exposed.Z),
+		if allowSigned {
+			mapped = math3d.Vec3{
+				X: clampRange(exposed.X, -peakRatio, peakRatio),
+				Y: clampRange(exposed.Y, -peakRatio, peakRatio),
+				Z: clampRange(exposed.Z, -peakRatio, peakRatio),
+			}
+		} else {
+			mapped = math3d.Vec3{
+				X: clampRange(exposed.X, 0, peakRatio),
+				Y: clampRange(exposed.Y, 0, peakRatio),
+				Z: clampRange(exposed.Z, 0, peakRatio),
+			}
 		}
 	}
 
@@ -160,37 +240,100 @@ func ApplyToneMapWithLUT(rgb math3d.Vec3, opts ToneMapOptions, lut *CubeLUT, lut
 		lutStrength = 1
 	}
 
-	if n.LinearOutput && !hasBCS && !useLUT {
-		return mapped
+	// Fast path for standard sRGB output (preserves exact legacy behavior and custom Gamma).
+	if cs == ColorSpaceSRGB {
+		var display math3d.Vec3
+		if n.Gamma > 0 {
+			invGamma := 1.0 / float64(n.Gamma)
+			display = math3d.Vec3{
+				X: safePow01(mapped.X, invGamma),
+				Y: safePow01(mapped.Y, invGamma),
+				Z: safePow01(mapped.Z, invGamma),
+			}
+		} else {
+			display = LinearToSRGB(mapped)
+		}
+		if hasBCS {
+			display = n.Adjust.Apply(display)
+		}
+		if useLUT {
+			graded := lut.Sample(display)
+			display = math3d.Vec3{
+				X: display.X + (graded.X-display.X)*lutStrength,
+				Y: display.Y + (graded.Y-display.Y)*lutStrength,
+				Z: display.Z + (graded.Z-display.Z)*lutStrength,
+			}
+		}
+		return display
 	}
 
-	var display math3d.Vec3
-	if !n.LinearOutput && n.Gamma > 0 {
-		invGamma := 1.0 / float64(n.Gamma)
-		display = math3d.Vec3{
-			X: safePow01(mapped.X, invGamma),
-			Y: safePow01(mapped.Y, invGamma),
-			Z: safePow01(mapped.Z, invGamma),
+	// Optional display-space grading and LUT in working sRGB space, preserving HDR headroom.
+	if hasBCS || useLUT {
+		hdrScale := max(max(mapped.X, max(mapped.Y, mapped.Z)), 1.0)
+		invScale := 1.0 / hdrScale
+		sdrLin := math3d.Vec3{
+			X: clamp01(mapped.X * invScale),
+			Y: clamp01(mapped.Y * invScale),
+			Z: clamp01(mapped.Z * invScale),
 		}
-	} else {
-		display = LinearToSRGB(mapped)
+		display := LinearToSRGB(sdrLin)
+		if hasBCS {
+			display = n.Adjust.Apply(display)
+		}
+		if useLUT {
+			graded := lut.Sample(display)
+			display = math3d.Vec3{
+				X: display.X + (graded.X-display.X)*lutStrength,
+				Y: display.Y + (graded.Y-display.Y)*lutStrength,
+				Z: display.Z + (graded.Z-display.Z)*lutStrength,
+			}
+		}
+		lin := SRGBToLinear(display)
+		mapped = math3d.Vec3{X: lin.X * hdrScale, Y: lin.Y * hdrScale, Z: lin.Z * hdrScale}
 	}
 
-	if hasBCS {
-		display = n.Adjust.Apply(display)
-	}
-	if useLUT {
-		graded := lut.Sample(display)
-		display = math3d.Vec3{
-			X: display.X + (graded.X-display.X)*lutStrength,
-			Y: display.Y + (graded.Y-display.Y)*lutStrength,
-			Z: display.Z + (graded.Z-display.Z)*lutStrength,
+	switch cs {
+	case ColorSpaceLinearSRGB:
+		return math3d.Vec3{X: clamp01(mapped.X), Y: clamp01(mapped.Y), Z: clamp01(mapped.Z)}
+	case ColorSpaceLinearDisplayP3:
+		p3 := LinearSRGBToDisplayP3(math3d.Vec3{X: clamp01(mapped.X), Y: clamp01(mapped.Y), Z: clamp01(mapped.Z)})
+		return math3d.Vec3{X: clamp01(p3.X), Y: clamp01(p3.Y), Z: clamp01(p3.Z)}
+	case ColorSpaceDisplayP3:
+		p3 := LinearSRGBToDisplayP3(math3d.Vec3{X: clamp01(mapped.X), Y: clamp01(mapped.Y), Z: clamp01(mapped.Z)})
+		p3 = math3d.Vec3{X: clamp01(p3.X), Y: clamp01(p3.Y), Z: clamp01(p3.Z)}
+		if n.Gamma > 0 {
+			invGamma := 1.0 / float64(n.Gamma)
+			return math3d.Vec3{
+				X: safePow01(p3.X, invGamma),
+				Y: safePow01(p3.Y, invGamma),
+				Z: safePow01(p3.Z, invGamma),
+			}
 		}
+		return LinearToSRGB(p3)
+	case ColorSpaceExtendedLinearSRGB:
+		scale := n.PaperWhiteNits / scRGBReferenceWhiteNits
+		return math3d.Vec3{X: mapped.X * scale, Y: mapped.Y * scale, Z: mapped.Z * scale}
+	case ColorSpaceHDR10PQ:
+		clamped := math3d.Vec3{X: max(mapped.X, 0), Y: max(mapped.Y, 0), Z: max(mapped.Z, 0)}
+		r2020 := LinearSRGBToRec2020(clamped)
+		scale := n.PaperWhiteNits / pqMaxLuminanceNits
+		return LinearToPQ(math3d.Vec3{
+			X: clamp01(r2020.X * scale),
+			Y: clamp01(r2020.Y * scale),
+			Z: clamp01(r2020.Z * scale),
+		})
+	case ColorSpaceHDR10HLG:
+		clamped := math3d.Vec3{X: max(mapped.X, 0), Y: max(mapped.Y, 0), Z: max(mapped.Z, 0)}
+		r2020 := LinearSRGBToRec2020(clamped)
+		scale := n.PaperWhiteNits / n.MaxLuminanceNits
+		return LinearToHLG(math3d.Vec3{
+			X: clamp01(r2020.X * scale),
+			Y: clamp01(r2020.Y * scale),
+			Z: clamp01(r2020.Z * scale),
+		})
+	default:
+		return LinearToSRGB(mapped)
 	}
-	if n.LinearOutput {
-		return SRGBToLinear(display)
-	}
-	return display
 }
 
 // maxHDRChannel is the largest finite half-float value; [ToneMapWGSL] and [ApplyToneMap] clamp exposed radiance to it so overflowed RGBA16Float highlights and extreme exposures stay finite.
@@ -205,6 +348,18 @@ func sanitizeHDRChannel(v, exposure float32) float32 {
 	return min(x, maxHDRChannel)
 }
 
+// sanitizeHDRChannelSigned mirrors sanitize_hdr_signed in [ToneMapWGSL]: it preserves negative finite values (for scRGB wide-gamut colors) while mapping NaN to 0 and clamping magnitude to [maxHDRChannel].
+func sanitizeHDRChannelSigned(v, exposure float32) float32 {
+	x := v * exposure
+	if x > 0 {
+		return min(x, maxHDRChannel)
+	}
+	if x < 0 {
+		return max(x, -maxHDRChannel)
+	}
+	return 0
+}
+
 func safePow01(v float32, p float64) float32 {
 	c := clamp01(v)
 	if c <= 0 {
@@ -213,15 +368,21 @@ func safePow01(v float32, p float64) float32 {
 	return float32(math.Pow(float64(c), p))
 }
 
-func toneMapReinhardCPU(c math3d.Vec3) math3d.Vec3 {
+func toneMapReinhardHDRCPU(c math3d.Vec3, peakRatio float32, allowSigned bool) math3d.Vec3 {
 	reinhard := func(x float32) float32 {
+		if allowSigned && x < 0 {
+			if isInf32(x) {
+				return -peakRatio
+			}
+			return x / (1 - x/peakRatio)
+		}
 		if !(x > 0) {
 			return 0
 		}
 		if isInf32(x) {
-			return 1
+			return peakRatio
 		}
-		return x / (1 + x)
+		return x / (1 + x/peakRatio)
 	}
 	return math3d.Vec3{
 		X: reinhard(c.X),
@@ -250,13 +411,14 @@ func toneMapACESCPU(c math3d.Vec3) math3d.Vec3 {
 	}
 }
 
-func toneMapNeutralCPU(c math3d.Vec3) math3d.Vec3 {
+func toneMapNeutralHDRCPU(c math3d.Vec3, peakRatio float32) math3d.Vec3 {
 	const (
 		startCompression = float64(0.76) // 0.8 - 0.04
 		desaturation     = float64(0.15)
 	)
+	peakLimit := float64(peakRatio)
 	if isInf32(c.X) || isInf32(c.Y) || isInf32(c.Z) {
-		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+		return math3d.Vec3{X: peakRatio, Y: peakRatio, Z: peakRatio}
 	}
 	r, g, b := float64(c.X), float64(c.Y), float64(c.Z)
 	x := min(r, min(g, b))
@@ -271,13 +433,13 @@ func toneMapNeutralCPU(c math3d.Vec3) math3d.Vec3 {
 	peak := max(r, max(g, b))
 	if peak < startCompression {
 		return math3d.Vec3{
-			X: clamp01(float32(r)),
-			Y: clamp01(float32(g)),
-			Z: clamp01(float32(b)),
+			X: clampRange(float32(r), 0, peakRatio),
+			Y: clampRange(float32(g), 0, peakRatio),
+			Z: clampRange(float32(b), 0, peakRatio),
 		}
 	}
-	d := 1.0 - startCompression
-	newPeak := 1.0 - (d*d)/(peak+d-startCompression)
+	d := peakLimit - startCompression
+	newPeak := peakLimit - (d*d)/(peak+d-startCompression)
 	scale := newPeak / peak
 	r *= scale
 	g *= scale
@@ -285,7 +447,7 @@ func toneMapNeutralCPU(c math3d.Vec3) math3d.Vec3 {
 
 	desat := 1.0 - 1.0/(desaturation*(peak-newPeak)+1.0)
 	lerp := func(a, target, t float64) float32 {
-		return clamp01(float32(a*(1-t) + target*t))
+		return clampRange(float32(a*(1-t)+target*t), 0, peakRatio)
 	}
 	return math3d.Vec3{
 		X: lerp(r, newPeak, desat),
@@ -368,6 +530,7 @@ func AppendToneMapUniforms(dst []byte, opts ToneMapOptions) []byte {
 
 func appendToneMapUniforms(dst []byte, opts ToneMapOptions, region toneMapRegion) []byte {
 	n := opts.Normalized()
+	cs := resolveColorSpaceForTarget(n, gpu.ColorSpaceSRGB, gpu.FormatUndefined)
 	start := len(dst)
 	if cap(dst)-start < ToneMapUniformSize {
 		next := make([]byte, start, start+ToneMapUniformSize)
@@ -379,7 +542,7 @@ func appendToneMapUniforms(dst []byte, opts ToneMapOptions, region toneMapRegion
 
 	var invGamma float32
 	switch {
-	case n.LinearOutput:
+	case cs.IsLinear():
 		invGamma = -1.0
 	case n.Gamma > 0:
 		invGamma = 1.0 / n.Gamma
@@ -406,6 +569,42 @@ func appendToneMapUniforms(dst []byte, opts ToneMapOptions, region toneMapRegion
 		invN2 = 1.0 / (sz * sz)
 	}
 
+	peakRatio := float32(1.0)
+	if cs.IsHDR() {
+		peakRatio = n.MaxLuminanceNits / n.PaperWhiteNits
+		if !(peakRatio >= 1.0) || isInf32(peakRatio) {
+			peakRatio = 1.0
+		}
+	}
+
+	var hasWB float32
+	wb := math3d.Vec3{X: 1, Y: 1, Z: 1}
+	if n.Adjust.hasWhiteBalance() {
+		hasWB = 1.0
+		wb = WhiteBalanceLMSCoeffs(n.Adjust.Temperature, n.Adjust.Tint)
+	}
+
+	var hasLGG float32
+	invGammaLGG := [3]float32{1, 1, 1}
+	gainMul := [3]float32{1, 1, 1}
+	if n.Adjust.hasLGG() {
+		hasLGG = 1.0
+		for i := range 3 {
+			if n.Adjust.Gamma[i] != 0 {
+				invGammaLGG[i] = float32(1.0 / math.Max(1.0+float64(n.Adjust.Gamma[i]), 0.01))
+			}
+			gainMul[i] = 1.0 + n.Adjust.Gain[i]
+		}
+	}
+
+	hueCos := float32(1.0)
+	hueSin := float32(0.0)
+	if n.Adjust.hasHueShift() {
+		rad := float64(n.Adjust.HueShift) * (math.Pi / 180.0)
+		hueCos = float32(math.Cos(rad))
+		hueSin = float32(math.Sin(rad))
+	}
+
 	binary.LittleEndian.PutUint32(out[0:], math.Float32bits(n.Exposure))
 	binary.LittleEndian.PutUint32(out[4:], math.Float32bits(invGamma))
 	binary.LittleEndian.PutUint32(out[8:], math.Float32bits(float32(n.Operator)))
@@ -414,6 +613,11 @@ func appendToneMapUniforms(dst []byte, opts ToneMapOptions, region toneMapRegion
 		region.scaleX, region.scaleY, region.minX, region.minY, region.maxX, region.maxY, 0, 0,
 		n.Adjust.Brightness, n.Adjust.Contrast, n.Adjust.Saturation, hasBCS,
 		lutStrength, lutSize, invN, invN2,
+		float32(cs), n.PaperWhiteNits, n.MaxLuminanceNits, peakRatio,
+		wb.X, wb.Y, wb.Z, hasWB,
+		n.Adjust.Lift[0], n.Adjust.Lift[1], n.Adjust.Lift[2], hasLGG,
+		invGammaLGG[0], invGammaLGG[1], invGammaLGG[2], hueCos,
+		gainMul[0], gainMul[1], gainMul[2], hueSin,
 	} {
 		binary.LittleEndian.PutUint32(out[16+4*i:], math.Float32bits(v))
 	}
@@ -424,9 +628,7 @@ func appendToneMapUniforms(dst []byte, opts ToneMapOptions, region toneMapRegion
 //
 // It binds the HDR source texture at @group(0) @binding(0), its sampler at @group(0) @binding(1), the [ToneMapUniformSize]-byte uniform block written by [AppendToneMapUniforms] at @group(0) @binding(2), the 2D horizontal strip LUT texture at @group(0) @binding(3), the LUT/exposure clamp sampler at @group(0) @binding(4), and the 1×1 auto-exposure state texture at @group(0) @binding(5).
 //
-// Entry points: vs_main (vertexless full-screen triangle via @builtin(vertex_index), drawn with pass.Draw(3, 0)) and fs_main (optional GPU auto exposure, operator dispatch across None/Reinhard/ACES/Neutral/AgX, exact sRGB or power-law gamma encoding, brightness/contrast/saturation adjustments, and manual-trilinear 2D strip LUT grading).
-//
-// All math uses only operations supported across WebGPU, Metal, D3D11, OpenGL 3.3, WebGL 2, OpenGL ES 3.0, and NSGo's software GPU VM (no exp, exp2, log, or log2 builtins) (nsgo-dev/nsgo#2334).
+// Entry points: vs_main (vertexless full-screen triangle via @builtin(vertex_index), drawn with pass.Draw(3, 0)) and fs_main (optional GPU auto exposure, linear white balance, operator dispatch across None/Reinhard/ACES/Neutral/AgX with HDR highlight roll-off, display-space BCS / Lift-Gamma-Gain / HueShift / manual-trilinear 2D strip LUT grading, gamut conversion to Display-P3 or Rec.2020, and sRGB / power-law / scRGB / PQ / HLG transfer encoding).
 const ToneMapWGSL = `struct ToneMapParams {
 	exposure: f32,
 	inv_gamma: f32,
@@ -436,8 +638,13 @@ const ToneMapWGSL = `struct ToneMapParams {
 	uv_min: vec2<f32>,
 	uv_max: vec2<f32>,
 	_pad2: vec2<f32>,
-	adjust: vec4<f32>,     // x=brightness, y=contrast, z=saturation, w=has_bcs
-	lut_params: vec4<f32>, // x=lut_strength, y=lut_size, z=1/N, w=1/(N*N)
+	adjust: vec4<f32>,        // x=brightness, y=contrast, z=saturation, w=has_grade
+	lut_params: vec4<f32>,    // x=lut_strength, y=lut_size, z=1/N, w=1/(N*N)
+	color_space: vec4<f32>,   // x=color_space_id, y=paper_white_nits, z=max_lum_nits, w=peak_ratio
+	wb_coeffs: vec4<f32>,     // xyz=CAT02 LMS gains, w=has_wb
+	lift_lgg: vec4<f32>,      // xyz=lift, w=has_lgg
+	gamma_hue: vec4<f32>,     // xyz=1/max(1+gamma,0.01), w=cos(hue)
+	gain_hue: vec4<f32>,      // xyz=1+gain, w=sin(hue)
 }
 
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
@@ -482,12 +689,77 @@ fn linear_to_srgb_scalar(x: f32) -> f32 {
 	return 1.055 * pow(c, 0.41666667) - 0.055;
 }
 
+fn linear_to_srgb_vec3(v: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		linear_to_srgb_scalar(v.x),
+		linear_to_srgb_scalar(v.y),
+		linear_to_srgb_scalar(v.z),
+	);
+}
+
 fn srgb_to_linear_scalar(x: f32) -> f32 {
 	let c = clamp(x, 0.0, 1.0);
 	if (c <= 0.04045) {
 		return c / 12.92;
 	}
 	return pow((c + 0.055) / 1.055, 2.4);
+}
+
+fn srgb_to_linear_vec3(v: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		srgb_to_linear_scalar(v.x),
+		srgb_to_linear_scalar(v.y),
+		srgb_to_linear_scalar(v.z),
+	);
+}
+
+fn linear_srgb_to_display_p3(rgb: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		0.82246197 * rgb.x + 0.17753803 * rgb.y,
+		0.03319420 * rgb.x + 0.96680580 * rgb.y,
+		0.01708263 * rgb.x + 0.07239744 * rgb.y + 0.91051993 * rgb.z,
+	);
+}
+
+fn linear_srgb_to_rec2020(rgb: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		0.62740390 * rgb.x + 0.32928304 * rgb.y + 0.04331307 * rgb.z,
+		0.06909729 * rgb.x + 0.91954040 * rgb.y + 0.01136232 * rgb.z,
+		0.01639144 * rgb.x + 0.08801331 * rgb.y + 0.89559525 * rgb.z,
+	);
+}
+
+fn linear_to_pq_scalar(x: f32) -> f32 {
+	let c = clamp(x, 0.0, 1.0);
+	if (c <= 0.0) {
+		return 0.0;
+	}
+	let ym1 = pow(c, 0.1593017578125);
+	let num = 0.8359375 + 18.8515625 * ym1;
+	let den = 1.0 + 18.6875 * ym1;
+	return clamp(pow(num / den, 78.84375), 0.0, 1.0);
+}
+
+fn linear_to_hlg_scalar(x: f32) -> f32 {
+	let c = clamp(x, 0.0, 1.0);
+	if (c <= 0.0) {
+		return 0.0;
+	}
+	if (c <= 0.083333336) {
+		return clamp(sqrt(3.0 * c), 0.0, 1.0);
+	}
+	return clamp(0.17883277 * log(max(12.0 * c - 0.28466892, 0.000001)) + 0.55991073, 0.0, 1.0);
+}
+
+fn apply_white_balance(rgb: vec3<f32>, coeffs: vec3<f32>) -> vec3<f32> {
+	let l = (0.39041037 * rgb.x + 0.54991704 * rgb.y + 0.00890372 * rgb.z) * coeffs.x;
+	let m = (0.07091446 * rgb.x + 0.96312958 * rgb.y + 0.00135842 * rgb.z) * coeffs.y;
+	let s = (0.02313899 * rgb.x + 0.12801519 * rgb.y + 0.93627658 * rgb.z) * coeffs.z;
+	return vec3<f32>(
+		2.85876546 * l - 1.62896685 * m - 0.02482261 * s,
+		-0.21042956 * l + 1.15838803 * m + 0.00032045 * s,
+		-0.04187947 * l - 0.11812601 * m + 1.06863012 * s,
+	);
 }
 
 // Portable 2^ev over [-16, 16] with no exp/exp2 builtins (nsgo-dev/nsgo#2334).
@@ -524,6 +796,24 @@ fn apply_color_adjust(c_in: vec3<f32>, bcs: vec3<f32>) -> vec3<f32> {
 	var c = clamp(c_in, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 	c = c * bcs.x;
 	c = (c - vec3<f32>(0.5, 0.5, 0.5)) * bcs.y + vec3<f32>(0.5, 0.5, 0.5);
+	if (params.lift_lgg.w > 0.5) {
+		c = clamp(c * params.gain_hue.xyz + params.lift_lgg.xyz, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+		if (params.gamma_hue.x != 1.0) { c.x = safe_pow_scalar(c.x, params.gamma_hue.x); }
+		if (params.gamma_hue.y != 1.0) { c.y = safe_pow_scalar(c.y, params.gamma_hue.y); }
+		if (params.gamma_hue.z != 1.0) { c.z = safe_pow_scalar(c.z, params.gamma_hue.z); }
+	}
+	if (params.gain_hue.w != 0.0 || params.gamma_hue.w != 1.0) {
+		let k = 0.57735027;
+		let cos_a = params.gamma_hue.w;
+		let sin_a = params.gain_hue.w;
+		let dot_kc = (c.x + c.y + c.z) * k;
+		let proj = k * dot_kc * (1.0 - cos_a);
+		c = vec3<f32>(
+			c.x * cos_a + k * (c.z - c.y) * sin_a + proj,
+			c.y * cos_a + k * (c.x - c.z) * sin_a + proj,
+			c.z * cos_a + k * (c.y - c.x) * sin_a + proj,
+		);
+	}
 	let luma = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
 	c = mix(vec3<f32>(luma, luma, luma), c, bcs.z);
 	return clamp(c, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
@@ -545,8 +835,9 @@ fn sample_lut_2d(color: vec3<f32>, lut_size: f32, inv_n: f32, inv_n2: f32) -> ve
 	return mix(col0, col1, b_frac);
 }
 
-fn tonemap_reinhard(c: vec3<f32>) -> vec3<f32> {
-	return c / (vec3<f32>(1.0, 1.0, 1.0) + c);
+fn tonemap_reinhard_hdr(c: vec3<f32>, peak_ratio: f32) -> vec3<f32> {
+	let inv_p = 1.0 / peak_ratio;
+	return c / (vec3<f32>(1.0, 1.0, 1.0) + abs(c) * inv_p);
 }
 
 fn tonemap_aces(c: vec3<f32>) -> vec3<f32> {
@@ -555,7 +846,7 @@ fn tonemap_aces(c: vec3<f32>) -> vec3<f32> {
 	return clamp(num / den, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 }
 
-fn tonemap_neutral(color: vec3<f32>) -> vec3<f32> {
+fn tonemap_neutral_hdr(color: vec3<f32>, peak_ratio: f32) -> vec3<f32> {
 	let start_compression = 0.76;
 	let desaturation = 0.15;
 	let x = min(color.x, min(color.y, color.z));
@@ -565,14 +856,16 @@ fn tonemap_neutral(color: vec3<f32>) -> vec3<f32> {
 	}
 	var c = color - vec3<f32>(offset, offset, offset);
 	let peak = max(c.x, max(c.y, c.z));
+	let zero3 = vec3<f32>(0.0, 0.0, 0.0);
+	let peak3 = vec3<f32>(peak_ratio, peak_ratio, peak_ratio);
 	if (peak < start_compression) {
-		return clamp(c, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+		return clamp(c, zero3, peak3);
 	}
-	let d = 1.0 - start_compression;
-	let new_peak = 1.0 - (d * d) / (peak + d - start_compression);
+	let d = peak_ratio - start_compression;
+	let new_peak = peak_ratio - (d * d) / (peak + d - start_compression);
 	c = c * (new_peak / peak);
 	let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-	return clamp(mix(c, vec3<f32>(new_peak, new_peak, new_peak), vec3<f32>(g, g, g)), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+	return clamp(mix(c, vec3<f32>(new_peak, new_peak, new_peak), vec3<f32>(g, g, g)), zero3, peak3);
 }
 
 // fast_log2_agx computes log2 over AgX's input range with power-of-two range reduction and an atanh series, because NSGo v0.3.0's software GPU has no case for the log2, exp2, log and exp builtins and silently returns 0 for them (nsgo-dev/nsgo#2334).
@@ -666,6 +959,16 @@ fn sanitize_hdr(x: f32) -> f32 {
 	return 0.0;
 }
 
+fn sanitize_hdr_signed(x: f32) -> f32 {
+	if (x > 0.0) {
+		return min(x, 65504.0);
+	}
+	if (x < 0.0) {
+		return max(x, -65504.0);
+	}
+	return 0.0;
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	let src = textureSample(hdr_tex, hdr_samp, clamp(in.uv * params.uv_scale, params.uv_min, params.uv_max));
@@ -673,55 +976,142 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	if (params.use_auto_exposure > 0.5) {
 		eff_exposure = eff_exposure * decode_auto_exposure();
 	}
+	let cs_id = params.color_space.x;
+	let paper_white = params.color_space.y;
+	let max_lum = params.color_space.z;
+	let peak_ratio = max(params.color_space.w, 1.0);
+	let is_scrgb = cs_id > 4.5 && cs_id < 5.5;
+	let allow_signed = is_scrgb && params.operator_id < 1.5;
+
 	let raw = src.xyz * eff_exposure;
-	let exposed = vec3<f32>(sanitize_hdr(raw.x), sanitize_hdr(raw.y), sanitize_hdr(raw.z));
-	var mapped: vec3<f32>;
-	if (params.operator_id < 0.5) {
-		mapped = clamp(exposed, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
-	} else if (params.operator_id < 1.5) {
-		mapped = tonemap_reinhard(exposed);
-	} else if (params.operator_id < 2.5) {
-		mapped = tonemap_aces(exposed);
-	} else if (params.operator_id < 3.5) {
-		mapped = tonemap_neutral(exposed);
+	var exposed: vec3<f32>;
+	if (allow_signed) {
+		exposed = vec3<f32>(sanitize_hdr_signed(raw.x), sanitize_hdr_signed(raw.y), sanitize_hdr_signed(raw.z));
 	} else {
-		mapped = tonemap_agx(exposed);
+		exposed = vec3<f32>(sanitize_hdr(raw.x), sanitize_hdr(raw.y), sanitize_hdr(raw.z));
 	}
+
+	if (params.wb_coeffs.w > 0.5) {
+		let wb_col = apply_white_balance(exposed, params.wb_coeffs.xyz);
+		if (allow_signed) {
+			exposed = vec3<f32>(sanitize_hdr_signed(wb_col.x), sanitize_hdr_signed(wb_col.y), sanitize_hdr_signed(wb_col.z));
+		} else {
+			exposed = vec3<f32>(sanitize_hdr(wb_col.x), sanitize_hdr(wb_col.y), sanitize_hdr(wb_col.z));
+		}
+	}
+
+	var mapped: vec3<f32>;
+	let peak3 = vec3<f32>(peak_ratio, peak_ratio, peak_ratio);
+	if (params.operator_id < 0.5) {
+		if (allow_signed) {
+			mapped = clamp(exposed, -peak3, peak3);
+		} else {
+			mapped = clamp(exposed, vec3<f32>(0.0, 0.0, 0.0), peak3);
+		}
+	} else if (params.operator_id < 1.5) {
+		mapped = tonemap_reinhard_hdr(exposed, peak_ratio);
+	} else if (params.operator_id < 2.5) {
+		if (peak_ratio > 1.0) {
+			mapped = tonemap_aces(exposed * (1.0 / peak_ratio)) * peak_ratio;
+		} else {
+			mapped = tonemap_aces(exposed);
+		}
+	} else if (params.operator_id < 3.5) {
+		mapped = tonemap_neutral_hdr(exposed, peak_ratio);
+	} else {
+		if (peak_ratio > 1.0) {
+			mapped = tonemap_agx(exposed * (1.0 / peak_ratio)) * peak_ratio;
+		} else {
+			mapped = tonemap_agx(exposed);
+		}
+	}
+
 	let has_bcs = params.adjust.w > 0.5;
 	let has_lut = params.lut_params.x > 0.0 && params.lut_params.y >= 2.0;
-	if (params.inv_gamma < 0.0 && !has_bcs && !has_lut) {
-		return vec4<f32>(mapped, src.w);
+
+	// Fast path for ColorSpaceSRGB (id == 2).
+	if (cs_id > 1.5 && cs_id < 2.5) {
+		var display: vec3<f32>;
+		if (params.inv_gamma > 0.0) {
+			display = vec3<f32>(
+				safe_pow_scalar(clamp(mapped.x, 0.0, 1.0), params.inv_gamma),
+				safe_pow_scalar(clamp(mapped.y, 0.0, 1.0), params.inv_gamma),
+				safe_pow_scalar(clamp(mapped.z, 0.0, 1.0), params.inv_gamma),
+			);
+		} else {
+			display = linear_to_srgb_vec3(mapped);
+		}
+		if (has_bcs) {
+			display = apply_color_adjust(display, params.adjust.xyz);
+		}
+		if (has_lut) {
+			let lut_col = sample_lut_2d(display, params.lut_params.y, params.lut_params.z, params.lut_params.w);
+			display = mix(display, lut_col, params.lut_params.x);
+		}
+		return vec4<f32>(display, src.w);
 	}
-	var display: vec3<f32>;
-	if (params.inv_gamma > 0.0) {
-		display = vec3<f32>(
-			safe_pow_scalar(clamp(mapped.x, 0.0, 1.0), params.inv_gamma),
-			safe_pow_scalar(clamp(mapped.y, 0.0, 1.0), params.inv_gamma),
-			safe_pow_scalar(clamp(mapped.z, 0.0, 1.0), params.inv_gamma),
-		);
-	} else {
-		display = vec3<f32>(
-			linear_to_srgb_scalar(mapped.x),
-			linear_to_srgb_scalar(mapped.y),
-			linear_to_srgb_scalar(mapped.z),
-		);
+
+	// Optional display-space grading and LUT in working sRGB space, preserving HDR headroom.
+	if (has_bcs || has_lut) {
+		let hdr_scale = max(max(mapped.x, max(mapped.y, mapped.z)), 1.0);
+		let sdr_lin = clamp(mapped * (1.0 / hdr_scale), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+		var display = linear_to_srgb_vec3(sdr_lin);
+		if (has_bcs) {
+			display = apply_color_adjust(display, params.adjust.xyz);
+		}
+		if (has_lut) {
+			let lut_col = sample_lut_2d(display, params.lut_params.y, params.lut_params.z, params.lut_params.w);
+			display = mix(display, lut_col, params.lut_params.x);
+		}
+		mapped = srgb_to_linear_vec3(display) * hdr_scale;
 	}
-	if (has_bcs) {
-		display = apply_color_adjust(display, params.adjust.xyz);
+
+	// ColorSpaceLinearSRGB (id == 1)
+	if (cs_id < 1.5) {
+		return vec4<f32>(clamp(mapped, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), src.w);
 	}
-	if (has_lut) {
-		let lut_col = sample_lut_2d(display, params.lut_params.y, params.lut_params.z, params.lut_params.w);
-		display = mix(display, lut_col, params.lut_params.x);
+	// ColorSpaceLinearDisplayP3 (id == 3)
+	if (cs_id < 3.5) {
+		let p3 = linear_srgb_to_display_p3(clamp(mapped, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)));
+		return vec4<f32>(clamp(p3, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), src.w);
 	}
-	if (params.inv_gamma < 0.0) {
+	// ColorSpaceDisplayP3 (id == 4)
+	if (cs_id < 4.5) {
+		let p3 = clamp(linear_srgb_to_display_p3(clamp(mapped, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0))), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+		if (params.inv_gamma > 0.0) {
+			return vec4<f32>(
+				safe_pow_scalar(p3.x, params.inv_gamma),
+				safe_pow_scalar(p3.y, params.inv_gamma),
+				safe_pow_scalar(p3.z, params.inv_gamma),
+				src.w,
+			);
+		}
+		return vec4<f32>(linear_to_srgb_vec3(p3), src.w);
+	}
+	// ColorSpaceExtendedLinearSRGB (scRGB, id == 5)
+	if (cs_id < 5.5) {
+		return vec4<f32>(mapped * (paper_white * 0.0125), src.w);
+	}
+	// ColorSpaceHDR10PQ (id == 6)
+	if (cs_id < 6.5) {
+		let r2020 = linear_srgb_to_rec2020(max(mapped, vec3<f32>(0.0, 0.0, 0.0)));
+		let pq_in = clamp(r2020 * (paper_white * 0.0001), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 		return vec4<f32>(
-			srgb_to_linear_scalar(display.x),
-			srgb_to_linear_scalar(display.y),
-			srgb_to_linear_scalar(display.z),
+			linear_to_pq_scalar(pq_in.x),
+			linear_to_pq_scalar(pq_in.y),
+			linear_to_pq_scalar(pq_in.z),
 			src.w,
 		);
 	}
-	return vec4<f32>(display, src.w);
+	// ColorSpaceHDR10HLG (id == 7)
+	let r2020 = linear_srgb_to_rec2020(max(mapped, vec3<f32>(0.0, 0.0, 0.0)));
+	let hlg_in = clamp(r2020 * (paper_white / max(max_lum, 1.0)), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+	return vec4<f32>(
+		linear_to_hlg_scalar(hlg_in.x),
+		linear_to_hlg_scalar(hlg_in.y),
+		linear_to_hlg_scalar(hlg_in.z),
+		src.w,
+	);
 }
 `
 
@@ -1305,10 +1695,13 @@ func (p *ToneMapPass) effectiveOptions(opts ToneMapOptions) ToneMapOptions {
 
 func (p *ToneMapPass) effectiveOptionsForFormat(opts ToneMapOptions, dstFmt gpu.TextureFormat) ToneMapOptions {
 	n := opts.Normalized()
-	if dstFmt.IsSRGB() {
-		// Hardware sRGB targets apply linear-to-sRGB automatically on write; emit linear tone-mapped values so gamma is never applied twice.
-		n.LinearOutput = true
+	surfCS := gpu.ColorSpaceSRGB
+	if p != nil && p.dev != nil {
+		surfCS = p.dev.SurfaceColorSpace()
 	}
+	cs := resolveColorSpaceForTarget(n, surfCS, dstFmt)
+	n.OutputColorSpace = cs
+	n.LinearOutput = cs.IsLinear()
 	return n
 }
 
