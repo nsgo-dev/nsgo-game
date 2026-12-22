@@ -489,3 +489,205 @@ func TestDeformAlongCurveErrorHandling(t *testing.T) {
 		})
 	}
 }
+
+func TestDeformAlongCurveBoundaryNormalsWrapExtendAndNon2PiTwist(t *testing.T) {
+	// Open straight line along +Y from Y=0 to Y=4: side +X normal must stay (+1,0,0) and
+	// top/bottom cap normals (+Y/-Y) must stay aligned at exact s=0 and s=curveLen.
+	openLine := math3d.NewCubicBezier3D(
+		math3d.Vec3{Y: 0}, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 3}, math3d.Vec3{Y: 4},
+	)
+	bar := makeSegmentedBarMesh(t, render3d.DeformAxisY, 4, 8) // y in [-2, 2], length = 4
+
+	t.Run("open_curve_wrap_no_normal_flip_at_seam", func(t *testing.T) {
+		got, err := render3d.DeformAlongCurve(bar, openLine, render3d.CurveDeformOptions{
+			Axis:       render3d.DeformAxisY,
+			OutOfRange: render3d.CurveOutOfRangeWrap,
+		})
+		if err != nil {
+			t.Fatalf("DeformAlongCurve open wrap: %v", err)
+		}
+		assertUnitNormalsAndValid(t, got)
+		for i := range bar.Positions {
+			// Straight line along +Y maps identity frame everywhere; zero 180-deg normal flips!
+			if dot := got.Normals[i].Dot(bar.Normals[i]); dot < 0.99 {
+				t.Fatalf("vert %d (orig %v) normal %v flipped from %v (dot=%v)", i, bar.Positions[i], got.Normals[i], bar.Normals[i], dot)
+			}
+		}
+	})
+
+	t.Run("open_curve_extend_full_derivative_at_endpoints", func(t *testing.T) {
+		// Quarter-circle arc along +X -> +Z of radius R=4; check start (s=0) and end (s=L)
+		// outward normals match the exact rotated frame with Twist=0 and Twist=pi/2.
+		const R = float32(4)
+		k := R * float32(4.0*(math.Sqrt2-1.0)/3.0)
+		arc := math3d.NewCubicBezier3D(
+			math3d.Vec3{X: R, Y: 0, Z: 0},
+			math3d.Vec3{X: R, Y: 0, Z: k},
+			math3d.Vec3{X: k, Y: 0, Z: R},
+			math3d.Vec3{X: 0, Y: 0, Z: R},
+		)
+		arcBar := makeSegmentedBarMesh(t, render3d.DeformAxisX, arc.Length(), 16)
+		got, err := render3d.DeformAlongCurve(arcBar, arc, render3d.CurveDeformOptions{
+			Axis:       render3d.DeformAxisX,
+			Twist:      float32(math.Pi / 2),
+			OutOfRange: render3d.CurveOutOfRangeExtend,
+		})
+		if err != nil {
+			t.Fatalf("DeformAlongCurve open extend with twist: %v", err)
+		}
+		assertUnitNormalsAndValid(t, got)
+		// Verify start cap (-X -> -Z at t=0) and end cap (+X -> -X at t=1) outward normals stay > 0.99.
+		startChecked, endChecked := 0, 0
+		halfLen := arc.Length() * 0.5
+		for i, orig := range arcBar.Positions {
+			if orig.X < -halfLen+1e-4 && arcBar.Normals[i].X < -0.99 {
+				startChecked++
+				if dot := got.Normals[i].Dot(math3d.Vec3{Z: -1}); dot < 0.99 {
+					t.Fatalf("start cap vert %d normal %v, want (0,0,-1) (dot=%v)", i, got.Normals[i], dot)
+				}
+			}
+			if orig.X > halfLen-1e-4 && arcBar.Normals[i].X > 0.99 {
+				endChecked++
+				if dot := got.Normals[i].Dot(math3d.Vec3{X: -1}); dot < 0.99 {
+					t.Fatalf("end cap vert %d normal %v, want (-1,0,0) (dot=%v)", i, got.Normals[i], dot)
+				}
+			}
+		}
+		if startChecked == 0 || endChecked == 0 {
+			t.Fatalf("checked start=%d end=%d cap vertices, want both > 0", startChecked, endChecked)
+		}
+	})
+
+	t.Run("closed_loop_non_2pi_twist_smooth_end_normals", func(t *testing.T) {
+		const pts = 16
+		ctrl := make([]math3d.Vec3, pts)
+		for i := range pts {
+			ang := 2 * math.Pi * float64(i) / float64(pts)
+			ctrl[i] = math3d.Vec3{X: float32(6 * math.Cos(ang)), Y: 0, Z: float32(6 * math.Sin(ang))}
+		}
+		loop := math3d.NewCatmullRom3D(ctrl, true)
+		barZ := makeSegmentedBarMesh(t, render3d.DeformAxisZ, loop.Length(), 32)
+		for _, twistAngle := range []float32{float32(math.Pi / 2), float32(math.Pi)} {
+			got, err := render3d.DeformAlongCurve(barZ, loop, render3d.CurveDeformOptions{
+				Axis:       render3d.DeformAxisZ,
+				FitToCurve: true,
+				Twist:      twistAngle,
+			})
+			if err != nil {
+				t.Fatalf("closed loop twist=%v: %v", twistAngle, err)
+			}
+			assertUnitNormalsAndValid(t, got)
+			// End cap normals at s=0 and s=L must align with -T(0) and +T(1) (both along +Z on this circle) with dot > 0.99.
+			t0 := loop.Tangent(0)
+			t1 := loop.Tangent(1)
+			halfL := loop.Length() * 0.5
+			for i, orig := range barZ.Positions {
+				if orig.Z < -halfL+1e-4 && barZ.Normals[i].Z < -0.99 {
+					if dot := got.Normals[i].Dot(t0.Neg()); dot < 0.99 {
+						t.Fatalf("twist=%v s=0 cap vert %d normal %v, want %v (dot=%v)", twistAngle, i, got.Normals[i], t0.Neg(), dot)
+					}
+				}
+				if orig.Z > halfL-1e-4 && barZ.Normals[i].Z > 0.99 {
+					if dot := got.Normals[i].Dot(t1); dot < 0.99 {
+						t.Fatalf("twist=%v s=L cap vert %d normal %v, want %v (dot=%v)", twistAngle, i, got.Normals[i], t1, dot)
+					}
+				}
+			}
+		}
+	})
+}
+
+func TestDeformEdgeCasesTightBendRawCoordBoundsLimitsAndTinyAngle(t *testing.T) {
+	t.Run("tight_bend_collapsed_jacobian_tangents_stay_orthogonal", func(t *testing.T) {
+		// Quarter circle of radius R=0.5 with a bar of cross-section radius 0.5 (R == crossRadius)
+		// collapses the inner side's primary-axis Jacobian column; normals and tangents must stay unit & orthogonal.
+		const R = float32(0.5)
+		k := R * float32(4.0*(math.Sqrt2-1.0)/3.0)
+		tightArc := math3d.NewCubicBezier3D(
+			math3d.Vec3{X: R, Y: 0, Z: 0},
+			math3d.Vec3{X: R, Y: 0, Z: k},
+			math3d.Vec3{X: k, Y: 0, Z: R},
+			math3d.Vec3{X: 0, Y: 0, Z: R},
+		)
+		thickBar, err := mesh3d.BoxMesh(tightArc.Length(), 1.0, 1.0, 16, 2, 2)
+		if err != nil {
+			t.Fatalf("BoxMesh: %v", err)
+		}
+		if err := thickBar.GenerateTangents(); err != nil {
+			t.Fatalf("GenerateTangents: %v", err)
+		}
+		got, err := render3d.DeformAlongCurve(thickBar, tightArc, render3d.CurveDeformOptions{
+			Axis: render3d.DeformAxisX,
+		})
+		if err != nil {
+			t.Fatalf("tight DeformAlongCurve: %v", err)
+		}
+		assertUnitNormalsAndValid(t, got)
+	})
+
+	t.Run("use_raw_axis_coord_maps_zero_to_offset", func(t *testing.T) {
+		line := math3d.NewCubicBezier3D(
+			math3d.Vec3{X: 0}, math3d.Vec3{X: 2}, math3d.Vec3{X: 4}, math3d.Vec3{X: 6},
+		)
+		box := makeUnitBoxMesh(t) // X in [-0.5, 0.5]
+		got, err := render3d.DeformAlongCurve(box, line, render3d.CurveDeformOptions{
+			Axis:            render3d.DeformAxisX,
+			Offset:          2.0,
+			UseRawAxisCoord: true,
+		})
+		if err != nil {
+			t.Fatalf("UseRawAxisCoord: %v", err)
+		}
+		assertUnitNormalsAndValid(t, got)
+		b := got.Bounds()
+		if math.Abs(float64(b.Min.X-1.5)) > 1e-4 || math.Abs(float64(b.Max.X-2.5)) > 1e-4 {
+			t.Fatalf("UseRawAxisCoord X bounds = [%v, %v], want [1.5, 2.5]", b.Min.X, b.Max.X)
+		}
+	})
+
+	t.Run("inverted_bounds_rejected_without_fit_to_curve", func(t *testing.T) {
+		line := math3d.NewCubicBezier3D(
+			math3d.Vec3{Y: 0}, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 2}, math3d.Vec3{Y: 3},
+		)
+		invBounds := math3d.AABB{Min: math3d.Vec3{X: 2, Y: 0, Z: 0}, Max: math3d.Vec3{X: -2, Y: 1, Z: 1}}
+		if _, err := render3d.DeformAlongCurve(makeUnitBoxMesh(t), line, render3d.CurveDeformOptions{
+			Axis:   render3d.DeformAxisY,
+			Bounds: &invBounds,
+		}); !errors.Is(err, render3d.ErrInvalidMesh) {
+			t.Fatalf("inverted Bounds err = %v, want ErrInvalidMesh", err)
+		}
+	})
+
+	t.Run("translated_mesh_collapsed_limits_rejected", func(t *testing.T) {
+		box := makeUnitBoxMesh(t)
+		for i := range box.Positions {
+			box.Positions[i].Y += 1000.5 // Y in [1000, 1001]
+		}
+		tinyLim := [2]float32{0, 1e-30}
+		if _, err := render3d.TwistMesh(box, render3d.TwistOptions{
+			Axis:   render3d.DeformAxisY,
+			Angle:  1,
+			Limits: &tinyLim,
+		}); !errors.Is(err, render3d.ErrInvalidMesh) {
+			t.Fatalf("collapsed Limits err = %v, want ErrInvalidMesh", err)
+		}
+	})
+
+	t.Run("tiny_angle_bend_does_not_flatten_mesh", func(t *testing.T) {
+		box := makeUnitBoxMesh(t)
+		origBounds := box.Bounds()
+		got, err := render3d.BendMesh(box, render3d.BendOptions{
+			Axis:   render3d.DeformAxisY,
+			Angle:  1e-17,
+			Slices: 4,
+		})
+		if err != nil {
+			t.Fatalf("tiny-angle BendMesh: %v", err)
+		}
+		assertUnitNormalsAndValid(t, got)
+		b := got.Bounds()
+		if !b.Min.ApproxEqual(origBounds.Min, 1e-5) || !b.Max.ApproxEqual(origBounds.Max, 1e-5) {
+			t.Fatalf("tiny-angle BendMesh flattened bounds: got %v, want %v", b, origBounds)
+		}
+	})
+}

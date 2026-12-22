@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"sync"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -301,4 +302,97 @@ func TestMeshSurfaceSamplerDeterminismAndValidation(t *testing.T) {
 	if _, ok := nilSampler.Sample(rngA); ok || nilSampler.TriangleCount() != 0 || nilSampler.TotalArea() != 0 || nilSampler.TotalWeight() != 0 {
 		t.Fatal("nil sampler did not behave safely")
 	}
+}
+
+func TestMeshSurfaceSamplerBoundariesAttributesAlphaAndConcurrency(t *testing.T) {
+	m := mesh3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: 0, Y: 0, Z: 0}, {X: 0, Y: 0, Z: 1}, {X: 1, Y: 0, Z: 0},
+			{X: 1, Y: 0, Z: 1},
+		},
+		Colors:  []core.Color{0x80808080, 0x80808080, 0x80808080, core.Transparent},
+		Indices: []uint32{0, 1, 2, 1, 3, 2},
+	}
+	s, err := mesh3d.NewMeshSurfaceSampler(m)
+	if err != nil {
+		t.Fatalf("NewMeshSurfaceSampler: %v", err)
+	}
+
+	// SampleWith boundary and out-of-range variates clamp cleanly; +/-Inf return ok=false.
+	for _, variates := range [][3]float64{
+		{-0.5, -0.2, -0.1},
+		{0, 0, 0},
+		{1, 1, 1},
+		{1.5, 2.0, 3.0},
+	} {
+		smp, ok := s.SampleWith(variates[0], variates[1], variates[2])
+		if !ok || !smp.Pos.IsFinite() || !smp.FaceNormal.IsFinite() || !smp.SmoothNormal.IsFinite() {
+			t.Fatalf("SampleWith(%v) failed: smp=%+v ok=%v", variates, smp, ok)
+		}
+	}
+	for _, bad := range []float64{math.Inf(1), math.Inf(-1), math.NaN()} {
+		if _, ok := s.SampleWith(bad, 0.5, 0.5); ok {
+			t.Fatalf("SampleWith(%v, ...) returned ok=true", bad)
+		}
+		if _, ok := s.SampleWith(0.5, bad, 0.5); ok {
+			t.Fatalf("SampleWith(0.5, %v, 0.5) returned ok=true", bad)
+		}
+		if _, ok := s.SampleWith(0.5, 0.5, bad); ok {
+			t.Fatalf("SampleWith(0.5, 0.5, %v) returned ok=true", bad)
+		}
+	}
+
+	// SampleN with n <= 0 returns nil.
+	if got := s.SampleN(1, 0); got != nil {
+		t.Fatalf("SampleN(1, 0) = %v, want nil", got)
+	}
+	if got := s.SampleN(1, -5); got != nil {
+		t.Fatalf("SampleN(1, -5) = %v, want nil", got)
+	}
+
+	// sRGB alpha stays linear (~128/255 = 0.502) while RGB decodes to linear (~0.216); core.Transparent decodes to zero.
+	smpTri0, ok := s.SampleWith(0.1, 0.25, 0.5)
+	if !ok {
+		t.Fatal("SampleWith tri 0 failed")
+	}
+	wantAlpha := float64(0x80) / 255.0
+	if smpTri0.Color.X < 0.20 || smpTri0.Color.X > 0.23 || math.Abs(float64(smpTri0.Color.W)-wantAlpha) > 1e-4 {
+		t.Fatalf("0x80808080 decoded color = %v, want RGB~0.216, W~%.4f", smpTri0.Color, wantAlpha)
+	}
+	// Vertex 3 of tri 1 (index 1 in tri 1 -> u1=1, u2=0 -> wB=1) is core.Transparent.
+	smpTrans, ok := s.SampleWith(0.9, 1.0, 0.0)
+	if !ok || smpTrans.Color != (math3d.Vec4{}) {
+		t.Fatalf("core.Transparent vertex color = %v (ok=%v), want (0,0,0,0)", smpTrans.Color, ok)
+	}
+
+	// WeightAttribute with Components != 1 or negative values must wrap ErrInvalidMesh.
+	mBadAttr := m
+	mBadAttr.Custom = map[string]mesh3d.VertexAttribute{
+		"_VEC2": {Format: mesh3d.VertexAttributeFloat, Components: 2, Data: make([]float32, 8)},
+		"_NEG":  {Format: mesh3d.VertexAttributeFloat, Components: 1, Data: []float32{1, -0.5, 1, 1}},
+	}
+	if _, err := mesh3d.NewMeshSurfaceSamplerWithOptions(mBadAttr, mesh3d.MeshSurfaceSamplerOptions{WeightAttribute: "_VEC2"}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Fatalf("2-component weight attr err = %v, want ErrInvalidMesh", err)
+	}
+	if _, err := mesh3d.NewMeshSurfaceSamplerWithOptions(mBadAttr, mesh3d.MeshSurfaceSamplerOptions{WeightAttribute: "_NEG"}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Fatalf("negative weight attr err = %v, want ErrInvalidMesh", err)
+	}
+
+	// Concurrent read-only sampling under -race.
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id uint64) {
+			defer wg.Done()
+			rng := rand.New(rand.NewPCG(id+1, id+101))
+			for range 256 {
+				smp, ok := s.Sample(rng)
+				if !ok || !smp.Pos.IsFinite() {
+					t.Errorf("goroutine %d got invalid sample %+v (ok=%v)", id, smp, ok)
+					return
+				}
+			}
+		}(uint64(g))
+	}
+	wg.Wait()
 }
