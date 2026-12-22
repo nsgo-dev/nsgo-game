@@ -394,6 +394,7 @@ mesh.Draw(pass)
 - **外部纹理桥接**：`WrapGPUTexture` 将任意存活、可采样的 `Dim2D` 或 `Dim2DArray` `*gpu.Texture`（例如 `Device.ImportTexture` 导入的视频帧平面、计算着色器存储纹理或外部渲染通道输出）包装为非持有型 `*GPUTexture`（`Owned() == false`，与 `RenderTexture.GPUTexture()` 及 `FramebufferSnapshot.Texture()` 一致），可直接绑定到 `GPUMaterial`、`CustomMaterial` 与 `BindTexture`。调用 `Close()` 仅解除包装，不关闭调用方持有的底层 `*gpu.Texture`，也不影响 `Resources()` 显存统计。
 - **采样器预设与校验**：`SamplerLinearRepeat()`、`SamplerLinearClamp()`、`SamplerLinearMirror()`、`SamplerNearestRepeat()` 与 `SamplerNearestClamp()` 返回可修改的 `SamplerOptions`。`SamplerOptions.Validate` 拒绝非法滤波/寻址模式、非有限或倒置的 LOD 范围，以及在非全线性滤波下设置 `MaxAnisotropy > 1`（遵循 WebGPU 校验规则），错误均包装 `ErrInvalidSampler`。
 - **生命周期与显存统计**：`GPUTexture.ByteSize` 累加所有已上传的 mip 层级字节数，供 `RenderStats.TextureBytes` 和 `Budget` 预算使用。`GPUTexture` 与 `GPUSampler` 会在所属 `core.Scope` 销毁时释放，也可提前调用 `Close()`，并可通过 `Valid()` 查询是否仍属于存活设备。
+- **自定义顶点布局与多流实例化**：设置 `CustomShaderDesc.VertexLayout` 可覆盖 0 号槽位布局（例如 `ColoredVertexLayout` 或自定义 `StepVertex` 布局），设置 `CustomShaderDesc.InstanceLayouts` 可在 `1..N` 号槽位声明一个或多个 `InstanceStreamLayout`。`CustomShaderDesc.Validate` 与 `NewCustomMaterial` 会拒绝 0 号槽位与所有实例流之间的重复 `@location` 冲突、未对齐偏移、非法步长及超限数量（`ErrInvalidCustomMaterial` / `ErrInvalidInstanceAttribute`）。绘制时调用 `DrawInstanced`、`DrawColoredInstanced`、`DrawInstancedGeometry`、`DrawInstancedGeometryRange` 或 `BindInstanced`。
 - **参考渲染验证**：`render3d` 的测试将带纹理网格、滤波、环绕、sRGB/线性采样与 mipmap 渲染结果与参考图（`render3d/testdata/golden/textured_mesh_scene.png` 和 `textured_filtering_wrapping.png`）比对，并在无界面 `gpu.View` 上同时测试完整能力与 `nsgotest.NoGPUCompute`（WebGL 2 / GLES 3.0）配置；设置 `UPDATE_GOLDEN=1` 可重写参考图。
 
 ### 变形目标网格（`MorphMesh`、`GPUMorphMesh`）
@@ -627,6 +628,7 @@ gpuMesh.Draw(pass)
 - **无光照与 PBR 管线均支持顶点色**：`ColoredVertexLayout` 与 `GPUColoredMesh` 既可用于 `NewUnlitPipeline`，也可在设置 `MaterialPipelineOptions.VertexColors: true` 时用于 `NewMaterialPipeline`（`MaterialColoredWGSL`），或在设置 `LitPBRPipelineOptions.VertexColors: true` 时用于 `NewLitPBRPipelineWithOptions`（`LitPBRColoredWGSL` 及其雾、IBL、阴影与 CSM 变体）。未开启 `VertexColors` 时，金属度-粗糙度与光照 PBR 管线保持原有的 `MeshVertexLayout` 不变。
 - **零分配 uniform 更新与设备丢失恢复**：`AppendUnlitUniforms` 在切片容量足够时以零分配写出 32 字节 uniform 块；`GPUUnlitMaterial.Update(dev, mat)` 原地更新参数且不缓存 `*gpu.Device` 指针，开启 `Retained: true` 的材质在设备丢失恢复后仍可继续更新与绘制。NSGo 只在有已恢复的绑定组使用某个绑定组布局时才恢复该布局，因此只有存在 retained 的 `GPUUnlitMaterial` 时 `MaterialDefaults.UnlitLayout()` 才会恢复；`MaterialDefaults.Valid` 不检查它。
 - **glTF 辅助函数**：`UnlitMaterialFromGLTF` 校验 glTF 材质是否声明 `KHR_materials_unlit`（未声明时返回包装 `ErrInvalidUnlitMaterial` 的错误）。`UploadGLTFUnlitMaterial` 与 `UploadGLTFMaterials` 上传内嵌或外部的 `baseColorTexture` 与 PBR 贴图图像（`KHR_texture_basisu` KTX2 纹理走 `LoadKTX2`，基础色与自发光用 sRGB、数据贴图用线性空间；PNG/JPEG/WebP 走 `UploadTexture`），采样器由 `SamplerOptionsFromGLTF` 转换（因此即使纹理带有 mipmap，非 mipmap 的 `minFilter` 也只采样第 0 级），并应用 `GLTFMaterialUpload` 的 mipmap、各向异性与 `Retained` 选项。若 `baseColorTexture` 没有受支持的图像源，则返回 `ErrInvalidUnlitMaterial`，而不是绘制成白色。
+- **自定义顶点布局与多流实例化**：设置 `CustomShaderDesc.VertexLayout` 可覆盖 0 号槽位布局（例如 `ColoredVertexLayout` 或自定义 `StepVertex` 布局），设置 `CustomShaderDesc.InstanceLayouts` 可在 `1..N` 号槽位声明一个或多个 `InstanceStreamLayout`。`CustomShaderDesc.Validate` 与 `NewCustomMaterial` 会拒绝 0 号槽位与所有实例流之间的重复 `@location` 冲突、未对齐偏移、非法步长及超限数量（`ErrInvalidCustomMaterial` / `ErrInvalidInstanceAttribute`）。绘制时调用 `DrawInstanced`、`DrawColoredInstanced`、`DrawInstancedGeometry`、`DrawInstancedGeometryRange` 或 `BindInstanced`。
 - **参考渲染验证**：`render3d` 的测试端到端绘制 Khronos `UnlitTest` 样例（加载器、`ColoredMeshFromGLTF`、`UploadGLTFUnlitMaterial`、`NewUnlitPipeline`），要求每个被覆盖的像素都是样例规定的纯色 `#FF7F00` 或 `#007FFF`；同时将涵盖不透明、顶点色、纹理叠加、镂空裁剪与半透明混合的场景与参考图 `render3d/testdata/golden/unlit_vertex_colors_scene.png` 比对，并在无界面 `gpu.View` 上同时验证完整能力与 `nsgotest.NoGPUCompute`（WebGL 2 / GLES 3.0）配置与 `EvaluateUnlit` 的像素一致性。
 
 ## 卡通着色（`ToonMaterial`、`ToonRenderer`）
@@ -707,6 +709,7 @@ mat.Draw(pass, mesh) // 设置管线、绑定 @group(1) 并绘制网格
 - **位置与光照**：未设置 `DrawLayout` 时，Kage 顶点阶段原样传递位置与法线，`worldPos` 与 `normal` 处于物体空间，网格绘制在其顶点所在的位置。将 `DrawLayout` 设为 `PBRDrawBuffer` 的布局并在 `PBRDrawGroup`（group 2）绑定其绑定组后，Kage 着色器会用 `PBRDrawUniform` 的模型矩阵变换位置、用其法线矩阵变换法线，`worldPos` 与 `normal` 即处于世界空间；WGSL 着色器则像 `LitPBRWGSL` 一样自行声明该块。`ExtraLayout` 为着色器自行声明的绑定增加 group 3，例如用 `LightWGSLForGroup(3)` 声明的 `GPULightBuffer`（`LightWGSL` 使用的 group 1 已被材质占用），或用 `ShadowWGSL` 声明的 `DirectionalShadowMap`；它要求同时设置 `DrawLayout`。`Bind` 与 `Draw` 只绑定 group 1，group 0、2、3 由调用方绑定。
 - **纹理切换**：`Sync` 会保留最近绑定的 8 种纹理/采样器组合的绑定组，因此在少量纹理之间交替（序列帧动画、乒乓渲染目标）时会复用它们而不产生分配；循环使用的不同纹理多于这个数量时，每次切换都会创建一个绑定组。
 - **严格校验与全后端编译检查**：强类型设置方法（`SetFloat`、`SetVec2`、`SetVec3`、`SetVec4`、`SetColor`、`SetInt`、`SetBool`、`SetTexture`）及原子批量更新 `ApplyMap` 会拒绝未知参数名、类型不匹配、非有限数值（`NaN`/`Inf`）以及超出 `Min`/`Max` 范围的值，返回 `*CustomMaterialError`，它同时匹配 `ErrInvalidCustomMaterial` 与 `ErrInvalidMaterial`。其 `Line` 是源码行号，由 Kage 翻译出的代码中的 WGSL 错误也同样如此。`ApplyMap` 与采样器为 nil 的 `SetTexture` 一样，使用默认采样器绑定纹理。`CompileCheck` / `CompileCheckDesc` 无需打开 `gpu.View` 即可验证着色器在 MSL、HLSL、GLSL 3.30、GLSL ES 3.00（WebGL 2 / Android）与 WGSL 全部后端上的管线编译。`ByteSize` 为 `RenderStats` 与 `Budget` 报告 uniform 缓冲与占位纹理的大小。
+- **自定义顶点布局与多流实例化**：设置 `CustomShaderDesc.VertexLayout` 可覆盖 0 号槽位布局（例如 `ColoredVertexLayout` 或自定义 `StepVertex` 布局），设置 `CustomShaderDesc.InstanceLayouts` 可在 `1..N` 号槽位声明一个或多个 `InstanceStreamLayout`。`CustomShaderDesc.Validate` 与 `NewCustomMaterial` 会拒绝 0 号槽位与所有实例流之间的重复 `@location` 冲突、未对齐偏移、非法步长及超限数量（`ErrInvalidCustomMaterial` / `ErrInvalidInstanceAttribute`）。绘制时调用 `DrawInstanced`、`DrawColoredInstanced`、`DrawInstancedGeometry`、`DrawInstancedGeometryRange` 或 `BindInstanced`。
 - **参考渲染验证**：`render3d` 的测试将 WGSL 与 Kage 自定义材质的渲染结果与参考图（`render3d/testdata/golden/custom_material_wgsl.png` 和 `custom_material_kage.png`）比对，检查五个后端的 `PipelineCache` 编译产物，并在无界面 `gpu.View` 上同时覆盖 `full` 与 `nsgotest.NoGPUCompute`（WebGL 2 / GLES 3.0）配置、`Retained` 设备丢失恢复及稳态零分配更新；设置 `UPDATE_GOLDEN=1` 可重写参考图。
 
 ## 按预算跨帧异步 GPU 上传（`Uploader`）
@@ -1661,7 +1664,15 @@ textBatch.Draw(pass)
 
 `InstanceBuffer` 保存可增长的实例步进顶点缓冲。每条 84 字节记录包含列主序模型矩阵、RGBA8 颜色和四个自定义浮点值。使用 `Write(transforms, colors, custom)` 填充，并通过 `GPUMesh.DrawInstanced(pass, instances, first, count)` 绘制一个前缀。在顶点槽位 1 使用 `InstancedMeshLayout`，槽位 0 仍使用 `MeshVertexLayout`。颜色和自定义数据切片为空时分别使用白色和零值，稳态上传会复用暂存空间。
 
-`MultiMesh` 将网格、变换、可选的每实例颜色与自定义值以及可见前缀放在一起。`WriteMultiMesh` 可将其转换到 `InstanceBuffer`，让植被、网格瓦片和重复道具共享一次网格绘制。
+`MultiMesh` 将网格、变换、可选的每实例颜色与自定义值以及可见前缀放在一起。`WriteMultiMesh` 可将其转换到 `InstanceBuffer`，让植被、网格瓦片和重复道具共享一次网格绘制。`DefaultInstanceStreamLayout` 以 `InstanceStreamLayout` 形式暴露相同的 84 字节布局。
+
+### 自定义逐实例顶点属性（`InstancedAttributeBuffer`、`InstancedBufferGeometry`）
+
+当实例化网格需要超出固定 84 字节 `InstanceStride` 的任意类型逐实例属性，或希望将静态属性（例如 `mat4x4` 变换矩阵）与逐帧动态属性（例如 UV 子矩形、动画相位或调色板 ID）分离更新时，可定义一个或多个 `InstanceStreamLayout`（`PackInstanceStreamLayout`、`Mat4InstanceAttributes`、`CombineVertexLayouts`），为每条流分配独立的 `InstancedAttributeBuffer`，并通过 `InstancedBufferGeometry` 将其与 `GPUMesh` 或 `GPUColoredMesh` 组合：
+
+- **脏区间局部上传与稳态零分配**：`SetData`、`SetCount`、`UpdateRange`、`SetElement` 以及强类型写入器（`SetFloat32`、`SetVec2`、`SetVec3`、`SetVec4`、`SetUint32`、`SetSint32`、`SetColor`、`SetMat4` 与 `*Slice` 批量写入器）在 CPU 镜像上追踪脏字节区间。`Upload(dev)` 在无变更时执行零次 GPU 写入，在仅部分实例变化时只通过 `Device.WriteBuffer` 上传脏子区间，静态流完全不被重新上传。
+- **延迟回收与同编码器安全**：缓冲区扩容或在同帧 `Bind` 之后再次上传时，会在所属子 `core.Scope` 中事务性分配新缓冲区，并将旧缓冲区延迟到 `BeginFrame()` 或 `Close()` 时释放，避免编码器执行中途关闭或覆盖前序绘制的数据。所有缓冲区均以 `"instanced_attr"` 归属登记到 `render3d.Resources()`。
+- **严格校验**：`Validate` / `CombineVertexLayouts` 会拒绝非法格式、零值/未按 4 字节对齐/超长（`> 2048`）步长、未对齐或越界偏移、网格与各实例流间的重复 `@location` 以及超出 `MaxVertexBuffers` / `MaxVertexAttributes` 限制的布局，返回 `ErrInvalidInstanceAttribute`。`InstancedBufferGeometry.Draw` 与 `CustomMaterial.DrawInstanced` / `DrawInstancedGeometry` 也会拒绝流间实例数不一致（除非在未开启 `StrictCount` 时显式设置了不超过最小流数量的 `DrawCount`）。
 
 ## 高级 PBR 特性契约
 

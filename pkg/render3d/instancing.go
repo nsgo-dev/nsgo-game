@@ -44,20 +44,10 @@ type InstanceBuffer struct {
 }
 
 // InstancedMeshLayout returns the per-instance vertex layout for slot 1. Slot 0
-// remains [MeshVertexLayout].
+// remains [MeshVertexLayout]. It is the [gpu.VertexBufferLayout] form of
+// [DefaultInstanceStreamLayout].
 func InstancedMeshLayout() gpu.VertexBufferLayout {
-	return gpu.VertexBufferLayout{
-		Stride:   InstanceStride,
-		StepMode: gpu.StepInstance,
-		Attributes: []gpu.VertexAttribute{
-			{Format: gpu.VertexFloat32x4, Offset: InstanceModelOffset, Location: InstanceModelLocation},
-			{Format: gpu.VertexFloat32x4, Offset: InstanceModelOffset + 16, Location: InstanceModelLocation + 1},
-			{Format: gpu.VertexFloat32x4, Offset: InstanceModelOffset + 32, Location: InstanceModelLocation + 2},
-			{Format: gpu.VertexFloat32x4, Offset: InstanceModelOffset + 48, Location: InstanceModelLocation + 3},
-			{Format: gpu.VertexUnorm8x4, Offset: InstanceColorOffset, Location: InstanceColorLocation},
-			{Format: gpu.VertexFloat32x4, Offset: InstanceCustomOffset, Location: InstanceCustomLocation},
-		},
-	}
+	return DefaultInstanceStreamLayout().VertexBufferLayout()
 }
 
 // MeshInstanceWGSL declares the instance inputs used by an instanced mesh
@@ -283,6 +273,11 @@ func (b *InstanceBuffer) Capacity() int {
 		return 0
 	}
 	return b.capacity
+}
+
+// Layout returns the fixed 84-byte [InstanceStreamLayout] used by [InstanceBuffer].
+func (b *InstanceBuffer) Layout() InstanceStreamLayout {
+	return DefaultInstanceStreamLayout()
 }
 
 // ByteSize returns the GPU memory held by the instance vertex buffer.
