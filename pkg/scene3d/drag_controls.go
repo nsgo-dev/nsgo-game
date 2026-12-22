@@ -46,11 +46,8 @@ type DragControls struct {
 	planeU        math3d.Vec3
 	planeV        math3d.Vec3
 	startPlanePt  math3d.Vec3
-	grabOffset    math3d.Vec3
 	startLocal    math3d.Transform
 	startWorldPos math3d.Vec3
-	parentInv     math3d.Mat4
-	hasParent     bool
 }
 
 // NewDragControls creates a [DragControls] targeting scene and optional
@@ -187,15 +184,10 @@ func (c *DragControls) startDrag(node *Node, hitPoint math3d.Vec3, ray math3d.Ra
 
 	wm := node.WorldMatrix()
 	worldPos := math3d.Vec3{X: wm[12], Y: wm[13], Z: wm[14]}
-	hasParent := false
-	var parentInv math3d.Mat4
 	if p := node.Parent(); p != nil {
-		inv, ok := p.WorldMatrix().Inverse()
-		if !ok {
+		if _, ok := p.WorldMatrix().Inverse(); !ok {
 			return false
 		}
-		parentInv = inv
-		hasParent = true
 	}
 
 	u, v := planeBasis(plane.Normal)
@@ -205,11 +197,8 @@ func (c *DragControls) startDrag(node *Node, hitPoint math3d.Vec3, ray math3d.Ra
 	c.planeU = u
 	c.planeV = v
 	c.startPlanePt = planeStart
-	c.grabOffset = worldPos.Sub(planeStart)
 	c.startLocal = node.Local
 	c.startWorldPos = worldPos
-	c.parentInv = parentInv
-	c.hasParent = hasParent
 
 	if c.OnDragStart != nil {
 		c.OnDragStart(node)
@@ -248,8 +237,12 @@ func (c *DragControls) PointerMove(cam *Camera, screenX, screenY, viewW, viewH f
 		return true
 	}
 	localPos := worldPos
-	if c.hasParent {
-		localPos = c.parentInv.TransformPoint(worldPos)
+	if p := c.activeNode.Parent(); p != nil {
+		parentInv, ok := p.WorldMatrix().Inverse()
+		if !ok {
+			return true
+		}
+		localPos = parentInv.TransformPoint(worldPos)
 	}
 	if localPos.IsFinite() {
 		c.activeNode.SetPosition(localPos)

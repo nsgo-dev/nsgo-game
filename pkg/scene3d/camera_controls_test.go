@@ -443,3 +443,145 @@ func TestCameraInputAdapterPointerWheelAndTouch(t *testing.T) {
 		t.Fatal("FlyInputAdapter Alt+Primary drag did not roll FlyController")
 	}
 }
+
+func TestCameraInputAdapterFlyZoomUninitializedPanAndTouchIDs(t *testing.T) {
+	const viewW, viewH = float32(800), float32(600)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), viewW/viewH, 0.1, 200)
+
+	// 1. FlyController wheel zoom scales linearly with MoveSpeed (not MoveSpeed^2).
+	flySlow := scene3d.NewFreeFlyController(math3d.Vec3Zero())
+	flySlow.MoveSpeed = 5
+	aSlow := scene3d.NewFlyInputAdapter(flySlow, cam)
+	aSlow.Wheel(scene3d.WheelInput{DeltaY: -100})
+
+	flyFast := scene3d.NewFreeFlyController(math3d.Vec3Zero())
+	flyFast.MoveSpeed = 10
+	aFast := scene3d.NewFlyInputAdapter(flyFast, cam)
+	aFast.Wheel(scene3d.WheelInput{DeltaY: -100})
+
+	distSlow := flySlow.Pos.Len()
+	distFast := flyFast.Pos.Len()
+	if distSlow <= 0 || !math3d.ApproxEqual(distFast, 2*distSlow, 1e-4) {
+		t.Fatalf("FlyController wheel zoom not linear in MoveSpeed: speed=5 -> %v, speed=10 -> %v (want 2x)", distSlow, distFast)
+	}
+
+	// 2. Uninitialized struct-literal FlyController pan does not teleport to origin and uses desiredRot.
+	rawFly := &scene3d.FlyController{
+		Pos:         math3d.Vec3{X: 10, Y: 5, Z: -3},
+		MoveSpeed:   4,
+		LookDamping: 10,
+	}
+	rawFly.Look(math.Pi/2, 0) // desiredRot turned +90° around Y while Rot still at identity
+	aRaw := scene3d.NewFlyInputAdapter(rawFly, cam)
+	aRaw.PointerDown(scene3d.PointerInput{X: 400, Y: 300, ViewW: viewW, ViewH: viewH, Button: scene3d.PointerButtonMiddle})
+	aRaw.PointerMove(scene3d.PointerInput{X: 450, Y: 300, ViewW: viewW, ViewH: viewH, Button: scene3d.PointerButtonMiddle})
+	aRaw.PointerUp(scene3d.PointerInput{Button: scene3d.PointerButtonMiddle})
+	// Must remain near (10, 5, -3) (no teleport to origin) and move along desiredRot's right axis (-Z -> +Z when dragging right).
+	if rawFly.Pos.Dist(math3d.Vec3{X: 10, Y: 5, Z: -3}) > 2.0 {
+		t.Fatalf("uninitialized FlyController pan teleported to %v", rawFly.Pos)
+	}
+	if !math3d.ApproxEqual(rawFly.Pos.X, 10, 1e-4) || rawFly.Pos.Z <= -3 {
+		t.Fatalf("FlyController pan did not use desiredRot (+90° yaw -> right=-Z): pos=%v", rawFly.Pos)
+	}
+
+	// 3. Multi-touch ID tracking: duplicate IDs, 1-finger ID swap, 3->2 finger lift, and unordered 2-finger IDs.
+	orbit := scene3d.NewOrbitController(math3d.Vec3Zero(), 10)
+	oa := scene3d.NewOrbitInputAdapter(orbit, cam)
+
+	// Duplicate IDs are deduplicated to 1 touch (must not trigger 2-finger pinch).
+	oa.TouchStart(scene3d.TouchInput{
+		Points: []scene3d.TouchPoint{{ID: 7, X: 100, Y: 100}, {ID: 7, X: 300, Y: 100}},
+		ViewW:  viewW, ViewH: viewH,
+	})
+	dist0 := orbit.Distance
+	oa.TouchMove(scene3d.TouchInput{
+		Points: []scene3d.TouchPoint{{ID: 7, X: 100, Y: 100}, {ID: 7, X: 500, Y: 100}},
+		ViewW:  viewW, ViewH: viewH,
+	})
+	if orbit.Distance != dist0 {
+		t.Fatalf("duplicate TouchPoint.ID triggered pinch zoom: %v -> %v", dist0, orbit.Distance)
+	}
+
+	// 1-finger ID swap re-anchors with ZERO orbit jump.
+	yaw0 := orbit.Yaw
+	if oa.TouchMove(scene3d.TouchInput{
+		Points: []scene3d.TouchPoint{{ID: 99, X: 700, Y: 500}},
+		ViewW:  viewW, ViewH: viewH,
+	}) {
+		t.Fatal("1-finger ID swap unexpectedly applied orbit delta instead of re-anchoring")
+	}
+	if orbit.Yaw != yaw0 {
+		t.Fatalf("1-finger ID swap caused yaw jump: %v -> %v", yaw0, orbit.Yaw)
+	}
+
+	// 3->2 finger lift where tracked contact ID 1 lifts leaving [2, 3]: re-anchors without pan/zoom jump.
+	oa.TouchStart(scene3d.TouchInput{
+		Points: []scene3d.TouchPoint{{ID: 1, X: 100, Y: 300}, {ID: 2, X: 200, Y: 300}, {ID: 3, X: 700, Y: 300}},
+		ViewW:  viewW, ViewH: viewH,
+	})
+	distBefore := orbit.Distance
+	targetBefore := orbit.Target
+	if oa.TouchMove(scene3d.TouchInput{
+		Points: []scene3d.TouchPoint{{ID: 2, X: 200, Y: 300}, {ID: 3, X: 700, Y: 300}},
+		ViewW:  viewW, ViewH: viewH,
+	}) {
+		t.Fatal("3->2 contact ID change unexpectedly emitted pan/zoom jump")
+	}
+	if orbit.Distance != distBefore || orbit.Target != targetBefore {
+		t.Fatalf("3->2 contact ID change shifted state: dist=%v->%v target=%v->%v", distBefore, orbit.Distance, targetBefore, orbit.Target)
+	}
+
+	// Unordered 2-finger pair ([3, 2] matching [2, 3]) continues pinching smoothly.
+	if !oa.TouchMove(scene3d.TouchInput{
+		Points: []scene3d.TouchPoint{{ID: 3, X: 750, Y: 300}, {ID: 2, X: 150, Y: 300}},
+		ViewW:  viewW, ViewH: viewH,
+	}) {
+		t.Fatal("unordered 2-finger pair [3, 2] failed to continue pinch")
+	}
+	if orbit.Distance >= distBefore {
+		t.Fatalf("unordered 2-finger spread did not zoom in: %v -> %v", distBefore, orbit.Distance)
+	}
+}
+
+func TestOrbitGroundPlaneAboveHorizonOrthoFloorAndArcballFloat64Norm(t *testing.T) {
+	const viewW, viewH = float32(800), float32(600)
+
+	// 1. PanGroundPlane ZoomToCursor aimed above the horizon keeps Target.Y strictly on ground plane.
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), viewW/viewH, 0.1, 200)
+	mc := scene3d.NewMapController(math3d.Vec3{X: 2, Y: 0, Z: -3}, 12)
+	mc.SetAngles(0, math3d.DegToRad(5)) // low elevation: top of screen (y=5) looks above horizon
+	mc.Apply(cam)
+
+	targetBefore := mc.Target
+	mc.ZoomToCursor(cam, viewW*0.5, 5, viewW, viewH, 1.5)
+	if mc.Target != targetBefore {
+		t.Fatalf("above-horizon PanGroundPlane ZoomToCursor shifted Target from %v to %v", targetBefore, mc.Target)
+	}
+	if !math3d.ApproxEqual(mc.Distance, 8, 1e-4) {
+		t.Fatalf("above-horizon PanGroundPlane ZoomToCursor distance = %v, want 8", mc.Distance)
+	}
+
+	// 2. Orthographic ZoomToCursor hitting the 1e-4 OrthoHeight floor does not drift Target.
+	orthoCam := scene3d.NewOrthographicCamera(math3d.Vec3Zero(), 1e-4, viewW/viewH, 0.1, 200)
+	oc := scene3d.NewOrbitController(math3d.Vec3{X: 1, Y: 2, Z: 3}, 10)
+	oc.Apply(orthoCam)
+	tBefore := oc.Target
+	oc.ZoomToCursor(orthoCam, 650, 120, viewW, viewH, 2.0) // OrthoHeight stays clamped at 1e-4
+	if oc.Target != tBefore {
+		t.Fatalf("OrthoHeight-floored ZoomToCursor drifted Target from %v to %v", tBefore, oc.Target)
+	}
+
+	// 3. NaN Damping behaves consistently as undamped across mutators.
+	oc.Damping = float32(math.NaN())
+	oc.Orbit(0.25, 0)
+	if !math3d.ApproxEqual(oc.Yaw, 0.25, 1e-5) {
+		t.Fatalf("NaN Damping did not update Yaw immediately: %v", oc.Yaw)
+	}
+
+	// 4. ArcballController.ProjectToSphere handles huge coordinates without float32 overflow.
+	ab := scene3d.NewArcballController(math3d.Vec3Zero(), 10)
+	v := ab.ProjectToSphere(1e20, 1e20)
+	if !v.IsFinite() || !math3d.ApproxEqual(v.Len(), 1, 1e-4) {
+		t.Fatalf("ProjectToSphere(1e20, 1e20) = %v (len=%v), want finite unit vector", v, v.Len())
+	}
+}

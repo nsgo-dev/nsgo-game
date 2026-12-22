@@ -120,7 +120,12 @@ func (c *ArcballController) ProjectToSphere(nx, ny float32) math3d.Vec3 {
 	} else {
 		z = (0.5 * r2) / math.Sqrt(d2)
 	}
-	return math3d.Vec3{X: float32(x), Y: float32(y), Z: float32(z)}.Norm()
+	n := math.Hypot(math.Hypot(x, y), z)
+	if n == 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+		return math3d.Vec3UnitZ()
+	}
+	inv := 1 / n
+	return math3d.Vec3{X: float32(x * inv), Y: float32(y * inv), Z: float32(z * inv)}
 }
 
 // DragArcball rotates the controller by projecting a pointer drag from

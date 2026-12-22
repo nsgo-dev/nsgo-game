@@ -61,6 +61,9 @@ func SelectionFrustum(cam *Camera, x0, y0, x1, y1, viewW, viewH float32) (math3d
 	ndcMaxX := 2*float64(maxX)/float64(viewW) - 1
 	ndcMinY := 1 - 2*float64(maxY)/float64(viewH)
 	ndcMaxY := 1 - 2*float64(minY)/float64(viewH)
+	if !(ndcMaxX > ndcMinX) || !(ndcMaxY > ndcMinY) {
+		return math3d.Frustum{}, false
+	}
 
 	vp := cam.ViewProj()
 	for _, v := range vp {

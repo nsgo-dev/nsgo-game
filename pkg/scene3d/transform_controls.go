@@ -66,19 +66,19 @@ type TransformControls struct {
 	ScaleSnap     float32 // Scale snap step (<= 0 disables)
 	MinScale      float32 // Minimum scale magnitude when shrinking (default 1e-4; < 0 disables)
 
-	dragging      bool
-	activeAxis    TransformAxis
-	hoverAxis     TransformAxis
-	startRay      math3d.Ray
-	startOrigin   math3d.Vec3
-	startOrient   math3d.Quat
-	startViewDir  math3d.Vec3
-	startLocal    math3d.Transform
-	startWorldPos math3d.Vec3
-	startWorldRot math3d.Quat
-	parentInv     math3d.Mat4
-	parentRot     math3d.Quat
-	hasParent     bool
+	dragging         bool
+	startMode        TransformMode
+	activeAxis       TransformAxis
+	hoverAxis        TransformAxis
+	startRay         math3d.Ray
+	prevRotateRay    math3d.Ray
+	accumRotateAngle float32
+	startOrigin      math3d.Vec3
+	startOrient      math3d.Quat
+	startViewDir     math3d.Vec3
+	startLocal       math3d.Transform
+	startWorldPos    math3d.Vec3
+	startWorldRot    math3d.Quat
 }
 
 // NewTransformControls returns a [TransformControls] initialized with default
@@ -241,18 +241,10 @@ func (c *TransformControls) beginDrag(axis TransformAxis, ray math3d.Ray, cam *C
 	worldPos := math3d.Vec3{X: wm[12], Y: wm[13], Z: wm[14]}
 	worldRot := nodeWorldRotation(c.Node)
 
-	hasParent := false
-	var parentInv math3d.Mat4
-	parentRot := math3d.QuatIdentity()
 	if p := c.Node.Parent(); p != nil {
-		pw := p.WorldMatrix()
-		inv, ok := pw.Inverse()
-		if !ok {
+		if _, ok := p.WorldMatrix().Inverse(); !ok {
 			return false
 		}
-		parentInv = inv
-		parentRot = nodeWorldRotation(p)
-		hasParent = true
 	}
 
 	viewDir := math3d.Vec3UnitZ()
@@ -265,19 +257,20 @@ func (c *TransformControls) beginDrag(axis TransformAxis, ray math3d.Ray, cam *C
 		}
 	}
 
+	nRay := math3d.Ray{Origin: ray.Origin, Dir: ray.Dir.Norm()}
 	c.dragging = true
+	c.startMode = c.Mode
 	c.activeAxis = axis
 	c.hoverAxis = axis
-	c.startRay = math3d.Ray{Origin: ray.Origin, Dir: ray.Dir.Norm()}
+	c.startRay = nRay
+	c.prevRotateRay = nRay
+	c.accumRotateAngle = 0
 	c.startOrigin = worldPos
 	c.startOrient = c.Orientation()
 	c.startViewDir = viewDir
 	c.startLocal = c.Node.Local
 	c.startWorldPos = worldPos
 	c.startWorldRot = worldRot
-	c.parentInv = parentInv
-	c.parentRot = parentRot
-	c.hasParent = hasParent
 	return true
 }
 
@@ -298,7 +291,7 @@ func (c *TransformControls) PointerMove(cam *Camera, screenX, screenY, viewW, vi
 	}
 	curRay := math3d.Ray{Origin: ray.Origin, Dir: ray.Dir.Norm()}
 
-	switch c.Mode {
+	switch c.startMode {
 	case TransformTranslate:
 		c.applyTranslate(curRay)
 	case TransformRotate:
@@ -342,8 +335,12 @@ func (c *TransformControls) applyTranslate(curRay math3d.Ray) {
 	}
 	newWorldPos := c.startWorldPos.Add(deltaWorld)
 	newLocalPos := newWorldPos
-	if c.hasParent {
-		newLocalPos = c.parentInv.TransformPoint(newWorldPos)
+	if p := c.Node.Parent(); p != nil {
+		parentInv, ok := p.WorldMatrix().Inverse()
+		if !ok {
+			return
+		}
+		newLocalPos = parentInv.TransformPoint(newWorldPos)
 	}
 	if newLocalPos.IsFinite() {
 		c.Node.SetPosition(newLocalPos)
@@ -355,19 +352,66 @@ func (c *TransformControls) applyRotate(curRay math3d.Ray) {
 	if axisWorld.LenSq() <= 1e-12 {
 		return
 	}
-	angle := dragRotateAngle(c.startOrigin, axisWorld, c.startRay, curRay, c.RotateSnap)
+	stepAngle, ok := dragRotateAngle(c.startOrigin, axisWorld, c.prevRotateRay, curRay)
+	if !ok || !finite32(stepAngle) {
+		return
+	}
+	c.prevRotateRay = curRay
+	c.accumRotateAngle += stepAngle
+	angle := snapStep(c.accumRotateAngle, c.RotateSnap)
 	if !finite32(angle) {
 		return
 	}
-	deltaWorldQ := math3d.QuatFromAxisAngle(axisWorld, angle)
-	newWorldRot := deltaWorldQ.Mul(c.startWorldRot).Norm()
-	newLocalRot := newWorldRot
-	if c.hasParent {
-		newLocalRot = c.parentRot.Conj().Mul(newWorldRot).Norm()
+
+	var newLocalRot math3d.Quat
+	if p := c.Node.Parent(); p != nil {
+		localAxis, ok := worldAxisToParentLocalPseudovector(p, axisWorld)
+		if !ok {
+			return
+		}
+		deltaLocalQ := math3d.QuatFromAxisAngle(localAxis, angle)
+		newLocalRot = deltaLocalQ.Mul(sanitizeQuat(c.startLocal.Rot)).Norm()
+	} else {
+		deltaWorldQ := math3d.QuatFromAxisAngle(axisWorld, angle)
+		newLocalRot = deltaWorldQ.Mul(sanitizeQuat(c.startLocal.Rot)).Norm()
 	}
 	if quatIsFinite(newLocalRot) {
 		c.Node.SetRotation(newLocalRot)
 	}
+}
+
+// worldAxisToParentLocalPseudovector maps a world-space rotation axis into
+// parent-local coordinates as an axial vector (pseudovector). For positive-det
+// parents this equals parentRot^-1 * axisWorld (exact regardless of non-uniform
+// scale); for mirrored parents (det < 0) it transforms through the normalized
+// parent basis inverse scaled by -1 so drags preserve visual handedness.
+func worldAxisToParentLocalPseudovector(parent *Node, axisWorld math3d.Vec3) (math3d.Vec3, bool) {
+	pw := parent.WorldMatrix()
+	m3 := pw.Mat3()
+	det := m3.Det()
+	if !finite32(det) || math.Abs(float64(det)) <= 1e-12 {
+		return math3d.Vec3Zero(), false
+	}
+	if det > 0 {
+		parentRot := nodeWorldRotation(parent)
+		return parentRot.Conj().RotateVec3(axisWorld).Norm(), true
+	}
+	c0, c1, c2 := m3.Col(0), m3.Col(1), m3.Col(2)
+	l0, l1, l2 := c0.Len(), c1.Len(), c2.Len()
+	if l0 <= 1e-6 || l1 <= 1e-6 || l2 <= 1e-6 {
+		return math3d.Vec3Zero(), false
+	}
+	unitM := math3d.Mat3FromCols(c0.Scale(1/l0), c1.Scale(1/l1), c2.Scale(1/l2))
+	invM, ok := unitM.Inverse()
+	if !ok {
+		return math3d.Vec3Zero(), false
+	}
+	// Pseudovector rule: a_local = sgn(det(M)) * M_unit^-1 * a_world.
+	mapped := invM.MulVec3(axisWorld).Scale(-1)
+	if !mapped.IsFinite() || mapped.LenSq() <= 1e-12 {
+		return math3d.Vec3Zero(), false
+	}
+	return mapped.Norm(), true
 }
 
 func (c *TransformControls) applyScale(curRay math3d.Ray) {
@@ -404,6 +448,9 @@ func (c *TransformControls) applyScale(curRay math3d.Ray) {
 
 	case TransformAxisAll:
 		normal := c.startRay.Dir.Neg()
+		if math.Abs(float64(curRay.Dir.Dot(normal))) < tcMinPlaneCos {
+			return
+		}
 		pl := math3d.PlaneFromPointNormal(c.startOrigin, normal)
 		t0, ok0 := c.startRay.IntersectPlane(pl)
 		t1, ok1 := curRay.IntersectPlane(pl)
@@ -439,9 +486,15 @@ func (c *TransformControls) applyScale(curRay math3d.Ray) {
 		minS = tcDefaultMinScale
 	}
 	if minS > 0 {
-		next.X = clampScaleComponent(c.startLocal.Scale.X, next.X, minS)
-		next.Y = clampScaleComponent(c.startLocal.Scale.Y, next.Y, minS)
-		next.Z = clampScaleComponent(c.startLocal.Scale.Z, next.Z, minS)
+		if localDelta.X != 0 {
+			next.X = clampScaleComponent(c.startLocal.Scale.X, next.X, minS)
+		}
+		if localDelta.Y != 0 {
+			next.Y = clampScaleComponent(c.startLocal.Scale.Y, next.Y, minS)
+		}
+		if localDelta.Z != 0 {
+			next.Z = clampScaleComponent(c.startLocal.Scale.Z, next.Z, minS)
+		}
 	}
 	if next.IsFinite() {
 		c.Node.SetScale(next)
@@ -483,38 +536,7 @@ func nodeWorldRotation(n *Node) math3d.Quat {
 	if n == nil {
 		return math3d.QuatIdentity()
 	}
-	wm := n.WorldMatrix()
-	if q, ok := orthonormalRotationFromMat4(wm); ok {
-		return q
-	}
 	return sanitizeQuat(n.WorldTransform().Rot)
-}
-
-func orthonormalRotationFromMat4(m math3d.Mat4) (math3d.Quat, bool) {
-	bx := math3d.Vec3{X: m[0], Y: m[1], Z: m[2]}
-	by := math3d.Vec3{X: m[4], Y: m[5], Z: m[6]}
-	bz := math3d.Vec3{X: m[8], Y: m[9], Z: m[10]}
-	if !bx.IsFinite() || !by.IsFinite() || !bz.IsFinite() {
-		return math3d.QuatIdentity(), false
-	}
-	lx := bx.Len()
-	if lx < 1e-6 {
-		return math3d.QuatIdentity(), false
-	}
-	ox := bx.Scale(1 / lx)
-	byProj := by.Sub(ox.Scale(by.Dot(ox)))
-	ly := byProj.Len()
-	if ly < 1e-6 || bz.Len() < 1e-6 {
-		return math3d.QuatIdentity(), false
-	}
-	oy := byProj.Scale(1 / ly)
-	cz := ox.Cross(oy)
-	lz := cz.Len()
-	if lz < 1e-6 {
-		return math3d.QuatIdentity(), false
-	}
-	oz := cz.Scale(1 / lz)
-	return math3d.QuatFromMat3(math3d.Mat3FromCols(ox, oy, oz)).Norm(), true
 }
 
 func cameraScaleForPoint(cam *Camera, pos math3d.Vec3, desiredScreenFraction float32) float32 {
@@ -641,23 +663,26 @@ func dragTranslateOriented(origin math3d.Vec3, orient math3d.Quat, axis Transfor
 	}
 }
 
-func dragRotateAngle(origin, axisWorld math3d.Vec3, r0, r1 math3d.Ray, snap float32) float32 {
+func dragRotateAngle(origin, axisWorld math3d.Vec3, r0, r1 math3d.Ray) (float32, bool) {
+	if math.Abs(float64(r0.Dir.Dot(axisWorld))) < tcMinPlaneCos || math.Abs(float64(r1.Dir.Dot(axisWorld))) < tcMinPlaneCos {
+		return 0, false
+	}
 	pl := math3d.PlaneFromPointNormal(origin, axisWorld)
 	t0, ok0 := r0.IntersectPlane(pl)
 	t1, ok1 := r1.IntersectPlane(pl)
 	if !ok0 || !ok1 {
-		return 0
+		return 0, false
 	}
 	v0 := r0.At(t0).Sub(origin)
 	v1 := r1.At(t1).Sub(origin)
 	if v0.LenSq() < 1e-8 || v1.LenSq() < 1e-8 {
-		return 0
+		return 0, false
 	}
 	v0 = v0.Norm()
 	v1 = v1.Norm()
 	sinA := axisWorld.Dot(v0.Cross(v1))
 	cosA := v0.Dot(v1)
-	return snapStep(float32(math.Atan2(float64(sinA), float64(cosA))), snap)
+	return float32(math.Atan2(float64(sinA), float64(cosA))), true
 }
 
 func pickTranslateHandles(localRay math3d.Ray, scale, tol float32) TransformAxis {
@@ -850,10 +875,20 @@ func closestParamOnLine(lineOrigin, lineDir math3d.Vec3, ray math3d.Ray) (float3
 	w := ray.Origin.Sub(lineOrigin)
 	b := ray.Dir.Dot(lineDir)
 	denom := 1 - b*b
-	if denom < 1e-6 {
+	if denom < tcMinPlaneCos*tcMinPlaneCos {
 		return 0, false
 	}
-	return (w.Dot(lineDir) - b*w.Dot(ray.Dir)) / denom, true
+	wd := w.Dot(ray.Dir)
+	wl := w.Dot(lineDir)
+	tRay := (b*wl - wd) / denom
+	if !finite32(tRay) || tRay < 0 {
+		return 0, false
+	}
+	s := (wl - b*wd) / denom
+	if !finite32(s) {
+		return 0, false
+	}
+	return s, true
 }
 
 func raySegDist(ray math3d.Ray, a, b math3d.Vec3) (dist, rayT float32) {

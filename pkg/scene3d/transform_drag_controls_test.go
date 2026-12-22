@@ -253,3 +253,221 @@ func TestDragControlsCameraPlaneCustomPlaneSnapAndRollback(t *testing.T) {
 		t.Fatalf("filtered DragControls unexpectedly picked unlisted node %v", n)
 	}
 }
+
+func TestTransformControlsMirroredAndNonUniformParentRotation(t *testing.T) {
+	const viewW, viewH = float32(800), float32(600)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 10}, math3d.DegToRad(50), viewW/viewH, 0.1, 200)
+
+	// 1. Root node with mirrored Scale (-1, 1, 1): 0° drag keeps exact Local.Rot (no 180° flip).
+	rootMirrored := scene3d.NewNode("mirrored_root")
+	rootMirrored.SetScale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+	tc := scene3d.NewTransformControls()
+	tc.Attach(rootMirrored)
+	tc.Mode = scene3d.TransformRotate
+	tc.Space = scene3d.TransformSpaceLocal
+	tc.FixedScale = 2.0
+
+	pStart := math3d.Vec3{X: float32(math.Sqrt2), Y: float32(math.Sqrt2)}
+	sx0, sy0 := projectPoint(t, cam, pStart, viewW, viewH)
+	if !tc.PointerDown(cam, sx0, sy0, viewW, viewH) || tc.ActiveAxis() != scene3d.TransformAxisZ {
+		t.Fatalf("mirrored root Z ring pick = %v, want AxisZ", tc.ActiveAxis())
+	}
+	// Zero-degree drag (same pointer position).
+	tc.PointerMove(cam, sx0, sy0, viewW, viewH)
+	if !rootMirrored.Local.Rot.ApproxEqual(math3d.QuatIdentity(), 1e-5) {
+		t.Fatalf("mirrored root 0° drag flipped rot to %v, want identity", rootMirrored.Local.Rot)
+	}
+	tc.PointerUp()
+
+	// 2. Child under mirrored parent (Scale -1, 1, 1): 0° drag stays identity and +90° world Z drag
+	// moves child's point local (1,0,0) (world (-1,0,0)) visually CCW to world (0,-1,0).
+	mirroredParent := scene3d.NewNode("mirrored_parent")
+	mirroredParent.SetScale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+	child := scene3d.NewNode("child")
+	_ = mirroredParent.AddChild(child)
+
+	tc.Attach(child)
+	tc.Space = scene3d.TransformSpaceWorld
+	if !tc.PointerDown(cam, sx0, sy0, viewW, viewH) || tc.ActiveAxis() != scene3d.TransformAxisZ {
+		t.Fatalf("mirrored parent child Z ring pick = %v, want AxisZ", tc.ActiveAxis())
+	}
+	tc.PointerMove(cam, sx0, sy0, viewW, viewH)
+	if !child.Local.Rot.ApproxEqual(math3d.QuatIdentity(), 1e-5) {
+		t.Fatalf("mirrored parent child 0° drag changed rot to %v", child.Local.Rot)
+	}
+	// Drag +90° CCW on world Z ring: (sqrt2, sqrt2) -> (-sqrt2, sqrt2).
+	pEnd := math3d.Vec3{X: -float32(math.Sqrt2), Y: float32(math.Sqrt2)}
+	sx1, sy1 := projectPoint(t, cam, pEnd, viewW, viewH)
+	tc.PointerMove(cam, sx1, sy1, viewW, viewH)
+	gotWorldPt := child.WorldMatrix().TransformPoint(math3d.Vec3UnitX())
+	wantWorldPt := math3d.Vec3{Y: -1} // world (-1,0,0) rotated +90° CCW around +Z = (0,-1,0)
+	if !gotWorldPt.ApproxEqual(wantWorldPt, 2e-2) {
+		t.Fatalf("mirrored parent +90° Z drag moved local +X to world %v, want %v", gotWorldPt, wantWorldPt)
+	}
+	tc.PointerUp()
+
+	// 3. Rotated child under non-uniformly scaled parent (2, 1, 1): 0° drag must not jump (no 18.4° shear jump).
+	nuParent := scene3d.NewNode("nu_parent")
+	nuParent.SetScale(math3d.Vec3{X: 2, Y: 1, Z: 1})
+	nuChild := scene3d.NewNode("nu_child")
+	initRot := math3d.QuatFromAxisAngle(math3d.Vec3UnitZ(), math3d.DegToRad(30))
+	nuChild.SetRotation(initRot)
+	_ = nuParent.AddChild(nuChild)
+
+	tc.Attach(nuChild)
+	tc.Space = scene3d.TransformSpaceWorld
+	if !tc.PointerDown(cam, sx0, sy0, viewW, viewH) || tc.ActiveAxis() != scene3d.TransformAxisZ {
+		t.Fatalf("non-uniform parent Z ring pick = %v, want AxisZ", tc.ActiveAxis())
+	}
+	tc.PointerMove(cam, sx0, sy0, viewW, viewH)
+	if !nuChild.Local.Rot.ApproxEqual(initRot, 1e-5) {
+		t.Fatalf("non-uniform parent 0° drag jumped rot from %v to %v (diff=%v deg)",
+			initRot, nuChild.Local.Rot, math3d.RadToDeg(initRot.AngleTo(nuChild.Local.Rot)))
+	}
+	tc.PointerUp()
+}
+
+func TestTransformControlsRotateSnapAcrossPiAndGrazingGuard(t *testing.T) {
+	const viewW, viewH = float32(800), float32(600)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 10}, math3d.DegToRad(50), viewW/viewH, 0.1, 200)
+
+	node := scene3d.NewNode("spin")
+	tc := scene3d.NewTransformControls()
+	tc.Attach(node)
+	tc.Mode = scene3d.TransformRotate
+	tc.Space = scene3d.TransformSpaceWorld
+	tc.FixedScale = 2.0
+	tc.RotateSnap = math3d.DegToRad(50) // non-divisor of 360°
+
+	ringPt := func(deg float32) (float32, float32) {
+		rad := float64(math3d.DegToRad(deg))
+		return projectPoint(t, cam, math3d.Vec3{X: float32(math.Cos(rad)) * 2, Y: float32(math.Sin(rad)) * 2}, viewW, viewH)
+	}
+
+	// Start at 45° (Z ring) and drag continuously past 180° (delta = +70°, +140°, +195°, +250°).
+	sx0, sy0 := ringPt(45)
+	if !tc.PointerDown(cam, sx0, sy0, viewW, viewH) || tc.ActiveAxis() != scene3d.TransformAxisZ {
+		t.Fatalf("Z ring pick = %v, want AxisZ", tc.ActiveAxis())
+	}
+	for _, step := range []struct {
+		deg     float32
+		wantDeg float32
+	}{
+		{45 + 70, 50},
+		{45 + 140, 150},
+		{45 + 195, 200}, // crosses +180° without wrapping to -150°!
+		{45 + 250, 250},
+	} {
+		sx, sy := ringPt(step.deg)
+		tc.PointerMove(cam, sx, sy, viewW, viewH)
+		wantQ := math3d.QuatFromAxisAngle(math3d.Vec3UnitZ(), math3d.DegToRad(step.wantDeg))
+		if !node.Local.Rot.ApproxEqual(wantQ, 2e-2) {
+			t.Fatalf("at drag %v deg: rot=%v, want %v deg (%v)", step.deg-45, node.Local.Rot, step.wantDeg, wantQ)
+		}
+	}
+	tc.PointerUp()
+
+	// Grazing edge-on ring camera skips update instead of flipping/jumping.
+	edgeCam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 10, Y: 0, Z: 0.01}, math3d.DegToRad(50), viewW/viewH, 0.1, 200)
+	edgeCam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	rotBefore := node.Local.Rot
+	tc.RotateSnap = 0
+	if tc.PointerDown(cam, sx0, sy0, viewW, viewH) {
+		// Move with a grazing camera nearly coplanar with the XY ring plane.
+		tc.PointerMove(edgeCam, viewW*0.5, viewH*0.5, viewW, viewH)
+		if !node.Local.Rot.ApproxEqual(rotBefore, 1e-5) {
+			t.Fatalf("grazing rotate ray modified rot from %v to %v", rotBefore, node.Local.Rot)
+		}
+		tc.PointerUp()
+	}
+}
+
+func TestTransformControlsHorizonZeroScaleAndMidDragReparent(t *testing.T) {
+	const viewW, viewH = float32(800), float32(600)
+	// Camera looking slightly downward toward horizontal Z axis.
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 2, Z: 8}, math3d.DegToRad(60), viewW/viewH, 0.1, 200)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	node := scene3d.NewNode("n")
+	tc := scene3d.NewTransformControls()
+	tc.Attach(node)
+	tc.Mode = scene3d.TransformTranslate
+	tc.Space = scene3d.TransformSpaceWorld
+	tc.FixedScale = 2.0
+
+	// 1. Grab +Z shaft and drag pointer above horizon (y=0 -> ray tilts upward, closest point on Z line is behind camera).
+	sx0, sy0 := projectPoint(t, cam, math3d.Vec3{Z: 1.2}, viewW, viewH)
+	if !tc.PointerDown(cam, sx0, sy0, viewW, viewH) || tc.ActiveAxis() != scene3d.TransformAxisZ {
+		t.Fatalf("Z shaft pick = %v, want AxisZ", tc.ActiveAxis())
+	}
+	tc.PointerMove(cam, viewW*0.5, 0, viewW, viewH)
+	// Must not teleport behind camera (Z > 8).
+	if node.Local.Pos.Z > 4 {
+		t.Fatalf("horizon drag teleported node behind camera: pos=%v", node.Local.Pos)
+	}
+	// Switching Mode mid-drag must still execute startMode (Translate) rather than mutating Scale/Rot.
+	tc.Mode = scene3d.TransformScale
+	sx1, sy1 := projectPoint(t, cam, math3d.Vec3{Z: 1.8}, viewW, viewH)
+	tc.PointerMove(cam, sx1, sy1, viewW, viewH)
+	if !node.Local.Scale.ApproxEqual(math3d.Vec3One(), 1e-5) {
+		t.Fatalf("mid-drag Mode change unexpectedly mutated Scale: %v", node.Local.Scale)
+	}
+	tc.PointerUp()
+
+	// 2. Single-axis X scaling preserves an untouched 0 component on Y.
+	node.SetPosition(math3d.Vec3Zero())
+	node.SetScale(math3d.Vec3{X: 1, Y: 0, Z: 1})
+	camFront := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 10}, math3d.DegToRad(50), viewW/viewH, 0.1, 200)
+	tc.Mode = scene3d.TransformScale
+	tc.Space = scene3d.TransformSpaceLocal
+	x0, y0 := projectPoint(t, camFront, math3d.Vec3{X: 1.2}, viewW, viewH)
+	if !tc.PointerDown(camFront, x0, y0, viewW, viewH) || tc.ActiveAxis() != scene3d.TransformAxisX {
+		t.Fatalf("Scale X pick = %v, want AxisX", tc.ActiveAxis())
+	}
+	x1, y1 := projectPoint(t, camFront, math3d.Vec3{X: 2.2}, viewW, viewH)
+	tc.PointerMove(camFront, x1, y1, viewW, viewH)
+	if node.Local.Scale.Y != 0 {
+		t.Fatalf("single-axis X scale altered untouched Y=0 to %v", node.Local.Scale.Y)
+	}
+	tc.PointerUp()
+
+	// 3. Mid-drag parent movement / reparenting updates live in both TransformControls and DragControls.
+	parentA := scene3d.NewNode("parentA")
+	parentA.SetPosition(math3d.Vec3{X: 1, Y: 0, Z: 0})
+	parentB := scene3d.NewNode("parentB")
+	parentB.SetPosition(math3d.Vec3{X: -4, Y: 0, Z: 0})
+	child := scene3d.NewNode("child")
+	child.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -0.5, Y: -0.5, Z: -0.5}, Max: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}})
+	_ = parentA.AddChild(child)
+
+	tc.Attach(child)
+	tc.Mode = scene3d.TransformTranslate
+	tc.Space = scene3d.TransformSpaceWorld
+	tx0, ty0 := projectPoint(t, camFront, math3d.Vec3{X: 2.2}, viewW, viewH) // 1.0 + 1.2 along X
+	if !tc.PointerDown(camFront, tx0, ty0, viewW, viewH) || tc.ActiveAxis() != scene3d.TransformAxisX {
+		t.Fatalf("child X pick = %v, want AxisX", tc.ActiveAxis())
+	}
+	// Reparent child to parentB mid-drag!
+	_ = parentB.AddChild(child)
+	tx1, ty1 := projectPoint(t, camFront, math3d.Vec3{X: 3.2}, viewW, viewH) // +1.0 along world X -> want world X = 2.0
+	tc.PointerMove(camFront, tx1, ty1, viewW, viewH)
+	if !child.WorldTransform().Pos.ApproxEqual(math3d.Vec3{X: 2, Y: 0, Z: 0}, 2e-2) {
+		t.Fatalf("TransformControls mid-drag reparent world pos = %v, want (2,0,0)", child.WorldTransform().Pos)
+	}
+	tc.PointerUp()
+
+	// Same mid-drag reparent check for DragControls.
+	dc := scene3d.NewDragControls(nil, child)
+	dc.PlaneMode = scene3d.DragPlaneCamera
+	dx0, dy0 := projectPoint(t, camFront, child.WorldTransform().Pos, viewW, viewH)
+	if !dc.BeginDrag(child, camFront, dx0, dy0, viewW, viewH) {
+		t.Fatal("DragControls BeginDrag failed")
+	}
+	_ = parentA.AddChild(child)
+	dx1, dy1 := projectPoint(t, camFront, math3d.Vec3{X: 0, Y: 1, Z: 0}, viewW, viewH)
+	dc.PointerMove(camFront, dx1, dy1, viewW, viewH)
+	if !child.WorldTransform().Pos.ApproxEqual(math3d.Vec3{X: 0, Y: 1, Z: 0}, 2e-2) {
+		t.Fatalf("DragControls mid-drag reparent world pos = %v, want (0,1,0)", child.WorldTransform().Pos)
+	}
+	dc.PointerUp()
+}

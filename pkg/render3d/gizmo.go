@@ -63,8 +63,8 @@ type Gizmo struct {
 	// space. The zero value and [math3d.QuatIdentity] both use world axes.
 	Orientation math3d.Quat
 	// ViewDir, when non-zero, enables the view-aligned outer rotation ring
-	// ([AxisScreen]) perpendicular to ViewDir (typically cam.Forward() or
-	// origin.Sub(cam.Pos).Norm()).
+	// ([AxisScreen]) perpendicular to ViewDir (typically cam.Forward().Neg() or
+	// cam.Pos.Sub(origin).Norm()).
 	ViewDir math3d.Vec3
 	// RingSegments controls rotation ring tessellation (default 32).
 	RingSegments int
@@ -78,12 +78,13 @@ type Gizmo struct {
 	DepthNO bool
 }
 
+func gizmoFinite32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
 func (g Gizmo) orientation() math3d.Quat {
 	q := g.Orientation
-	if math.IsNaN(float64(q.X)) || math.IsInf(float64(q.X), 0) ||
-		math.IsNaN(float64(q.Y)) || math.IsInf(float64(q.Y), 0) ||
-		math.IsNaN(float64(q.Z)) || math.IsInf(float64(q.Z), 0) ||
-		math.IsNaN(float64(q.W)) || math.IsInf(float64(q.W), 0) ||
+	if !gizmoFinite32(q.X) || !gizmoFinite32(q.Y) || !gizmoFinite32(q.Z) || !gizmoFinite32(q.W) ||
 		q.LenSq() <= 1e-12 {
 		return math3d.QuatIdentity()
 	}
@@ -107,37 +108,38 @@ func GizmoCameraScale(cam *scene3d.Camera, pos math3d.Vec3, desiredScreenFractio
 		return 1
 	}
 	frac := desiredScreenFraction
-	if math.IsNaN(float64(frac)) || math.IsInf(float64(frac), 0) || frac <= 0 {
+	if !gizmoFinite32(frac) || frac <= 0 {
 		frac = 0.15
 	}
 	if cam.Projection.Kind == scene3d.ProjectionOrthographic {
 		h := cam.Projection.OrthoHeight
-		if math.IsNaN(float64(h)) || math.IsInf(float64(h), 0) || h <= 0 {
+		if !gizmoFinite32(h) || h <= 0 {
 			h = 2
 		}
 		return max(h*frac, 1e-3)
 	}
 	depth := pos.Sub(cam.Pos).Dot(cam.Forward())
-	if math.IsNaN(float64(depth)) || math.IsInf(float64(depth), 0) || depth <= 1e-4 {
+	if !gizmoFinite32(depth) || depth <= 1e-4 {
 		depth = pos.Dist(cam.Pos)
 	}
-	if math.IsNaN(float64(depth)) || math.IsInf(float64(depth), 0) || depth <= 1e-4 {
+	if !gizmoFinite32(depth) || depth <= 1e-4 {
 		depth = 1
 	}
 	var visH float32
 	if cam.Projection.Asymmetric &&
-		!math.IsNaN(float64(cam.Projection.TanTop)) && !math.IsNaN(float64(cam.Projection.TanBottom)) &&
-		cam.Projection.TanBottom < cam.Projection.TanTop {
+		gizmoFinite32(cam.Projection.TanLeft) && gizmoFinite32(cam.Projection.TanRight) &&
+		gizmoFinite32(cam.Projection.TanBottom) && gizmoFinite32(cam.Projection.TanTop) &&
+		cam.Projection.TanLeft < cam.Projection.TanRight && cam.Projection.TanBottom < cam.Projection.TanTop {
 		visH = depth * (cam.Projection.TanTop - cam.Projection.TanBottom)
 	} else {
 		fovY := cam.Projection.FOVY
-		if math.IsNaN(float64(fovY)) || math.IsInf(float64(fovY), 0) || fovY <= 0 {
+		if !gizmoFinite32(fovY) || fovY <= 0 {
 			fovY = math3d.DegToRad(60)
 		}
 		visH = 2 * depth * float32(math.Tan(float64(fovY)*0.5))
 	}
 	s := visH * frac
-	if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || s <= 0 {
+	if !gizmoFinite32(s) || s <= 0 {
 		return 1
 	}
 	return max(s, 1e-3)
@@ -179,7 +181,7 @@ func (g Gizmo) Segments(origin math3d.Vec3, scale float32, mode GizmoMode) []Giz
 
 // AppendSegments appends the segments [Gizmo.Segments] would return to dst and returns the extended slice, allocating nothing when dst has room.
 func (g Gizmo) AppendSegments(dst []GizmoSegment, origin math3d.Vec3, scale float32, mode GizmoMode) []GizmoSegment {
-	if scale <= 0 {
+	if !gizmoFinite32(scale) || scale <= 0 {
 		scale = 1
 	}
 	switch mode {
@@ -405,7 +407,7 @@ func (g Gizmo) PickAxis(ray math3d.Ray, origin math3d.Vec3, scale float32, mode 
 	if ray.Dir.LenSq() == 0 {
 		return AxisNone, 0
 	}
-	if scale <= 0 {
+	if !gizmoFinite32(scale) || scale <= 0 {
 		scale = 1
 	}
 	nRay := math3d.Ray{Origin: ray.Origin, Dir: ray.Dir.Norm()}
@@ -740,6 +742,10 @@ func (g Gizmo) DragRotate(origin math3d.Vec3, axis GizmoAxis, startRay, currentR
 	if u.LenSq() == 0 {
 		return 0
 	}
+	const minPlaneCos = 0.02
+	if math.Abs(float64(r0.Dir.Dot(u))) < minPlaneCos || math.Abs(float64(r1.Dir.Dot(u))) < minPlaneCos {
+		return 0
+	}
 
 	pl := math3d.PlaneFromPointNormal(origin, u)
 	t0, ok0 := r0.IntersectPlane(pl)
@@ -821,6 +827,10 @@ func (g Gizmo) DragScale(origin math3d.Vec3, axis GizmoAxis, startRay, currentRa
 
 	case AxisAll:
 		normal := r0.Dir.Neg()
+		const minPlaneCos = 0.02
+		if math.Abs(float64(r1.Dir.Dot(normal))) < minPlaneCos {
+			return math3d.Vec3Zero()
+		}
 		pl := math3d.PlaneFromPointNormal(origin, normal)
 		t0, ok0 := r0.IntersectPlane(pl)
 		t1, ok1 := r1.IntersectPlane(pl)
@@ -1019,15 +1029,26 @@ func snapVec3ForAxis(v math3d.Vec3, axis GizmoAxis, snap float32) math3d.Vec3 {
 }
 
 // closestParamOnLine returns the parameter s on line L(s) = lineOrigin + s*lineDir
-// (|lineDir| == 1) closest to ray (|ray.Dir| == 1). Returns false when parallel.
+// (|lineDir| == 1) closest to ray (|ray.Dir| == 1). Returns false when nearly
+// parallel or when the closest point on the ray lies behind ray.Origin (t < 0).
 func closestParamOnLine(lineOrigin, lineDir math3d.Vec3, ray math3d.Ray) (float32, bool) {
+	const minLineSinSq = 0.02 * 0.02
 	w := ray.Origin.Sub(lineOrigin)
 	b := ray.Dir.Dot(lineDir)
 	denom := 1 - b*b
-	if denom < 1e-6 {
+	if denom < minLineSinSq {
 		return 0, false
 	}
-	s := (w.Dot(lineDir) - b*w.Dot(ray.Dir)) / denom
+	wd := w.Dot(ray.Dir)
+	wl := w.Dot(lineDir)
+	tRay := (b*wl - wd) / denom
+	if !gizmoFinite32(tRay) || tRay < 0 {
+		return 0, false
+	}
+	s := (wl - b*wd) / denom
+	if !gizmoFinite32(s) {
+		return 0, false
+	}
 	return s, true
 }
 
