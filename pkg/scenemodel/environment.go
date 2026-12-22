@@ -1070,6 +1070,8 @@ func antialiasingMode(s string) render3d.AAMode {
 	switch s {
 	case "fxaa":
 		return render3d.AAFXAA
+	case "smaa":
+		return render3d.AASMAA
 	case "msaa2x":
 		return render3d.AAMSAA2x
 	case "msaa4x":

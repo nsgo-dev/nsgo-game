@@ -7,12 +7,14 @@ import (
 	"image"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func uploadRGBA16FloatTex(t *testing.T, dev *gpu.Device, w, h uint32, fn func(x, y int) [4]float32) *gpu.Texture {
@@ -446,8 +448,13 @@ func TestBloomPyramidLifecycleScopeAndLeaks(t *testing.T) {
 	}
 
 	// Same-encoder ring growth + Resize + BeginFrame.
+	// Use a small bright center patch on black so halo pixels stay unsaturated in RGBA8,
+	// letting us verify pass 0's low intensity in dstA was NOT corrupted by passes 1..4 growing the ring.
 	srcTex := uploadRGBA16FloatTex(t, dev, 32, 32, func(x, y int) [4]float32 {
-		return [4]float32{2.0, 2.0, 2.0, 1.0}
+		if x >= 13 && x < 19 && y >= 13 && y < 19 {
+			return [4]float32{4.0, 4.0, 4.0, 1.0}
+		}
+		return [4]float32{0.0, 0.0, 0.0, 1.0}
 	})
 	defer func() { _ = srcTex.Close() }()
 
@@ -459,10 +466,12 @@ func TestBloomPyramidLifecycleScopeAndLeaks(t *testing.T) {
 	bloom.BeginFrame()
 	enc := dev.BeginEncoder()
 	// Run 5 pyramid passes in one encoder (~45 ring slots > initial cap 32) to trigger mid-encoder ring growth.
-	// Pass 0 writes low intensity into dstA; passes 1..4 write higher intensity into dstB.
+	// Pass 0 writes low intensity (0.15) into dstA; passes 1..4 write higher intensity (up to 1.5) into dstB.
+	intensities := [5]float32{0.15, 0.45, 0.8, 1.15, 1.5}
 	for i := range 5 {
 		cfg := bloom.Config()
-		cfg.Intensity = 0.2 * float32(i+1)
+		cfg.Threshold = 1.0
+		cfg.Intensity = intensities[i]
 		if err := bloom.SetConfig(cfg); err != nil {
 			t.Fatalf("SetConfig: %v", err)
 		}
@@ -477,6 +486,17 @@ func TestBloomPyramidLifecycleScopeAndLeaks(t *testing.T) {
 	dev.Submit(enc.Finish())
 	if err := sr.LastError(); err != nil {
 		t.Fatalf("software renderer: %v", err)
+	}
+
+	imgA := readbackRGBA8(t, dev, dstA)
+	imgB := readbackRGBA8(t, dev, dstB)
+	// Compare halo ring outside the center patch (x in [6..11], y in [13..19]):
+	// dstA (intensity 0.15) must remain clearly dimmer than dstB (intensity 1.5),
+	// proving pass 0's uniform slot on the pre-growth ring was preserved intact.
+	haloA := post3dRegionLumaMean(imgA, 6, 13, 12, 19)
+	haloB := post3dRegionLumaMean(imgB, 6, 13, 12, 19)
+	if !(haloA > 0.01 && haloB > haloA*2.0) {
+		t.Errorf("mid-encoder ring growth corrupted pass 0 uniforms: haloA=%.4f haloB=%.4f", haloA, haloB)
 	}
 
 	if err := bloom.Resize(dev, 48, 48); err != nil {
@@ -496,6 +516,148 @@ func TestBloomPyramidLifecycleScopeAndLeaks(t *testing.T) {
 	after := render3d.ResourceSummary()
 	if after != before {
 		t.Errorf("BloomPass leaked GPU resources: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestBloomPostPassAndPostStackBeginFrameBoundedRing(t *testing.T) {
+	before := render3d.ResourceSummary()
+
+	const w, h = 32, 32
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	srcTex := uploadRGBA16FloatTex(t, dev, w, h, func(x, y int) [4]float32 {
+		if x >= 12 && x < 20 && y >= 12 && y < 20 {
+			return [4]float32{3.0, 2.5, 2.0, 1.0}
+		}
+		return [4]float32{0.05, 0.05, 0.05, 1.0}
+	})
+	defer func() { _ = srcTex.Close() }()
+
+	// 1. BloomPostPass inside PostComposer across 40 frames: BeginFrame must reset the pyramid ring
+	// so uniform buffer bytes stay constant instead of growing unboundedly.
+	bloom, err := render3d.NewBloomPass(nil, dev, render3d.BloomPassOptions{
+		Width:        w,
+		Height:       h,
+		ColorFormat:  gpu.FormatRGBA16Float,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+		Config:       render3d.DefaultPyramidBloomConfig(),
+	})
+	if err != nil {
+		t.Fatalf("NewBloomPass: %v", err)
+	}
+	composer, err := render3d.NewPostComposer(nil, dev, render3d.PostComposerOptions{
+		Width:        w,
+		Height:       h,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		_ = bloom.Close()
+		t.Fatalf("NewPostComposer: %v", err)
+	}
+	if err := composer.AddPass(render3d.NewBloomPostPass(bloom)); err != nil {
+		_ = composer.Close()
+		_ = bloom.Close()
+		t.Fatalf("AddPass(BloomPostPass): %v", err)
+	}
+
+	var bytesAfterFrame1 uint64
+	for f := range 40 {
+		composer.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := composer.Execute(dev, enc, render3d.PostFrameInputs{SceneColor: srcTex}); err != nil {
+			_ = composer.Close()
+			t.Fatalf("composer.Execute frame %d: %v", f, err)
+		}
+		dev.Submit(enc.Finish())
+		if err := sr.LastError(); err != nil {
+			_ = composer.Close()
+			t.Fatalf("software renderer frame %d: %v", f, err)
+		}
+		if f == 1 {
+			bytesAfterFrame1 = render3d.ResourceSummary().BufferBytes
+		}
+	}
+	if got := render3d.ResourceSummary().BufferBytes; got != bytesAfterFrame1 {
+		t.Errorf("BloomPostPass ring grew across framed PostComposer calls: frame1=%d frame40=%d", bytesAfterFrame1, got)
+	}
+	if err := composer.Close(); err != nil {
+		t.Fatalf("composer.Close: %v", err)
+	}
+
+	// 2. PostStack3D.BeginFrame with pyramid bloom.
+	stack, err := render3d.NewPostStack3D(nil, dev, render3d.PostStack3DOptions{
+		Width:        w,
+		Height:       h,
+		ColorFormat:  gpu.FormatRGBA16Float,
+		DepthFormat:  gpu.FormatDepth32Float,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+		EnableBloom:  true,
+		Bloom:        render3d.DefaultPyramidBloomConfig(),
+	})
+	if err != nil {
+		t.Fatalf("NewPostStack3D: %v", err)
+	}
+	var stackBytes1 uint64
+	for f := range 20 {
+		stack.BeginFrame()
+		enc := dev.BeginEncoder()
+		pass := stack.BeginScenePass(enc, core.RGB(0x101010))
+		pass.End()
+		if err := stack.ApplyScene(dev, enc, nil); err != nil {
+			_ = stack.Close()
+			t.Fatalf("PostStack3D.ApplyScene frame %d: %v", f, err)
+		}
+		dev.Submit(enc.Finish())
+		if err := sr.LastError(); err != nil {
+			_ = stack.Close()
+			t.Fatalf("software renderer stack frame %d: %v", f, err)
+		}
+		if f == 1 {
+			stackBytes1 = render3d.ResourceSummary().BufferBytes
+		}
+	}
+	if got := render3d.ResourceSummary().BufferBytes; got != stackBytes1 {
+		t.Errorf("PostStack3D bloom ring grew across framed calls: frame1=%d frame20=%d", stackBytes1, got)
+	}
+	if err := stack.Close(); err != nil {
+		t.Fatalf("stack.Close: %v", err)
+	}
+
+	// 3. Unframed calls (never calling BeginFrame) must wrap at >=256 slots instead of growing unboundedly.
+	unframed, err := render3d.NewBloomPass(nil, dev, render3d.BloomPassOptions{
+		Width:        w,
+		Height:       h,
+		ColorFormat:  gpu.FormatRGBA16Float,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+		Config:       render3d.DefaultPyramidBloomConfig(),
+	})
+	if err != nil {
+		t.Fatalf("NewBloomPass(unframed): %v", err)
+	}
+	var capBytes uint64
+	for f := range 50 {
+		enc := dev.BeginEncoder()
+		if err := unframed.Apply(dev, enc, srcTex, nil); err != nil {
+			_ = unframed.Close()
+			t.Fatalf("unframed Apply %d: %v", f, err)
+		}
+		dev.Submit(enc.Finish())
+		if f == 35 {
+			capBytes = render3d.ResourceSummary().BufferBytes
+		}
+	}
+	if got := render3d.ResourceSummary().BufferBytes; got != capBytes {
+		t.Errorf("unframed BloomPass ring grew unboundedly past 256-slot cap: f35=%d f50=%d", capBytes, got)
+	}
+	if err := unframed.Close(); err != nil {
+		t.Fatalf("unframed.Close: %v", err)
+	}
+
+	after := render3d.ResourceSummary()
+	if after != before {
+		t.Errorf("BloomPostPass/PostStack3D leaked GPU resources: before=%+v after=%+v", before, after)
 	}
 }
 
@@ -1193,6 +1355,148 @@ func TestGTAOPostComposerValidationScopeAndLeaks(t *testing.T) {
 	}
 }
 
+func TestGTAOOrthographicAndNegativeNear(t *testing.T) {
+	const w, h = 96, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// Orthographic projection with negative Near (-5.0) so points in view space can have positive Z!
+	// If GTAO computed perspective V = normalize(-pC) instead of constant V = (0, 0, 1) for ortho,
+	// positive-Z view positions would invert V and corrupt normals/occlusion.
+	proj := math3d.Ortho(-3.0, 3.0, -2.0, 2.0, -5.0, 10.0)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 1.5, Z: 1.0}, math3d.DegToRad(45), float32(w)/float32(h), 0.1, 20.0)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0.4, Z: 0.0}, math3d.Vec3Up())
+	view := cam.ViewMatrix()
+
+	sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "gtao.ortho.scene",
+		Width:       w,
+		Height:      h,
+		ColorFormat: gpu.FormatRGBA16Float,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer func() { _ = sceneRT.Close() }()
+
+	// Floor extends forward past the camera eye (so part of the scene has view-space z > 0 with Near=-5),
+	// with a box resting at origin creating a crisp occlusion crease.
+	gray := [3]float32{0.85, 0.85, 0.85}
+	var verts []float32
+	verts = post3dAppendQuad(verts,
+		math3d.Vec3{X: -6, Y: 0, Z: 4},
+		math3d.Vec3{X: 6, Y: 0, Z: 4},
+		math3d.Vec3{X: 6, Y: 0, Z: -4},
+		math3d.Vec3{X: -6, Y: 0, Z: -4},
+		math3d.Vec3Up(), gray, 1.0)
+	verts = post3dAppendBox(verts, math3d.Vec3{X: 0, Y: 0.5, Z: 0}, math3d.Vec3{X: 0.6, Y: 0.5, Z: 0.6}, gray, 1.0)
+	vb, err := dev.CreateBuffer(nil, gpu.BufferDesc{Label: "gtao.ortho.vb", Usage: gpu.UsageVertex, Data: post3dPackFloats(verts)})
+	if err != nil {
+		t.Fatalf("CreateBuffer: %v", err)
+	}
+	defer func() { _ = vb.Close() }()
+
+	sp := newPost3dScenePipeline(t, nil, dev, gpu.FormatRGBA16Float, gpu.FormatDepth32Float)
+	defer func() { _ = sp.cam.Close() }()
+	sp.cam.Write(render3d.CameraUniform{
+		View:     view,
+		Proj:     proj,
+		ViewProj: proj.Mul(view),
+		Eye:      cam.Eye(),
+	})
+
+	encScene := dev.BeginEncoder()
+	rp := encScene.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			Texture:    sceneRT.Color,
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x284060),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			Texture:      sceneRT.Depth,
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1.0,
+		},
+	})
+	sp.draw(rp, vb, uint32(len(verts)/10))
+	rp.End()
+	dev.Submit(encScene.Finish())
+
+	cfg := render3d.DefaultGTAOConfig()
+	cfg.ProjMatrix = proj
+	cfg.Radius = 0.85
+	cfg.Intensity = 1.6
+	cfg.Power = 1.3
+	cfg.HalfRes = true
+	cfg.MultiBounce = false
+	cfg.BlurRadius = 1
+
+	gtao, err := render3d.NewGTAOPass(nil, dev, render3d.GTAOPassOptions{
+		Width:        w,
+		Height:       h,
+		ColorFormat:  gpu.FormatRGBA16Float,
+		OutputFormat: gpu.FormatRGBA8Unorm,
+		Config:       cfg,
+	})
+	if err != nil {
+		t.Fatalf("NewGTAOPass(ortho): %v", err)
+	}
+	defer func() { _ = gtao.Close() }()
+
+	gtao.BeginFrame()
+	enc := dev.BeginEncoder()
+	if err := gtao.Apply(dev, enc, sceneRT.Color, sceneRT.Depth, nil, nil); err != nil {
+		t.Fatalf("GTAOPass.Apply(ortho): %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	img := sr.Image()
+
+	vp := proj.Mul(view)
+	project := func(p math3d.Vec3) (int, int) {
+		clip := vp.MulVec4(math3d.Vec4{X: p.X, Y: p.Y, Z: p.Z, W: 1})
+		nx := (clip.X/clip.W*0.5 + 0.5) * float32(w)
+		ny := (0.5 - clip.Y/clip.W*0.5) * float32(h)
+		return int(nx), int(ny)
+	}
+	cx, cy := project(math3d.Vec3{X: 0.68, Y: 0.02, Z: 0.0})
+	ox, oy := project(math3d.Vec3{X: -2.0, Y: 0.02, Z: 1.5})
+	creaseL := post3dRegionLumaMean(img, max(0, cx-2), max(0, cy-2), min(w, cx+3), min(h, cy+3))
+	openL := post3dRegionLumaMean(img, max(0, ox-3), max(0, oy-3), min(w, ox+4), min(h, oy+4))
+	if creaseL >= openL-0.04 {
+		t.Errorf("ortho GTAO crease luma %.4f not darker than open floor %.4f", creaseL, openL)
+	}
+	if openL < 0.55 {
+		t.Errorf("ortho GTAO open floor darkened unexpectedly (V tilt/inversion?): openL=%.4f", openL)
+	}
+
+	// Verify MultiBounce lifts the occluded crease in orthographic mode too.
+	cfg.MultiBounce = true
+	if err := gtao.SetConfig(cfg); err != nil {
+		t.Fatalf("SetConfig(MultiBounce): %v", err)
+	}
+	gtao.BeginFrame()
+	encMB := dev.BeginEncoder()
+	if err := gtao.Apply(dev, encMB, sceneRT.Color, sceneRT.Depth, nil, nil); err != nil {
+		t.Fatalf("GTAOPass.Apply(ortho MultiBounce): %v", err)
+	}
+	dev.Submit(encMB.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer(MultiBounce): %v", err)
+	}
+	mbImg := sr.Image()
+	mbCreaseL := post3dRegionLumaMean(mbImg, max(0, cx-2), max(0, cy-2), min(w, cx+3), min(h, cy+3))
+	if mbCreaseL <= creaseL+0.02 {
+		t.Errorf("ortho GTAO MultiBounce did not lift crease: mb=%.4f vs mono=%.4f", mbCreaseL, creaseL)
+	}
+}
+
 // ============================================================================
 // 3. SMAA + AASMAA
 // ============================================================================
@@ -1468,6 +1772,50 @@ func TestSMAAEdgeColorAlphaSRGBComposerAndLeaks(t *testing.T) {
 		t.Errorf("SMAA sRGB target double-gamma detected: green=%d, want ~76", greenPx.G)
 	}
 
+	// Verify SMAAEdgeColor actually detects and smooths the isoluminant diagonal where SMAAEdgeLuma does not!
+	colorEdges := readbackRGBA8(t, dev, smaa.EdgesTexture())
+	var colorEdgePx, colorBlendedPx int
+	for y := 4; y < h-4; y++ {
+		for x := 4; x < w-4; x++ {
+			e := colorEdges.RGBAAt(x, y)
+			if e.R > 0 || e.G > 0 {
+				colorEdgePx++
+			}
+			px := srgbImg.RGBAAt(x, y)
+			if px.R > 15 && px.G > 10 {
+				colorBlendedPx++
+			}
+		}
+	}
+	if colorEdgePx < 25 || colorBlendedPx < 10 {
+		t.Errorf("SMAAEdgeColor failed to detect/smooth isoluminant diagonal: edgePx=%d blendedPx=%d", colorEdgePx, colorBlendedPx)
+	}
+
+	lumaCfg := render3d.DefaultSMAAConfig()
+	lumaCfg.EdgeMode = render3d.SMAAEdgeLuma
+	if err := smaa.SetConfig(lumaCfg); err != nil {
+		t.Fatalf("SetConfig(luma): %v", err)
+	}
+	smaa.BeginFrame()
+	encLuma := dev.BeginEncoder()
+	if err := smaa.Apply(dev, encLuma, isoTex, srgbRT.Color); err != nil {
+		t.Fatalf("SMAAPass.Apply(luma on iso): %v", err)
+	}
+	dev.Submit(encLuma.Finish())
+	lumaEdges := readbackRGBA8(t, dev, smaa.EdgesTexture())
+	var lumaEdgePx int
+	for y := 4; y < h-4; y++ {
+		for x := 4; x < w-4; x++ {
+			e := lumaEdges.RGBAAt(x, y)
+			if e.R > 0 || e.G > 0 {
+				lumaEdgePx++
+			}
+		}
+	}
+	if lumaEdgePx != 0 {
+		t.Errorf("SMAAEdgeLuma unexpectedly detected %d edges on isoluminant boundary, want 0", lumaEdgePx)
+	}
+
 	// Plug SMAAPass into PostComposer and exercise all quality presets + Resize.
 	composer, err := render3d.NewPostComposer(owner, dev, render3d.PostComposerOptions{
 		Width:        w,
@@ -1512,5 +1860,369 @@ func TestSMAAEdgeColorAlphaSRGBComposerAndLeaks(t *testing.T) {
 	after := render3d.ResourceSummary()
 	if after != before {
 		t.Errorf("SMAAPass leaked GPU resources: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestSMAALongDiagonalsAndSharpCorners(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// 1. Long 45-degree "/" and "\" diagonals at both High and Ultra quality.
+	slashTex := uploadRGBA8Tex(t, dev, "smaa.diag.slash", w, h, func(x, y int) [4]byte {
+		if x+y >= w {
+			return [4]byte{240, 240, 240, 255}
+		}
+		return [4]byte{20, 20, 20, 255}
+	})
+	defer func() { _ = slashTex.Close() }()
+
+	backslashTex := uploadRGBA8Tex(t, dev, "smaa.diag.backslash", w, h, func(x, y int) [4]byte {
+		if x >= y {
+			return [4]byte{240, 240, 240, 255}
+		}
+		return [4]byte{20, 20, 20, 255}
+	})
+	defer func() { _ = backslashTex.Close() }()
+
+	for _, q := range []render3d.SMAAQuality{render3d.SMAAQualityHigh, render3d.SMAAQualityUltra} {
+		for _, tc := range []struct {
+			name string
+			tex  *gpu.Texture
+		}{
+			{"slash_" + q.String(), slashTex},
+			{"backslash_" + q.String(), backslashTex},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				smaa, err := render3d.NewSMAAPass(nil, dev, render3d.SMAAPassOptions{
+					Width:        w,
+					Height:       h,
+					TargetFormat: gpu.FormatRGBA8Unorm,
+					Config:       render3d.SMAAConfig{Quality: q},
+				})
+				if err != nil {
+					t.Fatalf("NewSMAAPass: %v", err)
+				}
+				defer func() { _ = smaa.Close() }()
+
+				smaa.BeginFrame()
+				enc := dev.BeginEncoder()
+				if err := smaa.Apply(dev, enc, tc.tex, nil); err != nil {
+					t.Fatalf("SMAAPass.Apply: %v", err)
+				}
+				dev.Submit(enc.Finish())
+				if err := sr.LastError(); err != nil {
+					t.Fatalf("software renderer: %v", err)
+				}
+				out := sr.Image()
+				weights := readbackRGBA8(t, dev, smaa.WeightsTexture())
+
+				// Interior of the 45-degree diagonal (away from borders so max_diag is reached on both sides).
+				var diagWeightPx, smoothedPx int
+				for y := 18; y < h-18; y++ {
+					for x := 18; x < w-18; x++ {
+						wt := weights.RGBAAt(x, y)
+						if wt.R > 20 && wt.G > 20 {
+							diagWeightPx++
+						}
+						v := out.RGBAAt(x, y).R
+						if v > 35 && v < 225 {
+							smoothedPx++
+						}
+					}
+				}
+				if diagWeightPx < 20 {
+					t.Errorf("%s: long 45-degree diagonal produced only %d non-zero weight pixels, want >= 20", tc.name, diagWeightPx)
+				}
+				if smoothedPx < 40 {
+					t.Errorf("%s: long 45-degree diagonal produced only %d smoothed pixels, want >= 40", tc.name, smoothedPx)
+				}
+			})
+		}
+	}
+
+	// 2. 90-degree sharp corner preservation on a crisp filled rectangle.
+	rectTex := uploadRGBA8Tex(t, dev, "smaa.rect", w, h, func(x, y int) [4]byte {
+		if x >= 20 && x < 44 && y >= 20 && y < 44 {
+			return [4]byte{255, 255, 255, 255}
+		}
+		return [4]byte{0, 0, 0, 255}
+	})
+	defer func() { _ = rectTex.Close() }()
+
+	runCorners := func(cfg render3d.SMAAConfig) *image.RGBA {
+		smaa, err := render3d.NewSMAAPass(nil, dev, render3d.SMAAPassOptions{
+			Width:        w,
+			Height:       h,
+			TargetFormat: gpu.FormatRGBA8Unorm,
+			Config:       cfg,
+		})
+		if err != nil {
+			t.Fatalf("NewSMAAPass: %v", err)
+		}
+		defer func() { _ = smaa.Close() }()
+		smaa.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := smaa.Apply(dev, enc, rectTex, nil); err != nil {
+			t.Fatalf("SMAAPass.Apply(rect): %v", err)
+		}
+		dev.Submit(enc.Finish())
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		src := sr.Image()
+		cp := image.NewRGBA(src.Bounds())
+		copy(cp.Pix, src.Pix)
+		return cp
+	}
+
+	disabledImg := runCorners(render3d.SMAAConfig{Quality: render3d.SMAAQualityHigh, DisableCornerDetection: true})
+	sharpImg := runCorners(render3d.SMAAConfig{Quality: render3d.SMAAQualityHigh, CornerRounding: 50})
+	// Check the 4 inner corner pixels of the [20..43]x[20..43] white square:
+	// corner detection must keep them noticeably brighter (less rounded) than DisableCornerDetection.
+	corners := [][2]int{{20, 20}, {43, 20}, {20, 43}, {43, 43}}
+	for _, pt := range corners {
+		dis := int(disabledImg.RGBAAt(pt[0], pt[1]).R)
+		shp := int(sharpImg.RGBAAt(pt[0], pt[1]).R)
+		if shp <= dis+10 {
+			t.Errorf("corner (%d,%d) not preserved: sharp=%d vs disabled=%d", pt[0], pt[1], shp, dis)
+		}
+	}
+}
+
+func TestPostFXUpgradesRetainedDeviceLoss(t *testing.T) {
+	const w, h = 64, 48
+	var (
+		bloom    *render3d.BloomPass
+		gtao     *render3d.GTAOPass
+		smaa     *render3d.SMAAPass
+		hdrTex   *gpu.Texture
+		depthRT  *gpu.RenderTarget
+		diagTex  *gpu.Texture
+		bloomOut *gpu.RenderTarget
+		gtaoOut  *gpu.RenderTarget
+		frames   int
+		runErr   error
+	)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID:      "postfx-retained-view",
+			Style:       core.Style{Width: core.Pt(w), Height: core.Pt(h)},
+			DepthFormat: gpu.FormatDepth24Plus,
+			OnReady: func(d *gpu.Device) {
+				if bloom != nil {
+					return
+				}
+				var err error
+				bCfg := render3d.DefaultPyramidBloomConfig()
+				bCfg.Threshold = 1.0
+				bCfg.Intensity = 1.2
+				bloom, err = render3d.NewBloomPass(cx, d, render3d.BloomPassOptions{
+					Width:        w,
+					Height:       h,
+					ColorFormat:  gpu.FormatRGBA16Float,
+					OutputFormat: gpu.FormatRGBA8Unorm,
+					Retained:     true,
+					Config:       bCfg,
+				})
+				if err != nil {
+					runErr = err
+					return
+				}
+				gCfg := render3d.DefaultGTAOConfig()
+				gCfg.HalfRes = true
+				gtao, err = render3d.NewGTAOPass(cx, d, render3d.GTAOPassOptions{
+					Width:        w,
+					Height:       h,
+					ColorFormat:  gpu.FormatRGBA16Float,
+					OutputFormat: gpu.FormatRGBA8Unorm,
+					Retained:     true,
+					Config:       gCfg,
+				})
+				if err != nil {
+					runErr = err
+					return
+				}
+				smaa, err = render3d.NewSMAAPass(cx, d, render3d.SMAAPassOptions{
+					Width:        w,
+					Height:       h,
+					TargetFormat: d.SurfaceFormat(),
+					Retained:     true,
+					Config:       render3d.DefaultSMAAConfig(),
+				})
+				if err != nil {
+					runErr = err
+					return
+				}
+				hdrTex, err = d.CreateTexture(cx, gpu.TextureDesc{
+					Label:     "ret.hdr",
+					Dimension: gpu.Dim2D,
+					Width:     w,
+					Height:    h,
+					MipLevels: 1,
+					Format:    gpu.FormatRGBA16Float,
+					Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+					Retained:  true,
+				})
+				if err != nil {
+					runErr = err
+					return
+				}
+				hdrBytes := make([]byte, w*h*8)
+				for y := range h {
+					for x := range w {
+						var v float32 = 0.05
+						if x >= 28 && x < 36 && y >= 20 && y < 28 {
+							v = 4.0
+						}
+						off := (y*w + x) * 8
+						h16 := float32ToHalf(v)
+						binary.LittleEndian.PutUint16(hdrBytes[off+0:], h16)
+						binary.LittleEndian.PutUint16(hdrBytes[off+2:], h16)
+						binary.LittleEndian.PutUint16(hdrBytes[off+4:], h16)
+						binary.LittleEndian.PutUint16(hdrBytes[off+6:], float32ToHalf(1.0))
+					}
+				}
+				d.WriteTextureMip(hdrTex, 0, 0, hdrBytes, w*8)
+
+				depthRT, err = d.CreateRenderTarget(cx, gpu.RenderTargetDesc{
+					Label:       "ret.depth",
+					Width:       w,
+					Height:      h,
+					ColorFormat: gpu.FormatRGBA16Float,
+					DepthFormat: gpu.FormatDepth32Float,
+					Retained:    true,
+				})
+				if err != nil {
+					runErr = err
+					return
+				}
+				diagTex, err = d.CreateTexture(cx, gpu.TextureDesc{
+					Label:     "ret.diag",
+					Dimension: gpu.Dim2D,
+					Width:     w,
+					Height:    h,
+					MipLevels: 1,
+					Format:    gpu.FormatRGBA8Unorm,
+					Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+					Retained:  true,
+				})
+				if err != nil {
+					runErr = err
+					return
+				}
+				diagBytes := make([]byte, w*h*4)
+				for y := range h {
+					for x := range w {
+						off := (y*w + x) * 4
+						var v byte = 20
+						if float64(y) < 12.0+float64(x)/3.0 {
+							v = 240
+						}
+						diagBytes[off+0], diagBytes[off+1], diagBytes[off+2], diagBytes[off+3] = v, v, v, 255
+					}
+				}
+				d.WriteTextureMip(diagTex, 0, 0, diagBytes, w*4)
+
+				bloomOut, err = d.CreateRenderTarget(cx, gpu.RenderTargetDesc{
+					Label:       "ret.bloom.out",
+					Width:       w,
+					Height:      h,
+					ColorFormat: gpu.FormatRGBA8Unorm,
+					Retained:    true,
+				})
+				if err != nil {
+					runErr = err
+					return
+				}
+				gtaoOut, err = d.CreateRenderTarget(cx, gpu.RenderTargetDesc{
+					Label:       "ret.gtao.out",
+					Width:       w,
+					Height:      h,
+					ColorFormat: gpu.FormatRGBA8Unorm,
+					Retained:    true,
+				})
+				if err != nil {
+					runErr = err
+					return
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				if bloom == nil || gtao == nil || smaa == nil || runErr != nil {
+					return
+				}
+				dev := frame.Device()
+				bloom.BeginFrame()
+				gtao.BeginFrame()
+				smaa.BeginFrame()
+
+				// Clear depthRT so depth is valid after device restore.
+				rp := frame.BeginRenderPass(gpu.RenderPassDesc{
+					ColorAttachments: []gpu.ColorAttachment{{
+						Texture: depthRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0xc0c0c0),
+					}},
+					DepthStencil: &gpu.DepthStencilAttachment{
+						Texture: depthRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 0.5,
+					},
+				})
+				rp.End()
+
+				if err := bloom.Apply(dev, frame, hdrTex, bloomOut.Color); err != nil {
+					runErr = err
+					return
+				}
+				if err := gtao.Apply(dev, frame, depthRT.Color, depthRT.Depth, nil, gtaoOut.Color); err != nil {
+					runErr = err
+					return
+				}
+				if err := smaa.Apply(dev, frame, diagTex, nil); err != nil {
+					runErr = err
+					return
+				}
+				frame.Submit()
+				frames++
+			},
+		})
+	}, nsgotest.Size(w, h))
+
+	app.Advance(32 * time.Millisecond)
+	if runErr != nil {
+		t.Fatalf("before device loss: %v", runErr)
+	}
+	if frames == 0 {
+		t.Fatal("rendered 0 frames before device loss")
+	}
+
+	app.TriggerGPUDeviceLost("id:postfx-retained-view", nsgotest.GPULostContextLost, "context lost")
+	app.RestoreGPUDevice("id:postfx-retained-view")
+	prev := frames
+	app.Advance(32 * time.Millisecond)
+	if runErr != nil {
+		t.Fatalf("after device restore: %v", runErr)
+	}
+	if frames <= prev {
+		t.Fatalf("no frames drawn after restore (before=%d after=%d)", prev, frames)
+	}
+	if !bloom.Valid() || !gtao.Valid() || !smaa.Valid() {
+		t.Fatalf("passes invalid after restore: bloom=%v gtao=%v smaa=%v", bloom.Valid(), gtao.Valid(), smaa.Valid())
+	}
+	img, err := app.GPUReadPixels("id:postfx-retained-view")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after restore: %v", err)
+	}
+	// Verify SMAA still actively smooths the diagonal edge after retained LUT & pipeline restoration.
+	smoothed := 0
+	for y := 4; y < h-4; y++ {
+		for x := 4; x < w-4; x++ {
+			v := img.RGBAAt(x, y).R
+			if v > 30 && v < 230 {
+				smoothed++
+			}
+		}
+	}
+	if smoothed < 15 {
+		t.Errorf("SMAA produced only %d smoothed pixels after retained device restore, want >= 15", smoothed)
 	}
 }
