@@ -919,6 +919,22 @@ func (d *BuiltPointerDispatcher) objectStillActive(bo *BuiltObject) bool {
 			return false
 		}
 	}
+	if bo.Graphics != nil && bo.Sprite == nil && bo.Polygon == nil && bo.Line == nil && bo.Skeleton == nil && bo.TilingSprite == nil && bo.NineSlice == nil {
+		if bo.Graphics.Alpha <= 0 || !isFinite(bo.Graphics.Alpha) {
+			return false
+		}
+		if bo.Graphics.Tint != 0 && bo.Graphics.Tint&0xff == 0 {
+			return false
+		}
+	}
+	if bo.Sprite != nil && bo.Graphics != nil && bo.Polygon == nil && bo.Line == nil && bo.Skeleton == nil && bo.TilingSprite == nil && bo.NineSlice == nil {
+		spriteHidden := bo.Sprite.Alpha <= 0 || !isFinite(bo.Sprite.Alpha)
+		graphicsHidden := bo.Graphics.Alpha <= 0 || !isFinite(bo.Graphics.Alpha) ||
+			(bo.Graphics.Tint != 0 && bo.Graphics.Tint&0xff == 0)
+		if spriteHidden && graphicsHidden {
+			return false
+		}
+	}
 	layer := d.Scene.Layer(bo.Layer)
 	if layer == nil || !layer.Visible || !visibilityMatches(layer.VisibilityLayers, d.Scene.CullMask) {
 		return false

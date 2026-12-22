@@ -44,14 +44,18 @@ func (c *GraphicsContext) SVGPath(d string) error {
 	if len(subs) == 0 {
 		return nil
 	}
-	c.beginShapeEdit()
 	need := 0
 	for i := range subs {
 		need += len(subs[i].ops)
 	}
-	if !c.canAddOps(need) {
+	effectivePending := 0
+	if !c.pathCommitted {
+		effectivePending = c.pendingOpCount()
+	}
+	if len(c.ops)+effectivePending+need > maxGraphicsOps {
 		return fmt.Errorf("sprite: SVGPath exceeds maximum %d path operations", maxGraphicsOps)
 	}
+	c.beginShapeEdit()
 	for i := range subs {
 		subs[i].isHole = c.nextIsHole
 		c.pending = append(c.pending, subs[i])
@@ -203,6 +207,17 @@ func (l *svgPathLexer) readFlag() (bool, error) {
 	}
 }
 
+func svgFloat32(v float64) (float32, error) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("sprite: svg path: non-finite coordinate %v", v)
+	}
+	f := float32(v)
+	if !finite(f) {
+		return 0, fmt.Errorf("sprite: svg path: coordinate %v overflows float32", v)
+	}
+	return f, nil
+}
+
 func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 	if len(d) > maxSVGPathBytes {
 		return nil, fmt.Errorf("sprite: svg path exceeds maximum length of %d bytes", maxSVGPathBytes)
@@ -232,10 +247,17 @@ func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 	}
 
 	startSub := func(x, y float64) error {
+		fx, err := svgFloat32(x)
+		if err != nil {
+			return err
+		}
+		fy, err := svgFloat32(y)
+		if err != nil {
+			return err
+		}
 		if err := ensureOpBudget(1); err != nil {
 			return err
 		}
-		fx, fy := float32(x), float32(y)
 		subs = append(subs, graphicsSubpath{
 			ops:    []graphicsPathOp{{kind: gOpMoveTo, x: fx, y: fy}},
 			isHole: isHole,
@@ -252,10 +274,17 @@ func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 	}
 
 	appendLine := func(x, y float64) error {
+		fx, err := svgFloat32(x)
+		if err != nil {
+			return err
+		}
+		fy, err := svgFloat32(y)
+		if err != nil {
+			return err
+		}
 		if err := ensureOpBudget(1); err != nil {
 			return err
 		}
-		fx, fy := float32(x), float32(y)
 		curSub.ops = append(curSub.ops, graphicsPathOp{kind: gOpLineTo, x: fx, y: fy})
 		curSub.penX, curSub.penY = fx, fy
 		curX, curY = x, y
@@ -408,15 +437,38 @@ func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 				x += curX
 				y += curY
 			}
+			fx1, err := svgFloat32(x1)
+			if err != nil {
+				return nil, err
+			}
+			fy1, err := svgFloat32(y1)
+			if err != nil {
+				return nil, err
+			}
+			fx2, err := svgFloat32(x2)
+			if err != nil {
+				return nil, err
+			}
+			fy2, err := svgFloat32(y2)
+			if err != nil {
+				return nil, err
+			}
+			fx, err := svgFloat32(x)
+			if err != nil {
+				return nil, err
+			}
+			fy, err := svgFloat32(y)
+			if err != nil {
+				return nil, err
+			}
 			if err := ensureOpBudget(1); err != nil {
 				return nil, err
 			}
-			fx, fy := float32(x), float32(y)
 			curSub.ops = append(curSub.ops, graphicsPathOp{
 				kind: gOpCubicTo,
-				x1:   float32(x1), y1: float32(y1),
-				x2:   float32(x2), y2: float32(y2),
-				x:    fx, y: fy,
+				x1:   fx1, y1: fy1,
+				x2: fx2, y2: fy2,
+				x: fx, y: fy,
 			})
 			curSub.penX, curSub.penY = fx, fy
 			lastCtrlX, lastCtrlY = x2, y2
@@ -451,15 +503,38 @@ func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 				x1 = 2*curX - lastCtrlX
 				y1 = 2*curY - lastCtrlY
 			}
+			fx1, err := svgFloat32(x1)
+			if err != nil {
+				return nil, err
+			}
+			fy1, err := svgFloat32(y1)
+			if err != nil {
+				return nil, err
+			}
+			fx2, err := svgFloat32(x2)
+			if err != nil {
+				return nil, err
+			}
+			fy2, err := svgFloat32(y2)
+			if err != nil {
+				return nil, err
+			}
+			fx, err := svgFloat32(x)
+			if err != nil {
+				return nil, err
+			}
+			fy, err := svgFloat32(y)
+			if err != nil {
+				return nil, err
+			}
 			if err := ensureOpBudget(1); err != nil {
 				return nil, err
 			}
-			fx, fy := float32(x), float32(y)
 			curSub.ops = append(curSub.ops, graphicsPathOp{
 				kind: gOpCubicTo,
-				x1:   float32(x1), y1: float32(y1),
-				x2:   float32(x2), y2: float32(y2),
-				x:    fx, y: fy,
+				x1:   fx1, y1: fy1,
+				x2: fx2, y2: fy2,
+				x: fx, y: fy,
 			})
 			curSub.penX, curSub.penY = fx, fy
 			lastCtrlX, lastCtrlY = x2, y2
@@ -489,14 +564,29 @@ func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 				x += curX
 				y += curY
 			}
+			fcx, err := svgFloat32(cx)
+			if err != nil {
+				return nil, err
+			}
+			fcy, err := svgFloat32(cy)
+			if err != nil {
+				return nil, err
+			}
+			fx, err := svgFloat32(x)
+			if err != nil {
+				return nil, err
+			}
+			fy, err := svgFloat32(y)
+			if err != nil {
+				return nil, err
+			}
 			if err := ensureOpBudget(1); err != nil {
 				return nil, err
 			}
-			fx, fy := float32(x), float32(y)
 			curSub.ops = append(curSub.ops, graphicsPathOp{
 				kind: gOpQuadTo,
-				x1:   float32(cx), y1: float32(cy),
-				x:    fx, y: fy,
+				x1:   fcx, y1: fcy,
+				x: fx, y: fy,
 			})
 			curSub.penX, curSub.penY = fx, fy
 			lastCtrlX, lastCtrlY = cx, cy
@@ -521,14 +611,29 @@ func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 				cx = 2*curX - lastCtrlX
 				cy = 2*curY - lastCtrlY
 			}
+			fcx, err := svgFloat32(cx)
+			if err != nil {
+				return nil, err
+			}
+			fcy, err := svgFloat32(cy)
+			if err != nil {
+				return nil, err
+			}
+			fx, err := svgFloat32(x)
+			if err != nil {
+				return nil, err
+			}
+			fy, err := svgFloat32(y)
+			if err != nil {
+				return nil, err
+			}
 			if err := ensureOpBudget(1); err != nil {
 				return nil, err
 			}
-			fx, fy := float32(x), float32(y)
 			curSub.ops = append(curSub.ops, graphicsPathOp{
 				kind: gOpQuadTo,
-				x1:   float32(cx), y1: float32(cy),
-				x:    fx, y: fy,
+				x1:   fcx, y1: fcy,
+				x: fx, y: fy,
 			})
 			curSub.penX, curSub.penY = fx, fy
 			lastCtrlX, lastCtrlY = cx, cy
@@ -568,14 +673,25 @@ func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 				x += curX
 				y += curY
 			}
-			arcOps := svgArcToCubics(curX, curY, rx, ry, xRotDeg, largeArc, sweep, x, y)
+			fx, err := svgFloat32(x)
+			if err != nil {
+				return nil, err
+			}
+			fy, err := svgFloat32(y)
+			if err != nil {
+				return nil, err
+			}
+			arcOps, err := svgArcToCubics(curX, curY, rx, ry, xRotDeg, largeArc, sweep, x, y)
+			if err != nil {
+				return nil, err
+			}
 			if len(arcOps) > 0 {
 				if err := ensureOpBudget(len(arcOps)); err != nil {
 					return nil, err
 				}
 				curSub.ops = append(curSub.ops, arcOps...)
 			}
-			curSub.penX, curSub.penY = float32(x), float32(y)
+			curSub.penX, curSub.penY = fx, fy
 			curX, curY = x, y
 			prevCmd = activeCmd
 
@@ -597,16 +713,24 @@ func parseSVGPathData(d string, isHole bool) ([]graphicsSubpath, error) {
 
 // svgArcToCubics converts an SVG elliptical arc from (x1, y1) to (x2, y2) into
 // exact rotated cubic Bezier segments per SVG 1.1 Implementation Notes F.6.5-F.6.6.
-func svgArcToCubics(x1, y1, rx, ry, xRotDeg float64, largeArc, sweep bool, x2, y2 float64) []graphicsPathOp {
+func svgArcToCubics(x1, y1, rx, ry, xRotDeg float64, largeArc, sweep bool, x2, y2 float64) ([]graphicsPathOp, error) {
 	// F.6.2: coincident endpoints omit the arc.
 	if x1 == x2 && y1 == y2 {
-		return nil
+		return nil, nil
+	}
+	fx2, err := svgFloat32(x2)
+	if err != nil {
+		return nil, err
+	}
+	fy2, err := svgFloat32(y2)
+	if err != nil {
+		return nil, err
 	}
 	rx = math.Abs(rx)
 	ry = math.Abs(ry)
 	// F.6.2: zero radius degrades to a straight line segment.
 	if rx == 0 || ry == 0 {
-		return []graphicsPathOp{{kind: gOpLineTo, x: float32(x2), y: float32(y2)}}
+		return []graphicsPathOp{{kind: gOpLineTo, x: fx2, y: fy2}}, nil
 	}
 
 	phi := xRotDeg * math.Pi / 180.0
@@ -624,6 +748,9 @@ func svgArcToCubics(x1, y1, rx, ry, xRotDeg float64, largeArc, sweep bool, x2, y
 	x1p2 := x1p * x1p
 	y1p2 := y1p * y1p
 	lambda := x1p2/rx2 + y1p2/ry2
+	if math.IsNaN(lambda) || math.IsInf(lambda, 0) {
+		return nil, fmt.Errorf("sprite: svg path: arc radii overflow")
+	}
 	if lambda > 1 {
 		s := math.Sqrt(lambda)
 		rx *= s
@@ -635,8 +762,11 @@ func svgArcToCubics(x1, y1, rx, ry, xRotDeg float64, largeArc, sweep bool, x2, y
 	// Step 3 (F.6.5.2): compute center in aligned frame.
 	num := rx2*ry2 - rx2*y1p2 - ry2*x1p2
 	den := rx2*y1p2 + ry2*x1p2
+	if math.IsNaN(num) || math.IsInf(num, 0) || math.IsNaN(den) || math.IsInf(den, 0) {
+		return nil, fmt.Errorf("sprite: svg path: arc geometry overflow")
+	}
 	if den <= 0 {
-		return []graphicsPathOp{{kind: gOpLineTo, x: float32(x2), y: float32(y2)}}
+		return []graphicsPathOp{{kind: gOpLineTo, x: fx2, y: fy2}}, nil
 	}
 	radicand := num / den
 	if radicand < 0 {
@@ -652,6 +782,9 @@ func svgArcToCubics(x1, y1, rx, ry, xRotDeg float64, largeArc, sweep bool, x2, y
 	// Step 4 (F.6.5.3): transform center back to original coordinate frame.
 	cx := cosPhi*cxp - sinPhi*cyp + 0.5*(x1+x2)
 	cy := sinPhi*cxp + cosPhi*cyp + 0.5*(y1+y2)
+	if math.IsNaN(cx) || math.IsInf(cx, 0) || math.IsNaN(cy) || math.IsInf(cy, 0) {
+		return nil, fmt.Errorf("sprite: svg path: arc center overflow")
+	}
 
 	// Step 5 (F.6.5.5-6): compute start angle theta1 and sweep dtheta.
 	ux := (x1p - cxp) / rx
@@ -672,6 +805,19 @@ func svgArcToCubics(x1, y1, rx, ry, xRotDeg float64, largeArc, sweep bool, x2, y
 	delta := dtheta / float64(segs)
 	alpha := (4.0 / 3.0) * math.Tan(delta*0.25)
 
+	mapPt := func(px, py float64) (float32, float32, error) {
+		sx, sy := px*rx, py*ry
+		mx, err := svgFloat32(cosPhi*sx - sinPhi*sy + cx)
+		if err != nil {
+			return 0, 0, err
+		}
+		my, err := svgFloat32(sinPhi*sx + cosPhi*sy + cy)
+		if err != nil {
+			return 0, 0, err
+		}
+		return mx, my, nil
+	}
+
 	ops := make([]graphicsPathOp, 0, segs)
 	for i := 0; i < segs; i++ {
 		t1 := theta1 + float64(i)*delta
@@ -685,27 +831,31 @@ func svgArcToCubics(x1, y1, rx, ry, xRotDeg float64, largeArc, sweep bool, x2, y
 		c1ux, c1uy := e1x-alpha*sin1, e1y+alpha*cos1
 		c2ux, c2uy := e2x+alpha*sin2, e2y-alpha*cos2
 
-		// Map unit circle to rotated ellipse.
-		mapPt := func(px, py float64) (float32, float32) {
-			sx, sy := px*rx, py*ry
-			return float32(cosPhi*sx - sinPhi*sy + cx), float32(sinPhi*sx + cosPhi*sy + cy)
+		c1x, c1y, err := mapPt(c1ux, c1uy)
+		if err != nil {
+			return nil, err
 		}
-		c1x, c1y := mapPt(c1ux, c1uy)
-		c2x, c2y := mapPt(c2ux, c2uy)
+		c2x, c2y, err := mapPt(c2ux, c2uy)
+		if err != nil {
+			return nil, err
+		}
 		var ex, ey float32
 		if i == segs-1 {
-			ex, ey = float32(x2), float32(y2)
+			ex, ey = fx2, fy2
 		} else {
-			ex, ey = mapPt(e2x, e2y)
+			ex, ey, err = mapPt(e2x, e2y)
+			if err != nil {
+				return nil, err
+			}
 		}
 		ops = append(ops, graphicsPathOp{
 			kind: gOpCubicTo,
 			x1:   c1x, y1: c1y,
-			x2:   c2x, y2: c2y,
-			x:    ex, y: ey,
+			x2: c2x, y2: c2y,
+			x: ex, y: ey,
 		})
 	}
-	return ops
+	return ops, nil
 }
 
 func svgVectorAngle(ux, uy, vx, vy float64) float64 {
@@ -714,11 +864,7 @@ func svgVectorAngle(ux, uy, vx, vy float64) float64 {
 	if lenU == 0 || lenV == 0 {
 		return 0
 	}
-	cosA := (ux*vx + uy*vy) / (lenU * lenV)
-	cosA = min(max(cosA, -1.0), 1.0)
-	ang := math.Acos(cosA)
-	if ux*vy-uy*vx < 0 {
-		ang = -ang
-	}
-	return ang
+	nux, nuy := ux/lenU, uy/lenU
+	nvx, nvy := vx/lenV, vy/lenV
+	return math.Atan2(nux*nvy-nuy*nvx, nux*nvx+nuy*nvy)
 }
