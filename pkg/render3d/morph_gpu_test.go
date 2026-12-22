@@ -1517,3 +1517,705 @@ func TestGPUMorphValidationScopeDeviceLossAndZeroLeaks(t *testing.T) {
 		t.Fatal("table still dirty after post-restore Update")
 	}
 }
+
+func TestGPUMorphFrame2UnchangedThenDirtySameEncoderIsolation(t *testing.T) {
+	base := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -0.3, Y: -0.3, Z: 0},
+			{X: 0.3, Y: -0.3, Z: 0},
+			{X: 0.3, Y: 0.3, Z: 0},
+			{X: -0.3, Y: 0.3, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	mm := render3d.MorphMesh{
+		Base: base,
+		Targets: []render3d.MorphTarget{
+			{Positions: []math3d.Vec3{{X: -1.0}, {X: -1.0}, {X: -1.0}, {X: -1.0}}},
+			{Positions: []math3d.Vec3{{X: 1.0}, {X: 1.0}, {X: 1.0}, {X: 1.0}}},
+		},
+		Weights: []float32{1, 0},
+	}
+
+	const size = 96
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 3.0, 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	cam.SetViewport(size, size)
+
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.WriteCamera(cam)
+
+	baseMesh, err := render3d.UploadMesh(sc, dev, base, render3d.MeshUpload{Label: "f2-base"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	table, err := render3d.NewGPUMorphTable(sc, dev, mm, render3d.MorphTableOptions{Label: "f2-table", InitialRingSlots: 4})
+	if err != nil {
+		t.Fatalf("NewGPUMorphTable: %v", err)
+	}
+	pipe, err := render3d.NewGPUMorphMeshPipeline(sc, dev, camBuf.Layout(), table.Layout(), render3d.MorphPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUMorphMeshPipeline: %v", err)
+	}
+
+	isLitAt := func(img *image.RGBA, wx, wy float32) bool {
+		s, _, _ := cam.WorldToScreen(math3d.Vec3{X: wx, Y: wy}, size, size)
+		c := img.RGBAAt(int(s.X), int(s.Y))
+		return absDiffU8(c.R, skinClear.R) > 10 || absDiffU8(c.G, skinClear.G) > 10 || absDiffU8(c.B, skinClear.B) > 10
+	}
+
+	// Frame 1: draw poseA (LEFT) at slot 0.
+	table.BeginFrame()
+	enc1 := dev.BeginEncoder()
+	p1 := enc1.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	p1.SetPipeline(pipe)
+	p1.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	table.Bind(p1, render3d.MorphGroup)
+	baseMesh.Draw(p1)
+	p1.End()
+	dev.Submit(enc1.Finish())
+	sr.WaitIdle()
+
+	// Frame 2: BeginFrame() -> Draw 1 uses poseA UNCHANGED -> Draw 2 updates to poseB (RIGHT) in SAME encoder!
+	table.BeginFrame()
+	enc2 := dev.BeginEncoder()
+	p2 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	p2.SetPipeline(pipe)
+	p2.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+
+	// Draw 1: unchanged poseA (LEFT). Update returns false; Bind must reserve slot 0!
+	if up, err := table.Update(dev); err != nil || up {
+		t.Fatalf("Frame 2 Draw 1 Update = (%v, %v), want (false, nil)", up, err)
+	}
+	table.Bind(p2, render3d.MorphGroup)
+	baseMesh.Draw(p2)
+
+	// Draw 2: dirty poseB (RIGHT) in same encoder must advance past slot 0 instead of overwriting it!
+	_ = table.SetWeights([]float32{0, 1})
+	if up, err := table.Update(dev); err != nil || !up {
+		t.Fatalf("Frame 2 Draw 2 Update = (%v, %v), want (true, nil)", up, err)
+	}
+	table.Bind(p2, render3d.MorphGroup)
+	baseMesh.Draw(p2)
+	p2.End()
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("Frame 2 GPUMorphTable error: %v", err)
+	}
+	img := sr.Image()
+	if !isLitAt(img, -1.0, 0) || !isLitAt(img, 1.0, 0) || isLitAt(img, 0, 0) {
+		t.Fatalf("GPUMorphTable Frame 2 unchanged+dirty clobbered Draw 1: left=%v right=%v center=%v",
+			isLitAt(img, -1.0, 0), isLitAt(img, 1.0, 0), isLitAt(img, 0, 0))
+	}
+
+	// Same regression test for InstancedMorphMesh!
+	inst, err := render3d.NewInstancedMorphMeshShared(sc, dev, baseMesh, table, render3d.InstancedMorphOptions{
+		Label:            "f2-inst",
+		InstanceCapacity: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewInstancedMorphMeshShared: %v", err)
+	}
+	instPipe, err := render3d.NewInstancedMorphMeshPipeline(sc, dev, camBuf.Layout(), inst.Layout(), render3d.MorphPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewInstancedMorphMeshPipeline: %v", err)
+	}
+
+	// Frame 1: upload poseA (LEFT) at offset 0.
+	inst.BeginFrame()
+	_ = inst.SetInstances([]math3d.Mat4{math3d.Mat4Identity()}, nil, nil, [][]float32{{1, 0}})
+	if _, err := inst.Update(dev); err != nil {
+		t.Fatalf("inst Frame 1 Update: %v", err)
+	}
+	enc3 := dev.BeginEncoder()
+	p3 := enc3.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	p3.SetPipeline(instPipe)
+	p3.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	inst.Draw(p3, render3d.MorphGroup)
+	p3.End()
+	dev.Submit(enc3.Finish())
+	sr.WaitIdle()
+
+	// Frame 2: BeginFrame() -> Draw 1 unchanged poseA (LEFT) -> Draw 2 dirty poseB (RIGHT) in SAME encoder!
+	inst.BeginFrame()
+	enc4 := dev.BeginEncoder()
+	p4 := enc4.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	p4.SetPipeline(instPipe)
+	p4.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+
+	if up, err := inst.Update(dev); err != nil || up {
+		t.Fatalf("inst Frame 2 Draw 1 Update = (%v, %v), want (false, nil)", up, err)
+	}
+	inst.Draw(p4, render3d.MorphGroup)
+
+	_ = inst.SetInstances([]math3d.Mat4{math3d.Mat4Identity()}, nil, nil, [][]float32{{0, 1}})
+	if up, err := inst.Update(dev); err != nil || !up {
+		t.Fatalf("inst Frame 2 Draw 2 Update = (%v, %v), want (true, nil)", up, err)
+	}
+	inst.Draw(p4, render3d.MorphGroup)
+	p4.End()
+	dev.Submit(enc4.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("Frame 2 InstancedMorphMesh error: %v", err)
+	}
+	img2 := sr.Image()
+	if !isLitAt(img2, -1.0, 0) || !isLitAt(img2, 1.0, 0) || isLitAt(img2, 0, 0) {
+		t.Fatalf("InstancedMorphMesh Frame 2 unchanged+dirty clobbered Draw 1: left=%v right=%v center=%v",
+			isLitAt(img2, -1.0, 0), isLitAt(img2, 1.0, 0), isLitAt(img2, 0, 0))
+	}
+}
+
+func TestGPUMorphScopeEffectOwnerCaptureSurvival(t *testing.T) {
+	baseCount, baseBytes := countResourcesByOwner("morph_gpu")
+
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	mm := makeGridMorphMesh(2, 3, false)
+	root := core.NewRoot(core.RootOptions{})
+	tick := core.NewSignal(root, 0)
+
+	var (
+		table *render3d.GPUMorphTable
+		pal   *render3d.GPUSkinPalette
+		group *render3d.GPUMorphSkinGroup
+		inst  *render3d.InstancedMorphMesh
+	)
+
+	// Create inside root.Run(...) to verify creation attaches cleanly to root.
+	root.Run(func() {
+		var err error
+		table, err = render3d.NewGPUMorphTable(root, dev, mm, render3d.MorphTableOptions{
+			Label:            "effect-table",
+			InitialRingSlots: 1,
+		})
+		if err != nil {
+			t.Fatalf("NewGPUMorphTable: %v", err)
+		}
+		pal, err = render3d.NewGPUSkinPalette(root, dev, render3d.SkinPaletteOptions{Label: "effect-pal"})
+		if err != nil {
+			t.Fatalf("NewGPUSkinPalette: %v", err)
+		}
+		group, err = render3d.NewGPUMorphSkinGroup(root, dev, pal, table, "effect-group")
+		if err != nil {
+			t.Fatalf("NewGPUMorphSkinGroup: %v", err)
+		}
+		inst, err = render3d.NewInstancedMorphMesh(root, dev, mm, render3d.InstancedMorphOptions{
+			Label:            "effect-inst",
+			InstanceCapacity: 1,
+		})
+		if err != nil {
+			t.Fatalf("NewInstancedMorphMesh: %v", err)
+		}
+	})
+
+	// Grow rings inside a reactive Effect, then re-run the Effect multiple times!
+	// If child scopes were captured by the transient Effect scope, re-running the
+	// Effect would dispose the grown uniform ring, vertex ring, weight texture, and bind group!
+	var effectRuns int
+	root.Effect(func() {
+		v := tick.Get()
+		effectRuns++
+		if v == 0 {
+			return
+		}
+		// Force ring growth on GPUMorphTable (InitialRingSlots=1 -> grows on every tick) + GPUMorphSkinGroup rebuild + InstancedMorphMesh growth!
+		w := float32(v) * 0.25
+		if err := table.SetWeights([]float32{w, 0, 0}); err != nil {
+			t.Errorf("SetWeights in effect: %v", err)
+		}
+		if _, err := table.Update(dev); err != nil {
+			t.Errorf("table.Update in effect: %v", err)
+		}
+		if err := group.Sync(dev); err != nil {
+			t.Errorf("group.Sync in effect: %v", err)
+		}
+		// Grow InstancedMorphMesh by pushing 2*v instances (exceeding initial capacity).
+		mats := make([]math3d.Mat4, v*5)
+		ws := make([][]float32, v*5)
+		for i := range mats {
+			mats[i] = math3d.Mat4Identity()
+			ws[i] = []float32{w, 0, 0}
+		}
+		if err := inst.SetInstances(mats, nil, nil, ws); err != nil {
+			t.Errorf("inst.SetInstances in effect: %v", err)
+		}
+		if _, err := inst.Update(dev); err != nil {
+			t.Errorf("inst.Update in effect: %v", err)
+		}
+	})
+
+	// Trigger Effect re-runs: tick 1 allocates grown rings; tick 2 disposes tick 1's Effect scope; tick 3 disposes tick 2's Effect scope.
+	tick.Set(1)
+	if !table.Valid() || !group.Valid() || !inst.Valid() {
+		t.Fatalf("resources invalid after tick 1: table=%v group=%v inst=%v", table.Valid(), group.Valid(), inst.Valid())
+	}
+	// Do NOT touch table/group/inst inside tick 2's effect? Even simpler: tick 2 runs an empty-ish update; wait—tick 2 grows again, then check after an unrelated effect re-run that does NOT update!
+	tick.Set(2)
+	// Trigger a 3rd re-run that only reads tick (does NOT reallocate), disposing tick 2's effect scope!
+	stop := root.Effect(func() { _ = tick.Get() })
+	tick.Set(0) // v == 0 returns early WITHOUT replacing rings, while disposing tick 2's Effect scope!
+	stop()
+	if effectRuns < 3 {
+		t.Fatalf("expected >= 3 effect runs, got %d", effectRuns)
+	}
+	if !table.Valid() || !group.Valid() || !inst.Valid() {
+		t.Fatalf("live rings were destroyed by Effect scope re-run: table=%v group=%v inst=%v", table.Valid(), group.Valid(), inst.Valid())
+	}
+	table.BeginFrame()
+	group.BeginFrame()
+	inst.BeginFrame()
+	if !table.Valid() || !group.Valid() || !inst.Valid() {
+		t.Fatalf("resources invalid after BeginFrame: table=%v group=%v inst=%v", table.Valid(), group.Valid(), inst.Valid())
+	}
+
+	root.Dispose()
+	if table.Valid() || group.Valid() || inst.Valid() {
+		t.Fatalf("resources still valid after root.Dispose()")
+	}
+	afterCount, afterBytes := countResourcesByOwner("morph_gpu")
+	if afterCount != baseCount || afterBytes != baseBytes {
+		t.Fatalf("GPU resource leak after Effect growth + root.Dispose: got (%d, %dB), want (%d, %dB)", afterCount, afterBytes, baseCount, baseBytes)
+	}
+}
+
+func TestGPUMorphSkinGroupAutoSyncOnRingGrowthAndBeginFrame(t *testing.T) {
+	sm, mm, jointMats := makeMorphedSkinnedBar()
+	const size = 96
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 3.6, 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	cam.SetViewport(size, size)
+
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.WriteCamera(cam)
+	gpuSM, err := render3d.UploadSkinnedMesh(sc, dev, sm, render3d.MeshUpload{Label: "autosync-sm"})
+	if err != nil {
+		t.Fatalf("UploadSkinnedMesh: %v", err)
+	}
+	pal, err := render3d.NewGPUSkinPalette(sc, dev, render3d.SkinPaletteOptions{Label: "autosync-pal"})
+	if err != nil {
+		t.Fatalf("NewGPUSkinPalette: %v", err)
+	}
+	if err := pal.Update(dev, jointMats); err != nil {
+		t.Fatalf("pal.Update: %v", err)
+	}
+	// InitialRingSlots = 1 forces ring growth on the very first Update!
+	table, err := render3d.NewGPUMorphTable(sc, dev, mm, render3d.MorphTableOptions{Label: "autosync-morph", InitialRingSlots: 1})
+	if err != nil {
+		t.Fatalf("NewGPUMorphTable: %v", err)
+	}
+	group, err := render3d.NewGPUMorphSkinGroup(sc, dev, pal, table, "autosync-group")
+	if err != nil {
+		t.Fatalf("NewGPUMorphSkinGroup: %v", err)
+	}
+	pipe, err := render3d.NewGPUMorphSkinnedPipeline(sc, dev, camBuf.Layout(), group.Layout(), render3d.MorphPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUMorphSkinnedPipeline: %v", err)
+	}
+
+	// Frame 1: Draw 1 at weights [0, 0], then grow morph ring to 2 slots mid-encoder and call group.Bind WITHOUT calling group.Sync!
+	table.BeginFrame()
+	group.BeginFrame()
+	enc1 := dev.BeginEncoder()
+	p1 := enc1.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	p1.SetPipeline(pipe)
+	p1.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	group.Bind(p1, render3d.MorphGroup)
+	gpuSM.Draw(p1)
+
+	_ = table.SetWeights([]float32{0.9, 0.7})
+	if _, err := table.Update(dev); err != nil {
+		t.Fatalf("table.Update (ring grow 1->2): %v", err)
+	}
+	// Notice: NO explicit group.Sync(dev) call! group.Bind must auto-sync!
+	group.Bind(p1, render3d.MorphGroup)
+	gpuSM.Draw(p1)
+	p1.End()
+	dev.Submit(enc1.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("Frame 1 auto-sync render error: %v", err)
+	}
+
+	// Frame 2: table.BeginFrame() closes the old retired ring buffer, then grow again (2->4) and bind directly!
+	table.BeginFrame()
+	group.BeginFrame()
+	_ = table.SetWeights([]float32{0.85, 0.6})
+	if _, err := table.Update(dev); err != nil {
+		t.Fatalf("Frame 2 table.Update: %v", err)
+	}
+	enc2 := dev.BeginEncoder()
+	p2 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	p2.SetPipeline(pipe)
+	p2.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	group.Bind(p2, render3d.MorphGroup)
+	gpuSM.Draw(p2)
+	p2.End()
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("Frame 2 post-BeginFrame auto-sync render error: %v", err)
+	}
+	cpuRef := renderCPUSkinnedReference(t, size, size, evalCPUMorphThenSkin(sm, mm, []float32{0.85, 0.6}, jointMats), cam)
+	if diff := countDifferingPixels(sr.Image(), cpuRef, 3); diff > size*size/200 {
+		t.Errorf("auto-synced GPUMorphSkinGroup differed from CPU ref by %d pixels", diff)
+	}
+}
+
+func TestInstancedMorphSmallNonUniformMirroredScaleAndLitSRGBColor(t *testing.T) {
+	// Base quad scaled 1000x in object space so when drawn with instance scale 0.001 it covers a visible patch!
+	const objScale = 1000.0
+	base := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -0.35 * objScale, Y: -0.35 * objScale, Z: 0},
+			{X: 0.35 * objScale, Y: -0.35 * objScale, Z: 0},
+			{X: 0.35 * objScale, Y: 0.35 * objScale, Z: 0},
+			{X: -0.35 * objScale, Y: 0.35 * objScale, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	// Target 0 tilts normal to (+1, 0, 1) normalized -> distinct X component under uniform vs mirrored vs non-uniform scale!
+	tilt := render3d.MorphTarget{
+		Positions: make([]math3d.Vec3, 4),
+		Normals:   []math3d.Vec3{{X: 1}, {X: 1}, {X: 1}, {X: 1}},
+		Tangents:  []math3d.Vec3{{X: -1, Y: 1}, {X: -1, Y: 1}, {X: -1, Y: 1}, {X: -1, Y: 1}},
+	}
+	mm := render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{tilt}}
+
+	const width, height = 128, 64
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 1.5, float32(width)/float32(height), 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	cam.SetViewport(width, height)
+
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.WriteCamera(cam)
+
+	inst, err := render3d.NewInstancedMorphMesh(sc, dev, mm, render3d.InstancedMorphOptions{Label: "scale-test"})
+	if err != nil {
+		t.Fatalf("NewInstancedMorphMesh: %v", err)
+	}
+	pipe, err := render3d.NewInstancedMorphMeshPipeline(sc, dev, camBuf.Layout(), inst.Layout(), render3d.MorphPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewInstancedMorphMeshPipeline: %v", err)
+	}
+
+	// 3 instances at scale 0.001:
+	// inst 0 (-0.9): uniform 0.001, base normal (0, 0, 1) -> must NOT underflow to (0, 1, 0)!
+	// inst 1 (0.0):  non-uniform (0.001, 0.002, 0.001), tilted normal (+1, 0, +1)/sqrt2 -> +X stays positive.
+	// inst 2 (+0.9): mirrored (-0.001, 0.001, 0.001), tilted normal (+1, 0, +1)/sqrt2 -> inverse-transpose flips X to negative!
+	s := float32(0.001)
+	transforms := []math3d.Mat4{
+		math3d.Translate(math3d.Vec3{X: -0.9}).Mul(math3d.Scale(math3d.Vec3{X: s, Y: s, Z: s})),
+		math3d.Translate(math3d.Vec3{X: 0.0}).Mul(math3d.Scale(math3d.Vec3{X: s, Y: s * 2, Z: s})),
+		math3d.Translate(math3d.Vec3{X: 0.9}).Mul(math3d.Scale(math3d.Vec3{X: -s, Y: s, Z: s})),
+	}
+	if err := inst.SetInstances(transforms, nil, nil, [][]float32{{0}, {1}, {1}}); err != nil {
+		t.Fatalf("SetInstances: %v", err)
+	}
+	if _, err := inst.Update(dev); err != nil {
+		t.Fatalf("inst.Update: %v", err)
+	}
+
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetPipeline(pipe)
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	inst.Draw(pass, render3d.MorphGroup)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("small scale render error: %v", err)
+	}
+	img := sr.Image()
+	pxAt := func(wx float32) color.RGBA {
+		p, _, _ := cam.WorldToScreen(math3d.Vec3{X: wx}, width, height)
+		return img.RGBAAt(int(p.X), int(p.Y))
+	}
+
+	// inst 0 has n = (0, 0, 1): shade = 1.0, base = (0.55, 0.55, 0.85) -> ~(140, 140, 217).
+	// If normal underflowed to fallback (0, 1, 0), shade would be 0.25 and color ~(35, 51, 38)!
+	c0 := pxAt(-0.9)
+	if absDiffU8(c0.R, 140) > 6 || absDiffU8(c0.G, 140) > 6 || absDiffU8(c0.B, 217) > 6 {
+		t.Fatalf("scale=0.001 normal underflowed: got pixel %v, want ~(140, 140, 217)", c0)
+	}
+	// inst 1 has +X normal component (higher R) while inst 2 (mirrored X) has -X normal component (lower R)!
+	c1 := pxAt(0.0)
+	c2 := pxAt(0.9)
+	if c1.R <= c2.R+35 {
+		t.Fatalf("mirrored X scale did not invert normal X: unmirrored=%v mirrored=%v", c1, c2)
+	}
+
+	// Verify LitPBRInstancedMorphWGSL decodes sRGB core.Color to linear (no double-gamma darkening!).
+	// Mid-gray sRGB 0x808080 (128/255 = 0.50196) decodes to linear 0.21586.
+	unitQuad := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -0.5, Y: -0.5, Z: 0},
+			{X: 0.5, Y: -0.5, Z: 0},
+			{X: 0.5, Y: 0.5, Z: 0},
+			{X: -0.5, Y: 0.5, Z: 0},
+		},
+		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:       []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Indices:   []uint32{0, 1, 2, 0, 2, 3},
+	}
+	unitInst, err := render3d.NewInstancedMorphMesh(sc, dev, render3d.MorphMesh{Base: unitQuad}, render3d.InstancedMorphOptions{Label: "srgb-inst"})
+	if err != nil {
+		t.Fatalf("NewInstancedMorphMesh(unit): %v", err)
+	}
+	_ = unitInst.SetInstances([]math3d.Mat4{math3d.Mat4Identity()}, []core.Color{core.RGB(0x808080)}, nil, nil)
+	if _, err := unitInst.Update(dev); err != nil {
+		t.Fatalf("unitInst.Update: %v", err)
+	}
+	unitBase, err := render3d.UploadMesh(sc, dev, unitQuad, render3d.MeshUpload{Label: "srgb-ref"})
+	if err != nil {
+		t.Fatalf("UploadMesh(unit): %v", err)
+	}
+
+	lightBuf, err := render3d.NewLightBuffer(sc, dev, render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 1},
+	}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+	// Instanced draw uses white BaseColor * sRGB(0x808080) decoded to linear.
+	instDrawBuf, err := render3d.NewPBRDrawBuffer(sc, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{
+		BaseColor: math3d.Vec3{X: 1, Y: 1, Z: 1},
+		Alpha:     1,
+		Roughness: 1,
+	}), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer(inst): %v", err)
+	}
+	// Reference LitPBR draw uses the exact linear equivalent of sRGB 128/255 (~0.21586).
+	lin128 := float32(math.Pow((128.0/255.0+0.055)/1.055, 2.4))
+	refDrawBuf, err := render3d.NewPBRDrawBuffer(sc, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{
+		BaseColor: math3d.Vec3{X: lin128, Y: lin128, Z: lin128},
+		Alpha:     1,
+		Roughness: 1,
+	}), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer(ref): %v", err)
+	}
+	litInstPipe, err := render3d.NewLitPBRInstancedMorphPipeline(sc, dev, camBuf.Layout(), lightBuf.Layout(), instDrawBuf.Layout(), unitInst.Layout(), render3d.MorphPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewLitPBRInstancedMorphPipeline: %v", err)
+	}
+	litRefPipe, err := render3d.NewLitPBRPipelineWithOptions(sc, dev, camBuf.Layout(), lightBuf.Layout(), refDrawBuf.Layout(), render3d.LitPBRPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewLitPBRPipelineWithOptions: %v", err)
+	}
+
+	renderOne := func(useInst bool) color.RGBA {
+		e := dev.BeginEncoder()
+		p := e.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		p.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		p.SetBindGroup(render3d.LightGroup, lightBuf.BindGroup())
+		if useInst {
+			p.SetPipeline(litInstPipe)
+			p.SetBindGroup(render3d.PBRDrawGroup, instDrawBuf.BindGroup())
+			unitInst.Draw(p, render3d.LitPBRMorphGroup)
+		} else {
+			p.SetPipeline(litRefPipe)
+			p.SetBindGroup(render3d.PBRDrawGroup, refDrawBuf.BindGroup())
+			unitBase.Draw(p)
+		}
+		p.End()
+		dev.Submit(e.Finish())
+		sr.WaitIdle()
+		return sr.Image().RGBAAt(width/2, height/2)
+	}
+	gotCol := renderOne(true)
+	wantCol := renderOne(false)
+	if absDiffU8(gotCol.R, wantCol.R) > 3 || absDiffU8(gotCol.G, wantCol.G) > 3 || absDiffU8(gotCol.B, wantCol.B) > 3 {
+		t.Fatalf("LitPBRInstancedMorph sRGB color decode mismatch: got %v, want linear-decoded ref %v", gotCol, wantCol)
+	}
+}
+
+func TestGPUMorphPipelineOptionsReversedZSampleCountAndShadowValidation(t *testing.T) {
+	const size = 32
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	// Zero-target mesh pass-through check.
+	base := quadMesh()
+	mm0 := render3d.MorphMesh{Base: base}
+	table0, err := render3d.NewGPUMorphTable(sc, dev, mm0, render3d.MorphTableOptions{Label: "zero-targets"})
+	if err != nil {
+		t.Fatalf("NewGPUMorphTable(0 targets): %v", err)
+	}
+	if table0.TargetCount() != 0 || table0.ActiveCount() != 0 {
+		t.Fatalf("0-target counts = (%d, %d), want (0, 0)", table0.TargetCount(), table0.ActiveCount())
+	}
+	baseMesh, err := render3d.UploadMesh(sc, dev, base, render3d.MeshUpload{Label: "zero-base"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 2, 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+
+	// ReversedZ + SampleCount clamping (requesting 16 clamps to device max instead of failing pipeline creation).
+	revPipe16, err := render3d.NewGPUMorphMeshPipeline(sc, dev, camBuf.Layout(), table0.Layout(), render3d.MorphPipelineOptions{
+		Label:       "rev-z-morph-clamped",
+		DepthFormat: gpu.FormatDepth24Plus,
+		ReversedZ:   true,
+		SampleCount: 16,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUMorphMeshPipeline(ReversedZ, SampleCount=16): %v", err)
+	}
+	if !revPipe16.Valid() {
+		t.Fatal("clamped MSAA ReversedZ pipeline is not valid")
+	}
+
+	// Render zero-target mesh with single-sample ReversedZ pipeline:
+	// With ClearDepth=0 (far plane in reversed-Z), fragment depth in (0, 1) passes CompareGreater -> quad draws!
+	// With ClearDepth=1 (near plane in reversed-Z), fragment depth in (0, 1) fails CompareGreater -> nothing draws!
+	revPipe1, err := render3d.NewGPUMorphMeshPipeline(sc, dev, camBuf.Layout(), table0.Layout(), render3d.MorphPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+		ReversedZ:   true,
+		SampleCount: 1,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUMorphMeshPipeline(ReversedZ, 1x): %v", err)
+	}
+	renderRevZ := func(clearDepth float32) int {
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: clearDepth},
+		})
+		pass.SetPipeline(revPipe1)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		table0.Bind(pass, render3d.MorphGroup)
+		baseMesh.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("ReversedZ render (clearDepth=%v) error: %v", clearDepth, err)
+		}
+		return countNonClearPixels(sr.Image(), skinClear)
+	}
+	if cov := renderRevZ(0.0); cov < 50 {
+		t.Fatalf("ReversedZ zero-target coverage at clearDepth=0 = %d, want >= 50", cov)
+	}
+	if cov := renderRevZ(1.0); cov != 0 {
+		t.Fatalf("ReversedZ zero-target coverage at clearDepth=1 = %d, want 0 (CompareGreater must reject)", cov)
+	}
+
+	// Shadow pipeline option validation (NaN DepthBiasSlopeScale, invalid CullMode).
+	sm, err := render3d.NewDirectionalShadowMap(sc, dev, render3d.ShadowMapOptions{Resolution: 32})
+	if err != nil {
+		t.Fatalf("NewDirectionalShadowMap: %v", err)
+	}
+	if _, err := render3d.NewMorphShadowPipeline(sc, dev, sm.CasterLayout(), table0.Layout(), render3d.MorphShadowPipelineOptions{
+		DepthBiasSlopeScale: float32(math.NaN()),
+	}); !errors.Is(err, render3d.ErrInvalidShadow) {
+		t.Fatalf("NaN DepthBiasSlopeScale err = %v, want ErrInvalidShadow", err)
+	}
+	if _, err := render3d.NewMorphShadowPipeline(sc, dev, sm.CasterLayout(), table0.Layout(), render3d.MorphShadowPipelineOptions{
+		CullMode: gpu.CullMode(99),
+	}); !errors.Is(err, render3d.ErrInvalidShadow) {
+		t.Fatalf("invalid CullMode err = %v, want ErrInvalidShadow", err)
+	}
+
+	// MaxTextureDimension2D overflow rejection: craft a MorphMesh exceeding maxDim*maxDim texels.
+	// Using empty-Positions targets (stride=1) makes allocation tiny in Go while totalTexels = tCount * vCount > maxDim^2!
+	maxDim := dev.Limits().MaxTextureDimension2D
+	if maxDim == 0 {
+		maxDim = 2048
+	}
+	vCount := int(maxDim) + 1
+	hugeMM := render3d.MorphMesh{
+		Base:    render3d.Mesh{Positions: make([]math3d.Vec3, vCount)},
+		Targets: make([]render3d.MorphTarget, int(maxDim)+1),
+	}
+	if _, err := render3d.NewGPUMorphTable(sc, dev, hugeMM, render3d.MorphTableOptions{}); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("MaxTextureDimension2D overflow err = %v, want ErrInvalidMesh", err)
+	}
+}
