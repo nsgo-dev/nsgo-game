@@ -458,8 +458,9 @@ func TestSobolSamplerGPU(t *testing.T) {
 			t.Fatal(err)
 		}
 		o.Hardware = hw
-		for mode := range 3 {
-			o.HardwareShadows, o.HardwareShading = mode > 0, mode > 1
+		for mode := range 4 {
+			// The last mode traces through the native ray query where the adapter has one and as mode 0 does elsewhere.
+			o.HardwareShadows, o.HardwareShading, o.HardwareRayQuery = mode == 1 || mode == 2, mode == 2, mode == 3
 			img, err := renderSceneCamera(scene, cornerCamera(), o)
 			if err != nil {
 				t.Fatal(err)
