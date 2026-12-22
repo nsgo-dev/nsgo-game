@@ -102,10 +102,17 @@ func TestDeltaEDistinguishableAssertions(t *testing.T) {
 		t.Fatalf("AssertColorDistinguishableDeltaE(Tableau red, green) failed=%v msg=%q, want a ΔE00 failure under deuteranopia", failed, msg)
 	}
 
-	// The Okabe-Ito vermilion and bluish green stay apart under every dichromacy and in greyscale.
-	okVermilion, okGreen := core.RGB(0xD55E00), core.RGB(0x009E73)
+	// DefaultMinDeltaE rests on every pair of the eight Okabe-Ito colors passing it under every dichromacy a11y.Simulate models, and under normal vision.
+	okabeIto := []core.Color{
+		core.RGB(0x000000), core.RGB(0xE69F00), core.RGB(0x56B4E9), core.RGB(0x009E73),
+		core.RGB(0xF0E442), core.RGB(0x0072B2), core.RGB(0xD55E00), core.RGB(0xCC79A7),
+	}
 	for _, mode := range []a11y.ColorVision{a11y.VisionNormal, a11y.VisionProtanopia, a11y.VisionDeuteranopia, a11y.VisionTritanopia} {
-		gametest.AssertColorDistinguishableDeltaE(t, mode, okVermilion, okGreen, gametest.DefaultMinDeltaE)
+		for i, a := range okabeIto {
+			for _, b := range okabeIto[i+1:] {
+				gametest.AssertColorDistinguishableDeltaE(t, mode, a, b, gametest.DefaultMinDeltaE)
+			}
+		}
 	}
 
 	// Two colors of equal luminance merge in greyscale, so the achromatopsia simulation must fail them while normal vision passes them.
