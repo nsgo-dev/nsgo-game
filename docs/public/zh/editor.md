@@ -364,7 +364,7 @@ built.Draw(d)
 
 ### Schema
 
-场景格式的 JSON Schema 发布在 `https://nsgo.games/schemas/scene.v1.json`（`sceneformat.SchemaURL`）、`https://nsgo.games/schemas/scene.v2.json`（`sceneformat.SchemaURLV2`，用于实例化或继承其他场景文件、引用 glTF 模型、含分层网格或 LDtk 关卡的场景）、`https://nsgo.games/schemas/scene.v3.json`（`sceneformat.SchemaURLV3`，用于支持视差和重复图层的版本 3 场景），以及支持 3D 光源、场景环境、3D 相机、局部雾体积、`smokeDomain` 气体域与 `liquidDomain` 液体域的版本 4 Schema `https://nsgo.games/schemas/scene.v4.json`（`sceneformat.SchemaURLV4`）。`Encode` 在每个文件开头写入与其版本对应的 `# yaml-language-server: $schema=…` 这一行（`sceneformat.SchemaCommentFor`），VS Code 的 YAML 扩展以及其他带 YAML 语言服务器的编辑器可借此在编写场景时校验和补全。参见 [YAML 文件的 Schema](schemas.md)。
+场景格式的 JSON Schema 发布在 `https://nsgo.games/schemas/scene.v1.json`（`sceneformat.SchemaURL`）、`https://nsgo.games/schemas/scene.v2.json`（`sceneformat.SchemaURLV2`，用于实例化或继承其他场景文件、引用 glTF 模型、含分层网格或 LDtk 关卡的场景）、`https://nsgo.games/schemas/scene.v3.json`（`sceneformat.SchemaURLV3`，用于支持视差和重复图层的版本 3 场景），以及支持 3D 光源、场景环境、3D 相机、局部雾体积、`smokeDomain` 气体域、`liquidDomain` 液体域与 `softBody3d` XPBD 软体的版本 4 Schema `https://nsgo.games/schemas/scene.v4.json`（`sceneformat.SchemaURLV4`）。`Encode` 在每个文件开头写入与其版本对应的 `# yaml-language-server: $schema=…` 这一行（`sceneformat.SchemaCommentFor`），VS Code 的 YAML 扩展以及其他带 YAML 语言服务器的编辑器可借此在编写场景时校验和补全。参见 [YAML 文件的 Schema](schemas.md)。
 
 ### 烟雾与火焰域（`smokeDomain`，版本 4）
 
@@ -382,6 +382,14 @@ built.Draw(d)
 
 - **网格、物理与边界**：`resolution`（`[4, 128]`，默认 `32`；总格数 `<= 1,048,576`）、`stepRate`（`(0, 240]` Hz，默认 `24`）、`substeps`（`1..16`，默认 `2`）、`seed`、`gravity`（默认 `[0, -9.81, 0]`）、`viscosity`、`surfaceTension`、`vorticity`、`picBlend`（`[0, 1]`，默认 `0.05`）、`particlesPerAxis`（`1..4`，默认 `2`）、`pressureIterations`（`1..2000`，默认 `200`）、`maxParticles`（`<= 4,194,304`）、`fluidDensity`（kg/m³，默认 `1000`）、`color`，以及六面独立边界 `boundaries: {minX, maxX, minY, maxY, minZ, maxZ}`（默认 `closed`，设为 `open` 可自由排出）。
 - **白水、发射源与障碍物**：可选 `whitewater: {enabled, maxParticles, emitRate, minSpeed, minVorticity, lifetime, foamDrag, bubbleBuoyancy}` 启用次级泡沫/飞沫/气泡；`sources: [{object, shape, mode, velocity, start, end}]`（`mode: fill` 初始填充或 `inflow` 持续入流）；`obstacles: [objectId, ...]` 引用场景障碍物对象（`Resolve` 在实例化场景时自动加前缀，`Validate` 拒绝未知 ID）。通过 `scenemodel.BuildLiquidDomains(built)` 创建运行时实例，并可用 `LiquidDomain.CouplePhysics` 接入 `physics3d.World` 双向耦合。详见[液体域](render3d.md#液体域)。
+
+### 软体（`softBody3d`，版本 4）
+
+版本 4 的场景对象（及 `overrides.<id>`）支持 `softBody3d`（`sceneformat.SoftBody3DDoc`），将对象的第一个网格部件变为确定性 XPBD 软体：
+
+- **模式**：`mode` 为 `pressure`（默认；焊接后的网格表面按 `pressure` 与 `pressureCompliance` 充气）、`shapeMatching`（按 `stiffness` 与 `shapeCompliance` 拉回静止形状）、`tetMesh`（由四面体化的包围盒带动网格，使用 `volumeCompliance`）或 `cloth`（以覆盖网格 X/Z 范围的 `cols` x `rows` 网格替换原网格，`pins` 指定固定的角或边）。其他模式拒绝模式专属字段。
+- **通用字段**：`mass`、`particleRadius`、`stretchCompliance`、`bendCompliance`、`disableBending`、`friction`、`restitution`、`selfContact`、`meshSelfContact`、`substeps` 与 `iterations`。`breakStretch` 与 `maxForce` 让布料边可被撕裂。
+- **运行时**：`scenemodel.Build` 与 `Built.SimulateTo` 不模拟软体。须在把 `built` 加入 `Renderer` 之前调用 `scenemodel.BuildSoftBodies(built, world)`，之后每帧调用 `SoftBodyBridge.Step(dt)`；可选的 `world` 让软体与其刚体双向碰撞，`SoftBodyBridge.Reset` 恢复静止状态。参见[绳索、布料与软体](physics3d.md#绳索布料与软体xpbd)。
 
 ### 在 Git 中合并场景文件（#1058）
 

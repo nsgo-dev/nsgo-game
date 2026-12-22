@@ -368,6 +368,10 @@ type partRecord struct {
 	// cloth and clothRev track a deforming cloth3d part so Renderer.Prepare rewrites its vertex buffer in place when its revision advances.
 	cloth    *Cloth
 	clothRev uint64
+	// softBody, softRev and softTopo track a part SoftBodyBridge deforms, with the revision and topology its GPU mesh holds, so Renderer.Prepare rewrites its vertices in place or uploads a new mesh when tearing changed its topology.
+	softBody *SoftBody
+	softRev  uint64
+	softTopo uint64
 	// trans records whether the part was registered as transmissive (drawsTransmission), which sizes its draw buffer for the transmissive uniform and routes it through DrawTransmissive.
 	trans bool
 	// faceNode is the node whose axes the part's toon face shadow reads its head axes from (toonFaceNode), resolved for faceName, the face shadow's Node it was resolved for.
@@ -676,14 +680,14 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 					r.releaseMaterial(matSlot)
 					return rollback(fmt.Errorf("scenemodel: object %q drawable %d part %d: %w", d.Object, di, pi, err))
 				}
-				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh}, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
+				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh}, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil && p.softBody == nil)
 			} else if p.morph != nil {
 				partMM = partMorph(p)
 				meshSlot, err = r.acquireMorphMesh(d.Object, *partMM, d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material)
 			} else {
 				meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored)
 				meshKeyVal.outlineChannel = outCh
-				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
+				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil && p.softBody == nil)
 			}
 			if err != nil {
 				r.releaseMaterial(matSlot)
@@ -870,6 +874,10 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			if p.cloth != nil {
 				clothRev = p.cloth.revision
 			}
+			var softRev, softTopo uint64
+			if p.softBody != nil {
+				softRev, softTopo = p.softBody.revision, p.softBody.topology
+			}
 			r.handles[slot].parts = append(r.handles[slot].parts, partRecord{
 				drawable:   d,
 				part:       p,
@@ -888,6 +896,9 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				lodSkins:   lodSkins,
 				cloth:      p.cloth,
 				clothRev:   clothRev,
+				softBody:   p.softBody,
+				softRev:    softRev,
+				softTopo:   softTopo,
 				trans:      trans,
 				faceNode:   faceNode,
 				faceName:   p.Material.Toon.FaceShadow.Node,

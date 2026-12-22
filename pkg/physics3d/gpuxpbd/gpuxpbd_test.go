@@ -331,3 +331,45 @@ func TestGPUSoftSimCPUFallbackCollidersAndFriction(t *testing.T) {
 		t.Fatalf("headless Step after Close = %v, want ErrDeviceLost", err)
 	}
 }
+
+func TestGPUSoftSimCPUFallbackDoesNotTear(t *testing.T) {
+	makeTearable := func() *physics3d.SoftWorld {
+		sw, _ := buildTestCloth(4, 4)
+		for i := range sw.Distances {
+			sw.Distances[i].BreakStretch = 1.0001
+		}
+		return sw
+	}
+	broken := func(sw *physics3d.SoftWorld) int {
+		n := 0
+		for _, c := range sw.Distances {
+			if c.Broken {
+				n++
+			}
+		}
+		return n
+	}
+
+	// The same cloth tears in a plain SoftWorld, so the fallback must be dropping BreakStretch on purpose.
+	control := makeTearable()
+	for range 30 {
+		control.Step(time.Second / 60)
+	}
+	if broken(control) == 0 {
+		t.Fatal("control SoftWorld did not tear; the test cloth no longer stretches past BreakStretch")
+	}
+
+	s, err := gpuxpbd.NewGPUSoftSim(nil, nil, makeTearable(), gpuxpbd.Options{})
+	if err != nil {
+		t.Fatalf("NewGPUSoftSim(nil): %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	for range 30 {
+		if err := s.Step(nil, time.Second/60); err != nil {
+			t.Fatalf("Step: %v", err)
+		}
+	}
+	if n := broken(s.CPUWorld()); n != 0 {
+		t.Fatalf("CPU fallback broke %d constraints; the GPU path never tears", n)
+	}
+}
