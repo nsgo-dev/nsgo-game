@@ -738,3 +738,29 @@ func TestTetrahedralProbeVolumeConcurrentQueriesRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestTetrahedralProbeVolumeYAMLKeepsUnitNormals(t *testing.T) {
+	// Whether normalizing a unit vector twice moves its last digit depends on the direction and the architecture, so cover many directions.
+	for i := range 2000 {
+		a, b := float64(i)*0.7, float64(i)*0.31
+		n := math3d.Vec3{X: float32(math.Cos(a) * math.Cos(b)), Y: float32(math.Sin(b)), Z: float32(math.Sin(a) * math.Cos(b))}.Norm()
+		doc := &render3d.TetrahedralProbeVolumeDoc{Version: 1, Probes: []render3d.TetraProbeDoc{{Validity: 1, WallDistance: 0.5, Normal: &render3d.ProbeVec3{n.X, n.Y, n.Z}}}}
+		vol, err := doc.ToVolume()
+		if err != nil {
+			t.Fatalf("ToVolume: %v", err)
+		}
+		if got := vol.Probes[0].Normal; got != n {
+			t.Fatalf("loaded normal = %v, want the saved %v", got, n)
+		}
+	}
+
+	// A hand-written normal of another length is still normalized.
+	doc := &render3d.TetrahedralProbeVolumeDoc{Version: 1, Probes: []render3d.TetraProbeDoc{{Validity: 1, WallDistance: 0.5, Normal: &render3d.ProbeVec3{0, 3, 0}}}}
+	vol, err := doc.ToVolume()
+	if err != nil {
+		t.Fatalf("ToVolume: %v", err)
+	}
+	if got := vol.Probes[0].Normal; got != (math3d.Vec3{Y: 1}) {
+		t.Fatalf("normal of length 3 loaded as %v, want unit length", got)
+	}
+}

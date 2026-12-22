@@ -2201,10 +2201,14 @@ func (d *TetrahedralProbeVolumeDoc) ToVolume() (*TetrahedralProbeVolume, error) 
 		}
 		if p.Normal != nil {
 			n := math3d.Vec3{X: (*p.Normal)[0], Y: (*p.Normal)[1], Z: (*p.Normal)[2]}
-			if n.LenSq() > 1e-12 {
-				tp.Normal = n.Norm()
-			} else {
+			switch l := n.LenSq(); {
+			case l <= 1e-12:
 				tp.WallDistance = 0
+			case math.Abs(float64(l)-1) <= 1e-6:
+				// Already unit length to float32 precision, as every saved normal is. Normalizing again can move the last digit, and a loaded volume must save back to the same bytes.
+				tp.Normal = n
+			default:
+				tp.Normal = n.Norm()
 			}
 		} else {
 			tp.WallDistance = 0
