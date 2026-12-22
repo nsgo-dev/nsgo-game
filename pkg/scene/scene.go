@@ -39,9 +39,9 @@ type Drawable struct {
 	Update func(dt time.Duration)
 	// Hit reports whether a point in the layer's coordinate space hits this drawable.
 	Hit func(p core.Point) bool
-	// OnPress runs when Scene.DispatchPress hits this drawable as the topmost target.
+	// OnPress runs when Scene.DispatchPress hits this drawable as the topmost target that is not EventPassive or EventNone.
 	OnPress func(hit HitResult, ev core.PressEvent)
-	// OnTouch runs when Scene.DispatchTouch hits this drawable as the topmost target.
+	// OnTouch runs when Scene.DispatchTouch hits this drawable as the topmost target that is not EventPassive or EventNone.
 	OnTouch func(hit HitResult, ev core.TouchEvent)
 	// EventMode controls how this drawable participates in pointer hit-testing and PointerDispatcher routing.
 	// Zero (EventAuto) is interactive when any input callback or non-auto Cursor is set.

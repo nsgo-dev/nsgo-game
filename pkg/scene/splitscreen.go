@@ -540,7 +540,7 @@ func (ss *SplitScreen) HitTestAll(s *Scene, p core.Point) (viewportIndex int, hi
 	return idx, hits
 }
 
-// DispatchPress hit-tests ev.Position in the matching viewport and invokes the topmost interactive target's OnPress callback when set, letting decorative non-interactive and EventNone/EventPassive targets pass clicks through.
+// DispatchPress hit-tests ev.Position in the matching viewport and invokes the OnPress callback of the topmost target that is not EventPassive or EventNone when set. A topmost target without OnPress blocks the press.
 func (ss *SplitScreen) DispatchPress(s *Scene, ev core.PressEvent) (viewportIndex int, handled bool) {
 	idx, hits := ss.HitTestAll(s, ev.Position)
 	if idx < 0 || len(hits) == 0 {
@@ -557,14 +557,11 @@ func (ss *SplitScreen) DispatchPress(s *Scene, ev core.PressEvent) (viewportInde
 				hit.Drawable.OnPress(hit, ev)
 				return idx, true
 			}
-			if drawableInteractive(hit.Drawable) {
-				return idx, false
-			}
-			continue
+			return idx, false
 		}
-		if hit.Sprite != nil && target != nil {
+		if hit.Sprite != nil {
 			var opts HitOptions
-			if target.spriteHits != nil {
+			if target != nil && target.spriteHits != nil {
 				opts = target.spriteHits[hit.Sprite]
 			}
 			if opts.EventMode == EventPassive || opts.EventMode == EventNone {
@@ -574,15 +571,13 @@ func (ss *SplitScreen) DispatchPress(s *Scene, ev core.PressEvent) (viewportInde
 				opts.OnPress(hit, ev)
 				return idx, true
 			}
-			if hitOptionsInteractive(&opts) {
-				return idx, false
-			}
+			return idx, false
 		}
 	}
 	return idx, false
 }
 
-// DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) against its containing viewport and routes it to the topmost interactive target's OnTouch (or OnPress on TouchStart when OnTouch is nil).
+// DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) against its containing viewport and routes it to the OnTouch (or OnPress on TouchStart when OnTouch is nil) of the topmost target that is not EventPassive or EventNone. A topmost target without either callback blocks the touch.
 func (ss *SplitScreen) DispatchTouch(s *Scene, ev core.TouchEvent) bool {
 	if ss == nil || len(ev.Touches) == 0 {
 		return false
@@ -624,14 +619,11 @@ func (ss *SplitScreen) DispatchTouch(s *Scene, ev core.TouchEvent) bool {
 					handled = true
 					break
 				}
-				if drawableInteractive(hit.Drawable) {
-					break
-				}
-				continue
+				break
 			}
-			if hit.Sprite != nil && target != nil {
+			if hit.Sprite != nil {
 				var opts HitOptions
-				if target.spriteHits != nil {
+				if target != nil && target.spriteHits != nil {
 					opts = target.spriteHits[hit.Sprite]
 				}
 				if opts.EventMode == EventPassive || opts.EventMode == EventNone {
@@ -651,9 +643,7 @@ func (ss *SplitScreen) DispatchTouch(s *Scene, ev core.TouchEvent) bool {
 					handled = true
 					break
 				}
-				if hitOptionsInteractive(&opts) {
-					break
-				}
+				break
 			}
 		}
 	}
