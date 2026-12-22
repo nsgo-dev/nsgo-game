@@ -16,7 +16,7 @@ import (
 
 // PackageDocs reads the doc comments of the Go package in dir (its non-test .go files) into the map jsonschema.Options.Docs takes: each type's comment under its name, and each struct field's under "Type.Field".
 //
-// A field with no comment of its own takes the comment of the nearest commented field before it in the same struct when that comment names it, as in "X and Y are the world coordinates", so a pair documented together gets the same description. A comment's lines are joined into paragraphs separated by a blank line.
+// A field with no comment of its own takes the comment of the nearest commented field before it in the same struct when a clause of that comment, or an item of a comma-separated list, opens with its name, as in "X and Y are the world coordinates", "X, Y, Z hold the axes" or "Spacing is the gap between tiles, and Margin the gap around them", so fields documented together get the same description. A name the comment mentions elsewhere, as MaxParticles in "FallbackMaxParticles, when positive, replaces MaxParticles", does not count. A comment's lines are joined into paragraphs separated by a blank line.
 func PackageDocs(dir string) (map[string]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -77,10 +77,29 @@ func addFieldDocs(docs map[string]string, typeName string, st *ast.StructType) {
 	}
 }
 
-// namesField reports whether doc mentions the field name as a whole word.
+// subjectList matches the names a clause opens with: one name, or two joined by "and" or "or", after an optional "and" or "or" that ends a list; a name may be several joined by slashes, as in "thumbs/thumbCache".
+var subjectList = regexp.MustCompile(`^(?:(?:and|or) )?[A-Za-z_][A-Za-z0-9_/]*(?: (?:and|or) [A-Za-z_][A-Za-z0-9_/]*)?\b`)
+
+// clauseBreak matches where a clause, or the next item of a list of names, starts in a doc comment: after a period, semicolon, colon or comma.
+var clauseBreak = regexp.MustCompile(`[.;:,] `)
+
+// subjectName matches one name in a subject list.
+var subjectName = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// namesField reports whether a clause of doc opens with a name list that includes the field, as "X, Y, and Z are the position" names X, Y and Z and "Spacing is the gap, and Margin the border" names Margin, but "Fallback, when positive, replaces Cap" does not name Cap.
 func namesField(doc, name string) bool {
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
-	return re.MatchString(doc)
+	starts := []int{0}
+	for _, m := range clauseBreak.FindAllStringIndex(doc, -1) {
+		starts = append(starts, m[1])
+	}
+	for _, start := range starts {
+		for _, n := range subjectName.FindAllString(subjectList.FindString(doc[start:]), -1) {
+			if n == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // commentText returns a comment's text with the lines of each paragraph joined by spaces and paragraphs separated by a blank line.
