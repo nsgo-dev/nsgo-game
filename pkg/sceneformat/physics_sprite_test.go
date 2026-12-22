@@ -1,6 +1,7 @@
 package sceneformat_test
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -255,5 +256,135 @@ func TestCollider2DSpriteShapeRequiresSprite(t *testing.T) {
 	_, err = sceneformat.BuildPhysics(built, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "requires a sprite") {
 		t.Fatalf("err = %v, want requires a sprite", err)
+	}
+}
+
+// lSpriteAtlas returns an atlas whose frame "l" is an L in two convex pieces: a 60x10 bar along the top and a 10x30 leg hanging from its right end, leaving a 50x30 notch under the bar.
+func lSpriteAtlas() *sprite.Atlas {
+	return &sprite.Atlas{
+		Image: core.ImageSource{URI: "asset:l.png"},
+		Frames: map[string]sprite.Frame{
+			"l": {
+				Name:   "l",
+				W:      60,
+				H:      40,
+				Width:  60,
+				Height: 40,
+				Shapes: [][]math2d.Vec2{
+					{{X: 0, Y: 0}, {X: 60, Y: 0}, {X: 60, Y: 10}, {X: 0, Y: 10}},
+					{{X: 50, Y: 10}, {X: 60, Y: 10}, {X: 60, Y: 40}, {X: 50, Y: 40}},
+				},
+			},
+		},
+	}
+}
+
+func TestBody2DDynamicSpriteRestsOnPegInsideNotch(t *testing.T) {
+	box := func(id string, x, y, w, h float32) sceneformat.ObjectDoc {
+		return sceneformat.ObjectDoc{ID: id, X: x, Y: y, Components: map[string]any{
+			"collider2d": map[string]any{"version": 1, "shape": "box", "width": float64(w), "height": float64(h)},
+		}}
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name:  "actors",
+			Space: sceneformat.SpaceWorld,
+			Objects: []sceneformat.ObjectDoc{
+				box("floor", 150, 210, 400, 20),
+				box("peg", 115, 185, 10, 30),
+				{
+					ID:     "l",
+					X:      100,
+					Y:      155,
+					Sprite: &sceneformat.SpriteRef{Atlas: "l", Frame: "l"},
+					Components: map[string]any{
+						"collider2d": map[string]any{"version": 1, "shape": "sprite"},
+						"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0},
+					},
+				},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, spriteShapeResolver{atlas: lSpriteAtlas()})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, &sceneformat.PhysicsSettings{HasGravity2D: true, Gravity2D: math2d.Vec2{Y: 600}}, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	peg := ps.RigidBodies2D["peg"].WorldShape().Bounds()
+	if peg != (physics.Box{X: 110, Y: 170, W: 10, H: 30}) {
+		t.Fatalf("peg bounds = %+v, want x 110..120, y 170..200", peg)
+	}
+	l := ps.RigidBodies2D["l"]
+	if l.Shape.Kind != physics.ShapeCompound {
+		t.Fatalf("dynamic sprite body shape kind = %v, want a compound of its pieces", l.Shape.Kind)
+	}
+	for range 180 {
+		ps.Step(time.Second / 60)
+	}
+	// Only the L's exact outline rests level, its bar on the peg's top at y 170 and its leg on the floor at y 200; its hull's slanted edge across the notch would land on the peg's corner and tip it.
+	b := l.WorldShape().Bounds()
+	if math.Abs(float64(b.Y)-160) > 0.5 || math.Abs(float64(b.Y+b.H)-200) > 0.5 || math.Abs(float64(l.Angle)) > 0.01 {
+		t.Fatalf("L bounds %+v angle %v, want resting level between y 160 and 200", b, l.Angle)
+	}
+	if b.X > peg.X || b.X+50 < peg.X+peg.W {
+		t.Fatalf("L bounds %+v do not hold the peg %+v inside the notch", b, peg)
+	}
+}
+
+func TestCollider2DSpriteShapeRefusesUnusableFrameShape(t *testing.T) {
+	nine := make([]math2d.Vec2, 9)
+	for i := range nine {
+		a := 2 * math.Pi * float64(i) / 9
+		nine[i] = math2d.Vec2{X: float32(8 + 6*math.Cos(a)), Y: float32(8 + 6*math.Sin(a))}
+	}
+	square := []math2d.Vec2{{X: 0, Y: 0}, {X: 16, Y: 0}, {X: 16, Y: 16}, {X: 0, Y: 16}}
+	for _, tc := range []struct {
+		name    string
+		shapes  [][]math2d.Vec2
+		kind    string
+		want    string
+		flatten bool
+	}{
+		{"nine vertices on a dynamic body", [][]math2d.Vec2{nine}, "dynamic", `frame "bad" shape 0 has 9 vertices, more than 8`, false},
+		{"concave on a static body", [][]math2d.Vec2{square, {{X: 0, Y: 0}, {X: 16, Y: 0}, {X: 8, Y: 4}, {X: 16, Y: 16}, {X: 0, Y: 16}}}, "static", `frame "bad" shape 1 is concave at vertex 2`, false},
+		{"flattened by scale", [][]math2d.Vec2{square}, "static", `frame "bad" shape 0 has no area at the sprite's scale`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atlas := &sprite.Atlas{
+				Image:  core.ImageSource{URI: "asset:bad.png"},
+				Frames: map[string]sprite.Frame{"bad": {Name: "bad", W: 16, H: 16, Width: 16, Height: 16, Shapes: tc.shapes}},
+			}
+			obj := sceneformat.ObjectDoc{
+				ID:     "bad",
+				Sprite: &sceneformat.SpriteRef{Atlas: "bad", Frame: "bad"},
+				Components: map[string]any{
+					"collider2d": map[string]any{"version": 1, "shape": "sprite"},
+					"body2d":     map[string]any{"version": 1, "kind": tc.kind},
+				},
+			}
+			doc := &sceneformat.SceneDoc{Version: 2, Layers: []sceneformat.LayerDoc{{Name: "actors", Space: sceneformat.SpaceWorld, Objects: []sceneformat.ObjectDoc{obj}}}}
+			built, err := sceneformat.Build(doc, spriteShapeResolver{atlas: atlas})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if tc.flatten {
+				built.Objects["bad"].Sprite.ScaleY = 1e-9
+			}
+			_, err = sceneformat.BuildPhysics(built, nil, nil)
+			var ce *sceneformat.ComponentError
+			if !errors.As(err, &ce) || ce.Object != "bad" || ce.Field != "shape" || !strings.Contains(ce.Msg, tc.want) {
+				t.Fatalf("BuildPhysics err = %v, want a ComponentError on bad's shape containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSpriteShapeVertexCapMatchesPhysics(t *testing.T) {
+	if sprite.MaxShapeVertices != physics.MaxPolygonVertices {
+		t.Fatalf("sprite.MaxShapeVertices = %d, physics.MaxPolygonVertices = %d; a frame shape must fit one polygon", sprite.MaxShapeVertices, physics.MaxPolygonVertices)
 	}
 }

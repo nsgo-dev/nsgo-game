@@ -336,6 +336,8 @@ func TestBrokenReferencesNameFileAndLine(t *testing.T) {
 		{"array frame outside image", "atlases/tiles.json", `"x": 16, "y": 0`, `"x": 16, "y": 8`, "atlases/tiles.json", `"x": 16, "y": 8`, `frame "2" at (16, 8)`},
 		{"image does not decode", "atlases/actors.png", "", "not a png", "atlases/actors.json", `"image": "actors.png"`, "does not decode"},
 		{"atlas does not load", "atlases/actors.json", `"scale": "1"`, `"scale": "0"`, "atlases/actors.json", "", "meta.scale"},
+		{"atlas shape of nine vertices", "atlases/actors.json", `"sourceSize": {"w": 16, "h": 16}`, `"sourceSize": {"w": 16, "h": 16}, "shapes": [[{"x": 4, "y": 0}, {"x": 8, "y": 0}, {"x": 11, "y": 2}, {"x": 12, "y": 6}, {"x": 11, "y": 10}, {"x": 8, "y": 12}, {"x": 4, "y": 12}, {"x": 1, "y": 10}, {"x": 0, "y": 6}]]`, "atlases/actors.json", "", `frame "hero" shape 0 has 9 vertices, more than 8`},
+		{"concave atlas shape", "atlases/actors.json", `"sourceSize": {"w": 16, "h": 16}`, `"sourceSize": {"w": 16, "h": 16}, "shapes": [[{"x": 0, "y": 0}, {"x": 8, "y": 0}, {"x": 8, "y": 8}, {"x": 0, "y": 8}], [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 4}, {"x": 4, "y": 4}, {"x": 4, "y": 10}, {"x": 0, "y": 10}]]`, "atlases/actors.json", "", `frame "hero" shape 1 is concave at vertex 3`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
