@@ -516,3 +516,62 @@ func TestCollider2DLongWavyPolygonSplitsIntoPiecesCoveringItsArea(t *testing.T) 
 		t.Fatalf("parts cover %v square points, want the outline's %v", area, want)
 	}
 }
+
+// moveCup drives a static cup with an eight_direction controller in one direction for half a second at 120 points per second next to walls, and returns how far it moved.
+func moveCup(t *testing.T, action string, walls ...sceneformat.ObjectDoc) (float32, float32) {
+	t.Helper()
+	cup := sceneformat.ObjectDoc{ID: "cup", X: 100, Y: 200, Components: map[string]any{
+		"collider2d":      map[string]any{"version": 1, "shape": "polygon", "points": cupPoints()},
+		"eight_direction": map[string]any{"version": 1, "maxSpeed": 120.0, "acceleration": 1e6, "deceleration": 1e6, "axis": ""},
+	}}
+	built, ps := buildPolygonScene(t, 0, append([]sceneformat.ObjectDoc{cup}, walls...)...)
+	if n := len(taggedBodies(ps, "cup")); n < 2 {
+		t.Fatalf("cup has %d query parts, want several", n)
+	}
+	for range 30 {
+		built.SimulateControl("cup", sceneformat.EightDirectionComponentName, action)
+		ps.Step(polygonStep)
+		built.Step(polygonStep)
+	}
+	o := built.Object("cup").Doc
+	return o.X - 100, o.Y - 200
+}
+
+func wallObject(id string, x, y, w, h float64) sceneformat.ObjectDoc {
+	return sceneformat.ObjectDoc{ID: id, X: float32(x + w/2), Y: float32(y + h/2), Components: map[string]any{
+		"collider2d": map[string]any{"version": 1, "shape": "box", "width": w, "height": h},
+	}}
+}
+
+func TestCollider2DConcavePolygonMovesWithEightDirectionAgainstEveryPiece(t *testing.T) {
+	near := func(got, want float32) bool { return math.Abs(float64(got-want)) < 0.5 }
+	// In open space the cup's pieces do not block each other.
+	for _, tc := range []struct {
+		action string
+		dx, dy float32
+	}{{"left", -60, 0}, {"right", 60, 0}, {"up", 0, -60}, {"down", 0, 60}} {
+		if dx, dy := moveCup(t, tc.action); !near(dx, tc.dx) || !near(dy, tc.dy) {
+			t.Fatalf("cup moving %s in open space moved (%v, %v), want (%v, %v)", tc.action, dx, dy, tc.dx, tc.dy)
+		}
+	}
+	// A wall 30 points away that only one band of the outline reaches stops the cup, whichever piece that band belongs to. The cup spans x 100 to 200 and y 200 to 300.
+	for _, tc := range []struct {
+		name   string
+		action string
+		wall   sceneformat.ObjectDoc
+		dx, dy float32
+	}{
+		{"right post top", "right", wallObject("wall", 230, 200, 20, 10), 30, 0},
+		{"right floor", "right", wallObject("wall", 230, 290, 20, 10), 30, 0},
+		{"left post top", "left", wallObject("wall", 50, 200, 20, 10), -30, 0},
+		{"left floor", "left", wallObject("wall", 50, 290, 20, 10), -30, 0},
+		{"left post bottom", "down", wallObject("wall", 100, 330, 10, 20), 0, 30},
+		{"right post bottom", "down", wallObject("wall", 190, 330, 10, 20), 0, 30},
+		{"left post", "up", wallObject("wall", 100, 150, 10, 20), 0, -30},
+		{"right post", "up", wallObject("wall", 190, 150, 10, 20), 0, -30},
+	} {
+		if dx, dy := moveCup(t, tc.action, tc.wall); !near(dx, tc.dx) || !near(dy, tc.dy) {
+			t.Fatalf("cup moving %s into a wall at its %s moved (%v, %v), want (%v, %v)", tc.action, tc.name, dx, dy, tc.dx, tc.dy)
+		}
+	}
+}
