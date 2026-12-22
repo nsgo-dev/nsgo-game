@@ -2,9 +2,13 @@ package voxel
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,6 +39,8 @@ type WorldDoc struct {
 	ChunkSize int `yaml:"chunkSize" schema:"required,minimum=4,maximum=64"`
 	// VoxelSize is the world-space edge length of one voxel; omitted or 0 defaults to 1.
 	VoxelSize float32 `yaml:"voxelSize,omitempty" schema:"exclusiveMinimum=0"`
+	// Materials optionally names the material file each MaterialID draws with, sorted by ID, so the world file says what its blocks look like; when present, it must list the materialId of every palette block.
+	Materials []MaterialDoc `yaml:"materials,omitempty"`
 	// Palette lists the non-air block definitions used by the world, sorted by ID.
 	Palette []BlockDoc `yaml:"palette,omitempty"`
 	// Chunks lists the non-empty chunks in the world, sorted by (x, y, z).
@@ -65,6 +71,14 @@ type ShapeQuadDoc struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 }
 
+// MaterialDoc names the material file the faces of every palette block with one MaterialID draw with.
+type MaterialDoc struct {
+	// ID is the BlockDoc.MaterialID the material applies to.
+	ID uint32 `yaml:"id" schema:"required"`
+	// Path is the slash-separated path of a resource material file (*.material.yaml or *.material.yml), relative to the directory of the world file, such as "hill.materials/1.material.yaml".
+	Path string `yaml:"path" schema:"required,minLength=1"`
+}
+
 // BlockDoc describes one non-air block type in a [WorldDoc] palette.
 type BlockDoc struct {
 	// ID is the non-zero numeric block ID referenced by chunk runs.
@@ -89,6 +103,8 @@ type BlockDoc struct {
 	ShapeBoxes []ShapeBoxDoc `yaml:"shapeBoxes,omitempty"`
 	// ShapeQuads lists oriented quads in [0, 1]^3 when Shape is "custom".
 	ShapeQuads []ShapeQuadDoc `yaml:"shapeQuads,omitempty"`
+	// Color is an optional opaque CSS color in sRGB, such as "#c8a165", multiplied into the block's vertex colors so blocks of many colors share one material and one draw call; empty is white.
+	Color string `yaml:"color,omitempty"`
 }
 
 // ChunkDoc stores one non-empty chunk using run-length encoded block runs in (y, z, x) order.
@@ -198,6 +214,10 @@ func Validate(doc *WorldDoc) error {
 				Fix:      "set voxelSize to a positive number or omit it to use 1",
 			}
 		}
+	}
+
+	if err := validateMaterials(doc.Materials); err != nil {
+		return err
 	}
 
 	seenID := make(map[BlockID]int, len(doc.Palette))
@@ -332,6 +352,22 @@ func Validate(doc *WorldDoc) error {
 				Fix:     "fix the custom shape boxes/quads to lie within [0, 1]^3 with valid bounds",
 			}
 		}
+		if _, err := parseBlockColor(b.Color); err != nil {
+			return &loaderr.Error{
+				Field:    loaderr.Path("palette", i, "color"),
+				Problem:  fmt.Sprintf("voxel: invalid palette block color: %v", err),
+				Expected: `an opaque CSS color such as "#c8a165"`,
+				Fix:      "write an opaque CSS color or omit color for white",
+				Err:      err,
+			}
+		}
+		if len(doc.Materials) > 0 && !slices.ContainsFunc(doc.Materials, func(m MaterialDoc) bool { return m.ID == b.MaterialID }) {
+			return &loaderr.Error{
+				Field:   loaderr.Path("palette", i, "materialId"),
+				Problem: fmt.Sprintf("voxel: palette block %q has materialId %d, which materials does not list", b.Name, b.MaterialID),
+				Fix:     fmt.Sprintf("add a materials entry with id %d or change the block's materialId to a listed one", b.MaterialID),
+			}
+		}
 	}
 
 	expectedVoxels := doc.ChunkSize * doc.ChunkSize * doc.ChunkSize
@@ -457,6 +493,12 @@ func (w *World) ToDoc(name string) *WorldDoc {
 	if w.voxelSize != DefaultVoxelSize {
 		doc.VoxelSize = w.voxelSize
 	}
+	if len(w.materials) > 0 {
+		doc.Materials = make([]MaterialDoc, len(w.materials))
+		for i, m := range w.materials {
+			doc.Materials[i] = MaterialDoc(m)
+		}
+	}
 
 	defs := w.registry.All()
 	if len(defs) > 0 {
@@ -499,10 +541,18 @@ func FromDoc(doc *WorldDoc) (*World, error) {
 			return nil, err
 		}
 	}
+	var materials []MaterialRef
+	if len(doc.Materials) > 0 {
+		materials = make([]MaterialRef, len(doc.Materials))
+		for i, m := range doc.Materials {
+			materials[i] = MaterialRef(m)
+		}
+	}
 	w, err := NewWorld(WorldConfig{
 		ChunkSize: doc.ChunkSize,
 		VoxelSize: doc.EffectiveVoxelSize(),
 		Registry:  reg,
+		Materials: materials,
 	})
 	if err != nil {
 		return nil, err
@@ -586,6 +636,110 @@ func LoadYAMLWith(data []byte, file string) (*World, string, error) {
 	return w, doc.Name, nil
 }
 
+// LoadFS reads the voxel world file name in fsys like [LoadYAMLWith] and checks that every material file its materials list names exists in fsys, resolved with [ResolveMaterialPath]. It returns the world and the parsed document; a missing material file is a [*loaderr.Error] at the path that names it.
+func LoadFS(fsys fs.FS, name string) (*World, *WorldDoc, error) {
+	if fsys == nil {
+		return nil, nil, errors.New("voxel: nil filesystem")
+	}
+	data, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("voxel: read world %q: %w", name, err)
+	}
+	doc, err := ParseWith(data, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	w, err := FromDoc(doc)
+	if err != nil {
+		return nil, nil, loaderr.Locate(err, name, data, fixVoxelDoc)
+	}
+	for i, m := range doc.Materials {
+		p := ResolveMaterialPath(name, m.Path)
+		info, err := fs.Stat(fsys, p)
+		problem := ""
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			problem = "does not exist"
+		case err != nil:
+			problem = err.Error()
+		case info.IsDir():
+			problem = "is a directory"
+		}
+		if problem != "" {
+			return nil, nil, loaderr.Locate(&loaderr.Error{
+				Field:   loaderr.Path("materials", i, "path"),
+				Problem: fmt.Sprintf("voxel: material %d file %q (%s) %s", m.ID, m.Path, p, problem),
+				Fix:     "write the material file's path relative to the world file's directory, or restore the file",
+				Err:     err,
+			}, name, data, fixVoxelDoc)
+		}
+	}
+	return w, doc, nil
+}
+
+// ResolveMaterialPath returns the slash-separated path, in the file system that holds the world file at worldFile, of the material file a [MaterialDoc.Path] or [MaterialRef.Path] names relative to the world file's directory.
+func ResolveMaterialPath(worldFile, materialPath string) string {
+	return path.Join(path.Dir(worldFile), materialPath)
+}
+
+// validateMaterials checks a world's materials list: distinct IDs and slash-separated relative paths to resource material files.
+func validateMaterials(materials []MaterialDoc) error {
+	seen := make(map[uint32]int, len(materials))
+	for i, m := range materials {
+		if prev, dup := seen[m.ID]; dup {
+			return &loaderr.Error{
+				Field:   loaderr.Path("materials", i, "id"),
+				Problem: fmt.Sprintf("voxel: duplicate material id %d (first defined at materials[%d])", m.ID, prev),
+				Fix:     "give every materials entry a distinct id",
+			}
+		}
+		seen[m.ID] = i
+		if problem := materialPathProblem(m.Path); problem != "" {
+			return &loaderr.Error{
+				Field:    loaderr.Path("materials", i, "path"),
+				Problem:  fmt.Sprintf("voxel: material %d path %q %s", m.ID, m.Path, problem),
+				Expected: "a slash-separated path to a *.material.yaml file, relative to the world file",
+				Fix:      `write the path relative to the world file's directory, such as "hill.materials/1.material.yaml"`,
+			}
+		}
+	}
+	return nil
+}
+
+// materialPathProblem says what is wrong with p as a material path, or returns "" when p is a slash-separated relative path to a *.material.yaml or *.material.yml file.
+func materialPathProblem(p string) string {
+	lower := strings.ToLower(p)
+	switch {
+	case p == "":
+		return "is empty"
+	case strings.ContainsRune(p, '\\'):
+		return "contains a backslash"
+	case path.IsAbs(p) || len(p) >= 2 && p[1] == ':' && ('a' <= p[0]|0x20 && p[0]|0x20 <= 'z'):
+		return "is absolute"
+	case hasScheme(p):
+		return "is a URI"
+	case !strings.HasSuffix(lower, ".material.yaml") && !strings.HasSuffix(lower, ".material.yml"):
+		return "does not name a *.material.yaml file"
+	}
+	return ""
+}
+
+// hasScheme reports whether p starts with a URI scheme of two or more letters, such as asset: or https:, as package project's HasScheme does for the paths game check reads.
+func hasScheme(p string) bool {
+	i := strings.IndexByte(p, ':')
+	if i < 2 {
+		return false
+	}
+	for j := range i {
+		b := p[j]
+		letter := 'a' <= b|0x20 && b|0x20 <= 'z'
+		if !letter && (j == 0 || !('0' <= b && b <= '9' || b == '+' || b == '-' || b == '.')) {
+			return false
+		}
+	}
+	return true
+}
+
 func blockDefToDoc(d BlockDef) BlockDoc {
 	bd := BlockDoc{
 		ID:           d.ID,
@@ -595,6 +749,7 @@ func blockDefToDoc(d BlockDef) BlockDoc {
 		MaterialID:   d.MaterialID,
 		Emissive:     d.Emissive,
 		LightOpacity: d.LightOpacity,
+		Color:        d.Color,
 	}
 	if d.EmissiveRGB != ([3]uint8{}) {
 		bd.EmissiveRGB = []int{int(d.EmissiveRGB[0]), int(d.EmissiveRGB[1]), int(d.EmissiveRGB[2])}
@@ -638,6 +793,7 @@ func blockDocToDef(b BlockDoc) BlockDef {
 		Emissive:     b.Emissive,
 		LightOpacity: b.LightOpacity,
 		Shape:        b.Shape,
+		Color:        b.Color,
 	}
 	if len(b.EmissiveRGB) == 3 {
 		def.EmissiveRGB = [3]uint8{

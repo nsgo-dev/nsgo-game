@@ -1,6 +1,7 @@
 package voxel
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"math/bits"
@@ -36,6 +37,16 @@ type WorldConfig struct {
 	// Registry defines block properties. Nil creates a new empty Registry
 	// where Air (0) is empty and any non-zero BlockID is opaque and solid.
 	Registry *Registry
+	// Materials optionally names the material file each MaterialID draws with, saved as [WorldDoc.Materials]; IDs must be distinct and paths relative *.material.yaml paths.
+	Materials []MaterialRef
+}
+
+// MaterialRef names the resource material file the faces of every block with one [BlockDef.MaterialID] draw with.
+type MaterialRef struct {
+	// ID is the BlockDef.MaterialID the material applies to.
+	ID uint32
+	// Path is the slash-separated path of the *.material.yaml file relative to the world file's directory; resolve it with [ResolveMaterialPath].
+	Path string
 }
 
 // Chunk stores a cubic N x N x N grid of [BlockID] values in (y, z, x) order
@@ -286,6 +297,7 @@ type World struct {
 	mask          int
 	voxelSize     float32
 	registry      *Registry
+	materials     []MaterialRef
 	hasMinChunkY  bool
 	minChunkY     int
 	rgbChunkCount int
@@ -324,6 +336,18 @@ func NewWorld(cfg WorldConfig) (*World, error) {
 	if reg == nil {
 		reg = NewRegistry()
 	}
+	var materials []MaterialRef
+	if len(cfg.Materials) > 0 {
+		docs := make([]MaterialDoc, len(cfg.Materials))
+		for i, m := range cfg.Materials {
+			docs[i] = MaterialDoc(m)
+		}
+		if err := validateMaterials(docs); err != nil {
+			return nil, err
+		}
+		materials = slices.Clone(cfg.Materials)
+		slices.SortFunc(materials, func(a, b MaterialRef) int { return cmp.Compare(a.ID, b.ID) })
+	}
 	return &World{
 		chunks:    make(map[ChunkCoord]*Chunk),
 		airLight:  make(map[ChunkCoord]*airLightChunk),
@@ -333,7 +357,16 @@ func NewWorld(cfg WorldConfig) (*World, error) {
 		mask:      size - 1,
 		voxelSize: vs,
 		registry:  reg,
+		materials: materials,
 	}, nil
+}
+
+// Materials returns a copy of the world's material files sorted by ID, or nil when it names none.
+func (w *World) Materials() []MaterialRef {
+	if w == nil {
+		return nil
+	}
+	return slices.Clone(w.materials)
 }
 
 // ChunkSize returns the edge length N of each cubic chunk.

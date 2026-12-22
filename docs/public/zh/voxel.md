@@ -181,6 +181,43 @@ res := mover.Move(w, math3d.Vec3{X: 4.0}, dt) // 分轴 Y -> X -> Z 扫掠滑行
 _ = res
 ```
 
+## 材质与方块颜色
+
+世界文件可以写明方块的外观。`materials` 为每个 `materialId` 指定一个 [resource](resources.md) 材质文件，路径相对于世界文件（Kiln 写出 `<world>.materials/<id>.material.yaml`）；世界一旦列出材质，调色板中每个方块的 `materialId` 都必须在其中。方块的 `color`（sRGB 不透明 CSS 颜色）会乘进 `ChunkMesh.Colors`，无论是否开启 `Lighting`，因此多种颜色的方块可共用一个材质、一次绘制调用；这类材质需设 `vertexColors: true`。开启 `Lighting` 时，方块颜色与顶点光照相乘，因此 `emissiveRGB` 彩色光照到彩色方块上的效果与照在涂色表面上相同。
+
+```yaml
+materials:
+  - id: 0
+    path: hill.materials/0.material.yaml
+palette:
+  - id: 1
+    name: moss
+    color: '#5f8a3c'
+  - id: 2
+    name: lantern
+    transparent: true
+    emissiveRGB: [15, 10, 6]
+```
+
+`voxel.LoadFS` 从文件系统加载世界，材质文件缺失时拒绝加载；用 `voxel.ResolveMaterialPath` 解析每个路径，并以各 `ChunkMesh.SubMeshes` 的 `MaterialID` 对应材质绘制。`game check` 会在写出路径的那一行报告不存在的材质路径或无法加载的材质文件。
+
+```go
+const world = "levels/hill.voxel.yaml"
+w, _, err := voxel.LoadFS(fsys, world)
+if err != nil {
+	return err
+}
+lib := resource.NewLibrary(fsys)
+materials := make(map[uint32]*resource.Material)
+for _, m := range w.Materials() {
+	mat, err := lib.Material(voxel.ResolveMaterialPath(world, m.Path))
+	if err != nil {
+		return err
+	}
+	materials[m.ID] = mat
+}
+```
+
 ## YAML 保存与加载
 
 世界可序列化为确定性、带版本号的 YAML 文本：调色板按 ID 排序、非空区块按坐标排序，区块体素按 `(y, z, x)` 顺序游程编码（`"id*count"` 或 `"id"`）。未知 YAML 字段与尾随文档都会被拒绝，错误以 `*loaderr.Error` 返回并附带文件、行列号、字段路径与修复建议：

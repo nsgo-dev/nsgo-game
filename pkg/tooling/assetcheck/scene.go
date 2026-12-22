@@ -2169,7 +2169,15 @@ func (s *sceneCheck) lightProjector(light *sceneformat.LightDoc, steps ...string
 func (s *sceneCheck) material(ref string, steps ...string) {
 	line := s.line(steps...)
 	p, ok := s.fileRef(s.path, line, s.project, ref, "material")
-	if !ok || s.materials[p] {
+	if !ok {
+		return
+	}
+	s.materialFile(p)
+}
+
+// materialFile checks, once, that the material file at p holds a valid material whose textures, relative to s.project, exist and decode, reporting a fault inside the file against the file itself.
+func (s *sceneCheck) materialFile(p string) {
+	if s.materials[p] {
 		return
 	}
 	s.materials[p] = true

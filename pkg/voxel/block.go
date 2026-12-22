@@ -188,6 +188,8 @@ type BlockDef struct {
 	// ShapeQuads lists explicit oriented quads in [0, 1]^3 when Shape is
 	// [ShapeCustom].
 	ShapeQuads []ShapeQuad
+	// Color is an optional opaque CSS color in sRGB, such as "#c8a165", that meshing multiplies into ChunkMesh.Colors, so blocks of many colors can share one MaterialID and one draw call, as a voxel palette does. Empty is white.
+	Color string
 }
 
 // Sentinel errors returned by Registry operations.
@@ -219,6 +221,7 @@ type blockEntry struct {
 	lightOpacity   uint8
 	shape          BlockShape
 	materialID     uint32
+	color          math3d.Vec3 // BlockDef.Color in linear RGB, white when unset
 }
 
 // Registry maps block IDs and names to their [BlockDef] properties.
@@ -231,6 +234,8 @@ type Registry struct {
 	fast         []blockEntry // indexed directly by BlockID for zero-map-lookup meshing
 	customShapes map[BlockID]customShapeData
 	nextID       BlockID
+	// anyColor reports whether a registered block sets Color, so meshing fills vertex colors for it only when a world uses block colors.
+	anyColor bool
 }
 
 // NewRegistry returns a Registry containing only [Air] (ID 0, name "air").
@@ -245,7 +250,7 @@ func NewRegistry() *Registry {
 		byID:   map[BlockID]BlockDef{Air: air},
 		byName: map[string]BlockID{"air": Air},
 		fast: []blockEntry{
-			{flags: flagRegistered | flagTransparent | flagNonSolid},
+			{flags: flagRegistered | flagTransparent | flagNonSolid, color: white},
 		},
 		nextID: 1,
 	}
@@ -278,6 +283,10 @@ func (r *Registry) Register(def BlockDef) (BlockID, error) {
 	if err := validateBlockShapeDef(def.Shape, def.ShapeBoxes, def.ShapeQuads); err != nil {
 		return 0, fmt.Errorf("%w: %v", ErrInvalidBlock, err)
 	}
+	color, err := parseBlockColor(def.Color)
+	if err != nil {
+		return 0, fmt.Errorf("%w: color: %v", ErrInvalidBlock, err)
+	}
 	if _, exists := r.byName[def.Name]; exists {
 		return 0, fmt.Errorf("%w: block name %q already registered", ErrDuplicateBlock, def.Name)
 	}
@@ -304,7 +313,7 @@ func (r *Registry) Register(def BlockDef) (BlockID, error) {
 
 	r.byID[def.ID] = def
 	r.byName[def.Name] = def.ID
-	r.setFast(def)
+	r.setFast(def, color)
 	return def.ID, nil
 }
 
@@ -322,7 +331,7 @@ func (r *Registry) hasID(id BlockID) bool {
 	return ok
 }
 
-func (r *Registry) setFast(def BlockDef) {
+func (r *Registry) setFast(def BlockDef, color math3d.Vec3) {
 	idx := int(def.ID)
 	if idx >= len(r.fast) {
 		grown := make([]blockEntry, idx+1)
@@ -357,7 +366,9 @@ func (r *Registry) setFast(def BlockDef) {
 		lightOpacity:   def.LightOpacity,
 		shape:          effShape,
 		materialID:     def.MaterialID,
+		color:          color,
 	}
+	r.anyColor = r.anyColor || def.Color != ""
 	if effShape == ShapeCustom {
 		if r.customShapes == nil {
 			r.customShapes = make(map[BlockID]customShapeData)
@@ -472,6 +483,14 @@ func (r *Registry) MaterialID(id BlockID) uint32 {
 		return 0
 	}
 	return r.fast[id].materialID
+}
+
+// Color returns the linear RGB color meshing multiplies into the vertex colors of id's faces: [BlockDef.Color] converted from sRGB, or white (1, 1, 1) when it is unset or id is unregistered.
+func (r *Registry) Color(id BlockID) math3d.Vec3 {
+	if r == nil || int(id) >= len(r.fast) || r.fast[id].flags&flagRegistered == 0 {
+		return white
+	}
+	return r.fast[id].color
 }
 
 // Emissive returns the effective block light emission level (0..15) of id
