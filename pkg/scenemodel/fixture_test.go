@@ -38,6 +38,13 @@ func crateTexture() *image.NRGBA {
 // crateGLB builds a binary glTF model with the same bytes on every run: node "Crate" draws mesh "CrateMesh", a 1 m box textured with crateTexture, and its child node "Lid", 0.6 m above it and turned a quarter turn about Y, draws mesh "LidMesh", a box 1.1 wide, 0.2 tall and 1.1 deep in an untextured brass material.
 func crateGLB(t testing.TB) []byte {
 	t.Helper()
+	quarter := float32(math.Sqrt2 / 2)
+	return crateGLBWithLidRotation(t, []float32{0, quarter, 0, quarter})
+}
+
+// crateGLBWithLidRotation builds crateGLB's model with the Lid node's glTF rotation set to lidRotation, or with no rotation when lidRotation is nil. A lid without rotation places its part with exact arithmetic, so a golden that pins exported bytes does not depend on how an architecture rounds a quaternion turned into a matrix.
+func crateGLBWithLidRotation(t testing.TB, lidRotation []float32) []byte {
+	t.Helper()
 	box, err := scenemodel.PrimitiveMesh("box")
 	if err != nil {
 		t.Fatal(err)
@@ -113,14 +120,17 @@ func crateGLB(t testing.TB) []byte {
 			"material":   material,
 		}
 	}
-	quarter := float32(math.Sqrt2 / 2)
+	lid := map[string]any{"name": "Lid", "mesh": 1, "translation": []float32{0, 0.6, 0}}
+	if lidRotation != nil {
+		lid["rotation"] = lidRotation
+	}
 	doc := map[string]any{
 		"asset":  map[string]any{"version": "2.0", "generator": "scenemodel test fixture"},
 		"scene":  0,
 		"scenes": []any{map[string]any{"name": "Scene", "nodes": []int{0}}},
 		"nodes": []any{
 			map[string]any{"name": "Crate", "mesh": 0, "children": []int{1}},
-			map[string]any{"name": "Lid", "mesh": 1, "translation": []float32{0, 0.6, 0}, "rotation": []float32{0, quarter, 0, quarter}},
+			lid,
 		},
 		"meshes": []any{
 			map[string]any{"name": "CrateMesh", "primitives": []any{primitive(crate, 0)}},
