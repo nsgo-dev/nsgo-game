@@ -319,6 +319,24 @@ type FoliageLayer struct {
 	CastShadows *bool
 	// Instances are the layer's hand-placed instances, which ExplicitInstances resolves; Scatter does not include them.
 	Instances []FoliageInstanceDoc
+	// ImpostorEnabled enables the distant octahedral impostor tier beyond full-3D foliage draw distance.
+	ImpostorEnabled bool
+	// ImpostorStartDistance is the optional world-unit distance where full-3D foliage transitions to impostors.
+	// When <= 0, the effective full-3D max distance (from QualityProfile and BaseMaxDistance) is used.
+	ImpostorStartDistance float32
+	// ImpostorMaxDistance is the maximum world-unit distance at which impostor instances remain visible.
+	ImpostorMaxDistance float32
+	// ImpostorCrossFadeWidth is the optional world-unit transition band width ending at the full-3D cutoff
+	// over which full-3D instances fade out while impostors fade in with complementary Bayer dithering (#4290).
+	ImpostorCrossFadeWidth float32
+	// ImpostorFadeStartRatio is the fraction of ImpostorMaxDistance in [0, 1] where distant impostors begin
+	// fading out to 0; zero defaults to QualityProfile.FadeStartRatio (or 0.85 when zero).
+	ImpostorFadeStartRatio float32
+}
+
+// HasImpostor reports whether l configures a distant octahedral impostor tier.
+func (l FoliageLayer) HasImpostor() bool {
+	return l.ImpostorMaxDistance > 0 && (l.ImpostorEnabled || l.ImpostorStartDistance > 0 || l.BaseMaxDistance > 0)
 }
 
 // CastsShadows reports whether instances in l cast shadows (true when CastShadows is nil or *CastShadows is true).
@@ -356,6 +374,16 @@ type FoliageInstance struct {
 	Transform math3d.Mat4
 	Fade      float32 // 1.0 inside fade start distance, smoothly transitioning to 0.0 at MaxDistance
 	Phase     float32 // deterministic per-instance wind phase offset in [0, 2*pi)
+}
+
+// FoliageImpostorInstance is a visible distant foliage instance routed to an octahedral impostor batch.
+type FoliageImpostorInstance struct {
+	Transform math3d.Mat4
+	// Fade is the visibility / Bayer-dither fade factor in (0, 1].
+	Fade float32
+	// CrossFadeIn is true while this instance is cross-fading in against a fading-out full-3D instance,
+	// signaling renderers to invert the Bayer dither pattern for hole-free transitions (#4290).
+	CrossFadeIn bool
 }
 
 type foliageChunk struct {
@@ -708,6 +736,210 @@ func (f *FoliageField) CollectVisible(
 	}
 
 	return out
+}
+
+// CollectVisibleTiers culls f against frustum and splits visible instances into near
+// full-3D mesh instances (meshOut) and distant octahedral impostor instances (impostorOut)
+// in a single chunked traversal.
+//
+// When the layer does not configure an active impostor tier extending beyond the effective
+// full-3D draw distance, CollectVisibleTiers delegates to [FoliageField.CollectVisible] and
+// returns an empty impostorOut. Passing back slices from the previous frame avoids heap
+// allocations in steady state.
+func (f *FoliageField) CollectVisibleTiers(
+	camPos math3d.Vec3,
+	frustum math3d.Frustum,
+	quality QualityProfile,
+	meshOut []FoliageInstance,
+	impostorOut []FoliageImpostorInstance,
+) ([]FoliageInstance, []FoliageImpostorInstance) {
+	impostorOut = impostorOut[:0]
+	if f == nil || len(f.chunks) == 0 {
+		return meshOut[:0], impostorOut
+	}
+	if !f.Layer.HasImpostor() {
+		return f.CollectVisible(camPos, frustum, quality, meshOut), impostorOut
+	}
+
+	fullEnd := effectiveMaxDistance(quality.MaxDistance, f.Layer.BaseMaxDistance)
+	if f.Layer.ImpostorStartDistance > 0 {
+		if fullEnd <= 0 || f.Layer.ImpostorStartDistance < fullEnd {
+			fullEnd = f.Layer.ImpostorStartDistance
+		}
+	}
+	impMax := f.Layer.ImpostorMaxDistance
+	if impMax <= 0 || (fullEnd > 0 && impMax <= fullEnd) {
+		return f.CollectVisible(camPos, frustum, quality, meshOut), impostorOut
+	}
+
+	meshOut = meshOut[:0]
+	densityScale := math3d.Clamp(quality.DensityScale, 0, 1)
+	if densityScale <= 0 {
+		return meshOut, impostorOut
+	}
+
+	// Determine mesh fade-out / impostor cross-fade band [meshFadeStart, fullEnd].
+	var meshFadeStart float32
+	if fullEnd > 0 {
+		if f.Layer.ImpostorCrossFadeWidth > 0 {
+			meshFadeStart = max(0, fullEnd-f.Layer.ImpostorCrossFadeWidth)
+		} else {
+			meshFadeStart = fullEnd * math3d.Clamp(quality.FadeStartRatio, 0, 1)
+		}
+	}
+	meshFadeSpan := fullEnd - meshFadeStart
+	invMeshFadeSpan := float32(0)
+	if meshFadeSpan > 1e-6 {
+		invMeshFadeSpan = 1 / meshFadeSpan
+	}
+
+	// Determine far fade-out tail [impFadeStart, impMax] for distant impostors.
+	impFadeRatio := f.Layer.ImpostorFadeStartRatio
+	if impFadeRatio <= 0 {
+		impFadeRatio = quality.FadeStartRatio
+	}
+	if impFadeRatio <= 0 {
+		impFadeRatio = 0.85
+	}
+	impFadeRatio = math3d.Clamp(impFadeRatio, 0, 1)
+	impFadeStart := impMax * impFadeRatio
+	if impFadeStart < fullEnd {
+		impFadeStart = fullEnd
+	}
+	impFadeSpan := impMax - impFadeStart
+	invImpFadeSpan := float32(0)
+	if impFadeSpan > 1e-6 {
+		invImpFadeSpan = 1 / impFadeSpan
+	}
+
+	impMaxSq := impMax * impMax
+	meshFadeStartSq := meshFadeStart * meshFadeStart
+	planes := frustum.Planes
+	transforms := f.transforms
+
+	for i := range f.chunks {
+		ch := &f.chunks[i]
+		minD2, maxD2 := aabbMinMaxDistSq(ch.bounds, camPos)
+		if minD2 > impMaxSq {
+			continue
+		}
+
+		rel := classifyAABBFrustum(planes, ch.bounds)
+		if rel == frustumOutside {
+			continue
+		}
+
+		limit := ch.count
+		if densityScale < 1 {
+			limit = int(float32(ch.count)*densityScale + 0.5)
+			if limit <= 0 {
+				continue
+			}
+			if limit > ch.count {
+				limit = ch.count
+			}
+		}
+
+		chunkSlice := transforms[ch.start : ch.start+limit]
+		chunkRadii := f.radii[ch.start : ch.start+limit]
+		chunkPhases := f.phases[ch.start : ch.start+limit]
+
+		// Fast path: entire chunk is inside frustum and strictly within full-3D near range.
+		if rel == frustumInside && fullEnd > 0 && maxD2 <= meshFadeStartSq {
+			for j := range chunkSlice {
+				meshOut = append(meshOut, FoliageInstance{
+					Transform: chunkSlice[j],
+					Fade:      1,
+					Phase:     chunkPhases[j],
+				})
+			}
+			continue
+		}
+
+		for j := range chunkSlice {
+			m := &chunkSlice[j]
+			r := chunkRadii[j]
+			px, py, pz := m[12], m[13], m[14]
+
+			dx := px - camPos.X
+			dy := py - camPos.Y
+			dz := pz - camPos.Z
+			d2 := dx*dx + dy*dy + dz*dz
+
+			reach := float32(0)
+			if f.sphereDist {
+				reach = r
+			}
+			farLimit := impMax + reach
+			if d2 >= farLimit*farLimit {
+				continue
+			}
+
+			if rel != frustumInside && !sphereInFrustumPlanes(planes, px, py, pz, -r) {
+				continue
+			}
+
+			dist := float32(math.Sqrt(float64(d2))) - reach
+			if dist < 0 {
+				dist = 0
+			}
+
+			// Pure near 3D mesh range.
+			if fullEnd > 0 && dist <= meshFadeStart {
+				meshOut = append(meshOut, FoliageInstance{
+					Transform: *m,
+					Fade:      1,
+					Phase:     chunkPhases[j],
+				})
+				continue
+			}
+
+			// Compute far fade for impostor tier.
+			farFade := float32(1)
+			if dist > impFadeStart {
+				if invImpFadeSpan == 0 {
+					continue
+				}
+				t := math3d.Clamp((dist-impFadeStart)*invImpFadeSpan, 0, 1)
+				farFade = 1 - t*t*(3-2*t)
+				if farFade <= 0 {
+					continue
+				}
+			}
+
+			// Cross-fade band: emit fading-out full-3D mesh + fading-in complementary impostor.
+			if fullEnd > 0 && dist < fullEnd && invMeshFadeSpan > 0 {
+				t := math3d.Clamp((dist-meshFadeStart)*invMeshFadeSpan, 0, 1)
+				s := t * t * (3 - 2*t)
+				meshFade := 1 - s
+				if meshFade > 0 {
+					meshOut = append(meshOut, FoliageInstance{
+						Transform: *m,
+						Fade:      meshFade,
+						Phase:     chunkPhases[j],
+					})
+				}
+				impFade := s * farFade
+				if impFade > 0 {
+					impostorOut = append(impostorOut, FoliageImpostorInstance{
+						Transform:   *m,
+						Fade:        impFade,
+						CrossFadeIn: true,
+					})
+				}
+				continue
+			}
+
+			// Pure distant impostor range.
+			impostorOut = append(impostorOut, FoliageImpostorInstance{
+				Transform:   *m,
+				Fade:        farFade,
+				CrossFadeIn: false,
+			})
+		}
+	}
+
+	return meshOut, impostorOut
 }
 
 // CollectOutsideFrustum appends scattered instances within effective draw

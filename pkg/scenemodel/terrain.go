@@ -84,6 +84,12 @@ type TerrainFoliage struct {
 	Parts []FoliagePart
 	// Quality overrides the foliage culling quality profile; the zero value uses world3d.DefaultQualityProfile(world3d.QualityHigh).
 	Quality world3d.QualityProfile
+	// ImpostorAtlas is an optional baked octahedral impostor atlas drawn in a single
+	// instanced draw call for distant instances beyond the full-3D foliage distance.
+	// Call [TerrainFoliage.BakeImpostor] to generate one from Parts, or assign a pre-baked atlas.
+	ImpostorAtlas *render3d.ImpostorAtlas
+	// ImpostorUpload optionally configures GPU upload parameters (alpha cutoff, parallax) for ImpostorAtlas.
+	ImpostorUpload render3d.ImpostorAtlasUpload
 	// defaultRadius is the mesh bounding radius at scale 1 used when Doc.BoundingRadius <= 0.
 	defaultRadius float32
 }
@@ -305,6 +311,14 @@ func (t *Terrain) RebuildFoliage() error {
 		}
 		if layer.BoundingRadius <= 0 && fl.defaultRadius > 0 {
 			layer.BoundingRadius = fl.defaultRadius
+		}
+		if fl.Field != nil {
+			prev := fl.Field.Layer
+			layer.ImpostorEnabled = prev.ImpostorEnabled
+			layer.ImpostorStartDistance = prev.ImpostorStartDistance
+			layer.ImpostorMaxDistance = prev.ImpostorMaxDistance
+			layer.ImpostorCrossFadeWidth = prev.ImpostorCrossFadeWidth
+			layer.ImpostorFadeStartRatio = prev.ImpostorFadeStartRatio
 		}
 		fl.Field = world3d.Scatter(t.Heightmap, layer, math3d.AABB{})
 	}
