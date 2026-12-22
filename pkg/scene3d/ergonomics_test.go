@@ -243,6 +243,29 @@ func TestNodeLookAt(t *testing.T) {
 	if !n.Local.Rot.ApproxEqual(origRot, eps) {
 		t.Fatalf("LookAt under singular parent mutated rotation: got %v, want %v", n.Local.Rot, origRot)
 	}
+
+	// LookAt recovers cleanly when Local.Rot was previously corrupted (NaN or zero quaternion).
+	corrupt := scene3d.NewNode("corrupt")
+	corrupt.SetPosition(math3d.Vec3{X: 0, Y: 1, Z: 5})
+	corrupt.SetRotation(math3d.Quat{X: nan, Y: nan, Z: nan, W: nan})
+	corrupt.LookAt(math3d.Vec3{X: 0, Y: 1, Z: -5}, math3d.Vec3Up())
+	if math.IsNaN(float64(corrupt.Local.Rot.X)) || math.IsNaN(float64(corrupt.Local.Rot.W)) {
+		t.Fatalf("LookAt failed to recover from NaN Local.Rot: %v", corrupt.Local.Rot)
+	}
+	if got := corrupt.LocalDirToWorld(math3d.Vec3Forward()).Norm(); !got.ApproxEqual(math3d.Vec3Forward(), eps) {
+		t.Fatalf("recovered LookAt forward = %v, want (0,0,-1)", got)
+	}
+
+	// Large parent scale (>= 1e6) is handled without normDir64 rejecting the inverse-transformed direction.
+	hugeParent := scene3d.NewNode("hugeParent")
+	hugeParent.SetScale(math3d.Vec3{X: 1e6, Y: 1e6, Z: 1e6})
+	hugeChild := scene3d.NewNode("hugeChild")
+	hugeChild.SetPosition(math3d.Vec3{X: 0, Y: 0, Z: 0})
+	_ = hugeParent.AddChild(hugeChild)
+	hugeChild.LookAt(math3d.Vec3{X: 1e6, Y: 0, Z: 0}, math3d.Vec3Up())
+	if got := hugeChild.LocalDirToWorld(math3d.Vec3Forward()).Norm(); !got.ApproxEqual(math3d.Vec3Right(), 1e-3) {
+		t.Fatalf("LookAt under 1e6 parent scale forward = %v, want (1,0,0)", got)
+	}
 }
 
 func TestNodeLocalWorldConversion(t *testing.T) {

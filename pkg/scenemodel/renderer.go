@@ -1275,7 +1275,10 @@ type Renderer struct {
 	morphedParts     int
 
 	queue            render3d.Queue
-	beforeRenderSeen map[*scene3d.Node]struct{}
+	beforeRenderSeen       map[*scene3d.Node]struct{}
+	beforeRenderChain      []*scene3d.Node
+	beforeRenderBatches    []render3d.InstanceBatch
+	beforeRenderTransforms []math3d.Mat4
 	occ              *render3d.OcclusionBuffer
 	occluders        []render3d.Occluder
 	items            []render3d.DrawItem
@@ -1688,8 +1691,13 @@ func (r *Renderer) writeDecalLights(lights render3d.LightRig, local []render3d.C
 	r.decalRenderer.WriteLights(ambient, dl)
 }
 
-// prepareDecals uploads the lit decals the shaders apply (writeSceneDecals) and projects the base Built's other decals onto the parts of every registered Built for the unlit overlay, uploading the geometry only when a decal, a receiver's world matrix, layer, visibility or shader, the renderer's layer mask or whether it shades lit decals changed since the last upload. A receiver takes a decal when it is visible and enabled, its layer matches both the decal's LayerMask and the renderer's layer mask, its world bounds overlap the decal's box, and sceneDecalOverlay leaves the decal to the overlay there.
+// prepareDecals uploads the lit decals the shaders apply (writeSceneDecals) and projects the base Built's other decals onto the parts of every registered Built for the unlit overlay, using the renderer's current layer mask.
 func (r *Renderer) prepareDecals() error {
+	return r.prepareDecalsForMask(effectiveViewLayerMask(r.queue.LayerMask, 0))
+}
+
+// prepareDecalsForMask uploads the lit decals the shaders apply (writeSceneDecals) and projects the base Built's other decals onto the parts of every registered Built for the unlit overlay, uploading the geometry only when a decal, a receiver's world matrix, layer, visibility or shader, the effective view layer mask or whether it shades lit decals changed since the last upload. A receiver takes a decal when it is visible and enabled, its layer matches both the decal's LayerMask and viewMask (where 0 matches nothing), its world bounds overlap the decal's box, and sceneDecalOverlay leaves the decal to the overlay there.
+func (r *Renderer) prepareDecalsForMask(viewMask uint32) error {
 	if r.decalRenderer == nil {
 		return nil
 	}
@@ -1710,10 +1718,7 @@ func (r *Renderer) prepareDecals() error {
 			changed = true
 		}
 	}
-	queueMask := r.queue.LayerMask
-	if queueMask == 0 {
-		queueMask = scene3d.LayerAll
-	}
+	queueMask := viewMask
 	if queueMask != r.decalQueueMask {
 		r.decalQueueMask = queueMask
 		changed = true
@@ -4051,28 +4056,54 @@ func (r *Renderer) LayerMask() uint32 {
 	return r.queue.LayerMask
 }
 
-// combineCameraLayerMask intersects the renderer's LayerMask and the camera's
-// LayerMask (each treating 0 as scene3d.LayerAll). It returns disjoint=true
-// when both masks are non-zero and share no bits, so nothing should be drawn.
-func combineCameraLayerMask(rendererMask, camMask uint32) (mask uint32, disjoint bool) {
+// effectiveViewLayerMask intersects the renderer's LayerMask and the camera's
+// LayerMask (each treating 0 as scene3d.LayerAll). The returned mask is
+// unambiguous: 0 means disjoint masks that match nothing, while non-zero masks
+// match the set bits directly.
+func effectiveViewLayerMask(rendererMask, camMask uint32) uint32 {
 	if rendererMask == 0 {
-		return camMask, false
+		rendererMask = scene3d.LayerAll
 	}
 	if camMask == 0 {
-		return rendererMask, false
+		camMask = scene3d.LayerAll
 	}
-	combined := rendererMask & camMask
-	if combined == 0 {
-		return 0, true
-	}
-	return combined, false
+	return rendererMask & camMask
 }
 
-// invokeBeforeRender calls Node.OnBeforeRender(cam) at most once per unique
-// surviving node in r.plan, and refreshes surviving ResolvedDraw transforms if
-// any callback ran (so transform mutations take effect for the current draw).
+// nodeEffectiveSkipFrustumCull reports whether n or any ancestor has SkipFrustumCull set.
+func nodeEffectiveSkipFrustumCull(n *scene3d.Node) bool {
+	for cur := n; cur != nil; cur = cur.Parent() {
+		if cur.SkipFrustumCull {
+			return true
+		}
+	}
+	return false
+}
+
+func canInstanceTogetherDraw(a, b render3d.ResolvedDraw) bool {
+	return a.PipelineID == b.PipelineID &&
+		a.MaterialID == b.MaterialID &&
+		a.MeshID == b.MeshID &&
+		a.Blend == b.Blend &&
+		a.Layer == b.Layer &&
+		a.Fade == b.Fade &&
+		a.InvertDither == b.InvertDither
+}
+
+// invokeBeforeRender calls Node.OnBeforeRender(cam) top-down at most once per
+// unique surviving node (including ancestors such as glTF object roots) in
+// r.plan. When any callback ran, it prunes draws hidden or disabled by the
+// callbacks, refreshes surviving ResolvedDraw transforms, rebuilds
+// r.plan.Batches, and refreshes r.items[:r.baseItemCount] for shadow passes.
 func (r *Renderer) invokeBeforeRender(cam *scene3d.Camera) {
 	ran := false
+	defer func() {
+		if ran {
+			clear(r.beforeRenderSeen)
+		}
+		clear(r.beforeRenderChain)
+		r.beforeRenderChain = r.beforeRenderChain[:0]
+	}()
 	visit := func(draws []render3d.ResolvedDraw) {
 		for i := range draws {
 			rd := &draws[i]
@@ -4083,23 +4114,31 @@ func (r *Renderer) invokeBeforeRender(cam *scene3d.Camera) {
 			if pr == nil || pr.drawable == nil || pr.drawable.Node == nil {
 				continue
 			}
-			n := pr.drawable.Node
-			if n.OnBeforeRender == nil {
-				continue
-			}
-			if !ran {
-				if r.beforeRenderSeen == nil {
-					r.beforeRenderSeen = make(map[*scene3d.Node]struct{})
-				} else {
-					clear(r.beforeRenderSeen)
+			r.beforeRenderChain = r.beforeRenderChain[:0]
+			for cur := pr.drawable.Node; cur != nil; cur = cur.Parent() {
+				if cur.OnBeforeRender != nil {
+					r.beforeRenderChain = append(r.beforeRenderChain, cur)
 				}
 			}
-			if _, seen := r.beforeRenderSeen[n]; seen {
-				continue
+			for j := len(r.beforeRenderChain) - 1; j >= 0; j-- {
+				cur := r.beforeRenderChain[j]
+				if !cur.EffectiveVisible() || !cur.EffectiveEnabled() || cur.OnBeforeRender == nil {
+					continue
+				}
+				if !ran {
+					if r.beforeRenderSeen == nil {
+						r.beforeRenderSeen = make(map[*scene3d.Node]struct{})
+					} else {
+						clear(r.beforeRenderSeen)
+					}
+				}
+				if _, seen := r.beforeRenderSeen[cur]; seen {
+					continue
+				}
+				r.beforeRenderSeen[cur] = struct{}{}
+				ran = true
+				cur.OnBeforeRender(cam)
 			}
-			r.beforeRenderSeen[n] = struct{}{}
-			ran = true
-			n.OnBeforeRender(cam)
 		}
 	}
 	visit(r.plan.Opaque)
@@ -4107,22 +4146,87 @@ func (r *Renderer) invokeBeforeRender(cam *scene3d.Camera) {
 	if !ran {
 		return
 	}
-	refresh := func(draws []render3d.ResolvedDraw) {
+	refreshDraws := func(draws []render3d.ResolvedDraw) ([]render3d.ResolvedDraw, int) {
+		w := 0
+		pruned := 0
 		for i := range draws {
-			rd := &draws[i]
+			rd := draws[i]
 			if rd.PipelineID == fogVolumePipelineID {
+				draws[w] = rd
+				w++
 				continue
 			}
 			pr := r.partRecordFor(rd.ID)
-			if pr == nil || pr.drawable == nil || pr.drawable.Node == nil {
-				continue
+			if pr != nil && pr.drawable != nil && pr.drawable.Node != nil {
+				if !pr.drawable.Node.EffectiveVisible() || !pr.drawable.Node.EffectiveEnabled() {
+					pruned++
+					continue
+				}
+				rd.Transform = drawableWorldMatrix(pr.drawable)
 			}
-			rd.Transform = drawableWorldMatrix(pr.drawable)
+			draws[w] = rd
+			w++
 		}
+		return draws[:w], pruned
 	}
-	refresh(r.plan.Opaque)
-	refresh(r.plan.Transparent)
-	clear(r.beforeRenderSeen)
+	var prunedOpaque, prunedTrans int
+	r.plan.Opaque, prunedOpaque = refreshDraws(r.plan.Opaque)
+	r.plan.Transparent, prunedTrans = refreshDraws(r.plan.Transparent)
+
+	nOpaque := len(r.plan.Opaque)
+	if cap(r.beforeRenderTransforms) < nOpaque {
+		r.beforeRenderTransforms = make([]math3d.Mat4, nOpaque)
+	} else {
+		r.beforeRenderTransforms = r.beforeRenderTransforms[:nOpaque]
+	}
+	for i := range r.plan.Opaque {
+		r.beforeRenderTransforms[i] = r.plan.Opaque[i].Transform
+	}
+	r.beforeRenderBatches = r.beforeRenderBatches[:0]
+	for i := 0; i < nOpaque; {
+		first := r.plan.Opaque[i]
+		end := i + 1
+		if !r.queue.DisableInstancing {
+			for end < nOpaque && canInstanceTogetherDraw(first, r.plan.Opaque[end]) {
+				end++
+			}
+		}
+		r.beforeRenderBatches = append(r.beforeRenderBatches, render3d.InstanceBatch{
+			PipelineID: first.PipelineID,
+			MaterialID: first.MaterialID,
+			MeshID:     first.MeshID,
+			Blend:      first.Blend,
+			Transforms: r.beforeRenderTransforms[i:end:end],
+			Triangles:  first.Triangles,
+			Vertices:   first.Vertices,
+		})
+		i = end
+	}
+	r.plan.Batches = r.beforeRenderBatches
+
+	if prunedTotal := prunedOpaque + prunedTrans; prunedTotal > 0 {
+		r.plan.Stats.VisibleItems = max(0, r.plan.Stats.VisibleItems-prunedTotal)
+		r.plan.Stats.CulledItems += prunedTotal
+		r.plan.Stats.OpaqueDraws = len(r.plan.Opaque)
+		r.plan.Stats.TransparentDraws = len(r.plan.Transparent)
+		r.plan.Stats.InstancedBatches = len(r.plan.Batches)
+		r.plan.Stats.TotalDrawCalls = r.plan.Stats.InstancedBatches + r.plan.Stats.TransparentDraws
+	}
+
+	for i := range r.items[:r.baseItemCount] {
+		it := &r.items[i]
+		pr := r.partRecordFor(it.ID)
+		if pr == nil || pr.drawable == nil || pr.drawable.Node == nil {
+			continue
+		}
+		if !pr.drawable.Node.EffectiveVisible() || !pr.drawable.Node.EffectiveEnabled() {
+			it.Shadow = render3d.ShadowOff
+			continue
+		}
+		world := drawableWorldMatrix(pr.drawable)
+		it.Transform = world
+		it.WorldBounds = r.partBounds(pr).Transform(world)
+	}
 }
 
 // Visible reports whether any part of the scene object named objectID survived
@@ -4721,7 +4825,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				Layer:           d.Node.Layer,
 				ExtraCullMargin: d.ExtraCullMargin,
 				SkipOcclusion:   d.SkipOcclusion,
-				SkipFrustumCull: d.Node.SkipFrustumCull,
+				SkipFrustumCull: nodeEffectiveSkipFrustumCull(d.Node),
 				Visibility:      d.VisibilityRange,
 				Transform:       world,
 				WorldBounds:     bounds.Transform(world),
@@ -4810,11 +4914,6 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		}
 		if err := r.ensureClearcoatPipelineGroups(g, v&1 != 0, v&2 != 0); err != nil {
 			return fmt.Errorf("scenemodel: clearcoat-mapped pipelines: %w", err)
-		}
-	}
-	if writeGPU {
-		if err := r.prepareDecals(); err != nil {
-			return err
 		}
 	}
 	if prepShadowCasters && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive) {
@@ -4929,18 +5028,23 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	// Combine the renderer's explicit LayerMask with cam.LayerMask for this view,
 	// then restore r.queue.LayerMask so per-camera masks do not leak across eyes/views.
 	savedQueueMask := r.queue.LayerMask
-	effMask, disjointMask := combineCameraLayerMask(savedQueueMask, cam.LayerMask)
-	if disjointMask {
+	viewMask := effectiveViewLayerMask(savedQueueMask, cam.LayerMask)
+	if viewMask == 0 {
 		r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, nil, occ)
 		r.plan.Stats.TotalItems = len(r.items)
 		r.plan.Stats.CulledItems = len(r.items)
 	} else {
-		r.queue.LayerMask = effMask
+		r.queue.LayerMask = viewMask
 		// LOD levels are picked by coverage of the full frame, so a projection region draws the same levels as the full frame it is cut from.
 		r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, r.items, occ)
 		r.queue.LayerMask = savedQueueMask
 	}
 	r.invokeBeforeRender(cam)
+	if writeGPU {
+		if err := r.prepareDecalsForMask(viewMask); err != nil {
+			return render3d.RenderStats{}, err
+		}
+	}
 	r.poseSkinnedLODs(writeGPU)
 	if r.frameEyeIndex == 0 {
 		r.plan.Stats.SkinnedParts, r.plan.Stats.SkinCulledParts = r.skinnedParts, r.skinCulledParts
@@ -4948,7 +5052,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		r.plan.Stats.SkinnedParts, r.plan.Stats.SkinCulledParts = 0, r.skinCulledParts
 	}
 	r.frameEyeIndex++
-	if err := r.prepareFurs(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
+	if err := r.prepareFurs(cam, viewMask, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
 		return render3d.RenderStats{}, err
 	}
 	// RenderStats reports render3d's live GPU resource totals (render3d.ResourceTotals), which render3d.Resources and frame captures sum to; the renderer's own resident counts stand in only when nothing is tracked.
@@ -5090,10 +5194,10 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	if writeGPU {
 		particleSyncErr, r.particleSyncErr = r.particleSyncErr, nil
 	}
-	if err := r.prepareParticles(cam, writeGPU); err != nil {
+	if err := r.prepareParticles(cam, viewMask, writeGPU); err != nil {
 		return render3d.RenderStats{}, errors.Join(particleSyncErr, err)
 	}
-	if err := r.prepareBillboards(cam, writeGPU); err != nil {
+	if err := r.prepareBillboards(cam, viewMask, writeGPU); err != nil {
 		return render3d.RenderStats{}, errors.Join(particleSyncErr, err)
 	}
 	if r.gpuTimer != nil {

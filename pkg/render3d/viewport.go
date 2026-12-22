@@ -1092,7 +1092,7 @@ type ViewportContext struct {
 	ViewIndex int
 	// View is the CameraView being rendered.
 	View CameraView
-	// Camera is a per-view copy of View.Camera with Projection.Aspect matched to Viewport (unless View.PreserveAspect is true). View.Camera is never mutated.
+	// Camera is a per-view copy of View.Camera with Projection.Aspect matched to Viewport (unless View.PreserveAspect is true) and LayerMask set to View.EffectiveLayerMask(). View.Camera is never mutated.
 	Camera scene3d.Camera
 	// Uniform is the [CameraUniform] uploaded into CameraBindGroup for this view.
 	Uniform CameraUniform
@@ -1366,13 +1366,15 @@ func (r *ViewportRenderer) renderWith(
 		if !v.PreserveAspect {
 			camCopy.SetViewport(float32(pv.Width), float32(pv.Height))
 		}
+		layerMask := v.EffectiveLayerMask()
+		camCopy.LayerMask = layerMask
 		r.resolved = append(r.resolved, resolvedCameraView{
 			origIndex: idx,
 			view:      v,
 			cam:       camCopy,
 			uniform:   NewCameraUniform(&camCopy),
 			pixelVP:   pv,
-			layerMask: v.EffectiveLayerMask(),
+			layerMask: layerMask,
 		})
 	}
 

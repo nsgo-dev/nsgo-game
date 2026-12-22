@@ -302,8 +302,7 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 	return pipe, nil
 }
 
-func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
-	layerMask := render3d.EffectiveLightMask(r.queue.LayerMask)
+func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, writeGPU bool) error {
 	camPos := cam.Pos
 	camFwd := cam.Forward()
 	camRight := cam.Right()
@@ -336,6 +335,8 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
 				if layer&layerMask == 0 {
 					continue
 				}
+			} else if layerMask == 0 {
+				continue
 			}
 			em.applyTransform()
 			n := em.Emitter.TotalCount()

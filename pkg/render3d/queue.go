@@ -329,7 +329,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			stats.CulledItems++
 			continue
 		}
-		if occluder != nil && !item.SkipOcclusion && !cullBounds.Empty() && !occluder.TestAABB(cullBounds, viewProj) {
+		if occluder != nil && !item.SkipFrustumCull && !item.SkipOcclusion && !cullBounds.Empty() && !occluder.TestAABB(cullBounds, viewProj) {
 			stats.CulledItems++
 			stats.Occluded++
 			continue

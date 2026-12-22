@@ -124,6 +124,33 @@ func TestGizmoCameraScaleAndDrawTransformControls(t *testing.T) {
 		t.Fatalf("ortho GizmoCameraScale = (%v, %v), want (4, 4)", so1, so2)
 	}
 
+	// Projection.Zoom divides visible height for perspective, asymmetric perspective, symmetric ortho, and asymmetric ortho.
+	perspZoom := *persp
+	perspZoom.Projection.Zoom = 2
+	if got := render3d.GizmoCameraScale(&perspZoom, math3d.Vec3Zero(), 0.15); !math3d.ApproxEqual(got, s10/2, 1e-4) {
+		t.Fatalf("perspective Zoom=2 GizmoCameraScale = %v, want %v", got, s10/2)
+	}
+
+	asymPersp := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 10}, math3d.DegToRad(60), 1, 0.1, 200)
+	asymPersp.Projection = scene3d.AsymmetricPerspectiveProjection(-0.5, 1.0, -0.4, 0.8, 0.1, 200).WithZoom(2)
+	wantAsymPersp := float32(10 * (0.8 - (-0.4)) / 2 * 0.15)
+	if got := render3d.GizmoCameraScale(asymPersp, math3d.Vec3Zero(), 0.15); !math3d.ApproxEqual(got, wantAsymPersp, 1e-4) {
+		t.Fatalf("asymmetric perspective Zoom=2 GizmoCameraScale = %v, want %v", got, wantAsymPersp)
+	}
+
+	orthoZoom := *ortho
+	orthoZoom.Projection.Zoom = 4
+	if got := render3d.GizmoCameraScale(&orthoZoom, math3d.Vec3Zero(), 0.2); !math3d.ApproxEqual(got, 1.0, 1e-4) {
+		t.Fatalf("ortho Zoom=4 GizmoCameraScale = %v, want 1", got)
+	}
+
+	asymOrtho := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 10}, 20, 1, 0.1, 200)
+	asymOrtho.Projection = scene3d.AsymmetricOrthographicProjection(-2, 6, -1, 7, 0.1, 200).WithZoom(2)
+	// OrthoTop - OrthoBottom = 8; / Zoom(2) = 4; * 0.25 = 1.0.
+	if got := render3d.GizmoCameraScale(asymOrtho, math3d.Vec3Zero(), 0.25); !math3d.ApproxEqual(got, 1.0, 1e-4) {
+		t.Fatalf("asymmetric ortho Zoom=2 GizmoCameraScale = %v, want 1", got)
+	}
+
 	// Invalid inputs fall back safely.
 	if s := render3d.GizmoCameraScale(nil, math3d.Vec3Zero(), 0.15); s != 1 {
 		t.Fatalf("nil cam GizmoCameraScale = %v, want 1", s)

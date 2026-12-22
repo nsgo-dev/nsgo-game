@@ -282,10 +282,10 @@ func (r *Renderer) ensureBillboardPipeline(textPipe bool) (*gpu.Pipeline, error)
 	return pipe, nil
 }
 
-// billboardVisible reports whether a label or sprite on node n draws under the renderer's layer mask.
+// billboardVisible reports whether a label or sprite on node n draws under the effective view layer mask.
 func (r *Renderer) billboardVisible(n *scene3d.Node, layerMask uint32) bool {
 	if n == nil {
-		return true
+		return layerMask != 0
 	}
 	if !n.EffectiveVisible() || !n.EffectiveEnabled() {
 		return false
@@ -314,14 +314,13 @@ func colorFromFloats(r, g, b, a float32) core.Color {
 }
 
 // prepareBillboards lays out the visible labels and sprites of the active handles for cam, uploads them when writeGPU is set, and sorts them back to front for drawBlended. The auxiliary shadings draw none.
-func (r *Renderer) prepareBillboards(cam *scene3d.Camera, writeGPU bool) error {
+func (r *Renderer) prepareBillboards(cam *scene3d.Camera, layerMask uint32, writeGPU bool) error {
 	if writeGPU {
 		r.billboardDraws = r.billboardDraws[:0]
 	}
 	if r.shading.auxiliary() {
 		return nil
 	}
-	layerMask := render3d.EffectiveLightMask(r.queue.LayerMask)
 	viewProj := cam.ViewProj()
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]

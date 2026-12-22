@@ -273,7 +273,7 @@ func (r *Renderer) prepareFurShadows(cam *scene3d.Camera, writeGPU bool) {
 	}
 }
 
-func (r *Renderer) prepareFurs(cam *scene3d.Camera, probeSet render3d.ReflectionProbeSet, skyCube *render3d.GPUCubemap, skyTex *gpu.Texture, envIBL float32, writeGPU bool) error {
+func (r *Renderer) prepareFurs(cam *scene3d.Camera, layerMask uint32, probeSet render3d.ReflectionProbeSet, skyCube *render3d.GPUCubemap, skyTex *gpu.Texture, envIBL float32, writeGPU bool) error {
 	camPos := cam.Pos
 	camRight := cam.Right()
 	camUp := cam.Up()
@@ -308,11 +308,11 @@ func (r *Renderer) prepareFurs(cam *scene3d.Camera, probeSet render3d.Reflection
 			gf.castShadow = f.Shadow.CastsShadow()
 
 			drawsMain := f.Shadow.DrawsMain()
-			if drawsMain && r.queue.LayerMask != 0 && (layer&r.queue.LayerMask) == 0 {
+			if drawsMain && (layer&layerMask) == 0 {
 				drawsMain = false
 			}
 			fade := float32(1)
-			if drawsMain {
+			if drawsMain && !nodeEffectiveSkipFrustumCull(f.Node) {
 				if !frustum.IntersectsAABB(cullBounds) {
 					drawsMain = false
 				}
