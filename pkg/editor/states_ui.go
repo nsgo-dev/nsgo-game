@@ -84,8 +84,8 @@ func statesPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 				BorderColor:    p.Line,
 			},
 			Children: []core.Node{
-				ui.HStack{
-					Gap: 8,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
 						core.Text{
 							TestID: "states-title",
@@ -135,8 +135,8 @@ func statesPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 						},
 					},
 				},
-				ui.HStack{
-					Gap: 8,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
 						// Interactive key pills visible while Drive with keys is active (Animation.dc.html lines 88-94).
 						core.Show{
@@ -145,8 +145,8 @@ func statesPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 								return ed.StatesDriveWithKeys() && !ed.Playing()
 							},
 							Then: func(cx *core.Scope) core.Node {
-								return ui.HStack{
-									Gap: 4,
+								return core.View{
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 									Children: []core.Node{
 										driveKeyPill(cx, ed, "states-key-move", "← →", ed.T("states.keyMoveLabel"), func() bool {
 											_ = rev.Get()
@@ -895,8 +895,8 @@ func statesGraphOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], av
 				core.View{
 					Style: core.Style{FlexGrow: 1, Gap: 2},
 					Children: []core.Node{
-						ui.HStack{
-							Gap: 4,
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 							Children: []core.Node{
 								core.Text{
 									Content: stateName,

@@ -387,7 +387,7 @@ func objectContextMenuItems(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 			TestID:   "context-menu-ask-agent",
 			Text:     ed.T("contextMenu.askAgent"),
 			Shortcut: ed.EffectiveShortcut(CmdAskAgent),
-			Leading:  ui.Icon(lucide.Sparkles, 14, func() core.Color { return p.Agent.Fg }),
+			Leading:  core.Icon{SVG: lucide.Sparkles(), Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}, StyleFunc: func() core.Style { return core.Style{Color: p.Agent.Fg} }},
 			OnSelect: func() {
 				_, err := ed.AskAgentAboutObject(id)
 				ed.report(err)

@@ -2070,23 +2070,24 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 					},
 					Style:      core.Style{FlexGrow: 1},
 					OnFileDrop: func(uris []string) { ed.dropModelFiles(uris) },
-					OnWheel: func(ev core.WheelEvent) {
+					OnWheel: func(ev core.WheelEvent) bool {
 						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
-							return
+							return true
 						}
 						if ed.remoteFreeCam3DActive() {
 							g3.wheel(ed, ev)
-							return
+							return true
 						}
 						if ed.remoteFreeCam2DActive() {
 							g.wheel(ed, ev)
-							return
+							return true
 						}
 						if ed.ViewMode == ViewMode3D {
 							g3.wheel(ed, ev)
-							return
+							return true
 						}
 						g.wheel(ed, ev)
+						return true
 					},
 					OnPinch: func(ev core.GestureEvent) {
 						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {

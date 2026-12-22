@@ -71,8 +71,8 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 			Wrap:           core.Wrap,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.Text{
 						TestID: "material-title",
@@ -101,8 +101,8 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					},
 				},
 			},
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					ui.Button{
 						TestID:   "material-save",
@@ -148,8 +148,8 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					drawMaterialPreviewCanvas(d, size, ed)
 				},
 			},
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					shapeBtn("material-preview-sphere", ed.T("material.shape.sphere"), MaterialPreviewSphere),
 					shapeBtn("material-preview-cube", ed.T("material.shape.cube"), MaterialPreviewCube),
@@ -454,8 +454,8 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 			unitSliderRow("material-roughness", ed.T("material.field.roughness"), func() float32 { return currentMat().EffectiveRoughness() }, ed.SetMaterialRoughness),
 			unitSliderRow("material-opacity", ed.T("material.field.opacity"), func() float32 { return currentMat().EffectiveOpacity() }, ed.SetMaterialOpacity),
 			fieldRow(ed.T("material.field.blend"), blendSelect),
-			fieldRow(ed.T("material.field.flags"), ui.HStack{
-				Gap: 14,
+			fieldRow(ed.T("material.field.flags"), core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 14},
 				Children: []core.Node{
 					ui.Checkbox{
 						TestID:   "material-double-sided",
@@ -975,8 +975,8 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					})
 				},
 			}),
-			fieldRow(ed.T("material.field.uvScale"), ui.HStack{
-				Gap: 6,
+			fieldRow(ed.T("material.field.uvScale"), core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					ui.NumberInput{
 						TestID:   "material-uv-scale-x",

@@ -2098,9 +2098,10 @@ func viewport3DMultiPaneView(
 		paneInteractive := core.View{
 			Ref:   &paneRef,
 			Style: core.Style{FlexGrow: 1},
-			OnWheel: func(ev core.WheelEvent) {
+			OnWheel: func(ev core.WheelEvent) bool {
 				ed.SetActiveViewport3DPane(paneIdx)
 				pg.wheel(ed, ev)
+				return true
 			},
 			OnPinch: func(ev core.GestureEvent) {
 				ed.SetActiveViewport3DPane(paneIdx)

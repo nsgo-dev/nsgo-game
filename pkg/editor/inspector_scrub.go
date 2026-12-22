@@ -9,7 +9,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 const (
@@ -558,7 +557,7 @@ func inspectorTitledSectionWithHeaderWrap(
 				if !isOpen() {
 					icon = lucide.ChevronRight
 				}
-				return ui.Icon(icon, 12, func() core.Color { return ed.Palette(cx).TextFaint })
+				return core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(12), Height: core.Pt(12)}, StyleFunc: func() core.Style { return core.Style{Color: ed.Palette(cx).TextFaint} }}
 			}),
 			core.View{
 				Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
@@ -766,7 +765,7 @@ func inspectorFieldRowKeys(
 							BorderColor:  spec.Removed.Edge,
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.CircleAlert, 11, func() core.Color { return spec.Removed.Fg }),
+							core.Icon{SVG: lucide.CircleAlert(), Style: core.Style{Width: core.Pt(11), Height: core.Pt(11)}, StyleFunc: func() core.Style { return core.Style{Color: spec.Removed.Fg} }},
 							core.Text{
 								ContentFunc: func() string {
 									msg, _ := problemsText()

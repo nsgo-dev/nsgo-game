@@ -65,8 +65,8 @@ func particleEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 			Wrap:           core.Wrap,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.Text{
 						TestID: "particles-title",
@@ -110,8 +110,8 @@ func particleEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					},
 				},
 			},
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					ui.Button{
 						TestID:  "particles-preview-play",
@@ -218,8 +218,8 @@ func particleEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					drawParticlePreviewCanvas(d, size, ed)
 				},
 			},
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1},
@@ -565,8 +565,8 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 	burstRows := make([]core.Node, 0, len(cfg.Bursts)+1)
 	for i := range cfg.Bursts {
 		idx := i
-		burstRows = append(burstRows, ui.HStack{
-			Gap: 6,
+		burstRows = append(burstRows, core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				numField(fmt.Sprintf("particles-burst-time-%d", idx), ed.T("particles.burstTime"), 0, 3600, 0.1,
 					func() float64 {
@@ -969,8 +969,8 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 	subRows := make([]core.Node, 0, len(cfg.SubEmitters)+1)
 	for i := range cfg.SubEmitters {
 		idx := i
-		subRows = append(subRows, ui.HStack{
-			Gap: 6,
+		subRows = append(subRows, core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				core.View{
 					Style: core.Style{Width: core.Pt(104), Gap: 2},
@@ -1576,14 +1576,14 @@ func particleCurveWidgetView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 		Style: core.Style{Gap: 6},
 		Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignCenter, Gap: 6}, Children: tabs},
-			ui.HStack{
-				Gap: 10,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 				Children: []core.Node{
 					canvasNode,
 					core.View{
 						Style: core.Style{Gap: 6},
 						Children: []core.Node{
-							ui.HStack{Gap: 6, Children: stopControls},
+							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: stopControls},
 							core.Text{
 								ContentFunc: func() string {
 									_ = rev.Get()

@@ -297,7 +297,7 @@ func (a *app) shell(cx *core.Scope) core.Node {
 		core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)}, Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(10, 20)}, Children: []core.Node{
 				core.View{Style: core.Style{FlexGrow: 1}},
-				ui.Textf(func() string { return locales.SignedInAs(cx, a.operator()) }, 13, 0, colors.Muted),
+				core.Text{ContentFunc: func() string { return locales.SignedInAs(cx, a.operator()) }, Style: core.Style{FontSize: 13}, StyleFunc: func() core.Style { return core.Style{Color: colors.Muted()} }},
 				ui.Button{Text: locales.SignOut(cx), Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: a.signOut, TestID: "signout"},
 			}},
 			core.View{Style: core.Style{Padding: core.Symmetric(0, 20)}, Children: []core.Node{a.noticeBar()}},

@@ -798,8 +798,8 @@ func snapSettingsPopover(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], t
 						},
 						OnChange: ed.SetSnapToGrid,
 					},
-					ui.HStack{
-						Gap: 4,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 						Children: []core.Node{
 							ui.NumberInput{
 								TestID:   "snap-grid-step",

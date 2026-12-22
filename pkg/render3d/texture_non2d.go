@@ -3,6 +3,7 @@ package render3d
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -1240,7 +1241,8 @@ func write2DArrayMip(dev *gpu.Device, tex *gpu.Texture, format gpu.TextureFormat
 			payload = packed
 			bytesPerRow = tightRow
 		} else {
-			payload = data[:tightSize]
+			// WriteTexture takes its bytes over; the caller keeps data and may reuse it as soon as this returns.
+			payload = slices.Clone(data[:tightSize])
 		}
 		dev.WriteTexture(tex, gpu.TextureCopy{
 			Texture:    tex,

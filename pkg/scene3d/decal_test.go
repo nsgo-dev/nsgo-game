@@ -665,6 +665,8 @@ func TestGPUDecalForwardPathSoftwareRender(t *testing.T) {
 	if err := decalRen.UploadTextureRGBA(1, texDim, texDim, circleTex); err != nil {
 		t.Fatalf("UploadTextureRGBA: %v", err)
 	}
+	// The caller keeps its buffer: reusing it once UploadTextureRGBA returns must not change the uploaded texture.
+	clear(circleTex)
 
 	// Spawn two decals via DecalPool:
 	// 1. Solid red mark centered at (-0.6, 0, 0) covering wall + overlapping excluded panel's X range,
@@ -1163,6 +1165,8 @@ func TestGPUDecalNormalMapShadesRelief(t *testing.T) {
 			if err := ren.UploadNormalMapRGBA(1, dim, dim, pix); err != nil {
 				t.Fatalf("UploadNormalMapRGBA: %v", err)
 			}
+			// The caller keeps its buffer: reusing it once UploadNormalMapRGBA returns must not change the uploaded normal map.
+			clear(pix)
 			if lit {
 				ren.WriteLights(math3d.Vec3{}, []scene3d.DecalLight{{Direction: math3d.Vec3{X: -1, Z: -1}, Radiance: math3d.Vec3{X: 1, Y: 1, Z: 1}}})
 			}

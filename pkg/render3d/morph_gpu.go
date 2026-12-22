@@ -2838,10 +2838,11 @@ func (m *InstancedMorphMesh) Update(dev *gpu.Device) (bool, error) {
 			binary.LittleEndian.PutUint32(m.wScratch[off:], math.Float32bits(w))
 		}
 	}
+	// WriteTexture takes its bytes over, and the next call refills wScratch, so the upload gets its own copy.
 	dev.WriteTexture(m.wTex, gpu.TextureCopy{
 		Texture: m.wTex,
 		OriginY: uint32(rowStart),
-	}, m.wScratch, gpu.DataLayout{
+	}, slices.Clone(m.wScratch), gpu.DataLayout{
 		BytesPerRow:  m.wTexW * 16,
 		RowsPerImage: uint32(rowsNeeded),
 	})

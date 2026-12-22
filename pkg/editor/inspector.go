@@ -747,7 +747,7 @@ func renderInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					ed.report(ed.OpenSelectedObjectYAML())
 				},
 				Children: []core.Node{
-					ui.Icon(lucide.FileCode, 13, func() core.Color { return btnSpec.TextMuted }),
+					core.Icon{SVG: lucide.FileCode(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13)}, StyleFunc: func() core.Style { return core.Style{Color: btnSpec.TextMuted} }},
 					core.Text{
 						Content:  ed.T("inspector.openYAML"),
 						MaxLines: 1,
@@ -1198,8 +1198,8 @@ func layerInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], la
 		}),
 
 		sectionHeader(ed.T("inspectorExtra.section.repeat")),
-		layerFieldsRow([]string{"repeatX", "repeatY"}, ed.T("inspectorExtra.repeat"), ui.HStack{
-			Gap: 12,
+		layerFieldsRow([]string{"repeatX", "repeatY"}, ed.T("inspectorExtra.repeat"), core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
 			Children: []core.Node{
 				ui.Checkbox{
 					TestID:   "inspector-layer-repeat-x",
@@ -1864,7 +1864,7 @@ func inspectorFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], o
 			Gap:          6,
 		},
 		Children: []core.Node{
-			ui.Icon(lucide.Search, 12, func() core.Color { return spec.TextFaint }),
+			core.Icon{SVG: lucide.Search(), Style: core.Style{Width: core.Pt(12), Height: core.Pt(12)}, StyleFunc: func() core.Style { return core.Style{Color: spec.TextFaint} }},
 			core.Input{
 				TestID:      "inspector-field-filter",
 				Label:       ed.T("inspector.filterFields"),
@@ -3792,8 +3792,8 @@ func registeredFieldControlFor(
 				},
 			}
 		}
-		return ui.HStack{
-			Gap: 4,
+		return core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				numInput("x", "X", func(p sceneformat.Point) float64 { return p.X }, func(p sceneformat.Point, v float64) sceneformat.Point { p.X = v; return p }),
 				numInput("y", "Y", func(p sceneformat.Point) float64 { return p.Y }, func(p sceneformat.Point, v float64) sceneformat.Point { p.Y = v; return p }),
@@ -3827,15 +3827,15 @@ func registeredFieldControlFor(
 		return core.View{
 			Style: core.Style{Gap: 4},
 			Children: []core.Node{
-				ui.HStack{
-					Gap: 4,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 					Children: []core.Node{
 						numInput("x", "X", 0, false, func(r sceneformat.Rect) float64 { return r.X }, func(r sceneformat.Rect, v float64) sceneformat.Rect { r.X = v; return r }),
 						numInput("y", "Y", 0, false, func(r sceneformat.Rect) float64 { return r.Y }, func(r sceneformat.Rect, v float64) sceneformat.Rect { r.Y = v; return r }),
 					},
 				},
-				ui.HStack{
-					Gap: 4,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 					Children: []core.Node{
 						numInput("width", ed.T("inspectorExtra.fieldWidth"), 0, true, func(r sceneformat.Rect) float64 { return r.Width }, func(r sceneformat.Rect, v float64) sceneformat.Rect { r.Width = v; return r }),
 						numInput("height", ed.T("inspectorExtra.fieldHeight"), 0, true, func(r sceneformat.Rect) float64 { return r.Height }, func(r sceneformat.Rect, v float64) sceneformat.Rect { r.Height = v; return r }),
@@ -3868,8 +3868,8 @@ func registeredFieldControlFor(
 			}
 			return n
 		}
-		return ui.HStack{
-			Gap: 4,
+		return core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				numInput("x", "X", 0, false, func(c sceneformat.Circle) float64 { return c.X }, func(c sceneformat.Circle, v float64) sceneformat.Circle { c.X = v; return c }),
 				numInput("y", "Y", 0, false, func(c sceneformat.Circle) float64 { return c.Y }, func(c sceneformat.Circle, v float64) sceneformat.Circle { c.Y = v; return c }),
@@ -3877,8 +3877,8 @@ func registeredFieldControlFor(
 			},
 		}
 	case sceneformat.FieldPolygon:
-		return ui.HStack{
-			Gap: 6,
+		return core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				core.Text{
 					TestID: testID,
@@ -3910,8 +3910,8 @@ func registeredFieldControlFor(
 			},
 		}
 	case sceneformat.FieldSmartSlots:
-		return ui.HStack{
-			Gap: 6,
+		return core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				core.Text{
 					TestID: testID,
@@ -3935,8 +3935,8 @@ func registeredFieldControlFor(
 			},
 		}
 	case sceneformat.FieldBezierPoints:
-		return ui.HStack{
-			Gap: 6,
+		return core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				core.Text{
 					TestID: testID,
@@ -4011,8 +4011,8 @@ func registeredFieldControlFor(
 				},
 			}
 		}
-		return ui.HStack{
-			Gap: 4,
+		return core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				numInput("x", "X", 0),
 				numInput("y", "Y", 1),

@@ -213,8 +213,8 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 				mutate(func(p *sceneformat.ReflectionProbeDoc) { p.Cubemap = strings.TrimSpace(text) })
 			},
 		}),
-		ui.HStack{
-			Gap: 6,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				ui.Button{
 					TestID:   "inspector-reflprobe-bake",
@@ -409,8 +409,8 @@ func lightProbeGridInspectorFields(ed *Editor, rev *core.Signal[uint64], objID s
 				mutate(func(g *sceneformat.LightProbeGridDoc) { g.Data = strings.TrimSpace(text) })
 			},
 		}),
-		ui.HStack{
-			Gap: 6,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				ui.Button{
 					TestID:   "inspector-lightprobe-bake",

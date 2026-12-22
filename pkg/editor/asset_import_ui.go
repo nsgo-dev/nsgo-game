@@ -132,8 +132,8 @@ func assetImportInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 						Color:      colors.Text(),
 					},
 				},
-				ui.HStack{
-					Gap: 6,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: []core.Node{
 						core.View{
 							TestID: "import-asset-kind",
@@ -159,8 +159,8 @@ func assetImportInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 				},
 			},
 		},
-		ui.HStack{
-			Gap: 6,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				ui.Button{
 					TestID:   "import-reimport",
@@ -517,8 +517,8 @@ func imageImportFields(
 		fieldRow(ed.T("assetImport.pivot.default"), func() string {
 			return ed.T("assetImport.pivot.defaultTip")
 		},
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
@@ -578,8 +578,8 @@ func imageImportFields(
 			}),
 		),
 		fieldRow(ed.T("assetImport.pivot.preset"), func() string { return ed.T("assetImport.pivot.presetTip") },
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					ui.Button{
 						TestID:   "import-image-pivot-preset-tl",
@@ -707,8 +707,8 @@ func imageImportFields(
 						fieldRow(ed.T("assetImport.pivot.cellPivot"), func() string {
 							return ed.T("assetImport.pivot.cellPivotTip")
 						},
-							ui.HStack{
-								Gap: 4,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 								Children: []core.Node{
 									core.View{
 										Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
@@ -1222,8 +1222,8 @@ func imageImportFields(
 		fieldRow(ed.T("assetImport.addPoint"), func() string {
 			return ed.T("assetImport.addPointTooltip")
 		},
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
@@ -1287,8 +1287,8 @@ func imageImportFields(
 				rows = append(rows, fieldRow(label, func() string {
 					return fmt.Sprintf("Frame pixel coordinates [x, y] for point %q", ptName)
 				},
-					ui.HStack{
-						Gap: 4,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 						Children: []core.Node{
 							core.View{
 								Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
@@ -1954,8 +1954,8 @@ func creditImportSection(
 	return core.View{
 		Style: core.Style{Gap: 6},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.Text{
 						Content: ed.T("assetImport.section.credit"),

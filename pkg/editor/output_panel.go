@@ -779,8 +779,8 @@ func OutputPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 					return core.Style{Height: core.Pt(140)}
 				},
 				Children: []core.Node{
-					ui.HStack{
-						Gap: 8,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							core.Text{
 								TestID: "output-title",

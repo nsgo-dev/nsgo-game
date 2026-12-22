@@ -1727,8 +1727,8 @@ func animGraphPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 				BorderColor:    p.Line,
 			},
 			Children: []core.Node{
-				ui.HStack{
-					Gap: 8,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
 						core.Text{
 							TestID: "animgraph-title",
@@ -1773,8 +1773,8 @@ func animGraphPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 						},
 					},
 				},
-				ui.HStack{
-					Gap: 6,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: []core.Node{
 						specButton(p, "animgraph-add-state", func() string { return ed.T("animGraph.addState") }, false, func() bool {
 							_ = rev.Get()

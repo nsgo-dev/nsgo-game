@@ -474,7 +474,7 @@ func tilePalettePanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 							BorderWidth:  paletteBorder,
 							BorderColor:  ring,
 							CornerRadius: 3,
-							FocusVisible: ui.FocusRing(cx, 2),
+							FocusVisible: ui.FocusRing(2),
 						}
 					},
 					Children: []core.Node{core.Canvas{
@@ -521,7 +521,7 @@ func tilePalettePanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 						BorderWidth:  paletteBorder,
 						BorderColor:  ring,
 						CornerRadius: 3,
-						FocusVisible: ui.FocusRing(cx, 2),
+						FocusVisible: ui.FocusRing(2),
 					}
 				},
 				Children: []core.Node{core.Canvas{
@@ -556,8 +556,8 @@ func tilePalettePanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 			Gap:         8,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.Text{
 						TestID:  "tile-palette-title",
@@ -763,8 +763,8 @@ func tileRandomControls(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		TestID: "tile-random-controls",
 		Style:  core.Style{Gap: 6},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.Text{
 						Content: ed.T("tilePaletteExtra.seed"),
@@ -795,8 +795,8 @@ func tileRandomControls(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				for _, entry := range pool {
 					tid := entry.TileID
 					weight := entry.Weight
-					rows = append(rows, ui.HStack{
-						Gap: 4,
+					rows = append(rows, core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 						Children: []core.Node{
 							core.Text{
 								TestID:  fmt.Sprintf("tile-random-entry-%d", tid),

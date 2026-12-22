@@ -6,7 +6,7 @@ tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261220.0.20261222004926-b271391cc141
 	github.com/nsgo-dev/nsgo-game v0.0.0
 	go.yaml.in/yaml/v3 v3.0.6
 )
@@ -33,7 +33,7 @@ require (
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
 	github.com/nsgo-dev/nsgo-game/pkg/launcher/launcherassets v0.0.0-20261218182545-5541870b0c3f // indirect
-	github.com/nsgo-dev/nsgo-tsx v0.1.1-0.20261218050904-6898e313426d // indirect
+	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261221152502-5e834a85263d // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/quic-go/webtransport-go v0.13.0 // indirect

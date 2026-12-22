@@ -1071,11 +1071,12 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 		OnMouseUp: func(ev core.MouseButtonEvent) {
 			dragging = false
 		},
-		OnWheel: func(ev core.WheelEvent) {
+		OnWheel: func(ev core.WheelEvent) bool {
 			if ev.Delta.Y != 0 {
 				l.ZoomKiln(float32(ev.Delta.Y))
 				orbitRev.Set(orbitRev.Get() + 1)
 			}
+			return true
 		},
 		Children: []core.Node{
 			overlayCanvas,

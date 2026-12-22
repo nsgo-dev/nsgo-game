@@ -84,8 +84,8 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 				BorderColor:    p.Line,
 			},
 			Children: []core.Node{
-				ui.HStack{
-					Gap: 4,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 					Children: []core.Node{
 						specPanelButton(p, specPanelButtonSpec{
 							TestID:  prefix + "-zoom-out",
@@ -272,22 +272,23 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 				}
 				return false
 			},
-			OnWheel: func(ev core.WheelEvent) {
+			OnWheel: func(ev core.WheelEvent) bool {
 				c := cfg.Canvas()
 				if c == nil {
-					return
+					return true
 				}
 				if ev.Touchpad && !ev.Modifiers.Control && !ev.Modifiers.Platform {
 					c.PanBy(-float32(ev.Delta.X), -float32(ev.Delta.Y))
 					bumpLocal()
-					return
+					return true
 				}
 				if ev.Delta.Y == 0 {
-					return
+					return true
 				}
 				factor := float32(math.Pow(1.0015, float64(-ev.Delta.Y)))
 				c.ZoomAt(factor, float32(ev.Position.X), float32(ev.Position.Y))
 				bumpLocal()
+				return true
 			},
 			OnBlur: func() {
 				if c := cfg.Canvas(); c != nil && c.CancelInteraction() {

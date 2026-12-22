@@ -253,8 +253,8 @@ func LibraryView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 					Content: e.Description,
 					Style:   core.Style{FontSize: 11, Color: colors.Muted()},
 				},
-				ui.HStack{
-					Gap: 6,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: []core.Node{
 						ui.Button{
 							TestID:  "library-install-" + e.Name,

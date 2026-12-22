@@ -94,7 +94,7 @@ func (q QuitConfirmation) Render(cx *core.Scope) core.Node {
 			return core.Text{
 				TestID:  "quit-confirmation-save-error",
 				Content: cmp.Or(q.SaveFailedText, "Could not save your progress. Try again or choose Cancel to keep playing."),
-				Role:    core.RoleAlert, Style: ui.TypeBody, StyleFunc: ui.Colored(ui.ColorsOf(cx).Danger),
+				Role:    core.RoleAlert, Style: ui.TypeBody, StyleFunc: func() core.Style { return core.Style{Color: ui.ColorsOf(cx).Danger()} },
 			}
 		}}},
 		Footer: footer,

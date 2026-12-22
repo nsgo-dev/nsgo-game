@@ -317,7 +317,7 @@ func layerTilemapSection(
 					OnChange:    func(v float64) { gridH.Set(int(math.Round(v))) },
 				},
 			),
-			ui.HStack{Gap: 6, Children: addActions},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: addActions},
 		}
 	}
 
@@ -683,8 +683,8 @@ func layerTilemapSection(
 					ed.report(ed.ExtractLayerTilemap(layerName, strings.TrimSpace(s)))
 				},
 			}),
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					ui.Button{
 						TestID:   "inspector-layer-tilemap-extract",
@@ -701,8 +701,8 @@ func layerTilemapSection(
 			},
 		)
 	} else {
-		nodes = append(nodes, ui.HStack{
-			Gap: 6,
+		nodes = append(nodes, core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				ui.Button{
 					TestID:   "inspector-layer-tilemap-inline",

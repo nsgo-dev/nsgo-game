@@ -352,10 +352,11 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 			CornerRadius: 4,
 			Overflow:     core.Hidden,
 		},
-		OnWheel: func(ev core.WheelEvent) {
+		OnWheel: func(ev core.WheelEvent) bool {
 			if dy := float64(ev.Delta.Y); dy != 0 {
 				ed.ZoomRigView(float32(1 + dy/400))
 			}
+			return true
 		},
 		OnPan: func(ev core.PanEvent) {
 			if ed.RigTool() == RigToolWeightPaint {
@@ -487,8 +488,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	bonesTab := core.View{
 		Style: core.Style{Gap: 6},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.View{Style: core.Style{Width: core.Pt(120)}, Children: []core.Node{ui.Input{
 						TestID:      "rig-new-bone-name",
@@ -558,8 +559,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					return core.View{
 						Style: core.Style{Gap: 4},
 						Children: []core.Node{
-							ui.HStack{
-								Gap: 6,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 								Children: []core.Node{
 									label(ed.T("rig.parentSection")),
 									core.View{Style: core.Style{Width: core.Pt(110)}, Children: []core.Node{ui.Select[string]{
@@ -696,8 +697,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	slotsTab := core.View{
 		Style: core.Style{Gap: 6},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.View{Style: core.Style{Width: core.Pt(105)}, Children: []core.Node{ui.Input{
 						TestID:      "rig-new-slot-name",
@@ -794,8 +795,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					return ok
 				},
 				Then: func(cx *core.Scope) core.Node {
-					return ui.HStack{
-						Gap: 6,
+					return core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							label(ed.T("rig.frameSection")),
 							core.View{Style: core.Style{Width: core.Pt(110)}, Children: []core.Node{ui.Select[string]{
@@ -888,8 +889,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	timelineTab := core.View{
 		Style: core.Style{Gap: 6},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.View{Style: core.Style{Width: core.Pt(110)}, Children: []core.Node{ui.Input{
 						TestID:      "rig-new-anim-name",
@@ -950,8 +951,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 				ValueText: func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) + "s" },
 				OnChange:  func(v float64) { ed.SeekRig(durationOfSeconds(v)) },
 			},
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					core.View{Style: core.Style{Width: core.Pt(56)}, Children: []core.Node{ui.NumberInput{
 						TestID: "rig-key-tx", Label: ed.T("rig.keyTxLabel"), Step: 1, Disabled: disabled, Value: keyTransX.Get, OnChange: keyTransX.Set,
@@ -1009,8 +1010,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					},
 				},
 			},
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.View{Style: core.Style{Width: core.Pt(120)}, Children: []core.Node{ui.Input{
 						TestID:      "rig-key-attach-frame",
@@ -1102,8 +1103,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	meshTab := core.View{
 		Style: core.Style{Gap: 6},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					toolBtn("rig-tool-pose", ed.T("rig.toolPose"), RigToolPose),
 					toolBtn("rig-tool-mesh", ed.T("rig.toolMesh"), RigToolMeshEdit),
@@ -1127,8 +1128,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					return ok && att.Mesh == nil
 				},
 				Then: func(cx *core.Scope) core.Node {
-					return ui.HStack{
-						Gap: 6,
+					return core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							core.View{Style: core.Style{Width: core.Pt(56)}, Children: []core.Node{ui.NumberInput{
 								TestID:   "rig-mesh-subdiv-x",
@@ -1178,8 +1179,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					return core.View{
 						Style: core.Style{Gap: 6},
 						Children: []core.Node{
-							ui.HStack{
-								Gap: 6,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 								Children: []core.Node{
 									core.Text{
 										TestID: "rig-mesh-stats",
@@ -1275,8 +1276,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 									return len(ed.SelectedRigMeshVertices()) > 0
 								},
 								Then: func(cx *core.Scope) core.Node {
-									return ui.HStack{
-										Gap: 6,
+									return core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 										Children: []core.Node{
 											core.View{Style: core.Style{Width: core.Pt(62)}, Children: []core.Node{ui.NumberInput{
 												TestID:   "rig-mesh-uv-u",
@@ -1322,8 +1323,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 									}
 								},
 							},
-							ui.HStack{
-								Gap: 6,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 								Children: []core.Node{
 									label(ed.T("rig.weightsSection")),
 									core.View{Style: core.Style{Width: core.Pt(105)}, Children: []core.Node{ui.Select[string]{
@@ -1385,8 +1386,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 									},
 								},
 							},
-							ui.HStack{
-								Gap: 6,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 								Children: []core.Node{
 									ui.ToggleButton{
 										TestID:   "rig-brush-paint",
@@ -1482,8 +1483,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 									return ed.RigAnimation() != ""
 								},
 								Then: func(cx *core.Scope) core.Node {
-									return ui.HStack{
-										Gap: 6,
+									return core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 										Children: []core.Node{
 											label(ed.T("rig.ffdSection")),
 											ui.Button{
@@ -1524,8 +1525,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	rightPane := core.View{
 		Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 6},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					tabBtn("rig-tab-bones", ed.T("rig.tabBones"), "bones"),
 					tabBtn("rig-tab-slots", ed.T("rig.tabSlotsSkins"), "slots"),

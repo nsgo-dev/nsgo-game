@@ -509,7 +509,7 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 				}
 				return false
 			},
-			OnWheel: func(ev core.WheelEvent) {
+			OnWheel: func(ev core.WheelEvent) bool {
 				px, py, pw, ph := fcurvePlotRect(inter.size)
 				vp := ed.FCurveViewport()
 				anchorT := vp.XToTime(float32(ev.Position.X)-px, pw)
@@ -518,10 +518,10 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 					dt := float64(ev.Delta.X) / float64(pw) * (vp.TimeMax - vp.TimeMin)
 					dv := -float64(ev.Delta.Y) / float64(ph) * (vp.ValueMax - vp.ValueMin)
 					ed.PanFCurve(dt, dv)
-					return
+					return true
 				}
 				if ev.Delta.Y == 0 {
-					return
+					return true
 				}
 				factor := math.Pow(1.0015, float64(ev.Delta.Y))
 				fx, fy := factor, factor
@@ -531,6 +531,7 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 					fy = 1
 				}
 				ed.ZoomFCurve(fx, fy, anchorT, anchorV)
+				return true
 			},
 			OnMouseDown: func(ev core.MouseButtonEvent) {
 				canvasRef.Focus()

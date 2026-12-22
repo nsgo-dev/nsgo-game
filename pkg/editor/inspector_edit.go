@@ -175,7 +175,7 @@ func spriteFieldsFiltered(
 				},
 			}
 		}
-		rows = append(rows, overrideFieldRow("flipX", ed.T("inspector.flip"), ui.HStack{Gap: 12, Children: []core.Node{
+		rows = append(rows, overrideFieldRow("flipX", ed.T("inspector.flip"), core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
 			flip("inspector-flip-x", "X", false),
 			flip("inspector-flip-y", "Y", true),
 		}}))
@@ -262,7 +262,7 @@ func spriteFieldsFiltered(
 		}
 		rows = append(rows,
 			overrideFieldRow("material", ed.T("inspector.material"), material),
-			ui.HStack{Gap: 6, Children: []core.Node{editMaterialBtn, newMaterialBtn}},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: []core.Node{editMaterialBtn, newMaterialBtn}},
 		)
 	}
 	return rows
@@ -530,7 +530,7 @@ func addComponentControl(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], o
 			ed.AskToAddComponent(objID)
 		},
 		Children: []core.Node{
-			ui.Icon(lucide.Sparkles, 12, func() core.Color { return spec.Agent.Fg }),
+			core.Icon{SVG: lucide.Sparkles(), Style: core.Style{Width: core.Pt(12), Height: core.Pt(12)}, StyleFunc: func() core.Style { return core.Style{Color: spec.Agent.Fg} }},
 			core.Text{
 				Content:  ed.T("inspector.askToAdd"),
 				MaxLines: 1,

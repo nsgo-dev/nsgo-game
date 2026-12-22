@@ -631,8 +631,8 @@ func SceneTreeView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.No
 					return ed.RemoteConnected() || ed.SceneTreeTab() == SceneTreeRemote
 				},
 				Then: func(cx *core.Scope) core.Node {
-					return ui.HStack{
-						Gap: 4,
+					return core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 						Children: []core.Node{
 							ui.ToggleButton{
 								TestID: "scene-tree-tab-local",

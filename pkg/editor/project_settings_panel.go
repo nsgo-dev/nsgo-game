@@ -1762,8 +1762,8 @@ func psAutoloadSection(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dis
 		TestID: "project-settings-section-autoload",
 		Style:  core.Style{Gap: 12},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					psSectionHeading(pal, ed.T("projectSettings.autoload.heading")),
 					core.View{Style: core.Style{FlexGrow: 1}},
@@ -1811,8 +1811,8 @@ func psAutoloadSection(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dis
 			core.View{
 				Style: core.Style{Gap: 4},
 				Children: []core.Node{
-					ui.HStack{
-						Gap: 8,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							core.View{
 								Style: core.Style{Width: core.Pt(140)},
@@ -1896,8 +1896,8 @@ func psAutoloadSection(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dis
 			core.View{
 				Style: core.Style{Gap: 4},
 				Children: []core.Node{
-					ui.HStack{
-						Gap: 8,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							core.View{
 								Style: core.Style{Width: core.Pt(140)},
@@ -2018,8 +2018,8 @@ func psAutoloadEntryRow(
 		TestID: prefix,
 		Style:  core.Style{Gap: 4},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{Width: core.Pt(140)},
@@ -2211,8 +2211,8 @@ func psMissingPluginRow(cx *core.Scope, ed *Editor, name string, disabled func()
 			BorderColor:  pal.Warning.Edge,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 12,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1, Gap: 2},

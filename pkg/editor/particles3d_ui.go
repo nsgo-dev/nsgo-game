@@ -261,8 +261,8 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 			Wrap:           core.Wrap,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.Text{
 						TestID: "particles3d-title",
@@ -303,8 +303,8 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 					},
 				},
 			},
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					p3dButton(cx, ed, "particles3d-play", func() string {
 						_ = rev.Get()
@@ -462,17 +462,18 @@ func particles3DViewportColumnView(cx *core.Scope, ed *Editor, rev *core.Signal[
 				bump()
 			}
 		},
-		OnWheel: func(ev core.WheelEvent) {
+		OnWheel: func(ev core.WheelEvent) bool {
 			if ed.particles3D == nil {
-				return
+				return true
 			}
 			dy := float64(ev.Delta.Y)
 			if math.IsNaN(dy) || math.IsInf(dy, 0) || dy == 0 {
-				return
+				return true
 			}
 			factor := float32(math.Pow(1.08, clampFloat64(dy/40, -4, 4)))
 			ed.ZoomParticles3DCamera(factor)
 			bump()
+			return true
 		},
 		Children: []core.Node{
 			core.Show{

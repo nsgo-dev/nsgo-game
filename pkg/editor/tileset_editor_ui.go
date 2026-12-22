@@ -291,8 +291,8 @@ func tilesetEditorPanel(cx *core.Scope, ed *Editor, rev *core.Memo[uint64]) core
 							Children: btns,
 						}
 					}),
-					ui.HStack{
-						Gap: 4,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 						Children: []core.Node{
 							core.View{
 								Style: core.Style{FlexGrow: 1},
@@ -324,8 +324,8 @@ func tilesetEditorPanel(cx *core.Scope, ed *Editor, rev *core.Memo[uint64]) core
 							},
 						},
 					},
-					ui.HStack{
-						Gap: 4,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 						Children: []core.Node{
 							ui.ToggleButton{
 								TestID:   "tileset-new-terrain-mode-cardinal",
@@ -369,8 +369,8 @@ func tilesetEditorPanel(cx *core.Scope, ed *Editor, rev *core.Memo[uint64]) core
 						return core.View{
 							Style: core.Style{Gap: 4},
 							Children: []core.Node{
-								ui.HStack{
-									Gap: 4,
+								core.View{
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 									Children: []core.Node{
 										ui.ToggleButton{
 											TestID:   "tileset-mode-cardinal",
@@ -401,8 +401,8 @@ func tilesetEditorPanel(cx *core.Scope, ed *Editor, rev *core.Memo[uint64]) core
 									Content: defText,
 									Style:   core.Style{FontSize: 11, Color: curPal.TextFaint},
 								},
-								ui.HStack{
-									Gap: 4,
+								core.View{
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 									Children: []core.Node{
 										ui.Button{
 											TestID:   "tileset-set-default",
@@ -673,8 +673,8 @@ func tilesetTerrainMaskTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled
 	}
 
 	children := []core.Node{
-		ui.HStack{
-			Gap: 6,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				core.Canvas{
 					TestID: "tileset-mask-preview",
@@ -713,24 +713,24 @@ func tilesetTerrainMaskTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled
 		core.View{
 			Style: core.Style{Gap: 4},
 			Children: []core.Node{
-				ui.HStack{
-					Gap: 4,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 					Children: []core.Node{
 						bitBtn("tileset-mask-nw", "NW", tilemap.MaskNorthWest, true),
 						bitBtn("tileset-mask-n", "N", tilemap.MaskNorth, false),
 						bitBtn("tileset-mask-ne", "NE", tilemap.MaskNorthEast, true),
 					},
 				},
-				ui.HStack{
-					Gap: 4,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 					Children: []core.Node{
 						bitBtn("tileset-mask-w", "W", tilemap.MaskWest, false),
 						centerBtn,
 						bitBtn("tileset-mask-e", "E", tilemap.MaskEast, false),
 					},
 				},
-				ui.HStack{
-					Gap: 4,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 					Children: []core.Node{
 						bitBtn("tileset-mask-sw", "SW", tilemap.MaskSouthWest, true),
 						bitBtn("tileset-mask-s", "S", tilemap.MaskSouth, false),
@@ -742,8 +742,8 @@ func tilesetTerrainMaskTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled
 	}
 
 	if conflict >= 0 {
-		children = append(children, ui.HStack{
-			Gap: 6,
+		children = append(children, core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				core.Text{
 					TestID:  "tileset-mask-conflict",
@@ -886,8 +886,8 @@ func tilesetCollisionTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled f
 	}
 
 	shapeControls := []core.Node{
-		ui.HStack{
-			Gap: 4,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				ui.ToggleButton{
 					TestID:   "tileset-shape-tool-rect",
@@ -913,8 +913,8 @@ func tilesetCollisionTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled f
 				},
 			},
 		},
-		ui.HStack{
-			Gap: 4,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				ui.Button{
 					TestID:   "tileset-shape-add-rect",
@@ -947,8 +947,8 @@ func tilesetCollisionTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled f
 		},
 	}
 	if len(draftPoly) > 0 {
-		shapeControls = append(shapeControls, ui.HStack{
-			Gap: 4,
+		shapeControls = append(shapeControls, core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				core.Text{
 					TestID:  "tileset-shape-draft-count",
@@ -1040,8 +1040,8 @@ func tilesetCollisionTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled f
 			Content: ed.T("tilesetEditor.collisionHeading"),
 			Style:   core.Style{FontSize: 11, FontWeight: 600, Color: p.TextFaint},
 		},
-		ui.HStack{
-			Gap: 4,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				collBtn("tileset-coll-solid", ed.T("tilesetEditor.collSolid"), "solid"),
 				collBtn("tileset-coll-oneway", ed.T("tilesetEditor.collOneWay"), "one-way"),
@@ -1069,8 +1069,8 @@ func tilesetCollisionTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled f
 				}},
 			}),
 		},
-		ui.HStack{
-			Gap: 8,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 			Children: []core.Node{
 				shapeCanvas,
 				core.View{Style: core.Style{FlexGrow: 1, Gap: 4}, Children: shapeControls},
@@ -1140,8 +1140,8 @@ func tilesetAnimationTab(ed *Editor, p theme.Palette, disabled func() bool, tile
 			Content: ed.T("tilesetEditor.animHeading"),
 			Style:   core.Style{FontSize: 11, FontWeight: 600, Color: p.TextFaint},
 		},
-		ui.HStack{
-			Gap: 8,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 			Children: []core.Node{
 				core.Canvas{
 					TestID: "tileset-anim-preview",
@@ -1189,8 +1189,8 @@ func tilesetAnimationTab(ed *Editor, p theme.Palette, disabled func() bool, tile
 				},
 			},
 		},
-		ui.HStack{
-			Gap: 4,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				core.View{
 					Style: core.Style{Width: core.Pt(64)},
@@ -1324,8 +1324,8 @@ func tilesetDataTab(ed *Editor, p theme.Palette, disabled func() bool, nameDraft
 			Content: ed.T("tilesetEditor.dataHeading"),
 			Style:   core.Style{FontSize: 11, FontWeight: 600, Color: p.TextFaint},
 		},
-		ui.HStack{
-			Gap: 4,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				core.View{
 					Style: core.Style{FlexGrow: 1},
@@ -1367,8 +1367,8 @@ func tilesetDataTab(ed *Editor, p theme.Palette, disabled func() bool, nameDraft
 				},
 			},
 		},
-		ui.HStack{
-			Gap: 4,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				typeBtn("tileset-prop-type-string", ed.T("tilesetEditor.propTypeStr"), "string"),
 				typeBtn("tileset-prop-type-int", ed.T("tilesetEditor.propTypeInt"), "int"),
@@ -1376,8 +1376,8 @@ func tilesetDataTab(ed *Editor, p theme.Palette, disabled func() bool, nameDraft
 				typeBtn("tileset-prop-type-bool", ed.T("tilesetEditor.propTypeBool"), "bool"),
 			},
 		},
-		ui.HStack{
-			Gap: 4,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				core.View{
 					Style: core.Style{FlexGrow: 1},
@@ -1689,8 +1689,8 @@ func tileInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 								ruleRow(ed.T("tilesetEditor.variantWeightLabel"), weightText, true),
 							},
 						},
-						ui.HStack{
-							Gap: 6,
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 							Children: []core.Node{
 								core.Text{Content: ed.T("tilesetEditor.weightLabel"), Style: core.Style{FontSize: 11, Color: p.TextMuted}},
 								core.View{

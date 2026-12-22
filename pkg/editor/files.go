@@ -273,8 +273,8 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					Gap:         4,
 				}),
 				Children: []core.Node{
-					ui.HStack{
-						Gap: 6,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							core.Text{
 								TestID:  "files-title",
@@ -640,8 +640,8 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 							}
 						},
 					},
-					ui.HStack{
-						Gap: 6,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							ui.ToggleButton{
 								TestID: "files-search",
