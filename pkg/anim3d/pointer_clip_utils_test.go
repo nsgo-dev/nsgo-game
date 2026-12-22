@@ -637,3 +637,305 @@ func TestLoopPingPongPlayerClipAndEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestBlendSpace1DAnd2DLoopPingPongAndEvents(t *testing.T) {
+	clip := &anim3d.Clip{
+		Name:       "Osc",
+		Duration:   time.Second,
+		LoopMode:   anim3d.LoopPingPong,
+		JointCount: 1,
+		Tracks: []anim3d.JointTrack{{
+			JointIndex: 0,
+			Translations: []anim3d.Vec3Keyframe{
+				{Time: 0, Value: math3d.Vec3{X: 0}},
+				{Time: time.Second, Value: math3d.Vec3{X: 10}},
+			},
+			Rotations: []anim3d.QuatKeyframe{{Time: 0, Value: math3d.QuatIdentity()}},
+			Scales:    []anim3d.Vec3Keyframe{{Time: 0, Value: math3d.Vec3One()}},
+		}},
+		Events: []anim3d.ClipEvent{
+			{Time: 0.25, Name: "early"},
+			{Time: 0.75, Name: "late"},
+		},
+	}
+
+	// BlendSpace1D: stepping past phase 1.0 must traverse the reverse pass [1.0, 2.0) rather than wrapping back to 0.
+	bs1 := anim3d.NewBlendSpace1D(anim3d.BlendSample1D{Param: 0, Clip: clip})
+	if p := bs1.Evaluate(0, 1.25); math.Abs(float64(p.Joints[0].Pos.X-7.5)) > 1e-3 {
+		t.Fatalf("BlendSpace1D.Evaluate(1.25) X = %v, want 7.5 (reverse pass)", p.Joints[0].Pos.X)
+	}
+	sm1 := anim3d.NewStateMachine("osc")
+	sm1.AddState(anim3d.State{Name: "osc", Blend1D: bs1})
+	var ev1 []string
+	sm1.OnEvent(func(ev anim3d.FiredEvent) { ev1 = append(ev1, ev.Event.Name) })
+	var xs1 []float32
+	for range 8 {
+		pose := sm1.Update(250 * time.Millisecond)
+		xs1 = append(xs1, pose.Joints[0].Pos.X)
+	}
+	wantX := []float32{2.5, 5, 7.5, 10, 7.5, 5, 2.5, 0}
+	for i, want := range wantX {
+		if math.Abs(float64(xs1[i]-want)) > 1e-2 {
+			t.Fatalf("BlendSpace1D step %d X = %v, want %v (all: %v)", i, xs1[i], want, xs1)
+		}
+	}
+	wantEv := []string{"early", "late", "late", "early"}
+	if len(ev1) != len(wantEv) {
+		t.Fatalf("BlendSpace1D ping-pong events = %v, want %v", ev1, wantEv)
+	}
+	for i := range wantEv {
+		if ev1[i] != wantEv[i] {
+			t.Fatalf("BlendSpace1D event[%d] = %q, want %q (all: %v)", i, ev1[i], wantEv[i], ev1)
+		}
+	}
+
+	// BlendSpace2D: same ping-pong trajectory and events.
+	bs2 := anim3d.NewBlendSpace2D(anim3d.BlendSample2D{X: 0, Y: 0, Clip: clip})
+	if p := bs2.Evaluate(0, 0, 1.25); math.Abs(float64(p.Joints[0].Pos.X-7.5)) > 1e-3 {
+		t.Fatalf("BlendSpace2D.Evaluate(1.25) X = %v, want 7.5 (reverse pass)", p.Joints[0].Pos.X)
+	}
+	sm2 := anim3d.NewStateMachine("osc2")
+	sm2.AddState(anim3d.State{Name: "osc2", Blend2D: bs2})
+	var ev2 []string
+	sm2.OnEvent(func(ev anim3d.FiredEvent) { ev2 = append(ev2, ev.Event.Name) })
+	for i, want := range wantX {
+		pose := sm2.Update(250 * time.Millisecond)
+		if math.Abs(float64(pose.Joints[0].Pos.X-want)) > 1e-2 {
+			t.Fatalf("BlendSpace2D step %d X = %v, want %v", i, pose.Joints[0].Pos.X, want)
+		}
+	}
+	if len(ev2) != len(wantEv) {
+		t.Fatalf("BlendSpace2D ping-pong events = %v, want %v", ev2, wantEv)
+	}
+	for i := range wantEv {
+		if ev2[i] != wantEv[i] {
+			t.Fatalf("BlendSpace2D event[%d] = %q, want %q (all: %v)", i, ev2[i], wantEv[i], ev2)
+		}
+	}
+}
+
+func TestSubclipCubicSplineClampedHoldsZeroUnusedEndpointTangents(t *testing.T) {
+	// Original CUBICSPLINE keys live on [1.0, 2.0] with huge unused inTan on key 0 and unused outTan on key 1.
+	doc := &gltf.Document{
+		Nodes: []gltf.Node{{Name: "Root", Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()}},
+		Materials: []gltf.Material{{
+			Name:           "M",
+			MetallicFactor: 0.2,
+		}},
+		Animations: []gltf.Animation{{
+			Name:     "CubicHold",
+			Duration: 3.0,
+			Pointers: []gltf.PointerChannel{{
+				Pointer:       "/materials/0/pbrMetallicRoughness/metallicFactor",
+				Interpolation: gltf.InterpolationCubicSpline,
+				Times:         []float32{1.0, 2.0},
+				// key0: (unused inTan=10, val=0.2, outTan=0.8), key1: (inTan=0.8, val=0.8, unused outTan=10)
+				Values: []float32{10, 0.2, 0.8, 0.8, 0.8, 10},
+				Stride: 1,
+			}},
+		}},
+	}
+	clip, err := anim3d.ClipFromGLTF(doc, 0)
+	if err != nil {
+		t.Fatalf("ClipFromGLTF: %v", err)
+	}
+	sub, err := anim3d.Subclip(clip, "Wide", 0.0, 3.0)
+	if err != nil {
+		t.Fatalf("Subclip: %v", err)
+	}
+
+	// Pre-hold [0, 1s] must stay flat at 0.2; post-hold [2s, 3s] must stay flat at 0.8.
+	for _, ts := range []float32{0.0, 0.25, 0.5, 0.75, 1.0} {
+		got := sub.Sample(time.Duration(ts * float32(time.Second))).Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]
+		if math.Abs(float64(got-0.2)) > 1e-4 {
+			t.Fatalf("subclip pre-hold @%.2fs = %v, want constant 0.2", ts, got)
+		}
+	}
+	for _, ts := range []float32{2.0, 2.25, 2.5, 2.75, 3.0} {
+		got := sub.Sample(time.Duration(ts * float32(time.Second))).Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]
+		if math.Abs(float64(got-0.8)) > 1e-4 {
+			t.Fatalf("subclip post-hold @%.2fs = %v, want constant 0.8", ts, got)
+		}
+	}
+	// Interior [1s, 2s] must still match the original curve exactly.
+	for _, ts := range []float32{1.25, 1.5, 1.75} {
+		dur := time.Duration(ts * float32(time.Second))
+		want := clip.Sample(dur).Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]
+		got := sub.Sample(dur).Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]
+		if math.Abs(float64(got-want)) > 1e-4 {
+			t.Fatalf("subclip interior @%.2fs = %v, want %v", ts, got, want)
+		}
+	}
+}
+
+func TestPlayerPointerPoseAgreesWithChannelsWhenAnotherAnimTargetsSameNode(t *testing.T) {
+	doc := &gltf.Document{
+		Meshes: []gltf.Mesh{{Name: "M", Weights: []float32{0, 0}}},
+		Nodes: []gltf.Node{{
+			Name:        "N0",
+			Mesh:        0,
+			Translation: math3d.Vec3{X: 0, Y: 0, Z: 0},
+			Rotation:    math3d.QuatIdentity(),
+			Scale:       math3d.Vec3One(),
+		}},
+		Animations: []gltf.Animation{
+			{
+				Name:     "ViaChannels",
+				Duration: 1,
+				Channels: []gltf.AnimationChannel{
+					{TargetNode: 0, Path: gltf.PathTranslation, Interpolation: gltf.InterpolationLinear, Times: []float32{0, 1}, Values: []float32{10, 0, 0, 10, 0, 0}, Stride: 3},
+					{TargetNode: 0, Path: gltf.PathWeights, Interpolation: gltf.InterpolationLinear, Times: []float32{0, 1}, Values: []float32{0.6, 0.2, 0.6, 0.2}, Stride: 2},
+				},
+			},
+			{
+				Name:     "ViaPointers",
+				Duration: 1,
+				Pointers: []gltf.PointerChannel{
+					{Pointer: "/nodes/0/translation", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 1}, Values: []float32{20, 0, 0, 20, 0, 0}, Stride: 3},
+					{Pointer: "/nodes/0/weights", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 1}, Values: []float32{0.2, 0.8, 0.2, 0.8}, Stride: 2},
+				},
+			},
+		},
+	}
+
+	player, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		t.Fatalf("NewPlayer: %v", err)
+	}
+	if err := player.PlayByName("ViaChannels"); err != nil {
+		t.Fatalf("PlayByName: %v", err)
+	}
+	player.Seek(500 * time.Millisecond)
+
+	// Playing ViaChannels must reflect Channels' translation & weights in PointerValue (not stale rest 0).
+	posPtr, ok := player.PointerValue("/nodes/0/translation")
+	if !ok || len(posPtr) != 3 || math.Abs(float64(posPtr[0]-10)) > 1e-4 {
+		t.Fatalf("ViaChannels /nodes/0/translation = %v (ok=%v), want [10 0 0]", posPtr, ok)
+	}
+	wPtr, ok := player.PointerValue("/nodes/0/weights")
+	if !ok || len(wPtr) != 2 || math.Abs(float64(wPtr[0]-0.6)) > 1e-4 || math.Abs(float64(wPtr[1]-0.2)) > 1e-4 {
+		t.Fatalf("ViaChannels /nodes/0/weights = %v (ok=%v), want [0.6 0.2]", wPtr, ok)
+	}
+
+	// Crossfade ViaChannels -> ViaPointers halfway must blend 10 -> 20 to 15 in both LocalTransform and PointerValue.
+	if err := player.CrossfadeByName("ViaPointers", time.Second); err != nil {
+		t.Fatalf("CrossfadeByName: %v", err)
+	}
+	player.Step(500 * time.Millisecond)
+	posPtr, _ = player.PointerValue("/nodes/0/translation")
+	if math.Abs(float64(posPtr[0]-15)) > 1e-3 || math.Abs(float64(player.LocalTransform(0).Pos.X-15)) > 1e-3 {
+		t.Fatalf("crossfade halfway: ptr=%v local=%v, want X=15", posPtr, player.LocalTransform(0).Pos)
+	}
+	wPtr, _ = player.PointerValue("/nodes/0/weights")
+	if math.Abs(float64(wPtr[0]-0.4)) > 1e-3 || math.Abs(float64(wPtr[1]-0.5)) > 1e-3 {
+		t.Fatalf("crossfade halfway weights = %v, want [0.4 0.5]", wPtr)
+	}
+}
+
+func TestMakeClipAdditivePreservesPointerRestAndMorphRest(t *testing.T) {
+	doc := &gltf.Document{
+		Meshes:    []gltf.Mesh{{Name: "Head", Weights: []float32{0.3}}},
+		Nodes:     []gltf.Node{{Name: "Head", Mesh: 0, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One()}},
+		Materials: []gltf.Material{{Name: "Mat", MetallicFactor: 0.4}},
+		Animations: []gltf.Animation{{
+			Name:     "Glow",
+			Duration: 1,
+			Channels: []gltf.AnimationChannel{{
+				TargetNode: 0, Path: gltf.PathWeights, Interpolation: gltf.InterpolationLinear,
+				Times: []float32{0, 1}, Values: []float32{0.3, 0.8}, Stride: 1,
+			}},
+			Pointers: []gltf.PointerChannel{{
+				Pointer: "/materials/0/pbrMetallicRoughness/metallicFactor", Interpolation: gltf.InterpolationLinear,
+				Times: []float32{0, 1}, Values: []float32{0.4, 0.9}, Stride: 1,
+			}},
+		}},
+	}
+	clip, err := anim3d.ClipFromGLTF(doc, 0)
+	if err != nil {
+		t.Fatalf("ClipFromGLTF: %v", err)
+	}
+	// Reference clip omits both the morph and pointer channels; MakeClipAdditive must use rest (0.3, 0.4)
+	// AND preserve those rest values on the returned additive clip so ApplyAdditivePose onto an empty base
+	// initializes from rest before adding the delta (+0.5 -> 0.8 and 0.9).
+	emptyRef := &anim3d.Clip{Name: "EmptyRef", Duration: time.Second, JointCount: 1}
+	addClip, err := anim3d.MakeClipAdditive(clip, 0, emptyRef)
+	if err != nil {
+		t.Fatalf("MakeClipAdditive: %v", err)
+	}
+	composed := anim3d.ApplyAdditivePose(anim3d.Pose{}, addClip.Sample(time.Second), 1, nil)
+	if got := composed.Morphs[0].Weights[0]; math.Abs(float64(got-0.8)) > 1e-4 {
+		t.Fatalf("composed morph = %v, want 0.8 (rest 0.3 + delta 0.5)", got)
+	}
+	if got := composed.Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]; math.Abs(float64(got-0.9)) > 1e-4 {
+		t.Fatalf("composed metallicFactor = %v, want 0.9 (rest 0.4 + delta 0.5)", got)
+	}
+}
+
+func TestCollectClipEventsWithModeNonFiniteGuards(t *testing.T) {
+	evs := []anim3d.ClipEvent{{Time: 0.5, Name: "hit"}}
+	inf := float32(math.Inf(1))
+	ninf := float32(math.Inf(-1))
+	nan := float32(math.NaN())
+	for _, mode := range []anim3d.LoopMode{anim3d.LoopOnce, anim3d.LoopRepeat, anim3d.LoopPingPong} {
+		for _, tc := range [][3]float32{
+			{0, inf, 1},
+			{ninf, 1, 1},
+			{0, 1, inf},
+			{nan, 1, 1},
+			{0, nan, 1},
+			{0, 1, nan},
+		} {
+			if got := anim3d.CollectClipEventsWithMode(evs, tc[0], tc[1], tc[2], mode); len(got) != 0 {
+				t.Fatalf("mode=%v args=%v: got %v, want nil", mode, tc, got)
+			}
+		}
+	}
+}
+
+func TestEffectiveLoopModeInRootMotionRetargetAndNodes(t *testing.T) {
+	// Clip with LoopMode: LoopRepeat and Loop: false must still wrap in ExtractRootMotion, TimeSeek, AddNode, and preserve LoopMode in Retarget.
+	clip := &anim3d.Clip{
+		Name:       "Walk",
+		Duration:   time.Second,
+		Loop:       false,
+		LoopMode:   anim3d.LoopRepeat,
+		JointCount: 1,
+		Tracks: []anim3d.JointTrack{{
+			JointIndex: 0,
+			Translations: []anim3d.Vec3Keyframe{
+				{Time: 0, Value: math3d.Vec3{X: 0}},
+				{Time: time.Second, Value: math3d.Vec3{X: 10}},
+			},
+			Rotations: []anim3d.QuatKeyframe{{Time: 0, Value: math3d.QuatIdentity()}},
+			Scales:    []anim3d.Vec3Keyframe{{Time: 0, Value: math3d.Vec3One()}},
+		}},
+	}
+
+	rm := anim3d.ExtractRootMotion(clip, 800*time.Millisecond, 1200*time.Millisecond, anim3d.RootMotionOptions{RootJoint: 0})
+	if math.Abs(float64(rm.DeltaPos.X-4)) > 1e-3 {
+		t.Fatalf("ExtractRootMotion(LoopMode=LoopRepeat, Loop=false) DeltaPos.X = %v, want 4", rm.DeltaPos.X)
+	}
+
+	ts := anim3d.NewTimeSeek(clip)
+	if p := ts.Update(1250 * time.Millisecond); math.Abs(float64(p.Joints[0].Pos.X-2.5)) > 1e-2 {
+		t.Fatalf("TimeSeek(LoopMode=LoopRepeat) X = %v, want 2.5", p.Joints[0].Pos.X)
+	}
+
+	add := &anim3d.AddNode{Clip: clip, Amount: 1}
+	if p := add.Update(1250 * time.Millisecond); math.Abs(float64(p.Joints[0].Pos.X-2.5)) > 1e-2 {
+		t.Fatalf("AddNode(LoopMode=LoopRepeat) X = %v, want 2.5", p.Joints[0].Pos.X)
+	}
+
+	rig, err := anim3d.NewRigFromBones([]anim3d.BoneDesc{{Name: "Hips", Parent: -1, Rest: math3d.TransformIdentity()}})
+	if err != nil {
+		t.Fatalf("NewRigFromBones: %v", err)
+	}
+	bm := &anim3d.BoneMap{Type: "boneMap", Version: 1, Profile: "humanoid", Bones: map[string]string{"Hips": "Hips"}}
+	rt, err := anim3d.Retarget(clip, rig, rig, bm, bm, anim3d.RetargetOptions{})
+	if err != nil {
+		t.Fatalf("Retarget: %v", err)
+	}
+	if rt.LoopMode != anim3d.LoopRepeat {
+		t.Fatalf("Retarget LoopMode = %v, want LoopRepeat", rt.LoopMode)
+	}
+}

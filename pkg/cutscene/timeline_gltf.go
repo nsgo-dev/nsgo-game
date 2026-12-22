@@ -117,20 +117,30 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 
 	anim := &model.Doc.Animations[animIdx]
 	seenNode := make(map[int]bool)
+	seenMorph := make(map[*morphDrawableState]bool)
 	var touched []int
 	var morphs []gltfMorphBinding
-	for _, ch := range anim.Channels {
-		if ni := ch.TargetNode; ch.Path == gltf.PathWeights && ni >= 0 && ni < len(model.Nodes) && model.Nodes[ni] != nil {
-			for _, d := range p.target.Scene3D.Built.Drawables {
-				if d.Node != model.Nodes[ni] {
-					continue
-				}
-				state := p.bindMorphDrawable(d)
-				if state.gltfSum == nil {
-					state.gltfSum = make([]float64, len(state.init))
-				}
+	bindNodeMorph := func(ni int) {
+		if ni < 0 || ni >= len(model.Nodes) || model.Nodes[ni] == nil {
+			return
+		}
+		for _, d := range p.target.Scene3D.Built.Drawables {
+			if d.Node != model.Nodes[ni] {
+				continue
+			}
+			state := p.bindMorphDrawable(d)
+			if state.gltfSum == nil {
+				state.gltfSum = make([]float64, len(state.init))
+			}
+			if !seenMorph[state] {
+				seenMorph[state] = true
 				morphs = append(morphs, gltfMorphBinding{ni, state})
 			}
+		}
+	}
+	for _, ch := range anim.Channels {
+		if ch.Path == gltf.PathWeights {
+			bindNodeMorph(ch.TargetNode)
 			continue
 		}
 		if ch.Path != gltf.PathTranslation && ch.Path != gltf.PathRotation && ch.Path != gltf.PathScale {
@@ -143,7 +153,6 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 		seenNode[ni] = true
 		touched = append(touched, ni)
 	}
-	slices.Sort(touched)
 
 	var pointerNames []string
 	if len(anim.Pointers) > 0 {
@@ -153,14 +162,34 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 				continue
 			}
 			seenPtr[pch.Pointer] = true
+			// Route node-targeting KHR_animation_pointer channels through the
+			// unified node/morph blending paths (player already applies them
+			// into LocalTransform and MorphWeights) so overlapping Channels and
+			// Pointers blend together and morph.* tracks compose cleanly.
+			if ni, prop, ok := parseGLTFNodePointer(pch.Pointer); ok {
+				switch prop {
+				case "weights":
+					bindNodeMorph(ni)
+					continue
+				case "translation", "rotation", "scale":
+					if ni >= 0 && ni < len(model.Nodes) && model.Nodes[ni] != nil && !seenNode[ni] {
+						seenNode[ni] = true
+						touched = append(touched, ni)
+					}
+					continue
+				}
+			}
 			pointerNames = append(pointerNames, pch.Pointer)
 			if strings.HasPrefix(pch.Pointer, "/cameras/") && p.baseCam3DID != "" && strings.HasPrefix(p.baseCam3DID, target+"/") {
 				p.baseCam3DAnimated = true
 			}
 		}
 		slices.Sort(pointerNames)
-		p.saveGLTFPointerRest(model, player, pointerNames)
+		if len(pointerNames) > 0 {
+			p.saveGLTFPointerRest(model, player, pointerNames)
+		}
 	}
+	slices.Sort(touched)
 
 	p.saveGLTFRest(model, touched)
 	return gltfClipRuntime{
@@ -520,11 +549,32 @@ func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
 	}
 }
 
-func isGLTFNodeRotationPointer(ptr string) bool {
-	if !strings.HasPrefix(ptr, "/nodes/") || !strings.HasSuffix(ptr, "/rotation") {
-		return false
+func parseGLTFNodePointer(ptr string) (nodeIdx int, prop string, ok bool) {
+	if !strings.HasPrefix(ptr, "/nodes/") {
+		return -1, "", false
 	}
-	return strings.Count(ptr, "/") == 3
+	rest := strings.TrimPrefix(ptr, "/nodes/")
+	idxStr, prop, found := strings.Cut(rest, "/")
+	if !found || strings.Contains(prop, "/") || idxStr == "" {
+		return -1, "", false
+	}
+	n := 0
+	for i := 0; i < len(idxStr); i++ {
+		c := idxStr[i]
+		if c < '0' || c > '9' {
+			return -1, "", false
+		}
+		if i == 0 && c == '0' && len(idxStr) > 1 {
+			return -1, "", false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, prop, true
+}
+
+func isGLTFNodeRotationPointer(ptr string) bool {
+	_, prop, ok := parseGLTFNodePointer(ptr)
+	return ok && prop == "rotation"
 }
 
 func blendGLTFPointers(ptr string, rest []float32, samples []gltfPointerSample) []float32 {

@@ -160,7 +160,7 @@ func TestLightCameraMaterialUVAndVisibleProperties(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sceneformat.Build: %v", err)
 	}
-	for _, prop := range []string{animclip.PropertyLightIntensity, animclip.PropertyCameraFOV} {
+	for _, prop := range []string{animclip.PropertyLightIntensity, animclip.PropertyCameraFOV, "morph.blink"} {
 		c := &resource.Animation{
 			Header: resource.NewHeader(resource.KindAnimation),
 			Length: 1,
@@ -168,6 +168,47 @@ func TestLightCameraMaterialUVAndVisibleProperties(t *testing.T) {
 		}
 		if _, err := animclip.NewPlayer(c, nil, animclip.BindScene(built2D, "hero")); err == nil {
 			t.Errorf("BindScene(2D) accepted %q, want error", prop)
+		}
+	}
+}
+
+func TestBindDocConeAndPlaneTrackOrderIndependence(t *testing.T) {
+	// Track order must not clamp innerCone against stale outerCone or far against stale near.
+	for _, innerFirst := range []bool{true, false} {
+		outerInit := float32(30)
+		nearInit := float32(50)
+		farInit := float32(100)
+		doc := &sceneformat.SceneDoc{
+			Version: 4,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "spot", Light: &sceneformat.LightDoc{Kind: sceneformat.LightSpot, InnerCone: 5, OuterCone: &outerInit}},
+					{ID: "cam", Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionPerspective, Near: &nearInit, Far: &farInit}},
+				},
+			}},
+		}
+		tInner := resource.Track{Target: "spot", Property: animclip.PropertyLightInnerCone, Keys: []resource.Key{{Time: 0, Value: 5}, {Time: 1, Value: 40}}}
+		tOuter := resource.Track{Target: "spot", Property: animclip.PropertyLightOuterCone, Keys: []resource.Key{{Time: 0, Value: 30}, {Time: 1, Value: 60}}}
+		tNear := resource.Track{Target: "cam", Property: animclip.PropertyCameraNear, Keys: []resource.Key{{Time: 0, Value: 50}, {Time: 1, Value: 5}}}
+		tFar := resource.Track{Target: "cam", Property: animclip.PropertyCameraFar, Keys: []resource.Key{{Time: 0, Value: 100}, {Time: 1, Value: 20}}}
+		tracks := []resource.Track{tInner, tOuter, tFar, tNear}
+		if !innerFirst {
+			tracks = []resource.Track{tOuter, tInner, tNear, tFar}
+		}
+		clip := &resource.Animation{Header: resource.NewHeader(resource.KindAnimation), Length: 1, Tracks: tracks}
+		p, err := animclip.NewPlayer(clip, nil, animclip.BindDoc(doc, "spot"))
+		if err != nil {
+			t.Fatalf("NewPlayer(innerFirst=%v): %v", innerFirst, err)
+		}
+		p.Seek(time.Second)
+		spot := doc.Layers[0].Objects[0].Light
+		cam := doc.Layers[0].Objects[1].Camera
+		if spot.InnerCone != 40 || spot.EffectiveOuterCone() != 60 {
+			t.Fatalf("innerFirst=%v: spot cones = (%v, %v), want (40, 60)", innerFirst, spot.InnerCone, spot.EffectiveOuterCone())
+		}
+		if cam.EffectiveNear() != 5 || cam.EffectiveFar() != 20 {
+			t.Fatalf("innerFirst=%v: cam planes = (%v, %v), want (5, 20)", innerFirst, cam.EffectiveNear(), cam.EffectiveFar())
 		}
 	}
 }

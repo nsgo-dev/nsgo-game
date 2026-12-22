@@ -267,3 +267,97 @@ func TestTimelineAnimationTrackMaterialUVProperties(t *testing.T) {
 		t.Fatalf("UVRotation @1s = %v, want 1", p.Material.UVRotation)
 	}
 }
+
+func TestTimelineGLTFOverlappingClipsBlendPointersAndReconcileNodeMorphs(t *testing.T) {
+	gltfDoc := makeCutscenePointerModelDoc(t)
+	// Add a morph target on Mesh 0 so we can verify /nodes/0/weights pointer isn't clobbered.
+	gltfDoc.Meshes[0].Extras = json.RawMessage(`{"targetNames":["open"]}`)
+	gltfDoc.Meshes[0].Weights = []float32{0}
+	gltfDoc.Meshes[0].Primitives[0].Targets = []gltf.MorphTarget{
+		{Positions: []math3d.Vec3{{Y: 0.5}, {Y: 0.5}, {Y: 0.5}}},
+	}
+	// ClipA drives material metallic (0->1) via Pointer and node 0 translation (0->10) via Channels.
+	// ClipB drives material metallic (0->0.2) via Pointer, node 0 translation (0->20) via Pointer, AND /nodes/0/weights (0->0.8) via Pointer.
+	gltfDoc.Animations = []gltf.Animation{
+		{
+			Name:     "ClipA",
+			Duration: 2,
+			Channels: []gltf.AnimationChannel{{
+				TargetNode: 0, Path: gltf.PathTranslation, Interpolation: gltf.InterpolationLinear,
+				Times: []float32{0, 2}, Values: []float32{0, 0, 0, 10, 0, 0}, Stride: 3,
+			}},
+			Pointers: []gltf.PointerChannel{{
+				Pointer: "/materials/0/pbrMetallicRoughness/metallicFactor", Interpolation: gltf.InterpolationLinear,
+				Times: []float32{0, 2}, Values: []float32{1, 1}, Stride: 1,
+			}},
+		},
+		{
+			Name:     "ClipB",
+			Duration: 2,
+			Pointers: []gltf.PointerChannel{
+				{Pointer: "/materials/0/pbrMetallicRoughness/metallicFactor", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0.2, 0.2}, Stride: 1},
+				{Pointer: "/nodes/0/translation", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0, 0, 0, 20, 0, 0}, Stride: 3},
+				{Pointer: "/nodes/0/weights", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0, 0.8}, Stride: 1},
+			},
+		},
+	}
+
+	sceneDoc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "main",
+			Objects: []sceneformat.ObjectDoc{{ID: "prop", Model: "prop.glb"}},
+		}},
+	}
+	root := scene3d.NewNode("root")
+	built, err := scenemodel.Build(sceneDoc, root, cutsceneModelMap{"prop.glb": gltfDoc})
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+
+	cs := cutscene.Cutscene{
+		Version: 1,
+		Kind:    cutscene.KindTimeline,
+		Length:  cutscene.Duration(2 * time.Second),
+		Tracks: []cutscene.Track{
+			{
+				Kind:   cutscene.TrackAnimation,
+				Target: "prop",
+				Clips: []cutscene.Clip{{
+					Start: 0, Duration: cutscene.Duration(2 * time.Second), GLTFClip: "ClipA", EaseOut: cutscene.Duration(2 * time.Second),
+				}},
+			},
+			{
+				Kind:   cutscene.TrackAnimation,
+				Target: "prop",
+				Clips: []cutscene.Clip{{
+					Start: 0, Duration: cutscene.Duration(2 * time.Second), GLTFClip: "ClipB", EaseIn: cutscene.Duration(2 * time.Second),
+				}},
+			},
+		},
+	}
+	tp, err := cutscene.NewTimelinePlayer(cs, cutscene.TimelineTarget{
+		Doc:     sceneDoc,
+		Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: sceneDoc},
+	})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+
+	// At t=1.0s:
+	// - metallicFactor: 0.5*1.0 + 0.5*0.2 = 0.6
+	// - node 0 X: ClipA Channels (5) weight 0.5 + ClipB Pointer (10) weight 0.5 => 7.5
+	// - node 0 morph[0]: ClipB Pointer /nodes/0/weights (0.4) at weight 0.5 blended with init 0 => 0.2 (must NOT be clobbered to 0!)
+	tp.Seek(time.Second)
+	part := built.Drawables[0].Parts[0]
+	if math.Abs(float64(part.Material.Metallic-0.6)) > 1e-4 {
+		t.Fatalf("blended metallic @1s = %v, want 0.6", part.Material.Metallic)
+	}
+	node0 := built.Models["prop"].Nodes[0]
+	if math.Abs(float64(node0.Local.Pos.X-7.5)) > 1e-3 {
+		t.Fatalf("blended Channels+Pointer node0 X @1s = %v, want 7.5", node0.Local.Pos.X)
+	}
+	if got := built.Drawables[0].MorphWeights()[0]; math.Abs(float64(got-0.2)) > 1e-4 {
+		t.Fatalf("pointer /nodes/0/weights morph @1s = %v, want 0.2", got)
+	}
+}

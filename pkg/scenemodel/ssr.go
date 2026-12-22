@@ -74,13 +74,14 @@ fn ssr_alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
 	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+` + uvTransformWGSL + `
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
 	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
 	out.clip = camera.view_proj * world;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	return out;

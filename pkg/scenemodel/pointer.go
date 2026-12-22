@@ -29,15 +29,12 @@ type modelLightPointerState struct {
 }
 
 type modelCameraPointerState struct {
-	near      float32
-	far       float32
-	xmag      float32
-	ymag      float32
-	ymagSet   bool
-	origXMag  float32
-	origYMag  float32
-	aspect    float32
-	hasAspect bool
+	near     float32
+	far      float32
+	xmag     float32
+	ymag     float32
+	origXMag float32
+	origYMag float32
 }
 
 type modelPointerState struct {
@@ -63,6 +60,62 @@ func hasAnimatedTextureTransform(doc *gltf.Document, matIdx int) bool {
 		}
 	}
 	return false
+}
+
+// initialAnimatedTextureTransform returns the initial KHR_texture_transform for
+// material matIdx when an animation drives a texture-transform pointer on it:
+// preferring the animated slot's Transform (or BaseColorTexture.Transform first),
+// falling back to the first texture slot with a non-nil Transform.
+func initialAnimatedTextureTransform(doc *gltf.Document, matIdx int) *gltf.TextureTransform {
+	if doc == nil || matIdx < 0 || matIdx >= len(doc.Materials) {
+		return nil
+	}
+	gm := &doc.Materials[matIdx]
+	prefix := "/materials/" + strconv.Itoa(matIdx) + "/"
+	for ai := range doc.Animations {
+		for pi := range doc.Animations[ai].Pointers {
+			ptr := doc.Animations[ai].Pointers[pi].Pointer
+			if !strings.HasPrefix(ptr, prefix) {
+				continue
+			}
+			slot, _, ok := strings.Cut(strings.TrimPrefix(ptr, prefix), "/extensions/KHR_texture_transform/")
+			if !ok {
+				continue
+			}
+			if ref := materialTextureRefBySlot(gm, slot); ref != nil && ref.Transform != nil {
+				return ref.Transform
+			}
+		}
+	}
+	for _, ref := range []*gltf.TextureRef{
+		gm.BaseColorTexture,
+		gm.MetallicRoughnessTexture,
+		gm.NormalTexture,
+		gm.OcclusionTexture,
+		gm.EmissiveTexture,
+	} {
+		if ref != nil && ref.Transform != nil {
+			return ref.Transform
+		}
+	}
+	return nil
+}
+
+func materialTextureRefBySlot(gm *gltf.Material, slot string) *gltf.TextureRef {
+	switch slot {
+	case "pbrMetallicRoughness/baseColorTexture":
+		return gm.BaseColorTexture
+	case "pbrMetallicRoughness/metallicRoughnessTexture":
+		return gm.MetallicRoughnessTexture
+	case "normalTexture":
+		return gm.NormalTexture
+	case "occlusionTexture":
+		return gm.OcclusionTexture
+	case "emissiveTexture":
+		return gm.EmissiveTexture
+	default:
+		return nil
+	}
 }
 
 func (m *Model) ensurePointerState() *modelPointerState {
@@ -104,10 +157,10 @@ func (m *Model) materialPointerState(ps *modelPointerState, matIdx int) *modelMa
 		if s, err := gm.EmissiveStrength(); err == nil {
 			st.emissiveStrength = s
 		}
-		if gm.BaseColorTexture != nil && gm.BaseColorTexture.Transform != nil {
-			st.uvScale = gm.BaseColorTexture.Transform.Scale
-			st.uvOffset = gm.BaseColorTexture.Transform.Offset
-			st.uvRotation = gm.BaseColorTexture.Transform.Rotation
+		if tf := initialAnimatedTextureTransform(m.Doc, matIdx); tf != nil {
+			st.uvScale = tf.Scale
+			st.uvOffset = tf.Offset
+			st.uvRotation = tf.Rotation
 		}
 	}
 	if parts := ps.partsByMat[matIdx]; len(parts) > 0 {
@@ -170,8 +223,6 @@ func (m *Model) cameraPointerState(ps *modelPointerState, camIdx int) *modelCame
 		st.ymag = gc.YMag
 		st.origXMag = gc.XMag
 		st.origYMag = gc.YMag
-		st.aspect = gc.AspectRatio
-		st.hasAspect = gc.AspectRatio > 0
 	}
 	ps.cameras[camIdx] = st
 	return st
@@ -192,7 +243,9 @@ func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
 	ps := m.ensurePointerState()
 	applied := 0
 	var touchedSpotLights map[int]bool
-	var touchedCameras map[int]bool
+	var touchedCameraPlanes map[int]bool
+	var batchYMag map[int]bool
+	var batchXMag map[int]bool
 
 	for _, s := range samples {
 		if len(s.Values) == 0 || !allFinite32(s.Values) {
@@ -236,12 +289,27 @@ func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
 			if !ok {
 				continue
 			}
-			if m.applyCameraPointer(ps, idx, seg[2], seg[3], s.Values) {
+			camFlags, did := m.applyCameraPointer(ps, idx, seg[2], seg[3], s.Values)
+			if did {
 				applied++
-				if touchedCameras == nil {
-					touchedCameras = make(map[int]bool)
+				if camFlags&camTouchPlane != 0 {
+					if touchedCameraPlanes == nil {
+						touchedCameraPlanes = make(map[int]bool)
+					}
+					touchedCameraPlanes[idx] = true
 				}
-				touchedCameras[idx] = true
+				if camFlags&camTouchYMag != 0 {
+					if batchYMag == nil {
+						batchYMag = make(map[int]bool)
+					}
+					batchYMag[idx] = true
+				}
+				if camFlags&camTouchXMag != 0 {
+					if batchXMag == nil {
+						batchXMag = make(map[int]bool)
+					}
+					batchXMag[idx] = true
+				}
 			}
 		case "nodes":
 			if len(seg) != 3 {
@@ -276,9 +344,31 @@ func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
 		}
 	}
 
-	// Finalize camera near/far invariants after all samples in the batch so
-	// znear and zfar compose regardless of channel order.
-	for ci := range touchedCameras {
+	// Apply orthographic xmag -> OrthoHeight fallback only when ymag was not
+	// driven in this ApplyPointers call, so a subsequent xmag-only animation
+	// is never permanently shadowed by an earlier ymag update.
+	for ci := range batchXMag {
+		if batchYMag[ci] {
+			continue
+		}
+		st := ps.cameras[ci]
+		ymag := st.xmag
+		if st.origXMag > 0 && st.origYMag > 0 {
+			ymag = st.xmag * (st.origYMag / st.origXMag)
+		}
+		h := max(2*ymag, 0.001)
+		for _, c := range m.cameras[ci] {
+			if c.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
+				val := h
+				c.Doc.OrthoHeight = &val
+			}
+		}
+	}
+
+	// Finalize camera near/far invariants only when znear or zfar was touched in
+	// this batch, so znear and zfar compose regardless of channel order without
+	// overwriting untouched clip planes.
+	for ci := range touchedCameraPlanes {
 		st := ps.cameras[ci]
 		for _, c := range m.cameras[ci] {
 			near := st.near
@@ -516,13 +606,19 @@ func (m *Model) applyLightPointer(ps *modelPointerState, lightIdx int, seg []str
 	return false, false
 }
 
-func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection, prop string, v []float32) bool {
+const (
+	camTouchPlane uint8 = 1 << iota
+	camTouchYMag
+	camTouchXMag
+)
+
+func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection, prop string, v []float32) (uint8, bool) {
 	if len(v) != 1 {
-		return false
+		return 0, false
 	}
 	cams := m.cameras[camIdx]
 	if len(cams) == 0 {
-		return false
+		return 0, false
 	}
 	wantProj := sceneformat.ProjectionPerspective
 	switch projection {
@@ -531,7 +627,7 @@ func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection
 	case "orthographic":
 		wantProj = sceneformat.ProjectionOrthographic
 	default:
-		return false
+		return 0, false
 	}
 	matching := false
 	for _, c := range cams {
@@ -541,7 +637,7 @@ func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection
 		}
 	}
 	if !matching {
-		return false
+		return 0, false
 	}
 	st := m.cameraPointerState(ps, camIdx)
 	switch projection + "/" + prop {
@@ -557,17 +653,9 @@ func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection
 				c.Doc.SensorFit = ""
 			}
 		}
-		return true
-	case "perspective/aspectRatio":
-		if v[0] <= 0 {
-			return false
-		}
-		st.aspect = v[0]
-		st.hasAspect = true
-		return true
+		return 0, true
 	case "orthographic/ymag":
 		st.ymag = max(v[0], 0.0005)
-		st.ymagSet = true
 		h := 2 * st.ymag
 		for _, c := range cams {
 			if c.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
@@ -575,31 +663,18 @@ func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection
 				c.Doc.OrthoHeight = &val
 			}
 		}
-		return true
+		return camTouchYMag, true
 	case "orthographic/xmag":
 		st.xmag = max(v[0], 0.0005)
-		if !st.ymagSet {
-			ymag := st.xmag
-			if st.origXMag > 0 && st.origYMag > 0 {
-				ymag = st.xmag * (st.origYMag / st.origXMag)
-			}
-			h := max(2*ymag, 0.001)
-			for _, c := range cams {
-				if c.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
-					val := h
-					c.Doc.OrthoHeight = &val
-				}
-			}
-		}
-		return true
+		return camTouchXMag, true
 	case "perspective/znear", "orthographic/znear":
 		st.near = v[0]
-		return true
+		return camTouchPlane, true
 	case "perspective/zfar", "orthographic/zfar":
 		st.far = v[0]
-		return true
+		return camTouchPlane, true
 	}
-	return false
+	return 0, false
 }
 
 func (m *Model) applyNodePointer(nodeIdx int, prop string, v []float32) bool {

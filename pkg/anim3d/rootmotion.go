@@ -51,8 +51,39 @@ func ExtractRootMotion(clip *Clip, prevTime, currTime time.Duration, opts RootMo
 		return RootMotion{DeltaPos: b.Pos.Sub(a.Pos), DeltaRot: rot}
 	}
 
-	if !clip.Loop {
+	mode := clip.EffectiveLoopMode()
+	if mode == LoopOnce {
 		return segment(clip.NormalizeTime(prevTime), clip.NormalizeTime(currTime))
+	}
+	if mode == LoopPingPong {
+		period := 2 * clip.Duration
+		if currTime == prevTime {
+			return RootMotion{DeltaRot: math3d.QuatIdentity()}
+		}
+		p0, p1 := prevTime, currTime
+		if p1 < p0 {
+			// Wrapped across the 2*Duration ping-pong cycle boundary.
+			p0 = wrapPingPongPhase(p0, clip.Duration)
+			p1 = wrapPingPongPhase(p1, clip.Duration)
+			if p1 <= p0 {
+				p1 += period
+			}
+		}
+		rm := RootMotion{DeltaRot: math3d.QuatIdentity()}
+		cur := p0
+		for cur < p1 {
+			halfIdx := cur / clip.Duration
+			if cur < 0 && cur%clip.Duration != 0 {
+				halfIdx--
+			}
+			nextBoundary := (halfIdx + 1) * clip.Duration
+			end := min(p1, nextBoundary)
+			a := pingPongDuration(cur, clip.Duration)
+			b := pingPongDuration(end, clip.Duration)
+			rm = composeRootMotion(rm, segment(a, b))
+			cur = end
+		}
+		return rm
 	}
 	if currTime < prevTime {
 		// Caller passed wrapped playback timestamps across a single loop boundary.

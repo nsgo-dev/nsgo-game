@@ -81,11 +81,12 @@ struct DepthMaskVertexOut {
 	@location(2) local_normal: vec3<f32>,
 }
 
+` + uvTransformWGSL + `
 @vertex
 fn vs_depth(in: DepthMaskVertexIn) -> DepthMaskVertexOut {
 	var out: DepthMaskVertexOut;
 	out.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	return out;
@@ -130,11 +131,12 @@ struct DepthColoredMaskVertexOut {
 	@location(3) local_normal: vec3<f32>,
 }
 
+` + uvTransformWGSL + `
 @vertex
 fn vs_depth(in: DepthColoredMaskVertexIn) -> DepthColoredMaskVertexOut {
 	var out: DepthColoredMaskVertexOut;
 	out.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.color = in.color;
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
@@ -216,12 +218,13 @@ struct FoliageDepthMaskVertexOut {
 	@location(3) inst_fade: f32,
 }
 
+` + uvTransformWGSL + `
 @vertex
 fn vs_depth(in: FoliageDepthMaskVertexIn) -> FoliageDepthMaskVertexOut {
 	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom);
 	var out: FoliageDepthMaskVertexOut;
 	out.clip = camera.view_proj * world;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	out.inst_fade = clamp(in.inst_custom.x, 0.0, 1.0);

@@ -1405,6 +1405,8 @@ type PBRDrawUniform struct {
 	AlphaHash bool
 	// UVTransform scales and offsets the texture coordinates a shader samples the material's textures at (uv * Scale + Offset), encoded after the visibility block. A zero Scale is {1, 1}, so the zero value is the identity.
 	UVTransform UVTransform
+	// UVRotation is an optional counter-clockwise UV rotation in radians (glTF KHR_texture_transform order T * R * S) packed into emissive.w alongside the alpha-blend flag without changing PBRDrawUniformSize. Zero leaves emissive.w untouched.
+	UVRotation float32
 	// ObjectID is a caller-defined stable identifier available to fragment shaders for auxiliary object-ID passes.
 	ObjectID uint32
 	// Clearcoat is the KHR_materials_clearcoat coating intensity in [0, 1] (0 disables clearcoat), encoded in ext_params.x at byte offset 208.
@@ -1469,7 +1471,15 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	}
 	putVec4(dst[128:], u.BaseColor)
 	putVec4(dst[144:], u.PBRParams)
-	putVec4(dst[160:], u.Emissive)
+	emissive := u.Emissive
+	if rot := wrapUVRotation(u.UVRotation); rot != 0 {
+		if emissive.W > 0.5 {
+			emissive.W = 1 + rot
+		} else {
+			emissive.W = -rot
+		}
+	}
+	putVec4(dst[160:], emissive)
 	binary.LittleEndian.PutUint32(dst[176:], EffectiveLayer(u.Layer))
 	visY := encodeDissolveU16(u.Fade)
 	if u.AlphaHash {
@@ -1494,6 +1504,26 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 		W: ior,
 	})
 	return dst
+}
+
+// wrapUVRotation normalizes a finite UV rotation angle in radians into [0, 2*pi),
+// returning 0 for non-finite values and angles equivalent to 0 mod 2*pi so the
+// packed emissive.w encoding stays strictly distinct from the 0.5 alpha-blend threshold.
+func wrapUVRotation(rad float32) float32 {
+	r64 := float64(rad)
+	if math.IsNaN(r64) || math.IsInf(r64, 0) || r64 == 0 {
+		return 0
+	}
+	const twoPi = 2 * math.Pi
+	r64 = math.Mod(r64, twoPi)
+	if r64 < 0 {
+		r64 += twoPi
+	}
+	r := float32(r64)
+	if r <= 0 || r >= float32(twoPi) {
+		return 0
+	}
+	return r
 }
 
 // PBRDrawBuffer holds a [PBRDrawUniform] buffer and bind group bound at [PBRDrawGroup] for [LitPBRWGSL].

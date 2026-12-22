@@ -2389,20 +2389,19 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		gltfMatIdxPlus1 := 0
 		if (g.override == "" || g.overlay) && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
 			gltfMatIdxPlus1 = prim.Material + 1
-			if ref := g.doc.Materials[prim.Material].BaseColorTexture; ref != nil {
-				if hasAnimatedTextureTransform(g.doc, prim.Material) {
-					if ref.Transform != nil {
-						mat.UVTransform = render3d.UVTransform{Scale: ref.Transform.Scale, Offset: ref.Transform.Offset}
-						mat.UVRotation = ref.Transform.Rotation
-					}
-					if ref.EffectiveTexCoord() != 0 {
-						noTransform := *ref
-						noTransform.Transform = nil
-						uvRef, uvFrom = &noTransform, prim.Material
-					}
-				} else if ref.EffectiveTexCoord() != 0 || ref.Transform != nil {
-					uvRef, uvFrom = ref, prim.Material
+			ref := g.doc.Materials[prim.Material].BaseColorTexture
+			if hasAnimatedTextureTransform(g.doc, prim.Material) {
+				if tf := initialAnimatedTextureTransform(g.doc, prim.Material); tf != nil {
+					mat.UVTransform = render3d.UVTransform{Scale: tf.Scale, Offset: tf.Offset}
+					mat.UVRotation = tf.Rotation
 				}
+				if ref != nil && ref.EffectiveTexCoord() != 0 {
+					noTransform := *ref
+					noTransform.Transform = nil
+					uvRef, uvFrom = &noTransform, prim.Material
+				}
+			} else if ref != nil && (ref.EffectiveTexCoord() != 0 || ref.Transform != nil) {
+				uvRef, uvFrom = ref, prim.Material
 			}
 		}
 		if len(prim.Targets) > 0 {

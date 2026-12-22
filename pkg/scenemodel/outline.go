@@ -114,11 +114,12 @@ struct OutlineVertexOut {
 // outline_depth_push is how far the hull moves away from the camera, in outline widths: pixels at the vertex depth for a screen outline, world units for a world one.
 const outline_depth_push: f32 = 2.0;
 
+` + uvTransformWGSL + `
 @vertex
 fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 	var out: OutlineVertexOut;
 	let world_pos = (pbr_draw.model * vec4<f32>(in.pos, 1.0)).xyz;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	let raw_n = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
