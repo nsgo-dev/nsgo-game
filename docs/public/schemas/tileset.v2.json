@@ -238,7 +238,7 @@
           ]
         },
         "edge": {
-          "description": "Edge is \"empty\" (the default), which treats cells beyond the map's edge as holding no terrain, or \"extend\" (version 2), which treats them as the same terrain, so terrain running to the edge keeps its interior tiles there (AutotileSet.Edge).",
+          "description": "Edge (version 2) is \"empty\" (the default), which treats cells beyond the map's edge as holding no terrain, or \"extend\", which treats them as the same terrain, so terrain running to the edge keeps its interior tiles there (AutotileSet.Edge).",
           "type": "string",
           "enum": [
             "empty",
