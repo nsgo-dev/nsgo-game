@@ -3308,7 +3308,7 @@
 		"ProblemFixEdit.ObjectID": "Object/component edit fields.",
 		"ProblemQuestionRecord": "ProblemQuestionRecord stores a submitted \"Ask about this problem…\" question shown in the Agent problem panel.",
 		"ProblemQuestionRequest": "ProblemQuestionRequest is delivered to Editor.OnAskAboutProblem when the person submits a question from \"Ask about this problem…\" with the problem attached.",
-		"ProfilerClient": "ProfilerClient invokes a running game's MCP performance tools (game_perf_readout, game_perf_zones, game_perf_reset, game_profile_cpu, game_profile_heap). Implementations must be safe to Close more than once.",
+		"ProfilerClient": "ProfilerClient invokes a running game's MCP performance tools (game_perf_readout, game_perf_zones, game_perf_frame_spans, game_perf_memory_assets, game_perf_monitor, game_perf_reset, game_profile_cpu, game_profile_heap). Implementations must be safe to Close more than once.",
 		"ProfilerFlameSpanSelection": "ProfilerFlameSpanSelection identifies the selected or hovered CPU/GPU span in the Flamegraph tab.",
 		"ProfilerFrame": "ProfilerFrame is one chronological sample recorded by the editor's profiler from game_perf_readout and game_perf_zones.",
 		"ProfilerGPUPass": "ProfilerGPUPass summarizes one render pass's GPU execution time (last, rolling avg, peak) in the editor's profiler.",
