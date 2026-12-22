@@ -459,6 +459,8 @@ type CustomMaterial struct {
 	uniformBuf      *gpu.Buffer
 	defaultSamp     *GPUSampler
 	fallbackTex     []*GPUTexture // parallel to texture slot index
+	uniformTrackID  uint64
+	pipelineTrackID uint64
 
 	uniformData    []byte
 	texSlots       map[string]int // texture param name -> slot index
@@ -579,6 +581,12 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			cleanupOnErr()
 			return nil, err
 		}
+		m.uniformTrackID = trackGPUResource(cx, GPUResource{
+			Label: customMatLabel(desc.Label, "uniforms"),
+			Kind:  GPUResourceBuffer,
+			Bytes: m.uniformBuf.Size(),
+			Owner: "custom_material",
+		})
 	}
 
 	var group0Layout *gpu.BindGroupLayout
@@ -661,6 +669,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			Err:      err,
 		}
 	}
+	m.pipelineTrackID = trackGPUPipeline(cx, pdesc.Label, "custom_material")
 
 	m.uniformDirty = false
 	m.bindGroupDirty = false
@@ -1204,6 +1213,10 @@ func (m *CustomMaterial) Close() error {
 		return nil
 	}
 	m.closed = true
+	untrackGPUResource(m.pipelineTrackID)
+	untrackGPUResource(m.uniformTrackID)
+	m.pipelineTrackID = 0
+	m.uniformTrackID = 0
 	var err error
 	if m.pipeline != nil {
 		err = errors.Join(err, m.pipeline.Close())

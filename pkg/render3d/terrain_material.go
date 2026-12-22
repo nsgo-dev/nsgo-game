@@ -609,7 +609,17 @@ type GPUTerrainMaterial struct {
 	arrHeight   uint32
 	arrLayers   uint32
 	arrMips     uint32
+	tracked     trackedResourceSet
 	scratch     [TerrainMaterialUniformSize]byte
+}
+
+func terrainArrayByteSize(width, height, mipLevels, layers uint32, format gpu.TextureFormat) uint64 {
+	var perLayer uint64
+	for lvl := range max(mipLevels, 1) {
+		mw, mh := gpu.MipSize(width, height, lvl)
+		perLayer += format.ByteSize(mw, mh)
+	}
+	return perLayer * uint64(max(layers, 1))
 }
 
 func resolveTerrainArraySize(m TerrainMaterial) (int, int) {
@@ -774,6 +784,12 @@ func NewGPUTerrainMaterial(cx *core.Scope, dev *gpu.Device, m TerrainMaterial, o
 	if err != nil {
 		return cleanup(err)
 	}
+	g.tracked.add(cx, GPUResource{
+		Label: label + ".uniforms",
+		Kind:  GPUResourceBuffer,
+		Bytes: g.uniforms.Size(),
+		Owner: "terrain_material",
+	})
 
 	uploadSplat := func(img image.Image, defRGBA [4]byte, suffix string) (*GPUTexture, error) {
 		if img != nil {
@@ -847,6 +863,13 @@ func NewGPUTerrainMaterial(cx *core.Scope, dev *gpu.Device, m TerrainMaterial, o
 	if err != nil {
 		return cleanup(err)
 	}
+	g.tracked.add(cx, GPUResource{
+		Label:  label + ".albedo_array",
+		Kind:   GPUResourceTexture,
+		Bytes:  terrainArrayByteSize(uint32(arrW), uint32(arrH), mipLevels, layerCount, gpu.FormatRGBA8UnormSRGB),
+		Format: gpu.FormatRGBA8UnormSRGB.String(),
+		Owner:  "terrain_material",
+	})
 	g.normalArr, err = dev.CreateTexture(cx, gpu.TextureDesc{
 		Label:     label + ".normal_array",
 		Dimension: gpu.Dim2DArray,
@@ -861,6 +884,13 @@ func NewGPUTerrainMaterial(cx *core.Scope, dev *gpu.Device, m TerrainMaterial, o
 	if err != nil {
 		return cleanup(err)
 	}
+	g.tracked.add(cx, GPUResource{
+		Label:  label + ".normal_array",
+		Kind:   GPUResourceTexture,
+		Bytes:  terrainArrayByteSize(uint32(arrW), uint32(arrH), mipLevels, layerCount, gpu.FormatRGBA8Unorm),
+		Format: gpu.FormatRGBA8Unorm.String(),
+		Owner:  "terrain_material",
+	})
 	g.mrHeightArr, err = dev.CreateTexture(cx, gpu.TextureDesc{
 		Label:     label + ".mr_height_array",
 		Dimension: gpu.Dim2DArray,
@@ -875,6 +905,13 @@ func NewGPUTerrainMaterial(cx *core.Scope, dev *gpu.Device, m TerrainMaterial, o
 	if err != nil {
 		return cleanup(err)
 	}
+	g.tracked.add(cx, GPUResource{
+		Label:  label + ".mr_height_array",
+		Kind:   GPUResourceTexture,
+		Bytes:  terrainArrayByteSize(uint32(arrW), uint32(arrH), mipLevels, layerCount, gpu.FormatRGBA8Unorm),
+		Format: gpu.FormatRGBA8Unorm.String(),
+		Owner:  "terrain_material",
+	})
 
 	for i, l := range m.Layers {
 		var albedoPix []byte
@@ -1088,6 +1125,7 @@ func (g *GPUTerrainMaterial) Close() error {
 	if g == nil {
 		return nil
 	}
+	g.tracked.release()
 	var err error
 	if g.group != nil {
 		err = errors.Join(err, g.group.Close())
@@ -1259,7 +1297,12 @@ func NewTerrainMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, ligh
 			DepthCompare: gpu.CompareLess,
 		}
 	}
-	return dev.CreatePipeline(cx, desc)
+	pipe, err := dev.CreatePipeline(cx, desc)
+	if err != nil {
+		return nil, err
+	}
+	trackRawGPUPipeline(cx, pipe, label, "terrain_material")
+	return pipe, nil
 }
 
 // TerrainMaterialBindingsWGSL declares the [TerrainMaterialGroup] (@group(2))

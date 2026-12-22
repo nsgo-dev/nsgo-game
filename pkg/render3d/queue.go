@@ -290,15 +290,19 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 	frustum := math3d.FrustumFromMat4NO(viewProj)
 	layerMask := EffectiveLightMask(q.LayerMask)
 
+	summary := ResourceSummary()
 	texBytes := q.TextureBytes
 	bufBytes := q.BufferBytes
 	if texBytes == 0 && bufBytes == 0 {
-		texBytes, bufBytes = ResourceTotals()
+		texBytes, bufBytes = summary.TextureBytes, summary.BufferBytes
 	}
 	stats := RenderStats{
-		TotalItems:   len(items),
-		TextureBytes: texBytes,
-		BufferBytes:  bufBytes,
+		TotalItems:    len(items),
+		TextureBytes:  texBytes,
+		BufferBytes:   bufBytes,
+		TextureCount:  summary.TextureCount,
+		BufferCount:   summary.BufferCount,
+		PipelineCount: summary.PipelineCount,
 	}
 
 	for i := range items {

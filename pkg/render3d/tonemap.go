@@ -1070,6 +1070,7 @@ type ToneMapPass struct {
 	fallbackExp *gpu.Texture
 	layout      *gpu.BindGroupLayout
 	pipeline    *gpu.Pipeline
+	pipeTrackID uint64
 
 	bgCache         [2]toneMapBGEntry
 	bgNext          int
@@ -1230,6 +1231,7 @@ func NewToneMapPass(cx *core.Scope, dev *gpu.Device, desc ToneMapPassDesc) (*Ton
 		_ = p.Close()
 		return nil, err
 	}
+	p.pipeTrackID = trackGPUPipeline(cx, pipeDesc.Label, "tonemap")
 
 	return p, nil
 }
@@ -1443,6 +1445,8 @@ func (p *ToneMapPass) Close() error {
 	if p == nil {
 		return nil
 	}
+	untrackGPUResource(p.pipeTrackID)
+	p.pipeTrackID = 0
 	var err error
 	for i := range p.bgCache {
 		if p.bgCache[i].bg != nil {

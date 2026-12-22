@@ -294,8 +294,9 @@ func UploadFogVolumeDensityTexture(cx *core.Scope, dev *gpu.Device, label string
 	if err != nil {
 		return nil, err
 	}
+	texLabel := fogLabel(label, "render3d.fog_volume.density3d")
 	tex, err := dev.CreateTexture(cx, gpu.TextureDesc{
-		Label:     fogLabel(label, "render3d.fog_volume.density3d"),
+		Label:     texLabel,
 		Dimension: gpu.Dim3D,
 		Width:     uint32(grid.NX),
 		Height:    uint32(grid.NY),
@@ -316,6 +317,13 @@ func UploadFogVolumeDensityTexture(cx *core.Scope, dev *gpu.Device, label string
 	}, packed, gpu.DataLayout{
 		BytesPerRow:  uint32(grid.NX * 8),
 		RowsPerImage: uint32(grid.NY),
+	})
+	trackRawGPUResource(cx, tex, GPUResource{
+		Label:  texLabel,
+		Kind:   GPUResourceTexture,
+		Bytes:  uint64(grid.NX) * uint64(grid.NY) * uint64(grid.NZ) * 8,
+		Format: FogVolumeDensityFormat.String(),
+		Owner:  "fog_volume",
 	})
 	return tex, nil
 }
