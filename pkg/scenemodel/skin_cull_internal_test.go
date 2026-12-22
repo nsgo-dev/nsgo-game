@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -85,7 +86,14 @@ func requireCurrentPose(t *testing.T, r *Renderer, id string) {
 				pi = i
 			}
 		}
-		want, _ := d.posePart(pi, d.Skin.JointMatrices(nil, d.Node), &sc)
+		wantJoints := d.Skin.JointMatrices(nil, d.Node)
+		if pr.skin.gpuActive() {
+			if pr.skin.culled || !pr.skin.valid || !slices.Equal(pr.skin.posed, wantJoints) {
+				t.Fatalf("%s (GPU): culled %v, valid %v, posed joints %d of %d", id, pr.skin.culled, pr.skin.valid, len(pr.skin.posed), len(wantJoints))
+			}
+			continue
+		}
+		want, _ := d.posePart(pi, wantJoints, &sc)
 		if pr.skin.culled || !pr.skin.valid || len(pr.skin.pos) != len(want) {
 			t.Fatalf("%s: culled %v, valid %v, %d of %d vertices", id, pr.skin.culled, pr.skin.valid, len(pr.skin.pos), len(want))
 		}
@@ -284,6 +292,7 @@ func TestSkinCullParallelMatchesSerial(t *testing.T) {
 		at = append(at, math3d.Vec3{X: float32(i)*1.2 - 4.2})
 	}
 	built, r := skinCullRenderer(t, at)
+	r.opts.DisableGPUSkinning = true
 	for i := range at {
 		bendCylinder(t, built, fmt.Sprintf("c%d", i), 0.2*float32(i+1))
 	}

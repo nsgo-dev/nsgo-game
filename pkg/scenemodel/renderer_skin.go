@@ -6,6 +6,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -73,6 +74,21 @@ type partSkinState struct {
 	// morphReach holds each morph target's largest displacement per axis, measured from the targets starting at morphReachSrc.
 	morphReach    []math3d.Vec3
 	morphReachSrc *render3d.MorphTarget
+
+	// GPU skinning state (GPUBoneTexture + immutable GPUFullSkinnedMesh). When gpuMode is true, poseSkinnedParts uploads only joint matrices into boneTex and skips CPU vertex skinning and full vertex-buffer WriteBuffer uploads.
+	gpuMode           bool
+	gpuMesh           *render3d.GPUFullSkinnedMesh
+	lodGPUMeshes      []*render3d.GPUFullSkinnedMesh
+	boneTex           *render3d.GPUBoneTexture
+	skinDrawGroup     *gpu.BindGroup
+	skinDrawBuf       *gpu.Buffer
+	skinProbeBuf      *gpu.Buffer
+	skinTex0          *gpu.Texture
+	skinTex1          *gpu.Texture
+	skinTexSky        *gpu.Texture
+	skinBoneGen       uint64
+	retiredDrawGroups []*gpu.BindGroup
+	lastSeenGen       uint64
 }
 
 // newPartSkinState returns the posing state of a part, or nil when it is not skinned.
@@ -87,6 +103,12 @@ func newPartSkinState(skinned bool) *partSkinState {
 func (r *Renderer) poseSkinnedLOD(pr *partRecord, li int, writeGPU bool) {
 	s, d, p := pr.lodSkins[li], pr.drawable, pr.part
 	if li >= len(p.LODs) || li >= len(pr.lodSlots) || !pr.skin.valid {
+		return
+	}
+	if pr.skin.gpuActive() {
+		if writeGPU {
+			_ = r.ensureGPUSkinnedLODMesh(pr, li)
+		}
 		return
 	}
 	lv := &p.LODs[li]
@@ -223,6 +245,7 @@ func (r *Renderer) uploadSkinWrites(s *partSkinState) {
 	if w.gpu != nil {
 		if len(s.verts) > 0 {
 			r.dev.WriteBuffer(w.gpu.VertexBuffer(), 0, s.verts)
+			r.gpuSkin.vertexUploads++
 		}
 		s.written = w.gpu
 		s.dirty = false
@@ -230,6 +253,7 @@ func (r *Renderer) uploadSkinWrites(s *partSkinState) {
 	if w.colored != nil {
 		if len(s.coloredVerts) > 0 {
 			r.dev.WriteBuffer(w.colored.VertexBuffer(), 0, s.coloredVerts)
+			r.gpuSkin.vertexUploads++
 		}
 		s.coloredWritten = w.colored
 		s.coloredDirty = false
@@ -237,6 +261,7 @@ func (r *Renderer) uploadSkinWrites(s *partSkinState) {
 	if w.outline != nil {
 		if len(s.outlineVerts) > 0 {
 			r.dev.WriteBuffer(w.outline.VertexBuffer(), 0, s.outlineVerts)
+			r.gpuSkin.vertexUploads++
 		}
 		s.outlineWritten = w.outline
 		s.outlineDirty = false
@@ -244,6 +269,7 @@ func (r *Renderer) uploadSkinWrites(s *partSkinState) {
 	if w.tangents != nil {
 		if uint64(len(s.tanVerts)) == w.tangents.Size() {
 			r.dev.WriteBuffer(w.tangents, 0, s.tanVerts)
+			r.gpuSkin.vertexUploads++
 		}
 		s.tangentsWritten = w.tangents
 		s.tangentsDirty = false
@@ -292,6 +318,12 @@ type skinRun struct {
 func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	r.skinPasses++
 	r.skinnedParts, r.skinCulledParts = 0, 0
+	r.gpuSkin.sweepGen++
+	if writeGPU {
+		for s := range r.gpuSkin.states {
+			s.beginFrame()
+		}
+	}
 	jobs, runs := r.skinJobs[:0], r.skinRuns[:0]
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
@@ -312,6 +344,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				if s == nil {
 					continue
 				}
+				s.lastSeenGen = r.gpuSkin.sweepGen
 				s.culled, s.reachOK = false, false
 				if !visible {
 					continue
@@ -327,6 +360,9 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 			}
 		}
 	}
+	if writeGPU {
+		r.sweepRemovedGPUSkinStates()
+	}
 	if c.dirMap != nil {
 		// The single directional map's texels follow the box it is fitted to, which this frame's poses decide; every part's reach holds its pose, so the scene box with skinned parts at their reach holds the one prepare fits the map to.
 		r.skinBoundsReach = true
@@ -335,7 +371,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 		}
 		r.skinBoundsReach = false
 	}
-	kept, vertices := 0, 0
+	kept, vertices, gpuUpdated := 0, 0, 0
 	for _, run := range runs {
 		seen := run.always
 		for _, j := range jobs[run.lo:run.hi] {
@@ -351,6 +387,22 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				r.skinCulledParts++
 				continue
 			}
+			if r.canGPUSkinPart(j.pr) {
+				if writeGPU {
+					if err := r.ensurePartGPUSkin(j.pr); err == nil {
+						if r.updatePartGPUSkin(j.pr) {
+							gpuUpdated++
+						}
+						continue
+					}
+				} else if s.gpuActive() {
+					if r.updatePartGPUSkinStateOnly(j.pr) {
+						gpuUpdated++
+					}
+					continue
+				}
+			}
+			s.gpuMode = false
 			if !skinNeeded(s, run.d, j.mm) {
 				s.changed = false
 				continue
@@ -365,7 +417,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	}
 	clear(jobs[kept:])
 	jobs = jobs[:kept]
-	r.skinnedParts = len(jobs)
+	r.skinnedParts = len(jobs) + gpuUpdated
 	if workers := min(runtime.GOMAXPROCS(0), len(jobs)); workers > 1 && vertices >= skinParallelMinVertices {
 		runSkinJobs(jobs, workers)
 	} else {
@@ -406,10 +458,12 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				flushWorldSkin()
 				continue
 			}
-			if pr.skin.encoded {
-				r.uploadSkinWrites(pr.skin)
-			} else {
-				r.writeSkinnedMesh(pr.skin, &pr.part.Mesh, pr.part.VertexColors, pr.meshSlot, writeGPU)
+			if !pr.skin.gpuActive() {
+				if pr.skin.encoded {
+					r.uploadSkinWrites(pr.skin)
+				} else {
+					r.writeSkinnedMesh(pr.skin, &pr.part.Mesh, pr.part.VertexColors, pr.meshSlot, writeGPU)
+				}
 			}
 			bounds, changed := pr.skin.bounds, pr.skin.changed
 			if !d.Skin.WorldSpace {
@@ -432,7 +486,9 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				curSync = true
 			}
 			curBounds = curBounds.Union(bounds)
-			deformedBuf = append(deformedBuf, pr.skin.pos)
+			if !pr.skin.gpuActive() {
+				deformedBuf = append(deformedBuf, pr.skin.pos)
+			}
 		}
 		flushWorldSkin()
 	}
@@ -1130,4 +1186,789 @@ func (p *PartGPUMorphSkin) Close() error {
 		p.baseScope = nil
 	}
 	return err
+}
+
+// gpuSkinRendererState holds Renderer's lazily-initialized GPU skinning layouts, pipelines, active part tracking, and upload counters.
+type gpuSkinRendererState struct {
+	drawLayout         *gpu.BindGroupLayout
+	boneLayout         *gpu.BindGroupLayout
+	pipes              [shadingCount][pipelineIDs]*gpu.Pipeline
+	coloredPipes       [shadingCount][pipelineIDs]*gpu.Pipeline
+	normalPipes        [litPipelineIDs]*gpu.Pipeline
+	normalColoredPipes [litPipelineIDs]*gpu.Pipeline
+	dirShadowPipes     [4]*gpu.Pipeline
+	csmShadowPipe      *gpu.Pipeline
+	spotShadowPipes    [4]*gpu.Pipeline
+	pointShadowPipes   [4]*gpu.Pipeline
+	states             map[*partSkinState]struct{}
+	sweepGen           uint64
+	vertexUploads      uint64
+	boneUploads        uint64
+}
+
+// SkinVertexUploadCount returns the cumulative number of CPU-skinned vertex-buffer WriteBuffer uploads performed by r. When GPU skinning handles all skinned meshes, this stays 0 across pose updates.
+func (r *Renderer) SkinVertexUploadCount() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.gpuSkin.vertexUploads
+}
+
+// SkinBoneUploadCount returns the cumulative number of compact GPU bone-texture uploads performed by r.
+func (r *Renderer) SkinBoneUploadCount() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.gpuSkin.boneUploads
+}
+
+func (s *partSkinState) gpuActive() bool {
+	return s != nil && s.gpuMode && s.gpuMesh != nil && s.gpuMesh.Valid() && s.boneTex != nil && s.boneTex.Valid()
+}
+
+func (s *partSkinState) beginFrame() {
+	if s == nil {
+		return
+	}
+	if s.boneTex != nil {
+		s.boneTex.BeginFrame()
+	}
+	for _, bg := range s.retiredDrawGroups {
+		if bg != nil {
+			_ = bg.Close()
+		}
+	}
+	s.retiredDrawGroups = s.retiredDrawGroups[:0]
+}
+
+func (s *partSkinState) closeGPU() error {
+	if s == nil {
+		return nil
+	}
+	var err error
+	for _, bg := range s.retiredDrawGroups {
+		if bg != nil {
+			err = errors.Join(err, bg.Close())
+		}
+	}
+	s.retiredDrawGroups = nil
+	if s.skinDrawGroup != nil {
+		err = errors.Join(err, s.skinDrawGroup.Close())
+		s.skinDrawGroup = nil
+	}
+	s.skinDrawBuf, s.skinProbeBuf = nil, nil
+	s.skinTex0, s.skinTex1, s.skinTexSky = nil, nil, nil
+	s.skinBoneGen = 0
+	for i, m := range s.lodGPUMeshes {
+		if m != nil {
+			err = errors.Join(err, m.Close())
+			s.lodGPUMeshes[i] = nil
+		}
+	}
+	s.lodGPUMeshes = nil
+	if s.gpuMesh != nil {
+		err = errors.Join(err, s.gpuMesh.Close())
+		s.gpuMesh = nil
+	}
+	if s.boneTex != nil {
+		err = errors.Join(err, s.boneTex.Close())
+		s.boneTex = nil
+	}
+	s.gpuMode = false
+	return err
+}
+
+func (r *Renderer) sweepRemovedGPUSkinStates() {
+	if len(r.gpuSkin.states) == 0 {
+		return
+	}
+	for s := range r.gpuSkin.states {
+		if s.lastSeenGen != r.gpuSkin.sweepGen {
+			_ = s.closeGPU()
+			delete(r.gpuSkin.states, s)
+		}
+	}
+}
+
+func (r *Renderer) closeGPUSkinResources() error {
+	var err error
+	for s := range r.gpuSkin.states {
+		err = errors.Join(err, s.closeGPU())
+	}
+	r.gpuSkin.states = nil
+	for si := range r.gpuSkin.pipes {
+		for _, p := range r.gpuSkin.pipes[si] {
+			if p != nil {
+				err = errors.Join(err, p.Close())
+			}
+		}
+	}
+	for si := range r.gpuSkin.coloredPipes {
+		for _, p := range r.gpuSkin.coloredPipes[si] {
+			if p != nil {
+				err = errors.Join(err, p.Close())
+			}
+		}
+	}
+	for _, p := range r.gpuSkin.normalPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, p := range r.gpuSkin.normalColoredPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, p := range r.gpuSkin.dirShadowPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	if r.gpuSkin.csmShadowPipe != nil {
+		err = errors.Join(err, r.gpuSkin.csmShadowPipe.Close())
+		r.gpuSkin.csmShadowPipe = nil
+	}
+	for _, p := range r.gpuSkin.spotShadowPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, p := range r.gpuSkin.pointShadowPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	if r.gpuSkin.drawLayout != nil {
+		err = errors.Join(err, r.gpuSkin.drawLayout.Close())
+		r.gpuSkin.drawLayout = nil
+	}
+	if r.gpuSkin.boneLayout != nil {
+		err = errors.Join(err, r.gpuSkin.boneLayout.Close())
+		r.gpuSkin.boneLayout = nil
+	}
+	return err
+}
+
+func hasNodeMeshCollider(n *scene3d.Node) bool {
+	if n == nil {
+		return false
+	}
+	_, ok := n.Collider.(*scene3d.MeshCollider)
+	return ok
+}
+
+// canGPUSkinPart reports whether pr can be skinned on the GPU via render3d.GPUBoneTexture and render3d.GPUFullSkinnedMesh with zero per-frame vertex-buffer re-uploads.
+func (r *Renderer) canGPUSkinPart(pr *partRecord) bool {
+	if r == nil || r.opts.DisableGPUSkinning || r.dev == nil || !r.dev.SupportsFormat(gpu.FormatRGBA32Float) {
+		return false
+	}
+	if pr == nil || pr.part == nil || pr.part.Skin == nil || pr.drawable == nil || pr.drawable.Skin == nil {
+		return false
+	}
+	if len(pr.drawable.Skin.Joints) == 0 || len(pr.drawable.Skin.Joints) > render3d.MaxBoneTextureJoints {
+		return false
+	}
+	if pr.hasOutline || pr.trans || pr.draw.lm != nil {
+		return false
+	}
+	if partMorph(pr.part) != nil {
+		return false
+	}
+	// Preserve exact CPU MeshCollider triangle sync when a collider is attached.
+	if hasNodeMeshCollider(pr.drawable.Node) || hasNodeMeshCollider(pr.drawable.Skin.Node) {
+		return false
+	}
+	if int(pr.matSlot) < len(r.materials) {
+		if mat := r.materials[pr.matSlot]; mat != nil && mat.custom != nil {
+			return false
+		}
+	}
+	m := &pr.part.Material
+	if drawsToon(m) || drawsFeatures(m) || drawsClearcoatMaps(m) {
+		return false
+	}
+	if drawBlendMode(*m) == render3d.BlendAlphaMask && (r.dirShadow != nil || r.csm != nil || r.spotShadow != nil || r.pointShadow != nil) {
+		return false
+	}
+	if r.HasSSR() || (r.built != nil && r.built.Environment.HasSSAO) {
+		return false
+	}
+	return true
+}
+
+func partToFullSkinnedMesh(mesh *render3d.Mesh, ps *PartSkin, vertexColors []math3d.Vec4, jointCount int) render3d.SkinnedMesh {
+	sm := render3d.SkinnedMesh{
+		Positions:    mesh.Positions,
+		Normals:      mesh.Normals,
+		UVs:          mesh.UVs,
+		Joints:       ps.Joints,
+		Weights:      ps.Weights,
+		Indices:      mesh.Indices,
+		JointCount:   jointCount,
+		Colors:       mesh.Colors,
+		LinearColors: mesh.LinearColors,
+		Tangents:     mesh.Tangents,
+		UV2s:         mesh.UV2s,
+		ExtraUVs:     mesh.ExtraUVs,
+	}
+	if len(vertexColors) == len(mesh.Positions) {
+		sm.LinearColors = vertexColors
+	}
+	return sm
+}
+
+func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
+	s := pr.skin
+	if s.gpuMesh != nil && s.gpuMesh.Valid() && s.boneTex != nil && s.boneTex.Valid() {
+		s.gpuMode = true
+		return nil
+	}
+	if r.gpuSkin.states == nil {
+		r.gpuSkin.states = make(map[*partSkinState]struct{})
+	}
+	if s.gpuMesh == nil || !s.gpuMesh.Valid() {
+		if s.gpuMesh != nil {
+			_ = s.gpuMesh.Close()
+			s.gpuMesh = nil
+		}
+		sm := partToFullSkinnedMesh(&pr.part.Mesh, pr.part.Skin, pr.part.VertexColors, len(pr.drawable.Skin.Joints))
+		gm, err := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
+			Label:    fmt.Sprintf("%s.gpu_skin.%s", r.label, pr.drawable.Object),
+			Retained: r.opts.Retained,
+		})
+		if err != nil {
+			return err
+		}
+		s.gpuMesh = gm
+	}
+	if s.boneTex == nil || !s.boneTex.Valid() {
+		if s.boneTex != nil {
+			_ = s.boneTex.Close()
+			s.boneTex = nil
+		}
+		bt, err := render3d.NewGPUBoneTexture(nil, r.dev, render3d.BoneTextureOptions{
+			Label:         fmt.Sprintf("%s.gpu_bones.%s", r.label, pr.drawable.Object),
+			JointCapacity: max(len(pr.drawable.Skin.Joints), 64),
+			Retained:      r.opts.Retained,
+		})
+		if err != nil {
+			return err
+		}
+		s.boneTex = bt
+	}
+	r.gpuSkin.states[s] = struct{}{}
+	s.gpuMode = true
+	return nil
+}
+
+func (r *Renderer) ensureGPUSkinnedLODMesh(pr *partRecord, li int) error {
+	s := pr.skin
+	if li <= 0 || li >= len(pr.part.LODs) {
+		return nil
+	}
+	lv := &pr.part.LODs[li]
+	if lv.Skin == nil {
+		return nil
+	}
+	if len(s.lodGPUMeshes) <= li {
+		grown := make([]*render3d.GPUFullSkinnedMesh, len(pr.part.LODs))
+		copy(grown, s.lodGPUMeshes)
+		s.lodGPUMeshes = grown
+	}
+	if s.lodGPUMeshes[li] != nil && s.lodGPUMeshes[li].Valid() {
+		return nil
+	}
+	sm := partToFullSkinnedMesh(&lv.Mesh, lv.Skin, lv.VertexColors, len(pr.drawable.Skin.Joints))
+	gm, err := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
+		Label:    fmt.Sprintf("%s.gpu_skin.%s.lod%d", r.label, pr.drawable.Object, li),
+		Retained: r.opts.Retained,
+	})
+	if err != nil {
+		return err
+	}
+	s.lodGPUMeshes[li] = gm
+	return nil
+}
+
+func (r *Renderer) updatePartGPUSkin(pr *partRecord) bool {
+	s := pr.skin
+	s.changed = false
+	if s.valid && slices.Equal(s.joints, s.posed) {
+		return false
+	}
+	if err := s.boneTex.Update(r.dev, s.joints); err != nil {
+		return false
+	}
+	r.gpuSkin.boneUploads++
+	return r.finishPartGPUSkinState(pr)
+}
+
+func (r *Renderer) updatePartGPUSkinStateOnly(pr *partRecord) bool {
+	s := pr.skin
+	s.changed = false
+	if s.valid && slices.Equal(s.joints, s.posed) {
+		return false
+	}
+	return r.finishPartGPUSkinState(pr)
+}
+
+func (r *Renderer) finishPartGPUSkinState(pr *partRecord) bool {
+	s := pr.skin
+	s.posed = append(s.posed[:0], s.joints...)
+	if s.jointWeight == nil {
+		s.jointWeight = skinWeightPerJoint(pr.part.Skin)
+	}
+	s.mirrored = jointsMirror(s.jointWeight, s.joints)
+	if s.reachOK {
+		s.bounds = s.reach
+	} else {
+		s.bounds = render3d.SkinnedBounds(pr.part.Mesh.Bounds(), s.joints)
+	}
+	s.valid = true
+	s.changed = true
+	return true
+}
+
+func (r *Renderer) ensureGPUSkinDrawLayout() (*gpu.BindGroupLayout, error) {
+	if r.gpuSkin.drawLayout != nil && r.gpuSkin.drawLayout.Valid() {
+		return r.gpuSkin.drawLayout, nil
+	}
+	var err error
+	r.gpuSkin.drawLayout, err = r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label: r.label + ".skin_draw",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 6, Visibility: gpu.StageVertex, Type: gpu.BindingUniform, HasDynamicOffset: true},
+			{Binding: 7, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
+		},
+	})
+	return r.gpuSkin.drawLayout, err
+}
+
+func (r *Renderer) ensureGPUSkinBoneLayout() (*gpu.BindGroupLayout, error) {
+	if r.gpuSkin.boneLayout != nil && r.gpuSkin.boneLayout.Valid() {
+		return r.gpuSkin.boneLayout, nil
+	}
+	var err error
+	r.gpuSkin.boneLayout, err = render3d.BoneTextureBindGroupLayout(nil, r.dev)
+	return r.gpuSkin.boneLayout, err
+}
+
+func (r *Renderer) ensurePartGPUSkinDrawGroup(s *partSkinState, pd *partDraw) (*gpu.BindGroup, error) {
+	gen := s.boneTex.TextureGeneration()
+	if s.skinDrawGroup != nil && s.skinDrawGroup.Valid() &&
+		s.skinDrawBuf == pd.drawBuf &&
+		s.skinProbeBuf == pd.probeBuf &&
+		s.skinTex0 == pd.tex0 &&
+		s.skinTex1 == pd.tex1 &&
+		s.skinTexSky == pd.texSky &&
+		s.skinBoneGen == gen {
+		return s.skinDrawGroup, nil
+	}
+	layout, err := r.ensureGPUSkinDrawLayout()
+	if err != nil {
+		return nil, err
+	}
+	bg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+		Label:  r.label + ".skin_draw.bg",
+		Layout: layout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: pd.drawBuf, Size: render3d.PBRDrawUniformSize},
+			{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
+			{Binding: 2, Texture: pd.tex0},
+			{Binding: 3, Texture: pd.tex1},
+			{Binding: 4, Texture: pd.texSky},
+			{Binding: 5, Sampler: r.dummyCube.Sampler()},
+			{Binding: 6, Buffer: s.boneTex.UniformBuffer(), Size: render3d.BoneTextureUniformSize},
+			{Binding: 7, Texture: s.boneTex.Texture()},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.skinDrawGroup != nil {
+		s.retiredDrawGroups = append(s.retiredDrawGroups, s.skinDrawGroup)
+	}
+	s.skinDrawGroup = bg
+	s.skinDrawBuf = pd.drawBuf
+	s.skinProbeBuf = pd.probeBuf
+	s.skinTex0 = pd.tex0
+	s.skinTex1 = pd.tex1
+	s.skinTexSky = pd.texSky
+	s.skinBoneGen = gen
+	return bg, nil
+}
+
+// skinSceneShaderWGSL converts any scenemodel rigid or normal-mapped scene shader into its GPU-skinned variant reading FullSkinnedVertexLayout and GPUBoneTexture at @group(2) bindings 6 and 7.
+func skinSceneShaderWGSL(src string, colored, normalMapped bool) (string, error) {
+	const pbrDrawDecl = "@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;\n"
+	if !strings.Contains(src, pbrDrawDecl) {
+		return "", fmt.Errorf("scenemodel: gpu skin shader missing pbr_draw binding")
+	}
+	boneWGSL := render3d.BoneTextureWGSLAt(render3d.PBRDrawGroup, 6, 7)
+	stripBone := []string{
+		"bone_skin_position_at",
+		"bone_skin_normal_at",
+		"bone_skin_tangent_at",
+		"bone_skin_position",
+		"bone_skin_normal",
+		"bone_skin_tangent",
+	}
+	if !normalMapped {
+		stripBone = append(stripBone, "bone_skin_transform_tangent")
+	}
+	boneWGSL = stripWGSLFunctions(boneWGSL, stripBone...)
+	src = strings.Replace(src, pbrDrawDecl, pbrDrawDecl+"\n"+boneWGSL+"\n", 1)
+
+	var oldVertexIn string
+	switch {
+	case colored && normalMapped:
+		oldVertexIn = "struct VertexIn {\n\t@location(0) pos: vec3<f32>,\n\t@location(1) normal: vec3<f32>,\n\t@location(2) uv: vec2<f32>,\n\t@location(3) color: vec4<f32>,\n\t@location(4) tangent: vec4<f32>,\n}"
+	case colored:
+		oldVertexIn = "struct VertexIn {\n\t@location(0) pos: vec3<f32>,\n\t@location(1) normal: vec3<f32>,\n\t@location(2) uv: vec2<f32>,\n\t@location(3) color: vec4<f32>,\n}"
+	case normalMapped:
+		oldVertexIn = "struct VertexIn {\n\t@location(0) pos: vec3<f32>,\n\t@location(1) normal: vec3<f32>,\n\t@location(2) uv: vec2<f32>,\n\t@location(3) tangent: vec4<f32>,\n}"
+	default:
+		oldVertexIn = "struct VertexIn {\n\t@location(0) pos: vec3<f32>,\n\t@location(1) normal: vec3<f32>,\n\t@location(2) uv: vec2<f32>,\n}"
+	}
+	const newVertexIn = `struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) joints: vec4<u32>,
+	@location(4) weights: vec4<f32>,
+	@location(5) tangent: vec4<f32>,
+	@location(6) color: vec4<f32>,
+	@location(7) uv2: vec2<f32>,
+}`
+	if !strings.Contains(src, oldVertexIn) {
+		return "", fmt.Errorf("scenemodel: gpu skin shader missing VertexIn")
+	}
+	src = strings.Replace(src, oldVertexIn, newVertexIn, 1)
+
+	const oldWorld = "\tlet world = pbr_draw.model * vec4<f32>(in.pos, 1.0);\n"
+	const newWorld = `	let skin_m = bone_skin_blend_matrix(in.joints, in.weights, skin_bones.meta.y);
+	let posed_pos = (skin_m * vec4<f32>(in.pos, 1.0)).xyz;
+	let posed_nrm = bone_skin_transform_normal(skin_m, in.normal);
+	let world = pbr_draw.model * vec4<f32>(posed_pos, 1.0);
+`
+	if !strings.Contains(src, oldWorld) {
+		return "", fmt.Errorf("scenemodel: gpu skin shader missing world transform")
+	}
+	src = strings.Replace(src, oldWorld, newWorld, 1)
+
+	const oldNormal = "\tout.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;\n"
+	const newNormal = "\tout.world_normal = (pbr_draw.normal_matrix * vec4<f32>(posed_nrm, 0.0)).xyz;\n"
+	if !strings.Contains(src, oldNormal) {
+		return "", fmt.Errorf("scenemodel: gpu skin shader missing world_normal")
+	}
+	src = strings.Replace(src, oldNormal, newNormal, 1)
+
+	const oldLocalPos = "\tout.local_pos = in.pos;\n"
+	const oldLocalNrm = "\tout.local_normal = in.normal;\n"
+	src = strings.Replace(src, oldLocalPos, "\tout.local_pos = posed_pos;\n", 1)
+	src = strings.Replace(src, oldLocalNrm, "\tout.local_normal = posed_nrm;\n", 1)
+
+	if normalMapped {
+		const oldTan = "\tout.world_tangent = vec4<f32>((pbr_draw.model * vec4<f32>(in.tangent.xyz * u_sign, 0.0)).xyz, in.tangent.w * u_sign * v_sign * det_sign);\n"
+		const newTan = "\tlet posed_tan = bone_skin_transform_tangent(skin_m, in.tangent, posed_nrm);\n\tout.world_tangent = vec4<f32>((pbr_draw.model * vec4<f32>(posed_tan.xyz * u_sign, 0.0)).xyz, posed_tan.w * u_sign * v_sign * det_sign);\n"
+		if !strings.Contains(src, oldTan) {
+			return "", fmt.Errorf("scenemodel: gpu skin normal-mapped shader missing world_tangent")
+		}
+		src = strings.Replace(src, oldTan, newTan, 1)
+	}
+	return src, nil
+}
+
+func (r *Renderer) ensureGPUSkinPipeline(s Shading, id uint32, colored, normalMapped bool) (*gpu.Pipeline, error) {
+	if normalMapped && s == ShadingLit && id&unlitPipeline == 0 {
+		idx := litPipeIndex(id)
+		if colored {
+			if p := r.gpuSkin.normalColoredPipes[idx]; p != nil {
+				return p, nil
+			}
+		} else {
+			if p := r.gpuSkin.normalPipes[idx]; p != nil {
+				return p, nil
+			}
+		}
+	} else if colored {
+		if p := r.gpuSkin.coloredPipes[s][id]; p != nil {
+			return p, nil
+		}
+	} else {
+		if p := r.gpuSkin.pipes[s][id]; p != nil {
+			return p, nil
+		}
+	}
+
+	drawLayout, err := r.ensureGPUSkinDrawLayout()
+	if err != nil {
+		return nil, err
+	}
+	fallback := r.clustered != nil && r.clustered.IsFallback()
+	litSrc, litSuffix, unlitSrc, unlitSuffix := sceneShaders(s, fallback, r.opts.LinearOutput, colored)
+	src, suffix := litSrc, litSuffix
+	if s == ShadingLit && id&unlitPipeline != 0 {
+		src, suffix = unlitSrc, unlitSuffix
+		normalMapped = false
+	}
+	if normalMapped {
+		src, err = applyNormalMapWGSLEdits(src, colored)
+		if err != nil {
+			return nil, err
+		}
+		suffix += ".normalmap"
+	}
+	src, err = skinSceneShaderWGSL(src, colored, normalMapped)
+	if err != nil {
+		return nil, err
+	}
+	var mod *gpu.ShaderModule
+	if s == ShadingLit {
+		mod, err = r.litShaderModule(src)
+	} else {
+		mod, err = compileCachedWGSL(src)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: compile gpu skin shader: %w", err)
+	}
+
+	colorFormat := r.colorFormatFor(s)
+	sampleCount := r.sampleCountFor(s)
+	depthFormat := r.opts.DepthFormat
+	if depthFormat == gpu.FormatUndefined {
+		depthFormat = gpu.FormatDepth24Plus
+	}
+	matLayout := r.texLayout
+	if normalMapped {
+		matLayout = r.normalTexLayout
+	}
+	layouts := make([]*gpu.BindGroupLayout, BaseColorGroup+1)
+	layouts[render3d.CameraGroup] = r.cam.Layout()
+	layouts[render3d.LightGroup] = r.sceneLayout
+	layouts[render3d.PBRDrawGroup] = drawLayout
+	layouts[BaseColorGroup] = matLayout
+
+	frontFace := gpu.FrontCCW
+	if id&mirroredPipeline != 0 {
+		frontFace = gpu.FrontCW
+	}
+	blend := id&2 != 0
+	cull, depth := pipelineState(int(id), depthFormat)
+	target := gpu.ColorTargetState{Format: colorFormat, WriteMask: gpu.ColorWriteAll}
+	if blend {
+		target.Blend = gpu.BlendAlpha()
+	}
+	pipe, err := r.createPartPipeline(gpu.PipelineDesc{
+		Label:         fmt.Sprintf("%s.gpu_skin.pipeline.%d%s", r.label, id, suffix),
+		Layouts:       layouts,
+		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		VertexBuffers: []gpu.VertexBufferLayout{render3d.FullSkinnedVertexLayout()},
+		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
+		DepthStencil:  depth,
+		Targets:       []gpu.ColorTargetState{target},
+		SampleCount:   sampleCount,
+		Retained:      r.opts.Retained,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if normalMapped {
+		idx := litPipeIndex(id)
+		if colored {
+			r.gpuSkin.normalColoredPipes[idx] = pipe
+		} else {
+			r.gpuSkin.normalPipes[idx] = pipe
+		}
+	} else if colored {
+		r.gpuSkin.coloredPipes[s][id] = pipe
+	} else {
+		r.gpuSkin.pipes[s][id] = pipe
+	}
+	return pipe, nil
+}
+
+func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, pr *partRecord, pd *partDraw, mat *sharedMaterial, rd render3d.ResolvedDraw) {
+	s := pr.skin
+	mesh := s.gpuMesh
+	if rd.LODIndex > 0 && rd.LODIndex < len(s.lodGPUMeshes) && s.lodGPUMeshes[rd.LODIndex] != nil && s.lodGPUMeshes[rd.LODIndex].Valid() {
+		mesh = s.lodGPUMeshes[rd.LODIndex]
+	}
+	if mesh == nil || !mesh.Valid() || s.boneTex == nil || !s.boneTex.Valid() {
+		return
+	}
+	isColored := rd.PipelineID&coloredPipelineBit != 0
+	isNormal := rd.PipelineID&normalMapPipelineBit != 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil
+	id := rd.PipelineID &^ (normalMapPipelineBit | coloredPipelineBit | toonPipelineBit | featurePipelineBit)
+	if id&unlitPipeline != 0 {
+		isNormal = false
+	}
+	pipe, err := r.ensureGPUSkinPipeline(r.shading, id, isColored, isNormal)
+	if err != nil || pipe == nil {
+		return
+	}
+	drawBG, err := r.ensurePartGPUSkinDrawGroup(s, pd)
+	if err != nil || drawBG == nil {
+		return
+	}
+	matGroup := mat.group
+	if isNormal {
+		matGroup = mat.normal.group
+	}
+	st.setLightGroup(pass, r.sceneGroup)
+	st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
+	s.boneTex.MarkBound()
+	pass.SetBindGroup(render3d.PBRDrawGroup, drawBG, s.boneTex.DynamicOffset())
+	pass.SetBindGroup(BaseColorGroup, matGroup)
+	mesh.Draw(pass)
+}
+
+func (r *Renderer) gpuSkinShadowCaster(i int) *partSkinState {
+	it := &r.items[i]
+	if it.PipelineID == fogVolumePipelineID {
+		return nil
+	}
+	hSlot, pIdx := splitDrawItemID(it.ID)
+	if hSlot < 0 || hSlot >= len(r.handles) {
+		return nil
+	}
+	he := &r.handles[hSlot]
+	if !he.alive || !he.ready || he.preparedSeq != r.planSeq || pIdx >= len(he.parts) {
+		return nil
+	}
+	pr := &he.parts[pIdx]
+	if pr.skin == nil || pr.skin.culled || !pr.skin.gpuActive() {
+		return nil
+	}
+	blend := it.Blend
+	if pr.trans && pr.part != nil {
+		blend = drawBlendMode(pr.part.Material)
+	}
+	if blend == render3d.BlendAlphaBlend || !it.Shadow.CastsShadow() {
+		return nil
+	}
+	return pr.skin
+}
+
+func shadowPipeKey(mode render3d.ShadowMode, mirrored bool) (idx int, cull gpu.CullMode, front gpu.FrontFace) {
+	cull = gpu.CullBack
+	if mode == render3d.ShadowDoubleSided {
+		cull = gpu.CullNone
+		idx |= 1
+	}
+	front = gpu.FrontCCW
+	if mirrored {
+		front = gpu.FrontCW
+		idx |= 2
+	}
+	return idx, cull, front
+}
+
+func (r *Renderer) drawGPUSkinnedDirShadow(pass *gpu.RenderPass, s *partSkinState, model math3d.Mat4, mode render3d.ShadowMode, mirrored bool) bool {
+	idx, cull, front := shadowPipeKey(mode, mirrored)
+	pipe := r.gpuSkin.dirShadowPipes[idx]
+	if pipe == nil {
+		boneLayout, err := r.ensureGPUSkinBoneLayout()
+		if err != nil {
+			return false
+		}
+		pipe, err = render3d.NewScalableSkinnedShadowPipeline(nil, r.dev, r.dirShadow.CasterLayout(), boneLayout, render3d.ScalableSkinShadowPipelineOptions{
+			Label:               fmt.Sprintf("%s.gpu_skin.dir_shadow.%d", r.label, idx),
+			DepthFormat:         gpu.FormatDepth32Float,
+			CullMode:            cull,
+			FrontFace:           front,
+			DepthBias:           2,
+			DepthBiasSlopeScale: 2,
+			UseFullVertexLayout: true,
+			Retained:            r.opts.Retained,
+		})
+		if err != nil {
+			return false
+		}
+		r.gpuSkin.dirShadowPipes[idx] = pipe
+	}
+	return r.dirShadow.DrawScalableSkinnedCaster(pass, pipe, s.gpuMesh, s.boneTex, model)
+}
+
+func (r *Renderer) drawGPUSkinnedCSMShadow(pass *gpu.RenderPass, s *partSkinState, model math3d.Mat4) bool {
+	pipe := r.gpuSkin.csmShadowPipe
+	if pipe == nil {
+		boneLayout, err := r.ensureGPUSkinBoneLayout()
+		if err != nil {
+			return false
+		}
+		pipe, err = render3d.NewCascadedScalableSkinnedShadowPipeline(nil, r.dev, r.csm.CascadeLayout(), r.csm.CasterModelLayout(), boneLayout, render3d.ScalableSkinShadowPipelineOptions{
+			Label:               r.label + ".gpu_skin.csm_shadow",
+			DepthFormat:         gpu.FormatDepth32Float,
+			CullMode:            gpu.CullNone,
+			FrontFace:           gpu.FrontCCW,
+			UseFullVertexLayout: true,
+			Retained:            r.opts.Retained,
+		})
+		if err != nil {
+			return false
+		}
+		r.gpuSkin.csmShadowPipe = pipe
+	}
+	return r.csm.DrawScalableSkinnedCaster(pass, pipe, s.gpuMesh, s.boneTex, model)
+}
+
+func (r *Renderer) drawGPUSkinnedSpotShadow(pass *gpu.RenderPass, s *partSkinState, model math3d.Mat4, mode render3d.ShadowMode, mirrored bool) bool {
+	idx, cull, front := shadowPipeKey(mode, mirrored)
+	pipe := r.gpuSkin.spotShadowPipes[idx]
+	if pipe == nil {
+		boneLayout, err := r.ensureGPUSkinBoneLayout()
+		if err != nil {
+			return false
+		}
+		pipe, err = render3d.NewLocalScalableSkinnedShadowPipeline(nil, r.dev, r.spotShadow.CasterLayout(), boneLayout, render3d.ScalableSkinShadowPipelineOptions{
+			Label:               fmt.Sprintf("%s.gpu_skin.spot_shadow.%d", r.label, idx),
+			DepthFormat:         gpu.FormatDepth32Float,
+			CullMode:            cull,
+			FrontFace:           front,
+			DepthBias:           2,
+			DepthBiasSlopeScale: 2,
+			UseFullVertexLayout: true,
+			Retained:            r.opts.Retained,
+		})
+		if err != nil {
+			return false
+		}
+		r.gpuSkin.spotShadowPipes[idx] = pipe
+	}
+	return r.spotShadow.DrawScalableSkinnedCaster(pass, pipe, s.gpuMesh, s.boneTex, model)
+}
+
+func (r *Renderer) drawGPUSkinnedPointShadow(pass *gpu.RenderPass, s *partSkinState, model math3d.Mat4, mode render3d.ShadowMode, mirrored bool) bool {
+	idx, cull, front := shadowPipeKey(mode, mirrored)
+	pipe := r.gpuSkin.pointShadowPipes[idx]
+	if pipe == nil {
+		boneLayout, err := r.ensureGPUSkinBoneLayout()
+		if err != nil {
+			return false
+		}
+		pipe, err = render3d.NewLocalScalableSkinnedShadowPipeline(nil, r.dev, r.pointShadow.CasterLayout(), boneLayout, render3d.ScalableSkinShadowPipelineOptions{
+			Label:               fmt.Sprintf("%s.gpu_skin.point_shadow.%d", r.label, idx),
+			DepthFormat:         gpu.FormatDepth32Float,
+			CullMode:            cull,
+			FrontFace:           front,
+			DepthBias:           2,
+			DepthBiasSlopeScale: 2,
+			UseFullVertexLayout: true,
+			Retained:            r.opts.Retained,
+		})
+		if err != nil {
+			return false
+		}
+		r.gpuSkin.pointShadowPipes[idx] = pipe
+	}
+	return r.pointShadow.DrawScalableSkinnedCaster(pass, pipe, s.gpuMesh, s.boneTex, model)
 }
