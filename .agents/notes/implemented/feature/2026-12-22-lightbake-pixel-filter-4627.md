@@ -23,4 +23,4 @@ Status: implemented
 ## Consequences
 
 - Thin lines and edges alias less with the wider filters, at the cost of slightly softer images; callers opt in, and `game render` and the editor keep the box.
-- `camera_filter_test.go` checks edges against the convolution of a step with each filter, compares aliasing of a sub-pixel line at equal samples, and covers explicit defaults, determinism with every CPU option, validation and GPU parity.
+- `camera_filter_test.go` checks edges against the convolution of a step with each filter, compares aliasing of a sub-pixel line at equal samples, pins the default jitter to the seed's first two draws, and covers explicit defaults, determinism with every CPU option, validation and GPU parity.
