@@ -282,7 +282,7 @@ func TestGPUMeshMultiMaterialDrawGroupAndDrawRange(t *testing.T) {
 			wantPixel(t, img, 48, 32, color.RGBA{R: 0, G: 0, B: 255, A: 255}) // right quad = group 1 (blue)
 			wantPixel(t, img, 32, 32, meshClear)                               // center gap = clear
 
-			// 2. Render only the second quad via DrawRange with over-large count (must clamp cleanly).
+			// 2. Render only the second quad via DrawRange with max uint32 count (must clamp without overflow).
 			enc2 := dev.BeginEncoder()
 			pass2 := enc2.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{
 				LoadOp:     gpu.LoadClear,
@@ -291,7 +291,7 @@ func TestGPUMeshMultiMaterialDrawGroupAndDrawRange(t *testing.T) {
 			}}})
 			pass2.SetPipeline(pipe)
 			pass2.SetBindGroup(0, blueMat)
-			gm.DrawRange(pass2, 6, 999)
+			gm.DrawRange(pass2, 6, math.MaxUint32)
 			pass2.End()
 			dev.Submit(enc2.Finish())
 			sr.WaitIdle()
@@ -368,54 +368,65 @@ func TestGPUMeshMultiMaterialInGPUView(t *testing.T) {
 }
 
 func TestGPUMeshDrawRangeInstancedAndDrawGroupInstanced(t *testing.T) {
-	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatUndefined)
-	defer sr.Close()
-	dev := sr.Device()
+	for _, nonIndexed := range []bool{false, true} {
+		mode := "indexed"
+		if nonIndexed {
+			mode = "non-indexed"
+		}
+		t.Run(mode, func(t *testing.T) {
+			sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatUndefined)
+			defer sr.Close()
+			dev := sr.Device()
 
-	pipe, layout := makeColorPipeline(t, nil, dev, groupInstancedWGSL, render3d.MeshVertexLayout(), gpu.FormatUndefined)
-	redMat := makeUniformColorBG(t, nil, dev, layout, [4]float32{1, 0, 0, 1})
-	greenMat := makeUniformColorBG(t, nil, dev, layout, [4]float32{0, 1, 0, 1})
+			pipe, layout := makeColorPipeline(t, nil, dev, groupInstancedWGSL, render3d.MeshVertexLayout(), gpu.FormatUndefined)
+			redMat := makeUniformColorBG(t, nil, dev, layout, [4]float32{1, 0, 0, 1})
+			greenMat := makeUniformColorBG(t, nil, dev, layout, [4]float32{0, 1, 0, 1})
 
-	// Place both quads in the bottom half of clip space (Y in [-0.9, -0.1]); instance 1 shifts Y by +1.0 -> [+0.1, +0.9].
-	left := clipQuad(-0.9, -0.9, -0.1, -0.1)
-	right := clipQuad(0.1, -0.9, 0.9, -0.1)
-	merged, err := render3d.MergeMeshes([]render3d.Mesh{left, right}, true)
-	if err != nil {
-		t.Fatalf("MergeMeshes: %v", err)
+			// Place both quads in the bottom half of clip space (Y in [-0.9, -0.1]); instance 1 shifts Y by +1.0 -> [+0.1, +0.9].
+			left := clipQuad(-0.9, -0.9, -0.1, -0.1)
+			right := clipQuad(0.1, -0.9, 0.9, -0.1)
+			merged, err := render3d.MergeMeshes([]render3d.Mesh{left, right}, true)
+			if err != nil {
+				t.Fatalf("MergeMeshes: %v", err)
+			}
+			if nonIndexed {
+				merged = merged.ToNonIndexed()
+			}
+			gm, err := render3d.UploadMesh(nil, dev, merged, render3d.MeshUpload{Label: "inst-groups"})
+			if err != nil {
+				t.Fatalf("UploadMesh: %v", err)
+			}
+
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x10141c),
+			}}})
+			pass.SetPipeline(pipe)
+			pass.SetBindGroup(0, redMat)
+			gm.DrawGroupInstanced(pass, 0, 2)
+			pass.SetBindGroup(0, greenMat)
+			gm.DrawRangeInstanced(pass, 6, math.MaxUint32, 2)
+			// No-op guards.
+			gm.DrawRangeInstanced(pass, 0, 6, 0)
+			gm.DrawGroupInstanced(pass, 99, 2)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("software device: %v", err)
+			}
+
+			img := sr.Image()
+			// Note image Y=0 is top (+Y clip), Y=63 is bottom (-Y clip).
+			wantPixel(t, img, 16, 48, color.RGBA{R: 255, G: 0, B: 0, A: 255}) // bottom-left = group 0, inst 0
+			wantPixel(t, img, 16, 16, color.RGBA{R: 255, G: 0, B: 0, A: 255}) // top-left = group 0, inst 1
+			wantPixel(t, img, 48, 48, color.RGBA{R: 0, G: 255, B: 0, A: 255}) // bottom-right = group 1, inst 0
+			wantPixel(t, img, 48, 16, color.RGBA{R: 0, G: 255, B: 0, A: 255}) // top-right = group 1, inst 1
+			wantPixel(t, img, 32, 32, meshClear)
+		})
 	}
-	gm, err := render3d.UploadMesh(nil, dev, merged, render3d.MeshUpload{Label: "inst-groups"})
-	if err != nil {
-		t.Fatalf("UploadMesh: %v", err)
-	}
-
-	enc := dev.BeginEncoder()
-	pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{
-		LoadOp:     gpu.LoadClear,
-		StoreOp:    gpu.StoreStore,
-		ClearColor: core.RGB(0x10141c),
-	}}})
-	pass.SetPipeline(pipe)
-	pass.SetBindGroup(0, redMat)
-	gm.DrawGroupInstanced(pass, 0, 2)
-	pass.SetBindGroup(0, greenMat)
-	gm.DrawRangeInstanced(pass, 6, 6, 2)
-	// No-op guards.
-	gm.DrawRangeInstanced(pass, 0, 6, 0)
-	gm.DrawGroupInstanced(pass, 99, 2)
-	pass.End()
-	dev.Submit(enc.Finish())
-	sr.WaitIdle()
-	if err := sr.LastError(); err != nil {
-		t.Fatalf("software device: %v", err)
-	}
-
-	img := sr.Image()
-	// Note image Y=0 is top (+Y clip), Y=63 is bottom (-Y clip).
-	wantPixel(t, img, 16, 48, color.RGBA{R: 255, G: 0, B: 0, A: 255}) // bottom-left = group 0, inst 0
-	wantPixel(t, img, 16, 16, color.RGBA{R: 255, G: 0, B: 0, A: 255}) // top-left = group 0, inst 1
-	wantPixel(t, img, 48, 48, color.RGBA{R: 0, G: 255, B: 0, A: 255}) // bottom-right = group 1, inst 0
-	wantPixel(t, img, 48, 16, color.RGBA{R: 0, G: 255, B: 0, A: 255}) // top-right = group 1, inst 1
-	wantPixel(t, img, 32, 32, meshClear)
 }
 
 func TestGPUColoredMeshGroupsDrawRangeAndInstanced(t *testing.T) {
@@ -570,10 +581,46 @@ func TestMeshGroupGuardsNilAndClosed(t *testing.T) {
 	dev.Submit(enc.Finish())
 	sr.WaitIdle()
 
-	// Closed mesh must record zero draws, leaving the clear color intact.
+	// Closed GPUMesh must record zero draws, leaving the clear color intact.
 	img := sr.Image()
 	if got := img.RGBAAt(4, 8); got != meshClear {
 		t.Errorf("closed GPUMesh drew pixel %v, want clear %v", got, meshClear)
+	}
+
+	// Closed GPUColoredMesh must also record zero draws.
+	m := twoGroupMesh(t, false)
+	gcm, err := render3d.UploadColoredMesh(nil, dev, render3d.ColoredMesh{
+		Positions: m.Positions,
+		Normals:   m.Normals,
+		UVs:       m.UVs,
+		Indices:   m.Indices,
+		Groups:    m.Groups,
+	}, render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadColoredMesh: %v", err)
+	}
+	_ = gcm.Close()
+
+	cPipe, cLayout := makeColorPipeline(t, nil, dev, groupColoredWGSL, render3d.ColoredVertexLayout(), gpu.FormatUndefined)
+	cRed := makeUniformColorBG(t, nil, dev, cLayout, [4]float32{1, 0, 0, 1})
+
+	enc2 := dev.BeginEncoder()
+	pass2 := enc2.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{
+		LoadOp:     gpu.LoadClear,
+		StoreOp:    gpu.StoreStore,
+		ClearColor: core.RGB(0x10141c),
+	}}})
+	pass2.SetPipeline(cPipe)
+	pass2.SetBindGroup(0, cRed)
+	gcm.DrawGroup(pass2, 0)
+	gcm.DrawRange(pass2, 0, 6)
+	gcm.DrawRangeInstanced(pass2, 0, 6, 2)
+	gcm.DrawGroupInstanced(pass2, 0, 2)
+	pass2.End()
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+	if got := sr.Image().RGBAAt(4, 8); got != meshClear {
+		t.Errorf("closed GPUColoredMesh drew pixel %v, want clear %v", got, meshClear)
 	}
 }
 

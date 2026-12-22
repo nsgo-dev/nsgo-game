@@ -64,7 +64,7 @@ type Mesh struct {
 	Groups []MeshGroup
 }
 
-// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents, UV2s and extra UV sets that are each empty or match the position count, finite attribute values, custom attributes that [VertexAttribute.Validate] accepts for the position count under names starting with an underscore, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
+// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents, UV2s and extra UV sets that are each empty or match the position count, finite attribute values, custom attributes that [VertexAttribute.Validate] accepts for the position count under names starting with an underscore, an index count (or, without indices, a vertex count) that is a multiple of three, every index in range, and every group in Groups having a non-negative MaterialIndex, triangle-aligned Start and Count (multiples of three), and Start+Count within the index or vertex count. Every error wraps [ErrInvalidMesh].
 func (m Mesh) Validate() error {
 	n := len(m.Positions)
 	if n == 0 {
