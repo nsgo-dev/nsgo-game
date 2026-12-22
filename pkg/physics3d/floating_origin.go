@@ -328,7 +328,7 @@ func (t *aabbTree) refitSubtree(id int32) aabbBounds {
 	return u
 }
 
-// ShiftOrigin translates all XPBD particles and cached rigid-body pose history
+// ShiftOrigin translates all XPBD particles, anchors and cached rigid-body pose history
 // in sw by delta (additive shift: newPos = oldPos + delta) for floating-origin
 // rebasing. Does not shift sw.World; call sw.World.ShiftOrigin(delta)
 // separately to avoid double-shifting shared rigid worlds.
@@ -351,6 +351,11 @@ func (sw *SoftWorld) ShiftOrigin(delta Vec3) {
 		if sw.Attachments[i].Body == nil {
 			sw.Attachments[i].LocalAnchor = sw.Attachments[i].LocalAnchor.Add(delta)
 		}
+	}
+	for i := range sw.Anchors {
+		a := &sw.Anchors[i]
+		a.Anchor = a.Anchor.Add(delta)
+		a.from = a.from.Add(delta)
 	}
 }
 

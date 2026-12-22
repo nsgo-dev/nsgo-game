@@ -124,3 +124,18 @@ func TestAnchorsWorkersMatchSequential(t *testing.T) {
 		t.Fatalf("Checksum with 1 worker = %#x, with 4 workers = %#x, want identical", a, b)
 	}
 }
+
+// TestAnchorShiftOrigin checks that a floating-origin rebase moves anchors with the particles, so a pinned particle stays on its still anchor through the shift instead of sweeping back across the delta.
+func TestAnchorShiftOrigin(t *testing.T) {
+	sw := physics3d.NewSoftWorld()
+	sw.Substeps = 4
+	p := sw.AddParticle(physics3d.Particle{InvMass: 1, Pinned: true})
+	sw.AddAnchor(p, physics3d.Vec3{X: 1}, physics3d.Vec3{Y: 1}, 0)
+	sw.SnapAnchors()
+	sw.Step(time.Second / 60)
+	sw.ShiftOrigin(physics3d.Vec3{X: 10})
+	sw.Step(time.Second / 60)
+	if got := sw.Particles[p]; got.Pos != (physics3d.Vec3{X: 11}) || got.PrevPos != (physics3d.Vec3{X: 11}) {
+		t.Fatalf("after ShiftOrigin(x+10) pinned particle Pos %+v PrevPos %+v, want both at the shifted anchor x=11", got.Pos, got.PrevPos)
+	}
+}
