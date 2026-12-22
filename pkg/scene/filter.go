@@ -129,6 +129,16 @@ func (l *Layer) filterCaptureBoundsWithProbe(cam *tilemap.Camera) (math2d.Rect, 
 				addRect(xform.TransformRect(math2d.Rect{W: w, H: h}))
 			}
 		}
+		if it.CanvasGroup != nil && it.CanvasGroup.Visible {
+			if r, ok := it.CanvasGroup.contentBounds(); ok {
+				addRect(xform.TransformRect(r))
+			}
+		}
+		if it.CachedGroup != nil && it.CachedGroup.Visible {
+			if r, ok := it.CachedGroup.contentBounds(); ok {
+				addRect(xform.TransformRect(r))
+			}
+		}
 		if it.Drawable != nil && it.Drawable.Visible && it.Drawable.Draw != nil {
 			hasDrawable = true
 		}

@@ -677,7 +677,7 @@ func TestMergeInvalidInputsReturnError(t *testing.T) {
 // SceneDoc or its sub-structs without updating Merge.
 func TestMergeCoversAllDocumentFields(t *testing.T) {
 	wantCounts := map[reflect.Type]int{
-		reflect.TypeFor[sceneformat.SceneDoc]():           22,
+		reflect.TypeFor[sceneformat.SceneDoc]():           23,
 		reflect.TypeFor[sceneformat.CameraDoc]():          7,
 		reflect.TypeFor[sceneformat.CameraFollowDoc]():    11,
 		reflect.TypeFor[sceneformat.CameraDeadZoneDoc]():  4,
@@ -692,10 +692,12 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.ScreenEffectDoc]():    2,
 		reflect.TypeFor[sceneformat.SkyDoc]():             12,
 		reflect.TypeFor[sceneformat.FogDoc]():             10,
-		reflect.TypeFor[sceneformat.LayerDoc]():           20,
+		reflect.TypeFor[sceneformat.LayerDoc]():           22,
 		reflect.TypeFor[sceneformat.TilemapDoc]():         13,
 		reflect.TypeFor[sceneformat.TileLayerDoc]():       4,
-		reflect.TypeFor[sceneformat.ObjectDoc]():          79,
+		reflect.TypeFor[sceneformat.ObjectDoc]():          81,
+		reflect.TypeFor[sceneformat.CanvasGroupDoc]():     7,
+		reflect.TypeFor[sceneformat.BackBufferCopyDoc]():  4,
 		reflect.TypeFor[sceneformat.TransformLimit]():     2,
 		reflect.TypeFor[sceneformat.SkinDoc]():            3,
 		reflect.TypeFor[sceneformat.OccluderDoc]():        4,
@@ -709,8 +711,8 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.SmokeDomainDoc]():     15,
 		reflect.TypeFor[sceneformat.SmokeFireDoc]():       3,
 		reflect.TypeFor[sceneformat.SmokeSourceDoc]():     7,
-		reflect.TypeFor[sceneformat.LayerOverride]():      18,
-		reflect.TypeFor[sceneformat.ObjectOverride]():     75,
+		reflect.TypeFor[sceneformat.LayerOverride]():      20,
+		reflect.TypeFor[sceneformat.ObjectOverride]():     77,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():      7,
 	}
 	for typ, want := range wantCounts {

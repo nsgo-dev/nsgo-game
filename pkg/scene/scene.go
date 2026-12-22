@@ -56,21 +56,33 @@ func NewDrawable(draw func(d *core.Drawing)) *Drawable {
 	return &Drawable{Draw: draw, Visible: true}
 }
 
-// Item is one entry in a Layer: a sprite batch, a tilemap (or single tile layer), or a custom Drawable.
+// Item is one entry in a Layer: a sprite batch, a tilemap (or single tile layer), a custom Drawable, a CanvasGroup, a CachedGroup, or a BackBufferCopy.
 //
-// Z orders items within their layer (lowest first, ties keeping slice order). For a Drawable, a zero Item.Z falls back to Drawable.Z so changing Drawable.Z takes effect immediately.
+// Z orders items within their layer (lowest first, ties keeping slice order). For a Drawable, CanvasGroup, CachedGroup, or BackBufferCopy, a zero Item.Z falls back to the item's own Z so changing it takes effect immediately.
 // When Tilemap and TileLayer are both set, only TileLayer is drawn instead of the entire Tilemap.
 type Item struct {
-	Batch     *sprite.Batch
-	Tilemap   *tilemap.Tilemap
-	TileLayer *tilemap.TileLayer
-	Drawable  *Drawable
-	Z         int
+	Batch          *sprite.Batch
+	Tilemap        *tilemap.Tilemap
+	TileLayer      *tilemap.TileLayer
+	Drawable       *Drawable
+	CanvasGroup    *CanvasGroup
+	CachedGroup    *CachedGroup
+	BackBufferCopy *BackBufferCopy
+	Z              int
 }
 
 func (it Item) z() int {
-	if it.Drawable != nil && it.Z == 0 {
-		return it.Drawable.Z
+	if it.Z == 0 {
+		switch {
+		case it.Drawable != nil:
+			return it.Drawable.Z
+		case it.CanvasGroup != nil:
+			return it.CanvasGroup.Z
+		case it.CachedGroup != nil:
+			return it.CachedGroup.Z
+		case it.BackBufferCopy != nil:
+			return it.BackBufferCopy.Z
+		}
 	}
 	return it.Z
 }
@@ -129,11 +141,35 @@ type Layer struct {
 	SortFunc func(a, b Item) int
 	// Filters, if non-nil and active, composites the entire layer into a reusable padded offscreen canvas and runs the 2D filter stack once before drawing into the target drawing. Overlapping sprites and items are isolated as one group so effects such as drop shadow or outer glow apply to the combined silhouette without double-shadowing.
 	Filters *sprite.FilterStack
+	// Isolate composites the entire layer at full internal opacity into a bounded per-frame core.OffscreenCanvas before applying Layer.Opacity, Layer.Tint, Scene.Tint, Blend, ColorMatrix, or Shader once, preventing double-blended overlaps between overlapping children.
+	Isolate bool
+	// Blend selects how an isolated or cached layer composites onto the parent drawing (zero is CompositeSourceOver).
+	Blend core.CompositeOp
+	// ColorMatrix optionally applies a 4x5 straight-alpha color transform when Isolate or CacheAsTexture is enabled.
+	ColorMatrix *sprite.ColorMatrix
+	// Shader optionally shades an isolated or cached layer via Drawing.SetShader (receiving the captured layer as image0).
+	Shader *core.ShaderPaint
+	// IsolateBounds optionally fixes the capture rectangle for Isolate; empty auto-computes from the viewport or layer content.
+	IsolateBounds core.Bounds
+	// IsolatePadding expands Isolate capture bounds on all four sides in points (clamped to [0, 256]).
+	IsolatePadding float32
+	// CacheAsTexture bakes the layer's local content once into a retained offscreen texture (*core.OffscreenImage when CacheScope is set) and blits that texture on subsequent frames until InvalidateCache is called or bounds/scale change.
+	CacheAsTexture bool
+	// CacheScope optionally owns the *core.OffscreenImage created when CacheAsTexture is true. When nil, an internal retained *core.OffscreenCanvas is used.
+	CacheScope *core.Scope
+	// CacheBounds optionally fixes the layer-local region baked when CacheAsTexture is true; empty auto-computes from layer items.
+	CacheBounds core.Bounds
+	// CachePadding expands CacheAsTexture bounds on all four sides in points (clamped to [0, 256]).
+	CachePadding float32
+	// CacheScale sets the backing pixel scale for CacheAsTexture (<= 0 defaults to CacheScope's display pixel ratio or 1).
+	CacheScale float32
 
 	parallaxSet       bool
 	opacitySet        bool
 	scaleSet          bool
 	lightMaskSet      bool
+	isolateOffID      uint64
+	texCache          *CachedGroup
 	order             []Item
 	itemScratch       []Item
 	spriteScratch     []*sprite.Sprite
@@ -205,9 +241,50 @@ func (l *Layer) AddDrawable(d *Drawable) {
 	l.Items = append(l.Items, Item{Drawable: d})
 }
 
+// AddCanvasGroup appends a CanvasGroup to the layer.
+func (l *Layer) AddCanvasGroup(g *CanvasGroup) {
+	if g == nil {
+		return
+	}
+	l.Items = append(l.Items, Item{CanvasGroup: g})
+}
+
+// AddCachedGroup appends a CachedGroup to the layer.
+func (l *Layer) AddCachedGroup(g *CachedGroup) {
+	if g == nil {
+		return
+	}
+	l.Items = append(l.Items, Item{CachedGroup: g})
+}
+
+// AddBackBufferCopy appends a mid-frame BackBufferCopy marker to the layer.
+func (l *Layer) AddBackBufferCopy(b *BackBufferCopy) {
+	if b == nil {
+		return
+	}
+	l.Items = append(l.Items, Item{BackBufferCopy: b})
+}
+
 // AddItem appends an explicit Item to the layer.
 func (l *Layer) AddItem(item Item) {
 	l.Items = append(l.Items, item)
+}
+
+// InvalidateCache marks l's retained CacheAsTexture surface dirty so the next Draw re-bakes it.
+func (l *Layer) InvalidateCache() {
+	if l == nil || l.texCache == nil {
+		return
+	}
+	l.texCache.Invalidate()
+}
+
+// ReleaseCache releases l's retained CacheAsTexture offscreen image if any. Safe to call multiple times.
+func (l *Layer) ReleaseCache() {
+	if l == nil || l.texCache == nil {
+		return
+	}
+	l.texCache.Release()
+	l.texCache = nil
 }
 
 func (l *Layer) sortedItems() []Item {
@@ -233,6 +310,10 @@ func (l *Layer) DisposeFilters() {
 
 func (l *Layer) drawWithStatsAndTint(d *core.Drawing, cam *tilemap.Camera, stats *sprite.DrawCounter, sceneTint core.Color) {
 	if l == nil || !l.Visible || len(l.Items) == 0 {
+		return
+	}
+	if l.Isolate && !l.CacheAsTexture {
+		l.drawIsolated(d, cam, stats, sceneTint)
 		return
 	}
 	if l.Filters != nil && l.Filters.Active() {
@@ -285,6 +366,14 @@ func (l *Layer) update(dt time.Duration) {
 		}
 		if it.Drawable != nil && it.Drawable.Update != nil {
 			it.Drawable.Update(dt)
+		}
+		if it.CanvasGroup != nil && len(it.CanvasGroup.Items) > 0 {
+			sub := Layer{Items: it.CanvasGroup.Items}
+			sub.update(dt)
+		}
+		if it.CachedGroup != nil && len(it.CachedGroup.Items) > 0 {
+			sub := Layer{Items: it.CachedGroup.Items}
+			sub.update(dt)
 		}
 	}
 }
@@ -363,6 +452,24 @@ func (s *Scene) Update(dt time.Duration) {
 	}
 }
 
+// ReleaseCaches releases retained CacheAsTexture offscreen images across every layer and cached group item in s.
+func (s *Scene) ReleaseCaches() {
+	if s == nil {
+		return
+	}
+	for _, l := range s.Layers {
+		if l == nil {
+			continue
+		}
+		l.ReleaseCache()
+		for _, it := range l.Items {
+			if it.CachedGroup != nil {
+				it.CachedGroup.Release()
+			}
+		}
+	}
+}
+
 // Draw draws every visible layer in stable ascending Order into d, leaving d's transform and paint state as it found it.
 func (s *Scene) Draw(d *core.Drawing) {
 	if s == nil || d == nil {
@@ -373,6 +480,19 @@ func (s *Scene) Draw(d *core.Drawing) {
 	}
 	layers := s.sortedLayers()
 	defer clear(s.order)
+
+	totalBBC := 0
+	for _, l := range layers {
+		if l == nil || !l.Visible || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
+			continue
+		}
+		totalBBC += l.countActiveBackBufferCopies()
+	}
+	if totalBBC > 0 {
+		s.drawWithBackBufferCopies(d, layers, totalBBC)
+		return
+	}
+
 	for _, l := range layers {
 		if l == nil || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
 			continue
@@ -596,6 +716,9 @@ func (l *Layer) distinctZs() []int {
 		if it.Drawable != nil {
 			zs = append(zs, it.z())
 		}
+		if it.CanvasGroup != nil || it.CachedGroup != nil || it.BackBufferCopy != nil {
+			zs = append(zs, it.z())
+		}
 	}
 	if len(zs) <= 1 {
 		return zs
@@ -620,6 +743,18 @@ func (l *Layer) drawWithStatsAndTintZ(d *core.Drawing, cam *tilemap.Camera, stat
 		}
 		if it.Drawable != nil && it.z() == targetZ {
 			out.Drawable = it.Drawable
+			keep = true
+		}
+		if it.CanvasGroup != nil && it.z() == targetZ {
+			out.CanvasGroup = it.CanvasGroup
+			keep = true
+		}
+		if it.CachedGroup != nil && it.z() == targetZ {
+			out.CachedGroup = it.CachedGroup
+			keep = true
+		}
+		if it.BackBufferCopy != nil && it.z() == targetZ {
+			out.BackBufferCopy = it.BackBufferCopy
 			keep = true
 		}
 		if it.Batch != nil {
