@@ -306,7 +306,7 @@ img, err := sceneformat.RenderBuilt(built, 1280, 720)
 
 ## 场景文件中的物理
 
-使用 [`game/sceneformat`](editor.md#内置物理组件817) 编写的 YAML 场景可以直接在对象上声明 2D（`body2d`、`collider2d`、`trigger2d`）和 3D（`body3d`、`collider3d`、`trigger3d`）物理组件，并复用 [`game.yaml`](project.md) 中的具名碰撞层。将构建好的场景传给 `sceneformat.BuildPhysics`，即可实例化对应的 `physics.World`、`physics.RigidWorld` 与 `physics3d.World` 并在每个固定时间步与场景一起推进。
+使用 [`game/sceneformat`](editor.md#内置物理组件817) 编写的 YAML 场景可以直接在对象上声明 2D（`body2d`、`collider2d`、`trigger2d`、`joint2d`）和 3D（`body3d`、`collider3d`、`trigger3d`、`joint3d`）物理组件，并复用 [`game.yaml`](project.md) 中的具名碰撞层。将构建好的场景传给 `sceneformat.BuildPhysics`，即可实例化对应的 `physics.World`、`physics.RigidWorld` 与 `physics3d.World` 并在每个固定时间步与场景一起推进。
 
 ## 场景文件中的 2D 光照
 

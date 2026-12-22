@@ -306,7 +306,7 @@ img, err := sceneformat.RenderBuilt(built, 1280, 720)
 
 ## Physics in scene files
 
-Scenes authored in YAML with [`game/sceneformat`](editor.md#built-in-physics-components-817) can declare 2D (`body2d`, `collider2d`, `trigger2d`) and 3D (`body3d`, `collider3d`, `trigger3d`) physics components directly on objects, using named collision layers from [`game.yaml`](project.md). Pass a built scene to `sceneformat.BuildPhysics` to instantiate its `physics.World`, `physics.RigidWorld`, and `physics3d.World` and step them each fixed tick alongside your scene.
+Scenes authored in YAML with [`game/sceneformat`](editor.md#built-in-physics-components-817) can declare 2D (`body2d`, `collider2d`, `trigger2d`, `joint2d`) and 3D (`body3d`, `collider3d`, `trigger3d`, `joint3d`) physics components directly on objects, using named collision layers from [`game.yaml`](project.md). Pass a built scene to `sceneformat.BuildPhysics` to instantiate its `physics.World`, `physics.RigidWorld`, and `physics3d.World` and step them each fixed tick alongside your scene.
 
 ## 2D lighting in scene files
 

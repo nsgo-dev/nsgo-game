@@ -841,3 +841,480 @@ func TestPhysics3DComponentContractCoversRuntimeFields(t *testing.T) {
 		t.Fatal("collider3d accepted unknown field")
 	}
 }
+
+func TestTrigger2DAreaSettingsFromSceneAndValidation(t *testing.T) {
+	two := float32(2)
+	doc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "parent", X: 100, Y: 50, Rotation: float32(math.Pi / 2),
+				ScaleX: &two, ScaleY: &two,
+				Children: []sceneformat.ObjectDoc{{
+					ID: "area", X: 10, Y: 0,
+					Components: map[string]any{"trigger2d": map[string]any{
+						"version": 1, "shape": "box", "width": 40.0, "height": 40.0,
+						"areaPriority": 7,
+						"gravityMode":  "replace", "gravityX": 12.0, "gravityY": -34.0,
+						"pointGravity": true, "gravityPointX": 5.0, "gravityPointY": 0.0,
+						"gravityStrength": 200.0, "gravityFalloff": "inverseSquare", "gravityUnitDistance": 15.0,
+						"linearDampingMode": "add", "linearDamping": 0.4,
+						"angularDampingMode": "combine", "angularDamping": 0.2,
+						"fluidDensity": 1.5, "fluidLinearDrag": 3.0, "fluidAngularDrag": 4.0,
+						"fluidVelocityX": 50.0, "fluidVelocityY": -10.0,
+					}},
+				}},
+			}, {
+				ID: "plain", X: 30, Y: 40,
+				Components: map[string]any{"trigger2d": map[string]any{
+					"version": 1, "shape": "circle", "radius": 10.0,
+					"gravityPointX": 5.0, "gravityFalloff": "linear",
+				}},
+			}},
+		}},
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := ps.Triggers2D["area"]
+	if tr == nil {
+		t.Fatal("trigger2d area missing")
+	}
+	if tr.Area.Priority != 7 || tr.Area.GravityMode != physics.AreaOverrideReplace || tr.Area.GravityX != 12 || tr.Area.GravityY != -34 {
+		t.Fatalf("gravity area not mapped: %+v", tr.Area)
+	}
+	if !tr.Area.PointGravity || tr.Area.GravityFalloff != physics.GravityFalloffInverseSquare || tr.Area.GravityStrength != 200 || tr.Area.GravityUnitDistance != 30 {
+		t.Fatalf("point gravity not mapped: %+v", tr.Area)
+	}
+	// Parent at (100, 50) rotated +90 deg scaled by 2 places child at (100, 70), and local gravityPoint (5, 0) lands at (100, 80).
+	if math.Abs(float64(tr.Area.GravityPointX-100)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-80)) > 1e-3 {
+		t.Fatalf("GravityPoint = (%v, %v), want (100, 80)", tr.Area.GravityPointX, tr.Area.GravityPointY)
+	}
+	if tr.Area.LinearDampingMode != physics.AreaOverrideAdd || tr.Area.LinearDamping != 0.4 || tr.Area.AngularDampingMode != physics.AreaOverrideCombine || tr.Area.AngularDamping != 0.2 {
+		t.Fatalf("damping area not mapped: %+v", tr.Area)
+	}
+	if tr.Area.FluidDensity != 1.5 || tr.Area.FluidLinearDrag != 3 || tr.Area.FluidAngularDrag != 4 || tr.Area.FluidVelX != 50 || tr.Area.FluidVelY != -10 {
+		t.Fatalf("fluid area not mapped: %+v", tr.Area)
+	}
+	if plain := ps.Triggers2D["plain"]; plain == nil || plain.Area != (physics.AreaSettings{}) {
+		t.Fatalf("trigger2d without active area fields has Area %+v, want zero", plain.Area)
+	}
+
+	reg := sceneformat.PhysicsComponentRegistry()
+	for _, field := range []string{"linearDamping", "angularDamping", "fluidDensity", "fluidLinearDrag", "fluidAngularDrag", "gravityUnitDistance"} {
+		if err := reg.CheckComponent("trigger2d", map[string]any{field: -1.0}); err == nil {
+			t.Errorf("trigger2d.%s accepted negative value", field)
+		}
+	}
+	for _, field := range []string{"gravityMode", "linearDampingMode", "angularDampingMode"} {
+		if err := reg.CheckComponent("trigger2d", map[string]any{field: "bogus"}); err == nil {
+			t.Errorf("trigger2d.%s accepted invalid enum", field)
+		}
+	}
+	if err := reg.CheckComponent("trigger2d", map[string]any{"gravityFalloff": "cubic"}); err == nil {
+		t.Error("trigger2d.gravityFalloff accepted invalid enum")
+	}
+	if err := reg.CheckComponent("trigger2d", map[string]any{"unknownAreaField": 1}); err == nil {
+		t.Error("trigger2d accepted unknown field")
+	}
+}
+
+func TestTrigger2DAreaOverridesRigidAndCharacterBodies(t *testing.T) {
+	dt := time.Second / 60
+
+	t.Run("directional gravity and priority for rigid and character", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "low_zone", X: 0, Y: 0,
+						Components: map[string]any{"trigger2d": map[string]any{
+							"version": 1, "shape": "box", "width": 400.0, "height": 400.0,
+							"areaPriority": 1, "gravityMode": "replace", "gravityY": 300.0,
+						}},
+					},
+					{
+						ID: "high_antigrav", X: 0, Y: 0,
+						Components: map[string]any{"trigger2d": map[string]any{
+							"version": 1, "shape": "box", "width": 400.0, "height": 400.0,
+							"areaPriority": 5, "gravityMode": "replace", "gravityY": -400.0,
+						}},
+					},
+					{
+						ID: "crate", X: -40, Y: 0,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 16.0, "height": 16.0},
+						},
+					},
+					{
+						ID: "hero", X: 40, Y: 0,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "kinematic"},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 12.0, "height": 16.0},
+							"platform":   map[string]any{"version": 1, "left": "", "right": "", "jump": ""},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, &sceneformat.PhysicsSettings{
+			HasGravity2D: true,
+			Gravity2D:    math2d.Vec2{Y: 500},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hero := ps.CharacterBodies2D["hero"]
+		if hero == nil || hero.World != ps.World2D {
+			t.Fatalf("hero CharacterBody missing or World not wired: %+v", hero)
+		}
+		if _, gy := hero.EffectiveGravity(); math.Abs(float64(gy-(-400))) > 1e-3 {
+			t.Fatalf("hero EffectiveGravity Y = %v, want -400 from priority 5 area", gy)
+		}
+		for range 30 {
+			ps.Step(dt)
+			hero.Move(nil, nil, nil, dt)
+		}
+		if ps.RigidBodies2D["crate"].Y >= -20 {
+			t.Fatalf("crate Y = %v, want upward rise under high-priority antigrav", ps.RigidBodies2D["crate"].Y)
+		}
+		if hero.Body.Shape.Box.Y >= -20 {
+			t.Fatalf("character Y = %v, want upward rise under high-priority antigrav", hero.Body.Shape.Box.Y)
+		}
+	})
+
+	t.Run("radial point gravity", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "planet", X: 0, Y: 0,
+						Components: map[string]any{"trigger2d": map[string]any{
+							"version": 1, "shape": "circle", "radius": 300.0,
+							"gravityMode": "replace", "pointGravity": true,
+							"gravityPointX": 0.0, "gravityPointY": 0.0,
+							"gravityStrength": 400.0, "gravityFalloff": "inverse", "gravityUnitDistance": 100.0,
+						}},
+					},
+					{
+						ID: "probe", X: 120, Y: 90,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0},
+							"collider2d": map[string]any{"version": 1, "shape": "circle", "radius": 6.0},
+						},
+					},
+					{
+						ID: "astronaut", X: -120, Y: 0,
+						Components: map[string]any{
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 10.0, "height": 10.0},
+							"platform":   map[string]any{"version": 1, "left": "", "right": "", "jump": ""},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		astro := ps.CharacterBodies2D["astronaut"]
+		for range 45 {
+			ps.Step(dt)
+			astro.Move(nil, nil, nil, dt)
+		}
+		probe := ps.RigidBodies2D["probe"]
+		if dist := math.Hypot(float64(probe.X), float64(probe.Y)); dist >= 120 {
+			t.Fatalf("probe did not fall toward point gravity center: dist=%v (start 150)", dist)
+		}
+		if astro.Body.Shape.Box.X <= -100 {
+			t.Fatalf("character did not accelerate toward point gravity center: X=%v (start -125)", astro.Body.Shape.Box.X)
+		}
+	})
+
+	t.Run("linear and angular damping", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "mud", X: 0, Y: 0,
+						Components: map[string]any{"trigger2d": map[string]any{
+							"version": 1, "shape": "box", "width": 400.0, "height": 400.0,
+							"linearDampingMode": "replace", "linearDamping": 8.0,
+							"angularDampingMode": "replace", "angularDamping": 10.0,
+						}},
+					},
+					{
+						ID: "spinner", X: 0, Y: 0,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0, "vx": 120.0},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 12.0, "height": 12.0},
+						},
+					},
+					{
+						ID: "runner", X: 0, Y: 40,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "kinematic", "vx": 120.0},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 12.0, "height": 16.0},
+							"platform":   map[string]any{"version": 1, "left": "", "right": "", "jump": ""},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spinner := ps.RigidBodies2D["spinner"]
+		spinner.AngularVel = 8
+		runner := ps.CharacterBodies2D["runner"]
+		for range 30 {
+			ps.Step(dt)
+			runner.Move(nil, nil, nil, dt)
+		}
+		if spinner.VX >= 20 || spinner.AngularVel >= 1.0 {
+			t.Fatalf("rigid body not damped by mud area: VX=%v AngularVel=%v", spinner.VX, spinner.AngularVel)
+		}
+		if runner.Body.VX >= 20 {
+			t.Fatalf("character body not damped by mud area: VX=%v", runner.Body.VX)
+		}
+	})
+
+	t.Run("fluid buoyancy and flow velocity", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "water", X: 100, Y: 140,
+						Components: map[string]any{"trigger2d": map[string]any{
+							"version": 1, "shape": "box", "width": 600.0, "height": 80.0,
+							"fluidDensity": 1.0, "fluidLinearDrag": 6.0, "fluidAngularDrag": 4.0,
+							"fluidVelocityX": 80.0, "fluidVelocityY": 0.0,
+						}},
+					},
+					{
+						ID: "floater", X: 0, Y: 95,
+						Components: map[string]any{
+							// 20x20 area = 400; mass 200 -> density 0.5 -> floats half-submerged at water top Y=100.
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 200.0},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 20.0, "height": 20.0},
+						},
+					},
+					{
+						ID: "swimmer", X: 0, Y: 140,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "kinematic", "gravityScale": 0.0},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 12.0, "height": 12.0},
+							"platform":   map[string]any{"version": 1, "left": "", "right": "", "jump": ""},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, &sceneformat.PhysicsSettings{
+			HasGravity2D: true,
+			Gravity2D:    math2d.Vec2{Y: 400},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		swimmer := ps.CharacterBodies2D["swimmer"]
+		for range 180 {
+			ps.Step(dt)
+			swimmer.Move(nil, nil, nil, dt)
+		}
+		floater := ps.RigidBodies2D["floater"]
+		if math.Abs(float64(floater.Y-100)) > 1.5 {
+			t.Fatalf("floating crate Y = %v, want ~100 (half submerged)", floater.Y)
+		}
+		if floater.X <= 80 {
+			t.Fatalf("fluid current did not carry floating crate right: X=%v", floater.X)
+		}
+		if swimmer.Body.Shape.Box.X <= 80 {
+			t.Fatalf("fluid current did not carry character right: X=%v", swimmer.Body.Shape.Box.X)
+		}
+	})
+}
+
+func TestBody2DBulletConveyorAndCollider2DOneWay(t *testing.T) {
+	dt := time.Second / 60
+
+	t.Run("bullet prevents tunneling through thin wall", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "wall", X: 100, Y: 0,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "static"},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 4.0, "height": 100.0},
+						},
+					},
+					{
+						ID: "shot", X: 0, Y: 0,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0, "vx": 6000.0, "bullet": true},
+							"collider2d": map[string]any{"version": 1, "shape": "circle", "radius": 4.0},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ps.RigidBodies2D["shot"].Bullet {
+			t.Fatal("body2d.bullet was not wired onto RigidBody.Bullet")
+		}
+		for range 5 {
+			ps.Step(dt)
+		}
+		if ps.RigidBodies2D["shot"].X >= 100 {
+			t.Fatalf("bullet tunneled past thin wall at X=100: shot.X=%v", ps.RigidBodies2D["shot"].X)
+		}
+	})
+
+	t.Run("static conveyor surface velocity pushes resting body", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "belt", X: 100, Y: 60,
+						Components: map[string]any{
+							"body2d": map[string]any{
+								"version": 1, "kind": "static", "friction": 0.9,
+								"surfaceVX": 120.0, "surfaceVY": 0.0, "surfaceAngularVel": 0.25,
+							},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 300.0, "height": 20.0},
+						},
+					},
+					{
+						ID: "crate", X: 40, Y: 42,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0, "friction": 0.9},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 16.0, "height": 16.0},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, &sceneformat.PhysicsSettings{
+			HasGravity2D: true,
+			Gravity2D:    math2d.Vec2{Y: 400},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		belt := ps.RigidBodies2D["belt"]
+		if belt.SurfaceVX != 120 || belt.SurfaceVY != 0 || belt.SurfaceAngularVel != 0.25 {
+			t.Fatalf("conveyor surface velocity not wired: (%v, %v, %v)", belt.SurfaceVX, belt.SurfaceVY, belt.SurfaceAngularVel)
+		}
+		for range 60 {
+			ps.Step(dt)
+		}
+		if ps.RigidBodies2D["crate"].X <= 90 {
+			t.Fatalf("conveyor did not push crate right: X=%v (started at 40)", ps.RigidBodies2D["crate"].X)
+		}
+	})
+
+	t.Run("oneWay platform blocks from above and passes from below", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "ledge", X: 100, Y: 100,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "static"},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 300.0, "height": 10.0, "oneWay": true},
+						},
+					},
+					{
+						ID: "falling", X: 40, Y: 70,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 16.0, "height": 16.0},
+						},
+					},
+					{
+						ID: "rising", X: 140, Y: 130,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0, "vy": -250.0, "gravityScale": 0.0},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 16.0, "height": 16.0},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, &sceneformat.PhysicsSettings{
+			HasGravity2D: true,
+			Gravity2D:    math2d.Vec2{Y: 500},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ps.RigidBodies2D["ledge"].OneWay || !ps.Bodies2D["ledge"].OneWay {
+			t.Fatal("collider2d.oneWay was not wired onto RigidBody.OneWay and Body.OneWay")
+		}
+		for range 45 {
+			ps.Step(dt)
+		}
+		// Falling box (height 16) lands on ledge top (Y = 95) -> center Y ~ 87.
+		if falling := ps.RigidBodies2D["falling"]; falling.Y < 84 || falling.Y > 91 {
+			t.Fatalf("falling body did not land on oneWay ledge: Y=%v (want ~87)", falling.Y)
+		}
+		// Rising box starts below at Y=130 with vy=-250 and passes cleanly above Y=95.
+		if rising := ps.RigidBodies2D["rising"]; rising.Y >= 80 {
+			t.Fatalf("rising body was blocked by oneWay ledge from below: Y=%v", rising.Y)
+		}
+	})
+}
