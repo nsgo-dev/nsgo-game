@@ -51,11 +51,7 @@ func displacedMaterial(img image.Image, scale float32) Material {
 // displaceMesh dices and displaces sm alone, seen by cam at 160 by 120.
 func displaceMesh(t *testing.T, sm StaticMesh, cam *scene3d.Camera, opts DisplacementOptions) (render3d.Mesh, DisplacementStats) {
 	t.Helper()
-	inv, ok := cam.ViewProj().Inverse()
-	if !ok {
-		t.Fatal("camera is not invertible")
-	}
-	out, stats, err := displaceScene(&Scene{Meshes: []StaticMesh{sm}}, cam, inv, 160, 120, &opts)
+	out, stats, err := displaceScene(&Scene{Meshes: []StaticMesh{sm}}, cam, 160, 120, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,12 +348,11 @@ func TestDicingBudget(t *testing.T) {
 	// A budget that runs out leaves a coarse mesh no coarser than it must for a mesh that is nearly fine enough already.
 	fine, _ := displaceMesh(t, sm, cam, DisplacementOptions{EdgeLength: 0.05})
 	opts := &DisplacementOptions{EdgeLength: 0.04, MaxTriangles: len(fine.Indices)/3 + 1000}
-	inv, _ := cam.ViewProj().Inverse()
 	far := sm
 	far.World = math3d.Translate(math3d.Vec3{X: 5})
 	refined := sm
 	refined.Mesh = fine
-	both, stats, err := displaceScene(&Scene{Meshes: []StaticMesh{refined, far}}, cam, inv, 160, 120, opts)
+	both, stats, err := displaceScene(&Scene{Meshes: []StaticMesh{refined, far}}, cam, 160, 120, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,6 +494,58 @@ func TestVectorDisplacement(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// TestSubdividedDisplacementKeepsHandedness moves a plane, subdivided first, along the bitangent of the glTF tangents scenemodel gives it, with either winding: subdivision must not turn the green axis of vector and normal maps around.
+func TestSubdividedDisplacementKeepsHandedness(t *testing.T) {
+	green := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	green.SetNRGBA(0, 0, color.NRGBA{G: 255, A: 255})
+	for _, mirrored := range []bool{false, true} {
+		quad := cameraQuad(1)
+		if err := quad.GenerateMikkTSpaceTangents(); err != nil {
+			t.Fatal(err)
+		}
+		if mirrored {
+			quad.Indices = []uint32{0, 2, 1, 0, 3, 2}
+		}
+		mat := displacedMaterial(green, 0.2)
+		mat.Displacement.Vector = true
+		center := func(levels int) (math3d.Vec3, float32) {
+			m, _ := displaceMesh(t, StaticMesh{Mesh: quad, Material: mat, skinMirrored: mirrored}, frontCamera(), DisplacementOptions{EdgeLength: 0.5, SubdivisionLevels: levels})
+			var sum math3d.Vec3
+			for _, p := range m.Positions {
+				sum = sum.Add(p)
+			}
+			return sum.Scale(1 / float32(len(m.Positions))), m.Tangents[0].W
+		}
+		plain, w := center(0)
+		if absDiff32(plain.Y, 0) < 0.15 {
+			t.Fatalf("mirrored %v: the plane moved to %v, want 0.2 along Y", mirrored, plain)
+		}
+		smooth, smoothW := center(2)
+		if smooth.Sub(plain).Len() > 0.05 || smoothW != w {
+			t.Errorf("mirrored %v: the subdivided plane moved to %v with handedness %v, want %v with %v", mirrored, smooth, smoothW, plain, w)
+		}
+	}
+}
+
+// TestDicingFarFromTheOrigin dices a plane where coordinates are coarser than the edges asked for, seen by a camera whose near plane is closer than their rounding: dicing stops at the finest edges there are instead of splitting nothing until the budget runs out, and its pixel size stays that of the same view at the origin.
+func TestDicingFarFromTheOrigin(t *testing.T) {
+	at := func(offset float32, o DisplacementOptions) DisplacementStats {
+		pos := math3d.Vec3{X: offset, Y: offset, Z: offset}
+		cam := scene3d.NewPerspectiveCamera(pos.Add(math3d.Vec3{Z: 1}), math3d.DegToRad(50), 4.0/3, 0.0005, 100)
+		o.MaxTriangles = 200000
+		_, stats := displaceMesh(t, StaticMesh{Mesh: cameraQuad(0.125), World: math3d.Translate(pos), Material: displacedMaterial(lumpyImage(), 0.01)}, cam, o)
+		return stats
+	}
+	const far = 1 << 14 // Coordinates here are 1/512 apart.
+	if stats := at(far, DisplacementOptions{EdgeLength: 0.001}); stats.BudgetLimited || stats.LongestEdge > 1./64 || stats.LongestEdge < 1./512 {
+		t.Errorf("stats = %+v, want edges of a few steps between coordinates, within the budget", stats)
+	}
+	near, away := at(0, DisplacementOptions{PixelEdge: 8}), at(far, DisplacementOptions{PixelEdge: 8})
+	if away != near {
+		t.Errorf("stats far from the origin = %+v, want %+v as at the origin", away, near)
 	}
 }
 
