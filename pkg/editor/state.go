@@ -826,9 +826,11 @@ type Editor struct {
 	nextTileAnimListener uint64
 
 	// The particle emitter editor: the open emitter config, live preview emitter, and edit-viewport scene emitter loop.
-	particles          *particleEditorState
-	particles3D        *particles3DEditorState
-	particles3DStepRev uint64
+	particles            *particleEditorState
+	particles3D          *particles3DEditorState
+	particles3DStepRev   uint64
+	particles3DOpenGen   uint64
+	particles3DConfigRev uint64
 	sceneEmitterStop   func()
 	// rig holds the open 2D skeletal rig edited by the Rig Editor panel, or nil when closed.
 	rig *rigState

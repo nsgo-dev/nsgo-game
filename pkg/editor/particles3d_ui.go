@@ -38,19 +38,27 @@ func particles3DPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 			ed.CancelParticles3DInteractions()
 		})
 	}
-	pal := ed.Palette(cx)
-	disabled := func() bool {
+	cfgRev := core.NewMemo(cx, func() uint64 {
+		_ = rev.Get()
+		return ed.particles3DConfigRev
+	})
+	openGenMemo := core.NewMemo(cx, func() uint64 {
+		_ = rev.Get()
+		return ed.particles3DOpenGen
+	})
+	playingMemo := core.NewMemo(cx, func() bool {
 		_ = rev.Get()
 		return ed.Playing()
-	}
+	})
+	disabled := playingMemo.Get
 
 	sectionSig := core.NewSignal(cx, "shape")
 	if ed.particles3D != nil && ed.particles3D.activeSection != "" {
 		sectionSig.Set(ed.particles3D.activeSection)
 	}
 
-	header := particles3DHeaderView(cx, ed, rev, disabled)
-	leftCol := particles3DViewportColumnView(cx, ed, rev, disabled)
+	header := particles3DHeaderView(cx, ed, rev, cfgRev, disabled)
+	leftCol := particles3DViewportColumnView(cx, ed, rev, cfgRev, disabled)
 
 	sectionTab := func(key, labelKey string) core.Node {
 		return core.View{
@@ -122,27 +130,33 @@ func particles3DPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 	// Keep the interactive curves and burst editors stably mounted in their own sections so rev ticks during drags never remount canvases.
 	curvesTab := core.Show{
 		When: func() bool { return sectionSig.Get() == "curves" },
-		Then: func(cx *core.Scope) core.Node { return particles3DCurveEditorView(cx, ed, rev, disabled) },
+		Then: func(cx *core.Scope) core.Node {
+			return particles3DCurveEditorView(cx, ed, rev, cfgRev, openGenMemo, disabled)
+		},
 	}
 	burstsTab := core.Show{
 		When: func() bool { return sectionSig.Get() == "bursts" },
-		Then: func(cx *core.Scope) core.Node { return particles3DBurstEditorView(cx, ed, rev, disabled) },
+		Then: func(cx *core.Scope) core.Node {
+			return particles3DBurstEditorView(cx, ed, rev, cfgRev, openGenMemo, disabled)
+		},
 	}
 
-	// Structural key for non-canvas inspector sections: changes only when active tab, sub-emitter path, shape kind, trail presence, or slice lengths change.
+	// Structural key for non-canvas inspector sections: keyed on openGen + cfgRev (never 60 Hz step ticks) and changes only on structural changes or file swaps.
 	structuralKey := core.NewMemo(cx, func() string {
 		sec := sectionSig.Get()
 		if sec == "curves" || sec == "bursts" {
 			return ""
 		}
-		_ = rev.Get()
-		cfg := ed.Particles3DActiveConfig()
+		gen := openGenMemo.Get()
+		_ = cfgRev.Get()
+		cfg := ed.particles3DActiveTargetReadOnly()
 		if cfg == nil {
 			return ""
 		}
-		return fmt.Sprintf("sec=%s|path=%v|shape=%s|sim=%s|bb=%s|trail=%v|col=%d|att=%d|dp=%d|sub=%d",
+		return fmt.Sprintf("gen=%d|sec=%s|path=%v|shape=%s|sim=%s|bb=%s|trail=%v|col=%d|att=%d|dp=%d|sub=%d",
+			gen,
 			sec,
-			ed.Particles3DTargetPath(),
+			ed.particles3D.subPath,
 			cfg.Shape.String(),
 			cfg.Simulation,
 			cfg.Billboard.String(),
@@ -162,15 +176,15 @@ func particles3DPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 		sec := sectionSig.Get()
 		switch sec {
 		case "shape":
-			return particles3DShapeSectionView(cx, ed, rev, disabled)
+			return particles3DShapeSectionView(cx, ed, cfgRev, disabled)
 		case "motion":
-			return particles3DMotionSectionView(cx, ed, rev, disabled)
+			return particles3DMotionSectionView(cx, ed, cfgRev, disabled)
 		case "forces":
-			return particles3DForcesSectionView(cx, ed, rev, disabled)
+			return particles3DForcesSectionView(cx, ed, cfgRev, disabled)
 		case "render":
-			return particles3DRenderSectionView(cx, ed, rev, disabled)
+			return particles3DRenderSectionView(cx, ed, cfgRev, disabled)
 		case "subs":
-			return particles3DSubEmittersSectionView(cx, ed, rev, disabled)
+			return particles3DSubEmittersSectionView(cx, ed, cfgRev, disabled)
 		default:
 			return nil
 		}
@@ -202,16 +216,21 @@ func particles3DPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 		},
 	}
 
+	panelBase := dockedStyle(cx, core.Style{
+		Height:  core.Pt(404),
+		Borders: core.Edges{Top: 1},
+		Padding: core.Symmetric(8, 12),
+		Gap:     8,
+	})
 	return core.View{
 		TestID: "particles3d-panel",
-		Style: dockedStyle(cx, core.Style{
-			Height:      core.Pt(404),
-			Background:  pal.Panel,
-			Borders:     core.Edges{Top: 1},
-			BorderColor: pal.Line,
-			Padding:     core.Symmetric(8, 12),
-			Gap:         8,
-		}),
+		StyleFunc: func() core.Style {
+			curPal := ed.Palette(cx)
+			s := panelBase
+			s.Background = curPal.Panel
+			s.BorderColor = curPal.Line
+			return s
+		},
 		Children: []core.Node{
 			header,
 			core.View{
@@ -231,8 +250,7 @@ func particles3DPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 	}
 }
 
-func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cfgRev *core.Memo[uint64], disabled func() bool) core.Node {
 	return core.View{
 		TestID: "particles3d-header",
 		Style: core.Style{
@@ -249,7 +267,7 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 					core.Text{
 						TestID: "particles3d-title",
 						ContentFunc: func() string {
-							_ = rev.Get()
+							_ = cfgRev.Get()
 							title := ed.T("particles3d.title")
 							if p := ed.Particles3DPath(); p != "" {
 								title += " (" + filepath.Base(p) + ")"
@@ -257,24 +275,26 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 							if ed.Particles3DDirty() {
 								title += "*"
 							}
-							if tp := ed.Particles3DTargetPath(); len(tp) > 0 {
-								parts := make([]string, len(tp))
-								for i, idx := range tp {
+							if ed.particles3D != nil && len(ed.particles3D.subPath) > 0 {
+								parts := make([]string, len(ed.particles3D.subPath))
+								for i, idx := range ed.particles3D.subPath {
 									parts[i] = ed.T("particles.subTitlePart", l10n.Param("index", idx+1))
 								}
 								title += " > " + strings.Join(parts, " > ")
 							}
 							return title
 						},
-						Style: core.Style{FontSize: 13, FontWeight: 700, Color: pal.TextPrimary},
+						StyleFunc: func() core.Style {
+							return core.Style{FontSize: 13, FontWeight: 700, Color: ed.Palette(cx).TextPrimary}
+						},
 					},
 					core.Show{
 						When: func() bool {
-							_ = rev.Get()
-							return len(ed.Particles3DTargetPath()) > 0
+							_ = cfgRev.Get()
+							return ed.particles3D != nil && len(ed.particles3D.subPath) > 0
 						},
 						Then: func(cx *core.Scope) core.Node {
-							return specButton(ed.Palette(cx), "particles3d-target-root", func() string {
+							return p3dButton(cx, ed, "particles3d-target-root", func() string {
 								return ed.T("particles.backToRoot")
 							}, false, disabled, func() {
 								ed.report(ed.SetParticles3DTargetPath(nil))
@@ -286,7 +306,7 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 			ui.HStack{
 				Gap: 6,
 				Children: []core.Node{
-					specButton(pal, "particles3d-play", func() string {
+					p3dButton(cx, ed, "particles3d-play", func() string {
 						_ = rev.Get()
 						if ed.Particles3DPlaying() {
 							return ed.T("particles.pause")
@@ -299,7 +319,7 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 						}
 						ed.report(ed.PlayParticles3D())
 					}),
-					specButton(pal, "particles3d-step", func() string {
+					p3dButton(cx, ed, "particles3d-step", func() string {
 						return ed.T("particles.step")
 					}, false, nil, func() {
 						rate := ed.PlayRate
@@ -308,7 +328,7 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 						}
 						ed.StepParticles3D(time.Second / time.Duration(rate))
 					}),
-					specButton(pal, "particles3d-restart", func() string {
+					p3dButton(cx, ed, "particles3d-restart", func() string {
 						return ed.T("particles.restart")
 					}, false, nil, func() {
 						ed.RestartParticles3D()
@@ -322,7 +342,7 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 						},
 						OnChange: func(on bool) { ed.SetParticles3DLoop(on) },
 					},
-					specButton(pal, "particles3d-burst-now", func() string {
+					p3dButton(cx, ed, "particles3d-burst-now", func() string {
 						return ed.T("particles.burst")
 					}, false, nil, func() {
 						ed.BurstParticles3DPreview(16)
@@ -336,8 +356,8 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 							if em := ed.Particles3DPreview(); em != nil {
 								count = em.TotalCount()
 							}
-							if cfg := ed.Particles3D(); cfg != nil {
-								seed = cfg.Seed
+							if ed.particles3D != nil {
+								seed = ed.particles3D.cfg.Seed
 							}
 							return ed.T("particles3d.stats",
 								l10n.Param("count", count),
@@ -345,14 +365,16 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 								l10n.Param("seed", strconv.FormatUint(seed, 10)),
 							)
 						},
-						Style: core.Style{FontSize: 11, FontFamily: core.FontMonospace, Color: pal.TextMuted},
+						StyleFunc: func() core.Style {
+							return core.Style{FontSize: 11, FontFamily: core.FontMonospace, Color: ed.Palette(cx).TextMuted}
+						},
 					},
-					specButton(pal, "particles3d-save", func() string {
+					p3dButton(cx, ed, "particles3d-save", func() string {
 						return ed.T("particles3d.save")
 					}, false, disabled, func() {
 						ed.report(ed.SaveParticles3D())
 					}),
-					specButton(pal, "particles3d-close", func() string {
+					p3dButton(cx, ed, "particles3d-close", func() string {
 						return ed.T("particles.close")
 					}, false, disabled, func() {
 						ed.report(ed.CloseParticles3D())
@@ -365,21 +387,25 @@ func particles3DHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 
 // ---- Live 3D Orbit Preview Viewport, Wireframe Gizmos, Handles, & Scrubber ----
 
-func particles3DViewportColumnView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DViewportColumnView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cfgRev *core.Memo[uint64], disabled func() bool) core.Node {
 	localRev := core.NewSignal(cx, uint64(0))
 	bump := func() { localRev.Set(localRev.GetUntracked() + 1) }
 
 	viewport := core.View{
 		TestID: "particles3d-viewport",
-		Style: core.Style{
-			Width:        core.Pt(340),
-			Height:       core.Pt(236),
-			Background:   pal.Viewport,
-			CornerRadius: 8,
-			BorderWidth:  1,
-			BorderColor:  pal.LineRaised,
-			Overflow:     core.Hidden,
+		StyleFunc: func() core.Style {
+			curPal := ed.Palette(cx)
+			return core.Style{
+				Width:        core.Pt(340),
+				FlexGrow:     1,
+				FlexBasis:    core.Pt(0),
+				MinHeight:    core.Pt(140),
+				Background:   curPal.Viewport,
+				CornerRadius: 8,
+				BorderWidth:  1,
+				BorderColor:  curPal.LineRaised,
+				Overflow:     core.Hidden,
+			}
 		},
 		OnMouseDown: func(ev core.MouseButtonEvent) {
 			if ev.Button != core.MouseButtonLeft || ed.particles3D == nil {
@@ -387,8 +413,8 @@ func particles3DViewportColumnView(cx *core.Scope, ed *Editor, rev *core.Signal[
 			}
 			mx, my := float32(ev.Position.X), float32(ev.Position.Y)
 			if !disabled() && ed.Particles3DShowGizmos() {
-				if h, scale := hitTestParticles3DShapeHandle(ed, mx, my); h != Particles3DHandleNone {
-					if err := ed.BeginParticles3DShapeHandleDrag(h, mx, my, scale); err == nil {
+				if h, ax, ay, scale := hitTestParticles3DShapeHandle(ed, mx, my); h != Particles3DHandleNone {
+					if err := ed.beginParticles3DShapeHandleDragProjected(h, mx, my, ax, ay, scale); err == nil {
 						bump()
 						return
 					}
@@ -509,18 +535,18 @@ func particles3DViewportColumnView(cx *core.Scope, ed *Editor, rev *core.Signal[
 				},
 				OnChange: func(on bool) { ed.SetParticles3DShowGizmos(on) },
 			},
-			specButton(pal, "particles3d-reset-cam", func() string {
+			p3dButton(cx, ed, "particles3d-reset-cam", func() string {
 				return ed.T("particles3d.resetCam")
 			}, false, nil, func() {
 				ed.ResetParticles3DCamera()
 			}),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-duration", ed.T("particles3d.duration"), 68,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-duration", ed.T("particles3d.duration"), 68,
 				func() float64 { return ed.Particles3DDuration().Seconds() },
 				func(v float64) { ed.report(ed.SetParticles3DDuration(durationOfSeconds(v))) },
 			),
-			p3dUint64FieldCompact(cx, ed, rev, disabled, "particles3d-seed-quick", ed.T("particles.seed"), 68,
+			p3dUint64FieldCompact(cx, ed, cfgRev, disabled, "particles3d-seed-quick", ed.T("particles.seed"), 68,
 				func() uint64 {
-					if c := ed.Particles3DActiveConfig(); c != nil {
+					if c := ed.particles3DActiveTargetReadOnly(); c != nil {
 						return c.Seed
 					}
 					return 0
@@ -531,36 +557,48 @@ func particles3DViewportColumnView(cx *core.Scope, ed *Editor, rev *core.Signal[
 	}
 
 	diagBanner := core.Dynamic(func(cx *core.Scope) core.Node {
-		_ = rev.Get()
+		_ = cfgRev.Get()
 		diags := ed.Particles3DDiagnostics()
 		if len(diags) == 0 {
 			return nil
 		}
-		curPal := ed.Palette(cx)
 		items := make([]core.Node, 0, min(len(diags), 3))
 		for i, dg := range diags {
 			if i >= 3 {
 				break
 			}
-			col := curPal.Warning.Fg
-			bg := curPal.Warning.Fill
-			edge := curPal.Warning.Edge
-			if dg.Severity == GraphDiagError {
-				col = curPal.Removed.Fg
-				bg = curPal.Removed.Fill
-				edge = curPal.Removed.Edge
-			}
+			isErr := dg.Severity == GraphDiagError
+			msg := dg.Message
 			items = append(items, core.View{
 				TestID: fmt.Sprintf("particles3d-diag-%d", i),
-				Style: core.Style{
-					Padding:      core.Symmetric(3, 6),
-					CornerRadius: 4,
-					Background:   bg,
-					BorderWidth:  1,
-					BorderColor:  edge,
+				StyleFunc: func() core.Style {
+					curPal := ed.Palette(cx)
+					bg := curPal.Warning.Fill
+					edge := curPal.Warning.Edge
+					if isErr {
+						bg = curPal.Removed.Fill
+						edge = curPal.Removed.Edge
+					}
+					return core.Style{
+						Padding:      core.Symmetric(3, 6),
+						CornerRadius: 4,
+						Background:   bg,
+						BorderWidth:  1,
+						BorderColor:  edge,
+					}
 				},
 				Children: []core.Node{
-					core.Text{Content: dg.Message, Style: core.Style{FontSize: 10.5, Color: col}},
+					core.Text{
+						Content: msg,
+						StyleFunc: func() core.Style {
+							curPal := ed.Palette(cx)
+							col := curPal.Warning.Fg
+							if isErr {
+								col = curPal.Removed.Fg
+							}
+							return core.Style{FontSize: 10.5, Color: col}
+						},
+					},
 				},
 			})
 		}
@@ -584,7 +622,6 @@ func particles3DViewportColumnView(cx *core.Scope, ed *Editor, rev *core.Signal[
 }
 
 func particles3DScrubberView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
-	pal := ed.Palette(cx)
 	scrubRev := core.NewSignal(cx, uint64(0))
 	bump := func() { scrubRev.Set(scrubRev.GetUntracked() + 1) }
 
@@ -601,14 +638,17 @@ func particles3DScrubberView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 
 	return core.View{
 		TestID: "particles3d-scrubber",
-		Style: core.Style{
-			Width:        core.Pt(340),
-			Height:       core.Pt(26),
-			Background:   pal.Raised,
-			CornerRadius: 6,
-			BorderWidth:  1,
-			BorderColor:  pal.LineRaised,
-			Overflow:     core.Hidden,
+		StyleFunc: func() core.Style {
+			curPal := ed.Palette(cx)
+			return core.Style{
+				Width:        core.Pt(340),
+				Height:       core.Pt(26),
+				Background:   curPal.Raised,
+				CornerRadius: 6,
+				BorderWidth:  1,
+				BorderColor:  curPal.LineRaised,
+				Overflow:     core.Hidden,
+			}
 		},
 		OnMouseDown: func(ev core.MouseButtonEvent) {
 			if ev.Button != core.MouseButtonLeft || ed.particles3D == nil {
@@ -838,21 +878,20 @@ func p3dEmitterBasis(dir, up math3d.Vec3) (side, axis, forward math3d.Vec3) {
 	if !ok {
 		axis = math3d.Vec3{Y: 1}
 	}
-	ref, ok := p3dUnit(up)
-	if !ok || math.Abs(float64(axis.Dot(ref))) > 0.99 {
-		ref = math3d.Vec3{Z: 1}
-		if math.Abs(float64(axis.Dot(ref))) > 0.99 {
-			ref = math3d.Vec3{X: 1}
+	if ref, ok := p3dUnit(up); ok {
+		if s, ok := p3dUnit(axis.Cross(ref)); ok {
+			return s, axis, s.Cross(axis)
 		}
 	}
-	side, ok = p3dUnit(ref.Cross(axis))
+	ref := math3d.Vec3{Z: 1}
+	if math.Abs(float64(axis.Z)) > 0.9 {
+		ref = math3d.Vec3{X: 1}
+	}
+	side, ok = p3dUnit(axis.Cross(ref))
 	if !ok {
 		side = math3d.Vec3{X: 1}
 	}
-	forward, ok = p3dUnit(axis.Cross(side))
-	if !ok {
-		forward = math3d.Vec3{Z: 1}
-	}
+	forward = side.Cross(axis)
 	return side, axis, forward
 }
 
@@ -883,8 +922,19 @@ func p3dTransformShapePoint(cfg particles.Emitter3DConfig, local math3d.Vec3) ma
 }
 
 type p3dHandlePoint struct {
-	kind  Particles3DHandleKind
-	world math3d.Vec3
+	kind      Particles3DHandleKind
+	world     math3d.Vec3
+	worldAxis math3d.Vec3
+}
+
+func makeP3DHandlePoint(cfg particles.Emitter3DConfig, kind Particles3DHandleKind, localPos, localAxis math3d.Vec3) p3dHandlePoint {
+	w := p3dTransformShapePoint(cfg, localPos)
+	wTip := p3dTransformShapePoint(cfg, localPos.Add(localAxis))
+	return p3dHandlePoint{
+		kind:      kind,
+		world:     w,
+		worldAxis: wTip.Sub(w),
+	}
 }
 
 func particles3DShapeHandles(cfg particles.Emitter3DConfig) []p3dHandlePoint {
@@ -894,7 +944,7 @@ func particles3DShapeHandles(cfg particles.Emitter3DConfig) []p3dHandlePoint {
 	case "sphere", "hemisphere", "ring":
 		r := max(sh.Radius(), float32(0.05))
 		return []p3dHandlePoint{
-			{kind: Particles3DHandleRadius, world: p3dTransformShapePoint(cfg, side.Scale(r))},
+			makeP3DHandlePoint(cfg, Particles3DHandleRadius, side.Scale(r), side),
 		}
 	case "cone":
 		r := max(sh.Radius(), float32(0.05))
@@ -905,39 +955,66 @@ func particles3DShapeHandles(cfg particles.Emitter3DConfig) []p3dHandlePoint {
 		ang := clampFloat32(sh.Angle(), 0, particles3DMaxConeAngle-0.02)
 		topR := r + coneLen*float32(math.Tan(float64(ang)))
 		return []p3dHandlePoint{
-			{kind: Particles3DHandleRadius, world: p3dTransformShapePoint(cfg, side.Scale(r))},
-			{kind: Particles3DHandleConeAngle, world: p3dTransformShapePoint(cfg, axis.Scale(coneLen).Add(side.Scale(topR)))},
-			{kind: Particles3DHandleConeLength, world: p3dTransformShapePoint(cfg, axis.Scale(coneLen))},
+			makeP3DHandlePoint(cfg, Particles3DHandleRadius, side.Scale(r), side),
+			makeP3DHandlePoint(cfg, Particles3DHandleConeAngle, axis.Scale(coneLen).Add(side.Scale(topR)), side),
+			makeP3DHandlePoint(cfg, Particles3DHandleConeLength, axis.Scale(coneLen), axis),
 		}
 	case "box":
 		hx := max(sh.Width()*0.5, float32(0.05))
 		hy := max(sh.Height()*0.5, float32(0.05))
 		hz := max(sh.Depth()*0.5, float32(0.05))
 		return []p3dHandlePoint{
-			{kind: Particles3DHandleBoxX, world: p3dTransformShapePoint(cfg, side.Scale(hx))},
-			{kind: Particles3DHandleBoxY, world: p3dTransformShapePoint(cfg, axis.Scale(hy))},
-			{kind: Particles3DHandleBoxZ, world: p3dTransformShapePoint(cfg, forward.Scale(hz))},
+			makeP3DHandlePoint(cfg, Particles3DHandleBoxX, side.Scale(hx), side),
+			makeP3DHandlePoint(cfg, Particles3DHandleBoxY, axis.Scale(hy), axis),
+			makeP3DHandlePoint(cfg, Particles3DHandleBoxZ, forward.Scale(hz), forward),
 		}
 	default:
 		return nil
 	}
 }
 
-func hitTestParticles3DShapeHandle(ed *Editor, mx, my float32) (Particles3DHandleKind, float32) {
+func projectParticles3DHandleAxis(proj p3dCameraProj, hp p3dHandlePoint, sx, sy, depth float32) (axisDX, axisDY, screenScale float32) {
+	defDX, defDY := defaultParticles3DHandleScreenAxis(hp.kind)
+	fallbackScale := max(float32(proj.focal/float64(depth)), 12)
+	if !hp.worldAxis.IsFinite() {
+		return defDX, defDY, fallbackScale
+	}
+	for _, eps := range [2]float32{1.0, 0.25} {
+		tx, ty, _, vis := proj.project(hp.world.Add(hp.worldAxis.Scale(eps)))
+		if !vis {
+			continue
+		}
+		vx := (tx - sx) / eps
+		vy := (ty - sy) / eps
+		lenSq := vx*vx + vy*vy
+		if lenSq < 1e-6 || !isFiniteFloat32(lenSq) {
+			return defDX, defDY, fallbackScale
+		}
+		l := float32(math.Sqrt(float64(lenSq)))
+		return vx / l, vy / l, max(l, 12)
+	}
+	return defDX, defDY, fallbackScale
+}
+
+func hitTestParticles3DShapeHandle(ed *Editor, mx, my float32) (Particles3DHandleKind, float32, float32, float32) {
 	if ed == nil || ed.particles3D == nil {
-		return Particles3DHandleNone, 40
+		return Particles3DHandleNone, 1, 0, 40
 	}
 	w, h := float32(ed.particles3D.viewportSize.Width), float32(ed.particles3D.viewportSize.Height)
+	if w <= 16 || h <= 16 {
+		w, h = 340, 200
+	}
 	proj, ok := makeP3DCameraProj(ed.particles3D.camera, w, h)
 	if !ok {
-		return Particles3DHandleNone, 40
+		return Particles3DHandleNone, 1, 0, 40
 	}
-	cfg := ed.Particles3DActiveConfig()
+	cfg := ed.particles3DActiveTargetReadOnly()
 	if cfg == nil {
-		return Particles3DHandleNone, 40
+		return Particles3DHandleNone, 1, 0, 40
 	}
 	bestKind := Particles3DHandleNone
 	bestDistSq := float32(144) // 12pt radius
+	bestAxisDX, bestAxisDY := float32(1), float32(0)
 	bestScale := float32(40)
 	for _, hp := range particles3DShapeHandles(*cfg) {
 		sx, sy, depth, vis := proj.project(hp.world)
@@ -948,10 +1025,10 @@ func hitTestParticles3DShapeHandle(ed *Editor, mx, my float32) (Particles3DHandl
 		if dSq := dx*dx + dy*dy; dSq <= bestDistSq {
 			bestDistSq = dSq
 			bestKind = hp.kind
-			bestScale = max(float32(proj.focal/float64(depth)), 12)
+			bestAxisDX, bestAxisDY, bestScale = projectParticles3DHandleAxis(proj, hp, sx, sy, depth)
 		}
 	}
-	return bestKind, bestScale
+	return bestKind, bestAxisDX, bestAxisDY, bestScale
 }
 
 func drawParticles3DViewport(d *core.Drawing, size core.Size, pal theme.Palette, ed *Editor) {
@@ -983,7 +1060,7 @@ func drawParticles3DViewport(d *core.Drawing, size core.Size, pal theme.Palette,
 		proj.drawLine(d, math3d.Vec3{}, math3d.Vec3{Z: 1.2})
 	}
 
-	cfg := ed.Particles3DActiveConfig()
+	cfg := ed.particles3DActiveTargetReadOnly()
 	// 2. Wireframe emitter shape, collider, and attractor gizmos.
 	if ed.particles3D.showGizmos && cfg != nil {
 		drawParticles3DShapeGizmo(d, proj, pal, *cfg)
@@ -1101,29 +1178,7 @@ func drawParticles3DShapeGizmo(d *core.Drawing, proj p3dCameraProj, pal theme.Pa
 			proj.drawLine(d, p0, p1)
 		}
 	case "box":
-		hx, hy, hz := sh.Width()*0.5, sh.Height()*0.5, sh.Depth()*0.5
-		if hx > 0 || hy > 0 || hz > 0 {
-			var c [8]math3d.Vec3
-			signs := [2]float32{-1, 1}
-			idx := 0
-			for _, sx := range signs {
-				for _, sy := range signs {
-					for _, sz := range signs {
-						pt := side.Scale(sx * hx).Add(axis.Scale(sy * hy)).Add(forward.Scale(sz * hz))
-						c[idx] = p3dTransformShapePoint(cfg, pt)
-						idx++
-					}
-				}
-			}
-			edges := [12][2]int{
-				{0, 1}, {2, 3}, {4, 5}, {6, 7},
-				{0, 2}, {1, 3}, {4, 6}, {5, 7},
-				{0, 4}, {1, 5}, {2, 6}, {3, 7},
-			}
-			for _, edg := range edges {
-				proj.drawLine(d, c[edg[0]], c[edg[1]])
-			}
-		}
+		drawParticles3DBoxWireframe(d, proj, cfg, side, axis, forward, sh.Width(), sh.Height(), sh.Depth())
 	case "points":
 		pts := sh.Points()
 		norms := sh.PointNormals()
@@ -1170,9 +1225,37 @@ func drawParticles3DShapeGizmo(d *core.Drawing, proj p3dCameraProj, pal theme.Pa
 		proj.drawLine(d, p2, p3)
 		proj.drawLine(d, p4, p5)
 	}
-	// Direction arrow from emitter origin.
+	// Direction arrow from transformed shape origin along emission axis.
 	d.SetStrokeColor(ui.Alpha(pal.Warning.Fg, 0.85)).SetLineWidth(1.5)
-	proj.drawLine(d, cfg.Position, p3dTransformShapePoint(cfg, axis.Scale(0.9)))
+	proj.drawLine(d, p3dTransformShapePoint(cfg, math3d.Vec3{}), p3dTransformShapePoint(cfg, axis.Scale(0.9)))
+}
+
+// drawParticles3DBoxWireframe draws only the 12 wireframe edges of a box without altering caller stroke style.
+func drawParticles3DBoxWireframe(d *core.Drawing, proj p3dCameraProj, cfg particles.Emitter3DConfig, side, axis, forward math3d.Vec3, w, h, depth float32) {
+	hx, hy, hz := w*0.5, h*0.5, depth*0.5
+	if hx <= 0 && hy <= 0 && hz <= 0 {
+		return
+	}
+	var c [8]math3d.Vec3
+	signs := [2]float32{-1, 1}
+	idx := 0
+	for _, sx := range signs {
+		for _, sy := range signs {
+			for _, sz := range signs {
+				pt := side.Scale(sx * hx).Add(axis.Scale(sy * hy)).Add(forward.Scale(sz * hz))
+				c[idx] = p3dTransformShapePoint(cfg, pt)
+				idx++
+			}
+		}
+	}
+	edges := [12][2]int{
+		{0, 1}, {2, 3}, {4, 5}, {6, 7},
+		{0, 2}, {1, 3}, {4, 6}, {5, 7},
+		{0, 4}, {1, 5}, {2, 6}, {3, 7},
+	}
+	for _, edg := range edges {
+		proj.drawLine(d, c[edg[0]], c[edg[1]])
+	}
 }
 
 func drawParticles3DCollidersGizmos(d *core.Drawing, proj p3dCameraProj, pal theme.Palette, cols []particles.Collider3D) {
@@ -1201,8 +1284,8 @@ func drawParticles3DCollidersGizmos(d *core.Drawing, proj p3dCameraProj, pal the
 			}
 		case particles.Collider3DBox:
 			if c.Size.X > 0 || c.Size.Y > 0 || c.Size.Z > 0 {
-				tmp := particles.Emitter3DConfig{Position: c.Position, Rotation: c.Rotation, Shape: particles.Box(c.Size.X, c.Size.Y, c.Size.Z)}
-				drawParticles3DShapeGizmo(d, proj, pal, tmp)
+				tmp := particles.Emitter3DConfig{Position: c.Position, Rotation: c.Rotation}
+				drawParticles3DBoxWireframe(d, proj, tmp, math3d.Vec3{X: 1}, math3d.Vec3{Y: 1}, math3d.Vec3{Z: 1}, c.Size.X, c.Size.Y, c.Size.Z)
 			}
 		}
 	}
@@ -1223,8 +1306,8 @@ func drawParticles3DAttractorsGizmos(d *core.Drawing, proj p3dCameraProj, pal th
 			}
 		case particles.Attractor3DBox, particles.Attractor3DVectorField:
 			if a.Size.X > 0 || a.Size.Y > 0 || a.Size.Z > 0 {
-				tmp := particles.Emitter3DConfig{Position: a.Position, Rotation: a.Rotation, Shape: particles.Box(a.Size.X, a.Size.Y, a.Size.Z)}
-				drawParticles3DShapeGizmo(d, proj, pal, tmp)
+				tmp := particles.Emitter3DConfig{Position: a.Position, Rotation: a.Rotation}
+				drawParticles3DBoxWireframe(d, proj, tmp, math3d.Vec3{X: 1}, math3d.Vec3{Y: 1}, math3d.Vec3{Z: 1}, a.Size.X, a.Size.Y, a.Size.Z)
 			}
 		}
 	}
@@ -1275,7 +1358,11 @@ func drawParticles3DLiveParticles(d *core.Drawing, proj p3dCameraProj, pal theme
 				if sf <= 0 || !isFiniteFloat32(sf) {
 					sf = 0.05
 				}
-				tail := wp.Sub(pt.Velocity.Scale(sf))
+				vel := pt.Velocity
+				if em.Space == particles.SpaceLocal && em.Rotation != (math3d.Quat{}) {
+					vel = em.Rotation.Norm().RotateVec3(vel)
+				}
+				tail := wp.Sub(vel.Scale(sf))
 				if tx, ty, _, okT := proj.project(tail); okT {
 					item.sx2, item.sy2 = tx, ty
 					item.hasStreak = true
@@ -1323,16 +1410,12 @@ func drawParticles3DLiveParticles(d *core.Drawing, proj p3dCameraProj, pal theme
 
 // ---- Visual Curve & Color Gradient Editor ----
 
-func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cfgRev, openGenMemo *core.Memo[uint64], disabled func() bool) core.Node {
 	curveRev := core.NewSignal(cx, uint64(0))
 	bump := func() { curveRev.Set(curveRev.GetUntracked() + 1) }
 
-	activeCfg := func() particles.Emitter3DConfig {
-		if c := ed.Particles3DActiveConfig(); c != nil {
-			return *c
-		}
-		return particles.Emitter3DConfig{}
+	activeCfg := func() *particles.Emitter3DConfig {
+		return ed.particles3DActiveTargetReadOnly()
 	}
 
 	tabBtn := func(k Particles3DCurveKind, labelKey string) core.Node {
@@ -1340,7 +1423,7 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 			TestID: "particles3d-curve-tab-" + string(k),
 			Text:   ed.T(labelKey),
 			On: func() bool {
-				_ = rev.Get()
+				_ = cfgRev.Get()
 				return ed.Particles3DActiveCurve() == k
 			},
 			OnChange: func(on bool) {
@@ -1352,15 +1435,21 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 		}
 	}
 
+	hasTrailMemo := core.NewMemo(cx, func() bool {
+		_ = cfgRev.Get()
+		c := activeCfg()
+		return c != nil && c.Trail != nil
+	})
+
 	curveTabs := core.Dynamic(func(cx *core.Scope) core.Node {
-		_ = rev.Get()
-		cfg := activeCfg()
+		hasTrail := hasTrailMemo.Get()
 		tabs := []core.Node{
 			tabBtn(Particles3DCurveSize, "particles.curveSize"),
 			tabBtn(Particles3DCurveSizeMax, "particles3d.curveSizeMax"),
 			tabBtn(Particles3DCurveAlpha, "particles.curveAlpha"),
 			tabBtn(Particles3DCurveAlphaMax, "particles3d.curveAlphaMax"),
 			tabBtn(Particles3DCurveRotation, "particles.curveRotation"),
+			tabBtn(Particles3DCurveRotationMax, "particles3d.curveRotationMax"),
 			tabBtn(Particles3DCurveRate, "particles3d.curveRate"),
 			tabBtn(Particles3DCurveOrbit, "particles3d.curveOrbit"),
 			tabBtn(Particles3DCurveRadial, "particles3d.curveRadial"),
@@ -1369,7 +1458,7 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 			tabBtn(Particles3DCurveColor, "particles.curveColor"),
 			tabBtn(Particles3DCurveStartColor, "particles3d.curveStartColor"),
 		}
-		if cfg.Trail != nil {
+		if hasTrail {
 			tabs = append(tabs,
 				tabBtn(Particles3DCurveTrailWidth, "particles.curveTrailWidth"),
 				tabBtn(Particles3DCurveTrailColor, "particles.curveTrailColor"),
@@ -1408,14 +1497,17 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 	// Stably mounted interactive curve/gradient canvas: never remounts during drag!
 	curveCanvas := core.View{
 		TestID: "particles3d-curve-view",
-		Style: core.Style{
-			Width:        core.Pct(100),
-			Height:       core.Pt(120),
-			Background:   pal.Viewport,
-			CornerRadius: 6,
-			BorderWidth:  1,
-			BorderColor:  pal.LineRaised,
-			Overflow:     core.Hidden,
+		StyleFunc: func() core.Style {
+			curPal := ed.Palette(cx)
+			return core.Style{
+				Width:        core.Pct(100),
+				Height:       core.Pt(120),
+				Background:   curPal.Viewport,
+				CornerRadius: 6,
+				BorderWidth:  1,
+				BorderColor:  curPal.LineRaised,
+				Overflow:     core.Hidden,
+			}
 		},
 		OnMouseDown: func(ev core.MouseButtonEvent) {
 			if disabled() || ev.Button != core.MouseButtonLeft || ed.particles3D == nil {
@@ -1423,10 +1515,13 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 			}
 			kind := ed.Particles3DActiveCurve()
 			cfg := activeCfg()
+			if cfg == nil {
+				return
+			}
 			w, h := canvasSize()
 			px, py := float32(ev.Position.X), float32(ev.Position.Y)
 			if isParticles3DColorCurve(kind) {
-				ref, err := colorCurve3DRef(&cfg, kind)
+				ref, err := colorCurve3DRef(cfg, kind)
 				if err != nil {
 					return
 				}
@@ -1446,17 +1541,16 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 				}
 				t := clamp01f32((px - padX) / max(w-2*padX, 1))
 				t = float32(math.Round(float64(t)*100) / 100)
-				col := pal.TextPrimary
+				col := defaultParticles3DOpaqueWhite()
 				if len(*ref) > 0 {
 					col = ref.At(t)
 				}
-				if idx, err := ed.AddParticles3DColorStop(kind, t, col); err == nil && idx >= 0 {
-					_ = ed.BeginParticles3DCurveDrag(kind, idx)
+				if err := ed.beginParticles3DCurveInsertColorDrag(kind, t, col); err == nil {
 					bump()
 				}
 				return
 			}
-			ref, err := floatCurve3DRef(&cfg, kind)
+			ref, err := floatCurve3DRef(cfg, kind)
 			if err != nil {
 				return
 			}
@@ -1477,8 +1571,7 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 				return
 			}
 			t, v := pointToTV(px, py, minY, maxY, w, h)
-			if idx, err := ed.AddParticles3DFloatStop(kind, t, v); err == nil && idx >= 0 {
-				_ = ed.BeginParticles3DCurveDrag(kind, idx)
+			if err := ed.beginParticles3DCurveInsertFloatDrag(kind, t, v, minY, maxY); err == nil {
 				bump()
 			}
 		},
@@ -1529,7 +1622,7 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 				TestID: "particles3d-curve-canvas",
 				Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
 				Draw: func(d *core.Drawing, size core.Size) {
-					_ = rev.Get()
+					_ = cfgRev.Get()
 					_ = curveRev.Get()
 					if ed.particles3D != nil {
 						ed.particles3D.curveSize = size
@@ -1541,24 +1634,40 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 	}
 
 	stopKey := core.NewMemo(cx, func() string {
-		_ = rev.Get()
-		return fmt.Sprintf("%s:%d", ed.Particles3DActiveCurve(), ed.Particles3DSelectedStop())
+		gen := openGenMemo.Get()
+		_ = cfgRev.Get()
+		kind := ed.Particles3DActiveCurve()
+		sel := ed.Particles3DSelectedStop()
+		stopCount := 0
+		if cfg := activeCfg(); cfg != nil {
+			if isParticles3DColorCurve(kind) {
+				if ref, err := colorCurve3DRef(cfg, kind); err == nil {
+					stopCount = len(*ref)
+				}
+			} else if ref, err := floatCurve3DRef(cfg, kind); err == nil {
+				stopCount = len(*ref)
+			}
+		}
+		validSel := sel >= 0 && sel < stopCount
+		return fmt.Sprintf("%d:%s:%d:%d:%v", gen, kind, sel, stopCount, validSel)
 	})
 
 	stopControls := core.Dynamic(func(cx *core.Scope) core.Node {
 		_ = stopKey.Get()
-		curPal := ed.Palette(cx)
 		kind := ed.Particles3DActiveCurve()
 		isColor := isParticles3DColorCurve(kind)
 		sel := ed.Particles3DSelectedStop()
 		cfg := activeCfg()
 
 		row := []core.Node{
-			specButton(curPal, "particles3d-curve-add", func() string { return ed.T("particles.addStop") }, false, disabled, func() {
+			p3dButton(cx, ed, "particles3d-curve-add", func() string { return ed.T("particles.addStop") }, false, disabled, func() {
 				c := activeCfg()
+				if c == nil {
+					return
+				}
 				if isColor {
-					col := curPal.TextPrimary
-					if ref, err := colorCurve3DRef(&c, kind); err == nil && len(*ref) > 0 {
+					col := defaultParticles3DOpaqueWhite()
+					if ref, err := colorCurve3DRef(c, kind); err == nil && len(*ref) > 0 {
 						col = ref.At(0.5)
 					}
 					_, err := ed.AddParticles3DColorStop(kind, 0.5, col)
@@ -1566,13 +1675,14 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 					return
 				}
 				val := float32(1)
-				if ref, err := floatCurve3DRef(&c, kind); err == nil && len(*ref) > 0 {
+				if ref, err := floatCurve3DRef(c, kind); err == nil && len(*ref) > 0 {
 					val = ref.At(0.5)
 				}
 				_, err := ed.AddParticles3DFloatStop(kind, 0.5, val)
 				ed.report(err)
 			}),
-			specButton(curPal, "particles3d-curve-remove", func() string { return ed.T("particles.removeStop") }, false, func() bool {
+			p3dButton(cx, ed, "particles3d-curve-remove", func() string { return ed.T("particles.removeStop") }, false, func() bool {
+				_ = cfgRev.Get()
 				return disabled() || ed.Particles3DSelectedStop() < 0
 			}, func() {
 				idx := ed.Particles3DSelectedStop()
@@ -1587,81 +1697,98 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 			}),
 		}
 
-		if !isColor {
-			if ref, err := floatCurve3DRef(&cfg, kind); err == nil && sel >= 0 && sel < len(*ref) {
+		if cfg != nil && !isColor {
+			if ref, err := floatCurve3DRef(cfg, kind); err == nil && sel >= 0 && sel < len(*ref) {
 				row = append(row,
-					p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-stop-t", "T", 76,
+					p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-stop-t", "T", 76,
 						func() float64 {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							if r, err := floatCurve3DRef(&c, kind); err == nil && idx >= 0 && idx < len(*r) {
-								return float64((*r)[idx].T)
+							if c != nil {
+								if r, err := floatCurve3DRef(c, kind); err == nil && idx >= 0 && idx < len(*r) {
+									return float64((*r)[idx].T)
+								}
 							}
 							return 0
 						},
 						func(v float64) {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							if r, err := floatCurve3DRef(&c, kind); err == nil && idx >= 0 && idx < len(*r) {
-								_, err := ed.SetParticles3DFloatStop(kind, idx, float32(v), (*r)[idx].Value)
-								ed.report(err)
+							if c != nil {
+								if r, err := floatCurve3DRef(c, kind); err == nil && idx >= 0 && idx < len(*r) {
+									_, err := ed.SetParticles3DFloatStop(kind, idx, float32(v), (*r)[idx].Value)
+									ed.report(err)
+								}
 							}
 						},
 					),
-					p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-stop-val", ed.T("particles3d.value"), 86,
+					p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-stop-val", ed.T("particles3d.value"), 86,
 						func() float64 {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							if r, err := floatCurve3DRef(&c, kind); err == nil && idx >= 0 && idx < len(*r) {
-								return float64((*r)[idx].Value)
+							if c != nil {
+								if r, err := floatCurve3DRef(c, kind); err == nil && idx >= 0 && idx < len(*r) {
+									return float64((*r)[idx].Value)
+								}
 							}
 							return 0
 						},
 						func(v float64) {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							if r, err := floatCurve3DRef(&c, kind); err == nil && idx >= 0 && idx < len(*r) {
-								_, err := ed.SetParticles3DFloatStop(kind, idx, (*r)[idx].T, float32(v))
-								ed.report(err)
+							if c != nil {
+								if r, err := floatCurve3DRef(c, kind); err == nil && idx >= 0 && idx < len(*r) {
+									_, err := ed.SetParticles3DFloatStop(kind, idx, (*r)[idx].T, float32(v))
+									ed.report(err)
+								}
 							}
 						},
 					),
 				)
 			}
-		} else {
-			if ref, err := colorCurve3DRef(&cfg, kind); err == nil && sel >= 0 && sel < len(*ref) {
+		} else if cfg != nil {
+			if ref, err := colorCurve3DRef(cfg, kind); err == nil && sel >= 0 && sel < len(*ref) {
 				row = append(row,
-					p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-stop-t", "T", 76,
+					p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-stop-t", "T", 76,
 						func() float64 {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							if r, err := colorCurve3DRef(&c, kind); err == nil && idx >= 0 && idx < len(*r) {
-								return float64((*r)[idx].T)
+							if c != nil {
+								if r, err := colorCurve3DRef(c, kind); err == nil && idx >= 0 && idx < len(*r) {
+									return float64((*r)[idx].T)
+								}
 							}
 							return 0
 						},
 						func(v float64) {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							if r, err := colorCurve3DRef(&c, kind); err == nil && idx >= 0 && idx < len(*r) {
-								_, err := ed.SetParticles3DColorStop(kind, idx, float32(v), (*r)[idx].Color)
-								ed.report(err)
+							if c != nil {
+								if r, err := colorCurve3DRef(c, kind); err == nil && idx >= 0 && idx < len(*r) {
+									_, err := ed.SetParticles3DColorStop(kind, idx, float32(v), (*r)[idx].Color)
+									ed.report(err)
+								}
 							}
 						},
 					),
-					p3dTextFieldCompact(cx, ed, rev, disabled, "particles3d-stop-color", ed.T("particles.colorHex"), "", 112,
+					p3dTextFieldCompact(cx, ed, cfgRev, disabled, "particles3d-stop-color", ed.T("particles.colorHex"), "", 112,
 						func() string {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							if r, err := colorCurve3DRef(&c, kind); err == nil && idx >= 0 && idx < len(*r) {
-								return formatParticleHexColor((*r)[idx].Color)
+							if c != nil {
+								if r, err := colorCurve3DRef(c, kind); err == nil && idx >= 0 && idx < len(*r) {
+									return formatParticleHexColor((*r)[idx].Color)
+								}
 							}
 							return ""
 						},
 						func(txt string) {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							r, err := colorCurve3DRef(&c, kind)
+							if c == nil {
+								return
+							}
+							r, err := colorCurve3DRef(c, kind)
 							if err != nil || idx < 0 || idx >= len(*r) {
 								return
 							}
@@ -1674,19 +1801,24 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 							ed.report(err)
 						},
 					),
-					p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-stop-alpha", ed.T("particles.curveAlpha"), 72,
+					p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-stop-alpha", ed.T("particles.curveAlpha"), 72,
 						func() float64 {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							if r, err := colorCurve3DRef(&c, kind); err == nil && idx >= 0 && idx < len(*r) {
-								return math.Round(float64(uint32((*r)[idx].Color)&0xff)/255.0*100) / 100
+							if c != nil {
+								if r, err := colorCurve3DRef(c, kind); err == nil && idx >= 0 && idx < len(*r) {
+									return math.Round(float64(uint32((*r)[idx].Color)&0xff)/255.0*100) / 100
+								}
 							}
 							return 1
 						},
 						func(v float64) {
 							c := activeCfg()
 							idx := ed.Particles3DSelectedStop()
-							r, err := colorCurve3DRef(&c, kind)
+							if c == nil {
+								return
+							}
+							r, err := colorCurve3DRef(c, kind)
 							if err != nil || idx < 0 || idx >= len(*r) {
 								return
 							}
@@ -1710,7 +1842,7 @@ func particles3DCurveEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 		TestID: "particles3d-curves-section",
 		Style:  core.Style{Gap: 8},
 		Children: []core.Node{
-			specSectionLabel(pal, ed.T("particles3d.section.curves")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.curves")),
 			curveTabs,
 			curveCanvas,
 			stopControls,
@@ -1730,7 +1862,7 @@ func drawParticles3DCurveCanvas(d *core.Drawing, size core.Size, pal theme.Palet
 	innerW := w - 2*padX
 	innerH := h - 2*padY
 	kind := ed.Particles3DActiveCurve()
-	cfg := ed.Particles3DActiveConfig()
+	cfg := ed.particles3DActiveTargetReadOnly()
 	if cfg == nil {
 		return
 	}
@@ -1841,8 +1973,7 @@ func drawParticles3DCurveCanvas(d *core.Drawing, size core.Size, pal theme.Palet
 
 // ---- Visual Burst Timeline Editor ----
 
-func particles3DBurstEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DBurstEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cfgRev, openGenMemo *core.Memo[uint64], disabled func() bool) core.Node {
 	burstRev := core.NewSignal(cx, uint64(0))
 	bump := func() { burstRev.Set(burstRev.GetUntracked() + 1) }
 
@@ -1861,14 +1992,17 @@ func particles3DBurstEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 
 	burstCanvas := core.View{
 		TestID: "particles3d-burst-timeline",
-		Style: core.Style{
-			Width:        core.Pct(100),
-			Height:       core.Pt(56),
-			Background:   pal.Viewport,
-			CornerRadius: 6,
-			BorderWidth:  1,
-			BorderColor:  pal.LineRaised,
-			Overflow:     core.Hidden,
+		StyleFunc: func() core.Style {
+			curPal := ed.Palette(cx)
+			return core.Style{
+				Width:        core.Pct(100),
+				Height:       core.Pt(56),
+				Background:   curPal.Viewport,
+				CornerRadius: 6,
+				BorderWidth:  1,
+				BorderColor:  curPal.LineRaised,
+				Overflow:     core.Hidden,
+			}
 		},
 		OnMouseDown: func(ev core.MouseButtonEvent) {
 			if disabled() || ev.Button != core.MouseButtonLeft || ed.particles3D == nil {
@@ -1951,93 +2085,93 @@ func particles3DBurstEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 		},
 	}
 
-	listKey := core.NewMemo(cx, func() int {
-		_ = rev.Get()
-		return len(ed.Particles3DBursts())
+	listKey := core.NewMemo(cx, func() string {
+		gen := openGenMemo.Get()
+		_ = cfgRev.Get()
+		n := 0
+		if ed.particles3D != nil {
+			n = len(ed.particles3D.bursts)
+		}
+		return fmt.Sprintf("%d:%d", gen, n)
 	})
 
 	burstTable := core.Dynamic(func(cx *core.Scope) core.Node {
-		n := listKey.Get()
-		curPal := ed.Palette(cx)
+		_ = listKey.Get()
+		n := 0
+		if ed.particles3D != nil {
+			n = len(ed.particles3D.bursts)
+		}
 		rows := make([]core.Node, 0, n+1)
 		for i := range n {
 			idx := i
 			rows = append(rows, core.View{
 				Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 6},
 				Children: []core.Node{
-					p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-burst-time-%d", idx), ed.T("particles.burstTime"), 78,
+					p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-burst-time-%d", idx), ed.T("particles.burstTime"), 78,
 						func() float64 {
-							bs := ed.Particles3DBursts()
-							if idx >= len(bs) {
+							if ed.particles3D == nil || idx >= len(ed.particles3D.bursts) {
 								return 0
 							}
-							return bs[idx].Time.Seconds()
+							return ed.particles3D.bursts[idx].Time.Seconds()
 						},
 						func(v float64) {
-							bs := ed.Particles3DBursts()
-							if idx >= len(bs) {
+							if ed.particles3D == nil || idx >= len(ed.particles3D.bursts) {
 								return
 							}
-							b := bs[idx]
+							b := ed.particles3D.bursts[idx]
 							b.Time = durationOfSeconds(v)
 							ed.report(ed.SetParticles3DBurst(idx, b))
 						},
 					),
-					p3dIntFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-burst-count-%d", idx), ed.T("particles.burstCount"), 74,
+					p3dIntFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-burst-count-%d", idx), ed.T("particles.burstCount"), 74,
 						func() int {
-							bs := ed.Particles3DBursts()
-							if idx >= len(bs) {
+							if ed.particles3D == nil || idx >= len(ed.particles3D.bursts) {
 								return 0
 							}
-							return bs[idx].Count
+							return ed.particles3D.bursts[idx].Count
 						},
 						func(v int) {
-							bs := ed.Particles3DBursts()
-							if idx >= len(bs) {
+							if ed.particles3D == nil || idx >= len(ed.particles3D.bursts) {
 								return
 							}
-							b := bs[idx]
+							b := ed.particles3D.bursts[idx]
 							b.Count = v
 							ed.report(ed.SetParticles3DBurst(idx, b))
 						},
 					),
-					p3dIntFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-burst-cycles-%d", idx), ed.T("particles.burstCycles"), 68,
+					p3dIntFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-burst-cycles-%d", idx), ed.T("particles.burstCycles"), 68,
 						func() int {
-							bs := ed.Particles3DBursts()
-							if idx >= len(bs) {
+							if ed.particles3D == nil || idx >= len(ed.particles3D.bursts) {
 								return 1
 							}
-							return bs[idx].Cycles
+							return ed.particles3D.bursts[idx].Cycles
 						},
 						func(v int) {
-							bs := ed.Particles3DBursts()
-							if idx >= len(bs) {
+							if ed.particles3D == nil || idx >= len(ed.particles3D.bursts) {
 								return
 							}
-							b := bs[idx]
+							b := ed.particles3D.bursts[idx]
 							b.Cycles = v
 							ed.report(ed.SetParticles3DBurst(idx, b))
 						},
 					),
-					p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-burst-interval-%d", idx), ed.T("particles.burstInterval"), 82,
+					p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-burst-interval-%d", idx), ed.T("particles.burstInterval"), 82,
 						func() float64 {
-							bs := ed.Particles3DBursts()
-							if idx >= len(bs) {
+							if ed.particles3D == nil || idx >= len(ed.particles3D.bursts) {
 								return 0
 							}
-							return bs[idx].Interval.Seconds()
+							return ed.particles3D.bursts[idx].Interval.Seconds()
 						},
 						func(v float64) {
-							bs := ed.Particles3DBursts()
-							if idx >= len(bs) {
+							if ed.particles3D == nil || idx >= len(ed.particles3D.bursts) {
 								return
 							}
-							b := bs[idx]
+							b := ed.particles3D.bursts[idx]
 							b.Interval = durationOfSeconds(v)
 							ed.report(ed.SetParticles3DBurst(idx, b))
 						},
 					),
-					specButton(curPal, fmt.Sprintf("particles3d-burst-remove-%d", idx), func() string {
+					p3dButton(cx, ed, fmt.Sprintf("particles3d-burst-remove-%d", idx), func() string {
 						return ed.T("particles.remove")
 					}, false, disabled, func() {
 						ed.report(ed.RemoveParticles3DBurst(idx))
@@ -2045,7 +2179,7 @@ func particles3DBurstEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 				},
 			})
 		}
-		rows = append(rows, specButton(curPal, "particles3d-burst-add", func() string {
+		rows = append(rows, p3dButton(cx, ed, "particles3d-burst-add", func() string {
 			return ed.T("particles.addBurst")
 		}, false, disabled, func() {
 			ed.report(ed.AddParticles3DBurst(particles.Burst{
@@ -2062,7 +2196,7 @@ func particles3DBurstEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 		TestID: "particles3d-bursts-section",
 		Style:  core.Style{Gap: 8},
 		Children: []core.Node{
-			specSectionLabel(pal, ed.T("particles3d.section.bursts")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.bursts")),
 			burstCanvas,
 			burstTable,
 		},
@@ -2109,13 +2243,14 @@ func drawParticles3DBurstTimeline(d *core.Drawing, size core.Size, pal theme.Pal
 
 		// Subsequent cycle ticks.
 		if b.Interval > 0 {
+			ivSec := max(b.Interval.Seconds(), minParticles3DBurstInterval.Seconds())
 			maxC := b.Cycles
 			if maxC <= 0 {
-				maxC = int(durSec/b.Interval.Seconds()) + 1
+				maxC = min(int(durSec/ivSec)+1, 32)
 			}
 			d.SetStrokeColor(ui.Alpha(pal.Warning.Fg, 0.45)).SetLineWidth(1.5)
 			for k := 1; k < maxC && k < 32; k++ {
-				tSec := startSec + float64(k)*b.Interval.Seconds()
+				tSec := startSec + float64(k)*ivSec
 				if tSec > durSec {
 					break
 				}
@@ -2140,10 +2275,9 @@ func drawParticles3DBurstTimeline(d *core.Drawing, size core.Size, pal theme.Pal
 
 // ---- Structured Inspector Sections ----
 
-func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DShapeSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool) core.Node {
 	activeCfg := func() particles.Emitter3DConfig {
-		if c := ed.Particles3DActiveConfig(); c != nil {
+		if c := ed.particles3DActiveTargetReadOnly(); c != nil {
 			return *c
 		}
 		return particles.Emitter3DConfig{}
@@ -2154,7 +2288,7 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 	generalRow := core.View{
 		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8},
 		Children: []core.Node{
-			p3dSelectField(cx, ed, rev, disabled, "particles3d-simulation", ed.T("particles3d.simulation"), 96,
+			p3dSelectField(cx, ed, cfgRev, disabled, "particles3d-simulation", ed.T("particles3d.simulation"), 96,
 				[]ui.Option[string]{
 					{Value: "cpu", Label: "cpu"},
 					{Value: "gpu", Label: "gpu"},
@@ -2167,7 +2301,7 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 				},
 				func(v string) { ed.report(ed.SetParticles3DSimulation(v)) },
 			),
-			p3dSelectField(cx, ed, rev, disabled, "particles3d-space", ed.T("particles.space"), 96,
+			p3dSelectField(cx, ed, cfgRev, disabled, "particles3d-space", ed.T("particles.space"), 96,
 				[]ui.Option[string]{
 					{Value: "world", Label: ed.T("particles.spaceWorld")},
 					{Value: "local", Label: ed.T("particles.spaceLocal")},
@@ -2181,15 +2315,15 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 					}
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-rate", ed.T("particles.rate"), 84,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-rate", ed.T("particles.rate"), 84,
 				func() float64 { return float64(activeCfg().Rate) },
 				func(v float64) { ed.report(ed.SetParticles3DRate(float32(v))) },
 			),
-			p3dIntFieldCompact(cx, ed, rev, disabled, "particles3d-max-particles", ed.T("particles.maxParticles"), 92,
+			p3dIntFieldCompact(cx, ed, cfgRev, disabled, "particles3d-max-particles", ed.T("particles.maxParticles"), 92,
 				func() int { return activeCfg().MaxParticles },
 				func(v int) { ed.report(ed.SetParticles3DMaxParticles(v)) },
 			),
-			p3dSelectField(cx, ed, rev, disabled, "particles3d-overflow", ed.T("particles3d.overflow"), 104,
+			p3dSelectField(cx, ed, cfgRev, disabled, "particles3d-overflow", ed.T("particles3d.overflow"), 104,
 				[]ui.Option[string]{
 					{Value: "drop", Label: "drop"},
 					{Value: "killOldest", Label: "killOldest"},
@@ -2208,7 +2342,7 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 
 	if cfg.Simulation == particles.SimulationGPU {
 		generalRow.Children = append(generalRow.Children,
-			p3dIntFieldCompact(cx, ed, rev, disabled, "particles3d-fallback-max", ed.T("particles3d.fallbackMax"), 108,
+			p3dIntFieldCompact(cx, ed, cfgRev, disabled, "particles3d-fallback-max", ed.T("particles3d.fallbackMax"), 108,
 				func() int { return activeCfg().FallbackMaxParticles },
 				func(v int) { ed.report(ed.SetParticles3DFallbackMaxParticles(v)) },
 			),
@@ -2216,7 +2350,7 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 	}
 
 	shapeChildren := []core.Node{
-		p3dSelectField(cx, ed, rev, disabled, "particles3d-shape-kind", ed.T("particles.shape"), 114,
+		p3dSelectField(cx, ed, cfgRev, disabled, "particles3d-shape-kind", ed.T("particles.shape"), 114,
 			[]ui.Option[string]{
 				{Value: "point", Label: "point"},
 				{Value: "sphere", Label: "sphere"},
@@ -2256,21 +2390,21 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 	switch shapeKind {
 	case "sphere", "hemisphere":
 		shapeChildren = append(shapeChildren,
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-radius", ed.T("particles.radius"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-radius", ed.T("particles.radius"), 82,
 				func() float64 { return float64(activeCfg().Shape.Radius()) },
 				func(v float64) {
 					s := activeCfg().Shape
 					ed.report(ed.SetParticles3DShape(rebuildShape3DWithParams(s, shapeKind, float32(v), 0, 0, 0, 0, 0)))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-thickness", ed.T("particles3d.thickness"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-thickness", ed.T("particles3d.thickness"), 82,
 				func() float64 { return float64(activeCfg().Shape.ThicknessValue()) },
 				func(v float64) {
 					s := activeCfg().Shape.Thickness(clamp01f32(float32(v)))
 					ed.report(ed.SetParticles3DShape(s))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-arc", ed.T("particles3d.arc"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-arc", ed.T("particles3d.arc"), 82,
 				func() float64 { return float64(activeCfg().Shape.ArcAngle()) },
 				func(v float64) {
 					s := activeCfg().Shape.Arc(clampFloat32(float32(v), 0, particles3DMaxArc))
@@ -2280,14 +2414,14 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 		)
 	case "ring":
 		shapeChildren = append(shapeChildren,
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-radius", ed.T("particles.radius"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-radius", ed.T("particles.radius"), 82,
 				func() float64 { return float64(activeCfg().Shape.Radius()) },
 				func(v float64) {
 					s := activeCfg().Shape
 					ed.report(ed.SetParticles3DShape(rebuildShape3DWithParams(s, "ring", float32(v), 0, 0, 0, 0, 0)))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-arc", ed.T("particles3d.arc"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-arc", ed.T("particles3d.arc"), 82,
 				func() float64 { return float64(activeCfg().Shape.ArcAngle()) },
 				func(v float64) {
 					s := activeCfg().Shape.Arc(clampFloat32(float32(v), 0, particles3DMaxArc))
@@ -2297,28 +2431,28 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 		)
 	case "cone":
 		shapeChildren = append(shapeChildren,
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-radius", ed.T("particles.radius"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-radius", ed.T("particles.radius"), 82,
 				func() float64 { return float64(activeCfg().Shape.Radius()) },
 				func(v float64) {
 					s := activeCfg().Shape
 					ed.report(ed.SetParticles3DShape(rebuildShape3DWithParams(s, "cone", float32(v), s.Angle(), s.ConeLength(), 0, 0, 0)))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-angle", ed.T("particles3d.angle"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-angle", ed.T("particles3d.angle"), 82,
 				func() float64 { return float64(activeCfg().Shape.Angle()) },
 				func(v float64) {
 					s := activeCfg().Shape
 					ed.report(ed.SetParticles3DShape(rebuildShape3DWithParams(s, "cone", s.Radius(), float32(v), s.ConeLength(), 0, 0, 0)))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-length", ed.T("particles3d.length"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-length", ed.T("particles3d.length"), 82,
 				func() float64 { return float64(activeCfg().Shape.ConeLength()) },
 				func(v float64) {
 					s := activeCfg().Shape
 					ed.report(ed.SetParticles3DShape(rebuildShape3DWithParams(s, "cone", s.Radius(), s.Angle(), float32(v), 0, 0, 0)))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-arc", ed.T("particles3d.arc"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-arc", ed.T("particles3d.arc"), 82,
 				func() float64 { return float64(activeCfg().Shape.ArcAngle()) },
 				func(v float64) {
 					s := activeCfg().Shape.Arc(clampFloat32(float32(v), 0, particles3DMaxArc))
@@ -2328,21 +2462,21 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 		)
 	case "box":
 		shapeChildren = append(shapeChildren,
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-width", ed.T("particles.width"), 78,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-width", ed.T("particles.width"), 78,
 				func() float64 { return float64(activeCfg().Shape.Width()) },
 				func(v float64) {
 					s := activeCfg().Shape
 					ed.report(ed.SetParticles3DShape(rebuildShape3DWithParams(s, "box", 0, 0, 0, float32(v), s.Height(), s.Depth())))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-height", ed.T("particles.height"), 78,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-height", ed.T("particles.height"), 78,
 				func() float64 { return float64(activeCfg().Shape.Height()) },
 				func(v float64) {
 					s := activeCfg().Shape
 					ed.report(ed.SetParticles3DShape(rebuildShape3DWithParams(s, "box", 0, 0, 0, s.Width(), float32(v), s.Depth())))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-shape-depth", ed.T("particles3d.depth"), 78,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-depth", ed.T("particles3d.depth"), 78,
 				func() float64 { return float64(activeCfg().Shape.Depth()) },
 				func(v float64) {
 					s := activeCfg().Shape
@@ -2352,13 +2486,14 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 		)
 	case "mesh":
 		shapeChildren = append(shapeChildren,
-			p3dTextFieldCompact(cx, ed, rev, disabled, "particles3d-shape-meshpath", ed.T("particles3d.meshPath"), "models/emitter.glb", 180,
+			p3dTextFieldCompact(cx, ed, cfgRev, disabled, "particles3d-shape-meshpath", ed.T("particles3d.meshPath"), "models/emitter.glb", 180,
 				func() string { return activeCfg().Shape.MeshPath() },
 				func(v string) {
-					s := particles.MeshShape3D(strings.TrimSpace(v), activeCfg().Shape.Surface())
-					s.Offset = activeCfg().Shape.Offset
-					s.Rotation = activeCfg().Shape.Rotation
-					s.Scale = activeCfg().Shape.Scale
+					cur := activeCfg().Shape
+					s := particles.MeshShape3D(strings.TrimSpace(v), cur.Surface())
+					s.Offset = cur.Offset
+					s.Rotation = cur.Rotation
+					s.Scale = cur.Scale
 					ed.report(ed.SetParticles3DShape(s))
 				},
 			),
@@ -2368,7 +2503,7 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 	dirRow := core.View{
 		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8},
 		Children: []core.Node{
-			p3dSelectField(cx, ed, rev, disabled, "particles3d-dir-mode", ed.T("particles3d.dirMode"), 116,
+			p3dSelectField(cx, ed, cfgRev, disabled, "particles3d-dir-mode", ed.T("particles3d.dirMode"), 116,
 				[]ui.Option[string]{
 					{Value: "fixed", Label: "fixed"},
 					{Value: "shapeNormal", Label: "shapeNormal"},
@@ -2382,15 +2517,15 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 					}
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-spherize", ed.T("particles3d.spherize"), 78,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-spherize", ed.T("particles3d.spherize"), 78,
 				func() float64 { return float64(activeCfg().Spherize) },
 				func(v float64) { ed.report(ed.SetParticles3DSpherize(float32(v))) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-rand-dir", ed.T("particles3d.randDir"), 84,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-rand-dir", ed.T("particles3d.randDir"), 84,
 				func() float64 { return float64(activeCfg().RandomizeDirection) },
 				func(v float64) { ed.report(ed.SetParticles3DRandomizeDirection(float32(v))) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-dir-x", "Dir X", 66,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-dir-x", "Dir X", 66,
 				func() float64 { return float64(activeCfg().Direction.X) },
 				func(v float64) {
 					d := activeCfg().Direction
@@ -2398,7 +2533,7 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 					ed.report(ed.SetParticles3DDirection(d))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-dir-y", "Dir Y", 66,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-dir-y", "Dir Y", 66,
 				func() float64 { return float64(activeCfg().Direction.Y) },
 				func(v float64) {
 					d := activeCfg().Direction
@@ -2406,7 +2541,7 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 					ed.report(ed.SetParticles3DDirection(d))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-dir-z", "Dir Z", 66,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-dir-z", "Dir Z", 66,
 				func() float64 { return float64(activeCfg().Direction.Z) },
 				func(v float64) {
 					d := activeCfg().Direction
@@ -2421,19 +2556,18 @@ func particles3DShapeSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 		TestID: "particles3d-shape-section",
 		Style:  core.Style{Gap: 10},
 		Children: []core.Node{
-			specSectionLabel(pal, ed.T("particles3d.section.emission")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.emission")),
 			generalRow,
-			specSectionLabel(pal, ed.T("particles3d.section.shape")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.shape")),
 			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8}, Children: shapeChildren},
 			dirRow,
 		},
 	}
 }
 
-func particles3DMotionSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DMotionSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool) core.Node {
 	activeCfg := func() particles.Emitter3DConfig {
-		if c := ed.Particles3DActiveConfig(); c != nil {
+		if c := ed.particles3DActiveTargetReadOnly(); c != nil {
 			return *c
 		}
 		return particles.Emitter3DConfig{}
@@ -2442,23 +2576,23 @@ func particles3DMotionSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 	row1 := core.View{
 		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8},
 		Children: []core.Node{
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-life-min", ed.T("particles.lifeMin"), 86,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-life-min", ed.T("particles.lifeMin"), 86,
 				func() float64 { return activeCfg().LifetimeMin.Seconds() },
 				func(v float64) { ed.report(ed.SetParticles3DLifetime(durationOfSeconds(v), activeCfg().LifetimeMax)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-life-max", ed.T("particles.lifeMax"), 86,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-life-max", ed.T("particles.lifeMax"), 86,
 				func() float64 { return activeCfg().LifetimeMax.Seconds() },
 				func(v float64) { ed.report(ed.SetParticles3DLifetime(activeCfg().LifetimeMin, durationOfSeconds(v))) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-speed-min", ed.T("particles.speedMin"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-speed-min", ed.T("particles.speedMin"), 82,
 				func() float64 { return float64(activeCfg().SpeedMin) },
 				func(v float64) { ed.report(ed.SetParticles3DSpeed(float32(v), activeCfg().SpeedMax)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-speed-max", ed.T("particles.speedMax"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-speed-max", ed.T("particles.speedMax"), 82,
 				func() float64 { return float64(activeCfg().SpeedMax) },
 				func(v float64) { ed.report(ed.SetParticles3DSpeed(activeCfg().SpeedMin, float32(v))) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-spread", ed.T("particles3d.spread"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-spread", ed.T("particles3d.spread"), 82,
 				func() float64 { return float64(activeCfg().Spread) },
 				func(v float64) { ed.report(ed.SetParticles3DSpread(float32(v))) },
 			),
@@ -2468,27 +2602,27 @@ func particles3DMotionSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 	row2 := core.View{
 		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8},
 		Children: []core.Node{
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-size-min", ed.T("particles3d.sizeMin"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-size-min", ed.T("particles3d.sizeMin"), 82,
 				func() float64 { return float64(activeCfg().SizeMin) },
 				func(v float64) { ed.report(ed.SetParticles3DSize(float32(v), activeCfg().SizeMax)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-size-max", ed.T("particles3d.sizeMax"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-size-max", ed.T("particles3d.sizeMax"), 82,
 				func() float64 { return float64(activeCfg().SizeMax) },
 				func(v float64) { ed.report(ed.SetParticles3DSize(activeCfg().SizeMin, float32(v))) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-init-rot-min", ed.T("particles.initRotMin"), 86,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-init-rot-min", ed.T("particles.initRotMin"), 86,
 				func() float64 { return float64(activeCfg().InitialRotationMin) },
 				func(v float64) { ed.report(ed.SetParticles3DInitialRotation(float32(v), activeCfg().InitialRotationMax)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-init-rot-max", ed.T("particles.initRotMax"), 86,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-init-rot-max", ed.T("particles.initRotMax"), 86,
 				func() float64 { return float64(activeCfg().InitialRotationMax) },
 				func(v float64) { ed.report(ed.SetParticles3DInitialRotation(activeCfg().InitialRotationMin, float32(v))) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-rot-spd-min", ed.T("particles.rotSpdMin"), 86,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-rot-spd-min", ed.T("particles.rotSpdMin"), 86,
 				func() float64 { return float64(activeCfg().RotationSpeedMin) },
 				func(v float64) { ed.report(ed.SetParticles3DRotationSpeed(float32(v), activeCfg().RotationSpeedMax)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-rot-spd-max", ed.T("particles.rotSpdMax"), 86,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-rot-spd-max", ed.T("particles.rotSpdMax"), 86,
 				func() float64 { return float64(activeCfg().RotationSpeedMax) },
 				func(v float64) { ed.report(ed.SetParticles3DRotationSpeed(activeCfg().RotationSpeedMin, float32(v))) },
 			),
@@ -2497,7 +2631,7 @@ func particles3DMotionSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 				Text:     ed.T("particles3d.alignToVelocity"),
 				Label:    ed.T("particles3d.alignToVelocity"),
 				Disabled: disabled,
-				Checked:  func() bool { _ = rev.Get(); return activeCfg().AlignToVelocity },
+				Checked:  func() bool { _ = cfgRev.Get(); return activeCfg().AlignToVelocity },
 				OnChange: func(on bool) { ed.report(ed.SetParticles3DAlignToVelocity(on)) },
 			},
 		},
@@ -2507,17 +2641,16 @@ func particles3DMotionSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 		TestID: "particles3d-motion-section",
 		Style:  core.Style{Gap: 10},
 		Children: []core.Node{
-			specSectionLabel(pal, ed.T("particles3d.section.motion")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.motion")),
 			row1,
 			row2,
 		},
 	}
 }
 
-func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool) core.Node {
 	activeCfg := func() particles.Emitter3DConfig {
-		if c := ed.Particles3DActiveConfig(); c != nil {
+		if c := ed.particles3DActiveTargetReadOnly(); c != nil {
 			return *c
 		}
 		return particles.Emitter3DConfig{}
@@ -2527,31 +2660,31 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 	forcesRow := core.View{
 		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8},
 		Children: []core.Node{
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-grav-x", "Grav X", 72,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-grav-x", "Grav X", 72,
 				func() float64 { return float64(activeCfg().Gravity.X) },
 				func(v float64) { g := activeCfg().Gravity; g.X = float32(v); ed.report(ed.SetParticles3DGravity(g)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-grav-y", "Grav Y", 72,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-grav-y", "Grav Y", 72,
 				func() float64 { return float64(activeCfg().Gravity.Y) },
 				func(v float64) { g := activeCfg().Gravity; g.Y = float32(v); ed.report(ed.SetParticles3DGravity(g)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-grav-z", "Grav Z", 72,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-grav-z", "Grav Z", 72,
 				func() float64 { return float64(activeCfg().Gravity.Z) },
 				func(v float64) { g := activeCfg().Gravity; g.Z = float32(v); ed.report(ed.SetParticles3DGravity(g)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-drag", ed.T("particles3d.drag"), 72,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-drag", ed.T("particles3d.drag"), 72,
 				func() float64 { return float64(activeCfg().Drag) },
 				func(v float64) { ed.report(ed.SetParticles3DDrag(float32(v))) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-turb-strength", ed.T("particles3d.turbStrength"), 84,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-strength", ed.T("particles3d.turbStrength"), 84,
 				func() float64 { return float64(activeCfg().Turbulence.Strength) },
 				func(v float64) { t := activeCfg().Turbulence; t.Strength = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-turb-scale", ed.T("particles3d.turbScale"), 78,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-scale", ed.T("particles3d.turbScale"), 78,
 				func() float64 { return float64(activeCfg().Turbulence.Scale) },
 				func(v float64) { t := activeCfg().Turbulence; t.Scale = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-turb-speed", ed.T("particles3d.turbSpeed"), 78,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-speed", ed.T("particles3d.turbSpeed"), 78,
 				func() float64 { return float64(activeCfg().Turbulence.Speed) },
 				func(v float64) { t := activeCfg().Turbulence; t.Speed = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
 			),
@@ -2565,7 +2698,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 		attNodes = append(attNodes, core.View{
 			Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 6},
 			Children: []core.Node{
-				p3dSelectField(cx, ed, rev, disabled, fmt.Sprintf("particles3d-att-kind-%d", idx), ed.T("particles3d.kind"), 96,
+				p3dSelectField(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-att-kind-%d", idx), ed.T("particles3d.kind"), 96,
 					[]ui.Option[string]{
 						{Value: "sphere", Label: "sphere"},
 						{Value: "box", Label: "box"},
@@ -2603,7 +2736,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DAttractor(idx, a))
 					},
 				),
-				p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-att-strength-%d", idx), ed.T("particles3d.strength"), 76,
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-att-strength-%d", idx), ed.T("particles3d.strength"), 76,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.Attractors) {
@@ -2621,7 +2754,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DAttractor(idx, a))
 					},
 				),
-				p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-att-radius-%d", idx), ed.T("particles.radius"), 72,
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-att-radius-%d", idx), ed.T("particles.radius"), 72,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.Attractors) {
@@ -2639,7 +2772,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DAttractor(idx, a))
 					},
 				),
-				p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-att-y-%d", idx), "Pos Y", 68,
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-att-y-%d", idx), "Pos Y", 68,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.Attractors) {
@@ -2657,19 +2790,19 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DAttractor(idx, a))
 					},
 				),
-				specButton(pal, fmt.Sprintf("particles3d-att-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
+				p3dButton(cx, ed, fmt.Sprintf("particles3d-att-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DAttractor(idx))
 				}),
 			},
 		})
 	}
-	attNodes = append(attNodes, specButton(pal, "particles3d-att-add", func() string { return ed.T("particles3d.addAttractor") }, false, disabled, func() {
+	attNodes = append(attNodes, p3dButton(cx, ed, "particles3d-att-add", func() string { return ed.T("particles3d.addAttractor") }, false, disabled, func() {
 		ed.report(ed.AddParticles3DAttractor(particles.SphereAttractor3D(math3d.Vec3{Y: 1.5}, 2.5, 4.0, 1.0)))
 	}))
 
 	// Colliders list.
 	colNodes := make([]core.Node, 0, len(cfg.Colliders)+2)
-	colNodes = append(colNodes, p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-coll-radius", ed.T("particles3d.collisionRadius"), 96,
+	colNodes = append(colNodes, p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-coll-radius", ed.T("particles3d.collisionRadius"), 96,
 		func() float64 { return float64(activeCfg().CollisionRadius) },
 		func(v float64) { ed.report(ed.SetParticles3DCollisionRadius(float32(v))) },
 	))
@@ -2678,7 +2811,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 		colNodes = append(colNodes, core.View{
 			Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 6},
 			Children: []core.Node{
-				p3dSelectField(cx, ed, rev, disabled, fmt.Sprintf("particles3d-col-kind-%d", idx), ed.T("particles3d.kind"), 92,
+				p3dSelectField(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-col-kind-%d", idx), ed.T("particles3d.kind"), 92,
 					[]ui.Option[string]{
 						{Value: "plane", Label: "plane"},
 						{Value: "sphere", Label: "sphere"},
@@ -2719,7 +2852,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DCollider(idx, col))
 					},
 				),
-				p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-col-bounce-%d", idx), ed.T("particles.bounce"), 72,
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-col-bounce-%d", idx), ed.T("particles.bounce"), 72,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.Colliders) {
@@ -2737,7 +2870,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DCollider(idx, col))
 					},
 				),
-				p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-col-friction-%d", idx), ed.T("particles.friction"), 72,
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-col-friction-%d", idx), ed.T("particles.friction"), 72,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.Colliders) {
@@ -2761,7 +2894,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 					Label:    ed.T("particles3d.kill"),
 					Disabled: disabled,
 					Checked: func() bool {
-						_ = rev.Get()
+						_ = cfgRev.Get()
 						c := activeCfg()
 						return idx < len(c.Colliders) && c.Colliders[idx].Kill
 					},
@@ -2775,13 +2908,13 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DCollider(idx, col))
 					},
 				},
-				specButton(pal, fmt.Sprintf("particles3d-col-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
+				p3dButton(cx, ed, fmt.Sprintf("particles3d-col-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DCollider(idx))
 				}),
 			},
 		})
 	}
-	colNodes = append(colNodes, specButton(pal, "particles3d-col-add", func() string { return ed.T("particles3d.addCollider") }, false, disabled, func() {
+	colNodes = append(colNodes, p3dButton(cx, ed, "particles3d-col-add", func() string { return ed.T("particles3d.addCollider") }, false, disabled, func() {
 		ed.report(ed.AddParticles3DCollider(particles.PlaneCollider3D(math3d.Vec3{}, math3d.Vec3{Y: 1}, 0.5, 0.2)))
 	}))
 
@@ -2789,20 +2922,19 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 		TestID: "particles3d-forces-section",
 		Style:  core.Style{Gap: 10},
 		Children: []core.Node{
-			specSectionLabel(pal, ed.T("particles3d.section.forces")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.forces")),
 			forcesRow,
-			specSectionLabel(pal, ed.T("particles3d.section.attractors")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.attractors")),
 			core.View{Style: core.Style{Gap: 6}, Children: attNodes},
-			specSectionLabel(pal, ed.T("particles3d.section.colliders")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.colliders")),
 			core.View{Style: core.Style{Gap: 6}, Children: colNodes},
 		},
 	}
 }
 
-func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DRenderSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool) core.Node {
 	activeCfg := func() particles.Emitter3DConfig {
-		if c := ed.Particles3DActiveConfig(); c != nil {
+		if c := ed.particles3DActiveTargetReadOnly(); c != nil {
 			return *c
 		}
 		return particles.Emitter3DConfig{}
@@ -2812,7 +2944,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 	renderRow := core.View{
 		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8},
 		Children: []core.Node{
-			p3dSelectField(cx, ed, rev, disabled, "particles3d-billboard", ed.T("particles3d.billboard"), 108,
+			p3dSelectField(cx, ed, cfgRev, disabled, "particles3d-billboard", ed.T("particles3d.billboard"), 108,
 				[]ui.Option[string]{
 					{Value: "spherical", Label: "spherical"},
 					{Value: "cylindrical", Label: "cylindrical"},
@@ -2830,7 +2962,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 					}
 				},
 			),
-			p3dSelectField(cx, ed, rev, disabled, "particles3d-blend", ed.T("particles3d.blend"), 116,
+			p3dSelectField(cx, ed, cfgRev, disabled, "particles3d-blend", ed.T("particles3d.blend"), 116,
 				[]ui.Option[string]{
 					{Value: "alpha", Label: "alpha"},
 					{Value: "additive", Label: "additive"},
@@ -2848,7 +2980,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 					}
 				},
 			),
-			p3dTextFieldCompact(cx, ed, rev, disabled, "particles3d-base-color", ed.T("particles.colorHex"), "", 110,
+			p3dTextFieldCompact(cx, ed, cfgRev, disabled, "particles3d-base-color", ed.T("particles.colorHex"), "", 110,
 				func() string {
 					c := activeCfg().Color
 					if c == 0 {
@@ -2873,7 +3005,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 	}
 	if cfg.Billboard == particles.BillboardStretched {
 		renderRow.Children = append(renderRow.Children,
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-stretch", ed.T("particles3d.stretchFactor"), 86,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-stretch", ed.T("particles3d.stretchFactor"), 86,
 				func() float64 { return float64(activeCfg().StretchFactor) },
 				func(v float64) { ed.report(ed.SetParticles3DStretchFactor(float32(v))) },
 			),
@@ -2883,15 +3015,15 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 	flipbookRow := core.View{
 		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8},
 		Children: []core.Node{
-			p3dIntFieldCompact(cx, ed, rev, disabled, "particles3d-fb-cols", ed.T("particles3d.fbCols"), 70,
+			p3dIntFieldCompact(cx, ed, cfgRev, disabled, "particles3d-fb-cols", ed.T("particles3d.fbCols"), 70,
 				func() int { return activeCfg().Flipbook.Columns },
 				func(v int) { fb := activeCfg().Flipbook; fb.Columns = v; ed.report(ed.SetParticles3DFlipbook(fb)) },
 			),
-			p3dIntFieldCompact(cx, ed, rev, disabled, "particles3d-fb-rows", ed.T("particles3d.fbRows"), 70,
+			p3dIntFieldCompact(cx, ed, cfgRev, disabled, "particles3d-fb-rows", ed.T("particles3d.fbRows"), 70,
 				func() int { return activeCfg().Flipbook.Rows },
 				func(v int) { fb := activeCfg().Flipbook; fb.Rows = v; ed.report(ed.SetParticles3DFlipbook(fb)) },
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-fb-fps", "FPS", 68,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-fb-fps", "FPS", 68,
 				func() float64 { return float64(activeCfg().Flipbook.FPS) },
 				func(v float64) { fb := activeCfg().Flipbook; fb.FPS = float32(v); ed.report(ed.SetParticles3DFlipbook(fb)) },
 			),
@@ -2900,7 +3032,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 				Text:     ed.T("particles3d.loop"),
 				Label:    ed.T("particles3d.loop"),
 				Disabled: disabled,
-				Checked:  func() bool { _ = rev.Get(); return activeCfg().Flipbook.Loop },
+				Checked:  func() bool { _ = cfgRev.Get(); return activeCfg().Flipbook.Loop },
 				OnChange: func(on bool) { fb := activeCfg().Flipbook; fb.Loop = on; ed.report(ed.SetParticles3DFlipbook(fb)) },
 			},
 			ui.Checkbox{
@@ -2908,7 +3040,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 				Text:     ed.T("particles3d.randomStart"),
 				Label:    ed.T("particles3d.randomStart"),
 				Disabled: disabled,
-				Checked:  func() bool { _ = rev.Get(); return activeCfg().Flipbook.RandomStart },
+				Checked:  func() bool { _ = cfgRev.Get(); return activeCfg().Flipbook.RandomStart },
 				OnChange: func(on bool) { fb := activeCfg().Flipbook; fb.RandomStart = on; ed.report(ed.SetParticles3DFlipbook(fb)) },
 			},
 		},
@@ -2920,13 +3052,13 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 			Text:     ed.T("particles.enableTrails"),
 			Label:    ed.T("particles.enableTrails"),
 			Disabled: disabled,
-			Checked:  func() bool { _ = rev.Get(); return activeCfg().Trail != nil },
+			Checked:  func() bool { _ = cfgRev.Get(); return activeCfg().Trail != nil },
 			OnChange: func(on bool) { ed.report(ed.SetParticles3DTrailEnabled(on)) },
 		},
 	}
 	if cfg.Trail != nil {
 		trailNodes = append(trailNodes,
-			p3dSelectField(cx, ed, rev, disabled, "particles3d-trail-mode", ed.T("particles.mode"), 88,
+			p3dSelectField(cx, ed, cfgRev, disabled, "particles3d-trail-mode", ed.T("particles.mode"), 88,
 				[]ui.Option[string]{
 					{Value: "ribbon", Label: "ribbon"},
 					{Value: "tube", Label: "tube"},
@@ -2942,15 +3074,16 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 					if tr == nil {
 						return
 					}
+					cp := *tr
 					if v == "tube" {
-						tr.Mode = particles.Trail3DTube
+						cp.Mode = particles.Trail3DTube
 					} else {
-						tr.Mode = particles.Trail3DRibbon
+						cp.Mode = particles.Trail3DRibbon
 					}
-					ed.report(ed.SetParticles3DTrail(tr))
+					ed.report(ed.SetParticles3DTrail(&cp))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-trail-width", ed.T("particles.width"), 72,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-trail-width", ed.T("particles.width"), 72,
 				func() float64 {
 					if tr := activeCfg().Trail; tr != nil {
 						return float64(tr.Width)
@@ -2962,11 +3095,12 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 					if tr == nil {
 						return
 					}
-					tr.Width = float32(v)
-					ed.report(ed.SetParticles3DTrail(tr))
+					cp := *tr
+					cp.Width = float32(v)
+					ed.report(ed.SetParticles3DTrail(&cp))
 				},
 			),
-			p3dFloatFieldCompact(cx, ed, rev, disabled, "particles3d-trail-life", ed.T("particles3d.trailLife"), 82,
+			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-trail-life", ed.T("particles3d.trailLife"), 82,
 				func() float64 {
 					if tr := activeCfg().Trail; tr != nil {
 						return tr.Lifetime.Seconds()
@@ -2978,11 +3112,12 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 					if tr == nil {
 						return
 					}
-					tr.Lifetime = durationOfSeconds(v)
-					ed.report(ed.SetParticles3DTrail(tr))
+					cp := *tr
+					cp.Lifetime = durationOfSeconds(v)
+					ed.report(ed.SetParticles3DTrail(&cp))
 				},
 			),
-			p3dIntFieldCompact(cx, ed, rev, disabled, "particles3d-trail-points", ed.T("particles3d.maxPoints"), 78,
+			p3dIntFieldCompact(cx, ed, cfgRev, disabled, "particles3d-trail-points", ed.T("particles3d.maxPoints"), 78,
 				func() int {
 					if tr := activeCfg().Trail; tr != nil {
 						return tr.MaxPoints
@@ -2994,8 +3129,9 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 					if tr == nil {
 						return
 					}
-					tr.MaxPoints = v
-					ed.report(ed.SetParticles3DTrail(tr))
+					cp := *tr
+					cp.MaxPoints = v
+					ed.report(ed.SetParticles3DTrail(&cp))
 				},
 			),
 		)
@@ -3007,7 +3143,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 		dpNodes = append(dpNodes, core.View{
 			Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 6},
 			Children: []core.Node{
-				p3dSelectField(cx, ed, rev, disabled, fmt.Sprintf("particles3d-dp-kind-%d", idx), ed.T("particles3d.kind"), 82,
+				p3dSelectField(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-dp-kind-%d", idx), ed.T("particles3d.kind"), 82,
 					[]ui.Option[string]{
 						{Value: "quad", Label: "quad"},
 						{Value: "mesh", Label: "mesh"},
@@ -3037,7 +3173,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DDrawPass(idx, dp))
 					},
 				),
-				p3dTextFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-dp-mesh-%d", idx), ed.T("particles3d.meshPath"), "", 130,
+				p3dTextFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-dp-mesh-%d", idx), ed.T("particles3d.meshPath"), "", 130,
 					func() string {
 						c := activeCfg()
 						if idx >= len(c.DrawPasses) {
@@ -3055,7 +3191,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DDrawPass(idx, dp))
 					},
 				),
-				p3dTextFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-dp-mat-%d", idx), ed.T("particles3d.material"), "", 130,
+				p3dTextFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-dp-mat-%d", idx), ed.T("particles3d.material"), "", 130,
 					func() string {
 						c := activeCfg()
 						if idx >= len(c.DrawPasses) {
@@ -3073,13 +3209,13 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 						ed.report(ed.SetParticles3DDrawPass(idx, dp))
 					},
 				),
-				specButton(pal, fmt.Sprintf("particles3d-dp-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
+				p3dButton(cx, ed, fmt.Sprintf("particles3d-dp-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DDrawPass(idx))
 				}),
 			},
 		})
 	}
-	dpNodes = append(dpNodes, specButton(pal, "particles3d-dp-add", func() string { return ed.T("particles3d.addDrawPass") }, false, disabled, func() {
+	dpNodes = append(dpNodes, p3dButton(cx, ed, "particles3d-dp-add", func() string { return ed.T("particles3d.addDrawPass") }, false, disabled, func() {
 		ed.report(ed.AddParticles3DDrawPass(particles.DrawPass3D{Kind: particles.DrawPass3DQuad}))
 	}))
 
@@ -3087,22 +3223,21 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[u
 		TestID: "particles3d-render-section",
 		Style:  core.Style{Gap: 10},
 		Children: []core.Node{
-			specSectionLabel(pal, ed.T("particles3d.section.render")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.render")),
 			renderRow,
-			specSectionLabel(pal, ed.T("particles3d.section.flipbook")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.flipbook")),
 			flipbookRow,
-			specSectionLabel(pal, ed.T("particles3d.section.trail")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.trail")),
 			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 8}, Children: trailNodes},
-			specSectionLabel(pal, ed.T("particles3d.section.drawPasses")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.drawPasses")),
 			core.View{Style: core.Style{Gap: 6}, Children: dpNodes},
 		},
 	}
 }
 
-func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool) core.Node {
-	pal := ed.Palette(cx)
+func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool) core.Node {
 	activeCfg := func() particles.Emitter3DConfig {
-		if c := ed.Particles3DActiveConfig(); c != nil {
+		if c := ed.particles3DActiveTargetReadOnly(); c != nil {
 			return *c
 		}
 		return particles.Emitter3DConfig{}
@@ -3110,7 +3245,7 @@ func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, rev *core.Sig
 	cfg := activeCfg()
 
 	rows := make([]core.Node, 0, len(cfg.SubEmitters)+2)
-	rows = append(rows, p3dIntFieldCompact(cx, ed, rev, disabled, "particles3d-max-total", ed.T("particles3d.maxTotal"), 116,
+	rows = append(rows, p3dIntFieldCompact(cx, ed, cfgRev, disabled, "particles3d-max-total", ed.T("particles3d.maxTotal"), 116,
 		func() int { return activeCfg().MaxTotalParticles },
 		func(v int) { ed.report(ed.SetParticles3DMaxTotalParticles(v)) },
 	))
@@ -3119,7 +3254,7 @@ func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, rev *core.Sig
 		rows = append(rows, core.View{
 			Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignEnd, Gap: 6},
 			Children: []core.Node{
-				p3dSelectField(cx, ed, rev, disabled, fmt.Sprintf("particles3d-sub-mode-%d", idx), ed.T("particles.mode"), 102,
+				p3dSelectField(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-sub-mode-%d", idx), ed.T("particles.mode"), 102,
 					[]ui.Option[string]{
 						{Value: "atStart", Label: "atStart"},
 						{Value: "atEnd", Label: "atEnd"},
@@ -3151,7 +3286,7 @@ func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, rev *core.Sig
 						ed.report(ed.SetParticles3DSubEmitter(idx, mode, r.Amount, r.Frequency, r.InheritVelocity))
 					},
 				),
-				p3dIntFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-sub-amount-%d", idx), ed.T("particles3d.amount"), 72,
+				p3dIntFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-sub-amount-%d", idx), ed.T("particles3d.amount"), 72,
 					func() int {
 						c := activeCfg()
 						if idx >= len(c.SubEmitters) {
@@ -3168,7 +3303,7 @@ func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, rev *core.Sig
 						ed.report(ed.SetParticles3DSubEmitter(idx, r.Mode, v, r.Frequency, r.InheritVelocity))
 					},
 				),
-				p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-sub-freq-%d", idx), ed.T("particles3d.frequency"), 76,
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-sub-freq-%d", idx), ed.T("particles3d.frequency"), 76,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.SubEmitters) {
@@ -3185,7 +3320,7 @@ func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, rev *core.Sig
 						ed.report(ed.SetParticles3DSubEmitter(idx, r.Mode, r.Amount, float32(v), r.InheritVelocity))
 					},
 				),
-				p3dFloatFieldCompact(cx, ed, rev, disabled, fmt.Sprintf("particles3d-sub-inherit-%d", idx), ed.T("particles3d.inheritVel"), 82,
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-sub-inherit-%d", idx), ed.T("particles3d.inheritVel"), 82,
 					func() float64 {
 						c := activeCfg()
 						if idx >= len(c.SubEmitters) {
@@ -3202,17 +3337,17 @@ func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, rev *core.Sig
 						ed.report(ed.SetParticles3DSubEmitter(idx, r.Mode, r.Amount, r.Frequency, float32(v)))
 					},
 				),
-				specButton(pal, fmt.Sprintf("particles3d-sub-edit-%d", idx), func() string { return ed.T("particles.editChild") }, false, disabled, func() {
+				p3dButton(cx, ed, fmt.Sprintf("particles3d-sub-edit-%d", idx), func() string { return ed.T("particles.editChild") }, false, disabled, func() {
 					next := append(ed.Particles3DTargetPath(), idx)
 					ed.report(ed.SetParticles3DTargetPath(next))
 				}),
-				specButton(pal, fmt.Sprintf("particles3d-sub-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
+				p3dButton(cx, ed, fmt.Sprintf("particles3d-sub-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DSubEmitter(idx))
 				}),
 			},
 		})
 	}
-	rows = append(rows, specButton(pal, "particles3d-sub-add", func() string { return ed.T("particles.addSubEmitter") }, false, disabled, func() {
+	rows = append(rows, p3dButton(cx, ed, "particles3d-sub-add", func() string { return ed.T("particles.addSubEmitter") }, false, disabled, func() {
 		ed.report(ed.AddParticles3DSubEmitter(particles.SubEmitterRule3D{
 			Mode:            particles.SubEmitterAtEnd,
 			Amount:          6,
@@ -3236,13 +3371,76 @@ func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, rev *core.Sig
 		TestID: "particles3d-subs-section",
 		Style:  core.Style{Gap: 10},
 		Children: []core.Node{
-			specSectionLabel(pal, ed.T("particles3d.section.subs")),
+			p3dSectionLabel(cx, ed, ed.T("particles3d.section.subs")),
 			core.View{Style: core.Style{Gap: 6}, Children: rows},
 		},
 	}
 }
 
-// ---- Spec Input Helpers (Local Draft Signals Committed on Blur / Submit) ----
+// ---- Live-Themed Controls & Spec Input Helpers (Local Draft Signals Committed on Blur / Submit) ----
+
+func p3dSectionLabel(cx *core.Scope, ed *Editor, text string) core.Node {
+	return core.Text{
+		Content: text,
+		StyleFunc: func() core.Style {
+			return core.Style{
+				FontSize:      11,
+				FontWeight:    core.FontWeightSemibold,
+				LetterSpacing: 0.66,
+				Color:         ed.Palette(cx).TextFaint,
+				FlexShrink:    core.NoShrink,
+			}
+		},
+	}
+}
+
+func p3dButton(cx *core.Scope, ed *Editor, testID string, textFunc func() string, primary bool, disabled func() bool, onPress func()) core.Node {
+	return core.View{
+		TestID: testID,
+		Role:   core.RoleButton,
+		OnPress: func(core.PressEvent) {
+			if disabled != nil && disabled() {
+				return
+			}
+			onPress()
+		},
+		StyleFunc: func() core.Style {
+			p := ed.Palette(cx)
+			bg := p.LineRaised
+			if primary {
+				bg = p.Accent.Fg
+			}
+			var op core.Opacity
+			if disabled != nil && disabled() {
+				op = core.Alpha(0.45)
+			}
+			return core.Style{
+				Height:         core.Pt(28),
+				Padding:        core.Symmetric(0, 12),
+				CornerRadius:   8,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				Background:     bg,
+				Opacity:        op,
+			}
+		},
+		Children: []core.Node{
+			core.Text{
+				ContentFunc: textFunc,
+				StyleFunc: func() core.Style {
+					p := ed.Palette(cx)
+					fg := p.TextSecondary
+					weight := core.FontWeight(500)
+					if primary {
+						fg = p.Accent.OnFill
+						weight = 600
+					}
+					return core.Style{FontSize: 12, FontWeight: weight, Color: fg}
+				},
+			},
+		},
+	}
+}
 
 func p3dInputStyle(pal theme.Palette) core.Style {
 	return core.Style{
@@ -3257,21 +3455,37 @@ func p3dInputStyle(pal theme.Palette) core.Style {
 		CornerRadius: 6,
 		CaretColor:   pal.Accent.Edge,
 		Focus:        &core.Style{BorderColor: pal.Accent.Edge},
+		FocusVisible: pal.FocusRing(-2),
 	}
 }
 
-func p3dFloatFieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool, testID, label string, width core.Points, get func() float64, commit func(float64)) core.Node {
-	pal := ed.Palette(cx)
-	draft := core.NewSignal(cx, "")
-	focused := core.NewSignal(cx, false)
-	dirty := core.NewSignal(cx, false)
-
+func p3dFloatFieldCompact(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool, testID, label string, width core.Points, get func() float64, commit func(float64)) core.Node {
 	formatVal := func(v float64) string {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return "0"
 		}
 		return strconv.FormatFloat(v, 'f', -1, 64)
 	}
+	current := func() string { return formatVal(get()) }
+	draft := core.NewSignal(cx, current())
+	dirty := core.NewSignal(cx, false)
+	synced := core.NewMemo(cx, func() struct {
+		rev uint64
+		val string
+	} {
+		return struct {
+			rev uint64
+			val string
+		}{cfgRev.Get(), current()}
+	})
+	cx.Effect(func() {
+		cur := synced.Get().val
+		cx.Untrack(func() {
+			draft.Set(cur)
+			dirty.Set(false)
+		})
+	})
+
 	doCommit := func() {
 		if !dirty.GetUntracked() {
 			return
@@ -3279,10 +3493,12 @@ func p3dFloatFieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], 
 		dirty.Set(false)
 		txt := strings.TrimSpace(draft.GetUntracked())
 		if txt == "" {
+			draft.Set(current())
 			return
 		}
 		v, err := strconv.ParseFloat(txt, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			draft.Set(current())
 			return
 		}
 		commit(v)
@@ -3292,18 +3508,20 @@ func p3dFloatFieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], 
 		TestID:   testID,
 		Label:    label,
 		Disabled: disabled,
-		Style:    p3dInputStyle(pal),
+		StyleFunc: func() core.Style {
+			return p3dInputStyle(ed.Palette(cx))
+		},
 		Value: func() string {
-			if focused.Get() {
+			_ = cfgRev.Get()
+			if dirty.Get() {
 				return draft.Get()
 			}
-			_ = rev.Get()
-			return formatVal(get())
+			return current()
 		},
 		OnFocus: func() {
-			draft.Set(formatVal(get()))
-			dirty.Set(false)
-			focused.Set(true)
+			if !dirty.GetUntracked() {
+				draft.Set(current())
+			}
 		},
 		OnChange: func(next string) {
 			draft.Set(next)
@@ -3315,31 +3533,50 @@ func p3dFloatFieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], 
 			doCommit()
 		},
 		OnBlur: func() {
-			focused.Set(false)
 			doCommit()
 		},
 	})
 	return core.View{
 		Style: core.Style{Width: core.Pt(width), Gap: 2},
 		Children: []core.Node{
-			core.Text{Content: label, Style: core.Style{FontSize: 10, Color: pal.TextMuted}},
+			core.Text{
+				Content: label,
+				StyleFunc: func() core.Style {
+					return core.Style{FontSize: 10, Color: ed.Palette(cx).TextMuted}
+				},
+			},
 			in,
 		},
 	}
 }
 
-func p3dIntFieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool, testID, label string, width core.Points, get func() int, commit func(int)) core.Node {
-	return p3dFloatFieldCompact(cx, ed, rev, disabled, testID, label, width,
+func p3dIntFieldCompact(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool, testID, label string, width core.Points, get func() int, commit func(int)) core.Node {
+	return p3dFloatFieldCompact(cx, ed, cfgRev, disabled, testID, label, width,
 		func() float64 { return float64(get()) },
 		func(v float64) { commit(int(math.Round(v))) },
 	)
 }
 
-func p3dUint64FieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool, testID, label string, width core.Points, get func() uint64, commit func(uint64)) core.Node {
-	pal := ed.Palette(cx)
-	draft := core.NewSignal(cx, "")
-	focused := core.NewSignal(cx, false)
+func p3dUint64FieldCompact(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool, testID, label string, width core.Points, get func() uint64, commit func(uint64)) core.Node {
+	current := func() string { return strconv.FormatUint(get(), 10) }
+	draft := core.NewSignal(cx, current())
 	dirty := core.NewSignal(cx, false)
+	synced := core.NewMemo(cx, func() struct {
+		rev uint64
+		val string
+	} {
+		return struct {
+			rev uint64
+			val string
+		}{cfgRev.Get(), current()}
+	})
+	cx.Effect(func() {
+		cur := synced.Get().val
+		cx.Untrack(func() {
+			draft.Set(cur)
+			dirty.Set(false)
+		})
+	})
 
 	doCommit := func() {
 		if !dirty.GetUntracked() {
@@ -3348,10 +3585,12 @@ func p3dUint64FieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 		dirty.Set(false)
 		txt := strings.TrimSpace(draft.GetUntracked())
 		if txt == "" {
+			draft.Set(current())
 			return
 		}
 		v, err := strconv.ParseUint(txt, 10, 64)
 		if err != nil {
+			draft.Set(current())
 			return
 		}
 		commit(v)
@@ -3361,18 +3600,20 @@ func p3dUint64FieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 		TestID:   testID,
 		Label:    label,
 		Disabled: disabled,
-		Style:    p3dInputStyle(pal),
+		StyleFunc: func() core.Style {
+			return p3dInputStyle(ed.Palette(cx))
+		},
 		Value: func() string {
-			if focused.Get() {
+			_ = cfgRev.Get()
+			if dirty.Get() {
 				return draft.Get()
 			}
-			_ = rev.Get()
-			return strconv.FormatUint(get(), 10)
+			return current()
 		},
 		OnFocus: func() {
-			draft.Set(strconv.FormatUint(get(), 10))
-			dirty.Set(false)
-			focused.Set(true)
+			if !dirty.GetUntracked() {
+				draft.Set(current())
+			}
 		},
 		OnChange: func(next string) {
 			draft.Set(next)
@@ -3384,24 +3625,42 @@ func p3dUint64FieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 			doCommit()
 		},
 		OnBlur: func() {
-			focused.Set(false)
 			doCommit()
 		},
 	})
 	return core.View{
 		Style: core.Style{Width: core.Pt(width), Gap: 2},
 		Children: []core.Node{
-			core.Text{Content: label, Style: core.Style{FontSize: 10, Color: pal.TextMuted}},
+			core.Text{
+				Content: label,
+				StyleFunc: func() core.Style {
+					return core.Style{FontSize: 10, Color: ed.Palette(cx).TextMuted}
+				},
+			},
 			in,
 		},
 	}
 }
 
-func p3dTextFieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool, testID, label, placeholder string, width core.Points, get func() string, commit func(string)) core.Node {
-	pal := ed.Palette(cx)
-	draft := core.NewSignal(cx, "")
-	focused := core.NewSignal(cx, false)
+func p3dTextFieldCompact(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool, testID, label, placeholder string, width core.Points, get func() string, commit func(string)) core.Node {
+	draft := core.NewSignal(cx, get())
 	dirty := core.NewSignal(cx, false)
+	synced := core.NewMemo(cx, func() struct {
+		rev uint64
+		val string
+	} {
+		return struct {
+			rev uint64
+			val string
+		}{cfgRev.Get(), get()}
+	})
+	cx.Effect(func() {
+		cur := synced.Get().val
+		cx.Untrack(func() {
+			draft.Set(cur)
+			dirty.Set(false)
+		})
+	})
 
 	doCommit := func() {
 		if !dirty.GetUntracked() {
@@ -3416,18 +3675,20 @@ func p3dTextFieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], d
 		Label:       label,
 		Placeholder: placeholder,
 		Disabled:    disabled,
-		Style:       p3dInputStyle(pal),
+		StyleFunc: func() core.Style {
+			return p3dInputStyle(ed.Palette(cx))
+		},
 		Value: func() string {
-			if focused.Get() {
+			_ = cfgRev.Get()
+			if dirty.Get() {
 				return draft.Get()
 			}
-			_ = rev.Get()
 			return get()
 		},
 		OnFocus: func() {
-			draft.Set(get())
-			dirty.Set(false)
-			focused.Set(true)
+			if !dirty.GetUntracked() {
+				draft.Set(get())
+			}
 		},
 		OnChange: func(next string) {
 			draft.Set(next)
@@ -3439,32 +3700,40 @@ func p3dTextFieldCompact(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], d
 			doCommit()
 		},
 		OnBlur: func() {
-			focused.Set(false)
 			doCommit()
 		},
 	})
 	return core.View{
 		Style: core.Style{Width: core.Pt(width), Gap: 2},
 		Children: []core.Node{
-			core.Text{Content: label, Style: core.Style{FontSize: 10, Color: pal.TextMuted}},
+			core.Text{
+				Content: label,
+				StyleFunc: func() core.Style {
+					return core.Style{FontSize: 10, Color: ed.Palette(cx).TextMuted}
+				},
+			},
 			in,
 		},
 	}
 }
 
-func p3dSelectField(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled func() bool, testID, label string, width core.Points, opts []ui.Option[string], get func() string, set func(string)) core.Node {
-	pal := ed.Palette(cx)
+func p3dSelectField(cx *core.Scope, ed *Editor, cfgRev *core.Memo[uint64], disabled func() bool, testID, label string, width core.Points, opts []ui.Option[string], get func() string, set func(string)) core.Node {
 	return core.View{
 		Style: core.Style{Width: core.Pt(width), Gap: 2},
 		Children: []core.Node{
-			core.Text{Content: label, Style: core.Style{FontSize: 10, Color: pal.TextMuted}},
+			core.Text{
+				Content: label,
+				StyleFunc: func() core.Style {
+					return core.Style{FontSize: 10, Color: ed.Palette(cx).TextMuted}
+				},
+			},
 			ui.Select[string]{
 				TestID:   testID,
 				Label:    label,
 				Disabled: disabled,
 				Options:  opts,
 				Value: func() string {
-					_ = rev.Get()
+					_ = cfgRev.Get()
 					return get()
 				},
 				OnChange: set,
