@@ -74,27 +74,31 @@ const (
 // PostCameraUniforms holds camera matrices, clip planes, and frame timing exposed to
 // post-processing passes (including custom WGSL [ShaderPass] shaders).
 type PostCameraUniforms struct {
-	View       math3d.Mat4
-	Proj       math3d.Mat4
-	InvProj    math3d.Mat4
-	Near       float32
-	Far        float32
-	ReversedZ  bool
-	Ortho      bool
-	Time       float32
-	DeltaTime  float32
-	FrameIndex uint32
+	View           math3d.Mat4
+	Proj           math3d.Mat4
+	InvProj        math3d.Mat4
+	UnjitteredProj math3d.Mat4
+	JitterNDC      math3d.Vec2
+	Near           float32
+	Far            float32
+	ReversedZ      bool
+	Ortho          bool
+	Time           float32
+	DeltaTime      float32
+	FrameIndex     uint32
 }
 
-// PostCameraUniformsFromCamera extracts view, projection, inverse projection, and clip planes from cam.
+// PostCameraUniformsFromCamera extracts view, projection, inverse projection, unjittered
+// projection, region-scaled NDC jitter offset, and clip planes from cam.
 func PostCameraUniformsFromCamera(cam *scene3d.Camera) PostCameraUniforms {
 	if cam == nil {
 		return PostCameraUniforms{
-			View:    math3d.Mat4Identity(),
-			Proj:    math3d.Mat4Identity(),
-			InvProj: math3d.Mat4Identity(),
-			Near:    0.1,
-			Far:     1000,
+			View:           math3d.Mat4Identity(),
+			Proj:           math3d.Mat4Identity(),
+			InvProj:        math3d.Mat4Identity(),
+			UnjitteredProj: math3d.Mat4Identity(),
+			Near:           0.1,
+			Far:            1000,
 		}
 	}
 	view := cam.ViewMatrix()
@@ -103,15 +107,18 @@ func PostCameraUniformsFromCamera(cam *scene3d.Camera) PostCameraUniforms {
 	if !ok {
 		invProj = math3d.Mat4Identity()
 	}
-	nearZ, farZ, ortho, revZ := postClipPlanes(proj)
+	unjitProj, jitterNDC := unjitteredCameraProjection(cam)
+	nearZ, farZ, ortho, revZ := postClipPlanes(unjitProj)
 	return PostCameraUniforms{
-		View:      view,
-		Proj:      proj,
-		InvProj:   invProj,
-		Near:      nearZ,
-		Far:       farZ,
-		ReversedZ: revZ,
-		Ortho:     ortho,
+		View:           view,
+		Proj:           proj,
+		InvProj:        invProj,
+		UnjitteredProj: unjitProj,
+		JitterNDC:      jitterNDC,
+		Near:           nearZ,
+		Far:            farZ,
+		ReversedZ:      revZ,
+		Ortho:          ortho,
 	}
 }
 
