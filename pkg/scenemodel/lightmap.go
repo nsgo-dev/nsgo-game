@@ -26,6 +26,8 @@ type BuildOptions struct {
 	LightmapSidecar string
 	// PickColliders makes BuildWith call Built.AttachMeshColliders, so scene3d's raycasts and picks hit the triangles each drawing node draws. Off by default: without it, a built node has no collider and picking falls back to its LocalBounds box, which hits the empty corners of round or concave geometry and reports axis-aligned normals and TriangleIndex -1.
 	PickColliders bool
+	// MaterialVariants keeps each glTF primitive's KHR_materials_variants mappings on Part.Variants and lists the variants in Built.Variants, so ExportGLB writes them back. Off by default: Renderer never draws a variant material, yet keeping it builds the material and decodes its textures, which costs load time and memory and fails the build when a texture only a variant uses cannot be loaded.
+	MaterialVariants bool
 	// PhysicsLayers optionally resolves named collision layers and masks on cloth3d and collider3d components when building cloth simulations.
 	PhysicsLayers *sceneformat.PhysicsLayerTable
 }

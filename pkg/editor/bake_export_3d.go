@@ -429,7 +429,7 @@ func exportGLBCompute(doc *sceneformat.SceneDoc, projDir, relOut string, cutDoc 
 	var report scenemodel.ExportReport
 	assets := scenemodel.NewAssets(os.DirFS(projDir))
 	sceneRoot := scene3d.NewNode("")
-	built, err := scenemodel.Build(doc, sceneRoot, assets)
+	built, err := scenemodel.BuildWith(doc, sceneRoot, assets, scenemodel.BuildOptions{MaterialVariants: true})
 	if err != nil {
 		return 0, report, fmt.Errorf("editor: export GLB build: %w", err)
 	}

@@ -123,7 +123,7 @@ func runExportGLB(a *app, inDir, outArg, scenePath, cutscenePath string, fps int
 	}
 
 	sceneRoot := scene3d.NewNode("")
-	built, err := scenemodel.Build(resolved, sceneRoot, scenemodel.NewAssets(fsys))
+	built, err := scenemodel.BuildWith(resolved, sceneRoot, scenemodel.NewAssets(fsys), scenemodel.BuildOptions{MaterialVariants: true})
 	if err != nil {
 		return fmt.Errorf("%s: %w", relScene, err)
 	}
