@@ -385,10 +385,11 @@ type layerDrawItem struct {
 	poly        *BuiltObject
 	tiling      *BuiltObject
 	nineSlice   *BuiltObject
-	graphics    *BuiltObject
-	canvasGroup *BuiltObject
-	backBuffer  *BuiltObject
-	customDraw  *BuiltObject
+	graphics     *BuiltObject
+	clipChildren *BuiltObject
+	canvasGroup  *BuiltObject
+	backBuffer   *BuiltObject
+	customDraw   *BuiltObject
 }
 
 // BuiltObject is one object instantiated from an ObjectDoc.
@@ -446,6 +447,8 @@ type BuiltObject struct {
 	Hidden bool
 	// LightMask is the 32-bit 2D light mask bitmask resolved from Doc.LightMask (inheriting parent or layer LightMask when unset); 0 marks an unlit object drawn right after its layer's light pass, above the layer's lit content.
 	LightMask uint32
+	// ClipChildren selects whether this object's non-transparent pixels clip its child subtree ("" or "disabled", "only", or "andDraw"), initialized from Doc.ClipChildren.
+	ClipChildren ClipChildrenMode
 	// CanvasGroup holds the offscreen subtree compositing settings cloned from Doc.CanvasGroup, or nil when not configured.
 	// Runtime mutations to CanvasGroup take effect immediately on subsequent draws (falling back to Doc.CanvasGroup only when CanvasGroup is nil).
 	CanvasGroup *CanvasGroupDoc
@@ -499,11 +502,27 @@ type BuiltObject struct {
 	emitterZ           int
 	tilingBaseAlpha    float32
 	tilingBaseTint     core.Color
+	tilingBaseBlend    core.CompositeOp
 	nineSliceBaseAlpha float32
 	nineSliceBaseTint  core.Color
+	nineSliceBaseBlend core.CompositeOp
 	graphicsBaseAlpha  float32
 	graphicsBaseTint   core.Color
+	graphicsBaseBlend  core.CompositeOp
 	graphicsSheared    bool
+	lineBaseBlend      core.CompositeOp
+	polyBaseBlend      core.CompositeOp
+	clipSelfDrawables  []layerDrawable
+	clipChildDrawables []layerDrawable
+	clipSelfItems      []layerDrawItem
+	clipChildItems     []layerDrawItem
+	clipMaskSlots      []uint64
+	clipChildSlots     []uint64
+	clipDepth          int
+	clipLastTarget     *core.Drawing
+	clipLastTargetOps  int
+	clipTargetUses     int
+	clipOwner          *BuiltObject
 	cgAlpha            float32
 	cgModulate         core.Color
 	cgDrawables        []layerDrawable
@@ -927,10 +946,11 @@ type layerDrawable struct {
 	poly        *BuiltObject
 	tiling      *BuiltObject
 	nineSlice   *BuiltObject
-	graphics    *BuiltObject
-	canvasGroup *BuiltObject
-	backBuffer  *BuiltObject
-	customDraw  *BuiltObject
+	graphics     *BuiltObject
+	clipChildren *BuiltObject
+	canvasGroup  *BuiltObject
+	backBuffer   *BuiltObject
+	customDraw   *BuiltObject
 }
 
 type buildSlab struct {
@@ -979,6 +999,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		Parent:         parent,
 		World:          od.LocalTransform(),
 		LightMask:      bl.LightMask,
+		ClipChildren:   od.ClipChildren,
 		CanvasGroup:    od.CanvasGroup.Clone(),
 		BackBufferCopy: od.BackBufferCopy.Clone(),
 	}
@@ -992,6 +1013,14 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	var cgDrawables []layerDrawable
 	if bo.CanvasGroup != nil {
 		targetDrawables = &cgDrawables
+	}
+	var clipSelfDrawables []layerDrawable
+	var clipChildDrawables []layerDrawable
+	ownDrawables := targetDrawables
+	childDrawables := targetDrawables
+	if bo.hasClipChildren() {
+		ownDrawables = &clipSelfDrawables
+		childDrawables = &clipChildDrawables
 	}
 	if od.Material != "" {
 		mat, err := getMaterial(od.Material)
@@ -1039,10 +1068,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.Atlas = atlas
 		bo.Sprite = sp
 		bo.syncSpriteAppearance()
-		if bo.Material != nil {
-			bo.syncMaterial()
-		}
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: sp.Z, sprite: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: sp.Z, sprite: bo})
 	}
 	if od.Particles != nil && od.Particles.Effect != "" {
 		eff, err := getEffect(od.Particles.Effect)
@@ -1079,7 +1105,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.Effect = player
 		bo.emitterZ = od.Z
 		bl.Effects = append(bl.Effects, bo)
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: bo.emitterZ, effect: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: bo.emitterZ, effect: bo})
 	} else if od.Particles != nil {
 		cfg, err := getParticles(od.Particles.File)
 		if err != nil {
@@ -1108,52 +1134,67 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.emitterZ = em.Z
 		bo.syncEmitterAppearance()
 		bl.Emitters = append(bl.Emitters, bo)
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: bo.emitterZ, emitter: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: bo.emitterZ, emitter: bo})
 	}
 	if err := buildObjectSkeleton(bl, bo, resolver, getAtlas, getSkeleton); err != nil {
 		return nil, err
 	}
 	if bo.Skeleton != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, skel: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, skel: bo})
 	}
 	if err := buildObjectMesh2D(bl, bo, resolver); err != nil {
 		return nil, err
 	}
 	if bo.Polygon != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, poly: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, poly: bo})
 	}
 	if bo.Line != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, line: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, line: bo})
 	}
 	if err := buildObjectTilingAndNineSlice(bl, bo, resolver, getAtlas); err != nil {
 		return nil, err
 	}
 	if bo.TilingSprite != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, tiling: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, tiling: bo})
 	}
 	if bo.NineSlice != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, nineSlice: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, nineSlice: bo})
 	}
 	if err := buildObjectGraphics2D(bl, bo); err != nil {
 		return nil, err
 	}
 	if bo.Graphics != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, graphics: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, graphics: bo})
+	}
+	if bo.Material != nil {
+		bo.syncMaterial()
 	}
 	if bo.BackBufferCopy != nil {
-		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, backBuffer: bo})
+		*ownDrawables = append(*ownDrawables, layerDrawable{z: od.Z, backBuffer: bo})
 	}
 	built.Objects[od.ID] = bo
 	built.addObjectGroups(bo)
 	if len(od.Children) > 0 {
 		bo.Children = slab.allocChildren(len(od.Children))
 		for i := range od.Children {
-			child, err := buildObject(built, bl, bo, &od.Children[i], slab, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, targetDrawables)
+			child, err := buildObject(built, bl, bo, &od.Children[i], slab, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, childDrawables)
 			if err != nil {
 				return nil, err
 			}
 			bo.Children[i] = child
 		}
+	}
+	if bo.hasClipChildren() {
+		_, _, _, _, _, _, _, bo.clipSelfItems = groupLayerDrawables(clipSelfDrawables)
+		_, _, _, _, _, _, _, bo.clipChildItems = groupLayerDrawables(clipChildDrawables)
+		bo.clipSelfDrawables = clipSelfDrawables
+		bo.clipChildDrawables = clipChildDrawables
+		for _, dr := range clipChildDrawables {
+			if owner := dr.owner(); owner != nil && owner != bo {
+				owner.clipOwner = bo
+			}
+		}
+		*targetDrawables = append(*targetDrawables, layerDrawable{z: od.Z, clipChildren: bo})
 	}
 	if bo.CanvasGroup != nil {
 		_, _, _, _, _, _, _, bo.cgDrawItems = groupLayerDrawables(cgDrawables)
@@ -1597,6 +1638,10 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 			items = append(items, layerDrawItem{graphics: dr.graphics})
 			continue
 		}
+		if dr.clipChildren != nil {
+			items = append(items, layerDrawItem{clipChildren: dr.clipChildren})
+			continue
+		}
 		if dr.canvasGroup != nil {
 			items = append(items, layerDrawItem{canvasGroup: dr.canvasGroup})
 			continue
@@ -1740,6 +1785,9 @@ func (bo *BuiltObject) syncEmitterAppearance() {
 		return
 	}
 	a := float32(bo.WorldModulate&0xff) * bo.WorldAlpha
+	if bo.Material != nil {
+		a *= bo.Material.EffectiveOpacity()
+	}
 	ai := uint32(math.Round(float64(clamp01f32(a/255) * 255)))
 	if ai == 0 {
 		bo.Emitter.Tint = 0xff000000
@@ -1775,6 +1823,9 @@ func (bo *BuiltObject) syncSkeleton() bool {
 	} else {
 		modAlpha := float32(bo.WorldModulate&0xff) / 255
 		sk.Alpha = bo.WorldAlpha * modAlpha
+		if bo.Material != nil {
+			sk.Alpha *= bo.Material.EffectiveOpacity()
+		}
 		rgb := bo.WorldModulate | 0xff
 		if rgb == opaqueWhite {
 			sk.Tint = 0
@@ -1787,7 +1838,7 @@ func (bo *BuiltObject) syncSkeleton() bool {
 	return true
 }
 
-// syncMaterial merges any hot-reloaded fields into a local material copy and sets the object's sprite to draw with its material: the object's world alpha and modulate times the material's opacity, and the material's blend mode.
+// syncMaterial merges any hot-reloaded fields into a local material copy and copies the material's opacity and blend mode onto the object's 2D drawables.
 func (bo *BuiltObject) syncMaterial() {
 	if bo.Material == nil {
 		return
@@ -1795,10 +1846,13 @@ func (bo *BuiltObject) syncMaterial() {
 	if bo.syncLocalMat != nil {
 		bo.syncLocalMat()
 	}
-	if bo.Sprite == nil {
-		return
-	}
 	bo.syncSpriteAppearance()
+	bo.syncMesh2DMaterial()
+	bo.syncTilingSprite()
+	bo.syncNineSlice()
+	bo.syncGraphics()
+	bo.syncSkeleton()
+	bo.syncEmitterAppearance()
 }
 
 // Sync recomputes the object's World, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform, sprite frame (when found in Atlas), origin, flip, alpha, modulate and visibility onto its sprite, emitter and skeleton, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw. It reports false, and leaves the sprite's transform as it was, for a sprite whose composed transform is sheared, which a sprite cannot draw.
@@ -1845,6 +1899,7 @@ func (bo *BuiltObject) Sync() bool {
 	}
 	bo.syncNineSlice()
 	bo.syncGraphics()
+	bo.syncMesh2DMaterial()
 	for _, c := range bo.Children {
 		if !c.Sync() {
 			ok = false

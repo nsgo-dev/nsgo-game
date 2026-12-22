@@ -1374,6 +1374,18 @@ func (s *SkinDoc) Clone() *SkinDoc {
 	return &cp
 }
 
+// ClipChildrenMode selects whether an object's non-transparent pixels clip its child subtree (ObjectDoc.ClipChildren).
+type ClipChildrenMode string
+
+const (
+	// ClipChildrenDisabled disables parent-to-children alpha clipping (the empty default).
+	ClipChildrenDisabled ClipChildrenMode = "disabled"
+	// ClipChildrenOnly clips the object's descendants to the object's non-transparent alpha without drawing the object itself.
+	ClipChildrenOnly ClipChildrenMode = "only"
+	// ClipChildrenAndDraw draws the object behind its clipped descendant subtree.
+	ClipChildrenAndDraw ClipChildrenMode = "andDraw"
+)
+
 // ObjectDoc is one entity or visual object placed on a layer.
 type ObjectDoc struct {
 	// ID uniquely identifies the object across the entire scene.
@@ -1459,6 +1471,8 @@ type ObjectDoc struct {
 	Tint string `yaml:"tint,omitempty"`
 	// LightMask is an optional 32-bit 2D light mask bitmask matched against Light.ItemMask; nil inherits the containing layer's LightMask and 0 marks an unlit object, drawn right after its layer's light pass. Version 4.
 	LightMask *uint32 `yaml:"lightMask,omitempty"`
+	// ClipChildren clips this object's child subtree to this object's non-transparent alpha: "" or "disabled" (default), "only" (clip children without drawing the parent itself), or "andDraw" (draw the parent behind its clipped children).
+	ClipChildren ClipChildrenMode `yaml:"clipChildren,omitempty" schema:"enum=disabled|only|andDraw"`
 	// CanvasGroup optionally isolates this object and its entire descendant subtree into a bounded offscreen canvas (or retained CacheAsTexture surface) before compositing once with Alpha, Tint, and Blend.
 	CanvasGroup *CanvasGroupDoc `yaml:"canvasGroup,omitempty"`
 	// BackBufferCopy optionally snapshots everything drawn before this object in the current frame into a reusable offscreen canvas, blits it seamlessly back, and exposes it to subsequent shader hooks in the same frame.
@@ -1628,6 +1642,8 @@ type ObjectOverride struct {
 	Tint *string `yaml:"tint,omitempty"`
 	// LightMask replaces the object's 32-bit 2D light mask; 0 marks an unlit object. Version 4.
 	LightMask *uint32 `yaml:"lightMask,omitempty"`
+	// ClipChildren replaces the object's child-clipping mode: "" or "disabled", "only", or "andDraw".
+	ClipChildren *ClipChildrenMode `yaml:"clipChildren,omitempty" schema:"enum=|disabled|only|andDraw"`
 	// CanvasGroup replaces the object's offscreen subtree compositing settings.
 	CanvasGroup *CanvasGroupDoc `yaml:"canvasGroup,omitempty"`
 	// BackBufferCopy replaces the object's mid-frame back-buffer copy settings.
@@ -1753,6 +1769,14 @@ func (o *ObjectDoc) EffectiveCastShadow() CastShadowMode {
 		return CastShadowOn
 	}
 	return o.CastShadow
+}
+
+// EffectiveClipChildren returns ClipChildren, defaulting empty to ClipChildrenDisabled.
+func (o *ObjectDoc) EffectiveClipChildren() ClipChildrenMode {
+	if o == nil || o.ClipChildren == "" {
+		return ClipChildrenDisabled
+	}
+	return o.ClipChildren
 }
 
 // EffectiveTint returns Tint parsed as a core.Color, or 0 (untinted) when empty or invalid.
@@ -2510,6 +2534,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.Tint != "" ||
 		len(o.MorphWeights) > 0 ||
 		o.LightMask != nil ||
+		o.ClipChildren != "" ||
 		o.CanvasGroup != nil ||
 		o.BackBufferCopy != nil ||
 		o.Graphics2D != nil ||
@@ -3029,6 +3054,13 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	if o.Sprite != nil {
 		if o.Sprite.Atlas == "" || o.Sprite.Frame == "" {
 			return fieldErr(at(path, "sprite"), "sceneformat: %s sprite requires both atlas and frame", where)
+		}
+	}
+	if o.ClipChildren != "" {
+		switch o.ClipChildren {
+		case ClipChildrenDisabled, ClipChildrenOnly, ClipChildrenAndDraw:
+		default:
+			return fieldErr(at(path, "clipChildren"), "sceneformat: %s clipChildren %q is invalid (want %q, %q, or %q)", where, o.ClipChildren, ClipChildrenDisabled, ClipChildrenOnly, ClipChildrenAndDraw)
 		}
 	}
 	if o.CanvasGroup != nil {

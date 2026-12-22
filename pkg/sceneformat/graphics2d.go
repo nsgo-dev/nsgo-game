@@ -812,6 +812,7 @@ func buildObjectGraphics2D(bl *BuiltLayer, bo *BuiltObject) error {
 	bo.Graphics = g
 	bo.graphicsBaseAlpha = g.Alpha
 	bo.graphicsBaseTint = g.Tint
+	bo.graphicsBaseBlend = g.Blend
 	bo.syncGraphics()
 	return nil
 }
@@ -836,6 +837,16 @@ func (bo *BuiltObject) syncGraphics() {
 	g.OriginY = od.OriginY
 	g.Z = od.Z
 	g.Alpha, g.Tint = composeComponentAppearance(bo.WorldVisible, bo.WorldAlpha, bo.WorldModulate, bo.graphicsBaseAlpha, bo.graphicsBaseTint)
+	if bo.Material != nil {
+		g.Alpha *= bo.Material.EffectiveOpacity()
+		if bo.Material.Blend != "" {
+			g.Blend = bo.Material.BlendOp()
+		} else {
+			g.Blend = bo.graphicsBaseBlend
+		}
+	} else {
+		g.Blend = bo.graphicsBaseBlend
+	}
 }
 
 func drawGraphicsWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uint32, lightFilter objectLightFilter, tintRGB core.Color, alpha float32, tinted, modActive bool) {

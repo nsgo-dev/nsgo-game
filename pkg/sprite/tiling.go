@@ -198,6 +198,40 @@ func (t *TilingSprite) Draw(d *core.Drawing) {
 	identity := m.A == 1 && m.B == 0 && m.C == 0 && m.D == 1 && m.Tx == 0 && m.Ty == 0
 	transformedTiles := t.TileRotation != 0 || t.Frame.FlipX || t.Frame.FlipY
 
+	if masked && t.Mask.needsOffscreen() {
+		outerSaved := blended || faded
+		if outerSaved {
+			d.Save()
+			if blended {
+				d.SetComposite(t.Blend)
+			}
+			if faded {
+				d.SetAlpha(t.Alpha)
+			}
+		}
+		t.Mask.drawOffscreen(d, func(md *core.Drawing) {
+			innerSaved := !identity || transformedTiles
+			if innerSaved {
+				md.Save()
+			}
+			if !identity {
+				md.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
+			}
+			if !transformedTiles {
+				t.drawAxisAligned(md, tinted, srcX, srcY, srcW, srcH, offX, offY, cellW, cellH)
+			} else {
+				t.drawTransformedTiles(md, tinted, srcX, srcY, srcW, srcH, offX, offY, cellW, cellH)
+			}
+			if innerSaved {
+				md.Restore()
+			}
+		})
+		if outerSaved {
+			d.Restore()
+		}
+		return
+	}
+
 	saved := masked || blended || faded || !identity || transformedTiles
 	if saved {
 		d.Save()

@@ -448,6 +448,7 @@ func buildObjectTilingAndNineSlice(
 			bo.TilingSprite = ts
 			bo.tilingBaseAlpha = ts.Alpha
 			bo.tilingBaseTint = baseTint
+			bo.tilingBaseBlend = ts.Blend
 			if !bo.syncTilingSprite() {
 				return objectErr(bl.Name, bo.ID, errShearedSprite)
 			}
@@ -467,6 +468,7 @@ func buildObjectTilingAndNineSlice(
 			bo.NineSliceHeight = h
 			bo.nineSliceBaseAlpha = baseAlpha
 			bo.nineSliceBaseTint = baseTint
+			bo.nineSliceBaseBlend = ns.Blend
 			bo.syncNineSlice()
 		}
 	}
@@ -511,6 +513,16 @@ func (bo *BuiltObject) syncTilingSprite() bool {
 	ts.OriginY = od.OriginY
 	ts.Z = od.Z
 	ts.Alpha, ts.Tint = composeComponentAppearance(bo.WorldVisible, bo.WorldAlpha, bo.WorldModulate, bo.tilingBaseAlpha, bo.tilingBaseTint)
+	if bo.Material != nil {
+		ts.Alpha *= bo.Material.EffectiveOpacity()
+		if bo.Material.Blend != "" {
+			ts.Blend = bo.Material.BlendOp()
+		} else {
+			ts.Blend = bo.tilingBaseBlend
+		}
+	} else {
+		ts.Blend = bo.tilingBaseBlend
+	}
 	return true
 }
 
@@ -519,6 +531,16 @@ func (bo *BuiltObject) syncNineSlice() {
 		return
 	}
 	alpha, tint := composeComponentAppearance(bo.WorldVisible, bo.WorldAlpha, bo.WorldModulate, bo.nineSliceBaseAlpha, bo.nineSliceBaseTint)
+	if bo.Material != nil {
+		alpha *= bo.Material.EffectiveOpacity()
+		if bo.Material.Blend != "" {
+			bo.NineSlice.Blend = bo.Material.BlendOp()
+		} else {
+			bo.NineSlice.Blend = bo.nineSliceBaseBlend
+		}
+	} else {
+		bo.NineSlice.Blend = bo.nineSliceBaseBlend
+	}
 	bo.NineSlice.SetAlpha(alpha)
 	bo.NineSlice.Tint = tint
 }

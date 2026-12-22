@@ -18,9 +18,9 @@ The package holds the two software rasterizers NSGo Game uses. They support diff
 | | `Rasterize` / `RenderRGBA` | `RenderOps` |
 | --- | --- | --- |
 | Used by | `mcp.RenderRGBA`, `mcp.RenderPNG`, `game_screenshot`, store captures, `sceneformat.RenderBuilt` | `gametest.RenderOps` and its goldens |
-| Draws | rectangles, paths of lines, arcs and Bezier curves, `Clear`, `Clip`, images and atlas sprites | rectangles, round rectangles, arcs, ellipses, line paths, bitmap text, `Clear`, images, atlas sprites, vertices and offscreen drawings |
-| Effects | global alpha; source-over only | global alpha, line dashes, shadows, source-over and additive `CompositeLighter` |
-| Leaves out | round rectangles, ellipses, text, gradients, vertices, other composite modes, dashes and shadows, counted in `Skipped.Ops`; URI, `asset:` and offscreen images, counted in `Skipped.Images` | `Clip`, curves and gradients |
+| Draws | rectangles, paths of lines, arcs and Bezier curves, `Clear`, `Clip`, images and atlas sprites | rectangles, round rectangles, arcs, ellipses, line and Bezier paths, bitmap text, `Clear`, `Clip` (`NonZero` and `EvenOdd`), images, atlas sprites, vertices and offscreen drawings |
+| Effects | global alpha; source-over only | global alpha, line dashes, shadows, and all 26 W3C `core.CompositeOp` Porter-Duff and Photoshop blend modes |
+| Leaves out | round rectangles, ellipses, text, gradients, vertices, other composite modes, dashes and shadows, counted in `Skipped.Ops`; URI, `asset:` and offscreen images, counted in `Skipped.Images` | gradients |
 | Background | a `core.Color`; zero or transparent leaves the image transparent | `Options.Background`, a `color.RGBA` |
 | Images | in-memory sources (`Pixels` or `Data`) and the drawing's own buffers | the same, plus `Options.Images` for URI sources |
 

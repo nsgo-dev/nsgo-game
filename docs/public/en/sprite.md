@@ -186,6 +186,7 @@ Fields on `Sprite`:
 | `Shader` | Optional `core.ShaderPaint` shading this sprite via `Drawing.SetShader` (`image0` is the atlas, `image1..image3` are the paint's auxiliary images). Overrides `Effect`, `ColorMatrix`, and `Batch.Shader`. Consecutive sprites sharing the identical paint batch in one `DrawAtlas`. |
 | `ColorMatrix` | Optional `*ColorMatrix` applying a 4×5 straight-alpha RGBA color transform (composed before `Batch.ColorMatrix`). Runs via `Drawing.SetShader` (`DrawAtlas`-batched across identical matrices) with automatic CPU fallback under `-tags nsgo_noshader`. |
 | `Filters` | Optional `*FilterStack` rendering the sprite into a reusable padded `core.OffscreenCanvas` and running composable 2D filters (`DropShadowFilter`, `GlowFilter`, `BlurFilter`, `ColorMatrixFilter`, `ChainFilter`). |
+| `Mask` | Optional `*Mask` clipping the sprite to a rectangle (`RectMask`), rounded rectangle (`RoundRectMask`), circle (`CircleMask`), ellipse (`EllipseMask`), polygon (`PolygonMask`), arbitrary `*core.Path` (`PathMask`), or soft alpha texture (`AlphaMask`, composited via `core.OffscreenCanvas` + `CompositeDestinationIn`). Set `Inverse: true` or call `InvertMask(m)` to punch a cutout hole instead (`EvenOdd` outer-rect punch for geometric masks, `CompositeDestinationOut` for alpha and inverted `NonZero` path masks). |
 | `Z` | Draw order inside a `Batch`; higher `Z` draws on top of lower `Z`. |
 
 A tinted sprite recolors only its own pixels: it draws with NSGo's `DrawTintedImageFrom`, which multiplies the image's channels by the tint before compositing with the default source-over mode, so transparent pixels leave what is under the sprite unchanged. `Tint` combines with `Alpha`, `Blend` and `Mask` in the same draw:
@@ -386,7 +387,7 @@ Captures rendered with `gametest.RenderOps`: [textured rope](../../screenshots/s
 
 ### Textured polylines (`Line`)
 
-`Line` turns a sequence of `math2d.Vec2` points into a thick ribbon with optional width modulation (`WidthCurve []CurveStop`), arc-length color gradients (`Gradient []ColorStop`), textures (`LineTextureNone`, `LineTextureTile`, `LineTextureStretch`) with continuous `TextureOffset` scrolling, dashed strokes (`Dash []float32`, `DashOffset float32`), 1-point outer edge feathering (`Antialiased bool`), corner joints (`LineJointSharp` with `MiterLimit` bevel fallback, `LineJointBevel`, `LineJointRound`), open-line caps (`LineCapNone`, `LineCapBox`, `LineCapRound`), closed loops (`Closed: true`), and `Contains(p)` hit testing.
+`Line` turns a sequence of `math2d.Vec2` points into a thick ribbon with optional width modulation (`WidthCurve []CurveStop`), arc-length color gradients (`Gradient []ColorStop`), textures (`LineTextureNone`, `LineTextureTile`, `LineTextureStretch`) with continuous `TextureOffset` scrolling, dashed strokes (`Dash []float32`, `DashOffset float32`), 1-point outer edge feathering (`Antialiased bool`), corner joints (`LineJointSharp` with `MiterLimit` bevel fallback, `LineJointBevel`, `LineJointRound`), open-line caps (`LineCapNone`, `LineCapBox`, `LineCapRound`), closed loops (`Closed: true`), `Blend` (`core.CompositeOp`), `Mask` (`*Mask`), and `Contains(p)` hit testing.
 
 ```go
 rope := &sprite.Line{
@@ -407,7 +408,7 @@ rope.Draw(d)
 
 ### Textured polygons (`Polygon`)
 
-`Polygon` triangulates arbitrary convex, concave, self-touching, and multi-hole (`Holes [][]math2d.Vec2`) outlines using bounded ear clipping and draws them with a solid `Color`, per-vertex `VertexColors`, or a `Texture`, plus `Contains(p)` hit testing:
+`Polygon` triangulates arbitrary convex, concave, self-touching, and multi-hole (`Holes [][]math2d.Vec2`) outlines using bounded ear clipping and draws them with a solid `Color`, per-vertex `VertexColors`, or a `Texture`, with optional `Blend` (`core.CompositeOp`), `Mask` (`*Mask`), and `Contains(p)` hit testing:
 
 ```go
 terrain := &sprite.Polygon{
@@ -427,7 +428,7 @@ terrain.Draw(d)
 
 ### Scene components (`line2d` and `polygon2d`)
 
-In `*.scene.yaml` files, attach the built-in `line2d` and `polygon2d` components (`version: 1`) to any object. Both store their vertices in a `points` (`FieldPointList`, compact `[[x, y], ...]` flow YAML) field, so the 2D editor exposes draggable vertex handles, edge-midpoint insertion handles, right-click vertex removal, and undo/redo automatically. `polygon2d` also accepts `holes` (`FieldPointRings`, one `[[x, y], ...]` ring per cutout hole), and `line2d` accepts `dash` (`FieldFloatList`), `dashOffset`, `textureOffset`, and `antialiased`.
+In `*.scene.yaml` files, attach the built-in `line2d` and `polygon2d` components (`version: 1`) to any object. Both store their vertices in a `points` (`FieldPointList`, compact `[[x, y], ...]` flow YAML) field, so the 2D editor exposes draggable vertex handles, edge-midpoint insertion handles, right-click vertex removal, and undo/redo automatically, and both accept an optional `blend` mode (alongside `ObjectDoc.Material.Blend`). `polygon2d` also accepts `holes` (`FieldPointRings`, one `[[x, y], ...]` ring per cutout hole), and `line2d` accepts `dash` (`FieldFloatList`), `dashOffset`, `textureOffset`, and `antialiased`.
 
 ```yaml
 - id: rope

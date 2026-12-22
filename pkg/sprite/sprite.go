@@ -496,12 +496,13 @@ func (b *Batch) drawFilteredSprite(d *core.Drawing, img core.ImageSource, s *Spr
 	inner.Alpha = 1
 
 	masked := s.Mask != nil && s.Mask.state() == maskActive
+	offMask := masked && s.Mask.needsOffscreen()
 	blended := s.Blend != core.CompositeSourceOver
-	saved := masked || blended || s.Alpha < 1
+	saved := (masked && !offMask) || blended || s.Alpha < 1
 	if saved {
 		d.Save()
 	}
-	if masked {
+	if masked && !offMask {
 		s.Mask.clip(d)
 	}
 	if blended {
@@ -510,17 +511,24 @@ func (b *Batch) drawFilteredSprite(d *core.Drawing, img core.ImageSource, s *Spr
 	if s.Alpha < 1 {
 		d.SetAlpha(s.Alpha)
 	}
-	s.Filters.Draw(d, bounds, func(off *core.Drawing) {
-		paint, effCM, useEffect, cpuCM, tintBaked := b.resolveSpriteShading(&inner)
-		switch {
-		case useEffect:
-			inner.drawEffect(off, b.Atlas, img, b.nextEffectSlot(fxIdx), &b.noiseCache, batchReduceFlashes, effCM)
-		case cpuCM:
-			inner.drawEffectCPU(off, b.Atlas, b.nextEffectSlot(fxIdx), batchReduceFlashes, effCM)
-		default:
-			inner.drawVisibleShaded(off, img, paint, tintBaked)
-		}
-	})
+	drawFiltered := func(dst *core.Drawing) {
+		s.Filters.Draw(dst, bounds, func(off *core.Drawing) {
+			paint, effCM, useEffect, cpuCM, tintBaked := b.resolveSpriteShading(&inner)
+			switch {
+			case useEffect:
+				inner.drawEffect(off, b.Atlas, img, b.nextEffectSlot(fxIdx), &b.noiseCache, batchReduceFlashes, effCM)
+			case cpuCM:
+				inner.drawEffectCPU(off, b.Atlas, b.nextEffectSlot(fxIdx), batchReduceFlashes, effCM)
+			default:
+				inner.drawVisibleShaded(off, img, paint, tintBaked)
+			}
+		})
+	}
+	if offMask {
+		s.Mask.drawOffscreen(d, drawFiltered)
+	} else {
+		drawFiltered(d)
+	}
 	if saved {
 		d.Restore()
 	}
@@ -636,12 +644,57 @@ func (s *Sprite) drawVisibleShaded(d *core.Drawing, img core.ImageSource, paint 
 	f := &s.Frame
 	tinted := !tintBaked && s.tinted()
 	masked := s.Mask != nil && s.Mask.state() == maskActive
+	offMask := masked && s.Mask.needsOffscreen()
 	m := s.transform()
 
 	// Unturned and unmirrored, the frame's rectangle is only moved and scaled, and draws with no transform.
 	plain := m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0
 	blended := s.Blend != core.CompositeSourceOver
 	shaded := paint != (core.ShaderPaint{})
+
+	if offMask {
+		outerSaved := blended || s.Alpha < 1
+		if outerSaved {
+			d.Save()
+			if blended {
+				d.SetComposite(s.Blend)
+			}
+			if s.Alpha < 1 {
+				d.SetAlpha(s.Alpha)
+			}
+		}
+		s.Mask.drawOffscreen(d, func(md *core.Drawing) {
+			innerSaved := !plain || shaded
+			if innerSaved {
+				md.Save()
+			}
+			if shaded {
+				md.SetShader(paint)
+			}
+			x, y, w, h := f.OffsetX, f.OffsetY, f.W, f.H
+			if plain {
+				x, y, w, h = m.Tx+m.A*f.OffsetX, m.Ty+m.D*f.OffsetY, m.A*f.W, m.D*f.H
+			} else {
+				md.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
+			}
+			if tinted {
+				md.DrawTintedImageFrom(img, s.Tint, f.X, f.Y, f.W, f.H, x, y, w, h)
+			} else {
+				md.DrawImageFrom(img, f.X, f.Y, f.W, f.H, x, y, w, h)
+			}
+			if shaded {
+				md.ClearShader()
+			}
+			if innerSaved {
+				md.Restore()
+			}
+		})
+		if outerSaved {
+			d.Restore()
+		}
+		return
+	}
+
 	saved := !plain || s.Alpha < 1 || blended || masked || shaded
 
 	if saved {

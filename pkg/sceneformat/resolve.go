@@ -737,6 +737,7 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	}
 	setValue(&o.Tint, ov.Tint)
 	setPointer(&o.LightMask, ov.LightMask)
+	setValue(&o.ClipChildren, ov.ClipChildren)
 	if ov.CanvasGroup != nil {
 		o.CanvasGroup = ov.CanvasGroup.Clone()
 	}
@@ -1129,6 +1130,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.VisibilityLayers = cloneStringSlicePtr(ov.VisibilityLayers)
 		c.Tint = clonePtr(ov.Tint)
 		c.LightMask = clonePtr(ov.LightMask)
+		c.ClipChildren = clonePtr(ov.ClipChildren)
 		c.CanvasGroup = ov.CanvasGroup.Clone()
 		c.BackBufferCopy = ov.BackBufferCopy.Clone()
 		c.Graphics2D = ov.Graphics2D.Clone()

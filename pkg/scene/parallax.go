@@ -236,16 +236,18 @@ func (l *Layer) drawWithParallaxMod(d *core.Drawing, cam *tilemap.Camera, stats 
 
 		cc := l.contentCamera(pcam, scale)
 		minCol, maxCol, minRow, maxRow, rx, ry := l.repeatRanges(cc.VisibleBounds())
-		if !rx && !ry {
-			if l.CacheAsTexture {
-				l.drawCachedContent(d, stats, mod)
-			} else {
-				l.entries = l.buildDrawEntries(l.entries, &cc, true)
-				l.drawEntries(d, l.entries, &cc, stats, mod)
-				clear(l.entries)
-				clear(l.ysortTiles)
+		drawWorldContent := func(dst *core.Drawing) {
+			if !rx && !ry {
+				if l.CacheAsTexture {
+					l.drawCachedContent(dst, stats, mod)
+				} else {
+					l.entries = l.buildDrawEntries(l.entries, &cc, true)
+					l.drawEntries(dst, l.entries, &cc, stats, mod)
+					clear(l.entries)
+					clear(l.ysortTiles)
+				}
+				return
 			}
-		} else {
 			for row := minRow; row <= maxRow; row++ {
 				var ty float32
 				if ry {
@@ -260,22 +262,27 @@ func (l *Layer) drawWithParallaxMod(d *core.Drawing, cam *tilemap.Camera, stats 
 					tileCam.X -= tx
 					tileCam.Y -= ty
 					if tx != 0 || ty != 0 {
-						d.Save()
-						d.Translate(tx, ty)
+						dst.Save()
+						dst.Translate(tx, ty)
 					}
 					if l.CacheAsTexture {
-						l.drawCachedContent(d, stats, mod)
+						l.drawCachedContent(dst, stats, mod)
 					} else {
 						l.entries = l.buildDrawEntries(l.entries, &tileCam, true)
-						l.drawEntries(d, l.entries, &tileCam, stats, mod)
+						l.drawEntries(dst, l.entries, &tileCam, stats, mod)
 						clear(l.entries)
 						clear(l.ysortTiles)
 					}
 					if tx != 0 || ty != 0 {
-						d.Restore()
+						dst.Restore()
 					}
 				}
 			}
+		}
+		if l.Mask != nil {
+			sprite.DrawMasked(d, *l.Mask, drawWorldContent)
+		} else {
+			drawWorldContent(d)
 		}
 
 		d.Restore()
@@ -295,13 +302,20 @@ func (l *Layer) drawWithParallaxMod(d *core.Drawing, cam *tilemap.Camera, stats 
 			d.Scale(scale, scale)
 		}
 	}
-	if l.CacheAsTexture {
-		l.drawCachedContent(d, stats, mod)
+	drawScreenContent := func(dst *core.Drawing) {
+		if l.CacheAsTexture {
+			l.drawCachedContent(dst, stats, mod)
+		} else {
+			l.entries = l.buildDrawEntries(l.entries, nil, true)
+			l.drawEntries(dst, l.entries, nil, stats, mod)
+			clear(l.entries)
+			clear(l.ysortTiles)
+		}
+	}
+	if l.Mask != nil {
+		sprite.DrawMasked(d, *l.Mask, drawScreenContent)
 	} else {
-		l.entries = l.buildDrawEntries(l.entries, nil, true)
-		l.drawEntries(d, l.entries, nil, stats, mod)
-		clear(l.entries)
-		clear(l.ysortTiles)
+		drawScreenContent(d)
 	}
 	if hasXform {
 		d.Restore()

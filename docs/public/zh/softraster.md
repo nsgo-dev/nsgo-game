@@ -18,9 +18,9 @@ import "github.com/nsgo-dev/nsgo-game/pkg/softraster"
 | | `Rasterize` / `RenderRGBA` | `RenderOps` |
 | --- | --- | --- |
 | 调用方 | `mcp.RenderRGBA`、`mcp.RenderPNG`、`game_screenshot`、商店截图、`sceneformat.RenderBuilt` | `gametest.RenderOps` 及其黄金图 |
-| 绘制 | 矩形、由直线、圆弧和贝塞尔曲线组成的路径、`Clear`、`Clip`、图像与图集精灵 | 矩形、圆角矩形、圆弧、椭圆、直线路径、位图文字、`Clear`、图像、图集精灵、顶点网格与离屏绘制 |
-| 效果 | 全局透明度；仅源覆盖（source-over） | 全局透明度、虚线、阴影、源覆盖与叠加 `CompositeLighter` |
-| 不支持 | 圆角矩形、椭圆、文字、渐变、顶点网格、其他合成模式、虚线与阴影，计入 `Skipped.Ops`；URI、`asset:` 与离屏图像，计入 `Skipped.Images` | `Clip`、曲线与渐变 |
+| 绘制 | 矩形、由直线、圆弧和贝塞尔曲线组成的路径、`Clear`、`Clip`、图像与图集精灵 | 矩形、圆角矩形、圆弧、椭圆、直线与贝塞尔路径、位图文字、`Clear`、`Clip`（`NonZero` 与 `EvenOdd`）、图像、图集精灵、顶点网格与离屏绘制 |
+| 效果 | 全局透明度；仅源覆盖（source-over） | 全局透明度、虚线、阴影，以及全部 26 种 W3C `core.CompositeOp` Porter-Duff 与 Photoshop 混合模式 |
+| 不支持 | 圆角矩形、椭圆、文字、渐变、顶点网格、其他合成模式、虚线与阴影，计入 `Skipped.Ops`；URI、`asset:` 与离屏图像，计入 `Skipped.Images` | 渐变 |
 | 背景 | `core.Color`；零值或透明时图像保持透明 | `Options.Background`，类型为 `color.RGBA` |
 | 图像 | 内存中的图像源（`Pixels` 或 `Data`）以及绘制自身的缓冲区 | 同左，另可通过 `Options.Images` 解析 URI 图像源 |
 

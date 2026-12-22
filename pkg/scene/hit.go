@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -317,6 +318,9 @@ func (s *Scene) walkHits(p core.Point, yield func(HitResult) bool) {
 			pcam := l.parallaxCamera(s.Camera)
 			pt := pcam.ViewToWorld(p)
 			pt = invertLayerRotScale(pt, l.Rotation, scale)
+			if l.Mask != nil && !l.Mask.Contains(math2d.Vec2{X: float32(pt.X), Y: float32(pt.Y)}) {
+				continue
+			}
 			cc := l.contentCamera(pcam, scale)
 			minCol, maxCol, minRow, maxRow, rx, ry := l.repeatRanges(cc.VisibleBounds())
 			if !rx && !ry {
@@ -370,6 +374,9 @@ func (s *Scene) walkHits(p core.Point, yield func(HitResult) bool) {
 			Y: p.Y - core.Points(l.OffsetY),
 		}
 		pt = invertLayerRotScale(pt, l.Rotation, scale)
+		if l.Mask != nil && !l.Mask.Contains(math2d.Vec2{X: float32(pt.X), Y: float32(pt.Y)}) {
+			continue
+		}
 		if !s.walkLayerEntries(l, entries, p, pt, yield) {
 			return
 		}

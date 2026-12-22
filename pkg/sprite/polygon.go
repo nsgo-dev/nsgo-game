@@ -52,6 +52,10 @@ type Polygon struct {
 	// InvertBorder is the padding around Points' bounding box when Invert is true.
 	// Non-positive defaults to 100.
 	InvertBorder float32
+	// Blend selects how the polygon mixes with what is already in the drawing; zero is CompositeSourceOver.
+	Blend core.CompositeOp
+	// Mask, if set, clips or alpha-masks the polygon in drawing coordinates before drawing it.
+	Mask *Mask
 
 	cache polygonMeshCache
 }
@@ -80,16 +84,46 @@ type polygonMeshCache struct {
 }
 
 // Draw draws the polygon into d using Drawing.DrawVertices.
-// A nil receiver, nil drawing, fewer than three points, or non-finite inputs draw nothing.
+// A nil receiver, nil drawing, fewer than three points, empty mask, or non-finite inputs draw nothing.
 func (p *Polygon) Draw(d *core.Drawing) {
 	if p == nil || d == nil {
+		return
+	}
+	if p.Mask != nil && p.Mask.state() == maskEmpty {
 		return
 	}
 	p.ensureMesh()
 	if len(p.cache.vertices) < 3 {
 		return
 	}
+	masked := p.Mask != nil && p.Mask.state() == maskActive
+	blended := p.Blend != core.CompositeSourceOver
+	if !masked && !blended {
+		d.DrawVertices(p.cache.drawImg, p.cache.vertices)
+		return
+	}
+	if masked && p.Mask.needsOffscreen() {
+		if blended {
+			d.Save()
+			d.SetComposite(p.Blend)
+		}
+		p.Mask.drawOffscreen(d, func(md *core.Drawing) {
+			md.DrawVertices(p.cache.drawImg, p.cache.vertices)
+		})
+		if blended {
+			d.Restore()
+		}
+		return
+	}
+	d.Save()
+	if masked {
+		p.Mask.clip(d)
+	}
+	if blended {
+		d.SetComposite(p.Blend)
+	}
 	d.DrawVertices(p.cache.drawImg, p.cache.vertices)
+	d.Restore()
 }
 
 // Vertices returns the cached triangle list for p, rebuilding only when inputs changed.
@@ -112,9 +146,13 @@ func (p *Polygon) Bounds() core.Bounds {
 }
 
 // Contains reports whether drawing-space point pt lies inside p's filled area,
-// excluding Holes (when Invert is false) or excluding the interior cutout (when Invert is true).
+// excluding Holes (when Invert is false) or excluding the interior cutout (when Invert is true),
+// and respecting any optional Mask.
 func (p *Polygon) Contains(pt math2d.Vec2) bool {
 	if p == nil || !finite(pt.X) || !finite(pt.Y) || !polyRingValidAndNonZero(p.Points) {
+		return false
+	}
+	if p.Mask != nil && !p.Mask.Contains(pt) {
 		return false
 	}
 	minX, maxX := float64(p.Points[0].X), float64(p.Points[0].X)

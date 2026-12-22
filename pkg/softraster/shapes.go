@@ -87,9 +87,9 @@ func buildArcPoints(m affine, cx, cy, rx, ry, a0, a1 float64, ccw bool) []pathPt
 	return pts
 }
 
-func strokePolygonsDashed(dst *image.RGBA, subs []pathSub, lineWidth float64, dash []float64, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func strokePolygonsDashed(dst *image.RGBA, clip *clipMask, subs []pathSub, lineWidth float64, dash []float64, sr, sg, sb, sa float64, composite core.CompositeOp) {
 	if len(dash) == 0 || lineWidth <= 0 {
-		strokePolygons(dst, subs, lineWidth, sr, sg, sb, sa, composite)
+		strokePolygons(dst, clip, subs, lineWidth, sr, sg, sb, sa, composite)
 		return
 	}
 	var dashedSubs []pathSub
@@ -149,7 +149,7 @@ func strokePolygonsDashed(dst *image.RGBA, subs []pathSub, lineWidth float64, da
 		}
 		flush()
 	}
-	strokePolygons(dst, dashedSubs, lineWidth, sr, sg, sb, sa, composite)
+	strokePolygons(dst, clip, dashedSubs, lineWidth, sr, sg, sb, sa, composite)
 }
 
 var bitmapGlyph5x7 = map[rune][7]uint8{
@@ -233,7 +233,7 @@ var bitmapGlyph5x7 = map[rune][7]uint8{
 
 var bitmapTofu5x7 = [7]uint8{0x1F, 0x11, 0x15, 0x15, 0x15, 0x11, 0x1F}
 
-func drawBitmapText(dst *image.RGBA, x, y int, text string, sr, sg, sb, sa float64, scale int, composite core.CompositeOp) {
+func drawBitmapText(dst *image.RGBA, clip *clipMask, x, y int, text string, sr, sg, sb, sa float64, scale int, composite core.CompositeOp) {
 	b := dst.Bounds()
 	w, h := b.Dx(), b.Dy()
 	cx := x
@@ -262,7 +262,7 @@ func drawBitmapText(dst *image.RGBA, x, y int, text string, sr, sg, sb, sa float
 						if px < 0 || px >= w {
 							continue
 						}
-						blend(dst, px, py, sr, sg, sb, sa, composite)
+						blend(dst, clip, px, py, sr, sg, sb, sa, composite)
 					}
 				}
 			}
@@ -271,9 +271,9 @@ func drawBitmapText(dst *image.RGBA, x, y int, text string, sr, sg, sb, sa float
 	}
 }
 
-func drawBitmapTextStyled(dst *image.RGBA, x, y int, text string, sr, sg, sb, sa float64, scale, strokeRadius int, blur float64, composite core.CompositeOp) {
+func drawBitmapTextStyled(dst *image.RGBA, clip *clipMask, x, y int, text string, sr, sg, sb, sa float64, scale, strokeRadius int, blur float64, composite core.CompositeOp) {
 	if strokeRadius <= 0 && blur <= 0 {
-		drawBitmapText(dst, x, y, text, sr, sg, sb, sa, scale, composite)
+		drawBitmapText(dst, clip, x, y, text, sr, sg, sb, sa, scale, composite)
 		return
 	}
 	runes := utf8.RuneCountInString(text)
@@ -407,7 +407,7 @@ func drawBitmapTextStyled(dst *image.RGBA, x, y int, text string, sr, sg, sb, sa
 			if px < 0 || px >= w {
 				continue
 			}
-			blend(dst, px, py, sr*cov, sg*cov, sb*cov, sa*cov, composite)
+			blend(dst, clip, px, py, sr*cov, sg*cov, sb*cov, sa*cov, composite)
 		}
 	}
 }

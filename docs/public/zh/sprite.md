@@ -186,6 +186,7 @@ hero.X, hero.Y = 120, 200
 | `Shader` | 可选的 `core.ShaderPaint`，经 `Drawing.SetShader` 对该精灵着色（`image0` 为图集，`image1..image3` 为画笔附带的辅助纹理）。优先级高于 `Effect`、`ColorMatrix` 与 `Batch.Shader`。相邻且共享同一画笔的精灵合并进同一次 `DrawAtlas`。 |
 | `ColorMatrix` | 可选的 `*ColorMatrix`，应用 4×5 非预乘 RGBA 颜色变换（在 `Batch.ColorMatrix` 之前生效）。通过 `Drawing.SetShader` 运行（相同矩阵可合并进 `DrawAtlas`），在 `-tags nsgo_noshader` 下自动降级到 CPU 路径。 |
 | `Filters` | 可选的 `*FilterStack`，将精灵渲染到可复用的带溢出边距 `core.OffscreenCanvas` 并按序执行可组合 2D 滤镜（`DropShadowFilter`、`GlowFilter`、`BlurFilter`、`ColorMatrixFilter`、`ChainFilter`）。 |
+| `Mask` | 可选的 `*Mask`，将精灵裁剪到矩形（`RectMask`）、圆角矩形（`RoundRectMask`）、圆形（`CircleMask`）、椭圆（`EllipseMask`）、多边形（`PolygonMask`）、任意 `*core.Path`（`PathMask`）或柔和透明通道纹理（`AlphaMask`，经 `core.OffscreenCanvas` 与 `CompositeDestinationIn` 合成）。设置 `Inverse: true` 或调用 `InvertMask(m)` 可改为反向镂空挖洞（几何遮罩使用 `EvenOdd` 外框反向裁剪，透明纹理与反向 `NonZero` 路径遮罩使用 `CompositeDestinationOut`）。 |
 | `Z` | 批次中的前后顺序；`Z` 越大越靠前绘制。 |
 
 着色只改变精灵自身的像素：它通过 NSGo 的 `DrawTintedImageFrom` 绘制，先把图像各通道与着色相乘，再以默认的 source-over 模式合成，因此透明像素不会改变精灵下方已有的内容。`Tint` 可以与 `Alpha`、`Blend` 和 `Mask` 在同一次绘制中组合使用：
@@ -386,7 +387,7 @@ flag.Draw(d)
 
 ### 纹理折线（`Line`）
 
-`Line` 将一组 `math2d.Vec2` 顶点展开为带厚度的条带网格，支持沿弧长缩放宽度的宽度曲线（`WidthCurve []CurveStop`）、颜色渐变（`Gradient []ColorStop`）、纹理映射模式（`LineTextureNone`、`LineTextureTile`、`LineTextureStretch`）及连续 `TextureOffset` 滚动、虚线描边（`Dash []float32`、`DashOffset float32`）、1 点外缘抗锯齿羽化（`Antialiased bool`）、折角连接方式（带 `MiterLimit` 斜切回退的 `LineJointSharp`、`LineJointBevel`、`LineJointRound`）、开放端帽（`LineCapNone`、`LineCapBox`、`LineCapRound`）、闭合回路（`Closed: true`）以及 `Contains(p)` 命中测试。
+`Line` 将一组 `math2d.Vec2` 顶点展开为带厚度的条带网格，支持沿弧长缩放宽度的宽度曲线（`WidthCurve []CurveStop`）、颜色渐变（`Gradient []ColorStop`）、纹理映射模式（`LineTextureNone`、`LineTextureTile`、`LineTextureStretch`）及连续 `TextureOffset` 滚动、虚线描边（`Dash []float32`、`DashOffset float32`）、1 点外缘抗锯齿羽化（`Antialiased bool`）、折角连接方式（带 `MiterLimit` 斜切回退的 `LineJointSharp`、`LineJointBevel`、`LineJointRound`）、开放端帽（`LineCapNone`、`LineCapBox`、`LineCapRound`）、闭合回路（`Closed: true`）、混合模式（`Blend`）、遮罩（`Mask`）以及 `Contains(p)` 命中测试。
 
 ```go
 rope := &sprite.Line{
@@ -407,7 +408,7 @@ rope.Draw(d)
 
 ### 纹理多边形（`Polygon`）
 
-`Polygon` 使用有界耳切法（ear clipping）对任意凸多边形、凹多边形、自接触轮廓以及多洞轮廓（`Holes [][]math2d.Vec2`）进行三角剖分，支持纯色填充（`Color`）、逐顶点颜色（`VertexColors`）、纹理映射（`Texture`）以及 `Contains(p)` 命中测试：
+`Polygon` 使用有界耳切法（ear clipping）对任意凸多边形、凹多边形、自接触轮廓以及多洞轮廓（`Holes [][]math2d.Vec2`）进行三角剖分，支持纯色填充（`Color`）、逐顶点颜色（`VertexColors`）、纹理映射（`Texture`），以及可选的混合模式（`Blend`）、遮罩（`Mask`）和 `Contains(p)` 命中测试：
 
 ```go
 terrain := &sprite.Polygon{
@@ -427,7 +428,7 @@ terrain.Draw(d)
 
 ### 场景组件（`line2d` 与 `polygon2d`）
 
-在 `*.scene.yaml` 场景文件中，可为任意对象挂载内置的 `line2d` 与 `polygon2d` 组件（`version: 1`）。两者都使用 `points`（`FieldPointList`，紧凑的 `[[x, y], ...]` 流式 YAML）保存局部顶点，因此在 2D 编辑器中自动支持可拖动顶点手柄、边中点插点手柄、右键删点以及撤销/重做。`polygon2d` 还支持 `holes`（`FieldPointRings`，每个孔洞一个 `[[x, y], ...]` 环），`line2d` 还支持 `dash`（`FieldFloatList`）、`dashOffset`、`textureOffset` 与 `antialiased`。
+在 `*.scene.yaml` 场景文件中，可为任意对象挂载内置的 `line2d` 与 `polygon2d` 组件（`version: 1`）。两者都使用 `points`（`FieldPointList`，紧凑的 `[[x, y], ...]` 流式 YAML）保存局部顶点，因此在 2D 编辑器中自动支持可拖动顶点手柄、边中点插点手柄、右键删点以及撤销/重做，并均支持可选的 `blend` 混合模式（同时兼容 `ObjectDoc.Material.Blend`）。`polygon2d` 还支持 `holes`（`FieldPointRings`，每个孔洞一个 `[[x, y], ...]` 环），`line2d` 还支持 `dash`（`FieldFloatList`）、`dashOffset`、`textureOffset` 与 `antialiased`。
 
 ```yaml
 - id: rope

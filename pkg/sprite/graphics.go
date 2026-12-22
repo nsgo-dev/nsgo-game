@@ -1195,10 +1195,7 @@ func (g *Graphics) Clone() *Graphics {
 		out.Context = g.Context.Clone()
 	}
 	if g.Mask != nil {
-		m := *g.Mask
-		if len(m.points) > 0 {
-			m.points = slices.Clone(m.points)
-		}
+		m := g.Mask.clone()
 		out.Mask = &m
 	}
 	return &out
@@ -1402,8 +1399,27 @@ func (g *Graphics) Draw(d *core.Drawing) {
 		tint = 0
 	}
 
+	masked := g.Mask != nil && g.Mask.state() == maskActive
+	if masked && g.Mask.needsOffscreen() {
+		outerSaved := g.Blend != core.CompositeSourceOver
+		if outerSaved {
+			d.Save()
+			d.SetComposite(g.Blend)
+		}
+		g.Mask.drawOffscreen(d, func(md *core.Drawing) {
+			inner := *g
+			inner.Mask = nil
+			inner.Blend = core.CompositeSourceOver
+			inner.Draw(md)
+		})
+		if outerSaved {
+			d.Restore()
+		}
+		return
+	}
+
 	d.Save()
-	if g.Mask != nil && g.Mask.state() == maskActive {
+	if masked {
 		g.Mask.clip(d)
 	}
 	if g.Blend != core.CompositeSourceOver {
@@ -2476,36 +2492,6 @@ func pointInTri64(px, py, ax, ay, bx, by, cx, cy float64) bool {
 	hasNeg := d1 < 0 || d2 < 0 || d3 < 0
 	hasPos := d1 > 0 || d2 > 0 || d3 > 0
 	return !(hasNeg && hasPos)
-}
-
-func maskContainsPoint(m Mask, p math2d.Vec2) bool {
-	switch m.state() {
-	case maskUnmasked:
-		return true
-	case maskEmpty:
-		return false
-	}
-	switch m.kind {
-	case maskRect:
-		return p.X >= m.x && p.X <= m.x+m.w && p.Y >= m.y && p.Y <= m.y+m.h
-	case maskCircle:
-		dx := float64(p.X) - float64(m.x)
-		dy := float64(p.Y) - float64(m.y)
-		r := float64(m.w)
-		return dx*dx+dy*dy <= r*r
-	case maskEllipse:
-		dx := (float64(p.X) - float64(m.x)) / float64(m.w)
-		dy := (float64(p.Y) - float64(m.y)) / float64(m.h)
-		return dx*dx+dy*dy <= 1
-	case maskPolygon:
-		pts := make([]math2d.Vec2, len(m.points))
-		for i, mp := range m.points {
-			pts[i] = math2d.Vec2{X: float32(mp.X), Y: float32(mp.Y)}
-		}
-		return pointInFilledSubpaths(p, []graphicsFlatSubpath{{pts: pts, closed: true}}, core.NonZero)
-	default:
-		return false
-	}
 }
 
 func cloneCanvasGradient(g *core.CanvasGradient) *core.CanvasGradient {

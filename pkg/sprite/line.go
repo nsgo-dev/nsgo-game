@@ -129,6 +129,10 @@ type Line struct {
 	// Antialiased appends a 1-point outer alpha-0 feather strip around stroke edges, joints,
 	// and caps in the same DrawVertices call to smooth diagonal edges.
 	Antialiased bool
+	// Blend selects how the line mixes with what is already in the drawing; zero is CompositeSourceOver.
+	Blend core.CompositeOp
+	// Mask, if set, clips or alpha-masks the line in drawing coordinates before drawing it.
+	Mask *Mask
 
 	cache lineMeshCache
 }
@@ -177,16 +181,46 @@ type lineMeshCache struct {
 }
 
 // Draw draws the polyline into d using Drawing.DrawVertices.
-// A nil receiver, nil drawing, fewer than two distinct finite points, or non-positive width draws nothing.
+// A nil receiver, nil drawing, fewer than two distinct finite points, empty mask, or non-positive width draws nothing.
 func (l *Line) Draw(d *core.Drawing) {
 	if l == nil || d == nil {
+		return
+	}
+	if l.Mask != nil && l.Mask.state() == maskEmpty {
 		return
 	}
 	l.ensureMesh()
 	if len(l.cache.vertices) < 3 {
 		return
 	}
+	masked := l.Mask != nil && l.Mask.state() == maskActive
+	blended := l.Blend != core.CompositeSourceOver
+	if !masked && !blended {
+		d.DrawVertices(l.cache.drawImg, l.cache.vertices)
+		return
+	}
+	if masked && l.Mask.needsOffscreen() {
+		if blended {
+			d.Save()
+			d.SetComposite(l.Blend)
+		}
+		l.Mask.drawOffscreen(d, func(md *core.Drawing) {
+			md.DrawVertices(l.cache.drawImg, l.cache.vertices)
+		})
+		if blended {
+			d.Restore()
+		}
+		return
+	}
+	d.Save()
+	if masked {
+		l.Mask.clip(d)
+	}
+	if blended {
+		d.SetComposite(l.Blend)
+	}
 	d.DrawVertices(l.cache.drawImg, l.cache.vertices)
+	d.Restore()
 }
 
 // Vertices returns the cached triangle list for l, rebuilding only when inputs changed.

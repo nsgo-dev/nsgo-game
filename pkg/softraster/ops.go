@@ -21,9 +21,9 @@ type Options struct {
 	Images map[string]image.Image
 }
 
-// RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels. It supports source-over and additive CompositeLighter blending, and bitmap FillText and StrokeText with recorded alignment and baseline offsets. Other composite modes currently follow source-over. A size that is not positive gives an empty image.
+// RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels. It implements all 26 W3C Compositing and Blending Level 1 core.CompositeOp modes (Porter-Duff and separable/non-separable Photoshop blend modes), scanline NonZero and EvenOdd clipping (DrawClip and DrawClipPath), and bitmap FillText and StrokeText with recorded alignment and baseline offsets. A size that is not positive gives an empty image.
 //
-// Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetLineWidth, SetLineDash, SetShadow, Clear, Rect + Fill/Stroke (including FillRect and StrokeRect), RoundRect, Arc, Ellipse, polygon paths (MoveTo, LineTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom (including offscreen drawings), DrawAtlas, and DrawVertices. Images and atlas sprites resolve against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require. It ignores Clip; [Rasterize] honors it.
+// Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetLineWidth, SetLineDash, SetShadow, SetComposite, Clear, Clip / ClipEvenOdd / ClipPath, Rect + Fill/Stroke (including FillRect and StrokeRect), RoundRect, Arc, Ellipse, polygon and Bezier paths (MoveTo, LineTo, QuadTo, CubicTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom (including offscreen drawings), DrawAtlas, and DrawVertices. Images and atlas sprites resolve against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require.
 func RenderOps(width, height int, d *core.Drawing, opt Options) *image.RGBA {
 	return renderOps(width, height, d, opt, 1, 0)
 }
@@ -62,6 +62,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 		shadowDX    float64
 		shadowDY    float64
 		shadowBlur  float64
+		clip        *clipMask
 	}
 	type pathRect struct {
 		x, y, w, h float64
@@ -84,6 +85,8 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 	var rects []pathRect
 	var subs []pathSub
 	var curSub []pathPt
+	var closedPt pathPt
+	hasClosedPt := false
 	decoded := make(map[string]image.Image)
 	offscreens := make(map[offscreenKey]image.Image)
 
@@ -204,6 +207,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			rects = rects[:0]
 			subs = subs[:0]
 			curSub = nil
+			hasClosedPt = false
 		case core.DrawRect:
 			rects = append(rects, pathRect{
 				x: float64(op.X), y: float64(op.Y),
@@ -216,6 +220,10 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			}
 		case core.DrawArc:
 			if pts := buildArcPoints(cur.m, float64(op.X), float64(op.Y), float64(op.R), float64(op.R), float64(op.A0), float64(op.A1), op.CCW); len(pts) > 0 {
+				if len(curSub) == 0 && hasClosedPt {
+					curSub = []pathPt{closedPt}
+					hasClosedPt = false
+				}
 				curSub = append(curSub, pts...)
 			}
 		case core.DrawEllipse:
@@ -232,75 +240,193 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			}
 			px, py := cur.m.apply(float64(op.X), float64(op.Y))
 			curSub = []pathPt{{x: px, y: py}}
+			hasClosedPt = false
 		case core.DrawLineTo:
+			if len(curSub) == 0 && hasClosedPt {
+				curSub = []pathPt{closedPt}
+				hasClosedPt = false
+			}
 			px, py := cur.m.apply(float64(op.X), float64(op.Y))
 			curSub = append(curSub, pathPt{x: px, y: py})
+		case core.DrawQuadTo, core.DrawCubicTo:
+			if len(curSub) == 0 && hasClosedPt {
+				curSub = []pathPt{closedPt}
+				hasClosedPt = false
+			}
+			c1x, c1y := cur.m.apply(float64(op.X1), float64(op.Y1))
+			c2x, c2y := c1x, c1y
+			if op.Kind == core.DrawCubicTo {
+				c2x, c2y = cur.m.apply(float64(op.X2), float64(op.Y2))
+			}
+			ex, ey := cur.m.apply(float64(op.X), float64(op.Y))
+			if len(curSub) == 0 {
+				curSub = []pathPt{{x: c1x, y: c1y}}
+			}
+			p0 := curSub[len(curSub)-1]
+			length := math.Hypot(c1x-p0.x, c1y-p0.y) + math.Hypot(c2x-c1x, c2y-c1y) + math.Hypot(ex-c2x, ey-c2y)
+			steps := min(256, max(8, int(math.Ceil(length/2))))
+			for k := 1; k <= steps; k++ {
+				t := float64(k) / float64(steps)
+				u := 1 - t
+				var px, py float64
+				if op.Kind == core.DrawQuadTo {
+					px = u*u*p0.x + 2*u*t*c1x + t*t*ex
+					py = u*u*p0.y + 2*u*t*c1y + t*t*ey
+				} else {
+					px = u*u*u*p0.x + 3*u*u*t*c1x + 3*u*t*t*c2x + t*t*t*ex
+					py = u*u*u*p0.y + 3*u*u*t*c1y + 3*u*t*t*c2y + t*t*t*ey
+				}
+				curSub = append(curSub, pathPt{x: px, y: py})
+			}
 		case core.DrawClosePath:
 			if len(curSub) > 0 {
+				closedPt = curSub[0]
+				hasClosedPt = true
 				subs = append(subs, pathSub{pts: curSub, closed: true})
 				curSub = nil
 			}
+		case core.DrawClip:
+			if cur.clip.empty() {
+				continue
+			}
+			full := dst.Bounds()
+			if len(rects) == 1 && len(subs) == 0 && len(curSub) < 3 && rects[0].m.b == 0 && rects[0].m.c == 0 {
+				rx, ry, rw, rh := normalizeRect(rects[0].x, rects[0].y, rects[0].w, rects[0].h)
+				if rw <= 0 || rh <= 0 {
+					cur.clip = &clipMask{}
+					continue
+				}
+				x0, y0 := rects[0].m.apply(rx, ry)
+				x1, y1 := rects[0].m.apply(rx+rw, ry+rh)
+				if x0 > x1 {
+					x0, x1 = x1, x0
+				}
+				if y0 > y1 {
+					y0, y1 = y1, y0
+				}
+				clipRect := image.Rect(
+					int(math.Ceil(x0-0.5)),
+					int(math.Ceil(y0-0.5)),
+					int(math.Ceil(x1-0.5)),
+					int(math.Ceil(y1-0.5)),
+				).Intersect(full)
+				cur.clip = intersectClipRect(cur.clip, clipRect)
+				continue
+			}
+			var clipSubs []pathSub
+			for _, r := range rects {
+				rx, ry, rw, rh := normalizeRect(r.x, r.y, r.w, r.h)
+				if rw <= 0 || rh <= 0 {
+					continue
+				}
+				p0x, p0y := r.m.apply(rx, ry)
+				p1x, p1y := r.m.apply(rx+rw, ry)
+				p2x, p2y := r.m.apply(rx+rw, ry+rh)
+				p3x, p3y := r.m.apply(rx, ry+rh)
+				clipSubs = append(clipSubs, pathSub{
+					pts:    []pathPt{{p0x, p0y}, {p1x, p1y}, {p2x, p2y}, {p3x, p3y}},
+					closed: true,
+				})
+			}
+			clipSubs = append(clipSubs, subs...)
+			if len(curSub) >= 3 {
+				clipSubs = append(clipSubs, pathSub{pts: curSub, closed: true})
+			}
+			cur.clip = intersectClipPolygons(cur.clip, full, clipSubs, op.EvenOdd)
 		case core.DrawFill:
+			if cur.clip.empty() {
+				continue
+			}
+			unbounded := isUnboundedComposite(cur.composite)
 			if cur.shadowColor != 0 && cur.shadowColor != core.Transparent {
 				shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
 				if shA > 0 {
 					shShift := affine{a: 1, d: 1, e: cur.shadowDX, f: cur.shadowDY}
 					for _, r := range rects {
-						fillTransformedRect(dst, shShift.mul(r.m), r.x, r.y, r.w, r.h, shR, shG, shB, shA, cur.composite)
+						fillTransformedRect(dst, cur.clip, shShift.mul(r.m), r.x, r.y, r.w, r.h, shR, shG, shB, shA, cur.composite)
 					}
 				}
 			}
 			sr, sg, sb, sa := premulFromColor(cur.fillColor, cur.alpha)
-			if sa <= 0 {
+			if sa <= 0 && !unbounded {
+				continue
+			}
+			if unbounded {
+				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
+					if sa <= 0 {
+						return
+					}
+					for _, r := range rects {
+						fillTransformedRect(tmp, nil, shift.mul(r.m), r.x, r.y, r.w, r.h, sr, sg, sb, sa, core.CompositeSourceOver)
+					}
+					if len(subs) > 0 || len(curSub) >= 3 {
+						all := shiftPathSubs(subs, curSub, true, shift)
+						fillPolygons(tmp, nil, all, op.EvenOdd, sr, sg, sb, sa, core.CompositeSourceOver)
+					}
+				})
 				continue
 			}
 			for _, r := range rects {
-				fillTransformedRect(dst, r.m, r.x, r.y, r.w, r.h, sr, sg, sb, sa, cur.composite)
+				fillTransformedRect(dst, cur.clip, r.m, r.x, r.y, r.w, r.h, sr, sg, sb, sa, cur.composite)
 			}
 			if len(subs) > 0 || len(curSub) >= 3 {
 				all := subs
 				if len(curSub) >= 3 {
 					all = append(slices.Clone(subs), pathSub{pts: curSub, closed: true})
 				}
-				fillPolygons(dst, all, op.EvenOdd, sr, sg, sb, sa, cur.composite)
+				fillPolygons(dst, cur.clip, all, op.EvenOdd, sr, sg, sb, sa, cur.composite)
 			}
 		case core.DrawStroke:
+			if cur.clip.empty() {
+				continue
+			}
+			unbounded := isUnboundedComposite(cur.composite)
 			sr, sg, sb, sa := premulFromColor(cur.strokeColor, cur.alpha)
-			if sa <= 0 || cur.lineWidth <= 0 {
+			if (sa <= 0 || cur.lineWidth <= 0) && !unbounded {
 				continue
 			}
 			scale := cur.m.scale()
 			lw := cur.lineWidth * scale
 			scaledDash := scaleDashPattern(cur.dash, scale)
-			for _, r := range rects {
-				if len(scaledDash) > 0 {
-					x, y, w, h := normalizeRect(r.x, r.y, r.w, r.h)
-					p0x, p0y := r.m.apply(x, y)
-					p1x, p1y := r.m.apply(x+w, y)
-					p2x, p2y := r.m.apply(x+w, y+h)
-					p3x, p3y := r.m.apply(x, y+h)
-					rSub := []pathSub{{
-						pts:    []pathPt{{p0x, p0y}, {p1x, p1y}, {p2x, p2y}, {p3x, p3y}},
-						closed: true,
-					}}
-					strokePolygonsDashed(dst, rSub, lw, scaledDash, sr, sg, sb, sa, cur.composite)
-				} else {
-					strokeTransformedRect(dst, r.m, r.x, r.y, r.w, r.h, cur.lineWidth, sr, sg, sb, sa, cur.composite)
+			drawStroke := func(target *image.RGBA, clip *clipMask, shift affine, comp core.CompositeOp) {
+				if sa <= 0 || cur.lineWidth <= 0 {
+					return
+				}
+				for _, r := range rects {
+					rm := shift.mul(r.m)
+					if len(scaledDash) > 0 {
+						x, y, w, h := normalizeRect(r.x, r.y, r.w, r.h)
+						p0x, p0y := rm.apply(x, y)
+						p1x, p1y := rm.apply(x+w, y)
+						p2x, p2y := rm.apply(x+w, y+h)
+						p3x, p3y := rm.apply(x, y+h)
+						rSub := []pathSub{{
+							pts:    []pathPt{{p0x, p0y}, {p1x, p1y}, {p2x, p2y}, {p3x, p3y}},
+							closed: true,
+						}}
+						strokePolygonsDashed(target, clip, rSub, lw, scaledDash, sr, sg, sb, sa, comp)
+					} else {
+						strokeTransformedRect(target, clip, rm, r.x, r.y, r.w, r.h, cur.lineWidth, sr, sg, sb, sa, comp)
+					}
+				}
+				if len(subs) > 0 || len(curSub) >= 2 {
+					all := shiftPathSubs(subs, curSub, false, shift)
+					if len(scaledDash) > 0 {
+						strokePolygonsDashed(target, clip, all, lw, scaledDash, sr, sg, sb, sa, comp)
+					} else {
+						strokePolygons(target, clip, all, lw, sr, sg, sb, sa, comp)
+					}
 				}
 			}
-			if len(subs) > 0 || len(curSub) >= 2 {
-				all := subs
-				if len(curSub) >= 2 {
-					all = append(slices.Clone(subs), pathSub{pts: curSub})
-				}
-				if len(scaledDash) > 0 {
-					strokePolygonsDashed(dst, all, lw, scaledDash, sr, sg, sb, sa, cur.composite)
-				} else {
-					strokePolygons(dst, all, lw, sr, sg, sb, sa, cur.composite)
-				}
+			if unbounded {
+				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
+					drawStroke(tmp, nil, shift, core.CompositeSourceOver)
+				})
+				continue
 			}
+			drawStroke(dst, cur.clip, identityAffine(), cur.composite)
 		case core.DrawFillText, core.DrawStrokeText:
-			if op.Text == "" {
+			if op.Text == "" || cur.clip.empty() {
 				continue
 			}
 			textColor := cur.fillColor
@@ -321,29 +447,76 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				if shA > 0 {
 					sx := tx + int(math.Round(cur.shadowDX))
 					sy := ty + int(math.Round(cur.shadowDY))
-					drawBitmapTextStyled(dst, sx, sy, op.Text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, cur.composite)
+					drawBitmapTextStyled(dst, cur.clip, sx, sy, op.Text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, cur.composite)
 				}
 			}
+			unbounded := isUnboundedComposite(cur.composite)
 			sr, sg, sb, sa := premulFromColor(textColor, cur.alpha)
-			if sa <= 0 {
+			if sa <= 0 && !unbounded {
 				continue
 			}
-			drawBitmapTextStyled(dst, tx, ty, op.Text, sr, sg, sb, sa, scale, strokeRadius, 0, cur.composite)
+			if unbounded {
+				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
+					if sa <= 0 {
+						return
+					}
+					drawBitmapTextStyled(tmp, nil, tx+int(shift.e), ty+int(shift.f), op.Text, sr, sg, sb, sa, scale, strokeRadius, 0, core.CompositeSourceOver)
+				})
+				continue
+			}
+			drawBitmapTextStyled(dst, cur.clip, tx, ty, op.Text, sr, sg, sb, sa, scale, strokeRadius, 0, cur.composite)
 		case core.DrawClear:
-			clearTransformedRect(dst, cur.m, float64(op.X), float64(op.Y), float64(op.W), float64(op.H))
+			if cur.clip.empty() {
+				continue
+			}
+			clearTransformedRect(dst, cur.clip, cur.m, float64(op.X), float64(op.Y), float64(op.W), float64(op.H))
 		case core.DrawImage:
-			if cur.alpha <= 0 {
+			if cur.clip.empty() {
+				continue
+			}
+			unbounded := isUnboundedComposite(cur.composite)
+			if cur.alpha <= 0 && !unbounded {
 				continue
 			}
 			src := d.Image(&op)
 			img := resolveImage(src)
-			if img == nil {
+			if (img == nil || img.Bounds().Empty()) && !unbounded {
+				continue
+			}
+			if unbounded {
+				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
+					if cur.alpha <= 0 || img == nil || img.Bounds().Empty() {
+						return
+					}
+					b := img.Bounds()
+					sx, sy, sw, sh := float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2)
+					dx, dy, dw, dh := float64(op.X), float64(op.Y), float64(op.W), float64(op.H)
+					if src != nil && src.Offscreen != nil {
+						scale := float64(src.Offscreen.EffectiveScale())
+						if sw == 0 && sh == 0 {
+							sw, sh = float64(b.Dx()), float64(b.Dy())
+							if dw == 0 && dh == 0 {
+								dw, dh = float64(src.Offscreen.Size.Width), float64(src.Offscreen.Size.Height)
+							}
+						} else {
+							if dw == 0 && dh == 0 {
+								dw, dh = sw, sh
+							}
+							sx, sy, sw, sh = sx*scale, sy*scale, sw*scale, sh*scale
+						}
+					} else {
+						if sw == 0 && sh == 0 {
+							sw, sh = float64(b.Dx()), float64(b.Dy())
+						}
+						if dw == 0 && dh == 0 {
+							dw, dh = sw, sh
+						}
+					}
+					drawTransformedImage(tmp, nil, shift.mul(cur.m), img, sx, sy, sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, core.CompositeSourceOver)
+				})
 				continue
 			}
 			b := img.Bounds()
-			if b.Empty() {
-				continue
-			}
 			sx, sy, sw, sh := float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2)
 			dx, dy, dw, dh := float64(op.X), float64(op.Y), float64(op.W), float64(op.H)
 			if src != nil && src.Offscreen != nil {
@@ -367,69 +540,102 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 					dw, dh = sw, sh
 				}
 			}
-			drawTransformedImage(dst, cur.m, img, sx, sy, sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, cur.composite)
+			drawTransformedImage(dst, cur.clip, cur.m, img, sx, sy, sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, cur.composite)
 		case core.DrawAtlas:
-			if cur.alpha <= 0 {
+			if cur.clip.empty() {
+				continue
+			}
+			unbounded := isUnboundedComposite(cur.composite)
+			if cur.alpha <= 0 && !unbounded {
 				continue
 			}
 			src := d.Image(&op)
-			if src == nil {
-				continue
+			var img image.Image
+			if src != nil {
+				img = resolveImage(src)
 			}
-			img := resolveImage(src)
-			if img == nil || img.Bounds().Empty() {
+			if (img == nil || img.Bounds().Empty()) && !unbounded {
 				continue
 			}
 			srcScale := 1.0
-			if src.Offscreen != nil {
+			if src != nil && src.Offscreen != nil {
 				srcScale = float64(src.Offscreen.EffectiveScale())
 			}
-			for _, s := range d.AtlasSprites(&op) {
-				// A sprite's zero Color is opaque white; any other Color multiplies the tile as DrawTintedImageFrom's does.
-				c := s.Color
-				if c == 0 {
-					c = core.RGB(0xffffff)
+			drawAtlas := func(target *image.RGBA, clip *clipMask, shift affine, comp core.CompositeOp) {
+				if cur.alpha <= 0 || img == nil || img.Bounds().Empty() {
+					return
 				}
-				if c&0xff == 0 {
-					continue
+				baseM := shift.mul(cur.m)
+				for _, s := range d.AtlasSprites(&op) {
+					// A sprite's zero Color is opaque white; any other Color multiplies the tile as DrawTintedImageFrom's does.
+					c := s.Color
+					if c == 0 {
+						c = core.RGB(0xffffff)
+					}
+					if c&0xff == 0 {
+						continue
+					}
+					t := s.Transform
+					m := baseM.mul(affine{
+						a: float64(t.A), b: float64(t.B),
+						c: float64(t.C), d: float64(t.D),
+						e: float64(t.TX), f: float64(t.TY),
+					})
+					sw, sh := float64(s.Rect.Size.Width), float64(s.Rect.Size.Height)
+					drawTransformedImage(target, clip, m, img, float64(s.Rect.Origin.X)*srcScale, float64(s.Rect.Origin.Y)*srcScale, sw*srcScale, sh*srcScale, 0, 0, sw, sh, cur.alpha, true, c, comp)
 				}
-				t := s.Transform
-				m := cur.m.mul(affine{
-					a: float64(t.A), b: float64(t.B),
-					c: float64(t.C), d: float64(t.D),
-					e: float64(t.TX), f: float64(t.TY),
-				})
-				sw, sh := float64(s.Rect.Size.Width), float64(s.Rect.Size.Height)
-				drawTransformedImage(dst, m, img, float64(s.Rect.Origin.X)*srcScale, float64(s.Rect.Origin.Y)*srcScale, sw*srcScale, sh*srcScale, 0, 0, sw, sh, cur.alpha, true, c, cur.composite)
 			}
+			if unbounded {
+				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
+					drawAtlas(tmp, nil, shift, core.CompositeSourceOver)
+				})
+				continue
+			}
+			drawAtlas(dst, cur.clip, identityAffine(), cur.composite)
 		case core.DrawVertices:
+			if cur.clip.empty() {
+				continue
+			}
+			unbounded := isUnboundedComposite(cur.composite)
 			vertices := d.MeshVertices(&op)
-			if cur.alpha <= 0 || len(vertices) < 3 {
+			if (cur.alpha <= 0 || len(vertices) < 3) && !unbounded {
 				continue
 			}
 			src := d.Image(&op)
-			if src == nil {
+			var img image.Image
+			if src != nil {
+				img = resolveImage(src)
+			}
+			if (img == nil || img.Bounds().Empty()) && !unbounded {
 				continue
 			}
-			img := resolveImage(src)
-			if img == nil || img.Bounds().Empty() {
-				continue
-			}
-			b := img.Bounds()
-			ptsW, ptsH := float64(b.Dx()), float64(b.Dy())
-			if src.Offscreen != nil {
-				if src.Offscreen.Size.Width > 0 && src.Offscreen.Size.Height > 0 {
-					ptsW = float64(src.Offscreen.Size.Width)
-					ptsH = float64(src.Offscreen.Size.Height)
+			drawVerts := func(target *image.RGBA, clip *clipMask, shift affine, comp core.CompositeOp) {
+				if cur.alpha <= 0 || len(vertices) < 3 || img == nil || img.Bounds().Empty() {
+					return
 				}
-			} else if src.Size.Width > 0 && src.Size.Height > 0 {
-				ptsW = float64(src.Size.Width)
-				ptsH = float64(src.Size.Height)
+				b := img.Bounds()
+				ptsW, ptsH := float64(b.Dx()), float64(b.Dy())
+				if src.Offscreen != nil {
+					if src.Offscreen.Size.Width > 0 && src.Offscreen.Size.Height > 0 {
+						ptsW = float64(src.Offscreen.Size.Width)
+						ptsH = float64(src.Offscreen.Size.Height)
+					}
+				} else if src.Size.Width > 0 && src.Size.Height > 0 {
+					ptsW = float64(src.Size.Width)
+					ptsH = float64(src.Size.Height)
+				}
+				if !(ptsW > 0) || !(ptsH > 0) || math.IsInf(ptsW, 0) || math.IsInf(ptsH, 0) {
+					return
+				}
+				drawVerticesMesh(target, target.Bounds(), clip, shift.mul(cur.m), img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, comp)
 			}
-			if !(ptsW > 0) || !(ptsH > 0) || math.IsInf(ptsW, 0) || math.IsInf(ptsH, 0) {
+			if unbounded {
+				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
+					drawVerts(tmp, nil, shift, core.CompositeSourceOver)
+				})
 				continue
 			}
-			drawVerticesMesh(dst, dst.Bounds(), cur.m, img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, cur.composite)
+			drawVerts(dst, cur.clip, identityAffine(), cur.composite)
 		}
 	}
 
@@ -512,9 +718,9 @@ func normalizeRect(x, y, w, h float64) (float64, float64, float64, float64) {
 	return x, y, w, h
 }
 
-func fillTransformedRect(dst *image.RGBA, m affine, x, y, w, h, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func fillTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h, sr, sg, sb, sa float64, composite core.CompositeOp) {
 	x, y, w, h = normalizeRect(x, y, w, h)
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || clip.empty() {
 		return
 	}
 	inv, ok := m.invert()
@@ -526,20 +732,28 @@ func fillTransformedRect(dst *image.RGBA, m affine, x, y, w, h, sr, sg, sb, sa f
 	if !visible {
 		return
 	}
+	cb := clip.rect(b)
+	minX = max(minX, cb.Min.X)
+	minY = max(minY, cb.Min.Y)
+	maxX = min(maxX, cb.Max.X)
+	maxY = min(maxY, cb.Max.Y)
 	for py := minY; py < maxY; py++ {
 		cy := float64(py) + 0.5
 		for px := minX; px < maxX; px++ {
+			if clip != nil && !clip.contains(px, py) {
+				continue
+			}
 			lx, ly := inv.apply(float64(px)+0.5, cy)
 			if lx >= x && lx < x+w && ly >= y && ly < y+h {
-				blend(dst, px, py, sr, sg, sb, sa, composite)
+				blend(dst, nil, px, py, sr, sg, sb, sa, composite)
 			}
 		}
 	}
 }
 
-func strokeTransformedRect(dst *image.RGBA, m affine, x, y, w, h, lineWidth, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func strokeTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h, lineWidth, sr, sg, sb, sa float64, composite core.CompositeOp) {
 	x, y, w, h = normalizeRect(x, y, w, h)
-	if (w <= 0 && h <= 0) || lineWidth <= 0 {
+	if (w <= 0 && h <= 0) || lineWidth <= 0 || clip.empty() {
 		return
 	}
 	inv, ok := m.invert()
@@ -556,9 +770,17 @@ func strokeTransformedRect(dst *image.RGBA, m affine, x, y, w, h, lineWidth, sr,
 	if !visible {
 		return
 	}
+	cb := clip.rect(b)
+	minX = max(minX, cb.Min.X)
+	minY = max(minY, cb.Min.Y)
+	maxX = min(maxX, cb.Max.X)
+	maxY = min(maxY, cb.Max.Y)
 	for py := minY; py < maxY; py++ {
 		cy := float64(py) + 0.5
 		for px := minX; px < maxX; px++ {
+			if clip != nil && !clip.contains(px, py) {
+				continue
+			}
 			lx, ly := inv.apply(float64(px)+0.5, cy)
 			if lx < ox || lx >= ox+ow || ly < oy || ly >= oy+oh {
 				continue
@@ -566,14 +788,14 @@ func strokeTransformedRect(dst *image.RGBA, m affine, x, y, w, h, lineWidth, sr,
 			if hasHole && lx > ix0 && lx < ix1 && ly > iy0 && ly < iy1 {
 				continue
 			}
-			blend(dst, px, py, sr, sg, sb, sa, composite)
+			blend(dst, nil, px, py, sr, sg, sb, sa, composite)
 		}
 	}
 }
 
-func clearTransformedRect(dst *image.RGBA, m affine, x, y, w, h float64) {
+func clearTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h float64) {
 	x, y, w, h = normalizeRect(x, y, w, h)
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || clip.empty() {
 		return
 	}
 	inv, ok := m.invert()
@@ -585,9 +807,17 @@ func clearTransformedRect(dst *image.RGBA, m affine, x, y, w, h float64) {
 	if !visible {
 		return
 	}
+	cb := clip.rect(b)
+	minX = max(minX, cb.Min.X)
+	minY = max(minY, cb.Min.Y)
+	maxX = min(maxX, cb.Max.X)
+	maxY = min(maxY, cb.Max.Y)
 	for py := minY; py < maxY; py++ {
 		cy := float64(py) + 0.5
 		for px := minX; px < maxX; px++ {
+			if clip != nil && !clip.contains(px, py) {
+				continue
+			}
 			lx, ly := inv.apply(float64(px)+0.5, cy)
 			if lx >= x && lx < x+w && ly >= y && ly < y+h {
 				off := dst.PixOffset(px, py)
@@ -600,8 +830,8 @@ func clearTransformedRect(dst *image.RGBA, m affine, x, y, w, h float64) {
 	}
 }
 
-func drawTransformedImage(dst *image.RGBA, m affine, src image.Image, sx, sy, sw, sh, dx, dy, dw, dh, alpha float64, tinted bool, tint core.Color, composite core.CompositeOp) {
-	if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+func drawTransformedImage(dst *image.RGBA, clip *clipMask, m affine, src image.Image, sx, sy, sw, sh, dx, dy, dw, dh, alpha float64, tinted bool, tint core.Color, composite core.CompositeOp) {
+	if sw == 0 || sh == 0 || dw == 0 || dh == 0 || clip.empty() {
 		return
 	}
 	inv, ok := m.invert()
@@ -614,6 +844,11 @@ func drawTransformedImage(dst *image.RGBA, m affine, src image.Image, sx, sy, sw
 	if !visible {
 		return
 	}
+	cb := clip.rect(db)
+	minX = max(minX, cb.Min.X)
+	minY = max(minY, cb.Min.Y)
+	maxX = min(maxX, cb.Max.X)
+	maxY = min(maxY, cb.Max.Y)
 	var tr, tg, tb, ta float64 = 1, 1, 1, 1
 	if tinted && tint != core.RGB(0xffffff) {
 		ta = float64(tint&0xff) / 255
@@ -628,6 +863,9 @@ func drawTransformedImage(dst *image.RGBA, m affine, src image.Image, sx, sy, sw
 	for py := minY; py < maxY; py++ {
 		cy := float64(py) + 0.5
 		for px := minX; px < maxX; px++ {
+			if clip != nil && !clip.contains(px, py) {
+				continue
+			}
 			lx, ly := inv.apply(float64(px)+0.5, cy)
 			if lx < nx || lx >= nx+nw || ly < ny || ly >= ny+nh {
 				continue
@@ -648,7 +886,7 @@ func drawTransformedImage(dst *image.RGBA, m affine, src image.Image, sx, sy, sw
 			sg := (float64(g16) / 65535) * tg * effA
 			sbVal := (float64(b16) / 65535) * tb * effA
 			sa := (float64(a16) / 65535) * effA
-			blend(dst, px, py, sr, sg, sbVal, sa, composite)
+			blend(dst, nil, px, py, sr, sg, sbVal, sa, composite)
 		}
 	}
 }
@@ -658,8 +896,14 @@ type meshVert struct {
 	r, g, b, a float64
 }
 
-func drawVerticesMesh(dst *image.RGBA, clip image.Rectangle, m affine, src image.Image, ptsW, ptsH float64, vertices []core.CanvasVertex, alpha float64, nearest bool, composite core.CompositeOp) {
-	db := dst.Bounds().Intersect(clip)
+func drawVerticesMesh(dst *image.RGBA, clipRect image.Rectangle, mask *clipMask, m affine, src image.Image, ptsW, ptsH float64, vertices []core.CanvasVertex, alpha float64, nearest bool, composite core.CompositeOp) {
+	if mask.empty() {
+		return
+	}
+	db := dst.Bounds().Intersect(clipRect)
+	if mask != nil {
+		db = db.Intersect(mask.bounds)
+	}
 	if db.Empty() {
 		return
 	}
@@ -792,7 +1036,10 @@ func drawVerticesMesh(dst *image.RGBA, clip image.Rectangle, m affine, src image
 				sr := tr * vr * alpha
 				sg := tg * vg * alpha
 				sbVal := tb * vb * alpha
-				blend(dst, px, py, sr, sg, sbVal, sa, composite)
+				if mask != nil && !mask.contains(px, py) {
+					continue
+				}
+				blend(dst, nil, px, py, sr, sg, sbVal, sa, composite)
 			}
 		}
 	}
@@ -809,37 +1056,8 @@ func premulFromColor(c core.Color, globalAlpha float64) (r, g, b, a float64) {
 	return r, g, b, a
 }
 
-func blend(dst *image.RGBA, x, y int, sr, sg, sb, sa float64, composite core.CompositeOp) {
-	off := dst.PixOffset(x, y)
-	if composite == core.CompositeLighter {
-		off := dst.PixOffset(x, y)
-		dst.Pix[off] = toByte(float64(dst.Pix[off])/255 + sr)
-		dst.Pix[off+1] = toByte(float64(dst.Pix[off+1])/255 + sg)
-		dst.Pix[off+2] = toByte(float64(dst.Pix[off+2])/255 + sb)
-		dst.Pix[off+3] = toByte(float64(dst.Pix[off+3])/255 + sa)
-		return
-	}
-	if sa >= 1 {
-		dst.Pix[off] = toByte(sr)
-		dst.Pix[off+1] = toByte(sg)
-		dst.Pix[off+2] = toByte(sb)
-		dst.Pix[off+3] = 255
-		return
-	}
-	invA := 1 - sa
-	dr := float64(dst.Pix[off]) / 255
-	dg := float64(dst.Pix[off+1]) / 255
-	db := float64(dst.Pix[off+2]) / 255
-	da := float64(dst.Pix[off+3]) / 255
-
-	dst.Pix[off] = toByte(sr + dr*invA)
-	dst.Pix[off+1] = toByte(sg + dg*invA)
-	dst.Pix[off+2] = toByte(sb + db*invA)
-	dst.Pix[off+3] = toByte(sa + da*invA)
-}
-
 func clamp01(v float64) float64 {
-	if v < 0 {
+	if math.IsNaN(v) || v < 0 {
 		return 0
 	}
 	if v > 1 {
@@ -870,13 +1088,157 @@ type scanCrossing struct {
 	dir int
 }
 
+func shiftPathSubs(subs []pathSub, curSub []pathPt, closeCur bool, shift affine) []pathSub {
+	needShift := shift.a != 1 || shift.b != 0 || shift.c != 0 || shift.d != 1 || shift.e != 0 || shift.f != 0
+	minPts := 2
+	if closeCur {
+		minPts = 3
+	}
+	if !needShift {
+		if len(curSub) >= minPts {
+			return append(slices.Clone(subs), pathSub{pts: curSub, closed: closeCur})
+		}
+		return subs
+	}
+	out := make([]pathSub, 0, len(subs)+1)
+	for _, sub := range subs {
+		pts := make([]pathPt, len(sub.pts))
+		for i, p := range sub.pts {
+			px, py := shift.apply(p.x, p.y)
+			pts[i] = pathPt{x: px, y: py}
+		}
+		out = append(out, pathSub{pts: pts, closed: sub.closed})
+	}
+	if len(curSub) >= minPts {
+		pts := make([]pathPt, len(curSub))
+		for i, p := range curSub {
+			px, py := shift.apply(p.x, p.y)
+			pts[i] = pathPt{x: px, y: py}
+		}
+		out = append(out, pathSub{pts: pts, closed: closeCur})
+	}
+	return out
+}
+
+func intersectClipPolygons(cur *clipMask, full image.Rectangle, subs []pathSub, evenOdd bool) *clipMask {
+	cb := cur.rect(full)
+	if cb.Empty() || len(subs) == 0 {
+		return &clipMask{}
+	}
+	var edges []polyEdge
+	minY, maxY := math.Inf(1), math.Inf(-1)
+	for _, sub := range subs {
+		n := len(sub.pts)
+		if n < 3 {
+			continue
+		}
+		for i := range n {
+			p0 := sub.pts[i]
+			p1 := sub.pts[(i+1)%n]
+			if p0.y == p1.y {
+				continue
+			}
+			edges = append(edges, polyEdge{x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y})
+			if p0.y < minY {
+				minY = p0.y
+			}
+			if p1.y < minY {
+				minY = p1.y
+			}
+			if p0.y > maxY {
+				maxY = p0.y
+			}
+			if p1.y > maxY {
+				maxY = p1.y
+			}
+		}
+	}
+	if len(edges) == 0 {
+		return &clipMask{}
+	}
+	yStart := max(cb.Min.Y, int(math.Floor(minY)))
+	yEnd := min(cb.Max.Y, int(math.Ceil(maxY)))
+	if yStart >= yEnd {
+		return &clipMask{}
+	}
+	w := cb.Dx()
+	h := cb.Dy()
+	bits := make([]byte, w*h)
+	bMinX, bMinY := w, h
+	bMaxX, bMaxY := -1, -1
+	var crossings []scanCrossing
+	for py := yStart; py < yEnd; py++ {
+		cy := float64(py) + 0.5
+		crossings = crossings[:0]
+		for _, e := range edges {
+			if e.y0 <= cy && e.y1 > cy {
+				ix := e.x0 + (cy-e.y0)*(e.x1-e.x0)/(e.y1-e.y0)
+				crossings = append(crossings, scanCrossing{x: ix, dir: 1})
+			} else if e.y1 <= cy && e.y0 > cy {
+				ix := e.x0 + (cy-e.y0)*(e.x1-e.x0)/(e.y1-e.y0)
+				crossings = append(crossings, scanCrossing{x: ix, dir: -1})
+			}
+		}
+		if len(crossings) < 2 {
+			continue
+		}
+		slices.SortFunc(crossings, func(a, b scanCrossing) int {
+			return cmp.Compare(a.x, b.x)
+		})
+		winding := 0
+		inside := false
+		spanStart := 0.0
+		rowIdx := (py - cb.Min.Y) * w
+		for _, c := range crossings {
+			winding += c.dir
+			nowInside := winding != 0
+			if evenOdd {
+				nowInside = (winding & 1) != 0
+			}
+			if !inside && nowInside {
+				spanStart = c.x
+				inside = true
+			} else if inside && !nowInside {
+				px0 := max(cb.Min.X, int(math.Ceil(spanStart-0.5)))
+				px1 := min(cb.Max.X, int(math.Ceil(c.x-0.5)))
+				for px := px0; px < px1; px++ {
+					if cur != nil && !cur.contains(px, py) {
+						continue
+					}
+					lx := px - cb.Min.X
+					ly := py - cb.Min.Y
+					bits[rowIdx+lx] = 1
+					if lx < bMinX {
+						bMinX = lx
+					}
+					if lx > bMaxX {
+						bMaxX = lx
+					}
+					if ly < bMinY {
+						bMinY = ly
+					}
+					if ly > bMaxY {
+						bMaxY = ly
+					}
+				}
+				inside = false
+			}
+		}
+	}
+	if bMaxX < bMinX {
+		return &clipMask{}
+	}
+	return cropClipBits(cb, bits, bMinX, bMinY, bMaxX, bMaxY)
+}
+
 // fillPolygons rasterizes all polygon subpaths together with scanline winding (nonzero or even-odd), blending each covered pixel once so adjacent tiles sharing an edge neither crack nor double-blend.
-func fillPolygons(dst *image.RGBA, subs []pathSub, evenOdd bool, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func fillPolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, evenOdd bool, sr, sg, sb, sa float64, composite core.CompositeOp) {
 	b := dst.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || clip.empty() {
 		return
 	}
+	cb := clip.rect(b)
 	var edges []polyEdge
 	minY, maxY := math.Inf(1), math.Inf(-1)
 	for _, sub := range subs {
@@ -908,8 +1270,8 @@ func fillPolygons(dst *image.RGBA, subs []pathSub, evenOdd bool, sr, sg, sb, sa 
 	if len(edges) == 0 {
 		return
 	}
-	yStart := max(0, int(math.Floor(minY)))
-	yEnd := min(h, int(math.Ceil(maxY)))
+	yStart := max(cb.Min.Y, int(math.Floor(minY)))
+	yEnd := min(cb.Max.Y, int(math.Ceil(maxY)))
 	var crossings []scanCrossing
 	for py := yStart; py < yEnd; py++ {
 		cy := float64(py) + 0.5
@@ -942,10 +1304,10 @@ func fillPolygons(dst *image.RGBA, subs []pathSub, evenOdd bool, sr, sg, sb, sa 
 				spanStart = c.x
 				inside = true
 			} else if inside && !nowInside {
-				px0 := max(0, int(math.Ceil(spanStart-0.5)))
-				px1 := min(w, int(math.Ceil(c.x-0.5)))
+				px0 := max(cb.Min.X, int(math.Ceil(spanStart-0.5)))
+				px1 := min(cb.Max.X, int(math.Ceil(c.x-0.5)))
 				for px := px0; px < px1; px++ {
-					blend(dst, px, py, sr, sg, sb, sa, composite)
+					blend(dst, clip, px, py, sr, sg, sb, sa, composite)
 				}
 				inside = false
 			}
@@ -953,12 +1315,13 @@ func fillPolygons(dst *image.RGBA, subs []pathSub, evenOdd bool, sr, sg, sb, sa 
 	}
 }
 
-func strokePolygons(dst *image.RGBA, subs []pathSub, lineWidth, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func strokePolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, lineWidth, sr, sg, sb, sa float64, composite core.CompositeOp) {
 	b := dst.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 || lineWidth <= 0 {
+	if w <= 0 || h <= 0 || lineWidth <= 0 || clip.empty() {
 		return
 	}
+	cb := clip.rect(b)
 	half := lineWidth / 2
 	halfSq := half * half
 	for _, sub := range subs {
@@ -973,15 +1336,18 @@ func strokePolygons(dst *image.RGBA, subs []pathSub, lineWidth, sr, sg, sb, sa f
 		for i := range segCount {
 			p0 := sub.pts[i]
 			p1 := sub.pts[(i+1)%n]
-			minX := max(0, int(math.Floor(min(p0.x, p1.x)-half)))
-			maxX := min(w, int(math.Ceil(max(p0.x, p1.x)+half)))
-			minY := max(0, int(math.Floor(min(p0.y, p1.y)-half)))
-			maxY := min(h, int(math.Ceil(max(p0.y, p1.y)+half)))
+			minX := max(cb.Min.X, int(math.Floor(min(p0.x, p1.x)-half)))
+			maxX := min(cb.Max.X, int(math.Ceil(max(p0.x, p1.x)+half)))
+			minY := max(cb.Min.Y, int(math.Floor(min(p0.y, p1.y)-half)))
+			maxY := min(cb.Max.Y, int(math.Ceil(max(p0.y, p1.y)+half)))
 			dx, dy := p1.x-p0.x, p1.y-p0.y
 			lenSq := dx*dx + dy*dy
 			for py := minY; py < maxY; py++ {
 				cy := float64(py) + 0.5
 				for px := minX; px < maxX; px++ {
+					if clip != nil && !clip.contains(px, py) {
+						continue
+					}
 					cx := float64(px) + 0.5
 					t := 0.0
 					if lenSq > 0 {
@@ -990,7 +1356,7 @@ func strokePolygons(dst *image.RGBA, subs []pathSub, lineWidth, sr, sg, sb, sa f
 					qx, qy := p0.x+t*dx, p0.y+t*dy
 					ddx, ddy := cx-qx, cy-qy
 					if ddx*ddx+ddy*ddy <= halfSq {
-						blend(dst, px, py, sr, sg, sb, sa, composite)
+						blend(dst, nil, px, py, sr, sg, sb, sa, composite)
 					}
 				}
 			}
