@@ -32,6 +32,9 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 	if err != nil {
 		return nil, err
 	}
+	if sceneHasMixedLights(doc) {
+		return bakeSceneMixed(doc, resolver, scenePath, opts)
+	}
 
 	root := scene3d.NewNode("")
 	built, err := scenemodel.Build(doc, root, resolver)

@@ -55,6 +55,10 @@ type PartLightmap struct {
 	Texture *LightmapTexture
 	// DirectionalTexture is an optional companion L1 SH directional lightmap texture.
 	DirectionalTexture *LightmapTexture
+	// ShadowmaskTexture is an optional companion 4-channel linear RGBA8 static shadowmask texture for mixed lights.
+	ShadowmaskTexture *LightmapTexture
+	// ShadowmaskLights lists up to 4 scene light object IDs corresponding to the R, G, B, and A channels of ShadowmaskTexture.
+	ShadowmaskLights []string
 	// UVTransform maps UV2 (TEXCOORD_1) into the lightmap atlas sub-rectangle.
 	UVTransform render3d.UVTransform
 	// Encoding specifies how Texture texels decode to linear irradiance.
@@ -237,9 +241,10 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 	}
 
 	type atlasEntry struct {
-		doc render3d.LightmapAtlasDoc
-		tex *LightmapTexture
-		dir *LightmapTexture
+		doc        render3d.LightmapAtlasDoc
+		tex        *LightmapTexture
+		dir        *LightmapTexture
+		shadowmask *LightmapTexture
 	}
 	atlases := make(map[string]atlasEntry, len(sidecar.Atlases))
 	for _, a := range sidecar.Atlases {
@@ -296,7 +301,24 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 				Sampler:  render3d.SamplerLinearClamp(),
 			}
 		}
-		atlases[a.ID] = atlasEntry{doc: a, tex: lt, dir: dirTex}
+		var smTex *LightmapTexture
+		if a.ShadowmaskPath != "" {
+			ir, ok := b.models.(ImageResolver)
+			if !ok {
+				return fmt.Errorf("scenemodel: lightmap sidecar %q atlas %q shadowmask %q: requires ImageResolver", sidecarPath, a.ID, a.ShadowmaskPath)
+			}
+			simg, err := ir.Image(a.ShadowmaskPath)
+			if err != nil {
+				return fmt.Errorf("scenemodel: lightmap sidecar %q atlas %q shadowmask %q: %w", sidecarPath, a.ID, a.ShadowmaskPath, err)
+			}
+			smTex = &LightmapTexture{
+				Name:     a.ShadowmaskPath,
+				Image:    simg,
+				Encoding: render3d.LightmapLinear,
+				Sampler:  render3d.SamplerLinearClamp(),
+			}
+		}
+		atlases[a.ID] = atlasEntry{doc: a, tex: lt, dir: dirTex, shadowmask: smTex}
 	}
 
 	// Index built parts per object ID in deterministic document order.
@@ -371,6 +393,8 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 		part.Lightmap = &PartLightmap{
 			Texture:            atlas.tex,
 			DirectionalTexture: atlas.dir,
+			ShadowmaskTexture:  atlas.shadowmask,
+			ShadowmaskLights:   slices.Clone(atlas.doc.ShadowmaskLights),
 			UVTransform: render3d.UVTransform{
 				Scale:  [2]float32{entry.Scale[0], entry.Scale[1]},
 				Offset: [2]float32{entry.Offset[0], entry.Offset[1]},

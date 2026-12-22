@@ -28,10 +28,78 @@ const (
 	PBRLightmapTextureBinding uint32 = 1
 	// PBRLightmapSamplerBinding is the @binding index of the baked lightmap sampler inside [PBRLightmapGroup].
 	PBRLightmapSamplerBinding uint32 = 2
+	// PBRLightmapDirectionalTextureBinding is the @binding index of the 2D linear L1 dominant-direction lightmap texture inside [PBRLightmapGroup] (bindings 3..6 remain reserved for optional lit decal bindings).
+	PBRLightmapDirectionalTextureBinding uint32 = 7
+	// PBRLightmapShadowmaskTextureBinding is the @binding index of the 2D linear RGBA8 shadowmask texture inside [PBRLightmapGroup].
+	PBRLightmapShadowmaskTextureBinding uint32 = 8
 
-	// PBRLightmapUniformSize is the byte size of struct PBRLightmapUniform in [PBRLightmapBindingsWGSL]: model (64) + normal_matrix (64) + uv_transform (16) + lm_params (16) + ambient_fallback (16) + tex_uv_transform (16) = 192 bytes.
-	PBRLightmapUniformSize = 2*64 + 4*16
+	// PBRLightmapUniformSize is the byte size of struct PBRLightmapUniform in [PBRLightmapBindingsWGSL]: model (64) + normal_matrix (64) + uv_transform (16) + lm_params (16) + ambient_fallback (16) + tex_uv_transform (16) + dir_params (16) + shadowmask_targets (16) = 224 bytes.
+	PBRLightmapUniformSize = 2*64 + 6*16
 )
+
+// ShadowmaskLightKind identifies which light array in [LightRig] a shadowmask RGBA channel modulates.
+type ShadowmaskLightKind uint8
+
+const (
+	// ShadowmaskNone disables shadowmask modulation for this channel.
+	ShadowmaskNone ShadowmaskLightKind = iota
+	// ShadowmaskDirectional targets LightRig.Directional[Index].
+	ShadowmaskDirectional
+	// ShadowmaskPoint targets LightRig.Point[Index].
+	ShadowmaskPoint
+	// ShadowmaskSpot targets LightRig.Spot[Index].
+	ShadowmaskSpot
+)
+
+// ShadowmaskChannel binds one RGBA channel (0=R, 1=G, 2=B, 3=A) of a baked shadowmask texture to a real-time [LightRig] light slot.
+type ShadowmaskChannel struct {
+	Kind  ShadowmaskLightKind
+	Index int
+}
+
+// Validate checks that c references a valid light kind and in-range [LightRig] slot.
+func (c ShadowmaskChannel) Validate() error {
+	switch c.Kind {
+	case ShadowmaskNone:
+		return nil
+	case ShadowmaskDirectional:
+		if c.Index < 0 || c.Index >= MaxDirectionalLights {
+			return fmt.Errorf("%w: shadowmask directional light index %d out of range [0, %d)", ErrInvalidLightmap, c.Index, MaxDirectionalLights)
+		}
+		return nil
+	case ShadowmaskPoint:
+		if c.Index < 0 || c.Index >= MaxPointLights {
+			return fmt.Errorf("%w: shadowmask point light index %d out of range [0, %d)", ErrInvalidLightmap, c.Index, MaxPointLights)
+		}
+		return nil
+	case ShadowmaskSpot:
+		if c.Index < 0 || c.Index >= MaxSpotLights {
+			return fmt.Errorf("%w: shadowmask spot light index %d out of range [0, %d)", ErrInvalidLightmap, c.Index, MaxSpotLights)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: unknown shadowmask light kind %d", ErrInvalidLightmap, c.Kind)
+	}
+}
+
+// Encode packs c into the compact uint32 slot code expected by struct PBRLightmapUniform.shadowmask_targets in [PBRLightmapBindingsWGSL].
+func (c ShadowmaskChannel) Encode() uint32 {
+	switch c.Kind {
+	case ShadowmaskDirectional:
+		if c.Index >= 0 && c.Index < MaxDirectionalLights {
+			return uint32(1 + c.Index)
+		}
+	case ShadowmaskPoint:
+		if c.Index >= 0 && c.Index < MaxPointLights {
+			return uint32(16 + c.Index)
+		}
+	case ShadowmaskSpot:
+		if c.Index >= 0 && c.Index < MaxSpotLights {
+			return uint32(32 + c.Index)
+		}
+	}
+	return 0
+}
 
 // MaterialBindingsWGSLForGroup returns [MaterialBindingsWGSL] with every @group(1) binding moved to @group(group), for pipelines whose group 1 already holds another bind group such as [LightGroup].
 func MaterialBindingsWGSLForGroup(group uint32) string {
@@ -46,6 +114,8 @@ const pbrLightmapUniformStructWGSL = `struct PBRLightmapUniform {
 	lm_params: vec4<f32>,
 	ambient_fallback: vec4<f32>,
 	tex_uv_transform: vec4<f32>,
+	dir_params: vec4<f32>,
+	shadowmask_targets: vec4<u32>,
 }
 
 `
@@ -81,7 +151,98 @@ fn pbr_decode_lightmap(sample: vec4<f32>, encoding: f32, max_range: f32) -> vec3
 	return sample.rgb / d;
 }
 
-fn shade_pbr_direct_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32) -> vec3<f32> {
+fn pbr_specular_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
+	let ndotl = dot(n, l);
+	let ndotv_raw = dot(n, v);
+	if (ndotl <= 0.0 || ndotv_raw <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let ndotv = max(ndotv_raw, 1e-4);
+	let m = clamp(metallic, 0.0, 1.0);
+	let r = clamp(roughness, 0.045, 1.0);
+	let a = r * r;
+	let a2 = a * a;
+	let pi = 3.14159265;
+	let f0 = mix(vec3<f32>(0.04, 0.04, 0.04), base_color, m);
+	let h_raw = v + l;
+	let h_len2 = dot(h_raw, h_raw);
+	if (h_len2 <= 1e-8) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let h = h_raw / sqrt(h_len2);
+	let ndoth = max(dot(n, h), 0.0);
+	let vdoth = max(dot(v, h), 0.0);
+
+	let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+	let d = a2 / (pi * denom * denom);
+
+	let gv = ndotl * sqrt(max(ndotv * ndotv * (1.0 - a2) + a2, 0.0));
+	let gl = ndotv * sqrt(max(ndotl * ndotl * (1.0 - a2) + a2, 0.0));
+	let vis = 0.5 / max(gv + gl, 1e-6);
+
+	let t = clamp(1.0 - vdoth, 0.0, 1.0);
+	let t2 = t * t;
+	let f = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * (t2 * t2 * t);
+	return d * vis * f;
+}
+
+fn pbr_directional_lightmap_dir(geom_n: vec3<f32>, dir_sample: vec4<f32>) -> vec3<f32> {
+	let raw = dir_sample.xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
+	let len2 = dot(raw, raw);
+	if (len2 > 1e-6) {
+		return raw / sqrt(len2);
+	}
+	return geom_n;
+}
+
+fn pbr_directional_lightmap_diffuse_mod(geom_n: vec3<f32>, n: vec3<f32>, dir_sample: vec4<f32>) -> f32 {
+	let coherence = clamp(dir_sample.w, 0.0, 1.0);
+	if (coherence <= 1e-4) {
+		return 1.0;
+	}
+	let dom_dir = pbr_directional_lightmap_dir(geom_n, dir_sample);
+	let hl_n = clamp(dot(n, dom_dir) * 0.5 + 0.5, 0.0, 1.0);
+	let hl_g = max(clamp(dot(geom_n, dom_dir) * 0.5 + 0.5, 0.0, 1.0), 0.125);
+	let ratio = clamp(hl_n / hl_g, 0.0, 2.0);
+	return mix(1.0, ratio, coherence);
+}
+
+fn pbr_directional_lightmap_specular(geom_n: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, baked_irr: vec3<f32>, dir_sample: vec4<f32>, spec_scale: f32) -> vec3<f32> {
+	let coherence = clamp(dir_sample.w, 0.0, 1.0);
+	if (coherence <= 1e-4 || spec_scale <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let dom_dir = pbr_directional_lightmap_dir(geom_n, dir_sample);
+	let ndotl = max(dot(n, dom_dir), 0.0);
+	if (ndotl <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let geom_ndotl = max(dot(geom_n, dom_dir), 0.25);
+	let radiance = baked_irr * (3.14159265 * coherence * spec_scale / geom_ndotl);
+	return pbr_specular_brdf(n, v, dom_dir, base_color, metallic, roughness) * radiance * ndotl;
+}
+
+fn pbr_shadowmask_channel_for(kind_slot: u32, sm: vec4<f32>) -> f32 {
+	if (pbr_lm.dir_params.z < 0.5) {
+		return 1.0;
+	}
+	var vis = 1.0;
+	if (pbr_lm.shadowmask_targets.x == kind_slot) {
+		vis = min(vis, clamp(sm.x, 0.0, 1.0));
+	}
+	if (pbr_lm.shadowmask_targets.y == kind_slot) {
+		vis = min(vis, clamp(sm.y, 0.0, 1.0));
+	}
+	if (pbr_lm.shadowmask_targets.z == kind_slot) {
+		vis = min(vis, clamp(sm.z, 0.0, 1.0));
+	}
+	if (pbr_lm.shadowmask_targets.w == kind_slot) {
+		vis = min(vis, clamp(sm.w, 0.0, 1.0));
+	}
+	return vis;
+}
+
+fn shade_pbr_direct_shadowmasked(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32, dir0_rt_vis: f32, sm_sample: vec4<f32>) -> vec3<f32> {
 	let n = normalize(normal);
 	let v = normalize(view_dir);
 	var lo = vec3<f32>(0.0, 0.0, 0.0);
@@ -97,7 +258,13 @@ fn shade_pbr_direct_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: v
 		let l = dl.to_light.xyz;
 		let ndotl = max(dot(n, l), 0.0);
 		if (ndotl > 0.0) {
-			lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * dl.color.xyz * ndotl;
+			var vis = pbr_shadowmask_channel_for(1u + di, sm_sample);
+			if (di == 0u) {
+				vis = min(clamp(dir0_rt_vis, 0.0, 1.0), vis);
+			}
+			if (vis > 0.0) {
+				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * dl.color.xyz * (ndotl * vis);
+			}
 		}
 	}
 	let pt_count = lights.counts.y;
@@ -116,12 +283,13 @@ fn shade_pbr_direct_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: v
 		if (atten > 0.0 && dist_sq > 1e-12) {
 			let l = to_light / sqrt(dist_sq);
 			let ndotl = max(dot(n, l), 0.0);
-			if (ndotl > 0.0) {
+			let vis = pbr_shadowmask_channel_for(16u + pi_idx, sm_sample);
+			if (ndotl > 0.0 && vis > 0.0) {
 				if (lights.point_cookie_uv[pi_idx].z > 0.0) {
 					let cookie = sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]);
-					lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * cookie * (atten * ndotl));
+					lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * cookie * (atten * ndotl * vis));
 				} else {
-					lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * atten * ndotl);
+					lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * (atten * ndotl * vis));
 				}
 			}
 		}
@@ -142,13 +310,18 @@ fn shade_pbr_direct_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: v
 			let l = to_light / sqrt(dist_sq);
 			let atten = point_light_attenuation(dist_sq, sl.position_range.w) * spot_cone_attenuation(sl.direction_scale.xyz, l, sl.direction_scale.w, sl.color_offset.w);
 			let ndotl = max(dot(n, l), 0.0);
-			if (atten > 0.0 && ndotl > 0.0) {
+			let vis = pbr_shadowmask_channel_for(32u + si, sm_sample);
+			if (atten > 0.0 && ndotl > 0.0 && vis > 0.0) {
 				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
-				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (sl.color_offset.xyz * cookie * (atten * ndotl));
+				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (sl.color_offset.xyz * cookie * (atten * ndotl * vis));
 			}
 		}
 	}
 	return lo;
+}
+
+fn shade_pbr_direct_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32) -> vec3<f32> {
+	return shade_pbr_direct_shadowmasked(world_pos, normal, view_dir, base_color, metallic, roughness, draw_layer, 1.0, vec4<f32>(1.0, 1.0, 1.0, 1.0));
 }
 
 fn shade_pbr_direct(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
@@ -156,20 +329,118 @@ fn shade_pbr_direct(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>
 }
 `
 
-// PBRLightmapBindingsWGSL declares the [PBRLightmapGroup] (@group(3)) uniform buffer, lightmap texture, and lightmap sampler together with pbr_decode_lightmap and shade_pbr_direct. Prepend [CameraWGSL], [LightWGSL], and [MaterialBindingsWGSLForGroup](2) before it.
+// PBRLightmapBindingsWGSL declares the [PBRLightmapGroup] (@group(3)) uniform buffer, lightmap texture, sampler, directional lightmap texture, and shadowmask texture together with pbr_decode_lightmap, directional normal-map modulation, and shade_pbr_direct_shadowmasked. Prepend [CameraWGSL], [LightWGSL], and [MaterialBindingsWGSLForGroup](2) before it.
 const PBRLightmapBindingsWGSL = pbrLightmapUniformStructWGSL + `@group(3) @binding(0) var<uniform> pbr_lm: PBRLightmapUniform;
 @group(3) @binding(1) var pbr_lightmap_tex: texture_2d<f32>;
 @group(3) @binding(2) var pbr_lightmap_samp: sampler;
+@group(3) @binding(7) var pbr_dir_lightmap_tex: texture_2d<f32>;
+@group(3) @binding(8) var pbr_shadowmask_tex: texture_2d<f32>;
 
 ` + pbrLightmapDecodeWGSL
 
-// PBRLightmapBindingsWGSLForGroup returns [PBRLightmapBindingsWGSL] with the lightmap uniform, texture, and sampler placed at @group(group).
+// PBRLightmapBindingsWGSLForGroup returns [PBRLightmapBindingsWGSL] with the lightmap uniform, textures, and sampler placed at @group(group).
 func PBRLightmapBindingsWGSLForGroup(group uint32) string {
 	return pbrLightmapUniformStructWGSL + fmt.Sprintf(`@group(%d) @binding(0) var<uniform> pbr_lm: PBRLightmapUniform;
 @group(%d) @binding(1) var pbr_lightmap_tex: texture_2d<f32>;
 @group(%d) @binding(2) var pbr_lightmap_samp: sampler;
+@group(%d) @binding(7) var pbr_dir_lightmap_tex: texture_2d<f32>;
+@group(%d) @binding(8) var pbr_shadowmask_tex: texture_2d<f32>;
 
-`, group, group, group) + pbrLightmapDecodeWGSL
+`, group, group, group, group, group) + pbrLightmapDecodeWGSL
+}
+
+// PBRLightmapSpecularIBLWGSL returns portable WGSL declarations for reflection-probe and sky specular IBL placed at @group(group) starting at baseBinding (uniform, cube0, cube1, sky cube, sampler). It evaluates only the specular reflection lobe (evaluate_pbr_lightmap_specular_ibl) so baked lightmap diffuse irradiance is never double-counted with SH diffuse IBL.
+func PBRLightmapSpecularIBLWGSL(group, baseBinding uint32) string {
+	return probeIBLWGSLStruct + fmt.Sprintf(`@group(%d) @binding(%d) var<uniform> probe_ibl: ProbeIBLUniform;
+@group(%d) @binding(%d) var probe_ibl_cube0: texture_cube<f32>;
+@group(%d) @binding(%d) var probe_ibl_cube1: texture_cube<f32>;
+@group(%d) @binding(%d) var probe_ibl_sky: texture_cube<f32>;
+@group(%d) @binding(%d) var probe_ibl_sampler: sampler;
+
+`, group, baseBinding, group, baseBinding+1, group, baseBinding+2, group, baseBinding+3, group, baseBinding+4) + `fn pbr_lm_slab_tmax(pos: f32, dir: f32, bmin: f32, bmax: f32) -> f32 {
+	if (abs(dir) < 1e-6) {
+		return 1e30;
+	}
+	let t1 = (bmin - pos) / dir;
+	let t2 = (bmax - pos) / dir;
+	return max(t1, t2);
+}
+
+fn pbr_lm_box_project_dir(world_pos: vec3<f32>, refl_dir: vec3<f32>, probe_pos: vec3<f32>, box_min: vec3<f32>, box_max: vec3<f32>) -> vec3<f32> {
+	let len2 = dot(refl_dir, refl_dir);
+	var dir = vec3<f32>(0.0, 1.0, 0.0);
+	if (len2 > 1e-12) {
+		dir = refl_dir / sqrt(len2);
+	}
+	let tx = pbr_lm_slab_tmax(world_pos.x, dir.x, box_min.x, box_max.x);
+	let ty = pbr_lm_slab_tmax(world_pos.y, dir.y, box_min.y, box_max.y);
+	let tz = pbr_lm_slab_tmax(world_pos.z, dir.z, box_min.z, box_max.z);
+	let dist = min(min(tx, ty), tz);
+	if (dist <= 0.0 || dist > 1e29) {
+		return dir;
+	}
+	let hit_pos = world_pos + dir * dist;
+	let offset = hit_pos - probe_pos;
+	let olen2 = dot(offset, offset);
+	if (olen2 < 1e-12) {
+		return dir;
+	}
+	return offset / sqrt(olen2);
+}
+
+fn pbr_lm_env_brdf_approx(f0: vec3<f32>, roughness: f32, n_dot_v: f32) -> vec3<f32> {
+	let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+	let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+	let r = roughness * c0 + c1;
+	let a004 = min(r.x * r.x, pow(2.0, -9.28 * n_dot_v)) * r.x + r.y;
+	let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+	return f0 * ab.x + vec3<f32>(ab.y);
+}
+
+fn pbr_lm_sample_probe_specular(world_pos: vec3<f32>, refl_dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+	let len2 = dot(refl_dir, refl_dir);
+	var r = vec3<f32>(0.0, 1.0, 0.0);
+	if (len2 > 1e-12) {
+		r = refl_dir / sqrt(len2);
+	}
+	var d0 = r;
+	if (probe_ibl.probe0_min.w > 0.5) {
+		d0 = pbr_lm_box_project_dir(world_pos, r, probe_ibl.probe0_pos.xyz, probe_ibl.probe0_min.xyz, probe_ibl.probe0_max.xyz);
+	}
+	var d1 = r;
+	if (probe_ibl.probe1_min.w > 0.5) {
+		d1 = pbr_lm_box_project_dir(world_pos, r, probe_ibl.probe1_pos.xyz, probe_ibl.probe1_min.xyz, probe_ibl.probe1_max.xyz);
+	}
+	let c0 = textureSampleLevel(probe_ibl_cube0, probe_ibl_sampler, d0, roughness * probe_ibl.probe0_max.w).rgb;
+	let c1 = textureSampleLevel(probe_ibl_cube1, probe_ibl_sampler, d1, roughness * probe_ibl.probe1_max.w).rgb;
+	let cs = textureSampleLevel(probe_ibl_sky, probe_ibl_sampler, r, roughness * probe_ibl.params.z).rgb;
+	return c0 * probe_ibl.probe0_pos.w + c1 * probe_ibl.probe1_pos.w + cs * probe_ibl.params.y;
+}
+
+fn evaluate_pbr_lightmap_specular_ibl(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, ao: f32) -> vec3<f32> {
+	if (probe_ibl.params.x <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let n_len2 = dot(normal, normal);
+	var n = vec3<f32>(0.0, 1.0, 0.0);
+	if (n_len2 > 1e-12) {
+		n = normal / sqrt(n_len2);
+	}
+	let v_len2 = dot(view_dir, view_dir);
+	var v = vec3<f32>(0.0, 0.0, 1.0);
+	if (v_len2 > 1e-12) {
+		v = view_dir / sqrt(v_len2);
+	}
+	let m = clamp(metallic, 0.0, 1.0);
+	let rough = clamp(roughness, 0.0, 1.0);
+	let n_dot_v = max(dot(n, v), 0.0);
+	let f0 = mix(vec3<f32>(0.04, 0.04, 0.04), base_color, m);
+	let r = reflect(-v, n);
+	let prefiltered = pbr_lm_sample_probe_specular(world_pos, r, rough);
+	let brdf = pbr_lm_env_brdf_approx(f0, rough, n_dot_v);
+	return prefiltered * brdf * (ao * probe_ibl.params.x);
+}
+`
 }
 
 // pbrLightmapStagesHeadWGSL holds the UV1 vertex stage and fragment shading body up to linear radiance lit and out_alpha.
@@ -211,6 +482,8 @@ fn fs_main(in: PBRLightmapVertexOut, @builtin(front_facing) front_facing: bool) 
 	let emis_sample = textureSample(emissive_tex, emissive_samp, in.uv0);
 	let lm_uv = in.uv1 * pbr_lm.uv_transform.xy + pbr_lm.uv_transform.zw;
 	let lm_sample = textureSample(pbr_lightmap_tex, pbr_lightmap_samp, lm_uv);
+	let dir_sample = textureSample(pbr_dir_lightmap_tex, pbr_lightmap_samp, lm_uv);
+	let sm_sample = textureSample(pbr_shadowmask_tex, pbr_lightmap_samp, lm_uv);
 	let dp1 = dpdx(in.world_pos);
 	let dp2 = dpdy(in.world_pos);
 	let duv1 = dpdx(in.uv0);
@@ -263,12 +536,25 @@ fn fs_main(in: PBRLightmapVertexOut, @builtin(front_facing) front_facing: bool) 
 	} else if (pbr_lm.ambient_fallback.w > 0.5) {
 		indirect_irradiance = pbr_lm.ambient_fallback.rgb;
 	}
-	let indirect = (1.0 - metallic) * base_color.rgb * indirect_irradiance * occlusion;
+	var dir_mod = 1.0;
+	if (pbr_lm.lm_params.w > 0.5 && pbr_lm.dir_params.x > 0.5) {
+		dir_mod = pbr_directional_lightmap_diffuse_mod(geom_n, n, dir_sample);
+	}
+	let indirect = (1.0 - metallic) * base_color.rgb * indirect_irradiance * (dir_mod * occlusion);
 
-	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	let direct = shade_pbr_direct_layered(in.world_pos, n, view_dir, base_color.rgb, metallic, roughness, material.visibility.x);
+	let view_raw = camera.eye.xyz - in.world_pos * camera.eye.w;
+	var view_dir = vec3<f32>(0.0, 0.0, 1.0);
+	let view_len2 = dot(view_raw, view_raw);
+	if (view_len2 > 1e-12) {
+		view_dir = view_raw / sqrt(view_len2);
+	}
+	var dir_spec = vec3<f32>(0.0, 0.0, 0.0);
+	if (pbr_lm.lm_params.w > 0.5 && pbr_lm.dir_params.x > 0.5 && pbr_lm.dir_params.y > 0.0) {
+		dir_spec = pbr_directional_lightmap_specular(geom_n, n, view_dir, base_color.rgb, metallic, roughness, indirect_irradiance, dir_sample, pbr_lm.dir_params.y) * occlusion;
+	}
+	let direct = shade_pbr_direct_shadowmasked(in.world_pos, n, view_dir, base_color.rgb, metallic, roughness, material.visibility.x, 1.0, sm_sample);
 
-	let lit = indirect + direct + emissive;
+	let lit = indirect + dir_spec + direct + emissive;
 	var out_alpha = 1.0;
 	if (material.flags.x > 1.5) {
 		out_alpha = base_color.a;
@@ -352,6 +638,16 @@ type PBRLightmap struct {
 	AmbientFallback [3]float32
 	// UseAmbientFallback forces AmbientFallback (even when zero) instead of the [LightRig]'s ambient when Lightmap is nil.
 	UseAmbientFallback bool
+	// DirectionalLightmap is an optional linear RGBA8Unorm L1 dominant-direction texture (RGB = unit direction * 0.5 + 0.5, A = coherence in [0, 1]) sampled at UV1*UVTransform.Scale + UVTransform.Offset. When nil, a neutral 1x1 fallback texture encoding zero coherence is bound.
+	DirectionalLightmap *GPUTexture
+	// DirectionalSpecular scales the optional coherence-weighted dominant-direction GGX specular lobe evaluated from DirectionalLightmap. Must be finite and non-negative; 0 defaults to 1.0 unless DisableDirectionalSpecular is set.
+	DirectionalSpecular float32
+	// DisableDirectionalSpecular turns off the dominant-direction GGX specular lobe even when DirectionalLightmap is set.
+	DisableDirectionalSpecular bool
+	// Shadowmask is an optional linear RGBA8Unorm 4-channel static shadow visibility texture (R/G/B/A in [0, 1]) for mixed lights. When nil, a 1x1 white fallback texture is bound.
+	Shadowmask *GPUTexture
+	// ShadowmaskChannels maps the R, G, B, and A channels of Shadowmask to active [LightRig] light slots.
+	ShadowmaskChannels [MaxShadowmaskChannels]ShadowmaskChannel
 }
 
 // DefaultPBRLightmap returns a [PBRLightmap] with an identity model matrix, [LightmapLinear] encoding, unit intensity, default RGBM range, and identity atlas UV transform.
@@ -402,6 +698,30 @@ func (m PBRLightmap) Validate() error {
 	}
 	if m.LightmapSampler != nil && !m.LightmapSampler.Valid() {
 		return fmt.Errorf("%w: LightmapSampler is not valid", ErrInvalidLightmap)
+	}
+	if !finite(m.DirectionalSpecular) || m.DirectionalSpecular < 0 {
+		return fmt.Errorf("%w: DirectionalSpecular %v must be finite and non-negative", ErrInvalidLightmap, m.DirectionalSpecular)
+	}
+	if m.DirectionalLightmap != nil {
+		if !m.DirectionalLightmap.Valid() {
+			return fmt.Errorf("%w: DirectionalLightmap texture is not valid", ErrInvalidLightmap)
+		}
+		if m.DirectionalLightmap.SRGB() {
+			return fmt.Errorf("%w: DirectionalLightmap texture must be uploaded with SRGB=false", ErrInvalidLightmap)
+		}
+	}
+	if m.Shadowmask != nil {
+		if !m.Shadowmask.Valid() {
+			return fmt.Errorf("%w: Shadowmask texture is not valid", ErrInvalidLightmap)
+		}
+		if m.Shadowmask.SRGB() {
+			return fmt.Errorf("%w: Shadowmask texture must be uploaded with SRGB=false", ErrInvalidLightmap)
+		}
+	}
+	for i, ch := range m.ShadowmaskChannels {
+		if err := ch.Validate(); err != nil {
+			return fmt.Errorf("%w: ShadowmaskChannels[%d]: %w", ErrInvalidLightmap, i, err)
+		}
 	}
 	return nil
 }
@@ -475,22 +795,71 @@ func (m PBRLightmap) EncodeUniform(dst []byte) []byte {
 	put(tuv.Scale[1])
 	put(tuv.Offset[0])
 	put(tuv.Offset[1])
+
+	var hasDir float32
+	var dirSpecScale float32
+	if m.DirectionalLightmap != nil {
+		hasDir = 1
+		if !m.DisableDirectionalSpecular {
+			dirSpecScale = m.DirectionalSpecular
+			if dirSpecScale == 0 {
+				dirSpecScale = 1
+			}
+		}
+	}
+	var encodedSM [MaxShadowmaskChannels]uint32
+	var hasSM float32
+	if m.Shadowmask != nil {
+		for i, ch := range m.ShadowmaskChannels {
+			code := ch.Encode()
+			encodedSM[i] = code
+			if code != 0 {
+				hasSM = 1
+			}
+		}
+	}
+	put(hasDir)
+	put(dirSpecScale)
+	put(hasSM)
+	put(0)
+
+	for _, code := range encodedSM {
+		binary.LittleEndian.PutUint32(dst[off:], code)
+		off += 4
+	}
 	return dst
 }
 
-// PBRLightmapBindGroupLayout creates the [PBRLightmapGroup] (@group(3)) bind group layout shared by every [GPUPBRLightmap]: a vertex+fragment uniform buffer at binding 0, a sampled 2D lightmap texture at binding 1, and a sampler at binding 2.
+// PBRLightmapBindGroupLayout creates the [PBRLightmapGroup] (@group(3)) bind group layout shared by every [GPUPBRLightmap]: a vertex+fragment uniform buffer at binding 0, a sampled 2D lightmap texture at binding 1, a sampler at binding 2, a directional lightmap texture at binding 7, and a shadowmask texture at binding 8.
 func PBRLightmapBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	return pbrLightmapBindGroupLayout(cx, dev, false)
+}
+
+func pbrLightmapBindGroupLayout(cx *core.Scope, dev *gpu.Device, retained bool) (*gpu.BindGroupLayout, error) {
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
-	return dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: "render3d.pbr_lightmap",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: PBRLightmapUniformBinding, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
-			{Binding: PBRLightmapTextureBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			{Binding: PBRLightmapSamplerBinding, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
-		},
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidLightmap)
+	}
+	var (
+		layout *gpu.BindGroupLayout
+		err    error
+	)
+	runInScope(cx, func() {
+		layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+			Label:    "render3d.pbr_lightmap",
+			Retained: retained,
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: PBRLightmapUniformBinding, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
+				{Binding: PBRLightmapTextureBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: PBRLightmapSamplerBinding, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+				{Binding: PBRLightmapDirectionalTextureBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: PBRLightmapShadowmaskTextureBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			},
+		})
 	})
+	return layout, err
 }
 
 // PBRLightmapOptions configures [NewGPUPBRLightmap].
@@ -501,38 +870,68 @@ type PBRLightmapOptions struct {
 	SharedLayout *gpu.BindGroupLayout
 	// FallbackTexture is an optional 1x1 linear texture bound when [PBRLightmap.Lightmap] is nil so callers sharing one fallback do not allocate a new 1x1 texture per instance.
 	FallbackTexture *GPUTexture
+	// FallbackDirectionalTexture is an optional 1x1 linear RGBA8Unorm texture encoding neutral direction and zero coherence bound when [PBRLightmap.DirectionalLightmap] is nil.
+	FallbackDirectionalTexture *GPUTexture
+	// FallbackShadowmaskTexture is an optional 1x1 linear white RGBA8Unorm texture bound when [PBRLightmap.Shadowmask] is nil.
+	FallbackShadowmaskTexture *GPUTexture
 	// FallbackSampler is an optional clamp-to-edge sampler bound when [PBRLightmap.LightmapSampler] is nil.
 	FallbackSampler *GPUSampler
 	// Retained keeps CPU shadow copies of the uniform buffer and any owned fallback texture/sampler so NSGo restores them across a GPU device loss.
 	Retained bool
 }
 
-// GPUPBRLightmap holds a scope-owned [PBRLightmap] uniform buffer and [PBRLightmapGroup] bind group wiring the per-object transform, atlas UV transform, lightmap encoding parameters, and baked lightmap texture/sampler.
+// GPUPBRLightmap holds a scope-owned [PBRLightmap] uniform buffer and [PBRLightmapGroup] bind group wiring the per-object transform, atlas UV transform, lightmap encoding parameters, and baked lightmap, directional lightmap, and shadowmask textures/sampler.
 type GPUPBRLightmap struct {
-	dev          *gpu.Device
-	buf          *gpu.Buffer
-	layout       *gpu.BindGroupLayout
-	ownedLayout  bool
-	ownedTex     *GPUTexture
-	ownedSampler *GPUSampler
-	group        *gpu.BindGroup
-	config       PBRLightmap
-	scratch      [PBRLightmapUniformSize]byte
+	dev                *gpu.Device
+	buf                *gpu.Buffer
+	bufTrackID         uint64
+	layout             *gpu.BindGroupLayout
+	ownedLayout        bool
+	ownedTex           *GPUTexture
+	ownedDirTex        *GPUTexture
+	ownedShadowmaskTex *GPUTexture
+	ownedSampler       *GPUSampler
+	boundLMTex         *GPUTexture
+	boundDirTex        *GPUTexture
+	boundShadowmaskTex *GPUTexture
+	boundSampler       *GPUSampler
+	group              *gpu.BindGroup
+	config             PBRLightmap
+	scratch            [PBRLightmapUniformSize]byte
 }
 
-// NewGPUPBRLightmap validates lm and creates its uniform buffer, optional bind group layout, and [PBRLightmapGroup] bind group on dev, owned by cx. When lm.Lightmap or lm.LightmapSampler is nil, FallbackTexture / FallbackSampler from opts is used or a retained-aware 1x1 linear fallback texture / linear-clamp sampler is created and owned by the returned handle.
+// NewGPUPBRLightmap validates lm and creates its uniform buffer, optional bind group layout, and [PBRLightmapGroup] bind group on dev, owned by cx. When lm.Lightmap, lm.DirectionalLightmap, lm.Shadowmask, or lm.LightmapSampler is nil, the matching fallback from opts is used or a retained-aware 1x1 linear fallback texture / linear-clamp sampler is created and owned by the returned handle.
 func NewGPUPBRLightmap(cx *core.Scope, dev *gpu.Device, lm PBRLightmap, opts PBRLightmapOptions) (*GPUPBRLightmap, error) {
 	if err := lm.Validate(); err != nil {
 		return nil, err
 	}
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidLightmap)
 	}
 	if opts.SharedLayout != nil && !opts.SharedLayout.Valid() {
 		return nil, fmt.Errorf("%w: shared lightmap bind group layout is not valid", ErrInvalidLightmap)
 	}
 	if opts.FallbackTexture != nil && !opts.FallbackTexture.Valid() {
 		return nil, fmt.Errorf("%w: fallback lightmap texture is not valid", ErrInvalidLightmap)
+	}
+	if opts.FallbackDirectionalTexture != nil {
+		if !opts.FallbackDirectionalTexture.Valid() {
+			return nil, fmt.Errorf("%w: fallback directional lightmap texture is not valid", ErrInvalidLightmap)
+		}
+		if opts.FallbackDirectionalTexture.SRGB() {
+			return nil, fmt.Errorf("%w: fallback directional lightmap texture must be linear (SRGB=false)", ErrInvalidLightmap)
+		}
+	}
+	if opts.FallbackShadowmaskTexture != nil {
+		if !opts.FallbackShadowmaskTexture.Valid() {
+			return nil, fmt.Errorf("%w: fallback shadowmask texture is not valid", ErrInvalidLightmap)
+		}
+		if opts.FallbackShadowmaskTexture.SRGB() {
+			return nil, fmt.Errorf("%w: fallback shadowmask texture must be linear (SRGB=false)", ErrInvalidLightmap)
+		}
 	}
 	if opts.FallbackSampler != nil && !opts.FallbackSampler.Valid() {
 		return nil, fmt.Errorf("%w: fallback lightmap sampler is not valid", ErrInvalidLightmap)
@@ -554,12 +953,23 @@ func NewGPUPBRLightmap(cx *core.Scope, dev *gpu.Device, lm PBRLightmap, opts PBR
 
 	lm.EncodeUniform(g.scratch[:])
 	var err error
-	g.buf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label:    label + ".uniforms",
-		Size:     PBRLightmapUniformSize,
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Data:     g.scratch[:],
-		Retained: opts.Retained,
+	runInScope(cx, func() {
+		g.buf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+			Label:    label + ".uniforms",
+			Size:     PBRLightmapUniformSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     g.scratch[:],
+			Retained: opts.Retained,
+		})
+		if err != nil {
+			return
+		}
+		g.bufTrackID = trackGPUResource(cx, GPUResource{
+			Label: label + ".uniforms",
+			Kind:  GPUResourceBuffer,
+			Bytes: g.buf.Size(),
+			Owner: "pbr_lightmap",
+		})
 	})
 	if err != nil {
 		return cleanup(err)
@@ -568,7 +978,7 @@ func NewGPUPBRLightmap(cx *core.Scope, dev *gpu.Device, lm PBRLightmap, opts PBR
 	if opts.SharedLayout != nil {
 		g.layout = opts.SharedLayout
 	} else {
-		g.layout, err = PBRLightmapBindGroupLayout(cx, dev)
+		g.layout, err = pbrLightmapBindGroupLayout(cx, dev, opts.Retained)
 		if err != nil {
 			return cleanup(err)
 		}
@@ -580,19 +990,67 @@ func NewGPUPBRLightmap(cx *core.Scope, dev *gpu.Device, lm PBRLightmap, opts PBR
 		if opts.FallbackTexture != nil {
 			tex = opts.FallbackTexture
 		} else {
-			g.ownedTex, err = UploadTexturePixels(cx, dev, PixelBuffer{
-				Width:  1,
-				Height: 1,
-				Format: gpu.FormatRGBA8Unorm,
-				Pixels: []byte{255, 255, 255, 255},
-			}, TextureUpload{
-				Label:    label + ".fallback_white",
-				Retained: opts.Retained,
+			runInScope(cx, func() {
+				g.ownedTex, err = UploadTexturePixels(cx, dev, PixelBuffer{
+					Width:  1,
+					Height: 1,
+					Format: gpu.FormatRGBA8Unorm,
+					Pixels: []byte{255, 255, 255, 255},
+				}, TextureUpload{
+					Label:    label + ".fallback_white",
+					Retained: opts.Retained,
+				})
 			})
 			if err != nil {
 				return cleanup(err)
 			}
 			tex = g.ownedTex
+		}
+	}
+
+	dirTex := lm.DirectionalLightmap
+	if dirTex == nil {
+		if opts.FallbackDirectionalTexture != nil {
+			dirTex = opts.FallbackDirectionalTexture
+		} else {
+			runInScope(cx, func() {
+				g.ownedDirTex, err = UploadTexturePixels(cx, dev, PixelBuffer{
+					Width:  1,
+					Height: 1,
+					Format: gpu.FormatRGBA8Unorm,
+					Pixels: []byte{128, 255, 128, 0},
+				}, TextureUpload{
+					Label:    label + ".fallback_directional",
+					Retained: opts.Retained,
+				})
+			})
+			if err != nil {
+				return cleanup(err)
+			}
+			dirTex = g.ownedDirTex
+		}
+	}
+
+	smTex := lm.Shadowmask
+	if smTex == nil {
+		if opts.FallbackShadowmaskTexture != nil {
+			smTex = opts.FallbackShadowmaskTexture
+		} else {
+			runInScope(cx, func() {
+				g.ownedShadowmaskTex, err = UploadTexturePixels(cx, dev, PixelBuffer{
+					Width:  1,
+					Height: 1,
+					Format: gpu.FormatRGBA8Unorm,
+					Pixels: []byte{255, 255, 255, 255},
+				}, TextureUpload{
+					Label:    label + ".fallback_shadowmask",
+					Retained: opts.Retained,
+				})
+			})
+			if err != nil {
+				return cleanup(err)
+			}
+			smTex = g.ownedShadowmaskTex
 		}
 	}
 
@@ -604,7 +1062,9 @@ func NewGPUPBRLightmap(cx *core.Scope, dev *gpu.Device, lm PBRLightmap, opts PBR
 			sopts := SamplerLinearClamp()
 			sopts.Label = label + ".fallback_sampler"
 			sopts.Retained = opts.Retained
-			g.ownedSampler, err = NewGPUSampler(cx, dev, sopts)
+			runInScope(cx, func() {
+				g.ownedSampler, err = NewGPUSampler(cx, dev, sopts)
+			})
 			if err != nil {
 				return cleanup(err)
 			}
@@ -612,14 +1072,23 @@ func NewGPUPBRLightmap(cx *core.Scope, dev *gpu.Device, lm PBRLightmap, opts PBR
 		}
 	}
 
-	g.group, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:  label,
-		Layout: g.layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: PBRLightmapUniformBinding, Buffer: g.buf, Size: PBRLightmapUniformSize},
-			{Binding: PBRLightmapTextureBinding, Texture: tex.Texture()},
-			{Binding: PBRLightmapSamplerBinding, Sampler: samp.Sampler()},
-		},
+	g.boundLMTex = tex
+	g.boundDirTex = dirTex
+	g.boundShadowmaskTex = smTex
+	g.boundSampler = samp
+
+	runInScope(cx, func() {
+		g.group, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+			Label:  label,
+			Layout: g.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: PBRLightmapUniformBinding, Buffer: g.buf, Size: PBRLightmapUniformSize},
+				{Binding: PBRLightmapTextureBinding, Texture: tex.Texture()},
+				{Binding: PBRLightmapSamplerBinding, Sampler: samp.Sampler()},
+				{Binding: PBRLightmapDirectionalTextureBinding, Texture: dirTex.Texture()},
+				{Binding: PBRLightmapShadowmaskTextureBinding, Texture: smTex.Texture()},
+			},
+		})
 	})
 	if err != nil {
 		return cleanup(err)
@@ -627,7 +1096,7 @@ func NewGPUPBRLightmap(cx *core.Scope, dev *gpu.Device, lm PBRLightmap, opts PBR
 	return g, nil
 }
 
-// Update validates lm and writes its updated uniform parameters (model matrix, UV transform, encoding, intensity, RGBM range, ambient fallback) into g's uniform buffer without reallocating the bind group. Lightmap and LightmapSampler pointers must match those g was created with. Pass the active [*gpu.Device] (or nil to reuse the stored device) so retained handles continue updating cleanly after a device loss and restore.
+// Update validates lm and writes its updated uniform parameters (model matrix, UV transform, encoding, intensity, RGBM range, ambient fallback, directional specular scale, and shadowmask channel bindings) into g's uniform buffer without reallocating the bind group. Lightmap, DirectionalLightmap, Shadowmask, and LightmapSampler pointers must match those g was created with. Pass the active [*gpu.Device] (or nil to reuse the stored device) so retained handles continue updating cleanly after a device loss and restore.
 func (g *GPUPBRLightmap) Update(dev *gpu.Device, lm PBRLightmap) error {
 	if !g.Valid() {
 		return fmt.Errorf("%w: lightmap is not valid", ErrInvalidLightmap)
@@ -635,8 +1104,11 @@ func (g *GPUPBRLightmap) Update(dev *gpu.Device, lm PBRLightmap) error {
 	if err := lm.Validate(); err != nil {
 		return err
 	}
-	if lm.Lightmap != g.config.Lightmap || lm.LightmapSampler != g.config.LightmapSampler {
-		return fmt.Errorf("%w: Update cannot change Lightmap or LightmapSampler bindings; create a new GPUPBRLightmap", ErrInvalidLightmap)
+	if lm.Lightmap != g.config.Lightmap ||
+		lm.LightmapSampler != g.config.LightmapSampler ||
+		lm.DirectionalLightmap != g.config.DirectionalLightmap ||
+		lm.Shadowmask != g.config.Shadowmask {
+		return fmt.Errorf("%w: Update cannot change Lightmap, DirectionalLightmap, Shadowmask, or LightmapSampler bindings; create a new GPUPBRLightmap", ErrInvalidLightmap)
 	}
 	target := dev
 	if target == nil {
@@ -644,8 +1116,8 @@ func (g *GPUPBRLightmap) Update(dev *gpu.Device, lm PBRLightmap) error {
 	} else {
 		g.dev = dev
 	}
-	if target == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if target == nil || target.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
 	target.WriteBuffer(g.buf, 0, lm.EncodeUniform(g.scratch[:]))
 	g.config = lm
@@ -660,6 +1132,38 @@ func (g *GPUPBRLightmap) SetModel(dev *gpu.Device, model math3d.Mat4) error {
 	next := g.config
 	next.Model = model
 	return g.Update(dev, next)
+}
+
+// DirectionalTexture returns the bound linear directional lightmap [*GPUTexture] (including the neutral fallback when none was configured), or nil for a nil receiver.
+func (g *GPUPBRLightmap) DirectionalTexture() *GPUTexture {
+	if g == nil {
+		return nil
+	}
+	return g.boundDirTex
+}
+
+// ShadowmaskTexture returns the bound linear shadowmask [*GPUTexture] (including the white fallback when none was configured), or nil for a nil receiver.
+func (g *GPUPBRLightmap) ShadowmaskTexture() *GPUTexture {
+	if g == nil {
+		return nil
+	}
+	return g.boundShadowmaskTex
+}
+
+// LightmapTexture returns the bound primary baked lightmap [*GPUTexture] (including the white fallback when none was configured), or nil for a nil receiver.
+func (g *GPUPBRLightmap) LightmapTexture() *GPUTexture {
+	if g == nil {
+		return nil
+	}
+	return g.boundLMTex
+}
+
+// LightmapSampler returns the bound lightmap [*GPUSampler] (including the fallback clamp sampler), or nil for a nil receiver.
+func (g *GPUPBRLightmap) LightmapSampler() *GPUSampler {
+	if g == nil {
+		return nil
+	}
+	return g.boundSampler
 }
 
 // Bind binds g at [PBRLightmapGroup] (group 3) on pass. It records nothing when g is not valid.
@@ -707,7 +1211,7 @@ func (g *GPUPBRLightmap) Config() PBRLightmap {
 	return g.config
 }
 
-// ByteSize returns the GPU memory held by g's uniform buffer and any owned fallback texture.
+// ByteSize returns the GPU memory held by g's uniform buffer and any owned fallback textures.
 func (g *GPUPBRLightmap) ByteSize() uint64 {
 	if g == nil {
 		return 0
@@ -719,6 +1223,12 @@ func (g *GPUPBRLightmap) ByteSize() uint64 {
 	if g.ownedTex != nil {
 		total += g.ownedTex.ByteSize()
 	}
+	if g.ownedDirTex != nil {
+		total += g.ownedDirTex.ByteSize()
+	}
+	if g.ownedShadowmaskTex != nil {
+		total += g.ownedShadowmaskTex.ByteSize()
+	}
 	return total
 }
 
@@ -728,6 +1238,12 @@ func (g *GPUPBRLightmap) Valid() bool {
 		return false
 	}
 	if g.ownedTex != nil && !g.ownedTex.Valid() {
+		return false
+	}
+	if g.ownedDirTex != nil && !g.ownedDirTex.Valid() {
+		return false
+	}
+	if g.ownedShadowmaskTex != nil && !g.ownedShadowmaskTex.Valid() {
 		return false
 	}
 	if g.ownedSampler != nil && !g.ownedSampler.Valid() {
@@ -741,12 +1257,22 @@ func (g *GPUPBRLightmap) Close() error {
 	if g == nil {
 		return nil
 	}
+	if g.bufTrackID != 0 {
+		untrackGPUResource(g.bufTrackID)
+		g.bufTrackID = 0
+	}
 	var err error
 	if g.group != nil {
 		err = errors.Join(err, g.group.Close())
 	}
 	if g.ownedSampler != nil {
 		err = errors.Join(err, g.ownedSampler.Close())
+	}
+	if g.ownedShadowmaskTex != nil {
+		err = errors.Join(err, g.ownedShadowmaskTex.Close())
+	}
+	if g.ownedDirTex != nil {
+		err = errors.Join(err, g.ownedDirTex.Close())
 	}
 	if g.ownedTex != nil {
 		err = errors.Join(err, g.ownedTex.Close())
@@ -778,6 +1304,8 @@ type PBRLightmapPipelineOptions struct {
 	DepthWrite *bool
 	// NoDepthTest draws without testing depth ([gpu.CompareAlways]).
 	NoDepthTest bool
+	// ReversedZ selects reversed [1, 0] depth comparison ([gpu.CompareGreater]) instead of standard [0, 1] ([gpu.CompareLess]).
+	ReversedZ bool
 	// Mirrored makes clockwise triangles the front faces ([gpu.FrontCW]), for drawing a model whose transform has a negative determinant (mirrored by a negative scale), which reverses the winding of every triangle.
 	Mirrored bool
 	// VertexColors selects [ColoredLightmapVertexLayout] (56-byte stride with linear RGBA vertex color at @location(4)) and compiles [PBRLightmapColoredWGSL] (or [PBRLightmapColoredLinearWGSL]), multiplying base_color by the vertex color before alpha-mask cutoff and shading.
@@ -801,8 +1329,11 @@ func NewPBRLightmapPipeline(
 	camLayout, lightLayout, matLayout, lmLayout *gpu.BindGroupLayout,
 	opts PBRLightmapPipelineOptions,
 ) (*gpu.Pipeline, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidLightmap)
 	}
 	if camLayout == nil || !camLayout.Valid() {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid camera bind group layout"}
@@ -893,10 +1424,14 @@ func NewPBRLightmapPipeline(
 		Retained:    opts.Retained,
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
+		depthCompare := gpu.CompareLess
+		if opts.ReversedZ {
+			depthCompare = gpu.CompareGreater
+		}
 		desc.DepthStencil = &gpu.DepthStencilState{
 			Format:       opts.DepthFormat,
 			DepthWrite:   opts.AlphaMode != AlphaBlend,
-			DepthCompare: gpu.CompareLess,
+			DepthCompare: depthCompare,
 		}
 		if opts.DepthWrite != nil {
 			desc.DepthStencil.DepthWrite = *opts.DepthWrite
@@ -905,7 +1440,14 @@ func NewPBRLightmapPipeline(
 			desc.DepthStencil.DepthCompare = gpu.CompareAlways
 		}
 	}
-	return dev.CreatePipeline(cx, desc)
+	var pipe *gpu.Pipeline
+	runInScope(cx, func() {
+		pipe, err = dev.CreatePipeline(cx, desc)
+		if err == nil && cx != nil {
+			trackRawGPUPipeline(cx, label, "pbr_lightmap")
+		}
+	})
+	return pipe, err
 }
 
 // PBRLightmapEvalInput provides per-fragment inputs to [EvaluatePBRLightmap], the pure-Go CPU reference evaluator matching [PBRLightmapWGSL].
@@ -934,6 +1476,19 @@ type PBRLightmapEvalInput struct {
 	AmbientFallback    [3]float32
 	UseAmbientFallback bool
 
+	// Optional directional lightmap inputs (linear RGBA8Unorm: RGB = unit dir * 0.5 + 0.5, A = coherence in [0, 1]).
+	HasDirectionalLightmap     bool
+	DirectionalSample          [4]float32
+	DirectionalSpecular        float32
+	DisableDirectionalSpecular bool
+
+	// Optional baked shadowmask and real-time directional shadow visibility inputs.
+	HasShadowmask                  bool
+	ShadowmaskSample               [4]float32
+	ShadowmaskChannels             [MaxShadowmaskChannels]ShadowmaskChannel
+	HasDirectionalShadowVisibility bool
+	DirectionalShadowVisibility    float32
+
 	WorldPos    math3d.Vec3
 	Normal      math3d.Vec3 // geometric world-space normal
 	Tangent     math3d.Vec3 // optional world-space tangent (+U); derived from Normal when zero
@@ -945,15 +1500,16 @@ type PBRLightmapEvalInput struct {
 
 // PBRLightmapEvalResult holds the CPU reference shading output produced by [EvaluatePBRLightmap].
 type PBRLightmapEvalResult struct {
-	Linear    math3d.Vec4 // unclamped linear RGBA radiance matching [PBRLightmapLinearWGSL]
-	SRGB      math3d.Vec4 // IEC 61966-2-1 sRGB-encoded RGBA matching [PBRLightmapWGSL]
-	Indirect  math3d.Vec3 // baked lightmap (or ambient fallback) diffuse contribution
-	Direct    math3d.Vec3 // dynamic [LightRig] Cook-Torrance GGX direct contribution
-	Emissive  math3d.Vec3 // emissive contribution
-	Normal    math3d.Vec3 // final world-space shading normal after normal mapping
-	Metallic  float32     // effective clamped metallic in [0, 1]
-	Roughness float32     // effective clamped roughness in [0.045, 1]
-	Discarded bool        // true when AlphaMode == AlphaMask and effective alpha < AlphaCutoff
+	Linear              math3d.Vec4 // unclamped linear RGBA radiance matching [PBRLightmapLinearWGSL]
+	SRGB                math3d.Vec4 // IEC 61966-2-1 sRGB-encoded RGBA matching [PBRLightmapWGSL]
+	Indirect            math3d.Vec3 // baked lightmap (or ambient fallback) diffuse contribution
+	DirectionalSpecular math3d.Vec3 // coherence-weighted dominant-direction GGX specular contribution
+	Direct              math3d.Vec3 // dynamic [LightRig] Cook-Torrance GGX direct contribution
+	Emissive            math3d.Vec3 // emissive contribution
+	Normal              math3d.Vec3 // final world-space shading normal after normal mapping
+	Metallic            float32     // effective clamped metallic in [0, 1]
+	Roughness           float32     // effective clamped roughness in [0.045, 1]
+	Discarded           bool        // true when AlphaMode == AlphaMask and effective alpha < AlphaCutoff
 }
 
 // DecodeLightmapSample decodes a sampled RGBA lightmap texel into linear HDR RGB irradiance using the exact same rules as [LightmapWGSL] and [PBRLightmapWGSL]. Set hardwareSRGB true when encoding is [LightmapSRGB] and the GPU texture format already decoded sRGB on sample.
@@ -1073,7 +1629,53 @@ func EvaluatePBRLightmap(in PBRLightmapEvalInput) PBRLightmapEvalResult {
 		indirectIrradiance = in.Rig.Ambient.Color.Scale(in.Rig.Ambient.Intensity)
 	}
 
-	diffuseScale := (1 - metallic) * occlusion
+	dirMod := float32(1)
+	var dirSpec math3d.Vec3
+	viewDir := math3d.Vec3{Z: 1}
+	if in.ViewDir.LenSq() > 1e-12 {
+		viewDir = in.ViewDir.Norm()
+	}
+	if in.HasLightmap && in.HasDirectionalLightmap {
+		coherence := clampF32(in.DirectionalSample[3], 0, 1)
+		if coherence > 1e-4 {
+			rawDir := math3d.Vec3{
+				X: in.DirectionalSample[0]*2 - 1,
+				Y: in.DirectionalSample[1]*2 - 1,
+				Z: in.DirectionalSample[2]*2 - 1,
+			}
+			domDir := geomN
+			if rawDir.LenSq() > 1e-6 {
+				domDir = rawDir.Norm()
+			}
+			hlN := clampF32(n.Dot(domDir)*0.5+0.5, 0, 1)
+			hlG := max(clampF32(geomN.Dot(domDir)*0.5+0.5, 0, 1), 0.125)
+			ratio := clampF32(hlN/hlG, 0, 2)
+			dirMod = 1*(1-coherence) + ratio*coherence
+
+			specScale := float32(0)
+			if !in.DisableDirectionalSpecular {
+				specScale = in.DirectionalSpecular
+				if specScale == 0 {
+					specScale = 1
+				}
+			}
+			if specScale > 0 {
+				ndotl := max(n.Dot(domDir), 0)
+				if ndotl > 0 {
+					geomNdotL := max(geomN.Dot(domDir), 0.25)
+					rad := indirectIrradiance.Scale(float32(math.Pi) * coherence * specScale / geomNdotL)
+					spec := pbrSpecularBRDFCPU(n, viewDir, domDir, baseColor, metallic, roughness)
+					dirSpec = math3d.Vec3{
+						X: spec.X * rad.X * ndotl * occlusion,
+						Y: spec.Y * rad.Y * ndotl * occlusion,
+						Z: spec.Z * rad.Z * ndotl * occlusion,
+					}
+				}
+			}
+		}
+	}
+
+	diffuseScale := (1 - metallic) * dirMod * occlusion
 	indirect := math3d.Vec3{
 		X: baseColor.X * indirectIrradiance.X * diffuseScale,
 		Y: baseColor.Y * indirectIrradiance.Y * diffuseScale,
@@ -1082,13 +1684,58 @@ func EvaluatePBRLightmap(in PBRLightmapEvalInput) PBRLightmapEvalResult {
 
 	directRig := in.Rig
 	directRig.Ambient = AmbientLight{}
-	direct := ShadePoint(in.WorldPos, n, in.ViewDir, PBRMaterial{
+	rtDir0Vis := float32(1)
+	if in.HasDirectionalShadowVisibility {
+		rtDir0Vis = clampF32(in.DirectionalShadowVisibility, 0, 1)
+	}
+	shadowmaskVis := func(kind ShadowmaskLightKind, idx int) float32 {
+		vis := float32(1)
+		if in.HasShadowmask {
+			target := ShadowmaskChannel{Kind: kind, Index: idx}.Encode()
+			for c, ch := range in.ShadowmaskChannels {
+				if target != 0 && ch.Encode() == target {
+					vis = min(vis, clampF32(in.ShadowmaskSample[c], 0, 1))
+				}
+			}
+		}
+		if kind == ShadowmaskDirectional && idx == 0 {
+			vis = min(rtDir0Vis, vis)
+		}
+		return vis
+	}
+	if in.HasShadowmask || in.HasDirectionalShadowVisibility {
+		if len(directRig.Directional) > 0 {
+			dirs := make([]DirectionalLight, len(directRig.Directional))
+			copy(dirs, directRig.Directional)
+			for i := range dirs {
+				dirs[i].Intensity *= shadowmaskVis(ShadowmaskDirectional, i)
+			}
+			directRig.Directional = dirs
+		}
+		if len(directRig.Point) > 0 {
+			pts := make([]PointLight, len(directRig.Point))
+			copy(pts, directRig.Point)
+			for i := range pts {
+				pts[i].Intensity *= shadowmaskVis(ShadowmaskPoint, i)
+			}
+			directRig.Point = pts
+		}
+		if len(directRig.Spot) > 0 {
+			spots := make([]SpotLight, len(directRig.Spot))
+			copy(spots, directRig.Spot)
+			for i := range spots {
+				spots[i].Intensity *= shadowmaskVis(ShadowmaskSpot, i)
+			}
+			directRig.Spot = spots
+		}
+	}
+	direct := ShadePoint(in.WorldPos, n, viewDir, PBRMaterial{
 		BaseColor: baseColor,
 		Metallic:  metallic,
 		Roughness: roughness,
 	}, directRig)
 
-	linearRGB := indirect.Add(direct).Add(emissive)
+	linearRGB := indirect.Add(dirSpec).Add(direct).Add(emissive)
 	srgbRGB := LinearToSRGB(linearRGB)
 
 	outAlpha := float32(1)
@@ -1096,15 +1743,58 @@ func EvaluatePBRLightmap(in PBRLightmapEvalInput) PBRLightmapEvalResult {
 		outAlpha = baseAlpha
 	}
 	return PBRLightmapEvalResult{
-		Linear:    math3d.Vec4{X: linearRGB.X, Y: linearRGB.Y, Z: linearRGB.Z, W: outAlpha},
-		SRGB:      math3d.Vec4{X: srgbRGB.X, Y: srgbRGB.Y, Z: srgbRGB.Z, W: outAlpha},
-		Indirect:  indirect,
-		Direct:    direct,
-		Emissive:  emissive,
-		Normal:    n,
-		Metallic:  metallic,
-		Roughness: roughness,
+		Linear:              math3d.Vec4{X: linearRGB.X, Y: linearRGB.Y, Z: linearRGB.Z, W: outAlpha},
+		SRGB:                math3d.Vec4{X: srgbRGB.X, Y: srgbRGB.Y, Z: srgbRGB.Z, W: outAlpha},
+		Indirect:            indirect,
+		DirectionalSpecular: dirSpec,
+		Direct:              direct,
+		Emissive:            emissive,
+		Normal:              n,
+		Metallic:            metallic,
+		Roughness:           roughness,
 	}
+}
+
+func pbrSpecularBRDFCPU(n, v, l, baseColor math3d.Vec3, metallic, roughness float32) math3d.Vec3 {
+	ndotl := n.Dot(l)
+	ndotvRaw := n.Dot(v)
+	if ndotl <= 0 || ndotvRaw <= 0 {
+		return math3d.Vec3{}
+	}
+	ndotv := max(ndotvRaw, 1e-4)
+	m := clampF32(metallic, 0, 1)
+	r := clampF32(roughness, minPBRRoughness, 1)
+	a := r * r
+	a2 := a * a
+	f0 := math3d.Vec3{
+		X: 0.04*(1-m) + baseColor.X*m,
+		Y: 0.04*(1-m) + baseColor.Y*m,
+		Z: 0.04*(1-m) + baseColor.Z*m,
+	}
+	hRaw := v.Add(l)
+	hLen2 := hRaw.LenSq()
+	if hLen2 <= 1e-8 {
+		return math3d.Vec3{}
+	}
+	h := hRaw.Scale(1 / float32(math.Sqrt(float64(hLen2))))
+	ndoth := max(n.Dot(h), 0)
+	vdoth := max(v.Dot(h), 0)
+
+	denom := ndoth*ndoth*(a2-1) + 1
+	d := a2 / (float32(math.Pi) * denom * denom)
+
+	gv := ndotl * float32(math.Sqrt(float64(max(ndotv*ndotv*(1-a2)+a2, 0))))
+	gl := ndotv * float32(math.Sqrt(float64(max(ndotl*ndotl*(1-a2)+a2, 0))))
+	vis := 0.5 / max(gv+gl, 1e-6)
+
+	t := clampF32(1-vdoth, 0, 1)
+	t5 := t * t * t * t * t
+	f := math3d.Vec3{
+		X: f0.X + (1-f0.X)*t5,
+		Y: f0.Y + (1-f0.Y)*t5,
+		Z: f0.Z + (1-f0.Z)*t5,
+	}
+	return f.Scale(d * vis)
 }
 
 // LightmapMeshFromGLTF builds a 40-byte dual-UV [LightmapMesh] from a glTF primitive, extracting the material's lightmap UV channel (TEXCOORD_1 or explicit texCoord from MOZ_lightmap / EXT_lightmap / extras.lightmap, falling back cleanly to TEXCOORD_0 when TEXCOORD_1 is absent).
@@ -1172,25 +1862,30 @@ type GLTFPBRLightmapInfo struct {
 
 // GLTFPBRLightmapSet owns every lightmap [GPUTexture], [GPUSampler], and [GPUPBRLightmap] uploaded from a [*gltf.Document] by [UploadGLTFPBRLightmaps]. Pair it with [GLTFMaterialSet] from [UploadGLTFMaterials] to draw glTF assets with both their metallic-roughness maps and their baked lightmaps in one [NewPBRLightmapPipeline].
 type GLTFPBRLightmapSet struct {
-	doc             *gltf.Document
-	layout          *gpu.BindGroupLayout
-	ownedLayout     bool
-	fallbackTex     *GPUTexture
-	defaultSampler  *GPUSampler
-	defaultLightmap *GPUPBRLightmap
-	lightmaps       []GLTFPBRLightmapInfo
-	textures        []*GPUTexture
-	textureByKey    map[gltfTextureKey]*GPUTexture
-	samplers        []*GPUSampler
-	samplerByIndex  map[int]*GPUSampler
+	doc                   *gltf.Document
+	layout                *gpu.BindGroupLayout
+	ownedLayout           bool
+	fallbackTex           *GPUTexture
+	fallbackDirTex        *GPUTexture
+	fallbackShadowmaskTex *GPUTexture
+	defaultSampler        *GPUSampler
+	defaultLightmap       *GPUPBRLightmap
+	lightmaps             []GLTFPBRLightmapInfo
+	textures              []*GPUTexture
+	textureByKey          map[gltfTextureKey]*GPUTexture
+	samplers              []*GPUSampler
+	samplerByIndex        map[int]*GPUSampler
 }
 
 // UploadGLTFPBRLightmaps inspects every material in doc via [gltf.Document.MaterialLightmap] (MOZ_lightmap, EXT_lightmap, extras.lightmap), deduplicates and uploads referenced lightmap images and samplers onto dev, and builds one [GPUPBRLightmap] per material (plus a default unlightmapped binding for primitives with Material == -1) sharing a single [PBRLightmapGroup] layout.
 //
 // If any material, lightmap extension, sampler, or image fails validation, decoding, or GPU upload, every GPU resource allocated during the call is closed before returning the error.
 func UploadGLTFPBRLightmaps(cx *core.Scope, dev *gpu.Device, doc *gltf.Document, opts GLTFPBRLightmapUpload) (*GLTFPBRLightmapSet, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidLightmap)
 	}
 	if doc == nil {
 		return nil, fmt.Errorf("%w: nil glTF document", ErrInvalidLightmap)
@@ -1329,21 +2024,47 @@ func UploadGLTFPBRLightmaps(cx *core.Scope, dev *gpu.Device, doc *gltf.Document,
 	if opts.SharedLayout != nil {
 		set.layout = opts.SharedLayout
 	} else {
-		set.layout, err = PBRLightmapBindGroupLayout(cx, dev)
+		set.layout, err = pbrLightmapBindGroupLayout(cx, dev, opts.Retained)
 		if err != nil {
 			return cleanup(err)
 		}
 		set.ownedLayout = true
 	}
 
-	set.fallbackTex, err = UploadTexturePixels(cx, dev, PixelBuffer{
-		Width:  1,
-		Height: 1,
-		Format: gpu.FormatRGBA8Unorm,
-		Pixels: []byte{255, 255, 255, 255},
-	}, TextureUpload{
-		Label:    prefix + ".fallback_white",
-		Retained: opts.Retained,
+	runInScope(cx, func() {
+		set.fallbackTex, err = UploadTexturePixels(cx, dev, PixelBuffer{
+			Width:  1,
+			Height: 1,
+			Format: gpu.FormatRGBA8Unorm,
+			Pixels: []byte{255, 255, 255, 255},
+		}, TextureUpload{
+			Label:    prefix + ".fallback_white",
+			Retained: opts.Retained,
+		})
+		if err != nil {
+			return
+		}
+		set.fallbackDirTex, err = UploadTexturePixels(cx, dev, PixelBuffer{
+			Width:  1,
+			Height: 1,
+			Format: gpu.FormatRGBA8Unorm,
+			Pixels: []byte{128, 255, 128, 0},
+		}, TextureUpload{
+			Label:    prefix + ".fallback_directional",
+			Retained: opts.Retained,
+		})
+		if err != nil {
+			return
+		}
+		set.fallbackShadowmaskTex, err = UploadTexturePixels(cx, dev, PixelBuffer{
+			Width:  1,
+			Height: 1,
+			Format: gpu.FormatRGBA8Unorm,
+			Pixels: []byte{255, 255, 255, 255},
+		}, TextureUpload{
+			Label:    prefix + ".fallback_shadowmask",
+			Retained: opts.Retained,
+		})
 	})
 	if err != nil {
 		return cleanup(err)
@@ -1404,11 +2125,13 @@ func UploadGLTFPBRLightmaps(cx *core.Scope, dev *gpu.Device, doc *gltf.Document,
 
 	// Pass 4: create default unlightmapped binding and one GPUPBRLightmap per material.
 	set.defaultLightmap, err = NewGPUPBRLightmap(cx, dev, DefaultPBRLightmap(), PBRLightmapOptions{
-		Label:           prefix + ".default",
-		SharedLayout:    set.layout,
-		FallbackTexture: set.fallbackTex,
-		FallbackSampler: set.defaultSampler,
-		Retained:        opts.Retained,
+		Label:                      prefix + ".default",
+		SharedLayout:               set.layout,
+		FallbackTexture:            set.fallbackTex,
+		FallbackDirectionalTexture: set.fallbackDirTex,
+		FallbackShadowmaskTexture:  set.fallbackShadowmaskTex,
+		FallbackSampler:            set.defaultSampler,
+		Retained:                   opts.Retained,
 	})
 	if err != nil {
 		return cleanup(err)
@@ -1436,11 +2159,13 @@ func UploadGLTFPBRLightmaps(cx *core.Scope, dev *gpu.Device, doc *gltf.Document,
 			lmLabel = fmt.Sprintf("%s.%s", lmLabel, name)
 		}
 		gpuLM, err := NewGPUPBRLightmap(cx, dev, cfg, PBRLightmapOptions{
-			Label:           lmLabel,
-			SharedLayout:    set.layout,
-			FallbackTexture: set.fallbackTex,
-			FallbackSampler: set.defaultSampler,
-			Retained:        opts.Retained,
+			Label:                      lmLabel,
+			SharedLayout:               set.layout,
+			FallbackTexture:            set.fallbackTex,
+			FallbackDirectionalTexture: set.fallbackDirTex,
+			FallbackShadowmaskTexture:  set.fallbackShadowmaskTex,
+			FallbackSampler:            set.defaultSampler,
+			Retained:                   opts.Retained,
 		})
 		if err != nil {
 			return cleanup(fmt.Errorf("gltf material %d lightmap: %w", i, err))
@@ -1557,6 +2282,12 @@ func (s *GLTFPBRLightmapSet) NewInstance(cx *core.Scope, dev *gpu.Device, materi
 	if opts.FallbackTexture == nil {
 		opts.FallbackTexture = s.fallbackTex
 	}
+	if opts.FallbackDirectionalTexture == nil {
+		opts.FallbackDirectionalTexture = s.fallbackDirTex
+	}
+	if opts.FallbackShadowmaskTexture == nil {
+		opts.FallbackShadowmaskTexture = s.fallbackShadowmaskTex
+	}
 	if opts.FallbackSampler == nil {
 		opts.FallbackSampler = s.defaultSampler
 	}
@@ -1588,6 +2319,12 @@ func (s *GLTFPBRLightmapSet) ByteSize() uint64 {
 	if s.fallbackTex != nil {
 		total += s.fallbackTex.ByteSize()
 	}
+	if s.fallbackDirTex != nil {
+		total += s.fallbackDirTex.ByteSize()
+	}
+	if s.fallbackShadowmaskTex != nil {
+		total += s.fallbackShadowmaskTex.ByteSize()
+	}
 	if s.defaultLightmap != nil {
 		total += s.defaultLightmap.ByteSize()
 	}
@@ -1602,7 +2339,7 @@ func (s *GLTFPBRLightmapSet) ByteSize() uint64 {
 
 // Valid reports whether every layout, texture, sampler, and lightmap binding owned by s is open on a live device.
 func (s *GLTFPBRLightmapSet) Valid() bool {
-	if s == nil || s.layout == nil || !s.layout.Valid() || !s.fallbackTex.Valid() || !s.defaultSampler.Valid() || !s.defaultLightmap.Valid() {
+	if s == nil || s.layout == nil || !s.layout.Valid() || !s.fallbackTex.Valid() || !s.fallbackDirTex.Valid() || !s.fallbackShadowmaskTex.Valid() || !s.defaultSampler.Valid() || !s.defaultLightmap.Valid() {
 		return false
 	}
 	for i := range s.lightmaps {
@@ -1649,6 +2386,12 @@ func (s *GLTFPBRLightmapSet) Close() error {
 		if t != nil {
 			err = errors.Join(err, t.Close())
 		}
+	}
+	if s.fallbackShadowmaskTex != nil {
+		err = errors.Join(err, s.fallbackShadowmaskTex.Close())
+	}
+	if s.fallbackDirTex != nil {
+		err = errors.Join(err, s.fallbackDirTex.Close())
 	}
 	if s.fallbackTex != nil {
 		err = errors.Join(err, s.fallbackTex.Close())

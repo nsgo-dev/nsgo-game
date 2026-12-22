@@ -70,6 +70,18 @@ type FadeSettings struct {
 	Shadow float32 `yaml:"shadow,omitempty" schema:"minimum=0"`
 }
 
+// Light bake mode values for [LightDoc.Bake].
+const (
+	// LightBakeStatic bakes direct and indirect lighting from this light into lightmaps and skips it at runtime on lightmapped surfaces.
+	LightBakeStatic = "static"
+	// LightBakeMixed bakes indirect bounce into lightmaps and static occlusion into a shadowmask while keeping the light active for real-time direct lighting, dynamic shadows, and specular highlights.
+	LightBakeMixed = "mixed"
+	// LightBakeDynamic leaves this light fully real-time and excludes it from lightmap bakes.
+	LightBakeDynamic = "dynamic"
+	// LightBakeOff excludes this light from lightmap bakes.
+	LightBakeOff = "off"
+)
+
 // LightDoc configures a 3D light attached to an object (ObjectDoc.Light). Its world position and forward direction (local -Z) come from the object's 3D transform. Version 4.
 type LightDoc struct {
 	// Kind selects LightDirectional ("directional"), LightPoint ("point"), LightSpot ("spot") or LightArea ("area").
@@ -98,8 +110,8 @@ type LightDoc struct {
 	LightMask uint32 `yaml:"lightMask,omitempty"`
 	// ShadowMask is the 32-bit bitmask of 3D render layers that cast shadows for this light; 0 includes all layers.
 	ShadowMask uint32 `yaml:"shadowMask,omitempty"`
-	// Bake selects how lightmap baking treats this light: "static" bakes it, "dynamic" leaves it real-time, "off" excludes it from bakes; empty leaves the renderer default.
-	Bake string `yaml:"bake,omitempty" schema:"enum=static|dynamic|off"`
+	// Bake selects how lightmap baking treats this light: "static" bakes direct and indirect lighting, "mixed" bakes indirect bounce into lightmaps and static occlusion into a shadowmask while keeping the light active in real time, "dynamic" leaves it real-time, "off" excludes it from bakes; empty leaves the renderer default.
+	Bake string `yaml:"bake,omitempty" schema:"enum=static|mixed|dynamic|off"`
 
 	// Shadow contains optional bias, opacity, softness, cascade and distance settings (ShadowSettings says which ones the renderer reads).
 	Shadow ShadowSettings `yaml:"shadow,omitempty"`
@@ -1637,7 +1649,7 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	} else if l.InnerCone >= l.EffectiveOuterCone() {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s spot light innerCone %v must be less than outerCone %v", where, l.InnerCone, l.EffectiveOuterCone())
 	}
-	if l.Bake != "" && !slices.Contains([]string{"static", "dynamic", "off"}, l.Bake) {
+	if l.Bake != "" && !slices.Contains([]string{LightBakeStatic, LightBakeMixed, LightBakeDynamic, LightBakeOff}, l.Bake) {
 		return fieldErr(at(lp, "bake"), "sceneformat: light bake mode %q is unknown", l.Bake)
 	}
 	return nil

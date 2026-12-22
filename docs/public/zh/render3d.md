@@ -1393,8 +1393,8 @@ lmSet.Lightmap(prim.Material).Bind(pass) // 或用 lmSet.NewInstance(...) 为不
 lmMesh.Draw(pass)
 ```
 
-- **绑定组与顶点布局**：复用 40 字节 `LightmapVertexLayout`（`Position`、`Normal`、`UV0`、`UV1`），或配合 `UploadColoredLightmapMesh` 与 `PBRLightmapPipelineOptions.VertexColors: true`（`PBRLightmapColoredWGSL`）使用 56 字节 `ColoredLightmapVertexLayout`（在 `@location(4)` 扩展线性 RGBA `COLOR_0`），绑定组依次为 `CameraGroup`（0）、`LightGroup`（1，`GPULightBuffer`）、`PBRLightmapMaterialGroup`（2，由 `NewGPUMaterial` 或 `UploadGLTFMaterials` 创建的 `GPUMaterial`）以及 `PBRLightmapGroup`（3，`GPUPBRLightmap`，携带模型/法线矩阵、图集 `UVTransform`、`LightmapEncoding`、`Intensity`、`RGBMMaxRange` 与光照贴图纹理/采样器）。
-- **着色公式**：解码后的光照贴图替换环境光 / 间接漫反射项，计算为 `(1 - metallic) * baseColor * decodedLightmap * intensity * occlusion`（因此绑定光照贴图时不会重复叠加 `LightRig.Ambient`）；`LightRig` 的方向光、点光源与聚光灯继续提供 Cook-Torrance GGX 直接光项并加上自发光，输出使用 `linear_to_srgb` 编码（开启 `LinearOutput` 或目标格式为 sRGB 时输出未钳制的线性值）。对于无动态光的非金属（`metallic = 0`）、粗糙（`roughness = 1`）、无贴图材质，结果与 `LightmapRenderer` 一致；加入 `LightRig` 光源时叠加的直接光项与 `LitPBRWGSL` 一致。CPU 参考实现为 `EvaluatePBRLightmap`。
+- **绑定组与顶点布局**：复用 40 字节 `LightmapVertexLayout`（`Position`、`Normal`、`UV0`、`UV1`），或配合 `UploadColoredLightmapMesh` 与 `PBRLightmapPipelineOptions.VertexColors: true`（`PBRLightmapColoredWGSL`）使用 56 字节 `ColoredLightmapVertexLayout`（在 `@location(4)` 扩展线性 RGBA `COLOR_0`），绑定组依次为 `CameraGroup`（0）、`LightGroup`（1，`GPULightBuffer`）、`PBRLightmapMaterialGroup`（2，由 `NewGPUMaterial` 或 `UploadGLTFMaterials` 创建的 `GPUMaterial`）以及 `PBRLightmapGroup`（3，`GPUPBRLightmap`，携带模型/法线矩阵、图集 `UVTransform`、`LightmapEncoding`、`Intensity`、`RGBMMaxRange`、方向与阴影遮罩参数，以及绑定 1–2 的主光照贴图纹理/采样器、绑定 7 的线性 L1 方向光照贴图与绑定 8 的线性 4 通道阴影遮罩）。`PBRLightmapPipelineOptions.ReversedZ` 启用反向 `[1, 0]` 深度比较。
+- **方向光照贴图、阴影遮罩与着色公式**：解码后的光照贴图替换环境光 / 间接漫反射项，计算为 `(1 - metallic) * baseColor * decodedLightmap * intensity * dirMod * occlusion`（不会重复叠加 `LightRig.Ambient`）。绑定线性 `RGBA8Unorm` 的 `PBRLightmap.DirectionalLightmap`（`RGB = dir*0.5+0.5`，`A = coherence`）时，`dirMod` 执行能量守恒的相干度加权 Half-Lambert 法线贴图调制（`mix(1, hl(N, domDir)/max(hl(geomN, domDir), 0.125), coherence)`）并叠加可选的主方向 GGX 高光波瓣（`DirectionalSpecular`，可通过 `DisableDirectionalSpecular` 关闭）。绑定线性 `RGBA8Unorm` 的 `PBRLightmap.Shadowmask` 与 `ShadowmaskChannels` 时，每盏混合光的实时 Cook-Torrance GGX 直接光按对应阴影遮罩通道衰减（与动态阴影结合时取 `min(realtimeShadow, bakedShadowmask)`）。`PBRLightmapSpecularIBLWGSL` 提供仅镜面的反射探针/天空 IBL，避免重复叠加漫反射 SH IBL。CPU 参考实现为 `EvaluatePBRLightmap`。
 - **glTF 集成**：`UploadGLTFPBRLightmaps` 解析 `MOZ_lightmap`、`EXT_lightmap` 与 `extras.lightmap`（含 `KHR_texture_transform`、`scaleOffset`、`uvScale`、`uvOffset`、`intensity`、`encoding`、`rgbmMaxRange`），对光照贴图纹理与采样器去重，并返回与 `GLTFMaterialSet` 配对的 `GLTFPBRLightmapSet`（多个节点共享同一材质但变换不同时可用 `NewInstance`）。
 
 ### 何时使用 `LightmapRenderer`，何时使用 PBR 光照贴图路径
@@ -1404,7 +1404,7 @@ lmMesh.Draw(pass)
 
 ### 场景光照贴图烘焙（`render3d/lightbake` 与 `game bake lightmaps`）
 
-要在不往返 Blender 的情况下直接从场景 YAML 烘焙光照贴图，可为静态几何体设置 `lightmap: {static: true, texelScale: 1}`、为静态光源设置 `bake: static`（`dynamic` 保持实时照明，`off` 排除在烘焙之外），然后运行：
+要在不往返 Blender 的情况下直接从场景 YAML 烘焙光照贴图，可为静态几何体设置 `lightmap: {static: true, texelScale: 1}`、为光源设置 `bake: static`（烘焙直接与间接光）、`bake: mixed`（间接反弹写入光照贴图、最多 4 通道静态遮挡写入线性 `RGBA8` 阴影遮罩，同时保留实时直接光与高光）、`dynamic`（仅实时）或 `off`（排除在烘焙之外），然后运行：
 
 ```sh
 go tool game bake lightmaps scenes/level.scene.yaml
@@ -1415,9 +1415,9 @@ go tool game bake lightmaps scenes/level.scene.yaml
 1. **UV2 展开与打包**：对缺少 `TEXCOORD_1` 的网格按法线和无重叠投影切分 UV 岛（通过自适应 UV 空间哈希加速重叠检测，使高密平滑网格的 UV 岛生长接近线性时间），并以可配置的纹素间距（`-padding`）打包进光照图集。已有 glTF `TEXCOORD_1` 时直接复用；生成的 UV2 以 glTF 风格的小端 `float32x2` `.uv2.bin` 缓冲区写在场景旁。
 2. **确定性多线程 CPU 路径追踪**：在所有可见静态几何体上构建分桶 SAH BVH，积分 `bake: static` 光源的直接光（面光源每个采样在其矩形或椭圆上随机取一点；设置了 `angle` 的方向光每个采样在该角直径的锥体内随机取一个方向，因此阴影柔和，太阳阴影离遮挡物越远越柔和，而光栅化的阴影贴图忽略 `angle`；带 `projector` 投影贴图的聚光灯按 `render3d.EvaluateSpotCookie` 的投影与 `Up` 滚转规则调制光强）、可配置间接反弹次数（`-bounces`）、天空光、自发光表面、环境光遮蔽以及可选的 L1 球谐方向图（`-directional`）。每个纹素从 `(seed, atlas, y, x)` 派生 SplitMix64 种子，不同线程数下产出逐比特一致的结果。
 3. **保边去噪与边缘膨胀**：先按 UV 岛编号、法线与世界坐标执行 à-trous 小波（`-denoise atrous`）或双边滤波（`-denoise bilateral`），再沿 UV 岛边界向外膨胀有效纹素，避免双线性采样渗出黑边。
-4. **附属文件与光照探针输出**：写出 RGBM PNG（`-format rgbm`）或 Radiance `.hdr`（`-format hdr`）图集、供动态物体采样的 `LightProbeGrid`（`*.probes.yaml`）以及带版本号的 YAML 附属文件（`<scene>.lightmaps.yaml`，参见[烘焙光照贴图附属文件](formats.md#烘焙光照贴图附属文件)），其中记录由 `sceneformat.LightmapSceneHash` 计算的 `sceneHash`。`game check` 会校验全部引用，并在场景光源或静态几何体改动后报告附属文件过期。
+4. **附属文件、阴影遮罩与光照探针输出**：写出 RGBM PNG（`-format rgbm`）或 Radiance `.hdr`（`-format hdr`）图集、可选的方向图（`*_dir.png`）与 4 通道线性 `RGBA8` 阴影遮罩图集（`*_shadowmask.png`，由 `lightbake.BakeShadowmask` 烘焙，并在附属文件中记录 `shadowmaskPath` 与 `shadowmaskLights`）、供动态物体采样的 `LightProbeGrid`（`*.probes.yaml`）以及带版本号的 YAML 附属文件（`<scene>.lightmaps.yaml`，参见[烘焙光照贴图附属文件](formats.md#烘焙光照贴图附属文件)），其中记录由 `sceneformat.LightmapSceneHash` 计算的 `sceneHash`。`game check` 会校验全部引用，并在场景光源或静态几何体改动后报告附属文件过期。
 
-运行时，`scenemodel.Build`（读取 `SceneDoc.Lightmaps`）或 `scenemodel.BuildWith`（按 `BuildOptions.ScenePath` 自动发现 `<scene>.lightmaps.yaml`，并同时支持 glTF `MOZ_lightmap` / `EXT_lightmap` / `extras.lightmap`）会挂载烘焙光照贴图和探针网格。`scenemodel.Renderer` 通过 `NewPBRLightmapPipeline` 绘制带光照贴图的静态部件，跳过这些部件上 `bake: static` 光源的实时计算，同时继续用动态光源与烘焙 `LightProbeGrid` 照亮动态物体。
+运行时，`scenemodel.Build`（读取 `SceneDoc.Lightmaps`）或 `scenemodel.BuildWith`（按 `BuildOptions.ScenePath` 自动发现 `<scene>.lightmaps.yaml`，并同时支持 glTF `MOZ_lightmap` / `EXT_lightmap` / `extras.lightmap`）会挂载烘焙光照贴图、方向光照贴图、阴影遮罩和探针网格。`scenemodel.Renderer` 在绘制带光照贴图的静态部件时同时启用方向法线贴图凹凸、混合光阴影遮罩与实时 CSM/方向光动态阴影融合（级联范围内取 `min(realtimeShadow, bakedShadowmask)`，超出级联距离平滑过渡到烘焙阴影遮罩），以及不重复叠加漫反射 IBL 的反射探针/天空镜面 IBL；跳过这些部件上 `bake: static` 光源的实时计算，同时继续用动态/混合光源与烘焙 `LightProbeGrid` 照亮动态物体。
 
 | 烘焙前（仅实时点光源直接光） | 烘焙后（`game bake lightmaps`） |
 | --- | --- |

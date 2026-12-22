@@ -401,3 +401,151 @@ func encodeDirectionalImage(dir []math3d.Vec3, coh []float32, w, h int) *image.N
 	}
 	return img
 }
+
+// dilateShadowmask expands valid 4-channel shadowmask visibility texels outward into empty gutter texels over passes iterations so bilinear texture filtering never bleeds black across chart seams.
+func dilateShadowmask(mask [][4]float32, valid []bool, w, h, passes int) {
+	if passes <= 0 || w <= 0 || h <= 0 || len(mask) != w*h || len(valid) != w*h {
+		return
+	}
+	n := w * h
+	curValid := make([]bool, n)
+	copy(curValid, valid)
+	queued := make([]bool, n)
+
+	var frontier []int
+	for y := range h {
+		rowOff := y * w
+		for x := range w {
+			idx := rowOff + x
+			if !curValid[idx] {
+				continue
+			}
+			for dy := -1; dy <= 1; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
+					continue
+				}
+				nRowOff := ny * w
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					nx := x + dx
+					if nx < 0 || nx >= w {
+						continue
+					}
+					nIdx := nRowOff + nx
+					if !curValid[nIdx] && !queued[nIdx] {
+						queued[nIdx] = true
+						frontier = append(frontier, nIdx)
+					}
+				}
+			}
+		}
+	}
+	if len(frontier) == 0 {
+		return
+	}
+
+	var nextFrontier []int
+	var fMask [][4]float32
+	for pass := range passes {
+		m := len(frontier)
+		if m == 0 {
+			break
+		}
+		if cap(fMask) < m {
+			fMask = make([][4]float32, m)
+		} else {
+			fMask = fMask[:m]
+		}
+		for fi, idx := range frontier {
+			y := idx / w
+			x := idx - y*w
+			var sum [4]float32
+			count := 0
+			for dy := -1; dy <= 1; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
+					continue
+				}
+				nRowOff := ny * w
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					nx := x + dx
+					if nx < 0 || nx >= w {
+						continue
+					}
+					nIdx := nRowOff + nx
+					if !curValid[nIdx] {
+						continue
+					}
+					sum[0] += mask[nIdx][0]
+					sum[1] += mask[nIdx][1]
+					sum[2] += mask[nIdx][2]
+					sum[3] += mask[nIdx][3]
+					count++
+				}
+			}
+			inv := 1 / float32(count)
+			fMask[fi] = [4]float32{sum[0] * inv, sum[1] * inv, sum[2] * inv, sum[3] * inv}
+		}
+		for fi, idx := range frontier {
+			mask[idx] = fMask[fi]
+			curValid[idx] = true
+		}
+		if pass+1 == passes {
+			break
+		}
+		nextFrontier = nextFrontier[:0]
+		for _, idx := range frontier {
+			y := idx / w
+			x := idx - y*w
+			for dy := -1; dy <= 1; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
+					continue
+				}
+				nRowOff := ny * w
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					nx := x + dx
+					if nx < 0 || nx >= w {
+						continue
+					}
+					nIdx := nRowOff + nx
+					if !curValid[nIdx] && !queued[nIdx] {
+						queued[nIdx] = true
+						nextFrontier = append(nextFrontier, nIdx)
+					}
+				}
+			}
+		}
+		frontier, nextFrontier = nextFrontier, frontier
+	}
+}
+
+// encodeShadowmaskImage packs 4-channel linear static shadow visibility ([0, 1] -> [0, 255]) into a straight-alpha *image.NRGBA.
+func encodeShadowmaskImage(mask [][4]float32, w, h int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	toByte := func(v float32) uint8 {
+		v = math3d.Clamp(v, 0, 1)
+		return uint8(math.Round(float64(v) * 255))
+	}
+	for y := range h {
+		for x := range w {
+			idx := y*w + x
+			off := img.PixOffset(x, y)
+			m := mask[idx]
+			img.Pix[off+0] = toByte(m[0])
+			img.Pix[off+1] = toByte(m[1])
+			img.Pix[off+2] = toByte(m[2])
+			img.Pix[off+3] = toByte(m[3])
+		}
+	}
+	return img
+}
