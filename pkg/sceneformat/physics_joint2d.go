@@ -174,16 +174,23 @@ func resolveJoint2DComponent(objID string, raw any, requireBodyB bool) (resolved
 
 	switch kind {
 	case "prismatic", "wheel":
-		if hasKey(rawMap, "axisX") || hasKey(rawMap, "axisY") {
-			ax := resolved["axisX"].(float64)
-			ay := resolved["axisY"].(float64)
-			if ax*ax+ay*ay <= 1e-12 {
-				return fieldErr("axisX", "axis must have non-zero length")
+		// A zero (axisX, axisY), the default the editor fills in, selects the kind's
+		// default axis (+X for prismatic, +Y for wheel). Reject tiny non-zero vectors.
+		ax := resolved["axisX"].(float64)
+		ay := resolved["axisY"].(float64)
+		if (ax != 0 || ay != 0) && ax*ax+ay*ay <= 1e-12 {
+			field := "axisX"
+			if !hasKey(rawMap, "axisX") {
+				field = "axisY"
 			}
+			return fieldErr(field, "axis must be zero (default axis) or have non-zero length")
 		}
 	case "distance":
 		if stiff := resolved["stiffness"].(float64); stiff > 1 {
 			return fieldErr("stiffness", fmt.Sprintf("stiffness (%v) must be in [0, 1] for distance joint", stiff))
+		}
+		if length := resolved["length"].(float64); length > 0 && maxLen == 0 && minLen > length {
+			return fieldErr("minLength", fmt.Sprintf("minLength (%v) must not exceed length (%v)", minLen, length))
 		}
 	case "rope":
 		if stiff := resolved["stiffness"].(float64); stiff > 1 {
@@ -198,11 +205,11 @@ func resolveJoint2DComponent(objID string, raw any, requireBodyB bool) (resolved
 	return resolved, rawMap, bodyAID, bodyBID, nil
 }
 
-func resolveWorldAxis2D(resolved, rawMap map[string]any, wrot float32, defX, defY float64) core.Point {
-	ax, ay := defX, defY
-	if hasKey(rawMap, "axisX") || hasKey(rawMap, "axisY") {
-		ax = resolved["axisX"].(float64)
-		ay = resolved["axisY"].(float64)
+func resolveWorldAxis2D(resolved map[string]any, wrot float32, defX, defY float64) core.Point {
+	ax := resolved["axisX"].(float64)
+	ay := resolved["axisY"].(float64)
+	if ax == 0 && ay == 0 {
+		ax, ay = defX, defY
 	}
 	invLen := 1.0 / math.Hypot(ax, ay)
 	lx, ly := ax*invLen, ay*invLen
@@ -216,7 +223,6 @@ func resolveWorldAxis2D(resolved, rawMap map[string]any, wrot float32, defX, def
 func resolveJoint2DAnchors(
 	resolved, rawMap map[string]any,
 	bodyA, bodyB *physics.RigidBody,
-	wx, wy float32,
 ) (anchorA, anchorB core.Point, explicit bool) {
 	ax := float32(resolved["anchorAX"].(float64))
 	ay := float32(resolved["anchorAY"].(float64))
@@ -293,7 +299,7 @@ func (ps *PhysicsScene) buildJoint2D(bo *BuiltObject) (physics.Joint, string, st
 	switch kind {
 	case "revolute":
 		j := physics.NewRevoluteJoint(bodyA, bodyB, worldPivot)
-		if aA, aB, explicit := resolveJoint2DAnchors(resolved, rawMap, bodyA, bodyB, wx, wy); explicit {
+		if aA, aB, explicit := resolveJoint2DAnchors(resolved, rawMap, bodyA, bodyB); explicit {
 			j.AnchorA = aA
 			j.AnchorB = aB
 		}
@@ -368,9 +374,9 @@ func (ps *PhysicsScene) buildJoint2D(bo *BuiltObject) (physics.Joint, string, st
 		return j, bodyAID, bodyBID, nil
 
 	case "prismatic":
-		worldAxis := resolveWorldAxis2D(resolved, rawMap, wrot, 1, 0)
+		worldAxis := resolveWorldAxis2D(resolved, wrot, 1, 0)
 		j := physics.NewPrismaticJoint(bodyA, bodyB, worldPivot, worldAxis)
-		if aA, aB, explicit := resolveJoint2DAnchors(resolved, rawMap, bodyA, bodyB, wx, wy); explicit {
+		if aA, aB, explicit := resolveJoint2DAnchors(resolved, rawMap, bodyA, bodyB); explicit {
 			j.AnchorA = aA
 			j.AnchorB = aB
 		}
@@ -387,7 +393,7 @@ func (ps *PhysicsScene) buildJoint2D(bo *BuiltObject) (physics.Joint, string, st
 
 	case "weld":
 		j := physics.NewWeldJoint(bodyA, bodyB, worldPivot)
-		if aA, aB, explicit := resolveJoint2DAnchors(resolved, rawMap, bodyA, bodyB, wx, wy); explicit {
+		if aA, aB, explicit := resolveJoint2DAnchors(resolved, rawMap, bodyA, bodyB); explicit {
 			j.AnchorA = aA
 			j.AnchorB = aB
 		}
@@ -401,9 +407,9 @@ func (ps *PhysicsScene) buildJoint2D(bo *BuiltObject) (physics.Joint, string, st
 		return j, bodyAID, bodyBID, nil
 
 	case "wheel":
-		worldAxis := resolveWorldAxis2D(resolved, rawMap, wrot, 0, 1)
+		worldAxis := resolveWorldAxis2D(resolved, wrot, 0, 1)
 		j := physics.NewWheelJoint(bodyA, bodyB, worldPivot, worldAxis)
-		if aA, aB, explicit := resolveJoint2DAnchors(resolved, rawMap, bodyA, bodyB, wx, wy); explicit {
+		if aA, aB, explicit := resolveJoint2DAnchors(resolved, rawMap, bodyA, bodyB); explicit {
 			j.AnchorA = aA
 			j.AnchorB = aB
 		}

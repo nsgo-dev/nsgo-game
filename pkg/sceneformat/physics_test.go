@@ -13,6 +13,8 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
@@ -1317,4 +1319,397 @@ func TestBody2DBulletConveyorAndCollider2DOneWay(t *testing.T) {
 			t.Fatalf("rising body was blocked by oneWay ledge from below: Y=%v", rising.Y)
 		}
 	})
+}
+
+func TestPlatformBuiltSceneStepParityAndTriggerAreaOverrides(t *testing.T) {
+	dt := time.Second / 60
+	cfg := platformer.DefaultConfig()
+
+	t.Run("exact parity with standalone Controller under World2D gravity", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "world",
+				Space: sceneformat.SpaceWorld,
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "floor", X: 200, Y: 400,
+						Components: map[string]any{
+							"body2d":     map[string]any{"version": 1, "kind": "static"},
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 500.0, "height": 20.0},
+						},
+					},
+					{
+						ID: "player", X: 100, Y: 60,
+						Components: map[string]any{
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 16.0, "height": 16.0},
+							"platform":   map[string]any{"version": 1, "left": "move_left", "right": "move_right", "jump": "jump"},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, &sceneformat.PhysicsSettings{
+			HasGravity2D: true,
+			Gravity2D:    math2d.Vec2{Y: 980},
+		}, nil)
+		if err != nil {
+			t.Fatalf("BuildPhysics: %v", err)
+		}
+
+		// Mirror scene with a standalone platformer.Controller whose CharacterBody has World == nil.
+		refWorld := &physics.World{GravityY: 980}
+		refWorld.Add(&physics.Body{Tag: "floor", Shape: physics.BoxShape(physics.Box{X: -50, Y: 390, W: 500, H: 20})})
+		refBody := &physics.Body{Tag: "player", Shape: physics.BoxShape(physics.Box{X: 92, Y: 52, W: 16, H: 16})}
+		refWorld.Add(refBody)
+		refCB := physics.NewCharacterBody(refBody)
+		refCtl, err := platformer.NewController(refCB, cfg)
+		if err != nil {
+			t.Fatalf("NewController: %v", err)
+		}
+
+		rec := &replay.Recording{
+			Version:    replay.FormatVersion,
+			Rate:       60,
+			TotalSteps: 110,
+			Actions:    []string{"move_left", "move_right", "jump"},
+			Events: []replay.StepEvent{
+				// Let player fall long enough to hit MaxFallSpeed (320) and land on floor, then jump and move right.
+				{Step: 75, Press: []int{1, 2}},
+				{Step: 83, Release: []int{2}},
+				{Step: 100, Release: []int{1}},
+			},
+		}
+		scenePlayer := replay.NewPlayer(rec)
+		refPlayer := replay.NewPlayer(rec)
+		built.Input = scenePlayer
+
+		hitMaxFall := false
+		for step := range rec.TotalSteps {
+			scenePlayer.Step()
+			refPlayer.Step()
+
+			ps.Step(dt)
+			built.Step(dt)
+
+			var move float32
+			if refPlayer.Pressed("move_left") {
+				move -= 1
+			}
+			if refPlayer.Pressed("move_right") {
+				move += 1
+			}
+			refRes := refCtl.StepWorld(platformer.Input{
+				Move:        move,
+				JumpPressed: refPlayer.JustPressed("jump"),
+				JumpHeld:    refPlayer.Pressed("jump"),
+			}, refWorld, nil, nil, dt)
+
+			gotBody := ps.Bodies2D["player"]
+			if gotBody.VY > cfg.MaxFallSpeed+1e-4 {
+				t.Fatalf("step %d: VY=%v exceeded MaxFallSpeed=%v (double gravity leak)", step, gotBody.VY, cfg.MaxFallSpeed)
+			}
+			if gotBody.VY == cfg.MaxFallSpeed {
+				hitMaxFall = true
+			}
+			refCX, refCY := refBody.Shape.Bounds().Center()
+			gotObj := built.Object("player").Doc
+			if gotObj.X != refCX || gotObj.Y != refCY || gotBody.VX != refBody.VX || gotBody.VY != refBody.VY {
+				t.Fatalf("step %d: got pos=(%v,%v) vel=(%v,%v), want pos=(%v,%v) vel=(%v,%v)",
+					step, gotObj.X, gotObj.Y, gotBody.VX, gotBody.VY, refCX, refCY, refBody.VX, refBody.VY)
+			}
+			gotSt, _ := built.PlatformState("player")
+			if gotSt.LastJump != refRes.Jump || gotSt.JumpCut != refRes.JumpCut || gotSt.Grounded != refCB.Grounded {
+				t.Fatalf("step %d: state mismatch got=%+v want jump=%v cut=%v grounded=%v",
+					step, gotSt, refRes.Jump, refRes.JumpCut, refCB.Grounded)
+			}
+			// World reference must be restored after BuiltScene.Step so direct cb.EffectiveGravity()/MoveWorld still see World2D.
+			if ps.CharacterBodies2D["player"].World != ps.World2D {
+				t.Fatalf("step %d: CharacterBodies2D[player].World was not restored after BuiltScene.Step", step)
+			}
+		}
+		if !hitMaxFall {
+			t.Fatal("player never reached MaxFallSpeed during fall phase")
+		}
+	})
+
+	t.Run("trigger2d gravity override uses platformer cfg.Gravity not World2D.GravityY", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "world",
+				Space: sceneformat.SpaceWorld,
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "updraft", X: 100, Y: 100,
+						Components: map[string]any{
+							"trigger2d": map[string]any{
+								"version": 1, "shape": "box", "width": 200.0, "height": 200.0,
+								"gravityMode": "replace", "gravityY": -300.0,
+							},
+						},
+					},
+					{
+						ID: "hero", X: 100, Y: 100,
+						Components: map[string]any{
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 16.0, "height": 16.0},
+							"platform":   map[string]any{"version": 1},
+						},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, &sceneformat.PhysicsSettings{
+			HasGravity2D: true,
+			Gravity2D:    math2d.Vec2{Y: 980},
+		}, nil)
+		if err != nil {
+			t.Fatalf("BuildPhysics: %v", err)
+		}
+
+		for range 15 {
+			ps.Step(dt)
+			built.Step(dt)
+		}
+		heroBody := ps.Bodies2D["hero"]
+		// Under replace gravityY=-300 for 0.25s, VY ~ -75 and hero rises above Y=100.
+		if heroBody.VY >= -50 || built.Object("hero").Doc.Y >= 95 {
+			t.Fatalf("platform character did not rise in updraft trigger: Y=%v VY=%v", built.Object("hero").Doc.Y, heroBody.VY)
+		}
+	})
+}
+
+func TestTrigger2DPointGravityReflectionRotationAndSpriteMultiHull(t *testing.T) {
+	t.Run("negative ScaleX reflection", func(t *testing.T) {
+		sx, sy := float32(-2), float32(1)
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "world",
+				Space: sceneformat.SpaceWorld,
+				Objects: []sceneformat.ObjectDoc{{
+					ID: "mirrorWell", X: 100, Y: 50, ScaleX: &sx, ScaleY: &sy,
+					Components: map[string]any{
+						"trigger2d": map[string]any{
+							"version": 1, "shape": "circle", "radius": 40.0,
+							"gravityMode": "replace", "pointGravity": true,
+							"gravityPointX": 10.0, "gravityPointY": 5.0,
+							"gravityStrength": 200.0, "gravityFalloff": "linear", "gravityUnitDistance": 20.0,
+						},
+					},
+				}},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, nil, nil)
+		if err != nil {
+			t.Fatalf("BuildPhysics: %v", err)
+		}
+		tr := ps.Triggers2D["mirrorWell"]
+		// (100 + (-2)*10, 50 + 1*5) = (80, 55), UnitDistance = 20 * 2 = 40.
+		if math.Abs(float64(tr.Area.GravityPointX-80)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-55)) > 1e-3 {
+			t.Fatalf("reflected GravityPoint = (%v, %v), want (80, 55)", tr.Area.GravityPointX, tr.Area.GravityPointY)
+		}
+		if math.Abs(float64(tr.Area.GravityUnitDistance-40)) > 1e-3 {
+			t.Fatalf("reflected GravityUnitDistance = %v, want 40", tr.Area.GravityUnitDistance)
+		}
+	})
+
+	t.Run("rotating trigger updates world GravityPoint", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "world",
+				Space: sceneformat.SpaceWorld,
+				Objects: []sceneformat.ObjectDoc{{
+					ID: "rotor", X: 100, Y: 100,
+					Components: map[string]any{
+						"trigger2d": map[string]any{
+							"version": 1, "shape": "circle", "radius": 50.0,
+							"gravityMode": "replace", "pointGravity": true,
+							"gravityPointX": 20.0, "gravityPointY": 0.0, "gravityStrength": 250.0,
+						},
+					},
+				}},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, nil, nil)
+		if err != nil {
+			t.Fatalf("BuildPhysics: %v", err)
+		}
+		tr := ps.Triggers2D["rotor"]
+		if math.Abs(float64(tr.Area.GravityPointX-120)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-100)) > 1e-3 {
+			t.Fatalf("initial GravityPoint = (%v, %v), want (120, 100)", tr.Area.GravityPointX, tr.Area.GravityPointY)
+		}
+		bo := built.Object("rotor")
+		bo.Doc.Rotation = math.Pi / 2
+		bo.Sync()
+		ps.Step(time.Second / 60)
+		// Local (20, 0) rotated +pi/2 -> (0, 20) => world (100, 120).
+		if math.Abs(float64(tr.Area.GravityPointX-100)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-120)) > 1e-3 {
+			t.Fatalf("rotated GravityPoint = (%v, %v), want (100, 120)", tr.Area.GravityPointX, tr.Area.GravityPointY)
+		}
+	})
+
+	t.Run("sprite trigger movement and multi-hull frame swap preserve Area", func(t *testing.T) {
+		atlas := makeTestSpriteAtlas()
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "actors",
+				Space: sceneformat.SpaceWorld,
+				Objects: []sceneformat.ObjectDoc{{
+					ID: "aura", X: 100, Y: 100, OriginX: 8, OriginY: 16,
+					Sprite: &sceneformat.SpriteRef{Atlas: "hero", Frame: "idle"},
+					Components: map[string]any{
+						"trigger2d": map[string]any{
+							"version": 1, "shape": "sprite",
+							"gravityMode": "replace", "pointGravity": true,
+							"gravityPointX": 12.0, "gravityPointY": 0.0, "gravityStrength": 300.0,
+							"fluidDensity": 2.5,
+						},
+					},
+				}},
+			}},
+		}
+		built, err := sceneformat.Build(doc, spriteShapeResolver{atlas: atlas})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, nil, nil)
+		if err != nil {
+			t.Fatalf("BuildPhysics: %v", err)
+		}
+		bo := built.Object("aura")
+		// Move, rotate, and swap from 1-hull "idle" to 2-hull "attack".
+		bo.Doc.X = 200
+		bo.Doc.Y = 150
+		bo.Doc.Rotation = math.Pi / 2
+		bo.Sync()
+		bo.Sprite.Frame = atlas.Frames["attack"]
+		ps.SyncSpriteColliders()
+
+		if len(ps.World2D.Triggers) != 2 || len(ps.Rigid2D.Triggers) != 2 {
+			t.Fatalf("expected 2 sprite trigger parts after swap, got World2D=%d Rigid2D=%d", len(ps.World2D.Triggers), len(ps.Rigid2D.Triggers))
+		}
+		for i, tr := range ps.World2D.Triggers {
+			// Local (12, 0) rotated +pi/2 around (200, 150) -> (200, 162).
+			if !tr.Area.PointGravity || tr.Area.FluidDensity != 2.5 ||
+				math.Abs(float64(tr.Area.GravityPointX-200)) > 1e-3 ||
+				math.Abs(float64(tr.Area.GravityPointY-162)) > 1e-3 {
+				t.Fatalf("trigger part %d lost or failed to sync Area: %+v", i, tr.Area)
+			}
+		}
+	})
+}
+
+func TestSpriteMultiHullColliderPreservesOneWayBulletAndSurfaceVel(t *testing.T) {
+	atlas := makeTestSpriteAtlas()
+	doc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name:  "actors",
+			Space: sceneformat.SpaceWorld,
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "ledge", X: 100, Y: 100, OriginX: 8, OriginY: 16,
+				Sprite: &sceneformat.SpriteRef{Atlas: "hero", Frame: "idle"},
+				Components: map[string]any{
+					"body2d": map[string]any{
+						"version": 1, "kind": "static", "bullet": true,
+						"surfaceVX": 95.0, "surfaceVY": -10.0, "surfaceAngularVel": 0.4,
+					},
+					"collider2d": map[string]any{"version": 1, "shape": "sprite", "oneWay": true},
+				},
+			}},
+		}},
+	}
+	built, err := sceneformat.Build(doc, spriteShapeResolver{atlas: atlas})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	built.Object("ledge").Sprite.Frame = atlas.Frames["attack"]
+	ps.SyncSpriteColliders()
+
+	if len(ps.World2D.Bodies) != 2 || len(ps.Rigid2D.Bodies) != 2 {
+		t.Fatalf("expected 2 collider parts after swap, got World2D=%d Rigid2D=%d", len(ps.World2D.Bodies), len(ps.Rigid2D.Bodies))
+	}
+	for i, b := range ps.World2D.Bodies {
+		if !b.OneWay {
+			t.Fatalf("World2D body part %d lost OneWay", i)
+		}
+	}
+	for i, rb := range ps.Rigid2D.Bodies {
+		if !rb.OneWay || !rb.Bullet || rb.SurfaceVX != 95 || rb.SurfaceVY != -10 || rb.SurfaceAngularVel != 0.4 {
+			t.Fatalf("Rigid2D body part %d lost fields: OneWay=%v Bullet=%v SV=(%v,%v) SAng=%v",
+				i, rb.OneWay, rb.Bullet, rb.SurfaceVX, rb.SurfaceVY, rb.SurfaceAngularVel)
+		}
+	}
+}
+
+func TestKinematic2DSpriteMultiHullOneWayPerPartPrevBottom(t *testing.T) {
+	atlas := makeTestSpriteAtlas()
+	// Attack frame with origin (8, 16) placed at (100, 100):
+	//   hull 0: X in [96..102], Y in [84..100]  (prevBottom = 100)
+	//   hull 1: X in [102..116], Y in [88..92]  (prevBottom = 92)
+	// Place a oneWay ledge at X in [102..142], Y in [94..102] (top = 94).
+	// Hull 0 starts already below top (100 > 94) and does not overlap X,
+	// while hull 1 starts above top (92 < 94) and crosses Y=94 during the step.
+	doc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name:  "actors",
+			Space: sceneformat.SpaceWorld,
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "mover", X: 100, Y: 100, OriginX: 8, OriginY: 16,
+					Sprite: &sceneformat.SpriteRef{Atlas: "hero", Frame: "attack"},
+					Components: map[string]any{
+						"body2d":     map[string]any{"version": 1, "kind": "kinematic", "vy": 240.0},
+						"collider2d": map[string]any{"version": 1, "shape": "sprite"},
+					},
+				},
+				{
+					ID: "ledge", X: 122, Y: 98,
+					Components: map[string]any{
+						"body2d":     map[string]any{"version": 1, "kind": "static"},
+						"collider2d": map[string]any{"version": 1, "shape": "box", "width": 40.0, "height": 8.0, "oneWay": true},
+					},
+				},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, spriteShapeResolver{atlas: atlas})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	ps.Step(time.Second / 60)
+	// 240 * (1/60) = 4; without landing, mover Y would become 104 and hull 1 bottom would be 96 (below ledge top 94).
+	// With per-part prevBottom, hull 1 lands on ledge top Y=94 -> mover Y == 102 and VY == 0.
+	gotY := built.Object("mover").Doc.Y
+	if math.Abs(float64(gotY-102)) > 0.25 || ps.Bodies2D["mover"].VY != 0 {
+		t.Fatalf("multi-hull kinematic mover fell through oneWay ledge: Y=%v VY=%v (want Y~102 VY=0)", gotY, ps.Bodies2D["mover"].VY)
+	}
 }

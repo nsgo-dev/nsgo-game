@@ -956,10 +956,14 @@ type physicsBinding2D struct {
 	rigid           *physics.RigidBody
 	offsetX         float32
 	offsetY         float32
-	isTrigger       bool
-	characterDriven bool
-	trigger         *physics.Trigger
-	triggerComp     string
+	isTrigger         bool
+	characterDriven   bool
+	trigger           *physics.Trigger
+	triggerComp       string
+	hasPointGravity   bool
+	localGravPointX   float32
+	localGravPointY   float32
+	localGravUnitDist float32
 
 	spriteShape    bool
 	baseOffsetX    float32
@@ -1203,7 +1207,11 @@ func (ps *PhysicsScene) buildObject2D(
 		if err != nil {
 			return err
 		}
-		area := areaSettings2D(resolved, wx, wy, wrot, asx, asy)
+		area := areaSettings2D(resolved, bo.World, asx, asy)
+		hasPointGrav := resolved["pointGravity"].(bool)
+		localGX := float32(resolved["gravityPointX"].(float64))
+		localGY := float32(resolved["gravityPointY"].(float64))
+		localUnitDist := float32(resolved["gravityUnitDistance"].(float64))
 		if resolved["shape"].(string) == "sprite" {
 			if bo.Sprite == nil {
 				return &ComponentError{Object: o.ID, Component: Trigger2DComponentName, Field: "shape", Msg: `shape "sprite" requires a sprite on the object`}
@@ -1217,19 +1225,20 @@ func (ps *PhysicsScene) buildObject2D(
 			ps.Rigid2D.AddTrigger(tr)
 			ps.Triggers2D[o.ID] = tr
 			b2 := &physicsBinding2D{
-				bo:           bo,
-				isTrigger:    true,
-				trigger:      tr,
-				triggerComp:  Trigger2DComponentName,
-				spriteShape:  true,
-				baseOffsetX:  baseOffX,
-				baseOffsetY:  baseOffY,
-				triggerGroup: grp,
+				bo:                bo,
+				isTrigger:         true,
+				trigger:           tr,
+				triggerComp:       Trigger2DComponentName,
+				hasPointGravity:   hasPointGrav,
+				localGravPointX:   localGX,
+				localGravPointY:   localGY,
+				localGravUnitDist: localUnitDist,
+				spriteShape:       true,
+				baseOffsetX:       baseOffX,
+				baseOffsetY:       baseOffY,
+				triggerGroup:      grp,
 			}
 			ps.applySpriteShapes2D(b2)
-			for _, etr := range b2.extraTriggers {
-				etr.Area = area
-			}
 			ps.bindings2D = append(ps.bindings2D, b2)
 		} else {
 			shape, offX, offY, err := buildShape2D(o.ID, Trigger2DComponentName, resolved, wx, wy, asx, asy)
@@ -1242,12 +1251,16 @@ func (ps *PhysicsScene) buildObject2D(
 			ps.Rigid2D.AddTrigger(tr)
 			ps.Triggers2D[o.ID] = tr
 			ps.bindings2D = append(ps.bindings2D, &physicsBinding2D{
-				bo:          bo,
-				offsetX:     offX,
-				offsetY:     offY,
-				isTrigger:   true,
-				trigger:     tr,
-				triggerComp: Trigger2DComponentName,
+				bo:                bo,
+				offsetX:           offX,
+				offsetY:           offY,
+				isTrigger:         true,
+				trigger:           tr,
+				triggerComp:       Trigger2DComponentName,
+				hasPointGravity:   hasPointGrav,
+				localGravPointX:   localGX,
+				localGravPointY:   localGY,
+				localGravUnitDist: localUnitDist,
 			})
 		}
 	}
@@ -1351,7 +1364,7 @@ func (ps *PhysicsScene) buildObject2D(
 		}
 		tr := ps.makeTrigger2D(o.ID, Collider2DComponentName, shape, layerMask, maskBits)
 		ps.World2D.AddTrigger(tr)
-		ps.Rigid2D.Triggers = append(ps.Rigid2D.Triggers, tr)
+		ps.Rigid2D.AddTrigger(tr)
 		ps.Triggers2D[o.ID] = tr
 		ps.bindings2D = append(ps.bindings2D, &physicsBinding2D{
 			bo:          bo,
@@ -1860,11 +1873,11 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 }
 
 // areaSettings2D resolves a trigger2d component's area fields. The point-gravity
-// centre and unit distance are local to the trigger: the centre is scaled by
-// (asx, asy), rotated by wrot, and offset by (wx, wy), and the unit distance is
-// multiplied by max(asx, asy). A trigger without point gravity keeps a zero
-// GravityPointX/Y so its AreaSettings match a trigger without area fields.
-func areaSettings2D(resolved map[string]any, wx, wy, wrot, asx, asy float32) physics.AreaSettings {
+// centre and unit distance are local to the trigger: the centre is transformed by
+// world (preserving signed reflection, rotation, and translation), and the unit
+// distance is multiplied by max(asx, asy). A trigger without point gravity keeps a
+// zero GravityPointX/Y so its AreaSettings match a trigger without area fields.
+func areaSettings2D(resolved map[string]any, world math2d.Affine, asx, asy float32) physics.AreaSettings {
 	area := physics.AreaSettings{
 		Priority:           resolved["areaPriority"].(int),
 		GravityMode:        areaOverrideMode2D(resolved["gravityMode"].(string)),
@@ -1887,12 +1900,57 @@ func areaSettings2D(resolved map[string]any, wx, wy, wrot, asx, asy float32) phy
 	area.GravityStrength = float32(resolved["gravityStrength"].(float64))
 	area.GravityFalloff = gravityFalloff2D(resolved["gravityFalloff"].(string))
 	area.GravityUnitDistance = float32(resolved["gravityUnitDistance"].(float64)) * max(asx, asy)
-	lx := resolved["gravityPointX"].(float64) * float64(asx)
-	ly := resolved["gravityPointY"].(float64) * float64(asy)
-	s, c := math.Sincos(float64(wrot))
-	area.GravityPointX = wx + float32(lx*c-ly*s)
-	area.GravityPointY = wy + float32(lx*s+ly*c)
+	pt := world.TransformPoint(math2d.Vec2{
+		X: float32(resolved["gravityPointX"].(float64)),
+		Y: float32(resolved["gravityPointY"].(float64)),
+	})
+	area.GravityPointX = pt.X
+	area.GravityPointY = pt.Y
 	return area
+}
+
+// syncTriggerAreaPoint recomputes world-space GravityPointX/Y (and scaled
+// GravityUnitDistance) from bo's world transform for a point-gravity trigger
+// and mirrors the updated Area onto any extra sprite trigger hulls.
+func (b2 *physicsBinding2D) syncTriggerAreaPoint() {
+	if b2 == nil || b2.trigger == nil {
+		return
+	}
+	if b2.hasPointGravity && b2.bo != nil {
+		world := b2.bo.World
+		if b2.spriteShape && b2.bo.Sprite != nil {
+			sp := b2.bo.Sprite
+			if pos, rot, scale, skew, ok := world.Decompose(); !ok ||
+				pos.X != sp.X || pos.Y != sp.Y || rot != sp.Rotation ||
+				scale.X != sp.ScaleX || scale.Y != sp.ScaleY ||
+				skew.X != sp.SkewX || skew.Y != sp.SkewY {
+				world = math2d.TRSSkew(
+					math2d.Vec2{X: sp.X, Y: sp.Y},
+					sp.Rotation,
+					math2d.Vec2{X: sp.ScaleX, Y: sp.ScaleY},
+					math2d.Vec2{X: sp.SkewX, Y: sp.SkewY},
+				)
+			}
+		}
+		pt := world.TransformPoint(math2d.Vec2{X: b2.localGravPointX, Y: b2.localGravPointY})
+		b2.trigger.Area.GravityPointX = pt.X
+		b2.trigger.Area.GravityPointY = pt.Y
+		asx, asy := float32(1), float32(1)
+		if _, _, sc, _, ok := world.Decompose(); ok {
+			asx = float32(math.Abs(float64(sc.X)))
+			asy = float32(math.Abs(float64(sc.Y)))
+			if asx == 0 {
+				asx = 1
+			}
+			if asy == 0 {
+				asy = 1
+			}
+		}
+		b2.trigger.Area.GravityUnitDistance = b2.localGravUnitDist * max(asx, asy)
+	}
+	for _, etr := range b2.extraTriggers {
+		etr.Area = b2.trigger.Area
+	}
 }
 
 func areaOverrideMode2D(value string) physics.AreaOverrideMode {
@@ -2347,6 +2405,9 @@ func (ps *PhysicsScene) Step(dt time.Duration) {
 		if b2.triggerGroup != nil {
 			b2.triggerGroup.beginStep()
 		}
+		if b2.hasPointGravity && !b2.spriteShape {
+			b2.syncTriggerAreaPoint()
+		}
 	}
 	ps.SyncSpriteColliders()
 
@@ -2524,10 +2585,22 @@ func (ps *PhysicsScene) stepKinematic2D(b2 *physicsBinding2D, dtSec float32) {
 			}
 		}
 		if stepDY != 0 {
-			prevBottom := b.Shape.Bounds().Y + b.Shape.Bounds().H
+			var prevBottomBuf [4]float32
+			var prevBottoms []float32
+			if len(parts) <= len(prevBottomBuf) {
+				prevBottoms = prevBottomBuf[:len(parts)]
+			} else {
+				prevBottoms = make([]float32, len(parts))
+			}
+			for i, p := range parts {
+				if !p.Shape.Empty() {
+					bnd := p.Shape.Bounds()
+					prevBottoms[i] = bnd.Y + bnd.H
+				}
+			}
 			translateAll(0, stepDY)
 			movedY += stepDY
-			for _, p := range parts {
+			for i, p := range parts {
 				if p.Shape.Empty() {
 					continue
 				}
@@ -2535,7 +2608,7 @@ func (ps *PhysicsScene) stepKinematic2D(b2 *physicsBinding2D, dtSec float32) {
 					if other == nil || isSelf(other) || !physics.CanCollide(p, other) {
 						continue
 					}
-					if other.OneWay && (stepDY <= 0 || prevBottom > other.Shape.Bounds().Y+1e-3) {
+					if other.OneWay && (stepDY <= 0 || prevBottoms[i] > other.Shape.Bounds().Y+1e-3) {
 						continue
 					}
 					if c := physics.TestShapes(p.Shape, other.Shape); c.Hit {
@@ -2618,6 +2691,7 @@ func (ps *PhysicsScene) syncMovedObject2D(bo *BuiltObject) {
 		}
 		if b2.trigger != nil {
 			syncTriggerShape2DToCenter(b2.trigger, cx, cy)
+			b2.syncTriggerAreaPoint()
 		}
 	}
 }
@@ -2627,12 +2701,7 @@ func syncTriggerShape2DToCenter(tr *physics.Trigger, cx, cy float32) {
 		return
 	}
 	curX, curY := shapeCenter2D(tr.Shape)
-	dx, dy := cx-curX, cy-curY
-	tr.Shape = tr.Shape.Translated(dx, dy)
-	if tr.Area.PointGravity {
-		tr.Area.GravityPointX += dx
-		tr.Area.GravityPointY += dy
-	}
+	tr.Shape = tr.Shape.Translated(cx-curX, cy-curY)
 }
 
 // removeObject2D removes all 2D physics bodies, rigid bodies, triggers, and joints belonging to or referencing objectID.
@@ -2725,6 +2794,7 @@ func (ps *PhysicsScene) syncCharacterMoved2D(bo *BuiltObject, b *physics.Body) {
 		}
 		if b2.trigger != nil {
 			syncTriggerShape2DToCenter(b2.trigger, wx+b2.offsetX, wy+b2.offsetY)
+			b2.syncTriggerAreaPoint()
 		}
 	}
 }
@@ -2885,10 +2955,11 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 	return nil
 }
 
-// addSingleObject registers only bo's own 2D and 3D physics components (without recursing into children).
-func (ps *PhysicsScene) addSingleObject(bo *BuiltObject, parentWorld3D math3d.Transform, resolver AssetResolver) error {
+// addSingleObjectBodies registers bo's own 2D and 3D bodies, colliders, and triggers
+// (without registering joints or recursing into children), returning bo's composed 3D world transform.
+func (ps *PhysicsScene) addSingleObjectBodies(bo *BuiltObject, parentWorld3D math3d.Transform, resolver AssetResolver) (math3d.Transform, error) {
 	if ps == nil || bo == nil || bo.Doc == nil {
-		return nil
+		return parentWorld3D, nil
 	}
 	effResolver := resolver
 	assetCache := ps.assetCache
@@ -2903,10 +2974,22 @@ func (ps *PhysicsScene) addSingleObject(bo *BuiltObject, parentWorld3D math3d.Tr
 	getPhysicsMat := ps.physicsMaterialGetter(effResolver)
 	world3D := composeTransform3D(parentWorld3D, ObjectLocalTransform3D(bo.Doc))
 	if err := ps.buildObject2D(bo, ps.layers, getPhysicsMat); err != nil {
-		return err
+		return math3d.TransformIdentity(), err
 	}
 	if err := ps.buildObject3D(bo, world3D, ps.layers, getPhysicsMat, assetCache); err != nil {
 		ps.removeObject2D(bo.ID)
+		return math3d.TransformIdentity(), err
+	}
+	return world3D, nil
+}
+
+// addSingleObject registers only bo's own 2D and 3D physics components (without recursing into children).
+func (ps *PhysicsScene) addSingleObject(bo *BuiltObject, parentWorld3D math3d.Transform, resolver AssetResolver) error {
+	if ps == nil || bo == nil || bo.Doc == nil {
+		return nil
+	}
+	world3D, err := ps.addSingleObjectBodies(bo, parentWorld3D, resolver)
+	if err != nil {
 		return err
 	}
 	if _, hasJoint2D := bo.Doc.Components[Joint2DComponentName]; hasJoint2D {

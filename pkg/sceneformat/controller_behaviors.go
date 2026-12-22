@@ -1287,6 +1287,32 @@ func (s *BuiltScene) stepPlatform(oc *objectControllers, dt time.Duration) bool 
 	var res platformer.StepResult
 	if s.Physics != nil && s.Physics.World2D != nil {
 		w2 := s.Physics.World2D
+		savedWorld := pr.cb.World
+		pr.cb.World = nil
+		defer func() { pr.cb.World = savedWorld }()
+
+		// Evaluate active 2D trigger areas using the platformer's cfg.Gravity as base
+		// gravity so World2D.GravityY is never double-applied alongside ctl.StepWorld.
+		var areaWorld physics.World
+		overrideCfg := false
+		if len(w2.Triggers) > 0 && pr.cb.Body != nil && !pr.cb.Body.Shape.Empty() {
+			areaWorld = *w2
+			areaWorld.GravityX = 0
+			areaWorld.GravityY = pr.cfg.Gravity
+			eff := areaWorld.AreaEffectAtShape(pr.cb.Body.Shape, pr.cb.Body.Layer, pr.cb.Body.Mask)
+			if eff.GravityX != 0 || eff.GravityY != pr.cfg.Gravity || eff.HasLinearDamping || eff.FluidLinearDrag > 0 {
+				cfgNoGrav := pr.cfg
+				cfgNoGrav.Gravity = 0
+				if ctl.SetConfig(cfgNoGrav) == nil {
+					overrideCfg = true
+					pr.cb.World = &areaWorld
+				}
+			}
+		}
+		if overrideCfg {
+			defer func() { _ = ctl.SetConfig(pr.cfg) }()
+		}
+
 		if w2.Tiles == nil {
 			if views := s.ensureTileSolidViews(); len(views) > 0 {
 				wCopy := *w2

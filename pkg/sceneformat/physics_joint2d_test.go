@@ -904,9 +904,10 @@ layers:
 		{"lowerLimit > upperLimit", `{ version: 1, kind: revolute, bodyA: a, bodyB: b, enableLimit: true, lowerLimit: 2, upperLimit: 1 }`, "lowerLimit"},
 		{"minLength > maxLength", `{ version: 1, kind: distance, bodyA: a, bodyB: b, minLength: 30, maxLength: 10 }`, "minLength"},
 		{"distance stiffness > 1", `{ version: 1, kind: distance, bodyA: a, bodyB: b, stiffness: 5 }`, "stiffness"},
+		{"distance minLength > length", `{ version: 1, kind: distance, bodyA: a, bodyB: b, length: 20, minLength: 30 }`, "minLength"},
 		{"rope conflicting length and maxLength", `{ version: 1, kind: rope, bodyA: a, bodyB: b, length: 20, maxLength: 40 }`, "maxLength"},
-		{"prismatic zero axis", `{ version: 1, kind: prismatic, bodyA: a, bodyB: b, axisX: 0, axisY: 0 }`, "axisX"},
-		{"wheel zero axis", `{ version: 1, kind: wheel, bodyA: a, bodyB: b, axisX: 0, axisY: 0 }`, "axisX"},
+		{"prismatic tiny axisX", `{ version: 1, kind: prismatic, bodyA: a, bodyB: b, axisX: 1e-9 }`, "axisX"},
+		{"wheel tiny axisY without axisX", `{ version: 1, kind: wheel, bodyA: a, bodyB: b, axisY: 1e-9 }`, "axisY"},
 		{"maxMotorTorque on prismatic", `{ version: 1, kind: prismatic, bodyA: a, bodyB: b, maxMotorTorque: 10 }`, "maxMotorTorque"},
 		{"maxMotorForce on revolute", `{ version: 1, kind: revolute, bodyA: a, bodyB: b, maxMotorForce: 10 }`, "maxMotorForce"},
 		{"axisX on weld", `{ version: 1, kind: weld, bodyA: a, bodyB: b, axisX: 1 }`, "axisX"},
@@ -980,11 +981,6 @@ layers:
 			joint["kind"] = kind
 			joint["bodyA"] = "a"
 			joint["bodyB"] = "b"
-			if kind == "prismatic" {
-				joint["axisX"] = 1.0
-			} else if kind == "wheel" {
-				joint["axisY"] = 1.0
-			}
 			doc := &sceneformat.SceneDoc{
 				Version: 2,
 				Layers: []sceneformat.LayerDoc{{
@@ -1009,6 +1005,13 @@ layers:
 			}
 			if ps.Joints2D["j"] == nil {
 				t.Fatal("joint not created")
+			}
+			if kind == "prismatic" {
+				pj := ps.Joints2D["j"].(*physics.PrismaticJoint)
+				assertPoint2DNear(t, "prismatic default LocalAxisA", pj.LocalAxisA, core.Point{X: 1, Y: 0}, 1e-5)
+			} else if kind == "wheel" {
+				wj := ps.Joints2D["j"].(*physics.WheelJoint)
+				assertPoint2DNear(t, "wheel default LocalAxisA", wj.LocalAxisA, core.Point{X: 0, Y: 1}, 1e-5)
 			}
 		})
 	}
@@ -1221,4 +1224,198 @@ layers:
 		t.Fatalf("freeing connected body left joint behind: map=%v slice=%d", ps.Joints2D["j"], len(ps.Rigid2D.Joints))
 	}
 	ps.Step(time.Second / 60)
+}
+
+func TestJoint2DLoadUnloadedDataLayerOrderedBeforeBodies(t *testing.T) {
+	raw := `version: 2
+name: LoadDataLayer Joint2D Ordering
+dataLayers:
+  - name: bridge
+    state: unloaded
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: hinge
+        x: 20
+        "y": 0
+        dataLayers: [bridge]
+        components:
+          joint2d: { version: 1, kind: revolute, bodyA: bodyA, bodyB: bodyB }
+      - id: bodyA
+        x: 0
+        "y": 0
+        dataLayers: [bridge]
+        components:
+          body2d: { version: 1, kind: static }
+          collider2d: { version: 1, shape: box, width: 10, height: 10 }
+      - id: bodyB
+        x: 40
+        "y": 0
+        dataLayers: [bridge]
+        components:
+          body2d: { version: 1, kind: dynamic, mass: 1 }
+          collider2d: { version: 1, shape: box, width: 10, height: 10 }
+`
+	built, ps := buildPhysics2DFromYAML(t, raw, &sceneformat.PhysicsSettings{
+		HasGravity2D: true,
+		Gravity2D:    math2d.Vec2{Y: 400},
+	})
+	if len(ps.Joints2D) != 0 || len(ps.Rigid2D.Joints) != 0 {
+		t.Fatalf("unloaded data layer should not register joints initially: map=%d slice=%d", len(ps.Joints2D), len(ps.Rigid2D.Joints))
+	}
+	if err := built.SetDataLayer("bridge", sceneformat.DataLayerActive); err != nil {
+		t.Fatalf("SetDataLayer(active) for unloaded layer [hinge, bodyA, bodyB]: %v", err)
+	}
+	if ps.Joints2D["hinge"] == nil || len(ps.Rigid2D.Joints) != 1 {
+		t.Fatalf("expected hinge joint after loading unloaded data layer: map=%v slice=%d", ps.Joints2D["hinge"], len(ps.Rigid2D.Joints))
+	}
+	for range 20 {
+		ps.Step(time.Second / 60)
+	}
+	b := ps.RigidBodies2D["bodyB"]
+	if dist := math.Hypot(float64(b.X-20), float64(b.Y)); math.Abs(dist-20) > 1.5 {
+		t.Fatalf("loaded revolute joint drifted: dist=%v, want ~20", dist)
+	}
+}
+
+func TestInstancePool2DPhysicsFieldsAreaAndJoint2D(t *testing.T) {
+	baseDoc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers:  []sceneformat.LayerDoc{{Name: "actors", Space: sceneformat.SpaceWorld}},
+	}
+	built, err := sceneformat.Build(baseDoc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+
+	t.Run("bullet surfaceVel oneWay and trigger2d area", func(t *testing.T) {
+		prefab := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "actors",
+				Space: sceneformat.SpaceWorld,
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "belt",
+						Components: map[string]any{
+							"body2d": map[string]any{
+								"version": 1, "kind": "static", "bullet": true,
+								"surfaceVX": 140.0, "surfaceVY": -15.0, "surfaceAngularVel": 0.5,
+							},
+							"collider2d": map[string]any{
+								"version": 1, "shape": "box", "width": 80.0, "height": 12.0, "oneWay": true,
+							},
+						},
+					},
+					{
+						ID: "well", Rotation: math.Pi / 2,
+						Components: map[string]any{
+							"trigger2d": map[string]any{
+								"version": 1, "shape": "circle", "radius": 60.0,
+								"areaPriority":        4,
+								"gravityMode":         "replace",
+								"pointGravity":        true,
+								"gravityPointX":       10.0,
+								"gravityPointY":       5.0,
+								"gravityStrength":     300.0,
+								"gravityFalloff":      "linear",
+								"gravityUnitDistance": 50.0,
+								"linearDampingMode":   "replace",
+								"linearDamping":       3.0,
+								"fluidDensity":        2.0,
+								"fluidLinearDrag":     1.5,
+								"fluidVelocityX":      25.0,
+							},
+						},
+					},
+				},
+			}},
+		}
+		pool, err := built.NewInstancePool(prefab, nil, sceneformat.InstanceOptions{Layer: "actors"})
+		if err != nil {
+			t.Fatalf("NewInstancePool: %v", err)
+		}
+		if err := pool.Prewarm(1); err != nil {
+			t.Fatalf("Prewarm: %v", err)
+		}
+
+		// Spawn 1 at (100, 200); well has rotation +pi/2.
+		inst1, err := pool.Spawn(100, 200)
+		if err != nil {
+			t.Fatalf("Spawn 1: %v", err)
+		}
+		beltID := inst1.Prefix + "/belt"
+		rb := ps.RigidBodies2D[beltID]
+		b := ps.Bodies2D[beltID]
+		if rb == nil || b == nil {
+			t.Fatalf("pooled belt bodies missing: rb=%v b=%v", rb, b)
+		}
+		if !rb.Bullet || rb.SurfaceVX != 140 || rb.SurfaceVY != -15 || rb.SurfaceAngularVel != 0.5 || !rb.OneWay || !b.OneWay {
+			t.Fatalf("pooled body2d/collider2d fields dropped: rb={Bullet:%v SVX:%v SVY:%v SAng:%v OneWay:%v} b.OneWay=%v",
+				rb.Bullet, rb.SurfaceVX, rb.SurfaceVY, rb.SurfaceAngularVel, rb.OneWay, b.OneWay)
+		}
+		wellID := inst1.Prefix + "/well"
+		tr := ps.Triggers2D[wellID]
+		if tr == nil {
+			t.Fatalf("pooled trigger %q missing", wellID)
+		}
+		if tr.Area.Priority != 4 || tr.Area.GravityMode != physics.AreaOverrideReplace || !tr.Area.PointGravity ||
+			tr.Area.GravityStrength != 300 || tr.Area.GravityFalloff != physics.GravityFalloffLinear ||
+			tr.Area.LinearDampingMode != physics.AreaOverrideReplace || tr.Area.LinearDamping != 3 ||
+			tr.Area.FluidDensity != 2 || tr.Area.FluidLinearDrag != 1.5 || tr.Area.FluidVelX != 25 {
+			t.Fatalf("pooled trigger2d AreaSettings mismatch: %+v", tr.Area)
+		}
+		// Local (10, 5) rotated +pi/2 around (100, 200) -> (100 - 5, 200 + 10) = (95, 210).
+		if math.Abs(float64(tr.Area.GravityPointX-95)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-210)) > 1e-3 {
+			t.Fatalf("Spawn 1 rotated GravityPoint = (%v, %v), want (95, 210)", tr.Area.GravityPointX, tr.Area.GravityPointY)
+		}
+
+		// Recycle slot and re-spawn at (300, 400); verify GravityPointX/Y recomputes cleanly.
+		if !pool.Free(inst1) {
+			t.Fatal("pool.Free(inst1) returned false")
+		}
+		inst2, err := pool.Spawn(300, 400)
+		if err != nil {
+			t.Fatalf("Spawn 2: %v", err)
+		}
+		tr2 := ps.Triggers2D[inst2.Prefix+"/well"]
+		// Local (10, 5) rotated +pi/2 around (300, 400) -> (295, 410), UnitDistance = 50.
+		if math.Abs(float64(tr2.Area.GravityPointX-295)) > 1e-3 || math.Abs(float64(tr2.Area.GravityPointY-410)) > 1e-3 {
+			t.Fatalf("Spawn 2 GravityPoint = (%v, %v), want (295, 410)", tr2.Area.GravityPointX, tr2.Area.GravityPointY)
+		}
+		if math.Abs(float64(tr2.Area.GravityUnitDistance-50)) > 1e-3 {
+			t.Fatalf("Spawn 2 GravityUnitDistance = %v, want 50", tr2.Area.GravityUnitDistance)
+		}
+		if !pool.Free(inst2) {
+			t.Fatal("pool.Free(inst2) returned false")
+		}
+	})
+
+	t.Run("joint2d in InstancePool returns explicit error", func(t *testing.T) {
+		prefabWithJoint := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "actors",
+				Space: sceneformat.SpaceWorld,
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "a", Components: map[string]any{"body2d": map[string]any{"version": 1, "kind": "static"}, "collider2d": map[string]any{"version": 1, "shape": "box"}}},
+					{ID: "b", X: 20, Components: map[string]any{"body2d": map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0}, "collider2d": map[string]any{"version": 1, "shape": "box"}}},
+					{ID: "pin", Components: map[string]any{"joint2d": map[string]any{"version": 1, "kind": "revolute", "bodyA": "a", "bodyB": "b"}}},
+				},
+			}},
+		}
+		_, err := built.NewInstancePool(prefabWithJoint, nil, sceneformat.InstanceOptions{Layer: "actors"})
+		if err == nil {
+			t.Fatal("NewInstancePool succeeded for prefab containing joint2d, want explicit error")
+		}
+		var ce *sceneformat.ComponentError
+		if !errors.As(err, &ce) || ce.Component != sceneformat.Joint2DComponentName {
+			t.Fatalf("error = %T (%v), want *ComponentError for joint2d", err, err)
+		}
+	})
 }
