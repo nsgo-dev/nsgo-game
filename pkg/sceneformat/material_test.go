@@ -452,6 +452,42 @@ func TestLocalMaterialHotReloadMergesShaderParamsKeyByKey(t *testing.T) {
 	}
 }
 
+func TestLocalMaterialHotReloadSyncsTexturePrecisionAlone(t *testing.T) {
+	shaderV1 := "type: material\nversion: 1\nshader: shaders/vat.wgsl\nparams:\n  texture:\n    vat: textures/anim.png\n"
+	shaderV2 := "type: material\nversion: 1\nshader: shaders/vat.wgsl\nparams:\n  texture:\n    vat: textures/anim.png\n  texturePrecision:\n    vat: float\n"
+
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/vat.material.yaml": &fstest.MapFile{Data: []byte(shaderV1)},
+	})
+	resolver := materialResolver{AtlasMap: caveResolver, Library: lib}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "VATScene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:            "crowd",
+				Material:      "materials/vat.material.yaml",
+				LocalMaterial: true,
+			}},
+		}},
+	}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	crowd := built.Object("crowd")
+
+	if loaded, err := lib.Reload("materials/vat.material.yaml", []byte(shaderV2)); !loaded || err != nil {
+		t.Fatalf("Reload: %v, %v", loaded, err)
+	}
+	built.SyncMaterials()
+
+	if got := crowd.Material.Params.TexturePrecision["vat"]; got != resource.TexturePrecisionFloat {
+		t.Errorf("texturePrecision[vat] = %q, want %q (added by reload)", got, resource.TexturePrecisionFloat)
+	}
+}
+
 func TestLocalMaterialHotReloadUpdatesAnUnmodifiedProceduralSpec(t *testing.T) {
 	v1 := "type: material\nversion: 1\nprocedural:\n  kind: checker\n  colors: ['#ffffff', '#000000']\n"
 	v2 := "type: material\nversion: 1\nprocedural:\n  kind: noise\n  seed: 3\n  colors: ['#ffffff', '#000000']\n"

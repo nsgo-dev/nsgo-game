@@ -6,4 +6,4 @@
 
 ### Changed
 
-- `game/render3d`: `PixelBufferFromImage` keeps 16-bit images as `RGBA32Float` or `R32Float` (`Gray16`); `PixelBufferFromImageRGBA8` is the 8-bit conversion (#4118).
+- `game/render3d`: **Breaking**: `PixelBufferFromImage` keeps 16-bit images as `RGBA32Float` or `R32Float` (`Gray16`); `PixelBufferFromImageRGBA8` is the 8-bit conversion (#4118).
