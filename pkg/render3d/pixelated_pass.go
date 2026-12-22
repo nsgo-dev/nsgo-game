@@ -55,10 +55,20 @@ func snapBasisCoordsToTexels(
 		return math3d.Vec3{}, 0, 0, false
 	}
 	rx, ry, rz, okR := pixelatedNorm64(right)
-	ux, uy, uz, okU := pixelatedNorm64(up)
-	if !okR || !okU {
+	if !okR || !finite3(up) {
 		return math3d.Vec3{}, 0, 0, false
 	}
+	// Gram-Schmidt orthogonalize up against normalized right and reject collinear bases.
+	dotRU := float64(up.X)*rx + float64(up.Y)*ry + float64(up.Z)*rz
+	ox := float64(up.X) - dotRU*rx
+	oy := float64(up.Y) - dotRU*ry
+	oz := float64(up.Z) - dotRU*rz
+	uLenSq := ox*ox + oy*oy + oz*oz
+	if uLenSq <= 1e-12 || math.IsNaN(uLenSq) || math.IsInf(uLenSq, 0) {
+		return math3d.Vec3{}, 0, 0, false
+	}
+	invU := 1.0 / math.Sqrt(uLenSq)
+	ux, uy, uz := ox*invU, oy*invU, oz*invU
 
 	// Project camPos onto the camera (right, up) basis in double precision so large
 	// world coordinates remain exact to sub-texel fractions.
@@ -125,22 +135,48 @@ func SnapOrthoCameraToTexels(
 }
 
 // SnapPerspectiveCameraToTexels snaps camPos and target by the same world-space translation
-// in the camera (right, up) plane to integer texel increments at the focus plane distance
-// |target - camPos| for vertical field of view fovY (in radians) and low-res target lowW x lowH.
-// Applying the identical offset to both camPos and target preserves the view direction while
-// stabilizing geometry near the focus plane against sub-pixel shimmer. Degenerate distances,
-// FOVs, basis vectors, or zero dimensions return (camPos, target) unchanged.
+// in the orthonormalized camera (right, up) plane to integer texel increments at the perpendicular
+// focus-plane depth |dot(target - camPos, forward)| (falling back to |target - camPos|) for
+// vertical field of view fovY (in radians) and low-res target lowW x lowH. Assumes square texels
+// matching the low-res target aspect ratio lowW/lowH (use [TexelSnappedCameraAt] when the camera
+// projection aspect differs from lowW/lowH). Applying the identical offset to both camPos and
+// target preserves the view direction while stabilizing geometry near the focus plane against
+// sub-pixel shimmer. Degenerate distances, FOVs, collinear/zero basis vectors, or zero dimensions
+// return (camPos, target) unchanged.
 func SnapPerspectiveCameraToTexels(
 	camPos, target, right, up math3d.Vec3,
 	fovY float32,
 	lowW, lowH uint32,
 ) (snappedPos, snappedTarget math3d.Vec3) {
 	if lowW == 0 || lowH == 0 || !finite3(camPos) || !finite3(target) ||
+		!finite3(right) || !finite3(up) ||
 		!finite(fovY) || fovY <= 1e-4 || fovY >= math.Pi-1e-4 {
 		return camPos, target
 	}
+	rx, ry, rz, okR := pixelatedNorm64(right)
+	if !okR {
+		return camPos, target
+	}
+	dotRU := float64(up.X)*rx + float64(up.Y)*ry + float64(up.Z)*rz
+	ox := float64(up.X) - dotRU*rx
+	oy := float64(up.Y) - dotRU*ry
+	oz := float64(up.Z) - dotRU*rz
+	uLenSq := ox*ox + oy*oy + oz*oz
+	if uLenSq <= 1e-12 || math.IsNaN(uLenSq) || math.IsInf(uLenSq, 0) {
+		return camPos, target
+	}
+	invU := 1.0 / math.Sqrt(uLenSq)
+	ux, uy, uz := ox*invU, oy*invU, oz*invU
+	// Perpendicular camera axis (cross(right, up) = -forward in right-handed space).
+	bx := ry*uz - rz*uy
+	by := rz*ux - rx*uz
+	bz := rx*uy - ry*ux
+
 	diff := target.Sub(camPos)
-	dist := math.Sqrt(pixelatedDot64(diff, diff))
+	dist := math.Abs(float64(diff.X)*bx + float64(diff.Y)*by + float64(diff.Z)*bz)
+	if dist <= 1e-6 || math.IsNaN(dist) || math.IsInf(dist, 0) {
+		dist = math.Sqrt(pixelatedDot64(diff, diff))
+	}
 	if dist <= 1e-6 || math.IsNaN(dist) || math.IsInf(dist, 0) {
 		return camPos, target
 	}
@@ -158,11 +194,13 @@ func SnapPerspectiveCameraToTexels(
 	return camPos.Add(delta), target.Add(delta)
 }
 
-// TexelSnappedCamera returns a copy of cam whose Pos is snapped to lowW x lowH texel
+// TexelSnappedCameraAt returns a copy of cam whose Pos is snapped to lowW x lowH texel
 // increments along the camera's (Right, Up) basis together with the fractional sub-texel
-// offset in [0, 1). For orthographic cameras it uses the exact projection world width and
-// height; for perspective cameras it snaps at the focus distance max(|cam.Pos|, 1.0).
-func TexelSnappedCamera(cam *scene3d.Camera, lowW, lowH uint32) (snapped scene3d.Camera, subTexelOffsetX, subTexelOffsetY float32) {
+// offset in [0, 1). For orthographic cameras focusDist is ignored and exact orthographic
+// world width/height are derived from ProjMatrix(); for perspective cameras texel dimensions
+// are computed at perpendicular depth focusDist (> 0) using exact ProjMatrix() horizontal and
+// vertical scales so non-square or non-integer-multiple low-res dimensions match the camera aspect.
+func TexelSnappedCameraAt(cam *scene3d.Camera, focusDist float32, lowW, lowH uint32) (snapped scene3d.Camera, subTexelOffsetX, subTexelOffsetY float32) {
 	if cam == nil {
 		return scene3d.Camera{}, 0, 0
 	}
@@ -195,31 +233,54 @@ func TexelSnappedCamera(cam *scene3d.Camera, lowW, lowH uint32) (snapped scene3d
 		)
 		return snapped, subTexelOffsetX, subTexelOffsetY
 	}
-	var fovY float32
-	if finite(proj[5]) && math.Abs(float64(proj[5])) > 1e-7 {
-		fovY = float32(2.0 * math.Atan(1.0/math.Abs(float64(proj[5]))))
+	if !finite(focusDist) || focusDist <= 1e-6 {
+		return snapped, 0, 0
+	}
+	dist := float64(focusDist)
+	var planeW, planeH float64
+	if finite(proj[0]) && math.Abs(float64(proj[0])) > 1e-7 && finite(proj[5]) && math.Abs(float64(proj[5])) > 1e-7 {
+		planeW = 2.0 * dist / math.Abs(float64(proj[0]))
+		planeH = 2.0 * dist / math.Abs(float64(proj[5]))
 	} else {
-		fovY = cam.Projection.FOVY
-		if !finite(fovY) || fovY <= 0 {
+		fovY := cam.Projection.FOVY
+		if !finite(fovY) || fovY <= 1e-4 || fovY >= math.Pi-1e-4 {
 			fovY = math3d.DegToRad(60)
 		}
+		aspect := cam.Projection.Aspect
+		if !finite(aspect) || aspect <= 0 {
+			aspect = float32(lowW) / float32(lowH)
+		}
+		planeH = 2.0 * dist * math.Tan(float64(fovY)*0.5)
+		planeW = planeH * float64(aspect)
 	}
-	dist := cam.Pos.Len()
-	if !finite(dist) || dist < 1.0 {
-		dist = 1.0
-	}
-	target := cam.Pos.Add(forward.Scale(dist))
-	planeH := 2.0 * float64(dist) * math.Tan(float64(fovY)*0.5)
-	if planeH > 1e-9 && !math.IsNaN(planeH) && !math.IsInf(planeH, 0) {
-		aspect := float64(lowW) / float64(lowH)
-		delta, subX, subY, ok := snapBasisCoordsToTexels(cam.Pos, right, up, (planeH*aspect)/float64(lowW), planeH/float64(lowH))
+	if planeW > 1e-9 && planeH > 1e-9 && !math.IsNaN(planeW) && !math.IsInf(planeW, 0) && !math.IsNaN(planeH) && !math.IsInf(planeH, 0) {
+		delta, subX, subY, ok := snapBasisCoordsToTexels(cam.Pos, right, up, planeW/float64(lowW), planeH/float64(lowH))
 		if ok {
 			snapped.Pos = cam.Pos.Add(delta)
-			_ = target
 			return snapped, subX, subY
 		}
 	}
 	return snapped, 0, 0
+}
+
+// TexelSnappedCamera returns a copy of cam whose Pos is snapped to lowW x lowH texel
+// increments along the camera's (Right, Up) basis together with the fractional sub-texel
+// offset in [0, 1). For orthographic cameras it uses the exact projection world width and
+// height; for perspective cameras it uses the lateral-translation-invariant focus depth
+// max(|dot(cam.Pos, cam.Forward())|, 1.0) (call [TexelSnappedCameraAt] to specify an explicit
+// focus plane distance).
+func TexelSnappedCamera(cam *scene3d.Camera, lowW, lowH uint32) (snapped scene3d.Camera, subTexelOffsetX, subTexelOffsetY float32) {
+	if cam == nil {
+		return scene3d.Camera{}, 0, 0
+	}
+	if cam.Projection.Kind == scene3d.ProjectionOrthographic {
+		return TexelSnappedCameraAt(cam, 1.0, lowW, lowH)
+	}
+	dist := float32(math.Abs(pixelatedDot64(cam.Pos, cam.Forward())))
+	if !finite(dist) || dist < 1.0 {
+		dist = 1.0
+	}
+	return TexelSnappedCameraAt(cam, dist, lowW, lowH)
 }
 
 // TexelSnappedView computes the texel-snapped view matrix for cam at low-resolution target
@@ -279,6 +340,49 @@ func DefaultPixelatedConfig() PixelatedConfig {
 	}
 }
 
+func pixelatedClipPlanes(m math3d.Mat4) (nearZ, farZ float32, ortho, revZ bool) {
+	nearZ, farZ, ortho, revZ = postClipPlanes(m)
+	if revZ && !ortho && math.Abs(float64(m[10])) <= 1e-7 && m[14] > 0 {
+		farZ = float32(math.Inf(1))
+	}
+	return nearZ, farZ, ortho, revZ
+}
+
+func pixelatedFallbackInvProj(nearZ, farZ float32, ortho, revZ bool, lowW, lowH uint32) math3d.Mat4 {
+	aspect := float32(max(lowW, 1)) / float32(max(lowH, 1))
+	var proj math3d.Mat4
+	if ortho {
+		halfH := float32(1.0)
+		halfW := aspect
+		if revZ {
+			proj = math3d.OrthoReversedZO(-halfW, halfW, -halfH, halfH, nearZ, farZ)
+		} else {
+			proj = math3d.Ortho(-halfW, halfW, -halfH, halfH, nearZ, farZ)
+		}
+	} else {
+		n := nearZ
+		if n <= 1e-5 {
+			n = 0.1
+		}
+		f := farZ
+		if !math.IsInf(float64(f), 1) && f <= n {
+			f = max(n*1000.0, 1000.0)
+		}
+		if revZ {
+			proj = math3d.PerspectiveReversedZO(math3d.DegToRad(60), aspect, n, f)
+		} else {
+			if math.IsInf(float64(f), 1) {
+				f = max(n*1000.0, 1000.0)
+			}
+			proj = math3d.Perspective(math3d.DegToRad(60), aspect, n, f)
+		}
+	}
+	if inv, ok := proj.Inverse(); ok {
+		return inv
+	}
+	return math3d.Mat4Identity()
+}
+
 // PixelatedConfigFromCamera initializes a [PixelatedConfig] with cam's projection matrix
 // and clip planes combined with [DefaultPixelatedConfig] edge strengths.
 func PixelatedConfigFromCamera(cam *scene3d.Camera) PixelatedConfig {
@@ -289,13 +393,14 @@ func PixelatedConfigFromCamera(cam *scene3d.Camera) PixelatedConfig {
 		if inv, ok := proj.Inverse(); ok {
 			cfg.InvProjMatrix = inv
 		}
-		cfg.Near, cfg.Far, cfg.Orthographic, cfg.ReversedZ = postClipPlanes(proj)
+		cfg.Near, cfg.Far, cfg.Orthographic, cfg.ReversedZ = pixelatedClipPlanes(proj)
 	}
 	return cfg
 }
 
 // Validate checks that every field of c is finite and within valid bounds.
-// Errors wrap [ErrInvalidPostProcess].
+// Negative finite Near is allowed for orthographic projections, and Far = +Inf is allowed
+// for infinite reversed-Z perspective projections. Errors wrap [ErrInvalidPostProcess].
 func (c PixelatedConfig) Validate() error {
 	if !finite(c.DepthEdgeStrength) || c.DepthEdgeStrength < 0 || c.DepthEdgeStrength > 4 {
 		return fmt.Errorf("%w: pixelated DepthEdgeStrength %v must be finite and in [0, 4]", ErrInvalidPostProcess, c.DepthEdgeStrength)
@@ -312,20 +417,39 @@ func (c PixelatedConfig) Validate() error {
 	if !finite(c.SubTexelOffset.X) || !finite(c.SubTexelOffset.Y) {
 		return fmt.Errorf("%w: pixelated SubTexelOffset %v must be finite", ErrInvalidPostProcess, c.SubTexelOffset)
 	}
-	if !finite(c.Near) || c.Near < 0 {
-		return fmt.Errorf("%w: pixelated Near %v must be finite and >= 0", ErrInvalidPostProcess, c.Near)
-	}
-	if !finite(c.Far) || c.Far < 0 {
-		return fmt.Errorf("%w: pixelated Far %v must be finite and >= 0", ErrInvalidPostProcess, c.Far)
-	}
-	if c.Near > 0 && c.Far > 0 && c.Far <= c.Near {
-		return fmt.Errorf("%w: pixelated Far %v must exceed Near %v", ErrInvalidPostProcess, c.Far, c.Near)
-	}
 	if !finiteMat4(c.ProjMatrix) {
 		return fmt.Errorf("%w: pixelated ProjMatrix contains non-finite values", ErrInvalidPostProcess)
 	}
 	if !finiteMat4(c.InvProjMatrix) {
 		return fmt.Errorf("%w: pixelated InvProjMatrix contains non-finite values", ErrInvalidPostProcess)
+	}
+	isOrtho := c.Orthographic
+	isRevZ := c.ReversedZ
+	if c.ProjMatrix != (math3d.Mat4{}) {
+		if _, ok := c.ProjMatrix.Inverse(); !ok {
+			return fmt.Errorf("%w: pixelated ProjMatrix is singular (not invertible)", ErrInvalidPostProcess)
+		}
+		_, _, isOrtho, isRevZ = pixelatedClipPlanes(c.ProjMatrix)
+	}
+	if !finite(c.Near) || (!isOrtho && c.Near < 0) {
+		return fmt.Errorf("%w: pixelated Near %v must be finite (and >= 0 for perspective)", ErrInvalidPostProcess, c.Near)
+	}
+	allowInfFar := isRevZ && !isOrtho
+	isPosInfFar := math.IsInf(float64(c.Far), 1)
+	if !finite(c.Far) && !(allowInfFar && isPosInfFar) {
+		return fmt.Errorf("%w: pixelated Far %v must be finite (or +Inf for reversed-Z perspective)", ErrInvalidPostProcess, c.Far)
+	}
+	if !isOrtho && !isPosInfFar && c.Far < 0 {
+		return fmt.Errorf("%w: pixelated Far %v must be >= 0 for perspective", ErrInvalidPostProcess, c.Far)
+	}
+	if c.ProjMatrix == (math3d.Mat4{}) && !isPosInfFar {
+		if isOrtho {
+			if (c.Near != 0 || c.Far != 0) && c.Far <= c.Near {
+				return fmt.Errorf("%w: pixelated Far %v must exceed Near %v", ErrInvalidPostProcess, c.Far, c.Near)
+			}
+		} else if c.Near > 0 && c.Far > 0 && c.Far <= c.Near {
+			return fmt.Errorf("%w: pixelated Far %v must exceed Near %v", ErrInvalidPostProcess, c.Far, c.Near)
+		}
 	}
 	return nil
 }
@@ -338,13 +462,9 @@ func (c PixelatedConfig) normalized() PixelatedConfig {
 		c.NormalEdgeThreshold = pixelatedDefaultNormThresh
 	}
 	if c.ProjMatrix != (math3d.Mat4{}) {
-		nearZ, farZ, ortho, revZ := postClipPlanes(c.ProjMatrix)
-		if c.Near <= 0 {
-			c.Near = nearZ
-		}
-		if c.Far <= 0 {
-			c.Far = farZ
-		}
+		nearZ, farZ, ortho, revZ := pixelatedClipPlanes(c.ProjMatrix)
+		c.Near = nearZ
+		c.Far = farZ
 		c.Orthographic = ortho
 		c.ReversedZ = revZ
 		if c.InvProjMatrix == (math3d.Mat4{}) {
@@ -352,15 +472,25 @@ func (c PixelatedConfig) normalized() PixelatedConfig {
 				c.InvProjMatrix = inv
 			}
 		}
+		return c
 	}
-	if c.Near <= 0 {
-		c.Near = 0.1
-	}
-	if c.Far <= c.Near {
-		c.Far = max(c.Near*1000.0, 1000.0)
-	}
-	if c.InvProjMatrix == (math3d.Mat4{}) {
-		c.InvProjMatrix = math3d.Mat4Identity()
+	if c.Orthographic {
+		if c.Near == 0 && c.Far == 0 {
+			c.Near = 0.1
+			c.Far = 1000.0
+		} else if !finite(c.Far) || c.Far <= c.Near {
+			c.Far = c.Near + 1000.0
+		}
+	} else {
+		if c.Near <= 0 {
+			c.Near = 0.1
+		}
+		isPosInfFar := math.IsInf(float64(c.Far), 1)
+		if isPosInfFar && !c.ReversedZ {
+			c.Far = max(c.Near*1000.0, 1000.0)
+		} else if !isPosInfFar && c.Far <= c.Near {
+			c.Far = max(c.Near*1000.0, 1000.0)
+		}
 	}
 	return c
 }
@@ -425,16 +555,22 @@ fn pix_is_sky(d: f32) -> bool {
 	if (u.camera.z > 0.5) {
 		return d <= 1e-6;
 	}
-	return d >= 0.9999;
+	return d >= 0.999999;
 }
 
 fn pix_linear_depth(d: f32) -> f32 {
-	let near_z = max(u.camera.x, 1e-5);
-	let far_z = max(u.camera.y, near_z + 1e-4);
 	let is_rev = u.camera.z > 0.5;
 	if (u.camera.w > 0.5) {
-		return select(near_z + d * (far_z - near_z), far_z - d * (far_z - near_z), is_rev);
+		let near_o = u.camera.x;
+		let far_o = u.camera.y;
+		return select(near_o + d * (far_o - near_o), far_o - d * (far_o - near_o), is_rev);
 	}
+	let near_z = max(u.camera.x, 1e-5);
+	// Infinite reversed-Z sentinel: u.camera.y <= 0.0 encodes far = +Inf (d = near / z).
+	if (is_rev && u.camera.y <= 0.0) {
+		return near_z / max(d, 1e-6);
+	}
+	let far_z = max(u.camera.y, near_z + 1e-4);
 	let denom = select(far_z - d * (far_z - near_z), near_z + d * (far_z - near_z), is_rev);
 	return (near_z * far_z) / max(denom, 1e-6);
 }
@@ -513,7 +649,7 @@ fn pix_eval_depth_neighbor(zc: f32, zn: f32, z_opp: f32, n_sky: bool, opp_sky: b
 	if (diff <= 0.0) {
 		return 0.0;
 	}
-	let rel = diff / max(zc, 0.25);
+	let rel = diff / max(abs(zc), 0.25);
 	if (rel <= thresh) {
 		return 0.0;
 	}
@@ -568,7 +704,7 @@ fn fs_pixelated(in: PixelatedVertexOut) -> @location(0) vec4<f32> {
 	// Apply optional fractional sub-texel display scroll (+X right, +Y up -> -V)
 	// and snap cleanly to low-res texel centers for crisp nearest-neighbor upscaling.
 	let shifted = in.uv + vec2<f32>(u.sub_texel.x * inv_low.x, -u.sub_texel.y * inv_low.y);
-	let cell = floor(clamp(shifted, vec2<f32>(0.0), vec2<f32>(0.999999)) * low_size);
+	let cell = clamp(floor(shifted * low_size), vec2<f32>(0.0), low_size - vec2<f32>(1.0));
 	let uv = clamp((cell + vec2<f32>(0.5, 0.5)) * inv_low, uv_min, uv_max);
 
 	let src = textureSampleLevel(src_color, pt_samp, uv, 0.0);
@@ -643,7 +779,9 @@ fn fs_pixelated(in: PixelatedVertexOut) -> @location(0) vec4<f32> {
 
 				if (has_normal) {
 					let gc = textureSampleLevel(normal_tex, pt_samp, uv, 0.0);
-					if (gc.a > 0.05) {
+					// When depth is bound, sky is already rejected via depth so G-buffer roughness
+					// stored in alpha (e.g. <= 0.05 for smooth metals) never drops convex creases.
+					if (has_depth || gc.a > 0.05) {
 						let nc = pix_safe_norm(gc.rgb * 2.0 - 1.0, vec3<f32>(0.0, 0.0, 1.0));
 						let gl = textureSampleLevel(normal_tex, pt_samp, uvl, 0.0);
 						let gr = textureSampleLevel(normal_tex, pt_samp, uvr, 0.0);
@@ -653,10 +791,10 @@ fn fs_pixelated(in: PixelatedVertexOut) -> @location(0) vec4<f32> {
 						let nr = pix_safe_norm(gr.rgb * 2.0 - 1.0, vec3<f32>(0.0, 0.0, 1.0));
 						let nu = pix_safe_norm(gu.rgb * 2.0 - 1.0, vec3<f32>(0.0, 0.0, 1.0));
 						let nd_v = pix_safe_norm(gd.rgb * 2.0 - 1.0, vec3<f32>(0.0, 0.0, 1.0));
-						normal_edge = max(normal_edge, pix_eval_normal_neighbor(nc, nl, pc, pl, has_depth, !l_sky && gl.a > 0.05, nt));
-						normal_edge = max(normal_edge, pix_eval_normal_neighbor(nc, nr, pc, pr, has_depth, !r_sky && gr.a > 0.05, nt));
-						normal_edge = max(normal_edge, pix_eval_normal_neighbor(nc, nu, pc, pu, has_depth, !u_sky && gu.a > 0.05, nt));
-						normal_edge = max(normal_edge, pix_eval_normal_neighbor(nc, nd_v, pc, pd, has_depth, !d_sky && gd.a > 0.05, nt));
+						normal_edge = max(normal_edge, pix_eval_normal_neighbor(nc, nl, pc, pl, has_depth, !l_sky && (has_depth || gl.a > 0.05), nt));
+						normal_edge = max(normal_edge, pix_eval_normal_neighbor(nc, nr, pc, pr, has_depth, !r_sky && (has_depth || gr.a > 0.05), nt));
+						normal_edge = max(normal_edge, pix_eval_normal_neighbor(nc, nu, pc, pu, has_depth, !u_sky && (has_depth || gu.a > 0.05), nt));
+						normal_edge = max(normal_edge, pix_eval_normal_neighbor(nc, nd_v, pc, pd, has_depth, !d_sky && (has_depth || gd.a > 0.05), nt));
 					}
 				} else if (has_depth) {
 					let nc = pix_reconstruct_normal(uv, dc, inv_low, uv_min, uv_max);
@@ -741,6 +879,8 @@ type PixelatedPassOptions struct {
 	EnableNormalTarget bool
 	// UseInternalTargets configures [PixelatedPass.Execute] (inside [PostComposer]) to composite
 	// from the pass's own low-res ColorTexture/DepthTexture/NormalTexture instead of ctx.SrcColor.
+	// Note: internal low-resolution targets are allocated regardless so callers can render with
+	// [PixelatedPass.BeginColorPass]/[PixelatedPass.Composite] at any time.
 	UseInternalTargets bool
 	// Retained opts GPU resources into automatic recreation after device loss.
 	Retained bool
@@ -895,9 +1035,14 @@ func validatePixelSize(ps uint32) (uint32, error) {
 }
 
 // NewPixelatedPass creates a scope-owned [PixelatedPass] on dev.
+// Internal low-resolution color/depth (and optional normal) targets are allocated immediately
+// so both standalone [BeginColorPass]/[Composite] and [PostComposer] workflows are ready to use.
 func NewPixelatedPass(cx *core.Scope, dev *gpu.Device, opts PixelatedPassOptions) (*PixelatedPass, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: scope is already disposed", ErrInvalidPostProcess)
 	}
 	if err := postValidateSize(opts.Width, opts.Height); err != nil {
 		return nil, err
@@ -1202,8 +1347,16 @@ func (p *PixelatedPass) RequiredInputs() PostInputMask {
 	return PostInputDepth | PostInputNormals
 }
 
-// OutputColorSpace preserves the incoming HDR or LDR space inside [PostComposer].
+// OutputColorSpace reports the output space of p inside [PostComposer]: when UseInternalTargets
+// is true it matches p's internal ColorFormat (HDR for float formats, LDR otherwise); when false
+// it preserves the incoming composer space.
 func (p *PixelatedPass) OutputColorSpace() PostColorSpace {
+	if p != nil && p.useInternalTargets {
+		if p.colorFormat.IsFloat() {
+			return PostColorSpaceHDR
+		}
+		return PostColorSpaceLDR
+	}
 	return PostColorSpaceInherit
 }
 
@@ -1241,11 +1394,11 @@ func (p *PixelatedPass) SetPixelSize(pixelSize uint32) error {
 	if err != nil {
 		return err
 	}
-	if ps == p.pixelSize && p.colorRT.Valid() {
+	if ps == p.pixelSize && p.colorRT.Valid() && (!p.enableNormalTarget || p.normalRT.Valid()) {
 		return nil
 	}
-	if p.dev == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if p.dev == nil || p.dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
 	}
 	newLowW, newLowH := pixelatedLowResDims(p.width, p.height, ps)
 	if newLowW != p.lowW || newLowH != p.lowH || !p.colorRT.Valid() || (p.enableNormalTarget && !p.normalRT.Valid()) {
@@ -1269,8 +1422,8 @@ func (p *PixelatedPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if dev == nil {
 		dev = p.dev
 	}
-	if dev == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
 	}
 	newLowW, newLowH := pixelatedLowResDims(w, h, p.pixelSize)
 	if newLowW != p.lowW || newLowH != p.lowH || !p.colorRT.Valid() || (p.enableNormalTarget && !p.normalRT.Valid()) {
@@ -1445,15 +1598,15 @@ func (p *PixelatedPass) ApplyCamera(cam *scene3d.Camera) error {
 	if inv, ok := proj.Inverse(); ok {
 		p.cfg.InvProjMatrix = inv
 	} else {
-		p.cfg.InvProjMatrix = math3d.Mat4Identity()
+		p.cfg.InvProjMatrix = math3d.Mat4{}
 	}
-	p.cfg.Near, p.cfg.Far, p.cfg.Orthographic, p.cfg.ReversedZ = postClipPlanes(proj)
+	p.cfg.Near, p.cfg.Far, p.cfg.Orthographic, p.cfg.ReversedZ = pixelatedClipPlanes(proj)
 	return nil
 }
 
 // Valid reports whether p's core GPU resources are open and live.
 func (p *PixelatedPass) Valid() bool {
-	if p == nil || p.closed {
+	if p == nil || p.closed || p.dev == nil || p.dev.IsLost() {
 		return false
 	}
 	if !p.sampler.Valid() || !p.layout.Valid() || !p.paramBuf.Valid() || !p.colorRT.Valid() {
@@ -1755,17 +1908,41 @@ func (p *PixelatedPass) encodeUniforms(
 		} else if inv, ok := cam.Proj.Inverse(); ok {
 			invProj = inv
 		}
-		if cam.Near > 0 {
-			nearZ = cam.Near
+		pNear, pFar, pOrtho, pRevZ := pixelatedClipPlanes(cam.Proj)
+		ortho = pOrtho
+		revZ = pRevZ
+		if ortho {
+			if finite(cam.Near) && finite(cam.Far) && cam.Far > cam.Near {
+				nearZ, farZ = cam.Near, cam.Far
+			} else {
+				nearZ, farZ = pNear, pFar
+			}
+		} else {
+			if finite(cam.Near) && cam.Near > 0 {
+				nearZ = cam.Near
+			} else {
+				nearZ = pNear
+			}
+			if (math.IsInf(float64(cam.Far), 1) && revZ) || (finite(cam.Far) && cam.Far > nearZ) {
+				farZ = cam.Far
+			} else {
+				farZ = pFar
+			}
 		}
-		if cam.Far > nearZ {
-			farZ = cam.Far
-		}
-		revZ = cam.ReversedZ
-		ortho = cam.Ortho
 	}
 	if invProj == (math3d.Mat4{}) {
-		invProj = math3d.Mat4Identity()
+		invProj = pixelatedFallbackInvProj(nearZ, farZ, ortho, revZ, lowW, lowH)
+	}
+	// Encode infinite reversed-Z far plane as 0.0 sentinel so WGSL never sees +Inf / NaN.
+	farEnc := farZ
+	if !ortho && revZ && math.IsInf(float64(farZ), 1) {
+		farEnc = 0
+	} else if !finite(farEnc) {
+		if ortho {
+			farEnc = nearZ + 1000.0
+		} else {
+			farEnc = max(nearZ*1000.0, 1000.0)
+		}
 	}
 
 	lw := float32(max(lowW, 1))
@@ -1798,7 +1975,7 @@ func (p *PixelatedPass) encodeUniforms(
 	postPutFloat32(buf, 72, 1.0/lw)
 	postPutFloat32(buf, 76, 1.0/lh)
 	postPutFloat32(buf, 80, nearZ)
-	postPutFloat32(buf, 84, farZ)
+	postPutFloat32(buf, 84, farEnc)
 	postPutFloat32(buf, 88, revF)
 	postPutFloat32(buf, 92, orthoF)
 	postPutFloat32(buf, 96, c.DepthEdgeStrength)
@@ -1815,6 +1992,69 @@ func (p *PixelatedPass) encodeUniforms(
 	postPutFloat32(buf, 140, 0)
 }
 
+func validatePostColorInput(name string, tex *gpu.Texture) error {
+	if tex == nil || !tex.Valid() {
+		return fmt.Errorf("%w: invalid %s texture", ErrInvalidPostProcess, name)
+	}
+	d := tex.Desc()
+	if d.Dimension != 0 && d.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: %s texture must be 2D (got %v)", ErrInvalidPostProcess, name, d.Dimension)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: %s texture must be single-sampled (got %d samples)", ErrInvalidPostProcess, name, d.SampleCount)
+	}
+	if d.Usage&gpu.TextureSampled == 0 {
+		return fmt.Errorf("%w: %s texture lacks TextureSampled usage", ErrInvalidPostProcess, name)
+	}
+	if d.Format.IsDepthStencil() {
+		return fmt.Errorf("%w: %s texture format %s must be a color format", ErrInvalidPostProcess, name, d.Format)
+	}
+	return nil
+}
+
+func validatePostDepthInput(name string, tex *gpu.Texture) error {
+	if tex == nil || !tex.Valid() {
+		return fmt.Errorf("%w: invalid %s texture", ErrInvalidPostProcess, name)
+	}
+	d := tex.Desc()
+	if d.Dimension != 0 && d.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: %s texture must be 2D (got %v)", ErrInvalidPostProcess, name, d.Dimension)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: %s texture must be single-sampled (got %d samples)", ErrInvalidPostProcess, name, d.SampleCount)
+	}
+	if d.Usage&gpu.TextureSampled == 0 {
+		return fmt.Errorf("%w: %s texture lacks TextureSampled usage", ErrInvalidPostProcess, name)
+	}
+	if !d.Format.IsDepth() {
+		return fmt.Errorf("%w: %s texture format %s has no depth aspect", ErrInvalidPostProcess, name, d.Format)
+	}
+	return nil
+}
+
+func validatePostColorOutput(name string, tex *gpu.Texture) error {
+	if tex == nil {
+		return nil
+	}
+	if !tex.Valid() {
+		return fmt.Errorf("%w: invalid %s texture", ErrInvalidPostProcess, name)
+	}
+	d := tex.Desc()
+	if d.Dimension != 0 && d.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: %s texture must be 2D (got %v)", ErrInvalidPostProcess, name, d.Dimension)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: %s texture must be single-sampled (got %d samples)", ErrInvalidPostProcess, name, d.SampleCount)
+	}
+	if d.Usage&gpu.TextureRenderAttachment == 0 {
+		return fmt.Errorf("%w: %s texture lacks TextureRenderAttachment usage", ErrInvalidPostProcess, name)
+	}
+	if d.Format.IsDepthStencil() {
+		return fmt.Errorf("%w: %s texture format %s must be a color format", ErrInvalidPostProcess, name, d.Format)
+	}
+	return nil
+}
+
 func (p *PixelatedPass) recordComposite(
 	dev *gpu.Device,
 	rec RenderPassRecorder,
@@ -1826,17 +2066,27 @@ func (p *PixelatedPass) recordComposite(
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: pixelated pass is not valid", ErrInvalidPostProcess)
 	}
-	if dev == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
 	}
 	if rec == nil {
 		return fmt.Errorf("%w: nil render pass recorder", ErrInvalidPostProcess)
 	}
-	if srcColor == nil || !srcColor.Valid() {
-		return fmt.Errorf("%w: invalid source color texture", ErrInvalidPostProcess)
+	if err := validatePostColorInput("source color", srcColor); err != nil {
+		return err
 	}
-	if dstColor != nil && !dstColor.Valid() {
-		return fmt.Errorf("%w: invalid destination texture", ErrInvalidPostProcess)
+	if depthTex != nil {
+		if err := validatePostDepthInput("depth", depthTex); err != nil {
+			return err
+		}
+	}
+	if normalTex != nil {
+		if err := validatePostColorInput("normal", normalTex); err != nil {
+			return err
+		}
+	}
+	if err := validatePostColorOutput("destination", dstColor); err != nil {
+		return err
 	}
 	if dstColor != nil && (dstColor == srcColor || dstColor == depthTex || dstColor == normalTex) {
 		return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
@@ -1861,8 +2111,8 @@ func (p *PixelatedPass) recordComposite(
 		return err
 	}
 
-	hasDepth := postTextureSampleableDepth(depthTex)
-	hasNormal := postTextureSampleableColor(normalTex)
+	hasDepth := depthTex != nil
+	hasNormal := normalTex != nil
 
 	// Lazily clear 1x1 fallback depth once on the active encoder when no depth input is bound.
 	if !hasDepth && p.fallbackDepRT != nil && p.fallbackDepRT.Valid() && p.fallbackDep != nil && p.fallbackDep.Valid() {

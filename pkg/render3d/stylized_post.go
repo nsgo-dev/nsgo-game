@@ -105,8 +105,11 @@ func (b *stylizedBase) init(
 	targetFormat gpu.TextureFormat,
 	retained bool,
 ) error {
-	if dev == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
+	}
+	if cx != nil && cx.Disposed() {
+		return fmt.Errorf("%w: scope is already disposed", ErrInvalidPostProcess)
 	}
 	mod, err := compileCachedWGSL(wgsl)
 	if err != nil {
@@ -207,7 +210,7 @@ func (b *stylizedBase) init(
 }
 
 func (b *stylizedBase) valid() bool {
-	return !b.closed && b.sampler.Valid() && b.layout.Valid() && b.paramBuf.Valid()
+	return !b.closed && b.dev != nil && !b.dev.IsLost() && b.sampler.Valid() && b.layout.Valid() && b.paramBuf.Valid()
 }
 
 func (b *stylizedBase) beginFrame() {
@@ -466,17 +469,17 @@ func (b *stylizedBase) recordDraw(
 	if b.closed {
 		return fmt.Errorf("%w: %s pass is not valid", ErrInvalidPostProcess, b.label)
 	}
-	if ctx == nil || ctx.Device == nil {
-		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if ctx == nil || ctx.Device == nil || ctx.Device.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
 	}
 	if rec == nil {
 		return fmt.Errorf("%w: nil render pass recorder", ErrInvalidPostProcess)
 	}
-	if ctx.SrcColor == nil || !ctx.SrcColor.Valid() {
-		return fmt.Errorf("%w: invalid source color texture", ErrInvalidPostProcess)
+	if err := validatePostColorInput("source color", ctx.SrcColor); err != nil {
+		return err
 	}
-	if ctx.DstColor != nil && !ctx.DstColor.Valid() {
-		return fmt.Errorf("%w: invalid destination texture", ErrInvalidPostProcess)
+	if err := validatePostColorOutput("destination", ctx.DstColor); err != nil {
+		return err
 	}
 	if ctx.DstColor != nil && ctx.DstColor == ctx.SrcColor {
 		return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
@@ -815,30 +818,90 @@ fn ht_shape_dist(local: vec2<f32>, shape: f32) -> f32 {
 	return max(abs(local.x), abs(local.y));
 }
 
-fn ht_eval_channel(p: vec2<f32>, center: vec2<f32>, size: vec2<f32>, ang: f32, ch: f32) -> vec4<f32> {
-	let cell_size = max(u.params0.x, 1.0);
-	let q = ht_rot(p - center, ang);
-	let cell_id = floor(q / cell_size);
-	let cell_center_q = (cell_id + vec2<f32>(0.5, 0.5)) * cell_size;
-	var local = (q / cell_size) - cell_id - vec2<f32>(0.5, 0.5);
-	if (u.params0.y > 0.0) {
-		local = local - ht_hash2(cell_id, ch) * u.params0.y * 0.45;
+fn ht_channel_value(col: vec3<f32>, kind: u32) -> f32 {
+	let rgb = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+	if (kind == 0u) {
+		return rgb.r;
 	}
-	let sample_p = ht_rot(cell_center_q, -ang) + center;
-	let sample_uv = clamp(sample_p / size, vec2<f32>(0.0), vec2<f32>(1.0));
-	let col = textureSampleLevel(src_tex, src_samp, sample_uv, 0.0).rgb;
-	let d = ht_shape_dist(local, u.params0.w);
-	return vec4<f32>(col, d);
-}
-
-fn ht_coverage(val: f32, d: f32, cell_size: f32) -> f32 {
-	let v = clamp(val, 0.0, 1.0);
-	if (v <= 0.0) {
+	if (kind == 1u) {
+		return rgb.g;
+	}
+	if (kind == 2u) {
+		return rgb.b;
+	}
+	if (kind == 3u) {
+		return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+	}
+	let k = 1.0 - max(rgb.r, max(rgb.g, rgb.b));
+	if (kind == 7u) {
+		return k;
+	}
+	if (k >= 0.9999) {
 		return 0.0;
 	}
-	let r = 0.70710678 * sqrt(v);
-	let aa = clamp(1.0 / max(cell_size, 1.0), 0.015, 0.25);
+	let inv_k = 1.0 / max(1.0 - k, 1e-4);
+	if (kind == 4u) {
+		return clamp((1.0 - rgb.r - k) * inv_k, 0.0, 1.0);
+	}
+	if (kind == 5u) {
+		return clamp((1.0 - rgb.g - k) * inv_k, 0.0, 1.0);
+	}
+	return clamp((1.0 - rgb.b - k) * inv_k, 0.0, 1.0);
+}
+
+fn ht_coverage(val: f32, d: f32, cell_size: f32, shape: f32) -> f32 {
+	let v = clamp(val, 0.0, 1.0);
+	if (v <= 0.0001) {
+		return 0.0;
+	}
+	if (v >= 0.9999) {
+		return 1.0;
+	}
+	var r: f32;
+	if (shape < 0.5) {
+		r = 0.70710678 * sqrt(v);
+	} else if (shape < 1.5) {
+		r = 0.7782673 * sqrt(v);
+	} else if (shape < 2.5) {
+		r = 0.5 * v;
+	} else {
+		r = 0.5 * sqrt(v);
+	}
+	let aa = clamp(0.75 / max(cell_size, 1.0), 0.01, 0.2);
 	return 1.0 - smoothstep(r - aa, r + aa, d);
+}
+
+fn ht_eval_cell_cov(q: vec2<f32>, cell_id: vec2<f32>, center: vec2<f32>, size: vec2<f32>, ang: f32, ch: f32, kind: u32) -> f32 {
+	let cell_size = max(u.params0.x, 1.0);
+	var c_pos = cell_id + vec2<f32>(0.5, 0.5);
+	if (u.params0.y > 0.0) {
+		c_pos = c_pos + ht_hash2(cell_id, ch) * u.params0.y * 0.45;
+	}
+	let local = (q / cell_size) - c_pos;
+	let sample_p = ht_rot(c_pos * cell_size, -ang) + center;
+	let sample_uv = clamp(sample_p / size, vec2<f32>(0.0), vec2<f32>(1.0));
+	let col = textureSampleLevel(src_tex, src_samp, sample_uv, 0.0).rgb;
+	let val = ht_channel_value(col, kind);
+	let d = ht_shape_dist(local, u.params0.w);
+	return ht_coverage(val, d, cell_size, u.params0.w);
+}
+
+fn ht_eval_screen(p: vec2<f32>, center: vec2<f32>, size: vec2<f32>, ang: f32, ch: f32, kind: u32) -> f32 {
+	let cell_size = max(u.params0.x, 1.0);
+	let q = ht_rot(p - center, ang);
+	let base_id = floor(q / cell_size);
+	if (u.params0.y <= 0.0) {
+		return ht_eval_cell_cov(q, base_id, center, size, ang, ch, kind);
+	}
+	// Evaluate 3x3 neighborhood when scatter > 0 so jittered dots never clip at cell borders.
+	var best = 0.0;
+	for (var oy: i32 = -1; oy <= 1; oy = oy + 1) {
+		for (var ox: i32 = -1; ox <= 1; ox = ox + 1) {
+			let cid = base_id + vec2<f32>(f32(ox), f32(oy));
+			best = max(best, ht_eval_cell_cov(q, cid, center, size, ang, ch, kind));
+		}
+	}
+	return best;
 }
 
 @fragment
@@ -852,48 +915,22 @@ fn fs_halftone(in: StylizedVertexOut) -> @location(0) vec4<f32> {
 	if (blending > 0.0) {
 		let p = in.uv * size;
 		let center = size * 0.5;
-		let cell_size = max(u.params0.x, 1.0);
 		var ht_rgb = vec3<f32>(0.0);
 
 		if (u.flags.y > 0.5) {
-			let s = ht_eval_channel(p, center, size, u.angles.x, 0.0);
-			let luma = dot(clamp(s.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
-			let cov = ht_coverage(luma, s.w, cell_size);
+			let cov = ht_eval_screen(p, center, size, u.angles.x, 0.0, 3u);
 			ht_rgb = vec3<f32>(cov, cov, cov);
 		} else if (u.flags.z > 0.5) {
-			let sc = ht_eval_channel(p, center, size, u.angles.x, 0.0);
-			let sm = ht_eval_channel(p, center, size, u.angles.y, 1.0);
-			let sy = ht_eval_channel(p, center, size, u.angles.z, 2.0);
-			let sk = ht_eval_channel(p, center, size, u.angles.w, 3.0);
-
-			let c_rgb = clamp(sc.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-			let kc = 1.0 - max(c_rgb.r, max(c_rgb.g, c_rgb.b));
-			let cyan = select(clamp((1.0 - c_rgb.r - kc) / max(1.0 - kc, 1e-4), 0.0, 1.0), 0.0, kc >= 0.9999);
-
-			let m_rgb = clamp(sm.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-			let km = 1.0 - max(m_rgb.r, max(m_rgb.g, m_rgb.b));
-			let magenta = select(clamp((1.0 - m_rgb.g - km) / max(1.0 - km, 1e-4), 0.0, 1.0), 0.0, km >= 0.9999);
-
-			let y_rgb = clamp(sy.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-			let ky = 1.0 - max(y_rgb.r, max(y_rgb.g, y_rgb.b));
-			let yellow = select(clamp((1.0 - y_rgb.b - ky) / max(1.0 - ky, 1e-4), 0.0, 1.0), 0.0, ky >= 0.9999);
-
-			let k_rgb = clamp(sk.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-			let key_k = 1.0 - max(k_rgb.r, max(k_rgb.g, k_rgb.b));
-
-			let c_dot = ht_coverage(cyan, sc.w, cell_size);
-			let m_dot = ht_coverage(magenta, sm.w, cell_size);
-			let y_dot = ht_coverage(yellow, sy.w, cell_size);
-			let k_dot = ht_coverage(key_k, sk.w, cell_size);
+			let c_dot = ht_eval_screen(p, center, size, u.angles.x, 0.0, 4u);
+			let m_dot = ht_eval_screen(p, center, size, u.angles.y, 1.0, 5u);
+			let y_dot = ht_eval_screen(p, center, size, u.angles.z, 2.0, 6u);
+			let k_dot = ht_eval_screen(p, center, size, u.angles.w, 3.0, 7u);
 			ht_rgb = (vec3<f32>(1.0) - vec3<f32>(c_dot, m_dot, y_dot)) * (1.0 - k_dot);
 		} else {
-			let sr = ht_eval_channel(p, center, size, u.angles.x, 0.0);
-			let sg = ht_eval_channel(p, center, size, u.angles.y, 1.0);
-			let sb = ht_eval_channel(p, center, size, u.angles.z, 2.0);
 			ht_rgb = vec3<f32>(
-				ht_coverage(sr.r, sr.w, cell_size),
-				ht_coverage(sg.g, sg.w, cell_size),
-				ht_coverage(sb.b, sb.w, cell_size),
+				ht_eval_screen(p, center, size, u.angles.x, 0.0, 0u),
+				ht_eval_screen(p, center, size, u.angles.y, 1.0, 1u),
+				ht_eval_screen(p, center, size, u.angles.z, 2.0, 2u),
 			);
 		}
 
@@ -959,6 +996,12 @@ type HalftonePass struct {
 
 // NewHalftonePass creates a scope-owned [HalftonePass] on dev.
 func NewHalftonePass(cx *core.Scope, dev *gpu.Device, opts HalftonePassOptions) (*HalftonePass, error) {
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: scope is already disposed", ErrInvalidPostProcess)
+	}
 	if err := opts.Config.Validate(); err != nil {
 		return nil, err
 	}
@@ -1258,6 +1301,12 @@ type DotScreenPass struct {
 
 // NewDotScreenPass creates a scope-owned [DotScreenPass] on dev.
 func NewDotScreenPass(cx *core.Scope, dev *gpu.Device, opts DotScreenPassOptions) (*DotScreenPass, error) {
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: scope is already disposed", ErrInvalidPostProcess)
+	}
 	if err := opts.Config.Validate(); err != nil {
 		return nil, err
 	}
@@ -1580,7 +1629,7 @@ fn fs_glitch(in: GlitchVertexOut) -> @location(0) vec4<f32> {
 			let px = floor(pos.x);
 			let py = floor(pos.y);
 			let noise = gl_hash01(px, py, 919.0) * 2.0 - 1.0;
-			out_rgb = out_rgb * dark + vec3<f32>(noise * scan_int * 0.14 * burst);
+			out_rgb = out_rgb * dark + vec3<f32>(noise * scan_int * 0.14 * burst * clamp(out_a, 0.0, 1.0));
 		}
 	}
 
@@ -1633,6 +1682,12 @@ type GlitchPass struct {
 
 // NewGlitchPass creates a scope-owned [GlitchPass] on dev.
 func NewGlitchPass(cx *core.Scope, dev *gpu.Device, opts GlitchPassOptions) (*GlitchPass, error) {
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device is nil or lost"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: scope is already disposed", ErrInvalidPostProcess)
+	}
 	if err := opts.Config.Validate(); err != nil {
 		return nil, err
 	}
@@ -1764,7 +1819,16 @@ func (p *GlitchPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 			frame = ctx.FrameIndex
 			t = ctx.Camera.Time
 		}
-		timeStep := uint64(math.Floor(float64(t) * 60.0))
+		if !finite(t) {
+			t = 0
+		}
+		stepF := math.Floor(float64(t) * 60.0)
+		if stepF < -9e18 {
+			stepF = -9e18
+		} else if stepF > 9e18 {
+			stepF = 9e18
+		}
+		timeStep := uint64(int64(stepF))
 		h1 := stylizedSplitMix64(c.Seed ^ (uint64(frame) * 0x9e3779b97f4a7c15) ^ (timeStep * 0xbf58476d1ce4e5b9))
 		h2 := stylizedSplitMix64(h1 ^ 0x94d049bb133111eb)
 
@@ -1776,9 +1840,9 @@ func (p *GlitchPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 		maxDisp := 0.08 * c.Intensity
 		globalShift := float32(0)
 		if c.Wild || c.Trigger {
-			burst = max(c.Intensity, 0.75)
-			bandProb = 0.55 + 0.40*c.Intensity
-			maxDisp = 0.16 * max(c.Intensity, 0.5)
+			burst = clamp01(c.Intensity * 1.5)
+			bandProb = clamp01(0.35 + 0.60*c.Intensity)
+			maxDisp = 0.16 * c.Intensity
 			globalShift = u2 * 0.03 * burst
 		}
 

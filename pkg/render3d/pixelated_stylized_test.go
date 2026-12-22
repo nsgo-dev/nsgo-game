@@ -1390,48 +1390,90 @@ func TestPixelatedAndStylizedSameEncoderMultiDrawIsolation(t *testing.T) {
 		t.Errorf("HalftonePass draw 0 (bypass) clobbered: left pixel=%v", c)
 	}
 
-	// Same-encoder isolation for DotScreenPass, GlitchPass, and PixelatedPass (> 16 draws each).
-	enc2 := dev.BeginEncoder()
-	ds.BeginFrame()
-	gl.BeginFrame()
-	pix.BeginFrame()
-	for i := range numDraws {
-		target := dstB.Color
-		if i == 0 {
-			target = dstA.Color
+	// Same-encoder isolation for DotScreenPass, GlitchPass, and PixelatedPass (> 16 draws each)
+	// with independent draw-0 readbacks proving uniform slot 0 is never clobbered.
+	checkMultiDrawIsolation := func(name string, draw func(enc *gpu.Encoder, i int, dst *gpu.Texture) error, verifyDraw0 func(img0, imgLast *image.RGBA)) {
+		t.Helper()
+		encN := dev.BeginEncoder()
+		ds.BeginFrame()
+		gl.BeginFrame()
+		pix.BeginFrame()
+		for i := range numDraws {
+			target := dstB.Color
+			if i == 0 {
+				target = dstA.Color
+			}
+			if err := draw(encN, i, target); err != nil {
+				t.Fatalf("%s draw %d: %v", name, i, err)
+			}
 		}
+		dev.Submit(encN.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer after multi-draw %s: %v", name, err)
+		}
+		img0 := readbackTextureRGBA8(t, sr, dstA.Color)
+		imgLast := readbackTextureRGBA8(t, sr, dstB.Color)
+		verifyDraw0(img0, imgLast)
+	}
+
+	checkMultiDrawIsolation("DotScreenPass", func(enc *gpu.Encoder, i int, dst *gpu.Texture) error {
 		dsCfg := render3d.DefaultDotScreenConfig()
 		if i == 0 {
 			dsCfg.Intensity = 0
 		}
 		_ = ds.SetConfig(dsCfg)
-		if err := ds.Apply(dev, enc2, srcTex, target); err != nil {
-			t.Fatalf("ds draw %d: %v", i, err)
+		return ds.Apply(dev, enc, srcTex, dst)
+	}, func(img0, imgLast *image.RGBA) {
+		if bytes.Equal(img0.Pix, imgLast.Pix) {
+			t.Errorf("DotScreenPass multi-draw clobbered slot 0 with final draw")
 		}
+		if c := img0.RGBAAt(4, 12); c.B <= c.R {
+			t.Errorf("DotScreenPass draw 0 (bypass) clobbered: left pixel=%v", c)
+		}
+	})
 
+	checkMultiDrawIsolation("GlitchPass", func(enc *gpu.Encoder, i int, dst *gpu.Texture) error {
 		glCfg := render3d.DefaultGlitchConfig()
 		glCfg.FrameIndex = uint32(i)
 		if i == 0 {
 			glCfg.Intensity = 0
 		} else {
 			glCfg.Intensity = 0.9
+			glCfg.ChromaticShift = 0.08
 			glCfg.Trigger = true
 		}
 		_ = gl.SetConfig(glCfg)
-		if err := gl.Apply(dev, enc2, srcTex, target); err != nil {
-			t.Fatalf("gl draw %d: %v", i, err)
+		return gl.Apply(dev, enc, srcTex, dst)
+	}, func(img0, imgLast *image.RGBA) {
+		if bytes.Equal(img0.Pix, imgLast.Pix) {
+			t.Errorf("GlitchPass multi-draw clobbered slot 0 with final draw")
 		}
+		if !bytes.Equal(img0.Pix, srcImg.Pix) {
+			t.Errorf("GlitchPass draw 0 (bypass) was corrupted by later draws in same encoder")
+		}
+	})
 
-		pix.SetSubTexelOffset(float32(i)*0.02, 0)
-		if err := pix.Apply(dev, enc2, srcTex, nil, nil, target); err != nil {
-			t.Fatalf("pix draw %d: %v", i, err)
+	checkMultiDrawIsolation("PixelatedPass", func(enc *gpu.Encoder, i int, dst *gpu.Texture) error {
+		if i == 0 {
+			pix.SetSubTexelOffset(0, 0)
+		} else {
+			pix.SetSubTexelOffset(3.0, 0)
 		}
-	}
-	dev.Submit(enc2.Finish())
-	sr.WaitIdle()
-	if err := sr.LastError(); err != nil {
-		t.Fatalf("software renderer after multi-draw ds/gl/pix: %v", err)
-	}
+		return pix.Apply(dev, enc, srcTex, nil, nil, dst)
+	}, func(img0, imgLast *image.RGBA) {
+		if bytes.Equal(img0.Pix, imgLast.Pix) {
+			t.Errorf("PixelatedPass multi-draw clobbered slot 0 with final draw")
+		}
+		// At x=10 (just left of the w/2=12 color seam), offset 0 stays blue while offset +3 texels shifts orange into x=10.
+		if c0 := img0.RGBAAt(10, 12); c0.B <= c0.R {
+			t.Errorf("PixelatedPass draw 0 (offset 0) clobbered at (10,12): got %v", c0)
+		}
+		if cLast := imgLast.RGBAAt(10, 12); cLast.R <= cLast.B {
+			t.Errorf("PixelatedPass final draw (offset +3) expected shifted orange at (10,12): got %v", cLast)
+		}
+	})
+
 	// Drain retired grown buffers cleanly on next BeginFrame.
 	ht.BeginFrame()
 	ds.BeginFrame()
@@ -1800,4 +1842,553 @@ func TestPixelatedAndStylizedValidationAndErrorPaths(t *testing.T) {
 	if after := render3d.ResourceSummary(); after != before {
 		t.Errorf("GPU resource leak after Close(): before=%+v after=%+v", before, after)
 	}
+}
+
+// ============================================================================
+// 9. Targeted Review Regression Tests
+// ============================================================================
+
+func TestPixelatedReviewRegressions(t *testing.T) {
+	t.Run("PerspectiveLateralInvarianceAspectAndGramSchmidt", func(t *testing.T) {
+		// Non-integer-multiple viewport 100x75 with PixelSize=3 -> low-res 33x25 (aspect 1.32 vs camera 4/3 = 1.3333).
+		const (
+			dispW     = 100
+			dispH     = 75
+			pixelSize = 3
+			lowW      = dispW / pixelSize // 33
+			lowH      = dispH / pixelSize // 25
+		)
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 12.0, Y: 3.0, Z: 10.0}, math3d.DegToRad(50), float32(dispW)/float32(dispH), 0.1, 100)
+		proj := cam.ProjMatrix()
+		focusDist := float32(10.0) // |dot(cam.Pos, cam.Forward())| = 10.0, invariant under lateral (X,Y) translation!
+		texelW := float32(2.0*float64(focusDist)/math.Abs(float64(proj[0]))) / float32(lowW)
+
+		baseSnapped, _, _ := render3d.TexelSnappedCamera(cam, lowW, lowH)
+		// Move laterally by fractional sub-texels at X=12 (far from origin, where cam.Pos.Len() would drift!).
+		for _, frac := range []float32{0.2, 0.5, 0.8} {
+			moved := baseSnapped
+			moved.Pos = baseSnapped.Pos.Add(baseSnapped.Right().Scale(frac * texelW))
+			got, ox, _ := render3d.TexelSnappedCamera(&moved, lowW, lowH)
+			if got.Pos.Sub(baseSnapped.Pos).Len() > 1e-4 {
+				t.Fatalf("perspective lateral sub-texel shift frac=%v drifted snappedPos: base=%v got=%v", frac, baseSnapped.Pos, got.Pos)
+			}
+			if math.Abs(float64(ox-frac)) > 1e-3 {
+				t.Fatalf("perspective lateral sub-texel offset=%v, want %v", ox, frac)
+			}
+		}
+		// TexelSnappedCameraAt matches explicit focusDist.
+		atCam, atX, atY := render3d.TexelSnappedCameraAt(cam, focusDist, lowW, lowH)
+		if atCam.Pos.Sub(baseSnapped.Pos).Len() > 1e-4 || atX < 0 || atX >= 1 || atY < 0 || atY >= 1 {
+			t.Fatalf("TexelSnappedCameraAt mismatch: at=%v base=%v (%v,%v)", atCam.Pos, baseSnapped.Pos, atX, atY)
+		}
+
+		// Non-orthogonal up vector is Gram-Schmidt orthogonalized; collinear basis is rejected cleanly.
+		nonOrthoUp := math3d.Vec3{X: 0.4, Y: 1.0, Z: 0}
+		pos := math3d.Vec3{X: 0.37, Y: 0.61, Z: 2.0}
+		spOrtho, sxO, syO := render3d.SnapOrthoCameraToTexels(pos, math3d.Vec3Right(), math3d.Vec3Up(), math3d.Vec3Forward(), 4, 4, 16, 16)
+		spTilt, sxT, syT := render3d.SnapOrthoCameraToTexels(pos, math3d.Vec3Right(), nonOrthoUp, math3d.Vec3Forward(), 4, 4, 16, 16)
+		if spTilt.Sub(spOrtho).Len() > 1e-4 || math.Abs(float64(sxT-sxO)) > 1e-4 || math.Abs(float64(syT-syO)) > 1e-4 {
+			t.Fatalf("Gram-Schmidt failed for tilted up: ortho=%v(%v,%v) tilted=%v(%v,%v)", spOrtho, sxO, syO, spTilt, sxT, syT)
+		}
+		collinear, cx, cy := render3d.SnapOrthoCameraToTexels(pos, math3d.Vec3Right(), math3d.Vec3Right().Scale(2), math3d.Vec3Forward(), 4, 4, 16, 16)
+		if collinear != pos || cx != 0 || cy != 0 {
+			t.Fatalf("collinear basis should be rejected unchanged, got %v (%v,%v)", collinear, cx, cy)
+		}
+		spColPos, spColTgt := render3d.SnapPerspectiveCameraToTexels(pos, math3d.Vec3Zero(), math3d.Vec3Right(), math3d.Vec3Right(), math3d.DegToRad(50), 16, 16)
+		if spColPos != pos || spColTgt != math3d.Vec3Zero() {
+			t.Fatalf("collinear perspective basis should return unchanged, got %v %v", spColPos, spColTgt)
+		}
+	})
+
+	t.Run("StandardZFarGeometryNegativeOrthoNearInfiniteRevZAndSmoothNormalAlpha", func(t *testing.T) {
+		const (
+			dispW     = 64
+			dispH     = 64
+			pixelSize = 2 // low-res 32x32
+		)
+		sr := gpu.NewSoftwareRendererWithConfig(dispW, dispH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+		defer sr.Close()
+		dev := sr.Device()
+
+		// 1. Standard-Z far geometry at z = 700 with Near=0.1, Far=1000 (NDC depth ~0.999957 < 0.999999).
+		farCam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 700}, math3d.DegToRad(45), 1.0, 0.1, 1000.0)
+		farCam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		farCfg := render3d.PixelatedConfigFromCamera(farCam)
+		farCfg.DepthEdgeStrength = 0.8
+		farCfg.NormalEdgeStrength = 0
+		farPass, err := render3d.NewPixelatedPass(nil, dev, render3d.PixelatedPassOptions{
+			Width: dispW, Height: dispH, PixelSize: pixelSize, Config: farCfg,
+		})
+		if err != nil {
+			t.Fatalf("NewPixelatedPass(far): %v", err)
+		}
+		defer farPass.Close()
+
+		spStd := newPixScenePipelines(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, false)
+		defer spStd.close()
+		spStd.cam.WriteCamera(farCam)
+
+		// Large box at origin (distance 700 from camera) so it occupies central pixels.
+		farVerts := pixAppendRotatedBox(nil, math3d.Vec3Zero(), math3d.Vec3{X: 110, Y: 110, Z: 110}, math3d.DegToRad(35), [3]float32{0.6, 0.6, 0.6})
+		farVBData := post3dPackFloats(farVerts)
+		farVB, err := dev.CreateBuffer(nil, gpu.BufferDesc{Label: "far.vb", Size: uint64(len(farVBData)), Usage: gpu.UsageVertex, Data: farVBData})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer farVB.Close()
+
+		renderFar := func(depthStr float32) *image.RGBA {
+			c := farCfg
+			c.DepthEdgeStrength = depthStr
+			if err := farPass.SetConfig(c); err != nil {
+				t.Fatal(err)
+			}
+			enc := dev.BeginEncoder()
+			farPass.BeginFrame()
+			cp := farPass.BeginColorPass(enc, core.RGB(0x102030))
+			cp.SetPipeline(spStd.colorPipe)
+			cp.SetBindGroup(0, spStd.cam.BindGroup())
+			cp.SetVertexBuffer(0, farVB, 0)
+			cp.Draw(uint32(len(farVerts)/10), 0)
+			cp.End()
+			if err := farPass.Composite(dev, enc, nil); err != nil {
+				t.Fatal(err)
+			}
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			return snapshotSwapchain(sr)
+		}
+		farBase := renderFar(0)
+		farEdge := renderFar(0.8)
+		darkenedFar := 0
+		for y := 0; y < dispH; y += pixelSize {
+			for x := 0; x < dispW; x += pixelSize {
+				if pixMeanLuma(farEdge, x, y) < pixMeanLuma(farBase, x, y)-0.08 {
+					darkenedFar++
+				}
+			}
+		}
+		if darkenedFar < 8 {
+			t.Errorf("standard-Z far geometry (z=700, Far=1000) misclassified as sky: darkened silhouettes=%d", darkenedFar)
+		}
+
+		// 2. Infinite Reversed-Z (Far = +Inf): must validate, render cleanly, and darken silhouettes + brighten convex creases!
+		infCam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0.7, Z: 4.2}, math3d.DegToRad(45), 1.0, 0.5, float32(math.Inf(1)))
+		infCam.Projection.ReversedZ = true
+		infCam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		infCfg := render3d.PixelatedConfigFromCamera(infCam)
+		if !math.IsInf(float64(infCfg.Far), 1) || !infCfg.ReversedZ {
+			t.Fatalf("expected infinite reversed-Z config, got Far=%v ReversedZ=%v", infCfg.Far, infCfg.ReversedZ)
+		}
+		infPass, err := render3d.NewPixelatedPass(nil, dev, render3d.PixelatedPassOptions{
+			Width: dispW, Height: dispH, PixelSize: pixelSize, Config: infCfg,
+		})
+		if err != nil {
+			t.Fatalf("NewPixelatedPass(inf rev-Z): %v", err)
+		}
+		defer infPass.Close()
+
+		spRev := newPixScenePipelines(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, true)
+		defer spRev.close()
+		spRev.cam.WriteCamera(infCam)
+
+		cubeVerts := pixAppendRotatedBox(nil, math3d.Vec3Zero(), math3d.Vec3{X: 1.0, Y: 1.0, Z: 1.0}, math3d.DegToRad(45), [3]float32{0.55, 0.55, 0.55})
+		cubeVBData := post3dPackFloats(cubeVerts)
+		cubeVB, err := dev.CreateBuffer(nil, gpu.BufferDesc{Label: "inf.vb", Size: uint64(len(cubeVBData)), Usage: gpu.UsageVertex, Data: cubeVBData})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cubeVB.Close()
+
+		renderInf := func(dStr, nStr float32) *image.RGBA {
+			c := infCfg
+			c.DepthEdgeStrength = dStr
+			c.NormalEdgeStrength = nStr
+			if err := infPass.SetConfig(c); err != nil {
+				t.Fatal(err)
+			}
+			enc := dev.BeginEncoder()
+			infPass.BeginFrame()
+			cp := infPass.BeginColorPass(enc, core.RGB(0x102030))
+			cp.SetPipeline(spRev.colorPipe)
+			cp.SetBindGroup(0, spRev.cam.BindGroup())
+			cp.SetVertexBuffer(0, cubeVB, 0)
+			cp.Draw(uint32(len(cubeVerts)/10), 0)
+			cp.End()
+			if err := infPass.Composite(dev, enc, nil); err != nil {
+				t.Fatal(err)
+			}
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			return snapshotSwapchain(sr)
+		}
+		infBase := renderInf(0, 0)
+		infDepth := renderInf(0.8, 0)
+		infNorm := renderInf(0, 0.85)
+		infDark, infBright := 0, 0
+		for y := 0; y < dispH; y += pixelSize {
+			for x := 0; x < dispW; x += pixelSize {
+				b := pixMeanLuma(infBase, x, y)
+				if pixMeanLuma(infDepth, x, y) < b-0.08 {
+					infDark++
+				}
+				if pixMeanLuma(infNorm, x, y) > b+0.08 {
+					infBright++
+				}
+			}
+		}
+		if infDark < 8 || infBright < 4 {
+			t.Errorf("infinite reversed-Z edges failed: darkened=%d brightened=%d", infDark, infBright)
+		}
+
+		// 3. Negative orthographic Near (-10..10) validates and renders cleanly without clamping Near to 1e-5.
+		negOrthoCfg := render3d.DefaultPixelatedConfig()
+		negOrthoCfg.Orthographic = true
+		negOrthoCfg.Near = -10
+		negOrthoCfg.Far = 10
+		negOrthoCfg.ProjMatrix = math3d.Ortho(-3, 3, -3, 3, -10, 10)
+		if err := negOrthoCfg.Validate(); err != nil {
+			t.Fatalf("negative ortho Near Validate failed: %v", err)
+		}
+		if err := farPass.SetConfig(negOrthoCfg); err != nil {
+			t.Fatalf("SetConfig(negative ortho Near): %v", err)
+		}
+		if gotCfg := farPass.Config(); gotCfg.Near >= 0 {
+			t.Errorf("negative ortho Near was overwritten to %v", gotCfg.Near)
+		}
+
+		// 4. Smooth metallic G-buffer normal texture (alpha = 0.01 <= 0.05) still highlights convex creases when depth is bound!
+		lowW, lowH := infPass.LowResSize()
+		smoothNormImg := fillRGBAImage(int(lowW), int(lowH), func(x, y int) color.RGBA {
+			// Left half normal (-0.707, 0, 0.707), right half normal (+0.707, 0, 0.707), roughness alpha = 2/255 (~0.008 <= 0.05)!
+			if x < int(lowW)/2 {
+				return color.RGBA{38, 128, 218, 2}
+			}
+			return color.RGBA{218, 128, 218, 2}
+		})
+		smoothNormTex := uploadRGBA8Texture(t, dev, "smooth.normals", smoothNormImg)
+		defer smoothNormTex.Close()
+
+		cNorm := infCfg
+		cNorm.DepthEdgeStrength = 0
+		cNorm.NormalEdgeStrength = 0.9
+		_ = infPass.SetConfig(cNorm)
+		encS := dev.BeginEncoder()
+		infPass.BeginFrame()
+		if err := infPass.Apply(dev, encS, infPass.ColorTexture(), infPass.DepthTexture(), smoothNormTex, nil); err != nil {
+			t.Fatalf("Apply with smooth normal alpha: %v", err)
+		}
+		dev.Submit(encS.Finish())
+		sr.WaitIdle()
+		smoothImg := snapshotSwapchain(sr)
+		smoothBright := 0
+		for y := 0; y < dispH; y += pixelSize {
+			for x := 0; x < dispW; x += pixelSize {
+				if pixMeanLuma(smoothImg, x, y) > pixMeanLuma(infBase, x, y)+0.08 {
+					smoothBright++
+				}
+			}
+		}
+		if smoothBright < 4 {
+			t.Errorf("smooth G-buffer normal (alpha=0.008) dropped convex creases: brightened=%d", smoothBright)
+		}
+
+		// 5. OutputColorSpace for UseInternalTargets (HDR vs LDR) vs Inherit, and singular ProjMatrix validation.
+		pHDR, err := render3d.NewPixelatedPass(nil, dev, render3d.PixelatedPassOptions{
+			Width: 16, Height: 16, ColorFormat: gpu.FormatRGBA16Float, UseInternalTargets: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pHDR.Close()
+		if pHDR.OutputColorSpace() != render3d.PostColorSpaceHDR {
+			t.Errorf("UseInternalTargets RGBA16Float OutputColorSpace = %v, want HDR", pHDR.OutputColorSpace())
+		}
+		pLDR, err := render3d.NewPixelatedPass(nil, dev, render3d.PixelatedPassOptions{
+			Width: 16, Height: 16, ColorFormat: gpu.FormatRGBA8Unorm, UseInternalTargets: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pLDR.Close()
+		if pLDR.OutputColorSpace() != render3d.PostColorSpaceLDR {
+			t.Errorf("UseInternalTargets RGBA8Unorm OutputColorSpace = %v, want LDR", pLDR.OutputColorSpace())
+		}
+		if farPass.OutputColorSpace() != render3d.PostColorSpaceInherit {
+			t.Errorf("UseInternalTargets=false OutputColorSpace = %v, want Inherit", farPass.OutputColorSpace())
+		}
+		singCfg := render3d.DefaultPixelatedConfig()
+		singCfg.ProjMatrix = math3d.Mat4{1, 0, 0, 0} // singular matrix
+		if err := singCfg.Validate(); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+			t.Errorf("singular ProjMatrix Validate = %v, want ErrInvalidPostProcess", err)
+		}
+	})
+}
+
+func TestStylizedReviewRegressions(t *testing.T) {
+	const w, h = 48, 48
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// 1. HalftonePass: solid white & solid black preserve exact 255 / 0 across RGB, CMYK, Greyscale & all shapes.
+	whiteTex := uploadRGBA8Texture(t, dev, "ht.white", fillRGBAImage(w, h, func(_, _ int) color.RGBA { return color.RGBA{255, 255, 255, 255} }))
+	defer whiteTex.Close()
+	blackTex := uploadRGBA8Texture(t, dev, "ht.black", fillRGBAImage(w, h, func(_, _ int) color.RGBA { return color.RGBA{0, 0, 0, 255} }))
+	defer blackTex.Close()
+	gray50Img := fillRGBAImage(w, h, func(_, _ int) color.RGBA { return color.RGBA{128, 128, 128, 255} })
+	gray50Tex := uploadRGBA8Texture(t, dev, "ht.gray50", gray50Img)
+	defer gray50Tex.Close()
+	gray75Tex := uploadRGBA8Texture(t, dev, "ht.gray75", fillRGBAImage(w, h, func(_, _ int) color.RGBA { return color.RGBA{192, 192, 192, 255} }))
+	defer gray75Tex.Close()
+
+	ht, err := render3d.NewHalftonePass(nil, dev, render3d.HalftonePassOptions{TargetFormat: gpu.FormatRGBA8Unorm, Config: render3d.DefaultHalftoneConfig()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ht.Close()
+
+	runHT := func(src *gpu.Texture, cfg render3d.HalftoneConfig) *image.RGBA {
+		if err := ht.SetConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		enc := dev.BeginEncoder()
+		ht.BeginFrame()
+		if err := ht.Apply(dev, enc, src, nil); err != nil {
+			t.Fatal(err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		return snapshotSwapchain(sr)
+	}
+
+	for _, sh := range []render3d.HalftoneShape{render3d.HalftoneDot, render3d.HalftoneEllipse, render3d.HalftoneLine, render3d.HalftoneSquare} {
+		for _, mode := range []struct {
+			name      string
+			grey, cmy bool
+		}{
+			{"RGB", false, false},
+			{"CMYK", false, true},
+			{"Grey", true, false},
+		} {
+			cfg := render3d.DefaultHalftoneConfig()
+			cfg.Shape = sh
+			cfg.Radius = 8
+			cfg.Greyscale = mode.grey
+			cfg.CMYK = mode.cmy
+			wImg := runHT(whiteTex, cfg)
+			bImg := runHT(blackTex, cfg)
+			for y := range h {
+				for x := range w {
+					cw := wImg.RGBAAt(x, y)
+					if cw.R != 255 || cw.G != 255 || cw.B != 255 {
+						t.Fatalf("Halftone solid white artifact (shape=%d mode=%s) at (%d,%d): %v", sh, mode.name, x, y, cw)
+					}
+					cb := bImg.RGBAAt(x, y)
+					if cb.R != 0 || cb.G != 0 || cb.B != 0 {
+						t.Fatalf("Halftone solid black artifact (shape=%d mode=%s) at (%d,%d): %v", sh, mode.name, x, y, cb)
+					}
+				}
+			}
+		}
+	}
+
+	// 2. HalftoneSquare and HalftoneLine must NOT saturate at 50% or 75% gray (both dark and bright pixels present).
+	for _, sh := range []render3d.HalftoneShape{render3d.HalftoneLine, render3d.HalftoneSquare} {
+		for _, tc := range []struct {
+			label string
+			tex   *gpu.Texture
+		}{{"50%", gray50Tex}, {"75%", gray75Tex}} {
+			cfg := render3d.DefaultHalftoneConfig()
+			cfg.Shape = sh
+			cfg.Radius = 10
+			cfg.Greyscale = true
+			img := runHT(tc.tex, cfg)
+			var dark, bright int
+			for y := range h {
+				for x := range w {
+					v := img.RGBAAt(x, y).R
+					if v < 80 {
+						dark++
+					}
+					if v > 180 {
+						bright++
+					}
+				}
+			}
+			if dark < 30 || bright < 30 {
+				t.Errorf("Halftone shape=%d on %s gray saturated: dark=%d bright=%d", sh, tc.label, dark, bright)
+			}
+		}
+	}
+
+	// 3. Pixel assertions across all 5 HalftoneBlendModes on mid-gray (128).
+	blendImgs := make([]*image.RGBA, 5)
+	for i, bm := range []render3d.HalftoneBlendMode{
+		render3d.HalftoneBlendLinear,
+		render3d.HalftoneBlendMultiply,
+		render3d.HalftoneBlendAdd,
+		render3d.HalftoneBlendLighter,
+		render3d.HalftoneBlendDarker,
+	} {
+		cfg := render3d.DefaultHalftoneConfig()
+		cfg.Radius = 8
+		cfg.Greyscale = true
+		cfg.Blending = 1.0
+		cfg.BlendingMode = bm
+		blendImgs[i] = runHT(gray50Tex, cfg)
+	}
+	for y := range h {
+		for x := range w {
+			cMul := blendImgs[render3d.HalftoneBlendMultiply].RGBAAt(x, y).R
+			cAdd := blendImgs[render3d.HalftoneBlendAdd].RGBAAt(x, y).R
+			cLight := blendImgs[render3d.HalftoneBlendLighter].RGBAAt(x, y).R
+			cDark := blendImgs[render3d.HalftoneBlendDarker].RGBAAt(x, y).R
+			if cMul > 130 {
+				t.Fatalf("HalftoneBlendMultiply exceeded src 128 at (%d,%d): %d", x, y, cMul)
+			}
+			if cAdd < 126 {
+				t.Fatalf("HalftoneBlendAdd fell below src 128 at (%d,%d): %d", x, y, cAdd)
+			}
+			if cLight < 126 {
+				t.Fatalf("HalftoneBlendLighter fell below src 128 at (%d,%d): %d", x, y, cLight)
+			}
+			if cDark > 130 {
+				t.Fatalf("HalftoneBlendDarker exceeded src 128 at (%d,%d): %d", x, y, cDark)
+			}
+		}
+	}
+	if bytes.Equal(blendImgs[render3d.HalftoneBlendLinear].Pix, blendImgs[render3d.HalftoneBlendMultiply].Pix) ||
+		bytes.Equal(blendImgs[render3d.HalftoneBlendAdd].Pix, blendImgs[render3d.HalftoneBlendLighter].Pix) {
+		t.Errorf("distinct HalftoneBlendModes unexpectedly produced identical outputs")
+	}
+
+	// 4. GlitchPass: negative Time determinism, transparent pixel (0,0,0,0) preservation under scanlines/noise, smooth Trigger scaling.
+	transpTex := uploadRGBA8Texture(t, dev, "gl.transp", fillRGBAImage(w, h, func(_, _ int) color.RGBA { return color.RGBA{0, 0, 0, 0} }))
+	defer transpTex.Close()
+	gl, err := render3d.NewGlitchPass(nil, dev, render3d.GlitchPassOptions{TargetFormat: gpu.FormatRGBA8Unorm, Config: render3d.DefaultGlitchConfig()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gl.Close()
+
+	runGL := func(src *gpu.Texture, cfg render3d.GlitchConfig) *image.RGBA {
+		if err := gl.SetConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		enc := dev.BeginEncoder()
+		gl.BeginFrame()
+		if err := gl.Apply(dev, enc, src, nil); err != nil {
+			t.Fatal(err)
+		}
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		return snapshotSwapchain(sr)
+	}
+	negCfg := render3d.DefaultGlitchConfig()
+	negCfg.Time = -42.5
+	negCfg.Intensity = 0.8
+	negCfg.ScanlineIntensity = 1.0
+	negCfg.Trigger = true
+	negA := runGL(gray50Tex, negCfg)
+	negB := runGL(gray50Tex, negCfg)
+	if !bytes.Equal(negA.Pix, negB.Pix) {
+		t.Errorf("GlitchPass with negative Time is not deterministic")
+	}
+	trOut := runGL(transpTex, negCfg)
+	for i, b := range trOut.Pix {
+		if b != 0 {
+			t.Fatalf("GlitchPass polluted transparent pixel at byte %d: got %d, want 0", i, b)
+		}
+	}
+
+	// 5. Disposed scope rejection on all 4 constructors.
+	root := core.NewRoot(core.RootOptions{})
+	disposed := root.Child()
+	disposed.Dispose()
+	root.Dispose()
+	if _, err := render3d.NewPixelatedPass(disposed, dev, render3d.PixelatedPassOptions{Width: 16, Height: 16}); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("NewPixelatedPass(disposed) = %v, want ErrInvalidPostProcess", err)
+	}
+	if _, err := render3d.NewHalftonePass(disposed, dev, render3d.HalftonePassOptions{}); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("NewHalftonePass(disposed) = %v, want ErrInvalidPostProcess", err)
+	}
+	if _, err := render3d.NewDotScreenPass(disposed, dev, render3d.DotScreenPassOptions{}); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("NewDotScreenPass(disposed) = %v, want ErrInvalidPostProcess", err)
+	}
+	if _, err := render3d.NewGlitchPass(disposed, dev, render3d.GlitchPassOptions{}); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("NewGlitchPass(disposed) = %v, want ErrInvalidPostProcess", err)
+	}
+
+	// 6. Complete texture descriptor validation (MSAA, Dim2DArray, FormatStencil8, depth-as-color, non-render-attachment, closed depth/normal).
+	pix, err := render3d.NewPixelatedPass(nil, dev, render3d.PixelatedPassOptions{Width: 16, Height: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pix.Close()
+	ds, err := render3d.NewDotScreenPass(nil, dev, render3d.DotScreenPassOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+
+	msaaTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "bad.msaa", Width: 16, Height: 16, SampleCount: 4, Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled | gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer msaaTex.Close()
+	arrTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "bad.arr", Dimension: gpu.Dim2DArray, Width: 16, Height: 16, Layers: 2, Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled | gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer arrTex.Close()
+	roTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "bad.ro", Width: 16, Height: 16, Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer roTex.Close()
+	stencilTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "bad.stencil", Width: 16, Height: 16, Format: gpu.FormatStencil8, Usage: gpu.TextureSampled | gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stencilTex.Close()
+	closedDep, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "bad.closed_dep", Width: 16, Height: 16, Format: gpu.FormatDepth32Float, Usage: gpu.TextureSampled | gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = closedDep.Close()
+
+	enc := dev.BeginEncoder()
+	if err := ht.Apply(dev, enc, msaaTex, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("ht MSAA src = %v, want ErrInvalidPostProcess", err)
+	}
+	if err := ds.Apply(dev, enc, arrTex, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("ds Dim2DArray src = %v, want ErrInvalidPostProcess", err)
+	}
+	if err := gl.Apply(dev, enc, pix.DepthTexture(), nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("gl depth-as-color src = %v, want ErrInvalidPostProcess", err)
+	}
+	if err := ht.Apply(dev, enc, gray50Tex, roTex); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("ht non-render-attachment dst = %v, want ErrInvalidPostProcess", err)
+	}
+	if err := pix.Apply(dev, enc, gray50Tex, stencilTex, nil, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("pix FormatStencil8 depth = %v, want ErrInvalidPostProcess", err)
+	}
+	if err := pix.Apply(dev, enc, gray50Tex, closedDep, nil, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("pix closed depth = %v, want ErrInvalidPostProcess", err)
+	}
+	if err := pix.Apply(dev, enc, gray50Tex, nil, msaaTex, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("pix MSAA normal = %v, want ErrInvalidPostProcess", err)
+	}
+	_ = enc.Finish()
 }
