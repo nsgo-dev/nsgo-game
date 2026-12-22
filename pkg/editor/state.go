@@ -197,7 +197,20 @@ const (
 	Shading3DDepth
 	// Shading3DObjectID renders flat per-object ID colors via scenemodel.ShadingObjectID.
 	Shading3DObjectID
+	// Shading3DOverdraw visualizes per-pixel fragment overdraw as an additive cold-to-hot heatmap.
+	Shading3DOverdraw
+	// Shading3DUVChecker renders a procedural UV0 checkerboard and coordinate gradient to expose seams and stretching.
+	Shading3DUVChecker
+	// Shading3DLightmapTexelDensity visualizes UV2/lightmap texel density against Editor.LightmapTexelTarget3D.
+	Shading3DLightmapTexelDensity
+	// Shading3DCSMCascades tints lit geometry by its active Cascaded Shadow Map split cascade (0..3).
+	Shading3DCSMCascades
 )
+
+// isDiagnostic reports whether s uses the editor's diagnostic GPU shading renderer.
+func (s Shading3D) isDiagnostic() bool {
+	return s >= Shading3DOverdraw && s <= Shading3DCSMCascades
+}
 
 // String returns a human-readable label for the shading mode.
 func (s Shading3D) String() string {
@@ -214,6 +227,14 @@ func (s Shading3D) String() string {
 		return "Depth"
 	case Shading3DObjectID:
 		return "Object ID"
+	case Shading3DOverdraw:
+		return "Overdraw"
+	case Shading3DUVChecker:
+		return "UV Checker"
+	case Shading3DLightmapTexelDensity:
+		return "Lightmap Texel Density"
+	case Shading3DCSMCascades:
+		return "CSM Cascades"
 	default:
 		return "Unknown"
 	}
@@ -1046,8 +1067,11 @@ type Editor struct {
 	// remote holds the live remote scene tree, inspector, MCP client session, loop controls, tunables, and console state.
 	remote remoteState
 	// terrain holds the open 3D terrain editing session (heightmap, layer weights, foliage density maps) and active brush state.
-	terrain      *terrainState
-	terrainBrush TerrainBrush
+	terrain               *terrainState
+	terrainBrush          TerrainBrush
+	terrainDiagRev        uint64
+	scatter3D             scatter3DState
+	LightmapTexelTarget3D float32
 	// settings holds the per-user editor language, appearance, and shortcut override preferences and the unified Settings screen state.
 	settingsMu            sync.RWMutex
 	settings              EditorSettings
@@ -1258,7 +1282,9 @@ func New(doc *sceneformat.SceneDoc, resolver sceneformat.AssetResolver) (*Editor
 		ShowRenderStats:     true,
 		RotationSnapDeg:     defaultRotationStepDeg,
 		ScaleSnapStep:       defaultScaleStep,
-		terrainBrush:        DefaultTerrainBrush(),
+		terrainBrush:          DefaultTerrainBrush(),
+		scatter3D:             scatter3DState{brush: DefaultScatterBrush3D()},
+		LightmapTexelTarget3D: DefaultLightmapTexelTarget3D,
 		selKey:              clipKeyRef{-1, -1},
 		cutscene:            cutsceneEditorState{selTrack: -1, selClip: -1, selMarker: -1, fcurveTrackIdx: -1, fcurveClipIdx: -1},
 		listeners:           make(map[uint64]func()),
@@ -1599,6 +1625,7 @@ func (e *Editor) SetViewMode(mode ViewMode) {
 		e.resetViewport3DAgentPrompt(false)
 	}
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
@@ -1627,7 +1654,7 @@ func (e *Editor) SetViewMode(mode ViewMode) {
 
 // SetShading3D switches how the 3D viewport shades the scene's geometry on the GPU. It is a view setting, not an edit, so it is not undoable and is not saved with the scene; an unknown mode is ignored.
 func (e *Editor) SetShading3D(mode Shading3D) {
-	if e.Shading3D == mode || mode < Shading3DLit || mode > Shading3DObjectID {
+	if e.Shading3D == mode || mode < Shading3DLit || mode > Shading3DCSMCascades {
 		return
 	}
 	e.Shading3D = mode
@@ -2155,6 +2182,7 @@ func (e *Editor) Undo() bool {
 	e.endTileStrokeForChange()
 	e.endGridMapStrokeForChange()
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	canUndo := e.History != nil && e.History.CanUndo()
 	if canUndo {
 		e.prepareTileReviewForHistoryStep()
@@ -2207,6 +2235,7 @@ func (e *Editor) Redo() bool {
 	e.endTileStrokeForChange()
 	e.endGridMapStrokeForChange()
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	canRedo := e.History != nil && e.History.CanRedo()
 	if canRedo {
 		e.prepareTileReviewForHistoryStep()

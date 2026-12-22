@@ -365,7 +365,7 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 		action := ed.Navigation3D().Resolve(Navigation3DInputPrimaryDrag, mods)
 		allowTools := action == Navigation3DActionNone || (!mods.Shift && !mods.Alt)
 		g.began = g.hasPress
-		if !g.began && allowTools && ((ed.TerrainOpen() && ed.TerrainBrush().Mode != TerrainBrushNone) || (ed.Tool == ToolPlugin && ed.activePluginToolSupports3D())) {
+		if !g.began && allowTools && ((ed.TerrainOpen() && ed.TerrainBrush().Mode != TerrainBrushNone) || ed.ScatterBrush3D().Mode != ScatterBrushOff || (ed.Tool == ToolPlugin && ed.activePluginToolSupports3D())) {
 			g.pressPos = core.Point{
 				X: ev.Position.X - ev.Translation.X,
 				Y: ev.Position.Y - ev.Translation.Y,
@@ -758,6 +758,14 @@ func localizedShading3D(ed *Editor, m Shading3D) string {
 		return ed.T("viewport3d.shadingDepth")
 	case Shading3DObjectID:
 		return ed.T("viewport3d.shadingObjectID")
+	case Shading3DOverdraw:
+		return ed.T("viewport3d.shadingOverdraw")
+	case Shading3DUVChecker:
+		return ed.T("viewport3d.shadingUVChecker")
+	case Shading3DLightmapTexelDensity:
+		return ed.T("viewport3d.shadingLightmapDensity")
+	case Shading3DCSMCascades:
+		return ed.T("viewport3d.shadingCSMCascades")
 	default:
 		return ed.T("viewport3d.shadingLit")
 	}
@@ -1090,6 +1098,27 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 				Text:     localizedShading3D(ed, Shading3DObjectID),
 				OnSelect: func() { ed.SetShading3D(Shading3DObjectID) },
 			},
+			ui.MenuSeparator{},
+			ui.MenuItem{
+				TestID:   "view3d-shading-overdraw",
+				Text:     localizedShading3D(ed, Shading3DOverdraw),
+				OnSelect: func() { ed.SetShading3D(Shading3DOverdraw) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-shading-uv-checker",
+				Text:     localizedShading3D(ed, Shading3DUVChecker),
+				OnSelect: func() { ed.SetShading3D(Shading3DUVChecker) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-shading-lightmap-density",
+				Text:     localizedShading3D(ed, Shading3DLightmapTexelDensity),
+				OnSelect: func() { ed.SetShading3D(Shading3DLightmapTexelDensity) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-shading-csm-cascades",
+				Text:     localizedShading3D(ed, Shading3DCSMCascades),
+				OnSelect: func() { ed.SetShading3D(Shading3DCSMCascades) },
+			},
 		},
 	}
 
@@ -1221,6 +1250,45 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 					ed.SetGridMapTool(GridMapToolNone)
 				} else {
 					ed.SetGridMapTool(tool)
+				}
+			},
+		}, func() core.Color {
+			if active() {
+				return p.LineRaised
+			}
+			return core.Transparent
+		})
+	}
+
+	scatterIconBtn := func(testID string, icon func() *core.SVG, label string, mode ScatterBrush3DMode) core.Node {
+		active := func() bool {
+			_ = rev.Get()
+			return ed.ScatterBrush3D().Mode == mode
+		}
+		return filledButton(ui.Button{
+			TestID:   testID,
+			Icon:     icon,
+			IconSize: 13,
+			Side:     28,
+			Label:    label,
+			Size:     ui.SizeSmall,
+			Variant:  ui.ButtonGhost,
+			Disabled: playing,
+			Tint: func() core.Color {
+				if active() {
+					return p.TextPrimary
+				}
+				return p.TextMuted
+			},
+			Style: core.Style{
+				CornerRadius: 6,
+				FocusVisible: focusRing,
+			},
+			OnPress: func() {
+				if ed.ScatterBrush3D().Mode == mode {
+					ed.SetScatterBrush3DMode(ScatterBrushOff)
+				} else {
+					ed.SetScatterBrush3DMode(mode)
 				}
 			},
 		}, func() core.Color {
@@ -1613,6 +1681,16 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 									},
 								},
 								divider3D(p),
+								core.View{
+									Role:  core.RoleGroup,
+									Label: ed.T("viewport3d.scatterGroup"),
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2},
+									Children: []core.Node{
+										scatterIconBtn("scatter3d-paint", lucide.Trees, ed.T("viewport3d.scatterPaint"), ScatterBrushPaint),
+										scatterIconBtn("scatter3d-erase", lucide.Eraser, ed.T("viewport3d.scatterErase"), ScatterBrushErase),
+									},
+								},
+								divider3D(p),
 								core.Dynamic(func(cx *core.Scope) core.Node {
 									fk := focusKeyMemo.Get()
 									fp := theme.PaletteFor(fk.dark)
@@ -1669,6 +1747,106 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 								}),
 							},
 						},
+					},
+				}
+			},
+		},
+
+		// Contextual 3D Scatter brush options pill: Radius, Spacing, Max Slope, Align while the Scatter brush is active.
+		core.Show{
+			When: func() bool {
+				_ = rev.Get()
+				return !ed.Playing() && ed.LeftRailMode() != LeftRailAssets && ed.ScatterBrush3D().Mode != ScatterBrushOff
+			},
+			Then: func(cx *core.Scope) core.Node {
+				sp := ed.Palette(cx)
+				numControl := func(testID, label string, step float64, get func() float64, set func(float64)) core.Node {
+					return core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 3},
+						Children: []core.Node{
+							core.Text{
+								Content: label,
+								Style: core.Style{
+									FontSize: 11,
+									Color:    sp.TextMuted,
+									Padding:  core.Edges{Left: 2, Right: 2},
+								},
+							},
+							ui.NumberInput{
+								TestID:   testID,
+								Label:    label,
+								Step:     step,
+								Style:    core.Style{Width: core.Pt(62)},
+								Value:    get,
+								OnChange: set,
+							},
+						},
+					}
+				}
+				return core.View{
+					TestID: "view3d-scatter-bar",
+					Role:   core.RoleGroup,
+					Label:  ed.T("viewport3d.scatterOptionsLabel"),
+					Style: core.Style{
+						Position:     core.Absolute,
+						Left:         core.Pt(16),
+						Bottom:       core.Pt(60),
+						Direction:    core.Row,
+						AlignItems:   core.AlignCenter,
+						Gap:          4,
+						Padding:      core.All(4),
+						CornerRadius: 8,
+						Background:   sp.PillBg,
+						BorderWidth:  1,
+						BorderColor:  sp.LineRaised,
+					},
+					Children: []core.Node{
+						core.Text{
+							Content: ed.T("viewport3d.scatterLabel"),
+							Style: core.Style{
+								FontSize: 11,
+								Color:    sp.TextFaint,
+								Padding:  core.Edges{Left: 4, Right: 2},
+							},
+						},
+						numControl("scatter3d-radius", ed.T("viewport3d.scatterRadius"), 0.5, func() float64 {
+							_ = rev.Get()
+							return float64(ed.ScatterBrush3D().Radius)
+						}, func(v float64) {
+							if v > 0 {
+								b := ed.ScatterBrush3D()
+								b.Radius = float32(v)
+								ed.SetScatterBrush3D(b)
+							}
+						}),
+						numControl("scatter3d-spacing", ed.T("viewport3d.scatterSpacing"), 0.25, func() float64 {
+							_ = rev.Get()
+							return float64(ed.ScatterBrush3D().MinSpacing)
+						}, func(v float64) {
+							if v >= 0 {
+								b := ed.ScatterBrush3D()
+								b.MinSpacing = float32(v)
+								ed.SetScatterBrush3D(b)
+							}
+						}),
+						numControl("scatter3d-max-slope", ed.T("viewport3d.scatterMaxSlope"), 5, func() float64 {
+							_ = rev.Get()
+							return float64(ed.ScatterBrush3D().MaxSlope)
+						}, func(v float64) {
+							if v >= 0 && v <= 90 {
+								b := ed.ScatterBrush3D()
+								b.MaxSlope = float32(v)
+								ed.SetScatterBrush3D(b)
+							}
+						}),
+						numControl("scatter3d-align", ed.T("viewport3d.scatterAlign"), 0.1, func() float64 {
+							_ = rev.Get()
+							return float64(ed.ScatterBrush3D().AlignToNormal)
+						}, func(v float64) {
+							b := ed.ScatterBrush3D()
+							b.AlignToNormal = clamp01f32(float32(v))
+							ed.SetScatterBrush3D(b)
+						}),
 					},
 				}
 			},
@@ -1990,6 +2168,11 @@ func viewport3DMultiPaneView(
 				if ed.TerrainOpen() {
 					ed.withPaneCamera3D(paneIdx, func() {
 						ed.SetTerrainHoverAt(x, y, pw, ph)
+					})
+				}
+				if ed.ScatterBrush3D().Mode != ScatterBrushOff {
+					ed.withPaneCamera3D(paneIdx, func() {
+						ed.SetScatter3DHoverAt(x, y, pw, ph)
 					})
 				}
 				ed.withPaneCamera3D(paneIdx, func() {

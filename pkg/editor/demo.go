@@ -331,6 +331,9 @@ func (e *Editor) OpenDemo() error {
 	e.inspectLayer = false
 	e.connPick = nil
 	e.marquee = marqueeState{}
+	e.CancelTerrainStroke()
+	e.CancelScatter3DStroke()
+	e.scatter3D.hoverOK = false
 	e.cancelActive3DInteractions()
 	e.resetPanes3D()
 	e.cameraBookmarks3D = nil

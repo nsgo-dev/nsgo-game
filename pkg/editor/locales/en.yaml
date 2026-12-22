@@ -5425,27 +5425,47 @@ strings:
   tasksExtra.overlayHolding: task {num} holding, not editing yet
   tasksExtra.selectTask: Select {title}
   tasksExtra.showTasksLabel: '{summary}. Show tasks'
+  terrain.brush.erosion: Erosion
   terrain.brush.flatten: Flatten
+  terrain.brush.hole: Hole
   terrain.brush.lower: Lower
+  terrain.brush.noise: Noise
   terrain.brush.off: "Off"
   terrain.brush.paintFoliage: Paint Foliage
   terrain.brush.paintLayer: Paint Layer
   terrain.brush.raise: Raise
+  terrain.brush.ramp: Ramp
   terrain.brush.setHeight: Set Height
   terrain.brush.smooth: Smooth
+  terrain.brush.stamp: Stamp
+  terrain.brush.terrace: Terrace
   terrain.close: Close
   terrain.density: Density
+  terrain.erosionIterations: Iterations
   terrain.falloff: Falloff
   terrain.falloff.flat: Flat
   terrain.falloff.linear: Linear
   terrain.falloff.smooth: Smooth
   terrain.foliage: 'Foliage:'
+  terrain.holeRestore: Restore
   terrain.labelWithDims: '{label} ({cols}x{rows})'
   terrain.layers: 'Layers:'
+  terrain.noiseOctaves: Octaves
+  terrain.noiseScale: Scale
+  terrain.noiseSeed: Seed
   terrain.radius: Radius
+  terrain.rampWidth: Width
   terrain.save: Save Terrain
+  terrain.stamp.cone: Cone
+  terrain.stamp.crater: Crater
+  terrain.stamp.plateau: Plateau
+  terrain.stamp.ridge: Ridge
+  terrain.stampScale: Scale
   terrain.strength: Strength
+  terrain.talusAngle: Talus
   terrain.targetY: Target Y
+  terrain.terraceSharpness: Sharpness
+  terrain.terraceSteps: Steps
   terrain.title: Terrain
   terrain.untitled: Untitled Terrain
   threads.action.keep: Keep
@@ -5970,11 +5990,24 @@ strings:
   viewport3d.placeSnapLabel: Snap placed models to the grid
   viewport3d.projection: Projection
   viewport3d.resetView: Reset view
+  viewport3d.scatterAlign: Align
+  viewport3d.scatterErase: Erase scattered instances
+  viewport3d.scatterGroup: 3D Scatter
+  viewport3d.scatterLabel: Scatter
+  viewport3d.scatterMaxSlope: Slope
+  viewport3d.scatterOptionsLabel: 3D Scatter options
+  viewport3d.scatterPaint: Scatter foliage or props
+  viewport3d.scatterRadius: Radius
+  viewport3d.scatterSpacing: Spacing
+  viewport3d.shadingCSMCascades: CSM Cascades
   viewport3d.shadingDepth: Depth
+  viewport3d.shadingLightmapDensity: Lightmap Density
   viewport3d.shadingLit: Lit
   viewport3d.shadingMenuLabel: 3D Shading
   viewport3d.shadingNormal: Normal
   viewport3d.shadingObjectID: Object ID
+  viewport3d.shadingOverdraw: Overdraw
+  viewport3d.shadingUVChecker: UV Checker
   viewport3d.shadingUnlit: Unlit
   viewport3d.shadingWireframe: Wireframe
   viewport3d.transformSpace: Transform space

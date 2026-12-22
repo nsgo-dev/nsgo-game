@@ -117,6 +117,9 @@ type viewport3DRenderer struct {
 	scene *scenemodel.Renderer
 	gen   uint64
 
+	// diag holds the lazily initialized diagnostic shading pipelines (Overdraw, UVChecker, LightmapTexelDensity, CSMCascades).
+	diag *viewport3DDiagRenderer
+
 	// ssrRT holds the offscreen single-sampled color and depth attachments when scene.HasSSR() is true.
 	ssrRT  *gpu.RenderTarget
 	ssrRTW int
@@ -195,6 +198,20 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 		r.scene, r.gen = scene, s.gen
 	}
 	cam := ed.effectiveCamera3DForPane(r.pane, float32(w), float32(h))
+	if ed.Shading3D.isDiagnostic() {
+		if r.diag == nil {
+			diag, err := newViewport3DDiagRenderer(r.dev)
+			if err != nil {
+				return fail(err)
+			}
+			r.diag = diag
+		}
+		if err := r.diag.render(ed, enc, s.built, s.gen, cam, w, h, ed.Shading3D); err != nil {
+			return fail(err)
+		}
+		r.drawn, r.hasDrawn = frame, true
+		return true, nil
+	}
 	useSceneLighting := ed.Lights3D == nil && s.built != nil && s.built.HasSceneLighting()
 	lights, defaultSky := DefaultLights3D(), true
 	if ed.Lights3D != nil {
@@ -339,6 +356,10 @@ func (r *viewport3DRenderer) close() error {
 		}
 	}
 	var err error
+	if r.diag != nil {
+		err = errors.Join(err, r.diag.close())
+		r.diag = nil
+	}
 	if r.ssrRT != nil {
 		err = errors.Join(err, r.ssrRT.Close())
 		r.ssrRT, r.ssrRTW, r.ssrRTH = nil, 0, 0

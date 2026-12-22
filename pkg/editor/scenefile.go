@@ -247,6 +247,7 @@ func (e *Editor) Save() error {
 	e.saveViewStateQuietly()
 	e.endGridMapStrokeForChange()
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	if err := e.checkSaveConflicts(); err != nil {
 		return err
 	}

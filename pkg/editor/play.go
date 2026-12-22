@@ -274,6 +274,7 @@ func (e *Editor) startPlaySession(cx *core.Scope, playback *replay.Recording, st
 	e.endTileStrokeForChange()
 	e.endGridMapStrokeForChange()
 	e.endTerrainStrokeForChange()
+	e.endScatter3DStrokeForChange()
 	e.exitTileReviewBeforePreview()
 	e.resetViewport3DAgentPrompt(false)
 	e.resetFirstRunFlow()

@@ -5425,27 +5425,47 @@ strings:
   tasksExtra.overlayHolding: 任务 {num} 等待中，尚未开始编辑
   tasksExtra.selectTask: 选择 {title}
   tasksExtra.showTasksLabel: '{summary}。显示任务'
+  terrain.brush.erosion: 侵蚀
   terrain.brush.flatten: 平整
+  terrain.brush.hole: 挖洞
   terrain.brush.lower: 压低
+  terrain.brush.noise: 噪点
   terrain.brush.off: 关闭
   terrain.brush.paintFoliage: 绘制植被
   terrain.brush.paintLayer: 绘制图层
   terrain.brush.raise: 抬高
+  terrain.brush.ramp: 斜坡
   terrain.brush.setHeight: 设置高度
   terrain.brush.smooth: 平滑
+  terrain.brush.stamp: 印章
+  terrain.brush.terrace: 梯田
   terrain.close: 关闭
   terrain.density: 密度
+  terrain.erosionIterations: 迭代
   terrain.falloff: 衰减
   terrain.falloff.flat: 平坦
   terrain.falloff.linear: 线性
   terrain.falloff.smooth: 平滑
   terrain.foliage: 植被：
+  terrain.holeRestore: 恢复
   terrain.labelWithDims: '{label}（{cols}×{rows}）'
   terrain.layers: 图层：
+  terrain.noiseOctaves: 倍频
+  terrain.noiseScale: 缩放
+  terrain.noiseSeed: 种子
   terrain.radius: 半径
+  terrain.rampWidth: 宽度
   terrain.save: 保存地形
+  terrain.stamp.cone: 圆锥
+  terrain.stamp.crater: 陨石坑
+  terrain.stamp.plateau: 高原
+  terrain.stamp.ridge: 山脊
+  terrain.stampScale: 缩放
   terrain.strength: 强度
+  terrain.talusAngle: 休止角
   terrain.targetY: 目标高度
+  terrain.terraceSharpness: 锐度
+  terrain.terraceSteps: 阶数
   terrain.title: 地形
   terrain.untitled: 未命名地形
   threads.action.keep: 保留
@@ -5970,11 +5990,24 @@ strings:
   viewport3d.placeSnapLabel: 将放置的模型吸附到网格
   viewport3d.projection: 投影
   viewport3d.resetView: 重置视图
+  viewport3d.scatterAlign: 对齐
+  viewport3d.scatterErase: 擦除散布实例
+  viewport3d.scatterGroup: 3D 散布
+  viewport3d.scatterLabel: 散布
+  viewport3d.scatterMaxSlope: 坡度
+  viewport3d.scatterOptionsLabel: 3D 散布选项
+  viewport3d.scatterPaint: 散布植被或道具
+  viewport3d.scatterRadius: 半径
+  viewport3d.scatterSpacing: 间距
+  viewport3d.shadingCSMCascades: CSM 级联
   viewport3d.shadingDepth: 深度
+  viewport3d.shadingLightmapDensity: 光照贴图密度
   viewport3d.shadingLit: 光照
   viewport3d.shadingMenuLabel: 3D 着色
   viewport3d.shadingNormal: 法线
   viewport3d.shadingObjectID: 对象 ID
+  viewport3d.shadingOverdraw: 过度绘制
+  viewport3d.shadingUVChecker: UV 棋盘格
   viewport3d.shadingUnlit: 无光照
   viewport3d.shadingWireframe: 线框
   viewport3d.transformSpace: 变换空间
