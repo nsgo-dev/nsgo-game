@@ -766,6 +766,7 @@ type Editor struct {
 	clipLoading    bool
 	clipErr        error
 	selKey         clipKeyRef
+	fcurve         fcurveEditorState
 	// OnClipSound, when set, is called when clip preview playback crosses a sound key.
 	OnClipSound func(path string)
 
@@ -2143,6 +2144,7 @@ func (e *Editor) Undo() bool {
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.CancelRigDrag()
+	e.CancelFCurveDrag()
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
@@ -2194,6 +2196,7 @@ func (e *Editor) Redo() bool {
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.CancelRigDrag()
+	e.CancelFCurveDrag()
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()

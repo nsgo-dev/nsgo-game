@@ -175,6 +175,10 @@ type cutsceneEditorState struct {
 	selClip         int
 	selMarker       int
 	newTrackKind    cutscene.TrackKind
+	viewMode        AnimationViewMode
+	fcurveTrackIdx  int
+	fcurveClipIdx   int
+	fcurveAnimPath  string
 	thumbs          []CutsceneThumbSample
 	review          *cutsceneReviewState
 	locEnPath       string
@@ -2070,10 +2074,23 @@ func (e *Editor) cutsceneTargetSceneDoc(c *cutscene.Cutscene) (*sceneformat.Scen
 }
 
 func (e *Editor) cutsceneProjectFS() fs.FS {
-	if e == nil || e.ProjectPath == "" {
+	if e == nil {
 		return nil
 	}
-	return os.DirFS(filepath.Dir(e.ProjectPath))
+	var base fs.FS
+	if e.ProjectPath != "" {
+		base = os.DirFS(filepath.Dir(e.ProjectPath))
+	}
+	if e.clip != nil && e.cutscene.fcurveAnimPath != "" {
+		if data, err := e.SaveClipYAML(); err == nil {
+			return cutsceneClipOverlayFS{
+				base:        base,
+				overlayPath: e.cutscene.fcurveAnimPath,
+				data:        data,
+			}
+		}
+	}
+	return base
 }
 
 func (e *Editor) cutsceneRelPath() string {
@@ -3214,6 +3231,10 @@ func (c *cutsceneCmd) apply(doc *cutscene.Cutscene, meta *cutsceneMeta, saved []
 		e.cutscene.saved = slices.Clone(saved)
 		e.cutscene.review = nil
 		e.cutscene.time = 0
+		e.cutscene.viewMode = AnimationViewDopeSheet
+		e.cutscene.fcurveTrackIdx = -1
+		e.cutscene.fcurveClipIdx = -1
+		e.cutscene.fcurveAnimPath = ""
 		e.selectFirstCutsceneClip(e.cutscene.doc)
 	} else {
 		// Scope clip edits back to their originating cutscene path so undo/redo across cutscene switches never overwrites another file.

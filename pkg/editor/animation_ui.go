@@ -179,6 +179,43 @@ func animationPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 			},
 			OnChange: func(on bool) { ed.report(ed.SetClipLoop(on)) },
 		}),
+		specPanelToggleGroup(p,
+			ed.T("anim.viewMode"),
+			specPanelToggle(p, specPanelToggleSpec{
+				TestID:   "anim-view-dopesheet",
+				Text:     ed.T("anim.viewDopeSheet"),
+				Icon:     lucide.ChartGantt,
+				Label:    ed.T("anim.viewDopeSheet"),
+				Tooltip:  ed.T("anim.viewDopeSheetTooltip"),
+				Disabled: disabled,
+				On: func() bool {
+					_ = rev.Get()
+					return ed.AnimationViewMode() == AnimationViewDopeSheet
+				},
+				OnChange: func(on bool) {
+					if on {
+						ed.SetAnimationViewMode(AnimationViewDopeSheet)
+					}
+				},
+			}),
+			specPanelToggle(p, specPanelToggleSpec{
+				TestID:   "anim-view-fcurve",
+				Text:     ed.T("anim.viewFCurve"),
+				Icon:     lucide.ChartSpline,
+				Label:    ed.T("anim.viewFCurve"),
+				Tooltip:  ed.T("anim.viewFCurveTooltip"),
+				Disabled: disabled,
+				On: func() bool {
+					_ = rev.Get()
+					return ed.AnimationViewMode() == AnimationViewFCurve
+				},
+				OnChange: func(on bool) {
+					if on {
+						ed.SetAnimationViewMode(AnimationViewFCurve)
+					}
+				},
+			}),
+		),
 		specPanelButton(p, specPanelButtonSpec{
 			TestID:  "anim-play",
 			Variant: specBtnPrimary,
@@ -516,21 +553,41 @@ func animationPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 		})},
 	}
 
-	controls := core.View{
-		Style: core.Style{
-			Padding:    core.Symmetric(specSpace8, specSpace16),
-			Gap:        specSpace8,
-			FlexShrink: core.NoShrink,
+	controls := core.Show{
+		When: func() bool {
+			_ = rev.Get()
+			return ed.AnimationViewMode() != AnimationViewFCurve
 		},
-		Children: []core.Node{
-			scrubber,
-			keyBar,
-			flipbookBar,
-			errorBanner,
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				Style: core.Style{
+					Padding:    core.Symmetric(specSpace8, specSpace16),
+					Gap:        specSpace8,
+					FlexShrink: core.NoShrink,
+				},
+				Children: []core.Node{
+					scrubber,
+					keyBar,
+					flipbookBar,
+				},
+			}
 		},
 	}
 
-	return specPanelContainer(cx, p, "anim-panel", ed.T("anim.title"), 284, header, controls, lanes)
+	body := core.Show{
+		When: func() bool {
+			_ = rev.Get()
+			return ed.AnimationViewMode() == AnimationViewFCurve
+		},
+		Then: func(cx *core.Scope) core.Node {
+			return fcurveGraphView(cx, ed, rev, false)
+		},
+		Else: func(*core.Scope) core.Node {
+			return lanes
+		},
+	}
+
+	return specPanelContainer(cx, p, "anim-panel", ed.T("anim.title"), 320, header, controls, errorBanner, body)
 }
 
 // keyTarget is the track target the Key button writes: the selected object when it is not the one the clip plays on, and empty (the clip's target) otherwise.
@@ -820,6 +877,7 @@ func keyEditor(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Signal[uin
 								interpBtn(p, "anim-interp-linear", ed.T("anim.interpLinear"), resource.InterpLinear),
 								interpBtn(p, "anim-interp-smooth", ed.T("anim.interpSmooth"), resource.InterpSmooth),
 								interpBtn(p, "anim-interp-step", ed.T("anim.interpStep"), resource.InterpStep),
+								interpBtn(p, "anim-interp-bezier", ed.T("anim.interpBezier"), resource.InterpBezier),
 							),
 							core.View{
 								Style: core.Style{Width: core.Pt(148)},
