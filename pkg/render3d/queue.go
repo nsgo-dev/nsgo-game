@@ -464,8 +464,11 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			}
 			q.visibleIDs[item.ID] = struct{}{}
 		}
+		stats.VisibleItems++
 
-		emitDraw(meshID, lodIdx, primaryFade, false, tris, verts)
+		if primaryFade > 0 {
+			emitDraw(meshID, lodIdx, primaryFade, false, tris, verts)
+		}
 		if secondaryIdx >= 0 && secondaryFade > 0 {
 			secLv := item.LODs[secondaryIdx]
 			secTris := item.Triangles
@@ -599,7 +602,6 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 
 	stats.OpaqueDraws = len(q.opaque)
 	stats.TransparentDraws = len(q.transparent)
-	stats.VisibleItems = stats.OpaqueDraws + stats.TransparentDraws
 	stats.InstancedBatches = len(q.batches)
 	stats.TotalDrawCalls = stats.InstancedBatches + stats.TransparentDraws
 

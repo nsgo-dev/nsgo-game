@@ -33,10 +33,10 @@ const (
 	sceneDecalAtlasBinding = sceneCSMBinding + 1
 	// defaultDecalAtlasSide bounds the atlas when the device reports no texture size limit.
 	defaultDecalAtlasSide = 4096
-	// decalOwnerShift is the bit of the draw uniform's visibility.y where the receiver's decal owner tag starts, above the dither fade (bits 0-15), alpha hash (16) and triplanar (17) flags; the tag fills the remaining 14 bits.
+	// decalOwnerShift is the bit of the draw uniform's visibility.y where the receiver's decal owner tag starts, above the dither fade (bits 0-15), alpha hash (16) and triplanar (17) flags; the tag fills bits 18-30 (13 bits), reserving bit 31 for InvertDither (#4290).
 	decalOwnerShift = 18
 	// maxDecalOwnerTag is the largest owner tag, the document index plus one of a decal the shaders take; a decal past it stays in the overlay, which excludes its own node exactly.
-	maxDecalOwnerTag = 1<<(32-decalOwnerShift) - 1
+	maxDecalOwnerTag = 1<<(31-decalOwnerShift) - 1
 	// drawVisibilityYOffset is the byte offset of visibility.y in render3d.PBRDrawUniform's encoding.
 	drawVisibilityYOffset = 180
 )
@@ -167,7 +167,7 @@ func withSceneDecalsWGSL(src string) (string, error) {
 	if strings.Contains(src[frag:i], "geom_n") {
 		fadeN = "geom_n"
 	}
-	call := "\tlet sd = scene_decals(in.world_pos, n, " + fadeN + ", base.rgb, pbr_draw.visibility.x, pbr_draw.visibility.y >> " + decalOwnerShiftWGSL + ");\n\tn = sd.n;\n"
+	call := "\tlet sd = scene_decals(in.world_pos, n, " + fadeN + ", base.rgb, pbr_draw.visibility.x, (pbr_draw.visibility.y & 0x7fffffffu) >> " + decalOwnerShiftWGSL + ");\n\tn = sd.n;\n"
 	rest := src[i:]
 	if !strings.Contains(rest, "base.rgb") {
 		return "", fmt.Errorf("scenemodel: lit decal shader: no base.rgb after %q", sceneDecalViewDirWGSL)
@@ -491,7 +491,7 @@ func withSceneDecalsLightmapWGSL(src string) (string, error) {
 	if !strings.Contains(rest, "base_color.rgb") {
 		return "", fmt.Errorf("scenemodel: lit decal lightmap shader: no base_color.rgb after %q", sceneDecalLightmapIndirectWGSL)
 	}
-	call := "\tlet sd = scene_decals(in.world_pos, n, geom_n, base_color.rgb, scene_decal_draw.visibility.x, scene_decal_draw.visibility.y >> " + decalOwnerShiftWGSL + ");\n\tn = sd.n;\n"
+	call := "\tlet sd = scene_decals(in.world_pos, n, geom_n, base_color.rgb, scene_decal_draw.visibility.x, (scene_decal_draw.visibility.y & 0x7fffffffu) >> " + decalOwnerShiftWGSL + ");\n\tn = sd.n;\n"
 	stages++
 	return src[:stages] + sceneDecalTypesWGSL + lightmapDecalBindingsWGSL + sceneDecalFuncsWGSL("scene_decal_samp") + src[stages:i] + call + strings.ReplaceAll(rest, "base_color.rgb", "sd.rgb"), nil
 }
@@ -654,7 +654,7 @@ func customShaderCallsSceneDecals(cs *CustomShader) bool {
 
 // sceneDecalsDrawWGSL is scene_decals_draw, which takes the receiver's render layer and decal owner tag from visibility, the PBRDrawUniform field a custom shader declares at group 2, and fades on n.
 var sceneDecalsDrawWGSL = `fn scene_decals_draw(world_pos: vec3<f32>, n: vec3<f32>, rgb: vec3<f32>, visibility: vec4<u32>) -> SceneDecalSurface {
-	return scene_decals(world_pos, n, n, rgb, visibility.x, visibility.y >> ` + decalOwnerShiftWGSL + `);
+	return scene_decals(world_pos, n, n, rgb, visibility.x, (visibility.y & 0x7fffffffu) >> ` + decalOwnerShiftWGSL + `);
 }
 
 `

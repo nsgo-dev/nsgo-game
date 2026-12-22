@@ -152,6 +152,64 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 	}
 }
 
+func TestSelectLODCrossFadeMixedHysteresisAndNonMonotonic(t *testing.T) {
+	// Multi-level jumps with mixed per-level CrossFade + hysteresis must match SelectLOD's
+	// intermediate-level hysteresis behavior on discrete boundaries (#4290).
+	mixed := []render3d.LODLevel{
+		{MeshID: 1, MaxDistance: 10},                  // discrete
+		{MeshID: 2, MaxDistance: 20},                  // discrete
+		{MeshID: 3, MaxDistance: 50, CrossFade: 0.2},  // cross-fade band [40, 50]
+		{MeshID: 4},
+	}
+	// Degrading jump prevIndex=0 -> dist=21 (raw=2): intermediate LOD1 has Max=20*(1+0.1)=22 -> holds LOD1.
+	sDeg := render3d.SelectLODCrossFade(mixed, 21, -1, 0.1, 0, 0)
+	wantDeg := render3d.SelectLOD(mixed, 21, -1, 0.1, 0)
+	if sDeg.PrimaryIndex != wantDeg || sDeg.PrimaryFade != 1 || sDeg.CrossFading() {
+		t.Fatalf("multi-level degrade prev=0 dist=21 = %+v, want single LOD %d", sDeg, wantDeg)
+	}
+	// Upgrading jump prevIndex=2 -> dist=9.5 (raw=0): LOD0 needs <= 9, intermediate LOD1 needs <= 18 -> upgrades to LOD1.
+	sUpg := render3d.SelectLODCrossFade(mixed, 9.5, -1, 0.1, 0, 2)
+	wantUpg := render3d.SelectLOD(mixed, 9.5, -1, 0.1, 2)
+	if sUpg.PrimaryIndex != wantUpg || sUpg.PrimaryFade != 1 || sUpg.CrossFading() {
+		t.Fatalf("multi-level upgrade prev=2 dist=9.5 = %+v, want single LOD %d", sUpg, wantUpg)
+	}
+	// Entering cross-fade level from coarser prevIndex=3 -> dist=45 enters LOD2->LOD3 cross-fade smoothly.
+	sXF := render3d.SelectLODCrossFade(mixed, 45, -1, 0.1, 0, 3)
+	if sXF.PrimaryIndex != 2 || sXF.SecondaryIndex != 3 || math.Abs(float64(sXF.PrimaryFade-0.5)) > 1e-5 {
+		t.Fatalf("upgrade into cross-fade band prev=3 dist=45 = %+v, want 2->3 50/50", sXF)
+	}
+
+	// Non-monotonic thresholds: levels[1] (MaxDistance=10) is ineligible at dist in [16, 20],
+	// so both in-band and t>=1 must target eligible levels[2] instead of ineligible levels[1].
+	nonMono := []render3d.LODLevel{
+		{MeshID: 1, MaxDistance: 20},
+		{MeshID: 2, MaxDistance: 10},
+		{MeshID: 3, MaxDistance: 50},
+	}
+	sNM := render3d.SelectLODCrossFade(nonMono, 18, -1, 0, 0.2, -1)
+	if sNM.PrimaryIndex != 0 || sNM.SecondaryIndex != 2 || math.Abs(float64(sNM.PrimaryFade-0.5)) > 1e-5 {
+		t.Fatalf("non-monotonic in-band dist=18 = %+v, want 0->2 50/50", sNM)
+	}
+	sNMEnd := render3d.SelectLODCrossFade(nonMono, 20, -1, 0, 0.2, -1)
+	if sNMEnd.PrimaryIndex != 2 || sNMEnd.PrimaryFade != 1 || sNMEnd.CrossFading() {
+		t.Fatalf("non-monotonic end dist=20 = %+v, want single eligible LOD2", sNMEnd)
+	}
+
+	// Sub-quantization t (< 0.5/65535 or > 1 - 0.5/65535) must not emit zero-pixel secondary draws.
+	simple := []render3d.LODLevel{
+		{MeshID: 1, MaxDistance: 20},
+		{MeshID: 2},
+	}
+	// Band [16, 20] (width 4): dist = 16 + 4*1e-7 -> t = 1e-7 -> single LOD0 draw.
+	if s := render3d.SelectLODCrossFade(simple, 16+4e-7, -1, 0, 0.2, -1); s.PrimaryIndex != 0 || s.PrimaryFade != 1 || s.CrossFading() {
+		t.Fatalf("sub-quantization near-0 t = %+v, want single LOD0", s)
+	}
+	// dist = 20 - 4*1e-7 -> 1-t = 1e-7 -> single LOD1 draw.
+	if s := render3d.SelectLODCrossFade(simple, 20-4e-7, -1, 0, 0.2, -1); s.PrimaryIndex != 1 || s.PrimaryFade != 1 || s.CrossFading() {
+		t.Fatalf("sub-quantization near-1 t = %+v, want single LOD1", s)
+	}
+}
+
 func TestQueueBuildLODCrossFadeAndVisibilityComposition(t *testing.T) {
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 18}, math3d.DegToRad(60), 1, 0.1, 200)
 	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
@@ -183,10 +241,20 @@ func TestQueueBuildLODCrossFadeAndVisibilityComposition(t *testing.T) {
 	}
 
 	// Cross-fading Queue (LODCrossFade == 0.2): dist=18 is midpoint of [16, 20] -> 2 draws.
+	// Include one culled item behind camera to verify VisibleItems + CulledItems == TotalItems.
+	culledBehind := item
+	culledBehind.ID = 99
+	culledBehind.WorldBounds = math3d.AABB{Min: math3d.Vec3{X: -0.5, Y: -0.5, Z: 50}, Max: math3d.Vec3{X: 0.5, Y: 0.5, Z: 51}}
 	q := render3d.Queue{LODCrossFade: 0.2}
-	plan := q.Build(vp, cam.Pos, []render3d.DrawItem{item})
+	plan := q.Build(vp, cam.Pos, []render3d.DrawItem{item, culledBehind})
 	if len(plan.Opaque) != 2 {
 		t.Fatalf("cross-fade Queue.Build opaque count = %d, want 2", len(plan.Opaque))
+	}
+	if plan.Stats.TotalItems != 2 || plan.Stats.VisibleItems != 1 || plan.Stats.CulledItems != 1 || plan.Stats.VisibleItems+plan.Stats.CulledItems != plan.Stats.TotalItems {
+		t.Fatalf("cross-fade stats invariant violated: total=%d visible=%d culled=%d", plan.Stats.TotalItems, plan.Stats.VisibleItems, plan.Stats.CulledItems)
+	}
+	if plan.Stats.OpaqueDraws != 2 {
+		t.Fatalf("cross-fade stats OpaqueDraws = %d, want 2", plan.Stats.OpaqueDraws)
 	}
 	d0, d1 := plan.Opaque[0], plan.Opaque[1]
 	if d0.MeshID != 100 || d0.LODIndex != 0 || d0.InvertDither || math.Abs(float64(d0.Fade-0.5)) > 1e-5 {
@@ -269,6 +337,21 @@ func TestQueueBuildLODCrossFadeAndVisibilityComposition(t *testing.T) {
 		t.Fatalf("BuildWithLODViewProj inside full-frame band got %d draws, want 2", len(planRegion.Opaque))
 	}
 
+	// Underflow guard: if VisibilityRange fade * PrimaryFade underflows to 0 in float32,
+	// primary draw must not be emitted with Fade == 0 (which would encode as opaque 0).
+	underflowItem := item
+	underflowItem.Visibility = render3d.VisibilityRange{
+		End:       18 + 1e-6,
+		EndMargin: 1e38,
+		Fade:      render3d.VisibilityFadeSelf,
+	}
+	planUF := q.Build(vp, cam.Pos, []render3d.DrawItem{underflowItem})
+	for _, rd := range planUF.Opaque {
+		if rd.Fade <= 0 {
+			t.Fatalf("underflow emitted draw with non-positive Fade=%v: %+v", rd.Fade, rd)
+		}
+	}
+
 	// Steady-state zero allocations when cross-fading.
 	items := []render3d.DrawItem{item}
 	q.Build(vp, cam.Pos, items)
@@ -310,14 +393,29 @@ func TestBayerDitherComplementaryPartitionExhaustive(t *testing.T) {
 		ts = append(ts, float32(k)/64.0)
 	}
 	ts = append(ts,
+		math.Nextafter32(0, 1),
 		1e-7, 1e-5, 1.0/65535.0,
+		float32(0.031242817640304565), // upper Bayer cell 15 regression case
+		float32(0.4687494933605194),   // upper Bayer cell 8 regression case
 		float32(2047.5/65535.0),
 		float32(30719.5/65535.0),
 		float32(32767.5/65535.0),
 		float32(34815.5/65535.0),
 		float32(63487.5/65535.0),
 		1.0-1.0/65535.0, 1.0-1e-5, 1.0-1e-7,
+		math.Nextafter32(1, 0),
 	)
+	// Sweep +/-32 ULPs around every single 4x4 Bayer threshold (2k+1)/32 to catch
+	// any float32 rounding gap between primary (1-t) and secondary (t) encoding.
+	for k := 0; k < 16; k++ {
+		center := (float32(k) + 0.5) / 16.0
+		lo, hi := center, center
+		for step := 0; step < 32; step++ {
+			lo = math.Nextafter32(lo, 0)
+			hi = math.Nextafter32(hi, 1)
+			ts = append(ts, lo, hi)
+		}
+	}
 
 	// Simulate exact WGSL visibility_dither_discard evaluation from PBRDrawUniform.Encode bits.
 	wgslKept := func(fade float32, invert bool, x, y int) bool {
@@ -376,9 +474,9 @@ func TestBayerDitherComplementaryPartitionExhaustive(t *testing.T) {
 		}
 	}
 
-	// VisibilityRange composition: v * (1-t) (!invert) and v * t (invert) must NEVER overlap and sum to v.
-	for _, v := range []float32{0.25, 0.5, 0.75} {
-		for _, tv := range []float32{0.25, 0.5, 0.75} {
+	// VisibilityRange composition: v * (1-t) (!invert) and v * t (invert) must NEVER overlap for any v in (0, 1) and t in (0, 1).
+	for _, v := range []float32{0.05, 0.25, 0.5, 0.75, 0.99} {
+		for _, tv := range []float32{float32(0.031242817640304565), 0.25, float32(0.4687494933605194), 0.5, 0.75} {
 			keptA, keptB := 0, 0
 			for y := range 4 {
 				for x := range 4 {
@@ -395,9 +493,13 @@ func TestBayerDitherComplementaryPartitionExhaustive(t *testing.T) {
 					}
 				}
 			}
-			wantTotal := int(math.Round(16 * float64(v)))
-			if keptA+keptB != wantTotal {
-				t.Fatalf("VisibilityRange composition v=%v t=%v: kept=%d+%d=%d, want %d", v, tv, keptA, keptB, keptA+keptB, wantTotal)
+			if v == 0.25 || v == 0.5 || v == 0.75 {
+				if tv == 0.25 || tv == 0.5 || tv == 0.75 {
+					wantTotal := int(math.Round(16 * float64(v)))
+					if keptA+keptB != wantTotal {
+						t.Fatalf("VisibilityRange composition v=%v t=%v: kept=%d+%d=%d, want %d", v, tv, keptA, keptB, keptA+keptB, wantTotal)
+					}
+				}
 			}
 		}
 	}
@@ -434,6 +536,18 @@ func TestPBRDrawUniformAndMaterialUniformsInvertDitherEncoding(t *testing.T) {
 		t.Fatalf("InvertDither=true clobbered ObjectID")
 	}
 
+	// When Fade == 1 or Fade == 0 (no dissolve), bit 31 must NOT be set even if InvertDither is true.
+	for _, f := range []float32{0, 1} {
+		uSolid := render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{BaseColor: math3d.Vec3One()})
+		uSolid.Fade = f
+		uSolid.InvertDither = true
+		var b [render3d.PBRDrawUniformSize]byte
+		uSolid.Encode(b[:])
+		if got := binary.LittleEndian.Uint32(b[180:184]); got != 0 {
+			t.Fatalf("PBRDrawUniform Fade=%v InvertDither=true visibility.y = 0x%x, want 0", f, got)
+		}
+	}
+
 	// MaterialUniforms encoding preserves bit-identical output when InvertDither=false and sets bit 31 when true.
 	mat := render3d.DefaultMaterial()
 	mat.VisibilityFade = 0.25
@@ -455,15 +569,23 @@ func TestPBRDrawUniformAndMaterialUniformsInvertDitherEncoding(t *testing.T) {
 		t.Fatalf("MaterialUniforms InvertDither=true visibility.y = 0x%x", mVisInv)
 	}
 
-	// Compile-check all updated WGSL shaders.
+	// Compile-check all updated WGSL shaders (including IBL, shadow, CSM, local shadow, spot atlas, clustered).
 	for _, tc := range []struct {
 		name string
 		src  string
 	}{
 		{"LitPBRWGSL", render3d.LitPBRWGSL},
 		{"LitPBRColoredWGSL", render3d.LitPBRColoredWGSL},
+		{"LitPBRShadowWGSL", render3d.LitPBRShadowWGSL},
+		{"LitPBRCSMWGSL", render3d.LitPBRCSMWGSL},
+		{"LitPBRSpotShadowWGSL", render3d.LitPBRSpotShadowWGSL},
+		{"LitPBRPointShadowWGSL", render3d.LitPBRPointShadowWGSL},
+		{"LitPBRSpotShadowAtlasWGSL", render3d.LitPBRSpotShadowAtlasWGSL},
+		{"ClusteredLitWGSL", render3d.ClusteredLitWGSL},
 		{"MaterialWGSL", render3d.MaterialWGSL},
 		{"ExtendedMaterialWGSL", render3d.ExtendedMaterialWGSL},
+		{"MaterialIBLWGSL", render3d.MaterialIBLWGSL},
+		{"MaterialIBLLinearWGSL", render3d.MaterialIBLLinearWGSL},
 		{"PBRLightmapWGSL", render3d.PBRLightmapWGSL()},
 	} {
 		if _, err := gpu.CompileWGSL(tc.src); err != nil {
@@ -740,5 +862,134 @@ func TestGPUMaterialPipelineBayerCrossFadeZeroHoles(t *testing.T) {
 	}
 	if redCount != 768 || blueCount != 256 {
 		t.Fatalf("MaterialPipeline 75/25 cross-fade got red=%d blue=%d, want 768/256", redCount, blueCount)
+	}
+}
+
+func TestGPUMaterialIBLBayerCrossFadeZeroHoles(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 3, 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+
+	env, err := render3d.GradientSkyHDRCubemap([3]float32{0.5, 0.5, 0.5}, [3]float32{0.5, 0.5, 0.5}, [3]float32{0.5, 0.5, 0.5}, 8)
+	if err != nil {
+		t.Fatalf("GradientSkyHDRCubemap: %v", err)
+	}
+	sh, err := render3d.ComputeIrradianceSHHDR(env)
+	if err != nil {
+		t.Fatalf("ComputeIrradianceSHHDR: %v", err)
+	}
+	pref, err := render3d.PrefilterEnvironmentHDR(env, render3d.PrefilterOptions{BaseSize: 8, MipLevels: 2, SampleCount: 16})
+	if err != nil {
+		t.Fatalf("PrefilterEnvironmentHDR: %v", err)
+	}
+	prefGPU, err := render3d.UploadCubemapHDR(nil, dev, pref, render3d.CubemapUpload{Label: "xfade-ibl-pref"})
+	if err != nil {
+		t.Fatalf("UploadCubemapHDR: %v", err)
+	}
+	defer prefGPU.Close()
+	iblBuf, err := render3d.NewGPUIBLBuffer(nil, dev, prefGPU, render3d.NewIBLUniform(sh, prefGPU, 1.0), render3d.IBLBufferOptions{Label: "xfade-ibl"})
+	if err != nil {
+		t.Fatalf("NewGPUIBLBuffer: %v", err)
+	}
+	defer iblBuf.Close()
+
+	defaults, err := render3d.NewMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{})
+	if err != nil {
+		t.Fatalf("NewMaterialDefaults: %v", err)
+	}
+	defer defaults.Close()
+
+	matRed := render3d.DefaultMaterial()
+	matRed.BaseColorFactor = [4]float32{0, 0, 0, 1}
+	matRed.EmissiveFactor = [3]float32{4, 0, 0}
+	matRed.VisibilityFade = 0.75
+	matRed.InvertDither = false
+	gpuMatRed, err := render3d.NewGPUMaterial(nil, dev, defaults, matRed, render3d.MaterialUpload{})
+	if err != nil {
+		t.Fatalf("NewGPUMaterial red: %v", err)
+	}
+	defer gpuMatRed.Close()
+
+	matBlue := render3d.DefaultMaterial()
+	matBlue.BaseColorFactor = [4]float32{0, 0, 0, 1}
+	matBlue.EmissiveFactor = [3]float32{0, 0, 4}
+	matBlue.VisibilityFade = 0.25
+	matBlue.InvertDither = true
+	gpuMatBlue, err := render3d.NewGPUMaterial(nil, dev, defaults, matBlue, render3d.MaterialUpload{})
+	if err != nil {
+		t.Fatalf("NewGPUMaterial blue: %v", err)
+	}
+	defer gpuMatBlue.Close()
+
+	pipe, err := render3d.NewMaterialIBLPipeline(nil, dev, camBuf.Layout(), defaults.Layout(), iblBuf.Layout(), render3d.MaterialIBLPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+		AlphaMode:   render3d.AlphaOpaque,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewMaterialIBLPipeline: %v", err)
+	}
+	defer pipe.Close()
+
+	quad := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: -1.5, Y: -1.5, Z: 0}, {X: 1.5, Y: -1.5, Z: 0}, {X: 1.5, Y: 1.5, Z: 0}, {X: -1.5, Y: 1.5, Z: 0}},
+		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:       []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0}},
+		Indices:   []uint32{0, 1, 2, 0, 2, 3},
+	}
+	gpuQuad, err := render3d.UploadMesh(nil, dev, quad, render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer gpuQuad.Close()
+
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x00ff00)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetPipeline(pipe)
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	pass.SetBindGroup(render3d.MaterialIBLGroup, iblBuf.BindGroup())
+	gpuMatRed.Bind(pass)
+	gpuQuad.Draw(pass)
+	gpuMatBlue.Bind(pass)
+	gpuQuad.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+
+	img := sr.Image()
+	var redCount, blueCount, greenHoles int
+	for y := 16; y < 48; y++ {
+		for x := 16; x < 48; x++ {
+			c := img.RGBAAt(x, y)
+			if c.G > 100 {
+				greenHoles++
+			} else if c.R > 150 && c.B < 40 {
+				redCount++
+			} else if c.B > 150 && c.R < 40 {
+				blueCount++
+			}
+		}
+	}
+	if greenHoles != 0 {
+		t.Fatalf("MaterialIBLPipeline cross-fade had %d green holes (red=%d blue=%d), want 0", greenHoles, redCount, blueCount)
+	}
+	if redCount != 768 || blueCount != 256 {
+		t.Fatalf("MaterialIBLPipeline 75/25 cross-fade got red=%d blue=%d, want 768/256", redCount, blueCount)
 	}
 }

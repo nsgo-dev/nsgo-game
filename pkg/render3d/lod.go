@@ -155,18 +155,28 @@ func SelectLODCrossFade(levels []LODLevel, dist float32, screenRatio float32, hy
 	raw := selectLODRaw(levels, dist, screenRatio)
 	idx := raw
 
-	// Preserve discrete hysteresis only across boundaries whose exiting level
-	// has cross-fade disabled; levels with cross-fade active already transition
-	// continuously without popping.
+	// Preserve discrete hysteresis across boundaries whose exiting level has
+	// cross-fade disabled, including multi-level jumps matching [SelectLOD].
 	h := clampCrossFade(hysteresis)
 	if h > 0 && prevIndex >= 0 && prevIndex < n && prevIndex != raw {
 		if raw > prevIndex {
 			if effectiveLevelCrossFade(levels[prevIndex], defaultW) == 0 && lodMatches(levels[prevIndex], dist, screenRatio, 1+h, 1-h) {
 				idx = prevIndex
+			} else {
+				for i := prevIndex + 1; i < raw; i++ {
+					if effectiveLevelCrossFade(levels[i], defaultW) == 0 && lodMatches(levels[i], dist, screenRatio, 1+h, 1-h) {
+						idx = i
+						break
+					}
+				}
 			}
 		} else {
-			if effectiveLevelCrossFade(levels[raw], defaultW) == 0 && !lodMatches(levels[raw], dist, screenRatio, 1-h, 1+h) {
-				idx = prevIndex
+			idx = prevIndex
+			for i := raw; i < prevIndex; i++ {
+				if effectiveLevelCrossFade(levels[i], defaultW) > 0 || lodMatches(levels[i], dist, screenRatio, 1-h, 1+h) {
+					idx = i
+					break
+				}
 			}
 		}
 	}
@@ -226,13 +236,20 @@ func SelectLODCrossFade(levels []LODLevel, dist float32, screenRatio float32, hy
 	if t <= 0 {
 		return LODCrossFadeSelection{PrimaryIndex: idx, PrimaryFade: 1, SecondaryIndex: -1}
 	}
-	if t >= 1 {
-		return LODCrossFadeSelection{PrimaryIndex: idx + 1, PrimaryFade: 1, SecondaryIndex: -1}
+	nextIdx := idx + 1
+	for nextIdx < n-1 && !lodMatches(levels[nextIdx], dist, screenRatio, 1, 1) {
+		nextIdx++
+	}
+	if t >= 1 || encodeDissolveU16(1-t) >= 65535 {
+		return LODCrossFadeSelection{PrimaryIndex: nextIdx, PrimaryFade: 1, SecondaryIndex: -1}
+	}
+	if encodeDissolveU16Inverted(t) >= 65535 {
+		return LODCrossFadeSelection{PrimaryIndex: idx, PrimaryFade: 1, SecondaryIndex: -1}
 	}
 	return LODCrossFadeSelection{
 		PrimaryIndex:   idx,
 		PrimaryFade:    1 - t,
-		SecondaryIndex: idx + 1,
+		SecondaryIndex: nextIdx,
 		SecondaryFade:  t,
 	}
 }

@@ -1361,9 +1361,6 @@ type Renderer struct {
 	dispatchEntered   []string
 	dispatchExited    []string
 	dispatchingVis    bool
-
-	// crossFadeDraws lazily holds a secondary draw/probe uniform buffer pair for parts currently emitting a complementary inverted-Bayer LOD cross-fade draw (#4290).
-	crossFadeDraws map[uint64]*crossFadeDraw
 }
 
 type gpuDebugGroupTarget interface {
@@ -2801,17 +2798,17 @@ func (r *Renderer) uploadProjectorTexture(label string, t *Texture, retained boo
 	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
 }
 
-func (r *Renderer) ensureCrossFadeDraw(id uint64, trans bool) (*partDraw, error) {
-	if cf := r.crossFadeDraws[id]; cf != nil {
-		if cf.trans == trans && cf.pd.drawBuf != nil && cf.pd.drawBuf.Valid() && cf.pd.probeBuf != nil && cf.pd.probeBuf.Valid() {
+func (r *Renderer) ensureCrossFadeDraw(pr *partRecord, id uint64) (*partDraw, error) {
+	if cf := pr.crossFade; cf != nil {
+		if cf.trans == pr.trans && cf.pd.drawBuf != nil && cf.pd.drawBuf.Valid() && cf.pd.probeBuf != nil && cf.pd.probeBuf.Valid() {
 			return &cf.pd, nil
 		}
 		_ = r.closeCrossFadeEntry(cf)
-		delete(r.crossFadeDraws, id)
+		pr.crossFade = nil
 	}
 	drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 		Label:    fmt.Sprintf("%s.xfade.draw.%d", r.label, id),
-		Size:     drawUniformSize(trans),
+		Size:     drawUniformSize(pr.trans),
 		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 		Retained: r.opts.Retained,
 	})
@@ -2830,21 +2827,16 @@ func (r *Renderer) ensureCrossFadeDraw(id uint64, trans bool) (*partDraw, error)
 	}
 	cf := &crossFadeDraw{
 		pd:    partDraw{drawBuf: drawBuf, probeBuf: probeBuf},
-		trans: trans,
+		trans: pr.trans,
 	}
-	if r.crossFadeDraws == nil {
-		r.crossFadeDraws = make(map[uint64]*crossFadeDraw)
-	}
-	r.crossFadeDraws[id] = cf
-	r.residentBufferBytes += drawUniformSize(trans) + render3d.ProbeIBLUniformSize
+	pr.crossFade = cf
+	r.residentBufferBytes += drawUniformSize(pr.trans) + render3d.ProbeIBLUniformSize
 	return &cf.pd, nil
 }
 
 func (r *Renderer) partDrawFor(pr *partRecord, rd render3d.ResolvedDraw) *partDraw {
-	if rd.InvertDither {
-		if cf := r.crossFadeDraws[rd.ID]; cf != nil && cf.pd.group != nil {
-			return &cf.pd
-		}
+	if rd.InvertDither && pr.crossFade != nil {
+		return &pr.crossFade.pd
 	}
 	return &pr.draw
 }
@@ -2877,18 +2869,6 @@ func (r *Renderer) closeCrossFadeEntry(cf *crossFadeDraw) error {
 			r.residentBufferBytes = 0
 		}
 	}
-	return err
-}
-
-func (r *Renderer) closeCrossFadeDraws() error {
-	var err error
-	for id, cf := range r.crossFadeDraws {
-		if cf != nil {
-			err = errors.Join(err, r.closeCrossFadeEntry(cf))
-		}
-		delete(r.crossFadeDraws, id)
-	}
-	r.crossFadeDraws = nil
 	return err
 }
 
@@ -4920,7 +4900,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		d, p, pd := pr.drawable, pr.part, &pr.draw
 		if rd.InvertDither {
 			var err error
-			if pd, err = r.ensureCrossFadeDraw(rd.ID, pr.trans); err != nil {
+			if pd, err = r.ensureCrossFadeDraw(pr, rd.ID); err != nil {
 				return err
 			}
 		}
@@ -5538,6 +5518,11 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	isFeature := rd.PipelineID&featurePipelineBit != 0
 	id := rd.PipelineID &^ (normalMapPipelineBit | coloredPipelineBit | toonPipelineBit | featurePipelineBit)
 	if r.shading == ShadingLit && !pr.part.Material.Unlit && pr.draw.lm != nil && pr.lmMesh != nil && pr.lmMat != nil {
+		if rd.InvertDither {
+			// Baked lightmaps carry a single mesh (pr.lmMesh); skip the secondary
+			// cross-fade draw so the lightmapped mesh is not drawn twice.
+			return
+		}
 		lmIdx := litPipeIndex(id)
 		pipe := r.lmPipes[lmIdx]
 		if isColored && pr.lmMesh.HasVertexColors() {
@@ -6211,7 +6196,6 @@ func (r *Renderer) Close() error {
 	r.framePrepared = false
 	var err error
 	err = errors.Join(err, r.closeTerrains())
-	err = errors.Join(err, r.closeCrossFadeDraws())
 	for slot := range r.handles {
 		if r.handles[slot].alive {
 			r.releaseHandle(uint32(slot))
