@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
-// referenceSingleScatter integrates the same single-scattering model as physSkyAtmosphere.scatter without the sky-view table and with many more samples, written out separately so a mistake in either shows up as a mismatch. It covers rays that end in the sky, starting from an observer inside or above the atmosphere.
+// referenceSingleScatter integrates the same single-scattering model as physSkyAtmosphere.scatter without the sky-view table and with many more samples, written out separately so a mistake in either shows up as a mismatch. It covers rays that end in the sky and the in-scattered light of rays that end on the ground (without the ground's own reflected light), starting from an observer inside or above the atmosphere.
 func referenceSingleScatter(atm PhysicalSkyAtmosphere, dir, sun [3]float64, sunColor [3]float64) [3]float64 {
 	const viewSamples, lightSamples = 512, 128
 	re, ra := atm.PlanetRadius, atm.PlanetRadius+atm.AtmosphereHeight
@@ -74,7 +74,7 @@ func referenceSingleScatter(atm PhysicalSkyAtmosphere, dir, sun [3]float64, sunC
 	return out
 }
 
-// TestPhysicalSkyMatchesReferenceIntegral checks the baked sky against the reference integral above at fixed view directions and sun elevations, for Earth seen from the ground and for atmospheres seen from high inside them, with ozone, and from above them. The bake's 16 view and 8 light samples and its sky-view table stay within the tolerance of the 512 by 128 sample reference.
+// TestPhysicalSkyMatchesReferenceIntegral checks the baked sky against the reference integral above at fixed view directions and sun elevations, for Earth seen from the ground and for atmospheres seen from high inside them, with ozone, and from above them, including rays from altitude that end on the ground, whose densest air lies at the far end of the segment. The ground color is zero, so those rays carry only in-scattered light. The bake's 16 view and 8 light samples and its sky-view table stay within the tolerance of the 512 by 128 sample reference.
 func TestPhysicalSkyMatchesReferenceIntegral(t *testing.T) {
 	sunColor := [3]float64{1, 1, 1}
 	high := EarthAtmosphere()
@@ -86,6 +86,10 @@ func TestPhysicalSkyMatchesReferenceIntegral(t *testing.T) {
 	hazy.RayleighScaleHeight, hazy.MieScattering, hazy.MieScaleHeight, hazy.MieG = 11e3, 8e-6, 11e3, 0.2
 	space := EarthAtmosphere()
 	space.PlanetRadius, space.AtmosphereHeight, space.ObserverAltitude = 1000e3, 20e3, 50e3
+	orbit := EarthAtmosphere()
+	orbit.ObserverAltitude = 100e3
+	hazyOrbit := orbit
+	hazyOrbit.MieScattering = 4e-4
 	cases := []struct {
 		name      string
 		atm       PhysicalSkyAtmosphere
@@ -93,9 +97,11 @@ func TestPhysicalSkyMatchesReferenceIntegral(t *testing.T) {
 		views     [][2]float64
 	}{
 		{"earth", EarthAtmosphere(), 0.06, [][2]float64{{90, 0}, {45, 0}, {30, 90}, {10, 180}, {5, 60}, {15, 20}}},
-		{"high with ozone", high, 0.06, [][2]float64{{90, 0}, {45, 0}, {30, 90}, {10, 180}, {-2, 60}, {-3.5, 150}}},
+		{"high with ozone", high, 0.06, [][2]float64{{90, 0}, {45, 0}, {30, 90}, {10, 180}, {-2, 60}, {-3.5, 150}, {-30, 0}, {-90, 0}}},
 		{"hazy red", hazy, 0.06, [][2]float64{{90, 0}, {45, 0}, {30, 90}, {10, 180}, {5, 60}, {15, 20}}},
-		{"from space", space, 0.08, [][2]float64{{-15, 0}, {-15, 90}, {-14.5, 180}, {-16, 30}}},
+		{"from space", space, 0.08, [][2]float64{{-15, 0}, {-15, 90}, {-14.5, 180}, {-16, 30}, {-30, 90}, {-90, 0}}},
+		{"earth from orbit", orbit, 0.06, [][2]float64{{-30, 0}, {-45, 180}, {-90, 0}}},
+		{"hazy earth from orbit", hazyOrbit, 0.06, [][2]float64{{-30, 0}, {-45, 180}, {-90, 0}}},
 	}
 	for _, tc := range cases {
 		for _, sunElev := range []float64{70, 20, 4} {
