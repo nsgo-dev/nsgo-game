@@ -196,6 +196,8 @@ streamer.Update(origin.LocalToWorld(playerLocalPos))
 
 需要围绕多个焦点（例如玩家与传送目的地）流式加载时，可调用 `ChunkStreamer.UpdateSources([]world3d.ChunkSource{{Pos: playerPos, Priority: 10}, {Pos: portalPos, Priority: 5, RadiusScale: 0.5}})`（或带单帧读取上限的 `UpdateSourcesWithBudget` 与可选 `Filter` 过滤函数）。区块按确定性顺序（来源优先级、到最近来源的距离、区块坐标）加载，只要处于任一来源的 `UnloadRadius` 内就会保持驻留。`sceneformat.Streamer` 会按分区网格复用 `ChunkStreamer`，同时驱动 2D（`plane: xy`）与 3D（`plane: xz`）分区场景流式加载。
 
+要在 `origin.Update` 触发重置时完成跨子系统端到端平移，可将共享的 `*FloatingOrigin` 绑定到 `scenemodel.Renderer`（`SetFloatingOrigin`，渲染器会改用 `TerrainLOD.UpdateWithOrigin` 而不重建缓存地形网格）与 `sceneformat.Streamer`（`StreamerConfig.FloatingOrigin` 或 `SetFloatingOrigin`，在单元提交与卸载重加载期间准确应用原点偏移），随后依次调用 `renderer.RebaseOrigin(scene, shift)`（或 `scene.ShiftOrigin(shift)` 与 `bvh.ShiftOrigin(shift)`）、`camera.ShiftOrigin(shift)`、`physicsWorld.ShiftOrigin(shift)`（原地平移动态/运动学/静态刚体、世界锚定关节、网格/高度图/体素碰撞体、粗筛包围盒与接触缓存，且保持休眠刚体堆叠继续休眠）以及 `streamer.ShiftOrigin(shift)`。
+
 ## CSG 灰盒建模（`world3d/csg`）
 
 `github.com/nsgo-dev/nsgo-game/pkg/world3d/csg` 提供纯 Go 实现的 `float64` BSP 构造实体几何布尔运算（`OpUnion`、`OpIntersection`、`OpSubtract`），通过 T 型接点修复保证封闭流形输出，保留逐面材质 ID、法线与 UV，并支持生成 `physics3d.TriMeshCollider` 以及确定性 `.glb` 导出（`EncodeGLB`）：
