@@ -25,6 +25,8 @@ type rayQuery struct {
 	batch *directBatch
 	// alpha enforces TransparentBounces, nil when it is unlimited.
 	alpha *alphaBudget
+	// view applies the objects' ray flags, nil when none is set.
+	view *cameraView
 }
 
 func (q *rayQuery) occluded(b *BVH, r Ray, minT, maxT float32) bool {

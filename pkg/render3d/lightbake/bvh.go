@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // Ray is a world-space ray used by the lightmap path tracer.
@@ -42,11 +43,13 @@ type bvhTriangle struct {
 	alphaTested bool
 	// effect marks a triangle whose material blends with a lighter, multiply or screen mode: like the rasterizer's blended parts it casts no shadow, RenderCamera composites it over what lies behind it, and bakes see through it.
 	effect bool
-	// noShadow marks a triangle Occluded passes through: fur whose castShadow is off (RenderCamera only).
+	// noShadow marks a triangle Occluded passes through: an object hidden from shadow rays, as castShadow off does (RenderCamera only).
 	noShadow bool
-	// shadowOnly marks a triangle only Occluded sees: fur the rasterizer draws into its shadow passes and not its main pass (RenderCamera only).
+	// shadowOnly marks a triangle only Occluded sees: an object hidden from every other ray, as castShadow only does (RenderCamera only).
 	shadowOnly bool
-	origIdx    int
+	// hidden is the kinds of rays that pass through the triangle (RenderCamera only); see setRays.
+	hidden  scenemodel.RayKinds
+	origIdx int
 }
 
 // curvature returns the root-mean-square principal curvature of the surface the triangle's unit vertex normals describe: the Frobenius norm over sqrt(2) of the linear map from position to normal change in the triangle's plane, about 1/R on a sphere of radius R, 0.707/R on a cylinder whatever its tessellation, and 0 for a flat-shaded triangle. It is the frontal-view value of the rasterizer's per-pixel length(fwidth(N)) / length(fwidth(P)), which the feature shader widens a solid subsurface's wrap by, and like it depends on no edge direction.
@@ -79,7 +82,7 @@ type BVH struct {
 	alpha *alphaTester
 	// seeThroughEffects makes Intersect skip effect triangles, as bakes do; Occluded always skips them.
 	seeThroughEffects bool
-	// shadowFlagged reports whether any triangle is noShadow or shadowOnly, where what Intersect and Occluded see differs beyond effect triangles.
+	// shadowFlagged reports whether any triangle is noShadow, shadowOnly or hidden from some rays, where what Intersect and Occluded see differs beyond effect triangles.
 	shadowFlagged bool
 	// maps and triData are the per-material textures and per-triangle attributes the tracer reads beyond geometry (see surfaceMaps), kept here so a probe grid baked over this BVH reads them too; maps is nil when no material needs any.
 	maps    []*cameraMaps
@@ -173,7 +176,7 @@ func buildBVH(tris []bvhTriangle) *BVH {
 	}
 	for i := range tris {
 		b.order[i] = i
-		b.shadowFlagged = b.shadowFlagged || tris[i].noShadow || tris[i].shadowOnly
+		b.shadowFlagged = b.shadowFlagged || tris[i].noShadow || tris[i].shadowOnly || tris[i].hidden != 0
 	}
 	b.nodes = make([]bvhNode, 1, max(1, 2*len(tris)))
 	b.nodes[0] = bvhNode{leftFirst: 0, triCount: uint32(len(tris))}

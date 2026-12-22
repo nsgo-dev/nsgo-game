@@ -31,7 +31,7 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 			continue
 		}
 		if sm, ok := labelOverlay(lab, cam); ok {
-			sm.Object = l.Object
+			sm.Object, sm.rays = l.Object, l.Rays
 			scene.Meshes = append(scene.Meshes, sm)
 		}
 	}
@@ -84,7 +84,7 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 		if !ok {
 			continue
 		}
-		scene.Meshes = append(scene.Meshes, StaticMesh{Object: s.Object, Mesh: mesh, World: math3d.Mat4Identity(), Material: mat})
+		scene.Meshes = append(scene.Meshes, StaticMesh{Object: s.Object, Mesh: mesh, World: math3d.Mat4Identity(), Material: mat, rays: s.Rays})
 	}
 	for _, f := range built.Furs {
 		if f == nil || f.Node == nil || !f.Node.EffectiveVisible() || !f.Node.EffectiveEnabled() || f.Strands.Count() == 0 {
@@ -396,5 +396,5 @@ func furRibbons(f *scenemodel.Fur, cam *scene3d.Camera) (StaticMesh, bool) {
 	if c, ok := f.ObjectColor(); ok {
 		mat.BaseColor = c
 	}
-	return StaticMesh{Object: f.Object, Mesh: mesh, World: math3d.Mat4Identity(), Material: mat}, true
+	return StaticMesh{Object: f.Object, Mesh: mesh, World: math3d.Mat4Identity(), Material: mat, rays: f.Rays}, true
 }

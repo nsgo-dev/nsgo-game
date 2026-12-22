@@ -254,6 +254,7 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, 
 				World:    world,
 				Material: mat,
 				terrain:  newTerrainShading(t.Material, cam, cache),
+				rays:     t.Rays,
 			})
 		}
 		localCam := cam.Pos
@@ -290,6 +291,7 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, 
 						World:    world.Mul(inst.Transform).Mul(fp.LocalMatrix),
 						Material: mat,
 						instance: firstInstance + ii,
+						rays:     t.Rays,
 					})
 				}
 			}

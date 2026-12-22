@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // MaxCameraTransparentBounces is the largest alpha pass-through count RenderCamera accepts.
@@ -315,7 +316,7 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 		}
 		mat := &rt.materials[hit.MatIdx]
 		tri := &rt.tris[hit.TriIdx]
-		if !mat.Unlit && mat.Emissive != (math3d.Vec3{}) && (tri.faceNormal.Dot(r.Dir) <= 0 || mat.DoubleSided) {
+		if tri.hidden&query.seen() == 0 && !mat.Unlit && mat.Emissive != (math3d.Vec3{}) && (tri.faceNormal.Dot(r.Dir) <= 0 || mat.DoubleSided) {
 			tc := rt.hitTexCoord(&hit, tri)
 			e := rt.emission(hit.MatIdx, &tc).Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T)))
 			emitted = emitted.Add(mulVec3(e, seen(hit.T)))
@@ -325,6 +326,7 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 		}
 		tMin = math.Nextafter32(hit.T+max(shadowTMin, hit.T*1e-5), inf)
 	}
+	emitted = emitted.Add(rt.strayEmitters(r, inf, bsdfPdf, query.seen(), seen))
 	return area, emitted
 }
 
@@ -332,6 +334,8 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 type alphaBudget struct {
 	bvh         *BVH
 	limit, used int
+	// view tells which triangles the path's current ray sees, nil when all of them do.
+	view *cameraView
 	// stopped marks that the last path or emitter ray ended at a surface it had no pass-through left for.
 	stopped bool
 	// path is the last path ray and crossed what it was charged, which an emitter ray along the same segment does not pay again.
@@ -353,6 +357,9 @@ func (b *alphaBudget) left(r Ray, kind rayKind) int {
 func (rt *rayTracer) budgetQuery(query, shadows *rayQuery, limit int) *rayQuery {
 	b := &alphaBudget{bvh: rt.bvh, limit: limit}
 	q := &rayQuery{alpha: b}
+	if query != nil {
+		b.view, q.view = query.view, query.view
+	}
 	q.trace = func(r Ray, minT, maxT float32, kind rayKind) (hit Hit, ok bool) {
 		switch {
 		case kind == visibilityRay:
@@ -389,8 +396,14 @@ func (rt *rayTracer) budgetQuery(query, shadows *rayQuery, limit int) *rayQuery 
 
 // restart begins a new camera path.
 func (q *rayQuery) restart() {
-	if q != nil && q.alpha != nil {
+	if q == nil {
+		return
+	}
+	if q.alpha != nil {
 		q.alpha.used = 0
+	}
+	if q.view != nil {
+		q.view.kind = scenemodel.RayCamera
 	}
 }
 
@@ -412,7 +425,11 @@ func (b *alphaBudget) exceeded(r Ray, tMin, tMax float32) bool {
 
 // cross returns how many alpha surfaces r passes through within [tMin, tMax], and the distance of the first one beyond the left it may, if any. With shadowView set it counts the surfaces shadow rays test, otherwise those camera rays do.
 func (b *alphaBudget) cross(r Ray, tMin, tMax float32, left int, shadowView bool) (n int, t float32) {
-	b.distances = b.bvh.alphaCrossings(r, tMin, tMax, shadowView, b.distances[:0])
+	var kind scenemodel.RayKinds
+	if b.view != nil && !shadowView {
+		kind = b.view.kind
+	}
+	b.distances = b.bvh.alphaCrossings(r, tMin, tMax, shadowView, kind, b.distances[:0])
 	n = len(b.distances)
 	if n > left {
 		slices.Sort(b.distances)
@@ -421,8 +438,8 @@ func (b *alphaBudget) cross(r Ray, tMin, tMax float32, left int, shadowView bool
 	return n, t
 }
 
-// alphaCrossings appends to out the distances within [tMin, tMax] at which ray passes through an alpha-masked or blended triangle, unordered. With shadowView set it looks at the triangles intersectShadow tests, otherwise at those Intersect does.
-func (b *BVH) alphaCrossings(ray Ray, tMin, tMax float32, shadowView bool, out []float32) []float32 {
+// alphaCrossings appends to out the distances within [tMin, tMax] at which ray passes through an alpha-masked or blended triangle, unordered. With shadowView set it looks at the triangles intersectShadow tests, otherwise at those Intersect does, less those hidden from the given kind of path ray.
+func (b *BVH) alphaCrossings(ray Ray, tMin, tMax float32, shadowView bool, kind scenemodel.RayKinds, out []float32) []float32 {
 	if b == nil || len(b.nodes) == 0 || b.alpha == nil {
 		return out
 	}
@@ -442,7 +459,7 @@ func (b *BVH) alphaCrossings(ray Ray, tMin, tMax float32, shadowView bool, out [
 		}
 		for i := n.leftFirst; i < n.leftFirst+n.triCount; i++ {
 			t := &b.leafTris[i]
-			if !t.alphaTested || t.effect || (shadowView && t.noShadow) || (!shadowView && t.shadowOnly) {
+			if !t.alphaTested || t.effect || (shadowView && t.noShadow) || (!shadowView && t.shadowOnly) || t.hidden&kind != 0 {
 				continue
 			}
 			if d, u, v, ok := intersectTriangle(t, ray, tMin, tMax); ok && b.alpha.passes(t, ray, u, v) {
