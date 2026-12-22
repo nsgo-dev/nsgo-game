@@ -536,6 +536,9 @@ type Drawable struct {
 	// Skin is the skeleton that deforms the parts that have a PartSkin, or nil when the drawable is rigid. Several drawables of one glTF model share the *Skin of the glTF skin they name; a scene object declaring ObjectDoc.Skin gets its own WorldSpace *Skin also recorded in Built.Skins.
 	Skin *Skin
 
+	// visObject is the drawable's object when it takes part in an HLOD hand-off, and visParent the HLOD parent the object names; both nil otherwise (#4086).
+	visObject, visParent *visibilityObject
+
 	// morphRawNames holds the raw glTF morph target names ("" for unnamed targets), nil when the drawable has no morph targets.
 	morphRawNames []string
 	// morphWeights holds the active per-target weights, updated by SetMorphWeights and uploaded on Renderer.Prepare.
@@ -1059,6 +1062,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		}
 		return nil, err
 	}
+	b.linkVisibilityParents()
 	b.finalizeCSGColliders()
 	if err := b.finalizeCloths(doc); err != nil {
 		for _, moved := range layers {
@@ -1172,6 +1176,7 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 		}
 		return nil, err
 	}
+	b.linkVisibilityParents()
 	b.finalizeCSGColliders()
 	if err := b.finalizeCloths(wrapper); err != nil {
 		for _, moved := range roots {
@@ -1400,6 +1405,9 @@ type builder struct {
 	pendingCloths []pendingCloth
 	// pendingEnvelopeSkins collects objects declaring ObjectDoc.Skin needing world-space rest geometry, inverse bind matrices and automatic envelope weights once parented.
 	pendingEnvelopeSkins []pendingEnvelopeSkin
+	// visRanges maps the ID of each object whose visibilityRange has fade "dependencies" to that range, and visParents the ID of each one naming an HLOD parent to the parent's ID, for linkVisibilityParents (#4086).
+	visRanges  map[string]render3d.VisibilityRange
+	visParents map[string]string
 }
 
 // object gives the object o, built at node n, its geometry, optional occluder, light and 3D camera.
@@ -1501,6 +1509,7 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 		shadow = render3d.ShadowDoubleSided
 	}
 	visRange := visibilityRangeFromDoc(o.VisibilityRange)
+	b.recordVisibilityParent(o, visRange)
 	for _, d := range b.built.Drawables[startDrawables:] {
 		d.Shadow = shadow
 		d.VisibilityRange = visRange
@@ -4110,22 +4119,23 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				worldBounds = partBounds(pi)
 			}
 			dst = append(dst, render3d.DrawItem{
-				ID:              DrawItemID(di, pi),
-				MeshID:          p.MeshID,
-				MaterialID:      p.MaterialID,
-				PipelineID:      DrawPipeline(p.Material),
-				Blend:           drawBlendMode(p.Material),
-				Shadow:          d.Shadow,
-				Layer:           d.Node.Layer,
-				RenderOrder:     nodeEffectiveRenderOrder(d.Node),
-				ExtraCullMargin: d.ExtraCullMargin,
-				SkipOcclusion:   d.SkipOcclusion,
-				Visibility:      d.VisibilityRange,
-				Transform:       world,
-				WorldBounds:     worldBounds,
-				Triangles:       tris,
-				Vertices:        uint32(len(p.Mesh.Positions)),
-				LODs:            p.lodLevels,
+				ID:                DrawItemID(di, pi),
+				MeshID:            p.MeshID,
+				MaterialID:        p.MaterialID,
+				PipelineID:        DrawPipeline(p.Material),
+				Blend:             drawBlendMode(p.Material),
+				Shadow:            d.Shadow,
+				Layer:             d.Node.Layer,
+				RenderOrder:       nodeEffectiveRenderOrder(d.Node),
+				ExtraCullMargin:   d.ExtraCullMargin,
+				SkipOcclusion:     d.SkipOcclusion,
+				Visibility:        d.VisibilityRange,
+				VisibilityOrigins: visibilityOrigins(d.visObject, d.visParent),
+				Transform:         world,
+				WorldBounds:       worldBounds,
+				Triangles:         tris,
+				Vertices:          uint32(len(p.Mesh.Positions)),
+				LODs:              p.lodLevels,
 			})
 			for k := 1; k < len(p.LODs); k++ {
 				lv := &p.LODs[k]
@@ -4133,21 +4143,22 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 					continue
 				}
 				dst = append(dst, render3d.DrawItem{
-					ID:              DrawItemID(di, pi),
-					MeshID:          lv.MeshID,
-					MaterialID:      lv.MaterialID,
-					PipelineID:      DrawPipeline(*lv.Material),
-					Blend:           drawBlendMode(*lv.Material),
-					Shadow:          d.Shadow,
-					Layer:           d.Node.Layer,
-					ExtraCullMargin: d.ExtraCullMargin,
-					SkipOcclusion:   d.SkipOcclusion,
-					Visibility:      d.VisibilityRange,
-					Transform:       world,
-					WorldBounds:     worldBounds,
-					Triangles:       lv.Triangles,
-					Vertices:        lv.Vertices,
-					LODs:            lv.drawLevels,
+					ID:                DrawItemID(di, pi),
+					MeshID:            lv.MeshID,
+					MaterialID:        lv.MaterialID,
+					PipelineID:        DrawPipeline(*lv.Material),
+					Blend:             drawBlendMode(*lv.Material),
+					Shadow:            d.Shadow,
+					Layer:             d.Node.Layer,
+					ExtraCullMargin:   d.ExtraCullMargin,
+					SkipOcclusion:     d.SkipOcclusion,
+					Visibility:        d.VisibilityRange,
+					VisibilityOrigins: visibilityOrigins(d.visObject, d.visParent),
+					Transform:         world,
+					WorldBounds:       worldBounds,
+					Triangles:         lv.Triangles,
+					Vertices:          lv.Vertices,
+					LODs:              lv.drawLevels,
 				})
 			}
 		}

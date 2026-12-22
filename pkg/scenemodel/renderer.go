@@ -2892,7 +2892,7 @@ func (r *Renderer) ensureCrossFadeDraw(pr *partRecord, id uint64) (*partDraw, er
 }
 
 func (r *Renderer) partDrawFor(pr *partRecord, rd render3d.ResolvedDraw) *partDraw {
-	if rd.InvertDither && pr.crossFade != nil {
+	if rd.LODSecondary && pr.crossFade != nil {
 		return &pr.crossFade.pd
 	}
 	return &pr.draw
@@ -4918,23 +4918,24 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				clearcoatMapGroups[featurePipeVariant(pipeline&coloredPipelineBit != 0, pipeline&normalMapPipelineBit != 0)] |= gBit
 			}
 			r.items = append(r.items, render3d.DrawItem{
-				ID:              DrawItemID(int(hSlot), pi),
-				MeshID:          pr.meshSlot,
-				MaterialID:      pr.matSlot,
-				PipelineID:      pipeline,
-				Blend:           blend,
-				Shadow:          d.Shadow,
-				Layer:           d.Node.Layer,
-				RenderOrder:     nodeEffectiveRenderOrder(d.Node),
-				ExtraCullMargin: d.ExtraCullMargin,
-				SkipOcclusion:   d.SkipOcclusion,
-				SkipFrustumCull: nodeEffectiveSkipFrustumCull(d.Node),
-				Visibility:      d.VisibilityRange,
-				Transform:       world,
-				WorldBounds:     bounds.Transform(world),
-				Triangles:       pr.triangles,
-				Vertices:        pr.vertices,
-				LODs:            pr.lodLevels,
+				ID:                DrawItemID(int(hSlot), pi),
+				MeshID:            pr.meshSlot,
+				MaterialID:        pr.matSlot,
+				PipelineID:        pipeline,
+				Blend:             blend,
+				Shadow:            d.Shadow,
+				Layer:             d.Node.Layer,
+				RenderOrder:       nodeEffectiveRenderOrder(d.Node),
+				ExtraCullMargin:   d.ExtraCullMargin,
+				SkipOcclusion:     d.SkipOcclusion,
+				SkipFrustumCull:   nodeEffectiveSkipFrustumCull(d.Node),
+				Visibility:        d.VisibilityRange,
+				VisibilityOrigins: visibilityOrigins(d.visObject, d.visParent),
+				Transform:         world,
+				WorldBounds:       bounds.Transform(world),
+				Triangles:         pr.triangles,
+				Vertices:          pr.vertices,
+				LODs:              pr.lodLevels,
 			})
 		}
 	}
@@ -5212,7 +5213,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			return nil
 		}
 		d, p, pd := pr.drawable, pr.part, &pr.draw
-		if rd.InvertDither {
+		if rd.LODSecondary {
 			var err error
 			if pd, err = r.ensureCrossFadeDraw(pr, rd.ID); err != nil {
 				return err
@@ -5912,7 +5913,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	isFeature := rd.PipelineID&featurePipelineBit != 0
 	id := rd.PipelineID &^ (normalMapPipelineBit | coloredPipelineBit | toonPipelineBit | featurePipelineBit)
 	if r.shading == ShadingLit && !pr.part.Material.Unlit && pr.draw.lm != nil && pr.lmMesh != nil && pr.lmMat != nil {
-		if rd.InvertDither {
+		if rd.LODSecondary {
 			// Baked lightmaps carry a single mesh (pr.lmMesh); skip the secondary
 			// cross-fade draw so the lightmapped mesh is not drawn twice.
 			return

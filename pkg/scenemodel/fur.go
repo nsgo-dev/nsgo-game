@@ -39,6 +39,9 @@ type Fur struct {
 	ExtraCullMargin float32
 	// SkipOcclusion mirrors the object's skipOcclusion flag.
 	SkipOcclusion bool
+
+	// visObject and visParent link the fur to its object's HLOD hand-off as they link the object's drawables (#4086).
+	visObject, visParent *visibilityObject
 }
 
 // ObjectColor returns the linear color Renderer multiplies the fur's root-to-tip gradient by, from its object as [Drawable.ObjectColor] composes it, and whether that differs from white.

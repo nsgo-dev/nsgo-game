@@ -2551,6 +2551,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateSkins(doc, objectIDs); err != nil {
 		return err
 	}
+	if err := validateVisibilityParents(doc); err != nil {
+		return err
+	}
 	return validateConnections(doc, objectIDs)
 }
 

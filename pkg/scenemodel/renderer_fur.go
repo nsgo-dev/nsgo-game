@@ -312,15 +312,20 @@ func (r *Renderer) prepareFurs(cam *scene3d.Camera, layerMask uint32, probeSet r
 				drawsMain = false
 			}
 			fade := float32(1)
+			fadeInverted := false
 			if drawsMain && !nodeEffectiveSkipFrustumCull(f.Node) {
 				if !frustum.IntersectsAABB(cullBounds) {
 					drawsMain = false
 				}
 			}
 			if drawsMain && f.VisibilityRange.Active() {
-				dist := worldBounds.Center().Sub(cam.Pos).Len()
+				beginDist := worldBounds.Center().Sub(cam.Pos).Len()
+				endDist := beginDist
+				if o := visibilityOrigins(f.visObject, f.visParent); o.Set {
+					beginDist, endDist = o.Begin.Sub(cam.Pos).Len(), o.End.Sub(cam.Pos).Len()
+				}
 				var vis bool
-				vis, fade = f.VisibilityRange.Evaluate(dist, gf.wasVisible)
+				vis, fade, fadeInverted = f.VisibilityRange.EvaluateBands(beginDist, endDist, gf.wasVisible)
 				drawsMain = vis
 			}
 			gf.visible = drawsMain
@@ -358,6 +363,7 @@ func (r *Renderer) prepareFurs(cam *scene3d.Camera, layerMask uint32, probeSet r
 			}
 			u.Layer = layer
 			u.Fade = fade
+			u.InvertDither = fadeInverted
 			u.ObjectID = objectIDHash(f.Object)
 			drawEncoded := u.Encode(r.drawScratch[:])
 			r.tagDecalOwner(drawEncoded, f.Object, he.isBase)
