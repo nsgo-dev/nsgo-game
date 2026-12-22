@@ -1217,6 +1217,7 @@ type Renderer struct {
 	foliageInteractors     []FoliageInteractor
 	furVertScratch         []byte
 	lines                  rendererLines
+	pointClouds            rendererPointClouds
 
 	// PBR lightmap resources shared by every Built carrying baked lightmaps, allocated by ensureLightmapPipelines on the first one; each handle owns its lightmap meshes, materials and textures.
 	lmLightBuf     *render3d.GPULightBuffer
@@ -5144,6 +5145,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		return render3d.RenderStats{}, err
 	}
 	r.prepareLines(cam, viewMask)
+	r.preparePointClouds(cam, viewMask)
 	// RenderStats reports render3d's live GPU resource totals (render3d.ResourceTotals), which render3d.Resources and frame captures sum to; the renderer's own resident counts stand in only when nothing is tracked.
 	if r.plan.Stats.TextureBytes == 0 && r.plan.Stats.BufferBytes == 0 {
 		// The lightmap light buffer's cookie atlas grows when its rig first carries a projector, so it is read here rather than folded into fixedTextureBytes.
@@ -6089,9 +6091,11 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawTerrainsOpaque(pass)
 	r.drawFursOpaque(pass)
 	r.drawLinesOpaque(pass)
+	r.drawPointCloudsOpaque(pass)
 	r.drawDecals(pass)
 	r.drawOpaqueBatched(pass, true)
 	r.drawLinesOpaqueOverlay(pass)
+	r.drawPointCloudsOpaqueOverlay(pass)
 }
 
 // DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID unless SetOverrideMaterial is active. DrawTransmissive draws the transmissive parts, before it.
@@ -6116,8 +6120,10 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	r.drawFoliage(pass, true)
 	r.drawParticles(pass)
 	r.drawLinesTransparent(pass)
+	r.drawPointCloudsTransparent(pass)
 	r.drawList(pass, r.blended, true)
 	r.drawLinesTransparentOverlay(pass)
+	r.drawPointCloudsTransparentOverlay(pass)
 }
 
 // Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands and opaque foliage) first, then the transmissive ones and then the blended ones, each back to front, along with any live 3D particle emitters (both built into the scene and set via SetParticles3D). pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
@@ -6129,13 +6135,13 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	}
 	r.syncDirtyParticles()
 	overrideActive := r.activeOverrideMaterial() != nil
-	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur() || r.hasVisibleOpaqueLines())) {
+	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur() || r.hasVisibleOpaqueLines() || r.hasVisibleOpaquePointClouds())) {
 		r.DrawOpaque(pass)
 	}
 	if len(r.transmissive) > 0 {
 		_ = r.DrawTransmissive(pass, nil)
 	}
-	if len(r.blended) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines())) {
+	if len(r.blended) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds())) {
 		r.DrawTransparent(pass)
 	}
 	if r.recordingManifest {
@@ -6395,7 +6401,7 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines()))
+	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds()))
 	if r.HasSky() && !overrideActive {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true)); pass != nil {
 			if capturing {
@@ -6582,7 +6588,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines()))
+	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds()))
 	if r.HasSky() && !overrideActive {
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
@@ -6700,6 +6706,7 @@ func (r *Renderer) Close() error {
 	err = errors.Join(err, r.closeParticles())
 	err = errors.Join(err, r.closeBillboards())
 	err = errors.Join(err, r.closeLines())
+	err = errors.Join(err, r.closePointClouds())
 	err = errors.Join(err, r.closeBatchInstancing())
 	err = errors.Join(err, r.closePerMaterialShading())
 	for _, sm := range r.materials {

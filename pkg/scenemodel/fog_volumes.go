@@ -495,14 +495,16 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 			if r.applyPassViewportAndScissor(pass, desc) {
 				nextBillboard = r.drawBlended(pass, trans[i:j], nextBillboard, !moreAfter)
 				if !moreAfter {
-					if !foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles() || r.hasVisibleTransparentDepthLines()) {
+					if !foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles() || r.hasVisibleTransparentDepthLines() || r.hasVisibleTransparentDepthPointClouds()) {
 						r.drawFoliage(pass, true)
 						r.drawParticles(pass)
 						r.drawLinesTransparent(pass)
+						r.drawPointCloudsTransparent(pass)
 						foliageDrawn = true
 					}
 					r.drawList(pass, trans, true)
 					r.drawLinesTransparentOverlay(pass)
+					r.drawPointCloudsTransparentOverlay(pass)
 					overlaysDrawn = true
 				}
 			}
@@ -511,7 +513,7 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		}
 		i = j
 	}
-	if (!foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles() || r.hasVisibleTransparentDepthLines())) || (!overlaysDrawn && (slices.ContainsFunc(trans, isOverlay) || r.hasVisibleTransparentOverlayLines())) || nextBillboard < len(r.billboardDraws) {
+	if (!foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles() || r.hasVisibleTransparentDepthLines() || r.hasVisibleTransparentDepthPointClouds())) || (!overlaysDrawn && (slices.ContainsFunc(trans, isOverlay) || r.hasVisibleTransparentOverlayLines() || r.hasVisibleTransparentOverlayPointClouds())) || nextBillboard < len(r.billboardDraws) {
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, false)); pass != nil {
 			if r.applyPassViewportAndScissor(pass, desc) {
 				r.drawBlended(pass, nil, nextBillboard, true)
@@ -519,10 +521,12 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 					r.drawFoliage(pass, true)
 					r.drawParticles(pass)
 					r.drawLinesTransparent(pass)
+					r.drawPointCloudsTransparent(pass)
 				}
 				if !overlaysDrawn {
 					r.drawList(pass, trans, true)
 					r.drawLinesTransparentOverlay(pass)
+					r.drawPointCloudsTransparentOverlay(pass)
 				}
 			}
 			pass.End()
