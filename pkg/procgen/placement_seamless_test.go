@@ -1,6 +1,7 @@
 package procgen_test
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -196,6 +197,48 @@ steps:
 	for _, want := range whole {
 		if got := cells[want.ID]; got != want {
 			t.Errorf("cells give %s as %+v, Points as %+v", want.ID, got, want)
+		}
+	}
+}
+
+// TestPlacementDistanceToShapeIsNotSeamless checks that a distanceTo filter whose to step samples each cell on its own is not named as seamless, while its seamless input still keeps each cell's points inside the cell.
+func TestPlacementDistanceToShapeIsNotSeamless(t *testing.T) {
+	p := parsePlacementT(t, `version: 1
+seed: 5
+steps:
+  - id: ponds
+    sampler: shape
+    count: 6
+    shapes:
+      - circle: {x: 10, "y": 10, radius: 9}
+  - id: ground
+    sampler: poisson
+    minDistance: 1.5
+  - id: shore
+    filter: distanceTo
+    input: ground
+    to: ponds
+    minDistance: 1
+    jitter: 0.5
+    prefab: reed
+`)
+	whole := pointsT(t, p, 20, 20)
+	if len(whole) == 0 {
+		t.Fatal("no reeds over the whole area")
+	}
+	for i, pt := range whole {
+		if want := fmt.Sprintf("shore-%d", i); pt.ID != want {
+			t.Fatalf("Points named point %d %s, want %s", i, pt.ID, want)
+		}
+	}
+	cells := cellRuns(t, p, procgen.PlacementInput{Width: 20, Height: 20}, 2, 10)
+	if len(cells) == 0 {
+		t.Fatal("no reeds in any cell")
+	}
+	for id := range cells {
+		var cx, cy, k int
+		if n, err := fmt.Sscanf(id, "shore@%d,%d-%d", &cx, &cy, &k); err != nil || n != 3 {
+			t.Errorf("cell point %s is not named by its cell and index", id)
 		}
 	}
 }

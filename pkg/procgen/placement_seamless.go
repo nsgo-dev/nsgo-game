@@ -41,9 +41,11 @@ func (r rect) intersect(o rect) rect {
 
 // stepPlan is what run decides about a step before running it.
 type stepPlan struct {
-	// seamless is set when every point of the step is a function of the world alone: it is sampled at a world anchor that names it (its key) and draws its randomness from a stream forked by that key, so Points and every PointsForCell run agree on it. A sampler is seamless unless it is a shape sampler or keeps count points, and a filter is seamless when its input is.
+	// seamless is set when every point of the step is a function of the world alone: it is sampled at a world anchor that names it (its key) and draws its randomness from a stream forked by that key, so Points and every PointsForCell run agree on it. A sampler is seamless unless it is a shape sampler or keeps count points, and a filter is seamless when every step it reads (its input, and a distanceTo filter's to) is.
 	seamless bool
-	// windowed is set when Points crops the step's points to its area: a seamless step whose points come from a grid or poisson sampler.
+	// anchored is set when the step's points come from a seamless sampler, which samples beyond the cell in a PointsForCell run, so a spawning step crops its points to the cell. It differs from seamless only for a distanceTo filter whose to step is not seamless.
+	anchored bool
+	// windowed is set when Points crops the step's points to its area: an anchored step whose points come from a grid or poisson sampler.
 	windowed bool
 	// margin is how far beyond the cell (or Points' area) the step's points must be right so the spawning steps' points inside it are: the reach of the distance filters downstream plus the jitter of the steps on the way, including the step's own.
 	margin float64
@@ -60,10 +62,13 @@ func planPlacement(steps []PlacementStep) []stepPlan {
 		case s.Sampler == SamplerShape:
 		case s.Sampler != "":
 			plans[i].seamless = s.Count == 0
+			plans[i].anchored = plans[i].seamless
 			plans[i].windowed = plans[i].seamless && (s.Sampler == SamplerGrid || s.Sampler == SamplerPoisson)
 		default:
-			plans[i].seamless = plans[index[s.Input]].seamless
-			plans[i].windowed = plans[index[s.Input]].windowed
+			in := plans[index[s.Input]]
+			plans[i].seamless = in.seamless && (s.Filter != FilterDistanceTo || plans[index[s.To]].seamless)
+			plans[i].anchored = in.anchored
+			plans[i].windowed = in.windowed
 		}
 	}
 	need := make([]float64, len(steps))
