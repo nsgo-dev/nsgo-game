@@ -6,12 +6,19 @@ import (
 	"math"
 	"math/rand/v2"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/flashcolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
+)
+
+const (
+	colorModeNone uint8 = iota
+	colorModeMultiply
+	colorModeOverride
 )
 
 func particleWorkers(n, minPerWorker int) int {
@@ -36,7 +43,7 @@ type fastFloatCurve struct {
 }
 
 func prepFloatCurve(c FloatCurve) fastFloatCurve {
-	if len(c) == 2 && c[0].T == 0 && c[1].T == 1 && !isBadFloat(c[0].Value) && !isBadFloat(c[1].Value) {
+	if len(c) == 2 && c[0].T == 0 && c[1].T == 1 && c[0].Ease == EaseLinear && !isBadFloat(c[0].Value) && !isBadFloat(c[1].Value) {
 		return fastFloatCurve{
 			linear01: true,
 			v0:       c[0].Value,
@@ -70,7 +77,7 @@ type fastColorCurve struct {
 }
 
 func prepColorCurve(c ColorCurve) fastColorCurve {
-	if len(c) == 2 && c[0].T == 0 && c[1].T == 1 {
+	if len(c) == 2 && c[0].T == 0 && c[1].T == 1 && c[0].Ease == EaseLinear {
 		ar, ag, ab, aa := unpackColor(c[0].Color)
 		br, bg, bb, ba := unpackColor(c[1].Color)
 		return fastColorCurve{
@@ -109,37 +116,44 @@ func (f fastColorCurve) eval(t float32) core.Color {
 }
 
 type step3DParams struct {
-	dtSec          float32
-	gx, gy, gz     float32
-	damp           float32
-	hasGravity     bool
-	hasDrag        bool
-	hasRadial      bool
-	hasTangential  bool
-	hasDamping     bool
-	hasOrbit       bool
-	hasAttractors  bool
-	hasTurbulence  bool
-	hasSizeCurve   bool
-	hasAlphaCurve  bool
-	hasColorCurve  bool
-	hasRotCurve    bool
-	hasOrientTrack bool
-	alignVel       bool
-	hasFlipbook    bool
-	reduceFlashes  bool
-	isLocal        bool
-	hasLocalRot    bool
-	baseColor      core.Color
-	baseColorAlpha float32
-	localMat       math3d.Mat3
-	invLocalMat    math3d.Mat3
-	curveOrigin    math3d.Vec3
-	curveAxis      math3d.Vec3
-	sizeC          fastFloatCurve
-	alphaC         fastFloatCurve
-	colorC         fastColorCurve
-	rotC           fastFloatCurve
+	dtSec               float32
+	gx, gy, gz          float32
+	damp                float32
+	hasGravity          bool
+	hasDrag             bool
+	hasRadial           bool
+	hasTangential       bool
+	hasDamping          bool
+	hasOrbit            bool
+	hasAttractors       bool
+	hasTurbulence       bool
+	hasSizeCurve        bool
+	hasSizeCurveMax     bool
+	hasAlphaCurve       bool
+	hasAlphaCurveMax    bool
+	hasColorCurve       bool
+	hasRotCurve         bool
+	hasRotCurveMax      bool
+	hasPerParticleColor bool
+	hasOrientTrack      bool
+	alignVel            bool
+	hasFlipbook         bool
+	reduceFlashes       bool
+	isLocal             bool
+	hasLocalRot         bool
+	baseColor           core.Color
+	baseColorAlpha      float32
+	localMat            math3d.Mat3
+	invLocalMat         math3d.Mat3
+	curveOrigin         math3d.Vec3
+	curveAxis           math3d.Vec3
+	sizeC               fastFloatCurve
+	sizeCMax            fastFloatCurve
+	alphaC              fastFloatCurve
+	alphaCMax           fastFloatCurve
+	colorC              fastColorCurve
+	rotC                fastFloatCurve
+	rotCMax             fastFloatCurve
 }
 
 func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) {
@@ -352,8 +366,20 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 		vel[i] = v
 		pos[i] = p
 
-		if sp.hasSizeCurve {
-			size[i] = baseSize[i] * sp.sizeC.eval(t)
+		var cf float32
+		if len(e.curveFactor) > i {
+			cf = e.curveFactor[i]
+		}
+		if sp.hasSizeCurve || sp.hasSizeCurveMax {
+			szLo := float32(1)
+			if sp.hasSizeCurve {
+				szLo = sp.sizeC.eval(t)
+			}
+			if sp.hasSizeCurveMax {
+				szHi := sp.sizeCMax.eval(t)
+				szLo += (szHi - szLo) * cf
+			}
+			size[i] = baseSize[i] * szLo
 		} else {
 			size[i] = baseSize[i]
 		}
@@ -362,12 +388,31 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 		if sp.hasAlphaCurve {
 			al = sp.alphaC.eval(t)
 		}
+		if sp.hasAlphaCurveMax {
+			alHi := sp.alphaCMax.eval(t)
+			al += (alHi - al) * cf
+		}
 		c := sp.baseColor
-		if sp.hasColorCurve {
-			c = sp.colorC.eval(t)
+		var cm uint8
+		if sp.hasPerParticleColor && len(e.colorMode) > i {
+			cm = e.colorMode[i]
+		}
+		if cm == colorModeOverride {
+			c = e.startColor[i]
 			al *= float32(c&0xff) / 255
 		} else {
-			al *= sp.baseColorAlpha
+			if sp.hasColorCurve {
+				c = sp.colorC.eval(t)
+				if cm == colorModeMultiply {
+					c = multiplyColorRGBA(c, e.startColor[i])
+				}
+				al *= float32(c&0xff) / 255
+			} else if cm == colorModeMultiply {
+				c = multiplyColorRGBA(c, e.startColor[i])
+				al *= float32(c&0xff) / 255
+			} else {
+				al *= sp.baseColorAlpha
+			}
 		}
 		if sp.reduceFlashes {
 			c = flashcolor.DesaturateRed(c)
@@ -377,8 +422,17 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 		alpha[i] = clamp01(al)
 
 		r := initRot[i] + rotSpeed[i]*a
-		if sp.hasRotCurve {
-			r += sp.rotC.eval(t)
+		if sp.hasRotCurve || sp.hasRotCurveMax {
+			var rLo float32
+			if sp.hasRotCurve {
+				rLo = sp.rotC.eval(t)
+			}
+			if sp.hasRotCurveMax {
+				rHi := sp.rotCMax.eval(t)
+				r += rLo + (rHi-rLo)*cf
+			} else {
+				r += rLo
+			}
 		}
 		rot[i] = r
 
@@ -430,6 +484,7 @@ type packQuadParams struct {
 	useOrder           bool
 	withFlipbook       bool
 	hasFlipbook        bool
+	hasSizeScale       bool
 }
 
 func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadParams) {
@@ -437,6 +492,7 @@ func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadPara
 	pos := e.pos
 	vel := e.vel
 	size := e.size
+	sizeScale := e.sizeScale
 	rot := e.rot
 	alpha := e.alpha
 	col := e.color
@@ -445,7 +501,7 @@ func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadPara
 	cRight, cUp, cBack := pp.cRight, pp.cUp, pp.cBack
 	useOrder := pp.useOrder
 
-	if !pp.withFlipbook && !pp.isLocal && e.Billboard != BillboardCylindrical && e.Billboard != BillboardStretched {
+	if !pp.withFlipbook && !pp.isLocal && !pp.hasSizeScale && e.Billboard != BillboardCylindrical && e.Billboard != BillboardStretched {
 		for k := startK; k < endK; k++ {
 			idx := k
 			if useOrder {
@@ -521,12 +577,18 @@ func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadPara
 		if !(sz > 0) {
 			sz = 0
 		}
+		sx, sy := sz, sz
+		if pp.hasSizeScale && idx < len(sizeScale) {
+			ss := sizeScale[idx]
+			sx = sz * ss.X
+			sy = sz * ss.Y
+		}
 
 		var qRight, qUp math3d.Vec3
 		switch e.Billboard {
 		case BillboardCylindrical:
-			qRight = math3d.Vec3{X: pp.cylRight.X * sz, Y: pp.cylRight.Y * sz, Z: pp.cylRight.Z * sz}
-			qUp = math3d.Vec3{X: pp.cylUp.X * sz, Y: pp.cylUp.Y * sz, Z: pp.cylUp.Z * sz}
+			qRight = math3d.Vec3{X: pp.cylRight.X * sx, Y: pp.cylRight.Y * sx, Z: pp.cylRight.Z * sx}
+			qUp = math3d.Vec3{X: pp.cylUp.X * sy, Y: pp.cylUp.Y * sy, Z: pp.cylUp.Z * sy}
 		case BillboardStretched:
 			v := vel[idx]
 			if pp.isLocal && pp.hasLocalRot {
@@ -541,31 +603,31 @@ func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadPara
 				if !ok {
 					side = cRight
 				}
-				length := sz + spd*pp.stretchFactor
-				qRight = math3d.Vec3{X: side.X * sz, Y: side.Y * sz, Z: side.Z * sz}
+				length := sy + spd*pp.stretchFactor
+				qRight = math3d.Vec3{X: side.X * sx, Y: side.Y * sx, Z: side.Z * sx}
 				qUp = math3d.Vec3{X: vDir.X * length, Y: vDir.Y * length, Z: vDir.Z * length}
 			} else {
-				qRight = math3d.Vec3{X: cRight.X * sz, Y: cRight.Y * sz, Z: cRight.Z * sz}
-				qUp = math3d.Vec3{X: cUp.X * sz, Y: cUp.Y * sz, Z: cUp.Z * sz}
+				qRight = math3d.Vec3{X: cRight.X * sx, Y: cRight.Y * sx, Z: cRight.Z * sx}
+				qUp = math3d.Vec3{X: cUp.X * sy, Y: cUp.Y * sy, Z: cUp.Z * sy}
 			}
 		default:
 			r := rot[idx]
 			if r != 0 {
 				sn, cs := math.Sincos(float64(r))
-				sf, cf := float32(sn)*sz, float32(cs)*sz
+				s, c := float32(sn), float32(cs)
 				qRight = math3d.Vec3{
-					X: cRight.X*cf + cUp.X*sf,
-					Y: cRight.Y*cf + cUp.Y*sf,
-					Z: cRight.Z*cf + cUp.Z*sf,
+					X: (cRight.X*c + cUp.X*s) * sx,
+					Y: (cRight.Y*c + cUp.Y*s) * sx,
+					Z: (cRight.Z*c + cUp.Z*s) * sx,
 				}
 				qUp = math3d.Vec3{
-					X: cUp.X*cf - cRight.X*sf,
-					Y: cUp.Y*cf - cRight.Y*sf,
-					Z: cUp.Z*cf - cRight.Z*sf,
+					X: (cUp.X*c - cRight.X*s) * sy,
+					Y: (cUp.Y*c - cRight.Y*s) * sy,
+					Z: (cUp.Z*c - cRight.Z*s) * sy,
 				}
 			} else {
-				qRight = math3d.Vec3{X: cRight.X * sz, Y: cRight.Y * sz, Z: cRight.Z * sz}
-				qUp = math3d.Vec3{X: cUp.X * sz, Y: cUp.Y * sz, Z: cUp.Z * sz}
+				qRight = math3d.Vec3{X: cRight.X * sx, Y: cRight.Y * sx, Z: cRight.Z * sx}
+				qUp = math3d.Vec3{X: cUp.X * sy, Y: cUp.Y * sy, Z: cUp.Z * sy}
 			}
 		}
 
@@ -901,6 +963,8 @@ type Particle3D struct {
 	Lifetime time.Duration
 	// Size is the particle's world-space quad size after applying SizeCurve.
 	Size float32
+	// SizeScale is the per-axis scale multiplier applied to billboards (X, Y) and mesh instances (X, Y, Z); (1, 1, 1) when isotropic.
+	SizeScale math3d.Vec3
 	// Alpha is the particle's opacity in [0, 1] after applying AlphaCurve and ColorCurve.
 	Alpha float32
 	// Rotation is the particle's roll angle in radians.
@@ -913,6 +977,23 @@ type Particle3D struct {
 	Frame int
 	// UVRect is the flipbook texture sub-rectangle (uOffset, vOffset, uScale, vScale); (0, 0, 1, 1) when Flipbook is inactive.
 	UVRect [4]float32
+}
+
+// EmitParams3D overrides individual spawn properties for one [Emitter3D.Emit], [GPUEmitter3D.Emit], or [SimulatedEmitter3D.Emit] call.
+// Position and velocity require HasPosition / HasVelocity because zero is a valid value; other unset fields fall back to the emitter's configuration.
+type EmitParams3D struct {
+	// HasPosition enables the Position override (subject to Shape offset) without moving the emitter.
+	HasPosition bool
+	Position    math3d.Vec3
+	// HasVelocity enables the Velocity override, replacing SpeedMin/SpeedMax and direction sampling.
+	HasVelocity bool
+	Velocity    math3d.Vec3
+	// Color, when non-zero, overrides the particle's color (its alpha multiplies AlphaCurve).
+	Color core.Color
+	// Size, when positive, overrides SizeMin/SizeMax (multiplied by SizeCurve and any per-axis SizeScale).
+	Size float32
+	// Lifetime, when positive, overrides LifetimeMin/LifetimeMax.
+	Lifetime time.Duration
 }
 
 // Emitter3DConfig is a serializable, reloadable snapshot of an [Emitter3D]'s configuration.
@@ -935,7 +1016,10 @@ type Emitter3DConfig struct {
 	StretchFactor        float32
 	Axis                 math3d.Vec3
 	Rate                 float32
+	RateCurve            FloatCurve
+	RateCurveDuration    time.Duration
 	MaxParticles         int
+	Overflow             OverflowPolicy
 	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (0 uses a safe default hierarchy budget).
 	MaxTotalParticles  int
 	LifetimeMin        time.Duration
@@ -951,6 +1035,8 @@ type Emitter3DConfig struct {
 	Damping            FloatCurve
 	SizeMin            float32
 	SizeMax            float32
+	SizeScaleMin       math3d.Vec3
+	SizeScaleMax       math3d.Vec3
 	InitialRotationMin float32
 	InitialRotationMax float32
 	RotationSpeedMin   float32
@@ -959,9 +1045,13 @@ type Emitter3DConfig struct {
 	AngularVelocityMax math3d.Vec3
 	AlignToVelocity    bool
 	SizeCurve          FloatCurve
+	SizeCurveMax       FloatCurve
 	AlphaCurve         FloatCurve
+	AlphaCurveMax      FloatCurve
 	RotationCurve      FloatCurve
+	RotationCurveMax   FloatCurve
 	ColorCurve         ColorCurve
+	StartColor         ColorCurve
 	Color              core.Color
 	Flipbook           Flipbook3D
 	CollisionRadius    float32
@@ -981,6 +1071,9 @@ func (c Emitter3DConfig) clone() Emitter3DConfig {
 func (c Emitter3DConfig) cloneWithDepth(depth int) Emitter3DConfig {
 	out := c
 	out.Shape = c.Shape.clone()
+	if len(c.RateCurve) > 0 {
+		out.RateCurve = append(FloatCurve(nil), c.RateCurve...)
+	}
 	if len(c.OrbitVelocity) > 0 {
 		out.OrbitVelocity = append(FloatCurve(nil), c.OrbitVelocity...)
 	}
@@ -996,14 +1089,26 @@ func (c Emitter3DConfig) cloneWithDepth(depth int) Emitter3DConfig {
 	if len(c.SizeCurve) > 0 {
 		out.SizeCurve = append(FloatCurve(nil), c.SizeCurve...)
 	}
+	if len(c.SizeCurveMax) > 0 {
+		out.SizeCurveMax = append(FloatCurve(nil), c.SizeCurveMax...)
+	}
 	if len(c.AlphaCurve) > 0 {
 		out.AlphaCurve = append(FloatCurve(nil), c.AlphaCurve...)
+	}
+	if len(c.AlphaCurveMax) > 0 {
+		out.AlphaCurveMax = append(FloatCurve(nil), c.AlphaCurveMax...)
 	}
 	if len(c.RotationCurve) > 0 {
 		out.RotationCurve = append(FloatCurve(nil), c.RotationCurve...)
 	}
+	if len(c.RotationCurveMax) > 0 {
+		out.RotationCurveMax = append(FloatCurve(nil), c.RotationCurveMax...)
+	}
 	if len(c.ColorCurve) > 0 {
 		out.ColorCurve = append(ColorCurve(nil), c.ColorCurve...)
+	}
+	if len(c.StartColor) > 0 {
+		out.StartColor = append(ColorCurve(nil), c.StartColor...)
 	}
 	if len(c.Colliders) > 0 {
 		out.Colliders = make([]Collider3D, len(c.Colliders))
@@ -1073,8 +1178,14 @@ type Emitter3D struct {
 	Axis math3d.Vec3
 	// Rate is how many particles emit per second during Step/Update; 0 or less disables continuous emission.
 	Rate float32
+	// RateCurve optionally scales Rate over RateCurveDuration; empty leaves Rate constant.
+	RateCurve FloatCurve
+	// RateCurveDuration is the elapsed duration over which RateCurve is evaluated; values after the end hold the last stop.
+	RateCurveDuration time.Duration
 	// MaxParticles caps how many particles may be live at once, 256 when 0 or less.
 	MaxParticles int
+	// Overflow controls what happens when emission reaches MaxParticles (OverflowDrop by default, or OverflowKillOldest).
+	Overflow OverflowPolicy
 	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (0 uses a safe default hierarchy budget).
 	MaxTotalParticles int
 	// LifetimeMin and LifetimeMax give how long each particle lives; both 0 defaults to one second, and a LifetimeMax below LifetimeMin matches LifetimeMin.
@@ -1097,6 +1208,8 @@ type Emitter3D struct {
 	Damping FloatCurve
 	// SizeMin and SizeMax give each particle's base world-space quad size before SizeCurve; both <= 0 defaults to 1.
 	SizeMin, SizeMax float32
+	// SizeScaleMin and SizeScaleMax optionally scale particles per axis (billboard width/height and mesh X/Y/Z); zero leaves particles isotropic.
+	SizeScaleMin, SizeScaleMax math3d.Vec3
 	// InitialRotationMin and InitialRotationMax give each particle's starting roll angle in radians.
 	InitialRotationMin, InitialRotationMax float32
 	// RotationSpeedMin and RotationSpeedMax give each particle's roll angular velocity in radians per second.
@@ -1107,12 +1220,20 @@ type Emitter3D struct {
 	AlignToVelocity bool
 	// SizeCurve scales each particle's base size over its normalized age in [0, 1]; empty scales by 1.
 	SizeCurve FloatCurve
+	// SizeCurveMax, when non-empty, interpolates with SizeCurve using a per-particle random factor drawn at spawn.
+	SizeCurveMax FloatCurve
 	// AlphaCurve fades each particle over its normalized age in [0, 1]; empty keeps opacity at 1.
 	AlphaCurve FloatCurve
+	// AlphaCurveMax, when non-empty, interpolates with AlphaCurve using a per-particle random factor drawn at spawn.
+	AlphaCurveMax FloatCurve
 	// RotationCurve adds roll rotation in radians over a particle's normalized age in [0, 1]; empty adds 0.
 	RotationCurve FloatCurve
+	// RotationCurveMax, when non-empty, interpolates with RotationCurve using a per-particle random factor drawn at spawn.
+	RotationCurveMax FloatCurve
 	// ColorCurve evaluates a color over each particle's normalized age in [0, 1]; empty uses Color (or opaque white when Color is 0).
 	ColorCurve ColorCurve
+	// StartColor, when non-empty, samples a random gradient color once per particle at spawn and multiplies it component-wise with Color or ColorCurve.
+	StartColor ColorCurve
 	// Color is the base particle color used when ColorCurve is empty; zero means opaque white (0xffffffff).
 	Color core.Color
 	// Flipbook configures animated grid-atlas UV playback for 3D particles.
@@ -1157,6 +1278,14 @@ type Emitter3D struct {
 
 	// Optional per-particle contact-entry flag (populated when Colliders are used).
 	inContact []bool
+
+	// Optional per-particle emission control storage (allocated only when the corresponding feature is used).
+	spawnSeq    []uint64
+	nextSeq     uint64
+	sizeScale   []math3d.Vec3
+	startColor  []core.Color
+	colorMode   []uint8
+	curveFactor []float32
 
 	// Optional per-particle anchor for SpaceLocal sub-emitters (prevents trigger-to-trigger teleportation).
 	anchorPos []math3d.Vec3
@@ -1219,7 +1348,10 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		StretchFactor:        e.StretchFactor,
 		Axis:                 e.Axis,
 		Rate:                 e.Rate,
+		RateCurve:            e.RateCurve,
+		RateCurveDuration:    e.RateCurveDuration,
 		MaxParticles:         e.MaxParticles,
+		Overflow:             e.Overflow,
 		MaxTotalParticles:    e.MaxTotalParticles,
 		LifetimeMin:          e.LifetimeMin,
 		LifetimeMax:          e.LifetimeMax,
@@ -1234,6 +1366,8 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		Damping:              e.Damping,
 		SizeMin:              e.SizeMin,
 		SizeMax:              e.SizeMax,
+		SizeScaleMin:         e.SizeScaleMin,
+		SizeScaleMax:         e.SizeScaleMax,
 		InitialRotationMin:   e.InitialRotationMin,
 		InitialRotationMax:   e.InitialRotationMax,
 		RotationSpeedMin:     e.RotationSpeedMin,
@@ -1242,9 +1376,13 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		AngularVelocityMax:   e.AngularVelocityMax,
 		AlignToVelocity:      e.AlignToVelocity,
 		SizeCurve:            e.SizeCurve,
+		SizeCurveMax:         e.SizeCurveMax,
 		AlphaCurve:           e.AlphaCurve,
+		AlphaCurveMax:        e.AlphaCurveMax,
 		RotationCurve:        e.RotationCurve,
+		RotationCurveMax:     e.RotationCurveMax,
 		ColorCurve:           e.ColorCurve,
+		StartColor:           e.StartColor,
 		Color:                e.Color,
 		Flipbook:             e.Flipbook,
 		CollisionRadius:      e.CollisionRadius,
@@ -1278,7 +1416,10 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.StretchFactor = c.StretchFactor
 	e.Axis = c.Axis
 	e.Rate = c.Rate
+	e.RateCurve = c.RateCurve
+	e.RateCurveDuration = c.RateCurveDuration
 	e.MaxParticles = c.MaxParticles
+	e.Overflow = c.Overflow
 	e.MaxTotalParticles = c.MaxTotalParticles
 	e.LifetimeMin = c.LifetimeMin
 	e.LifetimeMax = c.LifetimeMax
@@ -1293,6 +1434,8 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.Damping = c.Damping
 	e.SizeMin = c.SizeMin
 	e.SizeMax = c.SizeMax
+	e.SizeScaleMin = c.SizeScaleMin
+	e.SizeScaleMax = c.SizeScaleMax
 	e.InitialRotationMin = c.InitialRotationMin
 	e.InitialRotationMax = c.InitialRotationMax
 	e.RotationSpeedMin = c.RotationSpeedMin
@@ -1301,9 +1444,13 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.AngularVelocityMax = c.AngularVelocityMax
 	e.AlignToVelocity = c.AlignToVelocity
 	e.SizeCurve = c.SizeCurve
+	e.SizeCurveMax = c.SizeCurveMax
 	e.AlphaCurve = c.AlphaCurve
+	e.AlphaCurveMax = c.AlphaCurveMax
 	e.RotationCurve = c.RotationCurve
+	e.RotationCurveMax = c.RotationCurveMax
 	e.ColorCurve = c.ColorCurve
+	e.StartColor = c.StartColor
 	e.Color = c.Color
 	e.Flipbook = c.Flipbook
 	e.CollisionRadius = c.CollisionRadius
@@ -1331,6 +1478,15 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 
 	if len(e.Colliders) > 0 && e.count > 0 {
 		e.ensureInContact(max(cap(e.pos), e.count))
+	}
+	if e.Overflow == OverflowKillOldest && e.count > 0 && len(e.spawnSeq) < e.count {
+		e.ensureSpawnSeq(max(cap(e.pos), e.count))
+		for i := range e.count {
+			if e.spawnSeq[i] == 0 {
+				e.nextSeq++
+				e.spawnSeq[i] = e.nextSeq
+			}
+		}
 	}
 
 	if e.Trail != nil {
@@ -1482,9 +1638,14 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	}
 
 	hasSizeCurve := len(e.SizeCurve) > 0
+	hasSizeCurveMax := len(e.SizeCurveMax) > 0
 	hasAlphaCurve := len(e.AlphaCurve) > 0
+	hasAlphaCurveMax := len(e.AlphaCurveMax) > 0
 	hasColorCurve := len(e.ColorCurve) > 0
 	hasRotCurve := len(e.RotationCurve) > 0
+	hasRotCurveMax := len(e.RotationCurveMax) > 0
+	hasMaxCurves := hasSizeCurveMax || hasAlphaCurveMax || hasRotCurveMax
+	hasPerParticleColor := len(e.colorMode) > 0
 	hasFlipbook := e.Flipbook.Active()
 	hasTrails := e.Trail != nil || len(e.particleTrails) > 0
 	var trailMaxPts int
@@ -1600,6 +1761,19 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 						e.anchorPos[i] = e.anchorPos[n]
 						e.hasAnchor[i] = e.hasAnchor[n]
 					}
+					if len(e.spawnSeq) > n {
+						e.spawnSeq[i] = e.spawnSeq[n]
+					}
+					if len(e.sizeScale) > n {
+						e.sizeScale[i] = e.sizeScale[n]
+					}
+					if len(e.startColor) > n {
+						e.startColor[i] = e.startColor[n]
+						e.colorMode[i] = e.colorMode[n]
+					}
+					if len(e.curveFactor) > n {
+						e.curveFactor[i] = e.curveFactor[n]
+					}
 				}
 				if budget != nil && budget.total > 0 {
 					budget.total--
@@ -1617,41 +1791,48 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 		// Phase 2: every surviving particle is independent; run fast specialized or parallel update.
 		if n > 0 {
 			sp := step3DParams{
-				dtSec:          dtSec,
-				gx:             gx,
-				gy:             gy,
-				gz:             gz,
-				damp:           damp,
-				hasGravity:     hasGravity,
-				hasDrag:        hasDrag,
-				hasRadial:      hasRadial,
-				hasTangential:  hasTangential,
-				hasDamping:     hasDamping,
-				hasOrbit:       hasOrbit,
-				hasAttractors:  hasAttractors,
-				hasTurbulence:  hasTurbulence,
-				hasSizeCurve:   hasSizeCurve,
-				hasAlphaCurve:  hasAlphaCurve,
-				hasColorCurve:  hasColorCurve,
-				hasRotCurve:    hasRotCurve,
-				hasOrientTrack: hasOrientTrack,
-				alignVel:       alignVel,
-				hasFlipbook:    hasFlipbook,
-				reduceFlashes:  reduceFlashes,
-				isLocal:        isLocal,
-				hasLocalRot:    hasLocalRot,
-				baseColor:      baseColor,
-				baseColorAlpha: baseColorAlpha,
-				localMat:       localMat,
-				invLocalMat:    invLocalMat,
-				curveOrigin:    curveOrigin,
-				curveAxis:      curveAxis,
-				sizeC:          prepFloatCurve(e.SizeCurve),
-				alphaC:         prepFloatCurve(e.AlphaCurve),
-				colorC:         prepColorCurve(e.ColorCurve),
-				rotC:           prepFloatCurve(e.RotationCurve),
+				dtSec:               dtSec,
+				gx:                  gx,
+				gy:                  gy,
+				gz:                  gz,
+				damp:                damp,
+				hasGravity:          hasGravity,
+				hasDrag:             hasDrag,
+				hasRadial:           hasRadial,
+				hasTangential:       hasTangential,
+				hasDamping:          hasDamping,
+				hasOrbit:            hasOrbit,
+				hasAttractors:       hasAttractors,
+				hasTurbulence:       hasTurbulence,
+				hasSizeCurve:        hasSizeCurve,
+				hasSizeCurveMax:     hasSizeCurveMax,
+				hasAlphaCurve:       hasAlphaCurve,
+				hasAlphaCurveMax:    hasAlphaCurveMax,
+				hasColorCurve:       hasColorCurve,
+				hasRotCurve:         hasRotCurve,
+				hasRotCurveMax:      hasRotCurveMax,
+				hasPerParticleColor: hasPerParticleColor,
+				hasOrientTrack:      hasOrientTrack,
+				alignVel:            alignVel,
+				hasFlipbook:         hasFlipbook,
+				reduceFlashes:       reduceFlashes,
+				isLocal:             isLocal,
+				hasLocalRot:         hasLocalRot,
+				baseColor:           baseColor,
+				baseColorAlpha:      baseColorAlpha,
+				localMat:            localMat,
+				invLocalMat:         invLocalMat,
+				curveOrigin:         curveOrigin,
+				curveAxis:           curveAxis,
+				sizeC:               prepFloatCurve(e.SizeCurve),
+				sizeCMax:            prepFloatCurve(e.SizeCurveMax),
+				alphaC:              prepFloatCurve(e.AlphaCurve),
+				alphaCMax:           prepFloatCurve(e.AlphaCurveMax),
+				colorC:              prepColorCurve(e.ColorCurve),
+				rotC:                prepFloatCurve(e.RotationCurve),
+				rotCMax:             prepFloatCurve(e.RotationCurveMax),
 			}
-			if !hasVelCurves && !hasAttractors && !hasTurbulence && !hasOrientTrack && !hasFlipbook && !reduceFlashes {
+			if !hasVelCurves && !hasAttractors && !hasTurbulence && !hasOrientTrack && !hasFlipbook && !reduceFlashes && !hasMaxCurves && !hasPerParticleColor {
 				if workers := particleWorkers(n, 16384); workers > 1 {
 					spHeap := sp
 					var wg sync.WaitGroup
@@ -1912,8 +2093,20 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				}
 			}
 
-			if hasSizeCurve {
-				size[i] = baseSize[i] * e.SizeCurve.At(t)
+			var cf float32
+			if len(e.curveFactor) > i {
+				cf = e.curveFactor[i]
+			}
+			if hasSizeCurve || hasSizeCurveMax {
+				szLo := float32(1)
+				if hasSizeCurve {
+					szLo = e.SizeCurve.At(t)
+				}
+				if hasSizeCurveMax {
+					szHi := e.SizeCurveMax.At(t)
+					szLo += (szHi - szLo) * cf
+				}
+				size[i] = baseSize[i] * szLo
 			} else {
 				size[i] = baseSize[i]
 			}
@@ -1922,12 +2115,31 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			if hasAlphaCurve {
 				al = e.AlphaCurve.At(t)
 			}
+			if hasAlphaCurveMax {
+				alHi := e.AlphaCurveMax.At(t)
+				al += (alHi - al) * cf
+			}
 			c := baseColor
-			if hasColorCurve {
-				c = e.ColorCurve.At(t)
+			var cm uint8
+			if hasPerParticleColor && len(e.colorMode) > i {
+				cm = e.colorMode[i]
+			}
+			if cm == colorModeOverride {
+				c = e.startColor[i]
 				al *= float32(c&0xff) / 255
 			} else {
-				al *= baseColorAlpha
+				if hasColorCurve {
+					c = e.ColorCurve.At(t)
+					if cm == colorModeMultiply {
+						c = multiplyColorRGBA(c, e.startColor[i])
+					}
+					al *= float32(c&0xff) / 255
+				} else if cm == colorModeMultiply {
+					c = multiplyColorRGBA(c, e.startColor[i])
+					al *= float32(c&0xff) / 255
+				} else {
+					al *= baseColorAlpha
+				}
 			}
 			if reduceFlashes {
 				c = flashcolor.DesaturateRed(c)
@@ -1937,8 +2149,17 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			alpha[i] = clamp01(al)
 
 			r := initRot[i] + rotSpeed[i]*a
-			if hasRotCurve {
-				r += e.RotationCurve.At(t)
+			if hasRotCurve || hasRotCurveMax {
+				var rLo float32
+				if hasRotCurve {
+					rLo = e.RotationCurve.At(t)
+				}
+				if hasRotCurveMax {
+					rHi := e.RotationCurveMax.At(t)
+					r += rLo + (rHi-rLo)*cf
+				} else {
+					r += rLo
+				}
 			}
 			rot[i] = r
 
@@ -2016,23 +2237,16 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 		}
 	}
 
-	if emit && e.Rate > 0 && !isBadFloat(e.Rate) {
-		e.emitAcc += float64(e.Rate) * dt.Seconds()
-		if e.emitAcc >= 1 {
-			emitN := int(e.emitAcc)
-			e.emitAcc -= float64(emitN)
-			room := e.maxParticles() - e.count
-			if emitN > room {
-				emitN = room
-			}
-			if budget != nil && (e.MaxTotalParticles > 0 || e.subDepth > 0) {
-				bRoom := budget.limit - budget.total
-				if emitN > bRoom {
-					emitN = bRoom
+	if emit {
+		if rate := effectiveRate(e.Rate, e.RateCurve, e.RateCurveDuration, e.elapsed, dt); rate > 0 {
+			e.emitAcc += rate * dt.Seconds()
+			if e.emitAcc >= 1 {
+				emitN := int(e.emitAcc)
+				e.emitAcc -= float64(emitN)
+				emitN = e.prepareEmitSlots(emitN, constCount, budget)
+				if emitN > 0 {
+					e.emitBatchWithParams(emitN, math3d.Vec3{}, false, math3d.Vec3{}, budget, EmitParams3D{})
 				}
-			}
-			if emitN > 0 {
-				e.emitBatchWithBudget(emitN, math3d.Vec3{}, false, math3d.Vec3{}, budget)
 			}
 		}
 	}
@@ -2081,6 +2295,19 @@ func (e *Emitter3D) swapRemoveAt(i, last, constCount int) {
 		e.particleTrails[i] = e.particleTrails[last]
 		e.particleTrails[last] = nil
 	}
+	if len(e.spawnSeq) > last {
+		e.spawnSeq[i] = e.spawnSeq[last]
+	}
+	if len(e.sizeScale) > last {
+		e.sizeScale[i] = e.sizeScale[last]
+	}
+	if len(e.startColor) > last {
+		e.startColor[i] = e.startColor[last]
+		e.colorMode[i] = e.colorMode[last]
+	}
+	if len(e.curveFactor) > last {
+		e.curveFactor[i] = e.curveFactor[last]
+	}
 	if constCount > 0 && e.constSubStride > 0 {
 		dstBase := i * e.constSubStride
 		srcBase := last * e.constSubStride
@@ -2090,8 +2317,155 @@ func (e *Emitter3D) swapRemoveAt(i, last, constCount int) {
 	}
 }
 
-// Burst immediately emits up to count particles without waiting for Step or requiring Rate > 0, stopping at MaxParticles. When ReduceFlashes reports true, bursts are rate-limited to at most MaxReducedBurstsPerSecond per simulated second.
+func (e *Emitter3D) prepareEmitSlots(want, constCount int, budget *subEmitterBudget) int {
+	if want <= 0 {
+		return 0
+	}
+	maxP := e.maxParticles()
+	if e.Overflow == OverflowKillOldest {
+		maxAllowed := maxP
+		if budget != nil && (e.MaxTotalParticles > 0 || e.subDepth > 0) {
+			bAvail := e.count + max(0, budget.limit-budget.total)
+			if bAvail < maxAllowed {
+				maxAllowed = bAvail
+			}
+		}
+		if want > maxAllowed {
+			want = maxAllowed
+		}
+		if want <= 0 {
+			return 0
+		}
+		if needEvict := e.count + want - maxAllowed; needEvict > 0 {
+			e.evictOldest(needEvict, constCount, budget)
+		}
+		return want
+	}
+	room := maxP - e.count
+	if want > room {
+		want = room
+	}
+	if budget != nil && (e.MaxTotalParticles > 0 || e.subDepth > 0) {
+		bRoom := budget.limit - budget.total
+		if want > bRoom {
+			want = bRoom
+		}
+	}
+	if want <= 0 {
+		return 0
+	}
+	return want
+}
+
+func (e *Emitter3D) evictOldest(needEvict, constCount int, budget *subEmitterBudget) {
+	if needEvict <= 0 || e.count <= 0 {
+		return
+	}
+	if needEvict >= e.count {
+		for i := 0; i < e.count && i < len(e.particleTrails); i++ {
+			if tr := e.particleTrails[i]; tr != nil {
+				e.releaseTrail3D(tr)
+				e.particleTrails[i] = nil
+			}
+		}
+		if len(e.inContact) > 0 {
+			clear(e.inContact[:min(e.count, len(e.inContact))])
+		}
+		if budget != nil {
+			budget.total = max(0, budget.total-e.count)
+		}
+		e.count = 0
+		e.sorted = false
+		return
+	}
+	if len(e.spawnSeq) < e.count {
+		e.ensureSpawnSeq(max(cap(e.pos), e.count))
+		for i := range e.count {
+			if e.spawnSeq[i] == 0 {
+				e.nextSeq++
+				e.spawnSeq[i] = e.nextSeq
+			}
+		}
+	}
+	e.sorted = false
+	older := func(a, b int) bool {
+		if e.age[a] != e.age[b] {
+			return e.age[a] > e.age[b]
+		}
+		return e.spawnSeq[a] < e.spawnSeq[b]
+	}
+	if needEvict <= 32 || e.count <= 64 {
+		for range needEvict {
+			best := 0
+			for i := 1; i < e.count; i++ {
+				if older(i, best) {
+					best = i
+				}
+			}
+			if best < len(e.particleTrails) && e.particleTrails[best] != nil {
+				e.releaseTrail3D(e.particleTrails[best])
+				e.particleTrails[best] = nil
+			}
+			e.count--
+			e.swapRemoveAt(best, e.count, constCount)
+			if budget != nil && budget.total > 0 {
+				budget.total--
+			}
+		}
+		return
+	}
+	n := e.count
+	e.ensureSortScratch(n)
+	order := e.sortOrder[:n]
+	for i := range n {
+		order[i] = int32(i)
+	}
+	slices.SortFunc(order, func(a, b int32) int {
+		ia, ib := int(a), int(b)
+		if e.age[ia] != e.age[ib] {
+			if e.age[ia] > e.age[ib] {
+				return -1
+			}
+			return 1
+		}
+		if e.spawnSeq[ia] < e.spawnSeq[ib] {
+			return -1
+		}
+		if e.spawnSeq[ia] > e.spawnSeq[ib] {
+			return 1
+		}
+		return 0
+	})
+	cutIdx := int(order[needEvict-1])
+	cutAge := e.age[cutIdx]
+	cutSeq := e.spawnSeq[cutIdx]
+	removed := 0
+	for i := 0; i < e.count && removed < needEvict; {
+		if e.age[i] > cutAge || (e.age[i] == cutAge && e.spawnSeq[i] <= cutSeq) {
+			if i < len(e.particleTrails) && e.particleTrails[i] != nil {
+				e.releaseTrail3D(e.particleTrails[i])
+				e.particleTrails[i] = nil
+			}
+			e.count--
+			e.swapRemoveAt(i, e.count, constCount)
+			if budget != nil && budget.total > 0 {
+				budget.total--
+			}
+			removed++
+			continue
+		}
+		i++
+	}
+}
+
+// Burst immediately emits up to count particles without waiting for Step or requiring Rate > 0, respecting MaxParticles and Overflow. When ReduceFlashes reports true, bursts are rate-limited to at most MaxReducedBurstsPerSecond per simulated second.
 func (e *Emitter3D) Burst(count int) {
+	e.Emit(count, EmitParams3D{})
+}
+
+// Emit immediately emits up to count particles with per-call overrides in p while leaving the emitter's own Position and configuration unchanged.
+// It respects MaxParticles, Overflow, the hierarchy budget, and ReduceFlashes identically to Burst.
+func (e *Emitter3D) Emit(count int, p EmitParams3D) {
 	if count <= 0 {
 		return
 	}
@@ -2104,14 +2478,29 @@ func (e *Emitter3D) Burst(count int) {
 		}
 		budget = &b
 	}
-	room := e.maxParticles() - e.count
-	if count > room {
-		count = room
-	}
-	if budget != nil && (e.MaxTotalParticles > 0 || e.subDepth > 0) {
-		bRoom := budget.limit - budget.total
-		if count > bRoom {
-			count = bRoom
+	// Check capacity availability before consuming a ReduceFlashes burst slot.
+	maxP := e.maxParticles()
+	if e.Overflow == OverflowKillOldest {
+		maxAllowed := maxP
+		if budget != nil && (e.MaxTotalParticles > 0 || e.subDepth > 0) {
+			bAvail := e.count + max(0, budget.limit-budget.total)
+			if bAvail < maxAllowed {
+				maxAllowed = bAvail
+			}
+		}
+		if count > maxAllowed {
+			count = maxAllowed
+		}
+	} else {
+		room := maxP - e.count
+		if count > room {
+			count = room
+		}
+		if budget != nil && (e.MaxTotalParticles > 0 || e.subDepth > 0) {
+			bRoom := budget.limit - budget.total
+			if count > bRoom {
+				count = bRoom
+			}
 		}
 	}
 	if count <= 0 {
@@ -2120,8 +2509,12 @@ func (e *Emitter3D) Burst(count int) {
 	if e.ReduceFlashes != nil && e.ReduceFlashes() && !allowReducedBurst(&e.burstTimes, e.elapsed) {
 		return
 	}
+	count = e.prepareEmitSlots(count, e.constSubStride, budget)
+	if count <= 0 {
+		return
+	}
 	e.sorted = false
-	e.emitBatchWithBudget(count, math3d.Vec3{}, false, math3d.Vec3{}, budget)
+	e.emitBatchWithParams(count, math3d.Vec3{}, false, math3d.Vec3{}, budget, p)
 }
 
 // Count returns the number of currently live particles owned directly by e.
@@ -2222,6 +2615,7 @@ func (e *Emitter3D) Particle(i int) Particle3D {
 		Age:         time.Duration(float64(e.age[i]) * float64(time.Second)),
 		Lifetime:    time.Duration(float64(e.life[i]) * float64(time.Second)),
 		Size:        e.size[i],
+		SizeScale:   e.sizeScaleAt(i),
 		Alpha:       e.alpha[i],
 		Rotation:    e.rot[i],
 		Color:       (c & 0xffffff00) | core.Color(aByte),
@@ -2229,6 +2623,13 @@ func (e *Emitter3D) Particle(i int) Particle3D {
 		Frame:       fIdx,
 		UVRect:      uv,
 	}
+}
+
+func (e *Emitter3D) sizeScaleAt(i int) math3d.Vec3 {
+	if i < len(e.sizeScale) {
+		return e.sizeScale[i]
+	}
+	return math3d.Vec3{X: 1, Y: 1, Z: 1}
 }
 
 func (e *Emitter3D) particleOrientationAt(i int) math3d.Quat {
@@ -2337,6 +2738,7 @@ func (e *Emitter3D) Clear() {
 		clear(e.inContact[:min(e.count, len(e.inContact))])
 	}
 	e.count = 0
+	e.nextSeq = 0
 	e.emitAcc = 0
 	e.elapsed = 0
 	e.burstTimes = e.burstTimes[:0]
@@ -2493,6 +2895,7 @@ func (e *Emitter3D) appendQuadInstances(dst []byte, camRight, camUp math3d.Vec3,
 
 	useOrder := e.sorted && len(e.sortOrder) >= n
 	hasFlipbook := withFlipbook && e.Flipbook.Active()
+	hasSizeScale := len(e.sizeScale) >= n
 
 	pp := packQuadParams{
 		cRight:        cRight,
@@ -2510,6 +2913,7 @@ func (e *Emitter3D) appendQuadInstances(dst []byte, camRight, camUp math3d.Vec3,
 		useOrder:      useOrder,
 		withFlipbook:  withFlipbook,
 		hasFlipbook:   hasFlipbook,
+		hasSizeScale:  hasSizeScale,
 	}
 	if workers := particleWorkers(n, 16384); workers > 1 {
 		ppHeap := pp
@@ -2592,6 +2996,11 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte) []byte {
 		if !(sz > 0) {
 			sz = 0
 		}
+		scaleVec := math3d.Vec3{X: sz, Y: sz, Z: sz}
+		if idx < len(e.sizeScale) {
+			ss := e.sizeScale[idx]
+			scaleVec = math3d.Vec3{X: sz * ss.X, Y: sz * ss.Y, Z: sz * ss.Z}
+		}
 		q := e.particleOrientationAt(idx)
 		if isLocal && hasLocalRot {
 			q = localQuat.Mul(q).Norm()
@@ -2599,7 +3008,7 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte) []byte {
 		m := math3d.Transform{
 			Pos:   p,
 			Rot:   q,
-			Scale: math3d.Vec3{X: sz, Y: sz, Z: sz},
+			Scale: scaleVec,
 		}.ToMat4()
 
 		c := e.color[idx]
@@ -2682,6 +3091,57 @@ func (e *Emitter3D) initRNG() {
 	}
 }
 
+func (e *Emitter3D) hasSizeScale() bool {
+	return e.SizeScaleMin != (math3d.Vec3{}) || e.SizeScaleMax != (math3d.Vec3{})
+}
+
+func (e *Emitter3D) hasMaxCurves() bool {
+	return len(e.SizeCurveMax) > 0 || len(e.AlphaCurveMax) > 0 || len(e.RotationCurveMax) > 0
+}
+
+func (e *Emitter3D) ensureSpawnSeq(want int) {
+	if want <= 0 || len(e.spawnSeq) >= want {
+		return
+	}
+	next := make([]uint64, want)
+	copy(next, e.spawnSeq[:min(e.count, len(e.spawnSeq))])
+	e.spawnSeq = next
+}
+
+func (e *Emitter3D) ensureSizeScale(want int) {
+	if want <= 0 || len(e.sizeScale) >= want {
+		return
+	}
+	next := make([]math3d.Vec3, want)
+	nCopy := min(e.count, len(e.sizeScale))
+	copy(next, e.sizeScale[:nCopy])
+	for i := nCopy; i < e.count; i++ {
+		next[i] = math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	e.sizeScale = next
+}
+
+func (e *Emitter3D) ensureStartColor(want int) {
+	if want <= 0 || len(e.startColor) >= want {
+		return
+	}
+	nextCol := make([]core.Color, want)
+	nextMode := make([]uint8, want)
+	copy(nextCol, e.startColor[:min(e.count, len(e.startColor))])
+	copy(nextMode, e.colorMode[:min(e.count, len(e.colorMode))])
+	e.startColor = nextCol
+	e.colorMode = nextMode
+}
+
+func (e *Emitter3D) ensureCurveFactor(want int) {
+	if want <= 0 || len(e.curveFactor) >= want {
+		return
+	}
+	next := make([]float32, want)
+	copy(next, e.curveFactor[:min(e.count, len(e.curveFactor))])
+	e.curveFactor = next
+}
+
 func (e *Emitter3D) ensureInContact(want int) {
 	if want <= 0 || len(e.inContact) >= want {
 		return
@@ -2707,6 +3167,18 @@ func (e *Emitter3D) ensureCap(want int) {
 		}
 		if len(e.Colliders) > 0 && len(e.inContact) < cap(e.pos) {
 			e.ensureInContact(cap(e.pos))
+		}
+		if e.Overflow == OverflowKillOldest && len(e.spawnSeq) < cap(e.pos) {
+			e.ensureSpawnSeq(cap(e.pos))
+		}
+		if e.hasSizeScale() && len(e.sizeScale) < cap(e.pos) {
+			e.ensureSizeScale(cap(e.pos))
+		}
+		if len(e.StartColor) > 0 && len(e.startColor) < cap(e.pos) {
+			e.ensureStartColor(cap(e.pos))
+		}
+		if e.hasMaxCurves() && len(e.curveFactor) < cap(e.pos) {
+			e.ensureCurveFactor(cap(e.pos))
 		}
 		if e.subDepth > 0 && e.Space == SpaceLocal && len(e.anchorPos) < cap(e.pos) {
 			nextPos := make([]math3d.Vec3, cap(e.pos))
@@ -2770,6 +3242,29 @@ func (e *Emitter3D) ensureCap(want int) {
 		next := make([]bool, newCap)
 		copy(next, e.inContact[:min(e.count, len(e.inContact))])
 		e.inContact = next
+	}
+	if e.Overflow == OverflowKillOldest || len(e.spawnSeq) > 0 {
+		next := make([]uint64, newCap)
+		copy(next, e.spawnSeq[:min(e.count, len(e.spawnSeq))])
+		e.spawnSeq = next
+	}
+	if e.hasSizeScale() || len(e.sizeScale) > 0 {
+		next := make([]math3d.Vec3, newCap)
+		nCopy := min(e.count, len(e.sizeScale))
+		copy(next, e.sizeScale[:nCopy])
+		for i := nCopy; i < e.count; i++ {
+			next[i] = math3d.Vec3{X: 1, Y: 1, Z: 1}
+		}
+		e.sizeScale = next
+	}
+	if len(e.StartColor) > 0 || len(e.startColor) > 0 {
+		e.startColor = growCol(e.startColor)
+		nextMode := make([]uint8, newCap)
+		copy(nextMode, e.colorMode[:min(e.count, len(e.colorMode))])
+		e.colorMode = nextMode
+	}
+	if e.hasMaxCurves() || len(e.curveFactor) > 0 {
+		e.curveFactor = growF32(e.curveFactor)
 	}
 	if (e.subDepth > 0 && e.Space == SpaceLocal) || len(e.anchorPos) > 0 {
 		e.anchorPos = growVec3(e.anchorPos)
@@ -2877,16 +3372,7 @@ func (e *Emitter3D) triggerOneSubEmitter3D(idx int, rule SubEmitterRule3D, amoun
 		return
 	}
 	ch := e.ensureChildEmitter3D(idx, rule)
-	room := ch.maxParticles() - ch.count
-	if amount > room {
-		amount = room
-	}
-	if budget != nil {
-		bRoom := budget.limit - budget.total
-		if amount > bRoom {
-			amount = bRoom
-		}
-	}
+	amount = ch.prepareEmitSlots(amount, ch.constSubStride, budget)
 	if amount <= 0 {
 		return
 	}
@@ -2897,12 +3383,31 @@ func (e *Emitter3D) triggerOneSubEmitter3D(idx int, rule SubEmitterRule3D, amoun
 		inherit = 0
 	}
 	iv := worldVel.Scale(inherit)
-	ch.emitBatchWithBudget(amount, iv, ch.Space == SpaceLocal, worldPos, budget)
+	ch.emitBatchWithParams(amount, iv, ch.Space == SpaceLocal, worldPos, budget, EmitParams3D{})
 }
 
-func (e *Emitter3D) emitBatchWithBudget(n int, inheritWorldVel math3d.Vec3, anchorLocal bool, anchorOrigin math3d.Vec3, budget *subEmitterBudget) {
+func nextAxisScale3D(rng *rand.Rand, lo, hi float32) float32 {
+	if isBadFloat(lo) || lo < 0 {
+		lo = 0
+	}
+	if isBadFloat(hi) || hi < 0 {
+		hi = 0
+	}
+	if lo == 0 && hi == 0 {
+		return 1
+	}
+	if hi <= lo {
+		return lo
+	}
+	return randFloat32(rng, lo, hi)
+}
+
+func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anchorLocal bool, anchorOrigin math3d.Vec3, budget *subEmitterBudget, params EmitParams3D) {
 	e.initRNG()
 	e.ensureCap(e.count + n)
+	if params.Color != 0 && len(e.startColor) < cap(e.pos) {
+		e.ensureStartColor(cap(e.pos))
+	}
 
 	constCount := 0
 	hasSubs := len(e.SubEmitters) > 0 && e.subDepth < maxSubEmitterDepth3D
@@ -2938,27 +3443,40 @@ func (e *Emitter3D) emitBatchWithBudget(n int, inheritWorldVel math3d.Vec3, anch
 	oneMinusCosSpread := float64(1 - math.Cos(float64(spread)))
 
 	hasSizeCurve := len(e.SizeCurve) > 0
+	hasSizeCurveMax := len(e.SizeCurveMax) > 0
 	sizeAt0 := float32(1)
 	if hasSizeCurve {
 		sizeAt0 = e.SizeCurve.At(0)
 	}
-	alphaAt0 := float32(1)
-	if len(e.AlphaCurve) > 0 {
-		alphaAt0 = e.AlphaCurve.At(0)
+	sizeMaxAt0 := float32(1)
+	if hasSizeCurveMax {
+		sizeMaxAt0 = e.SizeCurveMax.At(0)
 	}
-	colAt0 := e.baseColor()
+	hasAlphaCurve := len(e.AlphaCurve) > 0
+	hasAlphaCurveMax := len(e.AlphaCurveMax) > 0
+	alphaCurveAt0 := float32(1)
+	if hasAlphaCurve {
+		alphaCurveAt0 = e.AlphaCurve.At(0)
+	}
+	alphaCurveMaxAt0 := float32(1)
+	if hasAlphaCurveMax {
+		alphaCurveMaxAt0 = e.AlphaCurveMax.At(0)
+	}
+	baseColAt0 := e.baseColor()
 	if len(e.ColorCurve) > 0 {
-		colAt0 = e.ColorCurve.At(0)
+		baseColAt0 = e.ColorCurve.At(0)
 	}
-	alphaAt0 = clamp01(alphaAt0 * float32(colAt0&0xff) / 255)
-	if e.ReduceFlashes != nil && e.ReduceFlashes() {
-		colAt0 = flashcolor.DesaturateRed(colAt0)
-		alphaAt0 = min(alphaAt0, ReducedFlashAlpha)
-	}
+	reduceFlashes := e.ReduceFlashes != nil && e.ReduceFlashes()
 
+	hasRotCurve := len(e.RotationCurve) > 0
+	hasRotCurveMax := len(e.RotationCurveMax) > 0
 	rotAt0 := float32(0)
-	if len(e.RotationCurve) > 0 {
+	if hasRotCurve {
 		rotAt0 = e.RotationCurve.At(0)
+	}
+	rotMaxAt0 := float32(0)
+	if hasRotCurveMax {
+		rotMaxAt0 = e.RotationCurveMax.At(0)
 	}
 
 	sizeLo, sizeHi := e.SizeMin, e.SizeMax
@@ -2967,6 +3485,15 @@ func (e *Emitter3D) emitBatchWithBudget(n int, inheritWorldVel math3d.Vec3, anch
 	} else if sizeHi < sizeLo {
 		sizeHi = sizeLo
 	}
+
+	hasPosOverride := params.HasPosition && params.Position.IsFinite()
+	hasVelOverride := params.HasVelocity && params.Velocity.IsFinite()
+	hasSizeOverride := params.Size > 0 && !isBadFloat(params.Size)
+	hasLifeOverride := params.Lifetime > 0 && float32(params.Lifetime.Seconds()) > 0 && !isBadFloat(float32(params.Lifetime.Seconds()))
+	hasColorOverride := params.Color != 0
+	hasStartColor := len(e.StartColor) > 0
+	hasSizeScale := e.hasSizeScale()
+	hasMaxCurves := hasSizeCurveMax || hasAlphaCurveMax || hasRotCurveMax
 
 	hasAngVel := e.hasAngularVelocity()
 	hasFlipbook := e.Flipbook.Active()
@@ -2996,74 +3523,106 @@ func (e *Emitter3D) emitBatchWithBudget(n int, inheritWorldVel math3d.Vec3, anch
 		randDirAmt = 1
 	}
 
+	spawnOrigin := e.Position
+	if hasPosOverride {
+		spawnOrigin = params.Position
+	}
+
 	startIdx := e.count
 	for range n {
 		localOffset, shapeDir, radialDir, hasShapeDir, hasRadialDir := e.Shape.sample(e.rng, side, dir, fwd, useShapeNormal)
 
-		var velDir math3d.Vec3
-		if spherize == 0 {
-			if hasShapeDir {
+		var vel math3d.Vec3
+		if !hasVelOverride {
+			var velDir math3d.Vec3
+			if spherize == 0 {
+				if hasShapeDir {
+					if spread > 0 {
+						sSide, sDir, sFwd := emitterBasis(shapeDir, dir)
+						velDir = sampleConeDirection(e.rng, sSide, sDir, sFwd, oneMinusCosSpread)
+					} else {
+						velDir = shapeDir
+					}
+				} else if spread > 0 {
+					velDir = sampleConeDirection(e.rng, side, dir, fwd, oneMinusCosSpread)
+				} else {
+					velDir = dir
+				}
+			} else {
+				baseDir := dir
+				if hasShapeDir {
+					baseDir = shapeDir
+				}
+				if hasRadialDir {
+					if spherize >= 1 {
+						baseDir = radialDir
+					} else if u, ok := unitVec3(baseDir.Scale(1 - spherize).Add(radialDir.Scale(spherize))); ok {
+						baseDir = u
+					} else {
+						baseDir = radialDir
+					}
+				}
 				if spread > 0 {
-					sSide, sDir, sFwd := emitterBasis(shapeDir, dir)
+					sSide, sDir, sFwd := emitterBasis(baseDir, dir)
 					velDir = sampleConeDirection(e.rng, sSide, sDir, sFwd, oneMinusCosSpread)
 				} else {
-					velDir = shapeDir
+					velDir = baseDir
 				}
-			} else if spread > 0 {
-				velDir = sampleConeDirection(e.rng, side, dir, fwd, oneMinusCosSpread)
-			} else {
-				velDir = dir
 			}
-		} else {
-			baseDir := dir
-			if hasShapeDir {
-				baseDir = shapeDir
-			}
-			if hasRadialDir {
-				if spherize >= 1 {
-					baseDir = radialDir
-				} else if u, ok := unitVec3(baseDir.Scale(1 - spherize).Add(radialDir.Scale(spherize))); ok {
-					baseDir = u
+			if randDirAmt > 0 {
+				randDir := sampleUnitSphereDirection(e.rng)
+				if randDirAmt >= 1 {
+					velDir = randDir
+				} else if u, ok := unitVec3(velDir.Scale(1 - randDirAmt).Add(randDir.Scale(randDirAmt))); ok {
+					velDir = u
 				} else {
-					baseDir = radialDir
+					velDir = randDir
 				}
 			}
-			if spread > 0 {
-				sSide, sDir, sFwd := emitterBasis(baseDir, dir)
-				velDir = sampleConeDirection(e.rng, sSide, sDir, sFwd, oneMinusCosSpread)
-			} else {
-				velDir = baseDir
-			}
-		}
-		if randDirAmt > 0 {
-			randDir := sampleUnitSphereDirection(e.rng)
-			if randDirAmt >= 1 {
-				velDir = randDir
-			} else if u, ok := unitVec3(velDir.Scale(1 - randDirAmt).Add(randDir.Scale(randDirAmt))); ok {
-				velDir = u
-			} else {
-				velDir = randDir
-			}
-		}
 
-		speed := randFloat32(e.rng, e.SpeedMin, e.SpeedMax)
-		vel := velDir.Scale(speed)
+			speed := randFloat32(e.rng, e.SpeedMin, e.SpeedMax)
+			vel = velDir.Scale(speed)
+		}
 
 		var pos math3d.Vec3
 		if isLocal {
-			pos = localOffset
-			vel = vel.Add(localInheritVel)
+			if hasPosOverride {
+				pos = params.Position.Add(localOffset)
+			} else {
+				pos = localOffset
+			}
+			if hasVelOverride {
+				vel = params.Velocity
+			} else {
+				vel = vel.Add(localInheritVel)
+			}
 		} else {
 			if hasRot {
 				localOffset = rotM.MulVec3(localOffset)
-				vel = rotM.MulVec3(vel)
+				if !hasVelOverride {
+					vel = rotM.MulVec3(vel)
+				}
 			}
-			pos = e.Position.Add(localOffset)
-			vel = vel.Add(inheritWorldVel)
+			pos = spawnOrigin.Add(localOffset)
+			if hasVelOverride {
+				vel = params.Velocity
+			} else {
+				vel = vel.Add(inheritWorldVel)
+			}
 		}
 
-		lifeSec := e.nextLifetimeSec()
-		bSize := randFloat32(e.rng, sizeLo, sizeHi)
+		var lifeSec float32
+		if hasLifeOverride {
+			lifeSec = float32(params.Lifetime.Seconds())
+		} else {
+			lifeSec = e.nextLifetimeSec()
+		}
+		var bSize float32
+		if hasSizeOverride {
+			bSize = params.Size
+		} else {
+			bSize = randFloat32(e.rng, sizeLo, sizeHi)
+		}
 		iRot := randFloat32(e.rng, e.InitialRotationMin, e.InitialRotationMax)
 		rSpd := randFloat32(e.rng, e.RotationSpeedMin, e.RotationSpeedMax)
 
@@ -3076,24 +3635,72 @@ func (e *Emitter3D) emitBatchWithBudget(n int, inheritWorldVel math3d.Vec3, anch
 			}
 		}
 
-		q := math3d.QuatIdentity()
-		if e.AlignToVelocity {
-			if vDir, ok := unitVec3(vel); ok {
-				q = quatFromToUp(vDir)
-				if iRot+rotAt0 != 0 {
-					q = math3d.QuatFromAxisAngle(vDir, iRot+rotAt0).Mul(q).Norm()
-				}
-			}
-		} else if iRot+rotAt0 != 0 {
-			q = math3d.QuatFromAxisAngle(math3d.Vec3Up(), iRot+rotAt0)
-		}
-
 		var fStart, fCur int32
 		if hasFlipbook {
 			if e.Flipbook.RandomStart && totalFrames > 1 {
 				fStart = int32(e.rng.IntN(totalFrames))
 			}
 			fCur = int32(e.Flipbook.FrameIndex(0, 0, int(fStart)))
+		}
+
+		ss := math3d.Vec3{X: 1, Y: 1, Z: 1}
+		if hasSizeScale {
+			ss = math3d.Vec3{
+				X: nextAxisScale3D(e.rng, e.SizeScaleMin.X, e.SizeScaleMax.X),
+				Y: nextAxisScale3D(e.rng, e.SizeScaleMin.Y, e.SizeScaleMax.Y),
+				Z: nextAxisScale3D(e.rng, e.SizeScaleMin.Z, e.SizeScaleMax.Z),
+			}
+		}
+
+		var pStartCol core.Color
+		pColMode := colorModeNone
+		if hasColorOverride {
+			pStartCol = params.Color
+			pColMode = colorModeOverride
+		} else if hasStartColor {
+			pStartCol = e.StartColor.At(e.rng.Float32())
+			pColMode = colorModeMultiply
+		}
+
+		var cf float32
+		if hasMaxCurves {
+			cf = e.rng.Float32()
+		}
+
+		szMult := sizeAt0
+		if hasSizeCurveMax {
+			szMult += (sizeMaxAt0 - szMult) * cf
+		}
+		al0 := alphaCurveAt0
+		if hasAlphaCurveMax {
+			al0 += (alphaCurveMaxAt0 - al0) * cf
+		}
+		c0 := baseColAt0
+		if pColMode == colorModeOverride {
+			c0 = pStartCol
+		} else if pColMode == colorModeMultiply {
+			c0 = multiplyColorRGBA(c0, pStartCol)
+		}
+		al0 = clamp01(al0 * float32(c0&0xff) / 255)
+		if reduceFlashes {
+			c0 = flashcolor.DesaturateRed(c0)
+			al0 = min(al0, ReducedFlashAlpha)
+		}
+		r0 := rotAt0
+		if hasRotCurveMax {
+			r0 += (rotMaxAt0 - r0) * cf
+		}
+
+		q := math3d.QuatIdentity()
+		if e.AlignToVelocity {
+			if vDir, ok := unitVec3(vel); ok {
+				q = quatFromToUp(vDir)
+				if iRot+r0 != 0 {
+					q = math3d.QuatFromAxisAngle(vDir, iRot+r0).Mul(q).Norm()
+				}
+			}
+		} else if iRot+r0 != 0 {
+			q = math3d.QuatFromAxisAngle(math3d.Vec3Up(), iRot+r0)
 		}
 
 		idx := e.count
@@ -3109,16 +3716,30 @@ func (e *Emitter3D) emitBatchWithBudget(n int, inheritWorldVel math3d.Vec3, anch
 		e.baseSize[idx] = bSize
 		e.initRot[idx] = iRot
 		e.rotSpeed[idx] = rSpd
-		e.size[idx] = bSize * sizeAt0
-		e.rot[idx] = iRot + rotAt0
-		e.alpha[idx] = alphaAt0
-		e.color[idx] = colAt0
+		e.size[idx] = bSize * szMult
+		e.rot[idx] = iRot + r0
+		e.alpha[idx] = al0
+		e.color[idx] = c0
 		e.orient[idx] = q
 		e.angVel[idx] = av
 		e.frameStart[idx] = fStart
 		e.frameIdx[idx] = fCur
 		if len(e.inContact) > idx {
 			e.inContact[idx] = false
+		}
+		if len(e.spawnSeq) > idx {
+			e.nextSeq++
+			e.spawnSeq[idx] = e.nextSeq
+		}
+		if len(e.sizeScale) > idx {
+			e.sizeScale[idx] = ss
+		}
+		if len(e.startColor) > idx {
+			e.startColor[idx] = pStartCol
+			e.colorMode[idx] = pColMode
+		}
+		if len(e.curveFactor) > idx {
+			e.curveFactor[idx] = cf
 		}
 
 		if len(e.anchorPos) > idx {

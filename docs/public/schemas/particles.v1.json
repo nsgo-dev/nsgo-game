@@ -50,6 +50,17 @@
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
     },
+    "rateCurve": {
+      "description": "RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "rateCurveDuration": {
+      "description": "RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as \"1s\".",
+      "type": "string"
+    },
     "bursts": {
       "description": "Bursts schedules automatic bursts of particles at specific elapsed times during Update.",
       "type": "array",
@@ -62,6 +73,14 @@
       "type": "integer",
       "minimum": -9223372036854776000,
       "maximum": 9223372036854776000
+    },
+    "overflow": {
+      "description": "Overflow controls what happens when emission reaches maxParticles: \"drop\" (default) or \"killOldest\".",
+      "type": "string",
+      "enum": [
+        "drop",
+        "killOldest"
+      ]
     },
     "lifetimeMin": {
       "description": "LifetimeMin is the minimum particle lifetime as a Go duration string such as \"300ms\".",
@@ -151,6 +170,18 @@
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
     },
+    "scaleMin": {
+      "description": "ScaleMin is the minimum per-particle scale multiplier applied on top of sizeCurve.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "scaleMax": {
+      "description": "ScaleMax is the maximum per-particle scale multiplier applied on top of sizeCurve.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
     "initialRotationMin": {
       "description": "InitialRotationMin is the minimum starting particle rotation in radians.",
       "type": "number",
@@ -182,8 +213,22 @@
         "$ref": "#/definitions/FloatStopDoc"
       }
     },
+    "sizeCurveMax": {
+      "description": "SizeCurveMax, when set, forms the upper curve for random per-particle interpolation with sizeCurve.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
     "alphaCurve": {
       "description": "AlphaCurve fades each particle's opacity over its normalized lifetime in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "alphaCurveMax": {
+      "description": "AlphaCurveMax, when set, forms the upper curve for random per-particle interpolation with alphaCurve.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/FloatStopDoc"
@@ -196,8 +241,22 @@
         "$ref": "#/definitions/FloatStopDoc"
       }
     },
+    "rotationCurveMax": {
+      "description": "RotationCurveMax, when set, forms the upper curve for random per-particle interpolation with rotationCurve.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
     "colorCurve": {
       "description": "ColorCurve tints each particle over its normalized lifetime in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ColorStopDoc"
+      }
+    },
+    "startColor": {
+      "description": "StartColor is a gradient sampled once at a random point per particle at spawn and multiplied with colorCurve.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/ColorStopDoc"
@@ -412,7 +471,13 @@
           "type": "string"
         },
         "count": {
-          "description": "Count is the number of particles emitted on each firing.",
+          "description": "Count is the minimum number of particles emitted on each firing.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "countMax": {
+          "description": "CountMax, when greater than count, picks a uniform random integer count in [count, countMax] inclusive on each firing.",
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854776000
@@ -426,6 +491,12 @@
         "interval": {
           "description": "Interval is the delay between repeated firings as a Go duration string such as \"1s\".",
           "type": "string"
+        },
+        "probability": {
+          "description": "Probability is the chance in (0, 1] that each firing emits particles (0 and 1 always fire; skipped firings still count toward cycles).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         }
       },
       "additionalProperties": false
@@ -482,6 +553,17 @@
         "color": {
           "description": "Color is a quoted hex color string \"#rrggbb\" or \"#rrggbbaa\".",
           "type": "string"
+        },
+        "ease": {
+          "description": "Ease selects how the segment starting at this stop interpolates: \"linear\" (default), \"step\", \"smooth\", \"easeIn\" or \"easeOut\".",
+          "type": "string",
+          "enum": [
+            "linear",
+            "step",
+            "smooth",
+            "easeIn",
+            "easeOut"
+          ]
         }
       },
       "additionalProperties": false
@@ -530,6 +612,17 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "rateCurve": {
+          "description": "RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "rateCurveDuration": {
+          "description": "RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as \"1s\".",
+          "type": "string"
+        },
         "bursts": {
           "description": "Bursts schedules automatic bursts of particles at specific elapsed times during Update.",
           "type": "array",
@@ -542,6 +635,14 @@
           "type": "integer",
           "minimum": -9223372036854776000,
           "maximum": 9223372036854776000
+        },
+        "overflow": {
+          "description": "Overflow controls what happens when emission reaches maxParticles: \"drop\" (default) or \"killOldest\".",
+          "type": "string",
+          "enum": [
+            "drop",
+            "killOldest"
+          ]
         },
         "lifetimeMin": {
           "description": "LifetimeMin is the minimum particle lifetime as a Go duration string such as \"300ms\".",
@@ -631,6 +732,18 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "scaleMin": {
+          "description": "ScaleMin is the minimum per-particle scale multiplier applied on top of sizeCurve.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "scaleMax": {
+          "description": "ScaleMax is the maximum per-particle scale multiplier applied on top of sizeCurve.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
         "initialRotationMin": {
           "description": "InitialRotationMin is the minimum starting particle rotation in radians.",
           "type": "number",
@@ -662,8 +775,22 @@
             "$ref": "#/definitions/FloatStopDoc"
           }
         },
+        "sizeCurveMax": {
+          "description": "SizeCurveMax, when set, forms the upper curve for random per-particle interpolation with sizeCurve.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
         "alphaCurve": {
           "description": "AlphaCurve fades each particle's opacity over its normalized lifetime in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "alphaCurveMax": {
+          "description": "AlphaCurveMax, when set, forms the upper curve for random per-particle interpolation with alphaCurve.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/FloatStopDoc"
@@ -676,8 +803,22 @@
             "$ref": "#/definitions/FloatStopDoc"
           }
         },
+        "rotationCurveMax": {
+          "description": "RotationCurveMax, when set, forms the upper curve for random per-particle interpolation with rotationCurve.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
         "colorCurve": {
           "description": "ColorCurve tints each particle over its normalized lifetime in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ColorStopDoc"
+          }
+        },
+        "startColor": {
+          "description": "StartColor is a gradient sampled once at a random point per particle at spawn and multiplied with colorCurve.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/ColorStopDoc"
@@ -848,6 +989,17 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "ease": {
+          "description": "Ease selects how the segment starting at this stop interpolates: \"linear\" (default), \"step\", \"smooth\", \"easeIn\" or \"easeOut\".",
+          "type": "string",
+          "enum": [
+            "linear",
+            "step",
+            "smooth",
+            "easeIn",
+            "easeOut"
+          ]
         }
       },
       "additionalProperties": false

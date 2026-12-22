@@ -85,6 +85,7 @@ func TestFastYAMLMatchesSlow(t *testing.T) {
 		{"new_rect_outline_transform", "version: 1\nshape:\n  kind: rect\n  width: 20\n  height: 10\n  emitFrom: outline\n  offset:\n    x: 4\n    y: -2\n  rotation: 0.5\n  scale:\n    x: 2\n    y: 1\n"},
 		{"new_points_shape", "version: 1\nshape:\n  kind: points\n  points:\n    - x: 1\n      y: 2\n"},
 		{"new_image_shape", "version: 1\nshape:\n  kind: image\n  path: sprites/a.png\n  alphaThreshold: 0.5\n  outline: true\n"},
+		{"new_emission_controls", "version: 1\nrate: 100\nrateCurve:\n  - t: 0\n    value: 0\n    ease: smooth\n  - t: 1\n    value: 1\nrateCurveDuration: 1s\noverflow: killOldest\nscaleMin: 0.5\nscaleMax: 1.5\nbursts:\n  - time: 100ms\n    count: 2\n    countMax: 5\n    probability: 0.5\n    cycles: 3\n    interval: 200ms\nsizeCurveMax:\n  - t: 0\n    value: 2\n    ease: easeOut\n  - t: 1\n    value: 0\nstartColor:\n  - t: 0\n    color: \"#ff0000ff\"\n    ease: step\n  - t: 1\n    color: \"#0000ffff\"\n"},
 	}
 
 	for _, tc := range cases {

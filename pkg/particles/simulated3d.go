@@ -101,13 +101,22 @@ func (s *SimulatedEmitter3D) Advance(dt time.Duration) {
 	s.cpu.Advance(dt)
 }
 
-// Burst emits up to count particles at once, stopping at the simulator's MaxParticles.
+// Burst emits up to count particles at once, respecting MaxParticles and Overflow.
 func (s *SimulatedEmitter3D) Burst(count int) {
 	if s.gpuEmit != nil {
 		s.gpuEmit.Burst(count)
 		return
 	}
 	s.cpu.Burst(count)
+}
+
+// Emit emits up to count particles with per-call overrides in p while leaving the emitter's own transform and configuration unchanged.
+func (s *SimulatedEmitter3D) Emit(count int, p EmitParams3D) {
+	if s.gpuEmit != nil {
+		s.gpuEmit.Emit(count, p)
+		return
+	}
+	s.cpu.Emit(count, p)
 }
 
 // Count returns the number of live particles.

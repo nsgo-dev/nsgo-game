@@ -198,7 +198,10 @@ type config3DDoc struct {
 	StretchFactor        float32           `json:"stretchFactor,omitempty" yaml:"stretchFactor,omitempty"`
 	Axis                 *vec3Doc          `json:"axis,omitempty" yaml:"axis,omitempty"`
 	Rate                 float32           `json:"rate,omitempty" yaml:"rate,omitempty"`
+	RateCurve            []floatStopDoc    `json:"rateCurve,omitempty" yaml:"rateCurve,omitempty"`
+	RateCurveDuration    docDuration       `json:"rateCurveDuration,omitempty" yaml:"rateCurveDuration,omitempty"`
 	MaxParticles         docInt            `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
+	Overflow             string            `json:"overflow,omitempty" yaml:"overflow,omitempty"`
 	MaxTotalParticles    docInt            `json:"maxTotalParticles,omitempty" yaml:"maxTotalParticles,omitempty"`
 	LifetimeMin          docDuration       `json:"lifetimeMin,omitempty" yaml:"lifetimeMin,omitempty"`
 	LifetimeMax          docDuration       `json:"lifetimeMax,omitempty" yaml:"lifetimeMax,omitempty"`
@@ -213,6 +216,8 @@ type config3DDoc struct {
 	Damping              []floatStopDoc    `json:"damping,omitempty" yaml:"damping,omitempty"`
 	SizeMin              float32           `json:"sizeMin,omitempty" yaml:"sizeMin,omitempty"`
 	SizeMax              float32           `json:"sizeMax,omitempty" yaml:"sizeMax,omitempty"`
+	SizeScaleMin         *vec3Doc          `json:"sizeScaleMin,omitempty" yaml:"sizeScaleMin,omitempty"`
+	SizeScaleMax         *vec3Doc          `json:"sizeScaleMax,omitempty" yaml:"sizeScaleMax,omitempty"`
 	InitialRotationMin   float32           `json:"initialRotationMin,omitempty" yaml:"initialRotationMin,omitempty"`
 	InitialRotationMax   float32           `json:"initialRotationMax,omitempty" yaml:"initialRotationMax,omitempty"`
 	RotationSpeedMin     float32           `json:"rotationSpeedMin,omitempty" yaml:"rotationSpeedMin,omitempty"`
@@ -221,9 +226,13 @@ type config3DDoc struct {
 	AngularVelocityMax   *vec3Doc          `json:"angularVelocityMax,omitempty" yaml:"angularVelocityMax,omitempty"`
 	AlignToVelocity      bool              `json:"alignToVelocity,omitempty" yaml:"alignToVelocity,omitempty"`
 	SizeCurve            []floatStopDoc    `json:"sizeCurve,omitempty" yaml:"sizeCurve,omitempty"`
+	SizeCurveMax         []floatStopDoc    `json:"sizeCurveMax,omitempty" yaml:"sizeCurveMax,omitempty"`
 	AlphaCurve           []floatStopDoc    `json:"alphaCurve,omitempty" yaml:"alphaCurve,omitempty"`
+	AlphaCurveMax        []floatStopDoc    `json:"alphaCurveMax,omitempty" yaml:"alphaCurveMax,omitempty"`
 	RotationCurve        []floatStopDoc    `json:"rotationCurve,omitempty" yaml:"rotationCurve,omitempty"`
+	RotationCurveMax     []floatStopDoc    `json:"rotationCurveMax,omitempty" yaml:"rotationCurveMax,omitempty"`
 	ColorCurve           []colorStopDoc    `json:"colorCurve,omitempty" yaml:"colorCurve,omitempty"`
+	StartColor           []colorStopDoc    `json:"startColor,omitempty" yaml:"startColor,omitempty"`
 	Color                *docColor         `json:"color,omitempty" yaml:"color,omitempty"`
 	Flipbook             *flipbook3DDoc    `json:"flipbook,omitempty" yaml:"flipbook,omitempty"`
 	CollisionRadius      float32           `json:"collisionRadius,omitempty" yaml:"collisionRadius,omitempty"`
@@ -431,7 +440,73 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	if cfg.RandomizeDirection < 0 || cfg.RandomizeDirection > 1 || isBadFloat(cfg.RandomizeDirection) {
 		return nil, loaderr.Errorf(loaderr.Join(at, "randomizeDirection"), "set randomizeDirection to a finite number in [0, 1]", "particles: randomizeDirection %g must be in [0, 1]", cfg.RandomizeDirection)
 	}
+	if cfg.RateCurveDuration < 0 {
+		return nil, loaderr.Errorf(loaderr.Join(at, "rateCurveDuration"), "set rateCurveDuration to a non-negative duration such as \"1s\"", "particles: rateCurveDuration %v must not be negative", cfg.RateCurveDuration)
+	}
+	if err := validateSizeScale3D(cfg.SizeScaleMin, cfg.SizeScaleMax, at); err != nil {
+		return nil, err
+	}
+	overflowStr := ""
+	switch cfg.Overflow {
+	case OverflowDrop:
+	case OverflowKillOldest:
+		overflowStr = "killOldest"
+	default:
+		return nil, loaderr.Errorf(loaderr.Join(at, "overflow"), "set overflow to drop or killOldest", "particles: unknown overflow policy %d", cfg.Overflow)
+	}
 	shapeDocVal, err := shape3DToDoc(cfg.Shape, loaderr.Join(at, "shape"))
+	if err != nil {
+		return nil, err
+	}
+	rateCurveDoc, err := floatCurveToDoc(cfg.RateCurve, loaderr.Join(at, "rateCurve"))
+	if err != nil {
+		return nil, err
+	}
+	orbitDoc, err := floatCurveToDoc(cfg.OrbitVelocity, loaderr.Join(at, "orbitVelocity"))
+	if err != nil {
+		return nil, err
+	}
+	radialDoc, err := floatCurveToDoc(cfg.RadialAccel, loaderr.Join(at, "radialAccel"))
+	if err != nil {
+		return nil, err
+	}
+	tangentialDoc, err := floatCurveToDoc(cfg.TangentialAccel, loaderr.Join(at, "tangentialAccel"))
+	if err != nil {
+		return nil, err
+	}
+	dampingDoc, err := floatCurveToDoc(cfg.Damping, loaderr.Join(at, "damping"))
+	if err != nil {
+		return nil, err
+	}
+	sizeCurveDoc, err := floatCurveToDoc(cfg.SizeCurve, loaderr.Join(at, "sizeCurve"))
+	if err != nil {
+		return nil, err
+	}
+	sizeCurveMaxDoc, err := floatCurveToDoc(cfg.SizeCurveMax, loaderr.Join(at, "sizeCurveMax"))
+	if err != nil {
+		return nil, err
+	}
+	alphaCurveDoc, err := floatCurveToDoc(cfg.AlphaCurve, loaderr.Join(at, "alphaCurve"))
+	if err != nil {
+		return nil, err
+	}
+	alphaCurveMaxDoc, err := floatCurveToDoc(cfg.AlphaCurveMax, loaderr.Join(at, "alphaCurveMax"))
+	if err != nil {
+		return nil, err
+	}
+	rotCurveDoc, err := floatCurveToDoc(cfg.RotationCurve, loaderr.Join(at, "rotationCurve"))
+	if err != nil {
+		return nil, err
+	}
+	rotCurveMaxDoc, err := floatCurveToDoc(cfg.RotationCurveMax, loaderr.Join(at, "rotationCurveMax"))
+	if err != nil {
+		return nil, err
+	}
+	colorCurveDoc, err := colorCurveToDoc(cfg.ColorCurve, loaderr.Join(at, "colorCurve"))
+	if err != nil {
+		return nil, err
+	}
+	startColorDoc, err := colorCurveToDoc(cfg.StartColor, loaderr.Join(at, "startColor"))
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +527,10 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		StretchFactor:        cfg.StretchFactor,
 		Axis:                 vec3ToDoc(cfg.Axis),
 		Rate:                 cfg.Rate,
+		RateCurve:            rateCurveDoc,
+		RateCurveDuration:    docDuration(cfg.RateCurveDuration),
 		MaxParticles:         docInt(cfg.MaxParticles),
+		Overflow:             overflowStr,
 		MaxTotalParticles:    docInt(cfg.MaxTotalParticles),
 		LifetimeMin:          docDuration(cfg.LifetimeMin),
 		LifetimeMax:          docDuration(cfg.LifetimeMax),
@@ -461,12 +539,14 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		Spread:               cfg.Spread,
 		Drag:                 cfg.Drag,
 		Gravity:              vec3ToDoc(cfg.Gravity),
-		OrbitVelocity:        floatCurveToDoc(cfg.OrbitVelocity),
-		RadialAccel:          floatCurveToDoc(cfg.RadialAccel),
-		TangentialAccel:      floatCurveToDoc(cfg.TangentialAccel),
-		Damping:              floatCurveToDoc(cfg.Damping),
+		OrbitVelocity:        orbitDoc,
+		RadialAccel:          radialDoc,
+		TangentialAccel:      tangentialDoc,
+		Damping:              dampingDoc,
 		SizeMin:              cfg.SizeMin,
 		SizeMax:              cfg.SizeMax,
+		SizeScaleMin:         vec3ToDoc(cfg.SizeScaleMin),
+		SizeScaleMax:         vec3ToDoc(cfg.SizeScaleMax),
 		InitialRotationMin:   cfg.InitialRotationMin,
 		InitialRotationMax:   cfg.InitialRotationMax,
 		RotationSpeedMin:     cfg.RotationSpeedMin,
@@ -474,10 +554,14 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		AngularVelocityMin:   vec3ToDoc(cfg.AngularVelocityMin),
 		AngularVelocityMax:   vec3ToDoc(cfg.AngularVelocityMax),
 		AlignToVelocity:      cfg.AlignToVelocity,
-		SizeCurve:            floatCurveToDoc(cfg.SizeCurve),
-		AlphaCurve:           floatCurveToDoc(cfg.AlphaCurve),
-		RotationCurve:        floatCurveToDoc(cfg.RotationCurve),
-		ColorCurve:           colorCurveToDoc(cfg.ColorCurve),
+		SizeCurve:            sizeCurveDoc,
+		SizeCurveMax:         sizeCurveMaxDoc,
+		AlphaCurve:           alphaCurveDoc,
+		AlphaCurveMax:        alphaCurveMaxDoc,
+		RotationCurve:        rotCurveDoc,
+		RotationCurveMax:     rotCurveMaxDoc,
+		ColorCurve:           colorCurveDoc,
+		StartColor:           startColorDoc,
 		CollisionRadius:      cfg.CollisionRadius,
 		Seed:                 docUint64(cfg.Seed),
 	}
@@ -608,6 +692,70 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	blend, err := parseParticleBlendMode(doc.Blend)
 	if err != nil {
 		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "blend"), Problem: err.Error(), Expected: `"alpha", "additive" or "premultiplied"`, Fix: "set blend to alpha, additive or premultiplied, or remove it for alpha", Err: err}
+	}
+	overflow, err := parseOverflowPolicy(doc.Overflow)
+	if err != nil {
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "overflow"), Problem: err.Error(), Expected: `"drop" or "killOldest"`, Fix: "set overflow to drop or killOldest, or remove it for drop", Err: err}
+	}
+	if time.Duration(doc.RateCurveDuration) < 0 {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "rateCurveDuration"), "set rateCurveDuration to a non-negative duration such as \"1s\"", "particles: rateCurveDuration %v must not be negative", time.Duration(doc.RateCurveDuration))
+	}
+	sizeScaleMin := vec3FromDoc(doc.SizeScaleMin)
+	sizeScaleMax := vec3FromDoc(doc.SizeScaleMax)
+	if err := validateSizeScale3D(sizeScaleMin, sizeScaleMax, at); err != nil {
+		return Emitter3DConfig{}, err
+	}
+	rateCurve, err := floatCurveFromDoc(doc.RateCurve, loaderr.Join(at, "rateCurve"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	orbitVelocity, err := floatCurveFromDoc(doc.OrbitVelocity, loaderr.Join(at, "orbitVelocity"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	radialAccel, err := floatCurveFromDoc(doc.RadialAccel, loaderr.Join(at, "radialAccel"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	tangentialAccel, err := floatCurveFromDoc(doc.TangentialAccel, loaderr.Join(at, "tangentialAccel"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	damping, err := floatCurveFromDoc(doc.Damping, loaderr.Join(at, "damping"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	sizeCurve, err := floatCurveFromDoc(doc.SizeCurve, loaderr.Join(at, "sizeCurve"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	sizeCurveMax, err := floatCurveFromDoc(doc.SizeCurveMax, loaderr.Join(at, "sizeCurveMax"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	alphaCurve, err := floatCurveFromDoc(doc.AlphaCurve, loaderr.Join(at, "alphaCurve"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	alphaCurveMax, err := floatCurveFromDoc(doc.AlphaCurveMax, loaderr.Join(at, "alphaCurveMax"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	rotCurve, err := floatCurveFromDoc(doc.RotationCurve, loaderr.Join(at, "rotationCurve"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	rotCurveMax, err := floatCurveFromDoc(doc.RotationCurveMax, loaderr.Join(at, "rotationCurveMax"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	colorCurve, err := colorCurveFromDoc(doc.ColorCurve, loaderr.Join(at, "colorCurve"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	startColor, err := colorCurveFromDoc(doc.StartColor, loaderr.Join(at, "startColor"))
+	if err != nil {
+		return Emitter3DConfig{}, err
 	}
 	if doc.Simulation != "" && doc.Simulation != "cpu" && doc.Simulation != "gpu" {
 		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "simulation"), "set simulation to cpu or gpu", "particles: unknown simulation %q", doc.Simulation)
@@ -763,7 +911,10 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		StretchFactor:        doc.StretchFactor,
 		Axis:                 vec3FromDoc(doc.Axis),
 		Rate:                 doc.Rate,
+		RateCurve:            rateCurve,
+		RateCurveDuration:    time.Duration(doc.RateCurveDuration),
 		MaxParticles:         int(doc.MaxParticles),
+		Overflow:             overflow,
 		MaxTotalParticles:    int(doc.MaxTotalParticles),
 		LifetimeMin:          time.Duration(doc.LifetimeMin),
 		LifetimeMax:          time.Duration(doc.LifetimeMax),
@@ -772,12 +923,14 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		Spread:               doc.Spread,
 		Drag:                 doc.Drag,
 		Gravity:              vec3FromDoc(doc.Gravity),
-		OrbitVelocity:        floatCurveFromDoc(doc.OrbitVelocity),
-		RadialAccel:          floatCurveFromDoc(doc.RadialAccel),
-		TangentialAccel:      floatCurveFromDoc(doc.TangentialAccel),
-		Damping:              floatCurveFromDoc(doc.Damping),
+		OrbitVelocity:        orbitVelocity,
+		RadialAccel:          radialAccel,
+		TangentialAccel:      tangentialAccel,
+		Damping:              damping,
 		SizeMin:              doc.SizeMin,
 		SizeMax:              doc.SizeMax,
+		SizeScaleMin:         sizeScaleMin,
+		SizeScaleMax:         sizeScaleMax,
 		InitialRotationMin:   doc.InitialRotationMin,
 		InitialRotationMax:   doc.InitialRotationMax,
 		RotationSpeedMin:     doc.RotationSpeedMin,
@@ -785,10 +938,14 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		AngularVelocityMin:   vec3FromDoc(doc.AngularVelocityMin),
 		AngularVelocityMax:   vec3FromDoc(doc.AngularVelocityMax),
 		AlignToVelocity:      doc.AlignToVelocity,
-		SizeCurve:            floatCurveFromDoc(doc.SizeCurve),
-		AlphaCurve:           floatCurveFromDoc(doc.AlphaCurve),
-		RotationCurve:        floatCurveFromDoc(doc.RotationCurve),
-		ColorCurve:           colorCurveFromDoc(doc.ColorCurve),
+		SizeCurve:            sizeCurve,
+		SizeCurveMax:         sizeCurveMax,
+		AlphaCurve:           alphaCurve,
+		AlphaCurveMax:        alphaCurveMax,
+		RotationCurve:        rotCurve,
+		RotationCurveMax:     rotCurveMax,
+		ColorCurve:           colorCurve,
+		StartColor:           startColor,
 		Flipbook:             flipbook,
 		CollisionRadius:      doc.CollisionRadius,
 		Colliders:            colliders,
@@ -806,6 +963,25 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		return Emitter3DConfig{}, loaderr.Errorf(at, "use finite numbers throughout the 3D emitter definition", "%w", err)
 	}
 	return cfg, nil
+}
+
+func validateSizeScale3D(lo, hi math3d.Vec3, at string) error {
+	if !lo.IsFinite() {
+		return loaderr.Errorf(loaderr.Join(at, "sizeScaleMin"), "use finite components for sizeScaleMin", "particles: sizeScaleMin contains NaN or Inf")
+	}
+	if !hi.IsFinite() {
+		return loaderr.Errorf(loaderr.Join(at, "sizeScaleMax"), "use finite components for sizeScaleMax", "particles: sizeScaleMax contains NaN or Inf")
+	}
+	if lo.X < 0 || lo.Y < 0 || lo.Z < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "sizeScaleMin"), "set sizeScaleMin components to 0 or greater", "particles: sizeScaleMin must not be negative")
+	}
+	if hi.X < 0 || hi.Y < 0 || hi.Z < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "sizeScaleMax"), "set sizeScaleMax components to 0 or greater", "particles: sizeScaleMax must not be negative")
+	}
+	if (hi.X > 0 && hi.X < lo.X) || (hi.Y > 0 && hi.Y < lo.Y) || (hi.Z > 0 && hi.Z < lo.Z) {
+		return loaderr.Errorf(loaderr.Join(at, "sizeScaleMax"), "set sizeScaleMax components >= sizeScaleMin or 0 to match sizeScaleMin", "particles: sizeScaleMax must not be less than sizeScaleMin")
+	}
+	return nil
 }
 
 func validateFlipbook3D(f Flipbook3D, at string) error {
@@ -1118,6 +1294,14 @@ func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
 			return nil, loaderr.Errorf(loaderr.Join(at, "colorCurve"), "use finite numbers in trail colorCurve", "particles: trail colorCurve contains NaN or Inf")
 		}
 	}
+	wcDoc, err := floatCurveToDoc(t.WidthCurve, loaderr.Join(at, "widthCurve"))
+	if err != nil {
+		return nil, err
+	}
+	ccDoc, err := colorCurveToDoc(t.ColorCurve, loaderr.Join(at, "colorCurve"))
+	if err != nil {
+		return nil, err
+	}
 	d := &trail3DDoc{
 		Mode:           t.Mode.String(),
 		MaxPoints:      docInt(t.MaxPoints),
@@ -1125,8 +1309,8 @@ func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
 		MinDistance:    t.MinDistance,
 		Width:          t.Width,
 		RadialSegments: docInt(t.RadialSegments),
-		WidthCurve:     floatCurveToDoc(t.WidthCurve),
-		ColorCurve:     colorCurveToDoc(t.ColorCurve),
+		WidthCurve:     wcDoc,
+		ColorCurve:     ccDoc,
 	}
 	if t.Color != 0 {
 		c := docColor(t.Color)
@@ -1140,6 +1324,14 @@ func trail3DFromDoc(d *trail3DDoc, at string) (Trail3DConfig, error) {
 	if err != nil {
 		return Trail3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "mode"), Problem: err.Error(), Expected: `"ribbon" or "tube"`, Fix: "set trail mode to ribbon or tube", Err: err}
 	}
+	wc, err := floatCurveFromDoc(d.WidthCurve, loaderr.Join(at, "widthCurve"))
+	if err != nil {
+		return Trail3DConfig{}, err
+	}
+	cc, err := colorCurveFromDoc(d.ColorCurve, loaderr.Join(at, "colorCurve"))
+	if err != nil {
+		return Trail3DConfig{}, err
+	}
 	t := Trail3DConfig{
 		Mode:           mode,
 		MaxPoints:      int(d.MaxPoints),
@@ -1147,8 +1339,8 @@ func trail3DFromDoc(d *trail3DDoc, at string) (Trail3DConfig, error) {
 		MinDistance:    d.MinDistance,
 		Width:          d.Width,
 		RadialSegments: int(d.RadialSegments),
-		WidthCurve:     floatCurveFromDoc(d.WidthCurve),
-		ColorCurve:     colorCurveFromDoc(d.ColorCurve),
+		WidthCurve:     wc,
+		ColorCurve:     cc,
 	}
 	if d.Color != nil {
 		t.Color = core.Color(*d.Color)
@@ -1171,6 +1363,8 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 		cfg.Rate, cfg.SpeedMin, cfg.SpeedMax, cfg.Spread, cfg.Drag,
 		cfg.Gravity.X, cfg.Gravity.Y, cfg.Gravity.Z,
 		cfg.SizeMin, cfg.SizeMax,
+		cfg.SizeScaleMin.X, cfg.SizeScaleMin.Y, cfg.SizeScaleMin.Z,
+		cfg.SizeScaleMax.X, cfg.SizeScaleMax.Y, cfg.SizeScaleMax.Z,
 		cfg.InitialRotationMin, cfg.InitialRotationMax,
 		cfg.RotationSpeedMin, cfg.RotationSpeedMax,
 		cfg.AngularVelocityMin.X, cfg.AngularVelocityMin.Y, cfg.AngularVelocityMin.Z,
@@ -1188,8 +1382,8 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 		}
 	}
 	for _, curve := range []FloatCurve{
-		cfg.OrbitVelocity, cfg.RadialAccel, cfg.TangentialAccel, cfg.Damping,
-		cfg.SizeCurve, cfg.AlphaCurve, cfg.RotationCurve,
+		cfg.RateCurve, cfg.OrbitVelocity, cfg.RadialAccel, cfg.TangentialAccel, cfg.Damping,
+		cfg.SizeCurve, cfg.SizeCurveMax, cfg.AlphaCurve, cfg.AlphaCurveMax, cfg.RotationCurve, cfg.RotationCurveMax,
 	} {
 		for _, s := range curve {
 			if isBadFloat(s.T) || isBadFloat(s.Value) {
@@ -1197,9 +1391,11 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 			}
 		}
 	}
-	for _, s := range cfg.ColorCurve {
-		if isBadFloat(s.T) {
-			return errors.New("particles: color curve contains NaN or Inf")
+	for _, curve := range []ColorCurve{cfg.ColorCurve, cfg.StartColor} {
+		for _, s := range curve {
+			if isBadFloat(s.T) {
+				return errors.New("particles: color curve contains NaN or Inf")
+			}
 		}
 	}
 	if cfg.Shape.kind == shape3DPoints && cfg.Shape.points != nil {

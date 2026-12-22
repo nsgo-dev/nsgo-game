@@ -1,6 +1,7 @@
 package particles
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -28,6 +29,38 @@ func (s SimulationSpace) String() string {
 		return "local"
 	default:
 		return "world"
+	}
+}
+
+// OverflowPolicy controls what happens when emission reaches MaxParticles.
+type OverflowPolicy uint8
+
+const (
+	// OverflowDrop drops new particles once MaxParticles live particles exist (default).
+	OverflowDrop OverflowPolicy = iota
+	// OverflowKillOldest evicts the oldest live particles to make room for newly emitted particles.
+	// Evicted particles do not fire death events or death-triggered sub-emitters.
+	OverflowKillOldest
+)
+
+// String returns the canonical string name of the overflow policy: "drop" or "killOldest".
+func (o OverflowPolicy) String() string {
+	switch o {
+	case OverflowKillOldest:
+		return "killOldest"
+	default:
+		return "drop"
+	}
+}
+
+func parseOverflowPolicy(s string) (OverflowPolicy, error) {
+	switch s {
+	case "", "drop":
+		return OverflowDrop, nil
+	case "killOldest":
+		return OverflowKillOldest, nil
+	default:
+		return OverflowDrop, fmt.Errorf("particles: unknown overflow policy %q", s)
 	}
 }
 
@@ -90,8 +123,11 @@ type Config struct {
 	Space              SimulationSpace
 	Shape              Shape
 	Rate               float32
+	RateCurve          FloatCurve
+	RateCurveDuration  time.Duration
 	Bursts             []Burst
 	MaxParticles       int
+	Overflow           OverflowPolicy
 	LifetimeMin        time.Duration
 	LifetimeMax        time.Duration
 	SpeedMin           float32
@@ -107,14 +143,20 @@ type Config struct {
 	RadialAccelMax     float32
 	TangentialAccelMin float32
 	TangentialAccelMax float32
+	ScaleMin           float32
+	ScaleMax           float32
 	InitialRotationMin float32
 	InitialRotationMax float32
 	RotationSpeedMin   float32
 	RotationSpeedMax   float32
 	SizeCurve          FloatCurve
+	SizeCurveMax       FloatCurve
 	AlphaCurve         FloatCurve
+	AlphaCurveMax      FloatCurve
 	RotationCurve      FloatCurve
+	RotationCurveMax   FloatCurve
 	ColorCurve         ColorCurve
+	StartColor         ColorCurve
 	Seed               uint64
 	Z                  int
 	Blend              core.CompositeOp
@@ -134,20 +176,35 @@ type Config struct {
 func (c Config) clone() Config {
 	out := c
 	out.Shape = c.Shape.clone()
+	if len(c.RateCurve) > 0 {
+		out.RateCurve = append(FloatCurve(nil), c.RateCurve...)
+	}
 	if len(c.Bursts) > 0 {
 		out.Bursts = append([]Burst(nil), c.Bursts...)
 	}
 	if len(c.SizeCurve) > 0 {
 		out.SizeCurve = append(FloatCurve(nil), c.SizeCurve...)
 	}
+	if len(c.SizeCurveMax) > 0 {
+		out.SizeCurveMax = append(FloatCurve(nil), c.SizeCurveMax...)
+	}
 	if len(c.AlphaCurve) > 0 {
 		out.AlphaCurve = append(FloatCurve(nil), c.AlphaCurve...)
+	}
+	if len(c.AlphaCurveMax) > 0 {
+		out.AlphaCurveMax = append(FloatCurve(nil), c.AlphaCurveMax...)
 	}
 	if len(c.RotationCurve) > 0 {
 		out.RotationCurve = append(FloatCurve(nil), c.RotationCurve...)
 	}
+	if len(c.RotationCurveMax) > 0 {
+		out.RotationCurveMax = append(FloatCurve(nil), c.RotationCurveMax...)
+	}
 	if len(c.ColorCurve) > 0 {
 		out.ColorCurve = append(ColorCurve(nil), c.ColorCurve...)
+	}
+	if len(c.StartColor) > 0 {
+		out.StartColor = append(ColorCurve(nil), c.StartColor...)
 	}
 	if len(c.FrameNames) > 0 {
 		out.FrameNames = append([]string(nil), c.FrameNames...)
@@ -188,8 +245,11 @@ func (e *Emitter) Config() Config {
 		Space:              e.Space,
 		Shape:              e.Shape,
 		Rate:               e.Rate,
+		RateCurve:          e.RateCurve,
+		RateCurveDuration:  e.RateCurveDuration,
 		Bursts:             e.Bursts,
 		MaxParticles:       e.MaxParticles,
+		Overflow:           e.Overflow,
 		LifetimeMin:        e.LifetimeMin,
 		LifetimeMax:        e.LifetimeMax,
 		SpeedMin:           e.SpeedMin,
@@ -205,14 +265,20 @@ func (e *Emitter) Config() Config {
 		RadialAccelMax:     e.RadialAccelMax,
 		TangentialAccelMin: e.TangentialAccelMin,
 		TangentialAccelMax: e.TangentialAccelMax,
+		ScaleMin:           e.ScaleMin,
+		ScaleMax:           e.ScaleMax,
 		InitialRotationMin: e.InitialRotationMin,
 		InitialRotationMax: e.InitialRotationMax,
 		RotationSpeedMin:   e.RotationSpeedMin,
 		RotationSpeedMax:   e.RotationSpeedMax,
 		SizeCurve:          e.SizeCurve,
+		SizeCurveMax:       e.SizeCurveMax,
 		AlphaCurve:         e.AlphaCurve,
+		AlphaCurveMax:      e.AlphaCurveMax,
 		RotationCurve:      e.RotationCurve,
+		RotationCurveMax:   e.RotationCurveMax,
 		ColorCurve:         e.ColorCurve,
+		StartColor:         e.StartColor,
 		Seed:               e.Seed,
 		Z:                  e.Z,
 		Blend:              e.Blend,

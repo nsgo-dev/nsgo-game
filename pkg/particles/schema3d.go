@@ -44,8 +44,14 @@ type Emitter3DFieldsDoc struct {
 	Axis *Vec3Doc `yaml:"axis,omitempty"`
 	// Rate is how many particles emit per second during Step; 0 disables continuous emission.
 	Rate float32 `yaml:"rate,omitempty"`
+	// RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.
+	RateCurve []FloatStopDoc `yaml:"rateCurve,omitempty"`
+	// RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as "1s".
+	RateCurveDuration time.Duration `yaml:"rateCurveDuration,omitempty"`
 	// MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).
 	MaxParticles int `yaml:"maxParticles,omitempty" schema:"minimum=0"`
+	// Overflow controls what happens when emission reaches maxParticles: "drop" (default) or "killOldest".
+	Overflow string `yaml:"overflow,omitempty" schema:"enum=drop|killOldest"`
 	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters.
 	MaxTotalParticles int `yaml:"maxTotalParticles,omitempty" schema:"minimum=0"`
 	// LifetimeMin is the minimum particle lifetime as a Go duration string such as "300ms".
@@ -74,6 +80,10 @@ type Emitter3DFieldsDoc struct {
 	SizeMin float32 `yaml:"sizeMin,omitempty"`
 	// SizeMax is the maximum base world-space particle size.
 	SizeMax float32 `yaml:"sizeMax,omitempty"`
+	// SizeScaleMin is the optional per-axis minimum scale multiplier for non-square billboards and non-uniform mesh particles.
+	SizeScaleMin *Vec3Doc `yaml:"sizeScaleMin,omitempty"`
+	// SizeScaleMax is the optional per-axis maximum scale multiplier for non-square billboards and non-uniform mesh particles.
+	SizeScaleMax *Vec3Doc `yaml:"sizeScaleMax,omitempty"`
 	// InitialRotationMin is the minimum starting roll angle in radians.
 	InitialRotationMin float32 `yaml:"initialRotationMin,omitempty"`
 	// InitialRotationMax is the maximum starting roll angle in radians.
@@ -90,12 +100,20 @@ type Emitter3DFieldsDoc struct {
 	AlignToVelocity bool `yaml:"alignToVelocity,omitempty"`
 	// SizeCurve scales each particle's base size over its normalized age in [0, 1].
 	SizeCurve []FloatStopDoc `yaml:"sizeCurve,omitempty"`
+	// SizeCurveMax, when set, forms the upper curve for random per-particle interpolation with sizeCurve.
+	SizeCurveMax []FloatStopDoc `yaml:"sizeCurveMax,omitempty"`
 	// AlphaCurve fades each particle's opacity over its normalized age in [0, 1].
 	AlphaCurve []FloatStopDoc `yaml:"alphaCurve,omitempty"`
+	// AlphaCurveMax, when set, forms the upper curve for random per-particle interpolation with alphaCurve.
+	AlphaCurveMax []FloatStopDoc `yaml:"alphaCurveMax,omitempty"`
 	// RotationCurve adds roll rotation in radians over normalized age in [0, 1].
 	RotationCurve []FloatStopDoc `yaml:"rotationCurve,omitempty"`
+	// RotationCurveMax, when set, forms the upper curve for random per-particle interpolation with rotationCurve.
+	RotationCurveMax []FloatStopDoc `yaml:"rotationCurveMax,omitempty"`
 	// ColorCurve evaluates RGBA color over normalized age in [0, 1].
 	ColorCurve []ColorStopDoc `yaml:"colorCurve,omitempty"`
+	// StartColor is a gradient sampled once at a random point per particle at spawn and multiplied with color or colorCurve.
+	StartColor []ColorStopDoc `yaml:"startColor,omitempty"`
 	// Color is the fallback solid hex color "#rrggbb" or "#rrggbbaa" when colorCurve is empty.
 	Color string `yaml:"color,omitempty"`
 	// Flipbook configures animated grid-atlas UV playback for 3D particles.

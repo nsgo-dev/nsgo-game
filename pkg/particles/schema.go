@@ -24,10 +24,16 @@ type EmitterFieldsDoc struct {
 	Shape *ShapeDoc `yaml:"shape,omitempty"`
 	// Rate is how many particles emit per second during Update; 0 disables continuous emission.
 	Rate float32 `yaml:"rate,omitempty"`
+	// RateCurve optionally scales Rate over rateCurveDuration; empty leaves Rate constant.
+	RateCurve []FloatStopDoc `yaml:"rateCurve,omitempty"`
+	// RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as "1s".
+	RateCurveDuration time.Duration `yaml:"rateCurveDuration,omitempty"`
 	// Bursts schedules automatic bursts of particles at specific elapsed times during Update.
 	Bursts []BurstDoc `yaml:"bursts,omitempty"`
 	// MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted).
 	MaxParticles int `yaml:"maxParticles,omitempty"`
+	// Overflow controls what happens when emission reaches maxParticles: "drop" (default) or "killOldest".
+	Overflow string `yaml:"overflow,omitempty" schema:"enum=drop|killOldest"`
 	// LifetimeMin is the minimum particle lifetime as a Go duration string such as "300ms".
 	LifetimeMin time.Duration `yaml:"lifetimeMin,omitempty"`
 	// LifetimeMax is the maximum particle lifetime as a Go duration string such as "700ms".
@@ -58,6 +64,10 @@ type EmitterFieldsDoc struct {
 	TangentialAccelMin float32 `yaml:"tangentialAccelMin,omitempty"`
 	// TangentialAccelMax is the maximum of each particle's tangential acceleration, picked at spawn; a value not above tangentialAccelMin uses tangentialAccelMin.
 	TangentialAccelMax float32 `yaml:"tangentialAccelMax,omitempty"`
+	// ScaleMin is the minimum per-particle scale multiplier applied on top of sizeCurve.
+	ScaleMin float32 `yaml:"scaleMin,omitempty" schema:"minimum=0"`
+	// ScaleMax is the maximum per-particle scale multiplier applied on top of sizeCurve.
+	ScaleMax float32 `yaml:"scaleMax,omitempty" schema:"minimum=0"`
 	// InitialRotationMin is the minimum starting particle rotation in radians.
 	InitialRotationMin float32 `yaml:"initialRotationMin,omitempty"`
 	// InitialRotationMax is the maximum starting particle rotation in radians.
@@ -68,12 +78,20 @@ type EmitterFieldsDoc struct {
 	RotationSpeedMax float32 `yaml:"rotationSpeedMax,omitempty"`
 	// SizeCurve scales each particle over its normalized lifetime in [0, 1].
 	SizeCurve []FloatStopDoc `yaml:"sizeCurve,omitempty"`
+	// SizeCurveMax, when set, forms the upper curve for random per-particle interpolation with sizeCurve.
+	SizeCurveMax []FloatStopDoc `yaml:"sizeCurveMax,omitempty"`
 	// AlphaCurve fades each particle's opacity over its normalized lifetime in [0, 1].
 	AlphaCurve []FloatStopDoc `yaml:"alphaCurve,omitempty"`
+	// AlphaCurveMax, when set, forms the upper curve for random per-particle interpolation with alphaCurve.
+	AlphaCurveMax []FloatStopDoc `yaml:"alphaCurveMax,omitempty"`
 	// RotationCurve adds rotation in radians over a particle's normalized lifetime in [0, 1].
 	RotationCurve []FloatStopDoc `yaml:"rotationCurve,omitempty"`
+	// RotationCurveMax, when set, forms the upper curve for random per-particle interpolation with rotationCurve.
+	RotationCurveMax []FloatStopDoc `yaml:"rotationCurveMax,omitempty"`
 	// ColorCurve tints each particle over its normalized lifetime in [0, 1].
 	ColorCurve []ColorStopDoc `yaml:"colorCurve,omitempty"`
+	// StartColor is a gradient sampled once at a random point per particle at spawn and multiplied with colorCurve.
+	StartColor []ColorStopDoc `yaml:"startColor,omitempty"`
 	// Seed seeds the emitter's deterministic PCG PRNG.
 	Seed uint64 `yaml:"seed,omitempty"`
 	// Z sets the sprite Z draw order of emitted particles.
@@ -144,12 +162,16 @@ type ShapeDoc struct {
 type BurstDoc struct {
 	// Time is the elapsed emitter time when the first burst fires, as a Go duration string such as "250ms".
 	Time time.Duration `yaml:"time,omitempty"`
-	// Count is the number of particles emitted on each firing.
+	// Count is the minimum number of particles emitted on each firing.
 	Count int `yaml:"count,omitempty" schema:"minimum=0"`
+	// CountMax, when greater than count, picks a uniform random integer count in [count, countMax] inclusive on each firing.
+	CountMax int `yaml:"countMax,omitempty" schema:"minimum=0"`
 	// Cycles is how many times the burst fires (0 or 1 means once; negative repeats indefinitely every interval).
 	Cycles int `yaml:"cycles,omitempty"`
 	// Interval is the delay between repeated firings as a Go duration string such as "1s".
 	Interval time.Duration `yaml:"interval,omitempty"`
+	// Probability is the chance in (0, 1] that each firing emits particles (0 and 1 always fire; skipped firings still count toward cycles).
+	Probability float32 `yaml:"probability,omitempty" schema:"minimum=0,maximum=1"`
 }
 
 // FloatStopDoc is one control point on a float curve at normalized age t in [0, 1].
@@ -158,6 +180,8 @@ type FloatStopDoc struct {
 	T float32 `yaml:"t"`
 	// Value is the curve value at T.
 	Value float32 `yaml:"value"`
+	// Ease selects how the segment starting at this stop interpolates: "linear" (default), "step", "smooth", "easeIn" or "easeOut".
+	Ease string `yaml:"ease,omitempty" schema:"enum=linear|step|smooth|easeIn|easeOut"`
 }
 
 // ColorStopDoc is one control point on a color curve at normalized age t in [0, 1].
@@ -166,6 +190,8 @@ type ColorStopDoc struct {
 	T float32 `yaml:"t"`
 	// Color is a quoted hex color string "#rrggbb" or "#rrggbbaa".
 	Color string `yaml:"color"`
+	// Ease selects how the segment starting at this stop interpolates: "linear" (default), "step", "smooth", "easeIn" or "easeOut".
+	Ease string `yaml:"ease,omitempty" schema:"enum=linear|step|smooth|easeIn|easeOut"`
 }
 
 // CollisionDoc describes particle collision settings in YAML.

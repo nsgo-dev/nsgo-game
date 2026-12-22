@@ -21,12 +21,12 @@ const (
 )
 
 const (
-	gpuSimStateStride = 48  // pos_age, vel_life, attrs: three vec4<f32>
-	gpuSimSpawnStride = 64  // a particle's state and its slot
-	gpuSimParamsSize  = 304 // the Params uniform in gpuSimCommonWGSL
+	gpuSimStateStride = 80  // pos_age, vel_life, attrs, scale_curve, tint: five vec4<f32>
+	gpuSimSpawnStride = 96  // a particle's state and its slot
+	gpuSimParamsSize  = 336 // the Params uniform in gpuSimCommonWGSL
 	gpuSimWorkgroup   = 64
 	// gpuSimSpawnSlotOff is the byte offset of a spawn record's slot; spawnSuperseded there marks a record a later spawn of the same slot replaced, which the spawn shader skips as out of range.
-	gpuSimSpawnSlotOff = 48
+	gpuSimSpawnSlotOff = 80
 	spawnSuperseded    = math.MaxUint32
 	gpuSimSortPair     = 8  // a (key, slot) pair of u32s, or two u32 ping-pong scan slots
 	gpuSimSortStage    = 16 // the SortStep / CompactStep uniform
@@ -58,6 +58,12 @@ type GPUEmitter3D struct {
 
 	free       []int32
 	deaths     deathHeap
+	slotGen    []uint64
+	slotAlive  []bool
+	ageQ       []liveSlotEntry
+	ageHead    int
+	liveCount  int
+	nextGen    uint64
 	now        float64
 	emitAcc    float64
 	elapsed    time.Duration
@@ -101,6 +107,8 @@ type GPUEmitter3D struct {
 	spawnCap        int
 	curveOff        [4]uint32
 	curveLen        [4]uint32
+	curveMaxOff     [4]uint32
+	curveMaxLen     [4]uint32
 	paramData       [gpuSimParamsSize]byte
 }
 
@@ -113,6 +121,12 @@ type gpuSimOp struct {
 type particleDeath struct {
 	at   float64
 	slot int32
+	gen  uint64
+}
+
+type liveSlotEntry struct {
+	slot int32
+	gen  uint64
 }
 
 // deathHeap is a min-heap of live slots by the simulated time they expire, typed so pushing and popping allocate nothing.
@@ -492,7 +506,7 @@ func (g *GPUEmitter3D) createSortResources(sorts bool) error {
 	return nil
 }
 
-// curveBytes lays the size, alpha, rotation and color curves out as pairs of vec4<f32>: (t, value, 0, 0) then (r, g, b, a) in bytes.
+// curveBytes lays the size, alpha, rotation, color and max curves out as pairs of vec4<f32>: (t, value, ease, 0) then (r, g, b, a) in bytes.
 func (g *GPUEmitter3D) curveBytes() []byte {
 	var out []byte
 	put := func(vals ...float32) {
@@ -504,14 +518,22 @@ func (g *GPUEmitter3D) curveBytes() []byte {
 	for i, c := range []FloatCurve{g.cfg.SizeCurve, g.cfg.AlphaCurve, g.cfg.RotationCurve} {
 		g.curveOff[i], g.curveLen[i] = n, uint32(len(c))
 		for _, s := range c {
-			put(s.T, s.Value, 0, 0, 0, 0, 0, 0)
+			put(s.T, s.Value, float32(s.Ease), 0, 0, 0, 0, 0)
 			n++
 		}
 	}
 	g.curveOff[3], g.curveLen[3] = n, uint32(len(g.cfg.ColorCurve))
 	for _, s := range g.cfg.ColorCurve {
 		r, gr, b, a := unpackColor(s.Color)
-		put(s.T, 0, 0, 0, r, gr, b, a)
+		put(s.T, 0, float32(s.Ease), 0, r, gr, b, a)
+		n++
+	}
+	for i, c := range []FloatCurve{g.cfg.SizeCurveMax, g.cfg.AlphaCurveMax, g.cfg.RotationCurveMax} {
+		g.curveMaxOff[i], g.curveMaxLen[i] = n, uint32(len(c))
+		for _, s := range c {
+			put(s.T, s.Value, float32(s.Ease), 0, 0, 0, 0, 0)
+			n++
+		}
 	}
 	if len(out) == 0 {
 		put(0, 0, 0, 0, 0, 0, 0, 0)
@@ -608,6 +630,17 @@ func (g *GPUEmitter3D) resetSlots() {
 		g.free[i] = int32(g.capacity - 1 - i)
 	}
 	g.deaths = g.deaths[:0]
+	if len(g.slotGen) != g.capacity {
+		g.slotGen = make([]uint64, g.capacity)
+		g.slotAlive = make([]bool, g.capacity)
+	} else {
+		clear(g.slotGen)
+		clear(g.slotAlive)
+	}
+	g.ageQ = g.ageQ[:0]
+	g.ageHead = 0
+	g.liveCount = 0
+	g.nextGen = 0
 	if len(g.pending) != g.capacity {
 		g.pending = make([]int32, g.capacity)
 	}
@@ -647,16 +680,28 @@ func (g *GPUEmitter3D) step(dt time.Duration, emit bool) {
 	dtSec := float32(dt.Seconds())
 	g.now += float64(dtSec)
 	for len(g.deaths) > 0 && g.deaths[0].at <= g.now {
-		g.free = append(g.free, g.deaths.pop().slot)
+		d := g.deaths.pop()
+		if g.slotAlive[d.slot] && g.slotGen[d.slot] == d.gen {
+			g.slotAlive[d.slot] = false
+			g.liveCount--
+			g.free = append(g.free, d.slot)
+		}
 	}
 	g.ops = append(g.ops, gpuSimOp{dt: dtSec, spawnOff: uint32(len(g.spawnBytes) / gpuSimSpawnStride)})
 
-	if emit && g.cfg.Rate > 0 {
-		g.emitAcc += float64(g.cfg.Rate) * dt.Seconds()
-		if g.emitAcc >= 1 {
-			n := int(g.emitAcc)
-			g.emitAcc -= float64(n)
-			g.emit(min(n, len(g.free)))
+	if emit {
+		if rate := effectiveRate(g.cfg.Rate, g.cfg.RateCurve, g.cfg.RateCurveDuration, g.elapsed, dt); rate > 0 {
+			g.emitAcc += rate * dt.Seconds()
+			if g.emitAcc >= 1 {
+				n := int(g.emitAcc)
+				g.emitAcc -= float64(n)
+				if g.cfg.Overflow == OverflowKillOldest {
+					n = min(n, g.capacity)
+				} else {
+					n = min(n, len(g.free))
+				}
+				g.emitWithParams(n, EmitParams3D{})
+			}
 		}
 	}
 	if math.MaxInt64-g.elapsed < dt {
@@ -666,9 +711,22 @@ func (g *GPUEmitter3D) step(dt time.Duration, emit bool) {
 	}
 }
 
-// Burst queues up to count new particles, stopping at MaxParticles, without stepping. While ReduceFlashes reports true, bursts are rate-limited to MaxReducedBurstsPerSecond per simulated second.
+// Burst queues up to count new particles, respecting MaxParticles and Overflow, without stepping. While ReduceFlashes reports true, bursts are rate-limited to MaxReducedBurstsPerSecond per simulated second.
 func (g *GPUEmitter3D) Burst(count int) {
-	count = min(count, len(g.free))
+	g.Emit(count, EmitParams3D{})
+}
+
+// Emit queues up to count new particles with per-call overrides in p while leaving the emitter's own transform and configuration unchanged.
+// It respects MaxParticles, Overflow, and ReduceFlashes identically to Burst.
+func (g *GPUEmitter3D) Emit(count int, p EmitParams3D) {
+	if count <= 0 {
+		return
+	}
+	if g.cfg.Overflow == OverflowKillOldest {
+		count = min(count, g.capacity)
+	} else {
+		count = min(count, len(g.free))
+	}
 	if count <= 0 {
 		return
 	}
@@ -676,35 +734,133 @@ func (g *GPUEmitter3D) Burst(count int) {
 		return
 	}
 	g.ops = append(g.ops, gpuSimOp{spawnOff: uint32(len(g.spawnBytes) / gpuSimSpawnStride)})
-	g.emit(count)
+	g.emitWithParams(count, p)
 }
 
-// emit draws n particles from the spawner's PRNG into free slots and appends them to the last queued op.
-func (g *GPUEmitter3D) emit(n int) {
+func (g *GPUEmitter3D) allocSlot() int32 {
+	if len(g.free) > 0 {
+		slot := g.free[len(g.free)-1]
+		g.free = g.free[:len(g.free)-1]
+		return slot
+	}
+	for g.ageHead < len(g.ageQ) {
+		e := g.ageQ[g.ageHead]
+		g.ageHead++
+		if g.slotAlive[e.slot] && g.slotGen[e.slot] == e.gen {
+			g.slotAlive[e.slot] = false
+			g.liveCount--
+			return e.slot
+		}
+	}
+	return -1
+}
+
+func (g *GPUEmitter3D) compactSlotQueues() {
+	if len(g.deaths) > g.capacity*2 {
+		w := 0
+		for _, d := range g.deaths {
+			if g.slotAlive[d.slot] && g.slotGen[d.slot] == d.gen {
+				g.deaths[w] = d
+				w++
+			}
+		}
+		g.deaths = g.deaths[:w]
+		// Rebuild min-heap in O(n).
+		s := g.deaths
+		for start := len(s)/2 - 1; start >= 0; start-- {
+			for i := start; ; {
+				least, l, r := i, 2*i+1, 2*i+2
+				if l < len(s) && s[l].at < s[least].at {
+					least = l
+				}
+				if r < len(s) && s[r].at < s[least].at {
+					least = r
+				}
+				if least == i {
+					break
+				}
+				s[i], s[least] = s[least], s[i]
+				i = least
+			}
+		}
+	}
+	if g.ageHead > 0 && (g.ageHead >= g.capacity || len(g.ageQ) > g.capacity*2) {
+		w := 0
+		for i := g.ageHead; i < len(g.ageQ); i++ {
+			e := g.ageQ[i]
+			if g.slotAlive[e.slot] && g.slotGen[e.slot] == e.gen {
+				g.ageQ[w] = e
+				w++
+			}
+		}
+		g.ageQ = g.ageQ[:w]
+		g.ageHead = 0
+	}
+}
+
+// emitWithParams draws n particles from the spawner's PRNG into allocated slots and appends them to the last queued op.
+func (g *GPUEmitter3D) emitWithParams(n int, p EmitParams3D) {
 	if n <= 0 {
 		return
 	}
 	s := g.spawner
 	s.count = 0
-	s.emitBatchWithBudget(n, math3d.Vec3{}, false, math3d.Vec3{}, nil)
+	s.emitBatchWithParams(n, math3d.Vec3{}, false, math3d.Vec3{}, nil, p)
+	killOldest := g.cfg.Overflow == OverflowKillOldest
+	spawned := 0
 	for i := range n {
-		slot := g.free[len(g.free)-1]
-		g.free = g.free[:len(g.free)-1]
-		g.deaths.push(particleDeath{at: g.now + float64(s.life[i]), slot: slot})
-		// A later spawn overwrites the whole slot and pack runs only after every queued op, so the slot's earlier record, whose particle has died, is skipped.
+		slot := g.allocSlot()
+		if slot < 0 {
+			break
+		}
+		g.nextGen++
+		gen := g.nextGen
+		g.slotGen[slot] = gen
+		g.slotAlive[slot] = true
+		g.liveCount++
+		g.deaths.push(particleDeath{at: g.now + float64(s.life[i]), slot: slot, gen: gen})
+		if killOldest {
+			g.ageQ = append(g.ageQ, liveSlotEntry{slot: slot, gen: gen})
+		}
+		// A later spawn overwrites the whole slot and pack runs only after every queued op, so the slot's earlier record is skipped.
 		if prev := g.pending[slot]; prev >= 0 {
 			binary.LittleEndian.PutUint32(g.spawnBytes[int(prev)*gpuSimSpawnStride+gpuSimSpawnSlotOff:], spawnSuperseded)
 			g.superseded++
 		}
 		g.pending[slot] = int32(len(g.spawnBytes) / gpuSimSpawnStride)
-		g.spawnBytes = appendSpawn(g.spawnBytes, s.pos[i], s.vel[i], s.life[i], s.baseSize[i], s.initRot[i], s.rotSpeed[i], s.invLife[i], uint32(slot))
+		ss := s.sizeScaleAt(i)
+		var cf float32
+		if i < len(s.curveFactor) {
+			cf = s.curveFactor[i]
+		}
+		var cm uint8
+		var sc core.Color
+		if i < len(s.colorMode) {
+			cm = s.colorMode[i]
+			sc = s.startColor[i]
+		}
+		r, gr, b, a := float32(255), float32(255), float32(255), float32(255)
+		if cm != colorModeNone {
+			r, gr, b, a = unpackColor(sc)
+		}
+		g.spawnBytes = appendSpawn(g.spawnBytes, s.pos[i], s.vel[i], s.life[i], s.baseSize[i], s.initRot[i], s.rotSpeed[i], s.invLife[i], ss.X, ss.Y, cf, float32(cm), r, gr, b, a, uint32(slot))
+		spawned++
 	}
 	s.count = 0
-	g.ops[len(g.ops)-1].spawnCount += uint32(n)
+	g.ops[len(g.ops)-1].spawnCount += uint32(spawned)
+	if killOldest {
+		g.compactSlotQueues()
+	}
 }
 
-func appendSpawn(dst []byte, pos, vel math3d.Vec3, life, baseSize, initRot, rotSpeed, invLife float32, slot uint32) []byte {
-	for _, v := range [...]float32{pos.X, pos.Y, pos.Z, 0, vel.X, vel.Y, vel.Z, life, baseSize, initRot, rotSpeed, invLife} {
+func appendSpawn(dst []byte, pos, vel math3d.Vec3, life, baseSize, initRot, rotSpeed, invLife, scaleX, scaleY, curveFactor, colorMode, r, g, b, a float32, slot uint32) []byte {
+	for _, v := range [...]float32{
+		pos.X, pos.Y, pos.Z, 0,
+		vel.X, vel.Y, vel.Z, life,
+		baseSize, initRot, rotSpeed, invLife,
+		scaleX, scaleY, curveFactor, colorMode,
+		r, g, b, a,
+	} {
 		dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(v))
 	}
 	dst = binary.LittleEndian.AppendUint32(dst, slot)
@@ -712,10 +868,10 @@ func appendSpawn(dst []byte, pos, vel math3d.Vec3, life, baseSize, initRot, rotS
 }
 
 // Count returns the number of live particles.
-func (g *GPUEmitter3D) Count() int { return len(g.deaths) }
+func (g *GPUEmitter3D) Count() int { return g.liveCount }
 
 // Active reports whether the emitter has at least one live particle.
-func (g *GPUEmitter3D) Active() bool { return len(g.deaths) > 0 }
+func (g *GPUEmitter3D) Active() bool { return g.liveCount > 0 }
 
 // Capacity returns MaxParticles, the number of slots Draw draws.
 func (g *GPUEmitter3D) Capacity() int { return g.capacity }
@@ -942,6 +1098,8 @@ func (g *GPUEmitter3D) fillStaticParams(camPos, camForward, camRight, camUp math
 	}
 	putF(272, camPos.X, camPos.Y, camPos.Z, 0)
 	putF(288, fwd.X, fwd.Y, fwd.Z, 0)
+	putU(304, g.curveMaxOff[:]...)
+	putU(320, g.curveMaxLen[:]...)
 }
 
 // writeParams fills op's step fields into the shared parameters and uploads them to uniform slot.

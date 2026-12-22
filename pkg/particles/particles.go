@@ -49,6 +49,11 @@ type Particle struct {
 	damping         float32
 	radialAccel     float32
 	tangentialAccel float32
+	scale           float32
+	curveFactor     float32
+	startColor      core.Color
+	hasStartColor   bool
+	overrideColor   bool
 	anchorX         float32
 	anchorY         float32
 	hasAnchor       bool
@@ -61,10 +66,31 @@ type Burst struct {
 	Time time.Duration
 	// Count is how many particles to emit on each firing (> 0).
 	Count int
+	// CountMax, when greater than Count, picks a uniform random integer count in [Count, CountMax] inclusive on each firing.
+	CountMax int
 	// Cycles is how many times the burst fires: 0 or 1 means once, and a negative value repeats indefinitely every Interval.
 	Cycles int
 	// Interval is the delay between repeated firings when Cycles != 1 (must be > 0 to repeat).
 	Interval time.Duration
+	// Probability is the chance in (0, 1] that each scheduled firing emits particles; 0 (the zero value) and 1 always fire. A skipped firing still counts toward Cycles.
+	Probability float32
+}
+
+// EmitParams overrides individual spawn properties for one [Emitter.Emit] call.
+// Position and velocity require HasPosition / HasVelocity because zero is a valid value; other unset fields fall back to the emitter's configuration.
+type EmitParams struct {
+	// HasPosition enables the X, Y position override (subject to Shape offset) without moving the emitter.
+	HasPosition bool
+	X, Y        float32
+	// HasVelocity enables the VX, VY velocity override, replacing SpeedMin/SpeedMax and AngleMin/AngleMax.
+	HasVelocity bool
+	VX, VY      float32
+	// Color, when non-zero, overrides the particle's color (its alpha multiplies AlphaCurve).
+	Color core.Color
+	// Size, when positive, overrides ScaleMin/ScaleMax (multiplied by SizeCurve; equals Particle.Size when SizeCurve is empty).
+	Size float32
+	// Lifetime, when positive, overrides LifetimeMin/LifetimeMax.
+	Lifetime time.Duration
 }
 
 // Emitter spawns, updates and draws 2D particles deterministically from a seeded PRNG.
@@ -87,10 +113,16 @@ type Emitter struct {
 	Shape Shape
 	// Rate is how many particles emit per second during Update; 0 or less disables continuous emission.
 	Rate float32
+	// RateCurve optionally scales Rate over RateCurveDuration; empty leaves Rate constant.
+	RateCurve FloatCurve
+	// RateCurveDuration is the elapsed duration over which RateCurve is evaluated; values after the end hold the last stop.
+	RateCurveDuration time.Duration
 	// Bursts schedules automatic bursts of particles at specific elapsed times during Update.
 	Bursts []Burst
 	// MaxParticles caps how many particles may be live at once, 256 when 0 or less.
 	MaxParticles int
+	// Overflow controls what happens when emission reaches MaxParticles (OverflowDrop by default, or OverflowKillOldest).
+	Overflow OverflowPolicy
 	// LifetimeMin and LifetimeMax give how long each particle lives; both 0 defaults to one second, and a LifetimeMax below LifetimeMin matches LifetimeMin.
 	LifetimeMin, LifetimeMax time.Duration
 	// SpeedMin and SpeedMax give each particle's initial speed in points per second.
@@ -107,18 +139,28 @@ type Emitter struct {
 	RadialAccelMin, RadialAccelMax float32
 	// TangentialAccelMin and TangentialAccelMax give each particle's acceleration perpendicular to its radial direction, picked once at spawn, in points per second squared: positive turns it clockwise on the screen around the emitter's position.
 	TangentialAccelMin, TangentialAccelMax float32
+	// ScaleMin and ScaleMax give each particle's per-particle scale multiplier applied on top of SizeCurve; both <= 0 defaults to 1.
+	ScaleMin, ScaleMax float32
 	// InitialRotationMin and InitialRotationMax give each particle's starting rotation in radians.
 	InitialRotationMin, InitialRotationMax float32
 	// RotationSpeedMin and RotationSpeedMax give each particle's angular velocity in radians per second.
 	RotationSpeedMin, RotationSpeedMax float32
 	// SizeCurve scales each particle over its normalized life in [0, 1]; empty scales by 1.
 	SizeCurve FloatCurve
+	// SizeCurveMax, when non-empty, interpolates with SizeCurve using a per-particle random factor drawn at spawn.
+	SizeCurveMax FloatCurve
 	// AlphaCurve fades each particle over its normalized life in [0, 1]; empty keeps opacity at 1.
 	AlphaCurve FloatCurve
+	// AlphaCurveMax, when non-empty, interpolates with AlphaCurve using a per-particle random factor drawn at spawn.
+	AlphaCurveMax FloatCurve
 	// RotationCurve adds rotation in radians over a particle's normalized life in [0, 1]; empty adds 0.
 	RotationCurve FloatCurve
+	// RotationCurveMax, when non-empty, interpolates with RotationCurve using a per-particle random factor drawn at spawn.
+	RotationCurveMax FloatCurve
 	// ColorCurve evaluates a color over each particle's normalized life in [0, 1] and stores it on Particle.Color. Draw tints each particle's sprite by the color's RGB, and its alpha channel multiplies AlphaCurve into Particle.Alpha.
 	ColorCurve ColorCurve
+	// StartColor, when non-empty, samples a random gradient color once per particle at spawn and multiplies it component-wise with ColorCurve.
+	StartColor ColorCurve
 	// Seed seeds the emitter's PCG PRNG for deterministic emission and motion.
 	Seed uint64
 	// Z sets the sprite Z order used when drawing this emitter's particles.
@@ -441,30 +483,42 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 		}
 	}
 
-	if emit && e.Rate > 0 {
-		e.emitAcc += float64(e.Rate) * dt.Seconds()
-		if e.emitAcc >= 1 {
-			n := int(e.emitAcc)
-			e.emitAcc -= float64(n)
-			room := e.maxParticles() - len(e.particles)
-			if n > room {
-				n = room
-			}
-			if n > 0 {
-				e.initRNG()
-				e.ensureCap()
-				interpolate := !isLocal && e.hasPrevPos && n > 1 && (e.prevX != e.X || e.prevY != e.Y)
-				if interpolate {
-					dx := e.X - e.prevX
-					dy := e.Y - e.prevY
-					invN := float32(1) / float32(n)
-					for k := range n {
-						frac := float32(k+1) * invN
-						e.spawnAt(e.prevX+dx*frac, e.prevY+dy*frac, 0, 0)
+	if emit {
+		if rate := effectiveRate(e.Rate, e.RateCurve, e.RateCurveDuration, e.elapsed, dt); rate > 0 {
+			e.emitAcc += rate * dt.Seconds()
+			if e.emitAcc >= 1 {
+				n := int(e.emitAcc)
+				e.emitAcc -= float64(n)
+				maxP := e.maxParticles()
+				if e.Overflow == OverflowKillOldest {
+					if n > maxP {
+						n = maxP
+					}
+					if needEvict := len(e.particles) + n - maxP; needEvict > 0 {
+						e.evictOldest(needEvict)
 					}
 				} else {
-					for range n {
-						e.spawnAt(e.X, e.Y, 0, 0)
+					room := maxP - len(e.particles)
+					if n > room {
+						n = room
+					}
+				}
+				if n > 0 {
+					e.initRNG()
+					e.ensureCap()
+					interpolate := !isLocal && e.hasPrevPos && n > 1 && (e.prevX != e.X || e.prevY != e.Y)
+					if interpolate {
+						dx := e.X - e.prevX
+						dy := e.Y - e.prevY
+						invN := float32(1) / float32(n)
+						for k := range n {
+							frac := float32(k+1) * invN
+							e.spawnAtWithParams(e.prevX+dx*frac, e.prevY+dy*frac, 0, 0, EmitParams{})
+						}
+					} else {
+						for range n {
+							e.spawnAtWithParams(e.X, e.Y, 0, 0, EmitParams{})
+						}
 					}
 				}
 			}
@@ -502,8 +556,10 @@ func (e *Emitter) fireScheduledBursts() {
 		e.burstFired = e.burstFired[:len(e.Bursts)]
 	}
 	maxP := e.maxParticles()
+	killOldest := e.Overflow == OverflowKillOldest
+	reduce := e.ReduceFlashes != nil && e.ReduceFlashes()
 	for i, b := range e.Bursts {
-		if b.Count <= 0 || b.Time < 0 || e.elapsed < b.Time {
+		if b.Count < 0 || (b.Count == 0 && b.CountMax <= 0) || b.Time < 0 || e.elapsed < b.Time {
 			continue
 		}
 		cycles := int64(b.Cycles)
@@ -534,41 +590,101 @@ func (e *Emitter) fireScheduledBursts() {
 		}
 		due := totalDue - fired
 		e.burstFired[i] = totalDue
-		room := maxP - len(e.particles)
-		if room <= 0 {
+
+		prob := b.Probability
+		if isBadFloat(prob) || prob < 0 {
+			prob = 0
+		}
+		hasProb := prob > 0 && prob < 1
+		hasRange := b.CountMax > b.Count
+
+		if !killOldest && len(e.particles) >= maxP {
 			continue
 		}
-		if e.ReduceFlashes != nil && e.ReduceFlashes() {
-			for range due {
-				if len(e.particles) >= maxP || !allowReducedBurst(&e.burstTimes, e.elapsed) {
-					break
+
+		// Legacy O(1) fast path when count is fixed, probability always fires, and ReduceFlashes is off.
+		if !reduce && !hasProb && !hasRange {
+			if killOldest {
+				var toSpawn int
+				if due >= int64(maxP) || int64(b.Count) >= int64(maxP) || due*int64(b.Count) >= int64(maxP) {
+					toSpawn = maxP
+				} else {
+					toSpawn = int(due) * b.Count
 				}
-				e.burst(b.Count, 0, 0, false)
+				e.burstWithParams(toSpawn, 0, 0, false, EmitParams{})
+				continue
 			}
+			room := maxP - len(e.particles)
+			var toSpawn int
+			if due >= int64(room) || int64(b.Count) >= int64(room) || due*int64(b.Count) >= int64(room) {
+				toSpawn = room
+			} else {
+				toSpawn = int(due) * b.Count
+			}
+			e.burstWithParams(toSpawn, 0, 0, false, EmitParams{})
 			continue
 		}
-		var toSpawn int
-		if due >= int64(room) || int64(b.Count) >= int64(room) || due*int64(b.Count) >= int64(room) {
-			toSpawn = room
-		} else {
-			toSpawn = int(due) * b.Count
+
+		// Bound astronomical due counts from tiny intervals + huge dt so Update never hangs.
+		const maxDueIters = 1_000_000
+		if due > maxDueIters {
+			due = maxDueIters
 		}
-		e.burst(toSpawn, 0, 0, false)
+		for range due {
+			if !killOldest && len(e.particles) >= maxP {
+				break
+			}
+			if hasProb {
+				e.initRNG()
+				if e.rng.Float32() >= prob {
+					continue
+				}
+			}
+			n := b.Count
+			if hasRange {
+				e.initRNG()
+				n = b.Count + e.rng.IntN(b.CountMax-b.Count+1)
+			}
+			if n <= 0 {
+				continue
+			}
+			if reduce && !allowReducedBurst(&e.burstTimes, e.elapsed) {
+				break
+			}
+			e.burstWithParams(n, 0, 0, false, EmitParams{})
+		}
 	}
 }
 
-// Burst immediately emits up to count particles without waiting for Update or requiring Rate > 0, stopping at MaxParticles. When ReduceFlashes reports true, bursts are rate-limited to at most MaxReducedBurstsPerSecond per simulated second.
+// Burst immediately emits up to count particles without waiting for Update or requiring Rate > 0, respecting MaxParticles and Overflow. When ReduceFlashes reports true, bursts are rate-limited to at most MaxReducedBurstsPerSecond per simulated second.
 func (e *Emitter) Burst(count int) {
 	e.burst(count, 0, 0, true)
 }
 
+// Emit immediately emits up to count particles with per-call overrides in p while leaving the emitter's own position and configuration unchanged.
+// It respects MaxParticles, Overflow, and ReduceFlashes identically to Burst.
+func (e *Emitter) Emit(count int, p EmitParams) {
+	e.burstWithParams(count, 0, 0, true, p)
+}
+
 func (e *Emitter) burst(count int, ivx, ivy float32, checkLimit bool) {
+	e.burstWithParams(count, ivx, ivy, checkLimit, EmitParams{})
+}
+
+func (e *Emitter) burstWithParams(count int, ivx, ivy float32, checkLimit bool, p EmitParams) {
 	if count <= 0 {
 		return
 	}
-	room := e.maxParticles() - len(e.particles)
-	if count > room {
-		count = room
+	maxP := e.maxParticles()
+	if e.Overflow == OverflowKillOldest {
+		if count > maxP {
+			count = maxP
+		}
+	} else {
+		room := maxP - len(e.particles)
+		if count > room {
+			count = room
+		}
 	}
 	if count <= 0 {
 		return
@@ -576,11 +692,70 @@ func (e *Emitter) burst(count int, ivx, ivy float32, checkLimit bool) {
 	if checkLimit && e.ReduceFlashes != nil && e.ReduceFlashes() && !allowReducedBurst(&e.burstTimes, e.elapsed) {
 		return
 	}
+	if e.Overflow == OverflowKillOldest {
+		if needEvict := len(e.particles) + count - maxP; needEvict > 0 {
+			e.evictOldest(needEvict)
+		}
+	}
 	e.initRNG()
 	e.ensureCap()
-	for range count {
-		e.spawnAt(e.X, e.Y, ivx, ivy)
+	ox, oy := e.X, e.Y
+	if p.HasPosition && !isBadFloat(p.X) && !isBadFloat(p.Y) {
+		ox, oy = p.X, p.Y
 	}
+	for range count {
+		e.spawnAtWithParams(ox, oy, ivx, ivy, p)
+	}
+}
+
+func (e *Emitter) evictOldest(needEvict int) {
+	if needEvict <= 0 || len(e.particles) == 0 {
+		return
+	}
+	if needEvict >= len(e.particles) {
+		clear(e.particles)
+		e.particles = e.particles[:0]
+		for _, tr := range e.particleTrails {
+			e.releaseTrail(tr)
+		}
+		clear(e.particleTrails)
+		e.particleTrails = e.particleTrails[:0]
+		return
+	}
+	// e.particles is maintained in spawn order (oldest first). Evict silently without firing death events or sub-emitters.
+	copy(e.particles, e.particles[needEvict:])
+	rem := len(e.particles) - needEvict
+	clear(e.particles[rem:])
+	e.particles = e.particles[:rem]
+	if len(e.particleTrails) > 0 {
+		evictTrails := min(needEvict, len(e.particleTrails))
+		for i := range evictTrails {
+			e.releaseTrail(e.particleTrails[i])
+		}
+		copy(e.particleTrails, e.particleTrails[evictTrails:])
+		remT := len(e.particleTrails) - evictTrails
+		clear(e.particleTrails[remT:])
+		e.particleTrails = e.particleTrails[:remT]
+	}
+}
+
+func effectiveRate(baseRate float32, curve FloatCurve, duration, elapsed, dt time.Duration) float64 {
+	if !(baseRate > 0) || isBadFloat(baseRate) {
+		return 0
+	}
+	rate := float64(baseRate)
+	if len(curve) > 0 && duration > 0 {
+		t := float32((float64(elapsed) + float64(dt)*0.5) / float64(duration))
+		mult := curve.At(t)
+		if !(mult > 0) || isBadFloat(mult) {
+			return 0
+		}
+		rate *= float64(mult)
+	}
+	if !(rate > 0) || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return 0
+	}
+	return rate
 }
 
 // Draw draws particle trails, all live particles in a single DrawVertices call (oldest first), and any managed child sub-emitters into d.
@@ -897,7 +1072,7 @@ func (e *Emitter) flipbookFrames() []sprite.Frame {
 	return e.Frames
 }
 
-func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
+func (e *Emitter) spawnAtWithParams(originX, originY, ivx, ivy float32, params EmitParams) {
 	var frame, baseFrame sprite.Frame
 	var flipbookStart int
 	if e.Flipbook.Active() {
@@ -936,17 +1111,25 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 	baseFrame = frame
 
 	dx, dy, outX, outY, hasOutDir := e.Shape.sampleWithDir(e.rng)
-	speed := e.randFloat(e.SpeedMin, e.SpeedMax)
-	angle := e.randFloat(e.AngleMin, e.AngleMax)
-	if e.AngleMode == AngleModeRadial && hasOutDir {
-		angle += float32(math.Atan2(float64(outY), float64(outX)))
+	hasVelOverride := params.HasVelocity && !isBadFloat(params.VX) && !isBadFloat(params.VY)
+	var speed, angle float32
+	if !hasVelOverride {
+		speed = e.randFloat(e.SpeedMin, e.SpeedMax)
+		angle = e.randFloat(e.AngleMin, e.AngleMax)
+		if e.AngleMode == AngleModeRadial && hasOutDir {
+			angle += float32(math.Atan2(float64(outY), float64(outX)))
+		}
 	}
 
 	var px, py float32
 	var anchorX, anchorY float32
 	var hasAnchor bool
 	if e.Space == SpaceLocal {
-		px, py = dx, dy
+		if params.HasPosition && !isBadFloat(params.X) && !isBadFloat(params.Y) {
+			px, py = params.X+dx, params.Y+dy
+		} else {
+			px, py = dx, dy
+		}
 		if e.subDepth > 0 {
 			anchorX, anchorY = originX, originY
 			hasAnchor = true
@@ -960,20 +1143,71 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 		px, py = originX+dx, originY+dy
 	}
 
-	sin, cos := math.Sincos(float64(angle))
-	vx := speed * float32(cos)
-	vy := speed * float32(sin)
-	if ivx != 0 || ivy != 0 {
-		if e.Space == SpaceLocal {
-			ivx, ivy = e.worldDirToLocal(ivx, ivy)
+	var vx, vy float32
+	if hasVelOverride {
+		vx, vy = params.VX, params.VY
+	} else {
+		sin, cos := math.Sincos(float64(angle))
+		vx = speed * float32(cos)
+		vy = speed * float32(sin)
+		if ivx != 0 || ivy != 0 {
+			if e.Space == SpaceLocal {
+				ivx, ivy = e.worldDirToLocal(ivx, ivy)
+			}
+			vx += ivx
+			vy += ivy
 		}
-		vx += ivx
-		vy += ivy
 	}
 
 	var velAngle float32
 	if vx != 0 || vy != 0 {
 		velAngle = float32(math.Atan2(float64(vy), float64(vx)))
+	}
+
+	var life time.Duration
+	if params.Lifetime > 0 {
+		life = params.Lifetime
+	} else {
+		life = e.nextLifetime()
+	}
+
+	initRot := e.randFloat(e.InitialRotationMin, e.InitialRotationMax)
+	rotSpeed := e.randFloat(e.RotationSpeedMin, e.RotationSpeedMax)
+	damping := e.randFloat(e.DampingMin, e.DampingMax)
+	radialAccel := e.randFloat(e.RadialAccelMin, e.RadialAccelMax)
+	tangentialAccel := e.randFloat(e.TangentialAccelMin, e.TangentialAccelMax)
+
+	scale := float32(1)
+	if params.Size > 0 && !isBadFloat(params.Size) {
+		scale = params.Size
+	} else if e.ScaleMin > 0 || e.ScaleMax > 0 {
+		lo, hi := e.ScaleMin, e.ScaleMax
+		if isBadFloat(lo) || lo < 0 {
+			lo = 0
+		}
+		if isBadFloat(hi) || hi < 0 {
+			hi = 0
+		}
+		if hi <= lo {
+			scale = lo
+		} else {
+			scale = e.randFloat(lo, hi)
+		}
+	}
+
+	var startColor core.Color
+	var hasStartColor, overrideColor bool
+	if params.Color != 0 {
+		startColor = params.Color
+		overrideColor = true
+	} else if len(e.StartColor) > 0 {
+		startColor = e.StartColor.At(e.rng.Float32())
+		hasStartColor = true
+	}
+
+	var curveFactor float32
+	if len(e.SizeCurveMax) > 0 || len(e.AlphaCurveMax) > 0 || len(e.RotationCurveMax) > 0 {
+		curveFactor = e.rng.Float32()
 	}
 
 	p := Particle{
@@ -982,15 +1216,20 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 		Y:               py,
 		VX:              vx,
 		VY:              vy,
-		Lifetime:        e.nextLifetime(),
+		Lifetime:        life,
 		baseFrame:       baseFrame,
 		flipbookStart:   flipbookStart,
 		velAngle:        velAngle,
-		initialRotation: e.randFloat(e.InitialRotationMin, e.InitialRotationMax),
-		rotationSpeed:   e.randFloat(e.RotationSpeedMin, e.RotationSpeedMax),
-		damping:         e.randFloat(e.DampingMin, e.DampingMax),
-		radialAccel:     e.randFloat(e.RadialAccelMin, e.RadialAccelMax),
-		tangentialAccel: e.randFloat(e.TangentialAccelMin, e.TangentialAccelMax),
+		initialRotation: initRot,
+		rotationSpeed:   rotSpeed,
+		damping:         damping,
+		radialAccel:     radialAccel,
+		tangentialAccel: tangentialAccel,
+		scale:           scale,
+		curveFactor:     curveFactor,
+		startColor:      startColor,
+		hasStartColor:   hasStartColor,
+		overrideColor:   overrideColor,
 		anchorX:         anchorX,
 		anchorY:         anchorY,
 		hasAnchor:       hasAnchor,
@@ -1048,13 +1287,36 @@ func (e *Emitter) evalCurves(p *Particle) {
 	}
 	t = clamp01(t)
 
-	p.Size = e.SizeCurve.At(t)
+	sz := e.SizeCurve.At(t)
+	if len(e.SizeCurveMax) > 0 {
+		szMax := e.SizeCurveMax.At(t)
+		sz += (szMax - sz) * p.curveFactor
+	}
+	if p.scale != 1 {
+		sz *= p.scale
+	}
+	p.Size = sz
 
 	alpha := e.AlphaCurve.At(t)
+	if len(e.AlphaCurveMax) > 0 {
+		alMax := e.AlphaCurveMax.At(t)
+		alpha += (alMax - alpha) * p.curveFactor
+	}
 	color := core.RGB(0xffffff)
-	if len(e.ColorCurve) > 0 {
-		color = e.ColorCurve.At(t)
+	if p.overrideColor {
+		color = p.startColor
 		alpha *= float32(color&0xff) / 255
+	} else {
+		if len(e.ColorCurve) > 0 {
+			color = e.ColorCurve.At(t)
+			if p.hasStartColor {
+				color = multiplyColorRGBA(color, p.startColor)
+			}
+			alpha *= float32(color&0xff) / 255
+		} else if p.hasStartColor {
+			color = p.startColor
+			alpha *= float32(color&0xff) / 255
+		}
 	}
 	if e.ReduceFlashes != nil && e.ReduceFlashes() {
 		color = flashcolor.DesaturateRed(color)
@@ -1072,8 +1334,17 @@ func (e *Emitter) evalCurves(p *Particle) {
 	} else {
 		rot = p.initialRotation + p.rotationSpeed*float32(p.Age.Seconds())
 	}
-	if len(e.RotationCurve) > 0 {
-		rot += e.RotationCurve.At(t)
+	if len(e.RotationCurve) > 0 || len(e.RotationCurveMax) > 0 {
+		var rLo float32
+		if len(e.RotationCurve) > 0 {
+			rLo = e.RotationCurve.At(t)
+		}
+		if len(e.RotationCurveMax) > 0 {
+			rHi := e.RotationCurveMax.At(t)
+			rot += rLo + (rHi-rLo)*p.curveFactor
+		} else {
+			rot += rLo
+		}
 	}
 	p.Rotation = rot
 

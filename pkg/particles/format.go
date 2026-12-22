@@ -222,11 +222,13 @@ func (c *docColor) UnmarshalJSON(data []byte) error {
 type floatStopDoc struct {
 	T     float32 `json:"t" yaml:"t"`
 	Value float32 `json:"value" yaml:"value"`
+	Ease  string  `json:"ease,omitempty" yaml:"ease,omitempty"`
 }
 
 type colorStopDoc struct {
 	T     float32  `json:"t" yaml:"t"`
 	Color docColor `json:"color" yaml:"color"`
+	Ease  string   `json:"ease,omitempty" yaml:"ease,omitempty"`
 }
 
 type shapeDoc struct {
@@ -323,10 +325,12 @@ type subEmitterDoc struct {
 }
 
 type burstDoc struct {
-	Time     docDuration `json:"time,omitempty" yaml:"time,omitempty"`
-	Count    docInt      `json:"count,omitempty" yaml:"count,omitempty"`
-	Cycles   docInt      `json:"cycles,omitempty" yaml:"cycles,omitempty"`
-	Interval docDuration `json:"interval,omitempty" yaml:"interval,omitempty"`
+	Time        docDuration `json:"time,omitempty" yaml:"time,omitempty"`
+	Count       docInt      `json:"count,omitempty" yaml:"count,omitempty"`
+	CountMax    docInt      `json:"countMax,omitempty" yaml:"countMax,omitempty"`
+	Cycles      docInt      `json:"cycles,omitempty" yaml:"cycles,omitempty"`
+	Interval    docDuration `json:"interval,omitempty" yaml:"interval,omitempty"`
+	Probability float32     `json:"probability,omitempty" yaml:"probability,omitempty"`
 }
 
 type configDoc struct {
@@ -337,8 +341,11 @@ type configDoc struct {
 	Space              string           `json:"space,omitempty" yaml:"space,omitempty"`
 	Shape              *shapeDoc        `json:"shape,omitempty" yaml:"shape,omitempty"`
 	Rate               float32          `json:"rate,omitempty" yaml:"rate,omitempty"`
+	RateCurve          []floatStopDoc   `json:"rateCurve,omitempty" yaml:"rateCurve,omitempty"`
+	RateCurveDuration  docDuration      `json:"rateCurveDuration,omitempty" yaml:"rateCurveDuration,omitempty"`
 	Bursts             []burstDoc       `json:"bursts,omitempty" yaml:"bursts,omitempty"`
 	MaxParticles       docInt           `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
+	Overflow           string           `json:"overflow,omitempty" yaml:"overflow,omitempty"`
 	LifetimeMin        docDuration      `json:"lifetimeMin,omitempty" yaml:"lifetimeMin,omitempty"`
 	LifetimeMax        docDuration      `json:"lifetimeMax,omitempty" yaml:"lifetimeMax,omitempty"`
 	SpeedMin           float32          `json:"speedMin,omitempty" yaml:"speedMin,omitempty"`
@@ -354,14 +361,20 @@ type configDoc struct {
 	RadialAccelMax     float32          `json:"radialAccelMax,omitempty" yaml:"radialAccelMax,omitempty"`
 	TangentialAccelMin float32          `json:"tangentialAccelMin,omitempty" yaml:"tangentialAccelMin,omitempty"`
 	TangentialAccelMax float32          `json:"tangentialAccelMax,omitempty" yaml:"tangentialAccelMax,omitempty"`
+	ScaleMin           float32          `json:"scaleMin,omitempty" yaml:"scaleMin,omitempty"`
+	ScaleMax           float32          `json:"scaleMax,omitempty" yaml:"scaleMax,omitempty"`
 	InitialRotationMin float32          `json:"initialRotationMin,omitempty" yaml:"initialRotationMin,omitempty"`
 	InitialRotationMax float32          `json:"initialRotationMax,omitempty" yaml:"initialRotationMax,omitempty"`
 	RotationSpeedMin   float32          `json:"rotationSpeedMin,omitempty" yaml:"rotationSpeedMin,omitempty"`
 	RotationSpeedMax   float32          `json:"rotationSpeedMax,omitempty" yaml:"rotationSpeedMax,omitempty"`
 	SizeCurve          []floatStopDoc   `json:"sizeCurve,omitempty" yaml:"sizeCurve,omitempty"`
+	SizeCurveMax       []floatStopDoc   `json:"sizeCurveMax,omitempty" yaml:"sizeCurveMax,omitempty"`
 	AlphaCurve         []floatStopDoc   `json:"alphaCurve,omitempty" yaml:"alphaCurve,omitempty"`
+	AlphaCurveMax      []floatStopDoc   `json:"alphaCurveMax,omitempty" yaml:"alphaCurveMax,omitempty"`
 	RotationCurve      []floatStopDoc   `json:"rotationCurve,omitempty" yaml:"rotationCurve,omitempty"`
+	RotationCurveMax   []floatStopDoc   `json:"rotationCurveMax,omitempty" yaml:"rotationCurveMax,omitempty"`
 	ColorCurve         []colorStopDoc   `json:"colorCurve,omitempty" yaml:"colorCurve,omitempty"`
+	StartColor         []colorStopDoc   `json:"startColor,omitempty" yaml:"startColor,omitempty"`
 	Seed               docUint64        `json:"seed,omitempty" yaml:"seed,omitempty"`
 	Z                  docInt           `json:"z,omitempty" yaml:"z,omitempty"`
 	Blend              string           `json:"blend,omitempty" yaml:"blend,omitempty"`
@@ -614,11 +627,55 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	default:
 		return nil, loaderr.Errorf("angleMode", "set angleMode to fixed or radial", "particles: unknown 2D angle mode %d", cfg.AngleMode)
 	}
+	overflowStr := ""
+	switch cfg.Overflow {
+	case OverflowDrop:
+	case OverflowKillOldest:
+		overflowStr = "killOldest"
+	default:
+		return nil, loaderr.Errorf("overflow", "set overflow to drop or killOldest", "particles: unknown overflow policy %d", cfg.Overflow)
+	}
 	shapeDocVal, err := shapeToDoc(cfg.Shape, "shape")
 	if err != nil {
 		return nil, err
 	}
-	bursts, err := burstsToDoc(cfg.Bursts)
+	bursts, err := burstsToDoc(cfg.Bursts, "")
+	if err != nil {
+		return nil, err
+	}
+	rateCurveDoc, err := floatCurveToDoc(cfg.RateCurve, "rateCurve")
+	if err != nil {
+		return nil, err
+	}
+	sizeCurveDoc, err := floatCurveToDoc(cfg.SizeCurve, "sizeCurve")
+	if err != nil {
+		return nil, err
+	}
+	sizeCurveMaxDoc, err := floatCurveToDoc(cfg.SizeCurveMax, "sizeCurveMax")
+	if err != nil {
+		return nil, err
+	}
+	alphaCurveDoc, err := floatCurveToDoc(cfg.AlphaCurve, "alphaCurve")
+	if err != nil {
+		return nil, err
+	}
+	alphaCurveMaxDoc, err := floatCurveToDoc(cfg.AlphaCurveMax, "alphaCurveMax")
+	if err != nil {
+		return nil, err
+	}
+	rotCurveDoc, err := floatCurveToDoc(cfg.RotationCurve, "rotationCurve")
+	if err != nil {
+		return nil, err
+	}
+	rotCurveMaxDoc, err := floatCurveToDoc(cfg.RotationCurveMax, "rotationCurveMax")
+	if err != nil {
+		return nil, err
+	}
+	colorCurveDoc, err := colorCurveToDoc(cfg.ColorCurve, "colorCurve")
+	if err != nil {
+		return nil, err
+	}
+	startColorDoc, err := colorCurveToDoc(cfg.StartColor, "startColor")
 	if err != nil {
 		return nil, err
 	}
@@ -629,8 +686,11 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 		Space:              cfg.Space.String(),
 		Shape:              shapeDocVal,
 		Rate:               cfg.Rate,
+		RateCurve:          rateCurveDoc,
+		RateCurveDuration:  docDuration(cfg.RateCurveDuration),
 		Bursts:             bursts,
 		MaxParticles:       docInt(cfg.MaxParticles),
+		Overflow:           overflowStr,
 		LifetimeMin:        docDuration(cfg.LifetimeMin),
 		LifetimeMax:        docDuration(cfg.LifetimeMax),
 		SpeedMin:           cfg.SpeedMin,
@@ -646,14 +706,20 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 		RadialAccelMax:     cfg.RadialAccelMax,
 		TangentialAccelMin: cfg.TangentialAccelMin,
 		TangentialAccelMax: cfg.TangentialAccelMax,
+		ScaleMin:           cfg.ScaleMin,
+		ScaleMax:           cfg.ScaleMax,
 		InitialRotationMin: cfg.InitialRotationMin,
 		InitialRotationMax: cfg.InitialRotationMax,
 		RotationSpeedMin:   cfg.RotationSpeedMin,
 		RotationSpeedMax:   cfg.RotationSpeedMax,
-		SizeCurve:          floatCurveToDoc(cfg.SizeCurve),
-		AlphaCurve:         floatCurveToDoc(cfg.AlphaCurve),
-		RotationCurve:      floatCurveToDoc(cfg.RotationCurve),
-		ColorCurve:         colorCurveToDoc(cfg.ColorCurve),
+		SizeCurve:          sizeCurveDoc,
+		SizeCurveMax:       sizeCurveMaxDoc,
+		AlphaCurve:         alphaCurveDoc,
+		AlphaCurveMax:      alphaCurveMaxDoc,
+		RotationCurve:      rotCurveDoc,
+		RotationCurveMax:   rotCurveMaxDoc,
+		ColorCurve:         colorCurveDoc,
+		StartColor:         startColorDoc,
 		Seed:               docUint64(cfg.Seed),
 		Z:                  docInt(cfg.Z),
 		Blend:              blendStr,
@@ -709,13 +775,21 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	}
 
 	if cfg.Trail != nil {
+		twc, err := floatCurveToDoc(cfg.Trail.WidthCurve, "trail.widthCurve")
+		if err != nil {
+			return nil, err
+		}
+		tcg, err := colorCurveToDoc(cfg.Trail.ColorGradient, "trail.colorGradient")
+		if err != nil {
+			return nil, err
+		}
 		jt := &trailDoc{
 			MaxPoints:     docInt(cfg.Trail.MaxPoints),
 			Lifetime:      cfg.Trail.Lifetime,
 			MinDistance:   cfg.Trail.MinDistance,
 			Width:         cfg.Trail.Width,
-			WidthCurve:    floatCurveToDoc(cfg.Trail.WidthCurve),
-			ColorGradient: colorCurveToDoc(cfg.Trail.ColorGradient),
+			WidthCurve:    twc,
+			ColorGradient: tcg,
 			TextureURI:    cfg.Trail.Texture.URI,
 		}
 		if cfg.Trail.Color != 0 {
@@ -770,7 +844,47 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	if err != nil {
 		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "blend"), Problem: err.Error(), Expected: `"alpha", "additive", "multiply" or "screen"`, Fix: "set blend to alpha, additive, multiply or screen, or remove it for alpha", Err: err}
 	}
+	overflow, err := parseOverflowPolicy(doc.Overflow)
+	if err != nil {
+		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "overflow"), Problem: err.Error(), Expected: `"drop" or "killOldest"`, Fix: "set overflow to drop or killOldest, or remove it for drop", Err: err}
+	}
 	bursts, err := burstsFromDoc(doc.Bursts, at)
+	if err != nil {
+		return Config{}, err
+	}
+	rateCurve, err := floatCurveFromDoc(doc.RateCurve, loaderr.Join(at, "rateCurve"))
+	if err != nil {
+		return Config{}, err
+	}
+	sizeCurve, err := floatCurveFromDoc(doc.SizeCurve, loaderr.Join(at, "sizeCurve"))
+	if err != nil {
+		return Config{}, err
+	}
+	sizeCurveMax, err := floatCurveFromDoc(doc.SizeCurveMax, loaderr.Join(at, "sizeCurveMax"))
+	if err != nil {
+		return Config{}, err
+	}
+	alphaCurve, err := floatCurveFromDoc(doc.AlphaCurve, loaderr.Join(at, "alphaCurve"))
+	if err != nil {
+		return Config{}, err
+	}
+	alphaCurveMax, err := floatCurveFromDoc(doc.AlphaCurveMax, loaderr.Join(at, "alphaCurveMax"))
+	if err != nil {
+		return Config{}, err
+	}
+	rotCurve, err := floatCurveFromDoc(doc.RotationCurve, loaderr.Join(at, "rotationCurve"))
+	if err != nil {
+		return Config{}, err
+	}
+	rotCurveMax, err := floatCurveFromDoc(doc.RotationCurveMax, loaderr.Join(at, "rotationCurveMax"))
+	if err != nil {
+		return Config{}, err
+	}
+	colorCurve, err := colorCurveFromDoc(doc.ColorCurve, loaderr.Join(at, "colorCurve"))
+	if err != nil {
+		return Config{}, err
+	}
+	startColor, err := colorCurveFromDoc(doc.StartColor, loaderr.Join(at, "startColor"))
 	if err != nil {
 		return Config{}, err
 	}
@@ -814,8 +928,11 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 		Space:              space,
 		Shape:              shape,
 		Rate:               doc.Rate,
+		RateCurve:          rateCurve,
+		RateCurveDuration:  time.Duration(doc.RateCurveDuration),
 		Bursts:             bursts,
 		MaxParticles:       int(doc.MaxParticles),
+		Overflow:           overflow,
 		LifetimeMin:        time.Duration(doc.LifetimeMin),
 		LifetimeMax:        time.Duration(doc.LifetimeMax),
 		SpeedMin:           doc.SpeedMin,
@@ -831,14 +948,20 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 		RadialAccelMax:     doc.RadialAccelMax,
 		TangentialAccelMin: doc.TangentialAccelMin,
 		TangentialAccelMax: doc.TangentialAccelMax,
+		ScaleMin:           doc.ScaleMin,
+		ScaleMax:           doc.ScaleMax,
 		InitialRotationMin: doc.InitialRotationMin,
 		InitialRotationMax: doc.InitialRotationMax,
 		RotationSpeedMin:   doc.RotationSpeedMin,
 		RotationSpeedMax:   doc.RotationSpeedMax,
-		SizeCurve:          floatCurveFromDoc(doc.SizeCurve),
-		AlphaCurve:         floatCurveFromDoc(doc.AlphaCurve),
-		RotationCurve:      floatCurveFromDoc(doc.RotationCurve),
-		ColorCurve:         colorCurveFromDoc(doc.ColorCurve),
+		SizeCurve:          sizeCurve,
+		SizeCurveMax:       sizeCurveMax,
+		AlphaCurve:         alphaCurve,
+		AlphaCurveMax:      alphaCurveMax,
+		RotationCurve:      rotCurve,
+		RotationCurveMax:   rotCurveMax,
+		ColorCurve:         colorCurve,
+		StartColor:         startColor,
 		Seed:               uint64(doc.Seed),
 		Z:                  int(doc.Z),
 		Blend:              blend,
@@ -867,13 +990,21 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	}
 
 	if doc.Trail != nil {
+		twc, err := floatCurveFromDoc(doc.Trail.WidthCurve, loaderr.Join(at, "trail", "widthCurve"))
+		if err != nil {
+			return Config{}, err
+		}
+		tcg, err := colorCurveFromDoc(doc.Trail.ColorGradient, loaderr.Join(at, "trail", "colorGradient"))
+		if err != nil {
+			return Config{}, err
+		}
 		tc := TrailConfig{
 			MaxPoints:     int(doc.Trail.MaxPoints),
 			Lifetime:      doc.Trail.Lifetime,
 			MinDistance:   doc.Trail.MinDistance,
 			Width:         doc.Trail.Width,
-			WidthCurve:    floatCurveFromDoc(doc.Trail.WidthCurve),
-			ColorGradient: colorCurveFromDoc(doc.Trail.ColorGradient),
+			WidthCurve:    twc,
+			ColorGradient: tcg,
 		}
 		if doc.Trail.Color != nil {
 			tc.Color = core.Color(*doc.Trail.Color)
@@ -919,6 +1050,18 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 }
 
 func validateConfigFeatures2D(cfg Config, at string) error {
+	if cfg.RateCurveDuration < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "rateCurveDuration"), "set rateCurveDuration to a non-negative duration such as \"1s\"", "particles: rateCurveDuration %v must not be negative", cfg.RateCurveDuration)
+	}
+	if cfg.ScaleMin < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "scaleMin"), "set scaleMin to 0 or greater", "particles: scaleMin must not be negative")
+	}
+	if cfg.ScaleMax < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "scaleMax"), "set scaleMax to 0 or greater", "particles: scaleMax must not be negative")
+	}
+	if cfg.ScaleMax > 0 && cfg.ScaleMax < cfg.ScaleMin {
+		return loaderr.Errorf(loaderr.Join(at, "scaleMax"), "set scaleMax >= scaleMin or 0 to match scaleMin", "particles: scaleMax %g must not be less than scaleMin %g", cfg.ScaleMax, cfg.ScaleMin)
+	}
 	if cfg.VelocityStretch < 0 {
 		return loaderr.Errorf(loaderr.Join(at, "velocityStretch"), "set velocityStretch to 0 or greater", "particles: velocityStretch must not be negative")
 	}
@@ -1095,6 +1238,7 @@ func validateConfigFloats(cfg Config) error {
 		cfg.DampingMin, cfg.DampingMax,
 		cfg.RadialAccelMin, cfg.RadialAccelMax,
 		cfg.TangentialAccelMin, cfg.TangentialAccelMax,
+		cfg.ScaleMin, cfg.ScaleMax,
 		cfg.InitialRotationMin, cfg.InitialRotationMax,
 		cfg.RotationSpeedMin, cfg.RotationSpeedMax,
 		cfg.VelocityStretch, cfg.StretchMin, cfg.StretchMax,
@@ -1126,16 +1270,23 @@ func validateConfigFloats(cfg Config) error {
 			return errors.New("particles: image shape alphaThreshold contains NaN or Inf")
 		}
 	}
-	for _, curve := range []FloatCurve{cfg.SizeCurve, cfg.AlphaCurve, cfg.RotationCurve} {
+	for _, curve := range []FloatCurve{cfg.RateCurve, cfg.SizeCurve, cfg.SizeCurveMax, cfg.AlphaCurve, cfg.AlphaCurveMax, cfg.RotationCurve, cfg.RotationCurveMax} {
 		for _, s := range curve {
 			if isBadFloat(s.T) || isBadFloat(s.Value) {
 				return errors.New("particles: float curve contains NaN or Inf")
 			}
 		}
 	}
-	for _, s := range cfg.ColorCurve {
-		if isBadFloat(s.T) {
-			return errors.New("particles: color curve contains NaN or Inf")
+	for _, curve := range []ColorCurve{cfg.ColorCurve, cfg.StartColor} {
+		for _, s := range curve {
+			if isBadFloat(s.T) {
+				return errors.New("particles: color curve contains NaN or Inf")
+			}
+		}
+	}
+	for _, b := range cfg.Bursts {
+		if isBadFloat(b.Probability) {
+			return errors.New("particles: burst probability contains NaN or Inf")
 		}
 	}
 	if cfg.Trail != nil {
@@ -1466,26 +1617,37 @@ func parseSubEmitterTrigger(s string) (SubEmitterTrigger, error) {
 	}
 }
 
-func burstsToDoc(bursts []Burst) ([]burstDoc, error) {
+func burstsToDoc(bursts []Burst, at string) ([]burstDoc, error) {
 	if len(bursts) == 0 {
 		return nil, nil
 	}
 	out := make([]burstDoc, len(bursts))
 	for i, b := range bursts {
 		if b.Time < 0 {
-			return nil, fmt.Errorf("particles: burst[%d] time %v must be non-negative", i, b.Time)
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "time"), "use a non-negative duration such as \"0s\" or \"250ms\"", "particles: burst time %v must be non-negative", b.Time)
 		}
 		if b.Count < 0 {
-			return nil, fmt.Errorf("particles: burst[%d] count %d must be non-negative", i, b.Count)
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", b.Count)
+		}
+		if b.CountMax < 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "use a non-negative whole number >= count", "particles: burst countMax %d must be non-negative", b.CountMax)
+		}
+		if b.CountMax > 0 && b.CountMax < b.Count {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "set countMax >= count or 0 for a fixed count", "particles: burst countMax %d must not be less than count %d", b.CountMax, b.Count)
 		}
 		if b.Interval < 0 {
-			return nil, fmt.Errorf("particles: burst[%d] interval %v must be non-negative", i, b.Interval)
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "interval"), "use a non-negative duration such as \"500ms\"", "particles: burst interval %v must be non-negative", b.Interval)
+		}
+		if isBadFloat(b.Probability) || b.Probability < 0 || b.Probability > 1 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "probability"), "set probability to a finite number in [0, 1]", "particles: burst probability %g must be in [0, 1]", b.Probability)
 		}
 		out[i] = burstDoc{
-			Time:     docDuration(b.Time),
-			Count:    docInt(b.Count),
-			Cycles:   docInt(b.Cycles),
-			Interval: docDuration(b.Interval),
+			Time:        docDuration(b.Time),
+			Count:       docInt(b.Count),
+			CountMax:    docInt(b.CountMax),
+			Cycles:      docInt(b.Cycles),
+			Interval:    docDuration(b.Interval),
+			Probability: b.Probability,
 		}
 	}
 	return out, nil
@@ -1503,61 +1665,88 @@ func burstsFromDoc(docs []burstDoc, at string) ([]Burst, error) {
 		if int(b.Count) < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", int(b.Count))
 		}
+		if int(b.CountMax) < 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "use a non-negative whole number >= count", "particles: burst countMax %d must be non-negative", int(b.CountMax))
+		}
+		if int(b.CountMax) > 0 && int(b.CountMax) < int(b.Count) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "set countMax >= count or 0 for a fixed count", "particles: burst countMax %d must not be less than count %d", int(b.CountMax), int(b.Count))
+		}
 		if time.Duration(b.Interval) < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "interval"), "use a non-negative duration such as \"500ms\"", "particles: burst interval %v must be non-negative", time.Duration(b.Interval))
 		}
+		if isBadFloat(b.Probability) || b.Probability < 0 || b.Probability > 1 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "probability"), "set probability to a finite number in [0, 1]", "particles: burst probability %g must be in [0, 1]", b.Probability)
+		}
 		out[i] = Burst{
-			Time:     time.Duration(b.Time),
-			Count:    int(b.Count),
-			Cycles:   int(b.Cycles),
-			Interval: time.Duration(b.Interval),
+			Time:        time.Duration(b.Time),
+			Count:       int(b.Count),
+			CountMax:    int(b.CountMax),
+			Cycles:      int(b.Cycles),
+			Interval:    time.Duration(b.Interval),
+			Probability: b.Probability,
 		}
 	}
 	return out, nil
 }
 
-func floatCurveToDoc(c FloatCurve) []floatStopDoc {
+func floatCurveToDoc(c FloatCurve, at string) ([]floatStopDoc, error) {
 	if len(c) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]floatStopDoc, len(c))
 	for i, s := range c {
-		out[i] = floatStopDoc(s)
+		easeName, err := curveEaseDocName(s.Ease)
+		if err != nil {
+			return nil, &loaderr.Error{Field: loaderr.Join(at, i, "ease"), Problem: err.Error(), Expected: `"linear", "step", "smooth", "easeIn" or "easeOut"`, Fix: "set ease to linear, step, smooth, easeIn or easeOut", Err: err}
+		}
+		out[i] = floatStopDoc{T: s.T, Value: s.Value, Ease: easeName}
 	}
-	return out
+	return out, nil
 }
 
-func floatCurveFromDoc(stops []floatStopDoc) FloatCurve {
+func floatCurveFromDoc(stops []floatStopDoc, at string) (FloatCurve, error) {
 	if len(stops) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(FloatCurve, len(stops))
 	for i, s := range stops {
-		out[i] = FloatStop(s)
+		ease, err := parseCurveEase(s.Ease)
+		if err != nil {
+			return nil, &loaderr.Error{Field: loaderr.Join(at, i, "ease"), Problem: err.Error(), Expected: `"linear", "step", "smooth", "easeIn" or "easeOut"`, Fix: "set ease to linear, step, smooth, easeIn or easeOut, or remove it for linear", Err: err}
+		}
+		out[i] = FloatStop{T: s.T, Value: s.Value, Ease: ease}
 	}
-	return out
+	return out, nil
 }
 
-func colorCurveToDoc(c ColorCurve) []colorStopDoc {
+func colorCurveToDoc(c ColorCurve, at string) ([]colorStopDoc, error) {
 	if len(c) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]colorStopDoc, len(c))
 	for i, s := range c {
-		out[i] = colorStopDoc{T: s.T, Color: docColor(s.Color)}
+		easeName, err := curveEaseDocName(s.Ease)
+		if err != nil {
+			return nil, &loaderr.Error{Field: loaderr.Join(at, i, "ease"), Problem: err.Error(), Expected: `"linear", "step", "smooth", "easeIn" or "easeOut"`, Fix: "set ease to linear, step, smooth, easeIn or easeOut", Err: err}
+		}
+		out[i] = colorStopDoc{T: s.T, Color: docColor(s.Color), Ease: easeName}
 	}
-	return out
+	return out, nil
 }
 
-func colorCurveFromDoc(stops []colorStopDoc) ColorCurve {
+func colorCurveFromDoc(stops []colorStopDoc, at string) (ColorCurve, error) {
 	if len(stops) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(ColorCurve, len(stops))
 	for i, s := range stops {
-		out[i] = ColorStop{T: s.T, Color: core.Color(s.Color)}
+		ease, err := parseCurveEase(s.Ease)
+		if err != nil {
+			return nil, &loaderr.Error{Field: loaderr.Join(at, i, "ease"), Problem: err.Error(), Expected: `"linear", "step", "smooth", "easeIn" or "easeOut"`, Fix: "set ease to linear, step, smooth, easeIn or easeOut, or remove it for linear", Err: err}
+		}
+		out[i] = ColorStop{T: s.T, Color: core.Color(s.Color), Ease: ease}
 	}
-	return out
+	return out, nil
 }
 
 // ReloadConfig applies cfg to a running Emitter without resetting live particles, PRNG state, attachment callbacks, or runtime colliders.
@@ -1574,12 +1763,15 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 	e.Space = cloned.Space
 	e.Shape = cloned.Shape
 	e.Rate = cloned.Rate
+	e.RateCurve = cloned.RateCurve
+	e.RateCurveDuration = cloned.RateCurveDuration
 	e.Bursts = cloned.Bursts
 	if len(e.burstFired) > len(e.Bursts) {
 		clear(e.burstFired[len(e.Bursts):])
 		e.burstFired = e.burstFired[:len(e.Bursts)]
 	}
 	e.MaxParticles = cloned.MaxParticles
+	e.Overflow = cloned.Overflow
 	e.LifetimeMin = cloned.LifetimeMin
 	e.LifetimeMax = cloned.LifetimeMax
 	e.SpeedMin = cloned.SpeedMin
@@ -1595,14 +1787,20 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 	e.RadialAccelMax = cloned.RadialAccelMax
 	e.TangentialAccelMin = cloned.TangentialAccelMin
 	e.TangentialAccelMax = cloned.TangentialAccelMax
+	e.ScaleMin = cloned.ScaleMin
+	e.ScaleMax = cloned.ScaleMax
 	e.InitialRotationMin = cloned.InitialRotationMin
 	e.InitialRotationMax = cloned.InitialRotationMax
 	e.RotationSpeedMin = cloned.RotationSpeedMin
 	e.RotationSpeedMax = cloned.RotationSpeedMax
 	e.SizeCurve = cloned.SizeCurve
+	e.SizeCurveMax = cloned.SizeCurveMax
 	e.AlphaCurve = cloned.AlphaCurve
+	e.AlphaCurveMax = cloned.AlphaCurveMax
 	e.RotationCurve = cloned.RotationCurve
+	e.RotationCurveMax = cloned.RotationCurveMax
 	e.ColorCurve = cloned.ColorCurve
+	e.StartColor = cloned.StartColor
 	e.Seed = cloned.Seed
 	e.Z = cloned.Z
 	e.Blend = cloned.Blend
@@ -1938,6 +2136,43 @@ func appendYAMLColorCurve(dst []byte, indent int, key string, curve ColorCurve) 
 	return dst
 }
 
+func hasBurstControls(bursts []Burst) bool {
+	for _, b := range bursts {
+		if b.CountMax != 0 || b.Probability != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCurveEase(cfg Config) bool {
+	for _, curve := range []FloatCurve{cfg.SizeCurve, cfg.AlphaCurve, cfg.RotationCurve} {
+		for _, s := range curve {
+			if s.Ease != EaseLinear {
+				return true
+			}
+		}
+	}
+	for _, s := range cfg.ColorCurve {
+		if s.Ease != EaseLinear {
+			return true
+		}
+	}
+	if cfg.Trail != nil {
+		for _, s := range cfg.Trail.WidthCurve {
+			if s.Ease != EaseLinear {
+				return true
+			}
+		}
+		for _, s := range cfg.Trail.ColorGradient {
+			if s.Ease != EaseLinear {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func tryMarshalConfigYAMLFast(cfg Config) ([]byte, bool, error) {
 	buf := make([]byte, 0, 1024)
 	var ok bool
@@ -1958,10 +2193,14 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 	}
 	if cfg.Blend != core.CompositeSourceOver || cfg.AngleMode != AngleModeFixed || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
 		cfg.StretchMin != 0 || cfg.StretchMax != 0 ||
+		len(cfg.RateCurve) > 0 || cfg.RateCurveDuration != 0 || cfg.Overflow != OverflowDrop ||
+		cfg.ScaleMin != 0 || cfg.ScaleMax != 0 ||
+		len(cfg.SizeCurveMax) > 0 || len(cfg.AlphaCurveMax) > 0 || len(cfg.RotationCurveMax) > 0 || len(cfg.StartColor) > 0 ||
 		cfg.Flipbook.Active() || cfg.Flipbook.Columns != 0 || cfg.Flipbook.Rows != 0 || cfg.Flipbook.FPS != 0 || cfg.Flipbook.Offset != 0 ||
 		len(cfg.Attractors) > 0 || cfg.Turbulence != (Turbulence2D{}) ||
 		cfg.Shape.kind == shapeLine || cfg.Shape.kind == shapePoints || cfg.Shape.kind == shapeImage ||
-		cfg.Shape.innerRadius != 0 || cfg.Shape.EmitFrom != EmitFromDefault || cfg.Shape.arc != 0 || cfg.Shape.hasTransform() {
+		cfg.Shape.innerRadius != 0 || cfg.Shape.EmitFrom != EmitFromDefault || cfg.Shape.arc != 0 || cfg.Shape.hasTransform() ||
+		hasBurstControls(cfg.Bursts) || hasCurveEase(cfg) {
 		return nil, false, nil
 	}
 	if err := validateConfigFloats(cfg); err != nil {
