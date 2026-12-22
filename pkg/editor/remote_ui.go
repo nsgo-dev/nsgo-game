@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -2099,6 +2100,13 @@ func remoteAIInspectorView(cx *core.Scope, ed *Editor, remoteTick *core.Memo[uin
 					}
 				}
 				if snap.AI == nil || !snap.AI.Configured || len(snap.AI.Agents) == 0 {
+					if snap.AIError != "" {
+						return core.Text{
+							TestID:  "remote-ai-error",
+							Content: snap.AIError,
+							Style:   core.Style{FontSize: 11.5, Color: colors.Danger()},
+						}
+					}
 					return core.Text{
 						TestID:  "remote-ai-empty",
 						Content: ed.T("remote.ai.empty"),
@@ -2116,16 +2124,25 @@ func remoteAIInspectorView(cx *core.Scope, ed *Editor, remoteTick *core.Memo[uin
 				}
 
 				var nodes []core.Node
+				if snap.AIError != "" {
+					nodes = append(nodes, core.Text{
+						TestID:  "remote-ai-error",
+						Content: snap.AIError,
+						Style:   core.Style{FontSize: 11, Color: colors.Danger()},
+					})
+				}
 				if len(snap.AI.Agents) > 1 {
 					btns := make([]core.Node, 0, len(snap.AI.Agents))
-					for _, a := range snap.AI.Agents {
+					for i, a := range snap.AI.Agents {
 						name := a.Agent
 						label := name
+						testID := "remote-ai-agent-" + name
 						if label == "" {
 							label = ed.T("remote.ai.unnamedAgent")
+							testID = fmt.Sprintf("remote-ai-agent-%d", i)
 						}
 						btns = append(btns, ui.ToggleButton{
-							TestID: "remote-ai-agent-" + name,
+							TestID: testID,
 							Text:   label,
 							On: func() bool {
 								return agent.Agent == name
@@ -2137,7 +2154,10 @@ func remoteAIInspectorView(cx *core.Scope, ed *Editor, remoteTick *core.Memo[uin
 							},
 						})
 					}
-					nodes = append(nodes, ui.HStack{Gap: 4, Children: btns})
+					nodes = append(nodes, core.View{
+						Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 4},
+						Children: btns,
+					})
 				}
 
 				headerTitle := ed.T("remote.ai.agentHeader", l10n.Param("agent", agent.Agent))
@@ -2254,7 +2274,7 @@ func remoteAIInspectorView(cx *core.Scope, ed *Editor, remoteTick *core.Memo[uin
 								core.Text{
 									Content: ed.T("remote.ai.machineMeta",
 										l10n.Param("step", m.Step),
-										l10n.Param("ms", fmt.Sprintf("%.1f", m.TimeInStateMs)),
+										l10n.Param("ms", fmt.Sprintf("%.1f", sanitizeNonNegRemoteFloat(m.TimeInStateMs))),
 									),
 									Style: core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Muted()},
 								},
@@ -2296,12 +2316,16 @@ func remoteAIInspectorView(cx *core.Scope, ed *Editor, remoteTick *core.Memo[uin
 				}
 
 				if len(agent.Blackboard) > 0 {
-					bbRows := make([]core.Node, 0, len(agent.Blackboard)+1)
+					bbSorted := slices.Clone(agent.Blackboard)
+					slices.SortFunc(bbSorted, func(a, b gamemcp.AIBlackboardEntryInfo) int {
+						return cmp.Compare(a.Key, b.Key)
+					})
+					bbRows := make([]core.Node, 0, len(bbSorted)+1)
 					bbRows = append(bbRows, core.Text{
-						Content: ed.T("remote.ai.blackboardTitle", l10n.Param("count", len(agent.Blackboard))),
+						Content: ed.T("remote.ai.blackboardTitle", l10n.Param("count", len(bbSorted))),
 						Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
 					})
-					for i, entry := range agent.Blackboard {
+					for i, entry := range bbSorted {
 						bbRows = append(bbRows, core.View{
 							TestID: fmt.Sprintf("remote-ai-bb-%d", i),
 							Style: core.Style{
@@ -2358,6 +2382,13 @@ func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*Rem
 					}
 				}
 				if snap.Net == nil || !snap.Net.Configured {
+					if snap.NetError != "" {
+						return core.Text{
+							TestID:  "remote-net-error",
+							Content: snap.NetError,
+							Style:   core.Style{FontSize: 11.5, Color: colors.Danger()},
+						}
+					}
 					return core.Text{
 						TestID:  "remote-net-empty",
 						Content: ed.T("remote.net.empty"),
@@ -2366,6 +2397,13 @@ func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*Rem
 				}
 				net := snap.Net
 				var nodes []core.Node
+				if snap.NetError != "" {
+					nodes = append(nodes, core.Text{
+						TestID:  "remote-net-error",
+						Content: snap.NetError,
+						Style:   core.Style{FontSize: 11, Color: colors.Danger()},
+					})
+				}
 
 				// Bandwidth & Inbox summary.
 				inboxColor := colors.Text()
@@ -2424,11 +2462,18 @@ func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*Rem
 						Style:   core.Style{FontSize: 11, Color: colors.Muted()},
 					})
 				} else {
-					for i, peer := range net.Peers {
+					peersSorted := slices.Clone(net.Peers)
+					slices.SortFunc(peersSorted, func(a, b gamemcp.NetPeerInfo) int {
+						return cmp.Compare(a.ID, b.ID)
+					})
+					for i, peer := range peersSorted {
+						rttMs := sanitizeNonNegRemoteFloat(peer.RTTMs)
+						jitterMs := sanitizeNonNegRemoteFloat(peer.JitterMs)
+						lossPct := sanitizeNonNegRemoteFloat(peer.LossPct)
 						lossColor := colors.Muted()
-						if peer.LossPct >= 5 {
+						if lossPct >= 5 {
 							lossColor = colors.Danger()
-						} else if peer.LossPct > 0 {
+						} else if lossPct > 0 {
 							lossColor = colors.Warn()
 						}
 						metricsLine := ed.T("remote.net.peerBandwidth",
@@ -2437,9 +2482,9 @@ func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*Rem
 						)
 						if peer.HasLink {
 							metricsLine = ed.T("remote.net.peerLink",
-								l10n.Param("rtt", fmt.Sprintf("%.1f", peer.RTTMs)),
-								l10n.Param("jitter", fmt.Sprintf("%.1f", peer.JitterMs)),
-								l10n.Param("loss", fmt.Sprintf("%.1f", peer.LossPct)),
+								l10n.Param("rtt", fmt.Sprintf("%.1f", rttMs)),
+								l10n.Param("jitter", fmt.Sprintf("%.1f", jitterMs)),
+								l10n.Param("loss", fmt.Sprintf("%.1f", lossPct)),
 							) + " · " + metricsLine
 						}
 						peerRows = append(peerRows, core.View{
@@ -2488,7 +2533,11 @@ func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*Rem
 							Style:   core.Style{FontSize: 11, FontWeight: 700, Color: colors.Muted()},
 						},
 					}
-					for i, ch := range net.Channels {
+					chsSorted := slices.Clone(net.Channels)
+					slices.SortFunc(chsSorted, func(a, b gamemcp.NetChannelInfo) int {
+						return cmp.Compare(a.Channel, b.Channel)
+					})
+					for i, ch := range chsSorted {
 						chRows = append(chRows, core.View{
 							TestID: fmt.Sprintf("remote-net-channel-%d", i),
 							Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 6},
@@ -2498,7 +2547,7 @@ func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*Rem
 									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, Color: colors.Text()},
 								},
 								core.Text{
-									Content: fmt.Sprintf("%s · %.1f pkt/s", formatRemoteBytesPerSec(ch.BytesPerSec), ch.PacketsPerSec),
+									Content: fmt.Sprintf("%s · %.1f pkt/s", formatRemoteBytesPerSec(ch.BytesPerSec), sanitizeNonNegRemoteFloat(ch.PacketsPerSec)),
 									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Muted()},
 								},
 							},
@@ -2581,10 +2630,15 @@ func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*Rem
 	}
 }
 
-func formatRemoteBytesPerSec(bps float64) string {
-	if math.IsNaN(bps) || math.IsInf(bps, 0) || bps < 0 {
-		bps = 0
+func sanitizeNonNegRemoteFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
 	}
+	return v
+}
+
+func formatRemoteBytesPerSec(bps float64) string {
+	bps = sanitizeNonNegRemoteFloat(bps)
 	switch {
 	case bps >= 1<<20:
 		return fmt.Sprintf("%.2f MiB/s", bps/float64(1<<20))

@@ -332,4 +332,84 @@ func TestNetSnapshotTool(t *testing.T) {
 			t.Fatal("expected error for negative recent_limit")
 		}
 	})
+
+	t.Run("DeterministicSortingAndHasLinkGuard", func(t *testing.T) {
+		b := mcp.New(mcp.Config{
+			AIsFunc: func() []gamedebug.AISnapshot {
+				return []gamedebug.AISnapshot{{
+					Agent: "guard",
+					Blackboard: []gamedebug.AIBlackboardEntry{
+						{Key: "z_key", Kind: "int", Value: "1"},
+						{Key: "a_key", Kind: "bool", Value: "true"},
+					},
+				}}
+			},
+			NetFunc: func() gamedebug.NetSnapshot {
+				return gamedebug.NetSnapshot{
+					Channels: []gamedebug.NetChannelStats{
+						{Channel: gamedebug.NetChannelUnreliable, BytesPerSec: 100},
+						{Channel: gamedebug.NetChannelReliableOrdered, BytesPerSec: 200},
+					},
+					Peers: []gamedebug.NetPeerStats{
+						{
+							Peer:    9,
+							HasLink: false,
+							Link: gamedebug.NetLinkStats{
+								BytesSent:   999,
+								BytesRecv:   888,
+								PacketsSent: 77,
+								PacketsRecv: 66,
+								SendRate:    55,
+								QueuedBytes: 44,
+							},
+						},
+						{Peer: 2, HasLink: true, Link: gamedebug.NetLinkStats{BytesSent: 123}},
+					},
+				}
+			},
+		})
+
+		aiRes := callBridgeTool[mcp.AISnapshotResult](t, b, mcp.ToolAISnapshot, nil)
+		if len(aiRes.Agents) != 1 || len(aiRes.Agents[0].Blackboard) != 2 ||
+			aiRes.Agents[0].Blackboard[0].Key != "a_key" || aiRes.Agents[0].Blackboard[1].Key != "z_key" {
+			t.Fatalf("Blackboard not sorted deterministically: %+v", aiRes.Agents)
+		}
+
+		netRes := callBridgeTool[mcp.NetSnapshotResult](t, b, mcp.ToolNetSnapshot, nil)
+		if len(netRes.Peers) != 2 || netRes.Peers[0].ID != 2 || netRes.Peers[1].ID != 9 {
+			t.Fatalf("Peers not sorted by ID: %+v", netRes.Peers)
+		}
+		if netRes.Peers[1].BytesSent != 0 || netRes.Peers[1].BytesRecv != 0 ||
+			netRes.Peers[1].PacketsSent != 0 || netRes.Peers[1].PacketsRecv != 0 ||
+			netRes.Peers[1].SendRate != 0 || netRes.Peers[1].QueuedBytes != 0 {
+			t.Fatalf("Peer with HasLink=false leaked Link counters: %+v", netRes.Peers[1])
+		}
+		if len(netRes.Channels) != 2 || netRes.Channels[0].Channel >= netRes.Channels[1].Channel {
+			t.Fatalf("Channels not sorted by name: %+v", netRes.Channels)
+		}
+	})
+
+	t.Run("RenderStatsPassDurationClamped", func(t *testing.T) {
+		now := time.Unix(5000, 0)
+		prof := gamedebug.NewProfiler(16)
+		prof.SetNow(func() time.Time { return now })
+		prof.BeginFrame()
+		tok := prof.Begin("root")
+		now = now.Add(2 * time.Millisecond)
+		prof.End(tok)
+		prof.EndFrame()
+
+		b := mcp.New(mcp.Config{
+			Profiler: prof,
+			RenderStatsFunc: func() mcp.PerfRender3DStats {
+				return mcp.PerfRender3DStats{
+					Passes: []mcp.PerfPassTime{{Label: "huge", DurationMs: 1e20}},
+				}
+			},
+		})
+		res := callBridgeTool[mcp.PerfFrameSpansResult](t, b, mcp.ToolPerfFrameSpans, map[string]any{"mode": "latest"})
+		if len(res.GPUPasses) != 1 || res.GPUPasses[0].DurationNs <= 0 {
+			t.Fatalf("huge pass duration overflowed int64: %+v", res.GPUPasses)
+		}
+	})
 }

@@ -2,7 +2,9 @@ package editor_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,9 +150,16 @@ func TestProfilerFlamegraphAndMemoryAssetsTableOverMCP(t *testing.T) {
 		t.Fatalf("frame 1 spans = %+v", snap.FlameSpans)
 	}
 
-	// Switch to Memory tab and verify sortable per-asset memory table.
+	// Switch to Memory tab and verify immediate fetch populates sortable per-asset memory table.
 	app.Press("id:profiler-tab-memory")
-	app.Settle()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		app.Settle()
+		if ed.ProfilerSnapshot().MemoryAssets != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if !app.Exists("id:profiler-memory-assets-panel") {
 		t.Fatal("expected profiler-memory-assets-panel on Memory tab")
 	}
@@ -293,11 +302,26 @@ func TestRemoteInspectorAIAndNetworkTabs(t *testing.T) {
 	}
 	app.Settle()
 
-	// Switch to Remote AI tab and verify BT, FSM, and Blackboard render.
+	// On initial Entity tab, AI and Network snapshots must not be polled eagerly.
+	if initSnap := ed.RemoteSnapshot(); initSnap.AI != nil || initSnap.Net != nil {
+		t.Fatalf("expected AI/Net nil while on Entity tab, got ai=%+v net=%+v", initSnap.AI, initSnap.Net)
+	}
+
+	// Switch to Remote AI tab: immediate fetch triggers automatically and Net stays nil.
 	app.Press("id:remote-inspector-tab-ai")
-	app.Settle()
+	aiDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(aiDeadline) {
+		app.Settle()
+		if ed.RemoteSnapshot().AI != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if ed.RemoteInspectorTab() != editor.RemoteTabAI {
 		t.Fatalf("RemoteInspectorTab() = %v, want AI", ed.RemoteInspectorTab())
+	}
+	if ed.RemoteSnapshot().Net != nil {
+		t.Fatalf("expected Net still nil while on AI tab, got %+v", ed.RemoteSnapshot().Net)
 	}
 	if !app.Exists("id:remote-ai-panel") {
 		t.Fatal("expected remote-ai-panel mounted")
@@ -309,11 +333,21 @@ func TestRemoteInspectorAIAndNetworkTabs(t *testing.T) {
 		}
 	}
 
-	// Switch to Remote Network tab and verify peers, channels, replication, and recent messages render.
+	// Switch to Remote Network tab: immediate fetch triggers automatically and preserves AI snapshot.
 	app.Press("id:remote-inspector-tab-network")
-	app.Settle()
+	netDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(netDeadline) {
+		app.Settle()
+		if ed.RemoteSnapshot().Net != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if ed.RemoteInspectorTab() != editor.RemoteTabNetwork {
 		t.Fatalf("RemoteInspectorTab() = %v, want Network", ed.RemoteInspectorTab())
+	}
+	if ed.RemoteSnapshot().AI == nil {
+		t.Fatal("expected AI snapshot preserved when switching to Network tab")
 	}
 	if !app.Exists("id:remote-net-panel") {
 		t.Fatal("expected remote-net-panel mounted")
@@ -331,7 +365,101 @@ func TestRemoteInspectorAIAndNetworkTabs(t *testing.T) {
 	}
 	app.Settle()
 	after := ed.RemoteSnapshot()
-	if after.Connected || after.AI != nil || after.Net != nil {
-		t.Fatalf("after disconnect snapshot = connected:%v ai:%v net:%v", after.Connected, after.AI, after.Net)
+	if after.Connected || after.AI != nil || after.Net != nil || after.AIError != "" || after.NetError != "" {
+		t.Fatalf("after disconnect snapshot = connected:%v ai:%v net:%v aiErr:%q netErr:%q", after.Connected, after.AI, after.Net, after.AIError, after.NetError)
+	}
+}
+
+func TestRemoteInspectorTransientErrorPreservesSnapshotAndSurfacesError(t *testing.T) {
+	var failAI, failNet atomic.Bool
+	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "test-transient", Version: "1.0.0"}, nil)
+	addTool := func(name string, fn func() (string, bool)) {
+		srv.AddTool(&sdkmcp.Tool{
+			Name:        name,
+			InputSchema: json.RawMessage(`{"type":"object"}`),
+		}, func(context.Context, *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+			txt, isErr := fn()
+			return &sdkmcp.CallToolResult{
+				IsError: isErr,
+				Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: txt}},
+			}, nil
+		})
+	}
+	addTool(gamemcp.ToolScenesList, func() (string, bool) { return `{"current":"main","scenes":[{"name":"main"}]}`, false })
+	addTool(gamemcp.ToolLayersList, func() (string, bool) { return `{"layers":[]}`, false })
+	addTool(gamemcp.ToolEntitiesList, func() (string, bool) { return `{"entities":[]}`, false })
+	addTool(gamemcp.ToolLoopStatus, func() (string, bool) { return `{"steps":1,"paused":false}`, false })
+	addTool(gamemcp.ToolAISnapshot, func() (string, bool) {
+		if failAI.Load() {
+			return "temporary AI rpc timeout", true
+		}
+		return `{"configured":true,"agents":[{"agent":"guard-1","active_path":["root"],"blackboard":[{"key":"z","kind":"int","value":"1"},{"key":"a","kind":"bool","value":"true"}]}]}`, false
+	})
+	addTool(gamemcp.ToolNetSnapshot, func() (string, bool) {
+		if failNet.Load() {
+			return "temporary Net rpc timeout", true
+		}
+		return `{"configured":true,"peers":[{"id":2,"label":"peer 2","state":"connected","has_link":true,"rtt_ms":12}],"channels":[]}`, false
+	})
+
+	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
+	srvSession, err := srv.Connect(context.Background(), serverTransport, nil)
+	if err != nil {
+		t.Fatalf("connect server: %v", err)
+	}
+	t.Cleanup(func() { _ = srvSession.Close() })
+
+	ed := newTestEditor(t)
+	ed.RemoteRefreshInterval = time.Hour
+	t.Cleanup(func() { _ = ed.Close() })
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900))
+
+	if err := ed.ConnectRemote(context.Background(), clientTransport); err != nil {
+		t.Fatalf("ConnectRemote: %v", err)
+	}
+	if err := ed.RefreshRemote(); err != nil {
+		t.Fatalf("initial RefreshRemote: %v", err)
+	}
+	app.Settle()
+
+	if snap := ed.RemoteSnapshot(); snap.AI == nil || snap.Net == nil {
+		t.Fatalf("expected AI and Net populated after explicit RefreshRemote, got ai=%+v net=%+v", snap.AI, snap.Net)
+	}
+
+	// Simulate transient RPC failure on both AI and Net during next refresh:
+	// prior snapshots must stay intact while AIError and NetError surface in UI.
+	failAI.Store(true)
+	failNet.Store(true)
+	if err := ed.RefreshRemote(); err != nil {
+		t.Fatalf("RefreshRemote under AI/Net transient failure returned unexpected error: %v", err)
+	}
+	app.Settle()
+
+	snap := ed.RemoteSnapshot()
+	if snap.AI == nil || len(snap.AI.Agents) != 1 || snap.AI.Agents[0].Agent != "guard-1" {
+		t.Fatalf("transient AI error wiped previous AI snapshot: %+v", snap.AI)
+	}
+	if !strings.Contains(snap.AIError, "temporary AI rpc timeout") {
+		t.Fatalf("AIError = %q, want temporary AI rpc timeout", snap.AIError)
+	}
+	if snap.Net == nil || len(snap.Net.Peers) != 1 || snap.Net.Peers[0].ID != 2 {
+		t.Fatalf("transient Net error wiped previous Net snapshot: %+v", snap.Net)
+	}
+	if !strings.Contains(snap.NetError, "temporary Net rpc timeout") {
+		t.Fatalf("NetError = %q, want temporary Net rpc timeout", snap.NetError)
+	}
+
+	ed.SetRemoteInspectorTab(editor.RemoteTabAI)
+	app.Settle()
+	if !app.Exists("id:remote-ai-error") {
+		t.Fatal("expected remote-ai-error rendered on AI tab")
+	}
+	ed.SetRemoteInspectorTab(editor.RemoteTabNetwork)
+	app.Settle()
+	if !app.Exists("id:remote-net-error") {
+		t.Fatal("expected remote-net-error rendered on Network tab")
 	}
 }

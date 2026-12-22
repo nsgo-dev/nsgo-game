@@ -117,6 +117,94 @@ func cloneFrameSpansResult(src *mcp.PerfFrameSpansResult) mcp.PerfFrameSpansResu
 	return cp
 }
 
+func (s *State) applyFetchedFlameLocked(pinnedFrame int, fetched *mcp.PerfFrameSpansResult) {
+	if fetched == nil {
+		return
+	}
+	if pinnedFrame > 0 && fetched.Frame == 0 && s.flameSpans != nil && s.flameSpans.Frame == pinnedFrame {
+		// Preserve the already-captured pinned spike frame after it rolls out of the game's
+		// live ring buffer, refreshing only the list of currently retained frames.
+		cp := cloneFrameSpansResult(s.flameSpans)
+		cp.AvailableFrames = slices.Clone(fetched.AvailableFrames)
+		s.flameSpans = &cp
+		return
+	}
+	prevFrame := 0
+	if s.flameSpans != nil {
+		prevFrame = s.flameSpans.Frame
+	}
+	s.flameSpans = fetched
+	if prevFrame != fetched.Frame {
+		s.flameSelected = nil
+		s.flameHovered = nil
+	}
+}
+
+func (s *State) refreshActiveTabAsync(metric Metric) {
+	switch metric {
+	case MetricFlamegraph, MetricFrame:
+		s.dispatchFlameFetch(func(ctx context.Context) error {
+			s.mu.Lock()
+			client := s.client
+			gen := s.generation
+			mode := s.flameMode
+			pinned := s.flamePinnedFrame
+			reqGen := s.flameReqGen
+			s.mu.Unlock()
+			if client == nil {
+				return ErrNotConnected
+			}
+			res, err := fetchFrameSpans(ctx, client, pinned, mode)
+			if err != nil || res == nil {
+				return err
+			}
+			s.mu.Lock()
+			updated := false
+			if s.generation == gen && s.client == client && s.flameReqGen == reqGen {
+				s.applyFetchedFlameLocked(pinned, res)
+				s.seq++
+				updated = true
+			}
+			s.mu.Unlock()
+			if updated {
+				s.postOrNotify()
+			}
+			return nil
+		})
+	case MetricMemory:
+		s.dispatchFlameFetch(func(ctx context.Context) error {
+			s.mu.Lock()
+			client := s.client
+			gen := s.generation
+			s.mu.Unlock()
+			if client == nil {
+				return ErrNotConnected
+			}
+			raw, err := client.CallTool(ctx, mcp.ToolPerfMemoryAssets, json.RawMessage(`{}`))
+			if err != nil {
+				return err
+			}
+			var res mcp.PerfMemoryAssetsResult
+			if err := json.Unmarshal(raw, &res); err != nil {
+				return err
+			}
+			sanitizeMemoryAssetsResult(&res)
+			s.mu.Lock()
+			updated := false
+			if s.generation == gen && s.client == client {
+				s.memoryAssets = &res
+				s.seq++
+				updated = true
+			}
+			s.mu.Unlock()
+			if updated {
+				s.postOrNotify()
+			}
+			return nil
+		})
+	}
+}
+
 // SelectFlameFrame fetches and pins a specific 1-based profiled frame (or latest when frame <= 0) for the Flamegraph view.
 func (s *State) SelectFlameFrame(ctx context.Context, frame int) (*mcp.PerfFrameSpansResult, error) {
 	if s == nil {
@@ -136,6 +224,8 @@ func (s *State) SelectFlameFrame(ctx context.Context, frame int) (*mcp.PerfFrame
 	}
 	s.flameMode = mode
 	s.flamePinnedFrame = frame
+	s.flameReqGen++
+	reqGen := s.flameReqGen
 	s.flameSelected = nil
 	s.flameHovered = nil
 	s.flameViewStart = 0
@@ -153,8 +243,8 @@ func (s *State) SelectFlameFrame(ctx context.Context, frame int) (*mcp.PerfFrame
 		return nil, err
 	}
 	s.mu.Lock()
-	if s.generation == gen && s.client == client {
-		s.flameSpans = res
+	if s.generation == gen && s.client == client && s.flameReqGen == reqGen {
+		s.applyFetchedFlameLocked(frame, res)
 		s.seq++
 	}
 	s.mu.Unlock()
@@ -175,6 +265,8 @@ func (s *State) SelectSpikeFlameFrame(ctx context.Context) (*mcp.PerfFrameSpansR
 	gen := s.generation
 	s.flameMode = "spike"
 	s.flamePinnedFrame = 0
+	s.flameReqGen++
+	reqGen := s.flameReqGen
 	s.flameSelected = nil
 	s.flameHovered = nil
 	s.flameViewStart = 0
@@ -192,7 +284,7 @@ func (s *State) SelectSpikeFlameFrame(ctx context.Context) (*mcp.PerfFrameSpansR
 		return nil, err
 	}
 	s.mu.Lock()
-	if s.generation == gen && s.client == client {
+	if s.generation == gen && s.client == client && s.flameReqGen == reqGen {
 		s.flameSpans = res
 		if res != nil && res.Frame > 0 {
 			s.flamePinnedFrame = res.Frame
@@ -480,6 +572,44 @@ type flamegraphLayout struct {
 	GPUTopY   float32
 	TotalH    float32
 	Rects     []flameRect
+}
+
+func requiredFlameHeight(fs *mcp.PerfFrameSpansResult) float32 {
+	const minH float32 = 132
+	if fs == nil {
+		return minH
+	}
+	maxDepth := 0
+	for _, sp := range fs.CPUSpans {
+		if sp.Depth > maxDepth {
+			maxDepth = sp.Depth
+		}
+	}
+	cpuRows := maxDepth + 1
+	if len(fs.CPUSpans) == 0 {
+		cpuRows = 1
+	}
+	cpuTopY := flameRulerHeight + flameLaneHeaderH
+	gpuTopY := cpuTopY + float32(cpuRows)*(flameRowHeight+flameRowGap) + 8 + flameLaneHeaderH
+	totalH := gpuTopY + flameRowHeight + 10
+	if totalH < minH {
+		return minH
+	}
+	return totalH
+}
+
+func truncateRunes(s string, maxChars int) string {
+	if maxChars <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s
+	}
+	if maxChars == 1 {
+		return "…"
+	}
+	return string(runes[:maxChars-1]) + "…"
 }
 
 func layoutFlamegraph(fs *mcp.PerfFrameSpansResult, width float32, viewStart, viewEnd float64) flamegraphLayout {
@@ -777,9 +907,7 @@ func drawFlamegraph(st *State, d *core.Drawing, size core.Size, p theme.Palette,
 			}
 			maxChars := int((r.W - 8) / 6.3)
 			if maxChars >= 2 {
-				if len(label) > maxChars {
-					label = label[:max(1, maxChars-1)] + "…"
-				}
+				label = truncateRunes(label, maxChars)
 				d.SetFillColor(p.TextPrimary).FillText(label, r.X+4, r.Y+13.5, spanFont)
 			}
 		}
@@ -934,11 +1062,13 @@ func flamegraphMainView(cx *core.Scope, st *State, p theme.Palette, snap *core.M
 					},
 				},
 			},
-			// Interactive CPU + GPU flamegraph canvas.
-			core.View{
-				TestID: "profiler-flame-canvas-hit",
+			// Interactive CPU + GPU flamegraph canvas inside a vertical ScrollView so deep CPU nesting and the GPU lane are never clipped.
+			// Keeping the 1pt border on the outer ScrollView keeps profiler-flame-canvas-hit borderless so pointer coordinates align 1:1 with drawn span rects.
+			ui.ScrollView{
+				TestID: "profiler-flame-scroll",
 				Style: core.Style{
 					FlexGrow:     1,
+					FlexBasis:    core.Pt(0),
 					MinHeight:    core.Pt(132),
 					CornerRadius: 6,
 					Background:   p.Bg,
@@ -946,38 +1076,53 @@ func flamegraphMainView(cx *core.Scope, st *State, p theme.Palette, snap *core.M
 					BorderColor:  p.LineRaised,
 					Overflow:     core.Hidden,
 				},
-				OnMouseMove: func(ev core.MouseEvent) {
-					hit := hitTestFlamegraph(lastLayout, float32(ev.Position.X), float32(ev.Position.Y))
-					st.SetFlameHovered(hit)
-				},
-				OnMouseLeave: func(core.MouseEvent) {
-					st.SetFlameHovered(nil)
-				},
-				OnMouseDown: func(ev core.MouseButtonEvent) {
-					hit := hitTestFlamegraph(lastLayout, float32(ev.Position.X), float32(ev.Position.Y))
-					st.SetFlameSelected(hit)
-				},
-				OnWheel: func(ev core.WheelEvent) {
-					anchor := 0.5
-					if canvasW > 0 {
-						anchor = float64(ev.Position.X) / float64(canvasW)
-					}
-					if ev.Delta.Y < 0 {
-						st.ZoomFlame(0.8, anchor)
-					} else if ev.Delta.Y > 0 {
-						st.ZoomFlame(1.25, anchor)
-					} else if ev.Delta.X != 0 {
-						st.PanFlame(float64(ev.Delta.X) / 200.0)
-					}
-				},
 				Children: []core.Node{
-					core.Canvas{
-						TestID: "profiler-flame-canvas",
-						Label:  st.host.T("profiler.flame.canvasLabel"),
-						Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
-						Draw: func(d *core.Drawing, size core.Size) {
-							canvasW = float32(size.Width)
-							lastLayout = drawFlamegraph(st, d, size, p, snap.Get())
+					core.View{
+						TestID: "profiler-flame-canvas-hit",
+						StyleFunc: func() core.Style {
+							h := requiredFlameHeight(snap.Get().FlameSpans)
+							return core.Style{
+								Width:      core.Pct(100),
+								Height:     core.Pt(core.Points(h)),
+								MinHeight:  core.Pt(132),
+								Background: p.Bg,
+								Overflow:   core.Hidden,
+							}
+						},
+						OnMouseMove: func(ev core.MouseEvent) {
+							hit := hitTestFlamegraph(lastLayout, float32(ev.Position.X), float32(ev.Position.Y))
+							st.SetFlameHovered(hit)
+						},
+						OnMouseLeave: func(core.MouseEvent) {
+							st.SetFlameHovered(nil)
+						},
+						OnMouseDown: func(ev core.MouseButtonEvent) {
+							hit := hitTestFlamegraph(lastLayout, float32(ev.Position.X), float32(ev.Position.Y))
+							st.SetFlameSelected(hit)
+						},
+						OnWheel: func(ev core.WheelEvent) {
+							anchor := 0.5
+							if canvasW > 0 {
+								anchor = float64(ev.Position.X) / float64(canvasW)
+							}
+							if ev.Delta.Y < 0 {
+								st.ZoomFlame(0.8, anchor)
+							} else if ev.Delta.Y > 0 {
+								st.ZoomFlame(1.25, anchor)
+							} else if ev.Delta.X != 0 {
+								st.PanFlame(float64(ev.Delta.X) / 200.0)
+							}
+						},
+						Children: []core.Node{
+							core.Canvas{
+								TestID: "profiler-flame-canvas",
+								Label:  st.host.T("profiler.flame.canvasLabel"),
+								Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+								Draw: func(d *core.Drawing, size core.Size) {
+									canvasW = float32(size.Width)
+									lastLayout = drawFlamegraph(st, d, size, p, snap.Get())
+								},
+							},
 						},
 					},
 				},

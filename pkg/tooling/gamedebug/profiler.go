@@ -810,15 +810,29 @@ func (p *Profiler) recentSlotsChronologicalLocked() []recentFrameSlot {
 	return out
 }
 
+func (p *Profiler) slotEvictedLocked(slot recentFrameSlot) bool {
+	cpuCap := uint64(len(p.recentCPUEvents))
+	if cpuCap > 0 && slot.cpuSeqEnd > slot.cpuSeqStart && p.recentCPUSeq > cpuCap {
+		if slot.cpuSeqStart < p.recentCPUSeq-cpuCap {
+			return true
+		}
+	}
+	gpuCap := uint64(len(p.recentGPUEvents))
+	if gpuCap > 0 && slot.gpuSeqEnd > slot.gpuSeqStart && p.recentGPUSeq > gpuCap {
+		if slot.gpuSeqStart < p.recentGPUSeq-gpuCap {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Profiler) slotDurationLocked(slot recentFrameSlot) (originNs, totalNs int64, cpuCount, gpuCount int) {
 	hasOrigin := false
-	originNs = slot.startNs
-	if slot.endNs > slot.startNs {
-		hasOrigin = true
-	}
 	var maxEnd int64
-	if slot.endNs > originNs {
+	if slot.endNs > slot.startNs {
+		originNs = slot.startNs
 		maxEnd = slot.endNs
+		hasOrigin = true
 	}
 
 	cpuCap := uint64(len(p.recentCPUEvents))
@@ -831,12 +845,18 @@ func (p *Profiler) slotDurationLocked(slot recentFrameSlot) (originNs, totalNs i
 		for seq := s; seq < slot.cpuSeqEnd && seq < p.recentCPUSeq; seq++ {
 			ev := p.recentCPUEvents[seq%cpuCap]
 			cpuCount++
-			if !hasOrigin || ev.startNs < originNs {
+			end := ev.startNs + ev.durNs
+			if !hasOrigin {
 				originNs = ev.startNs
-				hasOrigin = true
-			}
-			if end := ev.startNs + ev.durNs; end > maxEnd {
 				maxEnd = end
+				hasOrigin = true
+			} else {
+				if ev.startNs < originNs {
+					originNs = ev.startNs
+				}
+				if end > maxEnd {
+					maxEnd = end
+				}
 			}
 		}
 	}
@@ -851,12 +871,18 @@ func (p *Profiler) slotDurationLocked(slot recentFrameSlot) (originNs, totalNs i
 		for seq := s; seq < slot.gpuSeqEnd && seq < p.recentGPUSeq; seq++ {
 			ev := p.recentGPUEvents[seq%gpuCap]
 			gpuCount++
-			if !hasOrigin || ev.startNs < originNs {
+			end := ev.startNs + ev.durNs
+			if !hasOrigin {
 				originNs = ev.startNs
-				hasOrigin = true
-			}
-			if end := ev.startNs + ev.durNs; end > maxEnd {
 				maxEnd = end
+				hasOrigin = true
+			} else {
+				if ev.startNs < originNs {
+					originNs = ev.startNs
+				}
+				if end > maxEnd {
+					maxEnd = end
+				}
 			}
 		}
 	}
@@ -872,6 +898,9 @@ func (p *Profiler) frameSummariesLocked() []FrameSpanSummary {
 	if len(slots) > 0 {
 		out := make([]FrameSpanSummary, 0, len(slots))
 		for _, slot := range slots {
+			if p.slotEvictedLocked(slot) {
+				continue
+			}
 			_, durNs, cpuCount, gpuCount := p.slotDurationLocked(slot)
 			out = append(out, FrameSpanSummary{
 				Frame:        slot.frame,
@@ -910,23 +939,35 @@ func (p *Profiler) recordedFrameSummariesLocked() []FrameSpanSummary {
 	for _, ev := range p.events {
 		b := touch(ev.frame)
 		b.cpuCount++
-		if !b.hasTime || ev.startNs < b.minStart {
+		end := ev.startNs + ev.durNs
+		if !b.hasTime {
 			b.minStart = ev.startNs
-			b.hasTime = true
-		}
-		if end := ev.startNs + ev.durNs; end > b.maxEnd {
 			b.maxEnd = end
+			b.hasTime = true
+		} else {
+			if ev.startNs < b.minStart {
+				b.minStart = ev.startNs
+			}
+			if end > b.maxEnd {
+				b.maxEnd = end
+			}
 		}
 	}
 	for _, ev := range p.gpuEvents {
 		b := touch(ev.frame)
 		b.gpuCount++
-		if !b.hasTime || ev.startNs < b.minStart {
+		end := ev.startNs + ev.durNs
+		if !b.hasTime {
 			b.minStart = ev.startNs
-			b.hasTime = true
-		}
-		if end := ev.startNs + ev.durNs; end > b.maxEnd {
 			b.maxEnd = end
+			b.hasTime = true
+		} else {
+			if ev.startNs < b.minStart {
+				b.minStart = ev.startNs
+			}
+			if end > b.maxEnd {
+				b.maxEnd = end
+			}
 		}
 	}
 	sort.Ints(frames)
@@ -966,16 +1007,19 @@ func (p *Profiler) snapshotFrameLocked(frame int, spike bool) FrameSpanSnapshot 
 		targetFrame = summaries[len(summaries)-1].Frame
 	}
 
-	// First look in the recent ring buffer.
+	// Look in the recent ring buffer when global recent frame slots exist; only fall back
+	// to recording-relative buffers when no recent slots exist so frame numbers never collide.
 	slots := p.recentSlotsChronologicalLocked()
-	for i := len(slots) - 1; i >= 0; i-- {
-		slot := slots[i]
-		if slot.frame == targetFrame {
-			return p.extractSlotSnapshotLocked(slot, summaries)
+	if len(slots) > 0 {
+		for i := len(slots) - 1; i >= 0; i-- {
+			slot := slots[i]
+			if slot.frame == targetFrame && !p.slotEvictedLocked(slot) {
+				return p.extractSlotSnapshotLocked(slot, summaries)
+			}
 		}
+		return FrameSpanSnapshot{AvailableFrames: summaries}
 	}
 
-	// Fallback to explicit StartRecording buffers (for frames older than recentSpanFrameCap).
 	return p.extractRecordedSnapshotLocked(targetFrame, summaries)
 }
 
@@ -1066,24 +1110,36 @@ func (p *Profiler) extractRecordedSnapshotLocked(frame int, summaries []FrameSpa
 		if ev.frame != frame || ev.scopeID < 0 || ev.scopeID >= len(p.scopes) {
 			continue
 		}
-		if !hasOrigin || ev.startNs < originNs {
+		end := ev.startNs + ev.durNs
+		if !hasOrigin {
 			originNs = ev.startNs
-			hasOrigin = true
-		}
-		if end := ev.startNs + ev.durNs; end > maxEnd {
 			maxEnd = end
+			hasOrigin = true
+		} else {
+			if ev.startNs < originNs {
+				originNs = ev.startNs
+			}
+			if end > maxEnd {
+				maxEnd = end
+			}
 		}
 	}
 	for _, ev := range p.gpuEvents {
 		if ev.frame != frame || ev.passID < 0 || ev.passID >= len(p.gpuPasses) {
 			continue
 		}
-		if !hasOrigin || ev.startNs < originNs {
+		end := ev.startNs + ev.durNs
+		if !hasOrigin {
 			originNs = ev.startNs
-			hasOrigin = true
-		}
-		if end := ev.startNs + ev.durNs; end > maxEnd {
 			maxEnd = end
+			hasOrigin = true
+		} else {
+			if ev.startNs < originNs {
+				originNs = ev.startNs
+			}
+			if end > maxEnd {
+				maxEnd = end
+			}
 		}
 	}
 	if !hasOrigin {
