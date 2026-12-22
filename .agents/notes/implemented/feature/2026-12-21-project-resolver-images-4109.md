@@ -22,7 +22,7 @@ Status: implemented
 ## Consequences
 
 - **Benefits**: `sceneformat.RenderBuilt` and `softraster.Rasterize` draw the tiles of a scene built through `project.Resolver` with `Skipped.Images == 0`; Kiln and other callers can drop their `Image` wrappers. Runtime builds use `pkg/assets`' own resolver and are unchanged.
-- **Costs and known limits**: a `Resolver` keeps every image it has loaded in memory until `Refresh`. A file rewritten with the same size and modification time, which a coarse-mtime file system allows within one tick, is served stale until `Refresh`. Line2d, polygon2d and light2d textures built through a `project.Resolver` now carry bytes as well.
+- **Costs and known limits**: a `Resolver` keeps every image it has loaded in memory until `Refresh`. A file rewritten with the same size and modification time, which a coarse-mtime file system allows within one tick, is served stale until `Refresh`. Line2d, polygon2d and light2d textures built through a `project.Resolver` now carry bytes as well, and a missing tiling_sprite or nineslice image, which failed `Build` through `ReadFile`, now draws nothing as it already did through the editor's live resolver.
 
 ## Verification
 
