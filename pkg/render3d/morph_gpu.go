@@ -315,6 +315,46 @@ fn instanced_morph_normal(base_normal: vec3<f32>, vertex_idx: u32, inst_idx: u32
 	return nrm;
 }
 
+fn instanced_morph_tangent(base_tangent: vec4<f32>, vertex_idx: u32, inst_idx: u32) -> vec4<f32> {
+	let target_count = inst_morph.meta.z;
+	let tan_off = (inst_morph.meta.w >> 4u) & 3u;
+	let vcount = inst_morph.meta.x;
+	let delta_tex_w = max(inst_morph.meta.y, 1u);
+	let stride = inst_morph.meta.w & 3u;
+	if (target_count == 0u || tan_off == 0u || stride == 0u || vertex_idx >= vcount) {
+		return base_tangent;
+	}
+	let weight_tex_w = max(inst_morph.inst_meta.x, 1u);
+	let texels_per_inst = inst_morph.inst_meta.y;
+	let base_weight_texel = inst_morph.inst_meta.z;
+	var t = base_tangent.xyz;
+	var modified = false;
+	for (var g: u32 = 0u; g < texels_per_inst; g = g + 1u) {
+		let w_linear = base_weight_texel + inst_idx * texels_per_inst + g;
+		let w4 = textureLoad(inst_morph_weights, morph_texel_coord(w_linear, weight_tex_w), 0);
+		for (var lane: u32 = 0u; lane < 4u; lane = lane + 1u) {
+			let ti = (g << 2u) + lane;
+			if (ti >= target_count) {
+				break;
+			}
+			let w = morph_f32_lane(w4, lane);
+			if (w != 0.0) {
+				let d_idx = (ti * vcount + vertex_idx) * stride + tan_off;
+				let d = textureLoad(morph_deltas, morph_texel_coord(d_idx, delta_tex_w), 0).xyz;
+				t = t + d * w;
+				modified = true;
+			}
+		}
+	}
+	if (modified) {
+		let len_sq = dot(t, t);
+		if (len_sq > 1e-12) {
+			return vec4<f32>(normalize(t), base_tangent.w);
+		}
+	}
+	return vec4<f32>(t, base_tangent.w);
+}
+
 fn instanced_morph_transform_normal(model: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
 	let c0 = model[0].xyz;
 	let c1 = model[1].xyz;
@@ -325,16 +365,29 @@ fn instanced_morph_transform_normal(model: mat4x4<f32>, n: vec3<f32>) -> vec3<f3
 	let det = dot(c0, cof0);
 	var out_n = (model * vec4<f32>(n, 0.0)).xyz;
 	if (abs(det) > 1e-12) {
-		out_n = cof0 * n.x + cof1 * n.y + cof2 * n.z;
-		if (det < 0.0) {
-			out_n = -out_n;
-		}
+		out_n = (cof0 * n.x + cof1 * n.y + cof2 * n.z) / det;
 	}
 	let len_sq = dot(out_n, out_n);
 	if (len_sq > 1e-12) {
 		return normalize(out_n);
 	}
 	return out_n;
+}
+
+fn instanced_morph_srgb_to_linear_ch(c: f32) -> f32 {
+	let v = clamp(c, 0.0, 1.0);
+	if (v <= 0.04045) {
+		return v / 12.92;
+	}
+	return pow((v + 0.055) / 1.055, 2.4);
+}
+
+fn instanced_morph_srgb_to_linear(rgb: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		instanced_morph_srgb_to_linear_ch(rgb.x),
+		instanced_morph_srgb_to_linear_ch(rgb.y),
+		instanced_morph_srgb_to_linear_ch(rgb.z),
+	);
 }
 `
 
@@ -606,7 +659,7 @@ fn vs_main(in: InstancedMorphVertexIn) -> PBRVertexOut {
 	out.clip = pbr_apply_depth_layer(camera.view_proj * world, camera.proj, bitcast<f32>(pbr_draw.visibility.w));
 	out.world_pos = world.xyz;
 	out.world_normal = instanced_morph_transform_normal(model, morphed_nrm);
-	out.color = in.color;
+	out.color = vec4<f32>(instanced_morph_srgb_to_linear(in.color.rgb), in.color.a);
 	return out;
 }
 `
@@ -704,6 +757,42 @@ func alignedMorphUniformStride(dev *gpu.Device, minSize uint64) uint64 {
 	return ((minSize + align - 1) / align) * align
 }
 
+func morphRunInScope(s *core.Scope, fn func()) {
+	if s == nil {
+		fn()
+		return
+	}
+	s.Run(fn)
+}
+
+func morphChildScope(parent *core.Scope) *core.Scope {
+	if parent == nil {
+		return nil
+	}
+	var child *core.Scope
+	parent.Run(func() {
+		child = parent.Child()
+	})
+	return child
+}
+
+func morphTrackInScope(s *core.Scope, res GPUResource) uint64 {
+	var id uint64
+	morphRunInScope(s, func() {
+		id = trackGPUResource(s, res)
+	})
+	return id
+}
+
+func morphRegisterCleanup(cx *core.Scope, fn func()) {
+	if cx == nil {
+		return
+	}
+	cx.Run(func() {
+		cx.Cleanup(fn)
+	})
+}
+
 func checkMorphScopeAndDevice(cx *core.Scope, dev *gpu.Device) error {
 	if cx != nil && cx.Disposed() {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: owning scope is disposed"}
@@ -721,13 +810,20 @@ func MorphBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout
 	if err := checkMorphScopeAndDevice(cx, dev); err != nil {
 		return nil, err
 	}
-	return dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: "render3d.morph.layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageVertex, Type: gpu.BindingUniform, HasDynamicOffset: true},
-			{Binding: 1, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
-		},
+	var (
+		layout *gpu.BindGroupLayout
+		err    error
+	)
+	morphRunInScope(cx, func() {
+		layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+			Label: "render3d.morph.layout",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageVertex, Type: gpu.BindingUniform, HasDynamicOffset: true},
+				{Binding: 1, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
+			},
+		})
 	})
+	return layout, err
 }
 
 // MorphSkinBindGroupLayout creates the canonical combined bind group layout for
@@ -739,14 +835,21 @@ func MorphSkinBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLa
 	if err := checkMorphScopeAndDevice(cx, dev); err != nil {
 		return nil, err
 	}
-	return dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: "render3d.morph_skin.layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageVertex, Type: gpu.BindingUniform},
-			{Binding: 1, Visibility: gpu.StageVertex, Type: gpu.BindingUniform, HasDynamicOffset: true},
-			{Binding: 2, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
-		},
+	var (
+		layout *gpu.BindGroupLayout
+		err    error
+	)
+	morphRunInScope(cx, func() {
+		layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+			Label: "render3d.morph_skin.layout",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageVertex, Type: gpu.BindingUniform},
+				{Binding: 1, Visibility: gpu.StageVertex, Type: gpu.BindingUniform, HasDynamicOffset: true},
+				{Binding: 2, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
+			},
+		})
 	})
+	return layout, err
 }
 
 // InstancedMorphBindGroupLayout creates the canonical bind group layout for
@@ -758,14 +861,21 @@ func InstancedMorphBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGr
 	if err := checkMorphScopeAndDevice(cx, dev); err != nil {
 		return nil, err
 	}
-	return dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: "render3d.instanced_morph.layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageVertex, Type: gpu.BindingUniform, HasDynamicOffset: true},
-			{Binding: 1, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
-			{Binding: 2, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
-		},
+	var (
+		layout *gpu.BindGroupLayout
+		err    error
+	)
+	morphRunInScope(cx, func() {
+		layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+			Label: "render3d.instanced_morph.layout",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageVertex, Type: gpu.BindingUniform, HasDynamicOffset: true},
+				{Binding: 1, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
+				{Binding: 2, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
+			},
+		})
 	})
+	return layout, err
 }
 
 // MorphTableOptions configures [NewGPUMorphTable].
@@ -925,7 +1035,7 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 
 	t := &GPUMorphTable{
 		ownerScope:        cx,
-		baseScope:         childScope(cx),
+		baseScope:         morphChildScope(cx),
 		dev:               dev,
 		label:             label,
 		retained:          opts.Retained,
@@ -952,13 +1062,15 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 		}
 	}()
 
-	t.deltaTex, err = dev.CreateTexture(t.baseScope, gpu.TextureDesc{
-		Label:    label + ".deltas",
-		Width:    texW,
-		Height:   texH,
-		Format:   gpu.FormatRGBA32Float,
-		Usage:    gpu.TextureSampled | gpu.TextureCopyDst,
-		Retained: opts.Retained,
+	morphRunInScope(t.baseScope, func() {
+		t.deltaTex, err = dev.CreateTexture(t.baseScope, gpu.TextureDesc{
+			Label:    label + ".deltas",
+			Width:    texW,
+			Height:   texH,
+			Format:   gpu.FormatRGBA32Float,
+			Usage:    gpu.TextureSampled | gpu.TextureCopyDst,
+			Retained: opts.Retained,
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -968,7 +1080,7 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 		BytesPerRow:  texW * 16,
 		RowsPerImage: texH,
 	})
-	t.deltaTrackID = trackGPUResource(t.baseScope, GPUResource{
+	t.deltaTrackID = morphTrackInScope(t.baseScope, GPUResource{
 		Label:  label + ".deltas",
 		Kind:   GPUResourceTexture,
 		Bytes:  uint64(texW) * uint64(texH) * 16,
@@ -982,16 +1094,14 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 	}
 
 	t.encodeUniforms()
-	if err := t.allocRing(dev, ringSlots, t.scratch[:]); err != nil {
+	if err := t.allocRing(dev, uint64(ringSlots), t.scratch[:]); err != nil {
 		return nil, err
 	}
 	t.slotWritten = true
 
-	if cx != nil {
-		cx.Cleanup(func() {
-			_ = t.Close()
-		})
-	}
+	morphRegisterCleanup(cx, func() {
+		_ = t.Close()
+	})
 
 	ok = true
 	return t, nil
@@ -1047,43 +1157,57 @@ func packMorphDeltaTexels(targets []MorphTarget, vCount int, stride, normOff, ta
 	return out
 }
 
-func (t *GPUMorphTable) allocRing(dev *gpu.Device, slots uint32, initial []byte) error {
-	ringScope := childScope(t.baseScope)
-	bufSize := t.ringStride * uint64(slots)
+func (t *GPUMorphTable) allocRing(dev *gpu.Device, slots uint64, initial []byte) error {
+	if slots == 0 || slots > math.MaxUint32 || slots > math.MaxUint64/t.ringStride {
+		return fmt.Errorf("%w: morph uniform ring slot count %d overflows buffer limits", ErrInvalidMesh, slots)
+	}
+	bufSize := t.ringStride * slots
+	if bufSize > math.MaxUint32 {
+		return fmt.Errorf("%w: morph uniform ring size %d exceeds dynamic offset limit", ErrInvalidMesh, bufSize)
+	}
 	if lim := dev.Limits().MaxBufferSize; lim > 0 && bufSize > lim {
-		disposeScope(ringScope)
 		return fmt.Errorf("%w: morph uniform ring size %d exceeds MaxBufferSize %d", ErrInvalidMesh, bufSize, lim)
 	}
+	ringScope := morphChildScope(t.baseScope)
 	var data []byte
 	if len(initial) > 0 {
 		data = make([]byte, bufSize)
 		copy(data, initial)
 	}
-	buf, err := dev.CreateBuffer(ringScope, gpu.BufferDesc{
-		Label:    t.label + ".weights",
-		Size:     bufSize,
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Data:     data,
-		Retained: t.retained,
+	var (
+		buf *gpu.Buffer
+		bg  *gpu.BindGroup
+		err error
+	)
+	morphRunInScope(ringScope, func() {
+		buf, err = dev.CreateBuffer(ringScope, gpu.BufferDesc{
+			Label:    t.label + ".weights",
+			Size:     bufSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     data,
+			Retained: t.retained,
+		})
 	})
 	if err != nil {
 		disposeScope(ringScope)
 		return err
 	}
-	bg, err := dev.CreateBindGroupDesc(ringScope, gpu.BindGroupDesc{
-		Label:  t.label + ".bg",
-		Layout: t.layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: buf, Size: MorphUniformSize},
-			{Binding: 1, Texture: t.deltaTex},
-		},
+	morphRunInScope(ringScope, func() {
+		bg, err = dev.CreateBindGroupDesc(ringScope, gpu.BindGroupDesc{
+			Label:  t.label + ".bg",
+			Layout: t.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: buf, Size: MorphUniformSize},
+				{Binding: 1, Texture: t.deltaTex},
+			},
+		})
 	})
 	if err != nil {
 		_ = buf.Close()
 		disposeScope(ringScope)
 		return err
 	}
-	trackID := trackGPUResource(ringScope, GPUResource{
+	trackID := morphTrackInScope(ringScope, GPUResource{
 		Label: t.label + ".weights",
 		Kind:  GPUResourceBuffer,
 		Bytes: buf.Size(),
@@ -1102,7 +1226,7 @@ func (t *GPUMorphTable) allocRing(dev *gpu.Device, slots uint32, initial []byte)
 	t.ringBuf = buf
 	t.ringBG = bg
 	t.ringTrackID = trackID
-	t.ringCap = slots
+	t.ringCap = uint32(slots)
 	t.ringSlot = 0
 	t.ringGen++
 	return nil
@@ -1278,14 +1402,14 @@ func (t *GPUMorphTable) Update(dev *gpu.Device) (bool, error) {
 		t.ringSlot = 0
 		t.frameReset = false
 	case t.slotWritten:
-		nextSlot := t.ringSlot + 1
-		if nextSlot >= t.ringCap {
+		nextSlot := uint64(t.ringSlot) + 1
+		if nextSlot >= uint64(t.ringCap) {
 			if !t.frameStart && t.ringCap >= unframedMaxMorphSlots {
 				t.ringSlot = 0
 			} else {
-				newCap := t.ringCap * 2
-				if !t.frameStart && newCap > unframedMaxMorphSlots {
-					newCap = unframedMaxMorphSlots
+				newCap := uint64(t.ringCap) * 2
+				if !t.frameStart && newCap > uint64(unframedMaxMorphSlots) {
+					newCap = uint64(unframedMaxMorphSlots)
 				}
 				if err := t.allocRing(dev, newCap, t.scratch[:]); err != nil {
 					return false, err
@@ -1296,7 +1420,7 @@ func (t *GPUMorphTable) Update(dev *gpu.Device) (bool, error) {
 				return true, nil
 			}
 		} else {
-			t.ringSlot = nextSlot
+			t.ringSlot = uint32(nextSlot)
 		}
 	}
 
@@ -1308,9 +1432,15 @@ func (t *GPUMorphTable) Update(dev *gpu.Device) (bool, error) {
 }
 
 // Bind binds t's morph bind group at group with the current dynamic uniform offset.
+// Binding reserves the active uniform slot for the current encoder so a later
+// [GPUMorphTable.Update] in the same frame advances past it instead of clobbering it.
 func (t *GPUMorphTable) Bind(pass *gpu.RenderPass, group uint32) {
 	if pass == nil || !t.Valid() {
 		return
+	}
+	if t.frameReset {
+		t.frameReset = false
+		t.slotWritten = true
 	}
 	pass.SetBindGroup(group, t.ringBG, t.DynamicOffset())
 }
@@ -1481,11 +1611,13 @@ type GPUMorphSkinGroup struct {
 	skin  *GPUSkinPalette
 	morph *GPUMorphTable
 
-	layout    *gpu.BindGroupLayout
-	bgScope   *core.Scope
-	bg        *gpu.BindGroup
-	syncedGen uint64
-	retired   []retiredMorphRing
+	layout         *gpu.BindGroupLayout
+	bgScope        *core.Scope
+	bg             *gpu.BindGroup
+	syncedGen      uint64
+	syncedSkinBuf  *gpu.Buffer
+	syncedDeltaTex *gpu.Texture
+	retired        []retiredMorphRing
 }
 
 // NewGPUMorphSkinGroup creates a combined morph+skin bind group referencing skin
@@ -1505,7 +1637,7 @@ func NewGPUMorphSkinGroup(cx *core.Scope, dev *gpu.Device, skin *GPUSkinPalette,
 	}
 	g := &GPUMorphSkinGroup{
 		ownerScope: cx,
-		baseScope:  childScope(cx),
+		baseScope:  morphChildScope(cx),
 		dev:        dev,
 		label:      label,
 		skin:       skin,
@@ -1526,25 +1658,40 @@ func NewGPUMorphSkinGroup(cx *core.Scope, dev *gpu.Device, skin *GPUSkinPalette,
 	if err := g.rebuildBindGroup(dev); err != nil {
 		return nil, err
 	}
-	if cx != nil {
-		cx.Cleanup(func() {
-			_ = g.Close()
-		})
-	}
+	morphRegisterCleanup(cx, func() {
+		_ = g.Close()
+	})
 	ok = true
 	return g, nil
 }
 
+func (g *GPUMorphSkinGroup) needsSync() bool {
+	if g.bg == nil || !g.bg.Valid() {
+		return true
+	}
+	return g.syncedGen != g.morph.ringGen ||
+		g.syncedSkinBuf != g.skin.Buffer() ||
+		g.syncedDeltaTex != g.morph.deltaTex
+}
+
 func (g *GPUMorphSkinGroup) rebuildBindGroup(dev *gpu.Device) error {
-	bgScope := childScope(g.baseScope)
-	bg, err := dev.CreateBindGroupDesc(bgScope, gpu.BindGroupDesc{
-		Label:  g.label + ".bg",
-		Layout: g.layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: g.skin.Buffer(), Size: SkinUniformSize},
-			{Binding: 1, Buffer: g.morph.ringBuf, Size: MorphUniformSize},
-			{Binding: 2, Texture: g.morph.deltaTex},
-		},
+	bgScope := morphChildScope(g.baseScope)
+	var (
+		bg  *gpu.BindGroup
+		err error
+	)
+	skinBuf := g.skin.Buffer()
+	deltaTex := g.morph.deltaTex
+	morphRunInScope(bgScope, func() {
+		bg, err = dev.CreateBindGroupDesc(bgScope, gpu.BindGroupDesc{
+			Label:  g.label + ".bg",
+			Layout: g.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: skinBuf, Size: SkinUniformSize},
+				{Binding: 1, Buffer: g.morph.ringBuf, Size: MorphUniformSize},
+				{Binding: 2, Texture: deltaTex},
+			},
+		})
 	})
 	if err != nil {
 		disposeScope(bgScope)
@@ -1556,6 +1703,8 @@ func (g *GPUMorphSkinGroup) rebuildBindGroup(dev *gpu.Device) error {
 	g.bgScope = bgScope
 	g.bg = bg
 	g.syncedGen = g.morph.ringGen
+	g.syncedSkinBuf = skinBuf
+	g.syncedDeltaTex = deltaTex
 	return nil
 }
 
@@ -1573,8 +1722,9 @@ func (g *GPUMorphSkinGroup) BeginFrame() {
 }
 
 // Sync ensures the combined bind group points at morph's active uniform ring
-// buffer after any mid-encoder ring growth, retiring any replaced bind group
-// until [GPUMorphSkinGroup.BeginFrame] or [GPUMorphSkinGroup.Close].
+// buffer and skin's active palette buffer after any mid-encoder ring growth,
+// retiring any replaced bind group until [GPUMorphSkinGroup.BeginFrame] or
+// [GPUMorphSkinGroup.Close].
 func (g *GPUMorphSkinGroup) Sync(dev *gpu.Device) error {
 	if g == nil || g.closed {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: morph skin group is nil or closed"}
@@ -1592,18 +1742,29 @@ func (g *GPUMorphSkinGroup) Sync(dev *gpu.Device) error {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: skin palette or morph table is not valid"}
 	}
 	g.dev = dev
-	if g.bg != nil && g.bg.Valid() && g.syncedGen == g.morph.ringGen {
+	if !g.needsSync() {
 		return nil
 	}
 	return g.rebuildBindGroup(dev)
 }
 
 // Bind binds the combined morph+skin group at group with morph's current dynamic
-// offset. Call [GPUMorphSkinGroup.Sync] after [GPUMorphTable.Update] if the
-// morph ring may have grown.
+// offset. If morph's uniform ring grew since the last bind, Bind automatically
+// syncs the combined bind group first, retiring the previous one until
+// [GPUMorphSkinGroup.BeginFrame] or [GPUMorphSkinGroup.Close], and reserves the
+// bound morph uniform slot for the current encoder.
 func (g *GPUMorphSkinGroup) Bind(pass *gpu.RenderPass, group uint32) {
 	if pass == nil || !g.Valid() {
 		return
+	}
+	if g.needsSync() {
+		if err := g.Sync(g.dev); err != nil {
+			return
+		}
+	}
+	if g.morph.frameReset {
+		g.morph.frameReset = false
+		g.morph.slotWritten = true
 	}
 	pass.SetBindGroup(group, g.bg, g.morph.DynamicOffset())
 }
@@ -1785,6 +1946,7 @@ type InstancedMorphMesh struct {
 	curBaseWTexel  uint32
 	wScratch       []byte
 	curActiveNorms bool
+	curActiveTans  bool
 
 	// Active bind group binding (uBuf, morphTable.deltaTex, wTex).
 	bgScope *core.Scope
@@ -1815,22 +1977,34 @@ func NewInstancedMorphMesh(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts In
 	if err := checkMorphScopeAndDevice(cx, dev); err != nil {
 		return nil, err
 	}
+	if !dev.SupportsFormat(gpu.FormatRGBA32Float) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: device does not support FormatRGBA32Float for instanced morph weights"}
+	}
 	label := opts.Label
 	if label == "" {
 		label = "render3d.instanced_morph"
 	}
-	baseScope := childScope(cx)
-	baseMesh, err := UploadMesh(baseScope, dev, m.Base, MeshUpload{
-		Label:    label + ".base",
-		Retained: opts.Retained,
+	baseScope := morphChildScope(cx)
+	var (
+		baseMesh *GPUMesh
+		table    *GPUMorphTable
+		err      error
+	)
+	morphRunInScope(baseScope, func() {
+		baseMesh, err = UploadMesh(baseScope, dev, m.Base, MeshUpload{
+			Label:    label + ".base",
+			Retained: opts.Retained,
+		})
 	})
 	if err != nil {
 		disposeScope(baseScope)
 		return nil, err
 	}
-	table, err := NewGPUMorphTable(baseScope, dev, m, MorphTableOptions{
-		Label:    label + ".deltas",
-		Retained: opts.Retained,
+	morphRunInScope(baseScope, func() {
+		table, err = NewGPUMorphTable(baseScope, dev, m, MorphTableOptions{
+			Label:    label + ".deltas",
+			Retained: opts.Retained,
+		})
 	})
 	if err != nil {
 		_ = baseMesh.Close()
@@ -1864,7 +2038,106 @@ func NewInstancedMorphMeshShared(cx *core.Scope, dev *gpu.Device, base *GPUMesh,
 	if base.VertexCount() != table.VertexCount() {
 		return nil, fmt.Errorf("%w: base mesh has %d vertices, morph table has %d", ErrInvalidMesh, base.VertexCount(), table.VertexCount())
 	}
-	return newInstancedMorphMesh(cx, childScope(cx), dev, base, table, false, false, opts)
+	if !dev.SupportsFormat(gpu.FormatRGBA32Float) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: device does not support FormatRGBA32Float for instanced morph weights"}
+	}
+	baseScope := morphChildScope(cx)
+	im, err := newInstancedMorphMesh(cx, baseScope, dev, base, table, false, false, opts)
+	if err != nil {
+		disposeScope(baseScope)
+		return nil, err
+	}
+	return im, nil
+}
+
+type stagedInstUniformRing struct {
+	scope   *core.Scope
+	buf     *gpu.Buffer
+	trackID uint64
+	cap     uint32
+}
+
+func (s *stagedInstUniformRing) close() error {
+	if s == nil {
+		return nil
+	}
+	untrackGPUResource(s.trackID)
+	s.trackID = 0
+	var err error
+	if s.buf != nil {
+		err = s.buf.Close()
+		s.buf = nil
+	}
+	disposeScope(s.scope)
+	s.scope = nil
+	return err
+}
+
+type stagedInstVertexRing struct {
+	scope   *core.Scope
+	buf     *gpu.Buffer
+	trackID uint64
+	cap     uint32
+}
+
+func (s *stagedInstVertexRing) close() error {
+	if s == nil {
+		return nil
+	}
+	untrackGPUResource(s.trackID)
+	s.trackID = 0
+	var err error
+	if s.buf != nil {
+		err = s.buf.Close()
+		s.buf = nil
+	}
+	disposeScope(s.scope)
+	s.scope = nil
+	return err
+}
+
+type stagedInstWeightTex struct {
+	scope       *core.Scope
+	tex         *gpu.Texture
+	trackID     uint64
+	instsPerRow uint32
+	texW        uint32
+	texH        uint32
+}
+
+func (s *stagedInstWeightTex) close() error {
+	if s == nil {
+		return nil
+	}
+	untrackGPUResource(s.trackID)
+	s.trackID = 0
+	var err error
+	if s.tex != nil {
+		err = s.tex.Close()
+		s.tex = nil
+	}
+	disposeScope(s.scope)
+	s.scope = nil
+	return err
+}
+
+type stagedInstBindGroup struct {
+	scope *core.Scope
+	bg    *gpu.BindGroup
+}
+
+func (s *stagedInstBindGroup) close() error {
+	if s == nil {
+		return nil
+	}
+	var err error
+	if s.bg != nil {
+		err = s.bg.Close()
+		s.bg = nil
+	}
+	disposeScope(s.scope)
+	s.scope = nil
+	return err
 }
 
 func newInstancedMorphMesh(cx, baseScope *core.Scope, dev *gpu.Device, base *GPUMesh, table *GPUMorphTable, ownsBase, ownsTable bool, opts InstancedMorphOptions) (*InstancedMorphMesh, error) {
@@ -1918,194 +2191,261 @@ func newInstancedMorphMesh(cx, baseScope *core.Scope, dev *gpu.Device, base *GPU
 		return nil, err
 	}
 
-	initVSlots := uint32(instCap * defaultMorphInstStride)
-	if err := m.allocVertexRing(dev, initVSlots); err != nil {
+	initCap64 := uint64(instCap) * defaultMorphInstStride
+	sv, err := m.stageVertexRing(dev, initCap64)
+	if err != nil {
 		return nil, err
 	}
-	if err := m.allocWeightTexture(dev, uint32(instCap)*defaultMorphInstStride, maxDim); err != nil {
-		return nil, err
-	}
-	m.encodeUniforms()
-	if err := m.allocUniformRing(dev, defaultMorphRingSlots, m.uScratch[:]); err != nil {
-		return nil, err
-	}
-	m.uWritten = true
-	if err := m.rebuildBindGroup(dev); err != nil {
-		return nil, err
-	}
+	m.commitVertexRing(sv)
 
-	if cx != nil {
-		cx.Cleanup(func() {
-			_ = m.Close()
-		})
+	sw, err := m.stageWeightTexture(dev, initCap64, maxDim)
+	if err != nil {
+		return nil, err
 	}
+	m.commitWeightTexture(sw)
+
+	m.encodeUniformsInto(m.uScratch[:], m.wTexW, 0, false, false)
+	su, err := m.stageUniformRing(dev, uint64(defaultMorphRingSlots), m.uScratch[:])
+	if err != nil {
+		return nil, err
+	}
+	m.commitUniformRing(su)
+	m.uWritten = true
+
+	sbg, err := m.stageBindGroup(dev, m.uBuf, m.wTex)
+	if err != nil {
+		return nil, err
+	}
+	m.commitBindGroup(sbg)
+
+	morphRegisterCleanup(cx, func() {
+		_ = m.Close()
+	})
 	ok = true
 	return m, nil
 }
 
-func (m *InstancedMorphMesh) allocUniformRing(dev *gpu.Device, slots uint32, initial []byte) error {
-	scope := childScope(m.baseScope)
-	bufSize := m.uStride * uint64(slots)
+func (m *InstancedMorphMesh) stageUniformRing(dev *gpu.Device, slots uint64, initial []byte) (*stagedInstUniformRing, error) {
+	if slots == 0 || slots > math.MaxUint32 || slots > math.MaxUint64/m.uStride {
+		return nil, fmt.Errorf("%w: instanced morph uniform ring slot count %d overflows limits", ErrInvalidMesh, slots)
+	}
+	bufSize := m.uStride * slots
+	if bufSize > math.MaxUint32 {
+		return nil, fmt.Errorf("%w: instanced morph uniform ring size %d exceeds dynamic offset limit", ErrInvalidMesh, bufSize)
+	}
+	if lim := dev.Limits().MaxBufferSize; lim > 0 && bufSize > lim {
+		return nil, fmt.Errorf("%w: instanced morph uniform ring size %d exceeds MaxBufferSize %d", ErrInvalidMesh, bufSize, lim)
+	}
+	scope := morphChildScope(m.baseScope)
 	var data []byte
 	if len(initial) > 0 {
 		data = make([]byte, bufSize)
 		copy(data, initial)
 	}
-	buf, err := dev.CreateBuffer(scope, gpu.BufferDesc{
-		Label:    m.label + ".uniforms",
-		Size:     bufSize,
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Data:     data,
-		Retained: m.retained,
+	var (
+		buf *gpu.Buffer
+		err error
+	)
+	morphRunInScope(scope, func() {
+		buf, err = dev.CreateBuffer(scope, gpu.BufferDesc{
+			Label:    m.label + ".uniforms",
+			Size:     bufSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     data,
+			Retained: m.retained,
+		})
 	})
 	if err != nil {
 		disposeScope(scope)
-		return err
+		return nil, err
 	}
-	trackID := trackGPUResource(scope, GPUResource{
+	trackID := morphTrackInScope(scope, GPUResource{
 		Label: m.label + ".uniforms",
 		Kind:  GPUResourceBuffer,
 		Bytes: buf.Size(),
 		Owner: "morph_gpu",
 	})
+	return &stagedInstUniformRing{scope: scope, buf: buf, trackID: trackID, cap: uint32(slots)}, nil
+}
+
+func (m *InstancedMorphMesh) commitUniformRing(s *stagedInstUniformRing) {
 	if m.uBuf != nil {
 		m.retired = append(m.retired, retiredInstMorphObj{scope: m.uScope, buf: m.uBuf, trackID: m.uTrackID})
 	}
-	m.uScope = scope
-	m.uBuf = buf
-	m.uTrackID = trackID
-	m.uCap = slots
+	m.uScope = s.scope
+	m.uBuf = s.buf
+	m.uTrackID = s.trackID
+	m.uCap = s.cap
 	m.uSlot = 0
 	m.bgDirty = true
-	return nil
 }
 
-func (m *InstancedMorphMesh) allocVertexRing(dev *gpu.Device, instCap uint32) error {
+func (m *InstancedMorphMesh) stageVertexRing(dev *gpu.Device, instCap uint64) (*stagedInstVertexRing, error) {
 	if instCap == 0 {
 		instCap = 1
 	}
-	scope := childScope(m.baseScope)
-	bufSize := uint64(instCap) * InstanceStride
-	buf, err := dev.CreateBuffer(scope, gpu.BufferDesc{
-		Label:    m.label + ".instances",
-		Size:     bufSize,
-		Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
-		Retained: m.retained,
+	if instCap > math.MaxUint32 || instCap > math.MaxUint64/InstanceStride {
+		return nil, fmt.Errorf("%w: instanced morph vertex capacity %d overflows buffer limits", ErrInvalidMesh, instCap)
+	}
+	bufSize := instCap * InstanceStride
+	if lim := dev.Limits().MaxBufferSize; lim > 0 && bufSize > lim {
+		return nil, fmt.Errorf("%w: instanced morph vertex ring size %d exceeds MaxBufferSize %d", ErrInvalidMesh, bufSize, lim)
+	}
+	scope := morphChildScope(m.baseScope)
+	var (
+		buf *gpu.Buffer
+		err error
+	)
+	morphRunInScope(scope, func() {
+		buf, err = dev.CreateBuffer(scope, gpu.BufferDesc{
+			Label:    m.label + ".instances",
+			Size:     bufSize,
+			Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
+			Retained: m.retained,
+		})
 	})
 	if err != nil {
 		disposeScope(scope)
-		return err
+		return nil, err
 	}
-	trackID := trackGPUResource(scope, GPUResource{
+	trackID := morphTrackInScope(scope, GPUResource{
 		Label: m.label + ".instances",
 		Kind:  GPUResourceBuffer,
 		Bytes: buf.Size(),
 		Owner: "morph_gpu",
 	})
+	return &stagedInstVertexRing{scope: scope, buf: buf, trackID: trackID, cap: uint32(instCap)}, nil
+}
+
+func (m *InstancedMorphMesh) commitVertexRing(s *stagedInstVertexRing) {
 	if m.vBuf != nil {
 		m.retired = append(m.retired, retiredInstMorphObj{scope: m.vScope, buf: m.vBuf, trackID: m.vTrackID})
 	}
-	m.vScope = scope
-	m.vBuf = buf
-	m.vTrackID = trackID
-	m.vCap = instCap
+	m.vScope = s.scope
+	m.vBuf = s.buf
+	m.vTrackID = s.trackID
+	m.vCap = s.cap
 	m.vCursor = 0
-	return nil
 }
 
-func (m *InstancedMorphMesh) allocWeightTexture(dev *gpu.Device, minInstances, maxDim uint32) error {
+func (m *InstancedMorphMesh) stageWeightTexture(dev *gpu.Device, minInstances uint64, maxDim uint32) (*stagedInstWeightTex, error) {
 	if minInstances == 0 {
 		minInstances = 1
 	}
-	instsPerRow := uint32(1)
-	texW := m.texelsPerInst
+	instsPerRow := uint64(1)
+	texW := uint64(m.texelsPerInst)
 	texH := minInstances
-	if texH > maxDim {
-		instsPerRow = maxDim / m.texelsPerInst
+	if texH > uint64(maxDim) {
+		instsPerRow = uint64(maxDim) / uint64(m.texelsPerInst)
 		if instsPerRow == 0 {
 			instsPerRow = 1
 		}
-		texW = instsPerRow * m.texelsPerInst
+		texW = instsPerRow * uint64(m.texelsPerInst)
 		texH = (minInstances + instsPerRow - 1) / instsPerRow
 	}
-	if texW > maxDim || texH > maxDim {
-		return fmt.Errorf("%w: instanced morph weights for %d instances exceed MaxTextureDimension2D %d", ErrInvalidMesh, minInstances, maxDim)
+	if texW > uint64(maxDim) || texH > uint64(maxDim) || texW*texH > math.MaxUint32 {
+		return nil, fmt.Errorf("%w: instanced morph weights for %d instances exceed MaxTextureDimension2D %d", ErrInvalidMesh, minInstances, maxDim)
 	}
-	scope := childScope(m.baseScope)
-	tex, err := dev.CreateTexture(scope, gpu.TextureDesc{
-		Label:    m.label + ".inst_weights",
-		Width:    texW,
-		Height:   texH,
-		Format:   gpu.FormatRGBA32Float,
-		Usage:    gpu.TextureSampled | gpu.TextureCopyDst,
-		Retained: m.retained,
+	scope := morphChildScope(m.baseScope)
+	var (
+		tex *gpu.Texture
+		err error
+	)
+	morphRunInScope(scope, func() {
+		tex, err = dev.CreateTexture(scope, gpu.TextureDesc{
+			Label:    m.label + ".inst_weights",
+			Width:    uint32(texW),
+			Height:   uint32(texH),
+			Format:   gpu.FormatRGBA32Float,
+			Usage:    gpu.TextureSampled | gpu.TextureCopyDst,
+			Retained: m.retained,
+		})
 	})
 	if err != nil {
 		disposeScope(scope)
-		return err
+		return nil, err
 	}
-	trackID := trackGPUResource(scope, GPUResource{
+	trackID := morphTrackInScope(scope, GPUResource{
 		Label:  m.label + ".inst_weights",
 		Kind:   GPUResourceTexture,
-		Bytes:  uint64(texW) * uint64(texH) * 16,
+		Bytes:  texW * texH * 16,
 		Format: gpu.FormatRGBA32Float.String(),
 		Owner:  "morph_gpu",
 	})
+	return &stagedInstWeightTex{
+		scope:       scope,
+		tex:         tex,
+		trackID:     trackID,
+		instsPerRow: uint32(instsPerRow),
+		texW:        uint32(texW),
+		texH:        uint32(texH),
+	}, nil
+}
+
+func (m *InstancedMorphMesh) commitWeightTexture(s *stagedInstWeightTex) {
 	if m.wTex != nil {
 		m.retired = append(m.retired, retiredInstMorphObj{scope: m.wScope, tex: m.wTex, trackID: m.wTrackID})
 	}
-	m.wScope = scope
-	m.wTex = tex
-	m.wTrackID = trackID
-	m.wInstsPerRow = instsPerRow
-	m.wTexW = texW
-	m.wTexH = texH
+	m.wScope = s.scope
+	m.wTex = s.tex
+	m.wTrackID = s.trackID
+	m.wInstsPerRow = s.instsPerRow
+	m.wTexW = s.texW
+	m.wTexH = s.texH
 	m.wRowCursor = 0
 	m.bgDirty = true
-	return nil
 }
 
-func (m *InstancedMorphMesh) rebuildBindGroup(dev *gpu.Device) error {
-	scope := childScope(m.baseScope)
-	bg, err := dev.CreateBindGroupDesc(scope, gpu.BindGroupDesc{
-		Label:  m.label + ".bg",
-		Layout: m.layout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: m.uBuf, Size: InstancedMorphUniformSize},
-			{Binding: 1, Texture: m.morphTable.deltaTex},
-			{Binding: 2, Texture: m.wTex},
-		},
+func (m *InstancedMorphMesh) stageBindGroup(dev *gpu.Device, uBuf *gpu.Buffer, wTex *gpu.Texture) (*stagedInstBindGroup, error) {
+	scope := morphChildScope(m.baseScope)
+	var (
+		bg  *gpu.BindGroup
+		err error
+	)
+	morphRunInScope(scope, func() {
+		bg, err = dev.CreateBindGroupDesc(scope, gpu.BindGroupDesc{
+			Label:  m.label + ".bg",
+			Layout: m.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: uBuf, Size: InstancedMorphUniformSize},
+				{Binding: 1, Texture: m.morphTable.deltaTex},
+				{Binding: 2, Texture: wTex},
+			},
+		})
 	})
 	if err != nil {
 		disposeScope(scope)
-		return err
+		return nil, err
 	}
+	return &stagedInstBindGroup{scope: scope, bg: bg}, nil
+}
+
+func (m *InstancedMorphMesh) commitBindGroup(s *stagedInstBindGroup) {
 	if m.bg != nil {
 		m.retired = append(m.retired, retiredInstMorphObj{scope: m.bgScope, bg: m.bg})
 	}
-	m.bgScope = scope
-	m.bg = bg
+	m.bgScope = s.scope
+	m.bg = s.bg
 	m.bgDirty = false
-	return nil
 }
 
-func (m *InstancedMorphMesh) encodeUniforms() {
+func (m *InstancedMorphMesh) encodeUniformsInto(dst []byte, wTexW, baseWTexel uint32, activeNorms, activeTans bool) {
 	flags := m.morphTable.strideTexels & 3
-	if m.curActiveNorms && m.morphTable.normOffset != 0 {
+	if activeNorms && m.morphTable.normOffset != 0 {
 		flags |= (m.morphTable.normOffset & 3) << 2
 	}
-	if m.morphTable.hasTangents && m.morphTable.tanOffset != 0 {
+	if activeTans && m.morphTable.tanOffset != 0 {
 		flags |= (m.morphTable.tanOffset & 3) << 4
 	}
-	binary.LittleEndian.PutUint32(m.uScratch[0:], m.morphTable.vertexCount)
-	binary.LittleEndian.PutUint32(m.uScratch[4:], m.morphTable.deltaTexW)
-	binary.LittleEndian.PutUint32(m.uScratch[8:], uint32(m.morphTable.targetCount))
-	binary.LittleEndian.PutUint32(m.uScratch[12:], flags)
+	binary.LittleEndian.PutUint32(dst[0:], m.morphTable.vertexCount)
+	binary.LittleEndian.PutUint32(dst[4:], m.morphTable.deltaTexW)
+	binary.LittleEndian.PutUint32(dst[8:], uint32(m.morphTable.targetCount))
+	binary.LittleEndian.PutUint32(dst[12:], flags)
 
-	binary.LittleEndian.PutUint32(m.uScratch[16:], m.wTexW)
-	binary.LittleEndian.PutUint32(m.uScratch[20:], m.texelsPerInst)
-	binary.LittleEndian.PutUint32(m.uScratch[24:], m.curBaseWTexel)
-	binary.LittleEndian.PutUint32(m.uScratch[28:], 0)
+	binary.LittleEndian.PutUint32(dst[16:], wTexW)
+	binary.LittleEndian.PutUint32(dst[20:], m.texelsPerInst)
+	binary.LittleEndian.PutUint32(dst[24:], baseWTexel)
+	binary.LittleEndian.PutUint32(dst[28:], 0)
 }
 
 func (m *InstancedMorphMesh) flushRetired() error {
@@ -2298,15 +2638,158 @@ func (m *InstancedMorphMesh) Update(dev *gpu.Device) (bool, error) {
 		return true, nil
 	}
 
+	// Stage all capacity checks and GPU allocations BEFORE mutating live cursors
+	// or writing any buffers, so an allocation error leaves the previous batch intact.
+	baseVStart := uint64(m.vCursor)
+	baseRowStart := uint64(m.wRowCursor)
+	baseUSlot := uint64(m.uSlot)
+	baseUWritten := m.uWritten
 	if m.frameReset {
-		m.uSlot = 0
-		m.vCursor = 0
-		m.wRowCursor = 0
-		m.uWritten = false
-		m.frameReset = false
+		baseVStart = 0
+		baseRowStart = 0
+		baseUSlot = 0
+		baseUWritten = false
 	}
 
-	// 1. Pack & upload per-instance transforms/colors/custom into vertex buffer ring.
+	var (
+		stagedV  *stagedInstVertexRing
+		stagedW  *stagedInstWeightTex
+		stagedU  *stagedInstUniformRing
+		stagedBG *stagedInstBindGroup
+	)
+	committed := false
+	defer func() {
+		if !committed {
+			_ = stagedBG.close()
+			_ = stagedU.close()
+			_ = stagedW.close()
+			_ = stagedV.close()
+		}
+	}()
+
+	// 1. Plan/stage instance vertex ring.
+	vStart := baseVStart
+	if vStart+uint64(n) > uint64(m.vCap) {
+		if !m.frameStart && uint64(m.vCap) >= uint64(n)*defaultMorphInstStride {
+			vStart = 0
+		} else {
+			newCap := max(uint64(m.vCap)*2, vStart+uint64(n))
+			sv, err := m.stageVertexRing(dev, newCap)
+			if err != nil {
+				return false, err
+			}
+			stagedV = sv
+			vStart = 0
+		}
+	}
+
+	// 2. Plan/stage per-instance weight 2D texture ring.
+	maxDim := dev.Limits().MaxTextureDimension2D
+	if maxDim == 0 {
+		maxDim = defaultMorphTexMaxRow
+	}
+	wInstsPerRow := uint64(m.wInstsPerRow)
+	wTexW := m.wTexW
+	wTexH := uint64(m.wTexH)
+	rowStart := baseRowStart
+	rowsNeeded := (uint64(n) + wInstsPerRow - 1) / wInstsPerRow
+	if rowStart+rowsNeeded > wTexH {
+		if !m.frameStart && wTexH >= rowsNeeded*defaultMorphInstStride {
+			rowStart = 0
+		} else {
+			minInsts := max(wTexH*wInstsPerRow*2, (rowStart+rowsNeeded)*wInstsPerRow)
+			sw, err := m.stageWeightTexture(dev, minInsts, maxDim)
+			if err != nil {
+				return false, err
+			}
+			stagedW = sw
+			wInstsPerRow = uint64(sw.instsPerRow)
+			wTexW = sw.texW
+			rowStart = 0
+			rowsNeeded = (uint64(n) + wInstsPerRow - 1) / wInstsPerRow
+		}
+	}
+	baseWTexel64 := rowStart * uint64(wTexW)
+	if baseWTexel64 > math.MaxUint32 {
+		return false, fmt.Errorf("%w: instanced morph weight base texel %d overflows uint32", ErrInvalidMesh, baseWTexel64)
+	}
+	baseWTexel := uint32(baseWTexel64)
+
+	// Scan active normals/tangents so the uniform block can be staged before committing.
+	activeNorms := false
+	activeTans := false
+	for i := range m.instanceData {
+		for ti, w := range m.instanceData[i].weights {
+			if w == 0 {
+				continue
+			}
+			if m.morphTable.targetHasNormals[ti] {
+				activeNorms = true
+			}
+			if m.morphTable.targetHasTangents[ti] {
+				activeTans = true
+			}
+		}
+	}
+	var nextUniform [InstancedMorphUniformSize]byte
+	m.encodeUniformsInto(nextUniform[:], wTexW, baseWTexel, activeNorms, activeTans)
+
+	// 3. Plan/stage dynamic uniform ring.
+	uSlot := baseUSlot
+	if baseUWritten {
+		nextSlot := uSlot + 1
+		if nextSlot >= uint64(m.uCap) {
+			if !m.frameStart && m.uCap >= unframedMaxMorphSlots {
+				uSlot = 0
+			} else {
+				newCap := uint64(m.uCap) * 2
+				if !m.frameStart && newCap > uint64(unframedMaxMorphSlots) {
+					newCap = uint64(unframedMaxMorphSlots)
+				}
+				su, err := m.stageUniformRing(dev, newCap, nextUniform[:])
+				if err != nil {
+					return false, err
+				}
+				stagedU = su
+				uSlot = 0
+			}
+		} else {
+			uSlot = nextSlot
+		}
+	}
+
+	// 4. Stage bind group if any referenced buffer/texture changed or bg is invalid.
+	targetUBuf := m.uBuf
+	if stagedU != nil {
+		targetUBuf = stagedU.buf
+	}
+	targetWTex := m.wTex
+	if stagedW != nil {
+		targetWTex = stagedW.tex
+	}
+	if m.bgDirty || stagedU != nil || stagedW != nil || m.bg == nil || !m.bg.Valid() {
+		sbg, err := m.stageBindGroup(dev, targetUBuf, targetWTex)
+		if err != nil {
+			return false, err
+		}
+		stagedBG = sbg
+	}
+
+	// All allocations succeeded: commit staged objects and perform GPU writes.
+	committed = true
+	if stagedV != nil {
+		m.commitVertexRing(stagedV)
+	}
+	if stagedW != nil {
+		m.commitWeightTexture(stagedW)
+	}
+	if stagedU != nil {
+		m.commitUniformRing(stagedU)
+	}
+	if stagedBG != nil {
+		m.commitBindGroup(stagedBG)
+	}
+
 	needBytes := int(n) * InstanceStride
 	if cap(m.vScratch) < needBytes {
 		m.vScratch = make([]byte, needBytes)
@@ -2327,38 +2810,11 @@ func (m *InstancedMorphMesh) Update(dev *gpu.Device) (bool, error) {
 		putF32(out[InstanceCustomOffset+8:], rec.custom.Z)
 		putF32(out[InstanceCustomOffset+12:], rec.custom.W)
 	}
-	if m.vCursor+n > m.vCap {
-		newCap := max(m.vCap*2, m.vCursor+n)
-		if !m.frameStart && m.vCap >= n*defaultMorphInstStride {
-			m.vCursor = 0
-		} else {
-			if err := m.allocVertexRing(dev, newCap); err != nil {
-				return false, err
-			}
-		}
-	}
-	vOff := uint64(m.vCursor) * InstanceStride
+	vOff := vStart * InstanceStride
 	dev.WriteBuffer(m.vBuf, vOff, m.vScratch)
 	m.curVertOff = vOff
-	m.vCursor += n
+	m.vCursor = uint32(vStart) + n
 
-	// 2. Pack & upload per-instance morph weights into 2D RGBA32Float texture ring.
-	maxDim := dev.Limits().MaxTextureDimension2D
-	if maxDim == 0 {
-		maxDim = defaultMorphTexMaxRow
-	}
-	rowsNeeded := (n + m.wInstsPerRow - 1) / m.wInstsPerRow
-	if m.wRowCursor+rowsNeeded > m.wTexH {
-		minInsts := max(uint32(m.wTexH)*m.wInstsPerRow*2, (m.wRowCursor+rowsNeeded)*m.wInstsPerRow)
-		if !m.frameStart && m.wTexH >= rowsNeeded*defaultMorphInstStride {
-			m.wRowCursor = 0
-		} else {
-			if err := m.allocWeightTexture(dev, minInsts, maxDim); err != nil {
-				return false, err
-			}
-			rowsNeeded = (n + m.wInstsPerRow - 1) / m.wInstsPerRow
-		}
-	}
 	rowBytes := int(m.wTexW) * 16
 	totalWBytes := int(rowsNeeded) * rowBytes
 	if cap(m.wScratch) < totalWBytes {
@@ -2367,7 +2823,6 @@ func (m *InstancedMorphMesh) Update(dev *gpu.Device) (bool, error) {
 		m.wScratch = m.wScratch[:totalWBytes]
 		clear(m.wScratch)
 	}
-	activeNorms := false
 	for i := range m.instanceData {
 		ws := m.instanceData[i].weights
 		baseTexel := uint32(i) * m.texelsPerInst
@@ -2375,68 +2830,47 @@ func (m *InstancedMorphMesh) Update(dev *gpu.Device) (bool, error) {
 			if w == 0 {
 				continue
 			}
-			if m.morphTable.targetHasNormals[ti] {
-				activeNorms = true
-			}
 			texel := baseTexel + uint32(ti>>2)
 			lane := uint32(ti & 3)
 			off := int(texel)*16 + int(lane)*4
 			binary.LittleEndian.PutUint32(m.wScratch[off:], math.Float32bits(w))
 		}
 	}
-	startRow := m.wRowCursor
 	dev.WriteTexture(m.wTex, gpu.TextureCopy{
 		Texture: m.wTex,
-		OriginY: startRow,
+		OriginY: uint32(rowStart),
 	}, m.wScratch, gpu.DataLayout{
 		BytesPerRow:  m.wTexW * 16,
-		RowsPerImage: rowsNeeded,
+		RowsPerImage: uint32(rowsNeeded),
 	})
-	m.curBaseWTexel = startRow * m.wTexW
-	m.wRowCursor = startRow + rowsNeeded
+	m.curBaseWTexel = baseWTexel
+	m.wRowCursor = uint32(rowStart + rowsNeeded)
 	m.curActiveNorms = activeNorms
+	m.curActiveTans = activeTans
 
-	// 3. Upload dynamic uniform slot referencing curBaseWTexel.
-	m.encodeUniforms()
-	if m.uWritten {
-		nextSlot := m.uSlot + 1
-		if nextSlot >= m.uCap {
-			if !m.frameStart && m.uCap >= unframedMaxMorphSlots {
-				m.uSlot = 0
-			} else {
-				newCap := m.uCap * 2
-				if !m.frameStart && newCap > unframedMaxMorphSlots {
-					newCap = unframedMaxMorphSlots
-				}
-				if err := m.allocUniformRing(dev, newCap, m.uScratch[:]); err != nil {
-					return false, err
-				}
-				m.uWritten = true
-				goto bindGroupCheck
-			}
-		} else {
-			m.uSlot = nextSlot
-		}
+	m.uScratch = nextUniform
+	m.uSlot = uint32(uSlot)
+	if stagedU == nil {
+		dev.WriteBuffer(m.uBuf, uSlot*m.uStride, m.uScratch[:])
 	}
-	dev.WriteBuffer(m.uBuf, uint64(m.uSlot)*m.uStride, m.uScratch[:])
 	m.uWritten = true
-
-bindGroupCheck:
-	if m.bgDirty || m.bg == nil || !m.bg.Valid() {
-		if err := m.rebuildBindGroup(dev); err != nil {
-			return false, err
-		}
-	}
+	m.frameReset = false
 	m.instanceCount = n
 	m.dirty = false
 	return true, nil
 }
 
 // Bind binds the instanced morph bind group at group with the current dynamic
-// uniform offset.
+// uniform offset, reserving the active uniform, vertex, and weight ring slices
+// for the current encoder so a later [InstancedMorphMesh.Update] in the same
+// frame never clobbers earlier draws.
 func (m *InstancedMorphMesh) Bind(pass *gpu.RenderPass, group uint32) {
 	if pass == nil || !m.Valid() {
 		return
+	}
+	if m.frameReset {
+		m.frameReset = false
+		m.uWritten = true
 	}
 	pass.SetBindGroup(group, m.bg, m.DynamicOffset())
 }
@@ -2620,6 +3054,7 @@ type MorphPipelineOptions struct {
 	DoubleSided  bool
 	SampleCount  int
 	LinearOutput bool
+	ReversedZ    bool
 	Retained     bool
 }
 
@@ -2655,10 +3090,7 @@ func buildMorphColorPipeline(cx *core.Scope, dev *gpu.Device, src, defaultLabel 
 	if opts.DoubleSided {
 		cull = gpu.CullNone
 	}
-	samples := opts.SampleCount
-	if samples <= 0 {
-		samples = 1
-	}
+	samples := ClampSampleCount(dev, opts.SampleCount)
 	label := opts.Label
 	if label == "" {
 		label = defaultLabel
@@ -2674,18 +3106,16 @@ func buildMorphColorPipeline(cx *core.Scope, dev *gpu.Device, src, defaultLabel 
 			FrontFace: gpu.FrontCCW,
 			CullMode:  cull,
 		},
-		Targets:     []gpu.ColorTargetState{{Format: colorFormat, WriteMask: gpu.ColorWriteAll}},
-		SampleCount: samples,
-		Retained:    opts.Retained,
+		Targets:      []gpu.ColorTargetState{{Format: colorFormat, WriteMask: gpu.ColorWriteAll}},
+		DepthStencil: DepthStencilState(opts.DepthFormat, true, opts.ReversedZ),
+		SampleCount:  samples,
+		Retained:     opts.Retained,
 	}
-	if opts.DepthFormat != gpu.FormatUndefined {
-		desc.DepthStencil = &gpu.DepthStencilState{
-			Format:       opts.DepthFormat,
-			DepthWrite:   true,
-			DepthCompare: gpu.CompareLess,
-		}
-	}
-	return dev.CreatePipeline(cx, desc)
+	var pipe *gpu.Pipeline
+	morphRunInScope(cx, func() {
+		pipe, err = dev.CreatePipeline(cx, desc)
+	})
+	return pipe, err
 }
 
 func buildMorphShadowPipeline(cx *core.Scope, dev *gpu.Device, src, defaultLabel string, casterLayout, morphLayout *gpu.BindGroupLayout, vbufs []gpu.VertexBufferLayout, opts MorphShadowPipelineOptions) (*gpu.Pipeline, error) {
@@ -2697,6 +3127,12 @@ func buildMorphShadowPipeline(cx *core.Scope, dev *gpu.Device, src, defaultLabel
 	}
 	if morphLayout == nil || !morphLayout.Valid() {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid morph bind group layout"}
+	}
+	if !finite(opts.DepthBiasSlopeScale) {
+		return nil, fmt.Errorf("%w: DepthBiasSlopeScale %v must be finite", ErrInvalidShadow, opts.DepthBiasSlopeScale)
+	}
+	if opts.CullMode != gpu.CullNone && opts.CullMode != gpu.CullFront && opts.CullMode != gpu.CullBack {
+		return nil, fmt.Errorf("%w: invalid CullMode %d", ErrInvalidShadow, opts.CullMode)
 	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
@@ -2714,25 +3150,29 @@ func buildMorphShadowPipeline(cx *core.Scope, dev *gpu.Device, src, defaultLabel
 	if label == "" {
 		label = defaultLabel
 	}
-	return dev.CreatePipeline(cx, gpu.PipelineDesc{
-		Label:         label,
-		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_shadow"},
-		Layouts:       []*gpu.BindGroupLayout{casterLayout, morphLayout},
-		VertexBuffers: vbufs,
-		Primitive: gpu.PrimitiveState{
-			Topology:  gpu.TopologyTriangleList,
-			FrontFace: front,
-			CullMode:  opts.CullMode,
-		},
-		DepthStencil: &gpu.DepthStencilState{
-			Format:              depthFmt,
-			DepthWrite:          true,
-			DepthCompare:        gpu.CompareLess,
-			DepthBias:           opts.DepthBias,
-			DepthBiasSlopeScale: opts.DepthBiasSlopeScale,
-		},
-		Retained: opts.Retained,
+	var pipe *gpu.Pipeline
+	morphRunInScope(cx, func() {
+		pipe, err = dev.CreatePipeline(cx, gpu.PipelineDesc{
+			Label:         label,
+			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_shadow"},
+			Layouts:       []*gpu.BindGroupLayout{casterLayout, morphLayout},
+			VertexBuffers: vbufs,
+			Primitive: gpu.PrimitiveState{
+				Topology:  gpu.TopologyTriangleList,
+				FrontFace: front,
+				CullMode:  opts.CullMode,
+			},
+			DepthStencil: &gpu.DepthStencilState{
+				Format:              depthFmt,
+				DepthWrite:          true,
+				DepthCompare:        gpu.CompareLess,
+				DepthBias:           opts.DepthBias,
+				DepthBiasSlopeScale: opts.DepthBiasSlopeScale,
+			},
+			Retained: opts.Retained,
+		})
 	})
+	return pipe, err
 }
 
 // NewGPUMorphMeshPipeline compiles [GPUMorphMeshWGSL] for rigid GPU-morphed

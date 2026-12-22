@@ -821,7 +821,16 @@ func NewPartGPUMorphSkin(cx *core.Scope, dev *gpu.Device, d *Drawable, partIndex
 	}
 	var baseScope *core.Scope
 	if cx != nil {
-		baseScope = cx.Child()
+		cx.Run(func() {
+			baseScope = cx.Child()
+		})
+	}
+	runBase := func(fn func()) {
+		if baseScope == nil {
+			fn()
+			return
+		}
+		baseScope.Run(fn)
 	}
 	p := &PartGPUMorphSkin{
 		ownerScope: cx,
@@ -838,9 +847,11 @@ func NewPartGPUMorphSkin(cx *core.Scope, dev *gpu.Device, d *Drawable, partIndex
 	}()
 
 	var err error
-	p.morph, err = render3d.NewGPUMorphTable(baseScope, dev, mm, render3d.MorphTableOptions{
-		Label:    label + ".morph",
-		Retained: opts.Retained,
+	runBase(func() {
+		p.morph, err = render3d.NewGPUMorphTable(baseScope, dev, mm, render3d.MorphTableOptions{
+			Label:    label + ".morph",
+			Retained: opts.Retained,
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -849,16 +860,20 @@ func NewPartGPUMorphSkin(cx *core.Scope, dev *gpu.Device, d *Drawable, partIndex
 	p.morphSynced = true
 
 	if sm, hasSkin := d.PartSkinnedMesh(partIndex); hasSkin {
-		p.skinnedMesh, err = render3d.UploadSkinnedMesh(baseScope, dev, sm, render3d.MeshUpload{
-			Label:    label + ".mesh",
-			Retained: opts.Retained,
+		runBase(func() {
+			p.skinnedMesh, err = render3d.UploadSkinnedMesh(baseScope, dev, sm, render3d.MeshUpload{
+				Label:    label + ".mesh",
+				Retained: opts.Retained,
+			})
 		})
 		if err != nil {
 			return nil, err
 		}
-		p.skin, err = render3d.NewGPUSkinPalette(baseScope, dev, render3d.SkinPaletteOptions{
-			Label:    label + ".skin",
-			Retained: opts.Retained,
+		runBase(func() {
+			p.skin, err = render3d.NewGPUSkinPalette(baseScope, dev, render3d.SkinPaletteOptions{
+				Label:    label + ".skin",
+				Retained: opts.Retained,
+			})
 		})
 		if err != nil {
 			return nil, err
@@ -870,14 +885,18 @@ func NewPartGPUMorphSkin(cx *core.Scope, dev *gpu.Device, d *Drawable, partIndex
 		p.posed = append(p.posed[:0], p.joints...)
 		p.skinSynced = true
 
-		p.morphSkin, err = render3d.NewGPUMorphSkinGroup(baseScope, dev, p.skin, p.morph, label+".group")
+		runBase(func() {
+			p.morphSkin, err = render3d.NewGPUMorphSkinGroup(baseScope, dev, p.skin, p.morph, label+".group")
+		})
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		p.rigidMesh, err = render3d.UploadMesh(baseScope, dev, mm.Base, render3d.MeshUpload{
-			Label:    label + ".mesh",
-			Retained: opts.Retained,
+		runBase(func() {
+			p.rigidMesh, err = render3d.UploadMesh(baseScope, dev, mm.Base, render3d.MeshUpload{
+				Label:    label + ".mesh",
+				Retained: opts.Retained,
+			})
 		})
 		if err != nil {
 			return nil, err
@@ -885,8 +904,10 @@ func NewPartGPUMorphSkin(cx *core.Scope, dev *gpu.Device, d *Drawable, partIndex
 	}
 
 	if cx != nil {
-		cx.Cleanup(func() {
-			_ = p.Close()
+		cx.Run(func() {
+			cx.Cleanup(func() {
+				_ = p.Close()
+			})
 		})
 	}
 	ok = true
@@ -948,6 +969,8 @@ func (p *PartGPUMorphSkin) Sync(dev *gpu.Device) (morphUpdated, skinUpdated bool
 			p.skinSynced = true
 			skinUpdated = true
 		}
+	}
+	if p.morphSkin != nil {
 		if err := p.morphSkin.Sync(dev); err != nil {
 			return morphUpdated, skinUpdated, err
 		}

@@ -367,3 +367,66 @@ func TestPartGPUMorphSkinRigidValidationAndScopeCleanup(t *testing.T) {
 		t.Errorf("morph_gpu resource leak after scope disposal: got %d, want %d", got, baseRes)
 	}
 }
+
+func TestPartGPUMorphSkinSyncDetachedSkinAndEffectScope(t *testing.T) {
+	built := buildSkinned(t)
+	d := skinnedDrawable(t, built, "man", "Cylinder")
+	vCount := len(d.Parts[0].Mesh.Positions)
+	dp := make([]math3d.Vec3, vCount)
+	for i := range dp {
+		dp[i] = math3d.Vec3{Y: 0.1}
+	}
+	if err := d.SetMorphTargets(0, []scenemodel.MorphTarget{{Name: "lift", Positions: dp}}); err != nil {
+		t.Fatalf("SetMorphTargets: %v", err)
+	}
+
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	root := core.NewRoot(core.RootOptions{})
+	tick := core.NewSignal(root, 0)
+
+	var part *scenemodel.PartGPUMorphSkin
+	root.Run(func() {
+		var err error
+		part, err = scenemodel.NewPartGPUMorphSkin(root, dev, d, 0, scenemodel.PartGPUMorphSkinOptions{Label: "effect-sm-part"})
+		if err != nil {
+			t.Fatalf("NewPartGPUMorphSkin: %v", err)
+		}
+	})
+
+	// Run morph updates inside an Effect, detach d.Skin, and force morph uniform ring growth (9 updates > default 8 slots).
+	// PartGPUMorphSkin.Sync must still sync p.morphSkin even when d.Skin == nil, and live buffers must survive Effect re-runs!
+	d.Skin = nil
+	root.Effect(func() {
+		v := tick.Get()
+		if v == 0 {
+			return
+		}
+		for step := range 10 {
+			w := float32(v)*0.1 + float32(step)*0.01
+			if err := d.SetMorphWeights([]float32{w}); err != nil {
+				t.Errorf("SetMorphWeights: %v", err)
+			}
+			if _, _, err := part.Sync(dev); err != nil {
+				t.Errorf("Sync(detached skin, step %d): %v", step, err)
+			}
+		}
+	})
+
+	tick.Set(1)
+	tick.Set(0) // Re-run without allocating -> disposes tick 1's Effect scope.
+	if !part.Valid() {
+		t.Fatal("PartGPUMorphSkin became invalid after Effect scope re-run")
+	}
+	part.BeginFrame()
+	if !part.Valid() {
+		t.Fatal("PartGPUMorphSkin became invalid after BeginFrame")
+	}
+
+	root.Dispose()
+	if part.Valid() {
+		t.Fatal("PartGPUMorphSkin still valid after root.Dispose()")
+	}
+}
