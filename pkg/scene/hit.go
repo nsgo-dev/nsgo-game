@@ -16,9 +16,9 @@ type HitFunc func(p core.Point) bool
 type HitOptions struct {
 	// Hit overrides the sprite's default transformed untrimmed bounds when non-nil.
 	Hit HitFunc
-	// OnPress runs when Scene.DispatchPress hits this sprite as the topmost interactive target.
+	// OnPress runs when Scene.DispatchPress hits this sprite as the topmost target that is not EventPassive or EventNone.
 	OnPress func(hit HitResult, ev core.PressEvent)
-	// OnTouch runs when Scene.DispatchTouch hits this sprite as the topmost interactive target.
+	// OnTouch runs when Scene.DispatchTouch hits this sprite as the topmost target that is not EventPassive or EventNone.
 	OnTouch func(hit HitResult, ev core.TouchEvent)
 	// Ignore excludes the sprite from hit testing when true.
 	Ignore bool
@@ -494,7 +494,7 @@ func (s *Scene) testSpriteHit(l *Layer, batch *sprite.Batch, sp *sprite.Sprite, 
 	return yield(r)
 }
 
-// DispatchPress hit-tests ev.Position from topmost to bottommost and invokes the topmost interactive hit target's OnPress callback when set, letting decorative non-interactive and EventNone/EventPassive targets pass clicks through. It returns whether a callback ran.
+// DispatchPress hit-tests ev.Position from topmost to bottommost and invokes the OnPress callback of the topmost hit target that is not EventPassive or EventNone when set. A topmost target without OnPress blocks the press. It returns whether a callback ran.
 func (s *Scene) DispatchPress(ev core.PressEvent) bool {
 	if s == nil || !isFinitePoint(ev.Position) {
 		return false
@@ -510,10 +510,7 @@ func (s *Scene) DispatchPress(ev core.PressEvent) bool {
 				handled = true
 				return false
 			}
-			if drawableInteractive(hit.Drawable) {
-				return false
-			}
-			return true
+			return false
 		}
 		if hit.Sprite != nil {
 			var opts HitOptions
@@ -528,17 +525,14 @@ func (s *Scene) DispatchPress(ev core.PressEvent) bool {
 				handled = true
 				return false
 			}
-			if hitOptionsInteractive(&opts) {
-				return false
-			}
-			return true
+			return false
 		}
 		return true
 	})
 	return handled
 }
 
-// DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) and routes it to the topmost interactive hit target's OnTouch callback, or to OnPress on TouchStart when OnTouch is nil, letting decorative non-interactive and EventNone/EventPassive targets pass touches through. It returns whether any callback ran.
+// DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) and routes it to the OnTouch callback of the topmost hit target that is not EventPassive or EventNone, or to OnPress on TouchStart when OnTouch is nil. A topmost target without either callback blocks the touch. It returns whether any callback ran.
 func (s *Scene) DispatchTouch(ev core.TouchEvent) bool {
 	if s == nil || len(ev.Touches) == 0 {
 		return false
@@ -577,10 +571,7 @@ func (s *Scene) DispatchTouch(ev core.TouchEvent) bool {
 					handled = true
 					return false
 				}
-				if drawableInteractive(hit.Drawable) {
-					return false
-				}
-				return true
+				return false
 			}
 			if hit.Sprite != nil {
 				var opts HitOptions
@@ -604,10 +595,7 @@ func (s *Scene) DispatchTouch(ev core.TouchEvent) bool {
 					handled = true
 					return false
 				}
-				if hitOptionsInteractive(&opts) {
-					return false
-				}
-				return true
+				return false
 			}
 			return true
 		})

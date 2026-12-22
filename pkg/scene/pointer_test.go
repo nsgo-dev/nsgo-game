@@ -176,11 +176,15 @@ func TestPointerDispatcherEnterLeaveOverlappingAndPassThrough(t *testing.T) {
 		t.Fatalf("event log =\n  %v\nwant\n  %v", log, want)
 	}
 
-	// Also verify DispatchPress lets decorative foreground sprites and EventPassive pass through to bottom.
+	// DispatchPress keeps the topmost-target contract: the handler-less EventAuto decorAuto sprite blocks the press, and EventPassive/EventNone targets pass it through to bottom.
 	pressed := false
 	bottom.OnPress = func(scene.HitResult, core.PressEvent) { pressed = true }
+	if sc.DispatchPress(core.PressEvent{Position: core.Point{X: 10, Y: 10}}) || pressed {
+		t.Fatalf("DispatchPress passed through the handler-less topmost decorAuto sprite")
+	}
+	sc.SetSpriteHit(&decorAuto, scene.HitOptions{EventMode: scene.EventPassive})
 	if !sc.DispatchPress(core.PressEvent{Position: core.Point{X: 10, Y: 10}}) || !pressed {
-		t.Fatalf("DispatchPress should pass through decorative/EventNone/EventPassive targets to bottom")
+		t.Fatalf("DispatchPress should pass through EventNone/EventPassive targets to bottom")
 	}
 }
 
@@ -878,12 +882,14 @@ func TestFrameAlphaEdgeCasesImageTypesAndOverlay3DPassThrough(t *testing.T) {
 		}
 	}
 
-	// 3. Overlay3D EventMode and decorative pass-through parity with Scene & SplitScreen.
+	// 3. Overlay3D EventMode parity with Scene & SplitScreen: a handler-less EventAuto sprite blocks presses and touches, EventPassive/EventNone pass them through.
 	var ov *scene.Overlay3D
+	var sc *scene.Scene
+	var decor sprite.Sprite
 	var pressed, touched int
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		ov = scene.NewOverlay3D(cx)
-		sc := scene.NewScene(nil)
+		sc = scene.NewScene(nil)
 		bgLayer := sc.AddLayer(scene.NewLayer("bg", scene.SpaceScreen, 1))
 		btn := scene.NewDrawable(nil)
 		btn.Hit = scene.RectHit(core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 40, Height: 40}})
@@ -899,7 +905,7 @@ func TestFrameAlphaEdgeCasesImageTypesAndOverlay3DPassThrough(t *testing.T) {
 		noneLayer.AddDrawable(blocked)
 
 		// Decorative standalone batch sprite over btn (no OnPress/OnTouch, EventAuto) + EventPassive sprite.
-		decor := sprite.NewSprite(testAtlas.Frames["btn"])
+		decor = sprite.NewSprite(testAtlas.Frames["btn"])
 		decor.X, decor.Y = 0, 0
 		passiveSp := sprite.NewSprite(testAtlas.Frames["btn"])
 		passiveSp.X, passiveSp.Y, passiveSp.Z = 0, 0, 5
@@ -914,13 +920,76 @@ func TestFrameAlphaEdgeCasesImageTypesAndOverlay3DPassThrough(t *testing.T) {
 	})
 
 	win := core.Size{Width: 100, Height: 100}
+	if ov.DispatchPress(win, core.PressEvent{Position: core.Point{X: 10, Y: 10}}) || pressed != 0 {
+		t.Fatalf("Overlay3D.DispatchPress passed through a handler-less topmost sprite (pressed=%d)", pressed)
+	}
+	if ov.DispatchTouch(win, core.TouchEvent{
+		Phase:   core.TouchStart,
+		Touches: []core.Touch{{ID: 1, Position: core.Point{X: 10, Y: 10}, Changed: true}},
+	}) || touched != 0 {
+		t.Fatalf("Overlay3D.DispatchTouch passed through a handler-less topmost sprite (touched=%d)", touched)
+	}
+	sc.SetSpriteHit(&decor, scene.HitOptions{EventMode: scene.EventPassive})
 	if !ov.DispatchPress(win, core.PressEvent{Position: core.Point{X: 10, Y: 10}}) || pressed != 1 {
-		t.Fatalf("Overlay3D.DispatchPress did not pass through decorative/EventPassive/EventNone to btn (pressed=%d)", pressed)
+		t.Fatalf("Overlay3D.DispatchPress did not pass through EventPassive/EventNone to btn (pressed=%d)", pressed)
 	}
 	if !ov.DispatchTouch(win, core.TouchEvent{
 		Phase:   core.TouchStart,
 		Touches: []core.Touch{{ID: 1, Position: core.Point{X: 10, Y: 10}, Changed: true}},
 	}) || touched != 1 {
-		t.Fatalf("Overlay3D.DispatchTouch did not pass through decorative/EventPassive/EventNone to btn (touched=%d)", touched)
+		t.Fatalf("Overlay3D.DispatchTouch did not pass through EventPassive/EventNone to btn (touched=%d)", touched)
+	}
+}
+
+func TestDispatchPressAndTouchHandlerlessBackdropBlocksTargetsBelow(t *testing.T) {
+	sc := scene.NewScene(nil)
+	game := sc.AddLayer(scene.NewLayer("game", scene.SpaceScreen, 1))
+	modal := sc.AddLayer(scene.NewLayer("modal", scene.SpaceScreen, 10))
+
+	var pressed, touched int
+	button := scene.NewDrawable(nil)
+	button.Hit = scene.RectHit(core.Bounds{Size: core.Size{Width: 40, Height: 40}})
+	button.OnPress = func(scene.HitResult, core.PressEvent) { pressed++ }
+	button.OnTouch = func(scene.HitResult, core.TouchEvent) { touched++ }
+	game.AddDrawable(button)
+
+	// A full-screen dim backdrop without callbacks swallows clicks meant for the gameplay button.
+	backdrop := scene.NewDrawable(nil)
+	backdrop.Hit = scene.RectHit(core.Bounds{Size: core.Size{Width: 100, Height: 100}})
+	modal.AddDrawable(backdrop)
+
+	ss := scene.NewSplitScreen(scene.SplitViewport{Region: core.Bounds{Size: core.Size{Width: 100, Height: 100}}, Scene: sc})
+	press := core.PressEvent{Position: core.Point{X: 10, Y: 10}}
+	touch := core.TouchEvent{
+		Phase:   core.TouchStart,
+		Touches: []core.Touch{{ID: 1, Position: core.Point{X: 10, Y: 10}, Changed: true}},
+	}
+
+	if sc.DispatchPress(press) || pressed != 0 {
+		t.Fatalf("Scene.DispatchPress leaked through a handler-less backdrop (pressed=%d)", pressed)
+	}
+	if sc.DispatchTouch(touch) || touched != 0 {
+		t.Fatalf("Scene.DispatchTouch leaked through a handler-less backdrop (touched=%d)", touched)
+	}
+	if _, handled := ss.DispatchPress(nil, press); handled || pressed != 0 {
+		t.Fatalf("SplitScreen.DispatchPress leaked through a handler-less backdrop (pressed=%d)", pressed)
+	}
+	if ss.DispatchTouch(nil, touch) || touched != 0 {
+		t.Fatalf("SplitScreen.DispatchTouch leaked through a handler-less backdrop (touched=%d)", touched)
+	}
+
+	// EventPassive opts the backdrop out, so presses and touches reach the button.
+	backdrop.EventMode = scene.EventPassive
+	if !sc.DispatchPress(press) || pressed != 1 {
+		t.Fatalf("Scene.DispatchPress did not pass through an EventPassive backdrop (pressed=%d)", pressed)
+	}
+	if !sc.DispatchTouch(touch) || touched != 1 {
+		t.Fatalf("Scene.DispatchTouch did not pass through an EventPassive backdrop (touched=%d)", touched)
+	}
+	if _, handled := ss.DispatchPress(nil, press); !handled || pressed != 2 {
+		t.Fatalf("SplitScreen.DispatchPress did not pass through an EventPassive backdrop (pressed=%d)", pressed)
+	}
+	if !ss.DispatchTouch(nil, touch) || touched != 2 {
+		t.Fatalf("SplitScreen.DispatchTouch did not pass through an EventPassive backdrop (touched=%d)", touched)
 	}
 }

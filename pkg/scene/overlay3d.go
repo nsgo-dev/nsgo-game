@@ -410,10 +410,7 @@ func testOverlayBatchSprite(spriteHits map[*sprite.Sprite]HitOptions, batch *spr
 	})
 }
 
-// DispatchPress hit-tests ev.Position in o for a view of size window and
-// invokes the topmost interactive hit target's OnPress callback when set,
-// letting decorative non-interactive and EventNone/EventPassive targets pass
-// clicks through. It returns whether a callback ran.
+// DispatchPress hit-tests ev.Position in o for a view of size window and invokes the OnPress callback of the topmost hit target that is not EventPassive or EventNone when set. A topmost target without OnPress blocks the press. It returns whether a callback ran.
 func (o *Overlay3D) DispatchPress(window core.Size, ev core.PressEvent) bool {
 	if o == nil || o.Hidden || !isFinitePoint(ev.Position) {
 		return false
@@ -429,10 +426,7 @@ func (o *Overlay3D) DispatchPress(window core.Size, ev core.PressEvent) bool {
 				handled = true
 				return false
 			}
-			if drawableInteractive(hit.Drawable) {
-				return false
-			}
-			return true
+			return false
 		}
 		if hit.Sprite != nil {
 			var opts HitOptions
@@ -447,10 +441,7 @@ func (o *Overlay3D) DispatchPress(window core.Size, ev core.PressEvent) bool {
 				handled = true
 				return false
 			}
-			if hitOptionsInteractive(&opts) {
-				return false
-			}
-			return true
+			return false
 		}
 		return true
 	})
@@ -458,10 +449,7 @@ func (o *Overlay3D) DispatchPress(window core.Size, ev core.PressEvent) bool {
 }
 
 // DispatchTouch hit-tests each changed finger of ev (or all fingers when none
-// are marked Changed) against o for a view of size window, invoking the topmost
-// interactive target's OnTouch or falling back to OnPress on TouchStart when
-// OnTouch is nil. Decorative non-interactive and EventNone/EventPassive targets
-// pass touches through.
+// are marked Changed) against o for a view of size window, invoking the OnTouch of the topmost target that is not EventPassive or EventNone, or falling back to OnPress on TouchStart when OnTouch is nil. A topmost target without either callback blocks the touch.
 func (o *Overlay3D) DispatchTouch(window core.Size, ev core.TouchEvent) bool {
 	if o == nil || o.Hidden || len(ev.Touches) == 0 {
 		return false
@@ -500,10 +488,7 @@ func (o *Overlay3D) DispatchTouch(window core.Size, ev core.TouchEvent) bool {
 					handled = true
 					return false
 				}
-				if drawableInteractive(hit.Drawable) {
-					return false
-				}
-				return true
+				return false
 			}
 			if hit.Sprite != nil {
 				var opts HitOptions
@@ -527,10 +512,7 @@ func (o *Overlay3D) DispatchTouch(window core.Size, ev core.TouchEvent) bool {
 					handled = true
 					return false
 				}
-				if hitOptionsInteractive(&opts) {
-					return false
-				}
-				return true
+				return false
 			}
 			return true
 		})

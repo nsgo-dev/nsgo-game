@@ -20,9 +20,7 @@ import (
 type EventMode uint8
 
 const (
-	// EventAuto is the default mode. Targets participate in pointer dispatch when
-	// they define at least one pointer/input handler or a non-auto Cursor; purely
-	// decorative targets without handlers or cursor pass pointer events through.
+	// EventAuto is the default mode. PointerDispatcher targets participate when they define at least one pointer/input handler or a non-auto Cursor and pass pointer events through otherwise. DispatchPress and DispatchTouch stop at the topmost EventAuto hit target whether or not it has a handler, so a handler-less target still blocks presses and touches below it.
 	EventAuto EventMode = iota
 	// EventPassive skips the target itself during hit-testing and pointer dispatch
 	// so clicks and hovers pass through its geometry, while still allowing
