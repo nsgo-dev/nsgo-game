@@ -613,6 +613,7 @@ func TestEnvironmentAntialiasingSelectsSampleCount(t *testing.T) {
 		{"", render3d.AANone},
 		{"none", render3d.AANone},
 		{"fxaa", render3d.AAFXAA},
+		{"smaa", render3d.AASMAA},
 		{"msaa2x", render3d.AAMSAA2x},
 		{"msaa4x", render3d.AAMSAA4x},
 	} {
@@ -656,6 +657,71 @@ func TestEnvironmentAntialiasingSelectsSampleCount(t *testing.T) {
 	}
 	if mid := img.RGBAAt(w/2, h/2); mid == img.RGBAAt(w/2, 1) {
 		t.Errorf("center pixel %v shows the sky, want the box", mid)
+	}
+}
+
+// TestEnvironmentAntialiasingSMAARenderImage verifies that environment.antialiasing: "smaa"
+// maps to render3d.AASMAA and runs SMAAPass on both direct and HDR RenderImage paths (#4284).
+func TestEnvironmentAntialiasingSMAARenderImage(t *testing.T) {
+	makeDoc := func(aa string) *sceneformat.SceneDoc {
+		return &sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Environment: &sceneformat.EnvironmentDoc{
+				Sky:          &sceneformat.SkyDoc{Kind: sceneformat.SkyColor, Color: "#080808"},
+				Antialiasing: aa,
+			},
+			Layers: []sceneformat.LayerDoc{{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "sun", RotX: -0.7, RotY: 0.4, Light: &sceneformat.LightDoc{Kind: sceneformat.LightDirectional, Intensity: sceneformat.Float32(3)}},
+					{ID: "box", Mesh: sceneformat.MeshBox, RotZ: 0.35},
+					{ID: "cam", PosZ: 3.2, Camera: &sceneformat.Camera3DDoc{Current: true}},
+				},
+			}},
+		}
+	}
+
+	const w, h = 64, 64
+	for _, hdr := range []bool{false, true} {
+		name := "direct"
+		if hdr {
+			name = "hdr"
+		}
+		t.Run(name, func(t *testing.T) {
+			docNone := makeDoc("none")
+			docSMAA := makeDoc("smaa")
+			builtSMAA, err := scenemodel.Build(docSMAA, scene3d.NewScene().Root(), nil)
+			if err != nil {
+				t.Fatalf("Build(smaa): %v", err)
+			}
+			if builtSMAA.Environment.Antialiasing != render3d.AASMAA {
+				t.Fatalf("Antialiasing = %v, want AASMAA", builtSMAA.Environment.Antialiasing)
+			}
+
+			opts := scenemodel.RenderImageOptions{Width: w, Height: h, HDR: hdr}
+			imgNone, err := scenemodel.RenderImage(docNone, nil, opts)
+			if err != nil {
+				t.Fatalf("RenderImage(none): %v", err)
+			}
+			imgSMAA, err := scenemodel.RenderImage(docSMAA, nil, opts)
+			if err != nil {
+				t.Fatalf("RenderImage(smaa): %v", err)
+			}
+
+			var diffPixels int
+			for y := range h {
+				for x := range w {
+					a := imgNone.RGBAAt(x, y)
+					b := imgSMAA.RGBAAt(x, y)
+					if int(absDiffU8(a.R, b.R))+int(absDiffU8(a.G, b.G))+int(absDiffU8(a.B, b.B)) > 12 {
+						diffPixels++
+					}
+				}
+			}
+			if diffPixels < 15 {
+				t.Errorf("%s: SMAA produced only %d changed silhouette pixels vs none, want >= 15", name, diffPixels)
+			}
+		})
 	}
 }
 

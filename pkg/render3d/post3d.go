@@ -77,9 +77,16 @@ struct BloomExtractUniform {
 @group(0) @binding(2) var mask_tex: texture_2d<f32>;
 @group(0) @binding(3) var src_samp: sampler;
 
+fn extract_scrub(c: vec3<f32>) -> vec3<f32> {
+	let r = select(0.0, c.r, c.r >= 0.0 && c.r < 1e20);
+	let g = select(0.0, c.g, c.g >= 0.0 && c.g < 1e20);
+	let b = select(0.0, c.b, c.b >= 0.0 && c.b < 1e20);
+	return vec3<f32>(r, g, b);
+}
+
 @fragment
 fn fs_bloom_extract(in: PostVertexOut) -> @location(0) vec4<f32> {
-	let c = textureSampleLevel(src_tex, src_samp, in.uv, 0.0);
+	let c = extract_scrub(textureSampleLevel(src_tex, src_samp, in.uv, 0.0).rgb);
 	let threshold = u.params.x;
 	let soft_knee = u.params.y;
 	let br = max(c.r, max(c.g, c.b));
@@ -92,9 +99,9 @@ fn fs_bloom_extract(in: PostVertexOut) -> @location(0) vec4<f32> {
 	} else if (br > threshold) {
 		contrib = (br - threshold) / max(br, 0.0001);
 	}
-	var bright = c.rgb * max(contrib, 0.0);
+	var bright = c * max(contrib, 0.0);
 	if (u.params.z > 0.5) {
-		let m = textureSampleLevel(mask_tex, src_samp, in.uv, 0.0).rgb;
+		let m = extract_scrub(textureSampleLevel(mask_tex, src_samp, in.uv, 0.0).rgb);
 		let mw = clamp(max(m.r, max(m.g, m.b)), 0.0, 1.0);
 		bright = bright * mw;
 	}
@@ -683,6 +690,19 @@ func createPostPipeline(
 	layout *gpu.BindGroupLayout,
 	targetFormat gpu.TextureFormat,
 ) (*gpu.Pipeline, error) {
+	return createPostPipelineRetained(cx, dev, label, mod, fragEntry, layout, targetFormat, false)
+}
+
+func createPostPipelineRetained(
+	cx *core.Scope,
+	dev *gpu.Device,
+	label string,
+	mod *gpu.ShaderModule,
+	fragEntry string,
+	layout *gpu.BindGroupLayout,
+	targetFormat gpu.TextureFormat,
+	retained bool,
+) (*gpu.Pipeline, error) {
 	return dev.CreatePipeline(cx, gpu.PipelineDesc{
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_post"},
@@ -691,6 +711,7 @@ func createPostPipeline(
 		VertexBuffers: []gpu.VertexBufferLayout{postFullscreenVertexLayout()},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
 		Targets:       []gpu.ColorTargetState{{Format: targetFormat, WriteMask: gpu.ColorWriteAll}},
+		Retained:      retained,
 	})
 }
 
@@ -1005,12 +1026,16 @@ type BloomPass struct {
 	horizBlurBG *gpu.BindGroup // reads pingRT
 	vertBlurBG  *gpu.BindGroup // reads pongRT
 
-	cachedExtractTex  *gpu.Texture
-	cachedExtractMask *gpu.Texture
-	cachedExtractBG   *gpu.BindGroup
-	cachedCompTex     *gpu.Texture
-	cachedCompGlow    *gpu.Texture
-	cachedCompBG      *gpu.BindGroup
+	cachedExtractTex    *gpu.Texture
+	cachedExtractSrcEp  uint32
+	cachedExtractMask   *gpu.Texture
+	cachedExtractMaskEp uint32
+	cachedExtractBG     *gpu.BindGroup
+	cachedCompTex       *gpu.Texture
+	cachedCompSrcEp     uint32
+	cachedCompGlow      *gpu.Texture
+	cachedCompGlowEp    uint32
+	cachedCompBG        *gpu.BindGroup
 
 	pyr bloomPyrState
 
@@ -1041,6 +1066,12 @@ type BloomPass struct {
 
 // NewBloomPass creates a scope-owned [BloomPass] on dev.
 func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*BloomPass, error) {
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidPostProcess)
+	}
 	if err := postValidateSize(opts.Width, opts.Height); err != nil {
 		return nil, err
 	}
@@ -1057,12 +1088,6 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 	outFmt, err := postResolveOutputFormat(dev, opts.OutputFormat)
 	if err != nil {
 		return nil, err
-	}
-	if dev == nil || dev.IsLost() {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
-	}
-	if cx != nil && cx.Disposed() {
-		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidPostProcess)
 	}
 	shaders, err := getPostBloomShaders()
 	if err != nil {
@@ -1205,6 +1230,7 @@ func (p *BloomPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) er
 				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 			},
+			Retained: p.retained,
 		})
 		if err != nil {
 			return
@@ -1217,24 +1243,25 @@ func (p *BloomPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) er
 				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 				{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 			},
+			Retained: p.retained,
 		})
 		if err != nil {
 			return
 		}
-		extractPipe, err = createPostPipeline(nextScope, dev, p.label+".extract", shaders.bloomExtract, "fs_bloom_extract", compLayout, p.colorFormat)
+		extractPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".extract", shaders.bloomExtract, "fs_bloom_extract", compLayout, p.colorFormat, p.retained)
 		if err != nil {
 			return
 		}
-		blurPipe, err = createPostPipeline(nextScope, dev, p.label+".blur", shaders.bloomBlur, "fs_bloom_blur", singleLayout, p.colorFormat)
+		blurPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".blur", shaders.bloomBlur, "fs_bloom_blur", singleLayout, p.colorFormat, p.retained)
 		if err != nil {
 			return
 		}
-		compPipe, err = createPostPipeline(nextScope, dev, p.label+".comp", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.colorFormat)
+		compPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".comp", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.colorFormat, p.retained)
 		if err != nil {
 			return
 		}
 		if p.outputFormat != p.colorFormat {
-			compOutPipe, err = createPostPipeline(nextScope, dev, p.label+".comp.out", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.outputFormat)
+			compOutPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".comp.out", shaders.bloomComposite, "fs_bloom_composite", compLayout, p.outputFormat, p.retained)
 		}
 	})
 	if err != nil {
@@ -1435,7 +1462,7 @@ func (p *BloomPass) BeginFrame() {
 	if p == nil || p.closed {
 		return
 	}
-	p.pyr.frameReset = true
+	p.pyr.frameStarted = true
 	p.pyr.ring.cursor = 0
 	_ = p.drainPyrRetired()
 }
@@ -1515,15 +1542,18 @@ func (p *BloomPass) Resize(dev *gpu.Device, width, height uint32) error {
 	}
 	oldW, oldH := p.width, p.height
 	p.width, p.height = width, height
-	if !sameGaussian {
-		if err := p.allocTargets(dev); err != nil {
+	if p.cfg.Mode == BloomModePyramid {
+		if err := p.ensurePyrMips(dev, true); err != nil {
 			p.width, p.height = oldW, oldH
 			return err
 		}
 	}
-	if p.cfg.Mode == BloomModePyramid {
-		if err := p.ensurePyrMips(dev, true); err != nil {
+	if !sameGaussian {
+		if err := p.allocTargets(dev); err != nil {
 			p.width, p.height = oldW, oldH
+			if p.cfg.Mode == BloomModePyramid {
+				_ = p.ensurePyrMips(dev, true)
+			}
 			return err
 		}
 	}
@@ -1647,7 +1677,9 @@ func (p *BloomPass) applyToWithMask(dev *gpu.Device, rec RenderPassRecorder, src
 	if boundMask == nil {
 		boundMask = p.whiteMaskTex
 	}
-	if p.cachedExtractTex != srcColor || p.cachedExtractMask != boundMask || !p.cachedExtractBG.Valid() {
+	srcEp := srcColor.Epoch()
+	maskEp := boundMask.Epoch()
+	if p.cachedExtractTex != srcColor || p.cachedExtractSrcEp != srcEp || p.cachedExtractMask != boundMask || p.cachedExtractMaskEp != maskEp || !p.cachedExtractBG.Valid() {
 		var (
 			bg  *gpu.BindGroup
 			err error
@@ -1671,10 +1703,13 @@ func (p *BloomPass) applyToWithMask(dev *gpu.Device, rec RenderPassRecorder, src
 			p.retirePyr(bloomPyrRetired{bg: p.cachedExtractBG})
 		}
 		p.cachedExtractTex = srcColor
+		p.cachedExtractSrcEp = srcEp
 		p.cachedExtractMask = boundMask
+		p.cachedExtractMaskEp = maskEp
 		p.cachedExtractBG = bg
 	}
-	if p.cachedCompTex != srcColor || p.cachedCompGlow != p.pingRT.Color || !p.cachedCompBG.Valid() {
+	glowEp := p.pingRT.Color.Epoch()
+	if p.cachedCompTex != srcColor || p.cachedCompSrcEp != srcEp || p.cachedCompGlow != p.pingRT.Color || p.cachedCompGlowEp != glowEp || !p.cachedCompBG.Valid() {
 		var (
 			bg  *gpu.BindGroup
 			err error
@@ -1698,7 +1733,9 @@ func (p *BloomPass) applyToWithMask(dev *gpu.Device, rec RenderPassRecorder, src
 			p.retirePyr(bloomPyrRetired{bg: p.cachedCompBG})
 		}
 		p.cachedCompTex = srcColor
+		p.cachedCompSrcEp = srcEp
 		p.cachedCompGlow = p.pingRT.Color
+		p.cachedCompGlowEp = glowEp
 		p.cachedCompBG = bg
 	}
 
@@ -1716,7 +1753,6 @@ func (p *BloomPass) applyToWithMask(dev *gpu.Device, rec RenderPassRecorder, src
 	// 3. Additive composite -> dstColor (or swapchain).
 	pipe := postPickPipeline(dstFmt, p.colorFormat, p.compPipe, p.compOutPipe)
 	drawPostFullscreenScratch(rec, p.compLbl, dstColor, pipe, p.cachedCompBG, p.vb, &p.colorAtt)
-	p.pyr.frameReset = false
 	return nil
 }
 
@@ -3263,6 +3299,16 @@ func (s *PostStack3D) GPUTimer() *GPUTimer {
 		return nil
 	}
 	return s.gpuTimer
+}
+
+// BeginFrame resets per-frame dynamic uniform ring cursors and drains deferred GPU retirements on the stack's passes (such as mip-chain [BloomPass]).
+func (s *PostStack3D) BeginFrame() {
+	if s == nil || s.closed {
+		return
+	}
+	if s.bloom != nil {
+		s.bloom.BeginFrame()
+	}
 }
 
 // NewPostStack3D creates a scope-owned composable 3D post-processing stack on dev.

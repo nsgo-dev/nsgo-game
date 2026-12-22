@@ -59,7 +59,10 @@ func DefaultPyramidBloomConfig() BloomConfig {
 
 // 13-tap Jimenez (CoD:AW) prefilter + first downsample with soft-knee threshold,
 // optional selective bloom mask, per-channel NaN/Inf scrubbing, and optional
-// 5-group Karis luminance-weighted average to suppress HDR specular fireflies.
+// two-stage Karis luminance-weighted averaging (per-2x2-box Karis weighting
+// followed by 5-group Karis combination, preserving uniform bright fields at 100%
+// while strongly suppressing single-pixel HDR specular fireflies even when a
+// firefly lands on the center mip texel shared by all four outer boxes).
 const postBloomPyrPrefilterWGSL = postFullscreenVertexWGSL + `
 struct BloomPyrPrefilterUniform {
 	texel: vec4<f32>,  // x=1/srcW, y=1/srcH, z=karis_avg (0 or 1), w=use_mask (0 or 1)
@@ -292,8 +295,8 @@ type bloomPyrState struct {
 	pipeScope       *core.Scope
 	pipeTrack       trackedResourceSet
 
-	ring       bloomPyrRing
-	frameReset bool
+	ring         bloomPyrRing
+	frameStarted bool
 
 	mipScope *core.Scope
 	downRT   []*gpu.RenderTarget
@@ -304,17 +307,23 @@ type bloomPyrState struct {
 	upBGs    []*gpu.BindGroup // len = max(0, len(downRT)-1); upBGs[i] reads downRT[i] + coarser -> upRT[i]
 	mipTrack trackedResourceSet
 
-	cachedPrefSrc  *gpu.Texture
-	cachedPrefMask *gpu.Texture
-	cachedPrefBuf  *gpu.Buffer
-	cachedPrefBG   *gpu.BindGroup
-	cachedPrefSc   *core.Scope
+	cachedPrefSrc    *gpu.Texture
+	cachedPrefSrcEp  uint32
+	cachedPrefMask   *gpu.Texture
+	cachedPrefMaskEp uint32
+	cachedPrefBuf    *gpu.Buffer
+	cachedPrefBufEp  uint32
+	cachedPrefBG     *gpu.BindGroup
+	cachedPrefSc     *core.Scope
 
-	cachedCompSrc  *gpu.Texture
-	cachedCompGlow *gpu.Texture
-	cachedCompBuf  *gpu.Buffer
-	cachedCompBG   *gpu.BindGroup
-	cachedCompSc   *core.Scope
+	cachedCompSrc    *gpu.Texture
+	cachedCompSrcEp  uint32
+	cachedCompGlow   *gpu.Texture
+	cachedCompGlowEp uint32
+	cachedCompBuf    *gpu.Buffer
+	cachedCompBufEp  uint32
+	cachedCompBG     *gpu.BindGroup
+	cachedCompSc     *core.Scope
 
 	retired []bloomPyrRetired
 }
@@ -373,7 +382,7 @@ func (p *BloomPass) retirePyr(r bloomPyrRetired) {
 		return
 	}
 	p.pyr.retired = append(p.pyr.retired, r)
-	if !p.pyr.frameReset && len(p.pyr.retired) > postBloomMaxUnframedRetired {
+	if !p.pyr.frameStarted && len(p.pyr.retired) > postBloomMaxUnframedRetired {
 		drain := len(p.pyr.retired) / 2
 		for i := range drain {
 			_ = closeBloomPyrRetired(&p.pyr.retired[i])
@@ -488,24 +497,24 @@ func (p *BloomPass) ensurePyrPipelines(dev *gpu.Device) error {
 		if err != nil {
 			return
 		}
-		prefPipe, err = createPostPipeline(nextScope, dev, p.label+".pyr.pref.pipe", prefMod, "fs_bloom_pyr_prefilter", prefLayout, p.colorFormat)
+		prefPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".pyr.pref.pipe", prefMod, "fs_bloom_pyr_prefilter", prefLayout, p.colorFormat, p.retained)
 		if err != nil {
 			return
 		}
-		downPipe, err = createPostPipeline(nextScope, dev, p.label+".pyr.down.pipe", downMod, "fs_bloom_pyr_down", downLayout, p.colorFormat)
+		downPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".pyr.down.pipe", downMod, "fs_bloom_pyr_down", downLayout, p.colorFormat, p.retained)
 		if err != nil {
 			return
 		}
-		upPipe, err = createPostPipeline(nextScope, dev, p.label+".pyr.up.pipe", upMod, "fs_bloom_pyr_up", upLayout, p.colorFormat)
+		upPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".pyr.up.pipe", upMod, "fs_bloom_pyr_up", upLayout, p.colorFormat, p.retained)
 		if err != nil {
 			return
 		}
-		compPipe, err = createPostPipeline(nextScope, dev, p.label+".pyr.comp.pipe", compShaders.bloomComposite, "fs_bloom_composite", upLayout, p.colorFormat)
+		compPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".pyr.comp.pipe", compShaders.bloomComposite, "fs_bloom_composite", upLayout, p.colorFormat, p.retained)
 		if err != nil {
 			return
 		}
 		if p.outputFormat != p.colorFormat {
-			compOutPipe, err = createPostPipeline(nextScope, dev, p.label+".pyr.comp.out", compShaders.bloomComposite, "fs_bloom_composite", upLayout, p.outputFormat)
+			compOutPipe, err = createPostPipelineRetained(nextScope, dev, p.label+".pyr.comp.out", compShaders.bloomComposite, "fs_bloom_composite", upLayout, p.outputFormat, p.retained)
 		}
 	})
 	if err != nil {
@@ -552,6 +561,20 @@ func (p *BloomPass) ensurePyrPipelines(dev *gpu.Device) error {
 		p.pyr.cachedCompGlow = nil
 		p.pyr.cachedCompBuf = nil
 	}
+	for i := range p.pyr.downBGs {
+		if p.pyr.downBGs[i] != nil {
+			p.retirePyr(bloomPyrRetired{bg: p.pyr.downBGs[i]})
+			p.pyr.downBGs[i] = nil
+		}
+	}
+	for i := range p.pyr.upBGs {
+		if p.pyr.upBGs[i] != nil {
+			p.retirePyr(bloomPyrRetired{bg: p.pyr.upBGs[i]})
+			p.pyr.upBGs[i] = nil
+		}
+	}
+	p.pyr.downBGs = nil
+	p.pyr.upBGs = nil
 	return nil
 }
 
@@ -559,6 +582,47 @@ func (p *BloomPass) ensurePyrRing(dev *gpu.Device) error {
 	if p.pyr.ring.buf != nil && p.pyr.ring.buf.Valid() {
 		return nil
 	}
+	// Cleanly release any previous invalid ring buffer/tracking before replacing.
+	if p.pyr.ring.trackID != 0 {
+		untrackGPUResource(p.pyr.ring.trackID)
+		p.pyr.ring.trackID = 0
+	}
+	if p.pyr.ring.buf != nil || p.pyr.ring.scope != nil {
+		p.retirePyr(bloomPyrRetired{buf: p.pyr.ring.buf, scope: p.pyr.ring.scope})
+		p.pyr.ring.buf = nil
+		p.pyr.ring.scope = nil
+	}
+	if p.pyr.cachedPrefBG != nil {
+		p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedPrefBG, scope: p.pyr.cachedPrefSc})
+		p.pyr.cachedPrefBG = nil
+		p.pyr.cachedPrefSc = nil
+		p.pyr.cachedPrefSrc = nil
+		p.pyr.cachedPrefMask = nil
+		p.pyr.cachedPrefBuf = nil
+	}
+	if p.pyr.cachedCompBG != nil {
+		p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedCompBG, scope: p.pyr.cachedCompSc})
+		p.pyr.cachedCompBG = nil
+		p.pyr.cachedCompSc = nil
+		p.pyr.cachedCompSrc = nil
+		p.pyr.cachedCompGlow = nil
+		p.pyr.cachedCompBuf = nil
+	}
+	for i := range p.pyr.downBGs {
+		if p.pyr.downBGs[i] != nil {
+			p.retirePyr(bloomPyrRetired{bg: p.pyr.downBGs[i]})
+			p.pyr.downBGs[i] = nil
+		}
+	}
+	for i := range p.pyr.upBGs {
+		if p.pyr.upBGs[i] != nil {
+			p.retirePyr(bloomPyrRetired{bg: p.pyr.upBGs[i]})
+			p.pyr.upBGs[i] = nil
+		}
+	}
+	p.pyr.downBGs = nil
+	p.pyr.upBGs = nil
+
 	align := uint64(dev.Limits().MinUniformBufferAlignment)
 	if align < 256 {
 		align = 256
@@ -608,71 +672,75 @@ func (p *BloomPass) allocPyrSlot(dev *gpu.Device) (*gpu.Buffer, uint32, error) {
 	}
 	r := &p.pyr.ring
 	if r.cursor >= r.cap {
-		newCap := r.cap * 2
-		if newCap < postBloomPyrRingDefaultCap {
-			newCap = postBloomPyrRingDefaultCap
-		}
-		newBytes := uint64(newCap) * r.align
-		nextSc := ownedChildScope(p.baseScope)
-		var (
-			nextBuf *gpu.Buffer
-			err     error
-		)
-		runInScope(nextSc, func() {
-			nextBuf, err = dev.CreateBuffer(nextSc, gpu.BufferDesc{
-				Label:    p.label + ".pyr.ring",
-				Size:     newBytes,
-				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-				Retained: p.retained,
+		if !p.pyr.frameStarted && r.cap >= 256 {
+			r.cursor = 0
+		} else {
+			newCap := r.cap * 2
+			if newCap < postBloomPyrRingDefaultCap {
+				newCap = postBloomPyrRingDefaultCap
+			}
+			newBytes := uint64(newCap) * r.align
+			nextSc := ownedChildScope(p.baseScope)
+			var (
+				nextBuf *gpu.Buffer
+				err     error
+			)
+			runInScope(nextSc, func() {
+				nextBuf, err = dev.CreateBuffer(nextSc, gpu.BufferDesc{
+					Label:    p.label + ".pyr.ring",
+					Size:     newBytes,
+					Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+					Retained: p.retained,
+				})
 			})
-		})
-		if err != nil {
-			disposeScope(nextSc)
-			return nil, 0, err
-		}
-		// Defer-retire the previous ring buffer and its dependent bind groups so
-		// earlier passes already encoded in this command buffer stay valid.
-		p.retirePyr(bloomPyrRetired{buf: r.buf, scope: r.scope})
-		if p.pyr.cachedPrefBG != nil {
-			p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedPrefBG, scope: p.pyr.cachedPrefSc})
-			p.pyr.cachedPrefBG = nil
-			p.pyr.cachedPrefSc = nil
-			p.pyr.cachedPrefSrc = nil
-			p.pyr.cachedPrefMask = nil
-			p.pyr.cachedPrefBuf = nil
-		}
-		if p.pyr.cachedCompBG != nil {
-			p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedCompBG, scope: p.pyr.cachedCompSc})
-			p.pyr.cachedCompBG = nil
-			p.pyr.cachedCompSc = nil
-			p.pyr.cachedCompSrc = nil
-			p.pyr.cachedCompGlow = nil
-			p.pyr.cachedCompBuf = nil
-		}
-		for i := range p.pyr.downBGs {
-			if p.pyr.downBGs[i] != nil {
-				p.retirePyr(bloomPyrRetired{bg: p.pyr.downBGs[i]})
-				p.pyr.downBGs[i] = nil
+			if err != nil {
+				disposeScope(nextSc)
+				return nil, 0, err
 			}
-		}
-		for i := range p.pyr.upBGs {
-			if p.pyr.upBGs[i] != nil {
-				p.retirePyr(bloomPyrRetired{bg: p.pyr.upBGs[i]})
-				p.pyr.upBGs[i] = nil
+			// Defer-retire the previous ring buffer and its dependent bind groups so
+			// earlier passes already encoded in this command buffer stay valid.
+			p.retirePyr(bloomPyrRetired{buf: r.buf, scope: r.scope})
+			if p.pyr.cachedPrefBG != nil {
+				p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedPrefBG, scope: p.pyr.cachedPrefSc})
+				p.pyr.cachedPrefBG = nil
+				p.pyr.cachedPrefSc = nil
+				p.pyr.cachedPrefSrc = nil
+				p.pyr.cachedPrefMask = nil
+				p.pyr.cachedPrefBuf = nil
 			}
-		}
-		r.scope = nextSc
-		r.buf = nextBuf
-		r.cap = newCap
-		r.cursor = 0
-		updateGPUResource(r.trackID, GPUResource{
-			Label: p.label + ".pyr.ring",
-			Kind:  GPUResourceBuffer,
-			Bytes: newBytes,
-			Owner: "post_process",
-		})
-		if err := p.rebuildPyrLevelBindGroups(dev); err != nil {
-			return nil, 0, err
+			if p.pyr.cachedCompBG != nil {
+				p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedCompBG, scope: p.pyr.cachedCompSc})
+				p.pyr.cachedCompBG = nil
+				p.pyr.cachedCompSc = nil
+				p.pyr.cachedCompSrc = nil
+				p.pyr.cachedCompGlow = nil
+				p.pyr.cachedCompBuf = nil
+			}
+			for i := range p.pyr.downBGs {
+				if p.pyr.downBGs[i] != nil {
+					p.retirePyr(bloomPyrRetired{bg: p.pyr.downBGs[i]})
+					p.pyr.downBGs[i] = nil
+				}
+			}
+			for i := range p.pyr.upBGs {
+				if p.pyr.upBGs[i] != nil {
+					p.retirePyr(bloomPyrRetired{bg: p.pyr.upBGs[i]})
+					p.pyr.upBGs[i] = nil
+				}
+			}
+			r.scope = nextSc
+			r.buf = nextBuf
+			r.cap = newCap
+			r.cursor = 0
+			updateGPUResource(r.trackID, GPUResource{
+				Label: p.label + ".pyr.ring",
+				Kind:  GPUResourceBuffer,
+				Bytes: newBytes,
+				Owner: "post_process",
+			})
+			if err := p.rebuildPyrLevelBindGroups(dev); err != nil {
+				return nil, 0, err
+			}
 		}
 	}
 	off := uint32(uint64(r.cursor) * r.align)
@@ -974,12 +1042,14 @@ func (p *BloomPass) ensurePyrMips(dev *gpu.Device, deferOld bool) error {
 	p.pyr.downBGs = downBGs
 	p.pyr.upBGs = upBGs
 	p.pyr.mipTrack = nextTrack
-	// Invalidate composite bind group because the final bloom texture handle changed.
-	if p.cachedCompBG != nil {
-		p.retirePyr(bloomPyrRetired{bg: p.cachedCompBG})
-		p.cachedCompBG = nil
-		p.cachedCompTex = nil
-		p.cachedCompGlow = nil
+	// Invalidate pyramid composite bind group because the final bloom texture handle changed.
+	if p.pyr.cachedCompBG != nil {
+		p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedCompBG, scope: p.pyr.cachedCompSc})
+		p.pyr.cachedCompBG = nil
+		p.pyr.cachedCompSc = nil
+		p.pyr.cachedCompSrc = nil
+		p.pyr.cachedCompGlow = nil
+		p.pyr.cachedCompBuf = nil
 	}
 	return nil
 }
@@ -988,7 +1058,13 @@ func (p *BloomPass) pyrPrefilterBindGroup(dev *gpu.Device, src, mask *gpu.Textur
 	if mask == nil {
 		mask = p.whiteMaskTex
 	}
-	if p.pyr.cachedPrefSrc == src && p.pyr.cachedPrefMask == mask && p.pyr.cachedPrefBuf == ringBuf && p.pyr.cachedPrefBG.Valid() {
+	srcEp := src.Epoch()
+	maskEp := mask.Epoch()
+	bufEp := ringBuf.Epoch()
+	if p.pyr.cachedPrefSrc == src && p.pyr.cachedPrefSrcEp == srcEp &&
+		p.pyr.cachedPrefMask == mask && p.pyr.cachedPrefMaskEp == maskEp &&
+		p.pyr.cachedPrefBuf == ringBuf && p.pyr.cachedPrefBufEp == bufEp &&
+		p.pyr.cachedPrefBG.Valid() {
 		return p.pyr.cachedPrefBG, nil
 	}
 	sc := ownedChildScope(p.baseScope)
@@ -1016,8 +1092,11 @@ func (p *BloomPass) pyrPrefilterBindGroup(dev *gpu.Device, src, mask *gpu.Textur
 		p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedPrefBG, scope: p.pyr.cachedPrefSc})
 	}
 	p.pyr.cachedPrefSrc = src
+	p.pyr.cachedPrefSrcEp = srcEp
 	p.pyr.cachedPrefMask = mask
+	p.pyr.cachedPrefMaskEp = maskEp
 	p.pyr.cachedPrefBuf = ringBuf
+	p.pyr.cachedPrefBufEp = bufEp
 	p.pyr.cachedPrefBG = bg
 	p.pyr.cachedPrefSc = sc
 	return bg, nil
@@ -1121,7 +1200,13 @@ func (p *BloomPass) applyPyramid(dev *gpu.Device, rec RenderPassRecorder, srcCol
 	postPutFloat32(cData[:], 0, effIntensity)
 	dev.WriteBuffer(compBuf, uint64(compOff), cData[:])
 
-	if p.pyr.cachedCompSrc != srcColor || p.pyr.cachedCompGlow != glowTex || p.pyr.cachedCompBuf != compBuf || !p.pyr.cachedCompBG.Valid() {
+	srcEp := srcColor.Epoch()
+	glowEp := glowTex.Epoch()
+	compBufEp := compBuf.Epoch()
+	if p.pyr.cachedCompSrc != srcColor || p.pyr.cachedCompSrcEp != srcEp ||
+		p.pyr.cachedCompGlow != glowTex || p.pyr.cachedCompGlowEp != glowEp ||
+		p.pyr.cachedCompBuf != compBuf || p.pyr.cachedCompBufEp != compBufEp ||
+		!p.pyr.cachedCompBG.Valid() {
 		sc := ownedChildScope(p.baseScope)
 		var (
 			bg  *gpu.BindGroup
@@ -1147,15 +1232,17 @@ func (p *BloomPass) applyPyramid(dev *gpu.Device, rec RenderPassRecorder, srcCol
 			p.retirePyr(bloomPyrRetired{bg: p.pyr.cachedCompBG, scope: p.pyr.cachedCompSc})
 		}
 		p.pyr.cachedCompSrc = srcColor
+		p.pyr.cachedCompSrcEp = srcEp
 		p.pyr.cachedCompGlow = glowTex
+		p.pyr.cachedCompGlowEp = glowEp
 		p.pyr.cachedCompBuf = compBuf
+		p.pyr.cachedCompBufEp = compBufEp
 		p.pyr.cachedCompBG = bg
 		p.pyr.cachedCompSc = sc
 	}
 
 	pipe := postPickPipeline(dstFmt, p.colorFormat, p.pyr.compPipe, p.pyr.compOutPipe)
 	p.drawPostFullscreenDyn(rec, p.compLbl, dstColor, pipe, p.pyr.cachedCompBG, compOff)
-	p.pyr.frameReset = false
 	return nil
 }
 

@@ -291,33 +291,54 @@ func smaaOrthoArea(e1, e2 int, left, right, off float64) (r, g float64) {
 }
 
 // smaaDiagArea computes analytical coverage for diagonal edge patterns (e1, e2) in {0..3}
-// at diagonal search distances (left, right).
+// at diagonal search distances (left, right). End codes: 0 = abrupt stop, 1 = vertical end,
+// 2 = horizontal end, 3 = diagonal continues past max_diag or viewport boundary.
 func smaaDiagArea(e1, e2 int, left, right, off float64) (r, g float64) {
 	d := left + right + 1.0
 	if d <= 0 {
 		return 0, 0
 	}
 	px := left
-	var y0, y1 float64
+	contR := math.Max(0, math.Min(0.5, 0.25-off*0.5))
+	contG := math.Max(0, math.Min(0.5, 0.25+off*0.5))
 	switch e1*4 + e2 {
+	case 3*4 + 3: // continuing 45-degree diagonal on both ends
+		return contR, contG
+	case 3*4 + 0: // continuing left, stopped abruptly on right
+		scale := (right + 0.5) / d
+		return contR * scale, contG * scale
+	case 0*4 + 3: // stopped abruptly on left, continuing right
+		scale := (left + 0.5) / d
+		return contR * scale, contG * scale
+	case 3*4 + 1: // continuing left, vertical bend on right
+		b, a := smaaSegmentArea(0, 0.0+off, d, 0.5+off, px)
+		t := (right + 0.5) / d
+		return contR*t + b*(1-t), contG*t + a*(1-t)
+	case 3*4 + 2: // continuing left, horizontal bend on right
+		b, a := smaaSegmentArea(0, 0.0+off, d, -0.5+off, px)
+		t := (right + 0.5) / d
+		return contR*t + b*(1-t), contG*t + a*(1-t)
+	case 1*4 + 3: // vertical bend on left, continuing right
+		b, a := smaaSegmentArea(0, 0.5+off, d, 0.0+off, px)
+		t := (left + 0.5) / d
+		return contR*t + b*(1-t), contG*t + a*(1-t)
+	case 2*4 + 3: // horizontal bend on left, continuing right
+		b, a := smaaSegmentArea(0, -0.5+off, d, 0.0+off, px)
+		t := (left + 0.5) / d
+		return contR*t + b*(1-t), contG*t + a*(1-t)
 	case 0*4 + 1, 0*4 + 2:
-		y0, y1 = 0.0, 0.5
+		return smaaSegmentArea(0, 0.0+off, d, 0.5+off, px)
 	case 1*4 + 0, 2*4 + 0:
-		y0, y1 = 0.5, 0.0
+		return smaaSegmentArea(0, 0.5+off, d, 0.0+off, px)
 	case 1*4 + 1, 2*4 + 2:
-		y0, y1 = 0.5, 0.5
+		return smaaSegmentArea(0, 0.5+off, d, 0.5+off, px)
 	case 1*4 + 2:
-		y0, y1 = 0.5, -0.5
+		return smaaSegmentArea(0, 0.5+off, d, -0.5+off, px)
 	case 2*4 + 1:
-		y0, y1 = -0.5, 0.5
-	case 1*4 + 3, 2*4 + 3:
-		y0, y1 = 0.5, 0.0
-	case 3*4 + 1, 3*4 + 2:
-		y0, y1 = 0.0, 0.5
+		return smaaSegmentArea(0, -0.5+off, d, 0.5+off, px)
 	default:
 		return 0, 0
 	}
-	return smaaSegmentArea(0, y0+off, d, y1+off, px)
 }
 
 func smaaQuantizeU8(v float64) byte {
@@ -560,18 +581,23 @@ fn smaa_search_x_left(uv: vec2<f32>, max_steps: i32) -> f32 {
 	var tc = uv + vec2<f32>(-0.25 * inv.x, -0.125 * inv.y);
 	var steps: f32 = 0.0;
 	var e = vec2<f32>(0.0, 0.0);
+	var stopped = false;
 	for (var i: i32 = 0; i < 64; i = i + 1) {
 		if (i >= max_steps || tc.x < 0.0) {
 			break;
 		}
 		e = textureSampleLevel(edges_tex, linear_samp, tc, 0.0).rg;
 		if (e.g <= 0.8281 || e.r > 0.001) {
+			stopped = true;
 			break;
 		}
 		steps = steps + 2.0;
 		tc.x = tc.x - 2.0 * inv.x;
 	}
-	let delta = smaa_search_length(e.r, e.g, 0);
+	var delta: f32 = 0.0;
+	if (stopped) {
+		delta = smaa_search_length(e.r, e.g, 0);
+	}
 	return max(steps + delta - 1.0, 0.0);
 }
 
@@ -580,18 +606,23 @@ fn smaa_search_x_right(uv: vec2<f32>, max_steps: i32) -> f32 {
 	var tc = uv + vec2<f32>(1.25 * inv.x, -0.125 * inv.y);
 	var steps: f32 = 0.0;
 	var e = vec2<f32>(0.0, 0.0);
+	var stopped = false;
 	for (var i: i32 = 0; i < 64; i = i + 1) {
 		if (i >= max_steps || tc.x > 1.0) {
 			break;
 		}
 		e = textureSampleLevel(edges_tex, linear_samp, tc, 0.0).rg;
 		if (e.g <= 0.8281 || e.r > 0.001) {
+			stopped = true;
 			break;
 		}
 		steps = steps + 2.0;
 		tc.x = tc.x + 2.0 * inv.x;
 	}
-	let delta = smaa_search_length(e.r, e.g, 33);
+	var delta: f32 = 0.0;
+	if (stopped) {
+		delta = smaa_search_length(e.r, e.g, 33);
+	}
 	return max(steps + delta, 0.0);
 }
 
@@ -600,18 +631,23 @@ fn smaa_search_y_up(uv: vec2<f32>, max_steps: i32) -> f32 {
 	var tc = uv + vec2<f32>(-0.125 * inv.x, -0.25 * inv.y);
 	var steps: f32 = 0.0;
 	var e = vec2<f32>(0.0, 0.0);
+	var stopped = false;
 	for (var i: i32 = 0; i < 64; i = i + 1) {
 		if (i >= max_steps || tc.y < 0.0) {
 			break;
 		}
 		e = textureSampleLevel(edges_tex, linear_samp, tc, 0.0).rg;
 		if (e.r <= 0.8281 || e.g > 0.001) {
+			stopped = true;
 			break;
 		}
 		steps = steps + 2.0;
 		tc.y = tc.y - 2.0 * inv.y;
 	}
-	let delta = smaa_search_length(e.g, e.r, 0);
+	var delta: f32 = 0.0;
+	if (stopped) {
+		delta = smaa_search_length(e.g, e.r, 0);
+	}
 	return max(steps + delta - 1.0, 0.0);
 }
 
@@ -620,18 +656,23 @@ fn smaa_search_y_down(uv: vec2<f32>, max_steps: i32) -> f32 {
 	var tc = uv + vec2<f32>(-0.125 * inv.x, 1.25 * inv.y);
 	var steps: f32 = 0.0;
 	var e = vec2<f32>(0.0, 0.0);
+	var stopped = false;
 	for (var i: i32 = 0; i < 64; i = i + 1) {
 		if (i >= max_steps || tc.y > 1.0) {
 			break;
 		}
 		e = textureSampleLevel(edges_tex, linear_samp, tc, 0.0).rg;
 		if (e.r <= 0.8281 || e.g > 0.001) {
+			stopped = true;
 			break;
 		}
 		steps = steps + 2.0;
 		tc.y = tc.y + 2.0 * inv.y;
 	}
-	let delta = smaa_search_length(e.g, e.r, 33);
+	var delta: f32 = 0.0;
+	if (stopped) {
+		delta = smaa_search_length(e.g, e.r, 33);
+	}
 	return max(steps + delta, 0.0);
 }
 
@@ -639,7 +680,7 @@ fn smaa_search_diag1(uv: vec2<f32>, dir: vec2<f32>, max_diag: i32) -> vec2<f32> 
 	let inv = u.metrics.xy;
 	var tc = uv;
 	var steps: f32 = 0.0;
-	var end_edge: f32 = 0.0;
+	var end_edge: f32 = 3.0;
 	for (var i: i32 = 0; i < 32; i = i + 1) {
 		if (i >= max_diag) {
 			break;
@@ -650,7 +691,34 @@ fn smaa_search_diag1(uv: vec2<f32>, dir: vec2<f32>, max_diag: i32) -> vec2<f32> 
 		}
 		let e = textureSampleLevel(edges_tex, linear_samp, tc, 0.0).rg;
 		if (e.r + e.g < 1.5) {
-			end_edge = e.r + e.g * 2.0;
+			end_edge = select(0.0, 1.0, e.r > 0.5) + select(0.0, 2.0, e.g > 0.5);
+			break;
+		}
+		steps = steps + 1.0;
+	}
+	return vec2<f32>(steps, end_edge);
+}
+
+fn smaa_search_diag2(uv: vec2<f32>, dir: vec2<f32>, max_diag: i32) -> vec2<f32> {
+	let inv = u.metrics.xy;
+	var tc = uv;
+	var steps: f32 = 0.0;
+	var end_edge: f32 = 3.0;
+	for (var i: i32 = 0; i < 32; i = i + 1) {
+		if (i >= max_diag) {
+			break;
+		}
+		tc = tc + dir * inv;
+		if (tc.x < 0.0 || tc.x > 1.0 || tc.y < 0.0 || tc.y > 1.0) {
+			break;
+		}
+		let eg = textureSampleLevel(edges_tex, linear_samp, tc, 0.0).g;
+		var er: f32 = 0.0;
+		if (tc.x + inv.x <= 1.0) {
+			er = textureSampleLevel(edges_tex, linear_samp, tc + vec2<f32>(inv.x, 0.0), 0.0).r;
+		}
+		if (er + eg < 1.5) {
+			end_edge = select(0.0, 1.0, er > 0.5) + select(0.0, 2.0, eg > 0.5);
 			break;
 		}
 		steps = steps + 1.0;
@@ -668,15 +736,45 @@ fn fs_smaa_weights(in: PostVertexOut) -> @location(0) vec4<f32> {
 
 	let e = textureSampleLevel(edges_tex, linear_samp, uv, 0.0).rg;
 	var weights = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+	var diag_used = false;
 
 	// Horizontal TOP edge (edges.g > 0): computes weights.rg (r = blend up, g = bottom neighbor blends down).
 	if (e.g > 0.5) {
-		var diag_used = false;
-		if (max_diag > 0 && e.r > 0.5) {
-			let d1 = smaa_search_diag1(uv, vec2<f32>(-1.0, 1.0), max_diag);
-			let d2 = smaa_search_diag1(uv, vec2<f32>(1.0, -1.0), max_diag);
-			if (d1.x + d2.x > 2.0) {
-				let dw = smaa_area_diag(vec2<f32>(d1.x, d2.x), d1.y, d2.y);
+		if (max_diag > 0) {
+			var is_checker = false;
+			if (uv.x - inv.x >= 0.0 && uv.x + inv.x <= 1.0) {
+				let gl = textureSampleLevel(edges_tex, linear_samp, uv + vec2<f32>(-inv.x, 0.0), 0.0).g;
+				let gr = textureSampleLevel(edges_tex, linear_samp, uv + vec2<f32>(inv.x, 0.0), 0.0).g;
+				if (gl > 0.5 && gr > 0.5) {
+					is_checker = true;
+				}
+			}
+			if (!is_checker && uv.y - inv.y >= 0.0 && uv.y + inv.y <= 1.0) {
+				let ru = textureSampleLevel(edges_tex, linear_samp, uv + vec2<f32>(0.0, -inv.y), 0.0).r;
+				let rd = textureSampleLevel(edges_tex, linear_samp, uv + vec2<f32>(0.0, inv.y), 0.0).r;
+				if (ru > 0.5 && rd > 0.5) {
+					is_checker = true;
+				}
+			}
+			var dw = vec2<f32>(0.0, 0.0);
+			if (!is_checker && e.r > 0.5) {
+				let d1 = smaa_search_diag1(uv, vec2<f32>(-1.0, 1.0), max_diag);
+				let d2 = smaa_search_diag1(uv, vec2<f32>(1.0, -1.0), max_diag);
+				if (d1.x + d2.x > 2.0) {
+					dw = smaa_area_diag(vec2<f32>(d1.x, d2.x), d1.y, d2.y);
+				}
+			}
+			if (!is_checker && dw.x + dw.y <= 0.001 && uv.x + inv.x <= 1.0) {
+				let er_right = textureSampleLevel(edges_tex, linear_samp, uv + vec2<f32>(inv.x, 0.0), 0.0).r;
+				if (er_right > 0.5) {
+					let d1 = smaa_search_diag2(uv, vec2<f32>(-1.0, -1.0), max_diag);
+					let d2 = smaa_search_diag2(uv, vec2<f32>(1.0, 1.0), max_diag);
+					if (d1.x + d2.x > 2.0) {
+						dw = smaa_area_diag(vec2<f32>(d1.x, d2.x), d1.y, d2.y);
+					}
+				}
+			}
+			if (dw.x + dw.y > 0.001) {
 				weights.x = dw.x;
 				weights.y = dw.y;
 				diag_used = true;
@@ -693,23 +791,37 @@ fn fs_smaa_weights(in: PostVertexOut) -> @location(0) vec4<f32> {
 
 			var w = smaa_area(vec2<f32>(d_left, d_right), e1, e2);
 
-			// Sharp corner preservation for horizontal edges.
+			// Sharp corner preservation for horizontal edges (Jimenez crossing-edge continuation check).
 			if (corner_factor < 0.999) {
-				let c_left = (d_left <= d_right);
-				let c_right = (d_right <= d_left);
-				if (c_left) {
-					let l_up = textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x - (d_left + 1.0) * inv.x, uv.y - inv.y), 0.0).r;
-					let l_dn = textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x - (d_left + 1.0) * inv.x, uv.y), 0.0).r;
-					if (l_up > 0.5 || l_dn > 0.5) {
-						w = w * corner_factor;
+				var corner_dn = false;
+				var corner_up = false;
+				if (d_left <= d_right) {
+					let xl = uv.x - d_left * inv.x;
+					if (xl >= 0.0) {
+						if (uv.y + inv.y <= 1.0 && textureSampleLevel(edges_tex, linear_samp, vec2<f32>(xl, uv.y + inv.y), 0.0).r > 0.5) {
+							corner_dn = true;
+						}
+						if (uv.y - 2.0 * inv.y >= 0.0 && textureSampleLevel(edges_tex, linear_samp, vec2<f32>(xl, uv.y - 2.0 * inv.y), 0.0).r > 0.5) {
+							corner_up = true;
+						}
 					}
 				}
-				if (c_right) {
-					let r_up = textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x + (d_right + 2.0) * inv.x, uv.y - inv.y), 0.0).r;
-					let r_dn = textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x + (d_right + 2.0) * inv.x, uv.y), 0.0).r;
-					if (r_up > 0.5 || r_dn > 0.5) {
-						w = w * corner_factor;
+				if (d_right <= d_left) {
+					let xr = uv.x + (d_right + 1.0) * inv.x;
+					if (xr <= 1.0) {
+						if (uv.y + inv.y <= 1.0 && textureSampleLevel(edges_tex, linear_samp, vec2<f32>(xr, uv.y + inv.y), 0.0).r > 0.5) {
+							corner_dn = true;
+						}
+						if (uv.y - 2.0 * inv.y >= 0.0 && textureSampleLevel(edges_tex, linear_samp, vec2<f32>(xr, uv.y - 2.0 * inv.y), 0.0).r > 0.5) {
+							corner_up = true;
+						}
 					}
+				}
+				if (corner_dn) {
+					w.x = w.x * corner_factor;
+				}
+				if (corner_up) {
+					w.y = w.y * corner_factor;
 				}
 			}
 			weights.x = w.x;
@@ -718,7 +830,7 @@ fn fs_smaa_weights(in: PostVertexOut) -> @location(0) vec4<f32> {
 	}
 
 	// Vertical LEFT edge (edges.r > 0): computes weights.ba (b = blend left, a = left neighbor blends right).
-	if (e.r > 0.5) {
+	if (e.r > 0.5 && !diag_used) {
 		let d_up = smaa_search_y_up(uv, max_steps);
 		let d_down = smaa_search_y_down(uv, max_steps);
 
@@ -729,23 +841,37 @@ fn fs_smaa_weights(in: PostVertexOut) -> @location(0) vec4<f32> {
 
 		var w = smaa_area(vec2<f32>(d_up, d_down), e1, e2);
 
-		// Sharp corner preservation for vertical edges.
+		// Sharp corner preservation for vertical edges (Jimenez crossing-edge continuation check).
 		if (corner_factor < 0.999) {
-			let c_up = (d_up <= d_down);
-			let c_down = (d_down <= d_up);
-			if (c_up) {
-				let u_lt = textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x - inv.x, uv.y - (d_up + 1.0) * inv.y), 0.0).g;
-				let u_rt = textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x, uv.y - (d_up + 1.0) * inv.y), 0.0).g;
-				if (u_lt > 0.5 || u_rt > 0.5) {
-					w = w * corner_factor;
+			var corner_rt = false;
+			var corner_lt = false;
+			if (d_up <= d_down) {
+				let yt = uv.y - d_up * inv.y;
+				if (yt >= 0.0) {
+					if (uv.x + inv.x <= 1.0 && textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x + inv.x, yt), 0.0).g > 0.5) {
+						corner_rt = true;
+					}
+					if (uv.x - 2.0 * inv.x >= 0.0 && textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x - 2.0 * inv.x, yt), 0.0).g > 0.5) {
+						corner_lt = true;
+					}
 				}
 			}
-			if (c_down) {
-				let d_lt = textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x - inv.x, uv.y + (d_down + 2.0) * inv.y), 0.0).g;
-				let d_rt = textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x, uv.y + (d_down + 2.0) * inv.y), 0.0).g;
-				if (d_lt > 0.5 || d_rt > 0.5) {
-					w = w * corner_factor;
+			if (d_down <= d_up) {
+				let yb = uv.y + (d_down + 1.0) * inv.y;
+				if (yb <= 1.0) {
+					if (uv.x + inv.x <= 1.0 && textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x + inv.x, yb), 0.0).g > 0.5) {
+						corner_rt = true;
+					}
+					if (uv.x - 2.0 * inv.x >= 0.0 && textureSampleLevel(edges_tex, linear_samp, vec2<f32>(uv.x - 2.0 * inv.x, yb), 0.0).g > 0.5) {
+						corner_lt = true;
+					}
 				}
+			}
+			if (corner_rt) {
+				w.x = w.x * corner_factor;
+			}
+			if (corner_lt) {
+				w.y = w.y * corner_factor;
 			}
 		}
 		weights.z = w.x;
@@ -788,8 +914,14 @@ fn fs_smaa_blend(in: PostVertexOut) -> @location(0) vec4<f32> {
 	//   w_left   = weights(x, y).b     (blend leftward with x-1)
 	//   w_right  = weights(x+1, y).a   (blend rightward with x+1)
 	let wc = textureSampleLevel(weights_tex, linear_samp, uv, 0.0);
-	let w_right = textureSampleLevel(weights_tex, linear_samp, uv + vec2<f32>(inv.x, 0.0), 0.0).a;
-	let w_bottom = textureSampleLevel(weights_tex, linear_samp, uv + vec2<f32>(0.0, inv.y), 0.0).g;
+	var w_right: f32 = 0.0;
+	if (uv.x + inv.x <= 1.0) {
+		w_right = textureSampleLevel(weights_tex, linear_samp, uv + vec2<f32>(inv.x, 0.0), 0.0).a;
+	}
+	var w_bottom: f32 = 0.0;
+	if (uv.y + inv.y <= 1.0) {
+		w_bottom = textureSampleLevel(weights_tex, linear_samp, uv + vec2<f32>(0.0, inv.y), 0.0).g;
+	}
 	let w_top = wc.r;
 	let w_left = wc.b;
 
@@ -849,12 +981,15 @@ type smaaPipeEntry struct {
 }
 
 type smaaBGKey struct {
-	tex0 *gpu.Texture
-	ep0  uint32
-	tex1 *gpu.Texture
-	ep1  uint32
-	buf  *gpu.Buffer
-	kind uint8
+	tex0     *gpu.Texture
+	ep0      uint32
+	tex1     *gpu.Texture
+	ep1      uint32
+	buf      *gpu.Buffer
+	bufEp    uint32
+	areaEp   uint32
+	searchEp uint32
+	kind     uint8
 }
 
 type smaaBGEntry struct {
@@ -907,9 +1042,9 @@ type SMAAPass struct {
 	ringBuf     *gpu.Buffer
 	ringTrackID uint64
 	ringAlign   uint64
-	ringCap     int
-	ringCursor  int
-	frameReset  bool
+	ringCap      int
+	ringCursor   int
+	frameStarted bool
 
 	targetScope *core.Scope
 	edgesRT     *gpu.RenderTarget
@@ -1091,12 +1226,12 @@ func NewSMAAPass(cx *core.Scope, dev *gpu.Device, opts SMAAPassOptions) (*SMAAPa
 		if err != nil {
 			return
 		}
-		p.edgePipe, err = createPostPipeline(baseScope, dev, label+".edge.pipe", edgeMod, "fs_smaa_edges", p.edgeLayout, gpu.FormatRGBA8Unorm)
+		p.edgePipe, err = createPostPipelineRetained(baseScope, dev, label+".edge.pipe", edgeMod, "fs_smaa_edges", p.edgeLayout, gpu.FormatRGBA8Unorm, opts.Retained)
 		if err != nil {
 			return
 		}
 		p.baseTrk.addPipeline(baseScope, label+".edge.pipe", smaaResourceOwner)
-		p.weightPipe, err = createPostPipeline(baseScope, dev, label+".weight.pipe", weightMod, "fs_smaa_weights", p.weightLayout, gpu.FormatRGBA8Unorm)
+		p.weightPipe, err = createPostPipelineRetained(baseScope, dev, label+".weight.pipe", weightMod, "fs_smaa_weights", p.weightLayout, gpu.FormatRGBA8Unorm, opts.Retained)
 		if err != nil {
 			return
 		}
@@ -1167,44 +1302,48 @@ func (p *SMAAPass) allocRingSlot(dev *gpu.Device) (*gpu.Buffer, uint32, error) {
 		return nil, 0, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: SMAA uniform ring is not valid"}
 	}
 	if p.ringCursor >= p.ringCap {
-		newCap := p.ringCap * 2
-		if newCap < smaaRingDefaultCap {
-			newCap = smaaRingDefaultCap
-		}
-		newBytes := uint64(newCap) * p.ringAlign
-		nextSc := ownedChildScope(p.baseScope)
-		var (
-			nextBuf *gpu.Buffer
-			err     error
-		)
-		runInScope(nextSc, func() {
-			nextBuf, err = dev.CreateBuffer(nextSc, gpu.BufferDesc{
-				Label:    p.label + ".ring",
-				Size:     newBytes,
-				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-				Retained: p.retained,
+		if !p.frameStarted && p.ringCap >= 256 {
+			p.ringCursor = 0
+		} else {
+			newCap := p.ringCap * 2
+			if newCap < smaaRingDefaultCap {
+				newCap = smaaRingDefaultCap
+			}
+			newBytes := uint64(newCap) * p.ringAlign
+			nextSc := ownedChildScope(p.baseScope)
+			var (
+				nextBuf *gpu.Buffer
+				err     error
+			)
+			runInScope(nextSc, func() {
+				nextBuf, err = dev.CreateBuffer(nextSc, gpu.BufferDesc{
+					Label:    p.label + ".ring",
+					Size:     newBytes,
+					Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+					Retained: p.retained,
+				})
 			})
-		})
-		if err != nil {
-			disposeScope(nextSc)
-			return nil, 0, err
+			if err != nil {
+				disposeScope(nextSc)
+				return nil, 0, err
+			}
+			p.retire(smaaRetired{buf: p.ringBuf, scope: p.ringScope})
+			for i := range p.bgCache {
+				p.retire(smaaRetired{bg: p.bgCache[i].group, scope: p.bgCache[i].scope})
+				p.bgCache[i] = smaaBGEntry{}
+			}
+			p.bgCache = p.bgCache[:0]
+			p.ringScope = nextSc
+			p.ringBuf = nextBuf
+			p.ringCap = newCap
+			p.ringCursor = 0
+			updateGPUResource(p.ringTrackID, GPUResource{
+				Label: p.label + ".ring",
+				Kind:  GPUResourceBuffer,
+				Bytes: newBytes,
+				Owner: smaaResourceOwner,
+			})
 		}
-		p.retire(smaaRetired{buf: p.ringBuf, scope: p.ringScope})
-		for i := range p.bgCache {
-			p.retire(smaaRetired{bg: p.bgCache[i].group, scope: p.bgCache[i].scope})
-			p.bgCache[i] = smaaBGEntry{}
-		}
-		p.bgCache = p.bgCache[:0]
-		p.ringScope = nextSc
-		p.ringBuf = nextBuf
-		p.ringCap = newCap
-		p.ringCursor = 0
-		updateGPUResource(p.ringTrackID, GPUResource{
-			Label: p.label + ".ring",
-			Kind:  GPUResourceBuffer,
-			Bytes: newBytes,
-			Owner: smaaResourceOwner,
-		})
 	}
 	off := uint32(uint64(p.ringCursor) * p.ringAlign)
 	p.ringCursor++
@@ -1298,7 +1437,7 @@ func (p *SMAAPass) blendPipelineFor(dev *gpu.Device, dstFmt gpu.TextureFormat) (
 		err     error
 	)
 	runInScope(p.baseScope, func() {
-		pipe, err = createPostPipeline(p.baseScope, dev, pipeLabel, p.blendMod, "fs_smaa_blend", p.blendLayout, dstFmt)
+		pipe, err = createPostPipelineRetained(p.baseScope, dev, pipeLabel, p.blendMod, "fs_smaa_blend", p.blendLayout, dstFmt, p.retained)
 		if err == nil {
 			trackID = trackGPUPipeline(p.baseScope, pipeLabel, smaaResourceOwner)
 		}
@@ -1309,6 +1448,9 @@ func (p *SMAAPass) blendPipelineFor(dev *gpu.Device, dstFmt gpu.TextureFormat) (
 	for i := range p.blendPipes {
 		if p.blendPipes[i].format == dstFmt {
 			untrackGPUResource(p.blendPipes[i].trackID)
+			if p.blendPipes[i].pipe != nil {
+				_ = p.blendPipes[i].pipe.Close()
+			}
 			p.blendPipes[i] = smaaPipeEntry{format: dstFmt, pipe: pipe, trackID: trackID}
 			return pipe, nil
 		}
@@ -1318,9 +1460,17 @@ func (p *SMAAPass) blendPipelineFor(dev *gpu.Device, dstFmt gpu.TextureFormat) (
 }
 
 func (p *SMAAPass) cachedBG(dev *gpu.Device, key smaaBGKey, label string, layout *gpu.BindGroupLayout, entries []gpu.BindGroupEntry) (*gpu.BindGroup, error) {
+	staleIdx := -1
 	for i := range p.bgCache {
-		if p.bgCache[i].key == key && p.bgCache[i].group.Valid() {
-			return p.bgCache[i].group, nil
+		if p.bgCache[i].key == key {
+			if p.bgCache[i].group.Valid() {
+				return p.bgCache[i].group, nil
+			}
+			staleIdx = i
+			break
+		}
+		if staleIdx < 0 && !p.bgCache[i].group.Valid() {
+			staleIdx = i
 		}
 	}
 	sc := ownedChildScope(p.baseScope)
@@ -1339,6 +1489,12 @@ func (p *SMAAPass) cachedBG(dev *gpu.Device, key smaaBGKey, label string, layout
 		disposeScope(sc)
 		return nil, err
 	}
+	if staleIdx >= 0 {
+		replaced := p.bgCache[staleIdx]
+		p.bgCache[staleIdx] = smaaBGEntry{key: key, group: bg, scope: sc}
+		p.retire(smaaRetired{bg: replaced.group, scope: replaced.scope})
+		return bg, nil
+	}
 	if len(p.bgCache) >= smaaMaxCachedBGs {
 		evicted := p.bgCache[0]
 		copy(p.bgCache, p.bgCache[1:])
@@ -1355,7 +1511,7 @@ func (p *SMAAPass) retire(r smaaRetired) {
 		return
 	}
 	p.retired = append(p.retired, r)
-	if !p.frameReset && len(p.retired) > smaaMaxUnframedRet {
+	if !p.frameStarted && len(p.retired) > smaaMaxUnframedRet {
 		drain := len(p.retired) / 2
 		for i := range drain {
 			_ = closeSMAARetired(&p.retired[i])
@@ -1429,7 +1585,7 @@ func (p *SMAAPass) BeginFrame() {
 	if p == nil || p.closed {
 		return
 	}
-	p.frameReset = true
+	p.frameStarted = true
 	p.ringCursor = 0
 	_ = p.drainRetired()
 }
@@ -1611,7 +1767,7 @@ func (p *SMAAPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, ds
 	dev.WriteBuffer(ringBuf, uint64(dynOff), uData[:])
 
 	// Pass 1: Edge Detection -> edgesRT.
-	edgeKey := smaaBGKey{tex0: srcColor, ep0: srcColor.Epoch(), buf: ringBuf, kind: 1}
+	edgeKey := smaaBGKey{tex0: srcColor, ep0: srcColor.Epoch(), buf: ringBuf, bufEp: ringBuf.Epoch(), kind: 1}
 	edgeBG, err := p.cachedBG(dev, edgeKey, p.label+".edge.bg", p.edgeLayout, []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: ringBuf, Size: smaaUniformSize},
 		{Binding: 1, Texture: srcColor},
@@ -1623,7 +1779,12 @@ func (p *SMAAPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, ds
 	p.drawDyn(rec, p.label+".edges", p.edgesRT.Color, p.edgePipe, edgeBG, dynOff)
 
 	// Pass 2: Blending Weight Calculation -> weightsRT.
-	weightKey := smaaBGKey{tex0: p.edgesRT.Color, ep0: p.edgesRT.Color.Epoch(), buf: ringBuf, kind: 2}
+	weightKey := smaaBGKey{
+		tex0: p.edgesRT.Color, ep0: p.edgesRT.Color.Epoch(),
+		buf: ringBuf, bufEp: ringBuf.Epoch(),
+		areaEp: p.areaTex.Epoch(), searchEp: p.searchTex.Epoch(),
+		kind: 2,
+	}
 	weightBG, err := p.cachedBG(dev, weightKey, p.label+".weight.bg", p.weightLayout, []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: ringBuf, Size: smaaUniformSize},
 		{Binding: 1, Texture: p.edgesRT.Color},
@@ -1640,7 +1801,7 @@ func (p *SMAAPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, ds
 	blendKey := smaaBGKey{
 		tex0: srcColor, ep0: srcColor.Epoch(),
 		tex1: p.weightsRT.Color, ep1: p.weightsRT.Color.Epoch(),
-		buf: ringBuf, kind: 3,
+		buf: ringBuf, bufEp: ringBuf.Epoch(), kind: 3,
 	}
 	blendBG, err := p.cachedBG(dev, blendKey, p.label+".blend.bg", p.blendLayout, []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: ringBuf, Size: smaaUniformSize},
@@ -1652,7 +1813,6 @@ func (p *SMAAPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, ds
 		return err
 	}
 	p.drawDyn(rec, p.label+".blend", dstColor, blendPipe, blendBG, dynOff)
-	p.frameReset = false
 	return nil
 }
 

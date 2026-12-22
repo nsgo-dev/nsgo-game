@@ -1907,6 +1907,12 @@ func (a *BloomPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	}
 	return a.pass.Resize(dev, w, h)
 }
+func (a *BloomPostPass) BeginFrame() {
+	if a == nil || a.pass == nil {
+		return
+	}
+	a.pass.BeginFrame()
+}
 func (a *BloomPostPass) supportsOutputFormat(format gpu.TextureFormat) (bool, gpu.TextureFormat) {
 	if a == nil || a.pass == nil {
 		return true, format
