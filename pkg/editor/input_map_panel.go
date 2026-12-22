@@ -1530,8 +1530,8 @@ func inputActionsTab(
 			BorderColor: pal.Line,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
@@ -2138,8 +2138,8 @@ func inputRegionCanvasColumn(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 			Padding: core.Edges{Left: 12},
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.Text{
 						TestID: "input-region-size",
@@ -2355,8 +2355,8 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 		},
 		Children: []core.Node{
 			sectionHeader(ed.T("inputMap.actionAxesHeading")),
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{Width: core.Pt(88)},
@@ -2534,8 +2534,8 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 		},
 		Children: []core.Node{
 			sectionHeader(ed.T("inputMap.motionAxesHeading")),
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1},
@@ -2608,8 +2608,8 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 									BorderColor:  pal.Line,
 								},
 								Children: []core.Node{
-									ui.HStack{
-										Gap: 4,
+									core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 										Children: []core.Node{
 											core.Text{
 												Content: mName,
@@ -2667,8 +2667,8 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 											}),
 										},
 									},
-									ui.HStack{
-										Gap: 4,
+									core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 										Children: []core.Node{
 											motionNumberInput(ed, rev, idx, "dz", ed.T("inputMap.deadZone"), 0, 0.99, 0.05, disabled,
 												func(m project.MotionAxis) float64 { return m.DeadZone },
@@ -2701,8 +2701,8 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 		},
 		Children: []core.Node{
 			sectionHeader(ed.T("inputMap.gamepadSticksHeading")),
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1},
@@ -2775,8 +2775,8 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 									BorderColor:  pal.Line,
 								},
 								Children: []core.Node{
-									ui.HStack{
-										Gap: 4,
+									core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 										Children: []core.Node{
 											core.Text{
 												Content: gName,
@@ -2855,8 +2855,8 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 											}),
 										},
 									},
-									ui.HStack{
-										Gap: 4,
+									core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 										Children: []core.Node{
 											gamepadAxisNumberInput(ed, rev, idx, "dz", ed.T("inputMap.deadZone"), -1, 0.99, 0.05, disabled,
 												func(g project.GamepadAxis) float64 { return g.DeadZone },
@@ -3000,8 +3000,8 @@ func inputContextsTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disa
 				Content: ed.T("inputMap.contextsHeading"),
 				Style:   core.Style{FontSize: 11, FontWeight: 600, LetterSpacing: 0.66, Color: pal.TextFaint},
 			},
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{Width: core.Pt(180)},
@@ -3068,8 +3068,8 @@ func inputContextsTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disa
 									Gap:          4,
 								},
 								Children: []core.Node{
-									ui.HStack{
-										Gap: 8,
+									core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 										Children: []core.Node{
 											core.Text{
 												Content: ctxName,

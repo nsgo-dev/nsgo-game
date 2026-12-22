@@ -290,8 +290,8 @@ func psPhysicsSection(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disa
 			}),
 			psSectionHeading(pal, ed.T("projectSettings.physics.layersHeading")),
 			layerList,
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1},

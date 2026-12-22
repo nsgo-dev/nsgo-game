@@ -31,6 +31,8 @@
 // clears the indication when startup ends. The app's host module can
 // export onProgress to replace the bar in the app's own page.
 //
+// onExit(code) hears the app's Go program exit, 0 when main returns, and onPanic({ message, stack, code }) hears it end in a panic or a fatal error first: message is the runtime's `panic:` or `fatal error:` line and stack the goroutine trace after it. A program that exits with a code other than 0 after such a line calls onPanic, then onExit; neither is called after unmount. The host module can export either, which the mount options override, as onProgress. Without them the trace reaches only the console.
+//
 // The app's own page, nsgo build's index.html, opens on its launch screen, a .nsgo-launch element holding the bar: mount fills the bar and fades the screen out once the app draws its first frame. An onProgress takes the screen away at once, leaving the page's background, so the page draws its own.
 //
 // A release's nsgo.json names the scripts of the app's realm, which its
@@ -47,7 +49,7 @@ let apps = 0;
 function newDOM() {
   const els = [], inners = [];
   const decoder = new TextDecoder();
-  let ctx = null, font = "", uses = 0;
+  let ctx = null, font = "", lang = "", uses = 0;
   return {
     register(id, el, inner) { els[id] = el; inners[id] = inner; },
     forget(id) { els[id] = undefined; inners[id] = undefined; },
@@ -64,14 +66,18 @@ function newDOM() {
         }
       }
     },
-    width(f, bytes, n) {
+    // f and l are the font and the language ("" for the page's own), null when unchanged since the last call.
+    width(f, l, bytes, n) {
       // A fresh context drops the strings the last one shaped (NSH's
       // MEASURE_ROUNDS).
       if (ctx === null || ++uses >= 5000) {
         uses = 0;
         ctx = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(1, 1).getContext("2d") : document.createElement("canvas").getContext("2d");
+        if (lang && "lang" in ctx) ctx.lang = lang;
         if (font) ctx.font = font;
       }
+      // Only a context's own lang gives an OffscreenCanvas a language: it has no element whose lang attribute fonts follow.
+      if (l !== null && l !== lang) { lang = l; if ("lang" in ctx) ctx.lang = l || "inherit"; }
       if (f !== null && f !== font) { font = f; ctx.font = f; }
       return ctx.measureText(decoder.decode(bytes.subarray(0, n))).width;
     },
@@ -261,7 +267,9 @@ async function runApp(element, at, config, descriptorURL, options, hostModule, r
   };
   try {
     let host = options.host;
-    if (hostModule && (hostModule.createHost || typeof hostModule.onProgress !== "function")) {
+    // A host module may give callbacks alone, without a host.
+    const hooksOnly = hostModule && ["onProgress", "onExit", "onPanic"].some((name) => typeof hostModule[name] === "function");
+    if (hostModule && (hostModule.createHost || !hooksOnly)) {
       host = await hostModule.createHost?.(player);
       if (unmounted) return player;
       if (typeof host?.call !== "function") throw new Error("the app's host could not be loaded");
@@ -317,6 +325,9 @@ async function runApp(element, at, config, descriptorURL, options, hostModule, r
     }
 
     const go = new Go();
+    const onExit = options.onExit ?? hostModule?.onExit;
+    const onPanic = options.onPanic ?? hostModule?.onPanic;
+    const exit = typeof onExit === "function" || typeof onPanic === "function" ? watchExit(go, typeof onPanic === "function") : null;
     // The page's nsgo- parameters are the engine's flags: ?nsgo-fps&nsgo-lang=de.
     for (const [k, v] of new URLSearchParams(location.search)) {
       if (k.startsWith("nsgo-")) go.argv.push(v === "" ? `--${k}` : `--${k}=${v}`);
@@ -392,13 +403,98 @@ async function runApp(element, at, config, descriptorURL, options, hostModule, r
     go.env.NSGO_WASM = wasmKey;
     // An app that exits before it draws leaves no launch screen over the page.
     Promise.resolve(go.run(wasm.instance)).finally(() => {
-      if (!unmounted) shown();
+      if (unmounted) return;
+      shown();
+      exit?.report(onPanic, onExit);
     });
     return player;
   } catch (e) {
     unmount();
     throw e;
   }
+}
+
+// watchExit records the code go exits with and, when panics is set, what its runtime writes to fd 2 before that, for report to tell onPanic and onExit once go.run settles. Go's wasm_exec.js resolves go.run on a panic, after the runtime has written the trace through runtime.wasmWrite and called go.exit(2), so a rejection never comes.
+function watchExit(go, panics) {
+  let code = null;
+  const exit = go.exit;
+  go.exit = (c) => {
+    code = c;
+    exit.call(go, c);
+  };
+  const trace = panics ? traceStderr(go) : null;
+  return {
+    report(onPanic, onExit) {
+      if (code === null) return;
+      const panic = code !== 0 ? trace?.panic() : null;
+      try {
+        if (panic) onPanic({ ...panic, code });
+      } finally {
+        if (typeof onExit === "function") onExit(code);
+      }
+    },
+  };
+}
+
+// A trace stops growing past traceLimit characters, as fatal errors list every goroutine.
+const traceLimit = 1 << 20;
+const panicHeader = /^(?:panic|fatal error): /;
+
+// stderrSink takes what the runtime.wasmWrite running now writes to fd 2: the wasm_exec.js shared by every app on the page writes through the one globalThis.fs, so each app's import marks its own writes.
+let stderrSink = null;
+const teed = new WeakSet();
+
+// traceStderr keeps the first panic: or fatal error: line go's runtime writes to fd 2 and the trace after it, while the console still prints everything.
+function traceStderr(go) {
+  const imports = go.importObject.gojs;
+  const write = imports?.["runtime.wasmWrite"];
+  if (typeof write !== "function") return null;
+  const decoder = new TextDecoder();
+  let line = "";
+  let header = null;
+  let stack = "";
+  const sink = (buf) => {
+    const text = decoder.decode(buf, { stream: true });
+    if (header !== null) {
+      if (stack.length < traceLimit) stack += text;
+      return;
+    }
+    line += text;
+    for (let nl; header === null && (nl = line.indexOf("\n")) >= 0; ) {
+      const head = line.slice(0, nl);
+      line = line.slice(nl + 1);
+      if (panicHeader.test(head)) {
+        header = head;
+        stack = line;
+        line = "";
+      }
+    }
+  };
+  imports["runtime.wasmWrite"] = (sp) => {
+    const outer = stderrSink;
+    stderrSink = sink;
+    try {
+      write(sp);
+    } finally {
+      stderrSink = outer;
+    }
+  };
+  const fs = globalThis.fs;
+  if (fs && !teed.has(fs)) {
+    teed.add(fs);
+    const writeSync = fs.writeSync;
+    fs.writeSync = function (fd, buf) {
+      if (fd === 2) stderrSink?.(buf);
+      return writeSync.call(this, fd, buf);
+    };
+  }
+  return {
+    panic() {
+      const message = header ?? (panicHeader.test(line) ? line : null);
+      if (message === null) return null;
+      return { message, stack: stack.slice(0, traceLimit).replace(/^\n+/, "").trimEnd() };
+    },
+  };
 }
 
 // loadProgress shows the download in report, or in a bar: the launch screen's, which leaves with the screen, or one of its own in element or the page.

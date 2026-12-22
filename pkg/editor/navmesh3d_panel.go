@@ -71,8 +71,8 @@ func NavMeshPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 							Gap:            8,
 						},
 						Children: []core.Node{
-							ui.HStack{
-								Gap: 10,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 								Children: []core.Node{
 									core.Text{
 										Content: ed.T("navmesh3d.title"),
@@ -111,11 +111,11 @@ func NavMeshPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 									},
 								},
 							},
-							ui.HStack{
-								Gap: 8,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 								Children: []core.Node{
-									ui.HStack{
-										Gap: 4,
+									core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 										Children: []core.Node{
 											core.Text{
 												Content: ed.T("navmesh3d.overlay"),

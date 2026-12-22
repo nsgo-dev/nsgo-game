@@ -1836,8 +1836,8 @@ func exportPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 			BorderColor: pal.Line,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{Width: core.Pt(140), FlexShrink: core.NoShrink},
@@ -1926,8 +1926,8 @@ func exportPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 					BorderColor: pal.Line,
 				},
 				Children: []core.Node{
-					ui.HStack{
-						Gap: 8,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							label(ed.T("exportPanel.buildTargetsHeading")),
 							ui.ToggleButton{
@@ -2017,8 +2017,8 @@ func exportPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 					}
 				}
 				children := []core.Node{
-					ui.HStack{
-						Gap: 8,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							core.Text{
 								TestID:  "export-credits-status",
@@ -2056,8 +2056,8 @@ func exportPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 				}
 			}),
 			// Output log header and scrollable stream.
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					label(ed.T("exportPanel.outputHeading")),
 					core.Text{

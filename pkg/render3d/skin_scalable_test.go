@@ -1336,3 +1336,65 @@ func renderToImage(t *testing.T, sr *gpu.SoftwareRenderer, record func(pass *gpu
 	}
 	return cloneRGBA(sr.Image())
 }
+
+// TestGPUBoneTextureKeepsEachUploadInOneEncoder 在同一个编码器里先后上传两组姿势，纹理行数和环形槽位都足够、中间不扩容，所以两次 WriteTexture 都排在队列里等提交：WriteTexture 接管传入的字节，第二次上传若重用同一块暂存缓冲，第一次绘制就会画在第二组姿势的位置。
+func TestGPUBoneTextureKeepsEachUploadInOneEncoder(t *testing.T) {
+	sr := gpu.NewSoftwareRendererWithConfig(64, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	camBuf.WriteCamera(scene3d.NewOrthographicCamera(math3d.Vec3{Z: 4}, 2, 2, 0.1, 10))
+
+	meshSM := makeSkinnedQuad(0, 4, 0, 0.4, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1})
+	gpuMesh, err := render3d.UploadFullSkinnedMesh(nil, dev, meshSM, render3d.MeshUpload{Label: "two_uploads"})
+	if err != nil {
+		t.Fatalf("UploadFullSkinnedMesh: %v", err)
+	}
+	defer gpuMesh.Close()
+
+	bones, err := render3d.NewGPUBoneTexture(nil, dev, render3d.BoneTextureOptions{
+		Label:            "two_uploads_bones",
+		JointCapacity:    1024,
+		InitialRingSlots: 8,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUBoneTexture: %v", err)
+	}
+	defer bones.Close()
+
+	pipe, err := render3d.NewScalableSkinnedMeshPipeline(nil, dev, camBuf.Layout(), bones.Layout(), render3d.ScalableSkinPipelineOptions{
+		DepthFormat:         gpu.FormatDepth24Plus,
+		UseFullVertexLayout: true,
+	})
+	if err != nil {
+		t.Fatalf("NewScalableSkinnedMeshPipeline: %v", err)
+	}
+	defer pipe.Close()
+
+	bones.BeginFrame()
+	img := renderToImage(t, sr, func(pass *gpu.RenderPass) {
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		if err := bones.Update(dev, []math3d.Mat4{math3d.Translate(math3d.Vec3{X: -1.0})}); err != nil {
+			t.Fatalf("Update(left): %v", err)
+		}
+		bones.Bind(pass, render3d.SkinGroup)
+		gpuMesh.Draw(pass)
+		if err := bones.Update(dev, []math3d.Mat4{math3d.Translate(math3d.Vec3{X: 1.0})}); err != nil {
+			t.Fatalf("Update(right): %v", err)
+		}
+		bones.Bind(pass, render3d.SkinGroup)
+		gpuMesh.Draw(pass)
+	})
+	if left := readPixelRGBA(img, 16, 16); pixelLuma(left) < 40 {
+		t.Fatalf("the first draw is not on the left: the second bone upload overwrote the first one's bytes (left=%+v right=%+v)", left, readPixelRGBA(img, 48, 16))
+	}
+	if right := readPixelRGBA(img, 48, 16); pixelLuma(right) < 40 {
+		t.Fatalf("the second draw is not on the right: %+v", right)
+	}
+}

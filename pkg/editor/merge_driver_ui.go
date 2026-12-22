@@ -71,18 +71,18 @@ func mergeDriverBannerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 						BorderColor:    ui.Alpha(colors.Warn(), 0.45),
 					},
 					Children: []core.Node{
-						ui.HStack{
-							Gap: 8,
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 							Children: []core.Node{
-								ui.Icon(lucide.GitMerge, 14, colors.Warn),
+								core.Icon{SVG: lucide.GitMerge(), Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}, StyleFunc: func() core.Style { return core.Style{Color: colors.Warn()} }},
 								core.View{
 									Style:    core.Style{Gap: 2, FlexShrink: core.Shrink(1)},
 									Children: msgChildren,
 								},
 							},
 						},
-						ui.HStack{
-							Gap: 6,
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 							Children: []core.Node{
 								ui.Button{
 									TestID:  "merge-driver-setup",

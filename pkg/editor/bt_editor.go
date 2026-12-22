@@ -1313,8 +1313,8 @@ func btPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 				BorderColor:    p.Line,
 			},
 			Children: []core.Node{
-				ui.HStack{
-					Gap: 8,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
 						core.Text{
 							TestID: "bt-title",
@@ -1358,8 +1358,8 @@ func btPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 						},
 					},
 				},
-				ui.HStack{
-					Gap: 6,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: []core.Node{
 						specButton(p, "bt-add-sequence", func() string { return ed.T("bt.addComposite") }, false, func() bool {
 							_ = rev.Get()
@@ -1464,8 +1464,8 @@ func btSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.Pal
 
 		// Typed Blackboard panel.
 		sections = append(sections,
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					specSectionLabel(curPal, ed.T("bt.blackboard")),
 					specPanelButton(curPal, specPanelButtonSpec{

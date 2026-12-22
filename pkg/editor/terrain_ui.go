@@ -202,8 +202,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 		return b.String()
 	})
 
-	header := ui.HStack{
-		Gap: 8,
+	header := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 		Children: []core.Node{
 			core.Text{
 				Content: ed.T("terrain.title"),
@@ -335,8 +335,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 	modeParamsRow := core.Dynamic(func(cx *core.Scope) core.Node {
 		switch modeSig.Get() {
 		case TerrainBrushRamp:
-			return ui.HStack{
-				Gap: 8,
+			return core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					floatField("terrain-brush-ramp-width", ed.T("terrain.rampWidth"),
 						func() float32 { return ed.TerrainBrush().effectiveRampWidth() },
@@ -351,8 +351,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				},
 			}
 		case TerrainBrushTerrace:
-			return ui.HStack{
-				Gap: 8,
+			return core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					intField("terrain-brush-terrace-steps", ed.T("terrain.terraceSteps"),
 						func() int { return ed.TerrainBrush().effectiveTerraceSteps() },
@@ -377,8 +377,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				},
 			}
 		case TerrainBrushNoise:
-			return ui.HStack{
-				Gap: 8,
+			return core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					floatField("terrain-brush-noise-scale", ed.T("terrain.noiseScale"),
 						func() float32 { return ed.TerrainBrush().effectiveNoiseScale() },
@@ -411,8 +411,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				},
 			}
 		case TerrainBrushErosion:
-			return ui.HStack{
-				Gap: 8,
+			return core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					intField("terrain-brush-erosion-iterations", ed.T("terrain.erosionIterations"),
 						func() int { return ed.TerrainBrush().effectiveErosionIterations() },
@@ -437,8 +437,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				},
 			}
 		case TerrainBrushStamp:
-			return ui.HStack{
-				Gap: 6,
+			return core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					stampPresetBtn("terrain-stamp-plateau", TerrainStampPlateau),
 					stampPresetBtn("terrain-stamp-crater", TerrainStampCrater),
@@ -457,8 +457,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				},
 			}
 		case TerrainBrushHole:
-			return ui.HStack{
-				Gap: 6,
+			return core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					ui.ToggleButton{
 						TestID:   "terrain-brush-hole-erase",
@@ -481,8 +481,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 		}
 	})
 
-	params := ui.HStack{
-		Gap: 8,
+	params := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 		Children: []core.Node{
 			floatField("terrain-brush-radius", ed.T("terrain.radius"),
 				func() float32 { return ed.TerrainBrush().Radius },
@@ -527,8 +527,8 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						Content: ed.T("terrain.falloff"),
 						Style:   core.Style{FontSize: 10, Color: colors.Muted()},
 					},
-					ui.HStack{
-						Gap: 4,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 						Children: []core.Node{
 							falloffBtn("terrain-falloff-smooth", TerrainFalloffSmooth),
 							falloffBtn("terrain-falloff-linear", TerrainFalloffLinear),
@@ -597,7 +597,7 @@ func terrainPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				})
 			}
 		}
-		return ui.HStack{Gap: 6, Children: layerBtns}
+		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: layerBtns}
 	})
 
 	return core.View{

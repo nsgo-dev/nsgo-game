@@ -456,7 +456,7 @@ func (s *shell) homePage(cx *core.Scope) base.NavPage {
 	return s.navPage(cx, "app.title", "home", nil, core.View{
 		Style: core.Style{FlexGrow: 1, JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter, Padding: core.All(24), Gap: 32},
 		Children: []core.Node{
-			core.Text{TestID: "home-title", ContentFunc: s.tf("app.title"), Role: core.RoleHeader, Style: core.Style{FontSize: 34, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(colors.Text)},
+			core.Text{TestID: "home-title", ContentFunc: s.tf("app.title"), Role: core.RoleHeader, Style: core.Style{FontSize: 34, FontWeight: ui.Semibold}, StyleFunc: func() core.Style { return core.Style{Color: colors.Text()} }},
 			core.View{
 				Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(320), Gap: 12},
 				Children: []core.Node{
@@ -479,7 +479,7 @@ func (s *shell) homePage(cx *core.Scope) base.NavPage {
 				},
 			},
 			core.Show{When: s.saveFailed.Get, Then: func(*core.Scope) core.Node {
-				return core.Text{TestID: "save-failed", ContentFunc: s.tf("save.failed"), Style: core.Style{FontSize: 13, TextAlign: core.TextAlignCenter}, StyleFunc: ui.Colored(colors.Danger)}
+				return core.Text{TestID: "save-failed", ContentFunc: s.tf("save.failed"), Style: core.Style{FontSize: 13, TextAlign: core.TextAlignCenter}, StyleFunc: func() core.Style { return core.Style{Color: colors.Danger()} }}
 			}},
 		},
 	})

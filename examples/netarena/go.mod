@@ -5,7 +5,7 @@ go 1.27.5
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
 require (
-	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261220.0.20261222004926-b271391cc141
 	github.com/nsgo-dev/nsgo-game v0.0.0
 )
 

@@ -125,8 +125,8 @@ func cutsceneTopBar(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Signa
 		},
 		Children: []core.Node{
 			// Left breadcrumb: project / cutscenes / file.cutscene.yaml
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{
@@ -195,8 +195,8 @@ func cutsceneTopBar(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Signa
 					return ed.CutsceneReviewOpen()
 				},
 				Then: func(cx *core.Scope) core.Node {
-					return ui.HStack{
-						Gap: 10,
+					return core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 						Children: []core.Node{
 							core.Show{
 								When: func() bool {
@@ -273,8 +273,8 @@ func cutsceneTopBar(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Signa
 					}
 				},
 				Else: func(cx *core.Scope) core.Node {
-					return ui.HStack{
-						Gap: 8,
+					return core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							cutsceneActionButton(p, "cutscene-save", func() string { return ed.T("cutscene.save") }, false, func() bool {
 								_ = rev.Get()
@@ -666,8 +666,8 @@ func cutscenePreviewStage(cx *core.Scope, p theme.Palette, ed *Editor, rev *core
 }
 
 func cutsceneLegendRow(p theme.Palette, label string, col core.Color, dashed bool) core.Node {
-	return ui.HStack{
-		Gap: 8,
+	return core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 		Children: []core.Node{
 			core.Canvas{
 				Style: core.Style{Width: core.Pt(12), Height: core.Pt(12)},
@@ -725,8 +725,8 @@ func cutsceneTimelineDrawer(cx *core.Scope, p theme.Palette, ed *Editor, rev *co
 			BorderColor:    p.Line,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 10,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 				Children: []core.Node{
 					core.View{
 						TestID: "cutscene-play",
@@ -847,8 +847,8 @@ func cutsceneTimelineDrawer(cx *core.Scope, p theme.Palette, ed *Editor, rev *co
 						{Value: string(cutscene.TrackSimulation), Label: ed.T("cutscene.trackSimulation")},
 						{Value: string(cutscene.TrackStretch), Label: ed.T("cutscene.trackStretch")},
 					}
-					return ui.HStack{
-						Gap: 6,
+					return core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							ui.Select[string]{
 								TestID:  "cutscene-add-track-kind",
@@ -1560,8 +1560,8 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 				Style:  core.Style{Padding: core.All(14), Gap: 10},
 				Children: []core.Node{
 					// Selected clip title + track name
-					ui.HStack{
-						Gap: 8,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							core.Text{
 								TestID: "cutscene-sel-title",
@@ -1989,8 +1989,8 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 							skipText = ed.T("cutscene.markerOnSkipFire")
 						}
 						children := []core.Node{
-							ui.HStack{
-								Gap: 8,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 								Children: []core.Node{
 									core.Text{
 										TestID:  "cutscene-sel-marker-title",

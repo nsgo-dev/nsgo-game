@@ -360,11 +360,11 @@ func (p *play) hud() core.Node {
 		Style: core.Style{Padding: core.Symmetric(8, 16), Gap: 4},
 		Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
-				core.Text{TestID: "score", ContentFunc: func() string { return s.t("game.score", l10n.Param("score", p.score.Get())) }, Style: core.Style{FontSize: 18, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(colors.Text)},
+				core.Text{TestID: "score", ContentFunc: func() string { return s.t("game.score", l10n.Param("score", p.score.Get())) }, Style: core.Style{FontSize: 18, FontWeight: ui.Semibold}, StyleFunc: func() core.Style { return core.Style{Color: colors.Text()} }},
 				core.Text{TestID: "time", ContentFunc: func() string {
 					_ = p.frame.Get()
 					return s.t("game.time", l10n.Param("time", formatPlayTime(p.run.elapsed(stepRate))))
-				}, Style: core.Style{FontSize: 18}, StyleFunc: ui.Colored(colors.Muted)},
+				}, Style: core.Style{FontSize: 18}, StyleFunc: func() core.Style { return core.Style{Color: colors.Muted()} }},
 			}},
 			a11y.CaptionsView(p.cx, p.captions, a11y.CaptionStyle{Assist: p.s.assist, MaxWidth: 320}),
 		},
@@ -385,12 +385,12 @@ func (p *play) result() core.Node {
 			},
 			Children: []core.Node{core.View{
 				Style:     core.Style{Width: core.Pct(100), MaxWidth: core.Pt(320), Padding: core.All(20), Gap: 12, CornerRadius: 16},
-				StyleFunc: ui.Filled(colors.Surface),
+				StyleFunc: func() core.Style { return core.Style{Background: colors.Surface()} },
 				Children: []core.Node{
-					core.Text{ContentFunc: s.tf("game.over.title"), Role: core.RoleHeader, Style: core.Style{FontSize: 22, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(colors.Text)},
+					core.Text{ContentFunc: s.tf("game.over.title"), Role: core.RoleHeader, Style: core.Style{FontSize: 22, FontWeight: ui.Semibold}, StyleFunc: func() core.Style { return core.Style{Color: colors.Text()} }},
 					core.Text{TestID: "result-detail", ContentFunc: func() string {
 						return s.t("game.over.detail", l10n.Param("score", p.run.Score), l10n.Param("time", formatPlayTime(p.run.elapsed(stepRate))))
-					}, Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(colors.Muted)},
+					}, Style: core.Style{FontSize: 15}, StyleFunc: func() core.Style { return core.Style{Color: colors.Muted()} }},
 					ui.Button{TestID: "again", TextFunc: s.tf("game.again"), AutoFocus: true, OnPress: p.again},
 					ui.Button{TestID: "result-home", TextFunc: s.tf("game.home"), Variant: ui.ButtonSecondary, OnPress: func() { s.nav.Pop(1) }},
 				},

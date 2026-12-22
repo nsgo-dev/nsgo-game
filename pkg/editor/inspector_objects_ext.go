@@ -1427,8 +1427,8 @@ func inspectorExtendedObjectSections(
 						ed.report(ed.SetPath3DClosed(objID, on))
 					},
 				}),
-				ui.HStack{
-					Gap: 6,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: []core.Node{
 						ui.Button{
 							TestID:   "inspector-path3d-add-pt",
@@ -1621,8 +1621,8 @@ func inspectorExtendedObjectSections(
 						}))
 					},
 				}),
-				fieldRow(ed.T("inspectorExt.soundRange"), ui.HStack{
-					Gap: 6,
+				fieldRow(ed.T("inspectorExt.soundRange"), core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: []core.Node{
 						ui.NumberInput{
 							TestID:   "inspector-sound-near",

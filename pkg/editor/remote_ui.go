@@ -104,8 +104,8 @@ func remotePlayBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 					}
 				},
 				Children: []core.Node{
-					ui.HStack{
-						Gap: 8,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							core.View{
 								TestID: "remote-status-pill",
@@ -165,8 +165,8 @@ func remotePlayBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 							},
 						},
 					},
-					ui.HStack{
-						Gap: 6,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							ui.Button{
 								TestID: "remote-pause-resume",
@@ -301,8 +301,8 @@ func remotePlayBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 							},
 						},
 					},
-					ui.HStack{
-						Gap: 6,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							ui.Button{
 								TestID: "remote-movie-btn",
@@ -832,7 +832,7 @@ func remoteSceneTreeView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 												},
 											})
 										}
-										return ui.HStack{Gap: 4, Children: btns}
+										return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}, Children: btns}
 									}),
 								},
 							},

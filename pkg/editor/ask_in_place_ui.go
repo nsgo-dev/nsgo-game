@@ -211,7 +211,7 @@ func AskInPlaceComposerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 							BorderColor:  p.LineRaised,
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Layers, 11, func() core.Color { return p.Accent.Fg }),
+							core.Icon{SVG: lucide.Layers(), Style: core.Style{Width: core.Pt(11), Height: core.Pt(11)}, StyleFunc: func() core.Style { return core.Style{Color: p.Accent.Fg} }},
 							core.Text{
 								Content:  snap.ChipSummary,
 								MaxLines: 1,
@@ -370,7 +370,7 @@ func AskInPlaceComposerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 								ed.CloseAskInPlace()
 							},
 							Children: []core.Node{
-								ui.Icon(lucide.X, 14, func() core.Color { return p.TextFaint }),
+								core.Icon{SVG: lucide.X(), Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}, StyleFunc: func() core.Style { return core.Style{Color: p.TextFaint} }},
 							},
 						},
 					},

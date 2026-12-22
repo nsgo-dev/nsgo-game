@@ -397,7 +397,7 @@ func gridMapPalettePanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 						Gap:          2,
 						AlignItems:   core.AlignCenter,
 						Width:        core.Pt(gridMapThumbSize + 14),
-						FocusVisible: ui.FocusRing(cx, 2),
+						FocusVisible: ui.FocusRing(2),
 					}
 				},
 				Children: []core.Node{
@@ -442,8 +442,8 @@ func gridMapPalettePanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 			Gap:         8,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 6,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 				Children: []core.Node{
 					core.Text{
 						Content: ed.T("gridmap.title"),
@@ -459,8 +459,8 @@ func gridMapPalettePanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					},
 				},
 			},
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					core.Text{
 						TestID: "gridmap-floor-label",
@@ -490,8 +490,8 @@ func gridMapPalettePanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					},
 				},
 			},
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					core.Text{
 						TestID: "gridmap-orient-label",
@@ -530,8 +530,8 @@ func gridMapPalettePanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					},
 				},
 			},
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					ui.Button{
 						TestID:  "gridmap-place-scene",

@@ -284,8 +284,8 @@ func roomInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 							},
 						},
 					},
-					ui.HStack{
-						Gap: 4,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 						Children: []core.Node{
 							ui.Button{
 								TestID:  "inspector-room-back",
@@ -556,8 +556,8 @@ func roomInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 					ed.SetRoomSnapToGrid(on)
 				},
 			}),
-			ui.HStack{
-				Gap: 4,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 				Children: []core.Node{
 					ui.ToggleButton{
 						TestID:   "inspector-room-draw-mode",

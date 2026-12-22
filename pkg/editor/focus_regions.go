@@ -1025,7 +1025,7 @@ func (b SpecIconButton) Render(cx *core.Scope) core.Node {
 			Disabled:       &core.Style{Opacity: core.Alpha(0.4)},
 		},
 		Children: []core.Node{
-			ui.IconOf(b.Icon, iconSize, tint),
+			core.Icon{SVGFunc: b.Icon, Style: core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize)}, StyleFunc: func() core.Style { return core.Style{Color: tint()} }},
 		},
 	}
 	if tip == "" {

@@ -8,7 +8,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type historyThemeKey struct {
@@ -230,7 +229,7 @@ func HistoryPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 							ed.SetHistoryPanelOpen(false)
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.X, 14, func() core.Color { return pal().TextMuted }),
+							core.Icon{SVG: lucide.X(), Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}, StyleFunc: func() core.Style { return core.Style{Color: pal().TextMuted} }},
 						},
 					},
 				},
@@ -266,7 +265,7 @@ func HistoryPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 							Gap:        8,
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Eye, 15, func() core.Color { return pal().Accent.Fg }),
+							core.Icon{SVG: lucide.Eye(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15)}, StyleFunc: func() core.Style { return core.Style{Color: pal().Accent.Fg} }},
 							core.Text{
 								TestID: "history-panel-preview-label",
 								ContentFunc: func() string {
@@ -877,7 +876,7 @@ func viewportHistoryPreviewBannerView(cx *core.Scope, ed *Editor, rev *core.Sign
 							}
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Eye, 15, func() core.Color { return pal().Accent.Fg }),
+							core.Icon{SVG: lucide.Eye(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15)}, StyleFunc: func() core.Style { return core.Style{Color: pal().Accent.Fg} }},
 							core.Text{
 								TestID: "history-preview-banner-text",
 								ContentFunc: func() string {

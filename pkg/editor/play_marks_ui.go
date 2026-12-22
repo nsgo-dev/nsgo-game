@@ -242,8 +242,8 @@ func playModeBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 						},
 					},
 					// Right: Movie, Mark ⌥F [N], Something looks wrong ⌘L, Stop
-					ui.HStack{
-						Gap: 8,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							base.Button{
 								TestID: "play-movie-btn",
@@ -941,8 +941,8 @@ func playInspectorTabBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 			BorderColor:    pal.Line,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 2,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2},
 				Children: []core.Node{
 					tabBtn("play-tab-inspector", ed.T("playMarks.tab.inspector"), PlayTabInspector),
 					tabBtn("play-tab-agent", ed.T("playMarks.tab.agent"), PlayTabAgent),

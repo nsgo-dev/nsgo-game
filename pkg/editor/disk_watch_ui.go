@@ -117,10 +117,10 @@ func diskConflictBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 				BorderColor:    ui.Alpha(colors.Warn(), 0.45),
 			},
 			Children: []core.Node{
-				ui.HStack{
-					Gap: 8,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
-						ui.Icon(lucide.TriangleAlert, 14, colors.Warn),
+						core.Icon{SVG: lucide.TriangleAlert(), Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}, StyleFunc: func() core.Style { return core.Style{Color: colors.Warn()} }},
 						core.Text{
 							TestID:  "disk-conflict-message",
 							Content: conflict.Summary,
@@ -128,8 +128,8 @@ func diskConflictBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 						},
 					},
 				},
-				ui.HStack{
-					Gap:      6,
+				core.View{
+					Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: actions,
 				},
 			},
@@ -194,8 +194,8 @@ func diskComparePanelView(_ *core.Scope, ed *Editor, conflict DiskConflict, colo
 						},
 					},
 				},
-				ui.HStack{
-					Gap: 4,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 					Children: []core.Node{
 						ui.Button{
 							TestID:   "disk-conflict-mine-" + id,
@@ -309,10 +309,10 @@ func diskReloadNoticeView(_ *core.Scope, ed *Editor, _ *core.Signal[uint64], not
 				BorderColor:    colors.Line(),
 			},
 			Children: []core.Node{
-				ui.HStack{
-					Gap: 8,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
-						ui.Icon(lucide.RefreshCw, 13, colors.Muted),
+						core.Icon{SVG: lucide.RefreshCw(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13)}, StyleFunc: func() core.Style { return core.Style{Color: colors.Muted()} }},
 						core.Text{
 							TestID:  "disk-reload-message",
 							Content: notice.Summary,
@@ -320,8 +320,8 @@ func diskReloadNoticeView(_ *core.Scope, ed *Editor, _ *core.Signal[uint64], not
 						},
 					},
 				},
-				ui.HStack{
-					Gap:      6,
+				core.View{
+					Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: actions,
 				},
 			},

@@ -685,8 +685,8 @@ func sceneInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				ed.notify()
 			},
 		}),
-		ui.HStack{
-			Gap: 6,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				ui.Button{
 					TestID:   "inspector-scene-open-env",

@@ -1100,7 +1100,7 @@ func flamegraphMainView(cx *core.Scope, st *State, p theme.Palette, snap *core.M
 							hit := hitTestFlamegraph(lastLayout, float32(ev.Position.X), float32(ev.Position.Y))
 							st.SetFlameSelected(hit)
 						},
-						OnWheel: func(ev core.WheelEvent) {
+						OnWheel: func(ev core.WheelEvent) bool {
 							anchor := 0.5
 							if canvasW > 0 {
 								anchor = float64(ev.Position.X) / float64(canvasW)
@@ -1112,6 +1112,7 @@ func flamegraphMainView(cx *core.Scope, st *State, p theme.Palette, snap *core.M
 							} else if ev.Delta.X != 0 {
 								st.PanFlame(float64(ev.Delta.X) / 200.0)
 							}
+							return true
 						},
 						Children: []core.Node{
 							core.Canvas{

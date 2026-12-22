@@ -1333,8 +1333,8 @@ func audioMixerPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 		"mixer-master-row",
 		ed.T("audioMixer.master"),
 		ed.T("audioMixer.output"),
-		ui.HStack{
-			Gap: 8,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 			Children: []core.Node{
 				core.View{
 					Style: core.Style{Width: core.Pt(160)},
@@ -1498,8 +1498,8 @@ func audioMixerPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 			BorderColor: pal.Line,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{FlexGrow: 1},
@@ -1840,8 +1840,8 @@ func mixerEffectRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], pal th
 	}
 
 	paramField := func(testID, lbl, caption string, minV, maxV, step float64, read func(project.Effect) float64, write func(*project.Effect, float64)) core.Node {
-		return ui.HStack{
-			Gap: 4,
+		return core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 			Children: []core.Node{
 				core.Text{Content: caption, Style: core.Style{FontSize: 11, Color: pal.TextFaint}},
 				core.View{
@@ -2524,8 +2524,8 @@ func mixerEffectRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], pal th
 			BorderColor:  pal.Line,
 		},
 		Children: []core.Node{
-			ui.HStack{
-				Gap: 8,
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.Text{
 						TestID:  fmt.Sprintf("mixer-effect-%d-title", ei),

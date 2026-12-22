@@ -578,11 +578,12 @@ func (c *Controller) onMouseLeave(core.MouseEvent) {
 	}
 }
 
-func (c *Controller) onWheel(ev core.WheelEvent) {
+func (c *Controller) onWheel(ev core.WheelEvent) bool {
 	if ev.Delta.Y == 0 {
-		return
+		return true
 	}
 	c.Scene.Orbit.Zoom(float32(ev.Delta.Y) * wheelZoomSensitivity)
+	return true
 }
 
 // onTouch orbits the camera while exactly one finger is down; two or more fingers belong to the pinch, which onPinch follows.

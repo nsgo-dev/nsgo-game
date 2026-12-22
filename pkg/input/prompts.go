@@ -283,10 +283,11 @@ func (t *DeviceTracker) Attach(v *core.View) {
 	} else {
 		v.OnContextMenu = t.OnContextMenu
 	}
+	// The tracker only observes a scroll: the previous handler decides whether the view uses it, and with none the scroll views around the view take it.
 	if prev := v.OnWheel; prev != nil {
-		v.OnWheel = func(ev core.WheelEvent) { t.OnWheel(ev); prev(ev) }
+		v.OnWheel = func(ev core.WheelEvent) bool { t.OnWheel(ev); return prev(ev) }
 	} else {
-		v.OnWheel = t.OnWheel
+		v.OnWheel = func(ev core.WheelEvent) bool { t.OnWheel(ev); return false }
 	}
 	if prev := v.OnKeyDown; prev != nil {
 		v.OnKeyDown = func(ev core.KeyEvent) bool { t.OnKey(ev); return prev(ev) }

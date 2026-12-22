@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -1656,10 +1657,11 @@ func (b *GPUBoneTexture) updateMatrices(dev *gpu.Device, jointCount int, matrice
 		for i := range matrices {
 			putMat4(b.texScratch[i*64:], &matrices[i])
 		}
+		// WriteTexture takes its bytes over, and the next call refills texScratch, so the upload gets its own copy.
 		dev.WriteTexture(b.tex, gpu.TextureCopy{
 			Texture: b.tex,
 			OriginY: uint32(rowStart),
-		}, b.texScratch, gpu.DataLayout{
+		}, slices.Clone(b.texScratch), gpu.DataLayout{
 			BytesPerRow:  b.texW * 16,
 			RowsPerImage: uint32(rowsNeeded),
 		})

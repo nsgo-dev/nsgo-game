@@ -167,8 +167,8 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 							ed.notify()
 						},
 					}),
-					ui.HStack{
-						Gap: 6,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							ui.Button{
 								TestID:  "bake3d-run-lightmaps",
@@ -227,8 +227,8 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 							ed.notify()
 						},
 					}),
-					row(ed.T("bake3d.renderSize"), ui.HStack{
-						Gap: 6,
+					row(ed.T("bake3d.renderSize"), core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							ui.NumberInput{
 								TestID:   "bake3d-render-w",

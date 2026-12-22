@@ -475,7 +475,7 @@ func multiInspectorFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 				},
 				func(v float64) { ed.report(ed.SetSelectedOriginY(float32(v))) },
 			)),
-			fieldRow(ed.T("inspector.flip"), ui.HStack{Gap: 12, Children: []core.Node{
+			fieldRow(ed.T("inspector.flip"), core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
 				multiBoolFieldWithText("inspector-flip-x", "X", "X", rev, disabled,
 					func() (bool, bool) {
 						return multiBool(liveObjs(), func(o *sceneformat.ObjectDoc) bool { return o.FlipX })
@@ -978,7 +978,7 @@ func multiRegisteredFieldControl(
 				},
 			)
 		}
-		return ui.HStack{Gap: 4, Children: []core.Node{
+		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}, Children: []core.Node{
 			sub("x", "X", func(p sceneformat.Point) float64 { return p.X }, func(p sceneformat.Point, v float64) sceneformat.Point { p.X = v; return p }),
 			sub("y", "Y", func(p sceneformat.Point) float64 { return p.Y }, func(p sceneformat.Point, v float64) sceneformat.Point { p.Y = v; return p }),
 		}}
@@ -1081,7 +1081,7 @@ func multiRegisteredFieldControl(
 				},
 			)
 		}
-		return ui.HStack{Gap: 4, Children: []core.Node{
+		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}, Children: []core.Node{
 			sub("x", "X", 0),
 			sub("y", "Y", 1),
 			sub("z", "Z", 2),

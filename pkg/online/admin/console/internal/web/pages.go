@@ -278,7 +278,7 @@ func (a *app) auditPage(cx *core.Scope) core.Node {
 	return core.View{Style: core.Style{Gap: 16}, Children: []core.Node{
 		pageTitle(locales.NavAudit(cx)),
 		picks,
-		ui.Textf(func() string { return locales.AuditOf(cx, serviceLabel(cx, svc.Get())) }, 13, 0, ui.ColorsOf(cx).Muted),
+		core.Text{ContentFunc: func() string { return locales.AuditOf(cx, serviceLabel(cx, svc.Get())) }, Style: core.Style{FontSize: 13}, StyleFunc: func() core.Style { return core.Style{Color: ui.ColorsOf(cx).Muted()} }},
 		row(
 			field(locales.ColActor(cx), "op:ada", "audit-actor", actor),
 			field(locales.ColAction(cx), "accounts.suspend", "audit-action", action),

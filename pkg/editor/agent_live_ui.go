@@ -478,7 +478,7 @@ func toolbarAgentPillView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 							BorderColor:  p.Warning.Edge,
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Clock, 13, func() core.Color { return p.Warning.Fg }),
+							core.Icon{SVG: lucide.Clock(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13)}, StyleFunc: func() core.Style { return core.Style{Color: p.Warning.Fg} }},
 							core.Text{
 								TestID:   "header-agent-pill-text",
 								Content:  text,

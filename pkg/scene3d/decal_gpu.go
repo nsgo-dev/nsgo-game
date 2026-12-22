@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -645,10 +646,11 @@ func (r *GPUDecalRenderer) UploadTextureRGBA(id uint32, width, height uint32, rg
 	if err != nil {
 		return err
 	}
+	// WriteTexture takes its bytes over; the caller keeps rgba and may reuse it as soon as this returns.
 	r.dev.WriteTexture(
 		tex,
 		gpu.TextureCopy{Texture: tex},
-		rgba,
+		slices.Clone(rgba),
 		gpu.DataLayout{BytesPerRow: width * 4, RowsPerImage: height},
 	)
 	grp, err := r.dev.CreateBindGroupDesc(r.cx, gpu.BindGroupDesc{
@@ -694,7 +696,8 @@ func (r *GPUDecalRenderer) UploadNormalMapRGBA(id uint32, width, height uint32, 
 	if err != nil {
 		return err
 	}
-	r.dev.WriteTexture(tex, gpu.TextureCopy{Texture: tex}, rgba, gpu.DataLayout{BytesPerRow: width * 4, RowsPerImage: height})
+	// WriteTexture takes its bytes over; the caller keeps rgba and may reuse it as soon as this returns.
+	r.dev.WriteTexture(tex, gpu.TextureCopy{Texture: tex}, slices.Clone(rgba), gpu.DataLayout{BytesPerRow: width * 4, RowsPerImage: height})
 	r.releaseNormalEntry(id)
 	r.normals[id] = decalNormalEntry{owned: tex}
 	return r.refreshReliefGroup(id)

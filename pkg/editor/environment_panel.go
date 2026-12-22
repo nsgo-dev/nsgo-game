@@ -54,8 +54,8 @@ func EnvironmentPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 									Color:      colors.Text(),
 								},
 							},
-							ui.HStack{
-								Gap: 6,
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 								Children: []core.Node{
 									ui.Button{
 										TestID:  "env-bake-probes",
@@ -2661,8 +2661,8 @@ func camera3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string,
 				mutate(func(c *sceneformat.Camera3DDoc) { c.Current = on })
 			},
 		}),
-		ui.HStack{
-			Gap: 6,
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 			Children: []core.Node{
 				ui.ToggleButton{
 					TestID: "inspector-cam3d-look",

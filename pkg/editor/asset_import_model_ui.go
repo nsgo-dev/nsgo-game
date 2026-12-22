@@ -152,14 +152,15 @@ func modelImportPreviewSection(
 				middlePan = false
 			}
 		},
-		OnWheel: func(ev core.WheelEvent) {
+		OnWheel: func(ev core.WheelEvent) bool {
 			if ev.Delta.Y == 0 {
-				return
+				return true
 			}
 			factor := float32(math.Pow(1.0015, float64(-ev.Delta.Y)))
 			if factor > 0 {
 				ed.ZoomModelPreview(factor)
 			}
+			return true
 		},
 		OnPinch: func(ev core.GestureEvent) {
 			switch ev.Phase {
@@ -196,8 +197,8 @@ func modelImportPreviewSection(
 		},
 	}
 
-	previewControls := ui.HStack{
-		Gap: 6,
+	previewControls := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 		Children: []core.Node{
 			core.Text{
 				TestID: "import-model-preview-info",
@@ -351,8 +352,8 @@ func modelImportPreviewSection(
 						ed.report(ed.SelectModelPreviewAnimation(relPath, idx))
 					},
 				},
-				ui.HStack{
-					Gap: 4,
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
 					Children: []core.Node{
 						ui.Button{
 							TestID: "import-model-anim-play",
