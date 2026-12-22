@@ -422,6 +422,45 @@ func TestCloth3DMeshFirstStepStartsFromBuildPose(t *testing.T) {
 	}
 }
 
+// TestCloth3DMeshFloatingOriginRebase checks that a floating-origin rebase moves a mesh cloth's anchor poses with the scene: a waist vertex pinned to still hips stays on them through the shift instead of sweeping back across the delta during the next steps.
+func TestCloth3DMeshFloatingOriginRebase(t *testing.T) {
+	built, err := buildSkirtScene(t, skirtCloth, "")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "skirt-rebase"})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	cloth := built.Cloths["skirt"]
+	built.SimulateTo(16666667)
+
+	// Shift the hero as Scene.ShiftOrigin shifts the root's children, then rebase the caches.
+	delta := math3d.Vec3{X: 100}
+	hero := built.Node("hero")
+	tr := hero.Local
+	tr.Pos = tr.Pos.Add(delta)
+	hero.SetLocal(tr)
+	r.RebaseOrigin(nil, delta)
+	// Two steps in one call, so the first one poses the anchors halfway between the stored poses.
+	built.SimulateTo(3 * 16666667)
+	if cloth.Steps() != 3 {
+		t.Fatalf("Steps = %d, want 3", cloth.Steps())
+	}
+
+	waist := cloth.SoftWorld.Particles[cloth.Particles[0]]
+	rest, _ := skirtAnchor(math3d.Mat4Identity(), 0, 0)
+	if got := waist.Pos.X - rest.X; math.Abs(float64(got)-100) > 1e-3 {
+		t.Fatalf("waist vertex at %v along X after the rebase, want on the hips 100 m away", got)
+	}
+	if got := waist.PrevPos.X - rest.X; math.Abs(float64(got)-100) > 1e-3 {
+		t.Fatalf("waist vertex started its last substep at %v along X, want on the rebased hips at 100", got)
+	}
+}
+
 // TestCloth3DMeshKeepsGLTFMaterialPointers checks that a mesh cloth keeping its glTF material is still reached by the model's material animation pointers.
 func TestCloth3DMeshKeepsGLTFMaterialPointers(t *testing.T) {
 	red := []gltf.PointerSample{{Pointer: "/materials/0/pbrMetallicRoughness/baseColorFactor", Values: []float32{1, 0, 0, 1}}}

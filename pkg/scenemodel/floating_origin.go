@@ -174,6 +174,13 @@ func (b *Built) shiftOriginCaches(delta math3d.Vec3) {
 					c.worldToLocal = inv
 				}
 			}
+			if c.mesh != nil {
+				for _, pose := range []clothPose{c.mesh.from, c.mesh.to} {
+					for k := range pose.pos {
+						pose.pos[k] = pose.pos[k].Add(delta)
+					}
+				}
+			}
 		}
 	}
 }
