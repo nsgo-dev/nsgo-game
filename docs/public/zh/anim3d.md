@@ -214,8 +214,8 @@ springs.Reset() // 传送时清除累积速度
 对于携带 `VRMC_vrm`（`specVersion: "1.0"`）的 `.vrm` / glTF 文档，`anim3d` 提供无 GPU 依赖的无头虚拟形象辅助能力：
 
 - **人形重定向（`BoneMapFromVRM`、`VRMHumanBoneNode`）**：直接从 `doc.VRM.Humanoid.HumanBones` 构建 `ProfileHumanoid` 类型的 `BoneMap`（省略 `chest` 时自动用 `upperChest` 回退映射到 `Chest`），使任意 BVH 或 glTF 动画片段都能直接接入 `anim3d.Retarget` 与 `anim3d.Library`。
-- **表情求值（`NewVRMExpressionState`）**：维护预设与自定义表情权重（`SetWeight`、`Weight`、`Reset`），按 VRM 1.0 规范执行 `IsBinary` 二值阈值（`>= 0.5 -> 1`）、`overrideBlink` / `overrideLookAt` / `overrideMouth` 的 `block` 与 `blend` 抑制规则，以及累加变形目标权重、材质颜色绑定与纹理变换绑定，输出 `VRMExpressionEval`。
-- **视线追踪（`NewVRMLookAtEvaluator`）**：将世界空间目标相对头部骨骼 `OffsetFromHeadBone` 转换到头部局部偏航/俯仰角，经 VRM 1.0 非对称水平内/外侧与垂直上/下范围曲线映射后，按 `type: "bone"` 输出左右眼骨骼增量四元数，或按 `type: "expression"` 输出 `lookLeft`/`lookRight`/`lookUp`/`lookDown` 表情权重，并遵循 `VRMExpressionEval.LookAtOverrideScale` 缩放。
+- **表情求值（`NewVRMExpressionState`）**：维护预设与自定义表情权重（`SetWeight`、`Weight`、`Reset`），按 VRM 1.0 规范执行 `IsBinary` 二值阈值（`>= 0.5 -> 1`）、`overrideBlink` / `overrideLookAt` / `overrideMouth` 的 `block` 与 `blend` 抑制规则，以及累加变形目标权重、材质颜色绑定与纹理变换绑定，输出 `VRMExpressionResult`。
+- **视线追踪（`NewVRMLookAtEvaluator`）**：将世界空间目标相对头部骨骼 `OffsetFromHeadBone` 转换到头部局部偏航/俯仰角，经 VRM 1.0 非对称水平内/外侧与垂直上/下范围曲线映射后，按 `type: "bone"` 输出左右眼骨骼增量四元数，或按 `type: "expression"` 输出 `lookLeft`/`lookRight`/`lookUp`/`lookDown` 表情权重，并遵循 `VRMExpressionResult.LookAtOverrideScale` 缩放。
 
 ### 修改器栈
 

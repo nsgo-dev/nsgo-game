@@ -833,26 +833,36 @@ const mtoonUniformSize = 7 * 16 // 112 bytes
 
 type mtoonTexKey [mtoonTexCount]*Texture
 
-type mtoonPartGPU struct {
-	matSlot uint32
-	texKey  mtoonTexKey
-	uniform *gpu.Buffer
-	mapTex  *gpu.Texture
+type sharedMToonMaps struct {
+	key     mtoonTexKey
+	tex     *gpu.Texture
 	sampler *sharedSampler
-	group   *gpu.BindGroup
 	layers  [mtoonTexCount]float32
 	bytes   uint64
+	refs    int
+}
+
+type mtoonPartGPU struct {
+	matSlot  uint32
+	mat      *sharedMaterial
+	matGroup *gpu.BindGroup
+	texKey   mtoonTexKey
+	uniform  *gpu.Buffer
+	maps     *sharedMToonMaps
+	group    *gpu.BindGroup
 }
 
 // drawsMToonExtended reports whether m needs the extended MToon pipeline
-// (shadeMultiplyTexture, shadingShiftTexture, matcapTexture, rimMultiplyTexture,
-// colored parametric rim, GI equalization, or UV animation).
+// (shadeColor/shadeMultiplyTexture, shadingShiftTexture, matcapTexture,
+// rimMultiplyTexture, colored parametric rim, rimLightingMix, GI equalization,
+// or UV animation).
 func drawsMToonExtended(m *Material) bool {
 	if !drawsToon(m) {
 		return false
 	}
 	t := &m.Toon
 	return t.ShadeMultiplyTexture != nil ||
+		t.ShadeColor != (math3d.Vec3{}) ||
 		t.ShadingShiftTexture != nil ||
 		t.MatcapTexture != nil ||
 		t.RimMultiplyTexture != nil ||
@@ -861,6 +871,7 @@ func drawsMToonExtended(m *Material) bool {
 		t.UVAnimationScrollY != 0 ||
 		t.UVAnimationRotation != 0 ||
 		t.GIEqualization > 0 ||
+		t.RimLightingMix > 0 ||
 		t.RimColor != (math3d.Vec3{})
 }
 
@@ -882,7 +893,7 @@ func encodeMToonUniform(m *Material, layers [mtoonTexCount]float32, dst []byte) 
 	}
 	t := &m.Toon
 	hasShadeDirect := float32(0)
-	if t.ShadeMultiplyTexture != nil {
+	if t.ShadeMultiplyTexture != nil || t.ShadeColor != (math3d.Vec3{}) {
 		hasShadeDirect = 1
 	}
 	hasRimColor := float32(0)
@@ -914,8 +925,8 @@ func encodeMToonUniform(m *Material, layers [mtoonTexCount]float32, dst []byte) 
 		t.UVAnimationScrollX, t.UVAnimationScrollY, t.UVAnimationRotation, t.UVAnimationTime,
 		// layers: shade, shift, matcap, rim (each layer+1, 0 when absent)
 		layers[mtoonTexShade], layers[mtoonTexShift], layers[mtoonTexMatcap], layers[mtoonTexRim],
-		// layers2: uv_mask (layer+1, 0 when absent)
-		layers[mtoonTexUVMask], 0, 0, 0,
+		// layers2: x=uv_mask (layer+1, 0 when absent), y=rim_lighting_mix in [0, 1]
+		layers[mtoonTexUVMask], toonUnit(t.RimLightingMix), 0, 0,
 	}
 	for i, v := range vals {
 		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
@@ -962,9 +973,10 @@ fn sm_mtoon_sample_layer(layer: f32, uv: vec2<f32>, def: vec4<f32>) -> vec4<f32>
 const mtoonFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	let uv_mask = sm_mtoon_sample_layer(mtoon.layers2.x, in.uv, vec4<f32>(1.0, 1.0, 1.0, 1.0)).b;
+	let uv_mask = sm_mtoon_sample_layer(mtoon.layers2.x, fract(in.uv), vec4<f32>(1.0, 1.0, 1.0, 1.0)).b;
 	var anim_uv = in.uv;
 	let uv_time = mtoon.uv_anim.w;
+	var uv_animated = false;
 	if (uv_time != 0.0 && (mtoon.uv_anim.x != 0.0 || mtoon.uv_anim.y != 0.0 || mtoon.uv_anim.z != 0.0)) {
 		let t = uv_time * uv_mask;
 		let angle = mtoon.uv_anim.z * t;
@@ -975,16 +987,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 			anim_uv = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca) + vec2<f32>(0.5, 0.5);
 		}
 		anim_uv = anim_uv + vec2<f32>(mtoon.uv_anim.x * t, mtoon.uv_anim.y * t);
+		uv_animated = true;
 	}
+	let map_uv = select(anim_uv, fract(anim_uv), uv_animated);
 
 	// Sample every texture in uniform control flow before discards.
 	let texel = sample_base_color(anim_uv, in.local_pos, in.local_normal);
 	let emissive_texel = sample_emissive(anim_uv, in.local_pos, in.local_normal);
 	let face_map_right = textureSample(occlusion_tex, occlusion_samp, anim_uv).r;
 	let face_map_left = textureSample(occlusion_tex, occlusion_samp, vec2<f32>(1.0 - anim_uv.x, anim_uv.y)).r;
-	let shade_raw = sm_mtoon_sample_layer(mtoon.layers.x, anim_uv, vec4<f32>(1.0, 1.0, 1.0, 1.0));
-	let shift_val = sm_mtoon_sample_layer(mtoon.layers.y, anim_uv, vec4<f32>(0.0, 0.0, 0.0, 1.0)).r;
-	let rim_raw = sm_mtoon_sample_layer(mtoon.layers.w, anim_uv, vec4<f32>(1.0, 1.0, 1.0, 1.0));
+	let shade_raw = sm_mtoon_sample_layer(mtoon.layers.x, map_uv, vec4<f32>(1.0, 1.0, 1.0, 1.0));
+	let shift_val = sm_mtoon_sample_layer(mtoon.layers.y, map_uv, vec4<f32>(0.0, 0.0, 0.0, 1.0)).r;
+	let rim_raw = sm_mtoon_sample_layer(mtoon.layers.w, map_uv, vec4<f32>(1.0, 1.0, 1.0, 1.0));
 
 	var n = normalize(in.world_normal);
 	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
@@ -1057,16 +1071,36 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, toon, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
+	var sh_gi_contrib = vec3<f32>(0.0, 0.0, 0.0);
 	if (probe_ibl.params.x > 0.0) {
 		let sh_dir = evaluate_probe_irradiance_sh(n);
 		let sh_uni = max(probe_ibl.sh[0].xyz * 0.28209479, vec3<f32>(0.0, 0.0, 0.0));
 		let sh_gi = mix(sh_dir, sh_uni, mtoon.matcap_gi.w);
-		lit = lit + base.rgb * (sh_gi * (0.31830989 * probe_ibl.params.x * ssao));
+		sh_gi_contrib = sh_gi * (0.31830989 * probe_ibl.params.x * ssao);
+		lit = lit + base.rgb * sh_gi_contrib;
 	}
 	if (mtoon.shift_rimlift.z > 0.5) {
 		let rim_fresnel = pow(clamp(1.0 - clamp(dot(n, view_dir), 0.0, 1.0) + mtoon.shift_rimlift.y, 0.0, 1.0), max(mtoon.rim_params.w, 0.00001));
 		let rim_lin = select(vec3<f32>(1.0, 1.0, 1.0), sm_mtoon_srgb_to_linear(rim_raw.rgb), mtoon.layers.w > 0.5);
-		lit = lit + mtoon.rim_params.xyz * rim_lin * rim_fresnel;
+		var rim_light = lights.ambient.xyz * ssao + sh_gi_contrib;
+		let dir_count = lights.counts.x;
+		for (var di: u32 = 0u; di < 4u; di = di + 1u) {
+			if (di >= dir_count) {
+				break;
+			}
+			if (!light_mask_matches(light_mask_u32(lights.dir_masks, di), pbr_draw.visibility.x)) {
+				continue;
+			}
+			let dl = lights.directional[di];
+			var vis: f32 = 1.0;
+			if (di == 0u) {
+				vis = dir_vis;
+			}
+			let dl_band = sm_toon_band(dot(n, dl.to_light.xyz), vis, toon);
+			rim_light = rim_light + dl.color.xyz * dl_band;
+		}
+		let rim_mix = mix(vec3<f32>(1.0, 1.0, 1.0), rim_light, mtoon.layers2.y);
+		lit = lit + mtoon.rim_params.xyz * rim_lin * rim_fresnel * rim_mix;
 	} else if (rim_strength > 0.0) {
 		let rim = sm_toon_smoothstep(0.61, 0.69, 1.0 - clamp(dot(n, view_dir), 0.0, 1.0));
 		lit = lit + vec3<f32>(rim_strength * rim);
@@ -1281,6 +1315,50 @@ func (r *Renderer) buildMToonMapArray(obj string, ts mtoonTexKey) (*gpu.Texture,
 	return tex, ss, layerFloats, totalBytes, nil
 }
 
+func (r *Renderer) acquireMToonMaps(obj string, ts mtoonTexKey) (*sharedMToonMaps, error) {
+	if r.mtoonMapCache == nil {
+		r.mtoonMapCache = make(map[mtoonTexKey]*sharedMToonMaps)
+	}
+	if cached, ok := r.mtoonMapCache[ts]; ok {
+		cached.refs++
+		return cached, nil
+	}
+	tex, ss, layers, bytes, err := r.buildMToonMapArray(obj, ts)
+	if err != nil {
+		return nil, err
+	}
+	mm := &sharedMToonMaps{
+		key:     ts,
+		tex:     tex,
+		sampler: ss,
+		layers:  layers,
+		bytes:   bytes,
+		refs:    1,
+	}
+	r.mtoonMapCache[ts] = mm
+	return mm, nil
+}
+
+func (r *Renderer) releaseMToonMaps(mm *sharedMToonMaps) error {
+	if mm == nil {
+		return nil
+	}
+	mm.refs--
+	if mm.refs > 0 {
+		return nil
+	}
+	delete(r.mtoonMapCache, mm.key)
+	var err error
+	if mm.tex != nil {
+		err = errors.Join(err, mm.tex.Close())
+	}
+	if mm.sampler != nil {
+		r.releaseSampler(mm.sampler)
+	}
+	r.residentTextureBytes -= min(r.residentTextureBytes, mm.bytes)
+	return err
+}
+
 func (r *Renderer) closeMToonPart(mp *mtoonPartGPU) error {
 	if mp == nil {
 		return nil
@@ -1291,15 +1369,22 @@ func (r *Renderer) closeMToonPart(mp *mtoonPartGPU) error {
 	}
 	if mp.uniform != nil {
 		err = errors.Join(err, mp.uniform.Close())
+		r.residentBufferBytes -= min(r.residentBufferBytes, mtoonUniformSize)
 	}
-	if mp.mapTex != nil {
-		err = errors.Join(err, mp.mapTex.Close())
+	if mp.maps != nil {
+		err = errors.Join(err, r.releaseMToonMaps(mp.maps))
 	}
-	if mp.sampler != nil {
-		r.releaseSampler(mp.sampler)
-	}
-	r.residentTextureBytes -= min(r.residentTextureBytes, mp.bytes)
 	return err
+}
+
+func (r *Renderer) releaseMToonPart(p *Part) {
+	if r == nil || p == nil || r.mtoonParts == nil {
+		return
+	}
+	if mp, ok := r.mtoonParts[p]; ok {
+		_ = r.closeMToonPart(mp)
+		delete(r.mtoonParts, p)
+	}
 }
 
 func (r *Renderer) syncMToonPart(pr *partRecord, matSlot uint32, writeGPU bool) error {
@@ -1307,7 +1392,7 @@ func (r *Renderer) syncMToonPart(pr *partRecord, matSlot uint32, writeGPU bool) 
 		return nil
 	}
 	sm := r.materials[matSlot]
-	if sm == nil {
+	if sm == nil || sm.state != resReady {
 		return nil
 	}
 	if err := r.ensureMToonTexLayout(); err != nil {
@@ -1318,16 +1403,16 @@ func (r *Renderer) syncMToonPart(pr *partRecord, matSlot uint32, writeGPU bool) 
 	}
 	ts := mtoonTextures(&pr.part.Material.Toon)
 	mp := r.mtoonParts[pr.part]
-	if mp == nil || mp.texKey != ts || mp.matSlot != matSlot {
+	if mp == nil || mp.texKey != ts || mp.matSlot != matSlot || mp.mat != sm || mp.matGroup != sm.group {
 		if mp != nil {
 			_ = r.closeMToonPart(mp)
 			delete(r.mtoonParts, pr.part)
 		}
-		tex, ss, layers, bytes, err := r.buildMToonMapArray(pr.drawable.Object, ts)
+		mm, err := r.acquireMToonMaps(pr.drawable.Object, ts)
 		if err != nil {
 			return err
 		}
-		enc := encodeMToonUniform(&pr.part.Material, layers, nil)
+		enc := encodeMToonUniform(&pr.part.Material, mm.layers, nil)
 		buf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.mtoon.u.%s", r.label, pr.drawable.Object),
 			Size:     mtoonUniformSize,
@@ -1336,16 +1421,15 @@ func (r *Renderer) syncMToonPart(pr *partRecord, matSlot uint32, writeGPU bool) 
 			Retained: r.opts.Retained,
 		})
 		if err != nil {
-			_ = tex.Close()
-			r.releaseSampler(ss)
-			r.residentTextureBytes -= min(r.residentTextureBytes, bytes)
+			_ = r.releaseMToonMaps(mm)
 			return err
 		}
+		r.residentBufferBytes += mtoonUniformSize
 		baseCount := uint32(2 * (1 + materialMapCount))
 		entries := append(r.materialBaseEntries(sm),
 			gpu.BindGroupEntry{Binding: baseCount, Buffer: buf, Size: mtoonUniformSize},
-			gpu.BindGroupEntry{Binding: baseCount + 1, Texture: tex},
-			gpu.BindGroupEntry{Binding: baseCount + 2, Sampler: ss.gpu.Sampler()},
+			gpu.BindGroupEntry{Binding: baseCount + 1, Texture: mm.tex},
+			gpu.BindGroupEntry{Binding: baseCount + 2, Sampler: mm.sampler.gpu.Sampler()},
 		)
 		bg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 			Label:   fmt.Sprintf("%s.mtoon.bg.%s", r.label, pr.drawable.Object),
@@ -1354,27 +1438,25 @@ func (r *Renderer) syncMToonPart(pr *partRecord, matSlot uint32, writeGPU bool) 
 		})
 		if err != nil {
 			_ = buf.Close()
-			_ = tex.Close()
-			r.releaseSampler(ss)
-			r.residentTextureBytes -= min(r.residentTextureBytes, bytes)
+			r.residentBufferBytes -= min(r.residentBufferBytes, mtoonUniformSize)
+			_ = r.releaseMToonMaps(mm)
 			return err
 		}
 		mp = &mtoonPartGPU{
-			matSlot: matSlot,
-			texKey:  ts,
-			uniform: buf,
-			mapTex:  tex,
-			sampler: ss,
-			group:   bg,
-			layers:  layers,
-			bytes:   bytes,
+			matSlot:  matSlot,
+			mat:      sm,
+			matGroup: sm.group,
+			texKey:   ts,
+			uniform:  buf,
+			maps:     mm,
+			group:    bg,
 		}
 		r.mtoonParts[pr.part] = mp
 		return nil
 	}
 	if writeGPU {
 		var scratch [mtoonUniformSize]byte
-		enc := encodeMToonUniform(&pr.part.Material, mp.layers, scratch[:])
+		enc := encodeMToonUniform(&pr.part.Material, mp.maps.layers, scratch[:])
 		r.dev.WriteBuffer(mp.uniform, 0, enc)
 	}
 	return nil
@@ -1394,6 +1476,12 @@ func (r *Renderer) closeMToonResources() error {
 		delete(r.mtoonParts, p)
 	}
 	r.mtoonParts = nil
+	for k, mm := range r.mtoonMapCache {
+		mm.refs = 1
+		err = errors.Join(err, r.releaseMToonMaps(mm))
+		delete(r.mtoonMapCache, k)
+	}
+	r.mtoonMapCache = nil
 	for _, set := range r.mtoonPipes {
 		for _, p := range set {
 			if p != nil {

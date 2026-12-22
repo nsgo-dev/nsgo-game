@@ -418,6 +418,9 @@ func (d *Document) parseVRMMeta(rawMeta json.RawMessage, metaPath string) (VRMMe
 	if out.Authors, err = parseVRMStringSlice(rm.Authors, loaderr.Path(metaPath, "authors")); err != nil {
 		return VRMMeta{}, err
 	}
+	if len(out.Authors) == 0 {
+		return VRMMeta{}, loaderr.Errorf(loaderr.Path(metaPath, "authors"), fixVRMCVRM, "gltf: %s meta.authors must contain at least one author", ExtVRMCVRM)
+	}
 	if out.CopyrightInformation, err = parseVRMString(rm.CopyrightInformation, loaderr.Path(metaPath, "copyrightInformation"), false); err != nil {
 		return VRMMeta{}, err
 	}
@@ -440,7 +443,7 @@ func (d *Document) parseVRMMeta(rawMeta json.RawMessage, metaPath string) (VRMMe
 		}
 		out.ThumbnailImage = &imgIdx
 	}
-	if out.LicenseURL, err = parseVRMString(rm.LicenseURL, loaderr.Path(metaPath, "licenseUrl"), false); err != nil {
+	if out.LicenseURL, err = parseVRMString(rm.LicenseURL, loaderr.Path(metaPath, "licenseUrl"), true); err != nil {
 		return VRMMeta{}, err
 	}
 	if out.AvatarPermission, err = parseVRMEnumString(rm.AvatarPermission, loaderr.Path(metaPath, "avatarPermission"), "onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"); err != nil {
@@ -492,9 +495,15 @@ func (d *Document) parseVRMHumanoid(rawHum json.RawMessage, humPath string) (VRM
 	if err := json.Unmarshal(rh.HumanBones, &rawMap); err != nil {
 		return VRMHumanoid{}, loaderr.Errorf(hbPath, fixVRMCVRM, "gltf: parse %s humanBones: %w", ExtVRMCVRM, err)
 	}
+	if len(rawMap) == 0 {
+		return VRMHumanoid{}, loaderr.Errorf(hbPath, fixVRMCVRM, "gltf: %s humanoid.humanBones must not be empty", ExtVRMCVRM)
+	}
 	if len(rawMap) > maxVRMHumanBones {
 		return VRMHumanoid{}, loaderr.Errorf(hbPath, fixVRMCVRM, "gltf: %s humanBones has %d entries (limit %d)", ExtVRMCVRM, len(rawMap), maxVRMHumanBones)
 	}
+	// Every supplied bone name is validated against the 55-bone VRM 1.0 set and must
+	// reference a unique valid node. Partial subsets of the 17 spec-required bones are
+	// intentionally accepted so minimal avatars and focused unit fixtures load cleanly.
 
 	keys := make([]string, 0, len(rawMap))
 	for k := range rawMap {
@@ -585,6 +594,9 @@ func (d *Document) parseVRMExpressionMap(rawMapData json.RawMessage, mapPath str
 		}
 		if presetOnly && !validVRMPresetExpressions[name] {
 			return nil, loaderr.Errorf(ePath, fixVRMCVRM, "gltf: %s unknown preset expression %q", ExtVRMCVRM, name)
+		}
+		if !presetOnly && validVRMPresetExpressions[name] {
+			return nil, loaderr.Errorf(ePath, fixVRMCVRM, "gltf: %s custom expression %q collides with a VRM 1.0 preset name", ExtVRMCVRM, name)
 		}
 		expr, err := d.parseVRMExpression(rawMap[name], ePath)
 		if err != nil {

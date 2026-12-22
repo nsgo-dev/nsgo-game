@@ -200,6 +200,10 @@ func isVRMMouthExpression(name string) bool {
 	return name == "aa" || name == "ih" || name == "ou" || name == "ee" || name == "oh"
 }
 
+func isVRMProceduralExpression(name string) bool {
+	return isVRMBlinkExpression(name) || isVRMLookAtExpression(name) || isVRMMouthExpression(name)
+}
+
 // Evaluate computes final expression weights, override multipliers, and
 // morph/material/UV binds. Optional lookAtWeights (for lookUp/lookDown/lookLeft/lookRight
 // in expression lookAt mode) are added to any manually set weights before binary
@@ -257,32 +261,26 @@ func (s *VRMExpressionState) Evaluate(lookAtWeights map[string]float32) VRMExpre
 			}
 		}
 		rawWeights[i] = w
-		if w <= 0 {
+		if w <= 0 || isVRMProceduralExpression(item.name) {
 			continue
 		}
-		if !isVRMBlinkExpression(item.name) {
-			switch item.expr.OverrideBlink {
-			case gltf.VRMExpressionOverrideBlock:
-				blinkBlocked = true
-			case gltf.VRMExpressionOverrideBlend:
-				blinkBlendSum += w
-			}
+		switch item.expr.OverrideBlink {
+		case gltf.VRMExpressionOverrideBlock:
+			blinkBlocked = true
+		case gltf.VRMExpressionOverrideBlend:
+			blinkBlendSum += w
 		}
-		if !isVRMLookAtExpression(item.name) {
-			switch item.expr.OverrideLookAt {
-			case gltf.VRMExpressionOverrideBlock:
-				lookAtBlocked = true
-			case gltf.VRMExpressionOverrideBlend:
-				lookAtBlendSum += w
-			}
+		switch item.expr.OverrideLookAt {
+		case gltf.VRMExpressionOverrideBlock:
+			lookAtBlocked = true
+		case gltf.VRMExpressionOverrideBlend:
+			lookAtBlendSum += w
 		}
-		if !isVRMMouthExpression(item.name) {
-			switch item.expr.OverrideMouth {
-			case gltf.VRMExpressionOverrideBlock:
-				mouthBlocked = true
-			case gltf.VRMExpressionOverrideBlend:
-				mouthBlendSum += w
-			}
+		switch item.expr.OverrideMouth {
+		case gltf.VRMExpressionOverrideBlock:
+			mouthBlocked = true
+		case gltf.VRMExpressionOverrideBlend:
+			mouthBlendSum += w
 		}
 	}
 
@@ -311,6 +309,13 @@ func (s *VRMExpressionState) Evaluate(lookAtWeights map[string]float32) VRMExpre
 		}
 		if isVRMMouthExpression(item.name) {
 			w *= mouthMul
+		}
+		if item.expr.IsBinary {
+			if w >= 0.5 {
+				w = 1
+			} else {
+				w = 0
+			}
 		}
 		res.Weights[item.name] = w
 		if w <= 0 {
@@ -344,7 +349,7 @@ func (s *VRMExpressionState) Evaluate(lookAtWeights map[string]float32) VRMExpre
 			res.MorphWeights = append(res.MorphWeights, VRMEvaluatedMorphWeight{
 				Node:   k.node,
 				Index:  k.index,
-				Weight: w,
+				Weight: clamp01F32(w),
 			})
 		}
 		slices.SortFunc(res.MorphWeights, func(a, b VRMEvaluatedMorphWeight) int {
@@ -400,9 +405,9 @@ func NewVRMLookAtEvaluator(cfg *gltf.VRMLookAt) *VRMLookAtEvaluator {
 //
 // In VRM 1.0 coordinates (+Z forward, +Y up, +X avatar left), positive yaw turns
 // left and positive pitch tilts up. In bone mode, LeftEyeRot and RightEyeRot
-// are local delta quaternions to multiply onto each eye's rest local rotation.
-// In expression mode, ExpressionWeights maps "lookLeft", "lookRight", "lookUp",
-// and "lookDown" to weights in [0, 1].
+// are head-space delta quaternions to left-multiply onto each eye's rest local
+// rotation (delta.Mul(rest).Norm()). In expression mode, ExpressionWeights maps
+// "lookLeft", "lookRight", "lookUp", and "lookDown" to weights in [0, 1].
 func (e *VRMLookAtEvaluator) Evaluate(headWorld math3d.Mat4, targetWorld math3d.Vec3, overrideScale float32) VRMLookAtResult {
 	res := VRMLookAtResult{
 		LeftEyeRot:  math3d.QuatIdentity(),
@@ -493,11 +498,8 @@ func (e *VRMLookAtEvaluator) Evaluate(headWorld math3d.Mat4, targetWorld math3d.
 }
 
 func evalLookAtRange(inputDeg float32, rm gltf.VRMLookAtRangeMap) float32 {
-	if inputDeg <= 0 || !isFiniteFloat32(inputDeg) {
+	if inputDeg <= 0 || !isFiniteFloat32(inputDeg) || !isFiniteFloat32(rm.InputMaxValue) || !isFiniteFloat32(rm.OutputScale) || rm.InputMaxValue <= 0 {
 		return 0
-	}
-	if rm.InputMaxValue <= 0 {
-		return rm.OutputScale
 	}
 	t := min(inputDeg, rm.InputMaxValue) / rm.InputMaxValue
 	return t * rm.OutputScale

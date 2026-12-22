@@ -68,8 +68,12 @@ func makeVRMHumanoidDoc(t *testing.T, prefix string) *gltf.Document {
 		"extensions": map[string]any{
 			gltf.ExtVRMCVRM: map[string]any{
 				"specVersion": "1.0",
-				"meta":        map[string]any{"name": "Humanoid_" + prefix},
-				"humanoid":    map[string]any{"humanBones": humanBones},
+				"meta": map[string]any{
+					"name":       "Humanoid_" + prefix,
+					"authors":    []string{"Test"},
+					"licenseUrl": "https://vrm.dev/licenses/1.0/",
+				},
+				"humanoid": map[string]any{"humanBones": humanBones},
 			},
 		},
 	})
@@ -305,5 +309,136 @@ func TestVRMLookAtEvaluatorBoneAndExpressionModes(t *testing.T) {
 		!math3d.ApproxEqual(resExpr.ExpressionWeights["lookDown"], 0.5, 1e-3) ||
 		resExpr.ExpressionWeights["lookUp"] != 0 {
 		t.Errorf("expression lookAt weights = %+v, want lookRight=0.5, lookDown=0.5", resExpr.ExpressionWeights)
+	}
+}
+
+func TestVRMExpressionBinaryBlendProceduralAndMorphClamp(t *testing.T) {
+	vrm := &gltf.VRM1{
+		SpecVersion: gltf.VRMCVRMSpecVersion,
+		Expressions: gltf.VRMExpressions{
+			Preset: map[string]*gltf.VRMExpression{
+				"happy": {
+					OverrideBlink: gltf.VRMExpressionOverrideBlend,
+					MorphTargetBinds: []gltf.VRMMorphTargetBind{
+						{Node: 0, Index: 0, Weight: 0.8},
+					},
+				},
+				"surprised": {
+					MorphTargetBinds: []gltf.VRMMorphTargetBind{
+						{Node: 0, Index: 0, Weight: 0.7},
+					},
+				},
+				"blink": {
+					IsBinary:      true,
+					OverrideMouth: gltf.VRMExpressionOverrideBlock, // procedural expressions must NOT override mouth!
+					MorphTargetBinds: []gltf.VRMMorphTargetBind{
+						{Node: 0, Index: 1, Weight: 1.0},
+					},
+					MaterialColorBinds: []gltf.VRMMaterialColorBind{
+						{Material: 0, Type: gltf.VRMMaterialColorBase, TargetValue: [4]float32{0.5, 0.5, 0.5, 1}},
+					},
+				},
+				"aa": {
+					OverrideBlink: gltf.VRMExpressionOverrideBlock, // procedural expressions must NOT override blink!
+					MorphTargetBinds: []gltf.VRMMorphTargetBind{
+						{Node: 0, Index: 2, Weight: 1.0},
+					},
+				},
+			},
+		},
+	}
+
+	state := anim3d.NewVRMExpressionState(vrm)
+
+	// 1. Binary blink under blend override: happy=0.6 -> blinkMul=0.4 -> 1.0*0.4=0.4 < 0.5 -> re-quantized to 0!
+	state.SetWeight("happy", 0.6)
+	state.SetWeight("blink", 1.0)
+	state.SetWeight("aa", 0.7)
+	resLow := state.Evaluate(nil)
+	if resLow.Weights["blink"] != 0 {
+		t.Errorf("binary blink under 0.6 blend = %v, want 0", resLow.Weights["blink"])
+	}
+	if len(resLow.MaterialColorBinds) != 0 {
+		t.Errorf("binary blink at 0 emitted materialColorBinds = %+v, want empty", resLow.MaterialColorBinds)
+	}
+	// Procedural blink must not block mouth (aa).
+	if !math3d.ApproxEqual(resLow.Weights["aa"], 0.7, 1e-5) {
+		t.Errorf("aa weight = %v, want 0.7 (procedural blink must not override mouth)", resLow.Weights["aa"])
+	}
+
+	// 2. Binary blink under blend override: happy=0.4 -> blinkMul=0.6 -> 1.0*0.6=0.6 >= 0.5 -> re-quantized to 1!
+	// Also procedural aa (with OverrideBlink: block) must NOT block blink!
+	state.SetWeight("happy", 0.4)
+	state.SetWeight("surprised", 1.0)
+	resHigh := state.Evaluate(nil)
+	if resHigh.Weights["blink"] != 1 {
+		t.Errorf("binary blink under 0.4 blend = %v, want 1", resHigh.Weights["blink"])
+	}
+	if len(resHigh.MaterialColorBinds) != 1 || resHigh.MaterialColorBinds[0].Weight != 1 {
+		t.Errorf("binary blink materialColorBind = %+v, want weight 1", resHigh.MaterialColorBinds)
+	}
+	// Morph index 0: happy(0.4*0.8=0.32) + surprised(1.0*0.7=0.7) = 1.02 -> clamped to 1.0!
+	var m0, m1 float32
+	for _, mw := range resHigh.MorphWeights {
+		if mw.Index == 0 {
+			m0 = mw.Weight
+		}
+		if mw.Index == 1 {
+			m1 = mw.Weight
+		}
+	}
+	if m0 != 1.0 {
+		t.Errorf("clamped morph[0] = %v, want 1.0", m0)
+	}
+	if m1 != 1.0 {
+		t.Errorf("binary morph[1] = %v, want 1.0", m1)
+	}
+}
+
+func TestVRMLookAtEdgeCases(t *testing.T) {
+	headWorld := math3d.Translate(math3d.Vec3{Y: 1.5})
+	nan := float32(math.NaN())
+
+	// 1. InputMaxValue == 0 or negative or NaN must return 0 (no step to OutputScale, no NaN).
+	zeroCfg := &gltf.VRMLookAt{
+		Type:                    gltf.VRMLookAtBone,
+		RangeMapHorizontalInner: gltf.VRMLookAtRangeMap{InputMaxValue: 0, OutputScale: 15},
+		RangeMapHorizontalOuter: gltf.VRMLookAtRangeMap{InputMaxValue: -10, OutputScale: 15},
+		RangeMapVerticalUp:      gltf.VRMLookAtRangeMap{InputMaxValue: nan, OutputScale: 15},
+		RangeMapVerticalDown:    gltf.VRMLookAtRangeMap{InputMaxValue: 90, OutputScale: nan},
+	}
+	evZero := anim3d.NewVRMLookAtEvaluator(zeroCfg)
+	resZero := evZero.Evaluate(headWorld, math3d.Vec3{X: 1, Y: 2.5, Z: 1}, 1.0)
+	if resZero.LeftEyeYawDeg != 0 || resZero.RightEyeYawDeg != 0 || resZero.LeftEyePitchDeg != 0 || resZero.RightEyePitchDeg != 0 {
+		t.Errorf("degenerate range maps produced non-zero angles: %+v", resZero)
+	}
+	resZeroDown := evZero.Evaluate(headWorld, math3d.Vec3{X: -1, Y: 0.5, Z: 1}, 1.0)
+	if resZeroDown.LeftEyePitchDeg != 0 || math.IsNaN(float64(resZeroDown.LeftEyePitchDeg)) {
+		t.Errorf("NaN OutputScale produced pitch=%v, want 0", resZeroDown.LeftEyePitchDeg)
+	}
+
+	// 2. Zero-distance target & NaN target return identity.
+	validCfg := &gltf.VRMLookAt{
+		OffsetFromHeadBone:      [3]float32{0, 0.1, 0},
+		Type:                    gltf.VRMLookAtBone,
+		RangeMapHorizontalInner: gltf.VRMLookAtRangeMap{InputMaxValue: 90, OutputScale: 8},
+		RangeMapHorizontalOuter: gltf.VRMLookAtRangeMap{InputMaxValue: 90, OutputScale: 16},
+		RangeMapVerticalDown:    gltf.VRMLookAtRangeMap{InputMaxValue: 90, OutputScale: 10},
+		RangeMapVerticalUp:      gltf.VRMLookAtRangeMap{InputMaxValue: 90, OutputScale: 20},
+	}
+	ev := anim3d.NewVRMLookAtEvaluator(validCfg)
+	resDist0 := ev.Evaluate(headWorld, math3d.Vec3{X: 0, Y: 1.6, Z: 0}, 1.0)
+	if resDist0.LeftEyeRot != math3d.QuatIdentity() || resDist0.RightEyeRot != math3d.QuatIdentity() {
+		t.Errorf("zero-distance target gave non-identity rot: %+v", resDist0)
+	}
+	resNaN := ev.Evaluate(headWorld, math3d.Vec3{X: nan, Y: 1.6, Z: 1}, 1.0)
+	if resNaN.LeftEyeRot != math3d.QuatIdentity() {
+		t.Errorf("NaN target gave non-identity rot: %+v", resNaN.LeftEyeRot)
+	}
+
+	// 3. Behind-head (-Z) target clamps cleanly to full horizontal OutputScale.
+	resBehind := ev.Evaluate(headWorld, math3d.Vec3{X: 0.1, Y: 1.6, Z: -5}, 1.0)
+	if !math3d.ApproxEqual(resBehind.LeftEyeYawDeg, 16, 1e-3) || !math3d.ApproxEqual(resBehind.RightEyeYawDeg, 8, 1e-3) {
+		t.Errorf("behind-head target eye yaws = (L %v, R %v), want clamped (16, 8)", resBehind.LeftEyeYawDeg, resBehind.RightEyeYawDeg)
 	}
 }

@@ -162,6 +162,10 @@ type ToonShading struct {
 	RimFresnelPower float32
 	// RimLift is MToon's parametricRimLiftFactor offsetting the Fresnel term.
 	RimLift float32
+	// RimLightingMix is MToon's rimLightingMixFactor in [0, 1], blending rim light between unlit (0) and scene lighting (1).
+	RimLightingMix float32
+	// OutlineLightingMix is MToon's outlineLightingMixFactor in [0, 1], blending outline color between unlit (0) and scene lighting (1).
+	OutlineLightingMix float32
 	// GIEqualization is MToon's giEqualizationFactor in [0, 1], interpolating directional GI toward uniform GI.
 	GIEqualization float32
 	// UVAnimationMaskTexture is MToon's linear uvAnimationMaskTexture whose blue channel modulates UV animation speed.
@@ -2489,8 +2493,12 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if (g.override == "" || g.overlay) && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
 			gltfMatIdxPlus1 = prim.Material + 1
 			ref := g.doc.Materials[prim.Material].BaseColorTexture
-			if hasAnimatedTextureTransform(g.doc, prim.Material) {
-				if tf := initialAnimatedTextureTransform(g.doc, prim.Material); tf != nil {
+			if hasAnimatedTextureTransform(g.doc, prim.Material) || hasVRMTextureTransformBind(g.doc, prim.Material) {
+				tf := initialAnimatedTextureTransform(g.doc, prim.Material)
+				if tf == nil && ref != nil {
+					tf = ref.Transform
+				}
+				if tf != nil {
 					mat.UVTransform = render3d.UVTransform{Scale: tf.Scale, Offset: tf.Offset}
 					mat.UVRotation = tf.Rotation
 				}
@@ -2956,6 +2964,8 @@ func mtoonToToonShading(mt *gltf.MToon, baseColor math3d.Vec4) ToonShading {
 		RimColor:            mt.ParametricRimColorFactor,
 		RimFresnelPower:     mt.ParametricRimFresnelPowerFactor,
 		RimLift:             mt.ParametricRimLiftFactor,
+		RimLightingMix:      toonUnit(mt.RimLightingMixFactor),
+		OutlineLightingMix:  toonUnit(mt.OutlineLightingMixFactor),
 		GIEqualization:      toonUnit(mt.GIEqualizationFactor),
 		UVAnimationScrollX:  mt.UVAnimationScrollXSpeedFactor,
 		UVAnimationScrollY:  mt.UVAnimationScrollYSpeedFactor,

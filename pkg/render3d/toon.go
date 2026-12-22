@@ -260,7 +260,8 @@ fn fs_main(in: ToonVertexOut) -> @location(0) vec4<f32> {
 	} else {
 		rim_factor = toon_smoothstep(rim_thresh - rim_smooth, rim_thresh + rim_smooth, fresnel);
 	}
-	let lit_rim = material.rim_outline.xyz * rim_sample.rgb * rim_factor;
+	let rim_lighting = mix(vec3<f32>(1.0, 1.0, 1.0), diffuse_tint * scene.light_color.xyz + amb, material.shift_params.z);
+	let lit_rim = material.rim_outline.xyz * rim_sample.rgb * rim_factor * rim_lighting;
 
 	let view_n_raw = (camera.view * vec4<f32>(n, 0.0)).xyz;
 	let view_n_len = length(view_n_raw);
@@ -351,6 +352,27 @@ fn toon_outline_clip(world_pos: vec3<f32>, raw_n: vec3<f32>) -> vec4<f32> {
 }
 
 
+fn toon_outline_color(raw_n: vec3<f32>) -> vec4<f32> {
+	var rgb = material.outline_color.rgb;
+	let mix_f = material.shift_params.w;
+	if (mix_f > 0.0) {
+		let n_len = length(raw_n);
+		var n = vec3<f32>(0.0, 1.0, 0.0);
+		if (n_len > 0.00001) {
+			n = raw_n / n_len;
+		}
+		let l_len = length(scene.to_light.xyz);
+		var l = vec3<f32>(0.0, 1.0, 0.0);
+		if (l_len > 0.00001) {
+			l = scene.to_light.xyz / l_len;
+		}
+		let lighting = scene.light_color.xyz * clamp(dot(n, l), 0.0, 1.0) + scene.ambient_color.xyz;
+		rgb = rgb * mix(vec3<f32>(1.0, 1.0, 1.0), lighting, mix_f);
+	}
+	return vec4<f32>(rgb, material.outline_color.a);
+}
+
+
 `
 
 // toonOutlineStaticVertexWGSL is [ToonOutlineWGSL]'s vertex stage for [MeshVertexLayout] vertices.
@@ -364,8 +386,9 @@ const toonOutlineStaticVertexWGSL = `struct ToonOutlineIn {
 fn vs_outline(in: ToonOutlineIn) -> ToonOutlineOut {
 	var out: ToonOutlineOut;
 	let world_pos = (scene.model * vec4<f32>(in.pos, 1.0)).xyz;
-	out.clip = toon_outline_clip(world_pos, (scene.normal_mat * vec4<f32>(in.normal, 0.0)).xyz);
-	out.color = material.outline_color;
+	let raw_n = (scene.normal_mat * vec4<f32>(in.normal, 0.0)).xyz;
+	out.clip = toon_outline_clip(world_pos, raw_n);
+	out.color = toon_outline_color(raw_n);
 	return out;
 }
 
@@ -380,7 +403,7 @@ fn vs_outline(in: SkinnedVertexIn) -> ToonOutlineOut {
 	let world_pos = (scene.model * vec4<f32>(skinned, 1.0)).xyz;
 	let raw_n = (scene.normal_mat * vec4<f32>(skin_normal(in.normal, in.joints, in.weights), 0.0)).xyz;
 	out.clip = toon_outline_clip(world_pos, raw_n);
-	out.color = material.outline_color;
+	out.color = toon_outline_color(raw_n);
 	return out;
 }
 
@@ -465,6 +488,10 @@ type ToonMaterial struct {
 	RimMultiplyTexture *GPUTexture
 	// RimMultiplySampler is the sampler for RimMultiplyTexture. Nil binds [MaterialDefaults.Sampler].
 	RimMultiplySampler *GPUSampler
+	// RimLightingMixFactor in [0, 1] blends rim lighting between unlit (0, default) and scene lighting (1, MToon rimLightingMixFactor).
+	RimLightingMixFactor float32
+	// OutlineLightingMixFactor in [0, 1] blends outline color between unlit (0, default) and scene lighting (1, MToon outlineLightingMixFactor).
+	OutlineLightingMixFactor float32
 
 	// GIEqualizationFactor in [0, 1] interpolates directional ambient toward UniformGI (or scalar average ambient when UniformGI is zero). Zero keeps directional ambient unchanged.
 	GIEqualizationFactor float32
@@ -629,6 +656,12 @@ func (m ToonMaterial) Validate() error {
 	if m.RimMultiplyTexture != nil && !m.RimMultiplyTexture.Valid() {
 		return fmt.Errorf("%w: RimMultiplyTexture is not valid", ErrInvalidToonMaterial)
 	}
+	if !finite(m.RimLightingMixFactor) || m.RimLightingMixFactor < 0 || m.RimLightingMixFactor > 1 {
+		return fmt.Errorf("%w: RimLightingMixFactor %v must be in [0, 1]", ErrInvalidToonMaterial, m.RimLightingMixFactor)
+	}
+	if !finite(m.OutlineLightingMixFactor) || m.OutlineLightingMixFactor < 0 || m.OutlineLightingMixFactor > 1 {
+		return fmt.Errorf("%w: OutlineLightingMixFactor %v must be in [0, 1]", ErrInvalidToonMaterial, m.OutlineLightingMixFactor)
+	}
 	if m.RimMultiplySampler != nil && !m.RimMultiplySampler.Valid() {
 		return fmt.Errorf("%w: RimMultiplySampler is not valid", ErrInvalidToonMaterial)
 	}
@@ -697,7 +730,7 @@ func (m ToonMaterial) AppendUniformData(dst []byte) []byte {
 		// matcap_gi
 		m.MatcapFactor[0], m.MatcapFactor[1], m.MatcapFactor[2], m.GIEqualizationFactor,
 		// shift_params
-		m.ShadingShift, m.ShadingShiftTextureScale, 0, 0,
+		m.ShadingShift, m.ShadingShiftTextureScale, m.RimLightingMixFactor, m.OutlineLightingMixFactor,
 		// uv_anim
 		m.UVAnimationScrollX, m.UVAnimationScrollY, m.UVAnimationRotation, m.UVAnimationTime,
 		// uniform_gi
@@ -963,9 +996,11 @@ func EvaluateToon(mat ToonMaterial, in ToonEvalInput) [4]float32 {
 	}
 	var out [4]float32
 	for c := range 3 {
-		diff := albedo[c] * (diffuseTint[c]*lightColor[c] + ambient[c])
+		lighting := diffuseTint[c]*lightColor[c] + ambient[c]
+		diff := albedo[c] * lighting
 		spec := mat.SpecularColor[c] * lightColor[c] * specFactor
-		rim := mat.RimColor[c] * rimTex[c] * rimFactor
+		rimLighting := 1 - mat.RimLightingMixFactor + mat.RimLightingMixFactor*lighting
+		rim := mat.RimColor[c] * rimTex[c] * rimFactor * rimLighting
 		out[c] = clamp01(diff + spec + rim + matcap[c])
 	}
 	out[3] = albedo[3]
