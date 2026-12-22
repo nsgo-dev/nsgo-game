@@ -240,7 +240,7 @@ func TestPayloadValidatorPreservesDamagedProgress(t *testing.T) {
 	}
 }
 
-// TestBackendWriteTreatsRawPayloadsAsDamaged pins the documented contract of the built-in backends (#4638): Backend.Write expects save envelopes, so a raw previous primary is never kept as the backup and, with no valid backup, is quarantined on every write, while the same data written through a Store on the backend is backed up and leaves no damaged copy.
+// TestBackendWriteTreatsRawPayloadsAsDamaged pins the documented contract of the built-in backends (#4638): Backend.Write expects save envelopes, so a raw previous primary is never kept as the backup and, with no valid backup, is quarantined on every write, while the same data written through a Store or a SettingsStore on the backend leaves no damaged copy, and the settings stay out of the slots.
 func TestBackendWriteTreatsRawPayloadsAsDamaged(t *testing.T) {
 	const slot = "device"
 	check := func(t *testing.T, backend save.Backend) {
@@ -273,6 +273,18 @@ func TestBackendWriteTreatsRawPayloadsAsDamaged(t *testing.T) {
 		}
 		if slots, err := store.Damaged(); err != nil || len(slots) != 0 {
 			t.Fatalf("Damaged after Store saves = (%v, %v), want empty", slots, err)
+		}
+		settings := save.NewSettingsStore(backend, func() map[string]int { return map[string]int{} })
+		for volume := range 3 {
+			if err := settings.Save(map[string]int{"volume": volume}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if slots, err := store.Damaged(); err != nil || len(slots) != 0 {
+			t.Fatalf("Damaged after settings saves = (%v, %v), want empty", slots, err)
+		}
+		if slots, err := store.Slots(); err != nil || !slices.Equal(slots, []string{slot}) {
+			t.Fatalf("Slots after settings saves = (%v, %v), want [%s]", slots, err, slot)
 		}
 	}
 	t.Run("File", func(t *testing.T) {
