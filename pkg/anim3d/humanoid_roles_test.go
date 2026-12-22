@@ -1,11 +1,13 @@
 package anim3d_test
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
@@ -180,6 +182,61 @@ func TestRetargetHumanoidBranchRolesDoNotAim(t *testing.T) {
 		dDir := dp[idx(dst, "thumb_02_l")].Sub(dp[idx(dst, "thumb_01_l")])
 		if a := angleBetween(dDir, sDir); a > 1e-3 {
 			t.Errorf("%v: thumb points %v, want %v (%.4f rad off)", at, dDir.Norm(), sDir.Norm(), a)
+		}
+	}
+}
+
+// propClavicleRig is a skinned glTF rig whose clavicle rests raised by lift radians and carries, besides the upper arm bone, a shoulder pad node that is not a skin joint and sits farther from it than the upper arm.
+func propClavicleRig(t *testing.T, lift float64) *anim3d.Rig {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"asset": map[string]any{"version": "2.0"},
+		"nodes": []map[string]any{
+			{"name": "hips", "translation": []float32{0, 1, 0}, "children": []int{1}},
+			{"name": "chest", "translation": []float32{0, 0.3, 0}, "children": []int{2}},
+			{"name": "clavicle_l", "translation": []float32{0.03, 0.12, 0}, "children": []int{3, 4}},
+			{"name": "upperarm_l", "translation": []float32{float32(0.15 * math.Cos(lift)), float32(0.15 * math.Sin(lift)), 0}},
+			{"name": "shoulder_pad_l", "translation": []float32{0, 0.05, -0.4}},
+		},
+		"scenes": []map[string]any{{"nodes": []int{0}}},
+		"scene":  0,
+		"skins":  []map[string]any{{"joints": []int{0, 1, 2, 3}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := gltf.Load(raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig, err := anim3d.NewRig(doc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rig
+}
+
+// TestRetargetOneBoneChainAimsAtBonesOnly checks that a one-bone chain takes its rest direction from its child bone, not from a farther prop node parented to it: with clavicles resting 20 degrees apart and the same shoulder pad on both rigs, the destination clavicle still points where the source's does.
+func TestRetargetOneBoneChainAimsAtBonesOnly(t *testing.T) {
+	src, dst := propClavicleRig(t, 0), propClavicleRig(t, 20*math.Pi/180)
+	clav, _ := src.BoneIndex("clavicle_l")
+	clip := &anim3d.Clip{Name: "shrug", Duration: time.Second, JointCount: src.JointCount(), Tracks: []anim3d.JointTrack{
+		{JointIndex: clav, Translations: []anim3d.Vec3Keyframe{{Value: src.RestTransform(clav).Pos}}, Scales: []anim3d.Vec3Keyframe{{Value: math3d.Vec3One()}}, Rotations: []anim3d.QuatKeyframe{
+			{Time: 0, Value: math3d.QuatIdentity()}, {Time: time.Second, Value: math3d.QuatFromAxisAngle(v3(0, 0, 1), 0.5)},
+		}},
+	}}
+	m := &anim3d.BoneMap{Type: "boneMap", Version: 1, Profile: anim3d.ProfileHumanoid, Bones: map[string]string{"Hips": "hips", "Chest": "chest"}, Chains: map[string][]string{"LeftClavicle": {"clavicle_l"}}}
+	out, err := anim3d.Retarget(clip, src, dst, m, m, anim3d.RetargetOptions{FrameRate: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upper, _ := src.BoneIndex("upperarm_l")
+	for f := 0; f <= 4; f++ {
+		at := time.Duration(f) * 250 * time.Millisecond
+		sp, dp := modelSpacePositions(src, clip, at), modelSpacePositions(dst, out, at)
+		sDir, dDir := sp[upper].Sub(sp[clav]), dp[upper].Sub(dp[clav])
+		if a := angleBetween(dDir, sDir); a > 1e-3 {
+			t.Errorf("%v: clavicle points %v, want %v (%.4f rad off)", at, dDir.Norm(), sDir.Norm(), a)
 		}
 	}
 }
