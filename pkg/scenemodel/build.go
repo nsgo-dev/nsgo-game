@@ -1383,7 +1383,7 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	if o.Light != nil {
 		light := &Light{Node: n, Object: o.ID, Doc: *o.Light.Clone()}
 		if light.Doc.Projector != "" {
-			tex, err := b.fileTexture(light.Doc.Projector, render3d.SamplerLinearClamp(), false, true)
+			tex, err := b.lightProjectorTexture(light.Doc.Kind, light.Doc.Projector)
 			if err != nil {
 				return &objectFieldError{
 					field: "light",

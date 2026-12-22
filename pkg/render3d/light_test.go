@@ -118,8 +118,8 @@ func TestPointLightAttenuation(t *testing.T) {
 }
 
 func TestLightUniformLayout(t *testing.T) {
-	if render3d.LightUniformSize != 1808 {
-		t.Fatalf("LightUniformSize = %d, want 1808", render3d.LightUniformSize)
+	if render3d.LightUniformSize != 2320 {
+		t.Fatalf("LightUniformSize = %d, want 2320", render3d.LightUniformSize)
 	}
 	rig := render3d.LightRig{
 		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.2, Y: 0.4, Z: 0.6}, Intensity: 0.5},

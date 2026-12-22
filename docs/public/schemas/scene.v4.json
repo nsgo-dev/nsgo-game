@@ -4040,7 +4040,7 @@
           ]
         },
         "projector": {
-          "description": "Projector is the slash-separated path from the project root to an sRGB cookie texture the spot light projects across its cone. Refused on directional and point lights.",
+          "description": "Projector is the slash-separated path from the project root to an sRGB cookie texture: a 2D texture projected across a spot light's cone, or a cubemap texture (6x1 or 1x6 strip, 4x3 or 3x4 cross) or .ies photometric profile projected omnidirectionally by a point light. Refused on directional and area lights.",
           "type": "string"
         }
       },

@@ -30,7 +30,7 @@ type Light struct {
 	ModelNode string
 	// Doc is a copy of the source light definition.
 	Doc sceneformat.LightDoc
-	// Projector is the decoded cookie texture loaded for a spot light that set Doc.Projector, or nil.
+	// Projector is the decoded cookie texture loaded for a spot or point light that set Doc.Projector, or nil.
 	Projector *Texture
 }
 
@@ -450,6 +450,10 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 				dirOther = append(dirOther, dl)
 			}
 		case sceneformat.LightPoint:
+			var proj *render3d.GPUTexture
+			if l.Projector != nil && projectors != nil {
+				proj = projectors[l.Projector]
+			}
 			pl := render3d.PointLight{
 				Position:   wt.Pos,
 				Color:      col,
@@ -457,6 +461,8 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 				Range:      l.Doc.Range,
 				LightMask:  l.Doc.LightMask,
 				ShadowMask: l.Doc.ShadowMask,
+				Rotation:   rot,
+				Projector:  proj,
 			}
 			castsShadow := l.Doc.Shadows && shadowFade > 0
 			rp := rankedPoint{light: pl, shadow: castsShadow, order: idx, distSq: wt.Pos.Sub(cameraPos).LenSq()}
@@ -663,6 +669,10 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				dirOther = append(dirOther, dl)
 			}
 		case sceneformat.LightPoint:
+			var proj *render3d.GPUTexture
+			if l.Projector != nil && projectors != nil {
+				proj = projectors[l.Projector]
+			}
 			pl := render3d.PointLight{
 				Position:   wt.Pos,
 				Color:      col,
@@ -670,6 +680,8 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				Range:      l.Doc.Range,
 				LightMask:  l.Doc.LightMask,
 				ShadowMask: l.Doc.ShadowMask,
+				Rotation:   rot,
+				Projector:  proj,
 			}
 			if l.Doc.Shadows && shadowFade > 0 && !hasShadowPt {
 				rig.Point = append(rig.Point, pl)

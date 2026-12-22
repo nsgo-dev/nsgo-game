@@ -101,7 +101,9 @@ type ClusterLight struct {
 	LightMask uint32
 	// ShadowTile selects which [SpotShadowAtlas] tile (0..MaxShadowedSpotLights-1) shadows this [ClusterLightSpot] or [ClusterLightArea], or -1 for unshadowed; an area light's tile comes from [NewAreaShadowAtlasTile]. The constructors and converters initialize it to -1. Ignored for [ClusterLightPoint].
 	ShadowTile int32
-	// Projector is an optional 2D sRGB cookie texture for [ClusterLightSpot]. Nil leaves the light unprojected; refused on [ClusterLightPoint] and [ClusterLightArea].
+	// Rotation is the optional world-space orientation of a [ClusterLightPoint] (unit quaternion; zero defaults to identity), orienting a point light's cubemap [ClusterLight.Projector].
+	Rotation math3d.Quat
+	// Projector is an optional sRGB cookie texture: a 2D texture for [ClusterLightSpot], or a cubemap strip/cross (6x1, 1x6, 4x3, or 3x4) for [ClusterLightPoint]. Nil leaves the light unprojected; refused on [ClusterLightArea].
 	Projector *GPUTexture
 }
 
@@ -115,6 +117,8 @@ func ClusterLightFromPoint(l PointLight) (ClusterLight, error) {
 	}
 	cl := NewPointClusterLight(l.Position, l.Color, l.Intensity, clusterRange(l.Range, l.Color, l.Intensity))
 	cl.LightMask = l.LightMask
+	cl.Rotation = l.Rotation
+	cl.Projector = l.Projector
 	return cl, nil
 }
 
@@ -246,8 +250,24 @@ func (l ClusterLight) Validate() error {
 	if !finite(l.Intensity) || l.Intensity < 0 {
 		return fmt.Errorf("%w: intensity %v must be finite and non-negative", ErrInvalidClusterLight, l.Intensity)
 	}
-	if l.Kind != ClusterLightSpot && l.Projector != nil {
-		return fmt.Errorf("%w: only a spot cluster light can set Projector", ErrInvalidClusterLight)
+	if l.Kind != ClusterLightSpot && l.Kind != ClusterLightPoint && l.Projector != nil {
+		return fmt.Errorf("%w: only a spot or point cluster light can set Projector", ErrInvalidClusterLight)
+	}
+	if l.Kind == ClusterLightPoint {
+		if err := validatePointRotation(l.Rotation); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidClusterLight, err)
+		}
+		if l.Projector != nil {
+			if !l.Projector.Valid() {
+				return fmt.Errorf("%w: point projector texture is not valid", ErrInvalidClusterLight)
+			}
+			if !l.Projector.hasCookiePixels() {
+				return fmt.Errorf("%w: point projector texture has no CPU pixels; upload it with TextureUpload.Projector", ErrInvalidClusterLight)
+			}
+			if err := ValidatePointCookieDimensions(int(l.Projector.width), int(l.Projector.height)); err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidClusterLight, err)
+			}
+		}
 	}
 	if l.Kind == ClusterLightSpot {
 		if !finite3(l.Direction) {
@@ -1139,8 +1159,15 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 	if ndotl > 0 {
 		brdf := EvaluatePBR(n, v, lDir, mat)
 		rad := l.Color.Scale(atten * ndotl)
-		if l.Kind == ClusterLightSpot && l.Projector != nil {
-			cookie := evaluateClusterSpotCookie(l, worldPos)
+		if l.Projector != nil {
+			var cookie math3d.Vec3
+			if l.Kind == ClusterLightSpot {
+				cookie = evaluateClusterSpotCookie(l, worldPos)
+			} else if l.Kind == ClusterLightPoint {
+				cookie = evaluateClusterPointCookie(l, worldPos)
+			} else {
+				cookie = math3d.Vec3{X: 1, Y: 1, Z: 1}
+			}
 			rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
 		}
 		lo = math3d.Vec3{X: brdf.X * rad.X, Y: brdf.Y * rad.Y, Z: brdf.Z * rad.Z}
@@ -1151,8 +1178,15 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 		if blX > 0 || blY > 0 || blZ > 0 {
 			const invPi = float32(1.0 / 3.14159265)
 			rad := l.Color.Scale(atten * (-ndotl) * invPi)
-			if l.Kind == ClusterLightSpot && l.Projector != nil {
-				cookie := evaluateClusterSpotCookie(l, worldPos)
+			if l.Projector != nil {
+				var cookie math3d.Vec3
+				if l.Kind == ClusterLightSpot {
+					cookie = evaluateClusterSpotCookie(l, worldPos)
+				} else if l.Kind == ClusterLightPoint {
+					cookie = evaluateClusterPointCookie(l, worldPos)
+				} else {
+					cookie = math3d.Vec3{X: 1, Y: 1, Z: 1}
+				}
 				rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
 			}
 			lo = math3d.Vec3{X: blX * rad.X, Y: blY * rad.Y, Z: blZ * rad.Z}
@@ -1160,8 +1194,15 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 	}
 	if ss := subsurfaceLightColor(mat); ss != (math3d.Vec3{}) {
 		rad := l.Color.Scale(atten * subsurfaceTerm(ndotl, SubsurfaceWrap(mat.Subsurface.Radius, mat.Curvature)))
-		if l.Kind == ClusterLightSpot && l.Projector != nil {
-			cookie := evaluateClusterSpotCookie(l, worldPos)
+		if l.Projector != nil {
+			var cookie math3d.Vec3
+			if l.Kind == ClusterLightSpot {
+				cookie = evaluateClusterSpotCookie(l, worldPos)
+			} else if l.Kind == ClusterLightPoint {
+				cookie = evaluateClusterPointCookie(l, worldPos)
+			} else {
+				cookie = math3d.Vec3{X: 1, Y: 1, Z: 1}
+			}
 			rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
 		}
 		lo = lo.Add(math3d.Vec3{X: ss.X * rad.X, Y: ss.Y * rad.Y, Z: ss.Z * rad.Z})
@@ -1800,6 +1841,8 @@ fn cluster_light_radiance_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>,
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
+	} else if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
 	}
 	let ndotl = dot(n, l);
 	if (atten <= 0.0 || ndotl <= 0.0) {
@@ -1854,6 +1897,8 @@ fn cluster_light_radiance_clearcoat_shadowed(light: ClusterLightGPU, world_pos: 
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
+	} else if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
 	}
 	let ndotl = dot(n, l);
 	if (atten <= 0.0 || ndotl <= 0.0) {
@@ -2519,7 +2564,7 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 		}
 		s.lastStats = stats
 		if upload {
-			spotUVs, upgraded, err := s.cookies.pack(dev, rig.Spot, s.fallbackDst)
+			pointUVs, spotUVs, upgraded, err := s.cookies.pack(dev, rig.Point, rig.Spot, s.fallbackDst)
 			if err != nil {
 				return stats, err
 			}
@@ -2529,6 +2574,7 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 				}
 			}
 			u := packLightUniforms(rig)
+			u.PointCookieUV = pointUVs
 			u.SpotCookieUV = spotUVs
 			u.Encode(s.rigBytes[:])
 			dev.WriteBuffer(s.rigBuf, 0, s.rigBytes[:])
@@ -2546,7 +2592,7 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 	}
 
 	active := s.grid.activeLights
-	spotUVs, upgraded, err := s.cookies.pack(dev, rig.Spot, active)
+	pointUVs, spotUVs, upgraded, err := s.cookies.pack(dev, rig.Point, rig.Spot, active)
 	if err != nil {
 		return stats, err
 	}
@@ -2556,6 +2602,7 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 		}
 	}
 	u := packLightUniforms(rig)
+	u.PointCookieUV = pointUVs
 	u.SpotCookieUV = spotUVs
 	u.Encode(s.rigBytes[:])
 	dev.WriteBuffer(s.rigBuf, 0, s.rigBytes[:])
@@ -2708,6 +2755,13 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 	if l.Kind == ClusterLightSpot && l.Projector != nil {
 		cookieVP = clusterSpotCookieViewProj(l)
 		cookieUV = cookies.uvRectFor(l.Projector)
+	} else if l.Kind == ClusterLightPoint && l.Projector != nil {
+		inv := pointCookieInvRot(l.Rotation)
+		cookieVP[0] = inv.X
+		cookieVP[1] = inv.Y
+		cookieVP[2] = inv.Z
+		cookieVP[3] = inv.W
+		cookieUV = cookies.pointUVRectFor(l.Projector)
 	}
 	putMat4(dst[80:], &cookieVP)
 	putVec4(dst[144:], cookieUV)
