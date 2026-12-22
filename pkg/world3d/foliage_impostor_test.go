@@ -122,4 +122,16 @@ func TestFoliageCollectVisibleTiersSplitAndCrossFade(t *testing.T) {
 	}); allocs != 0 {
 		t.Fatalf("steady-state CollectVisibleTiers allocs = %.2f, want 0", allocs)
 	}
+
+	// Toggling ImpostorEnabled = false must disable impostors even when BaseMaxDistance and ImpostorMaxDistance are set.
+	disabledLayer := impLayer
+	disabledLayer.ImpostorEnabled = false
+	if disabledLayer.HasImpostor() {
+		t.Fatal("HasImpostor() = true when ImpostorEnabled is false, want false")
+	}
+	disabledField := world3d.Scatter(hm, disabledLayer, math3d.AABB{})
+	_, disabledImps := disabledField.CollectVisibleTiers(camPos, frustum, quality, nil, nil)
+	if len(disabledImps) != 0 {
+		t.Fatalf("ImpostorEnabled=false emitted %d impostors, want 0", len(disabledImps))
+	}
 }

@@ -3,6 +3,7 @@ package render3d_test
 import (
 	"errors"
 	"image"
+	"image/color"
 	"math"
 	"testing"
 
@@ -856,4 +857,255 @@ func TestImpostorRendererDynamicGrowAndMultiCameraSameEncoder(t *testing.T) {
 	if afterTexBytes != baseTexBytes || afterBufBytes != baseBufBytes {
 		t.Fatalf("GPU resource leak after multi-cam test: tex %d->%d buf %d->%d", baseTexBytes, afterTexBytes, baseBufBytes, afterBufBytes)
 	}
+}
+
+func TestImpostorRendererSRGBTargetAppliesExposureAndToneMapWithoutDoubleGamma(t *testing.T) {
+	// Flat white quad facing +Z with constant known linear albedo (0.5, 0.5, 0.5).
+	quad := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0},
+			{X: 1, Y: -1, Z: 0},
+			{X: 1, Y: 1, Z: 0},
+			{X: -1, Y: 1, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	part := render3d.DefaultImpostorBakePart(quad)
+	part.BaseColor = [4]float32{0.5, 0.5, 0.5, 1}
+	part.DoubleSided = true
+	atlas, err := render3d.BakeImpostor([]render3d.ImpostorBakePart{part}, render3d.ImpostorBakeOptions{
+		Mode:     render3d.ImpostorHemiOctahedral,
+		GridSize: 4,
+		CellSize: 16,
+	})
+	if err != nil {
+		t.Fatalf("BakeImpostor: %v", err)
+	}
+
+	const w, h = 48, 48
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	root := core.NewRoot(core.RootOptions{})
+	t.Cleanup(root.Dispose)
+	cx := root.Child()
+
+	rtSRGB, err := dev.CreateRenderTarget(cx, gpu.RenderTargetDesc{
+		Label:       "srgb.rt",
+		Width:       w,
+		Height:      h,
+		ColorFormat: gpu.FormatBGRA8UnormSRGB,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget BGRA8UnormSrgb: %v", err)
+	}
+	rtUNORM, err := dev.CreateRenderTarget(cx, gpu.RenderTargetDesc{
+		Label:       "unorm.rt",
+		Width:       w,
+		Height:      h,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget RGBA8Unorm: %v", err)
+	}
+
+	irSRGB, err := render3d.NewImpostorRenderer(cx, dev, render3d.ImpostorRendererOptions{
+		Label:       "srgb.ir",
+		ColorFormat: gpu.FormatBGRA8UnormSRGB,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewImpostorRenderer sRGB: %v", err)
+	}
+	gaSRGB, err := render3d.NewGPUImpostorAtlas(cx, dev, irSRGB.AtlasLayout(), atlas, render3d.ImpostorAtlasUpload{Label: "srgb.atlas"})
+	if err != nil {
+		t.Fatalf("NewGPUImpostorAtlas sRGB: %v", err)
+	}
+
+	irUNORM, err := render3d.NewImpostorRenderer(cx, dev, render3d.ImpostorRendererOptions{
+		Label:       "unorm.ir",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewImpostorRenderer UNORM: %v", err)
+	}
+	gaUNORM, err := render3d.NewGPUImpostorAtlas(cx, dev, irUNORM.AtlasLayout(), atlas, render3d.ImpostorAtlasUpload{Label: "unorm.atlas"})
+	if err != nil {
+		t.Fatalf("NewGPUImpostorAtlas UNORM: %v", err)
+	}
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(45), 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	inst := []render3d.ImpostorInstance{{Position: math3d.Vec3Zero(), Scale: 1, Fade: 1}}
+
+	renderCenter := func(ir *render3d.ImpostorRenderer, ga *render3d.GPUImpostorAtlas, rt *gpu.RenderTarget, params render3d.ImpostorDrawParams) uint8 {
+		ir.BeginFrame()
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				Texture:    rt.Color,
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+			DepthStencil: &gpu.DepthStencilAttachment{
+				Texture:      rt.Depth,
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreDiscard,
+				ClearDepth:   1.0,
+			},
+		})
+		if err := ir.Draw(pass, ga, inst, params); err != nil {
+			t.Fatalf("ir.Draw: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("SoftwareRenderer: %v", err)
+		}
+		var centerG uint8
+		var readErr error
+		dev.ReadTexture(rt.Color, gpu.TextureRegion{Width: w, Height: h}, func(b []byte, err error) {
+			readErr = err
+			if err == nil {
+				off := ((h / 2) * w + (w / 2)) * 4
+				centerG = b[off+1]
+			}
+		})
+		if readErr != nil {
+			t.Fatalf("ReadTexture: %v", readErr)
+		}
+		return centerG
+	}
+
+	// Compare exposure=0.25 vs exposure=2.0 with Reinhard tone map on BGRA8UnormSrgb target,
+	// and verify BGRA8UnormSrgb matches RGBA8Unorm display output without double gamma.
+	paramsLow := render3d.ImpostorDrawParams{Camera: cam, Unlit: true, Exposure: 0.25, ToneMap: 1}
+	paramsHigh := render3d.ImpostorDrawParams{Camera: cam, Unlit: true, Exposure: 2.0, ToneMap: 1}
+
+	srgbLow := renderCenter(irSRGB, gaSRGB, rtSRGB, paramsLow)
+	srgbHigh := renderCenter(irSRGB, gaSRGB, rtSRGB, paramsHigh)
+	unormHigh := renderCenter(irUNORM, gaUNORM, rtUNORM, paramsHigh)
+
+	if srgbHigh <= srgbLow+40 {
+		t.Fatalf("BGRA8UnormSrgb skipped Exposure/ToneMap: low=%d high=%d", srgbLow, srgbHigh)
+	}
+	diff := int(srgbHigh) - int(unormHigh)
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > 4 {
+		t.Fatalf("BGRA8UnormSrgb (%d) diverged from RGBA8Unorm (%d) — possible double gamma or skipped tonemap", srgbHigh, unormHigh)
+	}
+}
+
+func TestBakeImpostorTangentNormalMapSignAndMirroredSubmeshAndOverflow(t *testing.T) {
+	// Standard glTF upright quad facing +Z: BL=(-1,-1,0) uv=(0,1), BR=(1,-1,0) uv=(1,1), TR=(1,1,0) uv=(1,0), TL=(-1,1,0) uv=(0,0).
+	// In glTF 2.0 / render3d tangent space, normal-map +Y (green=255) tilts toward -V = +Y (upward).
+	quad := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0},
+			{X: 1, Y: -1, Z: 0},
+			{X: 1, Y: 1, Z: 0},
+			{X: -1, Y: 1, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+
+	t.Run("NormalMapPlusYMatchesGLTF", func(t *testing.T) {
+		// Tangent-space normal tilted +Y: (0, +0.707, +0.707) -> RGB (128, 218, 218).
+		nmap := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+		for y := range 4 {
+			for x := range 4 {
+				nmap.SetNRGBA(x, y, color.NRGBA{R: 128, G: 218, B: 218, A: 255})
+			}
+		}
+		part := render3d.DefaultImpostorBakePart(quad)
+		part.NormalTexture = nmap
+		part.NormalScale = 1
+		atlas, err := render3d.BakeImpostor([]render3d.ImpostorBakePart{part}, render3d.ImpostorBakeOptions{
+			Mode:     render3d.ImpostorHemiOctahedral,
+			GridSize: 4,
+			CellSize: 16,
+		})
+		if err != nil {
+			t.Fatalf("BakeImpostor normal map: %v", err)
+		}
+		// +Z view is cell (3, 0) in 4x4 hemi-octahedral.
+		cx := 3*atlas.CellSize + atlas.CellSize/2
+		cy := 0*atlas.CellSize + atlas.CellSize/2
+		nd := atlas.NormalDepth.NRGBAAt(cx, cy)
+		ny := float32(nd.G)*(2.0/255.0) - 1.0
+		nz := float32(nd.B)*(2.0/255.0) - 1.0
+		if ny < 0.5 || nz < 0.5 {
+			t.Fatalf("normal-map +Y green must tilt normal toward +Y (glTF -dP/dv): got ny=%.3f nz=%.3f raw=%+v", ny, nz, nd)
+		}
+	})
+
+	t.Run("MirroredSubmeshSingleAndDoubleSided", func(t *testing.T) {
+		mirrorXF := math3d.Scale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+		for _, tc := range []struct {
+			name        string
+			doubleSided bool
+			withNormals bool
+		}{
+			{"single_sided_with_normals", false, true},
+			{"single_sided_face_normals", false, false},
+			{"double_sided_with_normals", true, true},
+			{"double_sided_face_normals", true, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				m := quad
+				if !tc.withNormals {
+					m.Normals = nil
+				}
+				part := render3d.DefaultImpostorBakePart(m)
+				part.Transform = mirrorXF
+				part.DoubleSided = tc.doubleSided
+				atlas, err := render3d.BakeImpostor([]render3d.ImpostorBakePart{part}, render3d.ImpostorBakeOptions{
+					Mode:     render3d.ImpostorHemiOctahedral,
+					GridSize: 4,
+					CellSize: 16,
+				})
+				if err != nil {
+					t.Fatalf("BakeImpostor mirrored: %v", err)
+				}
+				// Viewing from +Z (cell (3, 0)): front face must be visible (not back-face culled) with outward +Z normal!
+				cx := 3*atlas.CellSize + atlas.CellSize/2
+				cy := 0*atlas.CellSize + atlas.CellSize/2
+				alb := atlas.Albedo.NRGBAAt(cx, cy)
+				nd := atlas.NormalDepth.NRGBAAt(cx, cy)
+				if alb.A < 250 {
+					t.Fatalf("mirrored quad was culled from +Z: albedo=%+v", alb)
+				}
+				if nd.B < 240 {
+					t.Fatalf("mirrored quad normal inverted: nd=%+v, want B ≈ 255 (+Z)", nd)
+				}
+			})
+		}
+	})
+
+	t.Run("PostTransformOverflowRejected", func(t *testing.T) {
+		bigMesh := quad
+		bigMesh.Positions = []math3d.Vec3{
+			{X: -1e20, Y: -1e20, Z: 0},
+			{X: 1e20, Y: -1e20, Z: 0},
+			{X: 1e20, Y: 1e20, Z: 0},
+			{X: -1e20, Y: 1e20, Z: 0},
+		}
+		part := render3d.DefaultImpostorBakePart(bigMesh)
+		part.Transform = math3d.Scale(math3d.Vec3{X: 1e20, Y: 1e20, Z: 1})
+		if _, err := render3d.BakeImpostor([]render3d.ImpostorBakePart{part}, render3d.ImpostorBakeOptions{GridSize: 4, CellSize: 16}); !errors.Is(err, render3d.ErrInvalidImpostor) {
+			t.Fatalf("post-transform float32 overflow err = %v, want ErrInvalidImpostor", err)
+		}
+	})
 }

@@ -129,7 +129,7 @@ func ProjectScreenRatio(bounds math3d.AABB, viewProj math3d.Mat4) float32 {
 // ImpostorLODTier configures an optional octahedral impostor tier beyond a [LODGroup]'s
 // 3D mesh [LODLevel]s.
 type ImpostorLODTier struct {
-	// Enabled activates the impostor tier even when Atlas is nil and thresholds come from the coarsest mesh level.
+	// Enabled activates the impostor tier; set false to disable impostor selection without clearing Atlas or distances.
 	Enabled bool
 	// Atlas optionally references the baked octahedral impostor atlas for this group.
 	Atlas *ImpostorAtlas
@@ -176,8 +176,7 @@ type LODGroup struct {
 
 // HasImpostor reports whether g has an active octahedral impostor tier.
 func (g LODGroup) HasImpostor() bool {
-	imp := g.Impostor
-	return imp.Enabled || imp.Atlas != nil || imp.StartDistance > 0 || imp.MaxScreenRatio > 0
+	return g.Impostor.Enabled
 }
 
 // Select resolves the active 3D mesh [LODLevel] and/or octahedral impostor tier at camera
@@ -252,8 +251,12 @@ func (g LODGroup) Select(dist, screenRatio float32, prevMeshIndex int) LODSelect
 					ImpostorFade: impFade,
 				}
 			}
+			activeMesh := meshIdx
+			if activeMesh < 0 {
+				activeMesh = len(g.Levels) - 1
+			}
 			return LODSelection{
-				MeshIndex:           len(g.Levels) - 1,
+				MeshIndex:           activeMesh,
 				MeshFade:            meshFade,
 				UseImpostor:         impFade > 0,
 				ImpostorFade:        impFade,

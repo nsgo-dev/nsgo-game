@@ -1149,6 +1149,9 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 			gf := &gt.foliage[fi]
 			gf.impostor.instances = gf.impostor.instances[:0]
 			if gf.src == nil || gf.src.Field == nil {
+				if r.frameEyeIndex == 0 {
+					_ = gf.impostor.closeAtlas()
+				}
 				for pi := range gf.parts {
 					p := &gf.parts[pi]
 					p.count = 0
@@ -1162,7 +1165,11 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 			if q == (world3d.QualityProfile{}) {
 				q = world3d.DefaultQualityProfile(world3d.QualityHigh)
 			}
-			useImpostor := gf.src.ImpostorAtlas != nil && gf.src.Field.Layer.HasImpostor() && (r.shading == ShadingLit || r.shading == ShadingUnlit)
+			layerHasImpostor := gf.src.ImpostorAtlas != nil && gf.src.Field.Layer.HasImpostor()
+			if !layerHasImpostor && r.frameEyeIndex == 0 {
+				_ = gf.impostor.closeAtlas()
+			}
+			useImpostor := layerHasImpostor && (r.shading == ShadingLit || r.shading == ShadingUnlit)
 			if useImpostor {
 				r.foliageScratch, gf.impostor.scratch = gf.src.Field.CollectVisibleTiers(localCamPos, localFrustum, q, r.foliageScratch[:0], gf.impostor.scratch[:0])
 				if len(gf.impostor.scratch) > 0 {
@@ -1278,6 +1285,7 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 				}
 			}
 		}
+		r.gcTerrainImpostorRenderer(gt)
 	}
 	return nil
 }
