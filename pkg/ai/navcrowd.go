@@ -51,6 +51,9 @@ type NavCrowdAgentOptions struct {
 	Layer uint32
 	// Mask is a bitmask of avoidance layers this agent avoids (0 defaults to ORCAMaskAll).
 	Mask uint32
+	// DisableAvoidance excludes this agent from ORCA local avoidance and post-move overlap
+	// separation while keeping it in the crowd's budgeted replanning group.
+	DisableAvoidance bool
 }
 
 type navCrowdEntry struct {
@@ -81,6 +84,7 @@ type NavCrowd struct {
 
 	// Per-step scratch buffers reused across calls.
 	orcaAgents  []ORCAAgent
+	entryToORCA []int
 	solvedVels  []core.Point
 	segScratch  []pathfind.NavBoundarySegment
 	obstScratch []ORCAObstacle
@@ -264,6 +268,32 @@ func (c *NavCrowd) SetStaticObstacles(obstacles []ORCAObstacle) {
 	c.staticObstacles = append(c.staticObstacles[:0], obstacles...)
 }
 
+// InvalidateBoundaries marks every crowd agent's cached local navmesh boundary segments stale
+// so they are re-collected on the next Step, even if a newly attached mesh shares the same Revision.
+func (c *NavCrowd) InvalidateBoundaries() {
+	if c == nil {
+		return
+	}
+	for i := range c.entries {
+		c.entries[i].boundaryValid = false
+	}
+}
+
+// InvalidateAgentBoundary marks a single crowd agent's cached local navmesh boundary segments stale
+// so they are re-collected on the next Step.
+func (c *NavCrowd) InvalidateAgentBoundary(a *pathfind.NavAgent) bool {
+	if c == nil || a == nil {
+		return false
+	}
+	for i := range c.entries {
+		if c.entries[i].agent == a {
+			c.entries[i].boundaryValid = false
+			return true
+		}
+	}
+	return false
+}
+
 // Agents returns the crowd's agents in deterministic registration order.
 func (c *NavCrowd) Agents() []*pathfind.NavAgent {
 	if c == nil {
@@ -354,9 +384,14 @@ func (c *NavCrowd) Step(dt time.Duration) {
 	}
 
 	if cap(c.orcaAgents) < n {
-		c.orcaAgents = make([]ORCAAgent, n)
+		c.orcaAgents = make([]ORCAAgent, 0, n)
 	} else {
-		c.orcaAgents = c.orcaAgents[:n]
+		c.orcaAgents = c.orcaAgents[:0]
+	}
+	if cap(c.entryToORCA) < n {
+		c.entryToORCA = make([]int, n)
+	} else {
+		c.entryToORCA = c.entryToORCA[:n]
 	}
 	if cap(c.solvedVels) < n {
 		c.solvedVels = make([]core.Point, n)
@@ -368,11 +403,24 @@ func (c *NavCrowd) Step(dt time.Duration) {
 	for i := range c.entries {
 		e := &c.entries[i]
 		a := e.agent
+		_, traversing := a.TraversingLink()
+		if e.opts.DisableAvoidance {
+			c.entryToORCA[i] = -1
+			if e.opts.Stationary {
+				if !traversing {
+					a.SetVelocity(core.Point{})
+				}
+				c.solvedVels[i] = core.Point{}
+			} else {
+				c.solvedVels[i] = a.DesiredVelocity()
+			}
+			continue
+		}
+
 		acfg := a.Config()
 		pos := a.Pos()
 		vel := a.Vel()
 		state := a.State()
-		_, traversing := a.TraversingLink()
 		posV := vec2{float64(pos.X), float64(pos.Y)}
 
 		bRadius := c.effectiveBoundaryRadius(acfg)
@@ -401,9 +449,14 @@ func (c *NavCrowd) Step(dt time.Duration) {
 			e.boundaryValid = true
 		}
 
+		if e.opts.Stationary && !traversing {
+			a.SetVelocity(core.Point{})
+			vel = core.Point{}
+		}
 		des := a.DesiredVelocityWithClearance(acfg.Radius)
 		stationary := e.opts.Stationary || state != pathfind.NavAgentMoving || traversing || (des.X == 0 && des.Y == 0)
-		c.orcaAgents[i] = ORCAAgent{
+		c.entryToORCA[i] = len(c.orcaAgents)
+		c.orcaAgents = append(c.orcaAgents, ORCAAgent{
 			ID:         e.id,
 			Pos:        math2d.Vec2{X: float32(pos.X), Y: float32(pos.Y)},
 			Vel:        math2d.Vec2{X: float32(vel.X), Y: float32(vel.Y)},
@@ -414,32 +467,38 @@ func (c *NavCrowd) Step(dt time.Duration) {
 			Stationary: stationary,
 			Layer:      e.opts.Layer,
 			Mask:       e.opts.Mask,
-		}
+		})
 	}
 
-	// Phase 2: build the ORCA spatial hash once and solve every agent deterministically.
-	c.solver.Prepare(c.orcaAgents)
-	hasStatic := len(c.staticObstacles) > 0
-	for i := range c.entries {
-		if c.orcaAgents[i].Stationary {
-			c.solvedVels[i] = core.Point{}
-			continue
+	// Phase 2: build the ORCA spatial hash once and solve every avoiding agent deterministically.
+	if len(c.orcaAgents) > 0 {
+		c.solver.Prepare(c.orcaAgents)
+		hasStatic := len(c.staticObstacles) > 0
+		for i := range c.entries {
+			oi := c.entryToORCA[i]
+			if oi < 0 {
+				continue
+			}
+			if c.orcaAgents[oi].Stationary {
+				c.solvedVels[i] = core.Point{}
+				continue
+			}
+			obs := c.entries[i].boundary
+			if hasStatic {
+				c.obstScratch = append(c.obstScratch[:0], obs...)
+				c.obstScratch = append(c.obstScratch, c.staticObstacles...)
+				obs = c.obstScratch
+			}
+			v := c.solver.SolveIndex(oi, c.orcaAgents, obs, dt)
+			c.solvedVels[i] = core.Point{X: core.Points(v.X), Y: core.Points(v.Y)}
 		}
-		obs := c.entries[i].boundary
-		if hasStatic {
-			c.obstScratch = append(c.obstScratch[:0], obs...)
-			c.obstScratch = append(c.obstScratch, c.staticObstacles...)
-			obs = c.obstScratch
-		}
-		v := c.solver.SolveIndex(i, c.orcaAgents, obs, dt)
-		c.solvedVels[i] = core.Point{X: core.Points(v.X), Y: core.Points(v.Y)}
 	}
 
 	// Phase 3: integrate acceleration and move along the navmesh surface.
 	c.group.MoveWithVelocities(c.solvedVels, dt)
 
 	// Phase 4: resolve any residual overlaps strictly along the navmesh surface.
-	if !c.cfg.DisableSeparation && n > 1 {
+	if !c.cfg.DisableSeparation && len(c.orcaAgents) > 1 {
 		c.separateAgents()
 	}
 }
@@ -535,7 +594,7 @@ func (c *NavCrowd) accumulateSeparationPair(i, j int, posI vec2, rI float64, ei 
 		nx, ny = dx/d, dy/d
 		pen = minDist - d
 	} else {
-		dir := coincidentSeparationDir(c.orcaAgents[i], c.orcaAgents[j])
+		dir := coincidentSeparationDir(c.orcaAgents[c.entryToORCA[i]], c.orcaAgents[c.entryToORCA[j]])
 		nx, ny = -dir.x, -dir.y
 		pen = minDist
 	}
@@ -582,7 +641,10 @@ func (c *NavCrowd) separateAgents() {
 
 	maxRadius := 0.0
 	for i := range c.entries {
-		r := sanitizeNonNeg32(c.orcaAgents[i].Radius)
+		r := 0.0
+		if oi := c.entryToORCA[i]; oi >= 0 {
+			r = sanitizeNonNeg32(c.orcaAgents[oi].Radius)
+		}
 		c.sepRadii[i] = r
 		if r > maxRadius {
 			maxRadius = r

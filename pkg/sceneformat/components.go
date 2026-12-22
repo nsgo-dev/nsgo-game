@@ -563,6 +563,11 @@ func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[s
 				return err
 			}
 		}
+		if n == PathAgentComponentName {
+			if err := checkPathAgentCrossFields(o.ID, o.Components[n]); err != nil {
+				return err
+			}
+		}
 		if objIDs != nil {
 			if err := validateComponentObjectRefs(o.ID, n, o.Components[n], reg, objIDs); err != nil {
 				return err
@@ -1022,6 +1027,13 @@ func (f Field) check(v any) (any, string) {
 		}
 		return rings, ""
 	case FieldMap:
+		if f.Name == "areaCosts" || f.Name == "areaEnterCosts" {
+			m, msg := normalizeNavAreaMap(v)
+			if msg != "" {
+				return nil, msg
+			}
+			return m, ""
+		}
 		m, msg := checkAnyMap(v)
 		if msg != "" {
 			return nil, msg
@@ -1303,6 +1315,20 @@ func checkComponentsNode(comps *yaml.Node, obj *ObjectDoc, reg *ComponentRegistr
 		}
 		if name == Line2DComponentName || name == Polygon2DComponentName {
 			if err := checkMesh2DCrossFields(obj.ID, name, fields); err != nil {
+				var ce *ComponentError
+				if errors.As(err, &ce) {
+					if fn := mappingValue(vn, ce.Field); fn != nil {
+						ce.Line, ce.Column = fn.Line, fn.Column
+					} else {
+						ce.Line, ce.Column = k.Line, k.Column
+					}
+					return ce
+				}
+				return err
+			}
+		}
+		if name == PathAgentComponentName {
+			if err := checkPathAgentCrossFields(obj.ID, fields); err != nil {
 				var ce *ComponentError
 				if errors.As(err, &ce) {
 					if fn := mappingValue(vn, ce.Field); fn != nil {

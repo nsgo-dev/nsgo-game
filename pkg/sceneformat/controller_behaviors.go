@@ -221,14 +221,16 @@ type LineOfSightRuntimeState struct {
 
 // PathAgentRuntimeState is the readable runtime state of an object's "path_agent" controller.
 type PathAgentRuntimeState struct {
-	Enabled   bool
-	State     pathfind.NavAgentState
-	IsMoving  bool
-	HasTarget bool
-	TargetX   float32
-	TargetY   float32
-	VelocityX float32
-	VelocityY float32
+	Enabled          bool
+	State            pathfind.NavAgentState
+	IsMoving         bool
+	HasTarget        bool
+	TargetX          float32
+	TargetY          float32
+	VelocityX        float32
+	VelocityY        float32
+	AvoidanceEnabled bool
+	Stationary       bool
 }
 
 func controllerVersionField() Field {
@@ -435,20 +437,35 @@ func LineOfSightComponent() ComponentType {
 func PathAgentComponent() ComponentType {
 	return ComponentType{
 		Name: PathAgentComponentName,
-		Doc:  "Navigates BuiltScene.NavMesh2D via pathfind.NavAgent with moveTo(x, y) and arrival events.",
+		Doc:  "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events.",
 		Fields: []Field{
 			controllerVersionField(),
 			{Name: "maxSpeed", Kind: FieldFloat, Default: 80.0, Min: Float64(0), Step: 10, Doc: "Maximum navigation speed in points per second (>= 0)."},
+			{Name: "maxAcceleration", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 20, Doc: "Maximum velocity acceleration in points/s^2 (>= 0; 0 defaults to 4 * maxSpeed)."},
+			{Name: "radius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Agent body radius in world units (>= 0; 0 defaults to 0.5)."},
+			{Name: "stoppingDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Distance from target at which the agent counts as arrived (>= 0; 0 defaults to max(radius, 0.25))."},
+			{Name: "arrivalRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Distance from target inside which the agent decelerates smoothly (>= 0; 0 derives from stoppingDistance and braking distance)."},
 			{Name: "rotateObject", Kind: FieldBool, Default: true, Doc: "When true, rotates the object to face its movement velocity."},
+			{Name: "avoidanceEnabled", Kind: FieldBool, Default: false, Doc: "When true, participates in BuiltScene's ai.NavCrowd ORCA local avoidance and surface overlap separation."},
+			{Name: "avoidanceLayer", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Avoidance layer bitmask occupied by this agent (uint32; 0 defaults to ai.ORCALayerDefault)."},
+			{Name: "avoidanceMask", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Avoidance layer bitmask avoided by this agent (uint32; 0 defaults to ai.ORCAMaskAll)."},
+			{Name: "avoidancePriority", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Reciprocal ORCA avoidance priority (>= 0; higher yields less, equal priorities split 50/50)."},
+			{Name: "stationary", Kind: FieldBool, Default: false, Doc: "When true, holds position with zero velocity so avoiding neighbors steer around this agent."},
+			{Name: "includeFlags", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Optional required traversal flag bitmask (pathfind.NavFlags; 0 defaults to NavFlagAll)."},
+			{Name: "excludeFlags", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Optional forbidden traversal flag bitmask (pathfind.NavFlags; NavFlagDisabled is always excluded)."},
+			{Name: "areaCosts", Kind: FieldMap, Doc: "Optional mapping of navigation area ID (0..255) or name (default, road, grass, mud, water, door, hazard, jump, climb, teleport) to non-negative traversal cost multiplier (0 forbids that area)."},
+			{Name: "areaEnterCosts", Kind: FieldMap, Doc: "Optional mapping of navigation area ID (0..255) or name to non-negative flat additive entry penalty added on transitions into that area."},
 			controllerEnabledField(),
 		},
 		Events: []Event{
 			{Name: "arrived", Doc: "Emitted when the agent reaches its moveTo target."},
+			{Name: "unreachable", Doc: "Emitted when no valid navigation path exists to the requested moveTo target."},
+			{Name: "link_entered", Doc: "Emitted when the agent enters a nav_link or flagged navigation portal (payload carries linkID, area, flags, userData, start, end)."},
 		},
 		Handlers: []Handler{
 			{
 				Name: "moveTo",
-				Doc:  "Commands the navigation agent to walk to (x, y) on BuiltScene.NavMesh2D.",
+				Doc:  "Commands the navigation agent to walk to (x, y) on BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D.",
 				Params: []Field{
 					{Name: "x", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Destination X coordinate."},
 					{Name: "y", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Destination Y coordinate."},
@@ -456,6 +473,22 @@ func PathAgentComponent() ComponentType {
 				Func: handlePathAgentMoveTo,
 			},
 			{Name: "stop", Doc: "Stops navigation and clears the active target.", Func: handlePathAgentStop},
+			{
+				Name: "setAvoidance",
+				Doc:  "Enables or disables ORCA local avoidance for this navigation agent.",
+				Params: []Field{
+					{Name: "enabled", Kind: FieldBool, Default: true, Doc: "True to enable local avoidance, false to disable."},
+				},
+				Func: handlePathAgentSetAvoidance,
+			},
+			{
+				Name: "setStationary",
+				Doc:  "Marks this navigation agent as stationary (holding position) or mobile.",
+				Params: []Field{
+					{Name: "stationary", Kind: FieldBool, Default: true, Doc: "True to hold position as a stationary obstacle, false to move normally."},
+				},
+				Func: handlePathAgentSetStationary,
+			},
 			controllerSetEnabledHandler(PathAgentComponentName),
 		},
 	}
@@ -600,15 +633,36 @@ type lineOfSightRuntime struct {
 }
 
 type pathAgentRuntime struct {
-	enabled      bool
-	maxSpeed     float32
-	rotateObject bool
+	enabled           bool
+	maxSpeed          float32
+	maxAcceleration   float32
+	radius            float32
+	stoppingDistance  float32
+	arrivalRadius     float32
+	rotateObject      bool
+	avoidanceEnabled  bool
+	avoidanceLayer    uint32
+	avoidanceMask     uint32
+	avoidancePriority float32
+	stationary        bool
+	filter            *pathfind.NavFilter
 
 	mesh       *pathfind.NavMesh
+	tiledMesh  *pathfind.TiledNavMesh
 	agent      *pathfind.NavAgent
+	inCrowd    bool
 	hasPending bool
 	pendingX   float32
 	pendingY   float32
+
+	hasSyncedPos          bool
+	lastSyncedX           float32
+	lastSyncedY           float32
+	inLink                bool
+	pendingLinks          []pathfind.NavLinkEvent
+	unreachableEmitted    bool
+	lastUnreachableTarget core.Point
+	lastUnreachableRev    uint64
 }
 
 // objectControllers holds all built-in input-driven controller states attached to one BuiltObject.
@@ -919,18 +973,14 @@ func extractObjectControllers(built *BuiltScene, bo *BuiltObject, resolver Asset
 	}
 
 	if raw, has := o.Components[PathAgentComponentName]; has {
-		res, err := decodeControllerComponent(o.ID, PathAgentComponentName, raw)
+		spec, err := decodePathAgentComponent(o.ID, raw)
 		if err != nil {
 			return nil, err
 		}
 		c := ensure()
 		c.hasPathAgent = true
-		c.pathAgent = pathAgentRuntime{
-			enabled:      res["enabled"].(bool),
-			maxSpeed:     float32(res["maxSpeed"].(float64)),
-			rotateObject: res["rotateObject"].(bool),
-		}
-		if built != nil && built.NavMesh2D != nil {
+		c.pathAgent = newPathAgentRuntimeFromSpec(spec)
+		if built != nil && (built.TiledNavMesh2D != nil || built.NavMesh2D != nil) {
 			c.pathAgent.ensureAgent(built, bo)
 		}
 	}
@@ -1002,30 +1052,6 @@ func (pr *platformRuntime) ensureController(s *BuiltScene, bo *BuiltObject) *pla
 	return pr.ctl
 }
 
-func (pa *pathAgentRuntime) ensureAgent(s *BuiltScene, bo *BuiltObject) *pathfind.NavAgent {
-	if s == nil || bo == nil || bo.Doc == nil || s.NavMesh2D == nil {
-		return nil
-	}
-	if pa.agent == nil {
-		cfg := pathfind.NavAgentConfig{
-			MaxSpeed: pa.maxSpeed,
-		}
-		wx, wy := objectWorldPos(bo)
-		pa.agent = pathfind.NewNavAgent(s.NavMesh2D, core.Point{X: core.Points(wx), Y: core.Points(wy)}, cfg)
-		pa.mesh = s.NavMesh2D
-		if pa.hasPending {
-			pa.agent.SetTarget(core.Point{X: core.Points(pa.pendingX), Y: core.Points(pa.pendingY)})
-			pa.hasPending = false
-		}
-		return pa.agent
-	}
-	if pa.mesh != s.NavMesh2D {
-		pa.agent.SetMesh(s.NavMesh2D)
-		pa.mesh = s.NavMesh2D
-	}
-	return pa.agent
-}
-
 // stepControllers advances all built-in input-driven controller components on s by dt.
 func (s *BuiltScene) stepControllers(dt time.Duration) {
 	if s == nil || dt <= 0 || len(s.controllers) == 0 {
@@ -1035,12 +1061,12 @@ func (s *BuiltScene) stepControllers(dt time.Duration) {
 	// Handle drag_drop pointer press/drag/release first so topmost object claims a new grab cleanly.
 	s.stepDragDrops()
 
+	// Phase 1: input-driven locomotion controllers (platform, eight_direction, tile_movement, car).
 	for _, oc := range s.controllers {
 		bo := oc.bo
 		if bo.isDead() || bo.Doc == nil {
 			continue
 		}
-		od := bo.Doc
 		changed := false
 		characterMoved := false
 
@@ -1095,15 +1121,29 @@ func (s *BuiltScene) stepControllers(dt time.Duration) {
 			}
 		}
 
-		// 5. PathAgent
-		if oc.hasPathAgent && oc.pathAgent.enabled {
-			if s.stepPathAgent(oc, dt) {
-				changed = true
+		if characterMoved && !bo.isDead() {
+			bo.Sync()
+			if s.Physics != nil && oc.platform.cb != nil && oc.platform.cb.Body != nil {
+				s.Physics.syncCharacterMoved2D(bo, oc.platform.cb.Body)
 			}
-			if bo.isDead() {
-				continue
+		} else if changed && !bo.isDead() {
+			bo.Sync()
+			if s.Physics != nil {
+				s.Physics.syncMovedObject2D(bo)
 			}
 		}
+	}
+
+	// Phase 2: step all active path_agent controllers together via BuiltScene's ai.NavCrowd.
+	s.stepPathAgents(dt)
+
+	// Phase 3: sensing and targeting controllers (turret, line_of_sight).
+	for _, oc := range s.controllers {
+		bo := oc.bo
+		if bo.isDead() || bo.Doc == nil {
+			continue
+		}
+		changed := false
 
 		// 6. Turret
 		if oc.hasTurret && oc.turret.enabled {
@@ -1123,18 +1163,12 @@ func (s *BuiltScene) stepControllers(dt time.Duration) {
 			}
 		}
 
-		if characterMoved && !bo.isDead() {
-			bo.Sync()
-			if s.Physics != nil && oc.platform.cb != nil && oc.platform.cb.Body != nil {
-				s.Physics.syncCharacterMoved2D(bo, oc.platform.cb.Body)
-			}
-		} else if changed && !bo.isDead() {
+		if changed && !bo.isDead() {
 			bo.Sync()
 			if s.Physics != nil {
 				s.Physics.syncMovedObject2D(bo)
 			}
 		}
-		_ = od
 	}
 }
 
@@ -2167,49 +2201,6 @@ func (s *BuiltScene) hasClearLineOfSight(observer, target *BuiltObject, obstacle
 	return true
 }
 
-func (s *BuiltScene) stepPathAgent(oc *objectControllers, dt time.Duration) bool {
-	bo := oc.bo
-	pa := &oc.pathAgent
-	agent := pa.ensureAgent(s, bo)
-	if agent == nil {
-		return false
-	}
-
-	prevState := agent.State()
-	agent.Step(dt)
-
-	pos := agent.Pos()
-	vel := agent.Vel()
-	state := agent.State()
-
-	changed := false
-	wx, wy, wrot := objectWorldPose(bo)
-	nx, ny := float32(pos.X), float32(pos.Y)
-	if nx != wx || ny != wy {
-		setObjectWorldPos2D(bo, nx, ny)
-		changed = true
-	}
-	if pa.rotateObject && (vel.X != 0 || vel.Y != 0) {
-		newRot := float32(math.Atan2(float64(vel.Y), float64(vel.X)))
-		if newRot != wrot {
-			setObjectWorldRot2D(bo, newRot)
-			changed = true
-		}
-	}
-
-	if state == pathfind.NavAgentArrived && prevState != pathfind.NavAgentArrived {
-		tgt := agent.Target()
-		s.emitBehaviorEvent(bo.ID, PathAgentComponentName+".arrived", PathAgentArrivedEvent{
-			ObjectID: bo.ID,
-			X:        nx,
-			Y:        ny,
-			TargetX:  float32(tgt.X),
-			TargetY:  float32(tgt.Y),
-		})
-	}
-	return changed
-}
-
 func approach64(v, target, delta float64) float64 {
 	if delta <= 0 {
 		return v
@@ -2309,6 +2300,9 @@ func handlePathAgentStop(c Call) {
 		return
 	}
 	oc.pathAgent.hasPending = false
+	oc.pathAgent.unreachableEmitted = false
+	oc.pathAgent.inLink = false
+	oc.pathAgent.pendingLinks = oc.pathAgent.pendingLinks[:0]
 	if oc.pathAgent.agent != nil {
 		oc.pathAgent.agent.ClearTarget()
 	}
@@ -2366,6 +2360,7 @@ func (s *BuiltScene) setControllerEnabledOn(oc *objectControllers, compName stri
 			return false
 		}
 		oc.pathAgent.enabled = enabled
+		s.syncPathAgentCrowdMembership(oc.bo, &oc.pathAgent)
 		return true
 	default:
 		return false
@@ -2453,17 +2448,26 @@ func (s *BuiltScene) pathAgentMoveToOn(oc *objectControllers, x, y float64) bool
 	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) {
 		return false
 	}
-	agent := oc.pathAgent.ensureAgent(s, oc.bo)
+	pa := &oc.pathAgent
+	target := core.Point{X: core.Points(x), Y: core.Points(y)}
+	agent := pa.ensureAgent(s, oc.bo)
 	if agent == nil {
-		oc.pathAgent.hasPending = true
-		oc.pathAgent.pendingX = float32(x)
-		oc.pathAgent.pendingY = float32(y)
+		pa.hasPending = true
+		pa.pendingX = float32(x)
+		pa.pendingY = float32(y)
+		pa.unreachableEmitted = false
 		return true
+	}
+	if !pa.unreachableEmitted || target != pa.lastUnreachableTarget || agent.MeshRevision() != pa.lastUnreachableRev {
+		pa.unreachableEmitted = false
 	}
 	// Sync position in case the object was repositioned externally before issuing moveTo.
 	wx, wy := objectWorldPos(oc.bo)
 	agent.SetPosition(core.Point{X: core.Points(wx), Y: core.Points(wy)})
-	agent.SetTarget(core.Point{X: core.Points(x), Y: core.Points(y)})
+	pa.hasSyncedPos = true
+	pa.lastSyncedX = wx
+	pa.lastSyncedY = wy
+	agent.SetTarget(target)
 	return true
 }
 
@@ -2515,6 +2519,9 @@ func (s *BuiltScene) PathAgentStop(objectID string) bool {
 		return false
 	}
 	oc.pathAgent.hasPending = false
+	oc.pathAgent.unreachableEmitted = false
+	oc.pathAgent.inLink = false
+	oc.pathAgent.pendingLinks = oc.pathAgent.pendingLinks[:0]
 	if oc.pathAgent.agent != nil {
 		oc.pathAgent.agent.ClearTarget()
 	}
@@ -2726,25 +2733,29 @@ func (s *BuiltScene) PathAgentState(objectID string) (PathAgentRuntimeState, boo
 	agent := pa.ensureAgent(s, oc.bo)
 	if agent == nil {
 		return PathAgentRuntimeState{
-			Enabled:   pa.enabled,
-			State:     pathfind.NavAgentIdle,
-			HasTarget: pa.hasPending,
-			TargetX:   pa.pendingX,
-			TargetY:   pa.pendingY,
+			Enabled:          pa.enabled,
+			State:            pathfind.NavAgentIdle,
+			HasTarget:        pa.hasPending,
+			TargetX:          pa.pendingX,
+			TargetY:          pa.pendingY,
+			AvoidanceEnabled: pa.avoidanceEnabled,
+			Stationary:       pa.stationary,
 		}, true
 	}
 	vel := agent.Vel()
 	tgt := agent.Target()
 	st := agent.State()
 	return PathAgentRuntimeState{
-		Enabled:   pa.enabled,
-		State:     st,
-		IsMoving:  st == pathfind.NavAgentMoving,
-		HasTarget: agent.HasTarget(),
-		TargetX:   float32(tgt.X),
-		TargetY:   float32(tgt.Y),
-		VelocityX: float32(vel.X),
-		VelocityY: float32(vel.Y),
+		Enabled:          pa.enabled,
+		State:            st,
+		IsMoving:         st == pathfind.NavAgentMoving,
+		HasTarget:        agent.HasTarget(),
+		TargetX:          float32(tgt.X),
+		TargetY:          float32(tgt.Y),
+		VelocityX:        float32(vel.X),
+		VelocityY:        float32(vel.Y),
+		AvoidanceEnabled: pa.avoidanceEnabled,
+		Stationary:       pa.stationary,
 	}, true
 }
 

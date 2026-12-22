@@ -558,6 +558,109 @@ func TestNavCrowd2DZeroAllocsAfterWarmup(t *testing.T) {
 	runZeroAlloc("tiled", true)
 }
 
+func TestNavCrowd2DDisableAvoidanceStationaryToggleAndInvalidateBoundaries(t *testing.T) {
+	mesh := pathfind.BuildNavMesh([][]core.Point{
+		{{X: 0, Y: 0}, {X: 30, Y: 0}, {X: 30, Y: 8}, {X: 0, Y: 8}},
+	})
+	crowd := ai.NewNavCrowd(ai.NavCrowdConfig{})
+	defer crowd.Close()
+
+	cfg := pathfind.NavAgentConfig{
+		MaxSpeed:         6.0,
+		MaxAcceleration:  40.0,
+		Radius:           0.6,
+		StoppingDistance: 0.4,
+	}
+
+	// 1. DisableAvoidance agents pass head-on without deflecting, while avoiding agents
+	//    also ignore DisableAvoidance agents.
+	ghostA := crowd.AddWithOptions(mesh, core.Point{X: 2, Y: 4}, cfg, ai.NavCrowdAgentOptions{DisableAvoidance: true})
+	ghostB := crowd.AddWithOptions(mesh, core.Point{X: 28, Y: 4}, cfg, ai.NavCrowdAgentOptions{DisableAvoidance: true})
+	ghostA.SetTarget(core.Point{X: 28, Y: 4})
+	ghostB.SetTarget(core.Point{X: 2, Y: 4})
+
+	dt := time.Second / 60
+	for range 400 {
+		crowd.Step(dt)
+		if math.Abs(float64(ghostA.Pos().Y-4)) > 1e-3 || math.Abs(float64(ghostB.Pos().Y-4)) > 1e-3 {
+			t.Fatalf("DisableAvoidance agents deflected off y=4: a=%v b=%v", ghostA.Pos(), ghostB.Pos())
+		}
+		if ghostA.State() == pathfind.NavAgentArrived && ghostB.State() == pathfind.NavAgentArrived {
+			break
+		}
+	}
+	if ghostA.State() != pathfind.NavAgentArrived || ghostB.State() != pathfind.NavAgentArrived {
+		t.Fatalf("DisableAvoidance agents did not arrive: a=%v b=%v", ghostA.State(), ghostB.State())
+	}
+
+	// 2. Mixed crowd: an avoiding walker ignores a DisableAvoidance bystander, then avoids it once enabled.
+	crowd.Remove(ghostA)
+	crowd.Remove(ghostB)
+
+	bystander := crowd.AddWithOptions(mesh, core.Point{X: 15, Y: 4}, cfg, ai.NavCrowdAgentOptions{DisableAvoidance: true})
+	walker := crowd.AddWithOptions(mesh, core.Point{X: 2, Y: 4}, cfg, ai.NavCrowdAgentOptions{})
+	walker.SetTarget(core.Point{X: 28, Y: 4})
+	for range 400 {
+		crowd.Step(dt)
+		if math.Abs(float64(walker.Pos().Y-4)) > 1e-3 {
+			t.Fatalf("avoiding walker deflected around DisableAvoidance bystander: walker=%v", walker.Pos())
+		}
+		if walker.State() == pathfind.NavAgentArrived {
+			break
+		}
+	}
+	if walker.State() != pathfind.NavAgentArrived {
+		t.Fatalf("walker did not arrive past DisableAvoidance bystander: %v", walker.State())
+	}
+
+	// Re-enable avoidance and toggle stationary mid-walk: stationary agent stops immediately with zero drift.
+	if !crowd.SetAgentOptions(bystander, ai.NavCrowdAgentOptions{Stationary: true}) {
+		t.Fatal("SetAgentOptions failed")
+	}
+	walker.SetPosition(core.Point{X: 2, Y: 4})
+	walker.SetTarget(core.Point{X: 28, Y: 4})
+	for range 30 {
+		crowd.Step(dt)
+	}
+	if !crowd.SetAgentOptions(walker, ai.NavCrowdAgentOptions{Stationary: true}) {
+		t.Fatal("SetAgentOptions(Stationary) failed")
+	}
+	frozenPos := walker.Pos()
+	for range 20 {
+		crowd.Step(dt)
+		if walker.Pos() != frozenPos {
+			t.Fatalf("stationary walker drifted from %v to %v", frozenPos, walker.Pos())
+		}
+		if walker.Vel() != (core.Point{}) {
+			t.Fatalf("stationary walker velocity = %v, want zero", walker.Vel())
+		}
+	}
+
+	// 3. InvalidateBoundaries / InvalidateAgentBoundary safety (including nil crowd and missing agent).
+	var nilCrowd *ai.NavCrowd
+	nilCrowd.InvalidateBoundaries()
+	if nilCrowd.InvalidateAgentBoundary(walker) {
+		t.Fatal("nil crowd InvalidateAgentBoundary returned true")
+	}
+	if crowd.InvalidateAgentBoundary(nil) || crowd.InvalidateAgentBoundary(ghostA) {
+		t.Fatal("InvalidateAgentBoundary should return false for nil or absent agent")
+	}
+	if !crowd.InvalidateAgentBoundary(walker) {
+		t.Fatal("InvalidateAgentBoundary returned false for live crowd agent")
+	}
+	crowd.InvalidateBoundaries()
+	if !crowd.SetAgentOptions(walker, ai.NavCrowdAgentOptions{Stationary: false}) {
+		t.Fatal("SetAgentOptions(Stationary: false) failed")
+	}
+	for range 500 {
+		crowd.Step(dt)
+		if walker.State() == pathfind.NavAgentArrived {
+			return
+		}
+	}
+	t.Fatalf("walker did not resume and arrive after unsetting Stationary: pos=%v state=%v", walker.Pos(), walker.State())
+}
+
 func BenchmarkNavCrowd2DStep1000(b *testing.B) {
 	mesh := pathfind.BuildNavMesh([][]core.Point{
 		{{X: 0, Y: 0}, {X: 200, Y: 0}, {X: 200, Y: 200}, {X: 0, Y: 200}},

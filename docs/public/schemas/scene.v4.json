@@ -6293,7 +6293,7 @@
               ]
             },
             "path_agent": {
-              "description": "Navigates BuiltScene.NavMesh2D via pathfind.NavAgent with moveTo(x, y) and arrival events.",
+              "description": "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events.",
               "allOf": [
                 {
                   "$ref": "#/definitions/PathAgentComponent"
@@ -7537,7 +7537,7 @@
       "additionalProperties": false
     },
     "PathAgentComponent": {
-      "description": "Navigates BuiltScene.NavMesh2D via pathfind.NavAgent with moveTo(x, y) and arrival events.",
+      "description": "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events.",
       "type": "object",
       "properties": {
         "version": {
@@ -7553,10 +7553,94 @@
           "default": 80,
           "minimum": 0
         },
+        "maxAcceleration": {
+          "description": "Maximum velocity acceleration in points/s^2 (>= 0; 0 defaults to 4 * maxSpeed).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "radius": {
+          "description": "Agent body radius in world units (>= 0; 0 defaults to 0.5).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "stoppingDistance": {
+          "description": "Distance from target at which the agent counts as arrived (>= 0; 0 defaults to max(radius, 0.25)).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "arrivalRadius": {
+          "description": "Distance from target inside which the agent decelerates smoothly (>= 0; 0 derives from stoppingDistance and braking distance).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
         "rotateObject": {
           "description": "When true, rotates the object to face its movement velocity.",
           "type": "boolean",
           "default": true
+        },
+        "avoidanceEnabled": {
+          "description": "When true, participates in BuiltScene's ai.NavCrowd ORCA local avoidance and surface overlap separation.",
+          "type": "boolean",
+          "default": false
+        },
+        "avoidanceLayer": {
+          "description": "Avoidance layer bitmask occupied by this agent (uint32; 0 defaults to ai.ORCALayerDefault).",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "avoidanceMask": {
+          "description": "Avoidance layer bitmask avoided by this agent (uint32; 0 defaults to ai.ORCAMaskAll).",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "avoidancePriority": {
+          "description": "Reciprocal ORCA avoidance priority (>= 0; higher yields less, equal priorities split 50/50).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "stationary": {
+          "description": "When true, holds position with zero velocity so avoiding neighbors steer around this agent.",
+          "type": "boolean",
+          "default": false
+        },
+        "includeFlags": {
+          "description": "Optional required traversal flag bitmask (pathfind.NavFlags; 0 defaults to NavFlagAll).",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "excludeFlags": {
+          "description": "Optional forbidden traversal flag bitmask (pathfind.NavFlags; NavFlagDisabled is always excluded).",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "areaCosts": {
+          "description": "Optional mapping of navigation area ID (0..255) or name (default, road, grass, mud, water, door, hazard, jump, climb, teleport) to non-negative traversal cost multiplier (0 forbids that area).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "areaEnterCosts": {
+          "description": "Optional mapping of navigation area ID (0..255) or name to non-negative flat additive entry penalty added on transitions into that area.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
         },
         "enabled": {
           "description": "When false, BuiltScene.Step pauses this controller.",

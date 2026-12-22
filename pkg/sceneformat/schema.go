@@ -14,6 +14,12 @@ func ComponentTypeSchema(t ComponentType) *jsonschema.Schema {
 	props := make([]jsonschema.Property, 0, len(t.Fields))
 	for _, f := range t.Fields {
 		fs := fieldSchema(f)
+		if t.Name == PathAgentComponentName && (f.Name == "areaCosts" || f.Name == "areaEnterCosts") {
+			fs.AdditionalProperties = &jsonschema.Schema{
+				Types:   []jsonschema.Type{jsonschema.TypeNumber},
+				Minimum: Float64(0),
+			}
+		}
 		props = append(props, jsonschema.Property{Name: f.Name, Schema: fs})
 	}
 	return &jsonschema.Schema{
