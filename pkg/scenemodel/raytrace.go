@@ -49,48 +49,68 @@ func MaterialToRT(m Material) render3d.RTMaterialMeta {
 	return meta
 }
 
-// RayTracingLights extracts up to [render3d.MaxRTShadowLights] visible
-// directional, point, spot, and area lights from built for [render3d.RTShadowPass].
+// RayTracingLights extracts up to [render3d.MaxRTShadowLights] shadow-casting lights from built for [render3d.RTShadowPass]: visible, enabled light nodes with LightDoc.Shadows set whose LightDoc.Fade (against the active 3D camera) has not faded the light or its shadow out. Slots are filled with directional, then spot, then point, then area lights, each in document order.
 func RayTracingLights(built *Built) []render3d.RTShadowLight {
 	if built == nil {
 		return nil
 	}
-	rig := built.LightRig()
-	out := make([]render3d.RTShadowLight, 0, render3d.MaxRTShadowLights)
-	for _, d := range rig.Directional {
-		if len(out) >= render3d.MaxRTShadowLights {
-			return out
-		}
-		out = append(out, render3d.RTShadowLightFromDirectional(d))
-	}
-	for _, s := range rig.Spot {
-		if len(out) >= render3d.MaxRTShadowLights {
-			return out
-		}
-		out = append(out, render3d.RTShadowLightFromSpot(s, 0))
-	}
-	for _, p := range rig.Point {
-		if len(out) >= render3d.MaxRTShadowLights {
-			return out
-		}
-		out = append(out, render3d.RTShadowLightFromPoint(p, 0))
-	}
+	cameraPos := built.activeCameraPos()
+	var dir, spot, point, area []render3d.RTShadowLight
 	for _, l := range built.Lights {
-		if len(out) >= render3d.MaxRTShadowLights {
-			return out
-		}
-		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() || l.Doc.Kind != sceneformat.LightArea {
+		if l == nil || l.Node == nil || !l.Doc.Shadows || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
 			continue
 		}
 		wt := l.Node.WorldTransform()
-		dir := wt.Rot.Norm().RotateVec3(math3d.Vec3{X: 0, Y: 0, Z: -1})
-		col := math3d.Vec3{X: 1, Y: 1, Z: 1}
-		intensity := float32(1)
-		if l.Doc.Intensity != nil {
-			intensity = *l.Doc.Intensity
+		lightFade, shadowFade := float32(1), float32(1)
+		if l.Doc.Kind == sceneformat.LightPoint || l.Doc.Kind == sceneformat.LightSpot || l.Doc.Kind == sceneformat.LightArea {
+			lightFade, shadowFade = LightFade(l.Doc.Fade, wt.Pos.Sub(cameraPos).Len())
+			if lightFade <= 0 || shadowFade <= 0 {
+				continue
+			}
 		}
-		if al, ok := areaLightAt(l, wt, dir, col, intensity); ok {
-			out = append(out, render3d.RTShadowLightFromArea(al))
+		rot := wt.Rot.Norm()
+		fwd := rot.RotateVec3(math3d.Vec3Forward())
+		if fwd.LenSq() <= 1e-12 {
+			fwd = math3d.Vec3Forward()
+		}
+		switch l.Doc.Kind {
+		case sceneformat.LightDirectional:
+			dir = append(dir, render3d.RTShadowLightFromDirectional(render3d.DirectionalLight{
+				Direction:  fwd,
+				LightMask:  l.Doc.LightMask,
+				ShadowMask: l.Doc.ShadowMask,
+				Angle:      math3d.DegToRad(l.Doc.Angle),
+			}))
+		case sceneformat.LightSpot:
+			spot = append(spot, render3d.RTShadowLightFromSpot(render3d.SpotLight{
+				Position:       wt.Pos,
+				Direction:      fwd,
+				Range:          l.Doc.Range,
+				InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
+				OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
+				LightMask:      l.Doc.LightMask,
+				ShadowMask:     l.Doc.ShadowMask,
+			}, 0))
+		case sceneformat.LightPoint:
+			point = append(point, render3d.RTShadowLightFromPoint(render3d.PointLight{
+				Position:   wt.Pos,
+				Range:      l.Doc.Range,
+				LightMask:  l.Doc.LightMask,
+				ShadowMask: l.Doc.ShadowMask,
+			}, 0))
+		case sceneformat.LightArea:
+			if al, ok := areaLightAt(l, wt, fwd, lightLinearColor(&l.Doc), l.Doc.EffectiveIntensity()*lightFade); ok {
+				area = append(area, render3d.RTShadowLightFromArea(al))
+			}
+		}
+	}
+	out := make([]render3d.RTShadowLight, 0, render3d.MaxRTShadowLights)
+	for _, group := range [][]render3d.RTShadowLight{dir, spot, point, area} {
+		for _, sl := range group {
+			if len(out) >= render3d.MaxRTShadowLights {
+				return out
+			}
+			out = append(out, sl)
 		}
 	}
 	return out

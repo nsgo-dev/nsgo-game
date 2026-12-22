@@ -2938,7 +2938,7 @@ type SVGFDenoiserOptions struct {
 
 // SVGFInput configures one [SVGFDenoiser.Denoise] execution.
 type SVGFInput struct {
-	// Noisy is the raw 1-2 spp ray-traced signal ([gpu.FormatRGBA16Float]).
+	// Noisy is the raw 1-2 spp ray-traced signal ([gpu.FormatRGBA16Float]). All four channels are filtered (alpha carries packed shadow visibility or the reflection fade); RGB luminance drives the variance and edge-stopping weights.
 	Noisy *gpu.Texture
 	// Depth is the single-sampled scene depth texture (texture_depth_2d).
 	Depth *gpu.Texture
@@ -3173,12 +3173,14 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	let curr_sample = textureLoad(noisy_tex, pix, 0);
 	let curr_rgb = svgf_scrub_rgb(curr_sample.rgb, SVGF_MAX_HALF);
+	// The A channel carries signal (packed 4th shadow light, reflection fade), so it is accumulated alongside RGB. History length lives in out_moments.w and variance in out_moments.z.
+	let curr_a = svgf_scrub_pos(curr_sample.a, SVGF_MAX_HALF);
 	let d = textureLoad(depth_tex, pix, 0);
 	if (svgf_is_sky(d, is_rev)) {
-		textureStore(out_color, pix, vec4<f32>(curr_rgb, 0.0));
+		textureStore(out_color, pix, vec4<f32>(curr_rgb, curr_a));
 		textureStore(out_moments, pix, vec4<f32>(0.0, 0.0, 0.0, 0.0));
 		textureStore(out_gbuf, pix, vec4<f32>(0.0, 0.0, 0.0, 0.0));
-		textureStore(out_atrous, pix, vec4<f32>(curr_rgb, 0.0));
+		textureStore(out_atrous, pix, vec4<f32>(curr_rgb, curr_a));
 		return;
 	}
 
@@ -3209,6 +3211,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 
 	var prev_rgb = vec3<f32>(0.0);
+	var prev_a: f32 = 0.0;
 	var prev_m = vec2<f32>(0.0);
 	var prev_len: f32 = 0.0;
 
@@ -3221,6 +3224,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 		var wsum: f32 = 0.0;
 		var acc_c = vec3<f32>(0.0);
+		var acc_a: f32 = 0.0;
 		var acc_m = vec2<f32>(0.0);
 		var acc_l: f32 = 0.0;
 
@@ -3244,17 +3248,19 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 					let pc = textureLoad(prev_color_tex, q, 0);
 					let pm = textureLoad(prev_moments_tex, q, 0);
 					acc_c = acc_c + svgf_scrub_rgb(pc.rgb, SVGF_MAX_HALF) * wt;
+					acc_a = acc_a + svgf_scrub_pos(pc.a, SVGF_MAX_HALF) * wt;
 					acc_m = acc_m + vec2<f32>(
 						svgf_scrub_pos(pm.x, SVGF_MAX_LUMA),
 						svgf_scrub_pos(pm.y, SVGF_MAX_MOMENT2),
 					) * wt;
-					acc_l = acc_l + svgf_scrub_pos(pc.a, SVGF_MAX_HALF) * wt;
+					acc_l = acc_l + svgf_scrub_pos(pm.w, SVGF_MAX_HALF) * wt;
 					wsum = wsum + wt;
 				}
 			}
 		}
 		if (wsum > 1e-4) {
 			prev_rgb = acc_c / wsum;
+			prev_a = acc_a / wsum;
 			prev_m = acc_m / wsum;
 			prev_len = acc_l / wsum;
 		} else {
@@ -3266,6 +3272,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let luma = min(svgf_scrub_pos(svgf_luma(curr_rgb), SVGF_MAX_HALF), SVGF_MAX_LUMA);
 	var hist_len: f32 = 1.0;
 	var accum_rgb = curr_rgb;
+	var accum_a = curr_a;
 	var m1 = luma;
 	var m2 = luma * luma;
 
@@ -3274,6 +3281,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let a_col = max(u_t.reproj_params.x, 1.0 / hist_len);
 		let a_mom = max(u_t.reproj_params.y, 1.0 / hist_len);
 		accum_rgb = mix(prev_rgb, curr_rgb, a_col);
+		accum_a = mix(prev_a, curr_a, a_col);
 		m1 = mix(prev_m.x, luma, a_mom);
 		m2 = mix(prev_m.y, luma * luma, a_mom);
 	}
@@ -3306,15 +3314,16 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 
 	accum_rgb = svgf_scrub_rgb(accum_rgb, SVGF_MAX_HALF);
+	accum_a = svgf_scrub_pos(accum_a, SVGF_MAX_HALF);
 	m1 = svgf_scrub_pos(m1, SVGF_MAX_LUMA);
 	m2 = svgf_scrub_pos(m2, SVGF_MAX_MOMENT2);
 	variance = svgf_scrub_pos(variance, SVGF_MAX_MOMENT2);
 	hist_len = min(hist_len, SVGF_MAX_HALF);
 
-	textureStore(out_color, pix, vec4<f32>(accum_rgb, hist_len));
+	textureStore(out_color, pix, vec4<f32>(accum_rgb, accum_a));
 	textureStore(out_moments, pix, vec4<f32>(m1, m2, variance, hist_len));
 	textureStore(out_gbuf, pix, vec4<f32>(normal, lin_depth));
-	textureStore(out_atrous, pix, vec4<f32>(accum_rgb, variance));
+	textureStore(out_atrous, pix, vec4<f32>(accum_rgb, accum_a));
 }
 `
 
@@ -3327,9 +3336,12 @@ struct SVGFAtrousUniform {
 
 @group(0) @binding(0) var<uniform> u_a: SVGFAtrousUniform;
 
+// src_tex/dst_tex hold the filtered RGBA signal. Luminance variance travels in the Z channel of src_var_tex/dst_var_tex: the first iteration reads it straight from the temporal moments texture (m1, m2, variance, hist_len).
 @group(1) @binding(0) var src_tex: texture_2d<f32>;
-@group(1) @binding(1) var gbuf_tex: texture_2d<f32>;
-@group(1) @binding(2) var dst_tex: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(1) var src_var_tex: texture_2d<f32>;
+@group(1) @binding(2) var gbuf_tex: texture_2d<f32>;
+@group(1) @binding(3) var dst_tex: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(4) var dst_var_tex: texture_storage_2d<rgba16float, write>;
 
 const ATROUS_MAX_HALF: f32 = 65000.0;
 const ATROUS_MAX_VAR: f32 = 62500.0;
@@ -3367,11 +3379,13 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let dims = vec2<i32>(i32(w), i32(h));
 	let center_raw = textureLoad(src_tex, pix, 0);
 	let center_rgb = atrous_scrub_rgb(center_raw.rgb, ATROUS_MAX_HALF);
-	let center_var = atrous_scrub_pos(center_raw.a, ATROUS_MAX_VAR);
+	let center_a = atrous_scrub_pos(center_raw.a, ATROUS_MAX_HALF);
+	let center_var = atrous_scrub_pos(textureLoad(src_var_tex, pix, 0).z, ATROUS_MAX_VAR);
 	let c_gbuf = textureLoad(gbuf_tex, pix, 0);
 	let c_depth = atrous_scrub_pos(c_gbuf.w, ATROUS_MAX_HALF);
 	if (c_depth <= 0.0) {
-		textureStore(dst_tex, pix, vec4<f32>(center_rgb, center_var));
+		textureStore(dst_tex, pix, vec4<f32>(center_rgb, center_a));
+		textureStore(dst_var_tex, pix, vec4<f32>(center_var));
 		return;
 	}
 
@@ -3382,7 +3396,7 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 		for (var vx: i32 = -1; vx <= 1; vx = vx + 1) {
 			let qp = clamp(pix + vec2<i32>(vx, vy), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
 			let kw = select(0.125, 0.25, vx == 0 && vy == 0) * select(0.5, 1.0, vx == 0 || vy == 0);
-			g_var = g_var + atrous_scrub_pos(textureLoad(src_tex, qp, 0).a, ATROUS_MAX_VAR) * kw;
+			g_var = g_var + atrous_scrub_pos(textureLoad(src_var_tex, qp, 0).z, ATROUS_MAX_VAR) * kw;
 			g_w = g_w + kw;
 		}
 	}
@@ -3393,6 +3407,7 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	let c_luma = atrous_luma(center_rgb);
 	var sum_c = center_rgb;
+	var sum_a = center_a;
 	var sum_v = center_var;
 	var sum_w: f32 = 1.0;
 
@@ -3412,7 +3427,8 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 			}
 			let q_raw = textureLoad(src_tex, q, 0);
 			let q_rgb = atrous_scrub_rgb(q_raw.rgb, ATROUS_MAX_HALF);
-			let q_var = atrous_scrub_pos(q_raw.a, ATROUS_MAX_VAR);
+			let q_a = atrous_scrub_pos(q_raw.a, ATROUS_MAX_HALF);
+			let q_var = atrous_scrub_pos(textureLoad(src_var_tex, q, 0).z, ATROUS_MAX_VAR);
 			let k_w = select(0.25, 0.5, kx == 0 || ky == 0);
 
 			let ndot = clamp(dot(c_gbuf.xyz, q_gbuf.xyz), 0.0, 1.0);
@@ -3425,6 +3441,7 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 			let wt = k_w * w_n * w_z * w_l;
 
 			sum_c = sum_c + q_rgb * wt;
+			sum_a = sum_a + q_a * wt;
 			sum_v = sum_v + q_var * wt * wt;
 			sum_w = sum_w + wt;
 		}
@@ -3432,10 +3449,24 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	let inv_w = 1.0 / max(sum_w, 1e-5);
 	let out_rgb = atrous_scrub_rgb(sum_c * inv_w, ATROUS_MAX_HALF);
+	let out_a = atrous_scrub_pos(sum_a * inv_w, ATROUS_MAX_HALF);
 	let out_var = atrous_scrub_pos(sum_v * inv_w * inv_w, ATROUS_MAX_VAR);
-	textureStore(dst_tex, pix, vec4<f32>(out_rgb, out_var));
+	textureStore(dst_tex, pix, vec4<f32>(out_rgb, out_a));
+	textureStore(dst_var_tex, pix, vec4<f32>(out_var));
 }
 `
+
+// svgfAtrousBGIndex maps an à-trous iteration to its [SVGFDenoiser].atrousBG slot.
+func svgfAtrousBGIndex(iter uint32) int {
+	switch {
+	case iter == 0:
+		return 0
+	case iter%2 == 1:
+		return 1
+	default:
+		return 2
+	}
+}
 
 // SVGFDenoiser implements a Spatiotemporal Variance-Guided Filter (temporal
 // reprojection with depth/normal disocclusion rejection and running luminance
@@ -3475,9 +3506,11 @@ type SVGFDenoiser struct {
 	histMoments [2]*gpu.Texture
 	histGBuf    [2]*gpu.Texture
 	atrousPing  [2]*gpu.Texture
+	atrousVar   [2]*gpu.Texture
 	tempOutBG   [2]*gpu.BindGroup
-	atrousBG    [2][2]*gpu.BindGroup // [currHistIdx][srcPingIdx]
-	resTrack    []uint64
+	// atrousBG is indexed by [currHistIdx][svgfAtrousBGIndex(iter)]: slot 0 is the first iteration (variance from histMoments), slots 1 and 2 read atrousPing/atrousVar 1 and 0.
+	atrousBG [2][3]*gpu.BindGroup
+	resTrack []uint64
 
 	// Cached temporal input bind group per ping-pong slot.
 	inScope    [2]*core.Scope
@@ -3570,7 +3603,9 @@ func NewSVGFDenoiser(cx *core.Scope, dev *gpu.Device, opts SVGFDenoiserOptions) 
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
 				{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
-				{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageTexture},
+				{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingTexture},
+				{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageTexture},
+				{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorageTexture},
 			},
 		})
 		if err != nil {
@@ -3656,11 +3691,15 @@ func (d *SVGFDenoiser) retireTargets() {
 			texs = append(texs, d.atrousPing[i])
 			d.atrousPing[i] = nil
 		}
+		if d.atrousVar[i] != nil {
+			texs = append(texs, d.atrousVar[i])
+			d.atrousVar[i] = nil
+		}
 		if d.tempOutBG[i] != nil {
 			bgs = append(bgs, d.tempOutBG[i])
 			d.tempOutBG[i] = nil
 		}
-		for j := range 2 {
+		for j := range d.atrousBG[i] {
 			if d.atrousBG[i][j] != nil {
 				bgs = append(bgs, d.atrousBG[i][j])
 				d.atrousBG[i][j] = nil
@@ -3691,11 +3730,11 @@ func (d *SVGFDenoiser) retireTargets() {
 func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
 	scope := rtOwnedChildScope(d.baseScope)
 	var (
-		hc, hm, hg, ap [2]*gpu.Texture
-		tOutBG         [2]*gpu.BindGroup
-		aBG            [2][2]*gpu.BindGroup
-		tracks         []uint64
-		err            error
+		hc, hm, hg, ap, av [2]*gpu.Texture
+		tOutBG             [2]*gpu.BindGroup
+		aBG                [2][3]*gpu.BindGroup
+		tracks             []uint64
+		err                error
 	)
 	rtRunInScope(scope, func() {
 		for i := range 2 {
@@ -3720,6 +3759,11 @@ func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
 				return
 			}
 			tracks = append(tracks, tr)
+			av[i], tr, err = rtCreateStorageRGBA16F(scope, d.dev, fmt.Sprintf("%s.atrous_var.%d", d.label, i), w, h, d.retained)
+			if err != nil {
+				return
+			}
+			tracks = append(tracks, tr)
 		}
 		for i := range 2 {
 			tOutBG[i], err = d.dev.CreateBindGroupDesc(scope, gpu.BindGroupDesc{
@@ -3735,15 +3779,26 @@ func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
 			if err != nil {
 				return
 			}
-			for src := range 2 {
+			for slot := range 3 {
+				// Slot 0 (first iteration) and slot 2 read atrous ping 0; slot 1 reads ping 1. Only the first iteration takes variance from the temporal moments texture.
+				src := 0
+				if slot == 1 {
+					src = 1
+				}
 				dst := 1 - src
-				aBG[i][src], err = d.dev.CreateBindGroupDesc(scope, gpu.BindGroupDesc{
-					Label:  fmt.Sprintf("%s.atrous_bg.%d.%d", d.label, i, src),
+				srcVar := hm[i]
+				if slot != 0 {
+					srcVar = av[src]
+				}
+				aBG[i][slot], err = d.dev.CreateBindGroupDesc(scope, gpu.BindGroupDesc{
+					Label:  fmt.Sprintf("%s.atrous_bg.%d.%d", d.label, i, slot),
 					Layout: d.atrousLayout,
 					Entries: []gpu.BindGroupEntry{
 						{Binding: 0, Texture: ap[src]},
-						{Binding: 1, Texture: hg[i]},
-						{Binding: 2, Texture: ap[dst]},
+						{Binding: 1, Texture: srcVar},
+						{Binding: 2, Texture: hg[i]},
+						{Binding: 3, Texture: ap[dst]},
+						{Binding: 4, Texture: av[dst]},
 					},
 				})
 				if err != nil {
@@ -3760,7 +3815,7 @@ func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
 			if tOutBG[i] != nil {
 				_ = tOutBG[i].Close()
 			}
-			for j := range 2 {
+			for j := range aBG[i] {
 				if aBG[i][j] != nil {
 					_ = aBG[i][j].Close()
 				}
@@ -3777,6 +3832,9 @@ func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
 			if ap[i] != nil {
 				_ = ap[i].Close()
 			}
+			if av[i] != nil {
+				_ = av[i].Close()
+			}
 		}
 		if scope != nil {
 			scope.Dispose()
@@ -3789,6 +3847,7 @@ func (d *SVGFDenoiser) allocTargets(w, h uint32) error {
 	d.histMoments = hm
 	d.histGBuf = hg
 	d.atrousPing = ap
+	d.atrousVar = av
 	d.tempOutBG = tOutBG
 	d.atrousBG = aBG
 	d.resTrack = tracks
@@ -3835,7 +3894,8 @@ func (d *SVGFDenoiser) Valid() bool {
 		if d.histColor[i] == nil || !d.histColor[i].Valid() ||
 			d.histMoments[i] == nil || !d.histMoments[i].Valid() ||
 			d.histGBuf[i] == nil || !d.histGBuf[i].Valid() ||
-			d.atrousPing[i] == nil || !d.atrousPing[i].Valid() {
+			d.atrousPing[i] == nil || !d.atrousPing[i].Valid() ||
+			d.atrousVar[i] == nil || !d.atrousVar[i].Valid() {
 			return false
 		}
 	}
@@ -3847,7 +3907,7 @@ func (d *SVGFDenoiser) aliasesInternalTarget(tex *gpu.Texture) bool {
 		return false
 	}
 	for i := range 2 {
-		if tex == d.histColor[i] || tex == d.histMoments[i] || tex == d.histGBuf[i] || tex == d.atrousPing[i] {
+		if tex == d.histColor[i] || tex == d.histMoments[i] || tex == d.histGBuf[i] || tex == d.atrousPing[i] || tex == d.atrousVar[i] {
 			return true
 		}
 	}
@@ -4131,7 +4191,7 @@ func (d *SVGFDenoiser) Denoise(target any, in SVGFInput) (*gpu.Texture, error) {
 		aPass := ct.BeginComputePass()
 		aPass.SetPipeline(d.atrousPipe)
 		aPass.SetBindGroup(0, aUBG, aUOff)
-		aPass.SetBindGroup(1, d.atrousBG[curr][srcIdx])
+		aPass.SetBindGroup(1, d.atrousBG[curr][svgfAtrousBGIndex(iter)])
 		aErr := rtDispatch2D(aPass, d.width, d.height)
 		aPass.End()
 		if aErr != nil {
