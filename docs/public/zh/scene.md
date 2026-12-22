@@ -39,7 +39,7 @@ hud.AddDrawable(scene.NewDrawable(func(d *core.Drawing) {
 - **常驻纹理缓存（`CachedGroup`、`Layer.CacheAsTexture`）**：将静态 2D 子树一次性烘焙到常驻 `*core.OffscreenImage`（提供 `*core.Scope` 时；为 `nil` 时回退为常驻 `core.OffscreenCanvas`），后续帧直接贴图而不再重复触发子树绘制回调，直到调用 `Invalidate()` / `Layer.InvalidateCache()` 或边界、缩放、DPI、`ContentVersion` 发生变化。清理时调用 `CachedGroup.Release()` / `Close()`、`Layer.ReleaseCache()`、`Scene.ReleaseCaches()` 或 `BuiltScene.Close()`。YAML 场景对应提供 `LayerDoc.CacheAsTexture`（`cacheAsTexture`）与 `CanvasGroupDoc.CacheAsTexture`（`cacheAsTexture`）。
 - **帧中后缓冲快照（`BackBufferCopy`）**：在图层任意 Z 位置放置 `scene.BackBufferCopy`（支持 `BackBufferCopyViewport`、`BackBufferCopyRect` 与 `BackBufferCopyDisabled`，YAML 对应 `ObjectDoc.BackBufferCopy`），将此前已绘制的所有图层与项快照到有界逐帧 `core.OffscreenCanvas` 并无损回贴，同时通过 `BackBufferCopy.Image()`（或 `BuiltScene.BackBufferImage(objectID)` / `BuiltObject.BackBufferImage()`）把捕获的 `core.ImageSource` 暴露给同帧后续的 `DrawShader` 绘制项，而不影响后方绘制的前景层与 HUD。
 - **离屏 2D `SubViewport`（渲染纹理）**：使用 `scene.NewSubViewport(w, h)`（或 `scene.NewSubViewportWithScope(cx, w, h)` 将常驻 `*core.OffscreenImage` 生命周期绑定到 `cx` 的子作用域）将自定义绘制（`Render`）、场景（`RenderScene`）或 2D 受光场景（`RenderSceneLit`）渲染到离屏表面，支持配置 `Scale`、`ClearColor`（含透明 `0`）、`Filter`（`SubViewportFilterLinear` / `SubViewportFilterNearest`）、`UpdateMode`（`SubViewportUpdateAlways`、`SubViewportUpdateWhenDirty`、`SubViewportUpdateOnce`、`SubViewportUpdateDisabled`）与可选 `Shader`。通过 `ImageSource()` 可将其绑定到精灵、UI 或另一场景，通过 `Draw(d, dstBounds)` 绘制，通过 `ToLocal` / `ToWorld` 将父画布指针坐标映射到视口或世界坐标，通过 `Resize(w, h)` 调整尺寸，并可通过 `Close()` 提前释放。
-- **Y 轴排序（`DepthSort = scene.SortY`）**：将精灵、自定义 `Drawable` 以及开启了 `YSort: true` 的 `tilemap.TileLayer` 中的可见瓦片合并到同一份稳定绘制列表中按 Y 升序绘制（支持 `SortKey` / `SpriteSortKey` 自定义键以及逐瓦片 `sort_origin_y` 偏移），并完整保留 `Batch.Shader`、`Batch.ColorMatrix`、`Batch.ReduceFlashes` 以及整批 `Batch.Filters` 隔离。位于 Y 排序图层之前的普通瓦片层绘制在精灵后方，位于其后的普通瓦片层（如屋顶）绘制在精灵前方；也可通过 `AddTileLayer(m, layer)` 将单个瓦片层绑定到指定场景图层。
+- **Y 轴排序（`DepthSort = scene.SortY`）**：将精灵、自定义 `Drawable` 以及开启了 `YSort: true` 的 `tilemap.TileLayer` 中的可见瓦片合并到同一份稳定绘制列表中按 Y 升序绘制（支持 `SortKey` / `SpriteSortKey` 自定义键以及逐瓦片 `sort_origin_y` 偏移），并完整保留 `Batch.Shader`、`Batch.ColorMatrix`、`Batch.ReduceFlashes` 以及整批 `Batch.Filters` 隔离。位于 Y 排序图层之前的普通瓦片层绘制在精灵后方，位于其后的普通瓦片层（如屋顶）绘制在精灵前方；也可通过 `AddTileLayer(m, layer)` 将单个瓦片层绑定到指定场景图层。YAML 场景（`game/sceneformat`）还支持 `topLevel`（跳过父级变换但保留生命周期、可见性与数据层继承）、`zAsRelative`（沿层级传播 `BuiltObject.WorldZ`）、图层与子树级 `ySort` / `ySortOrigin`（与 `BuiltLayer.Map` 的 Y 排序瓦片行交错绘制并保持 `BuiltScene.HitTest` 精确逆序），以及内置的 `remote_transform2d` 组件用于防循环的跨图层选择性变换同步。
 - **`Drawable`**：封装自定义 `Draw`、`Update`、`Hit`、`OnPress` 和 `OnTouch` 回调，自带 `Z` 与 `Visible` 字段。零值的 `Visible` 为 `false`，建议用 `scene.NewDrawable(fn)` 创建。
 - **`Scene.Update(dt)`** 按图层顺序推进 `Camera`、图层自动滚动（`Layer.Step`）、瓦片地图和自定义 `Drawable`；**`Scene.Draw(d)`** 绘制所有匹配 `Scene.CullMask` 的可见图层，并在完成后恢复 `d` 的变换与画笔状态。
 - **2D 相机跟随支架与创伤震动**：将 `Scene.Camera` 与 `tilemap.CameraRig` 搭配使用，即可获得拖拽边距（`DeadZone` / `DragMargins`）、速度前瞻、目标偏移、独立的位置/旋转/缩放平滑以及边界平滑过渡，并用 `Camera.AddTrauma` 叠加基于平滑噪声的位移与滚转震动（见 [tilemap](tilemap.md#跟随支架camerarig)）。YAML 场景文件可在 `camera.follow` 和 `camera.shake` 中声明这些参数，并通过 `BuiltScene.NewCamera()` 与 `BuiltScene.NewCameraRig(cam)` 构建运行时实例。
@@ -389,13 +389,14 @@ objects:
         width: 32
         height: 32
         margin: 32      # 迟滞带：离开视野超过该距离后才发出 exited
-        pause: [particles]   # 离屏时 BuiltScene.Update 跳过的部分：particles、skeleton
+        subtree: true   # 可选：同时暂停并恢复所有后代上的匹配目标
+        pause: [particles]   # 离屏时暂停的部分：particles、skeleton、behaviors、controllers、path_follow、sound、physics
 connections:
   - {from: torch, event: on_screen.entered, to: hud, handler: show_torch}
   - {from: torch, event: on_screen.exited, to: hud, handler: hide_torch}
 ```
 
-`sceneformat.Build` 会把通知器收集到 `BuiltScene.Notifiers`，`BuiltScene.Update` 以场景自身的相机视野（虚拟视口经过 `BuiltScene.Camera`）为参照逐个步进：矩形开始与某个视野重叠时发出 `entered`（或第一次更新时已在视野内），离开所有视野（含 `margin` 迟滞带）时发出 `exited`。旋转或缩放后的对象矩形用包含其角点的轴对齐矩形覆盖，旋转或缩放的相机可视范围也按同样方式计算，因此判定始终是廉价的矩形相交。事件经由场景的 `connections` 分发：把 `Connect` 返回的 `Signals` 赋给 `BuiltScene.ScreenSignals`，通知器状态翻转时就会运行连接的处理器。只要任一视野能看到对象就算在屏，因此分屏游戏把每个视口的相机传给 `BuiltScene.UpdateWithViews(dt, views...)`。`pause` 列出的部分（`particles` 表示对象的粒子发射器，`skeleton` 表示骨骼动画）在离屏期间不更新，回到画面时从停下的位置继续。
+`sceneformat.Build` 会把通知器收集到 `BuiltScene.Notifiers`，`BuiltScene.Update` 以场景自身的相机视野（虚拟视口经过 `BuiltScene.Camera`）为参照逐个步进：矩形开始与某个视野重叠时发出 `entered`（或第一次更新时已在视野内），离开所有视野（含 `margin` 迟滞带）时发出 `exited`。旋转或缩放后的对象矩形用包含其角点的轴对齐矩形覆盖，旋转或缩放的相机可视范围也按同样方式计算，因此判定始终是廉价的矩形相交。事件经由场景的 `connections` 分发：把 `Connect` 返回的 `Signals` 赋给 `BuiltScene.ScreenSignals`，通知器状态翻转时就会运行连接的处理器。只要任一视野能看到对象就算在屏，因此分屏游戏把每个视口的相机传给 `BuiltScene.UpdateWithViews(dt, views...)`。`pause` 列出的部分（`particles`、`skeleton`、`behaviors`、`controllers`、`path_follow`、`sound`、`physics`）在离屏期间暂停，并在回到画面或持有通知器被释放时无损恢复；设置 `subtree: true` 可同时控制当前对象及全部后代，并在嵌套通知器重叠时避免重复暂停。
 
 不使用场景文件的游戏可以用 `scene.ScreenNotifier` 获得同样的行为：一个带有世界坐标 `Rect`、`Margin` 以及 `OnEnter`、`OnExit` 回调的 Go 值，每次更新调用一次 `Step(views ...*tilemap.Camera)`。
 

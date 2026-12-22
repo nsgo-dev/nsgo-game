@@ -1475,6 +1475,8 @@ func (m *sceneMerger) mergeLayerOverrides(base, ours, theirs map[string]LayerOve
 				FollowViewportScale:  mergePtr(m, &st, ctx, "followViewportScale", b.FollowViewportScale, o.FollowViewportScale, t.FollowViewportScale),
 				Isolate:              mergePtr(m, &st, ctx, "isolate", b.Isolate, o.Isolate, t.Isolate),
 				CacheAsTexture:       mergePtr(m, &st, ctx, "cacheAsTexture", b.CacheAsTexture, o.CacheAsTexture, t.CacheAsTexture),
+				YSort:                mergePtr(m, &st, ctx, "ySort", b.YSort, o.YSort, t.YSort),
+				YSortOrigin:          mergePtr(m, &st, ctx, "ySortOrigin", b.YSortOrigin, o.YSortOrigin, t.YSortOrigin),
 				Tilemap:              m.mergeTilemap(&st, ctx, "tilemap", b.Tilemap, o.Tilemap, t.Tilemap),
 			}
 			if side := st.side(); side != "" {
@@ -1625,6 +1627,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		ScaleZ:           mergePtr(m, st, ctx, fn("scaleZ"), b.ScaleZ, o.ScaleZ, t.ScaleZ),
 		SkewX:            mergePtr(m, st, ctx, fn("skewX"), b.SkewX, o.SkewX, t.SkewX),
 		SkewY:            mergePtr(m, st, ctx, fn("skewY"), b.SkewY, o.SkewY, t.SkewY),
+		TopLevel:         mergePtr(m, st, ctx, fn("topLevel"), b.TopLevel, o.TopLevel, t.TopLevel),
 		Limits:           m.mergeTransformLimits(st, ctx, fn("limits"), b.Limits, o.Limits, t.Limits),
 		Depth:            mergePtr(m, st, ctx, fn("depth"), b.Depth, o.Depth, t.Depth),
 		Mesh:             mergePtr(m, st, ctx, fn("mesh"), b.Mesh, o.Mesh, t.Mesh),
@@ -1657,6 +1660,9 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		BackBufferCopy:   m.mergeBackBufferCopy(st, ctx, fn("backBufferCopy"), b.BackBufferCopy, o.BackBufferCopy, t.BackBufferCopy),
 		Graphics2D:       m.mergeGraphics2D(st, ctx, fn("graphics2d"), b.Graphics2D, o.Graphics2D, t.Graphics2D),
 		Z:                mergePtr(m, st, ctx, fn("z"), b.Z, o.Z, t.Z),
+		ZAsRelative:      mergePtr(m, st, ctx, fn("zAsRelative"), b.ZAsRelative, o.ZAsRelative, t.ZAsRelative),
+		YSort:            mergePtr(m, st, ctx, fn("ySort"), b.YSort, o.YSort, t.YSort),
+		YSortOrigin:      mergePtr(m, st, ctx, fn("ySortOrigin"), b.YSortOrigin, o.YSortOrigin, t.YSortOrigin),
 		Sprite:           m.mergeSprite(st, ctx, fn("sprite"), b.Sprite, o.Sprite, t.Sprite),
 		Material:         mergePtr(m, st, ctx, fn("material"), b.Material, o.Material, t.Material),
 		LocalMaterial:    mergePtr(m, st, ctx, fn("localMaterial"), b.LocalMaterial, o.LocalMaterial, t.LocalMaterial),
@@ -3549,6 +3555,8 @@ func (m *sceneMerger) mergeLayerMetaFields(st *sideTracker, ctx conflictCtx, b, 
 		FollowViewportScale:  mergeScalar(m, st, ctx, "followViewportScale", b.FollowViewportScale, o.FollowViewportScale, t.FollowViewportScale),
 		Isolate:              mergeScalar(m, st, ctx, "isolate", b.Isolate, o.Isolate, t.Isolate),
 		CacheAsTexture:       mergeScalar(m, st, ctx, "cacheAsTexture", b.CacheAsTexture, o.CacheAsTexture, t.CacheAsTexture),
+		YSort:                mergeScalar(m, st, ctx, "ySort", b.YSort, o.YSort, t.YSort),
+		YSortOrigin:          mergeScalar(m, st, ctx, "ySortOrigin", b.YSortOrigin, o.YSortOrigin, t.YSortOrigin),
 		Tilemap:              m.mergeTilemap(st, ctx, "tilemap", b.Tilemap, o.Tilemap, t.Tilemap),
 	}
 }
@@ -3573,6 +3581,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		ScaleZ:           mergePtr(m, st, ctx, "scaleZ", b.ScaleZ, o.ScaleZ, t.ScaleZ),
 		SkewX:            mergeScalar(m, st, ctx, "skewX", b.SkewX, o.SkewX, t.SkewX),
 		SkewY:            mergeScalar(m, st, ctx, "skewY", b.SkewY, o.SkewY, t.SkewY),
+		TopLevel:         mergeScalar(m, st, ctx, "topLevel", b.TopLevel, o.TopLevel, t.TopLevel),
 		Limits:           m.mergeTransformLimits(st, ctx, "limits", b.Limits, o.Limits, t.Limits),
 		Depth:            mergeScalar(m, st, ctx, "depth", b.Depth, o.Depth, t.Depth),
 		Mesh:             mergeScalar(m, st, ctx, "mesh", b.Mesh, o.Mesh, t.Mesh),
@@ -3605,6 +3614,9 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		BackBufferCopy:   m.mergeBackBufferCopy(st, ctx, "backBufferCopy", b.BackBufferCopy, o.BackBufferCopy, t.BackBufferCopy),
 		Graphics2D:       m.mergeGraphics2D(st, ctx, "graphics2d", b.Graphics2D, o.Graphics2D, t.Graphics2D),
 		Z:                mergeScalar(m, st, ctx, "z", b.Z, o.Z, t.Z),
+		ZAsRelative:      mergeScalar(m, st, ctx, "zAsRelative", b.ZAsRelative, o.ZAsRelative, t.ZAsRelative),
+		YSort:            mergeScalar(m, st, ctx, "ySort", b.YSort, o.YSort, t.YSort),
+		YSortOrigin:      mergeScalar(m, st, ctx, "ySortOrigin", b.YSortOrigin, o.YSortOrigin, t.YSortOrigin),
 		Sprite:           m.mergeSprite(st, ctx, "sprite", b.Sprite, o.Sprite, t.Sprite),
 		Material:         mergeScalar(m, st, ctx, "material", b.Material, o.Material, t.Material),
 		LocalMaterial:    mergeScalar(m, st, ctx, "localMaterial", b.LocalMaterial, o.LocalMaterial, t.LocalMaterial),
@@ -4466,6 +4478,7 @@ func layerMetaEqual(a, b *LayerDoc) bool {
 		ptrEqual(a.LimitEndX, b.LimitEndX) && ptrEqual(a.LimitEndY, b.LimitEndY) &&
 		a.FollowViewport == b.FollowViewport && a.FollowViewportScale == b.FollowViewportScale &&
 		a.Isolate == b.Isolate && a.CacheAsTexture == b.CacheAsTexture &&
+		a.YSort == b.YSort && a.YSortOrigin == b.YSortOrigin &&
 		tilemapEqual(a.Tilemap, b.Tilemap)
 }
 
@@ -4485,6 +4498,7 @@ func layerOverrideEqual(a, b LayerOverride) bool {
 		ptrEqual(a.LimitEndX, b.LimitEndX) && ptrEqual(a.LimitEndY, b.LimitEndY) &&
 		ptrEqual(a.FollowViewport, b.FollowViewport) && ptrEqual(a.FollowViewportScale, b.FollowViewportScale) &&
 		ptrEqual(a.Isolate, b.Isolate) && ptrEqual(a.CacheAsTexture, b.CacheAsTexture) &&
+		ptrEqual(a.YSort, b.YSort) && ptrEqual(a.YSortOrigin, b.YSortOrigin) &&
 		tilemapEqual(a.Tilemap, b.Tilemap)
 }
 
@@ -4506,6 +4520,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
 		ptrEqual(a.SkewX, b.SkewX) &&
 		ptrEqual(a.SkewY, b.SkewY) &&
+		ptrEqual(a.TopLevel, b.TopLevel) &&
 		transformLimitsEqual(a.Limits, b.Limits) &&
 		ptrEqual(a.Depth, b.Depth) &&
 		ptrEqual(a.Mesh, b.Mesh) &&
@@ -4540,6 +4555,9 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		graphics2DEqual(a.Graphics2D, b.Graphics2D) &&
 
 		ptrEqual(a.Z, b.Z) &&
+		ptrEqual(a.ZAsRelative, b.ZAsRelative) &&
+		ptrEqual(a.YSort, b.YSort) &&
+		ptrEqual(a.YSortOrigin, b.YSortOrigin) &&
 		spriteEqual(a.Sprite, b.Sprite) &&
 		ptrEqual(a.Material, b.Material) &&
 		ptrEqual(a.LocalMaterial, b.LocalMaterial) &&
@@ -4596,6 +4614,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
 		a.SkewX == b.SkewX &&
 		a.SkewY == b.SkewY &&
+		a.TopLevel == b.TopLevel &&
 		transformLimitsEqual(a.Limits, b.Limits) &&
 		a.Depth == b.Depth &&
 		a.Mesh == b.Mesh &&
@@ -4630,6 +4649,9 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		graphics2DEqual(a.Graphics2D, b.Graphics2D) &&
 
 		a.Z == b.Z &&
+		a.ZAsRelative == b.ZAsRelative &&
+		a.YSort == b.YSort &&
+		a.YSortOrigin == b.YSortOrigin &&
 		spriteEqual(a.Sprite, b.Sprite) &&
 		a.Material == b.Material &&
 		a.LocalMaterial == b.LocalMaterial &&
@@ -4760,6 +4782,8 @@ func cloneLayerMeta(l *LayerDoc) *LayerDoc {
 		FollowViewportScale:  l.FollowViewportScale,
 		Isolate:              l.Isolate,
 		CacheAsTexture:       l.CacheAsTexture,
+		YSort:                l.YSort,
+		YSortOrigin:          l.YSortOrigin,
 		Tilemap:              cloneTilemap(l.Tilemap),
 	}
 }
@@ -4793,6 +4817,8 @@ func cloneLayerOverride(o LayerOverride) LayerOverride {
 		FollowViewportScale:  clonePtr(o.FollowViewportScale),
 		Isolate:              clonePtr(o.Isolate),
 		CacheAsTexture:       clonePtr(o.CacheAsTexture),
+		YSort:                clonePtr(o.YSort),
+		YSortOrigin:          clonePtr(o.YSortOrigin),
 		Tilemap:              cloneTilemap(o.Tilemap),
 	}
 }
@@ -4816,6 +4842,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		ScaleZ:           clonePtr(o.ScaleZ),
 		SkewX:            clonePtr(o.SkewX),
 		SkewY:            clonePtr(o.SkewY),
+		TopLevel:         clonePtr(o.TopLevel),
 		Limits:           cloneTransformLimits(o.Limits),
 		Depth:            clonePtr(o.Depth),
 		Mesh:             clonePtr(o.Mesh),
@@ -4847,6 +4874,9 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		BackBufferCopy:   o.BackBufferCopy.Clone(),
 		Graphics2D:       o.Graphics2D.Clone(),
 		Z:                clonePtr(o.Z),
+		ZAsRelative:      clonePtr(o.ZAsRelative),
+		YSort:            clonePtr(o.YSort),
+		YSortOrigin:      clonePtr(o.YSortOrigin),
 		Sprite:           cloneSprite(o.Sprite),
 		Material:         clonePtr(o.Material),
 		LocalMaterial:    clonePtr(o.LocalMaterial),

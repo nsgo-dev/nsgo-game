@@ -573,6 +573,11 @@ func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[s
 				return err
 			}
 		}
+		if n == RemoteTransform2DComponentName {
+			if err := checkRemoteTransform2DCrossFields(o.ID, o.Components[n]); err != nil {
+				return err
+			}
+		}
 		if objIDs != nil {
 			if err := validateComponentObjectRefs(o.ID, n, o.Components[n], reg, objIDs); err != nil {
 				return err
@@ -633,6 +638,7 @@ func prefixObjectFieldRefs(objs []ObjectDoc, prefix string, reg *ComponentRegist
 		return
 	}
 	builtinPhys := getBuiltinPhysicsReg()
+	builtinRemote := getBuiltinRemoteTransform2DReg()
 	WalkObjects(objs, func(c, _ *ObjectDoc) bool {
 		if len(c.Components) == 0 {
 			return true
@@ -641,6 +647,9 @@ func prefixObjectFieldRefs(objs []ObjectDoc, prefix string, reg *ComponentRegist
 			t := reg.lookup(compName)
 			if t == nil {
 				t = builtinPhys.lookup(compName)
+			}
+			if t == nil {
+				t = builtinRemote.lookup(compName)
 			}
 			if t == nil {
 				continue

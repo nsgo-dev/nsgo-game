@@ -362,6 +362,7 @@ var formatVersions = map[string]string{
 	"sceneformat.Path2DComponentVersion":            "sceneformat",
 	"sceneformat.PhysicsComponentVersion":           "sceneformat",
 	"sceneformat.Polygon2DComponentVersion":         "sceneformat",
+	"sceneformat.RemoteTransform2DComponentVersion": "sceneformat",
 	"sceneformat.SkeletalComponentVersion":          "sceneformat",
 	"sceneformat.TilingSpriteComponentVersion":      "sceneformat",
 	"sceneformat.VCamComponentVersion":              "sceneformat",

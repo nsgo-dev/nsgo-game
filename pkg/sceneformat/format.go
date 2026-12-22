@@ -290,10 +290,14 @@ type LayerOverride struct {
 	FollowViewport *bool `yaml:"followViewport,omitempty"`
 	// FollowViewportScale replaces the camera scale factor for a FollowViewport SpaceScreen layer when set (0 defaults to 1).
 	FollowViewportScale *float32 `yaml:"followViewportScale,omitempty" schema:"minimum=0"`
-	// Isolate replaces whether the layer isolates its items into a per-frame offscreen canvas before applying Tint and Opacity.
+	// Isolate composites the layer's items at full internal opacity into a bounded per-frame offscreen canvas before applying Tint and Opacity once, preventing double-blended overlaps between overlapping objects.
 	Isolate *bool `yaml:"isolate,omitempty"`
 	// CacheAsTexture replaces whether the layer bakes its content into a retained offscreen texture across frames.
 	CacheAsTexture *bool `yaml:"cacheAsTexture,omitempty"`
+	// YSort replaces whether the layer depth-sorts its drawables and Y-sorted tilemap rows by ascending baseline Y within each Z level.
+	YSort *bool `yaml:"ySort,omitempty"`
+	// YSortOrigin replaces the vertical baseline offset in points added to objects when YSort is enabled.
+	YSortOrigin *float32 `yaml:"ySortOrigin,omitempty"`
 	// Tilemap replaces the layer's tilemap when set.
 	Tilemap *TilemapDoc `yaml:"tilemap,omitempty"`
 }
@@ -547,6 +551,10 @@ type LayerDoc struct {
 	Isolate bool `yaml:"isolate,omitempty"`
 	// CacheAsTexture bakes the layer's content once into a retained offscreen texture across frames until BuiltLayer.InvalidateCache or BuiltScene.InvalidateCaches is called.
 	CacheAsTexture bool `yaml:"cacheAsTexture,omitempty"`
+	// YSort depth-sorts the layer's drawables (and any Y-sorted tilemap layers on BuiltLayer.Map) by effective Z, then ascending Y-sort baseline (world Y + ySortOrigin), then stable document order, with BuiltScene.HitTest matching the exact reverse order.
+	YSort bool `yaml:"ySort,omitempty"`
+	// YSortOrigin adds a vertical baseline offset in layer points to objects sorted by this layer's YSort.
+	YSortOrigin float32 `yaml:"ySortOrigin,omitempty"`
 	// Tilemap optionally attaches a tilemap (by Ref, external Source, or inline grid) drawn beneath Objects.
 	Tilemap *TilemapDoc `yaml:"tilemap,omitempty"`
 	// Objects are the placed objects in this layer.
@@ -1418,6 +1426,8 @@ type ObjectDoc struct {
 	// SkewX tilts +Y toward +X and SkewY tilts +X toward +Y, matching math2d.TRSSkew.
 	SkewX float32 `yaml:"skewX,omitempty"`
 	SkewY float32 `yaml:"skewY,omitempty"`
+	// TopLevel detaches this object's 2D world transform from its parent's transform matrix so its world transform equals its local transform while keeping parent-child lifetime, visibility, and data-layer inheritance.
+	TopLevel bool `yaml:"topLevel,omitempty"`
 	// Limits optionally clamps the object's local transform properties (x, y, posZ, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ) to per-property [min, max] bounds in parent local space (radians for rotations). Both Build and cutscene TimelinePlayer enforce them.
 	Limits map[string]TransformLimit `yaml:"limits,omitempty"`
 	// Depth is the optional 3D extent along the Z axis in world units; 0 uses a default extent.
@@ -1486,6 +1496,12 @@ type ObjectDoc struct {
 
 	// Z orders objects within the layer, children included; lower Z draws first, and ties keep document order with each parent before its children.
 	Z int `yaml:"z,omitempty"`
+	// ZAsRelative makes this object's effective 2D draw order relative to its parent's effective Z (parent.WorldZ + Z) instead of absolute.
+	ZAsRelative bool `yaml:"zAsRelative,omitempty"`
+	// YSort enables Y-sorting for this object's child subtree (and flattens into an enclosing Y-sorted layer or ancestor when already Y-sorting, matching Godot 4's y_sort_enabled).
+	YSort bool `yaml:"ySort,omitempty"`
+	// YSortOrigin adds a vertical baseline offset in layer points to this object's world Y when Y-sorted.
+	YSortOrigin float32 `yaml:"ySortOrigin,omitempty"`
 	// Sprite optionally binds the object to a frame in a sprite.Atlas.
 	Sprite *SpriteRef `yaml:"sprite,omitempty"`
 	// Material optionally names a shared material resource file by its slash-separated path from the project root, such as "materials/stone.material.yaml". Build resolves it through a MaterialResolver; the sprite draws with the material's opacity and blend mode, so every scene that uses the file changes when it is edited. In 3D it replaces every material of the object's Model, unless MaterialOverlay lays its shading over them instead, or gives its Mesh primitive its surface (package scenemodel).
@@ -1596,6 +1612,8 @@ type ObjectOverride struct {
 	SkewX *float32 `yaml:"skewX,omitempty"`
 	// SkewY replaces the object's 2D Y skew angle in radians.
 	SkewY *float32 `yaml:"skewY,omitempty"`
+	// TopLevel replaces whether this object skips parent 2D transform composition.
+	TopLevel *bool `yaml:"topLevel,omitempty"`
 	// Limits replaces the object's per-property transform limits key by key, keeping limits on other properties. Set a property's limit to {} to clear its bounds.
 	Limits map[string]TransformLimit `yaml:"limits,omitempty"`
 	// Depth replaces the object's 3D extent along the Z axis.
@@ -1665,6 +1683,12 @@ type ObjectOverride struct {
 
 	// Z replaces the object's draw order within its layer.
 	Z *int `yaml:"z,omitempty"`
+	// ZAsRelative replaces whether the object's effective Z is relative to its parent's effective Z.
+	ZAsRelative *bool `yaml:"zAsRelative,omitempty"`
+	// YSort replaces whether this object Y-sorts its child subtree.
+	YSort *bool `yaml:"ySort,omitempty"`
+	// YSortOrigin replaces the vertical baseline offset in layer points added to this object's world Y when Y-sorted.
+	YSortOrigin *float32 `yaml:"ySortOrigin,omitempty"`
 	// Sprite replaces the atlas frame the object draws.
 	Sprite *SpriteRef `yaml:"sprite,omitempty"`
 	// Material replaces the material resource file the object names, a slash-separated path from the project root.
@@ -2445,6 +2469,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 		if err := validateLayerAppearance(lp, fmt.Sprintf("layer %q", l.Name), l.Tint, l.Opacity, l.AutoscrollX, l.AutoscrollY, l.Scale, l.Rotation, l.VisibilityLayers); err != nil {
 			return err
 		}
+		if !isFinite(l.YSortOrigin) {
+			return fieldErr(at(lp, "ySortOrigin"), "sceneformat: layer %q has non-finite ySortOrigin", l.Name)
+		}
 		if l.LightMask != nil && doc.Version < 4 {
 			return fieldErr(at(lp, "lightMask"), "sceneformat: layer %q: lightMask needs version 4, not %d", l.Name, doc.Version)
 		}
@@ -2470,6 +2497,12 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 		return err
 	}
 	if err := validateScriptComponents(doc, reg != nil && reg.lookup(ScriptComponentName) != nil); err != nil {
+		return err
+	}
+	if err := validateOnScreenComponents(doc, reg != nil && reg.lookup(OnScreenComponentName) != nil); err != nil {
+		return err
+	}
+	if err := validateRemoteTransform2DComponents(doc, reg != nil && reg.lookup(RemoteTransform2DComponentName) != nil); err != nil {
 		return err
 	}
 	if err := validateNav2DComponents(doc, reg); err != nil {
@@ -2561,6 +2594,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		!isFinite(o.OriginX) || !isFinite(o.OriginY) ||
 		!isFinite(o.Rotation) || !isFinite(o.SkewX) || !isFinite(o.SkewY) ||
 		!isFinite(o.RotX) || !isFinite(o.RotY) || !isFinite(o.RotZ) ||
+		!isFinite(o.YSortOrigin) ||
 		!isFinite(o.Depth) || o.Depth < 0 {
 		return false
 	}
@@ -3005,6 +3039,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		if !isFinite(f.v) {
 			return fieldErr(at(path, f.field), "sceneformat: %s has non-finite transform", where)
 		}
+	}
+	if !isFinite(o.YSortOrigin) {
+		return fieldErr(at(path, "ySortOrigin"), "sceneformat: %s has non-finite ySortOrigin", where)
 	}
 	if version < 4 && o.Terrain != "" {
 		return fieldErr(at(path, "terrain"), "sceneformat: %s: terrain needs version 4, not %d", where, version)

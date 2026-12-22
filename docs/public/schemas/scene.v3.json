@@ -3127,6 +3127,16 @@
           "description": "CacheAsTexture bakes the layer's content once into a retained offscreen texture across frames until BuiltLayer.InvalidateCache or BuiltScene.InvalidateCaches is called.",
           "type": "boolean"
         },
+        "ySort": {
+          "description": "YSort depth-sorts the layer's drawables (and any Y-sorted tilemap layers on BuiltLayer.Map) by effective Z, then ascending Y-sort baseline (world Y + ySortOrigin), then stable document order, with BuiltScene.HitTest matching the exact reverse order.",
+          "type": "boolean"
+        },
+        "ySortOrigin": {
+          "description": "YSortOrigin adds a vertical baseline offset in layer points to objects sorted by this layer's YSort.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
         "tilemap": {
           "description": "Tilemap optionally attaches a tilemap (by Ref, external Source, or inline grid) drawn beneath Objects.",
           "allOf": [
@@ -3292,12 +3302,22 @@
           "maximum": 3.4028234663852886e+38
         },
         "isolate": {
-          "description": "Isolate replaces whether the layer isolates its items into a per-frame offscreen canvas before applying Tint and Opacity.",
+          "description": "Isolate composites the layer's items at full internal opacity into a bounded per-frame offscreen canvas before applying Tint and Opacity once, preventing double-blended overlaps between overlapping objects.",
           "type": "boolean"
         },
         "cacheAsTexture": {
           "description": "CacheAsTexture replaces whether the layer bakes its content into a retained offscreen texture across frames.",
           "type": "boolean"
+        },
+        "ySort": {
+          "description": "YSort replaces whether the layer depth-sorts its drawables and Y-sorted tilemap rows by ascending baseline Y within each Z level.",
+          "type": "boolean"
+        },
+        "ySortOrigin": {
+          "description": "YSortOrigin replaces the vertical baseline offset in points added to objects when YSort is enabled.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         },
         "tilemap": {
           "description": "Tilemap replaces the layer's tilemap when set.",
@@ -4669,6 +4689,10 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "topLevel": {
+          "description": "TopLevel detaches this object's 2D world transform from its parent's transform matrix so its world transform equals its local transform while keeping parent-child lifetime, visibility, and data-layer inheritance.",
+          "type": "boolean"
+        },
         "limits": {
           "description": "Limits optionally clamps the object's local transform properties (x, y, posZ, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ) to per-property [min, max] bounds in parent local space (radians for rotations). Both Build and cutscene TimelinePlayer enforce them.",
           "type": "object",
@@ -4878,6 +4902,20 @@
           "type": "integer",
           "minimum": -9223372036854776000,
           "maximum": 9223372036854776000
+        },
+        "zAsRelative": {
+          "description": "ZAsRelative makes this object's effective 2D draw order relative to its parent's effective Z (parent.WorldZ + Z) instead of absolute.",
+          "type": "boolean"
+        },
+        "ySort": {
+          "description": "YSort enables Y-sorting for this object's child subtree (and flattens into an enclosing Y-sorted layer or ancestor when already Y-sorting, matching Godot 4's y_sort_enabled).",
+          "type": "boolean"
+        },
+        "ySortOrigin": {
+          "description": "YSortOrigin adds a vertical baseline offset in layer points to this object's world Y when Y-sorted.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         },
         "sprite": {
           "description": "Sprite optionally binds the object to a frame in a sprite.Atlas.",
@@ -5362,6 +5400,22 @@
                   "$ref": "#/definitions/ScriptComponent"
                 }
               ]
+            },
+            "on_screen": {
+              "description": "On-screen notifier and enabler: emits entered and exited when the object's rectangle enters or leaves every camera view, and pauses listed parts (on this object, or its entire subtree when subtree is true) while off-screen.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/OnScreenComponent"
+                }
+              ]
+            },
+            "remote_transform2d": {
+              "description": "Pushes enabled 2D transform channels (position, rotation, scale) to another scene object across layers without reparenting.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/RemoteTransform2DComponent"
+                }
+              ]
             }
           },
           "additionalProperties": {}
@@ -5517,6 +5571,10 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "topLevel": {
+          "description": "TopLevel replaces whether this object skips parent 2D transform composition.",
+          "type": "boolean"
         },
         "limits": {
           "description": "Limits replaces the object's per-property transform limits key by key, keeping limits on other properties. Set a property's limit to {} to clear its bounds.",
@@ -5729,6 +5787,20 @@
           "type": "integer",
           "minimum": -9223372036854776000,
           "maximum": 9223372036854776000
+        },
+        "zAsRelative": {
+          "description": "ZAsRelative replaces whether the object's effective Z is relative to its parent's effective Z.",
+          "type": "boolean"
+        },
+        "ySort": {
+          "description": "YSort replaces whether this object Y-sorts its child subtree.",
+          "type": "boolean"
+        },
+        "ySortOrigin": {
+          "description": "YSortOrigin replaces the vertical baseline offset in layer points added to this object's world Y when Y-sorted.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         },
         "sprite": {
           "description": "Sprite replaces the atlas frame the object draws.",
@@ -6031,6 +6103,69 @@
       "required": [
         "mode"
       ],
+      "additionalProperties": false
+    },
+    "OnScreenComponent": {
+      "description": "On-screen notifier and enabler: emits entered and exited when the object's rectangle enters or leaves every camera view, and pauses listed parts (on this object, or its entire subtree when subtree is true) while off-screen.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "x": {
+          "description": "Local X of the watched rectangle's top-left corner.",
+          "type": "number",
+          "default": 0
+        },
+        "y": {
+          "description": "Local Y of the watched rectangle's top-left corner.",
+          "type": "number",
+          "default": 0
+        },
+        "width": {
+          "description": "Watched rectangle width in points (an empty rectangle never enters).",
+          "type": "number",
+          "default": 16,
+          "minimum": 0
+        },
+        "height": {
+          "description": "Watched rectangle height in points (an empty rectangle never enters).",
+          "type": "number",
+          "default": 16,
+          "minimum": 0
+        },
+        "margin": {
+          "description": "Extra points around a view's bounds an on-screen object may reach before exited fires (hysteresis band).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "subtree": {
+          "description": "When true, pauses and resumes matching pause targets on this object and all of its descendants.",
+          "type": "boolean",
+          "default": false
+        },
+        "pause": {
+          "description": "Parts paused while off-screen: \"particles\", \"skeleton\", \"behaviors\", \"controllers\", \"path_follow\", \"sound\", or \"physics\"; empty notifies only.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "particles",
+              "skeleton",
+              "behaviors",
+              "controllers",
+              "path_follow",
+              "sound",
+              "physics"
+            ]
+          }
+        }
+      },
       "additionalProperties": false
     },
     "OrbitComponent": {
@@ -6879,6 +7014,49 @@
           "description": "When true, excludes this object and its entire subtree from the ragdoll skeleton.",
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "RemoteTransform2DComponent": {
+      "description": "Pushes enabled 2D transform channels (position, rotation, scale) to another scene object across layers without reparenting.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "remotePath": {
+          "description": "Target object ID to push transforms to (empty disables syncing). (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "type": "string"
+        },
+        "updatePosition": {
+          "description": "Pushes position (X, Y) to the target object when true.",
+          "type": "boolean",
+          "default": true
+        },
+        "updateRotation": {
+          "description": "Pushes 2D rotation to the target object when true.",
+          "type": "boolean",
+          "default": true
+        },
+        "updateScale": {
+          "description": "Pushes 2D scale (ScaleX, ScaleY) to the target object when true.",
+          "type": "boolean",
+          "default": true
+        },
+        "useGlobalCoordinates": {
+          "description": "Pushes world-space coordinates converted into the target's parent space when true, or copies local transform fields directly when false.",
+          "type": "boolean",
+          "default": true
+        },
+        "enabled": {
+          "description": "Enables pushing transforms to remotePath when true.",
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false

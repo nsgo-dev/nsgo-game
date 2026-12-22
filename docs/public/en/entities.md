@@ -137,7 +137,8 @@ wt, _ := h.WorldTransform(turret)
 _ = wt
 ```
 
-- `SetLocal`, `SetPosition`, `SetRotation`, `SetScale`, `SetSkew`, `SetVisible` and `entities.Set` with a `Transform2D` mark the entity and its subtree dirty. After writing through a `*Transform2D` from `Get` or a store, call `h.MarkDirty(e)`.
+- `SetLocal`, `SetPosition`, `SetRotation`, `SetScale`, `SetSkew`, `SetVisible`, `SetTopLevel` and `entities.Set` with a `Transform2D` mark the entity and its subtree dirty. After writing through a `*Transform2D` from `Get` or a store, call `h.MarkDirty(e)`.
+- `Transform2D.TopLevel` (set directly or via `h.SetTopLevel(e, true)`) skips parent matrix multiplication so the entity's world transform equals its local transform, while preserving parent-child lifetime (`RemoveCascade`), `WorldVisible` inheritance, and keep-world reparent/detach semantics.
 - Visibility is inherited: `WorldTransform2D.WorldVisible` is false when the entity or any ancestor is hidden.
 - `SetParent(child, parent, keepWorld)` and `Detach(child, keepWorld)` keep the child's local transform, or with `keepWorld` recompute it (including `SkewX`/`SkewY`) so the child keeps its exact world matrix even under rotated, non-uniformly scaled parents. A keep-world reparent whose relative transform is non-finite or collinear non-zero returns `ErrNotDecomposable` and changes nothing; cycles return `ErrCycle` and dead entities `ErrDeadEntity`.
 - Destroying a parent applies the hierarchy's `RemovePolicy` (`SetRemovePolicy`): `RemoveDetach` (default) detaches the children keeping their local transforms, `RemoveDetachKeepWorld` detaches them keeping their world transforms, and `RemoveCascade` destroys the whole subtree. `DestroyWithPolicy(e, policy)` overrides it for one call.
