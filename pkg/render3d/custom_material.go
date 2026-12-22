@@ -248,7 +248,7 @@ func (k ShaderParamKind) UniformLayout() (align, size int) {
 
 // ShaderParamDesc declares one typed parameter of a [CustomMaterial] or [PBRShaderHooks].
 //
-// Uniform parameters (including [ParamMat3] and [ParamMat4]) are packed in declared order into a std140 uniform struct at @binding(0). Each texture parameter ([ParamTexture], [ParamTexture3D], [ParamTexture2DArray], [ParamTextureCube], [ParamDepthTexture]) allocates a consecutive (texture, sampler) pair named <Name> and <Name>_sampler. For [ParamDepthTexture], setting Compare to a comparison function other than [gpu.CompareUndefined] or [gpu.CompareNever] (such as [gpu.CompareLessEqual]) generates a sampler_comparison binding; leaving Compare unset uses a non-filtering nearest sampler. Each [ParamStorageBuffer] parameter allocates one read-only storage buffer binding (@binding(N) var<storage, read> <Name>: <StorageType>), gated on [gpu.Features].StorageBuffers.
+// Uniform parameters (including [ParamMat3] and [ParamMat4]) are packed in declared order into a std140 uniform struct at @binding(0). Each texture parameter ([ParamTexture], [ParamTexture3D], [ParamTexture2DArray], [ParamTextureCube], [ParamDepthTexture]) allocates a consecutive (texture, sampler) pair named <Name> and <Name>_sampler. For [ParamDepthTexture], setting Compare to any comparison function other than [gpu.CompareUndefined] (such as [gpu.CompareLessEqual] or [gpu.CompareNever]) generates a sampler_comparison binding; leaving Compare unset ([gpu.CompareUndefined]) uses a non-filtering nearest sampler. Each [ParamStorageBuffer] parameter allocates one read-only storage buffer binding (@binding(N) var<storage, read> <Name>: <StorageType>), gated on [gpu.Features].StorageBuffers.
 type ShaderParamDesc struct {
 	Name        string
 	Kind        ShaderParamKind
@@ -256,11 +256,11 @@ type ShaderParamDesc struct {
 	Min         *float64        // optional lower bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
 	Max         *float64        // optional upper bound for numeric parameters (ParamFloat, ParamVec2..4, ParamInt)
 	StorageType string          // optional WGSL type for ParamStorageBuffer (defaults to "array<vec4<f32>>")
-	Compare     gpu.CompareFunc // optional comparison mode for ParamDepthTexture; non-zero and != gpu.CompareNever emits sampler_comparison
+	Compare     gpu.CompareFunc // optional comparison mode for ParamDepthTexture; non-zero (!= gpu.CompareUndefined) emits sampler_comparison
 }
 
 func usesComparisonSampler(c gpu.CompareFunc) bool {
-	return c != gpu.CompareUndefined && c != gpu.CompareNever
+	return c != gpu.CompareUndefined
 }
 
 // Clone returns a deep copy of p with independent Min/Max pointers.
@@ -1391,6 +1391,14 @@ func (m *CustomMaterial) SetTexture(name string, tex *GPUTexture, samp *GPUSampl
 			Err:      ErrInvalidTexture,
 		}
 	}
+	if tex != nil && tex.Format().IsDepthStencil() {
+		return &CustomMaterialError{
+			Material: m.label,
+			Param:    name,
+			Message:  fmt.Sprintf("depth/stencil texture format %s cannot be bound to ParamTexture; use ParamDepthTexture", tex.Format()),
+			Err:      ErrInvalidTexture,
+		}
+	}
 	if err := m.validateRegularSampler(name, samp); err != nil {
 		return err
 	}
@@ -1469,6 +1477,14 @@ func (m *CustomMaterial) SetTexture2DArrayWithSampler(name string, tex *GPUTextu
 			Err:      ErrInvalidTexture,
 		}
 	}
+	if tex != nil && tex.Format().IsDepthStencil() {
+		return &CustomMaterialError{
+			Material: m.label,
+			Param:    name,
+			Message:  fmt.Sprintf("depth/stencil texture format %s cannot be bound to ParamTexture2DArray", tex.Format()),
+			Err:      ErrInvalidTexture,
+		}
+	}
 	if err := m.validateRegularSampler(name, samp); err != nil {
 		return err
 	}
@@ -1537,6 +1553,9 @@ func (m *CustomMaterial) SetDepthTexture(name string, tex *GPUTexture) error {
 
 // SetDepthTextureWithSampler binds a single-sampled depth [*GPUTexture] and optional sampler to a declared [ParamDepthTexture] parameter. Passing a nil tex resets the slot to its 1x1 fallback depth texture; passing a nil samp uses the parameter's default nearest-clamp or comparison sampler. Call [CustomMaterial.Sync] before drawing.
 func (m *CustomMaterial) SetDepthTextureWithSampler(name string, tex *GPUTexture, samp *GPUSampler) error {
+	if _, _, err := m.lookupParam(name, ParamDepthTexture); err != nil {
+		return err
+	}
 	if tex == nil {
 		return m.SetRawDepthTextureWithSampler(name, nil, samp)
 	}
@@ -1748,6 +1767,14 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 						Err:      ErrInvalidTexture,
 					}
 				}
+				if tex != nil && tex.Format().IsDepthStencil() {
+					return &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("depth/stencil texture format %s cannot be bound to ParamTexture; use ParamDepthTexture", tex.Format()),
+						Err:      ErrInvalidTexture,
+					}
+				}
 				if tex != nil {
 					op.rawTex = tex.Texture()
 				}
@@ -1791,6 +1818,14 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 						Material: m.label,
 						Param:    p.Name,
 						Message:  "2D array texture is not valid",
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex != nil && tex.Format().IsDepthStencil() {
+					return &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("depth/stencil texture format %s cannot be bound to ParamTexture2DArray", tex.Format()),
 						Err:      ErrInvalidTexture,
 					}
 				}

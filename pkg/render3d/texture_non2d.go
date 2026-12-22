@@ -260,6 +260,9 @@ func WrapGPUTexture3D(tex *gpu.Texture) (*GPUTexture3D, error) {
 	if desc.Format == gpu.FormatUndefined {
 		return nil, fmt.Errorf("%w: texture format is undefined", ErrInvalidTexture)
 	}
+	if desc.Format.IsDepthStencil() {
+		return nil, fmt.Errorf("%w: WrapGPUTexture2DArray does not support depth/stencil format %s", ErrInvalidTexture, desc.Format)
+	}
 	if desc.SampleCount > 1 {
 		return nil, fmt.Errorf("%w: WrapGPUTexture3D does not support multisampled textures (SampleCount=%d)", ErrInvalidTexture, desc.SampleCount)
 	}
@@ -547,15 +550,26 @@ func (d Texture2DArrayDesc) Validate() error {
 		if err != nil {
 			return fmt.Errorf("mip level 0: %w", err)
 		}
+		// Overflow-safe check for (Layers-1)*layerStride + minLast <= len(d.Data).
 		layerStride := uint64(srcRow) * uint64(unitsY)
 		minLast := uint64(unitsY-1)*uint64(srcRow) + uint64(tightRow)
-		need := uint64(d.Layers-1)*layerStride + minLast
-		if uint64(len(d.Data)) < need {
-			return fmt.Errorf("%w: 2D array Data has %d bytes, need at least %d for %d layers of %dx%d", ErrInvalidTexture, len(d.Data), need, d.Layers, d.Width, d.Height)
+		avail := uint64(len(d.Data))
+		if avail < minLast {
+			return fmt.Errorf("%w: 2D array Data has %d bytes, need at least %d for %dx%d", ErrInvalidTexture, len(d.Data), minLast, d.Width, d.Height)
+		}
+		if d.Layers > 1 {
+			rem := avail - minLast
+			if layerStride == 0 || uint64(d.Layers-1) > rem/layerStride {
+				if layerStride > 0 && uint64(d.Layers-1) <= (math.MaxUint64-minLast)/layerStride {
+					need := uint64(d.Layers-1)*layerStride + minLast
+					return fmt.Errorf("%w: 2D array Data has %d bytes, need at least %d for %d layers of %dx%d", ErrInvalidTexture, len(d.Data), need, d.Layers, d.Width, d.Height)
+				}
+				return fmt.Errorf("%w: 2D array Data has %d bytes, too small for %d layers of %dx%d", ErrInvalidTexture, len(d.Data), d.Layers, d.Width, d.Height)
+			}
 		}
 	}
 	if len(d.LayerData) > 0 {
-		if uint32(len(d.LayerData)) != d.Layers {
+		if uint64(len(d.LayerData)) != uint64(d.Layers) {
 			return fmt.Errorf("%w: LayerData has %d entries, want %d layers", ErrInvalidTexture, len(d.LayerData), d.Layers)
 		}
 		for layer, buf := range d.LayerData {
@@ -565,7 +579,7 @@ func (d Texture2DArrayDesc) Validate() error {
 		}
 	}
 	if len(d.LayerMips) > 0 {
-		if uint32(len(d.LayerMips)) != d.Layers {
+		if uint64(len(d.LayerMips)) != uint64(d.Layers) {
 			return fmt.Errorf("%w: LayerMips has %d entries, want %d layers", ErrInvalidTexture, len(d.LayerMips), d.Layers)
 		}
 		for layer, mips := range d.LayerMips {
@@ -748,6 +762,9 @@ func WrapGPUTexture2DArray(tex *gpu.Texture) (*GPUTexture2DArray, error) {
 	}
 	if desc.Format == gpu.FormatUndefined {
 		return nil, fmt.Errorf("%w: texture format is undefined", ErrInvalidTexture)
+	}
+	if desc.Format.IsDepthStencil() {
+		return nil, fmt.Errorf("%w: WrapGPUTexture2DArray does not support depth/stencil format %s", ErrInvalidTexture, desc.Format)
 	}
 	if desc.SampleCount > 1 {
 		return nil, fmt.Errorf("%w: WrapGPUTexture2DArray does not support multisampled textures (SampleCount=%d)", ErrInvalidTexture, desc.SampleCount)
@@ -1168,8 +1185,11 @@ func validate3DBoxLayout(w, h, d, bpp, bytesPerRow, rowsPerImage uint32, dataLen
 		sliceStride := stride * sliceRows
 		rem := avail - minSlice
 		if uint64(d-1) > rem/sliceStride {
-			need := uint64(d-1)*sliceStride + minSlice
-			return 0, 0, fmt.Errorf("%w: 3D voxel buffer has %d bytes, need at least %d for %dx%dx%d", ErrInvalidTexture, dataLen, need, w, h, d)
+			if uint64(d-1) <= (math.MaxUint64-minSlice)/sliceStride {
+				need := uint64(d-1)*sliceStride + minSlice
+				return 0, 0, fmt.Errorf("%w: 3D voxel buffer has %d bytes, need at least %d for %dx%dx%d", ErrInvalidTexture, dataLen, need, w, h, d)
+			}
+			return 0, 0, fmt.Errorf("%w: 3D voxel buffer has %d bytes, too small for %dx%dx%d", ErrInvalidTexture, dataLen, w, h, d)
 		}
 	}
 	return uint32(stride), uint32(sliceRows), nil
@@ -1208,9 +1228,10 @@ func write2DArrayMip(dev *gpu.Device, tex *gpu.Texture, format gpu.TextureFormat
 		bw, _ := format.BlockSize()
 		bpb := format.BytesPerBlock()
 		tightRow := ((mw + bw - 1) / bw) * bpb
-		payload := data
+		tightSize := uint64(unitsY) * uint64(tightRow)
+		var payload []byte
 		if bytesPerRow != tightRow {
-			packed := make([]byte, uint64(unitsY)*uint64(tightRow))
+			packed := make([]byte, tightSize)
 			for y := uint32(0); y < unitsY; y++ {
 				si := uint64(y) * uint64(bytesPerRow)
 				di := uint64(y) * uint64(tightRow)
@@ -1218,6 +1239,8 @@ func write2DArrayMip(dev *gpu.Device, tex *gpu.Texture, format gpu.TextureFormat
 			}
 			payload = packed
 			bytesPerRow = tightRow
+		} else {
+			payload = data[:tightSize]
 		}
 		dev.WriteTexture(tex, gpu.TextureCopy{
 			Texture:    tex,

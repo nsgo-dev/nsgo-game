@@ -158,6 +158,15 @@ func validatePBRShaderHooks(label string, h PBRShaderHooks, baseBinding uint32) 
 	if err := validatePBRHookParamNames(label, h.Params); err != nil {
 		return err
 	}
+	for _, p := range h.Params {
+		if p.Kind == ParamTexture3D || p.Kind == ParamTexture2DArray || p.Kind == ParamTextureCube || p.Kind == ParamDepthTexture {
+			return &PBRHookError{
+				Label:   label,
+				Param:   p.Name,
+				Message: fmt.Sprintf("PBRShaderHooks does not support %s (use CustomMaterial for non-2D or depth texture parameters)", p.Kind),
+			}
+		}
+	}
 	if _, err := computeCustomLayoutAt(label, h.Params, baseBinding); err != nil {
 		return wrapHookParamErr(label, err)
 	}
