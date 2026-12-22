@@ -823,7 +823,7 @@ func (bo *BuiltObject) syncGraphics() {
 	}
 	od := bo.Doc
 	g := bo.Graphics
-	if bo.Parent == nil && od.SkewX == 0 && od.SkewY == 0 {
+	if (bo.Parent == nil || od.TopLevel) && od.SkewX == 0 && od.SkewY == 0 {
 		g.X, g.Y, g.Rotation, g.ScaleX, g.ScaleY = od.clampedTransform2D()
 		bo.graphicsSheared = false
 	} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {
@@ -835,7 +835,7 @@ func (bo *BuiltObject) syncGraphics() {
 	}
 	g.OriginX = od.OriginX
 	g.OriginY = od.OriginY
-	g.Z = od.Z
+	g.Z = bo.WorldZ
 	g.Alpha, g.Tint = composeComponentAppearance(bo.WorldVisible, bo.WorldAlpha, bo.WorldModulate, bo.graphicsBaseAlpha, bo.graphicsBaseTint)
 	if bo.Material != nil {
 		g.Alpha *= bo.Material.EffectiveOpacity()

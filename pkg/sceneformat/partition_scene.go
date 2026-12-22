@@ -727,7 +727,11 @@ func objectSubtreeBounds(root *ObjectDoc, plane string, customBounds func(*Objec
 
 	var walk2D func(o *ObjectDoc, parentW math2d.Affine)
 	walk2D = func(o *ObjectDoc, parentW math2d.Affine) {
-		world := parentW.Mul(o.LocalTransform())
+		local := o.LocalTransform()
+		world := local
+		if !o.TopLevel {
+			world = parentW.Mul(local)
+		}
 		x0, y0, x1, y1 := objectLocalBounds2D(o, customBounds)
 		// Transform all 4 corners of the local AABB through world so rotation & scale are exact.
 		pts := [4][2]float32{

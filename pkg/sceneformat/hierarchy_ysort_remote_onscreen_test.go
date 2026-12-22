@@ -11,8 +11,10 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
@@ -1404,6 +1406,707 @@ layers:
 	}
 	if !strings.Contains(err.Error(), "not_a_target") {
 		t.Fatalf("error %v does not name bad pause target", err)
+	}
+}
+
+func TestOnScreenPhysicsMultiBindingDataLayerAndNoOverwrite(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  320,
+		VirtualHeight: 180,
+		DataLayers: []sceneformat.DataLayerDoc{
+			{Name: "zone", State: sceneformat.DataLayerActive},
+		},
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					// Separate on-screen dynamic body so ps.Rigid2D.Step always runs even while combo is paused.
+					{
+						ID: "active_ball",
+						X:  50,
+						Y:  50,
+						Components: map[string]any{
+							"collider2d": map[string]any{"version": 1, "shape": "box", "width": 8.0, "height": 8.0},
+							"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0, "gravityScale": 0.0, "vx": 60.0},
+						},
+					},
+					{
+						ID:         "watcher",
+						X:          1000, // Off-screen
+						Y:          500,
+						DataLayers: []string{"zone"},
+						Components: map[string]any{
+							sceneformat.OnScreenComponentName: map[string]any{
+								"subtree": true,
+								"pause":   []string{"physics"},
+							},
+						},
+						Children: []sceneformat.ObjectDoc{
+							{
+								// Object with BOTH dynamic body2d/collider2d AND trigger2d.
+								ID: "combo",
+								X:  0,
+								Y:  0,
+								Components: map[string]any{
+									"collider2d": map[string]any{"version": 1, "shape": "box", "width": 16.0, "height": 16.0},
+									"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0, "gravityScale": 0.0, "vx": 100.0},
+									"trigger2d":  map[string]any{"version": 1, "shape": "box", "width": 20.0, "height": 20.0},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	const dt = time.Second / 60
+	watcher := built.Object("watcher")
+	combo := built.Object("combo")
+
+	// Off-screen: both body and trigger must be removed from World2D and Rigid2D.
+	built.Update(dt)
+	if slices.Contains(ps.World2D.Bodies, ps.Bodies2D["combo"]) {
+		t.Fatal("paused combo body still present in World2D.Bodies")
+	}
+	if slices.Contains(ps.World2D.Triggers, ps.Triggers2D["combo"]) {
+		t.Fatal("paused combo trigger still present in World2D.Triggers")
+	}
+	if slices.Contains(ps.Rigid2D.Bodies, ps.RigidBodies2D["combo"]) {
+		t.Fatal("paused combo rigid body still present in Rigid2D.Bodies")
+	}
+
+	// Manually move combo while paused; PhysicsScene.Step (with active_ball running) must NOT overwrite combo's Doc.X!
+	combo.Doc.X = 42
+	combo.Sync()
+	for range 5 {
+		ps.Step(dt)
+	}
+	assertNearF32(t, "paused combo.Doc.X not overwritten by PhysicsScene.Step", combo.Doc.X, 42, 1e-4)
+
+	// DataLayer active -> loaded -> active while off-screen: recreated bindings must be paused cleanly with no stale state.
+	if err := built.SetDataLayer("zone", sceneformat.DataLayerLoaded); err != nil {
+		t.Fatalf("SetDataLayer(loaded): %v", err)
+	}
+	if err := built.SetDataLayer("zone", sceneformat.DataLayerActive); err != nil {
+		t.Fatalf("SetDataLayer(active): %v", err)
+	}
+	if slices.Contains(ps.World2D.Bodies, ps.Bodies2D["combo"]) {
+		t.Fatal("re-activated off-screen combo body should be paused in World2D.Bodies")
+	}
+	if slices.Contains(ps.World2D.Triggers, ps.Triggers2D["combo"]) {
+		t.Fatal("re-activated off-screen combo trigger should be paused in World2D.Triggers")
+	}
+
+	// Bring watcher on-screen: both body and trigger resume cleanly.
+	watcher.Doc.X, watcher.Doc.Y = 100, 80
+	watcher.Sync()
+	built.Update(dt)
+	if !slices.Contains(ps.World2D.Bodies, ps.Bodies2D["combo"]) {
+		t.Fatal("resumed combo body missing from World2D.Bodies")
+	}
+	if !slices.Contains(ps.World2D.Triggers, ps.Triggers2D["combo"]) {
+		t.Fatal("resumed combo trigger missing from World2D.Triggers")
+	}
+	startX := ps.RigidBodies2D["combo"].X
+	for range 10 {
+		ps.Step(dt)
+	}
+	if ps.RigidBodies2D["combo"].X <= startX {
+		t.Fatalf("resumed combo dynamic body did not advance: X=%v start=%v", ps.RigidBodies2D["combo"].X, startX)
+	}
+}
+
+func TestTopLevelDynamicPhysicsBodyDoesNotTeleport(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID:       "parent",
+						X:        200,
+						Y:        150,
+						Rotation: 0.7,
+						Children: []sceneformat.ObjectDoc{
+							{
+								ID:       "body",
+								X:        10,
+								Y:        20,
+								TopLevel: true,
+								Components: map[string]any{
+									"collider2d": map[string]any{"version": 1, "shape": "box", "width": 16.0, "height": 16.0},
+									"body2d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0, "gravityScale": 0.0, "vx": 60.0},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	body := built.Object("body")
+	const dt = time.Second / 60
+	for range 30 {
+		ps.Step(dt)
+	}
+	// After 0.5s at vx=60 from (10, 20), body must be near (40, 20), NOT offset by parent's (200, 150) or rotated!
+	assertNearF32(t, "TopLevel dynamic body X", body.Doc.X, 40, 1.5)
+	assertNearF32(t, "TopLevel dynamic body Y", body.Doc.Y, 20, 0.5)
+	assertNearF32(t, "TopLevel dynamic body World.Tx", body.World.Tx, 40, 1.5)
+	assertNearF32(t, "TopLevel dynamic body World.Ty", body.World.Ty, 20, 0.5)
+}
+
+func extractDrawnImageOrderDeep(d *core.Drawing) []string {
+	var out []string
+	names := []string{"a", "b", "c", "d", "e"}
+	var walk func(dr *core.Drawing)
+	walk = func(dr *core.Drawing) {
+		if dr == nil {
+			return
+		}
+		curComp := core.CompositeSourceOver
+		var compStack []core.CompositeOp
+		for i := range dr.Ops {
+			op := &dr.Ops[i]
+			switch op.Kind {
+			case core.DrawSave:
+				compStack = append(compStack, curComp)
+				continue
+			case core.DrawRestore:
+				if len(compStack) > 0 {
+					curComp = compStack[len(compStack)-1]
+					compStack = compStack[:len(compStack)-1]
+				}
+				continue
+			case core.DrawComposite:
+				curComp = op.Composite
+				continue
+			}
+			img := dr.Image(op)
+			if img == nil {
+				continue
+			}
+			if img.Offscreen != nil && img.Offscreen.Drawing != nil {
+				// Skip ClipChildren mask blit (CompositeDestinationIn) so we only record painted content in order.
+				if curComp != core.CompositeDestinationIn {
+					walk(img.Offscreen.Drawing)
+				}
+				continue
+			}
+			switch op.Kind {
+			case core.DrawImage:
+				if img.URI == "sheet.png" {
+					idx := int(math.Round(float64(op.X1))) / 16
+					if idx >= 0 && idx < len(names) {
+						out = append(out, names[idx])
+					}
+				} else if img.URI != "" {
+					out = append(out, img.URI)
+				}
+			case core.DrawAtlas:
+				for _, sp := range dr.AtlasSprites(op) {
+					if img.URI == "sheet.png" {
+						idx := int(math.Round(float64(sp.Rect.Origin.X))) / 16
+						if idx >= 0 && idx < len(names) {
+							out = append(out, names[idx])
+						}
+					} else if img.URI != "" {
+						out = append(out, img.URI)
+					}
+				}
+			}
+		}
+	}
+	walk(d)
+	return out
+}
+
+func TestYSortCanvasGroupClipChildrenAndBackBufferCopyParity(t *testing.T) {
+	res := newHierarchyFeatureResolver(t)
+
+	t.Run("CanvasGroup isolation and inner YSort", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version:       sceneformat.CurrentVersion,
+			VirtualWidth:  200,
+			VirtualHeight: 200,
+			Layers: []sceneformat.LayerDoc{
+				{
+					Name:  "world",
+					YSort: true,
+					Objects: []sceneformat.ObjectDoc{
+						{
+							ID:          "cg",
+							X:           10,
+							Y:           10,
+							YSort:       true,
+							YSortOrigin: 0, // outer baseline = 10
+							CanvasGroup: &sceneformat.CanvasGroupDoc{},
+							Children: []sceneformat.ObjectDoc{
+								{
+									ID:          "cg_high",
+									X:           0,
+									Y:           0,
+									YSortOrigin: 80, // inner baseline 90
+									Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "b"},
+								},
+								{
+									ID:          "cg_low",
+									X:           0,
+									Y:           0,
+									YSortOrigin: 5, // inner baseline 15
+									Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "a"},
+								},
+							},
+						},
+						{
+							// Outside CanvasGroup at baseline 40 -> must draw AFTER entire CanvasGroup (baseline 10),
+							// even though cg_high has baseline 90 inside the CanvasGroup!
+							ID:          "outside",
+							X:           10,
+							Y:           10,
+							YSortOrigin: 30, // baseline 40
+							Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "c"},
+						},
+					},
+				},
+			},
+		}
+		built, err := sceneformat.Build(doc, res)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		d := core.NewDrawing(nil)
+		built.Draw(d)
+		// Expected draw order: cg_low(a) -> cg_high(b) [inside cg] -> outside(c).
+		gotDraw := extractDrawnImageOrderDeep(d)
+		wantDraw := []string{"a", "b", "c"}
+		if !slices.Equal(gotDraw, wantDraw) {
+			t.Fatalf("CanvasGroup YSort draw order = %v, want %v", gotDraw, wantDraw)
+		}
+		hits := built.HitTestAll(15, 15)
+		var gotHits []string
+		for _, h := range hits {
+			gotHits = append(gotHits, h.ID)
+		}
+		wantHits := []string{"outside", "cg_high", "cg_low"}
+		if !slices.Equal(gotHits, wantHits) {
+			t.Fatalf("CanvasGroup YSort HitTestAll = %v, want %v", gotHits, wantHits)
+		}
+	})
+
+	t.Run("ClipChildren andDraw inner YSort", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version:       sceneformat.CurrentVersion,
+			VirtualWidth:  200,
+			VirtualHeight: 200,
+			Layers: []sceneformat.LayerDoc{
+				{
+					Name:  "world",
+					YSort: true,
+					Objects: []sceneformat.ObjectDoc{
+						{
+							ID:           "clip_parent",
+							X:            10,
+							Y:            10,
+							YSort:        true,
+							YSortOrigin:  50, // parent draws behind clipped children regardless of origin!
+							ClipChildren: sceneformat.ClipChildrenAndDraw,
+							Sprite:       &sceneformat.SpriteRef{Atlas: "sheet", Frame: "a"},
+							Children: []sceneformat.ObjectDoc{
+								{
+									ID:          "clip_high",
+									X:           0,
+									Y:           0,
+									YSortOrigin: 80,
+									Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "c"},
+								},
+								{
+									ID:          "clip_low",
+									X:           0,
+									Y:           0,
+									YSortOrigin: 5,
+									Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "b"},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		built, err := sceneformat.Build(doc, res)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		d := core.NewDrawing(nil)
+		built.Draw(d)
+		gotDraw := extractDrawnImageOrderDeep(d)
+		// Expected draw order: clip_parent(a) -> clip_low(b) -> clip_high(c).
+		wantDraw := []string{"a", "b", "c"}
+		if !slices.Equal(gotDraw, wantDraw) {
+			t.Fatalf("ClipChildren YSort draw order = %v, want %v", gotDraw, wantDraw)
+		}
+		hits := built.HitTestAll(15, 15)
+		var gotHits []string
+		for _, h := range hits {
+			gotHits = append(gotHits, h.ID)
+		}
+		wantHits := []string{"clip_high", "clip_low", "clip_parent"}
+		if !slices.Equal(gotHits, wantHits) {
+			t.Fatalf("ClipChildren YSort HitTestAll = %v, want %v", gotHits, wantHits)
+		}
+	})
+
+	t.Run("BackBufferCopy splits at YSorted position", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version:       sceneformat.CurrentVersion,
+			VirtualWidth:  200,
+			VirtualHeight: 200,
+			Layers: []sceneformat.LayerDoc{
+				{
+					Name:  "world",
+					YSort: true,
+					Objects: []sceneformat.ObjectDoc{
+						// Document order has "after" FIRST, "bbc" SECOND, "before" THIRD;
+						// Y-sort order must be: before(y=10) -> bbc(y=30) -> after(y=50)!
+						{
+							ID:     "after",
+							X:      10,
+							Y:      50,
+							Sprite: &sceneformat.SpriteRef{Atlas: "sheet", Frame: "b"},
+						},
+						{
+							ID:             "bbc",
+							X:              10,
+							Y:              30,
+							BackBufferCopy: &sceneformat.BackBufferCopyDoc{Mode: sceneformat.BackBufferCopyViewport},
+						},
+						{
+							ID:     "before",
+							X:      10,
+							Y:      10,
+							Sprite: &sceneformat.SpriteRef{Atlas: "sheet", Frame: "a"},
+						},
+					},
+				},
+			},
+		}
+		built, err := sceneformat.Build(doc, res)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		var captured []string
+		built.Object("bbc").OnBackBufferCapture = func(img core.ImageSource, _ core.Bounds) {
+			if img.Offscreen != nil && img.Offscreen.Drawing != nil {
+				captured = extractDrawnImageOrderDeep(img.Offscreen.Drawing)
+			}
+		}
+		d := core.NewDrawing(nil)
+		built.Draw(d)
+		// Snapshot taken at bbc (y=30) must contain ONLY before(a, y=10), NOT after(b, y=50)!
+		if !slices.Equal(captured, []string{"a"}) {
+			t.Fatalf("BackBufferCopy YSort captured = %v, want [a]", captured)
+		}
+		fullOrder := extractDrawnImageOrderDeep(d)
+		if !slices.Equal(fullOrder, []string{"a", "b"}) {
+			t.Fatalf("BackBufferCopy YSort full draw order = %v, want [a b]", fullOrder)
+		}
+	})
+}
+
+func TestRemoteTransform2DNonUniformParentAndPhysicsSyncAndValidation(t *testing.T) {
+	// 1. Non-uniformly scaled dst.Parent (2, 1) with src rotated pi/2 and scaled (3, 5).
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID:       "src",
+						X:        40,
+						Y:        60,
+						Rotation: float32(math.Pi / 2),
+						ScaleX:   sceneformat.Float32(3),
+						ScaleY:   sceneformat.Float32(5),
+						Components: map[string]any{
+							sceneformat.RemoteTransform2DComponentName: map[string]any{
+								"remotePath":           "dst",
+								"useGlobalCoordinates": true,
+							},
+						},
+					},
+					{
+						ID:     "dst_parent",
+						X:      10,
+						Y:      20,
+						ScaleX: sceneformat.Float32(2),
+						ScaleY: sceneformat.Float32(1),
+						Children: []sceneformat.ObjectDoc{
+							{
+								ID: "dst",
+								Components: map[string]any{
+									"collider2d": map[string]any{"version": 1, "shape": "box", "width": 10.0, "height": 10.0},
+									"body2d":     map[string]any{"version": 1, "kind": "static"},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	src := built.Object("src")
+	dst := built.Object("dst")
+
+	// dst.World must match src.World matrix element-for-element under non-uniform parent scale!
+	assertNearF32(t, "dst.World.A", dst.World.A, src.World.A, 1e-3)
+	assertNearF32(t, "dst.World.B", dst.World.B, src.World.B, 1e-3)
+	assertNearF32(t, "dst.World.C", dst.World.C, src.World.C, 1e-3)
+	assertNearF32(t, "dst.World.D", dst.World.D, src.World.D, 1e-3)
+	assertNearF32(t, "dst.World.Tx", dst.World.Tx, src.World.Tx, 1e-3)
+	assertNearF32(t, "dst.World.Ty", dst.World.Ty, src.World.Ty, 1e-3)
+
+	// Moving src + Sync must also move dst's 2D physics collider!
+	src.Doc.X, src.Doc.Y = 120, 90
+	src.Sync()
+	hit, ok := ps.World2D.RaycastFirst(core.Point{X: 100, Y: 90}, core.Point{X: 140, Y: 90}, physics.QueryBodies)
+	if !ok || hit.Body != ps.Bodies2D["dst"] {
+		t.Fatalf("expected raycast to hit remote-driven dst collider at (120, 90), got ok=%v hit=%+v", ok, hit)
+	}
+
+	// 2. Parse (no registry) and ParseWith (with RemoteTransform2D registry) must both reject unknown remotePath.
+	missingTargetYAML := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: src
+        components:
+          remote_transform2d:
+            remotePath: nonexistent_target
+`
+	if _, err := sceneformat.Parse([]byte(missingTargetYAML)); err == nil || !strings.Contains(err.Error(), "nonexistent_target") {
+		t.Fatalf("Parse should reject unknown remotePath, got: %v", err)
+	}
+	if _, err := sceneformat.ParseWith([]byte(missingTargetYAML), sceneformat.ParseOptions{Components: sceneformat.RemoteTransform2DComponentRegistry()}); err == nil || !strings.Contains(err.Error(), "nonexistent_target") {
+		t.Fatalf("ParseWith should reject unknown remotePath, got: %v", err)
+	}
+}
+
+func TestTopLevelYSortDetachAndPrefabZAsRelativeAndDocWalkers(t *testing.T) {
+	res := newHierarchyFeatureResolver(t)
+
+	// 1. TopLevel child under non-YSort parent in YSort: true layer detaches from parent baseline.
+	doc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  200,
+		VirtualHeight: 200,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name:  "world",
+				YSort: true,
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID:     "parent",
+						X:      10,
+						Y:      10, // baseline 10
+						YSort:  false,
+						Sprite: &sceneformat.SpriteRef{Atlas: "sheet", Frame: "a"},
+						Children: []sceneformat.ObjectDoc{
+							{
+								ID:          "top_child",
+								X:           10,
+								Y:           10,
+								YSortOrigin: 80, // baseline 90 (detached via TopLevel!)
+								TopLevel:    true,
+								Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "c"},
+							},
+						},
+					},
+					{
+						ID:          "middle",
+						X:           10,
+						Y:           10,
+						YSortOrigin: 40, // baseline 50
+						Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "b"},
+					},
+				},
+			},
+		},
+	}
+	built, err := sceneformat.Build(doc, res)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	d := core.NewDrawing(nil)
+	built.Draw(d)
+	gotDraw := extractDrawnImageOrder(d)
+	if !slices.Equal(gotDraw, []string{"a", "b", "c"}) {
+		t.Fatalf("TopLevel YSort detach draw order = %v, want [a b c]", gotDraw)
+	}
+	hits := built.HitTestAll(15, 15)
+	var gotHits []string
+	for _, h := range hits {
+		gotHits = append(gotHits, h.ID)
+	}
+	if !slices.Equal(gotHits, []string{"top_child", "middle", "parent"}) {
+		t.Fatalf("TopLevel YSort detach HitTestAll = %v, want [top_child middle parent]", gotHits)
+	}
+
+	// 2. Instantiate & InstancePool propagate parent WorldZ into zAsRelative prefab children.
+	hostDoc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "mount", Z: 10},
+				},
+			},
+		},
+	}
+	host, err := sceneformat.Build(hostDoc, res)
+	if err != nil {
+		t.Fatalf("Build host: %v", err)
+	}
+	prefab := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID:          "badge",
+						Z:           3,
+						ZAsRelative: true,
+						Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "a"},
+					},
+				},
+			},
+		},
+	}
+	inst, err := host.Instantiate(prefab, res, sceneformat.InstanceOptions{
+		Layer:  "world",
+		Parent: "mount",
+		Prefix: "p1",
+	})
+	if err != nil {
+		t.Fatalf("Instantiate under mount: %v", err)
+	}
+	if got := inst.Root.Children[0].WorldZ; got != 13 {
+		t.Fatalf("Instantiated zAsRelative child WorldZ = %d, want 13", got)
+	}
+	pool, err := host.NewInstancePool(prefab, res, sceneformat.InstanceOptions{
+		Layer:  "world",
+		Parent: "mount",
+	})
+	if err != nil {
+		t.Fatalf("NewInstancePool under mount: %v", err)
+	}
+	pInst, err := pool.Spawn(0, 0)
+	if err != nil {
+		t.Fatalf("pool.Spawn: %v", err)
+	}
+	if got := pInst.Root.Children[0].WorldZ; got != 13 {
+		t.Fatalf("Pooled zAsRelative child WorldZ = %d, want 13", got)
+	}
+
+	// 3. Doc-level 2D walker (ExtractSoundZones2D) respects ObjectDoc.TopLevel.
+	szDoc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "p",
+						X:  500,
+						Y:  500,
+						Children: []sceneformat.ObjectDoc{
+							{
+								ID:       "zone",
+								X:        15,
+								Y:        25,
+								TopLevel: true,
+								SoundZone: &sceneformat.SoundZoneDoc{
+									Bus:    "cave",
+									Radius: 50,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	zones := sceneformat.ExtractSoundZones2D(szDoc)
+	if len(zones) != 1 {
+		t.Fatalf("ExtractSoundZones2D len = %d, want 1", len(zones))
+	}
+	cz, ok := zones[0].Shape.(sound.CircleZone)
+	if !ok {
+		t.Fatalf("expected CircleZone, got %T", zones[0].Shape)
+	}
+	assertNearF32(t, "TopLevel SoundZone X", cz.Center.X, 15, 1e-4)
+	assertNearF32(t, "TopLevel SoundZone Y", cz.Center.Y, 25, 1e-4)
+
+	// 4. Multi-YSort tilemap [YSort1, NonYSortMid, YSort2] keeps NonYSortMid between YSort1 and YSort2.
+	tmDoc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  64,
+		VirtualHeight: 64,
+		Layers:        []sceneformat.LayerDoc{{Name: "world", YSort: true}},
+	}
+	tmBuilt, err := sceneformat.Build(tmDoc, res)
+	if err != nil {
+		t.Fatalf("Build tmDoc: %v", err)
+	}
+	ts1 := tilemap.NewGridTileset(1, core.ImageSource{URI: "ysort1.png"}, 16, 16, 1, 1)
+	tsMid := tilemap.NewGridTileset(2, core.ImageSource{URI: "mid.png"}, 16, 16, 1, 1)
+	ts2 := tilemap.NewGridTileset(3, core.ImageSource{URI: "ysort2.png"}, 16, 16, 1, 1)
+	m := tilemap.New(1, 1, 16, 16, ts1, tsMid, ts2)
+	l1 := tilemap.NewTileLayer("y1", 1, 1, []uint32{1})
+	l1.YSort = true
+	lMid := tilemap.NewTileLayer("mid", 1, 1, []uint32{2})
+	l2 := tilemap.NewTileLayer("y2", 1, 1, []uint32{3})
+	l2.YSort = true
+	m.Layers = append(m.Layers, l1, lMid, l2)
+	tmBuilt.Layer("world").Map = m
+
+	td := core.NewDrawing(nil)
+	tmBuilt.Draw(td)
+	gotTileOrder := extractDrawnImageOrderDeep(td)
+	wantTileOrder := []string{"ysort1.png", "mid.png", "ysort2.png"}
+	if !slices.Equal(gotTileOrder, wantTileOrder) {
+		t.Fatalf("multi-YSort tilemap order = %v, want %v", gotTileOrder, wantTileOrder)
 	}
 }
 

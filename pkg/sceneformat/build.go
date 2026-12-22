@@ -187,7 +187,7 @@ type BuiltScene struct {
 	// remoteSyncVisiting guards against recursive cycles during remote_transform2d sync.
 	remoteSyncVisiting map[*BuiltObject]bool
 	// onScreenPhysics tracks 2D physics bindings currently paused by an off-screen on_screen notifier.
-	onScreenPhysics map[*BuiltObject]*onScreenPausedPhysics
+	onScreenPhysics map[*physicsBinding2D]*onScreenPausedPhysics
 	// pathFollowerByID indexes PathFollowers by their object ID.
 	pathFollowerByID map[string]*BuiltPathFollower
 	// animators indexes runtime AnimatorControllers attached to objects in this built scene.

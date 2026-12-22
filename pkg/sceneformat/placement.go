@@ -150,7 +150,10 @@ func ExtractPlacementInput(doc *SceneDoc, opts PlacementSceneOptions) (procgen.P
 				continue
 			}
 			local := objectLocalAffine2D(o)
-			world := parentWorld.Mul(local)
+			world := local
+			if !o.TopLevel {
+				world = parentWorld.Mul(local)
+			}
 			if bp, ok, err := ExtractPath2DWorld(o, world); err != nil {
 				return err
 			} else if ok {

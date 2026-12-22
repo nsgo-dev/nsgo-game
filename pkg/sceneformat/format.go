@@ -2502,7 +2502,7 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateOnScreenComponents(doc, reg != nil && reg.lookup(OnScreenComponentName) != nil); err != nil {
 		return err
 	}
-	if err := validateRemoteTransform2DComponents(doc, reg != nil && reg.lookup(RemoteTransform2DComponentName) != nil); err != nil {
+	if err := validateRemoteTransform2DComponents(doc, objectIDs, reg != nil && reg.lookup(RemoteTransform2DComponentName) != nil); err != nil {
 		return err
 	}
 	if err := validateNav2DComponents(doc, reg); err != nil {

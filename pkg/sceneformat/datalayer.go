@@ -740,6 +740,9 @@ func (s *BuiltScene) syncActiveStates() error {
 			bl.InvalidateCache()
 		}
 	}
+	if s.Physics != nil {
+		s.syncOnScreenPhysics()
+	}
 	if lightsDirty {
 		if err := s.rebuildLights2DFromLive(); err != nil {
 			return err

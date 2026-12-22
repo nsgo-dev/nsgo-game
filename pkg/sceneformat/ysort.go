@@ -11,6 +11,8 @@ import (
 )
 
 type ysortSegment struct {
+	z      int
+	band   int
 	group  int
 	hasY   bool
 	y      float32
@@ -18,10 +20,9 @@ type ysortSegment struct {
 }
 
 type ysortKey struct {
-	z        int
 	docOrder int
 	segCount int
-	segs     [4]ysortSegment
+	segs     [6]ysortSegment
 	extra    []ysortSegment
 }
 
@@ -42,6 +43,13 @@ func (k *ysortKey) seg(i int) ysortSegment {
 	return k.extra[i-len(k.segs)]
 }
 
+func (k *ysortKey) outerZ() int {
+	if k.segCount == 0 {
+		return 0
+	}
+	return k.seg(0).z
+}
+
 func float32SortBits(f float32) uint32 {
 	if f != f {
 		return 0
@@ -57,12 +65,15 @@ func float32SortBits(f float32) uint32 {
 }
 
 func compareYSortKey(a, b ysortKey) int {
-	if c := cmp.Compare(a.z, b.z); c != 0 {
-		return c
-	}
 	n := min(a.segCount, b.segCount)
 	for i := range n {
 		sa, sb := a.seg(i), b.seg(i)
+		if c := cmp.Compare(sa.z, sb.z); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(sa.band, sb.band); c != 0 {
+			return c
+		}
 		if c := cmp.Compare(sa.group, sb.group); c != 0 {
 			return c
 		}
@@ -134,6 +145,56 @@ func (l *BuiltLayer) needsYSort() bool {
 	return hasObjectYSort(l.Objects)
 }
 
+func (bo *BuiltObject) subtreeUsesYSort() bool {
+	if bo == nil || bo.isDead() {
+		return false
+	}
+	var visitedBuf [32]*BuiltObject
+	visitedLen := 0
+	var visitedMap map[*BuiltObject]bool
+	markVisited := func(cur *BuiltObject) bool {
+		if visitedMap != nil {
+			if visitedMap[cur] {
+				return false
+			}
+			visitedMap[cur] = true
+			return true
+		}
+		for i := 0; i < visitedLen; i++ {
+			if visitedBuf[i] == cur {
+				return false
+			}
+		}
+		if visitedLen < len(visitedBuf) {
+			visitedBuf[visitedLen] = cur
+			visitedLen++
+			return true
+		}
+		visitedMap = make(map[*BuiltObject]bool, len(visitedBuf)*2)
+		for i := 0; i < visitedLen; i++ {
+			visitedMap[visitedBuf[i]] = true
+		}
+		visitedMap[cur] = true
+		return true
+	}
+	var walk func(cur *BuiltObject) bool
+	walk = func(cur *BuiltObject) bool {
+		if cur == nil || cur.isDead() || !markVisited(cur) {
+			return false
+		}
+		if cur.Doc != nil && cur.Doc.YSort {
+			return true
+		}
+		for _, c := range cur.Children {
+			if walk(c) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(bo)
+}
+
 func (l *BuiltLayer) indexTreeOrder() map[*BuiltObject]int {
 	if l == nil {
 		return nil
@@ -160,6 +221,30 @@ func (l *BuiltLayer) indexTreeOrder() map[*BuiltObject]int {
 	return order
 }
 
+func indexSubtreeOrder(root *BuiltObject) map[*BuiltObject]int {
+	if root == nil {
+		return nil
+	}
+	order := make(map[*BuiltObject]int, 8)
+	next := 0
+	var walk func(bo *BuiltObject)
+	walk = func(bo *BuiltObject) {
+		if bo == nil || bo.isDead() {
+			return
+		}
+		if _, seen := order[bo]; seen {
+			return
+		}
+		order[bo] = next
+		next++
+		for _, c := range bo.Children {
+			walk(c)
+		}
+	}
+	walk(root)
+	return order
+}
+
 func objectYSortBaseline(bo *BuiltObject, layerOrigin float32) float32 {
 	var origin float32
 	if bo != nil && bo.Doc != nil {
@@ -171,33 +256,36 @@ func objectYSortBaseline(bo *BuiltObject, layerOrigin float32) float32 {
 	return bo.World.Ty + origin + layerOrigin
 }
 
-func (l *BuiltLayer) objectYSortKey(bo *BuiltObject, docOrder int, orderByObj map[*BuiltObject]int) ysortKey {
-	k := ysortKey{
-		z:        bo.WorldZ,
-		docOrder: docOrder,
+func appendScopeYSortSegments(
+	k *ysortKey,
+	subChain []*BuiltObject,
+	scopeZ int,
+	startInYSort bool,
+	startGroup int,
+	startOrigin float32,
+	allowTopLevelDetach bool,
+	docOrder int,
+	orderByObj map[*BuiltObject]int,
+) {
+	if len(subChain) == 0 {
+		return
 	}
-	if bo == nil {
-		return k
-	}
-	var chainBuf [64]*BuiltObject
-	chain := chainBuf[:0]
-	for cur := bo; cur != nil; cur = cur.Parent {
-		chain = append(chain, cur)
-		if len(chain) >= MaxObjectDepth+2 {
-			break
+	if allowTopLevelDetach {
+		topIdx := -1
+		for i, c := range subChain {
+			if c != nil && c.Doc != nil && c.Doc.TopLevel {
+				topIdx = i
+			}
+		}
+		if topIdx > 0 {
+			subChain = subChain[topIdx:]
 		}
 	}
-	slices.Reverse(chain)
-
-	inYSort := l != nil && l.YSort
-	curGroup := -1
-	var layerOrigin float32
-	if inYSort {
-		layerOrigin = l.YSortOrigin
-	}
-
-	lastIdx := len(chain) - 1
-	for i, c := range chain {
+	inYSort := startInYSort
+	curGroup := startGroup
+	layerOrigin := startOrigin
+	lastIdx := len(subChain) - 1
+	for i, c := range subChain {
 		cOrder, ok := orderByObj[c]
 		if !ok {
 			cOrder = docOrder
@@ -206,6 +294,7 @@ func (l *BuiltLayer) objectYSortKey(bo *BuiltObject, docOrder int, orderByObj ma
 		if inYSort {
 			if i == lastIdx {
 				k.appendSeg(ysortSegment{
+					z:      scopeZ,
 					group:  curGroup,
 					hasY:   true,
 					y:      objectYSortBaseline(c, layerOrigin),
@@ -213,6 +302,7 @@ func (l *BuiltLayer) objectYSortKey(bo *BuiltObject, docOrder int, orderByObj ma
 				})
 			} else if !cYSort {
 				k.appendSeg(ysortSegment{
+					z:      scopeZ,
 					group:  curGroup,
 					hasY:   true,
 					y:      objectYSortBaseline(c, layerOrigin),
@@ -228,6 +318,7 @@ func (l *BuiltLayer) objectYSortKey(bo *BuiltObject, docOrder int, orderByObj ma
 				layerOrigin = 0
 				if i == lastIdx {
 					k.appendSeg(ysortSegment{
+						z:      scopeZ,
 						group:  curGroup,
 						hasY:   true,
 						y:      objectYSortBaseline(c, 0),
@@ -236,12 +327,137 @@ func (l *BuiltLayer) objectYSortKey(bo *BuiltObject, docOrder int, orderByObj ma
 				}
 			} else if i == lastIdx {
 				k.appendSeg(ysortSegment{
+					z:      scopeZ,
 					group:  cOrder,
 					hasY:   false,
 					anchor: cOrder,
 				})
 			}
 		}
+	}
+}
+
+func (l *BuiltLayer) objectYSortKey(bo *BuiltObject, docOrder int, orderByObj map[*BuiltObject]int) ysortKey {
+	return objectYSortKeyFromRoot(l, nil, false, bo, docOrder, orderByObj)
+}
+
+// objectYSortKeyFromRoot builds a deterministic lexicographical sort key for bo
+// within either the layer (root == nil) or an isolated CanvasGroup / ClipChildren
+// subtree (root != nil). CanvasGroup and ClipChildren objects act as isolation
+// boundaries so descendants sort inside their container's outer position/Z, and
+// ClipChildren parents always precede their clipped children.
+func objectYSortKeyFromRoot(
+	l *BuiltLayer,
+	root *BuiltObject,
+	clipChildRoot bool,
+	bo *BuiltObject,
+	docOrder int,
+	orderByObj map[*BuiltObject]int,
+) ysortKey {
+	k := ysortKey{docOrder: docOrder}
+	if bo == nil {
+		return k
+	}
+	var chainBuf [64]*BuiltObject
+	chain := chainBuf[:0]
+	for cur := bo; cur != nil; cur = cur.Parent {
+		chain = append(chain, cur)
+		if cur == root {
+			break
+		}
+		if len(chain) >= MaxObjectDepth+2 {
+			break
+		}
+	}
+	slices.Reverse(chain)
+
+	inYSort := root == nil && l != nil && l.YSort
+	curGroup := -1
+	var layerOrigin float32
+	if inYSort {
+		layerOrigin = l.YSortOrigin
+	}
+	allowTopLevelDetach := root == nil
+
+	idx := 0
+	if root != nil && len(chain) > 0 && chain[0] == root {
+		if clipChildRoot {
+			rOrder, ok := orderByObj[root]
+			if !ok {
+				rOrder = 0
+			}
+			inYSort = root.Doc != nil && root.Doc.YSort
+			curGroup = rOrder
+			layerOrigin = 0
+			idx = 1
+		}
+	}
+
+	for idx < len(chain) {
+		// Find the first compositing isolation boundary (CanvasGroup or ClipChildren) in chain[idx:].
+		// When root != nil and idx == 0 (CanvasGroup inner scope), root itself is the outer
+		// CanvasGroup we are already inside, so only its ClipChildren boundary or stricter
+		// descendants start a new isolation boundary.
+		boundary := -1
+		for i := idx; i < len(chain); i++ {
+			c := chain[i]
+			if c == nil {
+				continue
+			}
+			isCG := c.CanvasGroup != nil && !(root != nil && !clipChildRoot && i == 0 && c == root)
+			isClip := c.clipActiveBuilt && !(root != nil && clipChildRoot && i == 0 && c == root)
+			if isCG || isClip {
+				boundary = i
+				break
+			}
+		}
+		if boundary < 0 {
+			appendScopeYSortSegments(&k, chain[idx:], bo.WorldZ, inYSort, curGroup, layerOrigin, allowTopLevelDetach, docOrder, orderByObj)
+			break
+		}
+
+		bObj := chain[boundary]
+		bOrder, ok := orderByObj[bObj]
+		if !ok {
+			bOrder = docOrder
+		}
+		// Outer scope: everything up to and including the boundary object uses the boundary's WorldZ.
+		appendScopeYSortSegments(&k, chain[idx:boundary+1], bObj.WorldZ, inYSort, curGroup, layerOrigin, allowTopLevelDetach, docOrder, orderByObj)
+
+		isCG := bObj.CanvasGroup != nil && !(root != nil && !clipChildRoot && boundary == 0 && bObj == root)
+		isClip := bObj.clipActiveBuilt
+
+		if isCG && !isClip {
+			// Inside a CanvasGroup, the group's own drawables and its descendants share one inner scope.
+			if boundary == len(chain)-1 {
+				// bObj itself inside its own CanvasGroup.
+				appendScopeYSortSegments(&k, chain[boundary:boundary+1], bObj.WorldZ, false, bOrder, 0, false, docOrder, orderByObj)
+				break
+			}
+			// Continue with bObj as the root of the CanvasGroup's inner scope (without re-triggering isCG on bObj).
+			inYSort = bObj.Doc != nil && bObj.Doc.YSort
+			curGroup = bOrder
+			layerOrigin = 0
+			allowTopLevelDetach = false
+			idx = boundary + 1
+			continue
+		}
+
+		if isClip {
+			// Inside ClipChildren, self drawables (phase 0) always precede clipped child drawables (phase 1).
+			if boundary == len(chain)-1 {
+				k.appendSeg(ysortSegment{z: 0, group: 0, anchor: bOrder})
+				break
+			}
+			k.appendSeg(ysortSegment{z: 1, group: 1, anchor: bOrder})
+			inYSort = bObj.Doc != nil && bObj.Doc.YSort
+			curGroup = bOrder
+			layerOrigin = 0
+			allowTopLevelDetach = false
+			idx = boundary + 1
+			continue
+		}
+		break
 	}
 	return k
 }
@@ -319,6 +535,343 @@ func (l *BuiltLayer) rebuildZOrder() {
 	l.InvalidateCache()
 }
 
+// drawSubtreeDrawables draws an isolated CanvasGroup or ClipChildren drawable slice,
+// sorting by inner Y-sort keys whenever bo's subtree enables YSort, and falling back
+// to the pre-grouped Z-ordered items slice otherwise.
+func (bo *BuiltObject) drawSubtreeDrawables(
+	d *core.Drawing,
+	drawables []layerDrawable,
+	items []layerDrawItem,
+	clipChildRoot bool,
+	sceneScope *core.Scope,
+	cullMask uint32,
+	lightFilter objectLightFilter,
+	tintRGB core.Color,
+	alpha float32,
+	tinted bool,
+) {
+	if len(drawables) == 0 {
+		drawBuiltItems(d, items, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
+		return
+	}
+	if !bo.subtreeUsesYSort() {
+		drawBuiltItems(d, items, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted)
+		return
+	}
+	orderByObj := indexSubtreeOrder(bo)
+	entries := make([]layerYSortEntry, 0, len(drawables))
+	for _, dr := range drawables {
+		owner := dr.owner()
+		if !owner.Active() {
+			continue
+		}
+		dr.z = owner.WorldZ
+		docOrd, ok := orderByObj[owner]
+		if !ok {
+			docOrd = len(orderByObj)
+		}
+		k := objectYSortKeyFromRoot(nil, bo, clipChildRoot, owner, docOrd, orderByObj)
+		entries = append(entries, layerYSortEntry{
+			kind:     ysortEntryDrawable,
+			key:      k,
+			drawable: dr,
+		})
+	}
+	if len(entries) > 1 {
+		slices.SortStableFunc(entries, func(a, b layerYSortEntry) int {
+			return compareYSortKey(a.key, b.key)
+		})
+	}
+	modActive := tinted || alpha < 1
+	var runAtlas *sprite.Atlas
+	var runPrevZ int
+	var runSprites []*sprite.Sprite
+	flushSprites := func() {
+		if len(runSprites) == 0 {
+			return
+		}
+		b := sprite.Batch{Atlas: runAtlas, Sprites: runSprites}
+		if !modActive {
+			b.Draw(d)
+		} else {
+			drawBatchWithModulate(&b, d, tintRGB, alpha, tinted)
+		}
+		clear(runSprites)
+		runSprites = runSprites[:0]
+		runAtlas = nil
+	}
+	for i := range entries {
+		dr := entries[i].drawable
+		if dr.sprite != nil {
+			sbo := dr.sprite
+			if sbo.Sprite == nil || sbo.Atlas == nil || !sbo.WorldVisible || !visibilityMatches(sbo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(sbo, lightFilter) {
+				continue
+			}
+			if len(runSprites) > 0 && (sbo.Atlas != runAtlas || sbo.Sprite.Z < runPrevZ) {
+				flushSprites()
+			}
+			if len(runSprites) == 0 {
+				runAtlas = sbo.Atlas
+			}
+			runPrevZ = sbo.Sprite.Z
+			runSprites = append(runSprites, sbo.Sprite)
+			continue
+		}
+		flushSprites()
+		drawSingleDrawable(dr, d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+	}
+	flushSprites()
+}
+
+func (l *BuiltLayer) buildYSortEntries(view *tilemap.Camera, interleaveMap, hasZ bool, targetZ int) []layerYSortEntry {
+	entries := l.ysortEntries[:0]
+	l.ysortTiles = l.ysortTiles[:0]
+
+	tileOrder := 0
+	if interleaveMap {
+		hasAltZ := l.Map.HasAltZ()
+		// Assign monotonic bands across tilemap layers so:
+		//   - non-YSort layers before the first YSort layer use band = -1 (behind objects & YSort),
+		//   - the first contiguous run of YSort layers uses band = 0 (interleaving with scene objects),
+		//   - any subsequent non-YSort layer after a YSort run advances the band (> 0), keeping
+		//     [YSort1, NonYSortMid, YSort2, Post] in strict visual order without jumping behind YSort1.
+		curBand := -1
+		inYSortRun := false
+		l.Map.VisitLayers(func(tl *tilemap.TileLayer, il *tilemap.ImageLayer) {
+			if tl != nil {
+				if !tl.Visible || tl.Opacity <= 0 {
+					return
+				}
+				if tl.YSort {
+					if !inYSortRun {
+						curBand++
+						inYSortRun = true
+					}
+					start := len(l.ysortTiles)
+					l.ysortTiles = l.Map.AppendYSortTiles(l.ysortTiles, tl, view)
+					for i := start; i < len(l.ysortTiles); i++ {
+						t := &l.ysortTiles[i]
+						if hasZ && t.Z != targetZ {
+							continue
+						}
+						var k ysortKey
+						k.docOrder = tileOrder
+						tileOrder++
+						k.appendSeg(ysortSegment{
+							z:      t.Z,
+							band:   curBand,
+							group:  -1,
+							hasY:   true,
+							y:      t.SortY,
+							anchor: -1,
+						})
+						entries = append(entries, layerYSortEntry{
+							kind:    ysortEntryTile,
+							key:     k,
+							tileIdx: i,
+						})
+					}
+					return
+				}
+				if inYSortRun {
+					curBand++
+					inYSortRun = false
+				}
+				if hasAltZ {
+					start := len(l.ysortTiles)
+					l.ysortTiles = l.Map.AppendYSortTiles(l.ysortTiles, tl, view)
+					for i := start; i < len(l.ysortTiles); i++ {
+						t := &l.ysortTiles[i]
+						if hasZ && t.Z != targetZ {
+							continue
+						}
+						var k ysortKey
+						k.docOrder = tileOrder
+						tileOrder++
+						k.appendSeg(ysortSegment{
+							z:      t.Z,
+							band:   curBand,
+							group:  -1,
+							hasY:   false,
+							anchor: -2,
+						})
+						entries = append(entries, layerYSortEntry{
+							kind:    ysortEntryTile,
+							key:     k,
+							tileIdx: i,
+						})
+					}
+					return
+				}
+				if hasZ && targetZ != 0 {
+					return
+				}
+				var k ysortKey
+				k.docOrder = tileOrder
+				tileOrder++
+				k.appendSeg(ysortSegment{
+					z:      0,
+					band:   curBand,
+					group:  -1,
+					hasY:   false,
+					anchor: -2,
+				})
+				entries = append(entries, layerYSortEntry{
+					kind:      ysortEntryTileLayer,
+					key:       k,
+					tileLayer: tl,
+				})
+				return
+			}
+			if il != nil && il.Visible && il.Opacity > 0 {
+				if inYSortRun {
+					curBand++
+					inYSortRun = false
+				}
+				if hasZ && targetZ != 0 {
+					return
+				}
+				var k ysortKey
+				k.docOrder = tileOrder
+				tileOrder++
+				k.appendSeg(ysortSegment{
+					z:      0,
+					band:   curBand,
+					group:  -1,
+					hasY:   false,
+					anchor: -2,
+				})
+				entries = append(entries, layerYSortEntry{
+					kind:       ysortEntryImageLayer,
+					key:        k,
+					imageLayer: il,
+				})
+			}
+		})
+	}
+
+	orderByObj := l.indexTreeOrder()
+	for _, dr := range l.drawables {
+		owner := dr.owner()
+		if !owner.Active() {
+			continue
+		}
+		z := owner.WorldZ
+		if hasZ && z != targetZ {
+			continue
+		}
+		dr.z = z
+		docOrd, ok := orderByObj[owner]
+		if !ok {
+			docOrd = len(orderByObj)
+		}
+		k := l.objectYSortKey(owner, docOrd, orderByObj)
+		entries = append(entries, layerYSortEntry{
+			kind:     ysortEntryDrawable,
+			key:      k,
+			drawable: dr,
+		})
+	}
+
+	if len(entries) > 1 {
+		slices.SortStableFunc(entries, func(a, b layerYSortEntry) int {
+			return compareYSortKey(a.key, b.key)
+		})
+	}
+	l.ysortEntries = entries
+	return entries
+}
+
+func (l *BuiltLayer) drawYSortEntrySlice(
+	d *core.Drawing,
+	view *tilemap.Camera,
+	entries []layerYSortEntry,
+	sceneScope *core.Scope,
+	cullMask uint32,
+	lightFilter objectLightFilter,
+	tintRGB core.Color,
+	alpha float32,
+	tinted, modActive bool,
+	altZMap bool,
+	mapZs []int,
+	mapZIdx *int,
+) {
+	var runAtlas *sprite.Atlas
+	var runPrevZ int
+	runSprites := l.ysortSprites[:0]
+	flushSprites := func() {
+		if len(runSprites) == 0 {
+			return
+		}
+		b := sprite.Batch{Atlas: runAtlas, Sprites: runSprites}
+		if !modActive {
+			b.Draw(d)
+		} else {
+			drawBatchWithModulate(&b, d, tintRGB, alpha, tinted)
+		}
+		clear(runSprites)
+		runSprites = runSprites[:0]
+		runAtlas = nil
+	}
+	flushMapZsBefore := func(z int) {
+		for *mapZIdx < len(mapZs) && mapZs[*mapZIdx] <= z {
+			flushSprites()
+			l.ysortDrawer.Flush(d)
+			mz := mapZs[*mapZIdx]
+			if !modActive {
+				l.Map.DrawZ(d, view, mz)
+			} else {
+				drawTilemapZWithModulate(l.Map, d, view, mz, tintRGB, alpha, tinted)
+			}
+			*mapZIdx++
+		}
+	}
+
+	for i := range entries {
+		e := &entries[i]
+		if altZMap {
+			flushMapZsBefore(e.key.outerZ())
+		}
+		switch e.kind {
+		case ysortEntryTile:
+			flushSprites()
+			l.ysortDrawer.Push(d, &l.ysortTiles[e.tileIdx])
+		case ysortEntryTileLayer:
+			flushSprites()
+			l.ysortDrawer.Flush(d)
+			l.Map.DrawLayer(d, e.tileLayer, view)
+		case ysortEntryImageLayer:
+			flushSprites()
+			l.ysortDrawer.Flush(d)
+			l.Map.DrawImageLayer(d, e.imageLayer, view)
+		case ysortEntryDrawable:
+			dr := e.drawable
+			if dr.sprite != nil {
+				bo := dr.sprite
+				if bo.Sprite == nil || bo.Atlas == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
+					continue
+				}
+				l.ysortDrawer.Flush(d)
+				if len(runSprites) > 0 && (bo.Atlas != runAtlas || bo.Sprite.Z < runPrevZ) {
+					flushSprites()
+				}
+				if len(runSprites) == 0 {
+					runAtlas = bo.Atlas
+				}
+				runPrevZ = bo.Sprite.Z
+				runSprites = append(runSprites, bo.Sprite)
+				continue
+			}
+			flushSprites()
+			l.ysortDrawer.Flush(d)
+			drawSingleDrawable(dr, d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+		}
+	}
+	flushSprites()
+	l.ysortDrawer.Flush(d)
+	l.ysortSprites = runSprites[:0]
+}
+
 func (l *BuiltLayer) drawYSorted(
 	d *core.Drawing,
 	view *tilemap.Camera,
@@ -369,173 +922,21 @@ func (l *BuiltLayer) drawYSorted(
 		}
 	}
 
-	entries := l.ysortEntries[:0]
-	l.ysortTiles = l.ysortTiles[:0]
-
-	var restoreMap func()
 	if interleaveMap && modActive {
-		restoreMap = applyTilemapModulateTemp(l.Map, tintRGB, alpha, tinted)
+		restoreMap := applyTilemapModulateTemp(l.Map, tintRGB, alpha, tinted)
 		defer restoreMap()
 	}
 
-	tileOrder := 0
-	if interleaveMap {
-		ysortRemaining := 0
-		for i := range l.Map.Layers {
-			tl := &l.Map.Layers[i]
-			if tl.YSort && tl.Visible && tl.Opacity > 0 {
-				ysortRemaining++
-			}
-		}
-		seenYSort := false
-		l.Map.VisitLayers(func(tl *tilemap.TileLayer, il *tilemap.ImageLayer) {
-			if tl != nil {
-				if !tl.Visible || tl.Opacity <= 0 {
-					return
-				}
-				if tl.YSort {
-					seenYSort = true
-					ysortRemaining--
-					start := len(l.ysortTiles)
-					l.ysortTiles = l.Map.AppendYSortTiles(l.ysortTiles, tl, view)
-					for i := start; i < len(l.ysortTiles); i++ {
-						t := &l.ysortTiles[i]
-						if hasZ && t.Z != targetZ {
-							continue
-						}
-						var k ysortKey
-						k.z = t.Z
-						k.docOrder = tileOrder
-						tileOrder++
-						k.appendSeg(ysortSegment{
-							group:  -1,
-							hasY:   true,
-							y:      t.SortY,
-							anchor: -1,
-						})
-						entries = append(entries, layerYSortEntry{
-							kind:    ysortEntryTile,
-							key:     k,
-							tileIdx: i,
-						})
-					}
-					return
-				}
-				if hasZ && targetZ != 0 {
-					return
-				}
-				yKey := float32(-math.MaxFloat32)
-				anchor := -2
-				if seenYSort && ysortRemaining == 0 {
-					yKey = math.MaxFloat32
-					anchor = math.MaxInt
-				}
-				var k ysortKey
-				k.z = 0
-				k.docOrder = tileOrder
-				tileOrder++
-				k.appendSeg(ysortSegment{
-					group:  -1,
-					hasY:   true,
-					y:      yKey,
-					anchor: anchor,
-				})
-				entries = append(entries, layerYSortEntry{
-					kind:      ysortEntryTileLayer,
-					key:       k,
-					tileLayer: tl,
-				})
-				return
-			}
-			if il != nil && il.Visible && il.Opacity > 0 {
-				if hasZ && targetZ != 0 {
-					return
-				}
-				yKey := float32(-math.MaxFloat32)
-				anchor := -2
-				if seenYSort && ysortRemaining == 0 {
-					yKey = math.MaxFloat32
-					anchor = math.MaxInt
-				}
-				var k ysortKey
-				k.z = 0
-				k.docOrder = tileOrder
-				tileOrder++
-				k.appendSeg(ysortSegment{
-					group:  -1,
-					hasY:   true,
-					y:      yKey,
-					anchor: anchor,
-				})
-				entries = append(entries, layerYSortEntry{
-					kind:       ysortEntryImageLayer,
-					key:        k,
-					imageLayer: il,
-				})
-			}
-		})
-	}
-
-	// Non-YSort AltZ tilemap layers still interleave by Z when layer.YSort is enabled.
+	entries := l.buildYSortEntries(view, interleaveMap, hasZ, targetZ)
 	altZMap := drawTilemaps && l.Map != nil && !interleaveMap && !hasZ && l.Map.HasAltZ()
 	var mapZs []int
 	if altZMap {
 		mapZs = l.Map.DistinctZs()
 	}
-
-	orderByObj := l.indexTreeOrder()
-	for _, dr := range l.drawables {
-		owner := dr.owner()
-		if !owner.Active() {
-			continue
-		}
-		z := owner.WorldZ
-		if hasZ && z != targetZ {
-			continue
-		}
-		dr.z = z
-		docOrd, ok := orderByObj[owner]
-		if !ok {
-			docOrd = len(orderByObj)
-		}
-		k := l.objectYSortKey(owner, docOrd, orderByObj)
-		entries = append(entries, layerYSortEntry{
-			kind:     ysortEntryDrawable,
-			key:      k,
-			drawable: dr,
-		})
-	}
-
-	if len(entries) > 1 {
-		slices.SortStableFunc(entries, func(a, b layerYSortEntry) int {
-			return compareYSortKey(a.key, b.key)
-		})
-	}
-	l.ysortEntries = entries
-
-	var runAtlas *sprite.Atlas
-	var runPrevZ int
-	runSprites := l.ysortSprites[:0]
-	flushSprites := func() {
-		if len(runSprites) == 0 {
-			return
-		}
-		b := sprite.Batch{Atlas: runAtlas, Sprites: runSprites}
-		if !modActive {
-			b.Draw(d)
-		} else {
-			drawBatchWithModulate(&b, d, tintRGB, alpha, tinted)
-		}
-		clear(runSprites)
-		runSprites = runSprites[:0]
-		runAtlas = nil
-	}
-
 	mapZIdx := 0
-	flushMapZsBefore := func(z int) {
-		for mapZIdx < len(mapZs) && mapZs[mapZIdx] <= z {
-			flushSprites()
-			l.ysortDrawer.Flush(d)
+	l.drawYSortEntrySlice(d, view, entries, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted, modActive, altZMap, mapZs, &mapZIdx)
+	if altZMap {
+		for mapZIdx < len(mapZs) {
 			mz := mapZs[mapZIdx]
 			if !modActive {
 				l.Map.DrawZ(d, view, mz)
@@ -544,66 +945,121 @@ func (l *BuiltLayer) drawYSorted(
 			}
 			mapZIdx++
 		}
+	}
+	clear(entries)
+	l.ysortEntries = entries[:0]
+}
+
+func (l *BuiltLayer) drawYSortedWithBackBufferCopies(
+	curBuf, finalTarget *core.Drawing,
+	vw, vh float32,
+	sceneScope *core.Scope,
+	cullMask uint32,
+	lightFilter objectLightFilter,
+	tintRGB core.Color,
+	alpha float32,
+	tinted, modActive, drawTilemaps bool,
+	layerView *tilemap.Camera,
+	applyLayerXform func(dst *core.Drawing, drawContent func(*core.Drawing, *tilemap.Camera)),
+	emitSegment func(dst *core.Drawing, drawFn func(*core.Drawing)),
+	bbcUses map[*BuiltObject]int,
+	remaining *int,
+) *core.Drawing {
+	interleaveMap := drawTilemaps && l.Map != nil && l.YSort && l.Map.HasYSortLayers()
+	altZMap := drawTilemaps && l.Map != nil && !interleaveMap && l.Map.HasAltZ()
+
+	if drawTilemaps && (l.Tilemap != nil || (l.Map != nil && !interleaveMap && !altZMap)) {
+		emitSegment(curBuf, func(dst *core.Drawing) {
+			applyLayerXform(dst, func(sub *core.Drawing, tv *tilemap.Camera) {
+				if l.Tilemap != nil {
+					if !modActive {
+						l.Tilemap.Draw(sub)
+					} else {
+						drawBatchWithModulate(l.Tilemap, sub, tintRGB, alpha, tinted)
+					}
+				}
+				if l.Map != nil && !interleaveMap && !altZMap {
+					if !modActive {
+						l.Map.Draw(sub, tv)
+					} else {
+						drawTilemapWithModulate(l.Map, sub, tv, tintRGB, alpha, tinted)
+					}
+				}
+			})
+		})
+	}
+
+	if interleaveMap && modActive {
+		restoreMap := applyTilemapModulateTemp(l.Map, tintRGB, alpha, tinted)
+		defer restoreMap()
+	}
+
+	entries := l.buildYSortEntries(layerView, interleaveMap, false, 0)
+	var mapZs []int
+	if altZMap {
+		mapZs = l.Map.DistinctZs()
+	}
+	mapZIdx := 0
+
+	segStart := 0
+	flushSegment := func(endIdx int, upToZ int, hasZLimit bool) {
+		hasPendingMap := false
+		if altZMap {
+			for k := mapZIdx; k < len(mapZs); k++ {
+				if !hasZLimit || mapZs[k] <= upToZ {
+					hasPendingMap = true
+					break
+				}
+			}
+		}
+		if segStart >= endIdx && !hasPendingMap {
+			return
+		}
+		slice := entries[segStart:endIdx]
+		startZi := mapZIdx
+		if altZMap {
+			for mapZIdx < len(mapZs) && (!hasZLimit || mapZs[mapZIdx] <= upToZ) {
+				mapZIdx++
+			}
+		}
+		zSlice := mapZs[startZi:mapZIdx]
+		emitSegment(curBuf, func(dst *core.Drawing) {
+			applyLayerXform(dst, func(sub *core.Drawing, tv *tilemap.Camera) {
+				localZi := 0
+				l.drawYSortEntrySlice(sub, tv, slice, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted, modActive, altZMap && len(zSlice) > 0, zSlice, &localZi)
+				for localZi < len(zSlice) {
+					mz := zSlice[localZi]
+					if !modActive {
+						l.Map.DrawZ(sub, tv, mz)
+					} else {
+						drawTilemapZWithModulate(l.Map, sub, tv, mz, tintRGB, alpha, tinted)
+					}
+					localZi++
+				}
+			})
+		})
 	}
 
 	for i := range entries {
 		e := &entries[i]
-		if altZMap {
-			flushMapZsBefore(e.key.z)
+		if e.kind != ysortEntryDrawable {
+			continue
 		}
-		switch e.kind {
-		case ysortEntryTile:
-			flushSprites()
-			l.ysortDrawer.Push(d, &l.ysortTiles[e.tileIdx])
-		case ysortEntryTileLayer:
-			flushSprites()
-			l.ysortDrawer.Flush(d)
-			l.Map.DrawLayer(d, e.tileLayer, view)
-		case ysortEntryImageLayer:
-			flushSprites()
-			l.ysortDrawer.Flush(d)
-			l.Map.DrawImageLayer(d, e.imageLayer, view)
-		case ysortEntryDrawable:
-			dr := e.drawable
-			if dr.sprite != nil {
-				bo := dr.sprite
-				if bo.Sprite == nil || bo.Atlas == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
-					continue
-				}
-				l.ysortDrawer.Flush(d)
-				if len(runSprites) > 0 && (bo.Atlas != runAtlas || bo.Sprite.Z < runPrevZ) {
-					flushSprites()
-				}
-				if len(runSprites) == 0 {
-					runAtlas = bo.Atlas
-				}
-				runPrevZ = bo.Sprite.Z
-				runSprites = append(runSprites, bo.Sprite)
-				continue
-			}
-			flushSprites()
-			l.ysortDrawer.Flush(d)
-			drawSingleDrawable(dr, d, sceneScope, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+		bo := e.drawable.backBuffer
+		if bo == nil || !bo.backBufferActive() || !visibilityMatches(bo.VisibilityLayers, cullMask) {
+			continue
 		}
+		flushSegment(i, bo.WorldZ, true)
+		*remaining--
+		useIdx := bbcUses[bo]
+		bbcUses[bo] = useIdx + 1
+		curBuf = bo.finalizeBackBufferSegment(finalTarget, curBuf, vw, vh, useIdx, *remaining > 0)
+		segStart = i + 1
 	}
-	if altZMap {
-		for mapZIdx < len(mapZs) {
-			flushSprites()
-			l.ysortDrawer.Flush(d)
-			mz := mapZs[mapZIdx]
-			if !modActive {
-				l.Map.DrawZ(d, view, mz)
-			} else {
-				drawTilemapZWithModulate(l.Map, d, view, mz, tintRGB, alpha, tinted)
-			}
-			mapZIdx++
-		}
-	}
-	flushSprites()
-	l.ysortDrawer.Flush(d)
-	l.ysortSprites = runSprites[:0]
+	flushSegment(len(entries), 0, false)
 	clear(entries)
 	l.ysortEntries = entries[:0]
+	return curBuf
 }
 
 func drawSingleDrawable(dr layerDrawable, d *core.Drawing, sceneScope *core.Scope, cullMask uint32, lightFilter objectLightFilter, tintRGB core.Color, alpha float32, tinted, modActive bool) {

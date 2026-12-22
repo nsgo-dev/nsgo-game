@@ -500,7 +500,7 @@ func (bo *BuiltObject) syncTilingSprite() {
 	}
 	od := bo.Doc
 	ts := bo.TilingSprite
-	if bo.Parent == nil && od.SkewX == 0 && od.SkewY == 0 {
+	if (bo.Parent == nil || od.TopLevel) && od.SkewX == 0 && od.SkewY == 0 {
 		ts.X, ts.Y, ts.Rotation, ts.ScaleX, ts.ScaleY = od.clampedTransform2D()
 		bo.tilingSheared = false
 	} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {
@@ -512,7 +512,7 @@ func (bo *BuiltObject) syncTilingSprite() {
 	}
 	ts.OriginX = od.OriginX
 	ts.OriginY = od.OriginY
-	ts.Z = od.Z
+	ts.Z = bo.WorldZ
 	ts.Alpha, ts.Tint = composeComponentAppearance(bo.WorldVisible, bo.WorldAlpha, bo.WorldModulate, bo.tilingBaseAlpha, bo.tilingBaseTint)
 	if bo.Material != nil {
 		ts.Alpha *= bo.Material.EffectiveOpacity()
