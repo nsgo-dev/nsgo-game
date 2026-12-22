@@ -663,6 +663,11 @@ func TestPhysicalSkyAtmosphere(t *testing.T) {
 			t.Fatalf("kind %s accepted an atmosphere or named the wrong field: %v", kind, err)
 		}
 	}
+	for _, block := range []string{"{ozone: [0, 0, 0]}", "{rayleighScattering: [1e-5, 1e-5]}"} {
+		if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {sky: {kind: physical, atmosphere: " + block + "}}\n")); err == nil {
+			t.Fatalf("Parse accepted atmosphere %s", block)
+		}
+	}
 }
 
 func TestColorGradingAndSSRSettings(t *testing.T) {
