@@ -1532,6 +1532,7 @@ func buildPrefixedInstanceDoc(doc *SceneDoc, prefix string, x, y float32, origID
 		}
 	}
 	prefixObjectFieldRefs(kids, prefix, reg, origSet)
+	prefixClothMeshRefs(kids, prefix, origSet)
 	WalkObjects(kids, func(c, _ *ObjectDoc) bool {
 		c.ID = prefix + "/" + c.ID
 		// If an orbit behavior targets another object inside the same instanced scene, prefix the target ID too.

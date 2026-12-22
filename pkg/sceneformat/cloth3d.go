@@ -179,6 +179,40 @@ func cloth3DFieldSet(ct *ComponentType, m map[string]any, k string) bool {
 	return norm != def
 }
 
+// prefixClothMeshRefs prefixes cloth3d mesh references that name an object of an instanced scene, as a scene object ID or "<objectID>/<glTF node name>", when the scene is expanded under prefix. A reference whose object part is not in instIDs names an outer object and stays as written.
+func prefixClothMeshRefs(objs []ObjectDoc, prefix string, instIDs map[string]struct{}) {
+	if prefix == "" || len(instIDs) == 0 {
+		return
+	}
+	WalkObjects(objs, func(o, _ *ObjectDoc) bool {
+		m, ok := o.Components[Cloth3DComponentName].(map[string]any)
+		if !ok {
+			return true
+		}
+		mesh, _ := m["mesh"].(string)
+		if mesh != "" && clothMeshNamesObjectIn(mesh, instIDs) {
+			m["mesh"] = prefix + "/" + mesh
+		}
+		return true
+	})
+}
+
+// clothMeshNamesObjectIn reports whether mesh is an ID in ids or starts with "<id>/" for an ID in ids. Object IDs of nested instances contain '/' themselves, so every '/' is tried as the end of the object part.
+func clothMeshNamesObjectIn(mesh string, ids map[string]struct{}) bool {
+	if _, ok := ids[mesh]; ok {
+		return true
+	}
+	for i := len(mesh) - 1; i > 0; i-- {
+		if mesh[i] != '/' {
+			continue
+		}
+		if _, ok := ids[mesh[:i]]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseCloth3DVertexAttribute splits a cloth3d maxDistanceAttribute or backstopAttribute selector into the glTF vertex attribute it names, "COLOR_0" or an application-specific attribute starting with an underscore, and the component it reads (0 to 3). COLOR_0 needs a channel (.r, .g, .b or .a); an underscore attribute reads .x, .y, .z or .w, or its first component without one.
 func ParseCloth3DVertexAttribute(sel string) (name string, component int, err error) {
 	name, suffix := sel, ""
