@@ -340,6 +340,7 @@ func (j *uploadJob) cleanupContext() {
 func (j *uploadJob) releaseStaging() {
 	j.vertexBytes = nil
 	j.indexBytes = nil
+	j.groups = nil
 	j.rawBufBytes = nil
 	j.mips = nil
 	j.decodeMesh = nil

@@ -344,6 +344,79 @@ func TestWeldVerticesExactAndToleranceWithSeamPreservation(t *testing.T) {
 		}
 	}
 
+	// Regression tests: per-axis spatial hashing keeps tolerance welding active for all posTol > 0
+	// even when coordinates exceed 1e15*posTol on some vertices or axes.
+	t.Run("large-coordinate-outlier-still-welds-nearby", func(t *testing.T) {
+		m := mesh3d.Mesh{
+			Positions: []math3d.Vec3{
+				{X: 0, Y: 0, Z: 0},
+				{X: 1, Y: 0, Z: 0},
+				{X: 1e12, Y: 0, Z: 0},
+				{X: 5e-5, Y: 0, Z: 0}, // within 1e-4 of vertex 0
+				{X: 1, Y: 0, Z: 0},
+				{X: 1e12, Y: 1, Z: 0},
+			},
+		}
+		if err := m.WeldVertices(1e-4); err != nil {
+			t.Fatalf("WeldVertices: %v", err)
+		}
+		if len(m.Positions) != 4 {
+			t.Fatalf("verts = %d, want 4 (nearby pair and shared vertex must weld despite 1e12 outlier)", len(m.Positions))
+		}
+		if m.Indices[0] != m.Indices[3] {
+			t.Errorf("indices 0 (%d) and 3 (%d) did not weld", m.Indices[0], m.Indices[3])
+		}
+	})
+
+	t.Run("large-X-small-Y-axis-welds", func(t *testing.T) {
+		m := mesh3d.Mesh{
+			Positions: []math3d.Vec3{
+				{X: 1e12, Y: 0, Z: 0},
+				{X: 1e12, Y: 1, Z: 0},
+				{X: 1e12, Y: 0, Z: 1},
+				{X: 1e12, Y: 5e-5, Z: 0}, // exact X match, within 1e-4 on Y
+				{X: 1e12, Y: 1, Z: 0},
+				{X: 1e12, Y: 0, Z: 1},
+			},
+		}
+		if err := m.WeldVertices(1e-4); err != nil {
+			t.Fatalf("WeldVertices: %v", err)
+		}
+		if len(m.Positions) != 3 {
+			t.Fatalf("verts = %d, want 3", len(m.Positions))
+		}
+		if m.Indices[0] != m.Indices[3] {
+			t.Errorf("indices 0 (%d) and 3 (%d) did not weld on small-Y axis", m.Indices[0], m.Indices[3])
+		}
+	})
+
+	t.Run("tiny-posTol-preserves-attr-tolerance", func(t *testing.T) {
+		m := mesh3d.Mesh{
+			Positions: []math3d.Vec3{
+				{X: 1, Y: 0, Z: 0},
+				{X: 2, Y: 0, Z: 0},
+				{X: 1, Y: 1, Z: 0},
+				{X: 1, Y: 0, Z: 0},
+				{X: 2, Y: 0, Z: 0},
+				{X: 1, Y: 1, Z: 0},
+			},
+			Normals: []math3d.Vec3{
+				{X: 0, Y: 0, Z: 1},
+				{X: 0, Y: 0, Z: 1},
+				{X: 0, Y: 0, Z: 1},
+				{X: 1e-6, Y: 0, Z: 1}, // differs by 1e-6 <= 1e-5 attrTol
+				{X: 0, Y: 0, Z: 1},
+				{X: 0, Y: 0, Z: 1},
+			},
+		}
+		if err := m.WeldVertices(1e-20); err != nil {
+			t.Fatalf("WeldVertices(1e-20): %v", err)
+		}
+		if len(m.Positions) != 3 {
+			t.Fatalf("verts = %d, want 3 (1e-6 normal diff must weld when posTol > 0)", len(m.Positions))
+		}
+	})
+
 	// Error cases leave mesh untouched.
 	var nilMesh *mesh3d.Mesh
 	if err := nilMesh.WeldVertices(0); !errors.Is(err, mesh3d.ErrInvalidMesh) {
@@ -456,7 +529,123 @@ func TestTransformNormalMatrixAndReflectionWindingFlip(t *testing.T) {
 		})
 	}
 
-	// 3. Error cases: singular and non-finite matrices do not mutate m.
+	// 3. Extreme uniform scales, homogeneous w < 0, projective rejection, and subnormal/overflow guards.
+	t.Run("tiny-and-huge-uniform-scales", func(t *testing.T) {
+		for _, s := range []float32{1e-16, 1e14} {
+			m := fullAttributeQuad(0, 0)
+			if err := m.Transform(math3d.Scale(math3d.Vec3{X: s, Y: s, Z: s})); err != nil {
+				t.Fatalf("Transform(Scale(%g)): %v", s, err)
+			}
+			if err := m.Validate(); err != nil {
+				t.Fatalf("Validate after Scale(%g): %v", s, err)
+			}
+			if !m.Positions[1].ApproxEqual(math3d.Vec3{X: s}, s*1e-5) {
+				t.Errorf("Scale(%g) pos[1] = %v, want (%g,0,0)", s, m.Positions[1], s)
+			}
+			for i, n := range m.Normals {
+				if !n.ApproxEqual(math3d.Vec3{Z: 1}, 1e-5) {
+					t.Errorf("Scale(%g) normal[%d] = %v, want (0,0,1)", s, i, n)
+				}
+			}
+		}
+	})
+
+	t.Run("negative-identity-preserves-all", func(t *testing.T) {
+		m := fullAttributeQuad(0, 0)
+		origPos := slices.Clone(m.Positions)
+		origIdx := slices.Clone(m.Indices)
+		negID := math3d.Mat4{
+			-1, 0, 0, 0,
+			0, -1, 0, 0,
+			0, 0, -1, 0,
+			0, 0, 0, -1,
+		}
+		if err := m.Transform(negID); err != nil {
+			t.Fatalf("Transform(-I): %v", err)
+		}
+		if !slices.Equal(m.Positions, origPos) || !slices.Equal(m.Indices, origIdx) {
+			t.Errorf("-I altered positions or winding: pos=%v idx=%v", m.Positions, m.Indices)
+		}
+		for i, n := range m.Normals {
+			if !n.ApproxEqual(math3d.Vec3{Z: 1}, 1e-5) {
+				t.Errorf("-I normal[%d] = %v, want (0,0,1)", i, n)
+			}
+			if m.Tangents[i].W != 1 {
+				t.Errorf("-I tangent[%d].W = %v, want 1", i, m.Tangents[i].W)
+			}
+		}
+	})
+
+	t.Run("diag-1-1-1-neg1-inverts-consistently", func(t *testing.T) {
+		m := fullAttributeQuad(0, 0)
+		mat := math3d.Mat4{
+			1, 0, 0, 0,
+			0, 1, 0, 0,
+			0, 0, 1, 0,
+			0, 0, 0, -1,
+		}
+		if err := m.Transform(mat); err != nil {
+			t.Fatalf("Transform(diag(1,1,1,-1)): %v", err)
+		}
+		// Central inversion maps (x,y,z) -> (-x,-y,-z), flips normals to -Z, flips tangent W to -1, and flips winding so face normal matches -Z.
+		if !m.Positions[1].ApproxEqual(math3d.Vec3{X: -1}, 1e-5) {
+			t.Errorf("pos[1] = %v, want (-1,0,0)", m.Positions[1])
+		}
+		p0, p1, p2 := m.Positions[m.Indices[0]], m.Positions[m.Indices[1]], m.Positions[m.Indices[2]]
+		faceN := p1.Sub(p0).Cross(p2.Sub(p0)).Norm()
+		if !faceN.ApproxEqual(math3d.Vec3{Z: -1}, 1e-5) {
+			t.Errorf("face normal = %v, want (0,0,-1)", faceN)
+		}
+		for i, n := range m.Normals {
+			if !n.ApproxEqual(math3d.Vec3{Z: -1}, 1e-5) {
+				t.Errorf("normal[%d] = %v, want (0,0,-1)", i, n)
+			}
+			if m.Tangents[i].W != -1 {
+				t.Errorf("tangent[%d].W = %v, want -1", i, m.Tangents[i].W)
+			}
+		}
+	})
+
+	t.Run("subnormal-and-projective-guards", func(t *testing.T) {
+		// Subnormal float32 scale: det3 is tiny (~2.75e-135 in float64) yet valid and finite.
+		tiny := float32(math.SmallestNonzeroFloat32)
+		mTiny := fullAttributeQuad(0, 0)
+		if err := mTiny.Transform(math3d.Scale(math3d.Vec3{X: tiny, Y: tiny, Z: tiny})); err != nil {
+			t.Fatalf("Transform(SmallestNonzeroFloat32): %v", err)
+		}
+		if err := mTiny.Validate(); err != nil {
+			t.Fatalf("Validate after tiny scale: %v", err)
+		}
+		for i, n := range mTiny.Normals {
+			if !n.ApproxEqual(math3d.Vec3{Z: 1}, 1e-5) {
+				t.Errorf("tiny scale normal[%d] = %v, want (0,0,1)", i, n)
+			}
+		}
+
+		// Non-affine projective matrix must be rejected without mutating m.
+		mProj := fullAttributeQuad(0, 0)
+		origPos := slices.Clone(mProj.Positions)
+		proj := math3d.Mat4Identity()
+		proj[3] = 1
+		if err := mProj.Transform(proj); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+			t.Errorf("projective Transform = %v, want ErrInvalidMesh", err)
+		}
+		if !slices.Equal(mProj.Positions, origPos) {
+			t.Errorf("projective Transform mutated mesh on error")
+		}
+
+		// Position overflow during transform must be rejected without mutating m.
+		mOv := fullAttributeQuad(1, 0)
+		origOv := slices.Clone(mOv.Positions)
+		if err := mOv.Transform(math3d.Scale(math3d.Vec3{X: 3e38, Y: 3e38, Z: 3e38})); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+			t.Errorf("overflowing Transform = %v, want ErrInvalidMesh", err)
+		}
+		if !slices.Equal(mOv.Positions, origOv) {
+			t.Errorf("overflowing Transform mutated mesh on error")
+		}
+	})
+
+	// 4. Error cases: singular and non-finite matrices do not mutate m.
 	m := fullAttributeQuad(0, 0)
 	origPos := slices.Clone(m.Positions)
 	if err := m.Transform(math3d.Scale(math3d.Vec3{X: 1, Y: 0, Z: 1})); !errors.Is(err, mesh3d.ErrInvalidMesh) {
@@ -492,9 +681,41 @@ func TestCenterBoundingSphereToNonIndexedFlipWinding(t *testing.T) {
 		t.Errorf("empty.Center() = %v, want zero", c)
 	}
 
+	// Regression: Center must not overflow float32 when min+max exceeds math.MaxFloat32.
+	large := mesh3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: 2e38, Y: 0, Z: 0},
+			{X: 3e38, Y: 0, Z: 0},
+			{X: 2.5e38, Y: 1e38, Z: 0},
+		},
+	}
+	largeCenter := large.Center()
+	if !largeCenter.IsFinite() || math.Abs(float64(largeCenter.X-2.5e38)) > 1e33 {
+		t.Errorf("large Center() = %v, want finite ~(2.5e38, 0.5e38, 0)", largeCenter)
+	}
+	if err := large.Validate(); err != nil {
+		t.Fatalf("large mesh invalid after Center(): %v", err)
+	}
+	for i, p := range large.Positions {
+		if !p.IsFinite() {
+			t.Errorf("large centered pos[%d] = %v is not finite", i, p)
+		}
+	}
+
 	// BoundingSphere
 	if s := empty.BoundingSphere(); s.Radius != -1 {
 		t.Errorf("empty.BoundingSphere().Radius = %v, want -1", s.Radius)
+	}
+	// Regression: BoundingSphere must return empty sphere (Radius -1) when radius overflows float32.
+	hugeBox := mesh3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -3e38, Y: -3e38, Z: -3e38},
+			{X: 3e38, Y: 3e38, Z: 3e38},
+			{X: -3e38, Y: 3e38, Z: -3e38},
+		},
+	}
+	if s := hugeBox.BoundingSphere(); s.Radius != -1 {
+		t.Errorf("hugeBox.BoundingSphere() = %+v, want Radius -1", s)
 	}
 	cube := mesh3d.Mesh{
 		Positions: []math3d.Vec3{
@@ -520,8 +741,14 @@ func TestCenterBoundingSphereToNonIndexedFlipWinding(t *testing.T) {
 		{Start: 3, Count: 3, MaterialIndex: 1},
 	}
 	exp := idx.ToNonIndexed()
-	if exp.Indexed() || len(exp.Positions) != 6 || !slices.Equal(exp.Groups, idx.Groups) {
-		t.Fatalf("ToNonIndexed failed: indexed=%v len=%d groups=%+v", exp.Indexed(), len(exp.Positions), exp.Groups)
+	if exp.Indexed() || exp.Indices != nil || len(exp.Positions) != 6 || !slices.Equal(exp.Groups, idx.Groups) {
+		t.Fatalf("ToNonIndexed failed: indexed=%v indices=%v len=%d groups=%+v", exp.Indexed(), exp.Indices, len(exp.Positions), exp.Groups)
+	}
+	// Non-nil empty Indices slice becomes nil on ToNonIndexed.
+	nonNilEmpty := exp.ToNonIndexed()
+	nonNilEmpty.Indices = []uint32{}
+	if got := nonNilEmpty.ToNonIndexed(); got.Indices != nil {
+		t.Errorf("ToNonIndexed on non-nil empty Indices returned non-nil slice")
 	}
 	if err := exp.Validate(); err != nil {
 		t.Fatalf("exp.Validate: %v", err)

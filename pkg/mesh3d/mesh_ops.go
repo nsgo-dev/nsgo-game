@@ -20,8 +20,10 @@ import (
 // mesh remains non-indexed.
 //
 // When buildGroups is true, the merged mesh's Groups contains one [MeshGroup] per input
-// mesh in order with MaterialIndex = i. When buildGroups is false, any existing Groups from
-// the input meshes are preserved with their Start offsets shifted into the merged range.
+// mesh in order with MaterialIndex = i. When buildGroups is false, existing Groups from
+// inputs that define them are preserved with their Start offsets shifted into the merged
+// range, while inputs with empty Groups contribute no group entries (so mixed grouped and
+// ungrouped inputs keep only the explicit groups).
 func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 	if len(meshes) == 0 {
 		return Mesh{}, fmt.Errorf("%w: MergeMeshes requires at least one mesh", ErrInvalidMesh)
@@ -49,11 +51,11 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 		if len(m.Groups) > 0 {
 			anyGroups = true
 		}
-		if totalVerts > math.MaxUint32 {
-			return Mesh{}, fmt.Errorf("%w: merged vertex count %d exceeds uint32 index range", ErrInvalidMesh, totalVerts)
+		if totalVerts > math.MaxUint32 || totalVerts > uint64(math.MaxInt) {
+			return Mesh{}, fmt.Errorf("%w: merged vertex count %d exceeds index range", ErrInvalidMesh, totalVerts)
 		}
-		if totalElems > math.MaxUint32 {
-			return Mesh{}, fmt.Errorf("%w: merged element count %d exceeds uint32 draw range", ErrInvalidMesh, totalElems)
+		if totalElems > math.MaxUint32 || totalElems > uint64(math.MaxInt) {
+			return Mesh{}, fmt.Errorf("%w: merged element count %d exceeds draw range", ErrInvalidMesh, totalElems)
 		}
 	}
 
@@ -141,6 +143,9 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 		out.Custom = make(map[string]VertexAttribute, len(customNames))
 		for _, name := range customNames {
 			ra := ref.Custom[name]
+			if totalVerts > uint64(math.MaxInt)/uint64(ra.Components) {
+				return Mesh{}, fmt.Errorf("%w: merged Custom attribute %q data length exceeds int range", ErrInvalidMesh, name)
+			}
 			out.Custom[name] = VertexAttribute{
 				Format:     ra.Format,
 				Components: ra.Components,
@@ -356,20 +361,6 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 		return id
 	}
 
-	// Determine whether spatial cell bucketing can represent all coordinates safely in int64.
-	useSpatial := posTol > 0
-	if useSpatial {
-		tol64 := float64(posTol)
-		for _, p := range m.Positions {
-			if math.Abs(float64(p.X))/tol64 > 1e15 ||
-				math.Abs(float64(p.Y))/tol64 > 1e15 ||
-				math.Abs(float64(p.Z))/tol64 > 1e15 {
-				useSpatial = false
-				break
-			}
-		}
-	}
-
 	// Cache old-vertex -> new-vertex remapping when an indexed mesh visits the same source index repeatedly.
 	visited := make([]uint32, n)
 	const unvisited = ^uint32(0)
@@ -377,7 +368,7 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 		visited[i] = unvisited
 	}
 
-	if !useSpatial {
+	if posTol == 0 {
 		customKeys := customVertexKeys(m.Custom, n)
 		extraUVKeys := extraUVVertexKeys(m.ExtraUVs, n)
 		type exactKey struct {
@@ -458,14 +449,30 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 		const attrTol = 1e-5
 		tol64 := float64(posTol)
 		tolSq64 := tol64 * tol64
-		invCell := 1.0 / tol64
 
-		type cellKey struct{ x, y, z int64 }
+		// Per-axis spatial cell coordinate: when |c|/tol64 <= 1e15, quantize into int64 grid
+		// cells and probe {-1, 0, +1}; when |c|/tol64 > 1e15, float32 ULP exceeds tol64 by
+		// orders of magnitude so no distinct float32 value can lie within posTol on that axis,
+		// and exact cleaned float32 bits with offset {0} stay O(1) without int64 overflow.
+		type axisCell struct {
+			exact bool
+			v     int64
+		}
+		type cellKey struct{ x, y, z axisCell }
 		type repEntry struct {
 			outIdx  uint32
 			origIdx uint32
 		}
 		grid := make(map[cellKey][]repEntry, n)
+
+		axisCellOf := func(c32 float32) axisCell {
+			cc := cleanMeshFloat32(c32)
+			c := float64(cc)
+			if math.Abs(c)/tol64 <= 1e15 {
+				return axisCell{exact: false, v: int64(math.Floor(c / tol64))}
+			}
+			return axisCell{exact: true, v: int64(math.Float32bits(cc))}
+		}
 
 		closeF := func(a, b float32) bool {
 			return math.Abs(float64(a)-float64(b)) <= attrTol
@@ -527,16 +534,31 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 			}
 			p := m.Positions[orig]
 			px, py, pz := float64(p.X), float64(p.Y), float64(p.Z)
-			cx := int64(math.Floor(px * invCell))
-			cy := int64(math.Floor(py * invCell))
-			cz := int64(math.Floor(pz * invCell))
+			ax, ay, az := axisCellOf(p.X), axisCellOf(p.Y), axisCellOf(p.Z)
+
+			dxLo, dxHi := int64(-1), int64(1)
+			if ax.exact {
+				dxLo, dxHi = 0, 0
+			}
+			dyLo, dyHi := int64(-1), int64(1)
+			if ay.exact {
+				dyLo, dyHi = 0, 0
+			}
+			dzLo, dzHi := int64(-1), int64(1)
+			if az.exact {
+				dzLo, dzHi = 0, 0
+			}
 
 			found := false
 			var matchedID uint32
-			for dx := int64(-1); dx <= 1 && !found; dx++ {
-				for dy := int64(-1); dy <= 1 && !found; dy++ {
-					for dz := int64(-1); dz <= 1 && !found; dz++ {
-						entries := grid[cellKey{cx + dx, cy + dy, cz + dz}]
+			for dx := dxLo; dx <= dxHi && !found; dx++ {
+				for dy := dyLo; dy <= dyHi && !found; dy++ {
+					for dz := dzLo; dz <= dzHi && !found; dz++ {
+						entries := grid[cellKey{
+							x: axisCell{exact: ax.exact, v: ax.v + dx},
+							y: axisCell{exact: ay.exact, v: ay.v + dy},
+							z: axisCell{exact: az.exact, v: az.v + dz},
+						}]
 						for _, e := range entries {
 							rp := outPos[e.outIdx]
 							ex := px - float64(rp.X)
@@ -553,7 +575,7 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 			}
 			if !found {
 				matchedID = appendVertex(orig)
-				ck := cellKey{cx, cy, cz}
+				ck := cellKey{x: ax, y: ay, z: az}
 				grid[ck] = append(grid[ck], repEntry{outIdx: matchedID, origIdx: orig})
 			}
 			visited[orig] = matchedID
@@ -576,18 +598,20 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 	return nil
 }
 
-// Transform applies mat to m in place: positions are transformed by mat, normals are
-// transformed by the inverse-transpose of mat's upper-left 3x3 (normal matrix) and
-// re-normalized, and tangent XYZ vectors are transformed by mat's upper-left 3x3,
-// re-orthogonalized against the transformed normal (when present), and re-normalized.
+// Transform applies an invertible affine mat to m in place: positions are transformed by
+// mat, normals are transformed by the inverse-transpose of mat's w-normalized upper-left
+// 3x3 (normal matrix) and re-normalized, and tangent XYZ vectors are transformed by the
+// w-normalized upper-left 3x3, re-orthogonalized against the transformed normal (when
+// present), and re-normalized.
 //
-// When mat.Det() < 0 (a reflection / negative scale), triangle winding is reversed via
-// [Mesh.FlipWinding] and tangent W handedness is negated so tangent frames and outward
-// faces remain consistent. All other attributes (UVs, UV2s, Colors, LinearColors,
-// ExtraUVs, Custom) and Groups are preserved unchanged.
+// When the w-normalized upper-left 3x3 determinant is negative (a reflection / negative
+// scale), triangle winding is reversed via [Mesh.FlipWinding] and tangent W handedness is
+// negated so tangent frames and outward faces remain consistent. All other attributes (UVs,
+// UV2s, Colors, LinearColors, ExtraUVs, Custom) and Groups are preserved unchanged.
 //
-// Non-finite or singular matrices (including a singular upper-left 3x3) and invalid meshes
-// return an error wrapping [ErrInvalidMesh] without mutating m.
+// Non-finite, non-affine projective, singular, or nearly-singular matrices (where the
+// inverse-transpose normal matrix overflows float64) and invalid meshes return an error
+// wrapping [ErrInvalidMesh] without mutating m.
 func (m *Mesh) Transform(mat math3d.Mat4) error {
 	if m == nil {
 		return fmt.Errorf("%w: nil mesh", ErrInvalidMesh)
@@ -600,15 +624,17 @@ func (m *Mesh) Transform(mat math3d.Mat4) error {
 			return fmt.Errorf("%w: transform matrix element %d is not finite", ErrInvalidMesh, i)
 		}
 	}
-	det4 := mat.Det()
-	if !finite(det4) || det4 == 0 {
-		return fmt.Errorf("%w: transform matrix is singular", ErrInvalidMesh)
+	if mat[3] != 0 || mat[7] != 0 || mat[11] != 0 || mat[15] == 0 {
+		return fmt.Errorf("%w: transform matrix must be affine with non-zero w", ErrInvalidMesh)
 	}
-	// Compute inverse-transpose of the upper-left 3x3 in float64 so small uniform scales
-	// are not rejected by a float32 absolute determinant cutoff.
-	a00, a10, a20 := float64(mat[0]), float64(mat[1]), float64(mat[2])
-	a01, a11, a21 := float64(mat[4]), float64(mat[5]), float64(mat[6])
-	a02, a12, a22 := float64(mat[8]), float64(mat[9]), float64(mat[10])
+	// Normalize the affine upper-left 3x3 by mat[15] in float64 so homogeneous scaling
+	// (including -Mat4Identity() and diag(1, 1, 1, -1)) keeps positions, normals, tangents,
+	// and reflection winding consistent, and small/large uniform scales do not hit float32
+	// determinant underflow or overflow.
+	w := float64(mat[15])
+	a00, a10, a20 := float64(mat[0])/w, float64(mat[1])/w, float64(mat[2])/w
+	a01, a11, a21 := float64(mat[4])/w, float64(mat[5])/w, float64(mat[6])/w
+	a02, a12, a22 := float64(mat[8])/w, float64(mat[9])/w, float64(mat[10])/w
 
 	c00 := a11*a22 - a12*a21
 	c10 := -(a01*a22 - a02*a21)
@@ -624,19 +650,33 @@ func (m *Mesh) Transform(mat math3d.Mat4) error {
 
 	det3 := a00*c00 + a01*c01 + a02*c02
 	if math.IsNaN(det3) || math.IsInf(det3, 0) || det3 == 0 {
-		return fmt.Errorf("%w: transform matrix upper-left 3x3 is singular", ErrInvalidMesh)
+		return fmt.Errorf("%w: transform matrix is singular", ErrInvalidMesh)
 	}
 	invDet3 := 1.0 / det3
+	if math.IsNaN(invDet3) || math.IsInf(invDet3, 0) {
+		return fmt.Errorf("%w: transform matrix is nearly singular", ErrInvalidMesh)
+	}
 	// Normal matrix N = (M3^-1)^T = cofactor(M3) / det(M3).
 	// Column j of N is [c0j, c1j, c2j] * invDet3.
 	n00, n10, n20 := c00*invDet3, c10*invDet3, c20*invDet3
 	n01, n11, n21 := c01*invDet3, c11*invDet3, c21*invDet3
 	n02, n12, n22 := c02*invDet3, c12*invDet3, c22*invDet3
+	for _, v := range [9]float64{n00, n10, n20, n01, n11, n21, n02, n12, n22} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Errorf("%w: transform normal matrix is not finite", ErrInvalidMesh)
+		}
+	}
 
 	// Pre-validate all transformed positions before mutating m.
+	txw, tyw, tzw := float64(mat[12])/w, float64(mat[13])/w, float64(mat[14])/w
 	newPos := make([]math3d.Vec3, len(m.Positions))
 	for i, p := range m.Positions {
-		tp := mat.TransformPoint(p)
+		px, py, pz := float64(p.X), float64(p.Y), float64(p.Z)
+		tp := math3d.Vec3{
+			X: float32(a00*px + a01*py + a02*pz + txw),
+			Y: float32(a10*px + a11*py + a12*pz + tyw),
+			Z: float32(a20*px + a21*py + a22*pz + tzw),
+		}
 		if !finite3(tp) {
 			return fmt.Errorf("%w: transformed position %d is not finite", ErrInvalidMesh, i)
 		}
@@ -656,30 +696,24 @@ func (m *Mesh) Transform(mat math3d.Mat4) error {
 			tx := n00*nx + n01*ny + n02*nz
 			ty := n10*nx + n11*ny + n12*nz
 			tz := n20*nx + n21*ny + n22*nz
-			l := math.Sqrt(tx*tx + ty*ty + tz*tz)
-			if l > 0 && !math.IsNaN(l) && !math.IsInf(l, 0) {
-				inv := 1.0 / l
-				m.Normals[i] = cleanMeshVec3(math3d.Vec3{
-					X: float32(tx * inv),
-					Y: float32(ty * inv),
-					Z: float32(tz * inv),
-				})
+			if nv, ok := norm3d64(tx, ty, tz); ok {
+				m.Normals[i] = nv
 			} else {
 				m.Normals[i] = math3d.Vec3{}
 			}
 		}
 	}
 
-	reflect := det4 < 0
+	reflect := det3 < 0
 	if len(m.Tangents) == len(m.Positions) {
 		for i, t := range m.Tangents {
-			w := t.W
+			tw := t.W
 			if reflect {
-				w = -w
+				tw = -tw
 			}
 			tx0, ty0, tz0 := float64(t.X), float64(t.Y), float64(t.Z)
 			if tx0 == 0 && ty0 == 0 && tz0 == 0 {
-				m.Tangents[i] = cleanMeshVec4(math3d.Vec4{W: w})
+				m.Tangents[i] = cleanMeshVec4(math3d.Vec4{W: tw})
 				continue
 			}
 			tx := a00*tx0 + a01*ty0 + a02*tz0
@@ -695,17 +729,15 @@ func (m *Mesh) Transform(mat math3d.Mat4) error {
 					tz -= nz * dot
 				}
 			}
-			l := math.Sqrt(tx*tx + ty*ty + tz*tz)
-			if l > 0 && !math.IsNaN(l) && !math.IsInf(l, 0) {
-				inv := 1.0 / l
+			if tv, ok := norm3d64(tx, ty, tz); ok {
 				m.Tangents[i] = cleanMeshVec4(math3d.Vec4{
-					X: float32(tx * inv),
-					Y: float32(ty * inv),
-					Z: float32(tz * inv),
-					W: w,
+					X: tv.X,
+					Y: tv.Y,
+					Z: tv.Z,
+					W: tw,
 				})
 			} else {
-				m.Tangents[i] = cleanMeshVec4(math3d.Vec4{W: w})
+				m.Tangents[i] = cleanMeshVec4(math3d.Vec4{W: tw})
 			}
 		}
 	}
@@ -714,6 +746,25 @@ func (m *Mesh) Transform(mat math3d.Mat4) error {
 		m.FlipWinding()
 	}
 	return nil
+}
+
+// norm3d64 normalizes (x, y, z) without intermediate squaring overflow or underflow.
+func norm3d64(x, y, z float64) (math3d.Vec3, bool) {
+	scale := max(math.Abs(x), max(math.Abs(y), math.Abs(z)))
+	if scale == 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return math3d.Vec3{}, false
+	}
+	sx, sy, sz := x/scale, y/scale, z/scale
+	l := math.Sqrt(sx*sx + sy*sy + sz*sz)
+	if l == 0 || math.IsNaN(l) || math.IsInf(l, 0) {
+		return math3d.Vec3{}, false
+	}
+	inv := 1.0 / l
+	v := math3d.Vec3{X: float32(sx * inv), Y: float32(sy * inv), Z: float32(sz * inv)}
+	if !finite3(v) {
+		return math3d.Vec3{}, false
+	}
+	return cleanMeshVec3(v), true
 }
 
 // Center translates m's positions in place by -c so its axis-aligned bounding box is
@@ -728,11 +779,17 @@ func (m *Mesh) Center() math3d.Vec3 {
 	if b.Empty() || !b.IsFinite() {
 		return math3d.Vec3{}
 	}
-	c := b.Center()
+	cx := 0.5 * (float64(b.Min.X) + float64(b.Max.X))
+	cy := 0.5 * (float64(b.Min.Y) + float64(b.Max.Y))
+	cz := 0.5 * (float64(b.Min.Z) + float64(b.Max.Z))
 	for i, p := range m.Positions {
-		m.Positions[i] = cleanMeshVec3(p.Sub(c))
+		m.Positions[i] = cleanMeshVec3(math3d.Vec3{
+			X: float32(float64(p.X) - cx),
+			Y: float32(float64(p.Y) - cy),
+			Z: float32(float64(p.Z) - cz),
+		})
 	}
-	return c
+	return cleanMeshVec3(math3d.Vec3{X: float32(cx), Y: float32(cy), Z: float32(cz)})
 }
 
 // BoundingSphere returns a tight [math3d.Sphere] enclosing all of m's positions, or an empty
@@ -844,10 +901,21 @@ func (m Mesh) BoundingSphere() math3d.Sphere {
 		}
 	}
 	radius := float32(math.Sqrt(maxDistSq))
+	if !finite(radius) {
+		return math3d.Sphere{Radius: -1}
+	}
 	// Absorb at most a couple ULPs of float32 rounding so Sphere.Contains(p) is true for every vertex.
 	for _, p := range m.Positions {
-		for center.DistSq(p) > radius*radius {
-			radius = math.Nextafter32(radius, float32(math.Inf(1)))
+		distSq := center.DistSq(p)
+		if !finite(distSq) {
+			continue
+		}
+		for distSq > radius*radius {
+			next := math.Nextafter32(radius, float32(math.Inf(1)))
+			if !finite(next) {
+				return math3d.Sphere{Radius: -1}
+			}
+			radius = next
 		}
 	}
 	return math3d.Sphere{Center: center, Radius: radius}
@@ -856,14 +924,17 @@ func (m Mesh) BoundingSphere() math3d.Sphere {
 // ToNonIndexed expands an indexed [Mesh] into non-indexed vertex arrays (with Indices nil),
 // preserving every per-vertex attribute (Positions, Normals, UVs, UV2s, Colors, LinearColors,
 // Tangents, ExtraUVs, Custom) and [Mesh.Groups]. If m is already non-indexed, an independent
-// deep copy is returned. If m has no positions or an out-of-range index, an empty Mesh is returned.
+// deep copy with Indices nil is returned. If m has no positions or an out-of-range index, an
+// empty Mesh is returned.
 func (m Mesh) ToNonIndexed() Mesh {
 	n := len(m.Positions)
 	if n == 0 {
 		return Mesh{}
 	}
 	if !m.Indexed() {
-		return cloneMeshFull(m)
+		out := cloneMeshFull(m)
+		out.Indices = nil
+		return out
 	}
 	for _, idx := range m.Indices {
 		if uint64(idx) >= uint64(n) {
@@ -957,7 +1028,7 @@ func (m *Mesh) FlipWinding() {
 	}
 	var customAttrs []VertexAttribute
 	for _, attr := range m.Custom {
-		if attr.Components >= 1 && len(attr.Data) == attr.Components*n {
+		if attr.Components >= 1 && attr.Components <= 4 && n > 0 && len(attr.Data)%attr.Components == 0 && len(attr.Data)/attr.Components == n {
 			customAttrs = append(customAttrs, attr)
 		}
 	}
