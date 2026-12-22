@@ -6,12 +6,13 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
-// AttachMeshColliders gives the node of every drawable in b a *scene3d.MeshCollider holding the triangles of its parts in the node's space, so scene3d's Raycast, RaycastFirst, Pick and PickAll hit the drawn triangles instead of the node's LocalBounds. It replaces any collider those nodes had. Drawables with one part share one triangle slice per MeshID; a drawable with several parts gets a slice of its own. A skinned drawable, glTF or envelope, gets a collider of its own holding its triangles at the joints' current pose, which Built.UpdateSkinBounds refreshes after the joints move. The triangles are copied from the parts' meshes, so the call costs memory in proportion to the scene's distinct geometry; BuildOptions.PickColliders calls it from BuildWith.
+// AttachMeshColliders gives the node of every drawable in b a *scene3d.MeshCollider holding the triangles (and UV0 coordinates when present) of its parts in the node's space, so scene3d's Raycast, RaycastFirst, Pick and PickAll hit the drawn triangles instead of the node's LocalBounds. It replaces any collider those nodes had. Rigid drawables with one part share one triangle and UV slice per MeshID; drawables with several parts, skins, or morph targets get slices of their own. A skinned drawable, glTF or envelope, holds its triangles at the joints' current pose, which Built.UpdateSkinBounds refreshes after the joints move; an unskinned morphed drawable holds its live morphed triangles, which Drawable.SetMorphWeights refreshes automatically along with Node.LocalBounds. The triangles are copied from the parts' meshes, so the call costs memory in proportion to the scene's distinct geometry; BuildOptions.PickColliders calls it from BuildWith.
 func (b *Built) AttachMeshColliders() {
 	if b == nil {
 		return
 	}
 	soups := make(map[uint32][]math3d.Vec3)
+	uvSoups := make(map[uint32][]math3d.Vec2)
 	var matBuf [render3d.MaxSkinJoints]math3d.Mat4
 	var scratch skinScratch
 	for _, d := range b.Drawables {
@@ -19,7 +20,7 @@ func (b *Built) AttachMeshColliders() {
 			continue
 		}
 		if d.Skin != nil {
-			mc := &scene3d.MeshCollider{}
+			mc := &scene3d.MeshCollider{UVs: drawableUVs(d, nil)}
 			d.Node.SetCollider(mc)
 			if d.Skin.WorldSpace {
 				d.Skin.SyncNodeBounds(nil)
@@ -28,7 +29,119 @@ func (b *Built) AttachMeshColliders() {
 			}
 			continue
 		}
-		d.Node.SetCollider(&scene3d.MeshCollider{Triangles: drawableTriangles(d, soups)})
+		if d.hasMorphTargets() {
+			mc := &scene3d.MeshCollider{UVs: drawableUVs(d, nil)}
+			d.Node.SetCollider(mc)
+			d.syncMorphColliderAndBounds()
+			continue
+		}
+		d.Node.SetCollider(&scene3d.MeshCollider{
+			Triangles: drawableTriangles(d, soups),
+			UVs:       drawableUVs(d, uvSoups),
+		})
+	}
+}
+
+// NewMeshColliderFromMesh builds a [*scene3d.MeshCollider] holding the expanded
+// triangles (and UV0 coordinates when m.UVs matches m.Positions) of m.
+func NewMeshColliderFromMesh(m render3d.Mesh) *scene3d.MeshCollider {
+	mc := &scene3d.MeshCollider{
+		Triangles: appendTriangles(nil, m),
+	}
+	if len(m.UVs) > 0 && len(m.UVs) == len(m.Positions) {
+		mc.UVs = appendUVs(nil, m)
+	}
+	return mc
+}
+
+// NewMultiMeshCollider builds a [*scene3d.InstancedCollider] pairing base with
+// the visible instance transforms of mm (mm.Transforms[:mm.Count()]).
+func NewMultiMeshCollider(base scene3d.Collider, mm render3d.MultiMesh) *scene3d.InstancedCollider {
+	n := mm.Count()
+	var transforms []math3d.Mat4
+	if n > 0 {
+		transforms = make([]math3d.Mat4, n)
+		copy(transforms, mm.Transforms[:n])
+	}
+	return scene3d.NewInstancedColliderFromTransforms(base, transforms)
+}
+
+func (d *Drawable) hasMorphTargets() bool {
+	if d == nil {
+		return false
+	}
+	if len(d.morphRawNames) > 0 {
+		return true
+	}
+	for i := range d.Parts {
+		if d.Parts[i].morph != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// syncMorphColliderAndBounds refreshes Node.LocalBounds and any attached
+// *scene3d.MeshCollider for an unskinned morph-target drawable after
+// SetMorphWeights updates d.morphWeights (or when AttachMeshColliders attaches
+// a collider). Skinned drawables are synchronized via Built.UpdateSkinBounds.
+func (d *Drawable) syncMorphColliderAndBounds() {
+	if d == nil || d.Node == nil || d.Skin != nil || len(d.Parts) == 0 {
+		return
+	}
+	hasMorph := false
+	for i := range d.Parts {
+		if d.Parts[i].morph != nil {
+			hasMorph = true
+			break
+		}
+	}
+	if !hasMorph {
+		return
+	}
+	mc, hasMeshCol := d.Node.Collider.(*scene3d.MeshCollider)
+	var tris []math3d.Vec3
+	if hasMeshCol {
+		totalVerts := 0
+		for i := range d.Parts {
+			m := &d.Parts[i].Mesh
+			if len(m.Indices) > 0 {
+				totalVerts += len(m.Indices) - len(m.Indices)%3
+			} else {
+				totalVerts += len(m.Positions) - len(m.Positions)%3
+			}
+		}
+		tris = make([]math3d.Vec3, 0, totalVerts)
+	}
+
+	var posScratch []math3d.Vec3
+	bounds := math3d.AABBEmpty()
+	for i := range d.Parts {
+		p := &d.Parts[i]
+		positions := p.Mesh.Positions
+		if mm := partMorph(p); mm != nil {
+			posScratch, _ = evalMorphMeshCPU(mm, d.morphWeights, posScratch, nil)
+			if len(posScratch) == len(p.Mesh.Positions) {
+				positions = posScratch
+			}
+		}
+		for _, v := range positions {
+			if v.IsFinite() {
+				bounds = bounds.ExpandPoint(v)
+			}
+		}
+		if hasMeshCol {
+			tris = appendTriangles(tris, render3d.Mesh{Positions: positions, Indices: p.Mesh.Indices})
+		}
+	}
+
+	if hasMeshCol {
+		mc.SetTriangles(tris)
+	}
+	if !bounds.Empty() {
+		d.Node.SetLocalBounds(bounds)
+	} else if hasMeshCol {
+		d.Node.MarkDirty()
 	}
 }
 
@@ -36,11 +149,15 @@ func (b *Built) AttachMeshColliders() {
 func drawableTriangles(d *Drawable, soups map[uint32][]math3d.Vec3) []math3d.Vec3 {
 	if len(d.Parts) == 1 {
 		p := &d.Parts[0]
-		if soup, ok := soups[p.MeshID]; ok {
-			return soup
+		if soups != nil {
+			if soup, ok := soups[p.MeshID]; ok {
+				return soup
+			}
 		}
 		soup := appendTriangles(nil, p.Mesh)
-		soups[p.MeshID] = soup
+		if soups != nil {
+			soups[p.MeshID] = soup
+		}
 		return soup
 	}
 	var soup []math3d.Vec3
@@ -50,6 +167,37 @@ func drawableTriangles(d *Drawable, soups map[uint32][]math3d.Vec3) []math3d.Vec
 	return soup
 }
 
+// drawableUVs returns the UV0 coordinates aligned 1:1 with drawableTriangles when
+// every part of d carries UV0 coordinates matching its vertex count, sharing
+// the slice of a one-part drawable through uvSoups. Returns nil if any part
+// lacks UVs so RayHit.HasUV stays truthful.
+func drawableUVs(d *Drawable, uvSoups map[uint32][]math3d.Vec2) []math3d.Vec2 {
+	for i := range d.Parts {
+		m := &d.Parts[i].Mesh
+		if len(m.UVs) == 0 || len(m.UVs) != len(m.Positions) {
+			return nil
+		}
+	}
+	if len(d.Parts) == 1 {
+		p := &d.Parts[0]
+		if uvSoups != nil {
+			if uvs, ok := uvSoups[p.MeshID]; ok {
+				return uvs
+			}
+		}
+		uvs := appendUVs(nil, p.Mesh)
+		if uvSoups != nil {
+			uvSoups[p.MeshID] = uvs
+		}
+		return uvs
+	}
+	var uvs []math3d.Vec2
+	for i := range d.Parts {
+		uvs = appendUVs(uvs, d.Parts[i].Mesh)
+	}
+	return uvs
+}
+
 // appendTriangles appends the triangles of m, three positions each, to dst.
 func appendTriangles(dst []math3d.Vec3, m render3d.Mesh) []math3d.Vec3 {
 	if len(m.Indices) == 0 {
@@ -57,6 +205,17 @@ func appendTriangles(dst []math3d.Vec3, m render3d.Mesh) []math3d.Vec3 {
 	}
 	for _, i := range m.Indices[:len(m.Indices)/3*3] {
 		dst = append(dst, m.Positions[i])
+	}
+	return dst
+}
+
+// appendUVs appends the UV0 coordinates of m's triangles, three UVs each, to dst.
+func appendUVs(dst []math3d.Vec2, m render3d.Mesh) []math3d.Vec2 {
+	if len(m.Indices) == 0 {
+		return append(dst, m.UVs[:len(m.UVs)/3*3]...)
+	}
+	for _, i := range m.Indices[:len(m.Indices)/3*3] {
+		dst = append(dst, m.UVs[i])
 	}
 	return dst
 }

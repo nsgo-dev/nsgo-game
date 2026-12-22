@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
@@ -79,5 +80,108 @@ func TestAttachMeshCollidersAfterBuild(t *testing.T) {
 	sc.UpdateTransforms()
 	if hit, ok := sc.RaycastFirst(cornerRay, scene3d.LayerAll); ok {
 		t.Fatalf("ray outside the sphere hit %v after AttachMeshColliders", hit)
+	}
+	// Verify attached MeshCollider also carries UV0 and barycentric coordinates.
+	center := math3d.Ray{Origin: math3d.Vec3{X: 0.1, Y: 0.2, Z: 5}, Dir: math3d.Vec3{Z: -1}}
+	hit, ok := sc.RaycastFirst(center, scene3d.LayerAll)
+	if !ok || !hit.HasBarycentric || !hit.HasUV || hit.InstanceID != -1 {
+		t.Fatalf("center sphere hit = %+v ok=%v, want HasBarycentric=true HasUV=true InstanceID=-1", hit, ok)
+	}
+}
+
+func TestUnskinnedMorphColliderAndBoundsSyncOnSetMorphWeights(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte("version: 2\nlayers:\n  - name: l\n    objects:\n      - id: morphed\n        mesh: box\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := scene3d.NewScene()
+	built, err := scenemodel.BuildWith(doc, sc.Root(), nil, scenemodel.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := built.Drawables[0]
+	deltas := make([]math3d.Vec3, len(d.Parts[0].Mesh.Positions))
+	for i := range deltas {
+		deltas[i] = math3d.Vec3{X: 3.0}
+	}
+	if err := d.SetMorphTargets(0, []scenemodel.MorphTarget{{Name: "shift_x", Positions: deltas}}); err != nil {
+		t.Fatal(err)
+	}
+	built.AttachMeshColliders()
+	sc.UpdateTransforms()
+
+	restRay := math3d.Ray{Origin: math3d.Vec3{X: 0, Y: 0, Z: 5}, Dir: math3d.Vec3{Z: -1}}
+	shiftedRay := math3d.Ray{Origin: math3d.Vec3{X: 3.0, Y: 0, Z: 5}, Dir: math3d.Vec3{Z: -1}}
+
+	// Before morphing: hits rest pose, misses shifted position.
+	if hit, ok := sc.RaycastFirst(restRay, scene3d.LayerAll); !ok || !hit.HasUV || !hit.HasBarycentric {
+		t.Fatalf("rest pose hit = %+v ok=%v, want hit with UV and barycentrics", hit, ok)
+	}
+	if hit, ok := sc.RaycastFirst(shiftedRay, scene3d.LayerAll); ok {
+		t.Fatalf("unexpected hit at shifted position before morph: %+v", hit)
+	}
+
+	// Morph to weight 1.0 -> LocalBounds and MeshCollider follow deformed shape!
+	if err := d.SetMorphWeights([]float32{1.0}); err != nil {
+		t.Fatal(err)
+	}
+	sc.UpdateTransforms()
+	if hit, ok := sc.RaycastFirst(restRay, scene3d.LayerAll); ok {
+		t.Fatalf("expected rest pose to miss after morph weight=1, got %+v", hit)
+	}
+	hit, ok := sc.RaycastFirst(shiftedRay, scene3d.LayerAll)
+	if !ok || !hit.HasUV || !hit.HasBarycentric || math.Abs(float64(hit.Point.X-3.0)) > 1e-4 {
+		t.Fatalf("morphed hit = %+v ok=%v, want hit at X=3 with UV", hit, ok)
+	}
+	if b := d.Node.LocalBounds; b.Min.X < 2.4 || b.Max.X > 3.6 {
+		t.Fatalf("morphed LocalBounds = %+v, want centered near X=3", b)
+	}
+
+	// Return to rest pose (weight 0).
+	if err := d.SetMorphWeights([]float32{0.0}); err != nil {
+		t.Fatal(err)
+	}
+	sc.UpdateTransforms()
+	if _, ok := sc.RaycastFirst(restRay, scene3d.LayerAll); !ok {
+		t.Fatal("expected rest pose to hit again after resetting morph weight to 0")
+	}
+	if hit, ok := sc.RaycastFirst(shiftedRay, scene3d.LayerAll); ok {
+		t.Fatalf("expected shifted pose to miss after resetting morph weight to 0, got %+v", hit)
+	}
+}
+
+func TestNewMultiMeshColliderRespectsVisibleInstanceCount(t *testing.T) {
+	quad := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -0.5, Y: -0.5, Z: 0}, {X: 0.5, Y: -0.5, Z: 0}, {X: 0.5, Y: 0.5, Z: 0},
+			{X: -0.5, Y: -0.5, Z: 0}, {X: 0.5, Y: 0.5, Z: 0}, {X: -0.5, Y: 0.5, Z: 0},
+		},
+		UVs: []math3d.Vec2{
+			{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 1, Y: 1},
+			{X: 0, Y: 0}, {X: 1, Y: 1}, {X: 0, Y: 1},
+		},
+	}
+	base := scenemodel.NewMeshColliderFromMesh(quad)
+	mm := render3d.MultiMesh{
+		Transforms: []math3d.Mat4{
+			math3d.Translate(math3d.Vec3{X: 0}),
+			math3d.Translate(math3d.Vec3{X: 3}),
+			math3d.Translate(math3d.Vec3{X: 6}),
+		},
+		VisibleInstanceCount: 2,
+	}
+	ic := scenemodel.NewMultiMeshCollider(base, mm)
+	sc := scene3d.NewScene()
+	n := scene3d.NewNode("multi")
+	n.SetCollider(ic)
+	_ = sc.Add(n)
+	sc.UpdateTransforms()
+
+	h1, ok := sc.RaycastFirst(math3d.Ray{Origin: math3d.Vec3{X: 3, Z: 5}, Dir: math3d.Vec3{Z: -1}}, scene3d.LayerAll)
+	if !ok || h1.InstanceID != 1 || !h1.HasUV {
+		t.Fatalf("instance 1 hit = %+v ok=%v, want InstanceID=1 HasUV=true", h1, ok)
+	}
+	if h2, ok := sc.RaycastFirst(math3d.Ray{Origin: math3d.Vec3{X: 6, Z: 5}, Dir: math3d.Vec3{Z: -1}}, scene3d.LayerAll); ok {
+		t.Fatalf("instance 2 past VisibleInstanceCount unexpectedly hit: %+v", h2)
 	}
 }

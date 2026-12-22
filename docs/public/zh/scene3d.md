@@ -126,7 +126,9 @@ loop := &gameloop.Loop{
 
 ## 3D 拾取
 
-为可拾取节点挂载 `Collider`（`*MeshCollider` 或 `*SphereCollider`；未设置时回退到 `LocalBounds`），即可从屏幕坐标直接拾取。节点的世界包围盒同时覆盖 `LocalBounds` 与碰撞体。`MeshCollider` 会缓存自身包围盒，并能发现 `Triangles` 被替换，但节点的世界包围盒和 BVH 条目只有在节点被标记为脏时才会刷新：替换 `Triangles` 后调用 `node.MarkDirty()`（或用 `node.SetCollider` 重新设置碰撞体），原地修改顶点后则需同时调用 `collider.MarkDirty()` 和 `node.MarkDirty()`。可见性过滤在每次查询内做了记忆化，层级很深的命中不会各自遍历全部祖先。由 `scenemodel` 构建的节点默认没有碰撞体，除非设置了 `BuildOptions.PickColliders` 或调用了 `Built.AttachMeshColliders`（见 [scenemodel](scenemodel.md#构建)）。
+为可拾取节点挂载 `Collider`（`*MeshCollider`、`*SphereCollider`、`*InstancedCollider`、`*LineCollider` 或 `*PointCloudCollider`；未设置时回退到 `LocalBounds`），即可从屏幕坐标直接拾取。节点的世界包围盒同时覆盖 `LocalBounds` 与碰撞体。`RayHit` 返回 `Barycentric` 与 `HasBarycentric`、碰撞体提供 UV 时的重心插值 `UV` 与 `HasUV`、`InstanceID`（`InstancedCollider` 为 `>= 0`，非实例化命中为 `-1`）以及 `ElementIndex`（三角形、线段或点索引）。
+
+`MeshCollider` 通过线程安全的惰性局部三角形 BVH 加速射线-三角形求交，支持可选 `UVs` 与 `CullBackfaces`（在常规与镜像 `det < 0` 变换下保持一致，并以 float64 尺度归一化逆转置计算命中法线），并能自动检测切片替换；原地修改顶点后请调用 `collider.MarkDirty()`（或 `SetTriangles` / `SetTrianglesWithUVs`）以及 `node.MarkDirty()`。使用 `InstancedCollider`（`NewInstancedColliderFromTransforms` 或 `scenemodel.NewMultiMeshCollider`）进行带可选 `Visible` 掩码的 BVH 加速逐实例拾取，使用 `LineCollider`（`LineList`、`LineStrip`、`LineLoop`）拾取三维折线，使用 `PointCloudCollider`（支持逐点 `Radii`）按世界空间 `Threshold` 与/或屏幕空间 `AngularThreshold`（`PixelPickThreshold` / `PixelAngularThreshold`）拾取三维点云。可见性过滤在每次查询内做了记忆化，层级很深的命中不会各自遍历全部祖先。由 `scenemodel` 构建的节点默认没有碰撞体，除非设置了 `BuildOptions.PickColliders` 或调用了 `Built.AttachMeshColliders`（见 [scenemodel](scenemodel.md#构建)）。
 
 ```go
 if hit, ok := scene3d.Pick(sc, cam, pointerX, pointerY, viewW, viewH, scene3d.LayerAll); ok {
