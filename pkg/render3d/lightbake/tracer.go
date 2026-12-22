@@ -975,6 +975,8 @@ type rayTracer struct {
 	meshBounds []math3d.AABB
 	// pixelFilter draws RenderCamera's primary ray offsets, nil for the default one-pixel box.
 	pixelFilter *pixelFilterSampler
+	// paths holds RenderCamera's bounce limits, clamps, glossy filter and caustic toggles, nil when they are all at their defaults.
+	paths *lightPaths
 }
 
 const (

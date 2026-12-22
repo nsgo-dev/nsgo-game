@@ -85,6 +85,9 @@ func (rt *rayTracer) shadowVisibility(query *rayQuery, r Ray, tMin, tMax float32
 		return math3d.Vec3One(), true
 	}
 	tr := rt.shadowTransmittance(r, tMin, tMax, punctual && rt.causticMap != nil)
+	if query.overBudget(r, tMin, tMax) {
+		return math3d.Vec3{}, false
+	}
 	if !isFiniteVec3(tr) || !(tr.X > 0 || tr.Y > 0 || tr.Z > 0) {
 		return math3d.Vec3{}, false
 	}
