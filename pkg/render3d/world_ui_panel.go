@@ -1218,6 +1218,9 @@ func (p *WorldUIPanel) recomputeWorldMatrix() {
 		m = math3d.TRS(p.pos, p.rot, p.scale3D)
 	}
 	if !mat4Finite(m) {
+		// Collapse a non-finite transform to a zero-scale matrix so the GPU stops drawing the panel instead of keeping its last pose; hit tests stay disabled through hasInv.
+		p.worldMat = math3d.Mat4{15: 1}
+		p.invWorld = math3d.Mat4{}
 		p.hasInv = false
 		return
 	}
@@ -1285,10 +1288,8 @@ func (p *WorldUIPanel) encodeUniforms(model math3d.Mat4) {
 }
 
 func (p *WorldUIPanel) syncUniforms() error {
-	m, _, ok := p.currentWorldMatrix()
-	if !ok {
-		return nil
-	}
+	// A singular world matrix (for example a node scaled to 0) is still written so the GPU collapses the panel like the scene graph does; only hit tests require an inverse.
+	m, _, _ := p.currentWorldMatrix()
 	if p.frameResetNext && p.uniformSlot == 0 && !p.uniformDirty && m == p.uniformMod {
 		p.frameResetNext = false
 		return nil
@@ -3036,6 +3037,27 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			px, py := cur.m.apply(float64(op.X), float64(op.Y))
 			pathPts = append(pathPts, [2]float64{px, py})
 			batchOps = append(batchOps, op)
+		case core.DrawQuadTo, core.DrawCubicTo:
+			// A Bezier curve lies inside the hull of its control points, so their bounding box bounds the curve.
+			px, py := cur.m.apply(float64(op.X1), float64(op.Y1))
+			pathPts = append(pathPts, [2]float64{px, py})
+			if op.Kind == core.DrawCubicTo {
+				px, py = cur.m.apply(float64(op.X2), float64(op.Y2))
+				pathPts = append(pathPts, [2]float64{px, py})
+			}
+			px, py = cur.m.apply(float64(op.X), float64(op.Y))
+			pathPts = append(pathPts, [2]float64{px, py})
+			batchOps = append(batchOps, op)
+		case core.DrawArc:
+			pathPts = appendArcClipBounds(pathPts, cur.m, float64(op.X), float64(op.Y), float64(op.R), float64(op.R), float64(op.A0), float64(op.A1), op.CCW)
+			batchOps = append(batchOps, op)
+		case core.DrawEllipse:
+			rx, ry := float64(op.R), float64(op.RY)
+			if ry == 0 {
+				ry = rx
+			}
+			pathPts = appendArcClipBounds(pathPts, cur.m, float64(op.X), float64(op.Y), rx, ry, 0, 2*math.Pi, false)
+			batchOps = append(batchOps, op)
 		case core.DrawClip:
 			flushBatch()
 			if len(pathPts) > 0 {
@@ -3078,6 +3100,52 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 	}
 	flushBatch()
 	return dst
+}
+
+// appendArcClipBounds appends the transformed corners of the local bounding box of the elliptical arc around (cx, cy) from a0 to a1 (sweeping like the canvas arc: clockwise in y-down coordinates unless ccw), exact for axis-aligned transforms and conservative otherwise.
+func appendArcClipBounds(pts [][2]float64, m clipAffine2D, cx, cy, rx, ry, a0, a1 float64, ccw bool) [][2]float64 {
+	if rx < 0 || ry < 0 || math.IsNaN(rx) || math.IsNaN(ry) || math.IsInf(rx, 0) || math.IsInf(ry, 0) {
+		return pts
+	}
+	const full = 2 * math.Pi
+	mod := func(v float64) float64 { return v - full*math.Floor(v/full) }
+	var sweep float64
+	switch {
+	case !ccw && a1-a0 >= full:
+		sweep = full
+	case !ccw:
+		sweep = mod(a1 - a0)
+	case a0-a1 >= full:
+		sweep = -full
+	default:
+		sweep = -mod(a0 - a1)
+	}
+	lo, hi := a0, a0+sweep
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	if math.IsNaN(lo) || math.IsNaN(hi) || math.IsInf(lo, 0) || math.IsInf(hi, 0) {
+		return pts
+	}
+	sn, cs := math.Sincos(lo)
+	minX, maxX := cx+rx*cs, cx+rx*cs
+	minY, maxY := cy+ry*sn, cy+ry*sn
+	expand := func(t float64) {
+		s, c := math.Sincos(t)
+		x, y := cx+rx*c, cy+ry*s
+		minX, maxX = min(minX, x), max(maxX, x)
+		minY, maxY = min(minY, y), max(maxY, y)
+	}
+	expand(hi)
+	// Axis extremes sit at multiples of pi/2; a full sweep covers at most five of them.
+	for k := math.Ceil(lo / (math.Pi / 2)); k*(math.Pi/2) <= hi && k <= math.Ceil(lo/(math.Pi/2))+4; k++ {
+		expand(k * (math.Pi / 2))
+	}
+	for _, c := range [4][2]float64{{minX, minY}, {maxX, minY}, {maxX, maxY}, {minX, maxY}} {
+		px, py := m.apply(c[0], c[1])
+		pts = append(pts, [2]float64{px, py})
+	}
+	return pts
 }
 
 func clearClippedRect(dst *image.RGBA, clip image.Rectangle, m clipAffine2D, x, y, w, h float64) {
