@@ -105,7 +105,7 @@ type LightDoc struct {
 	Shadow ShadowSettings `yaml:"shadow,omitempty"`
 	// Fade contains optional light and shadow distance fade settings for point and spot lights. Directional lights cannot set fade.
 	Fade FadeSettings `yaml:"fade,omitempty"`
-	// Projector is the slash-separated path from the project root to an sRGB cookie texture the spot light projects across its cone. Refused on directional and point lights.
+	// Projector is the slash-separated path from the project root to an sRGB cookie texture: a 2D texture projected across a spot light's cone, or a cubemap texture (6x1 or 1x6 strip, 4x3 or 3x4 cross) or .ies photometric profile projected omnidirectionally by a point light. Refused on directional and area lights.
 	Projector string `yaml:"projector,omitempty"`
 }
 
@@ -1618,7 +1618,7 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	if l.Projector != "" && !validFilePath(l.Projector) {
 		return fieldErr(at(lp, "projector"), "sceneformat: %s light projector %q must be a slash-separated path relative to the project root", where, l.Projector)
 	}
-	if l.Projector != "" && l.Kind != LightSpot {
+	if l.Projector != "" && l.Kind != LightSpot && l.Kind != LightPoint {
 		return fieldErr(at(lp, "projector"), "sceneformat: %s %s light cannot set projector", where, l.Kind)
 	}
 	if l.OuterCone != nil && (!isFinite(*l.OuterCone) || *l.OuterCone <= 0 || *l.OuterCone > 90) {

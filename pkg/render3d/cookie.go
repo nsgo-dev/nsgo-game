@@ -3,7 +3,10 @@ package render3d
 import (
 	"errors"
 	"fmt"
+	"image"
 	"math"
+	"strconv"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -11,16 +14,27 @@ import (
 )
 
 const (
-	// MinCookieTileSize is the smallest spot light projector cookie atlas tile dimension (in texels).
+	// MinCookieTileSize is the smallest projector cookie atlas tile dimension (in texels).
 	MinCookieTileSize uint32 = 16
-	// DefaultCookieTileSize is the default spot light projector cookie atlas tile dimension (in texels) when CookieTileSize is zero.
+	// DefaultCookieTileSize is the default projector cookie atlas tile dimension (in texels) when CookieTileSize is zero.
 	DefaultCookieTileSize uint32 = 256
-	// MaxCookieTileSize is the largest spot light projector cookie atlas tile dimension (in texels).
+	// MaxCookieTileSize is the largest projector cookie atlas tile dimension (in texels).
 	MaxCookieTileSize uint32 = 1024
 
-	// cookieAtlasCols and cookieAtlasRows lay out MaxSpotLights (8) tiles in a 4x2 grid.
+	// MaxPointCookieSlots is the maximum number of distinct point light cubemap projector textures active in one cookie atlas update.
+	MaxPointCookieSlots = 8
+	// DefaultIESCookieFaceSize is the default per-face edge length (in texels) when baking an LM-63 .ies profile into a point light cubemap cookie.
+	DefaultIESCookieFaceSize = 128
+
+	// cookieAtlasCols and cookieAtlasRows lay out MaxSpotLights (8) spot tiles in a 4x2 grid.
 	cookieAtlasCols uint32 = 4
 	cookieAtlasRows uint32 = 2
+	// maxPointCookieFaceSize caps each point cubemap cookie face in the shared 2D atlas so 6*faceSize and 2*tileSize+MaxPointCookieSlots*faceSize stay within 4096x4096 even at MaxCookieTileSize (1024).
+	maxPointCookieFaceSize uint32 = 256
+	// maxIESDataBytes bounds raw .ies photometric files decoded by ParseIES.
+	maxIESDataBytes = 4 << 20
+	// maxIESAngles bounds vertical and horizontal angle table sizes in ParseIES.
+	maxIESAngles = 4096
 )
 
 func validCookieTileSize(size uint32) bool {
@@ -220,30 +234,750 @@ func (t *GPUTexture) sampleLinearRGB(u, v float32) math3d.Vec3 {
 	return math3d.Vec3{X: out[0], Y: out[1], Z: out[2]}
 }
 
+type pointCookieLayout uint8
+
+const (
+	pointCookieLayoutInvalid pointCookieLayout = iota
+	pointCookieLayoutStripH                    // 6x1: +X, -X, +Y, -Y, +Z, -Z left to right
+	pointCookieLayoutStripV                    // 1x6: +X, -X, +Y, -Y, +Z, -Z top to bottom
+	pointCookieLayoutCrossH                    // 4x3 horizontal cross
+	pointCookieLayoutCrossV                    // 3x4 vertical cross (-Z rotated 180 deg)
+)
+
+type pointCookieFaceCell struct {
+	col    int
+	row    int
+	rot180 bool
+}
+
+func detectPointCookieLayout(w, h int) (layout pointCookieLayout, faceSize int, ok bool) {
+	if w <= 0 || h <= 0 {
+		return pointCookieLayoutInvalid, 0, false
+	}
+	switch {
+	case w == 6*h:
+		return pointCookieLayoutStripH, h, true
+	case h == 6*w:
+		return pointCookieLayoutStripV, w, true
+	case w%4 == 0 && h%3 == 0 && w/4 == h/3:
+		return pointCookieLayoutCrossH, w / 4, true
+	case w%3 == 0 && h%4 == 0 && w/3 == h/4:
+		return pointCookieLayoutCrossV, w / 3, true
+	default:
+		return pointCookieLayoutInvalid, 0, false
+	}
+}
+
+func pointCookieFacePlacement(layout pointCookieLayout, face gpu.CubeFace) pointCookieFaceCell {
+	f := int(face)
+	if f < 0 || f >= 6 {
+		f = 0
+	}
+	switch layout {
+	case pointCookieLayoutStripH:
+		return pointCookieFaceCell{col: f, row: 0}
+	case pointCookieLayoutStripV:
+		return pointCookieFaceCell{col: 0, row: f}
+	case pointCookieLayoutCrossH:
+		switch gpu.CubeFace(f) {
+		case gpu.CubeFacePosX:
+			return pointCookieFaceCell{col: 2, row: 1}
+		case gpu.CubeFaceNegX:
+			return pointCookieFaceCell{col: 0, row: 1}
+		case gpu.CubeFacePosY:
+			return pointCookieFaceCell{col: 1, row: 0}
+		case gpu.CubeFaceNegY:
+			return pointCookieFaceCell{col: 1, row: 2}
+		case gpu.CubeFacePosZ:
+			return pointCookieFaceCell{col: 1, row: 1}
+		case gpu.CubeFaceNegZ:
+			return pointCookieFaceCell{col: 3, row: 1}
+		}
+	case pointCookieLayoutCrossV:
+		switch gpu.CubeFace(f) {
+		case gpu.CubeFacePosX:
+			return pointCookieFaceCell{col: 2, row: 1}
+		case gpu.CubeFaceNegX:
+			return pointCookieFaceCell{col: 0, row: 1}
+		case gpu.CubeFacePosY:
+			return pointCookieFaceCell{col: 1, row: 0}
+		case gpu.CubeFaceNegY:
+			return pointCookieFaceCell{col: 1, row: 2}
+		case gpu.CubeFacePosZ:
+			return pointCookieFaceCell{col: 1, row: 1}
+		case gpu.CubeFaceNegZ:
+			return pointCookieFaceCell{col: 1, row: 3, rot180: true}
+		}
+	}
+	return pointCookieFaceCell{}
+}
+
+// ValidatePointCookieDimensions checks whether a 2D image of size width x height matches one of the single-image cubemap layouts accepted for point light projector cookies: 6x1 horizontal strip, 1x6 vertical strip, 4x3 horizontal cross, or 3x4 vertical cross. Errors wrap [ErrInvalidLight].
+func ValidatePointCookieDimensions(width, height int) error {
+	if _, _, ok := detectPointCookieLayout(width, height); !ok {
+		return fmt.Errorf("%w: point light projector texture dimensions %dx%d must be a 6x1 or 1x6 strip, or a 4x3 or 3x4 cubemap cross", ErrInvalidLight, width, height)
+	}
+	return nil
+}
+
+func validatePointRotation(rot math3d.Quat) error {
+	if rot == (math3d.Quat{}) {
+		return nil
+	}
+	if !finite(rot.X) || !finite(rot.Y) || !finite(rot.Z) || !finite(rot.W) {
+		return fmt.Errorf("%w: point light rotation must be finite", ErrInvalidLight)
+	}
+	lsq := float64(rot.X)*float64(rot.X) + float64(rot.Y)*float64(rot.Y) + float64(rot.Z)*float64(rot.Z) + float64(rot.W)*float64(rot.W)
+	if !math.IsInf(lsq, 0) && lsq > minLightDirLenSq {
+		return nil
+	}
+	return fmt.Errorf("%w: point light rotation must be zero (identity) or have non-zero length", ErrInvalidLight)
+}
+
+// pointCookieInvRot returns the unit inverse (conjugate) of rot in float64 precision, falling back to identity when rot is zero, non-finite, or degenerate.
+func pointCookieInvRot(rot math3d.Quat) math3d.Quat {
+	if !finite(rot.X) || !finite(rot.Y) || !finite(rot.Z) || !finite(rot.W) {
+		return math3d.QuatIdentity()
+	}
+	lsq := float64(rot.X)*float64(rot.X) + float64(rot.Y)*float64(rot.Y) + float64(rot.Z)*float64(rot.Z) + float64(rot.W)*float64(rot.W)
+	if math.IsNaN(lsq) || math.IsInf(lsq, 0) || lsq <= minLightDirLenSq {
+		return math3d.QuatIdentity()
+	}
+	invLen := 1.0 / math.Sqrt(lsq)
+	return math3d.Quat{
+		X: float32(-float64(rot.X) * invLen),
+		Y: float32(-float64(rot.Y) * invLen),
+		Z: float32(-float64(rot.Z) * invLen),
+		W: float32(float64(rot.W) * invLen),
+	}
+}
+
+// CubemapFromPointCookieImage decodes a single-image cubemap cookie (6x1 horizontal strip, 1x6 vertical strip, 4x3 horizontal cross, or 3x4 vertical cross) into a 6-face [Cubemap] in canonical (+X, -X, +Y, -Y, +Z, -Z) order.
+func CubemapFromPointCookieImage(img image.Image, srgb bool) (*Cubemap, error) {
+	if img == nil {
+		return nil, fmt.Errorf("%w: nil point cookie image", ErrInvalidCubemap)
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	layout, faceSize, ok := detectPointCookieLayout(w, h)
+	if !ok {
+		return nil, fmt.Errorf("%w: point cookie dimensions %dx%d must be a 6x1 or 1x6 strip, or a 4x3 or 3x4 cubemap cross", ErrInvalidCubemap, w, h)
+	}
+	src := imageToRGBA(img)
+	cm := &Cubemap{SRGB: srgb}
+	for f := range gpu.CubeFace(6) {
+		cell := pointCookieFacePlacement(layout, f)
+		dst := image.NewRGBA(image.Rect(0, 0, faceSize, faceSize))
+		ox := cell.col * faceSize
+		oy := cell.row * faceSize
+		for py := range faceSize {
+			sy := oy + py
+			if cell.rot180 {
+				sy = oy + (faceSize - 1 - py)
+			}
+			for px := range faceSize {
+				sx := ox + px
+				if cell.rot180 {
+					sx = ox + (faceSize - 1 - px)
+				}
+				so := src.PixOffset(sx, sy)
+				do := dst.PixOffset(px, py)
+				copy(dst.Pix[do:do+4], src.Pix[so:so+4])
+			}
+		}
+		cm.Faces[f] = dst
+	}
+	return cm, nil
+}
+
+// PointCookieStripFromCubemap packs the 6 base faces of cm (+X, -X, +Y, -Y, +Z, -Z) into a 6x1 horizontal strip *image.RGBA suitable for uploading as a point light projector cookie.
+func PointCookieStripFromCubemap(cm *Cubemap) (*image.RGBA, error) {
+	if err := cm.Validate(); err != nil {
+		return nil, err
+	}
+	size := cm.Size()
+	strip := image.NewRGBA(image.Rect(0, 0, size*6, size))
+	for f := range 6 {
+		src := cm.Faces[f]
+		sb := src.Bounds()
+		ox := f * size
+		for py := range size {
+			so := src.PixOffset(sb.Min.X, sb.Min.Y+py)
+			do := strip.PixOffset(ox, py)
+			copy(strip.Pix[do:do+size*4], src.Pix[so:so+size*4])
+		}
+	}
+	return strip, nil
+}
+
+// PointCookieStripFromImages validates six square face images (+X, -X, +Y, -Y, +Z, -Z) and packs them into a 6x1 horizontal strip *image.RGBA suitable for uploading as a point light projector cookie.
+func PointCookieStripFromImages(faces [6]image.Image) (*image.RGBA, error) {
+	cm, err := CubemapFromImages(faces, true)
+	if err != nil {
+		return nil, err
+	}
+	return PointCookieStripFromCubemap(cm)
+}
+
+// UploadPointCookieCubemap packs cm's six base faces into a 6x1 cubemap cookie strip and uploads it to dev with [TextureUpload.Projector] enabled for use on [PointLight.Projector] or [ClusterLight.Projector].
+func UploadPointCookieCubemap(cx *core.Scope, dev *gpu.Device, cm *Cubemap, opts TextureUpload) (*GPUTexture, error) {
+	strip, err := PointCookieStripFromCubemap(cm)
+	if err != nil {
+		return nil, err
+	}
+	opts.Projector = true
+	if cm.SRGB {
+		opts.SRGB = true
+	}
+	return UploadTexture(cx, dev, strip, opts)
+}
+
+// UploadPointCookieFaces packs six square face images (+X, -X, +Y, -Y, +Z, -Z) into a 6x1 cubemap cookie strip and uploads it to dev with [TextureUpload.Projector] enabled for use on [PointLight.Projector] or [ClusterLight.Projector].
+func UploadPointCookieFaces(cx *core.Scope, dev *gpu.Device, faces [6]image.Image, opts TextureUpload) (*GPUTexture, error) {
+	strip, err := PointCookieStripFromImages(faces)
+	if err != nil {
+		return nil, err
+	}
+	opts.Projector = true
+	return UploadTexture(cx, dev, strip, opts)
+}
+
+// IESProfile holds a parsed ANSI/IESNA LM-63 photometric candela distribution for baking into a point light cubemap cookie.
+type IESProfile struct {
+	PhotometricType int
+	VertAngles      []float64 // vertical angles in degrees (0 = nadir -Y, 180 = zenith +Y)
+	HorizAngles     []float64 // horizontal azimuth angles in degrees in [0, 360]
+	Candela         []float64 // row-major [h * len(VertAngles) + v], scaled by multiplier * ballastFactor
+	MaxCandela      float64
+}
+
+// ParseIES parses an ANSI/IESNA LM-63 (.ies) photometric profile (LM-63-1986 through LM-63-2019, TILT=NONE or TILT=INCLUDE). Errors wrap [ErrInvalidLight].
+func ParseIES(data []byte) (*IESProfile, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: empty IES profile", ErrInvalidLight)
+	}
+	if len(data) > maxIESDataBytes {
+		return nil, fmt.Errorf("%w: IES profile size %d exceeds limit %d", ErrInvalidLight, len(data), maxIESDataBytes)
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	lines := strings.Split(text, "\n")
+
+	tiltIdx := -1
+	tiltVal := ""
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(strings.ToUpper(line), "TILT=") {
+			tiltIdx = i
+			tiltVal = strings.ToUpper(strings.TrimSpace(line[len("TILT="):]))
+			break
+		}
+	}
+	if tiltIdx < 0 {
+		return nil, fmt.Errorf("%w: IES profile missing TILT= directive", ErrInvalidLight)
+	}
+
+	// Tokenize remaining numeric data after TILT=.
+	var tokens []string
+	for _, raw := range lines[tiltIdx+1:] {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		fields := strings.FieldsFunc(line, func(r rune) bool {
+			return r == ' ' || r == '\t' || r == ','
+		})
+		tokens = append(tokens, fields...)
+	}
+
+	pos := 0
+	nextFloat := func(name string) (float64, error) {
+		if pos >= len(tokens) {
+			return 0, fmt.Errorf("%w: IES profile truncated reading %s", ErrInvalidLight, name)
+		}
+		v, err := strconv.ParseFloat(tokens[pos], 64)
+		pos++
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, fmt.Errorf("%w: IES profile invalid %s", ErrInvalidLight, name)
+		}
+		return v, nil
+	}
+	nextInt := func(name string) (int, error) {
+		v, err := nextFloat(name)
+		if err != nil {
+			return 0, err
+		}
+		if math.Trunc(v) != v {
+			return 0, fmt.Errorf("%w: IES profile %s must be an integer", ErrInvalidLight, name)
+		}
+		return int(v), nil
+	}
+
+	if tiltVal == "INCLUDE" {
+		if _, err := nextInt("tilt geometry"); err != nil {
+			return nil, err
+		}
+		nTilt, err := nextInt("tilt pair count")
+		if err != nil {
+			return nil, err
+		}
+		if nTilt < 0 || nTilt > maxIESAngles {
+			return nil, fmt.Errorf("%w: IES tilt pair count %d out of range", ErrInvalidLight, nTilt)
+		}
+		for range nTilt * 2 {
+			if _, err := nextFloat("tilt table"); err != nil {
+				return nil, err
+			}
+		}
+	} else if tiltVal != "NONE" {
+		return nil, fmt.Errorf("%w: unsupported IES TILT=%s (want NONE or INCLUDE)", ErrInvalidLight, tiltVal)
+	}
+
+	if _, err := nextInt("number of lamps"); err != nil {
+		return nil, err
+	}
+	if _, err := nextFloat("lumens per lamp"); err != nil {
+		return nil, err
+	}
+	multiplier, err := nextFloat("candela multiplier")
+	if err != nil {
+		return nil, err
+	}
+	if multiplier < 0 {
+		return nil, fmt.Errorf("%w: IES candela multiplier %v must be non-negative", ErrInvalidLight, multiplier)
+	}
+	nVert, err := nextInt("number of vertical angles")
+	if err != nil {
+		return nil, err
+	}
+	nHoriz, err := nextInt("number of horizontal angles")
+	if err != nil {
+		return nil, err
+	}
+	if nVert < 1 || nVert > maxIESAngles || nHoriz < 1 || nHoriz > maxIESAngles {
+		return nil, fmt.Errorf("%w: IES angle counts (%d vertical, %d horizontal) must be in [1, %d]", ErrInvalidLight, nVert, nHoriz, maxIESAngles)
+	}
+	photoType, err := nextInt("photometric type")
+	if err != nil {
+		return nil, err
+	}
+	if photoType < 1 || photoType > 3 {
+		return nil, fmt.Errorf("%w: IES photometric type %d must be 1, 2, or 3", ErrInvalidLight, photoType)
+	}
+	// unitsType, width, length, height
+	if _, err := nextInt("units type"); err != nil {
+		return nil, err
+	}
+	for _, field := range []string{"width", "length", "height"} {
+		if _, err := nextFloat(field); err != nil {
+			return nil, err
+		}
+	}
+	ballastFactor, err := nextFloat("ballast factor")
+	if err != nil {
+		return nil, err
+	}
+	if ballastFactor < 0 {
+		return nil, fmt.Errorf("%w: IES ballast factor %v must be non-negative", ErrInvalidLight, ballastFactor)
+	}
+	// futureUse (or ballast-lamp photometric factor) and inputWatts
+	if _, err := nextFloat("future use"); err != nil {
+		return nil, err
+	}
+	if _, err := nextFloat("input watts"); err != nil {
+		return nil, err
+	}
+
+	vert := make([]float64, nVert)
+	for i := range nVert {
+		v, err := nextFloat("vertical angle")
+		if err != nil {
+			return nil, err
+		}
+		if v < -180 || v > 180 {
+			return nil, fmt.Errorf("%w: IES vertical angle %v out of [-180, 180]", ErrInvalidLight, v)
+		}
+		if i > 0 && v < vert[i-1] {
+			return nil, fmt.Errorf("%w: IES vertical angles must be non-decreasing", ErrInvalidLight)
+		}
+		vert[i] = v
+	}
+	horiz := make([]float64, nHoriz)
+	for i := range nHoriz {
+		h, err := nextFloat("horizontal angle")
+		if err != nil {
+			return nil, err
+		}
+		if h < -360 || h > 360 {
+			return nil, fmt.Errorf("%w: IES horizontal angle %v out of [-360, 360]", ErrInvalidLight, h)
+		}
+		if i > 0 && h < horiz[i-1] {
+			return nil, fmt.Errorf("%w: IES horizontal angles must be non-decreasing", ErrInvalidLight)
+		}
+		horiz[i] = h
+	}
+
+	scale := multiplier * ballastFactor
+	candela := make([]float64, nHoriz*nVert)
+	maxCd := 0.0
+	for i := range candela {
+		v, err := nextFloat("candela value")
+		if err != nil {
+			return nil, err
+		}
+		if v < 0 {
+			return nil, fmt.Errorf("%w: IES candela value %v must be non-negative", ErrInvalidLight, v)
+		}
+		cd := v * scale
+		candela[i] = cd
+		if cd > maxCd {
+			maxCd = cd
+		}
+	}
+
+	return &IESProfile{
+		PhotometricType: photoType,
+		VertAngles:      vert,
+		HorizAngles:     horiz,
+		Candela:         candela,
+		MaxCandela:      maxCd,
+	}, nil
+}
+
+// Evaluate returns the normalized linear photometric intensity in [0, 1] for unit (or non-zero) light-local direction localDir, where -Y is nadir (vertical angle 0 deg), +Y is zenith (vertical angle 180 deg), and azimuth phi = atan2(z, x) in [0, 360) deg.
+func (p *IESProfile) Evaluate(localDir math3d.Vec3) float32 {
+	if p == nil || len(p.VertAngles) == 0 || len(p.HorizAngles) == 0 || p.MaxCandela <= 0 {
+		return 0
+	}
+	dx, dy, dz := float64(localDir.X), float64(localDir.Y), float64(localDir.Z)
+	lsq := dx*dx + dy*dy + dz*dz
+	if math.IsNaN(lsq) || math.IsInf(lsq, 0) || lsq <= minLightDirLenSq {
+		return 0
+	}
+	invLen := 1.0 / math.Sqrt(lsq)
+	dx *= invLen
+	dy *= invLen
+	dz *= invLen
+
+	cosTheta := clamp64(-dy, -1, 1)
+	theta := math.Acos(cosTheta) * (180.0 / math.Pi)
+
+	vFirst := p.VertAngles[0]
+	vLast := p.VertAngles[len(p.VertAngles)-1]
+	if theta < vFirst || theta > vLast {
+		return 0
+	}
+
+	// Find vertical bracket.
+	v0, v1 := 0, 0
+	vt := 0.0
+	if len(p.VertAngles) > 1 {
+		lo, hi := 0, len(p.VertAngles)-1
+		for lo+1 < hi {
+			mid := (lo + hi) >> 1
+			if p.VertAngles[mid] <= theta {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		v0, v1 = lo, hi
+		span := p.VertAngles[v1] - p.VertAngles[v0]
+		if span > 1e-12 {
+			vt = clamp64((theta-p.VertAngles[v0])/span, 0, 1)
+		}
+	}
+
+	// Horizontal symmetry folding per LM-63 Type C convention.
+	nH := len(p.HorizAngles)
+	h0, h1 := 0, 0
+	ht := 0.0
+	if nH > 1 {
+		phi := math.Atan2(dz, dx) * (180.0 / math.Pi)
+		if phi < 0 {
+			phi += 360.0
+		}
+		hMax := p.HorizAngles[nH-1]
+		switch {
+		case hMax <= 90.0+1e-6:
+			if phi > 180.0 {
+				phi = 360.0 - phi
+			}
+			if phi > 90.0 {
+				phi = 180.0 - phi
+			}
+		case hMax <= 180.0+1e-6:
+			if phi > 180.0 {
+				phi = 360.0 - phi
+			}
+		}
+		if phi <= p.HorizAngles[0] {
+			h0, h1, ht = 0, 0, 0
+		} else if phi >= hMax {
+			if hMax < 360.0-1e-6 && hMax > 180.0+1e-6 {
+				// Full-circle table whose last angle is < 360 wraps smoothly back to HorizAngles[0]+360.
+				h0 = nH - 1
+				h1 = 0
+				span := (p.HorizAngles[0] + 360.0) - hMax
+				if span > 1e-12 {
+					ht = clamp64((phi-hMax)/span, 0, 1)
+				}
+			} else {
+				h0, h1, ht = nH-1, nH-1, 0
+			}
+		} else {
+			lo, hi := 0, nH-1
+			for lo+1 < hi {
+				mid := (lo + hi) >> 1
+				if p.HorizAngles[mid] <= phi {
+					lo = mid
+				} else {
+					hi = mid
+				}
+			}
+			h0, h1 = lo, hi
+			span := p.HorizAngles[h1] - p.HorizAngles[h0]
+			if span > 1e-12 {
+				ht = clamp64((phi-p.HorizAngles[h0])/span, 0, 1)
+			}
+		}
+	}
+
+	nV := len(p.VertAngles)
+	c00 := p.Candela[h0*nV+v0]
+	c01 := p.Candela[h0*nV+v1]
+	c10 := p.Candela[h1*nV+v0]
+	c11 := p.Candela[h1*nV+v1]
+	c0 := c00*(1-vt) + c01*vt
+	c1 := c10*(1-vt) + c11*vt
+	val := (c0*(1-ht) + c1*ht) / p.MaxCandela
+	return float32(clamp64(val, 0, 1))
+}
+
+// ToCubemap bakes p into an sRGB 6-face [Cubemap] of resolution faceSize x faceSize per face (defaulting zero faceSize to [DefaultIESCookieFaceSize]).
+func (p *IESProfile) ToCubemap(faceSize int) (*Cubemap, error) {
+	if p == nil {
+		return nil, fmt.Errorf("%w: nil IES profile", ErrInvalidLight)
+	}
+	if faceSize <= 0 {
+		faceSize = DefaultIESCookieFaceSize
+	}
+	if faceSize > int(MaxCookieTileSize) {
+		return nil, fmt.Errorf("%w: IES cubemap faceSize %d exceeds %d", ErrInvalidLight, faceSize, MaxCookieTileSize)
+	}
+	cm := &Cubemap{SRGB: true}
+	invDenom := 1.0
+	if faceSize > 1 {
+		invDenom = 1.0 / float64(faceSize-1)
+	}
+	for face := range gpu.CubeFace(6) {
+		dst := image.NewRGBA(image.Rect(0, 0, faceSize, faceSize))
+		for py := range faceSize {
+			v := float32(float64(py) * invDenom)
+			for px := range faceSize {
+				u := float32(float64(px) * invDenom)
+				d := CubeFaceDirection(face, u, v)
+				lin := float64(p.Evaluate(d))
+				b := linearToSRGBByte(lin)
+				off := dst.PixOffset(px, py)
+				dst.Pix[off+0] = b
+				dst.Pix[off+1] = b
+				dst.Pix[off+2] = b
+				dst.Pix[off+3] = 255
+			}
+		}
+		cm.Faces[face] = dst
+	}
+	return cm, nil
+}
+
+// ToCubemapStrip bakes p into a 6x1 sRGB horizontal cubemap strip *image.RGBA suitable for uploading as a point light projector cookie.
+func (p *IESProfile) ToCubemapStrip(faceSize int) (*image.RGBA, error) {
+	cm, err := p.ToCubemap(faceSize)
+	if err != nil {
+		return nil, err
+	}
+	return PointCookieStripFromCubemap(cm)
+}
+
+// UploadPointCookieIES parses an ANSI/IESNA LM-63 .ies photometric profile, bakes it into a 6x1 sRGB cubemap strip of edge faceSize (0 uses [DefaultIESCookieFaceSize]), and uploads it to dev with [TextureUpload.Projector] enabled.
+func UploadPointCookieIES(cx *core.Scope, dev *gpu.Device, data []byte, faceSize int, opts TextureUpload) (*GPUTexture, error) {
+	prof, err := ParseIES(data)
+	if err != nil {
+		return nil, err
+	}
+	strip, err := prof.ToCubemapStrip(faceSize)
+	if err != nil {
+		return nil, err
+	}
+	opts.SRGB = true
+	opts.Projector = true
+	return UploadTexture(cx, dev, strip, opts)
+}
+
+// EvaluatePointCookie returns the linear RGB cookie factor light projects onto worldPos, matching sample_point_cookie in [LightWGSL]. When light.Projector is nil or worldPos coincides with light.Position it returns (1, 1, 1).
+func EvaluatePointCookie(light PointLight, worldPos math3d.Vec3) math3d.Vec3 {
+	if light.Projector == nil {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	return samplePointCookieWorld(light.Projector, light.Position, light.Rotation, worldPos)
+}
+
+func evaluateClusterPointCookie(l ClusterLight, worldPos math3d.Vec3) math3d.Vec3 {
+	if l.Kind != ClusterLightPoint || l.Projector == nil {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	return samplePointCookieWorld(l.Projector, l.Position, l.Rotation, worldPos)
+}
+
+func samplePointCookieWorld(tex *GPUTexture, lightPos math3d.Vec3, rot math3d.Quat, worldPos math3d.Vec3) math3d.Vec3 {
+	if tex == nil {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	fromLight := worldPos.Sub(lightPos)
+	distSq := fromLight.LenSq()
+	if !finite(distSq) || distSq <= minLightDirLenSq {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	worldDir := fromLight.Scale(float32(1.0 / math.Sqrt(float64(distSq))))
+	localDir := pointCookieInvRot(rot).RotateVec3(worldDir)
+	face, u, v := CubeDirectionToFaceUV(localDir)
+	return tex.sampleCubeFaceLinearRGB(face, u, v)
+}
+
+// sampleCubeFaceLinearRGB bilinearly samples face of t's single-image cubemap layout strictly inside that face's pixel bounds (clamping to face edges so neighboring faces never bleed across seams), returning linear RGB.
+func (t *GPUTexture) sampleCubeFaceLinearRGB(face gpu.CubeFace, u, v float32) math3d.Vec3 {
+	if t == nil || len(t.cpuPixels) == 0 || t.width == 0 || t.height == 0 {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	layout, faceSize, ok := detectPointCookieLayout(int(t.width), int(t.height))
+	if !ok {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	bpp := pixelBytesPerPixel(t.format)
+	if bpp == 0 {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	w, h := int(t.width), int(t.height)
+	if len(t.cpuPixels) < w*h*bpp {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+
+	cu := clamp01(u)
+	cv := clamp01(v)
+	cell := pointCookieFacePlacement(layout, face)
+	if cell.rot180 {
+		cu = 1 - cu
+		cv = 1 - cv
+	}
+
+	fx := float64(cu)*float64(faceSize) - 0.5
+	fy := float64(cv)*float64(faceSize) - 0.5
+	x0 := int(math.Floor(fx))
+	y0 := int(math.Floor(fy))
+	tx := fx - float64(x0)
+	ty := fy - float64(y0)
+	x1 := x0 + 1
+	y1 := y0 + 1
+
+	x0 = min(max(x0, 0), faceSize-1)
+	x1 = min(max(x1, 0), faceSize-1)
+	y0 = min(max(y0, 0), faceSize-1)
+	y1 = min(max(y1, 0), faceSize-1)
+
+	ox := cell.col * faceSize
+	oy := cell.row * faceSize
+
+	srgb := t.format.IsSRGB()
+	if srgb && bpp == 4 {
+		ensureSRGBLUTs()
+	}
+	read := func(x, y int) [3]float64 {
+		off := ((oy+y)*w + (ox + x)) * bpp
+		if srgb && bpp == 4 {
+			return [3]float64{
+				srgbToLinearLUT[t.cpuPixels[off+0]],
+				srgbToLinearLUT[t.cpuPixels[off+1]],
+				srgbToLinearLUT[t.cpuPixels[off+2]],
+			}
+		}
+		switch bpp {
+		case 4:
+			return [3]float64{
+				float64(t.cpuPixels[off+0]) / 255.0,
+				float64(t.cpuPixels[off+1]) / 255.0,
+				float64(t.cpuPixels[off+2]) / 255.0,
+			}
+		case 2:
+			return [3]float64{
+				float64(t.cpuPixels[off+0]) / 255.0,
+				float64(t.cpuPixels[off+1]) / 255.0,
+				0,
+			}
+		default:
+			return [3]float64{
+				float64(t.cpuPixels[off+0]) / 255.0,
+				0,
+				0,
+			}
+		}
+	}
+
+	c00 := read(x0, y0)
+	c10 := read(x1, y0)
+	c01 := read(x0, y1)
+	c11 := read(x1, y1)
+	var out [3]float32
+	for ch := range 3 {
+		top := c00[ch]*(1-tx) + c10[ch]*tx
+		bot := c01[ch]*(1-tx) + c11[ch]*tx
+		out[ch] = float32(top*(1-ty) + bot*ty)
+	}
+	return math3d.Vec3{X: out[0], Y: out[1], Z: out[2]}
+}
+
 type cookieSlot struct {
 	src *GPUTexture
 	gen uint64
 }
 
-// spotCookieAtlas packs up to MaxSpotLights distinct spot projector textures into one 4x2 sRGB RGBA8 atlas texture, caching packed tiles across frames so steady-state updates perform zero texture uploads and zero heap allocations.
+// spotCookieAtlas packs up to MaxSpotLights distinct spot projector textures (in a 4x2 top grid) and up to MaxPointCookieSlots distinct point cubemap projector textures (in 6x1 horizontal strips below the spot grid, allocated lazily on the first point projector) into one shared sRGB RGBA8 atlas texture, caching packed tiles across frames so steady-state updates perform zero texture uploads and zero heap allocations.
 type spotCookieAtlas struct {
 	cx            *core.Scope
 	label         string
 	tileSize      uint32
+	atlasW        uint32
+	atlasH        uint32
 	retained      bool
 	tex           *gpu.Texture
 	sampler       *gpu.Sampler
 	fullAllocated bool
+	cubeAllocated bool
 	epoch         uint64
 	uploads       uint64
 	slots         [MaxSpotLights]cookieSlot
+	pointSlots    [MaxPointCookieSlots]cookieSlot
 	tileScratch   []byte
+	pointScratch  []byte
 	tracked       trackedResourceSet
+}
+
+func (a *spotCookieAtlas) cubeFaceSize() uint32 {
+	if a.tileSize > maxPointCookieFaceSize {
+		return maxPointCookieFaceSize
+	}
+	return a.tileSize
 }
 
 func newSpotCookieAtlas(cx *core.Scope, dev *gpu.Device, tileSize uint32, preallocate, retained bool, label string) (*spotCookieAtlas, error) {
 	if !validCookieTileSize(tileSize) {
 		return nil, fmt.Errorf("%w: cookie tile size %d must be 0 or a power of two in [%d, %d]", ErrInvalidLight, tileSize, MinCookieTileSize, MaxCookieTileSize)
+	}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: disposed scope"}
 	}
 	tileSize = resolveCookieTileSize(tileSize)
 	if label == "" {
@@ -274,7 +1008,7 @@ func newSpotCookieAtlas(cx *core.Scope, dev *gpu.Device, tileSize uint32, preall
 		epoch:    1,
 	}
 	if preallocate {
-		if err := a.allocateFull(dev); err != nil {
+		if err := a.allocateFull(dev, false); err != nil {
 			_ = samp.Close()
 			return nil, err
 		}
@@ -295,6 +1029,8 @@ func newSpotCookieAtlas(cx *core.Scope, dev *gpu.Device, tileSize uint32, preall
 		}
 		dev.WriteTextureMip(tex, 0, 0, []byte{255, 255, 255, 255}, 4)
 		a.tex = tex
+		a.atlasW = 1
+		a.atlasH = 1
 		a.tracked.add(cx, GPUResource{
 			Label:  label + ".dummy",
 			Kind:   GPUResourceTexture,
@@ -306,9 +1042,22 @@ func newSpotCookieAtlas(cx *core.Scope, dev *gpu.Device, tileSize uint32, preall
 	return a, nil
 }
 
-func (a *spotCookieAtlas) allocateFull(dev *gpu.Device) error {
+func (a *spotCookieAtlas) allocateFull(dev *gpu.Device, withCube bool) error {
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if a.cx != nil && a.cx.Disposed() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: disposed scope"}
+	}
 	atlasW := cookieAtlasCols * a.tileSize
 	atlasH := cookieAtlasRows * a.tileSize
+	if withCube {
+		faceSize := a.cubeFaceSize()
+		if cubeW := 6 * faceSize; cubeW > atlasW {
+			atlasW = cubeW
+		}
+		atlasH += MaxPointCookieSlots * faceSize
+	}
 	tex, err := dev.CreateTexture(a.cx, gpu.TextureDesc{
 		Label:     a.label + ".atlas",
 		Dimension: gpu.Dim2D,
@@ -324,14 +1073,27 @@ func (a *spotCookieAtlas) allocateFull(dev *gpu.Device) error {
 	}
 	old := a.tex
 	a.tex = tex
+	a.atlasW = atlasW
+	a.atlasH = atlasH
 	a.fullAllocated = true
+	a.cubeAllocated = withCube
 	a.epoch++
 	a.slots = [MaxSpotLights]cookieSlot{}
+	a.pointSlots = [MaxPointCookieSlots]cookieSlot{}
 	need := int(a.tileSize) * int(a.tileSize) * 4
 	if cap(a.tileScratch) < need {
 		a.tileScratch = make([]byte, need)
 	} else {
 		a.tileScratch = a.tileScratch[:need]
+	}
+	if withCube {
+		faceSize := int(a.cubeFaceSize())
+		pNeed := 6 * faceSize * faceSize * 4
+		if cap(a.pointScratch) < pNeed {
+			a.pointScratch = make([]byte, pNeed)
+		} else {
+			a.pointScratch = a.pointScratch[:pNeed]
+		}
 	}
 	a.tracked.release()
 	a.tracked.add(a.cx, GPUResource{
@@ -347,91 +1109,167 @@ func (a *spotCookieAtlas) allocateFull(dev *gpu.Device) error {
 	return nil
 }
 
-// pack ensures every distinct projector across rigSpots (up to MaxSpotLights) and localLights has a cached tile in a's atlas and returns the atlas UV rects for rigSpots. More than MaxSpotLights distinct projectors return an error wrapping [ErrInvalidLight] rather than shading some spots without their cookie, which the CPU reference would still apply. Steady-state calls with unchanged textures perform zero GPU writes and zero allocations.
-func (a *spotCookieAtlas) pack(dev *gpu.Device, rigSpots []SpotLight, localLights []ClusterLight) (spotUVs [MaxSpotLights]math3d.Vec4, upgraded bool, err error) {
+// pack ensures every distinct spot projector (up to MaxSpotLights) and point cubemap projector (up to MaxPointCookieSlots) across rigPoints, rigSpots, and localLights has cached tiles in a's atlas and returns the atlas UV rects for rigPoints and rigSpots. Exceeding either slot limit returns an error wrapping [ErrInvalidLight] rather than shading some lights without their cookie, which the CPU reference would still apply. Steady-state calls with unchanged textures perform zero GPU writes and zero allocations.
+func (a *spotCookieAtlas) pack(dev *gpu.Device, rigPoints []PointLight, rigSpots []SpotLight, localLights []ClusterLight) (pointUVs [MaxPointLights]math3d.Vec4, spotUVs [MaxSpotLights]math3d.Vec4, upgraded bool, err error) {
 	if a == nil {
-		return spotUVs, false, nil
+		return pointUVs, spotUVs, false, nil
 	}
-	var want [MaxSpotLights]*GPUTexture
-	wantCount := 0
-	overflow := false
-	addWant := func(t *GPUTexture) {
+	var wantSpot [MaxSpotLights]*GPUTexture
+	wantSpotCount := 0
+	spotOverflow := false
+	addWantSpot := func(t *GPUTexture) {
 		if t == nil {
 			return
 		}
-		for i := range wantCount {
-			if want[i] == t {
+		for i := range wantSpotCount {
+			if wantSpot[i] == t {
 				return
 			}
 		}
-		if wantCount >= MaxSpotLights {
-			overflow = true
+		if wantSpotCount >= MaxSpotLights {
+			spotOverflow = true
 			return
 		}
-		want[wantCount] = t
-		wantCount++
+		wantSpot[wantSpotCount] = t
+		wantSpotCount++
+	}
+
+	var wantPoint [MaxPointCookieSlots]*GPUTexture
+	wantPointCount := 0
+	pointOverflow := false
+	addWantPoint := func(t *GPUTexture) {
+		if t == nil {
+			return
+		}
+		for i := range wantPointCount {
+			if wantPoint[i] == t {
+				return
+			}
+		}
+		if wantPointCount >= MaxPointCookieSlots {
+			pointOverflow = true
+			return
+		}
+		wantPoint[wantPointCount] = t
+		wantPointCount++
+	}
+
+	nPt := min(len(rigPoints), MaxPointLights)
+	for i := range nPt {
+		addWantPoint(rigPoints[i].Projector)
 	}
 	nSpot := min(len(rigSpots), MaxSpotLights)
 	for i := range nSpot {
-		addWant(rigSpots[i].Projector)
+		addWantSpot(rigSpots[i].Projector)
 	}
 	for i := range localLights {
-		if localLights[i].Kind == ClusterLightSpot {
-			addWant(localLights[i].Projector)
+		switch localLights[i].Kind {
+		case ClusterLightSpot:
+			addWantSpot(localLights[i].Projector)
+		case ClusterLightPoint:
+			addWantPoint(localLights[i].Projector)
 		}
 	}
-	if overflow {
-		return spotUVs, false, fmt.Errorf("%w: more than %d distinct spot light projector textures are active in one update, and the cookie atlas holds %d", ErrInvalidLight, MaxSpotLights, MaxSpotLights)
+	if spotOverflow {
+		return pointUVs, spotUVs, false, fmt.Errorf("%w: more than %d distinct spot light projector textures are active in one update, and the cookie atlas holds %d", ErrInvalidLight, MaxSpotLights, MaxSpotLights)
 	}
-	if wantCount == 0 {
-		return spotUVs, false, nil
+	if pointOverflow {
+		return pointUVs, spotUVs, false, fmt.Errorf("%w: more than %d distinct point light projector textures are active in one update, and the cookie atlas holds %d", ErrInvalidLight, MaxPointCookieSlots, MaxPointCookieSlots)
+	}
+	if wantSpotCount == 0 && wantPointCount == 0 {
+		return pointUVs, spotUVs, false, nil
 	}
 	if dev == nil {
-		return spotUVs, false, nil
+		return pointUVs, spotUVs, false, nil
 	}
-	if !a.fullAllocated {
-		if err := a.allocateFull(dev); err != nil {
-			return spotUVs, false, err
+	if wantPointCount > 0 && !a.cubeAllocated {
+		if err := a.allocateFull(dev, true); err != nil {
+			return pointUVs, spotUVs, false, err
+		}
+		upgraded = true
+	} else if !a.fullAllocated {
+		if err := a.allocateFull(dev, false); err != nil {
+			return pointUVs, spotUVs, false, err
 		}
 		upgraded = true
 	}
 
-	var keep [MaxSpotLights]bool
-	var matched [MaxSpotLights]bool
-	for wi := range wantCount {
-		t := want[wi]
-		for si := range MaxSpotLights {
-			if a.slots[si].src == t {
-				keep[si] = true
-				matched[wi] = true
-				if a.slots[si].gen != t.cpuGen {
-					a.packTile(dev, si, t)
-					a.slots[si].gen = t.cpuGen
+	if wantSpotCount > 0 {
+		var keep [MaxSpotLights]bool
+		var matched [MaxSpotLights]bool
+		for wi := range wantSpotCount {
+			t := wantSpot[wi]
+			for si := range MaxSpotLights {
+				if a.slots[si].src == t {
+					keep[si] = true
+					matched[wi] = true
+					if a.slots[si].gen != t.cpuGen {
+						a.packTile(dev, si, t)
+						a.slots[si].gen = t.cpuGen
+					}
+					break
 				}
-				break
+			}
+		}
+		for wi := range wantSpotCount {
+			if matched[wi] {
+				continue
+			}
+			t := wantSpot[wi]
+			for si := range MaxSpotLights {
+				if !keep[si] {
+					keep[si] = true
+					a.packTile(dev, si, t)
+					a.slots[si] = cookieSlot{src: t, gen: t.cpuGen}
+					break
+				}
+			}
+		}
+		for i := range nSpot {
+			if rigSpots[i].Projector != nil {
+				spotUVs[i] = a.uvRectFor(rigSpots[i].Projector)
 			}
 		}
 	}
-	for wi := range wantCount {
-		if matched[wi] {
-			continue
+
+	if wantPointCount > 0 {
+		var keep [MaxPointCookieSlots]bool
+		var matched [MaxPointCookieSlots]bool
+		for wi := range wantPointCount {
+			t := wantPoint[wi]
+			for si := range MaxPointCookieSlots {
+				if a.pointSlots[si].src == t {
+					keep[si] = true
+					matched[wi] = true
+					if a.pointSlots[si].gen != t.cpuGen {
+						a.packPointCookie(dev, si, t)
+						a.pointSlots[si].gen = t.cpuGen
+					}
+					break
+				}
+			}
 		}
-		t := want[wi]
-		for si := range MaxSpotLights {
-			if !keep[si] {
-				keep[si] = true
-				a.packTile(dev, si, t)
-				a.slots[si] = cookieSlot{src: t, gen: t.cpuGen}
-				break
+		for wi := range wantPointCount {
+			if matched[wi] {
+				continue
+			}
+			t := wantPoint[wi]
+			for si := range MaxPointCookieSlots {
+				if !keep[si] {
+					keep[si] = true
+					a.packPointCookie(dev, si, t)
+					a.pointSlots[si] = cookieSlot{src: t, gen: t.cpuGen}
+					break
+				}
+			}
+		}
+		for i := range nPt {
+			if rigPoints[i].Projector != nil {
+				pointUVs[i] = a.pointUVRectFor(rigPoints[i].Projector)
 			}
 		}
 	}
-	for i := range nSpot {
-		if rigSpots[i].Projector != nil {
-			spotUVs[i] = a.uvRectFor(rigSpots[i].Projector)
-		}
-	}
-	return spotUVs, upgraded, nil
+	return pointUVs, spotUVs, upgraded, nil
 }
 
 func (a *spotCookieAtlas) packTile(dev *gpu.Device, slot int, src *GPUTexture) {
@@ -457,6 +1295,100 @@ func (a *spotCookieAtlas) packTile(dev *gpu.Device, slot int, src *GPUTexture) {
 		RowsPerImage: a.tileSize,
 	})
 	a.uploads++
+}
+
+func (a *spotCookieAtlas) packPointCookie(dev *gpu.Device, slot int, src *GPUTexture) {
+	faceSize := a.cubeFaceSize()
+	fs := int(faceSize)
+	stripW := 6 * fs
+	need := stripW * fs * 4
+	if cap(a.pointScratch) < need {
+		a.pointScratch = make([]byte, need)
+	} else {
+		a.pointScratch = a.pointScratch[:need]
+	}
+	resamplePointCookieToStrip(a.pointScratch, fs, src)
+
+	originY := cookieAtlasRows*a.tileSize + uint32(slot)*faceSize
+	dev.WriteTextureRegion(gpu.TextureWrite{
+		Texture: a.tex,
+		OriginX: 0,
+		OriginY: originY,
+		Width:   uint32(stripW),
+		Height:  faceSize,
+	}, a.pointScratch, gpu.DataLayout{
+		BytesPerRow:  uint32(stripW) * 4,
+		RowsPerImage: faceSize,
+	})
+	a.uploads++
+}
+
+func resamplePointCookieToStrip(dst []byte, faceSize int, src *GPUTexture) {
+	stripW := 6 * faceSize
+	if src == nil || len(src.cpuPixels) == 0 || src.width == 0 || src.height == 0 {
+		for i := range dst {
+			dst[i] = 255
+		}
+		return
+	}
+	layout, srcFaceSize, ok := detectPointCookieLayout(int(src.width), int(src.height))
+	if !ok {
+		for i := range dst {
+			dst[i] = 255
+		}
+		return
+	}
+	// Fast path: source is already a matching-resolution 6x1 sRGB RGBA8 strip.
+	if layout == pointCookieLayoutStripH && srcFaceSize == faceSize && src.format == gpu.FormatRGBA8UnormSRGB && len(src.cpuPixels) >= stripW*faceSize*4 {
+		copy(dst, src.cpuPixels[:stripW*faceSize*4])
+		return
+	}
+
+	invDenom := float32(1)
+	if faceSize > 1 {
+		invDenom = 1.0 / float32(faceSize-1)
+	}
+	srcW := int(src.width)
+	exactSRGB := srcFaceSize == faceSize && src.format == gpu.FormatRGBA8UnormSRGB && len(src.cpuPixels) >= srcW*int(src.height)*4
+	for f := range gpu.CubeFace(6) {
+		dstFaceX := int(f) * faceSize
+		if exactSRGB {
+			cell := pointCookieFacePlacement(layout, f)
+			ox := cell.col * srcFaceSize
+			oy := cell.row * srcFaceSize
+			for dy := range faceSize {
+				sy := oy + dy
+				if cell.rot180 {
+					sy = oy + (srcFaceSize - 1 - dy)
+				}
+				dstRow := (dy*stripW + dstFaceX) * 4
+				if !cell.rot180 {
+					srcOff := (sy*srcW + ox) * 4
+					copy(dst[dstRow:dstRow+faceSize*4], src.cpuPixels[srcOff:srcOff+faceSize*4])
+				} else {
+					for dx := range faceSize {
+						sx := ox + (srcFaceSize - 1 - dx)
+						srcOff := (sy*srcW + sx) * 4
+						copy(dst[dstRow+dx*4:dstRow+dx*4+4], src.cpuPixels[srcOff:srcOff+4])
+					}
+				}
+			}
+			continue
+		}
+		for dy := range faceSize {
+			v := float32(dy) * invDenom
+			dstRow := (dy*stripW + dstFaceX) * 4
+			for dx := range faceSize {
+				u := float32(dx) * invDenom
+				c := src.sampleCubeFaceLinearRGB(f, u, v)
+				off := dstRow + dx*4
+				dst[off+0] = linearToSRGBByte(float64(c.X))
+				dst[off+1] = linearToSRGBByte(float64(c.Y))
+				dst[off+2] = linearToSRGBByte(float64(c.Z))
+				dst[off+3] = 255
+			}
+		}
+	}
 }
 
 func resampleCookieToTile(dst []byte, tileSize int, src *GPUTexture) {
@@ -510,15 +1442,15 @@ func resampleCookieToTile(dst []byte, tileSize int, src *GPUTexture) {
 }
 
 func (a *spotCookieAtlas) uvRectFor(tex *GPUTexture) math3d.Vec4 {
-	if a == nil || tex == nil || !a.fullAllocated {
+	if a == nil || tex == nil || !a.fullAllocated || a.atlasW == 0 || a.atlasH == 0 {
 		return math3d.Vec4{}
 	}
 	for si := range MaxSpotLights {
 		if a.slots[si].src == tex {
 			col := uint32(si) % cookieAtlasCols
 			row := uint32(si) / cookieAtlasCols
-			atlasW := float32(cookieAtlasCols * a.tileSize)
-			atlasH := float32(cookieAtlasRows * a.tileSize)
+			atlasW := float32(a.atlasW)
+			atlasH := float32(a.atlasH)
 			ox := float32(col * a.tileSize)
 			oy := float32(row * a.tileSize)
 			return math3d.Vec4{
@@ -526,6 +1458,27 @@ func (a *spotCookieAtlas) uvRectFor(tex *GPUTexture) math3d.Vec4 {
 				Y: (oy + 0.5) / atlasH,
 				Z: float32(a.tileSize-1) / atlasW,
 				W: float32(a.tileSize-1) / atlasH,
+			}
+		}
+	}
+	return math3d.Vec4{}
+}
+
+func (a *spotCookieAtlas) pointUVRectFor(tex *GPUTexture) math3d.Vec4 {
+	if a == nil || tex == nil || !a.cubeAllocated || a.atlasW == 0 || a.atlasH == 0 {
+		return math3d.Vec4{}
+	}
+	faceSize := a.cubeFaceSize()
+	atlasW := float32(a.atlasW)
+	atlasH := float32(a.atlasH)
+	for si := range MaxPointCookieSlots {
+		if a.pointSlots[si].src == tex {
+			oy := float32(cookieAtlasRows*a.tileSize + uint32(si)*faceSize)
+			return math3d.Vec4{
+				X: 0,
+				Y: oy / atlasH,
+				Z: float32(faceSize) / atlasW,
+				W: float32(faceSize) / atlasH,
 			}
 		}
 	}
@@ -557,7 +1510,7 @@ func (a *spotCookieAtlas) byteSize() uint64 {
 	if !a.fullAllocated {
 		return 4
 	}
-	return uint64(cookieAtlasCols*a.tileSize) * uint64(cookieAtlasRows*a.tileSize) * 4
+	return uint64(a.atlasW) * uint64(a.atlasH) * 4
 }
 
 func (a *spotCookieAtlas) close() error {

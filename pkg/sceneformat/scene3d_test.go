@@ -1019,6 +1019,29 @@ func TestLightShadowSettingsRoundTripAndValidation(t *testing.T) {
 	if _, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: lamp\n        light:\n          kind: point\n          shadow: {opacity: 2}\n")); err == nil {
 		t.Fatal("expected invalid shadow opacity")
 	}
+
+	// Point lights accept cubemap cookie images and .ies profiles and round-trip losslessly.
+	for _, proj := range []string{"lights/lamp_cube.png", "lights/downlight.ies"} {
+		ptData := []byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: lamp\n        light:\n          kind: point\n          projector: " + proj + "\n")
+		ptScene, err := sceneformat.Parse(ptData)
+		if err != nil {
+			t.Fatalf("Parse point projector %q: %v", proj, err)
+		}
+		if got := ptScene.Layers[0].Objects[0].Light.Projector; got != proj {
+			t.Fatalf("point projector = %q, want %q", got, proj)
+		}
+		enc, err := sceneformat.Encode(ptScene)
+		if err != nil {
+			t.Fatalf("Encode point projector %q: %v", proj, err)
+		}
+		rt, err := sceneformat.Parse(enc)
+		if err != nil {
+			t.Fatalf("round-trip Parse point projector %q: %v", proj, err)
+		}
+		if got := rt.Layers[0].Objects[0].Light.Projector; got != proj {
+			t.Fatalf("round-trip point projector = %q, want %q", got, proj)
+		}
+	}
 }
 
 func TestScene3DSettingsRefuseNonFiniteValuesAtTheirField(t *testing.T) {
@@ -1032,9 +1055,9 @@ func TestScene3DSettingsRefuseNonFiniteValuesAtTheirField(t *testing.T) {
 		"fade dir begin":   {obj("light: {kind: directional, fade: {begin: 10}}"), "layers.0.objects.0.light.fade"},
 		"fade dir length":  {obj("light: {kind: directional, fade: {length: 5}}"), "layers.0.objects.0.light.fade"},
 		"fade dir shadow":  {obj("light: {kind: directional, fade: {shadow: 8}}"), "layers.0.objects.0.light.fade"},
-		"projector path":   {obj("light: {kind: spot, projector: ../cookie.png}"), "layers.0.objects.0.light.projector"},
-		"projector point":  {obj("light: {kind: point, projector: cookie.png}"), "layers.0.objects.0.light.projector"},
-		"projector sun":    {obj("light: {kind: directional, projector: cookie.png}"), "layers.0.objects.0.light.projector"},
+		"projector path":       {obj("light: {kind: spot, projector: ../cookie.png}"), "layers.0.objects.0.light.projector"},
+		"projector point path": {obj("light: {kind: point, projector: ../cookie.png}"), "layers.0.objects.0.light.projector"},
+		"projector sun":        {obj("light: {kind: directional, projector: cookie.png}"), "layers.0.objects.0.light.projector"},
 		"dof":              {obj("camera: {dof: {maxBlur: .nan}}"), "layers.0.objects.0.camera.dof.maxBlur"},
 		"sky rotation":     {"version: 4\nenvironment: {sky: {kind: procedural, rotation: [0, .nan, 0]}}\n", "environment.sky.rotation.1"},
 		"sky horizonCurve": {"version: 4\nenvironment: {sky: {kind: physical, horizonCurve: .nan}}\n", "environment.sky.horizonCurve"},

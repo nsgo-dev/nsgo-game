@@ -28,8 +28,8 @@ const (
 	// MaxPointLights is the maximum number of point lights a [LightRig] encodes into the GPU uniform block.
 	MaxPointLights = 16
 
-	// LightUniformSize is the byte size of the light uniform block that [LightRig.AppendUniformData] and [LightUniforms.Encode] write and [LightWGSL] declares: ambient (16) + counts (16) + MaxDirectionalLights*32 + MaxPointLights*32 + [MaxSpotLights]*48 + dir_masks (16) + point_masks (64) + spot_masks (32) + spot_cookie_vp ([MaxSpotLights]*64) + spot_cookie_uv ([MaxSpotLights]*16) = 1808 bytes.
-	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32 + MaxSpotLights*64 + MaxSpotLights*16
+	// LightUniformSize is the byte size of the light uniform block that [LightRig.AppendUniformData] and [LightUniforms.Encode] write and [LightWGSL] declares: ambient (16) + counts (16) + MaxDirectionalLights*32 + MaxPointLights*32 + [MaxSpotLights]*48 + dir_masks (16) + point_masks (64) + spot_masks (32) + spot_cookie_vp ([MaxSpotLights]*64) + spot_cookie_uv ([MaxSpotLights]*16) + point_cookie_inv_rot (MaxPointLights*16) + point_cookie_uv (MaxPointLights*16) = 2320 bytes.
+	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32 + MaxSpotLights*64 + MaxSpotLights*16 + MaxPointLights*16 + MaxPointLights*16
 
 	// PBRDrawUniformSize is the byte size of the per-draw PBR uniform block that [PBRDrawUniform.Encode]
 	// writes: model (64) + normal_matrix (64) + base_color (16) + pbr_params (16) + emissive (16) + visibility (16) + uv_transform (16) + ext_params (16) = 224 bytes.
@@ -93,6 +93,8 @@ struct LightRigUniform {
 	spot_masks: array<vec4<u32>, 2>,
 	spot_cookie_vp: array<mat4x4<f32>, 8>,
 	spot_cookie_uv: array<vec4<f32>, 8>,
+	point_cookie_inv_rot: array<vec4<f32>, 16>,
+	point_cookie_uv: array<vec4<f32>, 16>,
 }
 
 @group(1) @binding(0) var<uniform> lights: LightRigUniform;
@@ -210,6 +212,69 @@ fn sample_spot_cookie(world_pos: vec3<f32>, cookie_vp: mat4x4<f32>, cookie_uv_re
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
 	let atlas_uv = cookie_uv_rect.xy + uv * cookie_uv_rect.zw;
+	return textureSampleLevel(spot_cookie_atlas, spot_cookie_sampler, atlas_uv, 0.0).rgb;
+}
+
+fn quat_rotate_vec3(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+	let t = 2.0 * cross(q.xyz, v);
+	return v + q.w * t + cross(q.xyz, t);
+}
+
+fn sample_point_cookie(world_dir: vec3<f32>, inv_rot: vec4<f32>, cookie_uv_rect: vec4<f32>) -> vec3<f32> {
+	if (cookie_uv_rect.z <= 0.0 || cookie_uv_rect.w <= 0.0) {
+		return vec3<f32>(1.0, 1.0, 1.0);
+	}
+	let d = quat_rotate_vec3(inv_rot, world_dir);
+	let ax = abs(d.x);
+	let ay = abs(d.y);
+	let az = abs(d.z);
+	var face: f32 = 0.0;
+	var sc: f32 = 0.0;
+	var tc: f32 = 0.0;
+	var ma: f32 = 1.0;
+	if (ax >= ay && ax >= az) {
+		ma = ax;
+		if (d.x >= 0.0) {
+			face = 0.0;
+			sc = -d.z;
+			tc = -d.y;
+		} else {
+			face = 1.0;
+			sc = d.z;
+			tc = -d.y;
+		}
+	} else if (ay >= ax && ay >= az) {
+		ma = ay;
+		if (d.y >= 0.0) {
+			face = 2.0;
+			sc = d.x;
+			tc = d.z;
+		} else {
+			face = 3.0;
+			sc = d.x;
+			tc = -d.z;
+		}
+	} else {
+		ma = az;
+		if (d.z >= 0.0) {
+			face = 4.0;
+			sc = d.x;
+			tc = -d.y;
+		} else {
+			face = 5.0;
+			sc = -d.x;
+			tc = -d.y;
+		}
+	}
+	var uv = vec2<f32>(0.5, 0.5);
+	if (ma >= 1e-12) {
+		uv = clamp(vec2<f32>(0.5 * (sc / ma + 1.0), 0.5 * (tc / ma + 1.0)), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+	}
+	let atlas_dims = max(vec2<f32>(textureDimensions(spot_cookie_atlas)), vec2<f32>(1.0, 1.0));
+	let inv_atlas = vec2<f32>(1.0, 1.0) / atlas_dims;
+	let face_origin = cookie_uv_rect.xy + vec2<f32>(face * cookie_uv_rect.z, 0.0);
+	let face_span = max(cookie_uv_rect.zw - inv_atlas, vec2<f32>(0.0, 0.0));
+	let atlas_uv = face_origin + 0.5 * inv_atlas + uv * face_span;
 	return textureSampleLevel(spot_cookie_atlas, spot_cookie_sampler, atlas_uv, 0.0).rgb;
 }
 
@@ -345,7 +410,12 @@ const lightShadingWGSL = `fn shade_pbr_layered_spots_ao(world_pos: vec3<f32>, no
 				pvis = point0_vis;
 			}
 			if (ndotl > 0.0) {
-				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * atten * ndotl * pvis);
+				if (lights.point_cookie_uv[pi_idx].z > 0.0) {
+					let cookie = sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]);
+					lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * cookie * (atten * ndotl * pvis));
+				} else {
+					lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (pl.color.xyz * atten * ndotl * pvis);
+				}
 			}
 		}
 	}
@@ -440,7 +510,12 @@ fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, co
 				pvis = point0_vis;
 			}
 			if (ndotl > 0.0) {
-				lo = lo + pbr_brdf_clearcoat(n, nc, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (pl.color.xyz * atten * ndotl * pvis);
+				if (lights.point_cookie_uv[pi_idx].z > 0.0) {
+					let cookie = sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]);
+					lo = lo + pbr_brdf_clearcoat(n, nc, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (pl.color.xyz * cookie * (atten * ndotl * pvis));
+				} else {
+					lo = lo + pbr_brdf_clearcoat(n, nc, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (pl.color.xyz * atten * ndotl * pvis);
+				}
 			}
 		}
 	}
@@ -760,6 +835,10 @@ type PointLight struct {
 	// ShadowMask selects which object render layers cast shadows for this light.
 	// Zero defaults to [scene3d.LayerAll] (#1370).
 	ShadowMask uint32
+	// Rotation is the optional world-space orientation of the point light (unit quaternion; zero defaults to identity), orienting [PointLight.Projector] cubemap cookies in the light's local frame.
+	Rotation math3d.Quat
+	// Projector is an optional cubemap cookie texture (6x1 or 1x6 strip, or 4x3 or 3x4 cross) uploaded with [TextureUpload.Projector] (or via [UploadPointCookieCubemap], [UploadPointCookieFaces], or [UploadPointCookieIES]). Its linear RGB multiplies the point light's radiance; nil leaves the light unprojected.
+	Projector *GPUTexture
 }
 
 // EffectiveLightMask returns l.LightMask, defaulting zero to [scene3d.LayerAll].
@@ -768,8 +847,9 @@ func (l PointLight) EffectiveLightMask() uint32 { return EffectiveLightMask(l.Li
 // EffectiveShadowMask returns l.ShadowMask, defaulting zero to [scene3d.LayerAll].
 func (l PointLight) EffectiveShadowMask() uint32 { return EffectiveLightMask(l.ShadowMask) }
 
-// Validate reports whether l has a finite position, finite non-negative color channels, and finite
-// non-negative intensity and range. Every error wraps [ErrInvalidLight].
+// Validate reports whether l has a finite position, finite non-negative color channels, finite
+// non-negative intensity and range, a valid Rotation (zero or finite non-zero), and a valid cubemap
+// Projector when set. Every error wraps [ErrInvalidLight].
 func (l PointLight) Validate() error {
 	if !finite3(l.Position) {
 		return fmt.Errorf("%w: point light position must be finite", ErrInvalidLight)
@@ -782,6 +862,20 @@ func (l PointLight) Validate() error {
 	}
 	if !finite(l.Range) || l.Range < 0 {
 		return fmt.Errorf("%w: point light range must be finite and non-negative", ErrInvalidLight)
+	}
+	if err := validatePointRotation(l.Rotation); err != nil {
+		return err
+	}
+	if l.Projector != nil {
+		if !l.Projector.Valid() {
+			return fmt.Errorf("%w: point light projector texture is not valid", ErrInvalidLight)
+		}
+		if !l.Projector.hasCookiePixels() {
+			return fmt.Errorf("%w: point light projector texture has no CPU pixels; upload it with TextureUpload.Projector", ErrInvalidLight)
+		}
+		if err := ValidatePointCookieDimensions(int(l.Projector.width), int(l.Projector.height)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -936,6 +1030,10 @@ type LightUniforms struct {
 	SpotCookieVP [MaxSpotLights]math3d.Mat4
 	// SpotCookieUV holds each spot light's cookie atlas UV rect (uMin, vMin, uSpan, vSpan), or zero when unprojected.
 	SpotCookieUV [MaxSpotLights]math3d.Vec4
+	// PointCookieInvRot holds the unit inverse world rotation quaternion (x, y, z, w) for each active point light with a Projector.
+	PointCookieInvRot [MaxPointLights]math3d.Vec4
+	// PointCookieUV holds each point light's cubemap cookie atlas strip rect (uBase, vBase, faceStrideU, faceStrideV), or zero when unprojected.
+	PointCookieUV [MaxPointLights]math3d.Vec4
 }
 
 // NewLightUniforms validates rig and packs it into a GPU-ready [LightUniforms].
@@ -978,6 +1076,9 @@ func packLightUniforms(rig LightRig) LightUniforms {
 		u.Point[i] = GPUPointLight{
 			PositionRange: math3d.Vec4{X: pl.Position.X, Y: pl.Position.Y, Z: pl.Position.Z, W: pl.Range},
 			Color:         math3d.Vec4{X: col.X, Y: col.Y, Z: col.Z, W: pl.Intensity},
+		}
+		if pl.Projector != nil {
+			u.PointCookieInvRot[i] = math3d.Vec4(pointCookieInvRot(pl.Rotation))
 		}
 	}
 
@@ -1073,6 +1174,14 @@ func (u *LightUniforms) Encode(dst []byte) []byte {
 		putVec4(dst[off:], u.SpotCookieUV[i])
 		off += 16
 	}
+	for i := range MaxPointLights {
+		putVec4(dst[off:], u.PointCookieInvRot[i])
+		off += 16
+	}
+	for i := range MaxPointLights {
+		putVec4(dst[off:], u.PointCookieUV[i])
+		off += 16
+	}
 	return dst
 }
 
@@ -1131,15 +1240,24 @@ func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts Ligh
 			break
 		}
 	}
+	if !hasCookie {
+		for i := range min(len(initial.Point), MaxPointLights) {
+			if initial.Point[i].Projector != nil {
+				hasCookie = true
+				break
+			}
+		}
+	}
 	cookies, err := newSpotCookieAtlas(cx, dev, opts.CookieTileSize, hasCookie, opts.Retained, label+".cookies")
 	if err != nil {
 		return nil, err
 	}
-	spotUVs, _, err := cookies.pack(dev, initial.Spot, nil)
+	pointUVs, spotUVs, _, err := cookies.pack(dev, initial.Point, initial.Spot, nil)
 	if err != nil {
 		_ = cookies.close()
 		return nil, err
 	}
+	u.PointCookieUV = pointUVs
 	u.SpotCookieUV = spotUVs
 
 	b := &GPULightBuffer{cx: cx, dev: dev, label: label, retained: opts.Retained, cookies: cookies}
@@ -1223,7 +1341,7 @@ func (b *GPULightBuffer) Update(dev *gpu.Device, rig LightRig) error {
 	if target == nil {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	spotUVs, upgraded, err := b.cookies.pack(target, rig.Spot, nil)
+	pointUVs, spotUVs, upgraded, err := b.cookies.pack(target, rig.Point, rig.Spot, nil)
 	if err != nil {
 		return err
 	}
@@ -1246,6 +1364,7 @@ func (b *GPULightBuffer) Update(dev *gpu.Device, rig LightRig) error {
 			_ = old.Close()
 		}
 	}
+	u.PointCookieUV = pointUVs
 	u.SpotCookieUV = spotUVs
 	target.WriteBuffer(b.buf, 0, u.Encode(b.scratch[:]))
 	return nil
@@ -2206,17 +2325,29 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		if ndotl > 0 {
 			brdf := EvaluatePBR(n, v, l, mat)
 			rad := pl.Color.Scale(pl.Intensity * atten * ndotl * pvis)
+			if pl.Projector != nil {
+				cookie := EvaluatePointCookie(pl, worldPos)
+				rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
+			}
 			lo.X += brdf.X * rad.X
 			lo.Y += brdf.Y * rad.Y
 			lo.Z += brdf.Z * rad.Z
 		} else if ndotl < 0 && hasBacklight {
 			rad := pl.Color.Scale(pl.Intensity * atten * (-ndotl) * pvis)
+			if pl.Projector != nil {
+				cookie := EvaluatePointCookie(pl, worldPos)
+				rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
+			}
 			lo.X += invPiBacklight.X * rad.X
 			lo.Y += invPiBacklight.Y * rad.Y
 			lo.Z += invPiBacklight.Z * rad.Z
 		}
 		if ssA > 0 {
 			rad := pl.Color.Scale(pl.Intensity * atten * subsurfaceTerm(ndotl, ssWrap) * pvis)
+			if pl.Projector != nil {
+				cookie := EvaluatePointCookie(pl, worldPos)
+				rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
+			}
 			lo.X += ssColor.X * rad.X
 			lo.Y += ssColor.Y * rad.Y
 			lo.Z += ssColor.Z * rad.Z
