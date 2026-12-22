@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/startuptime"
+	"github.com/nsgo-dev/nsgo-game/pkg/lfs"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/audio"
@@ -1385,6 +1386,11 @@ func (g *Group) startImage(gen uint64, loadCtx context.Context, readFn func(cont
 	}
 	g.m.postWithCleanup(nil, func() {
 		if !g.isActive(gen) {
+			return
+		}
+		// Inline bytes are decoded only when drawn, so an unfetched Git LFS pointer embedded in the binary has to be caught here.
+		if lfsErr := lfs.ContentErrorFile(spec.img.URI, spec.img.Data); lfsErr != nil {
+			g.failLoad(gen, fmt.Errorf("assets: image %q: %w", spec.name, lfsErr))
 			return
 		}
 		g.images[spec.name] = spec.img

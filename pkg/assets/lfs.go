@@ -15,8 +15,8 @@ func (m *Manager) explainDecodeFailure(ctx context.Context, readFn func(context.
 	}
 	go func() {
 		var lfsErr error
-		if head, err := readFn(ctx, uri); err == nil {
-			lfsErr = lfs.ContentErrorFile(uri, head)
+		if read, err := readFn(ctx, uri); err == nil {
+			lfsErr = lfs.ContentErrorFile(uri, read)
 		}
 		m.postWithCleanup(nil, func() { report(lfsErr) })
 	}()

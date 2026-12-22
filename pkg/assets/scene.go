@@ -601,6 +601,10 @@ func loadSceneAtlasDepWithRead(
 		if err != nil {
 			return nil, 0, sceneAtlasPaths{}, fmt.Errorf("%s: meta.image %q: %w", jsonPath, imgPath, err)
 		}
+		// The page is kept as bytes and decoded only when drawn, so an unfetched Git LFS pointer has to be caught here.
+		if lfsErr := lfs.ContentErrorFile(imgPath, imgData); lfsErr != nil {
+			return nil, 0, sceneAtlasPaths{}, fmt.Errorf("%s: meta.image: %w", jsonPath, lfsErr)
+		}
 		img = core.ImageSource{
 			URI:  sceneAssetURI(sceneURI, imgPath),
 			Data: imgData,
@@ -661,12 +665,21 @@ func (s *groupSceneState) startSceneImageDep(gen uint64, loadCtx context.Context
 	g := s.g
 	go func() {
 		data, err := g.readSceneFile(loadCtx, gen, readFn, caps, spec.name, sd.sceneURI, sd.depPath, sd.scenes)
+		// The image is kept as bytes and decoded only when drawn, so an unfetched Git LFS pointer has to be caught here; the error already starts with the path the scene names it by.
+		var lfsErr error
+		if err == nil {
+			lfsErr = lfs.ContentErrorFile(sd.depPath, data)
+		}
 		g.m.postWithCleanup(nil, func() {
 			if !g.isActive(gen) {
 				return
 			}
 			if err != nil {
 				g.failLoad(gen, fmt.Errorf("assets: image %q: %w", sd.depPath, err))
+				return
+			}
+			if lfsErr != nil {
+				g.failLoad(gen, lfsErr)
 				return
 			}
 			g.images[sd.depPath] = core.ImageSource{URI: spec.uri, Data: data}
