@@ -173,11 +173,26 @@ func (rt *rayTracer) sampleSphereLight(i int, pos math3d.Vec3, rng *texelRNG) (a
 	return areaSample{toLight: dir, dist: dist, distSq: 1, cosEmit: 1, window: window, area: float32(1 / pdf), tint: s.cookie, tinted: s.tinted}, true
 }
 
-// sphereLightAlong returns the radiance of sphere light i when ray r reaches it before tMax, weighted against directLight's sampling of it by the power heuristic when bsdfPdf is the density r was sampled with.
-func (rt *rayTracer) sphereLightAlong(i int, r Ray, tMax, bsdfPdf float32) math3d.Vec3 {
+// shapedLightsAlong returns the radiance of the lights areaLightsAlong leaves out that ray r reaches between tMin and tMax: the point and spot lights with a Radius, unless skipSpheres is set, and the area lights with a narrowed Spread. They are weighted against directLight's sampling of them by the power heuristic when bsdfPdf is the density r was sampled with, so r starts where that sampling was done.
+func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, skipSpheres bool) math3d.Vec3 {
+	var out math3d.Vec3
+	tMin = max(tMin, shadowTMin)
+	for i := range rt.lights {
+		l := &rt.lights[i]
+		if l.isSphere() && !skipSpheres {
+			out = out.Add(rt.sphereLightAlong(i, r, tMin, tMax, bsdfPdf))
+		} else if l.narrowed() {
+			out = out.Add(l.spreadLightAlong(r, tMin, tMax, bsdfPdf))
+		}
+	}
+	return out
+}
+
+// sphereLightAlong is shapedLightsAlong for sphere light i.
+func (rt *rayTracer) sphereLightAlong(i int, r Ray, tMin, tMax, bsdfPdf float32) math3d.Vec3 {
 	l := &rt.lights[i]
 	t, ok := l.sphereDistance(r.Origin, r.Dir, false)
-	if !ok || !(t > shadowTMin) || t >= tMax {
+	if !ok || !(t > tMin) || t >= tMax {
 		return math3d.Vec3{}
 	}
 	s, ok := rt.viewSphereLight(i, r.Origin)
@@ -196,6 +211,43 @@ func (rt *rayTracer) sphereLightAlong(i int, r Ray, tMax, bsdfPdf float32) math3
 		return math3d.Vec3{}
 	}
 	return c
+}
+
+// spreadLightAlong is shapedLightsAlong for area light l, whose Spread is narrowed.
+func (l *StaticLight) spreadLightAlong(r Ray, tMin, tMax, bsdfPdf float32) math3d.Vec3 {
+	if l.Intensity <= 0 || !(l.Width > 0) || !(l.Height > 0) {
+		return math3d.Vec3{}
+	}
+	dir, right := areaLightAxes(l.Direction, l.Right)
+	up := right.Cross(dir)
+	cosEmit := -dir.Dot(r.Dir)
+	rel := r.Origin.Sub(l.Position)
+	a, b, height := rel.Dot(right), rel.Dot(up), rel.Dot(dir)
+	if !(cosEmit > 1e-6) || !(height > 0) {
+		return math3d.Vec3{}
+	}
+	t := height / cosEmit
+	if !(t > tMin) || t >= tMax || !l.areaContains(a+t*r.Dir.Dot(right), b+t*r.Dir.Dot(up)) {
+		return math3d.Vec3{}
+	}
+	region, ok := l.spreadRegion(a, b, height)
+	if !ok || cosEmit < region.cosMin {
+		return math3d.Vec3{}
+	}
+	w := float32(1)
+	if bsdfPdf > 0 {
+		w = powerHeuristic(bsdfPdf, t*t/(region.area*cosEmit))
+	}
+	return l.Color.Scale(l.Intensity / l.areaSize() * l.rangeWindowAt(a, b, height) * w)
+}
+
+// rangeWindowAt returns area light l's Range window at a point at offsets (a, b) along the light's axes and height above its plane, evaluated at the closest point of the shape.
+func (l *StaticLight) rangeWindowAt(a, b, height float32) float32 {
+	if l.Range <= 0 {
+		return 1
+	}
+	ca, cb := l.areaClosest(a, b)
+	return pointRangeWindow(math3d.Vec3{X: ca - a, Y: cb - b, Z: height}.Len(), l.Range)
 }
 
 // spreadRegion is the part of an area light that a Spread narrower than its half-space lets a point see, and that light sampling draws from: the shape itself, or when it is smaller the box around the circle the cone cuts out of the light's plane, clipped to the shape's own box.
@@ -245,13 +297,9 @@ func sampleSpreadLight(l *StaticLight, pos math3d.Vec3, rng *texelRNG) (areaSamp
 	if !ok {
 		return areaSample{}, false
 	}
-	window := float32(1)
-	if l.Range > 0 {
-		ca, cb := l.areaClosest(pa, pb)
-		window = pointRangeWindow(math3d.Vec3{X: ca - pa, Y: cb - pb, Z: height}.Len(), l.Range)
-		if window <= 0 {
-			return areaSample{}, false
-		}
+	window := l.rangeWindowAt(pa, pb, height)
+	if window <= 0 {
+		return areaSample{}, false
 	}
 	var a, b float32
 	if region.boxed {

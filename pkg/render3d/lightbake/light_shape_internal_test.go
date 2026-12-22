@@ -541,3 +541,72 @@ func TestCameraGPUShapedLights(t *testing.T) {
 		}
 	}
 }
+
+// TestShapedLightsThroughEffectSurfaces checks that surfaces which blend into what lies behind them without changing it, one of them through the middle of the sphere, change nothing: a sampled ray is weighed from the point it left, not from where it last crossed one, and counts a sphere once.
+func TestShapedLightsThroughEffectSurfaces(t *testing.T) {
+	area := StaticLight{Kind: LightArea, Position: math3d.Vec3{Z: 1.4}, Direction: math3d.Vec3{Z: -1}, Right: math3d.Vec3{X: 1}, Width: 2, Height: 2, Color: math3d.Vec3One(), Intensity: 4, Range: 2, Spread: 1}
+	sphere := pointAt(math3d.Vec3{Z: 1.2}, 0.6)
+	sphere.Range = 2
+	invisible := Material{AlphaMode: render3d.AlphaBlend, Blend: scenemodel.MaterialBlendAdd, Unlit: true, DoubleSided: true}
+	for name, light := range map[string]StaticLight{"sphere": sphere, "area": area} {
+		scene := shapeFloor(Material{BaseColor: math3d.Vec3One(), Metallic: 1, Roughness: 0.4}, light)
+		opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 256, Bounces: 1}
+		cam := floorCamera(0, 0.4, 0.1, 0.1)
+		want := meanY(renderShape(t, scene, cam, opts))
+		for _, z := range []float32{0.5, 1.2} {
+			scene.Meshes = append(scene.Meshes, StaticMesh{Object: "effect", Mesh: cameraQuad(20), World: math3d.Translate(math3d.Vec3{Z: z}), Material: invisible})
+		}
+		if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || math.Abs(got/want-1) > 0.005 {
+			t.Errorf("%s: radiance %.5f behind invisible effect surfaces, want %.5f", name, got, want)
+		}
+	}
+}
+
+// TestSphereLightThroughInvisibleGlass checks that glass with an IOR of 1, whose shadow rays lose nothing, leaves a floor's light unchanged with TransmissiveShadows, although no path adds the sphere behind it.
+func TestSphereLightThroughInvisibleGlass(t *testing.T) {
+	scene := shapeFloor(matteWhite(), pointAt(math3d.Vec3{Z: 2}, 1.2))
+	cam := floorCamera(0, 0.25, 0.2, 0.2)
+	opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 256, Bounces: 3, TransmissiveShadows: true}
+	want := meanY(renderShape(t, scene, cam, opts))
+	pane := glassPane(t)
+	pane.Material.IOR = 1
+	scene.Meshes = append(scene.Meshes, pane)
+	if got := meanY(renderShape(t, scene, cam, opts)); math.Abs(got/want-1) > 0.02 {
+		t.Errorf("floor radiance %.5f through invisible glass, want %.5f", got, want)
+	}
+}
+
+// TestSphereLightReflectedInsideGlass checks that light a pane reflects off its far face, which no shadow ray carries, still counts with TransmissiveShadows: the floor sees the sphere only by reflection in the pane, so nothing lies behind glass and the option must change nothing.
+func TestSphereLightReflectedInsideGlass(t *testing.T) {
+	pane := glassPane(t)
+	pane.Material.IOR = 3
+	wall := StaticMesh{Object: "wall", Mesh: cameraQuad(20), World: math3d.Translate(math3d.Vec3{X: 0.5, Z: -19.7}).Mul(math3d.RotateY(math.Pi / 2)), Material: Material{Roughness: 1, IOR: 1, DoubleSided: true}}
+	scene := shapeFloor(matteWhite(), pointAt(math3d.Vec3{X: 1, Z: 0.05}, 0.4))
+	scene.Meshes = append(scene.Meshes, pane, wall)
+	cam := floorCamera(0, 0.25, 0.1, 0.1)
+	opts := CameraRenderOptions{Width: 32, Height: 32, Samples: 256, Bounces: 4}
+	want := meanY(renderShape(t, scene, cam, opts))
+	opts.TransmissiveShadows = true
+	if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || math.Abs(got/want-1) > 0.03 {
+		t.Errorf("reflected radiance %.5f with TransmissiveShadows, want %.5f", got, want)
+	}
+}
+
+// TestSphereLightOnRandomWalkSubsurface checks that a radius keeps the light a random-walk subsurface sphere scatters.
+func TestSphereLightOnRandomWalkSubsurface(t *testing.T) {
+	ball, err := scenemodel.PrimitiveMesh("sphere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func(radius float32, direct bool) float64 {
+		scene := &Scene{Meshes: []StaticMesh{{Object: "ball", Mesh: ball, World: math3d.Mat4Identity(), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1, IOR: 1.4, Subsurface: render3d.SubsurfaceFeature{Amount: 1, Radius: 0.1, Color: [3]float32{1, 1, 1}}}}}, Lights: []StaticLight{pointAt(math3d.Vec3{X: 1, Z: 3}, radius)}}
+		return meanY(renderShape(t, scene, floorCamera(0, 2, 0.6, 0.6), CameraRenderOptions{Width: 24, Height: 24, Samples: 256, Bounces: 1, DirectOnly: direct, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}))
+	}
+	for _, direct := range []bool{false, true} {
+		hard, soft := render(0, direct), render(0.5, direct)
+		t.Logf("DirectOnly %v: %.5f without a radius, %.5f with", direct, hard, soft)
+		if !(hard > 0) || math.Abs(soft/hard-1) > 0.03 {
+			t.Errorf("DirectOnly %v: radiance %.5f with a radius, %.5f without", direct, soft, hard)
+		}
+	}
+}

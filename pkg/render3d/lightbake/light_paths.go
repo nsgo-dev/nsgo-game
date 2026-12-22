@@ -303,7 +303,7 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 			continue
 		}
 		one := rayTracer{lights: rt.lights[i : i+1]}
-		if c := one.areaLightsAlong(r, inf, bsdfPdf, false); c != (math3d.Vec3{}) {
+		if c := one.areaLightsAlong(r, inf, bsdfPdf); c != (math3d.Vec3{}) {
 			dir, _ := areaLightAxes(l.Direction, l.Right)
 			vis := seen(l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir))
 			area = area.Add(mulVec3(c, vis))
