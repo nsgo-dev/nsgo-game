@@ -31,4 +31,4 @@ Status: implemented
 
 ## Verification
 
-`specular_internal_test.go` covers the defaults' bits, a factor a millionth below 1 against the default through every option, `EvaluatePBR` layer by layer, the sphere highlight, white furnaces for an opaque plane and a glass ball, light against BSDF sampling with and without a normal map, textures, shadow rays and photons, worker counts, plan replay, the GPU modes and refusals.
+`specular_internal_test.go` covers the defaults' bits, a factor a millionth below 1 against the default through every option, `EvaluatePBR` layer by layer, the sphere highlight, white furnaces for an opaque plane and a glass ball, the reflection and tint on the way out of a glass box against their closed form, light against BSDF sampling with and without a normal map, textures, shadow rays and photons, worker counts, plan replay, the GPU modes and refusals.
