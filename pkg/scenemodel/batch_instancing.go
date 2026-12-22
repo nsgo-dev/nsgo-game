@@ -270,6 +270,7 @@ func (r *Renderer) BeginFrame() {
 	r.beginSkyPMREMFrame()
 	r.beginFramePointClouds()
 	r.beginSurfaceMapsFrame()
+	r.beginFrameClip()
 }
 
 func (r *Renderer) flushRetiredBatchBuffers() error {
@@ -368,7 +369,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 		}
 	}
 	pr := r.partRecordFor(rd.ID)
-	if pr == nil || pr.part == nil || pr.drawable == nil || pr.trans {
+	if pr == nil || pr.part == nil || pr.drawable == nil || pr.trans || r.partNeedsClip(pr) {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if pr.part.Material.Blend != MaterialBlendNormal {

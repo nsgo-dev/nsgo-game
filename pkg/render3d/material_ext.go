@@ -740,6 +740,8 @@ type ExtendedMaterialPipelineOptions struct {
 	ReversedZ bool
 	// Retained keeps a CPU shadow copy of the pipeline across GPU device loss.
 	Retained bool
+	// ClipPlanesLayout, when set, binds a [GPUClipPlanes] layout at the next free bind group slot (group 2 or 3; cannot be combined with both LightLayout and TransmissionLayout due to the 4-group limit) and discards world-space clipped fragments. Zero overhead when nil.
+	ClipPlanesLayout *gpu.BindGroupLayout
 }
 
 // NewExtendedMaterialPipeline compiles the extended PBR shader variant matching opts and creates a render pipeline taking [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (0), and matLayout ([ExtendedMaterialDefaults.Layout]) at [MaterialGroup] (1), with optional [GPULightBuffer] at [ExtendedLightGroup] (2) and/or [TransmissionBackground] at group 2 or [TransmissionBackgroundGroup] (3).
@@ -790,6 +792,20 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 			src = extendedMaterialLinearWGSL
 		}
 	}
+	if opts.ClipPlanesLayout != nil {
+		if !opts.ClipPlanesLayout.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid clip planes bind group layout"}
+		}
+		if len(layouts) >= 4 {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: ClipPlanesLayout cannot be combined with both LightLayout and TransmissionLayout (4 bind group limit)"}
+		}
+		clipped, err := materialWithClipPlanes(src, uint32(len(layouts)))
+		if err != nil {
+			return nil, err
+		}
+		src = clipped
+		layouts = append(layouts, opts.ClipPlanesLayout)
+	}
 
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
@@ -815,6 +831,9 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 		}
 		if opts.TransmissionLayout != nil {
 			label += ".transmission"
+		}
+		if opts.ClipPlanesLayout != nil {
+			label += ".clip"
 		}
 		if opts.LinearOutput {
 			label += ".linear"

@@ -1465,6 +1465,8 @@ type ToonPipelineOptions struct {
 	SkinLayout *gpu.BindGroupLayout
 	// Retained opts the pipeline into automatic recreation after a GPU device loss.
 	Retained bool
+	// ClipPlanesLayout, when set, binds a [GPUClipPlanes] layout at bind group 3 (cannot be combined with SkinLayout) and discards world-space clipped fragments. Zero overhead when nil.
+	ClipPlanesLayout *gpu.BindGroupLayout
 }
 
 // toonPipelineShape returns the WGSL source, the bind group layouts and the vertex layout of a toon pipeline: static, or skinned when opts.SkinLayout is set.
@@ -1482,6 +1484,20 @@ func NewToonPipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOptions) 
 		return nil, err
 	}
 	src, layouts, vertexLayout := toonPipelineShape(opts, ToonWGSL, ToonSkinnedWGSL)
+	if opts.ClipPlanesLayout != nil {
+		if !opts.ClipPlanesLayout.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid clip planes bind group layout"}
+		}
+		if opts.SkinLayout != nil {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: toon clip planes share bind group 3 with SkinLayout"}
+		}
+		var err error
+		src, err = toonWithClipPlanes(src, uint32(len(layouts)))
+		if err != nil {
+			return nil, err
+		}
+		layouts = append(layouts, opts.ClipPlanesLayout)
+	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile toon shader: %w", err)
@@ -1525,6 +1541,20 @@ func NewToonOutlinePipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOp
 		return nil, err
 	}
 	src, layouts, vertexLayout := toonPipelineShape(opts, ToonOutlineWGSL, ToonSkinnedOutlineWGSL)
+	if opts.ClipPlanesLayout != nil {
+		if !opts.ClipPlanesLayout.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid clip planes bind group layout"}
+		}
+		if opts.SkinLayout != nil {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: toon clip planes share bind group 3 with SkinLayout"}
+		}
+		var err error
+		src, err = toonWithClipPlanes(src, uint32(len(layouts)))
+		if err != nil {
+			return nil, err
+		}
+		layouts = append(layouts, opts.ClipPlanesLayout)
+	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile toon outline shader: %w", err)

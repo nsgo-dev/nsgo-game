@@ -481,6 +481,7 @@ func (a *SpotShadowAtlas) Update(dev *gpu.Device, lights []SpotLight) error {
 	}
 	a.uniforms = u
 	a.updated = true
+	a.res.cutout.resetClipSlots()
 	dev.WriteBuffer(a.res.uniformBuf, 0, a.uniforms.Encode(a.uniformBytes[:]))
 	return nil
 }
@@ -498,6 +499,7 @@ func (a *SpotShadowAtlas) UpdateUniform(dev *gpu.Device, u SpotShadowAtlasUnifor
 	}
 	a.uniforms = u
 	a.updated = true
+	a.res.cutout.resetClipSlots()
 	dev.WriteBuffer(a.res.uniformBuf, 0, a.uniforms.Encode(a.uniformBytes[:]))
 	return nil
 }

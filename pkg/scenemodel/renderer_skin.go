@@ -1636,13 +1636,26 @@ func (r *Renderer) ensureGPUSkinBoneLayout() (*gpu.BindGroupLayout, error) {
 }
 
 func (r *Renderer) ensurePartGPUSkinDrawGroup(s *partSkinState, pd *partDraw, slot int) (*gpu.BindGroup, error) {
+	return r.ensurePartGPUSkinDrawGroupWithClip(s, pd, slot, false)
+}
+
+func (r *Renderer) ensurePartGPUSkinDrawGroupWithClip(s *partSkinState, pd *partDraw, slot int, clip bool) (*gpu.BindGroup, error) {
 	if slot < 0 || slot >= len(s.skinDraw) {
 		slot = 0
+	}
+	drawBuf := pd.drawBuf
+	drawSize := uint64(render3d.PBRDrawUniformSize)
+	if clip {
+		if pd.clip == nil || pd.clip.drawBuf == nil {
+			return nil, errors.New("scenemodel: missing clip draw uniform buffer for skinned part")
+		}
+		drawBuf = pd.clip.drawBuf
+		drawSize = sceneClipDrawUniformSize
 	}
 	c := &s.skinDraw[slot]
 	gen := s.boneTex.TextureGeneration()
 	if c.bg != nil && c.bg.Valid() &&
-		c.drawBuf == pd.drawBuf &&
+		c.drawBuf == drawBuf &&
 		c.probeBuf == pd.probeBuf &&
 		c.tex0 == pd.tex0 &&
 		c.tex1 == pd.tex1 &&
@@ -1658,7 +1671,7 @@ func (r *Renderer) ensurePartGPUSkinDrawGroup(s *partSkinState, pd *partDraw, sl
 		Label:  r.label + ".skin_draw.bg",
 		Layout: layout,
 		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: pd.drawBuf, Size: render3d.PBRDrawUniformSize},
+			{Binding: 0, Buffer: drawBuf, Size: drawSize},
 			{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
 			{Binding: 2, Texture: pd.tex0},
 			{Binding: 3, Texture: pd.tex1},
@@ -1676,7 +1689,7 @@ func (r *Renderer) ensurePartGPUSkinDrawGroup(s *partSkinState, pd *partDraw, sl
 	}
 	*c = gpuSkinDrawCache{
 		bg:       bg,
-		drawBuf:  pd.drawBuf,
+		drawBuf:  drawBuf,
 		probeBuf: pd.probeBuf,
 		tex0:     pd.tex0,
 		tex1:     pd.tex1,
@@ -1900,7 +1913,8 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 	if rd.LODSecondary {
 		drawSlot = 1
 	}
-	drawBG, err := r.ensurePartGPUSkinDrawGroup(s, pd, drawSlot)
+	clip := r.partNeedsClip(pr)
+	drawBG, err := r.ensurePartGPUSkinDrawGroupWithClip(s, pd, drawSlot, clip)
 	if err != nil || drawBG == nil {
 		return
 	}
@@ -1908,8 +1922,15 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 	if isNormal {
 		matGroup = mat.normal.group
 	}
+	drawPipe := r.blendPipeline(pipe, pr.part.Material.Blend)
+	if clip {
+		drawPipe = r.clippedPipeline(drawPipe)
+	}
+	if drawPipe == nil {
+		return
+	}
 	st.setLightGroup(pass, r.sceneGroup)
-	st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
+	st.setPipeline(pass, drawPipe)
 	s.boneTex.MarkBound()
 	pass.SetBindGroup(render3d.PBRDrawGroup, drawBG, s.boneTex.DynamicOffset())
 	pass.SetBindGroup(BaseColorGroup, matGroup)

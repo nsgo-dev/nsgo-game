@@ -732,14 +732,16 @@ struct ShadowCutoutCaster {
 
 @vertex
 fn vs_shadow_cutout(in: ShadowCutoutVertexIn) -> ShadowCutoutVertexOut {
-	let clip = csm_cascade.light_view_proj * (cutout_caster.world * vec4<f32>(in.pos, 1.0));
-	return shadow_cutout_vertex(clip, in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
+	let world = cutout_caster.world * vec4<f32>(in.pos, 1.0);
+	let clip = csm_cascade.light_view_proj * world;
+	return shadow_cutout_vertex(clip, world.xyz, in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
 }
 
 @vertex
 fn vs_shadow_cutout_colored(in: ShadowCutoutColoredVertexIn) -> ShadowCutoutVertexOut {
-	let clip = csm_cascade.light_view_proj * (cutout_caster.world * vec4<f32>(in.pos, 1.0));
-	return shadow_cutout_vertex(clip, in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
+	let world = cutout_caster.world * vec4<f32>(in.pos, 1.0);
+	let clip = csm_cascade.light_view_proj * world;
+	return shadow_cutout_vertex(clip, world.xyz, in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
 }
 `
 
@@ -1460,6 +1462,7 @@ func (c *CascadedShadowMap) Update(dev *gpu.Device, frame CSMFrame) error {
 	c.casterSlot = 1
 	clear(c.casterSlots)
 	clear(c.cutoutSlots)
+	c.cutout.resetClipSlots()
 	c.atlasCleared = false
 
 	dev.WriteBuffer(c.uniformBuf, 0, c.frame.EncodeUniforms(c.uniformScratch[:]))

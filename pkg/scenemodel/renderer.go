@@ -40,14 +40,18 @@ var compiledWGSLCache sync.Map // map[string]*gpu.ShaderModule
 // compileCachedWGSL caches compiled portable WGSL ShaderModules by source string so pipeline groups 1..15 and repeated NewRenderer calls do not re-parse identical shaders.
 func compileCachedWGSL(src string) (*gpu.ShaderModule, error) {
 	if cached, ok := compiledWGSLCache.Load(src); ok {
-		return cached.(*gpu.ShaderModule), nil
+		mod := cached.(*gpu.ShaderModule)
+		compiledWGSLSource.Store(mod, src)
+		return mod, nil
 	}
 	mod, err := gpu.CompileWGSL(src)
 	if err != nil {
 		return nil, err
 	}
 	actual, _ := compiledWGSLCache.LoadOrStore(src, mod)
-	return actual.(*gpu.ShaderModule), nil
+	m := actual.(*gpu.ShaderModule)
+	compiledWGSLSource.Store(m, src)
+	return m, nil
 }
 
 func rebindGroup1(src string, b0, b1, b2 int) string {
@@ -1025,6 +1029,7 @@ type partDraw struct {
 	transTex1   *gpu.Texture
 	transTexSky *gpu.Texture
 	transMat    *gpu.BindGroup
+	clip        *partClipDraw
 }
 
 type crossFadeDraw struct {
@@ -1069,6 +1074,7 @@ type Renderer struct {
 	ssaoDepthW            uint32
 	ssaoDepthH            uint32
 	ssaoPass              *render3d.SSAOPass
+	clip                  sceneClipState
 	ssaoCamProj           math3d.Mat4
 	ssaoCamNear           float32
 	ssaoCamFar            float32
@@ -2937,6 +2943,7 @@ func (r *Renderer) closeCrossFadeEntry(cf *crossFadeDraw) error {
 		err = errors.Join(err, cf.pd.transGroup.Close())
 		cf.pd.transGroup = nil
 	}
+	err = errors.Join(err, r.closePartClipDraw(&cf.pd))
 	if cf.pd.drawBuf != nil {
 		err = errors.Join(err, cf.pd.drawBuf.Close())
 		cf.pd.drawBuf = nil
@@ -5336,6 +5343,15 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 				return fmt.Errorf("scenemodel: bind transmission for %q: %w", d.Object, err)
 			}
 		}
+		if r.partNeedsClip(pr) {
+			var sm *sharedMaterial
+			if int(rd.MaterialID) < len(r.materials) {
+				sm = r.materials[rd.MaterialID]
+			}
+			if err := r.syncPartClipDraw(pr, pd, drawEncoded, sm, tex0, tex1, skyTex, writeGPU); err != nil {
+				return fmt.Errorf("scenemodel: bind clip planes for %q: %w", d.Object, err)
+			}
+		}
 		probeEncoded := pu.Encode(r.probeScratch[:])
 		if writeGPU {
 			r.dev.WriteBuffer(pd.probeBuf, 0, probeEncoded)
@@ -5433,7 +5449,8 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 			return nil, nil, cut
 		}
 		sm := r.meshes[it.MeshID]
-		if blend != render3d.BlendAlphaMask || pr.part == nil {
+		_, _, clipShadow := r.partShadowClip(pr)
+		if (blend != render3d.BlendAlphaMask && !clipShadow) || pr.part == nil {
 			return sm.gpu, nil, cut
 		}
 		cutMesh, cut = r.shadowCutout(pr, sm)
@@ -5686,6 +5703,10 @@ func (r *Renderer) shadowCutout(pr *partRecord, sm *sharedMesh) (render3d.Shadow
 	}
 	if m.AlphaMode == render3d.AlphaMask {
 		cut.Cutoff = sanitizeAlphaCutoff(m.AlphaCutoff)
+	}
+	if primary, secondary, ok := r.partShadowClip(pr); ok {
+		cut.ClipPlanes = primary
+		cut.SecondaryClipPlanes = secondary
 	}
 	if int(pr.matSlot) < len(r.materials) {
 		if mat := r.materials[pr.matSlot]; mat != nil {
@@ -6014,20 +6035,24 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isFeature && id&unlitPipeline == 0 && r.shading == ShadingLit {
 			if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 				if pipe := r.featurePipe(mat, true, true, litPipeIndex(id)); pipe != nil {
-					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-					pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-					pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
-					pass.SetVertexBuffer(1, mesh.tangents, 0)
-					mesh.colored.Draw(pass)
+					if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+						st.setPipeline(pass, drawPipe)
+						pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+						pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
+						pass.SetVertexBuffer(1, mesh.tangents, 0)
+						mesh.colored.Draw(pass)
+					}
 					return
 				}
 			}
 			if mat.featureGroup != nil {
 				if pipe := r.featurePipe(mat, true, false, litPipeIndex(id)); pipe != nil {
-					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-					pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-					pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
-					mesh.colored.Draw(pass)
+					if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+						st.setPipeline(pass, drawPipe)
+						pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+						pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
+						mesh.colored.Draw(pass)
+					}
 					return
 				}
 			}
@@ -6035,31 +6060,37 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if !isFeature && !isToon && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.clearcoatMaps != nil {
 			if isNormal && mat.clearcoatNormalGroup != nil && mesh.tangents != nil {
 				if pipe := r.clearcoatPipes[featurePipeVariant(true, true)][litPipeIndex(id)]; pipe != nil {
-					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-					pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-					pass.SetBindGroup(BaseColorGroup, mat.clearcoatNormalGroup)
-					pass.SetVertexBuffer(1, mesh.tangents, 0)
-					mesh.colored.Draw(pass)
+					if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+						st.setPipeline(pass, drawPipe)
+						pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+						pass.SetBindGroup(BaseColorGroup, mat.clearcoatNormalGroup)
+						pass.SetVertexBuffer(1, mesh.tangents, 0)
+						mesh.colored.Draw(pass)
+					}
 					return
 				}
 			}
 			if mat.clearcoatGroup != nil {
 				if pipe := r.clearcoatPipes[featurePipeVariant(true, false)][litPipeIndex(id)]; pipe != nil {
-					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-					pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-					pass.SetBindGroup(BaseColorGroup, mat.clearcoatGroup)
-					mesh.colored.Draw(pass)
+					if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+						st.setPipeline(pass, drawPipe)
+						pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+						pass.SetBindGroup(BaseColorGroup, mat.clearcoatGroup)
+						mesh.colored.Draw(pass)
+					}
 					return
 				}
 			}
 		}
 		if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 			if pipe := r.normalColoredPipes[litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-				pass.SetBindGroup(BaseColorGroup, mat.normal.group)
-				pass.SetVertexBuffer(1, mesh.tangents, 0)
-				mesh.colored.Draw(pass)
+				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+					st.setPipeline(pass, drawPipe)
+					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+					pass.SetBindGroup(BaseColorGroup, mat.normal.group)
+					pass.SetVertexBuffer(1, mesh.tangents, 0)
+					mesh.colored.Draw(pass)
+				}
 				return
 			}
 		}
@@ -6075,10 +6106,12 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 				pipe = toon
 			}
 		}
-		st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-		pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-		pass.SetBindGroup(BaseColorGroup, matGroup)
-		mesh.colored.Draw(pass)
+		if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+			st.setPipeline(pass, drawPipe)
+			pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+			pass.SetBindGroup(BaseColorGroup, matGroup)
+			mesh.colored.Draw(pass)
+		}
 		return
 	}
 	if mesh.gpu == nil {
@@ -6088,20 +6121,24 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if isFeature && id&unlitPipeline == 0 && r.shading == ShadingLit {
 		if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 			if pipe := r.featurePipe(mat, false, true, litPipeIndex(id)); pipe != nil {
-				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-				pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
-				pass.SetVertexBuffer(1, mesh.tangents, 0)
-				mesh.gpu.Draw(pass)
+				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+					st.setPipeline(pass, drawPipe)
+					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+					pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
+					pass.SetVertexBuffer(1, mesh.tangents, 0)
+					mesh.gpu.Draw(pass)
+				}
 				return
 			}
 		}
 		if mat.featureGroup != nil {
 			if pipe := r.featurePipe(mat, false, false, litPipeIndex(id)); pipe != nil {
-				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-				pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
-				mesh.gpu.Draw(pass)
+				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+					st.setPipeline(pass, drawPipe)
+					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+					pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
+					mesh.gpu.Draw(pass)
+				}
 				return
 			}
 		}
@@ -6109,31 +6146,37 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if !isFeature && !isToon && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.clearcoatMaps != nil {
 		if isNormal && mat.clearcoatNormalGroup != nil && mesh.tangents != nil {
 			if pipe := r.clearcoatPipes[featurePipeVariant(false, true)][litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-				pass.SetBindGroup(BaseColorGroup, mat.clearcoatNormalGroup)
-				pass.SetVertexBuffer(1, mesh.tangents, 0)
-				mesh.gpu.Draw(pass)
+				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+					st.setPipeline(pass, drawPipe)
+					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+					pass.SetBindGroup(BaseColorGroup, mat.clearcoatNormalGroup)
+					pass.SetVertexBuffer(1, mesh.tangents, 0)
+					mesh.gpu.Draw(pass)
+				}
 				return
 			}
 		}
 		if mat.clearcoatGroup != nil {
 			if pipe := r.clearcoatPipes[featurePipeVariant(false, false)][litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-				pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-				pass.SetBindGroup(BaseColorGroup, mat.clearcoatGroup)
-				mesh.gpu.Draw(pass)
+				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+					st.setPipeline(pass, drawPipe)
+					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+					pass.SetBindGroup(BaseColorGroup, mat.clearcoatGroup)
+					mesh.gpu.Draw(pass)
+				}
 				return
 			}
 		}
 	}
 	if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 		if pipe := r.normalPipes[litPipeIndex(id)]; pipe != nil {
-			st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-			pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-			pass.SetBindGroup(BaseColorGroup, mat.normal.group)
-			pass.SetVertexBuffer(1, mesh.tangents, 0)
-			mesh.gpu.Draw(pass)
+			if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+				st.setPipeline(pass, drawPipe)
+				pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+				pass.SetBindGroup(BaseColorGroup, mat.normal.group)
+				pass.SetVertexBuffer(1, mesh.tangents, 0)
+				mesh.gpu.Draw(pass)
+			}
 			return
 		}
 	}
@@ -6149,10 +6192,12 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			pipe = toon
 		}
 	}
-	st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
-	pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-	pass.SetBindGroup(BaseColorGroup, matGroup)
-	mesh.gpu.Draw(pass)
+	if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
+		st.setPipeline(pass, drawPipe)
+		pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
+		pass.SetBindGroup(BaseColorGroup, matGroup)
+		mesh.gpu.Draw(pass)
+	}
 }
 
 // isOverlay reports whether rd is a part drawn without testing depth (noDepthTestPipeline), which a pass draws after its other parts so that none drawn later covers it.
@@ -6822,6 +6867,7 @@ func (r *Renderer) Close() error {
 	err = errors.Join(err, r.closeBatchInstancing())
 	err = errors.Join(err, r.closePerMaterialShading())
 	err = errors.Join(err, r.closeSurfaceMaps())
+	err = errors.Join(err, r.closeClip())
 	for _, sm := range r.materials {
 		if sm != nil {
 			if sm.group != nil {

@@ -61,9 +61,23 @@ func sceneShaderVariants(t *testing.T) map[string]string {
 		"lightmap colored":           render3d.PBRLightmapColoredWGSL(),
 		"lightmap colored linear":    render3d.PBRLightmapColoredLinearWGSL(),
 	}
-	// add records src as name and, when decals edits it for lit decals, its lit decal variant as "lit decal " + name.
+	// add records src as name, its clipped variant when src carries PBRDrawUniform/TransPBRDrawUniform, and when decals edits it for lit decals, its lit decal (and clipped lit decal) variants.
+	addClip := func(name, src string) {
+		if !strings.Contains(src, "struct PBRDrawUniform {") && !strings.Contains(src, "struct TransPBRDrawUniform {") {
+			return
+		}
+		if !strings.Contains(src, "let vis_dissolve = pbr_draw.visibility.y & 65535u;") {
+			return
+		}
+		clipped, err := withSceneClipPlanesWGSL(src)
+		if err != nil {
+			t.Fatalf("clip %s: %v", name, err)
+		}
+		srcs["clip "+name] = clipped
+	}
 	add := func(name, src string, decals func(string) (string, error)) {
 		srcs[name] = src
+		addClip(name, src)
 		if decals == nil {
 			return
 		}
@@ -72,6 +86,7 @@ func sceneShaderVariants(t *testing.T) map[string]string {
 			t.Fatalf("lit decal %s: %v", name, err)
 		}
 		srcs["lit decal "+name] = out
+		addClip("lit decal "+name, out)
 	}
 	for name, src := range srcs {
 		if strings.HasPrefix(name, "lightmap") {

@@ -424,13 +424,14 @@ fn vs_shadow(in: ShadowVertexIn) -> @builtin(position) vec4<f32> {
 }
 `
 
-// directionalCutoutCasterSize is the byte size of a cutout caster's uniform slot in [DirectionalShadowMap]: its light-space MVP matrix and the [ShadowCutout] block.
-const directionalCutoutCasterSize = ShadowCasterUniformSize + shadowCutoutDataSize
+// directionalCutoutCasterSize is the byte size of a cutout caster's uniform slot in [DirectionalShadowMap]: its light-space MVP matrix, world model matrix, and the [ShadowCutout] block (160 bytes, fitting within the 256-byte dynamic alignment).
+const directionalCutoutCasterSize = ShadowCasterUniformSize + 64 + shadowCutoutDataSize
 
 // directionalCutoutCasterWGSL declares [DirectionalShadowMap]'s cutout caster uniform and vertex entries.
 const directionalCutoutCasterWGSL = `
 struct ShadowCutoutCaster {
 	light_mvp: mat4x4<f32>,
+	model: mat4x4<f32>,
 	params: vec4<f32>,
 	uv_transform: vec4<f32>,
 }
@@ -439,12 +440,14 @@ struct ShadowCutoutCaster {
 
 @vertex
 fn vs_shadow_cutout(in: ShadowCutoutVertexIn) -> ShadowCutoutVertexOut {
-	return shadow_cutout_vertex(cutout_caster.light_mvp * vec4<f32>(in.pos, 1.0), in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
+	let world = cutout_caster.model * vec4<f32>(in.pos, 1.0);
+	return shadow_cutout_vertex(cutout_caster.light_mvp * vec4<f32>(in.pos, 1.0), world.xyz, in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
 }
 
 @vertex
 fn vs_shadow_cutout_colored(in: ShadowCutoutColoredVertexIn) -> ShadowCutoutVertexOut {
-	return shadow_cutout_vertex(cutout_caster.light_mvp * vec4<f32>(in.pos, 1.0), in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
+	let world = cutout_caster.model * vec4<f32>(in.pos, 1.0);
+	return shadow_cutout_vertex(cutout_caster.light_mvp * vec4<f32>(in.pos, 1.0), world.xyz, in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
 }
 `
 
@@ -1068,6 +1071,7 @@ func (s *DirectionalShadowMap) BeginShadowPass(dev *gpu.Device, target ShadowPas
 	}
 	s.passDev = dev
 	s.casterSlot = 0
+	s.cutout.resetClipSlots()
 	pass := target.BeginRenderPass(gpu.RenderPassDesc{
 		Label: s.label + " pass",
 		DepthStencil: &gpu.DepthStencilAttachment{
@@ -1137,8 +1141,9 @@ func (s *DirectionalShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh Shado
 	}
 	s.casterSlot++
 	mvp := s.uniforms.LightViewProj.Mul(model)
-	putMat4(s.cutoutScratch[:], &mvp)
-	encodeShadowCutout(s.cutoutScratch[ShadowCasterUniformSize:], cut)
+	putMat4(s.cutoutScratch[:ShadowCasterUniformSize], &mvp)
+	putMat4(s.cutoutScratch[ShadowCasterUniformSize:ShadowCasterUniformSize+64], &model)
+	encodeShadowCutout(s.cutoutScratch[ShadowCasterUniformSize+64:], cut)
 	s.passDev.WriteBuffer(s.casterBuf, offset, s.cutoutScratch[:])
 	mesh.Draw(pass)
 	return true

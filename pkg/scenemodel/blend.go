@@ -32,6 +32,7 @@ func (r *Renderer) createPartPipeline(desc gpu.PipelineDesc) (*gpu.Pipeline, err
 	if err != nil {
 		return nil, err
 	}
+	r.clip.recordDesc(pipe, desc)
 	if len(desc.Targets) == 1 && desc.Targets[0].Blend != nil {
 		if r.blendDescs == nil {
 			r.blendDescs = make(map[*gpu.Pipeline]gpu.PipelineDesc)
@@ -67,5 +68,6 @@ func (r *Renderer) blendPipeline(base *gpu.Pipeline, b MaterialBlend) *gpu.Pipel
 		r.blendPipes = make(map[blendPipeKey]*gpu.Pipeline)
 	}
 	r.blendPipes[key] = p
+	r.clip.recordDesc(p, desc)
 	return p
 }
