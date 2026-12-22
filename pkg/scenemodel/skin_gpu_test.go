@@ -312,7 +312,7 @@ func TestRendererGPUSkinning256JointsFullParityZeroVertexReuploads(t *testing.T)
 	}
 }
 
-// TestRendererGPUSkinningDynamicAddRemoveAndCloseZeroLeak verifies dynamic Add/Remove sweeps GPU skin resources cleanly and Close leaves zero leaked resources.
+// TestRendererGPUSkinningDynamicAddRemoveAndCloseZeroLeak verifies dynamic Remove releases GPU skin resources immediately (before any subsequent Prepare or Close) and Close leaves zero leaked resources.
 func TestRendererGPUSkinningDynamicAddRemoveAndCloseZeroLeak(t *testing.T) {
 	baseRoot := scene3d.NewNode("base")
 	baseBuilt := &scenemodel.Built{Nodes3D: sceneformat.Nodes3D{Layers: map[string]*scene3d.Node{"default": baseRoot}}}
@@ -321,12 +321,15 @@ func TestRendererGPUSkinningDynamicAddRemoveAndCloseZeroLeak(t *testing.T) {
 	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
 	defer sr.Close()
 
-	beforeCount := len(render3d.Resources())
+	beforeRendererCount := len(render3d.Resources())
 
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), baseBuilt, scenemodel.RendererOptions{})
 	if err != nil {
 		t.Fatalf("NewRenderer: %v", err)
 	}
+	_ = renderGPUSkinFrame(t, sr, r, cam)
+	beforeAddCount := len(render3d.Resources())
+	beforeAddTex, beforeAddBuf := render3d.ResourceTotals()
 
 	h, err := r.Add(dynBuilt)
 	if err != nil {
@@ -340,13 +343,116 @@ func TestRendererGPUSkinningDynamicAddRemoveAndCloseZeroLeak(t *testing.T) {
 	bone255.SetPosition(math3d.Vec3{X: 0.5})
 	_ = renderGPUSkinFrame(t, sr, r, cam)
 
+	// Remove must release GPU skin resources immediately without waiting for another PrepareScene or Close.
 	r.Remove(h)
-	_ = renderGPUSkinFrame(t, sr, r, cam)
+	afterRemoveCount := len(render3d.Resources())
+	afterRemoveTex, afterRemoveBuf := render3d.ResourceTotals()
+	if afterRemoveCount != beforeAddCount || afterRemoveTex != beforeAddTex || afterRemoveBuf != beforeAddBuf {
+		t.Fatalf("GPU skin resources leaked immediately after Remove(h): count %d->%d, tex %d->%d, buf %d->%d",
+			beforeAddCount, afterRemoveCount, beforeAddTex, afterRemoveTex, beforeAddBuf, afterRemoveBuf)
+	}
 
 	if err := r.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if after := len(render3d.Resources()); after != beforeCount {
-		t.Fatalf("resource leak after dynamic Add/Remove/Close: before=%d after=%d", beforeCount, after)
+	if after := len(render3d.Resources()); after != beforeRendererCount {
+		t.Fatalf("resource leak after dynamic Add/Remove/Close: before=%d after=%d", beforeRendererCount, after)
+	}
+}
+
+// TestRendererGPUSkinningFallbackToCPUOnColliderAttachPreservesPose verifies that transitioning a posed GPU-skinned part back to CPU skinning (e.g., attaching a *scene3d.MeshCollider while the joint pose is unchanged) re-skins on the CPU immediately instead of leaving the mesh stuck in bind pose or leaving the collider unsynced.
+func TestRendererGPUSkinningFallbackToCPUOnColliderAttachPreservesPose(t *testing.T) {
+	built, bone255, charDraw, cam := build256JointSkinnedScene(t)
+	charDraw.Skin.WorldSpace = true
+	charDraw.Skin.Node = charDraw.Node
+	charDraw.Skin.Drawable = charDraw
+
+	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+		ShadowResolution: 128,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer r.Close()
+
+	// Pose joint 255 to X=+1.0 and render on GPU (0 CPU vertex uploads).
+	bone255.SetPosition(math3d.Vec3{X: 1.0, Y: 0, Z: 0})
+	imgGPU := renderGPUSkinFrame(t, sr, r, cam)
+	if r.SkinVertexUploadCount() != 0 || r.SkinBoneUploadCount() == 0 {
+		t.Fatalf("expected GPU skinning active before collider attach: vertex=%d bone=%d", r.SkinVertexUploadCount(), r.SkinBoneUploadCount())
+	}
+
+	// Attach a MeshCollider WITHOUT changing bone255's pose — forces GPU -> CPU fallback with identical joint matrices!
+	mc := &scene3d.MeshCollider{}
+	charDraw.Node.Collider = mc
+	imgCPUFallback := renderGPUSkinFrame(t, sr, r, cam)
+	if r.SkinVertexUploadCount() == 0 {
+		t.Fatalf("expected GPU->CPU fallback to upload posed CPU vertices when MeshCollider attached")
+	}
+	if len(mc.Triangles) == 0 {
+		t.Fatalf("expected MeshCollider triangles synced after GPU->CPU fallback, got 0")
+	}
+	mcBounds := mc.LocalBounds()
+	// Quad [-0.8,+0.8] shifted by +1.0 -> X in [0.2, 1.8].
+	if math.Abs(float64(mcBounds.Min.X-0.2)) > 1e-3 || math.Abs(float64(mcBounds.Max.X-1.8)) > 1e-3 {
+		t.Fatalf("MeshCollider bounds after GPU->CPU fallback = %+v, want X in [0.2, 1.8]", mcBounds)
+	}
+
+	// Rendered pixel at posed quad center (46, 32) must match GPU render (not stuck at bind pose!).
+	gp := imgGPU.RGBAAt(46, 32)
+	cp := imgCPUFallback.RGBAAt(46, 32)
+	for _, d := range []int{int(gp.R) - int(cp.R), int(gp.G) - int(cp.G), int(gp.B) - int(cp.B)} {
+		if d < 0 {
+			d = -d
+		}
+		if d > 8 {
+			t.Fatalf("GPU->CPU fallback pixel mismatch at (46,32): gpu=%+v fallback=%+v", gp, cp)
+		}
+	}
+}
+
+// TestRendererGPUSkinningUnlitMaterialWithLitDecals verifies unlit GPU-skinned meshes compile and render cleanly even when the scene contains lit decals (r.litDecals == true).
+func TestRendererGPUSkinningUnlitMaterialWithLitDecals(t *testing.T) {
+	built, bone255, charDraw, cam := build256JointSkinnedScene(t)
+	charDraw.Parts[0].Material.Unlit = true
+	charDraw.Parts[0].Material.BaseColor = math3d.Vec4{X: 0.2, Y: 0.9, Z: 0.3, W: 1.0}
+	charDraw.Parts[0].VertexColors = nil
+	charDraw.Parts[0].Material.NormalTexture = nil
+
+	// Add a lit decal to activate r.litDecals == true in the renderer.
+	decalNode := scene3d.NewNode("decal")
+	decalImg := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for y := range 2 {
+		for x := range 2 {
+			decalImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 128})
+		}
+	}
+	built.Decals = []*scenemodel.Decal{{
+		Node:    decalNode,
+		Object:  "decal",
+		Doc:     sceneformat.DecalDoc{Unlit: false},
+		Value:   scene3d.Decal{HalfExtents: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}},
+		Texture: decalImg,
+	}}
+
+	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer(with lit decals): %v", err)
+	}
+	defer r.Close()
+
+	bone255.SetPosition(math3d.Vec3{X: 1.0})
+	img := renderGPUSkinFrame(t, sr, r, cam)
+	if r.SkinVertexUploadCount() != 0 || r.SkinBoneUploadCount() == 0 {
+		t.Fatalf("expected unlit GPU skinning active: vertex=%d bone=%d", r.SkinVertexUploadCount(), r.SkinBoneUploadCount())
+	}
+	px := img.RGBAAt(46, 32)
+	// Green unlit quad must visibly render on the right half (not vanished from decal shader compilation failure!).
+	if px.G < 120 || px.G <= px.R+40 {
+		t.Fatalf("unlit GPU-skinned quad vanished in lit-decal scene: pixel(46,32)=%+v", px)
 	}
 }

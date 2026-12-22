@@ -379,7 +379,7 @@ fn fs_main(in: ScalablePBRVertexOut, @builtin(front_facing) front_facing: bool) 
 	}
 	var dir_vis: f32 = 1.0;
 	if (shadow.to_light.w > 0.0) {
-		dir_vis = sample_directional_shadow(in.world_pos, n);
+		dir_vis = sample_directional_shadow(in.world_pos, geom_n);
 	}
 	var lit = shade_pbr_clearcoat_layered_spots(
 		in.world_pos,
@@ -1554,12 +1554,20 @@ func (b *GPUBoneTexture) updateMatrices(dev *gpu.Device, jointCount int, matrice
 	if len(matrices) > 0 {
 		rowsNeeded = (uint64(len(matrices)) + jpr - 1) / jpr
 		if rowStart+rowsNeeded > texH {
-			if !b.frameStart && texH >= rowsNeeded*defaultBoneRingRowsMult {
+			unframedMaxRows := min(uint64(maxDim), rowsNeeded*uint64(unframedMaxBoneRingSlots))
+			if !b.frameStart && texH >= unframedMaxRows {
 				rowStart = 0
 			} else {
+				maxDeviceJoints := uint64(maxDim/BoneTexelsPerJoint) * uint64(maxDim)
 				minJoints := max(texH*jpr*2, (rowStart+rowsNeeded)*jpr)
 				if minJoints < uint64(len(matrices)) {
 					minJoints = uint64(len(matrices))
+				}
+				if !b.frameStart && unframedMaxRows*jpr > 0 && minJoints > unframedMaxRows*jpr {
+					minJoints = max(unframedMaxRows*jpr, uint64(len(matrices)))
+				}
+				if maxDeviceJoints > 0 && minJoints > maxDeviceJoints && uint64(len(matrices)) <= maxDeviceJoints {
+					minJoints = maxDeviceJoints
 				}
 				st, err := b.stageTexture(dev, minJoints, maxDim)
 				if err != nil {
@@ -2059,6 +2067,9 @@ func (d *GPUScalableSkinDraw) Sync(dev *gpu.Device) error {
 	if d == nil || d.closed {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: scalable skin draw group is nil or closed"}
 	}
+	if d.ownerScope != nil && d.ownerScope.Disposed() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: scalable skin draw group scope is disposed"}
+	}
 	if dev == nil {
 		dev = d.dev
 	}
@@ -2170,10 +2181,24 @@ type ScalableSkinEnvOptions struct {
 type GPUScalableSkinEnv struct {
 	ownerScope *core.Scope
 	baseScope  *core.Scope
+	dev        *gpu.Device
+	label      string
 	closed     bool
 
-	layout *gpu.BindGroupLayout
-	bg     *gpu.BindGroup
+	layout  *gpu.BindGroupLayout
+	bgScope *core.Scope
+	bg      *gpu.BindGroup
+	retired []retiredBoneObj
+
+	fogBuf       *gpu.Buffer
+	shadow       *DirectionalShadowMap
+	shadowBuf    *gpu.Buffer
+	shadowTex    *gpu.Texture
+	shadowSamp   *gpu.Sampler
+	shadowFilter ShadowFilter
+	iblBuf       *gpu.Buffer
+	iblTex       *gpu.Texture
+	iblSamp      *gpu.Sampler
 
 	ownFogBuf      *gpu.Buffer
 	ownFogTrack    uint64
@@ -2199,6 +2224,8 @@ func NewGPUScalableSkinEnv(cx *core.Scope, dev *gpu.Device, opts ScalableSkinEnv
 	e := &GPUScalableSkinEnv{
 		ownerScope: cx,
 		baseScope:  skinChildScope(cx),
+		dev:        dev,
+		label:      label,
 	}
 	ok := false
 	defer func() {
@@ -2245,6 +2272,8 @@ func NewGPUScalableSkinEnv(cx *core.Scope, dev *gpu.Device, opts ScalableSkinEnv
 		shadowSamp *gpu.Sampler
 	)
 	if opts.Shadow != nil && opts.Shadow.Valid() {
+		e.shadow = opts.Shadow
+		e.shadowFilter = opts.Shadow.activeFilter
 		shadowBuf = opts.Shadow.uniformBuf
 		shadowTex = opts.Shadow.DepthTexture()
 		if opts.Shadow.activeFilter == ShadowFilterHard {
@@ -2358,22 +2387,15 @@ func NewGPUScalableSkinEnv(cx *core.Scope, dev *gpu.Device, opts ScalableSkinEnv
 		iblSamp = e.ownCube.Sampler()
 	}
 
-	skinRunInScope(e.baseScope, func() {
-		e.bg, err = dev.CreateBindGroupDesc(e.baseScope, gpu.BindGroupDesc{
-			Label:  label + ".bg",
-			Layout: e.layout,
-			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Buffer: fogBuf, Size: FogUniformSize},
-				{Binding: 1, Buffer: shadowBuf, Size: ShadowUniformSize},
-				{Binding: 2, Texture: shadowTex},
-				{Binding: 3, Sampler: shadowSamp},
-				{Binding: 4, Buffer: iblBuf, Size: IBLUniformSize},
-				{Binding: 5, Texture: iblTex},
-				{Binding: 6, Sampler: iblSamp},
-			},
-		})
-	})
-	if err != nil {
+	e.fogBuf = fogBuf
+	e.shadowBuf = shadowBuf
+	e.shadowTex = shadowTex
+	e.shadowSamp = shadowSamp
+	e.iblBuf = iblBuf
+	e.iblTex = iblTex
+	e.iblSamp = iblSamp
+
+	if err := e.rebuildBindGroup(dev); err != nil {
 		return nil, err
 	}
 	skinRegisterCleanup(cx, func() {
@@ -2383,9 +2405,87 @@ func NewGPUScalableSkinEnv(cx *core.Scope, dev *gpu.Device, opts ScalableSkinEnv
 	return e, nil
 }
 
-// Bind binds e at group on pass.
+func (e *GPUScalableSkinEnv) rebuildBindGroup(dev *gpu.Device) error {
+	scope := skinChildScope(e.baseScope)
+	var (
+		bg  *gpu.BindGroup
+		err error
+	)
+	skinRunInScope(scope, func() {
+		bg, err = dev.CreateBindGroupDesc(scope, gpu.BindGroupDesc{
+			Label:  e.label + ".bg",
+			Layout: e.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: e.fogBuf, Size: FogUniformSize},
+				{Binding: 1, Buffer: e.shadowBuf, Size: ShadowUniformSize},
+				{Binding: 2, Texture: e.shadowTex},
+				{Binding: 3, Sampler: e.shadowSamp},
+				{Binding: 4, Buffer: e.iblBuf, Size: IBLUniformSize},
+				{Binding: 5, Texture: e.iblTex},
+				{Binding: 6, Sampler: e.iblSamp},
+			},
+		})
+	})
+	if err != nil {
+		disposeScope(scope)
+		return err
+	}
+	if e.bg != nil {
+		e.retired = append(e.retired, retiredBoneObj{scope: e.bgScope, bg: e.bg})
+	}
+	e.bgScope = scope
+	e.bg = bg
+	return nil
+}
+
+// BeginFrame flushes retired environment bind groups from prior frames' shadow filter updates.
+func (e *GPUScalableSkinEnv) BeginFrame() {
+	if e == nil || e.closed {
+		return
+	}
+	for i := range e.retired {
+		_ = e.retired[i].close()
+	}
+	e.retired = e.retired[:0]
+}
+
+// Sync refreshes the environment bind group if the bound [DirectionalShadowMap]'s active filter mode changed, retiring the previous bind group until [GPUScalableSkinEnv.BeginFrame] or [GPUScalableSkinEnv.Close].
+func (e *GPUScalableSkinEnv) Sync(dev *gpu.Device) error {
+	if e == nil || e.closed {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: scalable skin env group is nil or closed"}
+	}
+	if e.ownerScope != nil && e.ownerScope.Disposed() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: scalable skin env group scope is disposed"}
+	}
+	if dev == nil {
+		dev = e.dev
+	}
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if e.shadow != nil && e.shadow.Valid() && (e.shadow.activeFilter != e.shadowFilter || e.bg == nil || !e.bg.Valid()) {
+		e.shadowFilter = e.shadow.activeFilter
+		if e.shadow.activeFilter == ShadowFilterHard {
+			e.shadowSamp = e.shadow.nearestSamp
+		} else {
+			e.shadowSamp = e.shadow.linearSamp
+		}
+		return e.rebuildBindGroup(dev)
+	}
+	return nil
+}
+
+// Bind syncs shadow filter sampler changes if needed and binds e at group on pass.
 func (e *GPUScalableSkinEnv) Bind(pass *gpu.RenderPass, group uint32) {
-	if pass == nil || !e.Valid() {
+	if pass == nil || e == nil || e.closed {
+		return
+	}
+	if e.shadow != nil && e.shadow.Valid() && e.shadow.activeFilter != e.shadowFilter {
+		if err := e.Sync(e.dev); err != nil {
+			return
+		}
+	}
+	if !e.Valid() {
 		return
 	}
 	pass.SetBindGroup(group, e.bg)
@@ -2419,10 +2519,16 @@ func (e *GPUScalableSkinEnv) Close() error {
 	}
 	e.closed = true
 	var err error
+	for i := range e.retired {
+		err = errors.Join(err, e.retired[i].close())
+	}
+	e.retired = nil
 	if e.bg != nil {
 		err = errors.Join(err, e.bg.Close())
 		e.bg = nil
 	}
+	disposeScope(e.bgScope)
+	e.bgScope = nil
 	if e.layout != nil {
 		err = errors.Join(err, e.layout.Close())
 		e.layout = nil
@@ -2490,6 +2596,16 @@ type ScalableSkinShadowPipelineOptions struct {
 	Retained            bool
 }
 
+func resolveScalableSkinColorFormat(dev *gpu.Device, colorFmt gpu.TextureFormat) gpu.TextureFormat {
+	if colorFmt == gpu.FormatUndefined && dev != nil {
+		colorFmt = dev.SurfaceFormat()
+	}
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = gpu.FormatRGBA8Unorm
+	}
+	return colorFmt
+}
+
 func buildScalableSkinColorPipeline(cx *core.Scope, dev *gpu.Device, src, defaultLabel string, layouts []*gpu.BindGroupLayout, vbufs []gpu.VertexBufferLayout, opts ScalableSkinPipelineOptions) (*gpu.Pipeline, error) {
 	if err := checkSkinScopeAndDevice(cx, dev); err != nil {
 		return nil, err
@@ -2499,13 +2615,10 @@ func buildScalableSkinColorPipeline(cx *core.Scope, dev *gpu.Device, src, defaul
 			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: fmt.Sprintf("render3d: invalid bind group layout at index %d", i)}
 		}
 	}
+	colorFmt := resolveScalableSkinColorFormat(dev, opts.ColorFormat)
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile %s shader: %w", defaultLabel, err)
-	}
-	colorFmt := opts.ColorFormat
-	if colorFmt == gpu.FormatUndefined {
-		colorFmt = dev.SurfaceFormat()
 	}
 	cull := gpu.CullBack
 	if opts.DoubleSided {
@@ -2626,10 +2739,12 @@ func NewScalableSkinnedMeshPipeline(cx *core.Scope, dev *gpu.Device, camLayout, 
 		[]gpu.VertexBufferLayout{vlayout}, opts)
 }
 
-// NewLitPBRScalableSkinnedPipeline compiles [LitPBRScalableSkinnedWGSL] (or its linear HDR variant when opts.LinearOutput is set) using [FullSkinnedVertexLayout] with simultaneous PBR lighting (group 1), [GPUScalableSkinDraw] (group 2: PBRDrawUniform + GPUBoneTexture + normal map), and [GPUScalableSkinEnv] (group 3: Fog + DirectionalShadow + IBL).
+// NewLitPBRScalableSkinnedPipeline compiles [LitPBRScalableSkinnedWGSL] (or its linear variant when opts.LinearOutput is set or the resolved color format is sRGB so hardware sRGB encoding does not double-gamma) using [FullSkinnedVertexLayout] with simultaneous PBR lighting (group 1), [GPUScalableSkinDraw] (group 2: PBRDrawUniform + GPUBoneTexture + normal map), and [GPUScalableSkinEnv] (group 3: Fog + DirectionalShadow + IBL).
 func NewLitPBRScalableSkinnedPipeline(cx *core.Scope, dev *gpu.Device, camLayout, lightLayout, skinDrawLayout, skinEnvLayout *gpu.BindGroupLayout, opts ScalableSkinPipelineOptions) (*gpu.Pipeline, error) {
+	colorFmt := resolveScalableSkinColorFormat(dev, opts.ColorFormat)
+	opts.ColorFormat = colorFmt
 	src := LitPBRScalableSkinnedWGSL
-	if opts.LinearOutput {
+	if opts.LinearOutput || colorFmt.IsSRGB() {
 		src = litPBRScalableSkinnedLinearWGSL
 	}
 	return buildScalableSkinColorPipeline(cx, dev, src, "render3d.lit_pbr_scalable_skinned",
