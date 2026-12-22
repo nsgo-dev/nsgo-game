@@ -10,10 +10,10 @@ LDtk gives every layer its own `__gridSize`, and a common layout puts a half-siz
 
 Every layer is converted onto one map grid by pixels, not by cell count.
 
-- `ldtkMapGridSize` picks the map's cell size: the finest grid among layers that draw tiles (`Tiles`, `AutoLayer`, `IntGrid` with auto tiles), else the finest `IntGrid` grid, else the project's default grid. A layer that omits `__gridSize` uses the default grid.
+- `ldtkMapGridSize` picks the map's cell size: the finest grid among layers that draw tiles (`Tiles`, `AutoLayer`, `IntGrid` whose definition has an `autoTilesetDefUid`, or whose instance has `__tilesetDefUid` or auto tiles), else the finest `IntGrid` grid, else the project's default grid. A layer that omits `__gridSize` uses the default grid. The choice follows the layer definition rather than the tiles one level holds, because `WorldStream` samples every loaded level at the first one's cell size; a level whose auto-rules placed no tiles must get the same grid as one where they did.
 - The map's dimensions are the larger of the level's pixel size over that grid and each layer's `__cWid`/`__cHei` converted to map cells with `ldtkCellsOnGrid` (rounded up), so a same-grid project gets the dimensions it got before.
 - A grid layer whose grid size is neither a multiple nor a divisor of the map's is a `*loaderr.Error` at `layerInstances[i].__gridSize`.
-- Each `IntGrid` cell's pixel rectangle, shifted by `__pxTotalOffsetX`/`__pxTotalOffsetY`, ORs its flag into every map cell it overlaps (`ldtkCellSpan`). A coarser cell covers several map cells; finer sub-cells merge into the one they fall in.
+- Each `IntGrid` cell's pixel rectangle, shifted by `__pxTotalOffsetX`/`__pxTotalOffsetY`, ORs its flag into every map cell it overlaps (`ldtkCellSpan`). A coarser cell covers several map cells; finer sub-cells merge into the one they fall in. A layer at least as coarse as the map first rounds its offset to the nearest map cell (`ldtkNearestMultiple`), because an off-grid offset would spread each cell over two map columns or rows, growing every solid region and closing one-cell gaps.
 - A tile layer coarser than the map keeps its tiles in a buffer of map cells (`ldtkLayerGrid.scale` per axis) and puts each tile in the bottom-left map cell of its footprint, because the renderer draws a tile taller than a cell up from the cell's bottom edge. A layer coarser than the map must also cover at most `maxLDtkLayerTiles` map cells, which bounds both its buffer and the `IntGrid` fill loop.
 
 ## Alternatives considered
@@ -25,6 +25,6 @@ Every layer is converted onto one map grid by pixels, not by cell count.
 ## Consequences
 
 - A level with 16 px tiles and an 8 px collision layer loads at the tile layer's cell dimensions with every solid sub-cell reflected at its map cell; `TestLoadLDtkLayerGridSizes` in `pkg/tilemap/ldtk_grid_test.go` covers finer, coarser and offset `IntGrid` layers, a coarser tile layer and an `IntGrid`-only level, and `TestLoadLDtkMalformedLayerBoundsAndOverflow` the new errors.
-- `IntGrid` collision now honours the layer's pixel offset in single-grid projects too, so it moves with the layer's drawn tiles; an offset that is not a multiple of the map grid sets every map cell an `IntGrid` cell overlaps.
+- `IntGrid` collision now honours the layer's pixel offset in single-grid projects too, rounded to the nearest map cell so the layer keeps its shape; only a finer layer's sub-cells set every map cell they overlap. `TestLoadLDtkMapGridFromLayerDefinition` covers a level whose auto-rules placed no tiles.
 - A level whose layers all use one grid that differs from `defaultGridSize` now gets that grid as its cell size instead of the default, which had drawn its tiles at the wrong scale.
 - Tile flags of a coarser tile layer's tile apply to its anchor cell only, as for any oversized tile.
