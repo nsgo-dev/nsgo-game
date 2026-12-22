@@ -374,3 +374,71 @@ controls:
 		t.Fatalf("warnings after a clean layout = %v", w)
 	}
 }
+
+func TestTouchControlsSkinFlippedRegion(t *testing.T) {
+	tc := newTestControls(t, "version: 1\nreference: {width: 300, height: 100}\ncontrols:\n  - {id: left, kind: button, anchor: left, size: {width: 80, height: 80}, action: left, skin: {idle: arrow-left}}\n")
+	tc.SetVisible(true)
+	// arrow-left reuses the pixels of a right-pointing arrow packed trimmed to the left half of its 64-point picture, mirrored left to right.
+	arrow := input.TouchSkinRegion{Image: touchkitImage, X: 640, W: 32, H: 64, Width: 64, Height: 64, FlipX: true}
+	if err := tc.SetSkinRegions(func(name string) (input.TouchSkinRegion, bool) { return arrow, name == "arrow-left" }); err != nil {
+		t.Fatal(err)
+	}
+	frame := frameOf(t, tc, "left")
+	var d core.Drawing
+	tc.Draw(&d)
+
+	// Follow the translations and scales the layer set to find where the image landed on screen.
+	type affine struct{ sx, sy, tx, ty float32 }
+	m := affine{1, 1, 0, 0}
+	var stack []affine
+	var got []core.Bounds
+	for _, op := range d.Ops {
+		switch op.Kind {
+		case core.DrawSave:
+			stack = append(stack, m)
+		case core.DrawRestore:
+			m, stack = stack[len(stack)-1], stack[:len(stack)-1]
+		case core.DrawTranslate:
+			m.tx, m.ty = m.tx+m.sx*op.X, m.ty+m.sy*op.Y
+		case core.DrawScale:
+			m.sx, m.sy = m.sx*op.X, m.sy*op.Y
+		case core.DrawImage:
+			x0, x1 := m.sx*op.X+m.tx, m.sx*(op.X+op.W)+m.tx
+			y0, y1 := m.sy*op.Y+m.ty, m.sy*(op.Y+op.H)+m.ty
+			got = append(got, bounds(core.Points(min(x0, x1)), core.Points(min(y0, y1)), core.Points(max(x0, x1)-min(x0, x1)), core.Points(max(y0, y1)-min(y0, y1))))
+			if m.sx >= 0 || m.sy <= 0 {
+				t.Fatalf("image drawn with scale (%v, %v), want mirrored left to right only", m.sx, m.sy)
+			}
+		case core.DrawArc, core.DrawRect, core.DrawRoundRect, core.DrawFill, core.DrawStroke:
+			t.Fatalf("a skinned button drew a vector op %+v", op)
+		}
+	}
+	// Mirrored, the stored left half lands on the frame's right half.
+	want := []core.Bounds{bounds(frame.Origin.X+40, frame.Origin.Y, 40, 80)}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("flipped region drawn at %v, want %v", got, want)
+	}
+}
+
+func TestTouchControlsKeepTheirOwnSkins(t *testing.T) {
+	l, err := input.ParseTouchLayout([]byte(skinLayoutYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc, err := input.NewTouchControls(nil, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc.SetVisible(true)
+	if err := tc.SetSkinRegions(touchkit); err != nil {
+		t.Fatal(err)
+	}
+	// The caller's layout shares nothing with the layer: renaming a region in it neither bypasses SetSkinRegions' check nor changes what Draw draws.
+	l.Controls[2].Skin.Idle = "button-b"
+	var d core.Drawing
+	tc.Draw(&d)
+	got := drawnRegions(t, &d)
+	if len(got) == 0 || got[len(got)-1].name != "button-a" {
+		t.Fatalf("after the caller renamed its skin's region, drew %v", got)
+	}
+}
