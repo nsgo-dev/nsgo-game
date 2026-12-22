@@ -60,6 +60,7 @@ var ErrInvalidLight = errors.New("render3d: invalid light")
 //   - shade_pbr_visibility(world_pos, normal, view_dir, base_color, metallic, roughness, directional0_vis, point0_vis, spot0_vis) -> vec3<f32>
 //   - linear_to_srgb_channel(c) -> f32
 //   - linear_to_srgb(rgb) -> vec3<f32>
+//   - visibility_dither_threshold(frag_xy) -> f32 and visibility_dither_discard(vis_dissolve, vis_y, frag_xy) -> bool ([VisibilityDitherWGSL])
 //
 // Prepend [CameraWGSL] and LightWGSL to any 3D shader that reads scene lights; the block's layout
 // matches [LightUniforms.Encode] and [LightRig.AppendUniformData] byte for byte, and the shading math
@@ -158,41 +159,7 @@ fn light_mask_matches(light_mask: u32, draw_layer: u32) -> bool {
 	return (light_mask & eff_layer) != 0u;
 }
 
-fn visibility_dither_threshold(frag_xy: vec2<f32>) -> f32 {
-	let p = vec2<u32>(u32(max(floor(frag_xy.x), 0.0)), u32(max(floor(frag_xy.y), 0.0)));
-	let x = p.x & 3u;
-	let y = p.y & 3u;
-	var row = vec4<f32>(0.0, 8.0, 2.0, 10.0);
-	if (y == 1u) {
-		row = vec4<f32>(12.0, 4.0, 14.0, 6.0);
-	} else if (y == 2u) {
-		row = vec4<f32>(3.0, 11.0, 1.0, 9.0);
-	} else if (y == 3u) {
-		row = vec4<f32>(15.0, 7.0, 13.0, 5.0);
-	}
-	var b: f32 = row.x;
-	if (x == 1u) {
-		b = row.y;
-	} else if (x == 2u) {
-		b = row.z;
-	} else if (x == 3u) {
-		b = row.w;
-	}
-	return (b + 0.5) / 16.0;
-}
-
-fn visibility_dither_discard(vis_dissolve: u32, vis_y: u32, frag_xy: vec2<f32>) -> bool {
-	if (vis_dissolve == 0u) {
-		return false;
-	}
-	let threshold = visibility_dither_threshold(frag_xy);
-	if ((vis_y & 0x80000000u) != 0u) {
-		return threshold < 1.0 - f32(65535u - vis_dissolve) / 65535.0;
-	}
-	let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
-	return vis_fade <= threshold;
-}
-
+` + VisibilityDitherWGSL + `
 fn alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
 	let p = floor(frag_xy);
 	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));

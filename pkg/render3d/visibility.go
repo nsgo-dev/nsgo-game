@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
@@ -70,8 +71,7 @@ const (
 	// VisibilityFadeSelf fades the object smoothly via screen-door dithering across
 	// [Begin, Begin+BeginMargin] and [End-EndMargin, End].
 	VisibilityFadeSelf
-	// VisibilityFadeDependencies fades the object smoothly across the same bands as
-	// VisibilityFadeSelf, intended for HLOD parent/child handoffs.
+	// VisibilityFadeDependencies fades the object across the same bands as VisibilityFadeSelf for HLOD hand-offs: over its Begin band it dithers the inverted pattern ([ResolvedDraw].InvertDither, [VisibilityDitherKeepInverted]), so an object fading in keeps exactly the pixels one fading out over the same band drops. [VisibilityRange.LinkedTo] derives the End band of an object an HLOD parent replaces, and [VisibilityOrigins] measures both from one point (#4086).
 	VisibilityFadeDependencies
 )
 
@@ -153,56 +153,61 @@ func (r VisibilityRange) Validate() error {
 // Non-finite distances or non-finite/inverted bounds safely cull (false, 0).
 // Negative distances are clamped to 0; negative fields are clamped to 0.
 func (r VisibilityRange) Evaluate(dist float32, wasVisible bool) (visible bool, fade float32) {
-	if !finite(dist) || !finite(r.Begin) || !finite(r.End) || !finite(r.BeginMargin) || !finite(r.EndMargin) {
-		return false, 0
+	visible, fade, _ = r.EvaluateBands(dist, dist, wasVisible)
+	return visible, fade
+}
+
+// EvaluateBands is [VisibilityRange.Evaluate] with the Begin band tested at camera distance beginDist and the End band at endDist, as [Queue.Build] measures them from [VisibilityOrigins] (#4086). inverted reports that fade comes from the Begin band of a [VisibilityFadeDependencies] range, whose fragments keep the inverted dither pattern ([VisibilityDitherKeepInverted] with invert true), which [Queue.Build] passes on as [ResolvedDraw].InvertDither.
+func (r VisibilityRange) EvaluateBands(beginDist, endDist float32, wasVisible bool) (visible bool, fade float32, inverted bool) {
+	if !finite(beginDist) || !finite(endDist) || !finite(r.Begin) || !finite(r.End) || !finite(r.BeginMargin) || !finite(r.EndMargin) {
+		return false, 0, false
 	}
-	if dist < 0 {
-		dist = 0
-	}
+	beginDist = max(beginDist, 0)
+	endDist = max(endDist, 0)
 	begin := max(r.Begin, 0)
 	end := max(r.End, 0)
 	beginMargin := max(r.BeginMargin, 0)
 	endMargin := max(r.EndMargin, 0)
 
 	if begin == 0 && end == 0 {
-		return true, 1
+		return true, 1, false
 	}
 	if end > 0 && end < begin {
-		return false, 0
+		return false, 0, false
 	}
 
 	if r.Fade == VisibilityFadeSelf || r.Fade == VisibilityFadeDependencies {
 		nearFade := float32(1)
 		if begin > 0 {
 			if beginMargin > 0 {
-				if dist <= begin {
-					return false, 0
+				if beginDist <= begin {
+					return false, 0, false
 				}
-				if dist < begin+beginMargin {
-					nearFade = (dist - begin) / beginMargin
+				if beginDist < begin+beginMargin {
+					nearFade = (beginDist - begin) / beginMargin
 				}
-			} else if dist < begin {
-				return false, 0
+			} else if beginDist < begin {
+				return false, 0, false
 			}
 		}
 		farFade := float32(1)
 		if end > 0 {
 			if endMargin > 0 {
-				if dist >= end {
-					return false, 0
+				if endDist >= end {
+					return false, 0, false
 				}
-				if dist > end-endMargin {
-					farFade = (end - dist) / endMargin
+				if endDist > end-endMargin {
+					farFade = (end - endDist) / endMargin
 				}
-			} else if dist > end {
-				return false, 0
+			} else if endDist > end {
+				return false, 0, false
 			}
 		}
 		f := clamp01(min(nearFade, farFade))
 		if f <= 0 {
-			return false, 0
+			return false, 0, false
 		}
-		return true, f
+		return true, f, r.Fade == VisibilityFadeDependencies && f < 1 && nearFade < farFade
 	}
 
 	// Hard cull with optional Schmitt-trigger hysteresis deadband.
@@ -216,13 +221,36 @@ func (r VisibilityRange) Evaluate(dist float32, wasVisible bool) (visible bool, 
 			effEnd += endMargin
 		}
 	}
-	if effBegin > 0 && dist < effBegin {
-		return false, 0
+	if effBegin > 0 && beginDist < effBegin {
+		return false, 0, false
 	}
-	if effEnd > 0 && dist > effEnd {
-		return false, 0
+	if effEnd > 0 && endDist > effEnd {
+		return false, 0, false
 	}
-	return true, 1
+	return true, 1, false
+}
+
+// LinkedTo returns r for an object that an HLOD parent drawn with range parent replaces (#4086): End becomes parent.Begin+parent.BeginMargin, EndMargin becomes parent.BeginMargin and Fade becomes [VisibilityFadeDependencies], so with both distances measured from the parent's bounds ([VisibilityOrigins].End) the object is drawn exactly while the parent is not, and fades out over the band the parent fades in over, in the complementary dither pattern when the parent's Fade is VisibilityFadeDependencies too. r keeps its own Begin and BeginMargin.
+//
+// ok is false when parent.Begin is not positive or parent's Begin band is not finite: such a parent is drawn at every distance up to its End, so the object is never drawn.
+func (r VisibilityRange) LinkedTo(parent VisibilityRange) (linked VisibilityRange, ok bool) {
+	if !finite(parent.Begin) || !finite(parent.BeginMargin) || parent.Begin <= 0 {
+		return r, false
+	}
+	r.End = parent.Begin + max(parent.BeginMargin, 0)
+	r.EndMargin = max(parent.BeginMargin, 0)
+	r.Fade = VisibilityFadeDependencies
+	return r, true
+}
+
+// VisibilityOrigins replaces the centre of [DrawItem.WorldBounds] as the points [Queue.Build] measures the camera distance of a [VisibilityRange]'s bands from (#4086). The zero value measures both from the centre of the item's own bounds.
+type VisibilityOrigins struct {
+	// Begin is the point the Begin band is measured from, such as the centre of the whole object's bounds, so every part of an object, and an HLOD parent and the objects linked to it, switch at one distance.
+	Begin math3d.Vec3
+	// End is the point the End band is measured from: for an object linked to an HLOD parent ([VisibilityRange.LinkedTo]), the centre of the parent's bounds, so every object the parent replaces switches at the distance the parent does.
+	End math3d.Vec3
+	// Set makes Begin and End take effect.
+	Set bool
 }
 
 // EffectiveLayer returns layer, defaulting zero to [scene3d.LayerDefault] (1).
@@ -311,6 +339,50 @@ func VisibilityDitherKeepInverted(fade float32, invert bool, x, y int) bool {
 // [PBRDrawUniform] and [MaterialUniforms], inverting the 4x4 Bayer screen-door
 // threshold test for complementary LOD cross-fading (#4290).
 const visibilityDitherInvertBit uint32 = 1 << 31
+
+// VisibilityDitherWGSL declares the screen-door dither the built-in 3D shaders discard fading fragments with, for custom shaders that apply a draw's visibility fade themselves (#4086):
+//
+//   - visibility_dither_threshold(frag_xy) -> f32: the 4x4 Bayer threshold in (0, 1) at framebuffer position frag_xy, matching [VisibilityDitherThreshold].
+//   - visibility_dither_discard(vis_dissolve, vis_y, frag_xy) -> bool: whether a fragment at frag_xy of a draw whose visibility.y word is vis_y, and vis_dissolve its low 16 bits, is dithered away; it reads the inverted pattern from bit 31 ([PBRDrawUniform].InvertDither), matching [VisibilityDitherKeepInverted].
+//
+// [LightWGSL] includes it. A [CustomMaterial] whose WGSL source calls either function without declaring one of them gets it prepended, so a fragment stage applies the fade with
+//
+//	if (visibility_dither_discard(pbr_draw.visibility.y & 65535u, pbr_draw.visibility.y, in.clip.xy)) { discard; }
+const VisibilityDitherWGSL = `fn visibility_dither_threshold(frag_xy: vec2<f32>) -> f32 {
+	let p = vec2<u32>(u32(max(floor(frag_xy.x), 0.0)), u32(max(floor(frag_xy.y), 0.0)));
+	let x = p.x & 3u;
+	let y = p.y & 3u;
+	var row = vec4<f32>(0.0, 8.0, 2.0, 10.0);
+	if (y == 1u) {
+		row = vec4<f32>(12.0, 4.0, 14.0, 6.0);
+	} else if (y == 2u) {
+		row = vec4<f32>(3.0, 11.0, 1.0, 9.0);
+	} else if (y == 3u) {
+		row = vec4<f32>(15.0, 7.0, 13.0, 5.0);
+	}
+	var b: f32 = row.x;
+	if (x == 1u) {
+		b = row.y;
+	} else if (x == 2u) {
+		b = row.z;
+	} else if (x == 3u) {
+		b = row.w;
+	}
+	return (b + 0.5) / 16.0;
+}
+
+fn visibility_dither_discard(vis_dissolve: u32, vis_y: u32, frag_xy: vec2<f32>) -> bool {
+	if (vis_dissolve == 0u) {
+		return false;
+	}
+	let threshold = visibility_dither_threshold(frag_xy);
+	if ((vis_y & 0x80000000u) != 0u) {
+		return threshold < 1.0 - f32(65535u - vis_dissolve) / 65535.0;
+	}
+	let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
+	return vis_fade <= threshold;
+}
+`
 
 // encodeDissolveU16 encodes a visibility fade factor into the uint32 dissolve
 // lane written to PBRDrawUniform / MaterialUniforms (0 = fully visible, no

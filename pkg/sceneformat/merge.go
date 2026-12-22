@@ -2111,6 +2111,7 @@ func (m *sceneMerger) mergeVisibilityRange(st *sideTracker, ctx conflictCtx, pre
 		BeginMargin: mergeScalar(m, st, ctx, prefix+".beginMargin", b.BeginMargin, ours.BeginMargin, theirs.BeginMargin),
 		EndMargin:   mergeScalar(m, st, ctx, prefix+".endMargin", b.EndMargin, ours.EndMargin, theirs.EndMargin),
 		Fade:        mergeScalar(m, st, ctx, prefix+".fade", b.Fade, ours.Fade, theirs.Fade),
+		Parent:      mergeScalar(m, st, ctx, prefix+".parent", b.Parent, ours.Parent, theirs.Parent),
 	}
 }
 

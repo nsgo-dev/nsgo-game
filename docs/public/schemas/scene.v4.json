@@ -10998,6 +10998,10 @@
             "self",
             "dependencies"
           ]
+        },
+        "parent": {
+          "description": "Parent names the HLOD proxy object that replaces this object when far away, which needs fade \"dependencies\" here and on the parent and a parent begin above 0, and excludes end and endMargin: both are measured from the centre of the parent's bounds, and the object's end band is the parent's begin band, so the object is drawn exactly while the parent is not and fades out as the parent fades in (#4086).",
+          "type": "string"
         }
       },
       "additionalProperties": false

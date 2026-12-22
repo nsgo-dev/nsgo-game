@@ -1897,7 +1897,7 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 		return
 	}
 	drawSlot := 0
-	if rd.InvertDither {
+	if rd.LODSecondary {
 		drawSlot = 1
 	}
 	drawBG, err := r.ensurePartGPUSkinDrawGroup(s, pd, drawSlot)

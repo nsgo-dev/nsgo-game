@@ -241,7 +241,7 @@ const (
 	VisibilityFadeDisabled VisibilityFadeMode = "disabled"
 	// VisibilityFadeSelf fades the object smoothly via screen-door dithering across its margins.
 	VisibilityFadeSelf VisibilityFadeMode = "self"
-	// VisibilityFadeDependencies fades the object smoothly across its margins for HLOD parent/child handoffs.
+	// VisibilityFadeDependencies fades the object across its margins for HLOD hand-offs: fading in over its begin band it dithers the pixels an object fading out over the same band drops, and an object naming an HLOD parent (VisibilityRangeDoc.Parent) switches with that parent.
 	VisibilityFadeDependencies VisibilityFadeMode = "dependencies"
 )
 
@@ -257,6 +257,8 @@ type VisibilityRangeDoc struct {
 	EndMargin float32 `yaml:"endMargin,omitempty" schema:"minimum=0"`
 	// Fade selects "disabled" (default, hard cull with hysteresis), "self" (dithered fade), or "dependencies" (HLOD dithered fade).
 	Fade VisibilityFadeMode `yaml:"fade,omitempty" schema:"enum=disabled|self|dependencies"`
+	// Parent names the HLOD proxy object that replaces this object when far away, which needs fade "dependencies" here and on the parent and a parent begin above 0, and excludes end and endMargin: both are measured from the centre of the parent's bounds, and the object's end band is the parent's begin band, so the object is drawn exactly while the parent is not and fades out as the parent fades in (#4086).
+	Parent string `yaml:"parent,omitempty"`
 }
 
 // EffectiveFade returns v.Fade, defaulting empty to VisibilityFadeDisabled.
@@ -2046,6 +2048,20 @@ func validateObjectVisibility(version int, p []string, where string, o *ObjectDo
 		default:
 			return fieldErr(at(vp, "fade"), "sceneformat: %s visibilityRange fade %q is invalid (want disabled, self or dependencies)", where, vr.Fade)
 		}
+		if vr.Parent != "" {
+			if vr.Fade != VisibilityFadeDependencies {
+				return fieldErr(at(vp, "parent"), "sceneformat: %s visibilityRange parent %q needs fade %q", where, vr.Parent, VisibilityFadeDependencies)
+			}
+			if vr.Parent == o.ID {
+				return fieldErr(at(vp, "parent"), "sceneformat: %s visibilityRange parent cannot be the object itself", where)
+			}
+			if vr.End != 0 {
+				return fieldErr(at(vp, "end"), "sceneformat: %s visibilityRange end cannot be set with parent %q, whose begin band it takes", where, vr.Parent)
+			}
+			if vr.EndMargin != 0 {
+				return fieldErr(at(vp, "endMargin"), "sceneformat: %s visibilityRange endMargin cannot be set with parent %q, whose beginMargin it takes", where, vr.Parent)
+			}
+		}
 	}
 	return nil
 }
@@ -2327,4 +2343,87 @@ func CheckObjectSoftBody3D(o *ObjectDoc) error {
 		return nil
 	}
 	return validateSoftBody3D(CurrentVersion, nil, fmt.Sprintf("object %q", o.ID), o.SoftBody3D)
+}
+
+// validateVisibilityParents checks every visibilityRange parent across the layers of a self-contained scene: it names an object of the scene whose visibilityRange has fade "dependencies" and a begin above 0 at or past the child's begin, and following parents never returns to an object already passed. A scene that instances others is checked once Resolve has expanded it.
+func validateVisibilityParents(doc *SceneDoc) error {
+	if doc == nil || doc.RefersToScenes() {
+		return nil
+	}
+	var byID map[string]*ObjectDoc
+	for li := range doc.Layers {
+		WalkObjects(doc.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
+			if byID == nil && o.VisibilityRange != nil && o.VisibilityRange.Parent != "" {
+				byID = make(map[string]*ObjectDoc)
+			}
+			return byID == nil
+		})
+	}
+	if byID == nil {
+		return nil
+	}
+	for li := range doc.Layers {
+		WalkObjects(doc.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
+			byID[o.ID] = o
+			return true
+		})
+	}
+	for li := range doc.Layers {
+		l := &doc.Layers[li]
+		if err := validateVisibilityParentsInList(l.Objects, []string{"layers", strconv.Itoa(li), "objects"}, l.Name, byID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateVisibilityParentsInList(objs []ObjectDoc, listPath []string, layer string, byID map[string]*ObjectDoc) error {
+	for i := range objs {
+		o := &objs[i]
+		op := append(slices.Clip(listPath), strconv.Itoa(i))
+		if vr := o.VisibilityRange; vr != nil && vr.Parent != "" {
+			pp := at(op, "visibilityRange", "parent")
+			where := fmt.Sprintf("layer %q object %q", layer, o.ID)
+			parent, ok := byID[vr.Parent]
+			if !ok {
+				return fieldErr(pp, "sceneformat: %s visibilityRange parent %q names no object of the scene", where, vr.Parent)
+			}
+			pr := parent.VisibilityRange
+			if pr == nil || pr.Fade != VisibilityFadeDependencies || !(pr.Begin > 0) {
+				return fieldErr(pp, "sceneformat: %s visibilityRange parent %q needs a visibilityRange with fade %q and begin above 0", where, vr.Parent, VisibilityFadeDependencies)
+			}
+			if end := pr.Begin + pr.BeginMargin; end < vr.Begin {
+				return fieldErr(at(op, "visibilityRange", "begin"), "sceneformat: %s visibilityRange begin %v must be <= %v, the end of parent %q's begin band", where, vr.Begin, end, vr.Parent)
+			}
+			seen := map[string]struct{}{o.ID: {}}
+			for cur := parent; cur.VisibilityRange != nil && cur.VisibilityRange.Parent != ""; {
+				if _, loop := seen[cur.ID]; loop {
+					return fieldErr(pp, "sceneformat: %s visibilityRange parent %q leads back to %q", where, vr.Parent, cur.ID)
+				}
+				seen[cur.ID] = struct{}{}
+				next, ok := byID[cur.VisibilityRange.Parent]
+				if !ok {
+					break
+				}
+				cur = next
+			}
+		}
+		if err := validateVisibilityParentsInList(o.Children, append(op, "children"), layer, byID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prefixVisibilityParentRefs prefixes visibilityRange parent IDs that name objects of an instanced scene when Resolve expands it.
+func prefixVisibilityParentRefs(objs []ObjectDoc, prefix string, instIDs map[string]struct{}) {
+	WalkObjects(objs, func(o, _ *ObjectDoc) bool {
+		if o.VisibilityRange == nil || o.VisibilityRange.Parent == "" {
+			return true
+		}
+		if _, ok := instIDs[o.VisibilityRange.Parent]; ok {
+			o.VisibilityRange.Parent = prefix + "/" + o.VisibilityRange.Parent
+		}
+		return true
+	})
 }

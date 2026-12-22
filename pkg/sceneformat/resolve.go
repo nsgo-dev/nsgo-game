@@ -433,6 +433,7 @@ func (r *sceneResolver) expandObject(o *ObjectDoc, objPath []string, conns *[]Co
 		prefixSmokeDomainRefs(kids, o.ID, instIDs)
 		prefixLiquidDomainRefs(kids, o.ID, instIDs)
 		prefixCameraFocusRefs(kids, o.ID, instIDs)
+		prefixVisibilityParentRefs(kids, o.ID, instIDs)
 		WalkObjects(kids, func(c, _ *ObjectDoc) bool {
 			if c.Skin != nil {
 				for i, jid := range c.Skin.Joints {

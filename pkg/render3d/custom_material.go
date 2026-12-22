@@ -444,7 +444,7 @@ type CustomShaderDesc struct {
 	// Frame reports that group 0 also holds the [FrameUniform] block at [FrameBinding], as [FrameBuffer.Layout] does, so the shader can animate by frame.time, frame.delta and frame.frame. With CameraLayout set (it must then be a layout like FrameBuffer.Layout), [FrameWGSL] is prepended after [CameraWGSL] whenever CameraWGSL is and the source reads a field of frame; a Kage shader reads them by those names too. Without CameraLayout, the group 0 layout the material makes holds both blocks, and a WGSL source declares the frame block at binding 1 itself.
 	Frame bool
 
-	// DrawLayout, when set, is placed at [PBRDrawGroup] (group 2) so the shader can read a per-draw transform: pass [PBRDrawBuffer.Layout], and bind [PBRDrawBuffer.BindGroup] at [PBRDrawGroup] before each draw. A ShaderKage shader then declares the [PBRDrawUniform] block as pbr_draw and transforms positions by its model matrix and normals by its normal matrix, so Surface's normal and worldPos are in world space. A ShaderWGSL source declares the block itself, as [LitPBRWGSL] does. Without DrawLayout, the Kage vertex stage passes positions and normals through unchanged, so worldPos and normal are in object space and the mesh draws where its vertices are.
+	// DrawLayout, when set, is placed at [PBRDrawGroup] (group 2) so the shader can read a per-draw transform: pass [PBRDrawBuffer.Layout], and bind [PBRDrawBuffer.BindGroup] at [PBRDrawGroup] before each draw. A ShaderKage shader then declares the [PBRDrawUniform] block as pbr_draw and transforms positions by its model matrix and normals by its normal matrix, so Surface's normal and worldPos are in world space. A ShaderWGSL source declares the block itself, as [LitPBRWGSL] does, and applies the draw's visibility-range fade by calling visibility_dither_discard(pbr_draw.visibility.y & 65535u, pbr_draw.visibility.y, in.clip.xy), which is prepended ([VisibilityDitherWGSL]) unless the source or Prelude declares it or visibility_dither_threshold; a ShaderKage fragment stage applies it itself. Without DrawLayout, the Kage vertex stage passes positions and normals through unchanged, so worldPos and normal are in object space and the mesh draws where its vertices are.
 	DrawLayout *gpu.BindGroupLayout
 
 	// ExtraLayout, when set, is placed at group 3 for bindings the shader declares itself and the caller binds before drawing, such as a [GPULightBuffer] declared with [LightWGSLForGroup](3) (group 1, where [LightWGSL] puts lights, holds the material) or a [DirectionalShadowMap] declared with [ShadowWGSL]. It requires DrawLayout, since group 2 then needs a layout too.
@@ -3025,6 +3025,10 @@ func prepareWGSLShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 		writeMaterialWGSLBindings(&preamble, layout)
 	}
 	preamble.WriteString(desc.Prelude)
+	if wgslNeedsVisibilityDither(desc.Prelude, desc.Source) {
+		preamble.WriteString(VisibilityDitherWGSL)
+		preamble.WriteByte('\n')
+	}
 	preStr := preamble.String()
 	preambleLines := strings.Count(preStr, "\n")
 
@@ -3038,6 +3042,24 @@ func prepareWGSLShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 		usesCameraGroup: usesCamera,
 	}, nil
 }
+
+// wgslCallsVisibilityDither matches a call of a function [VisibilityDitherWGSL] declares, and wgslDeclaresVisibilityDither a declaration of one, in comment-stripped WGSL source.
+var (
+	wgslCallsVisibilityDither    = regexp.MustCompile(`\bvisibility_dither_(?:threshold|discard)\s*\(`)
+	wgslDeclaresVisibilityDither = regexp.MustCompile(`\bfn\s+visibility_dither_(?:threshold|discard)\b`)
+)
+
+// wgslNeedsVisibilityDither reports whether a WGSL shader source calls visibility_dither_threshold or visibility_dither_discard while neither it nor prelude declares either, so [VisibilityDitherWGSL] has to be prepended (#4086). A source that declares one of them itself, such as a copy of the threshold function, is left as it is.
+func wgslNeedsVisibilityDither(prelude, source string) bool {
+	src := stripWGSLComments(source)
+	if !wgslCallsVisibilityDither.MatchString(src) || wgslDeclaresVisibilityDither.MatchString(src) {
+		return false
+	}
+	return !wgslDeclaresVisibilityDither.MatchString(stripWGSLComments(prelude))
+}
+
+// kageVisibilityDitherWGSL is [VisibilityDitherWGSL] renamed apart from any helper a Kage shader's Prelude declares, for the fragment stage a Kage shader with a DrawLayout is generated with.
+var kageVisibilityDitherWGSL = strings.ReplaceAll(VisibilityDitherWGSL, "visibility_dither_", "_r3d_visibility_dither_")
 
 // wgslGroupBinding is one resource declaration a WGSL source makes in a bind group.
 type wgslGroupBinding struct {
@@ -3709,6 +3731,11 @@ func prepareKageShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 
 	sourceEnd := strings.Count(out.String(), "\n")
 
+	if hasDraw {
+		out.WriteString(kageVisibilityDitherWGSL)
+		out.WriteByte('\n')
+	}
+
 	// Emit portable 3D vertex/fragment stages wired to MeshVertexLayout.
 	out.WriteString("struct _R3DVertexIn {\n")
 	out.WriteString("\t@location(0) pos: vec3<f32>,\n")
@@ -3743,8 +3770,12 @@ func prepareKageShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 	out.WriteString("\treturn out;\n")
 	out.WriteString("}\n\n")
 
-	fmt.Fprintf(&out, "@fragment\nfn fs_main(in: _R3DVertexOut) -> @location(0) vec4<f32> {\n\treturn %s(%s);\n}\n",
-		kageFuncWGSLName(entryFn.Name.Name), strings.Join(entryArgs, ", "))
+	out.WriteString("@fragment\nfn fs_main(in: _R3DVertexOut) -> @location(0) vec4<f32> {\n")
+	if hasDraw {
+		// The draw's visibility-range fade dithers a Kage shader's fragments as it does the built-in shaders' (#4086).
+		out.WriteString("\tif (_r3d_visibility_dither_discard(pbr_draw.visibility.y & 65535u, pbr_draw.visibility.y, in.clip.xy)) {\n\t\tdiscard;\n\t}\n")
+	}
+	fmt.Fprintf(&out, "\treturn %s(%s);\n}\n", kageFuncWGSLName(entryFn.Name.Name), strings.Join(entryArgs, ", "))
 
 	return preparedCustomShader{
 		params:          params,

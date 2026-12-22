@@ -54,9 +54,11 @@ type DrawItem struct {
 	SkipOcclusion   bool            // skips OcclusionBuffer.TestAABB when true (#1370)
 	SkipFrustumCull bool            // skips frustum culling in Queue.Build* and BuildShadowCasters when true (#4289)
 	Visibility      VisibilityRange // optional distance culling & screen-door fade (#1370)
-	Triangles       uint32
-	Vertices        uint32
-	LODs            []LODLevel // optional; ordered from finest (index 0) to coarsest; a [LODLevel.Hidden] level draws nothing
+	// VisibilityOrigins, when Set, replaces the centre of WorldBounds as the points Visibility's bands are measured from (#4086).
+	VisibilityOrigins VisibilityOrigins
+	Triangles         uint32
+	Vertices          uint32
+	LODs              []LODLevel // optional; ordered from finest (index 0) to coarsest; a [LODLevel.Hidden] level draws nothing
 }
 
 // EffectiveLayer returns d.Layer, defaulting zero to [scene3d.LayerDefault].
@@ -66,19 +68,21 @@ func (d DrawItem) EffectiveLayer() uint32 {
 
 // ResolvedDraw is a visible draw item after frustum culling, range evaluation, and LOD selection.
 type ResolvedDraw struct {
-	ID         uint64
-	MeshID     uint32
-	MaterialID uint32
-	PipelineID uint32
-	Blend      BlendMode
-	Shadow     ShadowMode
+	ID           uint64
+	MeshID       uint32
+	MaterialID   uint32
+	PipelineID   uint32
+	Blend        BlendMode
+	Shadow       ShadowMode
 	Layer        uint32  // effective render layer bitmask (never zero)
 	RenderOrder  int     // primary ascending draw-order tier copied from DrawItem.RenderOrder
 	Fade         float32 // screen-door visibility fade factor in (0, 1]; 1 when not fading
-	InvertDither bool    // inverts 4x4 Bayer screen-door test for complementary LOD cross-fading (#4290)
+	InvertDither bool    // inverts 4x4 Bayer screen-door test for complementary LOD cross-fading (#4290) and for a VisibilityFadeDependencies item fading in over its Begin band (#4086)
 	LODIndex     int     // selected index into DrawItem.LODs, or -1 if LODs is empty
-	Transform  math3d.Mat4
-	DistanceSq float32
+	// LODSecondary marks the second draw of an item cross-fading between two LODs ([Queue].LODCrossFade), which shares the item's ID with the first, so a renderer keeps separate per-draw state for it (#4290). InvertDither alone does not imply it: a VisibilityFadeDependencies item fading in inverts its only draw (#4086).
+	LODSecondary bool
+	Transform    math3d.Mat4
+	DistanceSq   float32
 	// SortDepth is the center's clip-space depth after perspective divide:
 	// larger is farther. Ordering by it keeps transparent draws correct
 	// off-axis and under rotation, where Euclidean distance misorders (#546).
@@ -370,6 +374,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		dist := float32(-1)
 
 		fade := float32(1)
+		fadeInverted := false
 		if item.Visibility.Active() {
 			dist = float32(math.Sqrt(float64(distSq)))
 			wasVisible := false
@@ -377,7 +382,12 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			if trackHysteresis && q.prevRangeVisible != nil {
 				wasVisible = q.prevRangeVisible[item.ID]
 			}
-			visOK, f := item.Visibility.Evaluate(dist, wasVisible)
+			beginDist, endDist := dist, dist
+			if o := &item.VisibilityOrigins; o.Set {
+				beginDist = float32(math.Sqrt(float64(o.Begin.DistSq(camPos))))
+				endDist = float32(math.Sqrt(float64(o.End.DistSq(camPos))))
+			}
+			visOK, f, inv := item.Visibility.EvaluateBands(beginDist, endDist, wasVisible)
 			if trackHysteresis {
 				if q.prevRangeVisible == nil {
 					q.prevRangeVisible = make(map[uint64]bool)
@@ -392,7 +402,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				stats.CulledItems++
 				continue
 			}
-			fade = f
+			fade, fadeInverted = f, inv
 		}
 
 		meshID := item.MeshID
@@ -433,9 +443,11 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 					// Multiplying VisibilityRange fade v by (1-t) (!invert) and t (invert)
 					// keeps the two Bayer pixel subsets strictly disjoint (v*(1-t) <= 1 - v*t)
 					// with combined pixel coverage equal to v (1.0 with zero holes when v == 1).
+					// The LOD pair's own complementary patterns take the place of an inverted VisibilityRange fade (#4086).
 					primaryFade = fade * sel.PrimaryFade
 					secondaryIdx = sel.SecondaryIndex
 					secondaryFade = fade * sel.SecondaryFade
+					fadeInverted = false
 				}
 				if q.LODHysteresis > 0 && item.ID != 0 {
 					if q.prevLOD == nil {
@@ -465,7 +477,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			sortDepth /= clip.W
 		}
 
-		emitDraw := func(dMeshID uint32, dLODIdx int, dFade float32, dInvert bool, dTris, dVerts uint32) {
+		emitDraw := func(dMeshID uint32, dLODIdx int, dFade float32, dInvert, dSecondary bool, dTris, dVerts uint32) {
 			draw := ResolvedDraw{
 				ID:           item.ID,
 				MeshID:       dMeshID,
@@ -477,6 +489,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				RenderOrder:  item.RenderOrder,
 				Fade:         dFade,
 				InvertDither: dInvert,
+				LODSecondary: dSecondary,
 				LODIndex:     dLODIdx,
 				Transform:    item.Transform,
 				DistanceSq:   distSq,
@@ -517,7 +530,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		stats.VisibleItems++
 
 		if primaryFade > 0 {
-			emitDraw(meshID, lodIdx, primaryFade, false, tris, verts)
+			emitDraw(meshID, lodIdx, primaryFade, fadeInverted, false, tris, verts)
 		}
 		if secondaryIdx >= 0 && secondaryFade > 0 && !item.LODs[secondaryIdx].Hidden {
 			secLv := item.LODs[secondaryIdx]
@@ -529,7 +542,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			if secLv.Vertices > 0 {
 				secVerts = secLv.Vertices
 			}
-			emitDraw(secLv.MeshID, secondaryIdx, secondaryFade, true, secTris, secVerts)
+			emitDraw(secLv.MeshID, secondaryIdx, secondaryFade, true, true, secTris, secVerts)
 		}
 	}
 
