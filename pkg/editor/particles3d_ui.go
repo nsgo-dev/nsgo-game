@@ -2725,6 +2725,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 								a.Size = math3d.Vec3{X: 2, Y: 2, Z: 2}
 							}
 							a.VectorField = nil
+							a.Tightness = 0
 						case "vectorField":
 							a.Kind = particles.Attractor3DVectorField
 						default:
@@ -2733,6 +2734,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 								a.Radius = 2
 							}
 							a.VectorField = nil
+							a.Tightness = 0
 						}
 						ed.report(ed.SetParticles3DAttractor(idx, a))
 					},
@@ -2850,6 +2852,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 						}
 						col.SDF = nil
 						col.HeightGrid = nil
+						col.Scale = 0
 						ed.report(ed.SetParticles3DCollider(idx, col))
 					},
 				),
