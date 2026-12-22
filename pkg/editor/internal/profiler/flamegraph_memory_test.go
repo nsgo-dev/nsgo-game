@@ -349,3 +349,88 @@ func TestProfilerPollSkipsInactiveTabsPreservesPinnedFrameAndGuardsStaleRace(t *
 		t.Fatalf("expected immediate memory assets fetch on MetricMemory switch, got %+v", snap.MemoryAssets)
 	}
 }
+
+func TestFlameSelectionInLatestModePinsFrame(t *testing.T) {
+	var mu sync.Mutex
+	latest := 40
+	client := &fakeProfilerClient{
+		fn: func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+			switch name {
+			case mcp.ToolPerfReadout:
+				return json.Marshal(mcp.PerfReadoutResult{Sources: mcp.PerfSources{Profiler: true}})
+			case mcp.ToolPerfFrameSpans:
+				var req struct {
+					Frame int `json:"frame"`
+				}
+				if err := json.Unmarshal(args, &req); err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				newest := latest
+				mu.Unlock()
+				frame := newest
+				if req.Frame > 0 {
+					frame = req.Frame
+				}
+				return json.Marshal(mcp.PerfFrameSpansResult{
+					Configured:      true,
+					Frame:           frame,
+					TotalDurationMs: 1,
+					CPUSpans:        []mcp.PerfFrameCPUSpan{{Name: "physics", DurationMs: 1, Frame: frame}},
+					AvailableFrames: []mcp.PerfFrameSpanSummary{{Frame: newest, DurationMs: 1}},
+				})
+			}
+			return json.RawMessage(`{}`), nil
+		},
+	}
+	advance := func(frame int) {
+		mu.Lock()
+		latest = frame
+		mu.Unlock()
+	}
+
+	st := New(Host{Notify: func() {}})
+	st.Attach(client, true, "test")
+	st.SetOpen(true)
+	st.SetMetric(MetricFlamegraph)
+	if err := st.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Snapshot().FlameSpans; got == nil || got.Frame != 40 {
+		t.Fatalf("latest flame frame = %+v, want 40", got)
+	}
+
+	// Hovering a span holds the latest frame on screen while the game advances.
+	st.SetFlameHovered(&FlameSpanSelection{Track: "cpu", Index: 0})
+	advance(55)
+	if err := st.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snap := st.Snapshot()
+	if snap.FlameSpans.Frame != 40 || snap.FlameHovered == nil {
+		t.Fatalf("while hovering: frame %d hovered %+v, want frame 40 still hovered", snap.FlameSpans.Frame, snap.FlameHovered)
+	}
+	if avail := snap.FlameSpans.AvailableFrames; len(avail) != 1 || avail[0].Frame != 55 {
+		t.Fatalf("while hovering: available frames %+v, want the game's newest frame 55", avail)
+	}
+
+	// Clicking a span pins its frame, so later polls keep the frame and the selection.
+	st.SetFlameSelected(&FlameSpanSelection{Track: "cpu", Index: 0})
+	st.SetFlameHovered(nil)
+	advance(70)
+	if err := st.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snap = st.Snapshot()
+	if snap.FlamePinnedFrame != 40 || snap.FlameSpans.Frame != 40 || snap.FlameSelected == nil {
+		t.Fatalf("after click: pinned %d frame %d selected %+v, want frame 40 pinned and selected", snap.FlamePinnedFrame, snap.FlameSpans.Frame, snap.FlameSelected)
+	}
+
+	// Following the latest frame again drops the pin.
+	if _, err := st.SelectFlameFrame(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Snapshot(); got.FlamePinnedFrame != 0 || got.FlameSpans.Frame != 70 {
+		t.Fatalf("after Latest: pinned %d frame %d, want 0 and 70", got.FlamePinnedFrame, got.FlameSpans.Frame)
+	}
+}

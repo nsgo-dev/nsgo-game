@@ -309,3 +309,43 @@ func TestProfilerEvictedSpansNoFrameCollisionAndNegativeTimestamps(t *testing.T)
 		t.Fatalf("SpikeFrameSpans picked evicted frame 1: %+v", spike)
 	}
 }
+
+func TestProfilerRecordedFramesUseCompletedFrameNumbers(t *testing.T) {
+	now := time.Unix(5000, 0)
+	p := gamedebug.NewProfiler(300)
+	p.SetNow(func() time.Time { return now })
+	frame := func(scope string, d time.Duration) {
+		p.BeginFrame()
+		tok := p.Begin(scope)
+		now = now.Add(d)
+		p.End(tok)
+		p.EndFrame()
+	}
+	// 30 frames before the recording starts, then 60 recorded frames; frame 31 is the first recorded one.
+	for range 30 {
+		frame("warmup", time.Millisecond)
+	}
+	p.StartRecording(60)
+	frame("first-recorded", 7*time.Millisecond)
+	for range 59 {
+		frame("steady", time.Millisecond)
+	}
+
+	// Reset empties the live ring buffer, so frames are served from the recording under their completed-frame numbers.
+	p.Reset()
+	sums := p.FrameSpanSummaries()
+	if len(sums) != 60 || sums[0].Frame != 31 || sums[len(sums)-1].Frame != 90 {
+		t.Fatalf("FrameSpanSummaries after Reset: len %d, first %+v", len(sums), sums[0])
+	}
+	snap := p.FrameSpans(31)
+	if snap.Frame != 31 || len(snap.CPUSpans) != 1 || snap.CPUSpans[0].Name != "first-recorded" || snap.CPUSpans[0].Frame != 31 {
+		t.Fatalf("FrameSpans(31) = frame %d spans %+v, want frame 31 with first-recorded", snap.Frame, snap.CPUSpans)
+	}
+	// Frame 1 predates the recording, so nothing is returned instead of recorded frame 1.
+	if old := p.FrameSpans(1); old.Frame != 0 || len(old.CPUSpans) != 0 {
+		t.Fatalf("FrameSpans(1) = frame %d spans %+v, want empty", old.Frame, old.CPUSpans)
+	}
+	if spike := p.SpikeFrameSpans(); spike.Frame != 31 {
+		t.Fatalf("SpikeFrameSpans after Reset = frame %d, want 31", spike.Frame)
+	}
+}

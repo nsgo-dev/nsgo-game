@@ -195,7 +195,8 @@ Pass `Sound: mixer` in `gamedebug.Options` to show live active/fading voice coun
 - `overlay.ResetStats()` clears the frame-time ring buffer and any pushed draw statistics and refreshes the HUD. An `Options.DrawStats` callback keeps reporting.
 - `GCMonitor.Reset()` clears the GC frame history, hitch count, pause peaks and per-frame allocation averages, and re-reads the runtime counters so the next frame is measured from that point (see [GC and frame allocations](gc-and-allocations.md)).
 - `Profiler.Reset()` clears every timing scope's accumulated timings and history. Scope names keep their IDs, so a scope still open across the reset is charged to its own name, and a trace recording started with `StartRecording` keeps running and keeps its events.
-- `Overlay.NoteFrameGPU(d)` attaches the frame's measured GPU execution duration (for example from [`render3d.GPUTimer.TotalDuration`](render3d.md#render-stats-gpu-timing-and-gpu-budgets)) to the next `RecordFrame` sample so `FrameSample.GPU` and `game_perf_readout` history entries report `gpu_ms` beside CPU timings. `Profiler.RecordGPUPass(label, dur)` appends GPU render-pass spans to a dedicated `"GPU"` track in `WriteChromeTrace` with zero steady-state allocations. Both compile to no-ops under `-tags release`.
+- `Overlay.NoteFrameGPU(d)` attaches the frame's measured GPU execution duration (for example from [`render3d.GPUTimer.TotalDuration`](render3d.md#render-stats-gpu-timing-and-gpu-budgets)) to the next `RecordFrame` sample so `FrameSample.GPU` and `game_perf_readout` history entries report `gpu_ms` beside CPU timings. `Profiler.RecordGPUPass(label, dur)` and `RecordGPUPassWithDraws(label, dur, drawCalls)` append GPU render-pass spans to the live frame spans and, while recording, to a dedicated `"GPU"` track in `WriteChromeTrace`, with zero steady-state allocations. Both compile to no-ops under `-tags release`.
+- `Profiler.FrameSpans(frame)` and `SpikeFrameSpans()` return one frame's nested CPU scopes and GPU passes on one time axis, for the latest frame (`frame <= 0`), a frame number listed in `FrameSpanSummaries()`, or the slowest retained frame. The last `FrameHistory` frames are kept without `StartRecording`, and an older frame returns a zero `Frame`; after `Reset` empties them, a `StartRecording` recording answers until the next frame ends. [`game/mcp`](mcp.md)'s `game_perf_frame_spans` and the editor's **Flamegraph** tab read them.
 - `Monitors.Reset()` clears all sampled monitor histories while keeping registered series intact.
 
 [`game/mcp`](mcp.md)'s `game_perf_reset` calls all four.
@@ -223,6 +224,8 @@ overlay.SetAI(gamedebug.StateMachineSnapshot("boss", bossFSM))
 ```
 
 - **Pull (`Options.AI`) or push (`SetAI` / `ClearAI` / `RefreshAI`)**: works just like `Scenes`, refreshing on recorded frames or reactively when `Options.AI` reads NSGo signals.
+- **Several agents (`Options.AIs` or `SetAIs`)**: supply every agent's snapshot for [`game/mcp`](mcp.md)'s `game_ai_snapshot` and the editor's remote **AI** tab. Unless `Options.AI` or `SetAI` supplies its own, the overlay panel shows the first agent of the latest `SetAIs` call, and `SetAIs(nil)` clears it.
+- **Blackboards**: `BlackboardSnapshot(bb)` captures an `ai.Blackboard`'s keys sorted by name, and `BehaviorTreeBlackboardSnapshot(agent, inspector, bb)` combines it with the behavior tree walk.
 - **Steering guides**: inside `core.Canvas.Draw` while your camera transform is active, draw a 2D steering agent's body radius, velocity, desired velocity, target reticle, and waypoint path with `overlay.DrawSteering` (or `ShapeOverlay.DrawSteering`, `DrawVector`, `DrawPath`, `DrawTarget`):
 
 ```go
@@ -325,13 +328,15 @@ overlay := gamedebug.New(gamedebug.Options{
 })
 ```
 
-`NetMonitor` decodes sent and received packets using the generated `pkg/online/netplay/wire` codecs into reused struct buffers, so steady-state packet observation, rate sampling, and `Overlay.RecordFrame` perform zero heap allocations. Under `-tags release`, `NewNetMonitor` returns a no-op stub and `Wrap` returns the inner transport unchanged. The snapshot types (`NetChannel`, `NetPeer`, `NetLinkStats`, `NetInboxStats`) mirror their netplay counterparts so `gamedebug` itself never imports netplay.
+`NetMonitor` decodes sent and received packets using the generated `pkg/online/netplay/wire` codecs into reused struct buffers, so steady-state packet observation, rate sampling, and `Overlay.RecordFrame` perform zero heap allocations. Under `-tags release`, `NewNetMonitor` returns a no-op stub and `Wrap` returns the inner transport unchanged. The snapshot types (`NetChannel`, `NetPeer`, `NetLinkStats`, `NetInboxStats`) mirror their netplay counterparts so `gamedebug` itself never imports netplay. `NetMonitor` leaves `NetPeerStats.State` (such as `"connected"`) and `NetSnapshot.Replication` (`NetReplicationStats`: entities, snapshots, deltas, bytes and rollback counters) empty; fill them from your session and replication code to show them in [`game/mcp`](mcp.md)'s `game_net_snapshot` and the editor's remote **Network** tab.
 
 The overlay's own pause, step and time scale controls are in [Pausing, stepping and scaling the loop](#pausing-stepping-and-scaling-the-loop).
 
 ## Tracking asset memory
 
 `MemoryTracker.OnBudget` optionally receives one snapshot when a group or total crosses its configured budget. The callback fires again after usage returns below the limit and crosses it later, so overlays and telemetry can report each pressure episode without refusing the load.
+
+`MemoryTracker.Assets()` lists every tracked asset across groups, largest first, with its `MemoryDomain` (`"vram"` for images, atlases and GPU-side files such as `.glb` or `.ktx2`, otherwise `"ram"`). [`game/mcp`](mcp.md)'s `game_perf_memory_assets` and the editor's per-asset memory table read it.
 
 ## Deterministic movie frames
 

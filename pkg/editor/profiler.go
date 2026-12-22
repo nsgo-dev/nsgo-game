@@ -38,7 +38,7 @@ type (
 	ProfilerMemorySortColumn = profiler.MemorySortColumn
 	// ProfilerFlameSpanSelection identifies the selected or hovered CPU/GPU span in the Flamegraph tab.
 	ProfilerFlameSpanSelection = profiler.FlameSpanSelection
-	// ProfilerClient invokes a running game's MCP performance tools (game_perf_readout, game_perf_zones, game_perf_reset, game_profile_cpu, game_profile_heap). Implementations must be safe to Close more than once.
+	// ProfilerClient invokes a running game's MCP performance tools (game_perf_readout, game_perf_zones, game_perf_frame_spans, game_perf_memory_assets, game_perf_monitor, game_perf_reset, game_profile_cpu, game_profile_heap). Implementations must be safe to Close more than once.
 	ProfilerClient = profiler.Client
 	// ProfilerFrame is one chronological sample recorded by the editor's profiler from game_perf_readout and game_perf_zones.
 	ProfilerFrame = profiler.Frame

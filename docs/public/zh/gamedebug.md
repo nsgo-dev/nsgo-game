@@ -195,7 +195,8 @@ monitors.Add("game/enemies_alive", "count", func() float64 { return float64(enem
 - `overlay.ResetStats()` 清空帧耗时环形缓冲区和已推送的绘制统计，并刷新 HUD。`Options.DrawStats` 回调会继续提供数值。
 - `GCMonitor.Reset()` 清空 GC 帧历史、卡顿计数、停顿峰值和每帧分配均值，并重新读取运行时计数器，下一帧从此刻开始计量（见 [GC 与帧分配预算](gc-and-allocations.md)）。
 - `Profiler.Reset()` 清空每个计时区间累积的耗时和历史。区间名保留原有 ID，因此跨越重置仍未结束的区间会计入它自己的名字；通过 `StartRecording` 开始的追踪录制会继续进行，已录制的事件也会保留。
-- `Overlay.NoteFrameGPU(d)` 将当前帧测得的 GPU 执行耗时（例如来自 [`render3d.GPUTimer.TotalDuration`](render3d.md#渲染统计gpu-计时与-gpu-预算)）附加到下一次 `RecordFrame` 采样中，使 `FrameSample.GPU` 与 `game_perf_readout` 历史记录可在 CPU 耗时旁上报 `gpu_ms`；`Profiler.RecordGPUPass(label, dur)` 会以零稳态分配把 GPU 渲染通道耗时写入 `WriteChromeTrace` 的独立 `"GPU"` 轨道。两者在 `-tags release` 下均编译为空操作。
+- `Overlay.NoteFrameGPU(d)` 将当前帧测得的 GPU 执行耗时（例如来自 [`render3d.GPUTimer.TotalDuration`](render3d.md#渲染统计gpu-计时与-gpu-预算)）附加到下一次 `RecordFrame` 采样中，使 `FrameSample.GPU` 与 `game_perf_readout` 历史记录可在 CPU 耗时旁上报 `gpu_ms`；`Profiler.RecordGPUPass(label, dur)` 与 `RecordGPUPassWithDraws(label, dur, drawCalls)` 会以零稳态分配把 GPU 渲染通道耗时写入实时帧区间，并在录制期间写入 `WriteChromeTrace` 的独立 `"GPU"` 轨道。两者在 `-tags release` 下均编译为空操作。
+- `Profiler.FrameSpans(frame)` 与 `SpikeFrameSpans()` 返回单帧在同一时间轴上的嵌套 CPU 计时区间与 GPU 通道，可取最新帧（`frame <= 0`）、`FrameSpanSummaries()` 列出的帧号，或保留帧中最慢的一帧。最近 `FrameHistory` 帧无需 `StartRecording` 即会保留，更早的帧返回 `Frame` 为零的结果；`Reset` 清空它们后，在下一帧结束前由 `StartRecording` 录制作答。[`game/mcp`](mcp.md) 的 `game_perf_frame_spans` 与编辑器的 **Flamegraph** 标签页读取的就是它们。
 - `Monitors.Reset()` 清空所有监视器的采样历史，同时保留已注册的序列。
 
 [`game/mcp`](mcp.md) 的 `game_perf_reset` 会依次调用这四者。
@@ -223,6 +224,8 @@ overlay.SetAI(gamedebug.StateMachineSnapshot("boss", bossFSM))
 ```
 
 - **拉取（`Options.AI`）或推送（`SetAI` / `ClearAI` / `RefreshAI`）**：与 `Scenes` 机制一致，随帧记录刷新，或当 `Options.AI` 读取 NSGo signal 时自动响应式刷新。
+- **多个智能体（`Options.AIs` 或 `SetAIs`）**：提供所有智能体的快照，供 [`game/mcp`](mcp.md) 的 `game_ai_snapshot` 与编辑器远程 **AI** 标签页使用。除非 `Options.AI` 或 `SetAI` 提供了自己的快照，浮层面板显示最近一次 `SetAIs` 的第一个智能体，`SetAIs(nil)` 会将其清除。
+- **黑板**：`BlackboardSnapshot(bb)` 按键名排序捕获 `ai.Blackboard` 的键值，`BehaviorTreeBlackboardSnapshot(agent, inspector, bb)` 将其与行为树遍历结果合在一起。
 - **转向调试绘制**：在 `core.Canvas.Draw` 保持相机变换生效时，调用 `overlay.DrawSteering`（或 `ShapeOverlay` 上的 `DrawSteering`、`DrawVector`、`DrawPath`、`DrawTarget`）绘制 2D 转向智能体的半径、当前速度、期望速度、目标准星与路点路径：
 
 ```go
@@ -325,13 +328,15 @@ overlay := gamedebug.New(gamedebug.Options{
 })
 ```
 
-`NetMonitor` 使用 `pkg/online/netplay/wire` 生成的编解码器解码到复用的结构体缓冲区中，因此稳态下的收发观测、速率采样以及 `Overlay.RecordFrame` 均为零堆分配。在 `-tags release` 构建下，`NewNetMonitor` 返回空实现，`Wrap` 直接返回原始传输。快照类型（`NetChannel`、`NetPeer`、`NetLinkStats`、`NetInboxStats`）与 netplay 中对应的类型一一对应，因此 `gamedebug` 本身从不导入 netplay。
+`NetMonitor` 使用 `pkg/online/netplay/wire` 生成的编解码器解码到复用的结构体缓冲区中，因此稳态下的收发观测、速率采样以及 `Overlay.RecordFrame` 均为零堆分配。在 `-tags release` 构建下，`NewNetMonitor` 返回空实现，`Wrap` 直接返回原始传输。快照类型（`NetChannel`、`NetPeer`、`NetLinkStats`、`NetInboxStats`）与 netplay 中对应的类型一一对应，因此 `gamedebug` 本身从不导入 netplay。`NetMonitor` 不会填写 `NetPeerStats.State`（如 `"connected"`）与 `NetSnapshot.Replication`（`NetReplicationStats`：实体、快照、增量、字节与回滚计数）；由你的会话与复制代码填入后，它们会出现在 [`game/mcp`](mcp.md) 的 `game_net_snapshot` 与编辑器远程 **Network** 标签页中。
 
 浮层的暂停、单步与时间缩放控制见[暂停、单步与缩放循环](#暂停单步与缩放循环)。
 
 ## 跟踪资源内存
 
 `MemoryTracker.OnBudget` 可选地在组或总量首次越过配置预算时收到一次快照。使用量回到限制以下并再次越过时会再次回调，因此浮层和遥测可以报告每次内存压力，而不会拒绝加载。
+
+`MemoryTracker.Assets()` 按占用从大到小列出所有组中跟踪的资源及其 `MemoryDomain`（图像、图集以及 `.glb`、`.ktx2` 等 GPU 侧文件为 `"vram"`，其余为 `"ram"`）。[`game/mcp`](mcp.md) 的 `game_perf_memory_assets` 与编辑器的逐资源内存表读取的就是它。
 
 ## 确定性影片帧
 
